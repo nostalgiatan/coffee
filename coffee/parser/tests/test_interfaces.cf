@@ -1,0 +1,76 @@
+use * in tree_shape
+
+def check_interface() -> int:
+    let a = parse("interface Sized:\n    def size(self) -> int\n    def read(self, n: int) -> str raises Error\ndef measure<T: Sized>(x: T) -> int:\n    return x.size()\n")
+    if a.err_count != 0 or miss_shape(&a, "P(C[interface](F(st)F(sp(t)Ht))F(q[Sized]p(t)tB(R(k(m(w))))))") != 0:
+        return 1
+    let i = a.child[a.root]
+    if a.kind[i] != int(Nk.Class) or a.pd[i] != 1 or a.pb[i] != -1 or a.pc[i] != -1 or not a.is_word(a.pa[i], "Sized"):
+        return 1
+    let size = a.child[i]
+    let read = a.next[size]
+    if a.kind[size] != int(Nk.Fn) or a.pc[size] != -1 or a.pd[size] != 0 or not a.is_word(a.pa[size], "size"):
+        return 1
+    if a.kind[read] != int(Nk.Fn) or a.pc[read] != -1 or a.pd[read] != 0 or a.end[size] != a.tok[read]:
+        return 1
+    let h = a.next[a.next[a.child[read]]]
+    if a.kind[h] != int(Nk.Raises) or not a.is_word(a.tok[h], "Error") or a.end[a.pb[read]] != a.tok[h] - 1:
+        return 1
+    let f = a.next[i]
+    let t = a.child[f]
+    if a.end[i] != a.tok[f] or a.kind[t] != int(Nk.TypeParam) or not a.is_word(a.tok[t], "T"):
+        return 1
+    if a.pa[t] != a.tok[t] + 2 or not a.is_word(a.pa[t], "Sized") or a.end[t] != a.pa[t] + 1:
+        return 1
+    return 0
+
+def check_bounds() -> int:
+    let a = parse("@catch(h)\ndef f<T, U: Sized, V: Readable>(x: T) -> T raises Error:\n    return x\n")
+    if a.err_count != 0 or miss_shape(&a, "P(F(qq[Sized]q[Readable]p(t)lHtB(R(w))))") != 0:
+        return 1
+    let t = a.child[a.child[a.root]]
+    if a.pa[t] != -1 or a.end[t] != a.tok[t] + 1:
+        return 1
+    return 0
+
+def check_recovery() -> int:
+    let a = parse("interface I:\n    def bad(self) -> int:\n        if True:\n            return 1\n    def good(self) -> int\nclass Empty:\n")
+    if a.err_count == 0 or miss_shape(&a, "P(C[interface](F(st)F(st))C)") != 0:
+        return 1
+    let i = a.child[a.root]
+    if a.pd[a.next[i]] != -1 or not a.is_word(a.pa[a.next[a.child[i]]], "good"):
+        return 1
+    return 0
+
+def accepted(src: str) -> int:
+    let a = parse(src)
+    if a.err_count == 0:
+        return 1
+    return 0
+
+def main() -> int:
+    let m = check_interface() + check_bounds() + check_recovery()
+    m = m + miss_parse("interface = 1\ninterface(interface)\ndef interface(interface: int) -> int: return interface\n", "P(=(wi);(k(ww))F(p(t)tB(R(w))))")
+    m = m + miss_parse("interface I:\n    def flush(self) -> void", "P(C[interface](F(st)))")
+    m = m + miss_parse("class Box<T> of Base:\n    interface: T\n    def get(self) -> T: return self.interface\n", "P(C(qf(t)F(stB(R(m(w))))))")
+    m = m + miss_error("interface Empty:\n    # no methods\n", int(Ec.ExpectedIndent), 1)
+    m = m + miss_error("interface I:\n    n: int\n", int(Ec.ExpectedItem), 1)
+    m = m + miss_error("interface I:\n    def f() -> int\n", int(Ec.ExpectedName), 1)
+    m = m + miss_error("interface I:\n    def f(self)\n", int(Ec.ExpectedArrow), 1)
+    m = m + miss_error("interface I:\n    def f(self) -> int raises\n", int(Ec.ExpectedType), 1)
+    m = m + miss_error("def f<T:>(x: T) -> T: return x\n", int(Ec.ExpectedType), 1)
+    m = m + miss_error("interface I of Parent:\n    def f(self) -> int\n", int(Ec.UnexpectedToken), 1)
+    m = m + miss_error("interface I<T>:\n    def f(self) -> T\n", int(Ec.UnexpectedToken), 1)
+    m = m + accepted("interface I: def f(self) -> int\n")
+    m = m + miss_error("interface I:\n    def f<T>(self) -> T\n", int(Ec.UnexpectedToken), 1)
+    m = m + accepted("interface I:\n    def (self) -> int\n")
+    m = m + accepted("interface I:\n    def f(x: int) -> int\n")
+    m = m + accepted("interface I:\n    def f(x: int, self) -> int\n")
+    m = m + accepted("interface I:\n    def f(self, self) -> int\n")
+    m = m + accepted("interface I:\n    def f(self) -> int:\n")
+    m = m + accepted("interface I:\n    def f(self) -> int: return 1\n")
+    m = m + accepted("interface I:\n    def f(self) -> int\n        return 1\n")
+    m = m + accepted("interface I:\n    @catch(h)\n    def f(self) -> int\n")
+    m = m + accepted("class C<T: Sized>:\n")
+    m = m + accepted("def f<T: Sized<U>>(x: T) -> T: return x\n")
+    return m

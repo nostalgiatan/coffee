@@ -1,122 +1,110 @@
-# `use f as g in m` names function `f` of module `m` as `g` in the file that says so. Modules are
-# flattened into one text, so the alias is applied there: in that file's own text every `g` (not a
-# field or method name after a `.`, not inside a string or comment) becomes `f`. The names `f`
-# and `g` share the one flat namespace, so an alias to a name the file also declares is not told apart.
-#
-# `use m as a` names module `m` as `a`: `a.f(x)` and `a.Point {...}` in that file become `f(x)` and
-# `Point {...}`. The prefix is dropped wherever the name `a` is followed by a `.` and is not itself
-# after one, so a local variable called `a` would be read as the module.
+# Compatibility helper for clients with only one source text and no files
+# to resolve. The driver itself records real targets in Flat.include_unit.
+use * in parser
 
-# Do the identifier tokens `x` and `y` of `t` spell the same name?
-def same_ident(t: &Txt, tk: &Tokens, x: int, y: int) -> bool:
-    let n = tk.end[x] - tk.start[x]
-    if n != tk.end[y] - tk.start[y]:
-        return False
-    for k in 0..n:
-        if t.b[tk.start[x] + k] != t.b[tk.start[y] + k]:
-            return False
-    return True
-
-# Does a line of `src` start with `use ` and have ` as ` in it? Without one there is nothing to lex.
-def has_alias_line(src: &Txt) -> bool:
+def renamed_aliases(src: &Txt) -> Txt:
+    let scope = new_module_scope()
     let start = 0
+    let ln = 1
     for i in 0..src.n + 1:
         if i == src.n or src.b[i] == 10:
-            if i - start > 8 and src.b[start] == int('u') and src.b[start + 1] == int('s') and src.b[start + 2] == int('e') and src.b[start + 3] == 32 and find_in(src, start, i, " as ") >= 0:
-                return True
+            if is_use_line(src, start, i) and find_in(src, start, i, " as ") >= 0:
+                scope.record(&slice(src, start, i), 0, ln, -1)
             start = i + 1
-    return False
+            ln = ln + 1
+    if scope.uses.n == 0:
+        return new_txt()
+    let fl = new_flat()
+    fl.begin_unit(&txt_of("input.cf"))
+    fl.enter(0)
+    fl.out.put_all(src)
+    fl.lines = ln
+    scope.resolve(&fl)
+    if fl.out.same(src):
+        return new_txt()
+    return copy_txt(&fl.out)
 
-# `src` with the aliases of its `use` lines applied; empty when it has none.
-def renamed_aliases(src: &Txt) -> Txt:
-    if not has_alias_line(src):
-        return new_txt()
-    let tk = lex_bytes(&src.b, src.n)
-    # to[q] = the token whose text replaces identifier token q, -1 for none
-    let to = new_buf(int, tk.count + 1)
-    for q in 0..tk.count + 1:
-        to[q] = -1
-    let from_tok = new_buf(int, 8)
-    let to_tok = new_buf(int, 8)
-    let pairs = 0
-    let mods = new_buf(int, 8)
-    let nmods = 0
-    let in_use = False
-    let w = 0
-    while w < tk.count:
-        let k = tk.kind[w]
-        if k == int(Tk.KwUse):
-            in_use = True
-        elif k == int(Tk.Newline):
-            in_use = False
-        elif in_use and k == int(Tk.KwAs) and w > 0 and w + 1 < tk.count and tk.kind[w - 1] == int(Tk.Ident) and tk.kind[w + 1] == int(Tk.Ident):
-            # `f as g` before `in`; `m as g` with no `in` after it names a module, not a function
-            let before_in = False
-            let z = w
-            while z < tk.count and tk.kind[z] != int(Tk.Newline):
-                if tk.kind[z] == int(Tk.KwIn):
-                    before_in = True
-                z = z + 1
-            # `use m as a`: no `in` or `of` anywhere on the line
-            let plain = not before_in
-            let ls = w
-            while ls > 0 and tk.kind[ls - 1] != int(Tk.Newline):
-                ls = ls - 1
-            for y in ls..w:
-                if tk.kind[y] == int(Tk.KwIn):
-                    plain = False
-            if plain:
-                if nmods >= len(mods):
-                    mods = buf_resize(mods, nmods * 2)
-                mods[nmods] = w + 1
-                nmods = nmods + 1
-            if before_in:
-                if pairs >= len(from_tok):
-                    from_tok = buf_resize(from_tok, pairs * 2)
-                    to_tok = buf_resize(to_tok, pairs * 2)
-                from_tok[pairs] = w + 1
-                to_tok[pairs] = w - 1
-                pairs = pairs + 1
-        w = w + 1
-    if pairs == 0 and nmods == 0:
-        return new_txt()
-    in_use = False
+# Insert only the tokens of interpolated expressions. The parser's delimiter
+# helpers skip strings, balanced brackets and format specifications.
+def module_parts(src: &Txt, tk: &Tokens, q: int, out: &Tokens) -> void:
+    let start = tk.start[q]
+    let n = tk.end[q] - start
+    let bytes = new_buf(int, n)
+    for j in 0..n:
+        bytes[j] = src.b[start + j]
+    let a = new_ast(bytes, n, new_tokens())
+    let i = 2
+    while i + 1 < n:
+        if a.byte_at(i) == '\\' or (a.byte_at(i) == '{' and a.byte_at(i + 1) == '{'):
+            i = i + 2
+        elif a.byte_at(i) == '{' and fpart_starts(a.byte_at(i + 1)):
+            let end = fpart_close(&a, i + 1, n - 1)
+            if end < 0:
+                return
+            let stop = fpart_colon(&a, i + 1, end)
+            if stop < 0:
+                stop = end
+            lex_into(&src.b, src.n, start + i + 1, start + stop, out, False, tk.line[q], start - tk.col[q] + 1)
+            i = end + 1
+        else:
+            i = i + 1
+
+def module_tokens(src: &Txt, tk: &Tokens) -> Tokens:
+    let out = new_tokens()
     for q in 0..tk.count:
-        let k = tk.kind[q]
-        if k == int(Tk.KwUse):
-            in_use = True
-        elif k == int(Tk.Newline):
-            in_use = False
-        elif k == int(Tk.Ident) and not in_use and not (q > 0 and tk.kind[q - 1] == int(Tk.Dot)):
-            for p in 0..pairs:
-                if same_ident(src, &tk, q, from_tok[p]):
-                    to[q] = to_tok[p]
-            if q + 1 < tk.count and tk.kind[q + 1] == int(Tk.Dot):
-                for p in 0..nmods:
-                    if same_ident(src, &tk, q, mods[p]):
-                        to[q] = -2
-    let changed = False
-    for q in 0..tk.count:
-        if to[q] != -1:
-            changed = True
-    if not changed:
-        return new_txt()
-    let out = new_txt()
-    let pos = 0
-    for q in 0..tk.count:
-        if to[q] == -2:
-            while pos < tk.start[q]:
-                out.put_byte(src.b[pos])
-                pos = pos + 1
-            pos = tk.end[q + 1]
-        elif to[q] >= 0:
-            while pos < tk.start[q]:
-                out.put_byte(src.b[pos])
-                pos = pos + 1
-            for z in tk.start[to[q]]..tk.end[to[q]]:
-                out.put_byte(src.b[z])
-            pos = tk.end[q]
-    while pos < src.n:
-        out.put_byte(src.b[pos])
-        pos = pos + 1
+        out.push(tk.kind[q], tk.start[q], tk.end[q], tk.line[q], tk.col[q])
+        if tk.kind[q] == int(Tk.FStr):
+            module_parts(src, tk, q, &out)
     return out
+
+# A local declaration can hide a module binding. Track the indentation
+# depth where it takes effect, leaving the initializer in the outer scope.
+class ModuleLocals:
+    depth: int
+    params: bool
+    hidden: buf<int>
+    pending: int
+
+    def step(self, tk: &Tokens, q: int) -> void:
+        let k = tk.kind[q]
+        if k == int(Tk.KwDef):
+            self.params = True
+        elif k == int(Tk.Newline) and tk.start[q] < tk.end[q]:
+            if self.params and tk.kind_at(q + 1) != int(Tk.Indent):
+                # A prototype or one-line body has no following Dedent.
+                self.leave()
+            self.params = False
+            if self.pending >= 0:
+                self.hidden[self.pending] = self.depth
+                self.pending = -1
+        elif k == int(Tk.Indent):
+            self.depth = self.depth + 1
+        elif k == int(Tk.Dedent):
+            self.depth = self.depth - 1
+            self.leave()
+
+    def leave(self) -> void:
+        for i in 0..len(self.hidden):
+            if self.hidden[i] > self.depth:
+                self.hidden[i] = 0
+
+    def skip(self, tk: &Tokens, q: int, id: int) -> bool:
+        let prev = tk.kind_at(q - 1)
+        if prev == int(Tk.KwDef) and tk.col[q - 1] > 1 and tk.kind_at(q - 2) != int(Tk.KwC):
+            return True
+        if self.depth > 0 and prev == int(Tk.KwLet):
+            if self.hidden[id] == 0:
+                self.pending = id
+            return True
+        let param = prev == int(Tk.LParen) or prev == int(Tk.Comma) or prev == int(Tk.KwMut) or prev == int(Tk.KwTake)
+        let rescue = prev == int(Tk.KwAs) and tk.kind_at(q + 1) == int(Tk.Colon) and tk.kind_at(q - 2) == int(Tk.Ident) and tk.kind_at(q - 3) == int(Tk.Ident)
+        if prev == int(Tk.KwFor) or rescue or (self.params and param and tk.kind_at(q + 1) == int(Tk.Colon)):
+            if self.hidden[id] == 0:
+                self.hidden[id] = self.depth + 1
+            return True
+        if self.hidden[id] > 0 and self.hidden[id] <= self.depth:
+            return True
+        # Field declarations and struct literal labels.
+        if tk.kind_at(q + 1) != int(Tk.Colon):
+            return False
+        return prev == int(Tk.LBrace) or prev == int(Tk.Comma) or prev == int(Tk.Indent) or prev == int(Tk.Newline) or prev == int(Tk.Dedent)

@@ -1,0 +1,51 @@
+# Compare the ordinary wildcard-heavy compiler graph, without building it.
+use * in cstr
+use * in files
+use * in flat
+use system in libc of c
+
+def boot_search(fl: &Flat, cmd: &Txt, root: &Txt, sub: &str) -> void:
+    let path = copy_txt(root)
+    path.put(sub)
+    path.put("/src")
+    fl.add_dir(&path)
+    cmd.put(" -I ")
+    cmd.put_all(&path)
+
+def main() -> int:
+    # tea runs from target/test/<name> below a project or scratch directory.
+    let root = new_txt()
+    for i in 0..12:
+        let entry = copy_txt(&root)
+        entry.put("driver/src/main.cf")
+        let src = read_file(&entry)
+        if src.n >= 0:
+            let fl = new_flat()
+            let cmd = txt_of("coffee2 -j 1 --emit-flat -o baseline.cf ")
+            cmd.put_all(&entry)
+            boot_search(&fl, &cmd, &root, "ir")
+            boot_search(&fl, &cmd, &root, "ld")
+            boot_search(&fl, &cmd, &root, "own")
+            boot_search(&fl, &cmd, &root, "types")
+            boot_search(&fl, &cmd, &root, "sema")
+            boot_search(&fl, &cmd, &root, "parser")
+            boot_search(&fl, &cmd, &root, "lexer")
+            boot_search(&fl, &cmd, &root, "driver")
+            if system(txt_str(&cmd)) != 0:
+                return 1
+            let dir = copy_txt(&root)
+            dir.put("driver/src")
+            fl.flatten(&src, &dir, &entry)
+            let baseline = read_file(&txt_of("baseline.cf"))
+            say(f"driver/src/main.cf: {fl.nunit} units, {fl.out.n} bytes, {fl.errs} errors\n")
+            if fl.errs != 0 or not fl.out.same(&baseline):
+                fl.write_to(&txt_of("actual.cf"))
+                say("MISS driver flattening differs from host --emit-flat\n")
+                return 1
+            return 0
+        root = new_txt()
+        for j in 0..i + 1:
+            root.put("../")
+        root.put("coffee/")
+    say("MISS cannot locate coffee/driver/src/main.cf\n")
+    return 1

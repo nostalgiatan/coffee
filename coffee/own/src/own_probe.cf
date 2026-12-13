@@ -29,3 +29,22 @@ def miss_clean(src: str) -> int:
         say(f"MISS expected clean, {f.diags.n} findings (first {oe_number(f.diags.code[0])}) in:\n{src}\n")
         fflush(0)
     return f.diags.n
+
+# Exercise the typed tree, including implicit borrows. A bad fixture is not a pass.
+def origins(src: str, want: int) -> int:
+    let g = new_globals()
+    let a = parse(clone src)
+    let m = declare_module(&g, &a, "t")
+    let t = new_tys()
+    declare_types(&t, &g, &a, m)
+    let r = check_types(&t, &g, &a, m)
+    let f = check_own(&t, &g, &a, &r)
+    if a.err_count == 0 and r.diags.n == 0:
+        if want == 0 and f.diags.n == 0:
+            return 0
+        if want != 0 and f.diags.n == 1 and oe_number(f.diags.code[0]) == want:
+            return 0
+    say(f"want {want}, parse {a.err_count}, type {r.diags.n}, ownership {f.diags.n}\n{src}\n")
+    for i in 0..f.diags.n:
+        say(f"E{oe_number(f.diags.code[i])} at token {f.diags.tok[i]}\n")
+    return 1

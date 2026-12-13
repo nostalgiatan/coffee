@@ -1,0 +1,55 @@
+use * in tree_shape
+
+def check_raises() -> int:
+    let a = parse("def f() -> int raises Error:\n    return g()?\n")
+    if a.err_count != 0 or miss_shape(&a, "P(F(HtB(R(k?(w)))))") != 0:
+        return 1
+    let f = a.child[a.root]
+    let h = a.child[f]
+    if a.kind[h] != int(Nk.Raises) or not a.is_word(a.tok[h], "Error") or a.next[h] != -1:
+        return 1
+    if a.end[h] != a.tok[h] + 1 or a.end[a.pb[f]] != a.tok[h] - 1:
+        return 1
+    let call = a.pa[a.child[a.pc[f]]]
+    if a.kind[call] != int(Nk.Call) or a.pd[call] != 1 or a.toks.kind[a.end[call] - 1] != int(Tk.Question):
+        return 1
+    return 0
+
+def check_try() -> int:
+    let a = parse("def run() -> int:\n    try:\n        return read()?\n    except Error as err:\n        log(err)\n    return 0\n")
+    if a.err_count != 0 or miss_shape(&a, "P(F(tB(J(B(R(k?(w)))B(;(k(ww))))R(i))))") != 0:
+        return 1
+    let body = a.pc[a.child[a.root]]
+    let n = a.child[body]
+    if a.kind[n] != int(Nk.Try) or a.kind[a.pa[n]] != int(Nk.Block) or a.kind[a.pb[n]] != int(Nk.Block):
+        return 1
+    if a.pc[n] < 0 or a.pd[n] < 0 or not a.is_word(a.pc[n], "err") or not a.is_word(a.pd[n], "Error"):
+        return 1
+    let plain = a.pa[a.child[a.pb[n]]]
+    if a.pd[plain] != -1 or a.end[n] != a.tok[a.next[n]]:
+        return 1
+    return 0
+
+def main() -> int:
+    let m = check_raises() + check_try()
+    m = m + miss_parse("@catch(h)\ndef f<T>(x: T) -> T raises Error:\n    return x\n", "P(F(qp(t)lHtB(R(w))))")
+    m = m + miss_parse("try:\n    try: f()?\n    except Error as inner: raise inner\nexcept Error as outer: g(outer)\n", "P(J(B(J(B(;(k?(w)))B(X(w))))B(;(k(ww)))))")
+    m = m + miss_parse("def raises(try: int) -> int:\n    except(try)\n    return try\n", "P(F(p(t)tB(;(k(ww))R(w))))")
+    m = m + miss_parse("try = raises\ntry(except)\n", "P(=(ww);(k(ww)))")
+    m = m + miss_parse("a.f(g()?)? + 1\n", "P(;([+](k?(m(w)k?(w))i)))")
+    m = m + miss_parse("f()?.x\n", "P(;(m(k?(w))))")
+    m = m + miss_error("x?\n", int(Ec.UnexpectedToken), 1)
+    m = m + miss_error("(f())?\n", int(Ec.UnexpectedToken), 1)
+    m = m + miss_error("f()??\n", int(Ec.UnexpectedToken), 1)
+    m = m + miss_error("f() ?\n", int(Ec.UnexpectedToken), 1)
+    m = m + miss_error("f().x?\n", int(Ec.UnexpectedToken), 1)
+    m = m + miss_error("f()[0]?\n", int(Ec.UnexpectedToken), 1)
+    m = m + miss_error("def f() -> int raises:\n    return 0\n", int(Ec.ExpectedType), 1)
+    let missing = parse("try:\n    f()\ng()\n")
+    if missing.err_count != 1 or missing.err_code[0] != int(Ec.UnexpectedToken):
+        return m + 1
+    m = m + miss_shape(&missing, "P(J(B(;(k(w))));(k(w)))")
+    m = m + miss_error("try: f()\nexcept as err: g()\n", int(Ec.ExpectedType), 1)
+    m = m + miss_error("try: f()\nexcept Error err: g()\n", int(Ec.UnexpectedToken), 1)
+    m = m + miss_error("try: f()\nexcept Error as: g()\n", int(Ec.ExpectedName), 1)
+    return m

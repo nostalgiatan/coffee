@@ -10,9 +10,9 @@
 #   Array   a=element  b=length
 #   Ref     a=target  b=1 for `mut`
 #   Tuple   a=first argument  b=count
-#   Fn      a=first argument  b=count (parameters)  c=return type
+#   Fn      a=first argument  b=count (parameters)  c=return type  effect=1 for raises Error
 #   Named   a=symbol row of the class or enum  b=first argument  c=count (type arguments)
-#   Param   a=the type parameter's number
+#   Param   a=the type parameter's number  b=interface symbol row + 1, or 0 for unbounded
 #
 # Argument lists (tuple elements, parameters, type arguments) live in one pool.
 use * in sema
@@ -41,6 +41,7 @@ class Tys:
     b: buf<int>
     c: buf<int>
     hash: buf<int>
+    effect: buf<int>
     # chains of types by hash: heads (type + 1) and next
     bh: buf<int>
     bn: buf<int>
@@ -62,6 +63,7 @@ class Tys:
         self.b = buf_resize(self.b, cap)
         self.c = buf_resize(self.c, cap)
         self.hash = buf_resize(self.hash, cap)
+        self.effect = buf_resize(self.effect, cap)
         self.bn = buf_resize(self.bn, cap)
 
     def set_pos(self, p: int) -> void:
@@ -117,6 +119,9 @@ class Tys:
         self.grow()
         let i = self.n
         self.kind[i] = kind
+        self.effect[i] = 0
+        if kind == int(Ty.Fn):
+            self.effect[i] = a
         if kind == int(Ty.Named):
             self.a[i] = a
             self.b[i] = start
@@ -136,6 +141,8 @@ class Tys:
         return i
 
     def same_list(self, i: int, kind: int, a: int, b: int, c: int, start: int, count: int) -> bool:
+        if kind == int(Ty.Fn) and self.effect[i] != a:
+            return False
         if kind == int(Ty.Named):
             if self.a[i] != a or self.c[i] != count:
                 return False
@@ -220,7 +227,7 @@ class Tys:
         return False
 
 def new_tys() -> Tys:
-    let t = Tys { kind: new_buf(int, 32), a: new_buf(int, 32), b: new_buf(int, 32), c: new_buf(int, 32), hash: new_buf(int, 32), bh: new_buf(int, 16384), bn: new_buf(int, 32), n: 0, args: new_buf(int, 32), args_n: 0, pos: 0, params: 0, half: 0 }
+    let t = Tys { kind: new_buf(int, 32), a: new_buf(int, 32), b: new_buf(int, 32), c: new_buf(int, 32), hash: new_buf(int, 32), effect: new_buf(int, 32), bh: new_buf(int, 16384), bn: new_buf(int, 32), n: 0, args: new_buf(int, 32), args_n: 0, pos: 0, params: 0, half: 0 }
     # id 0 is the Error type, so that a zeroed slot reads as "already reported"
     t.simple(int(Ty.Error))
     return t

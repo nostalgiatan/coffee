@@ -35,6 +35,8 @@ def valid(n: int) -> bool:
 
 The handler name should be highlighted as a function. The comparison `!=` is one token. In a `.cfc` file, try `c def puts(s: string) -> int(4)+:`. Toggle line and block comments to insert `#` and `/* ... */`. TextMate highlights syntax only. It does not check whether a handler is defined.
 
+The grammar also highlights `interface`, `raises`, `try`, `except` and the trailing `?` in `read()?`. These words can still be plain names in other contexts. The editor uses token patterns and may highlight such names as keywords.
+
 ## Install (local, unpublished)
 
 From this repo:

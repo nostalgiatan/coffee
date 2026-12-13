@@ -11,7 +11,11 @@ def main() -> int:
     let m = 0
     m = m + expect_exit("@catch(h)\ndef f(h: int) -> int:\n    raise Error(h)\ndef h(err: Error) -> int:\n    if len(err.note) == 0 and err.note == \"\":\n        return err.code\n    return 0\ndef main() -> int:\n    return f(17)\n", 17)
     m = m + expect_exit_early("def fallback(err: Error) -> int:\n    return 42\n@catch(fallback)\ndef h(err: Error) -> int:\n    raise Error(9, \"again\")\n@catch(h)\ndef f() -> int:\n    raise Error(3)\ndef main() -> int:\n    return f()\n", 1)
-    m = m + expect_exit_early("def h(err: Error) -> int:\n    return 42\ndef inner() -> int:\n    raise Error(7)\n@catch(h)\ndef main() -> int:\n    return inner()\n", 1)
+    # The caller's listener only receives errors declared by the callee.
+    let handler = "def h(err: Error) -> int:\n    return 42\n"
+    let caller = "    raise Error(7)\n@catch(h)\ndef main() -> int:\n    return inner()\n"
+    m = m + catch_error(handler + "def inner() -> int:\n" + caller, 113)
+    m = m + expect_exit(handler + "def inner() -> int raises Error:\n" + caller, 42)
     m = m + expect_exit("def main() -> int:\n    def h(err: Error) -> int:\n        return err.code\n    @catch(h)\n    def f() -> int:\n        raise Error(13)\n    return f()\n", 13)
     m = m + expect_exit("def h(err: Error) -> int:\n    return len(err.note)\nclass Box:\n    @catch(h)\n    def f(self) -> int:\n        raise Error(5, \"abc\")\ndef main() -> int:\n    let b = Box {}\n    return b.f()\n", 3)
     m = m + catch_error("def h(err: Error) -> void:\n    return\n@catch(h)\nc def f() -> void:\n    raise Error(1)\n", -1)

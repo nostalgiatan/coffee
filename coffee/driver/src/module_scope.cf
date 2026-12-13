@@ -1,0 +1,269 @@
+use * in alias
+use * in names
+
+# A name in one file denotes (target file, original spelling). Module aliases
+# have remote = -1. A wildcard has local = -1 and is expanded after discovery.
+class ModuleRows:
+    owner: buf<int>
+    line: buf<int>
+    local: buf<int>
+    target: buf<int>
+    remote: buf<int>
+    n: int
+    # Chains by interned local spelling, with zero as the empty head.
+    head: buf<int>
+    link: buf<int>
+
+    def add(self, u: int, ln: int, name: int, dest: int, orig: int) -> void:
+        let i = self.n
+        if i >= len(self.owner):
+            let cap = (i + 1) * 2
+            self.owner = buf_resize(self.owner, cap)
+            self.line = buf_resize(self.line, cap)
+            self.local = buf_resize(self.local, cap)
+            self.target = buf_resize(self.target, cap)
+            self.remote = buf_resize(self.remote, cap)
+            self.link = buf_resize(self.link, cap)
+        self.owner[i] = u
+        self.line[i] = ln
+        self.local[i] = name
+        self.target[i] = dest
+        self.remote[i] = orig
+        self.n = i + 1
+        if name >= 0:
+            if name >= len(self.head):
+                self.head = buf_resize(self.head, (name + 1) * 2)
+            self.link[i] = self.head[name]
+            self.head[name] = i + 1
+
+    def lookup(self, u: int, name: int) -> int:
+        if name < 0 or name >= len(self.head):
+            return -1
+        let i = self.head[name] - 1
+        while i >= 0:
+            if self.owner[i] == u:
+                return i
+            i = self.link[i] - 1
+        return -1
+
+def module_rows() -> ModuleRows:
+    return ModuleRows { owner: new_buf(int, 16), line: new_buf(int, 16), local: new_buf(int, 16), target: new_buf(int, 16), remote: new_buf(int, 16), n: 0, head: new_buf(int, 16), link: new_buf(int, 16) }
+
+def module_ident(k: int) -> bool:
+    return k == int(Tk.Ident) or k == int(Tk.KwC)
+
+def module_decl(k: int) -> bool:
+    return k == int(Tk.KwDef) or k == int(Tk.KwClass) or k == int(Tk.KwEnum) or k == int(Tk.KwType) or k == int(Tk.KwLet)
+
+class ModuleScope:
+    names: Names
+    uses: ModuleRows
+    defs: ModuleRows
+    bound: ModuleRows
+    # Only unaliased whole-file imports keep unique spellings in the shared
+    # namespace. An alias wins even when another edge opens the same file.
+    opened: buf<int>
+    clash: buf<int>
+    # A c def has a fixed ABI spelling. Indexed by name, owner + 1.
+    abi: buf<int>
+    prefix: Txt
+
+    def record(self, text: &Txt, u: int, ln: int, dest: int) -> void:
+        let tk = lex_bytes(&text.b, text.n)
+        let inn = -1
+        for q in 1..tk.count:
+            if tk.kind[q] == int(Tk.KwIn):
+                inn = q
+        if inn < 0:
+            if tk.kind_at(2) == int(Tk.KwAs) and module_ident(tk.kind_at(3)):
+                let alias = self.names.intern(&slice(text, tk.start[3], tk.end[3]))
+                self.uses.add(u, ln, alias, dest, -1)
+            else:
+                self.uses.add(u, ln, -1, dest, -1)
+            return
+        let q = 1
+        while q < inn:
+            if tk.kind[q] == int(Tk.Star):
+                self.uses.add(u, ln, -1, dest, -1)
+            elif module_ident(tk.kind[q]):
+                let orig = self.names.intern(&slice(text, tk.start[q], tk.end[q]))
+                let name = orig
+                if tk.kind_at(q + 1) == int(Tk.KwAs) and module_ident(tk.kind_at(q + 2)):
+                    q = q + 2
+                    name = self.names.intern(&slice(text, tk.start[q], tk.end[q]))
+                self.uses.add(u, ln, name, dest, orig)
+            q = q + 1
+
+    def spelling(self, id: int) -> str:
+        let word = new_txt()
+        self.names.put(&word, id)
+        return txt_str(&word)
+
+    def bind(self, fl: &Flat, u: int, ln: int, name: int, dest: int, orig: int) -> void:
+        let i = self.bound.lookup(u, name)
+        if i < 0:
+            self.bound.add(u, ln, name, dest, orig)
+        elif self.bound.target[i] != dest or self.bound.remote[i] != orig:
+            fl.count_error()
+            let first = self.bound.line[i]
+            if first > ln:
+                first = ln
+                ln = self.bound.line[i]
+            let file = fl.unit_name(u)
+            say(f"{fl.source_prefix(u, ln)}error: conflicting binding '{self.spelling(name)}' (also at {txt_str(&file)}:{first}), use distinct aliases\n")
+
+    def collect(self, fl: &Flat, tk: &Tokens) -> void:
+        for q in 0..tk.count:
+            if tk.col[q] != 1:
+                continue
+            let d = q
+            if tk.kind[q] == int(Tk.KwPacked) or tk.kind[q] == int(Tk.KwC):
+                d = q + 1
+            if not module_ident(tk.kind_at(d + 1)):
+                continue
+            if not module_decl(tk.kind_at(d)) and not (tk.kind[d] == int(Tk.Ident) and slice(&fl.out, tk.start[d], tk.end[d]).is("interface")):
+                continue
+            let id = self.names.intern(&slice(&fl.out, tk.start[d + 1], tk.end[d + 1]))
+            let u = fl.unit_of_line(tk.line[q])
+            let ln = fl.src_of_line(tk.line[q])
+            if tk.kind[q] == int(Tk.KwC):
+                if id >= len(self.abi):
+                    self.abi = buf_resize(self.abi, (id + 1) * 2)
+                if self.abi[id] != 0 and self.abi[id] != u + 1:
+                    fl.count_error()
+                    say(f"{fl.source_prefix(u, ln)}error: conflicting C export '{self.spelling(id)}'\n")
+                self.abi[id] = u + 1
+            self.defs.add(u, ln, id, u, id)
+            self.bind(fl, u, ln, id, u, id)
+
+    def imports(self, fl: &Flat) -> void:
+        self.opened = new_buf(int, fl.nunit)
+        self.opened[0] = 1
+        self.clash = new_buf(int, self.names.cnt + 1)
+        for j in 0..self.defs.n:
+            let id = self.defs.local[j]
+            if self.defs.owner[self.defs.head[id] - 1] != self.defs.owner[j]:
+                self.clash[id] = 1
+            if self.defs.owner[j] == 0 and id < len(self.abi) and self.abi[id] > 1:
+                fl.count_error()
+                say(f"{fl.source_prefix(0, self.defs.line[j])}error: name '{self.spelling(id)}' conflicts with a C export\n")
+        for i in 0..self.uses.n:
+            let u = self.uses.owner[i]
+            let ln = self.uses.line[i]
+            let dest = self.uses.target[i]
+            let local = self.uses.local[i]
+            let orig = self.uses.remote[i]
+            if local < 0 and dest >= 0:
+                if self.opened[dest] == 0:
+                    self.opened[dest] = 1
+                for j in 0..self.defs.n:
+                    if self.defs.owner[j] == dest:
+                        let id = self.defs.local[j]
+                        self.bind(fl, u, ln, id, dest, id)
+            elif dest >= 0 and orig >= 0 and self.defs.lookup(dest, orig) < 0:
+                self.missing(fl, u, ln, dest, self.spelling(orig))
+            else:
+                if dest >= 0 and local != orig:
+                    self.opened[dest] = -1
+                self.bind(fl, u, ln, local, dest, orig)
+
+    def missing(self, fl: &Flat, u: int, ln: int, dest: int, word: str) -> void:
+        let file = fl.unit_name(dest)
+        fl.count_error()
+        say(f"{fl.source_prefix(u, ln)}error: module '{txt_str(&file)}' has no declaration '{word}'\n")
+
+    def private_name(self, dest: int, id: int) -> bool:
+        if dest <= 0 or id < 0 or (id < len(self.abi) and self.abi[id] == dest + 1):
+            return False
+        return self.opened[dest] != 1 or self.clash[id] != 0
+
+    def resolve(self, fl: &Flat) -> void:
+        let tk = lex_bytes(&fl.out.b, fl.out.n)
+        self.collect(fl, &tk)
+        self.imports(fl)
+        if fl.errs > 0:
+            return
+        let change = False
+        for i in 0..self.bound.n:
+            let orig = self.bound.remote[i]
+            if orig != self.bound.local[i] or self.private_name(self.bound.target[i], orig):
+                change = True
+        if not change:
+            return
+        # The prefix cannot occur anywhere in the input, even as a local.
+        let pattern = txt_str(&self.prefix)
+        while find_in(&fl.out, 0, fl.out.n, &pattern) >= 0:
+            self.prefix.put_byte('_')
+            pattern = txt_str(&self.prefix)
+        let out = new_txt()
+        self.rewrite(fl, &module_tokens(&fl.out, &tk), &out)
+        fl.out = out
+
+    def rewrite(self, fl: &Flat, tk: &Tokens, out: &Txt) -> void:
+        let pos = 0
+        let word = new_txt()
+        let locals = ModuleLocals { depth: 0, params: False, hidden: new_buf(int, self.names.cnt + 1), pending: -1 }
+        let in_use = False
+        let q = -1
+        while q + 1 < tk.count:
+            q = q + 1
+            let k = tk.kind[q]
+            locals.step(tk, q)
+            if k == int(Tk.KwUse):
+                in_use = True
+            elif k == int(Tk.Newline):
+                in_use = False
+            if in_use or not module_ident(k) or tk.kind_at(q - 1) == int(Tk.Dot):
+                continue
+            word.clear()
+            for z in tk.start[q]..tk.end[q]:
+                word.put_byte(fl.out.b[z])
+            let id = self.names.find(&word)
+            if id < 0:
+                continue
+            let u = fl.unit_of_line(tk.line[q])
+            let i = self.bound.lookup(u, id)
+            if locals.skip(tk, q, id):
+                continue
+            if i < 0:
+                if self.clash[id] != 0 and tk.kind_at(q + 1) == int(Tk.LParen):
+                    fl.count_error()
+                    say(f"{fl.source_prefix(u, fl.src_of_line(tk.line[q]))}error: ambiguous name '{self.spelling(id)}', use a module alias\n")
+                continue
+            let dest = self.bound.target[i]
+            let orig = self.bound.remote[i]
+            let first = q
+            if orig < 0:
+                if tk.kind_at(q + 1) != int(Tk.Dot) or not module_ident(tk.kind_at(q + 2)):
+                    continue
+                q = q + 2
+                let member = slice(&fl.out, tk.start[q], tk.end[q])
+                orig = self.names.find(&member)
+                if dest >= 0 and self.defs.lookup(dest, orig) < 0:
+                    self.missing(fl, u, fl.src_of_line(tk.line[q]), dest, txt_str(&member))
+                    continue
+            elif orig == id and not self.private_name(dest, orig):
+                continue
+            while pos < tk.start[first]:
+                out.put_byte(fl.out.b[pos])
+                pos = pos + 1
+            # Keep source line counts for a qualified name split inside brackets.
+            for z in tk.start[first]..tk.start[q]:
+                if fl.out.b[z] == 10:
+                    out.put_byte(10)
+            if self.private_name(dest, orig):
+                out.put_all(&self.prefix)
+                out.put_int(dest)
+                out.put_byte('_')
+            if orig < 0:
+                for z in tk.start[q]..tk.end[q]:
+                    out.put_byte(fl.out.b[z])
+            else:
+                self.names.put(out, orig)
+            pos = tk.end[q]
+        while pos < fl.out.n:
+            out.put_byte(fl.out.b[pos])
+            pos = pos + 1
+
+def new_module_scope() -> ModuleScope:
+    return ModuleScope { names: new_names(), uses: module_rows(), defs: module_rows(), bound: module_rows(), opened: new_buf(int, 1), clash: new_buf(int, 1), abi: new_buf(int, 16), prefix: txt_of("__cfm") }
