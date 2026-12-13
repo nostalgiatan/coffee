@@ -1,0 +1,31 @@
+# A whole native build has a breakdown for the program, not another
+# copy for the runtime. Unit builds already report their own totals.
+from flat import *
+from files import *
+from cstr import *
+from libc import system of c
+
+def main() -> int:
+    write_file(&txt_of("entry.cf"), &txt_of("def main() -> int: return 7\n"))
+    if system("coffee2 entry.cf --static --time -o timed > phases") != 0:
+        return 1
+    let log = read_file(&txt_of("phases"))
+    let lo = find_in(&log, 0, log.n, "    sema ")
+    let hi = find_in(&log, 0, log.n, "  object ")
+    if lo < 0 or hi < lo or find_in(&log, lo + 1, log.n, "    sema ") >= 0:
+        return 2
+    let names = ["types", "own", "lower", "optimize", "codegen", "encode"]
+    for i in 0..6:
+        lo = find_in(&log, lo + 1, hi, &names[i])
+        if lo < 0:
+            return 3
+    if system("coffee2 entry.cf --static -o plain > quiet") != 0:
+        return 4
+    if read_file(&txt_of("quiet")).n != 0 or not read_file(&txt_of("timed")).same(&read_file(&txt_of("plain"))):
+        return 5
+    if system("coffee2 entry.cf --static --time -j 1 --incremental obj -o units > incremental") != 0:
+        return 6
+    let units = read_file(&txt_of("incremental"))
+    if find_in(&units, 0, units.n, "    sema ") >= 0 or find_in(&units, 0, units.n, "  codegen ") < 0:
+        return 7
+    return 0

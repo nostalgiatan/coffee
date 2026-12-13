@@ -114,8 +114,10 @@ Only `--emit-flat` renders those edits back into text.
 Native and CIR builds append generated declarations before hoisting local
 classes. Incremental builds keep their separate runtime objects. With
 `--time`, `rename` includes the initial parse and specialization. In ordinary
-native builds `object` includes runtime insertion, checks, lowering,
-optimization and machine code. `link` includes writing the object and building
+native builds the indented rows `sema`, `types`, `own`, `lower`, `optimize`,
+`codegen` and `encode` break down the `object` total. The first includes
+format helper insertion and class hoisting. The last includes final object
+encoding and temporary storage cleanup. `link` includes writing the object and building
 the separate static C runtime when needed.
 
 [test_parse_reuse.cf](tests/test_parse_reuse.cf) checks the original argument

@@ -1,0 +1,22 @@
+# Only the driver brackets a whole native object. Unit workers, the
+# separately compiled runtime and other IR clients leave this off.
+from libc import clock_gettime of c
+from say import *
+
+def now_ms() -> int:
+    let b = new_buf(int, 2)
+    clock_gettime(1, buf_ptr(b))
+    return b[0] * 1000 + b[1] // 1000000
+
+let object_last = -1
+
+def time_object(enabled: bool) -> void:
+    object_last = -1
+    if enabled:
+        object_last = now_ms()
+
+def object_stage(name: &str) -> void:
+    if object_last >= 0:
+        let end = now_ms()
+        say(f"    {name:<10} {end - object_last:6} ms\n")
+        object_last = end

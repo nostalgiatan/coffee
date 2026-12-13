@@ -2,6 +2,7 @@
 from lower import *
 from fmtrt import *
 from diag_source import *
+from stage_time import *
 from libc import system, fflush, access of c
 
 # Says which node the lowering could not handle: its kind, line, and the text of its token.
@@ -48,7 +49,7 @@ def copy_bytes(b: &buf<int>, size: int) -> buf<int>:
 def parse_flattened(text: &Txt, take tk: Tokens) -> Ast:
     if tk.count == 0:
         tk = lex_bytes(&text.b, text.n)
-    let a = new_ast(copy_bytes(&text.b, text.n), text.n, tk)
+    let a = packed_ast(&text.b, text.n, tk)
     a.parse_program()
     return a
 
@@ -74,6 +75,7 @@ def object_ast(take a: Ast, opt: int, cfc: str) -> Txt:
         return new_txt()
     lw.generate()
     lw.emit_glue(&mut t, &mut g)
+    object_stage("codegen")
     if lw.ver_err > 0:
         say(f"verifier: {lw.ver_err} functions with findings\n")
         fflush(0)
@@ -206,12 +208,15 @@ def prepare_ast(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms) -> Prep:
         declare_user_cfc(t, g, cfc, "user.cfc")
     let m = declare_module(g, &a, "t")
     let sc = check(&mut a, g, m)
+    object_stage("sema")
     declare_types(t, g, &a, m)
     let ty = check_types(t, g, &mut a, m)
+    object_stage("types")
     let addr = new_addr_facts()
     let none = new_buf(int, 0)
     let fl = check_module_own(t, g, &a, &ty, &none, &none, &mut addr, True)
     let ok = front_ok(&a, &sc, &ty, &fl)
+    object_stage("own")
     return Prep(a=a, ty=ty, ok=ok, addr=addr)
 
 # Use the same diagnostics for complete and incrementally checked trees.
@@ -281,7 +286,9 @@ def lower_prepared(p: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, only: int,
             report_unsupported(&p.a, lw.bad_node)
         return lw
     lw.emit_glue(t, g)
+    object_stage("lower")
     lw.optimize_module()
+    object_stage("optimize")
     return lw
 
 # The module of `src` lowered and optimized, not yet generated; `bad` is set when the front

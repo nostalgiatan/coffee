@@ -32,10 +32,13 @@ trees: a `TypeRef` node covers the tokens of the type.
 
 The AST owns a `buf<u8>` copy of the source plus a zero sentinel. Use
 `byte_at(i)` for an integer byte or zero outside the source. The original
-`buf<int>` is available for lexing f-string expressions during parsing.
-`parse_program` releases it on completion, including after error recovery.
-For appended declarations only the new text is scanned. Interpolations
-in that text widen only their expression bytes. Each FStr stores its
+`buf<int>` is available for lexing f-string expressions when `new_ast`
+receives ownership of the source. `parse_program` releases it on completion,
+including after error recovery. The driver keeps the flattened source for
+specialization and uses `packed_ast` to avoid a second wide buffer. In this
+path and in appended declarations, only the bytes of each interpolated
+expression are widened. Token offsets and columns refer to the original text.
+Each FStr stores its
 interpolation token range in `[pa, pb)` for incremental dependency tracking.
 See [source byte tests](tests/test_source_bytes.cf).
 
