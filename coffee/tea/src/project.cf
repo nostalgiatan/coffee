@@ -10,64 +10,73 @@
 #     [test]
 #     include = ["kit"]               # more directories for the tests only
 #
-# Without a `[build]` or `[test]` list, the `[test] include` of the older `tea.toml` is used and
-# `tea` says so.
 
 class Project:
     name: Txt
     main: Txt
-    # ` -I 'dir'` for each include directory of the build
-    build_inc: Txt
-    # the same for the tests: the build's, then the `[test]` ones
-    test_inc: Txt
-    # true when the lists came from `tea.toml`
-    legacy: bool
+    # Raw directories in driver order, one per line. Quote only on dispatch.
+    inc: Txt
+    deps: Txt
+    bad: bool
+
+# Output paths also reach the driver's system linker. Keep the name a
+# single filename, with no shell quote or parent component.
+def output_name(n: &Txt) -> bool:
+    if n.n == 0 or n.is(".") or n.is("..") or not printable(n):
+        return False
+    for i in 0..n.n:
+        if n.b[i] == '/' or n.b[i] == 39:
+            return False
+    return True
+
+def project_includes(p: &mut Project, raw: &Txt) -> void:
+    let items = toml_items(raw)
+    let s = 0
+    for i in 0..items.n:
+        if items.b[i] == 10:
+            if i == s or not printable(&cut(&items, s, i)):
+                say("tea: expected a nonempty printable ASCII include path\n")
+                p.bad = True
+                return
+            s = i + 1
+    p.inc.put_all(&items)
 
 def add_inc_line(inc: &mut Txt, items: &Txt) -> void:
     let s = 0
     for i in 0..items.n:
         if items.b[i] == 10:
             inc.put(" -I '")
-            for k in s..i:
-                inc.put_byte(items.b[k])
+            quote_into(inc, &cut(items, s, i))
             inc.put("'")
             s = i + 1
 
-def load_project(warn: bool) -> Project:
-    let p = Project(name=new_txt(), main=txt_of("src/main.cf"), build_inc=new_txt(), test_inc=new_txt(), legacy=False)
+def load_project(tests: bool) -> Project:
+    let p = Project(name=new_txt(), main=txt_of("src/main.cf"), inc=new_txt(), deps=new_txt(), bad=False)
     let path = txt_of("coffee.toml")
     let t = read_file(&path)
-    let found = False
     if t.n > 0:
         let nm = toml_value(&t, "package", "name")
         if nm.n >= 0:
-            p.name = toml_items(&nm)
-            if p.name.n > 0:
-                p.name.n = p.name.n - 1
+            p.name = dep_string(&nm, 0, nm.n)
+            if not output_name(&p.name):
+                say("tea: coffee.toml: invalid [package] name\n")
+                p.bad = True
+                return p
         let mn = toml_value(&t, "build", "main")
         if mn.n >= 0:
-            let items = toml_items(&mn)
-            if items.n > 0:
-                p.main = cut(&items, 0, items.n - 1)
+            p.main = dep_string(&mn, 0, mn.n)
+            if p.main.n == 0 or p.main.b[0] == '-':
+                say("tea: coffee.toml: invalid [build] main\n")
+                p.bad = True
+                return p
         let bi = toml_value(&t, "build", "include")
         if bi.n >= 0:
-            add_inc_line(&mut p.build_inc, &toml_items(&bi))
-            found = True
-        p.test_inc.put_all(&p.build_inc)
+            project_includes(&mut p, &bi)
         let ti = toml_value(&t, "test", "include")
-        if ti.n >= 0:
-            add_inc_line(&mut p.test_inc, &toml_items(&ti))
-            found = True
-    if not found:
-        let old = txt_of("tea.toml")
-        let o = read_file(&old)
-        if o.n > 0:
-            let ti = toml_value(&o, "test", "include")
-            if ti.n >= 0:
-                add_inc_line(&mut p.test_inc, &toml_items(&ti))
-                p.legacy = True
-                if warn:
-                    say("tea: reading the include list of tea.toml; move it to [build] include in coffee.toml\n")
+        if tests and ti.n >= 0:
+            project_includes(&mut p, &ti)
+    if t.n > 0 and not p.bad:
+        p.bad = not resolve_dependencies(&mut p, &t, tests)
     if p.name.n == 0:
         p.name = txt_of("a.out")
     return p

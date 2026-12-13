@@ -1,0 +1,30 @@
+from std.strings import split_lines, join, bytes_equal
+from std.fs import write_file, read_lines
+from std.io import IoCode
+from std import eprintln
+
+def unexpected_lines(err: Error) -> int:
+    eprintln(clone err.note)
+    return 5
+
+@catch(unexpected_lines)
+def main() -> int:
+    let empty = split_lines("")
+    let blanks = split_lines("\n\r\n")
+    if empty.length() != 0 or blanks.length() != 2 or join(&blanks, "|") != "|":
+        return 1
+    let mixed = split_lines("a\rb\r\n\n目录\nx\r")
+    if mixed.length() != 4 or join(&mixed, "|") != "a\rb||目录|x\r":
+        return 2
+    write_file("lines.txt", "a\0b\r\n\nc\n")
+    let lines = read_lines("lines.txt")
+    let text = join(&lines, "|")
+    if lines.length() != 3 or not bytes_equal(&text, "a\0b||c"):
+        return 3
+    try:
+        let missing = read_lines("lines.txt/missing")
+        return 4
+    except Error as err:
+        if err.code != int(IoCode.Open) or err.note != "cannot open for read: lines.txt/missing":
+            return 4
+    return 0

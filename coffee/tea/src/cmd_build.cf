@@ -1,8 +1,8 @@
 # `tea build` and `tea run`: compile the entry of `coffee.toml` (`[build] main`, default
 # `src/main.cf`) with `coffee2` into `target/build/<package name>`; `run` then starts it.
 #
-#     tea build [-O0..-O3] [-I dir]... [--compiler path] [--whole] [--debug]
-#     tea run   [-O0..-O3] [-I dir]... [--compiler path] [--whole] [--debug] [-- program arguments...]
+#     tea build [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug]
+#     tea run   [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug] [-- program arguments...]
 #
 # The build is incremental: one object per source file in `target/obj`, rebuilt only when it or the
 # interface of another file changed. `--whole` makes one object for the program instead.
@@ -16,6 +16,7 @@ class Build:
     inc: Txt
     # ` -O1` or empty
     level: Txt
+    jobs: int
     # the program's arguments, each ` 'word'`
     args: Txt
     # true: one object for the whole program, no cache
@@ -24,7 +25,7 @@ class Build:
     bad: int
 
 def parse_build(a: &Args) -> Build:
-    let b = Build(compiler=txt_of("coffee2"), inc=new_txt(), level=new_txt(), args=new_txt(), whole=False, debug=False, bad=0)
+    let b = Build(compiler=txt_of("coffee2"), inc=new_txt(), level=new_txt(), jobs=0, args=new_txt(), whole=False, debug=False, bad=0)
     let i = 2
     let rest = False
     while i < a.n:
@@ -38,9 +39,15 @@ def parse_build(a: &Args) -> Build:
         elif w.is("-I") and i + 1 < a.n:
             let d = a.get(i + 1)
             b.inc.put(" -I '")
-            b.inc.put_all(&d)
+            quote_into(&mut b.inc, &d)
             b.inc.put("'")
             i = i + 1
+        elif w.is("-j") and i + 1 < a.n:
+            b.jobs = parse_int(&a.get(i + 1))
+            if b.jobs < 1:
+                say("tea: -j wants a positive number\n")
+                b.bad = 1
+            i += 1
         elif w.is("--debug"):
             b.debug = True
         elif w.is("--whole"):
@@ -59,14 +66,6 @@ def parse_build(a: &Args) -> Build:
         b.level = txt_of(" -O0")
     return b
 
-# `w` with each `'` written as `'\''`, to sit between single quotes in a shell command.
-def quote_into(out: &mut Txt, w: &Txt) -> void:
-    for i in 0..w.n:
-        if w.b[i] == '\'':
-            out.put("'\\''")
-        else:
-            out.put_byte(w.b[i])
-
 # target/build/<name>
 def program_path(b: &Build, pr: &Project) -> Txt:
     let p = txt_of("target/build/")
@@ -83,13 +82,16 @@ def build_program(b: &Build, pr: &Project) -> int:
         system("mkdir -p target/build")
     let out = program_path(b, pr)
     let c = txt_of("'")
-    c.put_all(&b.compiler)
+    quote_into(&mut c, &b.compiler)
     c.put("' '")
-    c.put_all(&pr.main)
+    quote_into(&mut c, &pr.main)
     c.put("'")
     c.put_all(&b.inc)
-    c.put_all(&pr.build_inc)
+    add_inc_line(&mut c, &pr.inc)
     c.put_all(&b.level)
+    if b.jobs > 0:
+        c.put(" -j ")
+        c.put_int(b.jobs)
     if b.debug:
         c.put(" -g")
     else:
@@ -100,7 +102,7 @@ def build_program(b: &Build, pr: &Project) -> int:
         else:
             c.put(" --incremental target/obj")
     c.put(" -o '")
-    c.put_all(&out)
+    quote_into(&mut c, &out)
     c.put("'")
     if system(txt_str(&c)) != 0:
         say("tea: build failed\n")
@@ -112,20 +114,24 @@ def run_build(a: &Args) -> int:
     let b = parse_build(a)
     if b.bad > 0:
         return 2
-    let pr = load_project(True)
+    let pr = load_project(False)
+    if pr.bad:
+        return 1
     return build_program(&b, &pr)
 
 def run_run(a: &Args) -> int:
     let b = parse_build(a)
     if b.bad > 0:
         return 2
-    let pr = load_project(True)
+    let pr = load_project(False)
+    if pr.bad:
+        return 1
     if build_program(&b, &pr) != 0:
         return 1
     let c = txt_of("'")
-    c.put_all(&program_path(&b, &pr))
+    quote_into(&mut c, &program_path(&b, &pr))
     c.put("'")
     c.put_all(&b.args)
     fflush(0)
-    let st = system(txt_str(&c))
+    let st = system(command_text(&c))
     return (st >> 8) & 255

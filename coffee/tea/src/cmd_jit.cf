@@ -6,15 +6,14 @@
 # `--target name` makes the `.cir` for that machine and tells `cfjit` (built for it) to load it; `--runner cmd`
 # puts a command in front of `cfjit` (`qemu-aarch64`).
 #
-# Without a file the entry of `coffee.toml` is used. The `.cir` is made again only when the
-# compiler or a `.cf` file of the entry's directory or of an include directory is newer than it.
+# Without a file the entry of coffee.toml is used. See jit_inputs for cache validation.
 from libc import system, fflush of c
 
 class Jit:
     compiler: Txt
     jit: Txt
     file: Txt
-    # ` -I 'dir'` for each directory given on the command line
+    # One path per line, in command-line order
     inc: Txt
     run: bool
     # ` --target=name` for the compiler and the JIT, and the command that runs the JIT
@@ -31,9 +30,8 @@ def parse_jit(a: &Args) -> Jit:
             break
         elif w.is("-I") and i + 1 < a.n:
             let d = a.get(i + 1)
-            j.inc.put(" -I '")
             j.inc.put_all(&d)
-            j.inc.put("'")
+            j.inc.put_byte(10)
             i = i + 1
         elif w.is("--compiler") and i + 1 < a.n:
             j.compiler = a.get(i + 1)
@@ -44,7 +42,7 @@ def parse_jit(a: &Args) -> Jit:
         elif w.is("--target") and i + 1 < a.n:
             let t = a.get(i + 1)
             j.target.put(" --target='")
-            j.target.put_all(&t)
+            quote_into(&mut j.target, &t)
             j.target.put("'")
             i = i + 1
         elif w.is("--runner") and i + 1 < a.n:
@@ -60,31 +58,16 @@ def parse_jit(a: &Args) -> Jit:
         i = i + 1
     return j
 
-# The directories named in ` -I 'a' -I 'b'`, as `'a' 'b'`.
-def dirs_of(inc: &Txt) -> Txt:
-    let out = new_txt()
-    let i = 0
-    while i + 5 < inc.n:
-        if inc.b[i] == ' ' and inc.b[i + 1] == '-' and inc.b[i + 2] == 'I' and inc.b[i + 3] == ' ' and inc.b[i + 4] == '\'':
-            let s = i + 4
-            let e = s + 1
-            while e < inc.n and inc.b[e] != '\'':
-                e = e + 1
-            out.put_byte(' ')
-            for k in s..e + 1:
-                out.put_byte(inc.b[k])
-            i = e
-        i = i + 1
-    return out
-
 # The directory part of `f`, `.` when it has none.
 def dir_part(f: &Txt) -> Txt:
-    let hi = 0
+    let hi = -1
     for i in 0..f.n:
         if f.b[i] == '/':
             hi = i
-    if hi == 0:
+    if hi < 0:
         return txt_of(".")
+    if hi == 0:
+        return txt_of("/")
     return cut(f, 0, hi)
 
 def run_jit(a: &Args) -> int:
@@ -92,54 +75,51 @@ def run_jit(a: &Args) -> int:
     if j.bad > 0:
         return 2
     let pr = load_project(False)
+    if pr.bad:
+        return 1
     if j.file.n == 0:
         j.file = clone pr.main
     let cir = txt_of("target/jit/")
     cir.put_all(&stem_of(&j.file))
     cir.put(".cir")
     let inc = copy_txt(&j.inc)
-    inc.put_all(&pr.build_inc)
-    # stale: no .cir, or the compiler or some source is newer
-    let dirs = dirs_of(&inc)
-    let chk = txt_of("test ! -f '")
-    chk.put_all(&cir)
-    chk.put("' || [ \"$(command -v '")
-    chk.put_all(&j.compiler)
-    chk.put("')\" -nt '")
-    chk.put_all(&cir)
-    chk.put("' ] || [ -n \"$(find '")
-    chk.put_all(&dir_part(&j.file))
-    chk.put("'")
-    chk.put_all(&dirs)
-    chk.put(" -name '*.cf' -newer '")
-    chk.put_all(&cir)
-    chk.put("' 2>/dev/null | head -1)\" ]")
-    if system(txt_str(&chk)) == 0:
-        system("mkdir -p target/jit")
-        let c = txt_of("'")
-        c.put_all(&j.compiler)
-        c.put("' '")
-        c.put_all(&j.file)
-        c.put("'")
-        c.put_all(&inc)
-        c.put_all(&j.target)
-        c.put(" --emit-cir -o '")
-        c.put_all(&cir)
-        c.put("'")
-        if system(txt_str(&c)) != 0:
+    inc.put_all(&pr.inc)
+    if system("mkdir -p target/jit") != 0:
+        return 1
+    let c = new_txt()
+    quoted(&mut c, &j.compiler)
+    c.put(" ")
+    quoted(&mut c, &j.file)
+    add_inc_line(&mut c, &inc)
+    c.put_all(&j.target)
+    c.put(" -j 1 --emit-cir -o ")
+    quoted(&mut c, &cir)
+    let stamp = copy_txt(&cir)
+    stamp.put(".inputs")
+    let inputs = jit_inputs(&j.compiler, &j.file, &inc, &c, &cir)
+    let previous = read_file(&stamp)
+    if inputs.n == 0 or previous.n <= 0 or not previous.same(&jit_record(&inputs, &cir)):
+        remove_file(&stamp)
+        remove_file(&cir)
+        let check = txt_of("test -s ")
+        quoted(&mut check, &cir)
+        if system(command_text(&c)) != 0 or system(command_text(&check)) != 0:
             say("tea: build failed\n")
             fflush(0)
             return 1
+        let record = jit_record(&inputs, &cir)
+        if record.n > 0:
+            write_file(&stamp, &record)
     if not j.run:
         return 0
     let r = new_txt()
     if j.runner.n > 0:
-        r.put_all(&j.runner)
+        quoted(&mut r, &j.runner)
         r.put(" ")
     r.put("'")
-    r.put_all(&j.jit)
+    quote_into(&mut r, &j.jit)
     r.put("' '")
-    r.put_all(&cir)
+    quote_into(&mut r, &cir)
     r.put("' --cache")
     r.put_all(&j.target)
     let rest = False
@@ -152,5 +132,5 @@ def run_jit(a: &Args) -> int:
         elif w.is("--"):
             rest = True
     fflush(0)
-    let st = system(txt_str(&r))
+    let st = system(command_text(&r))
     return (st >> 8) & 255

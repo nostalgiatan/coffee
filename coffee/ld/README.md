@@ -82,6 +82,6 @@ With the environment above, run from the repository root.
 (cd coffee/ld && tea test --compiler "$W/coffee2" -j 1)
 ```
 
-The test include paths still come from [tea.toml](tea.toml). Tests cover object
+The test include paths come from [coffee.toml](coffee.toml). Tests cover object
 and archive handling, relocation at different bases, section collection and
 the exit status of linked programs.

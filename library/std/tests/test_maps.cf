@@ -1,0 +1,56 @@
+from std.maps import StrMap
+from std.strings import bytes_equal
+
+def main() -> int:
+    let m = StrMap.new()
+    if m.length() != 0 or m.get("x") != "" or m.contains("x") or m.remove("x"):
+        return 1
+    if not m.put("", "") or m.get_or("", "?") != "" or m.get_or("x", "?") != "?":
+        return 2
+    # a, i and q collide at capacity 8. Removing the first must not
+    # hide the last or allow two copies of it on replacement.
+    m.put("a", "1")
+    m.put("i", "2")
+    m.put("q", "3")
+    if not m.remove("a") or m.remove("a") or m.get("q") != "3":
+        return 3
+    if m.put("q", "new") or m.length() != 3 or m.get("q") != "new":
+        return 4
+    m.put("x\0a", "one\0a")
+    m.put("x\0b", "two\0b")
+    m.put("目录", "咖啡")
+    for i in 0..1000:
+        let k = f"key{i}"
+        let v = f"value{i}"
+        if not m.put(&k, &v):
+            return 5
+    if m.length() != 1006 or m.get("目录") != "咖啡" or not m.contains(""):
+        return 6
+    let a = m.get("x\0a")
+    let b = m.get("x\0b")
+    if not bytes_equal(&a, "one\0a") or not bytes_equal(&b, "two\0b"):
+        return 7
+    let names = m.keys()
+    let saved = clone m
+    let previous = m.get("key1")
+    if m.put("key1", "changed") or previous != "value1" or saved.get("key1") != "value1":
+        return 13
+    let seen = StrMap.new()
+    m.clear()
+    if m.length() != 0 or m.contains("") or names.length() != 1006:
+        return 8
+    for i in 0..names.length():
+        let k = names.get(i)
+        if not saved.contains(&k) or not seen.put(&k, ""):
+            return 9
+    for i in 0..1000:
+        let key = f"key{i}"
+        if saved.get(&key) != f"value{i}" or not saved.remove(&key):
+            return 10
+        if not m.put(&key, "temp") or not m.remove(&key):
+            return 11
+    if saved.length() != 6 or m.length() != 0:
+        return 12
+    if not m.put("reused", "ok") or m.get("reused") != "ok":
+        return 14
+    return 0

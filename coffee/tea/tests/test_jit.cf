@@ -24,17 +24,25 @@ def main() -> int:
     m = m + expect(1, (st >> 8) & 255, 42)
     m = m + expect(2, system("test -f jproj/target/jit/main.cir"), 0)
     # nothing changed: the same file stays
-    system("cd jproj && cp target/jit/main.cir first.cir && sleep 1 && tea jit > /dev/null 2>&1")
-    m = m + expect(3, system("test ! target/jit/main.cir -nt jproj/first.cir"), 0)
-    # a source changed: made again, with the new result
-    system("sleep 1")
+    m += expect(3, system("cd jproj && touch -t 200001010000 target/jit/main.cir && cp -p target/jit/main.cir first.cir && tea jit --no-run && test ! target/jit/main.cir -nt first.cir"), 0)
+    # Same length, older mtime, different content.
     write_file(&txt_of("jproj/lib/two.cf"), &txt_of("def two() -> int:\n    return 3\n"))
+    m += expect(7, system("cd jproj && touch -r first.cir lib/two.cf"), 0)
     st = system("cd jproj && tea jit > jit.log 2>&1")
     m = m + expect(4, (st >> 8) & 255, 43)
     # arguments after -- are not options of tea
     st = system("cd jproj && tea jit --no-run -- x > jit.log 2>&1")
     m = m + expect(5, (st >> 8) & 255, 0)
+    write_file(&txt_of("jproj/target/jit/main.cir"), &txt_of("broken"))
+    m += expect(8, system("cd jproj && tea jit"), 43 * 256)
+    write_file(&txt_of("jproj/src/two.cf"), &txt_of("def two() -> int:\n    return 5\n"))
+    m += expect(9, system("cd jproj && touch -r first.cir src/two.cf src && tea jit"), 45 * 256)
+    remove_file(&txt_of("jproj/src/two.cf"))
+    m += expect(10, system("cd jproj && touch -r first.cir src && tea jit"), 43 * 256)
+    m += expect(11, system("cd jproj && tea jit --no-run --target aarch64"), 0)
+    m += expect(12, system("cd jproj && tea jit"), 43 * 256)
     write_file(&txt_of("jproj/src/main.cf"), &txt_of("def main() -> int:\n    return nope()\n"))
     st = system("cd jproj && tea jit > bad.log 2>&1")
     m = m + expect(6, (st >> 8) & 255, 1)
+    m += expect(13, system("test ! -e jproj/target/jit/main.cir.inputs"), 0)
     return m

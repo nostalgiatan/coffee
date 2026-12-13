@@ -22,20 +22,12 @@ class Plan:
 
     def add_inc(mut self, d: &Txt) -> void:
         self.inc.put(" -I '")
-        self.inc.put_all(d)
+        quote_into(&mut self.inc, d)
         self.inc.put("'")
 
     def add_file(mut self, f: &Txt) -> void:
         self.files.put_all(f)
         self.files.put_byte(10)
-
-def parse_int(w: &Txt) -> int:
-    let v = 0
-    for i in 0..w.n:
-        if w.b[i] < 48 or w.b[i] > 57:
-            return 0 - 1
-        v = v * 10 + w.b[i] - 48
-    return v
 
 def ends_with(w: &Txt, tail: &str) -> bool:
     if w.n < len(tail):
@@ -94,29 +86,32 @@ def dir_of_test(stem: &Txt) -> Txt:
 # Compiles and runs one test; the result is left in `<dir>/status`: `compile` or the exit code.
 def run_one(p: &Plan) -> int:
     let stem = stem_of(&p.one)
+    if not output_name(&stem):
+        say("tea: invalid test output name\n")
+        return 1
     let d = dir_of_test(&stem)
     let cmd = txt_of("mkdir -p '")
-    cmd.put_all(&d)
+    quote_into(&mut cmd, &d)
     cmd.put("'")
     system(txt_str(&cmd))
     let status = copy_txt(&d)
     status.put("/status")
     let c = txt_of("'")
-    c.put_all(&p.compiler)
+    quote_into(&mut c, &p.compiler)
     c.put("' '")
-    c.put_all(&p.one)
-    c.put("' --verify")
+    quote_into(&mut c, &p.one)
+    c.put("' --verify -j 1")
     c.put_all(&p.inc)
     c.put(" -o '")
-    c.put_all(&d)
+    quote_into(&mut c, &d)
     c.put("/bin' > '")
-    c.put_all(&d)
+    quote_into(&mut c, &d)
     c.put("/compile.log' 2>&1")
     if system(txt_str(&c)) != 0:
         write_file(&status, &txt_of("compile"))
         return 0
     let r = txt_of("cd '")
-    r.put_all(&d)
+    quote_into(&mut r, &d)
     r.put("' && timeout 600 ./bin > run.log 2>&1")
     let st = system(txt_str(&r))
     let code = new_txt()
@@ -125,20 +120,20 @@ def run_one(p: &Plan) -> int:
     return 0
 
 # Starts `tea test --one` for every listed file, `jobs` at a time.
-def run_all(p: &Plan, me: &Txt) -> void:
+def run_all(p: &Plan, me: &Txt) -> bool:
     system("mkdir -p target/test")
     let list = txt_of("target/test/list")
     write_file(&list, &p.files)
     let c = txt_of("xargs -P ")
     c.put_int(p.jobs)
-    c.put(" -I{} '")
-    c.put_all(me)
-    c.put("' test --one {} --compiler '")
-    c.put_all(&p.compiler)
+    c.put(" -d '\\n' -n 1 '")
+    quote_into(&mut c, me)
+    c.put("' test --compiler '")
+    quote_into(&mut c, &p.compiler)
     c.put("'")
     c.put_all(&p.inc)
-    c.put(" < target/test/list")
-    system(txt_str(&c))
+    c.put(" --one < target/test/list")
+    return system(txt_str(&c)) == 0
 
 # Prints the line of each test and, for a failure, the end of its log. Returns the failures.
 def report(p: &Plan) -> int:
@@ -172,7 +167,7 @@ def report(p: &Plan) -> int:
             log.put("/run.log")
         fflush(0)
         let tail = txt_of("tail -n 30 '")
-        tail.put_all(&log)
+        quote_into(&mut tail, &log)
         tail.put("'")
         system(txt_str(&tail))
     if failed == 0:
@@ -186,10 +181,12 @@ def run_test(a: &Args) -> int:
     let p = parse_plan(a)
     if p.bad > 0:
         return 2
-    let pr = load_project(p.one.n == 0)
-    p.inc.put_all(&pr.test_inc)
     if p.one.n > 0:
         return run_one(&p)
+    let pr = load_project(True)
+    if pr.bad:
+        return 1
+    add_inc_line(&mut p.inc, &pr.inc)
     if p.files.n == 0:
         system("mkdir -p target/test && ls tests/*.cf > target/test/list 2>/dev/null")
         let list = txt_of("target/test/list")
@@ -198,7 +195,9 @@ def run_test(a: &Args) -> int:
             say("tea: no tests in tests/\n")
             return 1
     let me = a.get(0)
-    run_all(&p, &me)
+    if not run_all(&p, &me):
+        say("tea: failed to dispatch tests\n")
+        return 1
     if report(&p) > 0:
         return 1
     return 0

@@ -1,0 +1,158 @@
+# End-to-end tests run with the newly built tea first on PATH.
+from say import *
+from txt import *
+from files import *
+from cstr import *
+from args import *
+from libc import system of c
+
+def put(path: &str, data: str) -> void:
+    write_file(&txt_of(path), &txt_of(&data))
+
+def check(id: int, command: &str, want: int) -> int:
+    let cmd = txt_of("cd app && tea ")
+    cmd.put(command)
+    cmd.put(" > check.log 2>&1")
+    let status = system(command_text(&cmd))
+    if status == want * 256:
+        return 0
+    let log = read_file(&txt_of("app/check.log"))
+    say(f"#{id} tea {command}: status {status}, expected exit {want}\n{txt_str(&log)}\n")
+    return 1
+
+def listing(id: int, want: str) -> int:
+    let log = read_file(&txt_of("app/check.log"))
+    if log.is(&want):
+        return 0
+    say(f"#{id}: unexpected output: {txt_str(&log)}\n")
+    return 1
+
+def main() -> int:
+    # Re-enter this Coffee test as the profiler to inspect actual argv.
+    let a = read_args()
+    if a.n > 1:
+        if a.n != 12 or not a.is(4, "3; x") or not a.is(6, "a'b"):
+            return 51
+        if not a.is(8, "./target/prof/it's [ok") or not a.is(9, "") or not a.is(10, "a'b") or not a.is(11, "咖啡"):
+            return 52
+        return 0
+    if system("mkdir -p app/src app/tests left/src right/src 'core #1'/src core2/src \"dev's kit\"/src empty") != 0:
+        return 1
+    let manifest = "[package]\nname = \"app\"\n[dependencies]\nleft = \"../left\" # first\nright = \"../right\"\n"
+    let dev = "[test-dependencies]\nkit = \"../dev's kit\"\n"
+    let core = "[package]\nname = \"core\"\n"
+    let left = "[package]\nname = \"left\"\n[dependencies]\ncore = \"../core #1\"\n"
+    put("app/coffee.toml", manifest + dev)
+    put("left/coffee.toml", left + "[test-dependencies]\nunused = \"../missing\"\n")
+    put("right/coffee.toml", "[package]\r\nname = \"right\"\r\n[dependencies]\r\ncore = \".././core #1\"\r\n")
+    put("core #1/coffee.toml", core)
+    put("core2/coffee.toml", core)
+    put("dev's kit/coffee.toml", "[package]\nname = \"kit\"\n")
+    put("empty/coffee.toml", "[package]\nname = \"empty\"\n")
+    put("core #1/src/base.cf", "def base() -> int:\n    return 20\n")
+    put("core2/src/base.cf", "def base() -> int:\n    return 21\n")
+    put("left/src/left.cf", "from base import base\ndef lhs() -> int:\n    return base() + 1\n")
+    put("right/src/right.cf", "from base import base\ndef rhs() -> int:\n    return base() + 1\n")
+    put("dev's kit/src/kit.cf", "def expected() -> int:\n    return 42\n")
+    let entry = "from left import lhs\nfrom right import rhs\ndef main() -> int:\n    return lhs() + rhs()\n"
+    put("app/src/main.cf", entry)
+    put("app/tests/one.cf", "from left import lhs\nfrom right import rhs\nfrom kit import expected\ndef main() -> int:\n    return lhs() + rhs() - expected()\n")
+    let m = check(1, "deps", 0)
+    let order = "left -> ../left/src\ncore -> ../left/../core #1/src\nright -> ../right/src\n"
+    m += listing(2, order)
+    m += check(3, "deps --test", 0)
+    m += listing(4, order + "kit -> ../dev's kit/src\n")
+    m += check(5, "run --debug -j 1", 42)
+    m += check(6, "test -j 1", 0)
+    m += check(7, "jit", 42)
+    # Change only the manifest. The new source predates the cached IR.
+    put("right/coffee.toml", "[package]\nname = \"right\"\n")
+    put("left/coffee.toml", "[package]\nname = \"left\"\n[dependencies]\ncore = \"../core2\"\n")
+    m += check(8, "jit", 44)
+    m += check(9, "run --debug -j 1", 44)
+    put("core2/src/base.cf", "def base() -> int:\n    return 22\n")
+    if system("touch -t 200001010000 core2/src/base.cf") != 0:
+        return 1
+    m += check(42, "run --debug -j 1", 46)
+    m += check(43, "jit", 46)
+    put("app/src/main.cf", "from kit import expected\ndef main() -> int:\n    return expected()\n")
+    m += check(10, "build --debug -j 1", 1)
+    put("app/src/main.cf", entry)
+    put("app/coffee.toml", manifest + "[test-dependencies]\nkit = \"missing\"\n")
+    m += check(11, "build --debug -j 1", 0)
+    m += check(12, "test -j 1", 1)
+    m += listing(13, "tea: cannot read missing/coffee.toml for kit\n")
+    put("app/coffee.toml", manifest + "core = \"../core #1\"\n")
+    m += check(14, "deps", 1)
+    m += listing(15, "tea: conflicting paths for core: ../left/../core2 and ../core #1\n")
+    put("app/coffee.toml", manifest)
+    put("left/coffee.toml", left + "app = \"../app\"\n")
+    m += check(16, "run --debug -j 1", 1)
+    m += listing(17, "tea: dependency cycle at app (../left/../app)\n")
+    put("app/coffee.toml", "[dependencies]\nwrong = \"../right\"\n")
+    m += check(18, "deps", 1)
+    m += listing(19, "tea: expected [package] name = \"wrong\" in ../right/coffee.toml\n")
+    put("app/coffee.toml", "[dependencies]\nempty = \"../empty\"\n")
+    m += check(20, "prof", 1)
+    m += listing(21, "tea: missing source directory ../empty/src for empty\n")
+    put("app/coffee.toml", "[dependencies]\nright = \"../right\"\nright = \"../right\"\n")
+    m += check(22, "deps", 1)
+    m += listing(23, "tea: ./coffee.toml:3: duplicate dependency right\n")
+    put("app/coffee.toml", "[dependencies]\nright = \"../right\" + \"more\"\n")
+    m += check(24, "jit --no-run", 1)
+    m += listing(25, "tea: ./coffee.toml:2: expected name = \"local path\" in [dependencies]\n")
+    m += check(26, "deps --unknown", 2)
+    m += check(27, "build -j 0", 2)
+    m += check(28, "run -j many", 2)
+
+    # Grow both the node table and the per-manifest key table. A symlink
+    # to a previously resolved package still names the same project.
+    if system("ln -sfn right right-link") != 0:
+        return 1
+    let wide = "[dependencies]\n"
+    for i in 0..12:
+        let cmd = f"mkdir -p p{i}/src"
+        if system(cmd) != 0:
+            return 1
+        let file = f"p{i}/coffee.toml"
+        put(&file, f"[package]\nname = \"p{i}\"\n")
+        wide += f"p{i} = \"../p{i}\"\n"
+    put("p0/coffee.toml", "[package]\nname = \"p0\"\n[dependencies]\nright = \"../right-link\"\n")
+    put("app/coffee.toml", wide + "right = \"../right\"\n")
+    m += check(29, "deps", 0)
+    let found = read_file(&txt_of("app/check.log"))
+    let count = 0
+    for i in 0..found.n:
+        if found.b[i] == 10:
+            count += 1
+    if count != 13:
+        return 1
+    m += check(30, "build -j 2147483648", 2)
+    put("app/coffee.toml", "[dependencies]\nright = \"../right\"\n[dependencies]\n")
+    m += check(31, "deps", 1)
+    m += listing(32, "tea: ./coffee.toml:3: duplicate [dependencies] header\n")
+    put("app/coffee.toml", "[dependencies # unclosed\nright = \"../right\"\n")
+    m += check(33, "deps", 1)
+    m += listing(34, "tea: ./coffee.toml:1: invalid [dependencies] header\n")
+    put("app/coffee.toml", "[package]\nname = \"../oops\"\n")
+    m += check(35, "build -j 1", 1)
+    m += listing(36, "tea: coffee.toml: invalid [package] name\n")
+    put("app/coffee.toml", "[ dependencies ]\nright = \"../right\"\n")
+    put("right/coffee.toml", "[package]\nname = \"right\"\n[dependencies]\nright = \"../right-link\"\n")
+    m += check(37, "deps", 1)
+    m += listing(38, "tea: dependency cycle at right (../right/../right-link)\n")
+    # Both tool and source paths contain shell punctuation. The driver
+    # also sees the apostrophe in the resolved -I path.
+    put("app/coffee.toml", "[build]\nmain = \"src/it's [ok.cf\"\n[dependencies]\nkit = \"../dev's kit\"\n")
+    put("app/src/it's [ok.cf", "from kit import expected\ndef main() -> int:\n    return expected()\n")
+    if system("cd app && ln -sfn \"$(command -v coffee2)\" \"tool's cc\" && ln -sfn \"$(command -v cfjit)\" \"tool's jit\"") != 0:
+        return 1
+    m += check(39, "run --debug -j 1 --compiler \"./tool's cc\"", 42)
+    m += check(40, "jit --compiler \"./tool's cc\" --jit \"./tool's jit\"", 42)
+    if system("ln -sfn ../bin \"app/tool's prof\"") != 0:
+        return 1
+    m += check(41, "prof --compiler \"./tool's cc\" --prof \"./tool's prof\" --top \"3; x\" --folded \"a'b\" -- '' \"a'b\" 咖啡", 0)
+    if system("ln -sfn ../bin \"app/tool's cc\"") != 0:
+        return 1
+    m += check(44, "jit --no-run --compiler \"./tool's cc\"", 1)
+    return m

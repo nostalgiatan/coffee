@@ -1,0 +1,193 @@
+# A dependency exports its src directory, never its private build/test flags.
+# Resolve names in declaration order, marking the active DFS path for cycles.
+from libc import system of c
+
+class LocalPackage:
+    name: Txt
+    dir: Txt
+    active: bool
+
+class Dependencies:
+    packages: buf<LocalPackage>
+    count: int
+    inc: Txt
+    listing: Txt
+
+def dep_join(base: &Txt, path: &Txt) -> Txt:
+    if base.is(".") or (path.n > 0 and path.b[0] == '/'):
+        return copy_txt(path)
+    let out = copy_txt(base)
+    if out.n > 0 and out.b[out.n - 1] != '/':
+        out.put("/")
+    out.put_all(path)
+    return out
+
+# Repeated paths can include .. or symlinks. Compare the actual directories
+# without rewriting any components that affect filesystem lookup.
+def same_dir(a: &Txt, b: &Txt) -> bool:
+    if a.same(b):
+        return True
+    let cmd = txt_of("test '")
+    quote_into(&mut cmd, a)
+    cmd.put("' -ef '")
+    quote_into(&mut cmd, b)
+    cmd.put("'")
+    return system(txt_str(&cmd)) == 0
+
+def dep_space(t: &Txt, start: int, end: int) -> int:
+    let i = start
+    while i < end and (t.b[i] == 32 or t.b[i] == 9 or t.b[i] == 13):
+        i += 1
+    return i
+
+def dep_key(c: int) -> bool:
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '-' or c == '_'
+
+# One double-quoted, nonempty, printable path. The driver's Txt -> str
+# conversion would silently replace non-ASCII bytes with question marks.
+def dep_string(t: &Txt, start: int, end: int) -> Txt:
+    let lo = dep_space(t, start, end)
+    if lo == end or t.b[lo] != '"':
+        return new_txt()
+    lo += 1
+    let i = lo
+    while i < end and t.b[i] != '"':
+        if t.b[i] < 32 or t.b[i] > 126 or t.b[i] == 92:
+            return new_txt()
+        i += 1
+    if i == end:
+        return new_txt()
+    let after = dep_space(t, i + 1, end)
+    if after < end and t.b[after] != '#':
+        return new_txt()
+    return cut(t, lo, i)
+
+def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, depth: int) -> bool:
+    for i in 0..g.count:
+        if g.packages[i].name.same(name):
+            let first = txt_str(&g.packages[i].dir)
+            if not same_dir(&g.packages[i].dir, dir):
+                say(f"tea: conflicting paths for {txt_str(name)}: {first} and {txt_str(dir)}\n")
+                return False
+            if g.packages[i].active:
+                say(f"tea: dependency cycle at {txt_str(name)} ({txt_str(dir)})\n")
+                return False
+            return True
+    if depth > 64:
+        say(f"tea: dependency depth exceeds 64 at {txt_str(dir)}\n")
+        return False
+    let file = dep_join(dir, &txt_of("coffee.toml"))
+    let doc = read_file(&file)
+    if doc.n < 0:
+        say(f"tea: cannot read {txt_str(&file)} for {txt_str(name)}\n")
+        return False
+    let raw = toml_value(&doc, "package", "name")
+    if raw.n < 0 or not dep_string(&raw, 0, raw.n).same(name):
+        say(f"tea: expected [package] name = \"{txt_str(name)}\" in {txt_str(&file)}\n")
+        return False
+    let src = dep_join(dir, &txt_of("src"))
+    let check = txt_of("test -d '")
+    quote_into(&mut check, &src)
+    check.put("'")
+    if system(txt_str(&check)) != 0:
+        say(f"tea: missing source directory {txt_str(&src)} for {txt_str(name)}\n")
+        return False
+    let index = g.count
+    if index == len(g.packages):
+        g.packages = buf_resize(g.packages, index * 2)
+    g.packages[index] = LocalPackage(name=copy_txt(name), dir=copy_txt(dir), active=True)
+    g.count += 1
+    g.inc.put_all(&src)
+    g.inc.put_byte(10)
+    g.listing.put_all(name)
+    g.listing.put(" -> ")
+    g.listing.put_all(&src)
+    g.listing.put_byte(10)
+    if not resolve_section(g, dir, &doc, "dependencies", depth):
+        return False
+    g.packages[index].active = False
+    return True
+
+# [dependencies] and the root's [test-dependencies] consist solely of
+# bare-name = "directory" entries. Reject malformed entries before compiling.
+def resolve_section(g: &mut Dependencies, dir: &Txt, doc: &Txt, section: &str, depth: int) -> bool:
+    let active = False
+    let declared = False
+    let seen = new_buf(Txt, 8)
+    let count = 0
+    let start = 0
+    let line = 0
+    for end in 0..doc.n + 1:
+        if end < doc.n and doc.b[end] != 10:
+            continue
+        line += 1
+        let lo = dep_space(doc, start, end)
+        start = end + 1
+        if lo == end or doc.b[lo] == '#':
+            continue
+        if doc.b[lo] == '[':
+            let hi = lo + 1
+            while hi < end and doc.b[hi] != ']':
+                hi += 1
+            let begin = dep_space(doc, lo + 1, hi)
+            let stop = begin
+            while stop < hi and dep_key(doc.b[stop]):
+                stop += 1
+            active = cut(doc, begin, stop).is(section)
+            if active:
+                let after = dep_space(doc, hi + 1, end)
+                if hi == end or dep_space(doc, stop, hi) != hi or (after < end and doc.b[after] != '#'):
+                    say(f"tea: {txt_str(dir)}/coffee.toml:{line}: invalid [{section}] header\n")
+                    return False
+                if declared:
+                    say(f"tea: {txt_str(dir)}/coffee.toml:{line}: duplicate [{section}] header\n")
+                    return False
+                declared = True
+            continue
+        if not active:
+            continue
+        let hi = lo
+        while hi < end and dep_key(doc.b[hi]):
+            hi += 1
+        let name = cut(doc, lo, hi)
+        let eq = dep_space(doc, hi, end)
+        let path = new_txt()
+        if eq < end and doc.b[eq] == '=':
+            path = dep_string(doc, eq + 1, end)
+        if name.n == 0 or path.n == 0:
+            say(f"tea: {txt_str(dir)}/coffee.toml:{line}: expected name = \"local path\" in [{section}]\n")
+            return False
+        for i in 0..count:
+            if seen[i].same(&name):
+                say(f"tea: {txt_str(dir)}/coffee.toml:{line}: duplicate dependency {txt_str(&name)}\n")
+                return False
+        if count == len(seen):
+            seen = buf_resize(seen, count * 2)
+        seen[count] = copy_txt(&name)
+        count += 1
+        let child = dep_join(dir, &path)
+        if not visit_package(g, &name, &child, depth + 1):
+            return False
+    return True
+
+def resolve_dependencies(p: &mut Project, doc: &Txt, tests: bool) -> bool:
+    let g = Dependencies(packages=new_buf(LocalPackage, 8), count=1, inc=new_txt(), listing=new_txt())
+    let root = txt_of(".")
+    g.packages[0] = LocalPackage(name=copy_txt(&p.name), dir=copy_txt(&root), active=True)
+    if not resolve_section(&mut g, &root, doc, "dependencies", 0):
+        return False
+    if tests and not resolve_section(&mut g, &root, doc, "test-dependencies", 0):
+        return False
+    p.inc.put_all(&g.inc)
+    p.deps.put_all(&g.listing)
+    return True
+
+def run_deps(a: &Args) -> int:
+    if a.n > 3 or (a.n == 3 and not a.is(2, "--test")):
+        say("usage: tea deps [--test]\n")
+        return 2
+    let pr = load_project(a.n == 3)
+    if pr.bad:
+        return 1
+    say(txt_str(&pr.deps))
+    return 0
