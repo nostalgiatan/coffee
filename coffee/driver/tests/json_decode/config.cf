@@ -1,0 +1,43 @@
+from std.json import Json as Codec, JsonCode
+
+class Endpoint:
+    host: str
+    port: int
+
+class Config:
+    server: Endpoint
+    enabled: bool
+    ratio: float
+
+let evaluations = 0
+
+def source() -> str:
+    evaluations += 1
+    return "{\"server\":{\"host\":\"localhost\",\"port\":8080},\"enabled\":true,\"ratio\":0.5}"
+
+# The decoder must use the reader belonging to Codec, even with a local clash.
+def json_field_str(text: &str, key: &str) -> str raises Error:
+    raise Error(90)
+
+def decode() -> Config raises Error:
+    return Codec.parse<Config>(source())?
+
+def main() -> int:
+    try:
+        let config = decode()
+        if evaluations != 1 or config.server.host != "localhost" or config.server.port != 8080:
+            return 1
+        if not config.enabled or config.ratio != 0.5:
+            return 2
+        let other = Codec.parse<Endpoint>("{\"host\":\"other\",\"port\":7}")
+        if other.port != 7:
+            return 3
+    except Error as err:
+        return 10 + err.code
+    try:
+        let bad = Codec.parse<Config>("{\"server\":{\"host\":\"ok\"}}")
+        return 4
+    except Error as err:
+        if err.code != int(JsonCode.Missing):
+            return 5
+    return 0

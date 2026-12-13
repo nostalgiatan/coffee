@@ -1,0 +1,69 @@
+# Run under tea with the driver being tested as coffee2 on PATH.
+use * in cstr
+use * in files
+use * in flat
+use system in libc of c
+
+def emit_decode(src: &str) -> int:
+    write_file(&txt_of("entry.cf"), &txt_of(src))
+    return system("coffee2 -j 1 entry.cf --emit-flat -o generated.cf > decoder.log 2>&1")
+
+def reject_decode(src: &str, reason: &str) -> int:
+    let program = "class Json:\n" + src
+    let rc = emit_decode(&program)
+    let log = read_file(&txt_of("decoder.log"))
+    if rc != 0 and find_in(&log, 0, log.n, "entry.cf:") >= 0 and find_in(&log, 0, log.n, "error: Json.parse:") >= 0 and find_in(&log, 0, log.n, reason) >= 0:
+        return 0
+    say(f"MISS {reason}\n{program}\n{txt_str(&log)}\n")
+    return 1
+
+def decode_symbols() -> int:
+    write_file(&txt_of("codec.cf"), &txt_of("class Json:\ndef json_field_int(text: &str, key: &str) -> int raises Error: return 42\n"))
+    write_file(&txt_of("model.cf"), &txt_of("class Config:\n    value: int\n"))
+    let src = "use Json in codec\nuse Config in model\nlet __cfm1_Json = 0\nlet __cf_json_1_parse_Config = 0\ndef run(text: str) -> Config raises Error:\n    return Json.parse<Config>(text)?\ndef again() -> Config raises Error:\n    return Json.parse<Config>(\"{}\")?\n"
+    if emit_decode(&src) != 0:
+        return 1
+    let out = read_file(&txt_of("generated.cf"))
+    let name = "__cf_json__1_parse___cfm_2_Config"
+    let decl = f"def {name}(text: str) -> __cfm_2_Config raises Error:"
+    let first = find_in(&out, 0, out.n, &decl)
+    if first < 0 or find_in(&out, first + 1, out.n, &decl) >= 0:
+        return 1
+    let call = f"return {name}(text)?"
+    if find_in(&out, 0, out.n, &call) < 0 or find_in(&out, 0, out.n, "__cfm_1_json_field_int(&text, \"value\")?") < 0:
+        return 1
+    # Never fall back to a same-named function in the entry module.
+    let missing = "use Json in codec\nclass Config:\n    host: str\ndef json_field_str(text: &str, key: &str) -> str raises Error: return \"wrong\"\nJson.parse<Config>(s)\n"
+    if emit_decode(&missing) == 0:
+        return 1
+    let log = read_file(&txt_of("decoder.log"))
+    if find_in(&log, 0, log.n, "missing json_field_str") < 0:
+        return 1
+    return 0
+
+def decode_plain() -> int:
+    let src = "class Json:\nclass Config:\n    value: int\ndef json_field_int(text: &str, key: &str) -> int raises Error: return 4\nlet x = Json.parse<Config>(source())\n"
+    if emit_decode(&src) != 0:
+        return 1
+    let out = read_file(&txt_of("generated.cf"))
+    if find_in(&out, 0, out.n, "let x = __cf_json_0_parse_Config(source())\n") < 0:
+        return 1
+    let untouched = "class Other:\nOther.parse<int>(text)\nJson.parse(text)\nlet s = \"Json.parse<T>(text)\"\n"
+    if emit_decode(&untouched) != 0:
+        return 1
+    let plain = read_file(&txt_of("generated.cf"))
+    if find_in(&plain, 0, plain.n, &untouched) != 0 or find_in(&plain, 0, plain.n, "__cf_json_") >= 0:
+        return 1
+    return 0
+
+def main() -> int:
+    let m = decode_symbols() + decode_plain()
+    m += reject_decode("Json.parse<int>(s)\n", "concrete class")
+    m += reject_decode("Json.parse<Unknown>(s)\n", "plain class")
+    m += reject_decode("class A:\n    items: [int]\nJson.parse<A>(s)\n", "unsupported field type")
+    m += reject_decode("class A:\n    item: B\nclass B:\n    parent: A\nJson.parse<A>(s)\n", "recursive")
+    m += reject_decode("class A<T>:\n    item: T\nJson.parse<A>(s)\n", "generic classes")
+    m += reject_decode("class A:\nJson.parse<A>(s)\n", "at least one field")
+    m += reject_decode("class Handle:\n    def __drop__(self): return\n    fd: int\nJson.parse<Handle>(s)\n", "resource with a destructor")
+    m += reject_decode("class A:\n    value: int\nJson.parse<A>(x, y)\n", "one text argument")
+    return m

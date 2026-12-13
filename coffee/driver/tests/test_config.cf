@@ -1,0 +1,38 @@
+# End-to-end test of the standard library example in tea's per-test directory.
+use * in cstr
+use * in files
+use * in flat
+use system in libc of c
+
+def run_config(input: str, expected: str) -> int:
+    let path = txt_of("config.json")
+    if len(input) > 0:
+        write_file(&path, &txt_of(&input))
+    else:
+        remove_file(&path)
+    if system("./config > result.txt") != 0:
+        return 1
+    let result = read_file(&txt_of("result.txt"))
+    if not result.is(&expected):
+        say(f"FAIL: expected {expected}, got {txt_str(&result)}\n")
+        return 1
+    return 0
+
+def main() -> int:
+    let path = new_txt()
+    for depth in 0..12:
+        path.put("../")
+        let std = txt_str(&path) + "library/std"
+        let example = read_file(&txt_of(&f"{std}/examples/config.cf"))
+        if example.n < 0:
+            continue
+        write_file(&txt_of("main.cf"), &example)
+        let build = f"coffee2 main.cf -j 1 -I {std}/src -o config"
+        if system(build) != 0:
+            return 1
+        let bad = run_config("{\"host\":\"coffee\",\"port\":4096}", "coffee:4096\n")
+        bad += run_config("", "加载失败: cannot open for read: config.json\nlocalhost:8080\n")
+        bad += run_config("{\"host\":\"other\",\"port\":false}", "加载失败: JSON field 'port': expected int\nlocalhost:8080\n")
+        return bad
+    say("FAIL: cannot locate library/std/examples/config.cf\n")
+    return 1

@@ -24,7 +24,7 @@
 
 ## 概述
 
-本页描述当前自举编译器使用的 Coffee 语法。源文件用 `.cf`，C 函数声明文件用 `.cfc`。旧语法仅用于自举过渡，当前源码只用新写法。
+本页描述当前自举编译器使用的 Coffee 语法。源文件用 `.cf`，C 函数声明文件用 `.cfc`。初次使用可先运行 [README 的完整程序](README.md#第一个程序)。
 
 程序入口写成 `def main() -> int:` 或 `def main() -> void:`。前者返回退出码，后者正常结束时退出码为 0。
 
@@ -32,7 +32,7 @@
 
 - 第一代 Rust/LLVM 编译器已归档，见 [历史文档](docs/legacy-rust/README.md)。它不支持本页的新拼写，也不支持复合赋值、完整的格式化字符串或存放资源元素的 `buf<T>`。
 - 自举编译器没有移植第一代的包管理、C 依赖图、LLVM 输出和整数溢出、除零检查。下标越界仍会终止程序。详见[现状](docs/explanation/status.md)和[兼容测试说明](coffee/compat/README.md)。
-- 错误处理支持 `raise`、`raises Error`、`?`、`try/except` 和函数级 `@catch(handler)`。
+- 普通资源参数默认只读借用。用 `mut` 允许修改，用 `take` 接收所有权。错误声明和处理器可以指定 `Error` 或其子类。
 
 ---
 
@@ -161,9 +161,11 @@ let positive: def(int) -> bool = def(n: int) -> bool:
 #### 引用类型
 
 ```coffee
-&T        # 不可变引用
-mut T     # 可变引用
+&T        # 共享引用
+&mut T    # 可变引用，也可写 mut T
 ```
+
+局部共享别名只读。底层 `&T` 形参对聚合内容的写入有例外，见[参数与借用](#参数与借用)。
 
 #### 泛型应用
 
@@ -181,11 +183,15 @@ List<List<int>>      # 嵌套类型参数
 
 ### 变量声明
 
+函数内，给尚未绑定的简单名字首次赋值会在当前块声明局部变量，类型由右侧推断。已有绑定会被更新。字段、下标和 `+=` 等复合赋值不能声明变量。
+
 ```coffee
-let variable_name: type = value
+count = 1
+count = count + 1
+let small: i32 = 42
 ```
 
-**示例**:
+也可用 `let` 显式声明并选择是否标注类型。
 ```coffee
 let x: int = 42
 let y: float = 3.14
@@ -199,11 +205,11 @@ let enabled: bool = True
 let n = 42                 # int
 let ratio = 1.5            # float
 let name = "Coffee"        # str
-let p = P { x: 1 }         # P
+let p = P(x=1)             # P
 let total = n + 8          # int
 ```
 
-数字字面量推断为默认的 `int` / `float`（8 字节）；需要 `int(4)+` 这类窄类型时仍写标注。推断不出的值（空数组 `[]`、返回 `void` 的调用）是错误，要加标注。
+数字字面量默认推断为 `int` 或 `float`（8 字节）。需要窄类型时写标注。空数组 `[]` 需要类型信息，返回 `void` 的调用不能用来初始化变量。
 
 ### 模块级 `let`
 
@@ -216,7 +222,7 @@ let table: [int; 3] = [1, 2, 3]
 let origin: Point = Point { x: 0, y: 0 }
 ```
 
-全局变量归程序所有。可以读取字段、借用、修改元素或整体重新赋值。赋新值时会释放旧资源。`take` 不能用于任何全局变量。也不能用 `del`、按值传参或返回值取走全局资源（E302）。需要独立副本时用 `clone greeting`，全局缓冲区可用 `&store` 借出。
+全局变量归程序所有。可以读取字段、借用、修改元素或整体重新赋值。赋新值时会释放旧资源。`take` 不能用于全局变量。不能用 `del`、传给 `take` 形参或直接返回等方式取走全局资源。需要独立副本时可用 `clone greeting`。
 
 ### 赋值语句
 
@@ -237,7 +243,7 @@ a[i] = v      # 写数组元素
 *r = *r + 1   # 通过可变引用写入
 ```
 
-`*r = v` 要求 `r` 是 `mut T`。替换 `buf<T>` 中已有的资源元素时，旧元素会被释放。
+`*r = v` 要求 `r` 是可变引用。替换 `buf<T>` 中已有的资源元素时，旧元素会被释放。
 
 ### 复合赋值
 
@@ -264,7 +270,7 @@ def add(a: int, b: int) -> int:
     return a + b
 
 def say_hello() -> void:
-    printf("Hello!\n")
+    print("Hello!\n")
     return
 ```
 
@@ -337,9 +343,9 @@ let ok = not x == y and ready or paused
 -x           # 负号
 not x        # 逻辑非
 ~x           # 位非（按位取反）
-&x           # 不可变借用（变量、字段 p.x、下标 a[i]）
-mut x        # 可变借用
-take x       # 显式移动到按值位置
+&x           # 共享借用（变量、字段 p.x、下标 a[i]）
+&mut x       # 可变借用，也可写 mut x
+take x       # 显式移动到需要所有权的位置
 clone x      # 克隆
 *r           # 解引用
 ```
@@ -371,17 +377,18 @@ s[i]          # str 的字节访问，类型是 int(1)-；越界会终止程序�
 
 ```coffee
 len(x)        # str（字节数，可含 NUL）、数组、切片、缓冲区的长度，返回 int
-sizeof(T)     # 类型 T 占的字节数（int/float/bool/str/类名/别名）；类实例、str、引用都是 8（指针）
+sizeof(T)     # 类型占用的字节数，类名对应实例的存储块大小
+panic("无法继续")  # 向标准错误写入字符串并终止程序
 ```
 
 `len` 和 `sizeof` 是保留的内建名；用户自己定义了同名函数时以用户的为准。`sizeof` 暂不能用在泛型函数体里对类型参数求值。
 
 ### 字符串借用
 
-`&str` 参数可以读字节和长度。下面的 `size(text)` 会自动借用 `text`，循环结束后它仍然可用。字符串字面量也可以直接传给 `&str` 参数。
+`text: str` 默认借用字符串，可直接读取字节和长度。下面循环中的三次调用都保留调用方的所有权，程序返回 24。
 
 ```coffee
-def size(text: &str) -> int:
+def size(text: str) -> int:
     return len(text)
 
 def main() -> int:
@@ -392,9 +399,7 @@ def main() -> int:
     return total + len(text)
 ```
 
-自动借用只发生在 Coffee 调用的实参位置。形参必须是具体的共享引用 `&T`，实参必须是类型恰好为 `T` 的局部变量或按值参数，且 `T` 是字符串、整数、浮点数或布尔值。函数返回值也限于这些类型或 `void`。此时 `f(x)` 与 `f(&x)` 接受相同的借用检查。按值形参仍按所有权规则处理，编译器不会隐式克隆。
-
-可变借用必须显式写 `mut x` 或传入已有可变引用。要共享借用类实例、缓冲区、字段、下标或全局变量，仍要显式写 `&`。调用返回引用的函数时也一样。已有引用可直接传递。
+显式写成 `text: &str` 时，既可传 `&text`，也可直接传字符串字面量。对具体的 `&str`、`&int`、`&float`、`&bool` 等共享引用形参，若函数不返回引用，类型恰好匹配的局部变量和参数名可以省略 `&`。给 `&User`、`&buf<T>` 等形参传对象时显式写 `&`。普通资源参数的默认借用不受这条省略规则限制。
 
 ### 多行语句
 
@@ -430,10 +435,14 @@ bool(value)      # 转换为布尔值
 
 ### 结构体字面量
 
+用类名和命名字段构造对象。下列两种写法等价。
+
 ```coffee
-ClassName { field1: value1, field2: value2 }
+Point(x=10, y=20)
 Point { x: 10, y: 20 }
 ```
+
+只有直接跟在名字后的第一个实参形如 `字段名=表达式` 时，圆括号才按字段列表解析，后续字段也要命名。`Point()` 和 `Point(10, 20)` 按普通调用解析。命名构造不提供通用的函数关键字实参。
 
 ### 格式化字符串 (f-string)
 
@@ -555,7 +564,7 @@ match e:
 
 `match` 是语句，不是可以放在 `let` 右侧的表达式。当它是**非 void 函数（或方法）的最后一条语句**时，写成裸表达式的分支值就是返回值（等价于 `return <表达式>`）。其它位置的 `match` 分支值会被丢弃。
 
-非 void 函数的每条路径都必须以 `return` 或 `raise` 结束，否则报 `missing return`。`if` 要有 `else` 且各分支都返回；`match` 要所有分支都返回；`while True:` 且循环内没有 `break` 视为不会落出。
+非 `void` 函数的每条可达路径都要返回值、抛错或终止，否则报 `missing return`。方法还可以用末尾表达式返回值。直接调用 `panic("消息")` 和没有 `break` 的 `while True:` 都会阻止控制流落到函数末尾。
 
 ---
 
@@ -573,9 +582,11 @@ b = buf_resize(b, 32)                # 新缓冲区：独立复制保留的元�
 memset(buf_ptr(b), 0, 8)             # buf_ptr 显式取出 object 交给 C，调用期间 b 必须还活着
 ```
 
-`buf<T>` 是资源：不能 `let c = b` 复制，按值传参或返回就是移动，字段里的 `buf<T>` 随所属类一起释放。不带类型参数的 `buf` 仍是 C 边界上的拥有型裸指针（`let p: buf = malloc(n)`，ABI 是 `void*`），两者不要混用。借用：`&buf<T>` / `mut buf<T>` 可以通过下标读取和取 `len`；`&buf<T>` 还能传给 `[T]` 参数（切片是只读视图，不拥有缓冲区，不会释放它）。子切片 `b[lo..hi]`、`b[lo..]`、`b[..hi]` 同样得到 `[T]` 视图，范围越界时终止程序。子切片目前只能直接写在用它的地方（实参、`len(...)`），不能 `let s = b[1..3]`，因为视图指向 `b`，而编译器还不会追踪这种借用。
+`buf<T>` 拥有存储块。`let c = b` 在最后一次使用时转移所有权，普通参数 `b: buf<T>` 只借用。写元素用 `mut b: buf<T>`，接管缓冲区用 `take b: buf<T>`。字段里的缓冲区随所属对象一起释放。裸 `buf` 是 C 边界上的拥有型指针，例如 `let p: buf = malloc(n)`。
 
-不能直接 `clone` 一个 `buf<T>`。克隆包含 `buf<T>` 字段的类时会新建缓冲区，独立复制其中的资源元素。
+`&buf<T>` 和 `&mut buf<T>` 可读下标和长度。`&buf<T>` 也可传给 `[T]` 参数。切片 `b[lo..hi]`、`b[lo..]`、`b[..hi]` 是只读视图，越界会终止程序。子切片目前只能直接用在实参、`len(...)` 等位置，不能保存为 `let s = b[1..3]`。
+
+不能直接 `clone` 一个 `buf<T>`。克隆允许复制的类时，其中的缓冲区字段和资源元素会独立复制。`buf_resize` 保留原缓冲区并复制元素，元素自身或其拥有的字段带有析构方法时会报 E104。
 
 ### 指针与整数
 
@@ -583,7 +594,7 @@ memset(buf_ptr(b), 0, 8)             # buf_ptr 显式取出 object 交给 C，�
 
 ### 其他限制（目前）
 
-- 同一作用域重复定义函数是 E201；缩进必须回到某个已有层级，否则报错；`else if` 等价于 `elif`。自举编译器允许通过类引用修改字段，包括 `&T`，但通过 `*r = v` 写入仍要求 `mut T`。`x = f(x)` 这种把变量交给函数再接回新值的写法，赋值后变量重新持有资源，作用域结束照常释放。
+- 同一作用域重复定义函数是 E201。缩进必须回到某个已有层级。`else if` 等价于 `elif`。
 - 元组下标 `t.0` 不支持（报错会明说），请用带命名字段的类。
 - 支持函数值。嵌套函数和匿名函数不能捕获外层局部变量。继承没有动态分派。
 
@@ -593,7 +604,7 @@ memset(buf_ptr(b), 0, 8)             # buf_ptr 显式取出 object 交给 C，�
 def function_name(param1: type1, param2: type2) -> return_type:
     body
 
-def id<T>(x: T) -> T:
+def id<T>(take x: T) -> T:
     return x
 ```
 
@@ -606,32 +617,66 @@ def greet(name: str) -> str:
     return f"Hello, {name}!"
 ```
 
-### 可变标量参数与显式引用
+省略返回类型时默认为 `void`，例如 `def inc(mut x: int):`。要声明可传播的错误，须在返回类型后写 `raises E`，包括 `-> void raises E`。
+
+### 参数与借用
+
+以类 `User` 为例，函数签名决定了调用期间的权限和调用后的所有权。
+
+| 形参 | 调用 | 函数体内 | 调用后 |
+| --- | --- | --- | --- |
+| `u: User` | `show(u)` | 只读借用，可读字段、调用只读方法 | 调用方仍拥有 `u` |
+| `mut u: User` | `rename(u, name)` | 可写字段、调用可变方法 | 调用方拥有修改后的 `u` |
+| `take u: User` | `save(u)` | 接管资源，可保存、返回或释放 | 原变量失效，重新赋值后才能再读 |
 
 ```coffee
-def inc(mut x: int) -> void:
+class User:
+    name: str
+
+    def change(mut self, name: str):
+        self.name = clone name
+
+def show(u: User) -> int:
+    return len(u.name)
+
+def rename(mut u: User, name: str):
+    u.change(name)
+
+def save(take u: User) -> int:
+    return show(u)
+
+def main() -> int:
+    u = User(name="Ada")
+    n = show(u)
+    rename(u, "Coffee")
+    let consume: def(take User) -> int = save
+    return n + consume(u)
+```
+
+上例返回 9。`name` 是借来的字符串，用 `clone name` 给字段一份独立副本。借来的资源不能直接返回、移入字段、传给 `take` 形参或 `del`。函数类型也要保留 `take` 标记。若一次调用同时只读借用和可变借用同一对象，例如把 `u` 同时传给 `(a: User, mut b: User)`，会报 E401。
+
+#### 可变参数与底层引用
+
+```coffee
+def inc(mut x: int):
     x += 1
 
-def reset(x: mut int) -> void:
+def reset(x: &mut int):
     *x = 0
 
 def main() -> int:
-    let value = 9
-    reset(mut value)
+    value = 9
+    reset(&mut value)
+    inc(value)
     inc(mut value)
-    let r: mut int = mut value
-    inc(r)
     return value
 ```
 
-这里两次调用 `inc` 都会修改 `value`，最终返回 2。
+上例返回 2。`mut x: T` 可以直接改整数、浮点数或布尔值，也可修改类的字段和缓冲区的元素。`mut x: str` 不受支持。调用时可省略 `mut`，也可以显式写 `mut value`、`&mut value` 或传已有可变引用。实参须可写，例如局部变量、可写字段 `inc(v.n)` 或元素。临时值和全局变量不能直接作可变借用目标。
 
-- `mut x: int` 把 `mut` 放在参数名前。函数体里直接读写 `x`。这种写法只支持整数、浮点数和布尔值，不能用于 `self`，也不能与引用类型叠加。
-- `x: mut T` 把 `mut` 放在类型前。此时 `x` 是显式可变引用。标量通过 `*x` 读写，类和缓冲区直接通过 `x.field`、`x[i]` 修改内容。不能通过 `*x = value` 整体替换字符串、类实例等以指针表示的对象（E104）。
+`x: &mut T` 也可写成 `x: mut T`。显式引用通过 `*x` 读写标量，直接用 `x.field` 或 `x[i]` 访问聚合内容。不能通过 `*x = value` 整体替换字符串或类实例。不要在参数名前的 `mut` 或 `take` 上叠加引用类型。
 
-两种形式都要求调用方写 `mut value` 或传入已有的可变引用。可变借用不会自动插入。共享引用的[自动借用](#字符串借用)也有类型和返回值限制。
-
-`mut` 的目标需要是局部变量、参数或以它们为根的可写字段或元素。全局变量和临时表达式不能直接用作可变借用目标。不能在一次调用中把同一可变引用或它的局部别名同时传给两个可变参数（E401）。返回按值参数自身的地址会报 E400。
+当前编译器仍允许通过底层 `&T` 函数形参写聚合内容，例如 `def edit(p: &Point):` 中的 `p.x = 1`。对局部对象 `p` 建立共享别名 `alias = &p` 后，写入 `alias.x` 会报 E303。普通资源参数 `p: Point` 也只读。需要修改对象的接口请声明 `mut p: Point`。
 
 用 `--have-c` 导出标量可变参数时，C 头文件使用指针类型。例如 `c def bump(mut n: int) -> void` 对应 `void bump(long long* n)`。
 
@@ -652,7 +697,7 @@ c def coffee_add(a: int, b: int) -> int:
 
 ### 函数级错误处理
 
-`@catch(handler)` 独占一行，紧贴在被标注函数的定义前，与 `def` 同级缩进。`handler` 是另一个函数，签名为 `def handler(err: Error) -> R`，返回类型与被标注函数相同。它处理本函数抛出的错误和被调用函数传来的错误。局部 `try` 优先。完整示例见[异常处理](#异常处理)。
+`@catch(handler)` 独占一行，紧贴在被标注函数的定义前，与 `def` 同级缩进。处理函数接收一个错误参数，并返回与被标注函数相同的类型。局部 `try` 优先。完整示例见[异常处理](#异常处理)。
 
 ### 匿名函数
 
@@ -696,12 +741,12 @@ class Point:
     y: int
 
     def new(x: int, y: int) -> Point:
-        return Point { x: x, y: y }
+        return Point(x=x, y=y)
 
     def get_x(self) -> int:
         return self.x
 
-    def set_x(self, x: int) -> void:
+    def set_x(mut self, x: int) -> void:
         self.x = x
 ```
 
@@ -739,16 +784,17 @@ packed class DataStruct:
 
 ### 构造函数
 
-```coffee
-def new(...) -> ClassName:
-    return ClassName { field1: value1, ... }
-```
+`Point(x=1, y=2)` 直接初始化字段。上例的 `new` 没有 `self`，是一个普通静态方法，调用写作 `Point.new(1, 2)`。`Point::new(1, 2)` 也可用。
 
 ### 方法定义
 
+`self` 默认只读。写字段或调用会修改自身的方法必须声明 `mut self`。调用方法时无需额外标记。
+
 ```coffee
-def method(self, param: type) -> return_type:
-    body
+def main() -> int:
+    p = Point.new(1, 2)
+    p.set_x(42)
+    return p.get_x()
 ```
 
 ---
@@ -776,7 +822,7 @@ enum Color:
 
 ### 枚举值与模式
 
-枚举变体示例使用 `Color.Red`。路径分隔符 `::` 保留，例如 `Point::new(0, 0)`。
+枚举变体和静态方法都可用点号访问，例如 `Color.Red`、`Point.new(0, 0)`。
 
 ```coffee
 let color: Color = Color.Red
@@ -807,6 +853,18 @@ Rgb(r: int, g: int, b: int)
 ## 模块导入
 
 ### 导入 Coffee 模块
+
+在文件顶层用 `from ... import ...` 选择名字，每个名字可单独指定别名。导入只绑定到当前文件。
+
+```coffee
+from std.fs import File
+from std.json import Json, json_field_str as field
+from std import println as line
+```
+
+`from app.tools import f` 查找 `app/tools.cf`。导入行暂不支持相对路径、括号列表、尾逗号或 `import *`。直接调用未绑定的 `print("hello")` 会按需加载标准库，`println` 等其他函数要显式导入。
+
+原有的 `use` 仍可使用。
 
 ```coffee
 use module_name
@@ -850,15 +908,15 @@ libc 和 libm 的签名已内置。其他库的 `.cfc` 声明放在源文件旁�
 
 ## 包依赖
 
-自举编译器不自动安装或导入标准库。需要的模块放在本地，通过 `coffee2 -I` 指定搜索目录。用 `tea` 构建项目时，在 `coffee.toml` 的 `[build]` 中设置 `include`，测试还可以添加 `[test] include`。详见 [tea 参考](docs/reference/tea.md)。
+`std` 和 `std.*` 优先使用 `-I` 指定的标准库，再尝试当前目录下的 `library/std/src`。在仓库外可传 `-I <仓库>/library/std/src` 或 `-I <仓库>/library`。其他依赖也需放在本地。用 `tea` 构建时，在 `coffee.toml` 的 `[build]` 中设置 `include`，测试还可以添加 `[test] include`。详见 [tea 参考](docs/reference/tea.md)。
 
 在仓库根目录用 `coffee2 example.cf -I library/std/src -o example` 编译下面的示例。程序返回 42。
 
 ```coffee
-use IntBuf in mem
+from std.mem import IntBuf
 
 def main() -> int:
-    let values = IntBuf::new()
+    values = IntBuf.new()
     for i in 0..20:
         values.push(i + 1)
     let saved = take values
@@ -898,7 +956,7 @@ path = "../bar"
 class Box<T>:
     value: T
 
-def id<T>(x: T) -> T:
+def id<T>(take x: T) -> T:
     return x
 
 def main() -> int:
@@ -906,7 +964,35 @@ def main() -> int:
     return id(box.value)
 ```
 
-- 可以嵌套使用类型参数，如 `Box<Box<int>>`。
+可以嵌套使用类型参数，如 `Box<Box<int>>`。普通泛型函数由实参推断类型。上例的 `id` 要把参数原样返回，故声明 `take x: T`，也能接收并返回字符串等资源。
+
+### 按类型解码 JSON
+
+```coffee
+from std.json import Json
+
+class Endpoint:
+    host: str
+    port: int
+
+class Config:
+    server: Endpoint
+    enabled: bool
+
+def load(text: str) -> Config raises Error:
+    return Json.parse<Config>(text)?
+
+def main() -> int:
+    try:
+        cfg = load("{\"server\":{\"host\":\"localhost\",\"port\":42},\"enabled\":true}")
+        return cfg.server.port
+    except Error as err:
+        return 1
+```
+
+程序返回 42。`Json.parse<Config>(text)` 由 `coffee2` 驱动生成解码函数。显式类型实参只有一个，`<` 紧跟方法名，`>` 紧接后面的 `(`。文本实参只求值一次。解码按字段声明顺序读取，失败时传递读取器的 `Error`。
+
+目标须为有字段的顶层普通类。字段可以是 `str`、`int`、`float`、`bool` 或同样满足条件的嵌套类。带 `__drop__` 的类不能从 JSON 构造。暂不支持继承、泛型类、紧凑类、递归类型、超过 128 层的对象，以及数组、引用、枚举、类型别名或定宽数值字段。详见 [JSON 解码](coffee/driver/JSON_DECODE.md)和[字段读取规则](library/std/JSON.md)。
 
 ### 接口约束
 
@@ -929,20 +1015,21 @@ def main() -> int:
     return measure(b)
 ```
 
-上例返回 42。`Box` 不用显式声明实现 `Sized`。方法必须有 `self`，其余参数类型、返回类型和 `raises Error` 声明要匹配。可以传入多个带约束的类型参数，也可以用 `x: &T` 借用对象。约束写在函数的类型参数上。接口不能当作运行时值类型，也没有虚表或动态分派。
+上例返回 42。`Box` 不用显式声明实现 `Sized`。接口方法可以声明 `self` 或 `mut self`，实现应与接口的参数、返回类型及错误声明匹配。约束写在函数的类型参数上，可同时约束多个类型参数。接口不能用作运行时值类型，也没有虚表或动态分派。
 
 ---
 
 ## 内存管理
 
-值类型（`int`、`float`、`bool` 和只含值类型的元组、定长数组）可以复制。资源类型（类、`str`、带载荷的枚举、`buf`、`buf<T>` 等）按所有权转移。作用域退出时自动释放仍持有的资源，`del` 仅用于提前释放。`copy` 和 `clean` 不能用于复制或释放。
+整数、浮点数、布尔值和只含值类型的元组、定长数组可以复制。类、`str`、带载荷的枚举、`buf`、`buf<T>` 等资源由所有者负责释放。判断一次操作是否转移所有权，先看目标是否需要拥有这个值。
 
-- 在 `let b = a`、`b = a`、按值传参、返回和构造容器时，如果资源变量 `a` 在后续所有路径上都不再使用，就会隐式移动。否则报 E302。需要保留原值时显式 `clone`，需要交出所有权时可用 `take`。循环回到下一轮也是一条路径。
-- 不能直接从字段、下标或解引用的位置搬出资源（如 `return p.name`、`let x = a[i]`、`let y = *r`）。可借用或写 `clone p.name`。移动后再读报 E300，提前释放后再读报 E301。重新赋值后变量持有新值。
-- 数组、元组和类释放自己拥有的元素或字段。引用不释放所指对象。切片是视图，不释放底层缓冲区。带类型的缓冲区先释放资源元素，再释放存储块。
-- `object` 是 C 句柄，按移动规则检查，但 Coffee 不会 `free` 它指向的对象。裸 `buf` 拥有一个可用 `free` 释放的指针。例如 `let p: buf = malloc(n)` 把释放责任交给 Coffee。文件句柄等需要专用释放函数的对象应保留为 `object`。
+- **调用函数**时，普通资源形参和 `self` 默认只读借用。`mut` 允许修改，所有权仍在调用方。只有 `take` 形参接管资源。详见[参数与借用](#参数与借用)。
+- **初始化、赋值、返回、传给 `take` 形参、构造对象或容器**时，资源变量若在后续所有路径上都不再使用，可以隐式移动。否则报 E302。循环回到下一轮也算一条路径。要保留原值，可对允许复制的类型使用 `clone`。
+- 不能直接从字段、下标或解引用的位置搬出资源，例如 `return p.name`、`let x = a[i]`。可借用或写 `return clone p.name`。显式移动后再读报 E300，提前释放后再读报 E301。重新赋值后变量持有新值。
+- 作用域退出时自动释放仍持有的资源。数组、元组、类和缓冲区会释放所拥有的元素或字段。引用和切片不释放底层对象。`del` 可提前释放，`copy` 和 `clean` 不可用。
+- `object` 是 C 句柄，Coffee 不会自动 `free` 它指向的对象。裸 `buf` 拥有可用 `free` 释放的指针，例如 `let p: buf = malloc(n)`。需要专用释放函数的句柄可以封装在带 `__drop__` 的类中。
 
-详见[所有权规则](coffee/own/RULES.md)、[存储表](coffee/types/STORAGE.md)和[释放实现](docs/explanation/ownership-and-drop.md)。
+详见[资源契约用例](coffee/ir/tests/test_resource_contract.cf)和[存储分类](coffee/types/STORAGE.md)。
 
 ### 移动操作（转移所有权）
 
@@ -951,7 +1038,7 @@ let source = "Coffee"
 let target = take source
 ```
 
-`take source` 把值移给 `target`。它只能出现在按值位置，例如初始化、按值传参和返回。操作数必须是局部变量或按值参数的名字，不能是引用、字段、下标、解引用、临时值或全局变量。借用尚未结束时也不能移动。
+`take source` 显式把所有权移给 `target`。可用在初始化、传给 `take` 形参、返回等接收所有权的位置。操作数必须是可转移的局部变量或拥有值的参数名，不能是借来的资源、引用、字段、下标、解引用、临时值或全局变量。借用尚未结束时也不能移动。
 
 标量通常会复制，但 `let b = take a` 即使在 `a` 是整数时也会使它失效。重新赋值前再读 `a` 报 E300。
 
@@ -965,9 +1052,9 @@ let target = take source
 
 克隆后仍可使用 `source`。把它移动给 `target` 后，`backup` 仍保留独立副本。
 
-类的 `clone` 深复制嵌套的字符串、类、资源数组、元组和带类型的缓冲区字段。`object`、引用、切片只复制句柄或视图。裸 `buf` 和 `buf<T>` 不能直接克隆。
+对允许克隆的类，`clone` 深复制嵌套的字符串、类、资源数组、元组和带类型的缓冲区字段。`object`、引用、切片只复制句柄或视图。裸 `buf` 和 `buf<T>` 不能直接克隆。定义了 `__drop__` 的类及直接或间接拥有这类资源的聚合值都禁止 `clone`（E104）。
 
-`match` 读取被匹配的值。模式中绑定的资源（例如 `E.S(s)` 的字符串）是分支拥有的副本，可在分支内移动或在退出分支时释放。
+`match` 读取被匹配的值。模式中绑定的资源（例如 `E.S(s)` 的字符串）是分支拥有的副本，可在分支内移动或在退出分支时释放。绑定禁止复制的资源会报 E104。无需读取时用 `_`，不会产生副本。泛型函数在具体类型确定后也检查这些限制。
 
 ### 删除操作
 
@@ -978,20 +1065,55 @@ del var1, var2, var3
 
 `del` 提前释放仍持有的值。被借用的变量不能 `del`。资源移入类、元组或数组字面量后，原变量已经失去所有权，再执行 `del` 会报 E300。需要保留原变量时，在构造容器时显式写 `clone`。
 
+### 自动清理与 `with`
+
+非泛型类可定义非泛型方法 `def __drop__(self) -> void:`。除接收者外没有参数，返回 `void`，不能声明 `raises`。编译器在释放实例时自动调用它，禁止手动调用。用 `del` 提前释放普通局部资源后，离开作用域时不会再次释放。
+
+```coffee
+let log = 0
+
+class Guard:
+    n: int
+
+    def __drop__(self) -> void:
+        log = log * 10 + self.n
+
+def run():
+    outer = Guard(n=1)
+    with Guard(n=2) as inner:
+        return
+
+def main() -> int:
+    run()
+    return log
+```
+
+上例先清理 `inner`，再清理 `outer`，返回 21。`with 表达式 as 名字:` 将资源绑定在块内。正常离开、提前返回或错误传播都会清理已取得的资源。绑定的资源可以借用，不能转移、直接返回、交给 `take` 形参、重新绑定或提前 `del`。可以返回独立的读取结果。
+
+```coffee
+from std.fs import File
+
+def read_text(path: str) -> str raises Error:
+    with File.open(path)? as file:
+        return file.read()?
+```
+
+`File.open` 打开只读文件。`read` 从当前偏移读到文件末尾，再读得到空串。`File.__drop__` 负责关闭描述符。`read_text` 返回的字符串由调用方拥有。
+
 ### 借用
 
 ```coffee
 let x = 1
 let y: &int = &x
 let before = *y
-let z: mut int = mut x
+let z: &mut int = &mut x
 *z = before + 1
 ```
 
 借用位置可以是变量、字段 `p.x`、下标 `a[i]`。编译器还会分析已知函数和方法返回的引用可能来自哪些输入，检查转发和重新赋值后的别名。详见[所有权规则](coffee/own/RULES.md)。
 
-- 同一地点可以有多个 `&`，或一个 `mut`，不能同时存在。
-- 借用期间不能对该地点赋值、`take` 或 `del`。
+- 同一位置可以同时有多个共享借用，或只有一个可变借用。
+- 借用期间不能通过原变量给被借用的位置赋值，也不能 `take` 或 `del`。
 - 可变借用期间不能把该地点当普通值使用。
 - 不得返回局部变量或按值参数自身的地址。可以返回从引用参数取得的引用。
 - 借用持续到持有它的引用最后一次使用。未保存的借用在语句结束时失效。
@@ -1002,58 +1124,76 @@ let z: mut int = mut x
 
 ### 声明、传播与局部处理
 
-```coffee
-def divide(a: int, b: int) -> int raises Error:
-    if b == 0:
-        raise Error(42, "zero divisor")
-    return a // b
+`raises E` 声明一种错误类型。`E` 必须是内建 `Error` 或继承自它的类，名字以 `Error` 结尾没有特殊作用。声明和处理器只接受指定类型及其子类。对 `raise` 检查抛出值的静态类型，对调用检查被调函数的 `raises` 声明。
 
-def calculate(n: int) -> int raises Error:
-    return divide(84, n)?
+```coffee
+class IOError of Error:
+class Missing of IOError:
+
+def load() -> int raises Missing:
+    raise Missing(42, "找不到文件")
+
+def relay() -> int raises IOError:
+    return load()?
 
 def main() -> int:
     try:
-        return calculate(0)
-    except Error as err:
+        return relay()
+    except IOError as err:
         return err.code
 ```
 
-- `divide` 声明可能失败。`raise Error(code, note)` 的错误码是整数，说明是可省略的字符串。也可写 `raise Error { code: 42, note: "zero divisor" }`，此时 `e` 默认为空指针。
-- `calculate` 在调用右括号后紧接 `?`。成功时表达式的值是普通返回值，失败时立即把错误交给调用方。
-- `try` 中的调用不需要 `?`。本地抛出或调用传来的错误都会离开该块，清理块内资源，再把错误的所有权交给 `except Error as err`。上例返回 42。处理块里的 `raise err` 会继续向外传递。
-- 未处理的调用，或普通函数在没有处理器和错误声明时直接 `raise`，报 E113。顶层 `main` 自己执行未捕获的 `raise` 会输出错误并以状态 1 退出。它仍须处理其他函数传来的错误。
-- 对普通调用使用 `?`、把 `raises Error` 写在 `main`、`c def` 或带 `@catch` 的函数上，均报 E114。目前只支持声明和捕获 `Error`，不能按子类分派。
+程序返回 42。`Missing` 可以通过 `raises IOError` 向外传播。`relay` 已声明可能产生任何 `IOError`，调用方可用 `except IOError` 或 `except Error`，只写 `except Missing` 会报 E113。
+
+- 在声明了 `raises E` 的函数中，用 `f()?` 传播调用失败。成功时表达式就是普通返回值。直接 `raise` 不需要 `?`。
+- 每个 `try` 只有一个 `except E as err`。失败时先清理离开的作用域，再进入最近的处理块。块内调用可省略 `?`，写上也不会跳过当前处理器。处理块中可以用 `raise err` 重新抛给外层。
+- **只检查最近的处理器**。内层 `except` 的类型不兼容时，即使外层有 `except Error`、函数级 `@catch` 或更宽的 `raises`，仍报 E113。没有合适的处理或传播声明也报 E113。
+- 对不声明错误的调用使用 `?`，或给顶层 `main`、`c def`、带 `@catch` 的函数加 `raises`，会报 E114。`main` 必须处理被调函数声明的错误。它自身直接执行未捕获的 `raise` 时会报告错误并以状态 1 退出。
+- `panic(message)` 接受一个字符串，写入标准错误后终止程序。`except` 和 `@catch` 不能恢复 `panic`。
+
+### 构造错误
+
+内建 `Error` 有 `code: int`、`note: str`、`e: object` 三个字段。可以用 `err.message` 读取 `err.note` 的内容。若子类另行声明了 `message` 字段，该字段有自己的值。
+
+| 直接抛出的写法 | `code` | `message` |
+| --- | --- | --- |
+| `raise Error(42)` | 42 | 空字符串 |
+| `raise Error("磁盘错误")` | -1 | 磁盘错误 |
+| `raise Error(42, "磁盘错误")` | 42 | 磁盘错误 |
+
+以上写法将 `e` 设为空指针，也适用于继承链中未增加字段的错误子类。`raise Error()` 无效。子类自身或其父类增加了字段时，用命名字段构造，填入基类字段和附加数据。
+
+```coffee
+class ParseError of Error:
+    offset: int
+
+def fail() -> int raises ParseError:
+    raise ParseError(code=1, note="格式错误", e=0, offset=42)
+```
 
 ### 函数级恢复
 
-在函数定义前独占一行写 `@catch(handler)`。未被局部捕获的错误会触发处理函数。当前函数清理资源后将错误交给处理函数，后者的返回值就是当前函数的返回值。
+`@catch(handler)` 处理当前函数中没有被局部 `try` 接管的错误。处理函数必须是另一个非泛型函数，只接收一个普通错误参数，不加 `mut` 或 `take`，不能声明 `raises`。返回类型须和被标注函数完全相同。
 
 ```coffee
-def on_error(err: Error) -> int:
-    return -1
+class InputError of Error:
 
-@catch(on_error)
+def fallback(err: InputError) -> int:
+    return err.code
+
+@catch(fallback)
 def divide(a: int, b: int) -> int:
     if b == 0:
-        raise Error(1, "Cannot divide by zero")
+        raise InputError(42, "除数为零")
     return a // b
+
+def main() -> int:
+    return divide(8, 0)
 ```
 
-内建的 `Error` 有 `code: int`、`note: str`、`e: object` 三个字段。省略 `note` 时它是空字符串。处理函数必须是另一个非泛型函数，按值接收唯一的 `Error` 参数，返回类型与被标注函数完全相同。处理函数自身再执行 `raise` 会终止程序，即使它也标有 `@catch`。上例中 `divide(8, 0)` 返回 `-1`，`divide(8, 2)` 返回 `4`。
+当前函数先清理资源，再调用处理函数。处理函数的返回值就是当前函数的结果，因此 `divide(8, 0)` 返回 42，`divide(8, 2)` 返回 4。处理函数可以用自己的 `@catch` 处理新错误。处理函数直接或间接指回自身会报 E100。更多例子见[处理器测试](coffee/ir/tests/test_catch.cf)和[类型化错误测试](coffee/ir/tests/test_typed_errors.cf)。
 
-可以抛出继承自 `Error` 的类实例。类名以 `Error` 结尾不足以成为异常类。不能重新声明 `class Error`。
-
-```coffee
-class DivisionByZero of Error:
-    extra: int
-
-@catch(on_error)
-def fail() -> int:
-    let err = DivisionByZero { code: 1, note: "zero", e: 0, extra: 42 }
-    raise err
-```
-
-### 可恢复的错误
+### 用枚举表示结果
 
 需要调用方区分成功和失败时，用带载荷的枚举返回结果，在调用处用 `match` 处理。
 
@@ -1144,10 +1284,8 @@ c def coffee_function(param: type) -> return_type:
 ### Hello World
 
 ```coffee
-use printf in libc of c
-
 def main() -> int:
-    printf("Hello, World!\n")
+    print("Hello, World!\n")
     return 0
 ```
 
@@ -1162,7 +1300,7 @@ class Point:
     y: int
 
     def new(x: int, y: int) -> Point:
-        return Point { x: x, y: y }
+        return Point(x=x, y=y)
 
     def distance_to(self, other: Point) -> float:
         let dx: float = float(self.x - other.x)
@@ -1170,8 +1308,8 @@ class Point:
         return sqrt(dx * dx + dy * dy)
 
 def main() -> int:
-    let p1: Point = Point::new(0, 0)
-    let p2: Point = Point::new(3, 4)
+    p1 = Point.new(0, 0)
+    p2 = Point(x=3, y=4)
     let dist: float = p1.distance_to(p2)
     printf("Distance: %.2f\n", dist)
     return 0
@@ -1225,13 +1363,13 @@ True, False, and, or, not
 int, float, bool, string, str, void
 ```
 
-`c` 用于 `c def` 和 `of c`，`catch` 用于 `@catch(handler)`。
+`c` 用于 `c def` 和 `of c`。`from`、`import`、`interface`、`with`、`raises`、`try`、`except` 和 `catch` 在对应语法中按上下文识别。
 
 ### 运算符与分隔符
 
 ```
 + - * / // % = += -= *= /= //= %= < > <= >= == != ~ and or not << >>
--> :: .. . ( ) [ ] { } ; : , & | ^ @
+-> :: .. . ( ) [ ] { } ; : , & | ^ @ ?
 ```
 
 ### 转义字符

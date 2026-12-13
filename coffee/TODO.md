@@ -4,6 +4,11 @@ V1 的目标:只要 x86-64,系统 `cc` 做链接器,不用 LLVM,不用 Rust 也�
 
 ## 已完成
 
+- [x] 普通资源参数只读借用，`mut` 修改、`take` 接管、`__drop__` 和 `with` 清理资源
+- [x] `raises`、`?`、`try/except` 和 `@catch` 按错误子类检查，拒绝处理器循环
+- [x] Linux 嵌入式 JIT 隔离整数函数调用
+- [x] [配置示例](../library/std/examples/config.cf)使用标准库 `File` 和 `Json.parse<T>`，详见[集成记录](../docs/explanation/status.md)
+
 - [x] 机器码后端是默认,LLVM 已移除
 - [x] 种子构建:只用 `cc` 就能得到 `coffee2` 和 `tea`
 - [x] `tea test`:每个测试独立目录,并行,600 秒超时

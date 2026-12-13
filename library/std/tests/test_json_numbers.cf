@@ -1,0 +1,78 @@
+use JsonCode, json_field_int, json_field_float in json
+use StringBuilder, contains in strings
+use eprintln in std
+
+def json_number_doc(token: &str) -> str:
+    let b = StringBuilder::new()
+    b.append("{\"n\":")
+    b.append(token)
+    b.append("}")
+    return b.build()
+
+def json_number_error(token: &str, integer: bool, code: int) -> bool:
+    let text = json_number_doc(token)
+    try:
+        if integer:
+            let i = json_field_int(&text, "n")
+        else:
+            let f = json_field_float(&text, "n")
+    except Error as err:
+        return err.code == code and contains(&err.note, "'n'")
+    return False
+
+def check_decimal(token: &str, expected: float) -> bool:
+    let text = json_number_doc(token)
+    try:
+        let n = json_field_float(&text, "n")
+        if n != expected:
+            eprintln(f"wrong conversion of {token}")
+            return False
+        return True
+    except Error as err:
+        eprintln(clone err.note)
+        return False
+
+def main() -> int:
+    let bounds = "{\"min\":-9223372036854775808,\"max\":9223372036854775807,\"zero\":-0}"
+    try:
+        if json_field_int(&bounds, "min") != 0 - 9223372036854775807 - 1:
+            return 1
+        if json_field_int(&bounds, "max") != 9223372036854775807 or json_field_int(&bounds, "zero") != 0:
+            return 2
+    except Error as err:
+        eprintln(clone err.note)
+        return 3
+    let limit = int(JsonCode.Range)
+    if not json_number_error("-9223372036854775809", True, limit) or not json_number_error("9223372036854775808", True, limit):
+        return 4
+    if not json_number_error("1.0", True, int(JsonCode.Type)) or not json_number_error("1e2", True, int(JsonCode.Type)):
+        return 5
+    if not check_decimal("42", 42.0) or not check_decimal("-0.125E+03", -125.0) or not check_decimal("1e-1", 0.1):
+        return 6
+    if not check_decimal("1.7976931348623157e308", 1.7976931348623157e308) or not check_decimal("5e-324", 5.0e-324):
+        return 7
+    if not check_decimal("2.2250738585072014e-308", 2.2250738585072014e-308):
+        return 8
+    if not json_number_error("1.7976931348623159e308", False, limit) or not json_number_error("-2e-324", False, limit):
+        return 9
+    if not json_number_error("1e999999999999999999999999", False, limit) or not json_number_error("1e-999999999999999999999999", False, limit):
+        return 10
+    if not check_decimal("-0.00e999999999999999999999999", 0.0):
+        return 11
+    # Both directions of ties to even and a decimal just above the midpoint.
+    if not check_decimal("9007199254740993", 9007199254740992.0) or not check_decimal("9007199254740995", 9007199254740996.0):
+        return 12
+    let half = "1.00000000000000011102230246251565404236316680908203125"
+    if not check_decimal(&half, 1.0):
+        return 13
+    let builder = StringBuilder::new()
+    for i in 0..1100:
+        builder.append_byte(48)
+    let zeros = builder.build()
+    let above = half + zeros + "1"
+    if not check_decimal(&above, 1.0000000000000002):
+        return 14
+    let balanced = "123" + zeros + "e-1102"
+    if not check_decimal(&balanced, 1.23):
+        return 15
+    return 0

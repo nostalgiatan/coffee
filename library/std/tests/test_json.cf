@@ -1,0 +1,47 @@
+use Json, json_field_str, json_field_bool, json_field_int, json_field_object, json_field_float in json
+use bytes_equal, StringBuilder in strings
+use eprintln in std
+
+def json_unexpected(err: Error) -> int:
+    eprintln(clone err.note)
+    return 99
+
+def child_id(text: &str) -> int raises Error:
+    let child = json_field_object(text, "child")?
+    return json_field_int(&child, "id")?
+
+@catch(json_unexpected)
+def main() -> int:
+    let raw = "{ \"id\":7, \"mark\":\"} ] , : { \\\"\", \"more\":{} }"
+    let text = " \n{\t\"skip\":[true,false,null,[],{},-0.5E-8,{\"id\":8}],\"child\": " + raw + " ,\"id\":42,\"ok\":true,\"off\":false}\r"
+    if json_field_int(&text, "id") != 42 or child_id(&text) != 7:
+        return 1
+    if not json_field_bool(&text, "ok") or json_field_bool(&text, "off"):
+        return 2
+    let saved = json_field_object(&text, "child")
+    del text
+    if saved != raw or json_field_object(&saved, "more") != "{}":
+        return 3
+    if json_field_str(&saved, "mark") != "} ] , : { \"":
+        return 4
+
+    let escapes = "{\"\\u006b\":\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0000end\",\"\":\"\"}"
+    let decoded = json_field_str(&escapes, "k")
+    if not bytes_equal(&decoded, "\"\\/\x08\x0c\n\r\t\0end") or json_field_str(&escapes, "") != "":
+        return 5
+    let unicode = "{\"咖\\u5561\":\"é\\u00E9\\u20ac😀\\ud83D\\uDe00\\uDBFF\\uDFFF\"}"
+    if json_field_str(&unicode, "咖啡") != "éé€😀😀\xf4\x8f\xbf\xbf":
+        return 6
+    let keys = "{\"a\\u0000b\":1,\"a\":2,\"a\\\"b\":3,\"A\":4}"
+    if json_field_int(&keys, "a") != 2 or json_field_int(&keys, "a\0b") != 1 or json_field_int(&keys, "a\"b") != 3:
+        return 7
+    let builder = StringBuilder::new()
+    for i in 0..200:
+        builder.append("☕")
+    let long = builder.build()
+    let wide = "{\"" + long + "\":\"" + long + "\"}"
+    if json_field_str(&wide, &long) != long:
+        return 8
+    if json_field_float("{\"n\":-1.125e+2}", "n") != -112.5:
+        return 9
+    return 0
