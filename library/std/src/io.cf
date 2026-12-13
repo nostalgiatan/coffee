@@ -6,12 +6,16 @@ def write_fd(fd: int, s: str) -> void:
 def write_all_fd(fd: int, s: &str) -> bool:
     return sys_write_all(fd, s) == len(s)
 
-class ReadResult:
-    ok: bool
-    data: str
+# Stable operation codes, independent of the runtime's errno convention.
+enum IoCode:
+    Ok
+    Open
+    Read
+    Write
+    Close
 
 # Reads to EOF. The caller retains ownership of the descriptor.
-def read_all_fd(fd: int) -> ReadResult:
+def read_all_fd(fd: int) -> str raises Error:
     let bytes = new_buf(u8, 8192)
     let size = 0
     while True:
@@ -19,17 +23,17 @@ def read_all_fd(fd: int) -> ReadResult:
             bytes = buf_resize(bytes, size * 2)
         let n = sys_read_into(fd, mut bytes, size)
         if n < 0:
-            return ReadResult { ok: False, data: "" }
+            raise Error(int(IoCode.Read), f"read failed on fd {fd}")
         if n == 0:
             break
         size += n
     let data = str_alloc(size)
     for i in 0..size:
         str_put(data, i, int(bytes[i]))
-    return ReadResult { ok: True, data: data }
+    return data
 
-def read_stdin() -> ReadResult:
-    return read_all_fd(0)
+def read_stdin() -> str raises Error:
+    return read_all_fd(0)?
 
 def io_exit(code: int) -> void:
     sys_exit(code)

@@ -1,63 +1,119 @@
-use read_file, write_file, append_file in fs
-use read_all_fd, write_all_fd in io
+use read_file, write_file, append_file, file_write_mode in fs
+use IoCode, read_all_fd, write_all_fd in io
 use StringBuilder in strings
+use sys_open, sys_close in sys
+use eprintln in std
 
+def rejects_nul(path: &str) -> bool:
+    try:
+        let ignored = read_file(path)
+        return False
+    except Error as err:
+        if err.code != int(IoCode.Open) or err.note != "cannot read: path contains NUL":
+            return False
+    try:
+        write_file(path, "bad")
+        return False
+    except Error as err:
+        if err.code != int(IoCode.Open) or err.note != "cannot write: path contains NUL":
+            return False
+    try:
+        append_file(path, "bad")
+        return False
+    except Error as err:
+        return err.code == int(IoCode.Open) and err.note == "cannot append: path contains NUL"
+
+def file_errors() -> bool:
+    try:
+        let missing = read_file("roundtrip.bin/child")
+        return False
+    except Error as err:
+        if err.code != int(IoCode.Open) or err.note != "cannot open for read: roundtrip.bin/child":
+            return False
+    try:
+        write_file(".", "bad")
+        return False
+    except Error as err:
+        if err.code != int(IoCode.Open) or err.note != "cannot open for write: .":
+            return False
+
+    # Linux reuses the lowest free descriptor. Force failures after open in both paths.
+    let slot = sys_open(".", 0)
+    if slot < 0 or not sys_close(slot):
+        return False
+    try:
+        let directory = read_file(".")
+        return False
+    except Error as err:
+        if err.code != int(IoCode.Read) or err.note != f"read failed on fd {slot}: .":
+            return False
+    try:
+        file_write_mode("roundtrip.bin", "bad", 0, "write")
+        return False
+    except Error as err:
+        if err.code != int(IoCode.Write) or err.note != "write failed: roundtrip.bin":
+            return False
+    let next = sys_open(".", 0)
+    return next >= 0 and sys_close(next) and next == slot
+
+def unexpected_fs(err: Error) -> int:
+    eprintln(clone err.note)
+    return 17
+
+@catch(unexpected_fs)
 def main() -> int:
     let path = "roundtrip.bin"
-    if not write_file(&path, ""):
-        return 1
+    write_file(&path, "")
     let empty = read_file(&path)
-    if not empty.ok or len(empty.data) != 0:
+    if len(empty) != 0:
         return 2
     let b = StringBuilder::new()
     for i in 0..16384:
         b.append_byte(i % 256)
     let data = b.build()
-    if not write_file(&path, &data):
-        return 3
+    write_file(&path, &data)
     let exact = read_file(&path)
-    if not exact.ok or len(exact.data) != len(data):
+    if len(exact) != len(data):
         return 4
-    if not append_file(&path, "tail"):
-        return 5
+    append_file(&path, "tail")
     let full = read_file(&path)
-    if not full.ok or len(full.data) != 16388:
+    if len(full) != 16388:
         return 6
     for i in 0..len(data):
-        if exact.data[i] != data[i] or full.data[i] != data[i]:
+        if exact[i] != data[i] or full[i] != data[i]:
             return 7
-    if full.data[16384] != 't' or full.data[16387] != 'l':
+    if full[16384] != 't' or full[16387] != 'l':
         return 8
-    if not write_file(&path, "short"):
-        return 9
+    write_file(&path, "short")
     b.clear()
     b.append(&path)
     b.append_byte(0)
     b.append("ignored")
     let invalid = b.build()
-    let rejected = read_file(&invalid)
-    if rejected.ok or write_file(&invalid, "bad") or append_file(&invalid, "bad"):
+    if not rejects_nul(&invalid):
         return 10
     let check = read_file(&path)
-    if not check.ok or check.data != "short":
+    if check != "short":
         return 11
-    let missing = read_file("roundtrip.bin/child")
-    let directory = read_file(".")
-    if missing.ok or directory.ok or len(directory.data) != 0 or write_file(".", "bad"):
+    if not file_errors():
         return 12
-    let failed = read_all_fd(-1)
-    if failed.ok or write_all_fd(-1, "bad") or write_all_fd(-1, ""):
+    try:
+        let failed = read_all_fd(-1)
+        return 13
+    except Error as err:
+        if err.code != int(IoCode.Read) or err.note != "read failed on fd -1":
+            return 13
+    if write_all_fd(-1, "bad") or write_all_fd(-1, ""):
         return 13
     # Cross the syscall chunk boundary and check the second write's offset.
     let large = str_alloc(1048579)
     for i in 0..len(large):
         str_put(large, i, i % 251)
-    if not write_file(&path, &large):
-        return 14
+    write_file(&path, &large)
     let again = read_file(&path)
-    if not again.ok or len(again.data) != len(large):
+    if len(again) != len(large):
         return 15
     for i in 0..len(large):
-        if again.data[i] != large[i]:
+        if again[i] != large[i]:
             return 16
     return 0

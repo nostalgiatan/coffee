@@ -1,26 +1,40 @@
-use ReadResult, read_all_fd, write_all_fd in io
-use sys_open, sys_close in sys
+use IoCode, read_all_fd, write_all_fd in io
+use sys_open, sys_close, sys_path_has_nul in sys
 
-def read_file(path: &str) -> ReadResult:
-    let fd = sys_open(path, 0)
-    if fd < 0:
-        return ReadResult { ok: False, data: "" }
-    let result = read_all_fd(fd)
-    if not sys_close(fd):
-        return ReadResult { ok: False, data: "" }
-    return result
-
-def file_write_mode(path: &str, data: &str, flags: int) -> bool:
+def file_open_mode(path: &str, flags: int, operation: &str) -> int raises Error:
     let fd = sys_open(path, flags)
     if fd < 0:
-        return False
+        if sys_path_has_nul(path):
+            raise Error(int(IoCode.Open), f"cannot {operation}: path contains NUL")
+        raise Error(int(IoCode.Open), f"cannot open for {operation}: {path}")
+    return fd
+
+def read_file(path: &str) -> str raises Error:
+    let fd = file_open_mode(path, 0, "read")?
+    let data = ""
+    try:
+        data = read_all_fd(fd)
+    except Error as err:
+        sys_close(fd)
+        err.note = f"{err.note}: {path}"
+        raise err
+    # Keep close failures outside the read handler. Never retry close.
+    if not sys_close(fd):
+        raise Error(int(IoCode.Close), f"close after read failed: {path}")
+    return data
+
+def file_write_mode(path: &str, data: &str, flags: int, operation: &str) -> void raises Error:
+    let fd = file_open_mode(path, flags, operation)?
     let ok = write_all_fd(fd, data)
     let closed = sys_close(fd)
-    return ok and closed
+    if not ok:
+        raise Error(int(IoCode.Write), f"{operation} failed: {path}")
+    if not closed:
+        raise Error(int(IoCode.Close), f"close after {operation} failed: {path}")
 
 # Linux O_WRONLY | O_CREAT with O_TRUNC or O_APPEND respectively.
-def write_file(path: &str, data: &str) -> bool:
-    return file_write_mode(path, data, 577)
+def write_file(path: &str, data: &str) -> void raises Error:
+    file_write_mode(path, data, 577, "write")?
 
-def append_file(path: &str, data: &str) -> bool:
-    return file_write_mode(path, data, 1089)
+def append_file(path: &str, data: &str) -> void raises Error:
+    file_write_mode(path, data, 1089, "append")?
