@@ -32,6 +32,7 @@ a shared library instead. `-g` retains a symbol table for static executables.
 |---|---|
 | `src/link.cf` | `Linker`: reading objects/archives, symbol resolution, layout, `build_image`, `apply_relocs` |
 | `src/exe.cf` | `link_exe`: the ELF64 executable around the image (headers, segments, entry) |
+| `src/relink.cf` | Static incremental links, recorded function positions and relocation-safe text replacement |
 | `src/dynlink.cf` | Dynamic loader tables, import stubs and eager binding on x86-64 Linux |
 | `src/dwarf.cf`, `src/dwcore.cf`, `src/addwarf.cf` | DWARF generation and post-link debug information |
 | `src/main.cf`, `src/args.cf` | the `cfld` command |
@@ -53,6 +54,43 @@ relocation, [pack_segments](src/exe.cf) moves segments toward the start
 in file order, clears alignment gaps and omits memory-only BSS.
 [The packing test](tests/test_pack.cf) compares overlapping moves against a
 fresh file and checks appending symbol data.
+
+## Incremental static links
+
+After a build manifest miss, [the driver](../driver/src/incr_hit.cf)
+can reuse the last successful self-contained static link. The optional
+`build.relink` record lives in the incremental cache. It binds the compiler
+and command context, ordered object paths, output path, executable bytes
+and each original input's bytes to the layout. The linker records each
+object's size, the end of its code area and one file offset per function
+after GC (zero for a discarded function). The existing cache checksum
+protects the record against accidental damage. This assumes the same
+trusted local cache and single writer as the [build manifest](../driver/INCREMENTAL.md).
+
+The driver hashes every current input, including runtime objects, and
+checks the previous executable's contents and execute permission. With
+`--time`, the following messages distinguish the two successful paths.
+
+- `reused static output (identical objects)` means every input matched.
+  The driver refreshes the manifest without rewriting the executable.
+- `replayed static link (one object)` means only the changed object was
+  parsed. The linker swaps live code bytes between private copies of the
+  new object and the previous executable. It skips entire relocation
+  fields, including both instructions of an RV64 call. The reconstructed
+  object must match the old object's digest. This also checks headers,
+  symbols, relocation records and sites, section sizes, dead code and all
+  data. The old object file can already have been overwritten. Identical
+  metadata and data preserve reachability and the original `.cf_gc1`
+  compaction. The driver writes and verifies the new executable before
+  saving the updated record and publishing the manifest.
+
+This shortcut covers the compiler's marked ELF objects on the three
+Linux targets. Debug links, multiple changed inputs, changed data, invalid
+records, missing or modified output, and any failed proof take the normal
+link path. The standalone linker and dynamic links use their usual paths.
+See [the layout tests](tests/test_relink.cf) and [driver regression
+tests](../driver/tests/test_incremental_relink.cf). Run the latter with
+the integrated `coffee2` first in `PATH`.
 
 ## What works
 

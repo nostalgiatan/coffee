@@ -154,6 +154,9 @@ def bin_prec(kind: int) -> int:
     return 0
 
 class Ast:
+    # Pairs of retained Block id and omitted descendant count. Only
+    # incremental parses with approved suites have gaps in source order.
+    gaps: buf<int>
     # the source bytes and their count (a `str` index walks to the NUL for its bounds check)
     bytes: buf<u8>
     # Needed only while parsing interpolations. Released after parse_program.
@@ -181,19 +184,32 @@ class Ast:
 
     # ---- table ---------------------------------------------------------
 
+    # Anonymous functions and hoisted classes use the full parse ordinal
+    # in their generated names, even when earlier bodies were elided.
+    def source_id(self, n: int) -> int:
+        let id = n
+        let j = 0
+        while j < len(self.gaps) and self.gaps[j] < n:
+            id += self.gaps[j + 1]
+            j += 2
+        return id
+
+    # Call only with a capacity larger than the current column length.
+    def grow_nodes(mut self, cap: int) -> void:
+        self.kind = buf_resize(self.kind, cap)
+        self.tok = buf_resize(self.tok, cap)
+        self.end = buf_resize(self.end, cap)
+        self.pa = buf_resize(self.pa, cap)
+        self.pb = buf_resize(self.pb, cap)
+        self.pc = buf_resize(self.pc, cap)
+        self.pd = buf_resize(self.pd, cap)
+        self.child = buf_resize(self.child, cap)
+        self.next = buf_resize(self.next, cap)
+
     def add(mut self, kind: int, tok: int) -> int:
         let i = self.count
         if i >= len(self.kind):
-            let cap = (i + 1) * 2
-            self.kind = buf_resize(self.kind, cap)
-            self.tok = buf_resize(self.tok, cap)
-            self.end = buf_resize(self.end, cap)
-            self.pa = buf_resize(self.pa, cap)
-            self.pb = buf_resize(self.pb, cap)
-            self.pc = buf_resize(self.pc, cap)
-            self.pd = buf_resize(self.pd, cap)
-            self.child = buf_resize(self.child, cap)
-            self.next = buf_resize(self.next, cap)
+            self.grow_nodes((i + 1) * 2)
         self.kind[i] = kind
         self.tok[i] = tok
         self.end[i] = tok
@@ -1462,7 +1478,19 @@ class Ast:
                 if not after_of and not before_fn:
                     self.toks.kind[i] = u8(int(Tk.Ident))
 
+    def reserve_nodes(mut self, skipped: int) -> void:
+        # A full compiler parse uses about three nodes per five main tokens.
+        # Short parses discount the previous count of skipped descendants.
+        # Cap the estimate at 2.5 MiB per column and leave small inputs alone.
+        # Interpolations and generated items can still grow all nine columns.
+        let slots = self.toks.count * 2 // 3 - skipped
+        if slots > 327680:
+            slots = 327680
+        if slots > (len(self.kind) + 1) * 2:
+            self.grow_nodes(slots)
+
     def parse_program(mut self) -> void:
+        self.reserve_nodes(0)
         self.demote_c()
         self.root = self.add(int(Nk.Program), 0)
         self.parse_items(-1, self.toks.count)
@@ -1496,7 +1524,7 @@ def new_ast(take bytes: buf<int>, size: int, take toks: Tokens) -> Ast:
     let packed_src = new_buf(u8, size + 1)
     for i in 0..size:
         packed_src[i] = u8(bytes[i])
-    return Ast(bytes=packed_src, scan_bytes=bytes, size=size, toks=toks, kind=new_buf(int, 64), tok=new_buf(int, 64), end=new_buf(int, 64), pa=new_buf(int, 64), pb=new_buf(int, 64), pc=new_buf(int, 64), pd=new_buf(int, 64), child=new_buf(int, 64), next=new_buf(int, 64), count=0, root=-1, pos=0, half=0, with_as=-1, depth=0, err_tok=new_buf(int, 8), err_code=new_buf(int, 8), err_count=0)
+    return Ast(gaps=new_buf(int, 0), bytes=packed_src, scan_bytes=bytes, size=size, toks=toks, kind=new_buf(int, 64), tok=new_buf(int, 64), end=new_buf(int, 64), pa=new_buf(int, 64), pb=new_buf(int, 64), pc=new_buf(int, 64), pd=new_buf(int, 64), child=new_buf(int, 64), next=new_buf(int, 64), count=0, root=-1, pos=0, half=0, with_as=-1, depth=0, err_tok=new_buf(int, 8), err_code=new_buf(int, 8), err_count=0)
 
 # Lexes and parses `src`; the result owns the source and the tokens.
 # Moves the classes declared inside function bodies to the end of the program's items: a class

@@ -7,6 +7,11 @@ class ModuleCache:
     compiler: Txt
     context: Txt
     probes: Txt
+    # The same source fingerprints, in discovery order, without probe paths.
+    sources: Txt
+    edges: Hash
+    declarations_reused: int
+    rewrites_reused: int
     parsed: int
     reused: int
 
@@ -21,6 +26,7 @@ class ModuleCache:
     def imports(mut self, path: &Txt, src: &Txt) -> Tokens:
         let digest = cache_digest(src)
         if self.context.n > 0:
+            self.sources.put_all(&digest)
             self.probes.put_byte('+')
             self.probes.put_all(&digest)
             self.probes.put_all(path)
@@ -36,7 +42,7 @@ class ModuleCache:
         return parse_module_imports(src, &file, &key)
 
 def new_module_cache() -> ModuleCache:
-    return ModuleCache(dir=new_txt(), compiler=new_txt(), context=new_txt(), probes=new_txt(), parsed=0, reused=0)
+    return ModuleCache(dir=new_txt(), compiler=new_txt(), context=new_txt(), probes=new_txt(), sources=new_txt(), edges=new_hash(), declarations_reused=0, rewrites_reused=0, parsed=0, reused=0)
 
 def put_offset(data: &mut Txt, value: int) -> void:
     for i in 0..4:

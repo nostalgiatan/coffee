@@ -1,0 +1,112 @@
+# Whole-file reads, bounded writes and the linker's exact output check.
+from say import *
+from txt import *
+from cstr import *
+from files import *
+from libc import open, close, write, system, fork, waitpid, exit of c
+
+def round_trip(path: &Txt, n: int) -> int:
+    let t = Txt(b=new_buf(int, n), n=n)
+    for i in 0..n:
+        t.b[i] = i & 255
+    if not write_complete(path, &t) or not read_file(path).same(&t) or not file_matches(path, &t):
+        say(f"round trip failed at {n} bytes\n")
+        return 1
+    if n == 0:
+        return 0
+    # The file on disk has a trailing byte, then a missing byte.
+    t.n -= 1
+    if file_matches(path, &t) or not write_complete(path, &t):
+        return 1
+    t.n += 1
+    if file_matches(path, &t):
+        return 1
+    return 0
+
+def damage(path: &Txt, pos: int) -> int:
+    let original = read_file(path)
+    if pos >= original.n:
+        return 1
+    let damaged = copy_txt(&original)
+    damaged.b[pos] = damaged.b[pos] ^ 1
+    if not write_complete(path, &damaged) or file_matches(path, &original):
+        say(f"missed damage at {pos}\n")
+        return 1
+    return 0
+
+# A writer keeps the FIFO open between two small writes. A positive short
+# read must not end the file or restart comparison at the first byte.
+def fragments(compare: bool) -> int:
+    let p = txt_of("fragments")
+    let pid = fork()
+    if pid < 0:
+        return 1
+    if pid == 0:
+        let fd = open("fragments", 1, 0 as object)
+        if fd < 0 or write(fd, "ab" as object, 2) != 2:
+            exit(1)
+        if system("sleep 0.03") != 0 or write(fd, "cde" as object, 3) != 3 or close(fd) != 0:
+            exit(1)
+        exit(0)
+    let t = txt_of("abcde")
+    let ok = False
+    if compare:
+        ok = file_matches(&p, &t)
+    else:
+        ok = read_file(&p).same(&t)
+    let status = new_buf(int, 1)
+    if waitpid(pid, buf_ptr(status), 0) != pid or status[0] != 0 or not ok:
+        say(f"fragmented input failed, compare={compare}\n")
+        return 1
+    return 0
+
+# Keep the executable's length and mode unchanged. An incremental build
+# must restore the original bytes even if the program would still run.
+def rebuild_damaged() -> int:
+    let app = txt_of("io-app")
+    remove_file(&app)
+    if not write_complete(&txt_of("entry.cf"), &txt_of("def main() -> int:\n    return 17\n")):
+        return 1
+    let cmd = "coffee2 entry.cf -j 1 --static --incremental io-cache -o io-app"
+    if system(cmd) != 0:
+        return 1
+    let original = read_file(&app)
+    if original.n <= 0 or damage(&app, original.n - 1) != 0:
+        return 1
+    if system(cmd) != 0 or not read_file(&app).same(&original) or system("./io-app") != 17 * 256:
+        say("failed to repair same-size executable\n")
+        return 1
+    return 0
+
+def main() -> int:
+    let path = txt_of("image.bin")
+    remove_file(&path)
+    let empty = new_txt()
+    let dir = txt_of(".")
+    # A directory opens on Linux, but read fails. Reject it even for an
+    # expected empty file. /dev/full opens for writing, then rejects data.
+    if read_file(&path).n != -1 or file_matches(&path, &empty):
+        return 1
+    if read_file(&dir).n != -1 or file_matches(&dir, &empty):
+        return 2
+    if write_complete(&dir, &empty) or write_complete(&txt_of("/dev/full"), &txt_of("x")):
+        return 3
+    let m = round_trip(&path, 0)
+    m += round_trip(&path, 1)
+    for i in 0..3:
+        m += round_trip(&path, 4095 + i)
+        m += round_trip(&path, 65535 + i)
+    m += round_trip(&path, 131074)
+    m += damage(&path, 0)
+    m += damage(&path, 65536)
+    m += damage(&path, 131072)
+    remove_file(&path)
+    remove_file(&txt_of("fragments"))
+    if system("mkfifo fragments") != 0:
+        return 4
+    m += fragments(False)
+    m += fragments(True)
+    m += rebuild_damaged()
+    remove_file(&txt_of("fragments"))
+    say(f"file I/O failures: {m}\n")
+    return m

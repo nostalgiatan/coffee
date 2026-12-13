@@ -1,0 +1,263 @@
+# A sparse index over the *current* flat token stream. Never use a saved
+# file number, source position or name id as a substitute for discovery.
+from cache_bytes import *
+from col import *
+
+def binding_graph(fl: &Flat, scope: &ModuleScope, prelude: bool) -> Txt:
+    let h = new_hash()
+    h.add_txt(&txt_of("declarations-1"))
+    h.add_txt(&fl.modules.compiler)
+    h.add_txt(&fl.modules.context)
+    h.add_txt(&fl.cwd)
+    h.add_txt(&fl.dirs)
+    h.add_txt(&fl.root)
+    h.add_txt(&fl.units)
+    h.add_txt(&fl.cfc)
+    h.add_txt(&fl.modules.edges.hex())
+    for i in 0..scope.names.cnt:
+        h.add(scope.names.off[i + 1])
+    for i in 0..scope.names.n:
+        h.add(scope.names.b[i])
+    if prelude:
+        h.add(1)
+    h.add(fl.nseg)
+    for s in 0..fl.nseg:
+        h.add(fl.seg_unit[s])
+        h.add(fl.seg_src[s])
+    h.add(scope.uses.n)
+    for j in 0..scope.uses.n:
+        h.add(scope.uses.owner[j])
+        h.add(scope.uses.line[j])
+        h.add(scope.uses.local[j])
+        h.add(scope.uses.target[j])
+        h.add(scope.uses.remote[j])
+    return h.hex()
+
+# Dedents at the next top-level token close the preceding span. A
+# continued statement, open bracket or block comment must not let an
+# edit in one span change the lexical context of a neighbouring span.
+def binding_cuts(fl: &Flat, tk: &Tokens) -> buf<int>:
+    let cuts = new_buf(int, fl.nseg + 1)
+    cuts[fl.nseg] = tk.count - 1
+    for s in 1..fl.nseg:
+        let lo = cuts[s - 1]
+        let hi = tk.count - 1
+        while lo < hi:
+            let mid = (lo + hi) // 2
+            if tk.line[mid] <= fl.seg_line[s]:
+                lo = mid + 1
+            else:
+                hi = mid
+        while tk.kind[lo] == int(Tk.Dedent):
+            lo += 1
+        cuts[s] = lo
+    for s in 0..fl.nseg:
+        let first = cuts[s]
+        let end = cuts[s + 1]
+        let tail = fl.seg_byte[s]
+        let stop = fl.out.n
+        if s + 1 < fl.nseg:
+            stop = fl.seg_byte[s + 1]
+        if first < end:
+            if tk.col[first] != 1 or tk.start[first] < tail:
+                return new_buf(int, 0)
+            while end > first and tk.kind[end - 1] == int(Tk.Dedent):
+                end -= 1
+            if end == first or tk.kind[end - 1] != int(Tk.Newline) or tk.start[end - 1] == tk.end[end - 1]:
+                return new_buf(int, 0)
+            tail = tk.end[end - 1]
+        if tail > stop or find_in(&fl.out, tail, stop, "/*") >= 0:
+            return new_buf(int, 0)
+    return cuts
+
+def binding_equal(data: &Txt, p: int, want: &Txt, start: int) -> bool:
+    if p + 32 > data.n:
+        return False
+    for j in 0..32:
+        if data.b[p + j] != want.b[start + j]:
+            return False
+    return True
+
+class BindingIndex:
+    valid: bool
+    path: Txt
+    cuts: buf<int>
+    changed: buf<int>
+    reused: int
+    rows: Col
+    counts: Col
+    data: Txt
+    patches: Txt
+    offsets: Col
+
+    # Record all tokens outside ordinary top-level function bodies.
+    # A column-one token in a continuation is still visible to collect.
+    # Err on the side of including it and every ambiguous header.
+    def scan(mut self, fl: &Flat, tk: &Tokens, s: int, prelude: bool) -> Txt:
+        let shape = new_hash()
+        let header = False
+        let body = False
+        let depth = 0
+        for q in self.cuts[s]..self.cuts[s + 1]:
+            let k = tk.kind[q]
+            if k == int(Tk.Error) or (prelude and possible_print(&fl.out, tk, q)):
+                return new_txt()
+            if tk.col[q] == 1 and k != int(Tk.Dedent):
+                shape.add(257)
+                body = False
+                header = k == int(Tk.KwDef)
+                depth = 0
+                if declaration_name(&fl.out, tk, q) >= 0:
+                    self.rows.push(q)
+            if body:
+                continue
+            shape.add(k)
+            for j in tk.start[q]..tk.end[q]:
+                shape.add(fl.out.b[j])
+            shape.add(256)
+            if header:
+                if k == int(Tk.LParen) or k == int(Tk.LBracket) or k == int(Tk.LBrace):
+                    depth += 1
+                elif k == int(Tk.RParen) or k == int(Tk.RBracket) or k == int(Tk.RBrace):
+                    depth -= 1
+                elif k == int(Tk.Colon) and depth == 0:
+                    body = True
+                elif k == int(Tk.Newline):
+                    header = False
+        return shape.hex()
+
+    # Record = graph, source hashes, then per span: shape hash, token
+    # count, declaration count and increasing relative token positions.
+    # Validate every span before making any observable scope changes.
+    def prepare(mut self, fl: &Flat, tk: &Tokens, prelude: bool, old: &Txt, graph: &Txt) -> bool:
+        let p = 32 + fl.modules.sources.n
+        let hit = old.n >= p and binding_equal(old, 0, graph, 0)
+        self.data = copy_txt(graph)
+        self.data.put_all(&fl.modules.sources)
+        self.rows = new_col()
+        self.counts = new_col()
+        self.reused = 0
+        for u in 0..fl.nunit:
+            self.changed[u] = 1
+            if hit and binding_equal(old, 32 + u * 32, &fl.modules.sources, u * 32):
+                self.changed[u] = 0
+                self.reused += 1
+        for s in 0..fl.nseg:
+            let first = self.cuts[s]
+            let size = self.cuts[s + 1] - first
+            let begin = self.rows.n
+            let n = 0
+            if hit:
+                if p + 40 > old.n:
+                    return False
+                n = get_offset(old, p + 36)
+                if p + 40 + 4 * n > old.n:
+                    return False
+            if self.changed[fl.seg_unit[s]] == 0:
+                if get_offset(old, p + 32) != size:
+                    return False
+                let prev = -1
+                for i in 0..n:
+                    let pos = get_offset(old, p + 40 + 4 * i)
+                    let q = first + pos
+                    if pos <= prev or pos >= size or tk.col[q] != 1 or declaration_name(&fl.out, tk, q) < 0:
+                        return False
+                    self.rows.push(q)
+                    prev = pos
+                for j in p..p + 40 + 4 * n:
+                    self.data.put_byte(old.b[j])
+            else:
+                let shape = self.scan(fl, tk, s, prelude)
+                if shape.n == 0 or (hit and (self.rows.n - begin != n or not binding_equal(old, p, &shape, 0))):
+                    return False
+                self.data.put_all(&shape)
+                put_offset(&mut self.data, size)
+                put_offset(&mut self.data, self.rows.n - begin)
+                for j in begin..self.rows.n:
+                    put_offset(&mut self.data, self.rows.b[j] - first)
+            self.counts.push(self.rows.n)
+            p += 40 + n * 4
+        self.offsets = new_col()
+        if not hit or p == old.n:
+            return True
+        # For renamed graphs a suffix holds the chosen prefix length
+        # and a length-prefixed list of byte replacements per span.
+        self.patches = slice(old, p, old.n)
+        p = 4
+        for s in 0..fl.nseg:
+            if p + 4 > self.patches.n:
+                return False
+            let limit = p + 4 + get_offset(&self.patches, p)
+            if limit > self.patches.n:
+                return False
+            self.offsets.push(p)
+            p += 4
+            let last = 0
+            let stop = fl.out.n
+            if s + 1 < fl.nseg:
+                stop = fl.seg_byte[s + 1]
+            while p < limit:
+                if p + 12 > limit:
+                    return False
+                let lo = get_offset(&self.patches, p)
+                let hi = get_offset(&self.patches, p + 4)
+                let nbytes = get_offset(&self.patches, p + 8)
+                if lo < last or hi <= lo or nbytes == 0 or (self.changed[fl.seg_unit[s]] == 0 and fl.seg_byte[s] + hi > stop):
+                    return False
+                last = hi
+                p += 12 + nbytes
+            if p != limit:
+                return False
+        return p == self.patches.n
+
+    # Unmodified spans have identical input bytes and binding environment.
+    # Offsets are relative to the span, never to a previous flat program.
+    def replay(mut self, fl: &Flat, s: int, out: &mut Txt, mut pos: int) -> void:
+        let base = fl.seg_byte[s]
+        let start = self.offsets.b[s]
+        let p = start + 4
+        let end = p + get_offset(&self.patches, start)
+        while p < end:
+            let lo = base + get_offset(&self.patches, p)
+            for z in pos..lo:
+                out.put_byte(fl.out.b[z])
+            pos = base + get_offset(&self.patches, p + 4)
+            let n = get_offset(&self.patches, p + 8)
+            p += 12
+            for z in p..p + n:
+                out.put_byte(self.patches.b[z])
+            p += n
+        for j in start..end:
+            self.data.put_byte(self.patches.b[j])
+
+    def collect_into(self, fl: &mut Flat, scope: &mut ModuleScope, tk: &Tokens) -> void:
+        fl.modules.declarations_reused = self.reused
+        let i = 0
+        for s in 0..fl.nseg:
+            while i < self.counts.b[s]:
+                let q = self.rows.b[i]
+                let name = declaration_name(&fl.out, tk, q)
+                let line = fl.seg_src[s] + tk.line[q] - 1 - fl.seg_line[s]
+                scope.declare(fl, tk, q, name, fl.seg_unit[s], line)
+                i += 1
+
+    def publish(mut self, fl: &Flat) -> void:
+        if self.valid and self.reused < fl.nunit:
+            seal_record(&mut self.data)
+            write_file(&self.path, &self.data)
+
+def binding_index(fl: &Flat, scope: &ModuleScope, tk: &Tokens, prelude: bool) -> BindingIndex:
+    let idx = BindingIndex(valid=False, path=new_txt(), cuts=new_buf(int, 0), changed=new_buf(int, 0), reused=0, rows=new_col(), counts=new_col(), data=new_txt(), patches=new_txt(), offsets=new_col())
+    if fl.modules.context.n != 32 or fl.modules.compiler.n != 32 or fl.modules.dir.n == 0 or fl.modules.sources.n != 32 * fl.nunit or fl.nunit < 2 or fl.out.n >= 4294967295 or scope.defs.n != 0 or scope.bound.n != 0:
+        return idx
+    idx.cuts = binding_cuts(fl, tk)
+    if len(idx.cuts) == 0:
+        return idx
+    idx.changed = new_buf(int, fl.nunit)
+    idx.path = cache_path(&fl.modules.dir, &txt_of("bindings"), "")
+    let old = read_record(&idx.path)
+    let graph = binding_graph(fl, scope, prelude)
+    idx.valid = idx.prepare(fl, tk, prelude, &old, &graph)
+    if not idx.valid and old.n > 0:
+        idx.valid = idx.prepare(fl, tk, prelude, &new_txt(), &graph)
+    return idx

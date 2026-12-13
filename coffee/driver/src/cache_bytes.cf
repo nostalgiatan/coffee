@@ -47,10 +47,13 @@ def cache_digest(t: &Txt) -> Txt:
     h.add_txt(t)
     return h.hex()
 
+def file_digest(path: &Txt) -> Txt:
+    return digest_filename(&txt_str(path))
+
 # Stream into packed bytes. Avoid unpacking every executable and object into
 # a full Txt (eight bytes per input byte) on a no-change build.
-def file_digest(path: &Txt) -> Txt:
-    let fd = open(txt_str(path), 0, 0 as object)
+def digest_filename(path: &str) -> Txt:
+    let fd = open(path, 0, 0 as object)
     if fd < 0:
         return new_txt()
     let h = new_hash()
@@ -60,8 +63,7 @@ def file_digest(path: &Txt) -> Txt:
         for i in 0..got:
             h.add(int(chunk[i]))
         got = read(fd, buf_ptr(chunk), len(chunk))
-    close(fd)
-    if got < 0:
+    if close(fd) != 0 or got < 0:
         return new_txt()
     h.add(256)
     return h.hex()

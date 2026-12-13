@@ -18,6 +18,7 @@ from libc import system, fflush, fork, waitpid, _exit of c
 
 from incr_hit import *
 from incr_own import *
+from incr_parse import *
 
 # Both bodies and transitive interfaces include syntax-sensitive adjacency.
 # The closing angle may be part of a >> token in a nested type argument.
@@ -27,8 +28,9 @@ def hash_token(h: &mut Hash, a: &Ast, q: int) -> void:
     if k == int(Tk.Lt) or k == int(Tk.Question) or (k == int(Tk.LParen) and (a.toks.kind_at(q - 1) == int(Tk.Gt) or a.toks.kind_at(q - 1) == int(Tk.Shr))):
         if a.toks.tight_before(q):
             h.add(258)
+    # Token bounds include synthetic spellings appended to the AST bytes.
     for i in a.toks.start[q]..a.toks.end[q]:
-        h.add(a.byte_at(i))
+        h.add(a.bytes[i])
     h.add(257)
 
 def hash_tokens(h: &mut Hash, a: &Ast, lo: int, hi: int) -> void:
@@ -52,6 +54,30 @@ def new_walk() -> Walk:
     let h = new_hash()
     return Walk(a=h.a, b=h.b, ids=new_buf(int, 16), n=0)
 
+# The ownership plan keeps this index through checking. Only interpolated
+# strings need entries. Store node + 1 and compare the exact token index.
+def literal_slot(a: &Ast, literals: &buf<int>, q: int) -> int:
+    let mask = len(literals) - 1
+    let i = q & mask
+    while literals[i] != 0 and a.tok[literals[i] - 1] != q:
+        i = (i + 1) & mask
+    return i
+
+def literal_index(a: &Ast) -> buf<int>:
+    let nodes = new_col()
+    for node in 0..a.count:
+        if a.kind[node] == int(Nk.FStr):
+            nodes.push(node)
+    let cap = 1
+    while cap < nodes.n * 2:
+        cap *= 2
+    let literals = new_buf(int, cap)
+    for j in 0..nodes.n:
+        let node = nodes.b[j]
+        let i = literal_slot(a, &literals, a.tok[node])
+        literals[i] = node + 1
+    return literals
+
 # Adds the tokens `lo` up to `hi` of `a` (kind and spelling), and notes the identifiers.
 def walk_tokens(w: &mut Walk, a: &Ast, lo: int, hi: int, literals: &buf<int>) -> void:
     let h = Hash(a=w.a, b=w.b)
@@ -59,11 +85,13 @@ def walk_tokens(w: &mut Walk, a: &Ast, lo: int, hi: int, literals: &buf<int>) ->
         hash_token(&mut h, a, q)
         if a.toks.kind[q] == int(Tk.Ident):
             w.note(q)
-        elif a.toks.kind[q] == int(Tk.FStr) and q < len(literals) and literals[q] > 0:
+        elif a.toks.kind[q] == int(Tk.FStr) and len(literals) > 0:
             # Appending declarations moves the root EOF. Specialization can
             # also move an identifier's spelling outside the literal bytes.
             # Use the exact streams saved by the parser, including nested parts.
-            let lit = literals[q] - 1
+            let lit = literals[literal_slot(a, literals, q)] - 1
+            if lit < 0:
+                continue
             hash_tokens(&mut h, a, a.pa[lit], a.pb[lit])
             for j in a.pa[lit]..a.pb[lit]:
                 if a.toks.kind[j] == int(Tk.Ident):
@@ -172,25 +200,55 @@ def store_object(dir: &Txt, name: &Txt, kt: &Txt, obj: &Txt, uses: bool) -> bool
         return False
     return True
 
+# Adjacent tokens normally belong to the same source segment. Locate each
+# run once for both passes. Interpolations appended after EOF can jump back
+# to any earlier segment, even after a generated declaration.
+def unit_spans(fl: &Flat, a: &Ast, n: int) -> buf<Col>:
+    let spans = new_buf(Col, n)
+    for u in 0..n:
+        spans[u] = new_col()
+    let q = 0
+    while q < a.toks.count:
+        let line = int(a.toks.line[q]) - 1
+        if line >= fl.lines:
+            q += 1
+            continue
+        # As in unit_of_line, take the last start <= line, including ties.
+        let lo = 0
+        let hi = fl.nseg
+        while lo < hi:
+            let mid = (lo + hi) // 2
+            if fl.seg_line[mid] <= line:
+                lo = mid + 1
+            else:
+                hi = mid
+        let u = 0
+        let first = -1
+        let stop = fl.lines
+        if lo > 0:
+            u = fl.seg_unit[lo - 1]
+            first = fl.seg_line[lo - 1]
+        if lo < fl.nseg and fl.seg_line[lo] < stop:
+            stop = fl.seg_line[lo]
+        spans[u].push(q)
+        q += 1
+        while q < a.toks.count:
+            let next_line = int(a.toks.line[q]) - 1
+            if next_line < first or next_line >= stop:
+                break
+            q += 1
+        spans[u].push(q)
+    return spans
+
 # The hash of the tokens of each file, one line of 32 hex digits each.
-def unit_bodies(fl: &Flat, a: &Ast, n: int) -> Txt:
-    let ha: buf<int> = new_buf(int, n + 1)
-    let hb: buf<int> = new_buf(int, n + 1)
-    for u in 0..n:
-        let h = new_hash()
-        ha[u] = h.a
-        hb[u] = h.b
-    for q in 0..a.toks.count:
-        let line = a.toks.line[q]
-        if line - 1 < fl.lines:
-            let u = fl.unit_of_line(line)
-            let h = Hash(a=ha[u], b=hb[u])
-            hash_token(&mut h, a, q)
-            ha[u] = h.a
-            hb[u] = h.b
+def unit_bodies(a: &Ast, spans: &buf<Col>) -> Txt:
     let out = new_txt()
-    for u in 0..n:
-        let h = Hash(a=ha[u], b=hb[u])
+    for u in 0..len(spans):
+        let h = new_hash()
+        let i = 0
+        while i < spans[u].n:
+            hash_tokens(&mut h, a, spans[u].b[i], spans[u].b[i + 1])
+            i += 2
         out.put_all(&h.hex())
         out.put_byte(10)
     return out
@@ -207,8 +265,9 @@ class Items:
     # the items named by item i are m_list[m_at[i] .. m_at[i + 1])
     m_at: buf<int>
     m_list: buf<int>
-    # name table: open addressing, item + 1
+    # Open addressing: item + 1 by slot, full identifier hash by item.
     ht: buf<int>
+    name_hash: buf<int>
     # the hash of the C imports, which every file sees
     cimp_a: int
     cimp_b: int
@@ -223,17 +282,18 @@ def item_name(a: &Ast, n: int) -> int:
 def ident_hash(a: &Ast, tok: int) -> int:
     let h = 5381
     for k in a.toks.start[tok]..a.toks.end[tok]:
-        h = (h * 33 + a.byte_at(k)) & 1073741823
+        h = (h * 33 + a.bytes[k]) & 1073741823
     return h
 
-# Calls nothing: fills `out` (cleared first) with the items named like token `tok`.
+# A matching hash only filters probes. Compare bytes and retain every overload.
 def items_named(it: &Items, a: &Ast, tok: int, out: &mut buf<int>) -> int:
     let mask = len(it.ht) - 1
-    let i = ident_hash(a, tok) & mask
+    let h = ident_hash(a, tok)
+    let i = h & mask
     let n = 0
     while it.ht[i] != 0:
         let x = it.ht[i] - 1
-        if same_tok(a, item_name(a, it.node[x]), tok):
+        if it.name_hash[x] == h and same_tok(a, item_name(a, it.node[x]), tok):
             if n < len(out):
                 out[n] = x
                 n = n + 1
@@ -241,12 +301,7 @@ def items_named(it: &Items, a: &Ast, tok: int, out: &mut buf<int>) -> int:
     return n
 
 def build_items(fl: &Flat, a: &Ast, n: int, plan: &mut OwnPlan) -> Items:
-    let literals = new_buf(int, 0)
-    for node in 0..a.count:
-        if a.kind[node] == int(Nk.FStr):
-            if len(literals) == 0:
-                literals = new_buf(int, a.toks.count)
-            literals[a.tok[node]] = node + 1
+    let literals = literal_index(a)
     let cap = 16
     let top = a.child[a.root]
     let named = 0
@@ -256,7 +311,7 @@ def build_items(fl: &Flat, a: &Ast, n: int, plan: &mut OwnPlan) -> Items:
         top = a.next[top]
     while cap < named * 2 + 2:
         cap = cap * 2
-    let it = Items(count=0, node=new_buf(int, named + 1), unit=new_buf(int, named + 1), ia=new_buf(int, named + 1), ib=new_buf(int, named + 1), m_at=new_buf(int, named + 2), m_list=new_buf(int, 16), ht=new_buf(int, cap), cimp_a=0, cimp_b=0)
+    let it = Items(count=0, node=new_buf(int, named + 1), unit=new_buf(int, named + 1), ia=new_buf(int, named + 1), ib=new_buf(int, named + 1), m_at=new_buf(int, named + 2), m_list=new_buf(int, 16), ht=new_buf(int, cap), name_hash=new_buf(int, named + 1), cimp_a=0, cimp_b=0)
     top = a.child[a.root]
     let cimp = new_walk()
     while top >= 0:
@@ -268,7 +323,8 @@ def build_items(fl: &Flat, a: &Ast, n: int, plan: &mut OwnPlan) -> Items:
             it.node[it.count] = top
             it.unit[it.count] = u
             let mask = cap - 1
-            let i = ident_hash(a, item_name(a, top)) & mask
+            it.name_hash[it.count] = ident_hash(a, item_name(a, top))
+            let i = it.name_hash[it.count] & mask
             while it.ht[i] != 0:
                 i = (i + 1) & mask
             it.ht[i] = it.count + 1
@@ -326,26 +382,9 @@ class Keys:
 # The key of each file, one line of 32 hex digits each: the compiler, the level, the `.cfc` text,
 # the C imports, the file's own tokens (`bodies`), and the interfaces of the items it can see.
 # The file with `main` also runs every module-level `let`, so it sees them all.
-def unit_keys(fl: &Flat, a: &Ast, n: int, ch: &Txt, opt: int, cfc: &str, bodies: &Txt, plan: &mut OwnPlan) -> Keys:
+def unit_keys(fl: &Flat, a: &Ast, take spans: buf<Col>, ch: &Txt, opt: int, cfc: &str, bodies: &Txt, plan: &mut OwnPlan) -> Keys:
+    let n = len(spans)
     let it = build_items(fl, a, n, plan)
-    # the identifier tokens of each file
-    let tu: buf<int> = new_buf(int, a.toks.count + 1)
-    let cnt: buf<int> = new_buf(int, n + 2)
-    for q in 0..a.toks.count:
-        tu[q] = n
-        let line = a.toks.line[q]
-        if line - 1 < fl.lines:
-            tu[q] = fl.unit_of_line(line)
-        if a.toks.kind[q] == int(Tk.Ident) and tu[q] < n:
-            cnt[tu[q] + 1] = cnt[tu[q] + 1] + 1
-    for u in 0..n + 1:
-        cnt[u + 1] = cnt[u + 1] + cnt[u]
-    let at: buf<int> = new_buf(int, n + 1)
-    let toks: buf<int> = new_buf(int, cnt[n] + 1)
-    for q in 0..a.toks.count:
-        if a.toks.kind[q] == int(Tk.Ident) and tu[q] < n:
-            toks[cnt[tu[q]] + at[tu[q]]] = q
-            at[tu[q]] = at[tu[q]] + 1
     let has_main: buf<int> = new_buf(int, n + 1)
     for x in 0..it.count:
         if a.kind[it.node[x]] == int(Nk.Fn) and tok_is(a, item_name(a, it.node[x]), "main"):
@@ -367,14 +406,19 @@ def unit_keys(fl: &Flat, a: &Ast, n: int, ch: &Txt, opt: int, cfc: &str, bodies:
                     mark[x] = u + 1
                     stack[sp] = x
                     sp = sp + 1
-        for j in cnt[u]..cnt[u + 1]:
-            let c = items_named(&it, a, toks[j], &mut found)
-            for f in 0..c:
-                let x = found[f]
-                if it.unit[x] != u and mark[x] != u + 1:
-                    mark[x] = u + 1
-                    stack[sp] = x
-                    sp = sp + 1
+        let i = 0
+        while i < spans[u].n:
+            for q in spans[u].b[i]..spans[u].b[i + 1]:
+                if a.toks.kind[q] != int(Tk.Ident):
+                    continue
+                let c = items_named(&it, a, q, &mut found)
+                for f in 0..c:
+                    let x = found[f]
+                    if it.unit[x] != u and mark[x] != u + 1:
+                        mark[x] = u + 1
+                        stack[sp] = x
+                        sp = sp + 1
+            i += 2
         while sp > 0:
             sp = sp - 1
             let x = stack[sp]
@@ -484,7 +528,7 @@ def online_cpus() -> int:
     return total
 
 # Builds the program in `fl` into `dir`, linking `out`. Returns 0 when it worked.
-def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: int, static_link: bool, auto_static: bool, debug: bool, allow_reuse: bool) -> int:
+def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: int, static_link: bool, auto_static: bool, debug: bool, allow_reuse: bool, suites: &mut SuiteCache) -> int:
     if access(txt_str(dir), 0) != 0 and system(txt_str(&mkdir_cmd(dir))) != 0:
         return 1
     if a0.err_count > 0:
@@ -512,10 +556,11 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         say(f"modules: {fl.modules.parsed} parsed, {fl.modules.reused} reused\n")
     let cfc = fl.cfc_str()
     let n = fl.nunit
-    let bodies = unit_bodies(fl, &a0, n)
+    let spans = unit_spans(fl, &a0, n)
+    let bodies = unit_bodies(&a0, &spans)
     phase("hashes")
     let plan = own_plan(&ch, &fl.units, &cfc)
-    let kk = unit_keys(fl, &a0, n, &ch, opt, &cfc, &bodies, &mut plan)
+    let kk = unit_keys(fl, &a0, spans, &ch, opt, &cfc, &bodies, &mut plan)
     let keys = copy_txt(&kk.text)
     let all = new_hash()
     all.add_txt(&keys)
@@ -550,11 +595,14 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         top = a0.next[top]
     let t = new_tys()
     let g = new_globals()
-    let prep = prepare_incremental(a0, cfc, &mut t, &mut g, &mut plan, dir, &bodies, &kk, &todo, ntodo, allow_reuse)
+    let prep = prepare_incremental(a0, cfc, &mut t, &mut g, &mut plan, dir, &bodies, &kk, &todo, ntodo, allow_reuse, suites)
+    if plan.reparse:
+        return -3
     if plan.retry:
         return -2
     if not prep.ok:
         return 1
+    suites.publish(dir)
     phase("front end")
     if ntodo > 0 or not have_state:
         let workers = jobs

@@ -12,6 +12,7 @@ class OwnPlan:
     units: Col
     literals: buf<int>
     retry: bool
+    reparse: bool
 
     def note(mut self, a: &Ast, f: int, u: int) -> void:
         if a.kind[f] != int(Nk.Fn) or a.pc[f] < 0 or a.pa[f] < 0 or type_param_count(a, f) != 0:
@@ -131,9 +132,9 @@ def own_plan(context: &Txt, units: &Txt, cfc: &str) -> OwnPlan:
     h.add_txt(context)
     h.add_txt(units)
     h.add_txt(&txt_of(cfc))
-    return OwnPlan(shape=h, nodes=new_col(), units=new_col(), literals=new_buf(int, 0), retry=False)
+    return OwnPlan(shape=h, nodes=new_col(), units=new_col(), literals=new_buf(int, 0), retry=False, reparse=False)
 
-def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: &mut OwnPlan, dir: &Txt, bodies: &Txt, kk: &Keys, todo: &buf<int>, ntodo: int, allow_reuse: bool) -> Prep:
+def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: &mut OwnPlan, dir: &Txt, bodies: &Txt, kk: &Keys, todo: &buf<int>, ntodo: int, allow_reuse: bool, suites: &SuiteCache) -> Prep:
     let path = cache_path(dir, &txt_of("ownership"), "")
     let prev = new_txt()
     let known = new_buf(int, 0)
@@ -157,6 +158,12 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
                     masks[f] = rd64(&prev, 32 + bodies.n + i * 25 + 1)
                     known[f] = 1
                     a.pc[f] = -1
+    if not suites.approved(&known):
+        plan.reparse = True
+        let blank = new_typer(&a, g, 0)
+        return Prep(a=a, ty=blank, ok=False, addr=new_addr_facts())
+    if t_on and suites.omitted.n > 0:
+        say(f"parser: {suites.omitted.n} bodies skipped\n")
     if len(cfc) > 0:
         declare_user_cfc(t, g, cfc, "user.cfc")
     let m = declare_module(g, &a, "t")

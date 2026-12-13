@@ -3,6 +3,7 @@ from module_scope import *
 from module_import import *
 from module_parse import *
 from static_cfc import *
+from timing import *
 
 class Flat:
     modules: ModuleCache
@@ -27,6 +28,7 @@ class Flat:
     units: Txt
     nunit: int
     seg_line: buf<int>
+    seg_byte: buf<int>
     seg_unit: buf<int>
     # the line of its file (1-based) that each stretch starts at
     seg_src: buf<int>
@@ -47,9 +49,11 @@ class Flat:
     def enter(mut self, u: int) -> void:
         if self.nseg >= len(self.seg_line):
             self.seg_line = buf_resize(self.seg_line, (self.nseg + 1) * 2)
+            self.seg_byte = buf_resize(self.seg_byte, (self.nseg + 1) * 2)
             self.seg_unit = buf_resize(self.seg_unit, (self.nseg + 1) * 2)
             self.seg_src = buf_resize(self.seg_src, (self.nseg + 1) * 2)
         self.seg_line[self.nseg] = self.lines
+        self.seg_byte[self.nseg] = self.out.n
         self.seg_unit[self.nseg] = u
         self.seg_src[self.nseg] = self.src_line
         self.nseg = self.nseg + 1
@@ -285,7 +289,10 @@ class Flat:
         if self.errs == 0:
             let prelude = may_call_print(&self.out)
             if scope.uses.n > 0 or prelude:
-                return scope.resolve(&mut self, prelude)
+                let tk = scope.resolve(&mut self, prelude)
+                if t_on and self.modules.context.n > 0:
+                    say(f"bindings: {self.nunit - self.modules.declarations_reused} scanned, {self.modules.declarations_reused} reused, {self.modules.rewrites_reused} rewrites reused\n")
+                return tk
         return new_tokens()
 
     def include_unit(mut self, src: &Txt, dir: &Txt, name: &Txt, scope: &mut ModuleScope) -> void:
@@ -353,6 +360,16 @@ class Flat:
             let module = new_txt()
             let end = -1
             let line = self.src_line
+            if self.modules.context.n > 0:
+                # Include native imports, repeated edges and the original path
+                # even if two spellings resolve to the same file.
+                self.modules.edges.add(self.cur_unit)
+                self.modules.edges.add(line)
+                let at = start
+                while at < src.n and src.b[at] != 10:
+                    self.modules.edges.add(src.b[at])
+                    at += 1
+                self.modules.edges.add(256)
             let first = import_members(src, &tk, q, &mut module, &mut end)
             if first < 0:
                 self.count_error()
@@ -394,7 +411,7 @@ def count_lines(t: &Txt) -> int:
     return n
 
 def new_flat() -> Flat:
-    return Flat(modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), src_line=1, nseg=0, lines=0, cur_unit=-1)
+    return Flat(modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), src_line=1, nseg=0, lines=0, cur_unit=-1)
 
 def module_path(path: &Txt, cwd: &Txt) -> Txt:
     # Use the same key for e.g. ./pkg/x.cf and pkg//x.cf. Preserve ".."

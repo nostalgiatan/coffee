@@ -1,47 +1,88 @@
 # Reading and writing whole files by a path held in a `Txt`.
 from libc import open, read, write, close, remove, access, getcwd of c
 
-# The bytes of the file; `n` is -1 when it cannot be opened.
-def read_file(path: &Txt) -> Txt:
-    let t = new_txt()
+def open_readable(path: &Txt) -> int:
     let p = txt_str(path)
     if access(p, 4) != 0:
-        t.n = 0 - 1
-        return t
-    let fd = open(p, 0, 0 as object)
+        return -1
+    return open(p, 0, 0 as object)
+
+# Grow only the packed bytes. Files such as /proc/self/cmdline need not
+# have a known size. A read error must not turn a prefix into a valid file.
+def read_file(path: &Txt) -> Txt:
+    let fd = open_readable(path)
     if fd < 0:
-        t.n = 0 - 1
-        return t
-    let chunk: buf<i8> = new_buf(i8, 65536)
-    let got = read(fd, buf_ptr(chunk), 65536)
-    while got > 0:
-        if t.n + got > len(t.b):
-            t.b = buf_resize(t.b, (t.n + got) * 2)
-        for k in 0..got:
-            t.b[t.n + k] = int(chunk[k]) & 255
-        t.n = t.n + got
-        got = read(fd, buf_ptr(chunk), 65536)
-    close(fd)
+        return Txt(b=new_buf(int, 1), n=-1)
+    let bytes = new_buf(u8, 4096)
+    let n = 0
+    let got = 0
+    while True:
+        if n == len(bytes):
+            bytes = buf_resize(bytes, n * 2)
+        let room = len(bytes) - n
+        if room > 65536:
+            room = 65536
+        got = read(fd, (int(buf_ptr(bytes)) + n) as object, room)
+        if got <= 0:
+            break
+        n += got
+    if close(fd) != 0 or got < 0:
+        return Txt(b=new_buf(int, 1), n=-1)
+    let t = Txt(b=new_buf(int, n + 1), n=n)
+    for i in 0..n:
+        t.b[i] = int(bytes[i])
     return t
+
+# Compare every byte and require EOF, without a second wide copy of the image.
+def file_matches(path: &Txt, expected: &Txt) -> bool:
+    let fd = open_readable(path)
+    if fd < 0:
+        return False
+    let chunk = new_buf(u8, 65536)
+    let pos = 0
+    while True:
+        let got = read(fd, buf_ptr(chunk), len(chunk))
+        if got <= 0:
+            return close(fd) == 0 and got == 0 and pos == expected.n
+        if got > expected.n - pos:
+            break
+        for i in 0..got:
+            if int(chunk[i]) != expected.b[pos + i]:
+                close(fd)
+                return False
+        pos += got
+    close(fd)
+    return False
 
 # Writes `t` to the file.
 def write_file(path: &Txt, t: &Txt) -> void:
     write_complete(path, t)
 
 def write_complete(path: &Txt, t: &Txt) -> bool:
+    if t.n < 0:
+        return False
     let fd = open(txt_str(path), 577, 420 as object)
     if fd < 0:
         return False
-    let chunk: buf<i8> = new_buf(i8, t.n + 1)
-    for k in 0..t.n:
-        chunk[k] = i8(t.b[k])
-    let done = 0
-    while done < t.n:
-        let w = write(fd, (int(buf_ptr(chunk)) + done) as object, t.n - done)
-        if w <= 0:
-            break
-        done = done + w
-    return close(fd) == 0 and done == t.n
+    let size = t.n
+    if size > 65536:
+        size = 65536
+    let chunk = new_buf(u8, size)
+    let pos = 0
+    while pos < t.n:
+        if t.n - pos < size:
+            size = t.n - pos
+        for i in 0..size:
+            chunk[i] = u8(t.b[pos + i])
+        let done = 0
+        while done < size:
+            let w = write(fd, (int(buf_ptr(chunk)) + done) as object, size - done)
+            if w <= 0:
+                close(fd)
+                return False
+            done += w
+        pos += size
+    return close(fd) == 0
 
 def remove_file(path: &Txt) -> void:
     remove(txt_str(path))
@@ -52,7 +93,7 @@ def txt_of(s: &str) -> Txt:
     t.put(s)
     return t
 
-# A new `Txt` with the bytes of `t` (`clone` would share the buffer).
+# Copy just the live prefix, independently of the old capacity.
 def copy_txt(t: &Txt) -> Txt:
     let r = new_txt()
     r.put_all(t)
