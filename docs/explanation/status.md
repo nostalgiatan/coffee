@@ -62,9 +62,15 @@
 - **种子是二进制。** 每次改编译器输出都要刷新,忘了刷新会让 CI 的"seed is current"失败。
 - **工作流依赖:** 发布包的构建依赖 `qemu-user` 的 apt 安装;无法联网的环境构建不了跨目标包。
 
+### 2026-12-13 C 导入
+
+- [C 函数](../../SYNTAX.md#导入-c-函数)统一写成 `from libc import write as output, strlen of c`。移除旧的 `use` 导入和关键字。库名必须是一段标识符，符号列表非空，支持逐项别名。只有实际的 `of c` 记号才会选择 C 声明，注释里的同名文本无效。
+- 自动静态链接在模块解析时检查原始符号，避免重复扫描源码或把别名当成链接名。[模块测试](../../coffee/driver/tests/test_modules_from.cf)覆盖别名、制表符、注释、非法后缀、旧语法和运行输出。
+- Linux x86-64 首轮 212/213 个测试文件通过，修正新增测试传参后复测通过。两轮自举逐字节相同。内部语法树标签改名后再次编译，产物仍相同。已刷新 x86-64 和 AArch64 种子。
+
 ### 2026-12-13 统一语法、借用和隔离调用
 
-- [语法](../../SYNTAX.md)统一为 `T(field=value)`、空类 `T()`、`T.method()`、`elif`、`str` 和 [Coffee 模块导入](../../coffee/driver/MODULES.md)。仅 C 声明使用 `use … in … of c`。`let` 可以显式声明或遮蔽局部变量。自举过渡工具没有进入种子或源码。
+- [语法](../../SYNTAX.md)统一为 `T(field=value)`、空类 `T()`、`T.method()`、`elif`、`str` 和 [Coffee 模块导入](../../coffee/driver/MODULES.md)。仅 C 声明使用 `from … import … of c`。`let` 可以显式声明或遮蔽局部变量。自举过渡工具没有进入种子或源码。
 - [共享借用回归](../../coffee/ir/tests/test_shared_access.cf)覆盖直接和间接写入、方法接收者和下标。[可变字符串](../../coffee/ir/MUT_STR.md)覆盖重绑、转发和旧值清理。显式写引用使用 `&mut T`。
 - Linux [JIT](../../coffee/jit/ISOLATION.md) 允许按名隔离调用 0–6 个 i64 参数、返回 i64 或 void 的函数。进程内接口要求单线程，多线程宿主可启动 `cfjit --worker`。子进程不会回传私有写入，进程隔离本身没有权限限制或超时。底层 FFI 仍可用 `cfjit_unsafe_sym` 取裸地址。
 - [JSON 解码](../../coffee/driver/JSON_DECODE.md)支持 `buf<T>`、长度为 1–1024 的定长数组和泛型类。每个递归环必须经过可为空的缓冲区。带析构器的类仍不支持，运行时容器深度上限为 128。

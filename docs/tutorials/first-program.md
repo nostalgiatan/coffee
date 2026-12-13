@@ -9,7 +9,7 @@
 新建一个目录,在里面创建 `hello.cf`:
 
 ```coffee
-use printf in libc of c
+from libc import printf of c
 
 def fib(n: int) -> int:
     if n < 2:

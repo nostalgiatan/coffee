@@ -7,7 +7,8 @@ def is_import_line(src: &Txt, lo: int, hi: int) -> bool:
 
 # Accumulate only identifier components. Return the first name, '*' or 'as',
 # or -1 for malformed paths, lists, aliases or multi-line imports.
-def import_members(src: &Txt, tk: &Tokens, start: int, module: &mut Txt) -> int:
+def import_members(src: &Txt, tk: &Tokens, start: int, module: &mut Txt, mut native_end: int) -> int:
+    native_end = -1
     let q = start + 1
     while True:
         if not module_ident(tk.kind_at(q)):
@@ -41,6 +42,13 @@ def import_members(src: &Txt, tk: &Tokens, start: int, module: &mut Txt) -> int:
             if not module_ident(tk.kind_at(q + 1)):
                 return -1
             q += 2
+        # Only a single C library and an explicit list of symbols are valid.
+        # Return the exclusive end so aliases and linking see the same list.
+        if tk.kind_at(q) == int(Tk.KwOf):
+            if first != start + 3 or tk.kind_at(q + 1) != int(Tk.KwC) or tk.kind_at(q + 2) != int(Tk.Newline) or tk.line[q + 2] != tk.line[start]:
+                return -1
+            native_end = q
+            return first
         if tk.kind_at(q) == int(Tk.Newline):
             if tk.line[q] == tk.line[start]:
                 return first

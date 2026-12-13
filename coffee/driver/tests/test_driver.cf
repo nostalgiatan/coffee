@@ -5,7 +5,7 @@ from files import *
 from flat import *
 from nested import *
 from alias import *
-use fflush in libc of c
+from libc import fflush of c
 
 def expect(what: int, got: int, want: int) -> int:
     if got != want:
@@ -21,14 +21,19 @@ def module_len(line: &str) -> int:
     if not is_import_line(&t, 0, t.n):
         return 0
     let tk = lex_bytes(&t.b, t.n)
-    if import_members(&t, &tk, 0, &mut m) < 0:
+    let end = -1
+    if import_members(&t, &tk, 0, &mut m, end) < 0 or end >= 0:
         return 0
     return m.n
 
 # The length of the C library name the line imports from.
 def lib_len(line: &str) -> int:
     let t = txt_of(line)
-    let m = c_lib_name(&t, 0, t.n)
+    let tk = lex_bytes(&t.b, t.n)
+    let end = -1
+    let m = new_txt()
+    if import_members(&t, &tk, 0, &mut m, end) < 0 or end < 0:
+        return 0
     return m.n
 
 def b2i(b: bool) -> int:
@@ -54,7 +59,7 @@ def main() -> int:
     m = m + expect(6, module_len("from lower import *"), 5)
     m = m + expect(7, module_len("from util import a, b"), 4)
     m = m + expect(8, module_len("import util as u"), 4)
-    m = m + expect(9, module_len("use printf in libc of c"), 0)
+    m = m + expect(9, module_len("from libc import printf of c"), 0)
     m = m + expect(10, module_len("let used = 1"), 0)
     # files: write, read back, missing
     let p = txt_of("coffee_driver_test.txt")
@@ -71,9 +76,9 @@ def main() -> int:
     let nope = txt_of("b")
     m = m + expect(13, b2i(has_line(&seen, &want)), 1)
     m = m + expect(14, b2i(has_line(&seen, &nope)), 0)
-    m = m + expect(15, lib_len("use add_two, scale in mylib of c"), 5)
+    m = m + expect(15, lib_len("from mylib import add_two, scale of c"), 5)
     m = m + expect(16, lib_len("from lower import *"), 0)
-    m = m + expect(17, lib_len("use printf in libc of c"), 4)
+    m = m + expect(17, lib_len("from libc import printf of c"), 4)
     # classes declared in two bodies under one name
     let dup = txt_of("def a() -> int:\n    class P:\n        x: int\n    let p: P = P(x=1)\n    return p.x\n\ndef b() -> int:\n    class P:\n        x: int\n    let p: P = P(x=2)\n    return p.x\n\ndef main() -> int:\n    return a() + b() - 3\n")
     let fixed = renamed_classes(&dup)

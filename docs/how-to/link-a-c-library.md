@@ -35,8 +35,8 @@ coffee2 -c greet.h
 ## 在程序里使用
 
 ```coffee
-use printf in libc of c
-use twice in greet of c
+from libc import printf of c
+from greet import twice of c
 
 def main() -> int:
     printf("%d\n", twice(21))

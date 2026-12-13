@@ -3,7 +3,7 @@
 from cstr import *
 from files import *
 from flat import *
-use system in libc of c
+from libc import system of c
 
 def module_check(ok: bool, label: str) -> int:
     if ok:
@@ -63,10 +63,10 @@ def module_graph() -> int:
     fl.flatten(&txt_of("import e as a\nimport w as b\ndef main() -> int:\n    return a.read_part() * 2 - b.read_part()\n"), &txt_of("."), &txt_of("entry.cf"))
     let m = module_check(fl.nunit == 5, "resolved paths distinguish same basename")
     m = m + module_run(&fl, "file-local aliases over separate dependencies")
-    write_file(&txt_of("leaf.cf"), &txt_of("use write in libc of c\ndef leaf_fn() -> int:\n    return 3\n"))
+    write_file(&txt_of("leaf.cf"), &txt_of("from libc import write of c\ndef leaf_fn() -> int:\n    return 3\n"))
     write_file(&txt_of("branch.cf"), &txt_of("from leaf import *\ndef branch_fn() -> int:\n    return leaf_fn()\n"))
     let plain = module_test("from branch import *\nfrom leaf import *\ndef main() -> int:\n    return branch_fn() - leaf_fn()\n")
-    m = m + module_check(plain.nunit == 3 and plain.errs == 0 and plain.out.is("use write in libc of c\ndef leaf_fn() -> int:\n    return 3\n\ndef branch_fn() -> int:\n    return leaf_fn()\n\n\ndef main() -> int:\n    return branch_fn() - leaf_fn()\n\n"), "unchanged diamond and C use")
+    m = m + module_check(plain.nunit == 3 and plain.errs == 0 and plain.out.is("from libc import write of c\ndef leaf_fn() -> int:\n    return 3\n\ndef branch_fn() -> int:\n    return leaf_fn()\n\n\ndef main() -> int:\n    return branch_fn() - leaf_fn()\n\n"), "unchanged diamond and C use")
     write_file(&txt_of("cycle.cf"), &txt_of("from entry import *\ndef cycle_fn() -> int:\n    return 1\n"))
     let cycle = module_test("from cycle import *\ndef main() -> int:\n    return cycle_fn() - 1\n")
     m = m + module_check(cycle.errs == 0 and cycle.nunit == 2, "cycle back to entry")

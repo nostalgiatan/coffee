@@ -1035,7 +1035,7 @@ class Ast:
 
     def parse_item(mut self) -> int:
         let k = self.peek()
-        if k == int(Tk.KwUse) or self.is_word(self.pos, "from") or self.is_word(self.pos, "import"):
+        if self.is_word(self.pos, "from") or self.is_word(self.pos, "import"):
             return self.parse_import()
         if k == int(Tk.At):
             return self.parse_catch(True)
@@ -1088,32 +1088,32 @@ class Ast:
     # The driver resolves paths before compilation. Direct parser clients
     # also see Coffee imports, with each selected alias on its own Name.
     def parse_import(mut self) -> int:
-        let n = self.add(int(Nk.Use), self.pos)
-        let native = self.at(int(Tk.KwUse))
+        let n = self.add(int(Nk.Import), self.pos)
         let qualified = self.is_word(self.pos, "import")
         self.bump()
-        if not native:
+        self.pa[n] = self.import_name()
+        let dotted = False
+        while self.eat(int(Tk.Dot)):
+            dotted = True
             self.pa[n] = self.import_name()
-            while self.eat(int(Tk.Dot)):
-                self.pa[n] = self.import_name()
-            if qualified:
-                if self.eat(int(Tk.KwAs)):
-                    self.pb[n] = self.import_name()
-                else:
-                    self.record(self.pos, int(Ec.UnexpectedToken))
-                self.end_stmt()
-                return self.fin(n)
-            if self.is_word(self.pos, "import"):
-                self.bump()
+        if qualified:
+            if self.eat(int(Tk.KwAs)):
+                self.pb[n] = self.import_name()
             else:
                 self.record(self.pos, int(Ec.UnexpectedToken))
+            self.end_stmt()
+            return self.fin(n)
+        if self.is_word(self.pos, "import"):
+            self.bump()
+        else:
+            self.record(self.pos, int(Ec.UnexpectedToken))
         let last = -1
         if self.at(int(Tk.Star)):
             self.child[n] = self.leaf(int(Nk.Star))
             # A trailing '*' suppresses the lexer's usual newline.
-            if not native and self.toks.line[self.pos] > self.toks.line[self.tok[n]]:
+            if self.toks.line[self.pos] > self.toks.line[self.tok[n]]:
                 return self.fin(n)
-        elif not native or not self.at(int(Tk.KwIn)):
+        else:
             while True:
                 if not self.at(int(Tk.Ident)):
                     self.record(self.pos, int(Ec.ExpectedName))
@@ -1128,16 +1128,11 @@ class Ast:
                 last = sym
                 if not self.eat(int(Tk.Comma)):
                     break
-        if native:
-            if not self.eat(int(Tk.KwIn)):
-                self.record(self.pos, int(Ec.ExpectedIn))
+        if self.eat(int(Tk.KwOf)):
+            if self.eat(int(Tk.KwC)) and last >= 0 and not dotted and self.toks.line[self.pos - 1] == self.toks.line[self.tok[n]]:
+                self.pc[n] = 1
             else:
-                let lib = self.import_name()
-                if self.eat(int(Tk.KwOf)) and self.eat(int(Tk.KwC)):
-                    self.pa[n] = lib
-                    self.pc[n] = 1
-                else:
-                    self.record(self.pos, int(Ec.UnexpectedToken))
+                self.record(self.pos, int(Ec.UnexpectedToken))
         self.end_stmt()
         return self.fin(n)
 
@@ -1433,7 +1428,7 @@ class Ast:
         self.child[n] = first
         return self.fin(n)
 
-    # `c` is a keyword only in `c def` and after `of` (`use f in lib of c`); elsewhere
+    # `c` is a keyword only in `c def` and after `of` (`from lib import f of c`); elsewhere
     # it is an ordinary name.
     def demote_c(mut self) -> void:
         self.demote_c_from(0)

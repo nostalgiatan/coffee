@@ -897,20 +897,20 @@ import std.strings as strings
 ### 导入 C 函数
 
 ```coffee
-use function_name in libc of c
-use function1, function2 in libm of c
+from libc import function_name of c
+from libm import function1, function2 of c
 ```
 
 **示例**:
 ```coffee
-use printf, fprintf, exit in libc of c
-use sin, cos, sqrt in libm of c
-use my_function in mylib of c
+from libc import printf, fprintf, exit of c
+from libm import sin, cos, sqrt of c
+from mylib import my_function of c
 ```
 
 libc 和 libm 的签名已内置。其他库的 `.cfc` 声明放在源文件旁、`lib/` 或 `-I` 指定的目录中。也可用 `coffee2 -c header.h` 从头文件生成声明，再检查结果。详见[链接 C 库](docs/how-to/link-a-c-library.md)。
 
-`use ... in ... of c` 仅用于 C 导入，写在模块顶层、函数定义之前。
+C 导入写在模块顶层。`of c` 只允许跟在显式符号列表之后，不能使用通配符或点分库名。每个符号都能指定别名，例如 `from libc import write as output, strlen of c`。别名仅影响当前文件中的调用，链接时仍使用原始符号。
 
 ---
 
@@ -1228,8 +1228,8 @@ c def exit(status: int) -> void:
 ### C 函数导入
 
 ```coffee
-use printf, fprintf, exit in libc of c
-use sin, cos in libm of c
+from libc import printf, fprintf, exit of c
+from libm import sin, cos of c
 ```
 
 ### C 函数类型映射
@@ -1294,8 +1294,8 @@ def main() -> int:
 ### 类和方法调用
 
 ```coffee
-use printf in libc of c
-use sqrt in libm of c
+from libc import printf of c
+from libm import sqrt of c
 
 class Point:
     x: int
@@ -1339,7 +1339,7 @@ def main() -> int:
 ### 数组和循环
 
 ```coffee
-use printf in libc of c
+from libc import printf of c
 
 def main() -> int:
     let arr: [int; 5] = [1, 2, 3, 4, 5]

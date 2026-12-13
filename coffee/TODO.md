@@ -51,7 +51,7 @@ V1 的目标:只要 x86-64,系统 `cc` 做链接器,不用 LLVM,不用 Rust 也�
 
 ## 语言与工具链
 
-- [x] Coffee 模块统一使用 `from … import …` 和 `import … as …`，仅 C 导入使用 `use … of c`
+- [x] Coffee 模块统一使用 `from … import …` 和 `import … as …`，仅 C 导入使用 `from … import … of c`
 - [x] 构造使用 `T(field=value)` 或空类的 `T()`，移除旧构造、旧类型名和旧调用拼法
 - [x] [可变字符串参数](ir/MUT_STR.md)可重绑，不能原地改写字节
 - [x] [JSON 解码](driver/JSON_DECODE.md)支持定长数组、缓冲区、泛型和通过空数组结束的递归

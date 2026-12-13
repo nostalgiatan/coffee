@@ -2,7 +2,7 @@
 # needs no C library. The program gets the runtime of `rt/src/min.cf` (`min_rt_text`).
 from exe import *
 from files import *
-use chmod, system in libc of c
+from libc import chmod, system of c
 
 # `-g`: the executable keeps the names of its functions and data (a symbol table); without it the
 # file has none, which is what a release build wants.
@@ -139,39 +139,3 @@ def link_static(paths: &Txt, out: &Txt, quiet: bool) -> int:
     write_file(out, &exe)
     chmod(txt_str(out), 493)
     return 0
-
-# The C functions `rt/src/min.cf` defines, space-separated.
-def min_provides() -> str:
-    return " malloc free calloc memcpy strlen strdup strcmp open read write close remove access chmod clock_gettime fork waitpid system exit _exit execve fflush "
-
-# Does the program (flattened text) import only what the built-in C library has? Then it can be
-# linked without `cc`.
-def can_link_static(t: &Txt, libs_ok: bool) -> bool:
-    let lo = 0
-    let have = min_provides()
-    for i in 0..t.n + 1:
-        if i == t.n or t.b[i] == 10:
-            if i - lo > 8 and find_in(t, lo, i, " of c") >= 0 and t.b[lo] == int('u') and t.b[lo + 1] == int('s') and t.b[lo + 2] == int('e'):
-                let lib = c_lib_name(t, lo, i)
-                if not lib.is("libc") and (lib.is("libm") or not libs_ok):
-                    return False
-                # the names between `use ` and ` in `
-                let stop = find_in(t, lo, i, " in ")
-                let name = new_txt()
-                for k in lo + 4..stop + 1:
-                    if not lib.is("libc"):
-                        break
-                    if k == stop or t.b[k] == 44 or t.b[k] == 32:
-                        if name.n > 0:
-                            let probe = txt_of(" ")
-                            probe.put_all(&name)
-                            probe.put(" ")
-                            let ps = txt_str(&probe)
-                            let ht = txt_of(&have)
-                            if find_in(&ht, 0, ht.n, &ps) < 0:
-                                return False
-                            name = new_txt()
-                    else:
-                        name.put_byte(t.b[k])
-            lo = i + 1
-    return True
