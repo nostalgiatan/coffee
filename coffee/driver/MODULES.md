@@ -2,7 +2,7 @@
 
 ## Coffee 模块导入
 
-按名称导入、通配符导入和模块别名都在当前源文件中绑定名字。`use` 仅用于 `use write in libc of c` 这样的 C 导入。
+按名称导入、通配符导入和模块别名都在当前源文件中绑定名字。`from libc import write of c` 从 C 库导入函数。`of c` 要求库名只有一段，符号列表不能为空，也不能用通配符。
 
 ```coffee
 from std.fs import File
@@ -58,7 +58,7 @@ def main() -> int:
 - `import left as a` 只把模块别名绑定到当前文件。`a.value` 必须由 `left.cf` 自己声明，不能回退到入口文件或其他依赖中的同名声明。
 - `from left import value as first, helper as h` 和 `from right import value as second` 分别绑定到原声明。入口仍可定义自己的 `value`。重复绑定同一目标可以复用，同一个局部名字指向不同目标则报错。
 - `from left import *` 开放整个模块。自举代码依赖唯一名字在平铺文本中的可见性。如果两个开放导入引入同名声明，请改用不同模块别名或选择性导入。
-- `use … in lib of c` 行保留，`c def` 保持外部名。两个文件导出同名 C 符号时，Coffee 别名不能消除 ABI 冲突。
+- `from lib import … of c` 行保留，`c def` 保持外部名。两个文件导出同名 C 符号时，Coffee 别名不能消除 ABI 冲突。
 
 ## 实现与诊断
 
@@ -79,7 +79,7 @@ entry.cf:5: error: module './one.cf' has no declaration 'other'
 
 在 `target/v6/imports/live` 隔离复制工作区源码。用双语法 bridge 编译迁移后的驱动，再由新驱动自举。两次均用 `--static -j 1`，产物逐字节一致。自举展开测试覆盖 108 个源文件，展开结果与命令行 `--emit-flat` 一致。
 
-直接编译运行 driver 的 `test_modules`、`test_modules_from`、`test_modules_bootstrap`、`test_driver`、`test_json_decode`，parser 的 `test_items` 以及 sema、compat 的 `test_imports`，8 个测试文件通过。标准库用例使用工作区已迁移可变借用的 `io.cf`、`json.cf`、`sys.cf`。覆盖旧模块导入拒绝、连续通配符和点分模块别名。另用 Coffee 导出 `twice`，通过 `demo.cfc` 和 `demo.o` 静态链接调用，确认展开文本保留 `use twice in demo of c` 且程序退出码为 0。未刷新种子。
+直接编译运行 driver 的 `test_modules`、`test_modules_from`、`test_modules_bootstrap`、`test_driver`、`test_json_decode`，parser 的 `test_items` 以及 sema、compat 的 `test_imports`，8 个测试文件通过。标准库用例使用工作区已迁移可变借用的 `io.cf`、`json.cf`、`sys.cf`。覆盖旧模块导入拒绝、连续通配符和点分模块别名。另用 Coffee 导出 `twice`，通过 `demo.cfc` 和 `demo.o` 静态链接调用，确认展开文本保留 `from demo import twice of c` 且程序退出码为 0。未刷新种子。
 
 ## 2026-12-12 · v5 定向验证
 

@@ -7,15 +7,14 @@ def renamed_aliases(src: &Txt) -> Txt:
     for q in 0..tk.count:
         if tk.col[q] != 1:
             continue
-        if tk.kind[q] == int(Tk.KwUse):
-            let inn = c_import_in(&tk, q)
-            if inn >= 0:
-                scope.record_members(src, &tk, q + 1, inn, 0, tk.line[q], -1)
-        elif tk.kind[q] == int(Tk.Ident) and is_import_line(src, tk.start[q], src.n):
+        if tk.kind[q] == int(Tk.Ident) and is_import_line(src, tk.start[q], src.n):
             let module = new_txt()
-            let first = import_members(src, &tk, q, &mut module)
+            let end = -1
+            let first = import_members(src, &tk, q, &mut module, &mut end)
             if first >= 0:
-                scope.record_members(src, &tk, first, tk.count, 0, tk.line[q], -1)
+                if end < 0:
+                    end = tk.count
+                scope.record_members(src, &tk, first, end, 0, tk.line[q], -1)
     if scope.uses.n == 0:
         return new_txt()
     let fl = new_flat()
@@ -141,8 +140,9 @@ def print_calls(fl: &Flat, tk: &Tokens) -> buf<int>:
     let in_use = False
     for q in 0..tk.count:
         locals.step(tk, q)
-        if tk.kind[q] == int(Tk.KwUse):
+        if tk.kind[q] == int(Tk.Ident) and tk.col[q] == 1 and is_import_line(&fl.out, tk.start[q], fl.out.n):
             in_use = True
+            continue
         elif tk.kind[q] == int(Tk.Newline):
             in_use = False
         if tk.kind[q] != int(Tk.Ident) or tk.end[q] - tk.start[q] != 5 or module_member(tk, q):
@@ -151,7 +151,7 @@ def print_calls(fl: &Flat, tk: &Tokens) -> buf<int>:
             continue
         let u = fl.unit_of_line(tk.line[q])
         if in_use:
-            if tk.kind_at(q + 1) != int(Tk.KwAs) and tk.kind_at(q - 1) != int(Tk.KwIn):
+            if tk.kind_at(q + 1) != int(Tk.KwAs) and tk.col[q - 1] != 1:
                 calls[u] = -1
         elif not locals.skip(tk, q, 0) and tk.kind_at(q + 1) == int(Tk.LParen) and calls[u] == 0:
             calls[u] = fl.src_of_line(tk.line[q])

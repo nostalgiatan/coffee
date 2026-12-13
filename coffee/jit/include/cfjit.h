@@ -4,7 +4,7 @@
  * (coffee2 prog.cf --emit-cir) linked in memory. Its `c def` functions keep their names and the C calling
  * convention (System V on x86-64). Prefer isolated calls by name. The module calls the
  * host's functions by the names given to cfjit_register (declared in the module's source by a .cfc file,
- * `c def log_line(msg: string) -> void:`, and `use log_line in host of c`).
+ * `c def log_line(msg: str) -> void:`, and `from host import log_line of c`).
  *
  * No function may be called from two threads at once for one process (the compiler's switches are
  * global). A direct call through cfjit_unsafe_sym runs on the caller's thread and stack and can exit the

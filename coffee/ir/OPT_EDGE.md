@@ -33,7 +33,7 @@
 ```coffee
 from drive import *
 from exe import *
-use chmod in libc of c
+from libc import chmod of c
 
 def run_guarded(level: int, path: &str) -> int:
     let src = "def guarded(x: int) -> int:\n    if x == 7:\n        if x * 3 == 21:\n            return x + 5\n        return 99\n    return x\n\ndef main() -> int:\n    for i in 0..256:\n        let want = i\n        if i == 7:\n            want = 12\n        if guarded(i) != want:\n            return 1\n    return 73\n"

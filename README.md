@@ -27,7 +27,7 @@ coffee2 hello.cf -I library/std/src -j 1 -o hello
 
 函数内首次给未绑定的名字赋值会创建局部变量。用 `let count: int = 0` 显式声明，后续赋值直接写 `count = 1`。`0..4` 不含 4。多分支条件写作 `if`、`elif`、`else`。比较先于 `not` 求值，再依次是 `and`、`or`。布尔值写作 `True` 和 `False`。行注释用 `#`，块注释用 `/* ... */`。
 
-Coffee 模块可按名导入（`from std import println, eprintln as warn`）、开放导入（`from std.numbers import *`）或绑定模块别名（`import std.strings as strings`，调用 `strings.trim(&text)`）。`use printf in libc of c` 专用于 C 导入。
+Coffee 模块可按名导入（`from std import println, eprintln as warn`）、开放导入（`from std.numbers import *`）或绑定模块别名（`import std.strings as strings`，调用 `strings.trim(&text)`）。`from libc import printf of c` 专用于 C 导入。
 
 ## 读取、修改和转移资源
 

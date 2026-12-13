@@ -62,7 +62,7 @@ Before the sandbox code runs, `ir/src/sbxcheck.cf` checks its machine code (only
 
 The image is laid out in pages with their own rights: the code and the stubs of the external functions (read, execute), the rodata (read), the data and the slots the stubs jump through (read, write). Nothing is writable and executable at once. A call of a function the module does not define goes through a stub and a slot; the loader fills the slots with addresses from a table of names (`Exports` in `src/loader.cf`), which holds what the modules loaded before define.
 
-`cfjit main.cir --with=lib.cir --with=more.cir` loads the modules of `--with=` first, in order, each able to call what the ones before it define, and then `main.cir`. A module is a `.cir` made by `coffee2 --emit-cir`; it needs no `main`. What it exports are its functions (`c def` keep their exact names); the program that calls one declares it in a `.cfc` (`c def twice(x: int) -> int:`) and imports it with `use twice in lib of c`. A call nothing offers stops the load with the name (`cfjit: the module calls 'twice', which nothing offers`). `--cache` keeps the symbols and the imports of the image (format `CIM2`), so a kept image links the same way.
+`cfjit main.cir --with=lib.cir --with=more.cir` loads the modules of `--with=` first, in order, each able to call what the ones before it define, and then `main.cir`. A module is a `.cir` made by `coffee2 --emit-cir`; it needs no `main`. What it exports are its functions (`c def` keep their exact names); the program that calls one declares it in a `.cfc` (`c def twice(x: int) -> int:`) and imports it with `from lib import twice of c`. A call nothing offers stops the load with the name (`cfjit: the module calls 'twice', which nothing offers`). `--cache` keeps the symbols and the imports of the image (format `CIM2`), so a kept image links the same way.
 
 Each module has its own copy of the runtime (its own heap): memory one module allocates can be freed in another, but a pointer into a module's data is that module's business. The sandbox (`--sandbox`) still refuses any call outside the module.
 
@@ -85,7 +85,7 @@ Each module has its own copy of the runtime (its own heap): memory one module al
 | `cfjit_replace(ctx, n, bytes, len, err, errn)` | the new module is linked first; the other modules' calls into the old one are rebound to the same names in the new one; the old one stays mapped |
 | `cfjit_unload(ctx, n)` | unmaps a module; refused (-2) while another module calls into it |
 
-Prefer the [Coffee host](tests/isolated/host.cf) for calls by name. The existing `tests/embed_test.c` and `tests/embed_test.py` examples exercise the unsafe direct ABI. A module declares host imports in a `.cfc` (`c def host_scale(x: int) -> int:`) and imports them with `use host_scale in host of c`.
+Prefer the [Coffee host](tests/isolated/host.cf) for calls by name. The existing `tests/embed_test.c` and `tests/embed_test.py` examples exercise the unsafe direct ABI. A module declares host imports in a `.cfc` (`c def host_scale(x: int) -> int:`) and imports them with `from host import host_scale of c`.
 
 Use one thread in the library at a time because the compiler's switches are global. Direct calls through `cfjit_unsafe_sym` run on the caller's thread and stack. A plugin that exits or faults there can terminate the host. The caller must check the ABI and stop using module addresses before unload or context free. The old raw lookup name has no compatibility alias. The isolated calls below have stricter process requirements.
 

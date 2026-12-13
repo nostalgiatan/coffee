@@ -6,7 +6,7 @@
 
 - 在文件顶层用一行导入所需名字，例如 `from std import println as line, eprintln`。绑定只在当前文件生效。使用 `from std.numbers import *` 可直接调用 `format_int(42)`。使用 `import std.strings as strings` 则通过 `strings.trim(&text)` 访问函数。
 - 未绑定的直接调用 `print("hello")` 会自动引入标准库的 `print`。同名声明和显式绑定优先。单独引用函数值、调用 `println` 等都需要显式导入。
-- `use ... in ... of c` 专用于 C 导入，如 `use exit in libc of c`。在 tea 项目中用 `[build]` 或 `[test]` 的 `include` 配置查找目录。详见[模块导入规则](../../SYNTAX.md#模块导入)。
+- `from ... import ... of c` 专用于 C 导入，如 `from libc import exit of c`。在 tea 项目中用 `[build]` 或 `[test]` 的 `include` 配置查找目录。详见[模块导入规则](../../SYNTAX.md#模块导入)。
 
 可直接编译[配置示例](examples/config.cf)，它读取当前目录的 `config.json`，接受 `{"host":"coffee","port":4096}`，失败时打印错误并使用 `localhost:8080`。
 

@@ -47,7 +47,7 @@ coffee2 -c header.h [-o output.cfc]
 
 ## 模块与 C 库
 
-导入的 Coffee 模块先在源文件所在目录找,再依次在各 `-I` 目录找。模块文本放在导入它的文件前面,每个模块只放一次,移除 `from … import …` 和 `import … as …` 行，保留 C 导入 `use … in … of c`。
+导入的 Coffee 模块先在源文件所在目录找,再依次在各 `-I` 目录找。模块文本放在导入它的文件前面,每个模块只放一次,移除 `from … import …` 和 `import … as …` 行，保留 C 导入 `from … import … of c`。
 
 libc 和 libm 的签名内置在编译器里。其他 C 库要有 `<库名>.cfc`,在源文件目录、其 `lib/`、`-I` 目录或其 `lib/` 里。链接命令带上找到它的目录的 `-L` 和 rpath,以及 `-l<库名>`。
 

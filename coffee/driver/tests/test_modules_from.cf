@@ -2,7 +2,7 @@
 from cstr import *
 from files import *
 from flat import *
-use mkdir, chdir, system in libc of c
+from libc import mkdir, chdir, system of c
 
 def check_from(ok: bool, label: str) -> int:
     if ok:
@@ -44,9 +44,11 @@ def dotted_cases() -> int:
     m += check_from(expand_from("from pkg.other import *, value", "").errs == 1, "wildcard must stand alone")
     m += check_from(expand_from("import pkg.other", "").errs == 1, "module needs alias")
     m += check_from(expand_from("import pkg.other as x, y", "").errs == 1, "one module alias")
-    m += check_from(expand_from("use value in pkg.other # of c", "").errs == 1, "comment cannot mark C import")
-    m += check_from(expand_from("use pkg.other as x", "").errs == 1, "reject old module alias")
-    m += check_from(expand_from("use * in pkg.other", "").errs == 1, "reject old wildcard")
+    m += check_from(expand_from("from pkg.other import value # of c", "").nunit == 2, "comment cannot mark C import")
+    m += check_from(expand_from("from pkg.other import value of c", "").errs == 1, "C library needs a single name")
+    m += check_from(expand_from("from libc import * of c", "").errs == 1, "C symbols must be explicit")
+    m += check_from(expand_from("from libc import puts of c extra", "").errs == 1, "trailing tokens")
+    m += check_from(expand_from("from libc import puts of cpp", "").errs == 1, "unknown language")
     let again = expand_from("from deep.calc import total\ndef main() -> int:\n    return total() - 10\n", "pkg")
     m += check_from(again.errs == 0 and again.nunit == 4, "dotted path under -I")
     m += check_from(expand_from("from pkg.other import absent\n", "").errs == 1, "missing declaration")
@@ -58,6 +60,23 @@ def dotted_cases() -> int:
     m += check_from(expand_from("from pkg.other import value,\n", "").errs == 1, "dangling comma")
     return m
 
+def reject_retired(src: str) -> int:
+    write_file(&txt_of("retired.cf"), &txt_of(&f"{src}\ndef main() -> int: return 0\n"))
+    return check_from(system("coffee2 -j 1 retired.cf -o retired > retired.log 2>&1") != 0, src)
+
+def native_cases() -> int:
+    let m = reject_retired("use pkg.other as x")
+    m += reject_retired("use * in pkg.other")
+    m += reject_retired("use write in libc of c")
+    let src = "from libc import write as output,\tstrlen as size of c # printf\ndef main() -> int:\n    use = \"hello\"\n    output(1, use, size(use))\n    return 0\n"
+    let native = expand_from(&src, "")
+    m += check_from(not native.needs_host and native.nunit == 1, "static libc uses original names")
+    m += run_from(&native, "hello", "C aliases, tabs, comments and use as identifier")
+    m += check_from(expand_from("from libc import printf as write of c", "").needs_host, "host libc by original name")
+    m += check_from(expand_from("from libm import sin of c", "").needs_host, "libm needs host")
+    m += check_from(not expand_from("/*\nfrom libc import printf of c\n*/\n", "").needs_host, "ignore commented C imports")
+    return m
+
 def local_std_cases() -> int:
     # Minimal std fixtures in tea's private working directory.
     mkdir("library", 493)
@@ -66,7 +85,7 @@ def local_std_cases() -> int:
     write_file(&txt_of("fs.cf"), &txt_of("class Wrong:\n    n: int\n"))
     write_file(&txt_of("library/std/src/fs.cf"), &txt_of("class File:\n    n: int\ndef size(f: &File) -> int:\n    return f.n\n"))
     write_file(&txt_of("library/std/src/json.cf"), &txt_of("class Json:\n    n: int\ndef json_field_str(j: &Json) -> int:\n    return j.n\n"))
-    write_file(&txt_of("library/std/src/std.cf"), &txt_of("use write in libc of c\ndef print(s: str) -> void:\n    write(1, s, len(s))\n"))
+    write_file(&txt_of("library/std/src/std.cf"), &txt_of("from libc import write of c\ndef print(s: str) -> void:\n    write(1, s, len(s))\n"))
     let src = "from std.fs import File, size as length  # comment\r\nfrom std.json import Json\nfrom std.json import json_field_str as field\nfrom std import print as emit\ndef main() -> int:\n    let f: File = File(n=3)\n    let j = Json(n=length(&f))\n    emit(\"ok\")\n    return field(&j) - 3\n"
     let fl = new_flat()
     let scope = new_module_scope()
@@ -155,6 +174,7 @@ def main() -> int:
     if chdir("module-fixtures") != 0:
         return 1
     let m = dotted_cases()
+    m += native_cases()
     m += local_std_cases()
     m += no_prelude_cases()
     m += real_std_cases()

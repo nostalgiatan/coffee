@@ -6,7 +6,7 @@ from say import *
 from txt import *
 from cstr import *
 from files import *
-use system, fflush in libc of c
+from libc import system, fflush of c
 
 def expect(what: int, got: int, want: int) -> int:
     if got != want:
@@ -36,10 +36,10 @@ def main() -> int:
     let m = 0
     put("lkint.cfc", "c def twice(x: int) -> int:\nc def total(n: int) -> int:\n")
     put("lklib.cf", "c def twice(x: int) -> int:\n    return x * 2\n\nc def total(n: int) -> int:\n    let a = [1, 2, 3]\n    let t = 0\n    for i in 0..3:\n        t = t + a[i] + n\n    return t\n")
-    put("lkuse.cf", "use twice, total in lkint of c\n\ndef main() -> int:\n    return twice(20) + total(1)\n")
-    put("lktop.cf", "use twice in lkint of c\n\nc def quad(x: int) -> int:\n    return twice(twice(x))\n")
+    put("lkuse.cf", "from lkint import twice, total of c\n\ndef main() -> int:\n    return twice(20) + total(1)\n")
+    put("lktop.cf", "from lkint import twice of c\n\nc def quad(x: int) -> int:\n    return twice(twice(x))\n")
     put("lkq.cfc", "c def quad(x: int) -> int:\n")
-    put("lkmain.cf", "use quad in lkq of c\n\ndef main() -> int:\n    return quad(5)\n")
+    put("lkmain.cf", "from lkq import quad of c\n\ndef main() -> int:\n    return quad(5)\n")
     put("lkone.cf", "def fib(n: int) -> int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\ndef main() -> int:\n    return fib(10)\n")
     m = m + expect(1, cir("lklib"), 0)
     m = m + expect(2, cir("lkuse"), 0)
@@ -58,7 +58,7 @@ def main() -> int:
     m = m + expect(11, sh("cfjit lkuse.cir --cache --with=lklib.cir"), 49)
     m = m + expect(12, sh("cfjit lkuse.cir --cache > lk.out 2>&1"), 2)
     # no part of the image is writable and executable
-    put("lkwx.cf", "use open, read, malloc in libc of c\n\ndef main() -> int:\n    let fd = open(\"/proc/self/maps\", 0, 0)\n    let p = malloc(131072)\n    let n = read(int(fd), p, 131000)\n    let a = int(p)\n    let rwx = 0\n    for i in 0..n - 4:\n        if peek8((a + i) as object) == 114 and peek8((a + i + 1) as object) == 119 and peek8((a + i + 2) as object) == 120 and peek8((a + i + 3) as object) == 112:\n            rwx = rwx + 1\n    return rwx\n")
+    put("lkwx.cf", "from libc import open, read, malloc of c\n\ndef main() -> int:\n    let fd = open(\"/proc/self/maps\", 0, 0)\n    let p = malloc(131072)\n    let n = read(int(fd), p, 131000)\n    let a = int(p)\n    let rwx = 0\n    for i in 0..n - 4:\n        if peek8((a + i) as object) == 114 and peek8((a + i + 1) as object) == 119 and peek8((a + i + 2) as object) == 120 and peek8((a + i + 3) as object) == 112:\n            rwx = rwx + 1\n    return rwx\n")
     m = m + expect(13, cir("lkwx"), 0)
     m = m + expect(14, sh("cfjit lkwx.cir"), 0)
     m = m + expect(15, cir("lkone"), 0)
