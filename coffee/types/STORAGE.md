@@ -30,7 +30,7 @@ a `str` here?", the answer is this table.
 | `str` | `ptr` | 8/8 | NUL-terminated bytes | move | free | deep |
 | `object` | `ptr` | 8/8 | C's | move | nothing | shallow |
 | `buf` (raw) | `ptr` | 8/8 | malloc'd | move | free | never |
-| `buf<T>` | `{ptr, i64}` | 16/8 | `len` elements | move | free | never |
+| `buf<T>` | `{ptr, i64}` | 16/8 | `len` elements | move | owned elements, then block | never directly |
 | `[T]` slice | `{ptr, i64}` | 16/8 | borrowed elements | move | its elements | shallow |
 | `[T; N]` | `ptr` | 8/8 | `N` elements | copy if `T` is, else move | its elements | deep |
 | `(A, B)` | `{A, B}` | fields, natural alignment | | copy if all are, else move | its fields | deep |

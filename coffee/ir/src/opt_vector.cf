@@ -1,0 +1,970 @@
+use * in opt_licm
+use * in opt_flags
+
+/#/ ---- vectorization ----------------------------------------------------------
+
+/#/ What a loop that can be done a vector at a time was found to be made of.
+class VCtx:
+    ok: bool
+    /#/ the element kind: 0 f32, 1 f64, 2 i8, 3 i16, 4 i32, 5 i64
+    lane: int
+    /#/ the program: postfix tokens `code | arg << 8` (1 load of buffer arg, 2 invariant arg, 3 operation arg, 4 store to buffer arg)
+    prog: buf<int>
+    np: int
+    ptrs: buf<int>
+    /#/ per pointer: the (up to two) terms added to the index, and the stride in elements (1 for a buffer[i])
+    pta: buf<int>
+    ptb: buf<int>
+    pts: buf<int>
+    ptv: buf<int>
+    nptr: int
+    invs: buf<int>
+    ninv: int
+    depth: int
+    stores: int
+    nload: int
+    /#/ the place of each instruction in the loop's order, and the place of the last store so far: a load before it
+    /#/ cannot be done again after it
+    seq: buf<int>
+    minseq: int
+
+fn new_vctx(lane: int, ni: int) => VCtx:
+    return VCtx { ok: true, lane: lane, prog: new_buf(int, 64), np: 0, ptrs: new_buf(int, 8), pta: new_buf(int, 8), ptb: new_buf(int, 8), pts: new_buf(int, 8), ptv: new_buf(int, 8), nptr: 0, invs: new_buf(int, 8), ninv: 0, depth: 0, stores: 0, nload: 0, seq: new_buf(int, ni + 1), minseq: -1 }
+
+/#/ The element kind of a value of representation `r`, -1 for none.
+fn v_lane_of(r: int) => int:
+    if r == int(Rp.F32):
+        return 0
+    if r == int(Rp.F64):
+        return 1
+    if r == int(Rp.I8):
+        return 2
+    if r == int(Rp.I16):
+        return 3
+    if r == int(Rp.I32):
+        return 4
+    if r == int(Rp.I64):
+        return 5
+    return -1
+
+fn v_elem_rep(lane: int) => int:
+    if lane == 0:
+        return int(Rp.F32)
+    if lane == 1:
+        return int(Rp.F64)
+    if lane == 2:
+        return int(Rp.I8)
+    if lane == 3:
+        return int(Rp.I16)
+    if lane == 4:
+        return int(Rp.I32)
+    return int(Rp.I64)
+
+fn v_elem_size(lane: int) => int:
+    if lane == 0 || lane == 4:
+        return 4
+    if lane == 1 || lane == 5:
+        return 8
+    if lane == 2:
+        return 1
+    return 2
+
+fn set_vector_wide(on: bool) => void:
+    vec_wide = on
+
+/#/ The loop's counters stepped by a constant, by value: whether it is one, the step, and `init - step * i0`.
+class VXtra:
+    on: buf<int>
+    step: buf<int>
+    sv: buf<int>
+    adj: buf<int>
+    cur: buf<int>
+    n: int
+
+fn new_vxtra(ni: int) => VXtra:
+    return VXtra { on: new_buf(int, ni), step: new_buf(int, ni), sv: new_buf(int, ni), adj: new_buf(int, ni), cur: new_buf(int, 8), n: 0 }
+
+fn vx_clear(x: &VXtra) => void:
+    for q in 0..x.n:
+        x.on[x.cur[q]] = 0
+    x.n = 0
+
+/#/ An index that is affine in the counter: `i * s + t0 + t1` with the terms loop invariants (-1: none).
+class VAff:
+    ok: bool
+    s: int
+    /#/ a stride that is a loop invariant (-1: the constant `s`)
+    sv: int
+    nt: int
+    t0: int
+    t1: int
+
+fn new_vaff() => VAff:
+    return VAff { ok: true, s: 0, sv: -1, nt: 0, t0: -1, t1: -1 }
+
+fn v_aff_term(r: &VAff, x: int) => void:
+    if r.nt == 0:
+        r.t0 = x
+    elif r.nt == 1:
+        r.t1 = x
+    else:
+        r.ok = false
+        return
+    r.nt = r.nt + 1
+
+fn v_aff(f: &Fun, inl: &buf<int>, iv: int, xt: &VXtra, x0: int, r: &VAff) => void:
+    if !r.ok:
+        return
+    let x = f.follow(x0)
+    if f.rep[x] != int(Rp.I64):
+        r.ok = false
+        return
+    if x == iv:
+        r.s = r.s + 1
+        return
+    if xt.on[x] == 1:
+        if xt.sv[x] >= 0:
+            v_aff_stride(r, xt.sv[x])
+        else:
+            r.s = r.s + xt.step[x]
+        if xt.adj[x] >= 0:
+            v_aff_term(r, xt.adj[x])
+        v_aff_fin(r)
+        return
+    if v_outside(f, inl, x):
+        v_aff_term(r, x)
+        return
+    let o = f.op[x]
+    if o == int(Op.Add):
+        v_aff(f, inl, iv, xt, f.a[x], r)
+        v_aff(f, inl, iv, xt, f.b[x], r)
+    elif o == int(Op.Mul):
+        let ca = f.follow(f.a[x])
+        let cb = f.follow(f.b[x])
+        let cv = cb
+        let other = ca
+        if !f.is_const(cb):
+            cv = ca
+            other = cb
+        if !vec_wide:
+            r.ok = false
+            return
+        let m = new_vaff()
+        if f.is_const(cv):
+            v_aff(f, inl, iv, xt, other, &m)
+            if !m.ok || m.nt > 0 || m.sv >= 0 || m.s < 1:
+                r.ok = false
+                return
+            r.s = r.s + m.s * f.cval(cv)
+        elif v_outside(f, inl, cv):
+            /#/ the other factor is the counter, times a loop invariant
+            v_aff(f, inl, iv, xt, other, &m)
+            if !m.ok || m.nt > 0 || m.sv >= 0 || m.s != 1:
+                r.ok = false
+                return
+            v_aff_stride(r, cv)
+        else:
+            r.ok = false
+            return
+    else:
+        r.ok = false
+    v_aff_fin(r)
+
+/#/ Adds the loop invariant `x` as the stride (one only, and not along with a constant one).
+fn v_aff_stride(r: &VAff, x: int) => void:
+    if r.sv >= 0 || r.s != 0:
+        r.ok = false
+        return
+    r.sv = x
+
+fn v_aff_fin(r: &VAff) => void:
+    if r.s < 0 || r.s > 1048576 || (r.s > 1 && !vec_wide) || (r.sv >= 0 && (!vec_wide || r.s != 0)):
+        r.ok = false
+
+/#/ The index of the pointer for `base` with the affine index `ax` (added if new), -1 (and not ok) when there are too many.
+fn v_ptr(c: &VCtx, base: int, ax: &VAff) => int:
+    let k = 0
+    while k < c.nptr && !(c.ptrs[k] == base && c.pta[k] == ax.t0 && c.ptb[k] == ax.t1 && c.pts[k] == ax.s && c.ptv[k] == ax.sv):
+        k = k + 1
+    if k == c.nptr:
+        if k >= 6:
+            c.ok = false
+            return -1
+        c.ptrs[k] = base
+        c.pta[k] = ax.t0
+        c.ptb[k] = ax.t1
+        c.pts[k] = ax.s
+        c.ptv[k] = ax.sv
+        c.nptr = k + 1
+    return k
+
+fn v_push(c: &VCtx, code: int, arg: int) => void:
+    if c.np >= len(c.prog):
+        c.prog = buf_resize(c.prog, c.np * 2)
+    c.prog[c.np] = code | (arg << 8)
+    c.np = c.np + 1
+
+fn v_outside(f: &Fun, inl: &buf<int>, v: int) => bool:
+    return f.blk[v] < 0 || inl[f.blk[v]] == 0
+
+/#/ Adds the program of the value `v0`.
+fn v_emit(c: &VCtx, f: &Fun, inl: &buf<int>, iv: int, xt: &VXtra, v0: int) => void:
+    if !c.ok:
+        return
+    let v = f.follow(v0)
+    let o = f.op[v]
+    if v_outside(f, inl, v):
+        let r = f.rep[v]
+        let good = false
+        if c.lane <= 1:
+            good = r == v_elem_rep(c.lane)
+        else:
+            good = rp_is_int(r)
+        if !good:
+            c.ok = false
+            return
+        let j = 0
+        while j < c.ninv && c.invs[j] != v:
+            j = j + 1
+        if j == c.ninv:
+            if j >= 8:
+                c.ok = false
+                return
+            c.invs[j] = v
+            c.ninv = j + 1
+        v_push(c, 2, j)
+        c.depth = c.depth + 1
+    elif o == int(Op.Load):
+        let a = f.follow(f.a[v])
+        if f.op[a] != int(Op.Index) || f.aux[a] != v_elem_size(c.lane) || f.rep[v] != v_elem_rep(c.lane):
+            c.ok = false
+            return
+        let ax = new_vaff()
+        v_aff(f, inl, iv, xt, f.b[a], &ax)
+        let base = f.follow(f.a[a])
+        if !ax.ok || (ax.s < 1 && ax.sv < 0) || !v_outside(f, inl, base) || c.seq[v] < c.minseq:
+            c.ok = false
+            return
+        let k = v_ptr(c, base, &ax)
+        if k < 0:
+            return
+        c.nload = c.nload + 1
+        if ax.s == 1:
+            v_push(c, 1, k)
+        else:
+            v_push(c, 5, k)
+        c.depth = c.depth + 1
+    elif (o == int(Op.ZExt) || o == int(Op.SExt)) && c.lane >= 2 && c.lane <= 4:
+        let x = f.follow(f.a[v])
+        if f.op[x] != int(Op.Load) || v_outside(f, inl, x):
+            c.ok = false
+            return
+        v_emit(c, f, inl, iv, xt, x)
+    else:
+        let op = -1
+        if c.lane <= 1:
+            if f.rep[v] == v_elem_rep(c.lane):
+                if o == int(Op.FAdd):
+                    op = 0
+                elif o == int(Op.FSub):
+                    op = 1
+                elif o == int(Op.FMul):
+                    op = 2
+                elif o == int(Op.FDiv):
+                    op = 3
+        elif f.rep[v] == int(Rp.I64):
+            if o == int(Op.Add):
+                op = 0
+            elif o == int(Op.Sub):
+                op = 1
+            elif o == int(Op.Mul) && (c.lane == 3 || (c.lane == 5 && vec_wide)):
+                op = 2
+            elif o == int(Op.And):
+                op = 4
+            elif o == int(Op.Or):
+                op = 5
+            elif o == int(Op.Xor):
+                op = 6
+        if op < 0:
+            c.ok = false
+            return
+        v_emit(c, f, inl, iv, xt, f.a[v])
+        v_emit(c, f, inl, iv, xt, f.b[v])
+        v_push(c, 3, op)
+        c.depth = c.depth - 1
+    if c.depth > 6:
+        c.ok = false
+
+/#/ Appends `op a b` to `pre` before its last instruction `t`.
+fn v_op(f: &Fun, pre: int, t: int, op: int, rep: int, a: int, b: int, aux: int) => int:
+    f.set_block(pre)
+    let x = f.raw(op, rep, -1, a, b, -1, aux)
+    link_before(f, x, t)
+    return x
+
+/#/ `i * s + t0 + t1` before `t` of `pre`.
+fn v_aff_val(f: &Fun, pre: int, t: int, i: int, s: int, sv: int, t0: int, t1: int) => int:
+    let r = -1
+    if sv >= 0:
+        r = v_op(f, pre, t, int(Op.Mul), int(Rp.I64), i, sv, 0)
+    elif s == 1:
+        r = i
+    elif s > 1:
+        r = v_op(f, pre, t, int(Op.Mul), int(Rp.I64), i, f.cint(int(Rp.I64), s), 0)
+    if t0 >= 0:
+        if r < 0:
+            r = t0
+        else:
+            r = v_op(f, pre, t, int(Op.Add), int(Rp.I64), r, t0, 0)
+    if t1 >= 0:
+        if r < 0:
+            r = t1
+        else:
+            r = v_op(f, pre, t, int(Op.Add), int(Rp.I64), r, t1, 0)
+    return r
+
+/#/ The pointer the vector loop gets for `base` with the terms and stride: where the elements `i0 * 1 + ...` start so that
+/#/ the loop's `ptr + i * size` is the first address (`i0` being where the loop starts); built at the end of block `vb`.
+fn v_ptr_val(f: &Fun, vb: int, base: int, t0: int, t1: int, s: int, sv: int, i0: int, esz: int, plus: bool, start: int) => int:
+    if t0 < 0 && s == 1 && sv < 0 && !plus:
+        return base
+    f.set_block(vb)
+    let eo = -1
+    if t0 >= 0:
+        eo = t0
+    if t1 >= 0:
+        eo = f.raw(int(Op.Add), int(Rp.I64), -1, eo, t1, -1, 0)
+    if plus:
+        if eo < 0:
+            eo = start
+        else:
+            eo = f.raw(int(Op.Add), int(Rp.I64), -1, eo, start, -1, 0)
+    if s > 1 || sv >= 0:
+        let sm1 = f.cint(int(Rp.I64), s - 1)
+        if sv >= 0:
+            sm1 = f.raw(int(Op.Sub), int(Rp.I64), -1, sv, f.cint(int(Rp.I64), 1), -1, 0)
+        let m = f.raw(int(Op.Mul), int(Rp.I64), -1, i0, sm1, -1, 0)
+        if eo < 0:
+            eo = m
+        else:
+            eo = f.raw(int(Op.Add), int(Rp.I64), -1, eo, m, -1, 0)
+    return f.raw(int(Op.Index), int(Rp.Ptr), -1, base, eo, -1, esz)
+
+fn set_vector_loops(on: bool) => void:
+    no_vector = !on
+
+/#/ Is the loop headed by `h` one that can be done a vector at a time? A loop `for i in a..n` of one store to
+/#/ `buf[i]` whose value is made of loads `buf[i]`, loop invariants and plain arithmetic, entered by a plain
+/#/ jump. Then a vector loop goes in front of it: when `n` is within the length of every buffer checked, it
+/#/ does as many elements as it can, a vector at a time, and the loop goes on with the rest (and fails the
+/#/ check where it would have). Returns whether it changed anything; the loop is looked at once.
+fn vectorize(f: &Fun) => bool:
+    if no_vector || f.nb < 3:
+        return false
+    let nb = f.nb
+    let rpo: buf<int> = new_buf(int, nb + 1)
+    let idom: buf<int> = new_buf(int, nb + 1)
+    let pc: buf<int> = new_buf(int, nb + 2)
+    let pl: buf<int> = new_buf(int, f.ne + 1)
+    let np = dominators(f, &rpo, &idom, &pc, &pl)
+    let inl: buf<int> = new_buf(int, nb + 1)
+    let work: buf<int> = new_buf(int, nb + 1)
+    let xt = new_vxtra(f.ni + 1)
+    for k in 1..np:
+        vx_clear(&xt)
+        let h = rpo[k]
+        let hterm = f.blast[h]
+        if hterm < 0 || f.op[hterm] != int(Op.CondBr) || f.npar[h] < 1 || f.npar[h] > 6:
+            continue
+        /#/ the counter; the other parameters are an accumulator of a reduction and counters stepped by a constant (`i * c`)
+        let iv = f.pfirst[h]
+        let acc = -1
+        let ipos = 0
+        if f.npar[h] > 1:
+            let c0 = f.follow(f.a[hterm])
+            if f.op[c0] != int(Op.Cmp):
+                continue
+            let x0 = f.follow(f.a[c0])
+            let pq = f.pfirst[h]
+            let qq = 0
+            ipos = -1
+            while pq >= 0:
+                if pq == x0:
+                    ipos = qq
+                pq = f.nx[pq]
+                qq = qq + 1
+            if ipos < 0:
+                continue
+            iv = x0
+        if f.rep[iv] != int(Rp.I64):
+            continue
+        /#/ the loop
+        let nw = 0
+        for q in 0..nb:
+            inl[q] = 0
+        inl[h] = 1
+        for q in pc[h]..pc[h + 1]:
+            let t = pl[q]
+            let y = t
+            while y != h && y != 0 && idom[y] >= 0 && idom[y] != y:
+                y = idom[y]
+            if y == h && inl[t] == 0:
+                inl[t] = 1
+                work[nw] = t
+                nw = nw + 1
+        if nw == 0:
+            continue
+        while nw > 0:
+            nw = nw - 1
+            let b = work[nw]
+            for q in pc[b]..pc[b + 1]:
+                let t = pl[q]
+                if inl[t] == 0 && idom[t] >= 0:
+                    inl[t] = 1
+                    work[nw] = t
+                    nw = nw + 1
+        /#/ the test `i < n` with the body on the true side
+        let et = f.b[hterm]
+        let ef = f.c[hterm]
+        if f.eto[et] < 0 || f.eto[ef] < 0 || inl[f.eto[et]] == 0 || inl[f.eto[ef]] == 1:
+            continue
+        let cmpv = f.follow(f.a[hterm])
+        if f.op[cmpv] != int(Op.Cmp) || f.aux[cmpv] != int(Pr.SLt) || f.follow(f.a[cmpv]) != iv:
+            continue
+        let n = f.follow(f.b[cmpv])
+        if !v_outside(f, &inl, n):
+            continue
+        let ok = true
+        let i = f.bfirst[h]
+        while i >= 0:
+            if i != hterm && i != cmpv:
+                ok = false
+            i = f.nx[i]
+        if !ok:
+            continue
+        /#/ one entry from outside, a plain jump; one jump back, with i + 1
+        let e0 = -1
+        let n0 = 0
+        let nlatch = 0
+        let inext = -1
+        let anext = -1
+        let acc0 = -1
+        let apos = -1
+        let le = -1
+        for e in 0..f.ne:
+            if f.eto[e] == h && f.efrom[e] >= 0 && f.efrom[e] < nb:
+                let fb = f.efrom[e]
+                let tt = f.blast[fb]
+                if inl[fb] == 1:
+                    nlatch = nlatch + 1
+                    le = e
+                    if tt < 0 || f.op[tt] != int(Op.Br) || f.aux[tt] != e || f.eargn[e] != f.npar[h]:
+                        ok = false
+                    else:
+                        inext = f.follow(f.pool[f.eargs[e] + ipos])
+                elif idom[fb] >= 0:
+                    n0 = n0 + 1
+                    e0 = e
+                    if tt < 0 || !(f.op[tt] == int(Op.CondBr) || (f.op[tt] == int(Op.Br) && f.aux[tt] == e)) || f.eargn[e] != f.npar[h]:
+                        ok = false
+        if !ok || n0 != 1 || nlatch != 1:
+            continue
+        /#/ the other parameters: one that is not stepped by a constant is the accumulator, the rest are counters (with only
+        /#/ one other parameter, that is the accumulator whatever it does)
+        let nx = 0
+        let nacc = 0
+        let pq = f.pfirst[h]
+        let qq = 0
+        let xpos: buf<int> = new_buf(int, 8)
+        while pq >= 0:
+            if qq != ipos:
+                let la = f.follow(f.pool[f.eargs[le] + qq])
+                let stepped = f.op[la] == int(Op.Add) && f.follow(f.a[la]) == pq && v_outside(f, &inl, f.follow(f.b[la])) && f.rep[pq] == int(Rp.I64)
+                if stepped && !(f.npar[h] == 2):
+                    xpos[nx] = qq
+                    nx = nx + 1
+                else:
+                    acc = pq
+                    apos = qq
+                    anext = la
+                    acc0 = f.follow(f.pool[f.eargs[e0] + qq])
+                    nacc = nacc + 1
+            pq = f.nx[pq]
+            qq = qq + 1
+        if nacc > 1 || (acc >= 0 && f.rep[acc] != int(Rp.I64)) || nx > 4:
+            continue
+        /#/ the counters stepped by a constant: `m = init + step * (i - i0)`, known when both are constants
+        let i0c = f.follow(f.pool[f.eargs[e0] + ipos])
+        let xok = true
+        for q in 0..nx:
+            let m = f.pfirst[h]
+            for w in 0..xpos[q]:
+                m = f.nx[m]
+            let la = f.follow(f.pool[f.eargs[le] + xpos[q]])
+            let init = f.follow(f.pool[f.eargs[e0] + xpos[q]])
+            let stv = f.follow(f.b[la])
+            let step = 0
+            if f.is_const(stv):
+                step = f.cval(stv)
+            if f.is_const(stv) && (step < 1 || step > 1048576):
+                xok = false
+            else:
+                xt.on[m] = 1
+                xt.step[m] = step
+                xt.sv[m] = -1
+                if !f.is_const(stv):
+                    xt.sv[m] = stv
+                xt.adj[m] = -1
+                if f.is_const(init) && f.is_const(i0c) && f.is_const(stv):
+                    let ad = f.cval(init) - step * f.cval(i0c)
+                    if ad != 0:
+                        xt.adj[m] = f.cint(int(Rp.I64), ad)
+                else:
+                    let pre0 = f.efrom[e0]
+                    let t0 = f.blast[pre0]
+                    let pr = v_op(f, pre0, t0, int(Op.Mul), int(Rp.I64), i0c, stv, 0)
+                    xt.adj[m] = v_op(f, pre0, t0, int(Op.Sub), int(Rp.I64), init, pr, 0)
+                xt.cur[xt.n] = m
+                xt.n = xt.n + 1
+        if !xok:
+            continue
+        /#/ the counter steps by 1, or (a loop that only stores) by a loop invariant: then the vector loop counts rounds `t` and
+        /#/ the counter is `i0 + t * step`
+        let stp = -1
+        if f.op[inext] != int(Op.Add) || f.follow(f.a[inext]) != iv:
+            continue
+        if !(f.is_const(f.follow(f.b[inext])) && f.cval(f.follow(f.b[inext])) == 1):
+            stp = f.follow(f.b[inext])
+            if !vec_wide || !v_outside(f, &inl, stp) || f.rep[stp] != int(Rp.I64) || f.npar[h] != 1 || (f.is_const(stp) && f.cval(stp) < 1):
+                continue
+        /#/ a reduction: the accumulator becomes `acc op e1 op e2 ...` (op: + - ^ | &; a chain of one operation, each
+        /#/ link used once), and nothing else in the loop reads it
+        let rk = 0
+        let chain: buf<int> = new_buf(int, 6)
+        let nch = 0
+        let terms: buf<int> = new_buf(int, 6)
+        let nt = 0
+        if acc >= 0:
+            if v_outside(f, &inl, anext) || f.rep[anext] != int(Rp.I64):
+                continue
+            let ro = f.op[anext]
+            if ro == int(Op.Add):
+                rk = 1
+            elif ro == int(Op.Sub):
+                rk = 2
+            elif ro == int(Op.Xor):
+                rk = 3
+            elif ro == int(Op.Or):
+                rk = 4
+            elif ro == int(Op.And):
+                rk = 5
+            if rk == 0:
+                continue
+            let cur = anext
+            let found = false
+            let bad = false
+            while !found && !bad:
+                chain[nch] = cur
+                nch = nch + 1
+                let ca = f.follow(f.a[cur])
+                let cb = f.follow(f.b[cur])
+                if ca == acc:
+                    terms[nt] = cb
+                    nt = nt + 1
+                    found = true
+                elif cb == acc && rk != 2:
+                    terms[nt] = ca
+                    nt = nt + 1
+                    found = true
+                elif rk != 2 && nch < 5 && f.op[ca] == ro && f.uses[ca] == 1 && !v_outside(f, &inl, ca):
+                    terms[nt] = cb
+                    nt = nt + 1
+                    cur = ca
+                elif rk != 2 && nch < 5 && f.op[cb] == ro && f.uses[cb] == 1 && !v_outside(f, &inl, cb):
+                    terms[nt] = ca
+                    nt = nt + 1
+                    cur = cb
+                else:
+                    bad = true
+            if bad:
+                continue
+            for q in 0..nt:
+                if terms[q] == acc:
+                    ok = false
+            for b in 0..nb:
+                if inl[b] == 1:
+                    let j = f.bfirst[b]
+                    while j >= 0:
+                        let inchain = false
+                        for q in 0..nch:
+                            if chain[q] == j:
+                                inchain = true
+                        if !inchain:
+                            for q in 0..f.nval(j):
+                                if f.val_at(j, q) >= 0 && f.follow(f.val_at(j, q)) == acc:
+                                    ok = false
+                        j = f.nx[j]
+            if !ok:
+                continue
+        /#/ the body: plain instructions, checks of i against a length outside, one store
+        let sts: buf<int> = new_buf(int, 4)
+        let nstore = 0
+        let checks: buf<int> = new_buf(int, 8)
+        let cks: buf<int> = new_buf(int, 8)
+        let cksv: buf<int> = new_buf(int, 8)
+        let cka: buf<int> = new_buf(int, 8)
+        let ckb: buf<int> = new_buf(int, 8)
+        let nchk = 0
+        let seq: buf<int> = new_buf(int, f.ni + 1)
+        let sn = 0
+        for r in 0..np:
+            if inl[rpo[r]] == 1:
+                let j = f.bfirst[rpo[r]]
+                while j >= 0:
+                    seq[j] = sn
+                    sn = sn + 1
+                    j = f.nx[j]
+        for b in 0..nb:
+            if inl[b] == 1 && b != h && ok:
+                let j = f.bfirst[b]
+                while j >= 0 && ok:
+                    let o = f.op[j]
+                    if o == int(Op.Store):
+                        if nstore >= 4:
+                            ok = false
+                        else:
+                            sts[nstore] = j
+                            nstore = nstore + 1
+                    elif o == int(Op.CondBr):
+                        let cc = f.follow(f.a[j])
+                        let cx = new_vaff()
+                        if f.op[cc] != int(Op.Cmp) || f.aux[cc] != int(Pr.ULt):
+                            ok = false
+                        else:
+                            v_aff(f, &inl, iv, &xt, f.a[cc], &cx)
+                            if !cx.ok || (cx.s < 1 && cx.sv < 0):
+                                ok = false
+                        if ok:
+                            let l = f.follow(f.b[cc])
+                            if !v_outside(f, &inl, l) || nchk >= 6:
+                                ok = false
+                            else:
+                                let q = 0
+                                while q < nchk && !(checks[q] == l && cks[q] == cx.s && cksv[q] == cx.sv && cka[q] == cx.t0 && ckb[q] == cx.t1):
+                                    q = q + 1
+                                if q == nchk:
+                                    checks[q] = l
+                                    cks[q] = cx.s
+                                    cksv[q] = cx.sv
+                                    cka[q] = cx.t0
+                                    ckb[q] = cx.t1
+                                    nchk = nchk + 1
+                        /#/ the other way is a failed check, which makes nothing the loop could be asked for
+                        for s in 0..2:
+                            let to = f.eto[f.succ_edge(b, s)]
+                            if to >= 0 && inl[to] == 0:
+                                let tb = f.blast[to]
+                                if tb < 0 || f.op[tb] != int(Op.Unreachable):
+                                    ok = false
+                                let u = f.bfirst[to]
+                                while u >= 0:
+                                    for q in 0..f.nval(u):
+                                        let x = f.val_at(u, q)
+                                        if x >= 0 && !v_outside(f, &inl, f.follow(x)):
+                                            ok = false
+                                    u = f.nx[u]
+                    elif o == int(Op.Br):
+                        let nothing = 0
+                    elif !(o == int(Op.Cmp) || o == int(Op.Index) || o == int(Op.Load) || o == int(Op.ZExt) || o == int(Op.SExt) || o == int(Op.Trunc) || o == int(Op.Add) || o == int(Op.Sub) || o == int(Op.Mul) || o == int(Op.And) || o == int(Op.Or) || o == int(Op.Xor) || o == int(Op.FAdd) || o == int(Op.FSub) || o == int(Op.FMul) || o == int(Op.FDiv)):
+                        ok = false
+                    j = f.nx[j]
+        if !ok || (nstore < 1 && rk == 0) || (nstore > 0 && rk > 0):
+            continue
+        /#/ the stores in the order they run
+        for x in 1..nstore:
+            let y = x
+            while y > 0 && seq[sts[y - 1]] > seq[sts[y]]:
+                let tmp = sts[y]
+                sts[y] = sts[y - 1]
+                sts[y - 1] = tmp
+                y = y - 1
+        /#/ the program of each stored value
+        let lane = 5
+        if rk == 0:
+            lane = v_lane_of(f.rep[f.follow(f.b[sts[0]])])
+        if lane < 0:
+            continue
+        let c = new_vctx(lane, f.ni)
+        for q in 0..f.ni:
+            c.seq[q] = seq[q]
+        for x in 0..nstore:
+            let store = sts[x]
+            let sa = f.follow(f.a[store])
+            let sv = f.follow(f.b[store])
+            let sx = new_vaff()
+            if f.op[sa] == int(Op.Index):
+                v_aff(f, &inl, iv, &xt, f.b[sa], &sx)
+            if v_lane_of(f.rep[sv]) != lane || f.op[sa] != int(Op.Index) || !sx.ok || (sx.s < 1 && sx.sv < 0) || f.aux[sa] != v_elem_size(lane):
+                c.ok = false
+                break
+            let sbase = f.follow(f.a[sa])
+            if !v_outside(f, &inl, sbase):
+                c.ok = false
+                break
+            c.minseq = -1
+            if x > 0:
+                c.minseq = seq[sts[x - 1]]
+            if lane >= 2 && lane <= 4:
+                if f.op[sv] != int(Op.Trunc):
+                    c.ok = false
+                    break
+                v_emit(&c, f, &inl, iv, &xt, f.a[sv])
+            else:
+                v_emit(&c, f, &inl, iv, &xt, sv)
+            if !c.ok || c.depth != 1:
+                c.ok = false
+                break
+            let ks = v_ptr(&c, sbase, &sx)
+            if ks < 0:
+                break
+            if sx.s == 1 && sx.sv < 0:
+                v_push(&c, 4, ks)
+            else:
+                v_push(&c, 6, ks)
+            c.depth = 0
+        if rk > 0:
+            c.minseq = -1
+            let bop = 0
+            if rk == 3:
+                bop = 6
+            elif rk == 4:
+                bop = 5
+            elif rk == 5:
+                bop = 4
+            for q in 0..nt:
+                v_emit(&c, f, &inl, iv, &xt, terms[q])
+                if q > 0:
+                    v_push(&c, 3, bop)
+                    c.depth = c.depth - 1
+            if c.depth != 1:
+                c.ok = false
+        if !c.ok:
+            continue
+        /#/ with several stores, a buffer may be seen through a second pointer to it: only the headers of
+        /#/ buffers that are reference parameters are known not to be offset views of each other
+        if nstore > 1:
+            for q in 0..c.nptr:
+                let bq = c.ptrs[q]
+                if f.op[bq] != int(Op.Load) || !deref_ok(f, f.a[bq]) || f.op[f.follow(f.a[bq])] != int(Op.Param):
+                    ok = false
+        /#/ nothing the loop makes is used after it (but i)
+        for b in 0..nb:
+            if inl[b] == 0:
+                let j = f.bfirst[b]
+                while j >= 0:
+                    for q in 0..f.nval(j):
+                        let x = f.val_at(j, q)
+                        if x >= 0 && !v_outside(f, &inl, f.follow(x)) && f.follow(x) != iv && f.follow(x) != acc:
+                            ok = false
+                    j = f.nx[j]
+        for e in 0..f.ne:
+            if f.eto[e] >= 0 && f.efrom[e] >= 0 && f.efrom[e] < nb:
+                for q in 0..f.eargn[e]:
+                    let x = f.follow(f.pool[f.eargs[e] + q])
+                    if inl[f.efrom[e]] == 0 || inl[f.eto[e]] == 0:
+                        if !v_outside(f, &inl, x) && x != iv && x != acc && !(inl[f.efrom[e]] == 1 && inl[f.eto[e]] == 1):
+                            ok = false
+        if !ok:
+            continue
+        /#/ a store along with loads of the same buffers: only the plain `buf[i]` form is known not to depend across lanes
+        let plain = true
+        for q in 0..c.nptr:
+            if c.pta[q] >= 0 || c.pts[q] != 1 || c.ptv[q] >= 0:
+                plain = false
+        if nstore > 0 && !plain && (c.nload > 0 || nstore > 1):
+            continue
+        if stp >= 0:
+            for q in 0..nchk:
+                if cks[q] != 1 || cksv[q] >= 0:
+                    plain = false
+            for q in 0..c.nptr:
+                if c.pts[q] != 1 || c.ptv[q] >= 0:
+                    plain = false
+            if !plain || c.nload > 0 || nstore != 1:
+                continue
+        /#/ at most two different strides (the vector loop keeps them in registers)
+        let nstr0 = 0
+        for q in 0..c.nptr:
+            if c.pts[q] > 1 || c.ptv[q] >= 0:
+                let dup = false
+                for w in 0..q:
+                    if (c.pts[w] > 1 || c.ptv[w] >= 0) && c.pts[w] == c.pts[q] && c.ptv[w] == c.ptv[q]:
+                        dup = true
+                if !dup:
+                    nstr0 = nstr0 + 1
+        if nstr0 > 2:
+            continue
+        /#/ the entry: the checks, then the vector loop or the scalar one
+        let pre = f.efrom[e0]
+        let t = f.blast[pre]
+        let i0 = f.follow(f.pool[f.eargs[e0] + ipos])
+        if f.op[t] == int(Op.CondBr):
+            /#/ a loop entered along one way of a branch gets a block of its own to be entered from
+            let pb = f.new_block()
+            f.set_block(pb)
+            for q in 0..f.npar[h]:
+                f.arg(f.follow(f.pool[f.eargs[e0] + q]))
+            let en = f.mk_edge(h)
+            f.raw(int(Op.Br), int(Rp.Void), -1, -1, -1, -1, en)
+            for q in 0..f.eargn[e0]:
+                let x = f.follow(f.pool[f.eargs[e0] + q])
+                f.uses[x] = f.uses[x] - 1
+            f.eargn[e0] = 0
+            f.eto[e0] = pb
+            e0 = en
+            pre = pb
+            t = f.blast[pb]
+        let okv = -1
+        let guard = false
+        for q in 0..nchk:
+            let cm = -1
+            if cks[q] == 1 && cka[q] < 0 && cksv[q] < 0:
+                cm = v_op(f, pre, t, int(Op.Cmp), int(Rp.I8), n, checks[q], int(Pr.SLe))
+            else:
+                /#/ i * s + terms, at the first and at the last round
+                let nm1 = v_op(f, pre, t, int(Op.Sub), int(Rp.I64), n, f.cint(int(Rp.I64), 1), 0)
+                let fi = v_aff_val(f, pre, t, i0, cks[q], cksv[q], cka[q], ckb[q])
+                let la = v_aff_val(f, pre, t, nm1, cks[q], cksv[q], cka[q], ckb[q])
+                let c1 = v_op(f, pre, t, int(Op.Cmp), int(Rp.I8), fi, checks[q], int(Pr.ULt))
+                let c2 = v_op(f, pre, t, int(Op.Cmp), int(Rp.I8), la, checks[q], int(Pr.ULt))
+                cm = v_op(f, pre, t, int(Op.And), int(Rp.I8), c1, c2, 0)
+                guard = true
+            if okv < 0:
+                okv = cm
+            else:
+                okv = v_op(f, pre, t, int(Op.And), int(Rp.I8), okv, cm, 0)
+        for q in 0..c.nptr:
+            if c.pts[q] > 1 || c.ptv[q] >= 0:
+                guard = true
+        let stm1 = -1
+        if stp >= 0:
+            guard = true
+            stm1 = v_op(f, pre, t, int(Op.Sub), int(Rp.I64), stp, f.cint(int(Rp.I64), 1), 0)
+        if guard:
+            /#/ the counter and the end are small, so no index computed above wraps
+            let lim = f.cint(int(Rp.I64), 2147483648)
+            let g1 = v_op(f, pre, t, int(Op.Cmp), int(Rp.I8), i0, lim, int(Pr.ULt))
+            let g2 = v_op(f, pre, t, int(Op.Cmp), int(Rp.I8), n, lim, int(Pr.ULt))
+            let g3 = v_op(f, pre, t, int(Op.And), int(Rp.I8), g1, g2, 0)
+            if okv < 0:
+                okv = g3
+            else:
+                okv = v_op(f, pre, t, int(Op.And), int(Rp.I8), okv, g3, 0)
+            for q in 0..c.nptr:
+                if c.ptv[q] >= 0:
+                    let gm = v_op(f, pre, t, int(Op.Sub), int(Rp.I64), c.ptv[q], f.cint(int(Rp.I64), 1), 0)
+                    let gs = v_op(f, pre, t, int(Op.Cmp), int(Rp.I8), gm, lim, int(Pr.ULt))
+                    okv = v_op(f, pre, t, int(Op.And), int(Rp.I8), okv, gs, 0)
+            if stp >= 0:
+                let gs = v_op(f, pre, t, int(Op.Cmp), int(Rp.I8), stm1, lim, int(Pr.ULt))
+                okv = v_op(f, pre, t, int(Op.And), int(Rp.I8), okv, gs, 0)
+            for q in 0..nchk:
+                if cksv[q] >= 0:
+                    let gm = v_op(f, pre, t, int(Op.Sub), int(Rp.I64), cksv[q], f.cint(int(Rp.I64), 1), 0)
+                    let gs = v_op(f, pre, t, int(Op.Cmp), int(Rp.I8), gm, lim, int(Pr.ULt))
+                    okv = v_op(f, pre, t, int(Op.And), int(Rp.I8), okv, gs, 0)
+        let vb = f.new_block()
+        f.set_block(vb)
+        let pvals: buf<int> = new_buf(int, 8)
+        let vi0 = i0
+        let vn = n
+        if stp >= 0:
+            /#/ the rounds: ceil((n - i0) / step), and the pointers start at i0 and step by `step` elements
+            let dd = f.raw(int(Op.Sub), int(Rp.I64), -1, n, i0, -1, 0)
+            let d2 = f.raw(int(Op.Add), int(Rp.I64), -1, dd, stm1, -1, 0)
+            vn = f.raw(int(Op.SDiv), int(Rp.I64), -1, d2, stp, -1, 0)
+            vi0 = f.cint(int(Rp.I64), 0)
+            for q in 0..c.nptr:
+                c.pts[q] = 0
+                c.ptv[q] = stp
+            for q in 0..c.np:
+                if (c.prog[q] & 255) == 4:
+                    c.prog[q] = c.prog[q] + 2
+        for q in 0..c.nptr:
+            pvals[q] = v_ptr_val(f, vb, c.ptrs[q], c.pta[q], c.ptb[q], c.pts[q], c.ptv[q], vi0, v_elem_size(lane), stp >= 0, i0)
+        /#/ the strides in bytes of the pointers that have one (two kinds at most), and which each pointer uses: 4 bits a pointer
+        let svals: buf<int> = new_buf(int, 4)
+        let nstr = 0
+        let smap = 0
+        let jq: buf<int> = new_buf(int, 8)
+        for q in 0..c.nptr:
+            if c.pts[q] > 1 || c.ptv[q] >= 0:
+                let j = -1
+                for w in 0..q:
+                    if jq[w] >= 0 && c.pts[w] == c.pts[q] && c.ptv[w] == c.ptv[q]:
+                        j = jq[w]
+                if j < 0:
+                    let bytes = -1
+                    if c.ptv[q] >= 0:
+                        bytes = f.raw(int(Op.Mul), int(Rp.I64), -1, c.ptv[q], f.cint(int(Rp.I64), v_elem_size(lane)), -1, 0)
+                    else:
+                        bytes = f.cint(int(Rp.I64), c.pts[q] * v_elem_size(lane))
+                    j = nstr
+                    svals[j] = bytes
+                    nstr = nstr + 1
+                jq[q] = j
+                smap = smap | ((j + 1) << (4 * q))
+            else:
+                jq[q] = -1
+        let sl = -1
+        if rk > 0:
+            /#/ the accumulator goes through a slot of the frame: the loop reads it and writes the new value
+            sl = f.slot(8)
+            f.store(sl, acc0)
+            f.arg(sl)
+        f.arg(vi0)
+        f.arg(vn)
+        for q in 0..c.nptr:
+            f.arg(pvals[q])
+        for q in 0..c.ninv:
+            f.arg(c.invs[q])
+        if nstr > 0:
+            for q in 0..nstr:
+                f.arg(svals[q])
+            f.arg(f.cint(int(Rp.I64), smap))
+        for q in 0..c.np:
+            f.arg(f.cint(int(Rp.I64), c.prog[q]))
+        let vl = f.vloop(lane | (rk << 4), c.nptr | (c.ninv << 8) | (nstr << 12) | (c.np << 16))
+        let accv = -1
+        if rk > 0:
+            accv = f.load(int(Rp.I64), -1, sl)
+        /#/ the counters stepped by a constant go on from where the vector loop stopped
+        let outv: buf<int> = new_buf(int, 8)
+        outv[ipos] = vl
+        if stp >= 0:
+            let mvl = f.raw(int(Op.Mul), int(Rp.I64), -1, vl, stp, -1, 0)
+            outv[ipos] = f.raw(int(Op.Add), int(Rp.I64), -1, i0, mvl, -1, 0)
+        if rk > 0:
+            outv[apos] = accv
+        if nx > 0:
+            let done = f.raw(int(Op.Sub), int(Rp.I64), -1, vl, i0, -1, 0)
+            for q in 0..nx:
+                let la = f.follow(f.pool[f.eargs[le] + xpos[q]])
+                let init = f.follow(f.pool[f.eargs[e0] + xpos[q]])
+                let st = f.follow(f.b[la])
+                let pr = f.raw(int(Op.Mul), int(Rp.I64), -1, done, st, -1, 0)
+                outv[xpos[q]] = f.raw(int(Op.Add), int(Rp.I64), -1, init, pr, -1, 0)
+        for q in 0..f.npar[h]:
+            f.arg(outv[q])
+        f.br(h)
+        unlink(f, t)
+        f.set_block(pre)
+        if okv < 0:
+            cut_edge(f, e0)
+            f.br(vb)
+        else:
+            let e1 = f.mk_edge(vb)
+            f.condbr(okv, e1, e0)
+        recount_uses(f)
+        return true
+    return false

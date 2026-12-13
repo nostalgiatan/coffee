@@ -93,6 +93,14 @@ class Flat:
                 s = i + 1
         return new_txt()
 
+    fn source_prefix(self, u: int, line: int) => str:
+        if line < 1 || u < 0 || u >= self.nunit:
+            return ""
+        let name = self.unit_name(u)
+        if name.n == 0:
+            return ""
+        return f"{txt_str(&name)}:{line}: "
+
     fn add_dir(self, w: &Txt) => void:
         self.dirs.put_all(w)
         self.dirs.put_byte(10)
@@ -182,7 +190,7 @@ class Flat:
         let text = self.find_file(dir, &lib, ".cfc", &found)
         if text.n < 0:
             self.count_error()
-            say(f"error: no {txt_str(&lib)}.cfc next to the program, in lib/ or in an -I directory\n")
+            say(f"{self.source_prefix(self.cur_unit, self.src_line)}error: no {txt_str(&lib)}.cfc next to the program, in lib/ or in an -I directory\n")
             return
         self.cfc.put_all(&text)
         self.cfc.put_byte(10)
@@ -272,7 +280,7 @@ class Flat:
                     let text = self.find_module(dir, &module, &found)
                     if text.n < 0:
                         self.count_error()
-                        say(f"error: module '{txt_str(&module)}' not found\n")
+                        say(f"{self.source_prefix(self.cur_unit, self.src_line)}error: module '{txt_str(&module)}' not found\n")
                     else:
                         let path = copy_txt(&found)
                         path.put_byte(47)

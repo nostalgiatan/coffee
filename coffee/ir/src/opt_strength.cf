@@ -1,0 +1,256 @@
+use * in opt_analysis
+use * in opt_flags
+
+/#/ ---- strength reduction ------------------------------------------------------
+
+fn set_strength(mode: int) => void:
+    strength_mode = mode
+
+fn set_strength_on(on: bool) => void:
+    strength_addr = on
+
+/#/ Do the rewrites wait for the vector loops (and so need a round of their own after them)?
+fn strength_late() => bool:
+    return !no_vector && (strength_mode & 2) != 0
+
+/#/ At the start of a function: the rewrites may run at once when there are no vector loops to wait for.
+fn strength_start() => void:
+    strength_on = true
+    strength_addr = no_vector
+
+/#/ Is `v` the same in every iteration of the loop `inl`?
+fn sr_inv(f: &Fun, inl: &buf<int>, v: int) => bool:
+    return f.blk[v] < 0 || inl[f.blk[v]] == 0
+
+/#/ Is `v` an operand of an add or an index in the loop `inl`?
+fn sr_feeds_add(f: &Fun, inl: &buf<int>, v: int) => bool:
+    for b in 0..f.nb:
+        if inl[b] == 1:
+            let j = f.bfirst[b]
+            while j >= 0:
+                let o = f.op[j]
+                if (o == int(Op.Add) || o == int(Op.Index)) && f.fwd[j] < 0:
+                    if (f.a[j] >= 0 && f.follow(f.a[j]) == v) || (f.b[j] >= 0 && f.follow(f.b[j]) == v):
+                        return true
+                j = f.nx[j]
+    return false
+
+/#/ Gives edge `e` one more argument, `v`.
+fn sr_add_arg(f: &Fun, e: int, v: int) => void:
+    let start = f.np
+    for j in 0..f.eargn[e]:
+        f.pool_put(f.pool[f.eargs[e] + j])
+    f.pool_put(v)
+    f.eargs[e] = start
+    f.eargn[e] = f.eargn[e] + 1
+    f.uses[v] = f.uses[v] + 1
+
+/#/ A new instruction in block `b`, before its last one.
+fn sr_make(f: &Fun, b: int, op: int, rep: int, ty: int, x: int, y: int, aux: int) => int:
+    let r = f.mk(op, rep, ty, x, y, -1, aux)
+    let t = f.blast[b]
+    let p = f.pv[t]
+    f.blk[r] = b
+    f.pv[r] = p
+    f.nx[r] = t
+    f.pv[t] = r
+    if p >= 0:
+        f.nx[p] = r
+    else:
+        f.bfirst[b] = r
+    return r
+
+/#/ A value `x * y` or `x + y` made before the end of block `b` (a constant when both are).
+fn sr_arith(f: &Fun, b: int, op: int, x: int, y: int) => int:
+    let rep = f.rep[x]
+    if f.is_const(x) && f.is_const(y):
+        if op == int(Op.Mul):
+            return f.cint(rep, f.cval(x) * f.cval(y))
+        return f.cint(rep, f.cval(x) + f.cval(y))
+    if f.is_const(y) && f.cval(y) == 0 && op == int(Op.Add):
+        return x
+    return sr_make(f, b, op, rep, f.ty[x], x, y, 0)
+
+/#/ In a loop entered once and stepped by a constant, `iv * c` and `base + iv * size` (for `c`, `base` that do not change in the
+/#/ loop) become parameters of the loop header of their own, started before the loop and stepped by an add at each back edge.
+fn strength_reduce(f: &Fun) => bool:
+    if strength_mode == 0 || !strength_on || f.nb < 2:
+        return false
+    let nb = f.nb
+    let rpo: buf<int> = new_buf(int, nb + 1)
+    let idom: buf<int> = new_buf(int, nb + 1)
+    let pc: buf<int> = new_buf(int, nb + 2)
+    let pl: buf<int> = new_buf(int, f.ne + 1)
+    let np = dominators(f, &rpo, &idom, &pc, &pl)
+    let inl: buf<int> = new_buf(int, nb + 1)
+    let work: buf<int> = new_buf(int, nb + 1)
+    let changed = false
+    let k = np - 1
+    while k >= 1:
+        let h = rpo[k]
+        k = k - 1
+        let nw = 0
+        for q in 0..nb:
+            inl[q] = 0
+        inl[h] = 1
+        for q in pc[h]..pc[h + 1]:
+            let t = pl[q]
+            let x = t
+            while x != h && x != 0 && idom[x] >= 0 && idom[x] != x:
+                x = idom[x]
+            if x == h && inl[t] == 0:
+                inl[t] = 1
+                work[nw] = t
+                nw = nw + 1
+        if nw == 0:
+            continue
+        while nw > 0:
+            nw = nw - 1
+            let b = work[nw]
+            for q in pc[b]..pc[b + 1]:
+                let t = pl[q]
+                if inl[t] == 0 && idom[t] >= 0:
+                    inl[t] = 1
+                    work[nw] = t
+                    nw = nw + 1
+        /#/ the one edge that enters the loop; the others into the header come from inside
+        let ep = -1
+        let nback = 0
+        let ok = true
+        for e in 0..f.ne:
+            if f.eto[e] == h:
+                let fb = f.efrom[e]
+                if fb < 0 || fb >= nb || idom[fb] < 0:
+                    continue
+                if inl[fb] == 1:
+                    nback = nback + 1
+                elif ep >= 0:
+                    ok = false
+                else:
+                    ep = e
+        if !ok || ep < 0 || nback == 0:
+            continue
+        let pre = f.efrom[ep]
+        if f.blast[pre] < 0:
+            continue
+        let made = 0
+        let nparam = f.npar[h]
+        for pi in 0..nparam:
+            if made >= 4:
+                break
+            let pv = f.param_at(h, pi)
+            if f.rep[pv] != int(Rp.I64):
+                continue
+            /#/ its step: the same loop invariant added on every edge back
+            let step = -1
+            let good = true
+            for e in 0..f.ne:
+                if f.eto[e] == h && e != ep && f.efrom[e] >= 0 && f.efrom[e] < nb && idom[f.efrom[e]] >= 0 && inl[f.efrom[e]] == 1 && good:
+                    let a = f.follow(f.pool[f.eargs[e] + pi])
+                    let sv = -1
+                    if f.op[a] == int(Op.Add) && f.rep[a] == int(Rp.I64):
+                        let u = f.follow(f.a[a])
+                        let w = f.follow(f.b[a])
+                        if u == pv && w != pv && sr_inv(f, &inl, w):
+                            sv = w
+                        elif w == pv && u != pv && sr_inv(f, &inl, u):
+                            sv = u
+                    if sv < 0 || (step >= 0 && step != sv) || (f.is_const(sv) && f.cval(sv) == 0):
+                        good = false
+                    else:
+                        step = sv
+            if !good || step < 0:
+                continue
+            let i0 = f.follow(f.pool[f.eargs[ep] + pi])
+            /#/ what can be reduced: instruction, kind, the invariant operand and the offset added to the iv
+            let cand: buf<int> = new_buf(int, 64)
+            let nc = 0
+            for r in 0..np:
+                let b = rpo[r]
+                if inl[b] == 0:
+                    continue
+                let i = f.bfirst[b]
+                while i >= 0:
+                    if f.fwd[i] < 0 && nc < 16 && f.uses[i] > 0:
+                        let o = f.op[i]
+                        if o == int(Op.Mul) && (strength_mode & 1) != 0 && f.rep[i] == int(Rp.I64):
+                            let x = f.follow(f.a[i])
+                            let y = f.follow(f.b[i])
+                            if y == pv && x != pv && sr_inv(f, &inl, x):
+                                x = f.follow(f.b[i])
+                                y = f.follow(f.a[i])
+                            /#/ (a power of two is a shift, as cheap as the add that would replace it, unless the product is added to something:
+                            /#/ then the address it makes steps with it)
+                            let cheap = x == pv && f.is_const(y) && f.cval(y) > 0 && (f.cval(y) & (f.cval(y) - 1)) == 0 && !sr_feeds_add(f, &inl, i)
+                            if x == pv && y != pv && sr_inv(f, &inl, y) && !cheap:
+                                cand[nc * 4] = i
+                                cand[nc * 4 + 1] = 1
+                                cand[nc * 4 + 2] = y
+                                cand[nc * 4 + 3] = -1
+                                nc = nc + 1
+                        elif o == int(Op.Index) && (strength_mode & 2) != 0 && strength_addr && f.is_const(step) && sr_inv(f, &inl, f.follow(f.a[i])):
+                            let x = f.follow(f.b[i])
+                            let off = -1
+                            if x != pv && f.op[x] == int(Op.Add) && f.rep[x] == int(Rp.I64):
+                                let u = f.follow(f.a[x])
+                                let w = f.follow(f.b[x])
+                                if u == pv && sr_inv(f, &inl, w):
+                                    off = w
+                                    x = pv
+                                elif w == pv && sr_inv(f, &inl, u):
+                                    off = u
+                                    x = pv
+                            if x == pv:
+                                cand[nc * 4] = i
+                                cand[nc * 4 + 1] = 2
+                                cand[nc * 4 + 2] = off
+                                cand[nc * 4 + 3] = -1
+                                nc = nc + 1
+                    i = f.nx[i]
+            for c in 0..nc:
+                if made >= 4:
+                    break
+                let i = cand[c * 4]
+                if f.fwd[i] >= 0:
+                    continue
+                /#/ the same reduction made already
+                let same = -1
+                for d in 0..c:
+                    if cand[d * 4 + 3] >= 0 && f.op[cand[d * 4]] == f.op[i] && cand[d * 4 + 2] == cand[c * 4 + 2]:
+                        if f.op[i] == int(Op.Mul) || (f.aux[cand[d * 4]] == f.aux[i] && f.follow(f.a[cand[d * 4]]) == f.follow(f.a[i])):
+                            same = cand[d * 4 + 3]
+                if same >= 0:
+                    replace_inst(f, i, same)
+                    changed = true
+                    continue
+                let kind = cand[c * 4 + 1]
+                let inv = cand[c * 4 + 2]
+                let q = f.param(h, f.rep[i], f.ty[i])
+                let start = 0
+                if kind == 1:
+                    start = sr_arith(f, pre, int(Op.Mul), i0, inv)
+                else:
+                    let idx0 = i0
+                    if inv >= 0:
+                        idx0 = sr_arith(f, pre, int(Op.Add), i0, inv)
+                    start = sr_make(f, pre, int(Op.Index), int(Rp.Ptr), -1, f.follow(f.a[i]), idx0, f.aux[i])
+                for e in 0..f.ne:
+                    if f.eto[e] == h && f.efrom[e] >= 0 && f.efrom[e] < nb && idom[f.efrom[e]] >= 0:
+                        if e == ep:
+                            sr_add_arg(f, e, start)
+                        elif inl[f.efrom[e]] == 1:
+                            let lb = f.efrom[e]
+                            let nv = 0
+                            if kind == 1:
+                                let sc = sr_arith(f, pre, int(Op.Mul), step, inv)
+                                nv = sr_make(f, lb, int(Op.Add), f.rep[i], f.ty[i], q, sc, 0)
+                            else:
+                                nv = sr_make(f, lb, int(Op.Index), int(Rp.Ptr), -1, q, step, f.aux[i])
+                            sr_add_arg(f, e, nv)
+                cand[c * 4 + 3] = q
+                replace_inst(f, i, q)
+                made = made + 1
+                changed = true
+    if changed:
+        recount_uses(f)
+    return changed

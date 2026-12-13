@@ -1,0 +1,135 @@
+use * in opt_cfg
+
+/#/ An `extract` of an aggregate that is now known to be built by `insert`s (a parameter that turned
+/#/ out to be one value all along) becomes the value that was inserted.
+fn fold_extracts(f: &Fun) => bool:
+    let changed = false
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            let nxt = f.nx[i]
+            if f.op[i] == int(Op.Extract) && f.fwd[i] < 0:
+                let g = f.follow(f.a[i])
+                while f.op[g] == int(Op.Insert) && f.aux[g] != f.aux[i]:
+                    g = f.follow(f.a[g])
+                if f.op[g] == int(Op.Insert) && f.rep[f.follow(f.b[g])] == f.rep[i]:
+                    let v = f.follow(f.b[g])
+                    f.uses[v] = f.uses[v] + f.uses[i]
+                    f.fwd[i] = v
+                    unuse(f, i)
+                    unlink(f, i)
+                    changed = true
+            i = nxt
+    return changed
+
+/#/ ---- aggregate loads -------------------------------------------------------
+
+/#/ A `load` of an aggregate that is only ever taken apart by `extract`s becomes a `load` of each
+/#/ element (at the same place, so memory is read when it was); the copy to the frame goes.
+fn split_loads(f: &Fun, rs: &Reps) => bool:
+    let bad: buf<int> = new_buf(int, f.ni + 1)
+    let base: buf<int> = new_buf(int, f.ni + 1)
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            for k in 0..f.nval(i):
+                let v = f.val_at(i, k)
+                if v >= 0:
+                    let x = f.follow(v)
+                    if f.op[x] == int(Op.Load) && f.rep[x] >= rp_first_agg() && !(f.op[i] == int(Op.Extract) && k == 0):
+                        bad[x] = 1
+            i = f.nx[i]
+    for e in 0..f.ne:
+        if f.eto[e] >= 0:
+            for k in 0..f.eargn[e]:
+                bad[f.follow(f.pool[f.eargs[e] + k])] = 1
+    let any = false
+    let el: buf<int> = new_buf(int, 16)
+    let nel = 0
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            let r = f.rep[i]
+            if f.op[i] == int(Op.Load) && f.fwd[i] < 0 && r >= rp_first_agg() && bad[i] == 0:
+                let n = rs.elems(r)
+                let ok = n > 0
+                for k in 0..n:
+                    if rs.elem(r, k) >= rp_first_agg() || rs.elem(r, k) == int(Rp.Void):
+                        ok = false
+                if ok:
+                    if nel + n > len(el):
+                        el = buf_resize(el, (nel + n) * 2)
+                    base[i] = nel + 1
+                    f.cur = b
+                    let p = f.follow(f.a[i])
+                    for k in 0..n:
+                        let a = p
+                        let off = elem_off(rs, r, k)
+                        if off != 0:
+                            a = f.raw(int(Op.Field), int(Rp.Ptr), -1, p, -1, -1, off)
+                            link_before(f, a, i)
+                        let l = f.raw(int(Op.Load), rs.elem(r, k), -1, a, -1, -1, 0)
+                        link_before(f, l, i)
+                        el[nel + k] = l
+                    nel = nel + n
+                    any = true
+            i = f.nx[i]
+    if !any:
+        return false
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            let nxt = f.nx[i]
+            if f.op[i] == int(Op.Extract) && f.fwd[i] < 0:
+                let g = f.follow(f.a[i])
+                if base[g] > 0:
+                    let l = el[base[g] - 1 + f.aux[i]]
+                    f.uses[l] = f.uses[l] + f.uses[i]
+                    f.fwd[i] = l
+                    unuse(f, i)
+                    unlink(f, i)
+            i = nxt
+    return true
+
+/#/ A `store` of an aggregate built by `insert`s of every element becomes a `store` of each element.
+fn split_stores(f: &Fun, rs: &Reps) => bool:
+    let any = false
+    let vals: buf<int> = new_buf(int, 16)
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            let nxt = f.nx[i]
+            if f.op[i] == int(Op.Store) && f.fwd[i] < 0:
+                let v = f.follow(f.b[i])
+                let r = f.rep[v]
+                if r >= rp_first_agg() && f.op[v] == int(Op.Insert):
+                    let n = rs.elems(r)
+                    if n > len(vals):
+                        vals = buf_resize(vals, n * 2)
+                    for k in 0..n:
+                        vals[k] = -1
+                    let g = v
+                    while f.op[g] == int(Op.Insert):
+                        let k = f.aux[g]
+                        if k >= 0 && k < n && vals[k] < 0:
+                            vals[k] = f.follow(f.b[g])
+                        g = f.follow(f.a[g])
+                    let ok = n > 0
+                    for k in 0..n:
+                        if vals[k] < 0 || rs.elem(r, k) >= rp_first_agg() || rs.elem(r, k) == int(Rp.Void) || f.rep[vals[k]] != rs.elem(r, k):
+                            ok = false
+                    if ok:
+                        f.cur = b
+                        let p = f.follow(f.a[i])
+                        for k in 0..n:
+                            let a = p
+                            let off = elem_off(rs, r, k)
+                            if off != 0:
+                                a = f.raw(int(Op.Field), int(Rp.Ptr), -1, p, -1, -1, off)
+                                link_before(f, a, i)
+                            let st = f.raw(int(Op.Store), int(Rp.Void), -1, a, vals[k], -1, 0)
+                            link_before(f, st, i)
+                        delete_inst(f, i)
+                        any = true
+            i = nxt
+    return any

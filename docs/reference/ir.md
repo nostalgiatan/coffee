@@ -51,7 +51,7 @@
 
 ## 优化器
 
-`opt.cf`(单函数):
+`opt.cf` 保留单函数优化的入口和执行顺序。各遍按职责拆分到 `opt_*.cf`:控制流与公共分析(`cfg`、`analysis`)、所有权(`own`)、公共子表达式与区间分析(`cse`、`range`)、循环与跳转优化(`licm`、`thread`、`strength`、`vector`、`invert`)、聚合值(`aggregate`)。共享开关在 `opt_flags.cf`。
 
 | 遍 | 作用 |
 |---|---|

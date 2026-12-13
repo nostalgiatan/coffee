@@ -1,0 +1,189 @@
+use * in opt_cfg
+
+/#/ ---- ownership -----------------------------------------------------------
+
+/#/ An `alloc` whose only use is the `free` that follows is no allocation at all.
+/#/ `y = clone x; ...; drop x` with no other use of `x` makes `y` be `x`: the copy is never made.
+fn own_opt(f: &Fun) => bool:
+    let changed = false
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            let nxt = f.nx[i]
+            let o = f.op[i]
+            if o == int(Op.Alloc) && f.uses[i] == 1:
+                let j = nxt
+                while j >= 0 && !(f.op[j] == int(Op.Free) && f.follow(f.a[j]) == i):
+                    j = f.nx[j]
+                if j >= 0:
+                    if nxt == j:
+                        nxt = f.nx[j]
+                    delete_inst(f, j)
+                    delete_inst(f, i)
+                    changed = true
+            elif o == int(Op.Clone) && f.fwd[i] < 0:
+                let x = f.follow(f.a[i])
+                if f.uses[x] == 2:
+                    let j = f.nx[i]
+                    while j >= 0 && !(f.op[j] == int(Op.Drop) && f.follow(f.a[j]) == x):
+                        j = f.nx[j]
+                    if j >= 0:
+                        if nxt == j:
+                            nxt = f.nx[j]
+                        delete_inst(f, j)
+                        f.uses[x] = f.uses[x] + f.uses[i]
+                        f.fwd[i] = x
+                        unlink(f, i)
+                        f.uses[x] = f.uses[x] - 1
+                        changed = true
+            i = nxt
+    return changed
+
+/#/ An `alloc` that is freed in its own block and used only by loads and stores through it (and
+/#/ field and index addresses of it) in between does not outlive the block: it becomes a `slot`
+/#/ and the `free` goes. A pointer that is passed, stored, returned or used elsewhere keeps it on the heap.
+fn stack_alloc(f: &Fun) => bool:
+    let ipos: buf<int> = new_buf(int, f.ni + 1)
+    let free_of: buf<int> = new_buf(int, f.ni + 1)
+    let base: buf<int> = new_buf(int, f.ni + 1)
+    let bad: buf<int> = new_buf(int, f.ni + 1)
+    let blk_of: buf<int> = new_buf(int, f.ni + 1)
+    let any = false
+    for i in 0..f.ni:
+        free_of[i] = -1
+        base[i] = -1
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        let n = 0
+        while i >= 0:
+            ipos[i] = n
+            blk_of[i] = b
+            n = n + 1
+            i = f.nx[i]
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            if f.op[i] == int(Op.Alloc) && f.fwd[i] < 0 && f.ty[i] > 0 && f.ty[i] <= 4096:
+                let j = f.nx[i]
+                while j >= 0 && !(f.op[j] == int(Op.Free) && f.follow(f.a[j]) == i):
+                    j = f.nx[j]
+                if j >= 0:
+                    free_of[i] = j
+                    base[i] = i
+                    any = true
+            i = f.nx[i]
+    if !any:
+        return false
+    /#/ addresses derived from a candidate
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            if (f.op[i] == int(Op.Field) || f.op[i] == int(Op.Index)) && base[f.follow(f.a[i])] >= 0:
+                base[i] = base[f.follow(f.a[i])]
+            i = f.nx[i]
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            let o = f.op[i]
+            if !(o == int(Op.Alloc) && free_of[i] >= 0):
+                for q in 0..f.nval(i):
+                    let v = f.val_at(i, q)
+                    if v >= 0:
+                        let x = f.follow(v)
+                        let c = base[x]
+                        if c >= 0:
+                            let ok = false
+                            if blk_of[i] == blk_of[c] && ipos[i] > ipos[c] && ipos[i] <= ipos[free_of[c]] && q == 0:
+                                if o == int(Op.Load) || o == int(Op.Store) || o == int(Op.Field) || o == int(Op.Index):
+                                    ok = true
+                                if o == int(Op.Free) && i == free_of[c] && x == c:
+                                    ok = true
+                            if !ok:
+                                bad[c] = 1
+            i = f.nx[i]
+    for e in 0..f.ne:
+        if f.eto[e] >= 0:
+            for k in 0..f.eargn[e]:
+                let c = base[f.follow(f.pool[f.eargs[e] + k])]
+                if c >= 0:
+                    bad[c] = 1
+    let changed = false
+    for c in 0..f.ni:
+        if free_of[c] >= 0 && bad[c] == 0 && f.op[c] == int(Op.Alloc):
+            delete_inst(f, free_of[c])
+            f.op[c] = int(Op.Slot)
+            changed = true
+    return changed
+
+/#/ Runs the passes: cleanup, own-opt, cleanup again for what that exposed.
+/#/ Moves every `extract` to just after the aggregate it reads, and keeps one of those that read
+/#/ the same element: a field of a value defined before a loop is read once, not each time round.
+fn hoist_extracts(f: &Fun) => bool:
+    let changed = false
+    let seen = 0
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            let nxt = f.nx[i]
+            if f.op[i] == int(Op.Extract) && f.fwd[i] < 0:
+                seen = seen + 1
+                let g = f.follow(f.a[i])
+                let db = f.blk[g]
+                if db >= 0 && db != b:
+                    unlink(f, i)
+                    f.blk[i] = db
+                    if f.op[g] == int(Op.Param):
+                        let first = f.bfirst[db]
+                        f.pv[i] = -1
+                        f.nx[i] = first
+                        if first >= 0:
+                            f.pv[first] = i
+                        else:
+                            f.blast[db] = i
+                        f.bfirst[db] = i
+                    else:
+                        let n = f.nx[g]
+                        f.pv[i] = g
+                        f.nx[i] = n
+                        f.nx[g] = i
+                        if n >= 0:
+                            f.pv[n] = i
+                        else:
+                            f.blast[db] = i
+                    changed = true
+            i = nxt
+    if seen < 2:
+        return changed
+    /#/ the same element of the same aggregate: all of them are in one block now, the first dominates
+    let cap = 16
+    while cap < seen * 2:
+        cap = cap * 2
+    let tab: buf<int> = new_buf(int, cap)
+    for q in 0..cap:
+        tab[q] = -1
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            let nxt = f.nx[i]
+            if f.op[i] == int(Op.Extract) && f.fwd[i] < 0:
+                let g = f.follow(f.a[i])
+                let h = ((g * 31 + f.aux[i]) * 31 + f.rep[i]) % cap
+                if h < 0:
+                    h = h + cap
+                let found = -1
+                while tab[h] >= 0 && found < 0:
+                    let e = tab[h]
+                    if f.follow(f.a[e]) == g && f.aux[e] == f.aux[i] && f.rep[e] == f.rep[i]:
+                        found = e
+                    else:
+                        h = (h + 1) % cap
+                if found >= 0:
+                    f.uses[found] = f.uses[found] + f.uses[i]
+                    f.fwd[i] = found
+                    unuse(f, i)
+                    unlink(f, i)
+                    changed = true
+                else:
+                    tab[h] = i
+            i = nxt
+    return changed

@@ -1,0 +1,230 @@
+use * in opt_analysis
+
+/#/ ---- common subexpressions and known conditions ------------------------------
+
+/#/ Is the integer `v` never negative? A constant, or a loop counter: a block parameter that starts at a
+/#/ small constant and only grows by small constants (it would take more than 2^50 steps to wrap).
+fn nonneg(f: &Fun, v0: int) => bool:
+    let v = f.follow(v0)
+    if f.is_const(v):
+        return f.cval(v) >= 0
+    if f.op[v] != int(Op.Param) || f.blk[v] == 0 || f.rep[v] != int(Rp.I64):
+        return false
+    let b = f.blk[v]
+    let k = 0
+    let q = f.pfirst[b]
+    while q >= 0 && q != v:
+        q = f.nx[q]
+        k = k + 1
+    let seen = 0
+    for e in 0..f.ne:
+        if f.eto[e] == b:
+            seen = seen + 1
+            if k >= f.eargn[e]:
+                return false
+            let a = f.follow(f.pool[f.eargs[e] + k])
+            if f.is_const(a):
+                if f.cval(a) < 0 || f.cval(a) > 4294967296:
+                    return false
+            elif f.op[a] == int(Op.Add) && f.follow(f.a[a]) == v && f.is_const(f.follow(f.b[a])) && f.cval(f.follow(f.b[a])) >= 0 && f.cval(f.follow(f.b[a])) <= 256:
+                seen = seen
+            else:
+                return false
+    return seen > 0
+
+/#/ Does the taken edge of `slt x, K'` settle `ult x, K`? Then x < K' <= K, and x is not negative.
+fn implies_ult(f: &Fun, c2: int, c: int) => bool:
+    if f.op[c] != int(Op.Cmp) || f.op[c2] != int(Op.Cmp):
+        return false
+    if f.aux[c] != int(Pr.ULt) || f.aux[c2] != int(Pr.SLt):
+        return false
+    let x = f.follow(f.a[c])
+    let k = f.follow(f.b[c])
+    let x2 = f.follow(f.a[c2])
+    let k2 = f.follow(f.b[c2])
+    if x != x2 || !f.is_const(k) || !f.is_const(k2) || f.rep[x] != int(Rp.I64):
+        return false
+    return f.cval(k2) <= f.cval(k) && nonneg(f, x)
+
+/#/ Does a branch that decides the way into block `b` (or into a block that dominates it) say that `x & m` is zero? The
+/#/ true edge of `x & m == 0` is entered by one edge of its branch.
+fn known_low_zero(f: &Fun, idom: &buf<int>, npred: &buf<int>, pred1: &buf<int>, b: int, x: int, m: int) => bool:
+    let y = b
+    while true:
+        if npred[y] == 1:
+            let pb = pred1[y]
+            let pt = f.blast[pb]
+            if pt >= 0 && f.op[pt] == int(Op.CondBr) && f.eto[f.b[pt]] == y && f.eto[f.c[pt]] != y:
+                let c = f.follow(f.a[pt])
+                if f.op[c] == int(Op.Cmp) && f.aux[c] == int(Pr.Eq) && f.is_const(f.follow(f.b[c])) && f.cval(f.follow(f.b[c])) == 0:
+                    let an = f.follow(f.a[c])
+                    if f.op[an] == int(Op.And) && f.rep[an] == int(Rp.I64):
+                        let p = f.follow(f.a[an])
+                        let q = f.follow(f.b[an])
+                        if p == x && f.is_const(q) && (f.cval(q) & m) == m:
+                            return true
+        if y == 0 || idom[y] == y || idom[y] < 0:
+            return false
+        y = idom[y]
+    return false
+
+/#/ A pure instruction that an instruction with the same operation and operands in a dominating
+/#/ block already computed is that one. Then a branch on a condition that a dominating branch has
+/#/ decided (the block is entered by one edge of it) goes one way only: the second bounds check
+/#/ of `a[i]` and the checks the loop condition implies.
+fn cse_branches(f: &Fun) => bool:
+    if f.nb < 2:
+        return false
+    let nb = f.nb
+    let rpo: buf<int> = new_buf(int, nb + 1)
+    let idom: buf<int> = new_buf(int, nb + 1)
+    let pc: buf<int> = new_buf(int, nb + 2)
+    let pl: buf<int> = new_buf(int, f.ne + 1)
+    let np = dominators(f, &rpo, &idom, &pc, &pl)
+    let changed = false
+    /#/ the dominator tree, and the single predecessor of each block (-1: none or several)
+    let head: buf<int> = new_buf(int, nb + 1)
+    let sib: buf<int> = new_buf(int, nb + 1)
+    let npred: buf<int> = new_buf(int, nb + 1)
+    let pred1: buf<int> = new_buf(int, nb + 1)
+    for b in 0..nb:
+        head[b] = -1
+        pred1[b] = -1
+    for k in 0..np:
+        let b = rpo[k]
+        if b != 0:
+            sib[b] = head[idom[b]]
+            head[idom[b]] = b
+        for s in 0..f.nsucc(b):
+            let t = f.eto[f.succ_edge(b, s)]
+            if t >= 0:
+                npred[t] = npred[t] + 1
+                pred1[t] = b
+    let cap = 64
+    while cap < f.ni * 2:
+        cap = cap * 2
+    let tab: buf<int> = new_buf(int, cap)
+    for q in 0..cap:
+        tab[q] = -1
+    let log: buf<int> = new_buf(int, f.ni + 1)
+    let nlog = 0
+    let mark: buf<int> = new_buf(int, nb + 1)
+    let entered: buf<int> = new_buf(int, nb + 1)
+    let stack: buf<int> = new_buf(int, nb + 1)
+    let ka: buf<int> = new_buf(int, 4)
+    let kb: buf<int> = new_buf(int, 4)
+    /#/ the scalar loads whose value is still the memory's at the end of a block (no store or call since): up to 8 each, handed
+    /#/ on to a block that has no other way in
+    let avl: buf<int> = new_buf(int, (nb + 1) * 8)
+    let avn: buf<int> = new_buf(int, nb + 1)
+    let sp = 1
+    stack[0] = 0
+    while sp > 0:
+        let b = stack[sp - 1]
+        if entered[b] == 1:
+            while nlog > mark[b]:
+                nlog = nlog - 1
+                tab[log[nlog]] = -1
+            sp = sp - 1
+        else:
+            entered[b] = 1
+            mark[b] = nlog
+            avn[b] = 0
+            if npred[b] == 1 && pred1[b] >= 0 && pred1[b] != b && entered[pred1[b]] == 1:
+                for q in 0..avn[pred1[b]]:
+                    avl[b * 8 + q] = avl[pred1[b] * 8 + q]
+                avn[b] = avn[pred1[b]]
+            let i = f.bfirst[b]
+            while i >= 0:
+                let nxt = f.nx[i]
+                if !pure_op(f.op[i]) && f.fwd[i] < 0:
+                    if f.op[i] == int(Op.Load) && f.rep[i] < rp_first_agg():
+                        let same = -1
+                        for q in 0..avn[b]:
+                            let e = avl[b * 8 + q]
+                            if f.rep[e] == f.rep[i] && f.ty[e] == f.ty[i] && f.follow(f.a[e]) == f.follow(f.a[i]):
+                                same = e
+                        if same >= 0:
+                            replace_inst(f, i, same)
+                            changed = true
+                        elif avn[b] < 8:
+                            avl[b * 8 + avn[b]] = i
+                            avn[b] = avn[b] + 1
+                    elif f.op[i] != int(Op.Load) && f.op[i] != int(Op.Br) && f.op[i] != int(Op.CondBr) && f.op[i] != int(Op.Switch) && f.op[i] != int(Op.Slot):
+                        avn[b] = 0
+                if pure_op(f.op[i]) && f.fwd[i] < 0:
+                    operands(f, i, &ka)
+                    let h = hmix(hmix(hmix(hmix(hmix(f.op[i], f.rep[i]), ka[0]), ka[1]), ka[2]), f.aux[i]) % cap
+                    if h < 0:
+                        h = h + cap
+                    let found = -1
+                    while tab[h] >= 0 && found < 0:
+                        let e = tab[h]
+                        if f.op[e] == f.op[i] && f.rep[e] == f.rep[i] && f.aux[e] == f.aux[i]:
+                            operands(f, e, &kb)
+                            if kb[0] == ka[0] && kb[1] == ka[1] && kb[2] == ka[2]:
+                                found = e
+                        if found < 0:
+                            h = (h + 1) % cap
+                    if found >= 0:
+                        replace_inst(f, i, found)
+                        changed = true
+                    else:
+                        tab[h] = i
+                        log[nlog] = h
+                        nlog = nlog + 1
+                i = nxt
+            /#/ `x // 2^k` where a branch says the low k bits of x are zero: an arithmetic shift, no rounding to fix
+            let di = f.bfirst[b]
+            while di >= 0:
+                if f.op[di] == int(Op.SDiv) && f.rep[di] == int(Rp.I64) && f.fwd[di] < 0:
+                    let dk = f.follow(f.b[di])
+                    if f.is_const(dk) && f.cval(dk) >= 2 && (f.cval(dk) & (f.cval(dk) - 1)) == 0:
+                        let sh = 0
+                        while (1 << sh) < f.cval(dk):
+                            sh = sh + 1
+                        if known_low_zero(f, &idom, &npred, &pred1, b, f.follow(f.a[di]), f.cval(dk) - 1):
+                            let ks = f.cint(int(Rp.I64), sh)
+                            f.uses[f.b[di]] = f.uses[f.b[di]] - 1
+                            f.uses[ks] = f.uses[ks] + 1
+                            f.op[di] = int(Op.AShr)
+                            f.b[di] = ks
+                            changed = true
+                di = f.nx[di]
+            /#/ a decided condition: walk up the blocks that are entered by one edge of a branch
+            let t = f.blast[b]
+            if t >= 0 && f.op[t] == int(Op.CondBr):
+                let c = f.follow(f.a[t])
+                if !f.is_const(c):
+                    let x = b
+                    let known = -1
+                    while known < 0:
+                        if npred[x] == 1:
+                            let pb = pred1[x]
+                            let pt = f.blast[pb]
+                            if pt >= 0 && f.op[pt] == int(Op.CondBr) && f.follow(f.a[pt]) == c:
+                                let et = f.eto[f.b[pt]]
+                                let ef = f.eto[f.c[pt]]
+                                if et == x && ef != x:
+                                    known = 1
+                                elif ef == x && et != x:
+                                    known = 0
+                            elif pt >= 0 && f.op[pt] == int(Op.CondBr) && implies_ult(f, f.follow(f.a[pt]), c):
+                                if f.eto[f.b[pt]] == x && f.eto[f.c[pt]] != x:
+                                    known = 1
+                        if known < 0:
+                            if x == 0 || idom[x] == x || idom[x] < 0:
+                                break
+                            x = idom[x]
+                    if known >= 0:
+                        let kc = f.cint(int(Rp.I8), known)
+                        f.uses[c] = f.uses[c] - 1
+                        f.uses[kc] = f.uses[kc] + 1
+                        f.a[t] = kc
+                        changed = true
+            let ch = head[b]
+            while ch >= 0:
+                stack[sp] = ch
+                sp = sp + 1
+                ch = sib[ch]
+    return changed
