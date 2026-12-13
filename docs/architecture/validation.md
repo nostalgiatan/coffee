@@ -4,6 +4,12 @@
 
 **先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
 
+## JIT 宿主打包和按名调用（2026-12-13）
+
+Linux x86-64。原始 PIC 对象与使用 f-string 的 Coffee 宿主静态链接时会重复定义格式化函数。[打包脚本](../../coffee/jit/tools/build-lib.sh)将隐藏符号改为局部绑定后，用 `nm` 检查对象、静态库和共享库，三者对外定义的名称都与 [cfjit.cfc](../../coffee/jit/include/cfjit.cfc) 的 13 个声明一致。定向复跑 [test_embed.cf](../../coffee/jit/tests/test_embed.cf) 通过。Coffee 宿主使用内置链接器，包含同名 `boot` 和 f-string，返回预期的 73。C 静态宿主和 Python ctypes 动态宿主也通过。
+
+[调用对照](jit-ecosystem.md#同一模块的三种按名调用)共 18 组 × 3 条路径。用最终打包的对象重跑其中 36 次库调用，输出和诊断与打包前的无格式化宿主逐字节一致。另测 worker 超时。尚未验证同进程多线程或沙盒按名调用。
+
 ## 支配分析、增量扫描和静态回放（2026-12-13）
 
 基线 `059bace`，Linux x86-64。运行 [build-from-seed.sh](../../coffee/driver/tools/build-from-seed.sh) 刷新两份种子并核对解压后的产物。第一代和第二代逐字节一致。AArch64 和 RV64 在 QEMU 用户态重新生成自身，分别与输入相同。耗时、RSS、磁盘开销和 C 对照见[性能实测](../explanation/performance.md)。

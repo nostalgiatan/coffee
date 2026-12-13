@@ -1,5 +1,5 @@
 # The JIT as a library: a C program (embed_test.c) offers a function, loads modules, calls them,
-# replaces and unloads. Needs `cc`; `coffee2` is found through PATH. The scratch directory is
+# replaces and unloads. Needs `cc`, `ar` and `objcopy`; `coffee2` is found through PATH. The scratch directory is
 # jit/target/test/test_embed, so the library tool is three levels up.
 from say import *
 from txt import *
@@ -46,6 +46,7 @@ def main() -> int:
     m = m + expect(3, cir("ema2"), 0)
     m = m + expect(4, cir("embad"), 0)
     m = m + expect(5, sh("sh ../../../tools/build-lib.sh \"$(command -v coffee2)\" lib > em.log 2>&1"), 0)
+    m += expect(12, sh("coffee2 ../../../tests/isolated/format_host.cf -I lib -j 1 --verify --static --no-cc -o client > client.log 2>&1 && ./client"), 73)
     m = m + expect(6, sh("cc -I lib ../../../tests/embed_test.c lib/libcfjit.a -o embed_test > em.log 2>&1"), 0)
     m = m + expect(7, sh("./embed_test ema1.cir emb.cir ema2.cir embad.cir emz.cir > em.out 2>&1"), 0)
     m = m + expect(8, sh("grep -q '^ok$' em.out"), 0)
