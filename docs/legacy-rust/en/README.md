@@ -1,5 +1,7 @@
 # Coffee Compiler Documentation
 
+> Archived Rust 0.3.9 documentation. For the current self-hosted compiler, see the [project README](../../../README.md) and [build guide](../../how-to/build-the-compiler.md).
+
 ## Overview
 
 Coffee is a modern programming language compiler written in Rust, using LLVM as its backend. It is an experimental statically-typed language with Python-like indentation syntax, supporting both functional and object-oriented programming paradigms, along with perfect bidirectional interoperability with C.

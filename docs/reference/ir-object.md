@@ -1,6 +1,16 @@
 # IR 对象格式(.cir)
 
-状态:已实现,在 `coffee/ir/src/cir.cf`,往返测试在 `coffee/ir/tests/test_cir.cf`。设计动机见 [JIT 后端的设计](../explanation/jit-design.md)。
+格式实现见 [cir.cf](../../coffee/ir/src/cir.cf)，往返测试见 [test_cir.cf](../../coffee/ir/tests/test_cir.cf)。设计动机见 [JIT 后端的设计](../explanation/jit-design.md)。
+
+`coffee2 prog.cf --emit-cir -o prog.cir` 写出模块，`cfjit prog.cir` 运行入口 `main`。生成时会合入目标的最小运行时，按需加入格式化代码。加 `-g` 时另写 `prog.cir.map`。模块也可不定义 `main`，供其他模块加载或按入口调用。
+
+```text
+cfjit --worker [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]
+```
+
+[worker](../../coffee/jit/src/worker.cf) 按导出名调用入口，接收 0–8 个有符号 64 位十进制整数参数。返回类型须与入口一致，结果路径必须尚不存在。仅在正常退出且状态为 0 后读取结果文件，内容为一行 `i64 数值` 或 `void`。
+
+`--timeout-ms=N` 紧跟 `--worker`，取值为 1–2147483647 毫秒，省略时不设时限。计时从创建子进程前开始，覆盖子进程的加载、验证、代码生成、链接和执行，读入文件与写出结果不计入。超时只终止直接子进程，退出码为 124。使用条件见 [JIT 说明](../../coffee/jit/README.md)。
 
 ## 约定
 
@@ -13,14 +23,14 @@
 | 字段 | 类型 | 含义 |
 |---|---|---|
 | magic | bytes(4) | `CIR1` |
-| flags | varint | 位 0:IR 已优化。位 1:带 `main` |
-| nsec | varint | 节数 |
+| flags | varint | 位 0 表示 IR 已优化。读取器只取这一位，入口由模块定义决定。 |
+| nsec | varint | 固定为 5 |
 | 每节: tag, len | bytes(4), varint | 节标签和字节长度 |
 | sum | bytes(4) | 以上所有节内容的 FNV-1a(32 位) |
 
 ## 节
 
-标签四个字符,读入时按标签找,不认识的标签跳过(长度在头里),所以老读者能读新文件里它认识的部分。
+标签各占四字节，必须依次为 `NAME`、`REPS`、`STRS`、`GLOB`、`FUNS`。增加、缺少或调换节都会触发格式错误。
 
 ### `NAME`:名字表
 
@@ -47,27 +57,27 @@
 | id | 名字号,未知为 -1(编码时加 1) |
 | ret | 返回表示 |
 | ni, nb, ne, np | 指令数、块数、边数、池大小 |
-| nm | 名字长度加字节 |
+| nm | 名字长度，随后逐项用 varint 存储名字列的字节值 |
 | 列 | 见下 |
 
 列的顺序固定:
 
-1. 指令列(各 `ni` 项),顺序 `op rep ty a b c aux nx pv uses fwd blk`,每项 zigzag varint。`nx` 和 `pv` 存与自己下标的差(链接大多指向相邻指令),`blk` 存与前一项的差,其余原样。
+1. 指令列（各 `ni` 项），顺序为 `op rep ty a b c aux nx pv uses ln fwd blk`，每项 zigzag varint。`nx` 和 `pv` 存与自己下标的差，行号 `ln` 和块号 `blk` 各存与本列前一项的差（初值为 0），其余原样。
 2. 块列(各 `nb` 项):`bfirst blast pfirst plast npar`。
 3. 边列(各 `ne` 项):`efrom eto eargs eargn`。
 4. 池(`np` 项)。
 
-`uses` 照存(值很小,一个字节),省得读入后再数一遍。`vn`、`attrs`、`f_fx`、`f_done` 不入盘,`restore` 会重置它们。
+`uses` 按实际计数编码，读入后无需重新统计。`vn`、`attrs`、`f_fx`、`f_done` 不入盘。
 
 ## 读入时的检查
 
-读入器在使用前验证,任一失败返回错误,不执行:
+`read_cir` 对文件结构和部分索引做以下检查，失败时返回错误码。
 
 - 魔数、节长度之和等于文件长度、校验和相符。
-- 所有名字号 < `NAME.count`,表示号 < `8 + REPS.count`,字符串号在 `STRS` 里。
-- 每个函数的 `ni nb ne np` 不超过剩余字节数(防止构造巨大分配)。
-- `nx`、`pv`、`bfirst`、`blast` 在 -1 到 `ni` 之间,边的端点在 -1 到 `nb` 之间(-1 是被删掉的边)。块链上的指令都属于本函数的某个块,链不成环。链外的指令是死的,可以带任何值,不检查。
-- 当 `flags` 为已优化时,可以再运行 `verify`(`--verify` 打开),发现问题则拒绝。
+- 函数和全局变量的名字号、函数返回表示、聚合元素表示及字符串记录长度在允许范围内。聚合只能引用标量或先前登记的聚合。
+- 各列计数受剩余字节数约束。`nx`、`pv`、`bfirst`、`blast` 位于 `[-1, ni)`，边端点位于 `[-1, nb)`。从块首沿 `nx` 遍历时，块号必须有效，步数不得超过 `ni`。
+
+这些检查不覆盖完整的 IR 类型和支配关系。`coffee2 --verify` 在生成原生代码时检查函数，不能用它验证已有的 `.cir` 文件。
 
 ## 与 `Lib` 的对应
 

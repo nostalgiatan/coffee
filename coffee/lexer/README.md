@@ -1,23 +1,23 @@
 # coffee/lexer
 
-The lexer of the second-generation (self-hosted) Coffee compiler, written in Coffee.
-It is the first stage handed over from the Rust compiler: source text in, a token table out.
+The self-hosted lexer converts source text into a token table for the
+[parser](../parser/README.md).
 
 ## API
 
 ```coffee
 from lexer import *
 
-let src = "def add(a: int) -> int:\n    return a\n"
-let t = lex(&src)            # Tokens
-t.count                      # number of tokens, last one is always Eof
-t.kind[i]                    # int(Tk.X); compare with int(Tk.Ident) etc.
-t.start[i], t.end[i]         # byte range [start, end) of the lexeme in `src`
-t.line[i], t.col[i]          # 1-based position
+def main() -> int:
+    let src = "def add(a: int) -> int:\n    return a\n"
+    let t = lex(&src)
+    return t.kind[t.count - 1] - int(Tk.Eof)
 ```
 
-A token is five `buf<int>` columns, so the table needs no per-token allocation and the
-lexemes are never copied. Kinds live in `src/token.cf` (`enum Tk`).
+`Tokens` stores five `buf<int>` columns. For index `i`, `kind[i]` is an integer
+such as `int(Tk.Ident)`, `start[i]` and `end[i]` delimit a half-open byte range in
+the original source, and `line[i]` and `col[i]` start at one. `count` includes
+the final `Eof`. See [token kinds](src/token.cf).
 
 ## What it does
 
@@ -29,7 +29,9 @@ lexemes are never copied. Kinds live in `src/token.cf` (`enum Tk`).
 - Literals: decimal, `0x`/`0b`/`0o`, `_` separators, floats with exponent, strings with
   `\n \t \r \\ \" \' \0 \xHH`, `f"..."`, char literals.
 - `True` and `False` are boolean literals. `and`, `or` and `not` are whole words. `!=` compares for inequality.
-- `copy`, `clean`, `raises`, `try` and `except` are identifiers. `?` produces `Tk.Question` and does not continue a line.
+- `take` and `mut` are keywords. `&mut` produces `Tk.Amp` followed by `Tk.KwMut`.
+  `copy`, `clean`, `from`, `import`, `raises`, `try` and `except` are identifiers.
+  `?` produces `Tk.Question` and does not continue a line.
 - Static calls such as `T.make()` use the same dot token as instance calls. Two adjacent colons produce two `Tk.Colon` tokens.
 - Malformed input never aborts: it becomes an `Error` token (unterminated string/comment, bad
   escape, bad number or char, stray byte, unbalanced bracket, tab indentation, inconsistent dedent).
@@ -44,15 +46,19 @@ An f-string is one token. The parser lexes its embedded expressions separately.
 | `src/lexer.cf` | `Tokens`, `lex` |
 | `src/check.cf` | assertion helpers for tests (`miss_shape`, `miss_text`, ...) |
 | `src/dump.cf` | token printers for debugging |
+| `src/say.cf` | shared output helpers using `from libc import write of c` |
 | `src/main.cf` | demo entry point |
 | `tests/test_*.cf` | one program per area; each exits with its number of failed checks |
 
 ## Running
 
+After [bootstrap](../driver/README.md#bootstrap-on-linux), start at the repository root.
+
 ```bash
-cd coffee/lexer
-coffee test -I src      # all tests
-coffee --bin            # build ./target/debug/lexer
+W="$PWD/target/coffee-seed"
+export TMPDIR="$W" TMP="$W" TEMP="$W" PATH="$W:$PATH"
+(cd coffee/lexer && tea test --compiler "$W/coffee2" -j 1)
+(cd coffee/lexer && tea run --debug --whole)
 ```
 
 ## Verification

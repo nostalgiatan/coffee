@@ -548,6 +548,6 @@ project/
 ## See Also
 
 - [Compiler Module](compiler.md) - Compilation orchestration
-- [Linker Module](compiler/linker.md) - Linking implementation
+- `rust-stage0-final:src/compiler/linker.rs` - Linking implementation
 - [C Integration Module](c_integration.md) - C library imports
-- [Main Module](main.rs) - Compiler entry point
+- `rust-stage0-final:src/main.rs` - Compiler entry point

@@ -1,10 +1,14 @@
 # 如何让 Coffee 程序调用自己的 C 库
 
-目标:在 Coffee 里调用一个不属于 libc 和 libm 的 C 函数。
+下面在 Linux 上调用自己的 C 函数。先按[构建指南](build-the-compiler.md) 设置 `PATH` 和临时目录。在项目磁盘的空目录里创建 `greet.c`。
+
+```c
+int twice(int x) { return x * 2; }
+```
 
 ## 写 `.cfc` 文件
 
-编译器读 `.cfc` 文件,不直接读 C 头文件。每个导出的函数一行,写成 Coffee 的 `c def` 形式,类型用 Coffee 的写法。库叫 `greet`,文件就叫 `greet.cfc`:
+Coffee 导入时读取 `.cfc` 声明。每个函数一行，类型用 Coffee 的写法。在 `greet.c` 旁边创建 `greet.cfc`。
 
 ```coffee
 c def twice(x: int(4)+) -> int(4)+:
@@ -12,7 +16,7 @@ c def twice(x: int(4)+) -> int(4)+:
 
 `int(4)+` 是 4 字节有符号整数,对应 C 的 `int`。
 
-有头文件时让编译器生成:
+如果已有声明 `int twice(int x);` 的 `greet.h`，也可以用下面的命令代替手写。
 
 ```bash
 coffee2 -c greet.h
@@ -24,48 +28,56 @@ coffee2 -c greet.h
 
 ## 放在编译器找得到的位置
 
-`greet.cfc` 放在下面任意一处:
+驱动依次查找导入文件所在目录、各个 `-I` 目录，再按同一顺序查找这些目录的 `lib/` 子目录。
 
-- 程序源文件旁边
-- 源文件旁边的 `lib/`
-- 某个 `-I` 目录,或它的 `lib/`
-
-库文件本身(`libgreet.so`,或静态库)放在同一个目录,链接时会按这个目录加 `-L`、rpath 和 `-lgreet`。
+把库文件和 `greet.cfc` 放在同一目录。用系统工具链链接时，驱动会加上该目录对应的 `-L`、rpath 和 `-lgreet`。
 
 ## 在程序里使用
 
+在同一目录创建 `use_c.cf`。
+
 ```coffee
-from libc import printf of c
+from libc import write of c
 from greet import twice of c
 
 def main() -> int:
-    printf("%d\n", twice(21))
+    let value = twice(21)
+    let line = f"{value}\n"
+    write(1, line, len(line))
     return 0
 ```
 
 ## 编译并运行
 
 ```bash
-cc -shared -fPIC -o lib/libgreet.so greet.c
+cc -shared -fPIC -o libgreet.so greet.c
 coffee2 use_c.cf -o use_c
 ./use_c
 ```
 
 输出 `42`。
 
-## 不用 `cc` 链接
+## 用内置链接器静态链接
 
-库以目标文件(`greet.o`)或静态库(`libgreet.a`)的形式放在 `.cfc` 同一目录时,`coffee2` 用自带的链接器 `cfld` 链接,机器上不需要 `cc`。这对三个目标都成立(`--target=aarch64-linux`、`--target=riscv64-linux` 要加 `--static`;x86-64 自动选择)。C 部分用目标对应的编译器做,例如 `clang --target=riscv64-linux-gnu -ffreestanding -O1 -c greet.c -o greet.o`。
+将 `greet.o` 或 `libgreet.a` 放在 `.cfc` 同一目录。下面只用 C 编译器生成对象，链接交给 `cfld`。
 
-条件:库只依赖内置 C 库(`library/cfc/libc.cfc` 里 `rt/src/min.cf` 提供的那部分)。依赖 glibc 其余部分的库(`printf`、`snprintf`、`libm`)或只有 `.so` 的库,仍然走 `cc`;在没有 `cc` 的机器上这类程序链接失败。回调(C 调 Coffee 函数值)、浮点、超过 8 个整数参数的调用在三个目标上都测过(`driver/tests/test_static_lib.cf`)。
+```bash
+cc -c greet.c -o greet.o
+coffee2 use_c.cf --static -o use_static
+./use_static
+```
 
-## 动态链接,也不用 `cc`
+三个 Linux 目标都能自动尝试静态链接，前提是所有外部库都有目标文件或归档，导入也不要求宿主 C 库。显式 `--static` 禁止链接失败后回退。交叉编译时，C 对象也要匹配目标，例如 `clang --target=riscv64-linux-gnu -ffreestanding -O1 -c greet.c -o greet.o` 配合 `coffee2 use_c.cf --target=riscv64-linux --static -o use.rv64`。回调等示例见 [test_static_lib.cf](../../coffee/driver/tests/test_static_lib.cf)。
+
+## 选择动态链接
+
+只有共享库或需要 `printf` 等内置运行时以外的函数时，通常由系统 `cc` 链接。可用 `--dynamic` 跳过自动静态链接。交叉构建时驱动不会自动选择 Linux 交叉版 `cc`，可先 `--emit-obj` 再用目标工具链链接。
 
 库只有 `.so`,或要用 glibc 的其余部分(`printf`、`sqrt`)时,内置链接器也能做动态链接(仅 x86-64 Linux):机器上没有 `cc` 时自动用,有 `cc` 时加 `--no-cc` 强制。它写出带 `PT_INTERP`、`DT_NEEDED` 的可执行文件,每个导入函数有一个跳转桩和一个 GOT 槽,加载时全部绑定(`BIND_NOW`);入口调用 `__libc_start_main`。`.so` 按 `.cfc` 所在目录、再按系统库目录找(`libz.so`、`libz.so.1` 等),只有真正用到的库才进 `DT_NEEDED`;`.cfc` 所在目录写进 `DT_RUNPATH`(绝对路径),运行时不用设 `LD_LIBRARY_PATH`。
 
 C 对象里直接读库里的变量(`stdout`、`environ`,非 PIC 代码的 `R_X86_64_PC32`)用复制重定位:变量拷到程序的 .bss,同一位置的别名(`environ` 和 `__environ`)共用一份,并在动态符号表里导出,库内部也绑到这份拷贝。`--incremental` 同样走这两条路径。
 
-限制:只支持 x86-64 Linux(aarch64 和 riscv64 的动态链接没有做,这里没有它们的 C 库和加载器可测);不支持 TLS 符号(`R_X86_64_GOTTPOFF`;C 里的 `errno` 经 `__errno_location()`,不受影响);不支持显式符号版本(按默认版本绑定)。验证:`driver/tests/test_dynamic_nocc.cf`,编译器本身用 `--no-cc` 链接后能编出同样的字节。
+内置动态链接只支持 x86-64 Linux，不支持 TLS 符号（`R_X86_64_GOTTPOFF`）和显式符号版本，按默认版本绑定。C 里的 `errno` 经 `__errno_location()`，不受影响。回归用例见 [test_dynamic_nocc.cf](../../coffee/driver/tests/test_dynamic_nocc.cf)。历史验证中，用 `--no-cc` 链接的编译器也能编出相同的字节。
 
 ## 注意
 

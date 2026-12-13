@@ -8,14 +8,15 @@ It takes the token table of `coffee/lexer` and builds a syntax tree.
 ```coffee
 from parser import *
 
-let a = parse("def add(a: int, b: int) -> int:\n    return a + b\n")
-a.root                       # node id of the Program
-a.kind[n]                    # int(Nk.X)
-a.child[n], a.next[n]        # first child, next sibling (-1 = none)
-a.pa[n] .. a.pd[n]           # kind-specific payload: node ids, token ids or flags
-a.tok[n], a.end[n]           # token range [tok, end) the node covers
-a.err_count                  # number of errors; a.err_code[i], a.err_tok[i] describe them
+def main() -> int:
+    let a = parse("def add(a: int, b: int) -> int:\n    return a + b\n")
+    return a.err_count
 ```
+
+Start at `a.root` (`Program`). For node `n`, `kind[n]` identifies the node,
+`child[n]` and `next[n]` give its first child and next sibling (`-1` for none),
+and `pa[n]` through `pd[n]` hold node IDs, tokens or flags. The token range is
+`[tok[n], end[n])`. Inspect `err_code[i]` and `err_tok[i]` for each error.
 
 The tree is a table of `buf<int>` columns, not a pointer graph, so building it allocates
 only when a column grows. `src/ast.cf` lists the node kinds (`enum Nk`), what each payload
@@ -24,12 +25,15 @@ trees: a `TypeRef` node covers the tokens of the type.
 
 ## What it does
 
-- Explicit mutable borrows use `&mut value` in expressions and `&mut T` in types.
-  Parameter and receiver declarations keep `mut x: T` and `mut self`.
+- Use `mut x: T` and `mut self` for mutable parameters and receivers, `take x: T`
+  for ownership transfer, and `&mut value` and `&mut T` for explicit mutable references.
+- [The driver](../driver/MODULES.md) resolves Coffee imports before parsing a
+  compiled program. C imports such as `from libc import write of c` remain in the text.
 - Recursive descent with precedence climbing; `not a == b and c` groups as `(not (a == b)) and c`.
 - `->` introduces the result of a `def` or a `match` arm. `@catch(handler)` goes on its own line before a function.
 - The parser recognizes `raises Error` after an explicit result type, `try:` paired with
   `except Error as err:`, and `?` immediately after a call's closing parenthesis.
+  The error name can also name a specific error type.
   The three contextual keywords remain available as ordinary names elsewhere.
 - Never aborts: a malformed construct records an error (kind, token) and the parser
   resynchronises at the next statement. A nesting deeper than 200 records one `TooDeep`
@@ -59,10 +63,14 @@ explicit call types, scoped bindings and the plain assignment flag.
 
 ## Running
 
+After [bootstrap](../driver/README.md#bootstrap-on-linux), start at the repository root.
+
 ```bash
-cd coffee/parser
-tea test -j 1
+W="$PWD/target/coffee-seed"
+export TMPDIR="$W" TMP="$W" TEMP="$W" PATH="$W:$PATH"
+(cd coffee/parser && tea test --compiler "$W/coffee2" -j 1)
 ```
 
-The lexer is a package dependency in `coffee.toml`. See the [corpus examples](../driver/tools/corpus.md)
+`tea test` gets `../lexer/src` and `src` from `[test] include` in `coffee.toml`.
+See the [corpus examples](../driver/tools/corpus.md)
 for a parse-only pass over the lexer and parser sources.

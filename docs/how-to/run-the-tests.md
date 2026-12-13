@@ -1,53 +1,57 @@
 # 如何运行测试
 
-目标:运行某一阶段的测试,或者全部测试。
+## 先跑一个文件
 
-测试是 Coffee 写的,由 `tea test` 运行。每个阶段的测试在自己目录的 `tests/` 下,每个文件的 `main` 返回失败的个数,0 表示全部通过。
-
-## 用 tea 运行
-
-先构建 `tea`(和 `coffee2` 一起,不需要 Rust):
+从仓库根目录开始。缺少工具时先[从种子构建](build-the-compiler.md)。`--compiler` 指定编译测试程序的编译器，测试程序自己也可能通过 `PATH` 调用 `coffee2`、`tea` 或 `cfjit`。
 
 ```bash
-coffee/driver/tools/build-from-seed.sh /tmp/coffee-seed
+W="$PWD/target/coffee-seed"
+export PATH="$W:$PATH" TMPDIR="$W" TMP="$W" TEMP="$W"
+(cd coffee/ir && tea test --compiler "$W/coffee2" -j 1 tests/test_opt.cf)
 ```
 
-在某个阶段的目录里运行,指定刚构建的编译器:
+在包目录里运行 [tea test](../reference/tea.md#tea-test)，它读取当前包的 `coffee.toml`。需要 `xargs`、`timeout` 等工具。以下命令沿用上面的环境，括号让每次命令执行后回到仓库根目录。
 
 ```bash
-cd coffee/ir
-/tmp/coffee-seed/tea test --compiler /tmp/coffee-seed/coffee2
+# 一次选多个文件
+(cd coffee/ir && tea test --compiler "$W/coffee2" -j 1 tests/test_opt.cf tests/test_cir.cf)
+# 省略文件名，运行该包 tests/*.cf
+(cd coffee/compat && tea test --compiler "$W/coffee2" -j 1)
+(cd library/std && tea test --compiler "$W/coffee2" -j 1)
 ```
 
-每个阶段依赖哪些阶段写在它自己的 `coffee.toml` 里,不需要再列 `-I`。选项见 [tea 参考](../reference/tea.md)。
+## 判断结果
 
-只运行一个文件,把路径放在命令末尾:
+每个文件都是独立的测试程序。核对输出中列出的文件和通过数，`target/test/list` 记录本次选择。汇总按文件计数，一个文件可以包含多条断言。例如 [compat 的移植记录](../../coffee/compat/README.md) 中的 1023 是从 Rust 版移植的用例数。
+
+[测试执行器](../../coffee/tea/src/cmd_test.cf) 用 `coffee2 --verify` 编译测试，在包内的 `target/test/<文件名去掉 .cf>/` 运行。失败时显示日志末尾 30 行。以 `coffee/ir/tests/test_opt.cf` 为例，完整日志在 `coffee/ir/target/test/test_opt/`。
+
+| 结果 | 排查位置 |
+|---|---|
+| `FAILED (compile)` | 看 `compile.log`，核对编译器、导入目录和诊断。 |
+| `FAILED (exit N)` | 看 `run.log` 和 `status`。测试程序运行受 `timeout 600` 限制，124 可能表示超时。编译阶段没有这个限制。 |
+| `FAILED (no result)` | 没有读到有效的状态记录，先核对测试目录和子命令是否启动。 |
+
+[IR 运行类辅助函数](../../coffee/ir/src/drive.cf) 还会把待测源码生成的目标文件用 `clang -fsanitize=address` 链接，需要 Clang 和 ASan 运行库。遇到 `FAIL: got 99` 时检查该测试目录的 `ir_lower_err`。这是内层程序的标准错误，后续用例可能覆盖它。`expect_exit_early` 只关闭泄漏检测。
+
+## 扩大验证范围
+
+需要复现 [CI](../../.github/workflows/ci.yml) 的各包测试时，在根目录沿用同一套环境，串行执行，遇到失败停止。
 
 ```bash
-/tmp/coffee-seed/tea test --compiler /tmp/coffee-seed/coffee2 tests/test_opt.cf
+(
+  set -e
+  for pkg in coffee/{lexer,parser,sema,types,own,ir,rt,ld,jit,driver,tea,compat} library/std; do
+    printf '== %s\n' "$pkg"
+    (cd "$pkg" && tea test --compiler "$W/coffee2" -j 1)
+  done
+)
 ```
 
-## 移植过来的 Rust 测试
+其他检查按改动选择，包测试不包含所有 CI 步骤。
 
-`coffee/compat` 里是从 Rust 编译器的集成测试移植来的用例,用同样的方式运行:
+- 前端批量检查用 [corpus](../../coffee/driver/tools/corpus.md)，只检查到所选阶段，不运行输入程序。核对 C 声明时从根目录执行 `"$W/gen_c_names" --check`。
+- 编译器差分检查见 [differential](../../coffee/driver/tools/differential.md)。CI 还单独执行词法模糊测试和种子同步检查。
+- 跨目标退出码检查按 [cross_cases](../../coffee/ir/tools/cross_cases.md) 从 `coffee/` 运行，传入目标和预期数量。完整 [cross-gates.sh](../../coffee/driver/tools/cross-gates.sh) 还会构建目标版 JIT、跑沙盒用例和自编译比较，需要 QEMU。可选依赖缺失而跳过的用例不能算作实机验证。
 
-```bash
-cd coffee/compat
-/tmp/coffee-seed/tea test --compiler /tmp/coffee-seed/coffee2
-```
-
-兼容用例(1023 个)全部通过。没有移植的部分和两个编译器的差别见 `coffee/compat/README.md`。
-
-## 运行类测试怎么跑
-
-`coffee/ir` 的运行类测试把程序编成目标文件,用 `clang -fsanitize=address` 链接,再运行并比较退出码。临时文件写在当前目录。`tea` 让每个测试在自己的目录里运行,所以它们可以并行。
-
-一次传多个文件路径时,我只看到第一个被运行,所以逐个文件运行。
-
-## 内存错误
-
-运行类测试用 AddressSanitizer 编译。内存泄漏或重复释放时进程以退出码 99 结束,测试输出 `FAIL: got 99`。
-
-## 相关
-
-- 写新测试:[如何添加测试](add-a-test.md)
+新增用例见[如何添加测试](add-a-test.md)。

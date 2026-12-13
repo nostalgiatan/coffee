@@ -40,6 +40,9 @@ Coffee 是带 Python 式缩进语法的静态类型语言,有双向的 C 互操�
 
 理解为什么。
 
+- [总体架构与编译流程](explanation/architecture.md)
+- [编译器体积、构建耗时与原生运行基准](explanation/performance.md)
+
 - [固定点检查与 Rust 版的退出路线](explanation/stage0.md)
 - [所有权与释放怎么落到代码上](explanation/ownership-and-drop.md)
 - [IR 的设计](explanation/ir-design.md)
@@ -47,6 +50,8 @@ Coffee 是带 Python 式缩进语法的静态类型语言,有双向的 C 互操�
 - [现状:缺什么、有什么问题、有哪些局限](explanation/status.md)
 
 ## 存档
+
+历史设计、实验和分阶段验证保留当时的命令、数值与路径。临时构建目录已清理。当前操作以[构建指南](how-to/build-the-compiler.md)、[测试指南](how-to/run-the-tests.md)和[语法参考](../SYNTAX.md)为准。
 
 - [docs/superpowers](superpowers):按日期记录的设计文稿和计划。
 - [docs/legacy-rust](legacy-rust/README.md):Rust 版编译器的文档,停在 0.3.9。

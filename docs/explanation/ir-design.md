@@ -24,6 +24,10 @@
 
 ## 整个模块的视角
 
+这里的模块是一次交给 IR 优化器的编译单元。源码中的[导入](../../SYNTAX.md#模块导入)按文件生效。驱动先[解析导入](../../coffee/driver/src/module_import.cf)，再按[各文件的名字绑定](../../coffee/driver/src/module_scope.cf)解析别名和同名声明。即使多个文件被[合并为一份前端输入](../../coffee/driver/src/flat.cf)，一个文件的导入也不会自动开放给其他文件。
+
+例如，`from std import println as line` 只在当前文件绑定 `line`，`import std.strings as strings` 通过 `strings` 限定访问。C 符号用 `from libc import write of c` 显式导入。`coffee2 --emit-cir` 将合并后的程序和所需运行时一起写成[一个 IR 对象](../../coffee/ir/src/cirgen.cf)。
+
 单函数的遍之外,`Lib` 把一个模块的函数并排存成列,`modopt` 先处理被调用者:内联小的、已经处理完的函数,给每个函数算效应摘要(读、写、分配、未知、不返回、可能不终止),没有副作用又一定返回的函数,结果没人用的调用就不生成。这些是 Coffee 的所有权规则才能给出的事实。
 
 ## 取舍

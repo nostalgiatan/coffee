@@ -4,14 +4,16 @@ Coffee 的编译器有过两代。第一代用 Rust 写成,编到 LLVM。第二�
 
 ## 固定点检查在证明什么
 
-编译器编译自己的源码得到 `gen1`,`gen1` 再编译同一份源码得到 `gen2`。比较两次输出的目标文件,如果逐字节相同,就说明编译器的输出不再依赖是谁编译了它。
+现在从仓库根目录运行 `coffee/driver/tools/build-from-seed.sh target/coffee-seed`。[构建脚本](../../coffee/driver/tools/build-from-seed.sh)按宿主架构从 [seed 目录](../../coffee/driver/seed/)解压 x86-64 或 AArch64 静态可执行文件，构建过程无需系统 C 编译器、Rust 或 LLVM。
 
-这个检查能发现的是编译器自己的前后不一致,比如某个构造在被编译时走一条路径,生成的程序里走另一条。它不能证明编译器是对的:如果两代对某个构造犯了同样的错,两份文本仍然相同。所以固定点检查要和其他测试一起用,不能单独当作正确性的证据。
+种子编译当前源码得到 `gen1`，`gen1` 再编译同一份源码得到 `gen2`。脚本逐字节比较两个可执行文件。如果不同，就再编译一轮，要求 `gen2` 和 `gen3` 相同。通过后把相同的一对中的前者复制为 `target/coffee-seed/coffee2`。
+
+这个检查能发现编译器自举时的前后不一致。两代如果对某个构造犯了同样的错，输出仍然可能相同。因此还需要其他测试来检查编译器的正确性。
 
 ## 第一代怎么退出的
 
 1. 冻结。第一代只修阻碍构建和测试的问题,不加新功能。
-2. 提交种子。一份固定点的目标文件放在 `coffee/driver/seed/`,`coffee/driver/tools/build-from-seed.sh` 用它加系统的 `cc` 构建第二代,不需要 Rust 和 LLVM。
+2. 提交种子。当时在 `coffee/driver/seed/` 保存固定点的目标文件，构建脚本用它和系统的 `cc` 构建第二代，摆脱对 Rust 和 LLVM 的依赖。
 3. 补齐工具。测试运行器和构建工具(`tea`)用 Coffee 写成;第一代集成测试里适用于编译器的部分移植到 `coffee/compat`(1023 个用例)。
 4. 归档。第一代的源码、测试和 `Cargo.toml` 从主目录删除,打上标签 `rust-stage0-final`。
 
@@ -20,8 +22,8 @@ Coffee 的编译器有过两代。第一代用 Rust 写成,编到 LLVM。第二�
 这些没有迁移,需要时要在第二代或 `tea` 里重新做:
 
 - `[dependencies.c_libraries]` 的依赖图和自动生成。当前可以用 `-c` 从头文件生成 `.cfc`，用 `--have-c` 从 `c def` 导出 `.h`，见[链接 C 库](../how-to/link-a-c-library.md)。
-- 包依赖:`coffee fetch`、`[dependencies.packages]`、`coffee std install`、内嵌的 std(`library/std` 还在,但不会自动导入)。
-- `--static-lib`、`--jit`、`--emit-llvm` / `--emit-bc`、`--emit-ast`、`--show-memory`。
+- 包依赖仍需在本地提供。旧版的 `coffee fetch`、`[dependencies.packages]`、`coffee std install` 和内嵌标准库没有迁移。现在用 `-I` 或 `coffee.toml` 的 `include` 指定搜索目录。标准库还会尝试当前目录下的 `library/std/src`。未绑定的 `print(...)` 可触发按需加载，其他名字按[模块导入规则](../../SYNTAX.md#模块导入)显式导入。
+- 编译器的 `--static-lib`、`--jit`、`--emit-llvm` / `--emit-bc`、`--emit-ast`、`--show-memory` 没有迁移。现在用 [`tea jit`](../reference/tea.md#tea-jit) 调度 `coffee2 --emit-cir` 和 `cfjit`。
 - 运行时陷阱:算术溢出和除零不再检查(越界下标仍然陷阱)。
 - `coffee run` / `coffee test` 的项目模式:由 `tea run` / `tea test` / `tea build` 代替。
 

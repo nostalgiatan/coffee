@@ -1,6 +1,6 @@
 # 清单
 
-当前工具链可在 Linux x86-64 和 AArch64 从静态种子构建。RISC-V 64 可交叉编译。平台验证范围见[现状](../docs/explanation/status.md)。
+当前工具链可在 Linux x86-64 和 AArch64 从静态种子构建。RISC-V 64 可交叉编译。平台验证范围见[现状](../docs/explanation/status.md)，最新体积和耗时见[性能实测](../docs/explanation/performance.md)。下方优化条目的历史数据只用于说明当时的决策。
 
 ## 已完成
 
@@ -47,7 +47,7 @@
 - [x] 增量构建跳过可复用的大函数体及其嵌套函数。需跨文件内联的小函数与泛型仍保留函数体。各文件的 `.rt` 标记决定是否链接数值格式化运行时
 - [x] 增量构建的依赖细到符号:一个文件的键只含它的记号提到的项(及其接口再提到的项)的接口;新加一个没人用的函数只重编它自己的文件(原来全部重编)
 - [x] 没改动的重建从约 0.55 秒到 0.25 秒:展开时别名改写原来把每个文件转成 `str`(逐字符拼接,`strlen` 占了一半时间),改成直接词法分析字节;改类名和解析合用一棵树
-- [ ] 展开、解析、哈希仍然每次整个程序做一遍(共约 0.2 秒);要再快就得按文件缓存展开后的文本和声明摘要(`.cfi`)
+- [ ] 增量构建仍需全程序展开、解析和依赖键计算。评估按文件缓存展开后的文本和声明摘要
 
 ## 语言与工具链
 
@@ -72,7 +72,7 @@
 - [x] 从 `c def` 导出生成 `.h`(`--have-c`):只看输入文件里带函数体的 `c def`,不导出类
 - [ ] 包依赖和 `fetch`、`std install`(`library/std` 还在仓库里)
 - [x] `--static`:驱动用 `ld/` 的链接器和 `rt/src/min.cf` 的 C 库,链出不依赖 libc 的可执行文件
-- [x] 编译器自己可以 `--static` 构建(2.4 MB,不依赖任何共享库,再编自己得到逐字节相同的结果;编译自己约 2.1 秒,动态版 1.75 秒):源码不再用 `printf`/`fopen` 系列,改用 `say` 和 `open`/`read`/`write`;`min.cf` 补了 `open read close remove access chmod clock_gettime fork waitpid _exit execve system fflush`
+- [x] 编译器自己可以 `--static` 构建，重建自身可逐字节复现:源码不再用 `printf`/`fopen` 系列,改用 `say` 和 `open`/`read`/`write`;`min.cf` 补了 `open read close remove access chmod clock_gettime fork waitpid _exit execve system fflush`
 - [x] `--static` 在程序只导入 `min.cf` 有的 libc 函数时自动生效(`--dynamic` 强制 `cc`);编译器自己因此默认就是静态的
 - [x] `min.cf` 的 `strlen` 一次读一个字、`memcpy` 一次搬 32 字节:静态版编译自己 1.93 秒,动态版 1.80 秒
 - [x] 种子改成编译器的静态可执行文件,自举不再需要 `cc`

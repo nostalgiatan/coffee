@@ -1,6 +1,7 @@
 # Coffee Language (VS Code / Cursor)
 
-TextMate grammar for Coffee source (`.cf`) and C declaration files (`.cfc`).
+[TextMate grammar](syntaxes/coffee.tmLanguage.json) for Coffee source (`.cf`)
+and C declaration files (`.cfc`). See the [language reference](../../SYNTAX.md).
 
 This is **not** CoffeeScript (`*.coffee`). Scope name is `source.coffee-lang` so the two do not clash.
 
@@ -9,18 +10,26 @@ This is **not** CoffeeScript (`*.coffee`). Scope name is `source.coffee-lang` so
 ## Check highlighting
 
 ```coffee
+from libc import write of c
+
 def inc(mut x: int) -> void:
     x += 1
 
+def reset(x: &mut int) -> void:
+    *x = 0
+
 def main() -> int:
     let value = 41
-    let r: mut int = mut value
-    inc(r)
+    reset(&mut value)
+    inc(value)
     let result = take value
     return result
 ```
 
-Use **Developer: Inspect Editor Tokens and Scopes**. Expect `keyword.other.coffee-lang` for `take` and `storage.modifier.coffee-lang` for all three uses of `mut`. The names `takeaway` and `mutable` should stay plain.
+Use **Developer: Inspect Editor Tokens and Scopes**. Expect `keyword.other.coffee-lang`
+for `from`, `import`, `of` and `take`. Each `&mut` has two scopes, `keyword.operator.borrow.coffee-lang`
+for `&` and `storage.modifier.coffee-lang` for `mut`. The parameter modifier `mut`
+uses that same scope. The names `takeaway` and `mutable` should stay plain.
 
 ```coffee
 #word is a comment
@@ -33,7 +42,10 @@ def valid(n: int) -> bool:
     return not n == 0 and n != 2 or False
 ```
 
-The handler name should be highlighted as a function. The comparison `!=` is one token. In a `.cfc` file, try `c def puts(s: string) -> int(4)+:`. Toggle line and block comments to insert `#` and `/* ... */`. TextMate highlights syntax only. It does not check whether a handler is defined.
+The handler name should be highlighted as a function. The comparison `!=` is one token.
+In a `.cfc` file, try `c def puts(s: str) -> int(4)+:` from the
+[bundled libc declarations](../../library/cfc/libc.cfc). Toggle line and block
+comments to insert `#` and `/* ... */`. TextMate does not check whether a handler is defined.
 
 The grammar also highlights `interface`, `raises`, `try`, `except` and the trailing `?` in `read()?`. These words can still be plain names in other contexts. The editor uses token patterns and may highlight such names as keywords.
 

@@ -1,6 +1,6 @@
 # cfprof
 
-采样剖析器。只依赖 `ptrace`,不需要 `perf`(`perf_event_paranoid` 高时 `perf` 用不了),也不依赖 `valgrind`。
+采样剖析器。[当前实现](../../coffee/prof/src/main.cf) 使用 x86-64 Linux 的系统调用号和寄存器布局，需要 procfs 和跟踪子进程的 `ptrace` 权限。无需安装 `perf` 或 `valgrind`。
 
 ```
 cfprof [--hz N] [--top N] [--seconds N] [--lines 文件] [--folded 文件] [--syms elf] [--] 程序 [参数...]
@@ -13,13 +13,15 @@ cfprof [--hz N] [--top N] [--seconds N] [--lines 文件] [--folded 文件] [--sy
 | `--hz N` | 采样频率。 |
 | `--top N` | 每张表的行数,默认 25。 |
 | `--seconds N` | 到时间就杀掉程序并报告。用来剖析卡住的程序:报告里就是它停在哪个函数、哪一行。退出码 124。 |
-| `--lines 文件` | 行号表,用 `coffee2 prog.cf -g --lines 文件` 或 `cfjit prog.cir --lines` 生成。有了它才有"按源码行"的表。 |
+| `--lines 文件` | 行号表。原生程序用 `coffee2 prog.cf -g --lines prog.lines -o prog` 生成。JIT 用 `cfjit prog.cir --lines --no-run` 生成 `prog.cir.lines`。 |
 | `--folded 文件` | 写折叠栈(`a;b;c 次数`,最外层在前),可交给 flamegraph.pl 或 speedscope。 |
 | `--syms elf` | 符号表来自这个 ELF 文件,默认是被运行的程序。 |
 
-函数名来自程序自己的符号表(要 `-g`,否则符号不保留)和 `/tmp/perf-PID.map`(`cfjit --perf-map` 写的,JIT 代码用)。位置无关的可执行文件(`--dynamic`)的加载地址从 `/proc/PID/maps` 取。
+原生函数名来自 ELF 符号表，编译时用 `-g` 保留。位置无关可执行文件的加载地址从 `/proc/PID/maps` 获取。`--dynamic` 选择动态链接，不保证生成位置无关可执行文件。
 
-输出四张表:
+JIT 的 `cfjit --perf-map` 和 `tea prof --jit` 会写入固定的 `/tmp/perf-PID.map`，路径不受 `TMPDIR` 控制。工作文件只允许写在项目盘时，使用[原生采样流程](../how-to/find-hot-spots.md)。
+
+报告最多包含四张表。
 
 1. **self%**:停在这个函数自己代码里的样本比例,按它排序。
 2. **incl%**:栈里有这个函数的样本比例(含它调用的)。

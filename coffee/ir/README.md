@@ -1,64 +1,89 @@
 # coffee/ir
 
-The self-hosted intermediate representation: typed SSA with block parameters (no phi), stored
-in columns. See `DESIGN.md` for the design and the order of work.
+Coffee lowers the typed syntax tree to SSA. Values and instructions live in
+columns. Branches pass arguments to block parameters at control-flow joins.
+See the [IR reference](../../docs/reference/ir.md) and [design notes](DESIGN.md).
 
-- `src/op.cf` — opcodes, predicates, the `OpTab` that drives printer, verifier and folder
-- `src/rep.cf` — representations (scalars and interned aggregates)
-- `src/fun.cf` — `Fun`: the columns and the builder; smart constructors fold, simplify and share
-- `src/print.cf` — text form (what tests compare against)
-- `src/verify.cf` — well-formedness: terminators, edge arity/types, op types, dominance
-- `src/ssa.cf` — block parameters added after the edges exist; removing the trivial ones
-- `src/opt.cf` schedules the single-function passes in `src/opt_*.cf`: constant branches become jumps, unreachable blocks go, a block
-  with one predecessor joins it, unused instructions and block parameters (also those only
-  passed back to themselves) go, an `alloc` that is only freed goes, `clone x` whose original is
-  dropped at once is `x`; every pass keeps the use counts right, and the verifier runs after
-- `src/lib.cf` — `Lib`: the functions of a module kept side by side as columns (`save` / `restore`), so
-  one function can be read while another is optimized
-- `src/modopt.cf` — whole-module passes, all on the IR columns (never on text), callees first:
-  inlining (a small finished callee is copied into the caller, the block split at the call, each
-  `ret` a jump with the result as a block parameter), the effect summary of each function
-  (reads / writes / allocates / unknown / never returns / may not end), calls whose value nobody uses
-  and that only read and end are dropped, and the summary itself, which the optimizer reads
-- `src/lower.cf` — typed tree to IR, SSA built directly (Braun et al.): scalars, locals, `if`, `while`,
-  `for` over a range, `break`/`continue`/`return`, calls of functions and C functions; locals
-  whose address is taken live in a slot; classes (literal, fields, methods, parents), `buf<T>`,
-  arrays and `len`, with bounds checks; ownership: a flag variable per owning variable, moves
-  clear it, scope ends / `return` / `break` / `del` and reassignment drop through it, temporaries
-  that were only borrowed are dropped at the end of the statement; `drop.N` / `clone.N` glue
-  functions are generated per class type; enums (a bare tag, or a heap block with the tag and the
-  payload of the live variant), `match` on enums and integers (arms tried in order, guards,
-  payload names bound to copies), `for` over arrays, slices and `buf` of plain elements; `raise`
-  (with `@catch(handler)`: an `Error` is built, the listener called and its result returned after the
-  scope is released; without: message to stderr, then exit 1); generics by instantiation: a call
-  of a generic function or a method of a generic class asks for `name__<args>`, lowered once per
-  set of type arguments
-- `src/drive.cf` — test support: source text through the front end, IR and clang, then run
-- `src/asm.cf`, `src/elf.cf`, `src/gen.cf` and `src/gen_*.cf` — the x86-64 machine-code backend (`gen.cf` holds the state, `Gen`, and the parts every target shares; `gen_dbg.cf` the line tables; `target_x86.cf` the target description (register pool, caller-saved slots, call write masks, sandbox-reserved slots, xmm ranges); `gen_x86_regs.cf` registers, frame and edge moves; `gen_x86_call.cf` the calling convention; `gen_x86_isel.cf` the instructions of each operation; `gen_x86_vec.cf` the vector loop; `gen_x86_fun.cf` one function and the object; the `gen_x86_*` files are what another target replaces; `asm_a64.cf`, `target_a64.cf` and `gen_a64_*.cf` are the aarch64 counterpart, see docs/reference/aarch64-backend.md and the checking tools in `tools/` (`a64sim.py`, `a64diff.py`, `a64cases.py`) — the code generator is free functions `g_*(g: &Gen, ..)` so a file can hold any of them): `Asm` encodes instructions
-  (rel32 labels, relocations), `Obj`/`write_elf` write a relocatable ELF `.o` (`.text`, `.rodata`,
-  symbols), `Gen` turns each IR function into code. Scalars live in rbx/r12-r15 when a linear scan over
-  their live ranges (block-level liveness, loop-depth weights) gives them one, else in a frame slot;
-  operands go through rax/rcx/rdx/rsi/rdi/r8-r11; SysV calls (ints and pointers in registers, floats in
-  xmm, aggregates by pointer, sret returns, `al` for variadics), switches as compare chains. One range per value, no splitting; callee-saved registers only, so calls need no saves. `Lower.backend = 1` selects it; `Lower.object()` returns the file. Linked with
-  `clang x.o -lm`. `tests/test_mc.cf` checks encodings and runs programs under AddressSanitizer; the
-  whole compiler also builds itself this way (see `coffee/driver`).
-- `src/names.cf` — `Names`: the table of callee names shared by the lowering and the backend
+## From typed tree to code
 
-Steps 1 to 7 are done, the optimizer with effect summaries, inlining and attributes (builder, printer, verifier; emitter; scalars,
-control flow and calls; slots, classes, `buf<T>`, arrays; ownership; enums, `match`, `for`, `raise`, generics). Lowering reads the typed tree of `coffee/types`, so
-the tests need its paths:
+| Source under `src/` | Responsibility |
+| --- | --- |
+| `op.cf`, `rep.cf`, `fun.cf`, `ssa.cf` | Opcodes, scalar and aggregate representations, function columns, builders and block parameters |
+| `print.cf`, `verify.cf` | Text form and checks for terminators, edge arguments, types and dominance |
+| `lower.cf`, `names.cf` | Lower expressions and control flow, instantiate generics and intern callee names |
+| `lib.cf`, `modopt.cf` | Store functions together, compute effects and parameter escape summaries, inline calls and remove unused calls when safe |
+| `opt.cf`, `opt_*.cf` | Schedule function passes including control-flow simplification, ownership optimizations, range analysis and loop transforms |
+| `cir.cf`, `cirgen.cf` | Assemble the program and runtime into a module, write and read [`.cir` objects](../../docs/reference/ir-object.md) |
+| `image.cf`, `imgfile.cf` | Lay out a native image for the JIT and cache it on disk as `.cim` |
+| `legalize.cf`, `gen.cf`, `regalloc.cf`, `gen_dbg.cf` | Shared rewrites before instruction selection, generator state, register allocation and debug information |
 
-    coffee test --test-mode -I ../types/src -I ../sema/src -I ../parser/src -I ../lexer/src -I src
+Lowering uses the [type checker's](../types/README.md) layout information for
+fields and aggregates. Moves clear ownership flags. Scope exits, early returns
+and reassignment release live resources. Drop and clone functions handle nested
+owners. Arrays and tuples release their owned elements individually. Drop code
+loops over recursive enum tails and class chains linked through an optional
+next node. See [aggregate tests](tests/test_own_agg.cf) and [deep drop tests](tests/test_deep.cf).
 
-The lowering tests compile with AddressSanitizer: a leak or a double free fails them (exit 99).
-Field offsets and sizes come from the storage table of `coffee/types`; `test_layout.cf` pins them.
+`stack_alloc` in [opt_own.cf](src/opt_own.cf) turns an allocation into a frame
+slot when its uses and release stay in the same block and the pointer cannot
+escape. `escape_alloc` in [modopt.cf](src/modopt.cf) can do this across blocks
+using callee summaries. See [ownership optimizations](OPT_OWNERSHIP.md).
 
-Not lowered yet (a function that uses one is reported as `bad`, not emitted): nested patterns, generic
-methods of their own and static functions of generic classes, `for` over owned elements, slices that own their elements.
-Arrays and tuples of resources are dropped and cloned element by element; an array lent to a `[T]`
-parameter is passed as `{ptr, len}` and stays with its owner (`tests/test_own_agg.cf`). `match` is a chain of tests, not a `switch`.
-Temporaries inside `and`/`or` that were only borrowed are not released.
+For errors, distinguish local `@catch(handler)` from a function declared with
+`raises Error` or a specific error type. The latter can propagate failures with
+`?` or handle them with `try` and `except`. See [propagation](tests/test_propagation.cf)
+and [typed errors](tests/test_typed_errors.cf).
 
-Dropping a long chain does not use a stack frame per node: the drop glue of an enum loops on its last field of the enum's own type, and the glue of a class loops through a `next: Option`-style enum that holds the class again (`tests/test_deep.cf`, a million nodes). Other shapes (a tree's left spine, longer cycles of types, `clone` of a long chain) still recurse.
+## Backends
 
-`free` carries the size of the block (`Free.aux` is size + 1, 0 when unknown) so a backend with its own allocator needs no header; the x86 backend ignores it. A class whose fields own nothing is released by a bare `free`, with no drop call. `stack_alloc` (in `opt_own.cf`) turns an `alloc` into a `slot` when it is freed in its own block and only loaded, stored or addressed in between; a pointer that is passed, stored, returned or used in another block stays on the heap there. `escape_alloc` (in `modopt.cf`, run per function after inlining) is the whole-function version: an `alloc` whose pointer is only loaded, stored through, addressed, compared, or passed to a function that keeps nothing (`Lib.f_nc`, filled by `param_summary`) becomes a `slot` wherever it is freed; a `drop` by a glue that only releases the block is inlined first so its `free` goes too.
+`--emit-cir` saves the module before legalization so multiple targets can use it.
+[cfjit](../jit/README.md) can generate and run native code from that module.
+For native objects, `target.cf` selects the target and calling convention.
+
+| Backend | Target description | Encoder | Code generation |
+| --- | --- | --- | --- |
+| [x86-64](../../docs/reference/x86-backend.md) | `target_x86.cf` | `asm.cf` | `gen_x86_*.cf` |
+| [AArch64](../../docs/reference/aarch64-backend.md) | `target_a64.cf` | `asm_a64.cf` | `gen_a64_*.cf` |
+| [RV64](../../docs/reference/riscv64-backend.md) | `target_rv.cf` | `asm_rv.cf` | `gen_rv_*.cf` |
+
+`elf.cf` writes relocatable ELF objects for Linux. The [Windows target](../../docs/reference/windows-backend.md)
+uses the Win64 calling convention and `coff.cf` for x86-64 COFF.
+The [driver](../driver/README.md) selects the linker.
+
+## Tests and cross-target CI
+
+After [bootstrapping](../driver/README.md#bootstrap-on-linux), run from the repository root.
+
+```bash
+W="$PWD/target/coffee-seed"
+export TMPDIR="$W" TMP="$W" TEMP="$W" PATH="$W:$PATH"
+(cd coffee/ir && tea test --compiler "$W/coffee2" -j 1)
+```
+
+`coffee.toml` supplies the include paths. `tea test` enables `--verify`.
+[The lowering test harness](src/drive.cf) links generated objects with Clang and
+AddressSanitizer. Sanitizer errors use exit status 99. Leak detection depends on
+the test.
+
+The [CI cross job](../../.github/workflows/ci.yml) invokes
+[cross-gates.sh](../driver/tools/cross-gates.sh). It builds the Coffee runner
+[tools/cross_cases.cf](tools/cross_cases.cf) in `$W/cross/` by default. The runner
+extracts literal `exits(name, source, status)` cases from `coffee/compat/tests/`
+and compares guest exit statuses under QEMU user mode. CI checks the expected
+case count for every run, covering static AArch64 and RV64 (base, RVA22 and
+RVA23) plus sandboxed `cfjit` on AArch64 and RV64. The script checks compiler
+self-reproduction separately.
+
+For a local run with `$W/cross_cases`, start in the repository root with the
+environment above and `qemu-aarch64` installed.
+
+```bash
+(cd coffee && "$W/coffee2" ir/tools/cross_cases.cf -I driver/tools -I driver/src \
+    -I ld/src -I ir/src -I lexer/src -j 1 --verify --no-cc -o "$W/cross_cases")
+(cd coffee && "$W/cross_cases" "$W/coffee2" --target=aarch64-linux --expect=191 -j 1)
+```
+
+See [runner options and failure logs](tools/cross_cases.md) for filters and
+sandbox runs. The Python [AArch64 simulator](tools/a64sim.py) and its companion
+scripts are optional local diagnostics. The simulator decodes instructions
+with `llvm-objdump`. The CI case runner uses QEMU directly.
