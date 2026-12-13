@@ -8,6 +8,7 @@ def ocheck(src: str) -> Flow:
     let g = new_globals()
     let a = parse(src)
     let m = declare_module(&mut g, &a, "t")
+    check(&mut a, &mut g, m)
     let t = new_tys()
     declare_types(&mut t, &mut g, &a, m)
     let r = check_types(&mut t, &mut g, &mut a, m)
@@ -35,16 +36,19 @@ def origins(src: str, want: int) -> int:
     let g = new_globals()
     let a = parse(clone src)
     let m = declare_module(&mut g, &a, "t")
+    let sc = check(&mut a, &mut g, m)
     let t = new_tys()
     declare_types(&mut t, &mut g, &a, m)
     let r = check_types(&mut t, &mut g, &mut a, m)
     let f = check_own(&t, &mut g, &a, &r)
+    # Scope rewriting creates implicit locals. Some tests intentionally
+    # isolate ownership on a tree with an independent scope diagnostic.
     if a.err_count == 0 and r.diags.n == 0:
         if want == 0 and f.diags.n == 0:
             return 0
         if want != 0 and f.diags.n == 1 and oe_number(f.diags.code[0]) == want:
             return 0
-    say(f"want {want}, parse {a.err_count}, type {r.diags.n}, ownership {f.diags.n}\n{src}\n")
+    say(f"want {want}, parse {a.err_count}, scope {sc.diags.errors()}, type {r.diags.n}, ownership {f.diags.n}\n{src}\n")
     for i in 0..f.diags.n:
         say(f"E{oe_number(f.diags.code[i])} at token {f.diags.tok[i]}\n")
     return 1

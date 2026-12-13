@@ -107,6 +107,12 @@ class Flow:
     # Parameter masks on functions and calls, tail marker on ExprStmt.
     result: buf<int>
     summarizing: int
+    # Classes with a path to a reference or object field. Each tracked
+    # local has one extra loan set per such immediate field.
+    carries: buf<int>
+    field_var: buf<int>
+    field_tok: buf<int>
+    nf: int
     # results
     diags: ODiags
     moved_at: buf<int>
@@ -283,7 +289,10 @@ class Flow:
             return
         let k = a.kind[n]
         if k == int(Nk.Name):
+            self.source[n] = self.lookup_var(a, a.tok[n]) + 1
             return
+        if (k == int(Nk.Member) or k == int(Nk.Index)) and self.carrier(t, ty.node[n]):
+            self.result[n] = 1
         if k == int(Nk.Unary) and a.pc[n] == int(Tk.Star):
             self.place_subs(t, g, ty, a, a.pa[n])
         elif k == int(Nk.Member) and a.pd[n] != 1:
@@ -359,7 +368,11 @@ class Flow:
             self.ex(t, g, ty, a, a.pa[n], False)
             self.read_rhs(t, g, ty, a, n)
         elif k == int(Nk.Cast):
-            self.ex(t, g, ty, a, a.pa[n], False)
+            let input = ty.node[a.pa[n]]
+            let array_move = x >= 0 and t.kind[x] == int(Ty.Array) and input >= 0 and t.kind[input] == int(Ty.Buf)
+            self.ex(t, g, ty, a, a.pa[n], array_move and value)
+            if self.carrier(t, x) and self.carrier(t, ty.node[a.pa[n]]):
+                self.source[n] = -1 - a.pa[n]
         elif k == int(Nk.Call):
             self.call(t, g, ty, a, n)
         elif k == int(Nk.StructLit):
@@ -406,6 +419,35 @@ class Flow:
 
     def is_ref(self, t: &Tys, x: int) -> bool:
         return x >= 0 and t.kind[x] == int(Ty.Ref)
+
+    def carrier(self, t: &Tys, x: int) -> bool:
+        if x < 0:
+            return False
+        let k = t.kind[x]
+        if k == int(Ty.Named) and self.carries[t.a[x]] != 0:
+            return True
+        if k == int(Ty.Array) or k == int(Ty.Buf):
+            return self.carrier(t, t.a[x])
+        if k == int(Ty.Tuple) or k == int(Ty.Named):
+            for i in 0..t.count_of(x):
+                if self.carrier(t, t.arg(x, i)):
+                    return True
+        return k == int(Ty.Ref) or k == int(Ty.Object)
+
+    def track_fields(mut self, t: &Tys, g: &mut Syms, v: int) -> void:
+        let x = self.v_ty[v]
+        if x < 0 or t.kind[x] != int(Ty.Named) or not self.carrier(t, x):
+            return
+        let f = g.member_head(t.a[x]) - 1
+        while f >= 0:
+            if g.kind[f] == int(Sk.Field) and g.tok[f] >= 0 and self.carrier(t, g.ty[f]):
+                if self.nf >= len(self.field_var):
+                    self.field_var = buf_resize(self.field_var, self.nf * 2)
+                    self.field_tok = buf_resize(self.field_tok, self.nf * 2)
+                self.field_var[self.nf] = v
+                self.field_tok[self.nf] = g.tok[f]
+                self.nf += 1
+            f = g.member_next(f) - 1
 
     def through(self, t: &Tys, a: &Ast, v: int, place: int) -> bool:
         return self.v_param[v] == 2 or (self.is_ref(t, self.v_ty[v]) and a.kind[place] != int(Nk.Name))
@@ -461,12 +503,18 @@ class Flow:
             if value and o >= 0 and a.kind[o] == int(Nk.Name):
                 let v = self.lookup_var(a, a.tok[o])
                 if v >= 0 and self.v_param[v] != 2 and self.v_ty[v] >= 0 and t.kind[self.v_ty[v]] != int(Ty.Ref):
+                    self.source[o] = v + 1
+                    self.source[n] = -1 - o
                     self.ev_add(int(Ev.Move), v, o, 0, 0, 0, 0)
                     return
             self.diags.add(a.tok[n], int(Oe.CopyResource))
             self.ex(t, g, ty, a, o, False)
             return
         if k == int(Tk.Amp):
+            if o >= 0 and a.kind[o] == int(Nk.Unary) and a.pc[o] == int(Tk.Star) and a.pa[o] >= 0 and a.kind[a.pa[o]] == int(Nk.Member):
+                self.ex(t, g, ty, a, a.pa[o], False)
+                self.source[n] = -1 - a.pa[o]
+                return
             self.place_subs(t, g, ty, a, o)
             if self.place(a, o):
                 let mutable = 0
@@ -523,8 +571,9 @@ class Flow:
         let begin = self.nl
         let callee = a.pa[n]
         let ref_result = self.is_ref(t, ty.node[n])
+        let forwards = self.carrier(t, ty.node[n])
         self.result[n] = 0
-        if ref_result:
+        if forwards:
             self.result[n] = -1
         self.source[n] = 0
         let by_value = True
@@ -541,14 +590,14 @@ class Flow:
                     by_value = False
                 elif r >= 0 and ty.rd.sc.loc.kind[r] == int(Sk.Fn):
                     sig = ty.rd.sc.loc.ty[r]
-                    if ref_result:
+                    if forwards:
                         let f = top_fn(a, a.tok[callee])
                         if f >= 0:
                             self.result[n] = self.result[f]
         elif callee >= 0 and a.kind[callee] == int(Nk.Member):
             if a.pd[callee] != 1 and ty.enum_of(a, a.pa[callee]) < 0:
                 i = 1
-                if ref_result:
+                if forwards:
                     self.source[n] = 1
                     let f = self.method_fn(t, g, ty, a, callee, sig)
                     if f >= 0:
@@ -626,12 +675,12 @@ class Flow:
 
     def define(mut self, t: &Tys, kind: int, v: int, n: int, init: int) -> void:
         let rhs = 0
-        if self.is_ref(t, self.v_ty[v]):
+        if self.carrier(t, self.v_ty[v]):
             rhs = init + 1
         self.ev_add(kind, v, n, rhs, 0, 0, 0)
 
     def return_ref(mut self, t: &Tys, ty: &Typer, expr: int, n: int) -> void:
-        if expr >= 0 and self.is_ref(t, ty.node[expr]):
+        if expr >= 0 and self.carrier(t, ty.node[expr]):
             self.ev_add(int(Ev.Ret), -1, n, expr, 0, 0, 0)
 
     def error_exit(mut self) -> void:
@@ -695,6 +744,7 @@ class Flow:
                     self.v_param[v] = 4
                 elif self.is_ref(t, ty.node[n]) and t.b[ty.node[n]] == 0:
                     self.v_param[v] = 5
+                self.track_fields(t, g, v)
                 self.define(t, int(Ev.Let), v, n, a.pc[n])
             self.stmt_end()
         elif k == int(Nk.Assign):
@@ -764,7 +814,7 @@ class Flow:
             let v = self.lookup_var(a, a.tok[target])
             if v >= 0:
                 self.define(t, int(Ev.Assign), v, n, a.pb[n])
-            elif self.is_ref(t, ty.node[target]) and self.global_root(g, ty, a, target):
+            elif self.carrier(t, ty.node[target]) and self.global_root(g, ty, a, target):
                 self.ev_add(int(Ev.Escape), -1, n, a.pb[n], 0, 0, 0)
         else:
             self.place_subs(t, g, ty, a, target)
@@ -775,7 +825,15 @@ class Flow:
                 let exclusive = 0
                 if self.is_ref(t, root_ty) and t.b[root_ty] == 1:
                     exclusive = 1
-                self.ev_add(int(Ev.Write), self.pvar, n, self.keep_path(), self.plen, exclusive, 0)
+                let rhs = 0
+                if self.carrier(t, ty.node[target]):
+                    if self.is_ref(t, root_ty) or self.v_param[self.pvar] == 2:
+                        self.ev_add(int(Ev.Escape), -1, n, a.pb[n], 0, 0, 0)
+                    else:
+                        rhs = a.pb[n] + 1
+                self.ev_add(int(Ev.Write), self.pvar, n, self.keep_path(), self.plen, exclusive, rhs)
+            elif target >= 0 and self.carrier(t, ty.node[target]) and self.global_root(g, ty, a, target):
+                self.ev_add(int(Ev.Escape), -1, n, a.pb[n], 0, 0, 0)
         self.stmt_end()
 
     def if_stmt(mut self, t: &Tys, g: &mut Syms, ty: &Typer, a: &Ast, n: int) -> void:
@@ -895,7 +953,7 @@ class Flow:
             let mark = self.sc.n
             let pat = a.pa[arm]
             self.pattern(t, g, ty, a, pat)
-            if pat >= 0 and a.kind[pat] == int(Nk.Name) and self.sn > depth and self.is_ref(t, ty.node[pat]):
+            if pat >= 0 and a.kind[pat] == int(Nk.Name) and self.sn > depth and self.carrier(t, ty.node[pat]):
                 # A bare binding takes the scrutinee's reference value.
                 self.ea[self.ne - 1] = s + 1
             if a.pc[arm] >= 0:
@@ -1006,6 +1064,46 @@ class Flow:
     def bit(self, loan: int) -> int:
         return 1 << (loan % 60)
 
+    def field_origin(self, a: &Ast, base: int, tok: int, word: int) -> int:
+        if base < 0:
+            return 0
+        if a.kind[base] == int(Nk.Name):
+            let v = self.source[base] - 1
+            for i in 0..self.nf:
+                if self.field_var[i] == v and same_tok(a, self.field_tok[i], tok):
+                    return self.w[self.slot(self.nv + 1 + i) + word]
+        if a.kind[base] == int(Nk.StructLit):
+            let f = a.child[base]
+            while f >= 0:
+                if same_tok(a, a.tok[f], tok):
+                    return self.origins(a, a.pa[f], word)
+                f = a.next[f]
+            return 0
+        if a.kind[base] == int(Nk.Unary) and (a.pc[base] == int(Tk.KwClone) or a.pc[base] == int(Tk.KwTake)):
+            return self.field_origin(a, a.pa[base], tok, word)
+        return self.origins(a, base, word)
+
+    # A direct field store replaces just that field. For deeper projections
+    # retain prior possibilities. The root union participates in liveness.
+    def field_store(mut self, a: &Ast, i: int, v: int, j: int, m: int) -> void:
+        let target = a.pa[self.en[i]]
+        let total = 0
+        let found = False
+        for f in 0..self.nf:
+            if self.field_var[f] == v:
+                let slot = self.slot(self.nv + 1 + f) + j
+                if self.eb[i] == 1 and a.kind[target] == int(Nk.Member) and same_tok(a, self.field_tok[f], a.tok[target]):
+                    self.w[slot] = m
+                    found = True
+                elif self.eb[i] > 1 and self.pp[self.ea[i]] == tok_hash(a, self.field_tok[f]):
+                    self.w[slot] = self.w[slot] | m
+                total = total | self.w[slot]
+        let root = self.slot(v) + j
+        if found:
+            self.w[root] = total
+        else:
+            self.w[root] = self.w[root] | m
+
     # Evaluate only the inputs which contribute to this result, using the
     # bindings resolved when building the graph (before any shadowing).
     def origins(self, a: &Ast, n: int, word: int) -> int:
@@ -1017,6 +1115,20 @@ class Flow:
         let id = self.source[n] - 1
         if k == int(Nk.Name) and id >= 0:
             return self.w[self.slot(id) + word]
+        if k == int(Nk.Member) and self.result[n] == 1:
+            return self.field_origin(a, a.pa[n], a.tok[n], word)
+        if k == int(Nk.Index) and self.result[n] == 1:
+            return self.origins(a, a.pa[n], word)
+        if k == int(Nk.StructLit) or k == int(Nk.Tuple) or k == int(Nk.Array):
+            let m = 0
+            let c = a.child[n]
+            while c >= 0:
+                let item = c
+                if k == int(Nk.StructLit):
+                    item = a.pa[c]
+                m = m | self.origins(a, item, word)
+                c = a.next[c]
+            return m
         if k == int(Nk.Unary) and a.pc[n] == int(Tk.KwClone):
             return self.origins(a, a.pa[n], word)
         if k == int(Nk.Call):
@@ -1172,6 +1284,10 @@ class Flow:
             self.w[v] = 1
             for j in 0..self.words:
                 let m = self.origins(a, self.ea[i] - 1, j)
+                if self.ea[i] > 0:
+                    for f in 0..self.nf:
+                        if self.field_var[f] == v:
+                            self.w[self.slot(nv + 1 + f) + j] = self.field_origin(a, self.ea[i] - 1, self.field_tok[f], j)
                 self.w[self.slot(v) + j] = m
                 if report and m != 0:
                     for l in 0..self.nl:
@@ -1241,6 +1357,10 @@ class Flow:
                 self.access(a, i, n, v, self.ea[i], self.eb[i], 1)
                 if self.ec[i] == 1 and self.live_alias(i, v):
                     self.diags.add(a.tok[n], int(Oe.BorrowViolation))
+            if self.ed[i] > 0:
+                for j in 0..self.words:
+                    let rhs = self.ed[i] - 1
+                    self.field_store(a, i, v, j, self.origins(a, rhs, j))
         elif k == int(Ev.Bind):
             let l = self.ea[i]
             self.w[self.slot(v) + l // 60] = self.bit(l)
@@ -1282,7 +1402,7 @@ class Flow:
     # Forwards to a fixed point, then once more to report.
     def solve(mut self, a: &Ast) -> void:
         let nv = self.nv
-        let width = self.slot(nv + 1)
+        let width = self.slot(nv + 1 + self.nf)
         if self.derived:
             self.parents = new_buf(int, self.nl * self.words)
         self.w = new_buf(int, width)
@@ -1344,6 +1464,7 @@ class Flow:
             self.step(a, i, report)
 
     def reset(mut self) -> void:
+        self.nf = 0
         self.ne = 0
         self.nb = 0
         self.nedge = 0
@@ -1379,6 +1500,14 @@ class Flow:
     # Use the same CFG and bindings for summaries and diagnostics. Only
     # functions with reference results need the preliminary fixed point.
     def infer_results(mut self, t: &Tys, g: &mut Syms, ty: &Typer, a: &Ast) -> void:
+        self.carries = new_buf(int, g.n + 1)
+        let grew = True
+        while grew:
+            grew = False
+            for row in 0..g.n:
+                if g.kind[row] == int(Sk.Field) and g.info[row] >= 0 and self.carries[g.info[row]] == 0 and self.carrier(t, g.ty[row]):
+                    self.carries[g.info[row]] = 1
+                    grew = True
         let candidates = new_buf(int, 8)
         let count = 0
         for f in 0..a.count:
@@ -1386,8 +1515,7 @@ class Flow:
                 self.result[f] = -1
                 let ret = a.pb[f]
                 if ret >= 0 and a.pc[f] >= 0 and a.child[a.pc[f]] >= 0:
-                    let k = a.toks.kind[a.tok[ret]]
-                    if k == int(Tk.Amp) or k == int(Tk.KwMut):
+                    if self.carrier(t, ty.node[ret]):
                         self.result[f] = 0
                         self.mark_tail(a, a.pc[f])
                         if count >= len(candidates):
@@ -1429,7 +1557,7 @@ class Flow:
                     self.v_param[v] = 3
                 self.ev_add(int(Ev.Let), v, p, 0, 0, 0, 0)
                 let param = ty.node[p]
-                if self.is_ref(t, param) or self.v_param[v] == 2:
+                if self.carrier(t, param) or self.v_param[v] == 2:
                     let origin = self.new_loan()
                     self.lparam[origin] = v
                     self.ev_add(int(Ev.Bind), v, p, origin, 0, 0, 0)
@@ -1447,7 +1575,7 @@ class Flow:
             self.exit_of[self.v_node[v]] = self.v_exit[v]
 
 def new_flow(a: &Ast) -> Flow:
-    return Flow(ek=new_buf(int, 64), ev=new_buf(int, 64), en=new_buf(int, 64), ea=new_buf(int, 64), eb=new_buf(int, 64), ec=new_buf(int, 64), ed=new_buf(int, 64), ne=0, bs=new_buf(int, 16), be=new_buf(int, 16), nb=0, ef=new_buf(int, 16), et=new_buf(int, 16), nedge=0, cur=-1, v_tok=new_buf(int, 16), v_ty=new_buf(int, 16), v_param=new_buf(int, 16), v_node=new_buf(int, 16), v_exit=new_buf(int, 16), nv=0, sc=new_syms(), ss=new_buf(int, 16), sn=0, lh=new_buf(int, 8), lx=new_buf(int, 8), ld=new_buf(int, 8), nl_loops=0, handler=-1, handler_depth=0, pp=new_buf(int, 64), pn=0, pt=new_buf(int, 16), plen=0, pvar=-1, lroot=new_buf(int, 64), lps=new_buf(int, 64), lpl=new_buf(int, 64), lmut=new_buf(int, 64), lthru=new_buf(int, 64), lparam=new_buf(int, 64), parents=new_buf(int, 1), derived=False, nl=0, words=1, source=new_buf(int, a.count + 1), result=new_buf(int, a.count + 1), summarizing=-1, diags=new_odiags(), moved_at=new_buf(int, a.count + 1), exit_of=new_buf(int, a.count + 1), lv_start=new_buf(int, 1), lv_pos=new_buf(int, 1), lv_blk=new_buf(int, 1), lv_w=1, reach=new_buf(int, 1), st_in=new_buf(int, 1), live_in=new_buf(int, 1), live_out=new_buf(int, 1), w=new_buf(int, 1))
+    return Flow(ek=new_buf(int, 64), ev=new_buf(int, 64), en=new_buf(int, 64), ea=new_buf(int, 64), eb=new_buf(int, 64), ec=new_buf(int, 64), ed=new_buf(int, 64), ne=0, bs=new_buf(int, 16), be=new_buf(int, 16), nb=0, ef=new_buf(int, 16), et=new_buf(int, 16), nedge=0, cur=-1, v_tok=new_buf(int, 16), v_ty=new_buf(int, 16), v_param=new_buf(int, 16), v_node=new_buf(int, 16), v_exit=new_buf(int, 16), nv=0, sc=new_syms(), ss=new_buf(int, 16), sn=0, lh=new_buf(int, 8), lx=new_buf(int, 8), ld=new_buf(int, 8), nl_loops=0, handler=-1, handler_depth=0, pp=new_buf(int, 64), pn=0, pt=new_buf(int, 16), plen=0, pvar=-1, lroot=new_buf(int, 64), lps=new_buf(int, 64), lpl=new_buf(int, 64), lmut=new_buf(int, 64), lthru=new_buf(int, 64), lparam=new_buf(int, 64), parents=new_buf(int, 1), derived=False, nl=0, words=1, source=new_buf(int, a.count + 1), result=new_buf(int, a.count + 1), summarizing=-1, carries=new_buf(int, 1), field_var=new_buf(int, 8), field_tok=new_buf(int, 8), nf=0, diags=new_odiags(), moved_at=new_buf(int, a.count + 1), exit_of=new_buf(int, a.count + 1), lv_start=new_buf(int, 1), lv_pos=new_buf(int, 1), lv_blk=new_buf(int, 1), lv_w=1, reach=new_buf(int, 1), st_in=new_buf(int, 1), live_in=new_buf(int, 1), live_out=new_buf(int, 1), w=new_buf(int, 1))
 
 # Checks every function and method of module `m` (tree `a`); `ty` is the typer's result for
 # it. Findings are in `diags`, implicit moves in `moved_at`.

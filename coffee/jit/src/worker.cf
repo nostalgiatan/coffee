@@ -42,7 +42,7 @@ def worker_publish(path: &str, record: &str) -> int:
         return worker_error(73, "cfjit worker: cannot write result file")
     return 0
 
-def worker_run(path: &str, name: &str, is_void: bool, result: &str, args: object, argc: int) -> int:
+def worker_run(path: &str, name: &str, is_void: bool, result: &str, args: object, argc: int, timeout_ms: int) -> int:
     # Fast rejection of accidental reuse. O_EXCL at publication is authoritative.
     if access(result, 0) == 0:
         return worker_error(73, "cfjit worker: result path already exists")
@@ -69,24 +69,43 @@ def worker_run(path: &str, name: &str, is_void: bool, result: &str, args: object
         return worker_error(16, "cfjit worker: cannot create context")
     let err = new_buf(i8, 4096)
     let out = new_buf(int, 1)
-    let rc = 0
+    let ret = int(Rp.I64)
+    let dst = buf_ptr(out)
     if is_void:
-        rc = cfjit_run_void_isolated(h, buf_ptr(data), n, name as object, args, argc, buf_ptr(err), len(err))
-    else:
-        rc = cfjit_run_i64v_isolated(h, buf_ptr(data), n, name as object, args, argc, buf_ptr(out), buf_ptr(err), len(err))
+        ret = int(Rp.Void)
+        dst = 0 as object
+    let rc = invoke_isolated(h, buf_ptr(data), n, name as object, args, argc, ret, dst, buf_ptr(err), len(err), timeout_ms)
     cfjit_free(h)
     if rc != 0:
         let why = buf_ptr(err) as str
+        if rc == 0 - int(JitCall.Timeout):
+            return worker_error(124, &why)
         return worker_error(10 - rc, &why)
     if is_void:
         return worker_publish(result, "void\n")
     return worker_publish(result, &f"i64 {out[0]}\n")
 
+# Zero is reserved for omission. Cap each step before the next multiply.
+def worker_timeout(word: &str) -> int:
+    let prefix = "--timeout-ms="
+    if not has_prefix(&txt_of(word), &prefix):
+        return 0
+    let ms = 0
+    for i in len(prefix)..len(word):
+        let digit = int(word[i]) - 48
+        if digit < 0 or digit > 9:
+            return 0
+        ms = ms * 10 + digit
+        if ms > 2147483647:
+            return 0
+    return ms
+
 def worker_main() -> int:
-    let usage = "usage: cfjit --worker MODULE.cir ENTRY i64|void RESULT [ARG ...]"
+    let usage = "usage: cfjit --worker [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]"
     let raw = read_file(&txt_of("/proc/self/cmdline"))
-    let words = new_buf(str, 12)
+    let words = new_buf(str, 6 + isolated_arg_limit())
     let count = 0
+    let timeout_ms = 0
     let start = 0
     for i in 0..raw.n:
         if raw.b[i] == 0:
@@ -96,15 +115,22 @@ def worker_main() -> int:
             let word = str_alloc(i - start)
             for j in start..i:
                 str_put(word, j - start, raw.b[j])
-            words[count] = word
-            count += 1
+            if count == 2 and has_prefix(&txt_of(&word), "--"):
+                if timeout_ms != 0:
+                    return worker_error(64, &usage)
+                timeout_ms = worker_timeout(&word)
+                if timeout_ms == 0:
+                    return worker_error(64, &usage)
+            else:
+                words[count] = word
+                count += 1
             start = i + 1
     if start != raw.n or count < 6 or len(words[2]) == 0 or len(words[3]) == 0 or len(words[5]) == 0:
         return worker_error(64, &usage)
     if words[4] != "i64" and words[4] != "void":
         return worker_error(64, &usage)
-    let args = new_buf(int, 6)
+    let args = new_buf(int, isolated_arg_limit())
     for i in 6..count:
         if not worker_integer(&words[i], &mut args[i - 6]):
             return worker_error(64, "cfjit worker: expected a signed 64-bit decimal argument")
-    return worker_run(&words[2], &words[3], words[4] == "void", &words[5], buf_ptr(args), count - 6)
+    return worker_run(&words[2], &words[3], words[4] == "void", &words[5], buf_ptr(args), count - 6, timeout_ms)

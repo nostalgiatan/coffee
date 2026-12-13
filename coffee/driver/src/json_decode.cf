@@ -47,6 +47,45 @@ def json_reader(a: &Ast) -> Reader:
         c = a.next[c]
     return rd
 
+# Reader uses tok_number, which wraps on overflow and skips non-digits.
+# Never silently reinterpret a length before constructing the fixed view.
+def json_length_literal(a: &Ast, tok: int) -> bool:
+    let n = 0
+    for i in a.toks.start[tok]..a.toks.end[tok]:
+        let b = a.byte_at(i)
+        if b == '_':
+            continue
+        if b < '0' or b > '9' or n > (9223372036854775807 - (b - '0')) // 10:
+            return False
+        n = n * 10 + (b - '0')
+    return True
+
+def json_length_fits(t: &Tys, x: int) -> bool:
+    # Fixed arrays and classes are handles. Only a typed buffer takes two words.
+    let stride = 8
+    if t.kind[t.a[x]] == int(Ty.Bool):
+        stride = 1
+    elif t.kind[t.a[x]] == int(Ty.Buf):
+        stride = 16
+    return t.b[x] > 0 and t.b[x] <= 9223372036854775807 // stride
+
+# Require the zero-initializing builtin, including after import rewriting.
+def json_storage_shadow(a: &Ast, name: &str) -> bool:
+    let it = a.child[a.root]
+    while it >= 0:
+        let k = a.kind[it]
+        if k == int(Nk.Import):
+            let s = a.child[it]
+            while s >= 0:
+                if a.kind[s] == int(Nk.Name) and tok_is(a, a.tok[s], name):
+                    return True
+                s = a.next[s]
+        elif k == int(Nk.Fn) or k == int(Nk.Class) or k == int(Nk.Let) or k == int(Nk.Enum) or k == int(Nk.TypeAlias):
+            if a.pa[it] >= 0 and tok_is(a, a.pa[it], name):
+                return True
+        it = a.next[it]
+    return False
+
 # Bound the expanded spelling as well as its depth. A growing generic
 # such as Grow<Pair<T,T>> can double its spelling at each step.
 def json_spell(a: &Ast, fl: &Flat, t: &Tys, x: int, out: &mut Txt, depth: int) -> bool:
@@ -63,7 +102,7 @@ def json_spell(a: &Ast, fl: &Flat, t: &Tys, x: int, out: &mut Txt, depth: int) -
         if k == int(Ty.Buf):
             out.put(">")
         else:
-            if t.b[x] < 1 or t.b[x] > 1024:
+            if not json_length_fits(t, x):
                 return False
             out.put(&f"; {t.b[x]}]")
         return True
@@ -102,6 +141,8 @@ class JsonDecoders:
     def resolve(mut self, a: &Ast, ref: int, env: int) -> int:
         # Keep fixed-width spellings distinct from the supported primitives.
         for tok in a.tok[ref]..a.end[ref]:
+            if a.toks.kind[tok] == int(Tk.Int) and not json_length_literal(a, tok):
+                return -1
             if a.toks.kind[tok] == int(Tk.LParen) or tok_is(a, tok, "i64") or tok_is(a, tok, "f64"):
                 return 0
         let mark = self.rd.sc.loc.n
@@ -142,8 +183,8 @@ class JsonDecoders:
         self.active[depth - 1] = x
         let target = new_txt()
         if not json_spell(a, fl, &self.t, x, &mut target, 1):
-            if self.t.kind[x] == int(Ty.Array) and (self.t.b[x] < 1 or self.t.b[x] > 1024):
-                return json_reject(fl, a, tok, "fixed array length must be a literal from 1 to 1024")
+            if self.t.kind[x] == int(Ty.Array) and not json_length_fits(&self.t, x):
+                return json_reject(fl, a, tok, "fixed array length must be a positive literal with representable storage size")
             return json_reject(fl, a, tok, "unsupported field type or invalid generic arity")
         # Defer every optional edge until the required-field DFS has finished.
         # A cached helper can then never hide a cycle of mandatory fields.
@@ -174,6 +215,8 @@ class JsonDecoders:
             if a.kind[field] == int(Nk.Field):
                 let key = json_word(fl, a, a.tok[field])
                 let ty = self.resolve(a, a.pa[field], x)
+                if ty < 0:
+                    return json_reject(fl, a, a.tok[field], "invalid or overflowing fixed array length")
                 let kind = json_kind(&self.t, ty)
                 if kind == "" or a.pb[field] >= 0:
                     return json_reject(fl, a, a.tok[field], "unsupported field type")
@@ -245,15 +288,18 @@ class JsonDecoders:
             json_reject(fl, a, tok, "unsupported array element type")
             return False
         let size = -1
+        let count = "items.count"
+        if json_storage_shadow(a, "new_buf"):
+            json_reject(fl, a, tok, "array requires unshadowed new_buf")
+            return False
         if self.t.kind[x] == int(Ty.Array):
             size = self.t.b[x]
-        else:
-            # new_buf accepts a name, including an alias for a compound type.
-            self.code.put("type ")
-            self.code.put_all(&helper)
-            self.code.put("_elem: ")
-            self.code.put_all(&element)
-            self.code.put_byte(10)
+            count = f"{size}"
+        # new_buf accepts a name, including an alias for a compound type.
+        let alias = txt_str(&helper) + "_elem"
+        self.code.put(&f"type {alias}: ")
+        self.code.put_all(&element)
+        self.code.put_byte(10)
         self.code.put("def ")
         self.code.put_all(&helper)
         self.code.put("(text: str) -> ")
@@ -268,37 +314,25 @@ class JsonDecoders:
         self.code.put(" raises Error:\n    let items = ")
         self.code.put_all(&reader)
         self.code.put(&f"(&text, {size})?\n")
-        if size < 0:
-            self.code.put("    let result = new_buf(")
-            self.code.put_all(&helper)
-            self.code.put("_elem, items.count)\n    for i in 0..items.count:\n        let value = ")
-            self.item(&kind, nested, "i")
-            self.code.put("        result[i] = take value\n    return result\n")
-        else:
-            # Resource elements of fixed arrays must be initialized together.
-            for i in 0..size:
-                self.code.put(&f"    let v{i} = ")
-                let index = f"{i}"
-                self.item(&kind, nested, &index)
-            self.code.put("    return [")
-            for i in 0..size:
-                if i > 0:
-                    self.code.put(", ")
-                self.code.put(&f"take v{i}")
-            self.code.put("]\n")
-        return True
-
-    def item(mut self, kind: &str, nested: int, index: &str) -> void:
+        # Only buf's drop glue accepts zero slots on an early return.
+        self.code.put(&f"    let result = new_buf({alias}, {count})\n    for i in 0..{count}:\n        let value = ")
         if nested >= 0:
             self.helpers.put(&mut self.code, nested)
             self.code.put_byte('(')
-        self.code.put(&f"items.item_{kind}({index})?")
+        self.code.put(&f"items.item_{kind}(i)?")
         if nested >= 0:
             self.code.put(")?")
-        self.code.put_byte(10)
+        self.code.put("\n        result[i] = take value\n")
+        if size < 0:
+            self.code.put("    return result\n")
+        else:
+            self.code.put(&f"    return (take result) as [{alias}; {size}]\n")
+        return True
 
     def root(mut self, a: &Ast, fl: &mut Flat, scope: &ModuleScope, dest: int, ref: int) -> int:
         let x = self.resolve(a, ref, -1)
+        if x < 0:
+            return json_reject(fl, a, a.tok[ref], "invalid or overflowing fixed array length")
         let kind = json_kind(&self.t, x)
         if x == 0:
             return json_reject(fl, a, a.tok[ref], "expected a plain class or supported array type")

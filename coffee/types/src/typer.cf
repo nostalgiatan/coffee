@@ -944,6 +944,13 @@ class Typer:
     def cast(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, n: int) -> int:
         let from = self.value(t, g, a, a.pa[n], -1)
         let to = self.rd.from_ref(t, a, a.pb[n])
+        if t.kind[from] == int(Ty.Buf) and t.kind[to] == int(Ty.Array):
+            # Both layouts own the same consecutive elements. Only the
+            # buffer carries a runtime count, checked before discarding it.
+            let arg = a.pa[n]
+            if a.kind[arg] != int(Nk.Unary) or a.pc[arg] != int(Tk.KwTake) or t.a[from] <= 0 or t.a[from] != t.a[to] or t.b[to] <= 0 or contains_destructor(t, g, from):
+                self.err(a.tok[n], int(Te.InvalidOperation), to, from)
+            return to
         if not self.cast_ok(t, g, from, to):
             self.err(a.tok[n], int(Te.InvalidOperation), to, from)
         return to
@@ -1135,7 +1142,19 @@ class Typer:
             self.args_untyped(t, g, a, n)
             return t.simple(int(Ty.Object))
         # raw memory and system calls, for the runtime that has no C library under it
-        if tok_is(a, tok, "peek8") or tok_is(a, tok, "peek64") or tok_is(a, tok, "syscall") or tok_is(a, tok, "call_addr"):
+        if tok_is(a, tok, "call_addr"):
+            self.args_untyped(t, g, a, n)
+            let count = 0
+            let arg = first
+            while arg >= 0:
+                count += 1
+                arg = a.next[arg]
+            if count == 0:
+                self.err(tok, int(Te.ArityMismatch), 1, count)
+            elif count > 9:
+                self.err(tok, int(Te.ArityMismatch), 9, count)
+            return t.int_ty(8, True)
+        if tok_is(a, tok, "peek8") or tok_is(a, tok, "peek64") or tok_is(a, tok, "syscall"):
             self.args_untyped(t, g, a, n)
             return t.int_ty(8, True)
         # a new string of n bytes of text (zero bytes, ended), and byte i of a string set
@@ -1324,6 +1343,8 @@ class Typer:
     # method (its `self`), -1 otherwise.
     def function(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, f: int, class_ty: int) -> int:
         let fty = self.rd.fn_sig(t, a, f, class_ty)
+        if a.pb[f] >= 0:
+            self.set(a.pb[f], t.c[fty])
         if class_ty >= 0 and a.pa[f] >= 0 and tok_is(a, a.pa[f], "__drop__"):
             if t.count_of(fty) != 1 or a.child[f] < 0 or a.kind[a.child[f]] != int(Nk.SelfParam) or t.kind[t.c[fty]] != int(Ty.Void) or t.effect[fty] != 0 or g.ty[t.a[class_ty]] > 0:
                 self.err(a.pa[f], int(Te.InvalidType), 0, fty)

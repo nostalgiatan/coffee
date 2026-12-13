@@ -40,7 +40,7 @@ fi
 A64=current
 if [ "$ARCH" = x86_64 ]; then
     ./coffee2 "$H/src/main.cf" $INC --target=aarch64-linux --static -o seed-aarch64
-    if [ -f "$H/seed/coffee2-aarch64.gz" ] && gunzip -c "$H/seed/coffee2-aarch64.gz" | cmp -s - seed-aarch64; then
+  if [ -f "$H/seed/coffee2-aarch64.gz" ] && gunzip -c "$H/seed/coffee2-aarch64.gz" > committed-aarch64 && cmp -s committed-aarch64 seed-aarch64; then
         :
     else
         A64=old

@@ -1,0 +1,30 @@
+from own_probe import *
+
+def main() -> int:
+    let box = "class Box:\n    p: &int\n"
+    let local = box + "def bad() -> &int:\n    let x = 1\n    let b = Box(p=&x)\n"
+    let m = origins(local + "    return b.p\n", 400)
+    m += origins(local + "    let alias = b.p\n    return alias\n", 400)
+    m += origins(local + "    return &*b.p\n", 400)
+    m += origins(box + "def bad() -> Box:\n    let x = 1\n    return Box(p=&x)\n", 400)
+    m += origins(box + "def ok(x: &int) -> &int:\n    let b = Box(p=x)\n    return b.p\n", 0)
+    let mixed = "class Pair:\n    p: &int\n    q: &int\ndef pick(x: &int) -> &int:\n    let y = 0\n    let b = Pair(p=x, q=&y)\n"
+    m += origins(mixed + "    return b.p\n", 0)
+    m += origins(mixed + "    return b.q\n", 400)
+    let scope = box + "def read(x: &int) -> int:\n    let b = Box(p=x)\n    if True:\n        let y = 2\n"
+    m += origins(scope + "        b.p = &y\n    return *b.p\n", 400)
+    m += origins(scope + "        b = Box(p=&y)\n    return *b.p\n", 400)
+    m += origins(scope + "        b.p = &y\n        b.p = x\n    return *b.p\n", 0)
+    m += origins(scope + "        b = Box(p=&y)\n    b = Box(p=x)\n    return *b.p\n", 0)
+    let raw = "def bad() -> &int:\n    let x = 1\n    let raw = (&x) as object\n"
+    m += origins(raw + "    return raw as &int\n", 400)
+    m += origins(raw + "    let q = raw\n    let r = q as &int\n    return r\n", 400)
+    m += origins("def ok(x: &int) -> &int:\n    return (x as object) as &int\n", 0)
+    let outer = "def read(x: &int) -> int:\n    let p = x as object\n    if True:\n        let y = 2\n        p = (&y) as object\n"
+    m += origins(outer + "    return *(p as &int)\n", 400)
+    m += origins(outer + "    p = x as object\n    return *(p as &int)\n", 0)
+    m += origins("def bad() -> [&int; 1]:\n    n = 1\n    [&n]\n", 400)
+    m += origins("def bad() -> (&int, int):\n    n = 1\n    return (&n, 2)\n", 400)
+    m += origins(box + "def bad() -> Box:\n    n = 1\n    Box(p=&n)\n", 400)
+    m += origins(box + "def wrap(x: &int) -> Box:\n    return Box(p=x)\ndef bad() -> Box:\n    n = 1\n    return wrap(&n)\n", 400)
+    return m

@@ -137,10 +137,10 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 | 参数和结果 | 调用已加载模块 | 加载并调用传入的 `.cir` |
 | --- | --- | --- |
 | 1 个 i64，返回 i64 | `cfjit_call_i64_isolated` | `cfjit_run_i64_isolated` |
-| 0 至 6 个 i64，返回 i64 | `cfjit_call_i64v_isolated` | `cfjit_run_i64v_isolated` |
-| 0 至 6 个 i64，无返回值 | `cfjit_call_void_isolated` | `cfjit_run_void_isolated` |
+| 0 至 8 个 i64，返回 i64 | `cfjit_call_i64v_isolated` | `cfjit_run_i64v_isolated` |
+| 0 至 8 个 i64，无返回值 | `cfjit_call_void_isolated` | `cfjit_run_void_isolated` |
 
-状态码 0 表示正常返回，整数结果仅在成功时写入 `out`。子进程隔离不提供安全沙箱或超时。`cfjit_unsafe_sym` 只返回原始地址，不检查签名。直接调用可能终止宿主。卸载模块或释放上下文后不得继续使用模块地址。详见 [Coffee 声明](coffee/jit/include/cfjit.cfc)和[调用约束](coffee/jit/README.md#returning-plugin-failures-to-the-host)。
+状态码 0 表示正常返回，整数结果仅在成功时写入 `out`。上表的进程内接口没有超时。多线程宿主可启动 `cfjit --worker --timeout-ms=500 plugin.cir entry i64 result.txt`。超时会终止并回收直接子进程，退出码为 124。进程隔离不限制插件权限。`cfjit_unsafe_sym` 只返回原始地址，不检查签名。直接调用可能终止宿主。卸载模块或释放上下文后不得继续使用模块地址。详见 [Coffee 声明](coffee/jit/include/cfjit.cfc)和[调用约束](coffee/jit/README.md#returning-plugin-failures-to-the-host)。
 
 ## 当前限制
 

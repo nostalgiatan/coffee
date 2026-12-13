@@ -39,6 +39,13 @@ def dotted_cases() -> int:
     let m = check_from(fl.nunit == 4 and fl.unit_name(2).is("./pkg/deep/local.cf"), "resolved directory and path deduplication")
     m += check_from(fl.unit_of_line(fl.lines - 1) == 0 and fl.src_of_line(fl.lines - 1) == 6, "line after repeated imports")
     m += run_from(&fl, "", "nested packages, sibling import, entry root and -I")
+    # The process changed directory after startup. Compare with the shell's physical path.
+    if system("pwd -P > here.txt") != 0:
+        return m + 1
+    let here = read_file(&txt_of("here.txt"))
+    let abs_dir = f"{txt_str(&slice(&here, 0, here.n - 1))}/pkg"
+    let mixed = expand_from("from pkg.other import value as a\nfrom other import value as b\n", &abs_dir)
+    m += check_from(here.n > 0 and mixed.errs == 0 and mixed.nunit == 2 and mixed.unit_name(1).is("./pkg/other.cf"), "absolute -I shares relative module and preserves source path")
     let qualified = expand_from("from pkg.deep.local import * # seven\nimport pkg.other as other\ndef main() -> int:\n    return value() + other.value() - 10\n", "")
     m += run_from(&qualified, "", "wildcard followed by a dotted module alias")
     m += check_from(expand_from("from pkg.other import *, value", "").errs == 1, "wildcard must stand alone")

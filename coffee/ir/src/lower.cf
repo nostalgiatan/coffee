@@ -1415,7 +1415,10 @@ class Lower:
                 let cvals: buf<int> = new_buf(int, 8)
                 let cn = 0
                 ca = a.next[ca]
-                while ca >= 0 and cn < 6:
+                while ca >= 0:
+                    if cn == len(cvals):
+                        self.unsupported(n)
+                        return self.f.undef(int(Rp.I64))
                     cvals[cn] = self.coerce(t, g, self.ex(t, g, ty, a, ca), self.nd(t, ty, ca), t.int_ty(8, True))
                     cn = cn + 1
                     ca = a.next[ca]
@@ -1626,6 +1629,10 @@ class Lower:
             return self.call(t, g, ty, a, n)
         if k == int(Nk.Cast):
             let v = self.ex(t, g, ty, a, a.pa[n])
+            if t.kind[x] == int(Ty.Array) and t.kind[self.nd(t, ty, a.pa[n])] == int(Ty.Buf):
+                let length = self.f.extract(int(Rp.I64), v, 1)
+                self.guard(self.f.cmp(int(Pr.Eq), length, self.f.cint(int(Rp.I64), t.b[x])))
+                return self.f.extract(int(Rp.Ptr), v, 0)
             if self.rep(t, g, self.nd(t, ty, a.pa[n])) < 0 or r < 0:
                 self.unsupported(n)
                 return v
@@ -3759,24 +3766,24 @@ class Lower:
         self.f.set_block(done)
         self.f.ret_void()
 
-    # Drop or clone glue of `[T; N]` with owning elements: each element, then the block.
+    # Reuse the counted loop for owned elements. Expanding this at compile
+    # time would duplicate the drop/clone body once for every element.
     def glue_array(mut self, t: &mut Tys, g: &mut Syms, x: int, p: int, kind: int) -> void:
         let et = t.a[x]
         let size = st_size(t, g, et)
-        let r = self.rep(t, g, et)
+        let buf_ty = t.buf_of(et)
+        let count = self.f.cint(int(Rp.I64), t.b[x])
         if kind == 0:
-            for i in 0..t.b[x]:
-                let v = self.f.load(r, -1, self.f.index(p, self.f.cint(int(Rp.I64), i), size))
-                self.drop_value(t, g, v, et)
+            self.f.arg(p)
+            self.f.arg(count)
+            self.f.call(int(Rp.Void), -1, self.glue(buf_ty, 0))
             self.f.free_n(p, size * t.b[x])
             self.f.ret_void()
         else:
-            let q = self.f.alloc(size * t.b[x])
-            for i in 0..t.b[x]:
-                let v = self.f.load(r, -1, self.f.index(p, self.f.cint(int(Rp.I64), i), size))
-                if needs_drop(t, g, et):
-                    v = self.clone_value(t, g, v, et)
-                self.f.store(self.f.index(q, self.f.cint(int(Rp.I64), i), size), v)
+            self.f.arg(count)
+            self.f.arg(self.f.cint(int(Rp.I64), size))
+            let q = self.f.ccall(int(Rp.Ptr), 2, self.rt_calloc, 0)
+            self.copy_buffer(t, g, buf_ty, q, p, count)
             self.f.ret_v(q)
 
     def glue_drop_fields(mut self, t: &mut Tys, g: &mut Syms, p: int) -> void:

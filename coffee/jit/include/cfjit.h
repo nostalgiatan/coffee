@@ -47,7 +47,7 @@ long cfjit_call_i64_isolated(cfjit_ctx, const char *name, long arg, long *out, c
 long cfjit_run_i64_isolated(cfjit_ctx, const void *data, long n, const char *name, long arg,
                             long *out, char *err, long errn);
 
-/* Borrow argc (0..6) consecutive longs. args may be NULL only for zero arguments.
+/* Borrow argc (0..8) consecutive longs. args may be NULL only for zero arguments.
  * The module entry must match every argument and the requested return (long or void).
  * As above, call uses a loaded entry and run loads the supplied module in the child. */
 long cfjit_call_i64v_isolated(cfjit_ctx, const char *name, const long *args, long argc,
