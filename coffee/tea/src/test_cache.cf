@@ -7,7 +7,7 @@ from libc import system, access, open, read, close of c
 def test_tool(cmd: &mut Txt, tool: &Txt) -> void:
     cmd.put("tool=$(command -v ")
     quoted(cmd, tool)
-    cmd.put(") && test -f \"$tool\" && test -x \"$tool\" && realpath -ez -- \"$tool\"")
+    cmd.put(") && test -f \"$tool\" && test -x \"$tool\"")
 
 def test_inputs(p: &Plan, me: &Txt, d: &Txt, compile: &Txt, run: &Txt) -> Txt:
     let cwd = pwd_of()
@@ -24,13 +24,16 @@ def test_inputs(p: &Plan, me: &Txt, d: &Txt, compile: &Txt, run: &Txt) -> Txt:
     let dir = txt_str(d)
     let scan = txt_of(&f"{dir}/inputs.scan")
     remove_file(&scan)
-    let cmd = txt_of(&f"( realpath -ez -- '{dir}' && ")
+    # Batch the three project-relative paths in record order. Resolve
+    # timeout separately because the test runs from its own directory.
+    let cmd = txt_of("( ")
     test_tool(&mut cmd, me)
-    cmd.put(" && ")
+    cmd.put(" && tea_tool=\"$tool\" && ")
     test_tool(&mut cmd, &p.compiler)
+    cmd.put(&f" && realpath -ez -- '{dir}' \"$tea_tool\" \"$tool\"")
     cmd.put(&f" && (cd './{dir}' && ")
     test_tool(&mut cmd, &txt_of("timeout"))
-    cmd.put(") && ")
+    cmd.put(" && realpath -ez -- \"$tool\") && ")
     find_sources(&mut cmd, &p.one, &p.inc, True)
     # A final empty field distinguishes a complete scan from a short read.
     cmd.put(&f" && printf '\\0' ) > '{dir}/inputs.scan' 2>/dev/null")

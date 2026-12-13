@@ -29,14 +29,29 @@ class Counts:
     incl_c: buf<int>
     line_c: buf<int>
 
-# The final bucket is [unknown]. It has no entry in the symbol or line table.
-def bucket(st: &Symtab, pc: int) -> int:
-    let sym = st.find(pc)
-    if sym < 0:
-        return st.n
-    return sym
+# Return PCs often repeat across samples. Keep the cache local to one pass
+# so changes to the load base or JIT symbols cannot leave stale entries.
+class PcCache:
+    pcs: buf<int>
+    ids: buf<int>
+
+    def bucket(mut self, st: &Symtab, pc: int) -> int:
+        let slot = (pc ^ (pc >> 10)) & (len(self.pcs) - 1)
+        # Store bucket + 1 so an empty slot never matches, even for PC zero.
+        if self.ids[slot] != 0 and self.pcs[slot] == pc:
+            return self.ids[slot] - 1
+        let sym = st.find(pc)
+        if sym < 0:
+            sym = st.n  # final bucket: [unknown]
+        self.pcs[slot] = pc
+        self.ids[slot] = sym + 1
+        return sym
+
+def new_pc_cache() -> PcCache:
+    return PcCache(pcs=new_buf(int, 1024), ids=new_buf(int, 1024))
 
 def count_samples(s: &Samples, st: &mut Symtab) -> Counts:
+    let cache = new_pc_cache()
     let n = st.n + 1
     let c = Counts(total=0, self_c=new_buf(int, n), incl_c=new_buf(int, n), line_c=new_buf(int, st.places.cnt))
     let seen = new_buf(int, n)
@@ -46,7 +61,7 @@ def count_samples(s: &Samples, st: &mut Symtab) -> Counts:
         c.total += 1
         for f in 0..nf:
             let pc = s.d[at + 1 + f]
-            let sym = bucket(st, pc)
+            let sym = cache.bucket(st, pc)
             if f == 0:
                 c.self_c[sym] += 1
                 let pl = st.place_of(sym, pc)
@@ -116,17 +131,18 @@ def top_rows(st: &Symtab, counts: &buf<int>, start: int, limit: int, lines: bool
 
 # Count the first different caller for each hot leaf, skipping recursion.
 def caller_counts(s: &Samples, st: &Symtab, hot: &buf<int>, nhot: int) -> buf<int>:
+    let cache = new_pc_cache()
     let n = st.n + 1
     let edges = new_buf(int, nhot * n)
     let at = 0
     while at < s.n:
         let nf = s.d[at]
-        let leaf = bucket(st, s.d[at + 1])
+        let leaf = cache.bucket(st, s.d[at + 1])
         for h in 0..nhot:
             if hot[h] != leaf:
                 continue
             for f in 1..nf:
-                let caller = bucket(st, s.d[at + 1 + f])
+                let caller = cache.bucket(st, s.d[at + 1 + f])
                 if caller != leaf:
                     edges[h * n + caller] += 1
                     break
@@ -227,13 +243,14 @@ def render_report(s: &Samples, st: &mut Symtab, top: int, hz: int, ms: int) -> T
 
 # One folded stack per sample, outermost first, in observation order.
 def folded_stacks(s: &Samples, st: &Symtab) -> Txt:
+    let cache = new_pc_cache()
     let out = new_txt()
     let at = 0
     while at < s.n:
         let nf = s.d[at]
         let f = nf - 1
         while f >= 0:
-            let sym = st.find(s.d[at + 1 + f])
+            let sym = cache.bucket(st, s.d[at + 1 + f])
             st.name_to(sym, &mut out)
             if f > 0:
                 out.put_byte(59)

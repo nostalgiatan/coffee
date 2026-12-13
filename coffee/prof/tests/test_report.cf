@@ -128,12 +128,41 @@ def one_sample() -> int:
     want.put("\n  called from (caller samples, % of all samples)\n  [unknown] <- (none)\n")
     return check(out.same(&want), "one sample without symbol or line tables")
 
+def colliding_pcs() -> int:
+    let st = new_symtab()
+    st.add(0, 1, &txt_of("native"))
+    st.ne = 1
+    st.base = 1025
+    st.add(1025, 1, &txt_of("shadow"))
+    st.add(2050, 1, &txt_of("jit"))
+    # Zero, 1025 and 2050 all map to slot zero. ELF takes priority over
+    # the overlapping JIT symbol, even after eviction by an unknown PC.
+    let s = new_samples()
+    stack(&mut s, 4, 0, 0, 1025, 2050)
+    stack(&mut s, 4, 1025, 1025, 2050, 0)
+    stack(&mut s, 3, 2050, 1025, 0, 0)
+    let c = count_samples(&s, &mut st)
+    let m = check(c.self_c[0] == 1 and c.self_c[1] == 0 and c.self_c[2] == 1 and c.self_c[3] == 1, "colliding leaf addresses")
+    m += check(c.incl_c[0] == 3 and c.incl_c[1] == 0 and c.incl_c[2] == 3 and c.incl_c[3] == 3, "collisions and recursion")
+    let hot = top_rows(&st, &c.self_c, 0, 3, False)
+    let edges = caller_counts(&s, &st, &hot, len(hot))
+    # Tied leaves sort as jit, native, [unknown]. Each row has four buckets.
+    let n = st.n + 1
+    m += check(len(hot) == 3 and edges[0] == 1 and edges[n + 2] == 1 and edges[2 * n] == 1, "callers after cache eviction")
+    let out = folded_stacks(&s, &st)
+    m += check(out.is("jit;native;[unknown];[unknown] 1\n[unknown];jit;native;native 1\n[unknown];native;jit 1\n"), "folded ELF, JIT and unknown addresses")
+    st.base = 0
+    let moved = count_samples(&s, &mut st)
+    m += check(moved.self_c[0] == 1 and moved.self_c[1] == 1 and moved.self_c[3] == 0, "new pass uses current base")
+    return m
+
 def main() -> int:
     let m = empty_report()
     m += totals()
     m += tables()
     m += unmapped()
     m += one_sample()
+    m += colliding_pcs()
     if m == 0:
         say("PASS cfprof counts, ranking, report and folded stacks\n")
     return m
