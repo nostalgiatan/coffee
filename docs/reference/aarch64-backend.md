@@ -66,7 +66,9 @@ AAPCS64:整数和指针放 x0 到 x7,浮点放 v0 到 v7,其余按 8 字节一�
 
 ## 怎样验证
 
-装了 `qemu-aarch64` 时,下面的脚本把程序用 `--static` 链接后在 qemu 下运行;没有时 `a64diff.py`、`a64cases.py` 加 `--sim` 用解释器。
+CI 在 [cross-gates.sh](../../coffee/driver/tools/cross-gates.sh) 中编译 [cross_cases.cf](../../coffee/ir/tools/cross_cases.md)，在 QEMU 下分别检查静态程序和沙盒的 191 个用例。选中数量不符或任一用例失败都会使任务失败。
+
+以下是额外的后端工具。没有 `qemu-aarch64` 时，`a64diff.py`、`a64cases.py` 可加 `--sim` 用解释器。
 
 - `ir/tests/test_a64.cf`(`tea test`):每个编码函数写出的字,和 LLVM 汇编器(`llvm-mc -triple=aarch64`)对同一条指令的结果比较;分支修补;`--target=aarch64-linux` 编出的目标文件是机器号 183 且有序言、`bl`、`ret`。
 - `ir/tools/a64diff.py <coffee2>`:`ir/tools/a64progs/*.cf` 和一个生成的 6000 个值同时活着的大帧程序,各自原生(x86-64)运行一次、再编成 aarch64 运行,退出码和标准输出必须相同。

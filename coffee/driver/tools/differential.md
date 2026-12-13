@@ -7,8 +7,8 @@ The harness uses the system libc for process and file operations. The
 
 ```sh
 export PATH="$PWD/target/coffee-seed:$PATH"
-mkdir -p target/parallel/diff
-export TMPDIR="$PWD/target/parallel/diff"
+mkdir -p target/coffee-seed/diff
+export TMPDIR="$PWD/target/coffee-seed/diff"
 coffee2 coffee/driver/tools/differential.cf -j 1 --no-cc -o "$TMPDIR/differential"
 "$TMPDIR/differential" coffee2 --seed 20261212 --cases 32 --diagnostics
 ```
@@ -78,7 +78,7 @@ or stderr, and leave no output executable.
 
 ## Failure evidence and replay
 
-Each case has a private directory under `$PWD/target/parallel/diff/`.
+Each case has a private directory under `$PWD/target/coffee-seed/diff/`.
 Child processes use it as their working directory and `TMPDIR`, read stdin
 from `/dev/null`, have a 16 MiB per-file limit and cannot dump core. A
 monotonic deadline applies separately to every stage. On timeout the

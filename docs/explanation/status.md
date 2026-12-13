@@ -57,10 +57,15 @@
 ## 6. 构建、测试和发布
 
 - **CI 的新任务没跑过:** `cross`(安装 qemu-user、跑三个目标的门槛)和 `seed-aarch64`(`ubuntu-24.04-arm` 真机)是新写的,在 GitHub 上第一次运行之前未验证;本地只验证了它们调用的脚本。
-- **测试规模:** 各阶段 `tea test` 加 compat 的 63 个文件(1023 个用例),以及 `a64cases.py` 的 191 个 `exits` 用例(在 riscv64、rva22、rva23、aarch64、两个沙盒上)。新增[固定种子的随机差分测试](../../coffee/driver/tools/differential.md)和资源缓冲区释放回归。尚未做覆盖率引导的模糊测试或全面的内存压力测试。
+- **测试规模:** 各阶段 `tea test` 加 compat 的 63 个文件(1023 个用例),以及 [Coffee 跨目标检查器](../../coffee/ir/tools/cross_cases.md)的 191 个 `exits` 用例(在 riscv64、rva22、rva23、aarch64、两个沙盒上)。新增[固定种子的随机差分测试](../../coffee/driver/tools/differential.md)和资源缓冲区释放回归。尚未做覆盖率引导的模糊测试或全面的内存压力测试。
 - **覆盖的缺口:** aarch64 和 riscv64 上只有 `exits` 型用例跑过;`rejected`、`balanced` 型在这两个目标上不适用或没跑。C 互操作在非 x86 目标上只有 `driver/tests/test_static_lib.cf` 一个测试。
 - **种子是二进制。** 每次改编译器输出都要刷新,忘了刷新会让 CI 的"seed is current"失败。
 - **工作流依赖:** 发布包的构建依赖 `qemu-user` 的 apt 安装;无法联网的环境构建不了跨目标包。
+
+### 2026-12-13 Coffee 验证工具
+
+- [C 名称表](../../coffee/sema/README.md)的 173 个函数和 1 个类型通过逐字节检查。[语料工具](../../coffee/driver/tools/corpus.md)可输出类型及所有权诊断。两个工具测试通过，混合路径的 108 个入口全部通过前端检查。移除依赖缺失 Rust 输入的差分脚本。
+- [跨目标检查器](../../coffee/ir/tools/cross_cases.md)接入 CI。集成版在 QEMU 的四组静态目标和两组沙盒各通过 191 项，共 1146 项。此轮早于八参数扩展和模块去重修复。可选 Python 模拟器与后端实验工具仍保留。
 
 ### 2026-12-13 引用来源、数组和隔离调用
 

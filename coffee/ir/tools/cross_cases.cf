@@ -1,0 +1,122 @@
+# Run from coffee/ with a host coffee2 and the target's qemu-user on PATH.
+from cross_run import *
+
+def options(args: &Args, opt: &mut Settings) -> bool:
+    if args.n < 2:
+        return False
+    opt.compiler = txt_str(&args.get(1))
+    let i = 2
+    while i < args.n:
+        let word = args.get(i)
+        if word.is("--plain"):
+            opt.plain = True
+        elif i == 2 and word.n > 0 and word.b[0] != '-':
+            opt.filter = txt_str(&word)
+        else:
+            let j = 0
+            while j < word.n and word.b[j] != '=':
+                j += 1
+            let key = cut(&word, 0, j)
+            let value = new_txt()
+            if j == word.n:
+                i += 1
+                if i >= args.n:
+                    return False
+                value = args.get(i)
+            else:
+                value = cut(&word, j + 1, word.n)
+            if value.n == 0 or value.b[0] == '-':
+                return False
+            if key.is("--target"):
+                opt.target = txt_str(&value)
+            elif key.is("--sandbox"):
+                opt.sandbox = txt_str(&value)
+            elif key.is("--expect"):
+                opt.expect = 0
+                for k in 0..value.n:
+                    if not is_digit(value.b[k]) or opt.expect > 1000000:
+                        return False
+                    opt.expect = opt.expect * 10 + value.b[k] - '0'
+                if opt.expect == 0:
+                    return False
+            elif not (key.is("-j") and value.is("1")):
+                return False
+        i += 1
+    if len(opt.compiler) == 0 or opt.compiler[0] == '-' or (opt.plain and len(opt.sandbox) == 0):
+        return False
+    return opt.target == "aarch64-linux" or opt.target == "riscv64-linux" or opt.target == "riscv64-linux-rva22" or opt.target == "riscv64-linux-rva23"
+
+def run_file(os: &Linux, opt: &Settings, dir: &str, path: &str) -> int:
+    let src = read_file(&txt_of(path))
+    if src.n < 0:
+        say(f"cannot read {path}\n")
+        return -1
+    let tk = lex_bytes(&src.b, src.n)
+    let count = 0
+    for k in 0..tk.count:
+        if tk.kind[k] == int(Tk.Error):
+            say(f"{path}:{tk.line[k]}: lexer error\n")
+            return -1
+        if tk.kind[k] != int(Tk.Ident) or tk.kind_at(k + 1) != int(Tk.LParen):
+            continue
+        if not cut(&src, tk.start[k], tk.end[k]).is("exits"):
+            continue
+        let item = ExitCase(name="", source="", want=0)
+        if not read_case(&src, &tk, k, &mut item):
+            say(f"{path}:{tk.line[k]}: expected exits(name, source, decimal_status) literals\n")
+            return -1
+        if len(opt.filter) > 0 and int(strstr(item.name, opt.filter)) == 0:
+            continue
+        if not run_case(os, opt, dir, &item):
+            say(f"{path}:{tk.line[k]}: target={opt.target}, kept {dir}\n")
+            return -1
+        count += 1
+    return count
+
+def main() -> int:
+    let opt = Settings(compiler="", target="aarch64-linux", sandbox="", plain=False, filter="", expect=0)
+    if not options(&read_args(), &mut opt):
+        say("usage: cross_cases coffee2 [name-filter] [--target=TARGET] [--sandbox=cfjit [--plain]] [--expect=N] [-j 1]\n")
+        return 2
+    let os = platform()
+    let tmp = getenv("TMPDIR")
+    if os.session == 0 or int(tmp) == 0:
+        say("need Linux with procfs and TMPDIR set to a writable directory\n")
+        return 2
+    let mode = "static"
+    if len(opt.sandbox) > 0:
+        if not valid_image(&opt.sandbox, &opt, False):
+            say(f"missing or wrong target cfjit for {opt.target}: {opt.sandbox}\n")
+            return 2
+        mode = "sandbox"
+        if opt.plain:
+            mode = "plain"
+    let files = Inputs(paths=new_buf(str, 64), n=0)
+    if not list_inputs("compat/tests", &mut files):
+        say("cannot list compat/tests (run from coffee/)\n")
+        return 2
+    let root = tmp as str
+    if len(root) == 0 or root[0] != '/':
+        say("TMPDIR must be absolute\n")
+        return 2
+    let dir = fresh(&root, "cross")
+    if len(dir) == 0:
+        say(f"cannot create work directory under {root}\n")
+        return 2
+    let count = 0
+    for i in 0..files.n:
+        let n = run_file(&os, &opt, &dir, &files.paths[i])
+        if n < 0:
+            return 1
+        count += n
+    if rmdir(dir) != 0:
+        say(f"cannot remove {dir}\n")
+        return 1
+    if count == 0:
+        say("FAIL no exits cases selected\n")
+        return 1
+    if opt.expect > 0 and count != opt.expect:
+        say(f"FAIL selected={count} expected={opt.expect}\n")
+        return 1
+    say(f"PASS target={opt.target} mode={mode} cases={count}\n")
+    return 0

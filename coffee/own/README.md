@@ -5,8 +5,8 @@ The ownership and borrow checker of Coffee, written in Coffee. It reads the type
 reports moves of things that are still needed, uses after a move or `del`, borrows that clash,
 and references to locals that escape. The rules are in [RULES.md](RULES.md).
 
-    let r = check_types(&t, &g, &a, m)
-    let f = check_own(&t, &g, &a, &r)
+    let r = check_types(&mut t, &mut g, &mut a, m)
+    let f = check_own(&t, &mut g, &a, &r)
     f.diags.n          # findings; oe_number(f.diags.code[i]) is the Rust compiler's number
     f.moved_at[n]      # 1 where name node n is an implicit move (the last use)
     f.exit_of[d]       # for declaration node d: 1 owned at scope end, 2 gone, 3 on some paths
@@ -25,8 +25,8 @@ answered on the graph, `return`, `break`, `continue` and loops need no special c
 - `src/own_probe.cf` — helpers for tests.
 - `tests/` — Coffee tests. The [corpus checker](../driver/tools/corpus.md) runs through
   ownership checking by default (`--stage own`).
-  `tools/differential.py` compares it with the Rust compiler on the
-  programs of the Rust test suite (no false positives allowed), `tools/probe.py` prints
-  findings for chosen programs.
+  Use [`corpus --probe --stage own`](../driver/tools/corpus.md#probing-findings)
+  to print each finding with its entry index, code, line and token.
+  The [ported tests](../compat/README.md) exercise the former Rust cases in Coffee.
 
 Run `tea test -j 1` from `coffee/own`.

@@ -8,9 +8,10 @@ compiler's `src/types/` as a reference for what has to be handled, not as the sp
     let g = new_globals()
     let t = new_tys()
     let a = parse(src)
-    let m = declare_module(&g, &a, "main")
-    declare_types(&t, &g, &a, m)          # signatures: functions, methods, fields, variants
-    let r = check_types(&t, &g, &a, m)    # bodies
+    let m = declare_module(&mut g, &a, "main")
+    check(&mut a, &mut g, m)
+    declare_types(&mut t, &mut g, &a, m)
+    let r = check_types(&mut t, &mut g, &mut a, m)
     r.diags.n                              # findings; r.node[n] is the type of node n
 
 Modules a module imports from are declared (both `declare_module` and `declare_types`) first.
@@ -34,17 +35,13 @@ Modules a module imports from are declared (both `declare_module` and `declare_t
 
 The [corpus checker](../driver/tools/corpus.md) with `--stage types` checks each entry
 and its imports and reports how many visited nodes received a type.
+Use [`corpus --probe --stage types`](../driver/tools/corpus.md#probing-findings)
+for the token, line, expected and actual types of each finding.
 
-`tools/differential.py` compares the
-verdicts with the Rust compiler on the programs in the Rust test suite: no program it accepts
-may get a finding here (`MISSED=1` lists the ones it rejects and this does not).
+The [ported tests](../compat/README.md) cover historical Rust programs.
+The driver registers C function signatures from `.cfc` files before type checking.
 
-## Not yet
-
-C functions from `.cfc` files are untyped (a call to one is `Error`, silently); ownership and
-borrowing are the next stage. Aliases are transparent where Rust makes them newtypes.
-
-## Where it stands
+## Historical comparison
 
 Differential against the Rust compiler on 896 programs:
 673 both accept, 56 both reject, 0 false positives. The 74 programs it rejects and this
