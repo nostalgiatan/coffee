@@ -1,0 +1,32 @@
+# Compare the allocator's pool bits with the rules for each physical register.
+from gen import *
+
+def expected_slots(sbx: bool, bm: bool, cm: int, restr: bool) -> int:
+    let slots = 0
+    for s in 0..tg_npool():
+        if tg_reserved(sbx, bm, s):
+            continue
+        let reg = tg_pool_reg(s)
+        if tg_is_caller_saved(reg):
+            if ((cm >> tg_call_bit(reg)) & 1) != 0:
+                continue
+            if restr and reg != 10:
+                continue
+        slots = slots | (1 << s)
+    return slots
+
+def main() -> int:
+    for mode in 0..4:
+        let sbx = (mode & 1) != 0
+        let bm = (mode & 2) != 0
+        let pool = g_pool_mask(sbx, bm)
+        # Include clobbered r10 for arguments and an extra high bit that
+        # must never exclude the first callee-saved register.
+        for cm in 0..(1 << (tg_ncaller() + 1)):
+            for k in 0..2:
+                let want = expected_slots(sbx, bm, cm, k == 1)
+                let got = g_allowed_regs(pool, cm, k == 1)
+                if got != want:
+                    say(f"FAIL mode={mode} call={cm} restricted={k} got={got} want={want}\n")
+                    return 1
+    return 0

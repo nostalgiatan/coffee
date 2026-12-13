@@ -54,6 +54,14 @@ loans run forwards to a fixed point, and one last pass reports. Because "is it u
 answered on the graph, `return`, `break`, `continue` and loops need no special cases, and
 `s` is moved exactly when no later path uses it.
 
+The forward solver visits pending blocks in the order the builder enters them.
+This puts both arms of a branch before its join, even when the join has a
+lower block number. Each block, including an empty one, is entered once during
+construction. `bnext` links that order back to block 0 for another sweep.
+Only control-flow edges propagate state. A first visit or a growing input
+schedules the destination once, including on loop and error edges. Reporting
+still uses block number order after all pending work has settled.
+
 ## Layout
 
 - `src/own_diag.cf` — findings (E300 E301 E302 E303 E400 E401).

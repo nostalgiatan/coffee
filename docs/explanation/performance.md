@@ -1,5 +1,97 @@
 # Coffee 编译器性能实测
 
+## 整编分段和组件优化 · 2026-12-13
+
+Linux x86-64，Ryzen 9 8945HX，本轮静态 `coffee2` **1,516,600 字节**，比 `bccca0d` 小 1,272 字节。SHA-256 前缀为 `875505394d1d`。用本轮源码单进程自编译三次，耗时 1.58、1.55、1.49 秒，峰值 RSS 中位数 **128.7 MiB**，三份产物均与新种子逐字节一致。跨版本的收益用下面的同输入数据衡量。
+
+### 同一份源码的四对测量
+
+固定输入为 `git archive bccca0d coffee`。旧、新工具均是已验证的自举固定点。绑定逻辑 CPU 7，默认优化、自动静态链接、`-j 1 --time`，按旧新、新旧、旧新、新旧交替。每次先整编，再建独立空缓存，连续无修改运行 5 次，再把入口 `usage()` 的 `return 2` 改成 `return 3`，最后还原。核对程序输出及退出码 2 → 3 → 2。每组都只重编一个对象、复用 123 个并回放静态链接。
+
+| 构建 | 旧版中位数 | 新版中位数 | 新版范围 | 峰值 RSS 中位数，旧 → 新 |
+|---|---:|---:|---:|---:|
+| 整程序 | 1.865 s | **1.545 s** | 1.53–1.55 s | 142.7 → 129.2 MiB |
+| 空增量缓存 | 2.285 s | **2.045 s** | 2.02–2.06 s | 102.7 → 102.8 MiB |
+| 修改入口 | 235 ms | **215 ms** | 210–230 ms | 52.8 → 52.8 MiB |
+| 还原入口 | 240 ms | 220 ms | 210–230 ms | 52.8 → 52.8 MiB |
+| 无修改，内部校验 | 21 ms | 21 ms | 21–27 ms | 未采集 |
+
+前四行用 GNU time 记录命令墙钟和最大 RSS，时间精度 10 ms，偶数样本取中间两次的平均值。最后一行各 20 个进程，读取 `cache hit` 行，未含进程启动。没有清系统页缓存或锁频。新旧工具对同一份输入生成的主对象完全相同。静态链接的运行时更新了 `memcpy`，所以两个版本的最终程序分别在各自组内比较。
+
+**整编耗时下降 17.2%，空缓存下降 10.5%，单改下降 8.5%。** 无修改没有可见变化。新工具单改时复用 122 个模块的声明位置，省略 710 个长函数体，检查 149 个函数，恢复 1,944 个。展开、改名与首次解析、前端、链接中位数为 61.5、25、47.5、38.5 ms。整编 1 秒和单改 100 ms 两项目标仍未达到。
+
+复测时可在仓库根目录执行以下 Bash 命令。先用 [自举流程](../../coffee/driver/README.md)生成当前工具。脚本保留独立的源码副本，避免编辑工作区，核对每次构建的退出码。若逻辑核 7 不可用，替换为可用的同一核。
+
+```bash
+set -eu
+mkdir -p target
+D=$(mktemp -d "$PWD/target/compare.XXXXXX")
+export TMPDIR="$D" TMP="$D" TEMP="$D"
+new="$PWD/target/coffee-seed/coffee2"
+git archive bccca0d coffee | tar -x -C "$D"
+cd "$D"
+gzip -dc coffee/driver/seed/coffee2-x86_64.gz > old
+chmod +x old
+main=coffee/driver/src/main.cf
+cp "$main" original
+sed '/^def usage()/,/^def main()/s/^    return 2$/    return 3/' original > edited
+args=("$main")
+for p in driver ir ld own types sema parser lexer; do args+=(-I "coffee/$p/src"); done
+for round in 1 2 3 4; do
+    order=(old new)
+    if ((round % 2 == 0)); then order=(new old); fi
+    for name in "${order[@]}"; do
+        compiler="$D/old"
+        if [[ $name == new ]]; then compiler="$new"; fi
+        out="$D/$round-$name"
+        mkdir "$out"
+        command_line=(taskset -c 7 "$compiler" "${args[@]}" -j 1 --time)
+        /usr/bin/time -f "$round $name full %e %M" "${command_line[@]}" -o "$out/full"
+        command_line+=(--incremental "$out/cache" -o "$out/app")
+        for mode in cold edit restore; do
+            want=2
+            if [[ $mode == edit ]]; then cp edited "$main"; want=3; fi
+            if [[ $mode == restore ]]; then cp original "$main"; fi
+            /usr/bin/time -f "$round $name $mode %e %M" "${command_line[@]}"
+            rc=0
+            "$out/app" > "$out/usage" || rc=$?
+            test "$rc" = "$want"
+            if [[ $mode == cold ]]; then
+                for i in {1..5}; do "${command_line[@]}"; done
+            fi
+        done
+    done
+done
+```
+
+### 对象阶段花在哪里
+
+旧版没有细分输出。下表左列使用在 `bccca0d` 上只加入分段计时的工具，另测三次，三份结果都与旧种子相同。右列来自上面新版的四次整编。各行独立取中位数，分段测量只用于定位工作量。旧种子本身在四对测量中的 `object` 中位数为 1,658.5 ms。
+
+| `--time` 明细 | 旧版加计时 | 新版 | 主要变化 |
+|---|---:|---:|---|
+| `sema` | 53 ms | 55 ms | 作用域检查与准备工作，未见改善 |
+| `types` | 119 ms | 61 ms | 用符号行定位顶层声明，无泛型模块省略类型参数查询 |
+| `own` | 121 ms | 93.5 ms | 先处理分支，再处理汇合点。输入变化时重新调度 |
+| `lower` | 395 ms | 322 ms | 复用声明索引，SSA 定义表同时散列变量号和块号 |
+| `optimize` | 543 ms | 526 ms | 五处循环识别共享实现，遇到有效回边再清空成员表 |
+| `codegen` | 258 ms | 244 ms | x86-64 逐函数建立寄存器池掩码 |
+| `encode` | 78 ms | 43 ms | x86-64 ELF 按节预留，重定位和符号写入最终缓冲区 |
+
+用保留符号的普通优化编译器采样同一份输入，`cfprof --hz 2600` 分别采到 6,385 和 3,543 个样本。`memcpy` 自身占比从 15.1% 降至 7.1%。新版 `optimize_selected` 含调用占 34.7%，其中公共子表达式消除和支配关系仍值得检查。采样会干扰运行，不能用两次采样的墙钟算加速比。组件实验及验证边界见[验收记录](../architecture/validation.md)。
+
+### 生成程序与 C 的同算法对照
+
+在同一核上，Coffee 新旧版本均用 `-O2 --static`。独立 C 实现用 GCC 15.2 和 Clang 21.1.8，均为 `-O2 -march=x86-64`、系统默认动态链接。算术、下标和矩阵元素均为有符号 64 位。每组按四种顺序轮换，每个程序在四个位置各出现一次。用 Bash `EPOCHREALTIME` 计启动至退出，逐次核对标准输出和退出码。下表为四次墙钟中位数，单位 ms。
+
+| 程序 | 旧 Coffee | 新 Coffee | GCC | Clang |
+|---|---:|---:|---:|---:|
+| [acc](../../coffee/ir/bench/acc.cf)，4 亿次平方取余累加，退出 254 | 779.3 | 781.2 | 621.4 | 533.1 |
+| [collatz](../../coffee/ir/bench/collatz.cf)，起点 1 至 999,999，输出 `837799 524` | 275.7 | 275.1 | 201.2 | 171.7 |
+| [matmul](../../coffee/ir/bench/matmul.cf)，640²，输出 `761796362` | 220.4 | 218.8 | 299.0 | 302.6 |
+
+C 的 `acc` 同样使用单字段结构体与独立的 `add`、`sq` 函数。`collatz` 按奇偶分支计算，未记忆化。`matmul` 用三个 `calloc` 数组，按 i、j、k 顺序求积，初值分别为下标模 17 和模 13，逐元素滚动校验后释放。三个样例的新旧 Coffee 主对象均逐字节相同，运行时间的轻微差异落在测量范围内。矩阵用例命中了已有的[四列融合](../../coffee/ir/OPT_JAM.md)。这组结果只代表三个程序的执行速度，不能用来比较不同语言的编译吞吐。
+
 ## 声明复用、短树与静态链接回放 · 2026-12-13
 
 Linux x86-64，Ryzen 9 8945HX。静态 `coffee2` 为 **1,517,872 字节**，SHA-256 前缀 `97624085ac5c`。用本轮源码单进程整编三次，耗时 2.44、2.36、2.37 秒，峰值 RSS 中位数 140.2 MiB。三份产物与工具本身逐字节一致。第二轮的展开、改名、对象和链接分别耗时 88、69、2,044、161 ms。对象生成仍占整编的大部分时间。

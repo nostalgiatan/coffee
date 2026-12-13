@@ -84,8 +84,10 @@ def sbyte(src: &buf<int>, i: int) -> int:
         return 0
     return src[i]
 
+# Unsigned subtraction puts bytes below the ASCII range above its width.
+# One comparison per range keeps is_ident small enough to inline in skip_ident.
 def is_digit(c: int) -> bool:
-    return c >= '0' and c <= '9'
+    return u64(c) - u64('0') <= u64('9' - '0')
 
 def is_hex(c: int) -> bool:
     return is_digit(c) or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F')
@@ -93,7 +95,7 @@ def is_hex(c: int) -> bool:
 def is_alpha(c: int) -> bool:
     # ASCII letters differ only in bit 5. Folding leaves high bytes high.
     let lower = c | 32
-    return (lower >= 'a' and lower <= 'z') or c == '_'
+    return u64(lower) - u64('a') <= u64('z' - 'a') or c == '_'
 
 def is_ident(c: int) -> bool:
     return is_alpha(c) or is_digit(c)
@@ -349,8 +351,9 @@ def scan_digits(src: &buf<int>, i: int, radix: int) -> int:
     return j
 
 def skip_ident(src: &buf<int>, i: int) -> int:
+    let n = lexed_len
     let j = i
-    while j < lexed_len and is_ident(src[j]):
+    while j < n and is_ident(src[j]):
         j = j + 1
     return j
 
@@ -426,7 +429,7 @@ def scan_string(src: &buf<int>, i: int) -> int:
 
 # Can `b` begin the expression of an f-string `{...}`?
 def fpart_starts(b: int) -> bool:
-    return (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or b == '_' or (b >= '0' and b <= '9') or b == '(' or b == '-' or b == '!' or b == '[' or b == '"'
+    return is_ident(b) or b == '(' or b == '-' or b == '!' or b == '[' or b == '"'
 
 # Scans an f-string whose opening quote is at i: like `scan_string`, but a string inside `{...}`
 # is part of the expression, and `{{` is a brace of the text.

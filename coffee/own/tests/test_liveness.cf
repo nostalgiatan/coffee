@@ -53,4 +53,16 @@ def main() -> int:
     # moved in a branch of a loop: the next turn's move and the use after the loop are both findings
     m = m + miss_o(prog("    let s = \"a\" + \"b\"\n    let i = 0\n    while i < 3:\n        if i == 1:\n            let t = take s\n        i = i + 1\n    consume(s)\n"), moved, 2)
     m = m + miss_clean(prog("    let s = \"a\" + \"b\"\n    if 1 < 2:\n        let t = take s\n        s = \"c\" + \"d\"\n    consume(s)\n"))
+    # The nested continue skips the replacement and carries the drop to
+    # the read on the next iteration. A break exits the loop instead.
+    let loop = "def f(again: bool, pick: bool) -> int:\n    let s = \"text\"\n    while again:\n        let n = len(s)\n        if pick:\n            if n > 0:\n                s = \"inner\"\n                del s\n"
+    let tail = "        s = \"new\"\n    return 0\n"
+    m += origins(loop + "                continue\n" + tail, 301)
+    m += origins(loop + "                break\n" + tail, 0)
+    # The late branch can also bring a second loan to a previously visited
+    # write. On a break that loan never reaches the write.
+    let borrow = "def f(again: bool, pick: bool) -> int:\n    let x = 1\n    let y = 2\n    let r = &x\n    while again:\n        y = 3\n        let n = *r\n        if pick:\n            if n > 0:\n                r = &y\n"
+    let end = "        r = &x\n    return 0\n"
+    m += origins(borrow + "                continue\n" + end, 303)
+    m += origins(borrow + "                break\n" + end, 0)
     return m

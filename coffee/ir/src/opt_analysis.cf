@@ -106,6 +106,47 @@ def dominators(f: &Fun, rpo: &mut buf<int>, idom: &mut buf<int>, pc: &mut buf<in
                 changed = True
     return np
 
+# Mark the natural loop of a reachable non-entry header in inl. As before, a
+# self-edge alone is not a latch. On failure inl may still describe an earlier loop.
+def mark_loop(h: int, idom: &buf<int>, pc: &buf<int>, pl: &buf<int>, inl: &mut buf<int>, work: &mut buf<int>) -> bool:
+    # At least one predecessor first reaches h from outside the loop.
+    if pc[h + 1] - pc[h] < 2:
+        return False
+    let nw = 0
+    let stop = idom[h]
+    for q in pc[h]..pc[h + 1]:
+        let t = pl[q]
+        if t == h:
+            continue
+        # A strict dominator of h also dominates every reachable predecessor:
+        # any path to t can be extended by t -> h. Stop at h's parent on misses.
+        let x = t
+        while x != h and x != stop and x > 0:
+            x = idom[x]
+        if x != h:
+            continue
+        # Clear the previous loop only after finding a real latch.
+        if nw == 0:
+            for b in 0..len(inl):
+                inl[b] = 0
+            inl[h] = 1
+        if inl[t] == 0:
+            inl[t] = 1
+            work[nw] = t
+            nw = nw + 1
+    if nw == 0:
+        return False
+    while nw > 0:
+        nw = nw - 1
+        let b = work[nw]
+        for q in pc[b]..pc[b + 1]:
+            let t = pl[q]
+            if inl[t] == 0 and idom[t] >= 0:
+                inl[t] = 1
+                work[nw] = t
+                nw = nw + 1
+    return True
+
 # Replaces instruction `i` by the value `v` everywhere.
 def replace_inst(f: &mut Fun, i: int, v: int) -> void:
     f.uses[v] = f.uses[v] + f.uses[i]

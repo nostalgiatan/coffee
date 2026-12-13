@@ -20,7 +20,7 @@
 ## 2. 链接和 C 互操作
 
 - **三个实验目标的跨对象调用**已验证 Coffee 调用 Coffee。对象中所有函数的参数和返回值限于 `I64`，外部调用只接受用户 `.cfc` 中固定参数个数的 64 位整数签名。`--emit-obj` 写出对象后停止。验收时另用 LLD 静态链接，12 次 QEMU 运行均退出 60。编译器不依赖 LLVM。第三方 C 对象、系统库和动态链接均未验证。
-- **Win64 入口**已用本轮自举编译器生成 PE，在 Wine 10.0 下通过两项专项和 191 个兼容程序。`x86_64-linux-ms` 在 Linux 上用 ELF 验证调用约定。Windows 真机、结构化异常展开和调试器回溯未验证。
+- **Win64 入口**已用本轮自举编译器在 Wine 10.0 下通过两项专项。191 个兼容程序上轮在 Wine 运行，本轮核对 COFF 对象与上轮完全相同。`x86_64-linux-ms` 在 Linux 上用 ELF 验证调用约定。Windows 真机、结构化异常展开和调试器回溯未验证。
 - **动态链接只有 x86-64。** aarch64、riscv64 的 `cfld` 只做静态链接;没有这两个目标的 C 库和加载器可测,所以没写。
 - **动态链接不支持:** TLS 符号(`R_X86_64_GOTTPOFF`;C 里常见的 `errno` 经 `__errno_location()`,不受影响)、显式符号版本(按默认版本绑定)、懒绑定(全部 `BIND_NOW`,启动时解析所有导入)、PIE 和地址随机化(可执行文件固定装在 0x400000)、`-g` 的符号表(动态链接时不写)、生成共享库(`-shared`)。
 - **静态链接 glibc 不行。** `cfld -lc` 对 glibc 的 `libc.a` 报未定义符号:它需要 IRELATIVE、TLS 和 glibc 自己的启动代码。`libm.a` 是链接脚本,读不了。要用 glibc 只能走动态链接或 `cc`。
@@ -71,7 +71,7 @@
 - [Tea 只支持本地依赖](../reference/tea.md#本地依赖与-tea-deps)。`tea deps` 按声明顺序深度优先列出 `[dependencies]`，共享包只列一次。`tea deps --test` 和测试还包含根项目的 `[test-dependencies]`。包名不隔离模块。源码依赖导出 `src` 搜索路径，原生依赖单独按链接顺序传递。[`tea std install`](../reference/tea-std-install.md)复制显式指定的本地标准库，拒绝覆盖。尚无远端下载、版本求解或 `init` 命令。
 - `tea build` 和 `tea run` 总是调用驱动，默认使用[原生增量缓存](../../coffee/driver/INCREMENTAL.md)。`tea jit` 另用 `.cir.inputs` 校验编译条件、源码候选和 CIR。扫描依赖 GNU `find`，未引用文件的变化也可能触发重建，扫描失败则禁用复用。缓存与输出目录应位于可信的本地环境，同一时间只由一个构建进程写入。
 - **远端运行状态未核实。** `cross`(安装 qemu-user、跑三个目标的门槛)和 `seed-aarch64`(`ubuntu-24.04-arm` 真机)是新写的,在 GitHub 上第一次运行之前未验证;本地只验证了它们调用的脚本。
-- [验收记录](../architecture/validation.md)列出当前 14 个包的 269 个文件、三个目标的自举与 Wine 测试。`CIM3` 校验 JIT 工具、目标、验证设置、运行模式和 CIR 内容。`tea prof --jit` 将映射保存在项目下并在采样后清理。
+- [验收记录](../architecture/validation.md)列出当前 14 个包的 275 个文件、三个目标的自举与 Wine 测试。`CIM3` 校验 JIT 工具、目标、验证设置、运行模式和 CIR 内容。`tea prof --jit` 将映射保存在项目下并在采样后清理。
 - **测试规模:** 各阶段 `tea test` 加 compat 的 63 个文件(1023 个用例),以及 [Coffee 跨目标检查器](../../coffee/ir/tools/cross_cases.md)的 191 个 `exits` 用例(在 riscv64、rva22、rva23、aarch64、两个沙盒上)。新增[固定种子的随机差分测试](../../coffee/driver/tools/differential.md)和资源缓冲区释放回归。尚未做覆盖率引导的模糊测试或全面的内存压力测试。
 - **覆盖的缺口:** 兼容性测试在 aarch64 和 riscv64 上重点覆盖 `exits` 组，`rejected`、`balanced` 型在这两个目标上不适用或没跑。C 互操作在非 x86 目标上只有 `driver/tests/test_static_lib.cf` 一个测试。
 - **种子是二进制。** 每次改编译器输出都要刷新,忘了刷新会让 CI 的"seed is current"失败。

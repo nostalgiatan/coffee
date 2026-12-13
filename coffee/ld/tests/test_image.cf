@@ -2,7 +2,36 @@
 # relocated for two load addresses differs exactly where an absolute address is stored.
 from kit import *
 
+# Only the two file-backed, allocated payloads belong in the image.
+# Check the whole image, including gaps and BSS, before relocation.
+def check_sections() -> bool:
+    let m = new_mk()
+    let bytes = new_txt()
+    for i in 0..4099:
+        bytes.put_byte((i * 37 + 1) % 256)
+    let ro = m.rodata(&bytes)
+    m.sec(".ignored", 1, 0, 1, &bytes, 0)
+    let empty = m.data(&new_txt())
+    let data = m.data(&txt_of("x"))
+    let bss = m.bss(17)
+    let l = new_linker()
+    add_obj(&mut l, &m.bytes(), "sections.o")
+    l.layout()
+    if l.errs != 0:
+        return False
+    # Neither section has bytes to read, even with an unusable file offset.
+    l.sc_off.b[empty] = -1
+    l.sc_off.b[bss] = -1
+    let image = l.build_image()
+    let expected = Txt(b=new_buf(int, l.image_size), n=l.image_size)
+    for i in 0..bytes.n:
+        expected.b[l.sc_rva.b[ro] + i] = bytes.b[i]
+    expected.b[l.sc_rva.b[data]] = 'x'
+    return image.same(&expected)
+
 def main() -> int:
+    if not check_sections():
+        return 16
     let bad = 0
     let m = new_mk()
     let dt = new_txt()

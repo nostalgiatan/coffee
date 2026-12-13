@@ -29,6 +29,20 @@ Modules a module imports from are declared (both `declare_module` and `declare_t
 - `src/types_diag.cf` — findings (the Rust compiler's E100…E112 numbers).
 - `src/types_probe.cf` — helpers for tests.
 
+## Top-level function lookup
+
+`new_typer` indexes ordinary and generic functions before checking global
+initializers. With the same AST and globals, `ty.fn_decl(g, a, tok)` returns
+the first top-level function node in the current module with that spelling,
+or `-1` for an invalid token or a missing function. This uses the module's
+symbol table and ignores local bindings and imports. To check declaration
+identity, also require `f >= 0 and a.pa[f] == tok`.
+
+The index costs one integer per global symbol row. Modules without generic
+functions skip the lookup during type argument checks. Otherwise the checker
+counts type parameters on the indexed declaration, including parameters
+that do not occur in the signature.
+
 ## Testing
 
     tea test -j 1

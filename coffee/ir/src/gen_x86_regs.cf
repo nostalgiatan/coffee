@@ -72,16 +72,22 @@ def g_cm_in(g: &Gen, lo: int, hi: int) -> int:
         a = a + 1
     return m
 
-# May a value that lives across calls writing `cm` and (`restr`) is a parameter or an argument
-# take register number `r` of the pool?
-def g_reg_ok(g: &Gen, r: int, cm: int, restr: bool) -> bool:
-    if tg_reserved(g.a.acc.sbx, g.a.acc.bm, r):
-        return False
-    if r >= tg_ncaller():
-        return True
-    if ((cm >> r) & 1) == 1:
-        return False
-    return r == 0 or not restr
+# Sandbox reservations are the same for every live range in a function.
+def g_pool_mask(sbx: bool, bm: bool) -> int:
+    let pool = 0
+    for r in 0..tg_npool():
+        if not tg_reserved(sbx, bm, r):
+            pool = pool | (1 << r)
+    return pool
+
+# The call mask uses the low pool bits. For a parameter or argument, only
+# slot zero (r10) of those bits is eligible, and a call may still clobber it.
+def g_allowed_regs(pool: int, cm: int, restr: bool) -> int:
+    let callers = tg_mask_all()
+    let blocked = cm & callers
+    if restr:
+        blocked = blocked | (callers & ~1)
+    return pool & ~blocked
 
 # Does a call stand at position `p`?
 def g_at_call(g: &Gen, p: int) -> bool:
@@ -393,6 +399,7 @@ def g_alloc_regs(g: &mut Gen, f: &Fun, rs: &Reps) -> void:
     # the caller-saved registers first (r10, then r8 and r9, the registers of the fifth and sixth
     # argument), then the saved ones
     let regs = tg_pool()
+    let pool = g_pool_mask(g.a.acc.sbx, g.a.acc.bm)
     let ent: buf<int> = new_buf(int, nd + 1)
     let ep = f.pfirst[0]
     while ep >= 0:
@@ -435,9 +442,7 @@ def g_alloc_regs(g: &mut Gen, f: &Fun, rs: &Reps) -> void:
         # parameter of the function (loading the arguments or the parameters would overwrite it)
         let cm = g_cm_in(g, g.ra_lo[d], g.ra_hi[d])
         let restr = ent[d] == 1 or g_at_call(g, g.ra_hi[d])
-        for r in 0..tg_npool():
-            if g_reg_ok(g, r, cm, restr):
-                allow[d] = allow[d] | (1 << r)
+        allow[d] = g_allowed_regs(pool, cm, restr)
     let used = lscan_int(g, f, &order, nd, &regs, tg_npool(), &allow, &skip)
     # the check: nothing in a caller-saved register is alive across a call, and r8 and r9
     # hold neither a parameter nor an argument of the call that ends the value

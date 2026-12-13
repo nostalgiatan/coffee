@@ -162,7 +162,6 @@ def write_elf(o: &Obj, a: &Asm) -> Txt:
 # through local symbol 1, and section 8 holds disjoint aligned zero globals.
 # The ordinary ELF layout and all relocation and symbol numbers stay intact.
 def write_elf_sections(o: &Obj, a: &Asm, pools: bool) -> Txt:
-    let out = new_txt()
     # section names
     let sh = new_txt()
     sh.put_byte(0)
@@ -244,60 +243,13 @@ def write_elf_sections(o: &Obj, a: &Asm, pools: bool) -> Txt:
     if nsec > 65000:
         say(f"elf: {nf} functions in one object are too many\n")
         return new_txt()
-    # relocations and symbols
-    # the relocations of each function, offsets from its start; they were recorded in code order
-    let rela = new_txt()
-    let fn_ra: buf<int> = new_buf(int, nf + 1)
-    let fn_rz: buf<int> = new_buf(int, nf + 1)
-    let cur = 0
-    for k in 0..a.nrl:
-        let at = a.rl_at[k]
-        while cur < nf and at >= o.s_def[fn_sym[cur]] + o.s_size[fn_sym[cur]]:
-            cur = cur + 1
-        if cur >= nf or at < o.s_def[fn_sym[cur]]:
-            say(f"elf: a relocation at {at} is in no function\n")
-            return new_txt()
-        if fn_rz[cur] == 0:
-            fn_ra[cur] = rela.n
-        w64(&mut rela, at - o.s_def[fn_sym[cur]])
-        w64(&mut rela, (a.rl_sym[k] << 32) | a.rl_ty[k])
-        w64(&mut rela, a.rl_add[k])
-        fn_rz[cur] = fn_rz[cur] + 24
-    let syms = new_txt()
-    for k in 0..24:
-        syms.put_byte(0)
-    w32(&mut syms, 0)
-    syms.put_byte(3)
-    syms.put_byte(0)
-    w16(&mut syms, 2)
-    w64(&mut syms, 0)
-    w64(&mut syms, 0)
-    for k in 0..o.ns:
-        w32(&mut syms, o.s_name[k])
-        if o.s_def[k] >= 0:
-            if o.s_sec[k] == 8:
-                syms.put_byte(17)
-            else:
-                syms.put_byte(18)
-            # with `--pic` what is not a `c def` is hidden: references to it can be resolved by the
-            # linker even in a shared object
-            if elf_hide and o.s_pub[k] == 0:
-                syms.put_byte(2)
-            else:
-                syms.put_byte(0)
-            if fn_of[k] >= 0:
-                w16(&mut syms, 9 + 2 * fn_of[k])
-                w64(&mut syms, 0)
-            else:
-                w16(&mut syms, o.s_sec[k])
-                w64(&mut syms, o.s_def[k])
-            w64(&mut syms, o.s_size[k])
-        else:
-            syms.put_byte(16)
-            syms.put_byte(0)
-            w16(&mut syms, 0)
-            w64(&mut syms, 0)
-            w64(&mut syms, 0)
+    # Bound the final layout up front. The text sections can each
+    # require 15 padding bytes, followed by four aligned boundaries.
+    let size = 64 + 15 + 3 * 7 + o.ro.n + o.data.n + o.dbg.n
+    size += 24 * (a.nrl + o.ns + 2) + o.names.n + sh.n + 64 * nsec
+    for j in 0..nf:
+        size += 15 + o.s_size[fn_sym[j]]
+    let out = Txt(b=new_buf(int, size), n=0)
     # layout
     for k in 0..64:
         out.put_byte(0)
@@ -316,11 +268,61 @@ def write_elf_sections(o: &Obj, a: &Asm, pools: bool) -> Txt:
     o.dump_data(&mut out)
     pad_to(&mut out, 8)
     let off_rela = out.n
-    out.put_all(&rela)
+    # Write relocations and symbols directly at their final offsets.
+    # the relocations of each function, offsets from its start; they were recorded in code order
+    let fn_ra: buf<int> = new_buf(int, nf + 1)
+    let fn_rz: buf<int> = new_buf(int, nf + 1)
+    let cur = 0
+    for k in 0..a.nrl:
+        let at = a.rl_at[k]
+        while cur < nf and at >= o.s_def[fn_sym[cur]] + o.s_size[fn_sym[cur]]:
+            cur = cur + 1
+        if cur >= nf or at < o.s_def[fn_sym[cur]]:
+            say(f"elf: a relocation at {at} is in no function\n")
+            return new_txt()
+        if fn_rz[cur] == 0:
+            fn_ra[cur] = out.n - off_rela
+        w64(&mut out, at - o.s_def[fn_sym[cur]])
+        w64(&mut out, (a.rl_sym[k] << 32) | a.rl_ty[k])
+        w64(&mut out, a.rl_add[k])
+        fn_rz[cur] = fn_rz[cur] + 24
     let off_dbg = out.n
     out.put_all(&o.dbg)
     let off_sym = out.n
-    out.put_all(&syms)
+    for k in 0..24:
+        out.put_byte(0)
+    w32(&mut out, 0)
+    out.put_byte(3)
+    out.put_byte(0)
+    w16(&mut out, 2)
+    w64(&mut out, 0)
+    w64(&mut out, 0)
+    for k in 0..o.ns:
+        w32(&mut out, o.s_name[k])
+        if o.s_def[k] >= 0:
+            if o.s_sec[k] == 8:
+                out.put_byte(17)
+            else:
+                out.put_byte(18)
+            # with `--pic` what is not a `c def` is hidden: references to it can be resolved by the
+            # linker even in a shared object
+            if elf_hide and o.s_pub[k] == 0:
+                out.put_byte(2)
+            else:
+                out.put_byte(0)
+            if fn_of[k] >= 0:
+                w16(&mut out, 9 + 2 * fn_of[k])
+                w64(&mut out, 0)
+            else:
+                w16(&mut out, o.s_sec[k])
+                w64(&mut out, o.s_def[k])
+            w64(&mut out, o.s_size[k])
+        else:
+            out.put_byte(16)
+            out.put_byte(0)
+            w16(&mut out, 0)
+            w64(&mut out, 0)
+            w64(&mut out, 0)
     let off_str = out.n
     o.dump_str(&mut out)
     let off_shs = out.n
@@ -332,7 +334,7 @@ def write_elf_sections(o: &Obj, a: &Asm, pools: bool) -> Txt:
     shdr(&mut out, n_ro, 1, 2, off_ro, o.ro.n, 0, 0, 16, 0)
     shdr(&mut out, n_rela, 4, 64, off_rela, 0, 5, 1, 8, 24)
     shdr(&mut out, n_note, 1, 0, off_shs, 0, 0, 0, 1, 0)
-    shdr(&mut out, n_sym, 2, 0, off_sym, syms.n, 6, 2, 8, 24)
+    shdr(&mut out, n_sym, 2, 0, off_sym, off_str - off_sym, 6, 2, 8, 24)
     shdr(&mut out, n_str, 3, 0, off_str, o.names.n, 0, 0, 1, 0)
     shdr(&mut out, n_shs, 3, 0, off_shs, sh.n, 0, 0, 1, 0)
     shdr(&mut out, n_data, 1, 3, off_data, o.data.n, 0, 0, 8, 0)

@@ -49,7 +49,10 @@ on top: it applies the relocations for `0x400000` and cuts the image into `PT_LO
 (text, rodata + GOT, data + bss; each starts at the same offset modulo the page size in the file
 and in memory, so the file has no page padding).
 
-The image uses one zeroed buffer of the size computed by layout. After
+The image uses one zeroed buffer of the size computed by layout.
+`build_image` reads the offsets and length once per nonempty file-backed
+section and copies it with checked buffer accesses. [The image test](tests/test_image.cf)
+checks the complete image, including zero padding and BSS. After
 relocation, [pack_segments](src/exe.cf) moves segments toward the start
 in file order, clears alignment gaps and omits memory-only BSS.
 [The packing test](tests/test_pack.cf) compares overlapping moves against a

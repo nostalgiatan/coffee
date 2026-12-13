@@ -6,8 +6,21 @@ def kind_of(src: &str, kind: int) -> int:
     bad = bad + miss_text(src, &t, 0, src)
     return bad
 
+# Compare every byte to the explicit ASCII sets, including punctuation
+# next to each range, NUL and all UTF-8 lead and continuation bytes.
+def check_byte_classes() -> int:
+    for b in 0..256:
+        let digit = b >= '0' and b <= '9'
+        let alpha = (b >= 'A' and b <= 'Z') or (b >= 'a' and b <= 'z') or b == '_'
+        if is_digit(b) != digit or is_alpha(b) != alpha or is_ident(b) != (alpha or digit):
+            return 1
+        let part = alpha or digit or b == '(' or b == '-' or b == '!' or b == '[' or b == '"'
+        if fpart_starts(b) != part:
+            return 1
+    return 0
+
 def main() -> int:
-    let bad = 0
+    let bad = check_byte_classes()
     # operators: longest match wins
     bad = bad + kind_of("+", int(Tk.Plus))
     bad = bad + kind_of("-", int(Tk.Minus))

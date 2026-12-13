@@ -55,6 +55,12 @@ and [typed errors](tests/test_typed_errors.cf).
 
 ## Storage during compilation
 
+Lower uses the [type checker's function index](../types/README.md#top-level-function-lookup)
+and checks the declaration token before using a node. Each function has its
+own table of SSA definitions. Both the variable and block numbers contribute
+to the initial bucket. [Definition tests](tests/test_lower.cf) exercise joins,
+growth, overwrites and high block numbers.
+
 [SSA construction](src/ssa.cf) grows each incoming edge’s argument space
 geometrically. Only `eargn` entries are live. The capacity is local to
 lowering and expires before parameter simplification.
@@ -65,6 +71,17 @@ keeps up to 64 unused ranges and chooses the smallest one that fits.
 The table counts are high-water marks. Read each function through its
 own offsets and lengths, as the [CIR writer](src/cir.cf) does.
 [Storage tests](tests/test_table_memory.cf) check growth, reuse and eviction.
+
+Five loop transforms share [natural loop discovery](src/opt_analysis.cf).
+Only a real latch triggers clearing the membership buffer. The marks are
+valid only on success and for the current graph. [Loop tests](tests/test_opt_loops.cf)
+cover multiple latches, nested loops, two-entry cycles and self-edges.
+
+The x86-64 allocator computes the pool mask once per function, then
+applies clobber and argument constraints to each range. [Mask tests](tests/test_reg_masks.cf)
+compare these sets with the rules for each register. The [ELF writer](src/elf.cf)
+reserves space for sections and alignment and emits relocations and symbols
+directly into the object buffer.
 
 The [static runtime](../rt/README.md) returns large mappings to Linux
 when their buffers are dropped.

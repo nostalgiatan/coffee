@@ -124,6 +124,9 @@ class Typer:
     entry_point: bool
     # bindings of the type parameters of the call or member being checked
     binds: buf<int>
+    # First top-level function node + 1 by module symbol row, 0 when absent.
+    fn_decls: buf<int>
+    has_generic_fns: bool
     cur: int
 
     def err(mut self, tok: int, code: int, want: int, found: int) -> void:
@@ -988,27 +991,31 @@ class Typer:
         let res = self.check_args(t, g, a, n, fty, 0, tok)
         if ck == int(Nk.Name):
             # every type parameter of the function must be fixed by the arguments
-            let tp = self.tparams_of(a, tok)
+            let tp = self.tparams_of(g, a, tok)
             for k in 0..tp:
                 if k < 16 and self.binds[k] < 0:
                     self.err(tok, int(Te.InvalidOperation), 0, 0)
                     break
         return res
 
-    # How many type parameters the top-level function named by `tok` has.
-    def tparams_of(self, a: &Ast, tok: int) -> int:
-        let it = a.child[a.root]
-        while it >= 0:
-            if a.kind[it] == int(Nk.Fn) and a.pa[it] >= 0 and same_tok(a, a.pa[it], tok):
-                let k = 0
-                let c = a.child[it]
-                while c >= 0:
-                    if a.kind[c] == int(Nk.TypeParam):
-                        k = k + 1
-                    c = a.next[c]
-                return k
-            it = a.next[it]
-        return 0
+    # First top-level function of this module with the token's spelling.
+    # Callers needing declaration identity must also compare a.pa[result].
+    def fn_decl(self, g: &Syms, a: &Ast, tok: int) -> int:
+        if tok < 0 or tok >= a.toks.count:
+            return -1
+        let r = g.find_in_module(a, tok, self.cur)
+        if r < 0 or r >= len(self.fn_decls):
+            return -1
+        return self.fn_decls[r] - 1
+
+    # A declared parameter need not occur in the signature.
+    def tparams_of(self, g: &Syms, a: &Ast, tok: int) -> int:
+        if not self.has_generic_fns:
+            return 0
+        let f = self.fn_decl(g, a, tok)
+        if f < 0:
+            return 0
+        return count_params(a, f)
 
     # `Class.name(args)`: a function of the class that takes no `self`.
     def static_call(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, n: int, callee: int, ci: int) -> int:
@@ -1925,7 +1932,20 @@ def new_typer(a: &Ast, g: &Syms, m: int) -> Typer:
     let nodes: buf<int> = new_buf(int, a.count + 1)
     for i in 0..a.count + 1:
         nodes[i] = -1
-    return Typer(rd=Reader(sc=scope_of(a, g, m)), diags=new_tdiags(), node=nodes, ret=0, loops=0, self_class=-1, in_fn=0, propagates=0, handlers=0, entry_point=False, binds=new_buf(int, 16), cur=m)
+    # Use the module's name lookup as a stable key, even if duplicate
+    # declarations made its newest row differ from the first function.
+    let decls = new_buf(int, g.n)
+    let generic = False
+    let it = a.child[a.root]
+    while it >= 0:
+        if a.kind[it] == int(Nk.Fn) and a.pa[it] >= 0:
+            let r = g.find_in_module(a, a.pa[it], m)
+            if r >= 0 and decls[r] == 0:
+                decls[r] = it + 1
+                if not generic and count_params(a, it) > 0:
+                    generic = True
+        it = a.next[it]
+    return Typer(rd=Reader(sc=scope_of(a, g, m)), diags=new_tdiags(), node=nodes, ret=0, loops=0, self_class=-1, in_fn=0, propagates=0, handlers=0, entry_point=False, binds=new_buf(int, 16), fn_decls=decls, has_generic_fns=generic, cur=m)
 
 # Types module `m` (tree `a`) of `g`. `declare_types` must have run on it and on the modules
 # it imports from. The findings are in the result's `diags`.

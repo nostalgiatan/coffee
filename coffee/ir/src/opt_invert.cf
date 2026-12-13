@@ -67,31 +67,8 @@ def invert_loops(f: &mut Fun) -> bool:
         let hterm = f.blast[h]
         if hterm < 0 or f.op[hterm] != int(Op.CondBr):
             continue
-        # the loop: the header and what reaches a jump back to it
-        let nw = 0
-        for q in 0..nb:
-            inl[q] = 0
-        inl[h] = 1
-        for q in pc[h]..pc[h + 1]:
-            let t = pl[q]
-            let y = t
-            while y != h and y != 0 and idom[y] >= 0 and idom[y] != y:
-                y = idom[y]
-            if y == h and inl[t] == 0:
-                inl[t] = 1
-                work[nw] = t
-                nw = nw + 1
-        if nw == 0:
+        if not mark_loop(h, &idom, &pc, &pl, &mut inl, &mut work):
             continue
-        while nw > 0:
-            nw = nw - 1
-            let b = work[nw]
-            for q in pc[b]..pc[b + 1]:
-                let t = pl[q]
-                if inl[t] == 0 and idom[t] >= 0:
-                    inl[t] = 1
-                    work[nw] = t
-                    nw = nw + 1
         # one way stays in the loop, the other leaves it to a block nothing else enters
         let et = f.b[hterm]
         let ef = f.c[hterm]
@@ -329,30 +306,8 @@ def block_order(f: &Fun, ord: &mut buf<int>, rotate: bool) -> void:
         let t = f.blast[h]
         if t < 0 or f.op[t] != int(Op.CondBr):
             continue
-        let nw = 0
-        for q in 0..nb:
-            inl[q] = 0
-        inl[h] = 1
-        for q in pc[h]..pc[h + 1]:
-            let l = pl[q]
-            let x = l
-            while x != h and x != 0 and idom[x] >= 0 and idom[x] != x:
-                x = idom[x]
-            if x == h and inl[l] == 0:
-                inl[l] = 1
-                work[nw] = l
-                nw = nw + 1
-        if nw == 0:
+        if not mark_loop(h, &idom, &pc, &pl, &mut inl, &mut work):
             continue
-        while nw > 0:
-            nw = nw - 1
-            let b = work[nw]
-            for q in pc[b]..pc[b + 1]:
-                let l = pl[q]
-                if inl[l] == 0 and idom[l] >= 0:
-                    inl[l] = 1
-                    work[nw] = l
-                    nw = nw + 1
         # the last block of the loop in the order, and where the header is
         let last = -1
         let at = -1
