@@ -174,6 +174,10 @@ class Reader:
             if a.kind[p] == int(Nk.TypeParam):
                 let r = self.sc.loc.add_tok(a, a.tok[p], int(Sk.TypeParam), -1, -1)
                 self.sc.loc.ty[r] = t.param_ty(k)
+                if a.pa[p] >= 0:
+                    let bound = self.sc.loc.find_tok(a, a.pa[p], 0)
+                    if bound >= 0 and self.sc.loc.kind[bound] == int(Sk.Interface):
+                        self.sc.loc.ty[r] = t.intern(int(Ty.Param), k, self.sc.loc.info[bound] + 1, 0, 0)
                 k = k + 1
             p = a.next[p]
         return mark
@@ -181,6 +185,7 @@ class Reader:
     # The function type of `f` seen from `scope`; a method gets its receiver first.
     def fn_sig(self, t: &Tys, a: &Ast, f: int, class_ty: int) -> int:
         let mark = self.bind_params(t, a, f)
+        let effect = 0
         let items = new_buf(int, 8)
         let count = 0
         let p = a.child[f]
@@ -193,6 +198,8 @@ class Reader:
                     param = t.ref_to(param, True)
                 items[count] = param
                 count = count + 1
+            elif a.kind[p] == int(Nk.Raises):
+                effect = 1
             elif a.kind[p] == int(Nk.SelfParam):
                 # `self` is the class itself (a method borrows it)
                 if count >= len(items):
@@ -210,4 +217,4 @@ class Reader:
         for i in 0..count:
             t.push_arg(items[i])
         self.sc.loc.truncate(mark)
-        return t.intern(int(Ty.Fn), 0, count, ret, start)
+        return t.intern(int(Ty.Fn), effect, count, ret, start)

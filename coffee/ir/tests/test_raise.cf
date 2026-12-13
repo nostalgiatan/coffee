@@ -4,8 +4,14 @@ def main() -> int:
     let m = 0
     # a listener's result is what the function returns
     m = m + expect_exit("class Err of Error:\n    x: int\n\ndef on_err(err: Error) -> int:\n    return err.code\n\n@catch(on_err)\ndef div(a: int, b: int) -> int:\n    if b == 0:\n        raise Error(7, \"zero\")\n    return a // b\n\ndef main() -> int:\n    return div(10, 2) + div(1, 0)\n", 12)
-    # no listener: the process ends with status 1
-    m = m + expect_exit_early("def f(k: int) -> int:\n    if k > 1:\n        raise Error(3, \"too big\")\n    return k\n\ndef main() -> int:\n    return f(5)\n", 1)
+    # Only the entry point can exit on an unhandled raise.
+    let conditional = "def f(k: int) -> int:\n    if k > 1:\n        raise Error(3, \"too big\")\n    return k\n\ndef main() -> int:\n    return f(5)\n"
+    let got = first_error(clone conditional)
+    if got != 113:
+        say(f"FAIL: expected E113, got {got}\n{conditional}\n")
+        m += 1
+    m = m + expect_exit("def on_err(err: Error) -> int:\n    return err.code\n\n@catch(on_err)\n" + conditional, 3)
+    m = m + expect_exit_early("def main() -> int:\n    raise Error(3, \"too big\")\n", 1)
     # owned values are released before the listener answers
     m = m + expect_exit("def on_err(err: Error) -> int:\n    return len(err.note)\n\n@catch(on_err)\ndef f(k: int) -> int:\n    let s = \"abc\" + \"def\"\n    if k > 0:\n        raise Error(1, \"four\")\n    return 0\n\ndef main() -> int:\n    return f(1) + f(0)\n", 4)
     # a void listener

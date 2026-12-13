@@ -367,6 +367,13 @@ class Lower:
     iq_done: int
     # the name of the listener of the function being lowered, -1 for none
     lis: int
+    error_out: int
+    rescue: int
+    rescue_var: int
+    rescue_mark: int
+    pending_v: buf<int>
+    pending_ty: buf<int>
+    pending_n: int
     # the functions declared in the body being lowered: name token, node, and the name they get
     nf_tok: buf<int>
     nf_node: buf<int>
@@ -943,6 +950,9 @@ class Lower:
                 owned = True
             let x = a.pa[p]
             let xt = self.strip_refs(t, self.nd(t, ty, x))
+            let pending = self.pending_n
+            if owned:
+                self.protect(t, g, acc, t.simple(int(Ty.Str)))
             let sp = fspec_of(a, p)
             let fresh = -1
             let v = -1
@@ -999,6 +1009,7 @@ class Lower:
             else:
                 self.unsupported(n)
                 return acc
+            self.pending_n = pending
             if sp.width > 0:
                 let numeric = t.kind[xt] == int(Ty.Int) or t.kind[xt] == int(Ty.Float)
                 let rt = new_txt()
@@ -1232,6 +1243,7 @@ class Lower:
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
         let fv = self.var_read(lv)
+        let pending = self.pending_n
         let vals: buf<int> = new_buf(int, 8)
         let i = 0
         let c = a.child[n]
@@ -1244,12 +1256,14 @@ class Lower:
                 v = self.coerce(t, g, v, at, t.arg(sig, i))
                 if t.kind[t.arg(sig, i)] != int(Ty.Ref) and not (t.kind[t.arg(sig, i)] == int(Ty.Slice) and t.kind[at] == int(Ty.Array)):
                     v = self.consume(t, g, a, c, v, at)
+                    self.protect(t, g, v, at)
             vals[i] = v
             i = i + 1
             c = a.next[c]
+        self.pending_n = pending
         for j in 0..i:
             self.f.arg(vals[j])
-        return self.f.calli(rr, -1, fv)
+        return self.checked_call(t, g, a, sig, rr, fv, True)
 
     # A call of the function declared in this body at slot `slot`.
     def call_nested(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, slot: int) -> int:
@@ -1258,6 +1272,7 @@ class Lower:
         if rr < 0:
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
+        let pending = self.pending_n
         let vals: buf<int> = new_buf(int, 8)
         let i = 0
         let c = a.child[n]
@@ -1270,12 +1285,14 @@ class Lower:
                 v = self.coerce(t, g, v, at, t.arg(sig, i))
                 if t.kind[t.arg(sig, i)] != int(Ty.Ref) and not (t.kind[t.arg(sig, i)] == int(Ty.Slice) and t.kind[at] == int(Ty.Array)):
                     v = self.consume(t, g, a, c, v, at)
+                    self.protect(t, g, v, at)
             vals[i] = v
             i = i + 1
             c = a.next[c]
+        self.pending_n = pending
         for j in 0..i:
             self.f.arg(vals[j])
-        return self.f.call(rr, -1, self.nf_id[slot])
+        return self.checked_call(t, g, a, sig, rr, self.nf_id[slot], False)
 
     def call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let callee = a.pa[n]
@@ -1420,6 +1437,7 @@ class Lower:
         if rr < 0:
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
+        let pending = self.pending_n
         let vals: buf<int> = new_buf(int, 8)
         let i = 0
         let c = a.child[n]
@@ -1436,9 +1454,11 @@ class Lower:
                 v = self.coerce(t, g, v, at, t.arg(sig, i))
                 if t.kind[t.arg(sig, i)] != int(Ty.Ref) and not (t.kind[t.arg(sig, i)] == int(Ty.Slice) and t.kind[at] == int(Ty.Array)) and k != int(Sk.Extern):
                     v = self.consume(t, g, a, c, v, at)
+                    self.protect(t, g, v, at)
             vals[i] = v
             i = i + 1
             c = a.next[c]
+        self.pending_n = pending
         for j in 0..i:
             self.f.arg(vals[j])
         let name = new_txt()
@@ -1453,7 +1473,7 @@ class Lower:
         if k == int(Sk.Extern):
             self.note_c(id, sig, variadic)
             return self.f.ccall(rr, fixed, id, variadic)
-        return self.f.call(rr, -1, id)
+        return self.checked_call(t, g, a, sig, rr, id, False)
 
     # The arguments the type parameters of the generic function called by `n` (of signature
     # `sig`) stand for, as `Name<A, B>`; -1 when a parameter is not fixed by the call.
@@ -1541,6 +1561,20 @@ class Lower:
         if k == int(Nk.Name):
             let v = self.lookup(a, a.tok[n])
             if v < 0:
+                if t.kind[x] == int(Ty.Fn):
+                    let nf = self.nested_find(a, a.tok[n])
+                    if nf >= 0:
+                        return self.f.fnaddr(self.nf_id[nf])
+                    let row = ty.lookup(a, a.tok[n])
+                    if row >= 0 and ty.rd.sc.loc.kind[row] == int(Sk.Fn):
+                        let fnode = self.fn_node_of(a, ty.rd.sc.loc.tok[row])
+                        if fnode >= 0 and type_param_count(a, fnode) == 0:
+                            let nm = new_txt()
+                            for q in a.toks.start[a.tok[n]]..a.toks.end[a.tok[n]]:
+                                nm.put_byte(a.byte_at(q))
+                            if a.pd[fnode] != 1:
+                                keep_off_runtime(&nm)
+                            return self.f.fnaddr(self.names.intern(&nm))
                 if self.global_row(g, ty, a, a.tok[n]) >= 0 and r >= 0:
                     return self.f.load(r, -1, self.f.fnaddr(self.global_sym(a, a.tok[n])))
                 self.unsupported(n)
@@ -1718,6 +1752,8 @@ class Lower:
             self.dead_block()
         elif k == int(Nk.Raise):
             self.raise_stmt(t, g, ty, a, n)
+        elif k == int(Nk.Try):
+            self.try_stmt(t, g, ty, a, n)
         elif k == int(Nk.Match):
             self.match_stmt(t, g, ty, a, n)
         elif k == int(Nk.Rm):
@@ -1789,6 +1825,8 @@ class Lower:
                 self.unsupported(n)
                 return
             let val = self.sink(t, g, ty, a, a.pb[n], tt)
+            let pending = self.pending_n
+            self.protect(t, g, val, tt)
             let p = -1
             if tk == int(Nk.Member):
                 p = self.field_addr(t, g, ty, a, target)
@@ -1796,6 +1834,7 @@ class Lower:
                 p = self.element_addr(t, g, ty, a, target)
             else:
                 p = self.ex(t, g, ty, a, a.pa[target])
+            self.pending_n = pending
             if needs_drop(t, g, tt):
                 let old = self.f.load(self.rep(t, g, tt), -1, p)
                 if tk == int(Nk.Index) and self.rep(t, g, tt) == int(Rp.Ptr):
@@ -2042,6 +2081,109 @@ class Lower:
 
     # ---- raise ---------------------------------------------------------------
 
+    def protect(self, t: &Tys, g: &Syms, v: int, x: int) -> void:
+        if self.rescue < 0 and self.error_out < 0 and self.lis < 0:
+            return
+        if x >= 0 and not needs_drop(t, g, x):
+            return
+        if self.pending_n >= len(self.pending_v):
+            self.pending_v = buf_resize(self.pending_v, self.pending_n * 2)
+            self.pending_ty = buf_resize(self.pending_ty, self.pending_n * 2)
+        self.pending_v[self.pending_n] = v
+        self.pending_ty[self.pending_n] = x
+        self.pending_n += 1
+
+    def checked_call(self, t: &Tys, g: &Syms, a: &Ast, sig: int, rr: int, target: int, indirect: bool) -> int:
+        let slot = -1
+        if t.effect[sig] == 1:
+            slot = self.f.slot(8)
+            self.f.store(slot, self.f.cint(int(Rp.Ptr), 0))
+            self.f.arg(slot)
+        let v = -1
+        if indirect:
+            v = self.f.calli(rr, -1, target)
+        else:
+            v = self.f.call(rr, -1, target)
+        if slot >= 0:
+            let ep = self.f.load(int(Rp.Ptr), -1, slot)
+            let failed = self.new_block()
+            let ok = self.new_block()
+            self.branch(self.f.cmp(int(Pr.Ne), ep, self.f.cint(int(Rp.Ptr), 0)), failed, ok)
+            self.seal(failed)
+            self.f.set_block(failed)
+            let mark = self.tmp_n
+            self.route_error(t, g, a, ep)
+            self.tmp_n = mark
+            self.seal(ok)
+            self.f.set_block(ok)
+        return v
+
+    def route_error(self, t: &Tys, g: &Syms, a: &Ast, ep: int) -> void:
+        self.flush_temps(t, g)
+        let i = self.pending_n
+        while i > 0:
+            i -= 1
+            if self.pending_ty[i] < 0:
+                self.f.free(self.pending_v[i])
+            else:
+                self.drop_value(t, g, self.pending_v[i], self.pending_ty[i])
+        if self.rescue >= 0:
+            self.drop_scope(t, g, a, self.rescue_mark)
+            self.write_var(self.rescue_var, self.f.cur, ep)
+            self.jump(self.rescue)
+            return
+        self.drop_scope(t, g, a, 0)
+        let rr = self.rep(t, g, self.ret_ty)
+        if self.error_out >= 0:
+            self.f.store(self.error_out, ep)
+            if rr == int(Rp.Void):
+                self.f.ret_void()
+            else:
+                self.f.ret_v(self.f.undef(rr))
+        elif self.lis >= 0:
+            self.f.arg(ep)
+            let result = self.f.call(rr, -1, self.lis)
+            if rr == int(Rp.Void):
+                self.ret_unit()
+            else:
+                self.f.ret_v(result)
+        else:
+            self.drop_value(t, g, ep, t.named(self.error_row(g)))
+            self.f.arg(self.f.cint(int(Rp.I64), 1))
+            self.f.ccall(int(Rp.Void), 1, self.rt_exit, 0)
+            self.f.unreachable()
+
+    def try_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
+        let outer = self.rescue
+        let saved_var = self.rescue_var
+        let saved_mark = self.rescue_mark
+        let handler = self.new_block()
+        let join = self.new_block()
+        let ev = self.new_var(a, -1, int(Rp.Ptr), -1)
+        self.rescue = handler
+        self.rescue_mark = self.own_n
+        self.rescue_var = ev
+        self.block(t, g, ty, a, a.pa[n])
+        self.jump(join)
+        self.rescue = outer
+        self.rescue_mark = saved_mark
+        self.rescue_var = saved_var
+        self.seal(handler)
+        self.f.set_block(handler)
+        if self.reachable():
+            let mark = self.sc.n
+            let own_mark = self.own_n
+            self.bind_var(t, g, a, a.pc[n], ty.node[n], self.read_var(ev, handler))
+            self.block(t, g, ty, a, a.pb[n])
+            self.drop_scope(t, g, a, own_mark)
+            self.own_n = own_mark
+            self.sc.truncate(mark)
+            self.jump(join)
+        else:
+            self.f.unreachable()
+        self.seal(join)
+        self.f.set_block(join)
+
     # The row of the builtin class `Error`, -1 when there is none.
     def error_row(self, g: &Syms) -> int:
         for i in 0..g.n:
@@ -2074,8 +2216,6 @@ class Lower:
             keep_off_runtime(&name)
         return self.names.intern(&name)
 
-    # `raise`: in a function with a listener, the listener is called with an `Error` and its
-    # result is what the function returns; otherwise the error is printed and the process ends.
     def raise_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let e = a.pa[n]
         let er = self.error_row(g)
@@ -2092,10 +2232,9 @@ class Lower:
             first = a.child[e]
             if first >= 0:
                 second = a.next[first]
-        if self.lis >= 0:
+        if self.lis >= 0 or self.error_out >= 0 or self.rescue >= 0:
             let ep = -1
             if cr >= 0:
-                ep = self.f.alloc(st_block(t, g, ety))
                 let code = self.f.cint(int(Rp.I64), 0 - 1)
                 if first >= 0 and t.kind[self.nd(t, ty, first)] == int(Ty.Int):
                     code = self.coerce(t, g, self.ex(t, g, ty, a, first), self.nd(t, ty, first), t.int_ty(8, True))
@@ -2110,20 +2249,18 @@ class Lower:
                 else:
                     note = self.str_new(self.f.cint(int(Rp.I64), 0))
                     self.f.store(note, self.f.cint(int(Rp.I8), 0))
+                ep = self.f.alloc(st_block(t, g, ety))
                 self.f.store(self.f.field(ep, 0), code)
                 self.f.store(self.f.field(ep, 8), note)
                 self.f.store(self.f.field(ep, 16), self.f.cint(int(Rp.Ptr), 0))
             else:
-                ep = self.sink(t, g, ty, a, e, self.nd(t, ty, e))
-            self.flush_temps(t, g)
-            self.drop_scope(t, g, a, 0)
-            self.f.arg(ep)
-            let rr = self.rep(t, g, self.ret_ty)
-            if t.kind[self.ret_ty] == int(Ty.Void):
-                self.f.call(int(Rp.Void), -1, self.lis)
-                self.f.ret_void()
-            else:
-                self.f.ret_v(self.f.call(rr, -1, self.lis))
+                let actual = self.nd(t, ty, e)
+                ep = self.sink(t, g, ty, a, e, actual)
+                if t.kind[actual] == int(Ty.Named) and t.a[actual] != er:
+                    let base = self.clone_value(t, g, ep, ety)
+                    self.drop_value(t, g, ep, actual)
+                    ep = base
+            self.route_error(t, g, a, ep)
             self.dead_block()
             return
         let msg = new_txt()
@@ -2217,7 +2354,9 @@ class Lower:
         let tag = self.variant_index(g, v)
         if not has_payload(t, g, er):
             return self.f.cint(int(Rp.I64), tag)
+        let pending = self.pending_n
         let p = self.f.alloc(st_block(t, g, x))
+        self.protect(t, g, p, -1)
         self.f.store(self.f.field(p, 0), self.f.cint(int(Rp.I64), tag))
         if n != callee:
             self.payload_layout(t, g, x, v)
@@ -2231,9 +2370,11 @@ class Lower:
             let i = 0
             while c >= 0 and i < cnt:
                 let val = self.sink(t, g, ty, a, c, tys[i])
+                self.protect(t, g, val, tys[i])
                 self.f.store(self.f.field(p, offs[i]), val)
                 i = i + 1
                 c = a.next[c]
+        self.pending_n = pending
         return p
 
     # The number a literal pattern `p` stands for, with a leading minus; `ok` is 0 when it is not one.
@@ -2927,7 +3068,11 @@ class Lower:
         if t.kind[x] != int(Ty.Named) or g.kind[t.a[x]] != int(Sk.Class):
             self.unsupported(n)
             return self.f.undef(int(Rp.Ptr))
+        let pending = self.pending_n
         let p = self.f.alloc(st_block(t, g, x))
+        self.protect(t, g, p, -1)
+        if self.error_row(g) == t.a[x]:
+            self.f.store(self.f.field(p, 16), self.f.cint(int(Rp.Ptr), 0))
         let fi = a.child[n]
         while fi >= 0:
             let off = self.find_field(t, g, a, x, a.tok[fi])
@@ -2936,8 +3081,10 @@ class Lower:
                 return p
             let ft = self.fty
             let v = self.sink(t, g, ty, a, a.pa[fi], ft)
+            self.protect(t, g, v, ft)
             self.f.store(self.f.field(p, off), v)
             fi = a.next[fi]
+        self.pending_n = pending
         return p
 
     def tuple_lit(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
@@ -2946,14 +3093,17 @@ class Lower:
         if r < 0 or t.kind[x] != int(Ty.Tuple):
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
+        let pending = self.pending_n
         let agg = self.f.undef(r)
         let c = a.child[n]
         let i = 0
         while c >= 0:
             let v = self.sink(t, g, ty, a, c, t.arg(x, i))
+            self.protect(t, g, v, t.arg(x, i))
             agg = self.f.insert(agg, v, i)
             i = i + 1
             c = a.next[c]
+        self.pending_n = pending
         return agg
 
     def array_lit(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
@@ -2962,14 +3112,18 @@ class Lower:
             self.unsupported(n)
             return self.f.undef(int(Rp.Ptr))
         let size = st_size(t, g, t.a[x])
+        let pending = self.pending_n
         let p = self.f.alloc(size * t.b[x])
+        self.protect(t, g, p, -1)
         let c = a.child[n]
         let i = 0
         while c >= 0:
             let v = self.sink(t, g, ty, a, c, t.a[x])
+            self.protect(t, g, v, t.a[x])
             self.f.store(self.f.index(p, self.f.cint(int(Rp.I64), i), size), v)
             i = i + 1
             c = a.next[c]
+        self.pending_n = pending
         return p
 
     # `a.b`: a field of a class, or an element of a tuple.
@@ -3124,6 +3278,7 @@ class Lower:
         if rr < 0:
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
+        let pending = self.pending_n
         let vals: buf<int> = new_buf(int, 8)
         let i = 0
         if first == 1:
@@ -3138,9 +3293,11 @@ class Lower:
                 v = self.coerce(t, g, v, self.nd(t, ty, c), t.arg(sig, i))
                 if t.kind[t.arg(sig, i)] != int(Ty.Ref):
                     v = self.consume(t, g, a, c, v, self.nd(t, ty, c))
+                    self.protect(t, g, v, self.nd(t, ty, c))
             vals[i] = v
             i = i + 1
             c = a.next[c]
+        self.pending_n = pending
         for j in 0..i:
             self.f.arg(vals[j])
         let mid = self.method_name(g, a, row, a.tok[callee])
@@ -3157,7 +3314,7 @@ class Lower:
             self.names.put(&base, mid)
             mid = self.inst_name(&base, ot)
             self.want_instance(mn, ot, row)
-        return self.f.call(rr, -1, mid)
+        return self.checked_call(t, g, a, sig, rr, mid, False)
 
     # ---- ownership -----------------------------------------------------------
 
@@ -3170,7 +3327,7 @@ class Lower:
         let x = self.nd(t, ty, n)
         let k = a.kind[n]
         let owned_unary = k == int(Nk.Unary) and (a.pc[n] == int(Tk.KwClone) or a.pc[n] == int(Tk.KwTake))
-        if needs_drop(t, g, x) and (k == int(Nk.Call) or k == int(Nk.StructLit) or k == int(Nk.Array) or k == int(Nk.Binary) or owned_unary):
+        if needs_drop(t, g, x) and (k == int(Nk.Call) or k == int(Nk.StructLit) or k == int(Nk.Array) or k == int(Nk.Binary) or k == int(Nk.FStr) or owned_unary):
             if self.tmp_n >= len(self.tmp_v):
                 self.tmp_v = buf_resize(self.tmp_v, (self.tmp_n + 1) * 2)
                 self.tmp_ty = buf_resize(self.tmp_ty, (self.tmp_n + 1) * 2)
@@ -3613,6 +3770,9 @@ class Lower:
         self.own_n = 0
         self.ret_ty = t.c[sig]
         self.lis = -1
+        self.error_out = -1
+        self.rescue = -1
+        self.pending_n = 0
         let lp = a.child[fn_node]
         while lp >= 0:
             if a.kind[lp] == int(Nk.Listener):
@@ -3649,6 +3809,8 @@ class Lower:
                 self.no_own = 0
                 i = i + 1
             p = a.next[p]
+        if t.effect[sig] == 1:
+            self.error_out = self.f.param(entry, int(Rp.Ptr), 0)
         self.main_fn = False
         if cls < 0 and self.pnm < 0 and self.penv < 0 and a.pa[fn_node] >= 0 and tok_is(a, a.pa[fn_node], "main"):
             self.main_fn = True
@@ -3788,4 +3950,4 @@ def new_lower() -> Lower:
     return lw
 
 def make_lower() -> Lower:
-    return Lower { f: new_fun("", 0), rs: new_reps(), names: new_names(), nstr: 0, cd_name: new_buf(int, 8), cd_sig: new_buf(int, 8), cd_var: new_buf(int, 8), cd_n: 0, sc: new_syms(), v_rep: new_buf(int, 16), v_ty: new_buf(int, 16), v_slot: new_buf(int, 16), dv_fn: new_buf(int, 16), dv_tid: new_buf(int, 16), dv_slot: new_buf(int, 16), dv_par: new_buf(int, 16), dv_nm: new_buf(int, 16), dv_names: new_txt(), dv_n: 0, in_params: False, v_flag: new_buf(int, 16), tmp_v: new_buf(int, 8), tmp_ty: new_buf(int, 8), tmp_n: 0, no_own: 0, own_st: new_buf(int, 16), own_n: 0, ld: new_buf(int, 8), glue_ty: new_buf(int, 8), glue_kind: new_buf(int, 8), glue_n: 0, glue_done: 0, lay_ty: new_buf(int, 8), lay_off: new_buf(int, 8), lay_n: 0, addr: new_names(), scanned: 0, fty: 0, rt_exit: 0, rt_calloc: 0, rt_strlen: 0, rt_malloc: 0, main_fn: False, rt_free: 0, rt_strdup: 0, rt_memcpy: 0, rt_strcmp: 0, rt_write: 0, or_mark: -1, opt: 1, mc: new_gen(), sbytes: new_txt(), mc_err: 0, ver_err: 0, lib: new_lib(), cur_id: -1, fc_gn: -1, ch_len: new_buf(int, 8), ch_at: new_buf(int, 64), fl_len: new_buf(int, 8), fl_from: new_buf(int, 8), fl_pool: new_buf(int, 16), fl_n: 0, penv: -1, ue: new_buf(int, 16), iq_node: new_buf(int, 8), iq_env: new_buf(int, 8), iq_cls: new_buf(int, 8), iq_nm: new_buf(int, 8), nf_tok: new_buf(int, 8), nf_node: new_buf(int, 8), nf_id: new_buf(int, 8), nf_n: 0, pnm: -1, tag: new_txt(), uses_rt: False, ext_mode: False, ext_slot: new_buf(int, 16), gl_name: new_buf(int, 8), gl_size: new_buf(int, 8), gl_n: 0, tailb: -1, tailm: -1, retx: -1, iq_n: 0, iq_done: 0, lis: -1, nv: 0, dk: new_buf(int, 64), dv: new_buf(int, 64), dn: 0, sealed: new_buf(int, 16), inc_head: new_buf(int, 16), inc_var: new_buf(int, 16), inc_par: new_buf(int, 16), inc_next: new_buf(int, 16), inc_n: 0, pe_head: new_buf(int, 16), pe_next: new_buf(int, 16), lc: new_buf(int, 8), lb: new_buf(int, 8), nloops: 0, ret_ty: 0, bad: 0, bad_node: -1 }
+    return Lower { f: new_fun("", 0), rs: new_reps(), names: new_names(), nstr: 0, cd_name: new_buf(int, 8), cd_sig: new_buf(int, 8), cd_var: new_buf(int, 8), cd_n: 0, sc: new_syms(), v_rep: new_buf(int, 16), v_ty: new_buf(int, 16), v_slot: new_buf(int, 16), dv_fn: new_buf(int, 16), dv_tid: new_buf(int, 16), dv_slot: new_buf(int, 16), dv_par: new_buf(int, 16), dv_nm: new_buf(int, 16), dv_names: new_txt(), dv_n: 0, in_params: False, v_flag: new_buf(int, 16), tmp_v: new_buf(int, 8), tmp_ty: new_buf(int, 8), tmp_n: 0, no_own: 0, own_st: new_buf(int, 16), own_n: 0, ld: new_buf(int, 8), glue_ty: new_buf(int, 8), glue_kind: new_buf(int, 8), glue_n: 0, glue_done: 0, lay_ty: new_buf(int, 8), lay_off: new_buf(int, 8), lay_n: 0, addr: new_names(), scanned: 0, fty: 0, rt_exit: 0, rt_calloc: 0, rt_strlen: 0, rt_malloc: 0, main_fn: False, rt_free: 0, rt_strdup: 0, rt_memcpy: 0, rt_strcmp: 0, rt_write: 0, or_mark: -1, opt: 1, mc: new_gen(), sbytes: new_txt(), mc_err: 0, ver_err: 0, lib: new_lib(), cur_id: -1, fc_gn: -1, ch_len: new_buf(int, 8), ch_at: new_buf(int, 64), fl_len: new_buf(int, 8), fl_from: new_buf(int, 8), fl_pool: new_buf(int, 16), fl_n: 0, penv: -1, ue: new_buf(int, 16), iq_node: new_buf(int, 8), iq_env: new_buf(int, 8), iq_cls: new_buf(int, 8), iq_nm: new_buf(int, 8), nf_tok: new_buf(int, 8), nf_node: new_buf(int, 8), nf_id: new_buf(int, 8), nf_n: 0, pnm: -1, tag: new_txt(), uses_rt: False, ext_mode: False, ext_slot: new_buf(int, 16), gl_name: new_buf(int, 8), gl_size: new_buf(int, 8), gl_n: 0, tailb: -1, tailm: -1, retx: -1, iq_n: 0, iq_done: 0, lis: -1, error_out: -1, rescue: -1, rescue_var: -1, rescue_mark: 0, pending_v: new_buf(int, 8), pending_ty: new_buf(int, 8), pending_n: 0, nv: 0, dk: new_buf(int, 64), dv: new_buf(int, 64), dn: 0, sealed: new_buf(int, 16), inc_head: new_buf(int, 16), inc_var: new_buf(int, 16), inc_par: new_buf(int, 16), inc_next: new_buf(int, 16), inc_n: 0, pe_head: new_buf(int, 16), pe_next: new_buf(int, 16), lc: new_buf(int, 8), lb: new_buf(int, 8), nloops: 0, ret_ty: 0, bad: 0, bad_node: -1 }

@@ -55,7 +55,21 @@ reports nothing, so one mistake gives one message.
   the first parameter (`self`) and checks the rest.
 - A function returning `void` has no value: using it as an operand, an initializer or an
   argument is an error.
-- Struct literals give each field of the class and its ancestors exactly once.
+- Struct literals give each field of the class and its ancestors exactly once. The built-in
+  `Error` literal permits an omitted `e` field and initializes it to a null pointer.
+- `def f<T: Sized>(x: T)` accepts a type whose instance methods satisfy the interface.
+  Method parameters after `self`, return type and error effect must match after substitution.
+  The compiler specializes calls using the concrete receiver. An interface is only a bound.
+
+## Fallible functions
+
+The `raises Error` effect participates in function type identity and generic substitution.
+Inside a `try` block or a function with `@catch`, the closest handler receives the error.
+Otherwise a fallible call requires both a trailing `?` and a caller declaring `raises Error`.
+Unhandled calls and unhandled `raise` statements produce E113. Only a direct `raise` in
+the entry point can terminate the process without a handler. E114 flags invalid declarations,
+non-Error catch types and `?` on an infallible call. The hidden error parameter is internal
+to Coffee and is forbidden on `c def` exports.
 
 ## Statements
 

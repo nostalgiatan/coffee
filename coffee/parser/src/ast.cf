@@ -7,10 +7,13 @@
 #
 #   Program   child=items
 #   Use       a=module token  b=alias token  c=1 when `of c`  child=Name symbols (Star for `*`)
-#   Fn        a=name token  b=return TypeRef  c=body Block  d=1 for `c def`  child=TypeParam/Param/Listener
+#   Fn        a=name token  b=return TypeRef  c=body Block  d=1 for `c def`  child=TypeParam/Param/Listener/Raises
+#             interface signatures have c=-1, d=0 and start with SelfParam
+#   Raises    tok=error type name in `raises Error`
 #   Param     tok=name  a=TypeRef  d=1 for `mut x: T`    SelfParam  tok=`self`
-#   TypeParam tok=name                       Listener   tok=handler in `@catch(handler)`, a=local declaration token after resolution
-#   Class     a=name token  b=parent token  c=1 when packed  child=TypeParam/Field/Fn
+#   TypeParam tok=name  a=constraint name token in `T: Sized` or -1
+#   Listener  tok=handler in `@catch(handler)`, a=local declaration token after resolution
+#   Class     a=name token  b=parent token  c=1 when packed  d=1 for interface  child=TypeParam/Field/Fn (interface: Fn only)
 #   Field     tok=name  a=TypeRef  b=bit-width token
 #   Enum      a=name token  child=Variant     Variant  tok=name  child=VField (a=TypeRef b=name token)
 #   TypeRef   the tokens tok..end spell the type
@@ -18,6 +21,7 @@
 #   Let       a=name token  b=TypeRef  c=init expr
 #   Assign    a=target  b=value          Return/Raise/Rm/Clean/ExprStmt  a=expr (Rm and Clean: more targets are the children)
 #   If        a=cond  b=then Block  c=else Block or If (an `elif`)
+#   Try       a=try Block  b=except Block  c=binding token  d=error type token
 #   While     a=cond  b=Block            For  a=variable token  b=iterable  c=Block
 #   Match     a=scrutinee  child=Arm     Arm  a=pattern  b=body Block
 #   TypeAlias a=name token  b=TypeRef (`type Handle: object`)
@@ -28,7 +32,7 @@
 #   Int, Float, Str, Char   tok=literal      Bool  tok=True/False      Name  tok=identifier
 #   Binary    a=left  b=right  c=operator token kind  d=operator token
 #   Unary     a=operand  c=operator token kind (`mut` uses Amp)  d=1 for `mut`
-#   Call      a=callee  child=arguments        Index  a=object  b=index
+#   Call      a=callee  child=arguments  d=1 for `f()?`     Index  a=object  b=index
 #   Cast      a=expr  b=TypeRef (`x as T`)
 #   Member    a=object  tok=field name token  d=1 for `Type::name`   Range  a=from  b=to
 #   StructLit a=type name expr  child=FieldInit (tok=name  a=value)
@@ -85,6 +89,8 @@ enum Nk:
     TypeAlias
     Error
     FPart
+    Raises
+    Try
 
 # Parse error codes, the `a` payload of an Error node and the code in the error table.
 enum Ec:

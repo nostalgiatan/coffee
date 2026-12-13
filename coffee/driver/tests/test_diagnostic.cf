@@ -1,0 +1,109 @@
+use * in typer
+use * in diag_source
+use * in cstr
+use * in files
+use * in flat
+
+def diag_expect(ok: bool, label: str, got: &Txt) -> int:
+    if ok:
+        return 0
+    say(f"MISS {label}\n{txt_str(got)}\n")
+    return 1
+
+def diag_parse(src: Txt) -> Ast:
+    let fl = new_flat()
+    fl.flatten(&src, &txt_of("."), &txt_of("entry.cf"))
+    set_line_map(&fl.seg_line, &fl.seg_src, &fl.seg_unit, fl.nseg, &fl.units, fl.lines, &new_txt())
+    let reader = def(path: &Txt) -> Txt:
+        return read_file(path)
+    set_diag_files(src, reader)
+    let b = new_buf(int, fl.out.n + 1)
+    for i in 0..fl.out.n:
+        b[i] = fl.out.b[i]
+    return parse_bytes(b, fl.out.n)
+
+def diag_type(src: &str, code: int, want: &str) -> int:
+    let a = diag_parse(txt_of(src))
+    let t = new_tys()
+    let g = new_globals()
+    let m = declare_module(&g, &a, "t")
+    declare_types(&t, &g, &a, m)
+    let ty = check_types(&t, &g, &a, m)
+    if a.err_count > 0 or ty.diags.n != 1 or te_number(ty.diags.code[0]) != code:
+        say(f"MISS expected E{code}, got {a.err_count} parse errors and {ty.diags.n} type findings\n")
+        return 1
+    let msg = f"type finding E{code}"
+    let got = diagnostic_report(&a, ty.diags.tok[0], "  ", &msg, "\n")
+    let misses = diag_expect(find_in(&got, 0, got.n, want) == 0, msg, &got)
+    if code == 113:
+        misses += diag_expect(find_in(&got, 0, got.n, "except Error as err:") >= 0 and find_in(&got, 0, got.n, "@catch") >= 0 and find_in(&got, 0, got.n, "append '?'") >= 0, "handle or propagate", &got)
+    if code == 114:
+        misses += diag_expect(find_in(&got, 0, got.n, "only after a throwing call") >= 0 and find_in(&got, 0, got.n, "off main") >= 0, "invalid propagation", &got)
+    return misses
+
+def diag_scope(src: &str, want: &str) -> int:
+    let a = diag_parse(txt_of(src))
+    let g = new_globals()
+    let mod = declare_module(&g, &a, "t")
+    let sc = check(&a, &g, mod)
+    for k in 0..sc.diags.n:
+        if sc_number(sc.diags.code[k]) == 200:
+            let got = diagnostic_report(&a, sc.diags.tok[k], "  ", "scope error E200", "\n")
+            return diag_expect(find_in(&got, 0, got.n, want) == 0, "mapped name", &got)
+    say("MISS expected undefined name\n")
+    return 1
+
+def diag_layout() -> int:
+    let a = diag_parse(txt_of("def main() -> int\r\n    return 1\r\n"))
+    if a.err_count < 1 or a.err_code[0] != int(Ec.ExpectedColon):
+        return 1
+    let got = diagnostic_report(&a, a.err_tok[0], "  ", "parse error 3", "\n")
+    let m = diag_expect(got.is("entry.cf:1: parse error 3\n  | def main() -> int\n  |                  ^ column 18\n  help: expected ':'. Add it before the block.\n"), "CRLF", &got)
+    got = diagnostic_report(&a, 0, "", "unsupported", ", near '")
+    m += diag_expect(got.is("entry.cf:1: unsupported, near '"), "unfinished header", &got)
+    got = diagnostic_report(&a, 0, "  ", "ownership finding E301", "\n")
+    m += diag_expect(has_line(&got, &txt_of("entry.cf:1: ownership finding E301")) and find_in(&got, 0, got.n, "after the last use") > 0, "ownership header and help", &got)
+    got = diagnostic_report(&a, -1, "  ", "parse error 2", "\n")
+    m += diag_expect(got.is("  parse error 2\n"), "missing token", &got)
+    got = diagnostic_report(&a, a.toks.count - 1, "  ", "parse error 2", "\n")
+    m += diag_expect(got.is("  parse error 2 at line 4\n"), "unmapped EOF", &got)
+    set_diag_source(False)
+    got = diagnostic_report(&a, 0, "  ", "scope error E200", "\n")
+    m += diag_expect(got.is("  scope error E200 at line 1\n"), "library formatting", &got)
+    set_diag_source(True)
+    got = diagnostic_report(&a, 0, "", "parse error 2", "\n")
+    m += diag_expect(got.is("entry.cf:1: parse error 2\n  | def main() -> int\n  | ^ flattened column 1\n"), "missing source", &got)
+    set_diag_source(False)
+    return m
+
+def diag_display() -> int:
+    let b = txt_of("a\tb")
+    let got = new_txt()
+    put_diag_line(&got, &b.b, 0, b.n, 2, False)
+    let m = diag_expect(got.is("  | a\tb\n  |  \t^ column 3\n"), "tab", &got)
+    got.clear()
+    b.clear()
+    for i in 0..300:
+        b.put_byte(97)
+    put_diag_line(&got, &b.b, 0, b.n, 150, False)
+    m += diag_expect(got.n < 340 and find_in(&got, 0, got.n, "  | ...aaa") == 0 and find_in(&got, 0, got.n, "aaa...\n") > 0 and find_in(&got, 0, got.n, "^ column 151") > 0, "clipped line", &got)
+    got.clear()
+    let a = parse("x() + missing + y()")
+    let matched = put_original_line(&got, &txt_of("p.x() + missing + p.y()"), 1, &a, 0, a.size, 6)
+    m += diag_expect(not matched and got.n == 0, "ambiguous rewrite", &got)
+    return m
+
+def main() -> int:
+    let m = diag_type("def risk() -> int raises Error:\n    return 1\ndef main() -> int:\n    return risk()", 113, "entry.cf:4: type finding E113\n  |     return risk()\n  |            ^ column 12\n  help: unhandled call")
+    m += diag_type("def easy() -> int:\n    return 1\ndef main() -> int:\n    return easy()?\n", 114, "entry.cf:4: type finding E114\n  |     return easy()?\n  |            ^ column 12\n  help: invalid error declaration or propagation")
+    m += diag_type("def main() -> int raises Error:\n    return 0\n", 114, "entry.cf:1: type finding E114\n  | def main() -> int raises Error:\n  |                          ^ column 26\n")
+    write_file(&txt_of("part.cf"), &txt_of("\ndef value() -> int:\n    return missing\n"))
+    m += diag_scope("use * in part\ndef main() -> int:\n    return value()\n", "./part.cf:3: scope error E200\n  |     return missing\n  |            ^ column 12\n  help: undefined name")
+    write_file(&txt_of("part.cf"), &txt_of("def value() -> int:\n    return 1\n"))
+    m += diag_scope("use part as p\ndef main() -> int:\n    return p.value() + missing\n", "entry.cf:3: scope error E200\n  |     return p.value() + missing\n  |                        ^ column 24\n")
+    write_file(&txt_of("part.cf"), &txt_of("def value() -> int raises Error:\n    return 1\n"))
+    m += diag_type("use part as p\ndef main() -> int:\n    return p.value()\n", 113, "entry.cf:3: type finding E113\n  |     return p.value()\n  |            ^ column 12\n")
+    m += diag_scope("def main() -> int:\n    return len(\"字\") + missing\n", "entry.cf:2: scope error E200\n  |     return len(\"字\") + missing\n  |                        ^ column 25\n")
+    m += diag_layout()
+    m += diag_display()
+    return m

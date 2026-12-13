@@ -68,6 +68,60 @@ def known_low_zero(f: &Fun, idom: &buf<int>, npred: &buf<int>, pred1: &buf<int>,
         y = idom[y]
     return False
 
+# Block b has just one incoming edge. On the true edge of x == k (or false
+# edge of x != k), remember k for x until we leave b's dominator subtree.
+# Store constant ids plus one so zero means unknown. Never forward x itself:
+# its definition can also reach the other arm.
+def enter_equality(f: &Fun, b: int, pb: int, facts: &buf<int>) -> int:
+    let t = f.blast[pb]
+    if t < 0 or f.op[t] != int(Op.CondBr):
+        return -1
+    let c = f.follow(f.a[t])
+    if f.op[c] != int(Op.Cmp):
+        return -1
+    let p = f.aux[c]
+    if not ((p == int(Pr.Eq) and f.eto[f.b[t]] == b) or (p == int(Pr.Ne) and f.eto[f.c[t]] == b)):
+        return -1
+    let x = f.follow(f.a[c])
+    let k = f.follow(f.b[c])
+    if f.is_const(x):
+        let tmp = x
+        x = k
+        k = tmp
+    if not f.is_const(k) or f.rep[x] != f.rep[k] or f.is_const(x) or f.op[x] == int(Op.Undef):
+        return -1
+    if facts[x] != 0:
+        return -1
+    facts[x] = k + 1
+    return x
+
+# Only non-constants need a lookup: new constants can have ids past the
+# original instruction count. Do not speculate about shifts or division.
+def fold_on_edge(f: &Fun, i: int, facts: &buf<int>) -> bool:
+    let o = f.op[i]
+    if not (o == int(Op.Add) or o == int(Op.Sub) or o == int(Op.Mul) or o == int(Op.And) or o == int(Op.Or) or o == int(Op.Xor) or o == int(Op.Cmp)):
+        return False
+    let x = f.follow(f.a[i])
+    let y = f.follow(f.b[i])
+    if not f.is_const(x):
+        x = facts[x] - 1
+    if not f.is_const(y):
+        y = facts[y] - 1
+    if x < 0 or y < 0 or f.rep[x] != f.rep[y]:
+        return False
+    let r = f.rep[x]
+    if o == int(Op.Cmp):
+        let p = f.aux[i]
+        if p < int(Pr.Eq) or p > int(Pr.UGe):
+            return False
+        let result = 0
+        if f.cmp_fold(p, r, f.cval(x), f.cval(y)):
+            result = 1
+        replace_inst(f, i, f.cint(int(Rp.I8), result))
+    else:
+        replace_inst(f, i, f.cint(r, f.fold2(o, r, f.cval(x), f.cval(y))))
+    return True
+
 # A pure instruction that an instruction with the same operation and operands in a dominating
 # block already computed is that one. Then a branch on a condition that a dominating branch has
 # decided (the block is entered by one edge of it) goes one way only: the second bounds check
@@ -111,6 +165,9 @@ def cse_branches(f: &Fun) -> bool:
     let mark: buf<int> = new_buf(int, nb + 1)
     let entered: buf<int> = new_buf(int, nb + 1)
     let stack: buf<int> = new_buf(int, nb + 1)
+    let facts: buf<int> = new_buf(int, f.ni + 1)
+    let bound: buf<int> = new_buf(int, nb + 1)
+    let active = 0
     let ka: buf<int> = new_buf(int, 4)
     let kb: buf<int> = new_buf(int, 4)
     # the scalar loads whose value is still the memory's at the end of a block (no store or call since): up to 8 each, handed
@@ -122,6 +179,9 @@ def cse_branches(f: &Fun) -> bool:
     while sp > 0:
         let b = stack[sp - 1]
         if entered[b] == 1:
+            if bound[b] >= 0:
+                facts[bound[b]] = 0
+                active = active - 1
             while nlog > mark[b]:
                 nlog = nlog - 1
                 tab[log[nlog]] = -1
@@ -129,6 +189,11 @@ def cse_branches(f: &Fun) -> bool:
         else:
             entered[b] = 1
             mark[b] = nlog
+            bound[b] = -1
+            if b != 0 and npred[b] == 1:
+                bound[b] = enter_equality(f, b, pred1[b], &facts)
+                if bound[b] >= 0:
+                    active = active + 1
             avn[b] = 0
             if npred[b] == 1 and pred1[b] >= 0 and pred1[b] != b and entered[pred1[b]] == 1:
                 for q in 0..avn[pred1[b]]:
@@ -152,7 +217,9 @@ def cse_branches(f: &Fun) -> bool:
                             avn[b] = avn[b] + 1
                     elif f.op[i] != int(Op.Load) and f.op[i] != int(Op.Br) and f.op[i] != int(Op.CondBr) and f.op[i] != int(Op.Switch) and f.op[i] != int(Op.Slot):
                         avn[b] = 0
-                if pure_op(f.op[i]) and f.fwd[i] < 0:
+                if active > 0 and f.fwd[i] < 0 and fold_on_edge(f, i, &facts):
+                    changed = True
+                elif pure_op(f.op[i]) and f.fwd[i] < 0:
                     operands(f, i, &ka)
                     let h = hmix(hmix(hmix(hmix(hmix(f.op[i], f.rep[i]), ka[0]), ka[1]), ka[2]), f.aux[i]) % cap
                     if h < 0:

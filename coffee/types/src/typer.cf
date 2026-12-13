@@ -109,6 +109,9 @@ class Typer:
     loops: int
     self_class: int
     in_fn: int
+    propagates: bool
+    handlers: int
+    entry_point: bool
     # bindings of the type parameters of the call or member being checked
     binds: buf<int>
     cur: int
@@ -316,7 +319,16 @@ class Typer:
         if k == int(Nk.Unary):
             return self.set(n, self.unary(t, g, a, n, want))
         if k == int(Nk.Call):
-            return self.set(n, self.call(t, g, a, n, want))
+            let result = self.call(t, g, a, n, want)
+            let sig = -1
+            if a.pa[n] >= 0:
+                sig = self.node[a.pa[n]]
+            let throws = sig >= 0 and t.kind[sig] == int(Ty.Fn) and t.effect[sig] == 1
+            if a.pd[n] == 1 and not throws:
+                self.err(a.tok[n], int(Te.InvalidPropagation), 0, 0)
+            elif throws and self.handlers == 0 and (not self.propagates or a.pd[n] != 1):
+                self.err(a.tok[n], int(Te.UnhandledError), 0, 0)
+            return self.set(n, result)
         if k == int(Nk.Member):
             return self.set(n, self.member(t, g, a, n))
         if k == int(Nk.Index):
@@ -514,6 +526,12 @@ class Typer:
 
     # ---- generics ------------------------------------------------------------
 
+    def save_binds(self) -> buf<int>:
+        let saved = new_buf(int, 16)
+        for i in 0..16:
+            saved[i] = self.binds[i]
+        return saved
+
     def reset_binds(self) -> void:
         for i in 0..16:
             self.binds[i] = -1
@@ -534,15 +552,56 @@ class Typer:
                 return self.has_param(t, t.c[ty])
         return False
 
+    def satisfies(self, t: &Tys, g: &Syms, a: &Ast, bound: int, x: int) -> bool:
+        let target = self.strip_refs(t, x)
+        let row = -1
+        if t.kind[target] == int(Ty.Param):
+            row = t.b[target] - 1
+        elif t.kind[target] == int(Ty.Named):
+            row = t.a[target]
+        if row < 0 or (g.kind[row] != int(Sk.Class) and g.kind[row] != int(Sk.Interface)):
+            return False
+        let req = g.member_head(bound) - 1
+        while req >= 0:
+            if g.kind[req] == int(Sk.Method):
+                let actual = member_of(g, a, row, g.tok[req], int(Sk.Method))
+                if actual < 0 or g.ty[actual] < 0 or g.ty[req] < 0:
+                    return False
+                let sig = subst_env(t, g.ty[actual], target)
+                let want = g.ty[req]
+                if t.count_of(sig) != t.count_of(want) or t.c[sig] != t.c[want] or t.effect[sig] != t.effect[want]:
+                    return False
+                if not self.instance_method(a, g.tok[actual]):
+                    return False
+                for i in 1..t.count_of(sig):
+                    if t.arg(want, i) != t.arg(sig, i):
+                        return False
+            req = g.member_next(req) - 1
+        return True
+
+    def instance_method(self, a: &Ast, tok: int) -> bool:
+        let it = a.child[a.root]
+        while it >= 0:
+            if a.kind[it] == int(Nk.Class) and a.tok[it] <= tok and tok < a.end[it]:
+                let m = a.child[it]
+                while m >= 0:
+                    if a.kind[m] == int(Nk.Fn) and a.pa[m] == tok:
+                        return a.child[m] >= 0 and a.kind[a.child[m]] == int(Nk.SelfParam)
+                    m = a.next[m]
+            it = a.next[it]
+        return False
+
     # Matches parameter type `p` (which may name type parameters) against argument type `x`,
     # recording what each type parameter stands for.
-    def bind(self, t: &Tys, g: &Syms, p: int, x: int) -> bool:
+    def bind(self, t: &Tys, g: &Syms, a: &Ast, p: int, x: int) -> bool:
         if t.is_error(x) or t.is_error(p):
             return True
         let pk = t.kind[p]
         if not self.has_param(t, p):
             return self.fits(t, g, x, p)
         if pk == int(Ty.Param):
+            if t.b[p] > 0 and not self.satisfies(t, g, a, t.b[p] - 1, x):
+                return False
             let k = t.a[p]
             if k >= 16:
                 return True
@@ -554,19 +613,23 @@ class Typer:
         if pk == int(Ty.Slice) and xk == int(Ty.Ref):
             let target = t.a[x]
             if t.kind[target] == int(Ty.Buf) or t.kind[target] == int(Ty.Array):
-                return self.bind(t, g, t.a[p], t.a[target])
+                return self.bind(t, g, a, t.a[p], t.a[target])
         if pk != xk:
             return False
         if pk == int(Ty.Ref) or pk == int(Ty.Slice) or pk == int(Ty.Buf) or pk == int(Ty.Array):
-            return self.bind(t, g, t.a[p], t.a[x])
+            if pk == int(Ty.Ref) and t.b[p] > t.b[x]:
+                return False
+            return self.bind(t, g, a, t.a[p], t.a[x])
         if pk == int(Ty.Tuple) or pk == int(Ty.Named) or pk == int(Ty.Fn):
+            if pk == int(Ty.Fn) and t.effect[p] != t.effect[x]:
+                return False
             if t.count_of(p) != t.count_of(x):
                 return False
             for i in 0..t.count_of(p):
-                if not self.bind(t, g, t.arg(p, i), t.arg(x, i)):
+                if not self.bind(t, g, a, t.arg(p, i), t.arg(x, i)):
                     return False
             if pk == int(Ty.Fn):
-                return self.bind(t, g, t.c[p], t.c[x])
+                return self.bind(t, g, a, t.c[p], t.c[x])
             return True
         return False
 
@@ -597,7 +660,7 @@ class Typer:
         if k == int(Ty.Tuple):
             return t.intern(int(Ty.Tuple), 0, count, 0, start)
         if k == int(Ty.Fn):
-            return t.intern(int(Ty.Fn), 0, count, self.subst(t, t.c[ty]), start)
+            return t.intern(int(Ty.Fn), t.effect[ty], count, self.subst(t, t.c[ty]), start)
         return t.intern(int(Ty.Named), t.a[ty], 0, count, start)
 
     # For a value of class type `ty`: binds the class's type parameters to its type arguments.
@@ -743,12 +806,20 @@ class Typer:
             return self.subst(t, t.c[fty])
         let i = 0
         c = a.child[n]
+        let generic = self.has_param(t, fty)
         while c >= 0:
             let p = t.arg(fty, skip + i)
             if self.has_param(t, p):
+                let saved = self.save_binds()
                 let x = self.value(t, g, a, c, -1)
-                if not self.bind(t, g, p, x):
+                self.binds = saved
+                if not self.bind(t, g, a, p, x):
                     self.err(a.tok[c], int(Te.Mismatch), self.subst(t, p), x)
+            elif generic:
+                let saved = self.save_binds()
+                self.borrow_argument(t, a, c, p, t.c[fty])
+                self.expect(t, g, a, c, p)
+                self.binds = saved
             else:
                 self.borrow_argument(t, a, c, p, t.c[fty])
                 self.expect(t, g, a, c, p)
@@ -938,6 +1009,8 @@ class Typer:
             self.err(tok, int(Te.NotCallable), 0, fty)
             return 0
         let ot = self.strip_refs(t, self.value(t, g, a, o, -1))
+        if t.kind[ot] == int(Ty.Param) and t.b[ot] > 0:
+            ot = t.named(t.b[ot] - 1)
         if t.kind[ot] == int(Ty.Error) or t.kind[ot] == int(Ty.Object):
             self.args_untyped(t, g, a, n)
             return 0
@@ -1154,7 +1227,7 @@ class Typer:
                 self.value(t, g, a, a.pa[f], -1)
             elif self.has_param(t, g.ty[fr]):
                 let x = self.value(t, g, a, a.pa[f], -1)
-                if not self.bind(t, g, g.ty[fr], x):
+                if not self.bind(t, g, a, g.ty[fr], x):
                     self.err(a.tok[f], int(Te.Mismatch), self.subst(t, g.ty[fr]), x)
             else:
                 self.expect(t, g, a, a.pa[f], g.ty[fr])
@@ -1198,12 +1271,30 @@ class Typer:
     # method (its `self`), -1 otherwise.
     def function(self, t: &Tys, g: &Syms, a: &Ast, f: int, class_ty: int) -> int:
         let fty = self.rd.fn_sig(t, a, f, class_ty)
+        let saved_handlers = self.handlers
+        let saved_propagates = self.propagates
+        self.handlers = 0
+        self.propagates = t.effect[fty] == 1
+        let attr = a.child[f]
+        while attr >= 0:
+            if a.kind[attr] == int(Nk.Listener):
+                self.handlers = 1
+            if a.kind[attr] == int(Nk.Raises):
+                if not tok_is(a, a.tok[attr], "Error") or a.pd[f] == 1 or (class_ty < 0 and a.pa[f] >= 0 and tok_is(a, a.pa[f], "main")):
+                    self.err(a.tok[attr], int(Te.InvalidPropagation), 0, 0)
+            attr = a.next[attr]
+        if self.handlers > 0 and self.propagates:
+            self.err(a.tok[f], int(Te.InvalidPropagation), 0, 0)
         if a.pc[f] < 0:
+            self.handlers = saved_handlers
+            self.propagates = saved_propagates
             return fty
         self.check_listeners(t, g, a, f, t.c[fty])
         let saved_ret = self.ret
         let saved_loops = self.loops
         let saved_in = self.in_fn
+        let saved_entry = self.entry_point
+        self.entry_point = saved_in == 0 and class_ty < 0 and a.pa[f] >= 0 and tok_is(a, a.pa[f], "main")
         let mark = self.rd.sc.loc.n
         self.rd.bind_params(t, a, f)
         let i = 0
@@ -1239,6 +1330,9 @@ class Typer:
         self.ret = saved_ret
         self.loops = saved_loops
         self.in_fn = saved_in
+        self.entry_point = saved_entry
+        self.handlers = saved_handlers
+        self.propagates = saved_propagates
         return fty
 
     def block(self, t: &Tys, g: &Syms, a: &Ast, b: int) -> void:
@@ -1287,6 +1381,23 @@ class Typer:
             return
         self.expect(t, g, a, c, t.simple(int(Ty.Bool)))
 
+    def error_constructor(self, t: &Tys, g: &Syms, a: &Ast, n: int, er: int) -> bool:
+        if n < 0 or a.kind[n] != int(Nk.Call) or a.pa[n] < 0 or a.kind[a.pa[n]] != int(Nk.Name):
+            return False
+        let r = self.lookup(a, a.tok[a.pa[n]])
+        if r < 0 or self.rd.sc.loc.kind[r] != int(Sk.Class):
+            return False
+        let row = self.rd.sc.loc.info[r]
+        if row != er:
+            return self.inherits(g, row, er)
+        let code = a.child[n]
+        if code < 0 or self.node[code] < 0 or t.kind[self.node[code]] != int(Ty.Int):
+            return False
+        let note = a.next[code]
+        if note < 0:
+            return True
+        return a.next[note] < 0 and self.node[note] >= 0 and t.kind[self.strip_refs(t, self.node[note])] == int(Ty.Str)
+
     def stmt(self, t: &Tys, g: &Syms, a: &Ast, n: int) -> void:
         let k = a.kind[n]
         if k == int(Nk.Let):
@@ -1308,16 +1419,28 @@ class Typer:
                 self.expect(t, g, a, a.pb[n], tt)
         elif k == int(Nk.Return):
             self.return_stmt(t, g, a, n)
+        elif k == int(Nk.Try):
+            if not tok_is(a, a.pd[n], "Error"):
+                self.err(a.pd[n], int(Te.InvalidPropagation), 0, 0)
+            self.handlers += 1
+            self.block(t, g, a, a.pa[n])
+            self.handlers -= 1
+            let mark = self.rd.sc.loc.n
+            let err_ty = t.named(self.error_class(g))
+            self.set(n, err_ty)
+            self.declare_local(a, a.pc[n], int(Sk.Local), err_ty)
+            self.block(t, g, a, a.pb[n])
+            self.pop(mark)
         elif k == int(Nk.Raise):
             let x = self.expr(t, g, a, a.pa[n], -1)
             let er = self.error_class(g)
-            let ok = t.is_error(x)
+            let ok = t.is_error(x) and er >= 0 and self.error_constructor(t, g, a, a.pa[n], er)
             if t.kind[x] == int(Ty.Named) and er >= 0 and self.inherits(g, t.a[x], er):
-                ok = True
-            if t.kind[x] == int(Ty.Object):
                 ok = True
             if not ok:
                 self.err(a.tok[n], int(Te.Mismatch), 0, x)
+            elif not self.entry_point and self.handlers == 0 and not self.propagates:
+                self.err(a.tok[n], int(Te.UnhandledError), 0, 0)
         elif k == int(Nk.Clean):
             # `clean out` is gone: a resource is released with `del`
             self.err(a.tok[n], int(Te.InvalidType), 0, 0)
@@ -1704,7 +1827,7 @@ def new_typer(a: &Ast, g: &Syms, m: int) -> Typer:
     let nodes: buf<int> = new_buf(int, a.count + 1)
     for i in 0..a.count + 1:
         nodes[i] = -1
-    return Typer { rd: Reader { sc: scope_of(a, g, m) }, diags: new_tdiags(), node: nodes, ret: 0, loops: 0, self_class: -1, in_fn: 0, binds: new_buf(int, 16), cur: m }
+    return Typer { rd: Reader { sc: scope_of(a, g, m) }, diags: new_tdiags(), node: nodes, ret: 0, loops: 0, self_class: -1, in_fn: 0, propagates: False, handlers: 0, entry_point: False, binds: new_buf(int, 16), cur: m }
 
 # Types module `m` (tree `a`) of `g`. `declare_types` must have run on it and on the modules
 # it imports from. The findings are in the result's `diags`.

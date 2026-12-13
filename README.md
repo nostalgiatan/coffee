@@ -38,6 +38,28 @@ This returns 42. Prefix `mut` on a parameter name allows direct updates to integ
 
 Shared borrowing uses `&value` and `&T`. Coffee calls can infer `&` for a local or by-value parameter matching a concrete `&T` exactly in its underlying type. Both `T` and the result must be strings, integers, floats or booleans, with `void` also allowed as a result. See the [ownership rules](coffee/own/RULES.md).
 
+### Errors and generic constraints
+
+A fallible function declares `raises Error`. Use `?` to forward a failure to the caller. A failed call inside `try` transfers control to the nearest `except`. A function-wide `@catch(handler)` can also supply a recovery value.
+
+```coffee
+def divide(a: int, b: int) -> int raises Error:
+    if b == 0:
+        raise Error(42, "zero divisor")
+    return a // b
+
+def calculate(n: int) -> int raises Error:
+    return divide(84, n)?
+
+def main() -> int:
+    try:
+        return calculate(0)
+    except Error as err:
+        return err.code
+```
+
+See [generic interface bounds](SYNTAX.md#泛型) for static method checks, [module imports](coffee/driver/MODULES.md) for namespacing, and the [standard library](library/std/README.md) for file I/O, collections, string and number utilities.
+
 ## Build
 
 x86-64 or aarch64 Linux is all that is needed: no C compiler either. A committed seed per architecture (a static executable of the compiler) builds it:
@@ -55,7 +77,7 @@ tea test                                  # tests/ of the current package, in pa
 tea build / tea run                       # coffee.toml [build] main
 ```
 
-Run the whole suite with `coffee/compat` (1023 cases ported from the Rust tests) and each stage's own `tests/` through `tea test --compiler /tmp/coffee-seed/coffee2`. After a compiler change, `build-from-seed.sh <dir> --refresh` updates the seeds (on x86-64 both, the aarch64 one cross compiled). What is missing and what is limited: [docs/explanation/status.md](docs/explanation/status.md).
+Run `tea test -j 2` in each stage directory, including `coffee/compat` (1023 ported cases) and `library/std`. The [native differential runner](coffee/driver/tools/differential.md) and [lexer checks](coffee/lexer/tools/README.md) are written in Coffee. After a compiler change, `build-from-seed.sh <dir> --refresh` updates the seeds (on x86-64 both, the aarch64 one cross compiled). See [current limitations](docs/explanation/status.md).
 
 `int(N)+` / `float(N)` use **N bytes** (`int(4)+` ≈ C `int`). Resources drop at scope exit unless moved or dropped early with `del`. See [ownership and drop](docs/explanation/ownership-and-drop.md).
 
@@ -63,4 +85,4 @@ Run the whole suite with `coffee/compat` (1023 cases ported from the Rust tests)
 
 - Windows has a compiler backend but no native runtime or JIT yet. macOS is not supported.
 - No package manager, no `[dependencies.c_libraries]` graph (`coffee2 -c header.h` writes a `.cfc` and `--have-c` a `.h`) (see the stage0 note above).
-- No vtable / dynamic dispatch; anonymous functions cannot capture locals. A standalone `@catch(handler)` immediately before a function handles only its own `raise` statements. There is no `try` block, `raises` clause or `?` propagation.
+- Interfaces use static dispatch. Anonymous functions cannot capture locals.

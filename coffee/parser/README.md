@@ -26,6 +26,9 @@ trees: a `TypeRef` node covers the tokens of the type.
 
 - Recursive descent with precedence climbing; `not a == b and c` groups as `(not (a == b)) and c`.
 - `->` introduces the result of a `def` or a `match` arm. `@catch(handler)` goes on its own line before a function.
+- The parser recognizes `raises Error` after an explicit result type, `try:` paired with
+  `except Error as err:`, and `?` immediately after a call's closing parenthesis.
+  The three contextual keywords remain available as ordinary names elsewhere.
 - Never aborts: a malformed construct records an error (kind, token) and the parser
   resynchronises at the next statement. A nesting deeper than 200 records one `TooDeep`
   error and ends the parse instead of overflowing the stack.
@@ -47,6 +50,8 @@ The parser handles expressions inside f-strings. Semantic checks run in the next
 
 The shape form prints one letter per node (see `node_char`) and its operands in
 parentheses: `1 + 2 * 3` is `P(;([+](i[*](ii))))`.
+It uses `H` for `Raises`, `J` for `Try`, and `k?` for calls marked for propagation.
+See the [phase 4 report](PHASE4.md) for AST fields and targeted test results.
 
 ## Running
 

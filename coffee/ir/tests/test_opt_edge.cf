@@ -1,0 +1,171 @@
+use * in drive
+
+def check_edge(label: str, got: int, want: int) -> int:
+    if got == want:
+        return 0
+    say(f"FAIL {label}: got {got}, want {want}\n")
+    return 1
+
+def edge_ops(f: &Fun, op: int) -> int:
+    let n = 0
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            if op < 0 or f.op[i] == op:
+                n = n + 1
+            i = f.nx[i]
+    return n
+
+def optimize_checked(f: &Fun) -> int:
+    let before = verify(f)
+    if before.n != 0:
+        return check_edge("input verifier", before.n, 0)
+    optimize(f)
+    let after = verify(f)
+    return check_edge("output verifier", after.n, 0)
+
+# A signed i8 sum wraps to -128, which is greater than 100 as an unsigned byte.
+# Keep the same addition dynamic on the sibling edge.
+def wrapped_arm() -> int:
+    let r = int(Rp.I8)
+    let f = new_fun("wrapped", r)
+    let entry = f.new_block()
+    let hit = f.new_block()
+    let miss = f.new_block()
+    let yes = f.new_block()
+    let no = f.new_block()
+    f.set_block(entry)
+    let x = f.param(entry, r, -1)
+    let one = f.cint(r, 1)
+    f.condbr(f.cmp(int(Pr.Eq), x, f.cint(r, 127)), f.mk_edge(hit), f.mk_edge(miss))
+    f.set_block(hit)
+    let sum = f.bin(int(Op.Add), x, one)
+    f.condbr(f.cmp(int(Pr.UGt), sum, f.cint(r, 100)), f.mk_edge(yes), f.mk_edge(no))
+    f.set_block(miss)
+    let other = f.bin(int(Op.Add), x, one)
+    f.ret_v(other)
+    f.set_block(yes)
+    f.ret_v(sum)
+    f.set_block(no)
+    f.ret_v(f.cint(r, 99))
+    let n = edge_ops(&f, -1)
+    let b = f.nb
+    let m = optimize_checked(&f)
+    say(f"wrapped: blocks {b} -> {f.nb}, instructions {n} -> {edge_ops(&f, -1)}\n")
+    m = m + check_edge("remaining branch", edge_ops(&f, int(Op.CondBr)), 1)
+    m = m + check_edge("other addition", edge_ops(&f, int(Op.Add)), 1)
+    m = m + check_edge("sibling", f.follow(other), other)
+    m = m + check_edge("wrapped result", f.follow(sum), f.cint(r, -128))
+    let taken = f.eto[f.b[f.blast[entry]]]
+    let ret = f.blast[taken]
+    m = m + check_edge("selected terminator", f.op[ret], int(Op.Ret))
+    m = m + check_edge("selected return", f.follow(f.a[ret]), f.cint(r, -128))
+    return m
+
+# The low bits are known only on the false edge of Ne. This also exercises
+# looking up a freshly folded constant in a longer chain of operations.
+def masked_edges() -> int:
+    let r = int(Rp.I16)
+    let f = new_fun("masked", r)
+    let entry = f.new_block()
+    let miss = f.new_block()
+    let hit = f.new_block()
+    f.set_block(entry)
+    let x = f.param(entry, r, -1)
+    let mask = f.cint(r, 15)
+    f.condbr(f.cmp(int(Pr.Ne), x, f.cint(r, -2)), f.mk_edge(miss), f.mk_edge(hit))
+    f.set_block(miss)
+    let unknown = f.bin(int(Op.And), x, mask)
+    f.ret_v(unknown)
+    f.set_block(hit)
+    let low = f.bin(int(Op.And), x, mask)
+    let bits = f.bin(int(Op.Or), low, f.cint(r, 16))
+    let out = f.bin(int(Op.Xor), bits, f.cint(r, 3))
+    f.ret_v(out)
+    let m = optimize_checked(&f)
+    m = m + check_edge("Ne true stays dynamic", f.follow(unknown), unknown)
+    m = m + check_edge("masked value", f.follow(out), f.cint(r, 29))
+    return m + check_edge("one dynamic mask", edge_ops(&f, int(Op.And)), 1)
+
+# The false edge of '7 != x' and the true edge of 'y == 6' are both needed.
+# Neither the call producing x nor a division by zero may disappear.
+def nested_edges() -> int:
+    let r = int(Rp.I64)
+    let f = new_fun("nested", r)
+    let entry = f.new_block()
+    let second = f.new_block()
+    let both = f.new_block()
+    let other = f.new_block()
+    f.set_block(entry)
+    let y = f.param(entry, r, -1)
+    let x = f.ccall(r, -1, 1, 0)
+    let p = f.raw(int(Op.Cmp), int(Rp.I8), -1, f.cint(r, 7), x, -1, int(Pr.Ne))
+    f.condbr(p, f.mk_edge(other), f.mk_edge(second))
+    f.set_block(second)
+    f.condbr(f.cmp(int(Pr.Eq), y, f.cint(r, 6)), f.mk_edge(both), f.mk_edge(other))
+    f.set_block(both)
+    let product = f.bin(int(Op.Mul), x, y)
+    let zero = f.bin(int(Op.Sub), x, f.cint(r, 7))
+    let div = f.bin(int(Op.SDiv), product, zero)
+    f.ret_v(div)
+    f.set_block(other)
+    let dynamic = f.bin(int(Op.Mul), x, y)
+    f.ret_v(dynamic)
+    let m = optimize_checked(&f)
+    m = m + check_edge("nested product", f.follow(product), f.cint(r, 42))
+    m = m + check_edge("nested difference", f.follow(zero), f.cint(r, 0))
+    m = m + check_edge("shared exit", f.follow(dynamic), dynamic)
+    m = m + check_edge("call remains", edge_ops(&f, int(Op.CCall)), 1)
+    m = m + check_edge("division remains", edge_ops(&f, int(Op.SDiv)), 1)
+    return m
+
+# Two edges from the same predecessor still give two ways into the block.
+def parallel_edges() -> int:
+    let r = int(Rp.I32)
+    let f = new_fun("parallel", r)
+    let entry = f.new_block()
+    let join = f.new_block()
+    f.set_block(entry)
+    let x = f.param(entry, r, -1)
+    f.condbr(f.cmp(int(Pr.Eq), x, f.cint(r, 3)), f.mk_edge(join), f.mk_edge(join))
+    f.set_block(join)
+    let bits = f.bin(int(Op.Xor), x, f.cint(r, 5))
+    f.ret_v(bits)
+    let m = optimize_checked(&f)
+    return m + check_edge("parallel edges", f.follow(bits), bits)
+
+# The first iteration has x == 3, but the back edge has no such constraint on i.
+def loop_edges() -> int:
+    let r = int(Rp.I64)
+    let f = new_fun("loop", r)
+    let entry = f.new_block()
+    let head = f.new_block()
+    let done = f.new_block()
+    f.set_block(entry)
+    let x = f.param(entry, r, -1)
+    f.arg(x)
+    let first = f.mk_edge(head)
+    f.condbr(f.cmp(int(Pr.Eq), x, f.cint(r, 3)), first, f.mk_edge(done))
+    f.set_block(head)
+    let i = f.param(head, r, -1)
+    let next = f.bin(int(Op.Add), i, f.cint(r, 1))
+    f.arg(next)
+    let back = f.mk_edge(head)
+    f.condbr(f.cmp(int(Pr.SLt), next, f.cint(r, 9)), back, f.mk_edge(done))
+    f.set_block(done)
+    f.ret_v(f.bin(int(Op.Sub), x, f.cint(r, 1)))
+    let m = optimize_checked(&f)
+    m = m + check_edge("loop induction", f.follow(next), next)
+    return m + check_edge("loop test", edge_ops(&f, int(Op.CondBr)), 2)
+
+def edge_source() -> str:
+    return "def guarded(x: int) -> int:\n    if x == 7:\n        if x * 3 == 21:\n            return x + 5\n        return 99\n    return x\n\ndef main() -> int:\n    return guarded(7)\n"
+
+def main() -> int:
+    let m = wrapped_arm() + nested_edges() + masked_edges() + parallel_edges() + loop_edges()
+    let raw = lowered_lines(edge_source(), 0, "guarded")
+    let opt = lowered_lines(edge_source(), 1, "guarded")
+    say(f"guarded: lowered instructions {raw} -> {opt}\n")
+    if raw <= opt:
+        return m + 1
+    return m + check_edge("one comparison, one branch, two returns", opt, 4)

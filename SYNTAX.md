@@ -32,7 +32,7 @@
 
 - 第一代 Rust/LLVM 编译器已归档，见 [历史文档](docs/legacy-rust/README.md)。它不支持本页的新拼写，也不支持复合赋值、完整的格式化字符串或存放资源元素的 `buf<T>`。
 - 自举编译器没有移植第一代的包管理、C 依赖图、LLVM 输出和整数溢出、除零检查。下标越界仍会终止程序。详见[现状](docs/explanation/status.md)和[兼容测试说明](coffee/compat/README.md)。
-- 错误处理使用 `raise` 和函数前独占一行的 `@catch(handler)`。没有 `raises` 声明、`?` 传播或 `try` 语句。
+- 错误处理支持 `raise`、`raises Error`、`?`、`try/except` 和函数级 `@catch(handler)`。
 
 ---
 
@@ -173,7 +173,7 @@ List<int>            # 用 int 作为类型参数
 List<List<int>>      # 嵌套类型参数
 ```
 
-没有 `T: Trait` 约束，也没有随编译器附带的标准库 `List`。见 [泛型](#泛型)。
+函数类型参数可用 `T: 接口名` 约束。见 [泛型](#泛型)。
 
 ---
 
@@ -652,7 +652,7 @@ c def coffee_add(a: int, b: int) -> int:
 
 ### 函数级错误处理
 
-`@catch(handler)` 独占一行，紧贴在被标注函数的定义前，与 `def` 同级缩进。`handler` 是另一个函数，签名为 `def handler(err: Error) -> R`，返回类型与被标注函数相同。只有该函数体内的 `raise` 会调用它。完整示例见[异常处理](#异常处理)。
+`@catch(handler)` 独占一行，紧贴在被标注函数的定义前，与 `def` 同级缩进。`handler` 是另一个函数，签名为 `def handler(err: Error) -> R`，返回类型与被标注函数相同。它处理本函数抛出的错误和被调用函数传来的错误。局部 `try` 优先。完整示例见[异常处理](#异常处理)。
 
 ### 匿名函数
 
@@ -817,16 +817,16 @@ use module_name as alias
 
 ```coffee
 use function_name in module_name
-use function_name in module_name as alias
+use function_name as alias in module_name
 use fn_a, fn_b in module_name
 use * in module_name
 ```
 
-`use f as g in m` 在本文件里把函数 `f` 叫作 `g`：`g` 作为名字出现的地方（不含 `x.g` 的字段或方法名、字符串和注释）都换成 `f`，一行里每个名字可以各带一个 `as`。模块被展开进同一个文本，`f` 和 `g` 在同一个命名空间里，所以别名只是改名，不会隔开本文件自己也声明的 `f`。`use m as a`（模块别名）让本文件里的 `a.f(x)`、`a.Point { ... }` 变成 `f(x)`、`Point { ... }`：名字 `a` 后面跟着 `.`、自己前面又不是 `.` 的地方，前缀都去掉，所以不要再用 `a` 当局部变量名。自举编译器支持；Rust 版（stage0）只解析。
+`use f as g in m` 在本文件里把函数 `f` 叫作 `g`，每个名字可以各带一个 `as`。用 `use left as a` 和 `use right as b` 可以分别访问 `a.value()` 和 `b.value()`。限定名称必须在对应文件中声明。两个开放导入引入同名声明会报冲突。驱动仍会把模块展开到一个文本中，开放导入的唯一名字可能跨文件可见。详见[模块隔离与冲突诊断](coffee/driver/MODULES.md)。
 
-逗号列表把多个**函数**拉进当前文件（等价于多行 `use a in m`）。`use * in m` 导入该模块全部导出函数，仍**不含**类；类要用整模块 `use mem`。`use *` 不能和其它名字写在同一行。C 的多符号仍写 `use a, b in libc of c`。
+逗号列表可以同时导入函数和类。`use * in m` 开放整个模块。C 的多符号导入写成 `use a, b in libc of c`。
 
-`object` / `buf` 可以写 `p + n`（按字节偏移），给 `memcpy` 这类 C 调用用；不要把指针先转成 `int` 再加（Android 上会打坏指针标签）。
+在 Linux 上做原始指针偏移时，参考[标准库 sys](library/std/src/sys.cf) 的显式转换。优先用带类型的 `buf<T>` 和下标。
 
 ### 导入 C 函数
 
@@ -907,7 +907,29 @@ def main() -> int:
 ```
 
 - 可以嵌套使用类型参数，如 `Box<Box<int>>`。
-- 不支持 `T: Trait`。语言不附带标准库 `List` 实现。
+
+### 接口约束
+
+`interface` 声明一组无函数体的实例方法。调用泛型函数时，编译器检查实参类型能否提供这些方法，再按具体类型生成代码。
+
+```coffee
+interface Sized:
+    def size(self) -> int
+
+class Box:
+    n: int
+    def size(self) -> int:
+        return self.n
+
+def measure<T: Sized>(x: T) -> int:
+    return x.size()
+
+def main() -> int:
+    let b = Box { n: 42 }
+    return measure(b)
+```
+
+上例返回 42。`Box` 不用显式声明实现 `Sized`。方法必须有 `self`，其余参数类型、返回类型和 `raises Error` 声明要匹配。可以传入多个带约束的类型参数，也可以用 `x: &T` 借用对象。约束写在函数的类型参数上。接口不能当作运行时值类型，也没有虚表或动态分派。
 
 ---
 
@@ -966,7 +988,7 @@ let z: mut int = mut x
 *z = before + 1
 ```
 
-规则（过程内）：地点可以是变量、字段 `p.x`、下标 `a[i]`。
+借用位置可以是变量、字段 `p.x`、下标 `a[i]`。编译器还会分析已知函数和方法返回的引用可能来自哪些输入，检查转发和重新赋值后的别名。详见[所有权规则](coffee/own/RULES.md)。
 
 - 同一地点可以有多个 `&`，或一个 `mut`，不能同时存在。
 - 借用期间不能对该地点赋值、`take` 或 `del`。
@@ -978,7 +1000,33 @@ let z: mut int = mut x
 
 ## 异常处理
 
-在函数定义前独占一行写 `@catch(handler)`。当函数执行自己的 `raise` 时，先清理当前作用域，再把错误交给处理函数。处理函数的返回值就是被标注函数的返回值，执行不会回到 `raise` 之后。未标注的函数执行 `raise` 会向标准错误输出信息并以状态 1 退出，即使调用方带有 `@catch` 也一样。
+### 声明、传播与局部处理
+
+```coffee
+def divide(a: int, b: int) -> int raises Error:
+    if b == 0:
+        raise Error(42, "zero divisor")
+    return a // b
+
+def calculate(n: int) -> int raises Error:
+    return divide(84, n)?
+
+def main() -> int:
+    try:
+        return calculate(0)
+    except Error as err:
+        return err.code
+```
+
+- `divide` 声明可能失败。`raise Error(code, note)` 的错误码是整数，说明是可省略的字符串。也可写 `raise Error { code: 42, note: "zero divisor" }`，此时 `e` 默认为空指针。
+- `calculate` 在调用右括号后紧接 `?`。成功时表达式的值是普通返回值，失败时立即把错误交给调用方。
+- `try` 中的调用不需要 `?`。本地抛出或调用传来的错误都会离开该块，清理块内资源，再把错误的所有权交给 `except Error as err`。上例返回 42。处理块里的 `raise err` 会继续向外传递。
+- 未处理的调用，或普通函数在没有处理器和错误声明时直接 `raise`，报 E113。顶层 `main` 自己执行未捕获的 `raise` 会输出错误并以状态 1 退出。它仍须处理其他函数传来的错误。
+- 对普通调用使用 `?`、把 `raises Error` 写在 `main`、`c def` 或带 `@catch` 的函数上，均报 E114。目前只支持声明和捕获 `Error`，不能按子类分派。
+
+### 函数级恢复
+
+在函数定义前独占一行写 `@catch(handler)`。未被局部捕获的错误会触发处理函数。当前函数清理资源后将错误交给处理函数，后者的返回值就是当前函数的返回值。
 
 ```coffee
 def on_error(err: Error) -> int:

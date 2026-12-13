@@ -1,0 +1,56 @@
+use * in own_probe
+
+# A resource still owned on the error edge alone needs a drop flag. The
+# handler's binding is an owned declaration keyed by the Try node.
+def check_exits(src: str, value: int, handler: int) -> int:
+    let a = parse(clone src)
+    let f = ocheck(clone src)
+    let seen = 0
+    for n in 0..a.count:
+        if a.kind[n] == int(Nk.Let) and tok_is(&a, a.pa[n], "s"):
+            if f.exit_of[n] == value:
+                seen += 1
+        if a.kind[n] == int(Nk.Try) and f.exit_of[n] == handler:
+            seen += 1
+    if seen == 2:
+        return 0
+    say(f"missing exit state {value}/{handler}\n{src}\n")
+    return 1
+
+def main() -> int:
+    let m = 0
+    let funcs = "def fail() -> int raises Error:\n    raise Error(1)\ndef safe() -> int:\n    return 1\ndef use_text(s: str, n: int) -> int:\n    return len(s) + n\n"
+    let start = funcs + "def test() -> int:\n    let s = \"abc\"\n    try:\n"
+    let rescue = "    except Error as err:\n"
+    let drop = rescue + "        del s\n    return 0\n"
+    let hand = rescue + "        return err.code\n    return 0\n"
+    # No edge from safe(), no evaluation of the assignment on failure.
+    m += origins(start + "        del s\n        safe()\n        s = \"new\"\n        fail()\n" + drop, 0)
+    m += origins(start + "        del s\n        fail()\n        s = \"new\"\n" + drop, 301)
+    m += origins(start + "        del s\n        fail()?\n" + drop, 301)
+    m += origins(start + "        let t = take s\n        raise Error(1)\n        s = \"new\"\n" + drop, 300)
+    m += origins(start + "        return use_text(take s, fail())\n" + drop, 300)
+    m += origins(start + "        return use_text(s, fail())\n" + drop, 300)
+    m += origins(start + "        return use_text(s, fail())\n" + rescue + "        return len(s)\n", 302)
+    m += origins(start + "        fail()\n        del s\n" + drop, 0)
+    m += origins(start + "        fail()\n        del s\n        fail()\n" + drop, 301)
+    m += origins(start + "        fail()\n" + rescue + "        del s\n    del s\n    return 0\n", 301)
+    m += origins(start + "        fail()\n" + rescue + "        let other = take err\n        del err\n    return 0\n", 300)
+    m += origins(start + "        fail()\n" + rescue + "        del err\n        return err.code\n    return 0\n", 301)
+    m += origins(start + "        try:\n            fail()\n        except Error as inner:\n            del s\n            raise inner\n" + drop, 301)
+    let flags = start + "        fail()\n        del s\n" + hand
+    m += origins(clone flags, 0)
+    m += check_exits(flags, 3, 1)
+    let gone = start + "        let t = take s\n        fail()\n" + rescue + "        del err\n    return 0\n"
+    m += origins(clone gone, 0)
+    m += check_exits(gone, 2, 2)
+    let ref = funcs + "def test() -> int:\n    let x = 0\n    let r = &x\n    try:\n"
+    m += origins(ref + "        let z = 5\n        r = &z\n        fail()\n" + rescue + "        return *r\n    return 0\n", 400)
+    m += origins(ref + "        fail()\n" + rescue + "        r = &err.code\n    return *r\n", 400)
+    m += origins(ref + "        fail()\n" + rescue + "        return err.code\n    return *r\n", 0)
+    let throwing = "def risk(s: str) -> void raises Error:\n    raise Error(1)\n"
+    m += origins(throwing + start + "        risk(s)\n" + drop, 300)
+    m += origins(throwing + "def forward(s: str) -> int raises Error:\n    risk(s)?\n    return 1\n", 0)
+    let choose = "def choose(a: &int, b: &int) -> &int:\n    try:\n        fail()\n        return a\n    except Error as err:\n        return b\n"
+    m += origins(funcs + choose + "def run(x: &int) -> &int:\n    let y = 1\n    return choose(x, &y)\n", 400)
+    return m

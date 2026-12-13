@@ -3,8 +3,31 @@ use write in libc of c
 
 let diag_source_on = False
 
+# Only the driver knows how to read an imported unit. Keep the entry text
+# and load at most one other file at a time, only on a diagnostic.
+def empty_diag_reader() -> def(&Txt) -> Txt:
+    let reader = def(path: &Txt) -> Txt:
+        return new_txt()
+    return reader
+
+let diag_read = empty_diag_reader()
+let diag_entry = new_txt()
+let diag_import = new_txt()
+let diag_unit = -1
+
+def set_diag_files(entry: Txt, reader: def(&Txt) -> Txt) -> void:
+    diag_entry = entry
+    diag_read = reader
+    diag_unit = -1
+    set_diag_source(True)
+
 def set_diag_source(on: bool) -> void:
     diag_source_on = on
+    if not on:
+        diag_entry = new_txt()
+        diag_import = new_txt()
+        diag_unit = -1
+        diag_read = empty_diag_reader()
 
 def diagnostic_text(a: &Ast, tok: int, indent: &str, message: &str) -> Txt:
     let line = 0
@@ -23,9 +46,177 @@ def diagnostic_text(a: &Ast, tok: int, indent: &str, message: &str) -> Txt:
             out.put_int(line)
     return out
 
-def say_diagnostic(a: &Ast, tok: int, indent: &str, message: str, suffix: &str) -> void:
-    let out = diagnostic_text(a, tok, indent, &message)
+def put_diag_help(out: &Txt, message: &str) -> void:
+    let msg = new_txt()
+    msg.put(message)
+    if msg.is("type finding E113"):
+        out.put("  help: unhandled call or raise.\n")
+        out.put("        Use 'try:' with 'except Error as err:', or @catch(handler).\n")
+        out.put("        To propagate outside main, declare 'raises Error' on the caller and append '?' to the call.\n")
+    elif msg.is("type finding E114"):
+        out.put("  help: invalid error declaration or propagation. Use Error in raises and except.\n")
+        out.put("        Use '?' only after a throwing call. Keep 'raises Error' off main, c def and @catch functions.\n")
+    elif msg.is("scope error E200"):
+        out.put("  help: undefined name. Check the spelling, declaration and imports.\n")
+    elif msg.is("scope error E201"):
+        out.put("  help: duplicate name. Rename or remove one declaration.\n")
+    elif msg.is("type finding E100"):
+        out.put("  help: type mismatch. Check the value against the expected argument, variable or return type.\n")
+    elif msg.is("type finding E103") or msg.is("scope error E103"):
+        out.put("  help: wrong argument count. Check the function signature.\n")
+    elif msg.is("ownership finding E300"):
+        out.put("  help: value already moved. Borrow it or clone it before the move if you need it again.\n")
+    elif msg.is("ownership finding E301"):
+        out.put("  help: value already dropped. Move 'del' after the last use.\n")
+    elif msg.is("parse error 3"):
+        out.put("  help: expected ':'. Add it before the block.\n")
+    elif msg.is("parse error 5"):
+        out.put("  help: expected an indented block. Indent the body with spaces.\n")
+
+# Common UTF-8 terminal widths. Count each code point at its first byte.
+def diag_cells(b: &buf<int>, i: int, end: int) -> int:
+    let c = b[i]
+    if c < 128:
+        return 1
+    if c < 192:
+        return 0
+    let n = 2
+    if c >= 240:
+        n = 4
+    elif c >= 224:
+        n = 3
+    if i + n > end:
+        return 1
+    let cp = c & (127 >> n)
+    for j in i + 1..i + n:
+        if (b[j] & 192) != 128:
+            return 1
+        cp = (cp << 6) | (b[j] & 63)
+    if (cp >= 0x300 and cp <= 0x36f) or (cp >= 0xfe00 and cp <= 0xfe0f) or cp == 0x200d:
+        return 0
+    if (cp >= 0x2e80 and cp <= 0xa4cf) or (cp >= 0xac00 and cp <= 0xd7a3) or (cp >= 0xf900 and cp <= 0xfaff):
+        return 2
+    if (cp >= 0xff01 and cp <= 0xff60) or (cp >= 0x1f300 and cp <= 0x1faff) or (cp >= 0x20000 and cp <= 0x3fffd):
+        return 2
+    return 1
+
+# Columns count bytes like the lexer. Pad from the same gutter as the
+# excerpt so even a terminal with non-default tab stops aligns the caret.
+def put_diag_line(out: &Txt, b: &buf<int>, start: int, end: int, at: int, flat: bool) -> void:
+    let lo = start
+    let hi = end
+    if at - lo > 100:
+        lo = at - 96
+        while lo < at and (b[lo] & 192) == 128:
+            lo += 1
+    if hi - at > 100:
+        hi = at + 96
+        while hi > at and (b[hi] & 192) == 128:
+            hi -= 1
+    out.put("  | ")
+    let pad = new_txt()
+    if lo > start:
+        out.put("...")
+        pad.put("   ")
+    for i in lo..hi:
+        let c = b[i]
+        if (c < 32 and c != 9) or c == 127:
+            c = 63
+        out.put_byte(c)
+        if i >= at:
+            continue
+        if c == 9:
+            pad.put_byte(9)
+        else:
+            for j in 0..diag_cells(b, i, at):
+                pad.put_byte(32)
+    if hi < end:
+        out.put("...")
+    out.put("\n  | ")
+    out.put_all(&pad)
+    out.put("^ ")
+    if flat:
+        out.put("flattened ")
+    out.put("column ")
+    out.put_int(at - start + 1)
+    out.put_byte(10)
+
+# Flattening may replace a qualified name or lengthen a local class name.
+# Recover the offset from an unchanged prefix or suffix. If both sides
+# changed, show the exact compiled text and label its coordinate explicitly.
+def put_original_line(out: &Txt, src: &Txt, line: int, a: &Ast, lo: int, hi: int, at: int) -> bool:
+    if src.n <= 0 or line < 1:
+        return False
+    let start = 0
+    let ln = 1
+    while ln < line and start < src.n:
+        if src.b[start] == 10:
+            ln += 1
+        start += 1
+    if ln != line:
+        return False
+    let end = start
+    while end < src.n and src.b[end] != 10:
+        end += 1
+    if end > start and src.b[end - 1] == 13:
+        end -= 1
+    let prefix = 0
+    while lo + prefix < at and start + prefix < end and a.bytes[lo + prefix] == src.b[start + prefix]:
+        prefix += 1
+    if lo + prefix == at and (at == hi) == (start + prefix == end):
+        put_diag_line(out, &src.b, start, end, start + prefix, False)
+        return True
+    let suffix = 0
+    while hi - suffix > at and end - suffix > start and a.bytes[hi - suffix - 1] == src.b[end - suffix - 1]:
+        suffix += 1
+    if hi - suffix == at:
+        put_diag_line(out, &src.b, start, end, end - suffix, False)
+        return True
+    return False
+
+def put_diag_context(out: &Txt, a: &Ast, tok: int) -> void:
+    if tok < 0 or tok >= a.toks.count:
+        return
+    let line = a.toks.line[tok]
+    let sg = dbg_seg_of(line)
+    let at = a.toks.start[tok]
+    let lo = at - a.toks.col[tok] + 1
+    if sg < 0 or lo < 0 or lo > at or at > a.size:
+        return
+    let hi = at
+    while hi < a.size and a.bytes[hi] != 10:
+        hi += 1
+    if hi > lo and a.bytes[hi - 1] == 13:
+        hi -= 1
+    if at > hi:
+        at = hi
+    let unit = dbg_seg_unit[sg]
+    let ln = dbg_seg_src[sg] + line - 1 - dbg_seg_line[sg]
+    if unit == 0:
+        if put_original_line(out, &diag_entry, ln, a, lo, hi, at):
+            return
+    else:
+        if unit != diag_unit:
+            let path = new_txt()
+            put_unit_name(&path, unit)
+            let reader = diag_read
+            diag_import = reader(&path)
+            diag_unit = unit
+        if put_original_line(out, &diag_import, ln, a, lo, hi, at):
+            return
+    put_diag_line(out, &a.bytes, lo, hi, at, True)
+
+def diagnostic_report(a: &Ast, tok: int, indent: &str, message: &str, suffix: &str) -> Txt:
+    let out = diagnostic_text(a, tok, indent, message)
     out.put(suffix)
+    # report_unsupported still has to finish its ", near '...'" on this line.
+    if diag_source_on and len(suffix) == 1 and suffix[0] == 10:
+        put_diag_context(&out, a, tok)
+        put_diag_help(&out, message)
+    return out
+
+def say_diagnostic(a: &Ast, tok: int, indent: &str, message: str, suffix: &str) -> void:
+    let out = diagnostic_report(a, tok, indent, &message, suffix)
     let bytes = new_buf(i8, out.n)
     for i in 0..out.n:
         bytes[i] = i8(out.b[i])

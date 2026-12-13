@@ -65,6 +65,8 @@ def declare_module(g: &Syms, a: &Ast, name: &str) -> int:
             g.add_tok(a, a.pa[it], int(Sk.Fn), param_count(a, it), m)
         elif k == int(Nk.Class) and a.pa[it] >= 0:
             let ci = g.add_tok(a, a.pa[it], int(Sk.Class), 0, m)
+            if a.pd[it] == 1:
+                g.kind[ci] = int(Sk.Interface)
             g.info[ci] = ci
             if a.pb[it] >= 0:
                 g.add_tok(a, a.pb[it], int(Sk.Parent), ci, m)
@@ -99,7 +101,7 @@ def declare_module(g: &Syms, a: &Ast, name: &str) -> int:
 
 # A name another module can import.
 def exported(kind: int) -> bool:
-    return kind == int(Sk.Fn) or kind == int(Sk.Class) or kind == int(Sk.Enum) or kind == int(Sk.Global) or kind == int(Sk.Alias)
+    return kind == int(Sk.Fn) or kind == int(Sk.Class) or kind == int(Sk.Enum) or kind == int(Sk.Global) or kind == int(Sk.Alias) or kind == int(Sk.Interface)
 
 def tok_is(a: &Ast, tok: int, word: &str) -> bool:
     let s = a.toks.start[tok]
@@ -129,6 +131,8 @@ def has_break(a: &Ast, st: int) -> bool:
     let k = a.kind[st]
     if k == int(Nk.Break):
         return True
+    if k == int(Nk.Try):
+        return has_break(a, a.pa[st]) or has_break(a, a.pb[st])
     if k == int(Nk.If):
         return has_break(a, a.pb[st]) or has_break(a, a.pc[st])
     if k == int(Nk.Block):
@@ -153,6 +157,8 @@ def ends(a: &Ast, st: int) -> bool:
     let k = a.kind[st]
     if k == int(Nk.Return) or k == int(Nk.Raise):
         return True
+    if k == int(Nk.Try):
+        return ends(a, a.pa[st]) and ends(a, a.pb[st])
     if k == int(Nk.Block):
         let c = a.child[st]
         while c >= 0:
@@ -260,7 +266,7 @@ class Checker:
         while i < a.end[t]:
             if a.toks.kind[i] == int(Tk.Ident):
                 let r = self.loc.find_tok(a, i, 0)
-                if r < 0:
+                if r < 0 or self.loc.kind[r] == int(Sk.Interface):
                     self.diag(i, int(Sc.UndefinedType))
                 else:
                     self.loc.used[r] = 1
@@ -412,7 +418,7 @@ class Checker:
                         if g.same_span(i, a, a.toks.start[a.tok[f]], a.toks.end[a.tok[f]], g.span_hash(a, a.toks.start[a.tok[f]], a.toks.end[a.tok[f]])):
                             found = True
                         f = a.next[f]
-                    if not found:
+                    if not found and not (cur == ci and g.mod[i] == -1 and g.size[i] == 1 and g.pool[g.off[i]] == 'e'):
                         self.diag(a.tok[n], int(Sc.MissingField))
             cur = next
             depth = depth + 1
@@ -485,6 +491,13 @@ class Checker:
             self.type_ref(a, a.pb[n])
             if self.in_fn == 1 and a.pa[n] >= 0:
                 self.loc.add_tok(a, a.pa[n], int(Sk.Alias), -1, self.cur)
+        elif k == int(Nk.Try):
+            self.block(a, g, a.pa[n])
+            let mark = self.loc.n
+            self.declare(a, a.pc[n], int(Sk.Local))
+            self.loc.used[self.loc.n - 1] = 1
+            self.stmts(a, g, a.pb[n])
+            self.pop(mark)
         elif k == int(Nk.If):
             self.expr(a, g, a.pa[n])
             self.block(a, g, a.pb[n])
@@ -695,6 +708,12 @@ class Checker:
         let p = a.child[f]
         while p >= 0:
             if a.kind[p] == int(Nk.TypeParam):
+                if a.pa[p] >= 0:
+                    let bound = self.loc.find_tok(a, a.pa[p], 0)
+                    if bound < 0 or self.loc.kind[bound] != int(Sk.Interface):
+                        self.diag(a.pa[p], int(Sc.UndefinedType))
+                    else:
+                        self.loc.used[bound] = 1
                 self.declare(a, a.tok[p], int(Sk.TypeParam))
             elif a.kind[p] == int(Nk.Listener):
                 self.listener(a, p)

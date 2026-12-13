@@ -1,11 +1,10 @@
-# Imports of Coffee modules, resolved the way the Rust compiler does it: the module's text
-# goes in front of the file that imports it, once, and the `use` line is dropped. Lines that
-# import from C stay.
+# Include a resolved file once, retaining its import edges for module-local name resolution.
+use * in module_scope
 
 class Flat:
     out: Txt
-    # the module names already included, one per line
-    seen: Txt
+    # Resolved file paths, indexed by source unit (including the entry file).
+    paths: Names
     # the directories to search, one per line
     dirs: Txt
     errs: int
@@ -235,7 +234,9 @@ class Flat:
                     p.put_byte(47)
                     p.put_all(module)
                     p.put_all(&ext)
-                    let got = read_file(&p)
+                    let got = new_txt()
+                    if not ext.is(".cf") or self.paths.find(&module_path(&p)) < 0:
+                        got = read_file(&p)
                     if got.n >= 0:
                         src = got
                         found.clear()
@@ -243,24 +244,26 @@ class Flat:
                 s = i + 1
         return src
 
-    # Adds `src`, whose file is in `dir`, to the output with its imports in front; the aliases
-    # of its `use f as g in m` lines are applied first.
+    # Bind only after the graph is complete: a later import can introduce a collision.
     def flatten(self, src: &Txt, dir: &Txt, name: &Txt) -> void:
+        let scope = new_module_scope()
+        self.include_unit(src, dir, name, &scope)
+        if self.errs == 0 and scope.uses.n > 0:
+            scope.resolve(&self)
+
+    def include_unit(self, src: &Txt, dir: &Txt, name: &Txt, scope: &ModuleScope) -> void:
         let parent = self.cur_unit
         let back = self.src_line
         let u = self.begin_unit(name)
+        self.paths.add_bytes(&module_path(name))
         self.src_line = 1
         self.enter(u)
-        let renamed = renamed_aliases(src)
-        if renamed.n > 0:
-            self.flatten_text(&renamed, dir)
-        else:
-            self.flatten_text(src, dir)
+        self.flatten_text(src, dir, scope)
         if parent >= 0:
             self.src_line = back + 1
             self.enter(parent)
 
-    def flatten_text(self, src: &Txt, dir: &Txt) -> void:
+    def flatten_text(self, src: &Txt, dir: &Txt, scope: &ModuleScope) -> void:
         let start = 0
         let ln = 1
         for i in 0..src.n + 1:
@@ -268,31 +271,44 @@ class Flat:
                 self.src_line = ln
                 ln = ln + 1
                 let module = use_module(src, start, i)
-                if module.n == 0:
-                    self.note_c_lib(src, start, i, dir)
-                    for k in start..i:
-                        self.out.put_byte(src.b[k])
-                    self.nl()
-                elif not has_line(&self.seen, &module):
-                    self.seen.put_all(&module)
-                    self.seen.put_byte(10)
+                if module.n > 0:
                     let found = new_txt()
                     let text = self.find_module(dir, &module, &found)
                     if text.n < 0:
                         self.count_error()
                         say(f"{self.source_prefix(self.cur_unit, self.src_line)}error: module '{txt_str(&module)}' not found\n")
+                        self.nl()
                     else:
                         let path = copy_txt(&found)
                         path.put_byte(47)
                         path.put_all(&module)
                         path.put(".cf")
-                        self.flatten(&text, &found, &path)
+                        let prior = self.paths.find(&module_path(&path))
+                        let target = prior
+                        if prior < 0:
+                            target = self.nunit
+                        scope.record(&slice(src, start, i), self.cur_unit, self.src_line, target)
+                        if prior < 0:
+                            self.include_unit(&text, &found, &path, scope)
+                        else:
+                            self.nl()
                 else:
+                    self.note_c_lib(src, start, i, dir)
+                    if is_use_line(src, start, i) and find_in(src, start, i, " as ") >= 0:
+                        scope.record(&slice(src, start, i), self.cur_unit, self.src_line, -1)
+                    for k in start..i:
+                        self.out.put_byte(src.b[k])
                     self.nl()
                 start = i + 1
 
 def new_flat() -> Flat:
-    return Flat { out: new_txt(), seen: new_txt(), dirs: new_txt(), errs: 0, libs: new_txt(), cfc: new_txt(), lib_dirs: new_txt(), units: new_txt(), nunit: 0, seg_line: new_buf(int, 16), seg_unit: new_buf(int, 16), seg_src: new_buf(int, 16), src_line: 1, nseg: 0, lines: 0, cur_unit: -1 }
+    return Flat { out: new_txt(), paths: new_names(), dirs: new_txt(), errs: 0, libs: new_txt(), cfc: new_txt(), lib_dirs: new_txt(), units: new_txt(), nunit: 0, seg_line: new_buf(int, 16), seg_unit: new_buf(int, 16), seg_src: new_buf(int, 16), src_line: 1, nseg: 0, lines: 0, cur_unit: -1 }
+
+def module_path(path: &Txt) -> Txt:
+    let lo = 0
+    while lo + 1 < path.n and path.b[lo] == '.' and path.b[lo + 1] == '/':
+        lo = lo + 2
+    return slice(path, lo, path.n)
 
 # Is `w` in the lines of `t` (a line equal to it)?
 def has_line(t: &Txt, w: &Txt) -> bool:
@@ -329,7 +345,7 @@ def find_in(t: &Txt, lo: int, hi: int, w: &str) -> int:
 # The C library a `use ... in NAME of c` line names; empty for any other line.
 def c_lib_name(t: &Txt, lo: int, hi: int) -> Txt:
     let m = new_txt()
-    if hi - lo < 5 or t.b[lo] != int('u') or t.b[lo + 1] != int('s') or t.b[lo + 2] != int('e') or t.b[lo + 3] != 32:
+    if not is_use_line(t, lo, hi):
         return m
     let tail = find_in(t, lo, hi, " of c")
     let inn = find_in(t, lo, hi, " in ")
@@ -339,12 +355,18 @@ def c_lib_name(t: &Txt, lo: int, hi: int) -> Txt:
         m.put_byte(t.b[k])
     return m
 
+def is_use_line(t: &Txt, lo: int, hi: int) -> bool:
+    return hi - lo >= 5 and t.b[lo] == 'u' and t.b[lo + 1] == 's' and t.b[lo + 2] == 'e' and t.b[lo + 3] == 32
+
 # The module a `use` line (from `lo` to `hi`) names; empty when the line is not a `use`
 # of a Coffee module.
 def use_module(t: &Txt, lo: int, hi: int) -> Txt:
     let m = new_txt()
-    if hi - lo < 5 or t.b[lo] != int('u') or t.b[lo + 1] != int('s') or t.b[lo + 2] != int('e') or t.b[lo + 3] != 32:
+    if not is_use_line(t, lo, hi):
         return m
+    let comment = find_in(t, lo, hi, "#")
+    if comment >= 0:
+        hi = comment
     if find_in(t, lo, hi, " of c") >= 0:
         return m
     let at = lo + 4

@@ -15,10 +15,11 @@ enum Ev:
     Borrow
     RefArg
     Alias
+    Exclusive
+    Escape
     Drop
     Write
     Bind
-    Flow
     Ret
     Scope
     End
@@ -39,57 +40,10 @@ def top_fn(a: &Ast, tok: int) -> int:
         it = a.next[it]
     return -1
 
-# The index of the parameter of `f` named like token `tok`, -1 if none.
-def param_index(a: &Ast, f: int, tok: int) -> int:
-    let i = 0
-    let p = a.child[f]
-    while p >= 0:
-        if a.kind[p] == int(Nk.Param):
-            if same_tok(a, a.tok[p], tok):
-                return i
-            i = i + 1
-        p = a.next[p]
-    return -1
-
-# The returns of statement `c` (in function `f`) as a mask of the parameters they give back;
-# -1 when one gives back something else.
-def returns_of(a: &Ast, f: int, c: int, mask: int) -> int:
-    if c < 0 or mask == -1:
-        return mask
-    let k = a.kind[c]
-    if k == int(Nk.Return):
-        let e = a.pa[c]
-        if e < 0:
-            return mask
-        if a.kind[e] != int(Nk.Name):
-            return -1
-        let pi = param_index(a, f, a.tok[e])
-        if pi < 0 or pi >= 60:
-            return -1
-        return mask | (1 << pi)
-    if k == int(Nk.Block):
-        let s = a.child[c]
-        while s >= 0:
-            mask = returns_of(a, f, s, mask)
-            s = a.next[s]
-        return mask
-    if k == int(Nk.If):
-        mask = returns_of(a, f, a.pb[c], mask)
-        return returns_of(a, f, a.pc[c], mask)
-    if k == int(Nk.While):
-        return returns_of(a, f, a.pb[c], mask)
-    if k == int(Nk.For):
-        return returns_of(a, f, a.pc[c], mask)
-    if k == int(Nk.Match):
-        let arm = a.child[c]
-        while arm >= 0:
-            mask = returns_of(a, f, a.pb[arm], mask)
-            arm = a.next[arm]
-    return mask
-
-# Which parameters of `f` it can return, as a mask; -1 for any.
-def returned_params(a: &Ast, f: int) -> int:
-    return returns_of(a, f, a.pc[f], 0)
+# Whether a reference result can come from input i. Unknown callees and
+# inputs outside the summary word are handled conservatively.
+def own_input(mask: int, i: int) -> bool:
+    return mask == -1 or i >= 60 or (mask & (1 << i)) != 0
 
 class Flow:
     # events: kind, variable, node, and four operands whose meaning depends on the kind
@@ -125,6 +79,8 @@ class Flow:
     lx: buf<int>
     ld: buf<int>
     nl_loops: int
+    handler: int
+    handler_depth: int
     # places and loans
     pp: buf<int>
     pn: int
@@ -135,10 +91,20 @@ class Flow:
     lps: buf<int>
     lpl: buf<int>
     lmut: buf<int>
+    # Direct loans name storage. A reborrow snapshots its parent loans
+    # when created, even if the source variable is subsequently rebound.
     lthru: buf<int>
+    lparam: buf<int>
+    parents: buf<int>
+    derived: bool
     nl: int
-    loan_base: int
-    s0: int
+    words: int
+    # Names and borrows store id + 1. A negative entry forwards another
+    # reference expression. Calls store the receiver count (zero or one).
+    source: buf<int>
+    # Parameter masks on functions and calls, tail marker on ExprStmt.
+    result: buf<int>
+    summarizing: int
     # results
     diags: ODiags
     moved_at: buf<int>
@@ -254,7 +220,6 @@ class Flow:
 
     # ---- places ------------------------------------------------------------
 
-    # Is `n` a place (a variable, or fields and indexes of one)? Fills `pvar` and `pt`.
     # Does the place expression `n` start at a module-level `let`? Those are owned by the program
     # for its whole run: a resource is read in place, never moved or copied out.
     def global_root(self, g: &Syms, ty: &Typer, a: &Ast, n: int) -> bool:
@@ -270,13 +235,11 @@ class Flow:
             return self.global_root(g, ty, a, a.pa[n])
         return False
 
-    def is_mut_param_place(self, a: &Ast, n: int) -> bool:
-        return n >= 0 and a.kind[n] == int(Nk.Unary) and a.pc[n] == int(Tk.Star) and a.pd[n] == 1
-
+    # Resolve a place into the variable and projection path in pvar and pt.
     def place(self, a: &Ast, n: int) -> bool:
         if n < 0:
             return False
-        if self.is_mut_param_place(a, n):
+        if a.kind[n] == int(Nk.Unary) and a.pc[n] == int(Tk.Star):
             return self.place(a, a.pa[n])
         let k = a.kind[n]
         if k == int(Nk.Name):
@@ -314,12 +277,14 @@ class Flow:
     # Evaluates what a place expression needs before it is accessed: the index expressions
     # and a root that is not a variable.
     def place_subs(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
-        if n < 0 or self.is_mut_param_place(a, n):
+        if n < 0:
             return
         let k = a.kind[n]
         if k == int(Nk.Name):
             return
-        if k == int(Nk.Member) and a.pd[n] != 1:
+        if k == int(Nk.Unary) and a.pc[n] == int(Tk.Star):
+            self.place_subs(t, g, ty, a, a.pa[n])
+        elif k == int(Nk.Member) and a.pd[n] != 1:
             self.place_subs(t, g, ty, a, a.pa[n])
         elif k == int(Nk.Index):
             self.place_subs(t, g, ty, a, a.pa[n])
@@ -350,6 +315,7 @@ class Flow:
         let x = ty.node[n]
         if k == int(Nk.Name):
             let v = self.lookup_var(a, a.tok[n])
+            self.source[n] = v + 1
             if v < 0:
                 if value and x >= 0 and self.global_root(g, ty, a, n) and self.own_of(t, g, x) == int(Own.Move):
                     self.diags.add(a.tok[n], int(Oe.CopyResource))
@@ -408,8 +374,47 @@ class Flow:
             self.lpl = buf_resize(self.lpl, capacity)
             self.lmut = buf_resize(self.lmut, capacity)
             self.lthru = buf_resize(self.lthru, capacity)
+            self.lparam = buf_resize(self.lparam, capacity)
+        self.lroot[loan] = -1
+        self.lps[loan] = 0
+        self.lpl[loan] = 0
+        self.lmut[loan] = 0
+        self.lthru[loan] = 0
+        self.lparam[loan] = -1
         self.nl = self.nl + 1
         return loan
+
+    def is_ref(self, t: &Tys, x: int) -> bool:
+        return x >= 0 and t.kind[x] == int(Ty.Ref)
+
+    def through(self, t: &Tys, a: &Ast, v: int, place: int) -> bool:
+        return self.v_param[v] == 2 or (self.is_ref(t, self.v_ty[v]) and a.kind[place] != int(Nk.Name))
+
+    def computed_borrow(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, base: int) -> void:
+        if base < 0 or self.global_root(g, ty, a, base) or a.kind[base] == int(Nk.Str):
+            return
+        let root = base
+        while root >= 0 and (a.kind[root] == int(Nk.Member) or a.kind[root] == int(Nk.Index) or (a.kind[root] == int(Nk.Unary) and a.pc[root] == int(Tk.Star))):
+            root = a.pa[root]
+        if root >= 0 and self.is_ref(t, ty.node[root]):
+            self.source[n] = -1 - root
+        else:
+            # A temporary is safe within this statement only.
+            let loan = self.new_loan()
+            self.lroot[loan] = -2
+            self.source[n] = loan + 1
+
+    def borrow_place(self, n: int, mutable: int, through: bool) -> void:
+        let loan = self.new_loan()
+        self.source[n] = loan + 1
+        self.lroot[loan] = self.pvar
+        self.lps[loan] = self.keep_path()
+        self.lpl[loan] = self.plen
+        self.lmut[loan] = mutable
+        if through:
+            self.derived = True
+            self.lthru[loan] = 1
+        self.ev_add(int(Ev.Borrow), self.pvar, n, self.lps[loan], self.plen, mutable, loan)
 
     def unary(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, value: bool) -> void:
         let k = a.pc[n]
@@ -426,49 +431,60 @@ class Flow:
         if k == int(Tk.Amp):
             self.place_subs(t, g, ty, a, o)
             if self.place(a, o):
-                let v = self.pvar
                 let mutable = 0
                 if a.pd[n] == 1:
                     mutable = 1
-                let loan = self.new_loan()
-                self.lroot[loan] = v
-                self.lps[loan] = self.keep_path()
-                self.lpl[loan] = self.plen
-                self.lmut[loan] = mutable
-                self.lthru[loan] = 0
-                if self.is_mut_param_place(a, o) or (self.plen > 0 and (self.v_param[v] == 2 or (self.v_ty[v] >= 0 and t.kind[self.v_ty[v]] == int(Ty.Ref)))):
-                    self.lthru[loan] = 1
-                self.ev_add(int(Ev.Borrow), v, n, self.lps[loan], self.plen, mutable, loan)
+                self.borrow_place(n, mutable, self.through(t, a, self.pvar, o))
+            else:
+                self.computed_borrow(t, g, ty, a, n, o)
             return
         if k == int(Tk.Star):
             let x = ty.node[n]
             if value and x >= 0 and self.own_of(t, g, x) == int(Own.Move):
                 self.diags.add(a.tok[n], int(Oe.CopyResource))
-            self.ex(t, g, ty, a, o, False)
+            self.place_subs(t, g, ty, a, n)
+            if self.place(a, n):
+                self.ev_add(int(Ev.Use), self.pvar, n, self.keep_path(), self.plen, 1, 0)
             return
         self.ex(t, g, ty, a, o, False)
 
     def reference_arg(self, t: &Tys, a: &Ast, call: int, arg: int, sig: int, offset: int, param: int) -> void:
-        if a.kind[arg] != int(Nk.Name):
-            return
-        let current = self.lookup_var(a, a.tok[arg])
-        if current < 0:
-            return
-        self.ev_add(int(Ev.RefArg), current, arg, 0, 0, 0, 0)
+        self.ev_add(int(Ev.RefArg), -1, arg, 0, 0, 0, 0)
         let previous = a.child[call]
         let index = offset
         while previous >= 0 and previous != arg:
             let other = t.arg(sig, index)
-            if a.kind[previous] == int(Nk.Name) and t.kind[other] == int(Ty.Ref) and (t.b[param] == 1 or t.b[other] == 1):
-                let earlier = self.lookup_var(a, a.tok[previous])
-                if earlier >= 0:
-                    self.ev_add(int(Ev.Alias), current, arg, earlier, 0, 0, 0)
+            if t.kind[other] == int(Ty.Ref) and (t.b[param] == 1 or t.b[other] == 1):
+                self.ev_add(int(Ev.Alias), -1, arg, previous, 0, 0, 0)
             previous = a.next[previous]
             index = index + 1
+
+    # Resolve a method by its defining class, never by its spelling alone.
+    def method_fn(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, callee: int, sig: int) -> int:
+        if sig < 0 or t.kind[sig] != int(Ty.Fn) or t.count_of(sig) == 0:
+            return -1
+        let receiver = t.arg(sig, 0)
+        if t.kind[receiver] != int(Ty.Named):
+            return -1
+        let it = a.child[a.root]
+        while it >= 0:
+            if a.kind[it] == int(Nk.Class) and g.find_in_module(a, a.pa[it], ty.cur) == t.a[receiver]:
+                let m = a.child[it]
+                while m >= 0:
+                    if a.kind[m] == int(Nk.Fn) and same_tok(a, a.pa[m], a.tok[callee]):
+                        return m
+                    m = a.next[m]
+            it = a.next[it]
+        return -1
 
     # Arguments of a call are values, except to builtins and C functions, which only borrow.
     def call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let callee = a.pa[n]
+        let ref_result = self.is_ref(t, ty.node[n])
+        self.result[n] = 0
+        if ref_result:
+            self.result[n] = -1
+        self.source[n] = 0
         let by_value = True
         let sig = -1
         let i = 0
@@ -483,12 +499,27 @@ class Flow:
                     by_value = False
                 elif r >= 0 and ty.rd.sc.loc.kind[r] == int(Sk.Fn):
                     sig = ty.rd.sc.loc.ty[r]
+                    if ref_result:
+                        let f = top_fn(a, a.tok[callee])
+                        if f >= 0:
+                            self.result[n] = self.result[f]
         elif callee >= 0 and a.kind[callee] == int(Nk.Member):
             if a.pd[callee] != 1 and ty.enum_of(a, a.pa[callee]) < 0:
                 i = 1
+                if ref_result:
+                    self.source[n] = 1
+                    let f = self.method_fn(t, g, ty, a, callee, sig)
+                    if f >= 0:
+                        self.result[n] = self.result[f]
             self.place_subs(t, g, ty, a, a.pa[callee])
             if self.place(a, a.pa[callee]):
-                self.ev_add(int(Ev.Use), self.pvar, callee, self.keep_path(), self.plen, 0, 0)
+                if ref_result and i == 1 and own_input(self.result[n], 0):
+                    let v = self.pvar
+                    self.borrow_place(callee, t.b[ty.node[n]], self.v_param[v] == 2 or self.is_ref(t, self.v_ty[v]))
+                else:
+                    self.ev_add(int(Ev.Use), self.pvar, callee, self.keep_path(), self.plen, 0, 0)
+            elif ref_result and i == 1 and own_input(self.result[n], 0):
+                self.computed_borrow(t, g, ty, a, callee, a.pa[callee])
         elif callee >= 0:
             self.ex(t, g, ty, a, callee, False)
         let offset = i
@@ -500,72 +531,82 @@ class Flow:
                 let pk = t.kind[t.arg(sig, i)]
                 if pk == int(Ty.Object) or pk == int(Ty.Ref):
                     v = False
-                if pk == int(Ty.Ref):
-                    self.reference_arg(t, a, n, c, sig, offset, t.arg(sig, i))
             self.ex(t, g, ty, a, c, v)
+            if sig >= 0 and t.kind[sig] == int(Ty.Fn) and i < t.count_of(sig) and self.is_ref(t, t.arg(sig, i)):
+                self.reference_arg(t, a, n, c, sig, offset, t.arg(sig, i))
             c = a.next[c]
             i = i + 1
+        # Check aliases live after argument evaluation separately from
+        # pairs of simultaneous arguments. Forwarded references are
+        # checked on use at their destination.
+        if not ref_result and sig >= 0 and t.kind[sig] == int(Ty.Fn):
+            c = a.child[n]
+            i = offset
+            while c >= 0 and i < t.count_of(sig):
+                let p = t.arg(sig, i)
+                if self.is_ref(t, p) and t.b[p] == 1 and a.kind[c] == int(Nk.Name) and self.source[c] > 0:
+                    self.ev_add(int(Ev.Exclusive), self.source[c] - 1, c, 0, 0, 0, 0)
+                c = a.next[c]
+                i += 1
+        if callee >= 0:
+            let actual = ty.node[callee]
+            if actual >= 0 and t.kind[actual] == int(Ty.Fn) and t.effect[actual] == 1:
+                self.fallible_call()
 
     # ---- statements --------------------------------------------------------
-
-    def stmt_start(self) -> void:
-        self.s0 = self.nl
 
     # Ends a statement: loans that were not stored anywhere end with it.
     def stmt_end(self) -> void:
         self.ev_add(int(Ev.End), -1, -1, 0, 0, 0, 0)
 
-    # `dst` receives the value of `init`: references hold the loans it created and the ones
-    # its reference arguments hold.
-    def bind_loans(self, t: &Tys, ty: &Typer, a: &Ast, dst: int, init: int) -> void:
-        if dst < 0 or init < 0 or t.kind[self.v_ty[dst]] != int(Ty.Ref):
-            return
-        if self.nl > self.s0 and a.kind[init] == int(Nk.Unary):
-            self.ev_add(int(Ev.Bind), dst, init, self.s0, self.nl, 0, 0)
-        elif a.kind[init] == int(Nk.Call):
-            self.bind_call_loans(a, dst, init)
-        self.flow_from(a, dst, init)
+    def define(self, t: &Tys, kind: int, v: int, n: int, init: int) -> void:
+        let rhs = 0
+        if self.is_ref(t, self.v_ty[v]):
+            rhs = init + 1
+        self.ev_add(kind, v, n, rhs, 0, 0, 0)
 
-    # `dst = f(&a, &b)`: it holds the loans of the arguments the function can return; for a
-    # function that is not known, all of them.
-    def bind_call_loans(self, a: &Ast, dst: int, init: int) -> void:
-        let mask = -1
-        let callee = a.pa[init]
-        if callee >= 0 and a.kind[callee] == int(Nk.Name) and self.lookup_var(a, a.tok[callee]) < 0:
-            let f = top_fn(a, a.tok[callee])
-            if f >= 0:
-                mask = returned_params(a, f)
-        let input = a.child[init]
-        let index = 0
-        let direct = mask != -1
-        while input >= 0:
-            if a.kind[input] == int(Nk.Name):
-                if mask == -1 or (index < 60 and (mask & (1 << index)) != 0):
-                    self.flow_from(a, dst, input)
-            if a.kind[input] != int(Nk.Unary) or a.pc[input] != int(Tk.Amp):
-                direct = False
-            input = a.next[input]
-            index = index + 1
-        if not direct or self.nl - self.s0 != index:
-            self.ev_add(int(Ev.Bind), dst, init, self.s0, self.nl, 0, 0)
-            return
-        let l = self.s0
-        let i = 0
-        let c = a.child[init]
-        while c >= 0:
-            if i < 60 and (mask & (1 << i)) != 0:
-                self.ev_add(int(Ev.Bind), dst, init, l, l + 1, 0, 0)
-            l = l + 1
-            i = i + 1
-            c = a.next[c]
+    def return_ref(self, t: &Tys, ty: &Typer, expr: int, n: int) -> void:
+        if expr >= 0 and self.is_ref(t, ty.node[expr]):
+            self.ev_add(int(Ev.Ret), -1, n, expr, 0, 0, 0)
 
-    def flow_from(self, a: &Ast, dst: int, e: int) -> void:
-        if e < 0:
-            return
-        if a.kind[e] == int(Nk.Name):
-            let src = self.lookup_var(a, a.tok[e])
-            if src >= 0 and src != dst:
-                self.ev_add(int(Ev.Flow), dst, e, src, 0, 0, 0)
+    def error_exit(self) -> void:
+        self.stmt_end()
+        self.leave_scopes(self.handler_depth)
+        if self.handler >= 0:
+            self.edge(self.cur, self.handler)
+
+    # A failed call has evaluated its arguments but has no result. The
+    # success edge alone continues the surrounding expression.
+    def fallible_call(self) -> void:
+        let success = self.new_block()
+        let failure = self.new_block()
+        self.edge(self.cur, success)
+        self.edge(self.cur, failure)
+        self.enter(failure)
+        self.error_exit()
+        self.enter(success)
+
+    def try_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
+        let outer = self.handler
+        let saved_depth = self.handler_depth
+        let depth = self.sn
+        let mark = self.sc.n
+        let handler = self.new_block()
+        let join = self.new_block()
+        self.handler = handler
+        self.handler_depth = depth
+        self.block(t, g, ty, a, a.pa[n])
+        self.edge(self.cur, join)
+        self.handler = outer
+        self.handler_depth = saved_depth
+        self.enter(handler)
+        if a.pc[n] >= 0:
+            let v = self.add_var(a, a.pc[n], ty.node[n], False, n)
+            self.ev_add(int(Ev.Let), v, n, 0, 0, 0, 0)
+        self.block(t, g, ty, a, a.pb[n])
+        self.close_scope(depth, mark)
+        self.edge(self.cur, join)
+        self.enter(join)
 
     def block(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, b: int) -> void:
         if b < 0:
@@ -580,33 +621,26 @@ class Flow:
 
     def stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let k = a.kind[n]
-        self.stmt_start()
         if k == int(Nk.Let):
             self.ex(t, g, ty, a, a.pc[n], True)
             if a.pa[n] >= 0:
                 let v = self.add_var(a, a.pa[n], ty.node[n], False, n)
-                self.ev_add(int(Ev.Let), v, n, 0, 0, 0, 0)
-                self.bind_loans(t, ty, a, v, a.pc[n])
+                self.define(t, int(Ev.Let), v, n, a.pc[n])
             self.stmt_end()
         elif k == int(Nk.Assign):
             self.assign(t, g, ty, a, n)
-        elif k == int(Nk.Return):
+        elif k == int(Nk.Return) or (k == int(Nk.ExprStmt) and self.result[n] == 1):
             self.ex(t, g, ty, a, a.pa[n], True)
-            let rv = -1
-            let l0 = self.nl
-            let rt = -1
-            if a.pa[n] >= 0:
-                rt = ty.node[a.pa[n]]
-            if rt >= 0 and t.kind[rt] == int(Ty.Ref):
-                l0 = self.s0
-                if a.kind[a.pa[n]] == int(Nk.Name):
-                    rv = self.lookup_var(a, a.tok[a.pa[n]])
-            self.ev_add(int(Ev.Ret), rv, n, l0, self.nl, 0, 0)
+            self.return_ref(t, ty, a.pa[n], n)
+            self.stmt_end()
             self.leave_scopes(0)
             self.dead_block()
+        elif k == int(Nk.Try):
+            self.try_stmt(t, g, ty, a, n)
         elif k == int(Nk.Raise):
             self.ex(t, g, ty, a, a.pa[n], True)
-            self.stmt_end()
+            self.error_exit()
+            self.dead_block()
         elif k == int(Nk.ExprStmt):
             self.ex(t, g, ty, a, a.pa[n], False)
             self.stmt_end()
@@ -660,12 +694,17 @@ class Flow:
         if target >= 0 and a.kind[target] == int(Nk.Name):
             let v = self.lookup_var(a, a.tok[target])
             if v >= 0:
-                self.ev_add(int(Ev.Assign), v, n, 0, 0, 0, 0)
-                self.bind_loans(t, ty, a, v, a.pb[n])
+                self.define(t, int(Ev.Assign), v, n, a.pb[n])
+            elif self.is_ref(t, ty.node[target]) and self.global_root(g, ty, a, target):
+                self.ev_add(int(Ev.Escape), -1, n, a.pb[n], 0, 0, 0)
         else:
             self.place_subs(t, g, ty, a, target)
             if self.place(a, target):
-                self.ev_add(int(Ev.Write), self.pvar, n, self.keep_path(), self.plen, 0, 0)
+                let root_ty = self.v_ty[self.pvar]
+                let exclusive = 0
+                if self.is_ref(t, root_ty) and t.b[root_ty] == 1:
+                    exclusive = 1
+                self.ev_add(int(Ev.Write), self.pvar, n, self.keep_path(), self.plen, exclusive, 0)
         self.stmt_end()
 
     def if_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
@@ -783,9 +822,12 @@ class Flow:
             self.enter(ab)
             let depth = self.sn
             let mark = self.sc.n
-            self.pattern(t, g, ty, a, a.pa[arm])
+            let pat = a.pa[arm]
+            self.pattern(t, g, ty, a, pat)
+            if pat >= 0 and a.kind[pat] == int(Nk.Name) and self.sn > depth and self.is_ref(t, ty.node[pat]):
+                # A bare binding takes the scrutinee's reference value.
+                self.ea[self.ne - 1] = s + 1
             if a.pc[arm] >= 0:
-                self.stmt_start()
                 self.ex(t, g, ty, a, a.pc[arm], False)
                 self.stmt_end()
             self.block(t, g, ty, a, a.pb[arm])
@@ -885,37 +927,151 @@ class Flow:
                 return False
         return True
 
-    # The loans in force at event `i`: those of the statement so far, and those held by a
-    # variable that is still used later (`scoped`: still in scope, which is what a new borrow
-    # is checked against).
-    def active(self, i: int, scoped: bool) -> int:
-        let nv = self.nv
-        let m = self.w[2 * nv]
-        for h in 0..nv:
-            if self.w[nv + h] != 0 and (scoped or self.live_at(i, h)):
-                m = m | self.w[nv + h]
+    # State layout: nv move states, then one set per variable and a
+    # statement set. Keep all words together so reborrows can link words.
+    def slot(self, v: int) -> int:
+        return self.nv + v * self.words
+
+    def bit(self, loan: int) -> int:
+        return 1 << (loan % 60)
+
+    # Evaluate only the inputs which contribute to this result, using the
+    # bindings resolved when building the graph (before any shadowing).
+    def origins(self, a: &Ast, n: int, word: int) -> int:
+        if n < 0:
+            return 0
+        let k = a.kind[n]
+        if self.source[n] < 0:
+            return self.origins(a, -1 - self.source[n], word)
+        let id = self.source[n] - 1
+        if k == int(Nk.Name) and id >= 0:
+            return self.w[self.slot(id) + word]
+        if k == int(Nk.Unary) and a.pc[n] == int(Tk.KwClone):
+            return self.origins(a, a.pa[n], word)
+        if k == int(Nk.Call):
+            let mask = self.result[n]
+            let m = 0
+            let index = self.source[n]
+            if index == 1 and own_input(mask, 0):
+                m = self.origins(a, a.pa[n], word)
+            let arg = a.child[n]
+            while arg >= 0:
+                if own_input(mask, index):
+                    m = m | self.origins(a, arg, word)
+                arg = a.next[arg]
+                index += 1
+            return m
+        if id >= 0 and id // 60 == word:
+            return self.bit(id)
+        return 0
+
+    def active(self, i: int, scoped: bool, word: int) -> int:
+        let m = 0
+        if self.ek[i] != int(Ev.Scope) and self.ek[i] != int(Ev.Exclusive):
+            m = self.w[self.slot(self.nv) + word]
+        for h in 0..self.nv:
+            let held = self.w[self.slot(h) + word]
+            if held != 0 and (scoped or self.live_at(i, h)):
+                m = m | held
         return m
 
-    def loan_bit(self, loan: int) -> int:
-        let offset = loan - self.loan_base
-        if offset < 0 or offset >= 60:
-            return 0
-        return 1 << offset
+    def ancestor(self, child: int, parent: int) -> bool:
+        return self.lthru[child] != 0 and (self.parents[child * self.words + parent // 60] & self.bit(parent)) != 0
 
-    # kind: 0 read, 1 write/move/drop, 2 shared borrow, 3 mutable borrow
+    # Parents are collected at each borrow during the forward solve. Close
+    # the relation once before reporting, including cycles from loop edges.
+    def close_parents(self) -> void:
+        for p in 0..self.nl:
+            if self.lthru[p] != 0:
+                for l in 0..self.nl:
+                    if self.ancestor(l, p):
+                        for j in 0..self.words:
+                            let idx = l * self.words + j
+                            self.parents[idx] = self.parents[idx] | self.parents[p * self.words + j]
+
+    def hits(self, l: int, v: int, ps: int, pl: int, through: bool) -> bool:
+        if self.lthru[l] == 0:
+            return self.lroot[l] == v and self.overlap(ps, pl, self.lps[l], self.lpl[l])
+        if through:
+            for j in 0..self.words:
+                if (self.parents[l * self.words + j] & self.w[self.slot(v) + j]) != 0:
+                    return self.overlap(ps, pl, self.lps[l], self.lpl[l])
+        else:
+            for p in 0..self.nl:
+                if self.lthru[p] == 0 and self.lroot[p] == v and self.ancestor(l, p) and self.overlap(ps, pl, self.lps[p], self.lpl[p]):
+                    return True
+        return False
+
+    # kind: 0 read, 1 write/move/drop, 2 shared borrow, 3 mutable borrow,
+    # 4 storage going out of scope while still borrowed by an outer binding.
     def access(self, a: &Ast, i: int, node: int, v: int, ps: int, pl: int, kind: int) -> void:
-        let m = self.active(i, kind >= 2)
-        if m == 0:
-            return
-        for l in self.loan_base..self.nl:
-            if l >= self.loan_base + 60:
-                break
-            if (m & self.loan_bit(l)) != 0 and self.lroot[l] == v and self.overlap(ps, pl, self.lps[l], self.lpl[l]):
-                if kind >= 2:
-                    if kind == 3 or self.lmut[l] != 0:
-                        self.diags.add(a.tok[node], int(Oe.BorrowConflict))
-                elif kind == 1 or self.lmut[l] != 0:
-                    self.diags.add(a.tok[node], int(Oe.BorrowViolation))
+        let through = pl > 0 or (self.ek[i] == int(Ev.Use) and self.ec[i] == 1) or self.ek[i] == int(Ev.Write)
+        if self.ek[i] == int(Ev.Borrow):
+            through = self.lthru[self.ed[i]] != 0
+        for j in 0..self.words:
+            let m = self.active(i, kind == 2 or kind == 3, j)
+            if m != 0:
+                for l in j * 60..self.nl:
+                    if l >= (j + 1) * 60:
+                        break
+                    if (m & self.bit(l)) != 0 and (kind == 1 or kind >= 3 or self.lmut[l] != 0) and self.hits(l, v, ps, pl, through):
+                        let code = int(Oe.BorrowViolation)
+                        if kind == 4:
+                            code = int(Oe.ReturnsLocalRef)
+                        elif kind >= 2:
+                            code = int(Oe.BorrowConflict)
+                        self.diags.add(a.tok[node], code)
+                        return
+
+    # A copy of a mutable reference may take over after the last use.
+    # Writing while another live name still holds it is not exclusive.
+    def live_alias(self, i: int, v: int) -> bool:
+        for j in 0..self.words:
+            let m = self.w[self.slot(v) + j]
+            if m != 0:
+                for h in 0..self.nv:
+                    if h != v and (self.w[self.slot(h) + j] & m) != 0 and self.live_at(i, h):
+                        return True
+        return False
+
+    # A projected loan and its parent are distinct ids but cannot be
+    # passed together when one parameter grants exclusive access.
+    def contains_parent(self, a: &Ast, child: int, arg: int) -> bool:
+        if self.lthru[child] == 0:
+            return False
+        for j in 0..self.words:
+            if (self.parents[child * self.words + j] & self.origins(a, arg, j)) != 0:
+                return True
+        return False
+
+    def aliases(self, a: &Ast, x: int, y: int) -> bool:
+        for j in 0..self.words:
+            let left = self.origins(a, x, j)
+            let right = self.origins(a, y, j)
+            if (left & right) != 0:
+                return True
+            if self.derived and (left | right) != 0:
+                for l in j * 60..self.nl:
+                    if l >= (j + 1) * 60:
+                        break
+                    if (left & self.bit(l)) != 0 and self.contains_parent(a, l, y):
+                        return True
+                    if (right & self.bit(l)) != 0 and self.contains_parent(a, l, x):
+                        return True
+        return False
+
+    def returned(self, a: &Ast, n: int, l: int) -> void:
+        for p in 0..self.nl:
+            if self.lthru[p] == 0 and (p == l or self.ancestor(l, p)):
+                let index = self.lparam[p]
+                if index < 0:
+                    self.diags.add(a.tok[n], int(Oe.ReturnsLocalRef))
+                elif self.summarizing >= 0:
+                    let f = self.summarizing
+                    if index >= 60:
+                        self.result[f] = -1
+                    else:
+                        self.result[f] = self.result[f] | (1 << index)
 
     def check_state(self, a: &Ast, node: int, v: int) -> void:
         let s = self.w[v]
@@ -930,14 +1086,17 @@ class Flow:
         let k = self.ek[i]
         let v = self.ev[i]
         let n = self.en[i]
-        if k == int(Ev.Let):
-            self.w[v] = 1
-            self.w[nv + v] = 0
-        elif k == int(Ev.Assign):
-            if report:
+        if k == int(Ev.Let) or k == int(Ev.Assign):
+            if report and k == int(Ev.Assign):
                 self.access(a, i, n, v, 0, 0, 1)
             self.w[v] = 1
-            self.w[nv + v] = 0
+            for j in 0..self.words:
+                let m = self.origins(a, self.ea[i] - 1, j)
+                self.w[self.slot(v) + j] = m
+                if report and m != 0:
+                    for l in 0..self.nl:
+                        if self.lroot[l] == -2 and l // 60 == j and (m & self.bit(l)) != 0:
+                            self.diags.add(a.tok[n], int(Oe.ReturnsLocalRef))
         elif k == int(Ev.Use):
             if report:
                 self.check_state(a, n, v)
@@ -962,13 +1121,28 @@ class Flow:
             if report:
                 self.check_state(a, n, v)
                 self.access(a, i, n, v, self.ea[i], self.eb[i], 2 + self.ec[i])
-            self.w[2 * nv] = self.w[2 * nv] | self.loan_bit(self.ed[i])
+            let l = self.ed[i]
+            if not report and self.lthru[l] != 0:
+                for j in 0..self.words:
+                    let idx = l * self.words + j
+                    self.parents[idx] = self.parents[idx] | self.w[self.slot(v) + j]
+            let slot = self.slot(nv) + l // 60
+            self.w[slot] = self.w[slot] | self.bit(l)
         elif k == int(Ev.RefArg):
-            self.w[2 * nv] = self.w[2 * nv] | self.w[nv + v]
+            for j in 0..self.words:
+                let slot = self.slot(nv) + j
+                self.w[slot] = self.w[slot] | self.origins(a, n, j)
         elif k == int(Ev.Alias):
-            let prior = self.ea[i]
-            if report and (v == prior or (self.w[nv + v] & self.w[nv + prior]) != 0):
+            if report and self.aliases(a, n, self.ea[i]):
                 self.diags.add(a.tok[n], int(Oe.BorrowConflict))
+        elif k == int(Ev.Exclusive):
+            if report:
+                if self.live_alias(i, v):
+                    self.diags.add(a.tok[n], int(Oe.BorrowConflict))
+                if self.derived:
+                    for l in 0..self.nl:
+                        if self.contains_parent(a, l, n) and (self.active(i, False, l // 60) & self.bit(l)) != 0:
+                            self.diags.add(a.tok[n], int(Oe.BorrowConflict))
         elif k == int(Ev.Drop):
             if report:
                 let s = self.w[v]
@@ -978,28 +1152,32 @@ class Flow:
                     self.diags.add(a.tok[n], int(Oe.UseAfterDrop))
                 self.access(a, i, n, v, 0, 0, 1)
             self.w[v] = 4
+            for j in 0..self.words:
+                self.w[self.slot(v) + j] = 0
         elif k == int(Ev.Write):
             if report:
                 self.check_state(a, n, v)
                 self.access(a, i, n, v, self.ea[i], self.eb[i], 1)
+                if self.ec[i] == 1 and self.live_alias(i, v):
+                    self.diags.add(a.tok[n], int(Oe.BorrowViolation))
         elif k == int(Ev.Bind):
-            let mask = 0
-            for l in self.ea[i]..self.eb[i]:
-                mask = mask | self.loan_bit(l)
-            self.w[nv + v] = self.w[nv + v] | mask
-        elif k == int(Ev.Flow):
-            self.w[nv + v] = self.w[nv + v] | self.w[nv + self.ea[i]]
+            let l = self.ea[i]
+            self.w[self.slot(v) + l // 60] = self.bit(l)
+        elif k == int(Ev.Escape):
+            if report:
+                for j in 0..self.words:
+                    if self.origins(a, self.ea[i], j) != 0:
+                        self.diags.add(a.tok[n], int(Oe.ReturnsLocalRef))
         elif k == int(Ev.Ret):
             if report:
-                for l in self.ea[i]..self.eb[i]:
-                    if self.lthru[l] == 0:
-                        self.diags.add(a.tok[n], int(Oe.ReturnsLocalRef))
-                if v >= 0:
-                    for l in self.loan_base..self.nl:
-                        if l >= self.loan_base + 60:
-                            break
-                        if (self.w[nv + v] & self.loan_bit(l)) != 0 and self.lthru[l] == 0:
-                            self.diags.add(a.tok[n], int(Oe.ReturnsLocalRef))
+                for j in 0..self.words:
+                    let m = self.origins(a, self.ea[i], j)
+                    if m != 0:
+                        for l in j * 60..self.nl:
+                            if l >= (j + 1) * 60:
+                                break
+                            if (m & self.bit(l)) != 0:
+                                self.returned(a, n, l)
         elif k == int(Ev.Scope):
             if report:
                 let s = self.w[v]
@@ -1007,14 +1185,19 @@ class Flow:
                     self.v_exit[v] = self.v_exit[v] | 1
                 if (s & 6) != 0:
                     self.v_exit[v] = self.v_exit[v] | 2
-            self.w[nv + v] = 0
+                self.access(a, i, self.v_node[v], v, 0, 0, 4)
+            for j in 0..self.words:
+                self.w[self.slot(v) + j] = 0
         elif k == int(Ev.End):
-            self.w[2 * nv] = 0
+            for j in 0..self.words:
+                self.w[self.slot(nv) + j] = 0
 
     # Forwards to a fixed point, then once more to report.
     def solve(self, a: &Ast) -> void:
         let nv = self.nv
-        let width = 2 * nv + 1
+        let width = self.slot(nv + 1)
+        if self.derived:
+            self.parents = new_buf(int, self.nl * self.words)
         self.w = new_buf(int, width)
         self.st_in = new_buf(int, self.nb * width + 1)
         self.reach = new_buf(int, self.nb + 1)
@@ -1038,9 +1221,7 @@ class Flow:
         work[0] = 0
         wt = 1
         dirty[0] = 1
-        let budget = self.nb * 100 + 100
-        while wh < wt and budget > 0:
-            budget = budget - 1
+        while wh < wt:
             let b = work[wh % len(work)]
             wh = wh + 1
             dirty[b] = 0
@@ -1063,6 +1244,8 @@ class Flow:
                     dirty[to] = 1
                     work[wt % len(work)] = to
                     wt = wt + 1
+        if self.derived:
+            self.close_parents()
         for b in 0..self.nb:
             if self.reach[b] != 0:
                 self.run_block(a, b, width, True)
@@ -1083,8 +1266,60 @@ class Flow:
         self.nl_loops = 0
         self.pn = 0
         self.nl = 0
-        self.s0 = 0
+        self.handler = -1
+        self.handler_depth = 0
+        self.derived = False
         self.sc.truncate(0)
+
+    # Lower treats a final expression (also in a tail match) as a
+    # return. Mark just those statements in reference-returning bodies.
+    def mark_tail(self, a: &Ast, body: int) -> void:
+        if body < 0:
+            return
+        let last = a.child[body]
+        if last < 0:
+            return
+        while a.next[last] >= 0:
+            last = a.next[last]
+        if a.kind[last] == int(Nk.ExprStmt):
+            self.result[last] = 1
+        elif a.kind[last] == int(Nk.Match):
+            let arm = a.child[last]
+            while arm >= 0:
+                self.mark_tail(a, a.pb[arm])
+                arm = a.next[arm]
+
+    # Use the same CFG and bindings for summaries and diagnostics. Only
+    # functions with reference results need the preliminary fixed point.
+    def infer_results(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast) -> void:
+        let candidates = new_buf(int, 8)
+        let count = 0
+        for f in 0..a.count:
+            if a.kind[f] == int(Nk.Fn):
+                self.result[f] = -1
+                let ret = a.pb[f]
+                if ret >= 0 and a.pc[f] >= 0 and a.child[a.pc[f]] >= 0:
+                    let k = a.toks.kind[a.tok[ret]]
+                    if k == int(Tk.Amp) or k == int(Tk.KwMut):
+                        self.result[f] = 0
+                        self.mark_tail(a, a.pc[f])
+                        if count >= len(candidates):
+                            candidates = buf_resize(candidates, count * 2)
+                        candidates[count] = f
+                        count += 1
+        let changed = count > 0
+        while changed:
+            changed = False
+            for i in 0..count:
+                let f = candidates[i]
+                let before = self.result[f]
+                self.summarizing = f
+                self.function(t, g, ty, a, f)
+                if before != self.result[f]:
+                    changed = True
+        self.summarizing = -1
+        self.diags.n = 0
+        self.reset()
 
     # Checks one function (`f` is its Fn node; methods and plain functions alike).
     def function(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, f: int) -> void:
@@ -1101,11 +1336,10 @@ class Flow:
                     self.v_param[v] = 2
                 self.ev_add(int(Ev.Let), v, p, 0, 0, 0, 0)
                 let param = ty.node[p]
-                if param >= 0 and t.kind[param] == int(Ty.Ref) and t.b[param] == 1:
+                if self.is_ref(t, param) or self.v_param[v] == 2:
                     let origin = self.new_loan()
-                    self.lroot[origin] = -1
-                    self.lthru[origin] = 1
-                    self.ev_add(int(Ev.Bind), v, p, origin, origin + 1, 0, 0)
+                    self.lparam[origin] = v
+                    self.ev_add(int(Ev.Bind), v, p, origin, 0, 0, 0)
             p = a.next[p]
         self.block(t, g, ty, a, body)
         self.finish(a)
@@ -1114,27 +1348,23 @@ class Flow:
         self.leave_scopes(0)
         self.be[self.cur] = self.ne
         self.liveness()
-        self.loan_base = 0
-        while True:
-            self.solve(a)
-            self.loan_base = self.loan_base + 60
-            if self.loan_base >= self.nl:
-                break
+        self.words = (self.nl + 59) // 60
+        self.solve(a)
         for v in 0..self.nv:
             self.exit_of[self.v_node[v]] = self.v_exit[v]
 
 def new_flow(a: &Ast) -> Flow:
-    return Flow { ek: new_buf(int, 64), ev: new_buf(int, 64), en: new_buf(int, 64), ea: new_buf(int, 64), eb: new_buf(int, 64), ec: new_buf(int, 64), ed: new_buf(int, 64), ne: 0, bs: new_buf(int, 16), be: new_buf(int, 16), nb: 0, ef: new_buf(int, 16), et: new_buf(int, 16), nedge: 0, cur: -1, v_tok: new_buf(int, 16), v_ty: new_buf(int, 16), v_param: new_buf(int, 16), v_node: new_buf(int, 16), v_exit: new_buf(int, 16), nv: 0, sc: new_syms(), ss: new_buf(int, 16), sn: 0, lh: new_buf(int, 8), lx: new_buf(int, 8), ld: new_buf(int, 8), nl_loops: 0, pp: new_buf(int, 64), pn: 0, pt: new_buf(int, 16), plen: 0, pvar: -1, lroot: new_buf(int, 64), lps: new_buf(int, 64), lpl: new_buf(int, 64), lmut: new_buf(int, 64), lthru: new_buf(int, 64), nl: 0, loan_base: 0, s0: 0, diags: new_odiags(), moved_at: new_buf(int, a.count + 1), exit_of: new_buf(int, a.count + 1), lv_start: new_buf(int, 1), lv_pos: new_buf(int, 1), lv_blk: new_buf(int, 1), lv_w: 1, reach: new_buf(int, 1), st_in: new_buf(int, 1), live_in: new_buf(int, 1), live_out: new_buf(int, 1), w: new_buf(int, 1) }
+    return Flow { ek: new_buf(int, 64), ev: new_buf(int, 64), en: new_buf(int, 64), ea: new_buf(int, 64), eb: new_buf(int, 64), ec: new_buf(int, 64), ed: new_buf(int, 64), ne: 0, bs: new_buf(int, 16), be: new_buf(int, 16), nb: 0, ef: new_buf(int, 16), et: new_buf(int, 16), nedge: 0, cur: -1, v_tok: new_buf(int, 16), v_ty: new_buf(int, 16), v_param: new_buf(int, 16), v_node: new_buf(int, 16), v_exit: new_buf(int, 16), nv: 0, sc: new_syms(), ss: new_buf(int, 16), sn: 0, lh: new_buf(int, 8), lx: new_buf(int, 8), ld: new_buf(int, 8), nl_loops: 0, handler: -1, handler_depth: 0, pp: new_buf(int, 64), pn: 0, pt: new_buf(int, 16), plen: 0, pvar: -1, lroot: new_buf(int, 64), lps: new_buf(int, 64), lpl: new_buf(int, 64), lmut: new_buf(int, 64), lthru: new_buf(int, 64), lparam: new_buf(int, 64), parents: new_buf(int, 1), derived: False, nl: 0, words: 1, source: new_buf(int, a.count + 1), result: new_buf(int, a.count + 1), summarizing: -1, diags: new_odiags(), moved_at: new_buf(int, a.count + 1), exit_of: new_buf(int, a.count + 1), lv_start: new_buf(int, 1), lv_pos: new_buf(int, 1), lv_blk: new_buf(int, 1), lv_w: 1, reach: new_buf(int, 1), st_in: new_buf(int, 1), live_in: new_buf(int, 1), live_out: new_buf(int, 1), w: new_buf(int, 1) }
 
 # Checks every function and method of module `m` (tree `a`); `ty` is the typer's result for
 # it. Findings are in `diags`, implicit moves in `moved_at`.
 def check_own(t: &Tys, g: &Syms, a: &Ast, ty: &Typer) -> Flow:
     let f = new_flow(a)
+    f.infer_results(t, g, ty, a)
     f.enter(f.new_block())
     let it = a.child[a.root]
     while it >= 0:
         if a.kind[it] == int(Nk.Let):
-            f.stmt_start()
             f.ex(t, g, ty, a, a.pc[it], True)
             f.stmt_end()
         else:
