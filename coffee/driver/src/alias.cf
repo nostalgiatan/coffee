@@ -1,38 +1,38 @@
-/#/ `use f as g in m` names function `f` of module `m` as `g` in the file that says so. Modules are
-/#/ flattened into one text, so the alias is applied there: in that file's own text every `g` (not a
-/#/ field or method name after a `.`, not inside a string or comment) becomes `f`. The names `f`
-/#/ and `g` share the one flat namespace, so an alias to a name the file also declares is not told apart.
-/#/
-/#/ `use m as a` names module `m` as `a`: `a.f(x)` and `a.Point {...}` in that file become `f(x)` and
-/#/ `Point {...}`. The prefix is dropped wherever the name `a` is followed by a `.` and is not itself
-/#/ after one, so a local variable called `a` would be read as the module.
+# `use f as g in m` names function `f` of module `m` as `g` in the file that says so. Modules are
+# flattened into one text, so the alias is applied there: in that file's own text every `g` (not a
+# field or method name after a `.`, not inside a string or comment) becomes `f`. The names `f`
+# and `g` share the one flat namespace, so an alias to a name the file also declares is not told apart.
+#
+# `use m as a` names module `m` as `a`: `a.f(x)` and `a.Point {...}` in that file become `f(x)` and
+# `Point {...}`. The prefix is dropped wherever the name `a` is followed by a `.` and is not itself
+# after one, so a local variable called `a` would be read as the module.
 
-/#/ Do the identifier tokens `x` and `y` of `t` spell the same name?
-fn same_ident(t: &Txt, tk: &Tokens, x: int, y: int) => bool:
+# Do the identifier tokens `x` and `y` of `t` spell the same name?
+def same_ident(t: &Txt, tk: &Tokens, x: int, y: int) -> bool:
     let n = tk.end[x] - tk.start[x]
     if n != tk.end[y] - tk.start[y]:
-        return false
+        return False
     for k in 0..n:
         if t.b[tk.start[x] + k] != t.b[tk.start[y] + k]:
-            return false
-    return true
+            return False
+    return True
 
-/#/ Does a line of `src` start with `use ` and have ` as ` in it? Without one there is nothing to lex.
-fn has_alias_line(src: &Txt) => bool:
+# Does a line of `src` start with `use ` and have ` as ` in it? Without one there is nothing to lex.
+def has_alias_line(src: &Txt) -> bool:
     let start = 0
     for i in 0..src.n + 1:
-        if i == src.n || src.b[i] == 10:
-            if i - start > 8 && src.b[start] == int('u') && src.b[start + 1] == int('s') && src.b[start + 2] == int('e') && src.b[start + 3] == 32 && find_in(src, start, i, " as ") >= 0:
-                return true
+        if i == src.n or src.b[i] == 10:
+            if i - start > 8 and src.b[start] == int('u') and src.b[start + 1] == int('s') and src.b[start + 2] == int('e') and src.b[start + 3] == 32 and find_in(src, start, i, " as ") >= 0:
+                return True
             start = i + 1
-    return false
+    return False
 
-/#/ `src` with the aliases of its `use` lines applied; empty when it has none.
-fn renamed_aliases(src: &Txt) => Txt:
-    if !has_alias_line(src):
+# `src` with the aliases of its `use` lines applied; empty when it has none.
+def renamed_aliases(src: &Txt) -> Txt:
+    if not has_alias_line(src):
         return new_txt()
     let tk = lex_bytes(&src.b, src.n)
-    /#/ to[q] = the token whose text replaces identifier token q, -1 for none
+    # to[q] = the token whose text replaces identifier token q, -1 for none
     let to = new_buf(int, tk.count + 1)
     for q in 0..tk.count + 1:
         to[q] = -1
@@ -41,30 +41,30 @@ fn renamed_aliases(src: &Txt) => Txt:
     let pairs = 0
     let mods = new_buf(int, 8)
     let nmods = 0
-    let in_use = false
+    let in_use = False
     let w = 0
     while w < tk.count:
         let k = tk.kind[w]
         if k == int(Tk.KwUse):
-            in_use = true
+            in_use = True
         elif k == int(Tk.Newline):
-            in_use = false
-        elif in_use && k == int(Tk.KwAs) && w > 0 && w + 1 < tk.count && tk.kind[w - 1] == int(Tk.Ident) && tk.kind[w + 1] == int(Tk.Ident):
-            /#/ `f as g` before `in`; `m as g` with no `in` after it names a module, not a function
-            let before_in = false
+            in_use = False
+        elif in_use and k == int(Tk.KwAs) and w > 0 and w + 1 < tk.count and tk.kind[w - 1] == int(Tk.Ident) and tk.kind[w + 1] == int(Tk.Ident):
+            # `f as g` before `in`; `m as g` with no `in` after it names a module, not a function
+            let before_in = False
             let z = w
-            while z < tk.count && tk.kind[z] != int(Tk.Newline):
+            while z < tk.count and tk.kind[z] != int(Tk.Newline):
                 if tk.kind[z] == int(Tk.KwIn):
-                    before_in = true
+                    before_in = True
                 z = z + 1
-            /#/ `use m as a`: no `in` or `of` anywhere on the line
-            let plain = !before_in
+            # `use m as a`: no `in` or `of` anywhere on the line
+            let plain = not before_in
             let ls = w
-            while ls > 0 && tk.kind[ls - 1] != int(Tk.Newline):
+            while ls > 0 and tk.kind[ls - 1] != int(Tk.Newline):
                 ls = ls - 1
             for y in ls..w:
                 if tk.kind[y] == int(Tk.KwIn):
-                    plain = false
+                    plain = False
             if plain:
                 if nmods >= len(mods):
                     mods = buf_resize(mods, nmods * 2)
@@ -78,28 +78,28 @@ fn renamed_aliases(src: &Txt) => Txt:
                 to_tok[pairs] = w - 1
                 pairs = pairs + 1
         w = w + 1
-    if pairs == 0 && nmods == 0:
+    if pairs == 0 and nmods == 0:
         return new_txt()
-    in_use = false
+    in_use = False
     for q in 0..tk.count:
         let k = tk.kind[q]
         if k == int(Tk.KwUse):
-            in_use = true
+            in_use = True
         elif k == int(Tk.Newline):
-            in_use = false
-        elif k == int(Tk.Ident) && !in_use && !(q > 0 && tk.kind[q - 1] == int(Tk.Dot)):
+            in_use = False
+        elif k == int(Tk.Ident) and not in_use and not (q > 0 and tk.kind[q - 1] == int(Tk.Dot)):
             for p in 0..pairs:
                 if same_ident(src, &tk, q, from_tok[p]):
                     to[q] = to_tok[p]
-            if q + 1 < tk.count && tk.kind[q + 1] == int(Tk.Dot):
+            if q + 1 < tk.count and tk.kind[q + 1] == int(Tk.Dot):
                 for p in 0..nmods:
                     if same_ident(src, &tk, q, mods[p]):
                         to[q] = -2
-    let changed = false
+    let changed = False
     for q in 0..tk.count:
         if to[q] != -1:
-            changed = true
-    if !changed:
+            changed = True
+    if not changed:
         return new_txt()
     let out = new_txt()
     let pos = 0

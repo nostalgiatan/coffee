@@ -1,14 +1,14 @@
-/#/ The tables of a dynamically linked x86-64 executable, written into the image once its addresses
-/#/ are known: a stub in the text for each import (`jmp *slot`), the interpreter name, the symbol
-/#/ table with its hash and strings, one `R_X86_64_GLOB_DAT` for each import, and the dynamic section.
-/#/ The loader binds everything at start (`DT_FLAGS` BIND_NOW), so there is no lazy PLT.
+# The tables of a dynamically linked x86-64 executable, written into the image once its addresses
+# are known: a stub in the text for each import (`jmp *slot`), the interpreter name, the symbol
+# table with its hash and strings, one `R_X86_64_GLOB_DAT` for each import, and the dynamic section.
+# The loader binds everything at start (`DT_FLAGS` BIND_NOW), so there is no lazy PLT.
 use * in link
 use * in args
 
-fn dyn_interp() => str:
+def dyn_interp() -> str:
     return "/lib64/ld-linux-x86-64.so.2"
 
-fn dyn_fill(l: &Linker, mem: &Txt, base: int) => void:
+def dyn_fill(l: &Linker, mem: &Txt, base: int) -> void:
     let ndyn = l.dyn_ids.n
     let nsym = ndyn + 1
     let g0 = l.gbase[0]
@@ -34,7 +34,7 @@ fn dyn_fill(l: &Linker, mem: &Txt, base: int) => void:
         let e = sy + 24 * (d + 1)
         wr32(mem, e, l.str_sym.b[d])
         if l.cp_off.b[d] >= 0:
-            /#/ defined here, so the libraries bind to the copy; the hash chain has these only
+            # defined here, so the libraries bind to the copy; the hash chain has these only
             let id = l.dyn_ids.b[d]
             mem.b[e + 4] = 17
             mem.b[e + 6] = 241
@@ -54,7 +54,7 @@ fn dyn_fill(l: &Linker, mem: &Txt, base: int) => void:
     for d in 0..ndyn:
         let e = ra + 24 * d
         if l.cp_off.b[d] >= 0:
-            /#/ a copy: R_X86_64_COPY, and the GOT slot holds the copy's address
+            # a copy: R_X86_64_COPY, and the GOT slot holds the copy's address
             wr64(mem, e, base + g3 + l.cp_off.b[d])
             if l.dyn_alias.b[d] < 0:
                 wr64(mem, e + 8, ((d + 1) << 32) + 5)
@@ -78,16 +78,16 @@ fn dyn_fill(l: &Linker, mem: &Txt, base: int) => void:
         wr64(mem, dy + 16 * n + 8, vals[k])
         n = n + 1
 
-/#/ The file offset of image address `rva`.
-fn file_off(l: &Linker, rva: int) => int:
+# The file offset of image address `rva`.
+def file_off(l: &Linker, rva: int) -> int:
     for k in 0..l.sg_off.n:
-        if rva >= l.sg_rva.b[k] && rva < l.sg_rva.b[k] + l.sg_fsz.b[k]:
+        if rva >= l.sg_rva.b[k] and rva < l.sg_rva.b[k] + l.sg_fsz.b[k]:
             return l.sg_off.b[k] + rva - l.sg_rva.b[k]
     return 0
 
-/#/ The shared library `lib<name>.so` (or a versioned `.so.N`) in the directories and the usual places:
-/#/ the first that is an ELF file; an empty text if none.
-fn find_shared(dirs: &Txt, name: &Txt) => Txt:
+# The shared library `lib<name>.so` (or a versioned `.so.N`) in the directories and the usual places:
+# the first that is an ELF file; an empty text if none.
+def find_shared(dirs: &Txt, name: &Txt) -> Txt:
     let ds = new_txt()
     ds.put_all(dirs)
     ds.put("/lib/x86_64-linux-gnu\n/usr/lib/x86_64-linux-gnu\n/usr/lib64\n/usr/lib\n/lib64\n/lib\n")
@@ -124,6 +124,6 @@ fn find_shared(dirs: &Txt, name: &Txt) => Txt:
                 elif v == 11:
                     p.put(".10")
                 let data = read_file(&p)
-                if data.n > 4 && data.b[0] == 127 && data.b[1] == 69:
+                if data.n > 4 and data.b[0] == 127 and data.b[1] == 69:
                     return p
     return new_txt()

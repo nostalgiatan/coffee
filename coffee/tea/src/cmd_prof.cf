@@ -1,10 +1,10 @@
-/#/ `tea prof`: build the program with debug information and run it under the sampling profiler `cfprof`.
-/#/
-/#/     tea prof [file.cf] [-I dir]... [-O0|-O1] [--jit] [--hz N] [--top N] [--folded file]
-/#/              [--compiler path] [--prof path] [--cfjit path] [-- program arguments...]
-/#/
-/#/ Without a file the entry of `coffee.toml` is used. The program and its line table are made in
-/#/ `target/prof`. With `--jit` the program goes through `cfjit` (the profile is of the generated code).
+# `tea prof`: build the program with debug information and run it under the sampling profiler `cfprof`.
+#
+#     tea prof [file.cf] [-I dir]... [-O0|-O1] [--jit] [--hz N] [--top N] [--folded file]
+#              [--compiler path] [--prof path] [--cfjit path] [-- program arguments...]
+#
+# Without a file the entry of `coffee.toml` is used. The program and its line table are made in
+# `target/prof`. With `--jit` the program goes through `cfjit` (the profile is of the generated code).
 use system, fflush in libc of c
 
 class Prof:
@@ -20,42 +20,42 @@ class Prof:
     folded: Txt
     bad: int
 
-fn parse_prof(a: &Args) => Prof:
-    let p = Prof { compiler: txt_of("coffee2"), prof: txt_of("cfprof"), jit: txt_of("cfjit"), file: new_txt(), inc: new_txt(), opt: txt_of("-O1"), use_jit: false, hz: new_txt(), top: new_txt(), folded: new_txt(), bad: 0 }
+def parse_prof(a: &Args) -> Prof:
+    let p = Prof { compiler: txt_of("coffee2"), prof: txt_of("cfprof"), jit: txt_of("cfjit"), file: new_txt(), inc: new_txt(), opt: txt_of("-O1"), use_jit: False, hz: new_txt(), top: new_txt(), folded: new_txt(), bad: 0 }
     let i = 2
     while i < a.n:
         let w = a.get(i)
         if w.is("--"):
             break
-        elif w.is("-I") && i + 1 < a.n:
+        elif w.is("-I") and i + 1 < a.n:
             let d = a.get(i + 1)
             p.inc.put(" -I '")
             p.inc.put_all(&d)
             p.inc.put("'")
             i = i + 1
-        elif w.is("--compiler") && i + 1 < a.n:
+        elif w.is("--compiler") and i + 1 < a.n:
             p.compiler = a.get(i + 1)
             i = i + 1
-        elif w.is("--prof") && i + 1 < a.n:
+        elif w.is("--prof") and i + 1 < a.n:
             p.prof = a.get(i + 1)
             i = i + 1
-        elif w.is("--cfjit") && i + 1 < a.n:
+        elif w.is("--cfjit") and i + 1 < a.n:
             p.jit = a.get(i + 1)
             i = i + 1
-        elif w.is("--hz") && i + 1 < a.n:
+        elif w.is("--hz") and i + 1 < a.n:
             p.hz = a.get(i + 1)
             i = i + 1
-        elif w.is("--top") && i + 1 < a.n:
+        elif w.is("--top") and i + 1 < a.n:
             p.top = a.get(i + 1)
             i = i + 1
-        elif w.is("--folded") && i + 1 < a.n:
+        elif w.is("--folded") and i + 1 < a.n:
             p.folded = a.get(i + 1)
             i = i + 1
-        elif w.is("-O0") || w.is("-O1"):
+        elif w.is("-O0") or w.is("-O1"):
             p.opt = w
         elif w.is("--jit"):
-            p.use_jit = true
-        elif w.n > 0 && w.b[0] != '-' && p.file.n == 0:
+            p.use_jit = True
+        elif w.n > 0 and w.b[0] != '-' and p.file.n == 0:
             p.file = w
         else:
             say(f"tea: unknown option '{txt_str(&w)}'\n")
@@ -63,11 +63,11 @@ fn parse_prof(a: &Args) => Prof:
         i = i + 1
     return p
 
-fn run_prof(a: &Args) => int:
+def run_prof(a: &Args) -> int:
     let p = parse_prof(a)
     if p.bad > 0:
         return 2
-    let pr = load_project(false)
+    let pr = load_project(False)
     if p.file.n == 0:
         p.file = clone pr.main
     let stem = stem_of(&p.file)
@@ -136,7 +136,7 @@ fn run_prof(a: &Args) => int:
         r.put("./")
         r.put_all(&base)
         r.put_byte(39)
-    let rest = false
+    let rest = False
     for i in 2..a.n:
         let w = a.get(i)
         if rest:
@@ -144,7 +144,7 @@ fn run_prof(a: &Args) => int:
             quote_into(&r, &w)
             r.put("'")
         elif w.is("--"):
-            rest = true
+            rest = True
     fflush(0)
     let st = system(txt_str(&r))
     return (st >> 8) & 255

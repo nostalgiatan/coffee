@@ -19,13 +19,13 @@ def esc(s):
 
 
 head = ('use * in tree_dump\n\n'
-        'fn one(name: int, src: str) => int:\n'
+        'def one(name: int, src: str) -> int:\n'
         '    let a = parse(src)\n'
         '    if a.err_count > 0:\n'
         '        printf("%d errors=%d first=%d line=%d\\n", name, a.err_count, a.err_code[0], a.toks.line[a.err_tok[0]])\n'
         '        fflush(0)\n'
         '    return a.err_count\n\n'
-        'fn main() => int:\n    let bad = 0\n')
+        'def main() -> int:\n    let bad = 0\n')
 body = ''.join('    bad = bad + one(%d, "%s")\n' % (i, esc(open(f, encoding='utf8').read())) for i, f in enumerate(files))
 driver = os.path.join(PROJECT, 'tests', 'z_corpus.cf')
 open(driver, 'w').write(head + body + '    return bad\n')

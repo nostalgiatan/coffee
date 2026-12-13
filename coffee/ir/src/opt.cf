@@ -1,14 +1,14 @@
-/#/ The optimizer: a short list of linear passes over one function, run once, in an order
-/#/ chosen so that one run reaches the result.
-/#/
-/#/   cleanup:  branches on a constant become jumps, unreachable blocks go, a block with one
-/#/             predecessor that jumps to it is merged into it, instructions and block
-/#/             parameters nobody uses go
-/#/   own-opt:  `alloc` that is only freed goes with its `free`; `clone x` whose original
-/#/             is dropped right after, and used nowhere else, is `x` itself
-/#/
-/#/ Every pass keeps the use counts of the columns right, so the next one can rely on them.
-/#/ Not here yet: effect summaries, inlining and the attributes that come from them.
+# The optimizer: a short list of linear passes over one function, run once, in an order
+# chosen so that one run reaches the result.
+#
+#   cleanup:  branches on a constant become jumps, unreachable blocks go, a block with one
+#             predecessor that jumps to it is merged into it, instructions and block
+#             parameters nobody uses go
+#   own-opt:  `alloc` that is only freed goes with its `free`; `clone x` whose original
+#             is dropped right after, and used nowhere else, is `x` itself
+#
+# Every pass keeps the use counts of the columns right, so the next one can rely on them.
+# Not here yet: effect summaries, inlining and the attributes that come from them.
 use * in opt_cfg
 use * in opt_own
 use * in opt_analysis
@@ -22,38 +22,38 @@ use * in opt_vector
 use * in opt_invert
 use * in opt_aggregate
 
-/#/ ---- trap blocks ------------------------------------------------------------
+# ---- trap blocks ------------------------------------------------------------
 
-/#/ Is block `b` only a call that does not return, ended by `unreachable` (a failed check)?
-fn is_trap(f: &Fun, b: int) => bool:
-    if b == 0 || f.npar[b] != 0:
-        return false
+# Is block `b` only a call that does not return, ended by `unreachable` (a failed check)?
+def is_trap(f: &Fun, b: int) -> bool:
+    if b == 0 or f.npar[b] != 0:
+        return False
     let c = f.bfirst[b]
-    if c < 0 || f.op[c] != int(Op.CCall):
-        return false
+    if c < 0 or f.op[c] != int(Op.CCall):
+        return False
     let u = f.nx[c]
-    return u >= 0 && f.op[u] == int(Op.Unreachable) && f.nx[u] < 0
+    return u >= 0 and f.op[u] == int(Op.Unreachable) and f.nx[u] < 0
 
-fn same_trap(f: &Fun, b: int, c: int) => bool:
+def same_trap(f: &Fun, b: int, c: int) -> bool:
     let x = f.bfirst[b]
     let y = f.bfirst[c]
-    if f.aux[x] != f.aux[y] || f.nval(x) != f.nval(y) || f.rep[x] != f.rep[y]:
-        return false
+    if f.aux[x] != f.aux[y] or f.nval(x) != f.nval(y) or f.rep[x] != f.rep[y]:
+        return False
     for k in 0..f.nval(x):
         if f.follow(f.val_at(x, k)) != f.follow(f.val_at(y, k)):
-            return false
-    return true
+            return False
+    return True
 
-/#/ The failed checks of a function that make the same call are one block.
-fn merge_traps(f: &Fun) => bool:
-    let changed = false
+# The failed checks of a function that make the same call are one block.
+def merge_traps(f: &Fun) -> bool:
+    let changed = False
     let canon: buf<int> = new_buf(int, f.nb + 1)
     let nc = 0
     for b in 1..f.nb:
         if is_trap(f, b):
             let into = -1
             for q in 0..nc:
-                if into < 0 && same_trap(f, b, canon[q]):
+                if into < 0 and same_trap(f, b, canon[q]):
                     into = canon[q]
             if into < 0:
                 canon[nc] = b
@@ -62,135 +62,135 @@ fn merge_traps(f: &Fun) => bool:
                 for e in 0..f.ne:
                     if f.eto[e] == b:
                         f.eto[e] = into
-                        changed = true
+                        changed = True
     return changed
 
-fn optimize(f: &Fun) => void:
+def optimize(f: &Fun) -> void:
     let rs = new_reps()
-    optimize_rs(f, &rs, false)
+    optimize_rs(f, &rs, False)
 
-/#/ The passes that only reshape the control flow, run until none of them has more to do: jumps
-/#/ threaded, branches decided, traps shared, blocks that nothing reaches dropped, blocks joined.
-fn cfg_cleanup(f: &Fun) => bool:
-    let any = false
-    let again = true
+# The passes that only reshape the control flow, run until none of them has more to do: jumps
+# threaded, branches decided, traps shared, blocks that nothing reaches dropped, blocks joined.
+def cfg_cleanup(f: &Fun) -> bool:
+    let any = False
+    let again = True
     let n = 0
-    while again && n < 8:
-        again = false
+    while again and n < 8:
+        again = False
         if thread_jumps(f):
-            again = true
+            again = True
         if fold_branches(f):
-            again = true
+            again = True
         if merge_traps(f):
-            again = true
+            again = True
         if drop_unreachable(f):
-            again = true
+            again = True
             simplify_params(f)
         if merge_blocks(f):
-            again = true
+            again = True
         if again:
-            any = true
+            any = True
         n = n + 1
     return any
 
-/#/ The passes that look at what the instructions compute.
-/#/ The variable part of the integer add `i` whose other operand is a constant (that one in `k[0]`), else -1.
-fn add_const_part(f: &Fun, i: int, k: &buf<int>) => int:
-    if f.op[i] != int(Op.Add) || f.a[i] < 0 || f.b[i] < 0:
+# The passes that look at what the instructions compute.
+# The variable part of the integer add `i` whose other operand is a constant (that one in `k[0]`), else -1.
+def add_const_part(f: &Fun, i: int, k: &buf<int>) -> int:
+    if f.op[i] != int(Op.Add) or f.a[i] < 0 or f.b[i] < 0:
         return -1
     let x = f.follow(f.a[i])
     let y = f.follow(f.b[i])
-    if f.is_const(y) && !f.is_const(x):
+    if f.is_const(y) and not f.is_const(x):
         k[0] = f.cval(y)
         return x
-    if f.is_const(x) && !f.is_const(y):
+    if f.is_const(x) and not f.is_const(y):
         k[0] = f.cval(x)
         return y
     return -1
 
-/#/ `(x + c1) + c2` becomes `x + (c1 + c2)`, so that an address computed by chained adds of constants
-/#/ is one offset. The inner add stays for its other users, or goes dead.
-fn reassoc_adds(f: &Fun) => bool:
-    let changed = false
+# `(x + c1) + c2` becomes `x + (c1 + c2)`, so that an address computed by chained adds of constants
+# is one offset. The inner add stays for its other users, or goes dead.
+def reassoc_adds(f: &Fun) -> bool:
+    let changed = False
     let k1: buf<int> = new_buf(int, 2)
     let k2: buf<int> = new_buf(int, 2)
     for b in 0..f.nb:
         let i = f.bfirst[b]
         while i >= 0:
-            if f.op[i] == int(Op.Add) && rp_is_int(f.rep[i]) && f.fwd[i] < 0:
+            if f.op[i] == int(Op.Add) and rp_is_int(f.rep[i]) and f.fwd[i] < 0:
                 let x = add_const_part(f, i, &k1)
-                if x >= 0 && f.op[x] == int(Op.Add) && f.rep[x] == f.rep[i]:
+                if x >= 0 and f.op[x] == int(Op.Add) and f.rep[x] == f.rep[i]:
                     let v = add_const_part(f, x, &k2)
                     if v >= 0:
                         let c = f.cint(f.rep[i], wrap(f.rep[i], k1[0] + k2[0]))
                         f.a[i] = v
                         f.b[i] = c
-                        changed = true
+                        changed = True
             i = f.nx[i]
     if changed:
         recount_uses(f)
     return changed
 
-/#/ An integer operation whose operands became constants after it was built (a variable that never changes, seen through the
-/#/ block parameters) is the constant: `size - 1` for `let size = 262144`.
-fn fold_consts(f: &Fun) => bool:
-    let changed = false
+# An integer operation whose operands became constants after it was built (a variable that never changes, seen through the
+# block parameters) is the constant: `size - 1` for `let size = 262144`.
+def fold_consts(f: &Fun) -> bool:
+    let changed = False
     for b in 0..f.nb:
         let i = f.bfirst[b]
         while i >= 0:
             let nxt = f.nx[i]
             let o = f.op[i]
-            if f.fwd[i] < 0 && (o == int(Op.Add) || o == int(Op.Sub) || o == int(Op.Mul) || o == int(Op.And) || o == int(Op.Or) || o == int(Op.Xor) || o == int(Op.Shl) || o == int(Op.AShr) || o == int(Op.LShr) || o == int(Op.SDiv) || o == int(Op.SRem) || o == int(Op.UDiv) || o == int(Op.URem)) && rp_is_int(f.rep[i]):
+            if f.fwd[i] < 0 and (o == int(Op.Add) or o == int(Op.Sub) or o == int(Op.Mul) or o == int(Op.And) or o == int(Op.Or) or o == int(Op.Xor) or o == int(Op.Shl) or o == int(Op.AShr) or o == int(Op.LShr) or o == int(Op.SDiv) or o == int(Op.SRem) or o == int(Op.UDiv) or o == int(Op.URem)) and rp_is_int(f.rep[i]):
                 let x = f.follow(f.a[i])
                 let y = f.follow(f.b[i])
-                if f.is_const(x) && f.is_const(y) && f.can_fold(o, f.rep[i], f.cval(x), f.cval(y)):
+                if f.is_const(x) and f.is_const(y) and f.can_fold(o, f.rep[i], f.cval(x), f.cval(y)):
                     replace_inst(f, i, f.cint(f.rep[i], f.fold2(o, f.rep[i], f.cval(x), f.cval(y))))
-                    changed = true
+                    changed = True
             i = nxt
     return changed
 
-fn value_passes(f: &Fun, rs: &Reps, split: bool) => bool:
-    let changed = false
+def value_passes(f: &Fun, rs: &Reps, split: bool) -> bool:
+    let changed = False
     if fold_consts(f):
-        changed = true
+        changed = True
     if reassoc_adds(f):
-        changed = true
+        changed = True
     if fold_extracts(f):
-        changed = true
-    if split && split_loads(f, rs):
-        changed = true
-    if split && split_stores(f, rs):
-        changed = true
+        changed = True
+    if split and split_loads(f, rs):
+        changed = True
+    if split and split_stores(f, rs):
+        changed = True
     if cse_branches(f):
-        changed = true
+        changed = True
     if thread_forward(f):
-        changed = true
+        changed = True
     if thread_const_params(f):
-        changed = true
+        changed = True
     if range_checks(f):
-        changed = true
+        changed = True
     if hoist_invariants(f):
-        changed = true
+        changed = True
     if strength_reduce(f):
-        changed = true
+        changed = True
     if own_opt(f):
-        changed = true
+        changed = True
     if stack_alloc(f):
-        changed = true
+        changed = True
     if dead_code(f):
-        changed = true
+        changed = True
     if dead_params(f):
-        changed = true
+        changed = True
     return changed
 
-fn optimize_rs(f: &Fun, rs: &Reps, split: bool) => void:
+def optimize_rs(f: &Fun, rs: &Reps, split: bool) -> void:
     fold_extracts(f)
     hoist_extracts(f)
-    /#/ the control flow is put in order before each look at the values, so the passes that look at
-    /#/ them are run again only when one of them changed something
+    # the control flow is put in order before each look at the values, so the passes that look at
+    # them are run again only when one of them changed something
     let round = 0
-    let changed = true
-    while changed && round < 3:
+    let changed = True
+    while changed and round < 3:
         cfg_cleanup(f)
         changed = value_passes(f, rs, split)
         round = round + 1

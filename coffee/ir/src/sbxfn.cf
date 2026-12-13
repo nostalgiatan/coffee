@@ -1,29 +1,29 @@
-/#/ Function values for the sandbox, which has no indirect transfers: the address of a function (`FnAddr`)
-/#/ becomes its number (1, 2, ... in the order the module takes them, 0 stays null), and a call through
-/#/ a value (`CallI`) becomes a chain of comparisons with the numbers of the functions of that shape, each
-/#/ followed by a direct call. A number no function has reaches `unreachable`.
+# Function values for the sandbox, which has no indirect transfers: the address of a function (`FnAddr`)
+# becomes its number (1, 2, ... in the order the module takes them, 0 stays null), and a call through
+# a value (`CallI`) becomes a chain of comparisons with the numbers of the functions of that shape, each
+# followed by a direct call. A number no function has reaches `unreachable`.
 use * in modopt
 use * in lower
 
-/#/ The parameter representations of function `m` match the `n` values `args` of `f`?
-fn sbxfn_shape(f: &Fun, lib: &Lib, m: int, args: &buf<int>, n: int, ret: int) => bool:
-    if lib.f_nb[m] == 0 || lib.f_ret[m] != ret:
-        return false
+# The parameter representations of function `m` match the `n` values `args` of `f`?
+def sbxfn_shape(f: &Fun, lib: &Lib, m: int, args: &buf<int>, n: int, ret: int) -> bool:
+    if lib.f_nb[m] == 0 or lib.f_ret[m] != ret:
+        return False
     let b0 = lib.f_b0[m]
     if lib.npar[b0] != n:
-        return false
+        return False
     let i0 = lib.f_i0[m]
     let p = lib.pfirst[b0]
     let q = 0
-    while p >= 0 && q < n:
+    while p >= 0 and q < n:
         if lib.rep[i0 + p] != f.rep[args[q]]:
-            return false
+            return False
         p = lib.nx[i0 + p]
         q = q + 1
     return q == n
 
-/#/ Replaces the `CallI` `c` of `f` by the chain; `tg` are the ids of the functions taken, number k + 1.
-fn sbxfn_expand(f: &Fun, lib: &Lib, c: int, tg: &buf<int>, nt: int) => void:
+# Replaces the `CallI` `c` of `f` by the chain; `tg` are the ids of the functions taken, number k + 1.
+def sbxfn_expand(f: &Fun, lib: &Lib, c: int, tg: &buf<int>, nt: int) -> void:
     let bb = f.blk[c]
     let nargs = f.b[c]
     let args: buf<int> = new_buf(int, nargs + 1)
@@ -54,14 +54,14 @@ fn sbxfn_expand(f: &Fun, lib: &Lib, c: int, tg: &buf<int>, nt: int) => void:
         f.uses[res] = f.uses[c]
         f.fwd[c] = res
     unuse(f, c)
-    /#/ the candidates, and a block of tests for each
+    # the candidates, and a block of tests for each
     let first = f.new_block()
     f.set_block(bb)
     f.br(first)
     let cur = first
     for k in 0..nt:
         let m = lib.find(tg[k])
-        if m < 0 || !sbxfn_shape(f, lib, m, &args, nargs, rep):
+        if m < 0 or not sbxfn_shape(f, lib, m, &args, nargs, rep):
             continue
         let hit = f.new_block()
         let next = f.new_block()
@@ -81,8 +81,8 @@ fn sbxfn_expand(f: &Fun, lib: &Lib, c: int, tg: &buf<int>, nt: int) => void:
     f.set_block(cur)
     f.unreachable()
 
-/#/ Rewrites the function values of every function the module generates.
-fn sbx_indirect(lw: &Lower) => void:
+# Rewrites the function values of every function the module generates.
+def sbx_indirect(lw: &Lower) -> void:
     let lib = &lw.lib
     let tg: buf<int> = new_buf(int, 16)
     let nt = 0
@@ -93,15 +93,15 @@ fn sbx_indirect(lw: &Lower) => void:
         for q in 0..lib.f_ni[n]:
             if lib.op[i0 + q] == int(Op.FnAddr):
                 let id = lib.aux[i0 + q]
-                /#/ the address of a global stays an address
+                # the address of a global stays an address
                 let m = lib.find(id)
-                if m < 0 || lib.f_nb[m] == 0:
+                if m < 0 or lib.f_nb[m] == 0:
                     continue
-                let seen = false
+                let seen = False
                 for k in 0..nt:
                     if tg[k] == id:
-                        seen = true
-                if !seen:
+                        seen = True
+                if not seen:
                     if nt >= len(tg):
                         tg = buf_resize(tg, nt * 2)
                     tg[nt] = id
@@ -110,12 +110,12 @@ fn sbx_indirect(lw: &Lower) => void:
         if lw.ext_slot[n] == 1:
             continue
         let i0 = lib.f_i0[n]
-        let has = false
+        let has = False
         for q in 0..lib.f_ni[n]:
             let o = lib.op[i0 + q]
-            if o == int(Op.FnAddr) || o == int(Op.CallI):
-                has = true
-        if !has:
+            if o == int(Op.FnAddr) or o == int(Op.CallI):
+                has = True
+        if not has:
             continue
         lib.restore(n, &lw.f)
         let f = &lw.f
@@ -127,15 +127,15 @@ fn sbx_indirect(lw: &Lower) => void:
                         f.op[i] = int(Op.Const)
                         f.rep[i] = int(Rp.I64)
                         f.aux[i] = k + 1
-        let again = true
+        let again = True
         while again:
-            again = false
+            again = False
             for b in 0..f.nb:
                 let i = f.bfirst[b]
-                while i >= 0 && !again:
-                    if f.op[i] == int(Op.CallI) && f.fwd[i] < 0:
+                while i >= 0 and not again:
+                    if f.op[i] == int(Op.CallI) and f.fwd[i] < 0:
                         sbxfn_expand(f, lib, i, &tg, nt)
-                        again = true
+                        again = True
                     i = f.nx[i]
                 if again:
                     break

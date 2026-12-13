@@ -1,11 +1,11 @@
-/#/ Compact text form of a parse tree, for tests and debugging.
-/#/
-/#/ A node is one letter (`node_char`) followed, when it has operands or children, by
-/#/ them in parentheses: `Let(wi)`. Binary and unary operators print their lexeme in
-/#/ brackets instead: `[+](i[*](ii))` is `1 + 2 * 3`. TypeRef prints the tokens' count.
+# Compact text form of a parse tree, for tests and debugging.
+#
+# A node is one letter (`node_char`) followed, when it has operands or children, by
+# them in parentheses: `Let(wi)`. Binary and unary operators print their lexeme in
+# brackets instead: `[+](i[*](ii))` is `1 + 2 * 3`. TypeRef prints the tokens' count.
 use * in parser
 
-fn node_char(kind: int) => int:
+def node_char(kind: int) -> int:
     if kind == int(Nk.Program):
         return 'P'
     if kind == int(Nk.Use):
@@ -108,14 +108,14 @@ class Shaper:
     out: buf<int>
     n: int
 
-    fn put(self, c: int) => void:
+    def put(self, c: int) -> void:
         if self.n >= len(self.out):
             self.out = buf_resize(self.out, (self.n + 1) * 2)
         self.out[self.n] = c
         self.n = self.n + 1
 
-    /#/ The lexeme of token `tok`, in brackets.
-    fn lexeme(self, a: &Ast, tok: int) => void:
+    # The lexeme of token `tok`, in brackets.
+    def lexeme(self, a: &Ast, tok: int) -> void:
         self.put('[')
         let i = a.toks.start[tok]
         while i < a.toks.end[tok]:
@@ -123,12 +123,12 @@ class Shaper:
             i = i + 1
         self.put(']')
 
-    /#/ One operand slot: a node id when `v` is a node reference.
-    fn operand(self, a: &Ast, v: int) => void:
+    # One operand slot: a node id when `v` is a node reference.
+    def operand(self, a: &Ast, v: int) -> void:
         if v >= 0:
             self.walk(a, v)
 
-    fn walk(self, a: &Ast, n: int) => void:
+    def walk(self, a: &Ast, n: int) -> void:
         let k = a.kind[n]
         if k == int(Nk.Binary):
             self.lexeme(a, a.pd[n])
@@ -139,16 +139,16 @@ class Shaper:
         else:
             self.put(node_char(k))
         let has = a.child[n] >= 0
-        if k == int(Nk.Binary) || k == int(Nk.Index) || k == int(Nk.Range) || k == int(Nk.Assign) || k == int(Nk.While) || k == int(Nk.Arm) || k == int(Nk.Cast) || k == int(Nk.Mv):
-            has = true
-        if k == int(Nk.Unary) || k == int(Nk.Return) || k == int(Nk.Raise) || k == int(Nk.Rm) || k == int(Nk.Clean) || k == int(Nk.ExprStmt) || k == int(Nk.Member) || k == int(Nk.Param) || k == int(Nk.Field) || k == int(Nk.VField) || k == int(Nk.FieldInit):
-            has = has || a.pa[n] >= 0
-        if k == int(Nk.If) || k == int(Nk.Let) || k == int(Nk.For) || k == int(Nk.Fn) || k == int(Nk.Match) || k == int(Nk.Call) || k == int(Nk.StructLit):
-            has = true
-        if !has:
+        if k == int(Nk.Binary) or k == int(Nk.Index) or k == int(Nk.Range) or k == int(Nk.Assign) or k == int(Nk.While) or k == int(Nk.Arm) or k == int(Nk.Cast) or k == int(Nk.Mv):
+            has = True
+        if k == int(Nk.Unary) or k == int(Nk.Return) or k == int(Nk.Raise) or k == int(Nk.Rm) or k == int(Nk.Clean) or k == int(Nk.ExprStmt) or k == int(Nk.Member) or k == int(Nk.Param) or k == int(Nk.Field) or k == int(Nk.VField) or k == int(Nk.FieldInit):
+            has = has or a.pa[n] >= 0
+        if k == int(Nk.If) or k == int(Nk.Let) or k == int(Nk.For) or k == int(Nk.Fn) or k == int(Nk.Match) or k == int(Nk.Call) or k == int(Nk.StructLit):
+            has = True
+        if not has:
             return
         self.put('(')
-        if k == int(Nk.Binary) || k == int(Nk.Index) || k == int(Nk.Range) || k == int(Nk.Assign) || k == int(Nk.Arm) || k == int(Nk.Cast):
+        if k == int(Nk.Binary) or k == int(Nk.Index) or k == int(Nk.Range) or k == int(Nk.Assign) or k == int(Nk.Arm) or k == int(Nk.Cast):
             self.operand(a, a.pa[n])
             self.operand(a, a.pb[n])
             if k == int(Nk.Arm):
@@ -158,7 +158,7 @@ class Shaper:
             self.operand(a, a.pb[n])
         elif k == int(Nk.Mv):
             self.operand(a, a.pa[n])
-        elif k == int(Nk.Unary) || k == int(Nk.Return) || k == int(Nk.Raise) || k == int(Nk.Rm) || k == int(Nk.Clean) || k == int(Nk.ExprStmt) || k == int(Nk.Member) || k == int(Nk.Param) || k == int(Nk.Field) || k == int(Nk.VField) || k == int(Nk.FieldInit):
+        elif k == int(Nk.Unary) or k == int(Nk.Return) or k == int(Nk.Raise) or k == int(Nk.Rm) or k == int(Nk.Clean) or k == int(Nk.ExprStmt) or k == int(Nk.Member) or k == int(Nk.Param) or k == int(Nk.Field) or k == int(Nk.VField) or k == int(Nk.FieldInit):
             self.operand(a, a.pa[n])
         elif k == int(Nk.If):
             self.operand(a, a.pa[n])
@@ -171,7 +171,7 @@ class Shaper:
             self.operand(a, a.pb[n])
             self.operand(a, a.pc[n])
         elif k == int(Nk.Fn):
-            /#/ return type and body come after the parameters
+            # return type and body come after the parameters
             let c = a.child[n]
             while c >= 0:
                 self.walk(a, c)
@@ -180,7 +180,7 @@ class Shaper:
             self.operand(a, a.pc[n])
             self.put(')')
             return
-        elif k == int(Nk.Match) || k == int(Nk.Call) || k == int(Nk.StructLit):
+        elif k == int(Nk.Match) or k == int(Nk.Call) or k == int(Nk.StructLit):
             self.operand(a, a.pa[n])
         let c = a.child[n]
         while c >= 0:
@@ -188,15 +188,15 @@ class Shaper:
             c = a.next[c]
         self.put(')')
 
-/#/ The shape of the whole tree as a buf of bytes with its length.
-fn shape(a: &Ast) => Shaper:
+# The shape of the whole tree as a buf of bytes with its length.
+def shape(a: &Ast) -> Shaper:
     let s = Shaper { out: new_buf(int, 64), n: 0 }
     if a.root >= 0:
         s.walk(a, a.root)
     return s
 
-/#/ 0 when the tree of `a` prints as `want`, else 1.
-fn miss_shape(a: &Ast, want: &str) => int:
+# 0 when the tree of `a` prints as `want`, else 1.
+def miss_shape(a: &Ast, want: &str) -> int:
     let s = shape(a)
     if s.n != len(want):
         return 1
@@ -205,18 +205,18 @@ fn miss_shape(a: &Ast, want: &str) => int:
             return 1
     return 0
 
-/#/ 1 when `src` does not parse to exactly `want` without errors, else 0.
-fn miss_parse(src: str, want: &str) => int:
+# 1 when `src` does not parse to exactly `want` without errors, else 0.
+def miss_parse(src: str, want: &str) -> int:
     let a = parse(src)
     if a.err_count != 0:
         return 1
     return miss_shape(&a, want)
 
-/#/ 1 when parsing `src` does not record exactly `count` errors, the first being `code`.
-fn miss_error(src: str, code: int, count: int) => int:
+# 1 when parsing `src` does not record exactly `count` errors, the first being `code`.
+def miss_error(src: str, code: int, count: int) -> int:
     let a = parse(src)
     if a.err_count != count:
         return 1
-    if count > 0 && a.err_code[0] != code:
+    if count > 0 and a.err_code[0] != code:
         return 1
     return 0

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests the Win64 calling convention of the x86-64 code generator without Windows: `--target=x86_64-linux-ms` makes an ELF
-object that follows the Win64 convention (rcx, rdx, r8, r9, shadow space, rsi and rdi kept by the `c fn`s), and `--static`
+object that follows the Win64 convention (rcx, rdx, r8, r9, shadow space, rsi and rdi kept by the `c def`s), and `--static`
 links it with a start-up code and a `cf_syscall` that follow it too, so the programs run on Linux.
 
   winabi.py <coffee2> cases [name-filter] [-j N]   the `exits` cases of coffee/compat/tests: `main` must return n

@@ -5,7 +5,7 @@
 ## 现在的布局
 
 - `rt/src/min.cf`:各系统共有的部分,堆、`memcpy`、`strlen`、`strdup`、`strcmp`、`calloc`。它只用 `peek`/`poke` 和一个函数 `cf_mmap(n)`。
-- `rt/src/os_<系统>_<架构>.cf`:这个系统自己的部分。现在有 `os_linux_x86_64.cf` 和 `os_linux_aarch64.cf`。文件里有一行 `/#/ @split`:它前面(只有 `cf_mmap`)接在 `min.cf` 的状态变量之后,后面(`write`、`exit`、`open`、`read`、`close`、`remove`、`access`、`chmod`、`clock_gettime`、`fork`、`waitpid`、`execve`、`_exit`、`fflush`、`system`)接在 `min.cf` 的末尾。
+- `rt/src/os_<系统>_<架构>.cf`:这个系统自己的部分。现在有 `os_linux_x86_64.cf` 和 `os_linux_aarch64.cf`。文件里有一行 `# @split`:它前面(只有 `cf_mmap`)接在 `min.cf` 的状态变量之后,后面(`write`、`exit`、`open`、`read`、`close`、`remove`、`access`、`chmod`、`clock_gettime`、`fork`、`waitpid`、`execve`、`_exit`、`fflush`、`system`)接在 `min.cf` 的末尾。
 - `rt/gen.sh` 把这些文件做成 `ir/src/minrt.cf` 里的文本函数;`ir/src/target.cf` 的 `min_rt_text()` 按当前目标把它们拼起来。x86-64 Linux 拼出来的文本和分开之前逐字节相同。
 
 ## 一个系统要提供的函数

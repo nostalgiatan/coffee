@@ -1,40 +1,40 @@
-/#/ An x86-64 ELF relocatable object: one `.text.<name>` section per function with its own
-/#/ `.rela.text.<name>` (so a linker can drop the functions nothing reaches), `.rodata`, the
-/#/ symbols, and an empty `.note.GNU-stack` (so the linker keeps the stack non-executable).
-/#/ Section 1 `.text` and section 3 `.rela.text` stay in their places, empty.
-/#/
-/#/ Symbol numbers in the object: 0 is null, 1 the `.rodata` section, then the symbols of `Obj`
-/#/ in the order they were made (`2 + k`). All of them are global; the locals before them are the
-/#/ two above.
+# An x86-64 ELF relocatable object: one `.text.<name>` section per function with its own
+# `.rela.text.<name>` (so a linker can drop the functions nothing reaches), `.rodata`, the
+# symbols, and an empty `.note.GNU-stack` (so the linker keeps the stack non-executable).
+# Section 1 `.text` and section 3 `.rela.text` stay in their places, empty.
+#
+# Symbol numbers in the object: 0 is null, 1 the `.rodata` section, then the symbols of `Obj`
+# in the order they were made (`2 + k`). All of them are global; the locals before them are the
+# two above.
 use * in asm
 
-/#/ `--pic`: the symbols that are not offered to the world get hidden visibility.
-let elf_hide = false
+# `--pic`: the symbols that are not offered to the world get hidden visibility.
+let elf_hide = False
 
-fn set_elf_hide() => void:
-    elf_hide = true
+def set_elf_hide() -> void:
+    elf_hide = True
 
 class Obj:
     ro: Txt
-    /#/ the string table: names, each ended by a NUL, after a NUL
+    # the string table: names, each ended by a NUL, after a NUL
     names: Txt
     s_name: buf<int>
     s_def: buf<int>
     s_size: buf<int>
-    /#/ the section a symbol is defined in: 1 `.text`, 8 `.data`
+    # the section a symbol is defined in: 1 `.text`, 8 `.data`
     s_sec: buf<int>
-    /#/ 1 for a symbol the object offers to the world (a `c fn`); the others are hidden with `--pic`
+    # 1 for a symbol the object offers to the world (a `c def`); the others are hidden with `--pic`
     s_pub: buf<int>
-    /#/ the initialized data
+    # the initialized data
     data: Txt
     ns: int
-    /#/ open-addressing index of the symbols by name: symbol number + 1, 0 for a free place (a power of two long)
+    # open-addressing index of the symbols by name: symbol number + 1, 0 for a free place (a power of two long)
     hx: buf<int>
-    /#/ the line table (see `lines_dump`) for the linker, in a section `.cf_lines`; empty for none
+    # the line table (see `lines_dump`) for the linker, in a section `.cf_lines`; empty for none
     dbg: Txt
 
-    /#/ The symbol (object number) named like `w`, made when new.
-    fn sym(self, w: &Txt) => int:
+    # The symbol (object number) named like `w`, made when new.
+    def sym(self, w: &Txt) -> int:
         let mask = len(self.hx) - 1
         let h = 0 - 3750763034362895579
         for q in 0..w.n:
@@ -45,9 +45,9 @@ class Obj:
             let at = self.s_name[k]
             if at + w.n < self.names.n:
                 let q = 0
-                while q < w.n && self.names.b[at + q] == w.b[q]:
+                while q < w.n and self.names.b[at + q] == w.b[q]:
                     q = q + 1
-                if q == w.n && self.names.b[at + w.n] == 0:
+                if q == w.n and self.names.b[at + w.n] == 0:
                     return k + 2
             slot = (slot + 1) & mask
         if self.ns >= len(self.s_name):
@@ -70,8 +70,8 @@ class Obj:
             self.regrow()
         return self.ns + 1
 
-    /#/ The index again, twice as long.
-    fn regrow(self) => void:
+    # The index again, twice as long.
+    def regrow(self) -> void:
         self.hx = new_buf(int, len(self.hx) * 2)
         let mask = len(self.hx) - 1
         for k in 0..self.ns:
@@ -85,21 +85,21 @@ class Obj:
                 slot = (slot + 1) & mask
             self.hx[slot] = k + 1
 
-    fn dump_ro(self, t: &Txt) => void:
+    def dump_ro(self, t: &Txt) -> void:
         t.put_all(&self.ro)
 
-    fn dump_data(self, t: &Txt) => void:
+    def dump_data(self, t: &Txt) -> void:
         t.put_all(&self.data)
 
-    fn dump_str(self, t: &Txt) => void:
+    def dump_str(self, t: &Txt) -> void:
         t.put_all(&self.names)
 
-    fn define(self, sym: int, at: int, size: int) => void:
+    def define(self, sym: int, at: int, size: int) -> void:
         self.s_def[sym - 2] = at
         self.s_size[sym - 2] = size
 
-    /#/ Makes `size` zero bytes of `.data` the object `sym`.
-    fn define_data(self, sym: int, size: int) => void:
+    # Makes `size` zero bytes of `.data` the object `sym`.
+    def define_data(self, sym: int, size: int) -> void:
         while self.data.n % 8 != 0:
             self.data.put_byte(0)
         self.s_def[sym - 2] = self.data.n
@@ -108,40 +108,40 @@ class Obj:
         for k in 0..size:
             self.data.put_byte(0)
 
-    /#/ Adds `bytes` (and a NUL) to `.rodata`; the offset they start at.
-    fn rodata(self, bytes: &Txt) => int:
+    # Adds `bytes` (and a NUL) to `.rodata`; the offset they start at.
+    def rodata(self, bytes: &Txt) -> int:
         let at = self.ro.n
         self.ro.put_all(bytes)
         self.ro.put_byte(0)
         return at
 
-fn new_obj() => Obj:
+def new_obj() -> Obj:
     let nm = new_txt()
     nm.put_byte(0)
     let o = Obj { ro: new_txt(), names: nm, s_name: new_buf(int, 16), s_def: new_buf(int, 16), s_size: new_buf(int, 16), s_sec: new_buf(int, 16), s_pub: new_buf(int, 16), data: new_txt(), ns: 0, hx: new_buf(int, 256), dbg: new_txt() }
-    /#/ the zero block that stands in for `undef` aggregates
+    # the zero block that stands in for `undef` aggregates
     for k in 0..256:
         o.ro.put_byte(0)
     return o
 
-fn w16(t: &Txt, v: int) => void:
+def w16(t: &Txt, v: int) -> void:
     for k in 0..2:
         t.put_byte((v >> (8 * k)) & 255)
 
-fn w32(t: &Txt, v: int) => void:
+def w32(t: &Txt, v: int) -> void:
     for k in 0..4:
         t.put_byte((v >> (8 * k)) & 255)
 
-fn w64(t: &Txt, v: int) => void:
+def w64(t: &Txt, v: int) -> void:
     for k in 0..8:
         t.put_byte((v >> (8 * k)) & 255)
 
-fn pad_to(t: &Txt, align: int) => void:
+def pad_to(t: &Txt, align: int) -> void:
     while t.n % align != 0:
         t.put_byte(0)
 
-/#/ One section header.
-fn shdr(t: &Txt, name: int, ty: int, flags: int, off: int, size: int, link: int, info: int, align: int, ent: int) => void:
+# One section header.
+def shdr(t: &Txt, name: int, ty: int, flags: int, off: int, size: int, link: int, info: int, align: int, ent: int) -> void:
     w32(t, name)
     w32(t, ty)
     w64(t, flags)
@@ -153,10 +153,10 @@ fn shdr(t: &Txt, name: int, ty: int, flags: int, off: int, size: int, link: int,
     w64(t, align)
     w64(t, ent)
 
-/#/ The object file.
-fn write_elf(o: &Obj, a: &Asm) => Txt:
+# The object file.
+def write_elf(o: &Obj, a: &Asm) -> Txt:
     let out = new_txt()
-    /#/ section names
+    # section names
     let sh = new_txt()
     sh.put_byte(0)
     let n_text = sh.n
@@ -183,23 +183,23 @@ fn write_elf(o: &Obj, a: &Asm) => Txt:
     let n_data = sh.n
     sh.put(".data")
     sh.put_byte(0)
-    /#/ the functions: the defined `.text` symbols, in the order they were assembled
+    # the functions: the defined `.text` symbols, in the order they were assembled
     let fn_sym: buf<int> = new_buf(int, o.ns + 1)
     let fn_of: buf<int> = new_buf(int, o.ns + 1)
     let nf = 0
     for k in 0..o.ns:
         fn_of[k] = 0 - 1
-        if o.s_def[k] >= 0 && o.s_sec[k] == 1:
+        if o.s_def[k] >= 0 and o.s_sec[k] == 1:
             fn_sym[nf] = k
             fn_of[k] = nf
             nf = nf + 1
-    /#/ in address order (the symbols were made in the order the names came up)
+    # in address order (the symbols were made in the order the names came up)
     let gap = nf // 2
     while gap > 0:
         for i in gap..nf:
             let x = fn_sym[i]
             let j = i
-            while j >= gap && o.s_def[fn_sym[j - gap]] > o.s_def[x]:
+            while j >= gap and o.s_def[fn_sym[j - gap]] > o.s_def[x]:
                 fn_sym[j] = fn_sym[j - gap]
                 j = j - gap
             fn_sym[j] = x
@@ -232,17 +232,17 @@ fn write_elf(o: &Obj, a: &Asm) => Txt:
         sh.put(".cf_lines")
         sh.put_byte(0)
         ndbg = 1
-    /#/ relocations and symbols
-    /#/ the relocations of each function, offsets from its start; they were recorded in code order
+    # relocations and symbols
+    # the relocations of each function, offsets from its start; they were recorded in code order
     let rela = new_txt()
     let fn_ra: buf<int> = new_buf(int, nf + 1)
     let fn_rz: buf<int> = new_buf(int, nf + 1)
     let cur = 0
     for k in 0..a.nrl:
         let at = a.rl_at[k]
-        while cur < nf && at >= o.s_def[fn_sym[cur]] + o.s_size[fn_sym[cur]]:
+        while cur < nf and at >= o.s_def[fn_sym[cur]] + o.s_size[fn_sym[cur]]:
             cur = cur + 1
-        if cur >= nf || at < o.s_def[fn_sym[cur]]:
+        if cur >= nf or at < o.s_def[fn_sym[cur]]:
             say(f"elf: a relocation at {at} is in no function\n")
             return new_txt()
         if fn_rz[cur] == 0:
@@ -267,9 +267,9 @@ fn write_elf(o: &Obj, a: &Asm) => Txt:
                 syms.put_byte(17)
             else:
                 syms.put_byte(18)
-            /#/ with `--pic` what is not a `c fn` is hidden: references to it can be resolved by the
-            /#/ linker even in a shared object
-            if elf_hide && o.s_pub[k] == 0:
+            # with `--pic` what is not a `c def` is hidden: references to it can be resolved by the
+            # linker even in a shared object
+            if elf_hide and o.s_pub[k] == 0:
                 syms.put_byte(2)
             else:
                 syms.put_byte(0)
@@ -286,7 +286,7 @@ fn write_elf(o: &Obj, a: &Asm) => Txt:
             w16(&syms, 0)
             w64(&syms, 0)
             w64(&syms, 0)
-    /#/ layout
+    # layout
     for k in 0..64:
         out.put_byte(0)
     let off_text = out.n
@@ -329,7 +329,7 @@ fn write_elf(o: &Obj, a: &Asm) => Txt:
         shdr(&out, fn_rn[j], 4, 64, off_rela + fn_ra[j], fn_rz[j], 5, 9 + 2 * j, 8, 24)
     if ndbg == 1:
         shdr(&out, n_dbg, 1, 0, off_dbg, o.dbg.n, 0, 0, 1, 0)
-    /#/ the file header, over the zeros at the start
+    # the file header, over the zeros at the start
     let h = new_txt()
     h.put_byte(127)
     h.put("ELF")

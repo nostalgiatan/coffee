@@ -1,4 +1,4 @@
-/#/ x86-64: one function (prologue, blocks, epilogue), and the object file.
+# x86-64: one function (prologue, blocks, epilogue), and the object file.
 use * in gen
 use * in asm
 use * in gen_x86_regs
@@ -9,17 +9,17 @@ use * in gen_dbg
 use * in elf
 use * in dbgtype
 
-fn g_elf(g: &Gen) => Txt:
+def g_elf(g: &Gen) -> Txt:
     return write_elf(&g.o, &g.a)
 
-/#/ Win64: a function C may call keeps rsi, rdi (pushed with the saved registers) and xmm6..xmm15 (in the bottom 160 bytes of the frame).
-fn g_win_export(g: &Gen) => bool:
-    return tg_win64() && g.o.s_pub[g.fsym - 2] == 1
+# Win64: a function C may call keeps rsi, rdi (pushed with the saved registers) and xmm6..xmm15 (in the bottom 160 bytes of the frame).
+def g_win_export(g: &Gen) -> bool:
+    return tg_win64() and g.o.s_pub[g.fsym - 2] == 1
 
-/#/ The frame of `n` bytes; on Windows a frame of a page or more is touched page by page from the top, so that the guard page of the
-/#/ stack is reached in order.
-fn g_alloc_frame(g: &Gen, n: int) => void:
-    if tg_win64() && n > 4096:
+# The frame of `n` bytes; on Windows a frame of a page or more is touched page by page from the top, so that the guard page of the
+# stack is reached in order.
+def g_alloc_frame(g: &Gen, n: int) -> void:
+    if tg_win64() and n > 4096:
         let left = n
         while left > 4096:
             g.a.sub_ri(4, 4096)
@@ -29,20 +29,20 @@ fn g_alloc_frame(g: &Gen, n: int) => void:
         return
     g.a.sub_ri(4, n)
 
-fn g_save_xmm(g: &Gen) => void:
+def g_save_xmm(g: &Gen) -> void:
     if g.xsave > 0:
         for k in 0..10:
             g.a.movups_st(5, 0 - g.frame + 16 * k, 6 + k)
 
-fn g_restore_xmm(g: &Gen) => void:
+def g_restore_xmm(g: &Gen) -> void:
     if g.xsave > 0:
         for k in 0..10:
             g.a.movups_ld(6 + k, 5, 0 - g.frame + 16 * k)
 
-/#/ The saved registers come back by pop, from below the frame's locals.
-fn g_epilogue(g: &Gen) => void:
+# The saved registers come back by pop, from below the frame's locals.
+def g_epilogue(g: &Gen) -> void:
     g_restore_xmm(g)
-    if g.sframe > 0 && !g.a.acc.bm:
+    if g.sframe > 0 and not g.a.acc.bm:
         g.a.add_ri(14, g.sframe)
     if g.nsaved > 0:
         if g.frame > g.rbase + 8 * g.nsaved:
@@ -54,8 +54,8 @@ fn g_epilogue(g: &Gen) => void:
     g.a.leave()
     g.a.ret()
 
-/#/ Generates function `f`; returns false if something could not be translated.
-fn g_gen_fun(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
+# Generates function `f`; returns false if something could not be translated.
+def g_gen_fun(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
     g.err = 0
     g.rbase = 0
     if f.ret >= rp_first_agg():
@@ -70,10 +70,10 @@ fn g_gen_fun(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
     if len(g.ord) < f.nb + 1:
         g.ord = new_buf(int, f.nb + 1)
         g.emit = new_buf(int, f.nb + 1)
-    /#/ the registers are given along the plain order (a header before its loop), the code is
-    /#/ written in the rotated one
-    block_order(f, &g.ord, false)
-    block_order(f, &g.emit, true)
+    # the registers are given along the plain order (a header before its loop), the code is
+    # written in the rotated one
+    block_order(f, &g.ord, False)
+    block_order(f, &g.emit, True)
     g_alloc_regs(g, f, rs)
     g_count_uses(g, f)
     g.xsave = 0
@@ -91,8 +91,8 @@ fn g_gen_fun(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
         g.a.new_label()
     g.a.push(5)
     g.a.mov_rr(5, 4)
-    /#/ [rbp-8] is the place of the pointer for a returned aggregate (rdi); the saved registers
-    /#/ follow, then the locals
+    # [rbp-8] is the place of the pointer for a returned aggregate (rdi); the saved registers
+    # follow, then the locals
     if g.rbase > 0:
         g.a.push(int_reg(0))
     for k in 0..g.nsaved:
@@ -100,15 +100,15 @@ fn g_gen_fun(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
     if g.frame > g.rbase + 8 * g.nsaved:
         g_alloc_frame(g, g.frame - g.rbase - 8 * g.nsaved)
     g_save_xmm(g)
-    if g.sframe > 0 && !g.a.acc.bm:
+    if g.sframe > 0 and not g.a.acc.bm:
         g.a.sub_ri(14, g.sframe)
     let nret = 0
     for b in 0..f.nb:
-        if f.blast[b] >= 0 && f.op[f.blast[b]] == int(Op.Ret):
+        if f.blast[b] >= 0 and f.op[f.blast[b]] == int(Op.Ret):
             nret = nret + 1
-    g.epi_jump = g.nsaved > 0 && nret > 1
+    g.epi_jump = g.nsaved > 0 and nret > 1
     g.epi = g.a.new_label()
-    /#/ the parameters of the entry block
+    # the parameters of the entry block
     let ci = 0
     let cx = 0
     let cs = 0
@@ -118,11 +118,11 @@ fn g_gen_fun(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
             cx = 1
     let win = tg_win64()
     let p = f.pfirst[0]
-    /#/ rcx and rdx may still hold arguments: an address made for a copy must not use them
+    # rcx and rdx may still hold arguments: an address made for a copy must not use them
     g.a.acc.keep = 6
     while p >= 0:
         let r = f.rep[p]
-        if r >= rp_first_agg() || g_is_int_class(g, r):
+        if r >= rp_first_agg() or g_is_int_class(g, r):
             if ci < tg_int_args():
                 if r >= rp_first_agg():
                     g_copy_mem(g, g_vb(g, p), 0 - g.voff[p], int_reg(ci), 0, rsize(rs, r))
@@ -161,7 +161,7 @@ fn g_gen_fun(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
             g_ld(g, 0, f, c)
             g.a.movq_x(g.xhome[c], 0, f.rep[c] == int(Rp.F32))
         elif g.home[c] >= 0:
-            /#/ a constant that only a store or a call argument reads got a general register
+            # a constant that only a store or a call argument reads got a general register
             g_ld(g, g.home[c], f, c)
     g.mk_n = 0
     let last_ln = 0
@@ -170,7 +170,7 @@ fn g_gen_fun(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
         g.a.bind(b)
         let i = f.bfirst[b]
         while i >= 0:
-            if f.ln[i] > 0 && f.ln[i] != last_ln:
+            if f.ln[i] > 0 and f.ln[i] != last_ln:
                 last_ln = f.ln[i]
                 if g.mk_n >= len(g.mk_l):
                     g.mk_l = buf_resize(g.mk_l, (g.mk_n + 1) * 2)
@@ -180,7 +180,7 @@ fn g_gen_fun(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
                 g.mk_ln[g.mk_n] = last_ln
                 g.mk_n = g.mk_n + 1
             let nxt = -1
-            if f.nx[i] < 0 && oi + 1 < f.nb:
+            if f.nx[i] < 0 and oi + 1 < f.nb:
                 nxt = g.emit[oi + 1]
             g_gen_inst(g, f, rs, sy, i, nxt)
             i = f.nx[i]
@@ -201,7 +201,7 @@ fn g_gen_fun(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
         w.put_byte(f.nm[k])
     let sym = g.o.sym(&w)
     g.o.define(sym, start, g.a.pos() - start)
-    if ok && g.err == 0 && g.mk_n > 0:
+    if ok and g.err == 0 and g.mk_n > 0:
         if g.lf_n >= len(g.lf_sym):
             g.lf_sym = buf_resize(g.lf_sym, (g.lf_n + 1) * 2)
             g.lf_start = buf_resize(g.lf_start, (g.lf_n + 1) * 2)
@@ -217,11 +217,11 @@ fn g_gen_fun(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
             g.lm_at[g.lm_n] = g.a.lab[g.mk_l[k]]
             g.lm_ln[g.lm_n] = g.mk_ln[k]
             g.lm_n = g.lm_n + 1
-    if g.cur >= 0 && ok && g.err == 0:
+    if g.cur >= 0 and ok and g.err == 0:
         if g.cur >= len(g.msk):
             let old = len(g.msk)
             g.msk = buf_resize(g.msk, (g.cur + 1) * 2)
             for q in old..len(g.msk):
                 g.msk[q] = 0
         g.msk[g.cur] = 8 + g.fmask
-    return ok && g.err == 0
+    return ok and g.err == 0

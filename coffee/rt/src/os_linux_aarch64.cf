@@ -1,56 +1,56 @@
-/#/ The system calls of aarch64 Linux (the generic table: no `open`, `fork`, `unlink`; the `*at`
-/#/ calls with the current directory, `clone` for `fork`). The part of the `--static` C library that
-/#/ depends on the system, as in os_linux_x86_64.cf.
+# The system calls of aarch64 Linux (the generic table: no `open`, `fork`, `unlink`; the `*at`
+# calls with the current directory, `clone` for `fork`). The part of the `--static` C library that
+# depends on the system, as in os_linux_x86_64.cf.
 
-fn cf_mmap(n: int) => int:
+def cf_mmap(n: int) -> int:
     return syscall(222, 0, n, 3, 34, 0 - 1, 0)
 
 
-/#/ @split
-c fn write(fd: int(4)+, p: object, n: int) => int:
+# @split
+c def write(fd: int(4)+, p: object, n: int) -> int:
     return syscall(64, int(fd), int(p), n)
 
-c fn exit(code: int(4)+) => void:
+c def exit(code: int(4)+) -> void:
     syscall(94, int(code))
 
-c fn open(path: object, flags: int, mode: int) => int(4)+:
+c def open(path: object, flags: int, mode: int) -> int(4)+:
     return i32(syscall(56, 0 - 100, int(path), flags, mode))
 
-c fn read(fd: int, p: object, n: int) => int(4)+:
+c def read(fd: int, p: object, n: int) -> int(4)+:
     return i32(syscall(63, fd, int(p), n))
 
-c fn close(fd: int) => int(4)+:
+c def close(fd: int) -> int(4)+:
     return i32(syscall(57, fd))
 
-c fn remove(path: object) => int(4)+:
+c def remove(path: object) -> int(4)+:
     return i32(syscall(35, 0 - 100, int(path), 0))
 
-c fn access(path: object, mode: int) => int(4)+:
+c def access(path: object, mode: int) -> int(4)+:
     return i32(syscall(48, 0 - 100, int(path), mode, 0))
 
-c fn chmod(path: object, mode: int) => int(4)+:
+c def chmod(path: object, mode: int) -> int(4)+:
     return i32(syscall(53, 0 - 100, int(path), mode, 0))
 
-c fn clock_gettime(clk: int, ts: object) => int(4)+:
+c def clock_gettime(clk: int, ts: object) -> int(4)+:
     return i32(syscall(113, clk, int(ts)))
 
-c fn fork() => int(4)+:
+c def fork() -> int(4)+:
     return i32(syscall(220, 17, 0, 0, 0, 0))
 
-c fn waitpid(pid: int, status: object, opts: int) => int(4)+:
+c def waitpid(pid: int, status: object, opts: int) -> int(4)+:
     return i32(syscall(260, pid, int(status), opts, 0))
 
-c fn _exit(code: int) => void:
+c def _exit(code: int) -> void:
     syscall(94, code)
 
-c fn execve(path: object, argv: int, envp: int) => int(4)+:
+c def execve(path: object, argv: int, envp: int) -> int(4)+:
     return i32(syscall(221, int(path), argv, envp))
 
-c fn fflush(f: object) => int(4)+:
+c def fflush(f: object) -> int(4)+:
     return 0
 
-/#/ The environment of this process as the array `execve` wants, read from /proc/self/environ.
-fn cf_environ() => int:
+# The environment of this process as the array `execve` wants, read from /proc/self/environ.
+def cf_environ() -> int:
     let buf = cf_mmap(262144)
     let fd = int(open("/proc/self/environ" as object, 0, 0))
     let n = 0
@@ -74,8 +74,8 @@ fn cf_environ() => int:
     poke64((envp + k * 8) as object, 0)
     return envp
 
-/#/ `sh -c command`, waited for; the wait status, as C's `system`.
-c fn system(command: object) => int(4)+:
+# `sh -c command`, waited for; the wait status, as C's `system`.
+c def system(command: object) -> int(4)+:
     let pid = syscall(220, 17, 0, 0, 0, 0)
     if pid < 0:
         return i32(0 - 1)

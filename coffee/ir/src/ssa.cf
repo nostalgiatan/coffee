@@ -1,9 +1,9 @@
-/#/ Block parameters made after the edges to their block exist: appending an argument to an
-/#/ edge, and the clean-up that removes the parameters that turned out to be one value.
+# Block parameters made after the edges to their block exist: appending an argument to an
+# edge, and the clean-up that removes the parameters that turned out to be one value.
 use * in names
 
-/#/ Appends `v` to the arguments edge `e` passes. The arguments move to the end of the pool.
-fn edge_push(f: &Fun, e: int, v0: int) => void:
+# Appends `v` to the arguments edge `e` passes. The arguments move to the end of the pool.
+def edge_push(f: &Fun, e: int, v0: int) -> void:
     let v = f.follow(v0)
     let n = f.eargn[e]
     let old = f.eargs[e]
@@ -15,27 +15,27 @@ fn edge_push(f: &Fun, e: int, v0: int) => void:
     f.eargn[e] = n + 1
     f.uses[v] = f.uses[v] + 1
 
-/#/ Gives the parameter `p` (the `k`-th of block `b`) the value it always has, if there is
-/#/ one: every edge into `b` passes the same value, or `p` itself around a loop.
-fn trivial_param(f: &Fun, inf: &buf<int>, inl: &buf<int>, b: int, p: int, k: int) => bool:
+# Gives the parameter `p` (the `k`-th of block `b`) the value it always has, if there is
+# one: every edge into `b` passes the same value, or `p` itself around a loop.
+def trivial_param(f: &Fun, inf: &buf<int>, inl: &buf<int>, b: int, p: int, k: int) -> bool:
     let same = -1
     for q in inf[b]..inf[b + 1]:
         let e = inl[q]
         if k < f.eargn[e]:
             let x = f.follow(f.pool[f.eargs[e] + k])
             if x != p:
-                if same >= 0 && same != x:
-                    return false
+                if same >= 0 and same != x:
+                    return False
                 same = x
     if same < 0:
-        return false
+        return False
     f.fwd[p] = same
     f.uses[same] = f.uses[same] + f.uses[p]
-    return true
+    return True
 
-/#/ Removes every parameter that is one value, and the arguments passed to it.
-fn simplify_params(f: &Fun) => void:
-    /#/ the edges into each block: `inl[inf[b] .. inf[b + 1]]`
+# Removes every parameter that is one value, and the arguments passed to it.
+def simplify_params(f: &Fun) -> void:
+    # the edges into each block: `inl[inf[b] .. inf[b + 1]]`
     let inf: buf<int> = new_buf(int, f.nb + 2)
     for e in 0..f.ne:
         if f.eto[e] >= 0:
@@ -49,15 +49,15 @@ fn simplify_params(f: &Fun) => void:
         if t >= 0:
             inl[inf[t] + fill[t]] = e
             fill[t] = fill[t] + 1
-    let changed = true
+    let changed = True
     while changed:
-        changed = false
+        changed = False
         for b in 1..f.nb:
             let p = f.pfirst[b]
             let k = 0
             while p >= 0:
-                if f.fwd[p] < 0 && trivial_param(f, &inf, &inl, b, p, k):
-                    changed = true
+                if f.fwd[p] < 0 and trivial_param(f, &inf, &inl, b, p, k):
+                    changed = True
                 p = f.nx[p]
                 k = k + 1
     for b in 1..f.nb:
@@ -70,8 +70,8 @@ fn simplify_params(f: &Fun) => void:
         if dead > 0:
             drop_params(f, b)
 
-/#/ Takes the forwarded parameters out of block `b` and their arguments off its edges.
-fn drop_params(f: &Fun, b: int) => void:
+# Takes the forwarded parameters out of block `b` and their arguments off its edges.
+def drop_params(f: &Fun, b: int) -> void:
     let n = f.npar[b]
     let keep: buf<int> = new_buf(int, n + 1)
     let p = f.pfirst[b]
@@ -88,7 +88,7 @@ fn drop_params(f: &Fun, b: int) => void:
             let start = f.np
             let out = 0
             for j in 0..m:
-                if j < n && keep[j] == 0:
+                if j < n and keep[j] == 0:
                     let x = f.pool[f.eargs[e] + j]
                     f.uses[x] = f.uses[x] - 1
                 else:

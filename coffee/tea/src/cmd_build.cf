@@ -1,32 +1,32 @@
-/#/ `tea build` and `tea run`: compile the entry of `coffee.toml` (`[build] main`, default
-/#/ `src/main.cf`) with `coffee2` into `target/build/<package name>`; `run` then starts it.
-/#/
-/#/     tea build [-O0..-O3] [-I dir]... [--compiler path] [--whole] [--debug]
-/#/     tea run   [-O0..-O3] [-I dir]... [--compiler path] [--whole] [--debug] [-- program arguments...]
-/#/
-/#/ The build is incremental: one object per source file in `target/obj`, rebuilt only when it or the
-/#/ interface of another file changed. `--whole` makes one object for the program instead.
-/#/ `--debug` builds into `target/debug` with `-g` (the file keeps the names of its functions) and, unless
-/#/ a level is given, `-O0`; the default is a release build: `target/build`, no symbols, functions start on 16-byte boundaries (`--align`).
+# `tea build` and `tea run`: compile the entry of `coffee.toml` (`[build] main`, default
+# `src/main.cf`) with `coffee2` into `target/build/<package name>`; `run` then starts it.
+#
+#     tea build [-O0..-O3] [-I dir]... [--compiler path] [--whole] [--debug]
+#     tea run   [-O0..-O3] [-I dir]... [--compiler path] [--whole] [--debug] [-- program arguments...]
+#
+# The build is incremental: one object per source file in `target/obj`, rebuilt only when it or the
+# interface of another file changed. `--whole` makes one object for the program instead.
+# `--debug` builds into `target/debug` with `-g` (the file keeps the names of its functions) and, unless
+# a level is given, `-O0`; the default is a release build: `target/build`, no symbols, functions start on 16-byte boundaries (`--align`).
 use system, fflush in libc of c
 
 class Build:
     compiler: Txt
-    /#/ ` -I 'dir'` for each directory given on the command line
+    # ` -I 'dir'` for each directory given on the command line
     inc: Txt
-    /#/ ` -O1` or empty
+    # ` -O1` or empty
     level: Txt
-    /#/ the program's arguments, each ` 'word'`
+    # the program's arguments, each ` 'word'`
     args: Txt
-    /#/ true: one object for the whole program, no cache
+    # true: one object for the whole program, no cache
     whole: bool
     debug: bool
     bad: int
 
-fn parse_build(a: &Args) => Build:
-    let b = Build { compiler: txt_of("coffee2"), inc: new_txt(), level: new_txt(), args: new_txt(), whole: false, debug: false, bad: 0 }
+def parse_build(a: &Args) -> Build:
+    let b = Build { compiler: txt_of("coffee2"), inc: new_txt(), level: new_txt(), args: new_txt(), whole: False, debug: False, bad: 0 }
     let i = 2
-    let rest = false
+    let rest = False
     while i < a.n:
         let w = a.get(i)
         if rest:
@@ -34,49 +34,49 @@ fn parse_build(a: &Args) => Build:
             quote_into(&b.args, &w)
             b.args.put("'")
         elif w.is("--"):
-            rest = true
-        elif w.is("-I") && i + 1 < a.n:
+            rest = True
+        elif w.is("-I") and i + 1 < a.n:
             let d = a.get(i + 1)
             b.inc.put(" -I '")
             b.inc.put_all(&d)
             b.inc.put("'")
             i = i + 1
         elif w.is("--debug"):
-            b.debug = true
+            b.debug = True
         elif w.is("--whole"):
-            b.whole = true
-        elif w.is("--compiler") && i + 1 < a.n:
+            b.whole = True
+        elif w.is("--compiler") and i + 1 < a.n:
             b.compiler = a.get(i + 1)
             i = i + 1
-        elif w.n == 3 && w.b[0] == '-' && w.b[1] == 'O' && w.b[2] >= '0' && w.b[2] <= '3':
+        elif w.n == 3 and w.b[0] == '-' and w.b[1] == 'O' and w.b[2] >= '0' and w.b[2] <= '3':
             b.level = txt_of(" ")
             b.level.put_all(&w)
         else:
             say(f"tea: unknown option '{txt_str(&w)}'\n")
             b.bad = 1
         i = i + 1
-    if b.debug && b.level.n == 0:
+    if b.debug and b.level.n == 0:
         b.level = txt_of(" -O0")
     return b
 
-/#/ `w` with each `'` written as `'\''`, to sit between single quotes in a shell command.
-fn quote_into(out: &Txt, w: &Txt) => void:
+# `w` with each `'` written as `'\''`, to sit between single quotes in a shell command.
+def quote_into(out: &Txt, w: &Txt) -> void:
     for i in 0..w.n:
         if w.b[i] == '\'':
             out.put("'\\''")
         else:
             out.put_byte(w.b[i])
 
-/#/ target/build/<name>
-fn program_path(b: &Build, pr: &Project) => Txt:
+# target/build/<name>
+def program_path(b: &Build, pr: &Project) -> Txt:
     let p = txt_of("target/build/")
     if b.debug:
         p = txt_of("target/debug/")
     p.put_all(&pr.name)
     return p
 
-/#/ Compiles the entry; 0 when it worked.
-fn build_program(b: &Build, pr: &Project) => int:
+# Compiles the entry; 0 when it worked.
+def build_program(b: &Build, pr: &Project) -> int:
     if b.debug:
         system("mkdir -p target/debug")
     else:
@@ -94,7 +94,7 @@ fn build_program(b: &Build, pr: &Project) => int:
         c.put(" -g")
     else:
         c.put(" --align")
-    if !b.whole:
+    if not b.whole:
         if b.debug:
             c.put(" --incremental target/obj-debug")
         else:
@@ -108,18 +108,18 @@ fn build_program(b: &Build, pr: &Project) => int:
         return 1
     return 0
 
-fn run_build(a: &Args) => int:
+def run_build(a: &Args) -> int:
     let b = parse_build(a)
     if b.bad > 0:
         return 2
-    let pr = load_project(true)
+    let pr = load_project(True)
     return build_program(&b, &pr)
 
-fn run_run(a: &Args) => int:
+def run_run(a: &Args) -> int:
     let b = parse_build(a)
     if b.bad > 0:
         return 2
-    let pr = load_project(true)
+    let pr = load_project(True)
     if build_program(&b, &pr) != 0:
         return 1
     let c = txt_of("'")

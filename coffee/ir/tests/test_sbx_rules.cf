@@ -1,5 +1,5 @@
-/#/ The cases of src/sbxcases.cf through the verifier of their target: each must be refused at the offset the
-/#/ line says, for the rule it says. Every rule must have a case for every target it applies to.
+# The cases of src/sbxcases.cf through the verifier of their target: each must be refused at the offset the
+# line says, for the rule it says. Every rule must have a case for every target it applies to.
 use * in say
 use * in txt
 use * in sbxcheck
@@ -9,20 +9,20 @@ use * in sbxrules
 use * in sbxcases
 use fflush in libc of c
 
-fn miss(msg: str) => int:
+def miss(msg: str) -> int:
     say(msg)
     fflush(0)
     return 1
 
-/#/ The rule that starts with the letter `c`.
-fn rule_by_letter(c: int) => int:
+# The rule that starts with the letter `c`.
+def rule_by_letter(c: int) -> int:
     for r in 1..sbr_count() + 1:
         if int(sbr_name(r)[0]) == c:
             return r
     return 0
 
-/#/ Runs one line: `f` holds its fields, `nf` how many (rule letter, target, mode, offset, then the code).
-fn run_line(f: &buf<int>, nf: int, n: int) => int:
+# Runs one line: `f` holds its fields, `nf` how many (rule letter, target, mode, offset, then the code).
+def run_line(f: &buf<int>, nf: int, n: int) -> int:
     let rule = rule_by_letter(f[0])
     let arch = 0
     if f[1] == 97:
@@ -37,7 +37,7 @@ fn run_line(f: &buf<int>, nf: int, n: int) => int:
         sbx_set_base(f[2] == 98)
     else:
         if f[2] == 119:
-            /#/ one word in the body of a frame
+            # one word in the body of a frame
             let pre = [3506471935, 2835381245, 2432697341]
             let post = [2839575549, 2432730111, 3596551104]
             for q in 0..3:
@@ -61,33 +61,33 @@ fn run_line(f: &buf<int>, nf: int, n: int) => int:
         got = sbx_verify_a64(&t, t.n, -1)
     else:
         got = sbx_verify_rv(&t, t.n, -1)
-    sbx_set_base(false)
+    sbx_set_base(False)
     if got != want:
         return miss(f"case {n}: refused at {got}, want {want}\n")
     if sbx_rule != rule:
         return miss(f"case {n}: rule {sbr_name(sbx_rule)}, want {sbr_name(rule)}\n")
     return 0
 
-fn main() => int:
+def main() -> int:
     let m = 0
     let text = sbx_cases()
     let f: buf<int> = new_buf(int, 64)
     let nf = 0
     let cur = 0
-    let have = false
-    let alpha = false
+    let have = False
+    let alpha = False
     let n = 0
-    /#/ cases[arch * 8 + rule]: how many lines there are for the rule on the target
+    # cases[arch * 8 + rule]: how many lines there are for the rule on the target
     let seen: buf<int> = new_buf(int, 32)
     for i in 0..len(text):
         let c = int(text[i])
-        if c == 32 || c == 10:
+        if c == 32 or c == 10:
             if have:
                 f[nf] = cur
                 nf = nf + 1
             cur = 0
-            have = false
-            alpha = false
+            have = False
+            alpha = False
             if c == 10:
                 n = n + 1
                 m = m + run_line(&f, nf, n)
@@ -99,16 +99,16 @@ fn main() => int:
                 let r = rule_by_letter(f[0])
                 seen[arch * 8 + r] = seen[arch * 8 + r] + 1
                 nf = 0
-        elif c >= 48 && c <= 57 && !alpha:
+        elif c >= 48 and c <= 57 and not alpha:
             cur = cur * 10 + (c - 48)
-            have = true
+            have = True
         else:
-            if !have:
+            if not have:
                 cur = c
-                have = true
-            alpha = true
+                have = True
+            alpha = True
     for arch in 0..3:
         for r in 1..sbr_count() + 1:
-            if sbr_applies(arch, r) && seen[arch * 8 + r] == 0:
+            if sbr_applies(arch, r) and seen[arch * 8 + r] == 0:
                 m = m + miss(f"no case for rule {sbr_name(r)} on target {arch}\n")
     return m

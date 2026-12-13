@@ -32,7 +32,7 @@ Coffee 是带 Python 式缩进语法的静态类型语言,有双向的 C 互操�
 - [Windows 目标](reference/windows-backend.md)
 - [riscv64 后端](reference/riscv64-backend.md)
 - [tea](reference/tea.md)
-- 语言语法:[SYNTAX.md](../SYNTAX.md)(按第一代整理,自举编译器接受它的子集;标着“stage0”的注释说的是第一代)
+- [自举编译器语法及与第一代的差异](../SYNTAX.md)
 - 类型存储表:[coffee/types/STORAGE.md](../coffee/types/STORAGE.md)
 - 所有权规则:[coffee/own/RULES.md](../coffee/own/RULES.md)
 

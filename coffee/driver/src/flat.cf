@@ -1,41 +1,41 @@
-/#/ Imports of Coffee modules, resolved the way the Rust compiler does it: the module's text
-/#/ goes in front of the file that imports it, once, and the `use` line is dropped. Lines that
-/#/ import from C stay.
+# Imports of Coffee modules, resolved the way the Rust compiler does it: the module's text
+# goes in front of the file that imports it, once, and the `use` line is dropped. Lines that
+# import from C stay.
 
 class Flat:
     out: Txt
-    /#/ the module names already included, one per line
+    # the module names already included, one per line
     seen: Txt
-    /#/ the directories to search, one per line
+    # the directories to search, one per line
     dirs: Txt
     errs: int
-    /#/ the C libraries other than libc and libm, one per line; their `.cfc` text; where they were found
+    # the C libraries other than libc and libm, one per line; their `.cfc` text; where they were found
     libs: Txt
     cfc: Txt
     lib_dirs: Txt
-    /#/ the source files that went into `out`, one name per line, and the stretches of `out` lines
-    /#/ each supplied: from line `seg_line[k]` (0-based) on, until the next stretch, it is file `seg_unit[k]`
+    # the source files that went into `out`, one name per line, and the stretches of `out` lines
+    # each supplied: from line `seg_line[k]` (0-based) on, until the next stretch, it is file `seg_unit[k]`
     units: Txt
     nunit: int
     seg_line: buf<int>
     seg_unit: buf<int>
-    /#/ the line of its file (1-based) that each stretch starts at
+    # the line of its file (1-based) that each stretch starts at
     seg_src: buf<int>
-    /#/ the line of the file being read that the next `enter` stands at
+    # the line of the file being read that the next `enter` stands at
     src_line: int
     nseg: int
     lines: int
     cur_unit: int
 
-    /#/ Starts a new source file called `name`; its number.
-    fn begin_unit(self, name: &Txt) => int:
+    # Starts a new source file called `name`; its number.
+    def begin_unit(self, name: &Txt) -> int:
         self.units.put_all(name)
         self.units.put_byte(10)
         self.nunit = self.nunit + 1
         return self.nunit - 1
 
-    /#/ From the next line of `out` on, the text is from file `u`.
-    fn enter(self, u: int) => void:
+    # From the next line of `out` on, the text is from file `u`.
+    def enter(self, u: int) -> void:
         if self.nseg >= len(self.seg_line):
             self.seg_line = buf_resize(self.seg_line, (self.nseg + 1) * 2)
             self.seg_unit = buf_resize(self.seg_unit, (self.nseg + 1) * 2)
@@ -46,13 +46,13 @@ class Flat:
         self.nseg = self.nseg + 1
         self.cur_unit = u
 
-    fn nl(self) => void:
+    def nl(self) -> void:
         self.out.put_byte(10)
         self.lines = self.lines + 1
 
-    /#/ The line of its file that the 1-based line `line` of `out` came from (0 when past the text).
-    fn src_of_line(self, line: int) => int:
-        if line < 1 || line > self.lines || self.nseg == 0:
+    # The line of its file that the 1-based line `line` of `out` came from (0 when past the text).
+    def src_of_line(self, line: int) -> int:
+        if line < 1 or line > self.lines or self.nseg == 0:
             return 0
         let lo = 0
         let hi = self.nseg
@@ -66,9 +66,9 @@ class Flat:
             return line
         return self.seg_src[lo - 1] + (line - 1 - self.seg_line[lo - 1])
 
-    /#/ The file the 1-based line `line` of `out` came from.
-    fn unit_of_line(self, line: int) => int:
-        /#/ the segments start at ascending lines: the last one that starts at or before `line`
+    # The file the 1-based line `line` of `out` came from.
+    def unit_of_line(self, line: int) -> int:
+        # the segments start at ascending lines: the last one that starts at or before `line`
         let lo = 0
         let hi = self.nseg
         while lo < hi:
@@ -81,8 +81,8 @@ class Flat:
             return 0
         return self.seg_unit[lo - 1]
 
-    /#/ The name of file `u`.
-    fn unit_name(self, u: int) => Txt:
+    # The name of file `u`.
+    def unit_name(self, u: int) -> Txt:
         let k = 0
         let s = 0
         for i in 0..self.units.n:
@@ -93,23 +93,23 @@ class Flat:
                 s = i + 1
         return new_txt()
 
-    fn source_prefix(self, u: int, line: int) => str:
-        if line < 1 || u < 0 || u >= self.nunit:
+    def source_prefix(self, u: int, line: int) -> str:
+        if line < 1 or u < 0 or u >= self.nunit:
             return ""
         let name = self.unit_name(u)
         if name.n == 0:
             return ""
         return f"{txt_str(&name)}:{line}: "
 
-    fn add_dir(self, w: &Txt) => void:
+    def add_dir(self, w: &Txt) -> void:
         self.dirs.put_all(w)
         self.dirs.put_byte(10)
 
-    fn cfc_str(self) => str:
+    def cfc_str(self) -> str:
         return txt_str(&self.cfc)
 
-    /#/ `-L<dir> -Wl,-rpath,<dir>` for each place a `.cfc` was found and `-l<lib>` for each library.
-    fn link_flags(self, cmd: &Txt) => void:
+    # `-L<dir> -Wl,-rpath,<dir>` for each place a `.cfc` was found and `-l<lib>` for each library.
+    def link_flags(self, cmd: &Txt) -> void:
         let st = 0
         for i in 0..self.lib_dirs.n:
             if self.lib_dirs.b[i] == 10:
@@ -129,10 +129,10 @@ class Flat:
                     cmd.put_byte(self.libs.b[k])
                 st = i + 1
 
-    /#/ The objects or archives that stand for the libraries the program imports, for the built-in linker:
-    /#/ `<lib>.o` or `lib<lib>.a` in a directory a `.cfc` was found in, one path per line. A library with
-    /#/ neither (a shared library, say) adds nothing, which `static_objs_complete` tells.
-    fn static_objs(self) => Txt:
+    # The objects or archives that stand for the libraries the program imports, for the built-in linker:
+    # `<lib>.o` or `lib<lib>.a` in a directory a `.cfc` was found in, one path per line. A library with
+    # neither (a shared library, say) adds nothing, which `static_objs_complete` tells.
+    def static_objs(self) -> Txt:
         let out = new_txt()
         let st = 0
         for i in 0..self.libs.n:
@@ -140,9 +140,9 @@ class Flat:
                 let lib = slice(&self.libs, st, i)
                 st = i + 1
                 let ds = 0
-                let hit = false
+                let hit = False
                 for k in 0..self.lib_dirs.n:
-                    if self.lib_dirs.b[k] == 10 && !hit:
+                    if self.lib_dirs.b[k] == 10 and not hit:
                         let d = slice(&self.lib_dirs, ds, k)
                         ds = k + 1
                         let p1 = copy_txt(&d)
@@ -156,15 +156,15 @@ class Flat:
                         if read_file(&p1).n >= 0:
                             out.put_all(&p1)
                             out.put_byte(10)
-                            hit = true
+                            hit = True
                         elif read_file(&p2).n >= 0:
                             out.put_all(&p2)
                             out.put_byte(10)
-                            hit = true
+                            hit = True
         return out
 
-    /#/ Does every imported library have an object or archive (`static_objs`)?
-    fn static_objs_complete(self) => bool:
+    # Does every imported library have an object or archive (`static_objs`)?
+    def static_objs_complete(self) -> bool:
         let objs = self.static_objs()
         let want = 0
         for i in 0..self.libs.n:
@@ -176,13 +176,13 @@ class Flat:
                 got = got + 1
         return want == got
 
-    fn write_to(self, path: &Txt) => void:
+    def write_to(self, path: &Txt) -> void:
         write_file(path, &self.out)
 
-    /#/ A line that imports from a C library other than libc and libm brings that library's `.cfc`.
-    fn note_c_lib(self, src: &Txt, lo: int, hi: int, dir: &Txt) => void:
+    # A line that imports from a C library other than libc and libm brings that library's `.cfc`.
+    def note_c_lib(self, src: &Txt, lo: int, hi: int, dir: &Txt) -> void:
         let lib = c_lib_name(src, lo, hi)
-        if lib.n == 0 || lib.is("libc") || lib.is("libm") || has_line(&self.libs, &lib):
+        if lib.n == 0 or lib.is("libc") or lib.is("libm") or has_line(&self.libs, &lib):
             return
         self.libs.put_all(&lib)
         self.libs.put_byte(10)
@@ -194,20 +194,20 @@ class Flat:
             return
         self.cfc.put_all(&text)
         self.cfc.put_byte(10)
-        if !has_line(&self.lib_dirs, &found):
+        if not has_line(&self.lib_dirs, &found):
             self.lib_dirs.put_all(&found)
             self.lib_dirs.put_byte(10)
 
-    fn count_error(self) => void:
+    def count_error(self) -> void:
         self.errs = self.errs + 1
 
-    /#/ The text of `module`: first next to the file that imports it (`dir`), then in each search
-    /#/ directory. `found` gets the directory it was found in.
-    fn find_module(self, dir: &Txt, module: &Txt, found: &Txt) => Txt:
+    # The text of `module`: first next to the file that imports it (`dir`), then in each search
+    # directory. `found` gets the directory it was found in.
+    def find_module(self, dir: &Txt, module: &Txt, found: &Txt) -> Txt:
         return self.find_file(dir, module, ".cf", found)
 
-    /#/ File `name` + `ext` in the same places; for `.cfc` also in a `lib` directory of each.
-    fn find_file(self, dir: &Txt, module: &Txt, extension: &str, found: &Txt) => Txt:
+    # File `name` + `ext` in the same places; for `.cfc` also in a `lib` directory of each.
+    def find_file(self, dir: &Txt, module: &Txt, extension: &str, found: &Txt) -> Txt:
         let ext = txt_of(extension)
         let src = new_txt()
         src.n = 0 - 1
@@ -219,7 +219,7 @@ class Flat:
             let n0 = all.n
             let st = 0
             for q in 0..n0 + 1:
-                if q == n0 || all.b[q] == 10:
+                if q == n0 or all.b[q] == 10:
                     if q > st:
                         all.put_byte(10)
                         for z in st..q:
@@ -228,8 +228,8 @@ class Flat:
                     st = q + 1
         let s = 0
         for i in 0..all.n + 1:
-            if i == all.n || all.b[i] == 10:
-                if i > s && src.n < 0:
+            if i == all.n or all.b[i] == 10:
+                if i > s and src.n < 0:
                     let d = slice(&all, s, i)
                     let p = copy_txt(&d)
                     p.put_byte(47)
@@ -243,9 +243,9 @@ class Flat:
                 s = i + 1
         return src
 
-    /#/ Adds `src`, whose file is in `dir`, to the output with its imports in front; the aliases
-    /#/ of its `use f as g in m` lines are applied first.
-    fn flatten(self, src: &Txt, dir: &Txt, name: &Txt) => void:
+    # Adds `src`, whose file is in `dir`, to the output with its imports in front; the aliases
+    # of its `use f as g in m` lines are applied first.
+    def flatten(self, src: &Txt, dir: &Txt, name: &Txt) -> void:
         let parent = self.cur_unit
         let back = self.src_line
         let u = self.begin_unit(name)
@@ -260,11 +260,11 @@ class Flat:
             self.src_line = back + 1
             self.enter(parent)
 
-    fn flatten_text(self, src: &Txt, dir: &Txt) => void:
+    def flatten_text(self, src: &Txt, dir: &Txt) -> void:
         let start = 0
         let ln = 1
         for i in 0..src.n + 1:
-            if i == src.n || src.b[i] == 10:
+            if i == src.n or src.b[i] == 10:
                 self.src_line = ln
                 ln = ln + 1
                 let module = use_module(src, start, i)
@@ -273,7 +273,7 @@ class Flat:
                     for k in start..i:
                         self.out.put_byte(src.b[k])
                     self.nl()
-                elif !has_line(&self.seen, &module):
+                elif not has_line(&self.seen, &module):
                     self.seen.put_all(&module)
                     self.seen.put_byte(10)
                     let found = new_txt()
@@ -291,59 +291,59 @@ class Flat:
                     self.nl()
                 start = i + 1
 
-fn new_flat() => Flat:
+def new_flat() -> Flat:
     return Flat { out: new_txt(), seen: new_txt(), dirs: new_txt(), errs: 0, libs: new_txt(), cfc: new_txt(), lib_dirs: new_txt(), units: new_txt(), nunit: 0, seg_line: new_buf(int, 16), seg_unit: new_buf(int, 16), seg_src: new_buf(int, 16), src_line: 1, nseg: 0, lines: 0, cur_unit: -1 }
 
-/#/ Is `w` in the lines of `t` (a line equal to it)?
-fn has_line(t: &Txt, w: &Txt) => bool:
+# Is `w` in the lines of `t` (a line equal to it)?
+def has_line(t: &Txt, w: &Txt) -> bool:
     let start = 0
     for i in 0..t.n + 1:
-        if i == t.n || t.b[i] == 10:
+        if i == t.n or t.b[i] == 10:
             if i - start == w.n:
-                let same = true
+                let same = True
                 for k in 0..w.n:
                     if t.b[start + k] != w.b[k]:
-                        same = false
+                        same = False
                 if same:
-                    return true
+                    return True
             start = i + 1
-    return false
+    return False
 
-/#/ The bytes of `t` from `lo` up to `hi`.
-fn slice(t: &Txt, lo: int, hi: int) => Txt:
+# The bytes of `t` from `lo` up to `hi`.
+def slice(t: &Txt, lo: int, hi: int) -> Txt:
     let r = new_txt()
     for i in lo..hi:
         r.put_byte(t.b[i])
     return r
 
-/#/ Does the line of `t` that starts at `lo` and ends at `hi` have `w` in it, at `at` or after?
-fn find_in(t: &Txt, lo: int, hi: int, w: &str) => int:
+# Does the line of `t` that starts at `lo` and ends at `hi` have `w` in it, at `at` or after?
+def find_in(t: &Txt, lo: int, hi: int, w: &str) -> int:
     for i in lo..hi:
         let k = 0
-        while k < len(w) && i + k < hi && t.b[i + k] == int(w[k]):
+        while k < len(w) and i + k < hi and t.b[i + k] == int(w[k]):
             k = k + 1
         if k == len(w):
             return i
     return -1
 
-/#/ The C library a `use ... in NAME of c` line names; empty for any other line.
-fn c_lib_name(t: &Txt, lo: int, hi: int) => Txt:
+# The C library a `use ... in NAME of c` line names; empty for any other line.
+def c_lib_name(t: &Txt, lo: int, hi: int) -> Txt:
     let m = new_txt()
-    if hi - lo < 5 || t.b[lo] != int('u') || t.b[lo + 1] != int('s') || t.b[lo + 2] != int('e') || t.b[lo + 3] != 32:
+    if hi - lo < 5 or t.b[lo] != int('u') or t.b[lo + 1] != int('s') or t.b[lo + 2] != int('e') or t.b[lo + 3] != 32:
         return m
     let tail = find_in(t, lo, hi, " of c")
     let inn = find_in(t, lo, hi, " in ")
-    if tail < 0 || inn < 0 || inn + 4 >= tail:
+    if tail < 0 or inn < 0 or inn + 4 >= tail:
         return m
     for k in inn + 4..tail:
         m.put_byte(t.b[k])
     return m
 
-/#/ The module a `use` line (from `lo` to `hi`) names; empty when the line is not a `use`
-/#/ of a Coffee module.
-fn use_module(t: &Txt, lo: int, hi: int) => Txt:
+# The module a `use` line (from `lo` to `hi`) names; empty when the line is not a `use`
+# of a Coffee module.
+def use_module(t: &Txt, lo: int, hi: int) -> Txt:
     let m = new_txt()
-    if hi - lo < 5 || t.b[lo] != int('u') || t.b[lo + 1] != int('s') || t.b[lo + 2] != int('e') || t.b[lo + 3] != 32:
+    if hi - lo < 5 or t.b[lo] != int('u') or t.b[lo + 1] != int('s') or t.b[lo + 2] != int('e') or t.b[lo + 3] != 32:
         return m
     if find_in(t, lo, hi, " of c") >= 0:
         return m
@@ -351,9 +351,9 @@ fn use_module(t: &Txt, lo: int, hi: int) => Txt:
     let inn = find_in(t, lo, hi, " in ")
     if inn >= 0:
         at = inn + 4
-    while at < hi && t.b[at] == 32:
+    while at < hi and t.b[at] == 32:
         at = at + 1
-    while at < hi && t.b[at] != 32 && t.b[at] != 13 && t.b[at] != 44:
+    while at < hi and t.b[at] != 32 and t.b[at] != 13 and t.b[at] != 44:
         m.put_byte(t.b[at])
         at = at + 1
     return m

@@ -5,16 +5,16 @@ It takes the token table of `coffee/lexer` and builds a syntax tree.
 
 ## API
 
-```
+```coffee
 use * in parser
 
-let a = parse("fn add(a: int, b: int) => int:\n    return a + b\n")
-a.root                       /#/ node id of the Program
-a.kind[n]                    /#/ int(Nk.X)
-a.child[n], a.next[n]        /#/ first child, next sibling (-1 = none)
-a.pa[n] .. a.pd[n]           /#/ kind-specific payload: node ids, token ids or flags
-a.tok[n], a.end[n]           /#/ token range [tok, end) the node covers
-a.err_count                  /#/ number of errors; a.err_code[i], a.err_tok[i] describe them
+let a = parse("def add(a: int, b: int) -> int:\n    return a + b\n")
+a.root                       # node id of the Program
+a.kind[n]                    # int(Nk.X)
+a.child[n], a.next[n]        # first child, next sibling (-1 = none)
+a.pa[n] .. a.pd[n]           # kind-specific payload: node ids, token ids or flags
+a.tok[n], a.end[n]           # token range [tok, end) the node covers
+a.err_count                  # number of errors; a.err_code[i], a.err_tok[i] describe them
 ```
 
 The tree is a table of `buf<int>` columns, not a pointer graph, so building it allocates
@@ -24,15 +24,15 @@ trees: a `TypeRef` node covers the tokens of the type.
 
 ## What it does
 
-- Recursive descent with precedence climbing; the table in `bin_prec` matches `SYNTAX.md`.
+- Recursive descent with precedence climbing; `not a == b and c` groups as `(not (a == b)) and c`.
+- `->` introduces the result of a `def` or a `match` arm. `@catch(handler)` goes on its own line before a function.
 - Never aborts: a malformed construct records an error (kind, token) and the parser
   resynchronises at the next statement. A nesting deeper than 200 records one `TooDeep`
   error and ends the parse instead of overflowing the stack.
-- `c` is an ordinary name except in `c fn` and after `of`.
+- `c` is an ordinary name except in `c def` and after `of`.
 - `>>` closes two type argument lists (`List<List<int>>`).
 
-Not done yet: no semantic checks, and string and f-string contents are not parsed (an
-`FStr` node is the literal token).
+The parser handles expressions inside f-strings. Semantic checks run in the next stage.
 
 ## Layout
 

@@ -127,7 +127,7 @@ class Access: kind, width, base, index, scale, disp, pfx
 
 ## 7. 系统层
 
-- **运行时**:Linux 用系统调用号(已拆),Windows 用 `kernel32`/`ntdll` 导入(没有稳定的系统调用号),macOS 同样走库;所以 `os_windows_*.cf` 不是"换号码",而是"换成对导入函数的调用",这要求运行时能声明和调用导入——`.cfc` 的 `c fn` 已经可以。
+- **运行时**:Linux 用系统调用号(已拆),Windows 用 `kernel32`/`ntdll` 导入(没有稳定的系统调用号),macOS 同样走库;所以 `os_windows_*.cf` 不是"换号码",而是"换成对导入函数的调用",这要求运行时能声明和调用导入——`.cfc` 的 `c def` 已经可以。
 - **JIT 加载器**:`mmap`/`mprotect` 换成 `VirtualAlloc`/`VirtualProtect`;aarch64 要在写入代码后做指令缓存同步(`dc cvau`、`ic ivau`、`dsb`、`isb`,或 `__clear_cache`),x86 不需要;macOS 的 `MAP_JIT` 和写保护切换。
 - **陷阱**:Linux 用信号;Windows 用结构化异常处理(SEH/向量异常处理);沙盒的陷阱出口在各系统各一份。
 

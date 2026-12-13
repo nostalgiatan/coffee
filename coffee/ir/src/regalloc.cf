@@ -1,20 +1,20 @@
-/#/ Register allocation and frame services that do not depend on the instruction set: which values want a register, use counts, folding of addresses, the edges of a block, hints, and the frame size of a value. Shared by the x86-64 and aarch64 code generators (docs/explanation/cross-platform-framework.md, 4).
+# Register allocation and frame services that do not depend on the instruction set: which values want a register, use counts, folding of addresses, the edges of a block, hints, and the frame size of a value. Shared by the x86-64 and aarch64 code generators (docs/explanation/cross-platform-framework.md, 4).
 use * in gen
 use * in asm
 use * in target_x86
 
-/#/ Can value `v` live in a register? Scalars made by instructions or block parameters.
-fn g_wants_reg(g: &Gen, f: &Fun, v: int) => bool:
+# Can value `v` live in a register? Scalars made by instructions or block parameters.
+def g_wants_reg(g: &Gen, f: &Fun, v: int) -> bool:
     if f.fwd[v] >= 0:
-        return false
+        return False
     let r = f.rep[v]
-    if r == int(Rp.Void) || r >= rp_first_agg():
-        return false
+    if r == int(Rp.Void) or r >= rp_first_agg():
+        return False
     let op = f.op[v]
-    return !(op == int(Op.Slot) || op == int(Op.Const) || op == int(Op.StrLit) || op == int(Op.Undef) || op == int(Op.OwnMove))
+    return not (op == int(Op.Slot) or op == int(Op.Const) or op == int(Op.StrLit) or op == int(Op.Undef) or op == int(Op.OwnMove))
 
-/#/ Is there a call strictly between positions `lo` and `hi`?
-fn g_crosses(g: &Gen, lo: int, hi: int) => bool:
+# Is there a call strictly between positions `lo` and `hi`?
+def g_crosses(g: &Gen, lo: int, hi: int) -> bool:
     let a = 0
     let b = g.ra_ncp
     while a < b:
@@ -23,10 +23,10 @@ fn g_crosses(g: &Gen, lo: int, hi: int) => bool:
             b = mid
         else:
             a = mid + 1
-    return a < g.ra_ncp && g.ra_cp[a] < hi
+    return a < g.ra_ncp and g.ra_cp[a] < hi
 
-/#/ Counts the uses of every value of `f`, through forwarding and `own.move`.
-fn g_count_uses(g: &Gen, f: &Fun) => void:
+# Counts the uses of every value of `f`, through forwarding and `own.move`.
+def g_count_uses(g: &Gen, f: &Fun) -> void:
     if len(g.nuse) < f.ni + 1:
         g.nuse = new_buf(int, f.ni + 1)
     for v in 0..f.ni + 1:
@@ -46,33 +46,33 @@ fn g_count_uses(g: &Gen, f: &Fun) => void:
                 let x = g_res(g, f, f.pool[f.eargs[e] + k])
                 g.nuse[x] = g.nuse[x] + 1
 
-/#/ Is `x`, an `index` or a `field`, only the address of the scalar `load` or `store` right
-/#/ after it? Then the access uses the address mode and `x` makes no code of its own.
-fn g_folds(g: &Gen, f: &Fun, x: int) => bool:
+# Is `x`, an `index` or a `field`, only the address of the scalar `load` or `store` right
+# after it? Then the access uses the address mode and `x` makes no code of its own.
+def g_folds(g: &Gen, f: &Fun, x: int) -> bool:
     let op = f.op[x]
-    if op != int(Op.Index) && op != int(Op.Field):
-        return false
-    if g.nuse[x] != 1 || f.fwd[x] >= 0:
-        return false
+    if op != int(Op.Index) and op != int(Op.Field):
+        return False
+    if g.nuse[x] != 1 or f.fwd[x] >= 0:
+        return False
     if op == int(Op.Index):
         let sz = f.aux[x]
-        if sz != 1 && sz != 2 && sz != 4 && sz != 8:
-            return false
+        if sz != 1 and sz != 2 and sz != 4 and sz != 8:
+            return False
     let u = f.nx[x]
     if u < 0:
-        return false
+        return False
     if f.op[u] == int(Op.Load):
-        return g_res(g, f, f.a[u]) == x && f.rep[u] < rp_first_agg()
+        return g_res(g, f, f.a[u]) == x and f.rep[u] < rp_first_agg()
     if f.op[u] == int(Op.Store):
         let v = g_res(g, f, f.b[u])
-        return g_res(g, f, f.a[u]) == x && v != x && f.rep[v] < rp_first_agg()
-    return false
+        return g_res(g, f, f.a[u]) == x and v != x and f.rep[v] < rp_first_agg()
+    return False
 
-/#/ The address of the folded `x` as base, index, scale and displacement in `am_*`; what is not
-/#/ in a register of its own is loaded into `s1` (the base) and `s2` (the index).
-fn g_addr_of(g: &Gen, f: &Fun, x: int, s1: int, s2: int) => void:
+# The address of the folded `x` as base, index, scale and displacement in `am_*`; what is not
+# in a register of its own is loaded into `s1` (the base) and `s2` (the index).
+def g_addr_of(g: &Gen, f: &Fun, x: int, s1: int, s2: int) -> void:
     g.am_base = g_src(g, f, f.a[x], s1)
-    if f.op[x] == int(Op.Index) && g_near_const(g, f, f.b[x]):
+    if f.op[x] == int(Op.Index) and g_near_const(g, f, f.b[x]):
         g.am_idx = -1
         g.am_scale = 1
         g.am_disp = f.aux[g_res(g, f, f.b[x])] * f.aux[x]
@@ -85,8 +85,8 @@ fn g_addr_of(g: &Gen, f: &Fun, x: int, s1: int, s2: int) => void:
         g.am_scale = 1
         g.am_disp = f.aux[x]
 
-/#/ The edges leaving block `b`, in `ed`.
-fn g_term_edges(g: &Gen, f: &Fun, b: int) => void:
+# The edges leaving block `b`, in `ed`.
+def g_term_edges(g: &Gen, f: &Fun, b: int) -> void:
     g.ned = 0
     let t = f.blast[b]
     if t < 0:
@@ -98,33 +98,33 @@ fn g_term_edges(g: &Gen, f: &Fun, b: int) => void:
         g_add_edge(g, f.b[t])
         g_add_edge(g, f.c[t])
 
-fn g_add_edge(g: &Gen, e: int) => void:
+def g_add_edge(g: &Gen, e: int) -> void:
     if g.ned >= len(g.ed):
         g.ed = buf_resize(g.ed, (g.ned + 1) * 2)
     g.ed[g.ned] = e
     g.ned = g.ned + 1
 
-/#/ For an instruction that computes into its first operand's register (two-address): the
-/#/ register that operand has, else -1.
-fn g_hint_reg(g: &Gen, f: &Fun, v: int) => int:
+# For an instruction that computes into its first operand's register (two-address): the
+# register that operand has, else -1.
+def g_hint_reg(g: &Gen, f: &Fun, v: int) -> int:
     let op = f.op[v]
-    if op == int(Op.Add) || op == int(Op.Sub) || op == int(Op.Mul) || op == int(Op.And) || op == int(Op.Or) || op == int(Op.Xor) || op == int(Op.Shl) || op == int(Op.AShr) || op == int(Op.LShr) || op == int(Op.Neg) || op == int(Op.Not):
+    if op == int(Op.Add) or op == int(Op.Sub) or op == int(Op.Mul) or op == int(Op.And) or op == int(Op.Or) or op == int(Op.Xor) or op == int(Op.Shl) or op == int(Op.AShr) or op == int(Op.LShr) or op == int(Op.Neg) or op == int(Op.Not):
         if f.a[v] >= 0:
             return g.home[g_res(g, f, f.a[v])]
         return -1
-    if op == int(Op.Trunc) || op == int(Op.Bitcast) || op == int(Op.PtrToInt) || op == int(Op.IntToPtr) || op == int(Op.SExt) || op == int(Op.ZExt):
+    if op == int(Op.Trunc) or op == int(Op.Bitcast) or op == int(Op.PtrToInt) or op == int(Op.IntToPtr) or op == int(Op.SExt) or op == int(Op.ZExt):
         if f.a[v] >= 0:
             return g.home[g_res(g, f, f.a[v])]
     return -1
 
-/#/ Give the float constant `v` a number as a value to keep in a register, once; returns the new count.
-fn g_hoist_const(g: &Gen, f: &Fun, v: int, nd: int) => int:
+# Give the float constant `v` a number as a value to keep in a register, once; returns the new count.
+def g_hoist_const(g: &Gen, f: &Fun, v: int, nd: int) -> int:
     if v < 0:
         return nd
     let x = g_res(g, f, v)
-    if f.op[x] != int(Op.Const) || g.did[x] >= 0:
+    if f.op[x] != int(Op.Const) or g.did[x] >= 0:
         return nd
-    if f.rep[x] != int(Rp.F64) && f.rep[x] != int(Rp.F32):
+    if f.rep[x] != int(Rp.F64) and f.rep[x] != int(Rp.F32):
         return nd
     if g.nhc >= len(g.hc):
         g.hc = buf_resize(g.hc, (g.nhc + 1) * 2)
@@ -133,36 +133,36 @@ fn g_hoist_const(g: &Gen, f: &Fun, v: int, nd: int) => int:
     g.did[x] = nd
     return nd + 1
 
-/#/ riscv64: integer constants that an instruction needs in a register (no immediate form) are kept in one too, when they are used in a loop.
-let ra_int_consts = false
+# riscv64: integer constants that an instruction needs in a register (no immediate form) are kept in one too, when they are used in a loop.
+let ra_int_consts = False
 
-/#/ set while the function being allocated has a call inside a loop: kept registers would be saved and restored for every call
-let ra_loop_calls = false
+# set while the function being allocated has a call inside a loop: kept registers would be saved and restored for every call
+let ra_loop_calls = False
 
-/#/ `v` is operand `k` of instruction `i`: hoist it if it is such a constant (see `ra_int_consts`); returns the new count.
-fn g_hoist_use(g: &Gen, f: &Fun, i: int, k: int, nd: int) => int:
+# `v` is operand `k` of instruction `i`: hoist it if it is such a constant (see `ra_int_consts`); returns the new count.
+def g_hoist_use(g: &Gen, f: &Fun, i: int, k: int, nd: int) -> int:
     let v = f.val_at(i, k)
-    if !ra_int_consts || v < 0 || ra_loop_calls:
+    if not ra_int_consts or v < 0 or ra_loop_calls:
         return g_hoist_const(g, f, v, nd)
     let x = g_res(g, f, v)
     let r = f.rep[x]
-    if f.op[x] != int(Op.Const) || r == int(Rp.F32) || r == int(Rp.F64) || r >= rp_first_agg() || f.aux[x] == 0 || g.did[x] >= 0:
+    if f.op[x] != int(Op.Const) or r == int(Rp.F32) or r == int(Rp.F64) or r >= rp_first_agg() or f.aux[x] == 0 or g.did[x] >= 0:
         return g_hoist_const(g, f, v, nd)
     let op = f.op[i]
-    let near = f.aux[x] >= 0 - 2048 && f.aux[x] < 2048
-    let want = false
-    if op == int(Op.Cmp) || op == int(Op.Mul) || op == int(Op.SDiv) || op == int(Op.UDiv) || op == int(Op.SRem) || op == int(Op.URem) || op == int(Op.Store):
-        want = true
-    elif op == int(Op.Add) || op == int(Op.Sub) || op == int(Op.And) || op == int(Op.Or) || op == int(Op.Xor):
-        want = k == 0 || !near
-    if !want:
+    let near = f.aux[x] >= 0 - 2048 and f.aux[x] < 2048
+    let want = False
+    if op == int(Op.Cmp) or op == int(Op.Mul) or op == int(Op.SDiv) or op == int(Op.UDiv) or op == int(Op.SRem) or op == int(Op.URem) or op == int(Op.Store):
+        want = True
+    elif op == int(Op.Add) or op == int(Op.Sub) or op == int(Op.And) or op == int(Op.Or) or op == int(Op.Xor):
+        want = k == 0 or not near
+    if not want:
         return nd
     if g.nhc >= len(g.hc):
         g.hc = buf_resize(g.hc, (g.nhc + 1) * 2)
-    /#/ an equal constant already kept shares its register (and its dense value)
+    # an equal constant already kept shares its register (and its dense value)
     for q in 0..g.nhc:
         let y = g.hc[q]
-        if f.aux[y] == f.aux[x] && f.rep[y] != int(Rp.F32) && f.rep[y] != int(Rp.F64):
+        if f.aux[y] == f.aux[x] and f.rep[y] != int(Rp.F32) and f.rep[y] != int(Rp.F64):
             g.hc[g.nhc] = x
             g.nhc = g.nhc + 1
             g.did[x] = g.did[y]
@@ -172,7 +172,7 @@ fn g_hoist_use(g: &Gen, f: &Fun, i: int, k: int, nd: int) => int:
     g.did[x] = nd
     return nd + 1
 
-fn g_note_use(g: &Gen, f: &Fun, v: int, b: int, p: int, w: int) => void:
+def g_note_use(g: &Gen, f: &Fun, v: int, b: int, p: int, w: int) -> void:
     if v < 0:
         return
     let x = g_res(g, f, v)
@@ -184,7 +184,7 @@ fn g_note_use(g: &Gen, f: &Fun, v: int, b: int, p: int, w: int) => void:
         g.ra_lo[d] = p
     if p > g.ra_hi[d]:
         g.ra_hi[d] = p
-    if g.ra_dset[d] == 1 && g.ra_dblk[d] == b:
+    if g.ra_dset[d] == 1 and g.ra_dblk[d] == b:
         return
     if g.nuq >= len(g.uq_d):
         g.uq_d = buf_resize(g.uq_d, (g.nuq + 1) * 2)
@@ -193,42 +193,42 @@ fn g_note_use(g: &Gen, f: &Fun, v: int, b: int, p: int, w: int) => void:
     g.uq_b[g.nuq] = b
     g.nuq = g.nuq + 1
 
-/#/ Is value `d` live out of block `b`: live into one of its successors?
-fn g_live_out_of(g: &Gen, f: &Fun, b: int, d: int, lvb: &buf<int>, lvs: &buf<int>, lve: &buf<int>) => bool:
+# Is value `d` live out of block `b`: live into one of its successors?
+def g_live_out_of(g: &Gen, f: &Fun, b: int, d: int, lvb: &buf<int>, lvs: &buf<int>, lve: &buf<int>) -> bool:
     g_term_edges(g, f, b)
     for k in 0..g.ned:
         let t = f.eto[g.ed[k]]
         if t >= 0:
             for q in lvs[d]..lve[d]:
                 if lvb[q] == t:
-                    return true
-    return false
+                    return True
+    return False
 
-/#/ ---- frame -------------------------------------------------------------
+# ---- frame -------------------------------------------------------------
 
-fn g_place_size(g: &Gen, rs: &Reps, r: int) => int:
+def g_place_size(g: &Gen, rs: &Reps, r: int) -> int:
     let s = round8(rsize(rs, r))
     if s < 8:
         return 8
     return s
 
-/#/ A number for the register of `x`, general ones as they are and xmm ones from 32; -1 in the frame.
-fn g_hid(g: &Gen, x: int) => int:
+# A number for the register of `x`, general ones as they are and xmm ones from 32; -1 in the frame.
+def g_hid(g: &Gen, x: int) -> int:
     if g.home[x] >= 0:
         return g.home[x]
     if g.xhome[x] >= 0:
         return 32 + g.xhome[x]
     return -1
 
-/#/ ---- calls -------------------------------------------------------------
+# ---- calls -------------------------------------------------------------
 
-/#/ Gives every value its place and sizes the frame. `hdr` is the bytes at the frame's start that are not the
-/#/ registers kept (the frame record of a target that has one); with `down` an offset counts from the frame
-/#/ pointer downwards and a place is reached after the size is added, otherwise it counts upwards. `frame_cap`
-/#/ is the largest frame sandbox code may have (0: no limit). Sandbox code keeps aggregates and the slots whose
-/#/ address is taken in the shadow frame, in the linear memory: a pointer to them is an offset like any other,
-/#/ and the host stack holds only what the code cannot name (return addresses, saved registers, spilled scalars).
-fn layout_frame(g: &Gen, f: &Fun, rs: &Reps, hdr: int, down: bool, frame_cap: int) => void:
+# Gives every value its place and sizes the frame. `hdr` is the bytes at the frame's start that are not the
+# registers kept (the frame record of a target that has one); with `down` an offset counts from the frame
+# pointer downwards and a place is reached after the size is added, otherwise it counts upwards. `frame_cap`
+# is the largest frame sandbox code may have (0: no limit). Sandbox code keeps aggregates and the slots whose
+# address is taken in the shadow frame, in the linear memory: a pointer to them is an offset like any other,
+# and the host stack holds only what the code cannot name (return addresses, saved registers, spilled scalars).
+def layout_frame(g: &Gen, f: &Fun, rs: &Reps, hdr: int, down: bool, frame_cap: int) -> void:
     if len(g.voff) < f.ni + 1:
         g.voff = new_buf(int, f.ni + 1)
         g.sh = new_buf(int, f.ni + 1)
@@ -241,8 +241,8 @@ fn layout_frame(g: &Gen, f: &Fun, rs: &Reps, hdr: int, down: bool, frame_cap: in
     for b in 0..f.nb:
         let p = f.pfirst[b]
         while p >= 0:
-            if g.home[p] < 0 && g.xhome[p] < 0:
-                if sbx && f.rep[p] >= rp_first_agg():
+            if g.home[p] < 0 and g.xhome[p] < 0:
+                if sbx and f.rep[p] >= rp_first_agg():
                     scur = scur + g_place_size(g, rs, f.rep[p])
                     g.voff[p] = shadow_off(down, scur, g_place_size(g, rs, f.rep[p]))
                     g.sh[p] = 1
@@ -262,8 +262,8 @@ fn layout_frame(g: &Gen, f: &Fun, rs: &Reps, hdr: int, down: bool, frame_cap: in
                     g.sh[i] = 1
                 else:
                     cur = layout_place(g, i, cur, sz, down)
-            elif f.rep[i] != int(Rp.Void) && op != int(Op.OwnMove) && g.home[i] < 0 && g.xhome[i] < 0:
-                if sbx && f.rep[i] >= rp_first_agg():
+            elif f.rep[i] != int(Rp.Void) and op != int(Op.OwnMove) and g.home[i] < 0 and g.xhome[i] < 0:
+                if sbx and f.rep[i] >= rp_first_agg():
                     scur = scur + g_place_size(g, rs, f.rep[i])
                     g.voff[i] = shadow_off(down, scur, g_place_size(g, rs, f.rep[i]))
                     g.sh[i] = 1
@@ -285,54 +285,54 @@ fn layout_frame(g: &Gen, f: &Fun, rs: &Reps, hdr: int, down: bool, frame_cap: in
         cur = cur + tmp
     g.frame = (cur + 15) // 16 * 16
     g.sframe = (scur + 15) // 16 * 16
-    if sbx && g.a.acc.bm:
-        /#/ base mode: the shadow frame stands just below the frame pointer, in the bytes the frame of the host stack
-        /#/ takes; the frame is at least as large, so a callee's shadow frame does not overlap this one
+    if sbx and g.a.acc.bm:
+        # base mode: the shadow frame stands just below the frame pointer, in the bytes the frame of the host stack
+        # takes; the frame is at least as large, so a callee's shadow frame does not overlap this one
         g.a.acc.shd = 0 - g.sframe
         if g.frame < g.sframe:
             g.frame = g.sframe
-    /#/ a frame larger than the guard below the shadow stack could be stepped over
-    if g.sframe > 32768 || (sbx && frame_cap > 0 && g.frame > frame_cap):
+    # a frame larger than the guard below the shadow stack could be stepped over
+    if g.sframe > 32768 or (sbx and frame_cap > 0 and g.frame > frame_cap):
         g.err = 1
 
-/#/ The offset of a shadow place of `sz` bytes whose end is `scur` bytes into the shadow frame: from the
-/#/ register that moves down (x86) the frame starts at -(its start); from the one that is bumped up
-/#/ at entry (aarch64) the frame lies below it.
-fn shadow_off(down: bool, scur: int, sz: int) => int:
+# The offset of a shadow place of `sz` bytes whose end is `scur` bytes into the shadow frame: from the
+# register that moves down (x86) the frame starts at -(its start); from the one that is bumped up
+# at entry (aarch64) the frame lies below it.
+def shadow_off(down: bool, scur: int, sz: int) -> int:
     if down:
         return 0 - (scur - sz)
     return 0 - scur
 
-/#/ Puts value `v` of `sz` bytes at `cur` (the offset after it when `down`); the new end of the frame.
-fn layout_place(g: &Gen, v: int, cur: int, sz: int, down: bool) => int:
+# Puts value `v` of `sz` bytes at `cur` (the offset after it when `down`); the new end of the frame.
+def layout_place(g: &Gen, v: int, cur: int, sz: int, down: bool) -> int:
     if down:
         g.voff[v] = cur + sz
     else:
         g.voff[v] = cur
     return cur + sz
 
-/#/ Do the copies of edge `e` into the parameters of the block it enters depend on each other: an argument is
-/#/ itself a parameter of that block, or lives in the register of a parameter written before it?
-fn edge_hazard(g: &Gen, f: &Fun, e: int) => bool:
+# Do the copies of edge `e` into the parameters of the block it enters depend on each other: an argument is
+# itself a parameter of that block, or lives in the register of a parameter written before it?
+def edge_hazard(g: &Gen, f: &Fun, e: int) -> bool:
     let to = f.eto[e]
     let n = f.eargn[e]
-    let hazard = false
+    let hazard = False
     for k in 0..n:
         let x = g_res(g, f, f.pool[f.eargs[e] + k])
-        if f.op[x] == int(Op.Param) && f.blk[x] == to:
-            hazard = true
+        if f.op[x] == int(Op.Param) and f.blk[x] == to:
+            hazard = True
         let hx = g_hid(g, x)
         if hx >= 0:
             let q = f.pfirst[to]
             for j in 0..k:
                 if g_hid(g, q) == hx:
-                    hazard = true
+                    hazard = True
                 q = f.nx[q]
     return hazard
 
-/#/ The values with a live range (`0..nd`) in the order the scan visits them: by the start of the range, the
-/#/ lower number first. `g.ptop` is the last position.
-fn lscan_order(g: &Gen, nd: int) => buf<int>:
+# The values with a live range (`0..nd`) in the order the scan visits them: by the start of the range, the
+# lower number first. `g.ptop` is the last position.
+def lscan_order(g: &Gen, nd: int) -> buf<int>:
     let top = g.ptop + 4
     let first: buf<int> = new_buf(int, top + 1)
     let link: buf<int> = new_buf(int, nd + 1)
@@ -353,13 +353,13 @@ fn lscan_order(g: &Gen, nd: int) => buf<int>:
             cd = link[cd]
     return order
 
-/#/ Linear scan of the general registers, the part both targets share. `order` is `lscan_order`; `regs[0..npool]`
-/#/ are the registers in the order they are tried; `allow[d]` has bit r set when value `d` may take `regs[r]`;
-/#/ `skip[d]` is 1 for a value that does not take a general register (a float in a vector register). A value takes,
-/#/ in this order: the register of the value it is coalesced with, the register `g_hint_reg` names, the first free
-/#/ one; when none is free the least wanted of the live values and this one goes to the frame. Returns which
-/#/ registers were used (1 per slot).
-fn lscan_int(g: &Gen, f: &Fun, order: &buf<int>, nd: int, regs: &buf<int>, npool: int, allow: &buf<int>, skip: &buf<int>) => buf<int>:
+# Linear scan of the general registers, the part both targets share. `order` is `lscan_order`; `regs[0..npool]`
+# are the registers in the order they are tried; `allow[d]` has bit r set when value `d` may take `regs[r]`;
+# `skip[d]` is 1 for a value that does not take a general register (a float in a vector register). A value takes,
+# in this order: the register of the value it is coalesced with, the register `g_hint_reg` names, the first free
+# one; when none is free the least wanted of the live values and this one goes to the frame. Returns which
+# registers were used (1 per slot).
+def lscan_int(g: &Gen, f: &Fun, order: &buf<int>, nd: int, regs: &buf<int>, npool: int, allow: &buf<int>, skip: &buf<int>) -> buf<int>:
     let occ: buf<int> = new_buf(int, npool)
     let used: buf<int> = new_buf(int, npool)
     for r in 0..npool:
@@ -370,31 +370,31 @@ fn lscan_int(g: &Gen, f: &Fun, order: &buf<int>, nd: int, regs: &buf<int>, npool
             continue
         let v = g.dv[d]
         for r in 0..npool:
-            if occ[r] >= 0 && g.ra_hi[occ[r]] < g.ra_lo[d]:
+            if occ[r] >= 0 and g.ra_hi[occ[r]] < g.ra_lo[d]:
                 occ[r] = 0 - 1
         let fr = 0 - 1
         let shared = 0 - 1
-        if g.coal[d] >= 0 && g.home[g.dv[g.coal[d]]] >= 0 && g.ra_lo[g.coal[d]] < g.ra_lo[d]:
+        if g.coal[d] >= 0 and g.home[g.dv[g.coal[d]]] >= 0 and g.ra_lo[g.coal[d]] < g.ra_lo[d]:
             for r in 0..npool:
-                if regs[r] == g.home[g.dv[g.coal[d]]] && occ[r] == g.coal[d] && ((allow[d] >> r) & 1) == 1:
+                if regs[r] == g.home[g.dv[g.coal[d]]] and occ[r] == g.coal[d] and ((allow[d] >> r) & 1) == 1:
                     shared = r
         if shared >= 0:
             fr = shared
-        elif g.coal[d] >= 0 && g.home[g.dv[g.coal[d]]] >= 0:
-            /#/ the parameter's range ended before this value's began: its register, if nobody took it since, saves the copy
+        elif g.coal[d] >= 0 and g.home[g.dv[g.coal[d]]] >= 0:
+            # the parameter's range ended before this value's began: its register, if nobody took it since, saves the copy
             for r in 0..npool:
-                if regs[r] == g.home[g.dv[g.coal[d]]] && occ[r] < 0 && ((allow[d] >> r) & 1) == 1 && fr < 0:
+                if regs[r] == g.home[g.dv[g.coal[d]]] and occ[r] < 0 and ((allow[d] >> r) & 1) == 1 and fr < 0:
                     fr = r
         let hint = g_hint_reg(g, f, v)
-        if hint >= 0 && fr < 0:
+        if hint >= 0 and fr < 0:
             for r in 0..npool:
-                if regs[r] == hint && occ[r] < 0 && ((allow[d] >> r) & 1) == 1:
+                if regs[r] == hint and occ[r] < 0 and ((allow[d] >> r) & 1) == 1:
                     fr = r
         for r in 0..npool:
-            if occ[r] < 0 && fr < 0 && ((allow[d] >> r) & 1) == 1:
+            if occ[r] < 0 and fr < 0 and ((allow[d] >> r) & 1) == 1:
                 fr = r
         if fr >= 0:
-            if shared < 0 || g.ra_hi[d] > g.ra_hi[occ[fr]]:
+            if shared < 0 or g.ra_hi[d] > g.ra_hi[occ[fr]]:
                 occ[fr] = d
             g.home[v] = regs[fr]
             used[fr] = 1
@@ -402,7 +402,7 @@ fn lscan_int(g: &Gen, f: &Fun, order: &buf<int>, nd: int, regs: &buf<int>, npool
             let worst = 0 - 1
             for r in 0..npool:
                 if ((allow[d] >> r) & 1) == 1:
-                    if worst < 0 || g.dn[occ[r]] < g.dn[occ[worst]]:
+                    if worst < 0 or g.dn[occ[r]] < g.dn[occ[worst]]:
                         worst = r
             if g.dn[occ[worst]] < g.dn[d]:
                 g.home[g.dv[occ[worst]]] = 0 - 1

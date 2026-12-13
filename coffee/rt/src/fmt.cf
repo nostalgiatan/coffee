@@ -1,14 +1,14 @@
-/#/ Number text for f-strings, in Coffee, with no C library: `__cf_fmt_int` prints an int in
-/#/ decimal, `__cf_fmt_float` prints the shortest decimal text that reads back as the same double
-/#/ (Burger and Dybvig, "Printing Floating-Point Numbers Quickly and Accurately", on a small
-/#/ bignum). The names are reserved: the compiler adds this text to a program that needs it.
-/#/
-/#/ Float text: `5.0`, `0.1`, `-2.5`, `1e+16`, `1.5e-07`, `inf`, `-inf`, `nan`. The decimal point
-/#/ shows for exponents -4 to 16, otherwise the text is scientific with at least two exponent digits.
-/#/ Negative zero prints as `0.0`.
+# Number text for f-strings, in Coffee, with no C library: `__cf_fmt_int` prints an int in
+# decimal, `__cf_fmt_float` prints the shortest decimal text that reads back as the same double
+# (Burger and Dybvig, "Printing Floating-Point Numbers Quickly and Accurately", on a small
+# bignum). The names are reserved: the compiler adds this text to a program that needs it.
+#
+# Float text: `5.0`, `0.1`, `-2.5`, `1e+16`, `1.5e-07`, `inf`, `-inf`, `nan`. The decimal point
+# shows for exponents -4 to 16, otherwise the text is scientific with at least two exponent digits.
+# Negative zero prints as `0.0`.
 
-/#/ The one-character string of ASCII byte `c` (digits, `.`, `-`, `+`, `e` and the letters of inf and nan).
-fn __cf_ch(c: int) => str:
+# The one-character string of ASCII byte `c` (digits, `.`, `-`, `+`, `e` and the letters of inf and nan).
+def __cf_ch(c: int) -> str:
     if c == 48:
         return "0"
     if c == 49:
@@ -39,8 +39,8 @@ fn __cf_ch(c: int) => str:
         return "e"
     return "?"
 
-/#/ The decimal text of `v`, written straight into a new string of the right length.
-fn __cf_fmt_int(v: int) => str:
+# The decimal text of `v`, written straight into a new string of the right length.
+def __cf_fmt_int(v: int) -> str:
     if v == 0:
         return "0"
     if v < 0 - 9223372036854775807:
@@ -52,7 +52,7 @@ fn __cf_fmt_int(v: int) => str:
         neg = 1
     let n = 1
     let p = 10
-    while n < 19 && w >= p:
+    while n < 19 and w >= p:
         n += 1
         p = p * 10
     let s = str_alloc(n + neg)
@@ -65,13 +65,13 @@ fn __cf_fmt_int(v: int) => str:
         str_put(s, 0, 45)
     return s
 
-/#/ ---- a bignum: 48 limbs of 28 bits, least significant first ------------------
+# ---- a bignum: 48 limbs of 28 bits, least significant first ------------------
 
-fn __cf_bn_zero(a: &buf<int>, nl: int) => void:
+def __cf_bn_zero(a: &buf<int>, nl: int) -> void:
     for i in 0..nl:
         a[i] = 0
 
-fn __cf_bn_set(a: &buf<int>, v: int, nl: int) => void:
+def __cf_bn_set(a: &buf<int>, v: int, nl: int) -> void:
     __cf_bn_zero(a, nl)
     let w = v
     let i = 0
@@ -80,20 +80,20 @@ fn __cf_bn_set(a: &buf<int>, v: int, nl: int) => void:
         w = w // 268435456
         i += 1
 
-fn __cf_bn_copy(d: &buf<int>, s: &buf<int>, nl: int) => void:
+def __cf_bn_copy(d: &buf<int>, s: &buf<int>, nl: int) -> void:
     for i in 0..nl:
         d[i] = s[i]
 
-/#/ a = a * m, for 0 <= m <= 2^28
-fn __cf_bn_mul(a: &buf<int>, m: int, nl: int) => void:
+# a = a * m, for 0 <= m <= 2^28
+def __cf_bn_mul(a: &buf<int>, m: int, nl: int) -> void:
     let carry = 0
     for i in 0..nl:
         let t = a[i] * m + carry
         a[i] = t % 268435456
         carry = t // 268435456
 
-/#/ a = a * 2^bits
-fn __cf_bn_shl(a: &buf<int>, bits: int, nl: int) => void:
+# a = a * 2^bits
+def __cf_bn_shl(a: &buf<int>, bits: int, nl: int) -> void:
     let left = bits
     while left > 0:
         let step = left
@@ -105,8 +105,8 @@ fn __cf_bn_shl(a: &buf<int>, bits: int, nl: int) => void:
         __cf_bn_mul(a, p, nl)
         left -= step
 
-/#/ -1, 0 or 1 as a is below, equal to or above b
-fn __cf_bn_cmp(a: &buf<int>, b: &buf<int>, nl: int) => int:
+# -1, 0 or 1 as a is below, equal to or above b
+def __cf_bn_cmp(a: &buf<int>, b: &buf<int>, nl: int) -> int:
     let i = nl - 1
     while i >= 0:
         if a[i] < b[i]:
@@ -116,15 +116,15 @@ fn __cf_bn_cmp(a: &buf<int>, b: &buf<int>, nl: int) => int:
         i -= 1
     return 0
 
-fn __cf_bn_add(a: &buf<int>, b: &buf<int>, nl: int) => void:
+def __cf_bn_add(a: &buf<int>, b: &buf<int>, nl: int) -> void:
     let carry = 0
     for i in 0..nl:
         let t = a[i] + b[i] + carry
         a[i] = t % 268435456
         carry = t // 268435456
 
-/#/ a = a - b, for a >= b
-fn __cf_bn_sub(a: &buf<int>, b: &buf<int>, nl: int) => void:
+# a = a - b, for a >= b
+def __cf_bn_sub(a: &buf<int>, b: &buf<int>, nl: int) -> void:
     let borrow = 0
     for i in 0..nl:
         let t = a[i] - b[i] - borrow
@@ -134,8 +134,8 @@ fn __cf_bn_sub(a: &buf<int>, b: &buf<int>, nl: int) => void:
             borrow = 1
         a[i] = t
 
-/#/ Is (r + mp) * times >= s (> s when `even` is false)? `t` is scratch.
-fn __cf_bn_high(r: &buf<int>, mp: &buf<int>, s: &buf<int>, t: &buf<int>, even: bool, times: int, nl: int) => bool:
+# Is (r + mp) * times >= s (> s when `even` is false)? `t` is scratch.
+def __cf_bn_high(r: &buf<int>, mp: &buf<int>, s: &buf<int>, t: &buf<int>, even: bool, times: int, nl: int) -> bool:
     __cf_bn_copy(t, r, nl)
     __cf_bn_add(t, mp, nl)
     if times != 1:
@@ -145,12 +145,12 @@ fn __cf_bn_high(r: &buf<int>, mp: &buf<int>, s: &buf<int>, t: &buf<int>, even: b
         return c >= 0
     return c > 0
 
-/#/ ---- shortest digits ------------------------------------------------------
+# ---- shortest digits ------------------------------------------------------
 
-/#/ The digits of f * 2^e (f below 2^53, e at least -1074) that read back as the same double: they
-/#/ go to `dg`, and the result is the decimal exponent k, the value being 0.d1d2... * 10^k. The
-/#/ number of digits is in dg[40].
-fn __cf_digits(f: int, e: int, dg: &buf<int>) => int:
+# The digits of f * 2^e (f below 2^53, e at least -1074) that read back as the same double: they
+# go to `dg`, and the result is the decimal exponent k, the value being 0.d1d2... * 10^k. The
+# number of digits is in dg[40].
+def __cf_digits(f: int, e: int, dg: &buf<int>) -> int:
     let ae = e
     if ae < 0:
         ae = 0 - ae
@@ -178,7 +178,7 @@ fn __cf_digits(f: int, e: int, dg: &buf<int>) => int:
             __cf_bn_shl(&mp, e + 1, nl)
             __cf_bn_set(&mm, 1, nl)
             __cf_bn_shl(&mm, e, nl)
-    elif e == 0 - 1074 || f != 4503599627370496:
+    elif e == 0 - 1074 or f != 4503599627370496:
         __cf_bn_mul(&r, 2, nl)
         __cf_bn_set(&s, 2, nl)
         __cf_bn_shl(&s, 0 - e, nl)
@@ -190,18 +190,18 @@ fn __cf_digits(f: int, e: int, dg: &buf<int>) => int:
         __cf_bn_shl(&s, 1 - e, nl)
         __cf_bn_set(&mp, 2, nl)
         __cf_bn_set(&mm, 1, nl)
-    /#/ scale so that (r + mp) < s and (r + mp) * 10 >= s; k counts the powers of ten
+    # scale so that (r + mp) < s and (r + mp) * 10 >= s; k counts the powers of ten
     let k = 0
     while __cf_bn_high(&r, &mp, &s, &t, even, 1, nl):
         __cf_bn_mul(&s, 10, nl)
         k += 1
-    while !__cf_bn_high(&r, &mp, &s, &t, even, 10, nl):
+    while not __cf_bn_high(&r, &mp, &s, &t, even, 10, nl):
         __cf_bn_mul(&r, 10, nl)
         __cf_bn_mul(&mp, 10, nl)
         __cf_bn_mul(&mm, 10, nl)
         k -= 1
     let n = 0
-    let more = true
+    let more = True
     while more:
         __cf_bn_mul(&r, 10, nl)
         __cf_bn_mul(&mp, 10, nl)
@@ -215,13 +215,13 @@ fn __cf_digits(f: int, e: int, dg: &buf<int>) => int:
         if even:
             low = c1 <= 0
         let high = __cf_bn_high(&r, &mp, &s, &t, even, 1, nl)
-        if !low && !high:
+        if not low and not high:
             dg[n] = d
             n += 1
         else:
-            more = false
-            if low && high:
-                /#/ both ends are possible: the nearer one, the upper on a tie
+            more = False
+            if low and high:
+                # both ends are possible: the nearer one, the upper on a tie
                 __cf_bn_mul(&r, 2, nl)
                 if __cf_bn_cmp(&r, &s, nl) >= 0:
                     d += 1
@@ -232,11 +232,11 @@ fn __cf_digits(f: int, e: int, dg: &buf<int>) => int:
     dg[40] = n
     return k
 
-/#/ The text of the digits dg[0..n) with the decimal exponent k (value 0.d1d2... * 10^k), after a
-/#/ minus sign when `neg` is 1; written straight into the result.
-fn __cf_layout(dg: &buf<int>, k: int, neg: int) => str:
+# The text of the digits dg[0..n) with the decimal exponent k (value 0.d1d2... * 10^k), after a
+# minus sign when `neg` is 1; written straight into the result.
+def __cf_layout(dg: &buf<int>, k: int, neg: int) -> str:
     let n = dg[40]
-    if k > 0 && k <= 16:
+    if k > 0 and k <= 16:
         let frac = n - k
         if frac < 1:
             frac = 1
@@ -260,7 +260,7 @@ fn __cf_layout(dg: &buf<int>, k: int, neg: int) => str:
         else:
             str_put(s, p, 48)
         return s
-    if k <= 0 && k > 0 - 4:
+    if k <= 0 and k > 0 - 4:
         let s = str_alloc(neg + 2 - k + n)
         let p = 0
         if neg == 1:
@@ -312,12 +312,12 @@ fn __cf_layout(dg: &buf<int>, k: int, neg: int) => str:
     str_put(s, p + 1, 48 + ax % 10)
     return s
 
-/#/ ---- the fast path: Grisu3 (Loitsch, "Printing Floating-Point Numbers Quickly and Accurately with
-/#/ Integers") on 64-bit significands. When it cannot be sure of the shortest digits it gives up and
-/#/ the bignum above decides, so the text is the same either way.
+# ---- the fast path: Grisu3 (Loitsch, "Printing Floating-Point Numbers Quickly and Accurately with
+# Integers") on 64-bit significands. When it cannot be sure of the shortest digits it gives up and
+# the bignum above decides, so the text is the same either way.
 
-/#/ The 64-bit significand of 10^(-348 + 8 * i), normalized (kept as hex text).
-fn __cf_g_cached(i: int) => int(8)-:
+# The 64-bit significand of 10^(-348 + 8 * i), normalized (kept as hex text).
+def __cf_g_cached(i: int) -> int(8)-:
     let v: int(8)- = 0
     for j in 0..16:
         let c = "fa8fd5a0081c0288baaee17fa23ebf768b16fb203055ac76cf42894a5dce35ea9a6bb0aa55653b2de61acf033d1a45dfab70fe17c79ac6caff77b1fcbebcdc4fbe5691ef416bd60c8dd01fad907ffc3cd3515c2831559a839d71ac8fada6c9b5ea9c227723ee8bcbaecc49914078536d823c12795db6ce57c21094364dfb56379096ea6f3848984fd77485cb25823ac7a086cfcd97bf97f4ef340a98172aace5b23867fb2a35b28e84c8d4dfd2c63f3bc5dd44271ad3cdba936b9fcebb25c996dbac6c247d62a584a3ab66580d5fdaf6f3e2f893dec3f126b5b5ada8aaff80b887625f056c7c4a8bc9bcff6034c13053964e858c91ba2655dff9772470297ebda6dfbd9fb8e5b88ff8a95fcf88747d94b94470938fa89bcf8a08f0f8bf0f156bcdb02555653131b6993fe2c6d07b7face45c10c42a2b3b06aa242499697392d3fd87b5f28300ca0ebce5086492111aeb8cbccc096f5088ccd1b71758e219652c9c40000000000000e8d4a51000000000ad78ebc5ac620000813f3978f8940984c097ce7bc90715b38f7e32ce7bea5c70d5d238a4abe980689f4f2726179a2245ed63a231d4c4fb27b0de65388cc8ada883c7088e1aab65dbc45d1df942711d9a924d692ca61be758da01ee641a708deaa26da3999aef774af209787bb47d6b85b454e4a179dd1877865b86925b9bc5c2c83553c5c8965d3d952ab45cfa97a0b3de469fbd99a05fe3a59bc234db398c25f6c69a72a3989f5cb7dcbf5354e9bece88fcf317f22241e2cc20ce9bd35c78a598165af37b2153dfe2a0b5dc971f303aa8d9d1535ce3b396fb9b7cd9a4a7443cbb764c4ca7a444108bab8eefb6409c1ad01fef10a657842c9b10a4e5e9913129e7109bfba19c0c9dac2820d9623bf42980444b5e7aa7cf85bf21e44003acdd2d8e679c2f5e44ff8fd433179d9c8cb8419e19db92b4e31ba9eb96bf6ebadf77d9af87023b9bf0ee6b"[i * 16 + j] as int
@@ -327,8 +327,8 @@ fn __cf_g_cached(i: int) => int(8)-:
         v = (v << 4) | (d as int(8)-)
     return v
 
-/#/ The high 64 bits of a * b, rounded.
-fn __cf_g_mul(a: int(8)-, b: int(8)-) => int(8)-:
+# The high 64 bits of a * b, rounded.
+def __cf_g_mul(a: int(8)-, b: int(8)-) -> int(8)-:
     let m32: int(8)- = 4294967295
     let a0 = a & m32
     let a1 = a >> 32
@@ -341,23 +341,23 @@ fn __cf_g_mul(a: int(8)-, b: int(8)-) => int(8)-:
     let tmp = (bd >> 32) + (ad & m32) + (bc & m32) + 2147483648
     return ac + (ad >> 32) + (bc >> 32) + (tmp >> 32)
 
-/#/ Moves the last digit down while that gets closer to w; false if the digits are not certain.
-fn __cf_g_weed(dg: &buf<int>, n: int, dist: int(8)-, unsafe: int(8)-, rest0: int(8)-, tenk: int(8)-, unit: int(8)-) => bool:
+# Moves the last digit down while that gets closer to w; false if the digits are not certain.
+def __cf_g_weed(dg: &buf<int>, n: int, dist: int(8)-, unsafe: int(8)-, rest0: int(8)-, tenk: int(8)-, unit: int(8)-) -> bool:
     let rest = rest0
     let small = dist - unit
     let big = dist + unit
-    while rest < small && unsafe - rest >= tenk && (rest + tenk < small || small - rest >= rest + tenk - small):
+    while rest < small and unsafe - rest >= tenk and (rest + tenk < small or small - rest >= rest + tenk - small):
         if dg[n - 1] == 0:
-            return false
+            return False
         dg[n - 1] = dg[n - 1] - 1
         rest = rest + tenk
-    if rest < big && unsafe - rest >= tenk && (rest + tenk < big || big - rest > rest + tenk - big):
-        return false
-    return unit * 2 <= rest && rest <= unsafe - unit * 4
+    if rest < big and unsafe - rest >= tenk and (rest + tenk < big or big - rest > rest + tenk - big):
+        return False
+    return unit * 2 <= rest and rest <= unsafe - unit * 4
 
-/#/ The digits of f * 2^e (see __cf_digits) by Grisu3: the decimal exponent, or 1000000 when it is
-/#/ not sure.
-fn __cf_grisu(f: int, e: int, dg: &buf<int>) => int:
+# The digits of f * 2^e (see __cf_digits) by Grisu3: the decimal exponent, or 1000000 when it is
+# not sure.
+def __cf_grisu(f: int, e: int, dg: &buf<int>) -> int:
     let fail = 1000000
     let wf = f as int(8)-
     let we = e
@@ -371,7 +371,7 @@ fn __cf_grisu(f: int, e: int, dg: &buf<int>) => int:
         pe -= 1
     let mf = (f as int(8)-) * 2 - 1
     let me = e - 1
-    if f == 4503599627370496 && e != 0 - 1074:
+    if f == 4503599627370496 and e != 0 - 1074:
         mf = (f as int(8)-) * 4 - 1
         me = e - 2
     mf = mf << (me - pe)
@@ -391,7 +391,7 @@ fn __cf_grisu(f: int, e: int, dg: &buf<int>) => int:
     let slo = __cf_g_mul(mf, cf)
     let shi = __cf_g_mul(pf, cf)
     let te = we + ce + 64
-    if te < 0 - 60 || te > 0 - 32:
+    if te < 0 - 60 or te > 0 - 32:
         return fail
     let sh = 0 - te
     let unit: int(8)- = 1
@@ -413,7 +413,7 @@ fn __cf_grisu(f: int, e: int, dg: &buf<int>) => int:
         kappa -= 1
         let rest = ((integrals as int(8)-) << sh) + fractionals
         if rest < unsafe:
-            if !__cf_g_weed(dg, n, thf - sw, unsafe, rest, (divisor as int(8)-) << sh, unit):
+            if not __cf_g_weed(dg, n, thf - sw, unsafe, rest, (divisor as int(8)-) << sh, unit):
                 return fail
             dg[40] = n
             return n - mk + kappa
@@ -427,15 +427,15 @@ fn __cf_grisu(f: int, e: int, dg: &buf<int>) => int:
         fractionals = fractionals & (onef - 1)
         kappa -= 1
         if fractionals < unsafe:
-            if !__cf_g_weed(dg, n, (thf - sw) * unit, unsafe, fractionals, onef, unit):
+            if not __cf_g_weed(dg, n, (thf - sw) * unit, unsafe, fractionals, onef, unit):
                 return fail
             dg[40] = n
             return n - mk + kappa
     return fail
 
-/#/ The shortest decimal text of `x` that reads back as `x`.
-fn __cf_fmt_float(x: float) => str:
-    if !(x == x):
+# The shortest decimal text of `x` that reads back as `x`.
+def __cf_fmt_float(x: float) -> str:
+    if not (x == x):
         return "nan"
     let sign = ""
     let neg = 0
@@ -444,11 +444,11 @@ fn __cf_fmt_float(x: float) => str:
         sign = "-"
         neg = 1
         m = 0.0 - x
-    if !((m - m) == (m - m)):
+    if not ((m - m) == (m - m)):
         return sign + "inf"
     if m == 0.0:
         return "0.0"
-    /#/ m = f * 2^e with f an integer in [2^52, 2^53): every step is exact
+    # m = f * 2^e with f an integer in [2^52, 2^53): every step is exact
     let e = 0
     while m >= 9007199254740992.0:
         m = m / 2.0
@@ -460,7 +460,7 @@ fn __cf_fmt_float(x: float) => str:
         m = m * 2.0
         e -= 1
     let f = int(m)
-    /#/ below the smallest normal number there are fewer bits: the spacing stays 2^-1074
+    # below the smallest normal number there are fewer bits: the spacing stays 2^-1074
     while e < 0 - 1074:
         f = f // 2
         e += 1
@@ -470,10 +470,10 @@ fn __cf_fmt_float(x: float) => str:
         k = __cf_digits(f, e, &dg)
     return __cf_layout(&dg, k, neg)
 
-/#/ ---- format specs: `{x:>8}`, `{n:08x}`, `{x:.3}` -------------------------------
+# ---- format specs: `{x:>8}`, `{n:08x}`, `{x:.3}` -------------------------------
 
-/#/ The one-character string of a fill byte (the fills the parser accepts).
-fn __cf_fillc(c: int) => str:
+# The one-character string of a fill byte (the fills the parser accepts).
+def __cf_fillc(c: int) -> str:
     if c == 48:
         return "0"
     if c == 45:
@@ -498,9 +498,9 @@ fn __cf_fillc(c: int) => str:
         return "x"
     return " "
 
-/#/ `s` with `fill` added to reach `width` bytes: align 1 puts it after, 2 before, 3 on both sides
-/#/ (the extra byte goes to the right). The result is always a new string.
-fn __cf_pad(s: &str, width: int, align: int, fill: int) => str:
+# `s` with `fill` added to reach `width` bytes: align 1 puts it after, 2 before, 3 on both sides
+# (the extra byte goes to the right). The result is always a new string.
+def __cf_pad(s: &str, width: int, align: int, fill: int) -> str:
     let n = len(s)
     let total = width - n
     if total < 0:
@@ -519,12 +519,12 @@ fn __cf_pad(s: &str, width: int, align: int, fill: int) => str:
         out = out + f
     return out
 
-/#/ `s` with zeros between its sign and its digits to reach `width` bytes.
-fn __cf_pad_zero(s: &str, width: int) => str:
+# `s` with zeros between its sign and its digits to reach `width` bytes.
+def __cf_pad_zero(s: &str, width: int) -> str:
     let n = len(s)
     let out = ""
     let start = 0
-    if n > 0 && (s[0] == 45 || s[0] == 43):
+    if n > 0 and (s[0] == 45 or s[0] == 43):
         out = __cf_ch(s[0])
         start = 1
     for i in 0..width - n:
@@ -533,8 +533,8 @@ fn __cf_pad_zero(s: &str, width: int) => str:
         out = out + __cf_ch(s[i])
     return out
 
-/#/ The digit `d` (0 to 15) in lower or upper case.
-fn __cf_dig(d: int, upper: bool) => str:
+# The digit `d` (0 to 15) in lower or upper case.
+def __cf_dig(d: int, upper: bool) -> str:
     if d < 10:
         return __cf_ch(48 + d)
     if d == 10:
@@ -561,13 +561,13 @@ fn __cf_dig(d: int, upper: bool) => str:
         return "F"
     return "f"
 
-/#/ `v` in base 2, 8 or 16 (sign and magnitude: -255 is `-ff`).
-fn __cf_fmt_radix(v: int, radix: int, upper: int) => str:
+# `v` in base 2, 8 or 16 (sign and magnitude: -255 is `-ff`).
+def __cf_fmt_radix(v: int, radix: int, upper: int) -> str:
     if v == 0:
         return "0"
     let out = ""
     if v < 0 - 9223372036854775807:
-        /#/ 2^63 does not negate: its digits are a one and zeros
+        # 2^63 does not negate: its digits are a one and zeros
         out = "-"
         let zeros = 63
         if radix == 8:
@@ -596,8 +596,8 @@ fn __cf_fmt_radix(v: int, radix: int, upper: int) => str:
         i -= 1
     return out
 
-/#/ a = a / d, for 0 < d <= 2^28; the result is the remainder
-fn __cf_bn_divsmall(a: &buf<int>, d: int) => int:
+# a = a / d, for 0 < d <= 2^28; the result is the remainder
+def __cf_bn_divsmall(a: &buf<int>, d: int) -> int:
     let rem = 0
     let i = 47
     while i >= 0:
@@ -607,22 +607,22 @@ fn __cf_bn_divsmall(a: &buf<int>, d: int) => int:
         i -= 1
     return rem
 
-fn __cf_bn_is_zero(a: &buf<int>) => bool:
+def __cf_bn_is_zero(a: &buf<int>) -> bool:
     for i in 0..48:
         if a[i] != 0:
-            return false
-    return true
+            return False
+    return True
 
-/#/ `x` with exactly `prec` digits after the point, correctly rounded (ties to even): `2.50`, `0.125`.
-fn __cf_fmt_fixed(x: float, prec: int) => str:
-    if !(x == x):
+# `x` with exactly `prec` digits after the point, correctly rounded (ties to even): `2.50`, `0.125`.
+def __cf_fmt_fixed(x: float, prec: int) -> str:
+    if not (x == x):
         return "nan"
     let sign = ""
     let m = x
     if x < 0.0:
         sign = "-"
         m = 0.0 - x
-    if !((m - m) == (m - m)):
+    if not ((m - m) == (m - m)):
         return sign + "inf"
     let n: buf<int> = new_buf(int, 48)
     if m != 0.0:
@@ -640,7 +640,7 @@ fn __cf_fmt_fixed(x: float, prec: int) => str:
         while e < 0 - 1074:
             f = f // 2
             e += 1
-        /#/ n = x * 10^prec, rounded to an integer
+        # n = x * 10^prec, rounded to an integer
         __cf_bn_set(&n, f, 48)
         for i in 0..prec:
             __cf_bn_mul(&n, 10, 48)
@@ -648,7 +648,7 @@ fn __cf_fmt_fixed(x: float, prec: int) => str:
             __cf_bn_shl(&n, e, 48)
         else:
             let left = 0 - e
-            let sticky = false
+            let sticky = False
             let last = 0
             let half = 0
             while left > 0:
@@ -659,23 +659,23 @@ fn __cf_fmt_fixed(x: float, prec: int) => str:
                 for z in 0..step:
                     p = p * 2
                 if last > 0:
-                    sticky = true
+                    sticky = True
                 last = __cf_bn_divsmall(&n, p)
                 half = p // 2
                 left -= step
-            /#/ `last` holds the top discarded bits, `sticky` says whether any lower ones were set
-            let up = false
+            # `last` holds the top discarded bits, `sticky` says whether any lower ones were set
+            let up = False
             if last > half:
-                up = true
+                up = True
             elif last == half:
-                up = sticky || n[0] % 2 == 1
+                up = sticky or n[0] % 2 == 1
             if up:
                 let one: buf<int> = new_buf(int, 48)
                 __cf_bn_set(&one, 1, 48)
                 __cf_bn_add(&n, &one, 48)
     let digits: buf<int> = new_buf(int, 400)
     let cnt = 0
-    while !__cf_bn_is_zero(&n):
+    while not __cf_bn_is_zero(&n):
         digits[cnt] = __cf_bn_divsmall(&n, 10)
         cnt += 1
     while cnt < prec + 1:
@@ -685,7 +685,7 @@ fn __cf_fmt_fixed(x: float, prec: int) => str:
     let i = cnt - 1
     while i >= 0:
         out = out + __cf_ch(48 + digits[i])
-        if i == prec && prec > 0:
+        if i == prec and prec > 0:
             out = out + "."
         i -= 1
     return out

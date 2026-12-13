@@ -2,14 +2,14 @@
 
 The ownership and borrow checker of Coffee, written in Coffee. It reads the typed tree of
 `coffee/types` (the types of declarations and the storage table decide what is a resource) and
-reports moves of things that are still needed, uses after a move or `rm`, borrows that clash,
+reports moves of things that are still needed, uses after a move or `del`, borrows that clash,
 and references to locals that escape. The rules are in [RULES.md](RULES.md).
 
     let r = check_types(&t, &g, &a, m)
     let f = check_own(&t, &g, &a, &r)
-    f.diags.n          // findings; oe_number(f.diags.code[i]) is the Rust compiler's number
-    f.moved_at[n]      // 1 where name node n is an implicit move (the last use)
-    f.exit_of[d]       // for declaration node d: 1 owned at scope end, 2 gone, 3 on some paths
+    f.diags.n          # findings; oe_number(f.diags.code[i]) is the Rust compiler's number
+    f.moved_at[n]      # 1 where name node n is an implicit move (the last use)
+    f.exit_of[d]       # for declaration node d: 1 owned at scope end, 2 gone, 3 on some paths
 
 ## How it works
 

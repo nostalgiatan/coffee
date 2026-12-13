@@ -17,8 +17,8 @@ E200, E201, E600), plus unused-variable warnings.
 - `v.name` on a variable of a known class: the class or an ancestor must have it
 - `break`/`continue` outside a loop, `return` outside a function, missing returns
 - imports: unknown modules and names, `use * in m` copying
-- a nested fn or anonymous fn reading a local of the function around it
-- `#listener` names, a user `class Error`
+- a nested or anonymous function reading a local of the function around it
+- handler names in `@catch(handler)`, a user `class Error`
 
 Type errors are out of scope; that is the next stage.
 

@@ -1,8 +1,8 @@
-/#/ The type checker: gives every expression of a module a type and reports what does not fit.
-/#/
-/#/ `check_types(t, g, a, m)` runs after `declare_types` has typed every signature of the
-/#/ modules involved. The type of node `n` is `typer.node[n]`; locals live in the scope table
-/#/ with their types in `ty`. The rules are in RULES.md.
+# The type checker: gives every expression of a module a type and reports what does not fit.
+#
+# `check_types(t, g, a, m)` runs after `declare_types` has typed every signature of the
+# modules involved. The type of node `n` is `typer.node[n]`; locals live in the scope table
+# with their types in `ty`. The rules are in RULES.md.
 use * in storage
 
 enum Bop:
@@ -27,8 +27,8 @@ enum Bop:
     Ge
     Other
 
-/#/ The operator a binary operator token kind stands for.
-fn op_of(k: int) => int:
+# The operator a binary operator token kind stands for.
+def op_of(k: int) -> int:
     if k == int(Tk.Plus):
         return int(Bop.Add)
     if k == int(Tk.Minus):
@@ -51,9 +51,9 @@ fn op_of(k: int) => int:
         return int(Bop.Shl)
     if k == int(Tk.Shr):
         return int(Bop.Shr)
-    if k == int(Tk.AmpAmp):
+    if k == int(Tk.And):
         return int(Bop.And)
-    if k == int(Tk.PipePipe):
+    if k == int(Tk.Or):
         return int(Bop.Or)
     if k == int(Tk.EqEq):
         return int(Bop.Eq)
@@ -69,33 +69,33 @@ fn op_of(k: int) => int:
         return int(Bop.Ge)
     return int(Bop.Other)
 
-/#/ The value of integer literal token `tok`. `big` is set when it does not fit an `int`.
-fn lit_digits(a: &Ast, tok: int) => int:
+# The value of integer literal token `tok`. `big` is set when it does not fit an `int`.
+def lit_digits(a: &Ast, tok: int) -> int:
     let s = a.toks.start[tok]
     let e = a.toks.end[tok]
     let base = 10
-    if e - s > 2 && a.byte_at(s) == '0':
+    if e - s > 2 and a.byte_at(s) == '0':
         let p = a.byte_at(s + 1)
-        if p == 'x' || p == 'X':
+        if p == 'x' or p == 'X':
             base = 16
             s = s + 2
-        elif p == 'b' || p == 'B':
+        elif p == 'b' or p == 'B':
             base = 2
             s = s + 2
-        elif p == 'o' || p == 'O':
+        elif p == 'o' or p == 'O':
             base = 8
             s = s + 2
     let v = 0
     for i in s..e:
         let b = a.byte_at(i)
         let d = -1
-        if b >= '0' && b <= '9':
+        if b >= '0' and b <= '9':
             d = b - '0'
-        elif b >= 'a' && b <= 'f':
+        elif b >= 'a' and b <= 'f':
             d = b - 'a' + 10
-        elif b >= 'A' && b <= 'F':
+        elif b >= 'A' and b <= 'F':
             d = b - 'A' + 10
-        if d >= 0 && d < base:
+        if d >= 0 and d < base:
             if v > (9223372036854775807 - d) // base:
                 return -1
             v = v * base + d
@@ -109,122 +109,122 @@ class Typer:
     loops: int
     self_class: int
     in_fn: int
-    /#/ bindings of the type parameters of the call or member being checked
+    # bindings of the type parameters of the call or member being checked
     binds: buf<int>
     cur: int
 
-    fn err(self, tok: int, code: int, want: int, found: int) => void:
+    def err(self, tok: int, code: int, want: int, found: int) -> void:
         self.diags.add(tok, code, want, found)
 
-    fn set(self, n: int, ty: int) => int:
+    def set(self, n: int, ty: int) -> int:
         self.node[n] = ty
         return ty
 
-    /#/ How many expression nodes the checker visited and how many of them it could not type.
-    fn visited(self, a: &Ast) => int:
+    # How many expression nodes the checker visited and how many of them it could not type.
+    def visited(self, a: &Ast) -> int:
         let c = 0
         for i in 0..a.count:
             if self.node[i] >= 0:
                 c = c + 1
         return c
 
-    /#/ The scope row a name token refers to; -1 when it names nothing.
-    fn lookup(self, a: &Ast, tok: int) => int:
+    # The scope row a name token refers to; -1 when it names nothing.
+    def lookup(self, a: &Ast, tok: int) -> int:
         return self.rd.sc.loc.find_tok(a, tok, 0)
 
-    fn declare_local(self, a: &Ast, tok: int, kind: int, ty: int) => void:
+    def declare_local(self, a: &Ast, tok: int, kind: int, ty: int) -> void:
         let r = self.rd.sc.loc.add_tok(a, tok, kind, -1, self.cur)
         self.rd.sc.loc.ty[r] = ty
 
-    fn pop(self, mark: int) => void:
+    def pop(self, mark: int) -> void:
         self.rd.sc.loc.truncate(mark)
 
-    /#/ ---- what fits what -------------------------------------------------
+    # ---- what fits what -------------------------------------------------
 
-    /#/ Is `anc` the class `cls` or one of its ancestors? Both are class rows of `g`.
-    fn inherits(self, g: &Syms, cls: int, anc: int) => bool:
+    # Is `anc` the class `cls` or one of its ancestors? Both are class rows of `g`.
+    def inherits(self, g: &Syms, cls: int, anc: int) -> bool:
         let cur = cls
         let depth = 0
-        while cur >= 0 && depth < 32:
+        while cur >= 0 and depth < 32:
             if cur == anc:
-                return true
+                return True
             let next = -1
             for i in 0..g.n:
-                if g.info[i] == cur && g.kind[i] == int(Sk.Parent):
+                if g.info[i] == cur and g.kind[i] == int(Sk.Parent):
                     next = g.find_class_row(i)
             cur = next
             depth = depth + 1
-        return false
+        return False
 
-    /#/ Can a value of type `from` be used where `to` is wanted?
-    fn fits(self, t: &Tys, g: &Syms, from: int, to: int) => bool:
-        if from == to || t.kind[from] == int(Ty.Error) || t.kind[to] == int(Ty.Error):
-            return true
+    # Can a value of type `from` be used where `to` is wanted?
+    def fits(self, t: &Tys, g: &Syms, from: int, to: int) -> bool:
+        if from == to or t.kind[from] == int(Ty.Error) or t.kind[to] == int(Ty.Error):
+            return True
         let fk = t.kind[from]
         let tk = t.kind[to]
-        if fk == int(Ty.Int) && tk == int(Ty.Int):
+        if fk == int(Ty.Int) and tk == int(Ty.Int):
             let fb = t.a[from]
             let tb = t.a[to]
             if t.b[from] == t.b[to]:
                 return fb <= tb
-            if t.b[from] == 0 && t.b[to] == 1:
+            if t.b[from] == 0 and t.b[to] == 1:
                 return fb < tb
-            return false
-        if fk == int(Ty.Float) && tk == int(Ty.Float):
+            return False
+        if fk == int(Ty.Float) and tk == int(Ty.Float):
             return t.a[from] <= t.a[to]
-        if fk == int(Ty.Ref) && tk == int(Ty.Ref):
-            if t.b[to] == 1 && t.b[from] == 0:
-                return false
+        if fk == int(Ty.Ref) and tk == int(Ty.Ref):
+            if t.b[to] == 1 and t.b[from] == 0:
+                return False
             let ft = t.a[from]
             let tt = t.a[to]
             if self.fits_target(t, g, ft, tt):
-                return true
-            /#/ a borrowed buffer or array is a view of its elements
-            return false
-        if fk == int(Ty.Array) && tk == int(Ty.Slice):
+                return True
+            # a borrowed buffer or array is a view of its elements
+            return False
+        if fk == int(Ty.Array) and tk == int(Ty.Slice):
             return t.a[from] == t.a[to]
-        if fk == int(Ty.Ref) && tk == int(Ty.Slice):
+        if fk == int(Ty.Ref) and tk == int(Ty.Slice):
             let target = t.a[from]
-            if t.kind[target] == int(Ty.Buf) && t.a[target] == t.a[to]:
-                return true
-            if t.kind[target] == int(Ty.Array) && t.a[target] == t.a[to]:
-                return true
-            return false
-        if fk == int(Ty.Named) && tk == int(Ty.Named):
-            return t.c[from] == t.c[to] && t.c[from] == 0 && self.inherits(g, t.a[from], t.a[to])
+            if t.kind[target] == int(Ty.Buf) and t.a[target] == t.a[to]:
+                return True
+            if t.kind[target] == int(Ty.Array) and t.a[target] == t.a[to]:
+                return True
+            return False
+        if fk == int(Ty.Named) and tk == int(Ty.Named):
+            return t.c[from] == t.c[to] and t.c[from] == 0 and self.inherits(g, t.a[from], t.a[to])
         if tk == int(Ty.Object):
-            return fk == int(Ty.Str) || fk == int(Ty.Named) || fk == int(Ty.Ref) || fk == int(Ty.Buf) || fk == int(Ty.Slice)
+            return fk == int(Ty.Str) or fk == int(Ty.Named) or fk == int(Ty.Ref) or fk == int(Ty.Buf) or fk == int(Ty.Slice)
         if fk == int(Ty.Object):
             return tk == int(Ty.Buf)
-        if fk == int(Ty.Tuple) && tk == int(Ty.Tuple) && t.b[from] == t.b[to]:
+        if fk == int(Ty.Tuple) and tk == int(Ty.Tuple) and t.b[from] == t.b[to]:
             for i in 0..t.b[from]:
-                if !self.fits(t, g, t.arg(from, i), t.arg(to, i)):
-                    return false
-            return true
-        return false
+                if not self.fits(t, g, t.arg(from, i), t.arg(to, i)):
+                    return False
+            return True
+        return False
 
-    /#/ The target of `&target`: `&D` fits `&A` for an ancestor `A`.
-    fn fits_target(self, t: &Tys, g: &Syms, from: int, to: int) => bool:
-        if from == to || t.kind[from] == int(Ty.Error) || t.kind[to] == int(Ty.Error):
-            return true
-        if t.kind[from] == int(Ty.Named) && t.kind[to] == int(Ty.Named) && t.c[from] == 0 && t.c[to] == 0:
+    # The target of `&target`: `&D` fits `&A` for an ancestor `A`.
+    def fits_target(self, t: &Tys, g: &Syms, from: int, to: int) -> bool:
+        if from == to or t.kind[from] == int(Ty.Error) or t.kind[to] == int(Ty.Error):
+            return True
+        if t.kind[from] == int(Ty.Named) and t.kind[to] == int(Ty.Named) and t.c[from] == 0 and t.c[to] == 0:
             return self.inherits(g, t.a[from], t.a[to])
-        return false
+        return False
 
-    /#/ ---- literals -----------------------------------------------------
+    # ---- literals -----------------------------------------------------
 
-    /#/ Is node `n` an integer literal, a character, or `-` one: a number that takes the type
-    /#/ it is wanted as?
-    fn is_flex(self, a: &Ast, n: int) => bool:
+    # Is node `n` an integer literal, a character, or `-` one: a number that takes the type
+    # it is wanted as?
+    def is_flex(self, a: &Ast, n: int) -> bool:
         let k = a.kind[n]
-        if k == int(Nk.Int) || k == int(Nk.Char):
-            return true
-        if k == int(Nk.Unary) && a.pc[n] == int(Tk.Minus) && a.pa[n] >= 0:
+        if k == int(Nk.Int) or k == int(Nk.Char):
+            return True
+        if k == int(Nk.Unary) and a.pc[n] == int(Tk.Minus) and a.pa[n] >= 0:
             return a.kind[a.pa[n]] == int(Nk.Int)
-        return false
+        return False
 
-    /#/ The type of integer literal `n` (negated when `neg`) where `want` is wanted.
-    fn int_lit(self, t: &Tys, a: &Ast, n: int, want: int, neg: bool) => int:
+    # The type of integer literal `n` (negated when `neg`) where `want` is wanted.
+    def int_lit(self, t: &Tys, a: &Ast, n: int, want: int, neg: bool) -> int:
         let tok = a.tok[n]
         let v = 0
         if a.kind[n] == int(Nk.Char):
@@ -236,23 +236,23 @@ class Typer:
             let k = t.kind[want]
             if k == int(Ty.Int):
                 if big:
-                    if !neg && t.b[want] == 0 && t.a[want] == 8:
+                    if not neg and t.b[want] == 0 and t.a[want] == 8:
                         return want
                 elif self.int_fits(t, want, v, neg):
                     return want
-            elif k == int(Ty.Object) && v == 0 && !neg:
+            elif k == int(Ty.Object) and v == 0 and not neg:
                 return want
         if big:
-            /#/ above the largest 64-bit unsigned number the type could hold: it would be -1
-            self.err(tok, int(Te.Mismatch), want, t.int_ty(8, true))
-        return t.int_ty(8, true)
+            # above the largest 64-bit unsigned number the type could hold: it would be -1
+            self.err(tok, int(Te.Mismatch), want, t.int_ty(8, True))
+        return t.int_ty(8, True)
 
-    fn int_fits(self, t: &Tys, ty: int, v: int, neg: bool) => bool:
+    def int_fits(self, t: &Tys, ty: int, v: int, neg: bool) -> bool:
         let bytes = t.a[ty]
         if bytes >= 8:
             if t.b[ty] == 1:
-                return true
-            return !neg || v == 0
+                return True
+            return not neg or v == 0
         let bits = bytes * 8
         let limit = 1
         for i in 0..bits:
@@ -266,22 +266,22 @@ class Typer:
             return v == 0
         return v < limit
 
-    /#/ ---- expressions ---------------------------------------------------
+    # ---- expressions ---------------------------------------------------
 
-    /#/ Types expression `n`; `want` is the type the context hopes for (-1: none), which lets
-    /#/ a literal take it. Records and returns the type.
-    fn expr(self, t: &Tys, g: &Syms, a: &Ast, n: int, want: int) => int:
+    # Types expression `n`; `want` is the type the context hopes for (-1: none), which lets
+    # a literal take it. Records and returns the type.
+    def expr(self, t: &Tys, g: &Syms, a: &Ast, n: int, want: int) -> int:
         if n < 0:
             return 0
         let k = a.kind[n]
-        if k == int(Nk.Int) || k == int(Nk.Char):
-            return self.set(n, self.int_lit(t, a, n, want, false))
+        if k == int(Nk.Int) or k == int(Nk.Char):
+            return self.set(n, self.int_lit(t, a, n, want, False))
         if k == int(Nk.Float):
-            if want >= 0 && t.kind[want] == int(Ty.Float):
+            if want >= 0 and t.kind[want] == int(Ty.Float):
                 return self.set(n, want)
             return self.set(n, t.float_ty(8))
         if k == int(Nk.Str):
-            if want >= 0 && t.kind[want] == int(Ty.Ref) && t.b[want] == 0 && t.kind[t.a[want]] == int(Ty.Str):
+            if want >= 0 and t.kind[want] == int(Ty.Ref) and t.b[want] == 0 and t.kind[t.a[want]] == int(Ty.Str):
                 return self.set(n, want)
             return self.set(n, t.simple(int(Ty.Str)))
         if k == int(Nk.FStr):
@@ -292,17 +292,17 @@ class Typer:
                 if t.kind[base] == int(Ty.Ref):
                     base = t.a[base]
                 let bk = t.kind[base]
-                if bk != int(Ty.Str) && bk != int(Ty.Int) && bk != int(Ty.Float) && bk != int(Ty.Bool) && bk != int(Ty.Error):
+                if bk != int(Ty.Str) and bk != int(Ty.Int) and bk != int(Ty.Float) and bk != int(Ty.Bool) and bk != int(Ty.Error):
                     self.err(a.tok[a.pa[p]], int(Te.InvalidOperation), -1, pt)
                 let sp = fspec_of(a, p)
                 if sp.present:
-                    let bad = !sp.ok
-                    if bk == int(Ty.Str) || bk == int(Ty.Bool):
-                        bad = bad || sp.kind != 0 || sp.prec >= 0 || sp.zero
+                    let bad = not sp.ok
+                    if bk == int(Ty.Str) or bk == int(Ty.Bool):
+                        bad = bad or sp.kind != 0 or sp.prec >= 0 or sp.zero
                     elif bk == int(Ty.Int):
-                        bad = bad || sp.prec >= 0 || sp.kind == 'f'
+                        bad = bad or sp.prec >= 0 or sp.kind == 'f'
                     elif bk == int(Ty.Float):
-                        bad = bad || (sp.kind != 0 && sp.kind != 'f')
+                        bad = bad or (sp.kind != 0 and sp.kind != 'f')
                     if bad:
                         self.err(a.tok[a.pa[p]], int(Te.InvalidOperation), -1, pt)
                 p = a.next[p]
@@ -337,64 +337,64 @@ class Typer:
             return self.set(n, self.function(t, g, a, n, -1))
         return self.set(n, 0)
 
-    /#/ Types `n` as a value: `void` is no value.
-    fn value(self, t: &Tys, g: &Syms, a: &Ast, n: int, want: int) => int:
+    # Types `n` as a value: `void` is no value.
+    def value(self, t: &Tys, g: &Syms, a: &Ast, n: int, want: int) -> int:
         let ty = self.expr(t, g, a, n, want)
         if t.kind[ty] == int(Ty.Void):
             self.err(a.tok[n], int(Te.Mismatch), want, ty)
             return 0
         return ty
 
-    /#/ Types `n` where `want` is required: a mismatch is reported once.
-    fn expect(self, t: &Tys, g: &Syms, a: &Ast, n: int, want: int) => int:
+    # Types `n` where `want` is required: a mismatch is reported once.
+    def expect(self, t: &Tys, g: &Syms, a: &Ast, n: int, want: int) -> int:
         let ty = self.value(t, g, a, n, want)
-        if !self.fits(t, g, ty, want):
+        if not self.fits(t, g, ty, want):
             self.err(a.tok[n], int(Te.Mismatch), want, ty)
         return ty
 
-    fn name(self, t: &Tys, g: &Syms, a: &Ast, n: int) => int:
+    def name(self, t: &Tys, g: &Syms, a: &Ast, n: int) -> int:
         let r = self.lookup(a, a.tok[n])
         if r < 0:
             return 0
         let k = self.rd.sc.loc.kind[r]
-        if k == int(Sk.Local) || k == int(Sk.Param) || k == int(Sk.Global) || k == int(Sk.Fn):
+        if k == int(Sk.Local) or k == int(Sk.Param) or k == int(Sk.Global) or k == int(Sk.Fn):
             let ty = self.rd.sc.loc.ty[r]
             if ty < 0:
                 return 0
             return ty
         return 0
 
-    /#/ ---- operators ---------------------------------------------------------
+    # ---- operators ---------------------------------------------------------
 
-    fn strip_refs(self, t: &Tys, ty: int) => int:
+    def strip_refs(self, t: &Tys, ty: int) -> int:
         let cur = ty
         while t.kind[cur] == int(Ty.Ref):
             cur = t.a[cur]
         return cur
 
-    /#/ The common type of two numbers, 0 when neither fits the other.
-    fn join(self, t: &Tys, g: &Syms, l: int, r: int) => int:
+    # The common type of two numbers, 0 when neither fits the other.
+    def join(self, t: &Tys, g: &Syms, l: int, r: int) -> int:
         if self.fits(t, g, l, r):
             return r
         if self.fits(t, g, r, l):
             return l
         return -1
 
-    fn binary(self, t: &Tys, g: &Syms, a: &Ast, n: int, want: int) => int:
+    def binary(self, t: &Tys, g: &Syms, a: &Ast, n: int, want: int) -> int:
         let l = a.pa[n]
         let r = a.pb[n]
         let op = op_of(a.pc[n])
         let tok = a.pd[n]
         if tok < 0:
             tok = a.tok[n]
-        let compare = op >= int(Bop.Eq) && op <= int(Bop.Ge)
-        let logic = op == int(Bop.And) || op == int(Bop.Or)
+        let compare = op >= int(Bop.Eq) and op <= int(Bop.Ge)
+        let logic = op == int(Bop.And) or op == int(Bop.Or)
         let wl = -1
-        if !compare && !logic && want >= 0 && t.kind[want] != int(Ty.Bool):
+        if not compare and not logic and want >= 0 and t.kind[want] != int(Ty.Bool):
             wl = want
         let lt = 0
         let rt = 0
-        if self.is_flex(a, l) && !self.is_flex(a, r):
+        if self.is_flex(a, l) and not self.is_flex(a, r):
             rt = self.value(t, g, a, r, -1)
             lt = self.value(t, g, a, l, rt)
         elif self.is_flex(a, r):
@@ -404,55 +404,55 @@ class Typer:
             lt = self.value(t, g, a, l, wl)
             rt = self.value(t, g, a, r, -1)
         let bool_ty = t.simple(int(Ty.Bool))
-        if t.kind[lt] == int(Ty.Error) || t.kind[rt] == int(Ty.Error):
-            if compare || logic:
+        if t.kind[lt] == int(Ty.Error) or t.kind[rt] == int(Ty.Error):
+            if compare or logic:
                 return bool_ty
             return 0
         if logic:
-            if t.kind[lt] != int(Ty.Bool) || t.kind[rt] != int(Ty.Bool):
+            if t.kind[lt] != int(Ty.Bool) or t.kind[rt] != int(Ty.Bool):
                 self.err(tok, int(Te.InvalidOperation), lt, rt)
             return bool_ty
         if compare:
-            let ok = false
-            if op == int(Bop.Eq) || op == int(Bop.Ne):
-                ok = self.fits(t, g, lt, rt) || self.fits(t, g, rt, lt)
-                if t.kind[lt] == int(Ty.Void) || t.kind[lt] == int(Ty.Fn):
-                    ok = false
+            let ok = False
+            if op == int(Bop.Eq) or op == int(Bop.Ne):
+                ok = self.fits(t, g, lt, rt) or self.fits(t, g, rt, lt)
+                if t.kind[lt] == int(Ty.Void) or t.kind[lt] == int(Ty.Fn):
+                    ok = False
             else:
                 let l2 = self.strip_refs(t, lt)
                 let r2 = self.strip_refs(t, rt)
-                if t.is_numeric(lt) && t.is_numeric(rt):
+                if t.is_numeric(lt) and t.is_numeric(rt):
                     ok = self.join(t, g, lt, rt) >= 0
-                elif t.kind[l2] == int(Ty.Str) && t.kind[r2] == int(Ty.Str):
-                    ok = true
-            if !ok:
+                elif t.kind[l2] == int(Ty.Str) and t.kind[r2] == int(Ty.Str):
+                    ok = True
+            if not ok:
                 self.err(tok, int(Te.InvalidOperation), lt, rt)
             return bool_ty
         if op == int(Bop.Add):
             let l2 = self.strip_refs(t, lt)
             let r2 = self.strip_refs(t, rt)
-            if t.kind[l2] == int(Ty.Str) && t.kind[r2] == int(Ty.Str):
+            if t.kind[l2] == int(Ty.Str) and t.kind[r2] == int(Ty.Str):
                 return t.simple(int(Ty.Str))
-        /#/ pointer arithmetic: an `object` moves by bytes
-        if (op == int(Bop.Add) || op == int(Bop.Sub)) && t.kind[lt] == int(Ty.Object) && t.is_int(rt):
+        # pointer arithmetic: an `object` moves by bytes
+        if (op == int(Bop.Add) or op == int(Bop.Sub)) and t.kind[lt] == int(Ty.Object) and t.is_int(rt):
             return lt
-        if op == int(Bop.Add) && t.kind[rt] == int(Ty.Object) && t.is_int(lt):
+        if op == int(Bop.Add) and t.kind[rt] == int(Ty.Object) and t.is_int(lt):
             return rt
-        if op == int(Bop.BitAnd) || op == int(Bop.BitOr) || op == int(Bop.BitXor) || op == int(Bop.IDiv) || op == int(Bop.Shl) || op == int(Bop.Shr):
-            if !t.is_int(lt) || !t.is_int(rt):
+        if op == int(Bop.BitAnd) or op == int(Bop.BitOr) or op == int(Bop.BitXor) or op == int(Bop.IDiv) or op == int(Bop.Shl) or op == int(Bop.Shr):
+            if not t.is_int(lt) or not t.is_int(rt):
                 self.err(tok, int(Te.InvalidOperation), lt, rt)
                 return 0
-            if op == int(Bop.Shl) || op == int(Bop.Shr):
+            if op == int(Bop.Shl) or op == int(Bop.Shr):
                 return lt
             let j = self.join(t, g, lt, rt)
             if j < 0:
                 self.err(tok, int(Te.InvalidOperation), lt, rt)
                 return 0
             return j
-        if !t.is_numeric(lt) || !t.is_numeric(rt):
+        if not t.is_numeric(lt) or not t.is_numeric(rt):
             self.err(tok, int(Te.InvalidOperation), lt, rt)
             return 0
-        if op == int(Bop.Div) && (t.is_int(lt) || t.is_int(rt)):
+        if op == int(Bop.Div) and (t.is_int(lt) or t.is_int(rt)):
             self.err(tok, int(Te.InvalidOperation), lt, rt)
             return 0
         let j = self.join(t, g, lt, rt)
@@ -461,26 +461,26 @@ class Typer:
             return 0
         return j
 
-    fn unary(self, t: &Tys, g: &Syms, a: &Ast, n: int, want: int) => int:
+    def unary(self, t: &Tys, g: &Syms, a: &Ast, n: int, want: int) -> int:
         let o = a.pa[n]
         let k = a.pc[n]
         let tok = a.tok[n]
         if k == int(Tk.Minus):
-            if o >= 0 && a.kind[o] == int(Nk.Int):
-                return self.set(o, self.int_lit(t, a, o, want, true))
+            if o >= 0 and a.kind[o] == int(Nk.Int):
+                return self.set(o, self.int_lit(t, a, o, want, True))
             let ty = self.value(t, g, a, o, want)
-            if !t.is_numeric(ty) && !t.is_error(ty):
+            if not t.is_numeric(ty) and not t.is_error(ty):
                 self.err(tok, int(Te.InvalidOperation), ty, ty)
                 return 0
             return ty
-        if k == int(Tk.Bang):
+        if k == int(Tk.Not):
             let ty = self.value(t, g, a, o, -1)
-            if t.kind[ty] != int(Ty.Bool) && !t.is_error(ty):
+            if t.kind[ty] != int(Ty.Bool) and not t.is_error(ty):
                 self.err(tok, int(Te.InvalidOperation), ty, ty)
             return t.simple(int(Ty.Bool))
         if k == int(Tk.Tilde):
             let ty = self.value(t, g, a, o, want)
-            if !t.is_int(ty) && !t.is_error(ty):
+            if not t.is_int(ty) and not t.is_error(ty):
                 self.err(tok, int(Te.InvalidOperation), ty, ty)
                 return 0
             return ty
@@ -493,7 +493,7 @@ class Typer:
             let ty = self.value(t, g, a, o, -1)
             if t.kind[ty] == int(Ty.Ref):
                 return t.a[ty]
-            if !t.is_error(ty):
+            if not t.is_error(ty):
                 self.err(tok, int(Te.InvalidOperation), ty, ty)
             return 0
         if k == int(Tk.KwClone):
@@ -503,71 +503,71 @@ class Typer:
             return ty
         return self.value(t, g, a, o, want)
 
-    /#/ ---- generics ------------------------------------------------------------
+    # ---- generics ------------------------------------------------------------
 
-    fn reset_binds(self) => void:
+    def reset_binds(self) -> void:
         for i in 0..16:
             self.binds[i] = -1
 
-    fn has_param(self, t: &Tys, ty: int) => bool:
+    def has_param(self, t: &Tys, ty: int) -> bool:
         let k = t.kind[ty]
         if k == int(Ty.Param):
-            return true
-        if k == int(Ty.Ref) || k == int(Ty.Slice) || k == int(Ty.Buf) || k == int(Ty.Array):
+            return True
+        if k == int(Ty.Ref) or k == int(Ty.Slice) or k == int(Ty.Buf) or k == int(Ty.Array):
             if t.a[ty] < 0:
-                return false
+                return False
             return self.has_param(t, t.a[ty])
-        if k == int(Ty.Tuple) || k == int(Ty.Named) || k == int(Ty.Fn):
+        if k == int(Ty.Tuple) or k == int(Ty.Named) or k == int(Ty.Fn):
             for i in 0..t.count_of(ty):
                 if self.has_param(t, t.arg(ty, i)):
-                    return true
+                    return True
             if k == int(Ty.Fn):
                 return self.has_param(t, t.c[ty])
-        return false
+        return False
 
-    /#/ Matches parameter type `p` (which may name type parameters) against argument type `x`,
-    /#/ recording what each type parameter stands for.
-    fn bind(self, t: &Tys, g: &Syms, p: int, x: int) => bool:
-        if t.is_error(x) || t.is_error(p):
-            return true
+    # Matches parameter type `p` (which may name type parameters) against argument type `x`,
+    # recording what each type parameter stands for.
+    def bind(self, t: &Tys, g: &Syms, p: int, x: int) -> bool:
+        if t.is_error(x) or t.is_error(p):
+            return True
         let pk = t.kind[p]
-        if !self.has_param(t, p):
+        if not self.has_param(t, p):
             return self.fits(t, g, x, p)
         if pk == int(Ty.Param):
             let k = t.a[p]
             if k >= 16:
-                return true
+                return True
             if self.binds[k] < 0:
                 self.binds[k] = x
-                return true
-            return self.fits(t, g, x, self.binds[k]) || self.fits(t, g, self.binds[k], x)
+                return True
+            return self.fits(t, g, x, self.binds[k]) or self.fits(t, g, self.binds[k], x)
         let xk = t.kind[x]
-        if pk == int(Ty.Slice) && xk == int(Ty.Ref):
+        if pk == int(Ty.Slice) and xk == int(Ty.Ref):
             let target = t.a[x]
-            if t.kind[target] == int(Ty.Buf) || t.kind[target] == int(Ty.Array):
+            if t.kind[target] == int(Ty.Buf) or t.kind[target] == int(Ty.Array):
                 return self.bind(t, g, t.a[p], t.a[target])
         if pk != xk:
-            return false
-        if pk == int(Ty.Ref) || pk == int(Ty.Slice) || pk == int(Ty.Buf) || pk == int(Ty.Array):
+            return False
+        if pk == int(Ty.Ref) or pk == int(Ty.Slice) or pk == int(Ty.Buf) or pk == int(Ty.Array):
             return self.bind(t, g, t.a[p], t.a[x])
-        if pk == int(Ty.Tuple) || pk == int(Ty.Named) || pk == int(Ty.Fn):
+        if pk == int(Ty.Tuple) or pk == int(Ty.Named) or pk == int(Ty.Fn):
             if t.count_of(p) != t.count_of(x):
-                return false
+                return False
             for i in 0..t.count_of(p):
-                if !self.bind(t, g, t.arg(p, i), t.arg(x, i)):
-                    return false
+                if not self.bind(t, g, t.arg(p, i), t.arg(x, i)):
+                    return False
             if pk == int(Ty.Fn):
                 return self.bind(t, g, t.c[p], t.c[x])
-            return true
-        return false
+            return True
+        return False
 
-    /#/ `ty` with each type parameter replaced by what it was bound to (Error when unbound).
-    fn subst(self, t: &Tys, ty: int) => int:
-        if !self.has_param(t, ty):
+    # `ty` with each type parameter replaced by what it was bound to (Error when unbound).
+    def subst(self, t: &Tys, ty: int) -> int:
+        if not self.has_param(t, ty):
             return ty
         let k = t.kind[ty]
         if k == int(Ty.Param):
-            if t.a[ty] < 16 && self.binds[t.a[ty]] >= 0:
+            if t.a[ty] < 16 and self.binds[t.a[ty]] >= 0:
                 return self.binds[t.a[ty]]
             return 0
         if k == int(Ty.Ref):
@@ -591,43 +591,43 @@ class Typer:
             return t.intern(int(Ty.Fn), 0, count, self.subst(t, t.c[ty]), start)
         return t.intern(int(Ty.Named), t.a[ty], 0, count, start)
 
-    /#/ For a value of class type `ty`: binds the class's type parameters to its type arguments.
-    fn bind_named(self, t: &Tys, ty: int) => void:
+    # For a value of class type `ty`: binds the class's type parameters to its type arguments.
+    def bind_named(self, t: &Tys, ty: int) -> void:
         self.reset_binds()
         if t.kind[ty] == int(Ty.Named):
             for i in 0..t.count_of(ty):
                 if i < 16:
                     self.binds[i] = t.arg(ty, i)
 
-    /#/ ---- members and calls ----------------------------------------------------
+    # ---- members and calls ----------------------------------------------------
 
-    /#/ The row of `g` declaring a member of kind `kind` named `tok` in class `ci` or an
-    /#/ ancestor; -1 when there is none.
-    fn find_member(self, g: &Syms, a: &Ast, ci: int, tok: int, kind: int) => int:
+    # The row of `g` declaring a member of kind `kind` named `tok` in class `ci` or an
+    # ancestor; -1 when there is none.
+    def find_member(self, g: &Syms, a: &Ast, ci: int, tok: int, kind: int) -> int:
         let cur = ci
         let depth = 0
-        while cur >= 0 && depth < 32:
+        while cur >= 0 and depth < 32:
             let r = member_of(g, a, cur, tok, kind)
             if r >= 0:
                 return r
             let next = -1
             for i in 0..g.n:
-                if g.info[i] == cur && g.kind[i] == int(Sk.Parent):
+                if g.info[i] == cur and g.kind[i] == int(Sk.Parent):
                     next = g.find_class_row(i)
             cur = next
             depth = depth + 1
         return -1
 
-    /#/ Is `n` a name that stands for an enum? Returns the enum's row in `g`, else -1.
-    fn enum_of(self, a: &Ast, n: int) => int:
-        if n < 0 || a.kind[n] != int(Nk.Name):
+    # Is `n` a name that stands for an enum? Returns the enum's row in `g`, else -1.
+    def enum_of(self, a: &Ast, n: int) -> int:
+        if n < 0 or a.kind[n] != int(Nk.Name):
             return -1
         let r = self.lookup(a, a.tok[n])
-        if r >= 0 && self.rd.sc.loc.kind[r] == int(Sk.Enum):
+        if r >= 0 and self.rd.sc.loc.kind[r] == int(Sk.Enum):
             return self.rd.sc.loc.info[r]
         return -1
 
-    fn member(self, t: &Tys, g: &Syms, a: &Ast, n: int) => int:
+    def member(self, t: &Tys, g: &Syms, a: &Ast, n: int) -> int:
         let o = a.pa[n]
         let tok = a.tok[n]
         let en = self.enum_of(a, o)
@@ -642,7 +642,7 @@ class Typer:
         if a.pd[n] == 1:
             return 0
         let ot = self.strip_refs(t, self.value(t, g, a, o, -1))
-        if t.kind[ot] == int(Ty.Error) || t.kind[ot] == int(Ty.Object):
+        if t.kind[ot] == int(Ty.Error) or t.kind[ot] == int(Ty.Object):
             return 0
         if t.kind[ot] != int(Ty.Named):
             self.err(tok, int(Te.FieldNotFound), 0, ot)
@@ -654,14 +654,14 @@ class Typer:
             self.bind_named(t, ot)
             return self.subst(t, g.ty[r])
         let m = self.find_member(g, a, t.a[ot], tok, int(Sk.Method))
-        if m >= 0 && g.ty[m] >= 0:
+        if m >= 0 and g.ty[m] >= 0:
             return g.ty[m]
         self.err(tok, int(Te.FieldNotFound), 0, ot)
         return 0
 
-    /#/ Checks the arguments of call `n` against function type `fty`, skipping the first
-    /#/ `skip` parameters (the receiver). Returns the result type.
-    fn check_args(self, t: &Tys, g: &Syms, a: &Ast, n: int, fty: int, skip: int, tok: int) => int:
+    # Checks the arguments of call `n` against function type `fty`, skipping the first
+    # `skip` parameters (the receiver). Returns the result type.
+    def check_args(self, t: &Tys, g: &Syms, a: &Ast, n: int, fty: int, skip: int, tok: int) -> int:
         let params = t.count_of(fty) - skip
         let given = 0
         let c = a.child[n]
@@ -681,7 +681,7 @@ class Typer:
             let p = t.arg(fty, skip + i)
             if self.has_param(t, p):
                 let x = self.value(t, g, a, c, -1)
-                if !self.bind(t, g, p, x):
+                if not self.bind(t, g, p, x):
                     self.err(a.tok[c], int(Te.Mismatch), self.subst(t, p), x)
             else:
                 self.expect(t, g, a, c, p)
@@ -689,17 +689,17 @@ class Typer:
             c = a.next[c]
         return self.subst(t, t.c[fty])
 
-    /#/ A call of a C function: the signature of the `.cfc` file, with the leniency C needs. Any
-    /#/ integer or float width goes, an `object` takes any pointer-like value or a literal `0`,
-    /#/ a `string` takes a string or a pointer. A variadic function takes more arguments.
-    fn extern_call(self, t: &Tys, g: &Syms, a: &Ast, n: int, sig: int, variadic: bool, tok: int) => int:
+    # A call of a C function: the signature of the `.cfc` file, with the leniency C needs. Any
+    # integer or float width goes, an `object` takes any pointer-like value or a literal `0`,
+    # a `string` takes a string or a pointer. A variadic function takes more arguments.
+    def extern_call(self, t: &Tys, g: &Syms, a: &Ast, n: int, sig: int, variadic: bool, tok: int) -> int:
         let params = t.count_of(sig)
         let given = 0
         let c = a.child[n]
         while c >= 0:
             given = given + 1
             c = a.next[c]
-        if given < params || (given > params && !variadic):
+        if given < params or (given > params and not variadic):
             self.err(tok, int(Te.ArityMismatch), params, given)
             self.args_untyped(t, g, a, n)
             return t.c[sig]
@@ -709,68 +709,68 @@ class Typer:
             if i < params:
                 let p = t.arg(sig, i)
                 let want = -1
-                if t.kind[p] == int(Ty.Int) || t.kind[p] == int(Ty.Float) || t.kind[p] == int(Ty.Bool):
+                if t.kind[p] == int(Ty.Int) or t.kind[p] == int(Ty.Float) or t.kind[p] == int(Ty.Bool):
                     want = p
                 let x = self.value(t, g, a, c, want)
-                if !self.extern_fits(t, g, a, c, p, x):
+                if not self.extern_fits(t, g, a, c, p, x):
                     self.err(a.tok[c], int(Te.Mismatch), p, x)
             else:
                 let x = self.value(t, g, a, c, -1)
-                /#/ C has no `bool` to pass in a variadic tail
+                # C has no `bool` to pass in a variadic tail
                 if t.kind[x] == int(Ty.Bool):
                     self.err(a.tok[c], int(Te.Mismatch), 0, x)
             i = i + 1
             c = a.next[c]
         return t.c[sig]
 
-    fn extern_fits(self, t: &Tys, g: &Syms, a: &Ast, c: int, p: int, x: int) => bool:
-        if t.is_error(p) || t.is_error(x):
-            return true
+    def extern_fits(self, t: &Tys, g: &Syms, a: &Ast, c: int, p: int, x: int) -> bool:
+        if t.is_error(p) or t.is_error(x):
+            return True
         let pk = t.kind[p]
         let xk = t.kind[x]
         if pk == int(Ty.Int):
             return xk == int(Ty.Int)
         if pk == int(Ty.Float):
             return xk == int(Ty.Float)
-        let pointer = xk == int(Ty.Str) || xk == int(Ty.Ref) || xk == int(Ty.Object) || xk == int(Ty.Buf) || xk == int(Ty.Slice) || xk == int(Ty.Array) || xk == int(Ty.Named)
+        let pointer = xk == int(Ty.Str) or xk == int(Ty.Ref) or xk == int(Ty.Object) or xk == int(Ty.Buf) or xk == int(Ty.Slice) or xk == int(Ty.Array) or xk == int(Ty.Named)
         if pk == int(Ty.Str):
-            return pointer && xk != int(Ty.Named)
+            return pointer and xk != int(Ty.Named)
         if pk == int(Ty.Object):
-            return pointer || (a.kind[c] == int(Nk.Int) && tok_is(a, a.tok[c], "0"))
+            return pointer or (a.kind[c] == int(Nk.Int) and tok_is(a, a.tok[c], "0"))
         return self.fits(t, g, x, p)
 
-    fn args_untyped(self, t: &Tys, g: &Syms, a: &Ast, n: int) => void:
+    def args_untyped(self, t: &Tys, g: &Syms, a: &Ast, n: int) -> void:
         let c = a.child[n]
         while c >= 0:
             self.value(t, g, a, c, -1)
             c = a.next[c]
 
-    /#/ A cast `x as T` or `T(x)`.
-    fn cast_ok(self, t: &Tys, g: &Syms, from: int, to: int) => bool:
-        if from == to || t.is_error(from) || t.is_error(to):
-            return true
+    # A cast `x as T` or `T(x)`.
+    def cast_ok(self, t: &Tys, g: &Syms, from: int, to: int) -> bool:
+        if from == to or t.is_error(from) or t.is_error(to):
+            return True
         let fk = t.kind[from]
         let tk = t.kind[to]
-        if (fk == int(Ty.Int) || fk == int(Ty.Float)) && (tk == int(Ty.Int) || tk == int(Ty.Float)):
-            return true
-        if (fk == int(Ty.Int) || fk == int(Ty.Float)) && tk == int(Ty.Bool):
-            return true
-        if fk == int(Ty.Object) && (tk == int(Ty.Int) || tk == int(Ty.Ref) || tk == int(Ty.Buf) || tk == int(Ty.Str) || tk == int(Ty.Named)):
-            return true
-        if fk == int(Ty.Int) && tk == int(Ty.Object):
-            return true
-        if fk == int(Ty.Named) && tk == int(Ty.Int):
-            return true
+        if (fk == int(Ty.Int) or fk == int(Ty.Float)) and (tk == int(Ty.Int) or tk == int(Ty.Float)):
+            return True
+        if (fk == int(Ty.Int) or fk == int(Ty.Float)) and tk == int(Ty.Bool):
+            return True
+        if fk == int(Ty.Object) and (tk == int(Ty.Int) or tk == int(Ty.Ref) or tk == int(Ty.Buf) or tk == int(Ty.Str) or tk == int(Ty.Named)):
+            return True
+        if fk == int(Ty.Int) and tk == int(Ty.Object):
+            return True
+        if fk == int(Ty.Named) and tk == int(Ty.Int):
+            return True
         return self.fits(t, g, from, to)
 
-    fn cast(self, t: &Tys, g: &Syms, a: &Ast, n: int) => int:
+    def cast(self, t: &Tys, g: &Syms, a: &Ast, n: int) -> int:
         let from = self.value(t, g, a, a.pa[n], -1)
         let to = self.rd.from_ref(t, a, a.pb[n])
-        if !self.cast_ok(t, g, from, to):
+        if not self.cast_ok(t, g, from, to):
             self.err(a.tok[n], int(Te.InvalidOperation), to, from)
         return to
 
-    fn call(self, t: &Tys, g: &Syms, a: &Ast, n: int, want: int) => int:
+    def call(self, t: &Tys, g: &Syms, a: &Ast, n: int, want: int) -> int:
         let callee = a.pa[n]
         if callee < 0:
             return 0
@@ -786,14 +786,14 @@ class Typer:
                 return self.builtin_call(t, g, a, n, tok)
             if k == int(Sk.Extern):
                 let sig = self.rd.sc.loc.ty[r]
-                if sig >= 0 && t.kind[sig] == int(Ty.Fn):
+                if sig >= 0 and t.kind[sig] == int(Ty.Fn):
                     return self.extern_call(t, g, a, n, sig, self.rd.sc.loc.info[r] == 1, tok)
                 self.args_untyped(t, g, a, n)
                 return 0
-            if k == int(Sk.Class) || k == int(Sk.Enum) || k == int(Sk.Module):
+            if k == int(Sk.Class) or k == int(Sk.Enum) or k == int(Sk.Module):
                 self.args_untyped(t, g, a, n)
                 return 0
-        if ck == int(Nk.Member) && a.pd[callee] == 1:
+        if ck == int(Nk.Member) and a.pd[callee] == 1:
             return self.static_call(t, g, a, n, callee)
         if ck == int(Nk.Member):
             return self.method_call(t, g, a, n, callee)
@@ -808,19 +808,19 @@ class Typer:
         self.reset_binds()
         let res = self.check_args(t, g, a, n, fty, 0, tok)
         if ck == int(Nk.Name):
-            /#/ every type parameter of the function must be fixed by the arguments
+            # every type parameter of the function must be fixed by the arguments
             let tp = self.tparams_of(a, tok)
             for k in 0..tp:
-                if k < 16 && self.binds[k] < 0:
+                if k < 16 and self.binds[k] < 0:
                     self.err(tok, int(Te.InvalidOperation), 0, 0)
                     break
         return res
 
-    /#/ How many type parameters the top-level function named by `tok` has.
-    fn tparams_of(self, a: &Ast, tok: int) => int:
+    # How many type parameters the top-level function named by `tok` has.
+    def tparams_of(self, a: &Ast, tok: int) -> int:
         let it = a.child[a.root]
         while it >= 0:
-            if a.kind[it] == int(Nk.Fn) && a.pa[it] >= 0 && same_tok(a, a.pa[it], tok):
+            if a.kind[it] == int(Nk.Fn) and a.pa[it] >= 0 and same_tok(a, a.pa[it], tok):
                 let k = 0
                 let c = a.child[it]
                 while c >= 0:
@@ -831,14 +831,14 @@ class Typer:
             it = a.next[it]
         return 0
 
-    /#/ `Class::name(args)`: a function of the class that takes no `self`.
-    fn static_call(self, t: &Tys, g: &Syms, a: &Ast, n: int, callee: int) => int:
+    # `Class::name(args)`: a function of the class that takes no `self`.
+    def static_call(self, t: &Tys, g: &Syms, a: &Ast, n: int, callee: int) -> int:
         let o = a.pa[callee]
         let tok = a.tok[callee]
         let ci = -1
-        if o >= 0 && a.kind[o] == int(Nk.Name):
+        if o >= 0 and a.kind[o] == int(Nk.Name):
             let r = self.lookup(a, a.tok[o])
-            if r >= 0 && self.rd.sc.loc.kind[r] == int(Sk.Class):
+            if r >= 0 and self.rd.sc.loc.kind[r] == int(Sk.Class):
                 ci = self.rd.sc.loc.info[r]
         if ci < 0:
             self.args_untyped(t, g, a, n)
@@ -855,7 +855,7 @@ class Typer:
         self.set(callee, g.ty[m])
         return self.check_args(t, g, a, n, g.ty[m], 0, tok)
 
-    fn method_call(self, t: &Tys, g: &Syms, a: &Ast, n: int, callee: int) => int:
+    def method_call(self, t: &Tys, g: &Syms, a: &Ast, n: int, callee: int) -> int:
         let o = a.pa[callee]
         let tok = a.tok[callee]
         let en = self.enum_of(a, o)
@@ -871,7 +871,7 @@ class Typer:
             self.err(tok, int(Te.NotCallable), 0, fty)
             return 0
         let ot = self.strip_refs(t, self.value(t, g, a, o, -1))
-        if t.kind[ot] == int(Ty.Error) || t.kind[ot] == int(Ty.Object):
+        if t.kind[ot] == int(Ty.Error) or t.kind[ot] == int(Ty.Object):
             self.args_untyped(t, g, a, n)
             return 0
         if t.kind[ot] != int(Ty.Named):
@@ -880,16 +880,16 @@ class Typer:
             return 0
         let m = self.find_member(g, a, t.a[ot], tok, int(Sk.Method))
         if m < 0:
-            /#/ `obj.assign("field", v)` is part of every class
+            # `obj.assign("field", v)` is part of every class
             if tok_is(a, tok, "assign"):
                 let nm = a.child[n]
                 let fr = -1
-                if nm >= 0 && a.next[nm] >= 0 && a.kind[nm] == int(Nk.Str):
+                if nm >= 0 and a.next[nm] >= 0 and a.kind[nm] == int(Nk.Str):
                     let s0 = a.toks.start[a.tok[nm]] + 1
                     let e0 = a.toks.end[a.tok[nm]] - 1
                     let h0 = g.span_hash(a, s0, e0)
                     for i in 0..g.n:
-                        if g.info[i] == t.a[ot] && g.kind[i] == int(Sk.Field) && g.ty[i] >= 0 && g.same_span(i, a, s0, e0, h0):
+                        if g.info[i] == t.a[ot] and g.kind[i] == int(Sk.Field) and g.ty[i] >= 0 and g.same_span(i, a, s0, e0, h0):
                             fr = i
                 if fr >= 0:
                     self.value(t, g, a, nm, -1)
@@ -898,7 +898,7 @@ class Typer:
                     self.args_untyped(t, g, a, n)
                 return t.simple(int(Ty.Void))
             let f = self.find_member(g, a, t.a[ot], tok, int(Sk.Field))
-            if f >= 0 && g.ty[f] >= 0 && t.kind[g.ty[f]] == int(Ty.Fn):
+            if f >= 0 and g.ty[f] >= 0 and t.kind[g.ty[f]] == int(Ty.Fn):
                 self.reset_binds()
                 return self.check_args(t, g, a, n, g.ty[f], 0, tok)
             self.err(tok, int(Te.MethodNotFound), 0, ot)
@@ -911,116 +911,116 @@ class Typer:
         self.set(callee, g.ty[m])
         return self.check_args(t, g, a, n, g.ty[m], 1, tok)
 
-    /#/ `len`, `sizeof`, the sized casts and the buffer intrinsics.
-    fn builtin_call(self, t: &Tys, g: &Syms, a: &Ast, n: int, tok: int) => int:
+    # `len`, `sizeof`, the sized casts and the buffer intrinsics.
+    def builtin_call(self, t: &Tys, g: &Syms, a: &Ast, n: int, tok: int) -> int:
         let first = a.child[n]
         if tok_is(a, tok, "len"):
             self.args_untyped(t, g, a, n)
             if first >= 0:
                 let lk = t.kind[self.strip_refs(t, self.node[first])]
-                if lk == int(Ty.Int) || lk == int(Ty.Float) || lk == int(Ty.Bool) || lk == int(Ty.Named):
+                if lk == int(Ty.Int) or lk == int(Ty.Float) or lk == int(Ty.Bool) or lk == int(Ty.Named):
                     self.err(tok, int(Te.InvalidOperation), 0, self.node[first])
-            return t.int_ty(8, true)
+            return t.int_ty(8, True)
         if tok_is(a, tok, "sizeof"):
-            return t.int_ty(8, true)
+            return t.int_ty(8, True)
         if tok_is(a, tok, "new_buf"):
-            if first >= 0 && a.kind[first] == int(Nk.TypeRef):
+            if first >= 0 and a.kind[first] == int(Nk.TypeRef):
                 let elem = self.rd.from_ref(t, a, first)
                 let count = a.next[first]
                 if count >= 0:
-                    self.expect(t, g, a, count, t.int_ty(8, true))
+                    self.expect(t, g, a, count, t.int_ty(8, True))
                 return t.buf_of(elem)
-            if first < 0 || a.kind[first] != int(Nk.Name):
+            if first < 0 or a.kind[first] != int(Nk.Name):
                 self.args_untyped(t, g, a, n)
                 return 0
             let elem = self.rd.named_ty(t, a, a.tok[first])
             let count = a.next[first]
             if count >= 0:
-                self.expect(t, g, a, count, t.int_ty(8, true))
+                self.expect(t, g, a, count, t.int_ty(8, True))
             return t.buf_of(elem)
         if tok_is(a, tok, "buf_resize"):
             let b = self.value(t, g, a, first, -1)
-            if first >= 0 && a.next[first] >= 0:
-                self.expect(t, g, a, a.next[first], t.int_ty(8, true))
+            if first >= 0 and a.next[first] >= 0:
+                self.expect(t, g, a, a.next[first], t.int_ty(8, True))
             return b
         if tok_is(a, tok, "buf_ptr"):
             self.args_untyped(t, g, a, n)
             return t.simple(int(Ty.Object))
-        /#/ raw memory and system calls, for the runtime that has no C library under it
-        if tok_is(a, tok, "peek8") || tok_is(a, tok, "peek64") || tok_is(a, tok, "syscall") || tok_is(a, tok, "call_addr"):
+        # raw memory and system calls, for the runtime that has no C library under it
+        if tok_is(a, tok, "peek8") or tok_is(a, tok, "peek64") or tok_is(a, tok, "syscall") or tok_is(a, tok, "call_addr"):
             self.args_untyped(t, g, a, n)
-            return t.int_ty(8, true)
-        /#/ a new string of n bytes of text (zero bytes, ended), and byte i of a string set
+            return t.int_ty(8, True)
+        # a new string of n bytes of text (zero bytes, ended), and byte i of a string set
         if tok_is(a, tok, "str_alloc"):
             self.args_untyped(t, g, a, n)
             return t.simple(int(Ty.Str))
         if tok_is(a, tok, "str_put"):
             self.args_untyped(t, g, a, n)
             return t.simple(int(Ty.Void))
-        if tok_is(a, tok, "poke8") || tok_is(a, tok, "poke64"):
+        if tok_is(a, tok, "poke8") or tok_is(a, tok, "poke64"):
             self.args_untyped(t, g, a, n)
             return t.simple(int(Ty.Void))
         if tok_is(a, tok, "subslice"):
             let b = self.strip_refs(t, self.value(t, g, a, first, -1))
             let c = a.next[first]
-            while c >= 0 && first >= 0:
-                self.value(t, g, a, c, t.int_ty(8, true))
+            while c >= 0 and first >= 0:
+                self.value(t, g, a, c, t.int_ty(8, True))
                 c = a.next[c]
-            if t.kind[b] == int(Ty.Buf) || t.kind[b] == int(Ty.Slice) || t.kind[b] == int(Ty.Array):
+            if t.kind[b] == int(Ty.Buf) or t.kind[b] == int(Ty.Slice) or t.kind[b] == int(Ty.Array):
                 return t.slice_of(t.a[b])
             return 0
-        if tok_is(a, tok, "wrapping_add") || tok_is(a, tok, "wrapping_sub") || tok_is(a, tok, "wrapping_mul"):
+        if tok_is(a, tok, "wrapping_add") or tok_is(a, tok, "wrapping_sub") or tok_is(a, tok, "wrapping_mul"):
             let l = self.value(t, g, a, first, -1)
-            if first >= 0 && a.next[first] >= 0:
+            if first >= 0 and a.next[first] >= 0:
                 self.expect(t, g, a, a.next[first], l)
             return l
-        if tok_is(a, tok, "range") || tok_is(a, tok, "nil"):
+        if tok_is(a, tok, "range") or tok_is(a, tok, "nil"):
             self.args_untyped(t, g, a, n)
             return 0
-        /#/ the casts: int(x), float(x), bool(x), u8(x), str(x) ...
+        # the casts: int(x), float(x), bool(x), u8(x), str(x) ...
         let to = self.rd.named_ty(t, a, tok)
         if first >= 0:
             let from = self.value(t, g, a, first, -1)
-            if !self.cast_ok(t, g, from, to):
+            if not self.cast_ok(t, g, from, to):
                 self.err(tok, int(Te.InvalidOperation), to, from)
         return to
 
-    /#/ ---- composite expressions -----------------------------------------------
+    # ---- composite expressions -----------------------------------------------
 
-    fn index(self, t: &Tys, g: &Syms, a: &Ast, n: int) => int:
+    def index(self, t: &Tys, g: &Syms, a: &Ast, n: int) -> int:
         let o = self.strip_refs(t, self.value(t, g, a, a.pa[n], -1))
         let i = a.pb[n]
         let k = t.kind[o]
-        let int_ty = t.int_ty(8, true)
-        if i >= 0 && a.kind[i] == int(Nk.Range):
+        let int_ty = t.int_ty(8, True)
+        if i >= 0 and a.kind[i] == int(Nk.Range):
             self.expr(t, g, a, i, -1)
             self.expect_index(t, g, a, a.pa[i])
             self.expect_index(t, g, a, a.pb[i])
-            if k == int(Ty.Buf) || k == int(Ty.Slice) || k == int(Ty.Array):
+            if k == int(Ty.Buf) or k == int(Ty.Slice) or k == int(Ty.Array):
                 if t.a[o] >= 0:
                     return t.slice_of(t.a[o])
             return 0
         self.expect_index(t, g, a, i)
         if t.is_error(o):
             return 0
-        if k == int(Ty.Array) || k == int(Ty.Slice) || (k == int(Ty.Buf) && t.a[o] >= 0):
+        if k == int(Ty.Array) or k == int(Ty.Slice) or (k == int(Ty.Buf) and t.a[o] >= 0):
             return t.a[o]
         if k == int(Ty.Str):
-            return t.int_ty(1, false)
-        if k == int(Ty.Object) || k == int(Ty.Buf):
+            return t.int_ty(1, False)
+        if k == int(Ty.Object) or k == int(Ty.Buf):
             return 0
         self.err(a.tok[n], int(Te.InvalidOperation), o, o)
         return 0
 
-    /#/ An index or a range bound is an integer of any width.
-    fn expect_index(self, t: &Tys, g: &Syms, a: &Ast, i: int) => void:
+    # An index or a range bound is an integer of any width.
+    def expect_index(self, t: &Tys, g: &Syms, a: &Ast, i: int) -> void:
         if i < 0:
             return
-        let ty = self.value(t, g, a, i, t.int_ty(8, true))
-        if !t.is_int(ty) && !t.is_error(ty):
-            self.err(a.tok[i], int(Te.Mismatch), t.int_ty(8, true), ty)
+        let ty = self.value(t, g, a, i, t.int_ty(8, True))
+        if not t.is_int(ty) and not t.is_error(ty):
+            self.err(a.tok[i], int(Te.Mismatch), t.int_ty(8, True), ty)
 
-    fn tuple(self, t: &Tys, g: &Syms, a: &Ast, n: int, want: int) => int:
+    def tuple(self, t: &Tys, g: &Syms, a: &Ast, n: int, want: int) -> int:
         let count = 0
         let c = a.child[n]
         while c >= 0:
@@ -1028,7 +1028,7 @@ class Typer:
             c = a.next[c]
         let items = new_buf(int, count + 1)
         let w = -1
-        if want >= 0 && t.kind[want] == int(Ty.Tuple) && t.count_of(want) == count:
+        if want >= 0 and t.kind[want] == int(Ty.Tuple) and t.count_of(want) == count:
             w = want
         let i = 0
         c = a.child[n]
@@ -1044,9 +1044,9 @@ class Typer:
             t.push_arg(items[k])
         return t.intern(int(Ty.Tuple), 0, count, 0, start)
 
-    fn array(self, t: &Tys, g: &Syms, a: &Ast, n: int, want: int) => int:
+    def array(self, t: &Tys, g: &Syms, a: &Ast, n: int, want: int) -> int:
         let elem = -1
-        if want >= 0 && (t.kind[want] == int(Ty.Array) || t.kind[want] == int(Ty.Slice)):
+        if want >= 0 and (t.kind[want] == int(Ty.Array) or t.kind[want] == int(Ty.Slice)):
             elem = t.a[want]
         let count = 0
         let c = a.child[n]
@@ -1058,17 +1058,17 @@ class Typer:
             count = count + 1
             c = a.next[c]
         if elem < 0:
-            /#/ nothing says what an empty array holds
+            # nothing says what an empty array holds
             self.err(a.tok[n], int(Te.UnknownType), 0, 0)
             return 0
         return t.array_of(elem, count)
 
-    fn struct_lit(self, t: &Tys, g: &Syms, a: &Ast, n: int) => int:
+    def struct_lit(self, t: &Tys, g: &Syms, a: &Ast, n: int) -> int:
         let tn = a.pa[n]
         let ci = -1
-        if tn >= 0 && a.kind[tn] == int(Nk.Name):
+        if tn >= 0 and a.kind[tn] == int(Nk.Name):
             let r = self.lookup(a, a.tok[tn])
-            if r >= 0 && self.rd.sc.loc.kind[r] == int(Sk.Class):
+            if r >= 0 and self.rd.sc.loc.kind[r] == int(Sk.Class):
                 ci = self.rd.sc.loc.info[r]
         if ci < 0:
             let f = a.child[n]
@@ -1087,7 +1087,7 @@ class Typer:
                 self.value(t, g, a, a.pa[f], -1)
             elif self.has_param(t, g.ty[fr]):
                 let x = self.value(t, g, a, a.pa[f], -1)
-                if !self.bind(t, g, g.ty[fr], x):
+                if not self.bind(t, g, g.ty[fr], x):
                     self.err(a.tok[f], int(Te.Mismatch), self.subst(t, g.ty[fr]), x)
             else:
                 self.expect(t, g, a, a.pa[f], g.ty[fr])
@@ -1097,46 +1097,43 @@ class Typer:
             return t.named(ci)
         let start = t.args_n
         for i in 0..params:
-            if i < 16 && self.binds[i] >= 0:
+            if i < 16 and self.binds[i] >= 0:
                 t.push_arg(self.binds[i])
             else:
                 t.push_arg(0)
         return t.intern(int(Ty.Named), ci, 0, params, start)
 
-    /#/ ---- functions and statements ----------------------------------------------
+    # ---- functions and statements ----------------------------------------------
 
-    /#/ Checks the body of function `f` and returns its type. `class_ty` is the class type of a
-    /#/ method (its `self`), -1 otherwise.
-    /#/ `#name` after a signature names a function that takes the error: not the function itself,
-    /#/ and one parameter that is a class.
-    fn check_listeners(self, t: &Tys, a: &Ast, f: int) => void:
+    def check_listeners(self, t: &Tys, g: &Syms, a: &Ast, f: int, ret: int) -> void:
         let l = a.child[f]
         while l >= 0:
             if a.kind[l] == int(Nk.Listener):
-                let s = a.toks.start[a.tok[l]] + 1
-                let e = a.toks.end[a.tok[l]]
-                if a.pa[f] >= 0 && e - s == a.toks.end[a.pa[f]] - a.toks.start[a.pa[f]]:
-                    let same = true
-                    for q in 0..e - s:
-                        if a.byte_at(s + q) != a.byte_at(a.toks.start[a.pa[f]] + q):
-                            same = false
-                    if same:
-                        self.err(a.tok[l], int(Te.Mismatch), 0, 0)
-                        l = a.next[l]
-                        continue
-                let r = self.rd.sc.loc.find_span(a, s, e, 0)
-                if r >= 0 && self.rd.sc.loc.kind[r] == int(Sk.Fn):
-                    let sig = self.rd.sc.loc.ty[r]
-                    if sig >= 0 && t.kind[sig] == int(Ty.Fn):
-                        if t.count_of(sig) != 1 || t.kind[t.arg(sig, 0)] != int(Ty.Named):
-                            self.err(a.tok[l], int(Te.Mismatch), 0, 0)
+                let tok = a.tok[l]
+                let r = self.lookup(a, tok)
+                if r < 0 or self.rd.sc.loc.kind[r] != int(Sk.Fn):
+                    return
+                let decl = self.rd.sc.loc.tok[r]
+                let generic = self.rd.sc.loc.mod[r] == self.cur and decl >= 0 and a.toks.kind[decl + 1] == int(Tk.Lt)
+                if generic or (a.pa[f] >= 0 and same_tok(a, tok, a.pa[f])):
+                    self.err(tok, int(Te.Mismatch), 0, 0)
+                    return
+                let start = t.args_n
+                t.push_arg(t.named(self.error_class(g)))
+                let want = t.intern(int(Ty.Fn), 0, 1, ret, start)
+                let sig = self.rd.sc.loc.ty[r]
+                if sig != want:
+                    self.err(tok, int(Te.Mismatch), want, sig)
+                return
             l = a.next[l]
 
-    fn function(self, t: &Tys, g: &Syms, a: &Ast, f: int, class_ty: int) => int:
+    # Checks the body of function `f` and returns its type. `class_ty` is the class type of a
+    # method (its `self`), -1 otherwise.
+    def function(self, t: &Tys, g: &Syms, a: &Ast, f: int, class_ty: int) -> int:
         let fty = self.rd.fn_sig(t, a, f, class_ty)
         if a.pc[f] < 0:
             return fty
-        self.check_listeners(t, a, f)
+        self.check_listeners(t, g, a, f, t.c[fty])
         let saved_ret = self.ret
         let saved_loops = self.loops
         let saved_in = self.in_fn
@@ -1145,7 +1142,7 @@ class Typer:
         let i = 0
         let p = a.child[f]
         while p >= 0:
-            if a.kind[p] == int(Nk.Param) || a.kind[p] == int(Nk.SelfParam):
+            if a.kind[p] == int(Nk.Param) or a.kind[p] == int(Nk.SelfParam):
                 if i < t.count_of(fty):
                     self.declare_local(a, a.tok[p], int(Sk.Param), t.arg(fty, i))
                     self.node[p] = t.arg(fty, i)
@@ -1155,15 +1152,15 @@ class Typer:
         self.loops = 0
         self.in_fn = 1
         self.block(t, g, a, a.pc[f])
-        if class_ty >= 0 && t.kind[self.ret] != int(Ty.Void) && a.pc[f] >= 0:
+        if class_ty >= 0 and t.kind[self.ret] != int(Ty.Void) and a.pc[f] >= 0:
             let last = a.child[a.pc[f]]
             let tail = -1
             while last >= 0:
                 tail = last
                 last = a.next[last]
-            if tail >= 0 && a.kind[tail] == int(Nk.ExprStmt) && a.pa[tail] >= 0:
+            if tail >= 0 and a.kind[tail] == int(Nk.ExprStmt) and a.pa[tail] >= 0:
                 let x = self.node[a.pa[tail]]
-                if !self.fits(t, g, x, self.ret):
+                if not self.fits(t, g, x, self.ret):
                     self.err(a.tok[tail], int(Te.Mismatch), self.ret, x)
         self.pop(mark)
         self.ret = saved_ret
@@ -1171,7 +1168,7 @@ class Typer:
         self.in_fn = saved_in
         return fty
 
-    fn block(self, t: &Tys, g: &Syms, a: &Ast, b: int) => void:
+    def block(self, t: &Tys, g: &Syms, a: &Ast, b: int) -> void:
         if b < 0:
             return
         let mark = self.rd.sc.loc.n
@@ -1181,56 +1178,56 @@ class Typer:
             c = a.next[c]
         self.pop(mark)
 
-    /#/ A pattern that matches every value: a binder, `_`, or a tuple or struct of such.
-    fn irrefutable(self, a: &Ast, p: int) => bool:
+    # A pattern that matches every value: a binder, `_`, or a tuple or struct of such.
+    def irrefutable(self, a: &Ast, p: int) -> bool:
         if p < 0:
-            return false
+            return False
         let k = a.kind[p]
         if k == int(Nk.Name):
             let r = self.lookup(a, a.tok[p])
-            return tok_is(a, a.tok[p], "_") || r < 0 || self.rd.sc.loc.kind[r] == int(Sk.Local) || self.rd.sc.loc.kind[r] == int(Sk.Param)
+            return tok_is(a, a.tok[p], "_") or r < 0 or self.rd.sc.loc.kind[r] == int(Sk.Local) or self.rd.sc.loc.kind[r] == int(Sk.Param)
         if k == int(Nk.Tuple):
             let c = a.child[p]
             while c >= 0:
-                if !self.irrefutable(a, c):
-                    return false
+                if not self.irrefutable(a, c):
+                    return False
                 c = a.next[c]
-            return true
+            return True
         if k == int(Nk.StructLit):
             let f = a.child[p]
             while f >= 0:
-                if !self.irrefutable(a, a.pa[f]):
-                    return false
+                if not self.irrefutable(a, a.pa[f]):
+                    return False
                 f = a.next[f]
-            return true
-        return false
+            return True
+        return False
 
-    /#/ The builtin class `Error`, -1 when the table has none.
-    fn error_class(self, g: &Syms) => int:
+    # The builtin class `Error`, -1 when the table has none.
+    def error_class(self, g: &Syms) -> int:
         for i in 0..g.n:
-            if g.kind[i] == int(Sk.Class) && g.mod[i] == -1 && g.size[i] == 5 && g.pool[g.off[i]] == 'E' && g.pool[g.off[i] + 4] == 'r':
+            if g.kind[i] == int(Sk.Class) and g.mod[i] == -1 and g.size[i] == 5 and g.pool[g.off[i]] == 'E' and g.pool[g.off[i] + 4] == 'r':
                 return g.info[i]
         return -1
 
-    fn cond(self, t: &Tys, g: &Syms, a: &Ast, c: int) => void:
+    def cond(self, t: &Tys, g: &Syms, a: &Ast, c: int) -> void:
         if c < 0:
             return
         self.expect(t, g, a, c, t.simple(int(Ty.Bool)))
 
-    fn stmt(self, t: &Tys, g: &Syms, a: &Ast, n: int) => void:
+    def stmt(self, t: &Tys, g: &Syms, a: &Ast, n: int) -> void:
         let k = a.kind[n]
         if k == int(Nk.Let):
             self.let_stmt(t, g, a, n)
         elif k == int(Nk.Assign):
             let tt = self.expr(t, g, a, a.pa[n], -1)
             let lhs = a.pa[n]
-            if a.kind[lhs] == int(Nk.Unary) && a.pc[lhs] == int(Tk.Star) && a.pa[lhs] >= 0:
-                /#/ a store through `&T` (not `&mut T`)
+            if a.kind[lhs] == int(Nk.Unary) and a.pc[lhs] == int(Tk.Star) and a.pa[lhs] >= 0:
+                # a store through `&T` (not `&mut T`)
                 let rt = self.node[a.pa[lhs]]
-                if t.kind[rt] == int(Ty.Ref) && t.b[rt] == 0:
+                if t.kind[rt] == int(Ty.Ref) and t.b[rt] == 0:
                     self.err(a.tok[n], int(Te.InvalidOperation), 0, rt)
-            elif a.kind[lhs] == int(Nk.Index) && a.pa[lhs] >= 0 && t.kind[self.node[a.pa[lhs]]] == int(Ty.Array) && t.is_resource(tt):
-                /#/ an element that must be released cannot be overwritten in place
+            elif a.kind[lhs] == int(Nk.Index) and a.pa[lhs] >= 0 and t.kind[self.node[a.pa[lhs]]] == int(Ty.Array) and t.is_resource(tt):
+                # an element that must be released cannot be overwritten in place
                 self.err(a.tok[n], int(Te.InvalidOperation), 0, tt)
             if t.is_error(tt):
                 self.value(t, g, a, a.pb[n], -1)
@@ -1242,16 +1239,16 @@ class Typer:
             let x = self.expr(t, g, a, a.pa[n], -1)
             let er = self.error_class(g)
             let ok = t.is_error(x)
-            if t.kind[x] == int(Ty.Named) && er >= 0 && self.inherits(g, t.a[x], er):
-                ok = true
+            if t.kind[x] == int(Ty.Named) and er >= 0 and self.inherits(g, t.a[x], er):
+                ok = True
             if t.kind[x] == int(Ty.Object):
-                ok = true
-            if !ok:
+                ok = True
+            if not ok:
                 self.err(a.tok[n], int(Te.Mismatch), 0, x)
         elif k == int(Nk.Clean):
-            /#/ `clean out` is gone: a resource is released with `rm`
+            # `clean out` is gone: a resource is released with `del`
             self.err(a.tok[n], int(Te.InvalidType), 0, 0)
-        elif k == int(Nk.ExprStmt) || k == int(Nk.Rm):
+        elif k == int(Nk.ExprStmt) or k == int(Nk.Rm):
             self.expr(t, g, a, a.pa[n], -1)
             let extra = a.child[n]
             while extra >= 0:
@@ -1260,7 +1257,7 @@ class Typer:
         elif k == int(Nk.Mv):
             let ty = self.expr(t, g, a, a.pa[n], -1)
             self.node[n] = ty
-            if a.pc[n] == 1 && t.kind[ty] == int(Ty.Buf):
+            if a.pc[n] == 1 and t.kind[ty] == int(Ty.Buf):
                 self.err(a.tok[a.pa[n]], int(Te.InvalidOperation), ty, ty)
             if a.pb[n] >= 0:
                 self.declare_local(a, a.pb[n], int(Sk.Local), ty)
@@ -1292,7 +1289,7 @@ class Typer:
                 self.declare_local(a, a.pa[n], int(Sk.Fn), sig)
             self.function(t, g, a, n, -1)
 
-    fn let_stmt(self, t: &Tys, g: &Syms, a: &Ast, n: int) => void:
+    def let_stmt(self, t: &Tys, g: &Syms, a: &Ast, n: int) -> void:
         let ty = -1
         if a.pb[n] >= 0:
             ty = self.rd.from_ref(t, a, a.pb[n])
@@ -1304,10 +1301,10 @@ class Typer:
         if ty < 0:
             ty = 0
         let init = a.pc[n]
-        if init >= 0 && a.kind[init] == int(Nk.Index) && a.pb[init] >= 0 && a.kind[a.pb[init]] == int(Nk.Range):
-            /#/ a view of a buffer lives only as long as the statement that makes it
+        if init >= 0 and a.kind[init] == int(Nk.Index) and a.pb[init] >= 0 and a.kind[a.pb[init]] == int(Nk.Range):
+            # a view of a buffer lives only as long as the statement that makes it
             self.err(a.tok[n], int(Te.InvalidType), 0, ty)
-        /#/ the type of the variable a `let` declares is recorded on the statement
+        # the type of the variable a `let` declares is recorded on the statement
         self.node[n] = ty
         if a.pa[n] < 0:
             return
@@ -1321,7 +1318,7 @@ class Typer:
             if s >= 0:
                 self.rd.sc.loc.ty[s] = ty
 
-    fn return_stmt(self, t: &Tys, g: &Syms, a: &Ast, n: int) => void:
+    def return_stmt(self, t: &Tys, g: &Syms, a: &Ast, n: int) -> void:
         if self.in_fn == 0:
             return
         let v = a.pa[n]
@@ -1329,39 +1326,39 @@ class Typer:
         if v >= 0:
             if t.kind[self.ret] == int(Ty.Void):
                 let x = self.expr(t, g, a, v, -1)
-                if !t.is_error(x):
+                if not t.is_error(x):
                     self.err(a.tok[n], int(Te.Mismatch), void_ty, x)
             else:
                 self.expect(t, g, a, v, self.ret)
-        elif t.kind[self.ret] != int(Ty.Void) && !t.is_error(self.ret):
+        elif t.kind[self.ret] != int(Ty.Void) and not t.is_error(self.ret):
             self.err(a.tok[n], int(Te.Mismatch), self.ret, void_ty)
 
-    fn for_stmt(self, t: &Tys, g: &Syms, a: &Ast, n: int) => void:
+    def for_stmt(self, t: &Tys, g: &Syms, a: &Ast, n: int) -> void:
         let it = a.pb[n]
         let elem = 0
-        if it >= 0 && a.kind[it] == int(Nk.Range):
+        if it >= 0 and a.kind[it] == int(Nk.Range):
             let l = a.pa[it]
             let r = a.pb[it]
             let lt = 0
             let rt = 0
-            if self.is_flex(a, l) && !self.is_flex(a, r):
+            if self.is_flex(a, l) and not self.is_flex(a, r):
                 rt = self.value(t, g, a, r, -1)
                 lt = self.value(t, g, a, l, rt)
             else:
                 lt = self.value(t, g, a, l, -1)
                 rt = self.value(t, g, a, r, lt)
-            if !t.is_int(lt) && !t.is_error(lt):
-                self.err(a.tok[l], int(Te.Mismatch), t.int_ty(8, true), lt)
-            if !t.is_int(rt) && !t.is_error(rt):
-                self.err(a.tok[r], int(Te.Mismatch), t.int_ty(8, true), rt)
+            if not t.is_int(lt) and not t.is_error(lt):
+                self.err(a.tok[l], int(Te.Mismatch), t.int_ty(8, True), lt)
+            if not t.is_int(rt) and not t.is_error(rt):
+                self.err(a.tok[r], int(Te.Mismatch), t.int_ty(8, True), rt)
             let j = self.join(t, g, lt, rt)
-            if j >= 0 && t.is_int(lt) && t.is_int(rt):
+            if j >= 0 and t.is_int(lt) and t.is_int(rt):
                 elem = j
             elif t.is_int(lt):
                 elem = lt
             self.set(it, 0)
-        elif it >= 0 && a.kind[it] == int(Nk.Call) && a.pa[it] >= 0 && a.kind[a.pa[it]] == int(Nk.Name) && tok_is(a, a.tok[a.pa[it]], "range") && a.child[it] >= 0 && (a.next[a.child[it]] < 0 || a.next[a.next[a.child[it]]] < 0):
-            /#/ `range(a, b)` and `range(b)` count like `a..b`
+        elif it >= 0 and a.kind[it] == int(Nk.Call) and a.pa[it] >= 0 and a.kind[a.pa[it]] == int(Nk.Name) and tok_is(a, a.tok[a.pa[it]], "range") and a.child[it] >= 0 and (a.next[a.child[it]] < 0 or a.next[a.next[a.child[it]]] < 0):
+            # `range(a, b)` and `range(b)` count like `a..b`
             let c0 = a.child[it]
             let l = c0
             let r = a.next[c0]
@@ -1372,12 +1369,12 @@ class Typer:
             let lt = rt
             if l >= 0:
                 lt = self.value(t, g, a, l, rt)
-            if !t.is_int(lt) && !t.is_error(lt):
-                self.err(a.tok[c0], int(Te.Mismatch), t.int_ty(8, true), lt)
-            if !t.is_int(rt) && !t.is_error(rt):
-                self.err(a.tok[r], int(Te.Mismatch), t.int_ty(8, true), rt)
+            if not t.is_int(lt) and not t.is_error(lt):
+                self.err(a.tok[c0], int(Te.Mismatch), t.int_ty(8, True), lt)
+            if not t.is_int(rt) and not t.is_error(rt):
+                self.err(a.tok[r], int(Te.Mismatch), t.int_ty(8, True), rt)
             let j = self.join(t, g, lt, rt)
-            if j >= 0 && t.is_int(lt) && t.is_int(rt):
+            if j >= 0 and t.is_int(lt) and t.is_int(rt):
                 elem = j
             elif t.is_int(rt):
                 elem = rt
@@ -1385,12 +1382,12 @@ class Typer:
         else:
             let ct = self.strip_refs(t, self.value(t, g, a, it, -1))
             let k = t.kind[ct]
-            if k == int(Ty.Array) || k == int(Ty.Slice) || (k == int(Ty.Buf) && t.a[ct] >= 0):
+            if k == int(Ty.Array) or k == int(Ty.Slice) or (k == int(Ty.Buf) and t.a[ct] >= 0):
                 elem = t.a[ct]
-            elif k == int(Ty.Tuple) && t.count_of(ct) > 0:
+            elif k == int(Ty.Tuple) and t.count_of(ct) > 0:
                 elem = t.arg(ct, 0)
             elif k == int(Ty.Str):
-                elem = t.int_ty(1, false)
+                elem = t.int_ty(1, False)
             elif k != int(Ty.Error):
                 self.err(a.tok[it], int(Te.InvalidType), 0, ct)
         self.loops = self.loops + 1
@@ -1406,15 +1403,15 @@ class Typer:
         self.pop(mark)
         self.loops = self.loops - 1
 
-    fn match_stmt(self, t: &Tys, g: &Syms, a: &Ast, n: int) => void:
+    def match_stmt(self, t: &Tys, g: &Syms, a: &Ast, n: int) -> void:
         let st = self.expr(t, g, a, a.pa[n], -1)
         let arm = a.child[n]
         let first = -1
-        /#/ covered[0..16) the variants matched; 16: how many; 17: bits for `true` (1) and `false` (2); 18: a catch-all
+        # covered[0..16) the variants matched; 16: how many; 17: bits for `true` (1) and `false` (2); 18: a catch-all
         let covered = new_buf(int, 19)
         let sc = self.strip_refs(t, st)
         let en = -1
-        if t.kind[sc] == int(Ty.Named) && g.kind[t.a[sc]] == int(Sk.Enum):
+        if t.kind[sc] == int(Ty.Named) and g.kind[t.a[sc]] == int(Sk.Enum):
             en = t.a[sc]
         while arm >= 0:
             let mark = self.rd.sc.loc.n
@@ -1422,7 +1419,7 @@ class Typer:
             if a.pc[arm] >= 0:
                 self.cond(t, g, a, a.pc[arm])
             else:
-                /#/ an arm with a guard may not match, so it covers nothing
+                # an arm with a guard may not match, so it covers nothing
                 self.cover(t, g, a, en, a.pa[arm], &covered)
             if a.pb[arm] >= 0:
                 let c = a.child[a.pb[arm]]
@@ -1430,45 +1427,45 @@ class Typer:
                 while c >= 0:
                     self.stmt(t, g, a, c)
                     c = a.next[c]
-                /#/ arms that are a bare value must agree on its type
-                if only >= 0 && a.next[only] < 0 && a.kind[only] == int(Nk.ExprStmt) && a.pa[only] >= 0:
+                # arms that are a bare value must agree on its type
+                if only >= 0 and a.next[only] < 0 and a.kind[only] == int(Nk.ExprStmt) and a.pa[only] >= 0:
                     let x = self.node[a.pa[only]]
-                    if x >= 0 && t.kind[x] != int(Ty.Void) && !t.is_error(x):
+                    if x >= 0 and t.kind[x] != int(Ty.Void) and not t.is_error(x):
                         if first < 0:
                             first = x
-                        elif !self.fits(t, g, x, first) && !self.fits(t, g, first, x):
+                        elif not self.fits(t, g, x, first) and not self.fits(t, g, first, x):
                             self.err(a.tok[only], int(Te.Mismatch), first, x)
             self.pop(mark)
             arm = a.next[arm]
         let seen = covered[16]
         let truth = covered[17]
-        if covered[18] != 0 || a.child[n] < 0:
+        if covered[18] != 0 or a.child[n] < 0:
             return
         let total = 0
         if en >= 0:
             for i in 0..g.n:
-                if g.info[i] == en && g.kind[i] == int(Sk.Variant):
+                if g.info[i] == en and g.kind[i] == int(Sk.Variant):
                     total = total + 1
             if seen >= total:
                 return
-        elif t.kind[sc] == int(Ty.Bool) && truth == 3:
+        elif t.kind[sc] == int(Ty.Bool) and truth == 3:
             return
         elif t.is_error(sc):
             return
         self.err(a.tok[n], int(Te.NonExhaustive), 0, st)
 
-    /#/ What the pattern `p` of an unguarded arm covers, recorded in `cov` (see `match_stmt`);
-    /#/ every alternative of an or-pattern counts.
-    fn cover(self, t: &Tys, g: &Syms, a: &Ast, en: int, p: int, cov: &buf<int>) => void:
+    # What the pattern `p` of an unguarded arm covers, recorded in `cov` (see `match_stmt`);
+    # every alternative of an or-pattern counts.
+    def cover(self, t: &Tys, g: &Syms, a: &Ast, en: int, p: int, cov: &buf<int>) -> void:
         if p < 0:
             return
-        if a.kind[p] == int(Nk.Binary) && a.pc[p] == int(Tk.Pipe):
+        if a.kind[p] == int(Nk.Binary) and a.pc[p] == int(Tk.Pipe):
             self.cover(t, g, a, en, a.pa[p], cov)
             self.cover(t, g, a, en, a.pb[p], cov)
         elif self.irrefutable(a, p):
             cov[18] = 1
         elif a.kind[p] == int(Nk.Bool):
-            if tok_is(a, a.tok[p], "true"):
+            if tok_is(a, a.tok[p], "True"):
                 cov[17] = cov[17] | 1
             else:
                 cov[17] = cov[17] | 2
@@ -1476,31 +1473,31 @@ class Typer:
             let v = p
             if a.kind[p] == int(Nk.Call):
                 v = a.pa[p]
-            if v >= 0 && a.kind[v] == int(Nk.Member):
+            if v >= 0 and a.kind[v] == int(Nk.Member):
                 let vr = member_of(g, a, en, a.tok[v], int(Sk.Variant))
-                let dup = false
+                let dup = False
                 for i in 0..cov[16]:
                     if cov[i] == vr:
-                        dup = true
-                if vr >= 0 && !dup && cov[16] < 16:
+                        dup = True
+                if vr >= 0 and not dup and cov[16] < 16:
                     cov[cov[16]] = vr
                     cov[16] = cov[16] + 1
 
-    /#/ A pattern of type `st`: names bind, `E.V(p, ...)` binds the payload, anything else is
-    /#/ a value of that type.
-    fn pattern(self, t: &Tys, g: &Syms, a: &Ast, p: int, st0: int) => void:
+    # A pattern of type `st`: names bind, `E.V(p, ...)` binds the payload, anything else is
+    # a value of that type.
+    def pattern(self, t: &Tys, g: &Syms, a: &Ast, p: int, st0: int) -> void:
         if p < 0:
             return
         let k = a.kind[p]
-        /#/ a variant pattern looks through a reference to the enum it matches
+        # a variant pattern looks through a reference to the enum it matches
         let st = st0
-        if k == int(Nk.Call) || k == int(Nk.Member):
+        if k == int(Nk.Call) or k == int(Nk.Member):
             st = self.strip_refs(t, st0)
         if k == int(Nk.Name):
             if tok_is(a, a.tok[p], "_"):
                 return
             let r = self.lookup(a, a.tok[p])
-            if r >= 0 && self.rd.sc.loc.kind[r] != int(Sk.Local) && self.rd.sc.loc.kind[r] != int(Sk.Param):
+            if r >= 0 and self.rd.sc.loc.kind[r] != int(Sk.Local) and self.rd.sc.loc.kind[r] != int(Sk.Param):
                 self.expect(t, g, a, p, st)
             else:
                 self.declare_local(a, a.tok[p], int(Sk.Local), st)
@@ -1508,68 +1505,68 @@ class Typer:
         elif k == int(Nk.Call):
             let callee = a.pa[p]
             let vt = 0
-            if callee >= 0 && a.kind[callee] == int(Nk.Member):
+            if callee >= 0 and a.kind[callee] == int(Nk.Member):
                 vt = self.expr(t, g, a, callee, -1)
             let i = 0
             let c = a.child[p]
             while c >= 0:
                 let pt = 0
-                if t.kind[vt] == int(Ty.Fn) && i < t.count_of(vt):
+                if t.kind[vt] == int(Ty.Fn) and i < t.count_of(vt):
                     pt = t.arg(vt, i)
                 self.pattern(t, g, a, c, pt)
                 i = i + 1
                 c = a.next[c]
             if t.kind[vt] == int(Ty.Fn):
                 let e = t.c[vt]
-                if !self.fits(t, g, e, st):
+                if not self.fits(t, g, e, st):
                     self.err(a.tok[p], int(Te.Mismatch), st, e)
             self.set(p, st)
         elif k == int(Nk.Tuple):
-            if t.kind[st] != int(Ty.Tuple) && !t.is_error(st):
+            if t.kind[st] != int(Ty.Tuple) and not t.is_error(st):
                 self.err(a.tok[p], int(Te.Mismatch), st, st)
             let i = 0
             let c = a.child[p]
             while c >= 0:
                 let pt = 0
-                if t.kind[st] == int(Ty.Tuple) && i < t.count_of(st):
+                if t.kind[st] == int(Ty.Tuple) and i < t.count_of(st):
                     pt = t.arg(st, i)
                 self.pattern(t, g, a, c, pt)
                 i = i + 1
                 c = a.next[c]
-        elif k == int(Nk.Binary) && a.pc[p] == int(Tk.Pipe):
-            /#/ `A(n) | B(n)`: the second alternative's names must have the types the first gave
+        elif k == int(Nk.Binary) and a.pc[p] == int(Tk.Pipe):
+            # `A(n) | B(n)`: the second alternative's names must have the types the first gave
             let mark = self.rd.sc.loc.n
             self.pattern(t, g, a, a.pa[p], st0)
             let mid = self.rd.sc.loc.n
             self.pattern(t, g, a, a.pb[p], st0)
             for r in mid..self.rd.sc.loc.n:
                 for j in mark..mid:
-                    if self.rd.sc.loc.hash[r] == self.rd.sc.loc.hash[j] && self.rd.sc.loc.size[r] == self.rd.sc.loc.size[j] && self.rd.sc.loc.ty[r] != self.rd.sc.loc.ty[j] && self.rd.sc.loc.kind[j] == int(Sk.Local):
+                    if self.rd.sc.loc.hash[r] == self.rd.sc.loc.hash[j] and self.rd.sc.loc.size[r] == self.rd.sc.loc.size[j] and self.rd.sc.loc.ty[r] != self.rd.sc.loc.ty[j] and self.rd.sc.loc.kind[j] == int(Sk.Local):
                         self.err(a.tok[p], int(Te.Mismatch), self.rd.sc.loc.ty[j], self.rd.sc.loc.ty[r])
             self.rd.sc.loc.truncate(mid)
             self.set(p, st0)
         elif k == int(Nk.StructLit):
             let tn = a.pa[p]
             let ci = -1
-            if tn >= 0 && a.kind[tn] == int(Nk.Name):
+            if tn >= 0 and a.kind[tn] == int(Nk.Name):
                 let r = self.lookup(a, a.tok[tn])
-                if r >= 0 && self.rd.sc.loc.kind[r] == int(Sk.Class):
+                if r >= 0 and self.rd.sc.loc.kind[r] == int(Sk.Class):
                     ci = self.rd.sc.loc.info[r]
             let f = a.child[p]
             while f >= 0:
                 let ft = 0
                 if ci >= 0:
                     let fr = self.find_member(g, a, ci, a.tok[f], int(Sk.Field))
-                    if fr >= 0 && g.ty[fr] >= 0:
+                    if fr >= 0 and g.ty[fr] >= 0:
                         ft = g.ty[fr]
                 self.pattern(t, g, a, a.pa[f], ft)
                 f = a.next[f]
         else:
             self.expect(t, g, a, p, st)
 
-    /#/ ---- a module ---------------------------------------------------------------
+    # ---- a module ---------------------------------------------------------------
 
-    fn class_decl(self, t: &Tys, g: &Syms, a: &Ast, cl: int) => void:
+    def class_decl(self, t: &Tys, g: &Syms, a: &Ast, cl: int) -> void:
         let ci = g.find_in_module(a, a.pa[cl], self.cur)
         if ci < 0:
             return
@@ -1583,7 +1580,7 @@ class Typer:
             f = a.next[f]
         self.pop(mark)
 
-    fn module(self, t: &Tys, g: &Syms, a: &Ast) => void:
+    def module(self, t: &Tys, g: &Syms, a: &Ast) -> void:
         let it = a.child[a.root]
         while it >= 0:
             if a.kind[it] == int(Nk.Let):
@@ -1596,12 +1593,12 @@ class Typer:
                 self.function(t, g, a, it, -1)
             elif k == int(Nk.Class):
                 self.class_decl(t, g, a, it)
-            elif k != int(Nk.Let) && k != int(Nk.Use) && k != int(Nk.Enum) && k != int(Nk.TypeAlias):
+            elif k != int(Nk.Let) and k != int(Nk.Use) and k != int(Nk.Enum) and k != int(Nk.TypeAlias):
                 self.stmt(t, g, a, it)
             it = a.next[it]
 
-/#/ The value of character literal token `tok` (`'a'`, `'\n'`, a UTF-8 character).
-fn char_value(a: &Ast, tok: int) => int:
+# The value of character literal token `tok` (`'a'`, `'\n'`, a UTF-8 character).
+def char_value(a: &Ast, tok: int) -> int:
     let s = a.toks.start[tok] + 1
     let e = a.toks.end[tok] - 1
     if s >= e:
@@ -1632,15 +1629,15 @@ fn char_value(a: &Ast, tok: int) => int:
         v = v * 64 + a.byte_at(s + i) % 64
     return v
 
-fn new_typer(a: &Ast, g: &Syms, m: int) => Typer:
+def new_typer(a: &Ast, g: &Syms, m: int) -> Typer:
     let nodes: buf<int> = new_buf(int, a.count + 1)
     for i in 0..a.count + 1:
         nodes[i] = -1
     return Typer { rd: Reader { sc: scope_of(a, g, m) }, diags: new_tdiags(), node: nodes, ret: 0, loops: 0, self_class: -1, in_fn: 0, binds: new_buf(int, 16), cur: m }
 
-/#/ Types module `m` (tree `a`) of `g`. `declare_types` must have run on it and on the modules
-/#/ it imports from. The findings are in the result's `diags`.
-fn check_types(t: &Tys, g: &Syms, a: &Ast, m: int) => Typer:
+# Types module `m` (tree `a`) of `g`. `declare_types` must have run on it and on the modules
+# it imports from. The findings are in the result's `diags`.
+def check_types(t: &Tys, g: &Syms, a: &Ast, m: int) -> Typer:
     let r = new_typer(a, g, m)
     r.module(t, g, a)
     return r

@@ -1,8 +1,8 @@
-/#/ Which machine the code is made for. `--target=<arch>-<os>` names it; the default is the machine the
-/#/ compiler runs on, x86-64 Linux, the only one there is so far. Everything that depends on the
-/#/ target asks here: `gen_function` picks the code generator, and the pieces still to be made per
-/#/ target (the runtime's system calls in `rt/src/min.cf`, the object and executable format in `elf.cf`
-/#/ and `ld/`) are listed in docs/explanation/ir-lowering-design.md.
+# Which machine the code is made for. `--target=<arch>-<os>` names it; the default is the machine the
+# compiler runs on, x86-64 Linux, the only one there is so far. Everything that depends on the
+# target asks here: `gen_function` picks the code generator, and the pieces still to be made per
+# target (the runtime's system calls in `rt/src/min.cf`, the object and executable format in `elf.cf`
+# and `ld/`) are listed in docs/explanation/ir-lowering-design.md.
 use * in txt
 use * in gen
 use * in fun
@@ -23,116 +23,116 @@ use * in elf
 use * in coff
 use * in stub
 
-/#/ Set by `--sandbox`: the code is made for the sandbox (`Asm.sbx`): all memory through the linear memory.
-let target_sandbox = false
+# Set by `--sandbox`: the code is made for the sandbox (`Asm.sbx`): all memory through the linear memory.
+let target_sandbox = False
 
-fn set_sandbox(on: bool) => void:
+def set_sandbox(on: bool) -> void:
     target_sandbox = on
 
-/#/ The architectures and systems a target name may use.
-fn arch_x86_64() => int:
+# The architectures and systems a target name may use.
+def arch_x86_64() -> int:
     return 0
 
-fn arch_aarch64() => int:
+def arch_aarch64() -> int:
     return 1
 
-fn arch_riscv64() => int:
+def arch_riscv64() -> int:
     return 2
 
-fn os_linux() => int:
+def os_linux() -> int:
     return 0
 
-fn os_windows() => int:
+def os_windows() -> int:
     return 1
 
 let target_arch = 0
 let target_os = 0
 
-/#/ Does the text begin with `p`?
-fn has_prefix(t: &Txt, p: &str) => bool:
+# Does the text begin with `p`?
+def has_prefix(t: &Txt, p: &str) -> bool:
     if t.n < len(p):
-        return false
+        return False
     for i in 0..len(p):
         if t.b[i] != ch(p, i):
-            return false
-    return true
+            return False
+    return True
 
-/#/ The names accepted by `--target=`, for the error message.
-fn target_names() => str:
+# The names accepted by `--target=`, for the error message.
+def target_names() -> str:
     return "x86_64-linux, aarch64-linux, riscv64-linux, riscv64-linux-rva22, riscv64-linux-rva23, x86_64-windows, x86_64-linux-ms"
 
-/#/ Chooses the target by its name; 0 when it was set, 1 when the name is unknown, 2 when it is known
-/#/ but there is no code generator for it yet (none now: both known ones have one).
-fn set_target(name: &Txt) => int:
-    /#/ products stepped along loops, constants threaded into flag tests; riscv64 also steps addresses (it has no scaled index)
+# Chooses the target by its name; 0 when it was set, 1 when the name is unknown, 2 when it is known
+# but there is no code generator for it yet (none now: both known ones have one).
+def set_target(name: &Txt) -> int:
+    # products stepped along loops, constants threaded into flag tests; riscv64 also steps addresses (it has no scaled index)
     set_strength(5)
-    if name.is("x86_64-linux") || name.is("x86_64"):
+    if name.is("x86_64-linux") or name.is("x86_64"):
         target_arch = arch_x86_64()
         target_os = os_linux()
-        set_win64(false)
-        set_vector_loops(true)
+        set_win64(False)
+        set_vector_loops(True)
         return 0
-    if name.is("x86_64-windows") || name.is("x86_64-windows-gnu"):
+    if name.is("x86_64-windows") or name.is("x86_64-windows-gnu"):
         target_arch = arch_x86_64()
         target_os = os_windows()
-        set_win64(true)
-        set_vector_loops(true)
+        set_win64(True)
+        set_vector_loops(True)
         return 0
-    /#/ the Win64 convention in an ELF object: what the tests link against gcc's `__attribute__((ms_abi))` functions
+    # the Win64 convention in an ELF object: what the tests link against gcc's `__attribute__((ms_abi))` functions
     if name.is("x86_64-linux-ms"):
         target_arch = arch_x86_64()
         target_os = os_linux()
-        set_win64(true)
-        set_vector_loops(true)
+        set_win64(True)
+        set_vector_loops(True)
         return 0
-    if name.is("aarch64-linux") || name.is("aarch64"):
+    if name.is("aarch64-linux") or name.is("aarch64"):
         target_arch = arch_aarch64()
         target_os = os_linux()
-        set_win64(false)
-        /#/ fixed 4-byte instructions: every function starts on one
+        set_win64(False)
+        # fixed 4-byte instructions: every function starts on one
         fn_align_at_least(4)
-        set_vector_loops(true)
+        set_vector_loops(True)
         return 0
-    if name.is("riscv64-linux") || name.is("riscv64"):
+    if name.is("riscv64-linux") or name.is("riscv64"):
         target_arch = arch_riscv64()
         target_os = os_linux()
-        set_win64(false)
-        /#/ fixed 4-byte instructions (no compressed ones): every function starts on one
+        set_win64(False)
+        # fixed 4-byte instructions (no compressed ones): every function starts on one
         fn_align_at_least(4)
-        set_vector_loops(false)
+        set_vector_loops(False)
         rv_ext = 0
-        /#/ no scaled index in an address: step pointers and products along the loops
+        # no scaled index in an address: step pointers and products along the loops
         set_strength(7)
         return 0
-    /#/ RISC-V with extensions: rva22 is the profile with Zba and Zbb (the 64-bit Linux application processors of 2022 have them),
-    /#/ rva23 adds the vector extension
-    if name.is("riscv64-linux-rva22") || name.is("riscv64-linux-rva23"):
+    # RISC-V with extensions: rva22 is the profile with Zba and Zbb (the 64-bit Linux application processors of 2022 have them),
+    # rva23 adds the vector extension
+    if name.is("riscv64-linux-rva22") or name.is("riscv64-linux-rva23"):
         target_arch = arch_riscv64()
         target_os = os_linux()
-        set_win64(false)
+        set_win64(False)
         fn_align_at_least(4)
         rv_ext = 3
-        set_vector_loops(false)
+        set_vector_loops(False)
         if name.is("riscv64-linux-rva23"):
             rv_ext = 7
-            set_vector_loops(true)
-            set_vector_wide(true)
+            set_vector_loops(True)
+            set_vector_wide(True)
         set_strength(7)
         return 0
     return 1
 
-/#/ The code of function `f` for the target; false when it could not be made.
-fn gen_function(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
+# The code of function `f` for the target; false when it could not be made.
+def gen_function(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
     if target_arch == arch_x86_64():
         return g_gen_fun(g, f, rs, sy)
     if target_arch == arch_aarch64():
         return ga_gen_fun(g, f, rs, sy)
     if target_arch == arch_riscv64():
         return gr_gen_fun(g, f, rs, sy)
-    return false
+    return False
 
-/#/ The object file for the target.
-fn target_object(g: &Gen) => Txt:
+# The object file for the target.
+def target_object(g: &Gen) -> Txt:
     if target_arch == arch_aarch64():
         if g.a.acc.sbx:
             let bad = sbx_verify_a64(&g.a.c, g.a.c.n, -1)
@@ -151,37 +151,37 @@ fn target_object(g: &Gen) => Txt:
         return write_coff(&g.o, &g.a)
     return g_elf(g)
 
-/#/ The C library a `--static` program gets for the target: `rt/src/min.cf`, which every system shares,
-/#/ with the system's part (`rt/src/os_*.cf`) in two places: after min.cf's state variables and at the end.
-fn min_rt_text() => str:
-    if target_arch == arch_x86_64() && target_os == os_linux():
+# The C library a `--static` program gets for the target: `rt/src/min.cf`, which every system shares,
+# with the system's part (`rt/src/os_*.cf`) in two places: after min.cf's state variables and at the end.
+def min_rt_text() -> str:
+    if target_arch == arch_x86_64() and target_os == os_linux():
         return min_rt_common_a() + min_rt_os_linux_x86_64_a() + min_rt_common_b() + min_rt_os_linux_x86_64_b()
     return min_rt_common_a() + min_rt_os_linux_aarch64_a() + min_rt_common_b() + min_rt_os_linux_aarch64_b()
 
-/#/ The machine code of `cf_syscall` for the target (the table is `ld/src/stub.cf`, which the linker uses too).
-fn tg_syscall_stub() => buf<int>:
-    if tg_win64() && target_arch == arch_x86_64():
+# The machine code of `cf_syscall` for the target (the table is `ld/src/stub.cf`, which the linker uses too).
+def tg_syscall_stub() -> buf<int>:
+    if tg_win64() and target_arch == arch_x86_64():
         return syscall_stub_for(10)
     return syscall_stub_for(target_arch)
 
-/#/ Is the name at `at` in `names` (NUL-ended) the text `w`?
-fn tg_name_is(names: &Txt, at: int, w: &str) => bool:
+# Is the name at `at` in `names` (NUL-ended) the text `w`?
+def tg_name_is(names: &Txt, at: int, w: &str) -> bool:
     for q in 0..len(w):
         if names.b[at + q] != ch(w, q):
-            return false
+            return False
     return names.b[at + len(w)] == 0
 
-/#/ The undefined symbol `cf_syscall` of the object `o`, -1 when it has none.
-fn undef_syscall(o: &Obj) => int:
+# The undefined symbol `cf_syscall` of the object `o`, -1 when it has none.
+def undef_syscall(o: &Obj) -> int:
     for k in 0..o.ns:
-        if o.s_def[k] < 0 && tg_name_is(&o.names, o.s_name[k], "cf_syscall"):
+        if o.s_def[k] < 0 and tg_name_is(&o.names, o.s_name[k], "cf_syscall"):
             return k
     return 0 - 1
 
-/#/ With `--pic`: when the object calls `cf_syscall` and does not define it, defines it (hidden) from the
-/#/ target's stub.
-fn g_add_syscall_stub(g: &Gen) => void:
-    if !elf_hide:
+# With `--pic`: when the object calls `cf_syscall` and does not define it, defines it (hidden) from the
+# target's stub.
+def g_add_syscall_stub(g: &Gen) -> void:
+    if not elf_hide:
         return
     let found = undef_syscall(&g.o)
     if found < 0:

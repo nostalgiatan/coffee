@@ -6,6 +6,21 @@ This is **not** CoffeeScript (`*.coffee`). Scope name is `source.coffee-lang` so
 
 `.cf` / `.cfc` may already be claimed by ColdFusion extensions. If highlighting looks wrong, disable that extension or in the status bar set the language mode to **Coffee**.
 
+## Check highlighting
+
+```coffee
+#word is a comment
+def on_error(err: Error) -> bool:
+    return False
+
+@catch(on_error)
+def valid(n: int) -> bool:
+    /* Check the input */
+    return not n == 0 and n != 2 or False
+```
+
+The handler name should be highlighted as a function. The comparison `!=` is one token. In a `.cfc` file, try `c def puts(s: string) -> int(4)+:`. Toggle line and block comments to insert `#` and `/* ... */`. TextMate highlights syntax only. It does not check whether a handler is defined.
+
 ## Install (local, unpublished)
 
 From this repo:

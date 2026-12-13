@@ -24,7 +24,7 @@ def esc(s):
 
 
 lines = ['use * in types_probe', 'use printf, fflush, putchar in libc of c', '',
-         'fn report(t: &Tys, a: &Ast, g: &Syms, m: int, file: int) => int:',
+         'def report(t: &Tys, a: &Ast, g: &Syms, m: int, file: int) -> int:',
          '    let r = check_types(t, g, a, m)',
          '    for i in 0..r.diags.n:',
          '        printf("%d code=%d line=%d name=", file, te_number(r.diags.code[i]), a.toks.line[r.diags.tok[i]])',
@@ -40,7 +40,7 @@ lines = ['use * in types_probe', 'use printf, fflush, putchar in libc of c', '',
          '        putchar(10)',
          '    printf("%d stats visited=%d untyped=%d\\n", file, r.visited(a), r.untyped(a))',
          '    fflush(0)',
-         '    return r.diags.n', '', 'fn main() => int:', '    let g = new_globals()', '    let t = new_tys()', '    let bad = 0']
+         '    return r.diags.n', '', 'def main() -> int:', '    let g = new_globals()', '    let t = new_tys()', '    let bad = 0']
 for i, f in enumerate(files):
     lines.append('    let a%d = parse("%s")' % (i, esc(open(f, encoding='utf8').read())))
 for i, f in enumerate(modules):

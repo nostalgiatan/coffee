@@ -1,4 +1,4 @@
-/#/ x86-64: the vector loop (`VLoop`) as SSE2.
+# x86-64: the vector loop (`VLoop`) as SSE2.
 use * in gen
 use * in asm
 use * in gen_x86_regs
@@ -9,22 +9,22 @@ use * in gen_dbg
 use * in elf
 use * in dbgtype
 
-/#/ The vector loop `i`: while a whole vector of elements is left (`i0 + W <= n`), it computes `W` elements
-/#/ at once and steps `W`; its value is where it stopped, from where the scalar loop that follows goes on.
-/#/ The arguments are the start and the end, the base address of each buffer, the loop invariants (kept
-/#/ in xmm8..), then the program (see `vectorize`): a postfix list of loads, invariants, operations and
-/#/ stores. It writes rax, rcx, rdx, rsi, rdi, r8..r11 and every xmm register, like a call.
-fn g_gen_vloop(g: &Gen, f: &Fun, i: int) => void:
+# The vector loop `i`: while a whole vector of elements is left (`i0 + W <= n`), it computes `W` elements
+# at once and steps `W`; its value is where it stopped, from where the scalar loop that follows goes on.
+# The arguments are the start and the end, the base address of each buffer, the loop invariants (kept
+# in xmm8..), then the program (see `vectorize`): a postfix list of loads, invariants, operations and
+# stores. It writes rax, rcx, rdx, rsi, rdi, r8..r11 and every xmm register, like a call.
+def g_gen_vloop(g: &Gen, f: &Fun, i: int) -> void:
     let base = f.a[i]
     let lane = f.c[i] & 15
-    /#/ a reduction: 0 none, else 1 +, 2 -, 3 ^, 4 |, 5 &; the accumulator is in the slot that is the first operand
+    # a reduction: 0 none, else 1 +, 2 -, 3 ^, 4 |, 5 &; the accumulator is in the slot that is the first operand
     let rk = f.c[i] >> 4
     let np = f.aux[i] & 255
     let ni = (f.aux[i] >> 8) & 255
     let plen = f.aux[i] >> 16
     if g.a.acc.sbx:
-        /#/ the scalar loop does it all
-        /#/ (with a reduction the slot is the first operand and still holds the accumulator)
+        # the scalar loop does it all
+        # (with a reduction the slot is the first operand and still holds the accumulator)
         let k0 = 0
         if rk > 0:
             k0 = 1
@@ -33,51 +33,51 @@ fn g_gen_vloop(g: &Gen, f: &Fun, i: int) => void:
         return
     let eb = 4
     let w = 4
-    let fl = true
-    let dbl = false
+    let fl = True
+    let dbl = False
     if lane == 1:
         eb = 8
         w = 2
-        dbl = true
+        dbl = True
     elif lane == 2:
         eb = 1
         w = 16
-        fl = false
+        fl = False
     elif lane == 3:
         eb = 2
         w = 8
-        fl = false
+        fl = False
     elif lane == 4:
-        fl = false
+        fl = False
     elif lane == 5:
         eb = 8
         w = 2
-        fl = false
+        fl = False
     let nops = 2 + np + ni
     if rk > 0:
         nops = nops + 1
     for k in 0..nops:
         g_ld(g, 0, f, f.pool[base + k])
         g.a.push(0)
-    /#/ the invariants, from the last
+    # the invariants, from the last
     for q in 0..ni:
         let j = ni - 1 - q
         g.a.pop(0)
         if eb == 4:
-            g.a.extend(0, 0, 4, false)
+            g.a.extend(0, 0, 4, False)
             g.a.mov_ri(2, 4294967297)
             g.a.imul_rr(0, 2)
         elif eb == 2:
-            g.a.extend(0, 0, 2, false)
+            g.a.extend(0, 0, 2, False)
             g.a.mov_ri(2, 281479271743489)
             g.a.imul_rr(0, 2)
         elif eb == 1:
-            g.a.extend(0, 0, 1, false)
+            g.a.extend(0, 0, 1, False)
             g.a.mov_ri(2, 72340172838076673)
             g.a.imul_rr(0, 2)
-        g.a.movq_x(8 + j, 0, false)
+        g.a.movq_x(8 + j, 0, False)
         g.a.splat_q(8 + j)
-    /#/ the buffers: rdx, rsi, r8, r9, r10, r11, rdi
+    # the buffers: rdx, rsi, r8, r9, r10, r11, rdi
     let preg = g_vl_reg(g, 0)
     for q in 0..np:
         let k = np - 1 - q
@@ -85,10 +85,10 @@ fn g_gen_vloop(g: &Gen, f: &Fun, i: int) => void:
     g.a.pop(1)
     g.a.pop(0)
     if rk == 5:
-        g.a.vec_op(true, 118, 7, 7)
+        g.a.vec_op(True, 118, 7, 7)
     elif rk > 0:
         g.a.xorps(7, 7)
-    /#/ two vectors a round while two are left, then one at a time
+    # two vectors a round while two are left, then one at a time
     g.a.add_ri(1, 1 - 2 * w)
     let top2 = g.a.new_label()
     let done2 = g.a.new_label()
@@ -113,10 +113,10 @@ fn g_gen_vloop(g: &Gen, f: &Fun, i: int) => void:
     g.a.jcc(12, top)
     g.a.bind(done)
     if rk > 0:
-        /#/ the two halves of the accumulator together, then with the value in the slot, which gets the result
+        # the two halves of the accumulator together, then with the value in the slot, which gets the result
         g.a.pop(2)
         g.a.movaps(0, 7)
-        g.a.vec_op(true, 109, 0, 0)
+        g.a.vec_op(True, 109, 0, 0)
         let cop = 212
         if rk == 3:
             cop = 239
@@ -124,8 +124,8 @@ fn g_gen_vloop(g: &Gen, f: &Fun, i: int) => void:
             cop = 235
         elif rk == 5:
             cop = 219
-        g.a.vec_op(true, cop, 7, 0)
-        g.a.movq_r(1, 7, false)
+        g.a.vec_op(True, cop, 7, 0)
+        g.a.movq_r(1, 7, False)
         g.a.load(6, 2, 0, 8)
         if rk == 3:
             g.a.xor_rr(6, 1)
@@ -138,9 +138,9 @@ fn g_gen_vloop(g: &Gen, f: &Fun, i: int) => void:
         g.a.store(2, 0, 6, 8)
     g_st(g, i, 0)
 
-/#/ The program of a vector loop for the vector at the index in rax plus `disp` bytes.
-fn g_vl_body(g: &Gen, f: &Fun, pbase: int, plen: int, eb: int, lane: int, fl: bool, dbl: bool, disp: int, rk: int) => void:
-    /#/ `inv[k]` is the invariant a stack slot stands for (it is copied only when something writes to the slot)
+# The program of a vector loop for the vector at the index in rax plus `disp` bytes.
+def g_vl_body(g: &Gen, f: &Fun, pbase: int, plen: int, eb: int, lane: int, fl: bool, dbl: bool, disp: int, rk: int) -> void:
+    # `inv[k]` is the invariant a stack slot stands for (it is copied only when something writes to the slot)
     let inv: buf<int> = new_buf(int, plen + 2)
     let sp = 0
     for q in 0..plen:
@@ -169,7 +169,7 @@ fn g_vl_body(g: &Gen, f: &Fun, pbase: int, plen: int, eb: int, lane: int, fl: bo
             g.a.vstore(g_vl_reg(g, arg), 0, eb, sp - 1, disp)
             sp = sp - 1
     if rk > 0:
-        /#/ the value of the round goes into the accumulator, xmm7
+        # the value of the round goes into the accumulator, xmm7
         if inv[sp - 1] >= 0:
             g.a.movaps(sp - 1, 8 + inv[sp - 1])
         let opc = 212
@@ -181,10 +181,10 @@ fn g_vl_body(g: &Gen, f: &Fun, pbase: int, plen: int, eb: int, lane: int, fl: bo
             opc = 235
         elif rk == 5:
             opc = 219
-        g.a.vec_op(true, opc, 7, sp - 1)
+        g.a.vec_op(True, opc, 7, sp - 1)
 
-/#/ The register of buffer `k` of a vector loop.
-fn g_vl_reg(g: &Gen, k: int) => int:
+# The register of buffer `k` of a vector loop.
+def g_vl_reg(g: &Gen, k: int) -> int:
     if k == 0:
         return 2
     if k == 1:
@@ -199,8 +199,8 @@ fn g_vl_reg(g: &Gen, k: int) => int:
         return 11
     return 7
 
-/#/ `x[a] = x[a] op x[b]` for the vector operation `op` (add 0, sub 1, mul 2, div 3, and 4, or 5, xor 6).
-fn g_vl_bin(g: &Gen, op: int, lane: int, fl: bool, dbl: bool, a: int, b: int) => void:
+# `x[a] = x[a] op x[b]` for the vector operation `op` (add 0, sub 1, mul 2, div 3, and 4, or 5, xor 6).
+def g_vl_bin(g: &Gen, op: int, lane: int, fl: bool, dbl: bool, a: int, b: int) -> void:
     if fl:
         let opc = 88
         if op == 1:
@@ -228,4 +228,4 @@ fn g_vl_bin(g: &Gen, op: int, lane: int, fl: bool, dbl: bool, a: int, b: int) =>
             opc = 251
     else:
         opc = 213
-    g.a.vec_op(true, opc, a, b)
+    g.a.vec_op(True, opc, a, b)

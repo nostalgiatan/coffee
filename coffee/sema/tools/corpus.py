@@ -21,7 +21,7 @@ def esc(s):
     return s.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t')
 
 
-lines = ['use * in sema_probe', '', 'fn report(a: &Ast, g: &Syms, m: int, file: int) => int:',
+lines = ['use * in sema_probe', '', 'def report(a: &Ast, g: &Syms, m: int, file: int) -> int:',
          '    let r = check(a, g, m)',
          '    for i in 0..r.diags.n:',
          '        let w = 0',
@@ -32,7 +32,7 @@ lines = ['use * in sema_probe', '', 'fn report(a: &Ast, g: &Syms, m: int, file: 
          '            putchar(a.byte_at(k))',
          '        putchar(10)',
          '    fflush(0)',
-         '    return r.diags.errors()', '', 'fn main() => int:', '    let g = new_globals()', '    let bad = 0']
+         '    return r.diags.errors()', '', 'def main() -> int:', '    let g = new_globals()', '    let bad = 0']
 for i, f in enumerate(files):
     lines.append('    let a%d = parse("%s")' % (i, esc(open(f, encoding='utf8').read())))
 for i, f in enumerate(modules):

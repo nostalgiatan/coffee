@@ -1,8 +1,8 @@
-/#/ The representations an IR value can have: what the storage table of coffee/types calls
-/#/ the value of a type. A closed set, so the IR never parses a type name.
-/#/
-/#/ 0 is `void` (no value), 1..7 are the scalars, and a number from 8 up is an aggregate
-/#/ `{r1, r2, ...}` of other representations (tuples, and the `{ptr, i64}` of `buf<T>`).
+# The representations an IR value can have: what the storage table of coffee/types calls
+# the value of a type. A closed set, so the IR never parses a type name.
+#
+# 0 is `void` (no value), 1..7 are the scalars, and a number from 8 up is an aggregate
+# `{r1, r2, ...}` of other representations (tuples, and the `{ptr, i64}` of `buf<T>`).
 
 enum Rp:
     Void
@@ -14,10 +14,10 @@ enum Rp:
     F64
     Ptr
 
-fn rp_first_agg() => int:
+def rp_first_agg() -> int:
     return 8
 
-fn rp_bits(r: int) => int:
+def rp_bits(r: int) -> int:
     if r == int(Rp.I8):
         return 8
     if r == int(Rp.I16):
@@ -28,13 +28,13 @@ fn rp_bits(r: int) => int:
         return 64
     return 0
 
-fn rp_is_int(r: int) => bool:
-    return r >= int(Rp.I8) && r <= int(Rp.I64)
+def rp_is_int(r: int) -> bool:
+    return r >= int(Rp.I8) and r <= int(Rp.I64)
 
-fn rp_is_float(r: int) => bool:
-    return r == int(Rp.F32) || r == int(Rp.F64)
+def rp_is_float(r: int) -> bool:
+    return r == int(Rp.F32) or r == int(Rp.F64)
 
-/#/ Aggregate representations are shared: equal element lists, equal id.
+# Aggregate representations are shared: equal element lists, equal id.
 class Reps:
     start: buf<int>
     count: buf<int>
@@ -42,18 +42,18 @@ class Reps:
     pool_n: int
     n: int
 
-    fn find(self, items: &buf<int>, k: int) => int:
+    def find(self, items: &buf<int>, k: int) -> int:
         for r in 0..self.n:
             if self.count[r] == k:
-                let same = true
+                let same = True
                 for i in 0..k:
                     if self.pool[self.start[r] + i] != items[i]:
-                        same = false
+                        same = False
                 if same:
                     return r + rp_first_agg()
         return -1
 
-    fn agg(self, items: &buf<int>, k: int) => int:
+    def agg(self, items: &buf<int>, k: int) -> int:
         let f = self.find(items, k)
         if f >= 0:
             return f
@@ -70,25 +70,25 @@ class Reps:
         self.n = self.n + 1
         return self.n - 1 + rp_first_agg()
 
-    fn elem(self, r: int, i: int) => int:
+    def elem(self, r: int, i: int) -> int:
         return self.pool[self.start[r - rp_first_agg()] + i]
 
-    fn elems(self, r: int) => int:
+    def elems(self, r: int) -> int:
         return self.count[r - rp_first_agg()]
 
-fn new_reps() => Reps:
+def new_reps() -> Reps:
     return Reps { start: new_buf(int, 8), count: new_buf(int, 8), pool: new_buf(int, 16), pool_n: 0, n: 0 }
 
-/#/ The memory layout of a representation: size, alignment, offset of an element.
-/#/ Bytes of a value of representation `r` in memory.
-fn rsize(rs: &Reps, r: int) => int:
+# The memory layout of a representation: size, alignment, offset of an element.
+# Bytes of a value of representation `r` in memory.
+def rsize(rs: &Reps, r: int) -> int:
     if r == int(Rp.Void):
         return 0
     if r == int(Rp.I8):
         return 1
     if r == int(Rp.I16):
         return 2
-    if r == int(Rp.I32) || r == int(Rp.F32):
+    if r == int(Rp.I32) or r == int(Rp.F32):
         return 4
     if r < rp_first_agg():
         return 8
@@ -102,7 +102,7 @@ fn rsize(rs: &Reps, r: int) => int:
             al = ea
     return (off + al - 1) // al * al
 
-fn ralign(rs: &Reps, r: int) => int:
+def ralign(rs: &Reps, r: int) -> int:
     if r < rp_first_agg():
         let s = rsize(rs, r)
         if s == 0:
@@ -115,8 +115,8 @@ fn ralign(rs: &Reps, r: int) => int:
             al = ea
     return al
 
-/#/ Offset of element `idx` of aggregate `r`.
-fn elem_off(rs: &Reps, r: int, idx: int) => int:
+# Offset of element `idx` of aggregate `r`.
+def elem_off(rs: &Reps, r: int, idx: int) -> int:
     let off = 0
     for i in 0..idx + 1:
         let e = rs.elem(r, i)

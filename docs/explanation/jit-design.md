@@ -87,7 +87,7 @@ JIT 只需要 IR 核心、opt、gen、asm 和一个加载器,约 180 KB;带上�
 
 ## 阶段
 
-1. **格式(已完成)。** `coffee/ir/src/cir.cf`:`write_cir(lw) => Txt` 和 `read_cir(bytes) => Module`,单元测试做往返:前端产出 → 写 → 读 → 生成,与直接生成的机器码逐字节相同。
+1. **格式(已完成)。** `coffee/ir/src/cir.cf`:`write_cir(lw) -> Txt` 和 `read_cir(bytes) -> Module`,单元测试做往返:前端产出 → 写 → 读 → 生成,与直接生成的机器码逐字节相同。
 2. **出口(已完成,`ir/src/image.cf`)。** `Gen.image()` 和重定位表导出,测试与 `write_elf` 的内容一致。
 3. **加载器与入口。** `coffee/jit/`:`cfjit file.cir args`,先用 `mmap` 加 `mprotect` 直接跑 `compat` 里的程序,用输出和退出码对照普通构建。
 4. **tea。** `tea jit file.cf`:调度 `coffee2 --emit-cir`、缓存、`cfjit`。
@@ -118,14 +118,14 @@ JIT 只需要 IR 核心、opt、gen、asm 和一个加载器,约 180 KB;带上�
 目标读者主要是别的语言的宿主(Python、Rust、Go、Lua、Java 等),Coffee 自己用它的机会小。所以接口取最窄的形状:一个 C ABI 的库,只有整数和指针,没有回调类型、没有结构体、没有异常。
 
 - **宿主函数**:`cfjit_register(ctx, 名字, 函数指针)`。函数按 C 的调用约定,宿主语言的 FFI 回调(ctypes 的 `CFUNCTYPE`、cgo 的导出函数、Rust 的 `extern "C"`)都可以直接给。模块里用 `.cfc` 声明、`use ... of c` 导入,和调用 libc 的写法一样。
-- **从宿主调模块**:`cfjit_sym` 返回 `c fn` 的地址,宿主用自己的 FFI 当 C 函数调用。没有 `cfjit_call(名字, 参数...)` 这种万能调用:各语言的 FFI 已经会做,在这边做一遍只会固定一种参数形状。
+- **从宿主调模块**:`cfjit_sym` 返回 `c def` 的地址,宿主用自己的 FFI 当 C 函数调用。没有 `cfjit_call(名字, 参数...)` 这种万能调用:各语言的 FFI 已经会做,在这边做一遍只会固定一种参数形状。
 - **载入**:字节来自内存,宿主决定来源。
 - **替换**:粒度是模块。模块之间的调用都经过槽,所以替换一个模块只是新模块先链接好、再改写别的模块里指向旧模块的槽;模块内部的调用是直接的,换不了单个函数。旧模块保持映射,由宿主在确认没有线程在里面时 `cfjit_unload`。这是唯一能由库保证的安全点:库不知道宿主线程在哪。
-- **库的形式**:`libcfjit.so`(`--pic` 生成,不是 `c fn` 的符号都隐藏)和 `libcfjit.a`。没有 `main` 的库靠函数 `cf_init` 给模块级变量赋初值。
+- **库的形式**:`libcfjit.so`(`--pic` 生成,不是 `c def` 的符号都隐藏)和 `libcfjit.a`。没有 `main` 的库靠函数 `cf_init` 给模块级变量赋初值。
 
 ### 沙箱里的宿主调用
 
-沙箱代码不能随便调模块外的函数:沙箱里的指针是线性内存里的偏移,宿主函数拿到的却是真地址。放开的办法是登记:每个宿主函数带一个签名,沙箱调用它时经过一个跳板。命令行是 `cfjit prog.cir --sandbox --with=lib.cir --host=名字=签名`:`--with` 的模块里的 `c fn` 是宿主函数(原生代码,不在沙箱里),`--host` 把其中的一个提供给沙箱。沙箱模块像调 C 函数一样声明和使用它(`.cfc` 加 `use ... of c`);没有登记的名字仍然拒绝运行("calls 'x', which is not a host function")。
+沙箱代码不能随便调模块外的函数:沙箱里的指针是线性内存里的偏移,宿主函数拿到的却是真地址。放开的办法是登记:每个宿主函数带一个签名,沙箱调用它时经过一个跳板。命令行是 `cfjit prog.cir --sandbox --with=lib.cir --host=名字=签名`:`--with` 的模块里的 `c def` 是宿主函数(原生代码,不在沙箱里),`--host` 把其中的一个提供给沙箱。沙箱模块像调 C 函数一样声明和使用它(`.cfc` 加 `use ... of c`);没有登记的名字仍然拒绝运行("calls 'x', which is not a host function")。
 
 签名是参数的字母、冒号和结果的字母(`hostcall.cf`):
 

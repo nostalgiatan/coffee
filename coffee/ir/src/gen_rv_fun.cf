@@ -1,4 +1,4 @@
-/#/ riscv64: one function (prologue, blocks, epilogue), and the object file.
+# riscv64: one function (prologue, blocks, epilogue), and the object file.
 use * in gen
 use * in asm
 use * in asm_rv
@@ -15,11 +15,11 @@ use * in gen_dbg
 use * in elf
 use * in dbgtype
 
-/#/ Frees the frame and returns.
-fn gr_epilogue(g: &Gen) => void:
+# Frees the frame and returns.
+def gr_epilogue(g: &Gen) -> void:
     for k in 0..g.nsaved:
         if g.saved[k] >= 32:
-            rv_fldst(&g.a, true, g.saved[k] - 32, tr_fp(), 16 + g.rbase + 8 * k, 8)
+            rv_fldst(&g.a, True, g.saved[k] - 32, tr_fp(), 16 + g.rbase + 8 * k, 8)
         else:
             rv_ld(&g.a, g.saved[k], tr_fp(), 16 + g.rbase + 8 * k, 8)
     rv_ld(&g.a, tr_ra(), tr_fp(), 8, 8)
@@ -29,14 +29,14 @@ fn gr_epilogue(g: &Gen) => void:
     rv_addi(&g.a, 2, 2, g.frame)
     rv_ret(&g.a)
 
-/#/ Generates function `f`; returns false if something could not be translated. If a branch is out of reach (a conditional one
-/#/ reaches 4 KiB, a jump 1 MiB) the function is made again with the longer forms.
-fn gr_gen_fun(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
+# Generates function `f`; returns false if something could not be translated. If a branch is out of reach (a conditional one
+# reaches 4 KiB, a jump 1 MiB) the function is made again with the longer forms.
+def gr_gen_fun(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
     rv_far = 0
     rv_range_miss = 0
-    rv_err = false
+    rv_err = False
     let ok = gr_gen_fun1(g, f, rs, sy)
-    while !ok && g.err == 0 && rv_range_miss > rv_far:
+    while not ok and g.err == 0 and rv_range_miss > rv_far:
         g.a.c.n = g.a.fs
         g.a.nrl = g.a.rl0
         rv_far = rv_range_miss
@@ -45,7 +45,7 @@ fn gr_gen_fun(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
     rv_far = 0
     return ok
 
-fn gr_gen_fun1(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
+def gr_gen_fun1(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
     g.err = 0
     g.rbase = 0
     if f.ret >= rp_first_agg():
@@ -58,16 +58,16 @@ fn gr_gen_fun1(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
     if len(g.emit) < f.nb + 1:
         g.ord = new_buf(int, f.nb + 1)
         g.emit = new_buf(int, f.nb + 1)
-    /#/ the registers are given along the plain order, the code is written in the rotated one
-    block_order(f, &g.ord, false)
-    block_order(f, &g.emit, true)
+    # the registers are given along the plain order, the code is written in the rotated one
+    block_order(f, &g.ord, False)
+    block_order(f, &g.emit, True)
     g_count_uses(g, f)
     gr_alloc_regs(g, f, rs)
     gr_layout(g, f, rs)
     let start = g.a.pos()
     for b in 0..f.nb:
         g.a.new_label()
-    /#/ s0 = sp = the bottom of the frame, where the caller's s0 and ra are saved
+    # s0 = sp = the bottom of the frame, where the caller's s0 and ra are saved
     rv_addi(&g.a, 2, 2, 0 - g.frame)
     rv_st(&g.a, 2, 0, tr_fp(), 8)
     rv_st(&g.a, 2, 8, tr_ra(), 8)
@@ -80,16 +80,16 @@ fn gr_gen_fun1(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
         ci = 1
     for k in 0..g.nsaved:
         if g.saved[k] >= 32:
-            rv_fldst(&g.a, false, g.saved[k] - 32, tr_fp(), 16 + g.rbase + 8 * k, 8)
+            rv_fldst(&g.a, False, g.saved[k] - 32, tr_fp(), 16 + g.rbase + 8 * k, 8)
         else:
             rv_st(&g.a, tr_fp(), 16 + g.rbase + 8 * k, g.saved[k], 8)
-    /#/ the parameters of the entry block
+    # the parameters of the entry block
     let cx = 0
     let cs = 0
     let p = f.pfirst[0]
     while p >= 0:
         let r = f.rep[p]
-        if r >= rp_first_agg() || g_is_int_class(g, r):
+        if r >= rp_first_agg() or g_is_int_class(g, r):
             if ci < tr_nint_args():
                 if r >= rp_first_agg():
                     gr_copy_mem(g, gr_sb(g, p), g.voff[p], tr_int_arg(ci), 0, rsize(rs, r))
@@ -108,14 +108,14 @@ fn gr_gen_fun1(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
                 if g.xhome[p] >= 0:
                     rv_fmv_ff(&g.a, g.xhome[p], tr_float_arg(cx))
                 else:
-                    rv_fldst(&g.a, false, tr_float_arg(cx), gr_sb(g, p), g.voff[p], rsize_scalar(r))
+                    rv_fldst(&g.a, False, tr_float_arg(cx), gr_sb(g, p), g.voff[p], rsize_scalar(r))
                 cx = cx + 1
             else:
                 rv_ld(&g.a, tr_s1(), tr_fp(), g.frame + 8 * cs, 8)
                 gr_st(g, p, tr_s1())
                 cs = cs + 1
         p = f.nx[p]
-    /#/ the float constants used in loops, loaded once
+    # the float constants used in loops, loaded once
     for k in 0..g.nhc:
         let c = g.hc[k]
         if g.dv[g.did[c]] != c:
@@ -139,7 +139,7 @@ fn gr_gen_fun1(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
         g.a.bind(b)
         let i = f.bfirst[b]
         while i >= 0:
-            if f.ln[i] > 0 && f.ln[i] != last_ln:
+            if f.ln[i] > 0 and f.ln[i] != last_ln:
                 last_ln = f.ln[i]
                 if g.mk_n >= len(g.mk_l):
                     g.mk_l = buf_resize(g.mk_l, (g.mk_n + 1) * 2)
@@ -149,7 +149,7 @@ fn gr_gen_fun1(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
                 g.mk_ln[g.mk_n] = last_ln
                 g.mk_n = g.mk_n + 1
             let nxt = 0 - 1
-            if f.nx[i] < 0 && oi + 1 < f.nb:
+            if f.nx[i] < 0 and oi + 1 < f.nb:
                 nxt = g.emit[oi + 1]
             gr_gen_inst(g, f, rs, sy, i, nxt)
             i = f.nx[i]
@@ -159,7 +159,7 @@ fn gr_gen_fun1(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
         w.put_byte(f.nm[k])
     let sym = g.o.sym(&w)
     g.o.define(sym, start, g.a.pos() - start)
-    if ok && g.err == 0 && g.mk_n > 0:
+    if ok and g.err == 0 and g.mk_n > 0:
         if g.lf_n >= len(g.lf_sym):
             g.lf_sym = buf_resize(g.lf_sym, (g.lf_n + 1) * 2)
             g.lf_start = buf_resize(g.lf_start, (g.lf_n + 1) * 2)
@@ -175,10 +175,10 @@ fn gr_gen_fun1(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) => bool:
             g.lm_at[g.lm_n] = g.a.lab[g.mk_l[k]]
             g.lm_ln[g.lm_n] = g.mk_ln[k]
             g.lm_n = g.lm_n + 1
-    return ok && g.err == 0 && !rv_err
+    return ok and g.err == 0 and not rv_err
 
-/#/ The object file of riscv64 code: the ELF writer's, with the machine number of RISC-V (243) and the flags of the double-float ABI.
-fn gr_elf(g: &Gen) => Txt:
+# The object file of riscv64 code: the ELF writer's, with the machine number of RISC-V (243) and the flags of the double-float ABI.
+def gr_elf(g: &Gen) -> Txt:
     let t = g_elf(g)
     if t.n > 51:
         t.b[18] = 243

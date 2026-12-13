@@ -18,7 +18,7 @@ SCRIPT = Path(__file__).resolve()
 WORK = SCRIPT.parents[3] / "target" / "diff"
 OPS = {"+": operator.add, "-": operator.sub, "*": operator.mul}
 MODES = (("default", []), ("O0", ["-O0"]))
-INVALID = "fn main() => int:\n    return missing_value\n"
+INVALID = "def main() -> int:\n    return missing_value\n"
 
 
 def expression(rng):
@@ -67,7 +67,7 @@ def generate(seed, index):
     calls = " ".join(f"{{compute({start}, {n})}}" for start, n in inputs)
     source = f"""use write in libc of c
 
-fn compute(start: int, count: int) => int:
+def compute(start: int, count: int) -> int:
     let x = start
     let total = start
     {loop}
@@ -78,7 +78,7 @@ fn compute(start: int, count: int) => int:
         total = total + x * (i + 1)
 {step}    return total
 
-fn main() => int:
+def main() -> int:
     let result = f"{calls}\\n"
     write(1, result as object, len(result))
     return 0

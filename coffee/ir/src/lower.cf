@@ -1,15 +1,15 @@
-/#/ Lowering: the typed tree of a function to IR, in SSA, in one pass.
-/#/
-/#/ Variables are not slots: each assignment names a new value, and a read looks the value up
-/#/ where the variable was last written, adding block parameters where paths join (Braun et
-/#/ al., "Simple and Efficient Construction of SSA Form"). A block is *sealed* when all the
-/#/ edges into it exist; a read in an unsealed block makes a parameter that is filled in when
-/#/ the block is sealed. Edges are made without arguments and get them as parameters appear
-/#/ (`edge_push`); `simplify_params` removes the parameters that were one value all along.
-/#/
-/#/ What is lowered: scalars (`int`, `bool`, `float`, strings as pointers), locals, `if`/`elif`/
-/#/ `else`, `while`, `for` over a range, `break`/`continue`/`return`, calls of plain functions
-/#/ and C functions. Anything else sets `bad` and the function is not emitted.
+# Lowering: the typed tree of a function to IR, in SSA, in one pass.
+#
+# Variables are not slots: each assignment names a new value, and a read looks the value up
+# where the variable was last written, adding block parameters where paths join (Braun et
+# al., "Simple and Efficient Construction of SSA Form"). A block is *sealed* when all the
+# edges into it exist; a read in an unsealed block makes a parameter that is filled in when
+# the block is sealed. Edges are made without arguments and get them as parameters appear
+# (`edge_push`); `simplify_params` removes the parameters that were one value all along.
+#
+# What is lowered: scalars (`int`, `bool`, `float`, strings as pointers), locals, `if`/`elif`/
+# `else`, `while`, `for` over a range, `break`/`continue`/`return`, calls of plain functions
+# and C functions. Anything else sets `bad` and the function is not emitted.
 use * in perfscan
 use * in gen
 use * in print
@@ -18,8 +18,8 @@ use * in decimal
 use * in legalize
 use * in target
 
-/#/ The IR representation of a type; -1 when it has none yet.
-fn rep_of(t: &Tys, g: &Syms, x: int) => int:
+# The IR representation of a type; -1 when it has none yet.
+def rep_of(t: &Tys, g: &Syms, x: int) -> int:
     let k = t.kind[x]
     if k == int(Ty.Void):
         return int(Rp.Void)
@@ -41,9 +41,9 @@ fn rep_of(t: &Tys, g: &Syms, x: int) => int:
         if t.a[x] == 8:
             return int(Rp.F64)
         return -1
-    if k == int(Ty.Str) || k == int(Ty.Object) || k == int(Ty.Ref) || k == int(Ty.Fn):
+    if k == int(Ty.Str) or k == int(Ty.Object) or k == int(Ty.Ref) or k == int(Ty.Fn):
         return int(Rp.Ptr)
-    if k == int(Ty.Buf) && t.a[x] < 0:
+    if k == int(Ty.Buf) and t.a[x] < 0:
         return int(Rp.Ptr)
     if k == int(Ty.Array):
         return int(Rp.Ptr)
@@ -56,66 +56,66 @@ fn rep_of(t: &Tys, g: &Syms, x: int) => int:
             return int(Rp.I64)
     return -1
 
-/#/ A function of the program named like one the generated code calls in the C library would take
-/#/ its place; its symbol gets a suffix.
-fn keep_off_runtime(w: &Txt) => void:
+# A function of the program named like one the generated code calls in the C library would take
+# its place; its symbol gets a suffix.
+def keep_off_runtime(w: &Txt) -> void:
     let names = "malloc free calloc strlen strdup memcpy strcmp write exit open read close remove access chmod clock_gettime fork waitpid _exit execve fflush system memset memmove memcmp getenv atoi atof printf puts putchar fmod fmodf"
     let lo = 0
     for i in 0..len(names) + 1:
-        if i == len(names) || names[i] == ' ':
+        if i == len(names) or names[i] == ' ':
             if w.n == i - lo:
-                let same = true
+                let same = True
                 for k in 0..w.n:
                     if w.b[k] != names[lo + k]:
-                        same = false
+                        same = False
                 if same:
                     w.put("__cf")
                     return
             lo = i + 1
 
-/#/ Is `x` an integer type that is signed?
-fn is_signed(t: &Tys, x: int) => bool:
-    return t.kind[x] == int(Ty.Int) && t.b[x] == 1
+# Is `x` an integer type that is signed?
+def is_signed(t: &Tys, x: int) -> bool:
+    return t.kind[x] == int(Ty.Int) and t.b[x] == 1
 
-fn bytes_of_rep(r: int) => int:
+def bytes_of_rep(r: int) -> int:
     if r == int(Rp.I8):
         return 1
     if r == int(Rp.I16):
         return 2
-    if r == int(Rp.I32) || r == int(Rp.F32):
+    if r == int(Rp.I32) or r == int(Rp.F32):
         return 4
     return 8
 
-/#/ The bits of the float literal at `tok`, as a double or (`single`) as a float; -1 when
-/#/ the literal is not one this can convert exactly (more than 18 digits, an exponent out of range,
-/#/ and for a `float(4)` a long mantissa or a large exponent).
-fn float_bits(a: &Ast, tok: int, single: bool) => int:
+# The bits of the float literal at `tok`, as a double or (`single`) as a float; -1 when
+# the literal is not one this can convert exactly (more than 18 digits, an exponent out of range,
+# and for a `float(4)` a long mantissa or a large exponent).
+def float_bits(a: &Ast, tok: int, single: bool) -> int:
     let s = a.toks.start[tok]
     let e = a.toks.end[tok]
     let m = 0
     let digits = 0
     let scale = 0
-    let seen_dot = false
+    let seen_dot = False
     let k = s
     while k < e:
         let c = a.byte_at(k)
-        if c >= '0' && c <= '9':
+        if c >= '0' and c <= '9':
             m = m * 10 + (c - '0')
             if m > 0:
                 digits = digits + 1
             if seen_dot:
                 scale = scale - 1
         elif c == '.':
-            seen_dot = true
-        elif c == 'e' || c == 'E':
+            seen_dot = True
+        elif c == 'e' or c == 'E':
             break
         elif c != '_':
             return -1
         k = k + 1
     if k < e:
         k = k + 1
-        let neg = false
-        if k < e && (a.byte_at(k) == '-' || a.byte_at(k) == '+'):
+        let neg = False
+        if k < e and (a.byte_at(k) == '-' or a.byte_at(k) == '+'):
             neg = a.byte_at(k) == '-'
             k = k + 1
         let x = 0
@@ -125,14 +125,14 @@ fn float_bits(a: &Ast, tok: int, single: bool) => int:
         if neg:
             x = 0 - x
         scale = scale + x
-    while scale < 0 && m > 0 && m % 10 == 0:
+    while scale < 0 and m > 0 and m % 10 == 0:
         m = m // 10
         scale = scale + 1
     if digits > 18:
         return -1
     if m == 0:
         return 0
-    if m > 9007199254740992 || scale > 22 || scale < -22:
+    if m > 9007199254740992 or scale > 22 or scale < -22:
         if single:
             return -1
         return decimal_bits(m, scale)
@@ -159,95 +159,95 @@ fn float_bits(a: &Ast, tok: int, single: bool) => int:
         if frac >= 8388608:
             frac = 0
             ex = ex + 1
-        if ex < -126 || ex > 127:
+        if ex < -126 or ex > 127:
             return -1
         return ((ex + 127) << 23) | frac
-    if ex < -1022 || ex > 1023:
+    if ex < -1022 or ex > 1023:
         return -1
     let frac = int((v - 1.0) * 4503599627370496.0)
     return ((ex + 1023) << 52) | frac
 
-/#/ Does a value of type `x` own something that has to be released?
-fn needs_drop(t: &Tys, g: &Syms, x: int) => bool:
+# Does a value of type `x` own something that has to be released?
+def needs_drop(t: &Tys, g: &Syms, x: int) -> bool:
     let k = t.kind[x]
-    if k == int(Ty.Str) || k == int(Ty.Array):
-        return true
+    if k == int(Ty.Str) or k == int(Ty.Array):
+        return True
     if k == int(Ty.Buf):
         return t.a[x] >= 0
     if k == int(Ty.Tuple):
         for i in 0..t.count_of(x):
             if needs_drop(t, g, t.arg(x, i)):
-                return true
-        return false
+                return True
+        return False
     if k == int(Ty.Named):
         if g.kind[t.a[x]] == int(Sk.Enum):
             return has_payload(t, g, t.a[x])
         return g.kind[t.a[x]] == int(Sk.Class)
-    return false
+    return False
 
-/#/ Is `x` a class none of whose fields owns anything? Its drop is then only the free.
-fn class_plain(t: &Tys, g: &Syms, x: int) => bool:
+# Is `x` a class none of whose fields owns anything? Its drop is then only the free.
+def class_plain(t: &Tys, g: &Syms, x: int) -> bool:
     if g.kind[t.a[x]] != int(Sk.Class):
-        return false
+        return False
     let cur = t.a[x]
     let n = 0
-    while cur >= 0 && n < 8:
+    while cur >= 0 and n < 8:
         for i in 0..g.n:
-            if g.info[i] == cur && g.kind[i] == int(Sk.Field) && g.ty[i] >= 0:
+            if g.info[i] == cur and g.kind[i] == int(Sk.Field) and g.ty[i] >= 0:
                 if needs_drop(t, g, subst_env(t, g.ty[i], x)):
-                    return false
+                    return False
         n = n + 1
         let next = -1
         for i in 0..g.n:
-            if g.info[i] == cur && g.kind[i] == int(Sk.Parent):
+            if g.info[i] == cur and g.kind[i] == int(Sk.Parent):
                 next = g.find_class_row(i)
         cur = next
-    return true
+    return True
 
-/#/ Is a value of type `x` moved, not copied, when it is used as a value? (Arrays are
-/#/ copied: a copy is a new block.)
-fn is_moved(t: &Tys, g: &Syms, x: int) => bool:
-    return needs_drop(t, g, x) && t.kind[x] != int(Ty.Array)
+# Is a value of type `x` moved, not copied, when it is used as a value? (Arrays are
+# copied: a copy is a new block.)
+def is_moved(t: &Tys, g: &Syms, x: int) -> bool:
+    return needs_drop(t, g, x) and t.kind[x] != int(Ty.Array)
 
-/#/ The value of a hexadecimal digit, -1 for any other byte.
-fn hex_val(c: int) => int:
-    if c >= '0' && c <= '9':
+# The value of a hexadecimal digit, -1 for any other byte.
+def hex_val(c: int) -> int:
+    if c >= '0' and c <= '9':
         return c - '0'
-    if c >= 'a' && c <= 'f':
+    if c >= 'a' and c <= 'f':
         return c - 'a' + 10
-    if c >= 'A' && c <= 'F':
+    if c >= 'A' and c <= 'F':
         return c - 'A' + 10
     return 0 - 1
 
-/#/ `--emit-ir`: the optimized IR of every function is printed before it is translated.
-let ir_dump = false
+# `--emit-ir`: the optimized IR of every function is printed before it is translated.
+let ir_dump = False
 
-/#/ With `--emit-lines` the line marks of the code made are put in `lines_txt` (see `lines_dump`).
-let lines_on = false
+# With `--emit-lines` the line marks of the code made are put in `lines_txt` (see `lines_dump`).
+let lines_on = False
 let lines_txt = new_txt()
-/#/ With `-g` the same table goes into the object, for the linker to make DWARF of.
-let dbg_on = false
+# With `-g` the same table goes into the object, for the linker to make DWARF of.
+let dbg_on = False
 
-fn set_lines() => void:
-    lines_on = true
+def set_lines() -> void:
+    lines_on = True
 
-fn set_debug() => void:
-    dbg_on = true
-    lines_on = true
+def set_debug() -> void:
+    dbg_on = True
+    lines_on = True
 
-/#/ The line marks of what is made from now on are not wanted (the runtime that is linked in).
-fn no_lines() => void:
-    dbg_on = false
-    dbg_vars = false
-    lines_on = false
+# The line marks of what is made from now on are not wanted (the runtime that is linked in).
+def no_lines() -> void:
+    dbg_on = False
+    dbg_vars = False
+    lines_on = False
 
-fn set_ir_dump() => void:
-    ir_dump = true
+def set_ir_dump() -> void:
+    ir_dump = True
 
-/#/ The verifier runs on every function unless the driver turned it off (`--verify` turns it back on).
-let verify_on = true
+# The verifier runs on every function unless the driver turned it off (`--verify` turns it back on).
+let verify_on = True
 
-fn set_verify(on: bool) => void:
+def set_verify(on: bool) -> void:
     verify_on = on
 
 class Lower:
@@ -255,21 +255,21 @@ class Lower:
     rs: Reps
     names: Names
     nstr: int
-    /#/ C functions called: name, signature type, variadic
+    # C functions called: name, signature type, variadic
     cd_name: buf<int>
     cd_sig: buf<int>
     cd_var: buf<int>
     cd_n: int
-    /#/ variables
+    # variables
     sc: Syms
     v_rep: buf<int>
     v_ty: buf<int>
     nv: int
-    /#/ the value of a variable at the end of a block, by (variable, block)
+    # the value of a variable at the end of a block, by (variable, block)
     dk: buf<int>
     dv: buf<int>
     dn: int
-    /#/ blocks: sealed, the parameters waiting for their arguments, the edges that reach it
+    # blocks: sealed, the parameters waiting for their arguments, the edges that reach it
     sealed: buf<int>
     inc_head: buf<int>
     inc_var: buf<int>
@@ -278,14 +278,14 @@ class Lower:
     inc_n: int
     pe_head: buf<int>
     pe_next: buf<int>
-    /#/ loops: where `continue` and `break` go
+    # loops: where `continue` and `break` go
     lc: buf<int>
     lb: buf<int>
     nloops: int
-    /#/ variables that live in a slot: its value, or -1; the names `&` is applied to
+    # variables that live in a slot: its value, or -1; the names `&` is applied to
     v_slot: buf<int>
-    /#/ `-O0 -g`: the variables kept in slots for the debug table: function (name number), type, slot,
-    /#/ 1 for a parameter, and the name (at `dv_nm` in `dv_names`, NUL-ended)
+    # `-O0 -g`: the variables kept in slots for the debug table: function (name number), type, slot,
+    # 1 for a parameter, and the name (at `dv_nm` in `dv_names`, NUL-ended)
     dv_fn: buf<int>
     dv_tid: buf<int>
     dv_slot: buf<int>
@@ -294,32 +294,32 @@ class Lower:
     dv_names: Txt
     dv_n: int
     in_params: bool
-    /#/ the variable holding 1 while a variable still owns its value, or -1
+    # the variable holding 1 while a variable still owns its value, or -1
     v_flag: buf<int>
-    /#/ owned temporaries that were only borrowed: released at the end of the statement
+    # owned temporaries that were only borrowed: released at the end of the statement
     tmp_v: buf<int>
     tmp_ty: buf<int>
     tmp_n: int
     no_own: int
-    /#/ the owning variables in scope, innermost last
+    # the owning variables in scope, innermost last
     own_st: buf<int>
     own_n: int
-    /#/ the scope depth each loop was entered at
+    # the scope depth each loop was entered at
     ld: buf<int>
-    /#/ drop and clone functions still to be generated: type, kind (0 drop, 1 clone)
+    # drop and clone functions still to be generated: type, kind (0 drop, 1 clone)
     glue_ty: buf<int>
     glue_kind: buf<int>
     glue_n: int
     glue_done: int
-    /#/ the fields of a class in layout order: type and offset
+    # the fields of a class in layout order: type and offset
     lay_ty: buf<int>
     lay_off: buf<int>
     lay_n: int
     addr: Names
     scanned: int
-    /#/ the type of the field or element the last lookup found
+    # the type of the field or element the last lookup found
     fty: int
-    /#/ names of what generated code calls
+    # names of what generated code calls
     rt_exit: int
     rt_calloc: int
     rt_strlen: int
@@ -330,22 +330,22 @@ class Lower:
     rt_memcpy: int
     rt_strcmp: int
     rt_write: int
-    /#/ while the later alternative of an or-pattern binds: the scope row where its names start
+    # while the later alternative of an or-pattern binds: the scope row where its names start
     or_mark: int
-    /#/ 0: the function is emitted as lowered; above: the optimizer runs first
+    # 0: the function is emitted as lowered; above: the optimizer runs first
     opt: int
-    /#/ 0: LLVM text, 1: x86-64 machine code in an object file
+    # 0: LLVM text, 1: x86-64 machine code in an object file
     mc: Gen
     sbytes: Txt
     mc_err: int
     ver_err: int
-    /#/ the functions lowered so far, kept as IR until `finish`
+    # the functions lowered so far, kept as IR until `finish`
     lib: Lib
-    /#/ the name number of the function in `f`
+    # the name number of the function in `f`
     cur_id: int
-    /#/ per class row of the globals: its chain of ancestors (`ch_len` + 1, 0 when not made yet; the
-    /#/ classes are `ch_at[sym * 8 ..]`) and its field rows (`fl_len` + 1, `fl_from` into `fl_pool`);
-    /#/ made again when the globals have grown (`fc_gn`)
+    # per class row of the globals: its chain of ancestors (`ch_len` + 1, 0 when not made yet; the
+    # classes are `ch_at[sym * 8 ..]`) and its field rows (`fl_len` + 1, `fl_from` into `fl_pool`);
+    # made again when the globals have grown (`fc_gn`)
     fc_gn: int
     ch_len: buf<int>
     ch_at: buf<int>
@@ -353,55 +353,55 @@ class Lower:
     fl_from: buf<int>
     fl_pool: buf<int>
     fl_n: int
-    /#/ the type arguments the function being lowered is instantiated with, as `Name<A, B>`; -1 if none
+    # the type arguments the function being lowered is instantiated with, as `Name<A, B>`; -1 if none
     penv: int
-    /#/ scratch: what `unify` found for each type parameter
+    # scratch: what `unify` found for each type parameter
     ue: buf<int>
-    /#/ instances asked for and not lowered yet: function node, arguments, class row
+    # instances asked for and not lowered yet: function node, arguments, class row
     iq_node: buf<int>
     iq_env: buf<int>
     iq_cls: buf<int>
-    /#/ the name an instance is lowered under, -1 for the one its node spells
+    # the name an instance is lowered under, -1 for the one its node spells
     iq_nm: buf<int>
     iq_n: int
     iq_done: int
-    /#/ the name of the listener of the function being lowered, -1 for none
+    # the name of the listener of the function being lowered, -1 for none
     lis: int
-    /#/ the functions declared in the body being lowered: name token, node, and the name they get
+    # the functions declared in the body being lowered: name token, node, and the name they get
     nf_tok: buf<int>
     nf_node: buf<int>
     nf_id: buf<int>
     nf_n: int
-    /#/ the name the function being lowered is given, -1 for the one its node spells
+    # the name the function being lowered is given, -1 for the one its node spells
     pnm: int
-    /#/ the block whose last expression is the value returned, the `match` whose arms' blocks are
-    /#/ such blocks, and the expression statement to lower as a `return`; -1 for none
+    # the block whose last expression is the value returned, the `match` whose arms' blocks are
+    # such blocks, and the expression statement to lower as a `return`; -1 for none
     tailb: int
     tailm: int
     retx: int
-    /#/ the module-level `let`s: the symbol name and the size in bytes
-    /#/ for a unit built apart: a suffix that keeps the names the compiler makes (glue, instances) from
-    /#/ meeting those of another object; empty for a whole program
+    # the module-level `let`s: the symbol name and the size in bytes
+    # for a unit built apart: a suffix that keeps the names the compiler makes (glue, instances) from
+    # meeting those of another object; empty for a whole program
     tag: Txt
-    /#/ the code calls the number-printing runtime (`__cf_fmt_int` and the others)
+    # the code calls the number-printing runtime (`__cf_fmt_int` and the others)
     uses_rt: bool
-    /#/ the functions being lowered belong to another file: they are kept for inlining only
+    # the functions being lowered belong to another file: they are kept for inlining only
     ext_mode: bool
     ext_slot: buf<int>
     gl_name: buf<int>
     gl_size: buf<int>
     gl_n: int
-    /#/ the return type of the function
+    # the return type of the function
     ret_ty: int
     bad: int
     bad_node: int
 
-    /#/ The type of node `n`, with the type parameters of the instance being lowered replaced.
-    fn nd(self, t: &Tys, ty: &Typer, n: int) => int:
+    # The type of node `n`, with the type parameters of the instance being lowered replaced.
+    def nd(self, t: &Tys, ty: &Typer, n: int) -> int:
         return subst_env(t, ty.node[n], self.penv)
 
-    /#/ `base` with `__N` for the instance arguments `env`.
-    fn inst_name(self, base: &Txt, env: int) => int:
+    # `base` with `__N` for the instance arguments `env`.
+    def inst_name(self, base: &Txt, env: int) -> int:
         let w = new_txt()
         w.put_all(base)
         w.put("__")
@@ -409,11 +409,11 @@ class Lower:
         w.put_all(&self.tag)
         return self.names.intern(&w)
 
-    /#/ Asks for the function node `node` (of class row `cls`, -1 for a free function) to be
-    /#/ lowered with the arguments `env`.
-    fn want_instance(self, node: int, env: int, cls: int) => void:
+    # Asks for the function node `node` (of class row `cls`, -1 for a free function) to be
+    # lowered with the arguments `env`.
+    def want_instance(self, node: int, env: int, cls: int) -> void:
         for i in 0..self.iq_n:
-            if self.iq_node[i] == node && self.iq_env[i] == env && self.iq_cls[i] == cls:
+            if self.iq_node[i] == node and self.iq_env[i] == env and self.iq_cls[i] == cls:
                 return
         if self.iq_n >= len(self.iq_node):
             let cap = (self.iq_n + 1) * 2
@@ -427,13 +427,13 @@ class Lower:
         self.iq_nm[self.iq_n] = -1
         self.iq_n = self.iq_n + 1
 
-    /#/ Asks for the function node `node`, declared inside a body, to be lowered as name `nm`.
-    fn want_named(self, node: int, nm: int) => void:
+    # Asks for the function node `node`, declared inside a body, to be lowered as name `nm`.
+    def want_named(self, node: int, nm: int) -> void:
         self.want_instance(node, -1, -1)
         self.iq_nm[self.iq_n - 1] = nm
 
-    /#/ Lowers the instances asked for, and those they ask for in turn; their text goes to `o`.
-    fn run_instances(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, o: &Txt) => void:
+    # Lowers the instances asked for, and those they ask for in turn; their text goes to `o`.
+    def run_instances(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, o: &Txt) -> void:
         while self.iq_done < self.iq_n:
             let i = self.iq_done
             self.iq_done = i + 1
@@ -446,57 +446,57 @@ class Lower:
                 return
             self.keep_current()
 
-    /#/ The function node of the top-level function named by token `tok` of `a`, -1 if none.
-    fn fn_node_of(self, a: &Ast, tok: int) => int:
+    # The function node of the top-level function named by token `tok` of `a`, -1 if none.
+    def fn_node_of(self, a: &Ast, tok: int) -> int:
         let it = a.child[a.root]
         while it >= 0:
-            if a.kind[it] == int(Nk.Fn) && a.pa[it] == tok:
+            if a.kind[it] == int(Nk.Fn) and a.pa[it] == tok:
                 return it
             it = a.next[it]
         return -1
 
-    /#/ The method node named like token `tok` in the class node of class row `row`, -1 if none.
-    fn method_node_of(self, g: &Syms, a: &Ast, row: int, tok: int) => int:
+    # The method node named like token `tok` in the class node of class row `row`, -1 if none.
+    def method_node_of(self, g: &Syms, a: &Ast, row: int, tok: int) -> int:
         let it = a.child[a.root]
         while it >= 0:
-            if a.kind[it] == int(Nk.Class) && a.pa[it] >= 0 && g.tok[row] == a.pa[it]:
+            if a.kind[it] == int(Nk.Class) and a.pa[it] >= 0 and g.tok[row] == a.pa[it]:
                 let m = a.child[it]
                 while m >= 0:
-                    if a.kind[m] == int(Nk.Fn) && a.pa[m] >= 0 && same_text(a, a.pa[m], tok):
+                    if a.kind[m] == int(Nk.Fn) and a.pa[m] >= 0 and same_text(a, a.pa[m], tok):
                         return m
                     m = a.next[m]
             it = a.next[it]
         return -1
 
-    /#/ Binds the type parameters in `p` (a type of a generic signature) to what they stand for
-    /#/ in `x`, into `env`.
-    fn unify(self, t: &Tys, p: int, x: int) => void:
-        if p < 0 || x < 0:
+    # Binds the type parameters in `p` (a type of a generic signature) to what they stand for
+    # in `x`, into `env`.
+    def unify(self, t: &Tys, p: int, x: int) -> void:
+        if p < 0 or x < 0:
             return
         let k = t.kind[p]
         if k == int(Ty.Param):
-            if t.a[p] < len(self.ue) && self.ue[t.a[p]] < 0:
+            if t.a[p] < len(self.ue) and self.ue[t.a[p]] < 0:
                 self.ue[t.a[p]] = x
             return
         if t.kind[x] != k:
             return
-        if k == int(Ty.Ref) || k == int(Ty.Slice) || k == int(Ty.Array) || (k == int(Ty.Buf) && t.a[p] >= 0 && t.a[x] >= 0):
+        if k == int(Ty.Ref) or k == int(Ty.Slice) or k == int(Ty.Array) or (k == int(Ty.Buf) and t.a[p] >= 0 and t.a[x] >= 0):
             self.unify(t, t.a[p], t.a[x])
             return
-        if k == int(Ty.Tuple) || k == int(Ty.Fn) || k == int(Ty.Named):
+        if k == int(Ty.Tuple) or k == int(Ty.Fn) or k == int(Ty.Named):
             if t.count_of(p) != t.count_of(x):
                 return
             for i in 0..t.count_of(p):
                 self.unify(t, t.arg(p, i), t.arg(x, i))
 
-    fn unsupported(self, n: int) => void:
+    def unsupported(self, n: int) -> void:
         if self.bad == 0:
             self.bad_node = n
         self.bad = self.bad + 1
 
-    /#/ ---- blocks and edges ----------------------------------------------------
+    # ---- blocks and edges ----------------------------------------------------
 
-    fn new_block(self) => int:
+    def new_block(self) -> int:
         let b = self.f.new_block()
         if b >= len(self.sealed):
             let cap = (b + 1) * 2
@@ -508,21 +508,21 @@ class Lower:
         self.pe_head[b] = -1
         return b
 
-    /#/ Remembers that edge `e` reaches `target`.
-    fn note_edge(self, e: int, target: int) => void:
+    # Remembers that edge `e` reaches `target`.
+    def note_edge(self, e: int, target: int) -> void:
         if e >= len(self.pe_next):
             self.pe_next = buf_resize(self.pe_next, (e + 1) * 2)
         self.pe_next[e] = self.pe_head[target]
         self.pe_head[target] = e
 
-    /#/ Ends the current block with a jump.
-    fn jump(self, target: int) => void:
+    # Ends the current block with a jump.
+    def jump(self, target: int) -> void:
         if self.f.terminated(self.f.cur):
             return
         let t = self.f.br(target)
         self.note_edge(self.f.aux[t], target)
 
-    fn branch(self, cond: int, yes: int, no: int) => void:
+    def branch(self, cond: int, yes: int, no: int) -> void:
         if self.f.terminated(self.f.cur):
             return
         let e1 = self.f.mk_edge(yes)
@@ -531,15 +531,15 @@ class Lower:
         self.note_edge(e2, no)
         self.f.condbr(cond, e1, e2)
 
-    /#/ Moves on to a block nothing reaches: the code after a `return` or `break`.
-    fn dead_block(self) => void:
+    # Moves on to a block nothing reaches: the code after a `return` or `break`.
+    def dead_block(self) -> void:
         let b = self.new_block()
         self.sealed[b] = 1
         self.f.set_block(b)
 
-    /#/ ---- variables -----------------------------------------------------------
+    # ---- variables -----------------------------------------------------------
 
-    fn d_find(self, v: int, b: int) => int:
+    def d_find(self, v: int, b: int) -> int:
         let key = v * 4194304 + b + 1
         let m = len(self.dk) - 1
         let h = (key * 40503) & m
@@ -549,7 +549,7 @@ class Lower:
             h = (h + 1) & m
         return -1
 
-    fn d_set(self, v: int, b: int, val: int) => void:
+    def d_set(self, v: int, b: int, val: int) -> void:
         if (self.dn + 1) * 2 > len(self.dk):
             let cap = len(self.dk) * 2
             let nk: buf<int> = new_buf(int, cap)
@@ -569,26 +569,26 @@ class Lower:
         let key = v * 4194304 + b + 1
         self.d_put(key, val)
 
-    fn d_put(self, key: int, val: int) => void:
+    def d_put(self, key: int, val: int) -> void:
         let m = len(self.dk) - 1
         let h = (key * 40503) & m
-        while self.dk[h] != 0 && self.dk[h] != key:
+        while self.dk[h] != 0 and self.dk[h] != key:
             h = (h + 1) & m
         if self.dk[h] == 0:
             self.dn = self.dn + 1
         self.dk[h] = key
         self.dv[h] = val
 
-    fn write_var(self, v: int, b: int, val: int) => void:
+    def write_var(self, v: int, b: int, val: int) -> void:
         self.d_set(v, b, val)
 
-    fn read_var(self, v: int, b: int) => int:
+    def read_var(self, v: int, b: int) -> int:
         let x = self.d_find(v, b)
         if x >= 0:
             return self.f.follow(x)
         return self.read_rec(v, b)
 
-    fn read_rec(self, v: int, b: int) => int:
+    def read_rec(self, v: int, b: int) -> int:
         let rep = self.v_rep[v]
         if self.sealed[b] == 0:
             let p = self.f.param(b, rep, -1)
@@ -597,7 +597,7 @@ class Lower:
                 self.inc_var = buf_resize(self.inc_var, cap)
                 self.inc_par = buf_resize(self.inc_par, cap)
                 self.inc_next = buf_resize(self.inc_next, cap)
-            /#/ kept in creation order: a list with a tail would do; the lists are short
+            # kept in creation order: a list with a tail would do; the lists are short
             self.inc_var[self.inc_n] = v
             self.inc_par[self.inc_n] = p
             self.inc_next[self.inc_n] = -1
@@ -632,9 +632,9 @@ class Lower:
         self.write_var(v, b, val)
         return val
 
-    /#/ Passes the value of `v` along every edge into `b`, for the parameter just made.
-    fn fill(self, v: int, b: int) => void:
-        /#/ the edges in the order they were made
+    # Passes the value of `v` along every edge into `b`, for the parameter just made.
+    def fill(self, v: int, b: int) -> void:
+        # the edges in the order they were made
         let es: buf<int> = new_buf(int, 8)
         let n = 0
         let e = self.pe_head[b]
@@ -651,8 +651,8 @@ class Lower:
             edge_push(&self.f, es[k], x)
             k = k - 1
 
-    /#/ All the edges into `b` exist now.
-    fn seal(self, b: int) => void:
+    # All the edges into `b` exist now.
+    def seal(self, b: int) -> void:
         let i = self.inc_head[b]
         while i >= 0:
             self.fill(self.inc_var[i], b)
@@ -660,7 +660,7 @@ class Lower:
         self.inc_head[b] = -1
         self.sealed[b] = 1
 
-    fn new_var(self, a: &Ast, tok: int, rep: int, ty: int) => int:
+    def new_var(self, a: &Ast, tok: int, rep: int, ty: int) -> int:
         if self.nv >= len(self.v_rep):
             self.v_rep = buf_resize(self.v_rep, (self.nv + 1) * 2)
             self.v_ty = buf_resize(self.v_ty, (self.nv + 1) * 2)
@@ -676,22 +676,22 @@ class Lower:
             self.sc.add_tok(a, tok, int(Sk.Local), id, 0)
         return id
 
-    /#/ ---- conversions ---------------------------------------------------------
+    # ---- conversions ---------------------------------------------------------
 
-    /#/ `x`, of type `from`, as a value of type `to`.
-    fn coerce(self, t: &Tys, g: &Syms, x: int, from: int, to: int) => int:
-        if t.kind[to] == int(Ty.Slice) && t.kind[from] == int(Ty.Array):
-            /#/ an array lent as a slice: its address and its length
+    # `x`, of type `from`, as a value of type `to`.
+    def coerce(self, t: &Tys, g: &Syms, x: int, from: int, to: int) -> int:
+        if t.kind[to] == int(Ty.Slice) and t.kind[from] == int(Ty.Array):
+            # an array lent as a slice: its address and its length
             let sl = self.f.insert(self.f.undef(self.rep(t, g, to)), x, 0)
             return self.f.insert(sl, self.f.cint(int(Rp.I64), t.b[from]), 1)
-        if t.kind[to] == int(Ty.Slice) && t.kind[from] == int(Ty.Ref) && t.kind[t.a[from]] == int(Ty.Buf) && t.a[t.a[from]] >= 0:
-            /#/ a buffer lent as a slice: the buffer's own pointer and length
+        if t.kind[to] == int(Ty.Slice) and t.kind[from] == int(Ty.Ref) and t.kind[t.a[from]] == int(Ty.Buf) and t.a[t.a[from]] >= 0:
+            # a buffer lent as a slice: the buffer's own pointer and length
             return self.f.load(self.rep(t, g, to), -1, x)
         return self.coerce_rep(t, x, from, self.rep(t, g, to), to)
 
-    fn coerce_rep(self, t: &Tys, x: int, from: int, tr: int, to: int) => int:
+    def coerce_rep(self, t: &Tys, x: int, from: int, tr: int, to: int) -> int:
         let fr = self.f.rep[x]
-        if fr == tr || tr < 0:
+        if fr == tr or tr < 0:
             return x
         let ti = rp_is_int(tr)
         let fi = rp_is_int(fr)
@@ -701,49 +701,49 @@ class Lower:
             if rp_is_float(fr):
                 return self.f.fcmp(int(Pr.ONe), x, self.f.cfloat(fr, 0))
             return x
-        if fi && ti:
+        if fi and ti:
             if rp_bits(tr) > rp_bits(fr):
                 if is_signed(t, from):
                     return self.f.conv(int(Op.SExt), tr, x)
                 return self.f.conv(int(Op.ZExt), tr, x)
             return self.f.conv(int(Op.Trunc), tr, x)
-        if fi && rp_is_float(tr):
+        if fi and rp_is_float(tr):
             if is_signed(t, from):
                 return self.f.conv(int(Op.SiToFp), tr, x)
             return self.f.conv(int(Op.UiToFp), tr, x)
-        if rp_is_float(fr) && ti:
+        if rp_is_float(fr) and ti:
             if is_signed(t, to):
                 return self.f.conv(int(Op.FpToSi), tr, x)
             return self.f.conv(int(Op.FpToUi), tr, x)
-        if rp_is_float(fr) && rp_is_float(tr):
-            if tr == int(Rp.F64) && fr == int(Rp.F32):
+        if rp_is_float(fr) and rp_is_float(tr):
+            if tr == int(Rp.F64) and fr == int(Rp.F32):
                 return self.f.conv(int(Op.FpExt), tr, x)
             return self.f.conv(int(Op.FpTrunc), tr, x)
-        if fr == int(Rp.Ptr) && ti:
+        if fr == int(Rp.Ptr) and ti:
             return self.f.conv(int(Op.PtrToInt), tr, x)
-        if fi && tr == int(Rp.Ptr):
+        if fi and tr == int(Rp.Ptr):
             return self.f.conv(int(Op.IntToPtr), tr, x)
         return x
 
-    /#/ ---- expressions ---------------------------------------------------------
+    # ---- expressions ---------------------------------------------------------
 
-    /#/ The bytes of string literal token `tok`, escapes resolved.
-    fn str_text(self, a: &Ast, tok: int) => Txt:
+    # The bytes of string literal token `tok`, escapes resolved.
+    def str_text(self, a: &Ast, tok: int) -> Txt:
         return self.str_range(a, a.toks.start[tok] + 1, a.toks.end[tok] - 1)
 
-    /#/ The bytes `s`..`e` of the source read as the inside of a string literal.
-    fn str_range(self, a: &Ast, s: int, e: int) => Txt:
-        return self.str_range_f(a, s, e, false)
+    # The bytes `s`..`e` of the source read as the inside of a string literal.
+    def str_range(self, a: &Ast, s: int, e: int) -> Txt:
+        return self.str_range_f(a, s, e, False)
 
-    /#/ Like `str_range`; in the text of an f-string (`fstr`) `{{` and `}}` are one brace.
-    fn str_range_f(self, a: &Ast, s: int, e: int, fstr: bool) => Txt:
+    # Like `str_range`; in the text of an f-string (`fstr`) `{{` and `}}` are one brace.
+    def str_range_f(self, a: &Ast, s: int, e: int, fstr: bool) -> Txt:
         let body = new_txt()
         let k = s
         while k < e:
             let c = a.byte_at(k)
-            if fstr && (c == '{' || c == '}') && k + 1 < e && a.byte_at(k + 1) == c:
+            if fstr and (c == '{' or c == '}') and k + 1 < e and a.byte_at(k + 1) == c:
                 k = k + 1
-            if c == '\\' && k + 1 < e:
+            if c == '\\' and k + 1 < e:
                 k = k + 1
                 let d = a.byte_at(k)
                 if d == 'n':
@@ -754,7 +754,7 @@ class Lower:
                     c = 13
                 elif d == '0':
                     c = 0
-                elif d == 'x' && k + 2 < e && hex_val(a.byte_at(k + 1)) >= 0 && hex_val(a.byte_at(k + 2)) >= 0:
+                elif d == 'x' and k + 2 < e and hex_val(a.byte_at(k + 1)) >= 0 and hex_val(a.byte_at(k + 2)) >= 0:
                     c = hex_val(a.byte_at(k + 1)) * 16 + hex_val(a.byte_at(k + 2))
                     k = k + 2
                 else:
@@ -763,15 +763,15 @@ class Lower:
             k = k + 1
         return body
 
-    /#/ Appends the bytes of string literal `tok` to `o`.
-    fn put_text(self, o: &Txt, a: &Ast, tok: int) => void:
+    # Appends the bytes of string literal `tok` to `o`.
+    def put_text(self, o: &Txt, a: &Ast, tok: int) -> void:
         let body = self.str_text(a, tok)
         o.put_all(&body)
 
-    fn text_global(self, body: &Txt) => int:
+    def text_global(self, body: &Txt) -> int:
         let id = self.nstr
         self.nstr = id + 1
-        /#/ the length of the text comes first, as in every string
+        # the length of the text comes first, as in every string
         for i in 0..8:
             self.sbytes.put_byte((body.n >> (8 * i)) & 255)
         g_add_str(&self.mc, self.sbytes.n)
@@ -779,34 +779,34 @@ class Lower:
         self.sbytes.put_byte(0)
         return id
 
-    fn str_lit(self, a: &Ast, tok: int) => int:
+    def str_lit(self, a: &Ast, tok: int) -> int:
         let body = self.str_text(a, tok)
         return self.text_global(&body)
 
-    fn binary(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    def binary(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let op = op_of(a.pc[n])
         let l = a.pa[n]
         let r = a.pb[n]
-        if op == int(Bop.And) || op == int(Bop.Or):
+        if op == int(Bop.And) or op == int(Bop.Or):
             return self.logic(t, g, ty, a, n, op == int(Bop.And))
         let lt = self.nd(t, ty, l)
         let rt = self.nd(t, ty, r)
-        if t.kind[self.strip_refs(t, lt)] == int(Ty.Str) && t.kind[self.strip_refs(t, rt)] == int(Ty.Str):
+        if t.kind[self.strip_refs(t, lt)] == int(Ty.Str) and t.kind[self.strip_refs(t, rt)] == int(Ty.Str):
             return self.str_op(t, g, ty, a, n, op)
-        if self.rep(t, g, lt) < 0 || self.rep(t, g, rt) < 0 || t.kind[lt] == int(Ty.Str) || t.kind[rt] == int(Ty.Str):
+        if self.rep(t, g, lt) < 0 or self.rep(t, g, rt) < 0 or t.kind[lt] == int(Ty.Str) or t.kind[rt] == int(Ty.Str):
             self.unsupported(n)
             return self.f.undef(int(Rp.I8))
         let x = self.ex(t, g, ty, a, l)
         let y = self.ex(t, g, ty, a, r)
-        if op >= int(Bop.Eq) && op <= int(Bop.Ge):
+        if op >= int(Bop.Eq) and op <= int(Bop.Ge):
             return self.compare(t, g, op, x, y, lt, rt)
         let res = self.nd(t, ty, n)
         let rr = self.rep(t, g, res)
-        if rr < 0 || t.kind[res] == int(Ty.Object):
+        if rr < 0 or t.kind[res] == int(Ty.Object):
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
         let is_flt = rp_is_float(rr)
-        if op == int(Bop.Shl) || op == int(Bop.Shr):
+        if op == int(Bop.Shl) or op == int(Bop.Shr):
             let amount = self.coerce(t, g, y, rt, res)
             let v = self.coerce(t, g, x, lt, res)
             if op == int(Bop.Shl):
@@ -847,12 +847,12 @@ class Lower:
             return self.f.bin(int(Op.Or), v, w)
         return self.f.bin(int(Op.Xor), v, w)
 
-    /#/ A comparison of two values of types `lt` and `rt`, as a `bool`.
-    /#/ `a + b` of strings makes a new string; `==` and `!=` compare the text.
-    fn str_op(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, op: int) => int:
+    # A comparison of two values of types `lt` and `rt`, as a `bool`.
+    # `a + b` of strings makes a new string; `==` and `!=` compare the text.
+    def str_op(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, op: int) -> int:
         let x = self.exb(t, g, ty, a, a.pa[n])
         let y = self.exb(t, g, ty, a, a.pb[n])
-        if op == int(Bop.Eq) || op == int(Bop.Ne):
+        if op == int(Bop.Eq) or op == int(Bop.Ne):
             self.f.arg(x)
             self.f.arg(y)
             let c = self.f.ccall(int(Rp.I32), 2, self.rt_strcmp, 0)
@@ -865,28 +865,28 @@ class Lower:
             return self.f.undef(int(Rp.Ptr))
         return self.str_cat(x, y)
 
-    /#/ The length of the string `p`: the word before its text.
-    fn str_len_of(self, p: int) => int:
+    # The length of the string `p`: the word before its text.
+    def str_len_of(self, p: int) -> int:
         return self.f.load(int(Rp.I64), -1, self.f.index(p, self.f.cint(int(Rp.I64), -8), 1))
 
-    /#/ A new string of `n` bytes of text: the length is set, the text is for the caller to fill
-    /#/ (and to end with a zero byte).
-    fn str_new(self, n: int) => int:
+    # A new string of `n` bytes of text: the length is set, the text is for the caller to fill
+    # (and to end with a zero byte).
+    def str_new(self, n: int) -> int:
         self.f.arg(self.f.bin(int(Op.Add), n, self.f.cint(int(Rp.I64), 9)))
         let b = self.f.ccall(int(Rp.Ptr), 1, self.rt_malloc, 0)
         self.f.store(b, n)
         return self.f.index(b, self.f.cint(int(Rp.I64), 8), 1)
 
-    /#/ A new string with the text of `x`.
-    fn str_dup(self, x: int) => int:
+    # A new string with the text of `x`.
+    def str_dup(self, x: int) -> int:
         return self.str_copy(x, self.str_len_of(x))
 
-    /#/ A new string with the text of a C string, which has no length of its own.
-    fn str_from_c(self, x: int) => int:
+    # A new string with the text of a C string, which has no length of its own.
+    def str_from_c(self, x: int) -> int:
         self.f.arg(x)
         return self.str_copy(x, self.f.ccall(int(Rp.I64), 1, self.rt_strlen, 0))
 
-    fn str_copy(self, x: int, n: int) => int:
+    def str_copy(self, x: int, n: int) -> int:
         let p = self.str_new(n)
         self.f.arg(p)
         self.f.arg(x)
@@ -894,8 +894,8 @@ class Lower:
         self.f.ccall(int(Rp.Ptr), 3, self.rt_memcpy, 0)
         return p
 
-    /#/ Releases the string `x`; a null string (an element of a new buffer) is left alone.
-    fn str_free(self, x: int) => void:
+    # Releases the string `x`; a null string (an element of a new buffer) is left alone.
+    def str_free(self, x: int) -> void:
         if self.f.terminated(self.f.cur):
             return
         let yes = self.new_block()
@@ -908,8 +908,8 @@ class Lower:
         self.seal(join)
         self.f.set_block(join)
 
-    /#/ A new string: the text of `x` and then the text of `y`.
-    fn str_cat(self, x: int, y: int) => int:
+    # A new string: the text of `x` and then the text of `y`.
+    def str_cat(self, x: int, y: int) -> int:
         let lx = self.str_len_of(x)
         let ly = self.str_len_of(y)
         let p = self.str_new(self.f.bin(int(Op.Add), lx, ly))
@@ -923,24 +923,24 @@ class Lower:
         self.f.ccall(int(Rp.Ptr), 3, self.rt_memcpy, 0)
         return p
 
-    /#/ `f"text {expr} text"`: the text pieces and the expressions, each as text, joined. A string
-    /#/ expression is only read; an int or float is printed by the runtime into a fresh string.
-    fn fstr(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    # `f"text {expr} text"`: the text pieces and the expressions, each as text, joined. A string
+    # expression is only read; an int or float is printed by the runtime into a fresh string.
+    def fstr(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let tk = a.tok[n]
         let from = a.toks.start[tk] + 2
         let e = a.toks.end[tk] - 1
         let empty = new_txt()
         let acc = self.f.strlit(self.text_global(&empty))
-        let owned = false
+        let owned = False
         let p = a.child[n]
         while p >= 0:
             if a.pb[p] > from:
-                let body = self.str_range_f(a, from, a.pb[p], true)
+                let body = self.str_range_f(a, from, a.pb[p], True)
                 let nx = self.str_cat(acc, self.f.strlit(self.text_global(&body)))
                 if owned:
                     self.str_free(acc)
                 acc = nx
-                owned = true
+                owned = True
             let x = a.pa[p]
             let xt = self.strip_refs(t, self.nd(t, ty, x))
             let sp = fspec_of(a, p)
@@ -949,23 +949,23 @@ class Lower:
             if t.kind[xt] == int(Ty.Str):
                 v = self.exb(t, g, ty, a, x)
             elif t.kind[xt] == int(Ty.Bool):
-                /#/ two strings, each with its own length word: the address is picked by arithmetic
+                # two strings, each with its own length word: the address is picked by arithmetic
                 let no = new_txt()
-                no.put("false")
+                no.put("False")
                 let yes = new_txt()
-                yes.put("true")
+                yes.put("True")
                 let na = self.f.conv(int(Op.PtrToInt), int(Rp.I64), self.f.strlit(self.text_global(&no)))
                 let ya = self.f.conv(int(Op.PtrToInt), int(Rp.I64), self.f.strlit(self.text_global(&yes)))
                 let flag = self.f.conv(int(Op.ZExt), int(Rp.I64), self.ex(t, g, ty, a, x))
                 let sum = self.f.bin(int(Op.Add), na, self.f.bin(int(Op.Mul), flag, self.f.bin(int(Op.Sub), ya, na)))
                 v = self.f.conv(int(Op.IntToPtr), int(Rp.Ptr), sum)
-            elif t.kind[xt] == int(Ty.Int) || t.kind[xt] == int(Ty.Float):
-                /#/ the text comes from the runtime in rt/src/fmt.cf, which the driver adds to the program
+            elif t.kind[xt] == int(Ty.Int) or t.kind[xt] == int(Ty.Float):
+                # the text comes from the runtime in rt/src/fmt.cf, which the driver adds to the program
                 let num = self.ex(t, g, ty, a, x)
                 let rt = new_txt()
                 if t.kind[xt] == int(Ty.Int):
-                    num = self.coerce(t, g, num, self.nd(t, ty, x), t.int_ty(8, true))
-                    if sp.kind == 'x' || sp.kind == 'X' || sp.kind == 'b' || sp.kind == 'o':
+                    num = self.coerce(t, g, num, self.nd(t, ty, x), t.int_ty(8, True))
+                    if sp.kind == 'x' or sp.kind == 'X' or sp.kind == 'b' or sp.kind == 'o':
                         rt.put("__cf_fmt_radix")
                         let radix = 16
                         if sp.kind == 'b':
@@ -983,7 +983,7 @@ class Lower:
                         self.f.arg(num)
                 else:
                     num = self.coerce(t, g, num, self.nd(t, ty, x), t.float_ty(8))
-                    if sp.prec >= 0 || sp.kind == 'f':
+                    if sp.prec >= 0 or sp.kind == 'f':
                         rt.put("__cf_fmt_fixed")
                         let digits = sp.prec
                         if digits < 0:
@@ -993,17 +993,17 @@ class Lower:
                     else:
                         rt.put("__cf_fmt_float")
                         self.f.arg(num)
-                self.uses_rt = true
+                self.uses_rt = True
                 fresh = self.f.call(int(Rp.Ptr), -1, self.names.intern(&rt))
                 v = fresh
             else:
                 self.unsupported(n)
                 return acc
             if sp.width > 0:
-                let numeric = t.kind[xt] == int(Ty.Int) || t.kind[xt] == int(Ty.Float)
+                let numeric = t.kind[xt] == int(Ty.Int) or t.kind[xt] == int(Ty.Float)
                 let rt = new_txt()
                 self.f.arg(v)
-                if sp.zero && sp.align == 0 && numeric:
+                if sp.zero and sp.align == 0 and numeric:
                     rt.put("__cf_pad_zero")
                     self.f.arg(self.f.cint(int(Rp.I64), sp.width))
                 else:
@@ -1016,10 +1016,10 @@ class Lower:
                             al = 2
                     self.f.arg(self.f.cint(int(Rp.I64), al))
                     let fl = sp.fill
-                    if sp.zero && sp.align != 0:
+                    if sp.zero and sp.align != 0:
                         fl = 48
                     self.f.arg(self.f.cint(int(Rp.I64), fl))
-                self.uses_rt = true
+                self.uses_rt = True
                 let padded = self.f.call(int(Rp.Ptr), -1, self.names.intern(&rt))
                 if fresh >= 0:
                     self.str_free(fresh)
@@ -1029,29 +1029,29 @@ class Lower:
             if owned:
                 self.str_free(acc)
             acc = nx
-            owned = true
+            owned = True
             if fresh >= 0:
                 self.str_free(fresh)
             from = a.pc[p] + 1
             p = a.next[p]
         if e > from:
-            let body = self.str_range_f(a, from, e, true)
+            let body = self.str_range_f(a, from, e, True)
             let nx = self.str_cat(acc, self.f.strlit(self.text_global(&body)))
             if owned:
                 self.str_free(acc)
             acc = nx
-            owned = true
-        if !owned:
+            owned = True
+        if not owned:
             acc = self.str_cat(acc, self.f.strlit(self.text_global(&empty)))
         return acc
 
-    fn compare(self, t: &Tys, g: &Syms, op: int, x: int, y: int, lt: int, rt: int) => int:
+    def compare(self, t: &Tys, g: &Syms, op: int, x: int, y: int, lt: int, rt: int) -> int:
         let fx = self.f.rep[x]
         let fy = self.f.rep[y]
         let wide = lt
-        if rp_is_float(fy) && !rp_is_float(fx):
+        if rp_is_float(fy) and not rp_is_float(fx):
             wide = rt
-        elif bytes_of_rep(fy) > bytes_of_rep(fx) && rp_is_float(fx) == rp_is_float(fy):
+        elif bytes_of_rep(fy) > bytes_of_rep(fx) and rp_is_float(fx) == rp_is_float(fy):
             wide = rt
         let v = self.coerce(t, g, x, lt, wide)
         let w = self.coerce(t, g, y, rt, wide)
@@ -1075,31 +1075,31 @@ class Lower:
             p = int(Pr.Ne)
         elif op == int(Bop.Lt):
             p = int(Pr.SLt)
-            if !sg:
+            if not sg:
                 p = int(Pr.ULt)
         elif op == int(Bop.Le):
             p = int(Pr.SLe)
-            if !sg:
+            if not sg:
                 p = int(Pr.ULe)
         elif op == int(Bop.Gt):
             p = int(Pr.SGt)
-            if !sg:
+            if not sg:
                 p = int(Pr.UGt)
         elif op == int(Bop.Ge):
             p = int(Pr.SGe)
-            if !sg:
+            if not sg:
                 p = int(Pr.UGe)
         return self.f.cmp(p, v, w)
 
-    /#/ `l && r` and `l || r`: the right side runs only when the left does not decide. The
-    /#/ result is a variable written on both paths and read where they meet.
-    fn logic(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, is_and: bool) => int:
+    # `l and r` and `l or r`: the right side runs only when the left does not decide. The
+    # result is a variable written on both paths and read where they meet.
+    def logic(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, is_and: bool) -> int:
         let res = self.new_var(a, -1, int(Rp.I8), -1)
         let l = self.ex(t, g, ty, a, a.pa[n])
         let rhs = self.new_block()
         let join = self.new_block()
         self.write_var(res, self.f.cur, self.f.cint(int(Rp.I8), 0))
-        if !is_and:
+        if not is_and:
             self.write_var(res, self.f.cur, self.f.cint(int(Rp.I8), 1))
         if is_and:
             self.branch(l, rhs, join)
@@ -1107,8 +1107,8 @@ class Lower:
             self.branch(l, join, rhs)
         self.seal(rhs)
         self.f.set_block(rhs)
-        /#/ the temporaries of the right side exist only on this path: they are released here, not at the
-        /#/ end of the statement where the paths have met
+        # the temporaries of the right side exist only on this path: they are released here, not at the
+        # end of the statement where the paths have met
         let mark = self.tmp_n
         let r = self.ex(t, g, ty, a, a.pb[n])
         if self.reachable():
@@ -1123,8 +1123,8 @@ class Lower:
         self.f.set_block(join)
         return self.read_var(res, join)
 
-    /#/ The slot of the function declared in this body that token `tok` names, -1 if none.
-    fn nested_find(self, a: &Ast, tok: int) => int:
+    # The slot of the function declared in this body that token `tok` names, -1 if none.
+    def nested_find(self, a: &Ast, tok: int) -> int:
         let i = self.nf_n
         while i > 0:
             i = i - 1
@@ -1132,8 +1132,8 @@ class Lower:
                 return i
         return -1
 
-    /#/ Declares the function node `n` in this body; it is lowered as `outer__name`.
-    fn nested_declare(self, a: &Ast, n: int) => void:
+    # Declares the function node `n` in this body; it is lowered as `outer__name`.
+    def nested_declare(self, a: &Ast, n: int) -> void:
         let w = new_txt()
         self.names.put(&w, self.cur_id)
         w.put("__")
@@ -1151,8 +1151,8 @@ class Lower:
         self.nf_n = self.nf_n + 1
         self.want_named(n, id)
 
-    /#/ Lets a function declared in a body call itself by its name.
-    fn nested_declare_self(self, a: &Ast, n: int) => void:
+    # Lets a function declared in a body call itself by its name.
+    def nested_declare_self(self, a: &Ast, n: int) -> void:
         if a.pa[n] < 0:
             return
         self.nf_tok[0] = a.pa[n]
@@ -1160,29 +1160,29 @@ class Lower:
         self.nf_id[0] = self.pnm
         self.nf_n = 1
 
-    /#/ The row of the module-level `let` that token `tok` names, -1 if none.
-    fn global_row(self, g: &Syms, ty: &Typer, a: &Ast, tok: int) => int:
+    # The row of the module-level `let` that token `tok` names, -1 if none.
+    def global_row(self, g: &Syms, ty: &Typer, a: &Ast, tok: int) -> int:
         let r = g.find_in_module(a, tok, ty.cur)
-        if r >= 0 && g.kind[r] == int(Sk.Global):
+        if r >= 0 and g.kind[r] == int(Sk.Global):
             return r
         return -1
 
-    /#/ The symbol of the module-level `let` named by token `tok`.
-    fn global_sym(self, a: &Ast, tok: int) => int:
+    # The symbol of the module-level `let` named by token `tok`.
+    def global_sym(self, a: &Ast, tok: int) -> int:
         let w = new_txt()
         w.put("coffee_g_")
         for q in a.toks.start[tok]..a.toks.end[tok]:
             w.put_byte(a.byte_at(q))
         return self.names.intern(&w)
 
-    /#/ Makes the module-level `let`s exist and gives them their values; this opens `main`.
-    fn init_globals(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast) => void:
+    # Makes the module-level `let`s exist and gives them their values; this opens `main`.
+    def init_globals(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast) -> void:
         let it = a.child[a.root]
         while it >= 0:
-            if a.kind[it] == int(Nk.Let) && a.pa[it] >= 0:
+            if a.kind[it] == int(Nk.Let) and a.pa[it] >= 0:
                 let vt = self.nd(t, ty, it)
                 let vr = self.rep(t, g, vt)
-                if vr < 0 || vr == int(Rp.Void) || a.pc[it] < 0:
+                if vr < 0 or vr == int(Rp.Void) or a.pc[it] < 0:
                     self.unsupported(it)
                     return
                 let id = self.global_sym(a, a.pa[it])
@@ -1197,12 +1197,12 @@ class Lower:
                 self.f.store(self.f.fnaddr(id), val)
             it = a.next[it]
 
-    /#/ For a text with no `main` (a runtime linked into other programs): its module-level `let`s
-    /#/ exist, zero, in this object; nothing stores their initial values.
-    fn declare_globals(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast) => void:
+    # For a text with no `main` (a runtime linked into other programs): its module-level `let`s
+    # exist, zero, in this object; nothing stores their initial values.
+    def declare_globals(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast) -> void:
         let it = a.child[a.root]
         while it >= 0:
-            if a.kind[it] == int(Nk.Let) && a.pa[it] >= 0:
+            if a.kind[it] == int(Nk.Let) and a.pa[it] >= 0:
                 let vr = self.rep(t, g, self.nd(t, ty, it))
                 if vr > 0:
                     if self.gl_n >= len(self.gl_name):
@@ -1214,8 +1214,8 @@ class Lower:
                     self.gl_n = self.gl_n + 1
             it = a.next[it]
 
-    /#/ The address of the anonymous function `n`; it is lowered as `outer__fnN`.
-    fn anon_fn(self, a: &Ast, n: int) => int:
+    # The address of the anonymous function `n`; it is lowered as `outer__fnN`.
+    def anon_fn(self, a: &Ast, n: int) -> int:
         let w = new_txt()
         self.names.put(&w, self.cur_id)
         w.put("__fn")
@@ -1224,8 +1224,8 @@ class Lower:
         self.want_named(n, id)
         return self.f.fnaddr(id)
 
-    /#/ A call through the variable `lv` that holds a function.
-    fn call_indirect(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, lv: int) => int:
+    # A call through the variable `lv` that holds a function.
+    def call_indirect(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, lv: int) -> int:
         let sig = self.v_ty[lv]
         let rr = self.rep(t, g, t.c[sig])
         if rr < 0:
@@ -1242,7 +1242,7 @@ class Lower:
             let v = self.ex(t, g, ty, a, c)
             if i < t.count_of(sig):
                 v = self.coerce(t, g, v, at, t.arg(sig, i))
-                if t.kind[t.arg(sig, i)] != int(Ty.Ref) && !(t.kind[t.arg(sig, i)] == int(Ty.Slice) && t.kind[at] == int(Ty.Array)):
+                if t.kind[t.arg(sig, i)] != int(Ty.Ref) and not (t.kind[t.arg(sig, i)] == int(Ty.Slice) and t.kind[at] == int(Ty.Array)):
                     v = self.consume(t, g, a, c, v, at)
             vals[i] = v
             i = i + 1
@@ -1251,8 +1251,8 @@ class Lower:
             self.f.arg(vals[j])
         return self.f.calli(rr, -1, fv)
 
-    /#/ A call of the function declared in this body at slot `slot`.
-    fn call_nested(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, slot: int) => int:
+    # A call of the function declared in this body at slot `slot`.
+    def call_nested(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, slot: int) -> int:
         let sig = ty.rd.fn_sig(t, a, self.nf_node[slot], -1)
         let rr = self.rep(t, g, t.c[sig])
         if rr < 0:
@@ -1268,7 +1268,7 @@ class Lower:
             let v = self.ex(t, g, ty, a, c)
             if i < t.count_of(sig):
                 v = self.coerce(t, g, v, at, t.arg(sig, i))
-                if t.kind[t.arg(sig, i)] != int(Ty.Ref) && !(t.kind[t.arg(sig, i)] == int(Ty.Slice) && t.kind[at] == int(Ty.Array)):
+                if t.kind[t.arg(sig, i)] != int(Ty.Ref) and not (t.kind[t.arg(sig, i)] == int(Ty.Slice) and t.kind[at] == int(Ty.Array)):
                     v = self.consume(t, g, a, c, v, at)
             vals[i] = v
             i = i + 1
@@ -1277,18 +1277,18 @@ class Lower:
             self.f.arg(vals[j])
         return self.f.call(rr, -1, self.nf_id[slot])
 
-    fn call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    def call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let callee = a.pa[n]
         let res = self.nd(t, ty, n)
-        if callee >= 0 && a.kind[callee] == int(Nk.Member):
+        if callee >= 0 and a.kind[callee] == int(Nk.Member):
             if self.enum_row(ty, a, a.pa[callee]) >= 0:
                 return self.variant(t, g, ty, a, callee, n)
             return self.member_call(t, g, ty, a, n)
-        if callee < 0 || a.kind[callee] != int(Nk.Name):
+        if callee < 0 or a.kind[callee] != int(Nk.Name):
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
         let lv = self.lookup(a, a.tok[callee])
-        if lv >= 0 && t.kind[self.v_ty[lv]] == int(Ty.Fn):
+        if lv >= 0 and t.kind[self.v_ty[lv]] == int(Ty.Fn):
             return self.call_indirect(t, g, ty, a, n, lv)
         let nfi = self.nested_find(a, a.tok[callee])
         if nfi >= 0:
@@ -1302,7 +1302,7 @@ class Lower:
             if tok_is(a, a.tok[callee], "len"):
                 return self.len_call(t, g, ty, a, n)
             if tok_is(a, a.tok[callee], "sizeof"):
-                /#/ the bytes a value of the named type takes; for a class, its block
+                # the bytes a value of the named type takes; for a class, its block
                 let sx = ty.rd.named_ty(t, a, a.tok[a.child[n]])
                 let sz = st_block(t, g, sx)
                 if sz < 0:
@@ -1312,10 +1312,10 @@ class Lower:
                 return self.new_buf_call(t, g, ty, a, n)
             if tok_is(a, a.tok[callee], "buf_resize"):
                 return self.buf_resize_call(t, g, ty, a, n)
-            if tok_is(a, a.tok[callee], "wrapping_add") || tok_is(a, a.tok[callee], "wrapping_sub") || tok_is(a, a.tok[callee], "wrapping_mul"):
-                /#/ arithmetic here never traps, so the wrapping forms are the plain operations
+            if tok_is(a, a.tok[callee], "wrapping_add") or tok_is(a, a.tok[callee], "wrapping_sub") or tok_is(a, a.tok[callee], "wrapping_mul"):
+                # arithmetic here never traps, so the wrapping forms are the plain operations
                 let l = a.child[n]
-                if l < 0 || a.next[l] < 0 || self.rep(t, g, res) < 0:
+                if l < 0 or a.next[l] < 0 or self.rep(t, g, res) < 0:
                     self.unsupported(n)
                     return self.f.undef(int(Rp.I64))
                 let r2 = a.next[l]
@@ -1327,20 +1327,20 @@ class Lower:
                 elif tok_is(a, a.tok[callee], "wrapping_sub"):
                     op = int(Op.Sub)
                 return self.f.bin(op, wl, wr)
-            if tok_is(a, a.tok[callee], "peek8") || tok_is(a, a.tok[callee], "peek64"):
+            if tok_is(a, a.tok[callee], "peek8") or tok_is(a, a.tok[callee], "peek64"):
                 let addr = self.ex(t, g, ty, a, a.child[n])
                 if tok_is(a, a.tok[callee], "peek8"):
                     return self.f.conv(int(Op.ZExt), int(Rp.I64), self.f.load(int(Rp.I8), -1, addr))
                 return self.f.load(int(Rp.I64), -1, addr)
-            if tok_is(a, a.tok[callee], "poke8") || tok_is(a, a.tok[callee], "poke64"):
+            if tok_is(a, a.tok[callee], "poke8") or tok_is(a, a.tok[callee], "poke64"):
                 let addr = self.ex(t, g, ty, a, a.child[n])
-                let val = self.coerce(t, g, self.ex(t, g, ty, a, a.next[a.child[n]]), self.nd(t, ty, a.next[a.child[n]]), t.int_ty(8, true))
+                let val = self.coerce(t, g, self.ex(t, g, ty, a, a.next[a.child[n]]), self.nd(t, ty, a.next[a.child[n]]), t.int_ty(8, True))
                 if tok_is(a, a.tok[callee], "poke8"):
                     val = self.f.conv(int(Op.Trunc), int(Rp.I8), val)
                 self.f.store(addr, val)
                 return self.f.undef(int(Rp.I64))
             if tok_is(a, a.tok[callee], "str_alloc"):
-                let len = self.coerce(t, g, self.ex(t, g, ty, a, a.child[n]), self.nd(t, ty, a.child[n]), t.int_ty(8, true))
+                let len = self.coerce(t, g, self.ex(t, g, ty, a, a.child[n]), self.nd(t, ty, a.child[n]), t.int_ty(8, True))
                 let sp = self.str_new(len)
                 self.f.store(self.f.index(sp, len, 1), self.f.cint(int(Rp.I8), 0))
                 return sp
@@ -1349,33 +1349,33 @@ class Lower:
                 let iv = a.next[sv]
                 let cv = a.next[iv]
                 let sp = self.exb(t, g, ty, a, sv)
-                let ix = self.coerce(t, g, self.ex(t, g, ty, a, iv), self.nd(t, ty, iv), t.int_ty(8, true))
-                let ch = self.coerce(t, g, self.ex(t, g, ty, a, cv), self.nd(t, ty, cv), t.int_ty(8, true))
+                let ix = self.coerce(t, g, self.ex(t, g, ty, a, iv), self.nd(t, ty, iv), t.int_ty(8, True))
+                let ch = self.coerce(t, g, self.ex(t, g, ty, a, cv), self.nd(t, ty, cv), t.int_ty(8, True))
                 self.f.store(self.f.index(sp, ix, 1), self.f.conv(int(Op.Trunc), int(Rp.I8), ch))
                 return self.f.undef(int(Rp.I64))
             if tok_is(a, a.tok[callee], "call_addr"):
-                /#/ `call_addr(addr, args..)` calls the code at `addr` the way one of our functions is called
+                # `call_addr(addr, args..)` calls the code at `addr` the way one of our functions is called
                 let ca = a.child[n]
-                let target = self.coerce(t, g, self.ex(t, g, ty, a, ca), self.nd(t, ty, ca), t.int_ty(8, true))
+                let target = self.coerce(t, g, self.ex(t, g, ty, a, ca), self.nd(t, ty, ca), t.int_ty(8, True))
                 let cvals: buf<int> = new_buf(int, 8)
                 let cn = 0
                 ca = a.next[ca]
-                while ca >= 0 && cn < 6:
-                    cvals[cn] = self.coerce(t, g, self.ex(t, g, ty, a, ca), self.nd(t, ty, ca), t.int_ty(8, true))
+                while ca >= 0 and cn < 6:
+                    cvals[cn] = self.coerce(t, g, self.ex(t, g, ty, a, ca), self.nd(t, ty, ca), t.int_ty(8, True))
                     cn = cn + 1
                     ca = a.next[ca]
                 for j in 0..cn:
                     self.f.arg(cvals[j])
                 return self.f.calli(int(Rp.I64), -1, target)
             if tok_is(a, a.tok[callee], "syscall"):
-                /#/ `cf_syscall(n, a, b, c, d, e, f)` is supplied by the linker
+                # `cf_syscall(n, a, b, c, d, e, f)` is supplied by the linker
                 let sc = a.child[n]
                 let vals: buf<int> = new_buf(int, 8)
                 for j in 0..7:
                     if sc < 0:
                         vals[j] = self.f.cint(int(Rp.I64), 0)
                     else:
-                        vals[j] = self.coerce(t, g, self.ex(t, g, ty, a, sc), self.nd(t, ty, sc), t.int_ty(8, true))
+                        vals[j] = self.coerce(t, g, self.ex(t, g, ty, a, sc), self.nd(t, ty, sc), t.int_ty(8, True))
                         sc = a.next[sc]
                 for j in 0..7:
                     self.f.arg(vals[j])
@@ -1383,30 +1383,30 @@ class Lower:
                 w.put("cf_syscall")
                 return self.f.ccall(int(Rp.I64), 7, self.names.intern(&w), 0)
             if tok_is(a, a.tok[callee], "buf_ptr"):
-                /#/ the buffer is only borrowed: reading it as a value would move it into a temporary
-                /#/ that is freed at the end of the statement
+                # the buffer is only borrowed: reading it as a value would move it into a temporary
+                # that is freed at the end of the statement
                 let arg = a.child[n]
                 let v = self.exb(t, g, ty, a, arg)
                 let at = self.strip_refs(t, self.nd(t, ty, arg))
-                if t.kind[at] == int(Ty.Buf) || t.kind[at] == int(Ty.Slice):
+                if t.kind[at] == int(Ty.Buf) or t.kind[at] == int(Ty.Slice):
                     return self.f.extract(int(Rp.Ptr), v, 0)
                 return v
             return self.cast_call(t, g, ty, a, n)
-        if k != int(Sk.Fn) && k != int(Sk.Extern):
+        if k != int(Sk.Fn) and k != int(Sk.Extern):
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
         let sig = ty.rd.sc.loc.ty[r]
-        if sig < 0 || t.kind[sig] != int(Ty.Fn):
+        if sig < 0 or t.kind[sig] != int(Ty.Fn):
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
         let variadic = 0
-        if k == int(Sk.Extern) && ty.rd.sc.loc.info[r] == 1:
+        if k == int(Sk.Extern) and ty.rd.sc.loc.info[r] == 1:
             variadic = 1
         let inst_env = -1
         let fnode = -1
         if k == int(Sk.Fn):
             fnode = self.fn_node_of(a, ty.rd.sc.loc.tok[r])
-            if fnode >= 0 && type_param_count(a, fnode) > 0:
+            if fnode >= 0 and type_param_count(a, fnode) > 0:
                 inst_env = self.infer_env(t, ty, a, n, sig, type_param_count(a, fnode))
                 if inst_env < 0:
                     self.unsupported(n)
@@ -1434,7 +1434,7 @@ class Lower:
                 v = self.ex(t, g, ty, a, c)
             if i < fixed:
                 v = self.coerce(t, g, v, at, t.arg(sig, i))
-                if t.kind[t.arg(sig, i)] != int(Ty.Ref) && !(t.kind[t.arg(sig, i)] == int(Ty.Slice) && t.kind[at] == int(Ty.Array)) && k != int(Sk.Extern):
+                if t.kind[t.arg(sig, i)] != int(Ty.Ref) and not (t.kind[t.arg(sig, i)] == int(Ty.Slice) and t.kind[at] == int(Ty.Array)) and k != int(Sk.Extern):
                     v = self.consume(t, g, a, c, v, at)
             vals[i] = v
             i = i + 1
@@ -1444,7 +1444,7 @@ class Lower:
         let name = new_txt()
         for q in a.toks.start[a.tok[callee]]..a.toks.end[a.tok[callee]]:
             name.put_byte(a.byte_at(q))
-        if k != int(Sk.Extern) && inst_env < 0 && !(fnode >= 0 && a.pd[fnode] == 1):
+        if k != int(Sk.Extern) and inst_env < 0 and not (fnode >= 0 and a.pd[fnode] == 1):
             keep_off_runtime(&name)
         let id = self.names.intern(&name)
         if inst_env >= 0:
@@ -1455,14 +1455,14 @@ class Lower:
             return self.f.ccall(rr, fixed, id, variadic)
         return self.f.call(rr, -1, id)
 
-    /#/ The arguments the type parameters of the generic function called by `n` (of signature
-    /#/ `sig`) stand for, as `Name<A, B>`; -1 when a parameter is not fixed by the call.
-    fn infer_env(self, t: &Tys, ty: &Typer, a: &Ast, n: int, sig: int, count: int) => int:
+    # The arguments the type parameters of the generic function called by `n` (of signature
+    # `sig`) stand for, as `Name<A, B>`; -1 when a parameter is not fixed by the call.
+    def infer_env(self, t: &Tys, ty: &Typer, a: &Ast, n: int, sig: int, count: int) -> int:
         for i in 0..16:
             self.ue[i] = -1
         let c = a.child[n]
         let i = 0
-        while c >= 0 && i < t.count_of(sig):
+        while c >= 0 and i < t.count_of(sig):
             self.unify(t, t.arg(sig, i), self.nd(t, ty, c))
             i = i + 1
             c = a.next[c]
@@ -1475,8 +1475,8 @@ class Lower:
             t.push_arg(self.ue[k])
         return t.intern(int(Ty.Named), 0, 0, count, start)
 
-    fn note_c(self, id: int, sig: int, variadic: int) => void:
-        if id == self.rt_exit || id == self.rt_calloc || id == self.rt_strlen || id == self.rt_malloc || id == self.rt_free || id == self.rt_strdup || id == self.rt_memcpy || id == self.rt_strcmp || id == self.rt_write:
+    def note_c(self, id: int, sig: int, variadic: int) -> void:
+        if id == self.rt_exit or id == self.rt_calloc or id == self.rt_strlen or id == self.rt_malloc or id == self.rt_free or id == self.rt_strdup or id == self.rt_memcpy or id == self.rt_strcmp or id == self.rt_write:
             return
         for i in 0..self.cd_n:
             if self.cd_name[i] == id:
@@ -1491,32 +1491,32 @@ class Lower:
         self.cd_var[self.cd_n] = variadic
         self.cd_n = self.cd_n + 1
 
-    /#/ `int(x)`, `float(x)`, `bool(x)`, `u8(x)`: the sized casts.
-    fn cast_call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    # `int(x)`, `float(x)`, `bool(x)`, `u8(x)`: the sized casts.
+    def cast_call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let first = a.child[n]
         let res = self.nd(t, ty, n)
-        if first < 0 || a.next[first] >= 0 || self.rep(t, g, res) < 0 || self.rep(t, g, self.nd(t, ty, first)) < 0 || t.kind[res] == int(Ty.Str):
+        if first < 0 or a.next[first] >= 0 or self.rep(t, g, res) < 0 or self.rep(t, g, self.nd(t, ty, first)) < 0 or t.kind[res] == int(Ty.Str):
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
         let x = self.ex(t, g, ty, a, first)
         return self.coerce(t, g, x, self.nd(t, ty, first), res)
 
-    fn ex(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    def ex(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let k = a.kind[n]
         let x = self.nd(t, ty, n)
         let r = self.rep(t, g, x)
-        if k == int(Nk.Int) && t.kind[x] == int(Ty.Object):
-            /#/ `0` as an `object`: the null pointer
+        if k == int(Nk.Int) and t.kind[x] == int(Ty.Object):
+            # `0` as an `object`: the null pointer
             return self.f.cint(int(Rp.Ptr), 0)
-        if k == int(Nk.Int) || k == int(Nk.Char):
-            if r < 0 || r == int(Rp.Ptr):
+        if k == int(Nk.Int) or k == int(Nk.Char):
+            if r < 0 or r == int(Rp.Ptr):
                 self.unsupported(n)
                 return self.f.undef(int(Rp.I64))
             if k == int(Nk.Char):
                 return self.f.cint(r, char_value(a, a.tok[n]))
             return self.f.cint(r, lit_digits(a, a.tok[n]))
         if k == int(Nk.Float):
-            if r != int(Rp.F64) && r != int(Rp.F32):
+            if r != int(Rp.F64) and r != int(Rp.F32):
                 self.unsupported(n)
                 return self.f.undef(int(Rp.F64))
             let bits = float_bits(a, a.tok[n], r == int(Rp.F32))
@@ -1526,7 +1526,7 @@ class Lower:
             return self.f.cfloat(r, bits)
         if k == int(Nk.Bool):
             let v = 0
-            if a.byte_at(a.toks.start[a.tok[n]]) == 't':
+            if a.toks.kind[a.tok[n]] == int(Tk.KwTrue):
                 v = 1
             return self.f.cint(int(Rp.I8), v)
         if k == int(Nk.Str):
@@ -1534,14 +1534,14 @@ class Lower:
             if t.kind[x] == int(Ty.Str):
                 return self.str_dup(lit)
             return lit
-        if k == int(Nk.Fn) && a.pa[n] < 0:
+        if k == int(Nk.Fn) and a.pa[n] < 0:
             return self.anon_fn(a, n)
         if k == int(Nk.FStr):
             return self.fstr(t, g, ty, a, n)
         if k == int(Nk.Name):
             let v = self.lookup(a, a.tok[n])
             if v < 0:
-                if self.global_row(g, ty, a, a.tok[n]) >= 0 && r >= 0:
+                if self.global_row(g, ty, a, a.tok[n]) >= 0 and r >= 0:
                     return self.f.load(r, -1, self.f.fnaddr(self.global_sym(a, a.tok[n])))
                 self.unsupported(n)
                 return self.f.undef(int(Rp.I64))
@@ -1554,17 +1554,17 @@ class Lower:
             return self.call(t, g, ty, a, n)
         if k == int(Nk.Cast):
             let v = self.ex(t, g, ty, a, a.pa[n])
-            if self.rep(t, g, self.nd(t, ty, a.pa[n])) < 0 || r < 0:
+            if self.rep(t, g, self.nd(t, ty, a.pa[n])) < 0 or r < 0:
                 self.unsupported(n)
                 return v
-            if t.kind[x] == int(Ty.Str) && t.kind[self.strip_refs(t, self.nd(t, ty, a.pa[n]))] == int(Ty.Object):
-                /#/ a C string has no length word: the cast makes a string of its own
+            if t.kind[x] == int(Ty.Str) and t.kind[self.strip_refs(t, self.nd(t, ty, a.pa[n]))] == int(Ty.Object):
+                # a C string has no length word: the cast makes a string of its own
                 return self.str_from_c(v)
             return self.coerce(t, g, v, self.nd(t, ty, a.pa[n]), x)
         if k == int(Nk.Member):
             return self.member(t, g, ty, a, n)
         if k == int(Nk.Index):
-            if a.pb[n] >= 0 && a.kind[a.pb[n]] == int(Nk.Range):
+            if a.pb[n] >= 0 and a.kind[a.pb[n]] == int(Nk.Range):
                 return self.slice_range(t, g, ty, a, n)
             if t.kind[self.strip_refs(t, self.nd(t, ty, a.pa[n]))] == int(Ty.Str):
                 return self.str_byte(t, g, ty, a, n)
@@ -1579,19 +1579,19 @@ class Lower:
         self.unsupported(n)
         return self.f.undef(int(Rp.I64))
 
-    fn lookup(self, a: &Ast, tok: int) => int:
+    def lookup(self, a: &Ast, tok: int) -> int:
         let r = self.sc.find_tok(a, tok, 0)
-        if r >= 0 && self.sc.kind[r] == int(Sk.Local):
+        if r >= 0 and self.sc.kind[r] == int(Sk.Local):
             return self.sc.info[r]
         return -1
 
-    fn unary(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    def unary(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let k = a.pc[n]
         let o = a.pa[n]
         let x = self.nd(t, ty, o)
         if k == int(Tk.Amp):
             return self.borrow(t, g, ty, a, n)
-        if k == int(Tk.KwClone) || k == int(Tk.KwMv):
+        if k == int(Tk.KwClone) or k == int(Tk.KwMv):
             let res = self.nd(t, ty, n)
             if self.rep(t, g, res) < 0:
                 self.unsupported(n)
@@ -1615,7 +1615,7 @@ class Lower:
                 self.unsupported(n)
                 return p
             return self.f.load(r, -1, p)
-        if self.rep(t, g, x) < 0 || t.kind[x] == int(Ty.Ref):
+        if self.rep(t, g, x) < 0 or t.kind[x] == int(Ty.Ref):
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
         let v = self.ex(t, g, ty, a, o)
@@ -1625,67 +1625,67 @@ class Lower:
             if t.kind[res] == int(Ty.Float):
                 return self.f.raw(int(Op.FNeg), self.f.rep[v], -1, v, -1, -1, 0)
             return self.f.neg(v)
-        if k == int(Tk.Bang):
+        if k == int(Tk.Not):
             return self.f.bin(int(Op.Xor), v, self.f.cint(int(Rp.I8), 1))
         if k == int(Tk.Tilde):
             return self.f.bnot(v)
         self.unsupported(n)
         return v
 
-    /#/ `&x` and `&mut x`: the handle itself for a handle type, else the address of the slot.
-    fn borrow(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    # `&x` and `&mut x`: the handle itself for a handle type, else the address of the slot.
+    def borrow(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let o = a.pa[n]
         let x = self.nd(t, ty, o)
         if is_handle(t, g, x):
             return self.exb(t, g, ty, a, o)
         if a.kind[o] == int(Nk.Name):
             let v = self.lookup(a, a.tok[o])
-            if v >= 0 && self.v_slot[v] >= 0:
+            if v >= 0 and self.v_slot[v] >= 0:
                 return self.v_slot[v]
-            if v < 0 && self.global_row(g, ty, a, a.tok[o]) >= 0 && self.rep(t, g, x) >= 0:
+            if v < 0 and self.global_row(g, ty, a, a.tok[o]) >= 0 and self.rep(t, g, x) >= 0:
                 return self.f.fnaddr(self.global_sym(a, a.tok[o]))
-        if a.kind[o] == int(Nk.Member) && t.kind[self.strip_refs(t, self.nd(t, ty, a.pa[o]))] == int(Ty.Named) && self.rep(t, g, x) >= 0:
+        if a.kind[o] == int(Nk.Member) and t.kind[self.strip_refs(t, self.nd(t, ty, a.pa[o]))] == int(Ty.Named) and self.rep(t, g, x) >= 0:
             return self.field_addr(t, g, ty, a, o)
-        if a.kind[o] == int(Nk.Index) && self.rep(t, g, x) >= 0:
+        if a.kind[o] == int(Nk.Index) and self.rep(t, g, x) >= 0:
             return self.element_addr(t, g, ty, a, o)
         self.unsupported(n)
         return self.f.undef(int(Rp.Ptr))
 
-    /#/ ---- statements ----------------------------------------------------------
+    # ---- statements ----------------------------------------------------------
 
-    fn block(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, b: int) => void:
+    def block(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, b: int) -> void:
         let mark = self.sc.n
         let own_mark = self.own_n
         let c = a.child[b]
         let is_tail = b == self.tailb
         while c >= 0:
-            if is_tail && a.next[c] < 0:
-                if a.kind[c] == int(Nk.ExprStmt) && a.pa[c] >= 0 && t.kind[self.ret_ty] != int(Ty.Void) && t.kind[self.nd(t, ty, a.pa[c])] != int(Ty.Void):
+            if is_tail and a.next[c] < 0:
+                if a.kind[c] == int(Nk.ExprStmt) and a.pa[c] >= 0 and t.kind[self.ret_ty] != int(Ty.Void) and t.kind[self.nd(t, ty, a.pa[c])] != int(Ty.Void):
                     self.retx = c
                 elif a.kind[c] == int(Nk.Match):
                     self.tailm = c
             self.stmt(t, g, ty, a, c)
             c = a.next[c]
-        if !self.f.terminated(self.f.cur):
+        if not self.f.terminated(self.f.cur):
             self.drop_scope(t, g, a, own_mark)
         self.own_n = own_mark
         self.sc.truncate(mark)
 
-    fn stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
+    def stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         if a.tok[n] >= 0:
             self.f.line = a.toks.line[a.tok[n]]
         self.stmt_inner(t, g, ty, a, n)
         self.flush_temps(t, g)
 
-    fn stmt_inner(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
+    def stmt_inner(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let k = a.kind[n]
-        if k == int(Nk.ExprStmt) && self.retx == n:
+        if k == int(Nk.ExprStmt) and self.retx == n:
             k = int(Nk.Return)
             self.retx = -1
         if k == int(Nk.Let):
             let vt = self.nd(t, ty, n)
             let vr = self.rep(t, g, vt)
-            if vr < 0 || vr == int(Rp.Void):
+            if vr < 0 or vr == int(Rp.Void):
                 self.unsupported(n)
                 return
             let val = -1
@@ -1700,10 +1700,10 @@ class Lower:
             let e = a.pa[n]
             let v = self.ex(t, g, ty, a, e)
             let et = self.nd(t, ty, e)
-            if needs_drop(t, g, et) && (a.kind[e] == int(Nk.Call) || a.kind[e] == int(Nk.StructLit) || a.kind[e] == int(Nk.Unary)):
+            if needs_drop(t, g, et) and (a.kind[e] == int(Nk.Call) or a.kind[e] == int(Nk.StructLit) or a.kind[e] == int(Nk.Unary)):
                 self.drop_value(t, g, v, et)
         elif k == int(Nk.Return):
-            if a.pa[n] >= 0 && t.kind[self.ret_ty] != int(Ty.Void):
+            if a.pa[n] >= 0 and t.kind[self.ret_ty] != int(Ty.Void):
                 let v = self.sink(t, g, ty, a, a.pa[n], self.ret_ty)
                 self.flush_temps(t, g)
                 self.drop_scope(t, g, a, 0)
@@ -1732,7 +1732,7 @@ class Lower:
             self.while_stmt(t, g, ty, a, n)
         elif k == int(Nk.For):
             self.for_stmt(t, g, ty, a, n)
-        elif k == int(Nk.Break) || k == int(Nk.Continue):
+        elif k == int(Nk.Break) or k == int(Nk.Continue):
             if self.nloops == 0:
                 self.unsupported(n)
                 return
@@ -1742,9 +1742,9 @@ class Lower:
             else:
                 self.jump(self.lc[self.nloops - 1])
             self.dead_block()
-        elif k == int(Nk.Fn) && a.pa[n] >= 0:
+        elif k == int(Nk.Fn) and a.pa[n] >= 0:
             self.nested_declare(a, n)
-        elif k == int(Nk.Class) && type_param_count(a, n) == 0:
+        elif k == int(Nk.Class) and type_param_count(a, n) == 0:
             let row = g.find_in_module(a, a.pa[n], ty.cur)
             if row < 0:
                 self.unsupported(n)
@@ -1757,19 +1757,19 @@ class Lower:
         else:
             self.unsupported(n)
 
-    fn assign(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
+    def assign(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let target = a.pa[n]
         let tk = a.kind[target]
         if tk == int(Nk.Name):
             let v = self.lookup(a, a.tok[target])
-            if v < 0 && self.global_row(g, ty, a, a.tok[target]) >= 0:
+            if v < 0 and self.global_row(g, ty, a, a.tok[target]) >= 0:
                 let gt = self.nd(t, ty, target)
                 if self.rep(t, g, gt) < 0:
                     self.unsupported(n)
                     return
                 let gv = self.sink(t, g, ty, a, a.pb[n], gt)
                 let slot = self.f.fnaddr(self.global_sym(a, a.tok[target]))
-                /#/ what the global owned is released once the new value is known
+                # what the global owned is released once the new value is known
                 if needs_drop(t, g, gt):
                     self.drop_value(t, g, self.f.load(self.rep(t, g, gt), -1, slot), gt)
                 self.f.store(slot, gv)
@@ -1778,12 +1778,12 @@ class Lower:
                 self.unsupported(n)
                 return
             let val = self.sink(t, g, ty, a, a.pb[n], self.v_ty[v])
-            /#/ what the variable owned is released once the new value is known
+            # what the variable owned is released once the new value is known
             self.drop_var(t, g, a, v)
             self.var_write(v, val)
             if self.v_flag[v] >= 0:
                 self.write_var(self.v_flag[v], self.f.cur, self.f.cint(int(Rp.I8), 1))
-        elif tk == int(Nk.Member) || tk == int(Nk.Index) || (tk == int(Nk.Unary) && a.pc[target] == int(Tk.Star)):
+        elif tk == int(Nk.Member) or tk == int(Nk.Index) or (tk == int(Nk.Unary) and a.pc[target] == int(Tk.Star)):
             let tt = self.nd(t, ty, target)
             if self.rep(t, g, tt) < 0:
                 self.unsupported(n)
@@ -1798,8 +1798,8 @@ class Lower:
                 p = self.ex(t, g, ty, a, a.pa[target])
             if needs_drop(t, g, tt):
                 let old = self.f.load(self.rep(t, g, tt), -1, p)
-                if tk == int(Nk.Index) && self.rep(t, g, tt) == int(Rp.Ptr):
-                    /#/ the elements of a new buffer are zero: nothing to release in them yet
+                if tk == int(Nk.Index) and self.rep(t, g, tt) == int(Rp.Ptr):
+                    # the elements of a new buffer are zero: nothing to release in them yet
                     let yes = self.new_block()
                     let join = self.new_block()
                     self.branch(self.f.cmp(int(Pr.Ne), old, self.f.cint(int(Rp.Ptr), 0)), yes, join)
@@ -1815,16 +1815,16 @@ class Lower:
         else:
             self.unsupported(n)
 
-    /#/ The value of `n` for a place that wants type `to` and takes ownership of it.
-    fn sink(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, to: int) => int:
+    # The value of `n` for a place that wants type `to` and takes ownership of it.
+    def sink(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, to: int) -> int:
         let from = self.nd(t, ty, n)
         let v = self.coerce(t, g, self.ex(t, g, ty, a, n), from, to)
-        if t.kind[to] == int(Ty.Slice) && t.kind[from] == int(Ty.Array):
-            /#/ lent, not copied: the array stays with its owner
+        if t.kind[to] == int(Ty.Slice) and t.kind[from] == int(Ty.Array):
+            # lent, not copied: the array stays with its owner
             return v
         return self.consume(t, g, a, n, v, from)
 
-    fn rm_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, e: int) => void:
+    def rm_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, e: int) -> void:
         if e < 0:
             return
         if a.kind[e] != int(Nk.Name):
@@ -1836,11 +1836,11 @@ class Lower:
             return
         self.drop_var(t, g, a, v)
 
-    /#/ `mv a b` and `clone a b`: a new variable `b` made from `a`.
-    fn mv_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
+    # `mv a b` and `clone a b`: a new variable `b` made from `a`.
+    def mv_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let src = a.pa[n]
         let x = self.nd(t, ty, n)
-        if src < 0 || a.kind[src] != int(Nk.Name) || self.rep(t, g, x) < 0 || a.pb[n] < 0:
+        if src < 0 or a.kind[src] != int(Nk.Name) or self.rep(t, g, x) < 0 or a.pb[n] < 0:
             self.unsupported(n)
             return
         let v = self.ex(t, g, ty, a, src)
@@ -1850,13 +1850,13 @@ class Lower:
             v = self.consume(t, g, a, src, v, x)
         self.bind_var(t, g, a, a.pb[n], x, v)
 
-    /#/ Branches to `yes` or `no` on the condition `n`: `&&`, `||` and `!` become jumps, not a value that
-    /#/ is made and then tested.
-    fn cond_jump(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, yes: int, no: int) => void:
+    # Branches to `yes` or `no` on the condition `n`: `and`, `or` and `!` become jumps, not a value that
+    # is made and then tested.
+    def cond_jump(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, yes: int, no: int) -> void:
         let k = a.kind[n]
         if k == int(Nk.Binary):
             let op = op_of(a.pc[n])
-            if op == int(Bop.And) || op == int(Bop.Or):
+            if op == int(Bop.And) or op == int(Bop.Or):
                 let mid = self.new_block()
                 if op == int(Bop.And):
                     self.cond_jump(t, g, ty, a, a.pa[n], mid, no)
@@ -1866,10 +1866,10 @@ class Lower:
                 self.f.set_block(mid)
                 self.cond_jump(t, g, ty, a, a.pb[n], yes, no)
                 return
-        if k == int(Nk.Unary) && a.pc[n] == int(Tk.Bang):
+        if k == int(Nk.Unary) and a.pc[n] == int(Tk.Not):
             self.cond_jump(t, g, ty, a, a.pa[n], no, yes)
             return
-        /#/ the temporaries of this test live only on the path that made them
+        # the temporaries of this test live only on the path that made them
         let mark = self.tmp_n
         let c = self.ex(t, g, ty, a, n)
         if self.reachable():
@@ -1880,7 +1880,7 @@ class Lower:
         self.tmp_n = mark
         self.branch(c, yes, no)
 
-    fn if_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
+    def if_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let yes = self.new_block()
         let no = self.new_block()
         let join = self.new_block()
@@ -1902,7 +1902,7 @@ class Lower:
         self.seal(join)
         self.f.set_block(join)
 
-    fn push_loop(self, cont: int, brk: int) => void:
+    def push_loop(self, cont: int, brk: int) -> void:
         if self.nloops >= len(self.lc):
             self.lc = buf_resize(self.lc, (self.nloops + 1) * 2)
             self.lb = buf_resize(self.lb, (self.nloops + 1) * 2)
@@ -1912,7 +1912,7 @@ class Lower:
         self.lb[self.nloops] = brk
         self.nloops = self.nloops + 1
 
-    fn while_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
+    def while_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let head = self.new_block()
         let body = self.new_block()
         let exit = self.new_block()
@@ -1930,15 +1930,15 @@ class Lower:
         self.seal(exit)
         self.f.set_block(exit)
 
-    /#/ `for i in a..b`: a counter that runs from `a` to `b - 1`; `i` is its value each time.
-    fn for_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
+    # `for i in a..b`: a counter that runs from `a` to `b - 1`; `i` is its value each time.
+    def for_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let it = a.pb[n]
         if a.pa[n] < 0:
             self.unsupported(n)
             return
         let vt = self.nd(t, ty, n)
         let vr = self.rep(t, g, vt)
-        if vr < 0 || vr == int(Rp.Void):
+        if vr < 0 or vr == int(Rp.Void):
             self.unsupported(n)
             return
         let lo = -1
@@ -1946,25 +1946,25 @@ class Lower:
         let data = -1
         let cr = vr
         let ct = vt
-        /#/ `range(a, b)` and `range(b)` are the same as `a..b`
+        # `range(a, b)` and `range(b)` are the same as `a..b`
         let rlo = -1
         let rhi = -1
-        let is_range = false
+        let is_range = False
         if a.kind[it] == int(Nk.Range):
             rlo = a.pa[it]
             rhi = a.pb[it]
-            is_range = true
-        elif a.kind[it] == int(Nk.Call) && a.pa[it] >= 0 && a.kind[a.pa[it]] == int(Nk.Name) && tok_is(a, a.tok[a.pa[it]], "range"):
+            is_range = True
+        elif a.kind[it] == int(Nk.Call) and a.pa[it] >= 0 and a.kind[a.pa[it]] == int(Nk.Name) and tok_is(a, a.tok[a.pa[it]], "range"):
             let c0 = a.child[it]
-            if c0 >= 0 && a.next[c0] >= 0 && a.next[a.next[c0]] < 0:
+            if c0 >= 0 and a.next[c0] >= 0 and a.next[a.next[c0]] < 0:
                 rlo = c0
                 rhi = a.next[c0]
-                is_range = true
-            elif c0 >= 0 && a.next[c0] < 0:
+                is_range = True
+            elif c0 >= 0 and a.next[c0] < 0:
                 rhi = c0
-                is_range = true
+                is_range = True
         if is_range:
-            if !rp_is_int(vr):
+            if not rp_is_int(vr):
                 self.unsupported(n)
                 return
             if rlo >= 0:
@@ -1976,14 +1976,14 @@ class Lower:
             self.for_tuple(t, g, ty, a, n, vt, vr)
             return
         else:
-            /#/ the elements of an array, buffer or slice, taken one by one (copies only)
+            # the elements of an array, buffer or slice, taken one by one (copies only)
             let ot = self.strip_refs(t, self.nd(t, ty, it))
             let k = t.kind[ot]
-            if !(k == int(Ty.Array) || (k == int(Ty.Buf) && t.a[ot] >= 0) || k == int(Ty.Slice)) || needs_drop(t, g, vt):
+            if not (k == int(Ty.Array) or (k == int(Ty.Buf) and t.a[ot] >= 0) or k == int(Ty.Slice)) or needs_drop(t, g, vt):
                 self.unsupported(n)
                 return
             cr = int(Rp.I64)
-            ct = t.int_ty(8, true)
+            ct = t.int_ty(8, True)
             lo = self.f.cint(cr, 0)
             if k == int(Ty.Array):
                 data = self.exb(t, g, ty, a, it)
@@ -2002,7 +2002,7 @@ class Lower:
         self.f.set_block(head)
         let i = self.read_var(counter, head)
         let lt = int(Pr.SLt)
-        if !is_signed(t, ct):
+        if not is_signed(t, ct):
             lt = int(Pr.ULt)
         self.branch(self.f.cmp(lt, i, hi), body, exit)
         self.seal(body)
@@ -2026,8 +2026,8 @@ class Lower:
         self.seal(exit)
         self.f.set_block(exit)
 
-    /#/ `for x in tuple`: the body once per element, in order.
-    fn for_tuple(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, vt: int, vr: int) => void:
+    # `for x in tuple`: the body once per element, in order.
+    def for_tuple(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, vt: int, vr: int) -> void:
         let it = a.pb[n]
         let tt = self.strip_refs(t, self.nd(t, ty, it))
         if needs_drop(t, g, vt):
@@ -2054,30 +2054,46 @@ class Lower:
         self.seal(exit)
         self.f.set_block(exit)
 
-    /#/ ---- raise ---------------------------------------------------------------
+    # ---- raise ---------------------------------------------------------------
 
-    /#/ The row of the builtin class `Error`, -1 when there is none.
-    fn error_row(self, g: &Syms) => int:
+    # The row of the builtin class `Error`, -1 when there is none.
+    def error_row(self, g: &Syms) -> int:
         for i in 0..g.n:
-            if g.kind[i] == int(Sk.Class) && g.mod[i] == -1 && g.size[i] == 5 && g.pool[g.off[i]] == 'E' && g.pool[g.off[i] + 4] == 'r':
+            if g.kind[i] == int(Sk.Class) and g.mod[i] == -1 and g.size[i] == 5 and g.pool[g.off[i]] == 'E' and g.pool[g.off[i] + 4] == 'r':
                 return g.info[i]
         return -1
 
-    /#/ The class row the name `o` stands for, -1 when it is no class.
-    fn class_row(self, ty: &Typer, a: &Ast, o: int) => int:
-        if o < 0 || a.kind[o] != int(Nk.Name):
+    # The class row the name `o` stands for, -1 when it is no class.
+    def class_row(self, ty: &Typer, a: &Ast, o: int) -> int:
+        if o < 0 or a.kind[o] != int(Nk.Name):
             return -1
         let r = ty.lookup(a, a.tok[o])
-        if r < 0 || ty.rd.sc.loc.kind[r] != int(Sk.Class):
+        if r < 0 or ty.rd.sc.loc.kind[r] != int(Sk.Class):
             return -1
         return ty.rd.sc.loc.info[r]
 
-    /#/ `raise`: in a function with a listener, the listener is called with an `Error` and its
-    /#/ result is what the function returns; otherwise the error is printed and the process ends.
-    fn raise_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
+    def handler_id(self, a: &Ast, f: int, l: int) -> int:
+        for i in 0..a.count:
+            if a.kind[i] == int(Nk.Listener) and a.pa[i] == a.pa[f]:
+                return -1
+        let decl = a.pa[l]
+        for i in 0..self.iq_n:
+            if self.iq_nm[i] >= 0 and a.pa[self.iq_node[i]] == decl:
+                return self.iq_nm[i]
+        let name = new_txt()
+        for q in a.toks.start[a.tok[l]]..a.toks.end[a.tok[l]]:
+            name.put_byte(a.byte_at(q))
+        let target = self.fn_node_of(a, decl)
+        if target < 0 or a.pd[target] != 1:
+            keep_off_runtime(&name)
+        return self.names.intern(&name)
+
+    # `raise`: in a function with a listener, the listener is called with an `Error` and its
+    # result is what the function returns; otherwise the error is printed and the process ends.
+    def raise_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let e = a.pa[n]
         let er = self.error_row(g)
-        if e < 0 || er < 0:
+        if e < 0 or er < 0:
             self.unsupported(n)
             return
         let ety = t.named(er)
@@ -2095,16 +2111,19 @@ class Lower:
             if cr >= 0:
                 ep = self.f.alloc(st_block(t, g, ety))
                 let code = self.f.cint(int(Rp.I64), 0 - 1)
-                if first >= 0 && t.kind[self.nd(t, ty, first)] == int(Ty.Int):
-                    code = self.coerce(t, g, self.ex(t, g, ty, a, first), self.nd(t, ty, first), t.int_ty(8, true))
-                let note = self.f.cint(int(Rp.Ptr), 0)
-                if second >= 0 && t.kind[self.strip_refs(t, self.nd(t, ty, second))] == int(Ty.Str):
+                if first >= 0 and t.kind[self.nd(t, ty, first)] == int(Ty.Int):
+                    code = self.coerce(t, g, self.ex(t, g, ty, a, first), self.nd(t, ty, first), t.int_ty(8, True))
+                let note = -1
+                if second >= 0 and t.kind[self.strip_refs(t, self.nd(t, ty, second))] == int(Ty.Str):
                     let nt = self.nd(t, ty, second)
                     let v = self.ex(t, g, ty, a, second)
                     if t.kind[nt] == int(Ty.Str):
                         note = self.consume(t, g, a, second, v, nt)
                     else:
                         note = self.str_dup(v)
+                else:
+                    note = self.str_new(self.f.cint(int(Rp.I64), 0))
+                    self.f.store(note, self.f.cint(int(Rp.I8), 0))
                 self.f.store(self.f.field(ep, 0), code)
                 self.f.store(self.f.field(ep, 8), note)
                 self.f.store(self.f.field(ep, 16), self.f.cint(int(Rp.Ptr), 0))
@@ -2125,7 +2144,7 @@ class Lower:
         msg.put("[E")
         let name = self.nd(t, ty, e)
         if cr >= 0:
-            if first >= 0 && a.kind[first] == int(Nk.Int):
+            if first >= 0 and a.kind[first] == int(Nk.Int):
                 msg.put_int(lit_digits(a, a.tok[first]))
             else:
                 msg.put("-1")
@@ -2133,7 +2152,7 @@ class Lower:
             for q in a.toks.start[a.tok[a.pa[e]]]..a.toks.end[a.tok[a.pa[e]]]:
                 msg.put_byte(a.byte_at(q))
             msg.put_byte(10)
-            if second >= 0 && a.kind[second] == int(Nk.Str):
+            if second >= 0 and a.kind[second] == int(Nk.Str):
                 msg.put("note: ")
                 self.put_text(&msg, a, a.tok[second])
                 msg.put_byte(10)
@@ -2150,7 +2169,7 @@ class Lower:
                     msg.put_byte(g.pool[q])
             msg.put_byte(10)
             let v = self.ex(t, g, ty, a, e)
-            if needs_drop(t, g, name) && (a.kind[e] == int(Nk.StructLit) || a.kind[e] == int(Nk.Call)):
+            if needs_drop(t, g, name) and (a.kind[e] == int(Nk.StructLit) or a.kind[e] == int(Nk.Call)):
                 self.drop_value(t, g, v, name)
         self.flush_temps(t, g)
         self.drop_scope(t, g, a, 0)
@@ -2161,31 +2180,31 @@ class Lower:
         self.trap()
         self.dead_block()
 
-    /#/ ---- enums and match -----------------------------------------------------
+    # ---- enums and match -----------------------------------------------------
 
-    /#/ The enum row `o` (a Name) names, or -1.
-    fn enum_row(self, ty: &Typer, a: &Ast, o: int) => int:
-        if o < 0 || a.kind[o] != int(Nk.Name):
+    # The enum row `o` (a Name) names, or -1.
+    def enum_row(self, ty: &Typer, a: &Ast, o: int) -> int:
+        if o < 0 or a.kind[o] != int(Nk.Name):
             return -1
         let r = ty.lookup(a, a.tok[o])
-        if r < 0 || ty.rd.sc.loc.kind[r] != int(Sk.Enum):
+        if r < 0 or ty.rd.sc.loc.kind[r] != int(Sk.Enum):
             return -1
         return ty.rd.sc.loc.info[r]
 
-    /#/ Position of variant row `v` among the variants of its enum.
-    fn variant_index(self, g: &Syms, v: int) => int:
+    # Position of variant row `v` among the variants of its enum.
+    def variant_index(self, g: &Syms, v: int) -> int:
         let k = 0
         for i in 0..v:
-            if g.info[i] == g.info[v] && g.kind[i] == int(Sk.Variant):
+            if g.info[i] == g.info[v] and g.kind[i] == int(Sk.Variant):
                 k = k + 1
         return k
 
-    /#/ The payload of variant row `v` of enum type `x`: types in `lay_ty`, offsets in `lay_off`
-    /#/ (after the 8-byte tag).
-    fn payload_layout(self, t: &Tys, g: &Syms, x: int, v: int) => void:
+    # The payload of variant row `v` of enum type `x`: types in `lay_ty`, offsets in `lay_off`
+    # (after the 8-byte tag).
+    def payload_layout(self, t: &Tys, g: &Syms, x: int, v: int) -> void:
         self.lay_n = 0
         let sig = g.ty[v]
-        if sig < 0 || t.kind[sig] != int(Ty.Fn):
+        if sig < 0 or t.kind[sig] != int(Ty.Fn):
             return
         let off = 8
         for i in 0..t.count_of(sig):
@@ -2199,18 +2218,18 @@ class Lower:
             self.lay_n = self.lay_n + 1
             off = off + st_size(t, g, ft)
 
-    /#/ `Enum::Variant` and `Enum::Variant(args)`; `callee` is the Member node, `n` the whole.
-    fn variant(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, callee: int, n: int) => int:
+    # `Enum::Variant` and `Enum::Variant(args)`; `callee` is the Member node, `n` the whole.
+    def variant(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, callee: int, n: int) -> int:
         let x = self.nd(t, ty, n)
         let er = self.enum_row(ty, a, a.pa[callee])
         let v = -1
         if er >= 0:
             v = member_of(g, a, er, a.tok[callee], int(Sk.Variant))
-        if v < 0 || t.kind[x] != int(Ty.Named):
+        if v < 0 or t.kind[x] != int(Ty.Named):
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
         let tag = self.variant_index(g, v)
-        if !has_payload(t, g, er):
+        if not has_payload(t, g, er):
             return self.f.cint(int(Rp.I64), tag)
         let p = self.f.alloc(st_block(t, g, x))
         self.f.store(self.f.field(p, 0), self.f.cint(int(Rp.I64), tag))
@@ -2224,36 +2243,36 @@ class Lower:
                 tys[i] = self.lay_ty[i]
             let c = a.child[n]
             let i = 0
-            while c >= 0 && i < cnt:
+            while c >= 0 and i < cnt:
                 let val = self.sink(t, g, ty, a, c, tys[i])
                 self.f.store(self.f.field(p, offs[i]), val)
                 i = i + 1
                 c = a.next[c]
         return p
 
-    /#/ The number a literal pattern `p` stands for, with a leading minus; `ok` is 0 when it is not one.
-    fn pattern_int(self, a: &Ast, p: int) => int:
+    # The number a literal pattern `p` stands for, with a leading minus; `ok` is 0 when it is not one.
+    def pattern_int(self, a: &Ast, p: int) -> int:
         let k = a.kind[p]
         if k == int(Nk.Int):
             return lit_digits(a, a.tok[p])
         if k == int(Nk.Char):
             return char_value(a, a.tok[p])
         if k == int(Nk.Bool):
-            if a.byte_at(a.toks.start[a.tok[p]]) == 't':
+            if a.toks.kind[a.tok[p]] == int(Tk.KwTrue):
                 return 1
             return 0
-        if k == int(Nk.Unary) && a.pc[p] == int(Tk.Minus) && a.pa[p] >= 0 && a.kind[a.pa[p]] == int(Nk.Int):
+        if k == int(Nk.Unary) and a.pc[p] == int(Tk.Minus) and a.pa[p] >= 0 and a.kind[a.pa[p]] == int(Nk.Int):
             return 0 - lit_digits(a, a.tok[a.pa[p]])
         return 0
 
-    fn is_int_pattern(self, a: &Ast, p: int) => bool:
+    def is_int_pattern(self, a: &Ast, p: int) -> bool:
         let k = a.kind[p]
-        if k == int(Nk.Int) || k == int(Nk.Char) || k == int(Nk.Bool):
-            return true
-        return k == int(Nk.Unary) && a.pc[p] == int(Tk.Minus) && a.pa[p] >= 0 && a.kind[a.pa[p]] == int(Nk.Int)
+        if k == int(Nk.Int) or k == int(Nk.Char) or k == int(Nk.Bool):
+            return True
+        return k == int(Nk.Unary) and a.pc[p] == int(Tk.Minus) and a.pa[p] >= 0 and a.kind[a.pa[p]] == int(Nk.Int)
 
-    /#/ The payload patterns of variant `vr` in call pattern `p`, tested against the fields of `v`.
-    fn pat_payload(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, p: int, v: int, x: int, vr: int, fail: int) => void:
+    # The payload patterns of variant `vr` in call pattern `p`, tested against the fields of `v`.
+    def pat_payload(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, p: int, v: int, x: int, vr: int, fail: int) -> void:
         self.payload_layout(t, g, x, vr)
         let offs: buf<int> = new_buf(int, self.lay_n + 1)
         let tys: buf<int> = new_buf(int, self.lay_n + 1)
@@ -2263,7 +2282,7 @@ class Lower:
             tys[i] = self.lay_ty[i]
         let c = a.child[p]
         let i = 0
-        while c >= 0 && i < cnt:
+        while c >= 0 and i < cnt:
             let r = self.rep(t, g, tys[i])
             if r < 0:
                 self.unsupported(c)
@@ -2272,15 +2291,15 @@ class Lower:
             i = i + 1
             c = a.next[c]
 
-    /#/ Goes on in a new block when value `v` of type `x` matches pattern `p`, else branches to
-    /#/ `fail`. A name matches anything; a variant, a literal or a tuple of patterns is tested
-    /#/ part by part, so a payload is read only after its tag matched.
-    fn pat_test(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, p: int, v: int, x: int, fail: int) => void:
+    # Goes on in a new block when value `v` of type `x` matches pattern `p`, else branches to
+    # `fail`. A name matches anything; a variant, a literal or a tuple of patterns is tested
+    # part by part, so a payload is read only after its tag matched.
+    def pat_test(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, p: int, v: int, x: int, fail: int) -> void:
         let k = a.kind[p]
         if k == int(Nk.Name):
             return
-        if k == int(Nk.Binary) && a.pc[p] == int(Tk.Pipe):
-            /#/ `A | B`: B is tried when A fails
+        if k == int(Nk.Binary) and a.pc[p] == int(Tk.Pipe):
+            # `A | B`: B is tried when A fails
             let second = self.new_block()
             let join = self.new_block()
             self.pat_test(t, g, ty, a, a.pa[p], v, x, second)
@@ -2292,24 +2311,24 @@ class Lower:
             self.seal(join)
             self.f.set_block(join)
             return
-        if k == int(Nk.StructLit) && t.kind[x] == int(Ty.Named) && g.kind[t.a[x]] == int(Sk.Class):
+        if k == int(Nk.StructLit) and t.kind[x] == int(Ty.Named) and g.kind[t.a[x]] == int(Sk.Class):
             let fi = a.child[p]
             while fi >= 0:
                 let off = self.find_field(t, g, a, x, a.tok[fi])
                 let ft = self.fty
-                if off < 0 || self.rep(t, g, ft) < 0:
+                if off < 0 or self.rep(t, g, ft) < 0:
                     self.unsupported(fi)
                     return
                 self.pat_test(t, g, ty, a, a.pa[fi], self.f.load(self.rep(t, g, ft), -1, self.f.field(v, off)), ft, fail)
                 fi = a.next[fi]
             return
         let en = -1
-        if t.kind[x] == int(Ty.Named) && g.kind[t.a[x]] == int(Sk.Enum):
+        if t.kind[x] == int(Ty.Named) and g.kind[t.a[x]] == int(Sk.Enum):
             en = t.a[x]
         let vr = -1
-        if en >= 0 && k == int(Nk.Member):
+        if en >= 0 and k == int(Nk.Member):
             vr = member_of(g, a, en, a.tok[p], int(Sk.Variant))
-        elif en >= 0 && k == int(Nk.Call) && a.pa[p] >= 0 && a.kind[a.pa[p]] == int(Nk.Member):
+        elif en >= 0 and k == int(Nk.Call) and a.pa[p] >= 0 and a.kind[a.pa[p]] == int(Nk.Member):
             vr = member_of(g, a, en, a.tok[a.pa[p]], int(Sk.Variant))
         if vr >= 0:
             let tag = v
@@ -2324,20 +2343,20 @@ class Lower:
             return
         let r = self.rep(t, g, x)
         let cond = -1
-        if en < 0 && r >= 0 && rp_is_int(r) && self.is_int_pattern(a, p):
+        if en < 0 and r >= 0 and rp_is_int(r) and self.is_int_pattern(a, p):
             cond = self.f.cmp(int(Pr.Eq), v, self.f.cint(r, self.pattern_int(a, p)))
-        elif k == int(Nk.Float) && (r == int(Rp.F64) || r == int(Rp.F32)):
+        elif k == int(Nk.Float) and (r == int(Rp.F64) or r == int(Rp.F32)):
             let bits = float_bits(a, a.tok[p], r == int(Rp.F32))
             if bits >= 0:
                 cond = self.f.fcmp(int(Pr.OEq), v, self.f.cfloat(r, bits))
-        elif k == int(Nk.Str) && t.kind[x] == int(Ty.Str):
+        elif k == int(Nk.Str) and t.kind[x] == int(Ty.Str):
             self.f.arg(v)
             self.f.arg(self.f.strlit(self.str_lit(a, a.tok[p])))
             cond = self.f.cmp(int(Pr.Eq), self.f.ccall(int(Rp.I32), 2, self.rt_strcmp, 0), self.f.cint(int(Rp.I32), 0))
-        elif k == int(Nk.Tuple) && t.kind[x] == int(Ty.Tuple):
+        elif k == int(Nk.Tuple) and t.kind[x] == int(Ty.Tuple):
             let c = a.child[p]
             let i = 0
-            while c >= 0 && i < t.count_of(x):
+            while c >= 0 and i < t.count_of(x):
                 let et = t.arg(x, i)
                 self.pat_test(t, g, ty, a, c, self.f.extract(self.rep(t, g, et), v, i), et, fail)
                 i = i + 1
@@ -2351,15 +2370,15 @@ class Lower:
         self.seal(cont)
         self.f.set_block(cont)
 
-    /#/ Is `p` a name that binds the matched value (not `_`, not a constant)?
-    fn is_binder(self, ty: &Typer, a: &Ast, p: int) => bool:
-        if a.kind[p] != int(Nk.Name) || tok_is(a, a.tok[p], "_"):
-            return false
-        return self.lookup(a, a.tok[p]) >= 0 || ty.lookup(a, a.tok[p]) < 0
+    # Is `p` a name that binds the matched value (not `_`, not a constant)?
+    def is_binder(self, ty: &Typer, a: &Ast, p: int) -> bool:
+        if a.kind[p] != int(Nk.Name) or tok_is(a, a.tok[p], "_"):
+            return False
+        return self.lookup(a, a.tok[p]) >= 0 or ty.lookup(a, a.tok[p]) < 0
 
-    /#/ Binds the names of pattern `p` in the arm. `v` is the matched value, `x` its type. A bound
-    /#/ resource is a copy owned by the arm.
-    fn pattern_bind(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, p: int, v: int, x: int) => void:
+    # Binds the names of pattern `p` in the arm. `v` is the matched value, `x` its type. A bound
+    # resource is a copy owned by the arm.
+    def pattern_bind(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, p: int, v: int, x: int) -> void:
         let k = a.kind[p]
         if k == int(Nk.Name):
             if self.is_binder(ty, a, p):
@@ -2367,27 +2386,27 @@ class Lower:
                 if needs_drop(t, g, x):
                     val = self.clone_value(t, g, v, x)
                 self.bind_var(t, g, a, a.tok[p], x, val)
-        elif k == int(Nk.Call) && t.kind[x] == int(Ty.Named) && g.kind[t.a[x]] == int(Sk.Enum):
+        elif k == int(Nk.Call) and t.kind[x] == int(Ty.Named) and g.kind[t.a[x]] == int(Sk.Enum):
             self.bind_variant(t, g, ty, a, p, v, x, t.a[x])
-        elif k == int(Nk.StructLit) && t.kind[x] == int(Ty.Named) && g.kind[t.a[x]] == int(Sk.Class):
+        elif k == int(Nk.StructLit) and t.kind[x] == int(Ty.Named) and g.kind[t.a[x]] == int(Sk.Class):
             let fi = a.child[p]
             while fi >= 0:
                 let off = self.find_field(t, g, a, x, a.tok[fi])
                 let ft = self.fty
-                if off >= 0 && self.rep(t, g, ft) >= 0:
+                if off >= 0 and self.rep(t, g, ft) >= 0:
                     self.pattern_bind(t, g, ty, a, a.pa[fi], self.f.load(self.rep(t, g, ft), -1, self.f.field(v, off)), ft)
                 fi = a.next[fi]
-        elif k == int(Nk.Tuple) && t.kind[x] == int(Ty.Tuple):
+        elif k == int(Nk.Tuple) and t.kind[x] == int(Ty.Tuple):
             let c = a.child[p]
             let i = 0
-            while c >= 0 && i < t.count_of(x):
+            while c >= 0 and i < t.count_of(x):
                 let et = t.arg(x, i)
                 self.pattern_bind(t, g, ty, a, c, self.f.extract(self.rep(t, g, et), v, i), et)
                 i = i + 1
                 c = a.next[c]
-        elif k == int(Nk.Binary) && a.pc[p] == int(Tk.Pipe):
-            /#/ `A(n) | B(n)`: the first alternative that matches binds; the second writes the
-            /#/ same variables, so the names are one variable on both paths
+        elif k == int(Nk.Binary) and a.pc[p] == int(Tk.Pipe):
+            # `A(n) | B(n)`: the first alternative that matches binds; the second writes the
+            # same variables, so the names are one variable on both paths
             let second = self.new_block()
             let join = self.new_block()
             let saved = self.or_mark
@@ -2404,8 +2423,8 @@ class Lower:
             self.seal(join)
             self.f.set_block(join)
 
-    /#/ Binds the payload names of the variant pattern `p`.
-    fn bind_variant(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, p: int, v: int, x: int, en: int) => void:
+    # Binds the payload names of the variant pattern `p`.
+    def bind_variant(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, p: int, v: int, x: int, en: int) -> void:
         let vr = member_of(g, a, en, a.tok[a.pa[p]], int(Sk.Variant))
         if vr < 0:
             return
@@ -2418,7 +2437,7 @@ class Lower:
             tys[i] = self.lay_ty[i]
         let c = a.child[p]
         let i = 0
-        while c >= 0 && i < cnt:
+        while c >= 0 and i < cnt:
             let r = self.rep(t, g, tys[i])
             if r < 0:
                 self.unsupported(c)
@@ -2427,13 +2446,13 @@ class Lower:
             i = i + 1
             c = a.next[c]
 
-    /#/ `match`: the arms are tried in order; a name or `_` matches anything. A payload that is
-    /#/ bound is a copy owned by the arm.
-    fn match_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
+    # `match`: the arms are tried in order; a name or `_` matches anything. A payload that is
+    # bound is a copy owned by the arm.
+    def match_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let s = a.pa[n]
         let st = self.strip_refs(t, self.nd(t, ty, s))
         let sv = self.exb(t, g, ty, a, s)
-        if t.kind[self.nd(t, ty, s)] == int(Ty.Ref) && !is_handle(t, g, st) && self.rep(t, g, st) >= 0:
+        if t.kind[self.nd(t, ty, s)] == int(Ty.Ref) and not is_handle(t, g, st) and self.rep(t, g, st) >= 0:
             sv = self.f.load(self.rep(t, g, st), -1, sv)
         if self.rep(t, g, st) < 0:
             self.unsupported(n)
@@ -2463,7 +2482,7 @@ class Lower:
                 self.tailb = a.pb[arm]
             self.block(t, g, ty, a, a.pb[arm])
             self.tailb = -1
-            if !self.f.terminated(self.f.cur):
+            if not self.f.terminated(self.f.cur):
                 self.drop_scope(t, g, a, own_mark)
             self.own_n = own_mark
             self.sc.truncate(mark)
@@ -2475,11 +2494,11 @@ class Lower:
         self.seal(join)
         self.f.set_block(join)
 
-    /#/ Drop glue of an enum with payloads: the fields of the live variant, then the block.
-    fn glue_enum_drop(self, t: &Tys, g: &Syms, x: int, p0: int) => void:
+    # Drop glue of an enum with payloads: the fields of the live variant, then the block.
+    def glue_enum_drop(self, t: &Tys, g: &Syms, x: int, p0: int) -> void:
         let en = t.a[x]
-        /#/ the last field of a variant that is the enum itself is released by looping, not by
-        /#/ a call: a long list does not use a stack frame per node
+        # the last field of a variant that is the enum itself is released by looping, not by
+        # a call: a long list does not use a stack frame per node
         let top = self.f.new_block()
         self.f.arg(p0)
         self.f.br(top)
@@ -2491,12 +2510,12 @@ class Lower:
         let rows: buf<int> = new_buf(int, 8)
         let blocks: buf<int> = new_buf(int, 8)
         for i in 0..g.n:
-            if g.info[i] == en && g.kind[i] == int(Sk.Variant):
+            if g.info[i] == en and g.kind[i] == int(Sk.Variant):
                 self.payload_layout(t, g, x, i)
-                let owned = false
+                let owned = False
                 for k in 0..self.lay_n:
                     if needs_drop(t, g, self.lay_ty[k]):
-                        owned = true
+                        owned = True
                 if owned:
                     if nv >= len(rows):
                         rows = buf_resize(rows, nv * 2)
@@ -2519,7 +2538,7 @@ class Lower:
                 nxt = self.f.load(int(Rp.Ptr), -1, self.f.field(cur, self.lay_off[tail]))
             for q in 0..self.lay_n:
                 let ft = self.lay_ty[q]
-                if q != tail && needs_drop(t, g, ft):
+                if q != tail and needs_drop(t, g, ft):
                     self.drop_value(t, g, self.f.load(self.rep(t, g, ft), -1, self.f.field(cur, self.lay_off[q])), ft)
             self.f.free(cur)
             if tail >= 0:
@@ -2531,8 +2550,8 @@ class Lower:
         self.f.free(cur)
         self.f.ret_void()
 
-    /#/ Clone glue of an enum with payloads: the tag, and the fields of the live variant.
-    fn glue_enum_clone(self, t: &Tys, g: &Syms, x: int, p: int) => void:
+    # Clone glue of an enum with payloads: the tag, and the fields of the live variant.
+    def glue_enum_clone(self, t: &Tys, g: &Syms, x: int, p: int) -> void:
         let en = t.a[x]
         let q = self.f.alloc(st_block(t, g, x))
         let tag = self.f.load(int(Rp.I64), -1, self.f.field(p, 0))
@@ -2542,7 +2561,7 @@ class Lower:
         let rows: buf<int> = new_buf(int, 8)
         let blocks: buf<int> = new_buf(int, 8)
         for i in 0..g.n:
-            if g.info[i] == en && g.kind[i] == int(Sk.Variant):
+            if g.info[i] == en and g.kind[i] == int(Sk.Variant):
                 self.payload_layout(t, g, x, i)
                 if self.lay_n > 0:
                     if nv >= len(rows):
@@ -2567,16 +2586,16 @@ class Lower:
         self.f.set_block(end)
         self.f.ret_v(q)
 
-    /#/ ---- representations, slots, places ---------------------------------------
+    # ---- representations, slots, places ---------------------------------------
 
-    /#/ The representation of type `x`: a scalar, a pointer, or an aggregate (`buf<T>`, a
-    /#/ slice, a tuple); -1 when it has none.
-    fn rep(self, t: &Tys, g: &Syms, x: int) => int:
+    # The representation of type `x`: a scalar, a pointer, or an aggregate (`buf<T>`, a
+    # slice, a tuple); -1 when it has none.
+    def rep(self, t: &Tys, g: &Syms, x: int) -> int:
         let r = rep_of(t, g, x)
         if r >= 0:
             return r
         let k = t.kind[x]
-        if (k == int(Ty.Buf) && t.a[x] >= 0) || k == int(Ty.Slice):
+        if (k == int(Ty.Buf) and t.a[x] >= 0) or k == int(Ty.Slice):
             let items: buf<int> = new_buf(int, 2)
             items[0] = int(Rp.Ptr)
             items[1] = int(Rp.I64)
@@ -2592,32 +2611,32 @@ class Lower:
             return self.rs.agg(&items, n)
         return -1
 
-    /#/ Every name `&` is applied to in the module: those variables live in a slot.
-    fn scan_addr(self, a: &Ast, fn_node: int) => void:
-        /#/ the names that `&` is taken of in this function: its nodes follow it in the table, up to
-        /#/ the next item
+    # Every name `&` is applied to in the module: those variables live in a slot.
+    def scan_addr(self, a: &Ast, fn_node: int) -> void:
+        # the names that `&` is taken of in this function: its nodes follow it in the table, up to
+        # the next item
         self.addr = new_names()
         let end = a.count
         if a.next[fn_node] > fn_node:
             end = a.next[fn_node]
         for i in fn_node..end:
-            if a.kind[i] == int(Nk.Unary) && a.pc[i] == int(Tk.Amp) && a.pa[i] >= 0 && a.kind[a.pa[i]] == int(Nk.Name):
+            if a.kind[i] == int(Nk.Unary) and a.pc[i] == int(Tk.Amp) and a.pa[i] >= 0 and a.kind[a.pa[i]] == int(Nk.Name):
                 let w = new_txt()
                 for q in a.toks.start[a.tok[a.pa[i]]]..a.toks.end[a.tok[a.pa[i]]]:
                     w.put_byte(a.byte_at(q))
                 self.addr.intern(&w)
 
-    fn is_addr(self, a: &Ast, tok: int) => bool:
+    def is_addr(self, a: &Ast, tok: int) -> bool:
         let w = new_txt()
         for q in a.toks.start[tok]..a.toks.end[tok]:
             w.put_byte(a.byte_at(q))
         return self.addr.find(&w) >= 0
 
-    /#/ A new variable named by `tok` holding `val`: in a slot when `&` is taken of it.
-    fn bind_var(self, t: &Tys, g: &Syms, a: &Ast, tok: int, vt: int, val: int) => int:
+    # A new variable named by `tok` holding `val`: in a slot when `&` is taken of it.
+    def bind_var(self, t: &Tys, g: &Syms, a: &Ast, tok: int, vt: int, val: int) -> int:
         if self.or_mark >= 0:
             let row = self.sc.find_tok(a, tok, self.or_mark)
-            if row >= 0 && self.sc.kind[row] == int(Sk.Local):
+            if row >= 0 and self.sc.kind[row] == int(Sk.Local):
                 let old = self.sc.info[row]
                 self.var_write(old, val)
                 if self.v_flag[old] >= 0:
@@ -2626,10 +2645,10 @@ class Lower:
         let vr = self.rep(t, g, vt)
         let v = self.new_var(a, tok, vr, vt)
         let handle = is_handle(t, g, vt)
-        let taken = tok >= 0 && self.is_addr(a, tok)
-        if tok >= 0 && ((!handle && (dbg_vars || taken)) || (handle && dbg_vars)):
+        let taken = tok >= 0 and self.is_addr(a, tok)
+        if tok >= 0 and ((not handle and (dbg_vars or taken)) or (handle and dbg_vars)):
             let sz = 8
-            if !handle:
+            if not handle:
                 sz = st_size(t, g, vt)
             let s = self.f.slot(sz)
             self.v_slot[v] = s
@@ -2642,8 +2661,8 @@ class Lower:
             self.own_bind(t, g, a, v, vt)
         return v
 
-    /#/ Notes variable `tok` of type `vt` in `slot` for the debug table.
-    fn dv_add(self, t: &Tys, g: &Syms, a: &Ast, tok: int, vt: int, slot: int) => void:
+    # Notes variable `tok` of type `vt` in `slot` for the debug table.
+    def dv_add(self, t: &Tys, g: &Syms, a: &Ast, tok: int, vt: int, slot: int) -> void:
         let tid = dbg_type(&self.mc.dt, t, g, vt)
         if tid < 0:
             return
@@ -2666,8 +2685,8 @@ class Lower:
         self.dv_names.put_byte(0)
         self.dv_n = self.dv_n + 1
 
-    /#/ The variables of function `id` as `V name type offset P|L` lines for the function just made.
-    fn dump_vars(self, id: int, lf: int) => void:
+    # The variables of function `id` as `V name type offset P|L` lines for the function just made.
+    def dump_vars(self, id: int, lf: int) -> void:
         let mc = &self.mc
         if lf >= len(mc.vr_s):
             mc.vr_s = buf_resize(mc.vr_s, (lf + 1) * 2)
@@ -2690,42 +2709,42 @@ class Lower:
                     mc.vtxt.put(" L\n")
         mc.vr_e[lf] = mc.vtxt.n
 
-    fn var_read(self, v: int) => int:
+    def var_read(self, v: int) -> int:
         if self.v_slot[v] >= 0:
             return self.f.load(self.v_rep[v], -1, self.v_slot[v])
         return self.read_var(v, self.f.cur)
 
-    fn var_write(self, v: int, val: int) => void:
+    def var_write(self, v: int, val: int) -> void:
         if self.v_slot[v] >= 0:
             self.f.store(self.v_slot[v], val)
         else:
             self.write_var(v, self.f.cur, val)
 
-    fn strip_refs(self, t: &Tys, x: int) => int:
+    def strip_refs(self, t: &Tys, x: int) -> int:
         let c = x
         while t.kind[c] == int(Ty.Ref):
             c = t.a[c]
         return c
 
-    /#/ The offset of field `tok` in class type `cls` (ancestors' fields come first); the field's
-    /#/ type is left in `fty`. -1 when there is no such field.
-    fn find_field(self, t: &Tys, g: &Syms, a: &Ast, cls: int, tok: int) => int:
+    # The offset of field `tok` in class type `cls` (ancestors' fields come first); the field's
+    # type is left in `fty`. -1 when there is no such field.
+    def find_field(self, t: &Tys, g: &Syms, a: &Ast, cls: int, tok: int) -> int:
         return self.find_field_by(t, g, a, cls, a.toks.start[tok], a.toks.end[tok])
 
-    /#/ Like `find_field`, for the name spelled by the bytes `s`..`e` of the source.
-    fn find_field_by(self, t: &Tys, g: &Syms, a: &Ast, cls: int, s: int, e: int) => int:
+    # Like `find_field`, for the name spelled by the bytes `s`..`e` of the source.
+    def find_field_by(self, t: &Tys, g: &Syms, a: &Ast, cls: int, s: int, e: int) -> int:
         self.fc_check(g)
         let sym = t.a[cls]
         if self.ch_len[sym] == 0:
             let chain: buf<int> = new_buf(int, 8)
             let n = 0
             let cur = sym
-            while cur >= 0 && n < 8:
+            while cur >= 0 and n < 8:
                 chain[n] = cur
                 n = n + 1
                 let next = -1
                 for i in 0..g.n:
-                    if g.info[i] == cur && g.kind[i] == int(Sk.Parent):
+                    if g.info[i] == cur and g.kind[i] == int(Sk.Parent):
                         next = g.find_class_row(i)
                 cur = next
             for k in 0..n:
@@ -2733,8 +2752,8 @@ class Lower:
             self.ch_len[sym] = n + 1
         return self.find_field_span(t, g, a, cls, sym, self.ch_len[sym] - 1, s, e)
 
-    /#/ Makes the caches of `find_field_by` empty when the globals have more rows than they were made for.
-    fn fc_check(self, g: &Syms) => void:
+    # Makes the caches of `find_field_by` empty when the globals have more rows than they were made for.
+    def fc_check(self, g: &Syms) -> void:
         if self.fc_gn == g.n:
             return
         self.fc_gn = g.n
@@ -2749,13 +2768,13 @@ class Lower:
                 self.fl_len[i] = 0
         self.fl_n = 0
 
-    /#/ The field rows of class row `owner`, in order, in `fl_pool[fl_from[owner] ..]`.
-    fn field_rows(self, g: &Syms, owner: int) => int:
+    # The field rows of class row `owner`, in order, in `fl_pool[fl_from[owner] ..]`.
+    def field_rows(self, g: &Syms, owner: int) -> int:
         if self.fl_len[owner] == 0:
             self.fl_from[owner] = self.fl_n
             let k = 0
             for i in 0..g.n:
-                if g.info[i] == owner && g.kind[i] == int(Sk.Field) && g.ty[i] >= 0:
+                if g.info[i] == owner and g.kind[i] == int(Sk.Field) and g.ty[i] >= 0:
                     if self.fl_n >= len(self.fl_pool):
                         self.fl_pool = buf_resize(self.fl_pool, (self.fl_n + 1) * 2)
                     self.fl_pool[self.fl_n] = i
@@ -2764,8 +2783,8 @@ class Lower:
             self.fl_len[owner] = k + 1
         return self.fl_len[owner] - 1
 
-    /#/ The search of `find_field_by`, given the `n` classes of the chain of `sym`, root first at `n - 1`.
-    fn find_field_span(self, t: &Tys, g: &Syms, a: &Ast, cls: int, sym: int, n: int, s: int, e: int) => int:
+    # The search of `find_field_by`, given the `n` classes of the chain of `sym`, root first at `n - 1`.
+    def find_field_span(self, t: &Tys, g: &Syms, a: &Ast, cls: int, sym: int, n: int, s: int, e: int) -> int:
         let h = g.span_hash(a, s, e)
         let off = 0
         let c = n - 1
@@ -2784,11 +2803,11 @@ class Lower:
             c = c - 1
         return -1
 
-    /#/ The address of field `n` (a Member node) of a class value.
-    fn field_addr(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    # The address of field `n` (a Member node) of a class value.
+    def field_addr(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let o = a.pa[n]
         let ot = self.strip_refs(t, self.nd(t, ty, o))
-        if t.kind[ot] != int(Ty.Named) || g.kind[t.a[ot]] != int(Sk.Class):
+        if t.kind[ot] != int(Ty.Named) or g.kind[t.a[ot]] != int(Sk.Class):
             self.unsupported(n)
             return self.f.undef(int(Rp.Ptr))
         let off = self.find_field(t, g, a, ot, a.tok[n])
@@ -2797,30 +2816,30 @@ class Lower:
             return self.f.undef(int(Rp.Ptr))
         return self.f.field(self.exb(t, g, ty, a, o), off)
 
-    /#/ The value of an aggregate (`buf<T>`, slice, tuple) held by `o`, which may be a reference.
-    fn agg_of(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, o: int) => int:
+    # The value of an aggregate (`buf<T>`, slice, tuple) held by `o`, which may be a reference.
+    def agg_of(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, o: int) -> int:
         let v = self.exb(t, g, ty, a, o)
         let ot = self.nd(t, ty, o)
         if t.kind[ot] == int(Ty.Ref):
             return self.f.load(self.rep(t, g, t.a[ot]), -1, v)
         return v
 
-    fn trap(self) => void:
+    def trap(self) -> void:
         self.f.arg(self.f.cint(int(Rp.I32), 1))
         self.f.ccall(int(Rp.Void), 1, self.rt_exit, 0)
         self.f.unreachable()
 
-    /#/ The address of element `n` (an Index node), after a bounds check; the element type is
-    /#/ left in `fty`.
-    /#/ `s[i]` on a string: the byte, after a check against the length (as the Rust compiler does).
-    fn str_byte(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    # The address of element `n` (an Index node), after a bounds check; the element type is
+    # left in `fty`.
+    # `s[i]` on a string: the byte, after a check against the length (as the Rust compiler does).
+    def str_byte(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let it = self.nd(t, ty, a.pb[n])
         let r = self.rep(t, g, self.nd(t, ty, n))
-        if !t.is_int(it) || r < 0:
+        if not t.is_int(it) or r < 0:
             self.unsupported(n)
             return self.f.undef(int(Rp.I8))
         let base = self.exb(t, g, ty, a, a.pa[n])
-        let i = self.coerce(t, g, self.ex(t, g, ty, a, a.pb[n]), it, t.int_ty(8, true))
+        let i = self.coerce(t, g, self.ex(t, g, ty, a, a.pb[n]), it, t.int_ty(8, True))
         let count = self.str_len_of(base)
         let good = self.new_block()
         let bad = self.new_block()
@@ -2832,15 +2851,15 @@ class Lower:
         self.f.set_block(good)
         return self.f.load(r, -1, self.f.index(base, i, 1))
 
-    /#/ Returns from a function without a value; the program's exit status is 0 when `main` has none.
-    fn ret_unit(self) => void:
+    # Returns from a function without a value; the program's exit status is 0 when `main` has none.
+    def ret_unit(self) -> void:
         if self.main_fn:
             self.f.ret_v(self.f.cint(int(Rp.I64), 0))
         else:
             self.f.ret_void()
 
-    /#/ Traps unless `cond` holds.
-    fn guard(self, cond: int) => void:
+    # Traps unless `cond` holds.
+    def guard(self, cond: int) -> void:
         let good = self.new_block()
         let bad = self.new_block()
         self.branch(cond, good, bad)
@@ -2850,14 +2869,14 @@ class Lower:
         self.trap()
         self.f.set_block(good)
 
-    /#/ `b[lo..hi]`: a view of part of a buffer, slice or array; an end left out is the start or
-    /#/ the length.
-    fn slice_range(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    # `b[lo..hi]`: a view of part of a buffer, slice or array; an end left out is the start or
+    # the length.
+    def slice_range(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let o = a.pa[n]
         let ot = self.strip_refs(t, self.nd(t, ty, o))
         let k = t.kind[ot]
         let sr = self.rep(t, g, self.nd(t, ty, n))
-        if sr < 0 || !((k == int(Ty.Buf) && t.a[ot] >= 0) || k == int(Ty.Slice) || k == int(Ty.Array)):
+        if sr < 0 or not ((k == int(Ty.Buf) and t.a[ot] >= 0) or k == int(Ty.Slice) or k == int(Ty.Array)):
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
         let data = -1
@@ -2870,7 +2889,7 @@ class Lower:
             data = self.f.extract(int(Rp.Ptr), agg, 0)
             count = self.f.extract(int(Rp.I64), agg, 1)
         let r = a.pb[n]
-        let i64 = t.int_ty(8, true)
+        let i64 = t.int_ty(8, True)
         let lo = self.f.cint(int(Rp.I64), 0)
         if a.pa[r] >= 0:
             lo = self.coerce(t, g, self.ex(t, g, ty, a, a.pa[r]), self.nd(t, ty, a.pa[r]), i64)
@@ -2883,15 +2902,15 @@ class Lower:
         let len = self.f.bin(int(Op.Sub), hi, lo)
         return self.f.insert(self.f.insert(self.f.undef(sr), start, 0), len, 1)
 
-    fn element_addr(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    def element_addr(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let o = a.pa[n]
         let ot = self.strip_refs(t, self.nd(t, ty, o))
         let k = t.kind[ot]
-        if !((k == int(Ty.Buf) && t.a[ot] >= 0) || k == int(Ty.Slice) || k == int(Ty.Array)):
+        if not ((k == int(Ty.Buf) and t.a[ot] >= 0) or k == int(Ty.Slice) or k == int(Ty.Array)):
             self.unsupported(n)
             return self.f.undef(int(Rp.Ptr))
         let it = self.nd(t, ty, a.pb[n])
-        if !t.is_int(it):
+        if not t.is_int(it):
             self.unsupported(n)
             return self.f.undef(int(Rp.Ptr))
         let data = -1
@@ -2903,7 +2922,7 @@ class Lower:
             let agg = self.agg_of(t, g, ty, a, o)
             data = self.f.extract(int(Rp.Ptr), agg, 0)
             count = self.f.extract(int(Rp.I64), agg, 1)
-        let i = self.coerce(t, g, self.ex(t, g, ty, a, a.pb[n]), it, t.int_ty(8, true))
+        let i = self.coerce(t, g, self.ex(t, g, ty, a, a.pb[n]), it, t.int_ty(8, True))
         let good = self.new_block()
         let bad = self.new_block()
         self.branch(self.f.cmp(int(Pr.ULt), i, count), good, bad)
@@ -2916,10 +2935,10 @@ class Lower:
         self.fty = elem
         return self.f.index(data, i, st_size(t, g, elem))
 
-    /#/ `Name { field: value, ... }`: a block of the class's size with every field stored.
-    fn struct_lit(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    # `Name { field: value, ... }`: a block of the class's size with every field stored.
+    def struct_lit(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let x = self.nd(t, ty, n)
-        if t.kind[x] != int(Ty.Named) || g.kind[t.a[x]] != int(Sk.Class):
+        if t.kind[x] != int(Ty.Named) or g.kind[t.a[x]] != int(Sk.Class):
             self.unsupported(n)
             return self.f.undef(int(Rp.Ptr))
         let p = self.f.alloc(st_block(t, g, x))
@@ -2935,10 +2954,10 @@ class Lower:
             fi = a.next[fi]
         return p
 
-    fn tuple_lit(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    def tuple_lit(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let x = self.nd(t, ty, n)
         let r = self.rep(t, g, x)
-        if r < 0 || t.kind[x] != int(Ty.Tuple):
+        if r < 0 or t.kind[x] != int(Ty.Tuple):
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
         let agg = self.f.undef(r)
@@ -2951,9 +2970,9 @@ class Lower:
             c = a.next[c]
         return agg
 
-    fn array_lit(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    def array_lit(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let x = self.nd(t, ty, n)
-        if t.kind[x] != int(Ty.Array) || self.rep(t, g, t.a[x]) < 0:
+        if t.kind[x] != int(Ty.Array) or self.rep(t, g, t.a[x]) < 0:
             self.unsupported(n)
             return self.f.undef(int(Rp.Ptr))
         let size = st_size(t, g, t.a[x])
@@ -2967,8 +2986,8 @@ class Lower:
             c = a.next[c]
         return p
 
-    /#/ `a.b`: a field of a class, or an element of a tuple.
-    fn member(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    # `a.b`: a field of a class, or an element of a tuple.
+    def member(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let o = a.pa[n]
         if self.enum_row(ty, a, o) >= 0:
             return self.variant(t, g, ty, a, n, n)
@@ -2982,64 +3001,64 @@ class Lower:
             return self.f.extract(r, agg, lit_digits(a, a.tok[n]))
         return self.f.load(r, -1, self.field_addr(t, g, ty, a, n))
 
-    /#/ `len(x)` of a buffer, slice, array or string.
-    fn len_call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    # `len(x)` of a buffer, slice, array or string.
+    def len_call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let o = a.child[n]
         let ot = self.strip_refs(t, self.nd(t, ty, o))
         let k = t.kind[ot]
         if k == int(Ty.Array):
             self.ex(t, g, ty, a, o)
             return self.f.cint(int(Rp.I64), t.b[ot])
-        if (k == int(Ty.Buf) && t.a[ot] >= 0) || k == int(Ty.Slice):
+        if (k == int(Ty.Buf) and t.a[ot] >= 0) or k == int(Ty.Slice):
             return self.f.extract(int(Rp.I64), self.agg_of(t, g, ty, a, o), 1)
         if k == int(Ty.Str):
             return self.str_len_of(self.exb(t, g, ty, a, o))
         self.unsupported(n)
         return self.f.cint(int(Rp.I64), 0)
 
-    /#/ `new_buf(T, n)`: `n` zeroed elements.
-    fn new_buf_call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    # `new_buf(T, n)`: `n` zeroed elements.
+    def new_buf_call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let x = self.nd(t, ty, n)
         let r = self.rep(t, g, x)
         let c = a.next[a.child[n]]
-        if r < 0 || t.kind[x] != int(Ty.Buf) || t.a[x] < 0 || c < 0 || self.rep(t, g, t.a[x]) < 0:
+        if r < 0 or t.kind[x] != int(Ty.Buf) or t.a[x] < 0 or c < 0 or self.rep(t, g, t.a[x]) < 0:
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
-        let cnt = self.coerce(t, g, self.ex(t, g, ty, a, c), self.nd(t, ty, c), t.int_ty(8, true))
+        let cnt = self.coerce(t, g, self.ex(t, g, ty, a, c), self.nd(t, ty, c), t.int_ty(8, True))
         self.f.arg(cnt)
         self.f.arg(self.f.cint(int(Rp.I64), st_size(t, g, t.a[x])))
         let p = self.f.ccall(int(Rp.Ptr), 2, self.rt_calloc, 0)
         let agg = self.f.insert(self.f.undef(r), p, 0)
         return self.f.insert(agg, cnt, 1)
 
-    /#/ `buf_resize(b, n)`: a zeroed block of `n` elements with the first elements of `b` copied in.
-    /#/ `b` is left as it is, so the assignment `b = buf_resize(b, n)` drops (frees) the old block.
-    fn buf_resize_call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    # `buf_resize(b, n)`: a zeroed block of `n` elements with the first elements of `b` copied in.
+    # `b` is left as it is, so the assignment `b = buf_resize(b, n)` drops (frees) the old block.
+    def buf_resize_call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let x = self.nd(t, ty, n)
         let r = self.rep(t, g, x)
         let old = a.child[n]
         let c = -1
         if old >= 0:
             c = a.next[old]
-        if r < 0 || t.kind[x] != int(Ty.Buf) || t.a[x] < 0 || c < 0 || self.rep(t, g, t.a[x]) < 0:
+        if r < 0 or t.kind[x] != int(Ty.Buf) or t.a[x] < 0 or c < 0 or self.rep(t, g, t.a[x]) < 0:
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
         let size = st_size(t, g, t.a[x])
         let ov = self.exb(t, g, ty, a, old)
         let odata = self.f.extract(int(Rp.Ptr), ov, 0)
         let olen = self.f.extract(int(Rp.I64), ov, 1)
-        let cnt = self.coerce(t, g, self.ex(t, g, ty, a, c), self.nd(t, ty, c), t.int_ty(8, true))
+        let cnt = self.coerce(t, g, self.ex(t, g, ty, a, c), self.nd(t, ty, c), t.int_ty(8, True))
         self.f.arg(cnt)
         self.f.arg(self.f.cint(int(Rp.I64), size))
         let p = self.f.ccall(int(Rp.Ptr), 2, self.rt_calloc, 0)
-        /#/ the elements kept: the shorter of the two lengths
+        # the elements kept: the shorter of the two lengths
         let lt = self.f.conv(int(Op.ZExt), int(Rp.I64), self.f.cmp(int(Pr.ULt), olen, cnt))
         let keep = self.f.bin(int(Op.Add), cnt, self.f.bin(int(Op.Mul), self.f.bin(int(Op.Sub), olen, cnt), lt))
         self.copy_buffer(t, g, x, p, odata, keep)
         let agg = self.f.insert(self.f.undef(r), p, 0)
         return self.f.insert(agg, cnt, 1)
 
-    fn copy_buffer(self, t: &Tys, g: &Syms, x: int, dest: int, src: int, count: int) => void:
+    def copy_buffer(self, t: &Tys, g: &Syms, x: int, dest: int, src: int, count: int) -> void:
         if needs_drop(t, g, t.a[x]):
             self.f.arg(src)
             self.f.arg(count)
@@ -3051,8 +3070,8 @@ class Lower:
             self.f.arg(self.f.bin(int(Op.Mul), count, self.f.cint(int(Rp.I64), st_size(t, g, t.a[x]))))
             self.f.ccall(int(Rp.Ptr), 3, self.rt_memcpy, 0)
 
-    /#/ The mangled name of a method or static function `name` of the class `row`.
-    fn method_name(self, g: &Syms, a: &Ast, row: int, tok: int) => int:
+    # The mangled name of a method or static function `name` of the class `row`.
+    def method_name(self, g: &Syms, a: &Ast, row: int, tok: int) -> int:
         let w = new_txt()
         for q in g.off[row]..g.off[row] + g.size[row]:
             w.put_byte(g.pool[q])
@@ -3061,9 +3080,9 @@ class Lower:
             w.put_byte(a.byte_at(q))
         return self.names.intern(&w)
 
-    /#/ `obj.m(args)` and `Class::f(args)`.
-    /#/ `obj.assign("field", v)`: stores `v` in the field of that name.
-    fn assign_call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    # `obj.m(args)` and `Class::f(args)`.
+    # `obj.assign("field", v)`: stores `v` in the field of that name.
+    def assign_call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let callee = a.pa[n]
         let o = a.pa[callee]
         let ot = self.strip_refs(t, self.nd(t, ty, o))
@@ -3071,30 +3090,30 @@ class Lower:
         let val = -1
         if name >= 0:
             val = a.next[name]
-        if t.kind[ot] != int(Ty.Named) || g.kind[t.a[ot]] != int(Sk.Class) || name < 0 || val < 0 || a.kind[name] != int(Nk.Str):
+        if t.kind[ot] != int(Ty.Named) or g.kind[t.a[ot]] != int(Sk.Class) or name < 0 or val < 0 or a.kind[name] != int(Nk.Str):
             self.unsupported(n)
             return self.f.undef(int(Rp.Void))
         let off = self.find_field_by(t, g, a, ot, a.toks.start[a.tok[name]] + 1, a.toks.end[a.tok[name]] - 1)
         let ft = self.fty
-        if off < 0 || self.rep(t, g, ft) < 0:
+        if off < 0 or self.rep(t, g, ft) < 0:
             self.unsupported(n)
             return self.f.undef(int(Rp.Void))
         let recv = self.exb(t, g, ty, a, o)
         let v = self.sink(t, g, ty, a, val, ft)
         let p = self.f.field(recv, off)
-        /#/ what the field owned is released once the new value is known
+        # what the field owned is released once the new value is known
         if needs_drop(t, g, ft):
             self.drop_value(t, g, self.f.load(self.rep(t, g, ft), -1, p), ft)
         self.f.store(p, v)
         return self.f.undef(int(Rp.Void))
 
-    fn member_call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    def member_call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let callee = a.pa[n]
         let sig = self.nd(t, ty, callee)
         let o = a.pa[callee]
-        if tok_is(a, a.tok[callee], "assign") && (sig < 0 || t.kind[sig] != int(Ty.Fn)):
+        if tok_is(a, a.tok[callee], "assign") and (sig < 0 or t.kind[sig] != int(Ty.Fn)):
             return self.assign_call(t, g, ty, a, n)
-        if sig < 0 || t.kind[sig] != int(Ty.Fn) || o < 0:
+        if sig < 0 or t.kind[sig] != int(Ty.Fn) or o < 0:
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
         let row = -1
@@ -3102,13 +3121,13 @@ class Lower:
         let recv = -1
         if a.pd[callee] == 1:
             let sr = ty.lookup(a, a.tok[o])
-            if sr < 0 || ty.rd.sc.loc.kind[sr] != int(Sk.Class):
+            if sr < 0 or ty.rd.sc.loc.kind[sr] != int(Sk.Class):
                 self.unsupported(n)
                 return self.f.undef(int(Rp.I64))
             row = ty.rd.sc.loc.info[sr]
         else:
             let ot = self.strip_refs(t, self.nd(t, ty, o))
-            if t.kind[ot] != int(Ty.Named) || g.kind[t.a[ot]] != int(Sk.Class):
+            if t.kind[ot] != int(Ty.Named) or g.kind[t.a[ot]] != int(Sk.Class):
                 self.unsupported(n)
                 return self.f.undef(int(Rp.I64))
             row = t.a[ot]
@@ -3154,18 +3173,18 @@ class Lower:
             self.want_instance(mn, ot, row)
         return self.f.call(rr, -1, mid)
 
-    /#/ ---- ownership -----------------------------------------------------------
+    # ---- ownership -----------------------------------------------------------
 
-    /#/ The value of `n` where it is only borrowed: a literal stays static, a temporary that
-    /#/ owns something is released at the end of the statement.
-    fn exb(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => int:
+    # The value of `n` where it is only borrowed: a literal stays static, a temporary that
+    # owns something is released at the end of the statement.
+    def exb(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         if a.kind[n] == int(Nk.Str):
             return self.f.strlit(self.str_lit(a, a.tok[n]))
         let v = self.ex(t, g, ty, a, n)
         let x = self.nd(t, ty, n)
         let k = a.kind[n]
-        let owned_unary = k == int(Nk.Unary) && (a.pc[n] == int(Tk.KwClone) || a.pc[n] == int(Tk.KwMv))
-        if needs_drop(t, g, x) && (k == int(Nk.Call) || k == int(Nk.StructLit) || k == int(Nk.Array) || k == int(Nk.Binary) || owned_unary):
+        let owned_unary = k == int(Nk.Unary) and (a.pc[n] == int(Tk.KwClone) or a.pc[n] == int(Tk.KwMv))
+        if needs_drop(t, g, x) and (k == int(Nk.Call) or k == int(Nk.StructLit) or k == int(Nk.Array) or k == int(Nk.Binary) or owned_unary):
             if self.tmp_n >= len(self.tmp_v):
                 self.tmp_v = buf_resize(self.tmp_v, (self.tmp_n + 1) * 2)
                 self.tmp_ty = buf_resize(self.tmp_ty, (self.tmp_n + 1) * 2)
@@ -3174,7 +3193,7 @@ class Lower:
             self.tmp_n = self.tmp_n + 1
         return v
 
-    fn flush_temps(self, t: &Tys, g: &Syms) => void:
+    def flush_temps(self, t: &Tys, g: &Syms) -> void:
         if self.reachable():
             let i = self.tmp_n - 1
             while i >= 0:
@@ -3182,9 +3201,9 @@ class Lower:
                 i = i - 1
         self.tmp_n = 0
 
-    /#/ The name number of the glue function of type `x`: `drop.N` (kind 0) or `clone.N`
-    /#/ (kind 1); it is generated when the module is finished.
-    fn glue(self, x: int, kind: int) => int:
+    # The name number of the glue function of type `x`: `drop.N` (kind 0) or `clone.N`
+    # (kind 1); it is generated when the module is finished.
+    def glue(self, x: int, kind: int) -> int:
         let w = new_txt()
         if kind == 0:
             w.put("drop.")
@@ -3194,7 +3213,7 @@ class Lower:
         w.put_all(&self.tag)
         let id = self.names.intern(&w)
         for i in 0..self.glue_n:
-            if self.glue_ty[i] == x && self.glue_kind[i] == kind:
+            if self.glue_ty[i] == x and self.glue_kind[i] == kind:
                 return id
         if self.glue_n >= len(self.glue_ty):
             self.glue_ty = buf_resize(self.glue_ty, (self.glue_n + 1) * 2)
@@ -3204,8 +3223,8 @@ class Lower:
         self.glue_n = self.glue_n + 1
         return id
 
-    /#/ Releases the value `v` of type `x`.
-    fn drop_value(self, t: &Tys, g: &Syms, v: int, x: int) => void:
+    # Releases the value `v` of type `x`.
+    def drop_value(self, t: &Tys, g: &Syms, v: int, x: int) -> void:
         let k = t.kind[x]
         if k == int(Ty.Str):
             self.str_free(v)
@@ -3216,10 +3235,10 @@ class Lower:
                 self.f.arg(self.f.extract(int(Rp.I64), v, 1))
                 self.f.call(int(Rp.Void), -1, self.glue(x, 0))
             self.f.free(data)
-        elif k == int(Ty.Array) && !needs_drop(t, g, t.a[x]):
+        elif k == int(Ty.Array) and not needs_drop(t, g, t.a[x]):
             self.f.free_n(v, st_size(t, g, t.a[x]) * t.b[x])
-        elif k == int(Ty.Named) && class_plain(t, g, x):
-            /#/ nothing inside to release: the drop is the free, no call
+        elif k == int(Ty.Named) and class_plain(t, g, x):
+            # nothing inside to release: the drop is the free, no call
             self.f.free_n(v, st_block(t, g, x))
         elif k == int(Ty.Tuple):
             for i in 0..t.count_of(x):
@@ -3229,12 +3248,12 @@ class Lower:
         else:
             self.f.drop_of(v, self.glue(x, 0))
 
-    /#/ A deep copy of `v`, of type `x`.
-    fn clone_value(self, t: &Tys, g: &Syms, v: int, x: int) => int:
+    # A deep copy of `v`, of type `x`.
+    def clone_value(self, t: &Tys, g: &Syms, v: int, x: int) -> int:
         let k = t.kind[x]
         if k == int(Ty.Str):
             return self.str_dup(v)
-        if k == int(Ty.Array) && !needs_drop(t, g, t.a[x]):
+        if k == int(Ty.Array) and not needs_drop(t, g, t.a[x]):
             let bytes = st_size(t, g, t.a[x]) * t.b[x]
             let p = self.f.alloc(bytes)
             self.f.arg(p)
@@ -3242,7 +3261,7 @@ class Lower:
             self.f.arg(self.f.cint(int(Rp.I64), bytes))
             self.f.ccall(int(Rp.Ptr), 3, self.rt_memcpy, 0)
             return p
-        if k == int(Ty.Buf) && t.a[x] >= 0:
+        if k == int(Ty.Buf) and t.a[x] >= 0:
             let size = st_size(t, g, t.a[x])
             let data = self.f.extract(int(Rp.Ptr), v, 0)
             let cnt = self.f.extract(int(Rp.I64), v, 1)
@@ -3252,7 +3271,7 @@ class Lower:
             self.copy_buffer(t, g, x, p, data, cnt)
             let agg = self.f.insert(self.f.undef(self.rep(t, g, x)), p, 0)
             return self.f.insert(agg, cnt, 1)
-        if k == int(Ty.Named) || k == int(Ty.Array):
+        if k == int(Ty.Named) or k == int(Ty.Array):
             return self.f.clone_of(v, self.glue(x, 1))
         if k == int(Ty.Tuple):
             let agg = v
@@ -3265,9 +3284,9 @@ class Lower:
         self.f.arg(v)
         return v
 
-    /#/ The variable `v` has just been made; if its type owns something it gets a flag.
-    fn own_bind(self, t: &Tys, g: &Syms, a: &Ast, v: int, vt: int) => void:
-        if !needs_drop(t, g, vt):
+    # The variable `v` has just been made; if its type owns something it gets a flag.
+    def own_bind(self, t: &Tys, g: &Syms, a: &Ast, v: int, vt: int) -> void:
+        if not needs_drop(t, g, vt):
             return
         let fv = self.new_var(a, -1, int(Rp.I8), -1)
         self.write_var(fv, self.f.cur, self.f.cint(int(Rp.I8), 1))
@@ -3277,20 +3296,20 @@ class Lower:
         self.own_st[self.own_n] = v
         self.own_n = self.own_n + 1
 
-    /#/ Can control reach the current block?
-    fn reachable(self) => bool:
+    # Can control reach the current block?
+    def reachable(self) -> bool:
         let b = self.f.cur
         if b == 0:
-            return true
+            return True
         let e = self.pe_head[b]
         while e >= 0:
             if self.f.eto[e] == b:
-                return true
+                return True
             e = self.pe_next[e]
-        return false
+        return False
 
-    /#/ Releases what `v` still owns; nothing when it was moved away.
-    fn drop_var(self, t: &Tys, g: &Syms, a: &Ast, v: int) => void:
+    # Releases what `v` still owns; nothing when it was moved away.
+    def drop_var(self, t: &Tys, g: &Syms, a: &Ast, v: int) -> void:
         let fv = self.v_flag[v]
         if fv < 0:
             return
@@ -3311,48 +3330,48 @@ class Lower:
         self.seal(join)
         self.f.set_block(join)
 
-    /#/ Drops the owning variables declared since scope depth `mark`, innermost first.
-    fn drop_scope(self, t: &Tys, g: &Syms, a: &Ast, mark: int) => void:
-        if !self.reachable():
+    # Drops the owning variables declared since scope depth `mark`, innermost first.
+    def drop_scope(self, t: &Tys, g: &Syms, a: &Ast, mark: int) -> void:
+        if not self.reachable():
             return
         let i = self.own_n - 1
         while i >= mark:
             self.drop_var(t, g, a, self.own_st[i])
             i = i - 1
 
-    /#/ `v` was used where a value of type `x` is wanted, by the expression `n`: a variable
-    /#/ that is moved gives up what it owned; an array is copied.
-    fn consume(self, t: &Tys, g: &Syms, a: &Ast, n: int, v: int, x: int) => int:
-        if !needs_drop(t, g, x):
+    # `v` was used where a value of type `x` is wanted, by the expression `n`: a variable
+    # that is moved gives up what it owned; an array is copied.
+    def consume(self, t: &Tys, g: &Syms, a: &Ast, n: int, v: int, x: int) -> int:
+        if not needs_drop(t, g, x):
             return v
         let k = a.kind[n]
         if k == int(Nk.Name):
             let var = self.lookup(a, a.tok[n])
-            if var >= 0 && self.v_flag[var] >= 0:
+            if var >= 0 and self.v_flag[var] >= 0:
                 if is_moved(t, g, x):
                     self.write_var(self.v_flag[var], self.f.cur, self.f.cint(int(Rp.I8), 0))
                     return v
                 return self.clone_value(t, g, v, x)
-            if var < 0 && t.kind[x] == int(Ty.Array):
-                /#/ a module-level array is read in place; a copy is a new block
+            if var < 0 and t.kind[x] == int(Ty.Array):
+                # a module-level array is read in place; a copy is a new block
                 return self.clone_value(t, g, v, x)
             return v
-        if (k == int(Nk.Member) || k == int(Nk.Index)) && t.kind[x] == int(Ty.Array):
+        if (k == int(Nk.Member) or k == int(Nk.Index)) and t.kind[x] == int(Ty.Array):
             return self.clone_value(t, g, v, x)
         return v
 
 
-    /#/ The fields of class type `x` in layout order, in `lay_ty` and `lay_off`.
-    fn layout(self, t: &Tys, g: &Syms, x: int) => void:
+    # The fields of class type `x` in layout order, in `lay_ty` and `lay_off`.
+    def layout(self, t: &Tys, g: &Syms, x: int) -> void:
         let chain: buf<int> = new_buf(int, 8)
         let n = 0
         let cur = t.a[x]
-        while cur >= 0 && n < 8:
+        while cur >= 0 and n < 8:
             chain[n] = cur
             n = n + 1
             let next = -1
             for i in 0..g.n:
-                if g.info[i] == cur && g.kind[i] == int(Sk.Parent):
+                if g.info[i] == cur and g.kind[i] == int(Sk.Parent):
                     next = g.find_class_row(i)
             cur = next
         self.lay_n = 0
@@ -3360,7 +3379,7 @@ class Lower:
         let c = n - 1
         while c >= 0:
             for i in 0..g.n:
-                if g.info[i] == chain[c] && g.kind[i] == int(Sk.Field) && g.ty[i] >= 0:
+                if g.info[i] == chain[c] and g.kind[i] == int(Sk.Field) and g.ty[i] >= 0:
                     let ft = subst_env(t, g.ty[i], x)
                     off = align_up(off, st_align(t, g, ft))
                     if self.lay_n >= len(self.lay_ty):
@@ -3372,8 +3391,8 @@ class Lower:
                     off = off + st_size(t, g, ft)
             c = c - 1
 
-    /#/ Generates the drop and clone functions asked for so far, as machine code.
-    fn emit_glue(self, t: &Tys, g: &Syms) => void:
+    # Generates the drop and clone functions asked for so far, as machine code.
+    def emit_glue(self, t: &Tys, g: &Syms) -> void:
         while self.glue_done < self.glue_n:
             let x = self.glue_ty[self.glue_done]
             let kind = self.glue_kind[self.glue_done]
@@ -3385,7 +3404,7 @@ class Lower:
                 name.put("clone.")
             name.put_int(x)
             name.put_all(&self.tag)
-            if kind == 0 || t.kind[x] == int(Ty.Buf):
+            if kind == 0 or t.kind[x] == int(Ty.Buf):
                 self.f.reset(&name, int(Rp.Void))
             else:
                 self.f.reset(&name, int(Rp.Ptr))
@@ -3404,7 +3423,7 @@ class Lower:
                     self.glue_enum_clone(t, g, x, p)
             else:
                 self.layout(t, g, x)
-                if kind == 0 && self.glue_class_loop(t, g, x, p):
+                if kind == 0 and self.glue_class_loop(t, g, x, p):
                     self.keep_glue(&name)
                     continue
                 if kind == 0:
@@ -3417,15 +3436,15 @@ class Lower:
                     self.f.ret_v(q)
             self.keep_glue(&name)
 
-    fn keep_glue(self, name: &Txt) => void:
+    def keep_glue(self, name: &Txt) -> void:
         self.cur_id = self.names.intern(name)
-        self.ext_mode = false
+        self.ext_mode = False
         self.keep_current()
 
-    /#/ Drop glue of a class whose last owned field is an enum that holds the class again
-    /#/ (`next: Option` with `Some(L)`): the chain is released by looping. False, with nothing
-    /#/ emitted, when the class has no such field.
-    fn glue_class_loop(self, t: &Tys, g: &Syms, x: int, p0: int) => bool:
+    # Drop glue of a class whose last owned field is an enum that holds the class again
+    # (`next: Option` with `Some(L)`): the chain is released by looping. False, with nothing
+    # emitted, when the class has no such field.
+    def glue_class_loop(self, t: &Tys, g: &Syms, x: int, p0: int) -> bool:
         let n = self.lay_n
         let ftys: buf<int> = new_buf(int, n + 1)
         let foffs: buf<int> = new_buf(int, n + 1)
@@ -3437,9 +3456,9 @@ class Lower:
         let vfield = -1
         for i in 0..n:
             let et = ftys[i]
-            if t.kind[et] == int(Ty.Named) && g.kind[t.a[et]] == int(Sk.Enum) && has_payload(t, g, t.a[et]):
+            if t.kind[et] == int(Ty.Named) and g.kind[t.a[et]] == int(Sk.Enum) and has_payload(t, g, t.a[et]):
                 for v in 0..g.n:
-                    if g.info[v] == t.a[et] && g.kind[v] == int(Sk.Variant) && var < 0:
+                    if g.info[v] == t.a[et] and g.kind[v] == int(Sk.Variant) and var < 0:
                         self.payload_layout(t, g, et, v)
                         for q in 0..self.lay_n:
                             if self.lay_ty[q] == x:
@@ -3447,7 +3466,7 @@ class Lower:
                                 var = v
                                 vfield = q
         if tail < 0:
-            return false
+            return False
         let et = ftys[tail]
         let top = self.f.new_block()
         self.f.arg(p0)
@@ -3455,7 +3474,7 @@ class Lower:
         self.f.set_block(top)
         let cur = self.f.param(top, int(Rp.Ptr), -1)
         for i in 0..n:
-            if i != tail && needs_drop(t, g, ftys[i]):
+            if i != tail and needs_drop(t, g, ftys[i]):
                 self.drop_value(t, g, self.f.load(self.rep(t, g, ftys[i]), -1, self.f.field(cur, foffs[i])), ftys[i])
         let e = self.f.load(int(Rp.Ptr), -1, self.f.field(cur, foffs[tail]))
         self.f.free(cur)
@@ -3471,14 +3490,14 @@ class Lower:
         self.payload_layout(t, g, et, var)
         let nxt = self.f.load(int(Rp.Ptr), -1, self.f.field(e, self.lay_off[vfield]))
         for q in 0..self.lay_n:
-            if q != vfield && needs_drop(t, g, self.lay_ty[q]):
+            if q != vfield and needs_drop(t, g, self.lay_ty[q]):
                 self.drop_value(t, g, self.f.load(self.rep(t, g, self.lay_ty[q]), -1, self.f.field(e, self.lay_off[q])), self.lay_ty[q])
         self.f.free(e)
         self.f.arg(nxt)
         self.f.br(top)
-        return true
+        return True
 
-    fn glue_buffer(self, t: &Tys, g: &Syms, x: int, src: int, kind: int) => void:
+    def glue_buffer(self, t: &Tys, g: &Syms, x: int, src: int, kind: int) -> void:
         let elem = t.a[x]
         let size = st_size(t, g, elem)
         let rep = self.rep(t, g, elem)
@@ -3512,8 +3531,8 @@ class Lower:
         self.f.set_block(done)
         self.f.ret_void()
 
-    /#/ Drop or clone glue of `[T; N]` with owning elements: each element, then the block.
-    fn glue_array(self, t: &Tys, g: &Syms, x: int, p: int, kind: int) => void:
+    # Drop or clone glue of `[T; N]` with owning elements: each element, then the block.
+    def glue_array(self, t: &Tys, g: &Syms, x: int, p: int, kind: int) -> void:
         let et = t.a[x]
         let size = st_size(t, g, et)
         let r = self.rep(t, g, et)
@@ -3532,14 +3551,14 @@ class Lower:
                 self.f.store(self.f.index(q, self.f.cint(int(Rp.I64), i), size), v)
             self.f.ret_v(q)
 
-    fn glue_drop_fields(self, t: &Tys, g: &Syms, p: int) => void:
+    def glue_drop_fields(self, t: &Tys, g: &Syms, p: int) -> void:
         for i in 0..self.lay_n:
             let ft = self.lay_ty[i]
             if needs_drop(t, g, ft):
                 let v = self.f.load(self.rep(t, g, ft), -1, self.f.field(p, self.lay_off[i]))
                 self.drop_value(t, g, v, ft)
 
-    fn glue_clone_fields(self, t: &Tys, g: &Syms, p: int, q: int) => void:
+    def glue_clone_fields(self, t: &Tys, g: &Syms, p: int, q: int) -> void:
         for i in 0..self.lay_n:
             let ft = self.lay_ty[i]
             let v = self.f.load(self.rep(t, g, ft), -1, self.f.field(p, self.lay_off[i]))
@@ -3547,23 +3566,23 @@ class Lower:
                 v = self.clone_value(t, g, v, ft)
             self.f.store(self.f.field(q, self.lay_off[i]), v)
 
-    /#/ ---- functions -----------------------------------------------------------
+    # ---- functions -----------------------------------------------------------
 
-    /#/ Lowers the function node `fn_node` into `self.f`; `bad` says whether it could not.
-    fn function(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, fn_node: int, cls: int) => void:
+    # Lowers the function node `fn_node` into `self.f`; `bad` says whether it could not.
+    def function(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, fn_node: int, cls: int) -> void:
         self.bad = 0
         self.scan_addr(a, fn_node)
         let body = a.pc[fn_node]
         let class_ty = -1
         if cls >= 0:
             class_ty = t.named(cls)
-            if self.penv >= 0 && g.ty[cls] > 0:
+            if self.penv >= 0 and g.ty[cls] > 0:
                 class_ty = self.penv
         let sig0 = ty.rd.fn_sig(t, a, fn_node, class_ty)
-        if cls >= 0 && g.ty[cls] > 0:
-            /#/ the declared signature knows the type parameters of the class
+        if cls >= 0 and g.ty[cls] > 0:
+            # the declared signature knows the type parameters of the class
             let mr = member_of(g, a, cls, a.pa[fn_node], int(Sk.Method))
-            if mr >= 0 && g.ty[mr] >= 0:
+            if mr >= 0 and g.ty[mr] >= 0:
                 sig0 = g.ty[mr]
         let sig = subst_env(t, sig0, self.penv)
         let rr = self.rep(t, g, t.c[sig])
@@ -3577,19 +3596,19 @@ class Lower:
         else:
             for q in a.toks.start[a.pa[fn_node]]..a.toks.end[a.pa[fn_node]]:
                 name.put_byte(a.byte_at(q))
-            if cls < 0 && self.penv < 0 && a.pd[fn_node] != 1:
+            if cls < 0 and self.penv < 0 and a.pd[fn_node] != 1:
                 keep_off_runtime(&name)
             if self.penv >= 0:
                 name.put("__")
                 name.put_int(self.penv)
                 name.put_all(&self.tag)
-        let is_main = cls < 0 && self.pnm < 0 && self.penv < 0 && a.pa[fn_node] >= 0 && tok_is(a, a.pa[fn_node], "main")
-        if is_main && rr == int(Rp.Void):
-            /#/ a `main` without a value still hands the system an exit status: 0
+        let is_main = cls < 0 and self.pnm < 0 and self.penv < 0 and a.pa[fn_node] >= 0 and tok_is(a, a.pa[fn_node], "main")
+        if is_main and rr == int(Rp.Void):
+            # a `main` without a value still hands the system an exit status: 0
             self.f.reset(&name, int(Rp.I64))
         else:
             self.f.reset(&name, rr)
-        if cls < 0 && self.penv < 0 && self.pnm < 0 && a.pd[fn_node] == 1:
+        if cls < 0 and self.penv < 0 and self.pnm < 0 and a.pd[fn_node] == 1:
             let ps = self.mc.o.sym(&name)
             self.mc.o.s_pub[ps - 2] = 1
         self.cur_id = self.names.intern(&name)
@@ -3611,13 +3630,9 @@ class Lower:
         let lp = a.child[fn_node]
         while lp >= 0:
             if a.kind[lp] == int(Nk.Listener):
-                let ln = new_txt()
-                for q in a.toks.start[a.tok[lp]] + 1..a.toks.end[a.tok[lp]]:
-                    ln.put_byte(a.byte_at(q))
-                if !ln.same(&name):
-                    self.lis = self.names.intern(&ln)
+                self.lis = self.handler_id(a, fn_node, lp)
             lp = a.next[lp]
-        if rr < 0 || body < 0:
+        if rr < 0 or body < 0:
             self.unsupported(fn_node)
             return
         let entry = self.new_block()
@@ -3626,34 +3641,34 @@ class Lower:
         let p = a.child[fn_node]
         let i = 0
         while p >= 0:
-            if a.kind[p] == int(Nk.TypeParam) && self.penv < 0:
+            if a.kind[p] == int(Nk.TypeParam) and self.penv < 0:
                 self.unsupported(p)
                 return
-            if a.kind[p] == int(Nk.Param) || a.kind[p] == int(Nk.SelfParam):
+            if a.kind[p] == int(Nk.Param) or a.kind[p] == int(Nk.SelfParam):
                 let pt = t.arg(sig, i)
                 let pr = self.rep(t, g, pt)
-                if pr < 0 || pr == int(Rp.Void):
+                if pr < 0 or pr == int(Rp.Void):
                     self.unsupported(p)
                     return
-                /#/ `self` is borrowed from the caller
+                # `self` is borrowed from the caller
                 if a.kind[p] == int(Nk.SelfParam):
                     self.no_own = 1
-                self.in_params = true
-                /#/ a reference parameter is marked (type 0): what it points to can be read at any point of the function
+                self.in_params = True
+                # a reference parameter is marked (type 0): what it points to can be read at any point of the function
                 let pty = -1
                 if t.kind[pt] == int(Ty.Ref):
                     pty = 0
                 self.bind_var(t, g, a, a.tok[p], pt, self.f.param(entry, pr, pty))
-                self.in_params = false
+                self.in_params = False
                 self.no_own = 0
                 i = i + 1
             p = a.next[p]
-        self.main_fn = false
-        if cls < 0 && self.pnm < 0 && self.penv < 0 && a.pa[fn_node] >= 0 && tok_is(a, a.pa[fn_node], "main"):
-            self.main_fn = true
+        self.main_fn = False
+        if cls < 0 and self.pnm < 0 and self.penv < 0 and a.pa[fn_node] >= 0 and tok_is(a, a.pa[fn_node], "main"):
+            self.main_fn = True
             self.init_globals(t, g, ty, a)
-        elif cls < 0 && self.pnm < 0 && self.penv < 0 && a.pa[fn_node] >= 0 && tok_is(a, a.pa[fn_node], "cf_init"):
-            /#/ a text with no `main` (a library) runs its module-level initializers when its host calls `cf_init`
+        elif cls < 0 and self.pnm < 0 and self.penv < 0 and a.pa[fn_node] >= 0 and tok_is(a, a.pa[fn_node], "cf_init"):
+            # a text with no `main` (a library) runs its module-level initializers when its host calls `cf_init`
             self.init_globals(t, g, ty, a)
         self.tailb = -1
         if rr != int(Rp.Void):
@@ -3662,7 +3677,7 @@ class Lower:
         self.retx = -1
         self.block(t, g, ty, a, body)
         self.tailb = -1
-        if !self.f.terminated(self.f.cur):
+        if not self.f.terminated(self.f.cur):
             if rr == int(Rp.Void):
                 self.drop_scope(t, g, a, 0)
                 self.ret_unit()
@@ -3670,8 +3685,8 @@ class Lower:
                 self.f.unreachable()
         simplify_params(&self.f)
 
-    /#/ Stores the function in `self.f` in the module; `finish` optimizes and emits them all.
-    fn keep_current(self) => void:
+    # Stores the function in `self.f` in the module; `finish` optimizes and emits them all.
+    def keep_current(self) -> void:
         if self.lib.nf >= len(self.ext_slot):
             self.ext_slot = buf_resize(self.ext_slot, (self.lib.nf + 1) * 2)
         self.ext_slot[self.lib.nf] = 0
@@ -3679,14 +3694,14 @@ class Lower:
             self.ext_slot[self.lib.nf] = 1
         self.lib.save(&self.f, self.lib.nf, self.cur_id)
 
-    /#/ Optimizes the functions kept, callees first.
-    fn optimize_module(self) => void:
+    # Optimizes the functions kept, callees first.
+    def optimize_module(self) -> void:
         if self.opt > 0:
             module_opt(&self.lib, &self.f, &self.rs)
 
-    /#/ Generates machine code for the functions kept.
-    fn generate(self) => void:
-        /#/ callees first: what a function writes is known when its callers are generated
+    # Generates machine code for the functions kept.
+    def generate(self) -> void:
+        # callees first: what a function writes is known when its callers are generated
         let order = call_order(&self.lib)
         for k in 0..self.lib.nf:
             let n = order[k]
@@ -3701,12 +3716,12 @@ class Lower:
             self.mc.cur = self.lib.f_id[n]
             let marked = self.mc.lf_n
             self.put_fun()
-            if dbg_vars && self.mc.lf_n > marked:
+            if dbg_vars and self.mc.lf_n > marked:
                 self.dump_vars(self.lib.f_id[n], self.mc.lf_n - 1)
             self.mc.cur = -1
 
-    /#/ The function in `self.f` as machine code; a verifier finding is counted.
-    fn put_fun(self) => void:
+    # The function in `self.f` as machine code; a verifier finding is counted.
+    def put_fun(self) -> void:
         if verify_on:
             let vd = verify(&self.f)
             if vd.n > 0:
@@ -3714,7 +3729,7 @@ class Lower:
                 if ir_dump:
                     say(f"verifier: {vd.n} findings in a function, first: code {vd.code[0]} instruction {vd.inst[0]} block {vd.blk[0]}\n")
         let code0 = self.mc.a.pos()
-        if !gen_function(&self.mc, &self.f, &self.rs, &self.names):
+        if not gen_function(&self.mc, &self.f, &self.rs, &self.names):
             self.mc_err = self.mc_err + 1
             let bad_name = new_txt()
             let bad_id = self.mc.cur
@@ -3725,7 +3740,7 @@ class Lower:
             for k in 0..bad_name.n:
                 say_byte(bad_name.b[k])
             say("\n")
-        if stats_on || lint_on:
+        if stats_on or lint_on:
             let fname = new_txt()
             let fid = self.mc.cur
             if fid < 0:
@@ -3733,12 +3748,12 @@ class Lower:
             self.names.put(&fname, fid)
             let spills = 0
             for i in 0..self.f.ni:
-                if self.f.uses[i] > 0 && self.f.op[i] != int(Op.Slot) && self.mc.home[i] < 0 && self.mc.xhome[i] < 0 && self.f.rep[i] != int(Rp.Void):
+                if self.f.uses[i] > 0 and self.f.op[i] != int(Op.Slot) and self.mc.home[i] < 0 and self.mc.xhome[i] < 0 and self.f.rep[i] != int(Rp.Void):
                     spills = spills + 1
             scan_fun(&self.f, &self.names, &fname, self.mc.a.pos() - code0, spills, self.mc.nsaved, self.mc.frame)
 
-    /#/ The object file.
-    fn object(self) => Txt:
+    # The object file.
+    def object(self) -> Txt:
         if lines_on:
             let lt = new_txt()
             lines_dump(&self.mc, &lt)
@@ -3753,7 +3768,7 @@ class Lower:
             g_add_global(&self.mc, &w, self.gl_size[k])
         return target_object(&self.mc)
 
-fn type_param_count(a: &Ast, f: int) => int:
+def type_param_count(a: &Ast, f: int) -> int:
     let k = 0
     let c = a.child[f]
     while c >= 0:
@@ -3762,17 +3777,17 @@ fn type_param_count(a: &Ast, f: int) => int:
         c = a.next[c]
     return k
 
-/#/ Do tokens `x` and `y` of `a` spell the same name?
-fn same_text(a: &Ast, x: int, y: int) => bool:
+# Do tokens `x` and `y` of `a` spell the same name?
+def same_text(a: &Ast, x: int, y: int) -> bool:
     let n = a.toks.end[x] - a.toks.start[x]
     if n != a.toks.end[y] - a.toks.start[y]:
-        return false
+        return False
     for k in 0..n:
         if a.byte_at(a.toks.start[x] + k) != a.byte_at(a.toks.start[y] + k):
-            return false
-    return true
+            return False
+    return True
 
-fn new_lower() => Lower:
+def new_lower() -> Lower:
     let lw = make_lower()
     lw.mc.a.acc.sbx = target_sandbox
     lw.rt_exit = lw.names.add("exit")
@@ -3786,5 +3801,5 @@ fn new_lower() => Lower:
     lw.rt_write = lw.names.add("write")
     return lw
 
-fn make_lower() => Lower:
-    return Lower { f: new_fun("", 0), rs: new_reps(), names: new_names(), nstr: 0, cd_name: new_buf(int, 8), cd_sig: new_buf(int, 8), cd_var: new_buf(int, 8), cd_n: 0, sc: new_syms(), v_rep: new_buf(int, 16), v_ty: new_buf(int, 16), v_slot: new_buf(int, 16), dv_fn: new_buf(int, 16), dv_tid: new_buf(int, 16), dv_slot: new_buf(int, 16), dv_par: new_buf(int, 16), dv_nm: new_buf(int, 16), dv_names: new_txt(), dv_n: 0, in_params: false, v_flag: new_buf(int, 16), tmp_v: new_buf(int, 8), tmp_ty: new_buf(int, 8), tmp_n: 0, no_own: 0, own_st: new_buf(int, 16), own_n: 0, ld: new_buf(int, 8), glue_ty: new_buf(int, 8), glue_kind: new_buf(int, 8), glue_n: 0, glue_done: 0, lay_ty: new_buf(int, 8), lay_off: new_buf(int, 8), lay_n: 0, addr: new_names(), scanned: 0, fty: 0, rt_exit: 0, rt_calloc: 0, rt_strlen: 0, rt_malloc: 0, main_fn: false, rt_free: 0, rt_strdup: 0, rt_memcpy: 0, rt_strcmp: 0, rt_write: 0, or_mark: -1, opt: 1, mc: new_gen(), sbytes: new_txt(), mc_err: 0, ver_err: 0, lib: new_lib(), cur_id: -1, fc_gn: -1, ch_len: new_buf(int, 8), ch_at: new_buf(int, 64), fl_len: new_buf(int, 8), fl_from: new_buf(int, 8), fl_pool: new_buf(int, 16), fl_n: 0, penv: -1, ue: new_buf(int, 16), iq_node: new_buf(int, 8), iq_env: new_buf(int, 8), iq_cls: new_buf(int, 8), iq_nm: new_buf(int, 8), nf_tok: new_buf(int, 8), nf_node: new_buf(int, 8), nf_id: new_buf(int, 8), nf_n: 0, pnm: -1, tag: new_txt(), uses_rt: false, ext_mode: false, ext_slot: new_buf(int, 16), gl_name: new_buf(int, 8), gl_size: new_buf(int, 8), gl_n: 0, tailb: -1, tailm: -1, retx: -1, iq_n: 0, iq_done: 0, lis: -1, nv: 0, dk: new_buf(int, 64), dv: new_buf(int, 64), dn: 0, sealed: new_buf(int, 16), inc_head: new_buf(int, 16), inc_var: new_buf(int, 16), inc_par: new_buf(int, 16), inc_next: new_buf(int, 16), inc_n: 0, pe_head: new_buf(int, 16), pe_next: new_buf(int, 16), lc: new_buf(int, 8), lb: new_buf(int, 8), nloops: 0, ret_ty: 0, bad: 0, bad_node: -1 }
+def make_lower() -> Lower:
+    return Lower { f: new_fun("", 0), rs: new_reps(), names: new_names(), nstr: 0, cd_name: new_buf(int, 8), cd_sig: new_buf(int, 8), cd_var: new_buf(int, 8), cd_n: 0, sc: new_syms(), v_rep: new_buf(int, 16), v_ty: new_buf(int, 16), v_slot: new_buf(int, 16), dv_fn: new_buf(int, 16), dv_tid: new_buf(int, 16), dv_slot: new_buf(int, 16), dv_par: new_buf(int, 16), dv_nm: new_buf(int, 16), dv_names: new_txt(), dv_n: 0, in_params: False, v_flag: new_buf(int, 16), tmp_v: new_buf(int, 8), tmp_ty: new_buf(int, 8), tmp_n: 0, no_own: 0, own_st: new_buf(int, 16), own_n: 0, ld: new_buf(int, 8), glue_ty: new_buf(int, 8), glue_kind: new_buf(int, 8), glue_n: 0, glue_done: 0, lay_ty: new_buf(int, 8), lay_off: new_buf(int, 8), lay_n: 0, addr: new_names(), scanned: 0, fty: 0, rt_exit: 0, rt_calloc: 0, rt_strlen: 0, rt_malloc: 0, main_fn: False, rt_free: 0, rt_strdup: 0, rt_memcpy: 0, rt_strcmp: 0, rt_write: 0, or_mark: -1, opt: 1, mc: new_gen(), sbytes: new_txt(), mc_err: 0, ver_err: 0, lib: new_lib(), cur_id: -1, fc_gn: -1, ch_len: new_buf(int, 8), ch_at: new_buf(int, 64), fl_len: new_buf(int, 8), fl_from: new_buf(int, 8), fl_pool: new_buf(int, 16), fl_n: 0, penv: -1, ue: new_buf(int, 16), iq_node: new_buf(int, 8), iq_env: new_buf(int, 8), iq_cls: new_buf(int, 8), iq_nm: new_buf(int, 8), nf_tok: new_buf(int, 8), nf_node: new_buf(int, 8), nf_id: new_buf(int, 8), nf_n: 0, pnm: -1, tag: new_txt(), uses_rt: False, ext_mode: False, ext_slot: new_buf(int, 16), gl_name: new_buf(int, 8), gl_size: new_buf(int, 8), gl_n: 0, tailb: -1, tailm: -1, retx: -1, iq_n: 0, iq_done: 0, lis: -1, nv: 0, dk: new_buf(int, 64), dv: new_buf(int, 64), dn: 0, sealed: new_buf(int, 16), inc_head: new_buf(int, 16), inc_var: new_buf(int, 16), inc_par: new_buf(int, 16), inc_next: new_buf(int, 16), inc_n: 0, pe_head: new_buf(int, 16), pe_next: new_buf(int, 16), lc: new_buf(int, 8), lb: new_buf(int, 8), nloops: 0, ret_ty: 0, bad: 0, bad_node: -1 }

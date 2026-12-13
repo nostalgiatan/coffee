@@ -1,4 +1,4 @@
-/#/ x86-64: which registers a value may live in, the allocation of them over live ranges, the frame layout and the moves along edges. The machine's facts (the pool, the caller-saved slots, call masks) are in target_x86.cf.
+# x86-64: which registers a value may live in, the allocation of them over live ranges, the frame layout and the moves along edges. The machine's facts (the pool, the caller-saved slots, call masks) are in target_x86.cf.
 use * in gen
 use * in regalloc
 use * in asm
@@ -11,33 +11,33 @@ use * in target_x86
 use * in elf
 use * in dbgtype
 
-/#/ Does instruction `i` make a call (so that the registers a callee may write are lost)?
-fn g_is_clobber(g: &Gen, f: &Fun, i: int) => bool:
+# Does instruction `i` make a call (so that the registers a callee may write are lost)?
+def g_is_clobber(g: &Gen, f: &Fun, i: int) -> bool:
     let op = f.op[i]
     if g_uses_rdi(g, f, i):
-        return true
-    return op == int(Op.Call) || op == int(Op.CCall) || op == int(Op.CallI) || op == int(Op.Drop) || op == int(Op.Clone) || op == int(Op.VLoop)
+        return True
+    return op == int(Op.Call) or op == int(Op.CCall) or op == int(Op.CallI) or op == int(Op.Drop) or op == int(Op.Clone) or op == int(Op.VLoop)
 
-/#/ Does instruction `i` use rdi as a scratch register (the aggregate store and return)?
-fn g_uses_rdi(g: &Gen, f: &Fun, i: int) => bool:
+# Does instruction `i` use rdi as a scratch register (the aggregate store and return)?
+def g_uses_rdi(g: &Gen, f: &Fun, i: int) -> bool:
     let op = f.op[i]
-    if op == int(Op.Store) && f.rep[g_res(g, f, f.b[i])] >= rp_first_agg():
-        return true
-    return op == int(Op.Ret) && f.a[i] >= 0 && f.rep[g_res(g, f, f.a[i])] >= rp_first_agg()
+    if op == int(Op.Store) and f.rep[g_res(g, f, f.b[i])] >= rp_first_agg():
+        return True
+    return op == int(Op.Ret) and f.a[i] >= 0 and f.rep[g_res(g, f, f.a[i])] >= rp_first_agg()
 
-/#/ The caller-saved registers that the call `i` may write: all of them unless it is a call of a
-/#/ function of this object that was generated before (then what that one writes), and r8 and r9
-/#/ when its arguments go through them.
-fn g_site_mask(g: &Gen, f: &Fun, i: int) => int:
+# The caller-saved registers that the call `i` may write: all of them unless it is a call of a
+# function of this object that was generated before (then what that one writes), and r8 and r9
+# when its arguments go through them.
+def g_site_mask(g: &Gen, f: &Fun, i: int) -> int:
     if g_uses_rdi(g, f, i):
         return tg_mask_rdi()
     if f.op[i] != int(Op.Call):
         return tg_mask_all()
     let id = f.aux[i]
     let m = tg_mask_all()
-    if id >= 0 && id < len(g.msk) && g.msk[id] > 0:
+    if id >= 0 and id < len(g.msk) and g.msk[id] > 0:
         m = g.msk[id] - 8
-    /#/ the argument positions that are r8 and r9 (Win64: the third and fourth, and an aggregate result takes the first)
+    # the argument positions that are r8 and r9 (Win64: the third and fourth, and an aggregate result takes the first)
     let at5 = 5
     let at6 = 6
     let nb = f.b[i]
@@ -52,12 +52,12 @@ fn g_site_mask(g: &Gen, f: &Fun, i: int) => int:
         m = m | tg_mask_arg6()
     if f.rep[i] >= rp_first_agg():
         m = m | tg_mask_arg5()
-    if f.b[i] >= 1 || f.rep[i] >= rp_first_agg():
+    if f.b[i] >= 1 or f.rep[i] >= rp_first_agg():
         m = m | tg_mask_rdi()
     return m
 
-/#/ The registers written by the calls strictly between positions `lo` and `hi`.
-fn g_cm_in(g: &Gen, lo: int, hi: int) => int:
+# The registers written by the calls strictly between positions `lo` and `hi`.
+def g_cm_in(g: &Gen, lo: int, hi: int) -> int:
     let a = 0
     let b = g.ra_ncp
     while a < b:
@@ -67,24 +67,24 @@ fn g_cm_in(g: &Gen, lo: int, hi: int) => int:
         else:
             a = mid + 1
     let m = 0
-    while a < g.ra_ncp && g.ra_cp[a] < hi:
+    while a < g.ra_ncp and g.ra_cp[a] < hi:
         m = m | g.ra_cm[a]
         a = a + 1
     return m
 
-/#/ May a value that lives across calls writing `cm` and (`restr`) is a parameter or an argument
-/#/ take register number `r` of the pool?
-fn g_reg_ok(g: &Gen, r: int, cm: int, restr: bool) => bool:
+# May a value that lives across calls writing `cm` and (`restr`) is a parameter or an argument
+# take register number `r` of the pool?
+def g_reg_ok(g: &Gen, r: int, cm: int, restr: bool) -> bool:
     if tg_reserved(g.a.acc.sbx, g.a.acc.bm, r):
-        return false
+        return False
     if r >= tg_ncaller():
-        return true
+        return True
     if ((cm >> r) & 1) == 1:
-        return false
-    return r == 0 || !restr
+        return False
+    return r == 0 or not restr
 
-/#/ Does a call stand at position `p`?
-fn g_at_call(g: &Gen, p: int) => bool:
+# Does a call stand at position `p`?
+def g_at_call(g: &Gen, p: int) -> bool:
     let a = 0
     let b = g.ra_ncp
     while a < b:
@@ -93,13 +93,13 @@ fn g_at_call(g: &Gen, p: int) => bool:
             b = mid
         else:
             a = mid + 1
-    return a < g.ra_ncp && g.ra_cp[a] == p
+    return a < g.ra_ncp and g.ra_cp[a] == p
 
-/#/ The live range, the loop-weighted use count and the definition of every value that may live in a register (`g.ra_*`,
-/#/ `g.dv`, `g.dn`, `g.coal`): the part of register allocation every target shares. `home` and `xhome` are cleared;
-/#/ the number of such values is returned. With `hoist`, float constants used in loops get a value of their own to keep in a register.
-/#/ Live ranges are single intervals of the block order, made from the liveness of every block.
-fn g_live_ranges(g: &Gen, f: &Fun, rs: &Reps, hoist: bool) => int:
+# The live range, the loop-weighted use count and the definition of every value that may live in a register (`g.ra_*`,
+# `g.dv`, `g.dn`, `g.coal`): the part of register allocation every target shares. `home` and `xhome` are cleared;
+# the number of such values is returned. With `hoist`, float constants used in loops get a value of their own to keep in a register.
+# Live ranges are single intervals of the block order, made from the liveness of every block.
+def g_live_ranges(g: &Gen, f: &Fun, rs: &Reps, hoist: bool) -> int:
     let n = f.ni
     if len(g.home) < n + 1:
         g.home = new_buf(int, n + 1)
@@ -117,8 +117,8 @@ fn g_live_ranges(g: &Gen, f: &Fun, rs: &Reps, hoist: bool) => int:
     let bs: buf<int> = new_buf(int, f.nb + 1)
     let be: buf<int> = new_buf(int, f.nb + 1)
     let depth: buf<int> = new_buf(int, f.nb + 1)
-    /#/ loop depth: a back edge (to a block not after its source in the order of the code) wraps the
-    /#/ blocks between
+    # loop depth: a back edge (to a block not after its source in the order of the code) wraps the
+    # blocks between
     let at: buf<int> = new_buf(int, f.nb + 1)
     for oi in 0..f.nb:
         at[g.ord[oi]] = oi
@@ -126,10 +126,10 @@ fn g_live_ranges(g: &Gen, f: &Fun, rs: &Reps, hoist: bool) => int:
         g_term_edges(g, f, b)
         for k in 0..g.ned:
             let t = f.eto[g.ed[k]]
-            if t >= 0 && at[t] <= at[b]:
+            if t >= 0 and at[t] <= at[b]:
                 for q in at[t]..at[b] + 1:
                     depth[g.ord[q]] = depth[g.ord[q]] + 1
-    /#/ dense numbers, positions: uses at even numbers, definitions after them
+    # dense numbers, positions: uses at even numbers, definitions after them
     let nd = 0
     for b in 0..f.nb:
         let p = f.pfirst[b]
@@ -145,24 +145,24 @@ fn g_live_ranges(g: &Gen, f: &Fun, rs: &Reps, hoist: bool) => int:
                 nd = nd + 1
             i = f.nx[i]
     g.nhc = 0
-    /#/ a float constant used inside a loop is loaded once, at the entry (when the entry is no loop)
+    # a float constant used inside a loop is loaded once, at the entry (when the entry is no loop)
     let entry_ok = g.ord[0] == 0
     for b in 0..f.nb:
         g_term_edges(g, f, b)
         for k in 0..g.ned:
             if f.eto[g.ed[k]] == 0:
-                entry_ok = false
-    ra_loop_calls = false
+                entry_ok = False
+    ra_loop_calls = False
     for b in 0..f.nb:
         if depth[b] == 0:
             continue
         let ci = f.bfirst[b]
         while ci >= 0:
             let cop = f.op[ci]
-            if cop == int(Op.Call) || cop == int(Op.CCall) || cop == int(Op.CallI) || cop == int(Op.Drop) || cop == int(Op.Clone) || cop == int(Op.Alloc) || cop == int(Op.Free):
-                ra_loop_calls = true
+            if cop == int(Op.Call) or cop == int(Op.CCall) or cop == int(Op.CallI) or cop == int(Op.Drop) or cop == int(Op.Clone) or cop == int(Op.Alloc) or cop == int(Op.Free):
+                ra_loop_calls = True
             ci = f.nx[ci]
-    if entry_ok && hoist:
+    if entry_ok and hoist:
         for b in 0..f.nb:
             if depth[b] == 0:
                 continue
@@ -238,7 +238,7 @@ fn g_live_ranges(g: &Gen, f: &Fun, rs: &Reps, hoist: bool) => int:
         g.ra_lo[d] = bs[0]
         g.ra_hi[d] = bs[0]
         g.ra_dset[d] = 1
-    /#/ the uses: those of a value not defined (yet) in the block they are in make it live into the block
+    # the uses: those of a value not defined (yet) in the block they are in make it live into the block
     for b in 0..f.nb:
         let w = 1
         for q in 0..depth[b]:
@@ -264,9 +264,9 @@ fn g_live_ranges(g: &Gen, f: &Fun, rs: &Reps, hoist: bool) => int:
             let e = g.ed[k]
             for j in 0..f.eargn[e]:
                 g_note_use(g, f, f.pool[f.eargs[e] + j], b, be[b], w)
-    /#/ liveness: from each such use walk back over the predecessors up to the block of the definition;
-    /#/ the blocks walked are the ones the value is live into, their predecessors the ones it is live
-    /#/ out of. The ranges cover those. `lvs`/`lve` bound each value's blocks in `lvb`.
+    # liveness: from each such use walk back over the predecessors up to the block of the definition;
+    # the blocks walked are the ones the value is live into, their predecessors the ones it is live
+    # out of. The ranges cover those. `lvs`/`lve` bound each value's blocks in `lvb`.
     let pc: buf<int> = new_buf(int, f.nb + 2)
     for b in 0..f.nb:
         g_term_edges(g, f, b)
@@ -285,7 +285,7 @@ fn g_live_ranges(g: &Gen, f: &Fun, rs: &Reps, hoist: bool) => int:
             if t >= 0:
                 pred[pc[t] + pfill[t]] = b
                 pfill[t] = pfill[t] + 1
-    /#/ the uses by value
+    # the uses by value
     let uc: buf<int> = new_buf(int, nd + 2)
     for q in 0..g.nuq:
         uc[g.uq_d[q] + 1] = uc[g.uq_d[q] + 1] + 1
@@ -309,7 +309,7 @@ fn g_live_ranges(g: &Gen, f: &Fun, rs: &Reps, hoist: bool) => int:
         let db = g.ra_dblk[d]
         for q in uc[d]..uc[d + 1]:
             let u = ub[q]
-            if inm[u] == stamp || u == db:
+            if inm[u] == stamp or u == db:
                 continue
             let sp = 0
             stack[0] = u
@@ -332,14 +332,14 @@ fn g_live_ranges(g: &Gen, f: &Fun, rs: &Reps, hoist: bool) => int:
                         g.ra_hi[d] = be[pb] + 1
                     if be[pb] + 1 < g.ra_lo[d]:
                         g.ra_lo[d] = be[pb] + 1
-                    if pb != db && inm[pb] != stamp:
+                    if pb != db and inm[pb] != stamp:
                         inm[pb] = stamp
                         stack[sp] = pb
                         sp = sp + 1
         lve[d] = nlv
-    /#/ coalescing: a value computed in block `b` and passed on a back edge to the parameter `p` may
-    /#/ take p's register when p is not read after it (in `b`, or in what follows `b`) and the value
-    /#/ does not leave `b`; their ranges overlap only because p stays alive on its other paths
+    # coalescing: a value computed in block `b` and passed on a back edge to the parameter `p` may
+    # take p's register when p is not read after it (in `b`, or in what follows `b`) and the value
+    # does not leave `b`; their ranges overlap only because p stays alive on its other paths
     let coal: buf<int> = new_buf(int, nd + 1)
     for d in 0..nd:
         coal[d] = -1
@@ -348,32 +348,32 @@ fn g_live_ranges(g: &Gen, f: &Fun, rs: &Reps, hoist: bool) => int:
         for k in 0..g.ned:
             let e = g.ed[k]
             let t = f.eto[e]
-            if t < 0 || at[t] > at[b]:
+            if t < 0 or at[t] > at[b]:
                 continue
             let pp = f.pfirst[t]
             for j in 0..f.eargn[e]:
                 let x = g_res(g, f, f.pool[f.eargs[e] + j])
                 let dx = g.did[x]
                 let dp = g.did[pp]
-                if dx >= 0 && dp >= 0 && f.op[x] != int(Op.Param) && f.blk[x] == b && coal[dx] < 0:
-                    let ok = !g_live_out_of(g, f, b, dx, &lvb, &lvs, &lve)
+                if dx >= 0 and dp >= 0 and f.op[x] != int(Op.Param) and f.blk[x] == b and coal[dx] < 0:
+                    let ok = not g_live_out_of(g, f, b, dx, &lvb, &lvs, &lve)
                     if g_live_out_of(g, f, b, dp, &lvb, &lvs, &lve):
-                        ok = false
+                        ok = False
                     let i = f.nx[x]
-                    while ok && i >= 0:
+                    while ok and i >= 0:
                         for q in 0..f.nval(i):
-                            if f.val_at(i, q) >= 0 && g_res(g, f, f.val_at(i, q)) == pp:
-                                ok = false
+                            if f.val_at(i, q) >= 0 and g_res(g, f, f.val_at(i, q)) == pp:
+                                ok = False
                         i = f.nx[i]
                     for k2 in 0..g.ned:
                         let e2 = g.ed[k2]
                         for j2 in 0..f.eargn[e2]:
                             if g_res(g, f, f.pool[f.eargs[e2] + j2]) == pp:
-                                ok = false
+                                ok = False
                     if ok:
                         coal[dx] = dp
                 pp = f.nx[pp]
-    /#/ what a register is worth to a value: its uses (weighted by loop depth) per position of its range
+    # what a register is worth to a value: its uses (weighted by loop depth) per position of its range
     let dn: buf<int> = new_buf(int, nd + 1)
     for d in 0..nd:
         dn[d] = g.ra_wt[d] * 1024 // (g.ra_hi[d] - g.ra_lo[d] + 2)
@@ -383,15 +383,15 @@ fn g_live_ranges(g: &Gen, f: &Fun, rs: &Reps, hoist: bool) => int:
     g.ptop = pos
     return nd
 
-/#/ Chooses a register for the values that deserve one: `home` of every value (-1 for the frame).
-fn g_alloc_regs(g: &Gen, f: &Fun, rs: &Reps) => void:
-    let nd = g_live_ranges(g, f, rs, true)
+# Chooses a register for the values that deserve one: `home` of every value (-1 for the frame).
+def g_alloc_regs(g: &Gen, f: &Fun, rs: &Reps) -> void:
+    let nd = g_live_ranges(g, f, rs, True)
     if nd == 0:
         return
-    /#/ linear scan, by start
+    # linear scan, by start
     let order = lscan_order(g, nd)
-    /#/ the caller-saved registers first (r10, then r8 and r9, the registers of the fifth and sixth
-    /#/ argument), then the saved ones
+    # the caller-saved registers first (r10, then r8 and r9, the registers of the fifth and sixth
+    # argument), then the saved ones
     let regs = tg_pool()
     let ent: buf<int> = new_buf(int, nd + 1)
     let ep = f.pfirst[0]
@@ -401,9 +401,9 @@ fn g_alloc_regs(g: &Gen, f: &Fun, rs: &Reps) => void:
         ep = f.nx[ep]
     for k in 0..g.nhc:
         ent[g.did[g.hc[k]]] = 1
-    /#/ the xmm registers 2 to 15 for floats that are not alive across a call (all are caller-saved);
-    /#/ the arguments are loaded into xmm0 to xmm7, so a parameter or an argument stays in 8 to 15.
-    /#/ A float that finds none (or lives across a call) takes a general register like the others.
+    # the xmm registers 2 to 15 for floats that are not alive across a call (all are caller-saved);
+    # the arguments are loaded into xmm0 to xmm7, so a parameter or an argument stays in 8 to 15.
+    # A float that finds none (or lives across a call) takes a general register like the others.
     let occx: buf<int> = new_buf(int, 16)
     for r in 0..16:
         occx[r] = -1
@@ -412,16 +412,16 @@ fn g_alloc_regs(g: &Gen, f: &Fun, rs: &Reps) => void:
     for k in 0..nd:
         let d = order[k]
         let rd = f.rep[g.dv[d]]
-        if (rd == int(Rp.F32) || rd == int(Rp.F64)) && !g_crosses(g, g.ra_lo[d], g.ra_hi[d]):
+        if (rd == int(Rp.F32) or rd == int(Rp.F64)) and not g_crosses(g, g.ra_lo[d], g.ra_hi[d]):
             let fr_x = -1
             let lowx = 2
-            if ent[d] == 1 || g_at_call(g, g.ra_hi[d]):
+            if ent[d] == 1 or g_at_call(g, g.ra_hi[d]):
                 lowx = 8
             for r in 2..16:
-                if occx[r] >= 0 && g.ra_hi[occx[r]] < g.ra_lo[d]:
+                if occx[r] >= 0 and g.ra_hi[occx[r]] < g.ra_lo[d]:
                     occx[r] = -1
             for r in lowx..16:
-                if occx[r] < 0 && fr_x < 0:
+                if occx[r] < 0 and fr_x < 0:
                     fr_x = r
             if fr_x >= 0:
                 occx[fr_x] = d
@@ -430,58 +430,58 @@ fn g_alloc_regs(g: &Gen, f: &Fun, rs: &Reps) => void:
                     g.xsg[g.dv[d]] = 1
                 skip[d] = 1
                 continue
-        /#/ which of the caller-saved registers `d` may take: not one that a call it is alive
-        /#/ across may write; only r10 when it is an argument of the call it ends at or a
-        /#/ parameter of the function (loading the arguments or the parameters would overwrite it)
+        # which of the caller-saved registers `d` may take: not one that a call it is alive
+        # across may write; only r10 when it is an argument of the call it ends at or a
+        # parameter of the function (loading the arguments or the parameters would overwrite it)
         let cm = g_cm_in(g, g.ra_lo[d], g.ra_hi[d])
-        let restr = ent[d] == 1 || g_at_call(g, g.ra_hi[d])
+        let restr = ent[d] == 1 or g_at_call(g, g.ra_hi[d])
         for r in 0..tg_npool():
             if g_reg_ok(g, r, cm, restr):
                 allow[d] = allow[d] | (1 << r)
     let used = lscan_int(g, f, &order, nd, &regs, tg_npool(), &allow, &skip)
-    /#/ the check: nothing in a caller-saved register is alive across a call, and r8 and r9
-    /#/ hold neither a parameter nor an argument of the call that ends the value
+    # the check: nothing in a caller-saved register is alive across a call, and r8 and r9
+    # hold neither a parameter nor an argument of the call that ends the value
     for d in 0..nd:
         let h = g.home[g.dv[d]]
         if tg_is_caller_saved(h):
             let bit = tg_call_bit(h)
             if ((g_cm_in(g, g.ra_lo[d], g.ra_hi[d]) >> bit) & 1) == 1:
                 g.err = 1
-            if h != regs[0] && (ent[d] == 1 || g_at_call(g, g.ra_hi[d])):
+            if h != regs[0] and (ent[d] == 1 or g_at_call(g, g.ra_hi[d])):
                 g.err = 1
     for d in 0..nd:
         let xh = g.xhome[g.dv[d]]
         if xh >= 0:
-            if g_crosses(g, g.ra_lo[d], g.ra_hi[d]) || xh < tg_xmm_first():
+            if g_crosses(g, g.ra_lo[d], g.ra_hi[d]) or xh < tg_xmm_first():
                 g.err = 1
-            if xh < tg_xmm_arg_first() && (ent[d] == 1 || g_at_call(g, g.ra_hi[d])):
+            if xh < tg_xmm_arg_first() and (ent[d] == 1 or g_at_call(g, g.ra_hi[d])):
                 g.err = 1
-    /#/ what this function may write: the registers of its calls, and its own caller-saved homes
+    # what this function may write: the registers of its calls, and its own caller-saved homes
     for r in 0..tg_ncaller():
         if used[r] == 1:
             g.fmask = g.fmask | (1 << r)
     if len(g.saved) < 6:
         g.saved = new_buf(int, 8)
     for r in 0..tg_npool():
-        if used[r] == 1 && r >= tg_ncaller():
+        if used[r] == 1 and r >= tg_ncaller():
             g.saved[g.nsaved] = regs[r]
             g.nsaved = g.nsaved + 1
 
-/#/ Gives every value its place; the size of the frame.
-fn g_layout(g: &Gen, f: &Fun, rs: &Reps) => void:
-    layout_frame(g, f, rs, 0, true, 0)
+# Gives every value its place; the size of the frame.
+def g_layout(g: &Gen, f: &Fun, rs: &Reps) -> void:
+    layout_frame(g, f, rs, 0, True, 0)
 
-/#/ ---- edges -------------------------------------------------------------
+# ---- edges -------------------------------------------------------------
 
-/#/ Copies what edge `e` passes into the parameters of the block it enters; through a scratch
-/#/ area when an argument is itself a parameter of that block (the copies are simultaneous).
-fn g_edge_copy(g: &Gen, f: &Fun, rs: &Reps, e: int) => void:
+# Copies what edge `e` passes into the parameters of the block it enters; through a scratch
+# area when an argument is itself a parameter of that block (the copies are simultaneous).
+def g_edge_copy(g: &Gen, f: &Fun, rs: &Reps, e: int) -> void:
     let to = f.eto[e]
     let n = f.eargn[e]
     if n == 0:
         return
     let hazard = edge_hazard(g, f, e)
-    if !hazard:
+    if not hazard:
         let p = f.pfirst[to]
         for k in 0..n:
             if g.home[p] >= 0:
@@ -498,13 +498,13 @@ fn g_edge_copy(g: &Gen, f: &Fun, rs: &Reps, e: int) => void:
                 g_val_to(g, f, rs, g_vb(g, p), 0 - g.voff[p], f.pool[f.eargs[e] + k])
             p = f.nx[p]
         return
-    /#/ every parameter in a register: the copies as a sequence of moves, each after the ones that read
-    /#/ its register; a cycle goes through rcx (general) or xmm0 (floats)
-    let allreg = true
+    # every parameter in a register: the copies as a sequence of moves, each after the ones that read
+    # its register; a cycle goes through rcx (general) or xmm0 (floats)
+    let allreg = True
     let pp = f.pfirst[to]
     for k in 0..n:
-        if g.home[pp] < 0 && g.xhome[pp] < 0:
-            allreg = false
+        if g.home[pp] < 0 and g.xhome[pp] < 0:
+            allreg = False
         pp = f.nx[pp]
     if allreg:
         g_edge_moves(g, f, e)
@@ -528,16 +528,16 @@ fn g_edge_copy(g: &Gen, f: &Fun, rs: &Reps, e: int) => void:
         at = at + sz
         p = f.nx[p]
 
-/#/ The register a move reads, as `hid` numbers it; -1 when it reads a constant, an address or the frame.
-fn g_move_src(g: &Gen, f: &Fun, x: int) => int:
+# The register a move reads, as `hid` numbers it; -1 when it reads a constant, an address or the frame.
+def g_move_src(g: &Gen, f: &Fun, x: int) -> int:
     let k = f.op[x]
-    if k == int(Op.Const) || k == int(Op.Undef) || k == int(Op.StrLit) || k == int(Op.Slot):
+    if k == int(Op.Const) or k == int(Op.Undef) or k == int(Op.StrLit) or k == int(Op.Slot):
         return -1
     return g_hid(g, x)
 
-/#/ The simultaneous copies of edge `e` into the parameters (all in registers) as moves in an order
-/#/ where no move overwrites what a later one reads; a cycle is broken through a scratch register.
-fn g_edge_moves(g: &Gen, f: &Fun, e: int) => void:
+# The simultaneous copies of edge `e` into the parameters (all in registers) as moves in an order
+# where no move overwrites what a later one reads; a cycle is broken through a scratch register.
+def g_edge_moves(g: &Gen, f: &Fun, e: int) -> void:
     let to = f.eto[e]
     let n = f.eargn[e]
     let pd: buf<int> = new_buf(int, n + 1)
@@ -552,42 +552,42 @@ fn g_edge_moves(g: &Gen, f: &Fun, e: int) => void:
         p = f.nx[p]
     let left = n
     while left > 0:
-        let progress = false
+        let progress = False
         for k in 0..n:
             if done[k] == 0:
                 let d = g_hid(g, pd[k])
-                let blocked = false
+                let blocked = False
                 for j in 0..n:
-                    if j != k && done[j] == 0 && ps[j] == d:
-                        blocked = true
-                if !blocked:
+                    if j != k and done[j] == 0 and ps[j] == d:
+                        blocked = True
+                if not blocked:
                     g_emit_move(g, f, pd[k], pa[k], ps[k])
                     done[k] = 1
                     left = left - 1
-                    progress = true
-        if !progress:
-            /#/ a cycle: some pending move reads a register that another pending move writes
+                    progress = True
+        if not progress:
+            # a cycle: some pending move reads a register that another pending move writes
             let s = -1
             for k in 0..n:
-                if done[k] == 0 && s < 0:
+                if done[k] == 0 and s < 0:
                     let d = g_hid(g, pd[k])
                     for j in 0..n:
-                        if j != k && done[j] == 0 && ps[j] == d && s < 0:
+                        if j != k and done[j] == 0 and ps[j] == d and s < 0:
                             s = d
             if s < 32:
                 g.a.mov_rr(1, s)
             else:
                 g.a.movaps(0, s - 32)
             for j in 0..n:
-                if done[j] == 0 && ps[j] == s:
+                if done[j] == 0 and ps[j] == s:
                     if s < 32:
                         ps[j] = -2
                     else:
                         ps[j] = -3
 
-/#/ One move: parameter `p` from the value `ax` (which sits in the register numbered `src`, or -2 / -3
-/#/ when that was copied to rcx / xmm0).
-fn g_emit_move(g: &Gen, f: &Fun, p: int, ax: int, src: int) => void:
+# One move: parameter `p` from the value `ax` (which sits in the register numbered `src`, or -2 / -3
+# when that was copied to rcx / xmm0).
+def g_emit_move(g: &Gen, f: &Fun, p: int, ax: int, src: int) -> void:
     if g.home[p] >= 0:
         if src == -2:
             g.a.mov_rr(g.home[p], 1)
@@ -600,7 +600,7 @@ fn g_emit_move(g: &Gen, f: &Fun, p: int, ax: int, src: int) => void:
             g.a.movaps(g.xhome[p], 0)
         elif src == -2:
             g_st(g, p, 1)
-        elif g.xhome[ax] >= 0 && src >= 32:
+        elif g.xhome[ax] >= 0 and src >= 32:
             if g.xhome[ax] != g.xhome[p]:
                 g.a.movaps(g.xhome[p], g.xhome[ax])
         else:

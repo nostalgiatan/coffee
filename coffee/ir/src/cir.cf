@@ -1,30 +1,30 @@
-/#/ The IR object (`.cir`): a lowered module written as bytes and read back, so a backend that
-/#/ has no front end can generate code from it. The format is in docs/reference/ir-object.md.
-/#/
-/#/ `write_cir` takes the functions of a `Lower` as they are in its `Lib` (those of other files,
-/#/ kept only for inlining, are left out); `read_cir` fills a fresh `Lower` with them, after which
-/#/ `generate` and `object` work as if the front end had run.
+# The IR object (`.cir`): a lowered module written as bytes and read back, so a backend that
+# has no front end can generate code from it. The format is in docs/reference/ir-object.md.
+#
+# `write_cir` takes the functions of a `Lower` as they are in its `Lib` (those of other files,
+# kept only for inlining, are left out); `read_cir` fills a fresh `Lower` with them, after which
+# `generate` and `object` work as if the front end had run.
 use * in lower
 
-/#/ error codes of `read_cir`
-fn cir_bad_magic() => int:
+# error codes of `read_cir`
+def cir_bad_magic() -> int:
     return 1
 
-fn cir_bad_sum() => int:
+def cir_bad_sum() -> int:
     return 2
 
-fn cir_bad_section() => int:
+def cir_bad_section() -> int:
     return 3
 
-fn cir_bad_range() => int:
+def cir_bad_range() -> int:
     return 4
 
-/#/ ---- writing -------------------------------------------------------------
+# ---- writing -------------------------------------------------------------
 
-/#/ `v` as a zigzag number in 7-bit groups, low group first, the top bit set while more follow.
-fn put_var(t: &Txt, v: int) => void:
+# `v` as a zigzag number in 7-bit groups, low group first, the top bit set while more follow.
+def put_var(t: &Txt, v: int) -> void:
     let u = (v << 1) ^ (v >> 63)
-    while true:
+    while True:
         let low = u & 127
         u = (u >> 7) & 144115188075855871
         if u == 0:
@@ -32,16 +32,16 @@ fn put_var(t: &Txt, v: int) => void:
             return
         t.put_byte(low | 128)
 
-fn put_u32(t: &Txt, v: int) => void:
+def put_u32(t: &Txt, v: int) -> void:
     for k in 0..4:
         t.put_byte((v >> (8 * k)) & 255)
 
-fn put_tag(t: &Txt, s: &str) => void:
+def put_tag(t: &Txt, s: &str) -> void:
     for k in 0..4:
         t.put_byte(ch(s, k))
 
-/#/ `n` values of `c` from `from`: mode 0 as they are, 1 minus their own index, 2 minus the one before.
-fn put_col(t: &Txt, c: &buf<int>, from: int, n: int, mode: int) => void:
+# `n` values of `c` from `from`: mode 0 as they are, 1 minus their own index, 2 minus the one before.
+def put_col(t: &Txt, c: &buf<int>, from: int, n: int, mode: int) -> void:
     let prev = 0
     for k in 0..n:
         let v = c[from + k]
@@ -53,27 +53,27 @@ fn put_col(t: &Txt, c: &buf<int>, from: int, n: int, mode: int) => void:
         else:
             put_var(t, v)
 
-fn fnv(t: &Txt, from: int) => int:
+def fnv(t: &Txt, from: int) -> int:
     let h = 2166136261
     for k in from..t.n:
         h = ((h ^ t.b[k]) * 16777619) & 4294967295
     return h
 
-fn put_names(t: &Txt, nm: &Names) => void:
+def put_names(t: &Txt, nm: &Names) -> void:
     put_var(t, nm.cnt)
     for id in 0..nm.cnt:
         put_var(t, nm.off[id + 1] - nm.off[id])
         for k in nm.off[id]..nm.off[id + 1]:
             t.put_byte(nm.b[k])
 
-fn put_reps(t: &Txt, rs: &Reps) => void:
+def put_reps(t: &Txt, rs: &Reps) -> void:
     put_var(t, rs.n)
     for r in 0..rs.n:
         put_var(t, rs.count[r])
         for k in 0..rs.count[r]:
             put_var(t, rs.pool[rs.start[r] + k])
 
-fn put_funs(t: &Txt, lw: &Lower) => void:
+def put_funs(t: &Txt, lw: &Lower) -> void:
     let lib = &lw.lib
     let count = 0
     for n in 0..lib.nf:
@@ -121,8 +121,8 @@ fn put_funs(t: &Txt, lw: &Lower) => void:
         put_col(t, &lib.eargn, e0, ne, 0)
         put_col(t, &lib.pool, lib.f_p0[n], lib.f_np[n], 0)
 
-/#/ The module of `lw` as a `.cir` file; `flags` bit 0 says the IR was optimized.
-fn write_cir(lw: &Lower, flags: int) => Txt:
+# The module of `lw` as a `.cir` file; `flags` bit 0 says the IR was optimized.
+def write_cir(lw: &Lower, flags: int) -> Txt:
     let s_nm = new_txt()
     put_names(&s_nm, &lw.names)
     let s_rp = new_txt()
@@ -161,15 +161,15 @@ fn write_cir(lw: &Lower, flags: int) => Txt:
     out.put_all(&body)
     return out
 
-/#/ ---- reading -------------------------------------------------------------
+# ---- reading -------------------------------------------------------------
 
-/#/ A position in the bytes, inside `[at, end)`; `bad` is set when a read went outside.
+# A position in the bytes, inside `[at, end)`; `bad` is set when a read went outside.
 class Rd:
     at: int
     end: int
     bad: int
 
-    fn byte(self, t: &Txt) => int:
+    def byte(self, t: &Txt) -> int:
         if self.at >= self.end:
             self.bad = 1
             return 0
@@ -177,8 +177,8 @@ class Rd:
         self.at = self.at + 1
         return v
 
-    fn var(self, t: &Txt) => int:
-        /#/ most values are one byte
+    def var(self, t: &Txt) -> int:
+        # most values are one byte
         if self.at < self.end:
             let b0 = t.b[self.at]
             if b0 < 128:
@@ -186,7 +186,7 @@ class Rd:
                 return (b0 >> 1) ^ (0 - (b0 & 1))
         let u = 0
         let sh = 0
-        while true:
+        while True:
             let b = self.byte(t)
             if self.bad != 0:
                 return 0
@@ -200,39 +200,39 @@ class Rd:
                 return 0
         return ((u >> 1) & 9223372036854775807) ^ (0 - (u & 1))
 
-    fn left(self) => int:
+    def left(self) -> int:
         return self.end - self.at
 
-    /#/ A count that `each` bytes per item at least must fit in what is left.
-    fn count(self, t: &Txt, each: int) => int:
+    # A count that `each` bytes per item at least must fit in what is left.
+    def count(self, t: &Txt, each: int) -> int:
         let n = self.var(t)
-        if n < 0 || n * each > self.left():
+        if n < 0 or n * each > self.left():
             self.bad = 1
             return 0
         return n
 
-fn get_u32(t: &Txt, at: int) => int:
+def get_u32(t: &Txt, at: int) -> int:
     let v = 0
     for k in 0..4:
         v = v | (t.b[at + k] << (8 * k))
     return v
 
-fn tag_of(t: &Txt, at: int) => int:
+def tag_of(t: &Txt, at: int) -> int:
     return get_u32(t, at)
 
-fn tag_val(s: &str) => int:
+def tag_val(s: &str) -> int:
     let v = 0
     for k in 0..4:
         v = v | (ch(s, k) << (8 * k))
     return v
 
-/#/ Reads `n` values into `c` from `to`; the inverse of `put_col`.
-fn get_col(r: &Rd, t: &Txt, c: &buf<int>, to: int, n: int, mode: int) => void:
+# Reads `n` values into `c` from `to`; the inverse of `put_col`.
+def get_col(r: &Rd, t: &Txt, c: &buf<int>, to: int, n: int, mode: int) -> void:
     let prev = 0
     for k in 0..n:
         let v = 0
-        if r.at < r.end && t.b[r.at] < 128:
-            /#/ one byte, the usual case, without the call
+        if r.at < r.end and t.b[r.at] < 128:
+            # one byte, the usual case, without the call
             let b0 = t.b[r.at]
             r.at = r.at + 1
             v = (b0 >> 1) ^ (0 - (b0 & 1))
@@ -245,28 +245,28 @@ fn get_col(r: &Rd, t: &Txt, c: &buf<int>, to: int, n: int, mode: int) => void:
             prev = v
         c[to + k] = v
 
-/#/ Are the `n` values of `c` from `from` each in `lo..hi`?
-fn in_range(c: &buf<int>, from: int, n: int, lo: int, hi: int) => bool:
+# Are the `n` values of `c` from `from` each in `lo..hi`?
+def in_range(c: &buf<int>, from: int, n: int, lo: int, hi: int) -> bool:
     for k in 0..n:
         let v = c[from + k]
-        if v < lo || v >= hi:
-            return false
-    return true
+        if v < lo or v >= hi:
+            return False
+    return True
 
-/#/ Do the instructions on the block chains (the rest are dead and may hold anything) belong to a
-/#/ block of the function, and do the chains end?
-fn chains_ok(lib: &Lib, i0: int, ni: int, b0: int, nb: int) => bool:
+# Do the instructions on the block chains (the rest are dead and may hold anything) belong to a
+# block of the function, and do the chains end?
+def chains_ok(lib: &Lib, i0: int, ni: int, b0: int, nb: int) -> bool:
     for b in 0..nb:
         let i = lib.bfirst[b0 + b]
         let steps = 0
         while i >= 0:
             steps = steps + 1
-            if steps > ni || lib.blk[i0 + i] < 0 || lib.blk[i0 + i] >= nb:
-                return false
+            if steps > ni or lib.blk[i0 + i] < 0 or lib.blk[i0 + i] >= nb:
+                return False
             i = lib.nx[i0 + i]
-    return true
+    return True
 
-fn get_funs(r: &Rd, t: &Txt, lw: &Lower, nnames: int, nreps: int) => int:
+def get_funs(r: &Rd, t: &Txt, lw: &Lower, nnames: int, nreps: int) -> int:
     let count = r.count(t, 7)
     if r.bad != 0:
         return cir_bad_section()
@@ -280,7 +280,7 @@ fn get_funs(r: &Rd, t: &Txt, lw: &Lower, nnames: int, nreps: int) => int:
         let nn = r.count(t, 1)
         if r.bad != 0:
             return cir_bad_section()
-        if id < -1 || id >= nnames || ret < 0 || ret >= 8 + nreps:
+        if id < -1 or id >= nnames or ret < 0 or ret >= 8 + nreps:
             return cir_bad_range()
         let lib = &lw.lib
         lib.grow_cols(ni, nb, ne, np, nn)
@@ -331,9 +331,9 @@ fn get_funs(r: &Rd, t: &Txt, lw: &Lower, nnames: int, nreps: int) => int:
         get_col(r, t, &lib.pool, lib.np, np, 0)
         if r.bad != 0:
             return cir_bad_section()
-        /#/ links and blocks stay inside the function; the rest is the verifier's to check
-        let ok = in_range(&lib.nx, i0, ni, -1, ni) && in_range(&lib.pv, i0, ni, -1, ni) && chains_ok(lib, i0, ni, b0, nb) && in_range(&lib.bfirst, b0, nb, -1, ni) && in_range(&lib.blast, b0, nb, -1, ni) && in_range(&lib.efrom, e0, ne, -1, nb) && in_range(&lib.eto, e0, ne, -1, nb)
-        if !ok:
+        # links and blocks stay inside the function; the rest is the verifier's to check
+        let ok = in_range(&lib.nx, i0, ni, -1, ni) and in_range(&lib.pv, i0, ni, -1, ni) and chains_ok(lib, i0, ni, b0, nb) and in_range(&lib.bfirst, b0, nb, -1, ni) and in_range(&lib.blast, b0, nb, -1, ni) and in_range(&lib.efrom, e0, ne, -1, nb) and in_range(&lib.eto, e0, ne, -1, nb)
+        if not ok:
             return cir_bad_range()
         lib.ni = lib.ni + ni
         lib.nb = lib.nb + nb
@@ -345,14 +345,14 @@ fn get_funs(r: &Rd, t: &Txt, lw: &Lower, nnames: int, nreps: int) => int:
         lw.ext_slot[n] = 0
     return 0
 
-/#/ Puts the module in `t` into `lw`, a fresh `Lower`. 0 when it read, else an error code.
-fn read_cir(t: &Txt, lw: &Lower) => int:
-    if t.n < 8 || tag_of(t, 0) != tag_val("CIR1"):
+# Puts the module in `t` into `lw`, a fresh `Lower`. 0 when it read, else an error code.
+def read_cir(t: &Txt, lw: &Lower) -> int:
+    if t.n < 8 or tag_of(t, 0) != tag_val("CIR1"):
         return cir_bad_magic()
     let h = Rd { at: 4, end: t.n, bad: 0 }
     let flags = h.var(t)
     let nsec = h.count(t, 5)
-    if h.bad != 0 || nsec != 5:
+    if h.bad != 0 or nsec != 5:
         return cir_bad_section()
     let tags: buf<int> = new_buf(int, 5)
     let lens: buf<int> = new_buf(int, 5)
@@ -363,7 +363,7 @@ fn read_cir(t: &Txt, lw: &Lower) => int:
         tags[k] = tag_of(t, h.at)
         h.at = h.at + 4
         lens[k] = h.var(t)
-        if h.bad != 0 || lens[k] < 0:
+        if h.bad != 0 or lens[k] < 0:
             return cir_bad_section()
         total = total + lens[k]
     if h.left() != total + 4:
@@ -383,7 +383,7 @@ fn read_cir(t: &Txt, lw: &Lower) => int:
             return cir_bad_section()
         from[k] = at
         at = at + lens[k]
-    /#/ names
+    # names
     let r = Rd { at: from[0], end: from[0] + lens[0], bad: 0 }
     let nnames = r.count(t, 1)
     lw.names = new_names()
@@ -397,7 +397,7 @@ fn read_cir(t: &Txt, lw: &Lower) => int:
         lw.names.add_bytes(&w)
     if r.at != r.end:
         return cir_bad_section()
-    /#/ aggregate representations
+    # aggregate representations
     r = Rd { at: from[1], end: from[1] + lens[1], bad: 0 }
     let nreps = r.count(t, 1)
     lw.rs = new_reps()
@@ -406,7 +406,7 @@ fn read_cir(t: &Txt, lw: &Lower) => int:
         let items: buf<int> = new_buf(int, ik + 1)
         for ie in 0..ik:
             items[ie] = r.var(t)
-            if items[ie] < 0 || items[ie] >= 8 + q:
+            if items[ie] < 0 or items[ie] >= 8 + q:
                 return cir_bad_range()
         if r.bad != 0:
             return cir_bad_section()
@@ -414,7 +414,7 @@ fn read_cir(t: &Txt, lw: &Lower) => int:
             return cir_bad_range()
     if r.at != r.end:
         return cir_bad_section()
-    /#/ strings: each is an 8-byte length, the text and a NUL
+    # strings: each is an 8-byte length, the text and a NUL
     r = Rd { at: from[2], end: from[2] + lens[2], bad: 0 }
     let slen = r.count(t, 1)
     if r.bad != 0:
@@ -429,11 +429,11 @@ fn read_cir(t: &Txt, lw: &Lower) => int:
         let sl = 0
         for sb in 0..8:
             sl = sl | (lw.sbytes.b[off + sb] << (8 * sb))
-        if sl < 0 || off + 9 + sl > slen:
+        if sl < 0 or off + 9 + sl > slen:
             return cir_bad_range()
         g_add_str(&lw.mc, off + 8)
         off = off + 9 + sl
-    /#/ globals
+    # globals
     r = Rd { at: from[3], end: from[3] + lens[3], bad: 0 }
     let ng = r.count(t, 2)
     lw.gl_name = new_buf(int, ng + 1)
@@ -441,12 +441,12 @@ fn read_cir(t: &Txt, lw: &Lower) => int:
     for k in 0..ng:
         lw.gl_name[k] = r.var(t)
         lw.gl_size[k] = r.var(t)
-        if r.bad != 0 || lw.gl_name[k] < 0 || lw.gl_name[k] >= nnames || lw.gl_size[k] < 0:
+        if r.bad != 0 or lw.gl_name[k] < 0 or lw.gl_name[k] >= nnames or lw.gl_size[k] < 0:
             return cir_bad_range()
     lw.gl_n = ng
     if r.at != r.end:
         return cir_bad_section()
-    /#/ functions
+    # functions
     r = Rd { at: from[4], end: from[4] + lens[4], bad: 0 }
     let fe = get_funs(&r, t, lw, nnames, nreps)
     if fe != 0:
@@ -456,14 +456,14 @@ fn read_cir(t: &Txt, lw: &Lower) => int:
     lw.opt = flags & 1
     return 0
 
-/#/ ---- what is reached -----------------------------------------------------
+# ---- what is reached -----------------------------------------------------
 
-/#/ Marks the function with name number `id` and everything it can reach as wanted in `seen`.
-fn reach_from(lw: &Lower, id: int, seen: &buf<int>) => void:
+# Marks the function with name number `id` and everything it can reach as wanted in `seen`.
+def reach_from(lw: &Lower, id: int, seen: &buf<int>) -> void:
     let lib = &lw.lib
     let work: buf<int> = new_buf(int, lib.nf + 1)
     let nw = 0
-    /#/ the function of each name number (`Lib.find` looks through all of them)
+    # the function of each name number (`Lib.find` looks through all of them)
     let top = id
     for n in 0..lib.nf:
         if lib.f_id[n] > top:
@@ -472,7 +472,7 @@ fn reach_from(lw: &Lower, id: int, seen: &buf<int>) => void:
     for k in 0..top + 2:
         where_[k] = 0 - 1
     for n in 0..lib.nf:
-        if lib.f_id[n] >= 0 && where_[lib.f_id[n]] < 0:
+        if lib.f_id[n] >= 0 and where_[lib.f_id[n]] < 0:
             where_[lib.f_id[n]] = n
     let first = where_[id]
     if first < 0:
@@ -491,14 +491,14 @@ fn reach_from(lw: &Lower, id: int, seen: &buf<int>) => void:
         for q in 0..lib.f_ni[n]:
             let op = lib.op[i0 + q]
             let target = -2
-            if op == int(Op.Call) || op == int(Op.CCall) || op == int(Op.Drop) || op == int(Op.Clone) || op == int(Op.FnAddr):
+            if op == int(Op.Call) or op == int(Op.CCall) or op == int(Op.Drop) or op == int(Op.Clone) or op == int(Op.FnAddr):
                 target = lib.aux[i0 + q]
             elif op == int(Op.Alloc):
                 target = mal
             elif op == int(Op.Free):
                 target = fre
             elif op == int(Op.FRem):
-                /#/ one of the two, by the width
+                # one of the two, by the width
                 if lib.rep[i0 + q] == int(Rp.F32):
                     target = fmf
                 else:
@@ -507,19 +507,19 @@ fn reach_from(lw: &Lower, id: int, seen: &buf<int>) => void:
                 let k = -1
                 if target <= top:
                     k = where_[target]
-                if k >= 0 && seen[k] == 0:
+                if k >= 0 and seen[k] == 0:
                     seen[k] = 1
                     work[nw] = k
                     nw = nw + 1
 
-fn txt_word(s: str) => Txt:
+def txt_word(s: str) -> Txt:
     let t = new_txt()
     t.put(&s)
     return t
 
-/#/ Leaves out of the code generated the functions that `main` cannot reach: the runtime comes
-/#/ with every module, and a program uses a little of it. Returns how many were left out.
-fn prune_unreached(lw: &Lower) => int:
+# Leaves out of the code generated the functions that `main` cannot reach: the runtime comes
+# with every module, and a program uses a little of it. Returns how many were left out.
+def prune_unreached(lw: &Lower) -> int:
     let seen: buf<int> = new_buf(int, lw.lib.nf + 1)
     let id = lw.names.find(&txt_word("main"))
     if id < 0:
@@ -527,7 +527,7 @@ fn prune_unreached(lw: &Lower) => int:
     reach_from(lw, id, &seen)
     let dropped = 0
     for n in 0..lw.lib.nf:
-        if seen[n] == 0 && lw.ext_slot[n] == 0:
+        if seen[n] == 0 and lw.ext_slot[n] == 0:
             lw.ext_slot[n] = 1
             dropped = dropped + 1
     return dropped

@@ -1,16 +1,16 @@
-/#/ Test support: source text through our front end, IR and machine code, linked by clang, and run.
+# Test support: source text through our front end, IR and machine code, linked by clang, and run.
 use * in lower
 use * in fmtrt
 use * in diag_source
 use system, fflush, access in libc of c
 
-/#/ Says which node the lowering could not handle: its kind, line, and the text of its token.
-fn report_unsupported(a: &Ast, n: int) => void:
-    if n < 0 || n >= a.count:
+# Says which node the lowering could not handle: its kind, line, and the text of its token.
+def report_unsupported(a: &Ast, n: int) -> void:
+    if n < 0 or n >= a.count:
         say("unsupported: unknown node\n")
         return
     let tk = a.tok[n]
-    if tk < 0 || tk >= a.toks.count:
+    if tk < 0 or tk >= a.toks.count:
         say(f"unsupported: node kind {a.kind[n]}\n")
         return
     say_diagnostic(a, tk, "", f"unsupported: node kind {a.kind[n]}", ", near '")
@@ -22,28 +22,28 @@ fn report_unsupported(a: &Ast, n: int) => void:
     say("'\n")
     fflush(0)
 
-/#/ The machine-code object of `src` through our front end and IR, the optimizer on or off;
-/#/ empty when it did not lower.
-fn build_src(src: str, opt: int) => Txt:
+# The machine-code object of `src` through our front end and IR, the optimizer on or off;
+# empty when it did not lower.
+def build_src(src: str, opt: int) -> Txt:
     return build_obj(src, opt, "")
 
-/#/ Like `build_src`, with the text of the program's own `.cfc` files (empty for none).
-fn build_obj(src: str, opt: int, cfc: str) => Txt:
+# Like `build_src`, with the text of the program's own `.cfc` files (empty for none).
+def build_obj(src: str, opt: int, cfc: str) -> Txt:
     return build_bytes(bytes_of_str(&src), len(src), opt, cfc)
 
-/#/ Like `build_obj`, for the program text in `text`.
-fn build_txt(text: &Txt, opt: int, cfc: str) => Txt:
+# Like `build_obj`, for the program text in `text`.
+def build_txt(text: &Txt, opt: int, cfc: str) -> Txt:
     return build_bytes(copy_bytes(&text.b, text.n), text.n, opt, cfc)
 
-/#/ The first `size` bytes of `b`, in a buffer of their own.
-fn copy_bytes(b: &buf<int>, size: int) => buf<int>:
+# The first `size` bytes of `b`, in a buffer of their own.
+def copy_bytes(b: &buf<int>, size: int) -> buf<int>:
     let r: buf<int> = new_buf(int, size + 1)
     for q in 0..size:
         r[q] = b[q]
     return r
 
-/#/ Like `build_obj`, for the `size` bytes in `bytes`.
-fn build_bytes(bytes: buf<int>, size: int, opt: int, cfc: str) => Txt:
+# Like `build_obj`, for the `size` bytes in `bytes`.
+def build_bytes(bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
     if prints_numbers(&bytes, size):
         let text = fmt_rt_text()
         let rt = bytes_of_str(&text)
@@ -57,7 +57,7 @@ fn build_bytes(bytes: buf<int>, size: int, opt: int, cfc: str) => Txt:
         return build_text(both, size + rn + 1, opt, cfc)
     return build_text(bytes, size, opt, cfc)
 
-fn build_text(bytes: buf<int>, size: int, opt: int, cfc: str) => Txt:
+def build_text(bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
     let t = new_tys()
     let g = new_globals()
     let lw = module_of(bytes, size, opt, cfc, &t, &g)
@@ -75,41 +75,41 @@ fn build_text(bytes: buf<int>, size: int, opt: int, cfc: str) => Txt:
         return new_txt()
     return lw.object()
 
-/#/ Does `src` have an f-string, and not the number-formatting runtime (`fmt_rt_text`) itself? Then
-/#/ the runtime is appended; the linker drops what the program does not reach. Only the lexer runs.
-fn prints_numbers(bytes: &buf<int>, size: int) => bool:
+# Does `src` have an f-string, and not the number-formatting runtime (`fmt_rt_text`) itself? Then
+# the runtime is appended; the linker drops what the program does not reach. Only the lexer runs.
+def prints_numbers(bytes: &buf<int>, size: int) -> bool:
     let tk = lex_bytes(bytes, size)
-    let any = false
+    let any = False
     let want = "__cf_fmt_int"
     for n in 0..tk.count:
         if tk.kind[n] == int(Tk.FStr):
-            any = true
-        if tk.kind[n] == int(Tk.Ident) && tk.end[n] - tk.start[n] == len(want):
-            let same = true
+            any = True
+        if tk.kind[n] == int(Tk.Ident) and tk.end[n] - tk.start[n] == len(want):
+            let same = True
             for q in 0..len(want):
                 if bytes[tk.start[n] + q] != want[q]:
-                    same = false
+                    same = False
             if same:
-                return false
+                return False
     return any
 
-/#/ The number of the first parse error: 1 for a character or `//` comment, 3 for a missing
-/#/ colon or indent, 110 for `copy`, else 2.
-fn parse_number(a: &Ast) => int:
+# The number of the first parse error: 1 for a character or `//` comment, 3 for a missing
+# colon or indent, 110 for `copy`, else 2.
+def parse_number(a: &Ast) -> int:
     let t = a.err_tok[0]
-    if a.toks.kind[t] == int(Tk.Error) || a.toks.kind[t] == int(Tk.SlashSlash):
+    if a.toks.kind[t] == int(Tk.Error) or a.toks.kind[t] == int(Tk.SlashSlash):
         return 1
     for back in 0..3:
-        if t - back >= 0 && a.toks.kind[t - back] == int(Tk.KwCopy):
+        if t - back >= 0 and a.toks.kind[t - back] == int(Tk.KwCopy):
             return 110
     let c = a.err_code[0]
-    if c == int(Ec.ExpectedColon) || c == int(Ec.ExpectedIndent):
+    if c == int(Ec.ExpectedColon) or c == int(Ec.ExpectedIndent):
         return 3
     return 2
 
-/#/ What the front end says about `src`: -1 for nothing, 0 for a parse error, else the number of the
-/#/ first scope, type or ownership finding.
-fn first_error(src: str) => int:
+# What the front end says about `src`: -1 for nothing, 0 for a parse error, else the number of the
+# first scope, type or ownership finding.
+def first_error(src: str) -> int:
     let t = new_tys()
     let g = new_globals()
     let a = parse(src)
@@ -118,7 +118,7 @@ fn first_error(src: str) => int:
     let m = declare_module(&g, &a, "t")
     let sc = check(&a, &g, m)
     for k in 0..sc.diags.n:
-        if !sc_is_warning(sc.diags.code[k]):
+        if not sc_is_warning(sc.diags.code[k]):
             return sc_number(sc.diags.code[k])
     declare_types(&t, &g, &a, m)
     let ty = check_types(&t, &g, &a, m)
@@ -129,20 +129,20 @@ fn first_error(src: str) => int:
         return oe_number(fl.diags.code[0])
     return 0 - 1
 
-/#/ A program through the front end: its tree and types, ready to be lowered; `ok` is false when
-/#/ the front end refused it (it has said why).
+# A program through the front end: its tree and types, ready to be lowered; `ok` is false when
+# the front end refused it (it has said why).
 class Prep:
     a: Ast
     ty: Typer
     ok: bool
 
-/#/ Runs the front end over the `size` bytes in `bytes`.
-fn prepare(bytes: buf<int>, size: int, cfc: str, t: &Tys, g: &Syms) => Prep:
+# Runs the front end over the `size` bytes in `bytes`.
+def prepare(bytes: buf<int>, size: int, cfc: str, t: &Tys, g: &Syms) -> Prep:
     return prepare_ast(parse_bytes(bytes, size), cfc, t, g)
 
-/#/ `prepare` for a tree that is already parsed (the caller may have blanked function bodies it
-/#/ does not need checked: a function with no body is a declaration).
-fn prepare_ast(a: Ast, cfc: str, t: &Tys, g: &Syms) => Prep:
+# `prepare` for a tree that is already parsed (the caller may have blanked function bodies it
+# does not need checked: a function with no body is a declaration).
+def prepare_ast(a: Ast, cfc: str, t: &Tys, g: &Syms) -> Prep:
     if len(cfc) > 0:
         declare_user_cfc(t, g, cfc, "user.cfc")
     let m = declare_module(g, &a, "t")
@@ -150,12 +150,12 @@ fn prepare_ast(a: Ast, cfc: str, t: &Tys, g: &Syms) => Prep:
     declare_types(t, g, &a, m)
     let ty = check_types(t, g, &a, m)
     let fl = check_own(t, g, &a, &ty)
-    let ok = true
-    if sc.diags.errors() > 0 || ty.diags.n > 0 || a.err_count > 0 || fl.diags.n > 0:
+    let ok = True
+    if sc.diags.errors() > 0 or ty.diags.n > 0 or a.err_count > 0 or fl.diags.n > 0:
         say(f"front end: {sc.diags.errors()} scope errors, {ty.diags.n} type findings, {fl.diags.n} ownership findings, {a.err_count} parse errors\n")
         report_parse_errors(&a)
         for k in 0..sc.diags.n:
-            if k < 20 && !sc_is_warning(sc.diags.code[k]):
+            if k < 20 and not sc_is_warning(sc.diags.code[k]):
                 say_diagnostic(&a, sc.diags.tok[k], "  ", f"scope error E{sc_number(sc.diags.code[k])}", "\n")
         for k in 0..ty.diags.n:
             if k < 20:
@@ -164,13 +164,13 @@ fn prepare_ast(a: Ast, cfc: str, t: &Tys, g: &Syms) => Prep:
             if k < 20:
                 say_diagnostic(&a, fl.diags.tok[k], "  ", f"ownership finding E{oe_number(fl.diags.code[k])}", "\n")
         fflush(0)
-        ok = false
+        ok = False
     return Prep { a: a, ty: ty, ok: ok }
 
-/#/ The functions of a prepared program lowered and optimized, not yet generated. With `only` >= 0
-/#/ just the top-level items whose `unit[node]` is `only` are lowered (the rest are called by name from
-/#/ other objects), and the names the compiler makes end in `tag`.
-fn lower_prepared(p: &Prep, t: &Tys, g: &Syms, opt: int, only: int, unit: &buf<int>, tag: &str, ext: &buf<int>) => Lower:
+# The functions of a prepared program lowered and optimized, not yet generated. With `only` >= 0
+# just the top-level items whose `unit[node]` is `only` are lowered (the rest are called by name from
+# other objects), and the names the compiler makes end in `tag`.
+def lower_prepared(p: &Prep, t: &Tys, g: &Syms, opt: int, only: int, unit: &buf<int>, tag: &str, ext: &buf<int>) -> Lower:
     let lw = new_lower()
     lw.opt = opt
     lw.lib.reserve(p.a.toks.count * 4)
@@ -178,30 +178,30 @@ fn lower_prepared(p: &Prep, t: &Tys, g: &Syms, opt: int, only: int, unit: &buf<i
     let body = new_txt()
     let it = p.a.child[p.a.root]
     while it >= 0:
-        /#/ small functions of other files are lowered too (`ext[node]` is 1), for the optimizer to
-        /#/ inline; they are not generated here, their own file has them
-        let other = only >= 0 && unit[it] != only
-        if p.a.kind[it] == int(Nk.Fn) && type_param_count(&p.a, it) == 0:
-            if !other || ext[it] == 1:
+        # small functions of other files are lowered too (`ext[node]` is 1), for the optimizer to
+        # inline; they are not generated here, their own file has them
+        let other = only >= 0 and unit[it] != only
+        if p.a.kind[it] == int(Nk.Fn) and type_param_count(&p.a, it) == 0:
+            if not other or ext[it] == 1:
                 lw.ext_mode = other
                 lw.function(t, g, &p.ty, &p.a, it, -1)
                 if lw.bad > 0:
                     report_unsupported(&p.a, lw.bad_node)
                     return lw
                 lw.keep_current()
-                lw.ext_mode = false
-        elif p.a.kind[it] == int(Nk.Class) && type_param_count(&p.a, it) == 0:
+                lw.ext_mode = False
+        elif p.a.kind[it] == int(Nk.Class) and type_param_count(&p.a, it) == 0:
             let row = g.find_in_module(&p.a, p.a.pa[it], p.ty.cur)
             let c = p.a.child[it]
             while c >= 0:
-                if p.a.kind[c] == int(Nk.Fn) && (!other || ext[c] == 1):
+                if p.a.kind[c] == int(Nk.Fn) and (not other or ext[c] == 1):
                     lw.ext_mode = other
                     lw.function(t, g, &p.ty, &p.a, c, row)
                     if lw.bad > 0:
                         report_unsupported(&p.a, lw.bad_node)
                         return lw
                     lw.keep_current()
-                    lw.ext_mode = false
+                    lw.ext_mode = False
                 c = p.a.next[c]
         it = p.a.next[it]
     lw.run_instances(t, g, &p.ty, &p.a, &body)
@@ -212,36 +212,36 @@ fn lower_prepared(p: &Prep, t: &Tys, g: &Syms, opt: int, only: int, unit: &buf<i
     lw.optimize_module()
     return lw
 
-/#/ The module of `src` lowered and optimized, not yet generated; `bad` is set when the front
-/#/ end or the lowering refused it.
-fn module_of(bytes: buf<int>, size: int, opt: int, cfc: str, t: &Tys, g: &Syms) => Lower:
+# The module of `src` lowered and optimized, not yet generated; `bad` is set when the front
+# end or the lowering refused it.
+def module_of(bytes: buf<int>, size: int, opt: int, cfc: str, t: &Tys, g: &Syms) -> Lower:
     let p = prepare(bytes, size, cfc, t, g)
-    if !p.ok:
+    if not p.ok:
         let lw = new_lower()
         lw.bad = 1
         return lw
     let none: buf<int> = new_buf(int, 1)
     let lw = lower_prepared(&p, t, g, opt, -1, &none, "", &none)
-    let has_main = false
+    let has_main = False
     let it = p.a.child[p.a.root]
     while it >= 0:
-        if p.a.kind[it] == int(Nk.Fn) && p.a.pa[it] >= 0 && (tok_is(&p.a, p.a.pa[it], "main") || tok_is(&p.a, p.a.pa[it], "cf_init")):
-            has_main = true
+        if p.a.kind[it] == int(Nk.Fn) and p.a.pa[it] >= 0 and (tok_is(&p.a, p.a.pa[it], "main") or tok_is(&p.a, p.a.pa[it], "cf_init")):
+            has_main = True
         it = p.a.next[it]
-    if lw.bad == 0 && !has_main:
+    if lw.bad == 0 and not has_main:
         lw.declare_globals(t, g, &p.ty, &p.a)
     return lw
 
-/#/ Compiles `src` through our front end and IR, with clang as the linker, and runs it: the exit
-/#/ code, or -2 when something did not compile.
-fn run_src(src: str, leaks: bool) => int:
+# Compiles `src` through our front end and IR, with clang as the linker, and runs it: the exit
+# code, or -2 when something did not compile.
+def run_src(src: str, leaks: bool) -> int:
     let o = build_src(src, 1)
     if o.n == 0:
         return -2
     return run_object(&o, leaks)
 
-/#/ The number of instructions in the function `name` of the module of `src`.
-fn lowered_lines(src: str, opt: int, name: str) => int:
+# The number of instructions in the function `name` of the module of `src`.
+def lowered_lines(src: str, opt: int, name: str) -> int:
     let t = new_tys()
     let g = new_globals()
     let lw = module_of(bytes_of_str(&src), len(src), opt, "", &t, &g)
@@ -260,8 +260,8 @@ fn lowered_lines(src: str, opt: int, name: str) => int:
             i = f.nx[i]
     return n
 
-/#/ The calls to the function `name` in the module of `src`, in all its functions.
-fn calls_of(src: str, opt: int, name: str) => int:
+# The calls to the function `name` in the module of `src`, in all its functions.
+def calls_of(src: str, opt: int, name: str) -> int:
     let t = new_tys()
     let g = new_globals()
     let lw = module_of(bytes_of_str(&src), len(src), opt, "", &t, &g)
@@ -275,13 +275,13 @@ fn calls_of(src: str, opt: int, name: str) => int:
         for b in 0..f.nb:
             let i = f.bfirst[b]
             while i >= 0:
-                if f.op[i] == int(Op.Call) && f.aux[i] == id:
+                if f.op[i] == int(Op.Call) and f.aux[i] == id:
                     n = n + 1
                 i = f.nx[i]
     return n
 
-/#/ The effect summary of the function `name` in the module of `src`, -1 when it is not there.
-fn effects_of(src: str, opt: int, name: str) => int:
+# The effect summary of the function `name` in the module of `src`, -1 when it is not there.
+def effects_of(src: str, opt: int, name: str) -> int:
     let t = new_tys()
     let g = new_globals()
     let lw = module_of(bytes_of_str(&src), len(src), opt, "", &t, &g)
@@ -292,28 +292,28 @@ fn effects_of(src: str, opt: int, name: str) => int:
         return -1
     return lw.lib.f_fx[k]
 
-/#/ An object file, linked by clang with the address sanitizer, run.
-fn run_object(o: &Txt, leaks: bool) => int:
+# An object file, linked by clang with the address sanitizer, run.
+def run_object(o: &Txt, leaks: bool) -> int:
     save_bytes("ir_lower_test.o", o)
     if system("clang -w -fsanitize=address -o ./ir_lower_test ir_lower_test.o -lm") != 0:
         return -1
     let cmd = "ASAN_OPTIONS=exitcode=99:detect_leaks=1 ./ir_lower_test 2>ir_lower_err"
-    if !leaks:
+    if not leaks:
         cmd = "ASAN_OPTIONS=exitcode=99:detect_leaks=0 ./ir_lower_test 2>ir_lower_err"
     let st = system(cmd)
-    if st < 0 || (st & 127) != 0:
+    if st < 0 or (st & 127) != 0:
         return 0 - 1
     return (st >> 8) & 255
 
-fn expect_exit(src: str, want: int) => int:
-    return expect_with(src, want, true)
+def expect_exit(src: str, want: int) -> int:
+    return expect_with(src, want, True)
 
-/#/ Like `expect_exit` for programs that stop early (a failed bounds check) and so leave
-/#/ their memory behind.
-fn expect_exit_early(src: str, want: int) => int:
-    return expect_with(src, want, false)
+# Like `expect_exit` for programs that stop early (a failed bounds check) and so leave
+# their memory behind.
+def expect_exit_early(src: str, want: int) -> int:
+    return expect_with(src, want, False)
 
-fn expect_with(src: str, want: int, leaks: bool) => int:
+def expect_with(src: str, want: int, leaks: bool) -> int:
     let dup = clone src
     let r = run_src(src, leaks)
     if r != want:
@@ -322,15 +322,15 @@ fn expect_with(src: str, want: int, leaks: bool) => int:
         return 1
     return 0
 
-/#/ Like `expect_exit`.
-fn expect_mc(src: str, want: int) => int:
-    return expect_mc_with(src, want, true)
+# Like `expect_exit`.
+def expect_mc(src: str, want: int) -> int:
+    return expect_mc_with(src, want, True)
 
-/#/ Like `expect_exit_early`.
-fn expect_mc_early(src: str, want: int) => int:
-    return expect_mc_with(src, want, false)
+# Like `expect_exit_early`.
+def expect_mc_early(src: str, want: int) -> int:
+    return expect_mc_with(src, want, False)
 
-fn expect_mc_with(src: str, want: int, leaks: bool) => int:
+def expect_mc_with(src: str, want: int, leaks: bool) -> int:
     let dup = clone src
     let o = build_src(src, 1)
     if o.n == 0:

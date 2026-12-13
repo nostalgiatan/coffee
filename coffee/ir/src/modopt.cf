@@ -1,38 +1,38 @@
-/#/ The passes that look at the whole module: a summary of the effects of each function,
-/#/ calls that need not be made, and the attributes the summary proves. They work on the IR in
-/#/ the `Lib`; nothing here reads or writes LLVM text.
-/#/
-/#/ Effect bits of a function: it reads memory it does not own (1), writes memory (2),
-/#/ allocates (4), calls C or something unknown (8), never returns (16), may not terminate (32).
+# The passes that look at the whole module: a summary of the effects of each function,
+# calls that need not be made, and the attributes the summary proves. They work on the IR in
+# the `Lib`; nothing here reads or writes LLVM text.
+#
+# Effect bits of a function: it reads memory it does not own (1), writes memory (2),
+# allocates (4), calls C or something unknown (8), never returns (16), may not terminate (32).
 use * in lib
 
-fn fx_reads() => int:
+def fx_reads() -> int:
     return 1
 
-fn fx_writes() => int:
+def fx_writes() -> int:
     return 2
 
-fn fx_allocs() => int:
+def fx_allocs() -> int:
     return 4
 
-fn fx_unknown() => int:
+def fx_unknown() -> int:
     return 8
 
-fn fx_noreturn() => int:
+def fx_noreturn() -> int:
     return 16
 
-fn fx_loops() => int:
+def fx_loops() -> int:
     return 32
 
-/#/ Is the memory `p` points into one of the function's own slots?
-fn is_local(f: &Fun, p: int) => bool:
+# Is the memory `p` points into one of the function's own slots?
+def is_local(f: &Fun, p: int) -> bool:
     let x = f.follow(p)
-    while f.op[x] == int(Op.Field) || f.op[x] == int(Op.Index):
+    while f.op[x] == int(Op.Field) or f.op[x] == int(Op.Index):
         x = f.follow(f.a[x])
     return f.op[x] == int(Op.Slot)
 
-/#/ Does a path of edges lead from a block back to itself?
-fn has_cycle(f: &Fun) => bool:
+# Does a path of edges lead from a block back to itself?
+def has_cycle(f: &Fun) -> bool:
     let state: buf<int> = new_buf(int, f.nb + 1)
     let stack: buf<int> = new_buf(int, f.nb + 1)
     let next: buf<int> = new_buf(int, f.nb + 1)
@@ -48,7 +48,7 @@ fn has_cycle(f: &Fun) => bool:
             let to = f.eto[e]
             if to >= 0:
                 if state[to] == 1:
-                    return true
+                    return True
                 if state[to] == 0:
                     state[to] = 1
                     stack[sp] = to
@@ -57,67 +57,67 @@ fn has_cycle(f: &Fun) => bool:
         else:
             state[b] = 2
             sp = sp - 1
-    return false
+    return False
 
-/#/ The effects of `f`, a function of the module `lib`; a callee that is not summarized yet
-/#/ (recursion) or not in the module counts as anything.
-fn summarize(f: &Fun, lib: &Lib) => int:
+# The effects of `f`, a function of the module `lib`; a callee that is not summarized yet
+# (recursion) or not in the module counts as anything.
+def summarize(f: &Fun, lib: &Lib) -> int:
     let fx = 0
-    let returns = false
+    let returns = False
     for b in 0..f.nb:
         let i = f.bfirst[b]
         while i >= 0:
             let o = f.op[i]
             if o == int(Op.Load):
-                if !is_local(f, f.a[i]):
+                if not is_local(f, f.a[i]):
                     fx = fx | fx_reads()
             elif o == int(Op.Store):
-                if !is_local(f, f.a[i]):
+                if not is_local(f, f.a[i]):
                     fx = fx | fx_writes()
             elif o == int(Op.Alloc):
                 fx = fx | fx_allocs()
             elif o == int(Op.Clone):
                 fx = fx | fx_reads() | fx_allocs()
-            elif o == int(Op.Free) || o == int(Op.Drop):
+            elif o == int(Op.Free) or o == int(Op.Drop):
                 fx = fx | fx_writes()
             elif o == int(Op.VLoop):
                 fx = fx | fx_reads() | fx_writes()
-            elif o == int(Op.CCall) || o == int(Op.CallI):
+            elif o == int(Op.CCall) or o == int(Op.CallI):
                 fx = fx | fx_reads() | fx_writes() | fx_allocs() | fx_unknown() | fx_loops()
             elif o == int(Op.Call):
                 let n = lib.find(f.aux[i])
-                if n >= 0 && lib.f_done[n] == 1:
+                if n >= 0 and lib.f_done[n] == 1:
                     fx = fx | (lib.f_fx[n] & 47)
                 else:
                     fx = fx | fx_reads() | fx_writes() | fx_allocs() | fx_unknown() | fx_loops()
             elif o == int(Op.Ret):
-                returns = true
+                returns = True
             i = f.nx[i]
-    if !returns:
+    if not returns:
         fx = fx | fx_noreturn()
     if has_cycle(f):
         fx = fx | fx_loops()
     return fx
 
-/#/ A call whose value nobody uses, of a function that only reads, always returns and ends,
-/#/ is not made.
-fn dead_calls(f: &Fun, lib: &Lib) => bool:
-    let changed = false
+# A call whose value nobody uses, of a function that only reads, always returns and ends,
+# is not made.
+def dead_calls(f: &Fun, lib: &Lib) -> bool:
+    let changed = False
     for b in 0..f.nb:
         let i = f.blast[b]
         while i >= 0:
             let p = f.pv[i]
-            if f.op[i] == int(Op.Call) && f.uses[i] == 0 && f.fwd[i] < 0:
+            if f.op[i] == int(Op.Call) and f.uses[i] == 0 and f.fwd[i] < 0:
                 let n = lib.find(f.aux[i])
-                if n >= 0 && lib.f_done[n] == 1:
+                if n >= 0 and lib.f_done[n] == 1:
                     if (lib.f_fx[n] & (fx_writes() | fx_allocs() | fx_unknown() | fx_noreturn() | fx_loops())) == 0:
                         delete_inst(f, i)
-                        changed = true
+                        changed = True
             i = p
     return changed
 
-/#/ The functions in an order where callees come first (a cycle is cut where it is found).
-fn call_order(lib: &Lib) => buf<int>:
+# The functions in an order where callees come first (a cycle is cut where it is found).
+def call_order(lib: &Lib) -> buf<int>:
     let seen: buf<int> = new_buf(int, lib.nf + 1)
     let out: buf<int> = new_buf(int, lib.nf + 1)
     let stack: buf<int> = new_buf(int, lib.nf + 1)
@@ -132,28 +132,28 @@ fn call_order(lib: &Lib) => buf<int>:
             while sp > 0:
                 let n = stack[sp - 1]
                 let end = lib.f_i0[n] + lib.f_ni[n]
-                let descended = false
-                while pos[sp - 1] < end && !descended:
+                let descended = False
+                while pos[sp - 1] < end and not descended:
                     let k = pos[sp - 1]
                     pos[sp - 1] = k + 1
-                    if lib.op[k] == int(Op.Call) || lib.op[k] == int(Op.Drop):
+                    if lib.op[k] == int(Op.Call) or lib.op[k] == int(Op.Drop):
                         let c = lib.find(lib.aux[k])
-                        if c >= 0 && seen[c] == 0:
+                        if c >= 0 and seen[c] == 0:
                             seen[c] = 1
                             stack[sp] = c
                             pos[sp] = lib.f_i0[c]
                             sp = sp + 1
-                            descended = true
-                if !descended:
+                            descended = True
+                if not descended:
                     out[on] = n
                     on = on + 1
                     sp = sp - 1
     return out
 
-/#/ ---- inlining ------------------------------------------------------------
+# ---- inlining ------------------------------------------------------------
 
-/#/ How many instructions function `n` of the module has in its blocks.
-fn live_count(lib: &Lib, n: int) => int:
+# How many instructions function `n` of the module has in its blocks.
+def live_count(lib: &Lib, n: int) -> int:
     let k = 0
     let i0 = lib.f_i0[n]
     for b in 0..lib.f_nb[n]:
@@ -163,8 +163,8 @@ fn live_count(lib: &Lib, n: int) => int:
             i = lib.nx[i0 + i]
     return k
 
-/#/ Does a path of edges lead from block `b` back to `b`?
-fn in_loop(f: &Fun, b: int) => bool:
+# Does a path of edges lead from block `b` back to `b`?
+def in_loop(f: &Fun, b: int) -> bool:
     let seen: buf<int> = new_buf(int, f.nb + 1)
     let stack: buf<int> = new_buf(int, f.nb + 1)
     let sp = 1
@@ -175,48 +175,48 @@ fn in_loop(f: &Fun, b: int) => bool:
         for k in 0..f.nsucc(x):
             let to = f.eto[f.succ_edge(x, k)]
             if to == b:
-                return true
-            if to >= 0 && seen[to] == 0:
+                return True
+            if to >= 0 and seen[to] == 0:
                 seen[to] = 1
                 stack[sp] = to
                 sp = sp + 1
-    return false
+    return False
 
-/#/ How many instructions a body may have to be inlined outside a loop (beyond the call's own
-/#/ argument moves): the copy then costs about what the call did. Inside a loop the call is paid
-/#/ many times, so a body up to `loop_inline` instructions is copied.
+# How many instructions a body may have to be inlined outside a loop (beyond the call's own
+# argument moves): the copy then costs about what the call did. Inside a loop the call is paid
+# many times, so a body up to `loop_inline` instructions is copied.
 let plain_inline = 4
 let loop_inline = 40
 
-/#/ Is the call `c` of `f` to one that may be inlined: a finished function of the module, small,
-/#/ other than `f`, taking as many arguments as the call passes?
-fn inlinable(f: &Fun, lib: &Lib, c: int, cur: int) => int:
-    if f.op[c] != int(Op.Call) || f.fwd[c] >= 0:
+# Is the call `c` of `f` to one that may be inlined: a finished function of the module, small,
+# other than `f`, taking as many arguments as the call passes?
+def inlinable(f: &Fun, lib: &Lib, c: int, cur: int) -> int:
+    if f.op[c] != int(Op.Call) or f.fwd[c] >= 0:
         return -1
     let n = lib.find(f.aux[c])
-    if n < 0 || lib.f_done[n] == 0 || f.aux[c] == cur:
+    if n < 0 or lib.f_done[n] == 0 or f.aux[c] == cur:
         return -1
-    if lib.f_nb[n] == 0 || lib.npar[lib.f_b0[n]] != f.b[c] || lib.f_ret[n] != f.rep[c]:
+    if lib.f_nb[n] == 0 or lib.npar[lib.f_b0[n]] != f.b[c] or lib.f_ret[n] != f.rep[c]:
         return -1
     if live_count(lib, n) > 12:
         return -1
-    /#/ a function that calls itself would only unroll
+    # a function that calls itself would only unroll
     let i0 = lib.f_i0[n]
     for k in 0..lib.f_ni[n]:
-        if lib.op[i0 + k] == int(Op.Call) && lib.aux[i0 + k] == lib.f_id[n] && lib.blk[i0 + k] >= 0:
+        if lib.op[i0 + k] == int(Op.Call) and lib.aux[i0 + k] == lib.f_id[n] and lib.blk[i0 + k] >= 0:
             return -1
     return n
 
-/#/ Replaces the call `c` (in block `B`) by the body of function `n`: the block is split at the
-/#/ call, the callee's blocks are copied in with their numbers shifted, its entry parameters are
-/#/ the call's arguments and each `ret` jumps to the rest of the block, passing the result.
-fn inline_call(f: &Fun, lib: &Lib, c: int, n: int) => void:
+# Replaces the call `c` (in block `B`) by the body of function `n`: the block is split at the
+# call, the callee's blocks are copied in with their numbers shifted, its entry parameters are
+# the call's arguments and each `ret` jumps to the rest of the block, passing the result.
+def inline_call(f: &Fun, lib: &Lib, c: int, n: int) -> void:
     let bb = f.blk[c]
     let nargs = f.b[c]
     let args: buf<int> = new_buf(int, nargs + 1)
     for k in 0..nargs:
         args[k] = f.follow(f.val_at(c, k))
-    /#/ split: what follows the call goes to a new block
+    # split: what follows the call goes to a new block
     let after = f.new_block()
     let t = f.nx[c]
     if t >= 0:
@@ -239,7 +239,7 @@ fn inline_call(f: &Fun, lib: &Lib, c: int, n: int) => void:
         f.uses[res] = f.uses[c]
         f.fwd[c] = res
     unuse(f, c)
-    /#/ copy
+    # copy
     let bi = f.ni
     let bblk = f.nb
     let be = f.ne
@@ -282,11 +282,11 @@ fn inline_call(f: &Fun, lib: &Lib, c: int, n: int) => void:
     for k in 0..np:
         f.pool[bp + k] = lib.pool[p0 + k]
     f.set_counts(bi + ni, bblk + nb, be + ne, bp + np)
-    /#/ what the copied instructions refer to moves with them
+    # what the copied instructions refer to moves with them
     for k in 0..ni:
         let d = bi + k
         let o = f.op[d]
-        if o == int(Op.Call) || o == int(Op.CCall) || o == int(Op.CallI) || o == int(Op.VLoop):
+        if o == int(Op.Call) or o == int(Op.CCall) or o == int(Op.CallI) or o == int(Op.VLoop):
             f.a[d] = f.a[d] + bp
         if o == int(Op.Br):
             f.aux[d] = f.aux[d] + be
@@ -298,14 +298,14 @@ fn inline_call(f: &Fun, lib: &Lib, c: int, n: int) => void:
             f.aux[d] = f.aux[d] + bp
             for q in 0..f.b[d]:
                 f.pool[f.aux[d] + q * 2 + 1] = f.pool[f.aux[d] + q * 2 + 1] + be
-        if f.blk[d] >= 0 || o == int(Op.Param):
+        if f.blk[d] >= 0 or o == int(Op.Param):
             for q in 0..f.nval(d):
                 f.set_val_at(d, q, shift(f.val_at(d, q), bi))
     for e in 0..ne:
         for q in 0..f.eargn[be + e]:
             let at = f.eargs[be + e] + q
             f.pool[at] = shift(f.pool[at], bi)
-    /#/ the entry's parameters are the arguments
+    # the entry's parameters are the arguments
     let p = f.pfirst[bblk]
     let q = 0
     while p >= 0:
@@ -319,10 +319,10 @@ fn inline_call(f: &Fun, lib: &Lib, c: int, n: int) => void:
     f.npar[bblk] = 0
     f.set_block(bb)
     f.br(bblk)
-    /#/ each return jumps to the rest, with the value
+    # each return jumps to the rest, with the value
     for k in 0..nb:
         let r = f.blast[bblk + k]
-        if r >= 0 && f.op[r] == int(Op.Ret):
+        if r >= 0 and f.op[r] == int(Op.Ret):
             f.set_block(bblk + k)
             if f.a[r] >= 0:
                 let v = f.follow(f.a[r])
@@ -338,36 +338,36 @@ fn inline_call(f: &Fun, lib: &Lib, c: int, n: int) => void:
             f.b[r] = -1
             f.c[r] = -1
 
-fn shift(v: int, by: int) => int:
+def shift(v: int, by: int) -> int:
     if v < 0:
         return v
     return v + by
 
-/#/ Inlines the calls of `f` the policy accepts; returns whether it did any.
-fn inline_calls(f: &Fun, lib: &Lib, cur: int) => bool:
-    let any = false
+# Inlines the calls of `f` the policy accepts; returns whether it did any.
+def inline_calls(f: &Fun, lib: &Lib, cur: int) -> bool:
+    let any = False
     let budget = 16
-    let again = true
-    while again && budget > 0 && f.ni < 3000:
-        again = false
+    let again = True
+    while again and budget > 0 and f.ni < 3000:
+        again = False
         for b in 0..f.nb:
             let i = f.bfirst[b]
-            while i >= 0 && !again:
+            while i >= 0 and not again:
                 let n = inlinable(f, lib, i, cur)
                 if n >= 0:
                     inline_call(f, lib, i, n)
-                    again = true
-                    any = true
+                    again = True
+                    any = True
                     budget = budget - 1
                 i = f.nx[i]
             if again:
                 break
     return any
 
-/#/ Expands the self-calls of `f` (function `n` of `lib`) by one level: each is replaced by a copy of the
-/#/ body as it is now, so half as many calls are made. Only for a small body, and only when the copies
-/#/ stay small. Returns whether it did.
-fn self_inline(f: &Fun, lib: &Lib, n: int) => bool:
+# Expands the self-calls of `f` (function `n` of `lib`) by one level: each is replaced by a copy of the
+# body as it is now, so half as many calls are made. Only for a small body, and only when the copies
+# stay small. Returns whether it did.
+def self_inline(f: &Fun, lib: &Lib, n: int) -> bool:
     let id = lib.f_id[n]
     let calls = 0
     let live = 0
@@ -375,86 +375,86 @@ fn self_inline(f: &Fun, lib: &Lib, n: int) => bool:
         let i = f.bfirst[b]
         while i >= 0:
             live = live + 1
-            if f.op[i] == int(Op.Call) && f.aux[i] == id && f.fwd[i] < 0:
+            if f.op[i] == int(Op.Call) and f.aux[i] == id and f.fwd[i] < 0:
                 calls = calls + 1
             i = f.nx[i]
-    if calls == 0 || calls > 2 || live > 40 || live * (calls + 1) > 120:
-        return false
+    if calls == 0 or calls > 2 or live > 40 or live * (calls + 1) > 120:
+        return False
     lib.save(f, n, id)
     if lib.f_nb[n] == 0:
-        return false
-    let did = false
-    let again = true
+        return False
+    let did = False
+    let again = True
     let left = calls
-    while again && left > 0:
-        again = false
+    while again and left > 0:
+        again = False
         for b in 0..f.nb:
             let i = f.bfirst[b]
-            while i >= 0 && !again:
-                if f.op[i] == int(Op.Call) && f.aux[i] == id && f.fwd[i] < 0 && lib.npar[lib.f_b0[n]] == f.b[i] && lib.f_ret[n] == f.rep[i]:
+            while i >= 0 and not again:
+                if f.op[i] == int(Op.Call) and f.aux[i] == id and f.fwd[i] < 0 and lib.npar[lib.f_b0[n]] == f.b[i] and lib.f_ret[n] == f.rep[i]:
                     inline_call(f, lib, i, n)
-                    again = true
-                    did = true
+                    again = True
+                    did = True
                     left = left - 1
                 i = f.nx[i]
             if again:
                 break
     return did
 
-/#/ ---- escape analysis -----------------------------------------------------
+# ---- escape analysis -----------------------------------------------------
 
-/#/ Is `x` (an address) the base of a use that cannot let it outlive the function's frame: a load or store
-/#/ through it, an address derived from it, a comparison, a call whose callee keeps no pointer in
-/#/ parameter `q`? `release` allows the `free` of the root `c` itself and, when `glue` is set, its `drop`
-/#/ by a drop glue that only releases it.
-fn escape_use_ok(f: &Fun, lib: &Lib, i: int, q: int, x: int, c: int, release: bool) => bool:
+# Is `x` (an address) the base of a use that cannot let it outlive the function's frame: a load or store
+# through it, an address derived from it, a comparison, a call whose callee keeps no pointer in
+# parameter `q`? `release` allows the `free` of the root `c` itself and, when `glue` is set, its `drop`
+# by a drop glue that only releases it.
+def escape_use_ok(f: &Fun, lib: &Lib, i: int, q: int, x: int, c: int, release: bool) -> bool:
     let o = f.op[i]
-    if o == int(Op.Load) || o == int(Op.Field) || o == int(Op.Index) || o == int(Op.Store):
+    if o == int(Op.Load) or o == int(Op.Field) or o == int(Op.Index) or o == int(Op.Store):
         return q == 0
     if o == int(Op.Cmp):
-        return true
+        return True
     if o == int(Op.Free):
-        return release && x == c && q == 0
+        return release and x == c and q == 0
     if o == int(Op.Drop):
-        if !release || x != c || q != 0:
-            return false
+        if not release or x != c or q != 0:
+            return False
         let n = lib.find(f.aux[i])
-        return n >= 0 && lib.f_done[n] == 1 && ((lib.f_nc[n] >> 40) & 1) == 1
+        return n >= 0 and lib.f_done[n] == 1 and ((lib.f_nc[n] >> 40) & 1) == 1
     if o == int(Op.Call):
         let n = lib.find(f.aux[i])
-        if n < 0 || lib.f_done[n] == 0 || q >= 40:
-            return false
-        if lib.f_nb[n] == 0 || lib.npar[lib.f_b0[n]] != f.b[i]:
-            return false
+        if n < 0 or lib.f_done[n] == 0 or q >= 40:
+            return False
+        if lib.f_nb[n] == 0 or lib.npar[lib.f_b0[n]] != f.b[i]:
+            return False
         return ((lib.f_nc[n] >> q) & 1) == 1
-    return false
+    return False
 
-/#/ `base[x]` is the root a value derives from (`x` itself for a root), -1 for any other value. Sets `bad[c]`
-/#/ for the roots with a use that may keep the pointer: an edge argument, a returned or stored pointer,
-/#/ a call that may keep it, anything else the list in `escape_use_ok` does not name.
-fn escape_scan(f: &Fun, lib: &Lib, base: &buf<int>, bad: &buf<int>, release: bool) => void:
-    let grown = true
+# `base[x]` is the root a value derives from (`x` itself for a root), -1 for any other value. Sets `bad[c]`
+# for the roots with a use that may keep the pointer: an edge argument, a returned or stored pointer,
+# a call that may keep it, anything else the list in `escape_use_ok` does not name.
+def escape_scan(f: &Fun, lib: &Lib, base: &buf<int>, bad: &buf<int>, release: bool) -> void:
+    let grown = True
     while grown:
-        grown = false
+        grown = False
         for b in 0..f.nb:
             let i = f.bfirst[b]
             while i >= 0:
-                if (f.op[i] == int(Op.Field) || f.op[i] == int(Op.Index)) && f.fwd[i] < 0 && base[i] < 0:
+                if (f.op[i] == int(Op.Field) or f.op[i] == int(Op.Index)) and f.fwd[i] < 0 and base[i] < 0:
                     let r = base[f.follow(f.a[i])]
                     if r >= 0:
                         base[i] = r
-                        grown = true
+                        grown = True
                 i = f.nx[i]
     for b in 0..f.nb:
         let i = f.bfirst[b]
         while i >= 0:
-            if !(f.op[i] == int(Op.Alloc) && base[i] == i):
+            if not (f.op[i] == int(Op.Alloc) and base[i] == i):
                 for q in 0..f.nval(i):
                     let v = f.val_at(i, q)
                     if v >= 0:
                         let x = f.follow(v)
                         let c = base[x]
-                        if c >= 0 && !escape_use_ok(f, lib, i, q, x, c, release):
+                        if c >= 0 and not escape_use_ok(f, lib, i, q, x, c, release):
                             bad[c] = 1
             i = f.nx[i]
     for e in 0..f.ne:
@@ -464,9 +464,9 @@ fn escape_scan(f: &Fun, lib: &Lib, base: &buf<int>, bad: &buf<int>, release: boo
                 if c >= 0:
                     bad[c] = 1
 
-/#/ The pointer parameters of `f` it lets escape not at all (bit q set), and bit 40: parameter 0 is
-/#/ only released (the shape of a drop glue).
-fn param_summary(f: &Fun, lib: &Lib) => int:
+# The pointer parameters of `f` it lets escape not at all (bit q set), and bit 40: parameter 0 is
+# only released (the shape of a drop glue).
+def param_summary(f: &Fun, lib: &Lib) -> int:
     if f.nb == 0:
         return 0
     let nptr = 0
@@ -485,46 +485,46 @@ fn param_summary(f: &Fun, lib: &Lib) => int:
     let q = 0
     let first = -1
     while p >= 0:
-        if f.rep[p] == int(Rp.Ptr) && q < 40 && f.fwd[p] < 0:
+        if f.rep[p] == int(Rp.Ptr) and q < 40 and f.fwd[p] < 0:
             base[p] = p
             if q == 0:
                 first = p
         p = f.nx[p]
         q = q + 1
-    escape_scan(f, lib, &base, &bad, false)
+    escape_scan(f, lib, &base, &bad, False)
     let m = 0
     let p2 = f.pfirst[0]
     let q2 = 0
     while p2 >= 0:
-        if q2 < 40 && base[p2] == p2 && bad[p2] == 0:
+        if q2 < 40 and base[p2] == p2 and bad[p2] == 0:
             m = m | (1 << q2)
         p2 = f.nx[p2]
         q2 = q2 + 1
-    if first >= 0 && bad[first] == 1:
+    if first >= 0 and bad[first] == 1:
         let base2: buf<int> = new_buf(int, f.ni + 1)
         let bad2: buf<int> = new_buf(int, f.ni + 1)
         for k in 0..f.ni:
             base2[k] = -1
         base2[first] = first
-        escape_scan(f, lib, &base2, &bad2, true)
+        escape_scan(f, lib, &base2, &bad2, True)
         if bad2[first] == 0:
             m = m | (1 << 40)
     return m
 
-/#/ An `alloc` whose pointer does not escape (see `escape_scan`) lives in the frame: it becomes a `slot` and
-/#/ its `free`s go. A `drop` of it by a glue that only releases it is made a call and inlined first, so
-/#/ the glue's `free` goes too. Any block of the function may hold the alloc and the release.
-fn escape_alloc(f: &Fun, lib: &Lib) => bool:
-    let any = false
+# An `alloc` whose pointer does not escape (see `escape_scan`) lives in the frame: it becomes a `slot` and
+# its `free`s go. A `drop` of it by a glue that only releases it is made a call and inlined first, so
+# the glue's `free` goes too. Any block of the function may hold the alloc and the release.
+def escape_alloc(f: &Fun, lib: &Lib) -> bool:
+    let any = False
     let budget = 8
-    let again = true
+    let again = True
     while again:
-        again = false
+        again = False
         let cands = 0
         for b in 0..f.nb:
             let i = f.bfirst[b]
             while i >= 0:
-                if f.op[i] == int(Op.Alloc) && f.fwd[i] < 0 && f.ty[i] > 0 && f.ty[i] <= 512:
+                if f.op[i] == int(Op.Alloc) and f.fwd[i] < 0 and f.ty[i] > 0 and f.ty[i] <= 512:
                     cands = cands + 1
                 i = f.nx[i]
         if cands == 0:
@@ -537,19 +537,19 @@ fn escape_alloc(f: &Fun, lib: &Lib) => bool:
         for b in 0..f.nb:
             let i = f.bfirst[b]
             while i >= 0:
-                if f.op[i] == int(Op.Alloc) && f.fwd[i] < 0 && f.ty[i] > 0 && f.ty[i] <= 512 && total + f.ty[i] <= 4096:
+                if f.op[i] == int(Op.Alloc) and f.fwd[i] < 0 and f.ty[i] > 0 and f.ty[i] <= 512 and total + f.ty[i] <= 4096:
                     base[i] = i
                     total = total + f.ty[i]
                 i = f.nx[i]
-        escape_scan(f, lib, &base, &bad, true)
+        escape_scan(f, lib, &base, &bad, True)
         if budget > 0:
             for b in 0..f.nb:
                 let i = f.bfirst[b]
-                while i >= 0 && !again:
-                    if f.op[i] == int(Op.Drop) && f.fwd[i] < 0:
+                while i >= 0 and not again:
+                    if f.op[i] == int(Op.Drop) and f.fwd[i] < 0:
                         let x = f.follow(f.a[i])
                         let n = lib.find(f.aux[i])
-                        if base[x] == x && bad[x] == 0 && n >= 0 && live_count(lib, n) <= 80:
+                        if base[x] == x and bad[x] == 0 and n >= 0 and live_count(lib, n) <= 80:
                             let start = f.np
                             f.pool_put(x)
                             f.op[i] = int(Op.Call)
@@ -558,73 +558,73 @@ fn escape_alloc(f: &Fun, lib: &Lib) => bool:
                             f.c[i] = -1
                             inline_call(f, lib, i, n)
                             budget = budget - 1
-                            again = true
+                            again = True
                     i = f.nx[i]
-        if !again:
-            /#/ a drop that could not be inlined keeps its alloc on the heap
+        if not again:
+            # a drop that could not be inlined keeps its alloc on the heap
             for b in 0..f.nb:
                 let i = f.bfirst[b]
                 while i >= 0:
-                    if f.op[i] == int(Op.Drop) && base[f.follow(f.a[i])] >= 0:
+                    if f.op[i] == int(Op.Drop) and base[f.follow(f.a[i])] >= 0:
                         bad[base[f.follow(f.a[i])]] = 1
                     i = f.nx[i]
             for c in 0..f.ni:
-                if base[c] == c && bad[c] == 0 && f.op[c] == int(Op.Alloc):
+                if base[c] == c and bad[c] == 0 and f.op[c] == int(Op.Alloc):
                     for b in 0..f.nb:
                         let i = f.bfirst[b]
                         while i >= 0:
                             let nxt = f.nx[i]
-                            if f.op[i] == int(Op.Free) && f.follow(f.a[i]) == c:
+                            if f.op[i] == int(Op.Free) and f.follow(f.a[i]) == c:
                                 delete_inst(f, i)
                             i = nxt
                     f.op[c] = int(Op.Slot)
-                    any = true
+                    any = True
     return any
 
-/#/ ---- recursion ---------------------------------------------------------------
+# ---- recursion ---------------------------------------------------------------
 
-/#/ Does the call `c` pass what function `f` takes (as many values, of the same shapes), and return what it returns?
-fn tre_call_fits(f: &Fun, c: int) => bool:
-    if f.rep[c] != f.ret || f.b[c] != f.npar[0]:
-        return false
+# Does the call `c` pass what function `f` takes (as many values, of the same shapes), and return what it returns?
+def tre_call_fits(f: &Fun, c: int) -> bool:
+    if f.rep[c] != f.ret or f.b[c] != f.npar[0]:
+        return False
     let p = f.pfirst[0]
     let k = 0
     while p >= 0:
         if f.rep[f.follow(f.val_at(c, k))] != f.rep[p]:
-            return false
+            return False
         p = f.nx[p]
         k = k + 1
-    return true
+    return True
 
-/#/ Is everything from `c` (exclusive) up to `r` (exclusive) free of effects?
-fn tre_pure_between(f: &Fun, c: int, r: int) => bool:
+# Is everything from `c` (exclusive) up to `r` (exclusive) free of effects?
+def tre_pure_between(f: &Fun, c: int, r: int) -> bool:
     let x = f.nx[c]
-    while x >= 0 && x != r:
-        if !pure_op(f.op[x]):
-            return false
+    while x >= 0 and x != r:
+        if not pure_op(f.op[x]):
+            return False
         x = f.nx[x]
     return x == r
 
-/#/ Is `x` available before `c`: a constant, a parameter of the function, or earlier in the block of `c`?
-fn tre_before(f: &Fun, x: int, c: int) => bool:
-    if f.is_const(x) || (f.op[x] == int(Op.Param) && f.blk[x] == 0):
-        return true
-    if f.blk[x] != f.blk[c] || f.op[x] == int(Op.Param):
-        return false
+# Is `x` available before `c`: a constant, a parameter of the function, or earlier in the block of `c`?
+def tre_before(f: &Fun, x: int, c: int) -> bool:
+    if f.is_const(x) or (f.op[x] == int(Op.Param) and f.blk[x] == 0):
+        return True
+    if f.blk[x] != f.blk[c] or f.op[x] == int(Op.Param):
+        return False
     let q = f.pv[c]
     while q >= 0:
         if q == x:
-            return true
+            return True
         q = f.pv[q]
-    return false
+    return False
 
-/#/ A function that returns the result of calling itself, or that result plus something computed before the
-/#/ call (`fib(n - 1) + fib(n - 2)` is the first call's value plus the second's), is a loop: the parameters
-/#/ become the parameters of a new loop header, and so does an accumulator `acc` that the "something" is added
-/#/ to; every other return gives `acc` plus its value. Sums wrap, so the order does not matter.
-fn tail_recursion(f: &Fun, self_id: int) => bool:
-    if f.nb == 0 || f.ret != int(Rp.I64) || f.ni > 4000:
-        return false
+# A function that returns the result of calling itself, or that result plus something computed before the
+# call (`fib(n - 1) + fib(n - 2)` is the first call's value plus the second's), is a loop: the parameters
+# become the parameters of a new loop header, and so does an accumulator `acc` that the "something" is added
+# to; every other return gives `acc` plus its value. Sums wrap, so the order does not matter.
+def tail_recursion(f: &Fun, self_id: int) -> bool:
+    if f.nb == 0 or f.ret != int(Rp.I64) or f.ni > 4000:
+        return False
     let kind: buf<int> = new_buf(int, f.nb + 1)
     let callv: buf<int> = new_buf(int, f.nb + 1)
     let xv: buf<int> = new_buf(int, f.nb + 1)
@@ -632,13 +632,13 @@ fn tail_recursion(f: &Fun, self_id: int) => bool:
     let adds = 0
     for b in 0..f.nb:
         let r = f.blast[b]
-        if r >= 0 && f.op[r] == int(Op.Ret) && f.a[r] >= 0:
+        if r >= 0 and f.op[r] == int(Op.Ret) and f.a[r] >= 0:
             let v = f.follow(f.a[r])
-            if f.op[v] == int(Op.Call) && f.aux[v] == self_id && f.uses[v] == 1 && f.blk[v] == b && tre_call_fits(f, v) && tre_pure_between(f, v, r):
+            if f.op[v] == int(Op.Call) and f.aux[v] == self_id and f.uses[v] == 1 and f.blk[v] == b and tre_call_fits(f, v) and tre_pure_between(f, v, r):
                 kind[b] = 1
                 callv[b] = v
                 sites = sites + 1
-            elif f.op[v] == int(Op.Add) && f.rep[v] == int(Rp.I64) && f.uses[v] == 1 && f.blk[v] == b:
+            elif f.op[v] == int(Op.Add) and f.rep[v] == int(Rp.I64) and f.uses[v] == 1 and f.blk[v] == b:
                 for side in 0..2:
                     if kind[b] == 0:
                         let w = f.follow(f.a[v])
@@ -646,14 +646,14 @@ fn tail_recursion(f: &Fun, self_id: int) => bool:
                         if side == 1:
                             w = f.follow(f.b[v])
                             x = f.follow(f.a[v])
-                        if f.op[w] == int(Op.Call) && f.aux[w] == self_id && f.uses[w] == 1 && f.blk[w] == b && w != x && tre_call_fits(f, w) && tre_before(f, x, w) && tre_pure_between(f, w, r):
+                        if f.op[w] == int(Op.Call) and f.aux[w] == self_id and f.uses[w] == 1 and f.blk[w] == b and w != x and tre_call_fits(f, w) and tre_before(f, x, w) and tre_pure_between(f, w, r):
                             kind[b] = 2
                             callv[b] = w
                             xv[b] = x
                             sites = sites + 1
                             adds = adds + 1
     if sites == 0:
-        return false
+        return False
     let np = f.npar[0]
     let old: buf<int> = new_buf(int, np + 1)
     let nw: buf<int> = new_buf(int, np + 1)
@@ -666,7 +666,7 @@ fn tail_recursion(f: &Fun, self_id: int) => bool:
         p = f.nx[p]
         k = k + 1
     let acc = f.param(h, int(Rp.I64), -1)
-    /#/ the body moves to the header
+    # the body moves to the header
     f.bfirst[h] = f.bfirst[0]
     f.blast[h] = f.blast[0]
     f.bfirst[0] = -1
@@ -682,7 +682,7 @@ fn tail_recursion(f: &Fun, self_id: int) => bool:
     callv[h] = callv[0]
     xv[h] = xv[0]
     kind[0] = 0
-    /#/ and uses the header's parameters
+    # and uses the header's parameters
     for b in 1..f.nb:
         let j = f.bfirst[b]
         while j >= 0:
@@ -701,16 +701,16 @@ fn tail_recursion(f: &Fun, self_id: int) => bool:
                 for t in 0..np:
                     if x == old[t]:
                         f.pool[f.eargs[e] + q] = nw[t]
-    /#/ the entry jumps to the header with the arguments it was given and nothing summed
+    # the entry jumps to the header with the arguments it was given and nothing summed
     f.cur = 0
     for t in 0..np:
         f.arg(old[t])
     f.arg(f.cint(int(Rp.I64), 0))
     f.br(h)
-    /#/ the returns
+    # the returns
     for b in 1..f.nb:
         let r = f.blast[b]
-        if r >= 0 && f.op[r] == int(Op.Ret) && f.a[r] >= 0 && kind[b] == 0 && adds > 0:
+        if r >= 0 and f.op[r] == int(Op.Ret) and f.a[r] >= 0 and kind[b] == 0 and adds > 0:
             f.cur = b
             let v = f.follow(f.a[r])
             let s = f.raw(int(Op.Add), int(Rp.I64), -1, v, acc, -1, 0)
@@ -744,36 +744,36 @@ fn tail_recursion(f: &Fun, self_id: int) => bool:
                 delete_inst(f, sum)
             delete_inst(f, c)
     recount_uses(f)
-    return true
+    return True
 
-/#/ Optimizes every function of `lib`, callees first. `f` is the working function.
-fn module_opt(lib: &Lib, f: &Fun, rs: &Reps) => void:
+# Optimizes every function of `lib`, callees first. `f` is the working function.
+def module_opt(lib: &Lib, f: &Fun, rs: &Reps) -> void:
     let order = call_order(lib)
     for k in 0..lib.nf:
         let n = order[k]
         lib.restore(n, f)
         strength_start()
         inline_calls(f, lib, lib.f_id[n])
-        optimize_rs(f, rs, true)
+        optimize_rs(f, rs, True)
         if dead_calls(f, lib):
-            optimize_rs(f, rs, true)
+            optimize_rs(f, rs, True)
         if tail_recursion(f, lib.f_id[n]):
-            optimize_rs(f, rs, true)
+            optimize_rs(f, rs, True)
         if escape_alloc(f, lib):
-            optimize_rs(f, rs, true)
+            optimize_rs(f, rs, True)
         if self_inline(f, lib, n):
-            optimize_rs(f, rs, true)
+            optimize_rs(f, rs, True)
         let vectorized = 0
-        while vectorized < 4 && vectorize(f):
+        while vectorized < 4 and vectorize(f):
             vectorized = vectorized + 1
-        set_strength_on(true)
-        if vectorized > 0 || strength_late():
-            optimize_rs(f, rs, true)
+        set_strength_on(True)
+        if vectorized > 0 or strength_late():
+            optimize_rs(f, rs, True)
         let inverted = 0
-        while inverted < 8 && invert_loops(f):
+        while inverted < 8 and invert_loops(f):
             inverted = inverted + 1
         if inverted > 0:
-            optimize_rs(f, rs, true)
+            optimize_rs(f, rs, True)
         let id = lib.f_id[n]
         lib.save(f, n, id)
         lib.f_fx[n] = summarize(f, lib)

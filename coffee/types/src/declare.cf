@@ -1,86 +1,86 @@
-/#/ The declaration pass: every function, method, field, variant and alias of a module gets
-/#/ its type before any body is checked, so bodies may use names declared later. The type is
-/#/ stored in `ty` of the symbol's row in the globals table.
+# The declaration pass: every function, method, field, variant and alias of a module gets
+# its type before any body is checked, so bodies may use names declared later. The type is
+# stored in `ty` of the symbol's row in the globals table.
 use * in reader
 use * in types_diag
 
-/#/ The row of `g` that declares the member of class or enum `owner` named by `tok`, of kind
-/#/ `kind`; -1 when there is none.
-fn member_of(g: &Syms, a: &Ast, owner: int, tok: int, kind: int) => int:
+# The row of `g` that declares the member of class or enum `owner` named by `tok`, of kind
+# `kind`; -1 when there is none.
+def member_of(g: &Syms, a: &Ast, owner: int, tok: int, kind: int) -> int:
     let s = a.toks.start[tok]
     let e = a.toks.end[tok]
     let h = g.span_hash(a, s, e)
     let best = -1
     let q = g.member_head(owner) - 1
     while q >= 0:
-        if g.kind[q] == kind && (best < 0 || q < best) && g.same_span(q, a, s, e, h):
+        if g.kind[q] == kind and (best < 0 or q < best) and g.same_span(q, a, s, e, h):
             best = q
         q = g.member_next(q) - 1
     return best
 
-/#/ Declares the types of module `m`, whose tree is `a`. The modules it imports from must be
-/#/ declared first.
-/#/ Signatures of the bundled C functions go to their `Extern` rows (`info` is 1 for a variadic
-/#/ one), once per table; they come from the `.cfc` text the way a module's own do.
-fn declare_c(t: &Tys, g: &Syms) => void:
+# Declares the types of module `m`, whose tree is `a`. The modules it imports from must be
+# declared first.
+# Signatures of the bundled C functions go to their `Extern` rows (`info` is 1 for a variadic
+# one), once per table; they come from the `.cfc` text the way a module's own do.
+def declare_c(t: &Tys, g: &Syms) -> void:
     for i in 0..g.n:
-        if g.kind[i] == int(Sk.Extern) && g.mod[i] == -1 && g.ty[i] >= 0:
+        if g.kind[i] == int(Sk.Extern) and g.mod[i] == -1 and g.ty[i] >= 0:
             return
-    declare_c_lib(t, g, c_libc_source(), "libc.cfc", true)
-    declare_c_lib(t, g, c_libm_source(), "libm.cfc", true)
+    declare_c_lib(t, g, c_libc_source(), "libc.cfc", True)
+    declare_c_lib(t, g, c_libm_source(), "libm.cfc", True)
     declare_error(t, g)
 
-/#/ The fields of the builtin class `Error`: `code: int`, `note: str`, `e: object`.
-fn declare_error(t: &Tys, g: &Syms) => void:
+# The fields of the builtin class `Error`: `code: int`, `note: str`, `e: object`.
+def declare_error(t: &Tys, g: &Syms) -> void:
     for i in 0..g.n:
-        if g.kind[i] == int(Sk.Class) && g.mod[i] == -1 && g.size[i] == 5 && g.pool[g.off[i]] == 'E' && g.pool[g.off[i] + 4] == 'r':
+        if g.kind[i] == int(Sk.Class) and g.mod[i] == -1 and g.size[i] == 5 and g.pool[g.off[i]] == 'E' and g.pool[g.off[i] + 4] == 'r':
             for f in 0..g.n:
-                if g.info[f] == i && g.kind[f] == int(Sk.Field) && g.mod[f] == -1:
+                if g.info[f] == i and g.kind[f] == int(Sk.Field) and g.mod[f] == -1:
                     let c = g.pool[g.off[f]]
                     if c == 'c':
-                        g.ty[f] = t.int_ty(8, true)
+                        g.ty[f] = t.int_ty(8, True)
                     elif c == 'n':
                         g.ty[f] = t.simple(int(Ty.Str))
                     else:
                         g.ty[f] = t.simple(int(Ty.Object))
 
-/#/ The C functions a program's own `.cfc` text declares (the texts of all its C libraries
-/#/ together): they become `Extern` rows like the bundled ones. A name the bundled tables have
-/#/ keeps its signature.
-fn declare_user_cfc(t: &Tys, g: &Syms, src: str, name: &str) => void:
+# The C functions a program's own `.cfc` text declares (the texts of all its C libraries
+# together): they become `Extern` rows like the bundled ones. A name the bundled tables have
+# keeps its signature.
+def declare_user_cfc(t: &Tys, g: &Syms, src: str, name: &str) -> void:
     declare_c(t, g)
-    declare_c_lib(t, g, src, name, false)
+    declare_c_lib(t, g, src, name, False)
 
-fn declare_c_lib(t: &Tys, g: &Syms, src: str, name: &str, bundled: bool) => void:
+def declare_c_lib(t: &Tys, g: &Syms, src: str, name: &str, bundled: bool) -> void:
     let a = parse(src)
     let m = declare_module(g, &a, name)
     declare_module_types(t, g, &a, m)
     let it = a.child[a.root]
-    /#/ a type the `.cfc` declares (`type FILE: object`) is visible to every program
+    # a type the `.cfc` declares (`type FILE: object`) is visible to every program
     while it >= 0:
-        if a.kind[it] == int(Nk.TypeAlias) && a.pa[it] >= 0:
+        if a.kind[it] == int(Nk.TypeAlias) and a.pa[it] >= 0:
             let r = g.find_in_module(&a, a.pa[it], m)
-            if r >= 0 && g.ty[r] >= 0:
+            if r >= 0 and g.ty[r] >= 0:
                 let w = g.add_tok(&a, a.pa[it], int(Sk.Alias), -1, -1)
                 g.ty[w] = g.ty[r]
         it = a.next[it]
     it = a.child[a.root]
     while it >= 0:
-        if a.kind[it] == int(Nk.Fn) && a.pa[it] >= 0:
+        if a.kind[it] == int(Nk.Fn) and a.pa[it] >= 0:
             let r = g.find_in_module(&a, a.pa[it], m)
-            if r >= 0 && g.ty[r] >= 0:
+            if r >= 0 and g.ty[r] >= 0:
                 let sig = g.ty[r]
                 let count = t.count_of(sig)
-                let variadic = false
-                if count > 0 && t.kind[t.arg(sig, count - 1)] == int(Ty.Object):
+                let variadic = False
+                if count > 0 and t.kind[t.arg(sig, count - 1)] == int(Ty.Object):
                     let last = a.child[it]
                     let name_tok = -1
                     while last >= 0:
                         if a.kind[last] == int(Nk.Param):
                             name_tok = a.tok[last]
                         last = a.next[last]
-                    if name_tok >= 0 && tok_is(&a, name_tok, "args"):
-                        variadic = true
+                    if name_tok >= 0 and tok_is(&a, name_tok, "args"):
+                        variadic = True
                 if variadic:
                     let start = t.args_n
                     for k in 0..count - 1:
@@ -88,30 +88,30 @@ fn declare_c_lib(t: &Tys, g: &Syms, src: str, name: &str, bundled: bool) => void
                     sig = t.intern(int(Ty.Fn), 0, count - 1, t.c[sig], start)
                 let tk = a.pa[it]
                 let h = g.span_hash(&a, a.toks.start[tk], a.toks.end[tk])
-                let known = false
+                let known = False
                 for e in 0..g.n:
-                    if g.kind[e] == int(Sk.Extern) && g.mod[e] == -1 && g.same_span(e, &a, a.toks.start[tk], a.toks.end[tk], h):
-                        known = true
-                if !known:
+                    if g.kind[e] == int(Sk.Extern) and g.mod[e] == -1 and g.same_span(e, &a, a.toks.start[tk], a.toks.end[tk], h):
+                        known = True
+                if not known:
                     g.add_tok(&a, tk, int(Sk.Extern), -1, -1)
                 for e in 0..g.n:
-                    if g.kind[e] == int(Sk.Extern) && g.mod[e] == -1 && g.same_span(e, &a, a.toks.start[tk], a.toks.end[tk], h):
-                        if bundled || g.ty[e] < 0:
+                    if g.kind[e] == int(Sk.Extern) and g.mod[e] == -1 and g.same_span(e, &a, a.toks.start[tk], a.toks.end[tk], h):
+                        if bundled or g.ty[e] < 0:
                             g.ty[e] = sig
                             if variadic:
                                 g.info[e] = 1
         it = a.next[it]
 
-fn declare_types(t: &Tys, g: &Syms, a: &Ast, m: int) => void:
+def declare_types(t: &Tys, g: &Syms, a: &Ast, m: int) -> void:
     declare_c(t, g)
     declare_module_types(t, g, a, m)
 
-fn declare_module_types(t: &Tys, g: &Syms, a: &Ast, m: int) => void:
+def declare_module_types(t: &Tys, g: &Syms, a: &Ast, m: int) -> void:
     let rd = Reader { sc: scope_of(a, g, m) }
     let it = a.child[a.root]
-    /#/ aliases first: signatures may spell them
+    # aliases first: signatures may spell them
     while it >= 0:
-        if a.kind[it] == int(Nk.TypeAlias) && a.pa[it] >= 0:
+        if a.kind[it] == int(Nk.TypeAlias) and a.pa[it] >= 0:
             let r = g.find_in_module(a, a.pa[it], m)
             let aty = rd.from_ref(t, a, a.pb[it])
             if r >= 0:
@@ -123,21 +123,21 @@ fn declare_module_types(t: &Tys, g: &Syms, a: &Ast, m: int) => void:
     it = a.child[a.root]
     while it >= 0:
         let k = a.kind[it]
-        if k == int(Nk.Fn) && a.pa[it] >= 0:
+        if k == int(Nk.Fn) and a.pa[it] >= 0:
             let r = g.find_in_module(a, a.pa[it], m)
             if r >= 0:
                 g.ty[r] = rd.fn_sig(t, a, it, -1)
-        elif k == int(Nk.Class) && a.pa[it] >= 0:
+        elif k == int(Nk.Class) and a.pa[it] >= 0:
             declare_class(t, g, &rd, a, it, m)
-        elif k == int(Nk.Enum) && a.pa[it] >= 0:
+        elif k == int(Nk.Enum) and a.pa[it] >= 0:
             declare_enum(t, g, &rd, a, it, m)
-        elif k == int(Nk.Let) && a.pa[it] >= 0 && a.pb[it] >= 0:
+        elif k == int(Nk.Let) and a.pa[it] >= 0 and a.pb[it] >= 0:
             let r = g.find_in_module(a, a.pa[it], m)
             if r >= 0:
                 g.ty[r] = rd.from_ref(t, a, a.pb[it])
         it = a.next[it]
 
-fn count_params(a: &Ast, f: int) => int:
+def count_params(a: &Ast, f: int) -> int:
     let k = 0
     let p = a.child[f]
     while p >= 0:
@@ -146,9 +146,9 @@ fn count_params(a: &Ast, f: int) => int:
         p = a.next[p]
     return k
 
-/#/ The type of `self` in a method of class row `ci`: the class, applied to its own type
-/#/ parameters when it has some.
-fn self_type(t: &Tys, g: &Syms, ci: int) => int:
+# The type of `self` in a method of class row `ci`: the class, applied to its own type
+# parameters when it has some.
+def self_type(t: &Tys, g: &Syms, ci: int) -> int:
     let n = g.ty[ci]
     if n <= 0:
         return t.named(g.info[ci])
@@ -157,11 +157,11 @@ fn self_type(t: &Tys, g: &Syms, ci: int) => int:
         t.push_arg(t.param_ty(i))
     return t.intern(int(Ty.Named), g.info[ci], 0, n, start)
 
-fn declare_class(t: &Tys, g: &Syms, rd: &Reader, a: &Ast, cl: int, m: int) => void:
+def declare_class(t: &Tys, g: &Syms, rd: &Reader, a: &Ast, cl: int, m: int) -> void:
     let ci = g.find_in_module(a, a.pa[cl], m)
     if ci < 0:
         return
-    /#/ the class row's `ty` is its number of type parameters
+    # the class row's `ty` is its number of type parameters
     g.ty[ci] = count_params(a, cl)
     let self_ty = self_type(t, g, ci)
     let mark = rd.bind_params(t, a, cl)
@@ -171,15 +171,15 @@ fn declare_class(t: &Tys, g: &Syms, rd: &Reader, a: &Ast, cl: int, m: int) => vo
             let r = member_of(g, a, ci, a.tok[f], int(Sk.Field))
             if r >= 0:
                 g.ty[r] = rd.from_ref(t, a, a.pa[f])
-        elif a.kind[f] == int(Nk.Fn) && a.pa[f] >= 0:
+        elif a.kind[f] == int(Nk.Fn) and a.pa[f] >= 0:
             let r = member_of(g, a, ci, a.pa[f], int(Sk.Method))
             if r >= 0:
                 g.ty[r] = rd.fn_sig(t, a, f, self_ty)
         f = a.next[f]
     rd.sc.loc.truncate(mark)
 
-/#/ A variant is a value of the enum, or a function from its payload to the enum.
-fn declare_enum(t: &Tys, g: &Syms, rd: &Reader, a: &Ast, en: int, m: int) => void:
+# A variant is a value of the enum, or a function from its payload to the enum.
+def declare_enum(t: &Tys, g: &Syms, rd: &Reader, a: &Ast, en: int, m: int) -> void:
     let ei = g.find_in_module(a, a.pa[en], m)
     if ei < 0:
         return

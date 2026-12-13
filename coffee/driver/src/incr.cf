@@ -1,38 +1,38 @@
-/#/ Incremental builds: one object per source file, kept in a cache directory and reused while
-/#/ nothing it depends on changed.
-/#/
-/#/ The front end sees the whole program, but only the bodies of the files being rebuilt are checked
-/#/ (the others are declarations); the lowering, optimizing and machine code of a file are skipped
-/#/ when its object is current. A file's object is rebuilt when
-/#/   - its own tokens changed (comments and blank lines do not count), or
-/#/   - the interface of an item it can see changed: function headers, class fields and method
-/#/     headers, enums, aliases, module-level `let`s, and the whole of generic functions and classes.
-/#/     A file sees the items its tokens name and, transitively, the items their interfaces name
-/#/     (a value's type reaches it through the function that returned it); the file with `main` also
-/#/     sees every module-level `let`, which it initializes), or
-/#/   - the compiler, the `.cfc` text or the optimization level is another one.
-/#/ Names the compiler makes (glue, generic instances) carry a per-file suffix, so objects built at
-/#/ different times never define the same symbol. The optimizer works inside one file, but the small
-/#/ functions and methods (`small_fn`) of the files a file can see are lowered into it as well, for
-/#/ inlining only: their bodies are part of their interface, and their code stays in their own file.
+# Incremental builds: one object per source file, kept in a cache directory and reused while
+# nothing it depends on changed.
+#
+# The front end sees the whole program, but only the bodies of the files being rebuilt are checked
+# (the others are declarations); the lowering, optimizing and machine code of a file are skipped
+# when its object is current. A file's object is rebuilt when
+#   - its own tokens changed (comments and blank lines do not count), or
+#   - the interface of an item it can see changed: function headers, class fields and method
+#     headers, enums, aliases, module-level `let`s, and the whole of generic functions and classes.
+#     A file sees the items its tokens name and, transitively, the items their interfaces name
+#     (a value's type reaches it through the function that returned it); the file with `main` also
+#     sees every module-level `let`, which it initializes), or
+#   - the compiler, the `.cfc` text or the optimization level is another one.
+# Names the compiler makes (glue, generic instances) carry a per-file suffix, so objects built at
+# different times never define the same symbol. The optimizer works inside one file, but the small
+# functions and methods (`small_fn`) of the files a file can see are lowered into it as well, for
+# inlining only: their bodies are part of their interface, and their code stays in their own file.
 use system, fflush, fork, waitpid, _exit in libc of c
 
-/#/ Two 64-bit FNV lanes.
+# Two 64-bit FNV lanes.
 class Hash:
     a: int
     b: int
 
-    fn add(self, c: int) => void:
+    def add(self, c: int) -> void:
         self.a = wrapping_mul(self.a ^ c, 1099511628211)
         self.b = wrapping_mul(self.b ^ (c + 977), 6364136223846793005)
 
-    fn add_txt(self, t: &Txt) => void:
+    def add_txt(self, t: &Txt) -> void:
         for i in 0..t.n:
             self.add(t.b[i])
         self.add(256)
 
-    /#/ The 32 hex digits.
-    fn hex(self) => Txt:
+    # The 32 hex digits.
+    def hex(self) -> Txt:
         let r = new_txt()
         for lane in 0..2:
             let v = self.a
@@ -48,30 +48,30 @@ class Hash:
                 i -= 1
         return r
 
-fn new_hash() => Hash:
+def new_hash() -> Hash:
     return Hash { a: 1469598103934665603, b: 7046029254386353131 }
 
-/#/ Adds the tokens `lo` up to `hi` of `a`: kind and spelling, so spaces and comments do not count.
-fn hash_tokens(h: &Hash, a: &Ast, lo: int, hi: int) => void:
+# Adds the tokens `lo` up to `hi` of `a`: kind and spelling, so spaces and comments do not count.
+def hash_tokens(h: &Hash, a: &Ast, lo: int, hi: int) -> void:
     for q in lo..hi:
         h.add(a.toks.kind[q])
         for k in a.toks.start[q]..a.toks.end[q]:
             h.add(a.byte_at(k))
         h.add(257)
 
-/#/ A hash that also remembers the identifier tokens it went over.
+# A hash that also remembers the identifier tokens it went over.
 class Walk:
     a: int
     b: int
     ids: buf<int>
     n: int
 
-fn new_walk() => Walk:
+def new_walk() -> Walk:
     let h = new_hash()
     return Walk { a: h.a, b: h.b, ids: new_buf(int, 16), n: 0 }
 
-/#/ Adds the tokens `lo` up to `hi` of `a` (kind and spelling), and notes the identifiers.
-fn walk_tokens(w: &Walk, a: &Ast, lo: int, hi: int) => void:
+# Adds the tokens `lo` up to `hi` of `a` (kind and spelling), and notes the identifiers.
+def walk_tokens(w: &Walk, a: &Ast, lo: int, hi: int) -> void:
     let h = Hash { a: w.a, b: w.b }
     for q in lo..hi:
         h.add(a.toks.kind[q])
@@ -86,36 +86,36 @@ fn walk_tokens(w: &Walk, a: &Ast, lo: int, hi: int) => void:
     w.a = h.a
     w.b = h.b
 
-/#/ A function (or method) small enough that other files get its body to inline: not generic, not
-/#/ `main`, at most 60 tokens, and with no function inside it.
-fn small_fn(a: &Ast, f: int) => bool:
-    if a.kind[f] != int(Nk.Fn) || a.pc[f] < 0 || type_param_count(a, f) != 0:
-        return false
-    if a.pa[f] >= 0 && tok_is(a, a.pa[f], "main"):
-        return false
+# A function (or method) small enough that other files get its body to inline: not generic, not
+# `main`, at most 60 tokens, and with no function inside it.
+def small_fn(a: &Ast, f: int) -> bool:
+    if a.kind[f] != int(Nk.Fn) or a.pc[f] < 0 or type_param_count(a, f) != 0:
+        return False
+    if a.pa[f] >= 0 and tok_is(a, a.pa[f], "main"):
+        return False
     if a.end[f] - a.tok[f] > 60:
-        return false
+        return False
     for q in a.tok[f] + 1..a.end[f]:
-        if a.toks.kind[q] == int(Tk.KwFn):
-            return false
-    return true
+        if a.toks.kind[q] == int(Tk.KwDef):
+            return False
+    return True
 
-/#/ Adds what other files may depend on in the top-level item `n`: a function's header, a class's
-/#/ fields and method headers, the bodies of the small functions and methods, and the whole of a
-/#/ generic function or class and of everything else.
-fn walk_interface(w: &Walk, a: &Ast, n: int) => void:
+# Adds what other files may depend on in the top-level item `n`: a function's header, a class's
+# fields and method headers, the bodies of the small functions and methods, and the whole of a
+# generic function or class and of everything else.
+def walk_interface(w: &Walk, a: &Ast, n: int) -> void:
     let k = a.kind[n]
     let lo = a.tok[n]
     let hi = a.end[n]
     if k == int(Nk.Fn):
-        if type_param_count(a, n) == 0 && a.pc[n] >= 0 && !small_fn(a, n):
+        if type_param_count(a, n) == 0 and a.pc[n] >= 0 and not small_fn(a, n):
             hi = a.tok[a.pc[n]]
         walk_tokens(w, a, lo, hi)
-    elif k == int(Nk.Class) && type_param_count(a, n) == 0:
+    elif k == int(Nk.Class) and type_param_count(a, n) == 0:
         let q = lo
         let m = a.child[n]
         while q < hi:
-            while m >= 0 && !(a.kind[m] == int(Nk.Fn) && a.pc[m] >= 0 && a.tok[a.pc[m]] >= q && !small_fn(a, m)):
+            while m >= 0 and not (a.kind[m] == int(Nk.Fn) and a.pc[m] >= 0 and a.tok[a.pc[m]] >= q and not small_fn(a, m)):
                 m = a.next[m]
             let stop = hi
             if m >= 0:
@@ -129,35 +129,35 @@ fn walk_interface(w: &Walk, a: &Ast, n: int) => void:
     else:
         walk_tokens(w, a, lo, hi)
 
-/#/ The number of the file a top-level node is from, going by the line of its first token.
-fn node_unit(fl: &Flat, a: &Ast, n: int, runtime: int) => int:
+# The number of the file a top-level node is from, going by the line of its first token.
+def node_unit(fl: &Flat, a: &Ast, n: int, runtime: int) -> int:
     let line = a.toks.line[a.tok[n]]
     if line - 1 >= fl.lines:
         return runtime
     return fl.unit_of_line(line)
 
-/#/ The hash of the file the compiler runs from, so a new compiler rebuilds everything.
-fn compiler_hash() => Txt:
+# The hash of the file the compiler runs from, so a new compiler rebuilds everything.
+def compiler_hash() -> Txt:
     let p = txt_of("/proc/self/exe")
     let t = read_file(&p)
     let h = new_hash()
     h.add_txt(&t)
     return h.hex()
 
-/#/ The cache name of file `u`: its base name and a hash of its whole path.
-fn object_name(fl: &Flat, u: int) => Txt:
+# The cache name of file `u`: its base name and a hash of its whole path.
+def object_name(fl: &Flat, u: int) -> Txt:
     let path = fl.unit_name(u)
     let lo = 0
     for i in 0..path.n:
         if path.b[i] == 47:
             lo = i + 1
     let hi = path.n
-    if hi - lo > 3 && path.b[hi - 3] == 46 && path.b[hi - 2] == 99 && path.b[hi - 1] == 102:
+    if hi - lo > 3 and path.b[hi - 3] == 46 and path.b[hi - 2] == 99 and path.b[hi - 1] == 102:
         hi = hi - 3
     let r = new_txt()
     for i in lo..hi:
         let c = path.b[i]
-        if (c >= 48 && c <= 57) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95:
+        if (c >= 48 and c <= 57) or (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95:
             r.put_byte(c)
         else:
             r.put_byte(95)
@@ -169,25 +169,25 @@ fn object_name(fl: &Flat, u: int) => Txt:
         r.put_byte(x.b[i])
     return r
 
-fn cache_path(dir: &Txt, name: &Txt, ext: &str) => Txt:
+def cache_path(dir: &Txt, name: &Txt, ext: &str) -> Txt:
     let p = copy_txt(dir)
     p.put_byte(47)
     p.put_all(name)
     p.put(ext)
     return p
 
-/#/ The key stored for a file whose object is current: the same text as `want`?
-fn key_current(dir: &Txt, name: &Txt, want: &Txt) => bool:
+# The key stored for a file whose object is current: the same text as `want`?
+def key_current(dir: &Txt, name: &Txt, want: &Txt) -> bool:
     let kp = cache_path(dir, name, ".key")
     let have = read_file(&kp)
-    if have.n < 0 || !have.same(want):
-        return false
+    if have.n < 0 or not have.same(want):
+        return False
     let op = cache_path(dir, name, ".o")
     let o = read_file(&op)
     return o.n > 0
 
-/#/ The hash of the tokens of each file, one line of 32 hex digits each.
-fn unit_bodies(fl: &Flat, a: &Ast, n: int) => Txt:
+# The hash of the tokens of each file, one line of 32 hex digits each.
+def unit_bodies(fl: &Flat, a: &Ast, n: int) -> Txt:
     let ha: buf<int> = new_buf(int, n + 1)
     let hb: buf<int> = new_buf(int, n + 1)
     for u in 0..n:
@@ -209,39 +209,39 @@ fn unit_bodies(fl: &Flat, a: &Ast, n: int) => Txt:
         out.put_byte(10)
     return out
 
-/#/ The named top-level items, each with the hash of its interface and the items its interface
-/#/ names. A file's key holds the interfaces of the items its tokens name, and of the items those
-/#/ name in turn, so a change reaches only the files that can see it.
+# The named top-level items, each with the hash of its interface and the items its interface
+# names. A file's key holds the interfaces of the items its tokens name, and of the items those
+# name in turn, so a change reaches only the files that can see it.
 class Items:
     count: int
     node: buf<int>
     unit: buf<int>
     ia: buf<int>
     ib: buf<int>
-    /#/ the items named by item i are m_list[m_at[i] .. m_at[i + 1])
+    # the items named by item i are m_list[m_at[i] .. m_at[i + 1])
     m_at: buf<int>
     m_list: buf<int>
-    /#/ name table: open addressing, item + 1
+    # name table: open addressing, item + 1
     ht: buf<int>
-    /#/ the hash of the C imports, which every file sees
+    # the hash of the C imports, which every file sees
     cimp_a: int
     cimp_b: int
 
-/#/ The name of top-level node `n` as a token, -1 for an item with no name.
-fn item_name(a: &Ast, n: int) => int:
+# The name of top-level node `n` as a token, -1 for an item with no name.
+def item_name(a: &Ast, n: int) -> int:
     let k = a.kind[n]
-    if k == int(Nk.Fn) || k == int(Nk.Class) || k == int(Nk.Enum) || k == int(Nk.Let) || k == int(Nk.TypeAlias):
+    if k == int(Nk.Fn) or k == int(Nk.Class) or k == int(Nk.Enum) or k == int(Nk.Let) or k == int(Nk.TypeAlias):
         return a.pa[n]
     return 0 - 1
 
-fn ident_hash(a: &Ast, tok: int) => int:
+def ident_hash(a: &Ast, tok: int) -> int:
     let h = 5381
     for k in a.toks.start[tok]..a.toks.end[tok]:
         h = (h * 33 + a.byte_at(k)) & 1073741823
     return h
 
-/#/ Calls nothing: fills `out` (cleared first) with the items named like token `tok`.
-fn items_named(it: &Items, a: &Ast, tok: int, out: &buf<int>) => int:
+# Calls nothing: fills `out` (cleared first) with the items named like token `tok`.
+def items_named(it: &Items, a: &Ast, tok: int, out: &buf<int>) -> int:
     let mask = len(it.ht) - 1
     let i = ident_hash(a, tok) & mask
     let n = 0
@@ -254,7 +254,7 @@ fn items_named(it: &Items, a: &Ast, tok: int, out: &buf<int>) => int:
         i = (i + 1) & mask
     return n
 
-fn build_items(fl: &Flat, a: &Ast, n: int) => Items:
+def build_items(fl: &Flat, a: &Ast, n: int) -> Items:
     let cap = 16
     let top = a.child[a.root]
     let named = 0
@@ -269,7 +269,7 @@ fn build_items(fl: &Flat, a: &Ast, n: int) => Items:
     let cimp = new_walk()
     while top >= 0:
         let u = node_unit(fl, a, top, n)
-        if item_name(a, top) >= 0 && u < n:
+        if item_name(a, top) >= 0 and u < n:
             it.node[it.count] = top
             it.unit[it.count] = u
             let mask = cap - 1
@@ -278,12 +278,12 @@ fn build_items(fl: &Flat, a: &Ast, n: int) => Items:
                 i = (i + 1) & mask
             it.ht[i] = it.count + 1
             it.count = it.count + 1
-        elif a.kind[top] == int(Nk.Use) && a.pc[top] == 1:
+        elif a.kind[top] == int(Nk.Use) and a.pc[top] == 1:
             walk_tokens(&cimp, a, a.tok[top], a.end[top])
         top = a.next[top]
     it.cimp_a = cimp.a
     it.cimp_b = cimp.b
-    /#/ interfaces and the names in them
+    # interfaces and the names in them
     let found: buf<int> = new_buf(int, 64)
     let nm = 0
     for x in 0..it.count:
@@ -302,19 +302,19 @@ fn build_items(fl: &Flat, a: &Ast, n: int) => Items:
     it.m_at[it.count] = nm
     return it
 
-/#/ The keys of the files, and for each file the nodes whose small functions it gets to inline.
+# The keys of the files, and for each file the nodes whose small functions it gets to inline.
 class Keys:
     text: Txt
-    /#/ the nodes of file u are ext_nodes[ext_at[u] .. ext_at[u + 1])
+    # the nodes of file u are ext_nodes[ext_at[u] .. ext_at[u + 1])
     ext_at: buf<int>
     ext_nodes: buf<int>
 
-/#/ The key of each file, one line of 32 hex digits each: the compiler, the level, the `.cfc` text,
-/#/ the C imports, the file's own tokens (`bodies`), and the interfaces of the items it can see.
-/#/ The file with `main` also runs every module-level `let`, so it sees them all.
-fn unit_keys(fl: &Flat, a: &Ast, n: int, ch: &Txt, opt: int, cfc: &str, bodies: &Txt) => Keys:
+# The key of each file, one line of 32 hex digits each: the compiler, the level, the `.cfc` text,
+# the C imports, the file's own tokens (`bodies`), and the interfaces of the items it can see.
+# The file with `main` also runs every module-level `let`, so it sees them all.
+def unit_keys(fl: &Flat, a: &Ast, n: int, ch: &Txt, opt: int, cfc: &str, bodies: &Txt) -> Keys:
     let it = build_items(fl, a, n)
-    /#/ the identifier tokens of each file
+    # the identifier tokens of each file
     let tu: buf<int> = new_buf(int, a.toks.count + 1)
     let cnt: buf<int> = new_buf(int, n + 2)
     for q in 0..a.toks.count:
@@ -322,19 +322,19 @@ fn unit_keys(fl: &Flat, a: &Ast, n: int, ch: &Txt, opt: int, cfc: &str, bodies: 
         let line = a.toks.line[q]
         if line - 1 < fl.lines:
             tu[q] = fl.unit_of_line(line)
-        if a.toks.kind[q] == int(Tk.Ident) && tu[q] < n:
+        if a.toks.kind[q] == int(Tk.Ident) and tu[q] < n:
             cnt[tu[q] + 1] = cnt[tu[q] + 1] + 1
     for u in 0..n + 1:
         cnt[u + 1] = cnt[u + 1] + cnt[u]
     let at: buf<int> = new_buf(int, n + 1)
     let toks: buf<int> = new_buf(int, cnt[n] + 1)
     for q in 0..a.toks.count:
-        if a.toks.kind[q] == int(Tk.Ident) && tu[q] < n:
+        if a.toks.kind[q] == int(Tk.Ident) and tu[q] < n:
             toks[cnt[tu[q]] + at[tu[q]]] = q
             at[tu[q]] = at[tu[q]] + 1
     let has_main: buf<int> = new_buf(int, n + 1)
     for x in 0..it.count:
-        if a.kind[it.node[x]] == int(Nk.Fn) && tok_is(a, item_name(a, it.node[x]), "main"):
+        if a.kind[it.node[x]] == int(Nk.Fn) and tok_is(a, item_name(a, it.node[x]), "main"):
             has_main[it.unit[x]] = 1
     let mark: buf<int> = new_buf(int, it.count + 1)
     let stack: buf<int> = new_buf(int, it.count + 1)
@@ -349,7 +349,7 @@ fn unit_keys(fl: &Flat, a: &Ast, n: int, ch: &Txt, opt: int, cfc: &str, bodies: 
         ext_at[u] = ne
         if has_main[u] == 1:
             for x in 0..it.count:
-                if it.unit[x] != u && a.kind[it.node[x]] == int(Nk.Let):
+                if it.unit[x] != u and a.kind[it.node[x]] == int(Nk.Let):
                     mark[x] = u + 1
                     stack[sp] = x
                     sp = sp + 1
@@ -357,7 +357,7 @@ fn unit_keys(fl: &Flat, a: &Ast, n: int, ch: &Txt, opt: int, cfc: &str, bodies: 
             let c = items_named(&it, a, toks[j], &found)
             for f in 0..c:
                 let x = found[f]
-                if it.unit[x] != u && mark[x] != u + 1:
+                if it.unit[x] != u and mark[x] != u + 1:
                     mark[x] = u + 1
                     stack[sp] = x
                     sp = sp + 1
@@ -366,7 +366,7 @@ fn unit_keys(fl: &Flat, a: &Ast, n: int, ch: &Txt, opt: int, cfc: &str, bodies: 
             let x = stack[sp]
             for j in it.m_at[x]..it.m_at[x + 1]:
                 let y = it.m_list[j]
-                if it.unit[y] != u && mark[y] != u + 1:
+                if it.unit[y] != u and mark[y] != u + 1:
                     mark[y] = u + 1
                     stack[sp] = y
                     sp = sp + 1
@@ -382,7 +382,7 @@ fn unit_keys(fl: &Flat, a: &Ast, n: int, ch: &Txt, opt: int, cfc: &str, bodies: 
                 k.add(it.ia[x])
                 k.add(it.ib[x])
                 let kd = a.kind[it.node[x]]
-                if kd == int(Nk.Class) || (kd == int(Nk.Fn) && small_fn(a, it.node[x])):
+                if kd == int(Nk.Class) or (kd == int(Nk.Fn) and small_fn(a, it.node[x])):
                     if ne >= len(ext_nodes):
                         ext_nodes = buf_resize(ext_nodes, ne * 2)
                     ext_nodes[ne] = it.node[x]
@@ -392,23 +392,23 @@ fn unit_keys(fl: &Flat, a: &Ast, n: int, ch: &Txt, opt: int, cfc: &str, bodies: 
     ext_at[n] = ne
     return Keys { text: keys, ext_at: ext_at, ext_nodes: ext_nodes }
 
-/#/ Does the program define the number-printing runtime itself (the runtime's own tests do)?
-fn defines_runtime(a: &Ast) => bool:
+# Does the program define the number-printing runtime itself (the runtime's own tests do)?
+def defines_runtime(a: &Ast) -> bool:
     let it = a.child[a.root]
     while it >= 0:
-        if a.kind[it] == int(Nk.Fn) && a.pa[it] >= 0 && tok_is(a, a.pa[it], "__cf_fmt_int"):
-            return true
+        if a.kind[it] == int(Nk.Fn) and a.pa[it] >= 0 and tok_is(a, a.pa[it], "__cf_fmt_int"):
+            return True
         it = a.next[it]
-    return false
+    return False
 
-/#/ Builds the object of unit `u` into `dir`, with the key `kt`. False when the unit has findings.
-fn compile_unit(prep: &Prep, t: &Tys, g: &Syms, opt: int, u: int, unit: &buf<int>, name: &Txt, kt: &Txt, dir: &Txt, kk: &Keys) => bool:
-    /#/ the names the compiler makes end in the object's own name, so objects built at different
-    /#/ times (and numbers of files) never define the same symbol
+# Builds the object of unit `u` into `dir`, with the key `kt`. False when the unit has findings.
+def compile_unit(prep: &Prep, t: &Tys, g: &Syms, opt: int, u: int, unit: &buf<int>, name: &Txt, kt: &Txt, dir: &Txt, kk: &Keys) -> bool:
+    # the names the compiler makes end in the object's own name, so objects built at different
+    # times (and numbers of files) never define the same symbol
     let tag = txt_of("_u_")
     tag.put_all(name)
     let ts = txt_str(&tag)
-    /#/ the small functions of the files this one can see, for inlining
+    # the small functions of the files this one can see, for inlining
     let ext: buf<int> = new_buf(int, prep.a.count + 1)
     for j in kk.ext_at[u]..kk.ext_at[u + 1]:
         let x = kk.ext_nodes[j]
@@ -423,14 +423,14 @@ fn compile_unit(prep: &Prep, t: &Tys, g: &Syms, opt: int, u: int, unit: &buf<int
     let t0 = now_ms()
     let lw = lower_prepared(prep, t, g, opt, u, unit, &ts, &ext)
     if lw.bad > 0:
-        return false
+        return False
     let t1 = now_ms()
     lw.generate()
     lw.emit_glue(t, g)
     let t2 = now_ms()
-    if lw.ver_err > 0 || lw.mc_err > 0:
+    if lw.ver_err > 0 or lw.mc_err > 0:
         say(f"incremental: {lw.ver_err + lw.mc_err} functions with findings in {txt_str(name)}\n")
-        return false
+        return False
     let obj = lw.object()
     write_file(&cache_path(dir, name, ".o"), &obj)
     write_file(&cache_path(dir, name, ".key"), kt)
@@ -439,10 +439,10 @@ fn compile_unit(prep: &Prep, t: &Tys, g: &Syms, opt: int, u: int, unit: &buf<int
     else:
         write_file(&cache_path(dir, name, ".rt"), &txt_of("0"))
     unit_times(t1 - t0, t2 - t1, now_ms() - t2)
-    return true
+    return True
 
-/#/ The number of processors that are on, from /sys; 1 when unknown.
-fn online_cpus() => int:
+# The number of processors that are on, from /sys; 1 when unknown.
+def online_cpus() -> int:
     let t = read_file(&txt_of("/sys/devices/system/cpu/online"))
     if t.n <= 0:
         return 1
@@ -453,15 +453,15 @@ fn online_cpus() => int:
         let c = 44
         if i < t.n:
             c = t.b[i]
-        if c >= 48 && c <= 57:
+        if c >= 48 and c <= 57:
             cur = cur * 10 + c - 48
         elif c == 45:
             lo = cur
             cur = 0
-        elif c == 44 || c == 10:
+        elif c == 44 or c == 10:
             if lo >= 0:
                 total = total + cur - lo + 1
-            elif i > 0 && t.b[i - 1] != 44:
+            elif i > 0 and t.b[i - 1] != 44:
                 total = total + 1
             lo = 0 - 1
             cur = 0
@@ -469,8 +469,8 @@ fn online_cpus() => int:
         return 1
     return total
 
-/#/ Builds the program in `fl` into `dir`, linking `out`. Returns 0 when it worked.
-fn build_incremental(fl: &Flat, a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: int, static_link: bool, auto_static: bool, debug: bool) => int:
+# Builds the program in `fl` into `dir`, linking `out`. Returns 0 when it worked.
+def build_incremental(fl: &Flat, a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: int, static_link: bool, auto_static: bool, debug: bool) -> int:
     system(txt_str(&mkdir_cmd(dir)))
     if a0.err_count > 0:
         say(f"front end: {a0.err_count} parse errors\n")
@@ -480,7 +480,7 @@ fn build_incremental(fl: &Flat, a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: i
     let defines = defines_runtime(&a0)
     let ch = compiler_hash()
     if debug:
-        /#/ objects with line tables are not the objects without
+        # objects with line tables are not the objects without
         ch.put("-g")
     let cfc = fl.cfc_str()
     let n = fl.nunit
@@ -498,15 +498,15 @@ fn build_incremental(fl: &Flat, a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: i
     if have_state:
         for i in 0..32:
             if state.b[i] != want_state.b[i]:
-                have_state = false
-    /#/ the stale files: those whose object is missing or built from other tokens or interfaces
+                have_state = False
+    # the stale files: those whose object is missing or built from other tokens or interfaces
     let stale: buf<int> = new_buf(int, n + 1)
     let todo: buf<int> = new_buf(int, n + 1)
     let ntodo = 0
     let names: buf<Txt> = new_buf(Txt, n + 1)
     for u in 0..n:
         let name = object_name(fl, u)
-        if !key_current(dir, &name, &slice(&keys, u * 33, u * 33 + 32)):
+        if not key_current(dir, &name, &slice(&keys, u * 33, u * 33 + 32)):
             stale[u] = 1
             todo[ntodo] = u
             ntodo = ntodo + 1
@@ -515,29 +515,29 @@ fn build_incremental(fl: &Flat, a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: i
     let reused = n - ntodo
     let objs = new_txt()
     let plain = new_txt()
-    if ntodo > 0 || !have_state:
+    if ntodo > 0 or not have_state:
         let t = new_tys()
         let g = new_globals()
-        /#/ the file of each top-level item; the bodies of the files that are not stale are not
-        /#/ checked again (they were when their objects were built, and their interfaces and
-        /#/ tokens are the same), so they become declarations
+        # the file of each top-level item; the bodies of the files that are not stale are not
+        # checked again (they were when their objects were built, and their interfaces and
+        # tokens are the same), so they become declarations
         let unit: buf<int> = new_buf(int, a0.count + 1)
         let top = a0.child[a0.root]
         while top >= 0:
             let u = node_unit(fl, &a0, top, n)
             unit[top] = u
-            if u < n && stale[u] == 0:
-                if a0.kind[top] == int(Nk.Fn) && type_param_count(&a0, top) == 0:
-                    if !small_fn(&a0, top):
+            if u < n and stale[u] == 0:
+                if a0.kind[top] == int(Nk.Fn) and type_param_count(&a0, top) == 0:
+                    if not small_fn(&a0, top):
                         a0.pc[top] = 0 - 1
-                elif a0.kind[top] == int(Nk.Class) && type_param_count(&a0, top) == 0:
+                elif a0.kind[top] == int(Nk.Class) and type_param_count(&a0, top) == 0:
                     let c = a0.child[top]
                     while c >= 0:
-                        if a0.kind[c] == int(Nk.Fn) && !small_fn(&a0, c):
+                        if a0.kind[c] == int(Nk.Fn) and not small_fn(&a0, c):
                             a0.pc[c] = 0 - 1
                         c = a0.next[c]
             top = a0.next[top]
-        /#/ the work of each unit, by the tokens of its items
+        # the work of each unit, by the tokens of its items
         let cost: buf<int> = new_buf(int, n + 1)
         let t2 = a0.child[a0.root]
         while t2 >= 0:
@@ -546,7 +546,7 @@ fn build_incremental(fl: &Flat, a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: i
                 cost[tu] = cost[tu] + a0.end[t2] - a0.tok[t2] + 1
             t2 = a0.next[t2]
         let prep = prepare_ast(a0, cfc, &t, &g)
-        if !prep.ok:
+        if not prep.ok:
             return 1
         phase("front end")
         let workers = jobs
@@ -555,18 +555,18 @@ fn build_incremental(fl: &Flat, a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: i
         if workers <= 1:
             for i in 0..ntodo:
                 let u = todo[i]
-                if !compile_unit(&prep, &t, &g, opt, u, &unit, &names[u], &slice(&keys, u * 33, u * 33 + 32), dir, &kk):
+                if not compile_unit(&prep, &t, &g, opt, u, &unit, &names[u], &slice(&keys, u * 33, u * 33 + 32), dir, &kk):
                     return 1
             unit_phases()
         else:
-            /#/ each worker is a copy of this process (the front end's result is shared, not redone)
-            /#/ that builds every `workers`-th stale unit
+            # each worker is a copy of this process (the front end's result is shared, not redone)
+            # that builds every `workers`-th stale unit
             fflush(0)
-            /#/ the biggest units go first, each to the worker with the least work so far
+            # the biggest units go first, each to the worker with the least work so far
             for i in 1..ntodo:
                 let v = todo[i]
                 let j = i
-                while j > 0 && cost[todo[j - 1]] < cost[v]:
+                while j > 0 and cost[todo[j - 1]] < cost[v]:
                     todo[j] = todo[j - 1]
                     j = j - 1
                 todo[j] = v
@@ -583,9 +583,9 @@ fn build_incremental(fl: &Flat, a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: i
             for w in 0..workers:
                 let pid = fork()
                 if pid == 0:
-                    let ok = true
+                    let ok = True
                     let i = 0
-                    while i < ntodo && ok:
+                    while i < ntodo and ok:
                         if owner[i] == w:
                             let u = todo[i]
                             ok = compile_unit(&prep, &t, &g, opt, u, &unit, &names[u], &slice(&keys, u * 33, u * 33 + 32), dir, &kk)
@@ -595,21 +595,21 @@ fn build_incremental(fl: &Flat, a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: i
                         _exit(0)
                     _exit(1)
                 pids[w] = pid
-            let failed = false
+            let failed = False
             for w in 0..workers:
                 let sb: buf<int> = new_buf(int, 2)
                 sb[0] = 0
-                if pids[w] < 0 || waitpid(pids[w], buf_ptr(sb), 0) < 0 || sb[0] != 0:
-                    failed = true
+                if pids[w] < 0 or waitpid(pids[w], buf_ptr(sb), 0) < 0 or sb[0] != 0:
+                    failed = True
             if failed:
                 return 1
             phase("units")
         write_file(&state_path, &want_state)
-    /#/ the runtime objects below carry no line table
-    set_diag_source(false)
+    # the runtime objects below carry no line table
+    set_diag_source(False)
     no_lines()
-    /#/ the objects, and the number-printing runtime when some file calls it and none defines it
-    let uses = false
+    # the objects, and the number-printing runtime when some file calls it and none defines it
+    let uses = False
     for u in 0..n:
         let name = clone names[u]
         objs.put(" '")
@@ -618,9 +618,9 @@ fn build_incremental(fl: &Flat, a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: i
         plain.put_all(&cache_path(dir, &name, ".o"))
         plain.put_byte(10)
         let fg = read_file(&cache_path(dir, &name, ".rt"))
-        if fg.n > 0 && fg.b[0] == 49:
-            uses = true
-    if uses && !defines:
+        if fg.n > 0 and fg.b[0] == 49:
+            uses = True
+    if uses and not defines:
         let rk = new_hash()
         rk.add_txt(&ch)
         rk.add(opt)
@@ -628,7 +628,7 @@ fn build_incremental(fl: &Flat, a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: i
         rk.add_txt(&txt_of(&rts))
         let kt = rk.hex()
         let rn = txt_of("runtime")
-        if !key_current(dir, &rn, &kt):
+        if not key_current(dir, &rn, &kt):
             let rb = bytes_of_str(&rts)
             let obj = build_text(rb, len(rts), opt, "")
             if obj.n == 0:
@@ -644,7 +644,7 @@ fn build_incremental(fl: &Flat, a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: i
         plain.put_all(&cache_path(dir, &rn, ".o"))
         plain.put_byte(10)
     if static_link:
-        /#/ the C library of rt/src/min.cf, as an object of its own
+        # the C library of rt/src/min.cf, as an object of its own
         let ms = min_rt_text()
         let mk = new_hash()
         mk.add_txt(&ch)
@@ -652,7 +652,7 @@ fn build_incremental(fl: &Flat, a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: i
         mk.add_txt(&txt_of(&ms))
         let mkt = mk.hex()
         let mn = txt_of("minrt")
-        if !key_current(dir, &mn, &mkt):
+        if not key_current(dir, &mn, &mkt):
             let mb = bytes_of_str(&ms)
             let mobj = build_text(mb, len(ms), opt, "")
             if mobj.n == 0:
@@ -661,7 +661,7 @@ fn build_incremental(fl: &Flat, a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: i
             write_file(&cache_path(dir, &mn, ".key"), &mkt)
         plain.put_all(&cache_path(dir, &mn, ".o"))
         plain.put_byte(10)
-    /#/ the objects and archives of the C libraries the program imports
+    # the objects and archives of the C libraries the program imports
     let extra = fl.static_objs()
     plain.put_all(&extra)
     say(f"incremental: {compiled} compiled, {reused} reused\n")
@@ -669,8 +669,8 @@ fn build_incremental(fl: &Flat, a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: i
     let flags = new_txt()
     fl.link_flags(&flags)
     let rc = link_objects(&plain, &objs, &flags, out, static_link, auto_static)
-    if rc == 0 && debug:
-        /#/ `cc` made this one: DWARF from the line tables of the objects and the symbols it kept
+    if rc == 0 and debug:
+        # `cc` made this one: DWARF from the line tables of the objects and the symbols it kept
         let dbg = new_txt()
         for u in 0..n:
             let ob = read_file(&cache_path(dir, &clone names[u], ".o"))
@@ -683,7 +683,7 @@ fn build_incremental(fl: &Flat, a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: i
     phase("link")
     return rc
 
-fn mkdir_cmd(dir: &Txt) => Txt:
+def mkdir_cmd(dir: &Txt) -> Txt:
     let c = txt_of("mkdir -p '")
     c.put_all(dir)
     c.put("'")

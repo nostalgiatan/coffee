@@ -2,27 +2,27 @@
 
 这篇教程带你从一个空目录开始,写一个会打印斐波那契数的程序,把它编译成可执行文件并运行,最后换一种方式生成机器码再运行一次。大约需要十分钟。
 
-开始之前,你需要一个能用的 `coffee2`。如果还没有,先按 [构建编译器](../how-to/build-the-compiler.md) 做出来,然后回到这里。你还需要 `clang`,编译器用它来链接。
+开始之前,你需要一个能用的 `coffee2`。如果还没有,先按 [构建编译器](../how-to/build-the-compiler.md) 做出来,然后回到这里。下面的手动链接步骤会用到系统的 `cc`。
 
 ## 1. 写程序
 
 新建一个目录,在里面创建 `hello.cf`:
 
-```
+```coffee
 use printf in libc of c
 
-fn fib(n: int) => int:
+def fib(n: int) -> int:
     if n < 2:
         return n
     return fib(n - 1) + fib(n - 2)
 
-fn main() => int:
+def main() -> int:
     for i in 0..10:
         printf("fib(%d) = %d\n", i, fib(i))
     return 0
 ```
 
-第一行从 C 的标准库里取 `printf`。Coffee 用缩进表示块,`main` 的返回值就是进程的退出码。
+第一行从 C 的标准库里取 `printf`。`def` 定义函数，`-> int` 指定返回类型。`0..10` 包含 0，不含 10。Coffee 用缩进表示块,`main` 的返回值就是进程的退出码。
 
 ## 2. 编译
 
@@ -42,21 +42,23 @@ coffee2 hello.cf -o hello
 
 ## 4. 看一眼编译器生成了什么
 
-默认情况下,编译器直接生成 x86-64 机器码。加上 `--emit-obj`,它停在目标文件这一步:
+编译器直接生成目标平台的机器码。加上 `--emit-obj`,它停在目标文件这一步:
 
 ```bash
 coffee2 hello.cf --emit-obj -o hello.o
 objdump -d hello.o | head -30
 ```
 
-看到的是每个函数的指令。链接这一步交给系统的 `cc`。
+看到的是每个函数的指令。接下来直接跳到第 5 节。
+
+下面保留的是第一代的 LLVM 输出命令。自举编译器不支持它。
 
 ```bash
 coffee2 hello.cf --emit-llvm -o hello.ll
 head hello.ll
 ```
 
-文件开头是一些 `declare` 行,后面是每个函数的定义。你不需要读懂它,只要知道前面的编译就是先生成这个文本,再交给 `clang`。
+第一代输出的文件开头是一些 `declare` 行，后面是每个函数的定义。
 
 ## 5. 自己链接
 
@@ -67,7 +69,7 @@ cc hello.o -o hello_again -lm
 ./hello_again
 ```
 
-输出和刚才一样。`coffee2` 自己也是这样调用 `cc` 的。
+输出和刚才一样。`coffee2` 也可以使用自带的链接器。
 
 ## 你完成了什么
 

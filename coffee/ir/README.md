@@ -24,12 +24,12 @@ in columns. See `DESIGN.md` for the design and the order of work.
   `for` over a range, `break`/`continue`/`return`, calls of functions and C functions; locals
   whose address is taken live in a slot; classes (literal, fields, methods, parents), `buf<T>`,
   arrays and `len`, with bounds checks; ownership: a flag variable per owning variable, moves
-  clear it, scope ends / `return` / `break` / `rm` and reassignment drop through it, temporaries
+  clear it, scope ends / `return` / `break` / `del` and reassignment drop through it, temporaries
   that were only borrowed are dropped at the end of the statement; `drop.N` / `clone.N` glue
   functions are generated per class type; enums (a bare tag, or a heap block with the tag and the
   payload of the live variant), `match` on enums and integers (arms tried in order, guards,
   payload names bound to copies), `for` over arrays, slices and `buf` of plain elements; `raise`
-  (with a listener: an `Error` is built, the listener called and its result returned after the
+  (with `@catch(handler)`: an `Error` is built, the listener called and its result returned after the
   scope is released; without: message to stderr, then exit 1); generics by instantiation: a call
   of a generic function or a method of a generic class asks for `name__<args>`, lowered once per
   set of type arguments
@@ -57,7 +57,7 @@ Not lowered yet (a function that uses one is reported as `bad`, not emitted): ne
 methods of their own and static functions of generic classes, `for` over owned elements, slices that own their elements.
 Arrays and tuples of resources are dropped and cloned element by element; an array lent to a `[T]`
 parameter is passed as `{ptr, len}` and stays with its owner (`tests/test_own_agg.cf`). `match` is a chain of tests, not a `switch`.
-Temporaries inside `&&`/`||` that were only borrowed are not released.
+Temporaries inside `and`/`or` that were only borrowed are not released.
 
 Dropping a long chain does not use a stack frame per node: the drop glue of an enum loops on its last field of the enum's own type, and the glue of a class loops through a `next: Option`-style enum that holds the class again (`tests/test_deep.cf`, a million nodes). Other shapes (a tree's left spine, longer cycles of types, `clone` of a long chain) still recurse.
 

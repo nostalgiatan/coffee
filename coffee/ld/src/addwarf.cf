@@ -1,32 +1,32 @@
-/#/ DWARF for an executable another linker made (`--dynamic`, where `cc` links): the sections are built
-/#/ from the line table the compiler kept in memory and the addresses and sizes in the executable's own
-/#/ symbol table, and appended to the file with the section header table moved to the end.
+# DWARF for an executable another linker made (`--dynamic`, where `cc` links): the sections are built
+# from the line table the compiler kept in memory and the addresses and sizes in the executable's own
+# symbol table, and appended to the file with the section header table moved to the end.
 use * in dwcore
 use * in txt
 
-fn ef_rd(t: &Txt, at: int, n: int) => int:
+def ef_rd(t: &Txt, at: int, n: int) -> int:
     let v = 0
     for k in 0..n:
         v = v | (t.b[at + k] << (8 * k))
     return v
 
-fn ef_wr(t: &Txt, at: int, n: int, v: int) => void:
+def ef_wr(t: &Txt, at: int, n: int, v: int) -> void:
     for k in 0..n:
         t.b[at + k] = (v >> (8 * k)) & 255
 
-fn ef_w(t: &Txt, n: int, v: int) => void:
+def ef_w(t: &Txt, n: int, v: int) -> void:
     for k in 0..n:
         t.put_byte((v >> (8 * k)) & 255)
 
-/#/ Is the NUL-ended text at `at` in `t` the same as the line `w`?
-fn ef_name_is(t: &Txt, at: int, w: &Txt) => bool:
+# Is the NUL-ended text at `at` in `t` the same as the line `w`?
+def ef_name_is(t: &Txt, at: int, w: &Txt) -> bool:
     for k in 0..w.n:
-        if at + k >= t.n || t.b[at + k] != w.b[k]:
-            return false
-    return at + w.n < t.n && t.b[at + w.n] == 0
+        if at + k >= t.n or t.b[at + k] != w.b[k]:
+            return False
+    return at + w.n < t.n and t.b[at + w.n] == 0
 
-/#/ The section number named `name` (-1 when there is none).
-fn ef_section(t: &Txt, name: &str) => int:
+# The section number named `name` (-1 when there is none).
+def ef_section(t: &Txt, name: &str) -> int:
     let shoff = ef_rd(t, 40, 8)
     let shnum = ef_rd(t, 60, 2)
     let shstr = ef_rd(t, 62, 2)
@@ -34,16 +34,16 @@ fn ef_section(t: &Txt, name: &str) => int:
     for s in 0..shnum:
         let nm = strtab + ef_rd(t, shoff + s * 64, 4)
         let k = 0
-        while k < len(name) && t.b[nm + k] == int(name[k]):
+        while k < len(name) and t.b[nm + k] == int(name[k]):
             k = k + 1
-        if k == len(name) && t.b[nm + k] == 0:
+        if k == len(name) and t.b[nm + k] == 0:
             return s
     return 0 - 1
 
-/#/ The bytes of the section `name` of the ELF file `t` (empty when it has none).
-fn elf_section_bytes(t: &Txt, name: &str) => Txt:
+# The bytes of the section `name` of the ELF file `t` (empty when it has none).
+def elf_section_bytes(t: &Txt, name: &str) -> Txt:
     let out = new_txt()
-    if t.n < 64 || t.b[0] != 127:
+    if t.n < 64 or t.b[0] != 127:
         return out
     let s = ef_section(t, name)
     if s < 0:
@@ -55,11 +55,11 @@ fn elf_section_bytes(t: &Txt, name: &str) => Txt:
         out.put_byte(t.b[off + k])
     return out
 
-/#/ `exe` with the debug sections for the line table `dbg`; empty when it cannot be done (not a 64-bit
-/#/ ELF, no symbol table, or it has debug sections already).
-fn add_dwarf(exe: &Txt, dbg: &Txt) => Txt:
+# `exe` with the debug sections for the line table `dbg`; empty when it cannot be done (not a 64-bit
+# ELF, no symbol table, or it has debug sections already).
+def add_dwarf(exe: &Txt, dbg: &Txt) -> Txt:
     let none = new_txt()
-    if exe.n < 64 || exe.b[0] != 127 || exe.b[4] != 2 || dbg.n == 0:
+    if exe.n < 64 or exe.b[0] != 127 or exe.b[4] != 2 or dbg.n == 0:
         return none
     if ef_section(exe, ".debug_info") >= 0:
         return none
@@ -73,14 +73,14 @@ fn add_dwarf(exe: &Txt, dbg: &Txt) => Txt:
     let sy_size = ef_rd(exe, shoff + sym * 64 + 32, 8)
     let sy_str = ef_rd(exe, shoff + ef_rd(exe, shoff + sym * 64 + 40, 4) * 64 + 24, 8)
     let nsym = sy_size // 24
-    /#/ the functions of the table, by the symbols
+    # the functions of the table, by the symbols
     let ta = new_dw_list()
     let ts = new_dw_list()
     let start = 0
     for i in 0..dbg.n + 1:
-        if i < dbg.n && dbg.b[i] != 10:
+        if i < dbg.n and dbg.b[i] != 10:
             continue
-        if i > start + 2 && dbg.b[start] == int('F') && dbg.b[start + 1] == 32:
+        if i > start + 2 and dbg.b[start] == int('F') and dbg.b[start + 1] == 32:
             let w = new_txt()
             for k in start + 2..i:
                 w.put_byte(dbg.b[k])
@@ -88,7 +88,7 @@ fn add_dwarf(exe: &Txt, dbg: &Txt) => Txt:
             let size = 0
             for q in 0..nsym:
                 let e = sy_off + q * 24
-                if (ef_rd(exe, e + 4, 1) & 15) == 2 && ef_name_is(exe, sy_str + ef_rd(exe, e, 4), &w):
+                if (ef_rd(exe, e + 4, 1) & 15) == 2 and ef_name_is(exe, sy_str + ef_rd(exe, e, 4), &w):
                     addr = ef_rd(exe, e + 8, 8)
                     size = ef_rd(exe, e + 16, 8)
             dw_push(&ta, addr)
@@ -98,7 +98,7 @@ fn add_dwarf(exe: &Txt, dbg: &Txt) => Txt:
     let din = new_txt()
     let dli = new_txt()
     let dfr = new_txt()
-    if !build_dwarf_core(dbg, &ta, &ts, &dab, &din, &dli, &dfr):
+    if not build_dwarf_core(dbg, &ta, &ts, &dab, &din, &dli, &dfr):
         return none
     let out = new_txt()
     out.put_all(exe)
@@ -112,7 +112,7 @@ fn add_dwarf(exe: &Txt, dbg: &Txt) => Txt:
     out.put_all(&dli)
     let o_dfr = out.n
     out.put_all(&dfr)
-    /#/ the section names: the old ones, then ours
+    # the section names: the old ones, then ours
     let old_str = ef_rd(exe, shoff + shstr * 64 + 24, 8)
     let old_len = ef_rd(exe, shoff + shstr * 64 + 32, 8)
     while out.n % 8 != 0:
@@ -138,7 +138,7 @@ fn add_dwarf(exe: &Txt, dbg: &Txt) => Txt:
     let new_sh = out.n
     for k in 0..shnum * 64:
         out.put_byte(exe.b[shoff + k])
-    /#/ the string table section now lives at the end
+    # the string table section now lives at the end
     ef_wr(&out, new_sh + shstr * 64 + 24, 8, o_str)
     ef_wr(&out, new_sh + shstr * 64 + 32, 8, str_len)
     for q in 0..4:
