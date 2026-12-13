@@ -64,7 +64,7 @@ def main() -> int:
 
 `Json.parse<Config>(text)` 由 `coffee2` 驱动生成解码函数。只需导入 `Json`，也可用 `from std.json import Json as Codec` 后调用 `Codec.parse<Config>(text)`。指定一个显式目标类型和一个文本实参。实参只求值一次，字段按声明顺序读取，失败时抛出读取器的原始 `Error`。
 
-- 支持有字段的顶层普通类、具体泛型类和数组作为根、字段或数组元素。字段和元素还可为 `str`、`int`、`float` 或 `bool`。例如 `Json.parse<buf<Endpoint>>(text)?` 读取端点列表，`Json.parse<[int; 2]>(text)?` 要求恰好两个整数。定长数组长度限 1 至 1024 的整数字面量。借用切片 `[T]` 不能持有结果。
+- 支持有字段的顶层普通类、具体泛型类和数组作为根、字段或数组元素。字段和元素还可为 `str`、`int`、`float` 或 `bool`。例如 `Json.parse<buf<Endpoint>>(text)?` 读取端点列表，`Json.parse<[int; 2]>(text)?` 要求恰好两个整数。定长数组长度须为正十进制整数字面量，长度和存储字节数须能用有符号 64 位整数表示。借用切片 `[T]` 不能持有结果。
 - 递归模型的每个环都须经过变长数组。例如 `Tree<T>` 的 `children: buf<Tree<T>>` 用 `[]` 表示叶子。必填对象或定长数组单独形成的环、无限增长的泛型实例化均被拒绝。不能解码空类、带析构方法的类、继承、接口、紧凑类、引用、枚举、用户类型别名或定宽数值。
 - 读取单个字段可从 `std.json` 导入 `json_field_str`、`json_field_int`、`json_field_float`、`json_field_bool`、`json_field_object` 或 `json_field_array`。它们借用文本和键，只查询直接成员。容器读取器返回独立的 JSON 原文。用 `let items = json_array(&text, -1)?` 建立数组索引，再用 `items.item_str(0)?` 等方法按下标读取。
 - 每次查询都校验整个对象，读取长度为 N 的对象的 K 个字段需 O(K × N) 时间。所需字段必须存在且唯一，不能为 `null`。额外字段只校验语法，允许数组和 `null`。容器深度上限为 128，根对象计为第 1 层。

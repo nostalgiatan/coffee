@@ -3,12 +3,20 @@
 from files import *
 from txt import *
 from cstr import *
-from libc import system of c
+from libc import system, clock_gettime, waitpid of c
+
+def worker_clock_ms() -> int:
+    let ts = new_buf(int, 2)
+    if clock_gettime(1, buf_ptr(ts)) != 0:
+        return -1
+    return ts[0] * 1000 + ts[1] // 1000000
 
 def worker_case(cli: &str, request: &str, status: int, record: &str) -> int:
     let result = txt_of("reply")
     remove_file(&result)
-    let st = system(f"{cli} --worker {request} > plugin.out 2> worker.err")
+    # A broken deadline must fail the test without hanging it. Preserve
+    # the signal status so the outer guard cannot manufacture exit 124.
+    let st = system(f"timeout --preserve-status -k 2 15 {cli} --worker {request} > plugin.out 2> worker.err")
     let got = read_file(&result)
     let diagnostic = read_file(&txt_of("worker.err"))
     let ok = st == (status << 8)
@@ -16,16 +24,24 @@ def worker_case(cli: &str, request: &str, status: int, record: &str) -> int:
         ok = ok and got.is(record)
     else:
         ok = ok and got.n < 0 and diagnostic.n > 0
+    if status == 124:
+        ok = ok and diagnostic.is("cfjit worker: execution timed out\n")
+    # As a Linux subreaper we inherit both live and zombie orphans.
+    let child_status = new_buf(i32, 1)
+    if waitpid(-1, buf_ptr(child_status), 1) >= 0:
+        say(f"worker {request} left a child behind\n")
+        return 1
     if not ok:
         say(f"worker {request}: wait status {st}, expected exit {status}, reply size {got.n}\n")
         return 1
     return 0
 
-def worker_suite(target: &str, cli: &str) -> int:
+def worker_suite(target: &str, cli: &str, machine: int) -> int:
     let dirs = "-I ../../../src -I ../../../../ld/src -I ../../../../driver/src -I ../../../../ir/src -I ../../../../own/src -I ../../../../types/src -I ../../../../sema/src -I ../../../../parser/src -I ../../../../lexer/src"
-    if system(f"coffee2 -j 1 ../../../src/main.cf {target} {dirs} --verify --static --no-cc -o cfjit") != 0:
+    let compiler = "\"${COFFEE2:-coffee2}\""
+    if system(compiler + f" -j 1 ../../../src/main.cf {target} {dirs} --verify --static --no-cc -o cfjit") != 0:
         return 1
-    if system(f"coffee2 -j 1 ../../../tests/isolated/plugin.cf {target} --emit-cir -o plugin.cir") != 0:
+    if system(compiler + f" -j 1 ../../../tests/isolated/plugin.cf {target} --emit-cir -o plugin.cir") != 0:
         return 1
     let miss = worker_case(cli, "plugin.cir noisy i64 reply -9223372036854775808", 0, "i64 -9223372036854775808\n")
     let printed = read_file(&txt_of("plugin.out"))
@@ -33,7 +49,7 @@ def worker_suite(target: &str, cli: &str) -> int:
         say("plugin stdout missing or contaminated\n")
         miss += 1
     # Reuse the successful path. The new call must fail and preserve the file.
-    let st = system(f"{cli} --worker plugin.cir zero i64 reply > plugin.out 2> worker.err")
+    let st = system(f"{cli} --worker --timeout-ms=5000 plugin.cir zero i64 reply > plugin.out 2> worker.err")
     let stale = read_file(&txt_of("reply"))
     if st != (73 << 8) or not stale.is("i64 -9223372036854775808\n"):
         say("worker accepted an existing path or changed its contents\n")
@@ -57,19 +73,54 @@ def worker_suite(target: &str, cli: &str) -> int:
     miss += worker_case(cli, "plugin.cir bump i64 reply -", 64, "")
     miss += worker_case(cli, "plugin.cir bump i64 reply ''", 64, "")
     miss += worker_case(cli, "plugin.cir bump i64 reply 1x", 64, "")
-    miss += worker_case(cli, "plugin.cir six i64 reply 1 2 3 4 5 6 7", 64, "")
+    miss += worker_case(cli, "plugin.cir six i64 reply 1 2 3 4 5 6 7", 12, "")
+    miss += worker_case(cli, "plugin.cir seven i64 reply 1 2 3 4 5 6 7", 0, "i64 1234567\n")
+    miss += worker_case(cli, "plugin.cir eight i64 reply 1 2 3 4 5 6 7 -8", 0, "i64 12345662\n")
+    miss += worker_case(cli, "plugin.cir check_eight void reply 1 2 3 4 5 6 7 8", 0, "void\n")
     miss += worker_case(cli, "plugin.cir zero float reply", 64, "")
     miss += worker_case(cli, "absent.cir zero i64 reply", 66, "")
     write_file(&txt_of("bad.cir"), &txt_of("bad"))
     miss += worker_case(cli, "bad.cir zero i64 reply", 13, "")
+    miss += worker_case(cli, "--timeout-ms= plugin.cir zero i64 reply", 64, "")
+    miss += worker_case(cli, "--timeout-ms=0 plugin.cir zero i64 reply", 64, "")
+    miss += worker_case(cli, "--timeout-ms=-1 plugin.cir zero i64 reply", 64, "")
+    miss += worker_case(cli, "--timeout-ms=+1 plugin.cir zero i64 reply", 64, "")
+    miss += worker_case(cli, "--timeout-ms=2x plugin.cir zero i64 reply", 64, "")
+    miss += worker_case(cli, "--timeout-ms=2147483648 plugin.cir zero i64 reply", 64, "")
+    miss += worker_case(cli, "--timeout-ms=18446744073709551617 plugin.cir zero i64 reply", 64, "")
+    miss += worker_case(cli, "--timeout-ms=1 --timeout-ms=2 plugin.cir zero i64 reply", 64, "")
+    miss += worker_case(cli, "plugin.cir zero i64 reply --timeout-ms=5", 64, "")
+    miss += worker_case(cli, "--timeout-ms=5000 plugin.cir eight i64 reply 1 2 3 4 5 6 7 8 9", 64, "")
+    miss += worker_case(cli, "--timeout-ms=5000 plugin.cir may_panic i64 reply -1", 14, "")
+    miss += worker_case(cli, "--timeout-ms=5000 plugin.cir quit i64 reply 0", 14, "")
+    miss += worker_case(cli, &f"--timeout-ms=5000 plugin.cir stop_child i64 reply {machine}", 15, "")
+    miss += worker_case(cli, "--timeout-ms=5000 bad.cir zero i64 reply", 13, "")
+    miss += worker_case(cli, "--timeout-ms=5000 plugin.cir clear i64 reply", 12, "")
+    let start = worker_clock_ms()
+    miss += worker_case(cli, "--timeout-ms=500 plugin.cir spin void reply", 124, "")
+    let elapsed = worker_clock_ms() - start
+    let started = read_file(&txt_of("plugin.out"))
+    if start < 0 or elapsed < 500 or elapsed >= 10000 or not started.is("started\n"):
+        say(f"spin did not start or timed out at the wrong time ({elapsed} ms)\n")
+        miss += 1
+    miss += worker_case(cli, "--timeout-ms=2147483647 plugin.cir clear void reply", 0, "void\n")
+    miss += worker_case(cli, "--timeout-ms=5000 plugin.cir six i64 reply 1 2 3 4 5 6", 0, "i64 123456\n")
     miss += worker_case(cli, "plugin.cir two i64 reply 1 -1", 0, "i64 0\n")
     say(f"worker {cli}: {miss} failures\n")
     return miss
 
 def main() -> int:
-    let miss = worker_suite("", "./cfjit")
+    let machine = host_machine()
+    let prctl_nr = 167
+    if machine == 62:
+        prctl_nr = 157
+    # PR_SET_CHILD_SUBREAPER, local to this test process.
+    if syscall(prctl_nr, 36, 1, 0, 0, 0, 0) != 0:
+        say("cannot enable child reaping check\n")
+        return 1
+    let miss = worker_suite("", "./cfjit", machine)
     if system("command -v qemu-aarch64 > /dev/null") == 0:
-        miss += worker_suite("--target=aarch64-linux", "qemu-aarch64 ./cfjit")
+        miss += worker_suite("--target=aarch64-linux", "qemu-aarch64 ./cfjit", 183)
     if system("command -v qemu-riscv64 > /dev/null") == 0:
-        miss += worker_suite("--target=riscv64-linux", "qemu-riscv64 ./cfjit")
+        miss += worker_suite("--target=riscv64-linux", "qemu-riscv64 ./cfjit", 243)
     return miss

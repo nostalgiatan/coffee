@@ -45,7 +45,9 @@ def read_tree(text: str) -> Tree<str> raises Error:
 
 `{"value":"leaf","children":[]}` 表示叶节点。每个递归环必须经过可为空的 `buf<T>`。缺少 `children` 会报 `Missing`，传入 `null` 会报 `Type`。必填对象和非空定长数组构成的环无法终止，驱动会拒绝生成。泛型参数必须具体，展开不能无限增长。
 
-数组既可作为字段，也可作为根。`Codec.parse<buf<Tree<str>>>(text)?` 读取多棵树。`Codec.parse<[int; 2]>(text)?` 要求恰好两个整数。定长数组长度限 1 至 1024 的整数字面量。自动解码不返回借用切片 `[T]`。
+数组既可作为字段，也可作为根。`Codec.parse<buf<Tree<str>>>(text)?` 读取多棵树。`Codec.parse<[int; 4096]>(text)?` 要求恰好 4096 个整数。定长数组长度须为正十进制整数字面量，长度和存储字节数须能用有符号 64 位整数表示。自动解码不返回借用切片 `[T]`。
+
+`[[str; 2]; 3]`、`buf<[str; 2]>` 和 `[buf<str>; 3]` 均可解码。各层分别检查长度，长度不匹配报 `Type`。元素读取失败会释放已构造的资源并传播原始错误。定长结果直接接管填满的缓冲区，无需额外复制元素。模型中不能包含定义了 `__drop__` 的类。
 
 只调用 `Json.parse<T>` 时导入 `Json` 即可，驱动从定义该类的模块解析读取器。直接调用字段或数组函数时需另行导入，如 `from std.json import json_field_array, json_array`。
 

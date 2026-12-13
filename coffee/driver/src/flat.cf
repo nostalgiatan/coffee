@@ -6,6 +6,7 @@ class Flat:
     out: Txt
     # Resolved file paths, indexed by source unit (including the entry file).
     paths: Names
+    cwd: Txt
     # the directories to search, one per line
     dirs: Txt
     # Entry directory for package-qualified imports inside dependencies.
@@ -235,7 +236,7 @@ class Flat:
                     p.put_all(module)
                     p.put_all(ext)
                     let got = new_txt()
-                    if not ext.is(".cf") or self.paths.find(&module_path(&p)) < 0:
+                    if not ext.is(".cf") or self.paths.find(&module_path(&p, &self.cwd)) < 0:
                         got = read_file(&p)
                     if got.n >= 0:
                         src = got
@@ -262,7 +263,7 @@ class Flat:
         let parent = self.cur_unit
         let back = self.src_line
         let u = self.begin_unit(name)
-        self.paths.add_bytes(&module_path(name))
+        self.paths.add_bytes(&module_path(name, &self.cwd))
         self.src_line = 1
         self.enter(u)
         self.flatten_text(src, dir, scope)
@@ -285,7 +286,7 @@ class Flat:
         path.put_byte('/')
         path.put_all(&leaf)
         path.put(".cf")
-        let target = self.paths.find(&module_path(&path))
+        let target = self.paths.find(&module_path(&path, &self.cwd))
         if target < 0:
             target = self.nunit
             self.include_unit(&text, &found, &path, scope)
@@ -342,14 +343,16 @@ class Flat:
                 start = i + 1
 
 def new_flat() -> Flat:
-    return Flat(out=new_txt(), paths=new_names(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), src_line=1, nseg=0, lines=0, cur_unit=-1)
+    return Flat(out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), src_line=1, nseg=0, lines=0, cur_unit=-1)
 
-def module_path(path: &Txt) -> Txt:
+def module_path(path: &Txt, cwd: &Txt) -> Txt:
     # Use the same key for e.g. ./pkg/x.cf and pkg//x.cf. Preserve ".."
     # because a preceding directory may be a symbolic link.
     let key = new_txt()
     if path.n > 0 and path.b[0] == '/':
         key.put_byte('/')
+    else:
+        key.put_all(cwd)
     let lo = 0
     for i in 0..path.n + 1:
         if i == path.n or path.b[i] == '/':
@@ -395,7 +398,7 @@ def find_in(t: &Txt, lo: int, hi: int, w: &str) -> int:
 
 # Match original libc symbols, never aliases or names mentioned in comments.
 def min_imports(src: &Txt, tk: &Tokens, first: int, end: int) -> bool:
-    let have = txt_of(" malloc free calloc memcpy strlen strdup strcmp open read write close remove access chmod clock_gettime fork waitpid system exit _exit execve fflush ")
+    let have = txt_of(" malloc free calloc memcpy strlen strdup strcmp open read write close remove access getcwd chmod clock_gettime fork waitpid system exit _exit execve fflush ")
     let q = first
     while q < end:
         let name = slice(src, tk.start[q], tk.end[q])

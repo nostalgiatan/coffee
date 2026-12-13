@@ -1,5 +1,5 @@
 # Reading and writing whole files by a path held in a `Txt`.
-from libc import open, read, write, close, remove, access of c
+from libc import open, read, write, close, remove, access, getcwd of c
 
 # The bytes of the file; `n` is -1 when it cannot be opened.
 def read_file(path: &Txt) -> Txt:
@@ -67,18 +67,13 @@ def host_machine() -> int:
         return 0
     return (int(head[18]) & 255) + (int(head[19]) & 255) * 256
 
-# The directory the process was started in (`PWD` of its environment).
+# Read the actual directory after chdir. Keep relative keys if it is unavailable.
 def pwd_of() -> Txt:
-    let env = read_file(&txt_of("/proc/self/environ"))
-    let w = new_txt()
     let out = new_txt()
-    for i in 0..env.n + 1:
-        if i == env.n or env.b[i] == 0:
-            if w.n > 4 and w.b[0] == int('P') and w.b[1] == int('W') and w.b[2] == int('D') and w.b[3] == int('='):
-                out = new_txt()
-                for k in 4..w.n:
-                    out.put_byte(w.b[k])
-            w = new_txt()
-        else:
-            w.put_byte(env.b[i])
+    let bytes = new_buf(u8, 4096)
+    if int(getcwd(buf_ptr(bytes), len(bytes))) != 0 and bytes[0] == '/':
+        for i in 0..len(bytes):
+            if bytes[i] == 0:
+                break
+            out.put_byte(int(bytes[i]))
     return out

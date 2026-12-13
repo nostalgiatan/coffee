@@ -4,7 +4,18 @@
 
 ## 多线程宿主使用独立 worker
 
-多线程宿主可通过进程启动接口（如 `posix_spawn`）传入独立的参数数组，每个请求启动一次 `cfjit --worker MODULE.cir ENTRY i64|void RESULT [ARG ...]`。宿主无需在本进程调用 fork 或获取裸地址。[worker](src/worker.cf) 在新的单线程 Linux 进程内复用一次性隔离接口，仍由其子进程完成加载与调用。只接受单个本机模块，不能引用宿主回调、已加载模块或普通 CLI 的其他选项。
+多线程宿主可通过进程启动接口（如 `posix_spawn`）传入独立的参数数组，每个请求启动一次 `cfjit --worker [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]`。宿主无需在本进程调用 fork 或获取裸地址。[worker](src/worker.cf) 在新的单线程 Linux 进程内复用一次性隔离实现，仍由其子进程完成加载与调用。只接受单个本机模块，不能引用宿主回调、已加载模块或普通 CLI 的其他选项。
+
+### 执行超时与回收（2026-12-13）
+
+`--timeout-ms=N` 只能紧跟 `--worker` 出现一次，N 为 1–2147483647 的无符号十进制数字，非法值返回 64。省略时仍阻塞等待。使用 CLOCK_MONOTONIC 在 fork 前计时，覆盖子进程加载、验证、生成、链接与调用，不含父进程读取模块和发布文件。父进程按指定 PID 轮询 wait4，每次最多休眠 1 ms。已观察到的退出优先，否则到期后向该 PID 发送 SIGKILL，阻塞回收并丢弃回复，返回 124。调度和不可中断的 I/O 可能推迟返回。
+
+在 `8b28ea9b` 归档副本 `target/coffee-seed/work/jit` 使用 `target/coffee-seed` 的 coffee2 和 tea，`-j 1`。定向验证最终 **2/2 通过**，两个文件在 x86-64 原生、QEMU AArch64 和 QEMU RV64 均通过。日志见副本 `coffee/jit/target/test/test_{worker,isolated}/run.log`。
+
+- [worker 测试](tests/test_worker.cf) 用启动标记确认进入真实无限循环，检查 500 ms 计时、诊断、退出码和结果缺失。测试进程设为 Linux 子收割者，检查是否接收到存活或僵尸子进程。外层 GNU timeout 保留信号状态，防止把测试保护超时误判为 worker 返回 124。
+- 覆盖空值、零、正负号、非数字、溢出、重复及错位选项，带超时的 panic、提前退出、信号、加载和签名失败，已有结果保护，以及超时后再次运行 void 和六参数整数入口。[隔离接口测试](tests/test_isolated.cf) 验证既有库调用。扩展至八参数后，两个测试均在 x86-64 原生、QEMU AArch64 和 QEMU RV64 通过，覆盖七、八参数的顺序、参数数量不符和上限检查。
+
+### 早期 worker 验证
 
 每次在私有目录中指定不同的未占用结果路径。只有 worker 正常退出且状态为 0 时才读取完整一行 `i64 <有符号十进制整数>\n` 或 `void\n`。插件输出保留在 stdout 和 stderr。结果文件在子进程正常返回后独占创建，已有文件不会被覆盖。路径冲突、写入失败或进程异常时丢弃结果。发布失败时插件可能已产生外部副作用。退出状态和调用示例见 [README](README.md#calling-an-export-from-a-multithreaded-host)。
 
@@ -18,7 +29,7 @@
 - 裸地址入口改名为 `cfjit_unsafe_sym`，不保留旧名别名。直接调用仍在宿主线程上运行，可能终止宿主。调用方负责核对 ABI，并在卸载或释放上下文前停止使用模块地址。
 - [embed.cf](src/embed.cf) 只为代码区内可匹配 IR 定义的导出记录签名。逐项检查入口参数链，拒绝指针、浮点、窄整数、隐式错误参数和超限签名。调用时核对存活模块、符号名、地址、参数数量和返回表示。相同 IR 表示的源类型无法进一步区分。
 - [isolated.cf](src/isolated.cf) 的 `cfjit_call_*` 调用已加载的函数，`cfjit_run_*` 将解码、生成、链接和调用都放在子进程里，且只允许本次新增的导出。两组都支持 `i64v_isolated` 和 `void_isolated`，分别返回整数结果或只报告调用状态。原一元 `i64_isolated` 接口复用整数向量路径。状态码见 [README](README.md#returning-plugin-failures-to-the-host)。
-- [call_addr 降低逻辑](../ir/src/lower.cf) 最多传递 6 个整数参数。向量接口接受 0–6 个连续的 i64，零参数可传空指针。负数、超限或缺少必要参数时在 fork 前返回 -1。签名不符返回 -2。void 入口正常返回时只写完成标记，不传回寄存器值。
+- [call_addr 降低逻辑](../ir/src/lower.cf) 最多传递 8 个整数参数。缺少地址或超过上限会在类型检查时被拒绝。向量接口接受 0–8 个连续的 i64，零参数可传空指针。负数、超限或缺少必要参数时在 fork 前返回 -1。签名不符返回 -2。void 入口正常返回时只写完成标记，不传回寄存器值。
 - 父进程只等待本次 fork 的 PID，遇 EINTR 重试，最后解除回复页映射。子进程正常返回后才写入完成标记，因此 `exit(0)` 也会报告失败。子进程通过 `_exit` 结束，私有映射随进程释放。只有成功时才写结果。
 - [cfjit.cfc](include/cfjit.cfc) 是 Coffee 接口声明，[cfjit.h](include/cfjit.h) 只补充 ABI 声明和说明。新增实现、测试与夹具均用 Coffee。入参在调用期间借用，不接管宿主缓冲区，无需迁移为 `take`。测试源码中没有写入 `self` 的方法。
 
@@ -27,7 +38,7 @@
 在 `target/v6/jit-api/tree` 使用 `git archive HEAD`（`f41dfc7`）加本次 JIT 改动。另在 `target/v6/jit-api/migrated` 使用包含同期 `&mut` 迁移的工作区快照。两份副本均用 `target/v5/seed-build` 的工具，将该目录置于 PATH 首位，在各自的 `coffee/jit` 运行 `tea test --compiler "$(command -v coffee2)" -j 1 tests/test_isolated.cf`。
 
 - 两次各选中 1 个测试文件并通过。各自的 `target/test/test_isolated/run.log` 均记录 x86-64 原生、QEMU AArch64 和 QEMU RV64 宿主通过。
-- [Coffee 宿主](tests/isolated/host.cf) 覆盖 0–6 参数、顺序和有符号大整数、void 正常返回及提前退出、错误参数数量和类型、错误返回类型、空指针、同名导出冲突、替换后签名变化和卸载。原有 panic、信号、上下文存活及子进程回收检查继续执行。
+- [Coffee 宿主](tests/isolated/host.cf) 当时覆盖 0–6 参数、顺序和有符号大整数、void 正常返回及提前退出、错误参数数量和类型、错误返回类型、空指针、同名导出冲突、替换后签名变化和卸载。原有 panic、信号、上下文存活及子进程回收检查继续执行。
 - 用第一份副本的 PIC 对象链接动态库，`nm -D --defined-only` 确认新入口已导出、旧裸地址名已移除。日志在 `target/v6/jit-api/logs`。本次仅迁移既有 C 和 Python 示例中的符号引用，未运行这两种宿主或完整 JIT 套件。
 
 ## 历史验证（扩展签名前）
@@ -51,7 +62,8 @@
 
 ## 适用边界
 
-- 进程内隔离接口仅限单线程 Linux 宿主。需要可读的 `/proc/self/exe`、可等待的子进程、适合 fork 后运行的回调。worker 还需要可读的 `/proc/self/cmdline`。两条路径都不提供安全沙箱、超时或权限限制。需要取消时由外部监督整个进程组，仅结束 worker 可能留下插件子进程。
+- 进程内隔离接口仅限单线程 Linux 宿主，仍无超时。需要可读的 `/proc/self/exe`、可等待的子进程、适合 fork 后运行的回调。worker 还需要可读的 `/proc/self/cmdline`。超时只管理直接子进程。外部取消时应监督整个进程树，仅结束 worker 可能留下插件子进程。
+- 两条路径都不降权。插件继承凭据、环境和打开的描述符，能按继承权限调用系统调用、读写结果目录、联网、发送信号或另起进程。私有目录与独占创建无法防止同权限插件伪造结果。运行不可信代码需由外部实施权限隔离、限制描述符和资源。
 - 私有堆、全局变量和回调状态的更改不会写回宿主。继承的描述符、显式共享映射和外部副作用可能持续。进程隔离不提供共享内存调用语义。
 - panic 文本留在 stderr。返回码 -4 和退出状态 1 无法区分 panic、越界和显式退出 1。应用的类型化错误需在插件入口内处理。
 - ARM64 和 RV64 仅验证 Linux 用户态 QEMU，未验证真机和非 4 KiB 页。未注入 fork、mmap、wait4 失败或 EINTR，未测多线程、非 Linux 或跨进程资源耗尽。

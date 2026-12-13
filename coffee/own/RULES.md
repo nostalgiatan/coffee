@@ -153,13 +153,23 @@ returns an alias of `p`, `return first(input, &local)` can safely return
 `input`. Borrowing a local for a call that returns a scalar ends with the
 statement.
 
+## References inside values
+
+The [escape tests](tests/test_escape.cf) cover a local reference passed
+through a class field, tuple, array, return value or cast to `object` and
+back. Each tracked local class field has its own set of possible loans.
+Assigning a direct field replaces its old set. A read of the whole instance
+keeps the union live. Nested projections and indices conservatively combine
+possible sources. A local reference returned inside a container is E400.
+
 ## Limits
 
 Indirect calls and unavailable bodies conservatively retain possible
 reference inputs. Input positions from 60 onward are conservatively
 included. Summaries describe input positions, without field paths or
 correlations between branches. An indexed place overlaps every index.
-The checker does not model arbitrary references stored inside aggregates,
-raw pointer round trips, or captured loans. IR lowering emits the cleanup
+The analysis does not track arbitrary pointer arithmetic, integer conversions,
+foreign storage, closures or every path through generic and aliased containers.
+IR lowering emits the cleanup
 code. See the [resource contract tests](../ir/tests/test_resource_contract.cf)
 for diagnostics and cleanup order.

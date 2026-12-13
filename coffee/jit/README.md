@@ -10,19 +10,23 @@ cfjit prog.cir
 
 ## Calling an export from a multithreaded host
 
-Launch a fresh Linux executable for each request using the host's process API, for example `posix_spawn` with an argument vector. The host needs no JIT library, raw address or in-process call to `fork`. The new single-threaded `cfjit` process uses the existing fork-based `cfjit_run_i64v_isolated` or `cfjit_run_void_isolated` to load and call one export in its child.
+Launch a fresh Linux executable for each request using the host's process API, for example `posix_spawn` with an argument vector. The host needs no JIT library, raw address or in-process call to `fork`. The new single-threaded `cfjit` process shares the library's fork-based implementation to load and call one export in its child.
 
 ```text
-cfjit --worker MODULE.cir ENTRY i64|void RESULT [ARG ...]
+cfjit --worker [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]
 ```
 
-Put `--worker` first. Supply the exact export name and return kind, then a **fresh result path** in a private directory and 0–6 signed decimal i64 arguments. An optional leading `+` or `-` is accepted. The worker checks the [IR signature](#returning-plugin-failures-to-the-host) and enables verification. It runs a single native module in an empty context with no host registrations, other modules, persistent state or ordinary CLI flags. It never calls the module's `main`.
+Put `--worker` first. Supply the exact export name and return kind, then a **fresh result path** in a private directory and 0–8 signed decimal i64 arguments. An optional leading `+` or `-` is accepted. The worker checks the [IR signature](#returning-plugin-failures-to-the-host) and enables verification. It runs a single native module in an empty context with no host registrations, other modules, persistent state or ordinary CLI flags. It never calls the module's `main`.
+
+Optionally put `--timeout-ms=N` once immediately after `--worker`. Use decimal digits only, 1–2147483647 milliseconds. Omission keeps the blocking wait. Prefix module names beginning with `--` with `./`.
+
+The monotonic timer starts immediately before fork and covers child loading, verification, code generation, linking and execution. Input file reads and result publication are outside the timer. The worker checks the exact child PID at intervals of up to 1 ms plus scheduling delay. A completion already observed by `wait4` wins. On expiry the worker sends SIGKILL to that child, waits for it and discards the reply. Scheduling and reaping (especially uninterruptible I/O) can delay exit.
 
 For example, with the [test plugin](tests/isolated/plugin.cf) compiled as `plugin.cir`, these commands create separate results.
 
 ```text
 cfjit --worker plugin.cir noisy i64 first.result -9223372036854775808
-cfjit --worker plugin.cir clear void second.result
+cfjit --worker --timeout-ms=5000 plugin.cir clear void second.result
 ```
 
 The first plugin prints `i64 999` to stdout. Its result file contains `i64 -9223372036854775808\n`. The second file contains `void\n`. The final byte in each file is LF. Plugin stdout and stderr remain inherited. Worker diagnostics go to stderr. Drain any redirected pipes while waiting.
@@ -34,11 +38,12 @@ The first plugin prints `i64 999` to stdout. Its result file contains `i64 -9223
 | 0 | Result written and closed. The plugin's integer value is in the file. |
 | 11, 12, 13 | Invalid API argument, missing entry or signature mismatch, module load failure, respectively |
 | 14, 15, 16 | Plugin exited without returning (including panic and exit 0), plugin signal, isolation or context failure, respectively |
-| 64 | Invalid command, return kind, argument count or integer |
+| 64 | Invalid command, timeout, return kind, argument count or integer |
 | 66 | Missing, empty or unreadable input |
 | 73 | Result path exists or publication failed |
+| 124 | Execution timed out. The direct child was reaped and the worker published no result. |
 
-The [Linux fork requirements](#returning-plugin-failures-to-the-host) apply inside the worker. Ensure `/proc/self/cmdline` and `/proc/self/exe` are readable and `SIGCHLD` is waitable. This mode provides no security sandbox, deadline or resource limits. The plugin inherits privileges and open descriptors. Limit descriptor inheritance and supervise the entire process group if cancellation is needed. Killing the worker alone may leave the plugin running.
+The [Linux fork requirements](#returning-plugin-failures-to-the-host) apply inside the worker. Ensure `/proc/self/cmdline` and `/proc/self/exe` are readable and `SIGCHLD` is waitable. **Use trusted plugins.** Fork isolates private memory and crashes. The plugin inherits credentials, environment and open descriptors. It can issue syscalls, access files (including the result directory), use the network, signal the worker or create descendants. Neither verification nor the deadline restricts these powers. Close unnecessary descriptors and use external OS isolation and resource limits for untrusted code. Supervise the entire process tree for cancellation. Killing the worker alone can leave the plugin running, and the worker timeout targets only its direct child.
 
 Run `tea test -j 1 tests/test_worker.cf` from `coffee/jit` with `coffee2` on PATH. The [test](tests/test_worker.cf) builds the CLI from source and also runs the cross builds when QEMU is available.
 
@@ -75,9 +80,9 @@ Each module has its own copy of the runtime (its own heap): memory one module al
 | `cfjit_new()` / `cfjit_free(ctx)` | a context (up to 16); free unmaps its modules |
 | `cfjit_register(ctx, "name", fn)` | offers a C function of the host to modules loaded later |
 | `cfjit_load(ctx, bytes, n, err, errn)` | loads a `.cir` (from memory, so it can come from a file, a network or a database); a module's number or a negative code and the reason |
-| `cfjit_call_i64v_isolated(ctx, name, args, argc, out, err, errn)` | calls a loaded entry with 0–6 i64 arguments and an i64 result in a fresh Linux child |
+| `cfjit_call_i64v_isolated(ctx, name, args, argc, out, err, errn)` | calls a loaded entry with 0–8 i64 arguments and an i64 result in a fresh Linux child |
 | `cfjit_run_i64v_isolated(ctx, bytes, n, name, args, argc, out, err, errn)` | loads and calls in the child, leaving the host context unchanged |
-| `cfjit_call_void_isolated(ctx, name, args, argc, err, errn)` | calls a loaded entry with 0–6 i64 arguments and a void return |
+| `cfjit_call_void_isolated(ctx, name, args, argc, err, errn)` | calls a loaded entry with 0–8 i64 arguments and a void return |
 | `cfjit_run_void_isolated(ctx, bytes, n, name, args, argc, err, errn)` | loads and calls a void entry in the child |
 | `cfjit_call_i64_isolated(ctx, name, arg, out, err, errn)` | convenience form for one i64 argument and an i64 result |
 | `cfjit_run_i64_isolated(ctx, bytes, n, name, arg, out, err, errn)` | same unary form with child-side loading |
@@ -101,7 +106,7 @@ Use the `cfjit_run_*_isolated` forms when decoding, generating code and linking 
 
 Use the `cfjit_call_*_isolated` forms for a module already loaded in the parent. Loading and replacement through the original API still run in the host. Each isolated call sees the parent's current bindings, including replacements. There is no fallback to a direct call.
 
-Pass a NUL-terminated module entry name. For the vector forms, pass `argc` consecutive aligned 64-bit integers in declaration order. `args` may be NULL for zero arguments. Coffee's `call_addr` forwards up to six integers, so the API rejects larger counts before fork. The loader checks the IR parameter count, every parameter representation and the requested return representation. The check distinguishes i64 from pointers, floats and narrow integers. It cannot distinguish source types with identical IR representations. Data, host registrations and hidden error pointers are rejected. Translate checked errors inside the entry, as in [checked_entry](tests/isolated/plugin.cf).
+Pass a NUL-terminated module entry name. For the vector forms, pass `argc` consecutive aligned 64-bit integers in declaration order. `args` may be NULL for zero arguments. Coffee's `call_addr` forwards up to eight integers, so the API rejects larger counts before fork. The loader checks the IR parameter count, every parameter representation and the requested return representation. The check distinguishes i64 from pointers, floats and narrow integers. It cannot distinguish source types with identical IR representations. Data, host registrations and hidden error pointers are rejected. Translate checked errors inside the entry, as in [checked_entry](tests/isolated/plugin.cf).
 
 For example, with the [test plugin](tests/isolated/plugin.cf) loaded in `h`, these two Coffee calls return status 0. The first writes 42 to `out[0]`.
 
@@ -122,7 +127,7 @@ Integer forms require a writable, aligned 64-bit `out`. Void forms omit it and i
 | Status | Meaning |
 |---|---|
 | 0 | Normal return. Integer results in `out` may be negative or zero. |
-| -1 | Invalid context, empty name, count outside 0–6, missing arguments, required result pointer or input bytes |
+| -1 | Invalid context, empty name, count outside 0–8, missing arguments, required result pointer or input bytes |
 | -2 | No live module entry with the requested name and exact IR signature |
 | -3 | Child load failed. The diagnostic gives the loader's reason. |
 | -4 | Child exited without returning, including `exit(0)`. The diagnostic includes the exit status. |

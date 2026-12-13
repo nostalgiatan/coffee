@@ -1,0 +1,19 @@
+from drive import *
+
+def expect_escape(src: str) -> int:
+    let got = first_error(src)
+    if got == 400:
+        return 0
+    say(f"FAIL expected E400, got {got}\n{src}\n")
+    return 1
+
+def main() -> int:
+    let box = "class Box:\n    p: &int\n"
+    let m = expect_escape(box + "def bad() -> &int:\n    let x = 1\n    let b = Box(p=&x)\n    return b.p\n")
+    m += expect_escape(box + "def bad(x: &int) -> int:\n    let b = Box(p=x)\n    if True:\n        let y = 42\n        b.p = &y\n    return *b.p\n")
+    m += expect_escape("def bad() -> &int:\n    let x = 1\n    let raw = (&x) as object\n    return raw as &int\n")
+    m += expect_escape("def bad(x: &int) -> int:\n    let p = x\n    if True:\n        let y = 1\n        p = ((&y) as object) as &int\n    return *p\n")
+    let relay = box + "def relay(x: &int) -> &int:\n    let b = Box(p=x)\n    let raw = b.p as object\n    return raw as &int\n"
+    m += expect_escape(relay + "def bad() -> &int:\n    let n = 42\n    return relay(&n)\n")
+    m += expect_exit(relay + "def main() -> int:\n    let n = 42\n    return *relay(&n)\n", 42)
+    return m
