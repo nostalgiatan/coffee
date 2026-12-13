@@ -53,6 +53,36 @@ def collisions() -> int:
     m += collision("colliding/sym")
     return m
 
+# Cross the packed reader's first growth and the writer's chunk boundary.
+# The last byte of the literal is live, even though the edit is in text.
+def large_output() -> int:
+    let head = txt_of("def main() -> int:\n    let s = \"")
+    for i in 0..65537:
+        head.put_byte('a')
+    head.put("\"\n    return int(s[65536]) + ")
+    fixture(&(txt_str(&head) + "2\n"))
+    let m = build("large cold", "", "full", 99)
+    fixture(&(txt_str(&head) + "3\n"))
+    m += build("large edit", "", "one", 100)
+    m += build("large manifest", "", "manifest", 100)
+    m += compare_full(100)
+    let app = txt_of("app")
+    let expected = read_file(&app)
+    if expected.n <= 65536:
+        return 1
+    let bad = copy_txt(&expected)
+    bad.b[65536] = bad.b[65536] ^ 1
+    write_file(&app, &bad)
+    m += build("changed second chunk", "", "full", 100)
+    if not file_matches(&app, &expected):
+        return 1
+    bad.n = 65536
+    write_file(&app, &bad)
+    m += build("truncated at chunk boundary", "", "full", 100)
+    if not file_matches(&app, &expected):
+        return 1
+    return m
+
 def main() -> int:
     let two = "def main() -> int:\n    return 2\n"
     let three = "def main() -> int:\n    return 3\n"
@@ -134,6 +164,7 @@ def main() -> int:
     m += build("second import", "-O0", "full", 11)
     fixture(&("from other import extra\nfrom lib import value\n" + body))
     m += build("reordered objects", "-O0", "full", 11)
+    m += large_output()
     m += collisions()
     say(f"relink failures: {m}\n")
     return m

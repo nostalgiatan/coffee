@@ -635,48 +635,44 @@ class Lower:
             self.inc_n = self.inc_n + 1
             self.write_var(v, b, p)
             return p
-        let n = 0
-        let only = -1
         let e = self.pe_head[b]
-        while e >= 0:
-            if self.f.eto[e] == b:
-                n = n + 1
-                only = e
-            e = self.pe_next[e]
         let val = -1
-        if n == 0:
+        if e < 0:
             val = self.f.undef(rep)
-        elif n == 1:
-            val = self.read_var(v, self.f.efrom[only])
+        elif self.pe_next[e] < 0:
+            val = self.read_var(v, self.f.efrom[e])
         else:
+            # A back edge can read this very definition while filling it.
             let p = self.f.param(b, rep, -1)
             self.write_var(v, b, p)
             self.fill(v, b)
-            val = p
+            return p
         self.write_var(v, b, val)
         return val
 
     # Passes the value of `v` along every edge into `b`, for the parameter just made.
     def fill(mut self, v: int, b: int) -> void:
-        # the edges in the order they were made
-        let es: buf<int> = new_buf(int, 8)
-        let n = 0
         let e = self.pe_head[b]
         while e >= 0:
-            if self.f.eto[e] == b:
-                if n >= len(es):
-                    es = buf_resize(es, n * 2)
-                es[n] = e
-                n = n + 1
+            let x = self.read_var(v, self.f.efrom[e])
+            edge_push(&mut self.f, e, x, &mut self.pe_cap)
             e = self.pe_next[e]
-        let k = n - 1
-        while k >= 0:
-            let x = self.read_var(v, self.f.efrom[es[k]])
-            edge_push(&mut self.f, es[k], x, &mut self.pe_cap)
-            k = k - 1
 
     # All the edges into `b` exist now.
     def seal(mut self, b: int) -> void:
+        if self.sealed[b] != 0:
+            return
+        # note_edge prepends, then condbr can kill an edge. Keep only live
+        # edges in creation order once, before any parameter is filled.
+        let e = self.pe_head[b]
+        let first = -1
+        while e >= 0:
+            let next = self.pe_next[e]
+            if self.f.eto[e] == b:
+                self.pe_next[e] = first
+                first = e
+            e = next
+        self.pe_head[b] = first
         let i = self.inc_head[b]
         while i >= 0:
             self.fill(self.inc_var[i], b)

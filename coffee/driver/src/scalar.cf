@@ -346,17 +346,13 @@ class ScalarCode:
         if ir_dump:
             let dump = ir_text(f, rs)
             say(txt_str(&dump))
-        let order = new_buf(int, f.nb + 1)
-        let idom = new_buf(int, f.nb + 1)
-        let pc = new_buf(int, f.nb + 1)
-        let pl = new_buf(int, f.ne + 1)
-        let count = dominators(f, &mut order, &mut idom, &mut pc, &mut pl)
-        if not self.enter(f, &order, count):
+        let dom = dominators(f)
+        if not self.enter(f, &dom.rpo, dom.np):
             return False
         self.fix = new_buf(int, f.ne + 1)
         let labels = new_buf(int, f.nb)
-        for k in 0..count:
-            let b = order[k]
+        for k in 0..dom.np:
+            let b = dom.rpo[k]
             labels[b] = self.code.n
             let i = f.bfirst[b]
             while i >= 0:
@@ -368,8 +364,8 @@ class ScalarCode:
                     say(f"error: unsupported scalar operation or operands at bb{b}: {txt_str(&name)}\n")
                     return False
                 i = f.nx[i]
-        for k in 0..count:
-            let b = order[k]
+        for k in 0..dom.np:
+            let b = dom.rpo[k]
             for s in 0..f.nsucc(b):
                 let e = f.succ_edge(b, s)
                 let at = self.fix[e]

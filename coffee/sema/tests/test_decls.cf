@@ -1,9 +1,29 @@
 from sema_probe import *
 
+# Aa and BB have the same hash. Only later declarations of the same spelling
+# are duplicates, in item order, even when their declaration kinds differ.
+def repeated_items() -> int:
+    let a = parse("let Aa = 1\nlet BB = 2\nlet main = 3\ndef Aa():\n    return\ndef main():\n    return\nclass Aa:\n    x: int\n")
+    let g = new_globals()
+    let m = declare_module(&mut g, &a, "t")
+    let c = check(&mut a, &mut g, m)
+    if a.err_count != 0 or c.diags.n != 3:
+        return 1
+    for i in 0..3:
+        let code = int(Sc.DuplicateName)
+        if i == 1:
+            code = int(Sc.DuplicateMain)
+        if c.diags.code[i] != code or a.toks.line[c.diags.tok[i]] != 4 + i * 2:
+            return 1
+    return 0
+
 def main() -> int:
-    let m = 0
+    let m = repeated_items()
     let dup = int(Sc.DuplicateName)
     let ty = int(Sc.UndefinedType)
+    # An imported alias can be the visible binding without counting as a declaration.
+    let shadow = "from lib import f as g\ndef g():\n    return\ndef g():\n    return\n"
+    m += miss_diag_with("def f():\n    return\n", "lib", shadow, dup, 1)
     m = m + miss_diag("def f() -> int:\n    return 1\n\ndef f() -> int:\n    return 2\n", dup, 1)
     m = m + miss_diag("class A:\n    x: int\n\nenum A:\n    B\n", dup, 1)
     m = m + miss_diag("class A:\n    x: int\n    x: int\n", dup, 1)

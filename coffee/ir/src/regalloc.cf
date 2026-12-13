@@ -369,39 +369,47 @@ def lscan_int(g: &mut Gen, f: &Fun, order: &buf<int>, nd: int, regs: &buf<int>, 
         if skip[d] == 1:
             continue
         let v = g.dv[d]
-        for r in 0..npool:
-            if occ[r] >= 0 and g.ra_hi[occ[r]] < g.ra_lo[d]:
-                occ[r] = 0 - 1
-        let fr = 0 - 1
-        let shared = 0 - 1
-        if g.coal[d] >= 0 and g.home[g.dv[g.coal[d]]] >= 0 and g.ra_lo[g.coal[d]] < g.ra_lo[d]:
+        # Starts are nondecreasing, so an expired occupant stays expired.
+        # Check only the slots we try. If none is free, every allowed
+        # occupant is still live for the spill decision below.
+        let lo = g.ra_lo[d]
+        let mask = allow[d]
+        let fr = -1
+        let shared = False
+        let c = g.coal[d]
+        if c >= 0 and g.home[g.dv[c]] >= 0:
+            let home = g.home[g.dv[c]]
             for r in 0..npool:
-                if regs[r] == g.home[g.dv[g.coal[d]]] and occ[r] == g.coal[d] and ((allow[d] >> r) & 1) == 1:
-                    shared = r
-        if shared >= 0:
-            fr = shared
-        elif g.coal[d] >= 0 and g.home[g.dv[g.coal[d]]] >= 0:
-            # the parameter's range ended before this value's began: its register, if nobody took it since, saves the copy
+                if regs[r] == home and ((mask >> r) & 1) == 1:
+                    let prev = occ[r]
+                    if prev < 0 or g.ra_hi[prev] < lo:
+                        fr = r
+                    elif prev == c and g.ra_lo[c] < lo:
+                        fr = r
+                        shared = True
+                    break
+        if fr < 0:
+            let hint = g_hint_reg(g, f, v)
             for r in 0..npool:
-                if regs[r] == g.home[g.dv[g.coal[d]]] and occ[r] < 0 and ((allow[d] >> r) & 1) == 1 and fr < 0:
+                if ((mask >> r) & 1) == 0:
+                    continue
+                let prev = occ[r]
+                if prev >= 0 and g.ra_hi[prev] >= lo:
+                    continue
+                if hint < 0 or regs[r] == hint:
                     fr = r
-        let hint = g_hint_reg(g, f, v)
-        if hint >= 0 and fr < 0:
-            for r in 0..npool:
-                if regs[r] == hint and occ[r] < 0 and ((allow[d] >> r) & 1) == 1:
+                    break
+                if fr < 0:
                     fr = r
-        for r in 0..npool:
-            if occ[r] < 0 and fr < 0 and ((allow[d] >> r) & 1) == 1:
-                fr = r
         if fr >= 0:
-            if shared < 0 or g.ra_hi[d] > g.ra_hi[occ[fr]]:
+            if not shared or g.ra_hi[d] > g.ra_hi[occ[fr]]:
                 occ[fr] = d
             g.home[v] = regs[fr]
             used[fr] = 1
         else:
             let worst = 0 - 1
             for r in 0..npool:
-                if ((allow[d] >> r) & 1) == 1:
+                if ((mask >> r) & 1) == 1:
                     if worst < 0 or g.dn[occ[r]] < g.dn[occ[worst]]:
                         worst = r
             if g.dn[occ[worst]] < g.dn[d]:

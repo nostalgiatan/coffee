@@ -1,0 +1,97 @@
+from files import *
+from cstr import *
+from flat import *
+from libc import system, chdir of c
+
+def same_tokens(a: &Tokens, b: &Tokens) -> bool:
+    if a.count != b.count:
+        return False
+    for q in 0..a.count:
+        if a.kind[q] != b.kind[q] or a.start[q] != b.start[q] or a.end[q] != b.end[q] or a.line[q] != b.line[q] or a.col[q] != b.col[q]:
+            say(f"token mismatch at {q}\n")
+            return False
+    return True
+
+def token_flat() -> Flat:
+    let fl = new_flat()
+    fl.modules.compiler = cache_digest(&txt_of("compiler"))
+    fl.modules.dir = txt_of(".")
+    fl.modules.context = cache_digest(&txt_of("context"))
+    return fl
+
+def add_part(fl: &mut Flat, text: &Txt) -> void:
+    fl.enter(fl.begin_unit(&txt_of("unit")))
+    fl.copy_lines(text, 0, text.n)
+
+# Include an unchanged, nontrivial suite in every case. Its closing dedents
+# must move to the next token, even across several comment-only spans.
+def token_case(body: &Txt, before: &str, after: &str, last: &str, want: int) -> int:
+    let fl = token_flat()
+    add_part(&mut fl, &txt_of(before))
+    add_part(&mut fl, body)
+    add_part(&mut fl, &txt_of(after))
+    add_part(&mut fl, &txt_of(last))
+    let full = lex_bytes(&fl.out.b, fl.out.n)
+    let tk = new_tokens()
+    let reused = lex_spans(&fl, &mut tk)
+    if reused != want or (reused >= 0 and not same_tokens(&full, &tk)) or not same_tokens(&full, &lex_modules(&fl)):
+        say(f"expected {want} reused, got {reused}, tail {after} {last}\n")
+        return 1
+    return 0
+
+def shadow_case(body: &Txt, value: &str) -> int:
+    write_file(&txt_of("leaf.cf"), &txt_of(value))
+    let src = txt_of("import leaf as m\r\n")
+    src.put_all(body)
+    src.put("def f(m: int) -> str: return f\"{m}\"\r\ndef g() -> str:\r\n    let m = m.get()\r\n    return f\"{m}\"\r\ndef h() -> str: return f\"{m.get()}\"\r\n")
+    let plain = new_flat()
+    plain.flatten(&src, &txt_of("."), &txt_of("main.cf"))
+    let fl = token_flat()
+    fl.flatten(&src, &txt_of("."), &txt_of("main.cf"))
+    if fl.errs != 0 or plain.errs != 0 or not fl.out.same(&plain.out) or find_in(&fl.out, 0, fl.out.n, "let m = __cfm1_get()") < 0 or find_in(&fl.out, 0, fl.out.n, "{__cfm1_get()}") < 0:
+        say("shadow or interpolation mismatch\n")
+        return 1
+    return 0
+
+def main() -> int:
+    if system("mkdir -p token-test") != 0 or chdir("token-test") != 0:
+        return 1
+    let path = txt_of("tokens-1")
+    remove_file(&path)
+    let body = txt_of("# leading\r\ndef calc(a: int) -> int:\r\n    if a > 0:\r\n")
+    for i in 0..800:
+        body.put("        a = a + (1 +\r\n            2)\r\n")
+    body.put("        return len(f\"{a}\")\r\n")
+    let m = token_case(&body, "", "", "", 0)
+    m += token_case(&body, "# moved\n\n", "/* gap */\n", "\r\nlet z = 3\n", body.n)
+    m += token_case(&body, "", "# end\n", "", body.n)
+    m += token_case(&body, "", "/* open\n", "*/ let x = 1\n", -1)
+    m += token_case(&body, "", "    return 0\n", "", -1)
+    m += token_case(&body, "", "let n = 1 +\n", "2\n", -1)
+    m += token_case(&body, "", "let n = (1\n", ")\n", -1)
+    m += token_case(&body, "/*\n", "*/\n", "", -1)
+    let data = read_file(&path)
+    if data.n < 32:
+        return 1
+    data.b[8] = data.b[8] ^ 1
+    write_file(&path, &data)
+    m += token_case(&body, "", "", "", 0)
+    # A short file or an unrelated output is not ours to replace.
+    write_file(&path, &txt_of("torn"))
+    m += token_case(&body, "", "", "", 0)
+    if not read_file(&path).is("torn"):
+        return 1
+    let other = txt_of("previous executable at the cache path")
+    write_file(&path, &other)
+    m += token_case(&body, "", "", "", 0)
+    if not read_file(&path).same(&other):
+        return 1
+    remove_file(&path)
+    m += token_case(&body, "", "", "", 0)
+    # Same width and line count, different token kind.
+    let plus = find_in(&body, 0, body.n, "+ (1")
+    body.b[plus] = '-'
+    m += token_case(&body, "", "", "", 0)
+    m += token_case(&body, "", "", "", body.n)
+    m += shadow_case(&body, "def get() -> int: return 1")
+    return m + shadow_case(&body, "def get() -> int:\n    return 23\n")

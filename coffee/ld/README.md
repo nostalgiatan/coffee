@@ -84,8 +84,11 @@ checks the previous executable's contents and execute permission. With
   symbols, relocation records and sites, section sizes, dead code and all
   data. The old object file can already have been overwritten. Identical
   metadata and data preserve reachability and the original `.cf_gc1`
-  compaction. The driver writes and verifies the new executable before
-  saving the updated record and publishing the manifest.
+  compaction. The driver keeps the executable in a private byte buffer,
+  expanding only the first 120 bytes for ELF header checks. It hashes the
+  entire previous file while reading it. After replay it writes the packed
+  bytes and computes the new digest during an exact byte-for-byte read-back
+  through EOF. Only then does it save the record and publish the manifest.
 
 This shortcut covers the compiler's marked ELF objects on the three
 Linux targets. Debug links, multiple changed inputs, changed data, invalid

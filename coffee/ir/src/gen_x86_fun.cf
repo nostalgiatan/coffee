@@ -73,8 +73,7 @@ def g_gen_fun(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
         g.emit = new_buf(int, f.nb + 1)
     # the registers are given along the plain order (a header before its loop), the code is
     # written in the rotated one
-    block_order(f, &mut g.ord, False)
-    block_order(f, &mut g.emit, True)
+    block_orders(f, &mut g.ord, &mut g.emit)
     g_alloc_regs(g, f, rs)
     g_count_uses(g, f)
     g.xsave = 0
@@ -104,9 +103,14 @@ def g_gen_fun(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
     if g.sframe > 0 and not g.a.acc.bm:
         g.a.sub_ri(14, g.sframe)
     let nret = 0
+    # Allocation is done. Reuse its block order for incoming edge counts.
     for b in 0..f.nb:
+        g.ord[b] = 0
         if f.blast[b] >= 0 and f.op[f.blast[b]] == int(Op.Ret):
             nret = nret + 1
+    for e in 0..f.ne:
+        if f.eto[e] >= 0:
+            g.ord[f.eto[e]] += 1
     g.epi_jump = g.nsaved > 0 and nret > 1
     g.epi = g.a.new_label()
     # the parameters of the entry block
@@ -166,7 +170,8 @@ def g_gen_fun(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
             g_ld(g, g.home[c], f, c)
     g.mk_n = 0
     let last_ln = 0
-    for oi in 0..f.nb:
+    let oi = 0
+    while oi < f.nb:
         let b = g.emit[oi]
         g.a.bind(b)
         let i = f.bfirst[b]
@@ -180,11 +185,16 @@ def g_gen_fun(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
                 g.mk_l[g.mk_n] = ml
                 g.mk_ln[g.mk_n] = last_ln
                 g.mk_n = g.mk_n + 1
+            if f.op[i] == int(Op.And) and not g.a.acc.sbx and g_mask_select(g, f, i, oi):
+                # The selected value is already in the join parameter.
+                oi = oi + 2
+                break
             let nxt = -1
             if f.nx[i] < 0 and oi + 1 < f.nb:
                 nxt = g.emit[oi + 1]
             g_gen_inst(g, f, rs, sy, i, nxt)
             i = f.nx[i]
+        oi = oi + 1
     if g.epi_jump:
         g.a.bind(g.epi)
         g_epilogue(g)

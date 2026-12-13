@@ -362,17 +362,13 @@ def vectorize(f: &mut Fun) -> bool:
     if no_vector or f.nb < 3:
         return False
     let nb = f.nb
-    let rpo: buf<int> = new_buf(int, nb + 1)
-    let idom: buf<int> = new_buf(int, nb + 1)
-    let pc: buf<int> = new_buf(int, nb + 2)
-    let pl: buf<int> = new_buf(int, f.ne + 1)
-    let np = dominators(f, &mut rpo, &mut idom, &mut pc, &mut pl)
+    let dom = dominators(f)
     let inl: buf<int> = new_buf(int, nb + 1)
     let work: buf<int> = new_buf(int, nb + 1)
     let xt = new_vxtra(f.ni + 1)
-    for k in 1..np:
+    for k in 1..dom.np:
         vx_clear(&mut xt)
-        let h = rpo[k]
+        let h = dom.rpo[k]
         let hterm = f.blast[h]
         if hterm < 0 or f.op[hterm] != int(Op.CondBr) or f.npar[h] < 1 or f.npar[h] > 6:
             continue
@@ -398,7 +394,7 @@ def vectorize(f: &mut Fun) -> bool:
             iv = x0
         if f.rep[iv] != int(Rp.I64):
             continue
-        if not mark_loop(h, &idom, &pc, &pl, &mut inl, &mut work):
+        if not mark_loop(h, &dom.idom, &dom.pc, &dom.pl, &mut inl, &mut work):
             continue
         # the test `i < n` with the body on the true side
         let et = f.b[hterm]
@@ -439,7 +435,7 @@ def vectorize(f: &mut Fun) -> bool:
                         ok = False
                     else:
                         inext = f.follow(f.pool[f.eargs[e] + ipos])
-                elif idom[fb] >= 0:
+                elif dom.idom[fb] >= 0:
                     n0 = n0 + 1
                     e0 = e
                     if tt < 0 or not (f.op[tt] == int(Op.CondBr) or (f.op[tt] == int(Op.Br) and f.aux[tt] == e)) or f.eargn[e] != f.npar[h]:
@@ -594,9 +590,9 @@ def vectorize(f: &mut Fun) -> bool:
         let nchk = 0
         let seq: buf<int> = new_buf(int, f.ni + 1)
         let sn = 0
-        for r in 0..np:
-            if inl[rpo[r]] == 1:
-                let j = f.bfirst[rpo[r]]
+        for r in 0..dom.np:
+            if inl[dom.rpo[r]] == 1:
+                let j = f.bfirst[dom.rpo[r]]
                 while j >= 0:
                     seq[j] = sn
                     sn = sn + 1

@@ -1,0 +1,65 @@
+from lower import *
+
+# condbr kills one of two edges after note_edge has recorded both.
+def folded_branch() -> int:
+    let lw = new_lower()
+    let entry = lw.new_block()
+    let dead = lw.new_block()
+    let live = lw.new_block()
+    lw.f.set_block(entry)
+    lw.v_rep[0] = int(Rp.I64)
+    let x = lw.f.cint(int(Rp.I64), 42)
+    lw.write_var(0, entry, x)
+    lw.branch(lw.f.cint(int(Rp.I8), 0), dead, live)
+    lw.seal(dead)
+    lw.seal(live)
+    if lw.f.op[lw.read_var(0, dead)] != int(Op.Undef):
+        return 1
+    if lw.read_var(0, live) != x or lw.f.npar[live] != 0:
+        return 2
+    return 0
+
+# Fill one pending parameter and one late parameter. Interleave dead
+# edges, then remove only the first parameter and its arguments.
+def mixed_join() -> int:
+    let lw = new_lower()
+    lw.new_block()
+    let join = lw.new_block()
+    lw.v_rep[0] = int(Rp.I64)
+    lw.v_rep[1] = int(Rp.I64)
+    let common = lw.f.cint(int(Rp.I64), 77)
+    let pending = lw.read_var(0, join)
+    for i in 0..12:
+        let src = lw.new_block()
+        lw.f.set_block(src)
+        lw.write_var(0, src, common)
+        lw.write_var(1, src, lw.f.cint(int(Rp.I64), i))
+        lw.branch(lw.f.cint(int(Rp.I8), i % 2), join, join)
+    lw.seal(join)
+    let late = lw.read_var(1, join)
+    if lw.f.npar[join] != 2 or lw.read_var(0, join) != pending:
+        return 3
+    let last = -1
+    for e in 0..lw.f.ne:
+        if lw.f.eto[e] < 0:
+            if lw.f.eargn[e] != 0:
+                return 4
+        else:
+            let pos = lw.f.eargs[e]
+            if pos <= last or lw.f.eargn[e] != 2 or lw.f.pool[pos] != common or lw.f.cval(lw.f.pool[pos + 1]) != e // 2:
+                return 5
+            last = pos
+    simplify_params(&mut lw.f)
+    if lw.f.follow(pending) != common or lw.f.npar[join] != 1 or lw.f.pfirst[join] != late:
+        return 6
+    for e in 0..lw.f.ne:
+        if lw.f.eto[e] == join:
+            if lw.f.eargn[e] != 1 or lw.f.cval(lw.f.pool[lw.f.eargs[e]]) != e // 2:
+                return 7
+    return 0
+
+def main() -> int:
+    let bad = folded_branch()
+    if bad != 0:
+        return bad
+    return mixed_join()

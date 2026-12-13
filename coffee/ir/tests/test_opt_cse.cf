@@ -1,0 +1,113 @@
+from opt_cse import *
+
+def run_cse(f: &mut Fun, expected: bool) -> bool:
+    let before = verify(f)
+    let dom = dominators(f)
+    if before.n != 0 or cse_branches(f, &dom) != expected:
+        return False
+    let after = verify(f)
+    return after.n == 0
+
+# An unreachable edge does not prevent forwarding into hit. The two arms
+# share the entry's expressions but must not see each other's insertions.
+def cse_arms() -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("arms", r)
+    let entry = f.new_block()
+    let hit = f.new_block()
+    let miss = f.new_block()
+    let join = f.new_block()
+    let dead = f.new_block()
+    f.set_block(entry)
+    let x = f.param(entry, r, -1)
+    let p = f.param(entry, int(Rp.Ptr), -1)
+    let addr = f.field(p, 8)
+    let v = f.load(r, -1, addr)
+    let one = f.cint(r, 1)
+    let cond = f.cmp(int(Pr.Eq), x, f.cint(r, 3))
+    f.condbr(cond, f.mk_edge(hit), f.mk_edge(miss))
+    f.set_block(hit)
+    let a = f.field(p, 72)
+    let reused = f.load(r, -1, f.field(p, 8))
+    let sum = f.bin(int(Op.Add), x, one)
+    let t = f.condbr(cond, f.mk_edge(join), f.mk_edge(join))
+    f.set_block(miss)
+    let b = f.field(p, 72)
+    let other = f.bin(int(Op.Add), x, one)
+    f.store(addr, other)
+    let fresh = f.load(r, -1, addr)
+    f.br(join)
+    f.set_block(join)
+    let again = f.field(p, 8)
+    let merged = f.load(r, -1, again)
+    f.ret_v(merged)
+    f.set_block(dead)
+    f.br(hit)
+    if not run_cse(&mut f, True):
+        return False
+    if f.follow(sum) != f.cint(r, 4) or f.follow(other) != other or f.a[t] != f.cint(int(Rp.I8), 1):
+        return False
+    if f.follow(reused) != v or f.follow(fresh) != fresh or f.follow(merged) != merged:
+        return False
+    return f.follow(a) == a and f.follow(b) == b and f.follow(again) == addr
+
+# Two edges from one block confer neither equality nor single-edge load reuse.
+def cse_parallel() -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("parallel", r)
+    let entry = f.new_block()
+    let join = f.new_block()
+    f.set_block(entry)
+    let x = f.param(entry, r, -1)
+    let p = f.param(entry, int(Rp.Ptr), -1)
+    f.load(r, -1, p)
+    f.condbr(f.cmp(int(Pr.Eq), x, f.cint(r, 3)), f.mk_edge(join), f.mk_edge(join))
+    f.set_block(join)
+    f.load(r, -1, p)
+    f.ret_v(f.bin(int(Op.Add), x, f.cint(r, 1)))
+    return run_cse(&mut f, False)
+
+# Find duplicates before changing their opcode. The guard covers the low
+# three bits in the dominated body, but not the fourth or the false arm.
+def cse_divisions() -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("divisions", r)
+    let entry = f.new_block()
+    let hit = f.new_block()
+    let body = f.new_block()
+    let miss = f.new_block()
+    f.set_block(entry)
+    let x = f.param(entry, r, -1)
+    let eight = f.cint(r, 8)
+    let bits = f.bin(int(Op.And), x, f.cint(r, 7))
+    f.condbr(f.cmp(int(Pr.Eq), bits, f.cint(r, 0)), f.mk_edge(hit), f.mk_edge(miss))
+    f.set_block(hit)
+    f.br(body)
+    f.set_block(body)
+    let q = f.bin(int(Op.SDiv), x, eight)
+    let dup = f.raw(int(Op.SDiv), r, -1, x, eight, -1, 0)
+    let wide = f.bin(int(Op.SDiv), x, f.cint(r, 16))
+    let half = f.bin(int(Op.SDiv), x, f.cint(r, 2))
+    f.ret_v(dup)
+    f.set_block(miss)
+    let other = f.bin(int(Op.SDiv), x, eight)
+    f.ret_v(other)
+    if not run_cse(&mut f, True):
+        return False
+    if f.follow(dup) != q or f.op[q] != int(Op.AShr) or f.b[q] != f.cint(r, 3):
+        return False
+    if f.op[half] != int(Op.AShr) or f.b[half] != f.cint(r, 1):
+        return False
+    return f.op[wide] == int(Op.SDiv) and f.op[other] == int(Op.SDiv) and f.uses[eight] == 1
+
+def main() -> int:
+    if not cse_arms():
+        say("CSE arm scope failed\n")
+        return 1
+    if not cse_parallel():
+        say("CSE parallel edges failed\n")
+        return 1
+    if not cse_divisions():
+        say("CSE guarded division failed\n")
+        return 1
+    return 0

@@ -147,13 +147,15 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 
 状态码 0 表示正常返回，整数结果仅在成功时写入 `out`。上表的进程内接口没有超时。多线程宿主可启动 `cfjit --worker --timeout-ms=500 plugin.cir entry i64 result.txt`。超时会终止并回收直接子进程，退出码为 124。进程隔离不限制插件权限。`cfjit_unsafe_sym` 只返回原始地址，不检查签名。直接调用可能终止宿主。卸载模块或释放上下文后不得继续使用模块地址。详见 [Coffee 声明](coffee/jit/include/cfjit.cfc)和[调用约束](coffee/jit/README.md#returning-plugin-failures-to-the-host)。
 
+[JIT 基准](coffee/jit/tools/bench-native.md)可分别测量冷启动、缓存命中、计算耗时和峰值内存。[产品路线](docs/architecture/jit-ecosystem.md)列出统一调用接口、多实例并发、各语言绑定与开发工具的交付顺序。
+
 ## 编译器性能与架构
 
 [编译器架构演进](docs/architecture/README.md)用配置读取示例追踪源码、类型、所有权和机器码之间的数据流，记录并行任务的依赖、短生命周期 AST 实验和每阶段的验收结果。
 
-2026-12-13 在 Linux x86-64（Ryzen 9 8945HX）上，静态 `coffee2` 为 **1,516,600 字节**。用当前源码单进程自编译三轮，三份产物都与种子一致，墙钟中位数 **1.55 秒**，峰值 RSS 中位数 **128.7 MiB**。
+2026-12-13 在 Linux x86-64（Ryzen 9 8945HX）上，静态 `coffee2` 为 **1,523,472 字节**。用当前源码单进程自编译三轮，三份产物都与种子一致，墙钟中位数 **1.41 秒**，峰值 RSS 中位数 **128.6 MiB**。
 
-固定使用 `bccca0d` 源码，同一核上交替跑四对。整编耗时中位数下降 **17.2%**，空增量缓存从 2.285 秒降至 2.045 秒。单改入口且可回放静态布局时，从 235 毫秒降至 **215 毫秒**。无修改时两版的内部校验均为 **21 毫秒**。`--time` 可以查看对象生成的七项明细。详见[性能实测与 GCC、Clang 运行对照](docs/explanation/performance.md)和[验收结果](docs/architecture/validation.md)。
+固定使用 `059bace` 源码，同一核上交替跑四对。整编中位数从 1.52 秒降至 **1.46 秒**，空增量缓存从 1.99 秒降至 1.94 秒。单改入口且可回放静态布局时，从 215 毫秒降至 **185 毫秒**。无修改时两版的内部校验均为 **21 毫秒**。`--time` 可以查看对象生成的七项明细。详见[性能实测与 GCC、Clang 运行对照](docs/explanation/performance.md)和[验收结果](docs/architecture/validation.md)。
 
 ## 当前限制
 

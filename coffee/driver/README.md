@@ -98,8 +98,9 @@ when LLD or an emulator is missing. See the [acceptance notes](../../docs/archit
 ## Reusing the parsed program
 
 [Incremental builds](INCREMENTAL.md) validate the static build manifest before
-expansion. On a miss the driver can reuse import indexes, declaration positions,
-alias rewrites and validated return-borrow summaries. It may omit unchanged
+expansion. On a miss the driver can reuse import indexes, [tokens from
+complete spans](src/module_tokens_cache.cf), declaration positions, alias
+rewrites and validated return-borrow summaries. It may omit unchanged
 [function bodies](src/incr_parse.cf) during parsing. If any omitted body
 is needed, it retries with a full tree. Changes to a reference source
 recheck transitive callers even if their machine code is current. See the

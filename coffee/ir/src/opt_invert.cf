@@ -55,19 +55,15 @@ def invert_loops(f: &mut Fun) -> bool:
     if f.nb < 3:
         return False
     let nb = f.nb
-    let rpo: buf<int> = new_buf(int, nb + 1)
-    let idom: buf<int> = new_buf(int, nb + 1)
-    let pc: buf<int> = new_buf(int, nb + 2)
-    let pl: buf<int> = new_buf(int, f.ne + 1)
-    let np = dominators(f, &mut rpo, &mut idom, &mut pc, &mut pl)
+    let dom = dominators(f)
     let inl: buf<int> = new_buf(int, nb + 1)
     let work: buf<int> = new_buf(int, nb + 1)
-    for k in 1..np:
-        let h = rpo[k]
+    for k in 1..dom.np:
+        let h = dom.rpo[k]
         let hterm = f.blast[h]
         if hterm < 0 or f.op[hterm] != int(Op.CondBr):
             continue
-        if not mark_loop(h, &idom, &pc, &pl, &mut inl, &mut work):
+        if not mark_loop(h, &dom.idom, &dom.pc, &dom.pl, &mut inl, &mut work):
             continue
         # one way stays in the loop, the other leaves it to a block nothing else enters
         let et = f.b[hterm]
@@ -118,7 +114,7 @@ def invert_loops(f: &mut Fun) -> bool:
                     nlatch = nlatch + 1
                     if tt < 0 or f.op[tt] != int(Op.Br) or f.aux[tt] != e:
                         ok = False
-                elif idom[fb] >= 0:
+                elif dom.idom[fb] >= 0:
                     n0 = n0 + 1
                     e0 = e
                     if tt < 0 or f.op[tt] != int(Op.Br) or f.aux[tt] != e:
@@ -274,65 +270,58 @@ def invert_loops(f: &mut Fun) -> bool:
 
 # ---- block order -------------------------------------------------------------
 
-# An order of the blocks, in `ord` (all `nb` blocks): reverse post-order; with `rotate`, a loop's
-# header moved after its last block (the test is at the bottom, entered by one jump); and the blocks
-# that end in `unreachable` (the failed checks) at the end so the likely way is the fall-through.
-def block_order(f: &Fun, ord: &mut buf<int>, rotate: bool) -> void:
+# Register allocation and emission need the same reachable blocks, cold
+# exits and unreachable tail. Only emission rotates the loop headers.
+def block_orders(f: &Fun, ord: &mut buf<int>, emit: &mut buf<int>) -> void:
     let nb = f.nb
-    let rpo: buf<int> = new_buf(int, nb + 1)
-    let idom: buf<int> = new_buf(int, nb + 1)
-    let pc: buf<int> = new_buf(int, nb + 2)
-    let pl: buf<int> = new_buf(int, f.ne + 1)
-    let np = dominators(f, &mut rpo, &mut idom, &mut pc, &mut pl)
-    let seen: buf<int> = new_buf(int, nb + 1)
-    let hot: buf<int> = new_buf(int, nb + 1)
-    let nh = 0
-    for k in 0..np:
-        let b = rpo[k]
-        seen[b] = 1
+    if nb == 1:
+        ord[0] = 0
+        emit[0] = 0
+        return
+    let dom = dominators(f)
+    let n = 0
+    for k in 0..dom.np:
+        let b = dom.rpo[k]
         let t = f.blast[b]
         if k > 0 and t >= 0 and f.op[t] == int(Op.Unreachable):
             continue
-        hot[nh] = b
-        nh = nh + 1
-    # loops, outermost first (a header comes before the blocks it dominates in reverse post-order)
-    let inl: buf<int> = new_buf(int, nb + 1)
-    let work: buf<int> = new_buf(int, nb + 1)
-    let rot: buf<int> = new_buf(int, nb + 1)
-    for k in 1..np:
-        let h = rpo[k]
-        if rot[h] == 1 or not rotate:
-            continue
-        let t = f.blast[h]
-        if t < 0 or f.op[t] != int(Op.CondBr):
-            continue
-        if not mark_loop(h, &idom, &pc, &pl, &mut inl, &mut work):
-            continue
-        # the last block of the loop in the order, and where the header is
-        let last = -1
-        let at = -1
-        for q in 0..nh:
-            if hot[q] == h:
-                at = q
-            if inl[hot[q]] == 1:
-                last = q
-        if at < 0 or last <= at:
-            continue
-        for q in at..last:
-            hot[q] = hot[q + 1]
-        hot[last] = h
-        rot[h] = 1
-    let n = 0
-    for q in 0..nh:
-        ord[n] = hot[q]
+        ord[n] = b
         n = n + 1
-    for k in 1..np:
-        let b = rpo[k]
+    let nh = n
+    for k in 1..dom.np:
+        let b = dom.rpo[k]
         let t = f.blast[b]
         if t >= 0 and f.op[t] == int(Op.Unreachable):
             ord[n] = b
             n = n + 1
     for b in 0..nb:
-        if seen[b] == 0:
+        if dom.idom[b] < 0:
             ord[n] = b
             n = n + 1
+    for k in 0..n:
+        emit[k] = ord[k]
+    if not dom.cyclic:
+        return
+    # loops, outermost first (a header comes before the blocks it dominates in reverse post-order)
+    let inl: buf<int> = new_buf(int, nb + 1)
+    let work: buf<int> = new_buf(int, nb + 1)
+    for k in 1..dom.np:
+        let h = dom.rpo[k]
+        let t = f.blast[h]
+        if t < 0 or f.op[t] != int(Op.CondBr):
+            continue
+        if not mark_loop(h, &dom.idom, &dom.pc, &dom.pl, &mut inl, &mut work):
+            continue
+        # the last block of the loop in the order, and where the header is
+        let last = -1
+        let at = -1
+        for q in 0..nh:
+            if emit[q] == h:
+                at = q
+            if inl[emit[q]] == 1:
+                last = q
+        if at < 0 or last <= at:
+            continue
+        for q in at..last:
+            emit[q] = emit[q + 1]
+        emit[last] = h
