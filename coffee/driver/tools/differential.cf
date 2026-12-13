@@ -1,0 +1,313 @@
+# Native differential checks. Build and run from the repository root.
+use * in diff_cases
+use * in diff_process
+use strcmp, memcpy, getenv, getcwd, readlink, atof in libc of c
+
+def message(fd: int, text: &str) -> void:
+    write(fd, text as object, len(text))
+
+def usage(fd: int) -> void:
+    message(fd, "usage: differential compiler [--seed N] [--cases N | --case I] [--timeout SECONDS] [--diagnostics]\n")
+    message(fd, "Compare default and -O0 native runs with a Coffee reference interpreter.\n")
+    message(fd, "  compiler       path to coffee2 or its name on PATH\n  --seed         integer seed (default 1)\n  --cases        number of programs, 1..10000 (default 32)\n  --case         replay one index, 0..9999\n  --timeout      seconds per compile or run, (0,120] (default 10)\n  --diagnostics  also check name and ownership diagnostics\n")
+
+def error(text: &str) -> int:
+    message(2, &f"differential: error: {text}\n")
+    return 2
+
+def part(s: &str, start: int, end: int) -> str:
+    let n = end - start
+    let bytes: buf<i8> = new_buf(i8, n + 1)
+    memcpy(buf_ptr(bytes), (int(s as object) + start) as object, n)
+    bytes[n] = 0
+    return buf_ptr(bytes) as str
+
+def find(s: &str, c: int) -> int:
+    for i in 0..len(s):
+        if int(s[i]) == c:
+            return i
+    return len(s)
+
+def quote(s: &str) -> str:
+    let result = "'"
+    let start = 0
+    for j in 0..len(s):
+        if int(s[j]) == 39:
+            result = result + part(s, start, j) + "'\\''"
+            start = j + 1
+    return result + part(s, start, len(s)) + "'"
+
+def executable(cwd: &str, path: &str) -> str:
+    if len(path) == 0 or access(path, 1) != 0:
+        return ""
+    let fd = open(path, 65536, 0 as object)
+    if fd >= 0:
+        close(fd)
+        return ""
+    if int(path[0]) == 47:
+        return f"{path}"
+    return f"{cwd}/{path}"
+
+def resolve(cwd: &str, name: &str) -> str:
+    if find(name, 47) < len(name):
+        return executable(cwd, name)
+    let env = getenv("PATH")
+    if int(env) == 0:
+        return ""
+    let paths = env as str
+    let start = 0
+    for j in 0..len(paths) + 1:
+        if j == len(paths) or int(paths[j]) == 58:
+            let prefix = part(&paths, start, j)
+            if j == start:
+                prefix = "."
+            let candidate = executable(cwd, &f"{prefix}/{name}")
+            if len(candidate) > 0:
+                return candidate
+            start = j + 1
+    return ""
+
+def digit(c: int) -> bool:
+    return c >= 48 and c <= 57
+
+# Normalize signed decimal seeds without truncation or wraparound.
+def integer(s: &str) -> str:
+    let i = 0
+    if len(s) > 0 and (int(s[0]) == 43 or int(s[0]) == 45):
+        i = 1
+    if i == len(s):
+        return ""
+    while i + 1 < len(s) and int(s[i]) == 48:
+        i += 1
+    for j in i..len(s):
+        if not digit(int(s[j])):
+            return ""
+    let value = part(s, i, len(s))
+    if int(s[0]) == 45 and strcmp(value, "0") != 0:
+        return "-" + value
+    return value
+
+def selection(s: &str) -> int:
+    let value = integer(s)
+    if len(value) == 0 or len(value) > 5 or int(value[0]) == 45:
+        return -1
+    let n = 0
+    for j in 0..len(value):
+        n = n * 10 + int(value[j]) - 48
+    return n
+
+# Validate the whole decimal number before atof, including optional exponent.
+def timeout_ns(s: &str) -> int:
+    let i = 0
+    if len(s) > 0 and int(s[0]) == 43:
+        i += 1
+    let digits = 0
+    let point = False
+    while i < len(s):
+        if digit(int(s[i])):
+            digits += 1
+        elif int(s[i]) == 46 and not point:
+            point = True
+        else:
+            break
+        i += 1
+    if digits == 0:
+        return 0
+    if i < len(s) and (int(s[i]) == 69 or int(s[i]) == 101):
+        i += 1
+        if i < len(s) and (int(s[i]) == 43 or int(s[i]) == 45):
+            i += 1
+        if i == len(s):
+            return 0
+        while i < len(s) and digit(int(s[i])):
+            i += 1
+    if i != len(s):
+        return 0
+    let seconds = atof(s)
+    if seconds <= 0.0 or seconds > 120.0:
+        return 0
+    let ns = int(seconds * 1000000000.0)
+    if ns == 0:
+        return 1
+    return ns
+
+class Options:
+    compiler: str
+    seed: str
+    first: int
+    count: int
+    timeout: str
+    ns: int
+    diagnostics: bool
+
+class Args:
+    bytes: buf<i8>
+    pos: int
+    n: int
+
+    def next(self) -> str:
+        let start = self.pos
+        while self.pos < self.n and self.bytes[self.pos] != 0:
+            self.pos += 1
+        self.pos += 1
+        return (int(buf_ptr(self.bytes)) + start) as object as str
+
+def parse(args: &Options) -> int:
+    let a = Args { bytes: new_buf(i8, 2097152), pos: 0, n: 0 }
+    let fd = open("/proc/self/cmdline", 0, 0 as object)
+    if fd < 0:
+        return error("cannot open /proc/self/cmdline")
+    while a.n < len(a.bytes):
+        let got = read(fd, (int(buf_ptr(a.bytes)) + a.n) as object, len(a.bytes) - a.n)
+        if got <= 0:
+            break
+        a.n += got
+    close(fd)
+    if a.n == 0 or a.n == len(a.bytes) or a.bytes[a.n - 1] != 0:
+        return error("invalid command line")
+    a.next()
+    let one = False
+    let many = False
+    let positional = False
+    while a.pos < a.n:
+        let word = a.next()
+        if not positional and strcmp(word, "--") == 0:
+            positional = True
+        elif positional or len(word) == 0 or int(word[0]) != 45:
+            if len(args.compiler) != 0 or len(word) == 0:
+                return error("expected one compiler")
+            args.compiler = word
+        elif strcmp(word, "--help") == 0 or strcmp(word, "-h") == 0:
+            usage(1)
+            return 0
+        elif strcmp(word, "--diagnostics") == 0:
+            args.diagnostics = True
+        else:
+            let eq = find(&word, 61)
+            let key = part(&word, 0, eq)
+            let value = ""
+            if eq < len(word):
+                value = part(&word, eq + 1, len(word))
+            elif a.pos < a.n:
+                value = a.next()
+            else:
+                return error(&f"unknown option or missing value: {key}")
+            if strcmp(key, "--seed") == 0:
+                args.seed = integer(&value)
+                if len(args.seed) == 0:
+                    return error("--seed must be an integer")
+            elif strcmp(key, "--case") == 0:
+                one = True
+                args.first = selection(&value)
+                args.count = 1
+                if args.first < 0 or args.first >= 10000:
+                    return error("--case must be in 0..9999")
+            elif strcmp(key, "--cases") == 0:
+                many = True
+                args.count = selection(&value)
+                if args.count < 1 or args.count > 10000:
+                    return error("--cases must be in 1..10000")
+            elif strcmp(key, "--timeout") == 0:
+                args.ns = timeout_ns(&value)
+                if args.ns == 0:
+                    return error("--timeout must be in (0, 120]")
+                args.timeout = value
+            else:
+                return error(&f"unknown option: {key}")
+    if one and many:
+        return error("--case and --cases are mutually exclusive")
+    if len(args.compiler) == 0:
+        usage(2)
+        return error("missing compiler")
+    return 1
+
+class Runner:
+    os: Linux
+    root: str
+    compiler: str
+    replay: str
+    args: Options
+
+def failure(r: &Runner, dir: &str, label: &str, index: int, stage: &str, reason: &str) -> bool:
+    let select = f"--case {index}"
+    if index < 0:
+        select = "--case 0 --diagnostics"
+    let report = f"FAIL seed={r.args.seed} {label} {stage}: {reason}\nartifacts: {dir}\nreplay: {r.replay} {select}\n"
+    if len(dir) > 0:
+        save(&f"{dir}/failure.txt", &report)
+    message(2, &report)
+    return False
+
+def check_mode(r: &Runner, dir: &str, label: &str, index: int, expected: &str, name: &str, plain: bool) -> bool:
+    let stage = f"{name}-compile"
+    let status = invoke(&r.os, dir, &stage, &r.compiler, name, True, plain, r.args.ns)
+    if status == -256:
+        return failure(r, dir, label, index, &stage, &f"timed out after {r.args.timeout}s")
+    if index < 0:
+        let out = f"{dir}/{stage}.out"
+        let err = f"{dir}/{stage}.err"
+        if status != 1 or access(f"{dir}/{name}", 0) == 0 or not (contains_code(&out, label) or contains_code(&err, label)):
+            return failure(r, dir, label, index, &stage, &f"expected rejection {label} without executable, got exit {status}")
+        return True
+    if status != 0:
+        return failure(r, dir, label, index, &stage, &f"exit {status}")
+    stage = f"{name}-run"
+    status = invoke(&r.os, dir, &stage, &f"./{name}", name, False, plain, r.args.ns)
+    if status == -256:
+        return failure(r, dir, label, index, &stage, &f"timed out after {r.args.timeout}s")
+    if status != 0 or not matches(&f"{dir}/{stage}.out", expected) or not matches(&f"{dir}/{stage}.err", ""):
+        return failure(r, dir, label, index, &stage, &f"exit {status}, compare expected.out with {stage}.out and {stage}.err")
+    return True
+
+def check(r: &Runner, label: &str, index: int, source: &str, expected: &str) -> bool:
+    let dir = fresh(&r.root, label)
+    if len(dir) == 0 or not save(&f"{dir}/case.cf", source) or (index >= 0 and not save(&f"{dir}/expected.out", expected)):
+        return failure(r, &dir, label, index, "setup", "cannot prepare case")
+    if not check_mode(r, &dir, label, index, expected, "default", False):
+        return False
+    if not check_mode(r, &dir, label, index, expected, "O0", True):
+        return False
+    if not cleanup(&dir):
+        return failure(r, &dir, label, index, "cleanup", "cannot remove case directory")
+    return True
+
+def main() -> int:
+    let args = Options { compiler: "", seed: "1", first: 0, count: 32, timeout: "10", ns: 10000000000, diagnostics: False }
+    let parsed = parse(&args)
+    if parsed != 1:
+        return parsed
+    let os = platform()
+    if os.session == 0:
+        return error("requires Linux x86-64, AArch64 or riscv64 with procfs")
+    let buf1: buf<i8> = new_buf(i8, 4096)
+    if int(getcwd(buf_ptr(buf1), 4096)) == 0:
+        return error("cannot determine working directory")
+    let cwd = buf_ptr(buf1) as str
+    let compiler = resolve(&cwd, &args.compiler)
+    if len(compiler) == 0:
+        return error(&f"compiler not executable: {args.compiler}")
+    let n = readlink("/proc/self/exe", buf_ptr(buf1), 4095)
+    if n < 1 or n == 4095:
+        return error("cannot determine replay path")
+    buf1[n] = 0
+    let exe = buf_ptr(buf1) as str
+    let replay = quote(&exe) + " " + quote(&compiler) + f" --seed {args.seed} --timeout {args.timeout}"
+    mkdir("target", 493)
+    mkdir("target/parallel", 493)
+    mkdir("target/parallel/diff", 493)
+    let r = Runner { os: os, root: f"{cwd}/target/parallel/diff", compiler: compiler, replay: replay, args: args }
+    for i in r.args.first..r.args.first + r.args.count:
+        let sample = generate(&r.args.seed, i)
+        if not check(&r, &f"case-{i}", i, &sample.source, &sample.expected):
+            return 1
+    let diagnostics = 0
+    if r.args.diagnostics:
+        let codes = [200, 300, 400, 401]
+        for j in 0..4:
+            let code = codes[j]
+            if not check(&r, &f"E{code}", -1, &invalid(code), ""):
+                return 1
+            diagnostics += 2
+    let runs = r.args.count * 2
+    message(1, &f"PASS seed={r.args.seed} cases={r.args.count} native_runs={runs} modes=default,-O0 diagnostics={diagnostics}\n")
+    return 0

@@ -1,0 +1,173 @@
+# Linux process and file operations. The driver and the generated binaries
+# receive argv directly. No shell parses compiler paths or diagnostic text.
+use open, close, read, write, access, mkdir, unlink, rmdir, memcmp in libc of c
+use getpid, fork, chdir, dup2, setenv, execv, _exit, waitpid, clock_gettime, usleep in libc of c
+
+def save(path: &str, text: &str) -> bool:
+    # O_WRONLY | O_CREAT | O_EXCL, mode 0600.
+    let fd = open(path, 193, 384 as object)
+    if fd < 0:
+        return False
+    let n = write(fd, text as object, len(text))
+    return close(fd) == 0 and n == len(text)
+
+# Detect the Linux syscall ABI from the running ELF. setsid, prlimit64
+# and kill are missing from the compiler's built-in libc declarations.
+class Linux:
+    session: int
+    limit: int
+    signal: int
+
+def platform() -> Linux:
+    let head: buf<i8> = new_buf(i8, 20)
+    let fd = open("/proc/self/exe", 0, 0 as object)
+    if fd >= 0:
+        let n = read(fd, buf_ptr(head), 20)
+        close(fd)
+        if n == 20 and head[4] == 2 and head[5] == 1:
+            let machine = (int(head[18]) & 255) + 256 * int(head[19])
+            if machine == 62:
+                return Linux { session: 112, limit: 302, signal: 62 }
+            if machine == 183 or machine == 243:
+                return Linux { session: 157, limit: 261, signal: 129 }
+    return Linux { session: 0, limit: 0, signal: 0 }
+
+def restrict_child(os: &Linux, resource: int, amount: int) -> bool:
+    let limits: buf<int> = new_buf(int, 2)
+    limits[0] = amount
+    limits[1] = amount
+    return syscall(os.limit, 0, resource, int(buf_ptr(limits)), 0) == 0
+
+def redirect(path: &str, dst: int, flags: int) -> bool:
+    let fd = open(path, flags, 384 as object)
+    if fd < 0:
+        return False
+    if fd == dst:
+        return True
+    let got = dup2(fd, dst)
+    close(fd)
+    return got == dst
+
+def child(os: &Linux, dir: &str, stage: &str, exe: &str, name: &str, compile: bool, plain: bool) -> void:
+    if syscall(os.session) < 0 or chdir(dir) != 0 or setenv("TMPDIR", dir, 1) != 0:
+        _exit(125)
+    if not restrict_child(os, 4, 0) or not restrict_child(os, 1, 16777216):
+        _exit(125)
+    if not redirect("/dev/null", 0, 0) or not redirect(&f"{stage}.out", 1, 1) or not redirect(&f"{stage}.err", 2, 1):
+        _exit(125)
+    let argv: buf<int> = new_buf(int, 8)
+    argv[0] = int(exe as object)
+    let n = 1
+    if compile:
+        argv[1] = int("case.cf" as object)
+        argv[2] = int("-j" as object)
+        argv[3] = int("1" as object)
+        n = 4
+        if plain:
+            argv[n] = int("-O0" as object)
+            n += 1
+        argv[n] = int("-o" as object)
+        argv[n + 1] = int(name as object)
+        n += 2
+    argv[n] = 0
+    execv(exe, int(buf_ptr(argv)))
+    _exit(127)
+
+def now_ns() -> int:
+    let ts: buf<int> = new_buf(int, 2)
+    if clock_gettime(1, buf_ptr(ts)) != 0:
+        return -1
+    return ts[0] * 1000000000 + ts[1]
+
+# Return the exit code, negative signal, -256 for timeout or -257 for
+# a supervisor error. Also kill the pid if the deadline preceded setsid.
+def invoke(os: &Linux, dir: &str, stage: &str, exe: &str, name: &str, compile: bool, plain: bool, timeout: int) -> int:
+    # Keep both logs even if the deadline expires before the child runs.
+    if not save(&f"{dir}/{stage}.out", "") or not save(&f"{dir}/{stage}.err", ""):
+        return -257
+    let start = now_ns()
+    if start < 0:
+        return -257
+    let pid = int(fork())
+    if pid < 0:
+        return -257
+    if pid == 0:
+        child(os, dir, stage, exe, name, compile, plain)
+        _exit(125)
+    let status: buf<int> = new_buf(int, 1)
+    status[0] = 0
+    while True:
+        let done = waitpid(pid, buf_ptr(status), 1)
+        if done == pid:
+            let sig = status[0] & 127
+            if sig != 0:
+                return 0 - sig
+            return (status[0] >> 8) & 255
+        let now = now_ns()
+        if done < 0 or now < 0 or now - start >= timeout:
+            syscall(os.signal, 0 - pid, 9)
+            syscall(os.signal, pid, 9)
+            waitpid(pid, buf_ptr(status), 0)
+            if done < 0 or now < 0:
+                return -257
+            return -256
+        usleep(1000)
+    return -257
+
+# Expected sums are short. Read an extra byte to catch trailing output
+# (including NUL). Diagnostic codes must form whole ASCII tokens.
+def matches(path: &str, expected: &str) -> bool:
+    let fd = open(path, 0, 0 as object)
+    if fd < 0:
+        return False
+    let bytes: buf<i8> = new_buf(i8, len(expected) + 1)
+    let n = read(fd, buf_ptr(bytes), len(bytes))
+    close(fd)
+    return n == len(expected) and memcmp(buf_ptr(bytes), expected as object, n) == 0
+
+def space(c: int) -> bool:
+    return c == 32 or (c >= 9 and c <= 13)
+
+def contains_code(path: &str, code: &str) -> bool:
+    let fd = open(path, 0, 0 as object)
+    if fd < 0:
+        return False
+    let bytes: buf<i8> = new_buf(i8, 1025)
+    let n = read(fd, buf_ptr(bytes), len(bytes))
+    close(fd)
+    let start = 0
+    # Byte 1025 is lookahead only, never a synthetic token boundary.
+    let end = n + 1
+    if n == len(bytes):
+        end = n
+    for i in 0..end:
+        if i == n or space(int(bytes[i])):
+            if i - start == len(code) and memcmp((int(buf_ptr(bytes)) + start) as object, code as object, len(code)) == 0:
+                return True
+            start = i + 1
+    return False
+
+def fresh(root: &str, label: &str) -> str:
+    let pid = int(getpid())
+    for attempt in 0..1000:
+        let dir = f"{root}/{label}-{pid}-{attempt}"
+        if mkdir(dir, 448) == 0:
+            return dir
+        if access(dir, 0) != 0:
+            break
+    return ""
+
+def clean_mode(dir: &str, name: &str) -> void:
+    let path = f"{dir}/{name}"
+    unlink(f"{path}-compile.out")
+    unlink(f"{path}-compile.err")
+    unlink(f"{path}-run.out")
+    unlink(f"{path}-run.err")
+    unlink(path)
+
+def cleanup(dir: &str) -> bool:
+    clean_mode(dir, "default")
+    clean_mode(dir, "O0")
+    unlink(f"{dir}/case.cf")
+    unlink(f"{dir}/expected.out")
+    return rmdir(dir) == 0

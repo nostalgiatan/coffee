@@ -1,48 +1,72 @@
 # Native compiler differential tests
 
-Python supplies an independent reference for the generated Coffee programs.
-Only this test step needs the reference implementation. Bootstrapping the
-compiler and running the generated executables do not require Python.
-
-Run this from the repository root after the CI bootstrap step on Linux with
-Python 3.8+ and a native compiler.
+Run these commands from the repository root on Linux with procfs mounted.
+The harness, program generator and reference interpreter are all Coffee.
+The harness uses the system libc for process and file operations. The
+`--no-cc` option selects Coffee's built-in linker for the harness.
 
 ```sh
-python3 coffee/driver/tools/differential.py "$RUNNER_TEMP/w/coffee2" --seed 20261212 --cases 32 --diagnostics
+mkdir -p target/parallel/diff
+export TMPDIR="$PWD/target/parallel/diff"
+target/v3/coffee2 coffee/driver/tools/differential.cf -j 1 --no-cc -o "$TMPDIR/differential"
+"$TMPDIR/differential" target/v3/coffee2 --seed 20261212 --cases 32 --diagnostics
 ```
 
-For a local x86-64 smoke test with the committed seed, use the following commands.
+After a CI bootstrap, substitute `"$RUNNER_TEMP/w/coffee2"` for
+`target/v3/coffee2` in both commands. The positional argument selects the
+compiler under test by path or by name on `PATH`. A previously built harness
+can also test a different compiler. The two adjacent modules
+[`diff_cases.cf`](diff_cases.cf) and [`diff_process.cf`](diff_process.cf)
+are needed only when building [`differential.cf`](differential.cf).
 
-```sh
-export TMPDIR="$PWD/target/diff"
-mkdir -p "$TMPDIR"
-gzip -dc coffee/driver/seed/coffee2-x86_64.gz > "$TMPDIR/coffee2"
-chmod +x "$TMPDIR/coffee2"
-python3 coffee/driver/tools/differential.py "$TMPDIR/coffee2" --seed 20261212 --cases 4 --diagnostics
+## Options
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--seed N` | Signed decimal integer | 1 |
+| `--cases N` | Generate indices 0 through N−1, 1 ≤ N ≤ 10000 | 32 |
+| `--case I` | Select one index, 0 ≤ I ≤ 9999, mutually exclusive with `--cases` | unset |
+| `--timeout S` | Seconds per compilation or execution, 0 < S ≤ 120, fractions allowed | 10 |
+| `--diagnostics` | Also check four rejected programs in both modes | off |
+
+The harness runs serially and passes `-j 1` to each compilation. Exit codes
+are 0 for success, 1 for a failed check and 2 for usage or startup errors.
+A successful run of the example prints
+
+```text
+PASS seed=20261212 cases=32 native_runs=64 modes=default,-O0 diagnostics=8
 ```
 
-The seed checks the harness. Use the freshly built compiler to test source changes.
+## Coverage and reference calculation
 
-## Coverage and limits
+Each index has its own Park–Miller stream keyed by the normalized decimal
+seed and index. Selecting one case produces the same input as selecting it
+in a batch. The stream changed in the Coffee migration. Historical seeds
+from the Python tool do not identify the same sources. Keep the original
+`case.cf` when investigating an older failure.
 
-Each index has its own Python random stream keyed by seed and index. Even
-indices generate a `for` loop and odd indices a `while` loop. Each program
-calls the same function four times with zero, one, a full branch period, and
-7–12 iterations. A full period visits both arms. Each arm evaluates a randomly
-grouped expression over the previous value, loop counter, starting value and
-a small constant using `+`, `-` and `*`. In each group of four programs,
-the first two update the sum directly. The other two pass the accumulator
-to a `mut` parameter, return the sum with `take` and transfer ownership of
-the formatted string with `take` before writing it.
+Even indices generate a `for` loop and odd indices a `while` loop. Each
+program calls the same function four times with zero, one, a full branch
+period, and 7–12 iterations. A full period visits both arms. Each arm
+evaluates a randomly grouped expression over the previous value, loop
+counter, starting value and a small constant using `+`, `-` and `*`.
+In each group of four programs, the first two update the sum directly.
+The other two pass the accumulator to a `mut` parameter, return the sum
+with `take` and transfer the formatted string with `take` before writing it.
 
-Python evaluates the expression trees separately from Coffee source rendering.
-It models signed remainder using the sign of the dividend. The running value
-stays within ±1008 after reduction, and the four operands and weighted sums
-fit in signed 64-bit arithmetic. Each compiled executable must exit zero,
-produce exactly the four expected decimal sums on stdout and leave stderr
-empty. Both default optimization and `-O0` must pass independently. Optional
-`--diagnostics` checks four rejections in each mode. Every rejection must
-exit with code 1, report the expected diagnostic and leave no executable.
+The renderer recursively emits parenthesized source. The interpreter
+evaluates nodes in construction order, cycles a branch cursor and computes
+signed remainder by dividing the magnitude and restoring the sign. It
+calculates expected output before either compilation. The running value
+stays within ±1008 after reduction. All intermediate values fit in signed
+64-bit arithmetic. Each executable must independently exit zero, emit
+exactly the four decimal sums and a newline, and leave stderr empty.
+Both modes, default optimization and `-O0`, must pass. A compiler defect
+shared by the harness and generated code could still go undetected.
+
+With `--diagnostics`, every rejection must exit with code 1, report the
+expected whitespace-delimited code within the first 1024 bytes of stdout
+or stderr, and leave no output executable.
 
 | Code | Rejected program |
 | --- | --- |
@@ -51,24 +75,37 @@ exit with code 1, report the expected diagnostic and leave no executable.
 | E400 | Returns a mutable reference to a by-value parameter |
 | E401 | Passes two aliases of the same mutable reference to one call |
 
-The tool runs serially. Defaults are `--seed 1 --cases 32 --timeout 10`.
-Select 1–10000 programs or one zero-based `--case` in 0–9999. The timeout
-applies separately to each compilation and execution, in seconds above zero
-and at most 120. On timeout the tool kills the process group. Child processes
-have a 16 MiB per-file limit and cannot dump core.
+## Failure evidence and replay
 
-## Reproduction
+Each case has a private directory under `$PWD/target/parallel/diff/`.
+Child processes use it as their working directory and `TMPDIR`, read stdin
+from `/dev/null`, have a 16 MiB per-file limit and cannot dump core. A
+monotonic deadline applies separately to every stage. On timeout the
+harness kills the process group and reaps its direct child.
 
-A failure stops the batch and prints the stage, artifact directory and replay
-command. Use the same Python version, tool revision and compiler for replay.
-For example, to run just index 9 from the CI batch, run
+Successful cases are removed. The first failure stops the batch and prints
+the seed, label, stage, artifact directory and replay command to stderr.
+The directory retains `failure.txt`, `case.cf`, `expected.out` for valid
+programs, per-stage stdout and stderr (for example `O0-run.out` and
+`O0-run.err`), and any binaries produced. An exit reported as a negative
+signal number indicates a terminated child. Status −257 indicates a
+supervisor error. A diagnostic replay runs case 0 and the diagnostic suite.
+
+For example, to replay a single program with the same tool revision and
+compiler, run
 
 ```sh
-python3 coffee/driver/tools/differential.py "$RUNNER_TEMP/w/coffee2" --seed 20261212 --case 9
+"$TMPDIR/differential" target/v3/coffee2 --seed 20261212 --case 9
 ```
 
-Each case uses a fresh working directory under the repository's `target/diff/`
-and sets child `TMPDIR` to that directory. Successful cases are removed.
-Failures retain `case.cf`, the expected output for valid programs, per-stage
-stdout and stderr, and any binaries produced. Exit codes are 0 for success,
-1 for a failed check and 2 for invalid arguments, including zero cases.
+For seed 20261212, case 9 has expected output `-10 -2 28 -846` plus a
+newline. A very small timeout such as `--timeout 1e-6` can exercise failure
+capture. Scheduling affects timeout reproduction.
+
+## Local validation
+
+On Linux x86-64 the existing `target/v3/coffee2` passed the 32-program
+example above. Targeted checks also covered single-index replay, invalid
+arguments, a compiler error, timeout artifacts and process-group termination.
+The Linux syscall selection includes AArch64 and riscv64. These hosts were
+not exercised in this validation.
