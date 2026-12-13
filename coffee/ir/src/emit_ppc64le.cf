@@ -1,5 +1,5 @@
-# Linux ppc64le, direct entry (ELFv2). r1 is the stack pointer, temporaries
-# 0 and 1 live in r3 and r4, and r5 holds the masked shift count.
+# Linux ppc64le ELFv2. r1 is sp, r3..r10 carry arguments, r3 is the result.
+# r3 and r4 are also temporaries, and r5 holds the masked shift count.
 from txt import *
 from fun import *
 from rep import *
@@ -8,8 +8,22 @@ def pp_word(t: &mut Txt, w: int) -> void:
     for k in 0..4:
         t.put_byte((w >> (8 * k)) & 255)
 
-def pp_enter(t: &mut Txt) -> void:
-    pp_word(t, 0x3821f800)  # addi r1,r1,-2048
+# The kernel didn't allocate a caller's linkage area for main. End the
+# back chain here. All calls are local entries, with no TOC switch.
+def pp_start(t: &mut Txt) -> void:
+    pp_word(t, 0x38000000)  # li r0,0
+    pp_word(t, 0xf801ffe1)  # stdu r0,-32(r1)
+
+def pp_enter(t: &mut Txt, frame: int) -> void:
+    pp_word(t, 0x7c0802a6)  # mflr r0
+    pp_word(t, 0xf8010010)  # std r0,16(r1) in the caller's linkage area
+    pp_word(t, 0xf8210001 | (-frame & 0xfffc))  # stdu r1,-frame(r1)
+
+def pp_ret(t: &mut Txt, frame: int) -> void:
+    pp_word(t, 0x38210000 | frame)  # addi r1,r1,frame
+    pp_word(t, 0xe8010010)  # ld r0,16(r1)
+    pp_word(t, 0x7c0803a6)  # mtlr r0
+    pp_word(t, 0x4e800020)  # blr
 
 def pp_imm(t: &mut Txt, r: int, v: int) -> void:
     let rd = (3 + r) << 21
@@ -92,19 +106,26 @@ def pp_jump(t: &mut Txt, cond: bool) -> int:
         pp_word(t, 0x48000000)  # b
     return at
 
-def pp_patch(t: &mut Txt, at: int, dest: int, cond: bool) -> bool:
-    if at < 0 or at > t.n - 4 or dest < 0 or (at & 3) != 0 or (dest & 3) != 0:
-        return False
+def pp_branch(delta: int, cond: bool, link: bool) -> int:
     # Both displacements are relative to the branch instruction itself.
-    let delta = dest - at
     let w = 0x48000000
     let reach = 1 << 25
     if cond:
         w = 0x40820000
         reach = 1 << 15
-    if delta < -reach or delta >= reach:
-        return False
+    if delta < -reach or delta >= reach or (delta & 3) != 0 or (cond and link):
+        return -1
     w = w | (delta & (2 * reach - 4))
+    if link:
+        w = w | 1  # bl (LK)
+    return w
+
+def pp_patch(t: &mut Txt, at: int, dest: int, cond: bool, link: bool) -> bool:
+    if at < 0 or at > t.n - 4 or dest < 0 or dest > t.n or (at & 3) != 0 or (link and dest == t.n):
+        return False
+    let w = pp_branch(dest - at, cond, link)
+    if w < 0:
+        return False
     for k in 0..4:
         t.b[at + k] = (w >> (8 * k)) & 255
     return True

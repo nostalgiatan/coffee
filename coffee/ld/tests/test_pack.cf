@@ -1,0 +1,38 @@
+# A reference copy into a fresh file vs. compacting the relocated image.
+from exe import *
+
+def segment(l: &mut Linker, off: int, rva: int, size: int) -> void:
+    l.sg_off.push(off)
+    l.sg_rva.push(rva)
+    l.sg_fsz.push(size)
+
+def trial(data_size: int) -> int:
+    let l = new_linker()
+    segment(&mut l, 0, 0, 252)
+    # This overlaps the destination. The next file gap contains old data.
+    segment(&mut l, 256, 4352, 8205)
+    segment(&mut l, 8480, 16672, data_size)
+    l.image_size = 16672 + data_size + 4096
+    let image = l.build_image()
+    for i in 0..image.n:
+        if image.b[i] != 0:
+            return 1
+        image.b[i] = 1 + i % 251
+    let reference = new_txt()
+    for i in 0..l.sg_off.n:
+        let gap = l.sg_off.b[i] - reference.n
+        put_zeros(&mut reference, gap)
+        for q in 0..l.sg_fsz.b[i]:
+            reference.put_byte(image.b[l.sg_rva.b[i] + q])
+    pack_segments(&l, &mut image)
+    if not image.same(&reference):
+        return 2
+    image.put("symbols")
+    reference.put("symbols")
+    if not image.same(&reference):
+        return 3
+    return 0
+
+def main() -> int:
+    # Include a zero-length data segment with memory-only BSS.
+    return trial(0) + trial(37) + trial(10000)

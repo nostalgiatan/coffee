@@ -45,6 +45,33 @@ def find_root(cmd: &mut Txt, dir: &Txt) -> void:
     quote_into(cmd, dir)
     cmd.put("'")
 
+# Both CIR and native tests must notice newly added shadowing modules.
+# Native tests also depend on project manifests and local link inputs.
+def find_sources(find: &mut Txt, file: &Txt, dirs: &Txt, native: bool) -> void:
+    find.put("find -L")
+    find_root(find, &dir_part(file))
+    if native and access("coffee.toml", 0) == 0:
+        find_root(find, &txt_of("coffee.toml"))
+    let start = 0
+    for i in 0..dirs.n:
+        if dirs.b[i] == 10:
+            if i > start:
+                let dir = cut(dirs, start, i)
+                find_root(find, &dir)
+                # deps.cf exports every resolved package as <dir>/src.
+                if native and ends_with(&dir, "/src"):
+                    let manifest = dep_join(&dir_part(&dir), &txt_of("coffee.toml"))
+                    if access(txt_str(&manifest), 0) == 0:
+                        find_root(find, &manifest)
+            start = i + 1
+    if access("library/std/src", 0) == 0:
+        find_root(find, &txt_of("library/std/src"))
+    # An empty path disables reuse for special files without opening a FIFO.
+    find.put(" \\( -name '*.cf' -o -name '*.cfc'")
+    if native:
+        find.put(" -o -name coffee.toml -o -name '*.o' -o -name '*.a' -o -name '*.so' -o -name '*.so.*'")
+    find.put(" \\) \\( -type f -print0 -o -printf '\\0' \\)")
+
 def jit_inputs(compiler: &Txt, file: &Txt, dirs: &Txt, cmd: &Txt, cir: &Txt) -> Txt:
     let h = jit_digest()
     let cwd = pwd_of()
@@ -58,18 +85,9 @@ def jit_inputs(compiler: &Txt, file: &Txt, dirs: &Txt, cmd: &Txt, cir: &Txt) -> 
     quoted(&mut find, compiler)
     find.put(" > ")
     quoted(&mut find, &scan)
-    find.put(" && find -L")
-    find_root(&mut find, &dir_part(file))
-    let start = 0
-    for i in 0..dirs.n:
-        if dirs.b[i] == 10:
-            if i > start:
-                find_root(&mut find, &cut(dirs, start, i))
-            start = i + 1
-    if access("library/std/src", 0) == 0:
-        find_root(&mut find, &txt_of("library/std/src"))
-    # An empty path disables reuse for special files without opening a FIFO.
-    find.put(" \\( -name '*.cf' -o -name '*.cfc' \\) \\( -type f -print0 -o -printf '\\0' \\) >> ")
+    find.put(" && ")
+    find_sources(&mut find, file, dirs, False)
+    find.put(" >> ")
     quoted(&mut find, &scan)
     find.put(" 2>/dev/null")
     let ok = system(command_text(&find)) == 0
@@ -78,7 +96,7 @@ def jit_inputs(compiler: &Txt, file: &Txt, dirs: &Txt, cmd: &Txt, cir: &Txt) -> 
     if not ok or paths.n <= 0:
         return new_txt()
     # command -v emits one line. find emits NUL-terminated paths.
-    start = 0
+    let start = 0
     let entry = False
     for i in 0..paths.n:
         if (start == 0 and paths.b[i] == 10) or paths.b[i] == 0:

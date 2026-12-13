@@ -5,25 +5,21 @@
 # program runs inside that directory, so tests that write scratch files do not meet each other
 # and several can run at once: `xargs -P` starts `tea test --one <file>` for each.
 #
-#     tea test [-I dir]... [--compiler path] [-j N] [file.cf]...
+#     tea test [--cache] [-I dir]... [--compiler path] [-j N] [file.cf]...
 #
 # Include directories also come from `coffee.toml`: `[build] include` and `[test] include`.
-from libc import system, fflush of c
+from libc import system, fflush, open, close of c
 
 class Plan:
     compiler: Txt
-    # ` -I 'dir'` for each include directory
+    # Raw directories in search order, one per line, also used by the cache.
     inc: Txt
     # the test files, one per line
     files: Txt
     jobs: int
+    cache: bool
     one: Txt
     bad: int
-
-    def add_inc(mut self, d: &Txt) -> void:
-        self.inc.put(" -I '")
-        quote_into(&mut self.inc, d)
-        self.inc.put("'")
 
     def add_file(mut self, f: &Txt) -> void:
         self.files.put_all(f)
@@ -38,13 +34,15 @@ def ends_with(w: &Txt, tail: &str) -> bool:
     return True
 
 def parse_plan(a: &Args) -> Plan:
-    let p = Plan(compiler=txt_of("coffee2"), inc=new_txt(), files=new_txt(), jobs=4, one=new_txt(), bad=0)
+    let p = Plan(compiler=txt_of("coffee2"), inc=new_txt(), files=new_txt(), jobs=4, cache=False, one=new_txt(), bad=0)
     let i = 2
     while i < a.n:
         let w = a.get(i)
-        if w.is("-I") and i + 1 < a.n:
-            let d = a.get(i + 1)
-            p.add_inc(&d)
+        if w.is("--cache"):
+            p.cache = True
+        elif w.is("-I") and i + 1 < a.n:
+            p.inc.put_all(&a.get(i + 1))
+            p.inc.put_byte(10)
             i = i + 1
         elif w.is("--compiler") and i + 1 < a.n:
             p.compiler = a.get(i + 1)
@@ -83,47 +81,99 @@ def dir_of_test(stem: &Txt) -> Txt:
     d.put_all(stem)
     return d
 
+# Reserve one writer per directory, including the parent's selection file.
+def unique_outputs(files: &Txt) -> bool:
+    let names = new_buf(Txt, 16)
+    let n = 0
+    let start = 0
+    for i in 0..files.n:
+        if files.b[i] != 10:
+            continue
+        let f = cut(files, start, i)
+        start = i + 1
+        let name = stem_of(&f)
+        if not printable(&f) or not output_name(&name) or name.is("list"):
+            say("tea: invalid test output name\n")
+            return False
+        for j in 0..n:
+            if names[j].same(&name):
+                say(f"tea: duplicate test output name '{txt_str(&name)}'; run separately\n")
+                return False
+        if n == len(names):
+            names = buf_resize(names, n * 2)
+        names[n] = name
+        n += 1
+    return n > 0 and start == files.n
+
+# Linux flock(LOCK_EX) is not in the bundled static libc. O_DIRECTORY |
+# O_CLOEXEC keeps tests and their descendants from inheriting the lock.
+def lock_tests(dir: &Txt) -> int:
+    let machine = host_machine()
+    let flock = 32
+    let directory = 65536
+    if machine == 62:
+        flock = 73
+    elif machine == 183:
+        directory = 16384
+    elif machine != 243:
+        return -1
+    let fd = open(txt_str(dir), directory | 524288, 0 as object)
+    if fd < 0:
+        return -1
+    if syscall(flock, fd, 2) != 0:
+        close(fd)
+        return -1
+    return fd
+
 # Compiles and runs one test; the result is left in `<dir>/status`: `compile` or the exit code.
-def run_one(p: &Plan) -> int:
-    let stem = stem_of(&p.one)
-    if not output_name(&stem):
-        say("tea: invalid test output name\n")
+def run_one(p: &Plan, me: &Txt, d: &Txt) -> int:
+    let dir = txt_str(d)
+    let status = txt_of(&f"{dir}/status")
+    let stamp = txt_of(&f"{dir}/result.cache")
+    let c = new_txt()
+    quoted(&mut c, &p.compiler)
+    c.put(" ")
+    quoted(&mut c, &p.one)
+    c.put(" --verify -j 1")
+    add_inc_line(&mut c, &p.inc)
+    c.put(&f" -o '{dir}/bin' > '{dir}/compile.log' 2>&1")
+    let r = txt_of(&f"cd './{dir}' && timeout 600 ./bin > run.log 2>&1")
+    let inputs = new_txt()
+    let hit = txt_of(&f"{dir}/result.cache.hit")
+    remove_file(&hit)
+    if p.cache:
+        inputs = test_inputs(p, me, d, &c, &r)
+        if test_hit(&inputs, d, &stamp) and write_complete(&hit, &txt_of("1")):
+            return 0
+    # Invalidate even for an uncached run. Never run an earlier executable
+    # if the compiler fails or reports success without producing a binary.
+    remove_file(&stamp)
+    if system(f"cd './{dir}' && rm -f status bin compile.log run.log") != 0:
         return 1
-    let d = dir_of_test(&stem)
-    let cmd = txt_of("mkdir -p '")
-    quote_into(&mut cmd, &d)
-    cmd.put("'")
-    system(txt_str(&cmd))
-    let status = copy_txt(&d)
-    status.put("/status")
-    let c = txt_of("'")
-    quote_into(&mut c, &p.compiler)
-    c.put("' '")
-    quote_into(&mut c, &p.one)
-    c.put("' --verify -j 1")
-    c.put_all(&p.inc)
-    c.put(" -o '")
-    quote_into(&mut c, &d)
-    c.put("/bin' > '")
-    quote_into(&mut c, &d)
-    c.put("/compile.log' 2>&1")
-    if system(txt_str(&c)) != 0:
-        write_file(&status, &txt_of("compile"))
-        return 0
-    let r = txt_of("cd '")
-    quote_into(&mut r, &d)
-    r.put("' && timeout 600 ./bin > run.log 2>&1")
+    if system(txt_str(&c)) != 0 or system(f"cd './{dir}' && test -f bin && test -s bin && test -x bin") != 0:
+        if write_complete(&status, &txt_of("compile")):
+            return 0
+        return 1
+    let compiled = new_txt()
+    if inputs.n > 0:
+        compiled = compiled_digest(d)
     let st = system(txt_str(&r))
     let code = new_txt()
-    code.put_int((st >> 8) & 255)
-    write_file(&status, &code)
+    if (st & 127) != 0:
+        code.put_int(128 + (st & 127))
+    else:
+        code.put_int((st >> 8) & 255)
+    if not write_complete(&status, &code):
+        return 1
+    if st == 0 and compiled.n > 0 and inputs.same(&test_inputs(p, me, d, &c, &r)):
+        publish_test(&inputs, &compiled, d, &stamp)
     return 0
 
 # Starts `tea test --one` for every listed file, `jobs` at a time.
 def run_all(p: &Plan, me: &Txt) -> bool:
-    system("mkdir -p target/test")
     let list = txt_of("target/test/list")
-    write_file(&list, &p.files)
+    if not write_complete(&list, &p.files):
+        return False
     let c = txt_of("xargs -P ")
     c.put_int(p.jobs)
     c.put(" -d '\\n' -n 1 '")
@@ -131,7 +181,10 @@ def run_all(p: &Plan, me: &Txt) -> bool:
     c.put("' test --compiler '")
     quote_into(&mut c, &p.compiler)
     c.put("'")
-    c.put_all(&p.inc)
+    if p.cache:
+        c.put(" --cache -j ")
+        c.put_int(p.jobs)
+    add_inc_line(&mut c, &p.inc)
     c.put(" --one < target/test/list")
     return system(txt_str(&c)) == 0
 
@@ -151,7 +204,10 @@ def report(p: &Plan) -> int:
         sp.put("/status")
         let st = read_file(&sp)
         if st.is("0"):
-            say(f"    {txt_str(&f)} ... ok\n")
+            if p.cache and matches_record(&dep_join(&d, &txt_of("result.cache.hit")), &txt_of("1")):
+                say(f"    {txt_str(&f)} ... ok (cached)\n")
+            else:
+                say(f"    {txt_str(&f)} ... ok\n")
             passed = passed + 1
             continue
         failed = failed + 1
@@ -177,27 +233,56 @@ def report(p: &Plan) -> int:
     fflush(0)
     return failed
 
+def test_project(p: &mut Plan, me: &Txt) -> int:
+    let pr = load_project(True)
+    if pr.bad:
+        return 1
+    p.inc.put_all(&pr.inc)
+    remove_file(&txt_of("target/test/list"))
+    if p.files.n == 0:
+        if system("ls -d tests/*.cf > target/test/list 2>/dev/null") != 0:
+            say("tea: no tests in tests/\n")
+            return 1
+        let list = txt_of("target/test/list")
+        p.files = read_file(&list)
+    if not unique_outputs(&p.files):
+        return 1
+    if not run_all(p, me):
+        say("tea: failed to dispatch tests\n")
+        return 1
+    if report(p) > 0:
+        return 1
+    return 0
+
 def run_test(a: &Args) -> int:
     let p = parse_plan(a)
     if p.bad > 0:
         return 2
-    if p.one.n > 0:
-        return run_one(&p)
-    let pr = load_project(True)
-    if pr.bad:
-        return 1
-    add_inc_line(&mut p.inc, &pr.inc)
-    if p.files.n == 0:
-        system("mkdir -p target/test && ls tests/*.cf > target/test/list 2>/dev/null")
-        let list = txt_of("target/test/list")
-        p.files = read_file(&list)
-        if p.files.n <= 0:
-            say("tea: no tests in tests/\n")
-            return 1
     let me = a.get(0)
-    if not run_all(&p, &me):
-        say("tea: failed to dispatch tests\n")
+    if p.one.n > 0:
+        let stem = stem_of(&p.one)
+        if not output_name(&stem) or stem.is("list"):
+            say("tea: invalid test output name\n")
+            return 1
+        let d = dir_of_test(&stem)
+        let dir = txt_str(&d)
+        if system(f"test ! -L '{dir}' && mkdir -p '{dir}'") != 0:
+            return 1
+        # Also serialize a worker left running by an interrupted parent.
+        let worker = lock_tests(&d)
+        if worker < 0:
+            return 1
+        let result = run_one(&p, &me, &d)
+        close(worker)
+        return result
+    # A second invocation must not replace list, logs or status between
+    # dispatch and report. Lock the directory, not the replaceable list.
+    if system("mkdir -p target/test") != 0:
         return 1
-    if report(&p) > 0:
+    let fd = lock_tests(&txt_of("target/test"))
+    if fd < 0:
+        say("tea: cannot lock target/test\n")
         return 1
-    return 0
+    let rc = test_project(&mut p, &me)
+    close(fd)
+    return rc

@@ -207,22 +207,27 @@ def prepare_ast(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms) -> Prep:
     declare_types(t, g, &a, m)
     let ty = check_types(t, g, &mut a, m)
     let fl = check_own(t, g, &a, &ty)
+    let ok = front_ok(&a, &sc, &ty, &fl)
+    return Prep(a=a, ty=ty, ok=ok)
+
+# Use the same diagnostics for complete and incrementally checked trees.
+def front_ok(a: &Ast, sc: &Checker, ty: &Typer, fl: &Flow) -> bool:
     let ok = True
     if sc.diags.errors() > 0 or ty.diags.n > 0 or a.err_count > 0 or fl.diags.n > 0:
         say(f"front end: {sc.diags.errors()} scope errors, {ty.diags.n} type findings, {fl.diags.n} ownership findings, {a.err_count} parse errors\n")
-        report_parse_errors(&a)
+        report_parse_errors(a)
         for k in 0..sc.diags.n:
             if k < 20 and not sc_is_warning(sc.diags.code[k]):
-                say_diagnostic(&a, sc.diags.tok[k], "  ", f"scope error E{sc_number(sc.diags.code[k])}", "\n")
+                say_diagnostic(a, sc.diags.tok[k], "  ", f"scope error E{sc_number(sc.diags.code[k])}", "\n")
         for k in 0..ty.diags.n:
             if k < 20:
-                say_diagnostic(&a, ty.diags.tok[k], "  ", f"type finding E{te_number(ty.diags.code[k])}", "\n")
+                say_diagnostic(a, ty.diags.tok[k], "  ", f"type finding E{te_number(ty.diags.code[k])}", "\n")
         for k in 0..fl.diags.n:
             if k < 20:
-                say_diagnostic(&a, fl.diags.tok[k], "  ", f"ownership finding E{oe_number(fl.diags.code[k])}", "\n")
+                say_diagnostic(a, fl.diags.tok[k], "  ", f"ownership finding E{oe_number(fl.diags.code[k])}", "\n")
         fflush(0)
         ok = False
-    return Prep(a=a, ty=ty, ok=ok)
+    return ok
 
 # The functions of a prepared program lowered and optimized, not yet generated. With `only` >= 0
 # just the top-level items whose `unit[node]` is `only` are lowered (the rest are called by name from

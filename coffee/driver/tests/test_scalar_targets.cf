@@ -11,9 +11,9 @@ def source(name: str, body: str) -> void:
     let path = f"scalar_targets/{name}.cf"
     write_file(&txt_of(&path), &txt_of(&body))
 
-# ELF64 little-endian ET_EXEC, with a loadable segment and no interpreter or dynamic segment.
+# One RX mapping with the entry immediately after the padded ELF headers.
 def static_elf(e: &Txt, machine: int) -> bool:
-    if e.n < 64 or rd32(e, 0) != 0x464c457f or e.b[4] != 2 or e.b[5] != 1:
+    if e.n <= 128 or rd32(e, 0) != 0x464c457f or e.b[4] != 2 or e.b[5] != 1:
         return False
     if rd16(e, 16) != 2 or rd16(e, 18) != machine:
         return False
@@ -23,16 +23,47 @@ def static_elf(e: &Txt, machine: int) -> bool:
     let off = rd64(e, 32)
     let size = rd16(e, 54)
     let count = rd16(e, 56)
-    if off < 64 or size != 56 or off > e.n - count * size:
+    if off != 64 or size != 56 or count != 1 or rd64(e, 24) != 0x400080:
         return False
-    let load = False
-    for i in 0..count:
-        let kind = rd32(e, off + i * size)
-        if kind == 2 or kind == 3:
+    if rd32(e, off) != 1 or rd32(e, off + 4) != 5 or rd64(e, off + 8) != 0:
+        return False
+    return rd64(e, off + 16) == 0x400000 and rd64(e, off + 32) == e.n and rd64(e, off + 40) == e.n
+
+# A caller and callee can agree on the same wrong ABI. Check the call,
+# ninth outgoing argument, link save and return independently on -O0 code.
+def word(e: &Txt, mask: int, want: int) -> bool:
+    let at = 128
+    while at + 4 <= e.n:
+        if (rd32(e, at) & mask) == want:
+            return True
+        at += 4
+    return False
+
+# Require the store immediately after loading the ninth argument (-9).
+# A store to 0(sp) by itself could be a spill of the first parameter.
+def ninth(e: &Txt, load: int, store: int) -> bool:
+    let at = 128
+    while at + 8 <= e.n:
+        if rd32(e, at) == load and rd32(e, at + 4) == store:
+            return True
+        at += 4
+    return False
+
+def call_abi(e: &Txt, machine: int) -> bool:
+    if machine == 258:
+        # st.d a0,0(sp), a7=8, bl, st.d ra,off(sp), jirl zero,ra,0
+        if not ninth(e, 0x02ffdc04, 0x29c00064) or not word(e, -1, 0x02c0200b):
             return False
-        if kind == 1:
-            load = True
-    return load
+        return word(e, 0xfc000000, 0x54000000) and word(e, 0xffc003ff, 0x29c00061) and word(e, -1, 0x4c000020)
+    if machine == 21:
+        # std r3,96(r1), r10=8, bl, std r0,16(r1), stdu r1,-frame(r1), blr
+        if not ninth(e, 0x3860fff7, 0xf8610060) or not word(e, -1, 0x39400008):
+            return False
+        return word(e, 0xfc000003, 0x48000001) and word(e, -1, 0xf8010010) and word(e, 0xffff000f, 0xf8210001) and word(e, -1, 0x4e800020)
+    # sd a0,0(sp), a7=8, jal, sd ra,off(sp), daddu v0,a0,zero, jr ra
+    if not ninth(e, 0x6404fff7, 0xffa40000) or not word(e, -1, 0x640b0008):
+        return False
+    return word(e, 0xfc000000, 0x0c000000) and word(e, 0xffff0000, 0xffbf0000) and word(e, -1, 0x0080102d) and word(e, -1, 0x03e00008)
 
 def build(target: str, name: str, flags: str) -> int:
     remove_file(&txt_of("scalar_targets/out"))
@@ -47,20 +78,35 @@ def check(target: str, machine: int, runner: str, name: str, flags: str, want: i
     if not static_elf(&elf, machine):
         say(f"MISS: {target} {name} {flags}: expected static ELF64 LE, machine {machine}\n")
         return 1
+    if name == "mixed" and flags == "-O0" and not call_abi(&elf, machine):
+        say(f"MISS: {target} {name} {flags}: unexpected call ABI\n")
+        return 1
     if len(runner) > 0:
         let status = system(f"timeout 10 {runner} ./scalar_targets/out")
         if status != want * 256:
             say(f"MISS: {target} {name} {flags}: status {status}, want exit {want}\n")
             return 1
+        say(f"PASS {target} {name} {flags} exit {want}\n")
     return 0
 
-def reject(target: str, name: str, flags: str) -> int:
+def contains(t: &Txt, part: &str) -> bool:
+    for i in 0..t.n:
+        let k = 0
+        while k < len(part) and i + k < t.n and t.b[i + k] == int(part[k]):
+            k += 1
+        if k == len(part):
+            return True
+    return False
+
+def reject(target: str, name: str, flags: str, reason: &str) -> int:
     let status = build(target, name, flags)
     let out = read_file(&txt_of("scalar_targets/out"))
+    let log = read_file(&txt_of("scalar_targets/build.log"))
     # Accept a compiler error (1) or a CLI usage error (2), never a crash.
-    if (status != 256 and status != 512) or out.n >= 0:
-        say(f"MISS: {target} {name} {flags}: expected rejection, status {status}, output size {out.n}\n")
+    if (status != 256 and status != 512) or out.n >= 0 or not contains(&log, reason):
+        say(f"MISS: {target} {name} {flags}: expected rejection, status {status}, output size {out.n}\n{txt_str(&log)}")
         return 1
+    say(f"REJECT {target} {name} {flags}\n")
     return 0
 
 def run(target: str, machine: int, take runner: str) -> int:
@@ -73,16 +119,54 @@ def run(target: str, machine: int, take runner: str) -> int:
         m = m + check(target, machine, runner, "wide", opt, 42)
         m = m + check(target, machine, runner, "loop", opt, 36)
         m = m + check(target, machine, runner, "swap", opt + " --static --verify", 73)
-    m = m + reject(target, "wide", "-O0 --emit-obj")
-    m = m + reject(target, "wide", "-O0 --dynamic")
-    m = m + reject(target, "wide", "-O0 --incremental cache")
-    m = m + reject(target, "wide", "--emit-cir")
-    m = m + reject(target, "wide", "--sandbox")
-    m = m + reject(target, "call", "-O0")
-    m = m + reject(target, "arg", "-O0")
-    m = m + reject(target, "floating", "-O0")
-    m = m + reject(target, "runtime", "-O0")
+        m += check(target, machine, runner, "call", opt, 42)
+        m += check(target, machine, runner, "mixed", opt, 59)
+        m += check(target, machine, runner, "fib", opt, 55)
+        m += check(target, machine, runner, "mutual", opt, 71)
+        m += check(target, machine, runner, "bytes", opt, 83)
+        m += check(target, machine, runner, "rotate", opt + " --static --verify", 74)
+    m += check(target, machine, runner, "large", "-O0", 161)
+    m += check(target, machine, runner, "repeat", "-O0", 43)
+    m += reject(target, "wide", "-O0 --emit-obj", "only direct static")
+    m += reject(target, "wide", "-O0 --dynamic", "only direct static")
+    m += reject(target, "wide", "-O0 --incremental cache", "only direct static")
+    m += reject(target, "wide", "--emit-cir", "only direct static")
+    m += reject(target, "wide", "--sandbox", "only direct static")
+    m += reject(target, "arg", "-O0", "require def main()")
+    m += reject(target, "missing", "-O0", "require def main()")
+    m += reject(target, "badret", "-O0", "require def main()")
+    m += reject(target, "floating", "-O0", "fcmp")
+    m += reject(target, "runtime", "-O0", "ccall")
+    m += reject(target, "indirect", "-O0", "calli")
+    m += reject(target, "floatparam", "-O0", "i64 or i8 parameters")
+    m += reject(target, "pointer", "-O0", "i64 or i8 parameters")
+    m += reject(target, "floatret", "-O0", "i64, i8 or void return")
+    m += reject(target, "divide", "-O0", "sdiv")
+    m += reject(target, "oversize", "-O0", "256 rows per function")
+    m += reject(target, "edge_limit", "-O0", "more than 256 stack slots")
+    m += reject(target, "narrow", "-O0", "i64 or i8 parameters")
     return m
+
+# The 160-argument function both receives and passes stack arguments. Its
+# private homes span the LoongArch signed 12-bit displacement boundary.
+def large_frame() -> void:
+    let params = "p0: int"
+    let first = "1"
+    let again = "0"
+    for k in 1..160:
+        params += f", p{k}: int"
+        first += f", {k + 1}"
+        again += f", p{k}"
+        if k == 89:
+            # The rows fit, but the parallel copies on the join edge don't.
+            source("edge_limit", f"def join({params}) -> int:\n    if p0 == 0:\n        return 0\n" +
+                f"    return join({again})\n\ndef main() -> int:\n    return join({first})\n")
+    source("large", f"def big({params}) -> int:\n    return last({again} + 1) + p8\n\n" +
+        f"def last({params}) -> int:\n    return p159 - p8\n\ndef main() -> int:\n    return big({first})\n")
+    # Keep the oversized function independent of main's own row count.
+    for k in 160..256:
+        params += f", p{k}: int"
+    source("oversize", f"def big({params}) -> int:\n    return p0\n\ndef main() -> int:\n    return 0\n")
 
 def main() -> int:
     if system("mkdir -p scalar_targets") != 0:
@@ -105,12 +189,47 @@ def main() -> int:
         "        else:\n            total = total + (i ^ 6)\n" +
         "        i = i + 1\n    return total\n")
     source("call", "def twice(x: int) -> int:\n    return x * 2\n\ndef main() -> int:\n    return twice(21)\n")
+    # main comes first. Cross the register boundary with negative and wide
+    # arguments, then use the first call's result again after the second.
+    source("mixed", "def main() -> int:\n    noop()\n    let x = base()\n" +
+        "    return combine(x, 2, 3, 4, 5, 6, 7, 8, -9, x + 5) + (x - 4294967296)\n\n" +
+        "def noop() -> void:\n    return\n\ndef base() -> int:\n    return 4294967311\n\n" +
+        "def combine(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int, j: int) -> int:\n" +
+        "    if a != 4294967311 or j - a != 5 or i >= 0:\n        return 1\n" +
+        "    return b + c + d + e + f + g + h - i\n")
+    source("fib", "def fib(n: int) -> int:\n    if n < 2:\n        return n\n" +
+        "    return fib(n - 1) + fib(n - 2)\n\ndef diff(a: int, b: int) -> int:\n    return a - b\n\n" +
+        "def main() -> int:\n    return diff(fib(11), fib(9))\n")
+    source("mutual", "def even(n: int) -> bool:\n    if n == 0:\n        return True\n    return odd(n - 1)\n\n" +
+        "def main() -> int:\n    return pick(even(12), even(11))\n\n" +
+        "def odd(n: int) -> bool:\n    if n == 0:\n        return False\n    return even(n - 1)\n\n" +
+        "def pick(a: bool, b: bool) -> int:\n    if a and not b:\n        return 71\n    return 0\n")
+    source("bytes", "def low(x: int) -> u8:\n    return u8(x)\n\ndef signed(x: u8) -> i8:\n    return i8(x)\n\n" +
+        "def main() -> int:\n    let v = low(511)\n    let s = signed(v)\n" +
+        "    if int(v) != 255 or int(s) != -1:\n        return 2\n    return 83\n")
+    # Nine rotations restore the initial order. The weighted sum is 285,
+    # and reading i in each suspended caller adds another 45.
+    source("rotate", "def spin(n: int, a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int) -> int:\n" +
+        "    if n == 0:\n        return a + b*2 + c*3 + d*4 + e*5 + f*6 + g*7 + h*8 + i*9\n" +
+        "    return spin(n - 1, i, a, b, c, d, e, f, g, h) + i\n\n" +
+        "def main() -> int:\n    return spin(9, 1, 2, 3, 4, 5, 6, 7, 8, 9) - 256\n")
+    source("repeat", "def inc(x: int) -> int:\n    return x + 1\n\ndef main() -> int:\n" +
+        "    let i = 0\n    while i < 300000:\n        i = inc(i)\n    return i - 299957\n")
+    large_frame()
     # A loop back edge must move both values in parallel, even when their slots cross.
     source("swap", "def main() -> int:\n    let a = 3\n    let b = 7\n    let i = 3\n" +
         "    while i > 0:\n        let old = a\n        a = b\n        b = old\n        i = i - 1\n" +
         "    return a * 10 + b\n")
     source("arg", "def main(x: int) -> int:\n    return x\n")
+    source("missing", "def other() -> int:\n    return 1\n")
+    source("badret", "def main() -> bool:\n    return True\n")
     source("floating", "def main() -> int:\n    let x = 1.5\n    if x > 1.0:\n        return 7\n    return 0\n")
+    source("indirect", "def main() -> int:\n    return call_addr(0, 7)\n")
+    source("floatparam", "def ignore(x: float) -> int:\n    return 1\n\ndef main() -> int:\n    return ignore(1.0)\n")
+    source("pointer", "def ignore(x: &int) -> int:\n    return 1\n\ndef main() -> int:\n    return 2\n")
+    source("narrow", "def ignore(x: i32) -> int:\n    return 1\n\ndef main() -> int:\n    return 2\n")
+    source("floatret", "def number() -> float:\n    return 1.5\n\ndef main() -> int:\n    return 1\n")
+    source("divide", "def halve(x: int, y: int) -> int:\n    return x // y\n\ndef main() -> int:\n    return halve(7, 2)\n")
     # syscall lowers to a call to the linker-provided cf_syscall, with only integer operands.
     source("runtime", "def main() -> int:\n    return syscall(0 - 1)\n")
     let m = run("loongarch64-linux", 258, "qemu-loongarch64")

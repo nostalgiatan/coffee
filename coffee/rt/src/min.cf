@@ -6,52 +6,93 @@
 # uses no strings, classes or buffers: addresses are `int`, memory is read with `peek8`/`peek64`
 # and written with `poke8`/`poke64`.
 #
-# The heap: small blocks are cut from 1 MiB chunks and reused by size class.
-# A negative first header word marks an independent mapping and gives its
-# length, including the 16-byte header, negated. Release it on free so large
-# temporary tables do not stay resident for the rest of the process.
-# State page: bump pointer, chunk end, then free-list heads.
+# The state page starts with a byte table for size selection followed by
+# 14 pairs (head, cached count). Classes 0..8 list non-full 64 KiB slabs.
+# Their free blocks never appear in any other list. Classes 9..13 cache
+# whole mappings, limited by count and bytes.
+# Slab words (byte offsets):
+#    0 next slab, 8 address of incoming link, 16 class head address
+#   24 first untouched block, 32 local free list, 40 live blocks
+#   48 capacity
+# Header: slab address, class 9..13 or negative mapping length, then a
+# link used only while free.
 
 let cf_state: int = 0
-# 1 when the block `malloc` last made is fresh from the system (and so zero), 0 when it was on a list
+# Only untouched blocks can skip the zero fill in calloc.
 let cf_fresh: int = 0
 
 # @split
 
-def cf_heap() -> int:
-    if cf_state == 0:
-        cf_state = cf_mmap(4096)
-    return cf_state
+def cf_heap_init() -> void:
+    # Initialize mapped memory immediately. Generated code assumes a valid
+    # address. A failed mapping must fault here, including on a JIT quota.
+    let st = cf_mmap(4096)
+    poke8(st as object, 0)
+    for i in 1..256:
+        poke8((st + i) as object, 1 + peek8((st + (i >> 1)) as object))
+    cf_state = st
+
+def cf_new_slab(head: int, sz: int) -> int:
+    let s = cf_mmap(65536)
+    # Called only for an empty class list. mmap zeroes next, free and live.
+    poke64((s + 8) as object, head)
+    poke64((s + 16) as object, head)
+    poke64((s + 24) as object, s + 64)
+    poke64((s + 48) as object, (65536 - 64) // sz)
+    poke64(head as object, s)
+    return s
+
+def cf_unlink_slab(link: int, after: int) -> void:
+    poke64(link as object, after)
+    if after != 0:
+        poke64((after + 8) as object, link)
 
 c def malloc(n: int) -> object:
+    if n < 0:
+        return 0 as object
     if n > 262144 - 16:
+        if n > 9223372036854775807 - 16:
+            return 0 as object
         let base = cf_mmap(n + 16)
         poke64(base as object, 0 - (n + 16))
         cf_fresh = 1
         return (base + 16) as object
-    let st = cf_heap()
-    let sz = 32
+    if cf_state == 0:
+        cf_heap_init()
+    # k is the bit length of floor((n + 16 - 1) / 32).
+    let units = (n + 15) >> 5
     let k = 0
-    while sz < n + 16:
-        sz = sz * 2
-        k = k + 1
-    let head = st + 16 + k * 8
-    let p = peek64(head as object)
-    if p != 0:
-        poke64(head as object, peek64((p + 8) as object))
-        cf_fresh = 0
-        return (p + 16) as object
-    cf_fresh = 1
-    if sz > 65536:
-        p = cf_mmap(sz)
+    if units < 256:
+        k = peek8((cf_state + units) as object)
     else:
-        let bump = peek64(st as object)
-        if bump == 0 or bump + sz > peek64((st + 8) as object):
-            bump = cf_mmap(1048576)
-            poke64((st + 8) as object, bump + 1048576)
-        p = bump
-        poke64(st as object, bump + sz)
-    poke64(p as object, k)
+        k = 8 + peek8((cf_state + (units >> 8)) as object)
+    let head = cf_state + 256 + k * 16
+    let s = peek64(head as object)
+    if k >= 9:
+        if s == 0:
+            s = cf_mmap(32 << k)
+            poke64(s as object, k)
+            cf_fresh = 1
+        else:
+            poke64(head as object, peek64((s + 8) as object))
+            poke64((head + 8) as object, peek64((head + 8) as object) - 1)
+            cf_fresh = 0
+        return (s + 16) as object
+    if s == 0:
+        s = cf_new_slab(head, 32 << k)
+    let p = peek64((s + 32) as object)
+    if p == 0:
+        p = peek64((s + 24) as object)
+        poke64((s + 24) as object, p + (32 << k))
+        poke64(p as object, s)
+        cf_fresh = 1
+    else:
+        poke64((s + 32) as object, peek64((p + 8) as object))
+        cf_fresh = 0
+    let live = peek64((s + 40) as object) + 1
+    poke64((s + 40) as object, live)
+    if live == peek64((s + 48) as object):
+        cf_unlink_slab(head, peek64(s as object))
     return (p + 16) as object
 
 c def free(ptr: object) -> void:
@@ -59,13 +100,47 @@ c def free(ptr: object) -> void:
     if q == 0:
         return
     let p = q - 16
-    let k = peek64(p as object)
-    if k < 0:
-        cf_munmap(p, 0 - k)
+    let s = peek64(p as object)
+    if s < 14:
+        if s < 0:
+            cf_munmap(p, 0 - s)
+            return
+        # Blocks can be freed in a different module.
+        if cf_state == 0:
+            cf_heap_init()
+        let head = cf_state + 256 + s * 16
+        let cached = peek64((head + 8) as object)
+        # Bound both the mapping count on 64 KiB-page hosts and the cost
+        # of the largest classes. A rejected unmap leaves a reusable block.
+        let sz = 32 << s
+        if cached >= 8 or cached * sz >= 524288:
+            if cf_munmap(p, sz) == 0:
+                return
+        poke64((head + 8) as object, cached + 1)
+        poke64((p + 8) as object, peek64(head as object))
+        poke64(head as object, p)
         return
-    let head = cf_heap() + 16 + k * 8
-    poke64((p + 8) as object, peek64(head as object))
-    poke64(head as object, p)
+    let live = peek64((s + 40) as object)
+    poke64((s + 40) as object, live - 1)
+    poke64((p + 8) as object, peek64((s + 32) as object))
+    poke64((s + 32) as object, p)
+    if live == peek64((s + 48) as object):
+        # The first hole puts a formerly full slab back on its owner's list.
+        let head = peek64((s + 16) as object)
+        let first = peek64(head as object)
+        poke64(s as object, first)
+        poke64((s + 8) as object, head)
+        if first != 0:
+            poke64((first + 8) as object, s)
+        poke64(head as object, s)
+    elif live == 1:
+        # Keep the only available slab hot. Otherwise save both links
+        # before unmapping. If munmap is unsupported the slab stays usable.
+        let link = peek64((s + 8) as object)
+        let after = peek64(s as object)
+        if after != 0 or link != peek64((s + 16) as object):
+            if cf_munmap(s, 65536) == 0:
+                cf_unlink_slab(link, after)
 
 c def memcpy(dst: object, src: object, n: int) -> object:
     let d = int(dst)
@@ -94,9 +169,13 @@ c def memcpy(dst: object, src: object, n: int) -> object:
     return dst
 
 c def calloc(n: int, m: int) -> object:
+    if n < 0 or m < 0:
+        return 0 as object
+    if n > 0 and m > 9223372036854775807 // n:
+        return 0 as object
     let total = n * m
     let p = malloc(total)
-    if cf_fresh == 1:
+    if cf_fresh == 1 or int(p) == 0:
         return p
     let d = int(p)
     let i = 0

@@ -1,24 +1,59 @@
 # Static runtime allocation
 
-[The Coffee runtime](src/min.cf) implements the heap used by statically
-linked Linux programs, including the self-hosted compiler.
+[The Coffee runtime](src/min.cf) supplies the single-threaded heap in
+statically linked Linux programs, including the self-hosted compiler.
+The 16-byte header preserves 16-byte alignment. For requests through
+262128 bytes the size class is the smallest power of two that fits the
+payload and header, starting at 32 bytes. A 256-byte bit-length table
+in the state page selects a class without searching lists.
 
-Blocks up to 256 KiB including the 16-byte header use power-of-two free
-lists. Blocks up to 64 KiB come from 1 MiB chunks. Larger cached blocks
-have their own mappings. A nonnegative first header word is the size
-class. Reused blocks must be cleared by `calloc`.
+| Size including header, rounded for cached blocks | Ownership and release |
+| --- | --- |
+| 32 B through 8 KiB | A 64 KiB slab contains one class. Only non-full slabs are linked. Keep an empty slab only when it is the sole available slab in its class. |
+| 16 through 256 KiB | Each block has its own mapping. Cache at most 8 blocks and 512 KiB per class, whichever fills first. Unmap excess blocks. |
+| Above 256 KiB | Map the exact request plus header. The first word stores the negative length. Unmap immediately on free. Linux rounds both calls to page boundaries. |
 
-Above 256 KiB the runtime maps the requested size including the header.
-The negative length in the header marks the mapping for `munmap` on
-`free`. A new anonymous mapping is already zero-filled. Linux rounds
-the mapping and unmapping lengths to page boundaries. x86-64 uses
-system call 11 and AArch64 and RV64 use 215.
+The first word of a cached block is its slab address or a class number
+from 9 to 13 for an independent mapping. The second word links freed
+blocks. Each slab tracks its live count, local free list and untouched
+tail. The first hole restores a full slab to its class. The incoming
+link and next pointer allow constant-time removal even from the middle
+of the list. Save both before unmapping and update only the neighbors
+on success. No other slab holds pointers to the released blocks.
+Only new anonymous pages and untouched slots can skip clearing in
+`calloc`. A recycled block is cleared for the entire requested product.
 
-Run `sh coffee/rt/gen.sh` at the repository root after changing the
-runtime to refresh [the embedded source](../ir/src/minrt.cf).
-The compiler building a binary supplies that binary's runtime. When
-starting from an older compiler, build two generations before measuring
-the new allocator in the compiler process.
+With successful Linux unmaps and 4 KiB pages, empty caches hold at most
+9 × 64 KiB plus 1920 KiB in 30 independent mappings, plus one state page.
+Live objects can pin partial slabs. The bound excludes them. Linux uses
+`munmap` number 11 on x86-64 and 215 on AArch64 and RV64. When a sandbox
+rejects unmapping, cached-size blocks stay reusable and the cache bound
+does not apply. Direct large mappings still require working `munmap`.
+Generated code assumes successful allocation. A failed kernel mapping
+still faults on initialization, including at the JIT heap quota.
 
-[Heap tests](tests/test_heap.cf) cover the cache boundary, partial pages,
-zero initialization, a live neighboring allocation and buffer growth.
+## Build and checks
+
+The compiler building a binary supplies its runtime. Run `sh coffee/rt/gen.sh`
+from the repository root to regenerate [the embedded source](../ir/src/minrt.cf).
+This also generates the formatting runtime. To update only the heap source,
+stage the generator and its inputs under a scratch directory with sibling
+`rt/src` and `ir/src` directories, then copy back only `minrt.cf`. Build two compiler
+generations before profiling the new allocator in the compiler process.
+Rebuild modules together because the internal block headers changed.
+
+With `C` set to the absolute path of the rebuilt compiler, run from the
+repository root on Linux with procfs mounted.
+
+```sh
+(cd coffee/rt && tea test -j 1 --compiler "$C" tests/test_heap.cf \
+  tests/test_heap_blocks.cf tests/test_heap_reclaim.cf tests/test_heap_reuse.cf)
+"$C" coffee/rt/tools/bench_heap.cf -I coffee/lexer/src --static -O1 -j 1 -o "$TMPDIR/bench_heap"
+"$TMPDIR/bench_heap"
+```
+
+- [Buffer checks](tests/test_heap.cf) exercise partial pages, growth and a live neighbor.
+- [Block checks](tests/test_heap_blocks.cf) cover alignment, zero and overflow requests, dirty reuse at every boundary and 65,536 deterministic replacements with live canaries.
+- [Reclamation](tests/test_heap_reclaim.cf) checks mapped size during execution, a pinned survivor and three sweeps of 8 MiB per class. The warm footprint must stay bounded. RSS is reported separately.
+- [Reuse](tests/test_heap_reuse.cf) also runs as CIR with `cfjit --sandbox --mem=2` to exercise rejected unmaps.
+- [Timing](tools/bench_heap.cf) measures 8 million small pairs and 4 million replacements with 256 slots on the monotonic clock. Compare identical inputs and report reclamation time separately.

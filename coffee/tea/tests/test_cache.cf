@@ -1,0 +1,235 @@
+# Run with the rebuilt Tea first on PATH. Re-enter this Coffee program as
+# --compiler, forwarding the actual argv to coffee2. Independent counters
+# prove that a hit skipped both compilation and execution.
+from say import *
+from txt import *
+from files import *
+from cstr import *
+from args import *
+from libc import system, access, open, close, write, fork, waitpid, _exit of c
+
+def put(path: &str, data: str) -> void:
+    write_file(&txt_of(path), &txt_of(&data))
+
+def size(path: &str) -> int:
+    return read_file(&txt_of(path)).n
+
+def append(path: &str) -> int:
+    let fd = open(path, 1025, 0 as object)
+    if fd < 0:
+        return 1
+    let n = write(fd, "x" as object, 1)
+    close(fd)
+    if n != 1:
+        return 1
+    return 0
+
+def compiler(a: &Args) -> int:
+    if append("compiles") != 0:
+        return 1
+    if access("no-output", 0) == 0:
+        return 0
+    let cmd = txt_of("coffee2")
+    for i in 1..a.n:
+        cmd.put(" ")
+        quoted(&mut cmd, &a.get(i))
+    if system(command_text(&cmd)) != 0:
+        return 1
+    if access("edit-input", 0) == 0:
+        put("library/std/src/extra.cf", "def extra() -> int:\n    return 0 # edited during compilation\n")
+    return 0
+
+def check(id: int, args: &str, want: &str) -> int:
+    let c = size("app/compiles")
+    let r = size("app/runs")
+    let st = system(f"cd app && tea test -j 1 --compiler './cc tool' {args} > report 2>&1")
+    let log = read_file(&txt_of("app/report"))
+    let line = f"    tests/probe.cf ... {want}\n"
+    let code = 0
+    let dc = 1
+    let dr = 1
+    let result = txt_of(want)
+    if result.is("ok (cached)"):
+        dc = 0
+        dr = 0
+    elif not result.is("ok"):
+        code = 1
+        if result.is("FAILED (compile)"):
+            dr = 0
+        if access("app/target/test/probe/result.cache", 0) == 0:
+            say(f"#{id}: failure left a record\n")
+            return 1
+    let compiled = size("app/compiles") - c
+    let ran = size("app/runs") - r
+    say(f"#{id} {want} compile={compiled} run={ran}\n")
+    if st != code * 256 or dc != compiled or dr != ran or log.n < len(line) or not cut(&log, 0, len(line)).is(&line):
+        say(f"unexpected status {st} or result: {txt_str(&log)}\n")
+        return 1
+    return 0
+
+# Two concurrent invocations, each with just one worker. Both must report
+# their own result. Exactly one may execute the same cold test.
+def concurrent() -> int:
+    remove_file(&txt_of("app/target/test/probe/result.cache"))
+    let c = size("app/compiles")
+    let r = size("app/runs")
+    let pid = fork()
+    if pid < 0:
+        return 1
+    if pid == 0:
+        if system("cd app && tea test -j 1 --compiler './cc tool' --cache tests/probe.cf > first 2>&1") == 0:
+            _exit(0)
+        _exit(1)
+    let rc = system("cd app && tea test -j 1 --compiler './cc tool' --cache tests/probe.cf > second 2>&1")
+    let status = new_buf(int, 1)
+    if waitpid(pid, buf_ptr(status), 0) != pid or status[0] != 0 or rc != 0:
+        return 1
+    let compiled = size("app/compiles") - c
+    let ran = size("app/runs") - r
+    say(f"concurrent compile={compiled} run={ran}\n")
+    if compiled != 1 or ran != 1:
+        return 1
+    let first = read_file(&txt_of("app/first"))
+    let second = read_file(&txt_of("app/second"))
+    let hot = "    tests/probe.cf ... ok (cached)\n\ntest result: ok. 1 passed; 0 failed\n"
+    let cold = "    tests/probe.cf ... ok\n\ntest result: ok. 1 passed; 0 failed\n"
+    if (first.is(&hot) and second.is(&cold)) or (first.is(&cold) and second.is(&hot)):
+        return 0
+    return 1
+
+def mixed_results() -> int:
+    put("app/tests/bad.cf", "def main() -> int:\n    return 7\n")
+    let m = check(46, "--cache tests/probe.cf", "ok")
+    let c = size("app/compiles")
+    if system("cd app && tea test -j 1 --cache --compiler './cc tool' tests/probe.cf tests/bad.cf > mixed 2>&1") != 256:
+        return 1
+    let log = read_file(&txt_of("app/mixed"))
+    if not log.is("    tests/probe.cf ... ok (cached)\n    tests/bad.cf ... FAILED (exit 7)\n\ntest result: FAILED. 1 passed; 1 failed\n"):
+        say(txt_str(&log))
+        return 1
+    if system("cd app && tea test -j 1 --cache --compiler './cc tool' tests/probe.cf tests/./probe.cf > duplicate 2>&1") != 256:
+        return 1
+    if size("app/compiles") != c + 1 or access("app/target/test/bad/result.cache", 0) == 0:
+        return 1
+    say("mixed results and duplicate output check passed\n")
+    return m
+
+def main() -> int:
+    let args = read_args()
+    if args.n > 1:
+        return compiler(&args)
+    if system("rm -rf app lib core \"dev's kit\" && mkdir -p app/tests app/early app/late app/library/std/src lib/src core/src \"dev's kit/src\" && cp bin 'app/cc tool'") != 0:
+        return 1
+    put("app/compiles", "")
+    put("app/runs", "")
+    put("app/coffee.toml", "[dependencies]\nlib = \"../lib\"\n[test-dependencies]\nkit = \"../dev's kit\"\n")
+    put("lib/coffee.toml", "[package]\nname = \"lib\"\n[dependencies]\ncore = \"../core\"\n")
+    put("lib/src/lib.cf", "from value import value\ndef actual() -> int:\n    return value()\n")
+    let manifest = "[package]\nname = \"core\"\n"
+    put("core/coffee.toml", manifest)
+    let value = "def value() -> int:\n    return 4\n"
+    put("core/src/value.cf", value)
+    put("dev's kit/coffee.toml", "[package]\nname = \"kit\"\n")
+    put("dev's kit/src/kit.cf", "def expected() -> int:\n    return 4\n")
+    put("app/library/std/src/extra.cf", "def extra() -> int:\n    return 0\n")
+    let entry = "from lib import actual\nfrom kit import expected\nfrom std.extra import extra\nfrom libc import open, write, close of c\ndef main() -> int:\n    let fd = open(\"../../../runs\", 1025, 0 as object)\n    write(fd, \"r\" as object, 1)\n    close(fd)\n    return actual() - expected() + extra()\n"
+    put("app/tests/probe.cf", entry)
+    let hit = "ok (cached)"
+    let m = check(1, "--cache", "ok")
+    m += check(2, "--cache tests/probe.cf", hit)
+    m += check(3, "", "ok")
+    m += check(4, "", "ok")
+    m += check(5, "--cache", "ok")
+    m += check(6, "--cache", hit)
+    put("app/tests/probe.cf", entry + "# change\n")
+    m += check(7, "--cache", "ok")
+    # Changes independent of timestamps, including a transitive dependency,
+    # a test-only dependency, a manifest, and the implicit std search root.
+    if system("cp -p core/src/value.cf original") != 0:
+        return 1
+    put("core/src/value.cf", "def value() -> int:\n    return 5\n")
+    if system("touch -r original core/src/value.cf") != 0:
+        return 1
+    m += check(8, "--cache", "FAILED (exit 1)")
+    m += check(9, "--cache", "FAILED (exit 1)")
+    put("core/src/value.cf", value)
+    m += check(10, "--cache", "ok")
+    put("core/coffee.toml", manifest + "# edit\n")
+    m += check(11, "--cache", "ok")
+    put("dev's kit/src/kit.cf", "def expected() -> int:\n    return 4 # same\n")
+    m += check(12, "--cache", "ok")
+    put("app/library/std/src/extra.cf", "def extra() -> int:\n    return 0 # same\n")
+    m += check(13, "--cache", "ok")
+    let flags = "--cache -I early -I late"
+    m += check(14, &flags, "ok")
+    m += check(15, &flags, hit)
+    m += check(16, "--cache -I late -I early", "ok")
+    m += check(17, &flags, "ok")
+    put("app/early/value.cf", "def value() -> int:\n    return 5\n")
+    m += check(18, &flags, "FAILED (exit 1)")
+    remove_file(&txt_of("app/early/value.cf"))
+    m += check(19, &flags, "ok")
+    # Same compiler path with changed bytes, then the same bytes via a new path.
+    m += append("app/cc tool")
+    m += check(20, &flags, "ok")
+    if system("cp 'app/cc tool' app/other") != 0:
+        return 1
+    m += check(21, "--cache -I early -I late --compiler ./other", "ok")
+    m += check(22, "--cache", "ok")
+    m += check(23, "--cache", hit)
+    put("app/target/test/probe/result.cache", "bad")
+    m += check(24, "--cache", "ok")
+    put("app/target/test/probe/status", "1")
+    m += check(25, "--cache", "ok")
+    put("app/target/test/probe/run.log", "tampered")
+    m += check(26, "--cache", "ok")
+    remove_file(&txt_of("app/target/test/probe/compile.log"))
+    m += check(27, "--cache", "ok")
+    m += append("app/target/test/probe/bin")
+    m += check(28, "--cache", "ok")
+    if system("chmod -x app/target/test/probe/bin") != 0:
+        return 1
+    m += check(29, "--cache", "ok")
+    remove_file(&txt_of("app/target/test/probe/bin"))
+    m += check(30, "--cache", "ok")
+    put("app/no-output", "")
+    m += check(31, "", "FAILED (compile)")
+    remove_file(&txt_of("app/no-output"))
+    m += check(32, "--cache", "ok")
+    remove_file(&txt_of("core/src/value.cf"))
+    m += check(33, "--cache", "FAILED (compile)")
+    m += check(34, "--cache", "FAILED (compile)")
+    put("core/src/value.cf", value)
+    m += check(35, "--cache", "ok")
+    m += check(36, "--cache", hit)
+    remove_file(&txt_of("app/target/test/probe/status"))
+    m += check(37, "--cache", "ok")
+    remove_file(&txt_of("app/target/test/probe/run.log"))
+    m += check(38, "--cache", "ok")
+    remove_file(&txt_of("app/target/test/probe/result.cache"))
+    if system("mkfifo app/target/test/probe/result.cache") != 0:
+        return 1
+    m += check(39, "--cache", "ok")
+    # Incomplete scans are misses even if the compiler needs no such module.
+    m += check(40, "--cache -I missing", "ok")
+    m += check(41, "--cache -I missing", "ok")
+    if access("app/target/test/probe/result.cache", 0) == 0:
+        return 1
+    put("app/edit-input", "")
+    m += check(42, "--cache", "ok")
+    if access("app/target/test/probe/result.cache", 0) == 0:
+        return 1
+    remove_file(&txt_of("app/edit-input"))
+    m += check(43, "--cache", "ok")
+    put("app/tests/local.cfc", "# native declarations\n")
+    m += check(44, "--cache", "ok")
+    # Move a complete project, including its old output directory.
+    let c = size("app/compiles")
+    if system("mv app moved && (cd moved && tea test -j 1 --cache --compiler './cc tool' tests/probe.cf > moved.log 2>&1) && mv moved app") != 0:
+        return 1
+    if size("app/compiles") != c + 1:
+        return 1
+    m += check(45, "--cache", "ok")
+    m += concurrent()
+    m += mixed_results()
+    return m

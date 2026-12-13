@@ -1,0 +1,73 @@
+# Exercise the limits of each call encoding without building enormous programs.
+from emit_loongarch64 import *
+from emit_mips64el import *
+from emit_ppc64le import *
+from col import rd32
+
+def loongarch() -> bool:
+    # The high displacement bits are split off below the low 16 bits.
+    if la_branch(-134217728, False) != 0x50000200 or la_branch(134217724, False) != 0x53fffdff:
+        return False
+    if la_branch(-134217732, False) >= 0 or la_branch(134217728, False) >= 0:
+        return False
+    if la_branch(-4194304, True) < 0 or la_branch(4194300, True) < 0:
+        return False
+    if la_branch(-4194308, True) >= 0 or la_branch(4194304, True) >= 0:
+        return False
+    let t = new_txt()
+    la_jump(&mut t, False)
+    let at = la_jump(&mut t, False)
+    if not la_patch(&mut t, at, 0, False, True) or rd32(&t, at) != 0x57ffffff:
+        return False
+    return not la_patch(&mut t, at, 2, False, True) and not la_patch(&mut t, at, 8, False, True)
+
+def power() -> bool:
+    # A relative bl has LK=1 and AA=0, even at the most negative offset.
+    if pp_branch(-33554432, False, True) != 0x4a000001 or pp_branch(33554428, False, True) != 0x49fffffd:
+        return False
+    if pp_branch(-33554436, False, True) >= 0 or pp_branch(33554432, False, True) >= 0:
+        return False
+    if pp_branch(-32768, True, False) != 0x40828000 or pp_branch(32764, True, False) != 0x40827ffc:
+        return False
+    if pp_branch(-32772, True, False) >= 0 or pp_branch(32768, True, False) >= 0:
+        return False
+    let t = new_txt()
+    pp_jump(&mut t, False)
+    let at = pp_jump(&mut t, False)
+    if not pp_patch(&mut t, at, 0, False, True) or rd32(&t, at) != 0x4bfffffd:
+        return False
+    return not pp_patch(&mut t, at, 2, False, True) and not pp_patch(&mut t, at, 8, False, True)
+
+def mips() -> bool:
+    let t = new_txt()
+    mi_jump(&mut t, False)
+    mi_word(&mut t, 0)
+    # The very same jal crosses a 256 MiB boundary only in the first image.
+    if mi_patch(&mut t, 0, 8, False, True, 0x0ffffff8):
+        return False
+    if not mi_patch(&mut t, 0, 8, False, True, 0x0ffffffc):
+        return False
+    if rd32(&t, 0) != 0x0c000001 or rd32(&t, 4) != 0:
+        return False
+    if mi_patch(&mut t, 0, 2, False, True, 0) or mi_patch(&mut t, 0, 12, False, True, 0):
+        return False
+    # Branch offsets, unlike jal, are signed word counts from PC + 4.
+    let b = Txt(b=new_buf(int, 131080), n=131080)
+    if not mi_patch(&mut b, 0, 131072, True, False, 0) or rd32(&b, 0) != 0x14807fff:
+        return False
+    if not mi_patch(&mut b, 131068, 0, False, False, 0) or rd32(&b, 131068) != 0x10008000:
+        return False
+    return not mi_patch(&mut b, 0, 131076, True, False, 0) and not mi_patch(&mut b, 131072, 0, False, False, 0)
+
+def main() -> int:
+    if not loongarch():
+        say("MISS LoongArch branch or bl\n")
+        return 1
+    if not power():
+        say("MISS Power branch or bl\n")
+        return 1
+    if not mips():
+        say("MISS MIPS branch, jal or delay slot\n")
+        return 1
+    say("PASS LoongArch, Power and MIPS branch and call boundaries\n")
+    return 0

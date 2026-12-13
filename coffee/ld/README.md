@@ -48,6 +48,12 @@ on top: it applies the relocations for `0x400000` and cuts the image into `PT_LO
 (text, rodata + GOT, data + bss; each starts at the same offset modulo the page size in the file
 and in memory, so the file has no page padding).
 
+The image uses one zeroed buffer of the size computed by layout. After
+relocation, [pack_segments](src/exe.cf) moves segments toward the start
+in file order, clears alignment gaps and omits memory-only BSS.
+[The packing test](tests/test_pack.cf) compares overlapping moves against a
+fresh file and checks appending symbol data.
+
 ## What works
 
 - Sections are joined into four groups by flags: text, rodata (read-only, with the GOT), data, bss.

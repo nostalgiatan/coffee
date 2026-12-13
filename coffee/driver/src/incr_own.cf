@@ -1,0 +1,179 @@
+# Return origins are semantic inputs to callers. An object receipt cannot
+# certify them. This record belongs to a successfully checked source graph.
+from cache_bytes import *
+from exe import *
+from drive import *
+
+# Only the order of declarations is stable across these builds. The node
+# numbers below always refer to the new tree and never go on disk.
+class OwnPlan:
+    shape: Hash
+    nodes: Col
+    units: Col
+    literals: buf<int>
+    retry: bool
+
+    def note(mut self, a: &Ast, f: int, u: int) -> void:
+        if a.kind[f] != int(Nk.Fn) or a.pc[f] < 0 or a.pa[f] < 0 or type_param_count(a, f) != 0:
+            return
+        self.nodes.push(f)
+        self.units.push(u)
+        self.shape.add(u)
+        self.shape.add(a.pd[f])
+        self.shape.add(ident_hash(a, a.pa[f]))
+
+    def item(mut self, a: &Ast, n: int, u: int) -> void:
+        if a.kind[n] == int(Nk.Class) and type_param_count(a, n) == 0:
+            let m = a.child[n]
+            while m >= 0:
+                self.note(a, m, u)
+                m = a.next[m]
+        elif a.kind[n] == int(Nk.Fn):
+            self.note(a, n, u)
+
+    def digest(self, a: &Ast, f: int) -> Hash:
+        let w = new_walk()
+        walk_tokens(&mut w, a, a.tok[f], a.end[f], &self.literals)
+        return Hash(a=w.a, b=w.b)
+
+    # Record layout: graph digest, per-unit token digests, then one
+    # [carrier byte, result word, two digest words] per eligible function.
+    # Check all possible carriers before detaching even a single body.
+    def matches(self, a: &Ast, data: &Txt, bodies: &Txt, changed: &mut buf<int>, roots: &mut Col) -> bool:
+        if data.n != 32 + bodies.n + self.nodes.n * 25 or not slice(data, 0, 32).same(&self.shape.hex()):
+            return False
+        for u in 0..bodies.n // 33:
+            for j in u * 33..u * 33 + 33:
+                if data.b[j + 32] != bodies.b[j]:
+                    changed[u] = 1
+                    break
+        for i in 0..self.nodes.n:
+            let p = 32 + bodies.n + i * 25
+            let mask = rd64(data, p + 1)
+            if data.b[p] > 1 or mask < -1 or mask >= (1 << 60) or (data.b[p] == 0 and mask != -1):
+                return False
+            if data.b[p] == 1 and changed[self.units.b[i]] != 0:
+                let h = self.digest(a, self.nodes.b[i])
+                if h.a != rd64(data, p + 9) or h.b != rd64(data, p + 17):
+                    roots.push(self.nodes.b[i])
+        return True
+
+    # Flow.call consults the summary of a named function or method. Index
+    # all spellings, including interpolation streams and generic bodies.
+    # Homonyms can add extra callers but cannot remove a real dependency.
+    # A work list closes over indirect chains and entire recursive groups.
+    def callers(self, a: &Ast, roots: &mut Col) -> buf<u8>:
+        let touched = new_buf(u8, a.count + 1)
+        if roots.n == 0:
+            return touched
+        let cap = 16
+        while cap < a.toks.count:
+            cap *= 2
+        let head = new_buf(int, cap)
+        let ids = new_col()
+        let users = new_col()
+        let links = new_col()
+        for f in 0..a.count:
+            if a.kind[f] != int(Nk.Fn) or a.pc[f] < 0 or a.pa[f] < 0:
+                continue
+            let w = new_walk()
+            walk_tokens(&mut w, a, a.tok[f], a.end[f], &self.literals)
+            for j in 0..w.n:
+                let q = w.ids[j]
+                let slot = ident_hash(a, q) & (cap - 1)
+                ids.push(q)
+                users.push(f)
+                links.push(head[slot])
+                head[slot] = users.n
+        for i in 0..roots.n:
+            touched[roots.b[i]] = 1
+        let at = 0
+        while at < roots.n:
+            let name = a.pa[roots.b[at]]
+            let j = head[ident_hash(a, name) & (cap - 1)] - 1
+            while j >= 0:
+                let f = users.b[j]
+                if touched[f] == 0 and same_tok(a, name, ids.b[j]):
+                    touched[f] = 1
+                    roots.push(f)
+                j = links.b[j] - 1
+            at += 1
+        return touched
+
+    def publish(self, a: &Ast, flow: &Flow, path: &Txt, bodies: &Txt, prev: &Txt, known: &buf<int>) -> void:
+        let data = self.shape.hex()
+        data.put_all(bodies)
+        for i in 0..self.nodes.n:
+            let f = self.nodes.b[i]
+            let mask = own_result(flow, f)
+            if mask < -1:
+                return
+            if own_carrier(flow, f):
+                data.put_byte(1)
+                put64(&mut data, mask)
+                if f < len(known) and known[f] == 1:
+                    let p = 32 + bodies.n + i * 25
+                    put64(&mut data, rd64(prev, p + 9))
+                    put64(&mut data, rd64(prev, p + 17))
+                else:
+                    let h = self.digest(a, f)
+                    put64(&mut data, h.a)
+                    put64(&mut data, h.b)
+            else:
+                data.put_byte(0)
+                put64(&mut data, mask)
+                put_zeros(&mut data, 16)
+        seal_record(&mut data)
+        write_file(path, &data)
+
+def own_plan(context: &Txt, units: &Txt, cfc: &str) -> OwnPlan:
+    let h = new_hash()
+    h.add_txt(context)
+    h.add_txt(units)
+    h.add_txt(&txt_of(cfc))
+    return OwnPlan(shape=h, nodes=new_col(), units=new_col(), literals=new_buf(int, 0), retry=False)
+
+def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: &mut OwnPlan, dir: &Txt, bodies: &Txt, kk: &Keys, todo: &buf<int>, ntodo: int, allow_reuse: bool) -> Prep:
+    let path = cache_path(dir, &txt_of("ownership"), "")
+    let prev = new_txt()
+    let known = new_buf(int, 0)
+    let masks = new_buf(int, 0)
+    if allow_reuse and ntodo < bodies.n // 33:
+        prev = read_record(&path)
+        let changed = new_buf(int, len(todo))
+        let roots = new_col()
+        if plan.matches(&a, &prev, bodies, &mut changed, &mut roots):
+            let touched = plan.callers(&a, &mut roots)
+            # Even unchanged bodies need local types when generating code.
+            let ext = new_buf(int, a.count + 1)
+            for i in 0..ntodo:
+                changed[todo[i]] = 1
+                mark_inline(&a, kk, todo[i], &mut ext)
+            known = new_buf(int, a.count + 1)
+            masks = new_buf(int, a.count + 1)
+            for i in 0..plan.nodes.n:
+                let f = plan.nodes.b[i]
+                if changed[plan.units.b[i]] == 0 and touched[f] == 0 and ext[f] == 0:
+                    masks[f] = rd64(&prev, 32 + bodies.n + i * 25 + 1)
+                    known[f] = 1
+                    a.pc[f] = -1
+    if len(cfc) > 0:
+        declare_user_cfc(t, g, cfc, "user.cfc")
+    let m = declare_module(g, &a, "t")
+    let sc = check(&mut a, g, m)
+    declare_types(t, g, &a, m)
+    let ty = check_types(t, g, &mut a, m)
+    let flow = check_own_reuse(t, g, &a, &ty, &known, &masks)
+    for i in 0..plan.nodes.n:
+        let f = plan.nodes.b[i]
+        if f < len(known) and known[f] == 1:
+            let p = 32 + bodies.n + i * 25
+            if not own_restored(&flow, f) or own_carrier(&flow, f) != (prev.b[p] == 1):
+                plan.retry = True
+                return Prep(a=a, ty=ty, ok=False)
+    if t_on:
+        say(f"ownership: {flow.own_checked} checked, {flow.own_reused} reused, {flow.own_inferred} inferred\n")
+    let ok = front_ok(&a, &sc, &ty, &flow)
+    if ok:
+        plan.publish(&a, &flow, &path, bodies, &prev, &known)
+    return Prep(a=a, ty=ty, ok=ok)

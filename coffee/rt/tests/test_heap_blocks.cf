@@ -1,0 +1,89 @@
+# Direct calls exercise the same static C ABI as generated strings and buffers.
+from libc import malloc, calloc, free of c
+
+# Check every byte of a dirty slot on reuse, including odd tails. Use both
+# factors of calloc, including products that cross size class boundaries.
+def cleared(n: int, m: int) -> bool:
+    let bytes = n * m
+    let p = int(malloc(bytes))
+    if p == 0 or (p & 15) != 0:
+        return False
+    for i in 0..bytes:
+        poke8((p + i) as object, 221)
+    free(p as object)
+    let q = int(calloc(n, m))
+    if q == 0 or (q & 15) != 0:
+        return False
+    for i in 0..bytes:
+        if peek8((q + i) as object) != 0:
+            return False
+    free(q as object)
+    return True
+
+# A distinct word per allocation at the head and on every page, and a
+# byte at the exact end. No test data are read after freeing a slot.
+def stamped(p: int, n: int, tag: int) -> bool:
+    let j = 0
+    while j + 8 < n:
+        if peek64((p + j) as object) != tag:
+            return False
+        j += 4096
+    return peek8((p + n - 1) as object) == (tag & 255)
+
+def churn() -> int:
+    let slots = new_buf(int, 2048)
+    let sizes = new_buf(int, 2048)
+    let tags = new_buf(int, 2048)
+    let seed = 20261213
+    for step in 1..65537:
+        seed = (seed * 1103515245 + 12345) & 2147483647
+        let i = (seed >> 11) & 2047
+        if slots[i] != 0:
+            if not stamped(slots[i], sizes[i], tags[i]):
+                return 1
+            free(slots[i] as object)
+        let k = (seed >> 4) % 9
+        if (seed & 31) == 0:
+            k = 9 + ((seed >> 5) % 5)
+        let n = (32 << k) - 17 + (seed % 3)
+        let p = 0
+        if (seed & 256) == 0:
+            p = int(calloc(1, n))
+            if p == 0 or not stamped(p, n, 0):
+                return 2
+        else:
+            p = int(malloc(n))
+        if p == 0 or (p & 15) != 0:
+            return 3
+        let j = 0
+        while j + 8 < n:
+            poke64((p + j) as object, step)
+            j += 4096
+        poke8((p + n - 1) as object, step & 255)
+        slots[i] = p
+        sizes[i] = n
+        tags[i] = step
+    for i in 0..2048:
+        if slots[i] == 0 or not stamped(slots[i], sizes[i], tags[i]):
+            return 4
+        free(slots[i] as object)
+    return 0
+
+def main() -> int:
+    free(0)
+    if not cleared(0, 7) or not cleared(3, 0) or not cleared(1, 1):
+        return 1
+    if int(malloc(-1)) != 0 or int(malloc(9223372036854775807)) != 0:
+        return 2
+    if int(calloc(-1, 8)) != 0 or int(calloc(4611686018427387905, 4)) != 0:
+        return 3
+    for k in 0..14:
+        let last = (32 << k) - 16
+        if not cleared(1, last - 1) or not cleared(2, last // 2) or not cleared(1, last + 1):
+            return 4
+        if not cleared(3, last // 3 + 1):
+            return 5
+    let result = churn()
+    if result != 0:
+        return 10 + result
+    return 0

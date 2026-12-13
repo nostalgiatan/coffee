@@ -2,7 +2,7 @@
 
 Coffee 是一门用缩进表示代码块的静态类型语言。源文件使用 `.cf`，项目配置写在 `coffee.toml`。编译器用 Coffee 自举，直接生成 x86-64、AArch64 和 RISC-V 64 位机器码。通过 `.cfc` 声明可以调用 C 函数，通过 `c def` 可以向 C 导出函数。
 
-另有三个[实验性 Linux 目标](docs/architecture/targets.md)（`loongarch64-linux`、`ppc64le-linux`、`mips64el-linux`）。目前只能把单个无参 `main` 中的整数运算、分支和循环编译为静态 ELF，尚不支持运行时、JIT 或自举。
+另有三个[实验性 Linux 目标](docs/architecture/targets.md)（`loongarch64-linux`、`ppc64le-linux`、`mips64el-linux`）。它们支持整数运算、分支、循环、模块内直接调用和递归，可生成静态 ELF，尚不支持跨对象链接、运行时、JIT 或自举。
 
 [语法参考](SYNTAX.md) · [中文文档](docs/README.md) · [标准库](library/std/README.md) · [编译器源码](coffee/) · [贡献指南](CLAUDE.md)
 

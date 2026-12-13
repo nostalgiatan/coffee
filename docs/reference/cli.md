@@ -27,14 +27,14 @@ coffee2 -c header.h [-o output.cfc]
 | `--emit-flat` | 写出模块展开和源码改写后的单文件文本。 |
 | `--emit-cir` | 输出可供 `cfjit` 加载的 [CIR](ir-object.md)，加 `-g` 会另写 `.map`。 |
 | `--emit-ir` | 打印文本 IR，便于检查生成的指令。 |
-| `--incremental dir` | 在本地目录保存构建清单、导入索引和逐文件对象。清单命中可直接复用静态可执行文件。未命中时仍检查完整函数体，见[增量缓存](#增量缓存)。 |
+| `--incremental dir` | 在本地目录保存构建清单、导入索引、借用摘要和逐文件对象。清单命中可直接复用静态可执行文件。见[增量缓存](#增量缓存)。 |
 | `-j n` | 增量构建里同时编译 `n` 个文件(进程,共享前端的结果);默认是在线的处理器数,最多 16。产物和 `-j 1` 逐字节相同。 |
 | `--dynamic` | 强制用 `cc` 链接。 |
 | `--no-cc` | 不用 `cc`:x86-64 Linux 上由 `cfld` 动态链接(`PT_INTERP`、`DT_NEEDED`、导入桩和 GOT、`BIND_NOW`、复制重定位),可用 glibc 和 `.so`。机器上没有 `cc` 时不加这个选项也自动如此。 |
 | `--stats` | 编译后在标准输出打印一张表:代码量最大的 30 个函数,每个函数的字节数、IR 指令数、基本块数、循环数、load/store/调用/分配数、陷阱数(越界和除零检查)、放进栈帧的值的个数、保存的寄存器数、栈帧大小,最后是合计。只统计程序本身,不含链接进来的运行库。`--incremental` 下不可用。 |
 | `--lint-perf` | 编译后在标准输出打印性能和无意义行为的发现,每条是 `文件:行: perf\|pointless: in '函数': 说明`:循环里分配或 memcpy(每次迭代复制字符串/聚合)、循环里除以循环不变量、同一地址紧接着 load 两次、只写不读的变量、分配后只释放没用过的块、与 0 相加或乘 1、值与自身比较、栈帧里的值超过 16 个(寄存器压力)。用法见 [如何找热点和无意义的代码](../how-to/find-hot-spots.md)。 |
 | `-g` | 输出文件保留符号表(函数和数据的名字、大小、地址)和节头,gdb、perf 能显示名字,并生成 DWARF(版本 4):每个函数一个子程序、一段行号序列、`.debug_frame` 调用帧信息(所以断在函数第一条指令也能 `bt`),gdb 能按源码行下断点、单步、`bt` 显示 `文件:行`,valgrind/callgrind 的报告里有 `文件:行`。文件名是各 `.cf` 源文件(相对路径加编译时的 `PWD`),不是展开后的文本。变量和类型:每个参数和局部变量放在栈帧里,`info args`、`info locals`、`print x`、`print *p`、`ptype` 可用(任何 `-O` 级别都一样,代价是变量不再进寄存器,所以 `-g` 的代码比不带 `-g` 的慢);类的变量显示为指向结构体的指针,`&类` 与类变量是同一个指针,`str` 显示为字符串,`buf`/切片/元组显示为结构体,带 payload 的 enum 显示为 `tag` 加各变体的字段(只有 `tag` 所指的变体有值)。`--static`:DWARF 由自带的链接器生成。`--dynamic`(`cc` 链接):链接后用可执行文件自己的符号表补 DWARF,有变量。`--incremental`:每个文件的目标文件带行号表,链接后补 DWARF,只有行号和回溯,没有变量(各文件分开编译,类型编号不一致)。JIT 见 `cfjit --gdb`。不给 `-g` 时输出没有符号表也没有节头(`--static`),用 `cc` 链接时加 `-s`。 |
-| `--verify` | 常规后端在翻译每个函数前运行 IR 验证器，默认关闭，`tea test` 会开启。实验标量目标始终验证入口函数。 |
+| `--verify` | 常规后端在翻译每个函数前运行 IR 验证器，默认关闭，`tea test` 会开启。实验标量目标始终验证保留的每个函数。 |
 | `--align` | 每个函数从 16 字节边界开始(`tea` 的发布构建加这个)。不给时函数紧挨着放,文件更小。 |
 | `--static` | 实验标量目标默认直接写静态 ELF。常规 Linux 目标把程序与 `rt/src/min.cf` 里用 Coffee 写的 C 库（`malloc`、`calloc`、`free`、`memcpy`、`strlen`、`strdup`、`strcmp`、`open`、`read`、`write`、`close`、`remove`、`access`、`getcwd`、`chmod`、`fork`、`waitpid`、`system`、`clock_gettime`、`exit` 等）通过内置链接器静态链接，可与 `--incremental` 一起使用。没有可用静态定义的符号（如 `printf`）会报 `undefined symbol`。 |
 | `--time` | 每个阶段花的毫秒数:展开、改名、解析、哈希、前端、逐文件的降低/代码生成/写对象(或并行时合在一起)、链接。 |
@@ -47,7 +47,7 @@ coffee2 -c header.h [-o output.cfc]
 | `riscv64-linux-rva22`、`riscv64-linux-rva23` | RVA22 启用 Zba、Zbb，RVA23 另启用向量扩展。 |
 | `x86_64-windows`（也可写 `x86_64-windows-gnu`） | [Windows 目标](windows-backend.md) 使用 Win64 调用约定，生成 COFF 对象，由 MinGW-w64 链接。 |
 | `x86_64-linux-ms` | 在 ELF 中测试 Win64 调用约定。 |
-| `loongarch64-linux`、`ppc64le-linux`、`mips64el-linux` | [实验标量目标](../architecture/targets.md) 须写全名，仅为单个无参 `def main() -> int` 的整数运算、分支和循环直接生成静态 ELF64。 |
+| `loongarch64-linux`、`ppc64le-linux`、`mips64el-linux` | [实验标量目标](../architecture/targets.md) 须写全名，支持无参入口、标量参数、模块内调用、循环和递归，直接生成静态 ELF64。 |
 
 实验标量目标默认输出可执行文件，`--static` 可省略。可用 `--emit-ir` 查看 SSA，
 或用 `--emit-flat` 只输出展开源码。以下命令适用于满足[指令和栈槽限制](../architecture/targets.md#从-ssa-生成-elf)的程序。
@@ -69,7 +69,7 @@ qemu-loongarch64 ./app
 `--time` 会显示 `cache hit`。比较两次构建时应保持参数及顺序一致，包括 `-j`、`-o` 和 `--time`。
 
 清单未命中时，驱动可复用 `.imports` 导入索引，仍会重新搜索模块、绑定名字并解析展开后的程序。
-**所有函数体都要做作用域、类型和所有权检查，包括对象已命中的大函数。**
+声明环境稳定时，驱动可以从 `ownership` 恢复未变函数的返回借用来源。可能携带引用的正文改变时，沿调用关系重查。摘要缺失或损坏时检查全部正文。`--time` 单列检查、复用和来源求解的函数数。
 对象键只决定哪些文件需要重新生成机器码，最后仍要链接。动态链接、外部库和额外输出等限制见
 [增量编译与模块导入缓存](../../coffee/driver/INCREMENTAL.md)。
 

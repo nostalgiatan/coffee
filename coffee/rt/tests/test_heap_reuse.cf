@@ -1,0 +1,27 @@
+# A tight heap with no working munmap must keep rejected mappings reusable.
+# In the JIT sandbox 2 MiB fits one wave, far less than all 32 waves.
+from libc import calloc, free of c
+
+def main() -> int:
+    let slots = new_buf(int, 32)
+    for cycle in 0..32:
+        for i in 0..32:
+            let n = 8176
+            if i < 8:
+                n = 131056
+            let p = int(calloc(n, 1))
+            if p == 0 or peek64(p as object) != 0 or peek8((p + n - 1) as object) != 0:
+                return 1
+            poke64(p as object, cycle + 1)
+            poke8((p + n - 1) as object, i + 1)
+            slots[i] = p
+        for j in 0..32:
+            let i = (j * 13) & 31
+            let n = 8176
+            if i < 8:
+                n = 131056
+            let p = slots[i]
+            if peek64(p as object) != cycle + 1 or peek8((p + n - 1) as object) != i + 1:
+                return 2
+            free(p as object)
+    return 0

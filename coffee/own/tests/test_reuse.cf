@@ -1,0 +1,264 @@
+from own_probe import *
+
+# Build independent trees so detached bodies never get types from a cold run.
+class Trials:
+    failures: int
+
+    def expect(mut self, ok: bool, label: str) -> void:
+        if not ok:
+            say(f"FAIL {label}\n")
+            self.failures += 1
+
+    def run(mut self, a: &mut Ast, known: &buf<int>, masks: &buf<int>) -> Flow:
+        let g = new_globals()
+        let m = declare_module(&mut g, a, "t")
+        let sc = check(a, &mut g, m)
+        let t = new_tys()
+        declare_types(&mut t, &mut g, a, m)
+        let ty = check_types(&mut t, &mut g, a, m)
+        self.expect(a.err_count == 0 and sc.diags.errors() == 0 and ty.diags.n == 0, f"fixture parse={a.err_count} scope={sc.diags.errors()} type={ty.diags.n}")
+        if len(known) == 0:
+            return check_own(&t, &mut g, a, &ty)
+        return check_own_reuse(&t, &mut g, a, &ty, known, masks)
+
+    def full(mut self, a: &mut Ast) -> Flow:
+        let empty = new_buf(int, 0)
+        return self.run(a, &empty, &empty)
+
+    def counts(mut self, f: &Flow, checked: int, reused: int, inferred: int) -> void:
+        self.expect(f.own_checked == checked and f.own_reused == reused and f.own_inferred == inferred, f"checked/reused/inferred {f.own_checked}/{f.own_reused}/{f.own_inferred}, want {checked}/{reused}/{inferred}")
+
+    def summary(mut self, f: &Flow, n: int, mask: int, carrier: bool, restored: bool) -> void:
+        self.expect(own_result(f, n) == mask and own_carrier(f, n) == carrier and own_restored(f, n) == restored, f"node {n} result/carrier/restored {own_result(f, n)}/{own_carrier(f, n)}/{own_restored(f, n)}, want {mask}/{carrier}/{restored}")
+
+    def findings(mut self, cold: &Flow, hot: &Flow, want: int) -> void:
+        if want == 0:
+            self.expect(cold.diags.n == 0 and hot.diags.n == 0, f"expected clean, cold={cold.diags.n} hot={hot.diags.n}")
+        else:
+            self.expect(cold.diags.n == 1 and hot.diags.n == 1 and oe_number(cold.diags.code[0]) == want and cold.diags.code[0] == hot.diags.code[0] and cold.diags.tok[0] == hot.diags.tok[0], f"expected same E{want} and token, cold={cold.diags.n} hot={hot.diags.n}")
+
+# Insert a caller before the library. Remap the old Fn ids, detach the
+# leaf, and either re-solve the forward call or reuse its attached body.
+def chain(test: &mut Trials, cached_relay: bool, unsafe_call: bool) -> void:
+    let pad = "    let n = 1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1\n"
+    let lib = "def relay(a: &int, b: &int) -> &int:\n    return pick(b, a)\ndef pick(a: &int, b: &int) -> &int:\n" + pad + "    return a\n"
+    let old = parse(clone lib)
+    let saved = test.full(&mut old)
+    let old_relay = old.child[old.root]
+    let old_pick = old.next[old_relay]
+    test.expect(saved.diags.n == 0, "library")
+    test.counts(&saved, 2, 0, 2)
+    test.summary(&saved, old_relay, 2, True, False)
+    test.summary(&saved, old_pick, 1, True, False)
+    let args = "&y, x"
+    let want = 0
+    if unsafe_call:
+        args = "x, &y"
+        want = 400
+    let src = "def run(x: &int) -> &int:\n    let y = 1\n    return relay(" + args + ")\n" + lib
+    let all = parse(clone src)
+    let cold = test.full(&mut all)
+    let a = parse(src)
+    let run = a.child[a.root]
+    let relay = a.next[run]
+    let pick = a.next[relay]
+    let known = new_buf(int, a.count + 1)
+    let masks = new_buf(int, a.count + 1)
+    known[pick] = 1
+    masks[pick] = own_result(&saved, old_pick)
+    a.pc[pick] = -1
+    # A stale word without a hit must not seed the least fixed point.
+    masks[relay] = 1
+    if cached_relay:
+        known[relay] = 1
+        masks[relay] = own_result(&saved, old_relay)
+    let hot = test.run(&mut a, &known, &masks)
+    test.findings(&cold, &hot, want)
+    test.summary(&hot, pick, 1, True, True)
+    test.summary(&hot, relay, 2, True, cached_relay)
+    test.summary(&hot, run, own_result(&cold, run), True, False)
+    if cached_relay:
+        test.counts(&hot, 1, 2, 1)
+        test.expect(cold.exit_of[a.child[relay]] != 0 and hot.exit_of[a.child[relay]] == 0, "attached hit skipped")
+    else:
+        test.counts(&hot, 2, 1, 2)
+
+# Same spelling, different classes and different origins. Check the token
+# as well as the count so swapping the two summaries cannot pass.
+def methods(test: &mut Trials) -> void:
+    let lib = "class A:\n    x: int\n    def get(self, p: &int) -> &int:\n        &self.x\nclass B:\n    x: int\n    def get(self, p: &int) -> &int:\n        p\n"
+    let old = parse(clone lib)
+    let saved = test.full(&mut old)
+    test.expect(saved.diags.n == 0, "methods")
+    let src = lib + "def bad(p: &int) -> &int:\n    let b = A(x=1)\n    return b.get(p)\ndef ok(p: &int) -> &int:\n    let b = B(x=1)\n    return b.get(p)\n"
+    let all = parse(clone src)
+    let cold = test.full(&mut all)
+    let a = parse(src)
+    let known = new_buf(int, a.count + 1)
+    let masks = new_buf(int, a.count + 1)
+    let first = a.child[a.root]
+    let left = a.next[a.child[first]]
+    let right = a.next[a.child[a.next[first]]]
+    for n in 0..old.count:
+        if old.kind[n] == int(Nk.Fn):
+            known[n] = 1
+            masks[n] = own_result(&saved, n)
+            a.pc[n] = -1
+    let hot = test.run(&mut a, &known, &masks)
+    test.counts(&hot, 2, 2, 2)
+    test.summary(&hot, left, 1, True, True)
+    test.summary(&hot, right, 2, True, True)
+    test.findings(&cold, &hot, 400)
+
+# -1 is a real summary both for a return from input 60 and for a scalar.
+# The shared global has a reference result with an empty input set.
+def words(test: &mut Trials) -> void:
+    let params = ""
+    for i in 0..60:
+        params = params + f"p{i}: int, "
+    let lib = "let root = 1\ndef shared(x: &int) -> &int:\n    return &root\ndef wide(" + params + "last: &int) -> &int:\n    return last\n"
+    lib = lib + "def outer() -> int:\n    let cb: def(int) -> int = def(x: int) -> int:\n        return x * 2\n    return cb(21)\n"
+    let old = parse(clone lib)
+    let saved = test.full(&mut old)
+    let shared = old.next[old.child[old.root]]
+    let wide = old.next[shared]
+    let outer = old.next[wide]
+    test.expect(saved.diags.n == 0, "word boundaries")
+    test.counts(&saved, 4, 0, 2)
+    test.summary(&saved, shared, 0, True, False)
+    test.summary(&saved, wide, -1, True, False)
+    test.summary(&saved, outer, -1, False, False)
+    # Even an all-hit module still checks top-level expressions.
+    let src = lib + "let text = \"abc\"\nlet other = text\n"
+    let all = parse(clone src)
+    let cold = test.full(&mut all)
+    let a = parse(src)
+    let known = new_buf(int, a.count + 1)
+    let masks = new_buf(int, a.count + 1)
+    let nested = -1
+    for n in 0..old.count:
+        if old.kind[n] == int(Nk.Fn):
+            known[n] = 1
+            masks[n] = own_result(&saved, n)
+            if old.pa[n] < 0:
+                nested = n
+            else:
+                a.pc[n] = -1
+    let hot = test.run(&mut a, &known, &masks)
+    test.counts(&hot, 0, 3, 0)
+    test.summary(&hot, shared, 0, True, True)
+    test.summary(&hot, wide, -1, True, True)
+    test.summary(&hot, outer, -1, False, True)
+    test.expect(nested >= 0, "nested function present")
+    test.summary(&hot, nested, -2, False, False)
+    test.summary(&hot, -1, -2, False, False)
+    test.summary(&hot, a.root, -2, False, False)
+    test.summary(&hot, a.count + 1, -2, False, False)
+    test.findings(&cold, &hot, 302)
+
+# A cached class result must flow into the uncached recursive fixed point.
+def recursive(test: &mut Trials) -> void:
+    let lib = "class Box:\n    x: &int\ndef wrap(a: &int, b: &int) -> Box:\n    return Box(x=a)\n"
+    let old = parse(clone lib)
+    let saved = test.full(&mut old)
+    let wrap = old.next[old.child[old.root]]
+    test.expect(saved.diags.n == 0, "container")
+    test.summary(&saved, wrap, 1, True, False)
+    let src = lib + "def recur(a: &int, b: &int, done: bool) -> &int:\n    if done:\n        return read(a, b)\n    return recur(b, a, True)\n"
+    src = src + "def read(a: &int, b: &int) -> &int:\n    let box = wrap(a, b)\n    return box.x\ndef run(x: &int) -> &int:\n    let local = 1\n    return recur(x, &local, False)\n"
+    let all = parse(clone src)
+    let cold = test.full(&mut all)
+    let a = parse(src)
+    let known = new_buf(int, a.count + 1)
+    let masks = new_buf(int, a.count + 1)
+    known[wrap] = 1
+    masks[wrap] = own_result(&saved, wrap)
+    a.pc[wrap] = -1
+    let hot = test.run(&mut a, &known, &masks)
+    let recur = a.next[wrap]
+    test.counts(&hot, 3, 1, 3)
+    test.summary(&hot, wrap, 1, True, True)
+    test.summary(&hot, recur, 3, True, False)
+    test.summary(&hot, a.next[recur], 1, True, False)
+    test.findings(&cold, &hot, 400)
+
+def fallback(test: &mut Trials) -> void:
+    let lib = "def pick(x: &int, y: &int) -> &int:\n    return x\n"
+    let caller = "def run(x: &int) -> &int:\n    let y = 1\n    return pick(x, &y)\n"
+    let src = lib + caller
+    let all = parse(clone src)
+    let cold = test.full(&mut all)
+    let pick = all.child[all.root]
+    let known = new_buf(int, all.count + 1)
+    let masks = new_buf(int, all.count + 1)
+    known[pick] = 1
+    masks[pick] = 4
+    let a = parse(clone src)
+    let bad = test.run(&mut a, &known, &masks)
+    test.counts(&bad, 2, 0, 2)
+    test.summary(&bad, pick, 1, True, False)
+    test.findings(&cold, &bad, 0)
+    # No cached word and no body. Keep all inputs and signal the miss.
+    let detached = parse(src)
+    detached.pc[pick] = -1
+    let empty = new_buf(int, 0)
+    let miss = test.run(&mut detached, &known, &empty)
+    test.counts(&miss, 1, 0, 1)
+    test.summary(&miss, pick, -1, True, False)
+    test.expect(miss.diags.n == 1 and oe_number(miss.diags.code[0]) == 400, "missing detached word")
+    # An indirect call cannot use the named function's narrower summary.
+    let indirect = lib + "def run(x: &int) -> &int:\n    let y = 1\n    let cb = pick\n    return cb(x, &y)\n"
+    let full = parse(clone indirect)
+    let expected = test.full(&mut full)
+    let via = parse(indirect)
+    via.pc[pick] = -1
+    masks[pick] = own_result(&cold, pick)
+    let hot = test.run(&mut via, &known, &masks)
+    test.counts(&hot, 1, 1, 1)
+    test.findings(&expected, &hot, 400)
+    # A changed callee has the same signature. Invalidate it and its caller
+    # while leaving both stale masks in the table.
+    let changed = parse("def pick(x: &int, y: &int) -> &int:\n    return y\n" + caller)
+    known[pick] = 0
+    let run = changed.next[pick]
+    masks[run] = own_result(&cold, run)
+    let fresh = test.run(&mut changed, &known, &masks)
+    test.counts(&fresh, 2, 0, 2)
+    test.summary(&fresh, pick, 2, True, False)
+    test.summary(&fresh, run, 0, True, False)
+    test.expect(fresh.diags.n == 1 and oe_number(fresh.diags.code[0]) == 400, "invalidated callee and caller")
+
+# One class layout change can turn an unchanged signature into a carrier.
+# A restored -1 alone cannot tell the caller whether to retry.
+def layout_change(test: &mut Trials) -> void:
+    let keep = "def keep(take b: Box) -> Box:\n    return b\n"
+    let old = parse("class Box:\n    x: int\n" + keep)
+    let saved = test.full(&mut old)
+    let prev = old.next[old.child[old.root]]
+    test.expect(saved.diags.n == 0, "old layout")
+    test.summary(&saved, prev, -1, False, False)
+    let src = "class Box:\n    x: &int\n" + keep
+    let a = parse(clone src)
+    let n = a.next[a.child[a.root]]
+    let known = new_buf(int, a.count + 1)
+    let masks = new_buf(int, a.count + 1)
+    known[n] = 1
+    masks[n] = own_result(&saved, prev)
+    a.pc[n] = -1
+    let trial = test.run(&mut a, &known, &masks)
+    test.summary(&trial, n, -1, True, True)
+    let all = parse(src)
+    let retry = test.full(&mut all)
+    test.summary(&retry, n, 1, True, False)
+    test.expect(retry.diags.n == 0, "new layout")
+
+def main() -> int:
+    let test = Trials(failures=0)
+    chain(&mut test, False, False)
+    chain(&mut test, True, True)
+    methods(&mut test)
+    words(&mut test)
+    recursive(&mut test)
+    fallback(&mut test)
+    layout_change(&mut test)
+    return test.failures

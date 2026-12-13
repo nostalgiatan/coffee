@@ -1,0 +1,120 @@
+# Per-worker cache for deterministic tests. Reconstruct the entire record
+# from known paths. The previous record supplies no paths or commands.
+from libc import system, access, open, read, close of c
+
+# Resolve in the same directory as the command (notably for a relative
+# PATH when timeout is run inside the test directory).
+def test_tool(cmd: &mut Txt, tool: &Txt) -> void:
+    cmd.put("tool=$(command -v ")
+    quoted(cmd, tool)
+    cmd.put(") && test -f \"$tool\" && test -x \"$tool\" && realpath -ez -- \"$tool\"")
+
+def test_inputs(p: &Plan, me: &Txt, d: &Txt, compile: &Txt, run: &Txt) -> Txt:
+    let cwd = pwd_of()
+    if cwd.n == 0:
+        return new_txt()
+    let h = jit_digest()
+    h.text(&cwd)
+    h.text(me)
+    h.text(compile)
+    h.text(run)
+    h.text(&txt_of(&f"-j {p.jobs}"))
+    if not h.file(&txt_of("/proc/self/exe")):
+        return new_txt()
+    let dir = txt_str(d)
+    let scan = txt_of(&f"{dir}/inputs.scan")
+    remove_file(&scan)
+    let cmd = txt_of(&f"( realpath -ez -- '{dir}' && ")
+    test_tool(&mut cmd, me)
+    cmd.put(" && ")
+    test_tool(&mut cmd, &p.compiler)
+    cmd.put(&f" && (cd './{dir}' && ")
+    test_tool(&mut cmd, &txt_of("timeout"))
+    cmd.put(") && ")
+    find_sources(&mut cmd, &p.one, &p.inc, True)
+    # A final empty field distinguishes a complete scan from a short read.
+    cmd.put(&f" && printf '\\0' ) > '{dir}/inputs.scan' 2>/dev/null")
+    if system(command_text(&cmd)) != 0:
+        remove_file(&scan)
+        return new_txt()
+    let paths = read_file(&scan)
+    remove_file(&scan)
+    if paths.n < 2 or paths.b[paths.n - 1] != 0:
+        return new_txt()
+    let start = 0
+    let entry = False
+    for i in 0..paths.n - 1:
+        if paths.b[i] == 0:
+            let path = cut(&paths, start, i)
+            if path.n == 0:
+                return new_txt()
+            if start == 0:
+                h.text(&path)
+            elif not h.file(&path):
+                return new_txt()
+            if path.same(&p.one):
+                entry = True
+            start = i + 1
+    if start != paths.n - 1 or (not entry and not h.file(&p.one)):
+        return new_txt()
+    return h.result()
+
+# Do not trust the length or file type of a damaged record.
+def matches_record(path: &Txt, expected: &Txt) -> bool:
+    # O_NOFOLLOW | O_NONBLOCK
+    let nofollow = 131072
+    if host_machine() == 183:
+        nofollow = 32768
+    let fd = open(txt_str(path), nofollow | 2048, 0 as object)
+    if fd < 0:
+        return False
+    let data = new_buf(u8, expected.n + 1)
+    let n = read(fd, buf_ptr(data), len(data))
+    close(fd)
+    if n != expected.n:
+        return False
+    for i in 0..n:
+        if int(data[i]) != expected.b[i]:
+            return False
+    return True
+
+def compiled_digest(d: &Txt) -> Txt:
+    let dir = txt_str(d)
+    if system(f"cd './{dir}' && test -f bin && test ! -L bin && test -s bin && test -x bin && test -f compile.log && test ! -L compile.log") != 0:
+        return new_txt()
+    let h = jit_digest()
+    if not h.file(&txt_of(&f"{dir}/bin")) or not h.file(&txt_of(&f"{dir}/compile.log")):
+        return new_txt()
+    return h.result()
+
+def test_record(inputs: &Txt, compiled: &Txt, d: &Txt) -> Txt:
+    let dir = txt_str(d)
+    if compiled.n == 0 or not matches_record(&txt_of(&f"{dir}/status"), &txt_of("0")):
+        return new_txt()
+    let h = jit_digest()
+    h.text(inputs)
+    h.text(compiled)
+    if system(f"cd './{dir}' && test -f run.log && test ! -L run.log") != 0 or not h.file(&txt_of(&f"{dir}/run.log")):
+        return new_txt()
+    let record = txt_of("tea test v1\n")
+    record.put_all(&h.result())
+    return record
+
+def test_hit(inputs: &Txt, d: &Txt, stamp: &Txt) -> bool:
+    if inputs.n == 0 or access(txt_str(stamp), 4) != 0:
+        return False
+    let record = test_record(inputs, &compiled_digest(d), d)
+    return record.n > 0 and matches_record(stamp, &record)
+
+def publish_test(inputs: &Txt, compiled: &Txt, d: &Txt, stamp: &Txt) -> void:
+    # A test may write to its own directory. Never certify a substituted
+    # program or an input modified while the compiler/test was running.
+    if not compiled.same(&compiled_digest(d)):
+        return
+    let record = test_record(inputs, compiled, d)
+    let tmp = dep_join(d, &txt_of("result.cache.new"))
+    remove_file(&tmp)
+    if record.n > 0 and write_complete(&tmp, &record):
+        if system(f"mv -fT '{txt_str(&tmp)}' '{txt_str(stamp)}' 2>/dev/null") == 0:
+            return
+    remove_file(&tmp)

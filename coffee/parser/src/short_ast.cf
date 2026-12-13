@@ -1,0 +1,285 @@
+# Optional flat parser for previously checked, explicitly reusable functions.
+# Kept out of parser.cf so ordinary parses carry no approval or range tables.
+from parser import *
+
+# In-memory evidence from a successful parse of the same module. No old node
+# ids survive. start, block and after index the main stream, never an FStr tail.
+class BodyPermit:
+    start: int
+    block: int
+    after: int
+    text: buf<u8>
+
+class BodyPlan:
+    module: int
+    permits: buf<BodyPermit>
+    count: int
+
+def has_bad_token(t: &Tokens) -> bool:
+    for q in 0..t.count:
+        if t.kind[q] == int(Tk.Error):
+            return True
+    return False
+
+# Only a multi-line suite has a simple, unambiguous matching Dedent. An
+# inline statement can itself own blocks (including elif/else/except).
+def suite_end(t: &Tokens, block: int, limit: int) -> int:
+    if block < 0 or block + 3 >= limit or limit > t.count:
+        return -1
+    if t.kind[block] != int(Tk.Colon) or t.kind[block + 1] != int(Tk.Newline) or t.kind[block + 2] != int(Tk.Indent):
+        return -1
+    let depth = 1
+    for q in block + 3..limit:
+        let k = t.kind[q]
+        if k == int(Tk.Indent):
+            depth += 1
+        elif k == int(Tk.Dedent):
+            depth -= 1
+            if depth == 0:
+                return q + 1
+        elif k == int(Tk.Error) or k == int(Tk.Eof):
+            return -1
+    return -1
+
+# The ordinary scan can see bytes beyond the end of an interpolation, but
+# parse_fstr after scan_bytes is released widens only the expression. E.g.
+# a '#' comment can consume the closing brace and change EOF's column.
+# Require the original substream to finish exactly at the expression boundary.
+def bounded_part(a: &Ast, part: int) -> bool:
+    let literal = a.tok[part]
+    let stop = a.pc[part]
+    if a.pd[part] >= 0:
+        stop = a.pd[part]
+    let q = a.tok[a.pa[part]]
+    while q < a.toks.count and a.toks.kind[q] != int(Tk.Eof):
+        if a.toks.end[q] > stop:
+            return False
+        q += 1
+    let col = stop - int(a.toks.start[literal]) + a.toks.col[literal]
+    return q < a.toks.count and a.toks.start[q] == stop and a.toks.line[q] == a.toks.line[literal] and a.toks.col[q] == col
+
+def can_defer(a: &Ast, f: int) -> bool:
+    # Only called for direct children of the flat Program. Keep C exports,
+    # @catch, templates, anonymous definitions and nested declarations live.
+    if a.pd[f] != 0 or a.pa[f] < 0 or a.pc[f] < 0 or a.toks.kind[a.tok[f]] != int(Tk.KwDef):
+        return False
+    if a.toks.kind[a.pa[f] + 1] != int(Tk.LParen):
+        return False
+    let b = a.pc[f]
+    if suite_end(&a.toks, a.tok[b], a.end[f]) != a.end[f]:
+        return False
+    # The flat parser allocates each item's subtree contiguously, including
+    # the nodes from any interpolation substreams.
+    let limit = a.count
+    if a.next[f] >= 0:
+        limit = a.next[f]
+    for n in b..limit:
+        if a.kind[n] == int(Nk.Fn) or a.kind[n] == int(Nk.Class) or a.kind[n] == int(Nk.Enum):
+            return False
+        if a.kind[n] == int(Nk.FPart) and not bounded_part(a, n):
+            return False
+    return True
+
+# a must be an unmodified parse_bytes_flat result. approved[f] == 1 is the
+# caller's decision about semantic reuse, dependencies, inlining, etc. A
+# missing flag never authorizes a skip. Drop the old Ast after making the plan.
+def body_plan(module: int, a: &Ast, approved: &buf<u8>) -> BodyPlan:
+    let p = BodyPlan(module=module, permits=new_buf(BodyPermit, 0), count=0)
+    if a.root < 0 or a.err_count != 0 or a.half != 0 or a.depth != 0 or a.with_as != -1:
+        return p
+    if has_bad_token(&a.toks):
+        return p
+    # A cast such as "x as Box<int>> 1" can leave half of >> pending,
+    # then a later function can consume that half. A clean final cursor
+    # alone does not prove the functions were parsed independently.
+    for n in 0..a.count:
+        if a.kind[n] == int(Nk.TypeRef) and a.toks.kind_at(a.end[n]) == int(Tk.Shr):
+            return p
+    let slots = 0
+    let f = a.child[a.root]
+    while f >= 0:
+        if a.kind[f] == int(Nk.Fn) and f < len(approved) and approved[f] == 1:
+            slots += 1
+        f = a.next[f]
+    p.permits = new_buf(BodyPermit, slots)
+    f = a.child[a.root]
+    while f >= 0:
+        if a.kind[f] == int(Nk.Fn) and f < len(approved) and approved[f] == 1 and can_defer(a, f):
+            let start = a.tok[f]
+            let lo = int(a.toks.start[start])
+            let hi = int(a.toks.end[a.end[f] - 1])
+            let text = new_buf(u8, hi - lo)
+            for i in lo..hi:
+                text[i - lo] = a.bytes[i]
+            p.permits[p.count] = BodyPermit(start=start, block=a.tok[a.pc[f]], after=a.end[f], text=text)
+            p.count += 1
+        f = a.next[f]
+    return p
+
+# No probe mutates the cursor. Re-check layout even for an exact byte match:
+# a changed neighbour can change the synthetic tokens at either boundary.
+def matches_body(a: &Ast, permit: &BodyPermit, eof: int) -> bool:
+    if a.pos != permit.start or a.err_count != 0 or a.half != 0 or a.depth != 0 or a.with_as != -1:
+        return False
+    if not a.at(int(Tk.KwDef)) or a.peek_at(1) != int(Tk.Ident) or a.peek_at(2) != int(Tk.LParen):
+        return False
+    if permit.block <= a.pos or permit.after <= permit.block or permit.after > eof or suite_end(&a.toks, permit.block, permit.after) != permit.after:
+        return False
+    let lo = int(a.toks.start[a.pos])
+    let hi = int(a.toks.end[permit.after - 1])
+    if hi - lo != len(permit.text):
+        return False
+    for i in lo..hi:
+        if a.bytes[i] != permit.text[i - lo]:
+            return False
+    return True
+
+class BodyRange:
+    fn: int
+    start: int
+    block: int
+    after: int
+    skipped: bool
+
+class ShortAst:
+    module: int
+    ast: Ast
+    ranges: buf<BodyRange>
+    skipped: int
+    # At most one appended body. Both node and interpolation ids expire on close.
+    active: int
+    nodes: int
+    tokens: int
+
+    # Returns the temporary Block id, or -1 without publishing a partial body.
+    # The retained main tokens still have their original byte, line and column.
+    def open_body(mut self, index: int) -> int:
+        if self.active >= 0 or index < 0 or index >= len(self.ranges) or not self.ranges[index].skipped:
+            return -1
+        let r = &self.ranges[index]
+        if r.fn < 0 or r.fn >= self.ast.count or self.ast.kind[r.fn] != int(Nk.Fn) or self.ast.tok[r.fn] != r.start:
+            return -1
+        if self.ast.err_count != 0 or self.ast.pc[r.fn] >= 0 or self.ast.end[r.fn] != r.after:
+            return -1
+        if r.block <= r.start or r.after <= r.block or r.after > self.ast.end[self.ast.root] or suite_end(&self.ast.toks, r.block, r.after) != r.after:
+            return -1
+        self.active = index
+        self.nodes = self.ast.count
+        self.tokens = self.ast.toks.count
+        self.ast.pos = r.block
+        let b = self.ast.parse_block()
+        let ok = self.ast.pos == r.after and self.ast.err_count == 0 and self.ast.half == 0 and self.ast.depth == 0 and self.ast.with_as == -1
+        self.ast.pos = self.ast.end[self.ast.root]
+        if not ok:
+            self.materialize()
+            return -1
+        self.ast.pc[r.fn] = b
+        return b
+
+    # Reuse the high-water capacity. Never follow an old node or FStr token
+    # after this call, even if the next open happens to reuse its number.
+    def close_body(mut self) -> void:
+        if self.active < 0:
+            return
+        self.ast.pc[self.ranges[self.active].fn] = -1
+        self.ast.count = self.nodes
+        self.ast.toks.count = self.tokens
+        self.ast.err_count = 0
+        self.ast.half = 0
+        self.ast.depth = 0
+        self.ast.with_as = -1
+        self.active = -1
+
+    # Recover the ordinary flat tree before handing it to a full-tree client.
+    # All ids expire. Restore exactly the original wide scan for interpolation.
+    def materialize(mut self) -> void:
+        if self.skipped == 0:
+            return
+        self.close_body()
+        let main_count = self.ast.end[self.ast.root] + 1
+        self.ast.scan_bytes = new_buf(int, self.ast.size + 1)
+        for i in 0..self.ast.size:
+            self.ast.scan_bytes[i] = self.ast.bytes[i]
+        replay_program(&mut self.ast, main_count)
+        let empty = new_buf(int, 0)
+        self.ranges = body_ranges(&self.ast, &empty)
+        self.skipped = 0
+
+# A later error must have exactly the original diagnostic token ids, even
+# when earlier deferred FStr expressions would have appended tokens. Reuse
+# the main scan but replay all grammar and recovery with the wide bytes live.
+def replay_program(a: &mut Ast, main_count: int) -> void:
+    a.toks.count = main_count
+    a.count = 0
+    a.pos = 0
+    a.err_count = 0
+    a.half = 0
+    a.with_as = -1
+    a.depth = 0
+    a.parse_program()
+
+def short_bytes_flat(take bytes: buf<int>, size: int, module: int, plan: &BodyPlan) -> ShortAst:
+    let toks = lex_bytes(&bytes, size)
+    let main_count = toks.count
+    let a = new_ast(bytes, size, toks)
+    let skipped = 0
+    let blocks = new_buf(int, 0)
+    if module != plan.module or plan.count <= 0 or plan.count > len(plan.permits):
+        a.parse_program()
+    else:
+        blocks = new_buf(int, plan.count)
+        a.demote_c()
+        a.root = a.add(int(Nk.Program), 0)
+        let last = -1
+        for i in 0..plan.count:
+            last = a.parse_items(last, plan.permits[i].start)
+            if not matches_body(&a, &plan.permits[i], main_count - 1):
+                continue
+            let f = a.parse_fn_head(0, -1, False)
+            if a.pos == plan.permits[i].block and a.err_count == 0 and a.half == 0:
+                blocks[skipped] = a.pos
+                a.pos = plan.permits[i].after
+                skipped += 1
+            else:
+                a.pc[f] = a.parse_block()
+            a.fin(f)
+            a.link_item(last, f)
+            last = f
+        a.parse_items(last, main_count)
+        a.fin(a.root)
+        if skipped > 0 and (a.err_count > 0 or a.half != 0 or a.depth != 0 or a.with_as != -1 or a.pos != main_count - 1 or has_bad_token(&a.toks)):
+            replay_program(&mut a, main_count)
+            skipped = 0
+        else:
+            a.scan_bytes = new_buf(int, 0)
+
+    let ranges = body_ranges(&a, &blocks)
+    return ShortAst(module=module, ast=a, ranges=ranges, skipped=skipped, active=-1, nodes=0, tokens=0)
+
+# Index every top-level function in source order, including retained ones.
+def body_ranges(a: &Ast, blocks: &buf<int>) -> buf<BodyRange>:
+    let count = 0
+    let f = a.child[a.root]
+    while f >= 0:
+        if a.kind[f] == int(Nk.Fn):
+            count += 1
+        f = a.next[f]
+    let ranges = new_buf(BodyRange, count)
+    let ix = 0
+    let j = 0
+    f = a.child[a.root]
+    while f >= 0:
+        if a.kind[f] == int(Nk.Fn):
+            let block = -1
+            if a.pc[f] >= 0:
+                block = a.tok[a.pc[f]]
+            else:
+                block = blocks[j]
+                j += 1
+            ranges[ix] = BodyRange(fn=f, start=a.tok[f], block=block, after=a.end[f], skipped=a.pc[f] < 0)
+            ix += 1
+        f = a.next[f]
+    return ranges
+
+def short_flat(src: str, module: int, plan: &BodyPlan) -> ShortAst:
+    return short_bytes_flat(bytes_of_str(&src), len(src), module, plan)
