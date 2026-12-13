@@ -1,0 +1,103 @@
+use JsonCode, json_field_int, json_field_bool, json_field_str, json_field_object, json_field_float in json
+use contains, str_slice, StringBuilder in strings
+use eprintln in std
+
+def rejects_json(text: &str, code: int, detail: &str) -> bool:
+    try:
+        let ignored = json_field_int(text, "id")
+    except Error as err:
+        if err.code == code and contains(&err.note, detail):
+            return True
+        eprintln(f"wrong JSON error {err.code}: {err.note}")
+        return False
+    eprintln(f"accepted invalid JSON input: {text}")
+    return False
+
+def syntax_error(text: &str) -> bool:
+    return rejects_json(text, int(JsonCode.Syntax), "byte ")
+
+def bad_value(token: &str) -> bool:
+    # Even an unrequested field after the result must be fully validated.
+    let text = "{\"id\":1,\"other\":" + str_slice(token, 0, len(token)) + "}"
+    return syntax_error(&text)
+
+def wrong_type(kind: &str) -> bool:
+    let text = "{\"id\":null}"
+    try:
+        if contains(kind, "bool"):
+            let b = json_field_bool(&text, "id")
+        elif contains(kind, "str"):
+            let s = json_field_str(&text, "id")
+        elif contains(kind, "float"):
+            let n = json_field_float(&text, "id")
+        else:
+            let obj = json_field_object(&text, "id")
+    except Error as err:
+        return err.code == int(JsonCode.Type) and contains(&err.note, "'id'") and contains(&err.note, kind)
+    return False
+
+def json_depth(levels: int) -> str:
+    let b = StringBuilder::new()
+    b.append("{\"id\":1,\"a\":")
+    for i in 1..levels:
+        b.append("[")
+    b.append("null")
+    for i in 1..levels:
+        b.append("]")
+    b.append("}")
+    return b.build()
+
+def main() -> int:
+    if not rejects_json("{}", int(JsonCode.Missing), "missing field 'id'"):
+        return 1
+    if not rejects_json("{\"other\":{\"id\":3}}", int(JsonCode.Missing), "'id'"):
+        return 2
+    if not rejects_json("{\"id\":\"3\"}", int(JsonCode.Type), "'id': expected int"):
+        return 3
+    if not wrong_type("str") or not wrong_type("object") or not wrong_type("bool") or not wrong_type("float"):
+        return 4
+    if not rejects_json("{\"id\":1,\"\\u0069d\":2}", int(JsonCode.Duplicate), "'id'"):
+        return 5
+    if not syntax_error("") or not syntax_error("[]") or not syntax_error("null") or not syntax_error("\x0b{}"):
+        return 6
+    if not syntax_error("{id:1}") or not syntax_error("{\"id\" 1}") or not syntax_error("{\"id\":}"):
+        return 7
+    if not syntax_error("{\"id\":1,}") or not syntax_error("{\"id\":1}{}") or not syntax_error("{\"id\":1}\0"):
+        return 8
+    if not bad_value("[1,]") or not bad_value("[true false]") or not bad_value("{\"x\":0,}") or not bad_value("[}"):
+        return 9
+    if not bad_value("True") or not bad_value("nul") or not bad_value("falsex") or not bad_value("/*x*/1"):
+        return 10
+    if not bad_value("+1") or not bad_value("00") or not bad_value("-01") or not bad_value("-") or not bad_value(".1"):
+        return 11
+    if not bad_value("1.") or not bad_value("1e") or not bad_value("1E+") or not bad_value("1e+-2"):
+        return 12
+    if not bad_value("NaN") or not bad_value("Infinity") or not bad_value("0x20"):
+        return 13
+    if not bad_value("\"\\x20\"") or not bad_value("\"\\u12az\"") or not bad_value("\"\\u123\""):
+        return 14
+    if not bad_value("\"\\ud800\"") or not bad_value("\"\\udfff\"") or not bad_value("\"\\ud800\\u0041\""):
+        return 15
+    if not bad_value("\"a\nb\"") or not bad_value("\"\0\"") or not bad_value("\"\x1f\""):
+        return 16
+    if not bad_value("\"\x80\"") or not bad_value("\"\xc0\x80\"") or not bad_value("\"\xed\xa0\x80\""):
+        return 17
+    if not bad_value("\"\xf4\x90\x80\x80\"") or not bad_value("\"\xe0\x80\x80\"") or not bad_value("\"\xc2a\""):
+        return 18
+    # Cut off a valid document at every byte, including UTF-8 and escape boundaries.
+    let doc = "{\"id\":1,\"x\":[{},null,true,false,-1.2e-3,\"☕\\ud83d\\ude00\"]}"
+    for i in 0..len(doc):
+        let prefix = str_slice(&doc, 0, i)
+        if not syntax_error(&prefix):
+            return 19
+    let limit = json_depth(128)
+    try:
+        if json_field_int(&limit, "id") != 1:
+            return 20
+    except Error as err:
+        eprintln(clone err.note)
+        return 21
+    let beyond = json_depth(129)
+    if not rejects_json(&beyond, int(JsonCode.Depth), "128"):
+        return 22
+    return 0

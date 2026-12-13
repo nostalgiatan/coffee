@@ -1,0 +1,153 @@
+# Run with tea. The host compiles only the flattened Coffee output.
+use * in cstr
+use * in files
+use * in flat
+use mkdir, chdir, system in libc of c
+
+def check_from(ok: bool, label: str) -> int:
+    if ok:
+        return 0
+    say(f"MISS {label}\n")
+    return 1
+
+def expand_from(src: &str, include: &str) -> Flat:
+    let fl = new_flat()
+    if len(include) > 0:
+        fl.add_dir(&txt_of(include))
+    fl.flatten(&txt_of(src), &txt_of("."), &txt_of("entry.cf"))
+    return fl
+
+def run_from(fl: &Flat, expected: &str, label: str) -> int:
+    if fl.errs == 0:
+        fl.write_to(&txt_of("expanded.cf"))
+        if system("coffee2 -j 1 expanded.cf -o expanded") == 0 and system("./expanded > expanded.out") == 0:
+            let out = read_file(&txt_of("expanded.out"))
+            if out.is(expected):
+                say(f"ok {label}\n")
+                return 0
+    say(f"MISS {label}\n")
+    return 1
+
+def dotted_cases() -> int:
+    mkdir("pkg", 493)
+    mkdir("pkg/deep", 493)
+    write_file(&txt_of("pkg/deep/local.cf"), &txt_of("def value() -> int:\n    return 7\n"))
+    write_file(&txt_of("pkg/other.cf"), &txt_of("def value() -> int:\n    return 3\n"))
+    write_file(&txt_of("pkg/deep/calc.cf"), &txt_of("use value as a in local\nfrom pkg.other import value as b\ndef total() -> int:\n    return a() + b()\n"))
+    let src = "from pkg.deep.calc import total as sum\nfrom pkg.deep.local import value\nfrom pkg.other import value as low\nuse value as low in other\ndef main() -> int:\n    return sum() + value() + low() - 20\n"
+    let fl = expand_from(&src, "pkg")
+    let m = check_from(fl.nunit == 4 and fl.unit_name(2).is("./pkg/deep/local.cf"), "resolved directory and mixed use/from deduplication")
+    m += check_from(fl.unit_of_line(fl.lines - 1) == 0 and fl.src_of_line(fl.lines - 1) == 6, "line after repeated imports")
+    m += run_from(&fl, "", "nested packages, sibling use, entry root and -I")
+    let again = expand_from("from deep.calc import total\ndef main() -> int:\n    return total() - 10\n", "pkg")
+    m += check_from(again.errs == 0 and again.nunit == 4, "dotted path under -I")
+    m += check_from(expand_from("from pkg.other import absent\n", "").errs == 1, "missing declaration")
+    m += check_from(expand_from("from pkg.deep.missing import value\n", "").errs == 1, "missing dotted module")
+    m += check_from(expand_from("from pkg.other import value\nfrom pkg.deep.local import value\n", "").errs == 1, "conflicting bindings")
+    m += check_from(expand_from("from pkg..other import value\n", "").errs == 1, "empty component")
+    m += check_from(expand_from("from pkg.other import value as\n", "").errs == 1, "missing alias")
+    m += check_from(expand_from("from pkg.other import value value\n", "").errs == 1, "missing comma")
+    m += check_from(expand_from("from pkg.other import value,\n", "").errs == 1, "dangling comma")
+    return m
+
+def local_std_cases() -> int:
+    # Minimal std fixtures in tea's private working directory.
+    mkdir("library", 493)
+    mkdir("library/std", 493)
+    mkdir("library/std/src", 493)
+    write_file(&txt_of("fs.cf"), &txt_of("class Wrong:\n    n: int\n"))
+    write_file(&txt_of("library/std/src/fs.cf"), &txt_of("class File:\n    n: int\ndef size(f: &File) -> int:\n    return f.n\n"))
+    write_file(&txt_of("library/std/src/json.cf"), &txt_of("class Json:\n    n: int\ndef json_field_str(j: &Json) -> int:\n    return j.n\n"))
+    write_file(&txt_of("library/std/src/std.cf"), &txt_of("use write in libc of c\ndef print(s: str) -> void:\n    write(1, s, len(s))\n"))
+    let src = "from std.fs import File, size as length  # comment\r\nfrom std.json import Json\nfrom std.json import json_field_str as field\nfrom std import print as emit\ndef main() -> int:\n    let f: File = File { n: 3 }\n    let j = Json { n: length(&f) }\n    emit(\"ok\")\n    return field(&j) - 3\n"
+    let fl = new_flat()
+    let scope = new_module_scope()
+    fl.flatten_with_scope(&txt_of(&src), &txt_of("examples"), &txt_of("examples/main.cf"), &scope)
+    let unit = scope.target_for(0, "Json")
+    let sym = scope.symbol_for(unit, "json_field_str")
+    let m = check_from(unit == 2 and sym.is("__cfm2_json_field_str") and scope.symbol_for(unit, "size").n == 0, "resolved helper and missing symbol")
+    say(f"Json unit {unit}, helper {txt_str(&sym)}\n")
+    fl.write_to(&txt_of("classes.cf"))
+    m += run_from(&fl, "ok", "repository-root std discovery, multi-name imports and aliases")
+    let other = new_flat()
+    let names = new_module_scope()
+    other.flatten_with_scope(&txt_of("from std.json import Json as J\n# __cfm\ndef f(x: J) -> J:\n    return x\n"), &txt_of("."), &txt_of("entry.cf"), &names)
+    let helper = names.symbol_for(names.target_for(0, "J"), "json_field_str")
+    m += check_from(other.errs == 0 and helper.is("__cfm_1_json_field_str") and find_in(&other.out, 0, other.out.n, "def __cfm_1_json_field_str") >= 0, "alias and prefix collision")
+    let mixed = expand_from("use * in json\nfrom std.json import Json\ndef make() -> Json:\n    return Json { n: 5 }\n", "library/std/src/")
+    m += check_from(mixed.errs == 0 and mixed.nunit == 2, "mixed use/from paths with trailing slash")
+    let labels = expand_from("from std.fs import File, size\ndef make(f: File) -> File:\n    return File(size=size(&f))\n", "")
+    m += check_from(labels.errs == 0 and find_in(&labels.out, 0, labels.out.n, "(size=__cfm1_size(") >= 0, "constructor label distinct from imported function")
+    write_file(&txt_of("pkg/show.cf"), &txt_of("def show() -> void:\n    print(\"A\")\n"))
+    let both = expand_from("from pkg.show import show\ndef main() -> int:\n    show()\n    print(\"B\")\n    return 0\n", "")
+    m += check_from(both.nunit == 3 and both.unit_of_line(2) == 1 and both.src_of_line(2) == 2, "one implicit std for two callers, unchanged source lines")
+    m += run_from(&both, "AB", "implicit print in dependency and entry")
+    let reuse = expand_from("from std import print as echo\ndef main() -> int:\n    echo(\"X\")\n    print (\"Y\")\n    return 0\n", "")
+    m += check_from(reuse.nunit == 2, "reuse explicitly loaded std")
+    m += run_from(&reuse, "XY", "explicit alias with implicit print")
+    return m
+
+def no_prelude_cases() -> int:
+    let shadow = expand_from("def main() -> int:\n    return print(8) - 9\ndef print(n: int) -> int:\n    return n + 1\n", "")
+    let m = check_from(shadow.nunit == 1, "definition after call")
+    m += run_from(&shadow, "", "user-defined print")
+    let aliases = expand_from("from pkg.other import value as print\ndef main() -> int:\n    return print() - 3\n", "")
+    m += check_from(aliases.nunit == 2, "explicit local import")
+    m += run_from(&aliases, "", "selective alias takes precedence")
+    let raw = "/*\nfrom nowhere import nothing\nprint(0)\n*/\n# print(0)\ndef f(print: int) -> void:\n    print(1)\ndef g() -> void:\n    let print = 1\n    print(2)\n    obj.print(3)\n    T::print(4)\n    let s = \"print(5)\"\n"
+    let fl = expand_from(&raw, "")
+    m += check_from(fl.errs == 0 and fl.nunit == 1, "comments, strings, parameter and let shadowing")
+    let member = expand_from("class T:\n    def print(self) -> void:\n        self.print()\ndef g() -> void:\n    T::print()\n", "")
+    m += check_from(member.errs == 0 and member.nunit == 1, "qualified calls and method declaration")
+    write_file(&txt_of("custom.cf"), &txt_of("def print(x: int) -> int:\n    return x\n"))
+    let opened = expand_from("use * in custom\ndef f() -> int:\n    return print(42)\n", "")
+    m += check_from(opened.errs == 0 and opened.nunit == 2, "explicit wildcard")
+    return m
+
+def real_classes(root: &Txt) -> int:
+    write_file(&txt_of("input.json"), &txt_of("{\"label\":\"coffee\"}"))
+    let src = "from std.fs import File\nfrom std.json import Json, json_field_str as field\ndef main() -> int:\n    try:\n        with File.open(\"input.json\") as f:\n            let data = f.read()\n            print(field(&data, \"label\"))\n    except Error as err:\n        return 10 + err.code\n    return 0\n"
+    let fl = new_flat()
+    let scope = new_module_scope()
+    fl.add_dir(root)
+    fl.flatten_with_scope(&txt_of(&src), &txt_of("."), &txt_of("entry.cf"), &scope)
+    let dest = scope.target_for(0, "Json")
+    let sym = scope.symbol_for(dest, "json_field_str")
+    let m = check_from(dest > 0 and sym.n > 0 and find_in(&fl.out, 0, fl.out.n, &txt_str(&sym)) >= 0, "real Json helper binding")
+    say(f"real Json unit {dest}, helper {txt_str(&sym)}\n")
+    fl.write_to(&txt_of("real_classes.cf"))
+    return m + run_from(&fl, "coffee", "real File.open, Json field alias and implicit print")
+
+def real_std_cases() -> int:
+    # Locate the checkout above tea's scratch directory, not the local fixtures.
+    let path = new_txt()
+    for i in 0..12:
+        path.put("../")
+        let root = copy_txt(&path)
+        root.put("library")
+        let std = copy_txt(&root)
+        std.put("/std/src/")
+        let io = copy_txt(&std)
+        io.put("io.cf")
+        if read_file(&io).n < 0:
+            continue
+        let file = copy_txt(&std)
+        file.put("std.cf")
+        let explicit = expand_from("from std import print, println as line\nfrom std.fs import read_file as read_text\ndef main() -> int:\n    print(\"real \")\n    line(\"std\")\n    return 0\n", &txt_str(&root))
+        let m = check_from(explicit.errs == 0 and explicit.unit_name(1).same(&file), "-I library precedence")
+        m += run_from(&explicit, "real std\n", "real std, explicit print and fs")
+        let implicit = expand_from("def main() -> int:\n    print(\"automatic\")\n    return 0\n", &txt_str(&std))
+        m += check_from(implicit.errs == 0 and implicit.unit_name(1).same(&file), "-I library/std/src precedence")
+        m += run_from(&implicit, "automatic", "real std, implicit print")
+        return m + real_classes(&root)
+    return check_from(False, "cannot locate the repository standard library")
+
+def main() -> int:
+    mkdir("module-fixtures", 493)
+    if chdir("module-fixtures") != 0:
+        return 1
+    let m = dotted_cases()
+    m += local_std_cases()
+    m += no_prelude_cases()
+    m += real_std_cases()
+    return m

@@ -1,0 +1,60 @@
+use File, write_file in fs
+use IoCode in io
+use sys_open, sys_close in sys
+use bytes_equal in strings
+
+# Linux allocates the lowest available descriptor. Probe it without retaining it.
+def next_file_slot() -> int:
+    let fd = sys_open(".", 0)
+    if fd < 0 or not sys_close(fd):
+        return -1
+    return fd
+
+def read_and_return(path: str) -> str raises Error:
+    let file = File.open(path)?
+    return file.read()?
+
+def file_open_error(path: str) -> bool:
+    try:
+        with File.open(path) as file:
+            file.read()
+            return False
+    except Error as err:
+        return err.code == int(IoCode.Open)
+
+def check_file() -> int raises Error:
+    let path = "owned.bin"
+    write_file(&path, "A\0B")?
+    let slot = next_file_slot()
+    if slot < 0:
+        return 1
+    with File.open(path)? as file:
+        let data = file.read()?
+        if not bytes_equal(&data, "A\0B"):
+            return 2
+        let eof = file.read()?
+        if len(eof) != 0:
+            return 3
+    if next_file_slot() != slot:
+        return 4
+    let result = read_and_return(path)?
+    if not bytes_equal(&result, "A\0B") or next_file_slot() != slot:
+        return 5
+    if not file_open_error("owned.bin/child") or not file_open_error("owned.bin\0ignored"):
+        return 6
+    # Opening a directory succeeds on Linux. Its read fails inside the block.
+    try:
+        with File.open(".") as directory:
+            directory.read()
+            return 7
+    except Error as err:
+        if err.code != int(IoCode.Read) or next_file_slot() != slot:
+            return 8
+    return 0
+
+def unexpected_file_error(err: Error) -> int:
+    return 10 + err.code
+
+@catch(unexpected_file_error)
+def main() -> int:
+    return check_file()

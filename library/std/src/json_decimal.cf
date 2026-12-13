@@ -1,0 +1,158 @@
+# Convert a validated JSON number to binary64 without libc or locale state.
+# Use an exact ratio until the final rounding. Each limb holds 30 bits.
+class JsonNatural:
+    limbs: buf<int>
+    size: int
+
+    def new(n: int) -> JsonNatural:
+        let limbs = new_buf(int, 128)
+        limbs[0] = n
+        return JsonNatural { limbs: limbs, size: 1 }
+
+    def mul_add(mut self, factor: int, digit: int) -> void:
+        let carry = digit
+        for i in 0..self.size:
+            let v = self.limbs[i] * factor + carry
+            self.limbs[i] = v & 0x3fffffff
+            carry = v >> 30
+        if carry > 0:
+            self.limbs[self.size] = carry
+            self.size += 1
+
+    def bits(self) -> int:
+        let n = (self.size - 1) * 30
+        let v = self.limbs[self.size - 1]
+        while v > 0:
+            v = v >> 1
+            n += 1
+        return n
+
+    def shift(mut self, count: int) -> void:
+        let left = count
+        while left >= 30:
+            self.mul_add(1 << 30, 0)
+            left -= 30
+        if left > 0:
+            self.mul_add(1 << left, 0)
+
+    def compare(self, other: &JsonNatural) -> int:
+        if self.size != other.size:
+            return self.size - other.size
+        let i = self.size - 1
+        while i >= 0:
+            let difference = self.limbs[i] - other.limbs[i]
+            if difference != 0:
+                return difference
+            i -= 1
+        return 0
+
+    def subtract(mut self, other: &JsonNatural) -> void:
+        let borrow = 0
+        for i in 0..self.size:
+            let v = self.limbs[i] - borrow
+            if i < other.size:
+                v -= other.limbs[i]
+            borrow = 0
+            if v < 0:
+                v += 1 << 30
+                borrow = 1
+            self.limbs[i] = v
+        while self.size > 1 and self.limbs[self.size - 1] == 0:
+            self.size -= 1
+
+# Every binary64 rounding midpoint has at most 768 significant decimal digits
+# (at most 54 bits times 5^1075). Later digits can only break a tie upward.
+# After bounding the decimal order, even 10^(768+323) fits in 128 limbs.
+def json_decimal(token: &str, mut value: float) -> bool:
+    let negative = token[0] == '-'
+    let pos = 0
+    if negative:
+        pos = 1
+    let num = JsonNatural::new(0)
+    let digits = 0
+    let scale = 0
+    let fraction = False
+    let sticky = False
+    while pos < len(token) and token[pos] != 'e' and token[pos] != 'E':
+        let b = int(token[pos])
+        pos += 1
+        if b == '.':
+            fraction = True
+            continue
+        if fraction:
+            scale -= 1
+        if digits == 0 and b == '0':
+            continue
+        if digits < 768:
+            num.mul_add(10, b - '0')
+            digits += 1
+        else:
+            scale += 1
+            sticky = sticky or b != '0'
+    if digits == 0:
+        value = 0.0
+        if negative:
+            value = -1.0 * value
+        return True
+    if pos < len(token):
+        pos += 1
+        let minus = token[pos] == '-'
+        if minus or token[pos] == '+':
+            pos += 1
+        let power = 0
+        # Beyond this bound even cancelling every digit cannot bring it in range.
+        while pos < len(token) and power <= len(token) + 400:
+            power = power * 10 + int(token[pos]) - '0'
+            pos += 1
+        if minus:
+            scale -= power
+        else:
+            scale += power
+    let order = scale + digits - 1
+    if order < -324 or order > 308:
+        return False
+    let den = JsonNatural::new(1)
+    if scale < 0:
+        for i in 0..0 - scale:
+            den.mul_add(10, 0)
+    else:
+        for i in 0..scale:
+            num.mul_add(10, 0)
+
+    # Normalize to [1, 2) unless subnormal, then extract 53 bits by division.
+    let exponent = num.bits() - den.bits()
+    if exponent < -1022:
+        exponent = -1022
+    if exponent < 0:
+        num.shift(0 - exponent)
+    else:
+        den.shift(exponent)
+    if exponent > -1022 and num.compare(&den) < 0:
+        num.mul_add(2, 0)
+        exponent -= 1
+    let mantissa = 0
+    for i in 0..53:
+        mantissa *= 2
+        if num.compare(&den) >= 0:
+            num.subtract(&den)
+            mantissa += 1
+        num.mul_add(2, 0)
+    let halfway = num.compare(&den)
+    if halfway > 0 or (halfway == 0 and (sticky or mantissa % 2 == 1)):
+        mantissa += 1
+    if mantissa == 0 or exponent > 1023 or (exponent == 1023 and mantissa == 1 << 53):
+        return False
+
+    # Scaling by powers of two is exact, including the last subnormal step.
+    let result = float(mantissa)
+    let shift = exponent - 52
+    while shift > 0:
+        result *= 2.0
+        shift -= 1
+    while shift < 0:
+        result *= 0.5
+        shift += 1
+    if negative:
+        result *= -1.0
+    value = result
+    return True

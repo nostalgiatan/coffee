@@ -9,6 +9,21 @@ def file_open_mode(path: &str, flags: int, operation: &str) -> int raises Error:
         raise Error(int(IoCode.Open), f"cannot open for {operation}: {path}")
     return fd
 
+# A File owns one read-only descriptor. Reading advances its offset to EOF.
+class File:
+    fd: int
+
+    def open(path: str) -> File raises Error:
+        let fd = file_open_mode(&path, 0, "read")?
+        return File { fd: fd }
+
+    def read(self) -> str raises Error:
+        return read_all_fd(self.fd)?
+
+    def __drop__(self) -> void:
+        # Never retry close or replace a pending read error during cleanup.
+        sys_close(self.fd)
+
 def read_file(path: &str) -> str raises Error:
     let fd = file_open_mode(path, 0, "read")?
     let data = ""

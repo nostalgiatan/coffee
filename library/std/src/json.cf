@@ -1,0 +1,273 @@
+use StringBuilder, bytes_equal, str_matches_at, str_slice in strings
+use parse_int in numbers
+use json_decimal in json_decimal
+
+# The compiler supplies the specialization of Json.parse<T>.
+class Json:
+
+enum JsonCode:
+    Ok
+    Syntax
+    Missing
+    Type
+    Range
+    Depth
+    Duplicate
+
+def json_digit(b: int) -> bool:
+    return b >= '0' and b <= '9'
+
+# One forward scan. Only root keys and the returned string need decoding.
+# Keep byte offsets into the caller's text, never a borrowed field in the reader.
+class JsonReader:
+    pos: int
+    lo: int
+    hi: int
+    scratch: StringBuilder
+
+    def peek(self, text: &str) -> int:
+        if self.pos >= len(text):
+            return -1
+        return int(text[self.pos])
+
+    def eat(mut self, text: &str, b: int) -> bool:
+        if self.peek(text) != b:
+            return False
+        self.pos += 1
+        return True
+
+    def spaces(mut self, text: &str) -> void:
+        while self.pos < len(text):
+            let b = text[self.pos]
+            if b != ' ' and b != '\t' and b != '\n' and b != '\r':
+                break
+            self.pos += 1
+
+    def hex4(mut self, text: &str) -> int raises Error:
+        let n = 0
+        for i in 0..4:
+            let b = self.peek(text)
+            n *= 16
+            if json_digit(b):
+                n += b - '0'
+            elif b >= 'A' and b <= 'F':
+                n += b - 'A' + 10
+            elif b >= 'a' and b <= 'f':
+                n += b - 'a' + 10
+            else:
+                raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos}: expected hex digit")
+            self.pos += 1
+        return n
+
+    def escape(mut self, text: &str) -> int raises Error:
+        let b = self.peek(text)
+        if b < 0:
+            raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos}: incomplete escape")
+        self.pos += 1
+        if b == '"' or b == '/' or b == '\\':
+            return b
+        if b == 'b':
+            return 8
+        if b == 'f':
+            return 12
+        if b == 'n':
+            return 10
+        if b == 'r':
+            return 13
+        if b == 't':
+            return 9
+        if b != 'u':
+            raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos - 1}: invalid escape")
+        let high = self.hex4(text)?
+        if high < 0xd800 or high > 0xdfff:
+            return high
+        if high >= 0xdc00 or not str_matches_at(text, "\\u", self.pos):
+            raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos - 4}: unpaired surrogate")
+        self.pos += 2
+        let low = self.hex4(text)?
+        if low < 0xdc00 or low > 0xdfff:
+            raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos - 4}: expected low surrogate")
+        return 0x10000 + (high - 0xd800) * 1024 + low - 0xdc00
+
+    # Reject overlong sequences, surrogate encodings and values above U+10FFFF.
+    def utf8(mut self, text: &str, first: int) -> int raises Error:
+        let rest = 1
+        let n = first - 0xc0
+        let minimum = 0x80
+        if first < 0xc2 or first > 0xf4:
+            raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos - 1}: invalid UTF-8")
+        if first >= 0xf0:
+            rest = 3
+            n = first - 0xf0
+            minimum = 0x10000
+        elif first >= 0xe0:
+            rest = 2
+            n = first - 0xe0
+            minimum = 0x800
+        for i in 0..rest:
+            let b = self.peek(text)
+            if b < 0x80 or b > 0xbf:
+                raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos}: invalid UTF-8 continuation")
+            n = n * 64 + b - 0x80
+            self.pos += 1
+        if n < minimum or n > 0x10ffff or (n >= 0xd800 and n <= 0xdfff):
+            raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos - rest - 1}: invalid UTF-8 scalar")
+        return n
+
+    def emit(mut self, n: int) -> void:
+        if n < 0x80:
+            self.scratch.append_byte(n)
+            return
+        if n < 0x800:
+            self.scratch.append_byte(0xc0 + (n >> 6))
+        else:
+            if n < 0x10000:
+                self.scratch.append_byte(0xe0 + (n >> 12))
+            else:
+                self.scratch.append_byte(0xf0 + (n >> 18))
+                self.scratch.append_byte(0x80 + ((n >> 12) & 63))
+            self.scratch.append_byte(0x80 + ((n >> 6) & 63))
+        self.scratch.append_byte(0x80 + (n & 63))
+
+    def quoted(mut self, text: &str, decode: bool) -> void raises Error:
+        if not self.eat(text, '"'):
+            raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos}: expected quoted key")
+        if decode:
+            self.scratch.clear()
+        while self.pos < len(text):
+            let n = self.peek(text)
+            if n < 32:
+                raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos}: raw control in string")
+            self.pos += 1
+            if n == '"':
+                return
+            if n == '\\':
+                n = self.escape(text)?
+            elif n >= 128:
+                n = self.utf8(text, n)?
+            if decode:
+                self.emit(n)
+        raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos}: unterminated string")
+
+    def digits(mut self, text: &str) -> void raises Error:
+        if not json_digit(self.peek(text)):
+            raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos}: expected digit")
+        while json_digit(self.peek(text)):
+            self.pos += 1
+
+    def number(mut self, text: &str) -> void raises Error:
+        self.eat(text, '-')
+        if self.eat(text, '0'):
+            if json_digit(self.peek(text)):
+                raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos}: leading zero")
+        else:
+            self.digits(text)?
+        if self.eat(text, '.'):
+            self.digits(text)?
+        if self.eat(text, 'e') or self.eat(text, 'E'):
+            if not self.eat(text, '+'):
+                self.eat(text, '-')
+            self.digits(text)?
+
+    def value(mut self, text: &str, depth: int, key: &str) -> void raises Error:
+        let b = self.peek(text)
+        if b == '{' or b == '[':
+            self.container(text, depth + 1, key)?
+        elif b == '"':
+            self.quoted(text, False)?
+        elif b == '-' or json_digit(b):
+            self.number(text)?
+        elif str_matches_at(text, "true", self.pos) or str_matches_at(text, "null", self.pos):
+            self.pos += 4
+        elif str_matches_at(text, "false", self.pos):
+            self.pos += 5
+        else:
+            raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos}: expected value")
+
+    def container(mut self, text: &str, depth: int, key: &str) -> void raises Error:
+        if depth > 128:
+            raise Error(int(JsonCode.Depth), f"JSON byte {self.pos}: nesting exceeds 128")
+        let is_map = self.peek(text) == '{'
+        let close = ']'
+        if is_map:
+            close = '}'
+        self.pos += 1
+        self.spaces(text)
+        if self.eat(text, close):
+            return
+        while True:
+            let wanted = False
+            if is_map:
+                self.quoted(text, depth == 1)?
+                if depth == 1:
+                    let name = self.scratch.build()
+                    wanted = bytes_equal(&name, key)
+                self.spaces(text)
+                if not self.eat(text, ':'):
+                    raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos}: expected colon")
+                self.spaces(text)
+            let start = self.pos
+            self.value(text, depth, key)?
+            if wanted:
+                if self.lo >= 0:
+                    raise Error(int(JsonCode.Duplicate), f"JSON duplicate field '{key}' at byte {start}")
+                self.lo = start
+                self.hi = self.pos
+            self.spaces(text)
+            if self.eat(text, close):
+                return
+            if not self.eat(text, ','):
+                raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos}: expected comma or closing delimiter")
+            self.spaces(text)
+
+def json_lookup(text: &str, key: &str, expected: &str) -> str raises Error:
+    let reader = JsonReader { pos: 0, lo: -1, hi: 0, scratch: StringBuilder::new() }
+    reader.spaces(text)
+    if reader.peek(text) != '{':
+        raise Error(int(JsonCode.Syntax), f"JSON byte {reader.pos}: expected root object")
+    reader.container(text, 1, key)?
+    reader.spaces(text)
+    if reader.pos != len(text):
+        raise Error(int(JsonCode.Syntax), f"JSON byte {reader.pos}: trailing input")
+    if reader.lo < 0:
+        raise Error(int(JsonCode.Missing), f"JSON missing field '{key}'")
+    let b = int(text[reader.lo])
+    if bytes_equal(expected, "str") and b == '"':
+        reader.pos = reader.lo
+        reader.quoted(text, True)?
+        return reader.scratch.build()
+    if bytes_equal(expected, "object") and b == '{':
+        return str_slice(text, reader.lo, reader.hi)
+    if bytes_equal(expected, "bool") and (b == 't' or b == 'f'):
+        return str_slice(text, reader.lo, reader.hi)
+    if (bytes_equal(expected, "int") or bytes_equal(expected, "float")) and (b == '-' or json_digit(b)):
+        if bytes_equal(expected, "int"):
+            for i in reader.lo..reader.hi:
+                if text[i] == '.' or text[i] == 'e' or text[i] == 'E':
+                    raise Error(int(JsonCode.Type), f"JSON field '{key}': expected int")
+        return str_slice(text, reader.lo, reader.hi)
+    raise Error(int(JsonCode.Type), f"JSON field '{key}': expected {expected}")
+
+def json_field_str(text: &str, key: &str) -> str raises Error:
+    return json_lookup(text, key, "str")?
+
+def json_field_object(text: &str, key: &str) -> str raises Error:
+    return json_lookup(text, key, "object")?
+
+def json_field_int(text: &str, key: &str) -> int raises Error:
+    let token = json_lookup(text, key, "int")?
+    let n = 0
+    if not parse_int(&token, mut n):
+        raise Error(int(JsonCode.Range), f"JSON field '{key}': int out of range")
+    return n
+
+def json_field_bool(text: &str, key: &str) -> bool raises Error:
+    let token = json_lookup(text, key, "bool")?
+    return token == "true"
+
+def json_field_float(text: &str, key: &str) -> float raises Error:
+    let token = json_lookup(text, key, "float")?
+    let n = 0.0
+    if not json_decimal(&token, mut n):
+        raise Error(int(JsonCode.Range), f"JSON field '{key}': float out of range")
+    return n
