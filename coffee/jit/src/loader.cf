@@ -20,6 +20,33 @@ fn page_round(n: int) => int:
 fn mapped(r: int) => bool:
     return r > 0 || r < -4095
 
+/#/ With `--perf-map`: `/tmp/perf-PID.map`, the functions of the loaded image (`perf` reads it to name
+/#/ the addresses of JIT code); the size of a function is the distance to the next symbol of the text.
+fn write_perf_map(im: &Image, base: int) => void:
+    let out = new_txt()
+    for k in 0..im.nsym:
+        let a = im.sym_at[k]
+        if a < 0 || a >= im.text_n:
+            continue
+        let end = im.text_n
+        for q in 0..im.nsym:
+            let b = im.sym_at[q]
+            if b > a && b < end:
+                end = b
+        out.put_hex(base + a)
+        out.put_byte(32)
+        out.put_hex(end - a)
+        out.put_byte(32)
+        let p = im.sym_name[k]
+        while im.names.b[p] != 0:
+            out.put_byte(im.names.b[p])
+            p = p + 1
+        out.put_byte(10)
+    let path = txt_of("/tmp/perf-")
+    path.put_int(syscall(sc_getpid(), 0, 0, 0, 0, 0, 0))
+    path.put(".map")
+    write_file(&path, &out)
+
 /#/ What the code may call that is not in the image: the functions of the host, and what the modules
 /#/ loaded before define. Names are kept NUL-terminated in `names`; the first definition of a name stays.
 class Exports:

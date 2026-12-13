@@ -12,6 +12,12 @@ use * in asm
 use * in loader
 use * in hostcall
 
+/#/ Set by `--perf-map`: `sandbox_run` writes the map of the code once it is mapped.
+let sbx_perf_map = false
+
+fn sbx_want_perf_map(on: bool) => void:
+    sbx_perf_map = on
+
 fn page_up(n: int) => int:
     return (n + 4095) // 4096 * 4096
 
@@ -256,6 +262,8 @@ fn sandbox_run(im: &Image, main_at: int, allow: int, mem_mb: int, cpu_ms: int, b
         return 0 - 1
     sys_mprotect(stack, 65536, 0)
     copy_in(code, &im.b)
+    if sbx_perf_map:
+        write_perf_map(im, code)
     if im.exit_at > 0:
         copy_in(code + im.exit_at, &stub_exit(ctrl))
     poke64(ctrl + 8, stack + 1048576 + 65536)
