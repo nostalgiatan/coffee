@@ -1,5 +1,9 @@
 # Native compiler differential tests
 
+Python supplies an independent reference for the generated Coffee programs.
+Only this test step needs the reference implementation. Bootstrapping the
+compiler and running the generated executables do not require Python.
+
 Run this from the repository root after the CI bootstrap step on Linux with
 Python 3.8+ and a native compiler.
 
@@ -26,7 +30,10 @@ indices generate a `for` loop and odd indices a `while` loop. Each program
 calls the same function four times with zero, one, a full branch period, and
 7–12 iterations. A full period visits both arms. Each arm evaluates a randomly
 grouped expression over the previous value, loop counter, starting value and
-a small constant using `+`, `-` and `*`.
+a small constant using `+`, `-` and `*`. In each group of four programs,
+the first two update the sum directly. The other two pass the accumulator
+to a `mut` parameter, return the sum with `take` and transfer ownership of
+the formatted string with `take` before writing it.
 
 Python evaluates the expression trees separately from Coffee source rendering.
 It models signed remainder using the sign of the dividend. The running value
@@ -34,8 +41,15 @@ stays within ±1008 after reduction, and the four operands and weighted sums
 fit in signed 64-bit arithmetic. Each compiled executable must exit zero,
 produce exactly the four expected decimal sums on stdout and leave stderr
 empty. Both default optimization and `-O0` must pass independently. Optional
-`--diagnostics` also requires both modes to reject an undefined name with
-exit code 1, diagnostic `E200` and no executable.
+`--diagnostics` checks four rejections in each mode. Every rejection must
+exit with code 1, report the expected diagnostic and leave no executable.
+
+| Code | Rejected program |
+| --- | --- |
+| E200 | Uses an undefined name |
+| E300 | Reads a value after `take` |
+| E400 | Returns a mutable reference to a by-value parameter |
+| E401 | Passes two aliases of the same mutable reference to one call |
 
 The tool runs serially. Defaults are `--seed 1 --cases 32 --timeout 10`.
 Select 1–10000 programs or one zero-based `--case` in 0–9999. The timeout

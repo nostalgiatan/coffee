@@ -18,7 +18,31 @@ SCRIPT = Path(__file__).resolve()
 WORK = SCRIPT.parents[3] / "target" / "diff"
 OPS = {"+": operator.add, "-": operator.sub, "*": operator.mul}
 MODES = (("default", []), ("O0", ["-O0"]))
-INVALID = "def main() -> int:\n    return missing_value\n"
+INVALID = {
+    "E200": "def main() -> int:\n    return missing_value\n",
+    "E300": """def main() -> int:
+    let x = 7
+    let y = take x
+    return x + y
+""",
+    "E400": """def escape(x: int) -> mut int:
+    return mut x
+
+def main() -> int:
+    let p = escape(3)
+    return *p
+""",
+    "E401": """def pair(mut x: int, mut y: int) -> void:
+    x += y
+
+def main() -> int:
+    let x = 5
+    let r = mut x
+    let s = r
+    pair(r, s)
+    return x
+""",
+}
 
 
 def expression(rng):
@@ -64,10 +88,21 @@ def generate(seed, index):
     loop, step = "for i in 0..count:", ""
     if index % 2:
         loop, step = "let i = 0\n    while i < count:", "        i = i + 1\n"
+    helper, update = "", "total = total + x * (i + 1)"
     calls = " ".join(f"{{compute({start}, {n})}}" for start, n in inputs)
+    formatted = f'f"{calls}\\n"'
+    result, output = "total", f"let output = {formatted}"
+    if index % 4 >= 2:
+        helper = """def accumulate(mut total: int, value: int, index: int) -> void:
+    total += value * (index + 1)
+
+"""
+        update = "accumulate(mut total, x, i)"
+        result = "take total"
+        output = f"let result = {formatted}\n    let output = take result"
     source = f"""use write in libc of c
 
-def compute(start: int, count: int) -> int:
+{helper}def compute(start: int, count: int) -> int:
     let x = start
     let total = start
     {loop}
@@ -75,12 +110,12 @@ def compute(start: int, count: int) -> int:
             x = {render(left)} % 1009
         else:
             x = {render(right)} % 1009
-        total = total + x * (i + 1)
-{step}    return total
+        {update}
+{step}    return {result}
 
 def main() -> int:
-    let result = f"{calls}\\n"
-    write(1, result as object, len(result))
+    {output}
+    write(1, output as object, len(output))
     return 0
 """
     expected = " ".join(str(reference(*args)) for args in inputs) + "\n"
@@ -108,7 +143,7 @@ def invoke(directory, stage, command, timeout):
         return status, out.read(1024), err.read(1024)
 
 
-def check(args, label, source, expected, replay):
+def check(args, label, source, expected, replay, diagnostic=None):
     directory = Path(tempfile.mkdtemp(prefix=f"{label}-", dir=WORK))
     stage = "setup"
     try:
@@ -119,9 +154,9 @@ def check(args, label, source, expected, replay):
             stage = f"{name}-compile"
             command = [args.compiler, "case.cf", *flags, "-o", name]
             status, out, err = invoke(directory, stage, command, args.timeout)
-            if expected is None:
-                if status != 1 or b"E200" not in (out + err).split() or (directory / name).exists():
-                    raise RuntimeError(f"expected rejection E200, got exit {status}, {out!r} {err!r}")
+            if diagnostic is not None:
+                if status != 1 or diagnostic.encode("ascii") not in (out + err).split() or (directory / name).exists():
+                    raise RuntimeError(f"expected rejection {diagnostic}, got exit {status}, {out!r} {err!r}")
                 continue
             if status != 0:
                 raise RuntimeError(f"exit {status}, stdout={out!r}, stderr={err!r}")
@@ -147,7 +182,7 @@ def main():
     selection.add_argument("--cases", type=int, default=32, help="number of programs (default 32)")
     selection.add_argument("--case", type=int, help="replay one zero-based program index")
     parser.add_argument("--timeout", type=float, default=10, help="seconds per compile or run (default 10)")
-    parser.add_argument("--diagnostics", action="store_true", help="also check undefined-name rejection")
+    parser.add_argument("--diagnostics", action="store_true", help="also check name and ownership diagnostics")
     args = parser.parse_args()
     if not 1 <= args.cases <= 10000:
         parser.error("--cases must be in 1..10000")
@@ -164,10 +199,14 @@ def main():
     for index in indices:
         if not check(args, f"case-{index}", *generate(args.seed, index), ["--case", str(index)]):
             return 1
-    if args.diagnostics and not check(args, "undefined", INVALID, None, ["--case", "0", "--diagnostics"]):
-        return 1
-    print(f"PASS seed={args.seed} cases={len(indices)} native_runs={2 * len(indices)} "
-          f"modes=default,-O0 diagnostics={2 if args.diagnostics else 0}")
+    diagnostics = 0
+    if args.diagnostics:
+        for code, source in INVALID.items():
+            if not check(args, code, source, None, ["--case", "0", "--diagnostics"], diagnostic=code):
+                return 1
+            diagnostics += len(MODES)
+    print(f"PASS seed={args.seed} cases={len(indices)} native_runs={len(MODES) * len(indices)} "
+          f"modes=default,-O0 diagnostics={diagnostics}")
     return 0
 
 
