@@ -9,6 +9,10 @@ coffee2 prog.cf --target=x86_64-windows --emit-obj -o prog.obj
 coffee2 prog.cf --target=x86_64-windows -o prog.exe
 ```
 
+## 条件选择验证
+
+2026-12-13，`70cf7e496d95` 对 [i64 条件分支样例](../../coffee/ir/tests/test_x86_mask_select_run.cf)移除仅供 Linux 使用的失败打印后生成 Win64 对象。反汇编含 `cmove` 和 `cmovne`。MinGW-w64 链接的 PE 在 Wine 中对 4,096 组输入返回成功。Linux 上使用 Win64 调用约定也通过。191 个兼容样例和两档 ABI 专项的 COFF 分别与 `059bace` 一致，这轮没有重跑这些 PE 或 Windows 真机。
+
 ## 不依赖 Wine 的组合检查
 
 2026-12-13，基于 `dc27ead` 合入私有对象消除、四列融合和 Win64 入口修复。组合编译器通过 [test_coff.cf](../../coffee/ir/tests/test_coff.cf) 的 25 项检查。对 [pe.cf](../../coffee/ir/tools/winabi/pe.cf) 的 `-O2` COFF 反汇编确认，普通 `main` 保存并恢复了 rsi、rdi 和 xmm6 到 xmm15。仅检查退出码无法发现遗漏保存寄存器的问题。

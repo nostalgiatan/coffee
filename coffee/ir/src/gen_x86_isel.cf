@@ -254,6 +254,82 @@ def g_cmp_flags(g: &mut Gen, f: &Fun, i: int) -> void:
     g_ld_ext(g, 1, f, f.b[i], signed)
     g.a.cmp_rr(0, 1)
 
+# A single-use i64 shift or scaled add of x, passed directly to the join.
+# Only accept operations that are safe to execute on the untaken path too.
+def g_select_arm(g: &Gen, f: &Fun, b: int, join: int, x: int) -> bool:
+    if g.ord[b] != 1 or f.npar[b] != 0:
+        return False
+    let t = f.blast[b]
+    if t < 0 or f.op[t] != int(Op.Br):
+        return False
+    let e = f.aux[t]
+    let i = f.bfirst[b]
+    if f.eto[e] != join or f.eargn[e] != 1 or i == t:
+        return False
+    if f.rep[i] != int(Rp.I64) or f.a[i] != x or g.nuse[i] != 1 or f.fwd[i] >= 0:
+        return False
+    let op = f.op[i]
+    if op != int(Op.AShr) and op != int(Op.LShr) and op != int(Op.Shl) and op != int(Op.Mul):
+        return False
+    let k = f.b[i]
+    if not f.is_const(k) or f.rep[k] != int(Rp.I64):
+        return False
+    let v = f.aux[k]
+    let out = f.pool[f.eargs[e]]
+    if op != int(Op.Mul):
+        return v > 0 and v < 64 and f.nx[i] == t and out == i
+    let a = f.nx[i]
+    if (v != 3 and v != 5 and v != 9) or f.op[a] != int(Op.Add) or f.a[a] != i:
+        return False
+    return f.rep[a] == int(Rp.I64) and g_small_imm(g, f, f.b[a]) and f.nx[a] == t and out == a and g.nuse[a] == 1 and f.fwd[a] < 0
+
+def g_emit_select_arm(g: &mut Gen, f: &Fun, i: int, r: int, dst: int) -> void:
+    let v = f.aux[f.b[i]]
+    if f.op[i] == int(Op.Mul):
+        let disp = f.aux[g_res(g, f, f.b[f.nx[i]])]
+        g.a.rmem_idx(1, 141, -1, dst, r, r, v - 1, disp, False)
+        return
+    let sc = 4
+    if f.op[i] == int(Op.AShr):
+        sc = 7
+    elif f.op[i] == int(Op.LShr):
+        sc = 5
+    g.a.mov_rr(dst, r)
+    g.a.shift_i(sc, dst, v)
+
+# Replace a low-bit test and two consecutive private arms with a conditional
+# move. Read x before writing the join home, which may be the same register.
+def g_mask_select(g: &mut Gen, f: &Fun, i: int, oi: int) -> bool:
+    if oi + 3 >= f.nb or f.rep[i] != int(Rp.I64) or g.nuse[i] != 1 or f.fwd[i] >= 0:
+        return False
+    let c = f.nx[i]
+    if c < 0 or f.op[c] != int(Op.Cmp) or f.a[c] != i or g.nuse[c] != 1 or f.fwd[c] >= 0:
+        return False
+    if (f.aux[c] != int(Pr.Eq) and f.aux[c] != int(Pr.Ne)) or not f.is_const(f.b[c]) or f.aux[f.b[c]] != 0:
+        return False
+    let t = f.nx[c]
+    if t < 0 or f.op[t] != int(Op.CondBr) or f.a[t] != c:
+        return False
+    let x = f.a[i]
+    let mask = f.b[i]
+    if g.home[x] < 0 or f.rep[x] != int(Rp.I64) or not f.is_const(mask) or f.aux[mask] <= 0 or f.aux[mask] > 255:
+        return False
+    let yes = f.eto[f.b[t]]
+    let no = f.eto[f.c[t]]
+    let join = g.emit[oi + 3]
+    if g.emit[oi + 1] != yes or g.emit[oi + 2] != no or f.npar[join] != 1:
+        return False
+    let p = f.pfirst[join]
+    if f.rep[p] != int(Rp.I64) or not g_select_arm(g, f, yes, join, x) or not g_select_arm(g, f, no, join, x):
+        return False
+    let r = g.home[x]
+    g_emit_select_arm(g, f, f.bfirst[yes], r, 0)
+    g_emit_select_arm(g, f, f.bfirst[no], r, 2)
+    g.a.test_byte(r, f.aux[mask])
+    g.a.cmov_rr(g_cc_of(g, f.aux[c]) ^ 1, 0, 2)
+    g_st(g, p, 0)
+    return True
+
 # Integer two-address operations, including results that will spill from rax.
 def g_int_bin(g: &mut Gen, f: &Fun, i: int, d: int) -> void:
     let op = f.op[i]

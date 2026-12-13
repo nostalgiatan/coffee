@@ -46,13 +46,19 @@ def implies_ult(f: &Fun, c2: int, c: int) -> bool:
         return False
     return f.cval(k2) <= f.cval(k) and nonneg(f, x)
 
+# dominators records one predecessor per reachable edge, including parallel edges.
+def cse_single_pred(pc: &buf<int>, pl: &buf<int>, b: int) -> int:
+    if pc[b + 1] - pc[b] == 1:
+        return pl[pc[b]]
+    return -1
+
 # Does a branch that decides the way into block `b` (or into a block that dominates it) say that `x & m` is zero? The
 # true edge of `x & m == 0` is entered by one edge of its branch.
-def known_low_zero(f: &Fun, idom: &buf<int>, npred: &buf<int>, pred1: &buf<int>, b: int, x: int, m: int) -> bool:
+def known_low_zero(f: &Fun, dom: &DomInfo, b: int, x: int, m: int) -> bool:
     let y = b
     while True:
-        if npred[y] == 1:
-            let pb = pred1[y]
+        let pb = cse_single_pred(&dom.pc, &dom.pl, y)
+        if pb >= 0:
             let pt = f.blast[pb]
             if pt >= 0 and f.op[pt] == int(Op.CondBr) and f.eto[f.b[pt]] == y and f.eto[f.c[pt]] != y:
                 let c = f.follow(f.a[pt])
@@ -63,9 +69,9 @@ def known_low_zero(f: &Fun, idom: &buf<int>, npred: &buf<int>, pred1: &buf<int>,
                         let q = f.follow(f.b[an])
                         if p == x and f.is_const(q) and (f.cval(q) & m) == m:
                             return True
-        if y == 0 or idom[y] == y or idom[y] < 0:
+        if y == 0 or dom.idom[y] == y or dom.idom[y] < 0:
             return False
-        y = idom[y]
+        y = dom.idom[y]
     return False
 
 # Block b has just one incoming edge. On the true edge of x == k (or false
@@ -126,40 +132,24 @@ def fold_on_edge(f: &mut Fun, i: int, facts: &buf<int>) -> bool:
 # block already computed is that one. Then a branch on a condition that a dominating branch has
 # decided (the block is entered by one edge of it) goes one way only: the second bounds check
 # of `a[i]` and the checks the loop condition implies.
-def cse_branches(f: &mut Fun) -> bool:
+def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
     if f.nb < 2:
         return False
     let nb = f.nb
-    let rpo: buf<int> = new_buf(int, nb + 1)
-    let idom: buf<int> = new_buf(int, nb + 1)
-    let pc: buf<int> = new_buf(int, nb + 2)
-    let pl: buf<int> = new_buf(int, f.ne + 1)
-    let np = dominators(f, &mut rpo, &mut idom, &mut pc, &mut pl)
     let changed = False
-    # the dominator tree, and the single predecessor of each block (-1: none or several)
+    # The entry is never a child, so zero ends each list of children.
     let head: buf<int> = new_buf(int, nb + 1)
     let sib: buf<int> = new_buf(int, nb + 1)
-    let npred: buf<int> = new_buf(int, nb + 1)
-    let pred1: buf<int> = new_buf(int, nb + 1)
-    for b in 0..nb:
-        head[b] = -1
-        pred1[b] = -1
-    for k in 0..np:
-        let b = rpo[k]
-        if b != 0:
-            sib[b] = head[idom[b]]
-            head[idom[b]] = b
-        for s in 0..f.nsucc(b):
-            let t = f.eto[f.succ_edge(b, s)]
-            if t >= 0:
-                npred[t] = npred[t] + 1
-                pred1[t] = b
+    for k in 1..dom.np:
+        let b = dom.rpo[k]
+        sib[b] = head[dom.idom[b]]
+        head[dom.idom[b]] = b
+    # Store instruction ids plus one so the zero-filled table starts empty.
     let cap = 64
     while cap < f.ni * 2:
         cap = cap * 2
+    let mask = cap - 1
     let tab: buf<int> = new_buf(int, cap)
-    for q in 0..cap:
-        tab[q] = -1
     let log: buf<int> = new_buf(int, f.ni + 1)
     let nlog = 0
     let mark: buf<int> = new_buf(int, nb + 1)
@@ -184,25 +174,30 @@ def cse_branches(f: &mut Fun) -> bool:
                 active = active - 1
             while nlog > mark[b]:
                 nlog = nlog - 1
-                tab[log[nlog]] = -1
+                tab[log[nlog]] = 0
             sp = sp - 1
         else:
             entered[b] = 1
             mark[b] = nlog
             bound[b] = -1
-            if b != 0 and npred[b] == 1:
-                bound[b] = enter_equality(f, b, pred1[b], &mut facts)
+            let pred = cse_single_pred(&dom.pc, &dom.pl, b)
+            if b != 0 and pred >= 0:
+                bound[b] = enter_equality(f, b, pred, &mut facts)
                 if bound[b] >= 0:
                     active = active + 1
             avn[b] = 0
-            if npred[b] == 1 and pred1[b] >= 0 and pred1[b] != b and entered[pred1[b]] == 1:
-                for q in 0..avn[pred1[b]]:
-                    avl[b * 8 + q] = avl[pred1[b] * 8 + q]
-                avn[b] = avn[pred1[b]]
+            if pred >= 0 and pred != b and entered[pred] == 1:
+                for q in 0..avn[pred]:
+                    avl[b * 8 + q] = avl[pred * 8 + q]
+                avn[b] = avn[pred]
+            let di = -1
             let i = f.bfirst[b]
             while i >= 0:
                 let nxt = f.nx[i]
-                if not pure_op(f.op[i]) and f.fwd[i] < 0:
+                if f.fwd[i] >= 0:
+                    i = nxt
+                    continue
+                if not pure_op(f.op[i]):
                     if f.op[i] == int(Op.Load) and f.rep[i] < rp_first_agg():
                         let same = -1
                         for q in 0..avn[b]:
@@ -217,32 +212,32 @@ def cse_branches(f: &mut Fun) -> bool:
                             avn[b] = avn[b] + 1
                     elif f.op[i] != int(Op.Load) and f.op[i] != int(Op.Br) and f.op[i] != int(Op.CondBr) and f.op[i] != int(Op.Switch) and f.op[i] != int(Op.Slot):
                         avn[b] = 0
-                if active > 0 and f.fwd[i] < 0 and fold_on_edge(f, i, &facts):
+                elif active > 0 and fold_on_edge(f, i, &facts):
                     changed = True
-                elif pure_op(f.op[i]) and f.fwd[i] < 0:
+                else:
                     operands(f, i, &mut ka)
-                    let h = hmix(hmix(hmix(hmix(hmix(f.op[i], f.rep[i]), ka[0]), ka[1]), ka[2]), f.aux[i]) % cap
-                    if h < 0:
-                        h = h + cap
+                    let h = f.key_hash(f.op[i], f.rep[i], ka[0], ka[1], ka[2], f.aux[i]) & mask
                     let found = -1
-                    while tab[h] >= 0 and found < 0:
-                        let e = tab[h]
+                    while tab[h] != 0 and found < 0:
+                        let e = tab[h] - 1
                         if f.op[e] == f.op[i] and f.rep[e] == f.rep[i] and f.aux[e] == f.aux[i]:
                             operands(f, e, &mut kb)
                             if kb[0] == ka[0] and kb[1] == ka[1] and kb[2] == ka[2]:
                                 found = e
                         if found < 0:
-                            h = (h + 1) % cap
+                            h = (h + 1) & mask
                     if found >= 0:
                         replace_inst(f, i, found)
                         changed = True
                     else:
-                        tab[h] = i
+                        tab[h] = i + 1
                         log[nlog] = h
                         nlog = nlog + 1
+                        # Keep SDiv keys intact until all duplicates in this block are found.
+                        if f.op[i] == int(Op.SDiv) and di < 0:
+                            di = i
                 i = nxt
             # `x // 2^k` where a branch says the low k bits of x are zero: an arithmetic shift, no rounding to fix
-            let di = f.bfirst[b]
             while di >= 0:
                 if f.op[di] == int(Op.SDiv) and f.rep[di] == int(Rp.I64) and f.fwd[di] < 0:
                     let dk = f.follow(f.b[di])
@@ -250,7 +245,7 @@ def cse_branches(f: &mut Fun) -> bool:
                         let sh = 0
                         while (1 << sh) < f.cval(dk):
                             sh = sh + 1
-                        if known_low_zero(f, &idom, &npred, &pred1, b, f.follow(f.a[di]), f.cval(dk) - 1):
+                        if known_low_zero(f, dom, b, f.follow(f.a[di]), f.cval(dk) - 1):
                             let ks = f.cint(int(Rp.I64), sh)
                             f.uses[f.b[di]] = f.uses[f.b[di]] - 1
                             f.uses[ks] = f.uses[ks] + 1
@@ -266,8 +261,8 @@ def cse_branches(f: &mut Fun) -> bool:
                     let x = b
                     let known = -1
                     while known < 0:
-                        if npred[x] == 1:
-                            let pb = pred1[x]
+                        let pb = cse_single_pred(&dom.pc, &dom.pl, x)
+                        if pb >= 0:
                             let pt = f.blast[pb]
                             if pt >= 0 and f.op[pt] == int(Op.CondBr) and f.follow(f.a[pt]) == c:
                                 let et = f.eto[f.b[pt]]
@@ -280,9 +275,9 @@ def cse_branches(f: &mut Fun) -> bool:
                                 if f.eto[f.b[pt]] == x and f.eto[f.c[pt]] != x:
                                     known = 1
                         if known < 0:
-                            if x == 0 or idom[x] == x or idom[x] < 0:
+                            if x == 0 or dom.idom[x] == x or dom.idom[x] < 0:
                                 break
-                            x = idom[x]
+                            x = dom.idom[x]
                     if known >= 0:
                         let kc = f.cint(int(Rp.I8), known)
                         f.uses[c] = f.uses[c] - 1
@@ -290,7 +285,7 @@ def cse_branches(f: &mut Fun) -> bool:
                         f.a[t] = kc
                         changed = True
             let ch = head[b]
-            while ch >= 0:
+            while ch != 0:
                 stack[sp] = ch
                 sp = sp + 1
                 ch = sib[ch]

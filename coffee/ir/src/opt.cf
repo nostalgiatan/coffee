@@ -162,17 +162,7 @@ def value_passes(f: &mut Fun, rs: &Reps, split: bool) -> bool:
         changed = True
     if split and split_stores(f, rs):
         changed = True
-    if cse_branches(f):
-        changed = True
-    if thread_forward(f):
-        changed = True
-    if thread_const_params(f):
-        changed = True
-    if range_checks(f):
-        changed = True
-    if hoist_invariants(f):
-        changed = True
-    if strength_reduce(f):
+    if f.nb >= 2 and graph_passes(f):
         changed = True
     if own_opt(f):
         changed = True
@@ -182,6 +172,30 @@ def value_passes(f: &mut Fun, rs: &Reps, split: bool) -> bool:
         changed = True
     if dead_params(f):
         changed = True
+    return changed
+
+# Keep the graph local to one round. CSE and range analysis only replace
+# values (including branch conditions). CFG cleanup runs between rounds.
+def graph_passes(f: &mut Fun) -> bool:
+    let dom = dominators(f)
+    let changed = cse_branches(f, &dom)
+    let redirected = thread_forward(f)
+    if thread_const_params(f):
+        redirected = True
+    if redirected:
+        changed = True
+        dom = dominators(f)
+    if range_checks(f, &dom):
+        changed = True
+    if dom.cyclic:
+        let nb = f.nb
+        if hoist_invariants(f, &dom):
+            changed = True
+            # LICM only redirects edges when inserting a preheader.
+            if f.nb != nb:
+                dom = dominators(f)
+        if strength_reduce(f, &dom):
+            changed = True
     return changed
 
 def optimize_rs(f: &mut Fun, rs: &Reps, split: bool) -> void:

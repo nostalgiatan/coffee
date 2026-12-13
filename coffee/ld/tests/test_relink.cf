@@ -27,11 +27,17 @@ def sample(value: int) -> Txt:
     o.define(entry, start, a.pos() - start)
     return write_elf_sections(&o, &a, True)
 
+def packed_copy(exe: &Txt) -> ReplayImage:
+    let b = new_buf(u8, exe.n)
+    for i in 0..exe.n:
+        b[i] = u8(exe.b[i])
+    return ReplayImage(b=b, n=exe.n)
+
 # Exact comparison here plays the role of the driver's old input digest.
 def accepted(plan: &Txt, exe: &Txt, orig: &Txt, offset: int) -> bool:
     let next = sample(3)
     next.b[offset] = next.b[offset] ^ 1
-    let output = copy_txt(exe)
+    let output = packed_copy(exe)
     return replay_layout(plan, 0, 1, 0, &mut next, &mut output) and next.same(orig)
 
 def main() -> int:
@@ -48,11 +54,18 @@ def main() -> int:
     let full = new_linker()
     add_obj(&mut full, &next, "b.o")
     let expected = link_exe(&mut full)
-    let output = copy_txt(&exe)
+    let output = packed_copy(&exe)
     if not replay_layout(&plan, 0, 1, 0, &mut next, &mut output) or not next.same(&orig):
         return 2
-    if output.same(&exe) or not output.same(&expected):
+    if expected.same(&exe) or output.n != expected.n:
         return 3
+    for i in 0..output.n:
+        if int(output.b[i]) != expected.b[i]:
+            return 3
+    # Spare capacity after a short read must not count as file bytes.
+    output.n = rd64(&exe, 96) - 1
+    if replay_layout(&plan, 0, 1, -1, &mut next, &mut output):
+        return 10
     let off = &l.sc_off.b
     # Dead text, a live relocation site, RELA addend, symbol size, data
     # discarded by GC, and a section size (without changing file length).

@@ -1,0 +1,43 @@
+# Compare branch selection against independently evaluated signed arithmetic.
+# Keep the input live after the join and call indirectly to avoid inlining.
+from say import *
+
+c def even_step(x: int) -> int:
+    let y = 0
+    if x % 2 == 0:
+        y = x // 2
+    else:
+        y = 3 * x + 1
+    return y ^ x
+
+c def high_bit_step(x: int) -> int:
+    let y = 0
+    if (x & 128) != 0:
+        y = x >> 3
+    else:
+        y = 5 * x + (-17)
+    return y ^ x
+
+def check_steps(even: def(int) -> int, high: def(int) -> int) -> int:
+    let x = -9223372036854775807 - 1
+    for i in 0..4096:
+        if i == 1:
+            x = 9223372036854775807
+        elif i == 2:
+            x = -1
+        elif i == 3:
+            x = 0
+        let a = x + x + x + 1
+        if (x & 1) == 0:
+            a = x >> 1
+        let b = (x << 2) + x - 17
+        if ((x >> 7) & 1) == 1:
+            b = x >> 3
+        if even(x) != (a ^ x) or high(x) != (b ^ x):
+            say(f"wrong selection for {x}\n")
+            return 1
+        x = x * 6364136223846793005 + 1442695040888963407
+    return 0
+
+def main() -> int:
+    return check_steps(even_step, high_bit_step)

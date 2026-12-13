@@ -951,22 +951,22 @@ class Checker:
 
     # Module-level duplicates: two top-level items with one name.
     def top_duplicates(mut self, a: &Ast) -> void:
+        # The prelude contains every item_name. With the scope fixed, find_tok
+        # gives one row per spelling, even if an import shadows a declaration.
+        let seen = new_buf(bool, self.loc.n)
         let it = a.child[a.root]
         while it >= 0:
             let name = self.item_name(a, it)
             if name >= 0 and a.kind[it] == int(Nk.Class) and tok_is(a, name, "Error"):
                 self.diag(name, int(Sc.DuplicateName))
             if name >= 0:
-                let o = a.child[a.root]
-                while o != it:
-                    let other = self.item_name(a, o)
-                    if other >= 0 and same_tok(a, other, name):
-                        if a.kind[it] == int(Nk.Fn) and tok_is(a, name, "main"):
-                            self.diag(name, int(Sc.DuplicateMain))
-                        else:
-                            self.diag(name, int(Sc.DuplicateName))
-                        break
-                    o = a.next[o]
+                let row = self.loc.find_tok(a, name, 0)
+                if seen[row]:
+                    if a.kind[it] == int(Nk.Fn) and tok_is(a, name, "main"):
+                        self.diag(name, int(Sc.DuplicateMain))
+                    else:
+                        self.diag(name, int(Sc.DuplicateName))
+                seen[row] = True
             it = a.next[it]
 
     def item_name(self, a: &Ast, it: int) -> int:

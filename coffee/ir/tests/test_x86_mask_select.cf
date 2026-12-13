@@ -1,0 +1,94 @@
+# Exercise the complete selector on a diamond, including edge counts and
+# fallthrough to the join. Only the first two cases may use a conditional move.
+from gen import *
+from sbxcheck import *
+
+def check_case(k: int, mode: int) -> int:
+    let r = int(Rp.I64)
+    if k == 2:
+        r = int(Rp.I32)
+    let f = new_fun("select", r)
+    let entry = f.new_block()
+    let yes = f.new_block()
+    let no = f.new_block()
+    let join = f.new_block()
+    let x = f.param(entry, r, -1)
+    let p = f.param(join, r, -1)
+    let zero = f.cint(r, 0)
+    let one = f.cint(r, 1)
+    let mask = one
+    let pred = int(Pr.Eq)
+    if k == 1:
+        pred = int(Pr.Ne)
+        mask = f.cint(r, 128)
+    if k == 3:
+        mask = f.cint(r, 256)
+    f.set_block(entry)
+    if k == 4:
+        # Another edge enters the first arm.
+        let head = f.new_block()
+        let bypass = f.cmp(int(Pr.SLt), x, zero)
+        let h = f.mk_edge(head)
+        let y = f.mk_edge(yes)
+        f.condbr(bypass, h, y)
+        f.set_block(head)
+    let bits = f.bin(int(Op.And), x, mask)
+    let c = f.cmp(pred, bits, zero)
+    let a = f.mk_edge(yes)
+    let b = f.mk_edge(no)
+    f.condbr(c, a, b)
+    f.set_block(yes)
+    let op = int(Op.AShr)
+    let rhs = one
+    if k == 5:
+        # Even when unused on the other path this operation can trap.
+        op = int(Op.SDiv)
+        rhs = zero
+    let left = f.raw(op, r, -1, x, rhs, -1, 0)
+    f.arg(left)
+    f.br(join)
+    f.set_block(no)
+    let scale = 3
+    if k == 6:
+        scale = 7
+    let mul = f.bin(int(Op.Mul), x, f.cint(r, scale))
+    let right = f.bin(int(Op.Add), mul, one)
+    f.arg(right)
+    f.br(join)
+    f.set_block(join)
+    if k == 7:
+        f.ret_v(f.bin(int(Op.Xor), p, bits))
+    else:
+        f.ret_v(p)
+    let g = new_gen()
+    g.a.acc.sbx = mode != 0
+    g.a.acc.bm = mode == 2
+    sbx_set_base(mode == 2)
+    let rs = new_reps()
+    let sy = new_names()
+    let d = verify(&f)
+    if d.n != 0 or not g_gen_fun(&mut g, &f, &rs, &sy):
+        say(f"invalid case {k}\n")
+        return 1
+    if mode != 0:
+        if sbx_verify(&g.a.c, g.a.c.n, -1) >= 0:
+            say(f"case {k} rejected in sandbox mode {mode}\n")
+            return 1
+        return 0
+    let cmov = 0
+    for j in 0..g.a.c.n - 3:
+        if g.a.c.b[j] == 72 and g.a.c.b[j + 1] == 15 and g.a.c.b[j + 3] == 194:
+            cmov = g.a.c.b[j + 2]
+    if (k == 0 and cmov != 69) or (k == 1 and cmov != 68) or (k >= 2 and cmov != 0):
+        say(f"case {k}: unexpected cmov opcode {cmov}\n")
+        return 1
+    return 0
+
+def main() -> int:
+    let misses = 0
+    for k in 0..8:
+        misses += check_case(k, 0)
+    for mode in 1..3:
+        for k in 0..2:
+            misses += check_case(k, mode)
+    return misses

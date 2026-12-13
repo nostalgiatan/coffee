@@ -72,6 +72,22 @@ The table counts are high-water marks. Read each function through its
 own offsets and lengths, as the [CIR writer](src/cir.cf) does.
 [Storage tests](tests/test_table_memory.cf) check growth, reuse and eviction.
 
+When [Lower](src/lower.cf) seals a block it filters dead incoming edges and
+restores their creation order once. Parameter cleanup reuses the incoming
+edge index. See [the join cases](tests/test_lower_predecessors.cf).
+
+Within a [value optimization round](src/opt.cf), CSE, range checks, invariant
+hoisting and strength reduction borrow one `DomInfo`. Redirecting edges or
+inserting a preheader rebuilds it. The backends derive allocation order and
+emission order together on the final graph. See [invalidation](tests/test_opt_dom.cf)
+and [parallel edges](tests/test_opt_cse.cf).
+
+The integer allocator [tests slots on demand](tests/test_lscan_int.cf) in
+nondecreasing live-range order. The x86-64 backend can emit a conditional
+move for [short i64 mask branches](tests/test_x86_mask_select.cf) with two
+private arms containing only safe shifts or scaled additions. Sandbox
+targets retain the branch form.
+
 Five loop transforms share [natural loop discovery](src/opt_analysis.cf).
 Only a real latch triggers clearing the membership buffer. The marks are
 valid only on success and for the current graph. [Loop tests](tests/test_opt_loops.cf)

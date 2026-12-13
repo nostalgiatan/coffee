@@ -1,0 +1,92 @@
+from opt import *
+
+# The unreachable self-loop must not affect the reachable DAG. Switch arms
+# keep separate edges even when two of them enter the same block.
+def check_dag() -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("diamond", r)
+    let entry = f.new_block()
+    let join = f.new_block()
+    let left = f.new_block()
+    let right = f.new_block()
+    let dead = f.new_block()
+    f.set_block(entry)
+    let x = f.param(entry, r, -1)
+    f.sw_case(1, f.mk_edge(right))
+    f.sw_case(2, f.mk_edge(right))
+    f.switch(x, f.mk_edge(left))
+    f.set_block(left)
+    f.br(join)
+    f.set_block(right)
+    f.br(join)
+    f.set_block(join)
+    f.ret_v(x)
+    f.set_block(dead)
+    f.condbr(f.cint(int(Rp.I8), 1), f.mk_edge(dead), f.mk_edge(join))
+    let dom = dominators(&f)
+    if dom.cyclic or dom.np != 4 or dom.idom[dead] != -1:
+        return False
+    if dom.rpo[0] != entry or dom.rpo[1] != left or dom.rpo[2] != right or dom.rpo[3] != join:
+        return False
+    if dom.idom[join] != entry or dom.pc[join + 1] - dom.pc[join] != 2:
+        return False
+    if dom.pl[dom.pc[join]] != left or dom.pl[dom.pc[join] + 1] != right:
+        return False
+    return dom.pc[right + 1] - dom.pc[right] == 2 and dom.pc[f.nb] == 5
+
+# Threading bypasses the only entry jump. LICM must see the conditional
+# entry and split it. Strength reduction must then use that new preheader.
+def check_redirect() -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("redirect", r)
+    let entry = f.new_block()
+    let via = f.new_block()
+    let header = f.new_block()
+    let latch = f.new_block()
+    let done = f.new_block()
+    f.set_block(entry)
+    let gate = f.param(entry, int(Rp.I8), -1)
+    let x = f.param(entry, r, -1)
+    let one = f.cint(r, 1)
+    f.arg(x)
+    let edge = f.mk_edge(via)
+    f.condbr(gate, edge, f.mk_edge(done))
+    f.set_block(via)
+    f.arg(f.param(via, r, -1))
+    f.br(header)
+    f.set_block(header)
+    let iv = f.param(header, r, -1)
+    let limit = f.bin(int(Op.Add), x, one)
+    let mul = f.bin(int(Op.Mul), iv, f.cint(r, 7))
+    let cond = f.cmp(int(Pr.SLt), mul, limit)
+    f.condbr(cond, f.mk_edge(latch), f.mk_edge(done))
+    f.set_block(latch)
+    f.arg(f.bin(int(Op.Add), iv, one))
+    f.br(header)
+    f.set_block(done)
+    f.ret_v(x)
+    let before = verify(&f)
+    if before.n != 0:
+        return False
+    let pre = f.nb
+    set_strength(5)
+    strength_start()
+    if not graph_passes(&mut f):
+        return False
+    if f.nb != pre + 1 or f.eto[edge] != pre or f.npar[header] != 2 or f.follow(mul) == mul:
+        return False
+    let dom = dominators(&f)
+    if dom.idom[via] != -1 or dom.idom[header] != pre or not dom.cyclic:
+        return False
+    cfg_cleanup(&mut f)
+    let after = verify(&f)
+    return after.n == 0
+
+def main() -> int:
+    if not check_dag():
+        say("bad switch predecessors or reachability\n")
+        return 1
+    if not check_redirect():
+        say("stale loop entry after threading or preheader insertion\n")
+        return 1
+    return 0

@@ -1,6 +1,7 @@
 from alias import *
 from names import *
 from module_binding import *
+from module_tokens_cache import *
 
 # A name in one file denotes (target file, original spelling). Module aliases
 # have remote = -1. A wildcard has local = -1 and is expanded after discovery.
@@ -68,14 +69,21 @@ def declaration_name(src: &Txt, tk: &Tokens, q: int) -> int:
 
 # Reserve room for typical source density, with a cap for comment-heavy
 # files. The normal lexer still grows the table and owns all layout rules.
-def lex_module_text(src: &Txt) -> Tokens:
+def module_token_table(src: &Txt) -> Tokens:
     if src.n < 4096:
-        return lex_bytes(&src.b, src.n)
+        return new_tokens()
     let cap = src.n // 3
     if cap > 524288:
         cap = 524288
-    let tk = new_tokens_with_capacity(cap)
-    lex_into(&src.b, src.n, 0, src.n, &mut tk, True, 1, 0)
+    return new_tokens_with_capacity(cap)
+
+def lex_modules(fl: &Flat) -> Tokens:
+    let tk = module_token_table(&fl.out)
+    if fl.modules.dir.n > 0 and fl.modules.compiler.n == 32 and fl.modules.context.n == 32 and fl.nunit >= 2 and fl.out.n >= 16384 and fl.out.n < 4294967295:
+        if lex_spans(fl, &mut tk) >= 0:
+            return tk
+        tk.count = 0
+    lex_into(&fl.out.b, fl.out.n, 0, fl.out.n, &mut tk, True, 1, 0)
     return tk
 
 # A substring such as "implicit_print(" passes the cheap text filter.
@@ -267,7 +275,7 @@ class ModuleScope:
 
     # Hand the lexer output to the parser whenever it still describes fl.out.
     def resolve(mut self, fl: &mut Flat, prelude: bool) -> Tokens:
-        let tk = lex_module_text(&fl.out)
+        let tk = lex_modules(fl)
         let index = binding_index(fl, &self, &tk, prelude)
         if index.valid:
             index.collect_into(fl, &mut self, &tk)
@@ -282,7 +290,7 @@ class ModuleScope:
                 if fl.errs > 0:
                     return new_tokens()
                 if fl.out.n > offset:
-                    tk = lex_module_text(&fl.out)
+                    tk = lex_modules(fl)
                     parts = new_tokens()
                     self.collect(fl, &tk, offset)
             else:

@@ -4,6 +4,28 @@
 
 **先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
 
+## 支配分析、增量扫描和静态回放（2026-12-13）
+
+基线 `059bace`，Linux x86-64。运行 [build-from-seed.sh](../../coffee/driver/tools/build-from-seed.sh) 刷新两份种子并核对解压后的产物。第一代和第二代逐字节一致。AArch64 和 RV64 在 QEMU 用户态重新生成自身，分别与输入相同。耗时、RSS、磁盘开销和 C 对照见[性能实测](../explanation/performance.md)。
+
+| 编译器 | 字节 | SHA-256 |
+|---|---:|---|
+| x86-64 | 1,523,472 | `70cf7e496d95fd6bdfbad54bd97e892c5c90b58c85ddf057467e6f178d39e5b0` |
+| AArch64 | 1,679,104 | `93f446b7b6cbd843a53ef79b82452899983415200e5f3674cc766a0f6b06fa34` |
+| RV64 | 1,771,008 | `39816f21822938230a8733b9f26276a8af9b0ec71644bdf437b9fb0a4d28a768` |
+
+使用本轮工具执行 `tea test --compiler "$W/coffee2" -j 2` 并核对每个文件的状态。**14 个包、282 个测试文件全部通过**。lexer 9、parser 13、sema 7、types 10、own 9、ir 72、rt 6、ld 12、jit 12、prof 3、driver 39、tea 10、compat 63、std 17。IR、驱动和兼容套件在允许进程跟踪和泄漏检查的环境中运行。
+
+| 验收项 | 结果与边界 |
+|---|---|
+| 整编与增量 | 旧、新工具在相同基线上生成的主对象、整编、冷增量、修改与还原产物分别相同。当前源码的 126 个增量单元使用 `--verify` 与 `-j 1`、`-j 2` 生成相同程序，输出用法一致，退出 2 |
+| 前端 | [重名诊断](../../coffee/sema/tests/test_decls.cf)覆盖哈希冲突和别名遮蔽。[分段记号](../../coffee/driver/tests/test_module_tokens.cf)对照完整分词、续行、跨段注释、CRLF、插值、损坏与等长编辑。独立审查发现写缓存可能截断同名程序，修复后另验 `-o cache/tokens-1` 遇 E200 仍保留原程序 |
+| IR | [SSA 封块](../../coffee/ir/tests/test_lower_predecessors.cf)验证失效边与参数顺序。[支配分析](../../coffee/ir/tests/test_opt_dom.cf)覆盖跳转穿透、新建前置块、不可达环和 switch 平行边。[CSE](../../coffee/ir/tests/test_opt_cse.cf)检查兄弟分支与加载失效。[寄存器](../../coffee/ir/tests/test_lscan_int.cf)检查区间端点和寄存器合并 |
+| 回放 | [大文件回放](../../coffee/driver/tests/test_incremental_relink.cf)检查 64 KiB 边界、第二块损坏和截断，保留写后逐字节回读。独立副本的 x86-64、AArch64、RV64 回放均与强制全链产物相同 |
+| x86-64 | [指令选择](../../coffee/ir/tests/test_x86_mask_select.cf)保留除法等有风险的分支。候选生成的条件移动被沙盒拒绝，集成版在两种沙盒保留原分支并通过验证。[4,096 组输入](../../coffee/ir/tests/test_x86_mask_select_run.cf)通过原生测试，去除失败打印的同一负载也通过 JIT 和两种沙盒 |
+| 差分与语料 | 种子 20261214，32 例、64 次原生运行、8 组诊断、10,000 次词法随机对照，均无差异。所有权语料通过 121 个编译器与测试入口、17 个标准库入口。C 声明核对 173 个函数和 1 个类型 |
+| 跨平台 | [跨架构检查](../../coffee/driver/tools/cross-gates.sh)通过。四组静态目标和两个沙盒各 191 例，另含三个实验目标共 60 次直接执行、15 次对象检查、12 次 LLD 链接执行、105 次预期拒绝。Win64 [专项](../reference/windows-backend.md)在 Wine 通过，191 个兼容 COFF 和两档 ABI 专项均与旧版一致，未运行这些兼容 PE。未验证远端 CI 或交叉目标真机 |
+
 ## JIT 启动、计算与资源回收（2026-12-13）
 
 在 Linux x86-64 的逻辑核 7 上运行 [bench-native.sh](../../coffee/jit/tools/bench-native.md)。集成工具生成一个 CIR 和一个静态程序。分别核对运行模式、退出码、10,000 步结果 1043618065 和 10,000,000 步结果 1768507984。前五轮各四项取中位数，第六轮单独测整个进程的峰值 RSS，24 次均通过。

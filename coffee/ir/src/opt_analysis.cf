@@ -31,56 +31,72 @@ def operands(f: &Fun, i: int, k: &mut buf<int>) -> void:
     k[1] = y
     k[2] = z
 
-# The blocks reachable from the entry in reverse post-order (`rpo`, the count returned) and their
-# immediate dominators (`idom`, -1 for the unreachable).
-def dominators(f: &Fun, rpo: &mut buf<int>, idom: &mut buf<int>, pc: &mut buf<int>, pl: &mut buf<int>) -> int:
+# One snapshot per graph. Changing a branch's condition preserves the snapshot,
+# redirecting even one edge or splitting a block does not.
+class DomInfo:
+    rpo: buf<int>
+    np: int
+    idom: buf<int>
+    pc: buf<int>
+    pl: buf<int>
+    cyclic: bool
+
+def dominators(f: &Fun) -> DomInfo:
     let nb = f.nb
-    let visited: buf<int> = new_buf(int, nb + 1)
-    let ci: buf<int> = new_buf(int, nb + 1)
-    let stack: buf<int> = new_buf(int, nb + 1)
-    let post: buf<int> = new_buf(int, nb + 1)
-    let sp = 1
+    let rpo = new_buf(int, nb + 1)
+    let idom = new_buf(int, nb + 1)
+    let pc = new_buf(int, nb + 1)
+    let pl = new_buf(int, f.ne + 1)
+    let num = new_buf(int, nb + 1)
+    let stack = new_buf(int, nb + 1)
     let np = 0
-    stack[0] = 0
-    visited[0] = 1
+    let cyclic = False
+    # During DFS idom is the colour (0 unseen, 1 active, 2 finished).
+    # num counts remaining successors, visited last first for the usual RPO.
+    let sp = 0
+    if nb > 0:
+        sp = 1
+        stack[0] = 0
+        idom[0] = 1
+        num[0] = f.nsucc(0)
     while sp > 0:
         let b = stack[sp - 1]
-        if f.terminated(b) and ci[b] < f.nsucc(b):
-            # the last successor first, so that the first one comes first in reverse post-order
-            let t = f.eto[f.succ_edge(b, f.nsucc(b) - 1 - ci[b])]
-            ci[b] = ci[b] + 1
-            if t >= 0 and t < nb and visited[t] == 0:
-                visited[t] = 1
-                stack[sp] = t
-                sp = sp + 1
+        if num[b] > 0:
+            num[b] = num[b] - 1
+            let t = f.eto[f.succ_edge(b, num[b])]
+            if t >= 0 and t < nb:
+                pc[t + 1] = pc[t + 1] + 1
+                if idom[t] == 0:
+                    idom[t] = 1
+                    num[t] = f.nsucc(t)
+                    stack[sp] = t
+                    sp = sp + 1
+                elif idom[t] == 1:
+                    cyclic = True
         else:
-            post[np] = b
-            np = np + 1
+            # Active and finished blocks occupy disjoint ends of the stack.
             sp = sp - 1
-    let num: buf<int> = new_buf(int, nb + 1)
+            idom[b] = 2
+            np = np + 1
+            stack[nb - np] = b
     for k in 0..np:
-        rpo[k] = post[np - 1 - k]
-        num[rpo[k]] = k
+        let b = stack[nb - np + k]
+        rpo[k] = b
+        num[b] = k
+    # Reuse the DFS stack for insertion cursors. Keep duplicate incoming
+    # edges and predecessor order. Only reachable blocks contribute edges.
     for b in 0..nb:
         idom[b] = -1
-    idom[0] = 0
-    # the predecessors: those of block b are pl[pc[b] .. pc[b + 1]]
-    for k in 0..np:
-        let b = rpo[k]
-        for s in 0..f.nsucc(b):
-            let t = f.eto[f.succ_edge(b, s)]
-            if t >= 0:
-                pc[t + 1] = pc[t + 1] + 1
-    for b in 0..nb:
         pc[b + 1] = pc[b + 1] + pc[b]
-    let fill: buf<int> = new_buf(int, nb + 1)
+        stack[b] = pc[b]
     for k in 0..np:
         let b = rpo[k]
         for s in 0..f.nsucc(b):
             let t = f.eto[f.succ_edge(b, s)]
-            if t >= 0:
-                pl[pc[t] + fill[t]] = b
-                fill[t] = fill[t] + 1
+            if t >= 0 and t < nb:
+                pl[stack[t]] = b
+                stack[t] = stack[t] + 1
+    idom[0] = 0
     let changed = True
     while changed:
         changed = False
@@ -103,8 +119,9 @@ def dominators(f: &Fun, rpo: &mut buf<int>, idom: &mut buf<int>, pc: &mut buf<in
                         nd = x
             if nd != idom[b]:
                 idom[b] = nd
-                changed = True
-    return np
+                # In a DAG reverse post-order is already topological.
+                changed = cyclic
+    return DomInfo(rpo=rpo, np=np, idom=idom, pc=pc, pl=pl, cyclic=cyclic)
 
 # Mark the natural loop of a reachable non-entry header in inl. As before, a
 # self-edge alone is not a latch. On failure inl may still describe an earlier loop.

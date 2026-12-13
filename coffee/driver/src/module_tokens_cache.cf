@@ -1,0 +1,152 @@
+# Reuse the lexer output before binding. A slot is only a location: the
+# checksum covers the compiler, exact expanded span bytes and every row.
+# The rows are private to this compiler, in native 64-bit words so reading
+# them does not require expanding an entire token file into a wide Txt.
+from cache_bytes import *
+from libc import open, close, read, write of c
+
+# Only replace a file we recognize as a token record. A user may have
+# placed a program at the same path, including through a link.
+let span_magic = 0x31534e454b4f5443  # CTOKENS1
+
+class SpanRows:
+    replace: bool
+    b: buf<int>
+
+def span_key(fl: &Flat, lo: int, hi: int) -> Hash:
+    let h = new_hash()
+    h.add_txt(&fl.modules.compiler)
+    h.add(hi - lo)
+    for i in lo..hi:
+        h.add(fl.out.b[i])
+    return h
+
+# Low to high: kind (7), column (11), width (13), line relative to the
+# span (13), byte relative to the span (19). Wider spans still lex normally.
+def save_span(path: &Txt, key: Hash, rows: &mut SpanRows, tk: &Tokens, first: int, lo: int, line: int) -> void:
+    let n = tk.count - first
+    if n == 0 or n + 3 > len(rows.b):
+        return
+    let h = Hash(a=key.a, b=key.b)
+    rows.b[0] = span_magic
+    for q in first..tk.count:
+        let width = tk.end[q] - tk.start[q]
+        if tk.col[q] >= 2048 or width >= 8192:
+            return
+        let word = int(tk.kind[q]) | (int(tk.col[q]) << 7) | (width << 18) | ((int(tk.line[q]) - line) << 31) | ((int(tk.start[q]) - lo) << 44)
+        rows.b[q - first + 1] = word
+        h.add(word)
+    rows.b[n + 1] = h.a
+    rows.b[n + 2] = h.b
+    let flags = 193  # create exclusively
+    if rows.replace:
+        flags = 513  # truncate an existing cache record
+    let fd = open(txt_str(path), flags, 420 as object)
+    if fd >= 0:
+        # A short write is a miss on the next read.
+        write(fd, buf_ptr(rows.b), (n + 3) * 8)
+        close(fd)
+
+def load_span(path: &Txt, key: Hash, rows: &mut SpanRows, tk: &mut Tokens, lo: int, hi: int, line: int, after: int) -> bool:
+    rows.replace = False
+    let fd = open_readable(path)
+    if fd < 0:
+        return False
+    let got = read(fd, buf_ptr(rows.b), len(rows.b) * 8)
+    let extra = new_buf(u8, 1)
+    let eof = read(fd, buf_ptr(extra), 1)
+    if close(fd) != 0 or got < 8 or rows.b[0] != span_magic:
+        return False
+    rows.replace = True
+    if got < 32 or got % 8 != 0 or eof != 0:
+        return False
+    let n = got // 8 - 2
+    let h = Hash(a=key.a, b=key.b)
+    for i in 1..n:
+        h.add(rows.b[i])
+    if rows.b[n] != h.a or rows.b[n + 1] != h.b:
+        return False
+    let prev = lo
+    let ln = line
+    for i in 1..n:
+        let w = rows.b[i]
+        let k = w & 127
+        let col = (w >> 7) & 2047
+        let start = lo + (w >> 44)
+        let end = start + ((w >> 18) & 8191)
+        let at = line + ((w >> 31) & 8191)
+        if w < 0 or k <= int(Tk.Error) or k > int(Tk.Question) or col == 0 or start < prev or end > hi or at < ln or at > after:
+            return False
+        tk.push(k, start, end, at, col)
+        prev = end
+        ln = at
+    return True
+
+# An isolated scan must begin at top level and end with a real logical
+# newline. A synthetic newline after an operator is not a safe cut. Use
+# hi as the lexer size too, so even a comment crossing the cut is an error.
+def lex_spans(fl: &Flat, tk: &mut Tokens) -> int:
+    if fl.nseg == 0 or fl.seg_byte[0] != 0 or fl.seg_line[0] != 0:
+        return -1
+    let rows = SpanRows(replace=False, b=new_buf(int, 0))
+    let reused = 0
+    for s in 0..fl.nseg:
+        let lo = fl.seg_byte[s]
+        let hi = fl.out.n
+        let line = fl.seg_line[s] + 1
+        let after = fl.lines + 1
+        if s + 1 < fl.nseg:
+            hi = fl.seg_byte[s + 1]
+            after = fl.seg_line[s + 1] + 1
+        if hi == lo:
+            continue
+        if fl.out.b[hi - 1] != 10:
+            return -1
+        let first = tk.count
+        let size = hi - lo
+        let cache = size >= 4096 and size < 524288 and after - line < 8192
+        let path = new_txt()
+        let key = new_hash()
+        let hit = False
+        if cache:
+            path = cache_path(&fl.modules.dir, &txt_of("tokens-"), "")
+            path.put_int(s)
+            key = span_key(fl, lo, hi)
+            if len(rows.b) < size:
+                rows.b = new_buf(int, size)
+            hit = load_span(&path, key, &mut rows, tk, lo, hi, line, after)
+        if hit:
+            reused += size
+        else:
+            tk.count = first
+            lex_into(&fl.out.b, hi, lo, hi, tk, True, line, lo)
+            tk.count -= 1
+            if tk.line[tk.count] != after or tk.col[tk.count] != 1:
+                return -1
+            for q in first..tk.count:
+                if tk.kind[q] == int(Tk.Error):
+                    return -1
+        if first == tk.count:
+            continue
+        let tail = tk.count - 1
+        while tail >= first and tk.kind[tail] == int(Tk.Dedent):
+            tail -= 1
+        if tk.col[first] != 1 or tk.kind[first] == int(Tk.Indent) or tail < first or tk.kind[tail] != int(Tk.Newline) or tk.start[tail] == tk.end[tail]:
+            return -1
+        if cache and not hit:
+            save_span(&path, key, &mut rows, tk, first, lo, line)
+        # In the full stream the previous suite closes at this token,
+        # including any intervening blank and comment-only spans.
+        move_dedents(tk, first, tk.start[first], tk.line[first])
+    move_dedents(tk, tk.count, fl.out.n, fl.lines + 1)
+    tk.push(int(Tk.Eof), fl.out.n, fl.out.n, fl.lines + 1, 1)
+    lexed_len = fl.out.n
+    return reused
+
+def move_dedents(tk: &mut Tokens, first: int, pos: int, line: int) -> void:
+    let q = first - 1
+    while q >= 0 and tk.kind[q] == int(Tk.Dedent):
+        tk.start[q] = u32(pos)
+        tk.end[q] = u32(pos)
+        tk.line[q] = u32(line)
+        q -= 1

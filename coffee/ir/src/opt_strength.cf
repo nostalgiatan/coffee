@@ -73,23 +73,18 @@ def sr_arith(f: &mut Fun, b: int, op: int, x: int, y: int) -> int:
 
 # In a loop entered once and stepped by a constant, `iv * c` and `base + iv * size` (for `c`, `base` that do not change in the
 # loop) become parameters of the loop header of their own, started before the loop and stepped by an add at each back edge.
-def strength_reduce(f: &mut Fun) -> bool:
+def strength_reduce(f: &mut Fun, dom: &DomInfo) -> bool:
     if strength_mode == 0 or not strength_on or f.nb < 2:
         return False
     let nb = f.nb
-    let rpo: buf<int> = new_buf(int, nb + 1)
-    let idom: buf<int> = new_buf(int, nb + 1)
-    let pc: buf<int> = new_buf(int, nb + 2)
-    let pl: buf<int> = new_buf(int, f.ne + 1)
-    let np = dominators(f, &mut rpo, &mut idom, &mut pc, &mut pl)
     let inl: buf<int> = new_buf(int, nb + 1)
     let work: buf<int> = new_buf(int, nb + 1)
     let changed = False
-    let k = np - 1
+    let k = dom.np - 1
     while k >= 1:
-        let h = rpo[k]
+        let h = dom.rpo[k]
         k = k - 1
-        if not mark_loop(h, &idom, &pc, &pl, &mut inl, &mut work):
+        if not mark_loop(h, &dom.idom, &dom.pc, &dom.pl, &mut inl, &mut work):
             continue
         # the one edge that enters the loop; the others into the header come from inside
         let ep = -1
@@ -98,7 +93,7 @@ def strength_reduce(f: &mut Fun) -> bool:
         for e in 0..f.ne:
             if f.eto[e] == h:
                 let fb = f.efrom[e]
-                if fb < 0 or fb >= nb or idom[fb] < 0:
+                if fb < 0 or fb >= nb or dom.idom[fb] < 0:
                     continue
                 if inl[fb] == 1:
                     nback = nback + 1
@@ -123,7 +118,7 @@ def strength_reduce(f: &mut Fun) -> bool:
             let step = -1
             let good = True
             for e in 0..f.ne:
-                if f.eto[e] == h and e != ep and f.efrom[e] >= 0 and f.efrom[e] < nb and idom[f.efrom[e]] >= 0 and inl[f.efrom[e]] == 1 and good:
+                if f.eto[e] == h and e != ep and f.efrom[e] >= 0 and f.efrom[e] < nb and dom.idom[f.efrom[e]] >= 0 and inl[f.efrom[e]] == 1 and good:
                     let a = f.follow(f.pool[f.eargs[e] + pi])
                     let sv = -1
                     if f.op[a] == int(Op.Add) and f.rep[a] == int(Rp.I64):
@@ -143,8 +138,8 @@ def strength_reduce(f: &mut Fun) -> bool:
             # what can be reduced: instruction, kind, the invariant operand and the offset added to the iv
             let cand: buf<int> = new_buf(int, 64)
             let nc = 0
-            for r in 0..np:
-                let b = rpo[r]
+            for r in 0..dom.np:
+                let b = dom.rpo[r]
                 if inl[b] == 0:
                     continue
                 let i = f.bfirst[b]
@@ -213,7 +208,7 @@ def strength_reduce(f: &mut Fun) -> bool:
                         idx0 = sr_arith(f, pre, int(Op.Add), i0, inv)
                     start = sr_make(f, pre, int(Op.Index), int(Rp.Ptr), -1, f.follow(f.a[i]), idx0, f.aux[i])
                 for e in 0..f.ne:
-                    if f.eto[e] == h and f.efrom[e] >= 0 and f.efrom[e] < nb and idom[f.efrom[e]] >= 0:
+                    if f.eto[e] == h and f.efrom[e] >= 0 and f.efrom[e] < nb and dom.idom[f.efrom[e]] >= 0:
                         if e == ep:
                             sr_add_arg(f, e, start)
                         elif inl[f.efrom[e]] == 1:

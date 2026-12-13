@@ -2,6 +2,7 @@
 # flatten, semantic analysis or the linker. Never replay a command or use
 # paths from this record for writes.
 from static_link import *
+from libc import open, read, write, close, chmod of c
 
 def build_context(compiler: &Txt, cwd: &Txt, args: &Txt) -> Txt:
     let h = new_hash()
@@ -116,6 +117,76 @@ def publish_manifest(fl: &Flat, output_digest: &Txt, plain: &Txt, reused: int, l
             start = i + 1
     publish_link_record(&manifest_path(&fl.modules.dir), &mut data, output_digest)
 
+# Keep the previous executable packed from read through replay and write.
+# Hash exactly the bytes read, including the tail outside PT_LOAD.
+def read_replay(out: &Txt, expected: &Txt) -> ReplayImage:
+    let image = ReplayImage(b=new_buf(u8, 65536), n=0)
+    let fd = open_readable(out)
+    if fd < 0:
+        return image
+    let h = new_hash()
+    while True:
+        let pos = image.n
+        if pos == len(image.b):
+            image.b = buf_resize(image.b, pos * 2)
+        let room = len(image.b) - pos
+        if room > 65536:
+            room = 65536
+        let got = read(fd, (int(buf_ptr(image.b)) + pos) as object, room)
+        if got <= 0:
+            h.add(256)
+            if close(fd) != 0 or got < 0 or not expected.same(&h.hex()):
+                image.n = 0
+            return image
+        for i in pos..pos + got:
+            h.add(int(image.b[i]))
+        image.n += got
+
+# Same contract as write_executable. Fold the new digest into the exact
+# read-back comparison. Neither a prefix nor a matching hash is enough.
+def write_replay(out: &Txt, image: &ReplayImage) -> Txt:
+    let path = txt_str(out)
+    let fd = open(path, 577, 420 as object)
+    if fd < 0:
+        return new_txt()
+    let pos = 0
+    while pos < image.n:
+        let size = image.n - pos
+        if size > 65536:
+            size = 65536
+        let done = write(fd, (int(buf_ptr(image.b)) + pos) as object, size)
+        if done <= 0:
+            close(fd)
+            return new_txt()
+        pos += done
+    if close(fd) != 0 or chmod(path, 493) != 0:
+        return new_txt()
+    return verify_replay(out, image)
+
+def verify_replay(out: &Txt, image: &ReplayImage) -> Txt:
+    let fd = open_readable(out)
+    if fd < 0:
+        return new_txt()
+    let chunk = new_buf(u8, 65536)
+    let h = new_hash()
+    let pos = 0
+    while True:
+        let got = read(fd, buf_ptr(chunk), len(chunk))
+        if got <= 0:
+            if close(fd) != 0 or got < 0 or pos != image.n:
+                return new_txt()
+            h.add(256)
+            return h.hex()
+        if got > image.n - pos:
+            close(fd)
+            return new_txt()
+        for i in 0..got:
+            if chunk[i] != image.b[pos + i]:
+                close(fd)
+                return new_txt()
+            h.add(int(chunk[i]))
+        pos += got
+
 # Like link_static, but retain the exact bytes produced by the built-in
 # linker. A successful cc fallback or a partial output must never be
 # certified as a successful built-in link. -1 asks for the host fallback.
@@ -126,7 +197,7 @@ def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int) 
     let eligible = not keep_syms and not out.same(&path) and plain.n > 0 and plain.b[plain.n - 1] == 10
     let key = build_context(&fl.modules.context, plain, out)
     let plan = new_txt()
-    let exe = new_txt()
+    let digest = new_txt()
     if eligible and access(txt_str(out), 1) == 0:
         plan = read_record(&path)
     if plan.n >= 64 and slice(&plan, 0, 32).same(&key):
@@ -139,39 +210,41 @@ def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int) 
             if plain.b[i] != 10:
                 continue
             let p = slice(plain, start, i)
-            let digest = file_digest(&p)
-            if at + 32 > plan.n or digest.n != 32:
+            let current = file_digest(&p)
+            if at + 32 > plan.n or current.n != 32:
                 break
             let expected = slice(&plan, at, at + 32)
-            if not digest.same(&expected):
+            if not current.same(&expected):
                 if changed >= 0:
                     break
                 obj = read_file(&p)
-                if obj.n <= 0 or not digest.same(&cache_digest(&obj)):
+                if obj.n <= 0 or not current.same(&cache_digest(&obj)):
                     break
                 changed = (at - 64) // 32
                 old = expected
                 for k in 0..32:
-                    plan.b[at + k] = digest.b[k]
+                    plan.b[at + k] = current.b[k]
             at += 32
             # Advance only on success. A read failure or a second change
             # must fail the complete-list check even on the last input.
             start = i + 1
         if start == plain.n:
-            let prev = read_file(out)
             let previous_digest = slice(&plan, 32, 64)
-            let valid = prev.n > 0 and previous_digest.same(&cache_digest(&prev))
-            if valid and replay_layout(&plan, at, (at - 64) // 32, changed, &mut obj, &mut prev):
+            let prev = read_replay(out, &previous_digest)
+            if prev.n > 0 and replay_layout(&plan, at, (at - 64) // 32, changed, &mut obj, &mut prev):
                 if changed < 0:
                     if t_on:
                         say("incremental: reused static output (identical objects)\n")
                     publish_manifest(fl, &previous_digest, plain, reused, &plan)
                     return 0
                 if old.same(&cache_digest(&obj)):
-                    exe = prev
+                    digest = write_replay(out, &prev)
+                    if digest.n != 32:
+                        say(f"error: cannot write '{txt_str(out)}'\n")
+                        return 1
                     if t_on:
                         say("incremental: replayed static link (one object)\n")
-    if exe.n == 0:
+    if digest.n == 0:
         let l = new_linker()
         l.quiet = quiet
         l.syms = keep_syms
@@ -191,16 +264,16 @@ def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int) 
                     ends.push(l.blob.n)
                     plan.put_all(&cache_digest(&data))
                 start = i + 1
-        exe = link_exe(&mut l)
+        let exe = link_exe(&mut l)
         if exe.n == 0:
             if quiet:
                 return -1
             return 1
         if not eligible or not record_layout(&l, &ends, &mut plan):
             plan.clear()
-    if write_executable(out, &exe) != 0:
-        return 1
-    let digest = cache_digest(&exe)
+        if write_executable(out, &exe) != 0:
+            return 1
+        digest = cache_digest(&exe)
     if plan.n > 0:
         for k in 0..32:
             plan.b[32 + k] = digest.b[k]

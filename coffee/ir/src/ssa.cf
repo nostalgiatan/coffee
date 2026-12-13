@@ -74,10 +74,10 @@ def simplify_params(f: &mut Fun) -> void:
                 dead = dead + 1
             p = f.nx[p]
         if dead > 0:
-            drop_params(f, b)
+            drop_params(f, &inf, &inl, b)
 
 # Takes the forwarded parameters out of block `b` and their arguments off its edges.
-def drop_params(f: &mut Fun, b: int) -> void:
+def drop_params(f: &mut Fun, inf: &buf<int>, inl: &buf<int>, b: int) -> void:
     let n = f.npar[b]
     let keep: buf<int> = new_buf(int, n + 1)
     let p = f.pfirst[b]
@@ -88,20 +88,21 @@ def drop_params(f: &mut Fun, b: int) -> void:
             keep[k] = 1
         p = f.nx[p]
         k = k + 1
-    for e in 0..f.ne:
-        if f.eto[e] == b:
-            let m = f.eargn[e]
-            let start = f.np
-            let out = 0
-            for j in 0..m:
-                if j < n and keep[j] == 0:
-                    let x = f.pool[f.eargs[e] + j]
-                    f.uses[x] = f.uses[x] - 1
-                else:
-                    f.pool_put(f.pool[f.eargs[e] + j])
-                    out = out + 1
-            f.eargs[e] = start
-            f.eargn[e] = out
+    # The incoming index still has the original edge order.
+    for pos in inf[b]..inf[b + 1]:
+        let e = inl[pos]
+        let m = f.eargn[e]
+        let start = f.np
+        let out = 0
+        for j in 0..m:
+            if j < n and keep[j] == 0:
+                let x = f.pool[f.eargs[e] + j]
+                f.uses[x] = f.uses[x] - 1
+            else:
+                f.pool_put(f.pool[f.eargs[e] + j])
+                out = out + 1
+        f.eargs[e] = start
+        f.eargn[e] = out
     let first = -1
     let last = -1
     let q = f.pfirst[b]

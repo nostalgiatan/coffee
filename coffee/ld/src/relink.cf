@@ -53,18 +53,24 @@ def record_layout(l: &Linker, ends: &Col, plan: &mut Txt) -> bool:
         base = ends.b[i]
     return True
 
-def swap_text(obj: &mut Txt, exe: &mut Txt, src: int, dst: int, lo: int, hi: int) -> void:
+# Only the ELF header needs the wide little-endian readers. Keep the
+# rest of the previous file in its original byte representation.
+class ReplayImage:
+    b: buf<u8>
+    n: int
+
+def swap_text(obj: &mut Txt, exe: &mut ReplayImage, src: int, dst: int, lo: int, hi: int) -> void:
     for k in lo..hi:
         let old = exe.b[dst + k]
-        exe.b[dst + k] = obj.b[src + k]
-        obj.b[src + k] = old
+        exe.b[dst + k] = u8(obj.b[src + k])
+        obj.b[src + k] = int(old)
 
 # Parse just the changed input, using the same ELF reader as a full link.
 # Swap into private buffers, skipping every relocation field. Only offsets
 # in the old input's certified code interval can be touched. The caller
 # then checks the reconstructed *entire* old object, including all headers,
 # symbols, RELAs, relocation sites, data, padding and even discarded code.
-def replay_object(plan: &Txt, at: int, count: int, limit: int, obj: &mut Txt, exe: &mut Txt) -> bool:
+def replay_object(plan: &Txt, at: int, count: int, limit: int, dst_end: int, text_end: int, obj: &mut Txt, exe: &mut ReplayImage) -> bool:
     if obj.n < limit or obj.b[0] != 127 or rd16(obj, 60) != 10 + count * 2 or rd64(obj, 40) != obj.n - 64 * (10 + count * 2):
         return False
     let l = new_linker()
@@ -72,8 +78,6 @@ def replay_object(plan: &Txt, at: int, count: int, limit: int, obj: &mut Txt, ex
     l.add_file(obj, &txt_of("relink"))
     if l.errs != 0 or l.pools.n != 1 or l.sc_off.b[2] != limit:
         return False
-    let text_end = rd64(exe, 96)
-    let dst_end = 64 + 56 * rd16(exe, 56)
     let src_end = 64
     let r = 0
     for j in 0..count:
@@ -105,11 +109,17 @@ def replay_object(plan: &Txt, at: int, count: int, limit: int, obj: &mut Txt, ex
 
 # With changed == -1 the output is already current. Still validate the
 # complete record before the driver refreshes the build manifest.
-def replay_layout(plan: &Txt, start: int, n: int, changed: int, obj: &mut Txt, exe: &mut Txt) -> bool:
-    if changed < -1 or changed >= n or exe.n < 120 or rd16(exe, 18) != machine_of(ld_arch) or rd32(exe, 64) != 1 or rd32(exe, 68) != 5:
+def replay_layout(plan: &Txt, start: int, n: int, changed: int, obj: &mut Txt, exe: &mut ReplayImage) -> bool:
+    if changed < -1 or changed >= n or exe.n < 120 or exe.n > len(exe.b):
         return False
-    let prev = 64 + 56 * rd16(exe, 56)
-    let last = rd64(exe, 96)
+    let head = new_txt()
+    for i in 0..120:
+        head.put_byte(int(exe.b[i]))
+    if rd16(&head, 18) != machine_of(ld_arch) or rd32(&head, 64) != 1 or rd32(&head, 68) != 5:
+        return False
+    let first = 64 + 56 * rd16(&head, 56)
+    let prev = first
+    let last = rd64(&head, 96)
     if prev < 176 or last < prev or last > exe.n:
         return False
     let at = start
@@ -129,7 +139,7 @@ def replay_layout(plan: &Txt, start: int, n: int, changed: int, obj: &mut Txt, e
                     return False
                 prev = dst
         if i == changed:
-            if size != obj.n or not replay_object(plan, at, count, limit, obj, exe):
+            if size != obj.n or not replay_object(plan, at, count, limit, first, last, obj, exe):
                 return False
         at += 4 * count
     return at == plan.n

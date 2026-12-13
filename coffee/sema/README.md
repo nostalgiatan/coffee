@@ -22,6 +22,14 @@ E200, E201, E600), plus unused-variable warnings.
 
 Type errors are out of scope; that is the next stage.
 
+### Top-level duplicates
+
+After building the module scope, `Checker.top_duplicates` looks up each
+function, class, enum and global name once in tree order. The scope stays
+fixed, so identical spellings resolve to the same row. A temporary flag per
+scope row records earlier declarations. Imports and builtins do not set these
+flags. The reserved class name `Error` is checked separately.
+
 ### Class member names
 
 A class can declare both a field and a method named `ret` in either order.

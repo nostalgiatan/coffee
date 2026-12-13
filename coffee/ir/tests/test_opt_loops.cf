@@ -45,18 +45,14 @@ def main() -> int:
     if d.n != 0:
         say("invalid loop fixture\n")
         return 1
-    let rpo = new_buf(int, f.nb + 1)
-    let idom = new_buf(int, f.nb + 1)
-    let pc = new_buf(int, f.nb + 2)
-    let pl = new_buf(int, f.ne + 1)
     let inl = new_buf(int, f.nb + 1)
     let work = new_buf(int, f.nb + 1)
-    let np = dominators(&f, &mut rpo, &mut idom, &mut pc, &mut pl)
-    if np != f.nb:
+    let dom = dominators(&f)
+    if dom.np != f.nb or not dom.cyclic:
         return 1
     # Reuse the same marks. The inner loop must exclude the outer latch.
     for h in 1..f.nb:
-        let hit = mark_loop(h, &idom, &pc, &pl, &mut inl, &mut work)
+        let hit = mark_loop(h, &dom.idom, &dom.pc, &dom.pl, &mut inl, &mut work)
         if hit != (h == outer or h == inner):
             say(f"unexpected loop classification at {h}\n")
             return 1

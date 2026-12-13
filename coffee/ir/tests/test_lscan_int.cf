@@ -1,0 +1,62 @@
+# Fixed intervals isolate the register choices from block order and lowering.
+from gen import *
+
+# p and q start in slots 0 and 1. x prefers q by its operand. At position
+# 9 only slot 1 is allowed for the probe. Equal weights prevent eviction.
+def check(q_end: int, x_end: int, mask: int, coal: int, want: int, probe_want: int) -> int:
+    let rep = int(Rp.I64)
+    let f = new_fun("scan", rep)
+    let b = f.new_block()
+    f.set_block(b)
+    let p = f.param(b, rep, -1)
+    let q = f.param(b, rep, -1)
+    let x = f.raw(int(Op.Neg), rep, -1, q, -1, -1, 0)
+    let probe = f.raw(int(Op.Neg), rep, -1, x, -1, -1, 0)
+    let g = new_gen()
+    g.dv = new_buf(int, 4)
+    g.ra_lo = new_buf(int, 4)
+    g.ra_hi = new_buf(int, 4)
+    g.coal = new_buf(int, 4)
+    g.dn = new_buf(int, 4)
+    let order = new_buf(int, 4)
+    let allow = new_buf(int, 4)
+    let skip = new_buf(int, 4)
+    for d in 0..4:
+        g.dv[d] = d
+        order[d] = d
+        g.home[d] = -1
+        g.coal[d] = -1
+        g.ra_lo[d] = 1
+        allow[d] = 3
+    g.ra_hi[p] = 4
+    g.ra_hi[q] = q_end
+    g.ra_lo[x] = 5
+    g.ra_hi[x] = x_end
+    g.coal[x] = coal
+    allow[x] = mask
+    g.ra_lo[probe] = 9
+    g.ra_hi[probe] = 10
+    allow[probe] = 2
+    let regs = new_buf(int, 2)
+    regs[0] = 10
+    regs[1] = 8
+    let used = lscan_int(&mut g, &f, &order, 4, &regs, 2, &allow, &skip)
+    if g.home[p] != 10 or g.home[q] != 8 or g.home[x] != want or g.home[probe] != probe_want or used[0] != 1 or used[1] != 1:
+        say(f"FAIL ends={q_end},{x_end} mask={mask} coal={coal} got={g.home[x]},{g.home[probe]} want={want},{probe_want}\n")
+        return 1
+    return 0
+
+def main() -> int:
+    # An expired hint beats an earlier free slot, unless masked or coalesced with p.
+    let m = check(4, 9, 3, -1, 8, -1)
+    m += check(4, 9, 1, -1, 10, 8)
+    m += check(4, 9, 3, 0, 10, 8)
+    # Endpoints are inclusive. A busy hint forces fallback or a spill.
+    m += check(5, 9, 3, -1, 10, 8)
+    m += check(5, 9, 2, -1, -1, 8)
+    # Sharing q keeps the longer interval alive in either direction.
+    m += check(9, 8, 3, 1, 8, -1)
+    m += check(8, 9, 3, 1, 8, -1)
+    m += check(8, 8, 3, 1, 8, 8)
+    m += check(9, 8, 1, 1, 10, -1)
+    return m
