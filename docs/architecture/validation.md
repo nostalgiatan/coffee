@@ -4,9 +4,22 @@
 
 **先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
 
-## 集成版验收记录（2026-12-13）
+## 宽整数修复后的复验（2026-12-13）
 
-主仓库在 `dc27ead` 上集成。包测试使用 `target/join/accept/final` 中的 `tea`、`coffee2`、`cfjit` 和 `cfprof`。从仓库根目录设置 `W="$PWD/target/join/accept/final"`、`export PATH="$W:$PATH"`，在各包目录执行 `tea test --compiler "$W/coffee2" -j 2`。包目录为 `coffee/<包名>`，标准库为 `library/std`。
+独立检查发现，`704459c` 把超过有符号上限的正整数字面量统一读成了 `-1`。给 `u64` 赋值时，合法高位丢失，越过 2⁶⁴−1 的输入也能通过。[类型检查](../../coffee/types/src/typer.cf)现用无符号数累积，乘加前检查溢出，单独处理有符号最小值。各后端读取相同的 64 位值。
+
+| 检查 | 结果 |
+|---|---|
+| [宽整数和循环回边](../../coffee/driver/tests/test_wide_literals.cf) | x86-64 本机及三个实验目标各跑两档优化、每档 8 例。修复前 48 例失败，修复后 56 次运行和 8 次溢出拒绝全通过，无跳过。 |
+| [完整跨平台脚本](../../coffee/driver/tools/cross-gates.sh) | 本地退出 0。三个新目标的基础矩阵通过。AArch64 与 RV64、RVA22、RVA23 静态各 191 例，AArch64 与 RV64 沙盒各 191 例，共 1,146 例通过。 |
+| 自举 | 两份种子已刷新，重建报告 `seed is current`。x86-64 原生、AArch64 与 RV64 在 QEMU 下均逐字节复现，体积分别为 1,448,832、1,583,088、1,670,544 字节。 |
+| 定向回归 | 类型包 8 个文件，驱动缓存、增量语义、模块自举 3 个文件，语料检查 101 个入口均通过。差分种子 20261212 的 32 例、64 次原生执行、8 项诊断通过。 |
+
+本次更新后未重跑下表的全部包、Wine 或计时。x86-64 编译器 SHA-256 为 `b31f4f5262e1266d7c1a88812a017ec73b7ae437c3ab2670c7f9689102e6af4e`。
+
+## 集成版 704459c 验收记录（2026-12-13）
+
+主仓库在 `dc27ead` 上集成。复验时按[自举说明](../../coffee/driver/README.md#bootstrap-on-linux)将对应版本的工具构建到 `W`，设置 `export PATH="$W:$PATH"`，在各包目录执行 `tea test --compiler "$W/coffee2" -j 2`。包目录为 `coffee/<包名>`，标准库为 `library/std`。下文的 `target/join` 路径是当次测量使用的临时目录，未随源码保留。
 
 首轮计数取自 `target/join/accept/test-*.log` 各文件末行，文件名中的 `*` 对应下表包名。**共 230 项，沙箱内首轮通过 180 项，余下 50 项在沙箱外逐一重跑原二进制，全部退出 0。** 复跑未重新编译，不重复计入总数。
 
@@ -46,7 +59,7 @@
 
 | 编译器 | SHA-256 |
 |---|---|
-| 基线 `target/coffee-seed/coffee2` | `d8e9415fda01b10a2052e2b21326525c6a1c7f57e58a35efd3211fe374b7ecb7` |
+| 基线 `dc27ead` | `d8e9415fda01b10a2052e2b21326525c6a1c7f57e58a35efd3211fe374b7ecb7` |
 | 集成版 `target/join/accept/final/coffee2`（与刷新后 `refresh-check/gen1`、`gen2` 一致） | `25f044e32f27bb8725e069e5db1c416c6f81b42fc6ccb79672533456c76e1c95` |
 
 ```bash

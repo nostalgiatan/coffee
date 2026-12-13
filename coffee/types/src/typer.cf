@@ -70,8 +70,9 @@ def op_of(k: int) -> int:
         return int(Bop.Ge)
     return int(Bop.Other)
 
-# The value of integer literal token `tok`. `big` is set when it does not fit an `int`.
-def lit_digits(a: &Ast, tok: int) -> int:
+# Preserve all 64 bits. A negative bit pattern is valid for u64, including
+# all ones, so overflow must be reported independently of the return value.
+def read_digits(a: &Ast, tok: int, overflow: &mut bool) -> int:
     let s = a.toks.start[tok]
     let e = a.toks.end[tok]
     let base = 10
@@ -86,7 +87,8 @@ def lit_digits(a: &Ast, tok: int) -> int:
         elif p == 'o' or p == 'O':
             base = 8
             s = s + 2
-    let v = 0
+    let v = u64(0)
+    let limit = u64(0) - u64(1)
     for i in s..e:
         let b = a.byte_at(i)
         let d = -1
@@ -97,10 +99,16 @@ def lit_digits(a: &Ast, tok: int) -> int:
         elif b >= 'A' and b <= 'F':
             d = b - 'A' + 10
         if d >= 0 and d < base:
-            if v > (9223372036854775807 - d) // base:
-                return -1
-            v = v * base + d
-    return v
+            if v > (limit - u64(d)) // u64(base):
+                *overflow = True
+                return 0
+            v = v * u64(base) + u64(d)
+    return int(v)
+
+# Lowering only sees literals already checked by int_lit.
+def lit_digits(a: &Ast, tok: int) -> int:
+    let overflow = False
+    return read_digits(a, tok, &mut overflow)
 
 class Typer:
     rd: Reader
@@ -232,10 +240,17 @@ class Typer:
     def int_lit(mut self, t: &mut Tys, a: &Ast, n: int, want: int, neg: bool) -> int:
         let tok = a.tok[n]
         let v = 0
+        let overflow = False
         if a.kind[n] == int(Nk.Char):
             v = char_value(a, tok)
         else:
-            v = lit_digits(a, tok)
+            v = read_digits(a, tok, &mut overflow)
+        if overflow:
+            self.err(tok, int(Te.Mismatch), want, t.int_ty(8, True))
+            return 0
+        # The magnitude of INT64_MIN is one larger than INT64_MAX.
+        if neg and v == 0 - 9223372036854775807 - 1:
+            return t.int_ty(8, True)
         let big = v < 0
         if want >= 0:
             let k = t.kind[want]
@@ -248,7 +263,7 @@ class Typer:
             elif k == int(Ty.Object) and v == 0 and not neg:
                 return want
         if big:
-            # above the largest 64-bit unsigned number the type could hold: it would be -1
+            # A high-bit magnitude needs an unsigned 64-bit context.
             self.err(tok, int(Te.Mismatch), want, t.int_ty(8, True))
         return t.int_ty(8, True)
 

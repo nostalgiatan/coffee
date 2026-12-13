@@ -1,6 +1,8 @@
 # Coffee 编译器性能实测
 
-## 本轮集成版 · 2026-12-13
+## 集成版 704459c · 2026-12-13
+
+以下计时取自宽整数修复前。后续[修复验收](../architecture/validation.md)记录了更新后的编译器体积和测试范围。
 
 在 Linux x86-64（AMD Ryzen 9 8945HX）上，按[验收矩阵的四条性能路径](../architecture/validation.md#四条性能路径)测量。用下列 `coffee2` 编译同一份编译器源码副本，入口为 [main.cf](../../coffee/driver/src/main.cf)，固定搜索顺序、默认优化、静态链接和 `-j 1 --time`。每次计整个命令的墙钟时间，整程序构建只计一代自编译。
 
@@ -22,7 +24,7 @@
 
 ### 计时样本与阶段
 
-原始记录位于 `target/join/accept/timing/`。无改动用 Bash `EPOCHREALTIME` 在命令前后取差（`hot.samples`，非单调时钟）。其余使用 GNU time（`*.rss`，每行依次为秒和峰值 RSS 的 KiB 数，除以 1024 得 MiB）。
+下表保留了各轮原始样本。无改动用 Bash `EPOCHREALTIME` 在命令前后取差（非单调时钟）。其余使用 GNU time（秒和峰值 RSS 的 KiB 数，除以 1024 得 MiB）。
 
 | 轮次 | 整编 s / KiB | 空缓存 s / KiB | 修改 s / KiB | 还原 s / KiB | 无改动 7 次，按执行顺序（ms） |
 |---|---:|---:|---:|---:|---|

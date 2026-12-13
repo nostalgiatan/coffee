@@ -14,6 +14,7 @@ I="-I driver/src -I ir/src -I ld/src -I own/src -I types/src -I sema/src -I pars
 J="-I jit/src -I driver/src -I ir/src -I ld/src -I own/src -I types/src -I sema/src -I parser/src -I lexer/src"
 echo "== scalar targets under QEMU"
 "$W/coffee2" driver/tests/test_scalar_targets.cf $I -j 1 --verify --no-cc -o "$T/test_scalar_targets"
+"$W/coffee2" driver/tests/test_wide_literals.cf $I -j 1 --verify --no-cc -o "$T/test_wide_literals"
 (
   cd "$T"
   export PATH="$W:$PATH"
@@ -22,6 +23,7 @@ echo "== scalar targets under QEMU"
     command -v "$q" >/dev/null || { echo "missing required emulator: $q" >&2; exit 1; }
   done
   ./test_scalar_targets
+  ./test_wide_literals
 )
 
 bad=0

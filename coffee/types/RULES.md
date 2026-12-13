@@ -23,8 +23,10 @@ It fits everywhere to suppress cascading diagnostics. The built-in class
 2. Integers widen when no value is lost: same signedness and not narrower, or unsigned into a
    strictly wider signed.
 3. `float(4)` widens to `float(8)`. An integer never becomes a float, nor a float an integer.
-4. An integer *literal* (also `-lit`) fits any integer type that holds its value; a float
-   literal fits `float(4)` when finite and in range. A variable is never narrowed.
+4. An integer literal (including a leading minus) fits any integer type that holds its value.
+   The default `int` accepts −2⁶³ through 2⁶³−1. In a `u64` context all 64 bits of a
+   nonnegative literal are preserved. Magnitudes above 2⁶⁴−1 are rejected before lowering.
+   A float literal fits `float(4)` when finite and in range. A variable is never narrowed.
 5. `&mut T` is accepted as `&T`. A string literal is accepted as `&str`.
    Calls can also insert borrows as described below.
 6. An array or a shared or mutable reference to an array or typed buffer
