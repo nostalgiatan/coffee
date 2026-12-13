@@ -1,0 +1,163 @@
+# Each index starts a fresh Park-Miller stream. Hash decimal digits rather
+# than converting the seed to a machine integer.
+class Stream:
+    state: int
+
+    def below(self, bound: int) -> int:
+        self.state = self.state * 48271 % 2147483647
+        return self.state % bound
+
+def stream(seed: &str, index: int) -> Stream:
+    let key = f"{seed}:{index}"
+    let h = 1
+    for j in 0..len(key):
+        h = (h * 131 + int(key[j])) % 2147483646
+    return Stream { state: h + 1 }
+
+# Nodes 0..3 are x, i, start and a constant. Each new node joins
+# two adjacent subtrees, so all four operands occur exactly once.
+class Expr:
+    literal: int
+    lhs: buf<int>
+    rhs: buf<int>
+    op: buf<int>
+
+def expression(rng: &Stream) -> Expr:
+    let e = Expr { literal: 2 + rng.below(14), lhs: new_buf(int, 7), rhs: new_buf(int, 7), op: new_buf(int, 7) }
+    let roots = [0, 1, 2, 3]
+    for k in 0..3:
+        let pos = k + rng.below(4 - k)
+        let saved = roots[k]
+        roots[k] = roots[pos]
+        roots[pos] = saved
+    for node in 4..7:
+        let remaining = 8 - node
+        let at = rng.below(remaining - 1)
+        e.lhs[node] = roots[at]
+        e.rhs[node] = roots[at + 1]
+        e.op[node] = rng.below(3)
+        roots[at] = node
+        for j in at + 1..remaining - 1:
+            roots[j] = roots[j + 1]
+    return e
+
+def render(e: &Expr, node: int) -> str:
+    if node == 0:
+        return "x"
+    if node == 1:
+        return "i"
+    if node == 2:
+        return "start"
+    if node == 3:
+        return f"{e.literal}"
+    let a = render(e, e.lhs[node])
+    let b = render(e, e.rhs[node])
+    if e.op[node] == 0:
+        return f"({a} + {b})"
+    if e.op[node] == 1:
+        return f"({a} - {b})"
+    return f"({a} * {b})"
+
+# Interpret the nodes in construction order, independently of rendering.
+def evaluate(e: &Expr, x: int, i: int, start: int) -> int:
+    let v = [x, i, start, e.literal, 0, 0, 0]
+    for j in 4..7:
+        let a = v[e.lhs[j]]
+        let b = v[e.rhs[j]]
+        if e.op[j] == 0:
+            v[j] = a + b
+        elif e.op[j] == 1:
+            v[j] = a - b
+        else:
+            v[j] = a * b
+    return v[6]
+
+class Program:
+    period: int
+    shift: int
+    cut: int
+    left: Expr
+    right: Expr
+
+# Advance a cyclic cursor and reduce the magnitude with positive division.
+# The tested code uses two remainder operations instead.
+def reference(p: &Program, start: int, count: int) -> int:
+    let phase = p.shift
+    let x = start
+    let total = start
+    for i in 0..count:
+        let value = 0
+        if phase < p.cut:
+            value = evaluate(&p.left, x, i, start)
+        else:
+            value = evaluate(&p.right, x, i, start)
+        phase += 1
+        if phase == p.period:
+            phase = 0
+        let magnitude = value
+        if value < 0:
+            magnitude = 0 - value
+        x = magnitude - (magnitude // 1009) * 1009
+        if value < 0:
+            x = 0 - x
+        total += (i + 1) * x
+    return total
+
+class Sample:
+    source: str
+    expected: str
+
+def generate(seed: &str, index: int) -> Sample:
+    let rng = stream(seed, index)
+    let period = 2 + rng.below(5)
+    let shift = rng.below(period)
+    let cut = 1 + rng.below(period - 1)
+    let left = expression(&rng)
+    let right = expression(&rng)
+    let p = Program { period: period, shift: shift, cut: cut, left: left, right: right }
+    let counts = [0, 1, period, 7 + rng.below(6)]
+    let calls = ""
+    let expected = ""
+    for j in 0..4:
+        let start = rng.below(61) - 30
+        let n = counts[j]
+        let result = reference(&p, start, n)
+        if j > 0:
+            calls = calls + " "
+            expected = expected + " "
+        calls = calls + "{" + f"compute({start}, {n})" + "}"
+        expected = expected + f"{result}"
+    let source = "use write in libc of c\n\n"
+    let transfer = index % 4 >= 2
+    if transfer:
+        source = source + "def accumulate(mut total: int, value: int, index: int) -> void:\n    total += value * (index + 1)\n\n"
+    source = source + "def compute(start: int, count: int) -> int:\n    let x = start\n    let total = start\n"
+    if index % 2 == 0:
+        source = source + "    for i in 0..count:\n"
+    else:
+        source = source + "    let i = 0\n    while i < count:\n"
+    let a = render(&p.left, 6)
+    let b = render(&p.right, 6)
+    source = source + f"        if (i + {shift}) % {period} < {cut}:\n            x = {a} % 1009\n        else:\n            x = {b} % 1009\n"
+    if transfer:
+        source = source + "        accumulate(mut total, x, i)\n"
+    else:
+        source = source + "        total = total + x * (i + 1)\n"
+    if index % 2 == 1:
+        source = source + "        i = i + 1\n"
+    let formatted = "f\"" + calls + "\\n\""
+    if transfer:
+        source = source + "    return take total\n\ndef main() -> int:\n    let result = " + formatted + "\n    let output = take result\n"
+    else:
+        source = source + "    return total\n\ndef main() -> int:\n    let output = " + formatted + "\n"
+    source = source + "    write(1, output as object, len(output))\n    return 0\n"
+    return Sample { source: source, expected: expected + "\n" }
+
+def invalid(code: int) -> str:
+    if code == 200:
+        return "def main() -> int:\n    return missing_value\n"
+    if code == 300:
+        return "def main() -> int:\n    let x = 7\n    let y = take x\n    return x + y\n"
+    if code == 400:
+        return "def escape(x: int) -> mut int:\n    return mut x\n\ndef main() -> int:\n    let p = escape(3)\n    return *p\n"
+    return "def pair(mut x: int, mut y: int) -> void:\n    x += y\n\ndef main() -> int:\n    let x = 5\n    let r = mut x\n    let s = r\n    pair(r, s)\n    return x\n"
