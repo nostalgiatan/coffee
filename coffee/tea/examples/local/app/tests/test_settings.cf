@@ -1,0 +1,20 @@
+from settings import load_settings
+from std.fs import write_file
+from std import eprintln
+
+def main() -> int:
+    try:
+        write_file("app.conf", " # note\r\nurl = https://example.invalid/?a=b\nport = 80\nport=9000")
+        let settings = load_settings("app.conf")
+        if settings.length() != 2 or settings.get("port") != "9000":
+            return 1
+        if settings.get("url") != "https://example.invalid/?a=b" or settings.get_or("host", "local") != "local":
+            return 2
+        write_file("bad.conf", "# line one\nbad")
+        let bad = load_settings("bad.conf")
+        return 3
+    except Error as err:
+        if err.code == 20 and err.note == "bad.conf:2: expected key=value":
+            return 0
+        eprintln(clone err.note)
+        return 4

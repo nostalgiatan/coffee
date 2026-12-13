@@ -10,6 +10,7 @@ tea <command> [options]
 
 | 命令 | 作用 |
 |---|---|
+| `deps [--test]` | 校验本地项目依赖，按搜索顺序列出包名与源目录。 |
 | `test` | 运行当前目录 `tests/` 里的测试。 |
 | `build` | 编译 `coffee.toml` 的入口,得到 `target/build/<包名>`。 |
 | `run` | 先 `build`,再运行程序;`--` 后面的词交给程序。 |
@@ -33,11 +34,11 @@ tea test [-I dir]... [--compiler path] [-j N] [file.cf]...
 ## tea build 和 tea run
 
 ```
-tea build [-O0..-O3] [-I dir]... [--compiler path] [--whole] [--debug]
-tea run   [-O0..-O3] [-I dir]... [--compiler path] [--whole] [--debug] [-- 程序参数...]
+tea build [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug]
+tea run   [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug] [-- 程序参数...]
 ```
 
-编译 `[build] main`(默认 `src/main.cf`),模块搜索目录是 `[build] include` 加上 `-I`,输出放在 `target/build/<[package] name>`。`run` 返回程序的退出码;编译失败时 `build` 和 `run` 返回 1。
+编译 `[build] main`（默认 `src/main.cf`）。`-j N` 将正整数并发数传给编译器。`run` 返回程序退出码，编译失败返回 1。Tea 每次都将有序搜索路径交给 driver，由 driver 校验原生缓存。带内容清单的 driver 会核对编译器、工作目录、完整参数、源码、搜索中缺失的候选和产物。调整 `-I` 顺序或 `-j` 可能触发重建。
 
 默认增量构建，按源文件缓存对象。加 `--whole` 关闭增量构建，一次编译整个程序。未指定包名时使用 `a.out`。
 
@@ -64,7 +65,22 @@ include = ["kit"]
 
 `[build] include` 同时用于构建和测试;`[test] include` 只加给测试。列表可以写成一行或分成多行,注释以 `#` 开头。`coffee2` 不读 toml,只认命令行参数,`tea` 拼好 `-I` 再交给它。
 
-两段都没有列表时,`tea` 读旧的 `tea.toml` 里的 `[test] include` 并提示迁移。
+
+## 本地依赖与 tea deps
+
+```toml
+[dependencies]
+settings = "../settings"
+
+[test-dependencies]
+kit = "../dev's kit"
+```
+
+`tea deps` 按声明顺序深度优先输出 `包名 -> 目录/src`，先列父包，共享包只列一次。加 `--test` 还会追加根项目测试依赖及其普通依赖。依赖只导出 `src`，其 include 和测试依赖保持私有。测试父进程解析一次，将结果传给各测试进程。参见[三包示例](../../coffee/tea/examples/local/app/coffee.toml)。
+
+- 键由 ASCII 字母、数字、下划线和连字符组成，须匹配被引用项目的 `[package] name`。每项用一行非空双引号字符串，可用绝对路径或相对**声明该项的目录**的路径。支持空格、单引号和井号，路径限可打印 ASCII，不支持反斜杠或内嵌双引号。根包输出名须为单个文件名，不含单引号，不能是点或双点。
+- 搜索参数依次为命令行 `-I`、根 build include、测试时的根 test include、解析出的依赖目录。普通导入优先查导入文件所在目录。包名不隔离模块，`std.*` 遵循 driver 的 `std/src` 布局。
+- 重复键或依赖段、同名异址、循环、超过 64 条边、缺少清单或源码目录均返回 1。仅支持本地项目，不下载包。
 
 ## 测试结果
 
@@ -103,6 +119,8 @@ tea prof [file.cf] [-I dir]... [-O0|-O1] [--jit] [--hz N] [--top N] [--folded �
 tea jit [file.cf] [-I dir]... [--compiler path] [--jit path] [--target name] [--runner cmd] [--no-run] [-- 程序参数...]
 ```
 
-省略文件时用 `[build] main`。模块放在 `target/jit/<主文件名>.cir`。模块缺失、编译器更新、入口目录或 include 目录有更新的 `.cf` 时重新生成。`--no-run` 只准备模块。
+省略文件时用 `[build] main`。模块放在 `target/jit/<主文件名>.cir`。`--no-run` 只准备模块。
 
-`--jit path` 指定 `cfjit`，默认从 `PATH` 查找。`--target name` 传给编译器和 JIT，跨架构时需提供目标版 `cfjit`，用 `--runner cmd` 指定模拟器。模块路径不含目标名，切换目标时需确保重新生成模块。`cfjit --cache` 在模块旁缓存 `.cim`，按模块内容和运行模式复用。返回程序退出码，前端失败时返回 1。
+`--emit-cir` 不走原生链接清单。Tea 用旁边的 `.cir.inputs` 校验工作目录、完整编译命令（含入口、有序搜索路径和目标）、编译器内容、入口、入口目录与搜索目录及默认 `library/std/src` 下的 `.cf`、`.cfc` 路径与内容，以及 CIR 内容。保留时间戳的修改、新增覆盖和删除都会触发重建。扫描失败时禁用复用，未引用文件变化也可能重建。同一输出目录按单写者使用。
+
+`--jit path` 指定 `cfjit`，默认从 `PATH` 查找。`--target name` 传给编译器和 JIT，切换目标自动重建。跨架构时需提供目标版 `cfjit`，用 `--runner cmd` 指定单个模拟器可执行文件。`cfjit --cache` 在模块旁缓存 `.cim`，按模块内容和运行模式复用。返回程序退出码，前端失败时返回 1。

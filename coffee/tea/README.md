@@ -7,8 +7,9 @@ changing directories. Some tests invoke the tools by name.
 
 ```bash
 W="$PWD/target/coffee-seed"
-export TMPDIR="$W" TMP="$W" TEMP="$W" PATH="$W:$PATH"
-(cd coffee/tea && tea test --compiler "$W/coffee2" -j 1)
+mkdir -p "$PWD/target/tea-work"
+export TMPDIR="$PWD/target/tea-work" TMP="$PWD/target/tea-work" TEMP="$PWD/target/tea-work" PATH="$W:$PATH"
+(cd coffee/tea && tea build --whole --debug && PATH="$PWD/target/debug:$PATH" target/debug/tea test --compiler "$W/coffee2" -j 1)
 (cd coffee/lexer && tea run --debug --whole)
 ```
 
@@ -18,12 +19,11 @@ export TMPDIR="$W" TMP="$W" TEMP="$W" PATH="$W:$PATH"
 (default `src/main.cf`) and the output name is `[package] name` (default `a.out`).
 Use `[build] include` for module directories shared by builds and tests, and
 `[test] include` for extra test paths. These lists are passed as `-I` arguments.
-If neither list exists, tea checks `[test] include` in the older `tea.toml` and
-prints a migration notice when it uses that list.
 
 | Command | What it runs |
 | --- | --- |
-| [`tea build`](src/cmd_build.cf) | Incremental compilation to `target/build/<name>` with objects in `target/obj`. `--whole` compiles the whole program together. `--debug` selects `target/debug`, `-g` and, unless overridden, `-O0`. |
+| [`tea deps [--test]`](src/deps.cf) | Validate and list local package source directories in search order. |
+| [`tea build`](src/cmd_build.cf) | Use `-j N` with `build` or `run` to set the compiler worker count. Incremental compilation to `target/build/<name>` with objects in `target/obj`. `--whole` compiles the whole program together. `--debug` selects `target/debug`, `-g` and, unless overridden, `-O0`. |
 | `tea run` | Builds and runs the entry. Use `--` before program arguments. |
 | [`tea jit`](src/cmd_jit.cf) | Writes `.cir` under `target/jit` and runs `cfjit --cache`. Use `--no-run` to stop after producing IR. |
 | [`tea prof`](src/cmd_prof.cf) | Builds with debug information under `target/prof` and runs `cfprof`. `--jit` profiles generated code. |
@@ -48,3 +48,71 @@ Each compiled test runs under `timeout 600` in `target/test/<stem>/` with
 `status`. Check those logs for the full failure output. `target/test/list` records
 the selection. Exit status is 0 for success, 1 for failed or missing tests and
 2 for invalid arguments.
+
+## Local projects
+
+Use a directory containing `coffee.toml` and `src/` for each dependency.
+For example, the following application uses a sibling package for settings
+and a separate library for its tests.
+
+```toml
+[package]
+name = "app"
+
+[dependencies]
+settings = "../settings"
+
+[test-dependencies]
+fixtures = "../test helpers"
+```
+
+Each key must match the referenced project's `[package] name`. Use ASCII
+letters, digits, underscores and hyphens for keys. Write each path as a single
+nonempty double-quoted string on one line. Paths support printable ASCII,
+including spaces, apostrophes and `#`, without backslashes or embedded double
+quotes. A comment may follow the closing quote. Relative paths start at the
+manifest that declares them. Absolute local paths also work.
+
+- `tea deps` prints one `name -> directory/src` per resolved package. Add
+  `--test` to include the root's test dependencies. An empty list prints
+  nothing. These commands do not invoke the compiler.
+- `build`, `run`, `jit`, `prof` and `test` use the same resolver. Tea visits
+  packages depth first in declaration order, listing each before its children.
+  Tests append the root's test dependencies and their regular dependencies.
+  A library's own test dependencies and include lists stay private.
+- The compiler receives command-line `-I` directories first, then root build
+  includes, root test includes for tests, then the resolved directories.
+  Ordinary imports still check beside the importing file first. Import the
+  module's name, for example `from settings import load_settings` for
+  `src/settings.cf`. Package keys do not introduce namespaces. Use distinct
+  module names to avoid shadowing. For `std.*`, point `std` at the repository's
+  `library/std` package to preserve the compiler's `std/src` layout.
+- Shared directories reached by multiple paths or symlinks appear once.
+  A repeated key in one section, conflicting directories for one package
+  name, a cycle, a missing manifest or source directory, or a dependency
+  deeper than 64 edges fails resolution with exit status 1. Tea never fetches
+  packages or selects versions. The project reader supports a TOML subset.
+- JIT verifies the command, working directory, compiler, source and CIR
+  contents using `target/jit/<stem>.cir.inputs`. It scans source trees
+  conservatively, including the default standard library. A failed scan
+  disables reuse. See the [JIT reference](../../docs/reference/tea.md#tea-jit).
+
+### Run the example
+
+The [app](examples/local/app/coffee.toml) imports the local
+[settings library](examples/local/settings/src/settings.cf), which declares
+the in-tree standard library. Run these commands from `coffee/tea` with
+the rebuilt Tea and the matching compiler on `PATH`.
+
+```sh
+export PATH="$PWD/target/debug:$PATH"
+cd examples/local/app
+tea deps
+tea run --debug -j 1
+tea test -j 1
+tea jit
+```
+
+The app prints `coffee:4096` using the last port in [app.conf](examples/local/app/app.conf).
+The [integration test](tests/test_deps.cf) also constructs a diamond graph,
+checks test isolation, switches a transitive dependency and exercises errors.

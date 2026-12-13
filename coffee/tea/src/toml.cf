@@ -24,23 +24,26 @@ def toml_value(t: &Txt, section: &str, key: &str) -> Txt:
                 v = v + 1
                 let out = new_txt()
                 let end = i
-                # a list that is not closed on this line goes on to the next lines
-                let open = False
-                for q in v..i:
-                    if t.b[q] == '[':
-                        open = True
-                    if t.b[q] == ']':
-                        open = False
-                while open and end < t.n:
-                    end = end + 1
-                    while end < t.n and t.b[end] != 10:
-                        end = end + 1
-                    open = True
-                    for q in v..end:
-                        if t.b[q] == ']':
-                            open = False
-                for q in v..end:
-                    out.put_byte(t.b[q])
+                # Only a leading [ opens a list. Ignore brackets inside
+                # strings and comments, scanning each continuation once.
+                let q = v
+                while q < i and (t.b[q] == 32 or t.b[q] == 9):
+                    q += 1
+                if q < i and t.b[q] == '[':
+                    let inside = False
+                    while q < t.n:
+                        if t.b[q] == '"':
+                            inside = not inside
+                        elif not inside and t.b[q] == '#':
+                            while q < t.n and t.b[q] != 10:
+                                q += 1
+                            continue
+                        elif not inside and t.b[q] == ']':
+                            end = q + 1
+                            break
+                        q += 1
+                for k in v..end:
+                    out.put_byte(t.b[k])
                 return out
             s = i + 1
     let none = new_txt()

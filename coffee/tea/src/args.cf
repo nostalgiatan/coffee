@@ -33,3 +33,41 @@ def read_args() -> Args:
         else:
             a.text.put_byte(raw.b[i])
     return a
+
+# Positive job counts fit the integer accepted by xargs.
+def parse_int(w: &Txt) -> int:
+    let v = 0
+    for i in 0..w.n:
+        if w.b[i] < 48 or w.b[i] > 57:
+            return 0 - 1
+        if v > 214748364 or (v == 214748364 and w.b[i] > 55):
+            return -1
+        v = v * 10 + w.b[i] - 48
+    return v
+
+# `w` with each `'` written as `'\''`, to sit between single quotes in a shell command.
+def quote_into(out: &mut Txt, w: &Txt) -> void:
+    for i in 0..w.n:
+        if w.b[i] == '\'':
+            out.put("'\\''")
+        else:
+            out.put_byte(w.b[i])
+
+# Preserve the bytes of program arguments after --. The driver's txt_str
+# is for printable diagnostics and would turn each non-ASCII byte into '?'.
+def command_text(t: &Txt) -> str:
+    let s = str_alloc(t.n)
+    for i in 0..t.n:
+        str_put(s, i, t.b[i])
+    return s
+
+def printable(w: &Txt) -> bool:
+    for i in 0..w.n:
+        if w.b[i] < 32 or w.b[i] > 126:
+            return False
+    return True
+
+def quoted(out: &mut Txt, w: &Txt) -> void:
+    out.put("'")
+    quote_into(out, w)
+    out.put("'")

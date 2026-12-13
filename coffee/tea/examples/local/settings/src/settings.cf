@@ -1,0 +1,22 @@
+from std.fs import read_lines
+from std.maps import StrMap
+from std.strings import trim, starts_with, find, str_slice
+
+# Simple key=value lines. The last assignment wins.
+def load_settings(path: &str) -> StrMap raises Error:
+    let lines = read_lines(path)?
+    let settings = StrMap.new()
+    for i in 0..lines.length():
+        let raw = lines.get(i)
+        let line = trim(&raw)
+        if len(line) == 0 or starts_with(&line, "#"):
+            continue
+        let eq = find(&line, "=")
+        if eq <= 0:
+            raise Error(20, f"{path}:{i + 1}: expected key=value")
+        let left = str_slice(&line, 0, eq)
+        let right = str_slice(&line, eq + 1, len(line))
+        let key = trim(&left)
+        let value = trim(&right)
+        settings.put(&key, &value)
+    return settings

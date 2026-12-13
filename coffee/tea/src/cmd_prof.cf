@@ -30,7 +30,7 @@ def parse_prof(a: &Args) -> Prof:
         elif w.is("-I") and i + 1 < a.n:
             let d = a.get(i + 1)
             p.inc.put(" -I '")
-            p.inc.put_all(&d)
+            quote_into(&mut p.inc, &d)
             p.inc.put("'")
             i = i + 1
         elif w.is("--compiler") and i + 1 < a.n:
@@ -68,34 +68,36 @@ def run_prof(a: &Args) -> int:
     if p.bad > 0:
         return 2
     let pr = load_project(False)
+    if pr.bad:
+        return 1
     if p.file.n == 0:
         p.file = clone pr.main
     let stem = stem_of(&p.file)
     let base = txt_of("target/prof/")
     base.put_all(&stem)
     let inc = copy_txt(&p.inc)
-    inc.put_all(&pr.build_inc)
+    add_inc_line(&mut inc, &pr.inc)
     system("mkdir -p target/prof")
     let c = txt_of("'")
-    c.put_all(&p.compiler)
+    quote_into(&mut c, &p.compiler)
     c.put("' '")
-    c.put_all(&p.file)
+    quote_into(&mut c, &p.file)
     c.put("'")
     c.put_all(&inc)
     c.put_byte(32)
     c.put_all(&p.opt)
-    c.put(" -g")
+    c.put(" -g -j 1")
     let lines = copy_txt(&base)
     if p.use_jit:
         c.put(" --emit-cir -o '")
-        c.put_all(&base)
+        quote_into(&mut c, &base)
         c.put(".cir'")
         lines.put(".cir.lines")
     else:
         c.put(" --static --lines '")
-        c.put_all(&base)
+        quote_into(&mut c, &base)
         c.put(".lines' -o '")
-        c.put_all(&base)
+        quote_into(&mut c, &base)
         c.put("'")
         lines.put(".lines")
     if system(txt_str(&c)) != 0:
@@ -104,37 +106,37 @@ def run_prof(a: &Args) -> int:
         return 1
     if p.use_jit:
         let l = txt_of("'")
-        l.put_all(&p.jit)
+        quote_into(&mut l, &p.jit)
         l.put("' '")
-        l.put_all(&base)
+        quote_into(&mut l, &base)
         l.put(".cir' --lines --no-run")
         if system(txt_str(&l)) != 0:
             say("tea: cfjit failed\n")
             return 1
     let r = txt_of("'")
-    r.put_all(&p.prof)
+    quote_into(&mut r, &p.prof)
     r.put("' --lines '")
-    r.put_all(&lines)
+    quote_into(&mut r, &lines)
     r.put("'")
     if p.hz.n > 0:
         r.put(" --hz ")
-        r.put_all(&p.hz)
+        quoted(&mut r, &p.hz)
     if p.top.n > 0:
         r.put(" --top ")
-        r.put_all(&p.top)
+        quoted(&mut r, &p.top)
     if p.folded.n > 0:
         r.put(" --folded '")
-        r.put_all(&p.folded)
+        quote_into(&mut r, &p.folded)
         r.put("'")
     r.put(" -- '")
     if p.use_jit:
-        r.put_all(&p.jit)
+        quote_into(&mut r, &p.jit)
         r.put("' '")
-        r.put_all(&base)
+        quote_into(&mut r, &base)
         r.put(".cir' --cache --perf-map")
     else:
         r.put("./")
-        r.put_all(&base)
+        quote_into(&mut r, &base)
         r.put_byte(39)
     let rest = False
     for i in 2..a.n:
@@ -146,5 +148,5 @@ def run_prof(a: &Args) -> int:
         elif w.is("--"):
             rest = True
     fflush(0)
-    let st = system(txt_str(&r))
+    let st = system(command_text(&r))
     return (st >> 8) & 255

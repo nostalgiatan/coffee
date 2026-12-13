@@ -1,0 +1,115 @@
+from strings import bytes_equal
+from mem import StrBuf
+
+# FNV-1a, bounded to 32 bits after each byte.
+def str_hash(key: &str) -> int:
+    let hash = 2166136261
+    for i in 0..len(key):
+        hash = ((hash ^ int(key[i])) * 16777619) & 4294967295
+    return hash
+
+# Open addressing with linear probing. A removed slot cannot terminate a
+# search, since it may have displaced another key on the same probe chain.
+class StrMap:
+    names: buf<str>
+    values: buf<str>
+    state: buf<u8>
+    size: int
+    used: int
+
+    def new() -> StrMap:
+        StrMap(names=new_buf(str, 8), values=new_buf(str, 8), state=new_buf(u8, 8), size=0, used=0)
+
+    def length(self) -> int:
+        return self.size
+
+    def slot(self, key: &str) -> int:
+        let cap = len(self.state)
+        let i = str_hash(key) % cap
+        let removed = -1
+        while self.state[i] != 0:
+            if self.state[i] == 1:
+                if bytes_equal(&self.names[i], key):
+                    return i
+            elif removed < 0:
+                removed = i
+            i = (i + 1) % cap
+        if removed >= 0:
+            return removed
+        return i
+
+    def contains(self, key: &str) -> bool:
+        let i = self.slot(key)
+        return self.state[i] == 1
+
+    def get_or(self, key: &str, fallback: &str) -> str:
+        let i = self.slot(key)
+        if self.state[i] == 1:
+            return clone self.values[i]
+        return clone *fallback
+
+    def get(self, key: &str) -> str:
+        return self.get_or(key, "")
+
+    def rehash(mut self) -> void:
+        let cap = len(self.state)
+        if self.size * 2 >= cap:
+            cap *= 2
+        let names = new_buf(str, cap)
+        let values = new_buf(str, cap)
+        let state = new_buf(u8, cap)
+        for i in 0..len(self.state):
+            if self.state[i] == 1:
+                let j = str_hash(&self.names[i]) % cap
+                while state[j] != 0:
+                    j = (j + 1) % cap
+                names[j] = clone self.names[i]
+                values[j] = clone self.values[i]
+                state[j] = 1
+        self.names = names
+        self.values = values
+        self.state = state
+        self.used = self.size
+
+    # Return True for insertion, False for replacement. Keep at least a
+    # quarter of the slots empty, even under repeated insert/remove cycles.
+    def put(mut self, key: &str, value: &str) -> bool:
+        let i = self.slot(key)
+        if self.state[i] == 1:
+            self.values[i] = clone *value
+            return False
+        let cap = len(self.state)
+        if self.used * 4 >= cap * 3:
+            self.rehash()
+            i = self.slot(key)
+        if self.state[i] == 0:
+            self.used += 1
+        self.state[i] = 1
+        self.names[i] = clone *key
+        self.values[i] = clone *value
+        self.size += 1
+        return True
+
+    def remove(mut self, key: &str) -> bool:
+        let i = self.slot(key)
+        if self.state[i] != 1:
+            return False
+        self.state[i] = 2
+        self.names[i] = ""
+        self.values[i] = ""
+        self.size -= 1
+        return True
+
+    def keys(self) -> StrBuf:
+        let result = StrBuf.new()
+        for i in 0..len(self.state):
+            if self.state[i] == 1:
+                result.push(clone self.names[i])
+        return result
+
+    def clear(mut self) -> void:
+        self.names = new_buf(str, 8)
+        self.values = new_buf(str, 8)
+        self.state = new_buf(u8, 8)
+        self.size = 0
+        self.used = 0

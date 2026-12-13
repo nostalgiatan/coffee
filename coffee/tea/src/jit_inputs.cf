@@ -1,0 +1,103 @@
+# --emit-cir does not participate in the driver's native build manifest.
+# Check a conservative superset of its search candidates, including newly
+# added overrides. A failed scan disables reuse, never compilation.
+from libc import open, read, close, access, system of c
+
+class JitDigest:
+    a: int
+    b: int
+
+    def add(mut self, c: int) -> void:
+        self.a = wrapping_mul(self.a ^ c, 1099511628211)
+        self.b = wrapping_mul(self.b ^ (c + 977), 6364136223846793005)
+
+    def text(mut self, t: &Txt) -> void:
+        for i in 0..t.n:
+            self.add(t.b[i])
+        self.add(256)
+
+    def file(mut self, path: &Txt) -> bool:
+        let fd = open(command_text(path), 0, 0 as object)
+        if fd < 0:
+            return False
+        self.text(path)
+        let chunk = new_buf(u8, 16384)
+        let got = read(fd, buf_ptr(chunk), len(chunk))
+        while got > 0:
+            for i in 0..got:
+                self.add(int(chunk[i]))
+            got = read(fd, buf_ptr(chunk), len(chunk))
+        close(fd)
+        self.add(257)
+        return got == 0
+
+    def result(self) -> Txt:
+        let result = f"{self.a} {self.b}\n"
+        return txt_of(&result)
+
+def jit_digest() -> JitDigest:
+    return JitDigest(a=1469598103934665603, b=7046029254386353131)
+
+def find_root(cmd: &mut Txt, dir: &Txt) -> void:
+    cmd.put(" '")
+    if dir.n > 0 and (dir.b[0] == '-' or dir.is("!") or dir.is("(")):
+        cmd.put("./")
+    quote_into(cmd, dir)
+    cmd.put("'")
+
+def jit_inputs(compiler: &Txt, file: &Txt, dirs: &Txt, cmd: &Txt, cir: &Txt) -> Txt:
+    let h = jit_digest()
+    let cwd = pwd_of()
+    if cwd.n == 0:
+        return new_txt()
+    h.text(&cwd)
+    h.text(cmd)
+    let scan = copy_txt(cir)
+    scan.put(".scan")
+    let find = txt_of("command -v ")
+    quoted(&mut find, compiler)
+    find.put(" > ")
+    quoted(&mut find, &scan)
+    find.put(" && find -L")
+    find_root(&mut find, &dir_part(file))
+    let start = 0
+    for i in 0..dirs.n:
+        if dirs.b[i] == 10:
+            if i > start:
+                find_root(&mut find, &cut(dirs, start, i))
+            start = i + 1
+    if access("library/std/src", 0) == 0:
+        find_root(&mut find, &txt_of("library/std/src"))
+    # An empty path disables reuse for special files without opening a FIFO.
+    find.put(" \\( -name '*.cf' -o -name '*.cfc' \\) \\( -type f -print0 -o -printf '\\0' \\) >> ")
+    quoted(&mut find, &scan)
+    find.put(" 2>/dev/null")
+    let ok = system(command_text(&find)) == 0
+    let paths = read_file(&scan)
+    remove_file(&scan)
+    if not ok or paths.n <= 0:
+        return new_txt()
+    # command -v emits one line. find emits NUL-terminated paths.
+    start = 0
+    let entry = False
+    for i in 0..paths.n:
+        if (start == 0 and paths.b[i] == 10) or paths.b[i] == 0:
+            let path = cut(&paths, start, i)
+            if start == 0 and access(command_text(&path), 1) != 0:
+                return new_txt()
+            if not h.file(&path):
+                return new_txt()
+            start = i + 1
+            if path.same(file):
+                entry = True
+    if start != paths.n or (not entry and not h.file(file)):
+        return new_txt()
+    return h.result()
+
+def jit_record(inputs: &Txt, cir: &Txt) -> Txt:
+    let h = jit_digest()
+    if inputs.n == 0 or not h.file(cir):
+        return new_txt()
+    let record = copy_txt(inputs)
+    record.put_all(&h.result())
+    return record

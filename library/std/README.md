@@ -143,3 +143,40 @@ def main() -> int:
 ```sh
 tea test -j 1 -I src tests/test_file.cf tests/test_io.cf tests/test_json*.cf
 ```
+
+## 按行读取与字符串映射
+
+`from std.strings import split_lines` 可将 `&str` 拆成独立的 `StrBuf`。
+`from std.fs import read_lines` 提供 `read_lines(path: &str) -> StrBuf raises Error`，
+先用 `read_file` 读取整个文件，保留原始打开、读取或关闭错误，再按同一规则拆分。
+
+- LF 和 CRLF 结束一行，单独的 CR 属于内容。保留行内空白、空行和 NUL。
+- 空输入得到 0 行，`"\n"` 得到 1 个空行，`"a\n\n"` 得到 `"a"` 和 `""`。
+  末行可以没有换行符。内存需同时容纳原文和拆出的行。
+
+`from std.maps import StrMap` 提供按字节比较的字符串哈希表。
+键和值均允许空串、中文及内嵌 NUL。写入时复制键和值，读取时返回独立字符串。
+下例可放在函数体内。
+
+```coffee
+let options = StrMap.new()
+options.put("port", "8080")
+let previous = options.get("port")
+let inserted = options.put("port", "4096")
+let host = options.get_or("host", "localhost")
+```
+
+此时 `previous` 为 `"8080"`，`inserted` 为 `False`，`host` 为 `"localhost"`。
+
+| 方法 | 行为 |
+| --- | --- |
+| `StrMap.new()`、`length()`、`clear()` | 创建空表、返回有效键数、清空并释放旧表。 |
+| `put(key: &str, value: &str) -> bool` | 插入新键返回 True，覆盖已有值返回 False。 |
+| `contains(key: &str) -> bool`、`remove(key: &str) -> bool` | 检查键是否存在，或删除键并返回删除前是否存在。 |
+| `get(key: &str) -> str`、`get_or(key: &str, fallback: &str) -> str` | 缺键时分别返回空串或指定默认值。已存空串不会触发默认值。 |
+| `keys() -> StrBuf` | 返回独立键列表，遍历顺序未指定。 |
+
+实现使用 32 位 FNV-1a 和线性探测，冲突集中时查找可能退化为线性扫描。
+请通过方法操作，勿改写内部字段。见[配置读取示例](../../coffee/tea/examples/local/settings/src/settings.cf)
+与[本地项目运行说明](../../coffee/tea/README.md#run-the-example)。
+在 `library/std` 运行 `tea test -j 1 tests/test_maps.cf tests/test_lines.cf` 可验收新增接口。
