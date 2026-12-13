@@ -75,11 +75,16 @@ def sys_read_into(fd: int, dst: mut buf<u8>, start: int) -> int:
         count = 1048576
     return read(fd, mut dst[start], count)
 
-def sys_open(path: &str, flags: int) -> int:
-    # Never pass a truncated pathname to open, especially with O_TRUNC.
+def sys_path_has_nul(path: &str) -> bool:
     for i in 0..len(path):
         if path[i] == 0:
-            return -1
+            return True
+    return False
+
+def sys_open(path: &str, flags: int) -> int:
+    # Never pass a truncated pathname to open, especially with O_TRUNC.
+    if sys_path_has_nul(path):
+        return -1
     # 0666 before the process umask. Only used when creating a file.
     return open(path, flags, 438 as object)
 
