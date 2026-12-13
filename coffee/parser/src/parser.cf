@@ -724,7 +724,7 @@ class Ast:
                 if len(self.scan_bytes) > 0:
                     lex_into(&self.scan_bytes, self.size, i + 1, upto, &mut self.toks, False, source_line, source_start)
                 else:
-                    # Generated items arrive after the main scan buffer is gone.
+                    # Borrowed source and generated items have no wide scan buffer.
                     # Widen just this expression and restore absolute offsets.
                     let base = i + 1
                     let expr = new_buf(int, upto - base + 1)
@@ -1521,10 +1521,17 @@ class Ast:
         return last
 
 def new_ast(take bytes: buf<int>, size: int, take toks: Tokens) -> Ast:
+    let a = packed_ast(&bytes, size, toks)
+    a.scan_bytes = bytes
+    return a
+
+# The driver retains the wide flat text for specialization and diagnostics.
+# Keep only compact bytes here and widen individual interpolations as needed.
+def packed_ast(bytes: &buf<int>, size: int, take toks: Tokens) -> Ast:
     let packed_src = new_buf(u8, size + 1)
     for i in 0..size:
         packed_src[i] = u8(bytes[i])
-    return Ast(gaps=new_buf(int, 0), bytes=packed_src, scan_bytes=bytes, size=size, toks=toks, kind=new_buf(int, 64), tok=new_buf(int, 64), end=new_buf(int, 64), pa=new_buf(int, 64), pb=new_buf(int, 64), pc=new_buf(int, 64), pd=new_buf(int, 64), child=new_buf(int, 64), next=new_buf(int, 64), count=0, root=-1, pos=0, half=0, with_as=-1, depth=0, err_tok=new_buf(int, 8), err_code=new_buf(int, 8), err_count=0)
+    return Ast(gaps=new_buf(int, 0), bytes=packed_src, scan_bytes=new_buf(int, 0), size=size, toks=toks, kind=new_buf(int, 64), tok=new_buf(int, 64), end=new_buf(int, 64), pa=new_buf(int, 64), pb=new_buf(int, 64), pc=new_buf(int, 64), pd=new_buf(int, 64), child=new_buf(int, 64), next=new_buf(int, 64), count=0, root=-1, pos=0, half=0, with_as=-1, depth=0, err_tok=new_buf(int, 8), err_code=new_buf(int, 8), err_count=0)
 
 # Lexes and parses `src`; the result owns the source and the tokens.
 # Moves the classes declared inside function bodies to the end of the program's items: a class

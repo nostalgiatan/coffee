@@ -43,7 +43,9 @@
 | `.o`、`.key`、`.rt` | `driver/src/incr.cf` 按单元核对对象键、对象内容和运行时标志。只有需要重编的单元进入后端，`-j` 可并行处理这些单元。 |
 | `build.relink` | 所有对象相同时复用已验证的静态输出。一个对象的存活代码变化时尝试[回放布局](../../coffee/ld/src/relink.cf)，无法验证就完整链接。 |
 
-加 `--time` 时，`cache hit` 对应整次构建复用，`modules`、`bindings`、`parser`、`ownership` 和 `incremental` 分别报告各自的复用量。静态输出复用和布局回放单列。动态链接、外部库链接及 `--emit-ir` 等额外输出不走清单捷径。详见[增量编译](../../coffee/driver/INCREMENTAL.md)。
+原生整编加 `--time` 时，`rename` 包含首次解析与特化。缩进的 `sema`、`types`、`own`、`lower`、`optimize`、`codegen`、`encode` 分别计量作用域检查、类型检查、所有权求解、降低、模块优化、生成机器码及编码对象。它们均计入 `object`，不要重复相加。`sema` 还包含准备格式化函数和提升局部类，`link` 包含写盘和静态运行时编译。单独生成对象时没有链接阶段。
+
+增量构建中，`cache hit` 对应整次构建复用，`modules`、`bindings`、`parser`、`ownership` 和 `incremental` 分别报告各自的复用量。静态输出复用和布局回放单列。动态链接、外部库链接及 `--emit-ir` 等额外输出不走清单捷径。详见[增量编译](../../coffee/driver/INCREMENTAL.md)。
 
 [Tea](tea.md#本地依赖与-tea-deps) 将本地依赖展开成有序的 `-I` 参数。[tea build 和 tea run](tea.md#tea-build-和-tea-run) 每次都调用驱动，默认传 `--incremental`，加 `--whole` 改为整程序编译。`tea jit` 用 `.cir.inputs` 单独校验编译命令、工作目录、编译器、候选源码和 CIR 内容。`cfjit --cache` 另行复用机器码映像 `.cim`。
 

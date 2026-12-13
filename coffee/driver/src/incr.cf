@@ -482,21 +482,22 @@ def compile_unit(prep: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, u: int, u
     let ts = txt_str(&tag)
     let ext: buf<int> = new_buf(int, prep.a.count + 1)
     mark_inline(&prep.a, kk, u, &mut ext)
-    let t0 = now_ms()
+    let t0 = unit_clock()
     let lw = lower_prepared(prep, t, g, opt, u, unit, &ts, &ext)
     if lw.bad > 0:
         return False
-    let t1 = now_ms()
+    let t1 = unit_clock()
     lw.generate()
     lw.emit_glue(t, g)
-    let t2 = now_ms()
+    let t2 = unit_clock()
     if lw.ver_err > 0 or lw.mc_err > 0:
         say(f"incremental: {lw.ver_err + lw.mc_err} functions with findings in {txt_str(name)}\n")
         return False
     let obj = lw.object()
     if not store_object(dir, name, kt, &obj, lw.uses_rt):
         return False
-    unit_times(t1 - t0, t2 - t1, now_ms() - t2)
+    if t_on:
+        unit_times(t1 - t0, t2 - t1, now_ms() - t2)
     return True
 
 # The number of processors that are on, from /sys; 1 when unknown.

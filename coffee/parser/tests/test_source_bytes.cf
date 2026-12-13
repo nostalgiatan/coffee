@@ -1,5 +1,24 @@
 from parser import *
 
+# Interpolation tokens follow the main EOF. The driver can widen a slice
+# without changing positions or error recovery compared with a full scan.
+def check_packed(src: &str) -> int:
+    let bytes = bytes_of_str(src)
+    let a = packed_ast(&bytes, len(src), lex_bytes(&bytes, len(src)))
+    if len(a.scan_bytes) != 0:
+        return 1
+    a.parse_program()
+    let b = parse_bytes_flat(bytes, len(src))
+    if a.size != b.size or a.count != b.count or a.err_count != b.err_count or a.toks.count != b.toks.count:
+        return 1
+    for k in 0..a.err_count:
+        if a.err_tok[k] != b.err_tok[k] or a.err_code[k] != b.err_code[k]:
+            return 1
+    for q in 0..a.toks.count:
+        if a.toks.kind[q] != b.toks.kind[q] or a.toks.start[q] != b.toks.start[q] or a.toks.end[q] != b.toks.end[q] or a.toks.line[q] != b.toks.line[q] or a.toks.col[q] != b.toks.col[q]:
+            return 1
+    return 0
+
 def main() -> int:
     let src = "def fmt(c: int) -> str:\n    return f\"字: {c + 1:04d} {c}\\n\"\n"
     let a = parse(src)
@@ -21,4 +40,4 @@ def main() -> int:
     let bad = parse("def broken(:\n")
     if bad.err_count == 0 or len(bad.scan_bytes) != 0 or bad.byte_at(0) != 'd':
         return 6
-    return 0
+    return check_packed(&src) + check_packed("def nested() -> str:\n    return f\"字 {f\"{42}\"} {x[0]:04d}\"\n") + check_packed("def bad() -> str: return f\"{x + }\"")
