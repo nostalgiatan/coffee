@@ -1,0 +1,24 @@
+from sema_probe import *
+
+def main() -> int:
+    let head = "class C:\n"
+    let field = "    ret: int\n"
+    let method = "    def ret(self) -> int:\n        return self.ret + 1\n"
+    let use = "def f(c: C) -> int:\n    return c.ret + c.ret()\n"
+    let both = head + field + method
+    let dup = int(Sc.DuplicateName)
+    let m = miss_clean(both + use)
+    m += miss_clean(head + method + field + use)
+    m += miss_diag(both + field, dup, 1)
+    m += miss_diag(both + "    def ret(self, n: int) -> int:\n        return n\n", dup, 1)
+    m += miss_diag(both + "def f():\n    let c = C(ret=1, ret=2)\n", dup, 1)
+    m += miss_diag(both + "def f():\n    let c = C()\n", int(Sc.MissingField), 1)
+    let base = "class Base:\n    def ret(self) -> int:\n        return 2\n"
+    m += miss_clean(base + "class C of Base:\n" + field + use)
+    m += miss_clean("class Base:\n" + field + "class C of Base:\n" + method + use)
+    m += miss_diag("class Base:\n" + field + "class Mid of Base:\n" + method + "class C of Mid:\n    ret: str\n", dup, 1)
+    # Error.message is an alias of note. It does not reserve a separate field.
+    m += miss_clean("class E of Error:\n    message: str\n    def message(self) -> int:\n        return len(self.message)\n")
+    m += miss_diag(base + "def f(mut b: Base):\n    b.ret = 1\n", int(Sc.UnknownField), 1)
+    m += miss_diag(base + "def f(b: Base):\n    b.missing()\n", int(Sc.UnknownMethod), 1)
+    return m

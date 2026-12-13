@@ -286,7 +286,7 @@ class Lower:
     lc: buf<int>
     lb: buf<int>
     nloops: int
-    # variables that live in a slot: its value, or -1; the names `&` is applied to
+    # variables that live in a slot: its value, or -1
     v_slot: buf<int>
     # `-O0 -g`: the variables kept in slots for the debug table: function (name number), type, slot,
     # 1 for a parameter, and the name (at `dv_nm` in `dv_names`, NUL-ended)
@@ -319,6 +319,8 @@ class Lower:
     lay_ty: buf<int>
     lay_off: buf<int>
     lay_n: int
+    # Names taken by address in this function, and arena rows visited by
+    # the fallback scanner over this module.
     addr: Names
     scanned: int
     # the type of the field or element the last lookup found
@@ -2804,25 +2806,58 @@ class Lower:
             return self.rs.agg(&items, n)
         return -1
 
-    # Every name `&` is applied to in the module: those variables live in a slot.
-    def scan_addr(mut self, t: &Tys, ty: &Typer, a: &Ast, fn_node: int) -> void:
-        # the names that `&` is taken of in this function: its nodes follow it in the table, up to
-        # the next item
-        self.addr = new_names()
-        let end = a.count
+    # Preserve the old interval even for a last method, a nested function
+    # or a reordered item. It can overlap other functions' intervals.
+    def addr_end(self, a: &Ast, fn_node: int) -> int:
         if a.next[fn_node] > fn_node:
-            end = a.next[fn_node]
+            return a.next[fn_node]
+        return a.count
+
+    def note_addr(mut self, t: &Tys, ty: &Typer, a: &Ast, i: int, w: &mut Txt) -> void:
+        let name = a.pa[i]
+        let x = ty.node[name]
+        if a.pd[i] != 1 and x >= 0 and t.kind[x] == int(Ty.Str):
+            return
+        w.clear()
+        for q in a.toks.start[a.tok[name]]..a.toks.end[a.tok[name]]:
+            w.put_byte(a.byte_at(q))
+        self.addr.intern(w)
+
+    def scan_addr(mut self, t: &Tys, ty: &Typer, a: &Ast, fn_node: int) -> void:
+        self.addr = new_names()
+        let end = self.addr_end(a, fn_node)
+        self.scanned += end - fn_node
+        let w = new_txt()
         for i in fn_node..end:
-            if a.kind[i] == int(Nk.Unary) and a.pc[i] == int(Tk.Amp) and a.pa[i] >= 0 and a.kind[a.pa[i]] == int(Nk.Name):
-                let x = ty.node[a.pa[i]]
-                if a.pd[i] != 1 and x >= 0 and t.kind[x] == int(Ty.Str):
-                    continue
-                let w = new_txt()
-                for q in a.toks.start[a.tok[a.pa[i]]]..a.toks.end[a.tok[a.pa[i]]]:
-                    w.put_byte(a.byte_at(q))
-                self.addr.intern(&w)
+            if direct_addr(a, i):
+                self.note_addr(t, ty, a, i, &mut w)
+
+    # Facts are borrowed only while preparing the name set, never retained
+    # by the IR. A mismatch discards the partial set before lowering begins.
+    def indexed_addr(mut self, t: &Tys, ty: &Typer, a: &Ast, fn_node: int, facts: &AddrFacts) -> bool:
+        if not facts.covers(a):
+            return False
+        let body = a.pc[fn_node]
+        if ty.node[fn_node] < 0 or body < 0 or a.kind[body] != int(Nk.Block) or a.child[body] < 0:
+            return False
+        if self.addr.cnt > 0:
+            self.addr = new_names()
+        let end = self.addr_end(a, fn_node)
+        let k = facts.first(fn_node)
+        if facts.site[k] >= end:
+            return True
+        let w = new_txt()
+        while facts.site[k] < end:
+            let i = facts.site[k]
+            if i < fn_node or not direct_addr(a, i) or ty.node[a.pa[i]] < 0:
+                return False
+            self.note_addr(t, ty, a, i, &mut w)
+            k += 1
+        return True
 
     def is_addr(self, a: &Ast, tok: int) -> bool:
+        if self.addr.cnt == 0:
+            return False
         let w = new_txt()
         for q in a.toks.start[tok]..a.toks.end[tok]:
             w.put_byte(a.byte_at(q))
@@ -2841,8 +2876,7 @@ class Lower:
         let vr = self.rep(t, g, vt)
         let v = self.new_var(a, tok, vr, vt)
         let handle = is_handle(t, g, vt)
-        let taken = tok >= 0 and self.is_addr(a, tok)
-        if tok >= 0 and (dbg_vars or (taken and (not handle or t.kind[vt] == int(Ty.Str)))):
+        if tok >= 0 and (dbg_vars or ((not handle or t.kind[vt] == int(Ty.Str)) and self.is_addr(a, tok))):
             let sz = 8
             if not handle:
                 sz = st_size(t, g, vt)
@@ -3349,6 +3383,13 @@ class Lower:
             recv = self.exb(t, g, ty, a, o)
             first = 1
             sig = subst_env(t, sig, ot)
+        # Resolve on the concrete receiver, including specialized interface calls.
+        # Keep the receiver value, but name the method after its declaring class.
+        let method = ty.find_member(g, a, row, a.tok[callee], int(Sk.Method))
+        if method < 0:
+            self.unsupported(n)
+            return self.f.undef(int(Rp.I64))
+        row = g.info[method]
         let rr = self.rep(t, g, t.c[sig])
         if rr < 0:
             self.unsupported(n)
@@ -3807,10 +3848,19 @@ class Lower:
 
     # ---- functions -----------------------------------------------------------
 
-    # Lowers the function node `fn_node` into `self.f`; `bad` says whether it could not.
+    # Queued instances and standalone callers have no prepared-body facts.
     def function(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, fn_node: int, cls: int) -> void:
-        self.bad = 0
         self.scan_addr(t, ty, a, fn_node)
+        self.function_body(t, g, ty, a, fn_node, cls)
+
+    def prepared_function(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, fn_node: int, cls: int, facts: &AddrFacts) -> void:
+        if not self.indexed_addr(t, ty, a, fn_node, facts):
+            self.scan_addr(t, ty, a, fn_node)
+        self.function_body(t, g, ty, a, fn_node, cls)
+
+    # Lowers the function node `fn_node` into `self.f`; `bad` says whether it could not.
+    def function_body(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, fn_node: int, cls: int) -> void:
+        self.bad = 0
         let body = a.pc[fn_node]
         let class_ty = -1
         if cls >= 0:
@@ -3945,13 +3995,13 @@ class Lower:
     # Optimizes the functions kept, callees first.
     def optimize_module(mut self) -> void:
         if self.opt > 0:
-            module_opt(&mut self.lib, &mut self.f, &self.rs, dbg_vars)
+            optimize_selected(&mut self.lib, &mut self.f, &self.rs, dbg_vars, &self.ext_slot)
 
     # Generates machine code for the functions kept.
     def generate(mut self) -> void:
         # callees first: what a function writes is known when its callers are generated
-        let order = call_order(&mut self.lib)
-        for k in 0..self.lib.nf:
+        let order = call_order(&mut self.lib, &self.ext_slot)
+        for k in 0..len(order):
             let n = order[k]
             if self.ext_slot[n] == 1:
                 continue

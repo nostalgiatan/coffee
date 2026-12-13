@@ -1,4 +1,4 @@
-# An x86-64 ELF relocatable object: one `.text.<name>` section per function with its own
+# An ELF64 relocatable object: one `.text.<name>` section per function with its own
 # `.rela.text.<name>` (so a linker can drop the functions nothing reaches), `.rodata`, the
 # symbols, and an empty `.note.GNU-stack` (so the linker keeps the stack non-executable).
 # Section 1 `.text` and section 3 `.rela.text` stay in their places, empty.
@@ -153,8 +153,15 @@ def shdr(t: &mut Txt, name: int, ty: int, flags: int, off: int, size: int, link:
     w64(t, align)
     w64(t, ent)
 
-# The object file.
+# Assembly clients may put arbitrary bytes in .rodata and .data.
 def write_elf(o: &Obj, a: &Asm) -> Txt:
+    return write_elf_sections(o, a, False)
+
+# The optional, non-allocated .cf_gc1 marker tells ld/src/link.cf that
+# section 2 holds the undef block and length-prefixed literals addressed
+# through local symbol 1, and section 8 holds disjoint aligned zero globals.
+# The ordinary ELF layout and all relocation and symbol numbers stay intact.
+def write_elf_sections(o: &Obj, a: &Asm, pools: bool) -> Txt:
     let out = new_txt()
     # section names
     let sh = new_txt()
@@ -206,9 +213,6 @@ def write_elf(o: &Obj, a: &Asm) -> Txt:
         gap = gap // 2
     for j in 0..nf:
         fn_of[fn_sym[j]] = j
-    if 9 + 2 * nf > 65000:
-        say(f"elf: {nf} functions in one object are too many\n")
-        return new_txt()
     let fn_tn: buf<int> = new_buf(int, nf + 1)
     let fn_rn: buf<int> = new_buf(int, nf + 1)
     for j in 0..nf:
@@ -227,11 +231,19 @@ def write_elf(o: &Obj, a: &Asm) -> Txt:
             at = at + 1
         sh.put_byte(0)
     let n_dbg = sh.n
-    let ndbg = 0
+    let nsec = 9 + 2 * nf
     if o.dbg.n > 0:
         sh.put(".cf_lines")
         sh.put_byte(0)
-        ndbg = 1
+        nsec += 1
+    let n_gc = sh.n
+    if pools:
+        sh.put(".cf_gc1")
+        sh.put_byte(0)
+        nsec += 1
+    if nsec > 65000:
+        say(f"elf: {nf} functions in one object are too many\n")
+        return new_txt()
     # relocations and symbols
     # the relocations of each function, offsets from its start; they were recorded in code order
     let rela = new_txt()
@@ -327,8 +339,10 @@ def write_elf(o: &Obj, a: &Asm) -> Txt:
     for j in 0..nf:
         shdr(&mut out, fn_tn[j], 1, 6, fn_off[j], o.s_size[fn_sym[j]], 0, 0, fn_align, 0)
         shdr(&mut out, fn_rn[j], 4, 64, off_rela + fn_ra[j], fn_rz[j], 5, 9 + 2 * j, 8, 24)
-    if ndbg == 1:
+    if o.dbg.n > 0:
         shdr(&mut out, n_dbg, 1, 0, off_dbg, o.dbg.n, 0, 0, 1, 0)
+    if pools:
+        shdr(&mut out, n_gc, 1, 0, off_shs, 0, 0, 0, 1, 0)
     # the file header, over the zeros at the start
     let h = new_txt()
     h.put_byte(127)
@@ -349,7 +363,7 @@ def write_elf(o: &Obj, a: &Asm) -> Txt:
     w16(&mut h, 0)
     w16(&mut h, 0)
     w16(&mut h, 64)
-    w16(&mut h, 9 + 2 * nf + ndbg)
+    w16(&mut h, nsec)
     w16(&mut h, 7)
     for k in 0..64:
         out.b[k] = h.b[k]

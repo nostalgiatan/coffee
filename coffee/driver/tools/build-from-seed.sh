@@ -25,7 +25,7 @@ if ! cmp -s gen1 gen2; then
     FIN=gen2
 fi
 cp $FIN coffee2
-./coffee2 "$H/../tea/src/main.cf" -I "$H/../tea/src" -I "$H/src" -I "$H/../ir/src" -I "$H/../ld/src" -I "$H/../lexer/src" -o tea
+./coffee2 "$H/../tea/src/main.cf" -I "$H/../tea/src" -I "$H/src" -I "$H/../ir/src" -I "$H/../ld/src" -I "$H/../parser/src" -I "$H/../lexer/src" -o tea
 ./coffee2 "$H/../jit/src/main.cf" -I "$H/../jit/src" $INC --static -o cfjit
 ./coffee2 "$H/../prof/src/main.cf" -I "$H/../prof/src" $INC --static -o cfprof
 STATE=current

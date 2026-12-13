@@ -193,6 +193,7 @@ class Prep:
     a: Ast
     ty: Typer
     ok: bool
+    addr: AddrFacts
 
 # Runs the front end over the `size` bytes in `bytes`.
 def prepare(take bytes: buf<int>, size: int, cfc: str, t: &mut Tys, g: &mut Syms) -> Prep:
@@ -206,9 +207,11 @@ def prepare_ast(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms) -> Prep:
     let sc = check(&mut a, g, m)
     declare_types(t, g, &a, m)
     let ty = check_types(t, g, &mut a, m)
-    let fl = check_own(t, g, &a, &ty)
+    let addr = new_addr_facts()
+    let none = new_buf(int, 0)
+    let fl = check_module_own(t, g, &a, &ty, &none, &none, &mut addr, True)
     let ok = front_ok(&a, &sc, &ty, &fl)
-    return Prep(a=a, ty=ty, ok=ok)
+    return Prep(a=a, ty=ty, ok=ok, addr=addr)
 
 # Use the same diagnostics for complete and incrementally checked trees.
 def front_ok(a: &Ast, sc: &Checker, ty: &Typer, fl: &Flow) -> bool:
@@ -235,7 +238,10 @@ def front_ok(a: &Ast, sc: &Checker, ty: &Typer, fl: &Flow) -> bool:
 def lower_prepared(p: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, only: int, unit: &buf<int>, tag: &str, ext: &buf<int>) -> Lower:
     let lw = new_lower()
     lw.opt = opt
-    lw.lib.reserve(p.a.toks.count * 4)
+    # A unit has its own IR store. Let it grow from the default capacity
+    # instead of reserving a whole-program store in every worker.
+    if only < 0:
+        lw.lib.reserve(p.a.toks.count * 4)
     lw.tag.put(tag)
     let body = new_txt()
     let it = p.a.child[p.a.root]
@@ -246,7 +252,7 @@ def lower_prepared(p: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, only: int,
         if p.a.kind[it] == int(Nk.Fn) and type_param_count(&p.a, it) == 0:
             if not other or ext[it] == 1:
                 lw.ext_mode = other
-                lw.function(t, g, &mut p.ty, &p.a, it, -1)
+                lw.prepared_function(t, g, &mut p.ty, &p.a, it, -1, &p.addr)
                 if lw.bad > 0:
                     report_unsupported(&p.a, lw.bad_node)
                     return lw
@@ -258,7 +264,7 @@ def lower_prepared(p: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, only: int,
             while c >= 0:
                 if p.a.kind[c] == int(Nk.Fn) and (not other or ext[c] == 1):
                     lw.ext_mode = other
-                    lw.function(t, g, &mut p.ty, &p.a, c, row)
+                    lw.prepared_function(t, g, &mut p.ty, &p.a, c, row, &p.addr)
                     if lw.bad > 0:
                         report_unsupported(&p.a, lw.bad_node)
                         return lw

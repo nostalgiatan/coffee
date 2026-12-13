@@ -1,0 +1,57 @@
+# Only local definitions are roots. Calls through external cycles and
+# compiler-generated cleanup edges still require the callee's effects.
+from modopt import *
+
+def record(lib: &mut Lib, id: int, callee: int) -> void:
+    let f = new_fun("candidate", int(Rp.Void))
+    f.new_block()
+    f.set_block(0)
+    if callee >= 0:
+        f.call(int(Rp.Void), -1, callee)
+    f.ret_void()
+    lib.save(&f, lib.nf, id)
+
+def main() -> int:
+    let lib = new_lib()
+    record(&mut lib, 10, 11)
+    record(&mut lib, 11, 10)
+    record(&mut lib, 12, 11)
+    record(&mut lib, 13, 14)
+    record(&mut lib, 14, 13)
+    record(&mut lib, 15, -1)
+    let ext = new_buf(int, 6)
+    ext[0] = 1
+    ext[1] = 1
+    ext[3] = 1
+    ext[4] = 1
+    let order = call_order(&mut lib, &ext)
+    if len(order) != 4 or order[0] != 0 or order[1] != 1 or order[2] != 2 or order[3] != 5:
+        return 1
+    let rs = new_reps()
+    let scratch = new_fun("", 0)
+    optimize_selected(&mut lib, &mut scratch, &rs, False, &ext)
+    for i in 0..6:
+        if (lib.f_done[i] == 0) != (i == 3 or i == 4):
+            return 2
+        ext[i] = 1
+    if len(call_order(&mut lib, &ext)) != 0:
+        return 3
+    let all = new_buf(int, 0)
+    if len(call_order(&mut lib, &all)) != 6:
+        return 4
+    let glue = new_lib()
+    record(&mut glue, 20, -1)
+    record(&mut glue, 21, -1)
+    let g = new_fun("owner", int(Rp.Void))
+    g.new_block()
+    g.set_block(0)
+    let p = g.cint(int(Rp.Ptr), 0)
+    g.clone_of(p, 21)
+    g.drop_of(p, 20)
+    g.ret_void()
+    glue.save(&g, 2, 22)
+    ext[2] = 0
+    let clean = call_order(&mut glue, &ext)
+    if len(clean) != 3 or clean[0] != 1 or clean[1] != 0 or clean[2] != 2:
+        return 5
+    return 0

@@ -2,6 +2,7 @@
 from module_scope import *
 from module_import import *
 from module_parse import *
+from static_cfc import *
 
 class Flat:
     modules: ModuleCache
@@ -19,6 +20,8 @@ class Flat:
     libs: Txt
     cfc: Txt
     lib_dirs: Txt
+    # Explicit -I file.cfc bindings are a prefix of libs, in link order.
+    static_inputs: Txt
     # the source files that went into `out`, one name per line, and the stretches of `out` lines
     # each supplied: from line `seg_line[k]` (0-based) on, until the next stretch, it is file `seg_unit[k]`
     units: Txt
@@ -108,6 +111,22 @@ class Flat:
         return f"{txt_str(&name)}:{line}: "
 
     def add_dir(mut self, w: &Txt) -> void:
+        if is_cfc_input(w):
+            let lib = static_cfc(w)
+            if lib.obj.n == 0:
+                self.count_error()
+                return
+            if has_line(&self.libs, &lib.name):
+                say(f"error: duplicate C library binding for {txt_str(&lib.name)} at {txt_str(w)}\n")
+                self.count_error()
+                return
+            self.libs.put_all(&lib.name)
+            self.libs.put_byte(10)
+            self.cfc.put_all(&lib.text)
+            self.cfc.put_byte(10)
+            self.static_inputs.put_all(&lib.obj)
+            self.static_inputs.put_byte(10)
+            return
         self.dirs.put_all(w)
         self.dirs.put_byte(10)
 
@@ -140,11 +159,15 @@ class Flat:
     # neither (a shared library, say) adds nothing, which `static_objs_complete` tells.
     def static_objs(self) -> Txt:
         let out = new_txt()
+        let bound = count_lines(&self.static_inputs)
         let st = 0
         for i in 0..self.libs.n:
             if self.libs.b[i] == 10:
                 let lib = slice(&self.libs, st, i)
                 st = i + 1
+                if bound > 0:
+                    bound -= 1
+                    continue
                 let ds = 0
                 let hit = False
                 for k in 0..self.lib_dirs.n:
@@ -167,6 +190,7 @@ class Flat:
                             out.put_all(&p2)
                             out.put_byte(10)
                             hit = True
+        out.put_all(&self.static_inputs)
         return out
 
     # Does every imported library have an object or archive (`static_objs`)?
@@ -297,59 +321,70 @@ class Flat:
             self.include_unit(&text, &found, &path, scope)
         return target
 
+    # Copy one uninterrupted span, counting physical lines as before. A
+    # line with no import needs neither a temporary Txt nor a second scan.
+    def copy_lines(mut self, src: &Txt, lo: int, hi: int) -> void:
+        let base = self.out.n
+        let size = base + hi - lo
+        if size > len(self.out.b):
+            self.out.b = buf_resize(self.out.b, size * 2)
+        let lines = 0
+        for k in lo..hi:
+            let b = src.b[k]
+            self.out.b[base + k - lo] = b
+            if b == 10:
+                lines += 1
+        self.out.n = size
+        self.lines += lines
+        self.src_line += lines
+
     def flatten_text(mut self, src: &Txt, dir: &Txt, name: &Txt, scope: &mut ModuleScope) -> void:
-        let start = 0
-        let ln = 1
         let tk = new_tokens()
         if self.modules.dir.n > 0:
             tk = self.modules.imports(name, src)
-        let q = 0
-        for i in 0..src.n + 1:
-            if i == src.n or src.b[i] == 10:
-                self.src_line = ln
-                ln = ln + 1
-                let module = new_txt()
-                let first = -1
-                if is_import_line(src, start, i):
-                    if tk.count == 0:
-                        # Keep lexical context from the start (including block
-                        # comments), but skip the body after the last candidate.
-                        lex_into(&src.b, src.n, 0, import_limit(src, i), &mut tk, True, 1, 0)
-                    while q < tk.count and (tk.start[q] < start or tk.kind[q] == int(Tk.Dedent)):
-                        q += 1
-                    if q < tk.count and tk.start[q] == start and tk.kind[q] == int(Tk.Ident):
-                        let end = -1
-                        first = import_members(src, &tk, q, &mut module, &mut end)
-                        if first < 0:
-                            self.count_error()
-                            say(f"{self.source_prefix(self.cur_unit, self.src_line)}error: expected 'from module import name [as alias], ...', 'from module import *', 'import module as alias' or 'from library import name of c'\n")
-                            self.nl()
-                            start = i + 1
-                            continue
-                        if end >= 0:
-                            self.note_c_lib(&module, dir)
-                            if module.is("libm") or (module.is("libc") and not min_imports(src, &tk, first, end)):
-                                self.needs_host = True
-                            for p in first..end:
-                                if tk.kind[p] == int(Tk.KwAs):
-                                    scope.record_members(src, &tk, first, end, self.cur_unit, self.src_line, -1)
-                                    break
-                            # Retain the declaration for the parser and ABI checker.
-                            module.clear()
-                if module.n > 0:
-                    let u = self.cur_unit
-                    let line = self.src_line
-                    let before = self.nunit
-                    let target = self.import_unit(dir, &module, scope, u, line)
-                    if self.nunit == before:
-                        self.nl()
-                    if target >= 0:
-                        scope.record_members(src, &tk, first, tk.count, u, line, target)
-                else:
-                    for k in start..i:
-                        self.out.put_byte(src.b[k])
+        else:
+            tk = import_prefix(src)
+        let start = 0
+        for q in 0..tk.count:
+            if not import_start(src, &tk, q) or tk.start[q] < start:
+                continue
+            self.copy_lines(src, start, tk.start[q])
+            start = tk.start[q]
+            let module = new_txt()
+            let end = -1
+            let line = self.src_line
+            let first = import_members(src, &tk, q, &mut module, &mut end)
+            if first < 0:
+                self.count_error()
+                say(f"{self.source_prefix(self.cur_unit, self.src_line)}error: expected 'from module import name [as alias], ...', 'from module import *', 'import module as alias' or 'from library import name of c'\n")
+                self.nl()
+            elif end >= 0:
+                self.note_c_lib(&module, dir)
+                if module.is("libm") or (module.is("libc") and not min_imports(src, &tk, first, end)):
+                    self.needs_host = True
+                for p in first..end:
+                    if tk.kind[p] == int(Tk.KwAs):
+                        scope.record_members(src, &tk, first, end, self.cur_unit, self.src_line, -1)
+                        break
+                # Include this native declaration in the next copied span.
+                continue
+            else:
+                let u = self.cur_unit
+                let before = self.nunit
+                let target = self.import_unit(dir, &module, scope, u, line)
+                if self.nunit == before:
                     self.nl()
-                start = i + 1
+                if target >= 0:
+                    scope.record_members(src, &tk, first, tk.count, u, line, target)
+            while start < src.n and src.b[start] != 10:
+                start += 1
+            start += 1
+            if start <= src.n:
+                self.src_line = line + 1
+        # The original loop also emits an empty last line after a final LF.
+        if start <= src.n:
+            self.copy_lines(src, start, src.n)
+            self.nl()
 
 def count_lines(t: &Txt) -> int:
     let n = 0
@@ -358,19 +393,8 @@ def count_lines(t: &Txt) -> int:
             n += 1
     return n
 
-def import_limit(src: &Txt, first_end: int) -> int:
-    let end = src.n
-    let i = src.n
-    while i > first_end:
-        i -= 1
-        if src.b[i] == 10:
-            if is_import_line(src, i + 1, end):
-                return end
-            end = i + 1
-    return end
-
 def new_flat() -> Flat:
-    return Flat(modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), src_line=1, nseg=0, lines=0, cur_unit=-1)
+    return Flat(modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), src_line=1, nseg=0, lines=0, cur_unit=-1)
 
 def module_path(path: &Txt, cwd: &Txt) -> Txt:
     # Use the same key for e.g. ./pkg/x.cf and pkg//x.cf. Preserve ".."
@@ -415,11 +439,19 @@ def slice(t: &Txt, lo: int, hi: int) -> Txt:
 
 # Does the line of `t` that starts at `lo` and ends at `hi` have `w` in it, at `at` or after?
 def find_in(t: &Txt, lo: int, hi: int, w: &str) -> int:
-    for i in lo..hi:
-        let k = 0
-        while k < len(w) and i + k < hi and t.b[i + k] == int(w[k]):
+    let n = len(w)
+    if hi <= lo:
+        return -1
+    if n == 0:
+        return lo
+    let first = int(w[0])
+    for i in lo..hi - n + 1:
+        if t.b[i] != first:
+            continue
+        let k = 1
+        while k < n and t.b[i + k] == int(w[k]):
             k = k + 1
-        if k == len(w):
+        if k == n:
             return i
     return -1
 

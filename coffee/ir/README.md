@@ -19,6 +19,14 @@ See the [IR reference](../../docs/reference/ir.md) and [design notes](DESIGN.md)
 | `image.cf`, `imgfile.cf` | Lay out a native image for the JIT and cache it on disk as `.cim` |
 | `legalize.cf`, `gen.cf`, `regalloc.cf`, `gen_dbg.cf` | Shared rewrites before instruction selection, generator state, register allocation and debug information |
 
+[Ownership checking](../own/src/own.cf) records direct address-taking sites
+while it visits the typed tree. Lower reuses these positions for a matching
+function and scans again when coverage is uncertain. During incremental
+builds, each unit grows its own IR buffers. Optimization starts from local
+definitions and follows calls, drops and clones into external inline
+candidates. Unrelated candidates stay out of the optimization order.
+See [address reuse](tests/test_addr_handoff.cf) and [selection](tests/test_selected.cf).
+
 `append_items` starts a separate token stream after the existing tokens,
 including the expressions inside f-strings. It attaches the generated items to
 the original root. Native and CIR builds add the numeric formatter when an

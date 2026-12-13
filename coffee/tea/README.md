@@ -22,7 +22,7 @@ Use `[build] include` for module directories shared by builds and tests, and
 
 | Command | What it runs |
 | --- | --- |
-| [`tea deps [--test]`](src/deps.cf) | Validate and list local package source directories in search order. |
+| [`tea deps [--test]`](src/deps.cf) | List local package sources in search order and [native libraries](NATIVE_DEPS.md) in static link order. |
 | [`tea build`](src/cmd_build.cf) | Use `-j N` with `build` or `run` to set the compiler worker count. Incremental compilation to `target/build/<name>` with objects in `target/obj`. `--whole` compiles the whole program together. `--debug` selects `target/debug`, `-g` and, unless overridden, `-O0`. |
 | `tea run` | Builds and runs the entry. Use `--` before program arguments. |
 | [`tea jit`](src/cmd_jit.cf) | Writes `.cir` under `target/jit` and runs `cfjit --cache`. Use `--no-run` to stop after producing IR. |

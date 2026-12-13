@@ -1,0 +1,111 @@
+# Run in a private test directory, with the driver under test on PATH.
+from files import *
+from cstr import *
+from flat import *
+from libc import system, chdir of c
+
+def binding_check(ok: bool, label: &str) -> int:
+    if ok:
+        return 0
+    say(f"MISS {label}\n")
+    return 1
+
+def indexed_flat() -> Flat:
+    let fl = new_flat()
+    fl.modules.dir = txt_of("index")
+    fl.modules.compiler = cache_digest(&txt_of("binding test"))
+    fl.modules.context = txt_of("record searches")
+    return fl
+
+def open_edges() -> int:
+    write_file(&txt_of("leaf.cf"), &txt_of("def inner() -> int: return 4\n"))
+    write_file(&txt_of("mid.cf"), &txt_of("from leaf import *\ndef outer() -> int: return inner()"))
+    let src = txt_of("/*\nfrom bogus import *\n*/\nfrom mid import *\r\nfrom mid import *\ndef nonprint() -> int: return outer()\n")
+    let fl = indexed_flat()
+    let scope = new_module_scope()
+    let tk = fl.flatten_with_scope(&src, &txt_of("."), &txt_of("entry.cf"), &mut scope)
+    let m = binding_check(fl.errs == 0 and fl.modules.parsed == 3 and tk.count > 0, "cold prefix indexes")
+    let prefix = import_prefix(&src)
+    m += binding_check(prefix.count > 0 and prefix.end[prefix.count - 1] < find_in(&src, 0, src.n, "def nonprint"), "import scan stops before body")
+    m += binding_check(may_call_print(&fl.out) and not print_candidate(&fl.out, &tk), "print suffix does not expand interpolation tokens")
+    m += binding_check(scope.bound.n == scope.defs.n and scope.uses.n == 3, "wildcards kept as edges")
+    m += binding_check(scope.target_for(0, "outer") == 1 and scope.target_for(1, "inner") == 2 and scope.target_for(0, "inner") == -1, "direct edges only")
+    m += binding_check(scope.symbol_for(2, "inner").is("inner") and fl.src_of_line(fl.lines - 1) == 6, "open spelling and return to parent")
+    write_file(&txt_of("leaf.cf"), &txt_of("def inner() -> int: return 5\n"))
+    let changed = indexed_flat()
+    let names = new_module_scope()
+    changed.flatten_with_scope(&src, &txt_of("."), &txt_of("entry.cf"), &mut names)
+    m += binding_check(changed.errs == 0 and changed.modules.parsed == 1 and changed.modules.reused == 2 and names.bound.n == scope.bound.n, "private edit reuses two indexes")
+    m += binding_check(find_in(&changed.out, 0, changed.out.n, "return 5") >= 0 and names.target_for(0, "outer") == 1, "new body, same binding")
+    write_file(&txt_of("leaf.cf"), &txt_of("def inner() -> int: return 5\ndef outer() -> int: return 0\n"))
+    let clash = indexed_flat()
+    clash.flatten(&src, &txt_of("."), &txt_of("entry.cf"))
+    return m + binding_check(clash.errs == 1 and clash.modules.reused == 2, "new declaration restores conflict checks")
+
+def same_map(a: &Flat, b: &Flat) -> bool:
+    if a.errs != 0 or b.errs != 0 or not a.units.same(&b.units) or a.nseg != b.nseg or a.lines != b.lines or not a.out.same(&b.out):
+        return False
+    for i in 0..a.nseg:
+        if a.seg_line[i] != b.seg_line[i] or a.seg_src[i] != b.seg_src[i] or a.seg_unit[i] != b.seg_unit[i]:
+            return False
+    return True
+
+def qualified_edges() -> int:
+    write_file(&txt_of("leaf.cf"), &txt_of("class Box:\n    x: int\ndef get() -> int: return 7\n"))
+    write_file(&txt_of("library/std/src/std.cf"), &txt_of("def print(n: int) -> int: return n\n"))
+    let src = txt_of("from libc import write as emit of c\r\n# __cfm\nimport leaf as m\ndef local(m: int) -> str:\n    return f\"{m}\"\ndef read(x: m.Box) -> str:\n    let m = m.get()\n    return f\"m.get {print(m)}\"")
+    let plain = new_flat()
+    plain.flatten(&src, &txt_of("."), &txt_of("entry.cf"))
+    let cold = indexed_flat()
+    cold.flatten(&src, &txt_of("."), &txt_of("entry.cf"))
+    let warm = indexed_flat()
+    warm.flatten(&src, &txt_of("."), &txt_of("entry.cf"))
+    let m = binding_check(same_map(&plain, &cold) and same_map(&cold, &warm) and cold.modules.probes.same(&warm.modules.probes), "byte, path, line and probe parity")
+    m += binding_check(warm.nunit == 3 and warm.modules.reused == 3 and warm.unit_name(2).is("library/std/src/std.cf"), "qualified types and implicit std from interpolation")
+    m += binding_check(find_in(&warm.out, 0, warm.out.n, "from libc import write as emit of c\r\n") == 0 and not warm.needs_host, "native line retained")
+    m += binding_check(find_in(&warm.out, 0, warm.out.n, "x: __cfm_1_Box") >= 0 and find_in(&warm.out, 0, warm.out.n, "let m = __cfm_1_get()") >= 0, "qualified type and initializer")
+    m += binding_check(find_in(&warm.out, 0, warm.out.n, "return f\"{m}\"") >= 0 and find_in(&warm.out, 0, warm.out.n, "m.get {__cfm_2_print(m)}") >= 0, "parameter, local and literal shadowing")
+    write_file(&cache_path(&warm.modules.dir, &cache_digest(&txt_of("entry.cf")), ".imports"), &txt_of("torn"))
+    let fixed = indexed_flat()
+    fixed.flatten(&src, &txt_of("."), &txt_of("entry.cf"))
+    return m + binding_check(fixed.modules.parsed == 1 and fixed.modules.reused == 2 and same_map(&plain, &fixed), "damaged qualified index rebuilt")
+
+def binding_build(code: int, clue: &str) -> int:
+    let status = system("coffee2 entry.cf --incremental cache --time -j 1 -O0 -o app > build.log 2>&1")
+    let log = read_file(&txt_of("build.log"))
+    let ok = status == 256
+    if code >= 0:
+        ok = status == 0 and system("./app") == code * 256
+    if ok and find_in(&log, 0, log.n, clue) >= 0:
+        return 0
+    say(f"MISS {clue}, status {status}\n{txt_str(&log)}")
+    return 1
+
+def repeated_search() -> int:
+    remove_file(&txt_of("pkg/shared.cf"))
+    remove_file(&txt_of("cache/build.manifest"))
+    remove_file(&cache_path(&txt_of("cache"), &cache_digest(&txt_of("./pkg/shared.cf")), ".imports"))
+    write_file(&txt_of("entry.cf"), &txt_of("from shared import *\nimport pkg.client as dep\ndef main() -> int: return value() + dep.call()\n"))
+    write_file(&txt_of("shared.cf"), &txt_of("def value() -> int: return 2\n"))
+    write_file(&txt_of("pkg/client.cf"), &txt_of("from shared import *\ndef call() -> int: return value()\n"))
+    let m = binding_build(4, "modules:")
+    m += binding_build(4, "manifest hit")
+    # The root shared.cf was already loaded when the second edge probed pkg.
+    write_file(&txt_of("pkg/shared.cf"), &txt_of("def value() -> int: return 9\n"))
+    m += binding_build(11, "modules: 1 parsed, 3 reused")
+    write_file(&txt_of("pkg/client.cf"), &txt_of("import shared as s\n\ndef call() -> int: return s.absent()\n"))
+    m += binding_build(-1, "./pkg/client.cf:3: error: module './pkg/shared.cf' has no declaration 'absent'")
+    m += binding_build(-1, "./pkg/client.cf:3: error: module './pkg/shared.cf' has no declaration 'absent'")
+    write_file(&txt_of("pkg/client.cf"), &txt_of("# invalid\r\nfrom shared import value,\r\n"))
+    m += binding_build(-1, "./pkg/client.cf:2: error: expected 'from module import")
+    write_file(&txt_of("pkg/client.cf"), &txt_of("from shared import value as v\ndef call() -> int: return v() + 1\n"))
+    return m + binding_build(12, "modules: 1 parsed, 3 reused")
+
+def main() -> int:
+    if system("mkdir -p binding-work/index binding-work/pkg binding-work/library/std/src") != 0 or chdir("binding-work") != 0:
+        return 1
+    let dir = txt_of("index")
+    remove_file(&cache_path(&dir, &cache_digest(&txt_of("entry.cf")), ".imports"))
+    remove_file(&cache_path(&dir, &cache_digest(&txt_of("./mid.cf")), ".imports"))
+    remove_file(&cache_path(&dir, &cache_digest(&txt_of("./leaf.cf")), ".imports"))
+    return open_edges() + qualified_edges() + repeated_search()

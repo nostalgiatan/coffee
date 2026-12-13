@@ -14,13 +14,27 @@ E200, E201, E600), plus unused-variable warnings.
 
 - undefined names, duplicate declarations (per function, and top level), unknown types
 - arity of calls to known functions; unknown and missing fields in struct literals
-- `v.name` on a variable of a known class: the class or an ancestor must have it
+- field access and method calls on variables of known classes, including inherited members
 - `break`/`continue` outside a loop, `return` outside a function, missing returns
 - unknown modules and imported names, selective aliases, `from m import *` and module aliases
 - a nested or anonymous function reading a local of the function around it
 - handler names in `@catch(handler)`, a user `class Error`
 
 Type errors are out of scope; that is the next stage.
+
+### Class member names
+
+A class can declare both a field and a method named `ret` in either order.
+Duplicate fields and duplicate methods in one class still produce E201,
+even when the methods take different arguments. A subclass may override a
+method. It cannot declare a second storage slot with the same field name.
+The built-in `Error.message` alias for `note` does not occupy a slot.
+
+`Checker.member_span` searches for one symbol kind at a time, starting at the
+receiver's class. The resulting row identifies the declaration. Its `info`
+is the declaring class and a method's `has_self` records whether it takes
+a receiver. See the [type and call rules](../types/RULES.md#calls-and-members)
+and [declaration tests](tests/test_member_names.cf).
 
 ## Layout
 

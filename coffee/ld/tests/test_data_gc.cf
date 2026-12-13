@@ -1,0 +1,119 @@
+# The same literal is used by two live functions and a dead one. Another
+# one is addressed only in the middle. The two embedded NULs are data.
+from elf import *
+from kit import *
+from addwarf import *
+
+def literal(o: &mut Obj, value: &str) -> int:
+    w64(&mut o.ro, len(value))
+    return o.rodata(&txt_of(value))
+
+def sample(marked: bool, undef: bool) -> Txt:
+    let o = new_obj()
+    let lost = literal(&mut o, "drop this one")
+    let shared = literal(&mut o, "a\0!")
+    let gap = literal(&mut o, "drop this too")
+    let inside = literal(&mut o, "\0\x06")
+    let dead = o.sym(&txt_of("dead"))
+    let live = o.sym(&txt_of("live"))
+    let main_sym = o.sym(&txt_of("main"))
+    let gone = o.sym(&txt_of("unused_global"))
+    let kept = o.sym(&txt_of("live_global"))
+    o.define_data(gone, 64)
+    o.define_data(kept, 8)
+    let a = new_asm()
+    a.begin_fun()
+    let at = a.pos()
+    a.lea_rip(1, 1, lost)
+    a.lea_rip(1, 1, shared)
+    a.lea_rip(1, gone, 0)
+    a.ret()
+    a.end_fun()
+    o.define(dead, at, a.pos() - at)
+    a.begin_fun()
+    at = a.pos()
+    a.lea_rip(1, 1, shared + 2)
+    a.load(0, 1, 0, 1)
+    a.lea_rip(1, 1, inside + 1)
+    a.load(2, 1, 0, 1)
+    a.add_rr(0, 2)
+    a.ret()
+    a.end_fun()
+    o.define(live, at, a.pos() - at)
+    a.begin_fun()
+    at = a.pos()
+    a.call_sym(live)
+    a.lea_rip(1, 1, shared)
+    a.load(2, 1, -8, 8)
+    a.add_rr(0, 2)
+    if undef:
+        a.lea_rip(1, 1, 0)
+        a.load(2, 1, 248, 8)
+        a.add_rr(0, 2)
+    a.lea_rip(1, kept, 0)
+    a.store(1, 0, 0, 8)
+    a.load(0, 1, 0, 8)
+    a.ret()
+    a.end_fun()
+    o.define(main_sym, at, a.pos() - at)
+    return write_elf_sections(&o, &a, marked)
+
+def check(marked: bool, undef: bool) -> int:
+    let obj = sample(marked, undef)
+    let l = new_linker()
+    l.syms = True
+    add_obj(&mut l, &obj, "pool.o")
+    let ro = l.sc_size.b[2]
+    let data = 72
+    if marked:
+        ro = 12 + 11
+        if undef:
+            ro += 256
+        data = 8
+    if not write_linked(&mut l, "./pool-test"):
+        return 1
+    if l.sc_size.b[2] != ro or l.sc_size.b[8] != data:
+        return 2
+    if run_code("./pool-test") != 42:
+        return 3
+    let names = elf_section_bytes(&read_file(&txt_of("./pool-test")), ".strtab")
+    let got_live = False
+    let got_dead = False
+    let p = 0
+    while p < names.n:
+        let name = cstr_at(&names, p)
+        if name.is("live_global"):
+            got_live = True
+        if name.is("unused_global"):
+            got_dead = True
+        p += name.n + 1
+    if not got_live or got_dead == marked:
+        return 4
+    return 0
+
+# A relocation in ordinary data in a second object keeps a Coffee global
+# alive even though the only code that refers to it was collected.
+def external() -> int:
+    let m = new_mk()
+    let ptr = new_txt()
+    put64(&mut ptr, 0)
+    let section = m.data(&ptr)
+    let sym = m.undef("unused_global")
+    m.rel(section, 0, 1, sym, 7)
+    let l = new_linker()
+    add_obj(&mut l, &m.bytes(), "ref.o")
+    add_obj(&mut l, &sample(True, False), "pool.o")
+    let exe = link_exe(&mut l)
+    if exe.n == 0 or l.gsize[2] != 80:
+        return 1
+    let addr = l.sym_addr(l.find_def("unused_global"), exe_base())
+    if addr == 0 or rd64(&exe, l.sg_off.b[l.sg_off.n - 1]) != addr + 7:
+        return 2
+    return 0
+
+def main() -> int:
+    let bad = check(True, False)
+    bad += check(True, True)
+    bad += check(False, False)
+    bad += external()
+    return bad

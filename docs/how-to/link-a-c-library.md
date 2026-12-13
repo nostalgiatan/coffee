@@ -6,6 +6,8 @@
 int twice(int x) { return x * 2; }
 ```
 
+若已有 `.cfc` 及其配套的 `.o` 或 `.a`，可直接按 [Tea 的本地静态库说明](../../coffee/tea/NATIVE_DEPS.md)设置依赖。命令行可用 `-I 路径/greet.cfc` 指定一对文件。
+
 ## 写 `.cfc` 文件
 
 Coffee 导入时读取 `.cfc` 声明。每个函数一行，类型用 Coffee 的写法。在 `greet.c` 旁边创建 `greet.cfc`。

@@ -116,14 +116,18 @@ def dead_calls(f: &mut Fun, lib: &mut Lib) -> bool:
             i = p
     return changed
 
-# The functions in an order where callees come first (a cycle is cut where it is found).
-def call_order(lib: &mut Lib) -> buf<int>:
+# Callees come first. Cut a cycle where it is found. External definitions
+# are inlining candidates, never roots. Follow their outgoing edges too,
+# including drop glue, whenever a local definition actually reaches them.
+def call_order(lib: &mut Lib, external: &buf<int>) -> buf<int>:
     let seen: buf<int> = new_buf(int, lib.nf + 1)
-    let out: buf<int> = new_buf(int, lib.nf + 1)
+    let out: buf<int> = new_buf(int, lib.nf)
     let stack: buf<int> = new_buf(int, lib.nf + 1)
     let pos: buf<int> = new_buf(int, lib.nf + 1)
     let on = 0
     for root in 0..lib.nf:
+        if root < len(external) and external[root] == 1:
+            continue
         if seen[root] == 0:
             seen[root] = 1
             stack[0] = root
@@ -136,7 +140,7 @@ def call_order(lib: &mut Lib) -> buf<int>:
                 while pos[sp - 1] < end and not descended:
                     let k = pos[sp - 1]
                     pos[sp - 1] = k + 1
-                    if lib.op[k] == int(Op.Call) or lib.op[k] == int(Op.Drop):
+                    if lib.op[k] == int(Op.Call) or lib.op[k] == int(Op.Drop) or lib.op[k] == int(Op.Clone):
                         let c = lib.find(lib.aux[k])
                         if c >= 0 and seen[c] == 0:
                             seen[c] = 1
@@ -148,6 +152,8 @@ def call_order(lib: &mut Lib) -> buf<int>:
                     out[on] = n
                     on = on + 1
                     sp = sp - 1
+    if on < lib.nf:
+        return buf_resize(out, on)
     return out
 
 # ---- inlining ------------------------------------------------------------
@@ -1022,8 +1028,12 @@ def tail_recursion(f: &mut Fun, self_id: int) -> bool:
 
 # Optimizes every function of `lib`, callees first. `f` is the working function.
 def module_opt(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool) -> void:
-    let order = call_order(lib)
-    for k in 0..lib.nf:
+    let none = new_buf(int, 0)
+    optimize_selected(lib, f, rs, debug_slots, &none)
+
+def optimize_selected(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool, external: &buf<int>) -> void:
+    let order = call_order(lib, external)
+    for k in 0..len(order):
         let n = order[k]
         lib.restore(n, f)
         strength_start()

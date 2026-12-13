@@ -1,0 +1,119 @@
+# Compare the prepared handoff with a forced arena scan on the same typed
+# program. A successful compilation alone would not detect silent fallback.
+from drive import *
+from cir import *
+
+def compare_addr(src: str, opt: int, instances: bool, debug: bool) -> int:
+    let t = new_tys()
+    let g = new_globals()
+    let p = prepare(bytes_of_str(&src), len(src), "", &mut t, &mut g)
+    let none = new_buf(int, 1)
+    if not p.ok:
+        return 1
+    let fast = lower_prepared(&mut p, &mut t, &mut g, opt, -1, &none, "", &none)
+    if fast.bad > 0 or fast.lib.nf == 0 or (fast.scanned > 0) != instances:
+        say(f"FAIL: prepared lowering, opt={opt}, scanned={fast.scanned}\n{src}\n")
+        return 1
+    p.addr = new_addr_facts()
+    let scan = lower_prepared(&mut p, &mut t, &mut g, opt, -1, &none, "", &none)
+    let ir = write_cir(&fast, opt)
+    if scan.bad > 0 or scan.scanned <= fast.scanned or ir.n == 0 or not ir.same(&write_cir(&scan, opt)):
+        say(f"FAIL: IR or fallback scan, opt={opt}\n{src}\n")
+        return 1
+    if debug and (fast.dv_n == 0 or fast.dv_n != scan.dv_n or not fast.dv_names.same(&scan.dv_names)):
+        say("FAIL: missing or different debug locals\n")
+        return 1
+    fast.generate()
+    scan.generate()
+    let obj = fast.object()
+    if fast.ver_err + scan.ver_err + fast.mc_err + scan.mc_err > 0 or obj.n == 0 or not obj.same(&scan.object()):
+        say(f"FAIL: object or verifier, opt={opt}\n{src}\n")
+        return 1
+    let got = run_object(&obj, True)
+    if got != 0:
+        say(f"FAIL: run returned {got}, opt={opt}\n{src}\n")
+        return 1
+    return 0
+
+# Observe both the handler's log and the log after the outer scope closes.
+# If a later argument fails, the pending first argument must drop before b.
+def guard_case(action: str) -> str:
+    let log = "let log = 0\nclass Guard:\n    n: int\n    def __drop__(self):\n        log = log * 10 + self.n\n"
+    let calls = "def hand_off(take g: Guard) -> void:\n    return\ndef pair(take g: Guard, n: int) -> int:\n    return n\n"
+    let probe = "def probe(p: &int) -> int raises Error:\n    if *p == 0:\n        raise Error(40)\n    return *p\n"
+    let start = "def run(send: bool, n: int) -> int:\n    let a = Guard(n=1)\n    try:\n        let b = Guard(n=2)\n        if send:\n            "
+    let tail = "\n        return probe(&n)\n    except Error as err:\n        return err.code + log\n"
+    let check = "def check(send: bool, n: int, value: int, drops: int) -> int:\n    log = 0\n    let result = run(send, n)\n    if result == value and log == drops:\n        return 0\n    return 1\n"
+    let entry = "def main() -> int:\n    return check(True, 7, 7, 12) + check(False, 7, 7, 21) + check(True, 0, 52, 12) + check(False, 0, 42, 21)\n"
+    return log + calls + probe + start + action + tail + check + entry
+
+# Dead code participates in slot selection. Empty, truncated and foreign
+# tables must not silently lose the address. Shared str is a handle.
+def check_coverage() -> int:
+    let dead = "def dead(n: int) -> int:\n    return 0\n    let unused = &n\n"
+    let text = "def text(s: str) -> int:\n    return len(&s)\n"
+    let src = dead + text
+    let t = new_tys()
+    let g = new_globals()
+    let p = prepare(bytes_of_str(&src), len(src), "", &mut t, &mut g)
+    if not p.ok or p.addr.n != 2:
+        return 1
+    let f = p.a.child[p.a.root]
+    let h = p.a.next[f]
+    let lw = new_lower()
+    if not lw.indexed_addr(&t, &p.ty, &p.a, f, &p.addr) or not lw.is_addr(&p.a, p.a.tok[p.a.child[f]]):
+        return 2
+    if not lw.indexed_addr(&t, &p.ty, &p.a, h, &p.addr) or lw.addr.cnt != 0:
+        return 3
+    let other = parse(src)
+    if other.count != p.a.count or p.addr.covers(&other):
+        return 4
+    p.ty.node[p.a.pa[p.addr.site[0]]] = -1
+    if lw.indexed_addr(&t, &p.ty, &p.a, f, &p.addr):
+        return 5
+    p.addr.n -= 1
+    if p.addr.covers(&p.a):
+        return 6
+    return 0
+
+# Lower a function for inlining, then for its own unit, from the same Prep.
+def check_units() -> int:
+    let src = "def read(p: &int) -> int:\n    return *p\ndef use(n: int) -> int:\n    return read(n)\ndef main() -> int:\n    return use(0)\n"
+    let t = new_tys()
+    let g = new_globals()
+    let p = prepare(bytes_of_str(&src), len(src), "", &mut t, &mut g)
+    if not p.ok or p.addr.n != 1:
+        return 1
+    let unit = new_buf(int, p.a.count)
+    let ext = new_buf(int, p.a.count)
+    let use = p.a.next[p.a.child[p.a.root]]
+    unit[use] = 1
+    ext[use] = 1
+    let importing = lower_prepared(&mut p, &mut t, &mut g, 0, 0, &unit, "_zero", &ext)
+    if importing.bad > 0 or importing.scanned != 0 or importing.lib.nf != 3 or importing.ext_slot[1] != 1:
+        return 2
+    let defining = lower_prepared(&mut p, &mut t, &mut g, 0, 1, &unit, "_one", &ext)
+    if defining.bad > 0 or defining.scanned != 0 or defining.lib.nf != 1 or defining.ext_slot[0] != 0:
+        return 3
+    return 0
+
+def main() -> int:
+    let coverage = check_coverage()
+    let units = check_units()
+    let m = coverage + units
+    if m > 0:
+        say(f"FAIL: coverage={coverage}, units={units}\n")
+    let read = "def read(p: &int) -> int:\n    return *p\ndef inc(mut n: int):\n    n += 1\n"
+    let generic = "def deref<T>(p: &T) -> T:\n    return clone *p\ndef via<T>(x: T) -> T:\n    return deref(&x)\n"
+    let entry = "def main() -> int:\n    let n = via(38)\n    inc(n)\n    return read(n) + len(via(\"abc\")) - 42\n"
+    for opt in 0..2:
+        m += compare_addr(guard_case("hand_off(a)"), opt, False, False)
+        m += compare_addr(guard_case("hand_off(take a)"), opt, False, False)
+        m += compare_addr(guard_case("return pair(a, probe(&n))"), opt, False, False)
+        m += compare_addr(guard_case("return pair(take a, probe(&n))"), opt, False, False)
+        m += compare_addr(read + generic + entry, opt, True, False)
+    set_debug()
+    set_debug_vars()
+    m += compare_addr(guard_case("hand_off(a)"), 0, False, True)
+    no_lines()
+    return m

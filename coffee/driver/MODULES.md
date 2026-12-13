@@ -67,7 +67,15 @@ def main() -> int:
 
 `src/module_scope.cf` 在依赖收集结束后索引顶层声明，再逐文件绑定。需要隔离的声明、内部调用、类型引用及外部引用统一使用带源文件编号的内部名。生成前检查前缀是否已在原文出现。普通、无冲突的开放导入跳过改写。`src/alias.cf` 处理局部遮蔽和插值表达式，并为只传一段文本的旧调用方保留 `renamed_aliases`。
 
-普通构建识别导入时，词法分析从文件头开始，以识别块注释，只扫描至最后一条可能的导入行。[增量构建](INCREMENTAL.md)可复用原文件的导入记号，展开时仍会重新查找路径并绑定名字。
+## 导入索引和绑定
+
+普通构建和[增量构建](INCREMENTAL.md)共用 `src/module_parse.cf` 的导入扫描。从文件尾找出最后一条可能的导入行，再从文件头对这段前缀做词法分析，以识别块注释。没有候选行时跳过这次词法分析。展开器按导入记号的位置成段复制原文，同时计算物理行数。原有的 CRLF、保留的 C 导入和文件末尾补行规则不变。
+
+增量模式下，`.imports` 仍按路径定位，用编译器和原文件内容的摘要校验，只保存导入记号。前缀有词法错误或导入行不符合驱动语法时，改用整文件记号交给展开器诊断。限定类型和正文语法留给绑定后的程序解析。即使正文有错，也可能命中有效的导入索引。`--time` 的 `modules: P parsed, R reused` 分别统计尝试重建和复用索引的文件数。展开时逐边重新查找路径，重复导入也记录选中目标前查找失败的候选。
+
+每次展开都重新收集顶层声明。全图没有跨文件同名声明、改名、模块别名或需要绑定的 C 导入时，通配导入保留为直接依赖边，省去逐条遍历所有声明和写入绑定表的开销。按名选择仍检查目标文件是否声明该名字。`target_for` 先查本地绑定，再查本文件直接开放的模块。调用方应使用该方法，内部的 `bound` 表可能没有展开通配导入。出现重名或别名时恢复逐名绑定，保留冲突位置和原有改写规则。
+
+原文中的 `nonprint(` 等片段可能通过隐式 `print` 的初筛。只有记号中存在疑似直接调用或插值字符串中出现 `print` 时，才为此展开插值并检查遮蔽。需要改写时可以共用本轮展开的插值记号。隐式标准库追加了文本时，重新做词法分析并丢弃旧的插值记号。
 
 解析展开后的程序时，若模块绑定没有改变文本，`flatten_with_scope` 返回可直接使用的记号表。跳过绑定或已改写文本时返回空表，`parse_flattened` 对最终文本做词法分析。调用方在交给解析器之前应保持 `fl.out` 不变。
 
@@ -91,13 +99,14 @@ entry.cf:5: error: module './one.cf' has no declaration 'other'
 
 ```bash
 W="$PWD/target/coffee-seed"
-export TMPDIR="$W" TMP="$W" TEMP="$W" PATH="$W:$PATH"
+mkdir -p work
+export TMPDIR="$PWD/work" TMP="$PWD/work" TEMP="$PWD/work" PATH="$W:$PATH"
 (cd coffee/driver && tea test --compiler "$W/coffee2" -j 1 \
     tests/test_modules.cf tests/test_modules_from.cf \
-    tests/test_modules_bootstrap.cf tests/test_driver.cf)
+    tests/test_modules_bootstrap.cf tests/test_driver.cf tests/test_binding_work.cf)
 ```
 
-预期 4 个测试文件全部通过。前两项编译运行展开后的程序，检查别名隔离、局部遮蔽、标准库查找、隐式 `print` 和预期诊断。`test_modules_bootstrap.cf` 要求 `Flat.flatten` 展开当前驱动入口时零错误，且结果与同一份源码的 `coffee2 --emit-flat` 逐字节一致。文件数和字节数随源码变化。`test_driver.cf` 检查导入行识别、别名、嵌套类和文件处理。
+预期 5 个测试文件全部通过。前两项编译运行展开后的程序，检查别名隔离、局部遮蔽、标准库查找、隐式 `print` 和预期诊断。`test_modules_bootstrap.cf` 要求 `Flat.flatten` 展开当前驱动入口时零错误，且结果与同一份源码的 `coffee2 --emit-flat` 逐字节一致。文件数和字节数随源码变化。`test_driver.cf` 检查导入行识别、别名、嵌套类和文件处理。`test_binding_work.cf` 检查通配边查询、正文和声明变更、限定类型、插值内的隐式标准库、损坏索引恢复、重复边负搜索和连续失败诊断。
 
 ## 历史验证
 

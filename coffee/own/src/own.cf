@@ -1620,6 +1620,43 @@ def own_carrier(flow: &Flow, n: int) -> bool:
 def own_restored(flow: &Flow, n: int) -> bool:
     return n >= 0 and n < len(flow.fn_flags) and (int(flow.fn_flags[n]) & 4) != 0
 
+# The typed arena in node order, restricted to direct &name and &mut name.
+# No loan, reachability or storage decisions here. Only the final complete
+# walk writes a.count at site[n], so missing and known-empty differ.
+class AddrFacts:
+    site: buf<int>
+    n: int
+    arena: int
+
+    def add(mut self, node: int) -> void:
+        if self.n + 1 >= len(self.site):
+            self.site = buf_resize(self.site, len(self.site) * 2)
+        self.site[self.n] = node
+        self.n += 1
+
+    # The identity guard is only compared, never dereferenced. As with the
+    # type table, discard these facts before rewriting the typed arena.
+    def covers(self, a: &Ast) -> bool:
+        return self.arena == int(buf_ptr(a.kind)) and self.n >= 0 and self.n < len(self.site) and self.site[self.n] == a.count
+
+    # Lower bound in the sorted list. The sentinel is a valid answer.
+    def first(self, node: int) -> int:
+        let lo = 0
+        let hi = self.n
+        while lo < hi:
+            let mid = (lo + hi) // 2
+            if self.site[mid] < node:
+                lo = mid + 1
+            else:
+                hi = mid
+        return lo
+
+def new_addr_facts() -> AddrFacts:
+    return AddrFacts(site=new_buf(int, 8), n=0, arena=0)
+
+def direct_addr(a: &Ast, n: int) -> bool:
+    return a.kind[n] == int(Nk.Unary) and a.pc[n] == int(Tk.Amp) and a.pa[n] >= 0 and a.kind[a.pa[n]] == int(Nk.Name)
+
 # Check all typed bodies and module statements, with no prevalidated entries.
 def check_own(t: &Tys, g: &mut Syms, a: &Ast, ty: &Typer) -> Flow:
     let empty = new_buf(int, 0)
@@ -1629,6 +1666,12 @@ def check_own(t: &Tys, g: &mut Syms, a: &Ast, ty: &Typer) -> Flow:
 # and its dependencies. masks[n] is its own_result in the previous tree.
 # Confirm own_restored for every deliberately detached body before use.
 def check_own_reuse(t: &Tys, g: &mut Syms, a: &Ast, ty: &Typer, known: &buf<int>, masks: &buf<int>) -> Flow:
+    let unused = new_addr_facts()
+    return check_module_own(t, g, a, ty, known, masks, &mut unused, False)
+
+def check_module_own(t: &Tys, g: &mut Syms, a: &Ast, ty: &Typer, known: &buf<int>, masks: &buf<int>, addr: &mut AddrFacts, collect: bool) -> Flow:
+    addr.n = 0
+    addr.arena = 0
     let f = new_flow(a)
     f.infer_results(t, g, ty, a, known, masks)
     f.enter(f.new_block())
@@ -1648,4 +1691,9 @@ def check_own_reuse(t: &Tys, g: &mut Syms, a: &Ast, ty: &Typer, known: &buf<int>
         if f.fn_flags[n] != 0 and a.pc[n] >= 0 and not own_restored(&f, n):
             f.function(t, g, ty, a, n)
             f.own_checked += 1
+        elif collect and direct_addr(a, n):
+            addr.add(n)
+    if collect and a.err_count == 0 and ty.diags.n == 0 and f.diags.n == 0:
+        addr.site[addr.n] = a.count
+        addr.arena = int(buf_ptr(a.kind))
     return f

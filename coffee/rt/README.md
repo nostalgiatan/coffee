@@ -10,7 +10,7 @@ in the state page selects a class without searching lists.
 | Size including header, rounded for cached blocks | Ownership and release |
 | --- | --- |
 | 32 B through 8 KiB | A 64 KiB slab contains one class. Only non-full slabs are linked. Keep an empty slab only when it is the sole available slab in its class. |
-| 16 through 256 KiB | Each block has its own mapping. Cache at most 8 blocks and 512 KiB per class, whichever fills first. Unmap excess blocks. |
+| 16 through 256 KiB | Each block has its own mapping. Cache at most 14 blocks and 512 KiB per class, whichever fills first. Unmap excess blocks. |
 | Above 256 KiB | Map the exact request plus header. The first word stores the negative length. Unmap immediately on free. Linux rounds both calls to page boundaries. |
 
 The first word of a cached block is its slab address or a class number
@@ -24,7 +24,7 @@ Only new anonymous pages and untouched slots can skip clearing in
 `calloc`. A recycled block is cleared for the entire requested product.
 
 With successful Linux unmaps and 4 KiB pages, empty caches hold at most
-9 × 64 KiB plus 1920 KiB in 30 independent mappings, plus one state page.
+9 × 64 KiB plus 2208 KiB in 42 independent mappings, plus one state page.
 Live objects can pin partial slabs. The bound excludes them. Linux uses
 `munmap` number 11 on x86-64 and 215 on AArch64 and RV64. When a sandbox
 rejects unmapping, cached-size blocks stay reusable and the cache bound

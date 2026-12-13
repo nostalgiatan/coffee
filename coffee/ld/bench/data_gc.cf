@@ -1,0 +1,103 @@
+# Run in a scratch directory. "prepare" writes Coffee inputs. For A/B,
+# pass the same two x86-64 objects to the same linker, with and without
+# pool compaction. The ordinary reachability walk runs in both cases.
+from exe import *
+from args import *
+from minrt import *
+from libc import clock_gettime, chmod of c
+
+def prepare() -> int:
+    let rt = min_rt_common_a() + min_rt_os_linux_x86_64_a() + min_rt_common_b() + min_rt_os_linux_x86_64_b()
+    if not write_complete(&txt_of("runtime.cf"), &txt_of(&rt)):
+        return 1
+    # The store to initialized is its only live reference. tick must run.
+    let t = txt_of("let flag = 2\n\ndef tick() -> int:\n    flag += 1\n    return 77\n\nlet initialized = tick()\nlet greeting: str = \"hi\"\n\n")
+    for i in 0..128:
+        let line = f"def dead{i}() -> str:\n    return \"discard-marker-{i}-"
+        t.put(&line)
+        for k in 0..15:
+            t.put("0123456789abcdef")
+        t.put("\"\n\n")
+    t.put("def main() -> int:\n    let s = \"OK\\0!\"\n    if len(s) != 4 or s[3] != 33 or greeting != \"hi\" or flag != 3:\n        return 1\n    return 42\n")
+    if not write_complete(&txt_of("dead.cf"), &t):
+        return 2
+    # No main or cf_init. These definitions have no initializer stores.
+    let lib = new_txt()
+    for i in 0..128:
+        let line = f"let unused{i}: int = 0\n"
+        lib.put(&line)
+    lib.put("let kept: int = 0\n\nc def live_data() -> int:\n    kept += 42\n    return kept\n\nc def dead_data() -> int:\n    return unused42\n")
+    if not write_complete(&txt_of("lib.cf"), &lib):
+        return 3
+    if not write_complete(&txt_of("libgc.cfc"), &txt_of("c def live_data() -> int:\n")):
+        return 4
+    let caller = txt_of("from libgc import live_data of c\n\ndef main() -> int:\n    return live_data()\n")
+    if not write_complete(&txt_of("caller.cf"), &caller):
+        return 5
+    return 0
+
+def micros() -> int:
+    let ts = new_buf(int, 2)
+    if clock_gettime(1, buf_ptr(ts)) != 0:
+        return -1
+    return ts[0] * 1000000 + ts[1] // 1000
+
+def sample(a: &Txt, b: &Txt, collect: bool, save: bool) -> int:
+    let l = new_linker()
+    l.add_file(a, &txt_of("a.o"))
+    l.add_file(b, &txt_of("b.o"))
+    if l.errs > 0 or l.pools.n != 2:
+        say("expected two Coffee objects with .cf_gc1\n")
+        return -1
+    let path = "before"
+    if collect:
+        path = "after"
+    else:
+        l.pools.n = 0
+    let start = micros()
+    let exe = link_exe(&mut l)
+    let stop = micros()
+    if exe.n == 0 or start < 0 or stop < start:
+        return -1
+    if save:
+        say(f"{path} exe={exe.n} ro={l.gsize[1]} data={l.gsize[2]} first_ro={l.sc_size.b[2]} first_data={l.sc_size.b[8]}\n")
+        if not write_complete(&txt_of(&path), &exe) or chmod(path, 493) != 0:
+            return -1
+    return stop - start
+
+def median(times: &mut buf<int>) -> int:
+    for i in 1..len(times):
+        let x = times[i]
+        let j = i
+        while j > 0 and times[j - 1] > x:
+            times[j] = times[j - 1]
+            j -= 1
+        times[j] = x
+    return times[len(times) // 2]
+
+def main() -> int:
+    let args = read_args()
+    if args.n == 2 and args.get(1).is("prepare"):
+        return prepare()
+    if args.n != 3:
+        say("usage: data_gc prepare | data_gc program.o runtime.o | data_gc lib.o caller.o\n")
+        return 1
+    let a = read_file(&args.get(1))
+    let b = read_file(&args.get(2))
+    if a.n <= 0 or b.n <= 0:
+        return 2
+    if sample(&a, &b, False, True) < 0 or sample(&a, &b, True, True) < 0:
+        return 3
+    let before = new_buf(int, 7)
+    let after = new_buf(int, 7)
+    for i in 0..7:
+        if i % 2 == 0:
+            before[i] = sample(&a, &b, False, False)
+            after[i] = sample(&a, &b, True, False)
+        else:
+            after[i] = sample(&a, &b, True, False)
+            before[i] = sample(&a, &b, False, False)
+        if before[i] < 0 or after[i] < 0:
+            return 4
+    say(f"link_exe median us (7 pairs) before={median(&mut before)} after={median(&mut after)}\n")
+    return 0
