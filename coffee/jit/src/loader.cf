@@ -4,6 +4,7 @@
 # (the code and the stubs read and execute, the rodata read, the data and the slots read and write; never
 # writable and executable at once).
 from image import *
+from names import Names, new_names
 from files import *
 
 # `mmap` flags: private and anonymous; protections: read, write
@@ -51,49 +52,49 @@ def write_jit_map(im: &Image, base: int, path: &Txt) -> bool:
     return write_complete(path, &out)
 
 # What the code may call that is not in the image: the functions of the host, and what the modules
-# loaded before define. Names are kept NUL-terminated in `names`; the first definition of a name stays.
+# loaded before define. Names interns each spelling once. Only live IDs have a nonzero address.
 class Exports:
-    names: Txt
-    at: buf<int>
+    names: Names
     addr: buf<int>
+    live: buf<int>
     n: int
 
     # The address of the symbol spelled `w`, 0 when there is none.
     def find(self, w: &Txt) -> int:
-        for k in 0..self.n:
-            let p = self.at[k]
-            let q = 0
-            while q < w.n and self.names.b[p + q] == w.b[q]:
-                q = q + 1
-            if q == w.n and self.names.b[p + w.n] == 0:
-                return self.addr[k]
-        return 0
+        let id = self.names.find(w)
+        if id < 0:
+            return 0
+        return self.addr[id]
 
-    # Forgets every symbol whose address is in [lo, hi): the module there is going away.
+    # Scan only live bindings, even after many unloads. Keep IDs stable for rebinding.
     def drop_range(mut self, lo: int, hi: int) -> void:
         let j = 0
         for k in 0..self.n:
-            if self.addr[k] < lo or self.addr[k] >= hi:
-                self.at[j] = self.at[k]
-                self.addr[j] = self.addr[k]
+            let id = self.live[k]
+            if self.addr[id] >= lo and self.addr[id] < hi:
+                self.addr[id] = 0
+            else:
+                self.live[j] = id
                 j = j + 1
         self.n = j
 
-    # Defines `w` as the address `a` (not when `w` is defined already).
+    # The first live definition wins.
     def add(mut self, w: &Txt, a: int) -> void:
-        if a == 0 or self.find(w) != 0:
+        if a == 0:
             return
-        if self.n >= len(self.at):
-            self.at = buf_resize(self.at, (self.n + 1) * 2)
-            self.addr = buf_resize(self.addr, (self.n + 1) * 2)
-        self.at[self.n] = self.names.n
-        self.addr[self.n] = a
-        self.names.put_all(w)
-        self.names.put_byte(0)
+        let id = self.names.intern(w)
+        if id >= len(self.addr):
+            self.addr = buf_resize(self.addr, (id + 1) * 2)
+        if self.addr[id] != 0:
+            return
+        if self.n >= len(self.live):
+            self.live = buf_resize(self.live, (self.n + 1) * 2)
+        self.addr[id] = a
+        self.live[self.n] = id
         self.n = self.n + 1
 
 def new_exports() -> Exports:
-    return Exports(names=new_txt(), at=new_buf(int, 16), addr=new_buf(int, 16), n=0)
+    return Exports(names=new_names(), addr=new_buf(int, 16), live=new_buf(int, 16), n=0)
 
 # The name that starts at `at` in `names`.
 def name_txt(names: &Txt, at: int) -> Txt:

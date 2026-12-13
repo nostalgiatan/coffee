@@ -46,8 +46,12 @@ by default via `xargs -P`.
 
 Use `--cache` for deterministic tests whose inputs are covered by the
 [cache checks](../../docs/reference/tea.md). An `ok (cached)` result skips
-both compilation and execution. Tests that depend on external data,
-environment variables or side effects should use the default full run.
+both compilation and execution. Each worker resolves the test directory,
+Tea and the compiler together from the project directory. It resolves
+`timeout` from the test directory to respect relative `PATH` entries.
+Changing a tool's resolved path invalidates the result even if its bytes
+are unchanged. Tests that depend on external data, environment variables
+or side effects should use the default full run.
 
 Each compiled test runs under `timeout 600` in `target/test/<stem>/` with
 `bin`, `compile.log`, `run.log` and

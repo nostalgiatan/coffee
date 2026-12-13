@@ -133,23 +133,41 @@ class JsonReader:
             self.scratch.append_byte(0x80 + ((n >> 6) & 63))
         self.scratch.append_byte(0x80 + (n & 63))
 
+    # Copy the validated bytes before the escape or closing quote just read.
+    def buffer_prefix(mut self, text: &str, start: int) -> void:
+        self.scratch.clear()
+        for i in start..self.pos - 1:
+            self.scratch.append_byte(int(text[i]))
+
+    # Keep the reader's explicit decode operation materializing every string.
     def quoted(mut self, text: &str, decode: bool) -> void raises Error:
+        let start = self.pos + 1
+        let buffered = self.scan_quoted(text, decode)?
+        if decode and not buffered:
+            self.buffer_prefix(text, start)
+
+    # Validate the entire string. Only escaped strings need a decoded copy.
+    # Return True if the result is in scratch, False for a raw span or a skip.
+    def scan_quoted(mut self, text: &str, decode: bool) -> bool raises Error:
         if not self.eat(text, '"'):
             raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos}: expected quoted key")
-        if decode:
-            self.scratch.clear()
+        let start = self.pos
+        let buffered = False
         while self.pos < len(text):
             let n = self.peek(text)
             if n < 32:
                 raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos}: raw control in string")
             self.pos += 1
             if n == '"':
-                return
+                return buffered
             if n == '\\':
+                if decode and not buffered:
+                    self.buffer_prefix(text, start)
+                    buffered = True
                 n = self.escape(text)?
             elif n >= 128:
                 n = self.utf8(text, n)?
-            if decode:
+            if buffered:
                 self.emit(n)
         raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos}: unterminated string")
 
@@ -202,10 +220,14 @@ class JsonReader:
         while True:
             let wanted = False
             if is_map:
-                self.quoted(text, depth == 1)?
+                let key_start = self.pos + 1
+                let buffered = self.scan_quoted(text, depth == 1)?
                 if depth == 1:
-                    let name = self.scratch.build()
-                    wanted = bytes_equal(&name, key)
+                    if buffered:
+                        let name = self.scratch.build()
+                        wanted = bytes_equal(&name, key)
+                    elif self.pos - 1 - key_start == len(key):
+                        wanted = str_matches_at(text, key, key_start)
                 self.spaces(text)
                 if not self.eat(text, ':'):
                     raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos}: expected colon")
@@ -254,8 +276,9 @@ def json_token(reader: &mut JsonReader, text: &str, key: &str, expected: &str) -
     let b = int(text[reader.lo])
     if bytes_equal(expected, "str") and b == '"':
         reader.pos = reader.lo
-        reader.quoted(text, True)?
-        return reader.scratch.build()
+        if reader.scan_quoted(text, True)?:
+            return reader.scratch.build()
+        return str_slice(text, reader.lo + 1, reader.pos - 1)
     if bytes_equal(expected, "object") and b == '{':
         return str_slice(text, reader.lo, reader.hi)
     if bytes_equal(expected, "array") and b == '[':

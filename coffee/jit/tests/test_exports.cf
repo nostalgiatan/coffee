@@ -1,0 +1,57 @@
+# Exercise the loader's name table without generating or running machine code.
+from cstr import *
+from loader import *
+from imgfile import *
+
+def main() -> int:
+    let syms = new_exports()
+    syms.add(&txt_of("missing"), 0)
+    if syms.n != 0 or syms.find(&txt_of("missing")) != 0:
+        return 1
+
+    # Grow past several table sizes with shared prefixes and a host definition.
+    let im = blank_image()
+    im.nsym = 513
+    im.sym_name = new_buf(int, im.nsym)
+    im.sym_at = new_buf(int, im.nsym)
+    im.names.put("main")
+    im.names.put_byte(0)
+    for i in 1..im.nsym:
+        im.sym_name[i] = im.names.n
+        im.sym_at[i] = i
+        im.names.put("entry_")
+        im.names.put_int(i)
+        im.names.put_byte(0)
+    syms.add(&txt_of("entry_150"), 77)
+    export_image(&im, 1000, &mut syms)
+    export_image(&im, 2000, &mut syms)
+    if syms.n != 512 or syms.find(&txt_of("main")) != 0 or syms.find(&txt_of("entry_")) != 0:
+        return 2
+
+    # Only [1100, 1200) disappears. No shadowed definition may resurface.
+    syms.drop_range(1100, 1200)
+    for i in 1..im.nsym:
+        let w = name_txt(&im.names, im.sym_name[i])
+        let want = 1000 + i
+        if i == 150:
+            want = 77
+        elif i >= 100 and i < 200:
+            want = 0
+        if syms.find(&w) != want:
+            say(f"wrong binding after unload for entry_{i}\n")
+            return 3
+
+    # Rebind the holes, drop the older image and check both sets again.
+    export_image(&im, 3000, &mut syms)
+    syms.drop_range(1000, 2000)
+    for i in 1..im.nsym:
+        let w = name_txt(&im.names, im.sym_name[i])
+        let want = 0
+        if i == 150:
+            want = 77
+        elif i >= 100 and i < 200:
+            want = 3000 + i
+        if syms.find(&w) != want:
+            say(f"wrong binding after reload for entry_{i}\n")
+            return 4
+    return 0

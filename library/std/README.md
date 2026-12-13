@@ -93,6 +93,7 @@ def write_parts(path: str, first: &str, second: &str) -> void raises Error:
 - 递归模型的每个环都须经过变长数组。例如 `Tree<T>` 的 `children: buf<Tree<T>>` 用 `[]` 表示叶子。必填对象或定长数组单独形成的环、无限增长的泛型实例化均被拒绝。不能解码空类、带析构方法的类、继承、接口、紧凑类、引用、枚举、用户类型别名或定宽数值。
 - 读取单个字段可从 `std.json` 导入 `json_field_str`、`json_field_int`、`json_field_float`、`json_field_bool`、`json_field_object` 或 `json_field_array`。它们借用文本和键，只查询直接成员。容器读取器返回独立的 JSON 原文。用 `let items = json_array(&text, -1)?` 建立数组索引，再用 `items.item_str(0)?` 等方法按下标读取。
 - 每次查询都校验整个对象，读取长度为 N 的对象的 K 个字段需 O(K × N) 时间。所需字段必须存在且唯一，不能为 `null`。额外字段只校验语法，允许数组和 `null`。容器深度上限为 128，根对象计为第 1 层。
+- 无转义的键通过 UTF-8 校验后直接按原文字节比较，无需为每个键创建临时字符串。含转义的键按解码后的字节比较。返回的字符串始终拥有独立存储。
 - 从 `std.json` 导入 `JsonCode` 后可用 `err.code == int(JsonCode.Missing)` 判断缺键。其他分类为 `Syntax`、`Type`、`Range`、`Depth`、`Duplicate`。嵌套错误的字节偏移相对于当前对象。详见[字段读取与数值限制](JSON.md)和[编译器生成规则](../../coffee/driver/JSON_DECODE.md)。
 
 ## 借用、转移与清理
