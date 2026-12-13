@@ -91,4 +91,12 @@ def main() -> int:
     m = m + expect(30, build(), 0)
     m = m + expect(31, said("2 compiled, 1 reused"), 0)
     m = m + expect(32, (system("proj/target/build/app") >> 8) & 255, 7)
+    # A cached body is detached from the AST but its nested function still
+    # has an arena index. Only the changed caller has typed bodies here.
+    put("proj/src/util.cf", "def bump(n: int) -> int:\n    inc = def(x: int) -> int:\n        return x + 1\n    return inc(n)\n")
+    m += expect(33, build(), 0)
+    put("proj/src/main.cf", "from other import *\nfrom util import *\ndef main() -> int:\n    return bump(5) + standalone()\n")
+    m += expect(34, build(), 0)
+    m += expect(35, said("1 compiled, 2 reused"), 0)
+    m += expect(36, (system("proj/target/build/app") >> 8) & 255, 8)
     return m
