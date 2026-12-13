@@ -41,6 +41,8 @@ class Syms:
     info: buf<int>
     mod: buf<int>
     used: buf<int>
+    # Record the presence of self at the declaration, including for imported methods.
+    has_self: buf<bool>
     tok: buf<int>
     ty: buf<int>
     link: buf<int>
@@ -66,6 +68,7 @@ class Syms:
         self.info = buf_resize(self.info, cap)
         self.mod = buf_resize(self.mod, cap)
         self.used = buf_resize(self.used, cap)
+        self.has_self = buf_resize(self.has_self, cap)
         self.tok = buf_resize(self.tok, cap)
         self.ty = buf_resize(self.ty, cap)
         self.link = buf_resize(self.link, cap)
@@ -87,6 +90,7 @@ class Syms:
         self.info[i] = info
         self.mod[i] = mod
         self.used[i] = 0
+        self.has_self[i] = False
         self.tok[i] = tok
         self.ty[i] = -1
         let b = h % buckets
@@ -124,6 +128,7 @@ class Syms:
             self.put_byte(o.pool[o.off[i] + k])
         let r = self.push_row(start, o.hash[i], o.kind[i], o.info[i], o.mod[i], o.tok[i])
         self.ty[r] = o.ty[i]
+        self.has_self[r] = o.has_self[i]
         return r
 
     # Row `i` is named by bytes [s, e) of `a`'s source.
@@ -251,4 +256,4 @@ class Syms:
         return self.pool[self.off[i]]
 
 def new_syms() -> Syms:
-    return Syms(hash=new_buf(int, 64), off=new_buf(int, 64), size=new_buf(int, 64), kind=new_buf(int, 64), info=new_buf(int, 64), mod=new_buf(int, 64), used=new_buf(int, 64), tok=new_buf(int, 64), ty=new_buf(int, 64), link=new_buf(int, 64), head=new_buf(int, buckets), mh=new_buf(int, 64), mx=new_buf(int, 64), mn=0, gen=0, mg=0, n=0, pool=new_buf(int, 256), pool_n=0)
+    return Syms(hash=new_buf(int, 64), off=new_buf(int, 64), size=new_buf(int, 64), kind=new_buf(int, 64), info=new_buf(int, 64), mod=new_buf(int, 64), used=new_buf(int, 64), has_self=new_buf(bool, 64), tok=new_buf(int, 64), ty=new_buf(int, 64), link=new_buf(int, 64), head=new_buf(int, buckets), mh=new_buf(int, 64), mx=new_buf(int, 64), mn=0, gen=0, mg=0, n=0, pool=new_buf(int, 256), pool_n=0)

@@ -4,6 +4,15 @@
 
 **先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
 
+## 导入、取址复用和静态链接集成（2026-12-13）
+
+从 `766c99f` 的种子引导。x86-64 第二代和第三代逐字节相同，1,484,736 字节，SHA-256 前缀 `bdb6dd79183a`。AArch64 交叉种子 1,632,112 字节。采用 [Tea 的常规测试流程](../reference/tea.md)，不启用结果缓存，每包 `-j 2`。
+
+- 13 个包 **250 个文件通过**。lexer 8、parser 13、sema 7、types 9、own 9、ir 64、rt 5、ld 11、jit 10、driver 28、tea 8、compat 63、std 15。198 个直接通过。沙箱的进程跟踪限制影响 IR 35、compat 15、GDB 和采样各 1 个，使用同一工具和测试二进制在原目录复验，52 个全部通过，保留泄漏检测。
+- [导入回归](../../coffee/driver/tests/test_binding_work.cf)覆盖隐式标准库、插值、遮蔽、重复路径和损坏索引。[取址交接](../../coffee/ir/tests/test_addr_handoff.cf)和[逐单元优化](../../coffee/ir/tests/test_selected.cf)分别验证事实不足时的回退以及外部候选的可达性。字段和方法同名的测试覆盖语义、类型及实际执行。
+- [静态库依赖](../../coffee/tea/tests/test_native_deps.cf)曾复现只更换归档后仍命中测试缓存。现在 Tea 和驱动共用对象选择函数。命中后把一个归档成员改为返回 24，应用退出码由 42 变为 43，测试重跑并按预期失败。
+- 追加同目录 `.o` 覆盖归档、原地替换对象、移除对象后回到归档的回归，单项复验通过。另用两个空缓存分别以 `-j 1` 和 `-j 2` 编译当前编译器，每次 119 个单元。生成物逐字节一致，均输出用法并返回 2。两份压缩种子解压后也各自与对应构建产物一致。
+
 ## 借用摘要、指令选择和静态堆集成（2026-12-13）
 
 从 `7799c01` 的工具开始，以 `build-from-seed.sh --refresh` 生成两份种子。x86-64 自举第二代与第三代逐字节一致，解压两份提交种子分别与所建文件比较通过。x86-64 为 1,471,776 字节，SHA-256 为 `76c58b4ce645d693dbc2c2cc3cf30b8651b1f20af03ee0bedf5e0a7c5e553098`。AArch64 交叉种子为 1,615,408 字节。
@@ -115,7 +124,7 @@ sha256sum "$C"
 **集成版。** 按[增量缓存说明](../../coffee/driver/INCREMENTAL.md)区分四种复用，单看 `0 compiled` 无法判断是否跳过链接。
 
 - 内置静态链接成功后可发布 `build.manifest`，用于复用**最终产物**。[清单检查](../../coffee/driver/src/incr_hit.cf)核对编译器、工作目录、命令行、源文件内容、搜索时未命中的路径、缓存记录与输出。命中时报告 `(manifest hit)`，开启 `--time` 还会显示 `cache hit`。此时跳过依赖展开、解析、对象键计算和链接。
-- 清单未命中时可复用各文件的**导入索引** `.imports`，仍重新搜索和绑定，解析展开文本并检查语义。`--time` 的 `modules: P parsed, R reused` 单列模块解析和索引复用。
+- 清单未命中时可复用各文件的**导入索引** `.imports`，仍重新搜索和绑定，解析展开文本并检查语义。`--time` 的 `modules: P parsed, R reused` 分别统计导入索引的重建尝试和复用。
 - **返回借用来源**由 `ownership` 保存，`--time` 单列函数检查、恢复和参与来源求解的数量。改变返回的形参时，要求热构建和空缓存均检出调用方的错误。
 - [incr.cf](../../coffee/driver/src/incr.cf) 在复用**对象**前校验对象键、对象内容摘要和运行时标志，按需重编并重新链接。动态链接和外部库仍走正常链接流程。回归见 [test_incremental_cache.cf](../../coffee/driver/tests/test_incremental_cache.cf) 和 [test_incremental_semantics.cf](../../coffee/driver/tests/test_incremental_semantics.cf)。
 

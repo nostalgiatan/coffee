@@ -1,0 +1,117 @@
+# [dependencies.c_libraries] maps C module names to local directories.
+# Only this table in the directory's optional coffee.toml is transitive.
+from static_cfc import *
+from libc import access of c
+
+class NativeLibrary:
+    name: Txt
+    dir: Txt
+    cfc: Txt
+    obj: Txt
+    active: bool
+    children: buf<int>
+    count: int
+    incoming: int
+    depth: int
+
+def native_path(path: &Txt) -> bool:
+    for i in 0..path.n:
+        if path.b[i] == ':' and i + 2 < path.n and path.b[i + 1] == '/' and path.b[i + 2] == '/':
+            return False
+    return True
+
+def native_edge(g: &mut Dependencies, parent: int, child: int) -> void:
+    if parent < 0:
+        return
+    let n = g.libs[parent].count
+    if n == len(g.libs[parent].children):
+        g.libs[parent].children = buf_resize(g.libs[parent].children, n * 2)
+    g.libs[parent].children[n] = child
+    g.libs[parent].count += 1
+    g.libs[child].incoming += 1
+
+def visit_native(g: &mut Dependencies, name: &Txt, dir: &Txt, depth: int, parent: int) -> bool:
+    for i in 0..g.nlib:
+        if g.libs[i].name.same(name):
+            if not same_dir(&g.libs[i].dir, dir):
+                say(f"tea: conflicting paths for C library {txt_str(name)}: {txt_str(&g.libs[i].dir)} and {txt_str(dir)}\n")
+                return False
+            if g.libs[i].active:
+                let cycle = txt_of("tea: C library dependency cycle: ")
+                for k in i..g.nlib:
+                    if g.libs[k].active:
+                        cycle.put_all(&g.libs[k].name)
+                        cycle.put(" -> ")
+                cycle.put_all(name)
+                say(f"{txt_str(&cycle)} ({txt_str(dir)})\n")
+                return False
+            native_edge(g, parent, i)
+            return True
+    if depth > 64:
+        say(f"tea: C library dependency depth exceeds 64 at {txt_str(dir)}\n")
+        return False
+    let file = copy_txt(name)
+    file.put(".cfc")
+    let path = dep_join(dir, &file)
+    if access(txt_str(&path), 0) != 0:
+        let nested = dep_join(&dep_join(dir, &txt_of("lib")), &file)
+        if access(txt_str(&nested), 0) != 0:
+            say(f"tea: missing C declarations for {txt_str(name)}: expected {txt_str(&path)} or {txt_str(&nested)}\n")
+            return False
+        path = nested
+    let lib = static_cfc(&path)
+    if lib.obj.n == 0:
+        return False
+    let index = g.nlib
+    if index == len(g.libs):
+        g.libs = buf_resize(g.libs, index * 2)
+    g.libs[index] = NativeLibrary(name=copy_txt(name), dir=copy_txt(dir), cfc=path, obj=clone lib.obj, active=True, children=new_buf(int, 4), count=0, incoming=0, depth=1)
+    g.nlib += 1
+    native_edge(g, parent, index)
+    let manifest = dep_join(dir, &txt_of("coffee.toml"))
+    if access(txt_str(&manifest), 0) == 0:
+        if not native_file(&manifest):
+            say(f"tea: expected a file at {txt_str(&manifest)} for C library {txt_str(name)}\n")
+            return False
+        let doc = read_file(&manifest)
+        if doc.n < 0:
+            say(f"tea: cannot read {txt_str(&manifest)} for C library {txt_str(name)}\n")
+            return False
+        if not resolve_section(g, dir, &doc, "dependencies.c_libraries", depth, index):
+            return False
+    g.libs[index].active = False
+    return True
+
+# The linker visits an archive once. Pick the first discovered ready node,
+# keeping a shared provider behind *all* of its consumers. Propagate depth
+# again because a completed node can be reached later on a longer path.
+def order_native(g: &mut Dependencies) -> bool:
+    for step in 0..g.nlib:
+        let next = -1
+        for i in 0..g.nlib:
+            if g.libs[i].incoming == 0:
+                next = i
+                break
+        if next < 0:
+            say("tea: C library dependency cycle\n")
+            return False
+        g.libs[next].incoming = -1
+        g.inc.put_all(&g.libs[next].cfc)
+        g.inc.put_byte(10)
+        g.listing.put("c ")
+        g.listing.put_all(&g.libs[next].name)
+        g.listing.put(" -> ")
+        g.listing.put_all(&g.libs[next].cfc)
+        g.listing.put(" + ")
+        g.listing.put_all(&g.libs[next].obj)
+        g.listing.put_byte(10)
+        let depth = g.libs[next].depth + 1
+        for j in 0..g.libs[next].count:
+            let child = g.libs[next].children[j]
+            g.libs[child].incoming -= 1
+            if depth > 64:
+                say(f"tea: C library dependency depth exceeds 64 at {txt_str(&g.libs[child].dir)}\n")
+                return False
+            if depth > g.libs[child].depth:
+                g.libs[child].depth = depth
+    return True

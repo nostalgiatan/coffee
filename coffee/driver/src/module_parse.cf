@@ -67,41 +67,60 @@ def cached_imports(path: &Txt, key: &Txt, size: int) -> Tokens:
     tk.push(int(Tk.Eof), size, size, size + 1, 1)
     return tk
 
-# Parse a file without splicing any of its dependencies. The driver's
-# single-line grammar is stricter than the parser's. Conversely, qualified
-# types may only parse after binding. Leave diagnostics to the ordinary
-# resolver / final parser whenever these views disagree.
-def parse_module_imports(src: &Txt, file: &Txt, key: &Txt) -> Tokens:
-    let bytes = new_buf(int, src.n + 1)
-    for i in 0..src.n:
-        bytes[i] = src.b[i]
-    let a = parse_bytes_flat(bytes, src.n)
-    if a.err_count > 0 or src.n >= 4294967295:
-        return lex_bytes(&src.b, src.n)
-    let data = copy_txt(key)
-    let node = a.child[a.root]
+# Keep the lexical context of block comments. A line beginning with an
+# import keyword is only a candidate until the lexer agrees.
+def import_prefix(src: &Txt) -> Tokens:
     let tk = new_tokens()
-    for i in 0..a.toks.count:
-        if a.toks.kind[i] == int(Tk.Eof):
-            break
-        if a.toks.col[i] != 1 or a.toks.kind[i] != int(Tk.Ident) or not is_import_line(src, a.toks.start[i], src.n):
+    let end = src.n
+    let i = src.n
+    while i > 0:
+        i -= 1
+        if src.b[i] == 10:
+            if is_import_line(src, i + 1, end):
+                lex_into(&src.b, src.n, 0, end, &mut tk, True, 1, 0)
+                return tk
+            end = i
+    if is_import_line(src, 0, end):
+        lex_into(&src.b, src.n, 0, end, &mut tk, True, 1, 0)
+    return tk
+
+def import_start(src: &Txt, tk: &Tokens, q: int) -> bool:
+    if tk.kind[q] != int(Tk.Ident) or tk.col[q] != 1:
+        return False
+    let lo = tk.start[q]
+    return (lo == 0 or src.b[lo - 1] == 10) and is_import_line(src, lo, src.n)
+
+# The final parser sees the bound program. Do not parse every original
+# body a second time just to cache its single-line import tokens. If the
+# prefix is malformed, give the resolver the full stream for diagnostics.
+def parse_module_imports(src: &Txt, file: &Txt, key: &Txt) -> Tokens:
+    if src.n >= 4294967295:
+        return lex_bytes(&src.b, src.n)
+    let prefix = import_prefix(src)
+    let data = copy_txt(key)
+    let tk = new_tokens()
+    for i in 0..prefix.count:
+        if prefix.kind[i] == int(Tk.Error):
+            return lex_bytes(&src.b, src.n)
+        if not import_start(src, &prefix, i):
             continue
-        while node >= 0 and a.tok[node] < i:
-            node = a.next[node]
         let module = new_txt()
         let end = -1
-        if node < 0 or a.tok[node] != i or a.kind[node] != int(Nk.Import) or import_members(src, &a.toks, i, &mut module, &mut end) < 0:
+        if import_members(src, &prefix, i, &mut module, &mut end) < 0:
             return lex_bytes(&src.b, src.n)
-        for q in i..a.end[node]:
-            let k = a.toks.kind[q]
-            let lo = a.toks.start[q]
-            let hi = a.toks.end[q]
-            let line = a.toks.line[q]
+        # A wildcard may suppress Newline. Stop at the physical line.
+        let q = i
+        while q < prefix.count and prefix.line[q] == prefix.line[i] and prefix.kind[q] != int(Tk.Eof):
+            let k = prefix.kind[q]
+            let lo = prefix.start[q]
+            let hi = prefix.end[q]
+            let line = prefix.line[q]
             tk.push(k, lo, hi, line, 1)
             data.put_byte(k)
             put_offset(&mut data, lo)
             put_offset(&mut data, hi)
             put_offset(&mut data, line)
+            q += 1
     tk.push(int(Tk.Eof), src.n, src.n, src.n + 1, 1)
     seal_record(&mut data)
     write_file(file, &data)

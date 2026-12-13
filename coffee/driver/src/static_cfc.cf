@@ -1,0 +1,125 @@
+# A file-valued -I binds exactly one native module. Tea checks the same
+# declaration/object pair before it dispatches a build or a batch of tests.
+from parser import *
+from libc import access, open, read, close, system of c
+
+def static_c_name(name: &Txt) -> bool:
+    if name.n == 0 or name.is("libc") or name.is("libm") or not is_alpha(name.b[0]):
+        return False
+    for i in 1..name.n:
+        if not is_ident(name.b[i]):
+            return False
+    let tk = lex_bytes(&name.b, name.n)
+    return tk.kind_at(0) == int(Tk.Ident) or tk.kind_at(0) == int(Tk.KwC)
+
+# Preserve directory includes, even a directory whose name ends in .cfc.
+def is_cfc_input(path: &Txt) -> bool:
+    let n = path.n
+    if n < 4 or path.b[n - 4] != '.' or path.b[n - 3] != 'c' or path.b[n - 2] != 'f' or path.b[n - 1] != 'c':
+        return False
+    let dir = copy_txt(path)
+    dir.put("/.")
+    return access(txt_str(&dir), 0) != 0
+
+# Do not block on a FIFO or accept a directory as an empty declaration.
+def native_file(path: &Txt) -> bool:
+    let cmd = txt_of("test -f '")
+    for i in 0..path.n:
+        if path.b[i] == 39:
+            cmd.put("'\\''")
+        else:
+            cmd.put_byte(path.b[i])
+    cmd.put("'")
+    return system(txt_str(&cmd)) == 0
+
+# The linker checks the target, relocations and symbols. Check only the
+# container header here, without reading an entire archive into Tea.
+def static_header(path: &Txt, archive: bool) -> bool:
+    if not native_file(path):
+        return False
+    let fd = open(txt_str(path), 0, 0 as object)
+    if fd < 0:
+        return False
+    let b = new_buf(u8, 72)
+    let n = read(fd, buf_ptr(b), len(b))
+    close(fd)
+    if archive:
+        return n == 72 and b[0] == '!' and b[1] == '<' and b[2] == 'a' and b[3] == 'r' and b[4] == 'c' and b[5] == 'h' and b[6] == '>' and b[7] == 10 and b[8] == '/' and b[9] == 32
+    return n >= 64 and b[0] == 127 and b[1] == 'E' and b[2] == 'L' and b[3] == 'F' and b[4] == 2 and b[5] == 1 and b[16] == 1 and b[17] == 0
+
+# Use the driver's actual parser and byte conversion. A .cfc declares
+# types and bodyless C functions, and is never a second source module.
+def static_declarations(text: &Txt) -> bool:
+    if text.n <= 0:
+        return False
+    let a = parse_flat(txt_str(text))
+    let it = a.child[a.root]
+    if a.err_count > 0 or it < 0:
+        return False
+    while it >= 0:
+        if a.kind[it] == int(Nk.Fn):
+            if a.pd[it] != 1 or a.pa[it] < 0 or a.pc[it] < 0 or a.child[a.pc[it]] >= 0:
+                return False
+        elif a.kind[it] != int(Nk.TypeAlias):
+            return False
+        it = a.next[it]
+    return True
+
+class StaticCfc:
+    name: Txt
+    text: Txt
+    obj: Txt
+
+def static_module_start(path: &Txt) -> int:
+    let start = 0
+    for i in 0..path.n:
+        if path.b[i] == '/':
+            start = i + 1
+    return start
+
+# The linker and Tea's test cache must select the same file. A missing
+# archive is still returned so callers can reject a missing input.
+def static_object_path(path: &Txt) -> Txt:
+    let obj = copy_txt(path)
+    obj.n -= 4
+    obj.put(".o")
+    if access(txt_str(&obj), 0) == 0:
+        return obj
+    let start = static_module_start(path)
+    obj.n = start
+    obj.put("lib")
+    for i in start..path.n - 4:
+        obj.put_byte(path.b[i])
+    obj.put(".a")
+    return obj
+
+# On failure obj stays empty. A present but invalid .o must not silently
+# change the selected implementation to an archive or a system library.
+def static_cfc(path: &Txt) -> StaticCfc:
+    let lib = StaticCfc(name=new_txt(), text=new_txt(), obj=new_txt())
+    let start = static_module_start(path)
+    for i in start..path.n - 4:
+        lib.name.put_byte(path.b[i])
+    if not static_c_name(&lib.name):
+        say(f"error: invalid or reserved C library name in {txt_str(path)}\n")
+        return lib
+    if not native_file(path):
+        say(f"error: missing C declaration file {txt_str(path)}\n")
+        return lib
+    lib.text = read_file(path)
+    if not static_declarations(&lib.text):
+        say(f"error: invalid or empty C declarations in {txt_str(path)}\n")
+        return lib
+    let obj = static_object_path(path)
+    let archive = obj.b[obj.n - 1] == 'a'
+    if archive and access(txt_str(&obj), 0) != 0:
+        let direct = copy_txt(path)
+        direct.n -= 4
+        direct.put(".o")
+        say(f"error: missing static library for {txt_str(path)}: expected {txt_str(&direct)} or {txt_str(&obj)}\n")
+        return lib
+    if not static_header(&obj, archive):
+        say(f"error: expected a readable ELF object or indexed archive at {txt_str(&obj)}\n")
+        return lib
+    lib.obj = obj
+    return lib

@@ -163,17 +163,18 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
     let sc = check(&mut a, g, m)
     declare_types(t, g, &a, m)
     let ty = check_types(t, g, &mut a, m)
-    let flow = check_own_reuse(t, g, &a, &ty, &known, &masks)
+    let addr = new_addr_facts()
+    let flow = check_module_own(t, g, &a, &ty, &known, &masks, &mut addr, True)
     for i in 0..plan.nodes.n:
         let f = plan.nodes.b[i]
         if f < len(known) and known[f] == 1:
             let p = 32 + bodies.n + i * 25
             if not own_restored(&flow, f) or own_carrier(&flow, f) != (prev.b[p] == 1):
                 plan.retry = True
-                return Prep(a=a, ty=ty, ok=False)
+                return Prep(a=a, ty=ty, ok=False, addr=addr)
     if t_on:
         say(f"ownership: {flow.own_checked} checked, {flow.own_reused} reused, {flow.own_inferred} inferred\n")
     let ok = front_ok(&a, &sc, &ty, &flow)
     if ok:
         plan.publish(&a, &flow, &path, bodies, &prev, &known)
-    return Prep(a=a, ty=ty, ok=ok)
+    return Prep(a=a, ty=ty, ok=ok, addr=addr)

@@ -830,6 +830,8 @@ packed class DataStruct:
 
 ### 方法定义
 
+字段和方法允许同名。`p.x` 和 `p.x = n` 访问字段，`p.x()` 调用方法。两者各自按接收者的静态类型沿继承链查找。若同名字段存的是函数，先用 `f = p.x` 取出，再调用 `f()`。
+
 `self` 默认只读。写字段或调用会修改自身的方法必须声明 `mut self`。调用方法时无需额外标记。
 
 ```coffee
@@ -926,7 +928,7 @@ from libm import sin, cos, sqrt of c
 from mylib import my_function of c
 ```
 
-libc 和 libm 的签名已内置。其他库的 `.cfc` 声明放在源文件旁、`lib/` 或 `-I` 指定的目录中。也可用 `coffee2 -c header.h` 从头文件生成声明，再检查结果。详见[链接 C 库](docs/how-to/link-a-c-library.md)。
+libc 和 libm 的签名已内置。其他库的 `.cfc` 声明放在源文件旁、`lib/` 或 `-I` 指定的目录中。项目可在 [Tea 原生依赖表](coffee/tea/NATIVE_DEPS.md)中绑定静态库。也可用 `coffee2 -c header.h` 从头文件生成声明，再检查结果。详见[链接 C 库](docs/how-to/link-a-c-library.md)。
 
 C 导入写在模块顶层。`of c` 只允许跟在显式符号列表之后，不能使用通配符或点分库名。每个符号都能指定别名，例如 `from libc import write as output, strlen of c`。别名仅影响当前文件中的调用，链接时仍使用原始符号。
 

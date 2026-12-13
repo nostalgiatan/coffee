@@ -1,0 +1,36 @@
+from types_probe import *
+
+def main() -> int:
+    let field = "    ret: str\n"
+    let method = "    def ret(self, n: int) -> int:\n        return len(self.ret) + n\n"
+    let cls = "class C:\n" + method + field
+    let use = "def test(mut c: C):\n"
+    let body = cls + use
+    let mis = int(Te.Mismatch)
+    let arity = int(Te.ArityMismatch)
+    let m = miss_ok(body + "    c.ret = \"ok\"\n    let n: int = c.ret(len(c.ret))\n")
+    m += miss_t(body + "    let n: int = c.ret\n", mis, 1)
+    m += miss_t(body + "    let s: str = c.ret(1)\n", mis, 1)
+    m += miss_t(body + "    c.ret = c.ret(1)\n", mis, 1)
+    m += miss_t(body + "    let d = C(ret=2)\n", mis, 1)
+    m += miss_t(body + "    c.ret()\n", arity, 1)
+    m += miss_t(body + "    c.ret(1, 2)\n", arity, 1)
+    m += miss_t(body + "    c.ret(\"no\")\n", mis, 1)
+    m += miss_t(body + "    C.ret(c, 1)\n", int(Te.MethodNotFound), 1)
+    let base = "class Base:\n" + field + "class C of Base:\n" + method + use
+    m += miss_t(base + "    c.assign(\"ret\", c.ret(1))\n", mis, 1)
+    m += miss_t(base + "    c.assign(\"ret\", \"ok\", 3)\n", arity, 1)
+    m += miss_t(base + "    c.assign(\"missing\", 1)\n", int(Te.FieldNotFound), 1)
+    m += miss_t(base + "    c.assign(c.ret, \"v\")\n", int(Te.InvalidOperation), 1)
+    m += miss_t("class Box<T>:\n    ret: T\n    def ret(self) -> T:\n        return self.ret\ndef test(mut b: Box<int>):\n    b.assign(\"ret\", \"no\")\n", mis, 1)
+    let inherited = "class Base:\n" + field + method + "class C of Base:\n" + use
+    m += miss_t(inherited + "    c.ret(True)\n", mis, 1)
+    m += miss_t(inherited + "    c.ret = 0\n", mis, 1)
+    let static = "class C:\n    ret: int\n    def ret(n: int) -> int:\n        return n\n"
+    m += miss_ok(static + use + "    c.ret = C.ret(1)\n")
+    m += miss_t(static + use + "    c.ret()\n", int(Te.MethodNotFound), 1)
+    m += miss_t("class C:\n" + field + use + "    c.ret()\n", int(Te.MethodNotFound), 1)
+    # A callable field cannot rescue a bad call to a method of the same name.
+    let callable = "class C:\n    ret: def() -> int\n    def ret(self, n: int) -> int:\n        return n\n"
+    m += miss_t(callable + use + "    c.ret()\n", arity, 1)
+    return m

@@ -1,6 +1,7 @@
 # A dependency exports its src directory, never its private build/test flags.
 # Resolve names in declaration order, marking the active DFS path for cycles.
 from libc import system of c
+from native_deps import *
 
 class LocalPackage:
     name: Txt
@@ -10,6 +11,8 @@ class LocalPackage:
 class Dependencies:
     packages: buf<LocalPackage>
     count: int
+    libs: buf<NativeLibrary>
+    nlib: int
     inc: Txt
     listing: Txt
 
@@ -103,14 +106,15 @@ def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, depth: int) -> bo
     g.listing.put(" -> ")
     g.listing.put_all(&src)
     g.listing.put_byte(10)
-    if not resolve_section(g, dir, &doc, "dependencies", depth):
+    if not resolve_manifest(g, dir, &doc, depth):
         return False
     g.packages[index].active = False
     return True
 
-# [dependencies] and the root's [test-dependencies] consist solely of
-# bare-name = "directory" entries. Reject malformed entries before compiling.
-def resolve_section(g: &mut Dependencies, dir: &Txt, doc: &Txt, section: &str, depth: int) -> bool:
+# All three tables use bare-name = "directory". Only the precise dotted
+# header below is a separate table; other [dependencies.*] remain errors.
+def resolve_section(g: &mut Dependencies, dir: &Txt, doc: &Txt, section: &str, depth: int, owner: int) -> bool:
+    let native = txt_of(section).is("dependencies.c_libraries")
     let active = False
     let declared = False
     let seen = new_buf(Txt, 8)
@@ -133,7 +137,17 @@ def resolve_section(g: &mut Dependencies, dir: &Txt, doc: &Txt, section: &str, d
             let stop = begin
             while stop < hi and dep_key(doc.b[stop]):
                 stop += 1
-            active = cut(doc, begin, stop).is(section)
+            let key = cut(doc, begin, stop)
+            let dot = dep_space(doc, stop, hi)
+            if key.is("dependencies") and dot < hi and doc.b[dot] == '.':
+                let sub = dep_space(doc, dot + 1, hi)
+                let last = sub
+                while last < hi and dep_key(doc.b[last]):
+                    last += 1
+                if cut(doc, sub, last).is("c_libraries"):
+                    key.put(".c_libraries")
+                    stop = last
+            active = key.is(section)
             if active:
                 let after = dep_space(doc, hi + 1, end)
                 if hi == end or dep_space(doc, stop, hi) != hi or (after < end and doc.b[after] != '#'):
@@ -166,17 +180,35 @@ def resolve_section(g: &mut Dependencies, dir: &Txt, doc: &Txt, section: &str, d
         seen[count] = copy_txt(&name)
         count += 1
         let child = dep_join(dir, &path)
-        if not visit_package(g, &name, &child, depth + 1):
+        if native:
+            if not static_c_name(&name):
+                say(f"tea: {txt_str(dir)}/coffee.toml:{line}: invalid or reserved C library name: {txt_str(&name)}\n")
+                return False
+            if not native_path(&path):
+                say(f"tea: {txt_str(dir)}/coffee.toml:{line}: expected a local directory for C library {txt_str(&name)}\n")
+                return False
+            if not visit_native(g, &name, &child, depth + 1, owner):
+                return False
+        elif not visit_package(g, &name, &child, depth + 1):
             return False
     return True
 
+# A package exports only its ordinary dependencies and its native graph.
+# Keep native bindings separate from the existing DFS of Coffee sources.
+def resolve_manifest(g: &mut Dependencies, dir: &Txt, doc: &Txt, depth: int) -> bool:
+    if not resolve_section(g, dir, doc, "dependencies.c_libraries", 0, -1):
+        return False
+    return resolve_section(g, dir, doc, "dependencies", depth, -1)
+
 def resolve_dependencies(p: &mut Project, doc: &Txt, tests: bool) -> bool:
-    let g = Dependencies(packages=new_buf(LocalPackage, 8), count=1, inc=new_txt(), listing=new_txt())
+    let g = Dependencies(packages=new_buf(LocalPackage, 8), count=1, libs=new_buf(NativeLibrary, 8), nlib=0, inc=new_txt(), listing=new_txt())
     let root = txt_of(".")
     g.packages[0] = LocalPackage(name=copy_txt(&p.name), dir=copy_txt(&root), active=True)
-    if not resolve_section(&mut g, &root, doc, "dependencies", 0):
+    if not resolve_manifest(&mut g, &root, doc, 0):
         return False
-    if tests and not resolve_section(&mut g, &root, doc, "test-dependencies", 0):
+    if tests and not resolve_section(&mut g, &root, doc, "test-dependencies", 0, -1):
+        return False
+    if not order_native(&mut g):
         return False
     p.inc.put_all(&g.inc)
     p.deps.put_all(&g.listing)

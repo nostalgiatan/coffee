@@ -55,6 +55,33 @@ def module_ident(k: int) -> bool:
 def module_decl(k: int) -> bool:
     return k == int(Tk.KwDef) or k == int(Tk.KwClass) or k == int(Tk.KwEnum) or k == int(Tk.KwType) or k == int(Tk.KwLet)
 
+# Reserve room for typical source density, with a cap for comment-heavy
+# files. The normal lexer still grows the table and owns all layout rules.
+def lex_module_text(src: &Txt) -> Tokens:
+    if src.n < 4096:
+        return lex_bytes(&src.b, src.n)
+    let cap = src.n // 3
+    if cap > 524288:
+        cap = 524288
+    let tk = new_tokens()
+    tk.kind = buf_resize(tk.kind, cap)
+    tk.start = buf_resize(tk.start, cap)
+    tk.end = buf_resize(tk.end, cap)
+    tk.line = buf_resize(tk.line, cap)
+    tk.col = buf_resize(tk.col, cap)
+    lex_into(&src.b, src.n, 0, src.n, &mut tk, True, 1, 0)
+    return tk
+
+# A substring such as "implicit_print(" passes the cheap text filter.
+# A possible occurrence in an interpolation still requires the full walk.
+def print_candidate(src: &Txt, tk: &Tokens) -> bool:
+    for q in 0..tk.count:
+        let k = tk.kind[q]
+        if k == int(Tk.FStr) or (k == int(Tk.Ident) and tk.end[q] - tk.start[q] == 5 and tk.kind_at(q + 1) == int(Tk.LParen)):
+            if find_in(src, tk.start[q], tk.end[q], "print") >= 0:
+                return True
+    return False
+
 class ModuleScope:
     names: Names
     uses: ModuleRows
@@ -134,13 +161,21 @@ class ModuleScope:
         self.opened = new_buf(int, fl.nunit)
         self.opened[0] = 1
         self.clash = new_buf(int, self.names.cnt + 1)
+        let simple = True
         for j in 0..self.defs.n:
             let id = self.defs.local[j]
             if self.defs.owner[self.defs.head[id] - 1] != self.defs.owner[j]:
                 self.clash[id] = 1
+                simple = False
             if self.defs.owner[j] == 0 and id < len(self.abi) and self.abi[id] > 1:
                 fl.count_error()
                 say(f"{fl.source_prefix(0, self.defs.line[j])}error: name '{self.spelling(id)}' conflicts with a C export\n")
+        # Without aliases or cross-file homonyms an open edge can neither
+        # conflict nor change a spelling. Keep the edge for target_for.
+        for i in 0..self.uses.n:
+            if self.uses.target[i] < 0 or self.uses.local[i] != self.uses.remote[i]:
+                simple = False
+                break
         for i in 0..self.uses.n:
             let u = self.uses.owner[i]
             let ln = self.uses.line[i]
@@ -150,6 +185,8 @@ class ModuleScope:
             if local < 0 and dest >= 0:
                 if self.opened[dest] == 0:
                     self.opened[dest] = 1
+                if simple:
+                    continue
                 for j in 0..self.defs.n:
                     if self.defs.owner[j] == dest:
                         let id = self.defs.local[j]
@@ -179,10 +216,18 @@ class ModuleScope:
         self.names.put(out, id)
 
     def target_for(self, u: int, local: &str) -> int:
-        let i = self.bound.lookup(u, self.names.find(&txt_of(local)))
-        if i < 0:
-            return -1
-        return self.bound.target[i]
+        let id = self.names.find(&txt_of(local))
+        let i = self.bound.lookup(u, id)
+        if i >= 0:
+            return self.bound.target[i]
+        # Only direct wildcard edges expose a declaration to this file.
+        if id >= 0:
+            for j in 0..self.uses.n:
+                if self.uses.owner[j] == u and self.uses.local[j] < 0:
+                    let dest = self.uses.target[j]
+                    if self.defs.lookup(dest, id) >= 0:
+                        return dest
+        return -1
 
     # The defining file may also have open imports or C exports. Always
     # ask for the actual declaration instead of assuming a common prefix.
@@ -216,16 +261,23 @@ class ModuleScope:
 
     # Hand the lexer output to the parser whenever it still describes fl.out.
     def resolve(mut self, fl: &mut Flat, prelude: bool) -> Tokens:
-        let tk = lex_bytes(&fl.out.b, fl.out.n)
+        let tk = lex_module_text(&fl.out)
         self.collect(fl, &tk, 0)
+        let parts = new_tokens()
         if prelude and fl.errs == 0:
-            let offset = fl.out.n
-            self.implicit_print(fl, &module_tokens(&fl.out, &tk))
-            if fl.errs > 0:
-                return new_tokens()
-            if fl.out.n > offset:
-                tk = lex_bytes(&fl.out.b, fl.out.n)
-                self.collect(fl, &tk, offset)
+            if print_candidate(&fl.out, &tk):
+                let offset = fl.out.n
+                parts = module_tokens(&fl.out, &tk)
+                self.implicit_print(fl, &parts)
+                if fl.errs > 0:
+                    return new_tokens()
+                if fl.out.n > offset:
+                    tk = lex_module_text(&fl.out)
+                    parts = new_tokens()
+                    self.collect(fl, &tk, offset)
+            else:
+                # Keep the same name set for the local-shadowing walk.
+                self.names.intern(&txt_of("print"))
         self.imports(fl)
         if fl.errs > 0:
             return new_tokens()
@@ -242,7 +294,9 @@ class ModuleScope:
             self.prefix.put_byte('_')
             pattern = txt_str(&self.prefix)
         let out = new_txt()
-        self.rewrite(fl, &module_tokens(&fl.out, &tk), &mut out)
+        if parts.count == 0:
+            parts = module_tokens(&fl.out, &tk)
+        self.rewrite(fl, &parts, &mut out)
         fl.out = out
         return new_tokens()
 

@@ -67,10 +67,57 @@ fresh file and checks appending symbol data.
 
 ## Dropping what nothing reaches
 
-The compiler writes one `.text.<name>` section (and `.rela.text.<name>`) per function, and
-`Linker.gc(entry)` (called by `link_exe`) keeps a text section only when `_start` reaches it through
-relocations; data sections are all kept, and so is what they point at. `cc` gets `-Wl,--gc-sections`
-from the driver for the same effect. (`tests/test_gc.cf`)
+The compiler writes a `.text.<name>` section and its relocations per function.
+`link_exe` calls `Linker.gc(entry)` before layout. It follows relocations from
+`_start` and allocated data, using the resolved definition even across objects.
+The driver also passes `-Wl,--gc-sections` to `cc` for function collection.
+
+The compiler's [ELF writer](../ir/src/elf.cf) appends an empty, non-allocated
+`.cf_gc1` section (72 bytes including its name and header). This opts the
+object into two extra steps in the built-in linker. The marker describes
+the current section and symbol numbering. Old objects, generic `write_elf`
+inputs and external objects without the marker keep their data intact.
+
+- Section 2 starts with the 256-byte zero block for undefined aggregates,
+  then records of eight length bytes, text and a trailing NUL. Each live
+  reference to local symbol 1 keeps the entire addressed record, including
+  shared literals and interior addresses. The linker moves records in input
+  order and adjusts each live addend by the distance moved. It accounts for
+  x86-64 PC32's four-byte bias and both halves of AArch64 ADRP/ADD and
+  RV64 HI20/LO12_I. An unknown reference form or invalid record keeps the pool.
+- Section 8 holds independent zero-initialized globals. If any are dead, the
+  linker reassigns live storage in symbol order with eight-byte alignment
+  and excludes dead definitions from the debug symbol table. Stores in
+  reachable `main` or `cf_init` count as references. Initializers still run.
+
+Calling `layout` without GC leaves the inputs unchanged. Collection happens
+after archive selection and undefined-symbol checks. See [function tests](tests/test_gc.cf),
+[data tests](tests/test_data_gc.cf) and the [Coffee benchmark](bench/data_gc.cf).
+
+### Measuring data collection
+
+Build the benchmark from the repository root using a compiler with the new
+ELF writer. Use an empty scratch directory in `TMPDIR` on disk. The tool writes
+fixtures and the two linked files `before` and `after` in its working directory.
+
+```bash
+coffee2 coffee/ld/bench/data_gc.cf -I coffee/ld/src -I coffee/ir/src \
+    -I coffee/driver/src -I coffee/lexer/src -j 1 -O1 --static -o "$TMPDIR/data_gc"
+(
+    cd "$TMPDIR" && ./data_gc prepare
+    for f in runtime dead lib caller; do
+        coffee2 "$f.cf" -j 1 -O1 --emit-obj -o "$f.o" || exit 1
+    done
+    ./data_gc dead.o runtime.o
+    ./data_gc lib.o caller.o
+)
+```
+
+For a compiler measurement, pass its whole-program `--emit-obj` output
+and `runtime.o`. Both runs use identical x86-64 objects and the same text GC.
+The benchmark disables only the pool pass for `before`. It reports median
+`link_exe` time over seven alternating pairs after warm-up, excluding object
+reading, parsing and file writing.
 
 ## Not yet (for linking against glibc's `libc.a` / `-l` libraries)
 

@@ -85,7 +85,11 @@ def declare_module(g: &mut Syms, a: &Ast, name: &str) -> int:
                 if a.kind[f] == int(Nk.Field):
                     g.add_tok(a, a.tok[f], int(Sk.Field), ci, m)
                 elif a.kind[f] == int(Nk.Fn) and a.pa[f] >= 0:
-                    g.add_tok(a, a.pa[f], int(Sk.Method), ci, m)
+                    let method = g.add_tok(a, a.pa[f], int(Sk.Method), ci, m)
+                    let p = a.child[f]
+                    while p >= 0 and a.kind[p] == int(Nk.TypeParam):
+                        p = a.next[p]
+                    g.has_self[method] = p >= 0 and a.kind[p] == int(Nk.SelfParam)
                 f = a.next[f]
         elif k == int(Nk.Enum) and a.pa[it] >= 0:
             let ei = g.add_tok(a, a.pa[it], int(Sk.Enum), 0, m)
@@ -300,8 +304,7 @@ class Checker:
         elif k == int(Nk.Unary):
             self.expr(a, g, a.pa[n])
         elif k == int(Nk.Member):
-            self.expr(a, g, a.pa[n])
-            self.member(a, g, n)
+            self.member(a, g, n, False)
         elif k == int(Nk.Cast):
             self.expr(a, g, a.pa[n])
             self.type_ref(a, a.pb[n])
@@ -319,18 +322,25 @@ class Checker:
         elif k == int(Nk.Fn):
             self.function(a, g, n, False)
 
-    # `v.name` on a variable whose class is known: the class must have that field or method.
-    def member(mut self, a: &Ast, g: &mut Syms, n: int) -> void:
+    # Check the receiver as a value even in a chain such as v.child.name().
+    def member(mut self, a: &mut Ast, g: &mut Syms, n: int, called: bool) -> void:
         let o = a.pa[n]
+        self.expr(a, g, o)
         if a.pd[n] == 1 or o < 0 or a.kind[o] != int(Nk.Name) or a.tok[n] < 0:
             return
         let r = self.loc.find_tok(a, a.tok[o], 0)
         if r < 0 or (self.loc.kind[r] != int(Sk.Local) and self.loc.kind[r] != int(Sk.Param)):
             return
         let ci = self.loc.info[r]
-        if tok_is(a, a.tok[n], "assign"):
+        if ci < 0:
             return
-        if ci >= 0 and self.member_row(a, g, ci, a.tok[n], True) == -1:
+        if called:
+            if tok_is(a, a.tok[n], "assign") or self.member_row(a, g, ci, a.tok[n], int(Sk.Method)) != -1:
+                return
+            # Only the type checker knows whether a field holds a function.
+            if self.field_of(a, g, ci, a.tok[n]) == -1:
+                self.diag(a.tok[n], int(Sc.UnknownMethod))
+        elif self.field_of(a, g, ci, a.tok[n]) == -1:
             self.diag(a.tok[n], int(Sc.UnknownField))
 
     def call(mut self, a: &mut Ast, g: &mut Syms, n: int, raising: bool) -> void:
@@ -343,12 +353,10 @@ class Checker:
                 a.kind[n] = int(Nk.StructLit)
                 self.struct_lit(a, g, n)
                 return
-        let before = self.diags.n
-        self.expr(a, g, callee)
-        # an unknown member that is called is a missing method, not a missing field
-        for k in before..self.diags.n:
-            if self.diags.code[k] == int(Sc.UnknownField) and callee >= 0 and a.kind[callee] == int(Nk.Member) and self.diags.tok[k] == a.tok[callee]:
-                self.diags.code[k] = int(Sc.UnknownMethod)
+        if callee >= 0 and a.kind[callee] == int(Nk.Member):
+            self.member(a, g, callee, True)
+        else:
+            self.expr(a, g, callee)
         let argc = 0
         let c = a.child[n]
         while c >= 0:
@@ -392,36 +400,31 @@ class Checker:
 
     # The Field row of class `ci`, or of one of its ancestors, named like `tok`; -1 if none.
     def field_of(self, a: &Ast, g: &mut Syms, ci: int, tok: int) -> int:
-        return self.member_row(a, g, ci, tok, False)
+        return self.member_row(a, g, ci, tok, int(Sk.Field))
 
-    # Like `field_of`, with methods counted too when `methods`. -2 when an ancestor cannot
-    # be found, so nothing can be said.
-    def member_row(self, a: &Ast, g: &mut Syms, ci: int, tok: int, methods: bool) -> int:
-        let s = a.toks.start[tok]
-        let e = a.toks.end[tok]
+    def member_row(self, a: &Ast, g: &mut Syms, ci: int, tok: int, kind: int) -> int:
+        return self.member_span(a, g, ci, a.toks.start[tok], a.toks.end[tok], kind)
+
+    # Search only the requested kind, nearest class first. -2 means an unresolved parent.
+    def member_span(self, a: &Ast, g: &mut Syms, ci: int, s: int, e: int, kind: int) -> int:
         let h = g.span_hash(a, s, e)
         let cur = ci
         let depth = 0
         while cur >= 0 and depth < 32:
-            let next = -1
-            let has_parent = False
             let best = -1
-            let last_parent = -1
+            let parent = -1
             let q = g.member_head(cur) - 1
             while q >= 0:
-                if (g.kind[q] == int(Sk.Field) or (methods and g.kind[q] == int(Sk.Method))) and (best < 0 or q < best) and (g.same_span(q, a, s, e, h) or error_message_field(g, q, a, s, e)):
+                if g.kind[q] == kind and (g.same_span(q, a, s, e, h) or error_message_field(g, q, a, s, e)):
                     best = q
-                if g.kind[q] == int(Sk.Parent) and q > last_parent:
-                    last_parent = q
+                if g.kind[q] == int(Sk.Parent):
+                    parent = q
                 q = g.member_next(q) - 1
-            if best >= 0:
+            if best >= 0 or parent < 0:
                 return best
-            if last_parent >= 0:
-                has_parent = True
-                next = g.find_class_row(last_parent)
-            if has_parent and next < 0:
+            cur = g.find_class_row(parent)
+            if cur < 0:
                 return -2
-            cur = next
             depth = depth + 1
         return -1
 
@@ -800,18 +803,26 @@ class Checker:
             if a.kind[m] == int(Nk.TypeParam):
                 self.declare(a, a.tok[m], int(Sk.TypeParam))
             m = a.next[m]
+        let parent = -1
         if a.pb[c] >= 0:
             let pi = self.loc.find_tok(a, a.pb[c], 0)
             if pi < 0 or self.loc.kind[pi] != int(Sk.Class):
                 self.diag(a.pb[c], int(Sc.UnknownParent))
             else:
                 self.loc.used[pi] = 1
+                parent = self.loc.info[pi]
         m = a.child[c]
         while m >= 0:
             let k = a.kind[m]
             if k == int(Nk.Field):
                 self.type_ref(a, a.pa[m])
-                self.dup_member(a, c, m, a.tok[m])
+                let tok = a.tok[m]
+                self.dup_member(a, c, m, tok)
+                # A single initializer cannot address two physical slots of the same name.
+                if parent >= 0 and tok >= 0:
+                    let inherited = self.field_of(a, g, parent, tok)
+                    if inherited >= 0 and not error_message_field(g, inherited, a, a.toks.start[tok], a.toks.end[tok]):
+                        self.diag(tok, int(Sc.DuplicateName))
             elif k == int(Nk.Fn):
                 self.dup_member(a, c, m, a.pa[m])
                 self.function(a, g, m, True)
@@ -820,7 +831,7 @@ class Checker:
         self.cur_class = saved_class
         self.loc.truncate(mark)
 
-    # Is the member named by `tok` already declared by an earlier member of `c`?
+    # Fields and methods have independent names. Method signatures do not overload.
     def dup_member(mut self, a: &Ast, c: int, m: int, tok: int) -> void:
         if tok < 0:
             return
@@ -831,7 +842,7 @@ class Checker:
                 other = a.tok[o]
             elif a.kind[o] == int(Nk.Fn):
                 other = a.pa[o]
-            if other >= 0 and same_tok(a, other, tok):
+            if a.kind[o] == a.kind[m] and other >= 0 and same_tok(a, other, tok):
                 self.diag(tok, int(Sc.DuplicateName))
                 return
             o = a.next[o]

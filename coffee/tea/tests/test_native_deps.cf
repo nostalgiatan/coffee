@@ -1,0 +1,157 @@
+# Run with the rebuilt tea and coffee2 first on PATH. Every object comes
+# from Coffee. ld's Coffee test kit writes the indexed archive.
+from kit import *
+from libc import system of c
+
+def put(path: &str, body: str) -> void:
+    write_file(&txt_of(path), &txt_of(&body))
+
+def check(cmd: &str, code: int, message: &str) -> int:
+    let rc = system(f"({cmd}) > check.log 2>&1")
+    let log = read_file(&txt_of("check.log"))
+    if rc == code * 256 and (len(message) == 0 or log.is(message)):
+        return 0
+    say(f"FAIL {cmd}: status {rc} (want exit {code}), expected '{message}', got '{txt_str(&log)}'\n")
+    return 1
+
+def tea(args: &str, code: int, message: &str) -> int:
+    let command = f"cd app && tea {args}"
+    return check(&command, code, message)
+
+def object_file(name: &str, includes: &str) -> int:
+    let cmd = f"coffee2 {name}.cf -j 1 -O0 --emit-obj {includes} -o {name}.o"
+    return check(&cmd, 0, "")
+
+def base_archive(value: int) -> int:
+    put("part_b.cf", f"c def base_b() -> int:\n    return {value}\n")
+    if object_file("part_b", "") != 0:
+        return 1
+    let ar = new_ar()
+    ar.add("a.o", &read_file(&txt_of("part_a.o")), "base_a")
+    ar.add("b.o", &read_file(&txt_of("part_b.o")), "base_b")
+    write_file(&txt_of("base's #1/lib/libbase.a"), &ar.bytes())
+    return 0
+
+def prepare() -> int:
+    if system("mkdir -p app/src app/tests peak left right \"base's #1/lib\" bridge/src dev/src extra bad && ln -sfn \"base's #1\" alias") != 0:
+        return 1
+    remove_file(&txt_of("alias/lib/base.o"))
+    put("base's #1/lib/base.cfc", "c def base_a() -> int:\nc def base_b() -> int:\n")
+    put("part_a.cf", "c def base_a() -> int:\n    return 19\n")
+    if object_file("part_a", "") != 0 or base_archive(23) != 0:
+        return 1
+    put("left/left.cfc", "c def get_left() -> int:\n")
+    put("right/right.cfc", "c def get_right() -> int:\n")
+    put("left/left.cf", "from base import base_a of c\nc def get_left() -> int:\n    return base_a()\n")
+    put("right/right.cf", "from base import base_b of c\nc def get_right() -> int:\n    return base_b()\n")
+    if object_file("left/left", "-I alias") != 0 or object_file("right/right", "-I alias") != 0:
+        return 1
+    put("peak/peak.cfc", "c def total() -> int:\n")
+    put("peak/peak.cf", "from left import get_left of c\nfrom right import get_right of c\nc def total() -> int:\n    return get_left() + get_right()\n")
+    put("extra/extra.cfc", "c def expected() -> int:\n")
+    put("extra/extra.cf", "c def expected() -> int:\n    return 42\n")
+    if object_file("peak/peak", "-I left -I right") != 0 or object_file("extra/extra", "") != 0:
+        return 1
+    put("peak/coffee.toml", "[dependencies.c_libraries]\nleft = \"../left\"\nright = \"../right\"\n")
+    put("left/coffee.toml", "[dependencies.c_libraries]\nbase = \"../base's #1\" # first\n")
+    put("right/coffee.toml", "[ dependencies . c_libraries ]\r\nbase = \"../alias\"\r\n")
+    put("bridge/coffee.toml", "[package]\nname = \"bridge\"\n[dependencies.c_libraries]\npeak = \"../peak\"\n[test-dependencies]\nunused = \"../missing\"\n")
+    put("dev/coffee.toml", "[package]\nname = \"dev\"\n[dependencies.c_libraries]\nextra = \"../extra\"\n")
+    put("app/src/main.cf", "from peak import total of c\ndef main() -> int:\n    return total()\n")
+    put("app/tests/verify.cf", "from peak import total of c\nfrom extra import expected of c\ndef main() -> int:\n    return total() - expected()\n")
+    # The explicit binding must pair the declared .cfc with its own input.
+    put("app/src/peak.cfc", "c def wrong() -> int:\n")
+    put("peak/left.o", "not the left object\n")
+    return 0
+
+# Check the actual ELF program headers, without invoking ldd or readelf.
+def static_exe(path: &str) -> int:
+    let b = read_file(&txt_of(path))
+    if b.n < 64 or b.b[0] != 127 or rd16(&b, 56) == 0:
+        say(f"missing ELF executable {path}\n")
+        return 1
+    for i in 0..rd16(&b, 56):
+        let off = rd64(&b, 32) + i * rd16(&b, 54)
+        if off + 4 > b.n or rd32(&b, off) == 2 or rd32(&b, off) == 3:
+            say(f"unexpected dynamic or invalid ELF {path}\n")
+            return 1
+    return 0
+
+def main() -> int:
+    if prepare() != 0:
+        return 1
+    let table = "[dependencies.c_libraries]\n"
+    let project = "[package]\nname = \"app\"\n[dependencies]\nbridge = \"../bridge\"\n[test-dependencies]\ndev = \"../dev\"\n"
+    let root = project + table + "peak = \"../peak\"\n"
+    put("app/coffee.toml", root)
+    let order = "c peak -> ../peak/peak.cfc + ../peak/peak.o\nc left -> ../peak/../left/left.cfc + ../peak/../left/left.o\nc right -> ../peak/../right/right.cfc + ../peak/../right/right.o\nc base -> ../peak/../left/../base's #1/lib/base.cfc + ../peak/../left/../base's #1/lib/libbase.a\n"
+    let normal = "bridge -> ../bridge/src\n" + order
+    let tests = "bridge -> ../bridge/src\ndev -> ../dev/src\n" + order + "c extra -> ../dev/../extra/extra.cfc + ../dev/../extra/extra.o\n"
+    let m = tea("deps", 0, &normal)
+    m += tea("deps --test", 0, &tests)
+    # Negative control: visiting the archive before right misses base_b.
+    m += check("coffee2 app/src/main.cf -j 1 -O0 -I peak/peak.cfc -I left/left.cfc -I alias/lib/base.cfc -I right/right.cfc -o wrong", 1, "ld: undefined symbol: base_b\n")
+    m += check("coffee2 app/src/main.cf -j 1 -O0 -I peak/peak.cfc --dynamic", 1, "error: -I library.cfc requires the native static linker\n")
+    m += check("coffee2 app/src/main.cf -j 1 -O0 -I peak/peak.cfc --emit-cir", 1, "error: -I library.cfc requires the native static linker\n")
+    m += tea("run --whole -O0 -j 1", 42, "")
+    m += static_exe("app/target/build/app")
+    m += tea("test -j 1 tests/verify.cf", 0, "")
+    m += static_exe("app/target/test/verify/bin")
+    # The Coffee package alone exports the graph, with no root C table.
+    put("app/coffee.toml", project)
+    m += tea("run -O0 -j 1", 42, "")
+    m += static_exe("app/target/build/app")
+    m += tea("test --cache -j 1 tests/verify.cf", 0, "")
+    m += tea("test --cache -j 1 tests/verify.cf", 0, "")
+    m += check("test -f app/target/test/verify/result.cache.hit", 0, "")
+    # Change just one archive member. Cached Coffee units can be reused;
+    # the executable must be linked again.
+    m += base_archive(24)
+    m += tea("run -O0 -j 1", 43, "")
+    # No .cfc or test source changed. The archive alone must invalidate
+    # the previous success. The rerun now computes 43 - 42.
+    m += tea("test --cache -j 1 tests/verify.cf", 1, "")
+    m += check("test ! -e app/target/test/verify/result.cache.hit && test \"$(cat app/target/test/verify/status)\" = 1", 0, "")
+    # A direct .o shadows the archive. Changing the .o in place, then
+    # removing it altogether, must invalidate its two successful runs.
+    let header = "c def base_a() -> int:\n    return 19\nc def base_b() -> int:\n    return "
+    for i in 0..3:
+        let value = 23 + (i % 2)
+        put("override.cf", header + f"{value}\n")
+        m += object_file("override", "")
+        m += check("cp override.o alias/lib/base.o", 0, "")
+        m += tea("test --cache -j 1 tests/verify.cf", i % 2, "")
+    remove_file(&txt_of("alias/lib/base.o"))
+    m += tea("test --cache -j 1 tests/verify.cf", 1, "")
+    m += check("test ! -e app/target/test/verify/result.cache.hit && test \"$(cat app/target/test/verify/status)\" = 1", 0, "")
+    put("app/coffee.toml", root)
+    put("base's #1/coffee.toml", table + "peak = \"../peak\"\n")
+    m += tea("deps", 1, "tea: C library dependency cycle: peak -> left -> base -> peak (../peak/../left/../base's #1/../peak)\n")
+    remove_file(&txt_of("base's #1/coffee.toml"))
+    put("app/coffee.toml", root + "base = \"../bad\"\n")
+    m += tea("deps", 1, "tea: conflicting paths for C library base: ../peak/../left/../base's #1 and ../bad\n")
+    put("app/coffee.toml", table + "absent = \"../bad\"\n")
+    m += tea("build -j 1 --compiler absent", 1, "tea: missing C declarations for absent: expected ../bad/absent.cfc or ../bad/lib/absent.cfc\n")
+    put("bad/absent.cfc", "c def absent() -> int:\n")
+    m += tea("deps", 1, "error: missing static library for ../bad/absent.cfc: expected ../bad/absent.o or ../bad/libabsent.a\n")
+    put("bad/absent.o", "bogus")
+    m += tea("deps", 1, "error: expected a readable ELF object or indexed archive at ../bad/absent.o\n")
+    put("bad/absent.cfc", "c def broken(\n")
+    m += tea("deps", 1, "error: invalid or empty C declarations in ../bad/absent.cfc\n")
+    remove_file(&txt_of("bad/absent.cfc"))
+    remove_file(&txt_of("bad/absent.o"))
+    put("app/coffee.toml", root + "peak = \"../peak\"\n")
+    m += tea("deps", 1, "tea: ./coffee.toml:9: duplicate dependency peak\n")
+    put("app/coffee.toml", table + table)
+    m += tea("deps", 1, "tea: ./coffee.toml:2: duplicate [dependencies.c_libraries] header\n")
+    put("app/coffee.toml", "[dependencies.c_libraries.peak]\n")
+    m += tea("deps", 1, "tea: ./coffee.toml:1: invalid [dependencies.c_libraries] header\n")
+    put("app/coffee.toml", "[dependencies.other]\n")
+    m += tea("deps", 1, "tea: ./coffee.toml:1: invalid [dependencies] header\n")
+    put("app/coffee.toml", table + "peak = { path = \"../peak\" }\n")
+    m += tea("deps", 1, "tea: ./coffee.toml:2: expected name = \"local path\" in [dependencies.c_libraries]\n")
+    put("app/coffee.toml", table + "libm = \"../bad\"\n")
+    m += tea("deps", 1, "tea: ./coffee.toml:2: invalid or reserved C library name: libm\n")
+    put("app/coffee.toml", table + "peak = \"https://invalid.example/peak\"\n")
+    m += tea("deps", 1, "tea: ./coffee.toml:2: expected a local directory for C library peak\n")
+    return m

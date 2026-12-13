@@ -110,10 +110,10 @@ c def free(ptr: object) -> void:
             cf_heap_init()
         let head = cf_state + 256 + s * 16
         let cached = peek64((head + 8) as object)
-        # Bound both the mapping count on 64 KiB-page hosts and the cost
-        # of the largest classes. A rejected unmap leaves a reusable block.
+        # Keep one set of IR instruction columns hot while bounding the
+        # cost of larger classes. A rejected unmap leaves a reusable block.
         let sz = 32 << s
-        if cached >= 8 or cached * sz >= 524288:
+        if cached >= 14 or cached * sz >= 524288:
             if cf_munmap(p, sz) == 0:
                 return
         poke64((head + 8) as object, cached + 1)

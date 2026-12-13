@@ -51,9 +51,19 @@ It fits everywhere to suppress cascading diagnostics. The built-in class
 ## Calls and members
 
 - A call needs a function type; the argument count and each argument must fit the parameter.
-- `x.name` is a field of the class or an ancestor, or a method. A method call
-  passes `x` as the receiver. Declare `mut self` to write receiver fields or
-  call mutating methods on `self`. Callers still write `x.change()`.
+- `x.name` reads a field of the class or an ancestor. Construction, assignment,
+  compound assignment and borrowing use that field's type. A method alone
+  provides no field to read or write (E106).
+- `x.name(args)` looks up the nearest method by the receiver's static type,
+  even when a nearer class declares a field named `name`. An instance method
+  receives `x` as `self`. Call static methods as `Class.name(args)`.
+  The wrong receiver form gives E107. Check the method's explicit arguments
+  for count (E103) and type (E100). A bad call cannot fall back to a same-named
+  function-valued field. To call that field, first bind it to a local.
+- Declare `mut self` to write receiver fields or call mutating methods on
+  `self`. The intrinsic `x.assign("name", value)` requires two arguments,
+  a literal field name and a value fitting that field after type substitution.
+  A user-defined method named `assign` takes precedence over the intrinsic.
 - A function returning `void` has no value: using it as an operand, an initializer or an
   argument is an error.
 - Struct literals give each field of the class and its ancestors exactly once. The built-in
@@ -63,6 +73,24 @@ It fits everywhere to suppress cascading diagnostics. The built-in class
   The compiler specializes calls using the concrete receiver. An interface is only a bound.
 - Calls to C functions use the imported `.cfc` signature and C argument
   conversions, including the fixed parameter count for a variadic call.
+
+For example, `ret` below stores a string and the call returns an integer.
+
+```coffee
+class Label:
+    ret: str
+    def ret(self, n: int) -> int:
+        return len(self.ret) + n
+
+def main() -> int:
+    label = Label(ret="old")
+    label.ret = "ok"
+    return label.ret(40)
+```
+
+The [type tests](tests/test_member_names.cf) check the field type and method signature independently.
+The [IR tests](../ir/tests/test_member_names.cf) exercise dispatch to the declaring
+class, overrides, generic specialization and ownership of replaced fields.
 
 ### Parameter modes and implicit borrows
 

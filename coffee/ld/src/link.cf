@@ -90,6 +90,8 @@ class Linker:
     sc_grp: Col
     sc_goff: Col
     sc_rva: Col
+    # Inputs written by Coffee with independently collectible records.
+    pools: Col
     # ---- symbols; `y_bind` 0 local, 1 global, 2 weak; `y_nm` is the name id (-1: none)
     y_sec: Col
     y_val: Col
@@ -311,8 +313,15 @@ class Linker:
             self.sc_rva.push(0)
             if ty == 2:
                 symtab = i
-        # the line table, a section called `.cf_lines`
+        # Only the compiler's ELF layout opts in. Old objects and arbitrary
+        # assembly (including ordinary .rodata and .data) remain opaque.
         let shs = rd16(b, off + 62)
+        if shs == 7 and symtab == 5 and shnum >= 10:
+            let names = self.sc_off.b[sec0 + shs]
+            let last = shoff + 64 * (shnum - 1)
+            if cstr_at(b, names + rd32(b, last)).is(".cf_gc1"):
+                self.pools.push(self.nin - 1)
+        # the line table, a section called `.cf_lines`
         if self.syms and shs > 0 and shs < shnum:
             let names = self.sc_off.b[sec0 + shs]
             for i in 0..shnum:
@@ -688,23 +697,21 @@ class Linker:
             return g_data()
         return g_ro()
 
-    # Drops the text sections that `entry` (a symbol) does not reach through relocations. Data
-    # sections are all kept, so what they point at stays too. Call it before `layout`.
+    # Ordinary data sections are roots, so what they point at stays too.
+    # Only compact Coffee pools after reaching all live code. Call before layout.
     def gc(mut self, entry: int) -> void:
         let ns = self.sc_type.n
         let live: buf<int> = new_buf(int, ns + 1)
-        # the relocations of each section, found by counting
-        let first: buf<int> = new_buf(int, ns + 2)
-        for r in 0..self.r_type.n:
-            first[self.r_sec.b[r] + 1] = first[self.r_sec.b[r] + 1] + 1
-        for s in 0..ns + 1:
-            first[s + 1] = first[s + 1] + first[s]
-        let fill: buf<int> = new_buf(int, ns + 1)
-        let order: buf<int> = new_buf(int, self.r_type.n + 1)
+        # Thread the relocations by source section. Each section is visited
+        # once, so reuse each link for the live references to the resolved
+        # symbol as we go. A link is the relocation index + 1, zero ends it.
+        let first = new_buf(int, ns)
+        let links = new_buf(int, self.r_type.n)
+        let refs = new_buf(int, self.y_sec.n)
         for r in 0..self.r_type.n:
             let s = self.r_sec.b[r]
-            order[first[s] + fill[s]] = r
-            fill[s] = fill[s] + 1
+            links[r] = first[s]
+            first[s] = r + 1
         let stack: buf<int> = new_buf(int, ns + 1)
         let sp = 0
         for s in 0..ns:
@@ -721,8 +728,13 @@ class Linker:
         while sp > 0:
             sp = sp - 1
             let s = stack[sp]
-            for k in first[s]..first[s + 1]:
-                let f = self.final_sym(self.r_sym.b[order[k]])
+            let edge = first[s]
+            while edge != 0:
+                let r = edge - 1
+                edge = links[r]
+                let f = self.final_sym(self.r_sym.b[r])
+                links[r] = refs[f]
+                refs[f] = r + 1
                 let t = self.y_sec.b[f]
                 if t >= 0 and live[t] == 0:
                     live[t] = 1
@@ -730,6 +742,111 @@ class Linker:
                     sp = sp + 1
         self.live = live
         self.gc_on = True
+        for i in 0..self.pools.n:
+            self.collect_pools(self.pools.b[i], &first, &refs, &mut links)
+
+    # elf.cf emits sections 2 and 8 without outgoing relocations. Local
+    # symbol 1 addresses the string pool, globals have separate OBJECT names.
+    def collect_pools(mut self, i: int, first: &buf<int>, refs: &buf<int>, links: &mut buf<int>) -> void:
+        let ro = self.in_sec0.b[i] + 2
+        let data = self.in_sec0.b[i] + 8
+        let sym = self.in_sym0.b[i] + 1
+        let end = self.y_sec.n
+        if i + 1 < self.nin:
+            end = self.in_sym0.b[i + 1]
+        if sym >= end or first[ro] != 0 or first[data] != 0:
+            return
+        if self.sc_type.b[ro] != 1 or self.sc_type.b[data] != 1:
+            return
+        if self.y_sec.b[sym] != ro or self.y_type.b[sym] != 3 or self.y_val.b[sym] != 0 or self.y_bind.b[sym] != 0:
+            return
+        let dead = False
+        for y in sym + 1..end:
+            let s = self.y_sec.b[y]
+            if s == ro:
+                return
+            if s == data:
+                if self.y_type.b[y] != 1 or self.y_size.b[y] <= 0:
+                    return
+                if refs[y] == 0:
+                    dead = True
+        self.collect_strings(ro, refs[sym], links)
+        # Zero-filled storage can be reassigned in symbol order. Leave
+        # sections with no dead globals (the usual case) in original order.
+        if not dead:
+            return
+        for k in 0..self.sc_size.b[data]:
+            if self.blob.b[self.sc_off.b[data] + k] != 0:
+                return
+        let size = 0
+        for y in sym + 1..end:
+            if self.y_sec.b[y] == data:
+                if refs[y] == 0:
+                    self.y_sec.b[y] = no_sec()
+                else:
+                    self.y_val.b[y] = align_to(size, 8)
+                    size = self.y_val.b[y] + self.y_size.b[y]
+        self.sc_size.b[data] = size
+
+    # Index the records once, including the initial 256-byte undef block.
+    # A reference may point inside a literal. Keep its entire length prefix,
+    # payload and trailing NUL. Validate before moving any bytes or addends.
+    def collect_strings(mut self, s: int, refs: int, links: &mut buf<int>) -> void:
+        let base = self.sc_off.b[s]
+        let size = self.sc_size.b[s]
+        if size < 256:
+            return
+        let starts = new_col()
+        starts.push(0)
+        let p = 256
+        while p < size:
+            if size - p < 9:
+                return
+            let n = rd64(&self.blob, base + p)
+            if n < 0 or n > size - p - 9 or self.blob.b[base + p + n + 8] != 0:
+                return
+            starts.push(p)
+            p += n + 9
+        starts.push(size)
+        let heads = new_buf(int, starts.n)
+        let link = refs
+        while link != 0:
+            let r = link - 1
+            let ty = self.r_type.b[r]
+            let off = self.r_add.b[r]
+            # lea [rip + disp32] counts from the end of the field. Both
+            # halves of AArch64 and RV64 addresses use the exact offset.
+            if ld_arch == 0 and ty == 2:
+                off += 4
+            elif not ((ld_arch == 1 and (ty == 275 or ty == 277)) or (ld_arch == 2 and (ty == 26 or ty == 27))):
+                return
+            if off < 0 or off >= size:
+                return
+            let lo = 0
+            let hi = starts.n - 1
+            while hi - lo > 1:
+                let mid = (lo + hi) // 2
+                if starts.b[mid] <= off:
+                    lo = mid
+                else:
+                    hi = mid
+            link = links[r]
+            links[r] = heads[lo]
+            heads[lo] = r + 1
+        let dst = 0
+        for i in 0..starts.n - 1:
+            if heads[i] != 0:
+                let src = starts.b[i]
+                let n = starts.b[i + 1] - src
+                if src != dst:
+                    for j in 0..n:
+                        self.blob.b[base + dst + j] = self.blob.b[base + src + j]
+                    link = heads[i]
+                    while link != 0:
+                        self.r_add.b[link - 1] += dst - src
+                        link = links[link - 1]
+                dst += n
+        self.sc_size.b[s] = dst
 
     # Decides where everything goes: the group and image address of each section, the slots of
     # the GOT, the common symbols, and the pieces of the file.
@@ -1096,4 +1213,4 @@ class Linker:
         return 1
 
 def new_linker() -> Linker:
-    return Linker(blob=new_txt(), errs=0, nin=0, in_sec0=new_col(), in_sym0=new_col(), sc_type=new_col(), sc_flags=new_col(), sc_off=new_col(), sc_size=new_col(), sc_align=new_col(), sc_grp=new_col(), sc_goff=new_col(), sc_rva=new_col(), y_sec=new_col(), y_val=new_col(), y_size=new_col(), y_bind=new_col(), y_type=new_col(), y_nm=new_col(), y_rva=new_col(), y_got=new_col(), r_sec=new_col(), r_off=new_col(), r_type=new_col(), r_sym=new_col(), r_add=new_col(), pool=new_txt(), nm_off=new_col(), ht=new_buf(int, 64), g_def=new_col(), g_how=new_col(), g_need=new_col(), pulled=new_col(), gsize=new_buf(int, 4), galign=new_buf(int, 4), gbase=new_buf(int, 4), ngot=0, got_rva=0, sg_off=new_col(), sg_rva=new_col(), sg_fsz=new_col(), sg_msz=new_col(), sg_flags=new_col(), image_size=0, gc_on=False, quiet=False, syms=False, dbg=new_txt(), nshdr=0, live=new_buf(int, 1), dyn_on=False, g_dyn=new_col(), dyn_ix=new_col(), dyn_ids=new_col(), g_dty=new_col(), g_dsz=new_col(), g_dval=new_col(), dyn_alias=new_col(), cp_off=new_col(), so_names=new_txt(), so_used=new_col(), so_count=0, dyn_str=new_txt(), str_so=new_col(), str_sym=new_col(), nneed=0, rpath=new_txt(), str_rpath=0, d_stub=0, d_interp=0, d_hash=0, d_sym=0, d_str=0, d_rela=0, d_dynamic=0, d_got=0)
+    return Linker(blob=new_txt(), errs=0, nin=0, in_sec0=new_col(), in_sym0=new_col(), sc_type=new_col(), sc_flags=new_col(), sc_off=new_col(), sc_size=new_col(), sc_align=new_col(), sc_grp=new_col(), sc_goff=new_col(), sc_rva=new_col(), pools=new_col(), y_sec=new_col(), y_val=new_col(), y_size=new_col(), y_bind=new_col(), y_type=new_col(), y_nm=new_col(), y_rva=new_col(), y_got=new_col(), r_sec=new_col(), r_off=new_col(), r_type=new_col(), r_sym=new_col(), r_add=new_col(), pool=new_txt(), nm_off=new_col(), ht=new_buf(int, 64), g_def=new_col(), g_how=new_col(), g_need=new_col(), pulled=new_col(), gsize=new_buf(int, 4), galign=new_buf(int, 4), gbase=new_buf(int, 4), ngot=0, got_rva=0, sg_off=new_col(), sg_rva=new_col(), sg_fsz=new_col(), sg_msz=new_col(), sg_flags=new_col(), image_size=0, gc_on=False, quiet=False, syms=False, dbg=new_txt(), nshdr=0, live=new_buf(int, 1), dyn_on=False, g_dyn=new_col(), dyn_ix=new_col(), dyn_ids=new_col(), g_dty=new_col(), g_dsz=new_col(), g_dval=new_col(), dyn_alias=new_col(), cp_off=new_col(), so_names=new_txt(), so_used=new_col(), so_count=0, dyn_str=new_txt(), str_so=new_col(), str_sym=new_col(), nneed=0, rpath=new_txt(), str_rpath=0, d_stub=0, d_interp=0, d_hash=0, d_sym=0, d_str=0, d_rela=0, d_dynamic=0, d_got=0)

@@ -1,0 +1,48 @@
+from drive import *
+
+def reject(src: str, want: int) -> int:
+    let got = first_error(src)
+    if got == want:
+        return 0
+    say(f"FAIL: expected E{want}, got {got}\n{src}\n")
+    return 1
+
+def main() -> int:
+    let main_fn = "def main() -> int:\n"
+    let counter = "class C:\n    ret: int\n    def ret(mut self, step: int) -> int:\n        self.ret += step\n        return self.ret * 2\n"
+    let edit = "def edit(c: &mut C) -> int:\n    c.ret += 1\n    return c.ret(2)\n"
+    let m = expect_exit(counter + edit + main_fn + "    c = C(ret=10)\n    c.ret = 11\n    n = edit(&mut c)\n    return n + c.ret\n", 42)
+    # A method declared first can replace an owned field. The next store reads the old value.
+    let text = "class Text:\n    def ret(mut self, take s: str) -> int:\n        self.ret = s\n        return len(self.ret)\n    ret: str\n"
+    let move = text + main_fn + "    t = Text(ret=\"old\")\n    s = \"a\" + \"b\"\n    n = t.ret(take s)\n"
+    m += expect_exit(move + "    t.assign(\"ret\", t.ret + \"cd\")\n    return len(t.ret) * 10 + n\n", 42)
+    m += reject(move + "    return len(s)\n", 300)
+    m += reject(text + "def bad(t: Text) -> str:\n    return t.ret\n", 302)
+    let shared = counter + "def bad(c: &C):\n"
+    m += reject(shared + "    c.ret = 3\n", 303)
+    m += reject(shared + "    c.ret(3)\n", 303)
+    m += reject(shared + "    c.assign(\"ret\", 3)\n", 303)
+    # Resolve the inherited method through an intervening field. Mutate the original receiver.
+    let root = "class Root:\n    n: int\n    def ret(mut self, step: int) -> int:\n        self.n += step\n        return self.n\n"
+    let leaf = root + "class Mid of Root:\n    ret: int\nclass Leaf of Mid:\n"
+    m += expect_exit(leaf + main_fn + "    v = Leaf(n=1, ret=38)\n    r = v.ret(1)\n    return v.ret + r + v.n\n", 42)
+    m += reject(leaf + "def bad(v: &Leaf):\n    v.ret(1)\n", 303)
+    # The nearest method wins. A base-typed parameter keeps its own static dispatch.
+    let base = "class Base:\n    ret: str\n    def ret(self) -> int:\n        return len(self.ret)\n"
+    let child = "class Child of Base:\n    def ret(self) -> int:\n        return len(self.ret) * 20\n"
+    let read = "def read(v: Base) -> int:\n    return v.ret()\n"
+    m += expect_exit(base + child + read + main_fn + "    v = Child(ret=\"a\")\n    v.assign(\"ret\", v.ret + \"b\")\n    return v.ret() + read(v)\n", 42)
+    let bound = "interface Get:\n    def ret(self) -> int\ndef fetch<T: Get>(v: T) -> int:\n    return v.ret()\n"
+    let impl = "class A:\n    def ret(self) -> int:\n        return 2\nclass B of A:\n    ret: int\n"
+    m += expect_exit(bound + impl + main_fn + "    b = B(ret=40)\n    return b.ret + fetch(b)\n", 42)
+    let box = "class Box<T>:\n    ret: T\n    def ret(self) -> T:\n        return self.ret\n"
+    m += expect_exit(box + main_fn + "    let b: Box<int> = Box(ret=20)\n    b.assign(\"ret\", b.ret + 1)\n    return b.ret + b.ret()\n", 42)
+    let static = "class Factory:\n    def ret(n: int) -> int:\n        return n + 1\nclass Product of Factory:\n    ret: int\n"
+    m += expect_exit(static + main_fn + "    p = Product(ret=41)\n    return Product.ret(p.ret)\n", 42)
+    # The built-in assign operation only applies when no method was found.
+    let named = "class A:\n    assign: int\n    def assign(self, n: int) -> int:\n        return self.assign + n\n    def read(self) -> int:\n        return self.assign(2)\n"
+    m += expect_exit(named + main_fn + "    a = A(assign=39)\n    a.assign += 1\n    return a.read()\n", 42)
+    # A bare function-valued field is still a value. A direct call selects the method.
+    let callback = "def inc(n: int) -> int:\n    return n + 1\nclass FnBox:\n    ret: def(int) -> int\n    def ret(self) -> int:\n        return 1\n"
+    m += expect_exit(callback + main_fn + "    b = FnBox(ret=inc)\n    f = b.ret\n    return f(40) + b.ret()\n", 42)
+    return m

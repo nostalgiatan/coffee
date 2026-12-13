@@ -589,32 +589,20 @@ class Typer:
         let req = g.member_head(bound) - 1
         while req >= 0:
             if g.kind[req] == int(Sk.Method):
-                let actual = member_of(g, a, row, g.tok[req], int(Sk.Method))
+                let actual = self.find_member(g, a, row, g.tok[req], int(Sk.Method))
                 if actual < 0 or g.ty[actual] < 0 or g.ty[req] < 0:
                     return False
                 let sig = subst_env(t, g.ty[actual], target)
                 let want = g.ty[req]
                 if t.count_of(sig) != t.count_of(want) or t.c[sig] != t.c[want] or t.effect[sig] != t.effect[want]:
                     return False
-                if not self.instance_method(a, g.tok[actual]) or (t.marked(sig, 0) and not t.marked(want, 0)):
+                if not g.has_self[actual] or (t.marked(sig, 0) and not t.marked(want, 0)):
                     return False
                 for i in 1..t.count_of(sig):
                     if t.arg(want, i) != t.arg(sig, i) or t.marked(want, i) != t.marked(sig, i):
                         return False
             req = g.member_next(req) - 1
         return True
-
-    def instance_method(self, a: &Ast, tok: int) -> bool:
-        let it = a.child[a.root]
-        while it >= 0:
-            if a.kind[it] == int(Nk.Class) and a.tok[it] <= tok and tok < a.end[it]:
-                let m = a.child[it]
-                while m >= 0:
-                    if a.kind[m] == int(Nk.Fn) and a.pa[m] == tok:
-                        return a.child[m] >= 0 and a.kind[a.child[m]] == int(Nk.SelfParam)
-                    m = a.next[m]
-            it = a.next[it]
-        return False
 
     # Matches parameter type `p` (which may name type parameters) against argument type `x`,
     # recording what each type parameter stands for.
@@ -701,21 +689,9 @@ class Typer:
     # ---- members and calls ----------------------------------------------------
 
     # The row of `g` declaring a member of kind `kind` named `tok` in class `ci` or an
-    # ancestor; -1 when there is none.
+    # ancestor. The declaring class is g.info[row] even for an inherited method.
     def find_member(self, g: &mut Syms, a: &Ast, ci: int, tok: int, kind: int) -> int:
-        let cur = ci
-        let depth = 0
-        while cur >= 0 and depth < 32:
-            let r = member_of(g, a, cur, tok, kind)
-            if r >= 0:
-                return r
-            let next = -1
-            for i in 0..g.n:
-                if g.info[i] == cur and g.kind[i] == int(Sk.Parent):
-                    next = g.find_class_row(i)
-            cur = next
-            depth = depth + 1
-        return -1
+        return self.rd.sc.member_row(a, g, ci, tok, kind)
 
     # Is `n` a name that stands for an enum? Returns the enum's row in `g`, else -1.
     def enum_of(self, a: &Ast, n: int) -> int:
@@ -752,9 +728,6 @@ class Typer:
                 return 0
             self.bind_named(t, ot)
             return self.subst(t, g.ty[r])
-        let m = self.find_member(g, a, t.a[ot], tok, int(Sk.Method))
-        if m >= 0 and g.ty[m] >= 0:
-            return g.ty[m]
         self.err(tok, int(Te.FieldNotFound), 0, ot)
         return 0
 
@@ -1044,7 +1017,7 @@ class Typer:
             self.args_untyped(t, g, a, n)
             return 0
         let m = self.find_member(g, a, ci, tok, int(Sk.Method))
-        if m < 0:
+        if m < 0 or g.has_self[m]:
             self.err(tok, int(Te.MethodNotFound), 0, t.named(ci))
             self.args_untyped(t, g, a, n)
             return 0
@@ -1054,6 +1027,31 @@ class Typer:
         self.reset_binds()
         self.set(callee, g.ty[m])
         return self.check_args(t, g, a, n, g.ty[m], 0, tok)
+
+    # The intrinsic assign("name", value) writes the same field as obj.name = value.
+    def assign_field(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, n: int, ot: int) -> int:
+        let name = a.child[n]
+        let count = 0
+        let p = name
+        while p >= 0:
+            count += 1
+            p = a.next[p]
+        if count != 2:
+            self.err(a.tok[a.pa[n]], int(Te.ArityMismatch), 2, count)
+            self.args_untyped(t, g, a, n)
+        elif a.kind[name] != int(Nk.Str):
+            self.err(a.tok[name], int(Te.InvalidOperation), 0, ot)
+            self.args_untyped(t, g, a, n)
+        else:
+            let tok = a.tok[name]
+            let fr = self.rd.sc.member_span(a, g, t.a[ot], a.toks.start[tok] + 1, a.toks.end[tok] - 1, int(Sk.Field))
+            self.value(t, g, a, name, -1)
+            if fr < 0 or g.ty[fr] < 0:
+                self.err(tok, int(Te.FieldNotFound), 0, ot)
+                self.value(t, g, a, a.next[name], -1)
+            else:
+                self.expect(t, g, a, a.next[name], subst_env(t, g.ty[fr], ot))
+        return t.simple(int(Ty.Void))
 
     def method_call(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, n: int, callee: int) -> int:
         let o = a.pa[callee]
@@ -1082,27 +1080,13 @@ class Typer:
             return 0
         let m = self.find_member(g, a, t.a[ot], tok, int(Sk.Method))
         if m < 0:
-            # `obj.assign("field", v)` is part of every class
             if tok_is(a, tok, "assign"):
-                let nm = a.child[n]
-                let fr = -1
-                if nm >= 0 and a.next[nm] >= 0 and a.kind[nm] == int(Nk.Str):
-                    let s0 = a.toks.start[a.tok[nm]] + 1
-                    let e0 = a.toks.end[a.tok[nm]] - 1
-                    let h0 = g.span_hash(a, s0, e0)
-                    for i in 0..g.n:
-                        if g.info[i] == t.a[ot] and g.kind[i] == int(Sk.Field) and g.ty[i] >= 0 and g.same_span(i, a, s0, e0, h0):
-                            fr = i
-                if fr >= 0:
-                    self.value(t, g, a, nm, -1)
-                    self.expect(t, g, a, a.next[nm], g.ty[fr])
-                else:
-                    self.args_untyped(t, g, a, n)
-                return t.simple(int(Ty.Void))
+                return self.assign_field(t, g, a, n, ot)
             let f = self.find_member(g, a, t.a[ot], tok, int(Sk.Field))
             if f >= 0 and g.ty[f] >= 0 and t.kind[g.ty[f]] == int(Ty.Fn):
                 self.reset_binds()
                 return self.check_args(t, g, a, n, g.ty[f], 0, tok)
+        if m < 0 or not g.has_self[m]:
             self.err(tok, int(Te.MethodNotFound), 0, ot)
             self.args_untyped(t, g, a, n)
             return 0
