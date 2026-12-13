@@ -41,7 +41,7 @@ coffee2 -c header.h [-o output.cfc]
 - `--emit-cir` writes a [portable IR object](../../docs/reference/ir-object.md).
   `--emit-obj` stops at a native object. The Linux backends emit ELF for x86-64,
   AArch64 and RV64. `--target=x86_64-windows` emits COFF and uses MinGW-w64 to link.
-- On Linux the driver tries the [built-in static linker](../ld/README.md) when
+- For the three Linux object backends the driver tries the [built-in static linker](../ld/README.md) when
   the bundled runtime and available objects or archives cover the imports.
   `--static` requires a static link. `--dynamic` skips automatic static linking.
   Dynamic linking normally uses `cc`. On x86-64 Linux, `--no-cc` or a missing `cc`
@@ -54,3 +54,43 @@ coffee2 -c header.h [-o output.cfc]
 See the [CLI reference](../../docs/reference/cli.md) for incremental builds, debug
 information, verification and output names. The driver reads arguments from
 `/proc/self/cmdline`.
+
+## Experimental Linux executables
+
+Use the full target name `loongarch64-linux`, `ppc64le-linux` or `mips64el-linux`.
+For example, `coffee2 input.cf --target=ppc64le-linux -O1 -o app` produces a
+static ELF executable for `qemu-ppc64le ./app`. The program must reduce to one
+`def main() -> int` using scalar integer operations, branches and loops.
+
+After expansion and specialization, [scalar.cf](src/scalar.cf) checks the SSA
+and writes the executable directly. `--static` is optional. `--emit-ir` prints
+the SSA and `--emit-flat` stops before lowering. The driver rejects object,
+CIR, incremental, dynamic and sandbox builds. No runtime or linker is involved.
+
+The [Coffee regression](tests/test_scalar_targets.cf) passed 18 QEMU runs and
+27 rejection checks across the three targets. Put the compiler under test on
+`PATH` as `coffee2` and check the run log for skipped emulators. See the
+[commands, limits and roadmap](../../docs/architecture/targets.md).
+
+## Reusing the parsed program
+
+[Incremental builds](INCREMENTAL.md) validate the static build manifest before
+expansion. On a miss, cached imports can be reused. All function bodies
+remain available for ownership checking even when their objects are current.
+
+The driver parses the resolved program once. The module resolver returns its
+tokens when their offsets still match the text. The driver renames colliding
+local classes and specializes [JSON calls](JSON_DECODE.md) on that tree.
+Only `--emit-flat` renders those edits back into text.
+
+Native and CIR builds append generated declarations before hoisting local
+classes. Incremental builds keep their separate runtime objects. With
+`--time`, `rename` includes the initial parse and specialization. In ordinary
+native builds `object` includes runtime insertion, checks, lowering,
+optimization and machine code. `link` includes writing the object and building
+the separate static C runtime when needed.
+
+[test_parse_reuse.cf](tests/test_parse_reuse.cf) checks the original argument
+nodes, line mapping, runtime selection, native execution, flat output, cold
+and warm incremental builds and CIR execution. Put the driver under test and
+`cfjit` on PATH.

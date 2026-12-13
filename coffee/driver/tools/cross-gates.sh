@@ -1,5 +1,5 @@
 #!/bin/sh
-# The gates of the other targets, under qemu-user (qemu-riscv64, qemu-aarch64): the ported cases run on
+# The gates under qemu-user include the scalar targets below. The ported cases run on
 # riscv64, rva22, rva23 and aarch64, inside the sandbox of a `cfjit` built for the target, and the
 # compiler built for riscv64 and aarch64 compiles itself to the same bytes.
 # usage: cross-gates.sh <dir with coffee2> [work dir]
@@ -12,6 +12,18 @@ export TMPDIR="$T" TMP="$T" TEMP="$T"
 cd "$(dirname "$0")/../.."
 I="-I driver/src -I ir/src -I ld/src -I own/src -I types/src -I sema/src -I parser/src -I lexer/src -I rt/src"
 J="-I jit/src -I driver/src -I ir/src -I ld/src -I own/src -I types/src -I sema/src -I parser/src -I lexer/src"
+echo "== scalar targets under QEMU"
+"$W/coffee2" driver/tests/test_scalar_targets.cf $I -j 1 --verify --no-cc -o "$T/test_scalar_targets"
+(
+  cd "$T"
+  export PATH="$W:$PATH"
+  # The standalone test permits ELF-only checks when an emulator is missing.
+  for q in qemu-loongarch64 qemu-ppc64le qemu-mips64el; do
+    command -v "$q" >/dev/null || { echo "missing required emulator: $q" >&2; exit 1; }
+  done
+  ./test_scalar_targets
+)
+
 bad=0
 "$W/coffee2" ir/tools/cross_cases.cf -I driver/tools $I -j 1 --verify --no-cc -o "$T/cross_cases"
 run_cases() {

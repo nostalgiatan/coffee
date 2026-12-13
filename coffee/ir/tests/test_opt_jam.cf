@@ -1,0 +1,130 @@
+from drive import *
+
+# A rectangular product with a padded right operand, negative inputs and
+# the strided operand first. Check every element by recomputing from i,j.
+def product(cols: int, init: int, alias: bool, extra: bool) -> Txt:
+    let src = new_txt()
+    let scale = 1
+    if cols == 11:
+        # Exercise i64 wraparound in both the products and sums.
+        scale = 900000000000000001
+    src.put("def main() -> int:\n    let a: buf<int> = new_buf(int, 33)\n    let b: buf<int> = new_buf(int, 55)\n    let c: buf<int> = new_buf(int, 33)\n")
+    src.put(&f"    for i in 0..15:\n        a[i] = (i - 8) * {scale}\n    for i in 0..55:\n        b[i] = (i * 7) % 13 - 4\n")
+    src.put(&f"    for i in 0..3:\n        for j in 0..{cols}:\n            let s = {init}\n            for k in 0..5:\n                s += b[k * 11 + j] * a[i * 5 + k]\n")
+    if extra:
+        src.put("                c[32] = k\n")
+    if alias:
+        src.put(&f"            a[i * {cols} + j] = s\n    return a[4] & 255\n")
+    else:
+        src.put(&f"            c[i * {cols} + j] = s\n    for i in 0..3:\n        for j in 0..{cols}:\n            let want = {init}\n")
+        src.put(&f"            for k in 0..5:\n                want += (((k * 11 + j) * 7) % 13 - 4) * (i * 5 + k - 8) * {scale}\n")
+        src.put(&f"            if c[i * {cols} + j] != want:\n                return 1\n")
+        if extra:
+            src.put("    if c[32] != 4:\n        return 2\n")
+        src.put("    return 0\n")
+    return src
+
+# Private copy elimination exposes the initial sum. Only zero can be
+# replaced by the four zero-initialized lanes. The input uses the original
+# after the copy is mutated, and the single return keeps one release per owner.
+def copied_seed(seed: int) -> Txt:
+    let src = new_txt()
+    src.put("class Size:\n    n: int\n\ndef main() -> int:\n    let p = Size(n=5)\n    let q = clone p\n")
+    src.put(&f"    q.n = {7 + seed}\n    let depth = p.n\n    let cols = q.n\n")
+    src.put("    let a: buf<int> = new_buf(int, 5)\n    let b: buf<int> = new_buf(int, 35)\n    let c: buf<int> = new_buf(int, 7)\n")
+    src.put("    for i in 0..5:\n        a[i] = i + depth - 4\n    for i in 0..35:\n        b[i] = i - 2\n")
+    src.put("    for j in 0..7:\n        let s = cols - 7\n        for k in 0..5:\n            s += a[k] * b[k * 7 + j]\n        c[j] = s\n")
+    src.put(&f"    let result = 73\n    for j in 0..7:\n        if c[j] != {250 + seed} + j * 15:\n            result = 1\n    return result\n")
+    return src
+
+# A hit must have one inner loop with five loads and four multiplies,
+# not just compute the right answer via an unchanged scalar loop.
+def jam_kernels(f: &Fun) -> int:
+    let count = 0
+    for b in 0..f.nb:
+        let muls = 0
+        let loads = 0
+        let v = f.bfirst[b]
+        while v >= 0:
+            if f.op[v] == int(Op.Mul):
+                muls += 1
+            if f.op[v] == int(Op.Load):
+                loads += 1
+            v = f.nx[v]
+        if loads == 5 and muls == 4 and f.npar[b] == 6:
+            count += 1
+    return count
+
+def check_product(label: str, src: Txt, hits: int, want: int) -> int:
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_of(copy_bytes(&src.b, src.n), src.n, 1, "", &mut t, &mut g)
+    let name = new_txt()
+    name.put("main")
+    let n = lw.lib.find(lw.names.find(&name))
+    if lw.bad != 0 or n < 0:
+        say(f"FAIL {label} lowering\n")
+        return 1
+    lw.lib.restore(n, &mut lw.f)
+    let d = verify(&lw.f)
+    let actual = jam_kernels(&lw.f)
+    if d.n != 0 or actual != hits:
+        say(f"FAIL {label} verifier={d.n}, kernels={actual}, expected {hits}\n")
+        return 1
+    lw.generate()
+    if lw.ver_err != 0 or lw.mc_err != 0:
+        say(f"FAIL {label} code generation\n")
+        return 1
+    let got = run_object(&lw.object(), True)
+    if got != want:
+        say(f"FAIL {label} exit={got}, expected {want}\n")
+        return 1
+    say(f"ok {label}\n")
+    return 0
+
+# Exercise the generated guard on adjacent ranges, exact aliases and
+# partial overlaps in both address orders, independently of the matcher.
+def overlap_guard() -> int:
+    let lw = new_lower()
+    let f = new_fun("main", int(Rp.I64))
+    f.set_block(f.new_block())
+    let p = f.slot(128)
+    let q = f.field(p, 32)
+    let r = f.field(p, 40)
+    let bits = jam_disjoint(&mut f, p, 4, q, 5)
+    bits = f.bin(int(Op.And), bits, jam_disjoint(&mut f, r, 2, p, 5))
+    let bad = jam_disjoint(&mut f, p, 5, q, 2)
+    bad = f.bin(int(Op.Or), bad, jam_disjoint(&mut f, r, 2, q, 2))
+    bad = f.bin(int(Op.Or), bad, jam_disjoint(&mut f, p, 1, p, 1))
+    let ok = f.bin(int(Op.And), bits, f.cmp(int(Pr.Eq), bad, f.cint(int(Rp.I8), 0)))
+    f.ret_v(f.conv(int(Op.ZExt), int(Rp.I64), ok))
+    lw.lib.save(&f, 0, lw.names.add("main"))
+    lw.generate()
+    if lw.ver_err != 0 or lw.mc_err != 0 or run_object(&lw.object(), True) != 1:
+        say("FAIL overlap guard\n")
+        return 1
+    say("ok overlap guard\n")
+    return 0
+
+def main() -> int:
+    set_verify(True)
+    set_strength(0)
+    let m = overlap_guard()
+    for n in 7..12:
+        m += check_product(f"width {n}", product(n, 0, False, False), 1, 0)
+    set_strength(5)
+    m += check_product("private zero seed", copied_seed(0), 1, 73)
+    m += check_product("private nonzero seed", copied_seed(1), 0, 73)
+    m += check_product("stepped row", product(7, 0, False, False), 1, 0)
+    m += check_product("short row", product(3, 0, False, False), 0, 0)
+    m += check_product("seeded sum", product(7, 1, False, False), 0, 0)
+    m += check_product("extra write", product(7, 0, False, True), 0, 0)
+    let alias = product(7, 0, True, False)
+    let ref = run_object(&build_txt(&alias, 0, ""), True)
+    if ref < 0 or ref == 99:
+        return 1
+    m += check_product("same buffer", alias, 0, ref)
+    # The last right-hand element is missing. Its bounds trap must survive.
+    let checked = "def main() -> int:\n    let a: buf<int> = new_buf(int, 5)\n    let b: buf<int> = new_buf(int, 34)\n    let c: buf<int> = new_buf(int, 7)\n    for j in 0..7:\n        let s = 0\n        for k in 0..5:\n            s += a[k] * b[k * 7 + j]\n        c[j] = s\n    return c[0]\n"
+    m += expect_exit_early(checked, 1)
+    return m

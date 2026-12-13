@@ -448,8 +448,10 @@ def movable_glue(f: &Fun, lib: &mut Lib, i: int, j: int) -> bool:
             return False
     return True
 
-def move_last_clones(f: &mut Fun, lib: &mut Lib) -> bool:
+def optimize_clones(f: &mut Fun, lib: &mut Lib, debug_slots: bool) -> bool:
     let releases = last_clones(f)
+    if len(releases) == 0:
+        return False
     let changed = False
     for i in 0..len(releases):
         let j = releases[i] - 1
@@ -457,6 +459,8 @@ def move_last_clones(f: &mut Fun, lib: &mut Lib) -> bool:
             delete_inst(f, j)
             replace_inst(f, i, f.follow(f.a[i]))
             changed = True
+    if not debug_slots and inline_private_clones(f, lib):
+        changed = True
     return changed
 
 # Is `x` (an address) the base of a use that cannot let it outlive the function's frame: a load or store
@@ -546,28 +550,11 @@ def same_address(f: &Fun, p: int, q: int) -> bool:
         y = f.follow(f.a[y])
     return x == y
 
-# A private block can lose its stores when no read remains. Even a call
-# proved not to capture an address may read or mutate it, so reject ALL
-# calls here. Store operands are values: keep their producers' side effects.
-def private_storage(f: &mut Fun) -> bool:
-    let any = False
-    for b in 0..f.nb:
-        let i = f.bfirst[b]
-        while i >= 0 and not any:
-            any = f.op[i] == int(Op.Slot) or f.op[i] == int(Op.Alloc)
-            i = f.nx[i]
-    if not any:
-        return False
-    let base: buf<int> = new_buf(int, f.ni + 1)
-    let bad: buf<int> = new_buf(int, f.ni + 1)
-    let last: buf<int> = new_buf(int, f.ni + 1)
-    let read: buf<int> = new_buf(int, f.ni + 1)
-    for i in 0..f.ni:
-        base[i] = -1
-        if f.op[i] == int(Op.Slot) or f.op[i] == int(Op.Alloc):
-            base[i] = i
-    address_bases(f, &mut base)
-    mark_edge_escapes(f, &base, &mut bad)
+# Even a call proved not to capture an address may read or mutate it.
+# Only allow direct accesses, address derivation and freeing the owner.
+def private_uses(f: &Fun, base: &mut buf<int>, bad: &mut buf<int>) -> void:
+    address_bases(f, base)
+    mark_edge_escapes(f, base, bad)
     for b in 0..f.nb:
         let i = f.bfirst[b]
         while i >= 0:
@@ -579,12 +566,151 @@ def private_storage(f: &mut Fun) -> bool:
                     let c = base[x]
                     if c >= 0:
                         let access = o == int(Op.Field) or o == int(Op.Index) or o == int(Op.Store) or o == int(Op.Load)
-                        let release = o == int(Op.Free) and x == c and f.op[c] == int(Op.Alloc)
+                        let release = o == int(Op.Free) and x == c and (f.op[c] == int(Op.Alloc) or f.op[c] == int(Op.Clone))
                         if q != 0 or not (access or release):
                             bad[c] = 1
             i = f.nx[i]
-    # Only the last store to the entire root is available. A write through
-    # any other field or index may overlap. Never forward across a block.
+
+def inline_glue(f: &mut Fun, lib: &Lib, i: int, n: int) -> void:
+    let start = f.np
+    f.pool_put(f.follow(f.a[i]))
+    f.op[i] = int(Op.Call)
+    f.a[i] = start
+    f.b[i] = 1
+    f.c[i] = -1
+    inline_call(f, lib, i, n)
+
+# A small, straight-line copy returning its own allocation. A sized
+# free encodes bytes + 1. Stay inside the cross-block promotion limit.
+def private_clone_body(f: &Fun, lib: &mut Lib, i: int, j: int) -> int:
+    if f.aux[j] <= 1 or f.aux[j] - 1 > 512:
+        return -1
+    let n = lib.find(f.aux[i])
+    if n < 0 or lib.f_nb[n] != 1 or lib.f_ni[n] > 40 or not movable_glue(f, lib, i, j):
+        return -1
+    let start = lib.f_i0[n]
+    let last = lib.blast[lib.f_b0[n]]
+    if last < 0 or lib.op[start + last] != int(Op.Ret):
+        return -1
+    let result = lib.a[start + last]
+    if result < 0 or lib.op[start + result] != int(Op.Alloc):
+        return -1
+    return n
+
+# The original may be live and mutable. Inline the actual copy at its
+# original position, never substitute the original for the second owner.
+def inline_private_clones(f: &mut Fun, lib: &mut Lib) -> bool:
+    if f.ni >= 3000:
+        return False
+    let found = False
+    let base: buf<int> = new_buf(int, f.ni + 1)
+    let bad: buf<int> = new_buf(int, f.ni + 1)
+    let release: buf<int> = new_buf(int, f.ni + 1)
+    for i in 0..f.ni:
+        base[i] = -1
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            if f.op[i] == int(Op.Free):
+                let x = f.follow(f.a[i])
+                if f.op[x] == int(Op.Clone) and f.rep[x] == int(Rp.Ptr):
+                    found = True
+                    if release[x] != 0:
+                        bad[x] = 1
+                    release[x] = i + 1
+                    base[x] = x
+            i = f.nx[i]
+    if not found:
+        return False
+    private_uses(f, &mut base, &mut bad)
+    let expanded = 0
+    for i in 0..len(release):
+        if release[i] > 0 and bad[i] == 0:
+            let n = private_clone_body(f, lib, i, release[i] - 1)
+            if n >= 0:
+                inline_glue(f, lib, i, n)
+                expanded += 1
+                if expanded == 8:
+                    break
+    return expanded > 0
+
+# A nonnegative byte offset inside the object, or -1 if unknown. Bound
+# each contribution BEFORE multiplying or adding, including nested indices.
+def private_offset(f: &Fun, p: int, root: int, size: int) -> int:
+    let x = f.follow(p)
+    let off = 0
+    if size <= 0 or size > f.ty[root]:
+        return -1
+    for depth in 0..8:
+        if x == root:
+            return off
+        let room = f.ty[root] - size - off
+        let step = f.aux[x]
+        if f.op[x] == int(Op.Field):
+            if step < 0 or step > room:
+                return -1
+            off += step
+        elif f.op[x] == int(Op.Index):
+            let idx = f.follow(f.b[x])
+            if step <= 0 or not f.is_const(idx) or f.cval(idx) < 0 or f.cval(idx) > room // step:
+                return -1
+            off += step * f.cval(idx)
+        else:
+            return -1
+        x = f.follow(f.a[x])
+    if x == root:
+        return off
+    return -1
+
+# Walk only this object's recent stores in this block. An unknown or
+# overlapping write kills the search, even when its start offset differs.
+def private_value(f: &Fun, rs: &Reps, prev: &buf<int>, root: int, i: int, last: int) -> int:
+    if last < 0 or f.blk[last] != f.blk[i]:
+        return -1
+    let st = last
+    let size = rsize(rs, f.rep[i])
+    let off = private_offset(f, f.a[i], root, size)
+    for k in 0..16:
+        if st < 0 or f.blk[st] != f.blk[i]:
+            break
+        let v = f.follow(f.b[st])
+        if f.rep[v] == f.rep[i] and same_address(f, f.a[st], f.a[i]):
+            return v
+        if off < 0:
+            break
+        let width = rsize(rs, f.rep[v])
+        let pos = private_offset(f, f.a[st], root, width)
+        if pos < 0:
+            break
+        if pos == off and f.rep[v] == f.rep[i]:
+            return v
+        if pos < off + size and off < pos + width:
+            break
+        st = prev[st] - 1
+    return -1
+
+# A private block can lose its stores when no read remains. Store operands
+# are values: keep their producers' side effects. Never enlarge the frame
+# just to forward a load from a large heap object.
+def private_storage(f: &mut Fun, rs: &Reps) -> bool:
+    let any = False
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0 and not any:
+            any = f.op[i] == int(Op.Slot) or f.op[i] == int(Op.Alloc)
+            i = f.nx[i]
+    if not any:
+        return False
+    let base: buf<int> = new_buf(int, f.ni + 1)
+    let bad: buf<int> = new_buf(int, f.ni + 1)
+    let last: buf<int> = new_buf(int, f.ni + 1)
+    let prev: buf<int> = new_buf(int, f.ni + 1)
+    let read: buf<int> = new_buf(int, f.ni + 1)
+    for i in 0..f.ni:
+        base[i] = -1
+        if f.op[i] == int(Op.Slot) or f.op[i] == int(Op.Alloc):
+            base[i] = i
+    private_uses(f, &mut base, &mut bad)
     let changed = False
     for b in 0..f.nb:
         let i = f.bfirst[b]
@@ -595,14 +721,16 @@ def private_storage(f: &mut Fun) -> bool:
                 let p = f.follow(f.a[i])
                 let c = base[p]
                 if c >= 0 and bad[c] == 0:
-                    let st = last[c] - 1
                     if o == int(Op.Store):
+                        prev[i] = last[c]
                         last[c] = i + 1
-                    elif f.op[c] == int(Op.Slot) and st >= 0 and f.blk[st] == b and same_address(f, f.a[st], p) and f.rep[f.follow(f.b[st])] == f.rep[i]:
-                        replace_inst(f, i, f.follow(f.b[st]))
-                        changed = True
                     else:
-                        read[c] = 1
+                        let v = private_value(f, rs, &prev, c, i, last[c] - 1)
+                        if v >= 0:
+                            replace_inst(f, i, v)
+                            changed = True
+                        else:
+                            read[c] = 1
             i = nxt
     for b in 0..f.nb:
         let i = f.bfirst[b]
@@ -702,13 +830,7 @@ def escape_alloc(f: &mut Fun, lib: &mut Lib) -> bool:
                         let x = f.follow(f.a[i])
                         let n = lib.find(f.aux[i])
                         if base[x] == x and bad[x] == 0 and n >= 0 and live_count(lib, n) <= 80:
-                            let start = f.np
-                            f.pool_put(x)
-                            f.op[i] = int(Op.Call)
-                            f.a[i] = start
-                            f.b[i] = 1
-                            f.c[i] = -1
-                            inline_call(f, lib, i, n)
+                            inline_glue(f, lib, i, n)
                             budget = budget - 1
                             again = True
                     i = f.nx[i]
@@ -911,20 +1033,25 @@ def module_opt(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool) -> void
             optimize_rs(f, rs, True)
         if tail_recursion(f, lib.f_id[n]):
             optimize_rs(f, rs, True)
-        if move_last_clones(f, lib):
+        if optimize_clones(f, lib, debug_slots):
             optimize_rs(f, rs, True)
         if escape_alloc(f, lib):
             optimize_rs(f, rs, True)
         if self_inline(f, lib, n):
             optimize_rs(f, rs, True)
         # A debugger reads local slots even when no instruction does.
-        if not debug_slots and private_storage(f):
-            optimize_rs(f, rs, True)
+        # Removing a wrapper can expose a previously stored inner owner.
+        if not debug_slots:
+            for layer in 0..3:
+                if not private_storage(f, rs):
+                    break
+                optimize_rs(f, rs, True)
+        let jammed = jam_columns(f)
         let vectorized = 0
         while vectorized < 4 and vectorize(f):
             vectorized = vectorized + 1
         set_strength_on(True)
-        if vectorized > 0 or strength_late():
+        if jammed or vectorized > 0 or strength_late():
             optimize_rs(f, rs, True)
         let inverted = 0
         while inverted < 8 and invert_loops(f):

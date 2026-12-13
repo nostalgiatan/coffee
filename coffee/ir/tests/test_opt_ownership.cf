@@ -72,7 +72,17 @@ def source_cases() -> int:
                 else:
                     m = m + check_count(&lw.f, int(Op.Drop), 1 - phase)
             elif k == 2:
-                m = m + check_count(&lw.f, int(Op.Clone), 1)
+                # Both owners are live. The independent copy can disappear
+                # only if mutating q still leaves p.n equal to k.
+                m += check_count(&lw.f, int(Op.Clone), 1 - phase)
+                m += check_count(&lw.f, int(Op.Alloc), 1 - phase)
+                m += check_count(&lw.f, int(Op.Free), 2 * (1 - phase))
+                m += check_count(&lw.f, int(Op.Slot), 0)
+                if phase == 1:
+                    let sum = lw.f.follow(lw.f.a[lw.f.blast[0]])
+                    if lw.f.op[sum] != int(Op.Add) or lw.f.follow(lw.f.a[sum]) != lw.f.pfirst[0] or not lw.f.is_const(lw.f.follow(lw.f.b[sum])) or lw.f.cval(lw.f.follow(lw.f.b[sum])) != 5:
+                        say("expected k + 5\n")
+                        m += 1
             else:
                 m = m + check_count(&lw.f, int(Op.Alloc), 1 - phase)
                 if k == 5:

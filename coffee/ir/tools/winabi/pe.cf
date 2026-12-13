@@ -1,0 +1,73 @@
+# Run as a MinGW-linked PE, without the Linux ms_abi harness.
+from libc import printf of c
+
+# Three stack arguments, including both floating widths.
+c def mixed(a: int, b: float, c: int, d: float(4), e: float, f: int, g: float(4)) -> float:
+    return float(a + c * 3 + f * 6) + b * 2.0 + float(d) * 4.0 + e * 5.0 + float(g) * 7.0
+
+# The hidden return pointer shifts the first float into xmm1. Pass an
+# aggregate on the stack as well as returning one.
+def pack(x: float, a: int, y: float, b: int, pair: (int, int)) -> (int, int, int):
+    let n = 0
+    for v in pair:
+        n = n * 10 + v
+    return (int(x * 4.0) + a, int(y * 8.0) - b, n)
+
+def unpack(p: (int, int, int)) -> int:
+    let n = 0
+    for v in p:
+        n = n * 100 + v
+    return n
+
+# A fixed-size local live across a recursive call and several guard pages.
+c def big(depth: int) -> int:
+    let row = (depth, 1, 2, 3, 4, 5, 6, 7)
+    let tile = (row, row, row, row, row, row, row, row)
+    let page = (tile, tile, tile, tile, tile, tile, tile, tile)
+    let block = (page, page, page)
+    let n = 0
+    if depth > 0:
+        n = big(depth - 1)
+    for p in block:
+        for t in p:
+            for r in t:
+                for x in r:
+                    n += x
+    return n
+
+let drops = 0
+
+class Guard:
+    tag: int
+    text: str
+
+    def __drop__(self) -> void:
+        if self.text == f"guard-{self.tag}":
+            drops = drops * 10 + self.tag
+
+def guarded(tag: int, fail: bool) -> int raises Error:
+    let outer = Guard(tag=tag, text=f"guard-{tag}")
+    with Guard(tag=tag + 1, text=f"guard-{tag + 1}") as inner:
+        if fail:
+            raise Error(37, outer.text + "/" + inner.text)
+        return len(outer.text) + len(inner.text)
+
+def main() -> int:
+    if mixed(-2, 1.25, 3, f32(2.5), 3.5, -4, f32(0.25)) != 14.75:
+        return 11
+    if unpack(pack(1.25, 7, 3.5, 5, (4, 9))) != 122349:
+        return 12
+    if big(8) != 55296:
+        return 13
+    try:
+        if guarded(1, False) != 14 or drops != 21:
+            return 14
+        guarded(3, True)
+        return 15
+    except Error as err:
+        if err.code != 37 or err.note != "guard-3/guard-4" or drops != 2143:
+            return 16
+    # MSVCRT consumes doubles from the integer argument registers for
+    # varargs. Use I64 for the final stack argument on LLP64.
+    printf("win64 %.2f %d %.2f %.2f %I64d", 1.25, -7, 3.5, 9.75, 12345678901)
+    return 73

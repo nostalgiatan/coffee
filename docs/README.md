@@ -1,6 +1,6 @@
 # Coffee 文档
 
-Coffee 是带 Python 式缩进语法的静态类型语言,有双向的 C 互操作。编译器是自举的:`coffee/` 目录里用 Coffee 写成,有 x86-64、aarch64、riscv64 三个机器码后端,自带链接器(`cc` 只是后备),另有可沙盒的 JIT。Rust 写的第一代已经归档(git 标签 `rust-stage0-final`)。
+Coffee 是带 Python 式缩进语法的静态类型语言,有双向的 C 互操作。编译器是自举的:`coffee/` 目录里用 Coffee 写成,支持 x86-64、AArch64 和 RV64，另有[三个实验性 Linux 目标](architecture/targets.md),自带链接器(`cc` 只是后备),另有可沙盒的 JIT。Rust 写的第一代已经归档(git 标签 `rust-stage0-final`)。
 
 文档按 [Diátaxis](https://diataxis.fr) 分成四类。
 
@@ -41,6 +41,7 @@ Coffee 是带 Python 式缩进语法的静态类型语言,有双向的 C 互操�
 理解为什么。
 
 - [总体架构与编译流程](explanation/architecture.md)
+- [架构演进与推进路线](architecture/README.md)收录当前代码追踪、目标数据流图、并行边界、缩短 AST 生命周期的实验和验收记录。
 - [编译器体积、构建耗时与原生运行基准](explanation/performance.md)
 
 - [固定点检查与 Rust 版的退出路线](explanation/stage0.md)

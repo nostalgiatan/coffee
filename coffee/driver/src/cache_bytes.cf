@@ -1,0 +1,82 @@
+# Fingerprints for a local, trusted build cache. Hash file contents, never timestamps.
+from libc import open, read, close, access of c
+
+# Two 64-bit FNV lanes.
+class Hash:
+    a: int
+    b: int
+
+    def add(mut self, c: int) -> void:
+        self.a = wrapping_mul(self.a ^ c, 1099511628211)
+        self.b = wrapping_mul(self.b ^ (c + 977), 6364136223846793005)
+
+    def add_txt(mut self, t: &Txt) -> void:
+        for i in 0..t.n:
+            self.add(t.b[i])
+        self.add(256)
+
+    # The 32 hex digits.
+    def hex(self) -> Txt:
+        let r = new_txt()
+        for lane in 0..2:
+            let v = self.a
+            if lane == 1:
+                v = self.b
+            let i = 15
+            while i >= 0:
+                let d = (v >> (4 * i)) & 15
+                if d < 10:
+                    r.put_byte(48 + d)
+                else:
+                    r.put_byte(87 + d)
+                i -= 1
+        return r
+
+def new_hash() -> Hash:
+    return Hash(a=1469598103934665603, b=7046029254386353131)
+
+def cache_path(dir: &Txt, name: &Txt, ext: &str) -> Txt:
+    let p = copy_txt(dir)
+    p.put_byte(47)
+    p.put_all(name)
+    p.put(ext)
+    return p
+
+def cache_digest(t: &Txt) -> Txt:
+    let h = new_hash()
+    h.add_txt(t)
+    return h.hex()
+
+# Stream into packed bytes. Avoid unpacking every executable and object into
+# a full Txt (eight bytes per input byte) on a no-change build.
+def file_digest(path: &Txt) -> Txt:
+    let fd = open(txt_str(path), 0, 0 as object)
+    if fd < 0:
+        return new_txt()
+    let h = new_hash()
+    let chunk = new_buf(u8, 16384)
+    let got = read(fd, buf_ptr(chunk), len(chunk))
+    while got > 0:
+        for i in 0..got:
+            h.add(int(chunk[i]))
+        got = read(fd, buf_ptr(chunk), len(chunk))
+    close(fd)
+    if got < 0:
+        return new_txt()
+    h.add(256)
+    return h.hex()
+
+# A torn write or a file from a different format must be a miss.
+def seal_record(data: &mut Txt) -> void:
+    let check = cache_digest(data)
+    data.put_all(&check)
+
+def read_record(path: &Txt) -> Txt:
+    let data = read_file(path)
+    if data.n <= 32:
+        return new_txt()
+    let check = slice(&data, data.n - 32, data.n)
+    data.n -= 32
+    if not check.same(&cache_digest(&data)):
+        return new_txt()
+    return data

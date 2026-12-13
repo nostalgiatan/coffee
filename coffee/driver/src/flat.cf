@@ -1,8 +1,10 @@
 # Include a resolved file once, retaining its import edges for module-local name resolution.
 from module_scope import *
 from module_import import *
+from module_parse import *
 
 class Flat:
+    modules: ModuleCache
     out: Txt
     # Resolved file paths, indexed by source unit (including the entry file).
     paths: Names
@@ -205,7 +207,7 @@ class Flat:
         self.errs = self.errs + 1
 
     # File `name` + `ext` in the same places; for `.cfc` also in a `lib` directory of each.
-    def find_file(self, dir: &Txt, module: &Txt, extension: &str, found: &mut Txt) -> Txt:
+    def find_file(mut self, dir: &Txt, module: &Txt, extension: &str, found: &mut Txt) -> Txt:
         let all = new_txt()
         all.put_all(dir)
         all.put_byte(10)
@@ -223,7 +225,7 @@ class Flat:
                     st = q + 1
         return self.find_in_dirs(&all, module, &txt_of(extension), found)
 
-    def find_in_dirs(self, all: &Txt, module: &Txt, ext: &Txt, found: &mut Txt) -> Txt:
+    def find_in_dirs(mut self, all: &Txt, module: &Txt, ext: &Txt, found: &mut Txt) -> Txt:
         let src = new_txt()
         src.n = 0 - 1
         let s = 0
@@ -238,6 +240,8 @@ class Flat:
                     let got = new_txt()
                     if not ext.is(".cf") or self.paths.find(&module_path(&p, &self.cwd)) < 0:
                         got = read_file(&p)
+                        if got.n < 0:
+                            self.modules.missing(&p)
                     if got.n >= 0:
                         src = got
                         found.clear()
@@ -251,13 +255,14 @@ class Flat:
         self.flatten_with_scope(src, dir, name, &mut scope)
 
     # Clients synthesizing calls can retain the resolved bindings.
-    def flatten_with_scope(mut self, src: &Txt, dir: &Txt, name: &Txt, scope: &mut ModuleScope) -> void:
+    def flatten_with_scope(mut self, src: &Txt, dir: &Txt, name: &Txt, scope: &mut ModuleScope) -> Tokens:
         self.root.put_all(dir)
         self.include_unit(src, dir, name, scope)
         if self.errs == 0:
             let prelude = may_call_print(&self.out)
             if scope.uses.n > 0 or prelude:
-                scope.resolve(&mut self, prelude)
+                return scope.resolve(&mut self, prelude)
+        return new_tokens()
 
     def include_unit(mut self, src: &Txt, dir: &Txt, name: &Txt, scope: &mut ModuleScope) -> void:
         let parent = self.cur_unit
@@ -266,7 +271,7 @@ class Flat:
         self.paths.add_bytes(&module_path(name, &self.cwd))
         self.src_line = 1
         self.enter(u)
-        self.flatten_text(src, dir, scope)
+        self.flatten_text(src, dir, name, scope)
         if parent >= 0:
             self.src_line = back + 1
             self.enter(parent)
@@ -292,10 +297,12 @@ class Flat:
             self.include_unit(&text, &found, &path, scope)
         return target
 
-    def flatten_text(mut self, src: &Txt, dir: &Txt, scope: &mut ModuleScope) -> void:
+    def flatten_text(mut self, src: &Txt, dir: &Txt, name: &Txt, scope: &mut ModuleScope) -> void:
         let start = 0
         let ln = 1
         let tk = new_tokens()
+        if self.modules.dir.n > 0:
+            tk = self.modules.imports(name, src)
         let q = 0
         for i in 0..src.n + 1:
             if i == src.n or src.b[i] == 10:
@@ -305,7 +312,9 @@ class Flat:
                 let first = -1
                 if is_import_line(src, start, i):
                     if tk.count == 0:
-                        tk = lex_bytes(&src.b, src.n)
+                        # Keep lexical context from the start (including block
+                        # comments), but skip the body after the last candidate.
+                        lex_into(&src.b, src.n, 0, import_limit(src, i), &mut tk, True, 1, 0)
                     while q < tk.count and (tk.start[q] < start or tk.kind[q] == int(Tk.Dedent)):
                         q += 1
                     if q < tk.count and tk.start[q] == start and tk.kind[q] == int(Tk.Ident):
@@ -342,8 +351,26 @@ class Flat:
                     self.nl()
                 start = i + 1
 
+def count_lines(t: &Txt) -> int:
+    let n = 0
+    for i in 0..t.n:
+        if t.b[i] == 10:
+            n += 1
+    return n
+
+def import_limit(src: &Txt, first_end: int) -> int:
+    let end = src.n
+    let i = src.n
+    while i > first_end:
+        i -= 1
+        if src.b[i] == 10:
+            if is_import_line(src, i + 1, end):
+                return end
+            end = i + 1
+    return end
+
 def new_flat() -> Flat:
-    return Flat(out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), src_line=1, nseg=0, lines=0, cur_unit=-1)
+    return Flat(modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), src_line=1, nseg=0, lines=0, cur_unit=-1)
 
 def module_path(path: &Txt, cwd: &Txt) -> Txt:
     # Use the same key for e.g. ./pkg/x.cf and pkg//x.cf. Preserve ".."

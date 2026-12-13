@@ -9,6 +9,58 @@ coffee2 prog.cf --target=x86_64-windows --emit-obj -o prog.obj
 coffee2 prog.cf --target=x86_64-windows -o prog.exe
 ```
 
+## 不依赖 Wine 的组合检查
+
+2026-12-13，基于 `dc27ead` 合入私有对象消除、四列融合和 Win64 入口修复。组合编译器通过 [test_coff.cf](../../coffee/ir/tests/test_coff.cf) 的 25 项检查。对 [pe.cf](../../coffee/ir/tools/winabi/pe.cf) 的 `-O2` COFF 反汇编确认，普通 `main` 保存并恢复了 rsi、rdi 和 xmm6 到 xmm15。仅检查退出码无法发现遗漏保存寄存器的问题。
+
+[calls.cf](../../coffee/ir/tools/a64progs/calls.cf) 在 `x86_64-linux-ms` 上输出 `476651289955841` 并返回 11。Windows 目标经 MinGW 交叉链接得到 x86-64 PE32+。本轮没有执行 PE。
+
+## 在 Linux 上跑 Win64 PE
+
+2026-12-13，在合入两项优化之前，Win64 独立副本用 `dc27ead` 的种子编译器和仅修复入口的编译器分别运行了下表测试。两轮结果相同。主机使用 Wine 10.0 和 MinGW-w64 GCC 13-win32。
+
+| 层次 | 验证结果 |
+|---|---|
+| COFF 与交叉链接 | MinGW 成功链接。运行器在启动 Wine 前检查 MZ、PE 签名、AMD64 机器号和 PE32+ 魔数。 |
+| Wine 专项 | `ir/tools/winabi/pe.cf` 在 `-O0` 和 `-O2` 下均返回 73，输出严格等于 `win64 1.25 -7 3.50 9.75 12345678901`，无换行。 |
+| Wine 兼容性 | `compat/tests` 的 191 个字面量 `exits` 全部通过。逐个检查退出码低 8 位和合并的标准输出、错误输出。两例未捕获错误均返回 1 并写出 `[E1]: Error` 和 CRLF。 |
+| Windows 真机 | 未验证。Wine 结果不能说明原生 Windows 的栈保护、异常展开或调试器行为。 |
+
+专项覆盖七个混合参数、两种浮点宽度、奇数个栈参数、隐藏返回指针、栈上传入元组、递归大帧、MSVCRT 变参和 64 位整数。它还检查了字符串拼接、正常返回和抛错时的析构次序（21、2143）、错误码和动态错误消息。析构次序只能证明这些回调按预期执行，未做堆泄漏检测。`-O0` 的 `big` 反汇编中每帧有 27 次逐页探测，`-O2` 优化掉了大元组。
+
+### 复现
+
+从副本根目录运行，先让 `PATH` 指向种子工具，在磁盘上使用专属的空 `work`。只跑 `test_coff` 无需 Wine 或 MinGW。下列命令另行构建待测编译器，避免直接用种子验证后端改动。
+
+```bash
+set -e
+export TMPDIR="$PWD/work" TMP="$PWD/work" TEMP="$PWD/work"
+mkdir -p "$TMPDIR"
+cd coffee
+I="-I ir/src -I ld/src -I own/src -I types/src -I sema/src -I parser/src -I lexer/src"
+coffee2 driver/src/main.cf -I driver/src -I rt/src $I -j 1 --verify --no-cc -o "$TMPDIR/coffee2-winfix"
+C="$TMPDIR/coffee2-winfix"
+"$C" ir/tests/test_coff.cf $I -j 1 --verify --no-cc -o "$TMPDIR/test_coff"
+"$TMPDIR/test_coff"
+"$C" ir/tools/winabi/pe.cf --target=x86_64-windows --emit-obj -O2 --verify -j 1 -o "$TMPDIR/pe.obj"
+# 可选，使用 MinGW 的 objdump 核对入口寄存器
+x86_64-w64-mingw32-objdump -d -j '.text$main' "$TMPDIR/pe.obj"
+"$C" ir/tools/wine_cases.cf -I driver/tools -I driver/src -I ld/src -I ir/src -I lexer/src \
+    -j 1 --verify --no-cc -o "$TMPDIR/wine_cases"
+```
+
+接着在同一个 shell 的 `coffee/` 中运行。需要 Linux procfs、`wine` 和 `x86_64-w64-mingw32-gcc`。先初始化专属前缀，让首次配置的诊断留在测试输出之外。禁用 Mono 和 Gecko 安装提示。
+
+```bash
+export HOME="$TMPDIR/home" WINEPREFIX="$TMPDIR/wine"
+export WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml='
+mkdir -p -m 700 "$HOME"
+wine cmd /c exit 0
+"$TMPDIR/wine_cases" "$TMPDIR/coffee2-winfix" --compat
+```
+
+省略 `--compat` 只跑专项。工具复用 `cross_run.cf` 和 `cross_inputs.cf`，串行编译并逐个执行，每个子进程限时 120 秒。失败会返回非零并保留打印出的工作目录。兼容用例数量或输出变化时，同步更新 `wine_cases.cf` 中的计数和 `compat_output`。默认测试和 QEMU 工具均不调用 Wine。受限环境中 Wine 还可能需要独立映射系统运行目录。
+
 ## 历史验证
 
 以下路径相对 `coffee/`。这些记录覆盖 Linux 上的 ABI 对照和交叉链接，未在 Windows 真机运行。
@@ -27,11 +79,13 @@ coffee2 prog.cf --target=x86_64-windows -o prog.exe
 | 变参调用 | `al` = 用到的 xmm 个数 | 前四个位置的浮点同时放进对应的整数寄存器 |
 | 被调用者保存 | rbx, rbp, r12 到 r15 | 另有 rsi, rdi, xmm6 到 xmm15 |
 
-做法:所有函数(Coffee 调 Coffee 也是)都用 Win64 的参数位置,只有**导出的 `c def`**(C 能调用的)额外保存 rsi、rdi 和 xmm6 到 xmm15——其余函数只被 Coffee 代码调用,调用者本来就当它们是调用者保存的。`c def` 的序言多压两个寄存器,在帧底留 160 字节用 `movups` 存 xmm,尾声先还原再弹栈。`target_x86.cf` 的 `tg_win64()`、`tg_int_args()`、`tg_xmm_args()`、`tg_shadow()` 是各处读的事实;`gen.cf` 的 `int_reg(k)` 给出第 k 个位置的寄存器;`g_do_call`(`gen_x86_call.cf`)先算每个参数去哪里(`g.al`),再按它放。
+所有函数都用 Win64 参数位置。`gen_x86_fun.cf` 的 `g_win_entry` 让 **`main` 和导出的 `c def`** 额外保存 rsi、rdi 和 xmm6 到 xmm15。MinGW 的 C 运行库会调用普通 `main`，即使它没有 DLL 导出标记也得遵守这项约定。这些入口的序言多压两个寄存器，在帧底留 160 字节用 `movups` 存 xmm，尾声先还原再弹栈。内部函数沿用 Coffee 的调用者保存约定。`x86_64-linux-ms` 也使用这套 Win64 规则。
+
+`target_x86.cf` 提供 `tg_win64()`、`tg_int_args()`、`tg_xmm_args()` 和 `tg_shadow()`。`gen.cf` 的 `int_reg(k)` 给出第 k 个位置的寄存器。`gen_x86_call.cf` 中的 `g_do_call` 先算每个参数的位置，再按 `g.al` 放置。
 
 每次调用后调用者栈上多出的 32 字节影子空间在调用后一起弹掉;栈参数个数为奇数时仍先垫 8 字节,调用点的 rsp 保持 16 对齐。写寄存器的掩码(`g_site_mask`)里 r8、r9 现在是第三、第四个参数。
 
-帧不小于一页(4096 字节)时,序言按页从上往下逐页 `sub rsp, 4096` 并读一下 `[rsp]`,使栈保护页按顺序被触及(Windows 不允许一次跳过多页)。
+当剩余分配量超过一页时，序言逐页执行 `sub rsp, 4096` 并读 `[rsp]`，最后一次分配至多 4096 字节，避免跳过保护页。
 
 ## COFF 对象(`ir/src/coff.cf`)
 

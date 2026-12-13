@@ -1,0 +1,232 @@
+# Run with the integrated driver first in PATH.
+from cstr import *
+from files import *
+from flat import *
+from libc import system, chdir of c
+
+def fixture(path: &str, source: &str) -> void:
+    write_file(&txt_of(path), &txt_of(source))
+
+def check_build(label: str, options: str, code: int, hit: bool, expected: &str) -> int:
+    let rc = system(f"coffee2 entry.cf -j 1 --time --incremental obj -o app {options} > build.log 2>&1")
+    let log = read_file(&txt_of("build.log"))
+    let found = find_in(&log, 0, log.n, "manifest hit") >= 0
+    let valid = found == hit and find_in(&log, 0, log.n, expected) >= 0
+    if hit and find_in(&log, 0, log.n, "flatten") >= 0:
+        valid = False
+    if code < 0:
+        valid = valid and rc == 256
+    else:
+        valid = valid and rc == 0 and system("./app") == 256 * code
+    if valid:
+        return 0
+    say(f"MISS {label}, status {rc}\n{txt_str(&log)}")
+    return 1
+
+def search_cases() -> int:
+    if system("mkdir -p pkg first last") != 0:
+        return 1
+    fixture("entry.cf", "import pkg.mid as m\nfrom pkg.mid import value as v\ndef main() -> int:\n    return m.value() + v()\n")
+    fixture("pkg/mid.cf", "from leaf import number as n\ndef value() -> int:\n    return n()\n")
+    fixture("last/leaf.cf", "def number() -> int:\n    return 2\n")
+    let flags = "-I first -I last"
+    let m = check_build("cold", flags, 4, False, "3 compiled, 0 reused")
+    m += check_build("unchanged", flags, 4, True, "0 compiled, 3 reused")
+    fixture("last/leaf.cf", "def number() -> int:\n    return 3\n")
+    m += check_build("same size leaf", flags, 6, False, "modules: 1 parsed, 2 reused")
+    m += check_build("updated graph", flags, 6, True, "0 compiled")
+    fixture("first/leaf.cf", "def number() -> int:\n    return 4\n")
+    m += check_build("higher -I appeared", flags, 8, False, "3 compiled")
+    m += check_build("reordered -I", "-I last -I first", 6, False, "3 compiled")
+    m += check_build("restore order", flags, 8, False, "2 compiled, 1 reused")
+    fixture("pkg/leaf.cf", "def number() -> int:\n    return 5\n")
+    m += check_build("local wins", flags, 10, False, "3 compiled")
+    remove_file(&txt_of("pkg/leaf.cf"))
+    m += check_build("local removed", flags, 8, False, "2 compiled, 1 reused")
+    fixture("first/leaf.cf", "def number() -> int:\n    return missing\n")
+    m += check_build("invalid dependency", flags, -1, False, "first/leaf.cf:2: scope error")
+    remove_file(&txt_of("first/leaf.cf"))
+    remove_file(&txt_of("last/leaf.cf"))
+    m += check_build("unresolved dependency", flags, -1, False, "module 'leaf' not found")
+    fixture("last/leaf.cf", "def number() -> int:\n    return 8\n")
+    m += check_build("recover", flags, 16, False, "3 compiled")
+    fixture("last/leaf.cf", "# moved\n\ndef number() -> int:\n    return 8\n")
+    m += check_build("comment rechecks graph", flags, 16, False, "0 compiled")
+    m += check_build("new source digest", flags, 16, True, "0 compiled")
+    m += check_build("alignment", "-I first -I last --align", 16, False, "3 compiled")
+    m += check_build("optimization", "-I first -I last --align -O0", 16, False, "3 compiled")
+    m += check_build("debug", "-I first -I last -g", 16, False, "3 compiled")
+    fixture("last/leaf.cf", "\n# moved\n\ndef number() -> int:\n    return 8\n")
+    m += check_build("debug line shift", "-I first -I last -g", 16, False, "3 compiled")
+    m += check_build("target option", "-I first -I last --target=x86_64-linux", 16, False, "3 compiled")
+    m += check_build("restore defaults", flags, 16, False, "3 compiled")
+    return m
+
+def damage_cases() -> int:
+    let flags = "-I first -I last"
+    fixture("obj/build.manifest", "broken")
+    let m = check_build("short manifest", flags, 16, False, "modules: 0 parsed, 3 reused")
+    let data = read_file(&txt_of("obj/build.manifest"))
+    if data.n < 100:
+        return m + 1
+    data.b[70] = data.b[70] ^ 1
+    write_file(&txt_of("obj/build.manifest"), &data)
+    m += check_build("bad checksum", flags, 16, False, "0 compiled")
+    fixture("app", "truncated")
+    m += check_build("output damaged", flags, 16, False, "0 compiled")
+    remove_file(&txt_of("app"))
+    m += check_build("output removed", flags, 16, False, "0 compiled")
+    if system("chmod -x app") != 0:
+        return m + 1
+    m += check_build("mode changed", flags, 16, False, "0 compiled")
+    let base = txt_of("entry_")
+    base.put_all(&slice(&cache_digest(&txt_of("entry.cf")), 0, 8))
+    write_file(&cache_path(&txt_of("obj"), &base, ".o"), &txt_of("broken"))
+    m += check_build("object damaged", flags, 16, False, "1 compiled")
+    write_file(&cache_path(&txt_of("obj"), &base, ".rt"), &txt_of("1"))
+    m += check_build("runtime flag changed", flags, 16, False, "1 compiled")
+    write_file(&cache_path(&txt_of("obj"), &base, ".key"), &txt_of("broken"))
+    m += check_build("receipt damaged", flags, 16, False, "1 compiled")
+    fixture("obj/minrt.o", "broken")
+    m += check_build("minrt damaged", flags, 16, False, "0 compiled")
+    let path = cache_path(&txt_of("obj"), &cache_digest(&txt_of("entry.cf")), ".imports")
+    write_file(&path, &txt_of("broken"))
+    remove_file(&txt_of("obj/state"))
+    m += check_build("damaged import index and missing state", flags, 16, False, "modules: 1 parsed, 2 reused")
+    m += check_build("recovered", flags, 16, True, "0 compiled")
+    return m
+
+def interpolation_cases() -> int:
+    fixture("entry.cf", "from mid import *\ndef main() -> int:\n    return wrapped()\n")
+    fixture("mid.cf", "from leaf import *\ndef wrapped() -> int:\n    return len(f\"{leaf()}\")\n")
+    fixture("leaf.cf", "def leaf() -> int:\n    return 9\n")
+    let m = check_build("interpolation", "", 1, False, "4 compiled")
+    fixture("leaf.cf", "def leaf() -> int:\n    return 11\n")
+    m += check_build("transitive interpolation", "", 2, False, "3 compiled, 1 reused")
+    m += check_build("format runtime hit", "", 2, True, "4 reused")
+    fixture("obj/runtime.o", "broken")
+    m += check_build("format runtime damaged", "", 2, False, "1 compiled")
+    # An appended decoder moves the root EOF beyond wrapped's interpolation.
+    # The caller must still see leaf through the inlined body of wrapped.
+    let model = "class Json:\nclass Box:\n    x: int\ndef json_field_int(text: &str, key: &str) -> int raises Error: return 4\n"
+    let main_src = "def main() -> int:\n    try:\n        let box = Json.parse<Box>(\"{}\")\n        return wrapped() + box.x\n    except Error as err:\n        return 99\n"
+    fixture("entry.cf", &("from mid import *\n" + model + main_src))
+    m += check_build("append decoder", "", 6, False, "modules: 1 parsed, 2 reused")
+    fixture("leaf.cf", "def leaf() -> int:\n    return 7\n")
+    m += check_build("transitive interpolation before decoder EOF", "", 5, False, "3 compiled, 2 reused")
+    m += check_build("decoder and runtime hit", "", 5, True, "5 reused")
+    return m
+
+def context_cases() -> int:
+    # Keep argv, output contents and cache identical, change only the cwd.
+    if system("mkdir other compiler-copy && ln -s ../obj other/obj && ln -s ../app other/app") != 0:
+        return 1
+    let src = "def main() -> int:\n    return 13\n"
+    fixture("entry.cf", &src)
+    fixture("other/entry.cf", &src)
+    let m = check_build("replace entry", "", 13, False, "1 compiled")
+    m += check_build("entry hit", "", 13, True, "0 compiled")
+    if system("cd other && coffee2 entry.cf -j 1 --time --incremental obj -o app > build.log 2>&1") != 0:
+        return m + 1
+    let log = read_file(&txt_of("other/build.log"))
+    if find_in(&log, 0, log.n, "1 compiled") < 0:
+        say("MISS working directory\n")
+        m += 1
+    m += check_build("restore cwd", "", 13, False, "1 compiled")
+    # Append one byte to a local test copy of the compiler. No changes to
+    # the compiler on PATH. The shell passes the same argv[0] in both runs.
+    if system("command -v coffee2 > tool") != 0:
+        return m + 1
+    let tool = read_file(&txt_of("tool"))
+    tool.n -= 1
+    let driver = read_file(&tool)
+    if driver.n <= 0:
+        return m + 1
+    driver.put_byte(0)
+    write_file(&txt_of("compiler-copy/coffee2"), &driver)
+    if system("chmod +x compiler-copy/coffee2 && PATH=./compiler-copy:$PATH coffee2 entry.cf -j 1 --time --incremental obj -o app > tool.log 2>&1") != 0:
+        return m + 1
+    log = read_file(&txt_of("tool.log"))
+    if find_in(&log, 0, log.n, "1 compiled") < 0:
+        say("MISS compiler identity\n")
+        m += 1
+    m += check_build("restore compiler", "", 13, False, "1 compiled")
+    m += check_build("different backend options", "--pic --strength=0", 13, False, "1 compiled")
+    return m
+
+def target_cases() -> int:
+    fixture("entry.cf", "def main() -> int:\n    return 13\n")
+    # Cross-compile only. Check e_machine directly without assuming an emulator.
+    let native = "--target=x86_64-linux --static"
+    let m = check_build("native", native, 13, False, "1 compiled")
+    let cmd = "coffee2 entry.cf -j 1 --time --incremental obj -o app --target=aarch64-linux --static > cross.log 2>&1"
+    if system(cmd) != 0:
+        return m + 1
+    let data = read_file(&txt_of("app"))
+    if data.n < 20 or data.b[18] != 183 or data.b[19] != 0:
+        say("MISS cross target architecture\n")
+        m += 1
+    if system(cmd) != 0:
+        return m + 1
+    let log = read_file(&txt_of("cross.log"))
+    if find_in(&log, 0, log.n, "manifest hit") < 0:
+        say("MISS cross target reuse\n")
+        m += 1
+    m += check_build("switch back", native, 13, False, "1 compiled")
+    m += check_build("dynamic", "--no-cc", 13, False, "1 compiled")
+    m += check_build("dynamic relink", "--no-cc", 13, False, "0 compiled")
+    if system("mkdir dyn-out") != 0:
+        return m + 1
+    let relink = "coffee2 entry.cf -j 1 --no-cc --incremental dyn -o dyn-out/app"
+    if system(relink) != 0 or system("./dyn-out/app") != 13 * 256 or system("mv dyn-out saved-dyn-out") != 0:
+        return m + 1
+    if system(relink + " > missing.failed 2>&1") != 256 or access("dyn/build.manifest", 0) == 0:
+        return m + 1
+    let failed = read_file(&txt_of("missing.failed"))
+    if find_in(&failed, 0, failed.n, "cannot write") < 0 or find_in(&failed, 0, failed.n, "0 compiled, 1 reused") < 0:
+        return m + 1
+    return m
+
+def prelude_cases() -> int:
+    if system("mkdir -p first/std/src last/std/src") != 0:
+        return 1
+    let flags = "-I first -I last"
+    fixture("entry.cf", "def main() -> int:\n    return print(4)\n")
+    fixture("last/std/src/std.cf", "def print(x: int) -> int:\n    return x + 1\n")
+    let m = check_build("implicit std", flags, 5, False, "2 compiled")
+    m += check_build("implicit hit", flags, 5, True, "0 compiled")
+    fixture("first/std/src/std.cf", "def print(x: int) -> int:\n    return x + 2\n")
+    m += check_build("earlier std", flags, 6, False, "2 compiled")
+    return m
+
+def library_cases() -> int:
+    fixture("entry.cf", "from demo import twice of c\ndef main() -> int:\n    return twice(3)\n")
+    fixture("demo.cfc", "c def twice(v: int(4)+) -> int(4)+:\n")
+    fixture("demo.cf", "c def twice(v: int(4)+) -> int(4)+:\n    return v * 2\n")
+    if system("coffee2 demo.cf -j 1 --emit-obj -o demo.o") != 0:
+        return 1
+    let m = check_build("native input", "", 6, False, "1 compiled")
+    fixture("demo.cf", "c def twice(v: int(4)+) -> int(4)+:\n    return v * 3\n")
+    if system("coffee2 demo.cf -j 1 --emit-obj -o demo.o") != 0:
+        return m + 1
+    m += check_build("relink changed library", "", 9, False, "0 compiled")
+    fixture("demo.cfc", "c def twice(v: int(4)+) -> int(4)+:\n# revision\n")
+    m += check_build("C declarations changed", "", 9, False, "1 compiled")
+    remove_file(&txt_of("demo.cfc"))
+    m += check_build("missing C declarations", "", -1, False, "no demo.cfc")
+    return m
+
+def main() -> int:
+    # tea reuses the directory containing ./bin and its logs. Only reset
+    # this test's fixtures, including the cache, symlinks and copied driver.
+    if system("rm -rf incremental-cache-work && mkdir incremental-cache-work") != 0 or chdir("incremental-cache-work") != 0:
+        return 1
+    let m = search_cases()
+    m += damage_cases()
+    m += interpolation_cases()
+    m += context_cases()
+    m += target_cases()
+    m += prelude_cases()
+    m += library_cases()
+    say(f"incremental cache failures: {m}\n")
+    return m

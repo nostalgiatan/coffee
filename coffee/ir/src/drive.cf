@@ -42,25 +42,33 @@ def copy_bytes(b: &buf<int>, size: int) -> buf<int>:
         r[q] = b[q]
     return r
 
+# An empty table means that the module resolver either skipped lexing or
+# changed the text after lexing it. Never parse with stale byte offsets.
+def parse_flattened(text: &Txt, take tk: Tokens) -> Ast:
+    if tk.count == 0:
+        tk = lex_bytes(&text.b, text.n)
+    let a = new_ast(copy_bytes(&text.b, text.n), text.n, tk)
+    a.parse_program()
+    return a
+
 # Like `build_obj`, for the `size` bytes in `bytes`.
 def build_bytes(take bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
-    if prints_numbers(&bytes, size):
-        let text = fmt_rt_text()
-        let rt = bytes_of_str(&text)
-        let rn = len(text)
-        let both: buf<int> = new_buf(int, size + rn + 2)
-        for q in 0..size:
-            both[q] = bytes[q]
-        both[size] = 10
-        for q in 0..rn:
-            both[size + 1 + q] = rt[q]
-        return build_text(both, size + rn + 1, opt, cfc)
-    return build_text(bytes, size, opt, cfc)
+    return build_ast(parse_bytes_flat(bytes, size), opt, cfc)
 
+# Runtime objects are complete programs in their own right.
 def build_text(take bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
+    return object_ast(parse_bytes(bytes, size), opt, cfc)
+
+# The driver still has the unhoisted tree it used for name resolution.
+def build_ast(take a: Ast, opt: int, cfc: str) -> Txt:
+    add_format_runtime(&mut a)
+    hoist_classes(&mut a)
+    return object_ast(a, opt, cfc)
+
+def object_ast(take a: Ast, opt: int, cfc: str) -> Txt:
     let t = new_tys()
     let g = new_globals()
-    let lw = module_of(bytes, size, opt, cfc, &mut t, &mut g)
+    let lw = module_ast(a, opt, cfc, &mut t, &mut g)
     if lw.bad > 0:
         return new_txt()
     lw.generate()
@@ -75,23 +83,76 @@ def build_text(take bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
         return new_txt()
     return lw.object()
 
-# Does `src` have an f-string, and not the number-formatting runtime (`fmt_rt_text`) itself? Then
-# the runtime is appended; the linker drops what the program does not reach. Only the lexer runs.
-def prints_numbers(bytes: &buf<int>, size: int) -> bool:
-    let tk = lex_bytes(bytes, size)
-    let any = False
-    let want = "__cf_fmt_int"
-    for n in 0..tk.count:
-        if tk.kind[n] == int(Tk.FStr):
-            any = True
-        if tk.kind[n] == int(Tk.Ident) and tk.end[n] - tk.start[n] == len(want):
-            let same = True
-            for q in 0..len(want):
-                if bytes[tk.start[n] + q] != want[q]:
-                    same = False
-            if same:
-                return False
-    return any
+# Parse only a generated suffix. The primary EOF is followed by the token
+# streams of interpolations. Neither those indices nor the source nodes move.
+def append_items(a: &mut Ast, code: &Txt) -> void:
+    if code.n == 0 or a.err_count > 0:
+        return
+    let line = int(a.toks.line[a.end[a.root]])
+    let start = a.size
+    if start > 0 and a.bytes[start - 1] != 10:
+        start += 1
+        line += 1
+    if start + code.n >= 4294967295:
+        a.record(a.end[a.root], int(Ec.UnexpectedToken))
+        return
+    a.size = start + code.n
+    if len(a.bytes) <= a.size:
+        a.bytes = buf_resize(a.bytes, a.size + 1)
+    if start > 0:
+        a.bytes[start - 1] = 10
+    for i in 0..code.n:
+        a.bytes[start + i] = u8(code.b[i])
+    a.pos = a.toks.count
+    lex_into(&code.b, code.n, 0, code.n, &mut a.toks, True, line, 0)
+    a.toks.rebase(a.pos, start)
+    a.demote_c_from(a.pos)
+    let last = a.child[a.root]
+    while last >= 0 and a.next[last] >= 0:
+        last = a.next[last]
+    while not a.at(int(Tk.Eof)) and a.err_count == 0:
+        let item = a.parse_item()
+        if last < 0:
+            a.child[a.root] = item
+        else:
+            a.next[last] = item
+        last = item
+    a.end[a.root] = a.pos
+
+# Only a top-level definition supplies the runtime. A local of the same
+# name, a comment or a reference must not disable number formatting.
+def add_format_runtime(a: &mut Ast) -> void:
+    if a.err_count > 0:
+        return
+    let it = a.child[a.root]
+    while it >= 0:
+        if a.kind[it] == int(Nk.Fn) and a.pa[it] >= 0 and tok_is(a, a.pa[it], "__cf_fmt_int"):
+            return
+        it = a.next[it]
+    for n in 0..a.count:
+        if a.kind[n] == int(Nk.FStr):
+            let code = new_txt()
+            code.put(&fmt_rt_text())
+            append_items(a, &code)
+            return
+
+# Synthetic identifiers share the tree's byte storage. Keep all source
+# offsets (including interpolation boundaries) and token indices stable.
+def name_token(a: &mut Ast, q: int, word: &Txt) -> void:
+    if a.size + word.n + 2 >= 4294967295:
+        a.record(q, int(Ec.UnexpectedToken))
+        return
+    remember_diag_offset(a, q)
+    let start = a.size + 1
+    a.size = start + word.n + 1
+    if a.size >= len(a.bytes):
+        a.bytes = buf_resize(a.bytes, a.size + 4096)
+    a.bytes[start - 1] = 10
+    for i in 0..word.n:
+        a.bytes[start + i] = u8(word.b[i])
+    a.bytes[a.size - 1] = 10
+    a.toks.start[q] = u32(start)
+    a.toks.end[q] = u32(start + word.n)
 
 # The number of the first parse error: 1 for a character or `//` comment, 3 for a missing
 # colon or indent, else 2.
@@ -137,8 +198,7 @@ class Prep:
 def prepare(take bytes: buf<int>, size: int, cfc: str, t: &mut Tys, g: &mut Syms) -> Prep:
     return prepare_ast(parse_bytes(bytes, size), cfc, t, g)
 
-# `prepare` for a tree that is already parsed (the caller may have blanked function bodies it
-# does not need checked: a function with no body is a declaration).
+# Check the complete parsed tree before selecting units for lowering.
 def prepare_ast(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms) -> Prep:
     if len(cfc) > 0:
         declare_user_cfc(t, g, cfc, "user.cfc")
@@ -215,7 +275,10 @@ def lower_prepared(p: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, only: int,
 # The module of `src` lowered and optimized, not yet generated; `bad` is set when the front
 # end or the lowering refused it.
 def module_of(take bytes: buf<int>, size: int, opt: int, cfc: str, t: &mut Tys, g: &mut Syms) -> Lower:
-    let p = prepare(bytes, size, cfc, t, g)
+    return module_ast(parse_bytes(bytes, size), opt, cfc, t, g)
+
+def module_ast(take a: Ast, opt: int, cfc: str, t: &mut Tys, g: &mut Syms) -> Lower:
+    let p = prepare_ast(a, cfc, t, g)
     if not p.ok:
         let lw = new_lower()
         lw.bad = 1

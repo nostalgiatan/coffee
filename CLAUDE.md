@@ -5,6 +5,11 @@ Coffee is an indentation-based, statically typed language. The compiler in
 archived at `rust-stage0-final`. Use [SYNTAX.md](SYNTAX.md) for current syntax
 and the [pipeline](docs/reference/pipeline.md) for the compiler stages.
 
+For compiler architecture work, start with the [data flow and roadmap](docs/architecture/README.md).
+Keep [integration status and decisions](docs/architecture/roadmap.md) in sync with
+changes to shared representations, dependencies and invalidation. Distinguish
+isolated experiments from integrated results in the [validation record](docs/architecture/validation.md).
+
 ## Local workflow
 
 Start at the repository root on Linux. Keep work files on the project disk.

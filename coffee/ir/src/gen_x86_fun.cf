@@ -13,8 +13,9 @@ def g_elf(g: &Gen) -> Txt:
     return write_elf(&g.o, &g.a)
 
 # Win64: a function C may call keeps rsi, rdi (pushed with the saved registers) and xmm6..xmm15 (in the bottom 160 bytes of the frame).
-def g_win_export(g: &Gen) -> bool:
-    return tg_win64() and g.o.s_pub[g.fsym - 2] == 1
+def g_win_entry(g: &Gen, name: &Txt) -> bool:
+    # The CRT calls main with the same ABI as a c def. Keep DLL visibility separate.
+    return tg_win64() and (g.o.s_pub[g.fsym - 2] == 1 or name.is("main"))
 
 # The frame of `n` bytes; on Windows a frame of a page or more is touched page by page from the top, so that the guard page of the
 # stack is reached in order.
@@ -77,7 +78,7 @@ def g_gen_fun(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
     g_alloc_regs(g, f, rs)
     g_count_uses(g, f)
     g.xsave = 0
-    if g_win_export(g):
+    if g_win_entry(g, &nm):
         if len(g.saved) < g.nsaved + 2:
             g.saved = buf_resize(g.saved, g.nsaved + 4)
         g.saved[g.nsaved] = 6

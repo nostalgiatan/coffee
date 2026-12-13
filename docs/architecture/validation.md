@@ -1,0 +1,168 @@
+# 验收矩阵与结果记录
+
+[目录](README.md) · [源码现状](baseline.md) · [目标数据流](dataflow.md) · [短 AST 实验](short-ast.md)
+
+**先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
+
+## 集成版验收记录（2026-12-13）
+
+主仓库在 `dc27ead` 上集成。包测试使用 `target/join/accept/final` 中的 `tea`、`coffee2`、`cfjit` 和 `cfprof`。从仓库根目录设置 `W="$PWD/target/join/accept/final"`、`export PATH="$W:$PATH"`，在各包目录执行 `tea test --compiler "$W/coffee2" -j 2`。包目录为 `coffee/<包名>`，标准库为 `library/std`。
+
+首轮计数取自 `target/join/accept/test-*.log` 各文件末行，文件名中的 `*` 对应下表包名。**共 230 项，沙箱内首轮通过 180 项，余下 50 项在沙箱外逐一重跑原二进制，全部退出 0。** 复跑未重新编译，不重复计入总数。
+
+| 包 | 选中 | 首轮通过 | 首轮失败 | 沙箱外复跑通过 |
+|---|---:|---:|---:|---:|
+| lexer | 8 | 8 | 0 | 0 |
+| parser | 12 | 12 | 0 | 0 |
+| sema | 6 | 6 | 0 | 0 |
+| types | 8 | 8 | 0 | 0 |
+| own | 8 | 8 | 0 | 0 |
+| ir | 58 | 25 | 33 | 33 |
+| rt | 2 | 2 | 0 | 0 |
+| ld | 9 | 9 | 0 | 0 |
+| jit | 10 | 10 | 0 | 0 |
+| driver | 25 | 23 | 2 | 2 |
+| tea | 6 | 6 | 0 | 0 |
+| compat | 63 | 48 | 15 | 15 |
+| std | 15 | 15 | 0 | 0 |
+| **合计** | **230** | **180** | **50** | **50** |
+
+`ir` 的 33 项和 `compat` 的 15 项受沙箱内 LeakSanitizer（LSan）的 `ptrace` 限制影响。`driver` 的两项分别是 [test_gdb.cf](../../coffee/driver/tests/test_gdb.cf)（GDB）和 [test_perf.cf](../../coffee/driver/tests/test_perf.cf)（cfprof）。首轮日志保留原始失败记录。
+
+| 专项 | 集成版结果 |
+|---|---|
+| [差分](../../coffee/driver/tools/differential.cf) | `seed=20261212 cases=32 native_runs=64 diagnostics=8`，全部通过。重放命令见下节。 |
+| 引导种子 | `--refresh` 后在 `target/join/accept/refresh-check` 重新构建，`gen1 = gen2` 逐字节一致，`target/join/accept/bootstrap.log` 报告 `seed is current`。 |
+| QEMU 自举 | AArch64 直接使用交叉种子，RV64 用本轮驱动交叉编译。模拟执行各自的编译器再生成自身，分别为 1,582,784 和 1,670,272 字节，均逐字节相同。 |
+| [本地依赖示例](../../coffee/tea/examples/local/app/coffee.toml) | 测试 1 项通过，原生冷构建 10 单元，第二次命中整个清单。两次原生和 JIT 均输出 `coffee:4096`。 |
+| Win64 | [test_coff.cf](../../coffee/ir/tests/test_coff.cf) 检查普通 `main` 与导出 `c def` 的非易失寄存器保存约定。[pe.cf](../../coffee/ir/tools/winabi/pe.cf) 的 `-O0`、`-O2` 两个 PE 在 Wine 10 下均精确输出 `win64 1.25 -7 3.50 9.75 12345678901`，退出码均为 73。 |
+| [三个实验目标](../../coffee/driver/tests/test_scalar_targets.cf) | `loongarch64-linux`、`ppc64le-linux`、`mips64el-linux` 各通过 6 次 QEMU 运行和 9 项预期拒绝，共 18 次运行、27 项拒绝。 |
+
+专项按验证内容列出，包内用例不另加到 230 项中。跨平台结果仅覆盖上述 COFF 检查、Wine 和 QEMU 等已列项目。目标平台真机和远端 CI 未验证。[性能结果与测量条件](../explanation/performance.md)按各自标注的版本查阅。
+
+## 最小复验
+
+以下保留 `dc27ead` 的 `-j 1` 基线。在独立源码副本根目录用 Bash 执行，工具目录只读，每轮用新的工作目录。先在仓库根目录按[构建指南](../how-to/build-the-compiler.md)准备当前工具，再设置 `C` 和 `PATH`，确保按名字调用的工具也来自同一版。
+
+| 编译器 | SHA-256 |
+|---|---|
+| 基线 `target/coffee-seed/coffee2` | `d8e9415fda01b10a2052e2b21326525c6a1c7f57e58a35efd3211fe374b7ecb7` |
+| 集成版 `target/join/accept/final/coffee2`（与刷新后 `refresh-check/gen1`、`gen2` 一致） | `25f044e32f27bb8725e069e5db1c416c6f81b42fc6ccb79672533456c76e1c95` |
+
+```bash
+set -eu
+W="$PWD/target/coffee-seed"
+mkdir -p work
+D=$(mktemp -d "$PWD/work/validation.XXXXXX")
+export TMPDIR="$D" TMP="$D" TEMP="$D"
+C="$W/coffee2"
+export PATH="$(dirname "$C"):$W:$PATH"
+sha256sum "$C"
+(cd coffee/driver && tea test --compiler "$C" -j 1 tests/test_config.cf tests/test_diagnostics.cf)
+```
+
+核对包内 `target/test/list` 选中这两项，再看各自的 `status`、`compile.log` 和 `run.log`。零选中、跳过、工具缺失都不能记通过。下表的包测试沿用上述命令，换包和文件名即可。新增用例用现行 Coffee 语法。
+
+| 范围 | dc27ead 可复验的入口 | 候选版通过条件 |
+|---|---|---|
+| 导入、改写与诊断 | driver 的 [test_modules.cf](../../coffee/driver/tests/test_modules.cf)、[test_json_decode.cf](../../coffee/driver/tests/test_json_decode.cf)、[test_diagnostics.cf](../../coffee/driver/tests/test_diagnostics.cf) | 同名遮蔽、重复导入、生成代码绑定正确。错误仍拒绝，核对错误码、原文件、行列和顺序。解析复用另记每份源码的扫描、解析次数及新增声明 |
+| 移动、借用与错误出口 | own 的 [test_origins.cf](../../coffee/own/tests/test_origins.cf)、[test_error_flow.cf](../../coffee/own/tests/test_error_flow.cf)，ir 的 [test_propagation.cf](../../coffee/ir/tests/test_propagation.cf)、[test_catch.cf](../../coffee/ir/tests/test_catch.cf) | 对照 [load_config 四条路径](baseline.md) 的资源取得、转移、逆序清理和错误传播。[test_config.cf](../../coffee/driver/tests/test_config.cf) 检查成功、缺文件和字段类型错，读失败另查 IR 或注入故障。每份已取得且未转移的资源只释放一次 |
+| 降低与优化 | ir 的 [test_verify.cf](../../coffee/ir/tests/test_verify.cf)、[test_opt_ownership.cf](../../coffee/ir/tests/test_opt_ownership.cf)、[test_opt_edge.cf](../../coffee/ir/tests/test_opt_edge.cf) | `--verify` 无错，`-O0` 与默认优化的输出、退出码、陷阱和副作用一致。对象消除要测逃逸和别名，循环要测尾部、重叠和越界。另记分配点、代码大小与程序运行时间 |
+| CIR、JIT 与位置 | ir 的 [test_cir.cf](../../coffee/ir/tests/test_cir.cf)、[test_lines.cf](../../coffee/ir/tests/test_lines.cf)，tea 的 [test_jit.cf](../../coffee/tea/tests/test_jit.cf) | 同目标原生与 JIT 行为一致，`-g --emit-cir` 的 `.map` 随源码更新。记录实际使用的 cfjit 版本，跨目标重新选择运行时 |
+| 项目与标准库 | tea 的 [test_build.cf](../../coffee/tea/tests/test_build.cf)，library/std 的 [test_fs.cf](../../library/std/tests/test_fs.cf)、[test_strings.cf](../../library/std/tests/test_strings.cf) | 项目依赖接入后再测相对路径、菱形、重名、环和仅测试依赖。核对实际搜索顺序及 build、test、JIT 的选包结果 |
+
+集成版新增的 `test_parse_reuse.cf`、`test_incremental_cache.cf`、`test_incremental_semantics.cf`、`test_private_objects.cf`、`test_opt_jam.cf`、`test_deps.cf` 和 `test_maps.cf` 等已计入各包，均不计入 `dc27ead` 的测试数。解析入口变更还要核对 `--emit-flat`、`--emit-obj`、`--emit-cir` 和用候选源码重建的 [corpus](../../coffee/driver/tools/corpus.md)。
+
+涉及多阶段时，可按 [CI](../../.github/workflows/ci.yml) 补 [Coffee 差分测试](../../coffee/driver/tools/differential.cf)，比较参考解释器、默认优化和 `-O0`。失败保留种子与用例编号，用 `--case N` 替换 `--cases 32` 重放。
+
+```bash
+"$C" coffee/driver/tools/differential.cf -j 1 --no-cc -o "$D/differential"
+"$D/differential" "$C" --seed 20261212 --cases 32 --diagnostics
+```
+
+## 缓存与并发
+
+**基线 `dc27ead`。** 按源文件生成对象，`key_current` 检查键和对象非空。[Tea 回归](../../coffee/tea/tests/test_incremental.cf)覆盖注释、小函数、签名和传递依赖。即使报告 `0 compiled`，也仍须展开、解析、算键和链接。
+
+**集成版。** 按[增量缓存说明](../../coffee/driver/INCREMENTAL.md)区分三种复用，单看 `0 compiled` 无法判断是否跳过链接。
+
+- 内置静态链接成功后可发布 `build.manifest`，用于复用**最终产物**。[清单检查](../../coffee/driver/src/incr_hit.cf)核对编译器、工作目录、命令行、源文件内容、搜索时未命中的路径、缓存记录与输出。命中时报告 `(manifest hit)`，开启 `--time` 还会显示 `cache hit`。此时跳过依赖展开、解析、对象键计算和链接。
+- 清单未命中时可复用各文件的**导入索引** `.imports`，仍重新搜索和绑定，解析展开文本并检查语义。`--time` 的 `modules: P parsed, R reused` 单列模块解析和索引复用。
+- [incr.cf](../../coffee/driver/src/incr.cf) 在复用**对象**前校验对象键、对象内容摘要和运行时标志，按需重编并重新链接。动态链接和外部库仍走正常链接流程。回归见 [test_incremental_cache.cf](../../coffee/driver/tests/test_incremental_cache.cf) 和 [test_incremental_semantics.cf](../../coffee/driver/tests/test_incremental_semantics.cf)。
+
+`tea test -j 2` 限制并发运行的测试数。集成版 `tea build` 已转发 `-j`，基线未转发。严格单进程测量直接调用 `coffee2 -j 1`。
+
+每例从已成功的构建出发，只改一项，沿用原缓存和输出路径重建，再与**同版本、同输入、新空缓存**的结果对照，最后还原再测。记录实际重编集合及原因，另用整程序构建对照行为。两种编译模式可有不同的对象划分和内联结果。
+
+| 扰动 | 预期与反例 |
+|---|---|
+| 无修改、等长改字节、只加空行 | 清单命中须证明跳过解析和链接。内容变化不能只查时间或长度。空行可复用语义，诊断和调试位置必须移动 |
+| 调换 `-I`、新增再删除优先级更高的同名文件 | 旧文件即使未动也要重新选源，用不同返回值验证绑定，覆盖隐式标准库 |
+| 普通函数体、可内联体、泛型、布局、借用来源或 `raises` | 接口和摘要稳定时记录多重编了谁。展开体变化须更新消费者，契约变化须重查调用方，故意留下不合法调用应失败 |
+| 换编译器、目标或 ABI、优化、调试、运行时、`.cfc`、外部对象 | 隔离不兼容结果。无法验证动态链接、外部依赖或附属产物时走正常构建，核对真实架构和链接结果 |
+| 损坏非空对象、删除输出、构建中断再试 | 新缓存须识别损坏并重编或重链。失败不能发布成功记录，旧文件仍在也不能当作新结果 |
+
+**编译并发确定性单独验收。** 本次包测试的 `-j 2` 不覆盖此项。基线只有增量路径在共享前端之后按待编单元 `fork`。复验时在内存预算内将下节增量命令的 `-j 1` 分别换成 `-j 2`、`-j 4`，各用独立空缓存重复至少三次，确认实际有多个工作进程。覆盖菱形导入、互递归、同一泛型的多处实例化和多处错误。固定路径和选项，比较诊断顺序、初始化顺序、输出与退出码，对同模式静态产物用 `cmp`。时间行单列。当前每个缓存和输出只允许一个构建进程写入。
+
+## 四条性能路径
+
+用同一份编译器源码，固定机器、搜索顺序、默认优化和链接方式。计从启动到可执行文件可用的墙钟时间，实际执行链接时计入链接耗时。基线与候选分别使用新的 `D`，交替测量。对照[性能实测](../explanation/performance.md)时核对工具哈希、输入和环境，分开记录清单命中和仅对象全复用。
+
+```bash
+src=coffee/driver/src/main.cf
+inc=()
+for pkg in driver ir ld own types sema parser lexer; do
+    inc+=(-I "coffee/$pkg/src")
+done
+measure_build() {
+    /usr/bin/time -f 'wall_s=%e user_s=%U rss_KiB=%M exit=%x' \
+        "$C" "$src" "${inc[@]}" -j 1 --time "$@"
+}
+measure_build -o "$D/whole"
+measure_build --incremental "$D/cache" -o "$D/app"
+measure_build --incremental "$D/cache" -o "$D/app"
+```
+
+1. **完整构建**不用增量缓存。**空缓存**用全新目录，单列首次成本。文件页缓存的冷热另记。
+2. **无修改**原样重复最后一行，保留输出和缓存。**单文件修改**只在副本中把 `usage()` 的 `return 2` 改为 `return 3`，重跑最后一行，再还原重跑。无参数执行 `"$D/app"`，用 `rc=0; "$D/app" || rc=$?; echo "$rc"` 核对 2 → 3 → 2。
+3. 各路径保留原始样本和范围，至少三对报中位数。无修改建议 21 次，另报 P95 和最大值。毫秒级用单调时钟包围整个命令，GNU time 的百分之一秒精度不足。单列 `--time` 阶段和编译、复用数，工作进程耗时不能相加当墙钟。
+4. 单进程 RSS 用 KiB 除以 1024 得 MiB。并行另测独立 cgroup 的 `memory.peak`，避免累加共享页。按[路线表](roadmap.md)分别核对完整自举接近 1 秒、无修改静态构建低于 100 毫秒、完整编译峰值低于 200 MiB。分代列峰值，另列从原种子开始的全链峰值。
+
+## 各目标与引导种子
+
+按 [target.cf](../../coffee/ir/src/target.cf) 分目标记录生成对象、链接、模拟运行和真机运行。缺少工具时只填已验证层级。
+
+| 目标 | 复验 |
+|---|---|
+| `x86_64-linux` | 本机跑上述正反例。涉及运行时或链接时分别核对静态与动态路径 |
+| `aarch64-linux`、`riscv64-linux`、后者的 `-rva22`、`-rva23` | 在根目录设 `t=aarch64-linux`，逐个换目标运行 `(cd coffee && "$W/cross_cases" "$C" test_concat_two_variables --target="$t" --expect=1 -j 1)`。扩大覆盖时按 [QEMU 用例说明](../../coffee/ir/tools/cross_cases.md) 分开测原生代码和沙盒 |
+| `x86_64-linux-ms`、`x86_64-windows` | 前者在 ELF 上核对 Win64 调用约定。后者跑 [test_coff.cf](../../coffee/ir/tests/test_coff.cf)，用 `"$C" coffee/ir/tools/a64progs/calls.cf --target=x86_64-windows -j 1 -o "$D/calls.exe"` 经 MinGW 链接。分别记录 Wine 和 Windows 的输出、退出码，另查入口保存寄存器 |
+| 集成版 Win64 专项 | 按 [Wine 复验说明](../reference/windows-backend.md)构建 [wine_cases.cf](../../coffee/ir/tools/wine_cases.cf)，传入集成版编译器，省略 `--compat`，核对两档优化的输出和退出码 |
+| 集成版三个实验目标 | 在 `coffee/driver` 运行 `tea test --compiler "$C" -j 2 tests/test_scalar_targets.cf`，检查 `run.log`。缺少相应 QEMU 时测试可跳过执行，只检查 ELF 的用例不计入运行次数 |
+
+影响自举时，在副本根目录运行 [引导脚本](../../coffee/driver/tools/build-from-seed.sh)。脚本走整程序路径。先检查退出状态，再查种子状态。
+
+```bash
+coffee/driver/tools/build-from-seed.sh "$D/bootstrap" > "$D/seed.log" 2>&1
+grep -F 'seed is current' "$D/seed.log"
+```
+
+记录 `gen1 = gen2` 或 `gen2 = gen3` 的字节比较。达到固定点仍可能报告种子旧。x86-64 主机同时比对本机和交叉生成的 AArch64 种子，AArch64 本机只核对自身。按 CI 另验 AArch64 真机自举及返回 42 的程序。只在明确更新种子时用 `--refresh`，随后从新目录复验。
+
+## 短 AST 试验
+
+按[三种方案](short-ast.md)先比 A 整树复用与 B 函数短树，再比 B 与 C 直接生成 SSA。三者均为实验方案。对 `affine`（退出 42）、配置程序和自举分别记录函数总数、适用数、成功数、回退原因、重复读取字节、峰值存活节点、墙钟和 RSS。B 先追踪释放后回读，泛型、内联、诊断等依赖未解决时保留定义。C 对未支持结构回退且不残留写入，真实错误仍拒绝。用 [verify.cf](../../coffee/ir/src/verify.cf) 和运行结果对照，允许块号变化。语义差异立即停止，真实负载收益落在波动内则保留较简单方案。
+
+## 结果记录模板
+
+```text
+日期 / 负责人 / 独立副本或集成版 / 改动与退出条件
+基线与候选版本、入口、工具 SHA-256 / 输入版本与变更 / 工作目录
+数据的生产者、消费者、失效条件与释放点 / 实际命中路径
+主机、CPU、内存限制 / 目标、ABI、运行环境 / 完整命令、-I 顺序、-j、缓存初态
+用例与反例 | 预期 | 基线 | 候选 | 通过/失败/未测及原因 | 日志路径
+选中/通过/跳过数 / 输出、诊断、退出码 / 产物字节数与比较 / 重编与复用集合
+路径 | 样本数 | 墙钟中位数、范围、P95 | RSS、整组峰值 | 阶段与计数 | 原始数据
+目标验证层级 / 自举各代、固定点与种子状态 / 未覆盖风险
+结论（保留、缩小或撤回）及依据 / 待复验项
+```

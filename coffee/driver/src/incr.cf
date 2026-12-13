@@ -1,63 +1,39 @@
 # Incremental builds: one object per source file, kept in a cache directory and reused while
 # nothing it depends on changed.
 #
-# The front end sees the whole program, but only the bodies of the files being rebuilt are checked
-# (the others are declarations); the lowering, optimizing and machine code of a file are skipped
-# when its object is current. A file's object is rebuilt when
+# On a manifest miss the front end checks all bodies, including those whose
+# objects are current. Only lowering, optimization and code generation are
+# skipped for a current object. A file's object is rebuilt when
 #   - its own tokens changed (comments and blank lines do not count), or
 #   - the interface of an item it can see changed: function headers, class fields and method
 #     headers, enums, aliases, module-level `let`s, and the whole of generic functions and classes.
 #     A file sees the items its tokens name and, transitively, the items their interfaces name
 #     (a value's type reaches it through the function that returned it); the file with `main` also
 #     sees every module-level `let`, which it initializes), or
-#   - the compiler, the `.cfc` text or the optimization level is another one.
+#   - the compiler, working directory, command line or `.cfc` text changed.
 # Names the compiler makes (glue, generic instances) carry a per-file suffix, so objects built at
 # different times never define the same symbol. The optimizer works inside one file, but the small
 # functions and methods (`small_fn`) of the files a file can see are lowered into it as well, for
 # inlining only: their bodies are part of their interface, and their code stays in their own file.
 from libc import system, fflush, fork, waitpid, _exit of c
 
-# Two 64-bit FNV lanes.
-class Hash:
-    a: int
-    b: int
+from incr_hit import *
 
-    def add(mut self, c: int) -> void:
-        self.a = wrapping_mul(self.a ^ c, 1099511628211)
-        self.b = wrapping_mul(self.b ^ (c + 977), 6364136223846793005)
+# Both bodies and transitive interfaces include syntax-sensitive adjacency.
+# The closing angle may be part of a >> token in a nested type argument.
+def hash_token(h: &mut Hash, a: &Ast, q: int) -> void:
+    let k = a.toks.kind[q]
+    h.add(k)
+    if k == int(Tk.Lt) or k == int(Tk.Question) or (k == int(Tk.LParen) and (a.toks.kind_at(q - 1) == int(Tk.Gt) or a.toks.kind_at(q - 1) == int(Tk.Shr))):
+        if a.toks.tight_before(q):
+            h.add(258)
+    for i in a.toks.start[q]..a.toks.end[q]:
+        h.add(a.byte_at(i))
+    h.add(257)
 
-    def add_txt(mut self, t: &Txt) -> void:
-        for i in 0..t.n:
-            self.add(t.b[i])
-        self.add(256)
-
-    # The 32 hex digits.
-    def hex(self) -> Txt:
-        let r = new_txt()
-        for lane in 0..2:
-            let v = self.a
-            if lane == 1:
-                v = self.b
-            let i = 15
-            while i >= 0:
-                let d = (v >> (4 * i)) & 15
-                if d < 10:
-                    r.put_byte(48 + d)
-                else:
-                    r.put_byte(87 + d)
-                i -= 1
-        return r
-
-def new_hash() -> Hash:
-    return Hash(a=1469598103934665603, b=7046029254386353131)
-
-# Adds the tokens `lo` up to `hi` of `a`: kind and spelling, so spaces and comments do not count.
 def hash_tokens(h: &mut Hash, a: &Ast, lo: int, hi: int) -> void:
     for q in lo..hi:
-        h.add(a.toks.kind[q])
-        for k in a.toks.start[q]..a.toks.end[q]:
-            h.add(a.byte_at(k))
-        h.add(257)
+        hash_token(h, a, q)
 
 # A hash that also remembers the identifier tokens it went over.
 class Walk:
@@ -66,23 +42,32 @@ class Walk:
     ids: buf<int>
     n: int
 
+    def note(mut self, tok: int) -> void:
+        if self.n >= len(self.ids):
+            self.ids = buf_resize(self.ids, self.n * 2)
+        self.ids[self.n] = tok
+        self.n += 1
+
 def new_walk() -> Walk:
     let h = new_hash()
     return Walk(a=h.a, b=h.b, ids=new_buf(int, 16), n=0)
 
 # Adds the tokens `lo` up to `hi` of `a` (kind and spelling), and notes the identifiers.
-def walk_tokens(w: &mut Walk, a: &Ast, lo: int, hi: int) -> void:
+def walk_tokens(w: &mut Walk, a: &Ast, lo: int, hi: int, literals: &buf<int>) -> void:
     let h = Hash(a=w.a, b=w.b)
     for q in lo..hi:
-        h.add(a.toks.kind[q])
-        for k in a.toks.start[q]..a.toks.end[q]:
-            h.add(a.byte_at(k))
-        h.add(257)
+        hash_token(&mut h, a, q)
         if a.toks.kind[q] == int(Tk.Ident):
-            if w.n >= len(w.ids):
-                w.ids = buf_resize(w.ids, w.n * 2)
-            w.ids[w.n] = q
-            w.n = w.n + 1
+            w.note(q)
+        elif a.toks.kind[q] == int(Tk.FStr) and q < len(literals) and literals[q] > 0:
+            # Appending declarations moves the root EOF. Specialization can
+            # also move an identifier's spelling outside the literal bytes.
+            # Use the exact streams saved by the parser, including nested parts.
+            let lit = literals[q] - 1
+            hash_tokens(&mut h, a, a.pa[lit], a.pb[lit])
+            for j in a.pa[lit]..a.pb[lit]:
+                if a.toks.kind[j] == int(Tk.Ident):
+                    w.note(j)
     w.a = h.a
     w.b = h.b
 
@@ -103,14 +88,14 @@ def small_fn(a: &Ast, f: int) -> bool:
 # Adds what other files may depend on in the top-level item `n`: a function's header, a class's
 # fields and method headers, the bodies of the small functions and methods, and the whole of a
 # generic function or class and of everything else.
-def walk_interface(w: &mut Walk, a: &Ast, n: int) -> void:
+def walk_interface(w: &mut Walk, a: &Ast, n: int, literals: &buf<int>) -> void:
     let k = a.kind[n]
     let lo = a.tok[n]
     let hi = a.end[n]
     if k == int(Nk.Fn):
         if type_param_count(a, n) == 0 and a.pc[n] >= 0 and not small_fn(a, n):
             hi = a.tok[a.pc[n]]
-        walk_tokens(w, a, lo, hi)
+        walk_tokens(w, a, lo, hi, literals)
     elif k == int(Nk.Class) and type_param_count(a, n) == 0:
         let q = lo
         let m = a.child[n]
@@ -120,14 +105,14 @@ def walk_interface(w: &mut Walk, a: &Ast, n: int) -> void:
             let stop = hi
             if m >= 0:
                 stop = a.tok[a.pc[m]]
-            walk_tokens(w, a, q, stop)
+            walk_tokens(w, a, q, stop, literals)
             if m < 0:
                 q = hi
             else:
                 q = a.end[m]
                 m = a.next[m]
     else:
-        walk_tokens(w, a, lo, hi)
+        walk_tokens(w, a, lo, hi, literals)
 
 # The number of the file a top-level node is from, going by the line of its first token.
 def node_unit(fl: &Flat, a: &Ast, n: int, runtime: int) -> int:
@@ -135,14 +120,6 @@ def node_unit(fl: &Flat, a: &Ast, n: int, runtime: int) -> int:
     if line - 1 >= fl.lines:
         return runtime
     return fl.unit_of_line(line)
-
-# The hash of the file the compiler runs from, so a new compiler rebuilds everything.
-def compiler_hash() -> Txt:
-    let p = txt_of("/proc/self/exe")
-    let t = read_file(&p)
-    let h = new_hash()
-    h.add_txt(&t)
-    return h.hex()
 
 # The cache name of file `u`: its base name and a hash of its whole path.
 def object_name(fl: &Flat, u: int) -> Txt:
@@ -169,22 +146,31 @@ def object_name(fl: &Flat, u: int) -> Txt:
         r.put_byte(x.b[i])
     return r
 
-def cache_path(dir: &Txt, name: &Txt, ext: &str) -> Txt:
-    let p = copy_txt(dir)
-    p.put_byte(47)
-    p.put_all(name)
-    p.put(ext)
-    return p
-
-# The key stored for a file whose object is current: the same text as `want`?
+# One receipt binds the key to BOTH object bytes and the runtime marker.
+# Publish it last. Interrupted writes, previous formats and missing files miss.
 def key_current(dir: &Txt, name: &Txt, want: &Txt) -> bool:
-    let kp = cache_path(dir, name, ".key")
-    let have = read_file(&kp)
-    if have.n < 0 or not have.same(want):
+    let have = read_file(&cache_path(dir, name, ".key"))
+    if have.n != 65 or not slice(&have, 0, 32).same(want):
         return False
-    let op = cache_path(dir, name, ".o")
-    let o = read_file(&op)
-    return o.n > 0
+    let rt = read_file(&cache_path(dir, name, ".rt"))
+    if rt.n != 1 or rt.b[0] != have.b[64] or (rt.b[0] != '0' and rt.b[0] != '1'):
+        return False
+    return file_digest(&cache_path(dir, name, ".o")).same(&slice(&have, 32, 64))
+
+def store_object(dir: &Txt, name: &Txt, kt: &Txt, obj: &Txt, uses: bool) -> bool:
+    let receipt = copy_txt(kt)
+    receipt.put_all(&cache_digest(obj))
+    let rt = txt_of("0")
+    if uses:
+        rt.b[0] = '1'
+    receipt.put_all(&rt)
+    write_file(&cache_path(dir, name, ".o"), obj)
+    write_file(&cache_path(dir, name, ".rt"), &rt)
+    write_file(&cache_path(dir, name, ".key"), &receipt)
+    if obj.n <= 0 or not key_current(dir, name, kt):
+        say(f"incremental: cannot store object '{txt_str(name)}'\n")
+        return False
+    return True
 
 # The hash of the tokens of each file, one line of 32 hex digits each.
 def unit_bodies(fl: &Flat, a: &Ast, n: int) -> Txt:
@@ -199,7 +185,7 @@ def unit_bodies(fl: &Flat, a: &Ast, n: int) -> Txt:
         if line - 1 < fl.lines:
             let u = fl.unit_of_line(line)
             let h = Hash(a=ha[u], b=hb[u])
-            hash_tokens(&mut h, a, q, q + 1)
+            hash_token(&mut h, a, q)
             ha[u] = h.a
             hb[u] = h.b
     let out = new_txt()
@@ -255,6 +241,12 @@ def items_named(it: &Items, a: &Ast, tok: int, out: &mut buf<int>) -> int:
     return n
 
 def build_items(fl: &Flat, a: &Ast, n: int) -> Items:
+    let literals = new_buf(int, 0)
+    for node in 0..a.count:
+        if a.kind[node] == int(Nk.FStr):
+            if len(literals) == 0:
+                literals = new_buf(int, a.toks.count)
+            literals[a.tok[node]] = node + 1
     let cap = 16
     let top = a.child[a.root]
     let named = 0
@@ -279,16 +271,16 @@ def build_items(fl: &Flat, a: &Ast, n: int) -> Items:
             it.ht[i] = it.count + 1
             it.count = it.count + 1
         elif a.kind[top] == int(Nk.Import) and a.pc[top] == 1:
-            walk_tokens(&mut cimp, a, a.tok[top], a.end[top])
+            walk_tokens(&mut cimp, a, a.tok[top], a.end[top], &literals)
         top = a.next[top]
     it.cimp_a = cimp.a
     it.cimp_b = cimp.b
     # interfaces and the names in them
-    let found: buf<int> = new_buf(int, 64)
+    let found: buf<int> = new_buf(int, it.count + 1)
     let nm = 0
     for x in 0..it.count:
         let w = new_walk()
-        walk_interface(&mut w, a, it.node[x])
+        walk_interface(&mut w, a, it.node[x], &literals)
         it.ia[x] = w.a
         it.ib[x] = w.b
         it.m_at[x] = nm
@@ -338,7 +330,7 @@ def unit_keys(fl: &Flat, a: &Ast, n: int, ch: &Txt, opt: int, cfc: &str, bodies:
             has_main[it.unit[x]] = 1
     let mark: buf<int> = new_buf(int, it.count + 1)
     let stack: buf<int> = new_buf(int, it.count + 1)
-    let found: buf<int> = new_buf(int, 64)
+    let found: buf<int> = new_buf(int, it.count + 1)
     let keys = new_txt()
     let ext_at: buf<int> = new_buf(int, n + 2)
     let ext_nodes: buf<int> = new_buf(int, 16)
@@ -373,6 +365,7 @@ def unit_keys(fl: &Flat, a: &Ast, n: int, ch: &Txt, opt: int, cfc: &str, bodies:
         let k = new_hash()
         k.add_txt(ch)
         k.add(opt)
+        k.add_txt(&fl.unit_name(u))
         k.add_txt(&cfc_t)
         k.add_txt(&slice(bodies, u * 33, u * 33 + 32))
         k.add(it.cimp_a)
@@ -432,12 +425,8 @@ def compile_unit(prep: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, u: int, u
         say(f"incremental: {lw.ver_err + lw.mc_err} functions with findings in {txt_str(name)}\n")
         return False
     let obj = lw.object()
-    write_file(&cache_path(dir, name, ".o"), &obj)
-    write_file(&cache_path(dir, name, ".key"), kt)
-    if lw.uses_rt:
-        write_file(&cache_path(dir, name, ".rt"), &txt_of("1"))
-    else:
-        write_file(&cache_path(dir, name, ".rt"), &txt_of("0"))
+    if not store_object(dir, name, kt, &obj, lw.uses_rt):
+        return False
     unit_times(t1 - t0, t2 - t1, now_ms() - t2)
     return True
 
@@ -471,17 +460,31 @@ def online_cpus() -> int:
 
 # Builds the program in `fl` into `dir`, linking `out`. Returns 0 when it worked.
 def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: int, static_link: bool, auto_static: bool, debug: bool) -> int:
-    system(txt_str(&mkdir_cmd(dir)))
+    if access(txt_str(dir), 0) != 0 and system(txt_str(&mkdir_cmd(dir))) != 0:
+        return 1
     if a0.err_count > 0:
         say(f"front end: {a0.err_count} parse errors\n")
         report_parse_errors(&a0)
         return 1
     phase("parse")
     let defines = defines_runtime(&a0)
-    let ch = compiler_hash()
+    # Keep object and runtime keys sensitive to *all* driver options,
+    # including target, sandbox, PIC, strength and alignment.
+    let compiler = copy_txt(&fl.modules.compiler)
+    if compiler.n == 0:
+        compiler = file_digest(&txt_of("/proc/self/exe"))
+    let args = cmdline()
+    if compiler.n != 32 or args.n <= 0:
+        say("incremental: cannot identify compiler or command line\n")
+        return 1
+    let ch = build_context(&compiler, &fl.cwd, &args)
     if debug:
-        # objects with line tables are not the objects without
-        ch.put("-g")
+        # A comment-only edit can move source and inlined line locations.
+        ch.put_all(&cache_digest(&fl.units))
+        ch.put_all(&cache_digest(&fl.out))
+        ch.put_all(&cache_digest(&fl.modules.probes))
+    if t_on and fl.modules.dir.n > 0:
+        say(f"modules: {fl.modules.parsed} parsed, {fl.modules.reused} reused\n")
     let cfc = fl.cfc_str()
     let n = fl.nunit
     let bodies = unit_bodies(fl, &a0, n)
@@ -494,20 +497,14 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     let want_state = all.hex()
     let state_path = cache_path(dir, &txt_of("state"), "")
     let state = read_file(&state_path)
-    let have_state = state.n >= 32
-    if have_state:
-        for i in 0..32:
-            if state.b[i] != want_state.b[i]:
-                have_state = False
+    let have_state = state.same(&want_state)
     # the stale files: those whose object is missing or built from other tokens or interfaces
-    let stale: buf<int> = new_buf(int, n + 1)
     let todo: buf<int> = new_buf(int, n + 1)
     let ntodo = 0
     let names: buf<Txt> = new_buf(Txt, n + 1)
     for u in 0..n:
         let name = object_name(fl, u)
         if not key_current(dir, &name, &slice(&keys, u * 33, u * 33 + 32)):
-            stale[u] = 1
             todo[ntodo] = u
             ntodo = ntodo + 1
         names[u] = name
@@ -515,40 +512,25 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     let reused = n - ntodo
     let objs = new_txt()
     let plain = new_txt()
+    # A large function's return-borrow sources depend on its body. Checking
+    # only stale units loses that information in either direction. Object
+    # keys select backend work, never which declarations have bodies here.
+    let unit = new_buf(int, a0.count + 1)
+    let cost = new_buf(int, n + 1)
+    let top = a0.child[a0.root]
+    while top >= 0:
+        let u = node_unit(fl, &a0, top, n)
+        unit[top] = u
+        if u < n:
+            cost[u] += a0.end[top] - a0.tok[top] + 1
+        top = a0.next[top]
+    let t = new_tys()
+    let g = new_globals()
+    let prep = prepare_ast(a0, cfc, &mut t, &mut g)
+    if not prep.ok:
+        return 1
+    phase("front end")
     if ntodo > 0 or not have_state:
-        let t = new_tys()
-        let g = new_globals()
-        # the file of each top-level item; the bodies of the files that are not stale are not
-        # checked again (they were when their objects were built, and their interfaces and
-        # tokens are the same), so they become declarations
-        let unit: buf<int> = new_buf(int, a0.count + 1)
-        let top = a0.child[a0.root]
-        while top >= 0:
-            let u = node_unit(fl, &a0, top, n)
-            unit[top] = u
-            if u < n and stale[u] == 0:
-                if a0.kind[top] == int(Nk.Fn) and type_param_count(&a0, top) == 0:
-                    if not small_fn(&a0, top):
-                        a0.pc[top] = 0 - 1
-                elif a0.kind[top] == int(Nk.Class) and type_param_count(&a0, top) == 0:
-                    let c = a0.child[top]
-                    while c >= 0:
-                        if a0.kind[c] == int(Nk.Fn) and not small_fn(&a0, c):
-                            a0.pc[c] = 0 - 1
-                        c = a0.next[c]
-            top = a0.next[top]
-        # the work of each unit, by the tokens of its items
-        let cost: buf<int> = new_buf(int, n + 1)
-        let t2 = a0.child[a0.root]
-        while t2 >= 0:
-            let tu = unit[t2]
-            if tu < n:
-                cost[tu] = cost[tu] + a0.end[t2] - a0.tok[t2] + 1
-            t2 = a0.next[t2]
-        let prep = prepare_ast(a0, cfc, &mut t, &mut g)
-        if not prep.ok:
-            return 1
-        phase("front end")
         let workers = jobs
         if workers > ntodo:
             workers = ntodo
@@ -605,6 +587,9 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
                 return 1
             phase("units")
         write_file(&state_path, &want_state)
+        if not read_file(&state_path).same(&want_state):
+            say("incremental: cannot store object state\n")
+            return 1
     # the runtime objects below carry no line table
     set_diag_source(False)
     no_lines()
@@ -633,8 +618,8 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
             let obj = build_text(rb, len(rts), opt, "")
             if obj.n == 0:
                 return 1
-            write_file(&cache_path(dir, &rn, ".o"), &obj)
-            write_file(&cache_path(dir, &rn, ".key"), &kt)
+            if not store_object(dir, &rn, &kt, &obj, False):
+                return 1
             compiled = compiled + 1
         else:
             reused = reused + 1
@@ -657,8 +642,8 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
             let mobj = build_text(mb, len(ms), opt, "")
             if mobj.n == 0:
                 return 1
-            write_file(&cache_path(dir, &mn, ".o"), &mobj)
-            write_file(&cache_path(dir, &mn, ".key"), &mkt)
+            if not store_object(dir, &mn, &mkt, &mobj, False):
+                return 1
         plain.put_all(&cache_path(dir, &mn, ".o"))
         plain.put_byte(10)
     # the objects and archives of the C libraries the program imports
@@ -668,7 +653,12 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     fflush(0)
     let flags = new_txt()
     fl.link_flags(&mut flags)
-    let rc = link_objects(&plain, &objs, &flags, out, static_link, auto_static)
+    let rc = -1
+    if static_link and fl.modules.context.n > 0 and fl.libs.n == 0 and not fl.needs_host:
+        rc = link_for_cache(fl, &plain, out, auto_static, compiled + reused)
+        static_link = False
+    if rc < 0:
+        rc = link_objects(&plain, &objs, &flags, out, static_link, auto_static)
     if rc == 0 and debug:
         # `cc` made this one: DWARF from the line tables of the objects and the symbols it kept
         let dbg = new_txt()
@@ -685,6 +675,10 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
 
 def mkdir_cmd(dir: &Txt) -> Txt:
     let c = txt_of("mkdir -p '")
-    c.put_all(dir)
+    for i in 0..dir.n:
+        if dir.b[i] == 39:
+            c.put("'\\''")
+        else:
+            c.put_byte(dir.b[i])
     c.put("'")
     return c

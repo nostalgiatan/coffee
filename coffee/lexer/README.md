@@ -14,10 +14,15 @@ def main() -> int:
     return t.kind[t.count - 1] - int(Tk.Eof)
 ```
 
-`Tokens` stores five `buf<int>` columns. For index `i`, `kind[i]` is an integer
+`Tokens` uses `buf<u8>` for the kind and four `buf<u32>` columns for positions,
+17 bytes per slot. For index `i`, `kind[i]` is an integer
 such as `int(Tk.Ident)`, `start[i]` and `end[i]` delimit a half-open byte range in
 the original source, and `line[i]` and `col[i]` start at one. `count` includes
 the final `Eof`. See [token kinds](src/token.cf).
+Use `int(...)` for cursors that need signed arithmetic or a wider range.
+The input length must be less than 4,294,967,295 bytes so the one-based
+EOF line and column fit. Larger lengths produce `Error` and `Eof` before
+scanning. [Column tests](tests/test_compact_tokens.cf) cover growth and unsigned positions.
 
 ## What it does
 

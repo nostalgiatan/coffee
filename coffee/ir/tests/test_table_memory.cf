@@ -1,0 +1,82 @@
+from lib import *
+from ssa import *
+
+# Interleave two lists and unrelated pool writes. Growing one edge must
+# preserve the other edge and count each use exactly once.
+def edge_growth() -> int:
+    let f = new_fun("edges", int(Rp.Void))
+    f.new_block()
+    f.set_block(0)
+    let v = f.cint(int(Rp.I64), 42)
+    let w = f.cint(int(Rp.I64), 17)
+    f.arg(w)
+    let a = f.mk_edge(0)
+    let b = f.mk_edge(0)
+    let cap = new_buf(int, 2)
+    cap[a] = f.eargn[a]
+    let marker = new_buf(int, 256)
+    for i in 0..256:
+        edge_push(&mut f, a, v, &mut cap)
+        marker[i] = f.pool_put(700 + i)
+        edge_push(&mut f, b, w, &mut cap)
+    if f.uses[v] != 256 or f.uses[w] != 257 or f.eargn[a] != 257 or f.eargn[b] != 256:
+        return 1
+    if f.pool[f.eargs[a]] != w or f.np > 5 * 513:
+        return 2
+    for i in 0..256:
+        if f.pool[f.eargs[a] + i + 1] != v or f.pool[f.eargs[b] + i] != w or f.pool[marker[i]] != 700 + i:
+            return 3
+    return 0
+
+# Synthetic column values distinguish each function and each replacement.
+def store_rows(lib: &mut Lib, id: int, tag: int, ni: int, np: int) -> void:
+    let f = new_fun("rows", int(Rp.Void))
+    for k in 0..ni:
+        f.cint(int(Rp.I64), tag + k)
+    for k in 0..np:
+        f.new_block()
+        f.set_block(k)
+        f.mk_edge(k)
+        f.pool_put(tag - k)
+    lib.save(&f, id, id)
+
+def check_rows(lib: &Lib, id: int, tag: int, ni: int, np: int) -> bool:
+    let f = new_fun("", int(Rp.Void))
+    lib.restore(id, &mut f)
+    if f.ni != ni or f.ne != np or f.nb != np or f.np != np:
+        return False
+    for k in 0..ni:
+        if f.aux[k] != tag + k:
+            return False
+    for k in 0..np:
+        if f.pool[k] != tag - k or f.eto[k] != k or f.bfirst[k] != -1:
+            return False
+    return True
+
+def main() -> int:
+    let bad = edge_growth()
+    if bad != 0:
+        return bad
+    let lib = new_lib()
+    store_rows(&mut lib, 0, 100, 20, 2)
+    store_rows(&mut lib, 1, 200, 2, 20)
+    store_rows(&mut lib, 2, 300, 1, 1)
+    # Shrink, reuse the tail for another function, then reuse the remainder.
+    store_rows(&mut lib, 0, 400, 4, 2)
+    store_rows(&mut lib, 1, 500, 10, 4)
+    store_rows(&mut lib, 2, 600, 6, 16)
+    if lib.ni != 23 or lib.np != 23 or lib.ne != 23 or lib.nb != 23:
+        return 4
+    if not check_rows(&lib, 0, 400, 4, 2) or not check_rows(&lib, 1, 500, 10, 4) or not check_rows(&lib, 2, 600, 6, 16):
+        return 5
+    # Exceed the cache and grow the columns. No live rows may be evicted.
+    for i in 0..160:
+        store_rows(&mut lib, i + 3, 700, 3, 4)
+    for i in 0..160:
+        store_rows(&mut lib, i + 3, 1000 + i, 1, 1)
+    for i in 0..160:
+        store_rows(&mut lib, i + 3, 2000 + i, 2, 3)
+    for i in 0..160:
+        if not check_rows(&lib, i + 3, 2000 + i, 2, 3):
+            return 6
+    return 0

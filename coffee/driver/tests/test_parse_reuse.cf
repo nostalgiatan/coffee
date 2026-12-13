@@ -1,0 +1,104 @@
+# Check the tree before lowering as well as the observable compiler outputs.
+from drive import *
+from cstr import *
+from files import *
+from flat import *
+from nested import *
+from json_decode import *
+from libc import system of c
+
+def check_reuse(ok: bool, label: &str) -> int:
+    if ok:
+        return 0
+    say(f"MISS {label}\n")
+    return 1
+
+def runtime_cases() -> int:
+    let a = parse_flat("def main() -> int: return 0")
+    let initial = a.count
+    add_format_runtime(&mut a)
+    let m = check_reuse(initial == a.count, "no runtime without interpolation")
+    let b = parse_flat("def main() -> int:\n    let __cf_fmt_int = 12\n    return len(f\"{__cf_fmt_int}\")")
+    let last = b.toks.count
+    let first = b.child[b.root]
+    let eof = b.end[b.root]
+    add_format_runtime(&mut b)
+    let size = b.count
+    add_format_runtime(&mut b)
+    m += check_reuse(b.err_count == 0 and b.count == size and b.child[b.root] == first and b.next[first] >= 0, "append runtime exactly once")
+    m += check_reuse(b.tok[b.next[first]] == last and last > eof + 1 and b.toks.line[last] == 4, "suffix follows interpolation tokens and final unterminated line")
+    let start = b.size
+    let here = b.toks.count
+    let line = b.toks.line[b.end[b.root]]
+    append_items(&mut b, &txt_of("def extra(v: int) -> str:\n    return f\"字{v + 1:04d}\"\n"))
+    let found = False
+    for q in b.end[b.root] + 1..b.toks.count:
+        if b.toks.kind[q] == int(Tk.Ident) and tok_is(&b, q, "v"):
+            found = b.toks.start[q] > start and b.toks.line[q] == line + 1 and b.toks.col[q] == 18
+    m += check_reuse(b.err_count == 0 and b.toks.start[here] == start and len(b.scan_bytes) == 0 and found, "appended UTF-8 interpolation offsets")
+    let custom = "def __cf_fmt_int(v: int) -> str: return \"mine\"\ndef main() -> int:\n    if f\"{12}\" == \"mine\": return 0\n    return 1\n"
+    write_file(&txt_of("custom.cf"), &txt_of(&custom))
+    m += check_reuse(system("coffee2 custom.cf -j 1 -o custom && ./custom") == 0, "program defines formatter")
+    return m
+
+def module_cases() -> int:
+    write_file(&txt_of("leaf.cf"), &txt_of("def value() -> int: return 3\n"))
+    let src = "/*\nfrom missing import x\n*/\nfrom leaf import *\ndef main() -> int: return value() - 3\n"
+    let fl = new_flat()
+    let scope = new_module_scope()
+    let tk = fl.flatten_with_scope(&txt_of(&src), &txt_of("."), &txt_of("entry.cf"), &mut scope)
+    let m = check_reuse(fl.errs == 0 and tk.count > 0 and tk.end[tk.count - 1] == fl.out.n, "unchanged flattened tokens returned")
+    let tree = parse_flattened(&fl.out, tk)
+    m += check_reuse(tree.err_count == 0 and build_ast(tree, 1, "").n > 0, "compile resolver tokens")
+    let other = new_flat()
+    let aliases = new_module_scope()
+    let renamed = other.flatten_with_scope(&txt_of("import leaf as lib\ndef main() -> int: return lib.value() - 3\n"), &txt_of("."), &txt_of("entry.cf"), &mut aliases)
+    m += check_reuse(other.errs == 0 and renamed.count == 0, "discard stale tokens after alias expansion")
+    m += check_reuse(build_ast(parse_flattened(&other.out, renamed), 1, "").n > 0, "compile resolved alias")
+    return m
+
+def model() -> str:
+    return "class Json:\nclass Config<T>:\n    x: T\ndef json_field_int(text: &str, key: &str) -> int raises Error: return 11\n"
+
+def combined_cases() -> int:
+    let left = "def a() -> int:\n    class P:\n        x: int\n    let p: P = P(x=7)\n    let s = f\"{P(x=5).x:03}\"\n    if s != \"005\": return 100\n    return p.x\n"
+    let right = "def b() -> int:\n    class P:\n        y: float\n    let p = P(y=2.5)\n    if f\"{p.y:.2}\" != \"2.50\": return 100\n    return 2\n"
+    let entry = "def read() -> int: return 9\ndef main() -> int:\n    let __cf_fmt_int = 23\n    if f\"{__cf_fmt_int}:{read()}\" != \"23:9\": return 10\n"
+    let calls = "    try:\n        let arg = \"{}\"\n        if f\"{Json.parse<Config<int>>(arg).x:03}\" != \"011\": return 11\n        let cfg = Json.parse<Config<int>>(arg)\n        return cfg.x + a() + b() - 20\n    except Error as err:\n        return 3\n"
+    let src = model() + left + right + entry + calls
+    let fl = new_flat()
+    let scope = new_module_scope()
+    let tk = fl.flatten_with_scope(&txt_of(&src), &txt_of("."), &txt_of("entry.cf"), &mut scope)
+    let a = parse_flattened(&fl.out, tk)
+    let old = copy_txt(&fl.out)
+    let lines = fl.lines
+    let call = -1
+    for n in 0..a.count:
+        if json_receiver(&a, n) >= 0:
+            call = n
+    if call < 0:
+        return 1
+    let arg = a.child[call]
+    let suffix = a.count
+    specialize_calls(&mut a, &mut fl, &mut scope, False)
+    let m = check_reuse(fl.out.same(&old) and fl.errs == 0 and a.err_count == 0, "no source rewrite")
+    m += check_reuse(a.pb[call] < 0 and a.kind[a.pa[call]] == int(Nk.Name) and a.child[call] == arg, "preserve argument node")
+    m += check_reuse(fl.nunit == 2 and a.count > suffix and a.toks.line[a.tok[suffix]] == lines + 1, "generated decoder line map")
+    write_file(&txt_of("entry.cf"), &txt_of(&src))
+    m += check_reuse(system("coffee2 entry.cf -j 1 --verify -o native && ./native") == 0, "native")
+    m += check_reuse(system("coffee2 entry.cf -j 1 --emit-flat -o flat.cf && coffee2 flat.cf -j 1 -o flat && ./flat") == 0, "recompile flat source")
+    m += check_reuse(system("coffee2 entry.cf -j 1 --incremental cache -o inc && ./inc && coffee2 entry.cf -j 1 --incremental cache -o inc > warm.log && ./inc") == 0, "cold and warm incremental")
+    let warm = read_file(&txt_of("warm.log"))
+    m += check_reuse(find_in(&warm, 0, warm.n, "0 compiled, 3 reused (manifest hit)") >= 0, "warm generated decoder and runtime")
+    m += check_reuse(system("coffee2 entry.cf -j 1 --emit-cir -o entry.cir && cfjit entry.cir") == 0, "CIR including a runtime name collision")
+    return m
+
+def diagnostic_case() -> int:
+    let src = model() + "def main() -> int:\n    let x = Json.parse<Config<int>>(\"{}\")\n    return x.x\n"
+    write_file(&txt_of("bad.cf"), &txt_of(&src))
+    let rc = system("coffee2 bad.cf -j 1 -o bad > errors.txt 2>&1")
+    let log = read_file(&txt_of("errors.txt"))
+    return check_reuse(rc == 256 and find_in(&log, 0, log.n, "bad.cf:6: type finding E113\n  |     let x = Json.parse<Config<int>>(\"{}\")\n  |             ^ column 13") >= 0, "original JSON diagnostic")
+
+def main() -> int:
+    return runtime_cases() + module_cases() + combined_cases() + diagnostic_case()

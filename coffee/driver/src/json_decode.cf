@@ -8,13 +8,16 @@ def json_class(a: &Ast, name: int) -> int:
         c = a.next[c]
     return -1
 
-def json_word(fl: &Flat, a: &Ast, tok: int) -> str:
-    return txt_str(&slice(&fl.out, a.toks.start[tok], a.toks.end[tok]))
+def json_word(a: &Ast, tok: int) -> str:
+    let word = new_txt()
+    for i in a.toks.start[tok]..a.toks.end[tok]:
+        word.put_byte(a.bytes[i])
+    return txt_str(&word)
 
 def json_reject(fl: &mut Flat, a: &Ast, tok: int, reason: &str) -> int:
     let line = a.toks.line[tok]
     let where = fl.source_prefix(fl.unit_of_line(line), fl.src_of_line(line))
-    say(f"{where}error: Json.parse: {reason} near '{json_word(fl, a, tok)}'\n")
+    say(f"{where}error: Json.parse: {reason} near '{json_word(a, tok)}'\n")
     fl.count_error()
     return -1
 
@@ -88,7 +91,7 @@ def json_storage_shadow(a: &Ast, name: &str) -> bool:
 
 # Bound the expanded spelling as well as its depth. A growing generic
 # such as Grow<Pair<T,T>> can double its spelling at each step.
-def json_spell(a: &Ast, fl: &Flat, t: &Tys, x: int, out: &mut Txt, depth: int) -> bool:
+def json_spell(a: &Ast, t: &Tys, x: int, out: &mut Txt, depth: int) -> bool:
     if depth > 128 or out.n > 16384 or x <= 0:
         return False
     let k = t.kind[x]
@@ -97,7 +100,7 @@ def json_spell(a: &Ast, fl: &Flat, t: &Tys, x: int, out: &mut Txt, depth: int) -
             out.put("buf<")
         else:
             out.put("[")
-        if not json_spell(a, fl, t, t.a[x], out, depth + 1):
+        if not json_spell(a, t, t.a[x], out, depth + 1):
             return False
         if k == int(Ty.Buf):
             out.put(">")
@@ -111,7 +114,7 @@ def json_spell(a: &Ast, fl: &Flat, t: &Tys, x: int, out: &mut Txt, depth: int) -
         out.put(&kind)
         return kind != ""
     let c = t.a[x]
-    let name = json_word(fl, a, a.pa[c])
+    let name = json_word(a, a.pa[c])
     out.put(&name)
     let param = a.child[c]
     for i in 0..t.count_of(x):
@@ -121,7 +124,7 @@ def json_spell(a: &Ast, fl: &Flat, t: &Tys, x: int, out: &mut Txt, depth: int) -
             out.put("<")
         else:
             out.put(", ")
-        if not json_spell(a, fl, t, t.arg(x, i), out, depth + 1):
+        if not json_spell(a, t, t.arg(x, i), out, depth + 1):
             return False
         param = a.next[param]
     if t.count_of(x) > 0:
@@ -156,12 +159,12 @@ class JsonDecoders:
             return x
         return subst_env(&mut self.t, x, env)
 
-    def helper(self, a: &Ast, fl: &Flat, dest: int, x: int) -> Txt:
+    def helper(self, a: &Ast, dest: int, x: int) -> Txt:
         let name = copy_txt(&self.prefix)
         name.put_int(dest)
         if self.t.kind[x] == int(Ty.Named) and self.t.count_of(x) == 0:
             name.put("_parse_")
-            let word = json_word(fl, a, a.pa[self.t.a[x]])
+            let word = json_word(a, a.pa[self.t.a[x]])
             name.put(&word)
         else:
             name.put("_type_")
@@ -171,7 +174,7 @@ class JsonDecoders:
     # Return the helper name id. Specializations are shared only within
     # one Json module, since two modules can supply different readers.
     def generate(mut self, a: &Ast, fl: &mut Flat, scope: &ModuleScope, dest: int, x: int, tok: int, depth: int) -> int:
-        let helper = self.helper(a, fl, dest, x)
+        let helper = self.helper(a, dest, x)
         let prior = self.helpers.find(&helper)
         if prior >= 0:
             return prior
@@ -182,7 +185,7 @@ class JsonDecoders:
                 return json_reject(fl, a, tok, "recursive model requires an empty-array base case")
         self.active[depth - 1] = x
         let target = new_txt()
-        if not json_spell(a, fl, &self.t, x, &mut target, 1):
+        if not json_spell(a, &self.t, x, &mut target, 1):
             if self.t.kind[x] == int(Ty.Array) and not json_length_fits(&self.t, x):
                 return json_reject(fl, a, tok, "fixed array length must be a positive literal with representable storage size")
             return json_reject(fl, a, tok, "unsupported field type or invalid generic arity")
@@ -204,7 +207,7 @@ class JsonDecoders:
         let c = self.t.a[x]
         if a.pd[c] == 1 or a.pb[c] >= 0 or a.pc[c] == 1:
             return json_reject(fl, a, tok, "expected a plain class without inheritance")
-        let name = json_word(fl, a, a.pa[c])
+        let name = json_word(a, a.pa[c])
         let body = new_txt()
         let fields = new_txt()
         let field = a.child[c]
@@ -213,7 +216,7 @@ class JsonDecoders:
             if a.kind[field] == int(Nk.Fn) and a.pa[field] >= 0 and tok_is(a, a.pa[field], "__drop__"):
                 return json_reject(fl, a, tok, "cannot decode a resource with a destructor")
             if a.kind[field] == int(Nk.Field):
-                let key = json_word(fl, a, a.tok[field])
+                let key = json_word(a, a.tok[field])
                 let ty = self.resolve(a, a.pa[field], x)
                 if ty < 0:
                     return json_reject(fl, a, a.tok[field], "invalid or overflowing fixed array length")
@@ -281,10 +284,10 @@ class JsonDecoders:
         if reader.n == 0:
             json_reject(fl, a, tok, "missing json_array in Json module")
             return False
-        let helper = self.helper(a, fl, dest, x)
+        let helper = self.helper(a, dest, x)
         # Apply the spelling limit to one type, never to accumulated code.
         let element = new_txt()
-        if not json_spell(a, fl, &self.t, elem, &mut element, 1):
+        if not json_spell(a, &self.t, elem, &mut element, 1):
             json_reject(fl, a, tok, "unsupported array element type")
             return False
         let size = -1
@@ -362,7 +365,7 @@ def json_receiver(a: &Ast, n: int) -> int:
         return -1
     return a.tok[obj]
 
-def expand_json_calls(a: &Ast, fl: &mut Flat, scope: &mut ModuleScope) -> bool:
+def expand_json_calls(a: &mut Ast, fl: &mut Flat, scope: &mut ModuleScope, edits: &mut FlatEdits) -> bool:
     if a.err_count > 0:
         return False
     let first = 0
@@ -379,18 +382,24 @@ def expand_json_calls(a: &Ast, fl: &mut Flat, scope: &mut ModuleScope) -> bool:
         prefix.put_byte('_')
         pattern = txt_str(&prefix)
     let gen = JsonDecoders(prefix=take prefix, helpers=new_names(), rd=json_reader(a), t=new_tys(), active=new_buf(int, 128), pending=new_buf(int, 12), queued=0, code=new_txt())
-    let out = new_txt()
-    let pos = 0
+    let changed = False
+    let replaced = new_buf(int, a.toks.count)
     for n in first..a.count:
         let tok = json_receiver(a, n)
         if tok < 0:
+            continue
+        # A compound assignment can parse its target twice. Rewire both
+        # call nodes, but change the shared name token only once.
+        if replaced[tok] != 0:
+            a.pa[n] = a.pa[a.pa[n]]
+            a.pb[n] = -1
             continue
         let c = json_class(a, tok)
         if c < 0:
             continue
         let dest = fl.unit_of_line(a.toks.line[a.pa[c]])
         let symbol = scope.symbol_for(dest, "Json")
-        if symbol.n == 0 or not symbol.same(&slice(&fl.out, a.toks.start[tok], a.toks.end[tok])):
+        if symbol.n == 0 or not tok_is(a, tok, &txt_str(&symbol)):
             continue
         if a.child[n] < 0 or a.next[a.child[n]] >= 0:
             json_reject(fl, a, tok, "expected exactly one text argument")
@@ -398,31 +407,35 @@ def expand_json_calls(a: &Ast, fl: &mut Flat, scope: &mut ModuleScope) -> bool:
         let id = gen.root(a, fl, scope, dest, a.pb[n])
         if id < 0:
             return False
-        let start = a.toks.start[tok]
-        # Compound assignment can parse the same target twice.
-        if start < pos:
-            continue
-        for i in pos..start:
-            out.put_byte(fl.out.b[i])
-        gen.helpers.put(&mut out, id)
+        let word = new_txt()
+        gen.helpers.put(&mut word, id)
         # For parse<Box<int>>(...) the last >> closes both lists.
         let after = a.end[a.pb[n]]
         if a.toks.kind[after] != int(Tk.LParen):
             after += 1
-        pos = a.toks.start[after]
-        for i in start..pos:
-            if fl.out.b[i] == 10:
-                out.put_byte(10)
-    if pos == 0:
+        edits.rename(a, tok, a.toks.start[after], &word)
+        replaced[tok] = 1
+        a.pa[n] = a.pa[a.pa[n]]
+        a.pb[n] = -1
+        changed = True
+    if not changed:
         return False
-    for i in pos..fl.out.n:
-        out.put_byte(fl.out.b[i])
     # Keep the existing line map intact and give incremental builds a unit
     # for generated bodies, separate from the original application files.
     let unit = fl.begin_unit(&txt_of("__coffee_json_decode.cf"))
     fl.src_line = 1
     fl.enter(unit)
-    out.put_all(&gen.code)
+    if edits.emit:
+        let out = edits.render(a, &fl.out)
+        out.put_all(&gen.code)
+        fl.out = take out
+    else:
+        append_items(a, &gen.code)
     fl.lines += count_lines(&gen.code)
-    fl.out = take out
     return True
+
+def specialize_calls(a: &mut Ast, fl: &mut Flat, scope: &mut ModuleScope, emit: bool) -> void:
+    let edits = flat_edits(emit)
+    rename_classes(a, &mut edits)
+    if not expand_json_calls(a, fl, scope, &mut edits) and emit and fl.errs == 0 and len(edits.token) > 0:
+        fl.out = edits.render(a, &fl.out)

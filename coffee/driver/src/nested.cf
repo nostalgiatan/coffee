@@ -1,9 +1,49 @@
-# Classes declared in a function body are hoisted to module level by the parser, so two functions
-# that each declare `class P` would collide. The flattened text is rewritten before the front end
-# sees it: inside the owning function every `P` becomes `P__n<function node>`.
+# The compiler uses token spellings directly. Only --emit-flat needs a
+# source-ordered list of substitutions. Interpolation tokens follow EOF,
+# and compound assignments may visit the same source more than once.
+class FlatEdits:
+    emit: bool
+    token: buf<int>
+    stop: buf<int>
 
-# Is the nested class `c` declared by `f` named like a nested class of another function?
+    def rename(mut self, a: &mut Ast, q: int, after: int, word: &Txt) -> void:
+        if self.emit:
+            if len(self.token) == 0:
+                self.token = new_buf(int, a.size + 1)
+                self.stop = new_buf(int, a.toks.count)
+            self.token[a.toks.start[q]] = q + 1
+            self.stop[q] = after
+        name_token(a, q, word)
+
+    def render(self, a: &Ast, src: &Txt) -> Txt:
+        let out = new_txt()
+        if len(self.token) == 0:
+            return out
+        let pos = 0
+        while pos < src.n:
+            let q = self.token[pos] - 1
+            if q < 0:
+                out.put_byte(src.b[pos])
+                pos += 1
+            else:
+                for i in a.toks.start[q]..a.toks.end[q]:
+                    out.put_byte(a.bytes[i])
+                while pos < self.stop[q]:
+                    if src.b[pos] == 10:
+                        out.put_byte(10)
+                    pos += 1
+        return out
+
+def flat_edits(emit: bool) -> FlatEdits:
+    return FlatEdits(emit=emit, token=new_buf(int, 0), stop=new_buf(int, 0))
+
+# Classes declared in a function body are hoisted to module level.
 def nested_collides(a: &Ast, f: int, c: int) -> bool:
+    let top = a.child[a.root]
+    while top >= 0:
+        if a.kind[top] == int(Nk.Class) and same_tok(a, a.pa[top], a.pa[c]):
+            return True
+        top = a.next[top]
     for g in 0..a.count:
         if g == f or a.kind[g] != int(Nk.Fn) or a.pc[g] < 0:
             continue
@@ -14,40 +54,43 @@ def nested_collides(a: &Ast, f: int, c: int) -> bool:
             o = a.next[o]
     return False
 
-# `src` with the colliding nested class names made unique; empty when nothing collides.
-def renamed_classes(src: &Txt) -> Txt:
-    let a = parse_bytes_flat(copy_bytes(&src.b, src.n), src.n)
-    return renamed_classes_in(&a, src)
+def nested_use(a: &Ast, q: int, name: int) -> bool:
+    return a.toks.kind[q] == int(Tk.Ident) and a.toks.kind_at(q - 1) != int(Tk.Dot) and same_tok(a, q, name)
 
-# Like `renamed_classes`, for the tree `a` that `parse_bytes_flat` made of `src`.
-def renamed_classes_in(a: &Ast, src: &Txt) -> Txt:
+# Resolve all collisions before changing names. An inner declaration
+# overrides the outer function's choice for its own range.
+def rename_classes(a: &mut Ast, edits: &mut FlatEdits) -> void:
     if a.err_count > 0:
-        return new_txt()
-    let rn = new_buf(int, a.toks.count + 1)
-    let any = False
+        return
+    let rn = new_buf(int, 0)
     for f in 0..a.count:
         if a.kind[f] != int(Nk.Fn) or a.pc[f] < 0:
             continue
         let c = a.child[a.pc[f]]
         while c >= 0:
             if a.kind[c] == int(Nk.Class) and a.pa[c] >= 0 and nested_collides(a, f, c):
-                any = True
+                if len(rn) == 0:
+                    rn = new_buf(int, a.toks.count)
                 for q in a.tok[f]..a.end[f]:
-                    if a.toks.kind[q] == int(Tk.Ident) and same_tok(a, q, a.pa[c]) and not (q > 0 and a.toks.kind[q - 1] == int(Tk.Dot)):
+                    if nested_use(a, q, a.pa[c]):
+                        rn[q] = f + 1
+                let lo = a.toks.start[a.tok[f]]
+                let hi = a.toks.end[a.end[f] - 1]
+                for q in a.end[a.root] + 1..a.toks.count:
+                    if a.toks.start[q] >= lo and a.toks.start[q] < hi and nested_use(a, q, a.pa[c]):
                         rn[q] = f + 1
             c = a.next[c]
-    if not any:
-        return new_txt()
-    let out = new_txt()
-    let pos = 0
-    for q in 0..a.toks.count:
+    for q in 0..len(rn):
         if rn[q] > 0:
-            while pos < a.toks.end[q]:
-                out.put_byte(src.b[pos])
-                pos = pos + 1
-            out.put("__n")
-            out.put_int(rn[q] - 1)
-    while pos < src.n:
-        out.put_byte(src.b[pos])
-        pos = pos + 1
-    return out
+            let word = new_txt()
+            for i in a.toks.start[q]..a.toks.end[q]:
+                word.put_byte(a.bytes[i])
+            word.put("__n")
+            word.put_int(rn[q] - 1)
+            edits.rename(a, q, a.toks.end[q], &word)
+
+def renamed_classes(src: &Txt) -> Txt:
+    let a = parse_bytes_flat(copy_bytes(&src.b, src.n), src.n)
+    let edits = flat_edits(True)
+    rename_classes(&mut a, &mut edits)
+    return edits.render(&a, src)

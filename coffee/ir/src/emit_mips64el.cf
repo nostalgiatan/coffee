@@ -1,0 +1,116 @@
+# Linux MIPS64 little-endian, n64 direct entry. Temporaries 0 and 1 are
+# $4 (a0, also the exit status) and $5 (a1). Branches have a delay slot.
+from txt import *
+from fun import *
+from rep import *
+
+def mi_word(t: &mut Txt, w: int) -> void:
+    for k in 0..4:
+        t.put_byte((w >> (8 * k)) & 255)
+
+def mi_enter(t: &mut Txt) -> void:
+    mi_word(t, 0x67bdf800)  # daddiu sp,sp,-2048
+
+def mi_imm(t: &mut Txt, r: int, v: int) -> void:
+    let reg = 4 + r
+    let rt = reg << 16
+    if v >= -32768 and v < 32768:
+        mi_word(t, 0x64000000 | rt | (v & 0xffff))  # daddiu rt,zero,v
+        return
+    if v >= 0 and v < 65536:
+        mi_word(t, 0x34000000 | rt | v)  # ori rt,zero,v
+        return
+    # LUI sign extends bit 31. For wider constants, start with the high
+    # word and shift out the sign extension as we append the low word.
+    let ori = 0x34000000 | (reg << 21) | rt
+    let lui = 0x3c000000 | rt
+    if v >= -2147483648 and v < 2147483648:
+        mi_word(t, lui | ((v >> 16) & 0xffff))
+    else:
+        let dsll16 = rt | (reg << 11) | 0x438
+        mi_word(t, lui | ((v >> 48) & 0xffff))
+        mi_word(t, ori | ((v >> 32) & 0xffff))
+        mi_word(t, dsll16)
+        mi_word(t, ori | ((v >> 16) & 0xffff))
+        mi_word(t, dsll16)
+    mi_word(t, ori | (v & 0xffff))
+
+def mi_load(t: &mut Txt, r: int, off: int) -> void:
+    mi_word(t, 0xdfa00000 | ((4 + r) << 16) | (off & 0xffff))  # ld rt,off(sp)
+
+def mi_store(t: &mut Txt, r: int, off: int) -> void:
+    mi_word(t, 0xffa00000 | ((4 + r) << 16) | (off & 0xffff))  # sd rt,off(sp)
+
+def mi_cmp(t: &mut Txt, pred: int) -> bool:
+    if pred < int(Pr.Eq) or pred > int(Pr.UGe):
+        return False
+    if pred == int(Pr.Eq) or pred == int(Pr.Ne):
+        mi_word(t, 0x00852026)  # xor a0,a0,a1
+        if pred == int(Pr.Eq):
+            mi_word(t, 0x2c840001)  # sltiu a0,a0,1
+        else:
+            mi_word(t, 0x0004202b)  # sltu a0,zero,a0
+        return True
+    let w = 0x0085202a  # slt a0,a0,a1
+    if pred == int(Pr.SGt) or pred == int(Pr.UGt) or pred == int(Pr.SLe) or pred == int(Pr.ULe):
+        w = 0x00a4202a  # slt a0,a1,a0
+    if pred >= int(Pr.ULt):
+        w = w | 1  # sltu
+    mi_word(t, w)
+    if pred == int(Pr.SLe) or pred == int(Pr.ULe) or pred == int(Pr.SGe) or pred == int(Pr.UGe):
+        mi_word(t, 0x38840001)  # xori a0,a0,1
+    return True
+
+def mi_binary(t: &mut Txt, op: int, pred: int) -> bool:
+    if op == int(Op.Add):
+        mi_word(t, 0x0085202d)  # daddu a0,a0,a1
+    elif op == int(Op.Sub):
+        mi_word(t, 0x0085202f)  # dsubu a0,a0,a1
+    elif op == int(Op.Mul):
+        mi_word(t, 0x0085001d)  # dmultu a0,a1
+        mi_word(t, 0x00002012)  # mflo a0
+    elif op == int(Op.And):
+        mi_word(t, 0x00852024)
+    elif op == int(Op.Or):
+        mi_word(t, 0x00852025)
+    elif op == int(Op.Xor):
+        mi_word(t, 0x00852026)
+    # Doubleword variable shifts use the low six bits of a1.
+    elif op == int(Op.Shl):
+        mi_word(t, 0x00a42014)  # dsllv a0,a0,a1
+    elif op == int(Op.AShr):
+        mi_word(t, 0x00a42017)  # dsrav a0,a0,a1
+    elif op == int(Op.LShr):
+        mi_word(t, 0x00a42016)  # dsrlv a0,a0,a1
+    elif op == int(Op.Cmp):
+        return mi_cmp(t, pred)
+    else:
+        return False
+    return True
+
+def mi_branch(cond: bool) -> int:
+    if cond:
+        return 0x14800000  # bne a0,zero
+    return 0x10000000  # beq zero,zero
+
+def mi_jump(t: &mut Txt, cond: bool) -> int:
+    let at = t.n
+    mi_word(t, mi_branch(cond))
+    mi_word(t, 0)  # nop in the delay slot, taken or not
+    return at
+
+def mi_patch(t: &mut Txt, at: int, dest: int, cond: bool) -> bool:
+    if at < 0 or at > t.n - 8 or dest < 0 or (at & 3) != 0 or (dest & 3) != 0:
+        return False
+    # Signed 16-bit word offset relative to the delay slot (PC + 4).
+    let delta = dest - (at + 4)
+    if delta < -131072 or delta > 131068:
+        return False
+    let w = mi_branch(cond) | ((delta >> 2) & 0xffff)
+    for k in 0..4:
+        t.b[at + k] = (w >> (8 * k)) & 255
+    return True
+
+def mi_exit(t: &mut Txt) -> void:
+    mi_word(t, 0x640213c2)  # daddiu v0,zero,5058 (__NR_exit, n64)
+    mi_word(t, 0x0000000c)  # syscall

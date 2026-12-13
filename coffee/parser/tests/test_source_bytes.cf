@@ -1,0 +1,24 @@
+from parser import *
+
+def main() -> int:
+    let src = "def fmt(c: int) -> str:\n    return f\"字: {c + 1:04d} {c}\\n\"\n"
+    let a = parse(src)
+    if a.err_count != 0 or a.size != len(src) or len(a.scan_bytes) != 0:
+        return 1
+    for i in 0..a.size:
+        if a.byte_at(i) != int(src[i]):
+            return 2
+    if a.byte_at(-1) != 0 or a.byte_at(a.size) != 0:
+        return 3
+    let parts = 0
+    for i in 0..a.count:
+        if a.kind[i] == int(Nk.FPart):
+            parts += 1
+            if a.byte_at(a.pb[i]) != '{' or a.byte_at(a.pc[i]) != '}':
+                return 4
+    if parts != 2:
+        return 5
+    let bad = parse("def broken(:\n")
+    if bad.err_count == 0 or len(bad.scan_bytes) != 0 or bad.byte_at(0) != 'd':
+        return 6
+    return 0

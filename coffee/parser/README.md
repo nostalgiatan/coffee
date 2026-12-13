@@ -23,6 +23,15 @@ only when a column grows. `src/ast.cf` lists the node kinds (`enum Nk`), what ea
 column means for each kind, and the error codes (`enum Ec`). Types are not parsed into
 trees: a `TypeRef` node covers the tokens of the type.
 
+The AST owns a `buf<u8>` copy of the source plus a zero sentinel. Use
+`byte_at(i)` for an integer byte or zero outside the source. The original
+`buf<int>` is available for lexing f-string expressions during parsing.
+`parse_program` releases it on completion, including after error recovery.
+For appended declarations only the new text is scanned. Interpolations
+in that text widen only their expression bytes. Each FStr stores its
+interpolation token range in `[pa, pb)` for incremental dependency tracking.
+See [source byte tests](tests/test_source_bytes.cf).
+
 ## What it does
 
 - Use `mut x: T` and `mut self` for mutable parameters and receivers, `take x: T`

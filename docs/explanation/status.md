@@ -1,13 +1,16 @@
 # 现状:缺什么、有什么问题、有哪些局限
 
-写于 0.9.0 之后。这里只列事实:做了什么由 [总体架构](architecture.md) 的路线表说,这里说没做的、做了但有限制的、已知会出问题的。证据不足的写成"未验证"。
+编译器重构的独立实验、组合验证与待办统一见[架构路线与决策记录](../architecture/roadmap.md)。仅通过独立实验的数字不作主线性能承诺。
+
+本页列出当前能力、限制和未验证项。实现结构见[总体架构](architecture.md)。第 6 节按日期保留历史验证记录，其中的实现和测试结果以当时版本为准。
 
 ## 1. 平台和目标
 
 | 项 | 现状 |
 |---|---|
 | Linux x86-64、aarch64、riscv64(含 rva22、rva23) | 编译器、链接器、JIT、沙盒都有。aarch64 和 riscv64 **只在 qemu-user 下测过**,没有在真机上跑过;riscv64 的向量扩展(RVV)在真硬件上的行为未验证 |
-| Windows | 只有编译器一侧:COFF 对象、Win64 调用约定,链接靠外部 MinGW-w64。没有展开信息(异常/回溯)、没有 Windows 加载器和运行时,JIT 和沙盒不能用 |
+| [实验性 Linux 目标](../architecture/targets.md) | `loongarch64-linux`、`ppc64le-linux`、`mips64el-linux` 仅支持单个无参 `main` 中的整数运算、分支和循环，直接生成静态 ELF。不支持目标文件、JIT、运行时或自举 |
+| [Windows x86-64](../reference/windows-backend.md) | 编译器生成 COFF，普通 `main` 和导出的 `c def` 均按 Win64 约定保存非易失寄存器。MinGW-w64 提供链接器和 C 运行库。没有异常展开信息、Coffee 自带的 Windows 运行时或加载器，不支持 `--static`、JIT 和沙盒 |
 | macOS、iOS、32 位 | 没有。iOS 因系统不允许 JIT 明确不做 |
 | 发布的包 | 只有 Linux:x86-64 原生,riscv64、riscv64-rva23、aarch64 由 x86-64 交叉编译。没有 Windows 和 macOS 的包;`v0.9.0` 的包在 `.gitattributes`、`editors/` 之前的提交上构建 |
 | riscv64 的种子 | 没有。riscv64 的编译器能交叉编出并在 qemu 下自举到同样的字节,但从干净机器自举 riscv64 要先有别的机器上的编译器 |
@@ -16,6 +19,7 @@
 
 ## 2. 链接和 C 互操作
 
+- **Win64 入口修复**的独立版本在 Linux 上用 Wine 运行过 PE。合入私有对象和循环优化的后端副本核对了 COFF 反汇编与 MinGW 交叉链接，未运行 PE。`x86_64-linux-ms` 在 Linux 上用 ELF 验证调用约定。Windows 真机、结构化异常展开和调试器回溯未验证。
 - **动态链接只有 x86-64。** aarch64、riscv64 的 `cfld` 只做静态链接;没有这两个目标的 C 库和加载器可测,所以没写。
 - **动态链接不支持:** TLS 符号(`R_X86_64_GOTTPOFF`;C 里常见的 `errno` 经 `__errno_location()`,不受影响)、显式符号版本(按默认版本绑定)、懒绑定(全部 `BIND_NOW`,启动时解析所有导入)、PIE 和地址随机化(可执行文件固定装在 0x400000)、`-g` 的符号表(动态链接时不写)、生成共享库(`-shared`)。
 - **静态链接 glibc 不行。** `cfld -lc` 对 glibc 的 `libc.a` 报未定义符号:它需要 IRELATIVE、TLS 和 glibc 自己的启动代码。`libm.a` 是链接脚本,读不了。要用 glibc 只能走动态链接或 `cc`。
@@ -28,7 +32,7 @@
 ## 3. 沙盒和 JIT
 
 - **函数值靠 IR 改写实现**(`sbxfn.cf`):取函数地址变成编号,间接调用变成与同形状函数的比较链。代价:调用开销随这种形状的函数数线性增长;编号对不上时落到 `unreachable`(陷阱)。验证器本身仍然拒绝任何间接转移。
-- **同名函数改名是文本级的**(`cirgen.cf`):用户函数与运行时的 `c def` 重名(`malloc`、`write`…)时,在用户源码里把标识符改成 `名__cf`。它跳过字符串、注释和 `.` 之后的名字,但 f-string 里 `{}` 内的调用不会被改(未测)。
+- **生成 CIR 时**，`cirgen.cf` 追加最小运行时，找出与其 `c def` 重名的用户顶层函数，给用户声明和直接调用的名字记号加 `__cf`。这也覆盖[插值中的调用](../../coffee/driver/tests/test_parse_reuse.cf)。匹配要求后接 `(` 且前面没有 `.`，因此不能覆盖所有函数值引用。
 - **沙盒地址模式:** x86 仍保留 `gs` 模式,删除条件(基址模式不高于 `gs` 的两倍开销)没达到(2.09 倍),所以暂缓。
 - **沙盒加载器不支持:** 超过 32 KB 的帧、栈上传参的调用(最多 8 个整数、8 个浮点参数)被拒绝。向量循环在 aarch64 的沙盒里不生成(标量循环做全部)。
 - **riscv64 沙盒只有基础指令集的验证器**,rva22/rva23 的扩展指令在沙盒里没有对应的验证规则(向量循环在沙盒外使用)。
@@ -36,12 +40,15 @@
 
 ## 4. 优化和性能
 
-- [2026-12-13 实测](performance.md)记录静态体积、单进程自举、增量缓存、峰值内存和 11 个原生程序。全缓存命中时，模块展开和驱动解析改写仍占主要时间。
-
+- [2026-12-13 实测](performance.md)记录重构前的基线和集成测量。当时的全命中指对象复用，仍需展开和链接。现在只有[构建清单命中](../reference/pipeline.md#增量构建复用了什么)才跳过这些阶段，校验本身仍需读取输入、对象和输出。动态链接和外部库链接不适用。
+- **语法树复用限于同一次编译**。嵌套类改名、JSON 调用改写和 IR 前端共用展开后的语法树。追加声明只解析新段。跨构建的 `.imports` 只保存导入记号。清单未命中时仍要重建绑定、解析展开文本并检查全部函数体，避免遗漏跨文件的返回借用来源。
+- **记号位置用 `u32` 存储**，单次词法输入长度必须小于 2³² − 1 字节。解析后保留字节源码和整棵语法树。IR 各表可复用空闲区间，表的高水位不能当作活跃数据量。[静态堆](../../coffee/rt/README.md)释放大块时归还系统，小块仍按大小分级缓存。
+- [私有对象优化](../../coffee/ir/OPT_OWNERSHIP.md)只在能排除地址外传和写入冲突时转发同块读取。未知调用、区间重叠或用户析构可能要求保留复制和存储。启用局部变量调试信息时保留相关写入。
+- [整数矩阵乘四列融合](../../coffee/ir/OPT_JAM.md)只匹配 x86-64 和 AArch64 上特定的常量维度和步长，使用标量乘加。输出与输入重叠或有尾列时，相应部分走原循环。RV64 沿用原路径。
 - 向量化器已有仿射下标、常数和运行时步长、可变步长的计数器,但:只在 rva23(RVV)、x86、aarch64 的一部分形状上启用;跨步访问在 aarch64、x86 上不向量化(`vec_wide` 只开在 rva23)。
 - riscv64 相对 clang 的指令数(qemu 计数):最近一次测量 hash 1.14 倍、rva23 上 sieve 1.06 倍;其余基准没有逐个列在这里,溢出和常量重算还有残留。用 `ir/tools/rvbench/run.sh` 复测,不要信这里的数字。
 - 沙盒基址模式比原生慢约 1.6 倍(解析器负载,主要是寄存器压力)。
-- 增量构建的小函数内联、`--incremental -j` 的并行有效,但没有跨函数的全程序优化(LTO)。
+- 增量构建支持跨单元内联小函数。`-j` 并行处理需要重编的单元，前端检查仍由父进程完成。没有链接时优化（LTO）。
 - 没有 PGO。`cfprof` 是采样/计数工具,不回灌给编译器。
 
 ## 5. 语言和编译器
@@ -53,11 +60,14 @@
 - **没有三目表达式、元组下标不支持。**
 - **没有线程和原子操作** 的语言支持(运行时只有 `fork`/`waitpid`),我没有在树里找到对应的设计。
 - **资源模型**中 `object` 只保存 C 句柄，需要包装类的析构方法管理寿命。切片 `b[i..j]` 不能存进 `let`，裸 `buf` 不能直接 `clone`。克隆类的缓冲区字段及 `buf_resize` 都会独立复制保留的资源元素，禁止复制持有析构资源的值。
-- **第一代的功能没有移植:** 约 120 个 Rust 测试对应的功能——`--emit-ast`、`--jit`、`-c`/`--have-c` 以外的命令行项、项目模式(`coffee.toml` 的 `[dependencies]`、包、`fetch`、`std install`、`init`)、C 依赖图生成器、运行时崩溃行为。**没有包管理器。** 详见 [stage0.md](stage0.md) 和 `coffee/compat/README.md`。
+- **第一代编译器**的 `--emit-ast`、`--jit`、C 依赖图生成器和部分运行时崩溃行为尚未移植。当前可通过 `tea jit` 或 `coffee2 --emit-cir` 配合 `cfjit` 运行程序。历史背景见 [stage0.md](stage0.md) 和 [compat](../../coffee/compat/README.md)。
+- [标准库](../../library/std/README.md)的 `std.maps.StrMap` 写入时复制键和值，读取时返回独立字符串。`std.strings.split_lines` 和 `std.fs.read_lines` 返回独立的行。`read_lines` 先读完整个文件，内存需同时容纳原文和拆出的行。
 - **诊断**按源映射显示文件、行、源码及列指示，常见错误附修复提示。无法映射时回退到展开文本。详见[驱动诊断](../../coffee/driver/DIAGNOSTICS.md)。
 
 ## 6. 构建、测试和发布
 
+- [Tea 只支持本地依赖](../reference/tea.md#本地依赖与-tea-deps)。`tea deps` 按声明顺序深度优先列出 `[dependencies]`，共享包只列一次。`tea deps --test` 和测试还包含根项目的 `[test-dependencies]`。依赖只导出 `src` 搜索路径，包名不隔离模块。尚无远端下载、版本求解或旧版 `fetch`、`std install`、`init` 命令。
+- `tea build` 和 `tea run` 总是调用驱动，默认使用[原生增量缓存](../../coffee/driver/INCREMENTAL.md)。`tea jit` 另用 `.cir.inputs` 校验编译条件、源码候选和 CIR。扫描依赖 GNU `find`，未引用文件的变化也可能触发重建，扫描失败则禁用复用。缓存与输出目录应位于可信的本地环境，同一时间只由一个构建进程写入。
 - **远端运行状态未核实。** `cross`(安装 qemu-user、跑三个目标的门槛)和 `seed-aarch64`(`ubuntu-24.04-arm` 真机)是新写的,在 GitHub 上第一次运行之前未验证;本地只验证了它们调用的脚本。
 - **测试规模:** 各阶段 `tea test` 加 compat 的 63 个文件(1023 个用例),以及 [Coffee 跨目标检查器](../../coffee/ir/tools/cross_cases.md)的 191 个 `exits` 用例(在 riscv64、rva22、rva23、aarch64、两个沙盒上)。新增[固定种子的随机差分测试](../../coffee/driver/tools/differential.md)和资源缓冲区释放回归。尚未做覆盖率引导的模糊测试或全面的内存压力测试。
 - **覆盖的缺口:** 兼容性测试在 aarch64 和 riscv64 上重点覆盖 `exits` 组，`rejected`、`balanced` 型在这两个目标上不适用或没跑。C 互操作在非 x86 目标上只有 `driver/tests/test_static_lib.cf` 一个测试。
@@ -154,5 +164,5 @@
 
 ## 7. 文档
 
-- 一部分设计文稿(`docs/superpowers`、`docs/legacy-rust`)是存档,与现状不符;权威的是 [architecture.md](architecture.md) 的路线表和各参考页。
+- `docs/superpowers`、`docs/legacy-rust` 中的部分设计文稿是存档。当前实现见[总体架构](architecture.md)和[流水线参考](../reference/pipeline.md)，组合验证的范围与结论见[验收记录](../architecture/validation.md)。
 - 没有英文文档:`docs/` 是中文,`README.md` 和 `CLAUDE.md` 是英文。

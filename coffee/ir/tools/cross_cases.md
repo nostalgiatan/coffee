@@ -17,6 +17,15 @@ cd coffee
 
 ## CI integration
 
+The CI cross job runs `coffee/driver/tools/cross-gates.sh "$W" [work-dir]`
+from the repository root. Only `coffee2` is required in `$W`. Before the
+191-case runs, the script compiles [test_scalar_targets.cf](../../driver/tests/test_scalar_targets.cf)
+and runs it in the work directory (default `$W/cross`) with `$W` first on
+`PATH`. It requires `qemu-loongarch64`, `qemu-ppc64le` and `qemu-mips64el`
+so the test cannot silently fall back to ELF checks when QEMU is missing.
+Each scalar target runs three programs at both `-O0` and `-O1` and checks
+that unsupported inputs are rejected.
+
 Run from `coffee/` so the tool can enumerate `compat/tests/*.cf`. Require
 the expected count on each call. Let the runner's exit status reach the
 CI step directly. Piping through `tail` or `tee` in a POSIX shell can hide a

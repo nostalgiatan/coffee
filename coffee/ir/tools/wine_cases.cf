@@ -1,0 +1,121 @@
+# Opt-in Linux host runner. Reuse the QEMU runner's launcher, deadline and
+# literal exits parser without making Wine a dependency of cross_cases.
+from cross_run import *
+
+def pe64(path: &str) -> bool:
+    let image = read_file(&txt_of(path))
+    if image.n < 64 or image.b[0] != 'M' or image.b[1] != 'Z':
+        return False
+    let p = 0
+    for i in 0..4:
+        p = p * 256 + image.b[63 - i]
+    # e_lfanew points to the PE signature, AMD64 COFF header and PE32+ magic.
+    if p < 64 or p + 26 > image.n:
+        return False
+    if image.b[p] != 'P' or image.b[p + 1] != 'E' or image.b[p + 2] != 0 or image.b[p + 3] != 0:
+        return False
+    return image.b[p + 4] == 100 and image.b[p + 5] == 134 and image.b[p + 24] == 11 and image.b[p + 25] == 2
+
+def check_pe(os: &Linux, compiler: &str, dir: &str, src: &str, name: &str, opt: &str, want: int, output: &str) -> bool:
+    let exe = f"{dir}/case.exe"
+    let build = f"{dir}/compile.log"
+    let log = f"{dir}/wine.log"
+    let cmd = command(compiler)
+    cmd.add(clone *src)
+    cmd.add("--target=x86_64-windows")
+    cmd.add("-j")
+    cmd.add("1")
+    if len(opt) > 0:
+        cmd.add(clone *opt)
+    cmd.add("-o")
+    cmd.add(clone exe)
+    let rc = execute(os, &cmd, &build, 0)
+    if rc != 0 or not pe64(&exe):
+        say(f"FAIL {name} {opt} compile/PE status={rc}, see {build}\n")
+        return False
+    let run = command("wine")
+    run.add(clone exe)
+    let got = execute(os, &run, &log, want)
+    # A Wine startup failure may also return 1. Check combined stdout/stderr,
+    # including the silent cases and the diagnostic for uncaught Error.
+    if got != want or not matches(&log, output):
+        say(f"FAIL {name} {opt} wine got={got} want={want}, expected output '{output}', see {log}\n")
+        return False
+    return unlink(exe) == 0 and unlink(build) == 0 and unlink(log) == 0
+
+def compat_output(name: &str) -> str:
+    if *name == "functions::test_anonymous_fn_may_call_c":
+        return "42\x0d\n"
+    if *name == "raise_resource::test_raise_without_listener_aborts_with_status_one" or *name == "raise_resource::test_raise_without_listener_needs_no_libc_import":
+        return "[E1]: Error\x0d\n"
+    return ""
+
+def compat(os: &Linux, compiler: &str, dir: &str) -> bool:
+    let files = Inputs(paths=new_buf(str, 64), n=0)
+    if not list_inputs("compat/tests", &mut files):
+        say("cannot list compat/tests (run from coffee/)\n")
+        return False
+    let count = 0
+    let path = f"{dir}/case.cf"
+    for i in 0..files.n:
+        let src = read_file(&txt_of(&files.paths[i]))
+        if src.n < 0:
+            return False
+        let tk = lex_bytes(&src.b, src.n)
+        for k in 0..tk.count:
+            if tk.kind[k] == int(Tk.Error):
+                return False
+            if tk.kind[k] != int(Tk.Ident) or tk.kind_at(k + 1) != int(Tk.LParen):
+                continue
+            if not cut(&src, tk.start[k], tk.end[k]).is("exits"):
+                continue
+            let item = ExitCase(name="", source="", want=0)
+            if not read_case(&src, &tk, k, &mut item) or not save(&path, &item.source):
+                say(f"cannot read or save case at {files.paths[i]}:{tk.line[k]}\n")
+                return False
+            if not check_pe(os, compiler, dir, &path, &item.name, "", item.want, &compat_output(&item.name)):
+                return False
+            if unlink(path) != 0:
+                return False
+            count += 1
+    if count != 191:
+        say(f"FAIL compat exits={count} expected=191\n")
+        return False
+    say(f"PASS Wine x86_64-windows compat exits={count}\n")
+    return True
+
+def main() -> int:
+    let args = read_args()
+    if args.n < 2 or args.n > 3 or (args.n == 3 and not args.get(2).is("--compat")):
+        say("usage: wine_cases coffee2 [--compat]\n")
+        return 2
+    let os = platform()
+    let tmp = getenv("TMPDIR")
+    if os.session == 0 or int(tmp) == 0 or int(getenv("WINEPREFIX")) == 0 or int(getenv("HOME")) == 0:
+        say("need Linux procfs, TMPDIR and isolated WINEPREFIX and HOME\n")
+        return 2
+    let root = tmp as str
+    if len(root) < 2 or root[0] != '/' or (getenv("WINEPREFIX") as str) != f"{root}/wine" or (getenv("HOME") as str) != f"{root}/home":
+        say("use absolute TMPDIR, WINEPREFIX=$TMPDIR/wine and HOME=$TMPDIR/home\n")
+        return 2
+    let dir = fresh(&root, "pe64")
+    if len(dir) == 0:
+        return 2
+    let compiler = txt_str(&args.get(1))
+    let src = "ir/tools/winabi/pe.cf"
+    let output = "win64 1.25 -7 3.50 9.75 12345678901"
+    for i in 0..2:
+        let opt = "-O0"
+        if i == 1:
+            opt = "-O2"
+        if not check_pe(&os, &compiler, &dir, &src, "pe.cf", &opt, 73, &output):
+            say(f"kept {dir}\n")
+            return 1
+    say("PASS Wine x86_64-windows pe.cf -O0 -O2\n")
+    if args.n == 3 and not compat(&os, &compiler, &dir):
+        say(f"kept {dir}\n")
+        return 1
+    if rmdir(dir) != 0:
+        say(f"cannot remove {dir}\n")
+        return 1
+    return 0
