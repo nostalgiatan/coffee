@@ -2,6 +2,8 @@
 
 Coffee 是一门用缩进表示代码块的静态类型语言。源文件使用 `.cf`，项目配置写在 `coffee.toml`。编译器用 Coffee 自举，直接生成 x86-64、AArch64 和 RISC-V 64 位机器码。通过 `.cfc` 声明可以调用 C 函数，通过 `c def` 可以向 C 导出函数。
 
+另有三个[实验性 Linux 目标](docs/architecture/targets.md)（`loongarch64-linux`、`ppc64le-linux`、`mips64el-linux`）。目前只能把单个无参 `main` 中的整数运算、分支和循环编译为静态 ELF，尚不支持运行时、JIT 或自举。
+
 [语法参考](SYNTAX.md) · [中文文档](docs/README.md) · [标准库](library/std/README.md) · [编译器源码](coffee/) · [贡献指南](CLAUDE.md)
 
 ## 第一个程序
@@ -144,9 +146,11 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 
 ## 编译器性能与架构
 
-Linux x86-64 上，静态 `coffee2` 约 1.33 MiB。2026-12-13 在 Ryzen 9 8945HX 上用单进程编译自身，五次中位数为 1.90 秒。复用全部缓存为 0.43 秒，改动入口帮助文字为 0.50 秒，首次填充增量缓存为 4.83 秒。整程序构建峰值常驻内存约 406 MiB。
+[编译器架构演进](docs/architecture/README.md)用配置读取示例追踪源码、类型、所有权和机器码之间的数据流，记录并行任务的依赖、短生命周期 AST 实验和每阶段的验收结果。
 
-默认优化相对 `-O0`，11 个小程序的速度比几何平均为 1.29 倍。测量口径、逐项结果和复测命令见[性能实测](docs/explanation/performance.md)。模块、所有权、SSA、后端及 JIT 的关系见[总体架构](docs/explanation/architecture.md)。
+2026-12-13 在 Linux x86-64（Ryzen 9 8945HX）上，静态 `coffee2` 约 1.38 MiB。单进程自编译三轮，整程序构建中位数为 **1.85 秒**，峰值 RSS 中位数为 **139.1 MiB**。首次填充增量缓存耗时 2.42 秒。无改动的 21 次构建全部命中清单，中位数为 **23.008 毫秒**，P95 为 28.011 毫秒。
+
+单文件修改 `usage()` 返回码和还原的中位数分别为 0.74 秒和 0.76 秒。与旧版改帮助文字的 0.50 秒相比有退化，但两轮输入不同，无法据此归因。旧版 `41866ec` 的 11 项小程序基准（默认优化相对 `-O0` 几何平均 1.29 倍）本轮未复测。详见[性能实测](docs/explanation/performance.md)和[总体架构](docs/explanation/architecture.md)。
 
 ## 当前限制
 

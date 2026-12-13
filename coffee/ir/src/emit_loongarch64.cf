@@ -1,0 +1,117 @@
+# LoongArch64 Linux, little endian. Temps 0 and 1 live in $a0 and $a1
+# (r4 and r5). Entry is straight from the kernel, with the stack in r3.
+from txt import *
+from fun import *
+from rep import *
+
+def la_word(t: &mut Txt, w: int) -> void:
+    for i in 0..4:
+        t.put_byte((w >> (8 * i)) & 255)
+
+# Two registers and a 12-bit immediate.
+def la_i12(t: &mut Txt, op: int, rd: int, rj: int, v: int) -> void:
+    la_word(t, op | ((v & 0xfff) << 10) | (rj << 5) | rd)
+
+def la_enter(t: &mut Txt) -> void:
+    la_i12(t, 0x02c00000, 3, 3, -2048)  # addi.d sp, sp, -2048
+
+def la_imm(t: &mut Txt, r: int, v: int) -> void:
+    let rd = 4 + r
+    if v >= -2048 and v < 2048:
+        la_i12(t, 0x02c00000, rd, 0, v)  # addi.d
+        return
+    # lu12i.w sign extends bit 31, lu32i.d sign extends bit 51.
+    la_word(t, 0x14000000 | (((v >> 12) & 0xfffff) << 5) | rd)
+    if (v & 0xfff) != 0:
+        la_i12(t, 0x03800000, rd, rd, v)  # ori
+    if v < -2147483648 or v >= 2147483648:
+        la_word(t, 0x16000000 | (((v >> 32) & 0xfffff) << 5) | rd)
+        if v < -2251799813685248 or v >= 2251799813685248:
+            la_i12(t, 0x03000000, rd, rd, v >> 52)  # lu52i.d
+
+def la_load(t: &mut Txt, r: int, off: int) -> void:
+    la_i12(t, 0x28c00000, 4 + r, 3, off)  # ld.d
+
+def la_store(t: &mut Txt, r: int, off: int) -> void:
+    la_i12(t, 0x29c00000, 4 + r, 3, off)  # st.d
+
+# Three-register operations always write $a0.
+def la_rr(t: &mut Txt, op: int, rj: int, rk: int) -> void:
+    la_word(t, op | (rk << 10) | (rj << 5) | 4)
+
+def la_cmp(t: &mut Txt, pred: int) -> bool:
+    if pred == int(Pr.Eq) or pred == int(Pr.Ne):
+        la_rr(t, 0x00158000, 4, 5)  # xor
+        if pred == int(Pr.Eq):
+            la_i12(t, 0x02400000, 4, 4, 1)  # sltui a0, a0, 1
+        else:
+            la_rr(t, 0x00128000, 0, 4)  # sltu a0, zero, a0
+        return True
+    let op = 0x00120000  # slt
+    if pred >= int(Pr.ULt) and pred <= int(Pr.UGe):
+        op = 0x00128000  # sltu
+    elif pred < int(Pr.SLt) or pred > int(Pr.SGe):
+        return False
+    # x > y is y < x, and x <= y is its inverse.
+    if pred == int(Pr.SGt) or pred == int(Pr.SLe) or pred == int(Pr.UGt) or pred == int(Pr.ULe):
+        la_rr(t, op, 5, 4)
+    else:
+        la_rr(t, op, 4, 5)
+    if pred == int(Pr.SLe) or pred == int(Pr.SGe) or pred == int(Pr.ULe) or pred == int(Pr.UGe):
+        la_i12(t, 0x03c00000, 4, 4, 1)  # xori a0, a0, 1
+    return True
+
+def la_binary(t: &mut Txt, op: int, pred: int) -> bool:
+    if op == int(Op.Add):
+        la_rr(t, 0x00108000, 4, 5)
+    elif op == int(Op.Sub):
+        la_rr(t, 0x00118000, 4, 5)
+    elif op == int(Op.Mul):
+        la_rr(t, 0x001d8000, 4, 5)
+    elif op == int(Op.And):
+        la_rr(t, 0x00148000, 4, 5)
+    elif op == int(Op.Or):
+        la_rr(t, 0x00150000, 4, 5)
+    elif op == int(Op.Xor):
+        la_rr(t, 0x00158000, 4, 5)
+    elif op == int(Op.Shl):
+        la_rr(t, 0x00188000, 4, 5)
+    elif op == int(Op.AShr):
+        la_rr(t, 0x00198000, 4, 5)
+    elif op == int(Op.LShr):
+        la_rr(t, 0x00190000, 4, 5)
+    elif op == int(Op.Cmp):
+        return la_cmp(t, pred)
+    else:
+        return False
+    return True
+
+# Both displacements count words from the branch itself. The low 16
+# bits go in bits 25:10, the remaining 5 (bnez) or 10 (b) at the bottom.
+def la_branch(delta: int, cond: bool) -> int:
+    if cond:
+        if delta < -4194304 or delta >= 4194304:
+            return -1
+        return 0x44000000 | (((delta >> 2) & 0xffff) << 10) | (4 << 5) | ((delta >> 18) & 31)
+    if delta < -134217728 or delta >= 134217728:
+        return -1
+    return 0x50000000 | (((delta >> 2) & 0xffff) << 10) | ((delta >> 18) & 1023)
+
+def la_jump(t: &mut Txt, cond: bool) -> int:
+    let at = t.n
+    la_word(t, la_branch(0, cond))
+    return at
+
+def la_patch(t: &mut Txt, at: int, dest: int, cond: bool) -> bool:
+    if at < 0 or at > t.n - 4 or dest < 0 or dest > t.n or ((at | dest) & 3) != 0:
+        return False
+    let w = la_branch(dest - at, cond)
+    if w < 0:
+        return False
+    for i in 0..4:
+        t.b[at + i] = (w >> (8 * i)) & 255
+    return True
+
+def la_exit(t: &mut Txt) -> void:
+    la_i12(t, 0x02c00000, 11, 0, 93)  # addi.d a7, zero, __NR_exit
+    la_word(t, 0x002b0000)  # syscall 0

@@ -1,83 +1,61 @@
-# The `.cir` of a program: the program, the number-formatting runtime when it prints numbers, and
-# the runtime of `rt/src/min.cf` lowered together as one module, so the image needs nothing from
-# outside but system calls.
+# Lower a single module with both runtimes so the image needs only system calls.
 from cir import *
 from varmap import *
 from drive import *
 from minrt import *
-from fmtrt import *
 
-def rename_runtime_clashes(user: &Txt, rt: &str) -> Txt:
-    let runtime = lex(rt)
-    let tokens = lex_bytes(&user.b, user.n)
-    let names = new_buf(int, tokens.count)
+# A user function can have the same name as a C export of min_rt.
+# Collect matches before changing any token, including the declaration itself.
+def rename_runtime_clashes(a: &mut Ast, first_rt: int) -> void:
+    let names = new_buf(int, 16)
     let count = 0
-    for idx in 1..tokens.count - 1:
-        if tokens.kind[idx] != int(Tk.Ident) or tokens.kind[idx - 1] != int(Tk.KwDef) or tokens.col[idx - 1] != 1:
-            continue
-        let size = tokens.end[idx] - tokens.start[idx]
-        for sym in 2..runtime.count - 1:
-            if runtime.kind[sym - 2] != int(Tk.KwC) or runtime.kind[sym - 1] != int(Tk.KwDef) or runtime.end[sym] - runtime.start[sym] != size:
-                continue
-            let same = True
-            for off in 0..size:
-                if user.b[tokens.start[idx] + off] != int(rt[runtime.start[sym] + off]):
-                    same = False
+    let fn = a.child[a.root]
+    while fn >= 0 and fn < first_rt:
+        if a.kind[fn] == int(Nk.Fn) and a.pa[fn] >= 0 and a.toks.col[a.tok[fn]] == 1:
+            let rt = first_rt
+            while rt >= 0:
+                if a.kind[rt] == int(Nk.Fn) and a.pa[rt] >= 2 and a.toks.kind[a.pa[rt] - 2] == int(Tk.KwC) and same_tok(a, a.pa[fn], a.pa[rt]):
+                    if count == len(names):
+                        names = buf_resize(names, count * 2)
+                    names[count] = a.pa[rt]
+                    count += 1
                     break
-            if same:
-                names[count] = idx
-                count = count + 1
-                break
+                rt = a.next[rt]
+        fn = a.next[fn]
     if count == 0:
-        return copy_txt(user)
-    let out = new_txt()
-    let start = 0
-    for idx in 0..tokens.count - 1:
-        if tokens.kind[idx] != int(Tk.Ident) or tokens.kind[idx + 1] != int(Tk.LParen) or tokens.kind_at(idx - 1) == int(Tk.Dot):
+        return
+    for q in 0..a.tok[first_rt]:
+        if a.toks.kind[q] != int(Tk.Ident) or a.toks.kind_at(q + 1) != int(Tk.LParen) or a.toks.kind_at(q - 1) == int(Tk.Dot):
             continue
-        let size = tokens.end[idx] - tokens.start[idx]
-        for entry in 0..count:
-            let sym = names[entry]
-            if tokens.end[sym] - tokens.start[sym] != size:
-                continue
-            let same = True
-            for off in 0..size:
-                if user.b[tokens.start[idx] + off] != user.b[tokens.start[sym] + off]:
-                    same = False
-                    break
-            if same:
-                for pos in start..tokens.end[idx]:
-                    out.put_byte(user.b[pos])
-                out.put("__cf")
-                start = tokens.end[idx]
+        for i in 0..count:
+            if same_tok(a, q, names[i]):
+                let word = new_txt()
+                for k in a.toks.start[q]..a.toks.end[q]:
+                    word.put_byte(a.bytes[k])
+                word.put("__cf")
+                name_token(a, q, &word)
                 break
-    for pos in start..user.n:
-        out.put_byte(user.b[pos])
-    return out
 
-# The `.cir` file of the `size` bytes in `bytes`; empty when the front end refused them.
 def build_cir(take bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
     let none = new_txt()
     return build_cir_map(bytes, size, opt, cfc, &mut none)
 
-# Like `build_cir`; the variables and types of a module lowered with `set_debug_vars` are added to `map`.
 def build_cir_map(take bytes: buf<int>, size: int, opt: int, cfc: str, map: &mut Txt) -> Txt:
-    let all = new_txt()
-    let mt = min_rt_text()
-    let src = new_txt()
-    for q in 0..size:
-        src.put_byte(bytes[q])
-    let renamed = rename_runtime_clashes(&src, &mt)
-    all.put_all(&renamed)
-    all.put_byte(10)
-    if prints_numbers(&bytes, size):
-        let ft = fmt_rt_text()
-        all.put(&ft)
-        all.put_byte(10)
-    all.put(&mt)
+    return build_cir_ast(parse_bytes_flat(bytes, size), opt, cfc, map)
+
+# The variables and types of a module lowered with set_debug_vars are added to map.
+def build_cir_ast(take a: Ast, opt: int, cfc: str, map: &mut Txt) -> Txt:
+    add_format_runtime(&mut a)
+    let first = a.count
+    let code = new_txt()
+    code.put(&min_rt_text())
+    append_items(&mut a, &code)
+    if a.err_count == 0:
+        rename_runtime_clashes(&mut a, first)
+    hoist_classes(&mut a)
     let t = new_tys()
     let g = new_globals()
-    let lw = module_of(copy_bytes(&all.b, all.n), all.n, opt, cfc, &mut t, &mut g)
+    let lw = module_ast(a, opt, cfc, &mut t, &mut g)
     if lw.bad > 0:
         return new_txt()
     put_var_map(&lw, map)

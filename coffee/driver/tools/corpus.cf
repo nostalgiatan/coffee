@@ -7,14 +7,6 @@ from nested import *
 from json_decode import *
 from probe import *
 
-# json_decode uses the driver's line counter for generated units.
-def count_lines(t: &Txt) -> int:
-    let n = 0
-    for i in 0..t.n:
-        if t.b[i] == 10:
-            n += 1
-    return n
-
 def entry_dir(path: &Txt) -> Txt:
     let i = path.n
     while i > 0:
@@ -81,23 +73,19 @@ def check_entry(path: &Txt, dirs: &Txt, stage: &Txt, probe_index: int) -> bool:
     let fl = new_flat()
     fl.dirs.put_all(dirs)
     let scope = new_module_scope()
-    fl.flatten_with_scope(&src, &entry_dir(path), path, &mut scope)
+    let tokens = fl.flatten_with_scope(&src, &entry_dir(path), path, &mut scope)
     if fl.errs > 0:
         return False
-    let tree = parse_bytes_flat(copy_bytes(&fl.out.b, fl.out.n), fl.out.n)
-    let fixed = renamed_classes_in(&tree, &fl.out)
-    if fixed.n > 0:
-        fl.out = fixed
-        tree = parse_bytes_flat(copy_bytes(&fl.out.b, fl.out.n), fl.out.n)
-    if expand_json_calls(&tree, &mut fl, &mut scope):
-        tree = parse_bytes_flat(copy_bytes(&fl.out.b, fl.out.n), fl.out.n)
-    if fl.errs > 0:
-        return False
-    hoist_classes(&mut tree)
-    set_line_map(&fl.seg_line, &fl.seg_src, &fl.seg_unit, fl.nseg, &fl.units, fl.lines, &new_txt())
     let reader = def(file: &Txt) -> Txt:
         return read_file(file)
     set_diag_files(src, reader)
+    let tree = parse_flattened(&fl.out, tokens)
+    specialize_calls(&mut tree, &mut fl, &mut scope, False)
+    if fl.errs > 0:
+        set_diag_source(False)
+        return False
+    hoist_classes(&mut tree)
+    set_line_map(&fl.seg_line, &fl.seg_src, &fl.seg_unit, fl.nseg, &fl.units, fl.lines, &new_txt())
     let ok = check_stage(tree, fl.cfc_str(), stage, probe_index)
     set_diag_source(False)
     no_lines()

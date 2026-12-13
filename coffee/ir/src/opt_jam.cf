@@ -1,0 +1,276 @@
+from opt_analysis import *
+from opt_flags import *
+
+# Unroll the column loop of an integer dot product and fuse the four inner
+# loops. Each left element is loaded once and the four right elements are
+# neighbours. Keep the original nest for overlapping ranges and the tail.
+
+def jam_arg(f: &Fun, e: int, pos: int) -> int:
+    return f.follow(f.pool[f.eargs[e] + pos])
+
+# The other operand of a commutative operation containing x.
+def jam_other(f: &Fun, v: int, op: int, x: int) -> int:
+    if f.op[v] == op and f.rep[v] == int(Rp.I64):
+        if f.follow(f.a[v]) == x:
+            return f.follow(f.b[v])
+        if f.follow(f.b[v]) == x:
+            return f.follow(f.a[v])
+    return -1
+
+def jam_step(f: &Fun, v: int, x: int) -> int:
+    let s = jam_other(f, v, int(Op.Add), x)
+    if s < 0 or not f.is_const(s):
+        return -1
+    return f.cval(s)
+
+# Exact header: first parameter < constant, then the branch. The size
+# cap also makes all byte lengths used by the overlap checks fit in i64.
+def jam_limit(f: &Fun, h: int) -> int:
+    let t = f.blast[h]
+    if t < 0 or f.op[t] != int(Op.CondBr) or f.npar[h] == 0:
+        return -1
+    let v = f.follow(f.a[t])
+    if f.bfirst[h] != v or f.nx[v] != t or f.op[v] != int(Op.Cmp) or f.aux[v] != int(Pr.SLt):
+        return -1
+    let iv = f.pfirst[h]
+    let n = f.follow(f.b[v])
+    if f.follow(f.a[v]) != iv or f.rep[iv] != int(Rp.I64) or not f.is_const(n) or f.cval(n) > 67108864:
+        return -1
+    return f.cval(n)
+
+# Only integer address arithmetic, the two loads and one final store.
+# In particular no calls, bounds failures, divisions or extra writes.
+def jam_plain(f: &Fun, b: int, loads: int, stores: int) -> bool:
+    let t = f.blast[b]
+    if t < 0 or f.op[t] != int(Op.Br):
+        return False
+    let i = f.bfirst[b]
+    while i != t:
+        let o = f.op[i]
+        if o == int(Op.Load):
+            loads = loads - 1
+        elif o == int(Op.Store):
+            stores = stores - 1
+        elif o != int(Op.Add) and o != int(Op.Mul) and o != int(Op.Index):
+            return False
+        i = f.nx[i]
+    return loads == 0 and stores == 0
+
+def jam_index(f: &Fun, v: int) -> int:
+    let p = f.follow(f.a[v])
+    if f.op[p] != int(Op.Index) or f.aux[p] != 8:
+        return -1
+    return p
+
+# Offsets are either available at entry or a product of two such values
+# (row * pitch can have been hoisted only as far as the inner preheader).
+def jam_invariant(f: &Fun, inside: &buf<int>, v: int) -> bool:
+    return f.blk[v] < 0 or inside[f.blk[v]] == 0
+
+def jam_row_ok(f: &Fun, inside: &buf<int>, v: int) -> bool:
+    return jam_invariant(f, inside, v) or (f.op[v] == int(Op.Mul) and jam_invariant(f, inside, f.follow(f.a[v])) and jam_invariant(f, inside, f.follow(f.b[v])))
+
+def jam_row(f: &mut Fun, inside: &buf<int>, base: int, off: int) -> int:
+    if not jam_invariant(f, inside, off):
+        off = f.bin(int(Op.Mul), f.a[off], f.b[off])
+    return f.index(base, off, 8)
+
+# Unsigned distances work in either address order, including offset views.
+# Both starts must be outside the other interval. Sizes are in elements.
+def jam_disjoint(f: &mut Fun, p: int, n: int, q: int, m: int) -> int:
+    let x = f.conv(int(Op.PtrToInt), int(Rp.I64), p)
+    let y = f.conv(int(Op.PtrToInt), int(Rp.I64), q)
+    let a = f.cmp(int(Pr.UGe), f.bin(int(Op.Sub), y, x), f.cint(int(Rp.I64), n * 8))
+    let b = f.cmp(int(Pr.UGe), f.bin(int(Op.Sub), x, y), f.cint(int(Rp.I64), m * 8))
+    return f.bin(int(Op.And), a, b)
+
+def jam_emit(f: &mut Fun, entry: int, cols: int, depth: int, pitch: int, a: int, b: int, c: int, ao: int, co: int, inside: &buf<int>) -> void:
+    let scalar = f.eto[entry]
+    let guard = f.new_block()
+    let outer = f.new_block()
+    let inner = f.new_block()
+    let done = f.new_block()
+    let i64 = int(Rp.I64)
+    let zero = f.cint(i64, 0)
+    let full = f.cint(i64, cols - cols % 4)
+    f.eto[entry] = guard
+    f.eargn[entry] = 0
+    f.set_block(guard)
+    let left = jam_row(f, inside, a, ao)
+    let out = jam_row(f, inside, c, co)
+    let ok1 = jam_disjoint(f, out, cols, left, depth)
+    let ok2 = jam_disjoint(f, out, cols, b, (depth - 1) * pitch + cols)
+    f.arg(zero)
+    let fast = f.mk_edge(outer)
+    f.arg(zero)
+    let slow = f.mk_edge(scalar)
+    f.condbr(f.bin(int(Op.And), ok1, ok2), fast, slow)
+
+    f.set_block(outer)
+    let j = f.param(outer, i64, -1)
+    f.arg(zero)
+    f.arg(j)
+    for lane in 0..4:
+        f.arg(zero)
+    f.br(inner)
+
+    f.set_block(inner)
+    let k = f.param(inner, i64, -1)
+    let r = f.param(inner, i64, -1)
+    let x = f.load(i64, -1, f.index(left, k, 8))
+    let right = f.index(b, r, 8)
+    let sums: buf<int> = new_buf(int, 4)
+    for lane in 0..4:
+        let acc = f.param(inner, i64, -1)
+        let p = right
+        if lane > 0:
+            p = f.field(right, lane * 8)
+        let y = f.load(i64, -1, p)
+        sums[lane] = f.bin(int(Op.Add), acc, f.bin(int(Op.Mul), x, y))
+    let next = f.bin(int(Op.Add), k, f.cint(i64, 1))
+    f.arg(next)
+    f.arg(f.bin(int(Op.Add), r, f.cint(i64, pitch)))
+    for lane in 0..4:
+        f.arg(sums[lane])
+    let more = f.mk_edge(inner)
+    let finish = f.mk_edge(done)
+    f.condbr(f.cmp(int(Pr.SLt), next, f.cint(i64, depth)), more, finish)
+
+    f.set_block(done)
+    let dst = f.index(out, j, 8)
+    for lane in 0..4:
+        let p = dst
+        if lane > 0:
+            p = f.field(dst, lane * 8)
+        f.store(p, sums[lane])
+    let jnext = f.bin(int(Op.Add), j, f.cint(i64, 4))
+    f.arg(jnext)
+    let again = f.mk_edge(outer)
+    f.arg(full)
+    let tail = f.mk_edge(scalar)
+    f.condbr(f.cmp(int(Pr.SLt), jnext, full), again, tail)
+    recount_uses(f)
+
+# j = 0..cols, k = 0..depth, reducing a[row + k] * b[k * pitch + j]
+# into c[base + j]. Also accept the strength-reduced k * pitch counter.
+def jam_try(f: &mut Fun, h: int, cols: int) -> bool:
+    let start = f.b[f.blast[h]]
+    let pre = f.eto[start]
+    let init = start
+    if pre <= 0:
+        return False
+    if jam_plain(f, pre, 0, 0):
+        init = f.aux[f.blast[pre]]
+    let kh = f.eto[init]
+    if kh <= 0 or (f.npar[kh] != 2 and f.npar[kh] != 3):
+        return False
+    let depth = jam_limit(f, kh)
+    if depth < 4:
+        return False
+    let body = f.eto[f.b[f.blast[kh]]]
+    let exit = f.eto[f.c[f.blast[kh]]]
+    if body <= 0 or exit <= 0 or f.npar[body] != 0 or f.npar[exit] != 0 or not jam_plain(f, body, 2, 0) or not jam_plain(f, exit, 0, 1):
+        return False
+    let back = f.aux[f.blast[body]]
+    let advance = f.aux[f.blast[exit]]
+    if f.eto[back] != kh or f.eto[advance] != h:
+        return False
+    # Every inner block has exactly the predecessors above. The only
+    # other incoming edge must start the column loop at zero.
+    let entry = -1
+    for e in 0..f.ne:
+        let to = f.eto[e]
+        if to == h and e != advance:
+            if entry >= 0:
+                return False
+            entry = e
+        if (to == kh and e != init and e != back) or (to == pre and pre != kh and e != start) or ((to == body or to == exit) and f.efrom[e] != kh):
+            return False
+    if entry < 0:
+        return False
+    let zero = jam_arg(f, entry, 0)
+    # LICM can leave a pass-through block on the entry edge.
+    let parent = f.efrom[entry]
+    if parent > 0 and f.blk[zero] == parent and f.op[zero] == int(Op.Param):
+        if pred_count(f, parent) != 1:
+            return False
+        zero = jam_arg(f, pred_first(f, parent), f.aux[zero])
+    if not f.is_const(zero) or f.cval(zero) != 0:
+        return False
+    for q in 0..f.npar[kh]:
+        let z = jam_arg(f, init, q)
+        if pre != kh and f.blk[z] == pre and f.op[z] == int(Op.Param):
+            z = jam_arg(f, start, f.aux[z])
+        if not f.is_const(z) or f.cval(z) != 0 or f.rep[f.param_at(kh, q)] != int(Rp.I64):
+            return False
+    let j = f.pfirst[h]
+    let k = f.pfirst[kh]
+    let acc = f.param_at(kh, 1)
+    if jam_step(f, jam_arg(f, advance, 0), j) != 1 or jam_step(f, jam_arg(f, back, 0), k) != 1:
+        return False
+    let mul = jam_other(f, jam_arg(f, back, 1), int(Op.Add), acc)
+    if mul < 0 or f.op[mul] != int(Op.Mul):
+        return False
+    let x = f.follow(f.a[mul])
+    let y = f.follow(f.b[mul])
+    if x == y or f.blk[x] != body or f.blk[y] != body or f.op[x] != int(Op.Load) or f.op[y] != int(Op.Load):
+        return False
+    let store = f.bfirst[exit]
+    while f.op[store] != int(Op.Store):
+        store = f.nx[store]
+    if f.follow(f.b[store]) != acc:
+        return False
+    let ap = jam_index(f, x)
+    let bp = jam_index(f, y)
+    let cp = jam_index(f, store)
+    if ap < 0 or bp < 0 or cp < 0:
+        return False
+    if jam_other(f, f.follow(f.b[bp]), int(Op.Add), j) < 0:
+        let tmp = ap
+        ap = bp
+        bp = tmp
+    let ai = f.follow(f.b[ap])
+    let ci = f.follow(f.b[cp])
+    let ao = jam_other(f, ai, int(Op.Add), k)
+    let co = jam_other(f, ci, int(Op.Add), j)
+    if ai == k:
+        ao = zero
+    if ci == j:
+        co = zero
+    let row = jam_other(f, f.follow(f.b[bp]), int(Op.Add), j)
+    if ao < 0 or co < 0 or row < 0:
+        return False
+    let pitch = -1
+    if f.npar[kh] == 3 and row == f.param_at(kh, 2):
+        pitch = jam_step(f, jam_arg(f, back, 2), row)
+    elif f.npar[kh] == 2:
+        let scale = jam_other(f, row, int(Op.Mul), k)
+        if scale >= 0 and f.is_const(scale):
+            pitch = f.cval(scale)
+    if pitch < cols or pitch > 67108864:
+        return False
+    let inside: buf<int> = new_buf(int, f.nb)
+    inside[h] = 1
+    inside[pre] = 1
+    inside[kh] = 1
+    inside[body] = 1
+    inside[exit] = 1
+    let a = f.follow(f.a[ap])
+    let b = f.follow(f.a[bp])
+    let c = f.follow(f.a[cp])
+    if a == c or b == c or not jam_invariant(f, &inside, a) or not jam_invariant(f, &inside, b) or not jam_invariant(f, &inside, c):
+        return False
+    if not jam_row_ok(f, &inside, ao) or not jam_row_ok(f, &inside, co):
+        return False
+    jam_emit(f, entry, cols, depth, pitch, a, b, c, ao, co, &inside)
+    return True
+
+def jam_columns(f: &mut Fun) -> bool:
+    if no_vector or vec_wide or f.nb < 6:
+        return False
+    for h in 1..f.nb:
+        if f.npar[h] == 1:
+            let cols = jam_limit(f, h)
+            if cols >= 4 and jam_try(f, h, cols):
+                return True
+    return False

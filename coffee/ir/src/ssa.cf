@@ -2,16 +2,22 @@
 # edge, and the clean-up that removes the parameters that turned out to be one value.
 from names import *
 
-# Appends `v` to the arguments edge `e` passes. The arguments move to the end of the pool.
-def edge_push(f: &mut Fun, e: int, v0: int) -> void:
+# During lowering each predecessor owns its argument range. Grow it
+# geometrically so the pool holds O(n) entries even for n late parameters.
+# Only eargn entries are live. Capacity expires before simplify_params.
+def edge_push(f: &mut Fun, e: int, v0: int, cap: &mut buf<int>) -> void:
     let v = f.follow(v0)
     let n = f.eargn[e]
-    let old = f.eargs[e]
-    let start = f.np
-    for k in 0..n:
-        f.pool_put(f.pool[old + k])
-    f.pool_put(v)
-    f.eargs[e] = start
+    if n >= cap[e]:
+        let old = f.eargs[e]
+        let start = f.np
+        cap[e] = n * 2 + 1
+        for k in 0..n:
+            f.pool_put(f.pool[old + k])
+        for k in n..cap[e]:
+            f.pool_put(0)
+        f.eargs[e] = start
+    f.pool[f.eargs[e] + n] = v
     f.eargn[e] = n + 1
     f.uses[v] = f.uses[v] + 1
 

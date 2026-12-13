@@ -1,0 +1,127 @@
+# A successful self-contained static link is reusable without re-entering
+# flatten, semantic analysis or the linker. Never replay a command or use
+# paths from this record for writes.
+from static_link import *
+
+def build_context(compiler: &Txt, cwd: &Txt, args: &Txt) -> Txt:
+    let h = new_hash()
+    h.add_txt(compiler)
+    h.add_txt(cwd)
+    h.add_txt(args)
+    return h.hex()
+
+def manifest_path(dir: &Txt) -> Txt:
+    return cache_path(dir, &txt_of("build"), ".manifest")
+
+def valid_probes(data: &Txt, start: int) -> bool:
+    let lo = start
+    let sources = 0
+    for i in start..data.n:
+        if data.b[i] != 10:
+            continue
+        if i > lo + 1 and data.b[lo] == '-':
+            let path = slice(data, lo + 1, i)
+            if access(txt_str(&path), 4) == 0:
+                return False
+        elif i > lo + 33 and data.b[lo] == '+':
+            let path = slice(data, lo + 33, i)
+            if not file_digest(&path).same(&slice(data, lo + 1, lo + 33)):
+                return False
+            sources += 1
+        else:
+            return False
+        lo = i + 1
+    return lo == data.n and sources > 0
+
+# Called before expansion. On a miss, enable per-file import caching and
+# collect the actual resolver observations for this invocation.
+def incremental_hit(fl: &mut Flat, cli: &Cli) -> bool:
+    if cli.cache.n == 0 or cli.emit_only or cli.flat_only or cli.emit_cir or cli.gen_cfc:
+        return False
+    let compiler = file_digest(&txt_of("/proc/self/exe"))
+    let args = cmdline()
+    if compiler.n != 32 or args.n <= 0 or fl.cwd.n == 0:
+        return False
+    if access(txt_str(&cli.cache), 0) != 0 and system(txt_str(&mkdir_cmd(&cli.cache))) != 0:
+        return False
+    fl.modules.compiler = copy_txt(&compiler)
+    fl.modules.dir = copy_txt(&cli.cache)
+    if cli.dynamic or cli.have_c or cli.stats or cli.lint or cli.lines_path.n > 0 or find_in(&args, 0, args.n, "--emit-ir") >= 0:
+        return False
+    let ctx = build_context(&compiler, &fl.cwd, &args)
+    fl.modules.context = copy_txt(&ctx)
+    let data = read_record(&manifest_path(&cli.cache))
+    # context, output digest, reuse count, then the file and miss records
+    if data.n <= 68 or not slice(&data, 0, 32).same(&ctx):
+        return False
+    let out = cli.out_path()
+    let reused = get_offset(&data, 64)
+    if reused < 1 or access(txt_str(&out), 1) != 0 or not file_digest(&out).same(&slice(&data, 32, 64)):
+        return False
+    if not valid_probes(&data, 68):
+        return False
+    say(f"incremental: 0 compiled, {reused} reused (manifest hit)\n")
+    phase("cache hit")
+    return True
+
+def record_artifact(data: &mut Txt, path: &Txt) -> bool:
+    let digest = file_digest(path)
+    if digest.n != 32:
+        return False
+    data.put_byte('+')
+    data.put_all(&digest)
+    data.put_all(path)
+    data.put_byte(10)
+    return True
+
+def publish_manifest(fl: &Flat, exe: &Txt, plain: &Txt, reused: int) -> void:
+    let data = copy_txt(&fl.modules.context)
+    data.put_all(&cache_digest(exe))
+    put_offset(&mut data, reused)
+    data.put_all(&fl.modules.probes)
+    if not record_artifact(&mut data, &cache_path(&fl.modules.dir, &txt_of("state"), "")):
+        return
+    let start = 0
+    for i in 0..plain.n:
+        if plain.b[i] == 10:
+            let path = slice(plain, start, i)
+            if not record_artifact(&mut data, &path):
+                return
+            path.n -= 2
+            path.put(".key")
+            if not record_artifact(&mut data, &path):
+                return
+            path.n -= 4
+            path.put(".rt")
+            if not record_artifact(&mut data, &path):
+                return
+            start = i + 1
+    seal_record(&mut data)
+    write_file(&manifest_path(&fl.modules.dir), &data)
+
+# Like link_static, but retain the exact bytes produced by the built-in
+# linker. A successful cc fallback or a partial output must never be
+# certified as a successful built-in link. -1 asks for the host fallback.
+def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int) -> int:
+    let l = new_linker()
+    l.quiet = quiet
+    l.syms = keep_syms
+    let start = 0
+    for i in 0..plain.n:
+        if plain.b[i] == 10:
+            let p = slice(plain, start, i)
+            let data = read_file(&p)
+            if data.n <= 0:
+                say(f"error: cannot read '{txt_str(&p)}'\n")
+                return 1
+            l.add_file(&data, &p)
+            start = i + 1
+    let exe = link_exe(&mut l)
+    if exe.n == 0:
+        if quiet:
+            return -1
+        return 1
+    if write_executable(out, &exe) != 0:
+        return 1
+    publish_manifest(fl, &exe, plain, reused)
+    return 0

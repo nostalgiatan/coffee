@@ -9,11 +9,11 @@
 from token import *
 
 class Tokens:
-    kind: buf<int>
-    start: buf<int>
-    end: buf<int>
-    line: buf<int>
-    col: buf<int>
+    kind: buf<u8>
+    start: buf<u32>
+    end: buf<u32>
+    line: buf<u32>
+    col: buf<u32>
     count: int
 
     def push(mut self, kind: int, start: int, end: int, line: int, col: int) -> void:
@@ -25,17 +25,27 @@ class Tokens:
             self.end = buf_resize(self.end, cap)
             self.line = buf_resize(self.line, cap)
             self.col = buf_resize(self.col, cap)
-        self.kind[at] = kind
-        self.start[at] = start
-        self.end[at] = end
-        self.line[at] = line
-        self.col[at] = col
+        self.kind[at] = u8(kind)
+        self.start[at] = u32(start)
+        self.end[at] = u32(end)
+        self.line[at] = u32(line)
+        self.col[at] = u32(col)
         self.count = at + 1
+
+    # A separately scanned suffix already has its final line and column.
+    def rebase(mut self, first: int, base: int) -> void:
+        for q in first..self.count:
+            self.start[q] = u32(base + self.start[q])
+            self.end[q] = u32(base + self.end[q])
 
     def last_kind(self) -> int:
         if self.count == 0:
             return -1
         return self.kind[self.count - 1]
+
+    # Postfix syntax and incremental keys must agree about whitespace.
+    def tight_before(self, q: int) -> bool:
+        return q > 0 and q < self.count and self.end[q - 1] == self.start[q]
 
     def kind_at(self, i: int) -> int:
         if i < 0 or i >= self.count:
@@ -43,7 +53,7 @@ class Tokens:
         return self.kind[i]
 
 def new_tokens() -> Tokens:
-    return Tokens(kind=new_buf(int, 64), start=new_buf(int, 64), end=new_buf(int, 64), line=new_buf(int, 64), col=new_buf(int, 64), count=0)
+    return Tokens(kind=new_buf(u8, 64), start=new_buf(u32, 64), end=new_buf(u32, 64), line=new_buf(u32, 64), col=new_buf(u32, 64), count=0)
 
 # ---- character classes -------------------------------------------------
 
@@ -53,7 +63,7 @@ def byte(src: &str, i: int) -> int:
     return int(src[i])
 
 # The length of the source being lexed. Indexing a `str` costs a walk to its NUL (the bounds
-# check), so `lex_into` copies the source into a `buf<int>` of bytes and the scanners read that.
+# check), so scanners read a buffer of source bytes instead.
 let lexed_len = 0
 
 # Byte `i` of the source being lexed; 0 outside it.
@@ -497,6 +507,12 @@ def lex_bytes(src: &buf<int>, size: int) -> Tokens:
 # starts a line (indentation counts); `line` and `line_start` place it in the file. An
 # f-string's `{expression}` is lexed this way, after the main stream.
 def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bol0: bool, line0: int, line_start0: int) -> void:
+    # Byte offsets are u32. Leave room for the one-based EOF column
+    # and line even for a single long line or an all-newline file.
+    if size >= 4294967295:
+        t.push(int(Tk.Error), 0, 0, 1, 1)
+        t.push(int(Tk.Eof), 0, 0, 1, 1)
+        return
     lexed_len = size
     let kt = keyword_table()
     let kn = len(kt)

@@ -1,26 +1,48 @@
 # 编译流水线参考
 
+这里说明当前实现。并行任务的依赖、设计与验证进度见[架构演进](../architecture/README.md)。
+
 [驱动入口](../../coffee/driver/src/main.cf) 解析参数、选择目标并组织各阶段。下表的路径相对 `coffee/`，描述从 `.cf` 到可执行文件的常规流程。`coffee2 -c header.h` 单独走 `driver/src/cheader.cf` 生成 `.cfc`。
 
 | 阶段 | 实现 | 主要工作 |
 |---|---|---|
-| 导入和展开 | `driver/src/flat.cf`、`module_import.cf`、`module_scope.cf` | 按规范化路径识别模块，收集依赖、C 声明和链接信息，保留源文件与行号映射。依赖图完整后再解析导入名和别名。 |
-| 词法和语法 | `lexer/`、`parser/` | 从源码得到词元列和 `Ast`。驱动按需改写嵌套类名、展开 JSON 解码调用，发生改写后重新解析。 |
+| 增量入口 | `driver/src/incr_hit.cf` | 读入入口并处理 C 选项后，`incremental_hit` 在展开前检查构建清单。命中即返回。 |
+| 导入和展开 | `driver/src/flat.cf`、`module_parse.cf`、`module_import.cf`、`module_scope.cf` | 按规范化路径收集依赖、C 声明和链接信息，保留源文件与行号映射。图完整后绑定导入名和别名。 |
+| 词法和语法 | `lexer/`、`parser/`、`ir/src/drive.cf` | `parse_flattened` 复用与展开文本一致的记号。绑定改写了文本或没有可用记号时，先分词再解析。 |
+| 改名与生成声明 | `driver/src/nested.cf`、`json_decode.cf`、`ir/src/drive.cf` | `specialize_calls` 直接修改嵌套类的名字记号和 JSON 调用节点。编译时用 `append_items` 只解析新增的解码器，`--emit-flat` 则按源码顺序写出替换后的文本。 |
 | 名字解析 | `sema/` | 登记模块和用户 C 声明，检查作用域、名字和未使用变量等。 |
 | 类型 | `types/` | 声明和检查类型，生成表达式类型及存储信息。 |
 | 所有权 | `own/` | 结合语法树和类型信息检查移动、借用、作用域出口和引用寿命。 |
-| IR 生成 | `ir/src/drive.cf`、`lower.cf` | `prepare_ast` 汇总前端诊断，`lower_prepared` 将函数和方法转换为带块参数的 SSA，处理泛型实例以及释放、克隆函数。 |
-| 优化 | `ir/src/opt.cf`、`opt_*.cf`、`modopt.cf` | 单函数优化、跨函数效应分析和内联。默认 `-O1`，可用 `-O0` 对照。 |
-| 机器码与目标文件 | `ir/src/target.cf`、`gen*.cf`、`asm*.cf`、`elf.cf`、`coff.cf` | 按目标生成机器码和重定位信息。Linux 输出 ELF64，x86-64 Windows 输出 COFF。 |
+| IR 生成 | `ir/src/drive.cf`、`lower.cf` | `prepare_ast` 在同一棵树上完成名字、类型和所有权检查，汇总诊断。`lower_prepared` 将整程序或指定单元转换为带块参数的 SSA，处理泛型实例以及释放、克隆函数。 |
+| 优化 | `ir/src/opt.cf`、`opt_*.cf`、`modopt.cf` | 按调用关系做内联、逃逸分析和私有存储消除，在向量化前尝试整数矩阵乘的四列融合。默认 `-O1`，可用 `-O0` 对照。 |
+| 机器码与目标文件 | `ir/src/target.cf`、`gen*.cf`、`asm*.cf`、`elf.cf`、`coff.cf` | 生成机器码和重定位信息。Linux 的 x86-64、AArch64 和 RV64 输出 ELF64 对象，x86-64 Windows 输出 COFF。 |
 | 运行时与链接 | `driver/src/static_link.cf`、`ld/`、`rt/` | 选择内置链接器或外部工具链，生成可执行文件。 |
+
+整程序和对象输出走 `build_ast`，CIR 走 `build_cir_ast`，增量构建走 `build_incremental`。三条路径都接收驱动处理过的 `Ast`。前两条按需追加数字格式化代码，CIR 还追加最小运行时，均只扫描新增段。增量构建单独编译和缓存运行时对象。
+
+[实验目标](../architecture/targets.md) `loongarch64-linux`、`ppc64le-linux` 和 `mips64el-linux` 仅支持一个无参 `main` 中的整数运算、分支和循环，直接写出静态 ELF。它们不支持目标文件、JIT、运行时或自举。
+
+## 增量构建复用了什么
+
+用 `--incremental 目录` 构建可执行文件时，驱动分别检查以下记录。
+
+| 记录 | 命中条件与作用 |
+|---|---|
+| `build.manifest` | 仅适用于不依赖外部库、由内置链接器完成的静态构建。核对编译器内容、工作目录、完整参数、源文件、此前搜索失败的候选路径、对象及配套记录和可执行输出。命中时跳过展开、解析、对象键计算和链接。 |
+| `.imports` | 按文件路径查找，以编译器和源码摘要校验。只复用顶层导入记号，重新搜索路径并绑定名字。单文件无法独立解析时回退到词法扫描。 |
+| `.o`、`.key`、`.rt` | `driver/src/incr.cf` 按单元核对对象键、对象内容和运行时标志。清单未命中时，即使所有对象都能复用，仍检查全图的完整函数体并重新链接。只有需要重编的单元进入后端，`-j` 可并行处理这些单元。 |
+
+加 `--time` 时，`cache hit` 对应整次构建复用，`modules: … parsed, … reused` 统计导入索引，`incremental: … compiled, … reused` 统计对象。只有带 `(manifest hit)` 的汇总才表示跳过了链接。动态链接、外部库链接及 `--emit-ir` 等额外输出不走清单捷径。详见[增量编译](../../coffee/driver/INCREMENTAL.md)。
+
+[Tea](tea.md#本地依赖与-tea-deps) 将本地依赖展开成有序的 `-I` 参数。[tea build 和 tea run](tea.md#tea-build-和-tea-run) 每次都调用驱动，默认传 `--incremental`，加 `--whole` 改为整程序编译。`tea jit` 用 `.cir.inputs` 单独校验编译命令、工作目录、编译器、候选源码和 CIR 内容。`cfjit --cache` 另行复用机器码映像 `.cim`。
 
 ## 从哪里观察各阶段
 
 - `--emit-flat` 写出驱动改写后的源码，适合排查导入和名字冲突。普通 Coffee 导入如 `from math_util import twice`，C 导入如 `from libc import write of c`。后续诊断能映射时使用原文件位置。批量检查到 parser、sema、types 或 own 可用 [corpus](../../coffee/driver/tools/corpus.md)。
 - `--verify` 打开 IR 验证，`tea test` 编译测试文件时会加它。`--emit-ir` 用于查看文本 IR。详见 [IR 参考](ir.md)。
 - `--emit-cir` 输出 [CIR 模块](ir-object.md)，加 `-g` 同时写出旁边的 `.map`。它交给 `cfjit` 生成和运行机器码，跳过常规目标文件链接。除运行 `main` 外，`cfjit --worker` 支持指定入口、0–8 个 i64 参数、i64 或 void 返回值和可选超时。
-- `--emit-obj` 停在目标文件。构建可执行文件时，`--incremental 目录` 走 `driver/src/incr.cf` 按源文件缓存对象，结合引用的接口决定哪些文件需重编。[tea build](tea.md#tea-build-和-tea-run) 默认启用增量构建。
-- Linux 上若导入只需要内置运行时且外部库有相应对象或归档，驱动自动尝试静态链接。显式 `--static` 要求静态链接成功。动态链接与跨目标条件见[链接 C 库](../how-to/link-a-c-library.md)。
+- `--emit-obj` 停在目标文件。Win64 的普通 `main` 和导出的 `c def` 都保存非易失寄存器。由 MinGW-w64 将 COFF 链接成 PE，Windows 目标拒绝 `--static`。
+- 在支持运行时的 Linux 目标上，若导入只需要内置运行时且外部库有相应对象或归档，驱动自动尝试静态链接。显式 `--static` 要求静态链接成功。动态链接与跨目标条件见[链接 C 库](../how-to/link-a-c-library.md)。
 
 ## 规则与目标
 

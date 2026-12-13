@@ -1,6 +1,5 @@
 # The COFF object of `--target=x86_64-windows`: the file and section headers, the symbols, the string table and the relocations,
-# read back from the bytes. (The code is checked against gcc's `ms_abi` by tools/winabi/run.sh, and the object against MinGW's
-# linker by tools/winabi/coff.sh.)
+# read back from the bytes. See tools/wine_cases.cf for MinGW linking and PE execution.
 from say import *
 from target import *
 from drive import *
@@ -34,6 +33,16 @@ def st(name: &str) -> int:
     let t = new_txt()
     t.put(name)
     return set_target(&t)
+
+# Compare the first .text section without depending on instruction offsets.
+def function_code(src: str) -> Txt:
+    let obj = build_obj(src, 1, "")
+    let start = rd32(&obj, 20 + 20)
+    let size = rd32(&obj, 20 + 16)
+    let code = new_txt()
+    for k in 0..size:
+        code.put_byte(obj.b[start + k])
+    return code
 
 def main() -> int:
     let m = 0
@@ -69,6 +78,13 @@ def main() -> int:
     m = m + expect(20, rd16(&o, sy + 36 + 12), 1)
     m = m + expect(21, rd16(&o, sy + 36 + 14), 32)
     m = m + expect(22, int(o.b[sy + 36 + 16]), 2)
+    # MinGW's CRT calls main. It must preserve the same nonvolatile registers
+    # as a C export even though Coffee does not mark it as a DLL export.
+    let entry = function_code("def main() -> int:\n    return 7\n")
+    let exported = function_code("c def api() -> int:\n    return 7\n")
+    let local = function_code("def helper() -> int:\n    return 7\n")
+    m += expect(24, yes(entry.same(&exported)), 1)
+    m += expect(25, yes(entry.n > local.n), 1)
     st("x86_64-linux")
     m = m + expect(23, yes(tg_win64()), 0)
     return m

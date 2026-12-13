@@ -26,7 +26,9 @@ def forest(text: str) -> buf<Tree<str>> raises Error:
 
 ## 生成规则
 
-`main.cf` 通过 `flatten_with_scope` 保留模块表。在扁平化解析和局部类重名处理之后、`--emit-flat` 和后续编译之前调用 `expand_json_calls`。仅当生成器改写了文本时再执行一次 `parse_bytes_flat`。
+`main.cf` 通过 `flatten_with_scope` 保留模块表，用 `parse_flattened` 解析展开后的程序。`specialize_calls` 先处理局部类重名，再调用 `expand_json_calls`。普通编译、CIR、增量编译和语料检查复用同一棵树，只对追加的解码函数做词法分析和解析。`--emit-flat` 按原字节位置输出替换结果和辅助函数源码。
+
+专用化时把 `Nk.Call.pa` 从成员访问切换到已有的名字节点，将该记号指向辅助函数名并清空 `pb`。保留实参节点、错误传播标记和调用位置。复合赋值可能为同一记号创建两个调用节点，两处都要更新，拼写只替换一次。见[解析复用测试](tests/test_parse_reuse.cf)。
 
 `json_decode.cf` 识别 `Nk.Call.pb` 中有显式类型、被调用者为 `Json.parse` 的调用。按 `Json` 定义所在的源文件，用 `ModuleScope.symbol_for` 分别取得各读取器的实际名字。支持导入别名和模块私有前缀。读取器缺失时报告原字段位置，避免误用其他模块的同名函数。
 

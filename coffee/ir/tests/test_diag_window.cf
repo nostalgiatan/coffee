@@ -1,0 +1,25 @@
+from drive import *
+
+# No original file is available. Compare the clipped AST excerpt with
+# the original wide-input formatter across UTF-8 and clipping boundaries.
+def excerpt(n: int) -> bool:
+    let text = ""
+    for i in 0..n:
+        text = text + "字"
+    let src = f"\"{text}\" + \"{text}\""
+    let a = parse(src)
+    let wide = bytes_of_str(&src)
+    let got = new_txt()
+    let want = new_txt()
+    if a.toks.kind_at(1) != int(Tk.Plus):
+        return False
+    put_diag_context(&mut got, &a, 1)
+    put_diag_line(&mut want, &wide, 0, len(src), len(text) + 3, True)
+    return got.same(&want)
+
+def main() -> int:
+    let zero = new_buf(int, 1)
+    set_line_map(&zero, &zero, &zero, 1, &new_txt(), 1, &new_txt())
+    if not excerpt(32) or not excerpt(33) or not excerpt(70):
+        return 1
+    return 0

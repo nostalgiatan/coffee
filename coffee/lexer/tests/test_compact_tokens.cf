@@ -1,0 +1,20 @@
+from lexer import *
+
+def main() -> int:
+    # Force several resizes. Exercise the unsigned half of every position.
+    let t = new_tokens()
+    for i in 0..1025:
+        t.push(int(Tk.Question), 2147483648 + i, 2147483649 + i, 3000000000 + i, 4294967295 - i)
+    for i in 0..t.count:
+        if t.kind_at(i) != int(Tk.Question) or int(t.start[i]) != 2147483648 + i or int(t.end[i]) != 2147483649 + i:
+            return 1
+        if int(t.line[i]) != 3000000000 + i or int(t.col[i]) != 4294967295 - i:
+            return 2
+    if t.count != 1025 or t.kind_at(-1) != -1 or t.kind_at(t.count) != -1:
+        return 3
+    # An unrepresentable input length is refused before reading the buffer.
+    let empty = new_buf(int, 0)
+    let bad = lex_bytes(&empty, 4294967295)
+    if bad.count != 2 or bad.kind_at(0) != int(Tk.Error) or bad.last_kind() != int(Tk.Eof):
+        return 4
+    return 0

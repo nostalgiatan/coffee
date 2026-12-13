@@ -1,0 +1,235 @@
+# Direct Linux executables for experimental 64-bit little-endian targets.
+# The ELF machine number selects an encoder. No object, ABI or runtime fallback.
+from drive import *
+from files import *
+from cstr import *
+from emit_loongarch64 import *
+from emit_ppc64le import *
+from emit_mips64el import *
+
+def scalar_machine(name: &Txt) -> int:
+    if name.is("loongarch64-linux"):
+        return 258
+    if name.is("ppc64le-linux"):
+        return 21
+    if name.is("mips64el-linux"):
+        return 8
+    return 0
+
+# One page-aligned RX mapping. Pad the headers to a 16-byte entry boundary.
+def scalar_elf(code: &Txt, machine: int) -> Txt:
+    let t = new_txt()
+    let flags = 0x43  # LoongArch LP64D, object ABI v1
+    if machine == 21:
+        flags = 2  # PPC64 ELFv2
+    elif machine == 8:
+        flags = 0x60000001  # MIPS64 n64, noreorder
+    let base = 0x400000
+    let size = 128 + code.n
+    w32(&mut t, 0x464c457f)
+    w32(&mut t, 0x010102)
+    w64(&mut t, 0)
+    w16(&mut t, 2)
+    w16(&mut t, machine)
+    w32(&mut t, 1)
+    w64(&mut t, base + 128)
+    w64(&mut t, 64)
+    w64(&mut t, 0)
+    w32(&mut t, flags)
+    w16(&mut t, 64)
+    w16(&mut t, 56)
+    w16(&mut t, 1)
+    w32(&mut t, 0)
+    w16(&mut t, 0)
+    w32(&mut t, 1)
+    w32(&mut t, 5)
+    w64(&mut t, 0)
+    w64(&mut t, base)
+    w64(&mut t, base)
+    w64(&mut t, size)
+    w64(&mut t, size)
+    w64(&mut t, 65536)
+    w64(&mut t, 0)
+    t.put_all(code)
+    return t
+
+# The two temporaries are caller-independent. Each SSA row has an eight-byte
+# home. The remaining slots hold incoming edge arguments until all are read.
+class ScalarCode:
+    machine: int
+    code: Txt
+    fix: buf<int>
+
+    def imm(mut self, r: int, v: int) -> void:
+        if self.machine == 258:
+            la_imm(&mut self.code, r, v)
+        elif self.machine == 21:
+            pp_imm(&mut self.code, r, v)
+        else:
+            mi_imm(&mut self.code, r, v)
+
+    def load(mut self, r: int, slot: int) -> void:
+        if self.machine == 258:
+            la_load(&mut self.code, r, slot * 8)
+        elif self.machine == 21:
+            pp_load(&mut self.code, r, slot * 8)
+        else:
+            mi_load(&mut self.code, r, slot * 8)
+
+    def store(mut self, slot: int) -> void:
+        if self.machine == 258:
+            la_store(&mut self.code, 0, slot * 8)
+        elif self.machine == 21:
+            pp_store(&mut self.code, 0, slot * 8)
+        else:
+            mi_store(&mut self.code, 0, slot * 8)
+
+    def binary(mut self, op: int, pred: int) -> bool:
+        if self.machine == 258:
+            return la_binary(&mut self.code, op, pred)
+        if self.machine == 21:
+            return pp_binary(&mut self.code, op, pred)
+        return mi_binary(&mut self.code, op, pred)
+
+    def jump(mut self, cond: bool) -> int:
+        if self.machine == 258:
+            return la_jump(&mut self.code, cond)
+        if self.machine == 21:
+            return pp_jump(&mut self.code, cond)
+        return mi_jump(&mut self.code, cond)
+
+    def patch(mut self, at: int, dest: int, cond: bool) -> bool:
+        if self.machine == 258:
+            return la_patch(&mut self.code, at, dest, cond)
+        if self.machine == 21:
+            return pp_patch(&mut self.code, at, dest, cond)
+        return mi_patch(&mut self.code, at, dest, cond)
+
+    def operand(mut self, f: &Fun, r: int, value: int) -> bool:
+        let v = f.follow(value)
+        if f.rep[v] != int(Rp.I64) and f.rep[v] != int(Rp.I8):
+            return False
+        if f.op[v] == int(Op.Const):
+            self.imm(r, f.aux[v])
+        elif f.blk[v] >= 0:
+            self.load(r, v)
+        else:
+            return False
+        return True
+
+    def edge(mut self, f: &Fun, e: int) -> bool:
+        let n = f.eargn[e]
+        if f.ni + n > 256:
+            say("error: scalar target needs more than 256 stack slots\n")
+            return False
+        for k in 0..n:
+            if not self.operand(f, 0, f.pool[f.eargs[e] + k]):
+                return False
+            self.store(f.ni + k)
+        let param = f.pfirst[f.eto[e]]
+        for k in 0..n:
+            self.load(0, f.ni + k)
+            self.store(param)
+            param = f.nx[param]
+        let at = self.jump(False)
+        self.fix[e] = at
+        return True
+
+    def instruction(mut self, f: &Fun, i: int) -> bool:
+        let op = f.op[i]
+        if op == int(Op.Br):
+            return self.edge(f, f.aux[i])
+        if op == int(Op.CondBr):
+            if not self.operand(f, 0, f.a[i]):
+                return False
+            let at = self.jump(True)
+            if not self.edge(f, f.c[i]):
+                return False
+            let yes = self.code.n
+            return self.patch(at, yes, True) and self.edge(f, f.b[i])
+        if op == int(Op.Ret):
+            if not self.operand(f, 0, f.a[i]):
+                return False
+            if self.machine == 258:
+                la_exit(&mut self.code)
+            elif self.machine == 21:
+                pp_exit(&mut self.code)
+            else:
+                mi_exit(&mut self.code)
+            return True
+        if op == int(Op.Neg) and f.rep[i] == int(Rp.I64):
+            self.imm(0, 0)
+            if not self.operand(f, 1, f.a[i]) or not self.binary(int(Op.Sub), 0):
+                return False
+        elif op == int(Op.Cmp) or (op >= int(Op.Add) and op <= int(Op.LShr) and f.rep[i] == int(Rp.I64)):
+            if not self.operand(f, 0, f.a[i]) or not self.operand(f, 1, f.b[i]):
+                return False
+            if not self.binary(op, f.aux[i]):
+                return False
+        else:
+            return False
+        self.store(i)
+        return True
+
+    def emit(mut self, f: &Fun) -> bool:
+        if self.machine == 258:
+            la_enter(&mut self.code)
+        elif self.machine == 21:
+            pp_enter(&mut self.code)
+        else:
+            mi_enter(&mut self.code)
+        let order = new_buf(int, f.nb + 1)
+        let idom = new_buf(int, f.nb + 1)
+        let pc = new_buf(int, f.nb + 1)
+        let pl = new_buf(int, f.ne + 1)
+        let count = dominators(f, &mut order, &mut idom, &mut pc, &mut pl)
+        let labels = new_buf(int, f.nb)
+        for k in 0..count:
+            let b = order[k]
+            labels[b] = self.code.n
+            let i = f.bfirst[b]
+            while i >= 0:
+                if not self.instruction(f, i):
+                    let op = f.op[i]
+                    let name = new_txt()
+                    for j in 0..f.tab.size[op]:
+                        name.put_byte(f.tab.pool[f.tab.off[op] + j])
+                    say(f"error: unsupported scalar operation or operands at bb{b}: {txt_str(&name)}\n")
+                    return False
+                i = f.nx[i]
+        for k in 0..count:
+            let b = order[k]
+            for s in 0..f.nsucc(b):
+                let e = f.succ_edge(b, s)
+                let at = self.fix[e]
+                if not self.patch(at, labels[f.eto[e]], False):
+                    say("error: scalar branch out of range\n")
+                    return False
+        return True
+
+def scalar_program(take tree: Ast, opt: int, machine: int, cfc: str) -> Txt:
+    hoist_classes(&mut tree)
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_ast(tree, opt, cfc, &mut t, &mut g)
+    if lw.bad > 0:
+        return new_txt()
+    let main_id = lw.names.find(&txt_of("main"))
+    if lw.lib.nf != 1 or main_id < 0 or lw.lib.f_id[0] != main_id:
+        say("error: scalar targets require a single main function\n")
+        return new_txt()
+    let f = new_fun("", 0)
+    lw.lib.restore(0, &mut f)
+    if f.nb == 0 or f.ret != int(Rp.I64) or f.npar[0] != 0:
+        say("error: scalar targets require def main() -> int\n")
+        return new_txt()
+    if f.ni > 256 or verify(&f).n != 0:
+        say("error: scalar target requires valid IR with at most 256 rows\n")
+        return new_txt()
+    if ir_dump:
+        let dump = ir_text(&f, &lw.rs)
+        say(txt_str(&dump))
+    let gen = ScalarCode(machine=machine, code=new_txt(), fix=new_buf(int, f.ne + 1))
+    if not gen.emit(&f):
+        return new_txt()
+    return scalar_elf(&gen.code, machine)

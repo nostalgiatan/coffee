@@ -8,14 +8,22 @@ See the [IR reference](../../docs/reference/ir.md) and [design notes](DESIGN.md)
 
 | Source under `src/` | Responsibility |
 | --- | --- |
+| `drive.cf` | Consume the unhoisted driver tree in `build_ast`, append generated items and pass the hoisted tree through `module_ast` and `prepare_ast` |
 | `op.cf`, `rep.cf`, `fun.cf`, `ssa.cf` | Opcodes, scalar and aggregate representations, function columns, builders and block parameters |
 | `print.cf`, `verify.cf` | Text form and checks for terminators, edge arguments, types and dominance |
 | `lower.cf`, `names.cf` | Lower expressions and control flow, instantiate generics and intern callee names |
 | `lib.cf`, `modopt.cf` | Store functions together, compute effects and parameter escape summaries, inline calls and remove unused calls when safe |
 | `opt.cf`, `opt_*.cf` | Schedule function passes including control-flow simplification, ownership optimizations, range analysis and loop transforms |
+| [`opt_jam.cf`](src/opt_jam.cf) | Unroll and fuse four independent integer dot products with a scalar tail and an overlap check. See [eligibility and measurements](OPT_JAM.md) |
 | `cir.cf`, `cirgen.cf` | Assemble the program and runtime into a module, write and read [`.cir` objects](../../docs/reference/ir-object.md) |
 | `image.cf`, `imgfile.cf` | Lay out a native image for the JIT and cache it on disk as `.cim` |
 | `legalize.cf`, `gen.cf`, `regalloc.cf`, `gen_dbg.cf` | Shared rewrites before instruction selection, generator state, register allocation and debug information |
+
+`append_items` starts a separate token stream after the existing tokens,
+including the expressions inside f-strings. It attaches the generated items to
+the original root. Native and CIR builds add the numeric formatter when an
+f-string is present unless the program supplies a top-level `__cf_fmt_int`.
+`build_text` compiles standalone runtime objects without injecting helpers.
 
 Lowering uses the [type checker's](../types/README.md) layout information for
 fields and aggregates. Moves clear ownership flags. Scope exits, early returns
@@ -27,12 +35,31 @@ next node. See [aggregate tests](tests/test_own_agg.cf) and [deep drop tests](te
 `stack_alloc` in [opt_own.cf](src/opt_own.cf) turns an allocation into a frame
 slot when its uses and release stay in the same block and the pointer cannot
 escape. `escape_alloc` in [modopt.cf](src/modopt.cf) can do this across blocks
-using callee summaries. See [ownership optimizations](OPT_OWNERSHIP.md).
+using callee summaries. The module optimizer also expands small private
+class copies and forwards loads past writes to disjoint byte ranges.
+See [ownership optimizations](OPT_OWNERSHIP.md) and the
+[private object tests](tests/test_private_objects.cf).
 
 For errors, distinguish local `@catch(handler)` from a function declared with
 `raises Error` or a specific error type. The latter can propagate failures with
 `?` or handle them with `try` and `except`. See [propagation](tests/test_propagation.cf)
 and [typed errors](tests/test_typed_errors.cf).
+
+## Storage during compilation
+
+[SSA construction](src/ssa.cf) grows each incoming edge’s argument space
+geometrically. Only `eargn` entries are live. The capacity is local to
+lowering and expires before parameter simplification.
+
+When optimization replaces a function, [Lib.save](src/lib.cf) can reuse
+its instruction, block, edge and pool ranges independently. Each table
+keeps up to 64 unused ranges and chooses the smallest one that fits.
+The table counts are high-water marks. Read each function through its
+own offsets and lengths, as the [CIR writer](src/cir.cf) does.
+[Storage tests](tests/test_table_memory.cf) check growth, reuse and eviction.
+
+The [static runtime](../rt/README.md) returns large mappings to Linux
+when their buffers are dropped.
 
 ## Backends
 
@@ -49,6 +76,23 @@ For native objects, `target.cf` selects the target and calling convention.
 `elf.cf` writes relocatable ELF objects for Linux. The [Windows target](../../docs/reference/windows-backend.md)
 uses the Win64 calling convention and `coff.cf` for x86-64 COFF.
 The [driver](../driver/README.md) selects the linker.
+
+### Direct ELF generation for experimental Linux targets
+
+The [scalar driver](../driver/src/scalar.cf) shares `module_ast` and the SSA
+verifier with the object backends. It requires a single parameterless `main`
+returning `I64`. It walks reachable blocks in reverse postorder, reserves one
+eight-byte slot per SSA row and stages all edge arguments before overwriting
+block parameters. The row count plus the largest edge argument count must
+fit in 256 slots. The [swap regression](../driver/tests/test_scalar_targets.cf)
+exercises a loop back edge with crossing assignments.
+
+[LoongArch64](src/emit_loongarch64.cf), [PPC64LE](src/emit_ppc64le.cf) and
+[MIPS64EL](src/emit_mips64el.cf) encode the scalar operations, patch branches
+and turn `Ret` into Linux `exit`. The driver wraps the code in a single RX
+segment in an ELF64 executable. This path bypasses legalization, register
+allocation and object generation. It has no call ABI, runtime or JIT.
+See [supported operations, QEMU results and next steps](../../docs/architecture/targets.md).
 
 ## Tests and cross-target CI
 

@@ -155,7 +155,9 @@ def bin_prec(kind: int) -> int:
 
 class Ast:
     # the source bytes and their count (a `str` index walks to the NUL for its bounds check)
-    bytes: buf<int>
+    bytes: buf<u8>
+    # Needed only while parsing interpolations. Released after parse_program.
+    scan_bytes: buf<int>
     size: int
     toks: Tokens
     kind: buf<int>
@@ -494,13 +496,13 @@ class Ast:
     # type_tokens can split >> and record errors, so restore both on a miss.
     def call_type(mut self) -> int:
         let start = self.pos
-        if self.toks.end[start - 1] != self.toks.start[start] or self.half != 0:
+        if not self.toks.tight_before(start) or self.half != 0:
             return -1
         let errors = self.err_count
         self.bump()
         self.type_tokens()
         let end = self.pos + self.half
-        if self.err_count == errors and self.close_angle() and self.half == 0 and self.at(int(Tk.LParen)) and self.toks.end[self.pos - 1] == self.toks.start[self.pos]:
+        if self.err_count == errors and self.close_angle() and self.half == 0 and self.at(int(Tk.LParen)) and self.toks.tight_before(self.pos):
             let t = self.add(int(Nk.TypeRef), start + 1)
             self.end[t] = end
             return t
@@ -537,7 +539,7 @@ class Ast:
                 else:
                     self.child[n] = self.parse_list(int(Tk.RParen))
                 # Consume '?' here: grouping also returns the inner Call node.
-                if self.at(int(Tk.Question)) and self.toks.kind[self.pos - 1] == int(Tk.RParen) and self.toks.end[self.pos - 1] == self.toks.start[self.pos]:
+                if self.at(int(Tk.Question)) and self.toks.kind[self.pos - 1] == int(Tk.RParen) and self.toks.tight_before(self.pos):
                     self.pd[n] = 1
                     self.bump()
                 left = self.fin(n)
@@ -677,9 +679,10 @@ class Ast:
     def parse_fstr(mut self) -> int:
         let tk = self.pos
         let n = self.add(int(Nk.FStr), tk)
+        self.pa[n] = self.toks.count
         self.bump()
         let resume = self.pos
-        let i = self.toks.start[tk] + 2
+        let i = int(self.toks.start[tk]) + 2
         let e = self.toks.end[tk] - 1
         let first = -1
         let last = -1
@@ -701,8 +704,18 @@ class Ast:
                 if colon >= 0:
                     upto = colon
                 let source_line = self.toks.line[tk]
-                let source_start = self.toks.start[tk] - self.toks.col[tk] + 1
-                lex_into(&self.bytes, self.size, i + 1, upto, &mut self.toks, False, source_line, source_start)
+                let source_start = int(self.toks.start[tk]) - self.toks.col[tk] + 1
+                if len(self.scan_bytes) > 0:
+                    lex_into(&self.scan_bytes, self.size, i + 1, upto, &mut self.toks, False, source_line, source_start)
+                else:
+                    # Generated items arrive after the main scan buffer is gone.
+                    # Widen just this expression and restore absolute offsets.
+                    let base = i + 1
+                    let expr = new_buf(int, upto - base + 1)
+                    for p in base..upto:
+                        expr[p - base] = self.bytes[p]
+                    lex_into(&expr, upto - base, 0, upto - base, &mut self.toks, False, source_line, source_start - base)
+                    self.toks.rebase(from, base)
                 self.demote_c_from(from)
                 self.pos = from
                 self.pa[part] = self.parse_expr()
@@ -721,6 +734,7 @@ class Ast:
                 i = j + 1
             else:
                 i = i + 1
+        self.pb[n] = self.toks.count
         self.child[n] = first
         return self.fin(n)
 
@@ -1439,7 +1453,7 @@ class Ast:
                 let after_of = i > 0 and self.toks.kind[i - 1] == int(Tk.KwOf)
                 let before_fn = i + 1 < self.toks.count and self.toks.kind[i + 1] == int(Tk.KwDef)
                 if not after_of and not before_fn:
-                    self.toks.kind[i] = int(Tk.Ident)
+                    self.toks.kind[i] = u8(int(Tk.Ident))
 
     def parse_program(mut self) -> void:
         self.demote_c()
@@ -1462,9 +1476,13 @@ class Ast:
                 self.bump()
         self.child[n] = first
         self.root = self.fin(n)
+        self.scan_bytes = new_buf(int, 0)
 
 def new_ast(take bytes: buf<int>, size: int, take toks: Tokens) -> Ast:
-    return Ast(bytes=bytes, size=size, toks=toks, kind=new_buf(int, 64), tok=new_buf(int, 64), end=new_buf(int, 64), pa=new_buf(int, 64), pb=new_buf(int, 64), pc=new_buf(int, 64), pd=new_buf(int, 64), child=new_buf(int, 64), next=new_buf(int, 64), count=0, root=-1, pos=0, half=0, with_as=-1, depth=0, err_tok=new_buf(int, 8), err_code=new_buf(int, 8), err_count=0)
+    let packed_src = new_buf(u8, size + 1)
+    for i in 0..size:
+        packed_src[i] = u8(bytes[i])
+    return Ast(bytes=packed_src, scan_bytes=bytes, size=size, toks=toks, kind=new_buf(int, 64), tok=new_buf(int, 64), end=new_buf(int, 64), pa=new_buf(int, 64), pb=new_buf(int, 64), pc=new_buf(int, 64), pd=new_buf(int, 64), child=new_buf(int, 64), next=new_buf(int, 64), count=0, root=-1, pos=0, half=0, with_as=-1, depth=0, err_tok=new_buf(int, 8), err_code=new_buf(int, 8), err_count=0)
 
 # Lexes and parses `src`; the result owns the source and the tokens.
 # Moves the classes declared inside function bodies to the end of the program's items: a class

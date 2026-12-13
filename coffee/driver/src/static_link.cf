@@ -11,6 +11,12 @@ let keep_syms = False
 def set_keep_syms() -> void:
     keep_syms = True
 
+def write_executable(out: &Txt, exe: &Txt) -> int:
+    if not write_complete(out, exe) or chmod(txt_str(out), 493) != 0 or not read_file(out).same(exe):
+        say(f"error: cannot write '{txt_str(out)}'\n")
+        return 1
+    return 0
+
 # The `cc` command start for linking: sections nobody reaches are dropped, and the symbols too
 # unless `-g` was given.
 def cc_link_start() -> Txt:
@@ -114,9 +120,7 @@ def link_dynamic(paths: &Txt, flags: &Txt, out: &Txt) -> int:
     let exe = link_exe(&mut l)
     if exe.n == 0:
         return 1
-    write_file(out, &exe)
-    chmod(txt_str(out), 493)
-    return 0
+    return write_executable(out, &exe)
 
 # Links the object files named in `paths` (one per line) into the executable `out`.
 def link_static(paths: &Txt, out: &Txt, quiet: bool) -> int:
@@ -136,6 +140,4 @@ def link_static(paths: &Txt, out: &Txt, quiet: bool) -> int:
     let exe = link_exe(&mut l)
     if exe.n == 0:
         return 1
-    write_file(out, &exe)
-    chmod(txt_str(out), 493)
-    return 0
+    return write_executable(out, &exe)

@@ -1,0 +1,28 @@
+# Touch each page, including the last byte of a partial page. Reallocation
+# must give a zero-filled buffer on either side of the mapping threshold.
+def pages(n: int) -> int:
+    let b = new_buf(u8, n)
+    let i = 0
+    while i < n:
+        if b[i] != 0:
+            return 1
+        b[i] = 211
+        i += 4096
+    b[n - 1] = 255
+    if b[0] != 211 or b[n - 1] != 255:
+        return 2
+    return 0
+
+def main() -> int:
+    for pass in 0..3:
+        if pages(262128) != 0 or pages(262129) != 0 or pages(1048593) != 0:
+            return 1
+    let live = new_buf(int, 65536)
+    live[65535] = 91
+    for i in 0..5:
+        if pages(524288 + 19 * i) != 0:
+            return 2
+    live = buf_resize(live, 131072)
+    if live[65535] != 91 or live[131071] != 0:
+        return 3
+    return 0

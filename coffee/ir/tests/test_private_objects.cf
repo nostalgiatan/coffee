@@ -1,0 +1,218 @@
+from drive import *
+
+def count_op(f: &Fun, op: int) -> int:
+    let n = 0
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            if f.op[i] == op:
+                n += 1
+            i = f.nx[i]
+    return n
+
+def check_op(f: &Fun, op: int, want: int) -> int:
+    let got = count_op(f, op)
+    if got != want:
+        say(f"op {op} expected {want}, got {got}\n")
+        return 1
+    return 0
+
+def inspect(f: &Fun, rs: &Reps) -> int:
+    let text = ir_text(f, rs)
+    for i in 0..text.n:
+        say_byte(text.b[i])
+    let d = verify(f)
+    if d.n != 0:
+        say(f"verifier code {d.code[0]}\n")
+        return 1
+    return 0
+
+def sample() -> str:
+    let src = "class P:\n    a: int\n    b: int\n\nclass Box:\n    item: P\n    n: int\n"
+    src += "\ndef fields(k: int) -> int:\n    let p = P(a=k, b=2)\n    return p.a + p.b\n"
+    src += "\ndef copies(k: int) -> int:\n    let p = P(a=k, b=3)\n    let q = clone p\n    p.a = 4\n    q.b = 5\n    return p.a + q.a + p.b + q.b\n"
+    src += "\ndef nested(k: int) -> int:\n    let box = Box(item=P(a=k, b=6), n=7)\n    return box.item.a + box.n\n"
+    src += "\ndef split(p: P, flag: bool) -> int:\n    let q = clone p\n    if flag:\n        q.a = 8\n    return q.a + p.a\n"
+    src += "\ndef keep(p: P) -> P:\n    return clone p\n"
+    src += "\ndef main() -> int:\n    let p = P(a=9, b=0)\n    let q = keep(p)\n    q.a = 10\n    return fields(1) + copies(2) + nested(3) + split(p, True) + split(p, False) + p.a + q.a\n"
+    return src
+
+def source_cases() -> int:
+    let src = sample()
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_of(bytes_of_str(&src), len(src), 0, "", &mut t, &mut g)
+    if lw.bad != 0:
+        say("lowering failed\n")
+        return 1
+    let m = 0
+    for phase in 0..2:
+        if phase == 1:
+            module_opt(&mut lw.lib, &mut lw.f, &lw.rs, False)
+        say(f"phase {phase}\n")
+        for k in 0..5:
+            let name = new_txt()
+            if k == 0:
+                name.put("fields")
+            elif k == 1:
+                name.put("copies")
+            elif k == 2:
+                name.put("nested")
+            elif k == 3:
+                name.put("split")
+            else:
+                name.put("keep")
+            let n = lw.lib.find(lw.names.find(&name))
+            if n < 0:
+                say(f"missing function {k}\n")
+                return 1
+            lw.lib.restore(n, &mut lw.f)
+            m += inspect(&lw.f, &lw.rs)
+            let allocs = 0
+            let copies = 0
+            if phase == 0:
+                if k < 3:
+                    allocs = 1
+                if k == 2:
+                    allocs = 2
+                if k == 1 or k == 3:
+                    copies = 1
+            if k == 4:
+                copies = 1
+            m += check_op(&lw.f, int(Op.Alloc), allocs)
+            m += check_op(&lw.f, int(Op.Clone), copies)
+            if phase == 1 and k < 4:
+                m += check_op(&lw.f, int(Op.Free), 0) + check_op(&lw.f, int(Op.Drop), 0)
+                if k < 3:
+                    m += check_op(&lw.f, int(Op.Slot), 0) + check_op(&lw.f, int(Op.Store), 0) + check_op(&lw.f, int(Op.Load), 0)
+                else:
+                    m += check_op(&lw.f, int(Op.Slot), 1)
+    return m
+
+enum MemoryCase:
+    Large
+    Partial
+    Dynamic
+    DifferentRep
+    Debug
+    Saved
+    UnknownCall
+
+# A large object stays outside both stack budgets. A forwarded value
+# must come from the right field and must still execute its producer.
+def memory_case(kind: int) -> int:
+    let rs = new_reps()
+    let lib = new_lib()
+    let r = int(Rp.I64)
+    let f = new_fun("memory", r)
+    f.set_block(f.new_block())
+    let idx = f.param(0, r, -1)
+    let out = f.param(0, int(Rp.Ptr), -1)
+    let x = f.alloc(8192)
+    let addr = f.index(f.field(x, 8), f.cint(r, 1), 8)
+    let v = f.call(r, -1, 80)
+    f.store(addr, v)
+    if kind == int(MemoryCase.Partial):
+        f.store(f.field(x, 20), f.cint(int(Rp.I32), 9))
+    elif kind == int(MemoryCase.Dynamic):
+        f.store(f.index(x, idx, 8), idx)
+    elif kind == int(MemoryCase.DifferentRep):
+        f.store(f.field(x, 16), out)
+    elif kind == int(MemoryCase.Saved):
+        f.store(out, addr)
+    elif kind == int(MemoryCase.UnknownCall):
+        f.arg(addr)
+        f.call(int(Rp.Void), -1, 81)
+    else:
+        f.store(f.field(x, 24), idx)
+    let result = f.load(r, -1, f.field(x, 16))
+    f.free_n(x, 8192)
+    f.ret_v(result)
+    lib.save(&f, 0, 1)
+    say(f"memory case {kind}\n")
+    let m = inspect(&f, &rs)
+    module_opt(&mut lib, &mut f, &rs, kind == int(MemoryCase.Debug))
+    lib.restore(0, &mut f)
+    m += inspect(&f, &rs)
+    m += check_op(&f, int(Op.Slot), 0)
+    let keep = 1
+    if kind == int(MemoryCase.Large):
+        keep = 0
+        if f.follow(f.a[f.blast[0]]) != v:
+            say("expected value from call 80\n")
+            m += 1
+    m += check_op(&f, int(Op.Alloc), keep) + check_op(&f, int(Op.Free), keep)
+    m += check_op(&f, int(Op.Load), keep)
+    if kind == int(MemoryCase.UnknownCall):
+        return m + check_op(&f, int(Op.Store), 1) + check_op(&f, int(Op.Call), 2)
+    return m + check_op(&f, int(Op.Store), keep * 2) + check_op(&f, int(Op.Call), 1)
+
+enum CloneCase:
+    Size
+    Captured
+    Hook
+    Debug
+
+def retained_clone(kind: int) -> int:
+    let ptr = int(Rp.Ptr)
+    let r = int(Rp.I64)
+    let rs = new_reps()
+    let lib = new_lib()
+    let c = new_fun("clone.7", ptr)
+    c.set_block(c.new_block())
+    let p = c.param(0, ptr, -1)
+    let dest = c.alloc(8)
+    if kind == int(CloneCase.Hook):
+        c.call(int(Rp.Void), -1, 99)
+    c.store(dest, c.load(r, -1, p))
+    c.ret_v(dest)
+    lib.save(&c, 0, 10)
+    let f = new_fun("copy", r)
+    f.set_block(f.new_block())
+    let x = f.param(0, ptr, -1)
+    let out = f.param(0, ptr, -1)
+    let y = f.clone_of(x, 10)
+    if kind == int(CloneCase.Captured):
+        f.store(out, f.field(y, 0))
+    let v = f.load(r, -1, y)
+    if kind == int(CloneCase.Size):
+        f.free_n(y, 16)
+    else:
+        f.free_n(y, 8)
+    f.ret_v(v)
+    lib.save(&f, 1, 11)
+    say(f"retained clone {kind}\n")
+    let m = inspect(&f, &rs)
+    module_opt(&mut lib, &mut f, &rs, kind == int(CloneCase.Debug))
+    lib.restore(1, &mut f)
+    m += inspect(&f, &rs)
+    m += check_op(&f, int(Op.Clone), 1) + check_op(&f, int(Op.Free), 1)
+    if kind == int(CloneCase.Hook):
+        lib.restore(0, &mut f)
+        m += check_op(&f, int(Op.Call), 1)
+    return m
+
+def runtime_case(src: str, want: int) -> int:
+    let m = 0
+    for level in 0..2:
+        let obj = build_src(src, level)
+        if obj.n == 0:
+            return 1
+        let result = run_object(&obj, True)
+        say(f"O{level} expected {want}, got {result}\n")
+        if result != want:
+            m += 1
+    return m
+
+def main() -> int:
+    let m = source_cases()
+    for k in 0..7:
+        m += memory_case(k)
+    for k in 0..4:
+        m += retained_clone(k)
+    m += runtime_case(sample(), 81)
+    let hooks = "let events = 0\n\nclass P:\n    n: int\n\nclass Guard:\n    p: P\n\n    def __drop__(self) -> void:\n        events = events * 10 + self.p.n\n"
+    hooks += "\ndef release() -> void:\n    let p = P(n=1)\n    let q = clone p\n    q.n = 2\n    let a = Guard(p=p)\n    let b = Guard(p=q)\n\ndef main() -> int:\n    release()\n    return events\n"
+    m += runtime_case(hooks, 21)
+    say(f"private object failures {m}\n")
+    return m

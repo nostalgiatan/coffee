@@ -14,6 +14,17 @@ let diag_read = empty_diag_reader()
 let diag_entry = new_txt()
 let diag_import = new_txt()
 let diag_unit = -1
+# A synthesized spelling may live outside the original line. Record the
+# old byte offset (+1) only for drivers displaying source and only on demand.
+let diag_offsets = new_buf(int, 0)
+
+def remember_diag_offset(a: &Ast, tok: int) -> void:
+    if not diag_source_on:
+        return
+    if tok >= len(diag_offsets):
+        diag_offsets = buf_resize(diag_offsets, a.toks.count)
+    if diag_offsets[tok] == 0:
+        diag_offsets[tok] = int(a.toks.start[tok]) + 1
 
 def set_diag_files(take entry: Txt, reader: def(&Txt) -> Txt) -> void:
     diag_entry = entry
@@ -24,6 +35,7 @@ def set_diag_files(take entry: Txt, reader: def(&Txt) -> Txt) -> void:
 def set_diag_source(on: bool) -> void:
     diag_source_on = on
     if not on:
+        diag_offsets = new_buf(int, 0)
         diag_entry = new_txt()
         diag_import = new_txt()
         diag_unit = -1
@@ -108,6 +120,9 @@ def diag_cells(b: &buf<int>, i: int, end: int) -> int:
 # Columns count bytes like the lexer. Pad from the same gutter as the
 # excerpt so even a terminal with non-default tab stops aligns the caret.
 def put_diag_line(out: &mut Txt, b: &buf<int>, start: int, end: int, at: int, flat: bool) -> void:
+    put_diag_window(out, b, start, end, at, flat, at - start + 1)
+
+def put_diag_window(out: &mut Txt, b: &buf<int>, start: int, end: int, at: int, flat: bool, column: int) -> void:
     let lo = start
     let hi = end
     if at - lo > 100:
@@ -143,7 +158,7 @@ def put_diag_line(out: &mut Txt, b: &buf<int>, start: int, end: int, at: int, fl
     if flat:
         out.put("flattened ")
     out.put("column ")
-    out.put_int(at - start + 1)
+    out.put_int(column)
     out.put_byte(10)
 
 # Flattening may replace a qualified name or lengthen a local class name.
@@ -184,7 +199,9 @@ def put_diag_context(out: &mut Txt, a: &Ast, tok: int) -> void:
         return
     let line = a.toks.line[tok]
     let sg = dbg_seg_of(line)
-    let at = a.toks.start[tok]
+    let at = int(a.toks.start[tok])
+    if tok < len(diag_offsets) and diag_offsets[tok] > 0:
+        at = diag_offsets[tok] - 1
     let lo = at - a.toks.col[tok] + 1
     if sg < 0 or lo < 0 or lo > at or at > a.size:
         return
@@ -209,7 +226,17 @@ def put_diag_context(out: &mut Txt, a: &Ast, tok: int) -> void:
             diag_unit = unit
         if put_original_line(out, &diag_import, ln, a, lo, hi, at):
             return
-    put_diag_line(out, &a.bytes, lo, hi, at, True)
+    # Widen just the excerpt, including one byte beyond each clipping limit.
+    let left = lo
+    let right = hi
+    if at - left > 100:
+        left = at - 101
+    if right - at > 100:
+        right = at + 101
+    let window = new_buf(int, right - left)
+    for i in left..right:
+        window[i - left] = a.bytes[i]
+    put_diag_window(out, &window, 0, right - left, at - left, True, at - lo + 1)
 
 def diagnostic_report(a: &Ast, tok: int, indent: &str, message: &str, suffix: &str) -> Txt:
     let out = diagnostic_text(a, tok, indent, message)

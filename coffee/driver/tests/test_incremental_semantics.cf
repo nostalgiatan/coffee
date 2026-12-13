@@ -1,0 +1,63 @@
+# Run with the integrated coffee2 first on PATH.
+from cstr import *
+from files import *
+from flat import *
+from libc import system, chdir of c
+
+def put_source(path: &str, body: str) -> void:
+    write_file(&txt_of(path), &txt_of(&body))
+
+def build(label: str, cache: str, want: int, clue: &str) -> int:
+    let status = system(f"coffee2 entry.cf -j 1 --time --incremental {cache} -o app > {label}.log 2>&1")
+    let log = f"{label}.log"
+    let data = read_file(&txt_of(&log))
+    let ok = status == want * 256 and find_in(&data, 0, data.n, clue) >= 0
+    say(f"{label} rc={status // 256} ok={ok}\n")
+    if ok:
+        return 0
+    return 1
+
+def borrow_cases() -> int:
+    # Both functions exceed small_fn's 60-token cutoff.
+    let pad = "    let z = 1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1\n"
+    let pick = "def pick(a: &int, b: &int) -> &int:\n" + pad + "    return "
+    let entry = "from lib import pick\ndef relay(a: &int) -> &int:\n" + pad + "    return pick(a, &z)\ndef main() -> int:\n    return 0\n"
+    put_source("entry.cf", entry)
+    put_source("lib.cf", pick + "a\n")
+    let m = build("base", "obj", 0, "2 compiled")
+    put_source("lib.cf", pick + "b\n")
+    m += build("changed", "obj", 1, "ownership finding")
+    m += build("repeat", "obj", 1, "ownership finding")
+    if system("mv obj changed-cache") != 0:
+        return 90
+    m += build("cold", "obj", 1, "ownership finding")
+    put_source("lib.cf", pick + "a\n")
+    m += build("fixed", "obj", 0, "2 compiled")
+    put_source("entry.cf", entry + "def other() -> int:\n    return 3\n")
+    m += build("caller", "obj", 0, "compiled")
+    if system("mv obj caller-cache") != 0:
+        return 91
+    m += build("caller-cold", "obj", 0, "2 compiled")
+    return m
+
+def spacing_cases() -> int:
+    let m = 0
+    let gen = "def id<T>(take x: T) -> T:\n    return x\ndef main() -> int:\n    return id<int>"
+    put_source("entry.cf", gen + "(7)\n")
+    m += build("tight", "gap", 0, "1 compiled")
+    put_source("entry.cf", gen + " (7)\n")
+    m += build("space", "gap", 1, "front end:")
+    m += build("space-again", "gap", 1, "front end:")
+    if system("mv gap space-cache") != 0:
+        return 92
+    m += build("space-cold", "gap", 1, "front end:")
+    return m
+
+def main() -> int:
+    # Keep tea's ./bin, logs and optional selector outside the cold caches.
+    let spacing_only = access("spacing-only", 0) == 0
+    if system("rm -rf incremental-semantics-work && mkdir incremental-semantics-work") != 0 or chdir("incremental-semantics-work") != 0:
+        return 1
+    if spacing_only:
+        return spacing_cases()
+    return borrow_cases() + spacing_cases()

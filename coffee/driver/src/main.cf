@@ -3,6 +3,7 @@
 # The standard C library gives a program no arguments, so they are read from /proc/self/cmdline.
 # The flattener records each resolved source once, retaining every import binding.
 from drive import *
+from scalar import *
 from cirgen import *
 from minrt import *
 from cstr import *
@@ -20,6 +21,7 @@ from cheader import *
 from libc import fflush, system, exit of c
 
 class Cli:
+    scalar: int
     input: Txt
     output: Txt
     emit_only: bool
@@ -94,7 +96,7 @@ def cmdline() -> Txt:
     return read_file(&p)
 
 def parse_cli(fl: &mut Flat) -> Cli:
-    let cli = Cli(input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), jobs=0, static_link=False, dynamic=False, auto_static=False, emit_cir=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
+    let cli = Cli(scalar=0, input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), jobs=0, static_link=False, dynamic=False, auto_static=False, emit_cir=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
     # the default target is the machine the compiler runs on (a compiler cross compiled for aarch64 or
     # riscv64 writes code for it); `--target=` below overrides
     let hm = host_machine()
@@ -200,12 +202,17 @@ def parse_cli(fl: &mut Flat) -> Cli:
                 cli.set_flat_only()
             elif has_prefix(&w, "--target="):
                 let tn = slice(&w, 9, w.n)
+                cli.scalar = scalar_machine(&tn)
+                if cli.scalar != 0:
+                    set_vector_loops(False)
+                    set_strength(0)
+                    continue
                 let st = set_target(&tn)
                 if st == 1:
-                    say(f"error: unknown target '{txt_str(&tn)}' (known: {target_names()})\n")
+                    say(f"error: unknown target '{txt_str(&tn)}' (known: {target_names()}, loongarch64-linux, ppc64le-linux, mips64el-linux)\n")
                     cli.set_bad()
                 elif st == 2:
-                    say(f"error: the target '{txt_str(&tn)}' has no code generator yet (known: {target_names()})\n")
+                    say(f"error: the target '{txt_str(&tn)}' has no code generator yet (known: {target_names()}, loongarch64-linux, ppc64le-linux, mips64el-linux)\n")
                     cli.set_bad()
                 else:
                     set_ld_arch(target_arch)
@@ -231,14 +238,6 @@ def parse_cli(fl: &mut Flat) -> Cli:
                 cli.set_bad()
     return cli
 
-# The working directory, from `PWD` in the environment; empty when it is not there.
-def count_lines(t: &Txt) -> int:
-    let n = 0
-    for i in 0..t.n:
-        if t.b[i] == 10:
-            n = n + 1
-    return n
-
 # The directory part of a path ("." when there is none).
 def dir_of(path: &Txt) -> Txt:
     let cut = 0 - 1
@@ -261,6 +260,9 @@ def main() -> int:
     let cli = parse_cli(&mut fl)
     if cli.bad > 0 or cli.input.n == 0:
         return usage()
+    if cli.scalar != 0 and (cli.emit_only or cli.dynamic or cli.emit_cir or cli.gen_cfc or cli.have_c or cli.cache.n > 0 or cli.debug or cli.stats or cli.lint or cli.lines_path.n > 0 or target_sandbox or elf_hide):
+        say("error: experimental scalar targets support only direct static executables and --emit-flat\n")
+        return 1
     let src = cli.read_input()
     if src.n < 0:
         say(f"error: cannot read '{cli.input_str()}'\n")
@@ -269,19 +271,20 @@ def main() -> int:
         return gen_cfc_main(&cli.input, &cli.output)
     if cli.have_c:
         have_c_main(&cli.input, &src)
+    if incremental_hit(&mut fl, &cli):
+        return 0
     let dir = cli.input_dir()
     let scope = new_module_scope()
-    fl.flatten_with_scope(&src, &dir, &cli.input, &mut scope)
+    let tokens = fl.flatten_with_scope(&src, &dir, &cli.input, &mut scope)
     if fl.errs > 0:
         return 1
     phase("flatten")
-    let tree = parse_bytes_flat(copy_bytes(&fl.out.b, fl.out.n), fl.out.n)
-    let fixed = renamed_classes_in(&tree, &fl.out)
-    if fixed.n > 0:
-        fl.out = fixed
-        tree = parse_bytes_flat(copy_bytes(&fl.out.b, fl.out.n), fl.out.n)
-    if expand_json_calls(&tree, &mut fl, &mut scope):
-        tree = parse_bytes_flat(copy_bytes(&fl.out.b, fl.out.n), fl.out.n)
+    let diag_reader = def(path: &Txt) -> Txt:
+        return read_file(path)
+    if not cli.flat_only:
+        set_diag_files(src, diag_reader)
+    let tree = parse_flattened(&fl.out, tokens)
+    specialize_calls(&mut tree, &mut fl, &mut scope, cli.flat_only)
     if fl.errs > 0:
         return 1
     phase("rename")
@@ -293,9 +296,11 @@ def main() -> int:
     if cli.debug or cli.lines_path.n > 0 or cli.lint:
         pwd = pwd_of()
     set_line_map(&fl.seg_line, &fl.seg_src, &fl.seg_unit, fl.nseg, &fl.units, fl.lines, &pwd)
-    let diag_reader = def(path: &Txt) -> Txt:
-        return read_file(path)
-    set_diag_files(src, diag_reader)
+    if cli.scalar != 0:
+        let exe = scalar_program(tree, cli.level, cli.scalar, fl.cfc_str())
+        if exe.n == 0:
+            return 1
+        return write_executable(&cli.out_path(), &exe)
     if cli.emit_cir:
         # -O0 makes the module of the first tier: the IR as lowered, not optimized
         let cir_opt = 0
@@ -304,7 +309,7 @@ def main() -> int:
         let vmap = new_txt()
         if cli.debug:
             set_debug_vars()
-        let cir = build_cir_map(copy_bytes(&fl.out.b, fl.out.n), fl.out.n, cir_opt, fl.cfc_str(), &mut vmap)
+        let cir = build_cir_ast(tree, cir_opt, fl.cfc_str(), &mut vmap)
         set_diag_source(False)
         no_lines()
         if cir.n == 0:
@@ -348,7 +353,8 @@ def main() -> int:
             jobs = 16
         hoist_classes(&mut tree)
         return build_incremental(&fl, tree, &cli.cache, &target, opt, jobs, cli.static_link, cli.auto_static, cli.debug)
-    let obj = build_txt(&fl.out, opt, fl.cfc_str())
+    let obj = build_ast(tree, opt, fl.cfc_str())
+    phase("object")
     set_diag_source(False)
     no_perf()
     if obj.n == 0:
@@ -392,6 +398,7 @@ def main() -> int:
     let flags = new_txt()
     fl.link_flags(&mut flags)
     let rc = link_objects(&list, &quoted, &flags, &out, cli.static_link, cli.auto_static)
+    phase("link")
     if rc == 0 and cli.debug:
         # a program `cc` linked has no DWARF yet: build it from the symbols the link kept
         let exe = read_file(&out)

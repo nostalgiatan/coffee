@@ -214,27 +214,28 @@ class ModuleScope:
                     return
             self.uses.add(u, ln, id, target, id)
 
-    def resolve(mut self, fl: &mut Flat, prelude: bool) -> void:
+    # Hand the lexer output to the parser whenever it still describes fl.out.
+    def resolve(mut self, fl: &mut Flat, prelude: bool) -> Tokens:
         let tk = lex_bytes(&fl.out.b, fl.out.n)
         self.collect(fl, &tk, 0)
         if prelude and fl.errs == 0:
             let offset = fl.out.n
             self.implicit_print(fl, &module_tokens(&fl.out, &tk))
             if fl.errs > 0:
-                return
+                return new_tokens()
             if fl.out.n > offset:
                 tk = lex_bytes(&fl.out.b, fl.out.n)
                 self.collect(fl, &tk, offset)
         self.imports(fl)
         if fl.errs > 0:
-            return
+            return new_tokens()
         let change = False
         for i in 0..self.bound.n:
             let orig = self.bound.remote[i]
             if orig != self.bound.local[i] or self.private_name(self.bound.target[i], orig):
                 change = True
         if not change:
-            return
+            return tk
         # The prefix cannot occur anywhere in the input, even as a local.
         let pattern = txt_str(&self.prefix)
         while find_in(&fl.out, 0, fl.out.n, &pattern) >= 0:
@@ -243,6 +244,7 @@ class ModuleScope:
         let out = new_txt()
         self.rewrite(fl, &module_tokens(&fl.out, &tk), &mut out)
         fl.out = out
+        return new_tokens()
 
     def rewrite(self, fl: &mut Flat, tk: &Tokens, out: &mut Txt) -> void:
         let pos = 0

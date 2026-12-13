@@ -1,0 +1,108 @@
+# Per-source parse cache. Store only the original import tokens. A resolved
+# path, an alias target or a symbol spelling depends on the rest of the graph.
+from cache_bytes import *
+
+class ModuleCache:
+    dir: Txt
+    compiler: Txt
+    context: Txt
+    probes: Txt
+    parsed: int
+    reused: int
+
+    # Record every unsuccessful search before the selected file, including
+    # searches from repeated edges whose target was already included.
+    def missing(mut self, path: &Txt) -> void:
+        if self.context.n > 0:
+            self.probes.put_byte('-')
+            self.probes.put_all(path)
+            self.probes.put_byte(10)
+
+    def imports(mut self, path: &Txt, src: &Txt) -> Tokens:
+        let digest = cache_digest(src)
+        if self.context.n > 0:
+            self.probes.put_byte('+')
+            self.probes.put_all(&digest)
+            self.probes.put_all(path)
+            self.probes.put_byte(10)
+        let file = cache_path(&self.dir, &cache_digest(path), ".imports")
+        let key = copy_txt(&self.compiler)
+        key.put_all(&digest)
+        let hit = cached_imports(&file, &key, src.n)
+        if hit.count > 0:
+            self.reused += 1
+            return hit
+        self.parsed += 1
+        return parse_module_imports(src, &file, &key)
+
+def new_module_cache() -> ModuleCache:
+    return ModuleCache(dir=new_txt(), compiler=new_txt(), context=new_txt(), probes=new_txt(), parsed=0, reused=0)
+
+def put_offset(data: &mut Txt, value: int) -> void:
+    for i in 0..4:
+        data.put_byte((value >> (8 * i)) & 255)
+
+def get_offset(data: &Txt, pos: int) -> int:
+    let v = 0
+    for i in 0..4:
+        v = v | (data.b[pos + i] << (8 * i))
+    return v
+
+# Fixed-size rows, followed in memory by an EOF even for import-free files.
+def cached_imports(path: &Txt, key: &Txt, size: int) -> Tokens:
+    let data = read_record(path)
+    let tk = new_tokens()
+    if data.n < key.n or (data.n - key.n) % 13 != 0 or not slice(&data, 0, key.n).same(key):
+        return tk
+    let p = key.n
+    while p < data.n:
+        let k = data.b[p]
+        let lo = get_offset(&data, p + 1)
+        let hi = get_offset(&data, p + 5)
+        let line = get_offset(&data, p + 9)
+        if hi < lo or hi > size or line < 1 or line > size + 1 or k > int(Tk.Question):
+            return new_tokens()
+        tk.push(k, lo, hi, line, 1)
+        p += 13
+    tk.push(int(Tk.Eof), size, size, size + 1, 1)
+    return tk
+
+# Parse a file without splicing any of its dependencies. The driver's
+# single-line grammar is stricter than the parser's. Conversely, qualified
+# types may only parse after binding. Leave diagnostics to the ordinary
+# resolver / final parser whenever these views disagree.
+def parse_module_imports(src: &Txt, file: &Txt, key: &Txt) -> Tokens:
+    let bytes = new_buf(int, src.n + 1)
+    for i in 0..src.n:
+        bytes[i] = src.b[i]
+    let a = parse_bytes_flat(bytes, src.n)
+    if a.err_count > 0 or src.n >= 4294967295:
+        return lex_bytes(&src.b, src.n)
+    let data = copy_txt(key)
+    let node = a.child[a.root]
+    let tk = new_tokens()
+    for i in 0..a.toks.count:
+        if a.toks.kind[i] == int(Tk.Eof):
+            break
+        if a.toks.col[i] != 1 or a.toks.kind[i] != int(Tk.Ident) or not is_import_line(src, a.toks.start[i], src.n):
+            continue
+        while node >= 0 and a.tok[node] < i:
+            node = a.next[node]
+        let module = new_txt()
+        let end = -1
+        if node < 0 or a.tok[node] != i or a.kind[node] != int(Nk.Import) or import_members(src, &a.toks, i, &mut module, &mut end) < 0:
+            return lex_bytes(&src.b, src.n)
+        for q in i..a.end[node]:
+            let k = a.toks.kind[q]
+            let lo = a.toks.start[q]
+            let hi = a.toks.end[q]
+            let line = a.toks.line[q]
+            tk.push(k, lo, hi, line, 1)
+            data.put_byte(k)
+            put_offset(&mut data, lo)
+            put_offset(&mut data, hi)
+            put_offset(&mut data, line)
+    tk.push(int(Tk.Eof), src.n, src.n, src.n + 1, 1)
+    seal_record(&mut data)
+    write_file(file, &data)
+    return tk
