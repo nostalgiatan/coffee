@@ -259,13 +259,11 @@ class Checker:
         let i = a.tok[t]
         while i < a.end[t]:
             if a.toks.kind[i] == int(Tk.Ident):
-                let after_amp = i > a.tok[t] and a.toks.kind[i - 1] == int(Tk.Amp)
-                if not (after_amp and tok_is(a, i, "mut")):
-                    let r = self.loc.find_tok(a, i, 0)
-                    if r < 0:
-                        self.diag(i, int(Sc.UndefinedType))
-                    else:
-                        self.loc.used[r] = 1
+                let r = self.loc.find_tok(a, i, 0)
+                if r < 0:
+                    self.diag(i, int(Sc.UndefinedType))
+                else:
+                    self.loc.used[r] = 1
             i = i + 1
 
     # ---- expressions ---------------------------------------------------
@@ -483,10 +481,6 @@ class Checker:
             while extra >= 0:
                 self.expr(a, g, extra)
                 extra = a.next[extra]
-        elif k == int(Nk.Mv):
-            self.expr(a, g, a.pa[n])
-            if a.pb[n] >= 0:
-                self.declare(a, a.pb[n], int(Sk.Local))
         elif k == int(Nk.TypeAlias):
             self.type_ref(a, a.pb[n])
             if self.in_fn == 1 and a.pa[n] >= 0:
@@ -667,13 +661,13 @@ class Checker:
             if self.loc.mod[i] == self.cur:
                 a.pa[l] = self.loc.tok[i]
 
-    # The global row of the class a single-name type (`Box`, `&Box`, `&mut Box`) names; -1
+    # The global row of the class a single-name type (`Box`, `&Box`, `mut Box`) names; -1
     # when it is anything else.
     def class_of_type(self, a: &Ast, t: int) -> int:
         if t < 0:
             return -1
         let i = a.tok[t]
-        while i < a.end[t] and (a.toks.kind[i] == int(Tk.Amp) or tok_is(a, i, "mut")):
+        while i < a.end[t] and (a.toks.kind[i] == int(Tk.Amp) or a.toks.kind[i] == int(Tk.KwMut)):
             i = i + 1
         if i != a.end[t] - 1 or a.toks.kind[i] != int(Tk.Ident):
             return -1

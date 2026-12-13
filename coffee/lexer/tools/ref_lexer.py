@@ -1,4 +1,4 @@
-KW="def c class type packed enum of if elif else while for in match let mv clone copy del clean raise return break continue use as True False int float bool string str void".split()
+KW="def c class type packed enum of if elif else while for in match let take mut clone copy del clean raise return break continue use as True False int float bool string str void".split()
 BIN2={'//','<<','>>','==','!=','<=','>='}
 ASSIGN2={'+=','-=','*=','/=','%='}
 OP2=BIN2 | ASSIGN2 | {'->','::','..'}

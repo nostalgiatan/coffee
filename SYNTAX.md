@@ -55,13 +55,13 @@ foo, _bar, my_var_123, ClassName, my_function
 ```
 def, class, type, packed, enum, of
 if, elif, else, while, for, in, match
-let, mv, clone, copy, del, clean, raise, return, break, continue
+let, take, mut, clone, copy, del, clean, raise, return, break, continue
 use, as
 True, False, and, or, not
 int, float, bool, string, str, void
 ```
 
-`c` 在 `c def` 和 `of c` 中有特殊含义，其他位置可以作为名字。`copy` 与 `clean` 仍可被解析，但类型检查为错误，不是受支持的操作。
+`take` 和 `mut` 是保留字，不能用作标识符。`c` 在 `c def` 和 `of c` 中有特殊含义，其他位置可以作为名字。`copy` 与 `clean` 仍可被解析，但类型检查为错误，不是受支持的操作。
 
 ### 注释
 
@@ -162,7 +162,7 @@ let positive: def(int) -> bool = def(n: int) -> bool:
 
 ```coffee
 &T        # 不可变引用
-&mut T    # 可变引用
+mut T     # 可变引用
 ```
 
 #### 泛型应用
@@ -216,7 +216,7 @@ let table: [int; 3] = [1, 2, 3]
 let origin: Point = Point { x: 0, y: 0 }
 ```
 
-全局变量归程序所有。可以读取字段、借用、修改元素或整体重新赋值。赋新值时会释放旧资源。不能通过 `mv`、`del`、按值传参或返回值取走全局资源（E302）。需要独立副本时用 `clone greeting`，全局缓冲区可用 `&store` 借出。
+全局变量归程序所有。可以读取字段、借用、修改元素或整体重新赋值。赋新值时会释放旧资源。`take` 不能用于任何全局变量。也不能用 `del`、按值传参或返回值取走全局资源（E302）。需要独立副本时用 `clone greeting`，全局缓冲区可用 `&store` 借出。
 
 ### 赋值语句
 
@@ -230,14 +230,14 @@ x = 100
 name = "Updated"
 ```
 
-赋值目标还可以是数组元素或 `&mut` 引用指向的位置：
+赋值目标还可以是数组元素或可变引用指向的位置：
 
 ```coffee
 a[i] = v      # 写数组元素
-*r = *r + 1   # 通过 &mut 引用写入
+*r = *r + 1   # 通过可变引用写入
 ```
 
-`*r = v` 要求 `r` 是 `&mut T`。替换 `buf<T>` 中已有的资源元素时，旧元素会被释放。
+`*r = v` 要求 `r` 是 `mut T`。替换 `buf<T>` 中已有的资源元素时，旧元素会被释放。
 
 ### 复合赋值
 
@@ -338,7 +338,9 @@ let ok = not x == y and ready or paused
 not x        # 逻辑非
 ~x           # 位非（按位取反）
 &x           # 不可变借用（变量、字段 p.x、下标 a[i]）
-&mut x       # 可变借用
+mut x        # 可变借用
+take x       # 显式移动到按值位置
+clone x      # 克隆
 *r           # 解引用
 ```
 
@@ -392,7 +394,7 @@ def main() -> int:
 
 自动借用只发生在 Coffee 调用的实参位置。形参必须是具体的共享引用 `&T`，实参必须是类型恰好为 `T` 的局部变量或按值参数，且 `T` 是字符串、整数、浮点数或布尔值。函数返回值也限于这些类型或 `void`。此时 `f(x)` 与 `f(&x)` 接受相同的借用检查。按值形参仍按所有权规则处理，编译器不会隐式克隆。
 
-可变借用仍写 `&mut x`。借用类、缓冲区、字段、下标或全局变量，以及调用返回引用的函数时，仍要显式写 `&`。已有引用可直接传递。
+可变借用必须显式写 `mut x` 或传入已有可变引用。要共享借用类实例、缓冲区、字段、下标或全局变量，仍要显式写 `&`。调用返回引用的函数时也一样。已有引用可直接传递。
 
 ### 多行语句
 
@@ -571,7 +573,7 @@ b = buf_resize(b, 32)                # 新缓冲区：独立复制保留的元�
 memset(buf_ptr(b), 0, 8)             # buf_ptr 显式取出 object 交给 C，调用期间 b 必须还活着
 ```
 
-`buf<T>` 是资源：不能 `let c = b` 复制，按值传参或返回就是移动，字段里的 `buf<T>` 随所属类一起释放。不带类型参数的 `buf` 仍是 C 边界上的拥有型裸指针（`let p: buf = malloc(n)`，ABI 是 `void*`），两者不要混用。借用：`&buf<T>` / `&mut buf<T>` 可以通过下标读取和取 `len`；`&buf<T>` 还能传给 `[T]` 参数（切片是只读视图，不拥有缓冲区，不会释放它）。子切片 `b[lo..hi]`、`b[lo..]`、`b[..hi]` 同样得到 `[T]` 视图，范围越界时终止程序。子切片目前只能直接写在用它的地方（实参、`len(...)`），不能 `let s = b[1..3]`，因为视图指向 `b`，而编译器还不会追踪这种借用。
+`buf<T>` 是资源：不能 `let c = b` 复制，按值传参或返回就是移动，字段里的 `buf<T>` 随所属类一起释放。不带类型参数的 `buf` 仍是 C 边界上的拥有型裸指针（`let p: buf = malloc(n)`，ABI 是 `void*`），两者不要混用。借用：`&buf<T>` / `mut buf<T>` 可以通过下标读取和取 `len`；`&buf<T>` 还能传给 `[T]` 参数（切片是只读视图，不拥有缓冲区，不会释放它）。子切片 `b[lo..hi]`、`b[lo..]`、`b[..hi]` 同样得到 `[T]` 视图，范围越界时终止程序。子切片目前只能直接写在用它的地方（实参、`len(...)`），不能 `let s = b[1..3]`，因为视图指向 `b`，而编译器还不会追踪这种借用。
 
 不能直接 `clone` 一个 `buf<T>`。克隆包含 `buf<T>` 字段的类时会新建缓冲区，独立复制其中的资源元素。
 
@@ -581,7 +583,7 @@ memset(buf_ptr(b), 0, 8)             # buf_ptr 显式取出 object 交给 C，�
 
 ### 其他限制（目前）
 
-- 同一作用域重复定义函数是 E201；缩进必须回到某个已有层级，否则报错；`else if` 等价于 `elif`。自举编译器允许通过类引用修改字段，包括 `&T`，但通过 `*r = v` 写入仍要求 `&mut T`。`x = f(x)` 这种把变量交给函数再接回新值的写法，赋值后变量重新持有资源，作用域结束照常释放。
+- 同一作用域重复定义函数是 E201；缩进必须回到某个已有层级，否则报错；`else if` 等价于 `elif`。自举编译器允许通过类引用修改字段，包括 `&T`，但通过 `*r = v` 写入仍要求 `mut T`。`x = f(x)` 这种把变量交给函数再接回新值的写法，赋值后变量重新持有资源，作用域结束照常释放。
 - 元组下标 `t.0` 不支持（报错会明说），请用带命名字段的类。
 - 支持函数值。嵌套函数和匿名函数不能捕获外层局部变量。继承没有动态分派。
 
@@ -603,6 +605,35 @@ def add(a: int, b: int) -> int:
 def greet(name: str) -> str:
     return f"Hello, {name}!"
 ```
+
+### 可变标量参数与显式引用
+
+```coffee
+def inc(mut x: int) -> void:
+    x += 1
+
+def reset(x: mut int) -> void:
+    *x = 0
+
+def main() -> int:
+    let value = 9
+    reset(mut value)
+    inc(mut value)
+    let r: mut int = mut value
+    inc(r)
+    return value
+```
+
+这里两次调用 `inc` 都会修改 `value`，最终返回 2。
+
+- `mut x: int` 把 `mut` 放在参数名前。函数体里直接读写 `x`。这种写法只支持整数、浮点数和布尔值，不能用于 `self`，也不能与引用类型叠加。
+- `x: mut T` 把 `mut` 放在类型前。此时 `x` 是显式可变引用。标量通过 `*x` 读写，类和缓冲区直接通过 `x.field`、`x[i]` 修改内容。不能通过 `*x = value` 整体替换字符串、类实例等以指针表示的对象（E104）。
+
+两种形式都要求调用方写 `mut value` 或传入已有的可变引用。可变借用不会自动插入。共享引用的[自动借用](#字符串借用)也有类型和返回值限制。
+
+`mut` 的目标需要是局部变量、参数或以它们为根的可写字段或元素。全局变量和临时表达式不能直接用作可变借用目标。不能在一次调用中把同一可变引用或它的局部别名同时传给两个可变参数（E401）。返回按值参数自身的地址会报 E400。
+
+用 `--have-c` 导出标量可变参数时，C 头文件使用指针类型。例如 `c def bump(mut n: int) -> void` 对应 `void bump(long long* n)`。
 
 ### C ABI 函数
 
@@ -869,7 +900,7 @@ def main() -> int:
 
 值类型（`int`、`float`、`bool` 和只含值类型的元组、定长数组）可以复制。资源类型（类、`str`、带载荷的枚举、`buf`、`buf<T>` 等）按所有权转移。作用域退出时自动释放仍持有的资源，`del` 仅用于提前释放。`copy` 和 `clean` 不能用于复制或释放。
 
-- 在 `let b = a`、`b = a`、按值传参、返回和构造容器时，如果资源变量 `a` 在后续所有路径上都不再使用，就会隐式移动。否则报 E302。需要保留原值时显式 `clone`，需要交出所有权时可用 `mv`。循环回到下一轮也是一条路径。
+- 在 `let b = a`、`b = a`、按值传参、返回和构造容器时，如果资源变量 `a` 在后续所有路径上都不再使用，就会隐式移动。否则报 E302。需要保留原值时显式 `clone`，需要交出所有权时可用 `take`。循环回到下一轮也是一条路径。
 - 不能直接从字段、下标或解引用的位置搬出资源（如 `return p.name`、`let x = a[i]`、`let y = *r`）。可借用或写 `clone p.name`。移动后再读报 E300，提前释放后再读报 E301。重新赋值后变量持有新值。
 - 数组、元组和类释放自己拥有的元素或字段。引用不释放所指对象。切片是视图，不释放底层缓冲区。带类型的缓冲区先释放资源元素，再释放存储块。
 - `object` 是 C 句柄，按移动规则检查，但 Coffee 不会 `free` 它指向的对象。裸 `buf` 拥有一个可用 `free` 释放的指针。例如 `let p: buf = malloc(n)` 把释放责任交给 Coffee。文件句柄等需要专用释放函数的对象应保留为 `object`。
@@ -879,17 +910,23 @@ def main() -> int:
 ### 移动操作（转移所有权）
 
 ```coffee
-mv source target
+let source = "Coffee"
+let target = take source
 ```
 
-将 `source` 的所有权转移给 `target`，`source` 变为无效。被借用的变量不能 `mv`。
+`take source` 把值移给 `target`。它只能出现在按值位置，例如初始化、按值传参和返回。操作数必须是局部变量或按值参数的名字，不能是引用、字段、下标、解引用、临时值或全局变量。借用尚未结束时也不能移动。
+
+标量通常会复制，但 `let b = take a` 即使在 `a` 是整数时也会使它失效。重新赋值前再读 `a` 报 E300。
 
 ### 克隆操作（创建副本）
 
 ```coffee
-clone source target
-let b: T = clone a
+let source = "Coffee"
+let backup = clone source
+let target = take source
 ```
+
+克隆后仍可使用 `source`。把它移动给 `target` 后，`backup` 仍保留独立副本。
 
 类的 `clone` 深复制嵌套的字符串、类、资源数组、元组和带类型的缓冲区字段。`object`、引用、切片只复制句柄或视图。裸 `buf` 和 `buf<T>` 不能直接克隆。
 
@@ -910,14 +947,14 @@ del var1, var2, var3
 let x = 1
 let y: &int = &x
 let before = *y
-let z: &mut int = &mut x
+let z: mut int = mut x
 *z = before + 1
 ```
 
 规则（过程内）：地点可以是变量、字段 `p.x`、下标 `a[i]`。
 
-- 同一地点可以有多个 `&`，或一个 `&mut`，不能同时存在。
-- 借用期间不能对该地点赋值、`mv` 或 `del`。
+- 同一地点可以有多个 `&`，或一个 `mut`，不能同时存在。
+- 借用期间不能对该地点赋值、`take` 或 `del`。
 - 可变借用期间不能把该地点当普通值使用。
 - 不得返回局部变量或按值参数自身的地址。可以返回从引用参数取得的引用。
 - 借用持续到持有它的引用最后一次使用。未保存的借用在语句结束时失效。
@@ -1022,7 +1059,7 @@ c def coffee_function(param: type) -> return_type:
 从高到低：
 
 1. 函数调用、成员访问、下标：`()` `.` `[]`（可任意串联：`a[1].x`、`c.me().get()`、`mk()[2]`）
-2. 高优先级一元运算符 `~`、`-`、`&`、`&mut`、`*`、`mv`、`clone`
+2. 高优先级一元运算符 `~`、`-`、`&`、`mut`、`*`、`take`、`clone`
 3. 乘除取模: `*`, `/`, `//`, `%`
 4. 加减: `+`, `-`
 5. 移位: `<<`, `>>`
@@ -1119,13 +1156,13 @@ def main() -> int:
 ```
 def, class, type, packed, enum, of
 if, elif, else, while, for, in, match
-let, mv, clone, copy, del, clean, raise, return, break, continue
+let, take, mut, clone, copy, del, clean, raise, return, break, continue
 use, as
 True, False, and, or, not
 int, float, bool, string, str, void
 ```
 
-`c` 用于 `c def` 和 `of c`，`mut` 用于 `&mut`，`catch` 用于 `@catch(handler)`。
+`c` 用于 `c def` 和 `of c`，`catch` 用于 `@catch(handler)`。
 
 ### 运算符与分隔符
 

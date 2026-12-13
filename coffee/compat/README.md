@@ -20,6 +20,8 @@ tried to compile a program and accepted either outcome were dropped.
 The fixtures use current Coffee syntax. Five aggregate tests now drop only the
 owning container and run under the memory checker. Dropping a moved element
 separately is E300, covered by the ownership tests.
+Returning the address of a by-value parameter is now rejected with E400.
+The caller may still pass a reference and receive that reference back.
 
 ## Where the two compilers differ
 

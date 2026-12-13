@@ -13,6 +13,8 @@ enum Ev:
     Consume
     Move
     Borrow
+    RefArg
+    Alias
     Drop
     Write
     Bind
@@ -268,9 +270,14 @@ class Flow:
             return self.global_root(g, ty, a, a.pa[n])
         return False
 
+    def is_mut_param_place(self, a: &Ast, n: int) -> bool:
+        return n >= 0 and a.kind[n] == int(Nk.Unary) and a.pc[n] == int(Tk.Star) and a.pd[n] == 1
+
     def place(self, a: &Ast, n: int) -> bool:
         if n < 0:
             return False
+        if self.is_mut_param_place(a, n):
+            return self.place(a, a.pa[n])
         let k = a.kind[n]
         if k == int(Nk.Name):
             self.pvar = self.lookup_var(a, a.tok[n])
@@ -307,7 +314,7 @@ class Flow:
     # Evaluates what a place expression needs before it is accessed: the index expressions
     # and a root that is not a variable.
     def place_subs(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
-        if n < 0:
+        if n < 0 or self.is_mut_param_place(a, n):
             return
         let k = a.kind[n]
         if k == int(Nk.Name):
@@ -316,7 +323,7 @@ class Flow:
             self.place_subs(t, g, ty, a, a.pa[n])
         elif k == int(Nk.Index):
             self.place_subs(t, g, ty, a, a.pa[n])
-            self.ex(t, g, ty, a, a.pb[n], True)
+            self.ex(t, g, ty, a, a.pb[n], False)
         else:
             self.ex(t, g, ty, a, n, False)
 
@@ -380,8 +387,8 @@ class Flow:
                 self.ex(t, g, ty, a, c, True)
                 c = a.next[c]
         elif k == int(Nk.Range):
-            self.ex(t, g, ty, a, a.pa[n], True)
-            self.ex(t, g, ty, a, a.pb[n], True)
+            self.ex(t, g, ty, a, a.pa[n], False)
+            self.ex(t, g, ty, a, a.pb[n], False)
         elif k == int(Nk.FStr):
             self.fstr(t, g, ty, a, n)
 
@@ -392,9 +399,30 @@ class Flow:
             self.ex(t, g, ty, a, a.pa[p], False)
             p = a.next[p]
 
+    def new_loan(self) -> int:
+        let loan = self.nl
+        if loan >= len(self.lroot):
+            let capacity = (loan + 1) * 2
+            self.lroot = buf_resize(self.lroot, capacity)
+            self.lps = buf_resize(self.lps, capacity)
+            self.lpl = buf_resize(self.lpl, capacity)
+            self.lmut = buf_resize(self.lmut, capacity)
+            self.lthru = buf_resize(self.lthru, capacity)
+        self.nl = self.nl + 1
+        return loan
+
     def unary(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, value: bool) -> void:
         let k = a.pc[n]
         let o = a.pa[n]
+        if k == int(Tk.KwTake):
+            if value and o >= 0 and a.kind[o] == int(Nk.Name):
+                let v = self.lookup_var(a, a.tok[o])
+                if v >= 0 and self.v_param[v] != 2 and self.v_ty[v] >= 0 and t.kind[self.v_ty[v]] != int(Ty.Ref):
+                    self.ev_add(int(Ev.Move), v, o, 0, 0, 0, 0)
+                    return
+            self.diags.add(a.tok[n], int(Oe.CopyResource))
+            self.ex(t, g, ty, a, o, False)
+            return
         if k == int(Tk.Amp):
             self.place_subs(t, g, ty, a, o)
             if self.place(a, o):
@@ -402,22 +430,14 @@ class Flow:
                 let mutable = 0
                 if a.pd[n] == 1:
                     mutable = 1
-                let loan = self.nl
-                if loan >= len(self.lroot):
-                    let capacity = (loan + 1) * 2
-                    self.lroot = buf_resize(self.lroot, capacity)
-                    self.lps = buf_resize(self.lps, capacity)
-                    self.lpl = buf_resize(self.lpl, capacity)
-                    self.lmut = buf_resize(self.lmut, capacity)
-                    self.lthru = buf_resize(self.lthru, capacity)
+                let loan = self.new_loan()
                 self.lroot[loan] = v
                 self.lps[loan] = self.keep_path()
                 self.lpl[loan] = self.plen
                 self.lmut[loan] = mutable
                 self.lthru[loan] = 0
-                if t.kind[self.v_ty[v]] == int(Ty.Ref) or self.v_param[v] != 0:
+                if self.is_mut_param_place(a, o) or (self.plen > 0 and (self.v_param[v] == 2 or (self.v_ty[v] >= 0 and t.kind[self.v_ty[v]] == int(Ty.Ref)))):
                     self.lthru[loan] = 1
-                self.nl = self.nl + 1
                 self.ev_add(int(Ev.Borrow), v, n, self.lps[loan], self.plen, mutable, loan)
             return
         if k == int(Tk.Star):
@@ -426,16 +446,34 @@ class Flow:
                 self.diags.add(a.tok[n], int(Oe.CopyResource))
             self.ex(t, g, ty, a, o, False)
             return
-        if k == int(Tk.KwClone) or k == int(Tk.KwCopy):
-            self.ex(t, g, ty, a, o, False)
-            return
         self.ex(t, g, ty, a, o, False)
+
+    def reference_arg(self, t: &Tys, a: &Ast, call: int, arg: int, sig: int, offset: int, param: int) -> void:
+        if a.kind[arg] != int(Nk.Name):
+            return
+        let current = self.lookup_var(a, a.tok[arg])
+        if current < 0:
+            return
+        self.ev_add(int(Ev.RefArg), current, arg, 0, 0, 0, 0)
+        let previous = a.child[call]
+        let index = offset
+        while previous >= 0 and previous != arg:
+            let other = t.arg(sig, index)
+            if a.kind[previous] == int(Nk.Name) and t.kind[other] == int(Ty.Ref) and (t.b[param] == 1 or t.b[other] == 1):
+                let earlier = self.lookup_var(a, a.tok[previous])
+                if earlier >= 0:
+                    self.ev_add(int(Ev.Alias), current, arg, earlier, 0, 0, 0)
+            previous = a.next[previous]
+            index = index + 1
 
     # Arguments of a call are values, except to builtins and C functions, which only borrow.
     def call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let callee = a.pa[n]
         let by_value = True
         let sig = -1
+        let i = 0
+        if callee >= 0:
+            sig = ty.node[callee]
         if callee >= 0 and a.kind[callee] == int(Nk.Name):
             if self.lookup_var(a, a.tok[callee]) >= 0:
                 self.ex(t, g, ty, a, callee, False)
@@ -446,18 +484,24 @@ class Flow:
                 elif r >= 0 and ty.rd.sc.loc.kind[r] == int(Sk.Fn):
                     sig = ty.rd.sc.loc.ty[r]
         elif callee >= 0 and a.kind[callee] == int(Nk.Member):
+            if a.pd[callee] != 1 and ty.enum_of(a, a.pa[callee]) < 0:
+                i = 1
             self.place_subs(t, g, ty, a, a.pa[callee])
             if self.place(a, a.pa[callee]):
                 self.ev_add(int(Ev.Use), self.pvar, callee, self.keep_path(), self.plen, 0, 0)
         elif callee >= 0:
             self.ex(t, g, ty, a, callee, False)
+        let offset = i
         let c = a.child[n]
-        let i = 0
         while c >= 0:
             let v = by_value
             # a `buf` given to an `object` parameter is only a pointer to look through
-            if sig >= 0 and t.kind[sig] == int(Ty.Fn) and i < t.count_of(sig) and t.kind[t.arg(sig, i)] == int(Ty.Object):
-                v = False
+            if sig >= 0 and t.kind[sig] == int(Ty.Fn) and i < t.count_of(sig):
+                let pk = t.kind[t.arg(sig, i)]
+                if pk == int(Ty.Object) or pk == int(Ty.Ref):
+                    v = False
+                if pk == int(Ty.Ref):
+                    self.reference_arg(t, a, n, c, sig, offset, t.arg(sig, i))
             self.ex(t, g, ty, a, c, v)
             c = a.next[c]
             i = i + 1
@@ -478,7 +522,7 @@ class Flow:
             return
         if self.nl > self.s0 and a.kind[init] == int(Nk.Unary):
             self.ev_add(int(Ev.Bind), dst, init, self.s0, self.nl, 0, 0)
-        elif self.nl > self.s0 and a.kind[init] == int(Nk.Call):
+        elif a.kind[init] == int(Nk.Call):
             self.bind_call_loans(a, dst, init)
         self.flow_from(a, dst, init)
 
@@ -491,20 +535,27 @@ class Flow:
             let f = top_fn(a, a.tok[callee])
             if f >= 0:
                 mask = returned_params(a, f)
-        if mask == -1:
+        let input = a.child[init]
+        let index = 0
+        let direct = mask != -1
+        while input >= 0:
+            if a.kind[input] == int(Nk.Name):
+                if mask == -1 or (index < 60 and (mask & (1 << index)) != 0):
+                    self.flow_from(a, dst, input)
+            if a.kind[input] != int(Nk.Unary) or a.pc[input] != int(Tk.Amp):
+                direct = False
+            input = a.next[input]
+            index = index + 1
+        if not direct or self.nl - self.s0 != index:
             self.ev_add(int(Ev.Bind), dst, init, self.s0, self.nl, 0, 0)
             return
         let l = self.s0
         let i = 0
         let c = a.child[init]
         while c >= 0:
-            if a.kind[c] != int(Nk.Unary) or a.pc[c] != int(Tk.Amp):
-                self.ev_add(int(Ev.Bind), dst, init, self.s0, self.nl, 0, 0)
-                return
-            if l < self.nl and (mask & (1 << i)) != 0:
+            if i < 60 and (mask & (1 << i)) != 0:
                 self.ev_add(int(Ev.Bind), dst, init, l, l + 1, 0, 0)
-            if l < self.nl:
-                l = l + 1
+            l = l + 1
             i = i + 1
             c = a.next[c]
 
@@ -569,24 +620,6 @@ class Flow:
         elif k == int(Nk.Clean):
             self.diags.add(a.tok[n], int(Oe.CopyResource))
             self.stmt_end()
-        elif k == int(Nk.Mv):
-            let src = -1
-            if a.pa[n] >= 0 and a.kind[a.pa[n]] == int(Nk.Name):
-                src = self.lookup_var(a, a.tok[a.pa[n]])
-            if src >= 0:
-                if a.pc[n] == 1:
-                    self.ev_add(int(Ev.Use), src, a.pa[n], 0, 0, 0, 0)
-                else:
-                    self.ev_add(int(Ev.Move), src, a.pa[n], 0, 0, 0, 0)
-            elif a.pc[n] != 1 and self.global_root(g, ty, a, a.pa[n]):
-                self.diags.add(a.tok[a.pa[n]], int(Oe.CopyResource))
-            if a.pb[n] >= 0:
-                let ty_of = 0
-                if src >= 0:
-                    ty_of = self.v_ty[src]
-                let v = self.add_var(a, a.pb[n], ty_of, False, n)
-                self.ev_add(int(Ev.Let), v, n, 0, 0, 0, 0)
-            self.stmt_end()
         elif k == int(Nk.If):
             self.if_stmt(t, g, ty, a, n)
         elif k == int(Nk.While):
@@ -633,12 +666,10 @@ class Flow:
             self.place_subs(t, g, ty, a, target)
             if self.place(a, target):
                 self.ev_add(int(Ev.Write), self.pvar, n, self.keep_path(), self.plen, 0, 0)
-            elif target >= 0 and a.kind[target] == int(Nk.Unary):
-                self.ex(t, g, ty, a, a.pa[target], False)
         self.stmt_end()
 
     def if_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
-        self.ex(t, g, ty, a, a.pa[n], True)
+        self.ex(t, g, ty, a, a.pa[n], False)
         self.stmt_end()
         let head = self.cur
         let then_b = self.new_block()
@@ -679,7 +710,7 @@ class Flow:
         let exit = self.new_block()
         self.edge(pre, head)
         self.enter(head)
-        self.ex(t, g, ty, a, a.pa[n], True)
+        self.ex(t, g, ty, a, a.pa[n], False)
         self.stmt_end()
         self.edge(head, body)
         self.edge(head, exit)
@@ -755,7 +786,7 @@ class Flow:
             self.pattern(t, g, ty, a, a.pa[arm])
             if a.pc[arm] >= 0:
                 self.stmt_start()
-                self.ex(t, g, ty, a, a.pc[arm], True)
+                self.ex(t, g, ty, a, a.pc[arm], False)
                 self.stmt_end()
             self.block(t, g, ty, a, a.pb[arm])
             self.close_scope(depth, mark)
@@ -932,6 +963,12 @@ class Flow:
                 self.check_state(a, n, v)
                 self.access(a, i, n, v, self.ea[i], self.eb[i], 2 + self.ec[i])
             self.w[2 * nv] = self.w[2 * nv] | self.loan_bit(self.ed[i])
+        elif k == int(Ev.RefArg):
+            self.w[2 * nv] = self.w[2 * nv] | self.w[nv + v]
+        elif k == int(Ev.Alias):
+            let prior = self.ea[i]
+            if report and (v == prior or (self.w[nv + v] & self.w[nv + prior]) != 0):
+                self.diags.add(a.tok[n], int(Oe.BorrowConflict))
         elif k == int(Ev.Drop):
             if report:
                 let s = self.w[v]
@@ -1063,8 +1100,17 @@ class Flow:
                 if a.kind[p] == int(Nk.SelfParam):
                     self.v_param[v] = 2
                 self.ev_add(int(Ev.Let), v, p, 0, 0, 0, 0)
+                let param = ty.node[p]
+                if param >= 0 and t.kind[param] == int(Ty.Ref) and t.b[param] == 1:
+                    let origin = self.new_loan()
+                    self.lroot[origin] = -1
+                    self.lthru[origin] = 1
+                    self.ev_add(int(Ev.Bind), v, p, origin, origin + 1, 0, 0)
             p = a.next[p]
         self.block(t, g, ty, a, body)
+        self.finish(a)
+
+    def finish(self, a: &Ast) -> void:
         self.leave_scopes(0)
         self.be[self.cur] = self.ne
         self.liveness()
@@ -1084,16 +1130,19 @@ def new_flow(a: &Ast) -> Flow:
 # it. Findings are in `diags`, implicit moves in `moved_at`.
 def check_own(t: &Tys, g: &Syms, a: &Ast, ty: &Typer) -> Flow:
     let f = new_flow(a)
+    f.enter(f.new_block())
     let it = a.child[a.root]
     while it >= 0:
-        let k = a.kind[it]
-        if k == int(Nk.Fn):
-            f.function(t, g, ty, a, it)
-        elif k == int(Nk.Class):
-            let c = a.child[it]
-            while c >= 0:
-                if a.kind[c] == int(Nk.Fn):
-                    f.function(t, g, ty, a, c)
-                c = a.next[c]
+        if a.kind[it] == int(Nk.Let):
+            f.stmt_start()
+            f.ex(t, g, ty, a, a.pc[it], True)
+            f.stmt_end()
+        else:
+            f.stmt(t, g, ty, a, it)
         it = a.next[it]
+    if f.nv > 0:
+        f.finish(a)
+    for n in 0..a.count:
+        if a.kind[n] == int(Nk.Fn):
+            f.function(t, g, ty, a, n)
     return f

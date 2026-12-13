@@ -119,7 +119,7 @@ types (`str`, classes, `object`, raw `buf`) are their own pointer, so `&x` of th
 This is where a language-aware IR beats a generic one. The emitter derives these from facts
 the front end already proved and states them in the LLVM text:
 
-- `noalias` on a parameter that is an owned handle or a `&mut` (the checker allows one `&mut`
+- `noalias` on a parameter that is an owned handle or a `mut T` reference (the checker allows one mutable loan
   and no other access). LLVM then reorders and keeps values in registers across calls
 - `readonly` / `nocapture` on `&T` parameters the function only reads and never stores
 - `nonnull` and `dereferenceable(N)` on handles and references, `N` from the storage table;
@@ -230,7 +230,7 @@ changed. This is finer than the current per-file object cache and costs one hash
 - Block parameters instead of phi; SSA built directly, no mem2reg.
 - Fold, simplify and share while building, instead of separate passes.
 - Drop flags as block parameters, not memory.
-- Ownership facts exported to LLVM as attributes, and `noalias` from `&mut` and owners.
+- Ownership facts exported to LLVM as attributes, and `noalias` from `mut T` and owners.
 - One `OpInfo` table drives printer, verifier, folder, DCE, effects and emitter.
 - Per-function incremental cache.
 - Integer overflow: wrapping with no `nsw`/`nuw`, unless the language says otherwise.

@@ -361,6 +361,12 @@ class Typer:
             let ty = self.rd.sc.loc.ty[r]
             if ty < 0:
                 return 0
+            if k == int(Sk.Param) and self.rd.sc.loc.info[r] >= 0 and a.pd[n] != 1:
+                let raw = self.wrap_name(a, n, int(Tk.Star))
+                a.pd[n] = 1
+                a.pd[raw] = 1
+                self.set(raw, ty)
+                return t.a[ty]
             return ty
         return 0
 
@@ -487,6 +493,9 @@ class Typer:
         if k == int(Tk.Amp):
             let ty = self.value(t, g, a, o, -1)
             if t.is_error(ty):
+                return 0
+            if a.pd[n] == 1 and not self.mutable_place(t, a, o):
+                self.err(tok, int(Te.InvalidOperation), 0, ty)
                 return 0
             return t.ref_to(ty, a.pd[n] == 1)
         if k == int(Tk.Star):
@@ -659,6 +668,41 @@ class Typer:
         self.err(tok, int(Te.FieldNotFound), 0, ot)
         return 0
 
+    def mutable_place(self, t: &Tys, a: &Ast, node: int) -> bool:
+        let base = node
+        while base >= 0 and (a.kind[base] == int(Nk.Member) or a.kind[base] == int(Nk.Index)):
+            if a.kind[base] == int(Nk.Index) and a.pb[base] >= 0 and a.kind[a.pb[base]] == int(Nk.Range):
+                return False
+            base = a.pa[base]
+            if base < 0:
+                return False
+            let ty = self.node[base]
+            if ty < 0 or t.kind[ty] == int(Ty.Str) or t.kind[ty] == int(Ty.Slice):
+                return False
+            if t.kind[ty] == int(Ty.Ref) and t.b[ty] == 0:
+                return False
+        if base < 0:
+            return False
+        if a.kind[base] == int(Nk.Unary) and a.pc[base] == int(Tk.Star) and a.pd[base] == 1:
+            return True
+        if a.kind[base] != int(Nk.Name):
+            return False
+        let row = self.lookup(a, a.tok[base])
+        if row < 0:
+            return False
+        let storage = self.rd.sc.loc.kind[row]
+        return storage == int(Sk.Local) or storage == int(Sk.Param)
+
+    def wrap_name(self, a: &Ast, arg: int, operator: int) -> int:
+        let name = a.add(int(Nk.Name), a.tok[arg])
+        if name >= len(self.node):
+            self.node = buf_resize(self.node, (name + 1) * 2)
+        a.end[name] = a.end[arg]
+        a.kind[arg] = int(Nk.Unary)
+        a.pc[arg] = operator
+        a.pa[arg] = name
+        return name
+
     def borrow_argument(self, t: &Tys, a: &Ast, arg: int, param: int, result: int) -> void:
         if a.kind[arg] != int(Nk.Name) or t.kind[param] != int(Ty.Ref) or t.b[param] != 0:
             return
@@ -670,18 +714,16 @@ class Typer:
         if output != int(Ty.Str) and output != int(Ty.Int) and output != int(Ty.Float) and output != int(Ty.Bool) and output != int(Ty.Void):
             return
         let row = self.lookup(a, a.tok[arg])
-        if row < 0 or self.rd.sc.loc.ty[row] != target:
+        if row < 0:
             return
         let scope = self.rd.sc.loc.kind[row]
         if scope != int(Sk.Local) and scope != int(Sk.Param):
             return
-        let name = a.add(int(Nk.Name), a.tok[arg])
-        if name >= len(self.node):
-            self.node = buf_resize(self.node, (name + 1) * 2)
-        a.end[name] = a.end[arg]
-        a.kind[arg] = int(Nk.Unary)
-        a.pc[arg] = int(Tk.Amp)
-        a.pa[arg] = name
+        let actual = self.rd.sc.loc.ty[row]
+        if scope == int(Sk.Param) and self.rd.sc.loc.info[row] >= 0:
+            actual = t.a[actual]
+        if actual == target:
+            self.wrap_name(a, arg, int(Tk.Amp))
 
     # Checks the arguments of call `n` against function type `fty`, skipping the first
     # `skip` parameters (the receiver). Returns the result type.
@@ -1169,8 +1211,14 @@ class Typer:
         while p >= 0:
             if a.kind[p] == int(Nk.Param) or a.kind[p] == int(Nk.SelfParam):
                 if i < t.count_of(fty):
-                    self.declare_local(a, a.tok[p], int(Sk.Param), t.arg(fty, i))
-                    self.node[p] = t.arg(fty, i)
+                    let param = t.arg(fty, i)
+                    self.declare_local(a, a.tok[p], int(Sk.Param), param)
+                    self.node[p] = param
+                    if a.kind[p] == int(Nk.Param) and a.pd[p] == 1:
+                        let target = t.a[param]
+                        if not t.is_numeric(target) and t.kind[target] != int(Ty.Bool):
+                            self.err(a.tok[p], int(Te.InvalidType), 0, target)
+                        self.rd.sc.loc.info[self.rd.sc.loc.n - 1] = p
                 i = i + 1
             p = a.next[p]
         self.ret = t.c[fty]
@@ -1247,9 +1295,9 @@ class Typer:
             let tt = self.expr(t, g, a, a.pa[n], -1)
             let lhs = a.pa[n]
             if a.kind[lhs] == int(Nk.Unary) and a.pc[lhs] == int(Tk.Star) and a.pa[lhs] >= 0:
-                # a store through `&T` (not `&mut T`)
+                # a store through `&T` (not `mut T`)
                 let rt = self.node[a.pa[lhs]]
-                if t.kind[rt] == int(Ty.Ref) and t.b[rt] == 0:
+                if t.kind[rt] == int(Ty.Ref) and (t.b[rt] == 0 or is_handle(t, g, t.a[rt])):
                     self.err(a.tok[n], int(Te.InvalidOperation), 0, rt)
             elif a.kind[lhs] == int(Nk.Index) and a.pa[lhs] >= 0 and t.kind[self.node[a.pa[lhs]]] == int(Ty.Array) and t.is_resource(tt):
                 # an element that must be released cannot be overwritten in place
@@ -1274,18 +1322,16 @@ class Typer:
             # `clean out` is gone: a resource is released with `del`
             self.err(a.tok[n], int(Te.InvalidType), 0, 0)
         elif k == int(Nk.ExprStmt) or k == int(Nk.Rm):
-            self.expr(t, g, a, a.pa[n], -1)
+            let first = a.pa[n]
+            self.expr(t, g, a, first, -1)
+            if k == int(Nk.Rm) and first >= 0 and a.kind[first] != int(Nk.Name):
+                self.err(a.tok[first], int(Te.InvalidOperation), 0, self.node[first])
             let extra = a.child[n]
             while extra >= 0:
                 self.expr(t, g, a, extra, -1)
+                if k == int(Nk.Rm) and a.kind[extra] != int(Nk.Name):
+                    self.err(a.tok[extra], int(Te.InvalidOperation), 0, self.node[extra])
                 extra = a.next[extra]
-        elif k == int(Nk.Mv):
-            let ty = self.expr(t, g, a, a.pa[n], -1)
-            self.node[n] = ty
-            if a.pc[n] == 1 and t.kind[ty] == int(Ty.Buf):
-                self.err(a.tok[a.pa[n]], int(Te.InvalidOperation), ty, ty)
-            if a.pb[n] >= 0:
-                self.declare_local(a, a.pb[n], int(Sk.Local), ty)
         elif k == int(Nk.TypeAlias):
             if a.pa[n] >= 0:
                 let r = self.rd.sc.loc.add_tok(a, a.pa[n], int(Sk.Alias), -1, self.cur)

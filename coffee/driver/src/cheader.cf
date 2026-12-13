@@ -31,7 +31,7 @@ def hg_word_in(list: &str, w: &Txt) -> bool:
 # A parameter named like a Coffee keyword gets a `_` after it.
 def hg_safe(name: &Txt) -> Txt:
     let r = copy_txt(name)
-    if hg_word_in(" def let if else elif for while in return use class copy clone mv del type as c True False nil and or not match enum pub self ", name):
+    if hg_word_in(" def let if else elif for while in return use class copy clone take mut del type as c True False nil and or not match enum pub self ", name):
         r.put("_")
     return r
 
@@ -832,6 +832,9 @@ def have_c_header(src: &Txt, guard: &Txt) -> Txt:
     out.put("\n#ifdef __cplusplus\n}\n#endif\n\n#endif\n")
     return out
 
+def hg_mut_prefix(text: &Txt) -> bool:
+    return text.n > 3 and hg_starts(text, 0, "mut") and (text.b[3] == ' ' or text.b[3] == 9)
+
 # Adds the C prototype of the `c def` line `[lo, hi)` of `src` (after `c def `) to `decls`; false when a type has no C spelling.
 def c_export(src: &Txt, lo: int, hi: int, handles: &Txt, decls: &Txt) -> bool:
     let paren = lo
@@ -897,10 +900,19 @@ def c_export(src: &Txt, lo: int, hi: int, handles: &Txt, decls: &Txt) -> bool:
                 let pn2 = hg_trim(&pn)
                 let pt = slice(&par2, colon + 1, par2.n)
                 let pt2 = hg_trim(&pt)
+                let writable = hg_mut_prefix(&pn2) or hg_mut_prefix(&pt2)
+                if hg_mut_prefix(&pn2):
+                    let bare_name = slice(&pn2, 4, pn2.n)
+                    pn2 = hg_trim(&bare_name)
+                elif hg_mut_prefix(&pt2):
+                    let bare_type = slice(&pt2, 4, pt2.n)
+                    pt2 = hg_trim(&bare_type)
                 let cty = new_txt()
-                if not hg_ctype(&pt2, handles, &cty):
+                if not hg_ctype(&pt2, handles, &cty) or (writable and (cty.is("void") or cty.b[cty.n - 1] == '*')):
                     say(f"warning: --have-c: '{txt_str(&name)}' skipped, the type of '{txt_str(&pn2)}' has no C spelling\n")
                     return False
+                if writable:
+                    cty.put_byte('*')
                 if n_par > 0:
                     line.put(", ")
                 line.put_all(&cty)
