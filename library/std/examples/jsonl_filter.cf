@@ -1,0 +1,35 @@
+from std.fs import LineReader
+from std.io import IoCode, write_all_fd
+from std.json import json_field_bool
+from std import eprintln
+
+def keep_line(number: int, text: str) -> bool:
+    try:
+        return json_field_bool(&text, "keep")
+    except Error as err:
+        eprintln(f"line {number}: {err.note}")
+        return False
+
+def read_failed(err: Error) -> int:
+    eprintln(err.note)
+    return 2
+
+@catch(read_failed)
+def main() -> int:
+    let lines = LineReader.from_fd(0, 65536)
+    while True:
+        try:
+            if not lines.next():
+                break
+        except Error as err:
+            if err.code != int(IoCode.LineTooLong):
+                raise err
+            eprintln(err.note)
+            continue
+        let text = lines.text()
+        if keep_line(lines.number, text):
+            let record = f"{lines.number} {text}\n"
+            if not write_all_fd(1, &record):
+                eprintln(f"write failed at line {lines.number}")
+                return 3
+    return 0

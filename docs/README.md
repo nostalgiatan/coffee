@@ -16,6 +16,7 @@ Coffee 是带 Python 式缩进语法的静态类型语言,有双向的 C 互操�
 
 - [构建自举编译器](how-to/build-the-compiler.md)
 - [链接 C 库](how-to/link-a-c-library.md)
+- [逐行处理大文件和 JSONL 输入](../library/std/README.md#流式逐行读取)
 - [生成机器码](how-to/emit-machine-code.md)
 - [运行测试](how-to/run-the-tests.md)
 - [采样原生和 JIT 程序](how-to/find-hot-spots.md)

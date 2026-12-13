@@ -1,0 +1,81 @@
+from std.fs import File, LineReader, write_file
+from std.io import IoCode
+from std.strings import bytes_equal, StringBuilder, split_lines
+from std import eprintln
+
+def compare_lines(text: str, limit: int) -> bool raises Error:
+    write_file("lines.dat", &text)?
+    let expected = split_lines(&text)
+    with File.open("lines.dat")? as file:
+        let lines = LineReader.from_fd(file.fd, limit)?
+        for i in 0..expected.length():
+            if not lines.next()?:
+                return False
+            if lines.number != i + 1 or not bytes_equal(&lines.text(), &expected.get(i)):
+                return False
+        if lines.next()? or lines.next()?:
+            return False
+        return lines.number == expected.length()
+
+def expect_overflow(mut lines: LineReader, number: int) -> bool:
+    try:
+        lines.next()
+        return False
+    except Error as err:
+        return err.code == int(IoCode.LineTooLong) and lines.number == number and lines.text() == ""
+
+def failed_reader(err: Error) -> int:
+    eprintln(err.note)
+    return 20 + err.code
+
+@catch(failed_reader)
+def main() -> int:
+    if not compare_lines("", 0) or not compare_lines("\n\r\n", 0):
+        return 1
+    if not compare_lines("A\0B\r\n\n\r\r\nx\ry\n尾\r", 4):
+        return 2
+    let pad = StringBuilder.new()
+    for i in 0..8191:
+        pad.append_byte(65)
+    # CR/LF and a UTF-8 code point each span two reads.
+    let prefix = pad.build()
+    if not compare_lines(prefix + "\r\n", 8191) or not compare_lines(prefix + "茶", 8194):
+        return 3
+    let mixed = "ab\r\n" + prefix + prefix + "\r\nok\nxy\r"
+    write_file("lines.dat", &mixed)
+    with File.open("lines.dat") as file:
+        let lines = LineReader.from_fd(file.fd, 2)
+        if not lines.next():
+            return 4
+        let first = lines.text()
+        if not expect_overflow(lines, 2):
+            return 5
+        if not lines.next() or lines.text() != "ok" or first != "ab" or lines.number != 3:
+            return 6
+        if not expect_overflow(lines, 4) or lines.next():
+            return 7
+        # Discarding a reader does not close the File.
+        del lines
+        if file.read() != "":
+            return 8
+    try:
+        let invalid = LineReader.from_fd(0, -1)
+        return 9
+    except Error as err:
+        if err.code != int(IoCode.Read):
+            return 10
+    write_file("empty-only.dat", "\r\nX\n\n\r")
+    with File.open("empty-only.dat") as file:
+        let empty = LineReader.from_fd(file.fd, 0)
+        if not empty.next() or empty.text() != "" or not expect_overflow(empty, 2):
+            return 13
+        if not empty.next() or not expect_overflow(empty, 4) or empty.next():
+            return 14
+    let closed = LineReader.from_fd(-1, 2)
+    try:
+        closed.next()
+        return 11
+    except Error as err:
+        if err.code != int(IoCode.Read) or closed.number != 0 or closed.next():
+            return 12
+    return 0

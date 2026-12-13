@@ -56,6 +56,35 @@ def main() -> int:
 
 以上读取都返回独立字符串，空文件返回空串，失败时丢弃部分结果。输入需要能完整放入内存。
 
+### 流式逐行读取
+
+大文件和管道可用 `std.fs.LineReader`。下面的函数每次读取一行，保留空行，遇到超长行时向调用方传播错误。
+
+```coffee
+from std.fs import File, LineReader
+from std import println
+
+def read_log(path: str) -> void raises Error:
+    with File.open(path)? as file:
+        let lines = LineReader.from_fd(file.fd, 65536)?
+        while lines.next()?:
+            println(f"{lines.number} {lines.text()}")
+```
+
+- `LineReader.from_fd(fd, limit)` 用 8 KiB 缓冲区预读。描述符仍归调用方所有，读取期间应保持打开并避免交错读取。提前丢弃读取器会丢失已预读但尚未处理的字节。标准输入用 `fd = 0`。
+- `next()` 读到一行返回 `True`，到达末尾返回 `False`。`number` 从 1 开始计数，`text()` 返回独立字符串。换行规则与 [split_lines](#按行读取与字符串映射) 一致，LF 和 CRLF 不计入字节上限。单独的 CR 属于内容。
+- `limit` 为 0 时只接受空行。负数上限和读失败报告 `IoCode.Read`，读失败后读取器停止。超过上限时，读取器跳过整行、递增行号并抛出 `IoCode.LineTooLong`，捕获后可以继续调用 `next()`。
+
+从仓库根目录运行 [JSONL 筛选示例](examples/jsonl_filter.cf)。示例只输出 `keep` 为布尔值 `true` 的行，下面的输出为 `2 {"keep":true,"id":7}`。
+
+```sh
+mkdir -p target
+coffee2 library/std/examples/jsonl_filter.cf -j 1 --static -o target/jsonl-filter
+printf '%s\n' '{"keep":false}' '{"keep":true,"id":7}' | target/jsonl-filter
+```
+
+示例将缺字段、格式错误和超过 65,536 字节的行报告到标准错误，随后继续处理。仅有坏行时退出 0，读取失败退出 2。`write_all_fd` 报告输出失败时，示例打印行号并退出 3。
+
 ### 写入与追加
 
 一次写完时用 `std.fs` 的 `write_file(&path, &data)`（截断或创建）或 `append_file(&path, &data)`（追加或创建）。两者均为 `-> void raises Error`，只关闭一次。写入和关闭同时失败时保留写入错误。
@@ -83,7 +112,7 @@ def write_parts(path: str, first: &str, second: &str) -> void raises Error:
 - `std.io` 的 `write_all_fd(fd, &text)` 处理短写并返回是否写完。描述符由调用方关闭。读写遇到底层错误即失败，不区分 errno，不保证原子替换或落盘。
 - `std` 的 `print`、`println` 写标准输出，`eprint`、`eprintln` 写标准错误。`std.io` 的 `write_fd(fd, text)` 写指定描述符。这些函数按完整字节长度输出，忽略写错误。可用 `from std import exit` 导入 `exit(code)` 退出程序。
 
-用 `from std.io import IoCode` 引入错误分类。`err.code` 对应 `int(IoCode.Open)`（1）、`int(IoCode.Read)`（2）、`int(IoCode.Write)`（3）或 `int(IoCode.Close)`（4）。`err.note` 给出操作和路径或描述符。路径含 NUL 或写入资源已关闭时只报告原因。
+用 `from std.io import IoCode` 引入错误分类。`err.code` 对应 `int(IoCode.Open)`（1）、`int(IoCode.Read)`（2）、`int(IoCode.Write)`（3）、`int(IoCode.Close)`（4）或 `int(IoCode.LineTooLong)`（5）。`err.note` 给出操作和路径或描述符。路径含 NUL 或写入资源已关闭时只报告原因。
 
 ## JSON 对象与数组
 
