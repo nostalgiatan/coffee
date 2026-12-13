@@ -1,0 +1,137 @@
+# Compare the actual lexer with the independent shape oracle in this process.
+use * in check
+use ref_lex in ref_lexer
+use read_args in args
+use parse_int in numbers
+use write_fd in io
+use StrBuf in mem
+use split, StringBuilder, bytes_equal in strings
+
+def fragments() -> StrBuf:
+    let words = "def c class type packed enum of if elif else while for in match let take mut clone copy del clean raise return break continue use as True False int float bool string str void and or not raises try except x abc _a mv &mut"
+    let numbers = "1 23 0x1F 0b101 0o7 0X_ 0b2 1_0 1.5 2e3 1e-2 1e 0x 12ab"
+    let ops = ". .. , : ; ( ) [ ] { } + - * / // % & | ^ < << <= > >> >= = == != -> :: ~ += -= *= /= %= //= && || @ $ ? ?? \x60 \\"
+    let strings = "\"s\" \"a\\n\" \"bad\\q\" \"open f\"x\" f\"{\"?\"}\" f 'a' '\\n' '\\x41' 'ab' ' #word # /* */ é 单"
+    let parts = split(&f"{words} {numbers} {ops} {strings}", " ")
+    parts.push("c def")
+    parts.push("mut x")
+    parts.push("take x")
+    parts.push(" and\n")
+    parts.push(" or\n")
+    parts.push("not ")
+    parts.push("int(4)+\n")
+    parts.push("float(8)-\n")
+    parts.push("buf<buf<int>>\n")
+    parts.push("x?\n")
+    parts.push("@catch(handler)\n")
+    parts.push(" ")
+    parts.push("  ")
+    parts.push("    ")
+    parts.push("\n")
+    parts.push("\n    ")
+    parts.push("\n        ")
+    parts.push("\n  ")
+    parts.push("\t")
+    parts.push("\r\n")
+    parts.push("# comment\n")
+    parts.push("/* b */")
+    parts.push("/*\n*/")
+    return parts
+
+# A Park-Miller stream per case makes replay independent of the batch size.
+def generate(parts: &StrBuf, seed: int, index: int) -> str:
+    let key = f"{seed}:{index}"
+    let state = 1
+    for i in 0..len(key):
+        state = (state * 131 + int(key[i])) % 2147483646
+    state = (state + 1) * 48271 % 2147483647
+    let count = 1 + state % 25
+    let src = StringBuilder::new()
+    for i in 0..count:
+        state = state * 48271 % 2147483647
+        src.append(&parts.items[state % parts.length()])
+    return src.build()
+
+def quoted(src: &str) -> str:
+    let text = StringBuilder::new()
+    text.append_byte('"')
+    for i in 0..len(src):
+        let c = int(src[i])
+        if c == '\n':
+            text.append("\\n")
+        elif c == '\t':
+            text.append("\\t")
+        elif c == '\r':
+            text.append("\\r")
+        else:
+            if c == '"' or c == '\\':
+                text.append_byte('\\')
+            text.append_byte(c)
+    text.append_byte('"')
+    return text.build()
+
+def compare(src: &str, pinned: &str, replay: bool) -> bool:
+    let want = ref_lex(src)
+    let t = lex(src)
+    let bad = invariants(src, &t)
+    let actual = StringBuilder::new()
+    for i in 0..t.count:
+        if t.kind[i] == int(Tk.Question):
+            actual.append_byte('?')
+            bad += miss_text(src, &t, i, "?")
+        else:
+            actual.append_byte(shape_char(t.kind[i]))
+    let got = actual.build()
+    let ok = bad == 0 and want == got and (len(pinned) == 0 or bytes_equal(&want, pinned))
+    if not ok or replay:
+        let input = quoted(src)
+        write_fd(1, f"source={input} reference={want} actual={got} violations={bad}\n")
+        if len(pinned) > 0:
+            write_fd(1, f"expected={pinned}\n")
+    return ok
+
+def usage() -> int:
+    write_fd(2, "usage: fuzz [seed [positive-count | --case zero-based-index]]\n")
+    return 2
+
+def report_failure(err: Error) -> int:
+    write_fd(2, f"fuzz: {err.note}\n")
+    return 2
+
+@catch(report_failure)
+def main() -> int:
+    let args = read_args()
+    let n = args.length()
+    if n < 1 or n > 4:
+        return usage()
+    let seed = 1
+    let count = 300
+    let first = 0
+    let replay = n == 4
+    if n >= 2 and not parse_int(&args.items[1], mut seed):
+        return usage()
+    if replay:
+        if args.get(2) != "--case" or not parse_int(&args.items[3], mut first):
+            return usage()
+        if first < 0:
+            return usage()
+        count = 1
+    elif n == 3:
+        if not parse_int(&args.items[2], mut count):
+            return usage()
+        if count < 1:
+            return usage()
+
+    if not compare("x?\n    y??\nz", "w?NIw??NDwNE", False):
+        return 1
+    if not compare("raises try except \"?\" #?\n(?\n)", "wwwsN(?)NE", False):
+        return 1
+    let parts = fragments()
+    for offset in 0..count:
+        let index = first + offset
+        let src = generate(&parts, seed, index)
+        if not compare(&src, "", replay):
+            write_fd(1, f"MISMATCH replay: fuzz {seed} --case {index}\n")
+            return 1
+    write_fd(1, f"seed {seed} first {first} cases {count} mismatches 0\n")
+    return 0

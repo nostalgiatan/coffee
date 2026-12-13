@@ -1,0 +1,270 @@
+# Independent shape oracle. Keep the vocabulary and continuation rules local.
+use IntBuf in mem
+use contains, str_slice, str_matches_at, find_from, StringBuilder in strings
+
+def peek(s: &str, i: int) -> int:
+    if i >= len(s):
+        return -1
+    return int(s[i])
+
+def among(c: int, chars: &str) -> bool:
+    for j in 0..len(chars):
+        if c == int(chars[j]):
+            return True
+    return False
+
+def decimal(c: int) -> bool:
+    return c >= '0' and c <= '9'
+
+def name_byte(c: int) -> bool:
+    return decimal(c) or c == '_' or (c >= 'A' and c <= 'Z') or (c >= 'a' and c <= 'z')
+
+# Internal tags T (sized type), B (continuing operator), +, -, < and >
+# preserve just enough information to decide where a statement ends.
+def ref_word(word: str) -> int:
+    if word == "int" or word == "float":
+        return 'T'
+    if word == "and" or word == "or":
+        return 'B'
+    if word == "not":
+        return 'o'
+    let key = f" {word} "
+    if contains(" def c class type packed enum of if elif else while for in match let take mut clone copy del clean raise return break continue use as True False bool string str void ", &key):
+        return 'k'
+    return 'w'
+
+def ref_number(s: &str, mut i: int) -> int:
+    let kind = 'i'
+    let prefix = peek(s, i + 1)
+    if s[i] == '0' and among(prefix, "bBoOxX"):
+        i += 2
+        let first = i
+        let allowed = "0123456789abcdefABCDEF_"
+        if among(prefix, "bB"):
+            allowed = "01_"
+        elif among(prefix, "oO"):
+            allowed = "01234567_"
+        while among(peek(s, i), &allowed):
+            i += 1
+        if first == i:
+            kind = 'X'
+    else:
+        while among(peek(s, i), "0123456789_"):
+            i += 1
+        if peek(s, i) == '.' and decimal(peek(s, i + 1)):
+            kind = 'd'
+            i += 1
+            while among(peek(s, i), "0123456789_"):
+                i += 1
+        if among(peek(s, i), "eE"):
+            let digits = i + 1
+            if among(peek(s, digits), "+-"):
+                digits += 1
+            if decimal(peek(s, digits)):
+                kind = 'd'
+                i = digits
+                while among(peek(s, i), "0123456789_"):
+                    i += 1
+    while name_byte(peek(s, i)):
+        kind = 'X'
+        i += 1
+    return kind
+
+# Offset just after an escape, or just after the backslash on failure.
+def escaped_end(s: &str, i: int) -> int:
+    if among(peek(s, i + 1), "ntr\\\"'0"):
+        return i + 2
+    let hex = "0123456789abcdefABCDEF"
+    if peek(s, i + 1) == 'x' and among(peek(s, i + 2), &hex) and among(peek(s, i + 3), &hex):
+        return i + 4
+    return i + 1
+
+def ref_char(s: &str, mut i: int) -> int:
+    i += 1
+    let end = i + 1
+    if peek(s, i) == '\\':
+        end = escaped_end(s, i)
+        if end == i + 1:
+            end = i
+    if end > i and peek(s, i) > 0 and not among(peek(s, i), "'\n") and peek(s, end) == '\'':
+        i = end + 1
+        return 'c'
+    while i < len(s) and not among(peek(s, i), "'\n"):
+        i += 1
+    if peek(s, i) == '\'':
+        i += 1
+    return 'X'
+
+def ref_string(s: &str, mut i: int, formatted: bool) -> int:
+    let kind = 's'
+    if formatted:
+        kind = 'f'
+        i += 1
+    i += 1
+    let braces = 0
+    while i < len(s) and s[i] != '\n':
+        let c = int(s[i])
+        i += 1
+        if c == '"':
+            if braces == 0:
+                return kind
+            i -= 1
+            if ref_string(s, mut i, False) == 'X':
+                return 'X'
+        elif c == '\\':
+            let end = escaped_end(s, i - 1)
+            if end == i:
+                kind = 'X'
+            i = end
+        elif formatted and c == '{':
+            let next = peek(s, i)
+            if braces == 0 and next == '{':
+                i += 1
+            elif braces > 0 or name_byte(next) or among(next, "(-![\""):
+                braces += 1
+        elif c == '}' and braces > 0:
+            braces -= 1
+    return 'X'
+
+def ref_token(s: &str, mut i: int) -> int:
+    let c = int(s[i])
+    if decimal(c):
+        return ref_number(s, mut i)
+    if c == '\'':
+        return ref_char(s, mut i)
+    if c == '"' or str_matches_at(s, "f\"", i):
+        return ref_string(s, mut i, c == 'f')
+    if name_byte(c):
+        let start = i
+        while name_byte(peek(s, i)):
+            i += 1
+        let word = str_slice(s, start, i)
+        return ref_word(word)
+    if str_matches_at(s, "//=", i):
+        i += 3
+        return 'B'
+    if i + 1 < len(s):
+        let pair = str_slice(s, i, i + 2)
+        if pair == "&&" or pair == "||":
+            i += 2
+            return 'X'
+        if pair == "->" or pair == "::" or pair == "..":
+            i += 2
+            return 'o'
+        if pair == ">>":
+            i += 2
+            return '>'
+        if pair == "//" or pair == "<<" or (s[i + 1] == '=' and among(c, "+-*/%=!<>")):
+            i += 2
+            return 'B'
+    i += 1
+    if among(c, "@?()[]{},:;+-<>"):
+        return c
+    if among(c, "*/%&|^="):
+        return 'B'
+    if among(c, "~."):
+        return 'o'
+    while peek(s, i) >= 128 and peek(s, i) < 192:
+        i += 1
+    return 'X'
+
+def ref_continues(tags: &IntBuf) -> bool:
+    let last = tags.length() - 1
+    let op = tags.get(last)
+    if op == '+' or op == '-':
+        return not (tags.get(last - 4) == 'T' and tags.get(last - 3) == '(' and tags.get(last - 2) == 'i' and tags.get(last - 1) == ')')
+    if op == '>':
+        let j = last - 1
+        while j >= 0 and not among(tags.get(j), "NID"):
+            if tags.get(j) == '<':
+                return False
+            j -= 1
+        return True
+    return op == 'B' or op == '<'
+
+def ref_newline(tags: &IntBuf) -> void:
+    if tags.length() > 0 and not among(tags.get(tags.length() - 1), "NID"):
+        tags.push('N')
+
+def ref_layout(tags: &IntBuf, levels: &IntBuf, width: int) -> void:
+    if width > levels.get(levels.length() - 1):
+        if levels.length() == 128:
+            tags.push('X')
+        else:
+            levels.push(width)
+            tags.push('I')
+        return
+    while width < levels.get(levels.length() - 1):
+        levels.pop()
+        tags.push('D')
+    if width != levels.get(levels.length() - 1):
+        tags.push('X')
+
+def ref_lex(s: &str) -> str:
+    let tags = IntBuf::new()
+    let levels = IntBuf::new()
+    levels.push(0)
+    let depth = 0
+    let i = 0
+    # Defer layout until the first non-comment token of a logical line.
+    # A negative width means indentation is disabled until the next newline.
+    let width = 0
+    let leading = True
+    while i < len(s):
+        let c = int(s[i])
+        if c == ' ' or c == '\t':
+            if leading:
+                width += 1
+                if c == '\t':
+                    width += 3
+                    tags.push('X')
+            i += 1
+            continue
+        if c == '#':
+            while i < len(s) and s[i] != '\n':
+                i += 1
+            continue
+        if c == '\n' or c == '\r':
+            i += 1
+            if width >= 0 or (c == '\n' and depth == 0 and not ref_continues(&tags)):
+                if width < 0:
+                    ref_newline(&tags)
+                width = 0
+                leading = True
+            continue
+        let block = str_matches_at(s, "/*", i)
+        leading = False
+        if block:
+            let close = find_from(s, "*/", i + 2)
+            if close >= 0:
+                i = close + 2
+                continue
+        if width >= 0:
+            ref_layout(&tags, &levels, width)
+            width = -1
+        if block:
+            tags.push('X')
+            break
+        let tag = ref_token(s, mut i)
+        if among(tag, "([{"):
+            depth += 1
+        elif among(tag, ")]}"):
+            if depth == 0:
+                tag = 'X'
+            else:
+                depth -= 1
+        tags.push(tag)
+    if depth > 0:
+        tags.push('X')
+    ref_newline(&tags)
+    ref_layout(&tags, &levels, 0)
+    let result = StringBuilder::new()
+    for j in 0..tags.length():
+        let tag = tags.get(j)
+        if tag == 'T':
+            tag = 'k'
+        elif among(tag, "B+-<>"):
+            tag = 'o'
+        result.append_byte(tag)
+    result.append_byte('E')
+    return result.build()
