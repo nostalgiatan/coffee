@@ -11,6 +11,7 @@ enum Ev:
     Assign
     Use
     Consume
+    Pack
     Move
     Borrow
     Drop
@@ -136,7 +137,6 @@ class Flow:
     lthru: buf<int>
     nl: int
     s0: int
-    target: int
     /#/ results
     diags: ODiags
     moved_at: buf<int>
@@ -320,22 +320,6 @@ class Flow:
         else:
             self.ex(t, g, ty, a, n, false)
 
-    /#/ Is `n` written like the place the current assignment stores to (`p = f(p)`)? The
-    /#/ value is taken out and put back, so the place is never left empty.
-    fn is_target(self, a: &Ast, n: int) => bool:
-        let tg = self.target
-        if tg < 0 || a.end[tg] - a.tok[tg] != a.end[n] - a.tok[n]:
-            return false
-        for k in 0..a.end[n] - a.tok[n]:
-            let x = a.tok[n] + k
-            let y = a.tok[tg] + k
-            if a.toks.end[x] - a.toks.start[x] != a.toks.end[y] - a.toks.start[y]:
-                return false
-            for b in 0..a.toks.end[x] - a.toks.start[x]:
-                if a.byte_at(a.toks.start[x] + b) != a.byte_at(a.toks.start[y] + b):
-                    return false
-        return true
-
     /#/ `b[i..j]` is a view of the buffer, not an element taken out of it.
     fn is_slice_of(self, a: &Ast, n: int) => bool:
         return a.kind[n] == int(Nk.Index) && a.pb[n] >= 0 && a.kind[a.pb[n]] == int(Nk.Range)
@@ -371,10 +355,10 @@ class Flow:
             self.place_subs(t, g, ty, a, n)
             if self.place(a, n):
                 let v = self.pvar
-                if value && x >= 0 && self.own_of(t, g, x) == int(Own.Move) && !self.is_target(a, n) && !self.is_slice_of(a, n):
+                if value && x >= 0 && self.own_of(t, g, x) == int(Own.Move) && !self.is_slice_of(a, n):
                     self.diags.add(a.tok[n], int(Oe.CopyResource))
                 self.ev_add(int(Ev.Use), v, n, self.keep_path(), self.plen, 0, 0)
-            elif value && x >= 0 && self.own_of(t, g, x) == int(Own.Move) && !self.is_target(a, n) && !self.is_slice_of(a, n) && self.global_root(g, ty, a, n):
+            elif value && x >= 0 && self.own_of(t, g, x) == int(Own.Move) && !self.is_slice_of(a, n) && self.global_root(g, ty, a, n):
                 self.diags.add(a.tok[n], int(Oe.CopyResource))
         elif k == int(Nk.Unary):
             self.unary(t, g, ty, a, n, value)
@@ -388,21 +372,26 @@ class Flow:
         elif k == int(Nk.StructLit):
             let f = a.child[n]
             while f >= 0:
-                /#/ a field taken out of another value is a copy of a resource; a variable is
-                /#/ only looked at (the later `rm` of it is accepted)
-                let fk = a.kind[a.pa[f]]
-                self.ex(t, g, ty, a, a.pa[f], fk == int(Nk.Member) || fk == int(Nk.Index))
+                self.pack_element(t, g, ty, a, a.pa[f])
                 f = a.next[f]
         elif k == int(Nk.Tuple) || k == int(Nk.Array):
             let c = a.child[n]
             while c >= 0:
-                self.ex(t, g, ty, a, c, false)
+                self.pack_element(t, g, ty, a, c)
                 c = a.next[c]
         elif k == int(Nk.Range):
             self.ex(t, g, ty, a, a.pa[n], true)
             self.ex(t, g, ty, a, a.pb[n], true)
         elif k == int(Nk.FStr):
             self.fstr(t, g, ty, a, n)
+
+    fn pack_element(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, node: int) => void:
+        if node >= 0 && a.kind[node] == int(Nk.Name):
+            let var = self.lookup_var(a, a.tok[node])
+            if var >= 0 && self.own_of(t, g, self.v_ty[var]) == int(Own.Move):
+                self.ev_add(int(Ev.Pack), var, node, 0, 0, 0, 0)
+                return
+        self.ex(t, g, ty, a, node, true)
 
     /#/ The expressions of an f-string are read, not moved.
     fn fstr(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
@@ -640,9 +629,7 @@ class Flow:
 
     fn assign(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
         let target = a.pa[n]
-        self.target = target
         self.ex(t, g, ty, a, a.pb[n], true)
-        self.target = -1
         if target >= 0 && a.kind[target] == int(Nk.Name):
             let v = self.lookup_var(a, a.tok[target])
             if v >= 0:
@@ -859,7 +846,7 @@ class Flow:
                 b = b - 1
 
     fn reads_var(self, k: int) => bool:
-        return k == int(Ev.Use) || k == int(Ev.Consume) || k == int(Ev.Borrow) || k == int(Ev.Move) || k == int(Ev.Write)
+        return k == int(Ev.Use) || k == int(Ev.Consume) || k == int(Ev.Pack) || k == int(Ev.Borrow) || k == int(Ev.Move) || k == int(Ev.Write)
 
     /#/ Do two places of the same variable overlap? An index step matches any index.
     fn overlap(self, s1: int, l1: int, s2: int, l2: int) => bool:
@@ -899,7 +886,7 @@ class Flow:
 
     fn check_state(self, a: &Ast, node: int, v: int) => void:
         let s = self.w[v]
-        if (s & 2) != 0:
+        if (s & (2 | 8)) != 0:
             self.diags.add(a.tok[node], int(Oe.UseAfterMove))
         elif (s & 4) != 0:
             self.diags.add(a.tok[node], int(Oe.UseAfterDrop))
@@ -922,7 +909,7 @@ class Flow:
             if report:
                 self.check_state(a, n, v)
                 self.access(a, i, n, v, self.ea[i], self.eb[i], 0)
-        elif k == int(Ev.Consume):
+        elif k == int(Ev.Consume) || k == int(Ev.Pack):
             if report:
                 self.check_state(a, n, v)
                 self.access(a, i, n, v, 0, 0, 1)
@@ -931,6 +918,8 @@ class Flow:
                     self.diags.add(a.tok[n], int(Oe.CopyResource))
             else:
                 self.w[v] = 2
+                if k == int(Ev.Pack):
+                    self.w[v] = 8
                 if report:
                     self.moved_at[n] = 1
         elif k == int(Ev.Move):
@@ -977,7 +966,7 @@ class Flow:
                 let s = self.w[v]
                 if (s & 1) != 0:
                     self.v_exit[v] = self.v_exit[v] | 1
-                if (s & 6) != 0:
+                if (s & (6 | 8)) != 0:
                     self.v_exit[v] = self.v_exit[v] | 2
             self.w[nv + v] = 0
         elif k == int(Ev.End):
@@ -1082,7 +1071,7 @@ class Flow:
             self.exit_of[self.v_node[v]] = self.v_exit[v]
 
 fn new_flow(a: &Ast) => Flow:
-    return Flow { ek: new_buf(int, 64), ev: new_buf(int, 64), en: new_buf(int, 64), ea: new_buf(int, 64), eb: new_buf(int, 64), ec: new_buf(int, 64), ed: new_buf(int, 64), ne: 0, bs: new_buf(int, 16), be: new_buf(int, 16), nb: 0, ef: new_buf(int, 16), et: new_buf(int, 16), nedge: 0, cur: -1, v_tok: new_buf(int, 16), v_ty: new_buf(int, 16), v_param: new_buf(int, 16), v_node: new_buf(int, 16), v_exit: new_buf(int, 16), nv: 0, sc: new_syms(), ss: new_buf(int, 16), sn: 0, lh: new_buf(int, 8), lx: new_buf(int, 8), ld: new_buf(int, 8), nl_loops: 0, pp: new_buf(int, 64), pn: 0, pt: new_buf(int, 16), plen: 0, pvar: -1, lroot: new_buf(int, 64), lps: new_buf(int, 64), lpl: new_buf(int, 64), lmut: new_buf(int, 64), lthru: new_buf(int, 64), nl: 0, s0: 0, target: -1, diags: new_odiags(), moved_at: new_buf(int, a.count + 1), exit_of: new_buf(int, a.count + 1), lv_start: new_buf(int, 1), lv_pos: new_buf(int, 1), lv_blk: new_buf(int, 1), lv_w: 1, reach: new_buf(int, 1), st_in: new_buf(int, 1), live_in: new_buf(int, 1), live_out: new_buf(int, 1), w: new_buf(int, 1) }
+    return Flow { ek: new_buf(int, 64), ev: new_buf(int, 64), en: new_buf(int, 64), ea: new_buf(int, 64), eb: new_buf(int, 64), ec: new_buf(int, 64), ed: new_buf(int, 64), ne: 0, bs: new_buf(int, 16), be: new_buf(int, 16), nb: 0, ef: new_buf(int, 16), et: new_buf(int, 16), nedge: 0, cur: -1, v_tok: new_buf(int, 16), v_ty: new_buf(int, 16), v_param: new_buf(int, 16), v_node: new_buf(int, 16), v_exit: new_buf(int, 16), nv: 0, sc: new_syms(), ss: new_buf(int, 16), sn: 0, lh: new_buf(int, 8), lx: new_buf(int, 8), ld: new_buf(int, 8), nl_loops: 0, pp: new_buf(int, 64), pn: 0, pt: new_buf(int, 16), plen: 0, pvar: -1, lroot: new_buf(int, 64), lps: new_buf(int, 64), lpl: new_buf(int, 64), lmut: new_buf(int, 64), lthru: new_buf(int, 64), nl: 0, s0: 0, diags: new_odiags(), moved_at: new_buf(int, a.count + 1), exit_of: new_buf(int, a.count + 1), lv_start: new_buf(int, 1), lv_pos: new_buf(int, 1), lv_blk: new_buf(int, 1), lv_w: 1, reach: new_buf(int, 1), st_in: new_buf(int, 1), live_in: new_buf(int, 1), live_out: new_buf(int, 1), w: new_buf(int, 1) }
 
 /#/ Checks every function and method of module `m` (tree `a`); `ty` is the typer's result for
 /#/ it. Findings are in `diags`, implicit moves in `moved_at`.

@@ -20,9 +20,8 @@ need no special cases, and the answer is exact for the graph, not conservative a
 ## Moves
 
 A *consuming* position takes a value: the initializer of `let`, the right side of `=`, a
-by-value argument, a `return` value, and `mv a b`. Struct-literal fields, tuple and array
-elements, `for` iterables and `match` scrutinees only look at their variable: the Rust compiler
-accepts `rm` of both a part and its whole, so this checker does too. Borrows bind to a
+by-value argument, a `return` value, `mv a b`, and elements of class, tuple and array
+literals. A `for` iterable or `match` scrutinee is only read. Borrows bind to a
 variable only when written directly in its initializer (`let r = &x`), not through a call.
 
 1. Consuming a resource variable `a` **moves** it when `a` is not used again on any path from
@@ -32,9 +31,15 @@ variable only when written directly in its initializer (`let r = &x`), not throu
    is E301. "May" means on some path: a move in one branch of an `if` poisons the join.
 4. `let a = ...` or `a = ...` makes the variable live again, whatever it was.
 5. A resource cannot be moved out of a place: `p.name`, `a[i]` and `*r` in a consuming position
-   are E302. `clone p.name` and `&p.name` are fine; so is any copy-type field.
+   are E302, even when the assignment target has the same spelling. `clone p.name` and
+   `&p.name` are fine; so is any copy-type field.
 6. `rm a` drops early; `a` must be live and not borrowed, and is dropped afterwards.
 7. `clone` of a `buf` is an error (storage says `never`); `copy` and `clean` are errors.
+
+Packing a resource variable into an aggregate (`Ev.Pack`, state bit 8) has the same
+last-use and borrowing checks as a move. For compatibility, one subsequent `rm` of the
+old variable is allowed: the generated drop flag is already clear. This does not allow
+reading the old variable, using it twice in a literal or dropping it twice.
 
 At the end of a variable's scope the result records whether it is still owned on every path
 (drop it), on none (nothing to do) or on some (it needs a drop flag).

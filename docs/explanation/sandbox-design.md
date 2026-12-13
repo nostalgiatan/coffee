@@ -146,7 +146,7 @@ limit    之后            PROT_NONE,到 4 GB
 - **不可达函数剔除**:`prune_unreached` 从 `main` 出发,按调用图(含 `Alloc`/`Free` 隐含的 `malloc`/`free`、`FRem` 的 `fmod`)只生成可达的函数。运行时随每个模块带来,不剔除的话每个沙盒镜像都要带上整个 `min.cf`。
 - **测试**:`jit/tests/test_sandbox.cf` 覆盖正常运行、堆、`exit`、空指针、远地址、除零、无限递归和高位地址别名。`compare.sh` 加了 `SANDBOX=1`:lexer、parser、sema、types、own 的 31 个测试文件和 compat 的 36 个得到与原生相同的退出码;compat 里另外 27 个需要 `fork`/`exec`(它们调用编译器),在沙盒里本来就做不到。
 
-遇到过一个编译器缺陷并已修好:`clone` 一个含 `buf` 字段的类(或这样的字段)只复制了 `buf` 的指针,原件释放后副本悬空;`lower.cf` 的 `clone_value` 现在对元素不拥有资源的 `buf` 另分配一块并复制(`ir/tests/test_clone_buf.cf`)。元素本身拥有资源的 `buf<类>` 仍是浅复制,尚未处理。沙盒存根因此直接用 `clone a.c`,不再绕过。
+遇到过一个编译器缺陷并已修好:`clone` 一个含 `buf` 字段的类(或这样的字段)只复制了 `buf` 的指针,原件释放后副本悬空;`lower.cf` 的 `clone_value` 现在对元素不拥有资源的 `buf` 另分配一块并复制(`ir/tests/test_clone_buf.cf`)。元素本身拥有资源时逐个深复制,未写入的空槽跳过(`ir/tests/test_resource_buf.cf`)。沙盒存根因此直接用 `clone a.c`,不再绕过。
 
 ## S2 的实现记录
 

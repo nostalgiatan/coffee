@@ -1,0 +1,61 @@
+use * in drive
+use * in cstr
+use * in files
+use * in flat
+use * in alias
+use system in libc of c
+
+fn expect_rejection(flags: str, want: &str) => int:
+    let status = system(f"coffee2 diag/entry.cf -I diag/lib {flags} -o diag/out > diag/log 2>&1")
+    let log = read_file(&txt_of("diag/log"))
+    if status != 256 || !has_line(&log, &txt_of(want)):
+        say(f"MISS {flags}: expected exit 1 and '{want}', got status {status}\n{txt_str(&log)}")
+        return 1
+    return 0
+
+fn check_locations() => int:
+    let m = 0
+    let fl = new_flat()
+    fl.flatten(&txt_of("fn main() => int:\n    return 0"), &txt_of("."), &txt_of("app.cf"))
+    let a = parse_bytes(copy_bytes(&fl.out.b, fl.out.n), fl.out.n)
+    set_line_map(&fl.seg_line, &fl.seg_src, &fl.seg_unit, fl.nseg, &fl.units, fl.lines, &new_txt())
+    if !diagnostic_text(&a, 0, "  ", "scope error E200").is("  scope error E200 at line 1"):
+        say("MISS: non-CLI output changed\n")
+        m = m + 1
+    set_diag_source(true)
+    if !diagnostic_text(&a, 0, "", "unsupported").is("app.cf:1: unsupported") || dbg_on || lines_on:
+        say("MISS: ordinary diagnostics without debug output\n")
+        m = m + 1
+    if !diagnostic_text(&a, a.toks.count - 1, "  ", "parse error 3").is("  parse error 3 at line 3"):
+        say("MISS: line outside the source map\n")
+        m = m + 1
+    if !diagnostic_text(&a, -1, "  ", "parse error 3").is("  parse error 3") || !diagnostic_text(&a, a.toks.count, "  ", "type finding E100").is("  type finding E100"):
+        say("MISS: absent token\n")
+        m = m + 1
+    set_diag_source(false)
+    return m
+
+fn main() => int:
+    let m = check_locations()
+    if system("mkdir -p diag/lib") != 0:
+        return 1
+    let entry = txt_of("diag/entry.cf")
+    let part = txt_of("diag/lib/part.cf")
+    write_file(&entry, &txt_of("\nuse * in wrapper\nuse * in part\nfn main() => int:\n    return wrapped()\n"))
+    write_file(&txt_of("diag/lib/wrapper.cf"), &txt_of("\nuse * in part\nfn wrapped() => int:\n    return value()\n"))
+    write_file(&part, &txt_of("fn value() => int:\n    return missing\n"))
+    m = m + expect_rejection("", "diag/lib/part.cf:2: scope error E200")
+    m = m + expect_rejection("--incremental diag/cache -j 1", "diag/lib/part.cf:2: scope error E200")
+    write_file(&part, &txt_of("fn value() => int\n    return 1\n"))
+    m = m + expect_rejection("--emit-obj", "diag/lib/part.cf:1: parse error 3")
+    m = m + expect_rejection("--incremental diag/cache -j 1", "diag/lib/part.cf:1: parse error 3")
+    write_file(&part, &txt_of("fn value() => int:\n    return 1\n"))
+    write_file(&entry, &txt_of("use * in wrapper\nuse * in part\nfn main() => int:\n    return \"bad\"\n"))
+    m = m + expect_rejection("--emit-cir", "diag/entry.cf:4: type finding E100")
+    write_file(&entry, &txt_of("use * in wrapper\nfn main() => int:\n    let s = \"a\" + \"b\"\n    rm s\n    return len(s)\n"))
+    m = m + expect_rejection("", "diag/entry.cf:5: ownership finding E301")
+    write_file(&part, &txt_of("\nuse * in absent_module\n"))
+    m = m + expect_rejection("", "diag/lib/part.cf:2: error: module 'absent_module' not found")
+    write_file(&part, &txt_of("use f in absent_lib of c\n"))
+    m = m + expect_rejection("", "diag/lib/part.cf:1: error: no absent_lib.cfc next to the program, in lib/ or in an -I directory")
+    return m

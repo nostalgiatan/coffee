@@ -1,12 +1,19 @@
 /#/ Test support: source text through our front end, IR and machine code, linked by clang, and run.
 use * in lower
 use * in fmtrt
+use * in diag_source
 use system, fflush, access in libc of c
 
 /#/ Says which node the lowering could not handle: its kind, line, and the text of its token.
 fn report_unsupported(a: &Ast, n: int) => void:
+    if n < 0 || n >= a.count:
+        say("unsupported: unknown node\n")
+        return
     let tk = a.tok[n]
-    say(f"unsupported: node kind {a.kind[n]} at line {a.toks.line[tk]}, near '")
+    if tk < 0 || tk >= a.toks.count:
+        say(f"unsupported: node kind {a.kind[n]}\n")
+        return
+    say_diagnostic(a, tk, "", f"unsupported: node kind {a.kind[n]}", ", near '")
     let k = 0
     for i in a.toks.start[tk]..a.toks.end[tk]:
         if k < 40:
@@ -146,18 +153,16 @@ fn prepare_ast(a: Ast, cfc: str, t: &Tys, g: &Syms) => Prep:
     let ok = true
     if sc.diags.errors() > 0 || ty.diags.n > 0 || a.err_count > 0 || fl.diags.n > 0:
         say(f"front end: {sc.diags.errors()} scope errors, {ty.diags.n} type findings, {fl.diags.n} ownership findings, {a.err_count} parse errors\n")
-        for k in 0..a.err_count:
-            if k < 20:
-                say(f"  parse error {a.err_code[k]} at line {a.toks.line[a.err_tok[k]]}\n")
+        report_parse_errors(&a)
         for k in 0..sc.diags.n:
             if k < 20 && !sc_is_warning(sc.diags.code[k]):
-                say(f"  scope error E{sc_number(sc.diags.code[k])} at line {a.toks.line[sc.diags.tok[k]]}\n")
+                say_diagnostic(&a, sc.diags.tok[k], "  ", f"scope error E{sc_number(sc.diags.code[k])}", "\n")
         for k in 0..ty.diags.n:
             if k < 20:
-                say(f"  type finding E{te_number(ty.diags.code[k])} at line {a.toks.line[ty.diags.tok[k]]}\n")
+                say_diagnostic(&a, ty.diags.tok[k], "  ", f"type finding E{te_number(ty.diags.code[k])}", "\n")
         for k in 0..fl.diags.n:
             if k < 20:
-                say(f"  ownership finding E{oe_number(fl.diags.code[k])} at line {a.toks.line[fl.diags.tok[k]]}\n")
+                say_diagnostic(&a, fl.diags.tok[k], "  ", f"ownership finding E{oe_number(fl.diags.code[k])}", "\n")
         fflush(0)
         ok = false
     return Prep { a: a, ty: ty, ok: ok }
@@ -296,6 +301,8 @@ fn run_object(o: &Txt, leaks: bool) => int:
     if !leaks:
         cmd = "ASAN_OPTIONS=exitcode=99:detect_leaks=0 ./ir_lower_test 2>ir_lower_err"
     let st = system(cmd)
+    if st < 0 || (st & 127) != 0:
+        return 0 - 1
     return (st >> 8) & 255
 
 fn expect_exit(src: str, want: int) => int:

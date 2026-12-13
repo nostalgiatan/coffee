@@ -9,8 +9,8 @@ tree behind a command line.
   of the importing file, once, and its `use` line is dropped (`src/flat.cf`). Modules are looked for
   next to the importing file, then in each `-I` directory. `use ... of c` lines stay.
 - The result is lowered to x86-64 machine code (`-O0` leaves the IR optimizer off) and the system `cc` links the `.o`.
-  `--emit-obj` stops at that `.o`, `--emit-flat` at the flattened source (handy for line numbers in
-  diagnostics, which refer to the flattened text).
+  `--emit-obj` stops at that `.o`, `--emit-flat` at the flattened source. CLI diagnostics
+  use the original file and line when mapped, otherwise the flattened line if available.
 - Arguments are read from `/proc/self/cmdline` (Linux and Android): Coffee's `main` has none.
 - Strings from bytes: there is no way to make a `str` from a buffer, so `src/cstr.cf` joins
   one-character literals pairwise.

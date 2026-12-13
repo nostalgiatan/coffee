@@ -1596,12 +1596,12 @@ class Lower:
             if self.rep(t, g, res) < 0:
                 self.unsupported(n)
                 return self.f.undef(int(Rp.I64))
-            let v = self.ex(t, g, ty, a, o)
             if k == int(Tk.KwClone):
+                let v = self.exb(t, g, ty, a, o)
                 if needs_drop(t, g, res):
                     return self.clone_value(t, g, v, res)
                 return v
-            return self.consume(t, g, a, o, v, res)
+            return self.consume(t, g, a, o, self.ex(t, g, ty, a, o), res)
         if k == int(Tk.Star):
             if t.kind[x] != int(Ty.Ref):
                 self.unsupported(n)
@@ -3025,7 +3025,7 @@ class Lower:
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
         let size = st_size(t, g, t.a[x])
-        let ov = self.ex(t, g, ty, a, old)
+        let ov = self.exb(t, g, ty, a, old)
         let odata = self.f.extract(int(Rp.Ptr), ov, 0)
         let olen = self.f.extract(int(Rp.I64), ov, 1)
         let cnt = self.coerce(t, g, self.ex(t, g, ty, a, c), self.nd(t, ty, c), t.int_ty(8, true))
@@ -3035,12 +3035,21 @@ class Lower:
         /#/ the elements kept: the shorter of the two lengths
         let lt = self.f.conv(int(Op.ZExt), int(Rp.I64), self.f.cmp(int(Pr.ULt), olen, cnt))
         let keep = self.f.bin(int(Op.Add), cnt, self.f.bin(int(Op.Mul), self.f.bin(int(Op.Sub), olen, cnt), lt))
-        self.f.arg(p)
-        self.f.arg(odata)
-        self.f.arg(self.f.bin(int(Op.Mul), keep, self.f.cint(int(Rp.I64), size)))
-        self.f.ccall(int(Rp.Ptr), 3, self.rt_memcpy, 0)
+        self.copy_buffer(t, g, x, p, odata, keep)
         let agg = self.f.insert(self.f.undef(r), p, 0)
         return self.f.insert(agg, cnt, 1)
+
+    fn copy_buffer(self, t: &Tys, g: &Syms, x: int, dest: int, src: int, count: int) => void:
+        if needs_drop(t, g, t.a[x]):
+            self.f.arg(src)
+            self.f.arg(count)
+            self.f.arg(dest)
+            self.f.call(int(Rp.Void), -1, self.glue(x, 1))
+        else:
+            self.f.arg(dest)
+            self.f.arg(src)
+            self.f.arg(self.f.bin(int(Op.Mul), count, self.f.cint(int(Rp.I64), st_size(t, g, t.a[x]))))
+            self.f.ccall(int(Rp.Ptr), 3, self.rt_memcpy, 0)
 
     /#/ The mangled name of a method or static function `name` of the class `row`.
     fn method_name(self, g: &Syms, a: &Ast, row: int, tok: int) => int:
@@ -3155,7 +3164,8 @@ class Lower:
         let v = self.ex(t, g, ty, a, n)
         let x = self.nd(t, ty, n)
         let k = a.kind[n]
-        if needs_drop(t, g, x) && (k == int(Nk.Call) || k == int(Nk.StructLit) || k == int(Nk.Array) || k == int(Nk.Binary) || k == int(Nk.Unary)):
+        let owned_unary = k == int(Nk.Unary) && (a.pc[n] == int(Tk.KwClone) || a.pc[n] == int(Tk.KwMv))
+        if needs_drop(t, g, x) && (k == int(Nk.Call) || k == int(Nk.StructLit) || k == int(Nk.Array) || k == int(Nk.Binary) || owned_unary):
             if self.tmp_n >= len(self.tmp_v):
                 self.tmp_v = buf_resize(self.tmp_v, (self.tmp_n + 1) * 2)
                 self.tmp_ty = buf_resize(self.tmp_ty, (self.tmp_n + 1) * 2)
@@ -3200,7 +3210,12 @@ class Lower:
         if k == int(Ty.Str):
             self.str_free(v)
         elif k == int(Ty.Buf):
-            self.f.free(self.f.extract(int(Rp.Ptr), v, 0))
+            let data = self.f.extract(int(Rp.Ptr), v, 0)
+            if needs_drop(t, g, t.a[x]):
+                self.f.arg(data)
+                self.f.arg(self.f.extract(int(Rp.I64), v, 1))
+                self.f.call(int(Rp.Void), -1, self.glue(x, 0))
+            self.f.free(data)
         elif k == int(Ty.Array) && !needs_drop(t, g, t.a[x]):
             self.f.free_n(v, st_size(t, g, t.a[x]) * t.b[x])
         elif k == int(Ty.Named) && class_plain(t, g, x):
@@ -3227,18 +3242,14 @@ class Lower:
             self.f.arg(self.f.cint(int(Rp.I64), bytes))
             self.f.ccall(int(Rp.Ptr), 3, self.rt_memcpy, 0)
             return p
-        if k == int(Ty.Buf) && t.a[x] >= 0 && !needs_drop(t, g, t.a[x]):
-            /#/ a buffer of plain elements: a block of its own with the same elements
+        if k == int(Ty.Buf) && t.a[x] >= 0:
             let size = st_size(t, g, t.a[x])
             let data = self.f.extract(int(Rp.Ptr), v, 0)
             let cnt = self.f.extract(int(Rp.I64), v, 1)
             self.f.arg(cnt)
             self.f.arg(self.f.cint(int(Rp.I64), size))
             let p = self.f.ccall(int(Rp.Ptr), 2, self.rt_calloc, 0)
-            self.f.arg(p)
-            self.f.arg(data)
-            self.f.arg(self.f.bin(int(Op.Mul), cnt, self.f.cint(int(Rp.I64), size)))
-            self.f.ccall(int(Rp.Ptr), 3, self.rt_memcpy, 0)
+            self.copy_buffer(t, g, x, p, data, cnt)
             let agg = self.f.insert(self.f.undef(self.rep(t, g, x)), p, 0)
             return self.f.insert(agg, cnt, 1)
         if k == int(Ty.Named) || k == int(Ty.Array):
@@ -3374,7 +3385,7 @@ class Lower:
                 name.put("clone.")
             name.put_int(x)
             name.put_all(&self.tag)
-            if kind == 0:
+            if kind == 0 || t.kind[x] == int(Ty.Buf):
                 self.f.reset(&name, int(Rp.Void))
             else:
                 self.f.reset(&name, int(Rp.Ptr))
@@ -3382,7 +3393,9 @@ class Lower:
             let b = self.f.new_block()
             self.f.set_block(b)
             let p = self.f.param(b, int(Rp.Ptr), -1)
-            if t.kind[x] == int(Ty.Array):
+            if t.kind[x] == int(Ty.Buf):
+                self.glue_buffer(t, g, x, p, kind)
+            elif t.kind[x] == int(Ty.Array):
                 self.glue_array(t, g, x, p, kind)
             elif g.kind[t.a[x]] == int(Sk.Enum):
                 if kind == 0:
@@ -3464,6 +3477,40 @@ class Lower:
         self.f.arg(nxt)
         self.f.br(top)
         return true
+
+    fn glue_buffer(self, t: &Tys, g: &Syms, x: int, src: int, kind: int) => void:
+        let elem = t.a[x]
+        let size = st_size(t, g, elem)
+        let rep = self.rep(t, g, elem)
+        let count = self.f.param(self.f.cur, int(Rp.I64), -1)
+        let dest = -1
+        if kind == 1:
+            dest = self.f.param(self.f.cur, int(Rp.Ptr), -1)
+        let head = self.f.new_block()
+        let body = self.f.new_block()
+        let step = self.f.new_block()
+        let done = self.f.new_block()
+        self.f.arg(self.f.cint(int(Rp.I64), 0))
+        self.f.br(head)
+        self.f.set_block(head)
+        let idx = self.f.param(head, int(Rp.I64), -1)
+        self.f.condbr(self.f.cmp(int(Pr.ULt), idx, count), self.f.mk_edge(body), self.f.mk_edge(done))
+        self.f.set_block(body)
+        let value = self.f.load(rep, -1, self.f.index(src, idx, size))
+        if rep == int(Rp.Ptr):
+            let live = self.f.new_block()
+            self.f.condbr(self.f.cmp(int(Pr.Ne), value, self.f.cint(int(Rp.Ptr), 0)), self.f.mk_edge(live), self.f.mk_edge(step))
+            self.f.set_block(live)
+        if kind == 0:
+            self.drop_value(t, g, value, elem)
+        else:
+            self.f.store(self.f.index(dest, idx, size), self.clone_value(t, g, value, elem))
+        self.f.br(step)
+        self.f.set_block(step)
+        self.f.arg(self.f.bin(int(Op.Add), idx, self.f.cint(int(Rp.I64), 1)))
+        self.f.br(head)
+        self.f.set_block(done)
+        self.f.ret_void()
 
     /#/ Drop or clone glue of `[T; N]` with owning elements: each element, then the block.
     fn glue_array(self, t: &Tys, g: &Syms, x: int, p: int, kind: int) => void:

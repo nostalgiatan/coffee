@@ -24,7 +24,7 @@ coffee2 -c header.h [-o output.cfc]
 | `-c` (`--gen-cfc`) | 输入是 C 头文件(`.h`),写出 `.cfc`:每个函数声明一行 `c fn`。输出默认是 `<头文件去掉扩展名>.cfc`,`-o` 指定别的。不编译。类型对应:`char`/`short`/`int` 是 `int(1)+`/`int(2)+`/`int(4)+`,`unsigned` 加上写成 `-`,`long`/`long long`/`size_t`/`ssize_t` 是 `int`(`unsigned long` 是 `int(8)-`),`float` 是 `float(4)`,`double` 是 `float`,`_Bool` 是 `bool`,`const char *` 参数是 `string`、结果是 `object`(和 `library/cfc/libc.cfc` 一样),`void *`、别的指针、函数指针、数组参数是 `object`,`...` 是 `args: object`,`enum` 是 `int(4)+`,`struct`/`union`(含 `typedef` 出来的名字)是 `type 名: object`,指向它的指针写成这个名字。写不出的(按值的结构体、`long double`)变成 `/#/ skipped` 注释,`static` 函数不输出。头文件是当文本读的:不预处理、不跟 `#include`、不展开宏。 |
 | `--have-c` | 编译前,为输入文件里带函数体的 `c fn` 写 `<输入去掉.cf>.h`(没有就只给出警告)。`int` 写成 `long long`,`int(4)+` 是 `int`,`int(N)-` 是对应的 `unsigned`,`float` 是 `double`,`str` 是 `const char*`,`object` 是 `void*`,`type X: object` 声明的名字是 `X*`(头文件里有 `typedef struct X X;`)。只看输入文件本身,不看它导入的模块;类不导出。 |
 | `--lines file` | 把每个函数里"某段机器码从哪一行源码开始"的表写到 `file`：`F 函数名`，然后每行 `L 函数内偏移 文件:行`。只在单文件编译（不带 `--incremental`）时给出；运行时库里的代码标 `(runtime)`。配合 `-g`（符号表）和 `driver/tools/cfline.sh exe file 地址` 把地址换成 `函数+偏移 文件:行`。 |
-| `--emit-flat` | 写出展开了所有 `use` 的单文件源码后停止。诊断里的行号指的是这份文本。 |
+| `--emit-flat` | 写出展开了所有 `use` 的单文件源码后停止。当诊断无法映射到源文件时,可以用这份文本核对行号。 |
 | `--incremental dir` | 每个源文件一个 `.o`,放在 `dir`,没变的复用;再链接。前端仍检查整个程序。文件的记号(注释和空行不算)、别的文件的接口(函数头、类字段和方法头、枚举、别名、模块级 `let`、泛型整体)、编译器、`.cfc`、优化级别任何一样变了,才重编。这个模式下优化器不跨文件内联。 |
 | `-j n` | 增量构建里同时编译 `n` 个文件(进程,共享前端的结果);默认是在线的处理器数,最多 16。产物和 `-j 1` 逐字节相同。 |
 | `--dynamic` | 强制用 `cc` 链接。 |
@@ -62,8 +62,8 @@ libc 和 libm 的签名内置在编译器里。其他 C 库要有 `<库名>.cfc`
 ## 限制
 
 - 只在 Linux 和 Android 上能用:参数从 `/proc/self/cmdline` 读取。
-- 机器码后端只支持 x86-64。
-- 诊断只有错误码和展开后源码的行号,没有文件名。
+- 机器码目标与宿主支持不同,见[平台现状](../explanation/status.md)。
+- 前端诊断优先显示原文件与行号,例如 `lib/part.cf:2: scope error E200`。没有源映射时保留展开行号;没有有效位置时只报告错误。
 - 链接:只用内置 C 库的程序,以及 C 库以 `<库>.o`/`lib<库>.a` 放在 `.cfc` 旁边的程序,由自带的链接器静态链接(三个目标);其余默认调用 `cc`,x86-64 上没有 `cc` 或加 `--no-cc` 时由自带链接器动态链接。
 
 ## 相关
