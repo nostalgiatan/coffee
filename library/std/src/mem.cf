@@ -1,17 +1,14 @@
-use * in sys
-
 class IntBuf:
-    p: buf
+    items: buf<int>
     len: int
-    cap: int
 
     def new() -> IntBuf:
-        IntBuf { p: sys_malloc(64), len: 0, cap: 8 }
+        IntBuf { items: new_buf(int, 8), len: 0 }
 
     def push(self, x: int) -> void:
-        self.p = sys_ensure_ints(self.p, self.len, self.cap)
-        self.cap = sys_next_cap(self.len, self.cap)
-        sys_put_int(self.p, self.len, x)
+        if self.len == len(self.items):
+            self.items = buf_resize(self.items, self.len * 2)
+        self.items[self.len] = x
         self.len = self.len + 1
 
     def get(self, i: int) -> int:
@@ -19,7 +16,7 @@ class IntBuf:
             return 0
         if i >= self.len:
             return 0
-        return sys_get_int(self.p, i)
+        return self.items[i]
 
     def length(self) -> int:
         return self.len

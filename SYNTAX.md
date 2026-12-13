@@ -852,6 +852,21 @@ libc 和 libm 的签名已内置。其他库的 `.cfc` 声明放在源文件旁�
 
 自举编译器不自动安装或导入标准库。需要的模块放在本地，通过 `coffee2 -I` 指定搜索目录。用 `tea` 构建项目时，在 `coffee.toml` 的 `[build]` 中设置 `include`，测试还可以添加 `[test] include`。详见 [tea 参考](docs/reference/tea.md)。
 
+在仓库根目录用 `coffee2 example.cf -I library/std/src -o example` 编译下面的示例。程序返回 42。
+
+```coffee
+use IntBuf in mem
+
+def main() -> int:
+    let values = IntBuf::new()
+    for i in 0..20:
+        values.push(i + 1)
+    let saved = take values
+    return saved.get(1) + saved.get(19) + saved.length()
+```
+
+`IntBuf.push` 自动扩容，`get` 越界返回 0。`clone values` 会复制缓冲区，`take values` 会转移所有权。底层字段已由 `p` 和 `cap` 改为 `items: buf<int>`，请用 `length()` 获取实际元素个数。
+
 第一代的 `[dependencies.packages]`、`[dependencies.c_libraries]`、`coffee fetch` 和 `coffee std install` 均未移植。
 
 <details>
