@@ -24,6 +24,11 @@ reports nothing, so one mistake gives one message.
 4. An integer *literal* (also `-lit`) fits any integer type that holds its value; a float
    literal fits `float(4)` when finite and in range. A variable is never narrowed.
 5. `&mut T` is accepted as `&T`. A string literal is accepted as `&str`.
+   For a concrete shared parameter `&T`, a local or by-value parameter of exactly
+   type `T` can be passed by name when `T` is a string, integer, float or boolean
+   and the result is one of those types or void. The checker rewrites that argument
+   to a shared borrow before ownership checking. Assignment, mutable parameters
+   and calls returning references do not infer borrows.
 6. `[T; N]`, `&[T; N]`, `&buf<T>` and `&mut buf<T>` are accepted as `[T]`.
 7. The literal `0` is a null `object`. An `object` can supply a raw `buf`. Copy a C string with `p as str`.
 8. A class is accepted where its ancestor class is wanted by reference or value.

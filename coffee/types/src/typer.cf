@@ -659,6 +659,30 @@ class Typer:
         self.err(tok, int(Te.FieldNotFound), 0, ot)
         return 0
 
+    def borrow_argument(self, t: &Tys, a: &Ast, arg: int, param: int, result: int) -> void:
+        if a.kind[arg] != int(Nk.Name) or t.kind[param] != int(Ty.Ref) or t.b[param] != 0:
+            return
+        let target = t.a[param]
+        let kind = t.kind[target]
+        if kind != int(Ty.Str) and kind != int(Ty.Int) and kind != int(Ty.Float) and kind != int(Ty.Bool):
+            return
+        let output = t.kind[result]
+        if output != int(Ty.Str) and output != int(Ty.Int) and output != int(Ty.Float) and output != int(Ty.Bool) and output != int(Ty.Void):
+            return
+        let row = self.lookup(a, a.tok[arg])
+        if row < 0 or self.rd.sc.loc.ty[row] != target:
+            return
+        let scope = self.rd.sc.loc.kind[row]
+        if scope != int(Sk.Local) and scope != int(Sk.Param):
+            return
+        let name = a.add(int(Nk.Name), a.tok[arg])
+        if name >= len(self.node):
+            self.node = buf_resize(self.node, (name + 1) * 2)
+        a.end[name] = a.end[arg]
+        a.kind[arg] = int(Nk.Unary)
+        a.pc[arg] = int(Tk.Amp)
+        a.pa[arg] = name
+
     # Checks the arguments of call `n` against function type `fty`, skipping the first
     # `skip` parameters (the receiver). Returns the result type.
     def check_args(self, t: &Tys, g: &Syms, a: &Ast, n: int, fty: int, skip: int, tok: int) -> int:
@@ -684,6 +708,7 @@ class Typer:
                 if not self.bind(t, g, p, x):
                     self.err(a.tok[c], int(Te.Mismatch), self.subst(t, p), x)
             else:
+                self.borrow_argument(t, a, c, p, t.c[fty])
                 self.expect(t, g, a, c, p)
             i = i + 1
             c = a.next[c]

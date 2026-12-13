@@ -1,0 +1,26 @@
+use * in drive
+
+def diagnostic(src: str, want: int) -> int:
+    let got = first_error(clone src)
+    if got == want:
+        return 0
+    say(f"FAIL: got {got}, want {want}\n{src}\n")
+    return 1
+
+def main() -> int:
+    let failures = 0
+    let size = "def size(text: &str) -> int:\n    return len(text)\n"
+    let start = "def main() -> int:\n    let text = \"ab\" + \"cd\"\n"
+    let loop = start + "    let result = 0\n    for index in 0..3:\n        result += size(text)\n    return result + size(&text) + len(text)\n"
+    failures += expect_exit(size + loop, 20)
+    failures += expect_mc(size + loop, 20)
+    failures += expect_exit("def read(number: &int, flag: &bool, ratio: &float) -> int:\n    if *flag and *ratio > 1.0:\n        return *number\n    return 0\ndef main() -> int:\n    let number = 42\n    let flag = True\n    let ratio = 1.5\n    return read(number, flag, ratio)\n", 42)
+    failures += expect_exit(size + "def forward(text: str) -> int:\n    return size(text) + size(text)\n" + start + "    return forward(text)\n", 8)
+    failures += diagnostic(size + start + "    del text\n    return size(text)\n", 301)
+    failures += diagnostic(size + start + "    let other = &mut text\n    return size(text)\n", 401)
+    failures += diagnostic("def both(view: &str, owned: str) -> int:\n    return len(view)\n" + start + "    return both(text, text)\n", 303)
+    failures += diagnostic("def edit(value: &mut int) -> int:\n    return *value\ndef main() -> int:\n    let number = 5\n    return edit(number)\n", 100)
+    failures += diagnostic("def alias(text: &str) -> &str:\n    return text\n" + start + "    let ref = alias(text)\n    return len(ref)\n", 100)
+    failures += diagnostic("def eat(text: str) -> int:\n    return len(text)\n" + start + "    let count = eat(text)\n    return count + len(text)\n", 302)
+    failures += diagnostic("class Box:\n    value: str\n" + start + "    let box = Box { value: text }\n    del text\n    return len(box.value)\n", 300)
+    return failures
