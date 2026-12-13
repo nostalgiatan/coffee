@@ -14,7 +14,7 @@ class ModuleRows:
     head: buf<int>
     link: buf<int>
 
-    def add(self, u: int, ln: int, name: int, dest: int, orig: int) -> void:
+    def add(mut self, u: int, ln: int, name: int, dest: int, orig: int) -> void:
         let i = self.n
         if i >= len(self.owner):
             let cap = (i + 1) * 2
@@ -68,7 +68,7 @@ class ModuleScope:
     abi: buf<int>
     prefix: Txt
 
-    def record(self, text: &Txt, u: int, ln: int, dest: int) -> void:
+    def record(mut self, text: &Txt, u: int, ln: int, dest: int) -> void:
         let tk = lex_bytes(&text.b, text.n)
         let inn = -1
         for q in 1..tk.count:
@@ -81,8 +81,11 @@ class ModuleScope:
             else:
                 self.uses.add(u, ln, -1, dest, -1)
             return
-        let q = 1
-        while q < inn:
+        self.record_members(text, &tk, 1, inn, u, ln, dest)
+
+    # Both syntaxes bind the same list of names to one resolved source unit.
+    def record_members(mut self, text: &Txt, tk: &Tokens, q: int, end: int, u: int, ln: int, dest: int) -> void:
+        while q < end and tk.kind[q] != int(Tk.Newline):
             if tk.kind[q] == int(Tk.Star):
                 self.uses.add(u, ln, -1, dest, -1)
             elif module_ident(tk.kind[q]):
@@ -99,7 +102,7 @@ class ModuleScope:
         self.names.put(&word, id)
         return txt_str(&word)
 
-    def bind(self, fl: &Flat, u: int, ln: int, name: int, dest: int, orig: int) -> void:
+    def bind(mut self, fl: &Flat, u: int, ln: int, name: int, dest: int, orig: int) -> void:
         let i = self.bound.lookup(u, name)
         if i < 0:
             self.bound.add(u, ln, name, dest, orig)
@@ -112,9 +115,9 @@ class ModuleScope:
             let file = fl.unit_name(u)
             say(f"{fl.source_prefix(u, ln)}error: conflicting binding '{self.spelling(name)}' (also at {txt_str(&file)}:{first}), use distinct aliases\n")
 
-    def collect(self, fl: &Flat, tk: &Tokens) -> void:
+    def collect(mut self, fl: &Flat, tk: &Tokens, offset: int) -> void:
         for q in 0..tk.count:
-            if tk.col[q] != 1:
+            if tk.start[q] < offset or tk.col[q] != 1:
                 continue
             let d = q
             if tk.kind[q] == int(Tk.KwPacked) or tk.kind[q] == int(Tk.KwC):
@@ -136,7 +139,7 @@ class ModuleScope:
             self.defs.add(u, ln, id, u, id)
             self.bind(fl, u, ln, id, u, id)
 
-    def imports(self, fl: &Flat) -> void:
+    def imports(mut self, fl: &Flat) -> void:
         self.opened = new_buf(int, fl.nunit)
         self.opened[0] = 1
         self.clash = new_buf(int, self.names.cnt + 1)
@@ -177,9 +180,60 @@ class ModuleScope:
             return False
         return self.opened[dest] != 1 or self.clash[id] != 0
 
-    def resolve(self, fl: &Flat) -> void:
+    def put_symbol(self, out: &Txt, dest: int, id: int) -> void:
+        if self.private_name(dest, id):
+            out.put_all(&self.prefix)
+            out.put_int(dest)
+            out.put_byte('_')
+        self.names.put(out, id)
+
+    def target_for(self, u: int, local: &str) -> int:
+        let i = self.bound.lookup(u, self.names.find(&txt_of(local)))
+        if i < 0:
+            return -1
+        return self.bound.target[i]
+
+    # The defining file may also have open imports or C exports. Always
+    # ask for the actual declaration instead of assuming a common prefix.
+    def symbol_for(self, dest: int, original: &str) -> Txt:
+        let out = new_txt()
+        let id = self.names.find(&txt_of(original))
+        if self.defs.lookup(dest, id) >= 0:
+            self.put_symbol(&out, dest, id)
+        return out
+
+    # Delay the prelude until explicit imports and even later definitions
+    # are known. All files needing print share the same std source unit.
+    def implicit_print(mut self, fl: &Flat, tk: &Tokens) -> void:
+        let calls = print_calls(fl, tk)
+        let id = self.names.intern(&txt_of("print"))
+        for i in 0..self.uses.n:
+            let dest = self.uses.target[i]
+            if self.uses.local[i] == -1 and self.defs.lookup(dest, id) >= 0:
+                calls[self.uses.owner[i]] = 0
+        let target = -1
+        for u in 0..len(calls):
+            let ln = calls[u]
+            if ln <= 0 or self.defs.lookup(u, id) >= 0 or self.uses.lookup(u, id) >= 0:
+                continue
+            if target < 0:
+                let root = copy_txt(&fl.root)
+                target = fl.import_unit(&root, &txt_of("std"), True, &self, u, ln)
+                if target < 0:
+                    return
+            self.uses.add(u, ln, id, target, id)
+
+    def resolve(mut self, fl: &Flat, prelude: bool) -> void:
         let tk = lex_bytes(&fl.out.b, fl.out.n)
-        self.collect(fl, &tk)
+        self.collect(fl, &tk, 0)
+        if prelude and fl.errs == 0:
+            let offset = fl.out.n
+            self.implicit_print(fl, &module_tokens(&fl.out, &tk))
+            if fl.errs > 0:
+                return
+            if fl.out.n > offset:
+                tk = lex_bytes(&fl.out.b, fl.out.n)
+                self.collect(fl, &tk, offset)
         self.imports(fl)
         if fl.errs > 0:
             return
@@ -202,7 +256,7 @@ class ModuleScope:
     def rewrite(self, fl: &Flat, tk: &Tokens, out: &Txt) -> void:
         let pos = 0
         let word = new_txt()
-        let locals = ModuleLocals { depth: 0, params: False, hidden: new_buf(int, self.names.cnt + 1), pending: -1 }
+        let locals = module_locals(self.names.cnt + 1)
         let in_use = False
         let q = -1
         while q + 1 < tk.count:
@@ -213,7 +267,7 @@ class ModuleScope:
                 in_use = True
             elif k == int(Tk.Newline):
                 in_use = False
-            if in_use or not module_ident(k) or tk.kind_at(q - 1) == int(Tk.Dot):
+            if in_use or not module_ident(k) or module_member(tk, q):
                 continue
             word.clear()
             for z in tk.start[q]..tk.end[q]:
@@ -251,15 +305,11 @@ class ModuleScope:
             for z in tk.start[first]..tk.start[q]:
                 if fl.out.b[z] == 10:
                     out.put_byte(10)
-            if self.private_name(dest, orig):
-                out.put_all(&self.prefix)
-                out.put_int(dest)
-                out.put_byte('_')
             if orig < 0:
                 for z in tk.start[q]..tk.end[q]:
                     out.put_byte(fl.out.b[z])
             else:
-                self.names.put(out, orig)
+                self.put_symbol(out, dest, orig)
             pos = tk.end[q]
         while pos < fl.out.n:
             out.put_byte(fl.out.b[pos])

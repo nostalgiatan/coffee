@@ -22,6 +22,7 @@ enum Ev:
     Bind
     Ret
     Scope
+    EndCall
     End
 
 # Hash of the bytes of token `tok`: the name of a field in a place.
@@ -121,7 +122,7 @@ class Flow:
 
     # ---- the graph ---------------------------------------------------------
 
-    def ev_add(self, kind: int, var: int, node: int, a: int, b: int, c: int, d: int) -> void:
+    def ev_add(mut self, kind: int, var: int, node: int, a: int, b: int, c: int, d: int) -> void:
         if self.ne >= len(self.ek):
             let cap = (self.ne + 1) * 2
             self.ek = buf_resize(self.ek, cap)
@@ -141,7 +142,7 @@ class Flow:
         self.ed[i] = d
         self.ne = i + 1
 
-    def new_block(self) -> int:
+    def new_block(mut self) -> int:
         if self.nb >= len(self.bs):
             let cap = (self.nb + 1) * 2
             self.bs = buf_resize(self.bs, cap)
@@ -153,13 +154,13 @@ class Flow:
         return b
 
     # Makes `b` the block events are added to; the one left is closed.
-    def enter(self, b: int) -> void:
+    def enter(mut self, b: int) -> void:
         if self.cur >= 0:
             self.be[self.cur] = self.ne
         self.cur = b
         self.bs[b] = self.ne
 
-    def edge(self, f: int, t: int) -> void:
+    def edge(mut self, f: int, t: int) -> void:
         if self.nedge >= len(self.ef):
             let cap = (self.nedge + 1) * 2
             self.ef = buf_resize(self.ef, cap)
@@ -169,10 +170,10 @@ class Flow:
         self.nedge = self.nedge + 1
 
     # Code after a jump is unreachable: it goes to a block nothing leads to.
-    def dead_block(self) -> void:
+    def dead_block(mut self) -> void:
         self.enter(self.new_block())
 
-    def add_var(self, a: &Ast, tok: int, ty: int, param: bool, node: int) -> int:
+    def add_var(mut self, a: &Ast, tok: int, ty: int, param: bool, node: int) -> int:
         if self.nv >= len(self.v_tok):
             let cap = (self.nv + 1) * 2
             self.v_tok = buf_resize(self.v_tok, cap)
@@ -203,7 +204,7 @@ class Flow:
         return -1
 
     # Ends the scope back to depth `depth`: its variables go out of scope, last declared first.
-    def close_scope(self, depth: int, mark: int) -> void:
+    def close_scope(mut self, depth: int, mark: int) -> void:
         let i = self.sn - 1
         while i >= depth:
             self.ev_add(int(Ev.Scope), self.ss[i], -1, 0, 0, 0, 0)
@@ -212,7 +213,7 @@ class Flow:
         self.sn = depth
 
     # A jump out of scopes down to `depth` drops what is declared in them, without closing them.
-    def leave_scopes(self, depth: int) -> void:
+    def leave_scopes(mut self, depth: int) -> void:
         let i = self.sn - 1
         while i >= depth:
             self.ev_add(int(Ev.Scope), self.ss[i], -1, 0, 0, 0, 0)
@@ -236,7 +237,7 @@ class Flow:
         return False
 
     # Resolve a place into the variable and projection path in pvar and pt.
-    def place(self, a: &Ast, n: int) -> bool:
+    def place(mut self, a: &Ast, n: int) -> bool:
         if n < 0:
             return False
         if a.kind[n] == int(Nk.Unary) and a.pc[n] == int(Tk.Star):
@@ -258,14 +259,14 @@ class Flow:
             return True
         return False
 
-    def push_path(self, h: int) -> void:
+    def push_path(mut self, h: int) -> void:
         if self.plen >= len(self.pt):
             self.pt = buf_resize(self.pt, (self.plen + 1) * 2)
         self.pt[self.plen] = h
         self.plen = self.plen + 1
 
     # Stores the path in `pt` in the pool and returns where it starts.
-    def keep_path(self) -> int:
+    def keep_path(mut self) -> int:
         let start = self.pn
         for i in 0..self.plen:
             if self.pn >= len(self.pp):
@@ -276,7 +277,7 @@ class Flow:
 
     # Evaluates what a place expression needs before it is accessed: the index expressions
     # and a root that is not a variable.
-    def place_subs(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
+    def place_subs(mut self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         if n < 0:
             return
         let k = a.kind[n]
@@ -308,7 +309,7 @@ class Flow:
 
     # Adds the events of expression `n`. `value` is true where the result is taken as a
     # value (and so moves a resource), false where it is only looked at.
-    def ex(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, value: bool) -> void:
+    def ex(mut self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, value: bool) -> void:
         if n < 0:
             return
         let k = a.kind[n]
@@ -320,7 +321,7 @@ class Flow:
                 if value and x >= 0 and self.global_root(g, ty, a, n) and self.own_of(t, g, x) == int(Own.Move):
                     self.diags.add(a.tok[n], int(Oe.CopyResource))
                 return
-            if value and self.own_of(t, g, self.v_ty[v]) == int(Own.Move):
+            if value and (self.own_of(t, g, self.v_ty[v]) == int(Own.Move) or t.kind[self.v_ty[v]] == int(Ty.Param)):
                 self.ev_add(int(Ev.Consume), v, n, 0, 0, 0, 0)
             else:
                 self.ev_add(int(Ev.Use), v, n, 0, 0, 0, 0)
@@ -359,13 +360,13 @@ class Flow:
             self.fstr(t, g, ty, a, n)
 
     # The expressions of an f-string are read, not moved.
-    def fstr(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
+    def fstr(mut self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let p = a.child[n]
         while p >= 0:
             self.ex(t, g, ty, a, a.pa[p], False)
             p = a.next[p]
 
-    def new_loan(self) -> int:
+    def new_loan(mut self) -> int:
         let loan = self.nl
         if loan >= len(self.lroot):
             let capacity = (loan + 1) * 2
@@ -390,7 +391,7 @@ class Flow:
     def through(self, t: &Tys, a: &Ast, v: int, place: int) -> bool:
         return self.v_param[v] == 2 or (self.is_ref(t, self.v_ty[v]) and a.kind[place] != int(Nk.Name))
 
-    def computed_borrow(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, base: int) -> void:
+    def computed_borrow(mut self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, base: int) -> void:
         if base < 0 or self.global_root(g, ty, a, base) or a.kind[base] == int(Nk.Str):
             return
         let root = base
@@ -404,7 +405,7 @@ class Flow:
             self.lroot[loan] = -2
             self.source[n] = loan + 1
 
-    def borrow_place(self, n: int, mutable: int, through: bool) -> void:
+    def borrow_place(mut self, n: int, mutable: int, through: bool) -> void:
         let loan = self.new_loan()
         self.source[n] = loan + 1
         self.lroot[loan] = self.pvar
@@ -416,7 +417,7 @@ class Flow:
             self.lthru[loan] = 1
         self.ev_add(int(Ev.Borrow), self.pvar, n, self.lps[loan], self.plen, mutable, loan)
 
-    def unary(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, value: bool) -> void:
+    def unary(mut self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, value: bool) -> void:
         let k = a.pc[n]
         let o = a.pa[n]
         if k == int(Tk.KwTake):
@@ -448,7 +449,7 @@ class Flow:
             return
         self.ex(t, g, ty, a, o, False)
 
-    def reference_arg(self, t: &Tys, a: &Ast, call: int, arg: int, sig: int, offset: int, param: int) -> void:
+    def reference_arg(mut self, t: &Tys, a: &Ast, call: int, arg: int, sig: int, offset: int, param: int) -> void:
         self.ev_add(int(Ev.RefArg), -1, arg, 0, 0, 0, 0)
         let previous = a.child[call]
         let index = offset
@@ -477,8 +478,9 @@ class Flow:
             it = a.next[it]
         return -1
 
-    # Arguments of a call are values, except to builtins and C functions, which only borrow.
-    def call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
+    # Only take parameters and enum payloads consume their arguments.
+    def call(mut self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
+        let begin = self.nl
         let callee = a.pa[n]
         let ref_result = self.is_ref(t, ty.node[n])
         self.result[n] = 0
@@ -513,6 +515,9 @@ class Flow:
                         self.result[n] = self.result[f]
             self.place_subs(t, g, ty, a, a.pa[callee])
             if self.place(a, a.pa[callee]):
+                let intrinsic = tok_is(a, a.tok[callee], "assign") and (sig < 0 or t.kind[sig] != int(Ty.Fn))
+                if i == 1 and (intrinsic or (sig >= 0 and t.marked(sig, 0))) and self.readonly(a, self.pvar):
+                    self.diags.add(a.tok[callee], int(Oe.BorrowViolation))
                 if ref_result and i == 1 and own_input(self.result[n], 0):
                     let v = self.pvar
                     self.borrow_place(callee, t.b[ty.node[n]], self.v_param[v] == 2 or self.is_ref(t, self.v_ty[v]))
@@ -529,13 +534,22 @@ class Flow:
             # a `buf` given to an `object` parameter is only a pointer to look through
             if sig >= 0 and t.kind[sig] == int(Ty.Fn) and i < t.count_of(sig):
                 let pk = t.kind[t.arg(sig, i)]
-                if pk == int(Ty.Object) or pk == int(Ty.Ref):
+                if not t.marked(sig, i) or pk == int(Ty.Ref):
                     v = False
+                if not v and self.own_of(t, g, ty.node[c]) == int(Own.Move) and self.place(a, c):
+                    self.borrow_place(c, 0, self.through(t, a, self.pvar, c))
             self.ex(t, g, ty, a, c, v)
             if sig >= 0 and t.kind[sig] == int(Ty.Fn) and i < t.count_of(sig) and self.is_ref(t, t.arg(sig, i)):
                 self.reference_arg(t, a, n, c, sig, offset, t.arg(sig, i))
             c = a.next[c]
             i = i + 1
+        # The receiver must still be available after evaluating the arguments.
+        # A mutating call also needs exclusive access at that point.
+        if offset == 1 and not ref_result and self.place(a, a.pa[callee]):
+            if sig >= 0 and t.marked(sig, 0):
+                self.ev_add(int(Ev.Write), self.pvar, callee, self.keep_path(), self.plen, 0, 0)
+            elif i > offset:
+                self.ev_add(int(Ev.Use), self.pvar, callee, self.keep_path(), self.plen, 0, 0)
         # Check aliases live after argument evaluation separately from
         # pairs of simultaneous arguments. Forwarded references are
         # checked on use at their destination.
@@ -548,28 +562,30 @@ class Flow:
                     self.ev_add(int(Ev.Exclusive), self.source[c] - 1, c, 0, 0, 0, 0)
                 c = a.next[c]
                 i += 1
+        if not ref_result and begin < self.nl:
+            self.ev_add(int(Ev.EndCall), -1, n, begin, self.nl, 0, 0)
         if callee >= 0:
             let actual = ty.node[callee]
-            if actual >= 0 and t.kind[actual] == int(Ty.Fn) and t.effect[actual] == 1:
+            if actual >= 0 and t.kind[actual] == int(Ty.Fn) and t.effect[actual] > 0:
                 self.fallible_call()
 
     # ---- statements --------------------------------------------------------
 
     # Ends a statement: loans that were not stored anywhere end with it.
-    def stmt_end(self) -> void:
+    def stmt_end(mut self) -> void:
         self.ev_add(int(Ev.End), -1, -1, 0, 0, 0, 0)
 
-    def define(self, t: &Tys, kind: int, v: int, n: int, init: int) -> void:
+    def define(mut self, t: &Tys, kind: int, v: int, n: int, init: int) -> void:
         let rhs = 0
         if self.is_ref(t, self.v_ty[v]):
             rhs = init + 1
         self.ev_add(kind, v, n, rhs, 0, 0, 0)
 
-    def return_ref(self, t: &Tys, ty: &Typer, expr: int, n: int) -> void:
+    def return_ref(mut self, t: &Tys, ty: &Typer, expr: int, n: int) -> void:
         if expr >= 0 and self.is_ref(t, ty.node[expr]):
             self.ev_add(int(Ev.Ret), -1, n, expr, 0, 0, 0)
 
-    def error_exit(self) -> void:
+    def error_exit(mut self) -> void:
         self.stmt_end()
         self.leave_scopes(self.handler_depth)
         if self.handler >= 0:
@@ -577,7 +593,7 @@ class Flow:
 
     # A failed call has evaluated its arguments but has no result. The
     # success edge alone continues the surrounding expression.
-    def fallible_call(self) -> void:
+    def fallible_call(mut self) -> void:
         let success = self.new_block()
         let failure = self.new_block()
         self.edge(self.cur, success)
@@ -586,7 +602,7 @@ class Flow:
         self.error_exit()
         self.enter(success)
 
-    def try_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
+    def try_stmt(mut self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let outer = self.handler
         let saved_depth = self.handler_depth
         let depth = self.sn
@@ -608,7 +624,7 @@ class Flow:
         self.edge(self.cur, join)
         self.enter(join)
 
-    def block(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, b: int) -> void:
+    def block(mut self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, b: int) -> void:
         if b < 0:
             return
         let depth = self.sn
@@ -619,12 +635,17 @@ class Flow:
             c = a.next[c]
         self.close_scope(depth, mark)
 
-    def stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
+    def stmt(mut self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let k = a.kind[n]
         if k == int(Nk.Let):
             self.ex(t, g, ty, a, a.pc[n], True)
             if a.pa[n] >= 0:
                 let v = self.add_var(a, a.pa[n], ty.node[n], False, n)
+                if a.pd[n] == 2 and self.own_of(t, g, ty.node[n]) == int(Own.Move):
+                    # A with binding cannot transfer its cleanup obligation.
+                    self.v_param[v] = 4
+                elif self.is_ref(t, ty.node[n]) and t.b[ty.node[n]] == 0:
+                    self.v_param[v] = 5
                 self.define(t, int(Ev.Let), v, n, a.pc[n])
             self.stmt_end()
         elif k == int(Nk.Assign):
@@ -635,6 +656,8 @@ class Flow:
             self.stmt_end()
             self.leave_scopes(0)
             self.dead_block()
+        elif k == int(Nk.Block):
+            self.block(t, g, ty, a, n)
         elif k == int(Nk.Try):
             self.try_stmt(t, g, ty, a, n)
         elif k == int(Nk.Raise):
@@ -675,7 +698,7 @@ class Flow:
                 self.edge(self.cur, self.lh[l])
             self.dead_block()
 
-    def rm_target(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, e: int) -> void:
+    def rm_target(mut self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, e: int) -> void:
         if e < 0:
             return
         if a.kind[e] == int(Nk.Name):
@@ -688,7 +711,7 @@ class Flow:
         else:
             self.ex(t, g, ty, a, e, False)
 
-    def assign(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
+    def assign(mut self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let target = a.pa[n]
         self.ex(t, g, ty, a, a.pb[n], True)
         if target >= 0 and a.kind[target] == int(Nk.Name):
@@ -707,7 +730,7 @@ class Flow:
                 self.ev_add(int(Ev.Write), self.pvar, n, self.keep_path(), self.plen, exclusive, 0)
         self.stmt_end()
 
-    def if_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
+    def if_stmt(mut self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         self.ex(t, g, ty, a, a.pa[n], False)
         self.stmt_end()
         let head = self.cur
@@ -731,7 +754,7 @@ class Flow:
             self.edge(head, join)
         self.enter(join)
 
-    def push_loop(self, head: int, exit: int) -> void:
+    def push_loop(mut self, head: int, exit: int) -> void:
         if self.nl_loops >= len(self.lh):
             let cap = (self.nl_loops + 1) * 2
             self.lh = buf_resize(self.lh, cap)
@@ -742,7 +765,7 @@ class Flow:
         self.ld[self.nl_loops] = self.sn
         self.nl_loops = self.nl_loops + 1
 
-    def while_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
+    def while_stmt(mut self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let pre = self.cur
         let head = self.new_block()
         let body = self.new_block()
@@ -760,7 +783,7 @@ class Flow:
         self.nl_loops = self.nl_loops - 1
         self.enter(exit)
 
-    def for_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
+    def for_stmt(mut self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         self.ex(t, g, ty, a, a.pb[n], False)
         self.stmt_end()
         let pre = self.cur
@@ -785,7 +808,7 @@ class Flow:
         self.enter(exit)
 
     # Names in a pattern that bind a new variable get the type the checker gave them.
-    def pattern(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, p: int) -> void:
+    def pattern(mut self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, p: int) -> void:
         if p < 0:
             return
         let k = a.kind[p]
@@ -809,7 +832,7 @@ class Flow:
             # the alternatives bind the same names: the first one makes the variables
             self.pattern(t, g, ty, a, a.pa[p])
 
-    def match_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
+    def match_stmt(mut self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let s = a.pa[n]
         self.ex(t, g, ty, a, s, False)
         self.stmt_end()
@@ -859,7 +882,7 @@ class Flow:
     # Backwards: which variables are read later. A variable is a bit of its block's `live_in` and
     # `live_out` (words of 60 bits). Inside a block the answer for one event is found from the
     # events of that variable (`lv_pos`, by variable, in event order), see `live_at`.
-    def liveness(self) -> void:
+    def liveness(mut self) -> void:
         let nv = self.nv
         let wn = nv // 60 + 1
         self.lv_w = wn
@@ -980,7 +1003,7 @@ class Flow:
 
     # Parents are collected at each borrow during the forward solve. Close
     # the relation once before reporting, including cycles from loop edges.
-    def close_parents(self) -> void:
+    def close_parents(mut self) -> void:
         for p in 0..self.nl:
             if self.lthru[p] != 0:
                 for l in 0..self.nl:
@@ -1004,7 +1027,7 @@ class Flow:
 
     # kind: 0 read, 1 write/move/drop, 2 shared borrow, 3 mutable borrow,
     # 4 storage going out of scope while still borrowed by an outer binding.
-    def access(self, a: &Ast, i: int, node: int, v: int, ps: int, pl: int, kind: int) -> void:
+    def access(mut self, a: &Ast, i: int, node: int, v: int, ps: int, pl: int, kind: int) -> void:
         let through = pl > 0 or (self.ek[i] == int(Ev.Use) and self.ec[i] == 1) or self.ek[i] == int(Ev.Write)
         if self.ek[i] == int(Ev.Borrow):
             through = self.lthru[self.ed[i]] != 0
@@ -1060,7 +1083,7 @@ class Flow:
                         return True
         return False
 
-    def returned(self, a: &Ast, n: int, l: int) -> void:
+    def returned(mut self, a: &Ast, n: int, l: int) -> void:
         for p in 0..self.nl:
             if self.lthru[p] == 0 and (p == l or self.ancestor(l, p)):
                 let index = self.lparam[p]
@@ -1073,19 +1096,27 @@ class Flow:
                     else:
                         self.result[f] = self.result[f] | (1 << index)
 
-    def check_state(self, a: &Ast, node: int, v: int) -> void:
+    def check_state(mut self, a: &Ast, node: int, v: int) -> void:
         let s = self.w[v]
         if (s & 2) != 0:
             self.diags.add(a.tok[node], int(Oe.UseAfterMove))
         elif (s & 4) != 0:
             self.diags.add(a.tok[node], int(Oe.UseAfterDrop))
 
+    def readonly(self, a: &Ast, v: int) -> bool:
+        return self.v_param[v] == 3 or self.v_param[v] == 5 or (self.v_param[v] == 2 and a.pd[self.v_node[v]] != 1)
+
     # One event on the working state `w`. With `report`, findings are recorded.
-    def step(self, a: &Ast, i: int, report: bool) -> void:
+    def step(mut self, a: &Ast, i: int, report: bool) -> void:
         let nv = self.nv
         let k = self.ek[i]
         let v = self.ev[i]
         let n = self.en[i]
+        if report and v >= 0 and v < nv and self.v_param[v] >= 2:
+            if self.v_param[v] != 5 and (k == int(Ev.Move) or k == int(Ev.Consume) or k == int(Ev.Assign) or k == int(Ev.Drop)):
+                self.diags.add(a.tok[n], int(Oe.CopyResource))
+            if self.readonly(a, v) and (k == int(Ev.Write) or (k == int(Ev.Borrow) and self.ec[i] == 1)):
+                self.diags.add(a.tok[n], int(Oe.BorrowViolation))
         if k == int(Ev.Let) or k == int(Ev.Assign):
             if report and k == int(Ev.Assign):
                 self.access(a, i, n, v, 0, 0, 1)
@@ -1188,12 +1219,18 @@ class Flow:
                 self.access(a, i, self.v_node[v], v, 0, 0, 4)
             for j in 0..self.words:
                 self.w[self.slot(v) + j] = 0
+        elif k == int(Ev.EndCall):
+            # A non-reference result cannot extend argument loans. Retain
+            # earlier arguments of an enclosing call while its siblings run.
+            for l in self.ea[i]..self.eb[i]:
+                let slot = self.slot(nv) + l // 60
+                self.w[slot] = self.w[slot] & ~self.bit(l)
         elif k == int(Ev.End):
             for j in 0..self.words:
                 self.w[self.slot(nv) + j] = 0
 
     # Forwards to a fixed point, then once more to report.
-    def solve(self, a: &Ast) -> void:
+    def solve(mut self, a: &Ast) -> void:
         let nv = self.nv
         let width = self.slot(nv + 1)
         if self.derived:
@@ -1250,13 +1287,13 @@ class Flow:
             if self.reach[b] != 0:
                 self.run_block(a, b, width, True)
 
-    def run_block(self, a: &Ast, b: int, width: int, report: bool) -> void:
+    def run_block(mut self, a: &Ast, b: int, width: int, report: bool) -> void:
         for j in 0..width:
             self.w[j] = self.st_in[b * width + j]
         for i in self.bs[b]..self.be[b]:
             self.step(a, i, report)
 
-    def reset(self) -> void:
+    def reset(mut self) -> void:
         self.ne = 0
         self.nb = 0
         self.nedge = 0
@@ -1273,7 +1310,7 @@ class Flow:
 
     # Lower treats a final expression (also in a tail match) as a
     # return. Mark just those statements in reference-returning bodies.
-    def mark_tail(self, a: &Ast, body: int) -> void:
+    def mark_tail(mut self, a: &Ast, body: int) -> void:
         if body < 0:
             return
         let last = a.child[body]
@@ -1291,7 +1328,7 @@ class Flow:
 
     # Use the same CFG and bindings for summaries and diagnostics. Only
     # functions with reference results need the preliminary fixed point.
-    def infer_results(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast) -> void:
+    def infer_results(mut self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast) -> void:
         let candidates = new_buf(int, 8)
         let count = 0
         for f in 0..a.count:
@@ -1322,7 +1359,7 @@ class Flow:
         self.reset()
 
     # Checks one function (`f` is its Fn node; methods and plain functions alike).
-    def function(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, f: int) -> void:
+    def function(mut self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, f: int) -> void:
         let body = a.pc[f]
         if body < 0:
             return
@@ -1334,6 +1371,8 @@ class Flow:
                 let v = self.add_var(a, a.tok[p], ty.node[p], True, p)
                 if a.kind[p] == int(Nk.SelfParam):
                     self.v_param[v] = 2
+                elif a.pd[p] != 2 and t.kind[ty.node[p]] != int(Ty.Object) and (self.own_of(t, g, ty.node[p]) == int(Own.Move) or t.kind[ty.node[p]] == int(Ty.Param)):
+                    self.v_param[v] = 3
                 self.ev_add(int(Ev.Let), v, p, 0, 0, 0, 0)
                 let param = ty.node[p]
                 if self.is_ref(t, param) or self.v_param[v] == 2:
@@ -1344,7 +1383,7 @@ class Flow:
         self.block(t, g, ty, a, body)
         self.finish(a)
 
-    def finish(self, a: &Ast) -> void:
+    def finish(mut self, a: &Ast) -> void:
         self.leave_scopes(0)
         self.be[self.cur] = self.ne
         self.liveness()

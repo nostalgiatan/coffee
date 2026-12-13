@@ -39,7 +39,58 @@ def sound(what: int, f: &Fun) -> int:
 
 # A program with a loop, a constant branch and a class value.
 def sample() -> str:
-    return "class P:\n    a: int\n    b: int\n\ndef f(k: int) -> int:\n    let p = P { a: k, b: 2 }\n    let t = 0\n    for i in 0..k:\n        t = t + p.a * p.b\n    if True:\n        return t\n    return 0\n\ndef main() -> int:\n    return f(3)\n"
+    return "class P:\n    a: int\n    b: int\n\ndef f(k: int) -> int:\n    p = P(a=k, b=2)\n    t = 0\n    for i in 0..k:\n        t += p.a * p.b\n    if True:\n        return t\n    return 0\n\ndef main() -> int:\n    return f(3)\n"
+
+# Only the take parameter owns its input. Use actual lowered release and
+# clone functions instead of assigning both operations a fictitious id.
+def parameter_copies() -> int:
+    let src = "class P:\n    n: int\n\ndef transfer(take p: P) -> P:\n    return clone p\n\ndef borrowed(p: P) -> P:\n    return clone p\n\ndef main() -> int:\n    return 0\n"
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_of(bytes_of_str(&src), len(src), 0, "", &t, &g)
+    if lw.bad != 0:
+        return expect(12, lw.bad, 0)
+    let m = 0
+    for phase in 0..2:
+        if phase == 1:
+            module_opt(&lw.lib, &lw.f, &lw.rs, False)
+        for k in 0..2:
+            let name = new_txt()
+            if k == 0:
+                name.put("transfer")
+            else:
+                name.put("borrowed")
+            let n = lw.lib.find(lw.names.find(&name))
+            if n < 0:
+                return expect(13, n, 0)
+            lw.lib.restore(n, &lw.f)
+            m = m + sound(13, &lw.f)
+            let text = ir_text(&lw.f, &lw.rs)
+            for j in 0..text.n:
+                say_byte(text.b[j])
+            if k == 0:
+                m = m + expect(14, count_op(&lw.f, int(Op.Clone)), 1 - phase)
+                m = m + expect(40, count_op(&lw.f, int(Op.Free)), 1 - phase)
+                if phase == 1:
+                    m = m + expect(41, lw.f.follow(lw.f.a[lw.f.blast[0]]), lw.f.pfirst[0])
+            else:
+                m = m + expect(15, count_op(&lw.f, int(Op.Clone)), 1)
+                m = m + expect(42, count_op(&lw.f, int(Op.Free)) + count_op(&lw.f, int(Op.Drop)), 0)
+    return m
+
+# Two otherwise unused objects must release exactly once, last in first out.
+# Record the actual effect even if the optimizer has inlined the hook.
+def drop_order() -> int:
+    let src = "let events = 0\n\nclass Guard:\n    n: int\n\n    def __drop__(self) -> void:\n        events = events * 10 + self.n\n\ndef release() -> void:\n    a = Guard(n=1)\n    b = Guard(n=2)\n\ndef main() -> int:\n    release()\n    return events\n"
+    let m = 0
+    for level in 0..2:
+        let obj = build_src(src, level)
+        if obj.n == 0:
+            return expect(43, obj.n, 1)
+        let result = run_object(&obj, True)
+        say(f"drop order O{level} = {result}\n")
+        m = m + expect(44 + level, result, 21)
+    return m
 
 def main() -> int:
     let m = 0
@@ -160,29 +211,7 @@ def main() -> int:
     optimize(&sc)
     m = m + sound(38, &sc)
     m = m + expect(37, count_op(&sc, int(Op.Alloc)) + count_op(&sc, int(Op.Free)), 2)
-    # `clone x` whose original is dropped at once is `x`
-    let c = new_fun("copy", int(Rp.Ptr))
-    let c0 = c.new_block()
-    c.set_block(c0)
-    let cx = c.param(c0, int(Rp.Ptr), -1)
-    let cy = c.clone_of(cx, 1)
-    c.drop_of(cx, 1)
-    c.ret_v(cy)
-    m = m + sound(12, &c)
-    optimize(&c)
-    m = m + sound(13, &c)
-    m = m + expect(14, count(&c), 1)
-    # but not when the original is still used
-    let k = new_fun("keep", int(Rp.Ptr))
-    let k0 = k.new_block()
-    k.set_block(k0)
-    let kx = k.param(k0, int(Rp.Ptr), -1)
-    let ky = k.clone_of(kx, 1)
-    k.drop_of(kx, 1)
-    k.drop_of(ky, 1)
-    k.ret_v(kx)
-    optimize(&k)
-    m = m + expect(15, count(&k), 4)
+    m = m + parameter_copies()
     # a block that only one jump enters joins its block, its parameter being what the jump passes
     let j = new_fun("join", i64)
     let j0 = j.new_block()
@@ -208,4 +237,5 @@ def main() -> int:
     say(f"lowered lines: {raw}, optimized {opt}\n")
     m = m + expect(20, shorter, 1)
     m = m + expect(21, run_src(sample(), True), 18)
+    m = m + drop_order()
     return m

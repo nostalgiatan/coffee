@@ -172,14 +172,14 @@ class Linker:
     d_dynamic: int
     d_got: int
 
-    def err(self, what: &str, who: &Txt) -> void:
+    def err(mut self, what: &str, who: &Txt) -> void:
         self.errs = self.errs + 1
         if self.quiet:
             return
         say(f"ld: {what} {txt_str(who)}\n")
         fflush(0)
 
-    def msg(self, what: &str) -> void:
+    def msg(mut self, what: &str) -> void:
         self.errs = self.errs + 1
         if self.quiet:
             return
@@ -211,7 +211,7 @@ class Linker:
             i = (i + 1) & mask
         return 0 - 1
 
-    def grow_ht(self) -> void:
+    def grow_ht(mut self) -> void:
         let cap = len(self.ht) * 2
         self.ht = new_buf(int, cap)
         let mask = cap - 1
@@ -222,7 +222,7 @@ class Linker:
                 i = (i + 1) & mask
             self.ht[i] = id + 1
 
-    def intern(self, w: &Txt) -> int:
+    def intern(mut self, w: &Txt) -> int:
         let found = self.find(w)
         if found >= 0:
             return found
@@ -253,7 +253,7 @@ class Linker:
     # ---- reading objects --------------------------------------------------------------------
 
     # A symbol just added is a definition or a reference of a global name.
-    def declare(self, sid: int) -> void:
+    def declare(mut self, sid: int) -> void:
         let id = self.y_nm.b[sid]
         let bind = self.y_bind.b[sid]
         if id < 0 or bind == 0:
@@ -282,7 +282,7 @@ class Linker:
                 self.g_def.b[id] = sid
 
     # Adds the object that starts at `off` in the blob (`who` names it in messages).
-    def add_object(self, off: int, who: &Txt) -> void:
+    def add_object(mut self, off: int, who: &Txt) -> void:
         let b = &self.blob
         if b.n < off + 64 or b.b[off] != 127 or b.b[off + 1] != 69 or b.b[off + 2] != 76 or b.b[off + 3] != 70:
             self.err("not an ELF file:", who)
@@ -330,8 +330,8 @@ class Linker:
         let strs = self.sc_off.b[sec0 + rd32(b, sh + 40)]
         for k in 0..nsym:
             let e = at + 24 * k
-            let info = b.b[e + 4]
-            let shndx = rd16(b, e + 6)
+            let info = self.blob.b[e + 4]
+            let shndx = rd16(&self.blob, e + 6)
             let sec = no_sec()
             if shndx == 65521:
                 sec = abs_sec()
@@ -345,14 +345,14 @@ class Linker:
             let ty = info & 15
             let nm = 0 - 1
             if k > 0 and ty != 3 and ty != 4:
-                let w = cstr_at(b, strs + rd32(b, e))
+                let w = cstr_at(&self.blob, strs + rd32(&self.blob, e))
                 if w.n > 0:
                     nm = self.intern(&w)
             if bind != 0 and nm < 0:
                 bind = 0
             self.y_sec.push(sec)
-            self.y_val.push(rd64(b, e + 8))
-            self.y_size.push(rd64(b, e + 16))
+            self.y_val.push(rd64(&self.blob, e + 8))
+            self.y_size.push(rd64(&self.blob, e + 16))
             self.y_bind.push(bind)
             self.y_type.push(ty)
             self.y_nm.push(nm)
@@ -362,21 +362,21 @@ class Linker:
         # the relocations
         for i in 0..shnum:
             let s = sec0 + i
-            if self.sc_type.b[s] == 4 and rd32(b, shoff + 64 * i + 40) == symtab:
-                let target = sec0 + rd32(b, shoff + 64 * i + 44)
+            if self.sc_type.b[s] == 4 and rd32(&self.blob, shoff + 64 * i + 40) == symtab:
+                let target = sec0 + rd32(&self.blob, shoff + 64 * i + 44)
                 let n = self.sc_size.b[s] // 24
                 for k in 0..n:
                     let e = self.sc_off.b[s] + 24 * k
-                    let info = rd64(b, e + 8)
+                    let info = rd64(&self.blob, e + 8)
                     self.r_sec.push(target)
-                    self.r_off.push(rd64(b, e))
+                    self.r_off.push(rd64(&self.blob, e))
                     self.r_type.push(info & 4294967295)
                     self.r_sym.push(sym0 + (info >> 32))
-                    self.r_add.push(rd64(b, e + 16))
+                    self.r_add.push(rd64(&self.blob, e + 16))
 
     # Adds the shared library `data` (an x86-64 ELF `.so`): the global names it defines can satisfy
     # what the objects leave undefined, which the executable then imports.
-    def add_shared(self, data: &Txt, who: &Txt) -> void:
+    def add_shared(mut self, data: &Txt, who: &Txt) -> void:
         if data.n < 64 or data.b[0] != 127 or data.b[1] != 69 or data.b[2] != 76 or data.b[3] != 70 or rd16(data, 16) != 3 or rd16(data, 18) != 62:
             self.err("not a shared library for x86-64:", who)
             return
@@ -429,7 +429,7 @@ class Linker:
                     self.g_dval.b[id] = rd64(data, e + 8)
 
     # The names the objects need that only a shared library defines become imports, in order.
-    def resolve_dynamic(self) -> void:
+    def resolve_dynamic(mut self) -> void:
         for id in 0..self.nm_off.n:
             if self.g_need.b[id] == 1 and self.g_def.b[id] < 0 and self.g_dyn.b[id] >= 0:
                 self.dyn_ix.b[id] = self.dyn_ids.n
@@ -457,7 +457,7 @@ class Linker:
 
     # Adds the file `data` as one input; an object, or an archive whose members are pulled in as
     # the symbols they define are needed.
-    def add_file(self, data: &Txt, who: &Txt) -> void:
+    def add_file(mut self, data: &Txt, who: &Txt) -> void:
         let off = self.blob.n
         self.blob.put_all(data)
         if data.n >= 8 and data.b[0] == 33 and data.b[1] == 60:
@@ -469,7 +469,7 @@ class Linker:
 
     # Pulls in the members of the archive at `off` (`size` bytes) that define a name some input
     # needs, until nothing more is needed. Only archives with a symbol index are understood.
-    def add_archive(self, off: int, size: int, who: &Txt) -> void:
+    def add_archive(mut self, off: int, size: int, who: &Txt) -> void:
         let b = &self.blob
         # the first member is the symbol index: `/`, a count, the member offsets, the names
         let h = off + 8
@@ -494,10 +494,10 @@ class Linker:
         while again:
             again = False
             for k in 0..cnt:
-                let w = cstr_at(b, nm_at.b[k])
+                let w = cstr_at(&self.blob, nm_at.b[k])
                 let id = self.find(&w)
                 if id >= 0 and self.g_need.b[id] == 1 and self.g_how.b[id] == 0:
-                    let mh = off + rd32be(b, h + 64 + 4 * k)
+                    let mh = off + rd32be(&self.blob, h + 64 + 4 * k)
                     if not self.was_pulled(mh):
                         self.pulled.push(mh)
                         self.add_object(mh + 60, who)
@@ -513,7 +513,7 @@ class Linker:
 
     # When no input defines `_start`, adds a small one that calls `main(argc, argv)` and exits
     # with its result (system call `exit`), so a program needs no C runtime.
-    def add_start(self) -> void:
+    def add_start(mut self) -> void:
         let sid = self.find_def("_start")
         if sid >= 0:
             return
@@ -617,7 +617,7 @@ class Linker:
 
     # When some input needs `cf_syscall(n, a, b, c, d, e, f)` and none defines it, adds the
     # function: the C calling convention moved into the registers of the `syscall` instruction.
-    def add_syscall(self) -> void:
+    def add_syscall(mut self) -> void:
         let w = txt_of("cf_syscall")
         let id = self.find(&w)
         if id < 0 or self.g_need.b[id] != 1 or self.g_def.b[id] >= 0:
@@ -659,7 +659,7 @@ class Linker:
         return self.g_def.b[id]
 
     # Reports the names some input needs and none defines.
-    def check_undefined(self) -> void:
+    def check_undefined(mut self) -> void:
         for id in 0..self.nm_off.n:
             if self.g_need.b[id] == 1 and self.g_def.b[id] < 0 and self.dyn_ix.b[id] < 0:
                 let w = self.name_of(id)
@@ -690,7 +690,7 @@ class Linker:
 
     # Drops the text sections that `entry` (a symbol) does not reach through relocations. Data
     # sections are all kept, so what they point at stays too. Call it before `layout`.
-    def gc(self, entry: int) -> void:
+    def gc(mut self, entry: int) -> void:
         let ns = self.sc_type.n
         let live: buf<int> = new_buf(int, ns + 1)
         # the relocations of each section, found by counting
@@ -733,7 +733,7 @@ class Linker:
 
     # Decides where everything goes: the group and image address of each section, the slots of
     # the GOT, the common symbols, and the pieces of the file.
-    def layout(self) -> void:
+    def layout(mut self) -> void:
         self.gsize = new_buf(int, 4)
         self.galign = new_buf(int, 4)
         self.gbase = new_buf(int, 4)
@@ -868,7 +868,7 @@ class Linker:
 
     # The places of the dynamic-linking tables: read-only ones at the end of the read-only group, the
     # GOT and the dynamic section at the end of the data group.
-    def dyn_layout(self) -> void:
+    def dyn_layout(mut self) -> void:
         let ndyn = self.dyn_ids.n
         let nsym = ndyn + 1
         self.dyn_str = new_txt()
@@ -963,7 +963,7 @@ class Linker:
 
     # Patches `mem`, the image from `build_image`, for a load address of `base`: fills the GOT
     # and applies every relocation. Returns the number of errors.
-    def apply_relocs(self, mem: &Txt, base: int) -> int:
+    def apply_relocs(mut self, mem: &Txt, base: int) -> int:
         let bad = 0
         for y in 0..self.y_got.n:
             if self.y_got.b[y] >= 0:
@@ -1005,7 +1005,7 @@ class Linker:
         return bad
 
     # One relocation of an aarch64 object: `at` is the place in the image, `p` its address.
-    def apply_a64(self, mem: &Txt, at: int, p: int, ty: int, sym: int, a: int, base: int, r: int) -> int:
+    def apply_a64(mut self, mem: &Txt, at: int, p: int, ty: int, sym: int, a: int, base: int, r: int) -> int:
         let s = self.sym_addr(sym, base) + a
         if ty == 257:
             wr64(mem, at, s)
@@ -1052,7 +1052,7 @@ class Linker:
 
     # One RISC-V relocation: the 32 and 64-bit data words, a call (auipc and jalr, 8 bytes), and the upper and lower parts of an
     # absolute address (lui and addi, or a load).
-    def apply_rv(self, mem: &Txt, at: int, p: int, ty: int, sym: int, a: int, base: int, r: int) -> int:
+    def apply_rv(mut self, mem: &Txt, at: int, p: int, ty: int, sym: int, a: int, base: int, r: int) -> int:
         let s = self.sym_addr(sym, base) + a
         if ty == 2:
             wr64(mem, at, s)
@@ -1082,13 +1082,13 @@ class Linker:
             return 0
         return self.reloc_err("unsupported relocation type", r)
 
-    def put_signed(self, mem: &Txt, at: int, v: int, r: int) -> int:
+    def put_signed(mut self, mem: &Txt, at: int, v: int, r: int) -> int:
         if v < 0 - 2147483648 or v > 2147483647:
             return self.reloc_err("relocation out of range", r)
         wr32(mem, at, v)
         return 0
 
-    def reloc_err(self, what: &str, r: int) -> int:
+    def reloc_err(mut self, what: &str, r: int) -> int:
         self.errs = self.errs + 1
         say(f"ld: {what} (type {self.r_type.b[r]})\n")
         fflush(0)

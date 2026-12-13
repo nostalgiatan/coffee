@@ -1,0 +1,85 @@
+use * in tree_shape
+
+def check_modes() -> int:
+    let a = parse("class Group:\n    def add(mut self, take user: User, mut n: int, tag: str) -> void: return\n")
+    if a.err_count != 0 or miss_shape(&a, "P(C(F(sp(t)p(t)p(t)tB(R))))") != 0:
+        return 1
+    let receiver = a.child[a.child[a.child[a.root]]]
+    let user = a.next[receiver]
+    let n = a.next[user]
+    if a.pd[receiver] != 1 or not a.is_word(a.tok[receiver], "self"):
+        return 1
+    if a.pd[user] != 2 or not a.is_word(a.tok[user], "user") or not a.is_word(a.tok[a.pa[user]], "User"):
+        return 1
+    if a.pd[n] != 1 or a.pd[a.next[n]] != -1:
+        return 1
+    return 0
+
+def check_construction() -> int:
+    let a = parse("u = User(name=trim(s), age=n + 1,)\nu.age = 4\nn += 1\n")
+    if a.err_count != 0 or miss_shape(&a, "P(=(wT(wj(k(ww))j([+](wi))))=(m(w)i)=(w[+=](wi)))") != 0:
+        return 1
+    let assign = a.child[a.root]
+    let field = a.next[assign]
+    if a.pd[assign] != 1 or a.pd[field] != 1 or a.pd[a.next[field]] != -1:
+        return 1
+    let lit = a.pb[assign]
+    let name = a.child[lit]
+    let age = a.next[name]
+    if not a.is_word(a.tok[a.pa[lit]], "User") or not a.is_word(a.tok[name], "name") or not a.is_word(a.tok[age], "age"):
+        return 1
+    if a.toks.kind[a.end[lit] - 1] != int(Tk.RParen) or a.next[age] != -1:
+        return 1
+    return 0
+
+def check_generic() -> int:
+    let a = parse("Json.parse<Config>(text)?\nparse<List<User>>(text)\npanic(err)\n")
+    if a.err_count != 0 or miss_shape(&a, "P(;(k?(m(w)tw));(k(wtw));(k(ww)))") != 0:
+        return 1
+    let first = a.child[a.root]
+    let call = a.pa[first]
+    let t = a.pb[call]
+    let method = a.pa[call]
+    if a.pd[method] != -1 or not a.is_word(a.tok[method], "parse") or not a.is_word(a.tok[a.pa[method]], "Json"):
+        return 1
+    if not a.is_word(a.tok[t], "Config") or a.end[t] != a.tok[t] + 1 or a.pd[call] != 1:
+        return 1
+    if not a.is_word(a.tok[a.child[call]], "text") or a.next[a.child[call]] != -1:
+        return 1
+    let second = a.next[first]
+    let nested = a.pb[a.pa[second]]
+    if a.end[nested] != a.tok[nested] + 4 or a.toks.kind[a.end[nested] - 1] != int(Tk.Shr):
+        return 1
+    let plain = a.pa[a.next[second]]
+    if a.pb[plain] != -1 or a.pd[plain] != -1 or not a.is_word(a.tok[a.pa[plain]], "panic"):
+        return 1
+    return 0
+
+def check_with() -> int:
+    let a = parse("with File.open(path as str)? as file:\n    read(file)\n    flush(file)\nafter()\n")
+    if a.err_count != 0 or miss_shape(&a, "P(B(L(k?(m(w)u(wt)));(k(ww));(k(ww)));(k(w)))") != 0:
+        return 1
+    let block = a.child[a.root]
+    let binding = a.child[block]
+    let method = a.pa[a.pc[binding]]
+    if a.pd[method] != -1 or not a.is_word(a.tok[method], "open") or not a.is_word(a.tok[a.pa[method]], "File"):
+        return 1
+    if a.pb[binding] != -1 or not a.is_word(a.pa[binding], "file") or a.end[binding] != a.pa[binding] + 1:
+        return 1
+    if not a.is_word(a.tok[block], "with") or a.end[block] != a.tok[a.next[block]]:
+        return 1
+    return 0
+
+def main() -> int:
+    let m = check_modes() + check_construction() + check_generic() + check_with()
+    m = m + miss_parse("interface Writer:\n    def put(mut self, take user: User) -> void\n", "P(C[interface](F(sp(t)t)))")
+    m = m + miss_parse("User()\nUser(x)\nf(x == y)\nFile.open()\n", "P(;(k(w));(k(ww));(k(w[==](ww)));(k(m(w))))")
+    m = m + miss_parse("Outer(user=User(name=s)).user\n", "P(;(m(T(wj(T(wj(w)))))))")
+    m = m + miss_parse("with = f\nwith(x) as T\n", "P(=(ww);(u(k(ww)t)))")
+    m = m + miss_parse("with raw as Handle as h: with h.get() as x: return x as int\n", "P(B(L(u(wt))B(L(k(m(w)))R(u(wt)))))")
+    m = m + miss_parse("a < b > (c)\na<b + 1\na<b>>(c)\n", "P(;([>]([<](ww)w));([<](w[+](wi)));([<](w[>>](ww))))")
+    m = m + miss_parse("parse<int>()\nJson.parse<T>(s).name\n", "P(;(k(wt));(m(k(m(w)tw))))")
+    m = m + miss_error("User(name=x, age)\n", int(Ec.ExpectedAssign), 1)
+    m = m + miss_error("with open() as : return\n", int(Ec.ExpectedName), 1)
+    m = m + miss_error("parse<A, B>(x)\n", int(Ec.ExpectedNewline), 1)
+    return m

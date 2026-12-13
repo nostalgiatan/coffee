@@ -40,16 +40,50 @@ Each module has its own copy of the runtime (its own heap): memory one module al
 | `cfjit_register(ctx, "name", fn)` | offers a C function of the host to modules loaded later |
 | `cfjit_load(ctx, bytes, n, err, errn)` | loads a `.cir` (from memory, so it can come from a file, a network or a database); a module's number or a negative code and the reason |
 | `cfjit_sym(ctx, "name")` | the address of a `c def` (callable with the C convention), or of a datum (`coffee_g_<name>` for a module-level `let`), or of a host function |
+| `cfjit_call_i64_isolated(ctx, name, arg, out, err, errn)` | calls a loaded module entry in a fresh Linux child process |
+| `cfjit_run_i64_isolated(ctx, bytes, n, name, arg, out, err, errn)` | loads and calls in the child, leaving the host context unchanged |
 | `cfjit_replace(ctx, n, bytes, len, err, errn)` | the new module is linked first; the other modules' calls into the old one are rebound to the same names in the new one; the old one stays mapped |
 | `cfjit_unload(ctx, n)` | unmaps a module; refused (-2) while another module calls into it |
 
 `tests/embed_test.c` (C) and `tests/embed_test.py` (Python, ctypes, the host function a Python callback) are complete examples; both run in `tea test`. A module declares what it takes from the host in a `.cfc` (`c def host_scale(x: int) -> int:`) and imports it with `use host_scale in host of c`; what it gives is a `c def`. Types that cross are the C ones: `int`, `float`, `bool`, `string` (a C string), `object` (a pointer).
 
-Rules: one thread in the library at a time (the compiler's switches are global); a module's code runs on the caller's thread and stack; `cfjit_replace` leaves the old module mapped, so the host frees it with `cfjit_unload` when nothing runs in it (replacing is per module, not per function: a call inside a module is direct, a call between modules goes through a slot); each module has its own heap, so memory allocated in one can be freed in another but the allocators do not share state; a program without `main` that is built as a library gets its module-level initializers from a function named `cf_init` (`embed.cf` calls it on first use).
+Use one thread in the library at a time because the compiler's switches are global. Direct calls through `cfjit_sym` run on the caller's thread and stack. A plugin that exits or faults there can terminate the host. The isolated calls below have stricter requirements.
+
+`cfjit_replace` leaves the old module mapped, so the host frees it with `cfjit_unload` when nothing runs in it. Replacement works per module. Calls inside a module are direct, and calls between modules go through slots. Each module has its own heap, so memory allocated in one can be freed in another but the allocators do not share state. A program without `main` that is built as a library gets its module-level initializers from a function named `cf_init` (`embed.cf` calls it on first use).
 
 Data symbols are visible to the host (`cfjit_sym`), not shared between modules: the language has no way to say a name is data from elsewhere, so modules share through `c def` accessors. The sandbox still refuses calls outside the module; `docs/explanation/sandbox-design.md` has the design for host calls from it.
 
-Not yet: unloading a module's data separately, other systems than Linux (macOS and Windows need their own loaders; see `docs/explanation/jit-design.md`), a JIT for aarch64 (the aarch64 backend session's step 7).
+Unloading a module's data separately and loaders for systems other than Linux remain open.
+
+### Returning plugin failures to the host
+
+Use `cfjit_run_i64_isolated` when decoding, generating code and linking should also happen in the child. The child inherits the current context for resolving imports. The requested entry must be a new export from the supplied bytes. An existing symbol with that name cannot substitute for it. Success leaves no new module in the parent.
+
+Use `cfjit_call_i64_isolated` for a module already loaded in the parent. Loading and replacement through the original API still run in the host. Each isolated call sees the parent's current bindings, including replacements. There is no fallback to a direct call.
+
+Both accept a NUL-terminated name of a module function such as `c def twice(x: int) -> int`. The loader checks the IR for one i64 parameter and one i64 return. Data, host registrations and functions with extra parameters are rejected. Translate a checked Coffee error inside the entry, as in [checked_entry](tests/isolated/plugin.cf). The host receives the returned integer, including zero and negative values. No child pointers or Coffee error objects cross this interface.
+
+With the current runtime, `panic(message)` writes to inherited stderr and exits with status 1. The API reports -4 and the exit status. A bounds trap and an explicit `exit(1)` produce the same status. The API does not capture stderr.
+
+Pass a writable, aligned 64-bit `out` and optionally a separate writable `err` buffer of `errn` bytes. All input buffers are borrowed until the call finishes. With a non-null buffer and positive capacity, the diagnostic is NUL-terminated and may be truncated. Child load diagnostics carry at most 4079 bytes. Only success writes `out` and clears the diagnostic.
+
+| Status | Meaning |
+|---|---|
+| 0 | The entry returned normally. Read `out`. |
+| -1 | Invalid context, empty name, missing result pointer or missing input bytes |
+| -2 | No matching live module entry |
+| -3 | Child load failed. The diagnostic gives the loader's reason. |
+| -4 | Child exited without returning, including `exit(0)`. The diagnostic includes the exit status. |
+| -5 | Child died from a signal. The diagnostic includes the signal number. |
+| -6 | Unknown host architecture, mapping, fork, wait or reply failure |
+
+**Process requirements and limits**
+
+- Use a single-threaded Linux host with normal child reaping. Keep `SIGCHLD` waitable and leave this child to the API. Child code can allocate and invoke registered functions, so those callbacks must work after fork. The API waits synchronously with no deadline.
+- The loader selects x86-64, AArch64 or RV64 from `/proc/self/exe`. Use a native Linux runtime in the input `.cir` and the loader's 4 KiB page layout. See [validation and platform limits](ISOLATION.md).
+- Each call forks a fresh snapshot. Updates to private module globals, heap data and host callback state disappear with the child. Only the reply uses a dedicated shared page. Inherited open files, sockets, shared mappings and external effects can persist. The child inherits host privileges and can issue system calls. Use separate security controls for hostile code.
+
+[Coffee declarations](include/cfjit.cfc) and a [standalone Coffee host](tests/isolated/host.cf) show the calling convention. With `coffee2` on PATH, run `tea test -j 1 tests/test_isolated.cf` in this directory.
 
 ## Debugging aids
 

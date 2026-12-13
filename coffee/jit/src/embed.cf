@@ -9,6 +9,7 @@ use * in image
 use * in loader
 use * in cstr
 use * in files
+use * in isolated
 
 # A context: the table of names, and for each module where it is, the addresses its stubs were
 # given (to find who depends on whom) and the names it defines. Names are kept in `arena`.
@@ -33,15 +34,17 @@ class Ctx:
     ne: int
     exp_name: buf<int>
     exp_addr: buf<int>
+    exp_unary_i64: buf<bool>
 
 def new_ctx() -> Ctx:
-    return Ctx { ex: new_exports(), arena: new_txt(), nm: 0, m_state: new_buf(int, 8), m_base: new_buf(int, 8), m_size: new_buf(int, 8), m_imp0: new_buf(int, 8), m_nimp: new_buf(int, 8), m_exp0: new_buf(int, 8), m_nexp: new_buf(int, 8), ni: 0, imp_name: new_buf(int, 16), imp_slot: new_buf(int, 16), imp_addr: new_buf(int, 16), ne: 0, exp_name: new_buf(int, 16), exp_addr: new_buf(int, 16) }
+    return Ctx { ex: new_exports(), arena: new_txt(), nm: 0, m_state: new_buf(int, 8), m_base: new_buf(int, 8), m_size: new_buf(int, 8), m_imp0: new_buf(int, 8), m_nimp: new_buf(int, 8), m_exp0: new_buf(int, 8), m_nexp: new_buf(int, 8), ni: 0, imp_name: new_buf(int, 16), imp_slot: new_buf(int, 16), imp_addr: new_buf(int, 16), ne: 0, exp_name: new_buf(int, 16), exp_addr: new_buf(int, 16), exp_unary_i64: new_buf(bool, 16) }
 
 # The contexts, by handle (1 to 16). A library has no `main` to run the initializers of module-level
 # values; `cf_init` is the function that does (every entry point calls `boot` first).
 let ctxs: buf<Ctx> = new_buf(Ctx, 16)
 let ctx_used: buf<int> = new_buf(int, 16)
 let booted = 0
+let embed_machine = 0
 
 def cf_init() -> void:
     return
@@ -49,6 +52,14 @@ def cf_init() -> void:
 def boot() -> void:
     if booted == 0:
         cf_init()
+        # As in the driver, select the native backend before generating code or
+        # using the loader's architecture-specific Linux system calls.
+        embed_machine = host_machine()
+        if embed_machine == 183:
+            set_target(&txt_of("aarch64-linux"))
+        elif embed_machine == 243:
+            set_target(&txt_of("riscv64-linux"))
+            rv_pcrel = True
         booted = 1
 
 def ctx_ok(h: int) -> bool:
@@ -120,6 +131,7 @@ def ensure_exp(c: &Ctx) -> void:
         let cap = (c.ne + 1) * 2
         c.exp_name = buf_resize(c.exp_name, cap)
         c.exp_addr = buf_resize(c.exp_addr, cap)
+        c.exp_unary_i64 = buf_resize(c.exp_unary_i64, cap)
 
 # Reads, generates, links and records the module in `cir`. The number of the module (from 1), or a
 # negative code with the reason in `why`: -1 the file is no usable .cir, -2 the code could not be
@@ -176,6 +188,7 @@ def ctx_load(c: &Ctx, cir: &Txt, why: &Txt) -> int:
             ensure_exp(c)
             c.exp_name[c.ne] = keep_name(c, &w)
             c.exp_addr[c.ne] = a
+            c.exp_unary_i64[c.ne] = im.sym_at[k] >= 0 and im.sym_at[k] < im.text_n and unary_i64(&lw, &w)
             c.ne = c.ne + 1
     c.m_nexp[id] = c.ne - n0
     return id
@@ -220,7 +233,7 @@ c def cfjit_register(h: int, name: object, fn_addr: object) -> int:
     let w = c_txt(name)
     if w.n == 0 or c.ex.find(&w) != 0:
         return 0 - 1
-    c.ex.add(&w, int(fn_addr))
+    ctxs[h - 1].ex.add(&w, int(fn_addr))
     return 0
 
 # Loads the module in the `n` bytes at `data`. Its number (from 1), or a negative code and the reason
@@ -228,6 +241,9 @@ c def cfjit_register(h: int, name: object, fn_addr: object) -> int:
 c def cfjit_load(h: int, data: object, n: int, err: object, errn: int) -> int:
     if not ctx_ok(h):
         put_err_lit(err, errn, "no such context")
+        return 0 - 1
+    if int(data) == 0 or n <= 0:
+        put_err_lit(err, errn, "not a usable .cir")
         return 0 - 1
     let c = &ctxs[h - 1]
     let cir = bytes_txt(data, n)
@@ -269,9 +285,9 @@ c def cfjit_unload(h: int, n: int) -> int:
         return 0 - 1
     if c.m_state[id] == 1 and depended_on(c, id):
         return 0 - 2
-    c.ex.drop_range(c.m_base[id], c.m_base[id] + c.m_size[id])
+    ctxs[h - 1].ex.drop_range(c.m_base[id], c.m_base[id] + c.m_size[id])
     syscall(sc_munmap(), c.m_base[id], c.m_size[id], 0, 0, 0, 0)
-    c.m_state[id] = 0
+    ctxs[h - 1].m_state[id] = 0
     return 0
 
 # Replaces the module `n` by the one in the `len` bytes at `data`: the new one is linked first, then the
@@ -288,17 +304,20 @@ c def cfjit_replace(h: int, n: int, data: object, len_: int, err: object, errn: 
     if not mod_live(c, old):
         put_err_lit(err, errn, "no such module")
         return 0 - 1
+    if int(data) == 0 or len_ <= 0:
+        put_err_lit(err, errn, "not a usable .cir")
+        return 0 - 1
     let lo = c.m_base[old]
     let hi = lo + c.m_size[old]
     # the new module must not be linked to the old one's functions
-    c.ex.drop_range(lo, hi)
+    ctxs[h - 1].ex.drop_range(lo, hi)
     let cir = bytes_txt(data, len_)
     let why = new_txt()
     let id = ctx_load(c, &cir, &why)
     if id < 0:
         for k in c.m_exp0[old]..c.m_exp0[old] + c.m_nexp[old]:
             let nm = name_txt(&c.arena, c.exp_name[k])
-            c.ex.add(&nm, c.exp_addr[k])
+            ctxs[h - 1].ex.add(&nm, c.exp_addr[k])
         put_err(err, errn, &why)
         return id
     # every stub bound into the old module needs a function of the same name in the new one
@@ -313,12 +332,12 @@ c def cfjit_replace(h: int, n: int, data: object, len_: int, err: object, errn: 
                         ok = False
                         put_err_name(err, errn, "the new module lacks '", &w, "', which another module calls")
     if not ok:
-        c.ex.drop_range(c.m_base[id], c.m_base[id] + c.m_size[id])
+        ctxs[h - 1].ex.drop_range(c.m_base[id], c.m_base[id] + c.m_size[id])
         syscall(sc_munmap(), c.m_base[id], c.m_size[id], 0, 0, 0, 0)
-        c.m_state[id] = 0
+        ctxs[h - 1].m_state[id] = 0
         for k in c.m_exp0[old]..c.m_exp0[old] + c.m_nexp[old]:
             let nm = name_txt(&c.arena, c.exp_name[k])
-            c.ex.add(&nm, c.exp_addr[k])
+            ctxs[h - 1].ex.add(&nm, c.exp_addr[k])
         return 0 - 5
     for j in 0..c.nm:
         if j != id and j != old and c.m_state[j] == 1:
@@ -327,6 +346,6 @@ c def cfjit_replace(h: int, n: int, data: object, len_: int, err: object, errn: 
                     let w = name_txt(&c.arena, c.imp_name[k])
                     let a = c.ex.find(&w)
                     poke64(c.imp_slot[k], a)
-                    c.imp_addr[k] = a
-    c.m_state[old] = 2
+                    ctxs[h - 1].imp_addr[k] = a
+    ctxs[h - 1].m_state[old] = 2
     return id + 1

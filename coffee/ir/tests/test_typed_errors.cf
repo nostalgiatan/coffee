@@ -1,0 +1,78 @@
+use * in drive
+use * in effects
+
+def expect_error_diag(src: str, want: int) -> int:
+    let got = first_error(clone src)
+    if got == want:
+        return 0
+    say(f"FAIL: expected E{want}, got {got}\n{src}\n")
+    return 1
+
+# Imported names have different scope and global rows. Check the encoding
+# independently of the reader, using the same tokens as an effect clause.
+def check_effect_rows() -> int:
+    let g = new_globals()
+    let lib = parse("class IOError of Error:\nclass OtherError:\n")
+    let lm = declare_module(&g, &lib, "disk")
+    let a = parse("use IOError in disk\nclass Missing of IOError:\n")
+    let m = declare_module(&g, &a, "app")
+    if lib.err_count != 0 or a.err_count != 0:
+        say("FAIL: effect fixture did not parse\n")
+        return 1
+    let io = lib.child[lib.root]
+    let other = lib.next[io]
+    let sub = a.next[a.child[a.root]]
+    let root = effect_type(&g, &lib, lm, lib.pb[io])
+    let base = effect_type(&g, &a, m, a.pb[sub])
+    let child = effect_type(&g, &a, m, a.pa[sub])
+    if root != g.find_in_module(&lib, lib.pb[io], -1) + 1 or base != g.find_in_module(&lib, lib.pa[io], lm) + 1 or child != g.find_in_module(&a, a.pa[sub], m) + 1:
+        say("FAIL: expected global error class rows + 1\n")
+        return 1
+    if not effect_accepts(&g, root, child) or not effect_accepts(&g, base, child) or not effect_accepts(&g, child, child):
+        say("FAIL: rejected an error or its subtype\n")
+        return 1
+    if effect_accepts(&g, child, base) or effect_accepts(&g, 0, child) or effect_type(&g, &lib, lm, lib.pa[other]) != 0:
+        say("FAIL: accepted narrowing, a missing handler or an unrelated class\n")
+        return 1
+    return 0
+
+def main() -> int:
+    let bad = check_effect_rows()
+    let entry = "def main() -> int:\n    return run()\n"
+    let catch_run = "@catch(handle)\ndef run() -> int:\n"
+    let message = "def handle(err: Error) -> int:\n    if err.message == \"disk\" and err.note == err.message:\n        return 42\n    return 0\n"
+    bad += expect_exit(message + catch_run + "    raise Error(\"disk\")\n" + entry, 42)
+    bad += expect_exit(message + catch_run + "    raise Error(7, \"disk\")\n" + entry, 42)
+
+    let classes = "class IOError of Error:\nclass Missing of IOError:\nclass ParseError of Error:\n"
+    let throw = "    raise Missing { code: 38, note: \"disk\", e: 0 }\n"
+    let leaf = classes + "def load() -> int raises Missing:\n" + throw
+    let exact = "def handle(err: Missing) -> int:\n    return err.code + len(err.note)\n"
+    let parent = "def handle(err: IOError) -> int:\n    return err.code + len(err.message)\n"
+    let relay = "def relay() -> int raises IOError:\n    return load()?\n"
+    bad += expect_exit(leaf + exact + catch_run + "    return load()\n" + entry, 42)
+    bad += expect_exit(classes + parent + catch_run + throw + entry, 42)
+    bad += expect_exit(leaf + relay + message + catch_run + "    return relay()\n" + entry, 42)
+    bad += expect_exit(classes + exact + catch_run + "    raise Missing(38, \"disk\")\n" + entry, 42)
+    bad += expect_exit(classes + message + catch_run + "    raise IOError(\"disk\")\n" + entry, 42)
+    bad += expect_exit(classes + exact + catch_run + "    try:\n        raise Missing(42)\n    except Missing as err:\n        raise err\n" + entry, 42)
+
+    # Only a field initializer can supply an extended payload.
+    let rich = classes + "class Detailed of IOError:\n    detail: int\nclass Child of Detailed:\n"
+    bad += expect_exit(rich + "def main() -> int:\n    try:\n        raise Detailed { code: 1, note: \"disk\", e: 0, detail: 42 }\n    except Detailed as err:\n        return err.detail\n", 42)
+    bad += expect_error_diag(rich + "def main() -> int:\n    raise Detailed(1)\n", 100)
+    bad += expect_error_diag(rich + "def main() -> int:\n    raise Child(\"disk\")\n", 100)
+    bad += expect_error_diag(classes + "def main() -> int:\n    raise IOError()\n", 100)
+    bad += expect_error_diag(classes + "def main() -> int:\n    raise IOError(\"disk\", 1)\n", 100)
+    bad += expect_error_diag(classes + "def main() -> int:\n    raise IOError(1, \"disk\", 2)\n", 100)
+
+    # A handler must cover the declared effect even when the body raises a subtype.
+    bad += expect_error_diag(leaf + relay + exact + catch_run + "    return relay()\n" + entry, 113)
+    bad += expect_error_diag(leaf + "def run() -> int:\n    return load()\n" + entry, 113)
+    bad += expect_error_diag(leaf + "def run() -> int raises ParseError:\n    return load()?\n", 113)
+    bad += expect_error_diag(classes + "def run() -> int raises IOError:\n    raise Error(1)\n", 113)
+    bad += expect_error_diag(classes + "def run() -> int raises ParseError:\n" + throw, 113)
+    bad += expect_error_diag("class OtherError:\ndef run() -> int raises OtherError:\n    return 0\n", 114)
+    bad += expect_error_diag("def run() -> int raises i64:\n    return 0\n", 114)
+    bad += expect_error_diag("def run() -> int raises Unknown:\n    return 0\n", 114)
+    return bad

@@ -19,7 +19,7 @@ def check_exits(src: str, value: int, handler: int) -> int:
 
 def main() -> int:
     let m = 0
-    let funcs = "def fail() -> int raises Error:\n    raise Error(1)\ndef safe() -> int:\n    return 1\ndef use_text(s: str, n: int) -> int:\n    return len(s) + n\n"
+    let funcs = "def fail() -> int raises Error:\n    raise Error(1)\ndef safe() -> int:\n    return 1\ndef use_text(take s: str, n: int) -> int:\n    return len(s) + n\n"
     let start = funcs + "def test() -> int:\n    let s = \"abc\"\n    try:\n"
     let rescue = "    except Error as err:\n"
     let drop = rescue + "        del s\n    return 0\n"
@@ -48,9 +48,9 @@ def main() -> int:
     m += origins(ref + "        let z = 5\n        r = &z\n        fail()\n" + rescue + "        return *r\n    return 0\n", 400)
     m += origins(ref + "        fail()\n" + rescue + "        r = &err.code\n    return *r\n", 400)
     m += origins(ref + "        fail()\n" + rescue + "        return err.code\n    return *r\n", 0)
-    let throwing = "def risk(s: str) -> void raises Error:\n    raise Error(1)\n"
+    let throwing = "def risk(take s: str) -> void raises Error:\n    raise Error(1)\n"
     m += origins(throwing + start + "        risk(s)\n" + drop, 300)
-    m += origins(throwing + "def forward(s: str) -> int raises Error:\n    risk(s)?\n    return 1\n", 0)
+    m += origins(throwing + "def forward(take s: str) -> int raises Error:\n    risk(s)?\n    return 1\n", 0)
     let choose = "def choose(a: &int, b: &int) -> &int:\n    try:\n        fail()\n        return a\n    except Error as err:\n        return b\n"
     m += origins(funcs + choose + "def run(x: &int) -> &int:\n    let y = 1\n    return choose(x, &y)\n", 400)
     return m

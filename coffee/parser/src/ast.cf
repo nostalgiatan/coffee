@@ -10,16 +10,18 @@
 #   Fn        a=name token  b=return TypeRef  c=body Block  d=1 for `c def`  child=TypeParam/Param/Listener/Raises
 #             interface signatures have c=-1, d=0 and start with SelfParam
 #   Raises    tok=error type name in `raises Error`
-#   Param     tok=name  a=TypeRef  d=1 for `mut x: T`    SelfParam  tok=`self`
+#   Param     tok=name  a=TypeRef  d=-1 by default, 1 for mut, 2 for take
+#   SelfParam tok=`self`  d=1 for `mut self`
 #   TypeParam tok=name  a=constraint name token in `T: Sized` or -1
 #   Listener  tok=handler in `@catch(handler)`, a=local declaration token after resolution
 #   Class     a=name token  b=parent token  c=1 when packed  d=1 for interface  child=TypeParam/Field/Fn (interface: Fn only)
 #   Field     tok=name  a=TypeRef  b=bit-width token
 #   Enum      a=name token  child=Variant     Variant  tok=name  child=VField (a=TypeRef b=name token)
 #   TypeRef   the tokens tok..end spell the type
-#   Block     child=statements
+#   Block     child=statements (`with expr as name:` starts with a Let)
 #   Let       a=name token  b=TypeRef  c=init expr
-#   Assign    a=target  b=value          Return/Raise/Rm/Clean/ExprStmt  a=expr (Rm and Clean: more targets are the children)
+#   Assign    a=target  b=value  d=1 for plain =, -1 for compound assignment
+#   Return/Raise/Rm/Clean/ExprStmt  a=expr (Rm and Clean: more targets are the children)
 #   If        a=cond  b=then Block  c=else Block or If (an `elif`)
 #   Try       a=try Block  b=except Block  c=binding token  d=error type token
 #   While     a=cond  b=Block            For  a=variable token  b=iterable  c=Block
@@ -32,10 +34,11 @@
 #   Int, Float, Str, Char   tok=literal      Bool  tok=True/False      Name  tok=identifier
 #   Binary    a=left  b=right  c=operator token kind  d=operator token
 #   Unary     a=operand  c=operator token kind (`mut` uses Amp)  d=1 for `mut`
-#   Call      a=callee  child=arguments  d=1 for `f()?`     Index  a=object  b=index
+#   Call      a=callee  b=explicit TypeRef in `f<T>()`  child=arguments  d=1 for `f()?`
+#   Index     a=object  b=index
 #   Cast      a=expr  b=TypeRef (`x as T`)
 #   Member    a=object  tok=field name token  d=1 for `Type::name`   Range  a=from  b=to
-#   StructLit a=type name expr  child=FieldInit (tok=name  a=value)
+#   StructLit a=type name expr  child=FieldInit (tok=name  a=value), both T(x=v) and T { x: v }
 #   Array, Tuple   child=elements
 #   Error     tok=where it went wrong  a=error code (Ec)
 enum Nk:

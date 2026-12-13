@@ -1,0 +1,80 @@
+# A nonzero effect is a global class row + 1. Zero has no error class to match.
+use * in sema
+
+# Listener declarations are already bound to the token of their target.
+# Follow those identities, so unrelated nested functions can share a name.
+def listener_cycle(a: &Ast, fn: int) -> bool:
+    if a.pa[fn] < 0:
+        return False
+    let next = new_buf(int, a.toks.count)
+    for node in 0..a.count:
+        if a.kind[node] == int(Nk.Fn) and a.pa[node] >= 0:
+            let p = a.child[node]
+            while p >= 0:
+                if a.kind[p] == int(Nk.Listener):
+                    next[a.pa[node]] = a.pa[p] + 1
+                    break
+                p = a.next[p]
+    let at = a.pa[fn]
+    while at >= 0:
+        let target = next[at]
+        if target < 0:
+            return True
+        next[at] = -1
+        at = target - 1
+    return False
+
+def effect_accepts(g: &Syms, expected: int, actual: int) -> bool:
+    return effect_chain(g, expected, actual, False)
+
+# Even an exact match must reach the builtin. A positional raise constructor
+# initializes only Error's fields, so check every intervening class for fields.
+def effect_chain(g: &Syms, expected: int, actual: int, plain: bool) -> bool:
+    if expected <= 0 or expected > g.n or actual <= 0 or actual > g.n:
+        return False
+    let row = actual - 1
+    let matched = False
+    # A broken or cyclic parent chain cannot contain more than g.n distinct rows.
+    for depth in 0..g.n:
+        if row < 0 or g.kind[row] != int(Sk.Class):
+            return False
+        if row + 1 == expected:
+            matched = True
+        if g.mod[row] == -1:
+            let name = "Error"
+            if not matched or g.size[row] != len(name):
+                return False
+            for i in 0..len(name):
+                if g.pool[g.off[row] + i] != byte(name, i):
+                    return False
+            return True
+        let parent = -1
+        let p = g.member_head(row) - 1
+        while p >= 0:
+            if plain and g.kind[p] == int(Sk.Field):
+                return False
+            if g.kind[p] == int(Sk.Parent):
+                parent = p
+            p = g.member_next(p) - 1
+        if parent < 0:
+            return False
+        row = g.find_class_row(parent)
+    return False
+
+# Resolve a raises/except name before signature types have been declared.
+# A scope row's info retains the global row, including for imported classes.
+def effect_type(g: &Syms, a: &Ast, m: int, tok: int) -> int:
+    if tok < 0 or tok >= a.toks.count or a.toks.kind[tok] != int(Tk.Ident):
+        return 0
+    let row = g.find_in_module(a, tok, m)
+    if tok_is(a, tok, "Error"):
+        row = g.find_in_module(a, tok, -1)
+    elif row < 0:
+        let sc = scope_of(a, g, m)
+        let r = sc.loc.find_tok(a, tok, 0)
+        if r < 0 or sc.loc.kind[r] != int(Sk.Class):
+            return 0
+        row = sc.loc.info[r]
+    if effect_accepts(g, row + 1, row + 1):
+        return row + 1
+    return 0

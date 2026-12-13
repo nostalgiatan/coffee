@@ -110,14 +110,14 @@ class Shaper:
     out: buf<int>
     n: int
 
-    def put(self, c: int) -> void:
+    def put(mut self, c: int) -> void:
         if self.n >= len(self.out):
             self.out = buf_resize(self.out, (self.n + 1) * 2)
         self.out[self.n] = c
         self.n = self.n + 1
 
     # The lexeme of token `tok`, in brackets.
-    def lexeme(self, a: &Ast, tok: int) -> void:
+    def lexeme(mut self, a: &Ast, tok: int) -> void:
         self.put('[')
         let i = a.toks.start[tok]
         while i < a.toks.end[tok]:
@@ -126,11 +126,11 @@ class Shaper:
         self.put(']')
 
     # One operand slot: a node id when `v` is a node reference.
-    def operand(self, a: &Ast, v: int) -> void:
+    def operand(mut self, a: &Ast, v: int) -> void:
         if v >= 0:
             self.walk(a, v)
 
-    def walk(self, a: &Ast, n: int) -> void:
+    def walk(mut self, a: &Ast, n: int) -> void:
         let k = a.kind[n]
         if k == int(Nk.Binary):
             self.lexeme(a, a.pd[n])
@@ -188,6 +188,8 @@ class Shaper:
             return
         elif k == int(Nk.Match) or k == int(Nk.Call) or k == int(Nk.StructLit):
             self.operand(a, a.pa[n])
+            if k == int(Nk.Call):
+                self.operand(a, a.pb[n])
         let c = a.child[n]
         while c >= 0:
             self.walk(a, c)

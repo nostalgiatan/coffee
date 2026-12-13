@@ -118,14 +118,14 @@ class Asm:
     def dump(self, t: &Txt) -> void:
         t.put_all(&self.c)
 
-    def byte(self, x: int) -> void:
+    def byte(mut self, x: int) -> void:
         self.c.put_byte(x & 255)
 
-    def le32(self, v: int) -> void:
+    def le32(mut self, v: int) -> void:
         for k in 0..4:
             self.c.put_byte((v >> (8 * k)) & 255)
 
-    def le64(self, v: int) -> void:
+    def le64(mut self, v: int) -> void:
         for k in 0..8:
             self.c.put_byte((v >> (8 * k)) & 255)
 
@@ -134,7 +134,7 @@ class Asm:
 
     # ---- labels ------------------------------------------------------------
 
-    def begin_fun(self) -> void:
+    def begin_fun(mut self) -> void:
         while self.c.n % fn_align != 0:
             self.c.put_byte(204)
         self.nlab = 0
@@ -142,7 +142,7 @@ class Asm:
         self.fs = self.c.n
         self.rl0 = self.nrl
 
-    def new_label(self) -> int:
+    def new_label(mut self) -> int:
         if self.nlab >= len(self.lab):
             self.lab = buf_resize(self.lab, (self.nlab + 1) * 2)
         self.lab[self.nlab] = 0 - 1
@@ -150,19 +150,19 @@ class Asm:
         return self.nlab - 1
 
     # A label at the current position that does not break the peephole state: for line marks.
-    def mark(self) -> int:
+    def mark(mut self) -> int:
         let l = self.new_label()
         self.lab[l] = self.c.n
         return l
 
-    def bind(self, l: int) -> void:
+    def bind(mut self, l: int) -> void:
         self.lab[l] = self.c.n
         self.lm_end = 0 - 1
         self.ls_end = 0 - 1
 
     # A 32-bit offset to label `l`, from the end of the field; `kind` is 0 for a `jmp` (one opcode
     # byte before the field) and 1 for a `jcc` (two).
-    def rel_to(self, l: int, kind: int) -> void:
+    def rel_to(mut self, l: int, kind: int) -> void:
         if self.nfx >= len(self.fx_at):
             self.fx_at = buf_resize(self.fx_at, (self.nfx + 1) * 2)
             self.fx_lab = buf_resize(self.fx_lab, (self.nfx + 1) * 2)
@@ -176,7 +176,7 @@ class Asm:
     # Resolves the jumps of the function just assembled: each is the short form when its target
     # is within reach (and gone when it targets the next instruction), the rest are patched.
     # False if a label was never bound.
-    def end_fun(self) -> bool:
+    def end_fun(mut self) -> bool:
         if self.acc.bad > 0:
             self.acc.bad = 0
             return False
@@ -246,7 +246,7 @@ class Asm:
         self.c.put_all(&out)
         return True
 
-    def reloc(self, sym: int, ty: int, addend: int) -> void:
+    def reloc(mut self, sym: int, ty: int, addend: int) -> void:
         if self.nrl >= len(self.rl_at):
             let cap = (self.nrl + 1) * 2
             self.rl_at = buf_resize(self.rl_at, cap)
@@ -263,13 +263,13 @@ class Asm:
     # ---- encoding ----------------------------------------------------------
 
     # A REX prefix when one is needed (or `force`d, to reach sil/dil as byte registers).
-    def rex(self, w: int, reg: int, base: int, force: bool) -> void:
+    def rex(mut self, w: int, reg: int, base: int, force: bool) -> void:
         let v = 64 | (w << 3) | ((reg >> 3) << 2) | (base >> 3)
         if v != 64 or force:
             self.byte(v)
 
     # `opc` (one or two bytes, the second -1 when absent) with a register and a register.
-    def rr(self, w: int, opc: int, opc2: int, reg: int, rmr: int, force: bool) -> void:
+    def rr(mut self, w: int, opc: int, opc2: int, reg: int, rmr: int, force: bool) -> void:
         self.rex(w, reg, rmr, force)
         self.byte(opc)
         if opc2 >= 0:
@@ -282,7 +282,7 @@ class Asm:
         return base == 4 or base == 5
 
     # `lea reg, [rbp + idx * scale + disp]` as a 32-bit operation: a pointer into the shadow frame is a number below 2^32.
-    def enc_lea_sh(self, reg: int, idx: int, scale: int, disp: int) -> void:
+    def enc_lea_sh(mut self, reg: int, idx: int, scale: int, disp: int) -> void:
         if idx < 0:
             self.enc_mem(0, 141, 0 - 1, reg, 5, disp, False)
         else:
@@ -306,7 +306,7 @@ class Asm:
 
     # The guarded access of base mode: the address of `[lbase + idx * scale + disp]` as a 32-bit number in a
     # register, then the access as [r15 + register] right after it.
-    def bm_access(self, w: int, opc: int, opc2: int, reg: int, lbase: int, idx: int, scale: int, disp: int, force: bool) -> void:
+    def bm_access(mut self, w: int, opc: int, opc2: int, reg: int, lbase: int, idx: int, scale: int, disp: int, force: bool) -> void:
         let sc = self.addr_scratch(opc, opc2, reg, lbase, idx)
         let spilled = False
         if sc < 0:
@@ -331,7 +331,7 @@ class Asm:
     #     and adds the start of the linear memory;
     #   - base mode (`bm`): the address as a 32-bit number in a register (`lea e<s>, [..]`, see `addr_scratch`) and the access
     #     as [r15 + s] right after it; the verifier takes no other form.
-    def mem(self, w: int, opc: int, opc2: int, reg: int, base: int, idx: int, scale: int, disp: int, force: bool) -> void:
+    def mem(mut self, w: int, opc: int, opc2: int, reg: int, base: int, idx: int, scale: int, disp: int, force: bool) -> void:
         if base == sh_base():
             # the shadow frame of base mode: the low 32 bits of the frame pointer plus the offset are its address
             # in the linear memory (the stack of the code is mapped to mirror the shadow stack)
@@ -359,15 +359,15 @@ class Asm:
             self.enc_mem_idx(w, opc, opc2, reg, base, idx, scale, disp, force)
 
     # `opc` with a register and the memory operand `[base + disp]`.
-    def rmem(self, w: int, opc: int, opc2: int, reg: int, base: int, disp: int, force: bool) -> void:
+    def rmem(mut self, w: int, opc: int, opc2: int, reg: int, base: int, disp: int, force: bool) -> void:
         self.mem(w, opc, opc2, reg, base, 0 - 1, 1, disp, force)
 
     # `opc` with a register and the memory operand `[base + idx * scale + disp]`.
-    def rmem_idx(self, w: int, opc: int, opc2: int, reg: int, base: int, idx: int, scale: int, disp: int, force: bool) -> void:
+    def rmem_idx(mut self, w: int, opc: int, opc2: int, reg: int, base: int, idx: int, scale: int, disp: int, force: bool) -> void:
         self.mem(w, opc, opc2, reg, base, idx, scale, disp, force)
 
     # The bytes of `[base + disp]`: REX, the opcode, ModRM, SIB and the displacement.
-    def enc_mem(self, w: int, opc: int, opc2: int, reg: int, base: int, disp: int, force: bool) -> void:
+    def enc_mem(mut self, w: int, opc: int, opc2: int, reg: int, base: int, disp: int, force: bool) -> void:
         self.rex(w, reg, base, force)
         self.byte(opc)
         if opc2 >= 0:
@@ -385,7 +385,7 @@ class Asm:
             self.le32(disp)
 
     # The bytes of `[base + idx * scale + disp]`.
-    def enc_mem_idx(self, w: int, opc: int, opc2: int, reg: int, base: int, idx: int, scale: int, disp: int, force: bool) -> void:
+    def enc_mem_idx(mut self, w: int, opc: int, opc2: int, reg: int, base: int, idx: int, scale: int, disp: int, force: bool) -> void:
         let ss = 0
         if scale == 2:
             ss = 1
@@ -412,7 +412,7 @@ class Asm:
             self.le32(disp)
 
     # dst = the `n` bytes at [base + idx * scale + disp], zero-extended.
-    def load_idx(self, dst: int, base: int, idx: int, scale: int, disp: int, n: int) -> void:
+    def load_idx(mut self, dst: int, base: int, idx: int, scale: int, disp: int, n: int) -> void:
         if n == 1:
             self.rmem_idx(0, 15, 182, dst, base, idx, scale, disp, False)
         elif n == 2:
@@ -423,7 +423,7 @@ class Asm:
             self.rmem_idx(1, 139, 0 - 1, dst, base, idx, scale, disp, False)
 
     # The low `n` bytes of src to [base + idx * scale + disp].
-    def store_idx(self, base: int, idx: int, scale: int, disp: int, src: int, n: int) -> void:
+    def store_idx(mut self, base: int, idx: int, scale: int, disp: int, src: int, n: int) -> void:
         if n == 1:
             self.rmem_idx(0, 136, 0 - 1, src, base, idx, scale, disp, True)
         elif n == 2:
@@ -435,12 +435,12 @@ class Asm:
             self.rmem_idx(1, 137, 0 - 1, src, base, idx, scale, disp, False)
 
     # rsp and r12 as a base need the byte that says "no index".
-    def sib(self, base: int) -> void:
+    def sib(mut self, base: int) -> void:
         if (base & 7) == 4:
             self.byte(36)
 
     # dst = base + idx * scale (scale 1, 2, 4 or 8); idx is not rsp.
-    def lea_idx(self, dst: int, base: int, idx: int, scale: int) -> void:
+    def lea_idx(mut self, dst: int, base: int, idx: int, scale: int) -> void:
         let ss = 0
         if scale == 2:
             ss = 1
@@ -459,7 +459,7 @@ class Asm:
             self.byte((ss << 6) | ((idx & 7) << 3) | (base & 7))
 
     # dst = src * v
-    def imul_rri(self, dst: int, src: int, v: int) -> void:
+    def imul_rri(mut self, dst: int, src: int, v: int) -> void:
         self.rex(1, dst, src, False)
         if v >= 0 - 128 and v < 128:
             self.byte(107)
@@ -472,7 +472,7 @@ class Asm:
 
     # ---- moves -------------------------------------------------------------
 
-    def mov_rr(self, dst: int, src: int) -> void:
+    def mov_rr(mut self, dst: int, src: int) -> void:
         # a move onto itself, or back what the move right before made, is nothing
         if dst == src:
             return
@@ -483,7 +483,7 @@ class Asm:
         self.lm_d = dst
         self.lm_s = src
 
-    def mov_ri(self, dst: int, v: int) -> void:
+    def mov_ri(mut self, dst: int, v: int) -> void:
         if v == 0:
             # xor changes the flags: no code loads a constant between a compare and its branch
             if dst >= 8:
@@ -505,7 +505,7 @@ class Asm:
             self.le64(v)
 
     # dst = the `n` bytes at [base + disp], zero-extended.
-    def load(self, dst: int, base: int, disp: int, n: int) -> void:
+    def load(mut self, dst: int, base: int, disp: int, n: int) -> void:
         if n == 1:
             self.rmem(0, 15, 182, dst, base, disp, False)
         elif n == 2:
@@ -520,7 +520,7 @@ class Asm:
             self.rmem(1, 139, 0 - 1, dst, base, disp, False)
 
     # The low `n` bytes of src to [base + disp].
-    def store(self, base: int, disp: int, src: int, n: int) -> void:
+    def store(mut self, base: int, disp: int, src: int, n: int) -> void:
         if n == 1:
             self.rmem(0, 136, 0 - 1, src, base, disp, True)
         elif n == 2:
@@ -535,11 +535,11 @@ class Asm:
             self.ls_disp = disp
             self.ls_reg = src
 
-    def lea(self, dst: int, base: int, disp: int) -> void:
+    def lea(mut self, dst: int, base: int, disp: int) -> void:
         self.rmem(1, 141, 0 - 1, dst, base, disp, False)
 
     # dst = the address of rodata offset `off` (the symbol `rosym` is the section).
-    def lea_rip(self, dst: int, rosym: int, off: int) -> void:
+    def lea_rip(mut self, dst: int, rosym: int, off: int) -> void:
         if self.acc.sbx:
             self.rex(0, 0, dst, False)
             self.byte(184 + (dst & 7))
@@ -551,7 +551,7 @@ class Asm:
         self.reloc(rosym, r_pc32(), off - 4)
 
     # dst = src extended from its low `n` bytes.
-    def extend(self, dst: int, src: int, n: int, signed: bool) -> void:
+    def extend(mut self, dst: int, src: int, n: int, signed: bool) -> void:
         if n == 8:
             if dst != src:
                 self.mov_rr(dst, src)
@@ -573,32 +573,32 @@ class Asm:
 
     # ---- integer arithmetic ------------------------------------------------
 
-    def add_rr(self, dst: int, src: int) -> void:
+    def add_rr(mut self, dst: int, src: int) -> void:
         self.rr(1, 3, 0 - 1, dst, src, False)
 
-    def sub_rr(self, dst: int, src: int) -> void:
+    def sub_rr(mut self, dst: int, src: int) -> void:
         self.rr(1, 43, 0 - 1, dst, src, False)
 
-    def and_rr(self, dst: int, src: int) -> void:
+    def and_rr(mut self, dst: int, src: int) -> void:
         self.rr(1, 35, 0 - 1, dst, src, False)
 
-    def or_rr(self, dst: int, src: int) -> void:
+    def or_rr(mut self, dst: int, src: int) -> void:
         self.rr(1, 11, 0 - 1, dst, src, False)
 
-    def xor_rr(self, dst: int, src: int) -> void:
+    def xor_rr(mut self, dst: int, src: int) -> void:
         self.rr(1, 51, 0 - 1, dst, src, False)
 
-    def cmp_rr(self, a: int, b: int) -> void:
+    def cmp_rr(mut self, a: int, b: int) -> void:
         self.rr(1, 59, 0 - 1, a, b, False)
 
-    def test_rr(self, a: int, b: int) -> void:
+    def test_rr(mut self, a: int, b: int) -> void:
         self.rr(1, 133, 0 - 1, b, a, False)
 
-    def imul_rr(self, dst: int, src: int) -> void:
+    def imul_rr(mut self, dst: int, src: int) -> void:
         self.rr(1, 15, 175, dst, src, False)
 
     # `ext` (add 0, sub 5, cmp 7) of a register and an immediate, in the short form when it fits
-    def alu_ri(self, ext: int, r: int, v: int) -> void:
+    def alu_ri(mut self, ext: int, r: int, v: int) -> void:
         self.rex(1, 0, r, False)
         if v >= 0 - 128 and v < 128:
             self.byte(131)
@@ -610,64 +610,64 @@ class Asm:
             self.le32(v)
 
     # reg += imm (sub with `sub_ri`)
-    def add_ri(self, r: int, v: int) -> void:
+    def add_ri(mut self, r: int, v: int) -> void:
         self.alu_ri(0, r, v)
 
-    def sub_ri(self, r: int, v: int) -> void:
+    def sub_ri(mut self, r: int, v: int) -> void:
         self.alu_ri(5, r, v)
 
-    def and_ri(self, r: int, v: int) -> void:
+    def and_ri(mut self, r: int, v: int) -> void:
         self.alu_ri(4, r, v)
 
-    def or_ri(self, r: int, v: int) -> void:
+    def or_ri(mut self, r: int, v: int) -> void:
         self.alu_ri(1, r, v)
 
-    def xor_ri(self, r: int, v: int) -> void:
+    def xor_ri(mut self, r: int, v: int) -> void:
         self.alu_ri(6, r, v)
 
-    def cmp_ri(self, r: int, v: int) -> void:
+    def cmp_ri(mut self, r: int, v: int) -> void:
         if v == 0:
             self.test_rr(r, r)
         else:
             self.alu_ri(7, r, v)
 
     # the group-3 instructions: not 2, neg 3, div 6, idiv 7
-    def grp3(self, ext: int, r: int) -> void:
+    def grp3(mut self, ext: int, r: int) -> void:
         self.rex(1, 0, r, False)
         self.byte(247)
         self.byte(192 | (ext << 3) | (r & 7))
 
-    def neg(self, r: int) -> void:
+    def neg(mut self, r: int) -> void:
         self.grp3(3, r)
 
-    def not_(self, r: int) -> void:
+    def not_(mut self, r: int) -> void:
         self.grp3(2, r)
 
-    def div(self, r: int) -> void:
+    def div(mut self, r: int) -> void:
         self.grp3(6, r)
 
-    def idiv(self, r: int) -> void:
+    def idiv(mut self, r: int) -> void:
         self.grp3(7, r)
 
-    def cqo(self) -> void:
+    def cqo(mut self) -> void:
         self.byte(72)
         self.byte(153)
 
     # r shifted by cl: shl 4, shr 5, sar 7
-    def shift_cl(self, ext: int, r: int) -> void:
+    def shift_cl(mut self, ext: int, r: int) -> void:
         self.rex(1, 0, r, False)
         self.byte(211)
         self.byte(192 | (ext << 3) | (r & 7))
 
     # r shifted by the immediate (shr 5)
-    def shift_i(self, ext: int, r: int, n: int) -> void:
+    def shift_i(mut self, ext: int, r: int, n: int) -> void:
         self.rex(1, 0, r, False)
         self.byte(193)
         self.byte(192 | (ext << 3) | (r & 7))
         self.byte(n)
 
     # al-style: the byte register `r` = condition `cc`, then zero-extended
-    def setcc(self, cc: int, r: int) -> void:
+    def setcc(mut self, cc: int, r: int) -> void:
         self.rex(0, 0, r, True)
         self.byte(15)
         self.byte(144 + cc)
@@ -676,46 +676,46 @@ class Asm:
 
     # ---- control flow ------------------------------------------------------
 
-    def jmp(self, l: int) -> void:
+    def jmp(mut self, l: int) -> void:
         self.byte(233)
         self.rel_to(l, 0)
 
-    def jcc(self, cc: int, l: int) -> void:
+    def jcc(mut self, cc: int, l: int) -> void:
         self.byte(15)
         self.byte(128 + cc)
         self.rel_to(l, 1)
 
-    def call_sym(self, sym: int) -> void:
+    def call_sym(mut self, sym: int) -> void:
         self.byte(232)
         self.reloc(sym, r_plt32(), 0 - 4)
 
-    def call_reg(self, r: int) -> void:
+    def call_reg(mut self, r: int) -> void:
         self.rex(0, 0, r, False)
         self.byte(255)
         self.byte(192 | (2 << 3) | (r & 7))
 
-    def push(self, r: int) -> void:
+    def push(mut self, r: int) -> void:
         self.rex(0, 0, r, False)
         self.byte(80 + (r & 7))
 
-    def pop(self, r: int) -> void:
+    def pop(mut self, r: int) -> void:
         self.rex(0, 0, r, False)
         self.byte(88 + (r & 7))
 
-    def leave(self) -> void:
+    def leave(mut self) -> void:
         self.byte(201)
 
-    def ret(self) -> void:
+    def ret(mut self) -> void:
         self.byte(195)
 
-    def ud2(self) -> void:
+    def ud2(mut self) -> void:
         self.byte(15)
         self.byte(11)
 
     # ---- scalar floating point (values travel through the general registers) ----
 
     # xmm = the bits in r (a double, or a float in the low 32 bits)
-    def movq_x(self, x: int, r: int, single: bool) -> void:
+    def movq_x(mut self, x: int, r: int, single: bool) -> void:
         self.byte(102)
         if single:
             self.rr(0, 15, 110, x, r, False)
@@ -723,7 +723,7 @@ class Asm:
             self.rr(1, 15, 110, x, r, False)
 
     # r = the bits of xmm
-    def movq_r(self, r: int, x: int, single: bool) -> void:
+    def movq_r(mut self, r: int, x: int, single: bool) -> void:
         self.byte(102)
         if single:
             self.rr(0, 15, 126, x, r, False)
@@ -732,7 +732,7 @@ class Asm:
 
     # xmm `x` = the double or float at `sym` + the addend (set later by the caller through the relocation
     # this makes, the last one): for a constant kept after the code of the function
-    def load_x_sym(self, x: int, single: bool, sym: int) -> void:
+    def load_x_sym(mut self, x: int, single: bool, sym: int) -> void:
         if single:
             self.byte(243)
         else:
@@ -744,40 +744,40 @@ class Asm:
         self.reloc(sym, r_pc32(), 0)
 
     # xmm `x` = the 16 bytes at [base + idx * scale + disp] (unaligned)
-    def vload(self, x: int, base: int, idx: int, scale: int, disp: int) -> void:
+    def vload(mut self, x: int, base: int, idx: int, scale: int, disp: int) -> void:
         self.rmem_idx(0, 15, 16, x, base, idx, scale, disp, False)
 
     # [base + idx * scale + disp] = the 16 bytes of xmm `x`
-    def vstore(self, base: int, idx: int, scale: int, x: int, disp: int) -> void:
+    def vstore(mut self, base: int, idx: int, scale: int, x: int, disp: int) -> void:
         self.rmem_idx(0, 15, 17, x, base, idx, scale, disp, False)
 
     # A packed instruction `0F opc` on two xmm registers, with the prefix 66 when `pfx` is set.
-    def vec_op(self, pfx: bool, opc: int, dst: int, src: int) -> void:
+    def vec_op(mut self, pfx: bool, opc: int, dst: int, src: int) -> void:
         if pfx:
             self.byte(102)
         self.rr(0, 15, opc, dst, src, False)
 
     # xmm `x` = its low 8 bytes twice
-    def splat_q(self, x: int) -> void:
+    def splat_q(mut self, x: int) -> void:
         self.vec_op(True, 108, x, x)
 
     # [base + disp] = the 16 bytes of xmm `x`, and back (unaligned)
-    def movups_st(self, base: int, disp: int, x: int) -> void:
+    def movups_st(mut self, base: int, disp: int, x: int) -> void:
         self.rmem(0, 15, 17, x, base, disp, False)
 
-    def movups_ld(self, x: int, base: int, disp: int) -> void:
+    def movups_ld(mut self, x: int, base: int, disp: int) -> void:
         self.rmem(0, 15, 16, x, base, disp, False)
 
     # xmm dst = xmm src (all 128 bits)
-    def movaps(self, dst: int, src: int) -> void:
+    def movaps(mut self, dst: int, src: int) -> void:
         self.rr(0, 15, 40, dst, src, False)
 
     # xmm dst = dst xor xmm src
-    def xorps(self, dst: int, src: int) -> void:
+    def xorps(mut self, dst: int, src: int) -> void:
         self.rr(0, 15, 87, dst, src, False)
 
     # xmm = the float or double at [base + disp]
-    def load_x(self, x: int, base: int, disp: int, single: bool) -> void:
+    def load_x(mut self, x: int, base: int, disp: int, single: bool) -> void:
         if single:
             self.pfx = 243
         else:
@@ -785,21 +785,21 @@ class Asm:
         self.rmem(0, 15, 16, x, base, disp, False)
 
     # [base + disp] = the float or double in xmm
-    def store_x(self, base: int, disp: int, x: int, single: bool) -> void:
+    def store_x(mut self, base: int, disp: int, x: int, single: bool) -> void:
         if single:
             self.pfx = 243
         else:
             self.pfx = 242
         self.rmem(0, 15, 17, x, base, disp, False)
 
-    def load_x_idx(self, x: int, base: int, idx: int, scale: int, disp: int, single: bool) -> void:
+    def load_x_idx(mut self, x: int, base: int, idx: int, scale: int, disp: int, single: bool) -> void:
         if single:
             self.pfx = 243
         else:
             self.pfx = 242
         self.rmem_idx(0, 15, 16, x, base, idx, scale, disp, False)
 
-    def store_x_idx(self, base: int, idx: int, scale: int, disp: int, x: int, single: bool) -> void:
+    def store_x_idx(mut self, base: int, idx: int, scale: int, disp: int, x: int, single: bool) -> void:
         if single:
             self.pfx = 243
         else:
@@ -807,7 +807,7 @@ class Asm:
         self.rmem_idx(0, 15, 17, x, base, idx, scale, disp, False)
 
     # the arithmetic ops: add 88, mul 89, sub 92, div 94 on xmm registers
-    def sse(self, op: int, single: bool, dst: int, src: int) -> void:
+    def sse(mut self, op: int, single: bool, dst: int, src: int) -> void:
         if single:
             self.byte(243)
         else:
@@ -815,13 +815,13 @@ class Asm:
         self.rr(0, 15, op, dst, src, False)
 
     # ucomisd / ucomiss
-    def ucomi(self, single: bool, a: int, b: int) -> void:
+    def ucomi(mut self, single: bool, a: int, b: int) -> void:
         if not single:
             self.byte(102)
         self.rr(0, 15, 46, a, b, False)
 
     # xmm = (double or float) of the signed 64-bit integer in r
-    def cvt_si2f(self, x: int, r: int, single: bool) -> void:
+    def cvt_si2f(mut self, x: int, r: int, single: bool) -> void:
         if single:
             self.byte(243)
         else:
@@ -829,7 +829,7 @@ class Asm:
         self.rr(1, 15, 42, x, r, False)
 
     # r = the 64-bit integer of the double or float in xmm, truncated
-    def cvt_f2si(self, r: int, x: int, single: bool) -> void:
+    def cvt_f2si(mut self, r: int, x: int, single: bool) -> void:
         if single:
             self.byte(243)
         else:
@@ -837,7 +837,7 @@ class Asm:
         self.rr(1, 15, 44, r, x, False)
 
     # double <-> float
-    def cvt_ff(self, dst: int, src: int, to_single: bool) -> void:
+    def cvt_ff(mut self, dst: int, src: int, to_single: bool) -> void:
         if to_single:
             self.byte(242)
         else:

@@ -1,8 +1,45 @@
-# 第 7 阶段 · 模块隔离与冲突诊断
+# 模块导入、隔离与冲突诊断
 
-2026-12-12，共享工作树基于 `14bc295`。实现与测试均为 Coffee。
+## Python 风格的选择性导入
 
-## 导入约定
+以下写法和原有 `use` 可以混用。每次导入只在当前源文件中绑定所选名字。
+
+```coffee
+from std.fs import File
+from std.json import Json, json_field_str as field
+from std import print, println as line
+from app.tools.format import title as heading, subtitle
+```
+
+| 写法 | 查找位置 |
+| --- | --- |
+| `from std import print` | 标准库目录下的 `std.cf` |
+| `from std.fs import File`、`from std.json import Json` | 分别为标准库目录下的 `fs.cf`、`json.cf` |
+| `from app.tools.format import title` | 在导入者目录、各 `-I` 目录、入口目录中依次查找 `app/tools/format.cf` |
+
+`std` 和 `std.*` 优先按命令行顺序查询 `-I`。指向 `std/src` 的目录直接使用，其他目录下查找 `std/src`，最后尝试当前工作目录下的 `library/std/src`。因此从仓库根启动无需另加路径，在其他目录可用 `-I <仓库>/library` 或 `-I <仓库>/library/std/src`。同目录的普通 `fs.cf` 不会代替标准库。找到文件后，以它所在的实际目录解析内部依赖。
+
+`from` 和 `import` 在导入行中按上下文识别，不增加词法关键字。`src/module_import.cf` 检查单行顶层路径和名字列表。支持逐名 `as` 和行尾注释，不支持相对点号、括号列表、尾逗号和 `from ... import *`。需要开放导入时可继续使用 `use * in ...`。
+
+### 按需提供 print
+
+`print("hello")` 可以省略导入。展开器处理完显式依赖和顶层声明后，只为有未绑定直接调用的文件补上标准库 `print`，多个文件共用同一个 `std.cf`。同名声明、显式绑定、已识别的局部遮蔽优先。注释、普通字符串、`obj.print(...)`、`T::print(...)` 和单独引用函数值不会触发加载。没有此类调用的自举代码无需提供标准库。需要隐式导入却找不到 `std` 时，诊断指向首次调用所在的源文件和行。
+
+### 取得改写后的符号
+
+需要合成调用的驱动代码可以保留本次展开的作用域。下例中的 `0` 是入口文件编号，`"Json"` 是该文件中的局部绑定名。写了 `Json as J` 时用 `"J"`。
+
+```coffee
+let scope = new_module_scope()
+fl.flatten_with_scope(&src, &dir, &name, &scope)
+if fl.errs == 0:
+    let dest = scope.target_for(0, "Json")
+    let helper = scope.symbol_for(dest, "json_field_str")
+```
+
+`target_for` 在找不到绑定时返回 `-1`。如果已经定位到类声明，可直接用 `fl.unit_of_line` 取得声明文件编号。`symbol_for` 按声明原名查询，返回与正文改写共用同一规则的 `Txt`，无此声明时为空。选择性导入的实测结果为 `__cfm4_Json` 和 `__cfm4_json_field_str`。编号取决于依赖遍历顺序，原文已有 `__cfm` 时前缀还会增加下划线。开放导入、名字冲突和 C 导出也会影响单个声明的拼写，生成代码应逐个查询。
+
+## 既有 use 导入约定
 
 两个模块都声明 `value`、`Box` 或内部辅助函数时，可以分别限定名称。
 
@@ -23,7 +60,7 @@ def main() -> int:
 
 ## 实现与诊断
 
-`src/flat.cf` 先查导入者所在目录，再按顺序查 `-I`。以解析出的路径登记源文件，入口也登记。重复导入仍记录绑定，正文只展开一次。进入和返回文件时保留原行号映射。
+`src/flat.cf` 对原有 `use` 先查导入者所在目录，再按顺序查 `-I`。以解析出的路径登记源文件，入口也登记。重复导入仍记录绑定，正文只展开一次。进入和返回文件时保留原行号映射。
 
 `src/module_scope.cf` 在依赖收集结束后索引顶层声明，再逐文件绑定。需要隔离的声明、内部调用、类型引用及外部引用统一使用带源文件编号的内部名。生成前检查前缀是否已在原文出现。普通、无冲突的开放导入跳过改写。`src/alias.cf` 处理局部遮蔽和插值表达式，并为只传一段文本的旧调用方保留 `renamed_aliases`。
 
@@ -36,7 +73,28 @@ entry.cf:5: error: module './one.cf' has no declaration 'other'
 ./api_b.cf:1: error: conflicting C export 'api_value'
 ```
 
-## 定向验证
+## 2026-12-12 · v5 定向验证
+
+在 `target/parallel/module5/v5` 用 `git archive HEAD` 隔离基线 `ebaf777f`。叠加本次 Coffee 模块文件、测试和当时的 v5 迁移依赖快照，含前端、所有权、IR、`cheader.cf`、`incr.cf` 及标准库 `fs`、`mem`、`sys`、`json`、`json_decimal`。保留归档版驱动入口。仅归档基线没有 `File` 和 `json.cf`，完整组合测试需要上述标准库。
+
+将 `TMPDIR`、`TMP`、`TEMP` 都指向仓库下的 `target/parallel/module5` 绝对路径。将其 `bin` 和仓库 `target/v4/final` 放到 `PATH` 前两位。`bin/coffee2` 链接到现有 `target/v5/stage3`，供测试内的单任务编译和展开对照使用。从隔离副本的 `coffee/driver` 运行以下命令。
+
+```text
+tea test --compiler /home/nost/project/coffee/target/v5/stage3 -j 1 tests/test_modules_from.cf tests/test_modules.cf tests/test_modules_bootstrap.cf tests/test_driver.cf
+```
+
+结果为 **4 passed, 0 failed**，四份 `compile.log` 均为空。日志和退出状态在 `target/parallel/module5/v5/coffee/driver/target/test/<测试名>/`。
+
+| 测试 | 验证证据 |
+| --- | --- |
+| `test_modules_from` | 9 组展开程序编译运行并比对输出，另有 7 项预期诊断。覆盖自动查找、两种 `-I`、嵌套路径、多名别名、重名遮蔽、混用去重和源行映射。构造参数标签及前缀避让按展开文本检查。 |
+| `test_modules_from/module-fixtures/real_classes.cf` | 真实 `File.open` 读取 JSON，调用经别名导入的 `json_field_str`，隐式 `print` 输出 `coffee`。展开调用是 `__cfm9_print(__cfm4_json_field_str(&data, "label"))`。 |
+| `test_modules_bootstrap` | 未提供标准库路径，107 个源文件、1,458,011 字节、0 个错误，与 stage3 的 `--emit-flat` 逐字节相同。 |
+| `test_modules`、`test_driver` | 原有模块隔离、冲突、别名、嵌套类及文件处理回归通过。 |
+
+验证直接调用本次的 `Flat`，由已有 stage3 编译展开结果。未构建新驱动、刷新种子或验收共享工作树中并行开发的 `Json.parse<T>` 生成逻辑。
+
+## 第 7 阶段历史验证（基于 `14bc295`）
 
 从仓库的 `target/parallel/module` 目录运行。将 `TMPDIR`、`TMP`、`TEMP` 都设为该目录绝对路径，将仓库的 `target/v3` 绝对路径放在 `PATH` 首位，供测试内的 `coffee2` 调用使用。单条命令如下。
 
@@ -56,5 +114,5 @@ entry.cf:5: error: module './one.cf' has no declaration 'other'
 
 - 仍采用单行顶层导入和词法改写。没有独立编译、显式导出列表或严格的传递可见性检查。未限定调用有多处同名声明且没有本地绑定时主动报歧义，其余未绑定标识符仍交给前端。
 - 局部遮蔽覆盖常规缩进块中的参数、`let`、`for` 和异常绑定。复杂嵌套声明、单行函数体、泛型参数同名及嵌套插值未做完整作用域验证。保留文件和行号，改名后的列偏移可能变化。
-- 路径键去掉开头的 `./`，没有解析符号链接、折叠所有 `..` 或统一绝对和相对路径。
+- 路径键忽略重复分隔符和 `.` 分量，保留 `..`，没有解析符号链接或统一绝对和相对路径。
 - 集成时补充了异常绑定遮蔽模块别名的编译运行用例。最终驱动测试 18 个文件全部通过。自举及跨目标验证见[集成记录](../../docs/explanation/status.md)。

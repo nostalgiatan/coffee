@@ -28,7 +28,7 @@ class Symtab:
     # for each symbol, the line table function (-2: not looked up, -1: none)
     sym_lf: buf<int>
 
-    def add(self, a: int, sz: int, w: &Txt) -> void:
+    def add(mut self, a: int, sz: int, w: &Txt) -> void:
         if self.n >= len(self.addr):
             let cap = (self.n + 1) * 2
             self.addr = buf_resize(self.addr, cap)
@@ -42,7 +42,7 @@ class Symtab:
         self.n = self.n + 1
 
     # Orders symbols `lo..hi` by address (shell sort).
-    def sort_range(self, lo: int, hi: int) -> void:
+    def sort_range(mut self, lo: int, hi: int) -> void:
         let gap = (hi - lo) // 2
         while gap > 0:
             for i in lo + gap..hi:
@@ -67,7 +67,7 @@ class Symtab:
         return v
 
     # The function symbols of the ELF file `path`.
-    def load_elf(self, path: &Txt) -> void:
+    def load_elf(mut self, path: &Txt) -> void:
         let t = read_file(path)
         self.exe = new_txt()
         self.exe.put_all(path)
@@ -97,7 +97,7 @@ class Symtab:
         self.sort_range(0, self.ne)
 
     # `/tmp/perf-PID.map`: `hex_address hex_size name` lines.
-    def load_perf_map(self, path: &Txt) -> void:
+    def load_perf_map(mut self, path: &Txt) -> void:
         let t = read_file(path)
         if t.n <= 0:
             return
@@ -126,7 +126,7 @@ class Symtab:
         self.sort_range(self.ne, self.n)
 
     # The load address of a position independent program: the first line of `/proc/PID/maps` that names it.
-    def set_base_from_maps(self, pid: int) -> void:
+    def set_base_from_maps(mut self, pid: int) -> void:
         if not self.dyn:
             return
         let p = txt_of("/proc/")
@@ -203,7 +203,7 @@ class Symtab:
             p = p + 1
 
     # A line table: `D dir` lines are ignored, `F name` starts a function, `L offset place` a row.
-    def load_lines(self, path: &Txt) -> void:
+    def load_lines(mut self, path: &Txt) -> void:
         let t = read_file(path)
         if t.n <= 0:
             return
@@ -246,7 +246,7 @@ class Symtab:
             start = i + 1
 
     # The line table function named like symbol `k`, -1 when there is none.
-    def lf_of(self, k: int) -> int:
+    def lf_of(mut self, k: int) -> int:
         if len(self.sym_lf) < self.n + 1:
             self.sym_lf = new_buf(int, self.n + 1)
             for j in 0..self.n + 1:
@@ -267,7 +267,7 @@ class Symtab:
         return found
 
     # The place (an id of `places`) of `pc` in symbol `k`, -1 when the line table has none.
-    def place_of(self, k: int, pc: int) -> int:
+    def place_of(mut self, k: int, pc: int) -> int:
         if k < 0 or self.lf_n == 0:
             return 0 - 1
         let f = self.lf_of(k)

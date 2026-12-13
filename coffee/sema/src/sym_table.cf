@@ -55,7 +55,7 @@ class Syms:
     pool: buf<int>
     pool_n: int
 
-    def grow(self) -> void:
+    def grow(mut self) -> void:
         if self.n < len(self.hash):
             return
         let cap = (self.n + 1) * 2
@@ -70,14 +70,14 @@ class Syms:
         self.ty = buf_resize(self.ty, cap)
         self.link = buf_resize(self.link, cap)
 
-    def put_byte(self, b: int) -> void:
+    def put_byte(mut self, b: int) -> void:
         if self.pool_n >= len(self.pool):
             self.pool = buf_resize(self.pool, (self.pool_n + 1) * 2)
         self.pool[self.pool_n] = b
         self.pool_n = self.pool_n + 1
 
     # Appends a row whose name bytes are already in the pool from `start`.
-    def push_row(self, start: int, h: int, kind: int, info: int, mod: int, tok: int) -> int:
+    def push_row(mut self, start: int, h: int, kind: int, info: int, mod: int, tok: int) -> int:
         self.grow()
         let i = self.n
         self.hash[i] = h
@@ -96,7 +96,7 @@ class Syms:
         return i
 
     # Adds the name spelled by bytes [s, e) of `a`'s source.
-    def add_span(self, a: &Ast, s: int, e: int, kind: int, info: int, mod: int, tok: int) -> int:
+    def add_span(mut self, a: &Ast, s: int, e: int, kind: int, info: int, mod: int, tok: int) -> int:
         let start = self.pool_n
         let h = 0
         for k in s..e:
@@ -105,10 +105,10 @@ class Syms:
             h = hash_step(h, b)
         return self.push_row(start, h, kind, info, mod, tok)
 
-    def add_tok(self, a: &Ast, tok: int, kind: int, info: int, mod: int) -> int:
+    def add_tok(mut self, a: &Ast, tok: int, kind: int, info: int, mod: int) -> int:
         return self.add_span(a, a.toks.start[tok], a.toks.end[tok], kind, info, mod, tok)
 
-    def add_text(self, s: &str, kind: int, info: int, mod: int) -> int:
+    def add_text(mut self, s: &str, kind: int, info: int, mod: int) -> int:
         let start = self.pool_n
         let h = 0
         for k in 0..len(s):
@@ -118,7 +118,7 @@ class Syms:
         return self.push_row(start, h, kind, info, mod, -1)
 
     # Copies row `i` of `o`, with its kind, info and module.
-    def copy_row(self, o: &Syms, i: int) -> int:
+    def copy_row(mut self, o: &Syms, i: int) -> int:
         let start = self.pool_n
         for k in 0..o.size[i]:
             self.put_byte(o.pool[o.off[i] + k])
@@ -209,7 +209,7 @@ class Syms:
     # Drops every row from `mark` up.
     # The newest member row (field, method, variant or parent) of `owner` as row + 1; 0 when none.
     # `member_next` goes on to the one before. The index takes in the rows added since its last use.
-    def member_head(self, owner: int) -> int:
+    def member_head(mut self, owner: int) -> int:
         if self.mg != self.gen:
             self.mg = self.gen
             self.mn = 0
@@ -234,7 +234,7 @@ class Syms:
     def member_next(self, row: int) -> int:
         return self.mx[row]
 
-    def truncate(self, mark: int) -> void:
+    def truncate(mut self, mark: int) -> void:
         if mark < self.n:
             self.gen = self.gen + 1
             let k = self.n - 1
