@@ -1,0 +1,63 @@
+use read_file, write_file, append_file in fs
+use read_all_fd, write_all_fd in io
+use StringBuilder in strings
+
+def main() -> int:
+    let path = "roundtrip.bin"
+    if not write_file(&path, ""):
+        return 1
+    let empty = read_file(&path)
+    if not empty.ok or len(empty.data) != 0:
+        return 2
+    let b = StringBuilder::new()
+    for i in 0..16384:
+        b.append_byte(i % 256)
+    let data = b.build()
+    if not write_file(&path, &data):
+        return 3
+    let exact = read_file(&path)
+    if not exact.ok or len(exact.data) != len(data):
+        return 4
+    if not append_file(&path, "tail"):
+        return 5
+    let full = read_file(&path)
+    if not full.ok or len(full.data) != 16388:
+        return 6
+    for i in 0..len(data):
+        if exact.data[i] != data[i] or full.data[i] != data[i]:
+            return 7
+    if full.data[16384] != 't' or full.data[16387] != 'l':
+        return 8
+    if not write_file(&path, "short"):
+        return 9
+    b.clear()
+    b.append(&path)
+    b.append_byte(0)
+    b.append("ignored")
+    let invalid = b.build()
+    let rejected = read_file(&invalid)
+    if rejected.ok or write_file(&invalid, "bad") or append_file(&invalid, "bad"):
+        return 10
+    let check = read_file(&path)
+    if not check.ok or check.data != "short":
+        return 11
+    let missing = read_file("roundtrip.bin/child")
+    let directory = read_file(".")
+    if missing.ok or directory.ok or len(directory.data) != 0 or write_file(".", "bad"):
+        return 12
+    let failed = read_all_fd(-1)
+    if failed.ok or write_all_fd(-1, "bad") or write_all_fd(-1, ""):
+        return 13
+    # Cross the syscall chunk boundary and check the second write's offset.
+    let large = str_alloc(1048579)
+    for i in 0..len(large):
+        str_put(large, i, i % 251)
+    if not write_file(&path, &large):
+        return 14
+    let again = read_file(&path)
+    if not again.ok or len(again.data) != len(large):
+        return 15
+    for i in 0..len(large):
+        if again.data[i] != large[i]:
+            return 16
+    return 0

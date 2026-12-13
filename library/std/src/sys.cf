@@ -1,4 +1,4 @@
-use malloc, free, memcpy, write, exit, strlen in libc of c
+use malloc, free, memcpy, write, exit, strlen, open, read, close in libc of c
 
 def sys_malloc(n: int) -> buf:
     let p: buf = malloc(n)
@@ -20,6 +20,8 @@ def sys_get_int(p: object, i: int) -> int:
     return tmp
 
 def sys_write(fd: int, p: str, n: int) -> int:
+    if n < 0 or n > len(p):
+        return -1
     return write(fd, p, n)
 
 def sys_exit(code: int) -> void:
@@ -45,5 +47,41 @@ def sys_next_cap(len: int, cap: int) -> int:
     return cap
 
 def sys_write_str(fd: int, s: str) -> int:
-    let n: int = strlen(s)
-    return write(fd, s, n)
+    return sys_write_all(fd, &s)
+
+# The built-in read/write declarations return a signed 32-bit count.
+def sys_write_all(fd: int, s: &str) -> int:
+    if fd < 0 or fd > 2147483647:
+        return -1
+    # Borrow the bytes only for the duration of the loop. v3 requires an
+    # explicit integer conversion for byte offsets from an object.
+    let data = s as object
+    let done = 0
+    while done < len(s):
+        let count = len(s) - done
+        if count > 1048576:
+            count = 1048576
+        let n = write(fd, (int(data) + done) as object, count)
+        if n <= 0:
+            return -1
+        done += n
+    return done
+
+def sys_read_into(fd: int, dst: mut buf<u8>, start: int) -> int:
+    if fd < 0 or fd > 2147483647 or start < 0 or start >= len(dst):
+        return -1
+    let count = len(dst) - start
+    if count > 1048576:
+        count = 1048576
+    return read(fd, mut dst[start], count)
+
+def sys_open(path: &str, flags: int) -> int:
+    # Never pass a truncated pathname to open, especially with O_TRUNC.
+    for i in 0..len(path):
+        if path[i] == 0:
+            return -1
+    # 0666 before the process umask. Only used when creating a file.
+    return open(path, flags, 438 as object)
+
+def sys_close(fd: int) -> bool:
+    return close(fd) == 0

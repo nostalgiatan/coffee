@@ -1,0 +1,52 @@
+use print, eprint, println, eprintln in std
+use write_fd, write_all_fd, read_all_fd, read_stdin in io
+use sys_open, sys_close, sys_write, sys_read_into in sys
+use bytes_equal in strings
+use read_file in fs
+use read_args in args
+
+# Optional redirected run. Check both descriptors separately in a second invocation.
+def check_streams() -> int:
+    let out = read_file("stdout.bin")
+    let err = read_file("stderr.bin")
+    if not out.ok or not bytes_equal(&out.data, "A\0B!\n"):
+        return 7
+    if not err.ok or not bytes_equal(&err.data, "error:42\n"):
+        return 8
+    return 0
+
+def main() -> int:
+    let args = read_args()
+    if args.get(1) == "--check-streams":
+        return check_streams()
+    if args.get(1) == "--streams":
+        let input = read_stdin()
+        if not input.ok or not bytes_equal(&input.data, "A\0B"):
+            return 6
+        print(clone input.data)
+        println("!")
+        eprint("error:")
+        eprintln(f"{42}")
+        return 0
+
+    let fd = sys_open("input.bin", 577)
+    if fd < 0:
+        return 1
+    write_fd(fd, "A\0B")
+    let invalid = sys_write(fd, "a", 2)
+    if not sys_close(fd) or invalid != -1:
+        return 2
+    let src = sys_open("input.bin", 0)
+    if src < 0:
+        return 3
+    let bytes = new_buf(u8, 4)
+    let past = sys_read_into(src, mut bytes, 4)
+    let before = sys_read_into(src, mut bytes, -1)
+    let denied = write_all_fd(src, "read-only")
+    let data = read_all_fd(src)
+    let eof = read_all_fd(src)
+    if not sys_close(src) or past != -1 or before != -1 or denied:
+        return 4
+    if not data.ok or not bytes_equal(&data.data, "A\0B") or not eof.ok or len(eof.data) != 0:
+        return 5
+    return 0

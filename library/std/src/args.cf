@@ -1,0 +1,21 @@
+use StrBuf in mem
+use str_slice in strings
+use read_file in fs
+
+# Linux /proc/self/cmdline has a NUL terminator for each argument, even an empty one.
+def parse_cmdline(raw: &str) -> StrBuf:
+    let args = StrBuf::new()
+    let start = 0
+    for i in 0..len(raw):
+        if raw[i] == 0:
+            args.push(str_slice(raw, start, i))
+            start = i + 1
+    if start < len(raw):
+        args.push(str_slice(raw, start, len(raw)))
+    return args
+
+def read_args() -> StrBuf:
+    let raw = read_file("/proc/self/cmdline")
+    if not raw.ok:
+        return StrBuf::new()
+    return parse_cmdline(&raw.data)

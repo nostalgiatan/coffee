@@ -1,8 +1,35 @@
-use sys_write_str in sys
-use sys_exit in sys
+use sys_write_str, sys_write_all, sys_read_into, sys_exit in sys
 
 def write_fd(fd: int, s: str) -> void:
     sys_write_str(fd, s)
+
+def write_all_fd(fd: int, s: &str) -> bool:
+    return sys_write_all(fd, s) == len(s)
+
+class ReadResult:
+    ok: bool
+    data: str
+
+# Reads to EOF. The caller retains ownership of the descriptor.
+def read_all_fd(fd: int) -> ReadResult:
+    let bytes = new_buf(u8, 8192)
+    let size = 0
+    while True:
+        if size == len(bytes):
+            bytes = buf_resize(bytes, size * 2)
+        let n = sys_read_into(fd, mut bytes, size)
+        if n < 0:
+            return ReadResult { ok: False, data: "" }
+        if n == 0:
+            break
+        size += n
+    let data = str_alloc(size)
+    for i in 0..size:
+        str_put(data, i, int(bytes[i]))
+    return ReadResult { ok: True, data: data }
+
+def read_stdin() -> ReadResult:
+    return read_all_fd(0)
 
 def io_exit(code: int) -> void:
     sys_exit(code)
