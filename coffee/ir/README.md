@@ -80,7 +80,7 @@ The [driver](../driver/README.md) selects the linker.
 ### Direct ELF generation for experimental Linux targets
 
 The [scalar driver](../driver/src/scalar.cf) shares `module_ast` and the SSA
-verifier with the object backends. It requires a single parameterless `main`
+verifier with the object backends. The entry is a parameterless `main`
 returning `I64`. It walks reachable blocks in reverse postorder, reserves one
 eight-byte slot per SSA row and stages all edge arguments before overwriting
 block parameters. The row count plus the largest edge argument count must
@@ -88,10 +88,12 @@ fit in 256 slots. The [swap regression](../driver/tests/test_scalar_targets.cf)
 exercises a loop back edge with crossing assignments.
 
 [LoongArch64](src/emit_loongarch64.cf), [PPC64LE](src/emit_ppc64le.cf) and
-[MIPS64EL](src/emit_mips64el.cf) encode the scalar operations, patch branches
-and turn `Ret` into Linux `exit`. The driver wraps the code in a single RX
+[MIPS64EL](src/emit_mips64el.cf) encode scalar operations, direct calls and
+returns. Frames are aligned to 16 bytes. Eight arguments fit in registers
+and the rest use the stack. The entry stub calls `main` and exits with its
+result. The driver wraps the code in a single RX
 segment in an ELF64 executable. This path bypasses legalization, register
-allocation and object generation. It has no call ABI, runtime or JIT.
+allocation and object generation. External calls, runtime and JIT are unavailable.
 See [supported operations, QEMU results and next steps](../../docs/architecture/targets.md).
 
 ## Tests and cross-target CI

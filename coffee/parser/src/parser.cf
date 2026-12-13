@@ -1200,6 +1200,20 @@ class Ast:
     # `def name<T>(params) -> ret [raises Error]:` body. `c def` has consumed its `c`.
     # Interface signatures end after the return type and optional raises clause.
     def parse_fn(mut self, is_c: int, listener: int, signature: bool) -> int:
+        let n = self.parse_fn_head(is_c, listener, signature)
+        if signature:
+            return n
+        # `c def f() -> T:` with nothing under it only declares the C export
+        if is_c == 1 and self.at(int(Tk.Colon)) and self.peek_at(1) == int(Tk.Newline) and self.peek_at(2) != int(Tk.Indent):
+            self.bump()
+            self.bump()
+            self.pc[n] = self.fin(self.add(int(Nk.Block), self.pos))
+        else:
+            self.pc[n] = self.parse_block()
+        return self.fin(n)
+
+    # Leave ordinary definitions at the start of the Block, before its colon.
+    def parse_fn_head(mut self, is_c: int, listener: int, signature: bool) -> int:
         let n = self.add(int(Nk.Fn), self.pos)
         self.bump()
         self.pd[n] = is_c
@@ -1284,14 +1298,7 @@ class Ast:
         if signature:
             self.end_stmt()
             return self.fin(n)
-        # `c def f() -> T:` with nothing under it only declares the C export
-        if is_c == 1 and self.at(int(Tk.Colon)) and self.peek_at(1) == int(Tk.Newline) and self.peek_at(2) != int(Tk.Indent):
-            self.bump()
-            self.bump()
-            self.pc[n] = self.fin(self.add(int(Nk.Block), self.pos))
-        else:
-            self.pc[n] = self.parse_block()
-        return self.fin(n)
+        return n
 
     # `[packed] class Name<T> [of Parent]:` or `interface Name:`.
     def parse_class(mut self, is_interface: bool) -> int:
@@ -1457,26 +1464,33 @@ class Ast:
 
     def parse_program(mut self) -> void:
         self.demote_c()
-        let n = self.add(int(Nk.Program), 0)
-        let first = -1
-        let last = -1
-        while self.peek() != int(Tk.Eof):
+        self.root = self.add(int(Nk.Program), 0)
+        self.parse_items(-1, self.toks.count)
+        self.fin(self.root)
+        self.scan_bytes = new_buf(int, 0)
+
+    def link_item(mut self, last: int, item: int) -> void:
+        if last < 0:
+            self.child[self.root] = item
+        else:
+            self.next[last] = item
+
+    # Stop only BETWEEN top-level items. A proposed boundary inside an item
+    # (including a class or a decorated definition) is passed over intact.
+    def parse_items(mut self, tail: int, limit: int) -> int:
+        let last = tail
+        while self.pos < limit and self.peek() != int(Tk.Eof):
             let before = self.pos
             if self.peek() == int(Tk.Dedent) or self.peek() == int(Tk.Indent):
                 self.record(self.pos, int(Ec.UnexpectedToken))
                 self.bump()
             else:
                 let item = self.parse_item()
-                if first < 0:
-                    first = item
-                else:
-                    self.next[last] = item
+                self.link_item(last, item)
                 last = item
             if self.pos == before:
                 self.bump()
-        self.child[n] = first
-        self.root = self.fin(n)
-        self.scan_bytes = new_buf(int, 0)
+        return last
 
 def new_ast(take bytes: buf<int>, size: int, take toks: Tokens) -> Ast:
     let packed_src = new_buf(u8, size + 1)

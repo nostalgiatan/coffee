@@ -256,6 +256,14 @@ def usage() -> int:
     return 2
 
 def main() -> int:
+    let result = compile_request(True)
+    if result == -2:
+        # A restored borrow mask disagreed with the freshly typed signature.
+        # Start on a new tree, since checking rewrites expressions in place.
+        return compile_request(False)
+    return result
+
+def compile_request(allow_reuse: bool) -> int:
     let fl = new_flat()
     let cli = parse_cli(&mut fl)
     if cli.bad > 0 or cli.input.n == 0:
@@ -352,7 +360,7 @@ def main() -> int:
         if jobs > 16:
             jobs = 16
         hoist_classes(&mut tree)
-        return build_incremental(&fl, tree, &cli.cache, &target, opt, jobs, cli.static_link, cli.auto_static, cli.debug)
+        return build_incremental(&fl, tree, &cli.cache, &target, opt, jobs, cli.static_link, cli.auto_static, cli.debug, allow_reuse)
     let obj = build_ast(tree, opt, fl.cfc_str())
     phase("object")
     set_diag_source(False)

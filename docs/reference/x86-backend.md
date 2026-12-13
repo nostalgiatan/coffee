@@ -46,6 +46,8 @@
 
 聚合和 `Slot` 在内存中。循环使用的浮点常量可以提升到函数入口并保留在寄存器里。
 
+[整数指令选择](../../coffee/ir/src/gen_x86_isel.cf)直接使用已分配的源和目标寄存器。两地址运算可以复用右操作数，减法在结果覆盖右值时先取负再加左值。变量移位先将计数读入 CL，整宽除法和高半乘法保留 RDX:RAX 的约束。见[发射序列](../../coffee/ir/tests/test_x86_binops.cf)和[数值回归](../../coffee/ir/tests/test_x86_binops_run.cf)。
+
 ## 调用约定
 
 System V:

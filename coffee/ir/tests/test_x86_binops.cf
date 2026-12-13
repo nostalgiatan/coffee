@@ -1,0 +1,92 @@
+# Exercise one instruction with fixed homes so allocator changes cannot hide
+# a redundant copy or an alias hazard. -1 denotes a spill, as in Gen.home.
+from gen import *
+
+def check(op: int, rep: int, ra: int, rb: int, rd: int, want: &Asm) -> int:
+    let f = new_fun("bin", rep)
+    let block = f.new_block()
+    f.set_block(block)
+    let a = f.param(block, rep, -1)
+    let b = f.param(block, rep, -1)
+    let i = f.raw(op, rep, -1, a, b, -1, 0)
+    let g = new_gen()
+    let rs = new_reps()
+    let sy = new_names()
+    for v in 0..f.ni:
+        g.xhome[v] = -1
+    g.home[a] = ra
+    g.home[b] = rb
+    g.home[i] = rd
+    g.voff[a] = 8
+    g.voff[b] = 16
+    g.voff[i] = 24
+    g_gen_inst(&mut g, &f, &rs, &sy, i, -1)
+    if g.err != 0 or not g.a.c.same(&want.c):
+        say(f"MISS op={op} rep={rep} homes={ra},{rb}->{rd} bytes={g.a.c.n} want={want.c.n}\n")
+        return 1
+    return 0
+
+def main() -> int:
+    let m = 0
+    let r = int(Rp.I64)
+    # Two live inputs, spilled result. Only the result can be overwritten.
+    let w = new_asm()
+    w.lea_idx(0, 10, 12, 1)
+    w.store(5, -24, 0, 8)
+    m += check(int(Op.Add), r, 10, 12, -1, &w)
+    w = new_asm()
+    w.mov_rr(0, 10)
+    w.imul_rr(0, 12)
+    w.store(5, -24, 0, 8)
+    m += check(int(Op.Mul), r, 10, 12, -1, &w)
+    w = new_asm()
+    w.load(9, 5, -16, 8)
+    w.and_rr(9, 10)
+    m += check(int(Op.And), r, 10, -1, 9, &w)
+    w = new_asm()
+    w.load(1, 5, -16, 8)
+    w.or_rr(10, 1)
+    m += check(int(Op.Or), r, 10, -1, 10, &w)
+    # Reusing the right operand is legal for xor. Subtraction needs its old sign reversed.
+    w = new_asm()
+    w.xor_rr(12, 10)
+    m += check(int(Op.Xor), r, 10, 12, 12, &w)
+    w = new_asm()
+    w.neg(12)
+    w.add_rr(12, 10)
+    m += check(int(Op.Sub), r, 10, 12, 12, &w)
+    w = new_asm()
+    w.sub_rr(10, 12)
+    m += check(int(Op.Sub), r, 10, 12, 10, &w)
+    # Capture cl before writing the shift result over the count.
+    w = new_asm()
+    w.mov_rr(1, 12)
+    w.mov_rr(12, 10)
+    w.shift_cl(4, 12)
+    m += check(int(Op.Shl), r, 10, 12, 12, &w)
+    w = new_asm()
+    w.mov_rr(1, 12)
+    w.extend(9, 10, 2, True)
+    w.shift_cl(7, 9)
+    m += check(int(Op.AShr), int(Rp.I16), 10, 12, 9, &w)
+    # Implicit operands of div and mul stay in rax/rdx. A narrow divisor
+    # needs its own extension and cannot be modified in its home.
+    w = new_asm()
+    w.mov_rr(0, 10)
+    w.cqo()
+    w.idiv(12)
+    w.mov_rr(12, 2)
+    m += check(int(Op.SRem), r, 10, 12, 12, &w)
+    w = new_asm()
+    w.extend(0, 10, 1, False)
+    w.extend(1, 7, 1, False)
+    w.mov_ri(2, 0)
+    w.div(1)
+    w.mov_rr(9, 0)
+    m += check(int(Op.UDiv), int(Rp.I8), 10, 7, 9, &w)
+    w = new_asm()
+    w.mov_rr(0, 12)
+    w.grp3(5, 10)
+    w.mov_rr(9, 2)
+    m += check(int(Op.SMulHi), r, 10, 12, 9, &w)
+    return m

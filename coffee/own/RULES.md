@@ -143,8 +143,8 @@ Rebinding a local reference replaces its loan. See the
 
 ## Reference results
 
-Functions and methods with explicit reference result types use the same
-graph to infer which inputs can reach a return. The analysis includes
+Functions and methods with a result type that can carry a reference use
+the same graph to infer which inputs can reach a return. The analysis includes
 aliases, reassignment, reachable branches, error handlers, final expressions
 and tail `match` arms. Input sets grow to a fixed point so declaration order
 and recursive forwarding do not change the answer. At a known call only
@@ -152,6 +152,14 @@ the selected inputs contribute to its result. For example, if `first(p, q)`
 returns an alias of `p`, `return first(input, &local)` can safely return
 `input`. Borrowing a local for a call that returns a scalar ends with the
 statement.
+
+With [prevalidated summaries](README.md#reusing-checked-functions), the
+checker first recomputes which classes can carry references from the current
+field types. It installs all restored input sets before iterating. The other
+eligible functions start with empty sets, including callers whose previous
+sets have been invalidated. A method call uses its defining class to select
+the summary. A detached function keeps its typed signature. Any nested
+functions left untyped by detaching the body are ignored.
 
 ## References inside values
 
@@ -164,8 +172,8 @@ possible sources. A local reference returned inside a container is E400.
 
 ## Limits
 
-Indirect calls and unavailable bodies conservatively retain possible
-reference inputs. Input positions from 60 onward are conservatively
+Indirect calls and unavailable bodies without a validated summary retain
+all possible reference inputs. Input positions from 60 onward are always
 included. Summaries describe input positions, without field paths or
 correlations between branches. An indexed place overlaps every index.
 The analysis does not track arbitrary pointer arithmetic, integer conversions,

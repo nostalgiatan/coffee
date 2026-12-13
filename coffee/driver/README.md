@@ -59,24 +59,26 @@ information, verification and output names. The driver reads arguments from
 
 Use the full target name `loongarch64-linux`, `ppc64le-linux` or `mips64el-linux`.
 For example, `coffee2 input.cf --target=ppc64le-linux -O1 -o app` produces a
-static ELF executable for `qemu-ppc64le ./app`. The program must reduce to one
-`def main() -> int` using scalar integer operations, branches and loops.
+static ELF executable for `qemu-ppc64le ./app`. A parameterless `main` can call
+other scalar functions in the module, including recursive functions.
 
 After expansion and specialization, [scalar.cf](src/scalar.cf) checks the SSA
 and writes the executable directly. `--static` is optional. `--emit-ir` prints
 the SSA and `--emit-flat` stops before lowering. The driver rejects object,
 CIR, incremental, dynamic and sandbox builds. No runtime or linker is involved.
 
-The [Coffee regression](tests/test_scalar_targets.cf) passed 18 QEMU runs and
-27 rejection checks across the three targets. Put the compiler under test on
+The [Coffee regression](tests/test_scalar_targets.cf) passed 60 QEMU runs and
+54 rejection checks across the three targets. Put the compiler under test on
 `PATH` as `coffee2` and check the run log for skipped emulators. See the
 [commands, limits and roadmap](../../docs/architecture/targets.md).
 
 ## Reusing the parsed program
 
 [Incremental builds](INCREMENTAL.md) validate the static build manifest before
-expansion. On a miss, cached imports can be reused. All function bodies
-remain available for ownership checking even when their objects are current.
+expansion. On a miss the driver can reuse import indexes and validated
+return-borrow summaries. Changes to a reference source recheck transitive
+callers even if their machine code is current. See the
+[incremental ownership tests](tests/test_incremental_origins.cf).
 
 The driver parses the resolved program once. The module resolver returns its
 tokens when their offsets still match the text. The driver renames colliding

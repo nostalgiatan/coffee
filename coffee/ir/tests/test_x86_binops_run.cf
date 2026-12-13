@@ -1,0 +1,76 @@
+# Standalone for disassembly and differential runs on System V and Win64.
+from say import *
+
+# Keep x alive when the destination can take the first parameter's register.
+c def sub_live(y: int, x: int) -> int:
+    return (x - y) ^ x
+
+c def shift_live(n: int, x: int) -> int:
+    return (x << n) ^ x
+
+c def div_live(x: int, y: int) -> int:
+    let q = x // y
+    let r = x % y
+    return (q ^ (r * 31)) + (x ^ y)
+
+c def div_unsigned(x: u64, y: u64, n: u64) -> u64:
+    return ((x // y) ^ (x % y)) + (x >> n) + x // 7
+
+c def narrow(x: i8, y: i8, z: u16, n: u16, w: i32) -> int:
+    let q = x // y
+    let r = x % y
+    let t = z >> n
+    return int(q) * 10000 + int(r) * 100 + int(t) + int(w >> i32(n)) + int(x) - int(y)
+
+# Both inputs stay live. Include a signed disp32 boundary whose negation does not fit.
+c def immediates(x: int, y: int) -> int:
+    let a = x - 17
+    let b = y - (-2147483648)
+    let c = x * 13
+    let d = x * 2
+    return (a ^ b) + (c | (y & 255)) + x + y + d
+
+# Force spills and a call with live intermediates. Win64 passes w on the stack.
+c def pressure(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int) -> int:
+    let p = a + b
+    let q = c - d
+    let r = e * f
+    let s = g & h
+    let t = a | c
+    let u = b ^ e
+    let v = f << (d & 63)
+    let w = h >> (g & 63)
+    let z = (a - e) * 13
+    let m = div_live(p ^ q, (b & 255) + 1)
+    let k = narrow(i8(a), i8((f & 63) + 1), u16(e), u16(c & 15), i32(h))
+    return (p + q * 3 + r * 5 + s * 7 + t * 11 + u * 13 + v * 17 + w * 19 + z + m) ^ k
+
+def main() -> int:
+    let low = -9223372036854775807 - 1
+    if sub_live(19, 12) != ((-7) ^ 12) or sub_live(low, -1) != low or shift_live(4, 3) != 51:
+        return 1
+    if div_live(-23, 5) != ((-4) ^ (-93)) + ((-23) ^ 5):
+        return 2
+    if narrow(-99, 8, 65535, 5, -65) != -120000 - 300 + 2047 - 3 - 99 - 8:
+        return 3
+    if immediates(17, 0) != 2147483648 + 221 + 17 + 34:
+        return 4
+    let x = 0
+    let y = -1
+    let hash = 0
+    for i in 0..1024:
+        let n = i & 63
+        let a = sub_live(y, x)
+        let b = shift_live(n, x)
+        let c = div_live(x, (y & 65535) + 1)
+        let d = int(div_unsigned(u64(x), u64(y | 1), u64(n)))
+        let e = immediates(x, y)
+        let p = pressure(x, y, a, b, c, d, e, hash)
+        hash = hash * 1099511628211 + (p ^ a ^ b ^ c ^ d ^ e)
+        x = x * 6364136223846793005 + 1442695040888963407
+        y = y * 2862933555777941757 + 3037000493
+    say(f"{hash}\n")
+    # Recorded with the unmodified x86 selector at both optimization levels.
+    if hash != -123473754511340702:
+        return 5
+    return 0

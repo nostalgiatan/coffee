@@ -1,0 +1,173 @@
+# Linux. Read one flat program on stdin. Validate against the full tree in
+# a separate process before timing. Run only one child at a time, with the
+# same input and previous-parse plan live in every child.
+from short_check import *
+from libc import open, read, close, clock_gettime, fork, waitpid, _exit of c
+
+def now_ns() -> int:
+    let ts = new_buf(int, 2)
+    if clock_gettime(1, buf_ptr(ts)) != 0:
+        return -1
+    return ts[0] * 1000000000 + ts[1]
+
+def peak_kib() -> int:
+    let fd = open("/proc/self/status", 0, 0 as object)
+    if fd < 0:
+        return -1
+    let b = new_buf(u8, 4096)
+    let got = read(fd, buf_ptr(b), len(b))
+    close(fd)
+    let key = "VmHWM:"
+    let j = 0
+    for i in 0..got:
+        if b[i] != key[j]:
+            j = 0
+        elif j + 1 == len(key):
+            let n = 0
+            let p = i + 1
+            while p < got and (b[p] == ' ' or b[p] == 9):
+                p += 1
+            while p < got and b[p] >= '0' and b[p] <= '9':
+                n = n * 10 + int(b[p]) - '0'
+                p += 1
+            return n
+        else:
+            j += 1
+    return -1
+
+class Input:
+    bytes: buf<u8>
+    size: int
+
+    def wide(self) -> buf<int>:
+        let b = new_buf(int, self.size + 1)
+        for i in 0..self.size:
+            b[i] = self.bytes[i]
+        return b
+
+def previous(src: &Input) -> BodyPlan:
+    let start = now_ns()
+    let a = parse_bytes_flat(src.wide(), src.size)
+    let ready = now_ns()
+    let p = request_all(&a)
+    let stop = now_ns()
+    say(f"source_bytes={src.size} previous_widen_parse_ns={ready - start} plan_ns={stop - ready}\n")
+    return p
+
+def validate(src: &Input, p: &BodyPlan) -> bool:
+    let a = parse_bytes_flat(src.wide(), src.size)
+    let s = short_bytes_flat(src.wide(), src.size, 17, p)
+    if a.err_count != 0 or p.count == 0 or s.skipped != p.count or not check_short(&a, &mut s):
+        say(f"validation failed: errors={a.err_count} eligible={p.count} skipped={s.skipped}\n")
+        return False
+    let total = 0
+    for n in 0..a.count:
+        if a.kind[n] == int(Nk.Fn):
+            total += 1
+    let checked = 0
+    let extent = 0
+    let replayed = 0
+    let widened = 0
+    let peak = s.ast.count
+    for i in 0..p.count:
+        checked += len(p.permits[i].text)
+    for j in 0..len(s.ranges):
+        if not s.ranges[j].skipped:
+            continue
+        let block = s.ranges[j].block
+        let after = s.ranges[j].after
+        extent += int(s.ast.toks.end[after - 1]) - s.ast.toks.start[block]
+        replayed += after - block
+        let b = s.open_body(j)
+        if b < 0:
+            return False
+        if s.ast.count > peak:
+            peak = s.ast.count
+        for n in b..s.ast.count:
+            if s.ast.kind[n] == int(Nk.FPart):
+                let hi = s.ast.pc[n]
+                if s.ast.pd[n] >= 0:
+                    hi = s.ast.pd[n]
+                widened += hi - s.ast.pb[n] - 1
+        s.close_body()
+    say(f"verified=1 functions={total} top={len(s.ranges)} eligible={p.count} skipped={s.skipped} retained_top={len(s.ranges) - p.count} misses={p.count - s.skipped}\n")
+    say(f"nodes_A={a.count} nodes_B={s.ast.count} nodes_B_peak_reopen={peak} tokens_A={a.toks.count} tokens_B={s.ast.toks.count}\n")
+    say(f"compared_bytes={checked} body_extent_bytes={extent} reopened_main_tokens={replayed} widened_expr_bytes={widened}\n")
+    return True
+
+# Include lexing, checking approvals, parsing, any requested replay, and
+# destruction. Each pass consumes a fresh wide source buffer prepared outside
+# the interval. Mode 0 = A, 1 = B, 2 = B with all hits reopened one at a time.
+def once(take b: buf<int>, size: int, p: &BodyPlan, mode: int) -> bool:
+    if mode == 0:
+        let a = parse_bytes_flat(b, size)
+        return a.err_count == 0
+    let s = short_bytes_flat(b, size, 17, p)
+    if s.ast.err_count != 0 or s.skipped != p.count:
+        return False
+    if mode == 2:
+        for i in 0..len(s.ranges):
+            if s.ranges[i].skipped:
+                if s.open_body(i) < 0:
+                    return False
+                s.close_body()
+    return True
+
+def sample(src: &Input, p: &BodyPlan, mode: int, passes: int) -> bool:
+    let elapsed = 0
+    for i in 0..passes:
+        let b = src.wide()
+        let start = now_ns()
+        if not once(b, src.size, p, mode):
+            return False
+        let stop = now_ns()
+        if start < 0 or stop < start:
+            return False
+        elapsed += stop - start
+    let rss = peak_kib()
+    say(f"mode={mode} passes={passes} ns_per_pass={elapsed // passes} peak_KiB={rss}\n")
+    return rss > 0
+
+def run_child(src: &Input, p: &BodyPlan, mode: int, passes: int) -> bool:
+    let pid = int(fork())
+    if pid < 0:
+        return False
+    if pid == 0:
+        let ok = False
+        if mode < 0:
+            ok = validate(src, p)
+        else:
+            ok = sample(src, p, mode, passes)
+        if ok:
+            _exit(0)
+        _exit(1)
+    let status = new_buf(int, 1)
+    return waitpid(pid, buf_ptr(status), 0) == pid and status[0] == 0
+
+def main() -> int:
+    let src = Input(bytes=new_buf(u8, 65536), size=0)
+    let chunk = new_buf(u8, 65536)
+    while True:
+        let n = read(0, buf_ptr(chunk), len(chunk))
+        if n < 0:
+            return 1
+        if n == 0:
+            break
+        if src.size + n > len(src.bytes):
+            src.bytes = buf_resize(src.bytes, len(src.bytes) * 2)
+        for i in 0..n:
+            src.bytes[src.size + i] = chunk[i]
+        src.size += n
+    let p = previous(&src)
+    if not run_child(&src, &p, -1, 1):
+        return 2
+    let passes = 1
+    if src.size < 1024:
+        passes = 1000
+    elif src.size < 65536:
+        passes = 20
+    for round in 0..5:
+        for j in 0..3:
+            if not run_child(&src, &p, (j + round) % 3, passes):
+                return 3
+    return 0

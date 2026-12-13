@@ -20,7 +20,7 @@
 
 整程序和对象输出走 `build_ast`，CIR 走 `build_cir_ast`，增量构建走 `build_incremental`。三条路径都接收驱动处理过的 `Ast`。前两条按需追加数字格式化代码，CIR 还追加最小运行时，均只扫描新增段。增量构建单独编译和缓存运行时对象。
 
-[实验目标](../architecture/targets.md) `loongarch64-linux`、`ppc64le-linux` 和 `mips64el-linux` 仅支持一个无参 `main` 中的整数运算、分支和循环，直接写出静态 ELF。它们不支持目标文件、JIT、运行时或自举。
+[实验目标](../architecture/targets.md) `loongarch64-linux`、`ppc64le-linux` 和 `mips64el-linux` 支持整数运算、分支、循环、模块内直接调用和递归，直接写出静态 ELF。它们不支持目标文件、JIT、运行时或自举。
 
 ## 增量构建复用了什么
 
@@ -30,7 +30,8 @@
 |---|---|
 | `build.manifest` | 仅适用于不依赖外部库、由内置链接器完成的静态构建。核对编译器内容、工作目录、完整参数、源文件、此前搜索失败的候选路径、对象及配套记录和可执行输出。命中时跳过展开、解析、对象键计算和链接。 |
 | `.imports` | 按文件路径查找，以编译器和源码摘要校验。只复用顶层导入记号，重新搜索路径并绑定名字。单文件无法独立解析时回退到词法扫描。 |
-| `.o`、`.key`、`.rt` | `driver/src/incr.cf` 按单元核对对象键、对象内容和运行时标志。清单未命中时，即使所有对象都能复用，仍检查全图的完整函数体并重新链接。只有需要重编的单元进入后端，`-j` 可并行处理这些单元。 |
+| `ownership` | [增量前端](../../coffee/driver/src/incr_own.cf)核对声明、正文和传递调用关系，恢复未变函数的返回借用来源。不能证明可复用时重新检查。 |
+| `.o`、`.key`、`.rt` | `driver/src/incr.cf` 按单元核对对象键、对象内容和运行时标志。清单未命中时仍会重新链接。只有需要重编的单元进入后端，`-j` 可并行处理这些单元。 |
 
 加 `--time` 时，`cache hit` 对应整次构建复用，`modules: … parsed, … reused` 统计导入索引，`incremental: … compiled, … reused` 统计对象。只有带 `(manifest hit)` 的汇总才表示跳过了链接。动态链接、外部库链接及 `--emit-ir` 等额外输出不走清单捷径。详见[增量编译](../../coffee/driver/INCREMENTAL.md)。
 

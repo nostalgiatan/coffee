@@ -230,19 +230,13 @@ def link_exe(l: &mut Linker) -> Txt:
     if l.errs > 0:
         return none
     let base = exe_base()
-    let mem = l.build_image()
-    if l.apply_relocs(&mut mem, base) > 0:
+    let out = l.build_image()
+    if l.apply_relocs(&mut out, base) > 0:
         return none
     if l.dyn_on:
-        dyn_fill(l, &mut mem, base)
+        dyn_fill(l, &mut out, base)
     let nseg = l.sg_off.n
-    let out = new_txt()
-    for k in 0..nseg:
-        let at = l.sg_off.b[k]
-        let padding = at + l.sg_fsz.b[k] - out.n
-        put_zeros(&mut out, padding)
-        for q in 0..l.sg_fsz.b[k]:
-            out.b[at + q] = mem.b[l.sg_rva.b[k] + q]
+    pack_segments(l, &mut out)
     let shoff = 0
     let shnum = 0
     let shstr = 0
@@ -287,3 +281,21 @@ def link_exe(l: &mut Linker) -> Txt:
     for k in 0..h.n:
         out.b[k] = h.b[k]
     return out
+
+# After relocation the virtual image is no longer needed. Layout orders
+# segments by increasing address and never places a file offset above its
+# RVA. Move forward, even for overlapping ranges. Explicitly clear file
+# alignment gaps, which can still contain the old bytes of a moved segment.
+def pack_segments(l: &Linker, out: &mut Txt) -> void:
+    let used = 0
+    for k in 0..l.sg_off.n:
+        let at = l.sg_off.b[k]
+        let src = l.sg_rva.b[k]
+        let size = l.sg_fsz.b[k]
+        for j in used..at:
+            out.b[j] = 0
+        if src != at:
+            for q in 0..size:
+                out.b[at + q] = out.b[src + q]
+        used = at + size
+    out.n = used

@@ -1,5 +1,5 @@
-# Linux MIPS64 little-endian, n64 direct entry. Temporaries 0 and 1 are
-# $4 (a0, also the exit status) and $5 (a1). Branches have a delay slot.
+# Linux MIPS64 little-endian, n64. Arguments use $4..$11, results use $2.
+# $4 and $5 double as temporaries. Branches, calls and returns have delay slots.
 from txt import *
 from fun import *
 from rep import *
@@ -8,8 +8,19 @@ def mi_word(t: &mut Txt, w: int) -> void:
     for k in 0..4:
         t.put_byte((w >> (8 * k)) & 255)
 
-def mi_enter(t: &mut Txt) -> void:
-    mi_word(t, 0x67bdf800)  # daddiu sp,sp,-2048
+def mi_enter(t: &mut Txt, frame: int) -> void:
+    mi_word(t, 0x67bd0000 | (-frame & 0xffff))  # daddiu sp,sp,-frame
+    mi_word(t, 0xffbf0000 | (frame - 8))  # sd ra,frame-8(sp)
+
+def mi_ret(t: &mut Txt, frame: int) -> void:
+    mi_word(t, 0x0080102d)  # daddu v0,a0,zero
+    mi_word(t, 0xdfbf0000 | (frame - 8))  # ld ra,frame-8(sp)
+    mi_word(t, 0x67bd0000 | frame)  # daddiu sp,sp,frame
+    mi_word(t, 0x03e00008)  # jr ra
+    mi_word(t, 0)  # nop
+
+def mi_result(t: &mut Txt) -> void:
+    mi_word(t, 0x0040202d)  # daddu a0,v0,zero
 
 def mi_imm(t: &mut Txt, r: int, v: int) -> void:
     let reg = 4 + r
@@ -99,14 +110,21 @@ def mi_jump(t: &mut Txt, cond: bool) -> int:
     mi_word(t, 0)  # nop in the delay slot, taken or not
     return at
 
-def mi_patch(t: &mut Txt, at: int, dest: int, cond: bool) -> bool:
-    if at < 0 or at > t.n - 8 or dest < 0 or (at & 3) != 0 or (dest & 3) != 0:
+def mi_patch(t: &mut Txt, at: int, dest: int, cond: bool, link: bool, entry: int) -> bool:
+    if at < 0 or at > t.n - 8 or dest < 0 or dest > t.n or ((at | dest) & 3) != 0:
         return False
-    # Signed 16-bit word offset relative to the delay slot (PC + 4).
-    let delta = dest - (at + 4)
-    if delta < -131072 or delta > 131068:
-        return False
-    let w = mi_branch(cond) | ((delta >> 2) & 0xffff)
+    let w = 0
+    if link:
+        # Non-PIC jal takes its upper address bits from PC + 4.
+        if cond or dest == t.n or ((entry + at + 4) >> 28) != ((entry + dest) >> 28):
+            return False
+        w = 0x0c000000 | (((entry + dest) >> 2) & 0x3ffffff)
+    else:
+        # Signed 16-bit word offset relative to the delay slot (PC + 4).
+        let delta = dest - (at + 4)
+        if delta < -131072 or delta > 131068:
+            return False
+        w = mi_branch(cond) | ((delta >> 2) & 0xffff)
     for k in 0..4:
         t.b[at + k] = (w >> (8 * k)) & 255
     return True

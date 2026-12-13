@@ -4,6 +4,21 @@
 
 **先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
 
+## 借用摘要、指令选择和静态堆集成（2026-12-13）
+
+从 `7799c01` 的工具开始，以 `build-from-seed.sh --refresh` 生成两份种子。x86-64 自举第二代与第三代逐字节一致，解压两份提交种子分别与所建文件比较通过。x86-64 为 1,471,776 字节，SHA-256 为 `76c58b4ce645d693dbc2c2cc3cf30b8651b1f20af03ee0bedf5e0a7c5e553098`。AArch64 交叉种子为 1,615,408 字节。
+
+在工具目录优先的 PATH 下执行 `tea test --compiler "$W/coffee2" -j 2`。合成版本的首轮定向验证 **54 个测试文件通过**。
+
+| 范围 | 结果 |
+|---|---|
+| driver | 6/6，包含三个增量测试、解析复用、标量后端和宽整数。新增 [16 次构建](../../coffee/driver/tests/test_incremental_origins.cf)覆盖借用转发、方法、编号变动、互递归、坏记录和失败后恢复。 |
+| tea、parser、rt、ld、own | 分别为 7、13、5、10、9 个文件，全部通过。包括选择性测试缓存、短树与整树对照、堆回收、重定位后原地整理文件和借用来源固定点。 |
+| ir | 4/4，`test_scalar_branches`、`test_x86_binops`、`test_x86_binops_run`、`test_coff`。 |
+| 附加核验 | 三个标量目标的运行日志为 60 次 PASS、54 次 REJECT，无跳过。[差分](../../coffee/driver/tools/differential.md)种子 20261212 的 32 例共 64 次原生执行、8 项诊断均通过。 |
+
+本轮计时见[同输入对照](../explanation/performance.md)。本节不代表全部包、Wine 或跨架构自举已针对该快照复验。
+
 ## 宽整数修复后的复验（2026-12-13）
 
 独立检查发现，`704459c` 把超过有符号上限的正整数字面量统一读成了 `-1`。给 `u64` 赋值时，合法高位丢失，越过 2⁶⁴−1 的输入也能通过。[类型检查](../../coffee/types/src/typer.cf)现用无符号数累积，乘加前检查溢出，单独处理有符号最小值。各后端读取相同的 64 位值。
@@ -97,10 +112,11 @@ sha256sum "$C"
 
 **基线 `dc27ead`。** 按源文件生成对象，`key_current` 检查键和对象非空。[Tea 回归](../../coffee/tea/tests/test_incremental.cf)覆盖注释、小函数、签名和传递依赖。即使报告 `0 compiled`，也仍须展开、解析、算键和链接。
 
-**集成版。** 按[增量缓存说明](../../coffee/driver/INCREMENTAL.md)区分三种复用，单看 `0 compiled` 无法判断是否跳过链接。
+**集成版。** 按[增量缓存说明](../../coffee/driver/INCREMENTAL.md)区分四种复用，单看 `0 compiled` 无法判断是否跳过链接。
 
 - 内置静态链接成功后可发布 `build.manifest`，用于复用**最终产物**。[清单检查](../../coffee/driver/src/incr_hit.cf)核对编译器、工作目录、命令行、源文件内容、搜索时未命中的路径、缓存记录与输出。命中时报告 `(manifest hit)`，开启 `--time` 还会显示 `cache hit`。此时跳过依赖展开、解析、对象键计算和链接。
 - 清单未命中时可复用各文件的**导入索引** `.imports`，仍重新搜索和绑定，解析展开文本并检查语义。`--time` 的 `modules: P parsed, R reused` 单列模块解析和索引复用。
+- **返回借用来源**由 `ownership` 保存，`--time` 单列函数检查、恢复和参与来源求解的数量。改变返回的形参时，要求热构建和空缓存均检出调用方的错误。
 - [incr.cf](../../coffee/driver/src/incr.cf) 在复用**对象**前校验对象键、对象内容摘要和运行时标志，按需重编并重新链接。动态链接和外部库仍走正常链接流程。回归见 [test_incremental_cache.cf](../../coffee/driver/tests/test_incremental_cache.cf) 和 [test_incremental_semantics.cf](../../coffee/driver/tests/test_incremental_semantics.cf)。
 
 `tea test -j 2` 限制并发运行的测试数。集成版 `tea build` 已转发 `-j`，基线未转发。严格单进程测量直接调用 `coffee2 -j 1`。

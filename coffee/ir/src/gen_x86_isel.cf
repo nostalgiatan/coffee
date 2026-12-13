@@ -59,20 +59,22 @@ def g_src(g: &mut Gen, f: &Fun, v: int, scratch: int) -> int:
     g_ld(g, scratch, f, v)
     return scratch
 
-# The register of `v` when it has one, else -1.
-def g_home_of(g: &Gen, f: &Fun, v: int) -> int:
-    return g.home[g_res(g, f, v)]
+# Only the assigned result may overwrite a home. rax, rcx and rdx are
+# outside the allocation pool on both System V and Win64.
+def g_int_dst(g: &Gen, i: int) -> int:
+    if g.home[i] >= 0:
+        return g.home[i]
+    return 0
 
 # reg = the value extended from its width
 def g_ld_ext(g: &mut Gen, reg: int, f: &Fun, v: int, signed: bool) -> void:
-    g_ld(g, reg, f, v)
     let x = g_res(g, f, v)
     let r = f.rep[x]
-    if f.op[x] == int(Op.Cmp):
-        # the result of a compare is 0 or 1 in a whole register already
-        return
-    if r == int(Rp.I8) or r == int(Rp.I16) or r == int(Rp.I32):
-        g.a.extend(reg, reg, rsize_scalar(r), signed)
+    # A compare already produced 0 or 1 in the whole register.
+    if f.op[x] != int(Op.Cmp) and (r == int(Rp.I8) or r == int(Rp.I16) or r == int(Rp.I32)):
+        g.a.extend(reg, g_src(g, f, x, reg), rsize_scalar(r), signed)
+    else:
+        g_ld(g, reg, f, x)
 
 # mov [rbp - place of i], reg
 def g_st(g: &mut Gen, i: int, reg: int) -> void:
@@ -252,144 +254,145 @@ def g_cmp_flags(g: &mut Gen, f: &Fun, i: int) -> void:
     g_ld_ext(g, 1, f, f.b[i], signed)
     g.a.cmp_rr(0, 1)
 
+# Integer two-address operations, including results that will spill from rax.
+def g_int_bin(g: &mut Gen, f: &Fun, i: int, d: int) -> void:
+    let op = f.op[i]
+    let a = g_res(g, f, f.a[i])
+    let b = g_res(g, f, f.b[i])
+    if op == int(Op.Sub):
+        if g.home[b] == d and g.home[a] != d:
+            # d holds b. Negate it in place and add a, which may still be live.
+            g.a.neg(d)
+            if g_small_imm(g, f, a):
+                if f.aux[a] != 0:
+                    g.a.add_ri(d, f.aux[a])
+            else:
+                g.a.add_rr(d, g_src(g, f, a, 0))
+            return
+    elif g.home[a] != d:
+        # Prefer reusing b. Otherwise load a spilled b directly into d when
+        # the other operand can be read from its home.
+        if g.home[b] == d or (g.home[a] >= 0 and g.home[b] < 0 and not g_small_imm(g, f, b)):
+            let t = a
+            a = b
+            b = t
+    let ra = g.home[a]
+    if g_small_imm(g, f, b):
+        let v = f.aux[b]
+        if op == int(Op.Mul):
+            if v == 2 and ra >= 0 and ra != d:
+                g.a.lea_idx(d, ra, ra, 1)
+            elif v > 0 and (v & (v - 1)) == 0:
+                g_ld(g, d, f, a)
+                let sh = 0
+                while (1 << sh) < v:
+                    sh = sh + 1
+                g.a.shift_i(4, d, sh)
+            else:
+                g.a.imul_rri(d, g_src(g, f, a, d), v)
+            return
+        if op == int(Op.Add) and ra >= 0:
+            g.a.lea(d, ra, v)
+            return
+        # -INT32_MIN cannot be encoded as a signed displacement.
+        if op == int(Op.Sub) and ra >= 0 and ra != d and v != -2147483648:
+            g.a.lea(d, ra, 0 - v)
+            return
+        g_ld(g, d, f, a)
+        if op == int(Op.Add):
+            g.a.add_ri(d, v)
+        elif op == int(Op.Sub):
+            g.a.sub_ri(d, v)
+        elif op == int(Op.And):
+            g.a.and_ri(d, v)
+        elif op == int(Op.Or):
+            g.a.or_ri(d, v)
+        else:
+            g.a.xor_ri(d, v)
+        return
+    if op == int(Op.Add) and ra >= 0 and ra != d and g.home[b] >= 0:
+        g.a.lea_idx(d, ra, g.home[b], 1)
+        return
+    g_ld(g, d, f, a)
+    let rb = g_src(g, f, b, 1)
+    if op == int(Op.Add):
+        g.a.add_rr(d, rb)
+    elif op == int(Op.Sub):
+        g.a.sub_rr(d, rb)
+    elif op == int(Op.Mul):
+        g.a.imul_rr(d, rb)
+    elif op == int(Op.And):
+        g.a.and_rr(d, rb)
+    elif op == int(Op.Or):
+        g.a.or_rr(d, rb)
+    else:
+        g.a.xor_rr(d, rb)
+
 def g_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) -> void:
     let op = f.op[i]
     let r = f.rep[i]
     if op == int(Op.Param) or op == int(Op.Slot) or op == int(Op.OwnMove) or op == int(Op.Const) or op == int(Op.StrLit) or op == int(Op.Undef):
         return
     if op == int(Op.Add) or op == int(Op.Sub) or op == int(Op.Mul) or op == int(Op.And) or op == int(Op.Or) or op == int(Op.Xor):
-        let d = g.home[i]
-        if d >= 0:
-            # the result has a register: work in it, with the operands where they live
-            let a = f.a[i]
-            let b = f.b[i]
-            if g_home_of(g, f, b) == d and op != int(Op.Sub):
-                a = f.b[i]
-                b = f.a[i]
-            if g_home_of(g, f, b) != d:
-                if g_small_imm(g, f, b):
-                    let v = f.aux[g_res(g, f, b)]
-                    if op == int(Op.Mul):
-                        if v > 0 and (v & (v - 1)) == 0:
-                            g_ld(g, d, f, a)
-                            let sh = 0
-                            while (1 << sh) < v:
-                                sh = sh + 1
-                            g.a.shift_i(4, d, sh)
-                        else:
-                            g.a.imul_rri(d, g_src(g, f, a, 0), v)
-                        return
-                    if op == int(Op.Add) and g_home_of(g, f, a) >= 0:
-                        g.a.lea(d, g_home_of(g, f, a), v)
-                        return
-                    g_ld(g, d, f, a)
-                    if op == int(Op.Add):
-                        g.a.add_ri(d, v)
-                    elif op == int(Op.Sub):
-                        g.a.sub_ri(d, v)
-                    elif op == int(Op.And):
-                        g.a.and_ri(d, v)
-                    elif op == int(Op.Or):
-                        g.a.or_ri(d, v)
-                    else:
-                        g.a.xor_ri(d, v)
-                    return
-                if op == int(Op.Add) and g_home_of(g, f, a) >= 0 and g_home_of(g, f, a) != d and g_home_of(g, f, b) >= 0:
-                    # both operands live on: one lea instead of a copy and an add
-                    g.a.lea_idx(d, g_home_of(g, f, a), g_home_of(g, f, b), 1)
-                    return
-                g_ld(g, d, f, a)
-                let rb = g_src(g, f, b, 1)
-                if op == int(Op.Add):
-                    g.a.add_rr(d, rb)
-                elif op == int(Op.Sub):
-                    g.a.sub_rr(d, rb)
-                elif op == int(Op.Mul):
-                    g.a.imul_rr(d, rb)
-                elif op == int(Op.And):
-                    g.a.and_rr(d, rb)
-                elif op == int(Op.Or):
-                    g.a.or_rr(d, rb)
-                else:
-                    g.a.xor_rr(d, rb)
-                return
-        g_ld(g, 0, f, f.a[i])
-        if (op == int(Op.Add) or op == int(Op.Sub)) and g_small_imm(g, f, f.b[i]):
-            if op == int(Op.Add):
-                g.a.add_ri(0, f.aux[g_res(g, f, f.b[i])])
-            else:
-                g.a.sub_ri(0, f.aux[g_res(g, f, f.b[i])])
-            g_st(g, i, 0)
-            return
-        g_ld(g, 1, f, f.b[i])
-        if op == int(Op.Add):
-            g.a.add_rr(0, 1)
-        elif op == int(Op.Sub):
-            g.a.sub_rr(0, 1)
-        elif op == int(Op.Mul):
-            g.a.imul_rr(0, 1)
-        elif op == int(Op.And):
-            g.a.and_rr(0, 1)
-        elif op == int(Op.Or):
-            g.a.or_rr(0, 1)
+        let d = g_int_dst(g, i)
+        g_int_bin(g, f, i, d)
+        g_st(g, i, d)
+        return
+    if op == int(Op.SMulHi) or op == int(Op.UMulHi):
+        # rdx:rax = rax * src. Load the constant or spill into rax.
+        let a = g_res(g, f, f.a[i])
+        let b = g_res(g, f, f.b[i])
+        if g.home[a] < 0 and g.home[b] >= 0:
+            let t = a
+            a = b
+            b = t
+        let src = g_src(g, f, a, 1)
+        g_ld(g, 0, f, b)
+        if op == int(Op.SMulHi):
+            g.a.grp3(5, src)
         else:
-            g.a.xor_rr(0, 1)
-        g_st(g, i, 0)
-        return
-    if op == int(Op.SMulHi):
-        g_ld(g, 1, f, f.a[i])
-        g_ld(g, 0, f, f.b[i])
-        g.a.grp3(5, 1)
-        g_st(g, i, 2)
-        return
-    if op == int(Op.UMulHi):
-        g_ld(g, 1, f, f.a[i])
-        g_ld(g, 0, f, f.b[i])
-        g.a.grp3(4, 1)
+            g.a.grp3(4, src)
         g_st(g, i, 2)
         return
     if op == int(Op.SDiv) or op == int(Op.SRem) or op == int(Op.UDiv) or op == int(Op.URem):
         let signed = op == int(Op.SDiv) or op == int(Op.SRem)
         g_ld_ext(g, 0, f, f.a[i], signed)
-        g_ld_ext(g, 1, f, f.b[i], signed)
+        let divisor = 1
+        if r == int(Rp.I64):
+            divisor = g_src(g, f, f.b[i], 1)
+        else:
+            g_ld_ext(g, 1, f, f.b[i], signed)
         if signed:
             g.a.cqo()
-            g.a.idiv(1)
+            g.a.idiv(divisor)
         else:
             g.a.mov_ri(2, 0)
-            g.a.div(1)
+            g.a.div(divisor)
         if op == int(Op.SDiv) or op == int(Op.UDiv):
             g_st(g, i, 0)
         else:
             g_st(g, i, 2)
         return
     if op == int(Op.Shl) or op == int(Op.AShr) or op == int(Op.LShr):
+        let d = g_int_dst(g, i)
+        let sc = 4
+        if op == int(Op.LShr):
+            sc = 5
+        elif op == int(Op.AShr):
+            sc = 7
+        let k = -1
         if g_small_imm(g, f, f.b[i]):
-            let k = f.aux[g_res(g, f, f.b[i])]
-            if k >= 0 and k < 64:
-                let sc = 4
-                if op == int(Op.LShr):
-                    sc = 5
-                elif op == int(Op.AShr):
-                    sc = 7
-                let d = g.home[i]
-                if d >= 0:
-                    g_ld_ext(g, d, f, f.a[i], op == int(Op.AShr))
-                    g.a.shift_i(sc, d, k)
-                else:
-                    g_ld_ext(g, 0, f, f.a[i], op == int(Op.AShr))
-                    g.a.shift_i(sc, 0, k)
-                    g_st(g, i, 0)
-                return
-        g_ld_ext(g, 0, f, f.a[i], op == int(Op.AShr))
-        g_ld(g, 1, f, f.b[i])
-        if op == int(Op.Shl):
-            g.a.shift_cl(4, 0)
-        elif op == int(Op.LShr):
-            g.a.shift_cl(5, 0)
+            k = f.aux[g_res(g, f, f.b[i])]
+        let imm = k >= 0 and k < 64
+        if not imm:
+            # The count can have the same home as the result. Read it first.
+            g_ld(g, 1, f, f.b[i])
+        g_ld_ext(g, d, f, f.a[i], op == int(Op.AShr))
+        if imm:
+            g.a.shift_i(sc, d, k)
         else:
-            g.a.shift_cl(7, 0)
-        g_st(g, i, 0)
+            g.a.shift_cl(sc, d)
+        g_st(g, i, d)
         return
     if op == int(Op.FnAddr):
         g.a.lea_rip(0, g_callee(g, sy, f.aux[i]), 0)

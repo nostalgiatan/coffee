@@ -3,6 +3,11 @@
 The parser of the second-generation (self-hosted) Coffee compiler, written in Coffee.
 It takes the token table of `coffee/lexer` and builds a syntax tree.
 
+The [short-tree experiment](../../docs/architecture/short-ast.md) reopens
+selected function bodies from validated token ranges. Its [parser](src/short_ast.cf),
+[comparison tests](tests/test_short_ast.cf) and [benchmark](tools/bench_short.cf)
+run separately from the normal compiler.
+
 ## API
 
 ```coffee

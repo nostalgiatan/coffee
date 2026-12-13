@@ -1,0 +1,142 @@
+# Independent oracle: compare all nine columns of parse_bytes_flat, translating
+# node references and the appended interpolation stream only. No text slicing.
+from short_ast import *
+from say import *
+
+def same_tokens(a: &Tokens, b: &Tokens, lo: int, hi: int, shift: int) -> bool:
+    if hi > a.count or lo + shift < 0 or hi + shift > b.count:
+        return False
+    for q in lo..hi:
+        let p = q + shift
+        if a.kind[q] != b.kind[p] or a.start[q] != b.start[p] or a.end[q] != b.end[p] or a.line[q] != b.line[p] or a.col[q] != b.col[p]:
+            return False
+    return True
+
+def node_id(ids: &buf<int>, n: int) -> int:
+    if n < 0:
+        return n
+    return ids[n]
+
+def token_id(t: int, eof: int, shift: int) -> int:
+    if t > eof:
+        return t + shift
+    return t
+
+def same_row(a: &Ast, b: &Ast, ids: &buf<int>, n: int, shift: int) -> bool:
+    let j = ids[n]
+    let k = a.kind[n]
+    let eof = a.end[a.root]
+    if j < 0 or j >= b.count or k != b.kind[j] or token_id(a.tok[n], eof, shift) != b.tok[j] or token_id(a.end[n], eof, shift) != b.end[j]:
+        return False
+    if node_id(ids, a.child[n]) != b.child[j] or node_id(ids, a.next[n]) != b.next[j]:
+        return False
+    let x = a.pa[n]
+    let y = a.pb[n]
+    let z = a.pc[n]
+    let d = a.pd[n]
+    if k == int(Nk.FStr):
+        x += shift
+        y += shift
+    if k == int(Nk.Param) or k == int(Nk.Field) or k == int(Nk.VField) or k == int(Nk.Assign) or k == int(Nk.Return) or k == int(Nk.Raise) or k == int(Nk.Rm) or k == int(Nk.ExprStmt) or k == int(Nk.If) or k == int(Nk.Try) or k == int(Nk.While) or k == int(Nk.Match) or k == int(Nk.Arm) or k == int(Nk.FPart) or k == int(Nk.Binary) or k == int(Nk.Unary) or k == int(Nk.Call) or k == int(Nk.Index) or k == int(Nk.Cast) or k == int(Nk.Member) or k == int(Nk.Range) or k == int(Nk.StructLit) or k == int(Nk.FieldInit):
+        x = node_id(ids, x)
+    if k == int(Nk.Fn) or k == int(Nk.Let) or k == int(Nk.Assign) or k == int(Nk.If) or k == int(Nk.Try) or k == int(Nk.While) or k == int(Nk.For) or k == int(Nk.Arm) or k == int(Nk.TypeAlias) or k == int(Nk.Binary) or k == int(Nk.Call) or k == int(Nk.Index) or k == int(Nk.Cast) or k == int(Nk.Range):
+        y = node_id(ids, y)
+    if k == int(Nk.Fn) or k == int(Nk.Let) or k == int(Nk.If) or k == int(Nk.For) or k == int(Nk.Arm):
+        z = node_id(ids, z)
+    if k == int(Nk.Binary):
+        d = token_id(d, eof, shift)
+    return x == b.pa[j] and y == b.pb[j] and z == b.pc[j] and d == b.pd[j]
+
+# Return the original interpolation high-water mark after this stretch of nodes.
+def check_rows(a: &Ast, b: &Ast, ids: &buf<int>, lo: int, hi: int, tok: int, shift: int) -> int:
+    let end = tok
+    for n in lo..hi:
+        if not same_row(a, b, ids, n, shift):
+            say(f"AST mismatch at node {n} kind {a.kind[n]}, token {a.tok[n]}, other node {ids[n]}\n")
+            return -1
+        if a.kind[n] == int(Nk.FStr) and a.pb[n] > end:
+            end = a.pb[n]
+    if not same_tokens(&a.toks, &b.toks, tok, end, shift):
+        say(f"interpolation mismatch at {tok}..{end}, shift {shift}\n")
+        return -1
+    return end
+
+# Assign ids for retained nodes in allocation order. A listener for the next
+# item is allocated before its Fn. Its token already lies outside this suite.
+def check_short(a: &Ast, s: &mut ShortAst) -> bool:
+    let eof = a.end[a.root]
+    if a.err_count != s.ast.err_count or a.pos != s.ast.pos or a.size != s.ast.size or len(s.ast.scan_bytes) != 0 or s.active >= 0:
+        return False
+    for i in 0..a.err_count:
+        if a.err_tok[i] != s.ast.err_tok[i] or a.err_code[i] != s.ast.err_code[i]:
+            return False
+    if not same_tokens(&a.toks, &s.ast.toks, 0, eof + 1, 0):
+        return False
+    let ids = new_buf(int, a.count)
+    let ix = 0
+    let f = a.child[a.root]
+    let skipped = 0
+    while f >= 0:
+        if a.kind[f] == int(Nk.Fn):
+            if ix >= len(s.ranges):
+                return False
+            let r = &s.ranges[ix]
+            let b = a.pc[f]
+            if r.start != a.tok[f] or r.after != a.end[f] or b < 0 or r.block != a.tok[b] or s.ast.tok[r.fn] != r.start:
+                return False
+            if r.skipped:
+                if s.ast.pc[r.fn] != -1 or a.kind[b] != int(Nk.Block):
+                    return False
+                let n = b
+                while n < a.count and (a.tok[n] < r.after or a.tok[n] > eof):
+                    ids[n] = -1
+                    n += 1
+                skipped += 1
+            ix += 1
+        f = a.next[f]
+    let kept = 0
+    for i in 0..a.count:
+        if ids[i] >= 0:
+            ids[i] = kept
+            kept += 1
+    if kept != s.ast.count or skipped != s.skipped or ix != len(s.ranges):
+        return False
+
+    let i = 0
+    let ta = eof + 1
+    let tb = ta
+    let tokens = s.ast.toks.count
+    for j in 0..len(s.ranges):
+        if not s.ranges[j].skipped:
+            continue
+        let first = i
+        while i < a.count and ids[i] >= 0:
+            i += 1
+        let end = check_rows(a, &s.ast, &ids, first, i, ta, tb - ta)
+        if end < 0:
+            return False
+        tb += end - ta
+        ta = end
+        first = i
+        while i < a.count and ids[i] < 0:
+            ids[i] = kept + i - first
+            i += 1
+        if s.open_body(j) != kept or s.ast.pc[s.ranges[j].fn] != kept or s.ast.count != kept + i - first:
+            return False
+        end = check_rows(a, &s.ast, &ids, first, i, ta, tokens - ta)
+        if end < 0 or s.ast.toks.count != tokens + end - ta:
+            return False
+        ta = end
+        s.close_body()
+        if s.ast.count != kept or s.ast.toks.count != tokens or s.ast.pc[s.ranges[j].fn] != -1 or s.ast.pos != eof:
+            return False
+    let end = check_rows(a, &s.ast, &ids, i, a.count, ta, tb - ta)
+    return end == a.toks.count and tb + end - ta == tokens and same_tokens(&a.toks, &s.ast.toks, 0, eof + 1, 0)
+
+# Test and measurement policy only. The parser itself never grants approval.
+def request_all(a: &Ast) -> BodyPlan:
+    let flags = new_buf(u8, a.count)
+    for i in 0..a.count:
+        if a.kind[i] == int(Nk.Fn):
+            flags[i] = 1
+    return body_plan(17, a, &flags)

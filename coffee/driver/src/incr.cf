@@ -1,9 +1,8 @@
 # Incremental builds: one object per source file, kept in a cache directory and reused while
 # nothing it depends on changed.
 #
-# On a manifest miss the front end checks all bodies, including those whose
-# objects are current. Only lowering, optimization and code generation are
-# skipped for a current object. A file's object is rebuilt when
+# On a manifest miss a separate ownership record certifies which bodies
+# may be skipped by the front end. A file's object is rebuilt when
 #   - its own tokens changed (comments and blank lines do not count), or
 #   - the interface of an item it can see changed: function headers, class fields and method
 #     headers, enums, aliases, module-level `let`s, and the whole of generic functions and classes.
@@ -18,6 +17,7 @@
 from libc import system, fflush, fork, waitpid, _exit of c
 
 from incr_hit import *
+from incr_own import *
 
 # Both bodies and transitive interfaces include syntax-sensitive adjacency.
 # The closing angle may be part of a >> token in a nested type argument.
@@ -88,19 +88,19 @@ def small_fn(a: &Ast, f: int) -> bool:
 # Adds what other files may depend on in the top-level item `n`: a function's header, a class's
 # fields and method headers, the bodies of the small functions and methods, and the whole of a
 # generic function or class and of everything else.
-def walk_interface(w: &mut Walk, a: &Ast, n: int, literals: &buf<int>) -> void:
+def walk_interface(w: &mut Walk, a: &Ast, n: int, literals: &buf<int>, inline_bodies: bool) -> void:
     let k = a.kind[n]
     let lo = a.tok[n]
     let hi = a.end[n]
     if k == int(Nk.Fn):
-        if type_param_count(a, n) == 0 and a.pc[n] >= 0 and not small_fn(a, n):
+        if type_param_count(a, n) == 0 and a.pc[n] >= 0 and (not inline_bodies or not small_fn(a, n)):
             hi = a.tok[a.pc[n]]
         walk_tokens(w, a, lo, hi, literals)
     elif k == int(Nk.Class) and type_param_count(a, n) == 0:
         let q = lo
         let m = a.child[n]
         while q < hi:
-            while m >= 0 and not (a.kind[m] == int(Nk.Fn) and a.pc[m] >= 0 and a.tok[a.pc[m]] >= q and not small_fn(a, m)):
+            while m >= 0 and not (a.kind[m] == int(Nk.Fn) and a.pc[m] >= 0 and type_param_count(a, m) == 0 and a.tok[a.pc[m]] >= q and (not inline_bodies or not small_fn(a, m))):
                 m = a.next[m]
             let stop = hi
             if m >= 0:
@@ -240,7 +240,7 @@ def items_named(it: &Items, a: &Ast, tok: int, out: &mut buf<int>) -> int:
         i = (i + 1) & mask
     return n
 
-def build_items(fl: &Flat, a: &Ast, n: int) -> Items:
+def build_items(fl: &Flat, a: &Ast, n: int, plan: &mut OwnPlan) -> Items:
     let literals = new_buf(int, 0)
     for node in 0..a.count:
         if a.kind[node] == int(Nk.FStr):
@@ -261,6 +261,9 @@ def build_items(fl: &Flat, a: &Ast, n: int) -> Items:
     let cimp = new_walk()
     while top >= 0:
         let u = node_unit(fl, a, top, n)
+        plan.shape.add(u)
+        plan.shape.add(a.kind[top])
+        plan.shape.add(a.pd[top])
         if item_name(a, top) >= 0 and u < n:
             it.node[it.count] = top
             it.unit[it.count] = u
@@ -270,8 +273,15 @@ def build_items(fl: &Flat, a: &Ast, n: int) -> Items:
                 i = (i + 1) & mask
             it.ht[i] = it.count + 1
             it.count = it.count + 1
-        elif a.kind[top] == int(Nk.Import) and a.pc[top] == 1:
-            walk_tokens(&mut cimp, a, a.tok[top], a.end[top], &literals)
+        else:
+            # Include unnamed statements, imported bindings and synthesized
+            # declarations that have no corresponding source object.
+            let w = new_walk()
+            walk_tokens(&mut w, a, a.tok[top], a.end[top], &literals)
+            plan.shape.add(w.a)
+            plan.shape.add(w.b)
+            if a.kind[top] == int(Nk.Import) and a.pc[top] == 1:
+                walk_tokens(&mut cimp, a, a.tok[top], a.end[top], &literals)
         top = a.next[top]
     it.cimp_a = cimp.a
     it.cimp_b = cimp.b
@@ -280,9 +290,20 @@ def build_items(fl: &Flat, a: &Ast, n: int) -> Items:
     let nm = 0
     for x in 0..it.count:
         let w = new_walk()
-        walk_interface(&mut w, a, it.node[x], &literals)
+        walk_interface(&mut w, a, it.node[x], &literals, True)
         it.ia[x] = w.a
         it.ib[x] = w.b
+        # Inlining needs small bodies. Semantic identity only needs their
+        # signatures plus the separately checked return-origin dependency.
+        if small_fn(a, it.node[x]) or a.kind[it.node[x]] == int(Nk.Class):
+            let sig = new_walk()
+            walk_interface(&mut sig, a, it.node[x], &literals, False)
+            plan.shape.add(sig.a)
+            plan.shape.add(sig.b)
+        else:
+            plan.shape.add(w.a)
+            plan.shape.add(w.b)
+        plan.item(a, it.node[x], it.unit[x])
         it.m_at[x] = nm
         for j in 0..w.n:
             let c = items_named(&it, a, w.ids[j], &mut found)
@@ -292,6 +313,7 @@ def build_items(fl: &Flat, a: &Ast, n: int) -> Items:
                 it.m_list[nm] = found[f]
                 nm = nm + 1
     it.m_at[it.count] = nm
+    plan.literals = literals
     return it
 
 # The keys of the files, and for each file the nodes whose small functions it gets to inline.
@@ -304,8 +326,8 @@ class Keys:
 # The key of each file, one line of 32 hex digits each: the compiler, the level, the `.cfc` text,
 # the C imports, the file's own tokens (`bodies`), and the interfaces of the items it can see.
 # The file with `main` also runs every module-level `let`, so it sees them all.
-def unit_keys(fl: &Flat, a: &Ast, n: int, ch: &Txt, opt: int, cfc: &str, bodies: &Txt) -> Keys:
-    let it = build_items(fl, a, n)
+def unit_keys(fl: &Flat, a: &Ast, n: int, ch: &Txt, opt: int, cfc: &str, bodies: &Txt, plan: &mut OwnPlan) -> Keys:
+    let it = build_items(fl, a, n, plan)
     # the identifier tokens of each file
     let tu: buf<int> = new_buf(int, a.toks.count + 1)
     let cnt: buf<int> = new_buf(int, n + 2)
@@ -394,6 +416,19 @@ def defines_runtime(a: &Ast) -> bool:
         it = a.next[it]
     return False
 
+# The front end must retain exactly the external bodies lowering can see.
+def mark_inline(a: &Ast, kk: &Keys, u: int, ext: &mut buf<int>) -> void:
+    for j in kk.ext_at[u]..kk.ext_at[u + 1]:
+        let x = kk.ext_nodes[j]
+        if a.kind[x] == int(Nk.Fn):
+            ext[x] = 1
+        else:
+            let c = a.child[x]
+            while c >= 0:
+                if small_fn(a, c):
+                    ext[c] = 1
+                c = a.next[c]
+
 # Builds the object of unit `u` into `dir`, with the key `kt`. False when the unit has findings.
 def compile_unit(prep: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, u: int, unit: &buf<int>, name: &Txt, kt: &Txt, dir: &Txt, kk: &Keys) -> bool:
     # the names the compiler makes end in the object's own name, so objects built at different
@@ -401,18 +436,8 @@ def compile_unit(prep: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, u: int, u
     let tag = txt_of("_u_")
     tag.put_all(name)
     let ts = txt_str(&tag)
-    # the small functions of the files this one can see, for inlining
     let ext: buf<int> = new_buf(int, prep.a.count + 1)
-    for j in kk.ext_at[u]..kk.ext_at[u + 1]:
-        let x = kk.ext_nodes[j]
-        if prep.a.kind[x] == int(Nk.Fn):
-            ext[x] = 1
-        else:
-            let c = prep.a.child[x]
-            while c >= 0:
-                if small_fn(&prep.a, c):
-                    ext[c] = 1
-                c = prep.a.next[c]
+    mark_inline(&prep.a, kk, u, &mut ext)
     let t0 = now_ms()
     let lw = lower_prepared(prep, t, g, opt, u, unit, &ts, &ext)
     if lw.bad > 0:
@@ -459,7 +484,7 @@ def online_cpus() -> int:
     return total
 
 # Builds the program in `fl` into `dir`, linking `out`. Returns 0 when it worked.
-def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: int, static_link: bool, auto_static: bool, debug: bool) -> int:
+def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: int, static_link: bool, auto_static: bool, debug: bool, allow_reuse: bool) -> int:
     if access(txt_str(dir), 0) != 0 and system(txt_str(&mkdir_cmd(dir))) != 0:
         return 1
     if a0.err_count > 0:
@@ -489,7 +514,8 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     let n = fl.nunit
     let bodies = unit_bodies(fl, &a0, n)
     phase("hashes")
-    let kk = unit_keys(fl, &a0, n, &ch, opt, &cfc, &bodies)
+    let plan = own_plan(&ch, &fl.units, &cfc)
+    let kk = unit_keys(fl, &a0, n, &ch, opt, &cfc, &bodies, &mut plan)
     let keys = copy_txt(&kk.text)
     let all = new_hash()
     all.add_txt(&keys)
@@ -512,9 +538,7 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     let reused = n - ntodo
     let objs = new_txt()
     let plain = new_txt()
-    # A large function's return-borrow sources depend on its body. Checking
-    # only stale units loses that information in either direction. Object
-    # keys select backend work, never which declarations have bodies here.
+    # A current object alone cannot certify a function's borrow sources.
     let unit = new_buf(int, a0.count + 1)
     let cost = new_buf(int, n + 1)
     let top = a0.child[a0.root]
@@ -526,7 +550,9 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         top = a0.next[top]
     let t = new_tys()
     let g = new_globals()
-    let prep = prepare_ast(a0, cfc, &mut t, &mut g)
+    let prep = prepare_incremental(a0, cfc, &mut t, &mut g, &mut plan, dir, &bodies, &kk, &todo, ntodo, allow_reuse)
+    if plan.retry:
+        return -2
     if not prep.ok:
         return 1
     phase("front end")

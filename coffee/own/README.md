@@ -11,6 +11,42 @@ and references to locals that escape. The rules are in [RULES.md](RULES.md).
     f.moved_at[n]      # 1 where name node n is an implicit move (the last use)
     f.exit_of[d]       # for declaration node d: 1 owned at scope end, 2 gone, 3 on some paths
 
+## Reusing checked functions
+
+After a successful check, export `own_result(&f, n)` and `own_carrier(&f, n)` for
+each typed `Nk.Fn` node, including methods. The first value is a mask of the
+inputs that may reach the result. Bit 0 denotes the first parameter, including
+`self` for an instance method. Positions 60 and above are always considered
+possible. Preserve both `0` (empty set) and `-1` (unknown or inapplicable).
+An invalid index, a non-function or an untyped node yields `-2` and cannot be
+reused. The boolean records whether the return type can carry loans, even
+when the mask is `-1`.
+
+The caller maps validated records to **current** function node numbers.
+Each hit must cover a previously successful body check and all dependencies
+of that check, including the summaries of callees and recursive groups.
+
+    let known = new_buf(int, a.count + 1)
+    let masks = new_buf(int, a.count + 1)
+    masks[n] = saved_mask
+    known[n] = 1
+    let f = check_own_reuse(&t, &mut g, &a, &ty, &known, &masks)
+    let hit = own_restored(&f, n) and own_carrier(&f, n) == saved_carrier
+
+Both input buffers are read-only. Only a flag of 1 with a well-formed mask
+skips both fixed-point inference and reporting. Missing or malformed records
+trigger a recheck when the body is present. The caller can detach a validated
+body before scope and type checking by setting `a.pc[n] = -1` and keeping its
+signature. Check every detached node for a hit. A miss leaves the conservative
+mask `-1` and no body to check. On a detached miss or a carrier mismatch,
+discard the run and retry the front end with the complete tree.
+
+`f.own_checked` counts bodies checked for diagnostics, `f.own_reused` counts
+restored functions, and `f.own_inferred` counts distinct checked bodies in the
+return-origin fixed point. Top-level statements always run outside these
+counts. A hit restores only the function summary. Request a recheck to obtain
+body-local `moved_at` and `exit_of` entries. See [the reuse tests](tests/test_reuse.cf).
+
 ## How it works
 
 Each function becomes a graph of events (`Flow`). Liveness runs backwards, move state and

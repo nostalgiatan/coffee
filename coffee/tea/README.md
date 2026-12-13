@@ -35,13 +35,18 @@ Use `[build] include` for module directories shared by builds and tests, and
 ## Tests
 
 ```text
-tea test [-I dir]... [--compiler path] [-j N] [file.cf]...
+tea test [--cache] [-I dir]... [--compiler path] [-j N] [file.cf]...
 ```
 
 With no filenames, tea selects `tests/*.cf`. To rerun one test, pass its
 project-relative path, for example `tea test -j 1 tests/test_tokens.cf` in
 `coffee/lexer`. Tea uses `coffee2 --verify` and runs up to four tests concurrently
 by default via `xargs -P`.
+
+Use `--cache` for deterministic tests whose inputs are covered by the
+[cache checks](../../docs/reference/tea.md). An `ok (cached)` result skips
+both compilation and execution. Tests that depend on external data,
+environment variables or side effects should use the default full run.
 
 Each compiled test runs under `timeout 600` in `target/test/<stem>/` with
 `bin`, `compile.log`, `run.log` and

@@ -1,0 +1,37 @@
+# Time allocator calls separately from the page-touching reclamation test.
+# Explicit C ABI calls keep the optimizer from replacing a pair with a slot.
+from libc import malloc, free, clock_gettime of c
+from say import *
+
+def ns() -> int:
+    let ts = new_buf(int, 2)
+    if clock_gettime(1, buf_ptr(ts)) != 0:
+        return -1
+    return ts[0] * 1000000000 + ts[1]
+
+def main() -> int:
+    let slots = new_buf(int, 256)
+    let sum = 0
+    let start = ns()
+    for i in 0..8000000:
+        let p = malloc(1 + (i & 127))
+        poke8(p, i & 255)
+        sum += peek8(p)
+        free(p)
+    let small = ns()
+    # Keep 256 live blocks and replace them in a fixed permutation. Include
+    # requests up to the last cached class without timing a payload clear.
+    for i in 0..4000000:
+        let j = (i * 73) & 255
+        free(slots[j] as object)
+        let p = malloc((32 << (i % 14)) - 16)
+        poke8(p, i & 255)
+        sum += peek8(p)
+        slots[j] = int(p)
+    let mixed = ns()
+    for j in 0..256:
+        free(slots[j] as object)
+    if start < 0 or small <= start or mixed <= small or sum != 1530000000:
+        return 1
+    say(f"small_us={(small - start) // 1000} mixed_us={(mixed - small) // 1000} sum={sum}\n")
+    return 0

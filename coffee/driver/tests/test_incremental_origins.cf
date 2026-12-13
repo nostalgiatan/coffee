@@ -1,0 +1,87 @@
+# Run with the tested coffee2 first on PATH. The worker count is fixed so
+# each edit exercises the same incremental context and object directory.
+from cstr import *
+from files import *
+from flat import *
+from libc import system, chdir of c
+
+def source(path: &str, text: str) -> void:
+    write_file(&txt_of(path), &txt_of(&text))
+
+def check_edit(label: str, cache: str, want: int, clue: &str) -> int:
+    let status = system(f"coffee2 entry.cf --time --incremental {cache} -j 2 -o app > {label}.log 2>&1")
+    let path = f"{label}.log"
+    let out = read_file(&txt_of(&path))
+    let ok = status == want * 256 and find_in(&out, 0, out.n, clue) >= 0
+    say(f"{label} status={status // 256} ok={ok}\n")
+    if ok:
+        return 0
+    say(txt_str(&out))
+    return 1
+
+def main() -> int:
+    if system("rm -rf origins-work && mkdir origins-work") != 0 or chdir("origins-work") != 0:
+        return 1
+    let pad = "let z = 1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1\n"
+    let pick = "def pick(a: &int, b: &int) -> &int:\n    " + pad + "    return "
+    let relay = "from lib import pick\ndef relay(a: &int, b: &int) -> &int:\n    " + pad + "    return pick(a, b)\n"
+    let entry = "from relay import relay\ndef borrow(a: &int) -> &int:\n    " + pad + "    return relay(a, &z)\ndef main() -> int:\n    return "
+    source("lib.cf", pick + "a\n")
+    source("relay.cf", relay)
+    source("entry.cf", entry + "0\n")
+    let m = check_edit("cold", "obj", 0, "4 checked, 0 reused, 3 inferred")
+    source("entry.cf", entry + "1 + 2\n")
+    m += check_edit("reuse", "obj", 0, "2 checked, 2 reused, 1 inferred")
+    if system("./app") != 768:
+        m += 1
+    # Losing the optional record must not skip semantic checks.
+    source("obj/ownership", "broken")
+    source("entry.cf", entry + "4\n")
+    m += check_edit("torn", "obj", 0, "4 checked, 0 reused, 3 inferred")
+    source("entry.cf", entry + "5\n")
+    m += check_edit("rebuilt", "obj", 0, "2 checked, 2 reused, 1 inferred")
+    # The caller's object and the intervening relay are both current.
+    # Changing the ultimate source still invalidates both checks.
+    source("lib.cf", pick + "b\n")
+    m += check_edit("escape", "obj", 1, "ownership finding E400")
+    m += check_edit("escape-repeat", "obj", 1, "ownership finding E400")
+    m += check_edit("escape-cold", "clean", 1, "ownership finding E400")
+    source("lib.cf", pick + "a\n")
+    source("entry.cf", entry + "6\n")
+    m += check_edit("repair", "obj", 0, "2 checked, 2 reused, 1 inferred")
+    # Retain the callee's precise summary while rechecking a changed caller.
+    let unsafe = "from relay import relay\ndef borrow(a: &int) -> &int:\n    " + pad + "    return relay(&z, a)\ndef main() -> int:\n    return 6\n"
+    source("entry.cf", unsafe)
+    m += check_edit("caller-error", "obj", 1, "ownership finding E400")
+    source("entry.cf", entry + "6\n")
+    # A signature-only edit must invalidate the record even when the
+    # changed declaration has no previous callers.
+    source("lib.cf", pick + "a\ndef extra() -> int:\n    return 2\n")
+    m += check_edit("declaration", "obj", 0, "5 checked, 0 reused, 3 inferred")
+    # One non-carrier edit moves the AST index of a method in the same file.
+    let before = "def number() -> int:\n    return "
+    let method = "\nclass Box:\n    x: int\n    def get(self, a: &int) -> &int:\n        " + pad + "        return "
+    let call = "from lib import Box\ndef borrow(a: &int) -> &int:\n    let b = Box(x=3)\n    return b.get(a)\ndef main() -> int:\n    return "
+    source("lib.cf", before + "2" + method + "a\n")
+    source("entry.cf", call + "0\n")
+    m += check_edit("method", "obj", 0, "4 checked, 0 reused, 2 inferred")
+    source("lib.cf", before + "2 + 3" + method + "a\n")
+    m += check_edit("renumber", "obj", 0, "2 checked, 2 reused, 1 inferred")
+    source("entry.cf", call + "9\n")
+    m += check_edit("method-hit", "obj", 0, "2 checked, 2 reused, 1 inferred")
+    source("lib.cf", before + "2 + 3" + method + "&self.x\n")
+    m += check_edit("method-escape", "obj", 1, "ownership finding E400")
+    # A changed origin invalidates the whole cycle. Keep the unrelated
+    # function in that same file out of the recheck.
+    let cyclic = "from lib import pick\ndef left(a: &int, b: &int) -> &int:\n    " + pad + "    if *a == 0:\n        return right(a, b)\n    return pick(a, b)\ndef right(a: &int, b: &int) -> &int:\n    " + pad + "    return left(a, b)\ndef unrelated() -> int:\n    " + pad + "    return z\n"
+    source("lib.cf", pick + "a\n")
+    source("relay.cf", cyclic)
+    source("entry.cf", "from relay import right\ndef borrow(a: &int) -> &int:\n    " + pad + "    return right(a, &z)\ndef main() -> int:\n    return 0\n")
+    m += check_edit("cycle", "obj", 0, "6 checked, 0 reused, 4 inferred")
+    source("lib.cf", pick + "b\n")
+    m += check_edit("cycle-escape", "obj", 1, "ownership finding E400")
+    let log = read_file(&txt_of("cycle-escape.log"))
+    if find_in(&log, 0, log.n, "4 checked, 2 reused, 4 inferred") < 0:
+        say(txt_str(&log))
+        m += 1
+    return m

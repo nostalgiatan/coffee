@@ -1,0 +1,97 @@
+# Linux static heap regression. Measure mappings while still alive, including
+# untouched pages. A process high-water mark alone cannot detect a missing free.
+from libc import malloc, free, open, read, close of c
+from say import *
+
+def kib(key: &str) -> int:
+    let data = new_buf(u8, 8192)
+    let fd = open("/proc/self/status", 0, 0)
+    if fd < 0:
+        return -1
+    let n = int(read(int(fd), buf_ptr(data), len(data)))
+    close(int(fd))
+    for i in 0..n - len(key):
+        if i > 0 and data[i - 1] != 10:
+            continue
+        let k = 0
+        while k < len(key) and data[i + k] == int(key[k]):
+            k += 1
+        if k == len(key):
+            let j = i + k
+            while j < n and (data[j] == 32 or data[j] == 9):
+                j += 1
+            let v = 0
+            while j < n and data[j] >= 48 and data[j] <= 57:
+                v = 10 * v + int(data[j]) - 48
+                j += 1
+            return v
+    return -1
+
+# Dirty 8 MiB per class. Empty the mappings in two passes so many partially
+# free slabs have to be unlinked from somewhere other than the head.
+def wave(ptrs: &mut buf<int>, size: int) -> bool:
+    let count = 8388608 // size
+    for i in 0..count:
+        let p = int(malloc(size - 16))
+        if p == 0 or (p & 15) != 0:
+            return False
+        ptrs[i] = p
+        let j = 0
+        while j < size - 16:
+            poke8((p + j) as object, 123)
+            j += 4096
+        poke64((p + size - 24) as object, i)
+    for parity in 0..2:
+        let i = parity
+        while i < count:
+            let p = ptrs[i]
+            if peek8(p as object) != 123 or peek64((p + size - 24) as object) != i:
+                return False
+            free(p as object)
+            i += 2
+    return True
+
+def main() -> int:
+    let ptrs = new_buf(int, 262144)
+    let start = kib("VmSize:")
+    if start <= 0:
+        return 1
+    # A single leaked mapping over the threshold exceeds this tolerance.
+    for i in 0..64:
+        let p = malloc(262129 + 13 * i)
+        poke8((int(p) + 262128 + 13 * i) as object, 77)
+        free(p)
+    let after_large = kib("VmSize:")
+    if after_large <= 0 or after_large > start + 128:
+        return 2
+    # A single live block must not pin all slabs of its class.
+    let live = malloc(48)
+    poke64(live, 7123)
+    if not wave(&mut ptrs, 64):
+        return 3
+    let pinned = kib("VmSize:")
+    if peek64(live) != 7123:
+        return 3
+    free(live)
+    let warm = 0
+    for cycle in 0..3:
+        for j in 0..14:
+            let k = j
+            if cycle == 1:
+                k = 13 - j
+            if not wave(&mut ptrs, 32 << k):
+                return 3
+        let size = kib("VmSize:")
+        let rss = kib("VmRSS:")
+        if size <= 0 or rss < 0:
+            return 4
+        say(f"cycle={cycle} retained_KiB={size - start} rss_KiB={rss}\n")
+        if cycle == 0:
+            warm = size
+        elif size > warm:
+            return 6
+    say(f"pinned_KiB={pinned - start} large_KiB={after_large - start}\n")
+    # Leave headroom for the reporting code and page rounding.
+    if warm - start > 4096 or pinned <= 0 or pinned - start > 256:
+        return 5
+    return 0

@@ -1,5 +1,5 @@
-# LoongArch64 Linux, little endian. Temps 0 and 1 live in $a0 and $a1
-# (r4 and r5). Entry is straight from the kernel, with the stack in r3.
+# LoongArch64 LP64D. Registers 0..7 in the emitter are $a0..$a7 (r4..r11).
+# $a0 is the result. Only the first two arguments double as expression temps.
 from txt import *
 from fun import *
 from rep import *
@@ -12,8 +12,24 @@ def la_word(t: &mut Txt, w: int) -> void:
 def la_i12(t: &mut Txt, op: int, rd: int, rj: int, v: int) -> void:
     la_word(t, op | ((v & 0xfff) << 10) | (rj << 5) | rd)
 
-def la_enter(t: &mut Txt) -> void:
-    la_i12(t, 0x02c00000, 3, 3, -2048)  # addi.d sp, sp, -2048
+# Incoming stack arguments sit above the entire frame. When the signed low
+# 12 bits alone won't do, add the rounded high part to sp in $t0 (r12).
+def la_stack(t: &mut Txt, op: int, rd: int, off: int) -> void:
+    let base = 3
+    if off < -2048 or off >= 2048:
+        la_word(t, 0x14000000 | ((((off + 2048) >> 12) & 0xfffff) << 5) | 12)
+        la_word(t, 0x00108000 | (12 << 10) | (3 << 5) | 12)  # add.d t0,sp,t0
+        base = 12
+    la_i12(t, op, rd, base, off)
+
+def la_enter(t: &mut Txt, frame: int) -> void:
+    la_stack(t, 0x02c00000, 3, -frame)  # addi.d sp
+    la_stack(t, 0x29c00000, 1, frame - 8)  # st.d ra
+
+def la_ret(t: &mut Txt, frame: int) -> void:
+    la_stack(t, 0x28c00000, 1, frame - 8)  # ld.d ra
+    la_stack(t, 0x02c00000, 3, frame)
+    la_word(t, 0x4c000020)  # jirl zero,ra,0
 
 def la_imm(t: &mut Txt, r: int, v: int) -> void:
     let rd = 4 + r
@@ -30,10 +46,10 @@ def la_imm(t: &mut Txt, r: int, v: int) -> void:
             la_i12(t, 0x03000000, rd, rd, v >> 52)  # lu52i.d
 
 def la_load(t: &mut Txt, r: int, off: int) -> void:
-    la_i12(t, 0x28c00000, 4 + r, 3, off)  # ld.d
+    la_stack(t, 0x28c00000, 4 + r, off)  # ld.d
 
 def la_store(t: &mut Txt, r: int, off: int) -> void:
-    la_i12(t, 0x29c00000, 4 + r, 3, off)  # st.d
+    la_stack(t, 0x29c00000, 4 + r, off)  # st.d
 
 # Three-register operations always write $a0.
 def la_rr(t: &mut Txt, op: int, rj: int, rk: int) -> void:
@@ -89,6 +105,8 @@ def la_binary(t: &mut Txt, op: int, pred: int) -> bool:
 # Both displacements count words from the branch itself. The low 16
 # bits go in bits 25:10, the remaining 5 (bnez) or 10 (b) at the bottom.
 def la_branch(delta: int, cond: bool) -> int:
+    if (delta & 3) != 0:
+        return -1
     if cond:
         if delta < -4194304 or delta >= 4194304:
             return -1
@@ -102,12 +120,16 @@ def la_jump(t: &mut Txt, cond: bool) -> int:
     la_word(t, la_branch(0, cond))
     return at
 
-def la_patch(t: &mut Txt, at: int, dest: int, cond: bool) -> bool:
+def la_patch(t: &mut Txt, at: int, dest: int, cond: bool, link: bool) -> bool:
     if at < 0 or at > t.n - 4 or dest < 0 or dest > t.n or ((at | dest) & 3) != 0:
+        return False
+    if link and (cond or dest == t.n):
         return False
     let w = la_branch(dest - at, cond)
     if w < 0:
         return False
+    if link:
+        w = w | 0x04000000  # bl, same 26-bit word displacement as b
     for i in 0..4:
         t.b[at + i] = (w >> (8 * i)) & 255
     return True

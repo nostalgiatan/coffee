@@ -1,0 +1,154 @@
+from short_check import *
+
+def guard_cases() -> bool:
+    let src = "def same() -> int:\n    return 7\ndef same() -> int:\n    return 8\n"
+    let a = parse_flat(clone src)
+    let empty = new_buf(u8, 0)
+    let none = body_plan(17, &a, &empty)
+    let plain = short_flat(clone src, 17, &none)
+    if plain.skipped != 0 or not check_short(&a, &mut plain):
+        return False
+    let approved = new_buf(u8, a.count)
+    approved[a.next[a.child[a.root]]] = 1
+    let p = body_plan(17, &a, &approved)
+    let other = short_flat(clone src, 18, &p)
+    if p.count != 1 or other.skipped != 0 or not check_short(&a, &mut other):
+        return False
+    let s = short_flat(clone src, 17, &p)
+    if s.skipped != 1 or s.ranges[0].skipped or not s.ranges[1].skipped or not check_short(&a, &mut s):
+        return False
+    if s.open_body(-1) >= 0 or s.open_body(0) >= 0 or s.open_body(2) >= 0:
+        return False
+    s.ranges[1].after -= 1
+    if s.open_body(1) >= 0 or s.active != -1:
+        return False
+    # A stale stop inside the first function must not split a declaration.
+    p.permits[0].start -= 1
+    let stale = short_flat(src, 17, &p)
+    return stale.skipped == 0 and check_short(&a, &mut stale)
+
+def layout_cases() -> bool:
+    let src = "def first(c: int) -> str:\r\n    # def misleading():\r\n    if c:\r\n        while c:\r\n            c -= 1\r\n        return f\"字 {{literal}} {c + 1:04x} {c}\"\r\n    elif c < 0: return \"def text():\"\r\n    else:\r\n        return f\"{f\"{c}\"}\"\r\n"
+    src += "\n/* multi\n   line */\n"
+    src += "def keep(c: int) -> str: return f\"{c * 2}\"\n"
+    src += "def last(x: List<List<int>>) -> str raises Error:\n    try:\n        let c = read<List<int>>(\n            x)?\n        return f\"{c[0] + 1}\"\n    except Error as err:\n        return f\"{err.message}\""
+    let a = parse_flat(clone src)
+    let p = request_all(&a)
+    let s = short_bytes_flat(bytes_of_str(&src), len(src), 17, &p)
+    if a.err_count != 0 or p.count != 2 or s.skipped != 2 or len(s.ranges) != 3 or s.ranges[1].skipped:
+        say(f"layout: errors {a.err_count}, permits {p.count}, hits {s.skipped}\n")
+        return False
+    if not check_short(&a, &mut s) or s.ast.count >= a.count or s.ast.toks.count >= a.toks.count:
+        return False
+    let base = s.ast.count
+    let tokens = s.ast.toks.count
+    for round in 0..3:
+        let j = 2
+        if round == 1:
+            j = 0
+        if s.open_body(j) != base or s.open_body(0) >= 0 or s.ast.toks.count <= tokens:
+            return False
+        let parts = 0
+        for n in base..s.ast.count:
+            if s.ast.kind[n] == int(Nk.FPart):
+                parts += 1
+                if s.ast.byte_at(s.ast.pb[n]) != '{' or s.ast.byte_at(s.ast.pc[n]) != '}':
+                    return False
+                if j == 0 and parts == 1:
+                    let spec = fspec_of(&s.ast, n)
+                    if not spec.ok or not spec.zero or spec.width != 4 or spec.kind != 'x':
+                        return False
+        if parts < 2:
+            return False
+        s.close_body()
+        s.close_body()
+        if s.ast.count != base or s.ast.toks.count != tokens or s.ast.half != 0 or s.ast.depth != 0:
+            return False
+    if not check_short(&a, &mut s) or s.open_body(2) < 0:
+        return False
+    s.materialize()
+    s.materialize()
+    return s.skipped == 0 and check_short(&a, &mut s)
+
+def retained_cases() -> bool:
+    let src = "interface Thing:\n    def get(self) -> int\nclass Box<T>:\n    def get(self) -> T:\n        return self.v\n"
+    src += "def gen<T: Thing>(t: T) -> int:\n    return t.get()\n"
+    src += "def outer() -> int:\n    def inside() -> int:\n        return 3\n    return inside()\n"
+    src += "def captures():\n    let f = def(x: int) -> int:\n        return x\n    return f(1)\n"
+    src += "def nested():\n    class Inner:\n        v: int\n    return Inner(v=1)\n"
+    src += "def hidden():\n    enum Local:\n        Value\n    return Local.Value\n"
+    src += "c def ext() -> int:\nc def export() -> int:\n    return 0\n"
+    src += "def single(): if True:\n    return 1\nelse:\n    return 0\n"
+    src += "def body(x: int) -> int:\n    return x +\n        4\n"
+    src += "@catch(handle)\ndef decorated():\n    return read()?\n"
+    # The original scanner can see past the '}' to the end of the line.
+    src += "def comment(x: int) -> str:\n    return f\"{x # inner}\"\n"
+    let a = parse_flat(clone src)
+    let p = request_all(&a)
+    let s = short_flat(src, 17, &p)
+    if a.err_count != 0 or p.count != 1 or s.skipped != 1 or len(s.ranges) != 11:
+        say(f"retained: errors {a.err_count}, permits {p.count}, hits {s.skipped}, ranges {len(s.ranges)}\n")
+        for i in 0..a.err_count:
+            say(f"  error {a.err_code[i]} on line {a.toks.line[a.err_tok[i]]}\n")
+        return False
+    return s.ast.is_word(s.ast.pa[s.ranges[8].fn], "body") and check_short(&a, &mut s)
+
+def split_angle_case() -> bool:
+    # Both casts parse and the final half is zero, but the second cast's
+    # interpretation depends on the first. No independent reuse proof.
+    let src = "def first(x: int) -> int:\n    return x as Box<int>> 1\ndef second(x: int) -> int:\n    return x as Box<int>> -1\n"
+    let a = parse_flat(clone src)
+    let p = request_all(&a)
+    let s = short_flat(src, 17, &p)
+    return a.err_count == 0 and a.half == 0 and p.count == 0 and check_short(&a, &mut s)
+
+def changed(src: str, p: &BodyPlan, expected: int, invalid: bool) -> bool:
+    let a = parse_flat(clone src)
+    let s = short_flat(src, 17, p)
+    if (a.err_count > 0) != invalid or s.skipped != expected:
+        say(f"changed: errors {a.err_count}, hits {s.skipped}, expected {expected}\n")
+        return False
+    if invalid and request_all(&a).count != 0:
+        return False
+    return check_short(&a, &mut s)
+
+def recovery_cases() -> bool:
+    let ok = "def show(c: int) -> str:\n    return f\"{c + 1}\"\n"
+    let tail = "def tail(x: int) -> int:\n    return x + 1\n"
+    let p = request_all(&parse_flat(ok + tail))
+    if p.count != 2 or not changed("\n# shifted\n" + ok + tail, &p, 2, False):
+        return False
+    if not changed(ok + "def tail(x: int) -> int:\n    return x + 2\n", &p, 1, False):
+        return False
+    if not changed(ok + "def tail(x: int) -> int:\n    return x x 1\n", &p, 0, True):
+        return False
+    if not changed(ok + "def tail(x: int) -> int:\n    return x $ 1\n", &p, 0, True):
+        return False
+    if not changed(ok + "def tail(x: int) -> int:\nreturn 1\n", &p, 0, True):
+        return False
+    if not changed(ok + "def tail(x: int) -> int\n    return x + 1\n", &p, 0, True):
+        return False
+    # Same-length change inside a single FStr token. Later errors in an
+    # appended token stream require restoring the first function's FStr too.
+    if not changed("def show(c: int) -> str:\n    return f\"{c + +}\"\n" + tail, &p, 0, True):
+        return False
+    if not changed(ok + "def tail():\n    return f\"{x + }\"\nlet = 1\n", &p, 0, True):
+        return False
+    let deep = ok + "def bad():\n    return "
+    for i in 0..220:
+        deep += "-"
+    return changed(deep + "1\n", &p, 0, True)
+
+def main() -> int:
+    if not guard_cases():
+        return 1
+    if not layout_cases():
+        return 2
+    if not retained_cases():
+        return 3
+    if not recovery_cases():
+        return 4
+    if not split_angle_case():
+        return 5
+    say("short AST: approvals, layout/reopen, retained declarations, diagnostics, split angles passed\n")
+    return 0
