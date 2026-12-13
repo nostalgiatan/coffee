@@ -1,0 +1,151 @@
+# An optional parse receipt. Positions are relative to the current top-level
+# definition, never pointers, AST ids or absolute token numbers from disk.
+from short_ast import *
+from module_parse import *
+from exe import *
+
+class SuiteCache:
+    data: Txt
+    omitted: Col
+    gaps: Col
+
+    def publish(mut self, dir: &Txt) -> void:
+        if self.data.n > 0:
+            seal_record(&mut self.data)
+            write_file(&cache_path(dir, &txt_of("suites"), ""), &self.data)
+
+    # No partial tree may reach semantic analysis. Every omission also
+    # needs an independent approval from the current ownership plan.
+    def approved(self, known: &buf<int>) -> bool:
+        for i in 0..self.omitted.n:
+            let f = self.omitted.b[i]
+            if f >= len(known) or known[f] != 1:
+                return False
+        return True
+
+def new_suite_cache() -> SuiteCache:
+    return SuiteCache(data=new_txt(), omitted=new_col(), gaps=new_col())
+
+# An old length can only guide allocation. Cap the hint at 16 MiB of
+# wide text and leave space for a small edit. Discovery still starts empty.
+def previous_suites(fl: &mut Flat, enabled: bool) -> Txt:
+    if not enabled or fl.modules.context.n != 32:
+        return new_txt()
+    let data = read_record(&cache_path(&fl.modules.dir, &txt_of("suites"), ""))
+    if data.n < 68 or not slice(&data, 0, 32).same(&fl.modules.context):
+        return new_txt()
+    let size = get_offset(&data, 64)
+    if size > 4096:
+        size += 4096
+        if size > 2097152:
+            size = 2097152
+        fl.out.b = new_buf(int, size)
+    return data
+
+# Avoid speculating about any function of an edited source file, even
+# if some of its bodies match. Lowering will need all of them.
+def suite_header(fl: &Flat) -> Txt:
+    let data = copy_txt(&fl.modules.context)
+    data.put_all(&cache_digest(&fl.units))
+    put_offset(&mut data, fl.out.n)
+    data.put_all(&fl.modules.sources)
+    return data
+
+# The current stream has already been rebound. Include the spelling and
+# relative layout as well as synthetic tokens. Keep interpolation streams,
+# nested definitions and calls subject to JSON specialization in the parser.
+def suite_hash(a: &Ast, start: int, after: int) -> Hash:
+    let h = new_hash()
+    let lo = int(a.toks.start[start])
+    for q in start..after:
+        let k = a.toks.kind[q]
+        if k == int(Tk.FStr) or k == int(Tk.KwClass) or k == int(Tk.KwEnum) or (k == int(Tk.KwDef) and q != start) or (k == int(Tk.Ident) and a.is_word(q, "parse")):
+            return Hash(a=0, b=0)
+        h.add(k)
+        h.add(int(a.toks.start[q]) - lo)
+        h.add(int(a.toks.end[q]) - lo)
+    for i in lo..int(a.toks.end[after - 1]):
+        h.add(a.bytes[i])
+    return h
+
+def clean_cursor(a: &Ast) -> bool:
+    return a.err_count == 0 and a.half == 0 and a.depth == 0 and a.with_as == -1
+
+# One row per eligible definition: ordinal, block length, number of
+# descendants, two digest words. Skips still leave a real Block boundary
+# for interface hashing and a full main token stream for dependency edges.
+def parse_suites(fl: &Flat, take tk: Tokens, cache: &mut SuiteCache, prev: &Txt, enabled: bool) -> Ast:
+    if not enabled or fl.modules.context.n != 32 or fl.nunit < 2 or fl.modules.sources.n != 32 * fl.nunit:
+        return parse_flattened(&fl.out, tk)
+    cache.data = suite_header(fl)
+    let p = cache.data.n
+    let same = new_buf(u8, fl.nunit)
+    if prev.n >= p and (prev.n - p) % 28 == 0 and slice(prev, 0, 64).same(&slice(&cache.data, 0, 64)):
+        for u in 0..fl.nunit:
+            let j = 68 + u * 32
+            if slice(prev, j, j + 32).same(&slice(&cache.data, j, j + 32)):
+                same[u] = 1
+    else:
+        p = prev.n
+    if tk.count == 0:
+        tk = lex_bytes(&fl.out.b, fl.out.n)
+    let eof = tk.count - 1
+    let a = new_ast(copy_bytes(&fl.out.b, fl.out.n), fl.out.n, tk)
+    # The prior gap count is only a capacity hint. A mismatch or an
+    # edited file can grow the table using the regular parser policy.
+    let saved = 0
+    let row = p
+    while row < prev.n:
+        saved += get_offset(prev, row + 8)
+        row += 28
+    a.reserve_nodes(saved)
+    a.demote_c()
+    a.root = a.add(int(Nk.Program), 0)
+    let last = -1
+    let index = 0
+    while a.pos < eof and not a.at(int(Tk.Eof)):
+        if not a.at(int(Tk.KwDef)) or a.peek_at(1) != int(Tk.Ident) or a.peek_at(2) != int(Tk.LParen) or not clean_cursor(&a):
+            last = a.parse_items(last, a.pos + 1)
+            continue
+        index += 1
+        while p < prev.n and get_offset(prev, p) < index:
+            p += 28
+        let start = a.pos
+        let f = a.parse_fn_head(0, -1, False)
+        let block = a.pos
+        let u = fl.unit_of_line(a.toks.line[start])
+        let after = -1
+        if clean_cursor(&a):
+            after = suite_end(&a.toks, block, eof)
+        let nodes = 0
+        let h = Hash(a=0, b=0)
+        if after - start > 60:
+            h = suite_hash(&a, start, after)
+            if same[u] == 1 and p < prev.n and get_offset(prev, p) == index and get_offset(prev, p + 4) == after - block and rd64(prev, p + 12) == h.a and rd64(prev, p + 20) == h.b:
+                nodes = get_offset(prev, p + 8)
+        if nodes > 0 and (h.a != 0 or h.b != 0):
+            let b = a.add(int(Nk.Block), block)
+            a.pos = after
+            a.pc[f] = a.fin(b)
+            cache.omitted.push(f)
+            cache.gaps.push(b)
+            cache.gaps.push(nodes)
+        else:
+            a.pc[f] = a.parse_block()
+            nodes = a.count - a.pc[f] - 1
+        if (h.a != 0 or h.b != 0) and clean_cursor(&a) and a.pos == after:
+            put_offset(&mut cache.data, index)
+            put_offset(&mut cache.data, after - block)
+            put_offset(&mut cache.data, nodes)
+            put64(&mut cache.data, h.a)
+            put64(&mut cache.data, h.b)
+        a.fin(f)
+        a.link_item(last, f)
+        last = f
+    a.fin(a.root)
+    a.scan_bytes = new_buf(int, 0)
+    if cache.gaps.n > 0:
+        a.gaps = new_buf(int, cache.gaps.n)
+        for i in 0..cache.gaps.n:
+            a.gaps[i] = cache.gaps.b[i]
+    return a

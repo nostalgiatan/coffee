@@ -1,0 +1,139 @@
+# Run with the integrated coffee2 first in PATH. Each comparison forces a
+# full static link of the same objects, without changing any CLI argument.
+from cstr import *
+from files import *
+from flat import *
+from col import *
+from libc import system of c
+
+def fixture(source: &str) -> void:
+    write_file(&txt_of("entry.cf"), &txt_of(source))
+
+def build(label: &str, options: &str, mode: &str, result: int) -> int:
+    let rc = system(f"coffee2 entry.cf -j 1 --time --static --incremental obj -o app {options} > build.log 2>&1")
+    let log = read_file(&txt_of("build.log"))
+    let actual = "full"
+    if find_in(&log, 0, log.n, "replayed static link") >= 0:
+        actual = "one"
+    elif find_in(&log, 0, log.n, "reused static output") >= 0:
+        actual = "zero"
+    elif find_in(&log, 0, log.n, "manifest hit") >= 0:
+        actual = "manifest"
+    if rc == 0 and txt_of(&actual).is(mode) and system("./app") == result * 256:
+        return 0
+    say(f"FAIL {label}: expected {mode} / {result}, got {actual}\n{txt_str(&log)}")
+    return 1
+
+def compare_full(result: int) -> int:
+    let prev = read_file(&txt_of("app"))
+    remove_file(&txt_of("obj/build.manifest"))
+    remove_file(&txt_of("obj/build.relink"))
+    if build("forced full", "", "full", result) != 0 or not prev.same(&read_file(&txt_of("app"))):
+        say("FAIL: full link differs\n")
+        return 1
+    return 0
+
+# A cache record written after output validation must never replace it.
+def collision(output: &str) -> int:
+    let rc = system(f"coffee2 entry.cf --static --incremental colliding -o {output} -j 1")
+    if rc == 0 and system(f"./{output}") == 7 * 256:
+        return 0
+    say(f"FAIL: cache overwrote {output}\n")
+    return 1
+
+def collisions() -> int:
+    fixture("def main() -> int: return 7\n")
+    if system("rm -rf colliding && mkdir colliding") != 0:
+        return 1
+    let m = collision("./colliding/build.relink")
+    m += collision("colliding/build.manifest")
+    if system("ln colliding/build.relink colliding/other && ln -s build.manifest colliding/sym") != 0:
+        return 1
+    m += collision("colliding/other")
+    m += collision("colliding/sym")
+    return m
+
+def main() -> int:
+    let two = "def main() -> int:\n    return 2\n"
+    let three = "def main() -> int:\n    return 3\n"
+    let plan = txt_of("obj/build.relink")
+    let app = txt_of("app")
+    remove_file(&app)
+    fixture(two)
+    let m = build("cold", "", "full", 2)
+    fixture(&(two + "# same object\n"))
+    m += build("comment", "", "zero", 2)
+    m += build("refreshed manifest", "", "manifest", 2)
+    remove_file(&txt_of("obj/minrt.o"))
+    m += build("rebuilt identical runtime", "", "zero", 2)
+    let name = txt_of("entry_")
+    name.put_all(&slice(&cache_digest(&txt_of("entry.cf")), 0, 8))
+    remove_file(&cache_path(&txt_of("obj"), &name, ".o"))
+    fixture(three)
+    m += build("no previous object", "", "one", 3)
+    m += build("replay published", "", "manifest", 3)
+    m += compare_full(3)
+    fixture(two)
+    m += build("revert", "", "one", 2)
+    m += compare_full(2)
+    let bad = read_file(&app)
+    if bad.n < 64:
+        return 1
+    bad.b[24] = bad.b[24] ^ 1
+    write_file(&app, &bad)
+    m += build("changed output", "", "full", 2)
+    remove_file(&app)
+    fixture(three)
+    m += build("missing output", "", "full", 3)
+    write_file(&plan, &txt_of("torn"))
+    fixture(two)
+    m += build("torn record", "", "full", 2)
+    # Reseal a bad function position. Two input digests, then the
+    # 12-byte layout header of entry.o and its first live function.
+    let record = read_record(&plan)
+    if record.n < 144:
+        return 1
+    wr32(&mut record, 140, 1)
+    seal_record(&mut record)
+    write_file(&plan, &record)
+    fixture(three)
+    m += build("invalid layout", "", "full", 3)
+    fixture(two)
+    m += build("recovered", "", "one", 2)
+    let torn = read_file(&plan)
+    if torn.n < 64:
+        return 1
+    torn.b[63] = torn.b[63] ^ 1
+    write_file(&plan, &torn)
+    fixture(&(two + "# validate even with no object change\n"))
+    m += build("bad checksum", "", "full", 2)
+    fixture(two)
+    m += build("debug", "-g", "full", 2)
+    fixture(three)
+    m += build("debug edit", "-g", "full", 3)
+    # Same-sized pool edits and changes of target symbol must miss.
+    let head = "def alpha() -> int:\n    return 4\ndef bravo() -> int:\n    return 5\ndef main() -> int:\n"
+    fixture(&(head + "    return alpha()\n"))
+    m += build("call", "-O0", "full", 4)
+    fixture(&(head + "    return bravo()\n"))
+    m += build("new edge", "-O0", "full", 5)
+    fixture("def main() -> int:\n    let s = \"a\"\n    return int(s[0])\n")
+    m += build("pool", "-O0", "full", 97)
+    fixture("def main() -> int:\n    let s = \"b\"\n    return int(s[0])\n")
+    m += build("pool bytes", "-O0", "full", 98)
+    let lib = txt_of("lib.cf")
+    write_file(&lib, &txt_of("def value() -> int:\n    return 6\n"))
+    fixture("from lib import value\ndef main() -> int:\n    return value() + 2\n")
+    m += build("added input", "-O0", "full", 8)
+    write_file(&lib, &txt_of("def value() -> int:\n    return 7\n"))
+    fixture("from lib import value\ndef main() -> int:\n    return value() + 3\n")
+    m += build("two objects", "-O0", "full", 10)
+    write_file(&txt_of("other.cf"), &txt_of("def extra() -> int:\n    return 4\n"))
+    let body = "def main() -> int:\n    return value() + extra()\n"
+    fixture(&("from lib import value\nfrom other import extra\n" + body))
+    m += build("second import", "-O0", "full", 11)
+    fixture(&("from other import extra\nfrom lib import value\n" + body))
+    m += build("reordered objects", "-O0", "full", 11)
+    m += collisions()
+    say(f"relink failures: {m}\n")
+    return m

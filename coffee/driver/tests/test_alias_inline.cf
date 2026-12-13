@@ -1,0 +1,48 @@
+# Run under tea with the tested coffee2 first on PATH.
+from cstr import *
+from files import *
+from flat import *
+from libc import system of c
+
+def inline_case(src: &str, expected: &str, label: &str) -> int:
+    let imports = "from box import get as m, other as n\n"
+    let actual = renamed_aliases(&txt_of(&f"{imports}{src}"))
+    if actual.is(&f"{imports}{expected}"):
+        return 0
+    say(f"MISS {label}\n{txt_str(&actual)}\n")
+    return 1
+
+def build_inline(value: int, stats: &str) -> int:
+    write_file(&txt_of("shared.cf"), &txt_of(&f"def m() -> int: return {value}\n"))
+    let rc = system("coffee2 entry.cf -j 1 --verify --time --incremental obj -o app > build.log 2>&1")
+    let log = read_file(&txt_of("build.log"))
+    if rc == 0 and find_in(&log, 0, log.n, stats) >= 0 and system("./app") == 7 * 256:
+        return 0
+    say(f"MISS expected 7 with shared.m returning {value}, {stats}\n{txt_str(&log)}")
+    return 1
+
+def wrong_function() -> int:
+    write_file(&txt_of("box.cf"), &txt_of("from shared import *\ndef get() -> int: return 7\n"))
+    let src = "from box import get as m\ndef main() -> int:\n    for m in 0..1: let t = m\n    if True:\n        return m()\n    return 0\n"
+    write_file(&txt_of("entry.cf"), &txt_of(&src))
+    remove_file(&txt_of("obj/build.manifest"))
+    remove_file(&txt_of("obj/bindings"))
+    let misses = build_inline(42, "bindings: 3 scanned, 0 reused")
+    misses += build_inline(43, "bindings: 1 scanned, 2 reused, 2 rewrites reused")
+    let fl = new_flat()
+    fl.flatten(&txt_of(&src), &txt_of("."), &txt_of("entry.cf"))
+    if fl.errs == 0 and find_in(&fl.out, 0, fl.out.n, "for m in 0..1: let t = m\n") >= 0 and find_in(&fl.out, 0, fl.out.n, "return __cfm1_get()") >= 0:
+        return misses
+    say(f"MISS wrong function after inline loop\n{txt_str(&fl.out)}\n")
+    return misses + 1
+
+def main() -> int:
+    let misses = wrong_function()
+    misses += inline_case("def f():\n    try: raise Error(1)\n    except Error as m: let t = m.code\n    if True:\n        return m()\n", "def f():\n    try: raise Error(1)\n    except Error as m: let t = m.code\n    if True:\n        return get()\n", "inline exception handler")
+    misses += inline_case("def f():\n    for m in 0..m(): if True:\n        let t = m\n    return m()\n", "def f():\n    for m in 0..get(): if True:\n        let t = m\n    return get()\n", "indented child of inline loop")
+    misses += inline_case("def f():\n    for m in 0..m(): let t = (\n        m + n())\n    return m()\n", "def f():\n    for m in 0..get(): let t = (\n        m + other())\n    return get()\n", "logical line")
+    misses += inline_case("def f(m: int, x: n) -> int: return m\ndef g(): return m()\n", "def f(m: int, x: other) -> int: return m\ndef g(): return get()\n", "parameter and type colons")
+    misses += inline_case("def f(m: int):\n    for n in 0..n(): let s = f\"{m}:{n}:{n}\"\n    return m + n()\n", "def f(m: int):\n    for n in 0..other(): let s = f\"{m}:{n}:{n}\"\n    return m + other()\n", "outer parameter and interpolations")
+    misses += inline_case("def f():\n    for m in 0..m(): for n in 0..n(): let t = m + n\n    return m() + n()\n", "def f():\n    for m in 0..get(): for n in 0..other(): let t = m + n\n    return get() + other()\n", "nested inline loops")
+    misses += inline_case("def f():\n    for m in 0..m():\n        for n in 0..n(): let t = m + n\n        let x = m + n()\n    return m()\n", "def f():\n    for m in 0..get():\n        for n in 0..other(): let t = m + n\n        let x = m + other()\n    return get()\n", "indented outer loop")
+    return misses

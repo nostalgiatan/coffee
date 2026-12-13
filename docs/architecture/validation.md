@@ -4,6 +4,31 @@
 
 **先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
 
+## 增量前端与静态链接回放（2026-12-13）
+
+`6754181` 的 x86-64 种子可直接编译本轮源码，结果与最终自举第一代、第二代逐字节相同。两份压缩种子解压后分别与构建产物一致。AArch64、RV64 交叉构建的编译器在 QEMU 用户态再次编译自身，产物分别与各自输入一致。
+
+| 目标 | 字节 | SHA-256 |
+|---|---:|---|
+| x86-64 | 1,517,872 | `97624085ac5c9904d4ec444bcf363cf2171ec1fcd347613f25624248fb626da2` |
+| AArch64 | 1,668,576 | `8ecbad1704c95dde99d290eb192c4936b495f5fd0eff46d3c4245cae7a68fa9a` |
+| RV64 | 1,760,016 | `5193e62f5d9ded092a2f38ac1db717a011eeef50db325b439af92eb2033c69e0` |
+
+用同一套自举工具在各包运行 `tea test --compiler "$W/coffee2" -j 2`，逐项核对状态文件。**14 个包、269 个测试文件全部通过**。lexer 9、parser 13、sema 7、types 9、own 9、ir 64、rt 5、ld 12、jit 11、prof 3、driver 37、tea 10、compat 63、std 17。driver、ir、compat 运行环境允许 GDB、内存泄漏检查和跟踪子进程。
+
+| 验收项 | 结果 |
+|---|---|
+| [数据流与编辑序列](dataflow.md#编辑序列回归) | 17 步编辑、22 对热冷构建。另有[声明索引](../../coffee/driver/tests/test_binding_reuse.cf)、[语法记录](../../coffee/driver/tests/test_incremental_suites.cf)、[记号归组](../../coffee/driver/tests/test_incremental_keys.cf)、[文件读写](../../coffee/driver/tests/test_file_io.cf)和[字节摘要](../../coffee/driver/tests/test_cache_bytes.cf)回归。 |
+| [单行遮蔽](../../coffee/driver/tests/test_alias_inline.cf) | 修复前单行循环后的别名误调同名函数，返回 43。修复后普通展开和增量结果均选中预期函数。只改被遮蔽的函数后仍返回 7，重用两份别名改写。覆盖单行函数参数、异常绑定、嵌套循环和插值。 |
+| [输出保护](../../coffee/driver/tests/test_incremental_relink.cf) | 输出与 `build.manifest`、`build.relink` 重名或通过路径别名、软硬链接指向同一文件时，原候选四例均覆盖程序。修复后四例都能执行并返回 7。 |
+| 静态 ELF | x86-64、AArch64、RV64 各三轮。非入口代码立即数编辑 9 次均回放，等长只读数据编辑 9 次均完整链接。18 对产物与强制重链接结果逐字节相同，含首次构建共执行 45 次，退出码均符合预期。 |
+| 并行与整编 | 当前源码分别使用空缓存和 `-j 1`、`-j 2` 编译 124 个单元，可执行文件与用法输出相同，均返回 2。固定输入的三对测试中，整程序、原始增量、编辑后增量产物分别与同模式基准字节相同。见[性能实测](../explanation/performance.md)。 |
+| 差分和语料 | [差分](../../coffee/driver/tools/differential.cf)种子 20261213，32 例、两档优化、64 次原生执行、8 组诊断通过。语料通过 112 个编译器与测试入口、17 个标准库入口，C 声明核对 173 个函数、1 个类型。 |
+| [跨目标](../../coffee/driver/tools/cross-gates.sh) | AArch64、RV64、RVA22、RVA23 静态及 AArch64、RV64 沙盒各 191 例，共 1,146 例。三个实验目标共 60 次直接执行、54 次拒绝，15 份 ELF 对象结构通过检查。LLD 独立链接后 QEMU 运行 12 次均返回 60，另有 6 次缺符号、45 次驱动拒绝。无跳过。 |
+| [Windows](../reference/windows-backend.md) | Wine 10.0、MinGW-w64 GCC 13-win32，两档优化的 PE 专项及 191 个兼容程序通过。 |
+
+候选版另外修改了编译器自身的非入口文件。私有正文只重编 1 个对象，常用接口重编 26 个，两次均与同参数空缓存逐字节一致。接口改动触发完整重解析时发现 `suites` 沿用旧记录，最终版补上了重新发布及回归检查。该候选实验与上表最终版分开计。未验证远端 CI、Windows 或交叉目标真机、并发写同一缓存。
+
 ## 词法、可重定位对象和工具集成（2026-12-13）
 
 用 `912f379` 的种子构建。Linux x86-64 的第一代与第二代逐字节一致。下表按解压后的静态程序统计。AArch64 和 RV64 交叉产物分别在 QEMU 用户态编译同一份源码，与各自输入逐字节一致。AArch64 还与仓库种子一致，RV64 不提交种子。
@@ -145,12 +170,12 @@ sha256sum "$C"
 
 **基线 `dc27ead`。** 按源文件生成对象，`key_current` 检查键和对象非空。[Tea 回归](../../coffee/tea/tests/test_incremental.cf)覆盖注释、小函数、签名和传递依赖。即使报告 `0 compiled`，也仍须展开、解析、算键和链接。
 
-**集成版。** 按[增量缓存说明](../../coffee/driver/INCREMENTAL.md)区分四种复用，单看 `0 compiled` 无法判断是否跳过链接。
+**集成版。** 按[增量缓存说明](../../coffee/driver/INCREMENTAL.md)区分各层复用，单看 `0 compiled` 无法判断是否跳过链接。
 
 - 内置静态链接成功后可发布 `build.manifest`，用于复用**最终产物**。[清单检查](../../coffee/driver/src/incr_hit.cf)核对编译器、工作目录、命令行、源文件内容、搜索时未命中的路径、缓存记录与输出。命中时报告 `(manifest hit)`，开启 `--time` 还会显示 `cache hit`。此时跳过依赖展开、解析、对象键计算和链接。
-- 清单未命中时可复用各文件的**导入索引** `.imports`，仍重新搜索和绑定，解析展开文本并检查语义。`--time` 的 `modules: P parsed, R reused` 分别统计导入索引的重建尝试和复用。
+- 清单未命中时可复用各文件的**导入索引** `.imports`，继续搜索路径并检查语义。`bindings` 在图形状和声明稳定时复用位置与替换，`suites` 可以跳过已获语义批准的长函数正文。`--time` 的 `modules: P parsed, R reused` 分别统计导入索引的重建尝试和复用。
 - **返回借用来源**由 `ownership` 保存，`--time` 单列函数检查、恢复和参与来源求解的数量。改变返回的形参时，要求热构建和空缓存均检出调用方的错误。
-- [incr.cf](../../coffee/driver/src/incr.cf) 在复用**对象**前校验对象键、对象内容摘要和运行时标志，按需重编并重新链接。动态链接和外部库仍走正常链接流程。回归见 [test_incremental_cache.cf](../../coffee/driver/tests/test_incremental_cache.cf) 和 [test_incremental_semantics.cf](../../coffee/driver/tests/test_incremental_semantics.cf)。
+- [incr.cf](../../coffee/driver/src/incr.cf) 在复用**对象**前校验对象键、对象内容摘要和运行时标志，按需重编。静态链接时，`build.relink` 能验证对象不变或单对象等布局更新。对照时移走清单和重链接记录，逐字节比较强制完整链接的产物。动态链接和外部库仍走正常链接流程。回归见 [test_incremental_cache.cf](../../coffee/driver/tests/test_incremental_cache.cf) 和 [test_incremental_semantics.cf](../../coffee/driver/tests/test_incremental_semantics.cf)。
 
 `tea test -j 2` 限制并发运行的测试数。集成版 `tea build` 已转发 `-j`，基线未转发。严格单进程测量直接调用 `coffee2 -j 1`。
 
@@ -213,7 +238,7 @@ grep -F 'seed is current' "$D/seed.log"
 
 ## 短 AST 试验
 
-按[三种方案](short-ast.md)先比 A 整树复用与 B 函数短树，再比 B 与 C 直接生成 SSA。三者均为实验方案。对 `affine`（退出 42）、配置程序和自举分别记录函数总数、适用数、成功数、回退原因、重复读取字节、峰值存活节点、墙钟和 RSS。B 先追踪释放后回读，泛型、内联、诊断等依赖未解决时保留定义。C 对未支持结构回退且不残留写入，真实错误仍拒绝。用 [verify.cf](../../coffee/ir/src/verify.cf) 和运行结果对照，允许块号变化。语义差异立即停止，真实负载收益落在波动内则保留较简单方案。
+按[三种方案](short-ast.md)先比 A 整树复用与 B 函数短树，再比 B 与 C 直接生成 SSA。B 的正文省略已有增量实现，逐函数释放与重开仍在实验，C 已暂停。对 `affine`（退出 42）、配置程序和自举分别记录函数总数、适用数、成功数、回退原因、重复读取字节、峰值存活节点、墙钟和 RSS。B 先追踪释放后回读，泛型、内联、诊断等依赖未解决时保留定义。C 对未支持结构回退且不残留写入，真实错误仍拒绝。用 [verify.cf](../../coffee/ir/src/verify.cf) 和运行结果对照，允许块号变化。语义差异立即停止，真实负载收益落在波动内则保留较简单方案。
 
 ## 结果记录模板
 

@@ -1,0 +1,78 @@
+# Run with the driver under test first on PATH.
+from cstr import *
+from files import *
+from flat import *
+from libc import system, chdir of c
+
+def key_source(path: &str, src: str) -> void:
+    write_file(&txt_of(path), &txt_of(&src))
+
+# Independent slow path. Resolve every token's line separately, including
+# those after EOF. Check the body digests used by ownership and object keys.
+def check_bodies() -> int:
+    let fl = new_flat()
+    let entry = txt_of("entry.cf")
+    fl.flatten(&read_file(&entry), &txt_of("."), &entry)
+    let a = parse_flat(txt_str(&fl.out))
+    let data = read_record(&txt_of("obj/ownership"))
+    if fl.errs != 0 or a.err_count != 0 or fl.nunit != 4 or data.n < 32 + 33 * fl.nunit:
+        return 1
+    for u in 0..fl.nunit:
+        let h = new_hash()
+        for q in 0..a.toks.count:
+            let line = a.toks.line[q]
+            if line > fl.lines or fl.unit_of_line(line) != u:
+                continue
+            let k = a.toks.kind[q]
+            h.add(k)
+            let prev = a.toks.kind_at(q - 1)
+            let call = k == int(Tk.LParen) and (prev == int(Tk.Gt) or prev == int(Tk.Shr))
+            if (k == int(Tk.Lt) or k == int(Tk.Question) or call) and a.toks.tight_before(q):
+                h.add(258)
+            for i in a.toks.start[q]..a.toks.end[q]:
+                h.add(a.byte_at(i))
+            h.add(257)
+        let at = 32 + 33 * u
+        if not slice(&data, at, at + 32).same(&h.hex()) or data.b[at + 32] != 10:
+            say(f"wrong body digest for {txt_str(&fl.unit_name(u))}\n")
+            return 1
+    return 0
+
+def check_keys(label: str, compiled: int, value: int) -> int:
+    let rc = system("coffee2 entry.cf -j 1 --time --incremental obj -o app > keys.log 2>&1")
+    let log = read_file(&txt_of("keys.log"))
+    let counts = f"incremental: {compiled} compiled, {5 - compiled} reused"
+    if compiled < 0:
+        # tea can reuse this fixture directory across runs.
+        counts = "incremental: "
+    if rc == 0 and find_in(&log, 0, log.n, &counts) >= 0 and find_in(&log, 0, log.n, "manifest hit") < 0:
+        if system("./app") == value * 256 and check_bodies() == 0:
+            return 0
+    say(f"MISS {label}\n{txt_str(&log)}")
+    return 1
+
+def main() -> int:
+    if system("mkdir -p key-cases") != 0 or chdir("key-cases") != 0:
+        return 1
+    remove_file(&txt_of("obj/build.manifest"))
+    # The entry and the bridge both resume after imports. Their interpolation
+    # streams are appended in parse order, outside the original source runs.
+    key_source("entry.cf", "def first() -> int: return len(f\"{f\"{7}\"}\")\nfrom bridge import show\ndef main() -> int: return first() + show()\n")
+    let bridge = "def before() -> int: return 1\nfrom left import value as one\nfrom right import value as two\ndef show() -> int: return before() + len(f\"{one()}\") + len(f\"{two()}\")\n"
+    key_source("bridge.cf", bridge)
+    let left = "def value() -> int: return amount<int>(1)\ndef amount<T>(x: T) -> int: return aZ()\ndef aZ() -> int: return "
+    let tail = "\ndef b9() -> int: return 0\n"
+    key_source("left.cf", left + "9" + tail)
+    key_source("right.cf", "def value() -> int: return 8\n")
+    let m = check_keys("initial", -1, 4)
+    key_source("left.cf", left + "11" + tail)
+    m += check_keys("generic through inline and interpolation", 3, 5)
+    # aZ and b9 collide under h * 33 + byte. Only aZ is reachable.
+    key_source("left.cf", left + "11\ndef b9() -> int: return 1\n")
+    m += check_keys("unrelated hash collision", 1, 5)
+    key_source("right.cf", "def value() -> int: return 222\n")
+    m += check_keys("other same-named declaration", 3, 7)
+    key_source("bridge.cf", "# line moved\n\n" + bridge)
+    m += check_keys("non-debug comment", 0, 7)
+    say(f"incremental key failures: {m}\n")
+    return m

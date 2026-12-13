@@ -98,12 +98,15 @@ when LLD or an emulator is missing. See the [acceptance notes](../../docs/archit
 ## Reusing the parsed program
 
 [Incremental builds](INCREMENTAL.md) validate the static build manifest before
-expansion. On a miss the driver can reuse import indexes and validated
-return-borrow summaries. Changes to a reference source recheck transitive
-callers even if their machine code is current. See the
-[incremental ownership tests](tests/test_incremental_origins.cf).
+expansion. On a miss the driver can reuse import indexes, declaration positions,
+alias rewrites and validated return-borrow summaries. It may omit unchanged
+[function bodies](src/incr_parse.cf) during parsing. If any omitted body
+is needed, it retries with a full tree. Changes to a reference source
+recheck transitive callers even if their machine code is current. See the
+[ownership tests](tests/test_incremental_origins.cf). Static builds can
+also [reuse a verified ELF layout](../ld/src/relink.cf).
 
-The driver parses the resolved program once. The module resolver returns its
+The driver usually parses the resolved program once. The module resolver returns its
 tokens when their offsets still match the text. The driver renames colliding
 local classes and specializes [JSON calls](JSON_DECODE.md) on that tree.
 Only `--emit-flat` renders those edits back into text.

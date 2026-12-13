@@ -256,14 +256,18 @@ def usage() -> int:
     return 2
 
 def main() -> int:
-    let result = compile_request(True)
+    let result = compile_request(True, True)
+    if result == -3:
+        # An omitted body is needed after all. Restore the full parse
+        # while retaining the normal per-function ownership checks.
+        result = compile_request(True, False)
     if result == -2:
         # A restored borrow mask disagreed with the freshly typed signature.
         # Start on a new tree, since checking rewrites expressions in place.
-        return compile_request(False)
+        return compile_request(False, False)
     return result
 
-def compile_request(allow_reuse: bool) -> int:
+def compile_request(allow_reuse: bool, short: bool) -> int:
     let fl = new_flat()
     let cli = parse_cli(&mut fl)
     if cli.bad > 0 or cli.input.n == 0:
@@ -294,6 +298,7 @@ def compile_request(allow_reuse: bool) -> int:
     # Static inputs always relink, even when all Coffee units are reused.
     if fl.static_inputs.n == 0 and incremental_hit(&mut fl, &cli):
         return 0
+    let prior = previous_suites(&mut fl, short and not cli.debug)
     let dir = cli.input_dir()
     let scope = new_module_scope()
     let tokens = fl.flatten_with_scope(&src, &dir, &cli.input, &mut scope)
@@ -304,7 +309,8 @@ def compile_request(allow_reuse: bool) -> int:
         return read_file(path)
     if not cli.flat_only:
         set_diag_files(src, diag_reader)
-    let tree = parse_flattened(&fl.out, tokens)
+    let suites = new_suite_cache()
+    let tree = parse_suites(&fl, tokens, &mut suites, &prior, not cli.debug)
     specialize_calls(&mut tree, &mut fl, &mut scope, cli.flat_only)
     if fl.errs > 0:
         return 1
@@ -379,7 +385,7 @@ def compile_request(allow_reuse: bool) -> int:
         if jobs > 16:
             jobs = 16
         hoist_classes(&mut tree)
-        return build_incremental(&fl, tree, &cli.cache, &target, opt, jobs, cli.static_link, cli.auto_static, cli.debug, allow_reuse)
+        return build_incremental(&fl, tree, &cli.cache, &target, opt, jobs, cli.static_link, cli.auto_static, cli.debug, allow_reuse, &mut suites)
     let obj = build_ast(tree, opt, fl.cfc_str())
     phase("object")
     set_diag_source(False)

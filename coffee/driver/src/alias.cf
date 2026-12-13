@@ -65,17 +65,29 @@ def module_tokens(src: &Txt, tk: &Tokens) -> Tokens:
 class ModuleLocals:
     depth: int
     params: bool
+    # 0 outside a header, -1 before def's '(', otherwise 1 + paren depth.
+    header: int
+    inline_depth: int
     hidden: buf<int>
     pending: int
 
     def step(mut self, tk: &Tokens, q: int) -> void:
         let k = tk.kind[q]
-        if k == int(Tk.KwDef):
-            self.params = True
-        elif k == int(Tk.Newline) and tk.start[q] < tk.end[q]:
-            if self.params and tk.kind_at(q + 1) != int(Tk.Indent):
-                # A prototype or one-line body has no following Dedent.
-                self.leave()
+        if k == int(Tk.Newline) and tk.start[q] < tk.end[q]:
+            # Interpolations have synthetic, zero-width newlines. Only a
+            # logical line end closes the inline suites.
+            if self.inline_depth > 0:
+                self.depth -= self.inline_depth
+                self.inline_depth = 0
+                self.pending = -1
+                if tk.kind_at(q + 1) == int(Tk.Indent):
+                    # An inline statement can itself own an indented block.
+                    self.leave(self.depth + 1)
+                else:
+                    self.leave(0)
+            elif self.params and tk.kind_at(q + 1) != int(Tk.Indent):
+                self.leave(0)
+            self.header = 0
             self.params = False
             if self.pending >= 0:
                 self.hidden[self.pending] = self.depth
@@ -84,12 +96,31 @@ class ModuleLocals:
             self.depth = self.depth + 1
         elif k == int(Tk.Dedent):
             self.depth = self.depth - 1
-            self.leave()
+            self.leave(0)
+        elif self.header == 0:
+            if k == int(Tk.KwFor):
+                self.header = 1
+            elif k == int(Tk.KwDef):
+                self.params = True
+                # Wait for the parameter list, past any generic bounds.
+                self.header = -1
+        elif k == int(Tk.LParen):
+            if self.header == -1:
+                self.header = 1
+            self.header += 1
+        elif k == int(Tk.RParen) and self.header > 1:
+            self.header -= 1
+        elif k == int(Tk.Colon) and self.header == 1:
+            self.header = 0
+            if tk.kind_at(q + 1) != int(Tk.Newline):
+                self.params = False
+                self.depth += 1
+                self.inline_depth += 1
 
-    def leave(mut self) -> void:
+    def leave(mut self, replacement: int) -> void:
         for i in 0..len(self.hidden):
             if self.hidden[i] > self.depth:
-                self.hidden[i] = 0
+                self.hidden[i] = replacement
 
     def skip(mut self, tk: &Tokens, q: int, id: int) -> bool:
         let prev = tk.kind_at(q - 1)
@@ -102,6 +133,8 @@ class ModuleLocals:
         let param = prev == int(Tk.LParen) or prev == int(Tk.Comma) or prev == int(Tk.KwMut) or prev == int(Tk.KwTake)
         let rescue = prev == int(Tk.KwAs) and tk.kind_at(q + 1) == int(Tk.Colon) and tk.kind_at(q - 2) == int(Tk.Ident) and tk.kind_at(q - 3) == int(Tk.Ident)
         if prev == int(Tk.KwFor) or rescue or (self.params and param and tk.kind_at(q + 1) == int(Tk.Colon)):
+            if rescue:
+                self.header = 1
             if self.hidden[id] == 0:
                 self.hidden[id] = self.depth + 1
             return True
@@ -115,7 +148,7 @@ class ModuleLocals:
         return prev == int(Tk.Comma) or prev == int(Tk.Indent) or prev == int(Tk.Newline) or prev == int(Tk.Dedent)
 
 def module_locals(count: int) -> ModuleLocals:
-    return ModuleLocals(depth=0, params=False, hidden=new_buf(int, count), pending=-1)
+    return ModuleLocals(depth=0, params=False, header=0, inline_depth=0, hidden=new_buf(int, count), pending=-1)
 
 def module_member(tk: &Tokens, q: int) -> bool:
     return tk.kind_at(q - 1) == int(Tk.Dot)

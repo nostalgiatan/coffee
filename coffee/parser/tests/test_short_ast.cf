@@ -139,6 +139,24 @@ def recovery_cases() -> bool:
         deep += "-"
     return changed(deep + "1\n", &p, 0, True)
 
+# The full parse reserves from the main stream. A deferred body starts
+# small and must produce the same rows even after growing inside an FStr.
+def growth_cases() -> bool:
+    let src = "def show(c: int) -> str:\n"
+    for i in 0..48:
+        src += "    c += 1\n"
+    src += "    return f\""
+    for i in 0..80:
+        src += "{read<List<int>>(c) >> 1:04x}"
+    src += "\"\ndef keep():\n    class Inner:\n        value: int\n    return Inner(value=1)\n"
+    let a = parse_flat(clone src)
+    let p = request_all(&a)
+    let s = short_flat(clone src, 17, &p)
+    if a.err_count != 0 or s.skipped != 1 or a.count <= a.end[a.root] or not check_short(&a, &mut s):
+        return False
+    # A later error forces replay over a partially populated table.
+    return changed(src + "let bad = f\"{c + }\"\n", &p, 0, True)
+
 def main() -> int:
     if not guard_cases():
         return 1
@@ -150,5 +168,7 @@ def main() -> int:
         return 4
     if not split_angle_case():
         return 5
-    say("short AST: approvals, layout/reopen, retained declarations, diagnostics, split angles passed\n")
+    if not growth_cases():
+        return 6
+    say("short AST: approvals, layout/reopen, retained declarations, diagnostics, split angles, growth passed\n")
     return 0

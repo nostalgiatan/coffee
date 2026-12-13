@@ -1,0 +1,74 @@
+# Compare packed reads and Txt hashing with the original byte recurrence.
+from cstr import *
+from files import *
+from flat import *
+
+def reference_digest(data: &Txt) -> Txt:
+    let a = 1469598103934665603
+    let b = 7046029254386353131
+    for i in 0..data.n + 1:
+        let c = 256
+        if i < data.n:
+            c = data.b[i]
+        a = wrapping_mul(a ^ c, 1099511628211)
+        b = wrapping_mul(b ^ (c + 977), 6364136223846793005)
+    let h = Hash(a=a, b=b)
+    return h.hex()
+
+def digest_sizes() -> int:
+    let path = txt_of("cached bytes")
+    let data = new_txt()
+    for i in 0..65537:
+        data.put_byte((i * 37 + i // 256) & 255)
+    for k in 0..4:
+        let first = 0
+        if k > 0:
+            first = (8192 << k) - 1
+        for n in first..first + 3:
+            data.n = n
+            if not write_complete(&path, &data):
+                return 1
+            let expected = reference_digest(&data)
+            if not cache_digest(&data).same(&expected) or not file_digest(&path).same(&expected):
+                say(f"wrong digest at {data.n} bytes\n")
+                return 1
+    remove_file(&path)
+    # Neither an open failure nor a read failure may hash as an empty file.
+    if digest_filename("cached bytes").n != 0 or digest_filename(".").n != 0:
+        return 1
+    return 0
+
+def path_bytes() -> int:
+    # Keep NUL from silently truncating a filename. Check nonzero slice
+    # offsets, tab, newline, DEL and high bytes against normal driver I/O.
+    let path = txt_of("!a_b")
+    for c in 0..256:
+        path.b[2] = c
+        let want = c
+        if (c < 32 and c != 9 and c != 10) or c > 126:
+            want = 63
+        let now = span_str(&path, 1, path.n)
+        if len(now) != 3 or now[0] != 'a' or now[1] != want or now[2] != 'b':
+            say(f"wrong path byte {c}\n")
+            return 1
+    let plain = txt_of("prefix")
+    let odd = copy_txt(&plain)
+    odd.put_byte(0)
+    odd.put_byte(1)
+    odd.put_byte(9)
+    odd.put_byte(127)
+    odd.put_byte(255)
+    let expected = txt_of("odd")
+    if not write_complete(&plain, &txt_of("plain")) or not write_complete(&odd, &expected):
+        return 1
+    let ok = file_digest(&odd).same(&reference_digest(&expected))
+    remove_file(&odd)
+    remove_file(&plain)
+    if not ok:
+        return 1
+    return 0
+
+def main() -> int:
+    let failures = digest_sizes() + path_bytes()
+    say(f"cache digest failures: {failures}\n")
+    return failures

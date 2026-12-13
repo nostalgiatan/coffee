@@ -1,0 +1,63 @@
+# A compacted pool changes the addend in the linker, but the replay
+# proof must cover the original ELF and leave the relocated field alone.
+from elf import *
+from kit import *
+
+def sample(value: int) -> Txt:
+    let o = new_obj()
+    w64(&mut o.ro, 4)
+    o.rodata(&txt_of("dead"))
+    w64(&mut o.ro, 1)
+    let live = o.rodata(&txt_of("a"))
+    let a = new_asm()
+    let dead = o.sym(&txt_of("dead"))
+    let entry = o.sym(&txt_of("main"))
+    a.begin_fun()
+    let start = a.pos()
+    a.mov_ri(0, 17)
+    a.ret()
+    a.end_fun()
+    o.define(dead, start, a.pos() - start)
+    a.begin_fun()
+    start = a.pos()
+    a.lea_rip(1, 1, live)
+    a.mov_ri(0, value)
+    a.ret()
+    a.end_fun()
+    o.define(entry, start, a.pos() - start)
+    return write_elf_sections(&o, &a, True)
+
+# Exact comparison here plays the role of the driver's old input digest.
+def accepted(plan: &Txt, exe: &Txt, orig: &Txt, offset: int) -> bool:
+    let next = sample(3)
+    next.b[offset] = next.b[offset] ^ 1
+    let output = copy_txt(exe)
+    return replay_layout(plan, 0, 1, 0, &mut next, &mut output) and next.same(orig)
+
+def main() -> int:
+    let orig = sample(2)
+    let l = new_linker()
+    add_obj(&mut l, &orig, "a.o")
+    let ends = new_col()
+    ends.push(orig.n)
+    let exe = link_exe(&mut l)
+    let plan = new_txt()
+    if exe.n == 0 or l.sc_size.b[2] != 10 or not record_layout(&l, &ends, &mut plan):
+        return 1
+    let next = sample(3)
+    let full = new_linker()
+    add_obj(&mut full, &next, "b.o")
+    let expected = link_exe(&mut full)
+    let output = copy_txt(&exe)
+    if not replay_layout(&plan, 0, 1, 0, &mut next, &mut output) or not next.same(&orig):
+        return 2
+    if output.same(&exe) or not output.same(&expected):
+        return 3
+    let off = &l.sc_off.b
+    # Dead text, a live relocation site, RELA addend, symbol size, data
+    # discarded by GC, and a section size (without changing file length).
+    let offsets = [off[9], off[11] + l.r_off.b[0], off[12] + 16, off[5] + 3 * 24 + 16, off[2] + 264, rd64(&orig, 40) + 11 * 64 + 32]
+    for i in 0..6:
+        if accepted(&plan, &exe, &orig, offsets[i]):
+            return 4 + i
+    return 0

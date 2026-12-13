@@ -37,10 +37,13 @@
 |---|---|
 | `build.manifest` | 仅适用于不依赖外部库、由内置链接器完成的静态构建。核对编译器内容、工作目录、完整参数、源文件、此前搜索失败的候选路径、对象及配套记录和可执行输出。命中时跳过展开、解析、对象键计算和链接。 |
 | `.imports` | 按文件路径查找，以编译器和源码摘要校验。只复用顶层导入记号，重新搜索路径并绑定名字。只需对最后一个候选导入行之前及该行分词，前缀异常时回退到整文件扫描。 |
-| `ownership` | [增量前端](../../coffee/driver/src/incr_own.cf)核对声明、正文和传递调用关系，恢复未变函数的返回借用来源。不能证明可复用时重新检查。 |
-| `.o`、`.key`、`.rt` | `driver/src/incr.cf` 按单元核对对象键、对象内容和运行时标志。清单未命中时仍会重新链接。只有需要重编的单元进入后端，`-j` 可并行处理这些单元。 |
+| `bindings` | [模块绑定](../../coffee/driver/src/module_binding.cf)核对导入与声明，复用未变段的声明位置和可重放的别名替换。 |
+| `suites` | [增量解析](../../coffee/driver/src/incr_parse.cf)保留完整主记号流和函数头，在非调试构建中尝试省略未变的长正文。 |
+| `ownership` | [增量前端](../../coffee/driver/src/incr_own.cf)核对声明、正文和传递调用关系，恢复未变函数的返回借用来源。不能证明可复用时重新检查，按需重建整树。 |
+| `.o`、`.key`、`.rt` | `driver/src/incr.cf` 按单元核对对象键、对象内容和运行时标志。只有需要重编的单元进入后端，`-j` 可并行处理这些单元。 |
+| `build.relink` | 所有对象相同时复用已验证的静态输出。一个对象的存活代码变化时尝试[回放布局](../../coffee/ld/src/relink.cf)，无法验证就完整链接。 |
 
-加 `--time` 时，`cache hit` 对应整次构建复用，`modules: … parsed, … reused` 统计导入索引，`incremental: … compiled, … reused` 统计对象。只有带 `(manifest hit)` 的汇总才表示跳过了链接。动态链接、外部库链接及 `--emit-ir` 等额外输出不走清单捷径。详见[增量编译](../../coffee/driver/INCREMENTAL.md)。
+加 `--time` 时，`cache hit` 对应整次构建复用，`modules`、`bindings`、`parser`、`ownership` 和 `incremental` 分别报告各自的复用量。静态输出复用和布局回放单列。动态链接、外部库链接及 `--emit-ir` 等额外输出不走清单捷径。详见[增量编译](../../coffee/driver/INCREMENTAL.md)。
 
 [Tea](tea.md#本地依赖与-tea-deps) 将本地依赖展开成有序的 `-I` 参数。[tea build 和 tea run](tea.md#tea-build-和-tea-run) 每次都调用驱动，默认传 `--incremental`，加 `--whole` 改为整程序编译。`tea jit` 用 `.cir.inputs` 单独校验编译命令、工作目录、编译器、候选源码和 CIR 内容。`cfjit --cache` 另行复用机器码映像 `.cim`。
 

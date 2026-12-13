@@ -1,0 +1,142 @@
+# Compare the current parser input, scope and source map with an uncached
+# expansion, including edits of different widths and numbers of lines.
+from files import *
+from cstr import *
+from flat import *
+from libc import chdir, system of c
+
+def check_binding(ok: bool, label: &str) -> int:
+    if ok:
+        return 0
+    say(f"MISS {label}\n")
+    return 1
+
+def put_fixture(path: &str, src: &str) -> void:
+    write_file(&txt_of(path), &txt_of(src))
+
+def binding_flat(ctx: &str) -> Flat:
+    let fl = new_flat()
+    fl.modules.dir = txt_of("index")
+    fl.modules.compiler = cache_digest(&txt_of("driver"))
+    fl.modules.context = cache_digest(&txt_of(ctx))
+    return fl
+
+def equal_binding(a: &Flat, b: &Flat, sa: &ModuleScope, sb: &ModuleScope) -> bool:
+    if a.errs != 0 or b.errs != 0 or not a.out.same(&b.out) or not a.units.same(&b.units) or a.lines != b.lines or a.nseg != b.nseg:
+        return False
+    for i in 0..a.nseg:
+        if a.seg_src[i] != b.seg_src[i] or a.seg_line[i] != b.seg_line[i] or a.seg_unit[i] != b.seg_unit[i]:
+            return False
+    if sa.defs.n != sb.defs.n or sa.bound.n != sb.bound.n:
+        return False
+    for j in 0..sa.bound.n:
+        let word = sa.spelling(sa.bound.local[j])
+        let u = sa.bound.owner[j]
+        if sa.bound.line[j] != sb.bound.line[j] or sa.target_for(u, &word) != sb.target_for(u, &word):
+            return False
+    for i in 0..sa.defs.n:
+        let word = sa.spelling(sa.defs.local[i])
+        let dest = sa.defs.owner[i]
+        if not sa.symbol_for(dest, &word).same(&sb.symbol_for(dest, &word)):
+            return False
+    return True
+
+def compare_binding(label: &str, src: &str, ctx: &str, saved: int, rewrites: int) -> int:
+    let plain = new_flat()
+    let a = new_module_scope()
+    let ta = plain.flatten_with_scope(&txt_of(src), &txt_of("."), &txt_of("entry.cf"), &mut a)
+    let fl = binding_flat(ctx)
+    let b = new_module_scope()
+    let tb = fl.flatten_with_scope(&txt_of(src), &txt_of("."), &txt_of("entry.cf"), &mut b)
+    let hashes = cache_digest(&txt_of(src))
+    for u in 1..fl.nunit:
+        hashes.put_all(&cache_digest(&read_file(&fl.unit_name(u))))
+    if not hashes.same(&fl.modules.sources) or plain.modules.sources.n != 0:
+        return check_binding(False, "source digests in unit order")
+    if fl.modules.declarations_reused != saved or fl.modules.rewrites_reused != rewrites:
+        say(f"MISS {label}, reused {fl.modules.declarations_reused} / {fl.modules.rewrites_reused}\n")
+        return 1
+    return check_binding(ta.count == tb.count and equal_binding(&plain, &fl, &a, &b), label)
+
+def declaration_cases() -> int:
+    let src = "from mid import *\ndef main() -> int: return relay()\n"
+    put_fixture("mid.cf", "from leaf import *\ndef relay() -> int: return value()\n")
+    put_fixture("leaf.cf", "def value() -> int:\n    return 1\n")
+    let m = compare_binding("cold wildcard", &src, "A", 0, 0)
+    put_fixture("leaf.cf", "def value() -> int:\n    let n = 100\n    return n + 2\n")
+    m += compare_binding("body grows", &src, "A", 2, 0)
+    put_fixture("leaf.cf", "def value() -> float:\n    return 1.0\n")
+    m += compare_binding("signature", &src, "A", 0, 0)
+    put_fixture("leaf.cf", "def value() -> int: return 1\ndef another() -> int: return 2")
+    m += compare_binding("additional declaration", &src, "A", 0, 0)
+    put_fixture("mid.cf", "from leaf import value\ndef relay() -> int: return value()\n")
+    m += compare_binding("new import", &src, "A", 0, 0)
+    m += compare_binding("new context", &src, "B", 0, 0)
+    put_fixture("index/bindings", "torn")
+    m += compare_binding("damaged record", &src, "B", 0, 0)
+    let record = read_record(&txt_of("index/bindings"))
+    record.put_byte(1)
+    seal_record(&mut record)
+    write_file(&txt_of("index/bindings"), &record)
+    m += compare_binding("sealed trailing garbage", &src, "B", 0, 0)
+    m += compare_binding("rebuilt", &src, "B", 3, 3)
+    put_fixture("leaf.cf", "def value() -> int:\n    return 1 +\n")
+    return m + compare_binding("continued across module boundary", &src, "B", 0, 0)
+
+def rewrite_cases() -> int:
+    let src = "from libc import write as emit of c\r\nimport mid as m\r\nfrom leaf import value as first\r\ndef text(m: int) -> str:\n    return f\"{m}\"\ndef main() -> int:\n    let m = m.relay()\n    return m + first()"
+    put_fixture("mid.cf", "import leaf as z\ndef relay() -> int:\n    return len(f\"{z.value()}\")\n")
+    put_fixture("leaf.cf", "def value() -> int: return 7")
+    let m = compare_binding("alias cold", &src, "C", 0, 0)
+    put_fixture("leaf.cf", "def value() -> int:\n    let s = 44\n    return s\n")
+    m += compare_binding("relative patches, interpolation, local and parameter", &src, "C", 2, 2)
+    put_fixture("mid.cf", "import leaf as z\ndef relay() -> int:\n    let z = z.value()\n    return len(f\"{z}\")\n")
+    m += compare_binding("initializer shadows alias", &src, "C", 2, 2)
+    put_fixture("leaf.cf", "def value() -> int: return 5 # __cfm")
+    m += compare_binding("new reserved prefix", &src, "C", 2, 0)
+    put_fixture("leaf.cf", "def value() -> int: return 6 # __cfm")
+    m += compare_binding("new prefix replay", &src, "C", 2, 2)
+    put_fixture("library/std/src/std.cf", "def print(v: int) -> int: return v\n")
+    put_fixture("leaf.cf", "def value() -> int: return len(f\"{print(1)}\")")
+    m += compare_binding("implicit print via interpolation", &src, "C", 0, 0)
+    return m + compare_binding("implicit print again", &src, "C", 0, 0)
+
+def build_binding(code: int, clue: &str) -> int:
+    let rc = system("coffee2 entry.cf -j 1 --time --incremental cli -o app > build.log 2>&1")
+    let log = read_file(&txt_of("build.log"))
+    let ok = rc == 256
+    if code >= 0:
+        ok = rc == 0 and system("./app") == code * 256
+    if ok and find_in(&log, 0, log.n, clue) >= 0:
+        return 0
+    say(f"MISS {clue}\n{txt_str(&log)}")
+    return 1
+
+def cli_cases() -> int:
+    put_fixture("entry.cf", "import mid as m\ndef main() -> int: return m.call()\n")
+    put_fixture("mid.cf", "import leaf as x\ndef call() -> int: return x.value()\n")
+    put_fixture("leaf.cf", "def value() -> int: return 1\n")
+    let m = build_binding(1, "bindings: 3 scanned, 0 reused")
+    put_fixture("leaf.cf", "def value() -> int: return 2\n")
+    m += build_binding(2, "bindings: 1 scanned, 2 reused, 2 rewrites reused")
+    m += build_binding(2, "manifest hit")
+    put_fixture("leaf.cf", "def value() -> int:\n    let longer = 42\n    return unknown\n")
+    m += build_binding(-1, "bindings: 1 scanned, 2 reused, 2 rewrites reused")
+    let log = read_file(&txt_of("build.log"))
+    m += check_binding(find_in(&log, 0, log.n, "./leaf.cf:3: scope error E200") >= 0 and find_in(&log, 0, log.n, "^ column 12") >= 0, "source diagnostic after relative patch replay")
+    put_fixture("leaf.cf", "def value() -> int: return 2\n")
+    put_fixture("mid.cf", "import leaf as x\ndef call() -> int:\n    # moved\n    return x.bad()\n")
+    m += build_binding(-1, "./mid.cf:4: error: module './leaf.cf' has no declaration 'bad'")
+    put_fixture("leaf.cf", "def other() -> int: return 3\n")
+    put_fixture("mid.cf", "import leaf as x\ndef call() -> int: return x.value()\n")
+    return m + build_binding(-1, "./mid.cf:2: error: module './leaf.cf' has no declaration 'value'")
+
+def main() -> int:
+    if system("mkdir -p reuse/index reuse/library/std/src") != 0 or chdir("reuse") != 0:
+        return 1
+    remove_file(&txt_of("index/bindings"))
+    remove_file(&txt_of("cli/build.manifest"))
+    remove_file(&txt_of("cli/bindings"))
+    let m = declaration_cases()
+    m += rewrite_cases()
+    return m + cli_cases()

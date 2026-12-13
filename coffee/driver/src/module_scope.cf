@@ -1,5 +1,6 @@
 from alias import *
 from names import *
+from module_binding import *
 
 # A name in one file denotes (target file, original spelling). Module aliases
 # have remote = -1. A wildcard has local = -1 and is expanded after discovery.
@@ -55,6 +56,16 @@ def module_ident(k: int) -> bool:
 def module_decl(k: int) -> bool:
     return k == int(Tk.KwDef) or k == int(Tk.KwClass) or k == int(Tk.KwEnum) or k == int(Tk.KwType) or k == int(Tk.KwLet)
 
+def declaration_name(src: &Txt, tk: &Tokens, q: int) -> int:
+    let d = q
+    if tk.kind[q] == int(Tk.KwPacked) or tk.kind[q] == int(Tk.KwC):
+        d += 1
+    if not module_ident(tk.kind_at(d + 1)):
+        return -1
+    if module_decl(tk.kind_at(d)) or (tk.kind[d] == int(Tk.Ident) and slice(src, tk.start[d], tk.end[d]).is("interface")):
+        return d + 1
+    return -1
+
 # Reserve room for typical source density, with a cap for comment-heavy
 # files. The normal lexer still grows the table and owns all layout rules.
 def lex_module_text(src: &Txt) -> Tokens:
@@ -71,10 +82,14 @@ def lex_module_text(src: &Txt) -> Tokens:
 # A possible occurrence in an interpolation still requires the full walk.
 def print_candidate(src: &Txt, tk: &Tokens) -> bool:
     for q in 0..tk.count:
-        let k = tk.kind[q]
-        if k == int(Tk.FStr) or (k == int(Tk.Ident) and tk.end[q] - tk.start[q] == 5 and tk.kind_at(q + 1) == int(Tk.LParen)):
-            if find_in(src, tk.start[q], tk.end[q], "print") >= 0:
-                return True
+        if possible_print(src, tk, q):
+            return True
+    return False
+
+def possible_print(src: &Txt, tk: &Tokens, q: int) -> bool:
+    let k = tk.kind[q]
+    if k == int(Tk.FStr) or (k == int(Tk.Ident) and tk.end[q] - tk.start[q] == 5 and tk.kind_at(q + 1) == int(Tk.LParen)):
+        return find_in(src, tk.start[q], tk.end[q], "print") >= 0
     return False
 
 class ModuleScope:
@@ -132,25 +147,21 @@ class ModuleScope:
         for q in 0..tk.count:
             if tk.start[q] < offset or tk.col[q] != 1:
                 continue
-            let d = q
-            if tk.kind[q] == int(Tk.KwPacked) or tk.kind[q] == int(Tk.KwC):
-                d = q + 1
-            if not module_ident(tk.kind_at(d + 1)):
-                continue
-            if not module_decl(tk.kind_at(d)) and not (tk.kind[d] == int(Tk.Ident) and slice(&fl.out, tk.start[d], tk.end[d]).is("interface")):
-                continue
-            let id = self.names.intern(&slice(&fl.out, tk.start[d + 1], tk.end[d + 1]))
-            let u = fl.unit_of_line(tk.line[q])
-            let ln = fl.src_of_line(tk.line[q])
-            if tk.kind[q] == int(Tk.KwC):
-                if id >= len(self.abi):
-                    self.abi = buf_resize(self.abi, (id + 1) * 2)
-                if self.abi[id] != 0 and self.abi[id] != u + 1:
-                    fl.count_error()
-                    say(f"{fl.source_prefix(u, ln)}error: conflicting C export '{self.spelling(id)}'\n")
-                self.abi[id] = u + 1
-            self.defs.add(u, ln, id, u, id)
-            self.bind(fl, u, ln, id, u, id)
+            let name = declaration_name(&fl.out, tk, q)
+            if name >= 0:
+                self.declare(fl, tk, q, name, fl.unit_of_line(tk.line[q]), fl.src_of_line(tk.line[q]))
+
+    def declare(mut self, fl: &mut Flat, tk: &Tokens, q: int, name: int, u: int, ln: int) -> void:
+        let id = self.names.intern(&slice(&fl.out, tk.start[name], tk.end[name]))
+        if tk.kind[q] == int(Tk.KwC):
+            if id >= len(self.abi):
+                self.abi = buf_resize(self.abi, (id + 1) * 2)
+            if self.abi[id] != 0 and self.abi[id] != u + 1:
+                fl.count_error()
+                say(f"{fl.source_prefix(u, ln)}error: conflicting C export '{self.spelling(id)}'\n")
+            self.abi[id] = u + 1
+        self.defs.add(u, ln, id, u, id)
+        self.bind(fl, u, ln, id, u, id)
 
     def imports(mut self, fl: &mut Flat) -> void:
         self.opened = new_buf(int, fl.nunit)
@@ -257,10 +268,14 @@ class ModuleScope:
     # Hand the lexer output to the parser whenever it still describes fl.out.
     def resolve(mut self, fl: &mut Flat, prelude: bool) -> Tokens:
         let tk = lex_module_text(&fl.out)
-        self.collect(fl, &tk, 0)
+        let index = binding_index(fl, &self, &tk, prelude)
+        if index.valid:
+            index.collect_into(fl, &mut self, &tk)
+        else:
+            self.collect(fl, &tk, 0)
         let parts = new_tokens()
         if prelude and fl.errs == 0:
-            if print_candidate(&fl.out, &tk):
+            if not index.valid and print_candidate(&fl.out, &tk):
                 let offset = fl.out.n
                 parts = module_tokens(&fl.out, &tk)
                 self.implicit_print(fl, &parts)
@@ -282,6 +297,7 @@ class ModuleScope:
             if orig != self.bound.local[i] or self.private_name(self.bound.target[i], orig):
                 change = True
         if not change:
+            index.publish(fl)
             return tk
         # The prefix cannot occur anywhere in the input, even as a local.
         let pattern = txt_str(&self.prefix)
@@ -289,16 +305,57 @@ class ModuleScope:
             self.prefix.put_byte('_')
             pattern = txt_str(&self.prefix)
         let out = new_txt()
-        if parts.count == 0:
-            parts = module_tokens(&fl.out, &tk)
-        self.rewrite(fl, &parts, &mut out)
+        if index.valid:
+            self.rewrite(fl, &tk, &mut out, &mut index)
+        else:
+            if parts.count == 0:
+                parts = module_tokens(&fl.out, &tk)
+            self.rewrite(fl, &parts, &mut out, &mut index)
+        if fl.errs == 0:
+            index.publish(fl)
         fl.out = out
         return new_tokens()
 
-    def rewrite(self, fl: &mut Flat, tk: &Tokens, out: &mut Txt) -> void:
+    def rewrite(self, fl: &mut Flat, tk: &Tokens, out: &mut Txt, index: &mut BindingIndex) -> void:
         let pos = 0
-        let word = new_txt()
         let locals = module_locals(self.names.cnt + 1)
+        if not index.valid:
+            self.rewrite_range(fl, tk, out, &mut locals, &mut pos, -1, &mut index.data)
+        else:
+            let replay = index.offsets.n == fl.nseg and get_offset(&index.patches, 0) == self.prefix.n
+            put_offset(&mut index.data, self.prefix.n)
+            for s in 0..fl.nseg:
+                if index.valid and replay and index.changed[fl.seg_unit[s]] == 0:
+                    index.replay(fl, s, out, &mut pos)
+                    continue
+                let start = index.data.n
+                put_offset(&mut index.data, 0)
+                # The cuts include closing Dedents in the preceding span.
+                # Expand interpolations only in the spans we actually walk.
+                let parts = new_tokens_with_capacity(index.cuts[s + 1] - index.cuts[s])
+                for q in index.cuts[s]..index.cuts[s + 1]:
+                    parts.push(tk.kind[q], tk.start[q], tk.end[q], tk.line[q], tk.col[q])
+                    if tk.kind[q] == int(Tk.FStr):
+                        module_parts(&fl.out, tk, q, &mut parts)
+                self.rewrite_range(fl, &parts, out, &mut locals, &mut pos, fl.seg_byte[s], &mut index.data)
+                let bytes = index.data.n - start - 4
+                wr32(&mut index.data, start, bytes)
+                # Never skip over live local state. On a non-neutral
+                # boundary keep walking and do not publish this run.
+                if locals.depth != 0 or locals.params or locals.pending >= 0 or locals.header != 0 or locals.inline_depth != 0:
+                    index.valid = False
+                for j in 0..len(locals.hidden):
+                    if locals.hidden[j] != 0:
+                        index.valid = False
+                        break
+            if replay and index.valid:
+                fl.modules.rewrites_reused = index.reused
+        while pos < fl.out.n:
+            out.put_byte(fl.out.b[pos])
+            pos += 1
+
+    def rewrite_range(self, fl: &mut Flat, tk: &Tokens, out: &mut Txt, locals: &mut ModuleLocals, mut pos: int, base: int, edits: &mut Txt) -> void:
+        let word = new_txt()
         let import_line = -1
         let q = -1
         while q + 1 < tk.count:
@@ -341,6 +398,7 @@ class ModuleScope:
             while pos < tk.start[first]:
                 out.put_byte(fl.out.b[pos])
                 pos = pos + 1
+            let before = out.n
             # Keep source line counts for a qualified name split inside brackets.
             for z in tk.start[first]..tk.start[q]:
                 if fl.out.b[z] == 10:
@@ -351,9 +409,12 @@ class ModuleScope:
             else:
                 self.put_symbol(out, dest, orig)
             pos = tk.end[q]
-        while pos < fl.out.n:
-            out.put_byte(fl.out.b[pos])
-            pos = pos + 1
+            if base >= 0:
+                put_offset(edits, tk.start[first] - base)
+                put_offset(edits, pos - base)
+                put_offset(edits, out.n - before)
+                for j in before..out.n:
+                    edits.put_byte(out.b[j])
 
 def new_module_scope() -> ModuleScope:
     return ModuleScope(names=new_names(), uses=module_rows(), defs=module_rows(), bound=module_rows(), opened=new_buf(int, 1), clash=new_buf(int, 1), abi=new_buf(int, 16), prefix=txt_of("__cfm"))

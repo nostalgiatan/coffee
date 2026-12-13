@@ -20,12 +20,11 @@ def valid_probes(data: &Txt, start: int) -> bool:
         if data.b[i] != 10:
             continue
         if i > lo + 1 and data.b[lo] == '-':
-            let path = slice(data, lo + 1, i)
-            if access(txt_str(&path), 4) == 0:
+            if access(span_str(data, lo + 1, i), 4) == 0:
                 return False
         elif i > lo + 33 and data.b[lo] == '+':
-            let path = slice(data, lo + 33, i)
-            if not file_digest(&path).same(&slice(data, lo + 1, lo + 33)):
+            let path = span_str(data, lo + 33, i)
+            if not digest_filename(&path).same(&slice(data, lo + 1, lo + 33)):
                 return False
             sources += 1
         else:
@@ -56,72 +55,155 @@ def incremental_hit(fl: &mut Flat, cli: &Cli) -> bool:
         return False
     let out = cli.out_path()
     let reused = get_offset(&data, 64)
-    if reused < 1 or access(txt_str(&out), 1) != 0 or not file_digest(&out).same(&slice(&data, 32, 64)):
+    if reused < 1 or access(txt_str(&out), 1) != 0 or not valid_probes(&data, 68):
         return False
-    if not valid_probes(&data, 68):
+    if not file_digest(&out).same(&slice(&data, 32, 64)):
         return False
     say(f"incremental: 0 compiled, {reused} reused (manifest hit)\n")
     phase("cache hit")
     return True
 
-def record_artifact(data: &mut Txt, path: &Txt) -> bool:
-    let digest = file_digest(path)
+def record_artifact(data: &mut Txt, path: &Txt, digest: &Txt) -> bool:
     if digest.n != 32:
         return False
     data.put_byte('+')
-    data.put_all(&digest)
+    data.put_all(digest)
     data.put_all(path)
     data.put_byte(10)
     return True
 
-def publish_manifest(fl: &Flat, exe: &Txt, plain: &Txt, reused: int) -> void:
+# Both optional records are published AFTER successful output. If the
+# destination already contains that output, even through a symlink or a
+# hard link, leave it alone. Never depend on textual path equivalence.
+def publish_link_record(path: &Txt, data: &mut Txt, output_digest: &Txt) -> void:
+    if access(txt_str(path), 0) == 0:
+        let old = file_digest(path)
+        if old.n != 32 or old.same(output_digest):
+            return
+    seal_record(data)
+    write_file(path, data)
+
+# A nonempty layout has just been constructed or checked against every
+# input. Publish the digests of the bytes that actually went into the
+# result. A subsequent manifest hit always re-reads every file.
+def publish_manifest(fl: &Flat, output_digest: &Txt, plain: &Txt, reused: int, layout: &Txt) -> void:
     let data = copy_txt(&fl.modules.context)
-    data.put_all(&cache_digest(exe))
+    data.put_all(output_digest)
     put_offset(&mut data, reused)
     data.put_all(&fl.modules.probes)
-    if not record_artifact(&mut data, &cache_path(&fl.modules.dir, &txt_of("state"), "")):
+    let state = cache_path(&fl.modules.dir, &txt_of("state"), "")
+    if not record_artifact(&mut data, &state, &file_digest(&state)):
         return
     let start = 0
+    let at = 64
     for i in 0..plain.n:
         if plain.b[i] == 10:
             let path = slice(plain, start, i)
-            if not record_artifact(&mut data, &path):
+            if layout.n > 0:
+                if at + 32 > layout.n or not record_artifact(&mut data, &path, &slice(layout, at, at + 32)):
+                    return
+                at += 32
+            elif not record_artifact(&mut data, &path, &file_digest(&path)):
                 return
             path.n -= 2
             path.put(".key")
-            if not record_artifact(&mut data, &path):
+            if not record_artifact(&mut data, &path, &file_digest(&path)):
                 return
             path.n -= 4
             path.put(".rt")
-            if not record_artifact(&mut data, &path):
+            if not record_artifact(&mut data, &path, &file_digest(&path)):
                 return
             start = i + 1
-    seal_record(&mut data)
-    write_file(&manifest_path(&fl.modules.dir), &data)
+    publish_link_record(&manifest_path(&fl.modules.dir), &mut data, output_digest)
 
 # Like link_static, but retain the exact bytes produced by the built-in
 # linker. A successful cc fallback or a partial output must never be
 # certified as a successful built-in link. -1 asks for the host fallback.
 def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int) -> int:
-    let l = new_linker()
-    l.quiet = quiet
-    l.syms = keep_syms
-    let start = 0
-    for i in 0..plain.n:
-        if plain.b[i] == 10:
+    # Sealed record: context + ordered path digest, executable digest,
+    # one digest per input (before pool GC), then the function positions.
+    let path = cache_path(&fl.modules.dir, &txt_of("build"), ".relink")
+    let eligible = not keep_syms and not out.same(&path) and plain.n > 0 and plain.b[plain.n - 1] == 10
+    let key = build_context(&fl.modules.context, plain, out)
+    let plan = new_txt()
+    let exe = new_txt()
+    if eligible and access(txt_str(out), 1) == 0:
+        plan = read_record(&path)
+    if plan.n >= 64 and slice(&plan, 0, 32).same(&key):
+        let start = 0
+        let at = 64
+        let changed = -1
+        let obj = new_txt()
+        let old = new_txt()
+        for i in 0..plain.n:
+            if plain.b[i] != 10:
+                continue
             let p = slice(plain, start, i)
-            let data = read_file(&p)
-            if data.n <= 0:
-                say(f"error: cannot read '{txt_str(&p)}'\n")
-                return 1
-            l.add_file(&data, &p)
+            let digest = file_digest(&p)
+            if at + 32 > plan.n or digest.n != 32:
+                break
+            let expected = slice(&plan, at, at + 32)
+            if not digest.same(&expected):
+                if changed >= 0:
+                    break
+                obj = read_file(&p)
+                if obj.n <= 0 or not digest.same(&cache_digest(&obj)):
+                    break
+                changed = (at - 64) // 32
+                old = expected
+                for k in 0..32:
+                    plan.b[at + k] = digest.b[k]
+            at += 32
+            # Advance only on success. A read failure or a second change
+            # must fail the complete-list check even on the last input.
             start = i + 1
-    let exe = link_exe(&mut l)
+        if start == plain.n:
+            let prev = read_file(out)
+            let previous_digest = slice(&plan, 32, 64)
+            let valid = prev.n > 0 and previous_digest.same(&cache_digest(&prev))
+            if valid and replay_layout(&plan, at, (at - 64) // 32, changed, &mut obj, &mut prev):
+                if changed < 0:
+                    if t_on:
+                        say("incremental: reused static output (identical objects)\n")
+                    publish_manifest(fl, &previous_digest, plain, reused, &plan)
+                    return 0
+                if old.same(&cache_digest(&obj)):
+                    exe = prev
+                    if t_on:
+                        say("incremental: replayed static link (one object)\n")
     if exe.n == 0:
-        if quiet:
-            return -1
-        return 1
+        let l = new_linker()
+        l.quiet = quiet
+        l.syms = keep_syms
+        let ends = new_col()
+        plan = key
+        put_zeros(&mut plan, 32)
+        let start = 0
+        for i in 0..plain.n:
+            if plain.b[i] == 10:
+                let p = slice(plain, start, i)
+                let data = read_file(&p)
+                if data.n <= 0:
+                    say(f"error: cannot read '{txt_str(&p)}'\n")
+                    return 1
+                l.add_file(&data, &p)
+                if eligible:
+                    ends.push(l.blob.n)
+                    plan.put_all(&cache_digest(&data))
+                start = i + 1
+        exe = link_exe(&mut l)
+        if exe.n == 0:
+            if quiet:
+                return -1
+            return 1
+        if not eligible or not record_layout(&l, &ends, &mut plan):
+            plan.clear()
     if write_executable(out, &exe) != 0:
         return 1
-    publish_manifest(fl, &exe, plain, reused)
+    let digest = cache_digest(&exe)
+    if plan.n > 0:
+        for k in 0..32:
+            plan.b[32 + k] = digest.b[k]
+        publish_link_record(&path, &mut plan, &digest)
+    publish_manifest(fl, &digest, plain, reused, &plan)
     return 0
