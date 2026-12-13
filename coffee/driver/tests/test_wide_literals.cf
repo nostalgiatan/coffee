@@ -1,0 +1,82 @@
+# Run with the driver under test first in PATH.
+from say import *
+from files import *
+from cstr import *
+from txt import *
+from libc import system, access of c
+
+def source(name: str, body: str) -> void:
+    let path = f"wide_literals/{name}.cf"
+    let program = "def main() -> int:\n" + body
+    write_file(&txt_of(&path), &txt_of(&program))
+
+# Construct the expected high bit independently of large literal parsing.
+def high(name: str, digits: str) -> void:
+    source(name, f"    let x: u64 = {digits}\n" +
+        "    if x != ((u64(1) << 63) | u64(42)):\n        return 1\n    return 42\n")
+
+# A negative expectation requires a compiler error and no executable.
+def check(target: str, runner: str, level: int, name: str, want: int) -> int:
+    remove_file(&txt_of("wide_literals/out"))
+    let rc = system(f"cd wide_literals && coffee2 {name}.cf --target={target} --static --verify -j 1 -O{level} -o out > build.log 2>&1")
+    if want < 0:
+        if rc == 256 and access("wide_literals/out", 0) != 0:
+            return 0
+        say(f"MISS {target} -O{level} {name}: expected rejection, status {rc}\n")
+        return 1
+    if rc != 0:
+        let log = read_file(&txt_of("wide_literals/build.log"))
+        say(f"MISS {target} -O{level} {name}: build failed\n{txt_str(&log)}")
+        return 1
+    if runner == "skip":
+        return 0
+    let status = system(f"timeout 10 {runner} ./wide_literals/out")
+    if status == want * 256:
+        return 0
+    say(f"MISS {target} -O{level} {name}: status {status}, want exit {want}\n")
+    return 1
+
+def run(target: str, take runner: str) -> int:
+    if len(runner) > 0 and system(f"command -v {runner} > /dev/null 2>&1") != 0:
+        say(f"SKIP {runner} unavailable, compiling {target} only\n")
+        runner = "skip"
+    let m = 0
+    for level in 0..2:
+        m += check(target, runner, level, "edges", 200)
+        m += check(target, runner, level, "bits", 87)
+        m += check(target, runner, level, "decimal", 42)
+        m += check(target, runner, level, "octal", 42)
+        m += check(target, runner, level, "binary", 42)
+        m += check(target, runner, level, "umax", 43)
+        m += check(target, runner, level, "imin", 44)
+        m += check(target, runner, level, "overflow", -1)
+    return m
+
+def main() -> int:
+    if system("mkdir -p wide_literals") != 0:
+        return 1
+    # Opposite three-way rotations on two back edges, with a repeated source.
+    source("edges", "    let a = 2\n    let b = 5\n    let c = 9\n    let d = 0\n    let i = 0\n" +
+        "    while i < 7:\n        i = i + 1\n        d = a\n        if (i & 1) == 1:\n" +
+        "            a = b\n            b = c\n            c = d\n            continue\n" +
+        "        a = c\n        c = b\n        b = d\n    return a * 32 + b * 4 + c + d\n")
+    # Keep the three shifts live. The low six bits of 116 give a shift of 52.
+    source("bits", "    let literal: u64 = 0x89abcdef81234566\n" +
+        "    let x: u64 = u64(0x09abcdef81234566) | (u64(1) << 63)\n    let k = 115\n" +
+        "    while k < 116:\n        x = x + u64(1)\n        k = k + 1\n" +
+        "    if x <= u64(0x7fffffffffffffff):\n        return 11\n" +
+        "    if (x >> k) != u64(0x89a):\n        return 12\n" +
+        "    if (int(x) >> k) != -1894:\n        return 13\n" +
+        "    if (x << k) != u64(0x5670000000000000):\n        return 14\n" +
+        "    if x - u64(1) != literal:\n        return 15\n    return 87\n")
+    high("decimal", "9223372036854775850")
+    high("octal", "0o1000000000000000000052")
+    high("binary", "0b10000000_00000000_00000000_00000000_00000000_00000000_00000000_00101010")
+    source("umax", "    let x: u64 = 18446744073709551615\n    if int(x) != -1:\n        return 1\n    return 43\n")
+    source("imin", "    let x: int = -9223372036854775808\n    if x != -9223372036854775807 - 1:\n        return 1\n    return 44\n")
+    source("overflow", "    let x: u64 = 18446744073709551616\n    return int(x)\n")
+    let m = run("x86_64-linux", "")
+    m += run("loongarch64-linux", "qemu-loongarch64")
+    m += run("ppc64le-linux", "qemu-ppc64le")
+    m += run("mips64el-linux", "qemu-mips64el")
+    return m
