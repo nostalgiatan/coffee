@@ -1,22 +1,22 @@
-/#/ A function of the IR and its builder.
-/#/
-/#/ Instruction `i` is a row of the columns `op rep ty a b c aux`; its result is the value `i`.
-/#/ A constant, a `str.lit` or an `undef` belongs to no block (`blk` is -1): it is available
-/#/ everywhere. Everything else sits in one block's list (`nx`/`pv`), and a block's parameters
-/#/ are `param` instructions in a list of their own. `fwd[i]` points to the value that replaced
-/#/ `i`; read operands through `res`.
-/#/
-/#/ Operands: a b c for the plain operations. A call keeps its arguments in `pool` from `a`, `b`
-/#/ of them. Terminators leave through *edges* (`eto`, and the arguments the target's
-/#/ parameters receive, in `pool`): `br` has one in `aux`, `condbr` two in `b` and `c`, `switch`
-/#/ a default in `c` and `b` pairs (value, edge) in `pool` from `aux`.
+# A function of the IR and its builder.
+#
+# Instruction `i` is a row of the columns `op rep ty a b c aux`; its result is the value `i`.
+# A constant, a `str.lit` or an `undef` belongs to no block (`blk` is -1): it is available
+# everywhere. Everything else sits in one block's list (`nx`/`pv`), and a block's parameters
+# are `param` instructions in a list of their own. `fwd[i]` points to the value that replaced
+# `i`; read operands through `res`.
+#
+# Operands: a b c for the plain operations. A call keeps its arguments in `pool` from `a`, `b`
+# of them. Terminators leave through *edges* (`eto`, and the arguments the target's
+# parameters receive, in `pool`): `br` has one in `aux`, `condbr` two in `b` and `c`, `switch`
+# a default in `c` and `b` pairs (value, edge) in `pool` from `aux`.
 use * in txt
 use * in rep
 
-/#/ 64-bit values are kept as they are; narrower ones as the signed value in their range.
-fn wrap(r: int, v: int) => int:
+# 64-bit values are kept as they are; narrower ones as the signed value in their range.
+def wrap(r: int, v: int) -> int:
     let n = rp_bits(r)
-    if n == 64 || n == 0:
+    if n == 64 or n == 0:
         return v
     let m = 1 << n
     let x = v % m
@@ -26,15 +26,15 @@ fn wrap(r: int, v: int) => int:
         x = x - m
     return x
 
-/#/ The unsigned value of a narrow integer.
-fn unsigned_of(r: int, v: int) => int:
+# The unsigned value of a narrow integer.
+def unsigned_of(r: int, v: int) -> int:
     let n = rp_bits(r)
-    if v < 0 && n < 64:
+    if v < 0 and n < 64:
         return v + (1 << n)
     return v
 
-/#/ Division that rounds toward zero, as the hardware does.
-fn tdiv(x: int, y: int) => int:
+# Division that rounds toward zero, as the hardware does.
+def tdiv(x: int, y: int) -> int:
     let ax = x
     let ay = y
     if ax < 0:
@@ -46,13 +46,13 @@ fn tdiv(x: int, y: int) => int:
         return 0 - q
     return q
 
-/#/ Unsigned `x < y` on 64-bit patterns.
-fn ult64(x: int, y: int) => bool:
+# Unsigned `x < y` on 64-bit patterns.
+def ult64(x: int, y: int) -> bool:
     if (x < 0) == (y < 0):
         return x < y
     return x >= 0
 
-fn mirror_pred(p: int) => int:
+def mirror_pred(p: int) -> int:
     if p == int(Pr.SLt):
         return int(Pr.SGt)
     if p == int(Pr.SLe):
@@ -71,7 +71,7 @@ fn mirror_pred(p: int) => int:
         return int(Pr.ULe)
     return p
 
-fn hmix(h: int, v: int) => int:
+def hmix(h: int, v: int) -> int:
     return (h * 31 + v % 1000003 + 1000003) % 1000003
 
 class Fun:
@@ -88,9 +88,9 @@ class Fun:
     nx: buf<int>
     pv: buf<int>
     uses: buf<int>
-    /#/ the line (of the flattened text) of the statement an instruction comes from, 0 when unknown
+    # the line (of the flattened text) of the statement an instruction comes from, 0 when unknown
     ln: buf<int>
-    /#/ the line given to the instructions made from now on
+    # the line given to the instructions made from now on
     line: int
     fwd: buf<int>
     blk: buf<int>
@@ -116,13 +116,13 @@ class Fun:
     cur: int
     vn: buf<int>
     vn_n: int
-    /#/ what the optimizer proved about the function, printed as attributes: see `Fa`
+    # what the optimizer proved about the function, printed as attributes: see `Fa`
     attrs: int
 
-    /#/ ---- storage -----------------------------------------------------------
+    # ---- storage -----------------------------------------------------------
 
-    /#/ Starts a new function in the same columns: the buffers keep their size.
-    fn reset(self, name: &Txt, ret: int) => void:
+    # Starts a new function in the same columns: the buffers keep their size.
+    def reset(self, name: &Txt, ret: int) -> void:
         let nm: buf<int> = new_buf(int, name.n)
         for k in 0..name.n:
             nm[k] = name.b[k]
@@ -139,11 +139,11 @@ class Fun:
         self.attrs = 0
         self.clear_vn()
 
-    fn set_attrs(self, a: int) => void:
+    def set_attrs(self, a: int) -> void:
         self.attrs = a
 
-    /#/ Room for at least `ni` instructions, `nb` blocks, `ne` edges and `np` pool entries.
-    fn ensure(self, ni: int, nb: int, ne: int, np: int) => void:
+    # Room for at least `ni` instructions, `nb` blocks, `ne` edges and `np` pool entries.
+    def ensure(self, ni: int, nb: int, ne: int, np: int) -> void:
         if ni > len(self.op):
             let cap = ni + 1
             self.op = buf_resize(self.op, cap)
@@ -175,8 +175,8 @@ class Fun:
         if np > len(self.pool):
             self.pool = buf_resize(self.pool, np + 1)
 
-    /#/ The function has `ni` instructions, `nb` blocks, `ne` edges and `np` pool entries.
-    fn set_counts(self, ni: int, nb: int, ne: int, np: int) => void:
+    # The function has `ni` instructions, `nb` blocks, `ne` edges and `np` pool entries.
+    def set_counts(self, ni: int, nb: int, ne: int, np: int) -> void:
         self.ni = ni
         self.nb = nb
         self.ne = ne
@@ -185,14 +185,14 @@ class Fun:
         self.cn = 0
         self.cur = -1
 
-    /#/ Forgets the shared values: the table no longer describes the instructions.
-    fn reset_vn(self) => void:
+    # Forgets the shared values: the table no longer describes the instructions.
+    def reset_vn(self) -> void:
         self.clear_vn()
 
-    /#/ An empty table of value numbers. One grown for a big function is dropped for a small one
-    /#/ rather than cleared: clearing costs its size for every function after it.
-    fn clear_vn(self) => void:
-        if self.vn_n * 8 < len(self.vn) && len(self.vn) > 256:
+    # An empty table of value numbers. One grown for a big function is dropped for a small one
+    # rather than cleared: clearing costs its size for every function after it.
+    def clear_vn(self) -> void:
+        if self.vn_n * 8 < len(self.vn) and len(self.vn) > 256:
             self.vn = new_buf(int, 64)
         elif self.vn_n > 0:
             for k in 0..len(self.vn):
@@ -204,10 +204,10 @@ class Fun:
                 self.vn[k] = -1
         self.vn_n = 0
 
-    /#/ Sets operand `k` of instruction `i`, the inverse of `val_at`.
-    fn set_val_at(self, i: int, k: int, v: int) => void:
+    # Sets operand `k` of instruction `i`, the inverse of `val_at`.
+    def set_val_at(self, i: int, k: int, v: int) -> void:
         let o = self.op[i]
-        if o == int(Op.Call) || o == int(Op.CCall) || o == int(Op.VLoop):
+        if o == int(Op.Call) or o == int(Op.CCall) or o == int(Op.VLoop):
             self.pool[self.a[i] + k] = v
         elif o == int(Op.CallI):
             if k == 0:
@@ -221,13 +221,13 @@ class Fun:
         else:
             self.c[i] = v
 
-    fn follow(self, v: int) => int:
+    def follow(self, v: int) -> int:
         let x = v
-        while x >= 0 && self.fwd[x] >= 0:
+        while x >= 0 and self.fwd[x] >= 0:
             x = self.fwd[x]
         return x
 
-    fn grow_i(self) => void:
+    def grow_i(self) -> void:
         if self.ni >= len(self.op):
             let cap = (self.ni + 1) * 2
             self.op = buf_resize(self.op, cap)
@@ -244,19 +244,19 @@ class Fun:
             self.fwd = buf_resize(self.fwd, cap)
             self.blk = buf_resize(self.blk, cap)
 
-    fn pool_put(self, v: int) => int:
+    def pool_put(self, v: int) -> int:
         if self.np >= len(self.pool):
             self.pool = buf_resize(self.pool, (self.np + 1) * 2)
         self.pool[self.np] = v
         self.np = self.np + 1
         return self.np - 1
 
-    /#/ ---- operands ----------------------------------------------------------
+    # ---- operands ----------------------------------------------------------
 
-    /#/ How many value operands instruction `i` has, not counting what its edges pass.
-    fn nval(self, i: int) => int:
+    # How many value operands instruction `i` has, not counting what its edges pass.
+    def nval(self, i: int) -> int:
         let o = self.op[i]
-        if o == int(Op.Call) || o == int(Op.CCall) || o == int(Op.VLoop):
+        if o == int(Op.Call) or o == int(Op.CCall) or o == int(Op.VLoop):
             return self.b[i]
         if o == int(Op.CallI):
             return self.b[i] + 1
@@ -269,9 +269,9 @@ class Fun:
             return 0
         return n
 
-    fn val_at(self, i: int, k: int) => int:
+    def val_at(self, i: int, k: int) -> int:
         let o = self.op[i]
-        if o == int(Op.Call) || o == int(Op.CCall) || o == int(Op.VLoop):
+        if o == int(Op.Call) or o == int(Op.CCall) or o == int(Op.VLoop):
             return self.pool[self.a[i] + k]
         if o == int(Op.CallI):
             if k == 0:
@@ -283,15 +283,15 @@ class Fun:
             return self.b[i]
         return self.c[i]
 
-    fn bump_uses(self, i: int, d: int) => void:
+    def bump_uses(self, i: int, d: int) -> void:
         for k in 0..self.nval(i):
             let v = self.val_at(i, k)
             if v >= 0:
                 self.uses[v] = self.uses[v] + d
 
-    /#/ ---- blocks ------------------------------------------------------------
+    # ---- blocks ------------------------------------------------------------
 
-    fn new_block(self) => int:
+    def new_block(self) -> int:
         if self.nb >= len(self.bfirst):
             let cap = (self.nb + 1) * 2
             self.bfirst = buf_resize(self.bfirst, cap)
@@ -308,19 +308,19 @@ class Fun:
         self.nb = n + 1
         return n
 
-    /#/ Keeps only the first `n` blocks (the optimizer renumbers them to the front).
-    fn set_blocks(self, n: int) => void:
+    # Keeps only the first `n` blocks (the optimizer renumbers them to the front).
+    def set_blocks(self, n: int) -> void:
         self.nb = n
 
-    fn set_block(self, b: int) => void:
+    def set_block(self, b: int) -> void:
         self.cur = b
 
-    fn terminated(self, b: int) => bool:
+    def terminated(self, b: int) -> bool:
         let l = self.blast[b]
-        return l >= 0 && self.tab.has(self.op[l], f_term())
+        return l >= 0 and self.tab.has(self.op[l], f_term())
 
-    /#/ A new parameter of block `b`; its value is the instruction.
-    fn param(self, b: int, rep: int, ty: int) => int:
+    # A new parameter of block `b`; its value is the instruction.
+    def param(self, b: int, rep: int, ty: int) -> int:
         let i = self.mk(int(Op.Param), rep, ty, -1, -1, -1, self.npar[b])
         self.blk[i] = b
         self.pv[i] = self.plast[b]
@@ -332,17 +332,17 @@ class Fun:
         self.npar[b] = self.npar[b] + 1
         return i
 
-    /#/ The `k`-th parameter of block `b`.
-    fn param_at(self, b: int, k: int) => int:
+    # The `k`-th parameter of block `b`.
+    def param_at(self, b: int, k: int) -> int:
         let p = self.pfirst[b]
         for j in 0..k:
             p = self.nx[p]
         return p
 
-    /#/ ---- instructions ------------------------------------------------------
+    # ---- instructions ------------------------------------------------------
 
-    /#/ A new instruction, in no block yet.
-    fn mk(self, op: int, rep: int, ty: int, a: int, b: int, c: int, aux: int) => int:
+    # A new instruction, in no block yet.
+    def mk(self, op: int, rep: int, ty: int, a: int, b: int, c: int, aux: int) -> int:
         self.grow_i()
         let i = self.ni
         self.op[i] = op
@@ -362,7 +362,7 @@ class Fun:
         self.bump_uses(i, 1)
         return i
 
-    fn link(self, i: int) => void:
+    def link(self, i: int) -> void:
         let b = self.cur
         self.blk[i] = b
         self.pv[i] = self.blast[b]
@@ -373,29 +373,29 @@ class Fun:
             self.bfirst[b] = i
         self.blast[b] = i
 
-    /#/ A new instruction at the end of the current block.
-    fn raw(self, op: int, rep: int, ty: int, a: int, b: int, c: int, aux: int) => int:
+    # A new instruction at the end of the current block.
+    def raw(self, op: int, rep: int, ty: int, a: int, b: int, c: int, aux: int) -> int:
         let i = self.mk(op, rep, ty, a, b, c, aux)
         self.link(i)
         return i
 
-    /#/ ---- sharing -----------------------------------------------------------
+    # ---- sharing -----------------------------------------------------------
 
-    fn key_hash(self, op: int, rep: int, a: int, b: int, c: int, aux: int) => int:
+    def key_hash(self, op: int, rep: int, a: int, b: int, c: int, aux: int) -> int:
         let h = hmix(op, rep)
         h = hmix(h, a)
         h = hmix(h, b)
         h = hmix(h, c)
         return hmix(h, aux)
 
-    fn vn_put(self, i: int) => void:
+    def vn_put(self, i: int) -> void:
         let cap = len(self.vn)
         let h = self.key_hash(self.op[i], self.rep[i], self.a[i], self.b[i], self.c[i], self.aux[i]) % cap
         while self.vn[h] >= 0:
             h = (h + 1) % cap
         self.vn[h] = i
 
-    fn vn_grow(self) => void:
+    def vn_grow(self) -> void:
         let ids: buf<int> = new_buf(int, self.vn_n + 1)
         let k = 0
         for j in 0..len(self.vn):
@@ -409,18 +409,18 @@ class Fun:
         for j in 0..k:
             self.vn_put(ids[j])
 
-    /#/ The instruction with these operands in the current block (or a constant); a new one
-    /#/ when there is none. Only for operations with no effect.
-    fn share(self, op: int, rep: int, ty: int, a: int, b: int, c: int, aux: int) => int:
+    # The instruction with these operands in the current block (or a constant); a new one
+    # when there is none. Only for operations with no effect.
+    def share(self, op: int, rep: int, ty: int, a: int, b: int, c: int, aux: int) -> int:
         let cap = len(self.vn)
         let h = self.key_hash(op, rep, a, b, c, aux) % cap
         while self.vn[h] >= 0:
             let e = self.vn[h]
-            if self.op[e] == op && self.rep[e] == rep && self.a[e] == a && self.b[e] == b && self.c[e] == c && self.aux[e] == aux && (self.blk[e] < 0 || self.blk[e] == self.cur):
+            if self.op[e] == op and self.rep[e] == rep and self.a[e] == a and self.b[e] == b and self.c[e] == c and self.aux[e] == aux and (self.blk[e] < 0 or self.blk[e] == self.cur):
                 return e
             h = (h + 1) % cap
         let i = 0
-        if op == int(Op.Const) || op == int(Op.StrLit) || op == int(Op.Undef):
+        if op == int(Op.Const) or op == int(Op.StrLit) or op == int(Op.Undef):
             i = self.mk(op, rep, ty, a, b, c, aux)
         else:
             i = self.raw(op, rep, ty, a, b, c, aux)
@@ -430,48 +430,48 @@ class Fun:
         self.vn_put(i)
         return i
 
-    /#/ ---- constants ---------------------------------------------------------
+    # ---- constants ---------------------------------------------------------
 
-    fn cint(self, rep: int, v: int) => int:
+    def cint(self, rep: int, v: int) -> int:
         return self.share(int(Op.Const), rep, -1, -1, -1, -1, wrap(rep, v))
 
-    /#/ A float constant, given as its bit pattern.
-    fn cfloat(self, rep: int, bits: int) => int:
+    # A float constant, given as its bit pattern.
+    def cfloat(self, rep: int, bits: int) -> int:
         return self.share(int(Op.Const), rep, -1, -1, -1, -1, bits)
 
-    fn undef(self, rep: int) => int:
+    def undef(self, rep: int) -> int:
         return self.share(int(Op.Undef), rep, -1, -1, -1, -1, 0)
 
-    fn strlit(self, id: int) => int:
+    def strlit(self, id: int) -> int:
         return self.share(int(Op.StrLit), int(Rp.Ptr), -1, -1, -1, -1, id)
 
-    /#/ The address of the function named `id`.
-    fn fnaddr(self, id: int) => int:
+    # The address of the function named `id`.
+    def fnaddr(self, id: int) -> int:
         return self.raw(int(Op.FnAddr), int(Rp.Ptr), -1, -1, -1, -1, id)
 
-    fn is_const(self, v: int) => bool:
-        return self.op[v] == int(Op.Const) && rp_is_int(self.rep[v])
+    def is_const(self, v: int) -> bool:
+        return self.op[v] == int(Op.Const) and rp_is_int(self.rep[v])
 
-    fn cval(self, v: int) => int:
+    def cval(self, v: int) -> int:
         return self.aux[v]
 
-    /#/ ---- arithmetic: folded, simplified and shared as it is built ----------
+    # ---- arithmetic: folded, simplified and shared as it is built ----------
 
-    fn can_fold(self, op: int, rep: int, x: int, y: int) => bool:
-        if op == int(Op.Add) || op == int(Op.Sub) || op == int(Op.Mul) || op == int(Op.And) || op == int(Op.Or) || op == int(Op.Xor):
-            return true
+    def can_fold(self, op: int, rep: int, x: int, y: int) -> bool:
+        if op == int(Op.Add) or op == int(Op.Sub) or op == int(Op.Mul) or op == int(Op.And) or op == int(Op.Or) or op == int(Op.Xor):
+            return True
         let n = rp_bits(rep)
-        if op == int(Op.Shl) || op == int(Op.AShr):
-            return y >= 0 && y < n
+        if op == int(Op.Shl) or op == int(Op.AShr):
+            return y >= 0 and y < n
         if op == int(Op.LShr):
-            return y >= 0 && y < n && (n < 64 || x >= 0)
-        if op == int(Op.SDiv) || op == int(Op.SRem):
-            return y != 0 && !(y == -1 && x == wrap(rep, 1 << (n - 1)))
-        if op == int(Op.UDiv) || op == int(Op.URem):
-            return y != 0 && (n < 64 || (x >= 0 && y > 0))
-        return false
+            return y >= 0 and y < n and (n < 64 or x >= 0)
+        if op == int(Op.SDiv) or op == int(Op.SRem):
+            return y != 0 and not (y == -1 and x == wrap(rep, 1 << (n - 1)))
+        if op == int(Op.UDiv) or op == int(Op.URem):
+            return y != 0 and (n < 64 or (x >= 0 and y > 0))
+        return False
 
-    fn fold2(self, op: int, rep: int, x: int, y: int) => int:
+    def fold2(self, op: int, rep: int, x: int, y: int) -> int:
         if op == int(Op.Add):
             return wrap(rep, x + y)
         if op == int(Op.Sub):
@@ -500,64 +500,64 @@ class Fun:
             return wrap(rep, ux // uy)
         return wrap(rep, ux - (ux // uy) * uy)
 
-    /#/ `x op y`. Constants fold, identities collapse, an equal earlier one is reused.
-    fn bin(self, op: int, x0: int, y0: int) => int:
+    # `x op y`. Constants fold, identities collapse, an equal earlier one is reused.
+    def bin(self, op: int, x0: int, y0: int) -> int:
         let x = self.follow(x0)
         let y = self.follow(y0)
         let rep = self.rep[x]
         let ty = self.ty[x]
-        if !rp_is_int(rep):
+        if not rp_is_int(rep):
             return self.share(op, rep, ty, x, y, -1, 0)
         if self.tab.has(op, f_comm()):
-            let swap = false
-            if self.is_const(x) && !self.is_const(y):
-                swap = true
-            elif !self.is_const(x) && !self.is_const(y) && x > y:
-                swap = true
+            let swap = False
+            if self.is_const(x) and not self.is_const(y):
+                swap = True
+            elif not self.is_const(x) and not self.is_const(y) and x > y:
+                swap = True
             if swap:
                 let t = x
                 x = y
                 y = t
         let xc = self.is_const(x)
         let yc = self.is_const(y)
-        if xc && yc && self.can_fold(op, rep, self.cval(x), self.cval(y)):
+        if xc and yc and self.can_fold(op, rep, self.cval(x), self.cval(y)):
             return self.cint(rep, self.fold2(op, rep, self.cval(x), self.cval(y)))
         let yv = 0
         if yc:
             yv = self.cval(y)
-        if op == int(Op.Add) || op == int(Op.Sub) || op == int(Op.Or) || op == int(Op.Xor) || op == int(Op.Shl) || op == int(Op.AShr) || op == int(Op.LShr):
-            if yc && yv == 0:
+        if op == int(Op.Add) or op == int(Op.Sub) or op == int(Op.Or) or op == int(Op.Xor) or op == int(Op.Shl) or op == int(Op.AShr) or op == int(Op.LShr):
+            if yc and yv == 0:
                 return x
-        /#/ (x + c1) + c2 is x + (c1 + c2)
-        if op == int(Op.Add) && yc && self.op[x] == int(Op.Add) && self.is_const(self.follow(self.b[x])):
+        # (x + c1) + c2 is x + (c1 + c2)
+        if op == int(Op.Add) and yc and self.op[x] == int(Op.Add) and self.is_const(self.follow(self.b[x])):
             return self.bin(int(Op.Add), self.follow(self.a[x]), self.cint(rep, wrap(rep, self.cval(self.follow(self.b[x])) + yv)))
         if op == int(Op.Mul):
-            if yc && yv == 1:
+            if yc and yv == 1:
                 return x
-            if yc && yv == 0:
+            if yc and yv == 0:
                 return y
         if op == int(Op.And):
-            if yc && yv == 0:
+            if yc and yv == 0:
                 return y
-            if yc && yv == -1:
+            if yc and yv == -1:
                 return x
-        if op == int(Op.Or) && yc && yv == -1:
+        if op == int(Op.Or) and yc and yv == -1:
             return y
-        if (op == int(Op.SDiv) || op == int(Op.UDiv)) && yc && yv == 1:
+        if (op == int(Op.SDiv) or op == int(Op.UDiv)) and yc and yv == 1:
             return x
-        if (op == int(Op.SRem) || op == int(Op.URem)) && yc && yv == 1:
+        if (op == int(Op.SRem) or op == int(Op.URem)) and yc and yv == 1:
             return self.cint(rep, 0)
-        /#/ x % m is x - x / m * m, so that a quotient of the same x is made once
-        if op == int(Op.SRem) && yc && yv >= 3 && (yv & (yv - 1)) != 0 && rep == int(Rp.I64):
+        # x % m is x - x / m * m, so that a quotient of the same x is made once
+        if op == int(Op.SRem) and yc and yv >= 3 and (yv & (yv - 1)) != 0 and rep == int(Rp.I64):
             return self.bin(int(Op.Sub), x, self.bin(int(Op.Mul), self.bin(int(Op.SDiv), x, y), y))
         if x == y:
-            if op == int(Op.Sub) || op == int(Op.Xor):
+            if op == int(Op.Sub) or op == int(Op.Xor):
                 return self.cint(rep, 0)
-            if op == int(Op.And) || op == int(Op.Or):
+            if op == int(Op.And) or op == int(Op.Or):
                 return x
         return self.share(op, rep, ty, x, y, -1, 0)
 
-    fn neg(self, x0: int) => int:
+    def neg(self, x0: int) -> int:
         let x = self.follow(x0)
         let rep = self.rep[x]
         if self.is_const(x):
@@ -566,8 +566,8 @@ class Fun:
             return self.follow(self.a[x])
         return self.share(int(Op.Neg), rep, self.ty[x], x, -1, -1, 0)
 
-    /#/ Bitwise not.
-    fn bnot(self, x0: int) => int:
+    # Bitwise not.
+    def bnot(self, x0: int) -> int:
         let x = self.follow(x0)
         let rep = self.rep[x]
         if self.is_const(x):
@@ -576,7 +576,7 @@ class Fun:
             return self.follow(self.a[x])
         return self.share(int(Op.Not), rep, self.ty[x], x, -1, -1, 0)
 
-    fn cmp_fold(self, p: int, rep: int, x: int, y: int) => bool:
+    def cmp_fold(self, p: int, rep: int, x: int, y: int) -> bool:
         if p == int(Pr.Eq):
             return x == y
         if p == int(Pr.Ne):
@@ -591,7 +591,7 @@ class Fun:
             return x >= y
         let ux = unsigned_of(rep, x)
         let uy = unsigned_of(rep, y)
-        let lt = false
+        let lt = False
         if rp_bits(rep) == 64:
             lt = ult64(ux, uy)
         else:
@@ -599,56 +599,56 @@ class Fun:
         if p == int(Pr.ULt):
             return lt
         if p == int(Pr.UGe):
-            return !lt
+            return not lt
         if p == int(Pr.UGt):
-            return ux != uy && !lt
-        return ux == uy || lt
+            return ux != uy and not lt
+        return ux == uy or lt
 
-    /#/ An integer comparison; the result is an `i8`.
-    fn cmp(self, p: int, x0: int, y0: int) => int:
+    # An integer comparison; the result is an `i8`.
+    def cmp(self, p: int, x0: int, y0: int) -> int:
         let x = self.follow(x0)
         let y = self.follow(y0)
         let rep = self.rep[x]
         let i8 = int(Rp.I8)
-        if self.is_const(x) && self.is_const(y):
+        if self.is_const(x) and self.is_const(y):
             if self.cmp_fold(p, rep, self.cval(x), self.cval(y)):
                 return self.cint(i8, 1)
             return self.cint(i8, 0)
         if x == y:
-            if p == int(Pr.Eq) || p == int(Pr.SLe) || p == int(Pr.SGe) || p == int(Pr.ULe) || p == int(Pr.UGe):
+            if p == int(Pr.Eq) or p == int(Pr.SLe) or p == int(Pr.SGe) or p == int(Pr.ULe) or p == int(Pr.UGe):
                 return self.cint(i8, 1)
             return self.cint(i8, 0)
-        if self.is_const(x) && !self.is_const(y):
+        if self.is_const(x) and not self.is_const(y):
             let t = x
             x = y
             y = t
             p = mirror_pred(p)
-        /#/ `x % 2^k` is zero exactly when the low k bits are (for either sign of x)
-        if (p == int(Pr.Eq) || p == int(Pr.Ne)) && self.is_const(y) && self.cval(y) == 0 && (self.op[x] == int(Op.SRem) || self.op[x] == int(Op.URem)):
+        # `x % 2^k` is zero exactly when the low k bits are (for either sign of x)
+        if (p == int(Pr.Eq) or p == int(Pr.Ne)) and self.is_const(y) and self.cval(y) == 0 and (self.op[x] == int(Op.SRem) or self.op[x] == int(Op.URem)):
             let m = self.follow(self.b[x])
-            if self.is_const(m) && self.cval(m) > 0 && (self.cval(m) & (self.cval(m) - 1)) == 0:
+            if self.is_const(m) and self.cval(m) > 0 and (self.cval(m) & (self.cval(m) - 1)) == 0:
                 let lo = self.bin(int(Op.And), self.a[x], self.cint(rep, self.cval(m) - 1))
                 return self.share(int(Op.Cmp), i8, -1, lo, y, -1, p)
         return self.share(int(Op.Cmp), i8, -1, x, y, -1, p)
 
-    /#/ A comparison of floats; never folded.
-    fn fcmp(self, p: int, x0: int, y0: int) => int:
+    # A comparison of floats; never folded.
+    def fcmp(self, p: int, x0: int, y0: int) -> int:
         return self.share(int(Op.FCmp), int(Rp.I8), -1, self.follow(x0), self.follow(y0), -1, p)
 
-    /#/ A conversion to representation `to`.
-    fn conv(self, op: int, to: int, x0: int) => int:
+    # A conversion to representation `to`.
+    def conv(self, op: int, to: int, x0: int) -> int:
         let x = self.follow(x0)
         if self.rep[x] == to:
             return x
-        if self.is_const(x) && rp_is_int(to):
-            if op == int(Op.Trunc) || op == int(Op.SExt):
+        if self.is_const(x) and rp_is_int(to):
+            if op == int(Op.Trunc) or op == int(Op.SExt):
                 return self.cint(to, self.cval(x))
             if op == int(Op.ZExt):
                 return self.cint(to, unsigned_of(self.rep[x], self.cval(x)))
         return self.share(op, to, -1, x, -1, -1, 0)
 
-    /#/ Element `idx` of `agg`: the value itself when `agg` was built by `insert`s of it.
-    fn extract(self, rep: int, agg: int, idx: int) => int:
+    # Element `idx` of `agg`: the value itself when `agg` was built by `insert`s of it.
+    def extract(self, rep: int, agg: int, idx: int) -> int:
         let g = self.follow(agg)
         while self.op[g] == int(Op.Insert):
             if self.aux[g] == idx:
@@ -658,95 +658,95 @@ class Fun:
             return self.undef(rep)
         return self.share(int(Op.Extract), rep, -1, self.follow(agg), -1, -1, idx)
 
-    fn insert(self, agg: int, v: int, idx: int) => int:
+    def insert(self, agg: int, v: int, idx: int) -> int:
         let g = self.follow(agg)
         return self.share(int(Op.Insert), self.rep[g], self.ty[g], g, self.follow(v), -1, idx)
 
-    /#/ ---- memory ------------------------------------------------------------
+    # ---- memory ------------------------------------------------------------
 
-    fn slot(self, ty: int) => int:
+    def slot(self, ty: int) -> int:
         return self.raw(int(Op.Slot), int(Rp.Ptr), ty, -1, -1, -1, 0)
 
-    fn load(self, rep: int, ty: int, p: int) => int:
+    def load(self, rep: int, ty: int, p: int) -> int:
         return self.raw(int(Op.Load), rep, ty, self.follow(p), -1, -1, 0)
 
-    fn store(self, p: int, v: int) => int:
+    def store(self, p: int, v: int) -> int:
         return self.raw(int(Op.Store), int(Rp.Void), -1, self.follow(p), self.follow(v), -1, 0)
 
-    /#/ The address of field `idx` (an offset in bytes) of the block `p` points to.
-    fn field(self, p: int, off: int) => int:
+    # The address of field `idx` (an offset in bytes) of the block `p` points to.
+    def field(self, p: int, off: int) -> int:
         return self.share(int(Op.Field), int(Rp.Ptr), -1, self.follow(p), -1, -1, off)
 
-    /#/ The address of element `i` (an i64) of an array of `size`-byte elements at `p`.
-    fn index(self, p: int, i: int, size: int) => int:
+    # The address of element `i` (an i64) of an array of `size`-byte elements at `p`.
+    def index(self, p: int, i: int, size: int) -> int:
         return self.share(int(Op.Index), int(Rp.Ptr), -1, self.follow(p), self.follow(i), -1, size)
 
-    /#/ ---- calls and ownership -----------------------------------------------
+    # ---- calls and ownership -----------------------------------------------
 
-    /#/ Queues an argument of the next call or edge.
-    fn arg(self, v: int) => void:
+    # Queues an argument of the next call or edge.
+    def arg(self, v: int) -> void:
         if self.pn >= len(self.pend):
             self.pend = buf_resize(self.pend, (self.pn + 1) * 2)
         self.pend[self.pn] = self.follow(v)
         self.pn = self.pn + 1
 
-    fn take_pending(self) => int:
+    def take_pending(self) -> int:
         let start = self.np
         for k in 0..self.pn:
             self.pool_put(self.pend[k])
         return start
 
-    fn call(self, rep: int, ty: int, callee: int) => int:
+    def call(self, rep: int, ty: int, callee: int) -> int:
         let n = self.pn
         let start = self.take_pending()
         self.pn = 0
         return self.raw(int(Op.Call), rep, ty, start, n, -1, callee)
 
-    /#/ A C call; `variadic` is kept for the emitter.
-    fn ccall(self, rep: int, ty: int, callee: int, variadic: int) => int:
+    # A C call; `variadic` is kept for the emitter.
+    def ccall(self, rep: int, ty: int, callee: int, variadic: int) -> int:
         let n = self.pn
         let start = self.take_pending()
         self.pn = 0
         return self.raw(int(Op.CCall), rep, ty, start, n, variadic, callee)
 
-    /#/ A vector loop (see `gen_vloop`): the queued arguments, `lane` the element kind, `shape` the counts.
-    fn vloop(self, lane: int, shape: int) => int:
+    # A vector loop (see `gen_vloop`): the queued arguments, `lane` the element kind, `shape` the counts.
+    def vloop(self, lane: int, shape: int) -> int:
         let n = self.pn
         let start = self.take_pending()
         self.pn = 0
         return self.raw(int(Op.VLoop), int(Rp.I64), -1, start, n, lane, shape)
 
-    fn calli(self, rep: int, ty: int, f: int) => int:
+    def calli(self, rep: int, ty: int, f: int) -> int:
         let n = self.pn
         let start = self.take_pending()
         self.pn = 0
         return self.raw(int(Op.CallI), rep, ty, start, n, self.follow(f), 0)
 
-    fn alloc(self, ty: int) => int:
+    def alloc(self, ty: int) -> int:
         return self.raw(int(Op.Alloc), int(Rp.Ptr), ty, -1, -1, -1, 0)
 
-    /#/ Releases the block of `p`.
-    fn free(self, p: int) => int:
+    # Releases the block of `p`.
+    def free(self, p: int) -> int:
         return self.raw(int(Op.Free), int(Rp.Void), -1, self.follow(p), -1, -1, 0)
 
-    /#/ Releases the block of `p`, which is `n` bytes (the size is what the type says, so a
-    /#/ backend with its own allocator need not keep it in a header).
-    fn free_n(self, p: int, n: int) => int:
+    # Releases the block of `p`, which is `n` bytes (the size is what the type says, so a
+    # backend with its own allocator need not keep it in a header).
+    def free_n(self, p: int, n: int) -> int:
         return self.raw(int(Op.Free), int(Rp.Void), -1, self.follow(p), -1, -1, n + 1)
 
-    /#/ Drops the owner `v`; `glue` is the number of the function that does it.
-    fn drop_of(self, v: int, glue: int) => int:
+    # Drops the owner `v`; `glue` is the number of the function that does it.
+    def drop_of(self, v: int, glue: int) -> int:
         return self.raw(int(Op.Drop), int(Rp.Void), -1, self.follow(v), -1, -1, glue)
 
-    /#/ A deep copy of `v`, made by the function number `glue`.
-    fn clone_of(self, v: int, glue: int) => int:
+    # A deep copy of `v`, made by the function number `glue`.
+    def clone_of(self, v: int, glue: int) -> int:
         let x = self.follow(v)
         return self.raw(int(Op.Clone), self.rep[x], -1, x, -1, -1, glue)
 
-    /#/ ---- edges and terminators ---------------------------------------------
+    # ---- edges and terminators ---------------------------------------------
 
-    /#/ An edge to `target` passing the queued arguments.
-    fn mk_edge(self, target: int) => int:
+    # An edge to `target` passing the queued arguments.
+    def mk_edge(self, target: int) -> int:
         if self.ne >= len(self.eto):
             let cap = (self.ne + 1) * 2
             self.efrom = buf_resize(self.efrom, cap)
@@ -765,19 +765,19 @@ class Fun:
         self.ne = e + 1
         return e
 
-    fn kill_edge(self, e: int) => void:
+    def kill_edge(self, e: int) -> void:
         for k in 0..self.eargn[e]:
             let v = self.pool[self.eargs[e] + k]
             self.uses[v] = self.uses[v] - 1
         self.eargn[e] = 0
         self.eto[e] = -1
 
-    fn br(self, target: int) => int:
+    def br(self, target: int) -> int:
         let e = self.mk_edge(target)
         return self.raw(int(Op.Br), int(Rp.Void), -1, -1, -1, -1, e)
 
-    /#/ A branch on `cond`; a constant condition is a plain jump.
-    fn condbr(self, cond: int, e1: int, e2: int) => int:
+    # A branch on `cond`; a constant condition is a plain jump.
+    def condbr(self, cond: int, e1: int, e2: int) -> int:
         let c = self.follow(cond)
         if self.is_const(c):
             if self.cval(c) != 0:
@@ -787,7 +787,7 @@ class Fun:
             return self.raw(int(Op.Br), int(Rp.Void), -1, -1, -1, -1, e2)
         return self.raw(int(Op.CondBr), int(Rp.Void), -1, c, e1, e2, 0)
 
-    fn sw_case(self, v: int, e: int) => void:
+    def sw_case(self, v: int, e: int) -> void:
         if self.cn >= len(self.cv):
             self.cv = buf_resize(self.cv, (self.cn + 1) * 2)
             self.ce = buf_resize(self.ce, (self.cn + 1) * 2)
@@ -795,7 +795,7 @@ class Fun:
         self.ce[self.cn] = e
         self.cn = self.cn + 1
 
-    fn switch(self, v: int, default_edge: int) => int:
+    def switch(self, v: int, default_edge: int) -> int:
         let n = self.cn
         let start = self.np
         for k in 0..n:
@@ -804,17 +804,17 @@ class Fun:
         self.cn = 0
         return self.raw(int(Op.Switch), int(Rp.Void), -1, self.follow(v), n, default_edge, start)
 
-    fn ret_v(self, v: int) => int:
+    def ret_v(self, v: int) -> int:
         return self.raw(int(Op.Ret), int(Rp.Void), -1, self.follow(v), -1, -1, 0)
 
-    fn ret_void(self) => int:
+    def ret_void(self) -> int:
         return self.raw(int(Op.Ret), int(Rp.Void), -1, -1, -1, -1, 0)
 
-    fn unreachable(self) => int:
+    def unreachable(self) -> int:
         return self.raw(int(Op.Unreachable), int(Rp.Void), -1, -1, -1, -1, 0)
 
-    /#/ The edges that leave block `b`, in order; `k` counts from 0.
-    fn nsucc(self, b: int) => int:
+    # The edges that leave block `b`, in order; `k` counts from 0.
+    def nsucc(self, b: int) -> int:
         let t = self.blast[b]
         if t < 0:
             return 0
@@ -827,7 +827,7 @@ class Fun:
             return self.b[t] + 1
         return 0
 
-    fn succ_edge(self, b: int, k: int) => int:
+    def succ_edge(self, b: int, k: int) -> int:
         let t = self.blast[b]
         let o = self.op[t]
         if o == int(Op.Br):
@@ -840,8 +840,8 @@ class Fun:
             return self.c[t]
         return self.pool[self.aux[t] + (k - 1) * 2 + 1]
 
-/#/ A function with the result representation `ret` (`Rp.Void` for none).
-fn new_fun(name: &str, ret: int) => Fun:
+# A function with the result representation `ret` (`Rp.Void` for none).
+def new_fun(name: &str, ret: int) -> Fun:
     let nm: buf<int> = new_buf(int, len(name))
     for k in 0..len(name):
         nm[k] = ch(name, k)

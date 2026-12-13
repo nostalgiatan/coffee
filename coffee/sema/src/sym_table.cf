@@ -1,12 +1,12 @@
-/#/ Symbol table of the semantic analyzer: names with a kind, kept as bytes in one pool so
-/#/ a name read from one module's source can be compared with one read from another.
-/#/
-/#/ One table serves two purposes. The *globals* table holds every module's top-level
-/#/ names; the checker builds a *scope* table per module (builtins, own and imported
-/#/ names) and pushes and pops locals on it, so a lookup is one scan from the top.
+# Symbol table of the semantic analyzer: names with a kind, kept as bytes in one pool so
+# a name read from one module's source can be compared with one read from another.
+#
+# One table serves two purposes. The *globals* table holds every module's top-level
+# names; the checker builds a *scope* table per module (builtins, own and imported
+# names) and pushes and pops locals on it, so a lookup is one scan from the top.
 use * in parser
 
-/#/ What a name stands for.
+# What a name stands for.
 enum Sk:
     Fn
     Class
@@ -25,11 +25,11 @@ enum Sk:
     Method
     Variant
 
-/#/ Rows with the same hash modulo this are chained, newest first (`head`, `link`; row + 1, 0 for none).
+# Rows with the same hash modulo this are chained, newest first (`head`, `link`; row + 1, 0 for none).
 let buckets = 4096
 
-/#/ A name is hashed before its bytes are compared. Kept small so it cannot overflow.
-fn hash_step(h: int, b: int) => int:
+# A name is hashed before its bytes are compared. Kept small so it cannot overflow.
+def hash_step(h: int, b: int) -> int:
     return (h * 31 + b + 1) % 1000003
 
 class Syms:
@@ -44,7 +44,7 @@ class Syms:
     ty: buf<int>
     link: buf<int>
     head: buf<int>
-    /#/ the index of member rows by owner (see `member_head`)
+    # the index of member rows by owner (see `member_head`)
     mh: buf<int>
     mx: buf<int>
     mn: int
@@ -54,7 +54,7 @@ class Syms:
     pool: buf<int>
     pool_n: int
 
-    fn grow(self) => void:
+    def grow(self) -> void:
         if self.n < len(self.hash):
             return
         let cap = (self.n + 1) * 2
@@ -69,14 +69,14 @@ class Syms:
         self.ty = buf_resize(self.ty, cap)
         self.link = buf_resize(self.link, cap)
 
-    fn put_byte(self, b: int) => void:
+    def put_byte(self, b: int) -> void:
         if self.pool_n >= len(self.pool):
             self.pool = buf_resize(self.pool, (self.pool_n + 1) * 2)
         self.pool[self.pool_n] = b
         self.pool_n = self.pool_n + 1
 
-    /#/ Appends a row whose name bytes are already in the pool from `start`.
-    fn push_row(self, start: int, h: int, kind: int, info: int, mod: int, tok: int) => int:
+    # Appends a row whose name bytes are already in the pool from `start`.
+    def push_row(self, start: int, h: int, kind: int, info: int, mod: int, tok: int) -> int:
         self.grow()
         let i = self.n
         self.hash[i] = h
@@ -94,8 +94,8 @@ class Syms:
         self.n = i + 1
         return i
 
-    /#/ Adds the name spelled by bytes [s, e) of `a`'s source.
-    fn add_span(self, a: &Ast, s: int, e: int, kind: int, info: int, mod: int, tok: int) => int:
+    # Adds the name spelled by bytes [s, e) of `a`'s source.
+    def add_span(self, a: &Ast, s: int, e: int, kind: int, info: int, mod: int, tok: int) -> int:
         let start = self.pool_n
         let h = 0
         for k in s..e:
@@ -104,10 +104,10 @@ class Syms:
             h = hash_step(h, b)
         return self.push_row(start, h, kind, info, mod, tok)
 
-    fn add_tok(self, a: &Ast, tok: int, kind: int, info: int, mod: int) => int:
+    def add_tok(self, a: &Ast, tok: int, kind: int, info: int, mod: int) -> int:
         return self.add_span(a, a.toks.start[tok], a.toks.end[tok], kind, info, mod, tok)
 
-    fn add_text(self, s: &str, kind: int, info: int, mod: int) => int:
+    def add_text(self, s: &str, kind: int, info: int, mod: int) -> int:
         let start = self.pool_n
         let h = 0
         for k in 0..len(s):
@@ -116,8 +116,8 @@ class Syms:
             h = hash_step(h, b)
         return self.push_row(start, h, kind, info, mod, -1)
 
-    /#/ Copies row `i` of `o`, with its kind, info and module.
-    fn copy_row(self, o: &Syms, i: int) => int:
+    # Copies row `i` of `o`, with its kind, info and module.
+    def copy_row(self, o: &Syms, i: int) -> int:
         let start = self.pool_n
         for k in 0..o.size[i]:
             self.put_byte(o.pool[o.off[i] + k])
@@ -125,23 +125,23 @@ class Syms:
         self.ty[r] = o.ty[i]
         return r
 
-    /#/ Row `i` is named by bytes [s, e) of `a`'s source.
-    fn same_span(self, i: int, a: &Ast, s: int, e: int, h: int) => bool:
-        if self.hash[i] != h || self.size[i] != e - s:
-            return false
+    # Row `i` is named by bytes [s, e) of `a`'s source.
+    def same_span(self, i: int, a: &Ast, s: int, e: int, h: int) -> bool:
+        if self.hash[i] != h or self.size[i] != e - s:
+            return False
         for k in 0..self.size[i]:
             if self.pool[self.off[i] + k] != a.byte_at(s + k):
-                return false
-        return true
+                return False
+        return True
 
-    fn span_hash(self, a: &Ast, s: int, e: int) => int:
+    def span_hash(self, a: &Ast, s: int, e: int) -> int:
         let h = 0
         for k in s..e:
             h = hash_step(h, a.byte_at(k))
         return h
 
-    /#/ The newest row at or above `lo` named like [s, e); -1 when there is none.
-    fn find_span(self, a: &Ast, s: int, e: int, lo: int) => int:
+    # The newest row at or above `lo` named like [s, e); -1 when there is none.
+    def find_span(self, a: &Ast, s: int, e: int, lo: int) -> int:
         let h = self.span_hash(a, s, e)
         let i = self.head[h % buckets] - 1
         while i >= lo:
@@ -150,65 +150,65 @@ class Syms:
             i = self.link[i] - 1
         return -1
 
-    fn find_tok(self, a: &Ast, tok: int, lo: int) => int:
+    def find_tok(self, a: &Ast, tok: int, lo: int) -> int:
         return self.find_span(a, a.toks.start[tok], a.toks.end[tok], lo)
 
-    /#/ The newest row of module `mod` named like `tok` and not a field; -1 when none.
-    fn find_in_module(self, a: &Ast, tok: int, mod: int) => int:
+    # The newest row of module `mod` named like `tok` and not a field; -1 when none.
+    def find_in_module(self, a: &Ast, tok: int, mod: int) -> int:
         let s = a.toks.start[tok]
         let e = a.toks.end[tok]
         let h = self.span_hash(a, s, e)
         let i = self.head[h % buckets] - 1
         while i >= 0:
-            if self.mod[i] == mod && self.kind[i] != int(Sk.Field) && self.kind[i] != int(Sk.Module) && self.kind[i] != int(Sk.Import) && self.kind[i] != int(Sk.Parent) && self.kind[i] != int(Sk.Method) && self.kind[i] != int(Sk.Variant) && self.same_span(i, a, s, e, h):
+            if self.mod[i] == mod and self.kind[i] != int(Sk.Field) and self.kind[i] != int(Sk.Module) and self.kind[i] != int(Sk.Import) and self.kind[i] != int(Sk.Parent) and self.kind[i] != int(Sk.Method) and self.kind[i] != int(Sk.Variant) and self.same_span(i, a, s, e, h):
                 return i
             i = self.link[i] - 1
         return -1
 
-    /#/ The module row named like `tok`; -1 when none.
-    fn find_module(self, a: &Ast, tok: int) => int:
+    # The module row named like `tok`; -1 when none.
+    def find_module(self, a: &Ast, tok: int) -> int:
         let s = a.toks.start[tok]
         let e = a.toks.end[tok]
         let h = self.span_hash(a, s, e)
         let i = 0
         while i < self.n:
-            if self.kind[i] == int(Sk.Module) && self.same_span(i, a, s, e, h):
+            if self.kind[i] == int(Sk.Module) and self.same_span(i, a, s, e, h):
                 return i
             i = i + 1
         return -1
 
-    /#/ The module row named like row `i` (an Import row); -1 when there is none.
-    fn find_module_row(self, i: int) => int:
+    # The module row named like row `i` (an Import row); -1 when there is none.
+    def find_module_row(self, i: int) -> int:
         let k = 0
         while k < self.n:
-            if self.kind[k] == int(Sk.Module) && self.hash[k] == self.hash[i] && self.size[k] == self.size[i]:
-                let same = true
+            if self.kind[k] == int(Sk.Module) and self.hash[k] == self.hash[i] and self.size[k] == self.size[i]:
+                let same = True
                 for b in 0..self.size[k]:
                     if self.pool[self.off[k] + b] != self.pool[self.off[i] + b]:
-                        same = false
+                        same = False
                 if same:
                     return k
             k = k + 1
         return -1
 
-    /#/ The Class row named like row `i` (a Parent row); -1 when there is none.
-    fn find_class_row(self, i: int) => int:
+    # The Class row named like row `i` (a Parent row); -1 when there is none.
+    def find_class_row(self, i: int) -> int:
         let k = 0
         while k < self.n:
-            if self.kind[k] == int(Sk.Class) && self.hash[k] == self.hash[i] && self.size[k] == self.size[i]:
-                let same = true
+            if self.kind[k] == int(Sk.Class) and self.hash[k] == self.hash[i] and self.size[k] == self.size[i]:
+                let same = True
                 for b in 0..self.size[k]:
                     if self.pool[self.off[k] + b] != self.pool[self.off[i] + b]:
-                        same = false
+                        same = False
                 if same:
                     return k
             k = k + 1
         return -1
 
-    /#/ Drops every row from `mark` up.
-    /#/ The newest member row (field, method, variant or parent) of `owner` as row + 1; 0 when none.
-    /#/ `member_next` goes on to the one before. The index takes in the rows added since its last use.
-    fn member_head(self, owner: int) => int:
+    # Drops every row from `mark` up.
+    # The newest member row (field, method, variant or parent) of `owner` as row + 1; 0 when none.
+    # `member_next` goes on to the one before. The index takes in the rows added since its last use.
+    def member_head(self, owner: int) -> int:
         if self.mg != self.gen:
             self.mg = self.gen
             self.mn = 0
@@ -220,20 +220,20 @@ class Syms:
             self.mx = buf_resize(self.mx, (self.n + 1) * 2)
         while self.mn < self.n:
             let k = self.kind[self.mn]
-            if k == int(Sk.Field) || k == int(Sk.Method) || k == int(Sk.Variant) || k == int(Sk.Parent):
+            if k == int(Sk.Field) or k == int(Sk.Method) or k == int(Sk.Variant) or k == int(Sk.Parent):
                 let o = self.info[self.mn]
-                if o >= 0 && o < len(self.mh):
+                if o >= 0 and o < len(self.mh):
                     self.mx[self.mn] = self.mh[o]
                     self.mh[o] = self.mn + 1
             self.mn = self.mn + 1
-        if owner < 0 || owner >= len(self.mh):
+        if owner < 0 or owner >= len(self.mh):
             return 0
         return self.mh[owner]
 
-    fn member_next(self, row: int) => int:
+    def member_next(self, row: int) -> int:
         return self.mx[row]
 
-    fn truncate(self, mark: int) => void:
+    def truncate(self, mark: int) -> void:
         if mark < self.n:
             self.gen = self.gen + 1
             let k = self.n - 1
@@ -243,11 +243,11 @@ class Syms:
             self.pool_n = self.off[mark]
             self.n = mark
 
-    /#/ First byte of row `i`'s name, 0 for an empty one.
-    fn first_byte(self, i: int) => int:
+    # First byte of row `i`'s name, 0 for an empty one.
+    def first_byte(self, i: int) -> int:
         if self.size[i] == 0:
             return 0
         return self.pool[self.off[i]]
 
-fn new_syms() => Syms:
+def new_syms() -> Syms:
     return Syms { hash: new_buf(int, 64), off: new_buf(int, 64), size: new_buf(int, 64), kind: new_buf(int, 64), info: new_buf(int, 64), mod: new_buf(int, 64), used: new_buf(int, 64), tok: new_buf(int, 64), ty: new_buf(int, 64), link: new_buf(int, 64), head: new_buf(int, buckets), mh: new_buf(int, 64), mx: new_buf(int, 64), mn: 0, gen: 0, mg: 0, n: 0, pool: new_buf(int, 256), pool_n: 0 }

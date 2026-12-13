@@ -1,37 +1,37 @@
-/#/ `coffee2 -c header.h`: a `.cfc` of `c fn` declarations read from a C header.
-/#/ `coffee2 --have-c file.cf`: a `.h` for the `c fn` the file defines.
-/#/ This is not a C compiler: no preprocessing (`#` lines are dropped, `#include` is not followed, macros are not
-/#/ expanded), and only declarations are read. What the `.cfc` cannot say is left out with a comment line saying so:
-/#/ structs by value, `long double`, unions and enums as such (an enum is an `int(4)+`, a struct is opaque).
+# `coffee2 -c header.h`: a `.cfc` of `c def` declarations read from a C header.
+# `coffee2 --have-c file.cf`: a `.h` for the `c def` the file defines.
+# This is not a C compiler: no preprocessing (`#` lines are dropped, `#include` is not followed, macros are not
+# expanded), and only declarations are read. What the `.cfc` cannot say is left out with a comment line saying so:
+# structs by value, `long double`, unions and enums as such (an enum is an `int(4)+`, a struct is opaque).
 
-fn hg_alpha(c: int) => bool:
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+def hg_alpha(c: int) -> bool:
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_'
 
-fn hg_digit(c: int) => bool:
-    return c >= '0' && c <= '9'
+def hg_digit(c: int) -> bool:
+    return c >= '0' and c <= '9'
 
-/#/ Is `w` one of the words of `list` (separated by spaces)?
-fn hg_word_in(list: &str, w: &Txt) => bool:
+# Is `w` one of the words of `list` (separated by spaces)?
+def hg_word_in(list: &str, w: &Txt) -> bool:
     let i = 0
     let n = len(list)
     while i < n:
         let j = i
-        while j < n && ch(list, j) != 32:
+        while j < n and ch(list, j) != 32:
             j = j + 1
-        if j - i == w.n && w.n > 0:
-            let same = true
+        if j - i == w.n and w.n > 0:
+            let same = True
             for k in 0..w.n:
                 if ch(list, i + k) != w.b[k]:
-                    same = false
+                    same = False
             if same:
-                return true
+                return True
         i = j + 1
-    return false
+    return False
 
-/#/ A parameter named like a Coffee keyword gets a `_` after it.
-fn hg_safe(name: &Txt) => Txt:
+# A parameter named like a Coffee keyword gets a `_` after it.
+def hg_safe(name: &Txt) -> Txt:
     let r = copy_txt(name)
-    if hg_word_in(" fn let if else elif for while in return use class copy clone mv rm type as c true false nil and or not match enum pub self ", name):
+    if hg_word_in(" def let if else elif for while in return use class copy clone mv del type as c True False nil and or not match enum pub self ", name):
         r.put("_")
     return r
 
@@ -41,22 +41,22 @@ class CHdr:
     te: buf<int>
     nt: int
     p: int
-    /#/ the `type X: object` lines and the `c fn` lines
+    # the `type X: object` lines and the `c def` lines
     types: Txt
     fns: Txt
     nfn: int
     nskip: int
-    /#/ the type names known: `name=text=kind` per line (kind 0 a plain type, 1 a char type, 2 a handle, 3 void, 9 unknown)
+    # the type names known: `name=text=kind` per line (kind 0 a plain type, 1 a char type, 2 a handle, 3 void, 9 unknown)
     aliases: Txt
-    /#/ the struct and union tags: `tag=name` per line
+    # the struct and union tags: `tag=name` per line
     tags: Txt
-    /#/ the declaration specifiers last read
+    # the declaration specifiers last read
     sp_text: Txt
     sp_kind: int
     sp_static: bool
     sp_typedef: bool
     sp_anon: bool
-    /#/ the declarator last read
+    # the declarator last read
     d_name: Txt
     d_depth: int
     d_fn: bool
@@ -64,11 +64,11 @@ class CHdr:
     d_params: Txt
     d_bad: bool
     p_bad: bool
-    /#/ the result of the last `find_alias` / `find_tag`
+    # the result of the last `find_alias` / `find_tag`
     f_text: Txt
     f_kind: int
 
-    fn add_tok(self, s: int, e: int) => void:
+    def add_tok(self, s: int, e: int) -> void:
         if self.nt >= len(self.ts):
             self.ts = buf_resize(self.ts, self.nt * 2 + 16)
             self.te = buf_resize(self.te, self.nt * 2 + 16)
@@ -76,120 +76,120 @@ class CHdr:
         self.te[self.nt] = e
         self.nt = self.nt + 1
 
-    /#/ Splits the text into tokens: words, numbers, strings and single characters (`...` is one token).
-    fn lex(self) => void:
+    # Splits the text into tokens: words, numbers, strings and single characters (`...` is one token).
+    def lex(self) -> void:
         let n = self.src.n
         let i = 0
-        let bol = true
+        let bol = True
         while i < n:
             let c = self.src.b[i]
             if c == 10:
-                bol = true
+                bol = True
                 i = i + 1
-            elif c == 32 || c == 9 || c == 13 || c == 12 || c == 11:
+            elif c == 32 or c == 9 or c == 13 or c == 12 or c == 11:
                 i = i + 1
-            elif c == '#' && bol:
-                while i < n && self.src.b[i] != 10:
-                    if self.src.b[i] == 92 && i + 1 < n && self.src.b[i + 1] == 10:
+            elif c == '#' and bol:
+                while i < n and self.src.b[i] != 10:
+                    if self.src.b[i] == 92 and i + 1 < n and self.src.b[i + 1] == 10:
                         i = i + 1
                     i = i + 1
-            elif c == '/' && i + 1 < n && self.src.b[i + 1] == '/':
-                while i < n && self.src.b[i] != 10:
+            elif c == '/' and i + 1 < n and self.src.b[i + 1] == '/':
+                while i < n and self.src.b[i] != 10:
                     i = i + 1
-            elif c == '/' && i + 1 < n && self.src.b[i + 1] == '*':
+            elif c == '/' and i + 1 < n and self.src.b[i + 1] == '*':
                 i = i + 2
-                while i + 1 < n && !(self.src.b[i] == '*' && self.src.b[i + 1] == '/'):
+                while i + 1 < n and not (self.src.b[i] == '*' and self.src.b[i + 1] == '/'):
                     i = i + 1
                 i = i + 2
             elif hg_alpha(c):
                 let s = i
-                while i < n && (hg_alpha(self.src.b[i]) || hg_digit(self.src.b[i])):
+                while i < n and (hg_alpha(self.src.b[i]) or hg_digit(self.src.b[i])):
                     i = i + 1
                 self.add_tok(s, i)
-                bol = false
+                bol = False
             elif hg_digit(c):
                 let s = i
-                while i < n && (hg_alpha(self.src.b[i]) || hg_digit(self.src.b[i]) || self.src.b[i] == '.'):
+                while i < n and (hg_alpha(self.src.b[i]) or hg_digit(self.src.b[i]) or self.src.b[i] == '.'):
                     i = i + 1
                 self.add_tok(s, i)
-                bol = false
-            elif c == '"' || c == 39:
+                bol = False
+            elif c == '"' or c == 39:
                 let s = i
                 i = i + 1
-                while i < n && self.src.b[i] != c:
+                while i < n and self.src.b[i] != c:
                     if self.src.b[i] == 92:
                         i = i + 1
                     i = i + 1
                 i = i + 1
                 self.add_tok(s, i)
-                bol = false
-            elif c == '.' && i + 2 < n && self.src.b[i + 1] == '.' && self.src.b[i + 2] == '.':
+                bol = False
+            elif c == '.' and i + 2 < n and self.src.b[i + 1] == '.' and self.src.b[i + 2] == '.':
                 self.add_tok(i, i + 3)
                 i = i + 3
-                bol = false
+                bol = False
             else:
                 self.add_tok(i, i + 1)
                 i = i + 1
-                bol = false
+                bol = False
 
-    /#/ Is token `i` the word `w`?
-    fn eq(self, i: int, w: &str) => bool:
+    # Is token `i` the word `w`?
+    def eq(self, i: int, w: &str) -> bool:
         if i >= self.nt:
-            return false
+            return False
         let s = self.ts[i]
         if self.te[i] - s != len(w):
-            return false
+            return False
         for k in 0..len(w):
             if self.src.b[s + k] != ch(w, k):
-                return false
-        return true
+                return False
+        return True
 
-    fn ident_at(self, i: int) => bool:
+    def ident_at(self, i: int) -> bool:
         if i >= self.nt:
-            return false
+            return False
         return hg_alpha(self.src.b[self.ts[i]])
 
-    fn str_at(self, i: int) => bool:
+    def str_at(self, i: int) -> bool:
         if i >= self.nt:
-            return false
+            return False
         return self.src.b[self.ts[i]] == '"'
 
-    fn text(self, i: int) => Txt:
+    def text(self, i: int) -> Txt:
         return slice(&self.src, self.ts[i], self.te[i])
 
-    fn is_qual(self, i: int) => bool:
-        return self.eq(i, "const") || self.eq(i, "volatile") || self.eq(i, "restrict") || self.eq(i, "__restrict") || self.eq(i, "__restrict__") || self.eq(i, "register") || self.eq(i, "inline") || self.eq(i, "__inline") || self.eq(i, "__inline__") || self.eq(i, "_Noreturn") || self.eq(i, "__extension__") || self.eq(i, "extern") || self.eq(i, "auto") || self.eq(i, "_Thread_local") || self.eq(i, "_Atomic")
+    def is_qual(self, i: int) -> bool:
+        return self.eq(i, "const") or self.eq(i, "volatile") or self.eq(i, "restrict") or self.eq(i, "__restrict") or self.eq(i, "__restrict__") or self.eq(i, "register") or self.eq(i, "inline") or self.eq(i, "__inline") or self.eq(i, "__inline__") or self.eq(i, "_Noreturn") or self.eq(i, "__extension__") or self.eq(i, "extern") or self.eq(i, "auto") or self.eq(i, "_Thread_local") or self.eq(i, "_Atomic")
 
-    fn is_attr(self, i: int) => bool:
-        return self.eq(i, "__attribute__") || self.eq(i, "__declspec") || self.eq(i, "__asm__") || self.eq(i, "__asm") || self.eq(i, "asm")
+    def is_attr(self, i: int) -> bool:
+        return self.eq(i, "__attribute__") or self.eq(i, "__declspec") or self.eq(i, "__asm__") or self.eq(i, "__asm") or self.eq(i, "asm")
 
-    /#/ `p` is at an opening bracket: the index after its match.
-    fn skip_pair(self, p: int) => int:
+    # `p` is at an opening bracket: the index after its match.
+    def skip_pair(self, p: int) -> int:
         let d = 0
         let i = p
         while i < self.nt:
-            if self.eq(i, "(") || self.eq(i, "{") || self.eq(i, "["):
+            if self.eq(i, "(") or self.eq(i, "{") or self.eq(i, "["):
                 d = d + 1
-            elif self.eq(i, ")") || self.eq(i, "}") || self.eq(i, "]"):
+            elif self.eq(i, ")") or self.eq(i, "}") or self.eq(i, "]"):
                 d = d - 1
                 if d == 0:
                     return i + 1
             i = i + 1
         return self.nt
 
-    /#/ After `p`, the index past the next `;` outside brackets (or `,` when `comma`).
-    fn skip_decl(self, p: int, comma: bool) => int:
+    # After `p`, the index past the next `;` outside brackets (or `,` when `comma`).
+    def skip_decl(self, p: int, comma: bool) -> int:
         let i = p
         while i < self.nt:
-            if self.eq(i, "(") || self.eq(i, "{") || self.eq(i, "["):
+            if self.eq(i, "(") or self.eq(i, "{") or self.eq(i, "["):
                 i = self.skip_pair(i)
-            elif self.eq(i, ";") || (comma && self.eq(i, ",")):
+            elif self.eq(i, ";") or (comma and self.eq(i, ",")):
                 return i
             else:
                 i = i + 1
         return i
 
-    fn add_alias(self, name: &Txt, text: &Txt, kind: int) => void:
+    def add_alias(self, name: &Txt, text: &Txt, kind: int) -> void:
         self.aliases.put_all(name)
         self.aliases.put_byte('=')
         self.aliases.put_all(text)
@@ -197,24 +197,24 @@ class CHdr:
         self.aliases.put_byte('0' + kind)
         self.aliases.put_byte(10)
 
-    /#/ Looks `name` up in the list of lines `name=text=kind`; the last match wins.
-    fn find_in(self, list: &Txt, name: &Txt, kinded: bool) => bool:
-        let found = false
+    # Looks `name` up in the list of lines `name=text=kind`; the last match wins.
+    def find_in(self, list: &Txt, name: &Txt, kinded: bool) -> bool:
+        let found = False
         let i = 0
         while i < list.n:
             let j = i
-            while j < list.n && list.b[j] != 10:
+            while j < list.n and list.b[j] != 10:
                 j = j + 1
             let k = i
-            while k < j && list.b[k] != '=':
+            while k < j and list.b[k] != '=':
                 k = k + 1
             if k - i == name.n:
-                let same = true
+                let same = True
                 for m in 0..name.n:
                     if list.b[i + m] != name.b[m]:
-                        same = false
+                        same = False
                 if same:
-                    found = true
+                    found = True
                     if kinded:
                         self.f_text = slice(list, k + 1, j - 2)
                         self.f_kind = list.b[j - 1] - '0'
@@ -223,41 +223,41 @@ class CHdr:
             i = j + 1
         return found
 
-    fn find_alias(self, name: &Txt) => bool:
-        return self.find_in(&self.aliases, name, true)
+    def find_alias(self, name: &Txt) -> bool:
+        return self.find_in(&self.aliases, name, True)
 
-    fn find_tag(self, name: &Txt) => bool:
-        return self.find_in(&self.tags, name, false)
+    def find_tag(self, name: &Txt) -> bool:
+        return self.find_in(&self.tags, name, False)
 
-    /#/ A new opaque type `name`.
-    fn add_handle(self, name: &Txt) => void:
+    # A new opaque type `name`.
+    def add_handle(self, name: &Txt) -> void:
         self.types.put("type ")
         self.types.put_all(name)
         self.types.put(": object\n")
         self.add_alias(name, name, 2)
 
-    fn seed(self) => void:
+    def seed(self) -> void:
         self.aliases.put("size_t=int=0\nssize_t=int=0\nptrdiff_t=int=0\nintptr_t=int=0\nuintptr_t=int=0\ntime_t=int=0\noff_t=int=0\n")
         self.aliases.put("int8_t=int(1)+=1\nuint8_t=int(1)-=1\nint16_t=int(2)+=0\nuint16_t=int(2)-=0\nint32_t=int(4)+=0\nuint32_t=int(4)-=0\nint64_t=int=0\nuint64_t=int(8)-=0\n")
         self.aliases.put("pid_t=int(4)+=0\nwchar_t=int(4)+=0\nbool=bool=0\nFILE=FILE=2\n")
 
-    /#/ Reads declaration specifiers at `p` into `sp_*`.
-    fn specs(self) => void:
-        self.sp_static = false
-        self.sp_typedef = false
-        self.sp_anon = false
+    # Reads declaration specifiers at `p` into `sp_*`.
+    def specs(self) -> void:
+        self.sp_static = False
+        self.sp_typedef = False
+        self.sp_anon = False
         let uns = 0
         let sig = 0
         let sh = 0
         let lg = 0
-        let has_c = false
-        let has_i = false
-        let has_f = false
-        let has_d = false
-        let has_v = false
-        let has_b = false
-        let any = false
-        let named = false
+        let has_c = False
+        let has_i = False
+        let has_f = False
+        let has_d = False
+        let has_v = False
+        let has_b = False
+        let any = False
+        let named = False
         let tname = new_txt()
         let tkind = 0
         let p = self.p
@@ -265,10 +265,10 @@ class CHdr:
             if self.is_qual(p):
                 p = p + 1
             elif self.eq(p, "static"):
-                self.sp_static = true
+                self.sp_static = True
                 p = p + 1
             elif self.eq(p, "typedef"):
-                self.sp_typedef = true
+                self.sp_typedef = True
                 p = p + 1
             elif self.is_attr(p):
                 p = p + 1
@@ -276,47 +276,47 @@ class CHdr:
                     p = self.skip_pair(p)
             elif self.eq(p, "unsigned"):
                 uns = uns + 1
-                any = true
+                any = True
                 p = p + 1
             elif self.eq(p, "signed"):
                 sig = sig + 1
-                any = true
+                any = True
                 p = p + 1
             elif self.eq(p, "short"):
                 sh = sh + 1
-                any = true
+                any = True
                 p = p + 1
             elif self.eq(p, "long"):
                 lg = lg + 1
-                any = true
+                any = True
                 p = p + 1
             elif self.eq(p, "int"):
-                has_i = true
-                any = true
+                has_i = True
+                any = True
                 p = p + 1
             elif self.eq(p, "char"):
-                has_c = true
-                any = true
+                has_c = True
+                any = True
                 p = p + 1
             elif self.eq(p, "float"):
-                has_f = true
-                any = true
+                has_f = True
+                any = True
                 p = p + 1
             elif self.eq(p, "double"):
-                has_d = true
-                any = true
+                has_d = True
+                any = True
                 p = p + 1
             elif self.eq(p, "void"):
-                has_v = true
-                any = true
+                has_v = True
+                any = True
                 p = p + 1
             elif self.eq(p, "_Bool"):
-                has_b = true
-                any = true
+                has_b = True
+                any = True
                 p = p + 1
-            elif self.eq(p, "struct") || self.eq(p, "union"):
+            elif self.eq(p, "struct") or self.eq(p, "union"):
                 p = p + 1
-                while self.is_attr(p) || self.is_qual(p):
+                while self.is_attr(p) or self.is_qual(p):
                     p = p + 1
                     if self.eq(p, "("):
                         p = self.skip_pair(p)
@@ -335,10 +335,10 @@ class CHdr:
                         tname.clear()
                         tname.put_all(&tag)
                 else:
-                    self.sp_anon = true
+                    self.sp_anon = True
                 if self.eq(p, "{"):
                     p = self.skip_pair(p)
-                named = true
+                named = True
                 tkind = 2
             elif self.eq(p, "enum"):
                 p = p + 1
@@ -346,11 +346,11 @@ class CHdr:
                     p = p + 1
                 if self.eq(p, "{"):
                     p = self.skip_pair(p)
-                named = true
+                named = True
                 tname.clear()
                 tname.put("int(4)+")
                 tkind = 0
-            elif self.ident_at(p) && !named && !any:
+            elif self.ident_at(p) and not named and not any:
                 let nm = self.text(p)
                 if self.find_alias(&nm):
                     tname.clear()
@@ -359,13 +359,13 @@ class CHdr:
                 else:
                     tname.clear()
                     tkind = 9
-                named = true
+                named = True
                 p = p + 1
             else:
                 break
         self.p = p
         self.sp_text.clear()
-        if named && (tkind != 9 || !any):
+        if named and (tkind != 9 or not any):
             self.sp_text.put_all(&tname)
             self.sp_kind = tkind
         elif has_v:
@@ -401,7 +401,7 @@ class CHdr:
             else:
                 self.sp_text.put("int")
             self.sp_kind = 0
-        elif has_i || uns > 0 || sig > 0:
+        elif has_i or uns > 0 or sig > 0:
             if uns > 0:
                 self.sp_text.put("int(4)-")
             else:
@@ -410,33 +410,33 @@ class CHdr:
         else:
             self.sp_kind = 9
 
-    /#/ The Coffee type for a base type behind `depth` stars; false when it has none.
-    fn render(self, base: &Txt, kind: int, depth: int, fnptr: bool, result: bool, out: &Txt) => bool:
+    # The Coffee type for a base type behind `depth` stars; false when it has none.
+    def render(self, base: &Txt, kind: int, depth: int, fnptr: bool, result: bool, out: &Txt) -> bool:
         if fnptr:
             out.put("object")
-            return true
+            return True
         if depth == 0:
-            if kind == 0 || kind == 1:
+            if kind == 0 or kind == 1:
                 out.put_all(base)
-                return true
+                return True
             if kind == 3:
                 out.put("void")
-                return true
-            return false
+                return True
+            return False
         if depth == 1:
-            if kind == 1 && base.is("int(1)+") && !result:
+            if kind == 1 and base.is("int(1)+") and not result:
                 out.put("string")
-                return true
+                return True
             if kind == 2:
                 out.put_all(base)
-                return true
+                return True
         out.put("object")
-        return true
+        return True
 
-    /#/ The parameters after `(` at `p0`, as `name: type, ...` in `out`; the index after the `)`.
-    fn params_into(self, p0: int, out: &Txt) => int:
+    # The parameters after `(` at `p0`, as `name: type, ...` in `out`; the index after the `)`.
+    def params_into(self, p0: int, out: &Txt) -> int:
         let p = p0
-        if self.eq(p, "void") && self.eq(p + 1, ")"):
+        if self.eq(p, "void") and self.eq(p + 1, ")"):
             return p + 2
         if self.eq(p, ")"):
             return p + 1
@@ -455,7 +455,7 @@ class CHdr:
                 self.declarator()
                 p = self.p
                 let ty = new_txt()
-                let ok = self.render(&btext, bk, self.d_depth, self.d_fnptr || self.d_fn, false, &ty)
+                let ok = self.render(&btext, bk, self.d_depth, self.d_fnptr or self.d_fn, False, &ty)
                 if self.d_name.n == 0:
                     let an = f"a{idx}"
                     out.put(&an)
@@ -464,39 +464,39 @@ class CHdr:
                     out.put_all(&nm)
                 out.put(": ")
                 out.put_all(&ty)
-                if !ok:
-                    self.p_bad = true
+                if not ok:
+                    self.p_bad = True
             idx = idx + 1
             if self.eq(p, ","):
                 p = p + 1
             elif self.eq(p, ")"):
                 return p + 1
             else:
-                self.p_bad = true
-                while p < self.nt && !self.eq(p, ")"):
-                    if self.eq(p, "(") || self.eq(p, "["):
+                self.p_bad = True
+                while p < self.nt and not self.eq(p, ")"):
+                    if self.eq(p, "(") or self.eq(p, "["):
                         p = self.skip_pair(p)
                     else:
                         p = p + 1
                 return p + 1
         return p
 
-    /#/ Reads one declarator at `p` into `d_*`: stars, a name, a parameter list or array brackets.
-    fn declarator(self) => void:
+    # Reads one declarator at `p` into `d_*`: stars, a name, a parameter list or array brackets.
+    def declarator(self) -> void:
         let p = self.p
         let depth = 0
         let name = new_txt()
         let params = new_txt()
-        let is_fn = false
-        let fnptr = false
-        let bad = false
-        while self.eq(p, "*") || self.is_qual(p):
+        let is_fn = False
+        let fnptr = False
+        let bad = False
+        while self.eq(p, "*") or self.is_qual(p):
             if self.eq(p, "*"):
                 depth = depth + 1
             p = p + 1
-        if self.eq(p, "(") && self.eq(p + 1, "*"):
+        if self.eq(p, "(") and self.eq(p + 1, "*"):
             p = p + 2
-            while self.eq(p, "*") || self.is_qual(p):
+            while self.eq(p, "*") or self.is_qual(p):
                 p = p + 1
             if self.ident_at(p):
                 name = self.text(p)
@@ -507,16 +507,16 @@ class CHdr:
                 p = p + 1
             if self.eq(p, "("):
                 p = self.skip_pair(p)
-            fnptr = true
+            fnptr = True
         else:
-            if self.ident_at(p) && !self.is_attr(p):
+            if self.ident_at(p) and not self.is_attr(p):
                 name = self.text(p)
                 p = p + 1
             if self.eq(p, "("):
-                self.p_bad = false
+                self.p_bad = False
                 p = self.params_into(p + 1, &params)
                 bad = self.p_bad
-                is_fn = true
+                is_fn = True
             while self.eq(p, "["):
                 p = self.skip_pair(p)
                 depth = depth + 1
@@ -532,14 +532,14 @@ class CHdr:
         self.d_fnptr = fnptr
         self.d_bad = bad
 
-    /#/ One top-level declaration.
-    fn top(self) => void:
+    # One top-level declaration.
+    def top(self) -> void:
         let p = self.p
-        if self.eq(p, ";") || self.eq(p, "}"):
+        if self.eq(p, ";") or self.eq(p, "}"):
             self.p = p + 1
             return
-        if self.eq(p, "extern") && self.str_at(p + 1):
-            /#/ `extern "C" {` opens a block of declarations; its `}` is dropped above
+        if self.eq(p, "extern") and self.str_at(p + 1):
+            # `extern "C" {` opens a block of declarations; its `}` is dropped above
             p = p + 2
             if self.eq(p, "{"):
                 p = p + 1
@@ -555,26 +555,26 @@ class CHdr:
         if self.eq(self.p, ";"):
             self.p = self.p + 1
             return
-        let first = true
+        let first = True
         while self.p < self.nt:
             self.declarator()
             let p2 = self.p
-            if self.d_name.n == 0 && !self.d_fnptr:
-                self.p = self.skip_decl(p2, false)
+            if self.d_name.n == 0 and not self.d_fnptr:
+                self.p = self.skip_decl(p2, False)
                 if self.eq(self.p, ";"):
                     self.p = self.p + 1
                 return
             if is_typedef:
-                self.typedef_one(&btext, bk, anon && first)
-            elif self.d_fn && !self.d_fnptr && !is_static:
+                self.typedef_one(&btext, bk, anon and first)
+            elif self.d_fn and not self.d_fnptr and not is_static:
                 self.emit_fn(&btext, bk)
-            first = false
+            first = False
             p2 = self.p
             if self.eq(p2, "{"):
                 self.p = self.skip_pair(p2)
                 return
             if self.eq(p2, "="):
-                self.p = self.skip_decl(p2, true)
+                self.p = self.skip_decl(p2, True)
                 p2 = self.p
             if self.eq(p2, ","):
                 self.p = p2 + 1
@@ -582,51 +582,51 @@ class CHdr:
                 self.p = p2 + 1
                 return
             else:
-                self.p = self.skip_decl(p2, false)
+                self.p = self.skip_decl(p2, False)
                 if self.eq(self.p, ";"):
                     self.p = self.p + 1
                 return
 
-    fn typedef_one(self, btext: &Txt, bk: int, anon: bool) => void:
+    def typedef_one(self, btext: &Txt, bk: int, anon: bool) -> void:
         if self.d_fn:
             return
-        if anon && self.d_depth == 0 && !self.d_fnptr:
-            /#/ `typedef struct { ... } Name;`
+        if anon and self.d_depth == 0 and not self.d_fnptr:
+            # `typedef struct { ... } Name;`
             let nm = copy_txt(&self.d_name)
             self.add_handle(&nm)
             return
-        if self.d_depth == 0 && !self.d_fnptr:
+        if self.d_depth == 0 and not self.d_fnptr:
             self.add_alias(&self.d_name, btext, bk)
             return
         let ty = new_txt()
-        if self.render(btext, bk, self.d_depth, self.d_fnptr, false, &ty):
+        if self.render(btext, bk, self.d_depth, self.d_fnptr, False, &ty):
             self.add_alias(&self.d_name, &ty, 0)
 
-    fn emit_fn(self, btext: &Txt, bk: int) => void:
+    def emit_fn(self, btext: &Txt, bk: int) -> void:
         let ret = new_txt()
-        let ok = self.render(btext, bk, self.d_depth, false, true, &ret)
-        if !ok || self.d_bad:
+        let ok = self.render(btext, bk, self.d_depth, False, True, &ret)
+        if not ok or self.d_bad:
             self.nskip = self.nskip + 1
-            self.fns.put("/#/ skipped ")
+            self.fns.put("# skipped ")
             self.fns.put_all(&self.d_name)
             self.fns.put(": a type with no Coffee spelling\n")
             return
         self.nfn = self.nfn + 1
-        self.fns.put("c fn ")
+        self.fns.put("c def ")
         self.fns.put_all(&self.d_name)
         self.fns.put_byte('(')
         self.fns.put_all(&self.d_params)
-        self.fns.put(") => ")
+        self.fns.put(") -> ")
         self.fns.put_all(&ret)
         self.fns.put(":\n")
 
-fn new_chdr(src: Txt) => CHdr:
-    let g = CHdr { src: src, ts: new_buf(int, 256), te: new_buf(int, 256), nt: 0, p: 0, types: new_txt(), fns: new_txt(), nfn: 0, nskip: 0, aliases: new_txt(), tags: new_txt(), sp_text: new_txt(), sp_kind: 9, sp_static: false, sp_typedef: false, sp_anon: false, d_name: new_txt(), d_depth: 0, d_fn: false, d_fnptr: false, d_params: new_txt(), d_bad: false, p_bad: false, f_text: new_txt(), f_kind: 0 }
+def new_chdr(src: Txt) -> CHdr:
+    let g = CHdr { src: src, ts: new_buf(int, 256), te: new_buf(int, 256), nt: 0, p: 0, types: new_txt(), fns: new_txt(), nfn: 0, nskip: 0, aliases: new_txt(), tags: new_txt(), sp_text: new_txt(), sp_kind: 9, sp_static: False, sp_typedef: False, sp_anon: False, d_name: new_txt(), d_depth: 0, d_fn: False, d_fnptr: False, d_params: new_txt(), d_bad: False, p_bad: False, f_text: new_txt(), f_kind: 0 }
     g.seed()
     return g
 
-/#/ The `.cfc` text for the C header `src`; `name` is the file named in the first comment line.
-fn header_to_cfc(src: &Txt, name: &str) => Txt:
+# The `.cfc` text for the C header `src`; `name` is the file named in the first comment line.
+def header_to_cfc(src: &Txt, name: &str) -> Txt:
     let g = new_chdr(copy_txt(src))
     g.lex()
     while g.p < g.nt:
@@ -635,7 +635,7 @@ fn header_to_cfc(src: &Txt, name: &str) => Txt:
         if g.p == before:
             g.p = before + 1
     let out = new_txt()
-    let note = f"/#/ Generated by `coffee2 -c {name}`: the C declarations of the header as `c fn`.\n"
+    let note = f"# Generated by `coffee2 -c {name}`: the C declarations of the header as `c def`.\n"
     out.put(&note)
     out.put_all(&g.types)
     out.put_all(&g.fns)
@@ -643,11 +643,11 @@ fn header_to_cfc(src: &Txt, name: &str) => Txt:
         say(f"warning: no function declarations found in '{name}'\n")
     return out
 
-/#/ The path with its last extension (after the last `.` of the last name) replaced by `ext`.
-fn with_ext(path: &Txt, ext: &str) => Txt:
+# The path with its last extension (after the last `.` of the last name) replaced by `ext`.
+def with_ext(path: &Txt, ext: &str) -> Txt:
     let cut = path.n
     let i = path.n - 1
-    while i >= 0 && path.b[i] != 47:
+    while i >= 0 and path.b[i] != 47:
         if path.b[i] == '.':
             cut = i
             i = 0 - 1
@@ -657,8 +657,8 @@ fn with_ext(path: &Txt, ext: &str) => Txt:
     r.put(ext)
     return r
 
-/#/ `-c`: reads the header named as input and writes the `.cfc` (to `-o`, else beside it).
-fn gen_cfc_main(input: &Txt, output: &Txt) => int:
+# `-c`: reads the header named as input and writes the `.cfc` (to `-o`, else beside it).
+def gen_cfc_main(input: &Txt, output: &Txt) -> int:
     let src = read_file(input)
     if src.n < 0:
         say(f"error: cannot read '{txt_str(input)}' (-c wants a C header, .h or .c)\n")
@@ -671,45 +671,45 @@ fn gen_cfc_main(input: &Txt, output: &Txt) => int:
     write_file(&path, &cfc)
     return 0
 
-/#/ ---- --have-c ----
+# ---- --have-c ----
 
-/#/ Does the line starting at `i` of `t` start with `w`?
-fn hg_starts(t: &Txt, i: int, w: &str) => bool:
+# Does the line starting at `i` of `t` start with `w`?
+def hg_starts(t: &Txt, i: int, w: &str) -> bool:
     if i + len(w) > t.n:
-        return false
+        return False
     for k in 0..len(w):
         if t.b[i + k] != ch(w, k):
-            return false
-    return true
+            return False
+    return True
 
-fn hg_trim(t: &Txt) => Txt:
+def hg_trim(t: &Txt) -> Txt:
     let s = 0
     let e = t.n
-    while s < e && (t.b[s] == 32 || t.b[s] == 9):
+    while s < e and (t.b[s] == 32 or t.b[s] == 9):
         s = s + 1
-    while e > s && (t.b[e - 1] == 32 || t.b[e - 1] == 9 || t.b[e - 1] == 13):
+    while e > s and (t.b[e - 1] == 32 or t.b[e - 1] == 9 or t.b[e - 1] == 13):
         e = e - 1
     return slice(t, s, e)
 
-/#/ Is the line `name` in the list of lines `list`?
-fn hg_has_line(list: &Txt, name: &Txt) => bool:
+# Is the line `name` in the list of lines `list`?
+def hg_has_line(list: &Txt, name: &Txt) -> bool:
     let i = 0
     while i < list.n:
         let j = i
-        while j < list.n && list.b[j] != 10:
+        while j < list.n and list.b[j] != 10:
             j = j + 1
         if j - i == name.n:
-            let same = true
+            let same = True
             for k in 0..name.n:
                 if list.b[i + k] != name.b[k]:
-                    same = false
+                    same = False
             if same:
-                return true
+                return True
         i = j + 1
-    return false
+    return False
 
-/#/ The C spelling of the Coffee type `t`; false when there is none.
-fn hg_ctype(t: &Txt, handles: &Txt, out: &Txt) => bool:
+# The C spelling of the Coffee type `t`; false when there is none.
+def hg_ctype(t: &Txt, handles: &Txt, out: &Txt) -> bool:
     if t.is("int"):
         out.put("long long")
     elif t.is("float"):
@@ -718,22 +718,22 @@ fn hg_ctype(t: &Txt, handles: &Txt, out: &Txt) => bool:
         out.put("bool")
     elif t.is("void"):
         out.put("void")
-    elif t.is("str") || t.is("string"):
+    elif t.is("str") or t.is("string"):
         out.put("const char*")
-    elif t.is("object") || t.is("buf"):
+    elif t.is("object") or t.is("buf"):
         out.put("void*")
     elif hg_starts(t, 0, "int("):
         let size = 0
         let i = 4
-        while i < t.n && hg_digit(t.b[i]):
+        while i < t.n and hg_digit(t.b[i]):
             size = size * 10 + t.b[i] - '0'
             i = i + 1
-        if i < t.n && t.b[i] == ')':
+        if i < t.n and t.b[i] == ')':
             i = i + 1
-        if i < t.n && t.b[i] == '-':
+        if i < t.n and t.b[i] == '-':
             out.put("unsigned ")
         if size == 1:
-            if i < t.n && t.b[i] == '-':
+            if i < t.n and t.b[i] == '-':
                 out.put("char")
             else:
                 out.put("signed char")
@@ -744,35 +744,35 @@ fn hg_ctype(t: &Txt, handles: &Txt, out: &Txt) => bool:
         elif size == 8:
             out.put("long long")
         else:
-            return false
+            return False
     elif hg_starts(t, 0, "float("):
-        if t.n > 6 && t.b[6] == '4':
+        if t.n > 6 and t.b[6] == '4':
             out.put("float")
-        elif t.n > 6 && t.b[6] == '8':
+        elif t.n > 6 and t.b[6] == '8':
             out.put("double")
         else:
-            return false
+            return False
     elif hg_has_line(handles, t):
         out.put_all(t)
         out.put("*")
     else:
-        return false
-    return true
+        return False
+    return True
 
-/#/ The C header for the `c fn` that have a body in the Coffee text `src`; empty when there are none.
-fn have_c_header(src: &Txt, guard: &Txt) => Txt:
+# The C header for the `c def` that have a body in the Coffee text `src`; empty when there are none.
+def have_c_header(src: &Txt, guard: &Txt) -> Txt:
     let handles = new_txt()
     let i = 0
     while i < src.n:
         let j = i
-        while j < src.n && src.b[j] != 10:
+        while j < src.n and src.b[j] != 10:
             j = j + 1
         if hg_starts(src, i, "type "):
-            /#/ `type Name: object`
+            # `type Name: object`
             let ln = slice(src, i + 5, j)
             let colon = 0 - 1
             for k in 0..ln.n:
-                if ln.b[k] == ':' && colon < 0:
+                if ln.b[k] == ':' and colon < 0:
                     colon = k
             if colon > 0:
                 let nm = slice(&ln, 0, colon)
@@ -788,37 +788,37 @@ fn have_c_header(src: &Txt, guard: &Txt) => Txt:
     i = 0
     while i < src.n:
         let j = i
-        while j < src.n && src.b[j] != 10:
+        while j < src.n and src.b[j] != 10:
             j = j + 1
-        if hg_starts(src, i, "c fn "):
-            /#/ a definition when the next line that is not blank is indented
+        if hg_starts(src, i, "c def "):
+            # a definition when the next line that is not blank is indented
             let q = j + 1
-            let indented = false
-            let looking = true
-            while looking && q < src.n:
+            let indented = False
+            let looking = True
+            while looking and q < src.n:
                 let r = q
-                while r < src.n && (src.b[r] == 32 || src.b[r] == 9 || src.b[r] == 13):
+                while r < src.n and (src.b[r] == 32 or src.b[r] == 9 or src.b[r] == 13):
                     r = r + 1
-                if r < src.n && src.b[r] == 10:
+                if r < src.n and src.b[r] == 10:
                     q = r + 1
                 else:
-                    looking = false
-                    if r < src.n && r > q:
-                        indented = true
+                    looking = False
+                    if r < src.n and r > q:
+                        indented = True
             if indented:
-                if c_export(src, i + 5, j, &handles, &decls):
+                if c_export(src, i + 6, j, &handles, &decls):
                     count = count + 1
         i = j + 1
     let out = new_txt()
     if count == 0:
         return out
-    out.put("/* Generated by `coffee2 --have-c`: the `c fn` this program defines. */\n")
+    out.put("/* Generated by `coffee2 --have-c`: the `c def` this program defines. */\n")
     let top = f"#ifndef {txt_str(guard)}\n#define {txt_str(guard)}\n\n#include <stdbool.h>\n\n"
     out.put(&top)
     let k = 0
     while k < handles.n:
         let e = k
-        while e < handles.n && handles.b[e] != 10:
+        while e < handles.n and handles.b[e] != 10:
             e = e + 1
         let nm = slice(&handles, k, e)
         out.put("typedef struct ")
@@ -832,13 +832,13 @@ fn have_c_header(src: &Txt, guard: &Txt) => Txt:
     out.put("\n#ifdef __cplusplus\n}\n#endif\n\n#endif\n")
     return out
 
-/#/ Adds the C prototype of the `c fn` line `[lo, hi)` of `src` (after `c fn `) to `decls`; false when a type has no C spelling.
-fn c_export(src: &Txt, lo: int, hi: int, handles: &Txt, decls: &Txt) => bool:
+# Adds the C prototype of the `c def` line `[lo, hi)` of `src` (after `c def `) to `decls`; false when a type has no C spelling.
+def c_export(src: &Txt, lo: int, hi: int, handles: &Txt, decls: &Txt) -> bool:
     let paren = lo
-    while paren < hi && src.b[paren] != '(':
+    while paren < hi and src.b[paren] != '(':
         paren = paren + 1
     if paren >= hi:
-        return false
+        return False
     let name = slice(src, lo, paren)
     let close = paren
     let d = 0
@@ -851,56 +851,56 @@ fn c_export(src: &Txt, lo: int, hi: int, handles: &Txt, decls: &Txt) => bool:
                 break
         close = close + 1
     if close >= hi:
-        return false
+        return False
     let ret = new_txt()
     ret.put("void")
     let arrow = close + 1
-    while arrow + 1 < hi && !(src.b[arrow] == '=' && src.b[arrow + 1] == '>'):
+    while arrow + 1 < hi and not (src.b[arrow] == '-' and src.b[arrow + 1] == '>'):
         arrow = arrow + 1
     if arrow + 1 < hi:
         let rt = slice(src, arrow + 2, hi)
         let rt2 = hg_trim(&rt)
-        if rt2.n > 0 && rt2.b[rt2.n - 1] == ':':
+        if rt2.n > 0 and rt2.b[rt2.n - 1] == ':':
             rt2.n = rt2.n - 1
         let rt3 = hg_trim(&rt2)
         ret.clear()
-        if !hg_ctype(&rt3, handles, &ret):
+        if not hg_ctype(&rt3, handles, &ret):
             say(f"warning: --have-c: '{txt_str(&name)}' skipped, its result type has no C spelling\n")
-            return false
+            return False
     let line = new_txt()
     line.put_all(&ret)
     line.put_byte(' ')
     line.put_all(&name)
     line.put_byte('(')
-    /#/ the parameters, split at the commas outside parentheses
+    # the parameters, split at the commas outside parentheses
     let s = paren + 1
     let n_par = 0
     let depth = 0
     let k = paren + 1
     while k <= close:
         let at_end = k == close
-        if !at_end && src.b[k] == '(':
+        if not at_end and src.b[k] == '(':
             depth = depth + 1
-        elif !at_end && src.b[k] == ')':
+        elif not at_end and src.b[k] == ')':
             depth = depth - 1
-        if at_end || (src.b[k] == ',' && depth == 0):
+        if at_end or (src.b[k] == ',' and depth == 0):
             let par = slice(src, s, k)
             let par2 = hg_trim(&par)
             if par2.n > 0:
                 let colon = 0 - 1
                 for m in 0..par2.n:
-                    if par2.b[m] == ':' && colon < 0:
+                    if par2.b[m] == ':' and colon < 0:
                         colon = m
                 if colon < 0:
-                    return false
+                    return False
                 let pn = slice(&par2, 0, colon)
                 let pn2 = hg_trim(&pn)
                 let pt = slice(&par2, colon + 1, par2.n)
                 let pt2 = hg_trim(&pt)
                 let cty = new_txt()
-                if !hg_ctype(&pt2, handles, &cty):
+                if not hg_ctype(&pt2, handles, &cty):
                     say(f"warning: --have-c: '{txt_str(&name)}' skipped, the type of '{txt_str(&pn2)}' has no C spelling\n")
-                    return false
+                    return False
                 if n_par > 0:
                     line.put(", ")
                 line.put_all(&cty)
@@ -915,10 +915,10 @@ fn c_export(src: &Txt, lo: int, hi: int, handles: &Txt, decls: &Txt) => bool:
         line.put("void")
     line.put(");\n")
     decls.put_all(&line)
-    return true
+    return True
 
-/#/ The header guard for the file `path`: `NAME_H`, in upper case.
-fn guard_of(path: &Txt) => Txt:
+# The header guard for the file `path`: `NAME_H`, in upper case.
+def guard_of(path: &Txt) -> Txt:
     let s = 0
     for i in 0..path.n:
         if path.b[i] == 47:
@@ -926,20 +926,20 @@ fn guard_of(path: &Txt) => Txt:
     let g = new_txt()
     for i in s..path.n:
         let c = path.b[i]
-        if c >= 'a' && c <= 'z':
+        if c >= 'a' and c <= 'z':
             g.put_byte(c - 32)
-        elif hg_alpha(c) || hg_digit(c):
+        elif hg_alpha(c) or hg_digit(c):
             g.put_byte(c)
         else:
             g.put_byte('_')
     return g
 
-/#/ `--have-c`: writes `<input without .cf>.h`, unless the file defines no `c fn`.
-fn have_c_main(input: &Txt, src: &Txt) => void:
+# `--have-c`: writes `<input without .cf>.h`, unless the file defines no `c def`.
+def have_c_main(input: &Txt, src: &Txt) -> void:
     let path = with_ext(input, ".h")
     let guard = guard_of(&path)
     let h = have_c_header(src, &guard)
     if h.n == 0:
-        say(f"warning: --have-c: no `c fn` with a body in '{txt_str(input)}', no header written\n")
+        say(f"warning: --have-c: no `c def` with a body in '{txt_str(input)}', no header written\n")
         return
     write_file(&path, &h)

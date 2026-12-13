@@ -1,11 +1,11 @@
-/#/ riscv64: the frame (every value lives in it, at an offset from s0), the loads and stores of operands, memory copies and the
-/#/ copies on the edges between blocks.
-/#/
-/#/ Frame, s0-relative and upwards: [s0] the saved s0, [s0+8] the saved ra, [s0+16] the pointer a function returning an aggregate
-/#/ was given (only then), the saved registers, then one 8-byte-aligned place per value (the memory layout for an aggregate, 8 bytes
-/#/ for a scalar, whose upper bytes are not meaningful), the `slot` areas, and a scratch area for edge copies. A float is kept as its
-/#/ bits in such a place and moved to a float register for each operation. t0 to t2 hold operands, t3 and t4 addresses (see
-/#/ target_rv.cf).
+# riscv64: the frame (every value lives in it, at an offset from s0), the loads and stores of operands, memory copies and the
+# copies on the edges between blocks.
+#
+# Frame, s0-relative and upwards: [s0] the saved s0, [s0+8] the saved ra, [s0+16] the pointer a function returning an aggregate
+# was given (only then), the saved registers, then one 8-byte-aligned place per value (the memory layout for an aggregate, 8 bytes
+# for a scalar, whose upper bytes are not meaningful), the `slot` areas, and a scratch area for edge copies. A float is kept as its
+# bits in such a place and moved to a float register for each operation. t0 to t2 hold operands, t3 and t4 addresses (see
+# target_rv.cf).
 use * in gen
 use * in asm
 use * in asm_rv
@@ -18,15 +18,15 @@ use * in gen_rv_call
 use * in gen_rv_isel
 use * in gen_rv_fun
 
-/#/ The base register of the bytes of value `x`: s0, or s11 (the shadow frame in the linear memory) for the aggregates and
-/#/ slots of sandbox code.
-fn gr_sb(g: &Gen, x: int) => int:
-    if g.a.acc.sbx && g.sh[x] == 1:
+# The base register of the bytes of value `x`: s0, or s11 (the shadow frame in the linear memory) for the aggregates and
+# slots of sandbox code.
+def gr_sb(g: &Gen, x: int) -> int:
+    if g.a.acc.sbx and g.sh[x] == 1:
         return rv_sbx_sh()
     return tr_fp()
 
-/#/ reg = the value (a scalar, 8 bytes; narrower ones have meaningful low bytes only)
-fn gr_ld(g: &Gen, reg: int, f: &Fun, v: int) => void:
+# reg = the value (a scalar, 8 bytes; narrower ones have meaningful low bytes only)
+def gr_ld(g: &Gen, reg: int, f: &Fun, v: int) -> void:
     let x = g_res(g, f, v)
     let k = f.op[x]
     if g.home[x] >= 0:
@@ -48,77 +48,77 @@ fn gr_ld(g: &Gen, reg: int, f: &Fun, v: int) => void:
     else:
         rv_ld(&g.a, reg, gr_sb(g, x), g.voff[x], 8)
 
-/#/ The register that holds `v` extended from its width: its own when it needs no extension, else `scratch`.
-fn gr_srcx(g: &Gen, f: &Fun, v: int, scratch: int, signed: bool) => int:
+# The register that holds `v` extended from its width: its own when it needs no extension, else `scratch`.
+def gr_srcx(g: &Gen, f: &Fun, v: int, scratch: int, signed: bool) -> int:
     let x = g_res(g, f, v)
     let r = f.rep[x]
-    if f.op[x] == int(Op.Cmp) || !(r == int(Rp.I8) || r == int(Rp.I16) || r == int(Rp.I32)):
+    if f.op[x] == int(Op.Cmp) or not (r == int(Rp.I8) or r == int(Rp.I16) or r == int(Rp.I32)):
         return gr_src(g, f, v, scratch)
     let s = gr_src(g, f, v, scratch)
     rv_extend(&g.a, scratch, s, rsize_scalar(r), signed)
     return scratch
 
-/#/ reg = the value extended from its width
-fn gr_ld_ext(g: &Gen, reg: int, f: &Fun, v: int, signed: bool) => void:
+# reg = the value extended from its width
+def gr_ld_ext(g: &Gen, reg: int, f: &Fun, v: int, signed: bool) -> void:
     let s = gr_srcx(g, f, v, reg, signed)
     if s != reg:
         rv_mov_rr(&g.a, reg, s)
 
-/#/ The register that holds `v`: its own when it has one, else `scratch`, loaded with it.
-fn gr_src(g: &Gen, f: &Fun, v: int, scratch: int) => int:
+# The register that holds `v`: its own when it has one, else `scratch`, loaded with it.
+def gr_src(g: &Gen, f: &Fun, v: int, scratch: int) -> int:
     let x = g_res(g, f, v)
     let h = g.home[x]
     if h >= 0:
         return h
-    if f.op[x] == int(Op.Const) && f.aux[x] == 0 && g.xhome[x] < 0:
+    if f.op[x] == int(Op.Const) and f.aux[x] == 0 and g.xhome[x] < 0:
         return 0
     gr_ld(g, scratch, f, v)
     return scratch
 
-/#/ The float register of float `v`: its own when it has one, else `scratch`, loaded with it.
-fn gr_fsrc(g: &Gen, f: &Fun, v: int, scratch: int) => int:
+# The float register of float `v`: its own when it has one, else `scratch`, loaded with it.
+def gr_fsrc(g: &Gen, f: &Fun, v: int, scratch: int) -> int:
     let x = g_res(g, f, v)
     if g.xhome[x] >= 0:
         return g.xhome[x]
     let single = f.rep[x] == int(Rp.F32)
     let k = f.op[x]
-    if k == int(Op.Const) && f.aux[x] == 0:
+    if k == int(Op.Const) and f.aux[x] == 0:
         rv_fmv_to(&g.a, scratch, 0, single)
-    elif k == int(Op.Const) || k == int(Op.Undef) || k == int(Op.StrLit) || k == int(Op.Slot) || g.home[x] >= 0:
+    elif k == int(Op.Const) or k == int(Op.Undef) or k == int(Op.StrLit) or k == int(Op.Slot) or g.home[x] >= 0:
         gr_ld(g, tr_s0(), f, x)
         rv_fmv_to(&g.a, scratch, tr_s0(), single)
     else:
-        rv_fldst(&g.a, true, scratch, gr_sb(g, x), g.voff[x], rsize_scalar(f.rep[x]))
+        rv_fldst(&g.a, True, scratch, gr_sb(g, x), g.voff[x], rsize_scalar(f.rep[x]))
     return scratch
 
-/#/ Where the float instruction `i` makes its result: its own register, else `scratch`.
-fn gr_fdst(g: &Gen, i: int, scratch: int) => int:
+# Where the float instruction `i` makes its result: its own register, else `scratch`.
+def gr_fdst(g: &Gen, i: int, scratch: int) -> int:
     if g.xhome[i] >= 0:
         return g.xhome[i]
     return scratch
 
-/#/ The result of float instruction `i` is in float register `v`: kept there, or stored.
-fn gr_ffin(g: &Gen, f: &Fun, i: int, v: int) => void:
+# The result of float instruction `i` is in float register `v`: kept there, or stored.
+def gr_ffin(g: &Gen, f: &Fun, i: int, v: int) -> void:
     if g.xhome[i] >= 0:
         if g.xhome[i] != v:
             rv_fmv_ff(&g.a, g.xhome[i], v)
     else:
-        rv_fldst(&g.a, false, v, gr_sb(g, i), g.voff[i], rsize_scalar(f.rep[i]))
+        rv_fldst(&g.a, False, v, gr_sb(g, i), g.voff[i], rsize_scalar(f.rep[i]))
 
-/#/ Float register `d` = the float value `v`.
-fn gr_fmove(g: &Gen, f: &Fun, d: int, v: int) => void:
+# Float register `d` = the float value `v`.
+def gr_fmove(g: &Gen, f: &Fun, d: int, v: int) -> void:
     let r = gr_fsrc(g, f, v, d)
     if r != d:
         rv_fmv_ff(&g.a, d, r)
 
-/#/ Where instruction `i` makes its result: its own register, else `scratch`.
-fn gr_dst(g: &Gen, i: int, scratch: int) => int:
+# Where instruction `i` makes its result: its own register, else `scratch`.
+def gr_dst(g: &Gen, i: int, scratch: int) -> int:
     if g.home[i] >= 0:
         return g.home[i]
     return scratch
 
-/#/ The result of instruction `i` is in `reg`: kept in its register or stored in its place.
-fn gr_st(g: &Gen, i: int, reg: int) => void:
+# The result of instruction `i` is in `reg`: kept in its register or stored in its place.
+def gr_st(g: &Gen, i: int, reg: int) -> void:
     if g.home[i] >= 0:
         if g.home[i] != reg:
             rv_mov_rr(&g.a, g.home[i], reg)
@@ -127,23 +127,23 @@ fn gr_st(g: &Gen, i: int, reg: int) => void:
     else:
         rv_st(&g.a, gr_sb(g, i), g.voff[i], reg, 8)
 
-/#/ For an aggregate value: the base register and displacement of its bytes (an undefined one
-/#/ reads from the start of the read-only data).
-fn gr_ab_reg(g: &Gen, f: &Fun, v: int) => int:
+# For an aggregate value: the base register and displacement of its bytes (an undefined one
+# reads from the start of the read-only data).
+def gr_ab_reg(g: &Gen, f: &Fun, v: int) -> int:
     let x = g_res(g, f, v)
     if f.op[x] == int(Op.Undef):
         rv_adr_sym(&g.a, tr_ind(), 1, 0)
         return tr_ind()
     return gr_sb(g, x)
 
-fn gr_ab_disp(g: &Gen, f: &Fun, v: int) => int:
+def gr_ab_disp(g: &Gen, f: &Fun, v: int) -> int:
     let x = g_res(g, f, v)
     if f.op[x] == int(Op.Undef):
         return 0
     return g.voff[x]
 
-/#/ n bytes from [sb + sd] to [db + dd], through t0.
-fn gr_copy_mem(g: &Gen, db: int, dd: int, sb: int, sd: int, n: int) => void:
+# n bytes from [sb + sd] to [db + dd], through t0.
+def gr_copy_mem(g: &Gen, db: int, dd: int, sb: int, sd: int, n: int) -> void:
     let k = 0
     while k + 8 <= n:
         rv_ld(&g.a, tr_s0(), sb, sd + k, 8)
@@ -161,26 +161,26 @@ fn gr_copy_mem(g: &Gen, db: int, dd: int, sb: int, sd: int, n: int) => void:
         rv_ld(&g.a, tr_s0(), sb, sd + k, 1)
         rv_st(&g.a, db, dd + k, tr_s0(), 1)
 
-/#/ Value `v` to [db + dd], in full: a scalar as 8 bytes, an aggregate as its layout.
-fn gr_val_to(g: &Gen, f: &Fun, rs: &Reps, db: int, dd: int, v: int) => void:
+# Value `v` to [db + dd], in full: a scalar as 8 bytes, an aggregate as its layout.
+def gr_val_to(g: &Gen, f: &Fun, rs: &Reps, db: int, dd: int, v: int) -> void:
     let x = g_res(g, f, v)
     let r = f.rep[x]
     if r >= rp_first_agg():
         let sb = gr_ab_reg(g, f, x)
         gr_copy_mem(g, db, dd, sb, gr_ab_disp(g, f, x), rsize(rs, r))
     elif g.xhome[x] >= 0:
-        rv_fldst(&g.a, false, g.xhome[x], db, dd, rsize_scalar(r))
+        rv_fldst(&g.a, False, g.xhome[x], db, dd, rsize_scalar(r))
     else:
         let rv = gr_src(g, f, x, tr_s0())
         rv_st(&g.a, db, dd, rv, 8)
 
-/#/ Gives every value its place; the size of the frame.
-fn gr_layout(g: &Gen, f: &Fun, rs: &Reps) => void:
-    layout_frame(g, f, rs, 16, false, 2000)
+# Gives every value its place; the size of the frame.
+def gr_layout(g: &Gen, f: &Fun, rs: &Reps) -> void:
+    layout_frame(g, f, rs, 16, False, 2000)
 
-/#/ The copies of edge `e` that are not independent, through registers: every argument into a temporary (t1 to t5, ft0, ft1), then
-/#/ the temporaries into the parameters. False (nothing emitted) when there are more than fit or an aggregate.
-fn gr_edge_regs(g: &Gen, f: &Fun, e: int) => bool:
+# The copies of edge `e` that are not independent, through registers: every argument into a temporary (t1 to t5, ft0, ft1), then
+# the temporaries into the parameters. False (nothing emitted) when there are more than fit or an aggregate.
+def gr_edge_regs(g: &Gen, f: &Fun, e: int) -> bool:
     let n = f.eargn[e]
     let ni = 0
     let nf = 0
@@ -188,14 +188,14 @@ fn gr_edge_regs(g: &Gen, f: &Fun, e: int) => bool:
     for k in 0..n:
         let r = f.rep[p]
         if r >= rp_first_agg():
-            return false
+            return False
         if g_is_int_class(g, r):
             ni = ni + 1
         else:
             nf = nf + 1
         p = f.nx[p]
-    if ni > 5 || nf > 2:
-        return false
+    if ni > 5 or nf > 2:
+        return False
     let ii = 0
     let ff = 0
     for k in 0..n:
@@ -222,21 +222,21 @@ fn gr_edge_regs(g: &Gen, f: &Fun, e: int) => bool:
             if g.xhome[p] >= 0:
                 rv_fmv_ff(&g.a, g.xhome[p], ff)
             else:
-                rv_fldst(&g.a, false, ff, tr_fp(), g.voff[p], rsize_scalar(r))
+                rv_fldst(&g.a, False, ff, tr_fp(), g.voff[p], rsize_scalar(r))
             ff = ff + 1
         p = f.nx[p]
-    return true
+    return True
 
-/#/ The copies of edge `e` as a parallel move when all the parameters are integers: a parameter in the frame is stored first (a store
-/#/ writes no register), then each copy whose register nobody still reads is made, a cycle being broken with a temporary.
-fn gr_edge_moves(g: &Gen, f: &Fun, e: int) => bool:
+# The copies of edge `e` as a parallel move when all the parameters are integers: a parameter in the frame is stored first (a store
+# writes no register), then each copy whose register nobody still reads is made, a cycle being broken with a temporary.
+def gr_edge_moves(g: &Gen, f: &Fun, e: int) -> bool:
     let n = f.eargn[e]
     if n > 16:
-        return false
+        return False
     let p = f.pfirst[f.eto[e]]
     for k in 0..n:
         if f.rep[p] >= rp_first_agg():
-            return false
+            return False
         p = f.nx[p]
     let dst: buf<int> = new_buf(int, n + 1)
     let src: buf<int> = new_buf(int, n + 1)
@@ -262,9 +262,9 @@ fn gr_edge_moves(g: &Gen, f: &Fun, e: int) => bool:
             src[k] = g.xhome[x]
             if g.xhome[p] < 0:
                 let sr = gr_fsrc(g, f, v, 0)
-                rv_fldst(&g.a, false, sr, tr_fp(), g.voff[p], rsize_scalar(f.rep[p]))
+                rv_fldst(&g.a, False, sr, tr_fp(), g.voff[p], rsize_scalar(f.rep[p]))
                 live[k] = 0
-        if live[k] == 1 && src[k] == dst[k]:
+        if live[k] == 1 and src[k] == dst[k]:
             live[k] = 0
         p = f.nx[p]
     let ntmp = 0
@@ -273,14 +273,14 @@ fn gr_edge_moves(g: &Gen, f: &Fun, e: int) => bool:
     for k in 0..n:
         left = left + live[k]
     while left > 0:
-        let moved = false
+        let moved = False
         for k in 0..n:
             if live[k] == 1:
-                let busy = false
+                let busy = False
                 for j in 0..n:
-                    if live[j] == 1 && j != k && isf[j] == isf[k] && src[j] == dst[k]:
-                        busy = true
-                if !busy:
+                    if live[j] == 1 and j != k and isf[j] == isf[k] and src[j] == dst[k]:
+                        busy = True
+                if not busy:
                     if isf[k] == 1:
                         if src[k] >= 0:
                             rv_fmv_ff(&g.a, dst[k], src[k])
@@ -292,45 +292,45 @@ fn gr_edge_moves(g: &Gen, f: &Fun, e: int) => bool:
                         gr_ld(g, dst[k], f, val[k])
                     live[k] = 0
                     left = left - 1
-                    moved = true
-        if !moved:
+                    moved = True
+        if not moved:
             let k = 0
             while live[k] == 0:
                 k = k + 1
             if isf[k] == 1:
                 if nftmp >= 2:
-                    return false
+                    return False
                 rv_fmv_ff(&g.a, nftmp, dst[k])
                 for j in 0..n:
-                    if live[j] == 1 && isf[j] == 1 && src[j] == dst[k]:
+                    if live[j] == 1 and isf[j] == 1 and src[j] == dst[k]:
                         src[j] = nftmp
                 nftmp = nftmp + 1
             else:
                 if ntmp >= 5:
-                    return false
+                    return False
                 let t = gr_etmp(ntmp)
                 ntmp = ntmp + 1
                 rv_mov_rr(&g.a, t, dst[k])
                 for j in 0..n:
-                    if live[j] == 1 && isf[j] == 0 && src[j] == dst[k]:
+                    if live[j] == 1 and isf[j] == 0 and src[j] == dst[k]:
                         src[j] = t
-    return true
+    return True
 
-fn gr_etmp(k: int) => int:
+def gr_etmp(k: int) -> int:
     if k < 2:
         return 6 + k
     return 28 + (k - 2)
 
-/#/ Copies what edge `e` passes into the parameters of the block it enters; through a scratch
-/#/ area when the copies are not independent (an argument is itself a parameter of that block, or lives
-/#/ in the register of a parameter written before it).
-fn gr_edge_copy(g: &Gen, f: &Fun, rs: &Reps, e: int) => void:
+# Copies what edge `e` passes into the parameters of the block it enters; through a scratch
+# area when the copies are not independent (an argument is itself a parameter of that block, or lives
+# in the register of a parameter written before it).
+def gr_edge_copy(g: &Gen, f: &Fun, rs: &Reps, e: int) -> void:
     let to = f.eto[e]
     let n = f.eargn[e]
     if n == 0:
         return
     let hazard = edge_hazard(g, f, e)
-    if !hazard:
+    if not hazard:
         let p = f.pfirst[to]
         for k in 0..n:
             if g.home[p] >= 0:
@@ -357,29 +357,29 @@ fn gr_edge_copy(g: &Gen, f: &Fun, rs: &Reps, e: int) => void:
         if g.home[p] >= 0:
             rv_ld(&g.a, g.home[p], tr_fp(), g.tmp + at, 8)
         elif g.xhome[p] >= 0:
-            rv_fldst(&g.a, true, g.xhome[p], tr_fp(), g.tmp + at, rsize_scalar(f.rep[p]))
+            rv_fldst(&g.a, True, g.xhome[p], tr_fp(), g.tmp + at, rsize_scalar(f.rep[p]))
         else:
             gr_copy_mem(g, gr_sb(g, p), g.voff[p], tr_fp(), g.tmp + at, sz)
         at = at + sz
         p = f.nx[p]
 
-/#/ Gives the values that deserve one a register (`home`; -1 for the frame), by linear scan over
-/#/ the live ranges of `g_live_ranges`, the least wanted value going to the frame when there are
-/#/ no more registers. Every integer register of the pool is kept by a callee. Floats go to fs0..fs11 when they live across a
-/#/ call, else to ft2..ft11.
-fn gr_alloc_regs(g: &Gen, f: &Fun, rs: &Reps) => void:
-    ra_int_consts = true
-    let nd = g_live_ranges(g, f, rs, true)
-    ra_int_consts = false
+# Gives the values that deserve one a register (`home`; -1 for the frame), by linear scan over
+# the live ranges of `g_live_ranges`, the least wanted value going to the frame when there are
+# no more registers. Every integer register of the pool is kept by a callee. Floats go to fs0..fs11 when they live across a
+# call, else to ft2..ft11.
+def gr_alloc_regs(g: &Gen, f: &Fun, rs: &Reps) -> void:
+    ra_int_consts = True
+    let nd = g_live_ranges(g, f, rs, True)
+    ra_int_consts = False
     g.nsaved = 0
     if nd == 0:
         return
     let ncal = tr_npool()
     if g.a.acc.sbx:
-        /#/ s10 holds the start of the linear memory and s11 the shadow frame pointer of sandbox code
+        # s10 holds the start of the linear memory and s11 the shadow frame pointer of sandbox code
         ncal = ncal - 2
-    /#/ a2 to a7 follow the callee-saved ones: a value that is live at no call (not as an argument or result either) and is not a
-    /#/ parameter may use them
+    # a2 to a7 follow the callee-saved ones: a value that is live at no call (not as an argument or result either) and is not a
+    # parameter may use them
     let nextra = 6
     let npool = ncal + nextra
     let order = lscan_order(g, nd)
@@ -400,26 +400,26 @@ fn gr_alloc_regs(g: &Gen, f: &Fun, rs: &Reps) => void:
         allow[d] = (1 << npool) - 1
         let v = g.dv[d]
         let rd = f.rep[v]
-        if rd != int(Rp.F32) && rd != int(Rp.F64) && (g_crosses(g, g.ra_lo[d] - 1, g.ra_hi[d] + 1) || f.op[v] == int(Op.Param)):
+        if rd != int(Rp.F32) and rd != int(Rp.F64) and (g_crosses(g, g.ra_lo[d] - 1, g.ra_hi[d] + 1) or f.op[v] == int(Op.Param)):
             allow[d] = (1 << ncal) - 1
-        if rd == int(Rp.F32) || rd == int(Rp.F64):
+        if rd == int(Rp.F32) or rd == int(Rp.F64):
             skip[d] = 1
             for r in 0..nfp:
-                if occx[r] >= 0 && g.ra_hi[occx[r]] < g.ra_lo[d]:
+                if occx[r] >= 0 and g.ra_hi[occx[r]] < g.ra_lo[d]:
                     occx[r] = 0 - 1
             let crossing = g_crosses(g, g.ra_lo[d], g.ra_hi[d])
             let lo = 0
             let hi = tr_nfsaved()
-            if !crossing:
+            if not crossing:
                 lo = tr_nfsaved()
                 hi = nfp
             let fx = 0 - 1
             for r in lo..hi:
-                if occx[r] < 0 && fx < 0:
+                if occx[r] < 0 and fx < 0:
                     fx = r
-            if fx < 0 && !crossing:
+            if fx < 0 and not crossing:
                 for r in 0..tr_nfsaved():
-                    if occx[r] < 0 && fx < 0:
+                    if occx[r] < 0 and fx < 0:
                         fx = r
             if fx >= 0:
                 occx[fx] = d
@@ -431,7 +431,7 @@ fn gr_alloc_regs(g: &Gen, f: &Fun, rs: &Reps) => void:
             else:
                 let worst = 0 - 1
                 for r in lo..hi:
-                    if worst < 0 || g.dn[occx[r]] < g.dn[occx[worst]]:
+                    if worst < 0 or g.dn[occx[r]] < g.dn[occx[worst]]:
                         worst = r
                 if g.dn[occx[worst]] < g.dn[d]:
                     g.xhome[g.dv[occx[worst]]] = 0 - 1
@@ -442,7 +442,7 @@ fn gr_alloc_regs(g: &Gen, f: &Fun, rs: &Reps) => void:
                     if worst < tr_nfsaved():
                         xused[worst] = 1
     let used = lscan_int(g, f, &order, nd, &regs, npool, &allow, &skip)
-    /#/ equal constants kept once share the register of the first
+    # equal constants kept once share the register of the first
     for k in 0..g.nhc:
         let c = g.hc[k]
         let first = g.dv[g.did[c]]
@@ -454,7 +454,7 @@ fn gr_alloc_regs(g: &Gen, f: &Fun, rs: &Reps) => void:
         if used[r] == 1:
             g.saved[g.nsaved] = tr_pool_reg(r)
             g.nsaved = g.nsaved + 1
-    /#/ the float registers kept, numbered from 32
+    # the float registers kept, numbered from 32
     for r in 0..tr_nfsaved():
         if xused[r] == 1:
             g.saved[g.nsaved] = 32 + tr_fpool_reg(r)

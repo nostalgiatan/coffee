@@ -1,0 +1,36 @@
+use * in drive
+
+def catch_error(src: str, want: int) -> int:
+    let got = first_error(clone src)
+    if got == want:
+        return 0
+    say(f"FAIL: got diagnostic {got}, want {want}\n{src}\n")
+    return 1
+
+def main() -> int:
+    let m = 0
+    m = m + expect_exit("@catch(h)\ndef f(h: int) -> int:\n    raise Error(h)\ndef h(err: Error) -> int:\n    if len(err.note) == 0 and err.note == \"\":\n        return err.code\n    return 0\ndef main() -> int:\n    return f(17)\n", 17)
+    m = m + expect_exit_early("def fallback(err: Error) -> int:\n    return 42\n@catch(fallback)\ndef h(err: Error) -> int:\n    raise Error(9, \"again\")\n@catch(h)\ndef f() -> int:\n    raise Error(3)\ndef main() -> int:\n    return f()\n", 1)
+    m = m + expect_exit_early("def h(err: Error) -> int:\n    return 42\ndef inner() -> int:\n    raise Error(7)\n@catch(h)\ndef main() -> int:\n    return inner()\n", 1)
+    m = m + expect_exit("def main() -> int:\n    def h(err: Error) -> int:\n        return err.code\n    @catch(h)\n    def f() -> int:\n        raise Error(13)\n    return f()\n", 13)
+    m = m + expect_exit("def h(err: Error) -> int:\n    return len(err.note)\nclass Box:\n    @catch(h)\n    def f(self) -> int:\n        raise Error(5, \"abc\")\ndef main() -> int:\n    let b = Box {}\n    return b.f()\n", 3)
+    m = m + catch_error("def h(err: Error) -> void:\n    return\n@catch(h)\nc def f() -> void:\n    raise Error(1)\n", -1)
+    m = m + catch_error("@other(h)\ndef f():\n    return\n", 2)
+    m = m + catch_error("@catch()\ndef f():\n    return\n", 2)
+    m = m + catch_error("@catch(h, g)\ndef f():\n    return\n", 2)
+    m = m + catch_error("@catch(\n    h)\ndef f():\n    return\n", 2)
+    m = m + catch_error("@catch(h) def f():\n    return\n", 2)
+    m = m + catch_error("@catch(h)\n@catch(g)\ndef f():\n    return\n", 2)
+    m = m + catch_error("@catch(h)\nlet x = 1\n", 2)
+    m = m + catch_error("@catch(h)\ndef f():\n    return\n", 200)
+    let body = "@catch(h)\ndef f() -> int:\n    return 0\n"
+    m = m + catch_error("class Other:\n    n: int\ndef h(err: Other) -> int:\n    return 1\n" + body, 100)
+    m = m + catch_error("class Bad of Error:\n    n: int\ndef h(err: Bad) -> int:\n    return 1\n" + body, 100)
+    m = m + catch_error("def h(err: &Error) -> int:\n    return 1\n" + body, 100)
+    m = m + catch_error("def h() -> int:\n    return 1\n" + body, 100)
+    m = m + catch_error("def h(err: Error, n: int) -> int:\n    return n\n" + body, 100)
+    m = m + catch_error("def h(err: Error) -> i32:\n    return 1\n" + body, 100)
+    m = m + catch_error("def h(err: Error) -> void:\n    return\n" + body, 100)
+    m = m + catch_error("def h<T>(err: Error) -> int:\n    return 1\n" + body, 100)
+    m = m + catch_error("@catch(h)\ndef h(err: Error) -> int:\n    return 1\n", 100)
+    return m

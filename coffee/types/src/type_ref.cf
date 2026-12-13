@@ -1,31 +1,31 @@
-/#/ From the tokens of a TypeRef to a type id, and back to text for messages and tests.
+# From the tokens of a TypeRef to a type id, and back to text for messages and tests.
 use * in ty
 
-/#/ The number spelled by integer token `tok`.
-fn tok_number(a: &Ast, tok: int) => int:
+# The number spelled by integer token `tok`.
+def tok_number(a: &Ast, tok: int) -> int:
     let n = 0
     for k in a.toks.start[tok]..a.toks.end[tok]:
         let b = a.byte_at(k)
-        if b >= '0' && b <= '9':
+        if b >= '0' and b <= '9':
             n = n * 10 + (b - '0')
     return n
 
-/#/ Text built a byte at a time.
+# Text built a byte at a time.
 class Out:
     b: buf<int>
     n: int
 
-    fn put_byte(self, c: int) => void:
+    def put_byte(self, c: int) -> void:
         if self.n >= len(self.b):
             self.b = buf_resize(self.b, (self.n + 1) * 2)
         self.b[self.n] = c
         self.n = self.n + 1
 
-    fn put(self, s: &str) => void:
+    def put(self, s: &str) -> void:
         for i in 0..len(s):
             self.put_byte(byte(s, i))
 
-    fn put_int(self, v: int) => void:
+    def put_int(self, v: int) -> void:
         if v < 0:
             self.put_byte('-')
             self.put_int(0 - v)
@@ -35,24 +35,24 @@ class Out:
             self.put_int(v // 10)
             self.put_byte('0' + v % 10)
 
-    fn put_row(self, g: &Syms, i: int) => void:
+    def put_row(self, g: &Syms, i: int) -> void:
         for k in 0..g.size[i]:
             self.put_byte(g.pool[g.off[i] + k])
 
-    /#/ Does the text equal `want`?
-    fn is(self, want: &str) => bool:
+    # Does the text equal `want`?
+    def is(self, want: &str) -> bool:
         if self.n != len(want):
-            return false
+            return False
         for i in 0..self.n:
             if self.b[i] != byte(want, i):
-                return false
-        return true
+                return False
+        return True
 
-fn new_out() => Out:
+def new_out() -> Out:
     return Out { b: new_buf(int, 64), n: 0 }
 
-/#/ Writes a readable spelling of type `x`, for messages and tests.
-fn show(o: &Out, t: &Tys, g: &Syms, x: int) => void:
+# Writes a readable spelling of type `x`, for messages and tests.
+def show(o: &Out, t: &Tys, g: &Syms, x: int) -> void:
     if x < 0:
         o.put("_")
         return
@@ -106,9 +106,9 @@ fn show(o: &Out, t: &Tys, g: &Syms, x: int) => void:
         show_list(o, t, g, x)
         o.put(")")
     elif k == int(Ty.Fn):
-        o.put("fn(")
+        o.put("def(")
         show_list(o, t, g, x)
-        o.put(") => ")
+        o.put(") -> ")
         show(o, t, g, t.c[x])
     elif k == int(Ty.Named):
         o.put_row(g, t.a[x])
@@ -122,7 +122,7 @@ fn show(o: &Out, t: &Tys, g: &Syms, x: int) => void:
     else:
         o.put("?")
 
-fn show_list(o: &Out, t: &Tys, g: &Syms, x: int) => void:
+def show_list(o: &Out, t: &Tys, g: &Syms, x: int) -> void:
     for i in 0..t.count_of(x):
         if i > 0:
             o.put(", ")

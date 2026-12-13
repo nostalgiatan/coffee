@@ -8,7 +8,7 @@ a `str` here?", the answer is this table.
 ## Principles
 
 1. **One representation per type.** A value in a register, in a variable, in a field, as an
-   argument and as a result has the same LLVM type. There are no transient forms: a
+   argument and as a result has the same representation. There are no transient forms: a
    comparison produces a `bool`, which is an `i8` holding 0 or 1, never an `i1`.
 2. **`void` has no storage.** It has no value. A call that returns `void` produces nothing;
    no stage makes up a placeholder.
@@ -35,7 +35,7 @@ a `str` here?", the answer is this table.
 | `[T; N]` | `ptr` | 8/8 | `N` elements | copy if `T` is, else move | its elements | deep |
 | `(A, B)` | `{A, B}` | fields, natural alignment | | copy if all are, else move | its fields | deep |
 | `&T`, `&mut T` | `ptr` | 8/8 | see below | borrow | nothing | shallow |
-| `fn(..) => R` | `ptr` | 8/8 | code | copy | nothing | bit |
+| `def(..) -> R` | `ptr` | 8/8 | code | copy | nothing | bit |
 | class | `ptr` | 8/8 | parent fields, then own, natural alignment | move | its fields, then the block | deep |
 | enum, no payloads | `i64` | 8/8 | | copy | nothing | bit |
 | enum with payloads | `ptr` | 8/8 | `{i64 tag, payload}`, as big as the biggest variant | move | the live variant's fields, then the block | deep |
@@ -53,8 +53,8 @@ depends on the form of the target, and it depends on nothing else.
 
 ## String literals
 
-A string literal is static text: its type is `&str` and it is never freed. Where a `str` is
-wanted it must be copied (`clone`), exactly as any other borrowed `str` would be.
+An owned `str` has a byte length just before the NUL-terminated data. A literal can also
+be passed to an `&str` parameter. Converting a C string with `p as str` makes a copy.
 
 ## Layout
 

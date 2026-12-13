@@ -1,35 +1,35 @@
-// Bundled C signatures for Coffee. Table key is libc or libm, not extract_library_name.
-c fn sin(x: float(8)) => float(8):
-c fn cos(x: float(8)) => float(8):
-c fn sqrt(x: float(8)) => float(8):
-c fn pow(x: float(8), y: float(8)) => float(8):
-c fn fabs(x: float(8)) => float(8):
-c fn tan(x: float(8)) => float(8):
-c fn asin(x: float(8)) => float(8):
-c fn acos(x: float(8)) => float(8):
-c fn atan(x: float(8)) => float(8):
-c fn atan2(y: float(8), x: float(8)) => float(8):
-c fn sinh(x: float(8)) => float(8):
-c fn cosh(x: float(8)) => float(8):
-c fn tanh(x: float(8)) => float(8):
-c fn asinh(x: float(8)) => float(8):
-c fn acosh(x: float(8)) => float(8):
-c fn atanh(x: float(8)) => float(8):
-c fn exp(x: float(8)) => float(8):
-c fn exp2(x: float(8)) => float(8):
-c fn expm1(x: float(8)) => float(8):
-c fn log(x: float(8)) => float(8):
-c fn log10(x: float(8)) => float(8):
-c fn log2(x: float(8)) => float(8):
-c fn log1p(x: float(8)) => float(8):
-c fn ceil(x: float(8)) => float(8):
-c fn floor(x: float(8)) => float(8):
-c fn round(x: float(8)) => float(8):
-c fn trunc(x: float(8)) => float(8):
-c fn fmod(x: float(8), y: float(8)) => float(8):
-c fn remainder(x: float(8), y: float(8)) => float(8):
-c fn fmax(x: float(8), y: float(8)) => float(8):
-c fn fmin(x: float(8), y: float(8)) => float(8):
-c fn fdim(x: float(8), y: float(8)) => float(8):
-c fn hypot(x: float(8), y: float(8)) => float(8):
-c fn cbrt(x: float(8)) => float(8):
+# Bundled C signatures for Coffee. Table key is libc or libm, not extract_library_name.
+c def sin(x: float(8)) -> float(8):
+c def cos(x: float(8)) -> float(8):
+c def sqrt(x: float(8)) -> float(8):
+c def pow(x: float(8), y: float(8)) -> float(8):
+c def fabs(x: float(8)) -> float(8):
+c def tan(x: float(8)) -> float(8):
+c def asin(x: float(8)) -> float(8):
+c def acos(x: float(8)) -> float(8):
+c def atan(x: float(8)) -> float(8):
+c def atan2(y: float(8), x: float(8)) -> float(8):
+c def sinh(x: float(8)) -> float(8):
+c def cosh(x: float(8)) -> float(8):
+c def tanh(x: float(8)) -> float(8):
+c def asinh(x: float(8)) -> float(8):
+c def acosh(x: float(8)) -> float(8):
+c def atanh(x: float(8)) -> float(8):
+c def exp(x: float(8)) -> float(8):
+c def exp2(x: float(8)) -> float(8):
+c def expm1(x: float(8)) -> float(8):
+c def log(x: float(8)) -> float(8):
+c def log10(x: float(8)) -> float(8):
+c def log2(x: float(8)) -> float(8):
+c def log1p(x: float(8)) -> float(8):
+c def ceil(x: float(8)) -> float(8):
+c def floor(x: float(8)) -> float(8):
+c def round(x: float(8)) -> float(8):
+c def trunc(x: float(8)) -> float(8):
+c def fmod(x: float(8), y: float(8)) -> float(8):
+c def remainder(x: float(8), y: float(8)) -> float(8):
+c def fmax(x: float(8), y: float(8)) -> float(8):
+c def fmin(x: float(8), y: float(8)) -> float(8):
+c def fdim(x: float(8), y: float(8)) -> float(8):
+c def hypot(x: float(8), y: float(8)) -> float(8):
+c def cbrt(x: float(8)) -> float(8):

@@ -1,5 +1,5 @@
-/#/ cfjit: runs a `.cir` module. It reads the file, generates the machine code in memory and calls
-/#/ `main`. It needs no front end, no linker and no C library: `cfjit prog.cir`.
+# cfjit: runs a `.cir` module. It reads the file, generates the machine code in memory and calls
+# `main`. It needs no front end, no linker and no C library: `cfjit prog.cir`.
 use * in cir
 use * in image
 use * in loader
@@ -18,8 +18,8 @@ use * in linemap
 use * in gdbelf
 use * in varmap
 
-/#/ The second word of the command line.
-fn path_arg() => Txt:
+# The second word of the command line.
+def path_arg() -> Txt:
     let raw = read_file(&txt_of("/proc/self/cmdline"))
     let p = new_txt()
     let words = 0
@@ -30,38 +30,38 @@ fn path_arg() => Txt:
             p.put_byte(raw.b[i])
     return p
 
-fn image_for(lw: &Lower, sbx: bool) => Image:
+def image_for(lw: &Lower, sbx: bool) -> Image:
     if sbx:
         return image_sbx_of(lw)
     return image_of(lw)
 
-/#/ Is the word `flag` on the command line?
-fn flag_arg(flag: &str) => bool:
+# Is the word `flag` on the command line?
+def flag_arg(flag: &str) -> bool:
     let raw = read_file(&txt_of("/proc/self/cmdline"))
     let w = new_txt()
-    let on = false
+    let on = False
     for i in 0..raw.n:
         if raw.b[i] == 0:
             if w.is(flag):
-                on = true
+                on = True
             w.clear()
         else:
             w.put_byte(raw.b[i])
     return on
 
-/#/ The streams a sandbox may use: `--allow=stdin,stdout,stderr` (a subset; `--allow=` is none).
-/#/ Bits 0, 1, 2 of the result. Without the option all three.
-fn allow_arg() => int:
+# The streams a sandbox may use: `--allow=stdin,stdout,stderr` (a subset; `--allow=` is none).
+# Bits 0, 1, 2 of the result. Without the option all three.
+def allow_arg() -> int:
     let raw = read_file(&txt_of("/proc/self/cmdline"))
     let w = new_txt()
     let mask = 7
     for i in 0..raw.n + 1:
-        if i == raw.n || raw.b[i] == 0:
-            if w.n >= 8 && w.b[0] == 45 && w.b[1] == 45 && w.b[2] == 97 && w.b[6] == 119 && w.b[7] == 61:
+        if i == raw.n or raw.b[i] == 0:
+            if w.n >= 8 and w.b[0] == 45 and w.b[1] == 45 and w.b[2] == 97 and w.b[6] == 119 and w.b[7] == 61:
                 mask = 0
                 let item = new_txt()
                 for k in 8..w.n + 1:
-                    if k == w.n || w.b[k] == 44:
+                    if k == w.n or w.b[k] == 44:
                         if item.is("stdin"):
                             mask = mask | 1
                         if item.is("stdout"):
@@ -76,8 +76,8 @@ fn allow_arg() => int:
             w.put_byte(raw.b[i])
     return mask
 
-/#/ The number in `--<key>=N` on the command line, or 0 when absent.
-fn num_arg(key: &str) => int:
+# The number in `--<key>=N` on the command line, or 0 when absent.
+def num_arg(key: &str) -> int:
     let raw = read_file(&txt_of("/proc/self/cmdline"))
     let w = new_txt()
     let want = txt_of("--")
@@ -85,12 +85,12 @@ fn num_arg(key: &str) => int:
     want.put("=")
     let v = 0
     for i in 0..raw.n + 1:
-        if i == raw.n || raw.b[i] == 0:
+        if i == raw.n or raw.b[i] == 0:
             if w.n > want.n:
-                let hit = true
+                let hit = True
                 for k in 0..want.n:
                     if w.b[k] != want.b[k]:
-                        hit = false
+                        hit = False
                 if hit:
                     v = 0
                     for k in want.n..w.n:
@@ -100,44 +100,44 @@ fn num_arg(key: &str) => int:
             w.put_byte(raw.b[i])
     return v
 
-/#/ Microseconds on the monotonic clock.
-fn now_us() => int:
+# Microseconds on the monotonic clock.
+def now_us() -> int:
     let ts = sys_mmap(4096, 3, 34)
     syscall(sc_clock_gettime(), 1, ts, 0, 0, 0, 0)
     let us = peek64(ts) * 1000000 + peek64(ts + 8) // 1000
     syscall(sc_munmap(), ts, 4096, 0, 0, 0, 0)
     return us
 
-/#/ Is a debugger attached (`TracerPid` in `/proc/self/status` is not 0)?
-fn traced() => bool:
+# Is a debugger attached (`TracerPid` in `/proc/self/status` is not 0)?
+def traced() -> bool:
     let t = read_file(&txt_of("/proc/self/status"))
     let key = "TracerPid:"
     for i in 0..t.n:
         let k = 0
-        while k < len(key) && i + k < t.n && t.b[i + k] == int(key[k]):
+        while k < len(key) and i + k < t.n and t.b[i + k] == int(key[k]):
             k = k + 1
         if k == len(key):
             let q = i + k
-            while q < t.n && (t.b[q] == 32 || t.b[q] == 9):
+            while q < t.n and (t.b[q] == 32 or t.b[q] == 9):
                 q = q + 1
             return t.b[q] != 48
-    return false
+    return False
 
-/#/ With `--time`: the phases of a start, in milliseconds, on stderr.
-fn lap(on: bool, what: &str, t0: int) => int:
-    if !on:
+# With `--time`: the phases of a start, in milliseconds, on stderr.
+def lap(on: bool, what: &str, t0: int) -> int:
+    if not on:
         return 0
     say(f"cfjit: {what} {(now_us() - t0) // 1000} ms\n")
     return 0
 
-/#/ The values of every `--with=PATH` on the command line, one per line.
-fn with_args() => Txt:
+# The values of every `--with=PATH` on the command line, one per line.
+def with_args() -> Txt:
     let raw = read_file(&txt_of("/proc/self/cmdline"))
     let w = new_txt()
     let out = new_txt()
     for i in 0..raw.n + 1:
-        if i == raw.n || raw.b[i] == 0:
-            if w.n > 7 && w.b[0] == 45 && w.b[1] == 45 && w.b[2] == 119 && w.b[3] == 105 && w.b[4] == 116 && w.b[5] == 104 && w.b[6] == 61:
+        if i == raw.n or raw.b[i] == 0:
+            if w.n > 7 and w.b[0] == 45 and w.b[1] == 45 and w.b[2] == 119 and w.b[3] == 105 and w.b[4] == 116 and w.b[5] == 104 and w.b[6] == 61:
                 for k in 7..w.n:
                     out.put_byte(w.b[k])
                 out.put_byte(10)
@@ -146,14 +146,14 @@ fn with_args() => Txt:
             w.put_byte(raw.b[i])
     return out
 
-/#/ The value of every `--host=NAME=SIGNATURE` on the command line, one per line (see hostcall.cf).
-fn host_args() => Txt:
+# The value of every `--host=NAME=SIGNATURE` on the command line, one per line (see hostcall.cf).
+def host_args() -> Txt:
     let raw = read_file(&txt_of("/proc/self/cmdline"))
     let w = new_txt()
     let out = new_txt()
     for i in 0..raw.n + 1:
-        if i == raw.n || raw.b[i] == 0:
-            if w.n > 7 && w.b[0] == 45 && w.b[1] == 45 && w.b[2] == 104 && w.b[3] == 111 && w.b[4] == 115 && w.b[5] == 116 && w.b[6] == 61:
+        if i == raw.n or raw.b[i] == 0:
+            if w.n > 7 and w.b[0] == 45 and w.b[1] == 45 and w.b[2] == 104 and w.b[3] == 111 and w.b[4] == 115 and w.b[5] == 116 and w.b[6] == 61:
                 for k in 7..w.n:
                     out.put_byte(w.b[k])
                 out.put_byte(10)
@@ -162,14 +162,14 @@ fn host_args() => Txt:
             w.put_byte(raw.b[i])
     return out
 
-/#/ The module in the file `path` (made with `coffee2 --emit-cir`; it may have no `main`) loaded and linked
-/#/ against `syms`, and what it defines added to them. 0 when it worked; else a message was said.
-fn load_with(path: &Txt, syms: &Exports) => int:
+# The module in the file `path` (made with `coffee2 --emit-cir`; it may have no `main`) loaded and linked
+# against `syms`, and what it defines added to them. 0 when it worked; else a message was said.
+def load_with(path: &Txt, syms: &Exports) -> int:
     let cir = read_file(path)
     if cir.n < 0:
         say(f"cfjit: cannot read {txt_str(path)}\n")
         return 2
-    /#/ a module of `--with=` is loaded unsandboxed, whatever the main module is
+    # a module of `--with=` is loaded unsandboxed, whatever the main module is
     rv_pcrel = target_arch == arch_riscv64()
     let lw = new_lower()
     let e = read_cir(&cir, &lw)
@@ -178,7 +178,7 @@ fn load_with(path: &Txt, syms: &Exports) => int:
         return 2
     prune_unreached(&lw)
     lw.generate()
-    if lw.ver_err > 0 || lw.mc_err > 0:
+    if lw.ver_err > 0 or lw.mc_err > 0:
         say(f"cfjit: {txt_str(path)}: the code could not be made\n")
         return 2
     let im = image_of(&lw)
@@ -196,22 +196,22 @@ fn load_with(path: &Txt, syms: &Exports) => int:
     export_image(&im, base, syms)
     return 0
 
-fn main() => int:
-    /#/ the IR checker is on (7 ms of a 109 ms start for the compiler's module); `--no-verify` turns it off
-    set_verify(!flag_arg("--no-verify"))
-    /#/ `--sandbox=base` keeps the start of the linear memory in a register instead of `gs`: the form that other processors can have
+def main() -> int:
+    # the IR checker is on (7 ms of a 109 ms start for the compiler's module); `--no-verify` turns it off
+    set_verify(not flag_arg("--no-verify"))
+    # `--sandbox=base` keeps the start of the linear memory in a register instead of `gs`: the form that other processors can have
     let bm = flag_arg("--sandbox=base")
-    /#/ `--target=aarch64`: generate (and load) aarch64 code, for a `cfjit` built for aarch64; the default is x86-64
-    let a64 = flag_arg("--target=aarch64") || flag_arg("--target=aarch64-linux")
+    # `--target=aarch64`: generate (and load) aarch64 code, for a `cfjit` built for aarch64; the default is x86-64
+    let a64 = flag_arg("--target=aarch64") or flag_arg("--target=aarch64-linux")
     if a64:
         set_target(&txt_of("aarch64-linux"))
-    /#/ `--target=riscv64`: the same for riscv64 (sandbox only, base instruction set)
-    let rv64 = flag_arg("--target=riscv64") || flag_arg("--target=riscv64-linux")
+    # `--target=riscv64`: the same for riscv64 (sandbox only, base instruction set)
+    let rv64 = flag_arg("--target=riscv64") or flag_arg("--target=riscv64-linux")
     if rv64:
         set_target(&txt_of("riscv64-linux"))
-    let sbx = flag_arg("--sandbox") || bm
-    /#/ unsandboxed riscv64 images sit at any address: symbol addresses are pc-relative
-    rv_pcrel = rv64 && !sbx
+    let sbx = flag_arg("--sandbox") or bm
+    # unsandboxed riscv64 images sit at any address: symbol addresses are pc-relative
+    rv_pcrel = rv64 and not sbx
     let path = path_arg()
     if path.n == 0:
         say("usage: cfjit program.cir\n")
@@ -220,10 +220,10 @@ fn main() => int:
     if cir.n < 0:
         say("cfjit: cannot read the file\n")
         return 2
-    /#/ with --cache the image is kept next to the .cir, and used while the .cir and the mode are the same
+    # with --cache the image is kept next to the .cir, and used while the .cir and the mode are the same
     let want_gdb = flag_arg("--gdb")
-    /#/ the debug file needs the line marks of a generation, which a cached image does not have
-    let use_cache = flag_arg("--cache") && !want_gdb
+    # the debug file needs the line marks of a generation, which a cached image does not have
+    let use_cache = flag_arg("--cache") and not want_gdb
     let timing = flag_arg("--time")
     let t0 = now_us()
     let mode = 0
@@ -259,8 +259,8 @@ fn main() => int:
         lw.mc.a.acc.bm = bm
         let want_lines = flag_arg("--lines")
         let gdb_map = new_txt()
-        if want_gdb || want_lines:
-            /#/ the line map and the variables, from beside the module
+        if want_gdb or want_lines:
+            # the line map and the variables, from beside the module
             let mp = copy_txt(&path)
             mp.put(".map")
             let mt = read_file(&mp)
@@ -284,7 +284,7 @@ fn main() => int:
         lw.generate()
         lap(timing, "generate (done at)", t0)
         if want_lines:
-            /#/ `F name` and `L offset line` (a line of the flattened text, `coffee2 --emit-flat`) beside the .cir
+            # `F name` and `L offset line` (a line of the flattened text, `coffee2 --emit-flat`) beside the .cir
             let lp = copy_txt(&path)
             lp.put(".lines")
             let raw = new_txt()
@@ -308,7 +308,7 @@ fn main() => int:
         let want = txt_of("main")
         at = im.find(&want)
         if want_gdb:
-            /#/ the DWARF of the code beside the module, and a gdb script that loads it where the image will be
+            # the DWARF of the code beside the module, and a gdb script that loads it where the image will be
             let ge = gdb_elf(&im, &dbg_raw)
             if ge.n == 0:
                 say("cfjit: no line table (was the .cir made with -g?)\n")
@@ -334,7 +334,7 @@ fn main() => int:
     if at < 0:
         say("cfjit: the module has no main\n")
         return 2
-    /#/ what the code may call: the modules of `--with=` (in order, each can call the ones before it)
+    # what the code may call: the modules of `--with=` (in order, each can call the ones before it)
     let syms = new_exports()
     let libs = with_args()
     let from = 0
@@ -347,7 +347,7 @@ fn main() => int:
             if load_with(&lp, &syms) != 0:
                 return 2
     if sbx:
-        /#/ the host functions of the sandbox code: the `--host=` ones, found among what the `--with=` modules define
+        # the host functions of the sandbox code: the `--host=` ones, found among what the `--with=` modules define
         let hosts = new_hosts()
         let hl = host_args()
         let hfrom = 0
@@ -355,39 +355,39 @@ fn main() => int:
             if hl.b[i] == 10:
                 let nm = new_txt()
                 let sg = new_txt()
-                let eq = false
+                let eq = False
                 for q in hfrom..i:
-                    if !eq && hl.b[q] == 61:
-                        eq = true
+                    if not eq and hl.b[q] == 61:
+                        eq = True
                     elif eq:
                         sg.put_byte(hl.b[q])
                     else:
                         nm.put_byte(hl.b[q])
                 hfrom = i + 1
                 let ha = syms.find(&nm)
-                if ha == 0 || !sig_ok(&sg):
+                if ha == 0 or not sig_ok(&sg):
                     say(f"cfjit: --host={txt_str(&nm)}: not defined by a --with module, or not a signature\n")
                     return 2
                 hosts.add(&nm, &sg, ha)
         let imp_lo = 0 - 1
         for k in 0..im.nimp:
             let hn = name_txt(&im.names, im.imp_name[k])
-            if hosts.find(&hn) < 0 || im.imp_slot[k] < 0:
+            if hosts.find(&hn) < 0 or im.imp_slot[k] < 0:
                 say(f"cfjit: the module calls '{txt_str(&hn)}', which is not a host function of the sandbox\n")
                 return 2
-            if imp_lo < 0 || im.imp_slot[k] - sbx_entry_stride() // 2 < imp_lo:
+            if imp_lo < 0 or im.imp_slot[k] - sbx_entry_stride() // 2 < imp_lo:
                 imp_lo = im.imp_slot[k] - sbx_entry_stride() // 2
         if imp_lo >= 0:
             sbx_set_import_step(sbx_entry_stride())
             sbx_set_imports(imp_lo, imp_lo + sbx_entry_stride() * im.nimp)
-        /#/ the code of the sandbox is mapped by `sandbox_run`, which writes the map once it knows where
+        # the code of the sandbox is mapped by `sandbox_run`, which writes the map once it knows where
         sbx_want_perf_map(flag_arg("--perf-map"))
         if rv64:
             let badrv = sbx_verify_rv(&im.b, im.text_n, im.sys_at)
             if badrv >= 0:
                 say(f"cfjit: the code is not safe to run in the sandbox (offset {badrv}, rule {sbr_name(sbx_rule)}, reason {sbx_rv_why})\n")
                 return 2
-            let rrv = sandbox_run_a64(&im, at, allow_arg(), num_arg("mem"), num_arg("cpu"), &hosts, true)
+            let rrv = sandbox_run_a64(&im, at, allow_arg(), num_arg("mem"), num_arg("cpu"), &hosts, True)
             if rrv == 0 - 1:
                 say("cfjit: the sandbox could not be made\n")
                 return 2
@@ -399,7 +399,7 @@ fn main() => int:
             if bad64 >= 0:
                 say(f"cfjit: the code is not safe to run in the sandbox (offset {bad64}, rule {sbr_name(sbx_rule)}, reason {sbx_a64_why})\n")
                 return 2
-            let r64 = sandbox_run_a64(&im, at, allow_arg(), num_arg("mem"), num_arg("cpu"), &hosts, false)
+            let r64 = sandbox_run_a64(&im, at, allow_arg(), num_arg("mem"), num_arg("cpu"), &hosts, False)
             if r64 == 0 - 1:
                 say("cfjit: the sandbox could not be made\n")
                 return 2
@@ -431,7 +431,7 @@ fn main() => int:
         return 2
     if flag_arg("--perf-map"):
         write_perf_map(&im, base)
-    if want_gdb && traced():
-        /#/ stop for the debugger now that the code is in memory: SIGTRAP; `continue` runs the program
+    if want_gdb and traced():
+        # stop for the debugger now that the code is in memory: SIGTRAP; `continue` runs the program
         syscall(sc_kill(), syscall(sc_getpid(), 0, 0, 0, 0, 0, 0), 5, 0, 0, 0, 0)
     return call_addr(base + at)

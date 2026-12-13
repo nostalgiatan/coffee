@@ -1,14 +1,14 @@
-/#/ The text form of the IR: what tests compare against and what a person reads.
-/#/
-/#/     fn name(%0: i64, %1: ptr) -> i64:
-    /#/ consts:
-    /#/   %2 = const i64 7
-    /#/ bb0:
-    /#/   %3 = add i64 %0, %2
-    /#/   condbr %4, bb1(%3), bb2()
+# The text form of the IR: what tests compare against and what a person reads.
+#
+#     def name(%0: i64, %1: ptr) -> i64:
+    # consts:
+    #   %2 = const i64 7
+    # bb0:
+    #   %3 = add i64 %0, %2
+    #   condbr %4, bb1(%3), bb2()
 use * in fun
 
-fn put_pred(o: &Txt, p: int) => void:
+def put_pred(o: &Txt, p: int) -> void:
     if p == int(Pr.Eq):
         o.put("eq")
         return
@@ -56,7 +56,7 @@ fn put_pred(o: &Txt, p: int) => void:
         return
     o.put("oge")
 
-fn put_rep(o: &Txt, rs: &Reps, r: int) => void:
+def put_rep(o: &Txt, rs: &Reps, r: int) -> void:
     if r == int(Rp.Void):
         o.put("void")
     elif r == int(Rp.I8):
@@ -83,11 +83,11 @@ fn put_rep(o: &Txt, rs: &Reps, r: int) => void:
     else:
         o.put("?")
 
-fn put_val(o: &Txt, f: &Fun, v: int) => void:
+def put_val(o: &Txt, f: &Fun, v: int) -> void:
     o.put("%")
     o.put_int(f.follow(v))
 
-fn put_edge(o: &Txt, f: &Fun, e: int) => void:
+def put_edge(o: &Txt, f: &Fun, e: int) -> void:
     o.put("bb")
     o.put_int(f.eto[e])
     o.put("(")
@@ -97,7 +97,7 @@ fn put_edge(o: &Txt, f: &Fun, e: int) => void:
         put_val(o, f, f.pool[f.eargs[e] + k])
     o.put(")")
 
-fn put_args(o: &Txt, f: &Fun, start: int, n: int) => void:
+def put_args(o: &Txt, f: &Fun, start: int, n: int) -> void:
     o.put("(")
     for k in 0..n:
         if k > 0:
@@ -105,7 +105,7 @@ fn put_args(o: &Txt, f: &Fun, start: int, n: int) => void:
         put_val(o, f, f.pool[start + k])
     o.put(")")
 
-fn put_inst(o: &Txt, f: &Fun, rs: &Reps, i: int) => void:
+def put_inst(o: &Txt, f: &Fun, rs: &Reps, i: int) -> void:
     let op = f.op[i]
     o.put("  ")
     if f.rep[i] != int(Rp.Void):
@@ -113,7 +113,7 @@ fn put_inst(o: &Txt, f: &Fun, rs: &Reps, i: int) => void:
         o.put(" = ")
     for k in 0..f.tab.size[op]:
         o.put_byte(f.tab.pool[f.tab.off[op] + k])
-    if op == int(Op.Cmp) || op == int(Op.FCmp):
+    if op == int(Op.Cmp) or op == int(Op.FCmp):
         o.put(".")
         put_pred(o, f.aux[i])
     if f.rep[i] != int(Rp.Void):
@@ -128,11 +128,11 @@ fn put_inst(o: &Txt, f: &Fun, rs: &Reps, i: int) => void:
     elif op == int(Op.StrLit):
         o.put(" #")
         o.put_int(f.aux[i])
-    elif op == int(Op.Call) || op == int(Op.CCall):
+    elif op == int(Op.Call) or op == int(Op.CCall):
         o.put(" @")
         o.put_int(f.aux[i])
         put_args(o, f, f.a[i], f.b[i])
-        if op == int(Op.CCall) && f.c[i] != 0:
+        if op == int(Op.CCall) and f.c[i] != 0:
             o.put(" variadic")
     elif op == int(Op.VLoop):
         o.put(" lane ")
@@ -173,7 +173,7 @@ fn put_inst(o: &Txt, f: &Fun, rs: &Reps, i: int) => void:
                 o.put(",")
             o.put(" ")
             put_val(o, f, f.val_at(i, k))
-        if op == int(Op.Extract) || op == int(Op.Insert):
+        if op == int(Op.Extract) or op == int(Op.Insert):
             o.put(", ")
             o.put_int(f.aux[i])
         elif op == int(Op.Field):
@@ -181,8 +181,8 @@ fn put_inst(o: &Txt, f: &Fun, rs: &Reps, i: int) => void:
             o.put_int(f.aux[i])
     o.put("\n")
 
-fn put_fun(o: &Txt, f: &Fun, rs: &Reps) => void:
-    o.put("fn ")
+def put_fun(o: &Txt, f: &Fun, rs: &Reps) -> void:
+    o.put("def ")
     for k in 0..len(f.nm):
         o.put_byte(f.nm[k])
     o.put("(")
@@ -198,17 +198,17 @@ fn put_fun(o: &Txt, f: &Fun, rs: &Reps) => void:
     o.put(") -> ")
     put_rep(o, rs, f.ret)
     o.put(":\n")
-    let any = false
+    let any = False
     for i in 0..f.ni:
-        if f.blk[i] < 0 && f.fwd[i] < 0 && f.uses[i] > 0:
-            if !any:
+        if f.blk[i] < 0 and f.fwd[i] < 0 and f.uses[i] > 0:
+            if not any:
                 o.put("consts:\n")
-                any = true
+                any = True
             put_inst(o, f, rs, i)
     for b in 0..f.nb:
         o.put("bb")
         o.put_int(b)
-        if b > 0 && f.npar[b] > 0:
+        if b > 0 and f.npar[b] > 0:
             o.put("(")
             let p = f.pfirst[b]
             while p >= 0:
@@ -225,8 +225,8 @@ fn put_fun(o: &Txt, f: &Fun, rs: &Reps) => void:
             put_inst(o, f, rs, i)
             i = f.nx[i]
 
-/#/ The text of function `f`.
-fn ir_text(f: &Fun, rs: &Reps) => Txt:
+# The text of function `f`.
+def ir_text(f: &Fun, rs: &Reps) -> Txt:
     let o = new_txt()
     put_fun(&o, f, rs)
     return o

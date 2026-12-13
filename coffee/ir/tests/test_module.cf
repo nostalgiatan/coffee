@@ -2,15 +2,15 @@ use * in say
 use * in drive
 use fflush in libc of c
 
-fn expect(what: int, got: int, want: int) => int:
+def expect(what: int, got: int, want: int) -> int:
     if got != want:
         say(f"MISS #{what}: got {got}, want {want}\n")
         fflush(0)
         return 1
     return 0
 
-/#/ Does the function touch no memory and always return?
-fn is_pure(src: str, name: str) => int:
+# Does the function touch no memory and always return?
+def is_pure(src: str, name: str) -> int:
     let fx = effects_of(src, 1, name)
     if fx < 0:
         return 0
@@ -18,47 +18,47 @@ fn is_pure(src: str, name: str) => int:
         return 1
     return 0
 
-fn squares() => str:
-    return "fn sq(x: int) => int:\n    return x * x\n\nfn main() => int:\n    return sq(3) + sq(4)\n"
+def squares() -> str:
+    return "def sq(x: int) -> int:\n    return x * x\n\ndef main() -> int:\n    return sq(3) + sq(4)\n"
 
-fn branchy() => str:
-    return "fn ab(x: int) => int:\n    if x < 0:\n        return 0 - x\n    return x\n\nfn main() => int:\n    let t = 0\n    for i in 0..5:\n        t = t + ab(i - 3)\n    return t\n"
+def branchy() -> str:
+    return "def ab(x: int) -> int:\n    if x < 0:\n        return 0 - x\n    return x\n\ndef main() -> int:\n    let t = 0\n    for i in 0..5:\n        t = t + ab(i - 3)\n    return t\n"
 
-fn owner() => str:
-    return "class P:\n    a: int\n\nfn id(p: P) => P:\n    return p\n\nfn twice(p: P) => P:\n    return id(id(p))\n\nfn main() => int:\n    let q = twice(P { a: 5 })\n    return q.a\n"
+def owner() -> str:
+    return "class P:\n    a: int\n\ndef id(p: P) -> P:\n    return p\n\ndef twice(p: P) -> P:\n    return id(id(p))\n\ndef main() -> int:\n    let q = twice(P { a: 5 })\n    return q.a\n"
 
-fn unused() => str:
-    return "fn inc(x: int) => int:\n    return x + 1\n\nfn main() => int:\n    let u = inc(3)\n    return 7\n"
+def unused() -> str:
+    return "def inc(x: int) -> int:\n    return x + 1\n\ndef main() -> int:\n    let u = inc(3)\n    return 7\n"
 
-fn recursive() => str:
-    return "fn fib(n: int) => int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\nfn main() => int:\n    return fib(10)\n"
+def recursive() -> str:
+    return "def fib(n: int) -> int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\ndef main() -> int:\n    return fib(10)\n"
 
-fn spins() => str:
-    return "fn spin(n: int) => int:\n    while n > 0:\n        n = n - 1\n    return n\n\nfn main() => int:\n    return spin(3)\n"
+def spins() -> str:
+    return "def spin(n: int) -> int:\n    while n > 0:\n        n = n - 1\n    return n\n\ndef main() -> int:\n    return spin(3)\n"
 
-fn main() => int:
+def main() -> int:
     let m = 0
-    /#/ a small callee is inlined: the call is gone from main, the result is the same
-    m = m + expect(1, run_src(squares(), true), 25)
+    # a small callee is inlined: the call is gone from main, the result is the same
+    m = m + expect(1, run_src(squares(), True), 25)
     m = m + expect(2, calls_of(squares(), 1, "sq"), 0)
     m = m + expect(3, calls_of(squares(), 0, "sq"), 2)
-    /#/ a callee with branches, inlined in a loop
-    m = m + expect(4, run_src(branchy(), true), 7)
+    # a callee with branches, inlined in a loop
+    m = m + expect(4, run_src(branchy(), True), 7)
     m = m + expect(5, calls_of(branchy(), 1, "ab"), 0)
-    /#/ ownership goes through inlined calls: no leak, no double free
-    m = m + expect(6, run_src(owner(), true), 5)
-    /#/ a call whose result nobody uses is not made
-    m = m + expect(7, run_src(unused(), true), 7)
+    # ownership goes through inlined calls: no leak, no double free
+    m = m + expect(6, run_src(owner(), True), 5)
+    # a call whose result nobody uses is not made
+    m = m + expect(7, run_src(unused(), True), 7)
     m = m + expect(8, calls_of(unused(), 1, "inc"), 0)
-    /#/ recursion stays a call
-    m = m + expect(9, run_src(recursive(), true), 55)
+    # recursion stays a call
+    m = m + expect(9, run_src(recursive(), True), 55)
     let fit = 0
-    /#/ (one level of self-inlining makes it larger, but by a bounded amount)
+    # (one level of self-inlining makes it larger, but by a bounded amount)
     if lowered_lines(recursive(), 1, "fib") <= lowered_lines(recursive(), 0, "fib") * 3:
         fit = 1
     m = m + expect(13, fit, 1)
-    /#/ attributes: a pure function says so, a loop does not promise to return
+    # attributes: a pure function says so, a loop does not promise to return
     m = m + expect(10, is_pure(squares(), "sq") + is_pure(squares(), "main"), 2)
     m = m + expect(11, is_pure(spins(), "spin"), 0)
-    m = m + expect(12, run_src(spins(), true), 0)
+    m = m + expect(12, run_src(spins(), True), 0)
     return m

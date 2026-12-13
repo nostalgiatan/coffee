@@ -27,17 +27,17 @@ variable only when written directly in its initializer (`let r = &x`), not throu
 1. Consuming a resource variable `a` **moves** it when `a` is not used again on any path from
    there (it is dead afterwards). That is the implicit move; the source is gone.
 2. If `a` may be used again, it is an error (E302): write `clone a` or `mv a b`.
-3. Using a variable that may have been moved is E300; one that may have been dropped by `rm`
+3. Using a variable that may have been moved is E300; one that may have been dropped by `del`
    is E301. "May" means on some path: a move in one branch of an `if` poisons the join.
 4. `let a = ...` or `a = ...` makes the variable live again, whatever it was.
 5. A resource cannot be moved out of a place: `p.name`, `a[i]` and `*r` in a consuming position
    are E302, even when the assignment target has the same spelling. `clone p.name` and
    `&p.name` are fine; so is any copy-type field.
-6. `rm a` drops early; `a` must be live and not borrowed, and is dropped afterwards.
+6. `del a` drops early; `a` must be live and not borrowed, and is dropped afterwards.
 7. `clone` of a `buf` is an error (storage says `never`); `copy` and `clean` are errors.
 
 Packing a resource variable into an aggregate (`Ev.Pack`, state bit 8) has the same
-last-use and borrowing checks as a move. For compatibility, one subsequent `rm` of the
+last-use and borrowing checks as a move. For compatibility, one subsequent `del` of the
 old variable is allowed: the generated drop flag is already clear. This does not allow
 reading the old variable, using it twice in a literal or dropping it twice.
 

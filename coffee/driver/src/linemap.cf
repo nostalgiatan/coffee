@@ -1,14 +1,14 @@
-/#/ The map from the lines of the flattened text to `file:line`, as a text beside a `.cir` (made with
-/#/ `--emit-cir -g`, read by `cfjit` to give the code it generates source lines):
-/#/
-/#/     M lines segments
-/#/     D directory
-/#/     U source file             (one for each unit, in order)
-/#/     S flat_line source_line unit
+# The map from the lines of the flattened text to `file:line`, as a text beside a `.cir` (made with
+# `--emit-cir -g`, read by `cfjit` to give the code it generates source lines):
+#
+#     M lines segments
+#     D directory
+#     U source file             (one for each unit, in order)
+#     S flat_line source_line unit
 use * in txt
 use * in gen
 
-fn put_line_map(seg_line: &buf<int>, seg_src: &buf<int>, seg_unit: &buf<int>, nseg: int, units: &Txt, lines: int, dir: &Txt, out: &Txt) => void:
+def put_line_map(seg_line: &buf<int>, seg_src: &buf<int>, seg_unit: &buf<int>, nseg: int, units: &Txt, lines: int, dir: &Txt, out: &Txt) -> void:
     out.put("M ")
     out.put_int(lines)
     out.put_byte(32)
@@ -34,8 +34,8 @@ fn put_line_map(seg_line: &buf<int>, seg_src: &buf<int>, seg_unit: &buf<int>, ns
         out.put_int(seg_unit[k])
         out.put_byte(10)
 
-/#/ Reads a map made by `put_line_map` and hands it to the line marks of the code generator.
-fn read_line_map(t: &Txt) => void:
+# Reads a map made by `put_line_map` and hands it to the line marks of the code generator.
+def read_line_map(t: &Txt) -> void:
     let seg_line = new_buf(int, 16)
     let seg_src = new_buf(int, 16)
     let seg_unit = new_buf(int, 16)
@@ -45,14 +45,14 @@ fn read_line_map(t: &Txt) => void:
     let nseg = 0
     let start = 0
     for i in 0..t.n + 1:
-        if i < t.n && t.b[i] != 10:
+        if i < t.n and t.b[i] != 10:
             continue
-        if i > start + 1 && t.b[start + 1] == 32:
+        if i > start + 1 and t.b[start + 1] == 32:
             let c = t.b[start]
             let body = start + 2
             if c == int('M'):
                 let sp = body
-                while sp < i && t.b[sp] != 32:
+                while sp < i and t.b[sp] != 32:
                     sp = sp + 1
                 lines = dw_read(t, body, sp)
             elif c == int('D'):
@@ -71,7 +71,7 @@ fn read_line_map(t: &Txt) => void:
                 let f = 0
                 while a < i:
                     let e = a
-                    while e < i && t.b[e] != 32:
+                    while e < i and t.b[e] != 32:
                         e = e + 1
                     let v = dw_read(t, a, e)
                     if f == 0:
@@ -86,7 +86,7 @@ fn read_line_map(t: &Txt) => void:
         start = i + 1
     set_line_map(&seg_line, &seg_src, &seg_unit, nseg, &units, lines, &dir)
 
-fn dw_read(t: &Txt, s: int, e: int) => int:
+def dw_read(t: &Txt, s: int, e: int) -> int:
     let v = 0
     for k in s..e:
         v = v * 10 + t.b[k] - 48

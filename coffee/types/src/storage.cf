@@ -1,5 +1,5 @@
-/#/ The storage of every type, computed in one place. See STORAGE.md for the table this
-/#/ implements; every function here is that table, row by row.
+# The storage of every type, computed in one place. See STORAGE.md for the table this
+# implements; every function here is that table, row by row.
 use * in declare
 
 enum Own:
@@ -23,9 +23,9 @@ enum Clone:
     Never
     Unknown
 
-/#/ `ty` with the type parameters replaced by the type arguments of `env`, a `Name<A, B>`.
-fn subst_env(t: &Tys, ty: int, env: int) => int:
-    if env < 0 || ty < 0 || t.kind[env] != int(Ty.Named):
+# `ty` with the type parameters replaced by the type arguments of `env`, a `Name<A, B>`.
+def subst_env(t: &Tys, ty: int, env: int) -> int:
+    if env < 0 or ty < 0 or t.kind[env] != int(Ty.Named):
         return ty
     let k = t.kind[ty]
     if k == int(Ty.Param):
@@ -42,7 +42,7 @@ fn subst_env(t: &Tys, ty: int, env: int) => int:
         return t.buf_of(subst_env(t, t.a[ty], env))
     if k == int(Ty.Array):
         return t.array_of(subst_env(t, t.a[ty], env), t.b[ty])
-    if k == int(Ty.Tuple) || k == int(Ty.Fn) || k == int(Ty.Named):
+    if k == int(Ty.Tuple) or k == int(Ty.Fn) or k == int(Ty.Named):
         let count = t.count_of(ty)
         let items = new_buf(int, count + 1)
         for i in 0..count:
@@ -57,39 +57,39 @@ fn subst_env(t: &Tys, ty: int, env: int) => int:
         return t.intern(int(Ty.Named), t.a[ty], 0, count, start)
     return ty
 
-/#/ Does enum `e` (a row of `g`) have a variant that carries values?
-fn has_payload(t: &Tys, g: &Syms, e: int) => bool:
+# Does enum `e` (a row of `g`) have a variant that carries values?
+def has_payload(t: &Tys, g: &Syms, e: int) -> bool:
     let q = g.member_head(e) - 1
     while q >= 0:
-        if g.kind[q] == int(Sk.Variant) && g.ty[q] >= 0 && t.kind[g.ty[q]] == int(Ty.Fn):
-            return true
+        if g.kind[q] == int(Sk.Variant) and g.ty[q] >= 0 and t.kind[g.ty[q]] == int(Ty.Fn):
+            return True
         q = g.member_next(q) - 1
-    return false
+    return False
 
-/#/ Is the value of `x` a single pointer to a block it stands for?
-fn is_handle(t: &Tys, g: &Syms, x: int) => bool:
+# Is the value of `x` a single pointer to a block it stands for?
+def is_handle(t: &Tys, g: &Syms, x: int) -> bool:
     let k = t.kind[x]
-    if k == int(Ty.Str) || k == int(Ty.Object) || k == int(Ty.Array):
-        return true
+    if k == int(Ty.Str) or k == int(Ty.Object) or k == int(Ty.Array):
+        return True
     if k == int(Ty.Buf):
         return t.a[x] < 0
     if k == int(Ty.Named):
         if g.kind[t.a[x]] == int(Sk.Enum):
             return has_payload(t, g, t.a[x])
-        return true
-    return false
+        return True
+    return False
 
-fn align_up(n: int, a: int) => int:
+def align_up(n: int, a: int) -> int:
     if a <= 1:
         return n
     return (n + a - 1) // a * a
 
-/#/ The alignment of a value of `x`; 1 when it has none.
-fn st_align(t: &Tys, g: &Syms, x: int) => int:
+# The alignment of a value of `x`; 1 when it has none.
+def st_align(t: &Tys, g: &Syms, x: int) -> int:
     let k = t.kind[x]
-    if k == int(Ty.Void) || k == int(Ty.Bool) || k == int(Ty.Error):
+    if k == int(Ty.Void) or k == int(Ty.Bool) or k == int(Ty.Error):
         return 1
-    if k == int(Ty.Int) || k == int(Ty.Float):
+    if k == int(Ty.Int) or k == int(Ty.Float):
         return t.a[x]
     if k == int(Ty.Tuple):
         let a = 1
@@ -100,14 +100,14 @@ fn st_align(t: &Tys, g: &Syms, x: int) => int:
         return a
     return 8
 
-/#/ The size of a value of `x`: what it takes in a register, a variable or a field.
-fn st_size(t: &Tys, g: &Syms, x: int) => int:
+# The size of a value of `x`: what it takes in a register, a variable or a field.
+def st_size(t: &Tys, g: &Syms, x: int) -> int:
     let k = t.kind[x]
-    if k == int(Ty.Void) || k == int(Ty.Error):
+    if k == int(Ty.Void) or k == int(Ty.Error):
         return 0
     if k == int(Ty.Bool):
         return 1
-    if k == int(Ty.Int) || k == int(Ty.Float):
+    if k == int(Ty.Int) or k == int(Ty.Float):
         return t.a[x]
     if k == int(Ty.Slice):
         return 16
@@ -121,12 +121,12 @@ fn st_size(t: &Tys, g: &Syms, x: int) => int:
             let f = t.arg(x, i)
             n = align_up(n, st_align(t, g, f)) + st_size(t, g, f)
         return align_up(n, st_align(t, g, x))
-    if k == int(Ty.Named) && g.kind[t.a[x]] == int(Sk.Enum) && !has_payload(t, g, t.a[x]):
+    if k == int(Ty.Named) and g.kind[t.a[x]] == int(Sk.Enum) and not has_payload(t, g, t.a[x]):
         return 8
     return 8
 
-/#/ The size of the block a handle points at; -1 when it is not known statically.
-fn st_block(t: &Tys, g: &Syms, x: int) => int:
+# The size of the block a handle points at; -1 when it is not known statically.
+def st_block(t: &Tys, g: &Syms, x: int) -> int:
     let k = t.kind[x]
     if k == int(Ty.Array):
         if t.b[x] < 0:
@@ -138,18 +138,18 @@ fn st_block(t: &Tys, g: &Syms, x: int) => int:
         return class_block(t, g, x, 0)
     return -1
 
-/#/ A class's block: the fields of its ancestors, then its own. `mode` 0 gives the size, 1 the
-/#/ alignment.
-fn class_block(t: &Tys, g: &Syms, x: int, mode: int) => int:
+# A class's block: the fields of its ancestors, then its own. `mode` 0 gives the size, 1 the
+# alignment.
+def class_block(t: &Tys, g: &Syms, x: int, mode: int) -> int:
     let chain = new_buf(int, 8)
     let n = 0
     let cur = t.a[x]
-    while cur >= 0 && n < 8:
+    while cur >= 0 and n < 8:
         chain[n] = cur
         n = n + 1
         let next = -1
         for i in 0..g.n:
-            if g.info[i] == cur && g.kind[i] == int(Sk.Parent):
+            if g.info[i] == cur and g.kind[i] == int(Sk.Parent):
                 next = g.find_class_row(i)
         cur = next
     let size = 0
@@ -157,7 +157,7 @@ fn class_block(t: &Tys, g: &Syms, x: int, mode: int) => int:
     let c = n - 1
     while c >= 0:
         for i in 0..g.n:
-            if g.info[i] == chain[c] && g.kind[i] == int(Sk.Field) && g.ty[i] >= 0:
+            if g.info[i] == chain[c] and g.kind[i] == int(Sk.Field) and g.ty[i] >= 0:
                 let f = subst_env(t, g.ty[i], x)
                 let fa = st_align(t, g, f)
                 size = align_up(size, fa) + st_size(t, g, f)
@@ -168,11 +168,11 @@ fn class_block(t: &Tys, g: &Syms, x: int, mode: int) => int:
         return align
     return align_up(size, align)
 
-/#/ An enum with payloads is `{i64 tag, payload}`, as big as its biggest variant.
-fn enum_block(t: &Tys, g: &Syms, x: int) => int:
+# An enum with payloads is `{i64 tag, payload}`, as big as its biggest variant.
+def enum_block(t: &Tys, g: &Syms, x: int) -> int:
     let best = 8
     for i in 0..g.n:
-        if g.info[i] == t.a[x] && g.kind[i] == int(Sk.Variant) && g.ty[i] >= 0 && t.kind[g.ty[i]] == int(Ty.Fn):
+        if g.info[i] == t.a[x] and g.kind[i] == int(Sk.Variant) and g.ty[i] >= 0 and t.kind[g.ty[i]] == int(Ty.Fn):
             let v = g.ty[i]
             let n = 8
             for k in 0..t.count_of(v):
@@ -183,14 +183,14 @@ fn enum_block(t: &Tys, g: &Syms, x: int) => int:
                 best = n
     return best
 
-/#/ Copy, move or borrow.
-fn st_own(t: &Tys, g: &Syms, x: int) => int:
+# Copy, move or borrow.
+def st_own(t: &Tys, g: &Syms, x: int) -> int:
     let k = t.kind[x]
-    if k == int(Ty.Void) || k == int(Ty.Bool) || k == int(Ty.Int) || k == int(Ty.Float) || k == int(Ty.Fn):
+    if k == int(Ty.Void) or k == int(Ty.Bool) or k == int(Ty.Int) or k == int(Ty.Float) or k == int(Ty.Fn):
         return int(Own.Copy)
     if k == int(Ty.Ref):
         return int(Own.Borrow)
-    if k == int(Ty.Str) || k == int(Ty.Object) || k == int(Ty.Buf) || k == int(Ty.Slice):
+    if k == int(Ty.Str) or k == int(Ty.Object) or k == int(Ty.Buf) or k == int(Ty.Slice):
         return int(Own.Move)
     if k == int(Ty.Array):
         return st_own(t, g, t.a[x])
@@ -200,19 +200,19 @@ fn st_own(t: &Tys, g: &Syms, x: int) => int:
                 return int(Own.Move)
         return int(Own.Copy)
     if k == int(Ty.Named):
-        if g.kind[t.a[x]] == int(Sk.Enum) && !has_payload(t, g, t.a[x]):
+        if g.kind[t.a[x]] == int(Sk.Enum) and not has_payload(t, g, t.a[x]):
             return int(Own.Copy)
         return int(Own.Move)
     return int(Own.Unknown)
 
-/#/ What dropping a value of `x` does.
-fn st_drop(t: &Tys, g: &Syms, x: int) => int:
+# What dropping a value of `x` does.
+def st_drop(t: &Tys, g: &Syms, x: int) -> int:
     let k = t.kind[x]
-    if k == int(Ty.Void) || k == int(Ty.Bool) || k == int(Ty.Int) || k == int(Ty.Float) || k == int(Ty.Fn) || k == int(Ty.Ref) || k == int(Ty.Object):
+    if k == int(Ty.Void) or k == int(Ty.Bool) or k == int(Ty.Int) or k == int(Ty.Float) or k == int(Ty.Fn) or k == int(Ty.Ref) or k == int(Ty.Object):
         return int(Drop.Nothing)
-    if k == int(Ty.Buf) && t.a[x] >= 0 && st_drop(t, g, t.a[x]) != int(Drop.Nothing):
+    if k == int(Ty.Buf) and t.a[x] >= 0 and st_drop(t, g, t.a[x]) != int(Drop.Nothing):
         return int(Drop.Elems)
-    if k == int(Ty.Str) || k == int(Ty.Buf):
+    if k == int(Ty.Str) or k == int(Ty.Buf):
         return int(Drop.Free)
     if k == int(Ty.Slice):
         return int(Drop.Elems)
@@ -232,21 +232,21 @@ fn st_drop(t: &Tys, g: &Syms, x: int) => int:
         return int(Drop.Fields)
     return int(Drop.Unknown)
 
-/#/ What `clone` of a value of `x` does.
-fn st_clone(t: &Tys, g: &Syms, x: int) => int:
+# What `clone` of a value of `x` does.
+def st_clone(t: &Tys, g: &Syms, x: int) -> int:
     let k = t.kind[x]
     if st_own(t, g, x) == int(Own.Copy):
         return int(Clone.Bit)
     if k == int(Ty.Buf):
         return int(Clone.Never)
-    if k == int(Ty.Object) || k == int(Ty.Ref) || k == int(Ty.Slice):
+    if k == int(Ty.Object) or k == int(Ty.Ref) or k == int(Ty.Slice):
         return int(Clone.Shallow)
-    if k == int(Ty.Str) || k == int(Ty.Array) || k == int(Ty.Tuple) || k == int(Ty.Named):
+    if k == int(Ty.Str) or k == int(Ty.Array) or k == int(Ty.Tuple) or k == int(Ty.Named):
         return int(Clone.Deep)
     return int(Clone.Unknown)
 
-/#/ The LLVM type of a value of `x`, spelled out.
-fn st_repr(o: &Out, t: &Tys, g: &Syms, x: int) => void:
+# The LLVM type of a value of `x`, spelled out.
+def st_repr(o: &Out, t: &Tys, g: &Syms, x: int) -> void:
     let k = t.kind[x]
     if k == int(Ty.Void):
         o.put("none")
@@ -258,7 +258,7 @@ fn st_repr(o: &Out, t: &Tys, g: &Syms, x: int) => void:
     elif k == int(Ty.Float):
         o.put("f")
         o.put_int(t.a[x] * 8)
-    elif k == int(Ty.Slice) || (k == int(Ty.Buf) && t.a[x] >= 0):
+    elif k == int(Ty.Slice) or (k == int(Ty.Buf) and t.a[x] >= 0):
         o.put("{ptr, i64}")
     elif k == int(Ty.Tuple):
         o.put("{")
@@ -267,14 +267,14 @@ fn st_repr(o: &Out, t: &Tys, g: &Syms, x: int) => void:
                 o.put(", ")
             st_repr(o, t, g, t.arg(x, i))
         o.put("}")
-    elif k == int(Ty.Named) && g.kind[t.a[x]] == int(Sk.Enum) && !has_payload(t, g, t.a[x]):
+    elif k == int(Ty.Named) and g.kind[t.a[x]] == int(Sk.Enum) and not has_payload(t, g, t.a[x]):
         o.put("i64")
-    elif k == int(Ty.Error) || k == int(Ty.Param):
+    elif k == int(Ty.Error) or k == int(Ty.Param):
         o.put("?")
     else:
         o.put("ptr")
 
-fn put_own(o: &Out, own: int) => void:
+def put_own(o: &Out, own: int) -> void:
     if own == int(Own.Copy):
         o.put("copy")
         return
@@ -286,7 +286,7 @@ fn put_own(o: &Out, own: int) => void:
         return
     o.put("?")
 
-fn put_drop(o: &Out, d: int) => void:
+def put_drop(o: &Out, d: int) -> void:
     if d == int(Drop.Nothing):
         o.put("nothing")
         return
@@ -304,7 +304,7 @@ fn put_drop(o: &Out, d: int) => void:
         return
     o.put("?")
 
-fn put_clone(o: &Out, c: int) => void:
+def put_clone(o: &Out, c: int) -> void:
     if c == int(Clone.Bit):
         o.put("bit")
         return
@@ -319,8 +319,8 @@ fn put_clone(o: &Out, c: int) => void:
         return
     o.put("?")
 
-/#/ `repr size/align own drop clone`, and `block N` for a handle with a known block.
-fn describe(o: &Out, t: &Tys, g: &Syms, x: int) => void:
+# `repr size/align own drop clone`, and `block N` for a handle with a known block.
+def describe(o: &Out, t: &Tys, g: &Syms, x: int) -> void:
     st_repr(o, t, g, x)
     o.put(" ")
     o.put_int(st_size(t, g, x))
@@ -332,6 +332,6 @@ fn describe(o: &Out, t: &Tys, g: &Syms, x: int) => void:
     put_drop(o, st_drop(t, g, x))
     o.put(" ")
     put_clone(o, st_clone(t, g, x))
-    if is_handle(t, g, x) && st_block(t, g, x) >= 0:
+    if is_handle(t, g, x) and st_block(t, g, x) >= 0:
         o.put(" block ")
         o.put_int(st_block(t, g, x))

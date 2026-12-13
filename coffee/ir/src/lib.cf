@@ -1,14 +1,14 @@
-/#/ The functions of a module, kept side by side as columns so the optimizer can look into one
-/#/ while it works on another (inlining) and so each function can be summarized.
-/#/
-/#/ `save` appends the columns of a function to the store, `restore` puts them back into a `Fun`.
-/#/ Indices inside a function are its own (from 0); the store only remembers where the rows are.
+# The functions of a module, kept side by side as columns so the optimizer can look into one
+# while it works on another (inlining) and so each function can be summarized.
+#
+# `save` appends the columns of a function to the store, `restore` puts them back into a `Fun`.
+# Indices inside a function are its own (from 0); the store only remembers where the rows are.
 use * in opt
 use memcpy in libc of c
 
-/#/ `n` ints from address `src` (element `s0` on) to address `dst` (element `d0` on), in one `memcpy`. The
-/#/ addresses are those of buffers (`buf_ptr`) whose room the caller has seen to.
-fn cp_ints(dst: int, d0: int, src: int, s0: int, n: int) => void:
+# `n` ints from address `src` (element `s0` on) to address `dst` (element `d0` on), in one `memcpy`. The
+# addresses are those of buffers (`buf_ptr`) whose room the caller has seen to.
+def cp_ints(dst: int, d0: int, src: int, s0: int, n: int) -> void:
     if n > 0:
         memcpy((dst + 8 * d0) as object, (src + 8 * s0) as object, 8 * n)
 
@@ -44,7 +44,7 @@ class Lib:
     np: int
     nm: buf<int>
     nmn: int
-    /#/ the function table: where each function's rows are
+    # the function table: where each function's rows are
     nf: int
     f_i0: buf<int>
     f_ni: buf<int>
@@ -57,16 +57,16 @@ class Lib:
     f_n0: buf<int>
     f_nn: buf<int>
     f_ret: buf<int>
-    /#/ the name number of the function (the callee number of a call), -1 if unknown
+    # the name number of the function (the callee number of a call), -1 if unknown
     f_id: buf<int>
-    /#/ the effect summary and the order the passes visit it
+    # the effect summary and the order the passes visit it
     f_fx: buf<int>
     f_done: buf<int>
-    /#/ the pointer parameters the function does not let escape (bit q), and bit 40: parameter 0 is
-    /#/ released by the function and otherwise does not escape (a drop glue)
+    # the pointer parameters the function does not let escape (bit q), and bit 40: parameter 0 is
+    # released by the function and otherwise does not escape (a drop glue)
     f_nc: buf<int>
 
-    fn grow_cols(self, extra_i: int, extra_b: int, extra_e: int, extra_p: int, extra_n: int) => void:
+    def grow_cols(self, extra_i: int, extra_b: int, extra_e: int, extra_p: int, extra_n: int) -> void:
         if self.ni + extra_i > len(self.op):
             let cap = (self.ni + extra_i) * 4
             self.op = buf_resize(self.op, cap)
@@ -100,10 +100,10 @@ class Lib:
         if self.nmn + extra_n > len(self.nm):
             self.nm = buf_resize(self.nm, (self.nmn + extra_n) * 2)
 
-    /#/ Room for `n` instructions before any function is kept (an estimate from the size of the program), so
-    /#/ the columns are not grown and copied again and again as the functions come in.
-    fn reserve(self, n: int) => void:
-        if self.ni > 0 || len(self.op) >= n:
+    # Room for `n` instructions before any function is kept (an estimate from the size of the program), so
+    # the columns are not grown and copied again and again as the functions come in.
+    def reserve(self, n: int) -> void:
+        if self.ni > 0 or len(self.op) >= n:
             return
         self.op = new_buf(int, n)
         self.rep = new_buf(int, n)
@@ -120,7 +120,7 @@ class Lib:
         self.blk = new_buf(int, n)
         self.pool = new_buf(int, n * 5)
 
-    fn grow_table(self) => void:
+    def grow_table(self) -> void:
         if self.nf >= len(self.f_i0):
             let cap = (self.nf + 1) * 2
             self.f_i0 = buf_resize(self.f_i0, cap)
@@ -139,14 +139,14 @@ class Lib:
             self.f_done = buf_resize(self.f_done, cap)
             self.f_nc = buf_resize(self.f_nc, cap)
 
-    /#/ Stores the columns of `f` as function number `at`, a new one when `at` is the count
-    /#/ of functions. `id` is its name number. Returns the number.
-    fn save(self, f: &Fun, at: int, id: int) => int:
+    # Stores the columns of `f` as function number `at`, a new one when `at` is the count
+    # of functions. `id` is its name number. Returns the number.
+    def save(self, f: &Fun, at: int, id: int) -> int:
         let n = at
-        /#/ a function saved again that is not bigger than before goes over its old rows (an optimized
-        /#/ function is smaller), so the store does not keep both
-        let inplace = at < self.nf && f.ni <= self.f_ni[at] && f.nb <= self.f_nb[at] && f.ne <= self.f_ne[at] && f.np <= self.f_np[at] && len(f.nm) <= self.f_nn[at]
-        if !inplace:
+        # a function saved again that is not bigger than before goes over its old rows (an optimized
+        # function is smaller), so the store does not keep both
+        let inplace = at < self.nf and f.ni <= self.f_ni[at] and f.nb <= self.f_nb[at] and f.ne <= self.f_ne[at] and f.np <= self.f_np[at] and len(f.nm) <= self.f_nn[at]
+        if not inplace:
             self.grow_cols(f.ni, f.nb, f.ne, f.np, len(f.nm))
         if at >= self.nf:
             self.grow_table()
@@ -155,7 +155,7 @@ class Lib:
             self.f_fx[n] = 0
             self.f_done[n] = 0
             self.f_nc[n] = 0
-        if !inplace:
+        if not inplace:
             self.f_i0[n] = self.ni
             self.f_b0[n] = self.nb
             self.f_e0[n] = self.ne
@@ -197,7 +197,7 @@ class Lib:
         cp_ints(int(buf_ptr(self.eargn)), e0, int(buf_ptr(f.eargn)), 0, f.ne)
         cp_ints(int(buf_ptr(self.pool)), p0, int(buf_ptr(f.pool)), 0, f.np)
         cp_ints(int(buf_ptr(self.nm)), n0, int(buf_ptr(f.nm)), 0, len(f.nm))
-        if !inplace:
+        if not inplace:
             self.ni = self.ni + f.ni
             self.nb = self.nb + f.nb
             self.ne = self.ne + f.ne
@@ -205,8 +205,8 @@ class Lib:
             self.nmn = self.nmn + len(f.nm)
         return n
 
-    /#/ Puts function `n` into `f`.
-    fn restore(self, n: int, f: &Fun) => void:
+    # Puts function `n` into `f`.
+    def restore(self, n: int, f: &Fun) -> void:
         let name = new_txt()
         for k in 0..self.f_nn[n]:
             name.put_byte(self.nm[self.f_n0[n] + k])
@@ -245,11 +245,11 @@ class Lib:
         f.reset_vn()
         f.set_attrs(0)
 
-    /#/ The function whose name number is `id`, -1 when the module does not define it.
-    fn find(self, id: int) => int:
+    # The function whose name number is `id`, -1 when the module does not define it.
+    def find(self, id: int) -> int:
         if id < 0:
             return -1
-        /#/ the functions made since the last look are entered in `fx` (name number to function + 1)
+        # the functions made since the last look are entered in `fx` (name number to function + 1)
         while self.fx_n < self.nf:
             let k = self.f_id[self.fx_n]
             if k >= 0:
@@ -258,9 +258,9 @@ class Lib:
                 if self.fx[k] == 0:
                     self.fx[k] = self.fx_n + 1
             self.fx_n = self.fx_n + 1
-        if id < len(self.fx) && self.fx[id] > 0:
+        if id < len(self.fx) and self.fx[id] > 0:
             return self.fx[id] - 1
         return -1
 
-fn new_lib() => Lib:
+def new_lib() -> Lib:
     return Lib { fx: new_buf(int, 16), fx_n: 0, op: new_buf(int, 65536), rep: new_buf(int, 65536), ty: new_buf(int, 65536), a: new_buf(int, 65536), b: new_buf(int, 65536), c: new_buf(int, 65536), aux: new_buf(int, 65536), nx: new_buf(int, 65536), pv: new_buf(int, 65536), uses: new_buf(int, 65536), ln: new_buf(int, 65536), fwd: new_buf(int, 65536), blk: new_buf(int, 65536), ni: 0, bfirst: new_buf(int, 16), blast: new_buf(int, 16), pfirst: new_buf(int, 16), plast: new_buf(int, 16), npar: new_buf(int, 16), nb: 0, efrom: new_buf(int, 16), eto: new_buf(int, 16), eargs: new_buf(int, 16), eargn: new_buf(int, 16), ne: 0, pool: new_buf(int, 65536), np: 0, nm: new_buf(int, 65536), nmn: 0, nf: 0, f_i0: new_buf(int, 8), f_ni: new_buf(int, 8), f_b0: new_buf(int, 8), f_nb: new_buf(int, 8), f_e0: new_buf(int, 8), f_ne: new_buf(int, 8), f_p0: new_buf(int, 8), f_np: new_buf(int, 8), f_n0: new_buf(int, 8), f_nn: new_buf(int, 8), f_ret: new_buf(int, 8), f_id: new_buf(int, 8), f_fx: new_buf(int, 8), f_done: new_buf(int, 8), f_nc: new_buf(int, 8) }

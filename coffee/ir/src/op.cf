@@ -1,5 +1,5 @@
-/#/ The operations of the IR and the one table that defines them. The printer, the verifier,
-/#/ the folder and the emitter ask this table; none of them lists operations on its own.
+# The operations of the IR and the one table that defines them. The printer, the verifier,
+# the folder and the emitter ask this table; none of them lists operations on its own.
 
 enum Op:
     Param
@@ -66,7 +66,7 @@ enum Op:
     SMulHi
     UMulHi
 
-/#/ Comparison predicates; the signedness of an integer compare is in the predicate.
+# Comparison predicates; the signedness of an integer compare is in the predicate.
 enum Pr:
     Eq
     Ne
@@ -85,39 +85,39 @@ enum Pr:
     OGt
     OGe
 
-/#/ Properties of an operation, as bits.
-fn f_pure() => int:
+# Properties of an operation, as bits.
+def f_pure() -> int:
     return 1
 
-fn f_comm() => int:
+def f_comm() -> int:
     return 2
 
-fn f_reads() => int:
+def f_reads() -> int:
     return 4
 
-fn f_writes() => int:
+def f_writes() -> int:
     return 8
 
-fn f_term() => int:
+def f_term() -> int:
     return 16
 
-fn f_consumes() => int:
+def f_consumes() -> int:
     return 32
 
-fn f_trap() => int:
+def f_trap() -> int:
     return 64
 
-fn f_allocs() => int:
+def f_allocs() -> int:
     return 128
 
-/#/ Byte `i` of a string.
-fn ch(src: &str, i: int) => int:
-    if i < 0 || i >= len(src):
+# Byte `i` of a string.
+def ch(src: &str, i: int) -> int:
+    if i < 0 or i >= len(src):
         return 0
     return int(src[i])
 
-/#/ Operand count of an operation whose number of operands varies (calls).
-fn var_args() => int:
+# Operand count of an operation whose number of operands varies (calls).
+def var_args() -> int:
     return -1
 
 class OpTab:
@@ -129,7 +129,7 @@ class OpTab:
     flags: buf<int>
     n: int
 
-    fn def(self, name: &str, nargs: int, flags: int) => void:
+    def define_op(self, name: &str, nargs: int, flags: int) -> void:
         if self.n >= len(self.off):
             let cap = (self.n + 1) * 2
             self.off = buf_resize(self.off, cap)
@@ -147,77 +147,77 @@ class OpTab:
             self.pool_n = self.pool_n + 1
         self.n = self.n + 1
 
-    fn has(self, op: int, flag: int) => bool:
+    def has(self, op: int, flag: int) -> bool:
         return (self.flags[op] & flag) != 0
 
-/#/ The table, one row per `Op` in the order of the enum.
-fn new_optab() => OpTab:
+# The table, one row per `Op` in the order of the enum.
+def new_optab() -> OpTab:
     let t = OpTab { pool: new_buf(int, 256), pool_n: 0, off: new_buf(int, 64), size: new_buf(int, 64), nargs: new_buf(int, 64), flags: new_buf(int, 64), n: 0 }
     let p = f_pure()
     let c = f_pure() | f_comm()
     let pt = f_pure() | f_trap()
-    t.def("param", 0, p)
-    t.def("const", 0, p)
-    t.def("str.lit", 0, p)
-    t.def("fn.addr", 0, p)
-    t.def("undef", 0, p)
-    t.def("add", 2, c)
-    t.def("sub", 2, p)
-    t.def("mul", 2, c)
-    t.def("sdiv", 2, pt)
-    t.def("udiv", 2, pt)
-    t.def("srem", 2, pt)
-    t.def("urem", 2, pt)
-    t.def("and", 2, c)
-    t.def("or", 2, c)
-    t.def("xor", 2, c)
-    t.def("shl", 2, p)
-    t.def("ashr", 2, p)
-    t.def("lshr", 2, p)
-    t.def("neg", 1, p)
-    t.def("not", 1, p)
-    t.def("fadd", 2, c)
-    t.def("fsub", 2, p)
-    t.def("fmul", 2, c)
-    t.def("fdiv", 2, p)
-    t.def("frem", 2, p)
-    t.def("fneg", 1, p)
-    t.def("cmp", 2, p)
-    t.def("fcmp", 2, p)
-    t.def("trunc", 1, p)
-    t.def("sext", 1, p)
-    t.def("zext", 1, p)
-    t.def("fptosi", 1, p)
-    t.def("fptoui", 1, p)
-    t.def("sitofp", 1, p)
-    t.def("uitofp", 1, p)
-    t.def("fpext", 1, p)
-    t.def("fptrunc", 1, p)
-    t.def("bitcast", 1, p)
-    t.def("ptrtoint", 1, p)
-    t.def("inttoptr", 1, p)
-    t.def("extract", 1, p)
-    t.def("insert", 2, p)
-    t.def("slot", 0, f_allocs())
-    t.def("load", 1, f_reads())
-    t.def("store", 2, f_writes())
-    t.def("field", 1, p)
-    t.def("index", 2, p)
-    t.def("call", var_args(), f_reads() | f_writes() | f_allocs())
-    t.def("ccall", var_args(), f_reads() | f_writes() | f_allocs())
-    t.def("calli", var_args(), f_reads() | f_writes() | f_allocs())
-    t.def("alloc", 0, f_allocs())
-    t.def("free", 1, f_writes() | f_consumes())
-    t.def("drop", 1, f_writes() | f_consumes())
-    t.def("clone", 1, f_reads() | f_allocs())
-    t.def("own.move", 1, f_consumes())
-    t.def("br", 0, f_term())
-    t.def("condbr", 1, f_term())
-    t.def("switch", 1, f_term())
-    t.def("ret", 1, f_term())
-    t.def("unreachable", 0, f_term())
-    /#/ The vector loop of `vectorize`: arguments as for a call; see `gen_vloop`.
-    t.def("vloop", var_args(), f_reads() | f_writes())
-    /#/ The high 64 bits of the signed 128-bit product; made by `legalize` for a division by a constant.
-    t.def("smulhi", 2, p)
+    t.define_op("param", 0, p)
+    t.define_op("const", 0, p)
+    t.define_op("str.lit", 0, p)
+    t.define_op("fn.addr", 0, p)
+    t.define_op("undef", 0, p)
+    t.define_op("add", 2, c)
+    t.define_op("sub", 2, p)
+    t.define_op("mul", 2, c)
+    t.define_op("sdiv", 2, pt)
+    t.define_op("udiv", 2, pt)
+    t.define_op("srem", 2, pt)
+    t.define_op("urem", 2, pt)
+    t.define_op("and", 2, c)
+    t.define_op("or", 2, c)
+    t.define_op("xor", 2, c)
+    t.define_op("shl", 2, p)
+    t.define_op("ashr", 2, p)
+    t.define_op("lshr", 2, p)
+    t.define_op("neg", 1, p)
+    t.define_op("not", 1, p)
+    t.define_op("fadd", 2, c)
+    t.define_op("fsub", 2, p)
+    t.define_op("fmul", 2, c)
+    t.define_op("fdiv", 2, p)
+    t.define_op("frem", 2, p)
+    t.define_op("fneg", 1, p)
+    t.define_op("cmp", 2, p)
+    t.define_op("fcmp", 2, p)
+    t.define_op("trunc", 1, p)
+    t.define_op("sext", 1, p)
+    t.define_op("zext", 1, p)
+    t.define_op("fptosi", 1, p)
+    t.define_op("fptoui", 1, p)
+    t.define_op("sitofp", 1, p)
+    t.define_op("uitofp", 1, p)
+    t.define_op("fpext", 1, p)
+    t.define_op("fptrunc", 1, p)
+    t.define_op("bitcast", 1, p)
+    t.define_op("ptrtoint", 1, p)
+    t.define_op("inttoptr", 1, p)
+    t.define_op("extract", 1, p)
+    t.define_op("insert", 2, p)
+    t.define_op("slot", 0, f_allocs())
+    t.define_op("load", 1, f_reads())
+    t.define_op("store", 2, f_writes())
+    t.define_op("field", 1, p)
+    t.define_op("index", 2, p)
+    t.define_op("call", var_args(), f_reads() | f_writes() | f_allocs())
+    t.define_op("ccall", var_args(), f_reads() | f_writes() | f_allocs())
+    t.define_op("calli", var_args(), f_reads() | f_writes() | f_allocs())
+    t.define_op("alloc", 0, f_allocs())
+    t.define_op("free", 1, f_writes() | f_consumes())
+    t.define_op("drop", 1, f_writes() | f_consumes())
+    t.define_op("clone", 1, f_reads() | f_allocs())
+    t.define_op("own.move", 1, f_consumes())
+    t.define_op("br", 0, f_term())
+    t.define_op("condbr", 1, f_term())
+    t.define_op("switch", 1, f_term())
+    t.define_op("ret", 1, f_term())
+    t.define_op("unreachable", 0, f_term())
+    # The vector loop of `vectorize`: arguments as for a call; see `gen_vloop`.
+    t.define_op("vloop", var_args(), f_reads() | f_writes())
+    # The high 64 bits of the signed 128-bit product; made by `legalize` for a division by a constant.
+    t.define_op("smulhi", 2, p)
     return t

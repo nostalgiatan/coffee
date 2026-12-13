@@ -1,20 +1,20 @@
-/#/ `--static`: the objects are linked by `cfld`'s linker, in this process, into an executable that
-/#/ needs no C library. The program gets the runtime of `rt/src/min.cf` (`min_rt_text`).
+# `--static`: the objects are linked by `cfld`'s linker, in this process, into an executable that
+# needs no C library. The program gets the runtime of `rt/src/min.cf` (`min_rt_text`).
 use * in exe
 use * in files
 use chmod, system in libc of c
 
-/#/ `-g`: the executable keeps the names of its functions and data (a symbol table); without it the
-/#/ file has none, which is what a release build wants.
-let keep_syms = false
+# `-g`: the executable keeps the names of its functions and data (a symbol table); without it the
+# file has none, which is what a release build wants.
+let keep_syms = False
 
-fn set_keep_syms() => void:
-    keep_syms = true
+def set_keep_syms() -> void:
+    keep_syms = True
 
-/#/ The `cc` command start for linking: sections nobody reaches are dropped, and the symbols too
-/#/ unless `-g` was given.
-fn cc_link_start() => Txt:
-    /#/ for Windows the MinGW-w64 cross compiler links (and supplies the C library)
+# The `cc` command start for linking: sections nobody reaches are dropped, and the symbols too
+# unless `-g` was given.
+def cc_link_start() -> Txt:
+    # for Windows the MinGW-w64 cross compiler links (and supplies the C library)
     let t = txt_of("cc")
     if target_os == os_windows():
         t = txt_of("x86_64-w64-mingw32-gcc")
@@ -24,16 +24,16 @@ fn cc_link_start() => Txt:
         t.put(" -w -s -Wl,--gc-sections -o '")
     return t
 
-/#/ Links the objects into `out`: `paths` has one object per line, `quoted` the same as `'a' 'b'` for
-/#/ `cc`, `flags` is what the program's `.cfc` files add to the `cc` line. With `static_link` the
-/#/ built-in linker goes first; when `quiet` (the choice was automatic) and it cannot, `cc` is tried.
-/#/ 0 on success.
-fn link_objects(paths: &Txt, quoted: &Txt, flags: &Txt, out: &Txt, static_link: bool, quiet: bool) => int:
+# Links the objects into `out`: `paths` has one object per line, `quoted` the same as `'a' 'b'` for
+# `cc`, `flags` is what the program's `.cfc` files add to the `cc` line. With `static_link` the
+# built-in linker goes first; when `quiet` (the choice was automatic) and it cannot, `cc` is tried.
+# 0 on success.
+def link_objects(paths: &Txt, quoted: &Txt, flags: &Txt, out: &Txt, static_link: bool, quiet: bool) -> int:
     if static_link:
         let rc = link_static(paths, out, quiet)
-        if rc == 0 || !quiet:
+        if rc == 0 or not quiet:
             return rc
-    if target_arch == 0 && target_os == os_linux() && (use_builtin_dynamic || system("command -v cc > /dev/null 2>&1") != 0):
+    if target_arch == 0 and target_os == os_linux() and (use_builtin_dynamic or system("command -v cc > /dev/null 2>&1") != 0):
         return link_dynamic(paths, flags, out)
     let cmd = cc_link_start()
     cmd.put_all(out)
@@ -45,18 +45,18 @@ fn link_objects(paths: &Txt, quoted: &Txt, flags: &Txt, out: &Txt, static_link: 
         return 1
     return 0
 
-/#/ `--no-cc`: x86-64 programs are linked dynamically by the built-in linker even where `cc` exists.
-let use_builtin_dynamic = false
+# `--no-cc`: x86-64 programs are linked dynamically by the built-in linker even where `cc` exists.
+let use_builtin_dynamic = False
 
-fn set_builtin_dynamic() => void:
-    use_builtin_dynamic = true
+def set_builtin_dynamic() -> void:
+    use_builtin_dynamic = True
 
-/#/ Links dynamically without `cc`: the objects in `paths`, the shared libraries named by the `-l` and
-/#/ `-L` words of `flags` (the `.cfc` files' libraries), and the C library and the math library.
-fn link_dynamic(paths: &Txt, flags: &Txt, out: &Txt) => int:
+# Links dynamically without `cc`: the objects in `paths`, the shared libraries named by the `-l` and
+# `-L` words of `flags` (the `.cfc` files' libraries), and the C library and the math library.
+def link_dynamic(paths: &Txt, flags: &Txt, out: &Txt) -> int:
     let l = new_linker()
-    l.dyn_on = true
-    l.syms = false
+    l.dyn_on = True
+    l.syms = False
     let lo = 0
     for i in 0..paths.n:
         if paths.b[i] == 10:
@@ -72,33 +72,33 @@ fn link_dynamic(paths: &Txt, flags: &Txt, out: &Txt) => int:
     let n = flags.n
     let i = 0
     while i < n:
-        if i + 4 < n && flags.b[i] == 45 && flags.b[i + 1] == 76 && flags.b[i + 2] == 39:
+        if i + 4 < n and flags.b[i] == 45 and flags.b[i + 1] == 76 and flags.b[i + 2] == 39:
             let j = i + 3
-            while j < n && flags.b[j] != 39:
+            while j < n and flags.b[j] != 39:
                 dirs.put_byte(flags.b[j])
                 j = j + 1
             dirs.put_byte(10)
             i = j
-        elif i + 2 < n && flags.b[i] == 45 && flags.b[i + 1] == 108 && (i == 0 || flags.b[i - 1] == 32):
+        elif i + 2 < n and flags.b[i] == 45 and flags.b[i + 1] == 108 and (i == 0 or flags.b[i - 1] == 32):
             let j = i + 2
-            while j < n && flags.b[j] != 32:
+            while j < n and flags.b[j] != 32:
                 names.put_byte(flags.b[j])
                 j = j + 1
             names.put_byte(10)
             i = j
         i = i + 1
-    /#/ the libraries found beside a `.cfc` are found again at run time: DT_RUNPATH, absolute
+    # the libraries found beside a `.cfc` are found again at run time: DT_RUNPATH, absolute
     let pwd = pwd_of()
     let dlo = 0
     for k in 0..dirs.n:
         if dirs.b[k] == 10:
             let d = slice(&dirs, dlo, k)
             dlo = k + 1
-            if d.n > 0 && d.b[0] == 47:
+            if d.n > 0 and d.b[0] == 47:
                 l.rpath.put_all(&d)
             else:
                 l.rpath.put_all(&pwd)
-                if !(d.n == 1 && d.b[0] == 46):
+                if not (d.n == 1 and d.b[0] == 46):
                     l.rpath.put_byte(47)
                     l.rpath.put_all(&d)
             l.rpath.put_byte(10)
@@ -118,8 +118,8 @@ fn link_dynamic(paths: &Txt, flags: &Txt, out: &Txt) => int:
     chmod(txt_str(out), 493)
     return 0
 
-/#/ Links the object files named in `paths` (one per line) into the executable `out`.
-fn link_static(paths: &Txt, out: &Txt, quiet: bool) => int:
+# Links the object files named in `paths` (one per line) into the executable `out`.
+def link_static(paths: &Txt, out: &Txt, quiet: bool) -> int:
     let l = new_linker()
     l.quiet = quiet
     l.syms = keep_syms
@@ -140,28 +140,28 @@ fn link_static(paths: &Txt, out: &Txt, quiet: bool) => int:
     chmod(txt_str(out), 493)
     return 0
 
-/#/ The C functions `rt/src/min.cf` defines, space-separated.
-fn min_provides() => str:
+# The C functions `rt/src/min.cf` defines, space-separated.
+def min_provides() -> str:
     return " malloc free calloc memcpy strlen strdup strcmp open read write close remove access chmod clock_gettime fork waitpid system exit _exit execve fflush "
 
-/#/ Does the program (flattened text) import only what the built-in C library has? Then it can be
-/#/ linked without `cc`.
-fn can_link_static(t: &Txt, libs_ok: bool) => bool:
+# Does the program (flattened text) import only what the built-in C library has? Then it can be
+# linked without `cc`.
+def can_link_static(t: &Txt, libs_ok: bool) -> bool:
     let lo = 0
     let have = min_provides()
     for i in 0..t.n + 1:
-        if i == t.n || t.b[i] == 10:
-            if i - lo > 8 && find_in(t, lo, i, " of c") >= 0 && t.b[lo] == int('u') && t.b[lo + 1] == int('s') && t.b[lo + 2] == int('e'):
+        if i == t.n or t.b[i] == 10:
+            if i - lo > 8 and find_in(t, lo, i, " of c") >= 0 and t.b[lo] == int('u') and t.b[lo + 1] == int('s') and t.b[lo + 2] == int('e'):
                 let lib = c_lib_name(t, lo, i)
-                if !lib.is("libc") && (lib.is("libm") || !libs_ok):
-                    return false
-                /#/ the names between `use ` and ` in `
+                if not lib.is("libc") and (lib.is("libm") or not libs_ok):
+                    return False
+                # the names between `use ` and ` in `
                 let stop = find_in(t, lo, i, " in ")
                 let name = new_txt()
                 for k in lo + 4..stop + 1:
-                    if !lib.is("libc"):
+                    if not lib.is("libc"):
                         break
-                    if k == stop || t.b[k] == 44 || t.b[k] == 32:
+                    if k == stop or t.b[k] == 44 or t.b[k] == 32:
                         if name.n > 0:
                             let probe = txt_of(" ")
                             probe.put_all(&name)
@@ -169,9 +169,9 @@ fn can_link_static(t: &Txt, libs_ok: bool) => bool:
                             let ps = txt_str(&probe)
                             let ht = txt_of(&have)
                             if find_in(&ht, 0, ht.n, &ps) < 0:
-                                return false
+                                return False
                             name = new_txt()
                     else:
                         name.put_byte(t.b[k])
             lo = i + 1
-    return true
+    return True

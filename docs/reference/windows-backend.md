@@ -18,7 +18,7 @@
 | 变参调用 | `al` = 用到的 xmm 个数 | 前四个位置的浮点同时放进对应的整数寄存器 |
 | 被调用者保存 | rbx, rbp, r12 到 r15 | 另有 rsi, rdi, xmm6 到 xmm15 |
 
-做法:所有函数(Coffee 调 Coffee 也是)都用 Win64 的参数位置,只有**导出的 `c fn`**(C 能调用的)额外保存 rsi、rdi 和 xmm6 到 xmm15——其余函数只被 Coffee 代码调用,调用者本来就当它们是调用者保存的。`c fn` 的序言多压两个寄存器,在帧底留 160 字节用 `movups` 存 xmm,尾声先还原再弹栈。`target_x86.cf` 的 `tg_win64()`、`tg_int_args()`、`tg_xmm_args()`、`tg_shadow()` 是各处读的事实;`gen.cf` 的 `int_reg(k)` 给出第 k 个位置的寄存器;`g_do_call`(`gen_x86_call.cf`)先算每个参数去哪里(`g.al`),再按它放。
+做法:所有函数(Coffee 调 Coffee 也是)都用 Win64 的参数位置,只有**导出的 `c def`**(C 能调用的)额外保存 rsi、rdi 和 xmm6 到 xmm15——其余函数只被 Coffee 代码调用,调用者本来就当它们是调用者保存的。`c def` 的序言多压两个寄存器,在帧底留 160 字节用 `movups` 存 xmm,尾声先还原再弹栈。`target_x86.cf` 的 `tg_win64()`、`tg_int_args()`、`tg_xmm_args()`、`tg_shadow()` 是各处读的事实;`gen.cf` 的 `int_reg(k)` 给出第 k 个位置的寄存器;`g_do_call`(`gen_x86_call.cf`)先算每个参数去哪里(`g.al`),再按它放。
 
 每次调用后调用者栈上多出的 32 字节影子空间在调用后一起弹掉;栈参数个数为奇数时仍先垫 8 字节,调用点的 rsp 保持 16 对齐。写寄存器的掩码(`g_site_mask`)里 r8、r9 现在是第三、第四个参数。
 
@@ -26,7 +26,7 @@
 
 ## COFF 对象(`ir/src/coff.cf`)
 
-`write_coff(o, a)` 与 `write_elf` 吃同一份 `Obj` 和 `Asm`,每个函数一个节 `.text$<名字>`(名字超过 8 字节的节名放进字符串表,头里写 `/偏移`),所以 `--gc-sections` / `/opt:ref` 能丢掉没人引用的函数;`.rdata`(含全零的 256 字节块和字符串)、`.data`;符号表头两项是 `.rdata` 的节符号加辅助记录,之后是 `Obj` 里的符号,编号和 ELF 写法一致(`2 + k`),代码生成器的重定位里 `.rodata`(1)换成 0。加 `--pic` 时多一个 `.drectve`,列出 `c fn` 的 `/EXPORT:`。
+`write_coff(o, a)` 与 `write_elf` 吃同一份 `Obj` 和 `Asm`,每个函数一个节 `.text$<名字>`(名字超过 8 字节的节名放进字符串表,头里写 `/偏移`),所以 `--gc-sections` / `/opt:ref` 能丢掉没人引用的函数;`.rdata`(含全零的 256 字节块和字符串)、`.data`;符号表头两项是 `.rdata` 的节符号加辅助记录,之后是 `Obj` 里的符号,编号和 ELF 写法一致(`2 + k`),代码生成器的重定位里 `.rodata`(1)换成 0。加 `--pic` 时多一个 `.drectve`,列出 `c def` 的 `/EXPORT:`。
 
 | 代码生成器 | COFF |
 |---|---|

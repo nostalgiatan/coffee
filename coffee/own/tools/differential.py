@@ -1,5 +1,5 @@
 """Compares the Coffee ownership checker with the Rust compiler on programs written in the Rust
-test suite (any string literal there that contains `fn main`).
+test suite (any string literal there that contains `def main`).
 
 A program the Rust compiler accepts must give no finding here (false positive otherwise). For a
 program it rejects with an ownership error (E300-E303 E400 E401, and E110 for a borrowed value)
@@ -58,7 +58,7 @@ def programs():
                     end = t.find('"' + '#' * h, start)
                     if end < 0: break
                     b = t[start:end]
-                    if 'fn main' in b and b not in seen:
+                    if 'def main' in b and b not in seen:
                         seen.add(b); found.append(b)
                     i = end + 1 + h
                     continue
@@ -67,7 +67,7 @@ def programs():
                 while j < n and t[j] != '"':
                     j += 2 if t[j] == '\\' else 1
                 b = unescape(t[i + 1:j])
-                if b and 'fn main' in b and '{{' not in b and '{}' not in b and b not in seen:
+                if b and 'def main' in b and '{{' not in b and '{}' not in b and b not in seen:
                     seen.add(b); found.append(b)
                 i = j + 1
                 continue
@@ -94,7 +94,7 @@ def rust_verdict(src):
 
 def sema_verdicts(chunk):
     lines = ['use * in own_probe', 'use printf, fflush in libc of c', '',
-             'fn one(i: int, src: str, t: &Tys, g: &Syms, s0: &Ast, s1: &Ast, s2: &Ast, s3: &Ast) => int:',
+             'def one(i: int, src: str, t: &Tys, g: &Syms, s0: &Ast, s1: &Ast, s2: &Ast, s3: &Ast) -> int:',
              '    let a = parse(src)',
              '    let m = declare_module(g, &a, "t")',
              '    declare_types(t, g, &a, m)',
@@ -107,7 +107,7 @@ def sema_verdicts(chunk):
              '        pline = a.toks.line[a.err_tok[0]]',
              '    printf("%d errors=%d parse=%d,%d,%d codes=", i, f.diags.n, a.err_count, pcode, pline)',
              '    for k in 0..f.diags.n:', '        printf("%d,", oe_number(f.diags.code[k]))',
-             '    printf("\\n")', '    fflush(0)', '    return 0', '', 'fn main() => int:']
+             '    printf("\\n")', '    fflush(0)', '    return 0', '', 'def main() -> int:']
     lines.append('    let t = new_tys()')
     for j, (name, text) in enumerate(STD):
         lines.append('    let s%d = parse("%s")' % (j, esc(text)))

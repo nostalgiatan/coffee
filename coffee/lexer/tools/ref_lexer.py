@@ -1,7 +1,8 @@
-KW="fn c class type packed enum of if elif else while for in match let mv clone copy rm clean raise return break continue use as true false int float bool string str void".split()
-OP2={'//':'o','<<':'o','>>':'o','&&':'o','||':'o','==':'o','!=':'o','<=':'o','>=':'o','=>':'o','::':'o','..':'o'}
-OP1={'+':'o','-':'o','*':'o','/':'o','%':'o','&':'o','|':'o','^':'o','<':'o','>':'o','!':'o','~':'o','=':'o','.':'o',',':',',':':':',';':';','(':'(',')':')','[':'[',']':']','{':'{','}':'}'}
-BIN2={'//','<<','>>','&&','||','==','!=','<=','>='}
+KW="def c class type packed enum of if elif else while for in match let mv clone copy del clean raise return break continue use as True False int float bool string str void".split()
+BIN2={'//','<<','>>','==','!=','<=','>='}
+ASSIGN2={'+=','-=','*=','/=','%='}
+OP2=BIN2 | ASSIGN2 | {'->','::','..'}
+OP1={'+':'o','-':'o','*':'o','/':'o','%':'o','&':'o','|':'o','^':'o','<':'o','>':'o','@':'@','~':'o','=':'o','.':'o',',':',',':':':',';':';','(':'(',')':')','[':'[',']':']','{':'{','}':'}'}
 BIN1=set('+-*/%&|^<>')
 def isd(c): return c.isascii() and c.isdigit()
 def isa(c): return c.isascii() and (c.isalpha() or c=='_')
@@ -64,13 +65,18 @@ def lex(src):
                 if at(j)=='\t': out.append(('X','\t','err')); ind+=4
                 else: ind+=1
                 j+=1
+            while src.startswith('/*',j):
+                end=src.find('*/',j+2)
+                if end<0: break
+                j=end+2
+                while j<n and at(j) in ' \t': j+=1
             c=at(j)
             if j>=n: i=j
             elif c in '\n\r':
                 if c=='\r': j+=1
                 i=j
                 if at(i)=='\n': i+=1
-            elif src.startswith('/#/',j):
+            elif c=='#':
                 while j<n and src[j]!='\n': j+=1
                 i=j
             else:
@@ -93,12 +99,12 @@ def lex(src):
                 if depth==0 and ends and not ct: out.append(('N','\n','nl'))
                 i+=1
                 bol = depth==0 and not ct
-            elif src.startswith('/#/',i):
+            elif c=='#':
                 while i<n and src[i]!='\n': i+=1
-            elif src.startswith('/#*',i):
-                j=src.find('*#/',i+3)
+            elif src.startswith('/*',i):
+                j=src.find('*/',i+2)
                 if j<0: out.append(('X','','err')); i=n
-                else: i=j+3
+                else: i=j+2
             elif isd(c):
                 e,fl,err=numscan(i)
                 if err: out.append(('X','','err'))
@@ -112,7 +118,9 @@ def lex(src):
                 e=i+1
                 while isi(at(e)): e+=1
                 w=src[i:e]
-                if w in KW: out.append(('k',w,'kw'))
+                if w in ('and','or'): out.append(('o',w,'binop'))
+                elif w=='not': out.append(('o',w,'op'))
+                elif w in KW: out.append(('k',w,'kw'))
                 else: out.append(('w',w,'id'))
                 i=e
             elif c=='"':
@@ -131,14 +139,15 @@ def lex(src):
                     while j<n and src[j] not in "'\n": j+=1
                     if at(j)=="'": j+=1
                     out.append(('X','','err')); i=j
-            elif c=='#':
-                e=i+1
-                while isi(at(e)): e+=1
-                out.append(('X' if e==i+1 else '@','','err' if e==i+1 else 'lis')); i=e
             else:
                 two=src[i:i+2]
-                if two in OP2:
-                    out.append(('o',two,'binop' if two in BIN2 else 'op')); i+=2
+                if src.startswith('//=',i):
+                    out.append(('o','//=','assign')); i+=3
+                elif two in ('&&','||'):
+                    out.append(('X',two,'err')); i+=2
+                elif two in OP2:
+                    ty='binop' if two in BIN2 else ('assign' if two in ASSIGN2 else 'op')
+                    out.append(('o',two,ty)); i+=2
                 elif c in OP1:
                     sh=OP1[c]
                     ty='binop' if c in BIN1 else ('assign' if c=='=' else 'op')

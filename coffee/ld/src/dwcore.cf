@@ -1,12 +1,12 @@
-/#/ DWARF sections (`.debug_abbrev`, `.debug_info`, `.debug_line`, `.debug_frame`) made from the line and type
-/#/ tables the compiler leaves (`D dir`, `T` types, `F function`, `L offset file:line`, `V` variables) and the
-/#/ addresses of the functions, which a link or a loaded JIT image gives. Version 4, so `gdb`, `valgrind` and
-/#/ `perf` read it.
+# DWARF sections (`.debug_abbrev`, `.debug_info`, `.debug_line`, `.debug_frame`) made from the line and type
+# tables the compiler leaves (`D dir`, `T` types, `F function`, `L offset file:line`, `V` variables) and the
+# addresses of the functions, which a link or a loaded JIT image gives. Version 4, so `gdb`, `valgrind` and
+# `perf` read it.
 use * in txt
 
-fn dw_uleb(t: &Txt, v: int) => void:
+def dw_uleb(t: &Txt, v: int) -> void:
     let x = v
-    let more = true
+    let more = True
     while more:
         let b = x & 127
         x = x >> 7
@@ -14,30 +14,30 @@ fn dw_uleb(t: &Txt, v: int) => void:
             t.put_byte(b | 128)
         else:
             t.put_byte(b)
-            more = false
+            more = False
 
-fn dw_sleb(t: &Txt, v: int) => void:
+def dw_sleb(t: &Txt, v: int) -> void:
     let x = v
-    let more = true
+    let more = True
     while more:
         let b = x & 127
         x = x >> 7
         let sign = (b & 64) != 0
-        if (x == 0 && !sign) || (x == 0 - 1 && sign):
+        if (x == 0 and not sign) or (x == 0 - 1 and sign):
             t.put_byte(b)
-            more = false
+            more = False
         else:
             t.put_byte(b | 128)
 
-fn dw_w16(t: &Txt, v: int) => void:
+def dw_w16(t: &Txt, v: int) -> void:
     for k in 0..2:
         t.put_byte((v >> (8 * k)) & 255)
 
-fn dw_w32(t: &Txt, v: int) => void:
+def dw_w32(t: &Txt, v: int) -> void:
     for k in 0..4:
         t.put_byte((v >> (8 * k)) & 255)
 
-fn dw_w64(t: &Txt, v: int) => void:
+def dw_w64(t: &Txt, v: int) -> void:
     for k in 0..8:
         t.put_byte((v >> (8 * k)) & 255)
 
@@ -46,27 +46,27 @@ class DwList:
     b: buf<int>
     n: int
 
-fn new_dw_list() => DwList:
+def new_dw_list() -> DwList:
     return DwList { b: new_buf(int, 64), n: 0 }
 
-fn dw_push(l: &DwList, v: int) => void:
+def dw_push(l: &DwList, v: int) -> void:
     if l.n >= len(l.b):
         l.b = buf_resize(l.b, (l.n + 1) * 2)
     l.b[l.n] = v
     l.n = l.n + 1
 
-/#/ The end of the word of `t` that starts at `s` (words are separated by spaces, `e` ends the line).
-fn dw_wend(t: &Txt, s: int, e: int) => int:
+# The end of the word of `t` that starts at `s` (words are separated by spaces, `e` ends the line).
+def dw_wend(t: &Txt, s: int, e: int) -> int:
     let k = s
-    while k < e && t.b[k] != 32:
+    while k < e and t.b[k] != 32:
         k = k + 1
     return k
 
-fn dw_num(t: &Txt, s: int, e: int) => int:
-    let neg = false
+def dw_num(t: &Txt, s: int, e: int) -> int:
+    let neg = False
     let k = s
-    if k < e && t.b[k] == 45:
-        neg = true
+    if k < e and t.b[k] == 45:
+        neg = True
         k = k + 1
     let v = 0
     while k < e:
@@ -76,35 +76,35 @@ fn dw_num(t: &Txt, s: int, e: int) => int:
         return 0 - v
     return v
 
-fn dw_str(out: &Txt, t: &Txt, s: int, e: int) => void:
+def dw_str(out: &Txt, t: &Txt, s: int, e: int) -> void:
     for k in s..e:
         out.put_byte(t.b[k])
     out.put_byte(0)
 
-/#/ A reference to the type `id`, patched when the offsets of all types are known.
-fn dw_ref(out: &Txt, fx_p: &DwList, fx_i: &DwList, id: int) => void:
+# A reference to the type `id`, patched when the offsets of all types are known.
+def dw_ref(out: &Txt, fx_p: &DwList, fx_i: &DwList, id: int) -> void:
     dw_push(fx_p, out.n)
     dw_push(fx_i, id)
     dw_w32(out, 0)
 
-fn dw_ab(abbrev: &Txt, code: int, tag: int, kids: int) => void:
+def dw_ab(abbrev: &Txt, code: int, tag: int, kids: int) -> void:
     abbrev.put_byte(code)
     abbrev.put_byte(tag)
     abbrev.put_byte(kids)
 
-fn dw_abp(abbrev: &Txt, at: int, form: int) => void:
+def dw_abp(abbrev: &Txt, at: int, form: int) -> void:
     abbrev.put_byte(at)
     abbrev.put_byte(form)
-    
-/#/ The DIE of the type line `T id kind ...` in `t[s..e]`.
-fn dw_type(out: &Txt, ids: &DwList, offs: &DwList, fx_p: &DwList, fx_i: &DwList, t: &Txt, s: int, e: int) => void:
+
+# The DIE of the type line `T id kind ...` in `t[s..e]`.
+def dw_type(out: &Txt, ids: &DwList, offs: &DwList, fx_p: &DwList, fx_i: &DwList, t: &Txt, s: int, e: int) -> void:
     let a = dw_wend(t, s + 2, e)
     let id = dw_num(t, s + 2, a)
     let kind = t.b[a + 1]
     let w = a + 3
     dw_push(ids, id)
     dw_push(offs, out.n)
-    if kind == int('i') || kind == int('f') || kind == int('o'):
+    if kind == int('i') or kind == int('f') or kind == int('o'):
         let w2 = dw_wend(t, w, e)
         let size = dw_num(t, w, w2)
         out.put_byte(4)
@@ -156,10 +156,10 @@ fn dw_type(out: &Txt, ids: &DwList, offs: &DwList, fx_p: &DwList, fx_i: &DwList,
         while q < e:
             let q2 = dw_wend(t, q, e)
             let c1 = q
-            while c1 < q2 && t.b[c1] != 58:
+            while c1 < q2 and t.b[c1] != 58:
                 c1 = c1 + 1
             let c2 = c1 + 1
-            while c2 < q2 && t.b[c2] != 58:
+            while c2 < q2 and t.b[c2] != 58:
                 c2 = c2 + 1
             out.put_byte(8)
             dw_str(out, t, q, c1)
@@ -168,8 +168,8 @@ fn dw_type(out: &Txt, ids: &DwList, offs: &DwList, fx_p: &DwList, fx_i: &DwList,
             q = q2 + 1
         out.put_byte(0)
 
-fn dw_int_name(out: &Txt, signed: int, size: int) => void:
-    if signed == 1 && size == 8:
+def dw_int_name(out: &Txt, signed: int, size: int) -> void:
+    if signed == 1 and size == 8:
         out.put("int")
         return
     if signed == 1:
@@ -178,8 +178,8 @@ fn dw_int_name(out: &Txt, signed: int, size: int) => void:
         out.put("uint")
     out.put_int(size * 8)
 
-/#/ The DIE of the variable line `V name type offset P|L` in `t[s..e]`.
-fn dw_var(out: &Txt, fx_p: &DwList, fx_i: &DwList, t: &Txt, s: int, e: int) => void:
+# The DIE of the variable line `V name type offset P|L` in `t[s..e]`.
+def dw_var(out: &Txt, fx_p: &DwList, fx_i: &DwList, t: &Txt, s: int, e: int) -> void:
     let a = dw_wend(t, s + 2, e)
     let b = dw_wend(t, a + 1, e)
     let c = dw_wend(t, b + 1, e)
@@ -190,14 +190,14 @@ fn dw_var(out: &Txt, fx_p: &DwList, fx_i: &DwList, t: &Txt, s: int, e: int) => v
     dw_str(out, t, s + 2, a)
     dw_ref(out, fx_p, fx_i, dw_num(t, a + 1, b))
     let ex = new_txt()
-    /#/ DW_OP_fbreg: the offset from rbp, which is the CFA - 16
+    # DW_OP_fbreg: the offset from rbp, which is the CFA - 16
     ex.put_byte(145)
     dw_sleb(&ex, dw_num(t, b + 1, c) - 16)
     dw_uleb(out, ex.n)
     out.put_all(&ex)
 
-/#/ Writes the offset of each reference the type table gave out.
-fn dw_patch(out: &Txt, fx_p: &DwList, fx_i: &DwList, ids: &DwList, offs: &DwList, base: int, shift: int) => void:
+# Writes the offset of each reference the type table gave out.
+def dw_patch(out: &Txt, fx_p: &DwList, fx_i: &DwList, ids: &DwList, offs: &DwList, base: int, shift: int) -> void:
     for k in 0..fx_p.n:
         let want = fx_i.b[k]
         let v = 0
@@ -207,18 +207,18 @@ fn dw_patch(out: &Txt, fx_p: &DwList, fx_i: &DwList, ids: &DwList, offs: &DwList
         for m in 0..4:
             out.b[shift + fx_p.b[k] + m] = (v >> (8 * m)) & 255
 
-/#/ The number (from 1) of `name` among the lines of `files`, which gets it when it is new.
-fn dw_file(files: &Txt, name: &Txt) => int:
+# The number (from 1) of `name` among the lines of `files`, which gets it when it is new.
+def dw_file(files: &Txt, name: &Txt) -> int:
     let n = 0
     let s = 0
     for i in 0..files.n:
         if files.b[i] == 10:
             n = n + 1
             if i - s == name.n:
-                let same = true
+                let same = True
                 for k in 0..name.n:
                     if files.b[s + k] != name.b[k]:
-                        same = false
+                        same = False
                 if same:
                     return n
             s = i + 1
@@ -226,8 +226,8 @@ fn dw_file(files: &Txt, name: &Txt) => int:
     files.put_byte(10)
     return n + 1
 
-/#/ Appends the DIE of the function read last (`fhead`, its variables in `fvars`) to `kids`.
-fn dw_flush(kids: &Txt, fhead: &Txt, fvars: &Txt, ffx_p: &DwList, ffx_i: &DwList, kfx_p: &DwList, kfx_i: &DwList, nvar: int) => void:
+# Appends the DIE of the function read last (`fhead`, its variables in `fvars`) to `kids`.
+def dw_flush(kids: &Txt, fhead: &Txt, fvars: &Txt, ffx_p: &DwList, ffx_i: &DwList, kfx_p: &DwList, kfx_i: &DwList, nvar: int) -> void:
     if fhead.n == 0:
         return
     if nvar > 0:
@@ -246,19 +246,19 @@ fn dw_flush(kids: &Txt, fhead: &Txt, fvars: &Txt, ffx_p: &DwList, ffx_i: &DwList
     ffx_p.n = 0
     ffx_i.n = 0
 
-/#/ Makes the three sections; false when no function has lines.
-/#/ `ta` and `ts` have, for the n-th `F` line of the table `t`, the address and size of that function
-/#/ (address -1: it is not in the program).
-fn build_dwarf_core(t: &Txt, ta: &DwList, ts: &DwList, abbrev: &Txt, info: &Txt, line: &Txt, frame: &Txt) => bool:
+# Makes the three sections; false when no function has lines.
+# `ta` and `ts` have, for the n-th `F` line of the table `t`, the address and size of that function
+# (address -1: it is not in the program).
+def build_dwarf_core(t: &Txt, ta: &DwList, ts: &DwList, abbrev: &Txt, info: &Txt, line: &Txt, frame: &Txt) -> bool:
     let fk = 0 - 1
     if t.n == 0:
-        return false
+        return False
     let dir = new_txt()
     let files = new_txt()
     let prog = new_txt()
     let kids = new_txt()
-    /#/ the type DIEs, their ids and offsets, and the references to patch (in them, in the kids, in the
-    /#/ function being read)
+    # the type DIEs, their ids and offsets, and the references to patch (in them, in the kids, in the
+    # function being read)
     let tdies = new_txt()
     let tids = new_dw_list()
     let toffs = new_dw_list()
@@ -271,7 +271,7 @@ fn build_dwarf_core(t: &Txt, ta: &DwList, ts: &DwList, abbrev: &Txt, info: &Txt,
     let fhead = new_txt()
     let fvars = new_txt()
     let nvar = 0
-    /#/ .debug_frame: the one CIE (the CFA is rsp+8 at a function's entry, the return address below it)
+    # .debug_frame: the one CIE (the CFA is rsp+8 at a function's entry, the return address below it)
     dw_w32(frame, 20)
     dw_w32(frame, 4294967295)
     frame.put_byte(1)
@@ -286,7 +286,7 @@ fn build_dwarf_core(t: &Txt, ta: &DwList, ts: &DwList, abbrev: &Txt, info: &Txt,
     frame.put_byte(1)
     for k in 0..6:
         frame.put_byte(0)
-    /#/ the char type that string pointers point to
+    # the char type that string pointers point to
     dw_push(&tids, 0 - 2)
     dw_push(&toffs, 0)
     tdies.put_byte(4)
@@ -297,9 +297,9 @@ fn build_dwarf_core(t: &Txt, ta: &DwList, ts: &DwList, abbrev: &Txt, info: &Txt,
     let lo = 0
     let hi = 0
     let nfn = 0
-    /#/ the function being read
-    let live = false
-    let fresh = false
+    # the function being read
+    let live = False
+    let fresh = False
     let faddr = 0
     let fsize = 0
     let cur_addr = 0
@@ -307,9 +307,9 @@ fn build_dwarf_core(t: &Txt, ta: &DwList, ts: &DwList, abbrev: &Txt, info: &Txt,
     let cur_file = 1
     let start = 0
     for i in 0..t.n + 1:
-        if i < t.n && t.b[i] != 10:
+        if i < t.n and t.b[i] != 10:
             continue
-        if i > start + 2 && t.b[start + 1] == 32:
+        if i > start + 2 and t.b[start + 1] == 32:
             let c = t.b[start]
             if c == int('D'):
                 if dir.n == 0:
@@ -332,7 +332,7 @@ fn build_dwarf_core(t: &Txt, ta: &DwList, ts: &DwList, abbrev: &Txt, info: &Txt,
                     prog.put_byte(0)
                     prog.put_byte(1)
                     prog.put_byte(1)
-                live = false
+                live = False
                 let w = new_txt()
                 for k in start + 2..i:
                     w.put_byte(t.b[k])
@@ -340,11 +340,11 @@ fn build_dwarf_core(t: &Txt, ta: &DwList, ts: &DwList, abbrev: &Txt, info: &Txt,
                 if fk < ta.n:
                     ad = ta.b[fk]
                 if ad >= 0:
-                    live = true
-                    fresh = true
+                    live = True
+                    fresh = True
                     faddr = ad
                     fsize = ts.b[fk]
-                    if nfn == 0 || faddr < lo:
+                    if nfn == 0 or faddr < lo:
                         lo = faddr
                     if faddr + fsize > hi:
                         hi = faddr + fsize
@@ -360,7 +360,7 @@ fn build_dwarf_core(t: &Txt, ta: &DwList, ts: &DwList, abbrev: &Txt, info: &Txt,
                     fhead.put_byte(0)
                     dw_w64(&fhead, faddr)
                     dw_w64(&fhead, fsize)
-                    /#/ the frame base is the CFA, which is rbp+16 once `push rbp; mov rbp, rsp` ran
+                    # the frame base is the CFA, which is rbp+16 once `push rbp; mov rbp, rsp` ran
                     fhead.put_byte(1)
                     fhead.put_byte(156)
                     dw_w32(frame, 28)
@@ -375,10 +375,10 @@ fn build_dwarf_core(t: &Txt, ta: &DwList, ts: &DwList, abbrev: &Txt, info: &Txt,
                     frame.put_byte(67)
                     frame.put_byte(13)
                     frame.put_byte(6)
-            elif c == int('L') && live:
+            elif c == int('L') and live:
                 let q = start + 2
                 let off = 0
-                while q < i && t.b[q] != 32:
+                while q < i and t.b[q] != 32:
                     off = off * 10 + t.b[q] - 48
                     q = q + 1
                 q = q + 1
@@ -393,9 +393,9 @@ fn build_dwarf_core(t: &Txt, ta: &DwList, ts: &DwList, abbrev: &Txt, info: &Txt,
                 for k in colon + 1..i:
                     ln = ln * 10 + t.b[k] - 48
                 let fi = dw_file(&files, &name)
-                if fresh && off > 0:
-                    /#/ the start of the function is a row too (the line of its first statement), so that a
-                    /#/ debugger sees the prologue as part of the function
+                if fresh and off > 0:
+                    # the start of the function is a row too (the line of its first statement), so that a
+                    # debugger sees the prologue as part of the function
                     if fi != cur_file:
                         prog.put_byte(4)
                         dw_uleb(&prog, fi)
@@ -404,7 +404,7 @@ fn build_dwarf_core(t: &Txt, ta: &DwList, ts: &DwList, abbrev: &Txt, info: &Txt,
                     dw_sleb(&prog, ln - cur_line)
                     cur_line = ln
                     prog.put_byte(1)
-                fresh = false
+                fresh = False
                 if fi != cur_file:
                     prog.put_byte(4)
                     dw_uleb(&prog, fi)
@@ -428,8 +428,8 @@ fn build_dwarf_core(t: &Txt, ta: &DwList, ts: &DwList, abbrev: &Txt, info: &Txt,
         prog.put_byte(1)
         prog.put_byte(1)
     if nfn == 0:
-        return false
-    /#/ .debug_abbrev
+        return False
+    # .debug_abbrev
     abbrev.put_byte(1)
     abbrev.put_byte(17)
     abbrev.put_byte(1)
@@ -504,14 +504,14 @@ fn build_dwarf_core(t: &Txt, ta: &DwList, ts: &DwList, abbrev: &Txt, info: &Txt,
         abbrev.put_byte(0)
         abbrev.put_byte(0)
     abbrev.put_byte(0)
-    /#/ .debug_info
+    # .debug_info
     let cu = new_txt()
     cu.put_byte(1)
     cu.put("coffee2")
     cu.put_byte(0)
     cu.put_byte(12)
     let first = 0
-    while first < files.n && files.b[first] != 10:
+    while first < files.n and files.b[first] != 10:
         cu.put_byte(files.b[first])
         first = first + 1
     cu.put_byte(0)
@@ -522,7 +522,7 @@ fn build_dwarf_core(t: &Txt, ta: &DwList, ts: &DwList, abbrev: &Txt, info: &Txt,
     dw_w64(&cu, lo)
     dw_w64(&cu, hi - lo)
     dw_w32(&cu, 0)
-    /#/ offsets in the unit: its 11 byte header, then the DIE above, the types, the functions
+    # offsets in the unit: its 11 byte header, then the DIE above, the types, the functions
     let cbase = 11 + cu.n
     dw_patch(&tdies, &tfx_p, &tfx_i, &tids, &toffs, cbase, 0)
     dw_patch(&kids, &kfx_p, &kfx_i, &tids, &toffs, cbase, 0)
@@ -534,7 +534,7 @@ fn build_dwarf_core(t: &Txt, ta: &DwList, ts: &DwList, abbrev: &Txt, info: &Txt,
     dw_w32(info, 0)
     info.put_byte(8)
     info.put_all(&cu)
-    /#/ .debug_line
+    # .debug_line
     let hdr = new_txt()
     hdr.put_byte(1)
     hdr.put_byte(1)
@@ -544,7 +544,7 @@ fn build_dwarf_core(t: &Txt, ta: &DwList, ts: &DwList, abbrev: &Txt, info: &Txt,
     hdr.put_byte(13)
     for k in 0..12:
         let n = 0
-        if k == 1 || k == 2 || k == 3 || k == 4 || k == 8 || k == 11:
+        if k == 1 or k == 2 or k == 3 or k == 4 or k == 8 or k == 11:
             n = 1
         hdr.put_byte(n)
     hdr.put_byte(0)
@@ -564,4 +564,4 @@ fn build_dwarf_core(t: &Txt, ta: &DwList, ts: &DwList, abbrev: &Txt, info: &Txt,
     dw_w32(line, hdr.n)
     line.put_all(&hdr)
     line.put_all(&prog)
-    return true
+    return True

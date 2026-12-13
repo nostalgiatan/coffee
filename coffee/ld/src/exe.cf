@@ -1,28 +1,28 @@
-/#/ The executable: the linked image cut into the pieces of an ELF64 file, plus the headers.
-/#/
-/#/ `link_exe` is the whole link once the inputs are added; the result is the bytes of the file,
-/#/ or an empty text after an error was reported.
+# The executable: the linked image cut into the pieces of an ELF64 file, plus the headers.
+#
+# `link_exe` is the whole link once the inputs are added; the result is the bytes of the file,
+# or an empty text after an error was reported.
 use * in link
 use * in dynlink
 use * in dwarf
 
-/#/ where an executable is loaded
-fn exe_base() => int:
+# where an executable is loaded
+def exe_base() -> int:
     return 4194304
 
-fn put16(t: &Txt, v: int) => void:
+def put16(t: &Txt, v: int) -> void:
     for k in 0..2:
         t.put_byte((v >> (8 * k)) & 255)
 
-fn put32(t: &Txt, v: int) => void:
+def put32(t: &Txt, v: int) -> void:
     for k in 0..4:
         t.put_byte((v >> (8 * k)) & 255)
 
-fn put64(t: &Txt, v: int) => void:
+def put64(t: &Txt, v: int) -> void:
     for k in 0..8:
         t.put_byte((v >> (8 * k)) & 255)
 
-fn phdr(t: &Txt, ty: int, flags: int, off: int, addr: int, fsz: int, msz: int, align: int) => void:
+def phdr(t: &Txt, ty: int, flags: int, off: int, addr: int, fsz: int, msz: int, align: int) -> void:
     put32(t, ty)
     put32(t, flags)
     put64(t, off)
@@ -32,9 +32,9 @@ fn phdr(t: &Txt, ty: int, flags: int, off: int, addr: int, fsz: int, msz: int, a
     put64(t, msz)
     put64(t, align)
 
-/#/ The symbol table, its names and the section headers, appended to `out`; returns where the
-/#/ section headers start. One section per segment, the symbols point into them.
-fn add_symbols(l: &Linker, out: &Txt, base: int) => int:
+# The symbol table, its names and the section headers, appended to `out`; returns where the
+# section headers start. One section per segment, the symbols point into them.
+def add_symbols(l: &Linker, out: &Txt, base: int) -> int:
     let nseg = l.sg_off.n
     let strs = new_txt()
     strs.put_byte(0)
@@ -46,13 +46,13 @@ fn add_symbols(l: &Linker, out: &Txt, base: int) => int:
             let nm = l.y_nm.b[sid]
             let sec = l.y_sec.b[sid]
             let local = l.y_bind.b[sid] == 0
-            if nm >= 0 && sec >= 0 && sec < l.sc_grp.n && l.sc_grp.b[sec] >= 0 && l.final_sym(sid) == sid && local == (pass == 0):
+            if nm >= 0 and sec >= 0 and sec < l.sc_grp.n and l.sc_grp.b[sec] >= 0 and l.final_sym(sid) == sid and local == (pass == 0):
                 let ty = l.y_type.b[sid]
-                if ty == 0 || ty == 1 || ty == 2:
+                if ty == 0 or ty == 1 or ty == 2:
                     let addr = l.sym_addr(sid, base)
                     let seg = 0
                     for k in 0..nseg:
-                        if addr >= base + l.sg_rva.b[k] && addr < base + l.sg_rva.b[k] + l.sg_msz.b[k]:
+                        if addr >= base + l.sg_rva.b[k] and addr < base + l.sg_rva.b[k] + l.sg_msz.b[k]:
                             seg = k + 1
                     if seg > 0:
                         let w = l.name_of(nm)
@@ -69,7 +69,7 @@ fn add_symbols(l: &Linker, out: &Txt, base: int) => int:
                         put64(&tab, l.y_size.b[sid])
         if pass == 0:
             nlocal = tab.n // 24
-    /#/ names of the sections: .symtab .strtab .shstrtab .seg
+    # names of the sections: .symtab .strtab .shstrtab .seg
     let sh = new_txt()
     sh.put_byte(0)
     let n_sym = sh.n
@@ -81,7 +81,7 @@ fn add_symbols(l: &Linker, out: &Txt, base: int) => int:
     let n_shs = sh.n
     sh.put(".shstrtab")
     sh.put_byte(0)
-    /#/ the pieces are named as the usual sections are, for tools that look for `.text`
+    # the pieces are named as the usual sections are, for tools that look for `.text`
     let n_seg = sh.n
     sh.put(".text")
     sh.put_byte(0)
@@ -212,7 +212,7 @@ fn add_symbols(l: &Linker, out: &Txt, base: int) => int:
         l.nshdr = nseg + 8
     return shoff
 
-fn link_exe(l: &Linker) => Txt:
+def link_exe(l: &Linker) -> Txt:
     let none = new_txt()
     l.add_start()
     l.add_syscall()
@@ -245,11 +245,11 @@ fn link_exe(l: &Linker) => Txt:
     let shoff = 0
     let shnum = 0
     let shstr = 0
-    if l.syms && !l.dyn_on:
+    if l.syms and not l.dyn_on:
         shoff = add_symbols(l, &out, base)
         shnum = l.nshdr
         shstr = nseg + 3
-    /#/ the headers, over the start of the first piece
+    # the headers, over the start of the first piece
     let dn = 0
     if l.dyn_on:
         dn = 2
@@ -281,7 +281,7 @@ fn link_exe(l: &Linker) => Txt:
         let dg = l.gbase[2] + l.d_dynamic
         let dsz = 16 * (l.nneed + 12)
         phdr(&h, 2, 6, file_off(l, dg), base + dg, dsz, dsz, 8)
-    /#/ PT_GNU_STACK: the stack is not executable
+    # PT_GNU_STACK: the stack is not executable
     phdr(&h, 1685382481, 6, 0, 0, 0, 0, 16)
     for k in 0..h.n:
         out.b[k] = h.b[k]

@@ -1,16 +1,16 @@
-/#/ Assertions over a token table, shared by the test programs.
-/#/ Every helper returns 0 when the expectation holds and 1 when it does not,
-/#/ so a test sums them and exits with the number of failures.
+# Assertions over a token table, shared by the test programs.
+# Every helper returns 0 when the expectation holds and 1 when it does not,
+# so a test sums them and exits with the number of failures.
 use * in lexer
 
-fn miss(t: &Tokens, i: int, kind: int) => int:
+def miss(t: &Tokens, i: int, kind: int) -> int:
     if t.kind_at(i) == kind:
         return 0
     return 1
 
-/#/ The lexeme of token i equals `word`.
-fn miss_text(src: &str, t: &Tokens, i: int, word: &str) => int:
-    if i < 0 || i >= t.count:
+# The lexeme of token i equals `word`.
+def miss_text(src: &str, t: &Tokens, i: int, word: &str) -> int:
+    if i < 0 or i >= t.count:
         return 1
     let s = t.start[i]
     let e = t.end[i]
@@ -21,31 +21,31 @@ fn miss_text(src: &str, t: &Tokens, i: int, word: &str) => int:
             return 1
     return 0
 
-fn miss_pos(t: &Tokens, i: int, line: int, col: int) => int:
-    if i < 0 || i >= t.count:
+def miss_pos(t: &Tokens, i: int, line: int, col: int) -> int:
+    if i < 0 or i >= t.count:
         return 1
-    if t.line[i] == line && t.col[i] == col:
+    if t.line[i] == line and t.col[i] == col:
         return 0
     return 1
 
-fn miss_count(t: &Tokens, n: int) => int:
+def miss_count(t: &Tokens, n: int) -> int:
     if t.count == n:
         return 0
     return 1
 
-/#/ Number of Error tokens in the table.
-fn errors(t: &Tokens) => int:
+# Number of Error tokens in the table.
+def errors(t: &Tokens) -> int:
     let k = 0
     for i in 0..t.count:
         if t.kind[i] == int(Tk.Error):
             k = k + 1
     return k
 
-/#/ One letter per token class, for compact expectations:
-/#/   N newline  I indent  D dedent  E eof  X error  w identifier  k keyword
-/#/   i int  d float  s string  f f-string  c char  @ listener
-/#/   ( ) [ ] { } , : ;  the delimiters   o any other operator
-fn shape_char(kind: int) => int:
+# One letter per token class, for compact expectations:
+#   N newline  I indent  D dedent  E eof  X error  w identifier  k keyword
+#   i int  d float  s string  f f-string  c char  @ listener
+#   ( ) [ ] { } , : ;  the delimiters   o any other operator
+def shape_char(kind: int) -> int:
     if kind == int(Tk.Newline):
         return 'N'
     if kind == int(Tk.Indent):
@@ -68,9 +68,9 @@ fn shape_char(kind: int) => int:
         return 'f'
     if kind == int(Tk.Char):
         return 'c'
-    if kind == int(Tk.Listener):
+    if kind == int(Tk.At):
         return '@'
-    if kind >= int(Tk.KwFn) && kind <= int(Tk.KwVoid):
+    if kind >= int(Tk.KwDef) and kind <= int(Tk.KwVoid):
         return 'k'
     if kind == int(Tk.LParen):
         return '('
@@ -92,8 +92,8 @@ fn shape_char(kind: int) => int:
         return ';'
     return 'o'
 
-/#/ The whole table, spelled in shape letters, equals `shape` (Eof included).
-fn miss_shape(t: &Tokens, shape: &str) => int:
+# The whole table, spelled in shape letters, equals `shape` (Eof included).
+def miss_shape(t: &Tokens, shape: &str) -> int:
     if t.count != len(shape):
         return 1
     for i in 0..t.count:
@@ -101,27 +101,27 @@ fn miss_shape(t: &Tokens, shape: &str) => int:
             return 1
     return 0
 
-/#/ Structural invariants every token table must satisfy. Returns the number
-/#/ of violated ones: Eof is last and only once; ranges are ordered and inside
-/#/ the source; positions never go backwards; Indent and Dedent balance; the
-/#/ text between tokens is whitespace or a comment, never code.
-fn invariants(text: &str, t: &Tokens) => int:
+# Structural invariants every token table must satisfy. Returns the number
+# of violated ones: Eof is last and only once; ranges are ordered and inside
+# the source; positions never go backwards; Indent and Dedent balance; the
+# text between tokens is whitespace or a comment, never code.
+def invariants(text: &str, t: &Tokens) -> int:
     let bad = 0
     let n = len(text)
     let src = bytes_of_str(text)
     lexed_len = n
-    if t.count == 0 || t.kind[t.count - 1] != int(Tk.Eof):
+    if t.count == 0 or t.kind[t.count - 1] != int(Tk.Eof):
         return 1
     let depth = 0
     let prev_end = 0
     let prev_line = 1
     for i in 0..t.count:
         let k = t.kind[i]
-        if k == int(Tk.Eof) && i != t.count - 1:
+        if k == int(Tk.Eof) and i != t.count - 1:
             bad = bad + 1
-        if t.start[i] < prev_end || t.end[i] < t.start[i] || t.end[i] > n:
+        if t.start[i] < prev_end or t.end[i] < t.start[i] or t.end[i] > n:
             bad = bad + 1
-        if t.line[i] < prev_line || t.col[i] < 1:
+        if t.line[i] < prev_line or t.col[i] < 1:
             bad = bad + 1
         if k == int(Tk.Indent):
             depth = depth + 1
@@ -129,11 +129,11 @@ fn invariants(text: &str, t: &Tokens) => int:
             depth = depth - 1
             if depth < 0:
                 bad = bad + 1
-        /#/ the gap before this token holds only blanks and comments
+        # the gap before this token holds only blanks and comments
         let j = prev_end
         while j < t.start[i]:
             let c = sbyte(&src, j)
-            if c == ' ' || c == '\t' || c == '\r' || c == '\n':
+            if c == ' ' or c == '\t' or c == '\r' or c == '\n':
                 j = j + 1
             elif starts_line_comment(&src, j):
                 j = skip_line_comment(&src, j)

@@ -1,8 +1,8 @@
-/#/ The ownership checker. See RULES.md.
-/#/
-/#/ Each function is lowered to a graph of events (`Flow.build_*`), then three analyses run on
-/#/ it: liveness (backwards), move state and loans (forwards, to a fixed point). Findings are
-/#/ reported in one last pass over the settled states.
+# The ownership checker. See RULES.md.
+#
+# Each function is lowered to a graph of events (`Flow.build_*`), then three analyses run on
+# it: liveness (backwards), move state and loans (forwards, to a fixed point). Findings are
+# reported in one last pass over the settled states.
 use * in typer
 use * in own_diag
 
@@ -22,24 +22,24 @@ enum Ev:
     Scope
     End
 
-/#/ Hash of the bytes of token `tok`: the name of a field in a place.
-fn tok_hash(a: &Ast, tok: int) => int:
+# Hash of the bytes of token `tok`: the name of a field in a place.
+def tok_hash(a: &Ast, tok: int) -> int:
     let h = 0
     for k in a.toks.start[tok]..a.toks.end[tok]:
         h = hash_step(h, a.byte_at(k))
     return h
 
-/#/ The top-level function named like token `tok`, -1 if none.
-fn top_fn(a: &Ast, tok: int) => int:
+# The top-level function named like token `tok`, -1 if none.
+def top_fn(a: &Ast, tok: int) -> int:
     let it = a.child[a.root]
     while it >= 0:
-        if a.kind[it] == int(Nk.Fn) && a.pa[it] >= 0 && same_tok(a, a.pa[it], tok):
+        if a.kind[it] == int(Nk.Fn) and a.pa[it] >= 0 and same_tok(a, a.pa[it], tok):
             return it
         it = a.next[it]
     return -1
 
-/#/ The index of the parameter of `f` named like token `tok`, -1 if none.
-fn param_index(a: &Ast, f: int, tok: int) => int:
+# The index of the parameter of `f` named like token `tok`, -1 if none.
+def param_index(a: &Ast, f: int, tok: int) -> int:
     let i = 0
     let p = a.child[f]
     while p >= 0:
@@ -50,10 +50,10 @@ fn param_index(a: &Ast, f: int, tok: int) => int:
         p = a.next[p]
     return -1
 
-/#/ The returns of statement `c` (in function `f`) as a mask of the parameters they give back;
-/#/ -1 when one gives back something else.
-fn returns_of(a: &Ast, f: int, c: int, mask: int) => int:
-    if c < 0 || mask == -1:
+# The returns of statement `c` (in function `f`) as a mask of the parameters they give back;
+# -1 when one gives back something else.
+def returns_of(a: &Ast, f: int, c: int, mask: int) -> int:
+    if c < 0 or mask == -1:
         return mask
     let k = a.kind[c]
     if k == int(Nk.Return):
@@ -63,7 +63,7 @@ fn returns_of(a: &Ast, f: int, c: int, mask: int) => int:
         if a.kind[e] != int(Nk.Name):
             return -1
         let pi = param_index(a, f, a.tok[e])
-        if pi < 0 || pi >= 60:
+        if pi < 0 or pi >= 60:
             return -1
         return mask | (1 << pi)
     if k == int(Nk.Block):
@@ -86,12 +86,12 @@ fn returns_of(a: &Ast, f: int, c: int, mask: int) => int:
             arm = a.next[arm]
     return mask
 
-/#/ Which parameters of `f` it can return, as a mask; -1 for any.
-fn returned_params(a: &Ast, f: int) => int:
+# Which parameters of `f` it can return, as a mask; -1 for any.
+def returned_params(a: &Ast, f: int) -> int:
     return returns_of(a, f, a.pc[f], 0)
 
 class Flow:
-    /#/ events: kind, variable, node, and four operands whose meaning depends on the kind
+    # events: kind, variable, node, and four operands whose meaning depends on the kind
     ek: buf<int>
     ev: buf<int>
     en: buf<int>
@@ -100,7 +100,7 @@ class Flow:
     ec: buf<int>
     ed: buf<int>
     ne: int
-    /#/ blocks of events and the edges between them
+    # blocks of events and the edges between them
     bs: buf<int>
     be: buf<int>
     nb: int
@@ -108,23 +108,23 @@ class Flow:
     et: buf<int>
     nedge: int
     cur: int
-    /#/ variables
+    # variables
     v_tok: buf<int>
     v_ty: buf<int>
     v_param: buf<int>
     v_node: buf<int>
     v_exit: buf<int>
     nv: int
-    /#/ scope: variable names -> ids, and the stack of live ids
+    # scope: variable names -> ids, and the stack of live ids
     sc: Syms
     ss: buf<int>
     sn: int
-    /#/ loops: head block, exit block, scope depth at entry
+    # loops: head block, exit block, scope depth at entry
     lh: buf<int>
     lx: buf<int>
     ld: buf<int>
     nl_loops: int
-    /#/ places and loans
+    # places and loans
     pp: buf<int>
     pn: int
     pt: buf<int>
@@ -137,7 +137,7 @@ class Flow:
     lthru: buf<int>
     nl: int
     s0: int
-    /#/ results
+    # results
     diags: ODiags
     moved_at: buf<int>
     lv_start: buf<int>
@@ -151,9 +151,9 @@ class Flow:
     w: buf<int>
     exit_of: buf<int>
 
-    /#/ ---- the graph ---------------------------------------------------------
+    # ---- the graph ---------------------------------------------------------
 
-    fn ev_add(self, kind: int, var: int, node: int, a: int, b: int, c: int, d: int) => void:
+    def ev_add(self, kind: int, var: int, node: int, a: int, b: int, c: int, d: int) -> void:
         if self.ne >= len(self.ek):
             let cap = (self.ne + 1) * 2
             self.ek = buf_resize(self.ek, cap)
@@ -173,7 +173,7 @@ class Flow:
         self.ed[i] = d
         self.ne = i + 1
 
-    fn new_block(self) => int:
+    def new_block(self) -> int:
         if self.nb >= len(self.bs):
             let cap = (self.nb + 1) * 2
             self.bs = buf_resize(self.bs, cap)
@@ -184,14 +184,14 @@ class Flow:
         self.nb = b + 1
         return b
 
-    /#/ Makes `b` the block events are added to; the one left is closed.
-    fn enter(self, b: int) => void:
+    # Makes `b` the block events are added to; the one left is closed.
+    def enter(self, b: int) -> void:
         if self.cur >= 0:
             self.be[self.cur] = self.ne
         self.cur = b
         self.bs[b] = self.ne
 
-    fn edge(self, f: int, t: int) => void:
+    def edge(self, f: int, t: int) -> void:
         if self.nedge >= len(self.ef):
             let cap = (self.nedge + 1) * 2
             self.ef = buf_resize(self.ef, cap)
@@ -200,11 +200,11 @@ class Flow:
         self.et[self.nedge] = t
         self.nedge = self.nedge + 1
 
-    /#/ Code after a jump is unreachable: it goes to a block nothing leads to.
-    fn dead_block(self) => void:
+    # Code after a jump is unreachable: it goes to a block nothing leads to.
+    def dead_block(self) -> void:
         self.enter(self.new_block())
 
-    fn add_var(self, a: &Ast, tok: int, ty: int, param: bool, node: int) => int:
+    def add_var(self, a: &Ast, tok: int, ty: int, param: bool, node: int) -> int:
         if self.nv >= len(self.v_tok):
             let cap = (self.nv + 1) * 2
             self.v_tok = buf_resize(self.v_tok, cap)
@@ -228,14 +228,14 @@ class Flow:
         self.sn = self.sn + 1
         return id
 
-    fn lookup_var(self, a: &Ast, tok: int) => int:
+    def lookup_var(self, a: &Ast, tok: int) -> int:
         let r = self.sc.find_tok(a, tok, 0)
-        if r >= 0 && self.sc.kind[r] == int(Sk.Local):
+        if r >= 0 and self.sc.kind[r] == int(Sk.Local):
             return self.sc.info[r]
         return -1
 
-    /#/ Ends the scope back to depth `depth`: its variables go out of scope, last declared first.
-    fn close_scope(self, depth: int, mark: int) => void:
+    # Ends the scope back to depth `depth`: its variables go out of scope, last declared first.
+    def close_scope(self, depth: int, mark: int) -> void:
         let i = self.sn - 1
         while i >= depth:
             self.ev_add(int(Ev.Scope), self.ss[i], -1, 0, 0, 0, 0)
@@ -243,59 +243,59 @@ class Flow:
         self.sc.truncate(mark)
         self.sn = depth
 
-    /#/ A jump out of scopes down to `depth` drops what is declared in them, without closing them.
-    fn leave_scopes(self, depth: int) => void:
+    # A jump out of scopes down to `depth` drops what is declared in them, without closing them.
+    def leave_scopes(self, depth: int) -> void:
         let i = self.sn - 1
         while i >= depth:
             self.ev_add(int(Ev.Scope), self.ss[i], -1, 0, 0, 0, 0)
             i = i - 1
 
-    /#/ ---- places ------------------------------------------------------------
+    # ---- places ------------------------------------------------------------
 
-    /#/ Is `n` a place (a variable, or fields and indexes of one)? Fills `pvar` and `pt`.
-    /#/ Does the place expression `n` start at a module-level `let`? Those are owned by the program
-    /#/ for its whole run: a resource is read in place, never moved or copied out.
-    fn global_root(self, g: &Syms, ty: &Typer, a: &Ast, n: int) => bool:
+    # Is `n` a place (a variable, or fields and indexes of one)? Fills `pvar` and `pt`.
+    # Does the place expression `n` start at a module-level `let`? Those are owned by the program
+    # for its whole run: a resource is read in place, never moved or copied out.
+    def global_root(self, g: &Syms, ty: &Typer, a: &Ast, n: int) -> bool:
         if n < 0:
-            return false
+            return False
         let k = a.kind[n]
         if k == int(Nk.Name):
             if self.lookup_var(a, a.tok[n]) >= 0:
-                return false
+                return False
             let r = g.find_in_module(a, a.tok[n], ty.cur)
-            return r >= 0 && g.kind[r] == int(Sk.Global)
-        if (k == int(Nk.Member) && a.pd[n] != 1) || k == int(Nk.Index):
+            return r >= 0 and g.kind[r] == int(Sk.Global)
+        if (k == int(Nk.Member) and a.pd[n] != 1) or k == int(Nk.Index):
             return self.global_root(g, ty, a, a.pa[n])
-        return false
+        return False
 
-    fn place(self, a: &Ast, n: int) => bool:
+    def place(self, a: &Ast, n: int) -> bool:
         if n < 0:
-            return false
+            return False
         let k = a.kind[n]
         if k == int(Nk.Name):
             self.pvar = self.lookup_var(a, a.tok[n])
             self.plen = 0
             return self.pvar >= 0
-        if k == int(Nk.Member) && a.pd[n] != 1:
-            if !self.place(a, a.pa[n]):
-                return false
+        if k == int(Nk.Member) and a.pd[n] != 1:
+            if not self.place(a, a.pa[n]):
+                return False
             self.push_path(tok_hash(a, a.tok[n]))
-            return true
+            return True
         if k == int(Nk.Index):
-            if !self.place(a, a.pa[n]):
-                return false
+            if not self.place(a, a.pa[n]):
+                return False
             self.push_path(-1)
-            return true
-        return false
+            return True
+        return False
 
-    fn push_path(self, h: int) => void:
+    def push_path(self, h: int) -> void:
         if self.plen >= len(self.pt):
             self.pt = buf_resize(self.pt, (self.plen + 1) * 2)
         self.pt[self.plen] = h
         self.plen = self.plen + 1
 
-    /#/ Stores the path in `pt` in the pool and returns where it starts.
-    fn keep_path(self) => int:
+    # Stores the path in `pt` in the pool and returns where it starts.
+    def keep_path(self) -> int:
         let start = self.pn
         for i in 0..self.plen:
             if self.pn >= len(self.pp):
@@ -304,39 +304,39 @@ class Flow:
             self.pn = self.pn + 1
         return start
 
-    /#/ Evaluates what a place expression needs before it is accessed: the index expressions
-    /#/ and a root that is not a variable.
-    fn place_subs(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
+    # Evaluates what a place expression needs before it is accessed: the index expressions
+    # and a root that is not a variable.
+    def place_subs(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         if n < 0:
             return
         let k = a.kind[n]
         if k == int(Nk.Name):
             return
-        if k == int(Nk.Member) && a.pd[n] != 1:
+        if k == int(Nk.Member) and a.pd[n] != 1:
             self.place_subs(t, g, ty, a, a.pa[n])
         elif k == int(Nk.Index):
             self.place_subs(t, g, ty, a, a.pa[n])
-            self.ex(t, g, ty, a, a.pb[n], true)
+            self.ex(t, g, ty, a, a.pb[n], True)
         else:
-            self.ex(t, g, ty, a, n, false)
+            self.ex(t, g, ty, a, n, False)
 
-    /#/ `b[i..j]` is a view of the buffer, not an element taken out of it.
-    fn is_slice_of(self, a: &Ast, n: int) => bool:
-        return a.kind[n] == int(Nk.Index) && a.pb[n] >= 0 && a.kind[a.pb[n]] == int(Nk.Range)
+    # `b[i..j]` is a view of the buffer, not an element taken out of it.
+    def is_slice_of(self, a: &Ast, n: int) -> bool:
+        return a.kind[n] == int(Nk.Index) and a.pb[n] >= 0 and a.kind[a.pb[n]] == int(Nk.Range)
 
-    fn own_of(self, t: &Tys, g: &Syms, x: int) => int:
-        if x < 0 || t.is_error(x):
+    def own_of(self, t: &Tys, g: &Syms, x: int) -> int:
+        if x < 0 or t.is_error(x):
             return int(Own.Copy)
         let o = st_own(t, g, x)
         if o == int(Own.Unknown):
             return int(Own.Copy)
         return o
 
-    /#/ ---- expressions -------------------------------------------------------
+    # ---- expressions -------------------------------------------------------
 
-    /#/ Adds the events of expression `n`. `value` is true where the result is taken as a
-    /#/ value (and so moves a resource), false where it is only looked at.
-    fn ex(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, value: bool) => void:
+    # Adds the events of expression `n`. `value` is true where the result is taken as a
+    # value (and so moves a resource), false where it is only looked at.
+    def ex(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, value: bool) -> void:
         if n < 0:
             return
         let k = a.kind[n]
@@ -344,29 +344,29 @@ class Flow:
         if k == int(Nk.Name):
             let v = self.lookup_var(a, a.tok[n])
             if v < 0:
-                if value && x >= 0 && self.global_root(g, ty, a, n) && self.own_of(t, g, x) == int(Own.Move):
+                if value and x >= 0 and self.global_root(g, ty, a, n) and self.own_of(t, g, x) == int(Own.Move):
                     self.diags.add(a.tok[n], int(Oe.CopyResource))
                 return
-            if value && self.own_of(t, g, self.v_ty[v]) == int(Own.Move):
+            if value and self.own_of(t, g, self.v_ty[v]) == int(Own.Move):
                 self.ev_add(int(Ev.Consume), v, n, 0, 0, 0, 0)
             else:
                 self.ev_add(int(Ev.Use), v, n, 0, 0, 0, 0)
-        elif k == int(Nk.Member) || k == int(Nk.Index):
+        elif k == int(Nk.Member) or k == int(Nk.Index):
             self.place_subs(t, g, ty, a, n)
             if self.place(a, n):
                 let v = self.pvar
-                if value && x >= 0 && self.own_of(t, g, x) == int(Own.Move) && !self.is_slice_of(a, n):
+                if value and x >= 0 and self.own_of(t, g, x) == int(Own.Move) and not self.is_slice_of(a, n):
                     self.diags.add(a.tok[n], int(Oe.CopyResource))
                 self.ev_add(int(Ev.Use), v, n, self.keep_path(), self.plen, 0, 0)
-            elif value && x >= 0 && self.own_of(t, g, x) == int(Own.Move) && !self.is_slice_of(a, n) && self.global_root(g, ty, a, n):
+            elif value and x >= 0 and self.own_of(t, g, x) == int(Own.Move) and not self.is_slice_of(a, n) and self.global_root(g, ty, a, n):
                 self.diags.add(a.tok[n], int(Oe.CopyResource))
         elif k == int(Nk.Unary):
             self.unary(t, g, ty, a, n, value)
         elif k == int(Nk.Binary):
-            self.ex(t, g, ty, a, a.pa[n], false)
-            self.ex(t, g, ty, a, a.pb[n], false)
+            self.ex(t, g, ty, a, a.pa[n], False)
+            self.ex(t, g, ty, a, a.pb[n], False)
         elif k == int(Nk.Cast):
-            self.ex(t, g, ty, a, a.pa[n], false)
+            self.ex(t, g, ty, a, a.pa[n], False)
         elif k == int(Nk.Call):
             self.call(t, g, ty, a, n)
         elif k == int(Nk.StructLit):
@@ -374,33 +374,33 @@ class Flow:
             while f >= 0:
                 self.pack_element(t, g, ty, a, a.pa[f])
                 f = a.next[f]
-        elif k == int(Nk.Tuple) || k == int(Nk.Array):
+        elif k == int(Nk.Tuple) or k == int(Nk.Array):
             let c = a.child[n]
             while c >= 0:
                 self.pack_element(t, g, ty, a, c)
                 c = a.next[c]
         elif k == int(Nk.Range):
-            self.ex(t, g, ty, a, a.pa[n], true)
-            self.ex(t, g, ty, a, a.pb[n], true)
+            self.ex(t, g, ty, a, a.pa[n], True)
+            self.ex(t, g, ty, a, a.pb[n], True)
         elif k == int(Nk.FStr):
             self.fstr(t, g, ty, a, n)
 
-    fn pack_element(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, node: int) => void:
-        if node >= 0 && a.kind[node] == int(Nk.Name):
+    def pack_element(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, node: int) -> void:
+        if node >= 0 and a.kind[node] == int(Nk.Name):
             let var = self.lookup_var(a, a.tok[node])
-            if var >= 0 && self.own_of(t, g, self.v_ty[var]) == int(Own.Move):
+            if var >= 0 and self.own_of(t, g, self.v_ty[var]) == int(Own.Move):
                 self.ev_add(int(Ev.Pack), var, node, 0, 0, 0, 0)
                 return
-        self.ex(t, g, ty, a, node, true)
+        self.ex(t, g, ty, a, node, True)
 
-    /#/ The expressions of an f-string are read, not moved.
-    fn fstr(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
+    # The expressions of an f-string are read, not moved.
+    def fstr(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let p = a.child[n]
         while p >= 0:
-            self.ex(t, g, ty, a, a.pa[p], false)
+            self.ex(t, g, ty, a, a.pa[p], False)
             p = a.next[p]
 
-    fn unary(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, value: bool) => void:
+    def unary(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int, value: bool) -> void:
         let k = a.pc[n]
         let o = a.pa[n]
         if k == int(Tk.Amp):
@@ -418,7 +418,7 @@ class Flow:
                     self.lpl[loan] = self.plen
                     self.lmut[loan] = mutable
                     let thru = 0
-                    if t.kind[self.v_ty[v]] == int(Ty.Ref) || self.v_param[v] != 0:
+                    if t.kind[self.v_ty[v]] == int(Ty.Ref) or self.v_param[v] != 0:
                         thru = 1
                     self.lthru[loan] = thru
                     self.nl = self.nl + 1
@@ -428,72 +428,72 @@ class Flow:
             return
         if k == int(Tk.Star):
             let x = ty.node[n]
-            if value && x >= 0 && self.own_of(t, g, x) == int(Own.Move):
+            if value and x >= 0 and self.own_of(t, g, x) == int(Own.Move):
                 self.diags.add(a.tok[n], int(Oe.CopyResource))
-            self.ex(t, g, ty, a, o, false)
+            self.ex(t, g, ty, a, o, False)
             return
-        if k == int(Tk.KwClone) || k == int(Tk.KwCopy):
-            self.ex(t, g, ty, a, o, false)
+        if k == int(Tk.KwClone) or k == int(Tk.KwCopy):
+            self.ex(t, g, ty, a, o, False)
             return
-        self.ex(t, g, ty, a, o, false)
+        self.ex(t, g, ty, a, o, False)
 
-    /#/ Arguments of a call are values, except to builtins and C functions, which only borrow.
-    fn call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
+    # Arguments of a call are values, except to builtins and C functions, which only borrow.
+    def call(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let callee = a.pa[n]
-        let by_value = true
+        let by_value = True
         let sig = -1
-        if callee >= 0 && a.kind[callee] == int(Nk.Name):
+        if callee >= 0 and a.kind[callee] == int(Nk.Name):
             if self.lookup_var(a, a.tok[callee]) >= 0:
-                self.ex(t, g, ty, a, callee, false)
+                self.ex(t, g, ty, a, callee, False)
             else:
                 let r = ty.lookup(a, a.tok[callee])
-                if r >= 0 && (ty.rd.sc.loc.kind[r] == int(Sk.Builtin) || ty.rd.sc.loc.kind[r] == int(Sk.Extern)):
-                    by_value = false
-                elif r >= 0 && ty.rd.sc.loc.kind[r] == int(Sk.Fn):
+                if r >= 0 and (ty.rd.sc.loc.kind[r] == int(Sk.Builtin) or ty.rd.sc.loc.kind[r] == int(Sk.Extern)):
+                    by_value = False
+                elif r >= 0 and ty.rd.sc.loc.kind[r] == int(Sk.Fn):
                     sig = ty.rd.sc.loc.ty[r]
-        elif callee >= 0 && a.kind[callee] == int(Nk.Member):
+        elif callee >= 0 and a.kind[callee] == int(Nk.Member):
             self.place_subs(t, g, ty, a, a.pa[callee])
             if self.place(a, a.pa[callee]):
                 self.ev_add(int(Ev.Use), self.pvar, callee, self.keep_path(), self.plen, 0, 0)
         elif callee >= 0:
-            self.ex(t, g, ty, a, callee, false)
+            self.ex(t, g, ty, a, callee, False)
         let c = a.child[n]
         let i = 0
         while c >= 0:
             let v = by_value
-            /#/ a `buf` given to an `object` parameter is only a pointer to look through
-            if sig >= 0 && t.kind[sig] == int(Ty.Fn) && i < t.count_of(sig) && t.kind[t.arg(sig, i)] == int(Ty.Object):
-                v = false
+            # a `buf` given to an `object` parameter is only a pointer to look through
+            if sig >= 0 and t.kind[sig] == int(Ty.Fn) and i < t.count_of(sig) and t.kind[t.arg(sig, i)] == int(Ty.Object):
+                v = False
             self.ex(t, g, ty, a, c, v)
             c = a.next[c]
             i = i + 1
 
-    /#/ ---- statements --------------------------------------------------------
+    # ---- statements --------------------------------------------------------
 
-    fn stmt_start(self) => void:
+    def stmt_start(self) -> void:
         self.s0 = self.nl
 
-    /#/ Ends a statement: loans that were not stored anywhere end with it.
-    fn stmt_end(self) => void:
+    # Ends a statement: loans that were not stored anywhere end with it.
+    def stmt_end(self) -> void:
         self.ev_add(int(Ev.End), -1, -1, 0, 0, 0, 0)
 
-    /#/ `dst` receives the value of `init`: references hold the loans it created and the ones
-    /#/ its reference arguments hold.
-    fn bind_loans(self, t: &Tys, ty: &Typer, a: &Ast, dst: int, init: int) => void:
-        if dst < 0 || init < 0 || t.kind[self.v_ty[dst]] != int(Ty.Ref):
+    # `dst` receives the value of `init`: references hold the loans it created and the ones
+    # its reference arguments hold.
+    def bind_loans(self, t: &Tys, ty: &Typer, a: &Ast, dst: int, init: int) -> void:
+        if dst < 0 or init < 0 or t.kind[self.v_ty[dst]] != int(Ty.Ref):
             return
-        if self.nl > self.s0 && a.kind[init] == int(Nk.Unary):
+        if self.nl > self.s0 and a.kind[init] == int(Nk.Unary):
             self.ev_add(int(Ev.Bind), dst, init, self.s0, self.nl, 0, 0)
-        elif self.nl > self.s0 && a.kind[init] == int(Nk.Call):
+        elif self.nl > self.s0 and a.kind[init] == int(Nk.Call):
             self.bind_call_loans(a, dst, init)
         self.flow_from(a, dst, init)
 
-    /#/ `dst = f(&a, &b)`: it holds the loans of the arguments the function can return; for a
-    /#/ function that is not known, all of them.
-    fn bind_call_loans(self, a: &Ast, dst: int, init: int) => void:
+    # `dst = f(&a, &b)`: it holds the loans of the arguments the function can return; for a
+    # function that is not known, all of them.
+    def bind_call_loans(self, a: &Ast, dst: int, init: int) -> void:
         let mask = -1
         let callee = a.pa[init]
-        if callee >= 0 && a.kind[callee] == int(Nk.Name) && self.lookup_var(a, a.tok[callee]) < 0:
+        if callee >= 0 and a.kind[callee] == int(Nk.Name) and self.lookup_var(a, a.tok[callee]) < 0:
             let f = top_fn(a, a.tok[callee])
             if f >= 0:
                 mask = returned_params(a, f)
@@ -504,25 +504,25 @@ class Flow:
         let i = 0
         let c = a.child[init]
         while c >= 0:
-            if a.kind[c] != int(Nk.Unary) || a.pc[c] != int(Tk.Amp):
+            if a.kind[c] != int(Nk.Unary) or a.pc[c] != int(Tk.Amp):
                 self.ev_add(int(Ev.Bind), dst, init, self.s0, self.nl, 0, 0)
                 return
-            if l < self.nl && (mask & (1 << i)) != 0:
+            if l < self.nl and (mask & (1 << i)) != 0:
                 self.ev_add(int(Ev.Bind), dst, init, l, l + 1, 0, 0)
             if l < self.nl:
                 l = l + 1
             i = i + 1
             c = a.next[c]
 
-    fn flow_from(self, a: &Ast, dst: int, e: int) => void:
+    def flow_from(self, a: &Ast, dst: int, e: int) -> void:
         if e < 0:
             return
         if a.kind[e] == int(Nk.Name):
             let src = self.lookup_var(a, a.tok[e])
-            if src >= 0 && src != dst:
+            if src >= 0 and src != dst:
                 self.ev_add(int(Ev.Flow), dst, e, src, 0, 0, 0)
 
-    fn block(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, b: int) => void:
+    def block(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, b: int) -> void:
         if b < 0:
             return
         let depth = self.sn
@@ -533,26 +533,26 @@ class Flow:
             c = a.next[c]
         self.close_scope(depth, mark)
 
-    fn stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
+    def stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let k = a.kind[n]
         self.stmt_start()
         if k == int(Nk.Let):
-            self.ex(t, g, ty, a, a.pc[n], true)
+            self.ex(t, g, ty, a, a.pc[n], True)
             if a.pa[n] >= 0:
-                let v = self.add_var(a, a.pa[n], ty.node[n], false, n)
+                let v = self.add_var(a, a.pa[n], ty.node[n], False, n)
                 self.ev_add(int(Ev.Let), v, n, 0, 0, 0, 0)
                 self.bind_loans(t, ty, a, v, a.pc[n])
             self.stmt_end()
         elif k == int(Nk.Assign):
             self.assign(t, g, ty, a, n)
         elif k == int(Nk.Return):
-            self.ex(t, g, ty, a, a.pa[n], true)
+            self.ex(t, g, ty, a, a.pa[n], True)
             let rv = -1
             let l0 = self.nl
             let rt = -1
             if a.pa[n] >= 0:
                 rt = ty.node[a.pa[n]]
-            if rt >= 0 && t.kind[rt] == int(Ty.Ref):
+            if rt >= 0 and t.kind[rt] == int(Ty.Ref):
                 l0 = self.s0
                 if a.kind[a.pa[n]] == int(Nk.Name):
                     rv = self.lookup_var(a, a.tok[a.pa[n]])
@@ -560,10 +560,10 @@ class Flow:
             self.leave_scopes(0)
             self.dead_block()
         elif k == int(Nk.Raise):
-            self.ex(t, g, ty, a, a.pa[n], true)
+            self.ex(t, g, ty, a, a.pa[n], True)
             self.stmt_end()
         elif k == int(Nk.ExprStmt):
-            self.ex(t, g, ty, a, a.pa[n], false)
+            self.ex(t, g, ty, a, a.pa[n], False)
             self.stmt_end()
         elif k == int(Nk.Rm):
             self.rm_target(t, g, ty, a, a.pa[n])
@@ -577,20 +577,20 @@ class Flow:
             self.stmt_end()
         elif k == int(Nk.Mv):
             let src = -1
-            if a.pa[n] >= 0 && a.kind[a.pa[n]] == int(Nk.Name):
+            if a.pa[n] >= 0 and a.kind[a.pa[n]] == int(Nk.Name):
                 src = self.lookup_var(a, a.tok[a.pa[n]])
             if src >= 0:
                 if a.pc[n] == 1:
                     self.ev_add(int(Ev.Use), src, a.pa[n], 0, 0, 0, 0)
                 else:
                     self.ev_add(int(Ev.Move), src, a.pa[n], 0, 0, 0, 0)
-            elif a.pc[n] != 1 && self.global_root(g, ty, a, a.pa[n]):
+            elif a.pc[n] != 1 and self.global_root(g, ty, a, a.pa[n]):
                 self.diags.add(a.tok[a.pa[n]], int(Oe.CopyResource))
             if a.pb[n] >= 0:
                 let ty_of = 0
                 if src >= 0:
                     ty_of = self.v_ty[src]
-                let v = self.add_var(a, a.pb[n], ty_of, false, n)
+                let v = self.add_var(a, a.pb[n], ty_of, False, n)
                 self.ev_add(int(Ev.Let), v, n, 0, 0, 0, 0)
             self.stmt_end()
         elif k == int(Nk.If):
@@ -614,7 +614,7 @@ class Flow:
                 self.edge(self.cur, self.lh[l])
             self.dead_block()
 
-    fn rm_target(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, e: int) => void:
+    def rm_target(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, e: int) -> void:
         if e < 0:
             return
         if a.kind[e] == int(Nk.Name):
@@ -622,15 +622,15 @@ class Flow:
             if v >= 0:
                 self.ev_add(int(Ev.Drop), v, e, 0, 0, 0, 0)
             elif self.global_root(g, ty, a, e):
-                /#/ a module-level `let` lives as long as the program
+                # a module-level `let` lives as long as the program
                 self.diags.add(a.tok[e], int(Oe.CopyResource))
         else:
-            self.ex(t, g, ty, a, e, false)
+            self.ex(t, g, ty, a, e, False)
 
-    fn assign(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
+    def assign(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let target = a.pa[n]
-        self.ex(t, g, ty, a, a.pb[n], true)
-        if target >= 0 && a.kind[target] == int(Nk.Name):
+        self.ex(t, g, ty, a, a.pb[n], True)
+        if target >= 0 and a.kind[target] == int(Nk.Name):
             let v = self.lookup_var(a, a.tok[target])
             if v >= 0:
                 self.ev_add(int(Ev.Assign), v, n, 0, 0, 0, 0)
@@ -639,12 +639,12 @@ class Flow:
             self.place_subs(t, g, ty, a, target)
             if self.place(a, target):
                 self.ev_add(int(Ev.Write), self.pvar, n, self.keep_path(), self.plen, 0, 0)
-            elif target >= 0 && a.kind[target] == int(Nk.Unary):
-                self.ex(t, g, ty, a, a.pa[target], false)
+            elif target >= 0 and a.kind[target] == int(Nk.Unary):
+                self.ex(t, g, ty, a, a.pa[target], False)
         self.stmt_end()
 
-    fn if_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
-        self.ex(t, g, ty, a, a.pa[n], true)
+    def if_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
+        self.ex(t, g, ty, a, a.pa[n], True)
         self.stmt_end()
         let head = self.cur
         let then_b = self.new_block()
@@ -667,7 +667,7 @@ class Flow:
             self.edge(head, join)
         self.enter(join)
 
-    fn push_loop(self, head: int, exit: int) => void:
+    def push_loop(self, head: int, exit: int) -> void:
         if self.nl_loops >= len(self.lh):
             let cap = (self.nl_loops + 1) * 2
             self.lh = buf_resize(self.lh, cap)
@@ -678,14 +678,14 @@ class Flow:
         self.ld[self.nl_loops] = self.sn
         self.nl_loops = self.nl_loops + 1
 
-    fn while_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
+    def while_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let pre = self.cur
         let head = self.new_block()
         let body = self.new_block()
         let exit = self.new_block()
         self.edge(pre, head)
         self.enter(head)
-        self.ex(t, g, ty, a, a.pa[n], true)
+        self.ex(t, g, ty, a, a.pa[n], True)
         self.stmt_end()
         self.edge(head, body)
         self.edge(head, exit)
@@ -696,8 +696,8 @@ class Flow:
         self.nl_loops = self.nl_loops - 1
         self.enter(exit)
 
-    fn for_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
-        self.ex(t, g, ty, a, a.pb[n], false)
+    def for_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
+        self.ex(t, g, ty, a, a.pb[n], False)
         self.stmt_end()
         let pre = self.cur
         let head = self.new_block()
@@ -712,7 +712,7 @@ class Flow:
         let depth = self.sn
         let mark = self.sc.n
         if a.pa[n] >= 0:
-            let v = self.add_var(a, a.pa[n], ty.node[n], false, n)
+            let v = self.add_var(a, a.pa[n], ty.node[n], False, n)
             self.ev_add(int(Ev.Let), v, n, 0, 0, 0, 0)
         self.block(t, g, ty, a, a.pc[n])
         self.close_scope(depth, mark)
@@ -720,18 +720,18 @@ class Flow:
         self.nl_loops = self.nl_loops - 1
         self.enter(exit)
 
-    /#/ Names in a pattern that bind a new variable get the type the checker gave them.
-    fn pattern(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, p: int) => void:
+    # Names in a pattern that bind a new variable get the type the checker gave them.
+    def pattern(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, p: int) -> void:
         if p < 0:
             return
         let k = a.kind[p]
         if k == int(Nk.Name):
             if tok_is(a, a.tok[p], "_"):
                 return
-            if self.lookup_var(a, a.tok[p]) >= 0 || ty.lookup(a, a.tok[p]) < 0:
-                let v = self.add_var(a, a.tok[p], ty.node[p], false, p)
+            if self.lookup_var(a, a.tok[p]) >= 0 or ty.lookup(a, a.tok[p]) < 0:
+                let v = self.add_var(a, a.tok[p], ty.node[p], False, p)
                 self.ev_add(int(Ev.Let), v, p, 0, 0, 0, 0)
-        elif k == int(Nk.Call) || k == int(Nk.Tuple):
+        elif k == int(Nk.Call) or k == int(Nk.Tuple):
             let c = a.child[p]
             while c >= 0:
                 self.pattern(t, g, ty, a, c)
@@ -741,13 +741,13 @@ class Flow:
             while f >= 0:
                 self.pattern(t, g, ty, a, a.pa[f])
                 f = a.next[f]
-        elif k == int(Nk.Binary) && a.pc[p] == int(Tk.Pipe):
-            /#/ the alternatives bind the same names: the first one makes the variables
+        elif k == int(Nk.Binary) and a.pc[p] == int(Tk.Pipe):
+            # the alternatives bind the same names: the first one makes the variables
             self.pattern(t, g, ty, a, a.pa[p])
 
-    fn match_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) => void:
+    def match_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let s = a.pa[n]
-        self.ex(t, g, ty, a, s, false)
+        self.ex(t, g, ty, a, s, False)
         self.stmt_end()
         let head = self.cur
         let join = self.new_block()
@@ -761,7 +761,7 @@ class Flow:
             self.pattern(t, g, ty, a, a.pa[arm])
             if a.pc[arm] >= 0:
                 self.stmt_start()
-                self.ex(t, g, ty, a, a.pc[arm], true)
+                self.ex(t, g, ty, a, a.pc[arm], True)
                 self.stmt_end()
             self.block(t, g, ty, a, a.pb[arm])
             self.close_scope(depth, mark)
@@ -771,12 +771,12 @@ class Flow:
             self.edge(head, join)
         self.enter(join)
 
-    /#/ ---- analyses ----------------------------------------------------------
+    # ---- analyses ----------------------------------------------------------
 
-    /#/ Does variable `v` stay in use after event `i`?
-    fn live_at(self, i: int, v: int) => bool:
+    # Does variable `v` stay in use after event `i`?
+    def live_at(self, i: int, v: int) -> bool:
         let b = self.lv_blk[i]
-        /#/ the first event of the variable after `i`: a read makes it live, an end does not
+        # the first event of the variable after `i`: a read makes it live, an end does not
         let lo = self.lv_start[v]
         let hi = self.lv_start[v + 1]
         while lo < hi:
@@ -785,14 +785,14 @@ class Flow:
                 hi = mid
             else:
                 lo = mid + 1
-        if lo < self.lv_start[v + 1] && self.lv_pos[lo] < self.be[b]:
+        if lo < self.lv_start[v + 1] and self.lv_pos[lo] < self.be[b]:
             return self.reads_var(self.ek[self.lv_pos[lo]])
         return ((self.live_out[b * self.lv_w + v // 60] >> (v % 60)) & 1) != 0
 
-    /#/ Backwards: which variables are read later. A variable is a bit of its block's `live_in` and
-    /#/ `live_out` (words of 60 bits). Inside a block the answer for one event is found from the
-    /#/ events of that variable (`lv_pos`, by variable, in event order), see `live_at`.
-    fn liveness(self) => void:
+    # Backwards: which variables are read later. A variable is a bit of its block's `live_in` and
+    # `live_out` (words of 60 bits). Inside a block the answer for one event is found from the
+    # events of that variable (`lv_pos`, by variable, in event order), see `live_at`.
+    def liveness(self) -> void:
         let nv = self.nv
         let wn = nv // 60 + 1
         self.lv_w = wn
@@ -800,7 +800,7 @@ class Flow:
         self.live_out = new_buf(int, self.nb * wn + 1)
         let gen: buf<int> = new_buf(int, self.nb * wn + 1)
         let kill: buf<int> = new_buf(int, self.nb * wn + 1)
-        /#/ the events that read or end a variable, by variable
+        # the events that read or end a variable, by variable
         self.lv_start = new_buf(int, nv + 2)
         self.lv_blk = new_buf(int, self.ne + 1)
         for b in 0..self.nb:
@@ -812,7 +812,7 @@ class Flow:
                     self.lv_start[x + 1] = self.lv_start[x + 1] + 1
                     if ((kill[b * wn + x // 60] >> (x % 60)) & 1) == 0:
                         gen[b * wn + x // 60] = gen[b * wn + x // 60] | (1 << (x % 60))
-                elif k == int(Ev.Let) || k == int(Ev.Assign):
+                elif k == int(Ev.Let) or k == int(Ev.Assign):
                     self.lv_start[x + 1] = self.lv_start[x + 1] + 1
                     kill[b * wn + x // 60] = kill[b * wn + x // 60] | (1 << (x % 60))
         for v in 0..nv:
@@ -821,13 +821,13 @@ class Flow:
         let fill: buf<int> = new_buf(int, nv + 1)
         for i in 0..self.ne:
             let k = self.ek[i]
-            if self.reads_var(k) || k == int(Ev.Let) || k == int(Ev.Assign):
+            if self.reads_var(k) or k == int(Ev.Let) or k == int(Ev.Assign):
                 let x = self.ev[i]
                 self.lv_pos[self.lv_start[x] + fill[x]] = i
                 fill[x] = fill[x] + 1
-        let changed = true
+        let changed = True
         while changed:
-            changed = false
+            changed = False
             for e in 0..self.nedge:
                 let f = self.ef[e]
                 let to = self.et[e]
@@ -835,64 +835,64 @@ class Flow:
                     let x = self.live_out[f * wn + j] | self.live_in[to * wn + j]
                     if x != self.live_out[f * wn + j]:
                         self.live_out[f * wn + j] = x
-                        changed = true
+                        changed = True
             let b = self.nb - 1
             while b >= 0:
                 for j in 0..wn:
                     let x = gen[b * wn + j] | (self.live_out[b * wn + j] & (0 - 1 - kill[b * wn + j]))
                     if x != self.live_in[b * wn + j]:
                         self.live_in[b * wn + j] = x
-                        changed = true
+                        changed = True
                 b = b - 1
 
-    fn reads_var(self, k: int) => bool:
-        return k == int(Ev.Use) || k == int(Ev.Consume) || k == int(Ev.Pack) || k == int(Ev.Borrow) || k == int(Ev.Move) || k == int(Ev.Write)
+    def reads_var(self, k: int) -> bool:
+        return k == int(Ev.Use) or k == int(Ev.Consume) or k == int(Ev.Pack) or k == int(Ev.Borrow) or k == int(Ev.Move) or k == int(Ev.Write)
 
-    /#/ Do two places of the same variable overlap? An index step matches any index.
-    fn overlap(self, s1: int, l1: int, s2: int, l2: int) => bool:
+    # Do two places of the same variable overlap? An index step matches any index.
+    def overlap(self, s1: int, l1: int, s2: int, l2: int) -> bool:
         let n = l1
         if l2 < n:
             n = l2
         for i in 0..n:
             let x = self.pp[s1 + i]
             let y = self.pp[s2 + i]
-            if x != y && x != -1 && y != -1:
-                return false
-        return true
+            if x != y and x != -1 and y != -1:
+                return False
+        return True
 
-    /#/ The loans in force at event `i`: those of the statement so far, and those held by a
-    /#/ variable that is still used later (`scoped`: still in scope, which is what a new borrow
-    /#/ is checked against).
-    fn active(self, i: int, scoped: bool) => int:
+    # The loans in force at event `i`: those of the statement so far, and those held by a
+    # variable that is still used later (`scoped`: still in scope, which is what a new borrow
+    # is checked against).
+    def active(self, i: int, scoped: bool) -> int:
         let nv = self.nv
         let m = self.w[2 * nv]
         for h in 0..nv:
-            if self.w[nv + h] != 0 && (scoped || self.live_at(i, h)):
+            if self.w[nv + h] != 0 and (scoped or self.live_at(i, h)):
                 m = m | self.w[nv + h]
         return m
 
-    /#/ kind: 0 read, 1 write/move/drop, 2 shared borrow, 3 mutable borrow
-    fn access(self, a: &Ast, i: int, node: int, v: int, ps: int, pl: int, kind: int) => void:
+    # kind: 0 read, 1 write/move/drop, 2 shared borrow, 3 mutable borrow
+    def access(self, a: &Ast, i: int, node: int, v: int, ps: int, pl: int, kind: int) -> void:
         let m = self.active(i, kind >= 2)
         if m == 0:
             return
         for l in 0..self.nl:
-            if (m & (1 << l)) != 0 && self.lroot[l] == v && self.overlap(ps, pl, self.lps[l], self.lpl[l]):
+            if (m & (1 << l)) != 0 and self.lroot[l] == v and self.overlap(ps, pl, self.lps[l], self.lpl[l]):
                 if kind >= 2:
-                    if kind == 3 || self.lmut[l] != 0:
+                    if kind == 3 or self.lmut[l] != 0:
                         self.diags.add(a.tok[node], int(Oe.BorrowConflict))
-                elif kind == 1 || self.lmut[l] != 0:
+                elif kind == 1 or self.lmut[l] != 0:
                     self.diags.add(a.tok[node], int(Oe.BorrowViolation))
 
-    fn check_state(self, a: &Ast, node: int, v: int) => void:
+    def check_state(self, a: &Ast, node: int, v: int) -> void:
         let s = self.w[v]
         if (s & (2 | 8)) != 0:
             self.diags.add(a.tok[node], int(Oe.UseAfterMove))
         elif (s & 4) != 0:
             self.diags.add(a.tok[node], int(Oe.UseAfterDrop))
 
-    /#/ One event on the working state `w`. With `report`, findings are recorded.
-    fn step(self, a: &Ast, i: int, report: bool) => void:
+    # One event on the working state `w`. With `report`, findings are recorded.
+    def step(self, a: &Ast, i: int, report: bool) -> void:
         let nv = self.nv
         let k = self.ek[i]
         let v = self.ev[i]
@@ -909,7 +909,7 @@ class Flow:
             if report:
                 self.check_state(a, n, v)
                 self.access(a, i, n, v, self.ea[i], self.eb[i], 0)
-        elif k == int(Ev.Consume) || k == int(Ev.Pack):
+        elif k == int(Ev.Consume) or k == int(Ev.Pack):
             if report:
                 self.check_state(a, n, v)
                 self.access(a, i, n, v, 0, 0, 1)
@@ -959,7 +959,7 @@ class Flow:
                         self.diags.add(a.tok[n], int(Oe.ReturnsLocalRef))
                 if v >= 0:
                     for l in 0..self.nl:
-                        if (self.w[nv + v] & (1 << l)) != 0 && self.lthru[l] == 0:
+                        if (self.w[nv + v] & (1 << l)) != 0 and self.lthru[l] == 0:
                             self.diags.add(a.tok[n], int(Oe.ReturnsLocalRef))
         elif k == int(Ev.Scope):
             if report:
@@ -972,15 +972,15 @@ class Flow:
         elif k == int(Ev.End):
             self.w[2 * nv] = 0
 
-    /#/ Forwards to a fixed point, then once more to report.
-    fn solve(self, a: &Ast) => void:
+    # Forwards to a fixed point, then once more to report.
+    def solve(self, a: &Ast) -> void:
         let nv = self.nv
         let width = 2 * nv + 1
         self.w = new_buf(int, width)
         self.st_in = new_buf(int, self.nb * width + 1)
         self.reach = new_buf(int, self.nb + 1)
         self.reach[0] = 1
-        /#/ the edges out of each block
+        # the edges out of each block
         let oc: buf<int> = new_buf(int, self.nb + 2)
         for e in 0..self.nedge:
             oc[self.ef[e] + 1] = oc[self.ef[e] + 1] + 1
@@ -991,7 +991,7 @@ class Flow:
         for e in 0..self.nedge:
             oe[oc[self.ef[e]] + ofill[self.ef[e]]] = e
             ofill[self.ef[e]] = ofill[self.ef[e]] + 1
-        /#/ blocks whose entry state changed are run again, the others are not
+        # blocks whose entry state changed are run again, the others are not
         let dirty: buf<int> = new_buf(int, self.nb + 1)
         let work: buf<int> = new_buf(int, self.nb * 8 + 8)
         let wh = 0
@@ -1000,41 +1000,41 @@ class Flow:
         wt = 1
         dirty[0] = 1
         let budget = self.nb * 100 + 100
-        while wh < wt && budget > 0:
+        while wh < wt and budget > 0:
             budget = budget - 1
             let b = work[wh % len(work)]
             wh = wh + 1
             dirty[b] = 0
-            self.run_block(a, b, width, false)
+            self.run_block(a, b, width, False)
             for k in oc[b]..oc[b + 1]:
                 let to = self.et[oe[k]]
-                let grew = false
+                let grew = False
                 if self.reach[to] == 0:
                     self.reach[to] = 1
                     for j in 0..width:
                         self.st_in[to * width + j] = self.w[j]
-                    grew = true
+                    grew = True
                 else:
                     for j in 0..width:
                         let x = self.st_in[to * width + j] | self.w[j]
                         if x != self.st_in[to * width + j]:
                             self.st_in[to * width + j] = x
-                            grew = true
-                if grew && dirty[to] == 0 && wt - wh < len(work):
+                            grew = True
+                if grew and dirty[to] == 0 and wt - wh < len(work):
                     dirty[to] = 1
                     work[wt % len(work)] = to
                     wt = wt + 1
         for b in 0..self.nb:
             if self.reach[b] != 0:
-                self.run_block(a, b, width, true)
+                self.run_block(a, b, width, True)
 
-    fn run_block(self, a: &Ast, b: int, width: int, report: bool) => void:
+    def run_block(self, a: &Ast, b: int, width: int, report: bool) -> void:
         for j in 0..width:
             self.w[j] = self.st_in[b * width + j]
         for i in self.bs[b]..self.be[b]:
             self.step(a, i, report)
 
-    fn reset(self) => void:
+    def reset(self) -> void:
         self.ne = 0
         self.nb = 0
         self.nedge = 0
@@ -1047,8 +1047,8 @@ class Flow:
         self.s0 = 0
         self.sc.truncate(0)
 
-    /#/ Checks one function (`f` is its Fn node; methods and plain functions alike).
-    fn function(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, f: int) => void:
+    # Checks one function (`f` is its Fn node; methods and plain functions alike).
+    def function(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, f: int) -> void:
         let body = a.pc[f]
         if body < 0:
             return
@@ -1056,8 +1056,8 @@ class Flow:
         self.enter(self.new_block())
         let p = a.child[f]
         while p >= 0:
-            if a.kind[p] == int(Nk.Param) || a.kind[p] == int(Nk.SelfParam):
-                let v = self.add_var(a, a.tok[p], ty.node[p], true, p)
+            if a.kind[p] == int(Nk.Param) or a.kind[p] == int(Nk.SelfParam):
+                let v = self.add_var(a, a.tok[p], ty.node[p], True, p)
                 if a.kind[p] == int(Nk.SelfParam):
                     self.v_param[v] = 2
                 self.ev_add(int(Ev.Let), v, p, 0, 0, 0, 0)
@@ -1070,12 +1070,12 @@ class Flow:
         for v in 0..self.nv:
             self.exit_of[self.v_node[v]] = self.v_exit[v]
 
-fn new_flow(a: &Ast) => Flow:
+def new_flow(a: &Ast) -> Flow:
     return Flow { ek: new_buf(int, 64), ev: new_buf(int, 64), en: new_buf(int, 64), ea: new_buf(int, 64), eb: new_buf(int, 64), ec: new_buf(int, 64), ed: new_buf(int, 64), ne: 0, bs: new_buf(int, 16), be: new_buf(int, 16), nb: 0, ef: new_buf(int, 16), et: new_buf(int, 16), nedge: 0, cur: -1, v_tok: new_buf(int, 16), v_ty: new_buf(int, 16), v_param: new_buf(int, 16), v_node: new_buf(int, 16), v_exit: new_buf(int, 16), nv: 0, sc: new_syms(), ss: new_buf(int, 16), sn: 0, lh: new_buf(int, 8), lx: new_buf(int, 8), ld: new_buf(int, 8), nl_loops: 0, pp: new_buf(int, 64), pn: 0, pt: new_buf(int, 16), plen: 0, pvar: -1, lroot: new_buf(int, 64), lps: new_buf(int, 64), lpl: new_buf(int, 64), lmut: new_buf(int, 64), lthru: new_buf(int, 64), nl: 0, s0: 0, diags: new_odiags(), moved_at: new_buf(int, a.count + 1), exit_of: new_buf(int, a.count + 1), lv_start: new_buf(int, 1), lv_pos: new_buf(int, 1), lv_blk: new_buf(int, 1), lv_w: 1, reach: new_buf(int, 1), st_in: new_buf(int, 1), live_in: new_buf(int, 1), live_out: new_buf(int, 1), w: new_buf(int, 1) }
 
-/#/ Checks every function and method of module `m` (tree `a`); `ty` is the typer's result for
-/#/ it. Findings are in `diags`, implicit moves in `moved_at`.
-fn check_own(t: &Tys, g: &Syms, a: &Ast, ty: &Typer) => Flow:
+# Checks every function and method of module `m` (tree `a`); `ty` is the typer's result for
+# it. Findings are in `diags`, implicit moves in `moved_at`.
+def check_own(t: &Tys, g: &Syms, a: &Ast, ty: &Typer) -> Flow:
     let f = new_flow(a)
     let it = a.child[a.root]
     while it >= 0:

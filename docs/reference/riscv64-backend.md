@@ -86,4 +86,4 @@ IR 一层的三个优化(`opt_strength.cf`、`opt_thread.cf`),位集由 `set_str
 
 ## 还没有
 
-基线 RV64GC 的向量循环(没有向量扩展,`set_vector_loops(false)`;rva23 有)、浮点之外的循环变量强度削弱到 x86-64 和 aarch64(要先在那两个目标上量)、调试信息(`-g`)的 riscv 变体、`--pic`、压缩指令和浮点以外的扩展。
+基线 RV64GC 的向量循环(没有向量扩展,`set_vector_loops(False)`;rva23 有)、浮点之外的循环变量强度削弱到 x86-64 和 aarch64(要先在那两个目标上量)、调试信息(`-g`)的 riscv 变体、`--pic`、压缩指令和浮点以外的扩展。

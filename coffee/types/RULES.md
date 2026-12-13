@@ -7,7 +7,7 @@ differs from the Rust compiler in `src/types/` it says so, and each has a test.
 
 `int(N)+` / `int(N)-` (N bytes, signed/unsigned), `float(N)`, `bool`, `str`, `void`, `object`
 (a raw C pointer), `buf<T>` / `buf` (owned buffer / raw owned pointer), `[T]` slice, `[T; N]`
-array, `(A, B)` tuple, `&T` / `&mut T`, `fn(A) => R`, a class or enum, `Name<A>`.
+array, `(A, B)` tuple, `&T` / `&mut T`, `def(A) -> R`, a class or enum, `Name<A>`.
 Types are interned: equal types have equal ids.
 
 ## Error type
@@ -24,8 +24,8 @@ reports nothing, so one mistake gives one message.
 4. An integer *literal* (also `-lit`) fits any integer type that holds its value; a float
    literal fits `float(4)` when finite and in range. A variable is never narrowed.
 5. `&mut T` is accepted as `&T`. A string literal is accepted as `&str`.
-6. `&buf<T>` and `&mut buf<T>` are accepted as `[T]`, `&[T; N]` too.
-7. The literal `0` is a null `object`. An `object` is accepted as `buf`, `buf<T>`, `str`.
+6. `[T; N]`, `&[T; N]`, `&buf<T>` and `&mut buf<T>` are accepted as `[T]`.
+7. The literal `0` is a null `object`. An `object` can supply a raw `buf`. Copy a C string with `p as str`.
 8. A class is accepted where its ancestor class is wanted by reference or value.
 9. Nothing else: not bool/int, not int/object, not class/class.
 
@@ -34,7 +34,7 @@ reports nothing, so one mistake gives one message.
 - Arithmetic `+ - * %` needs two numbers of one kind after rule 4; the result is the wider.
   `int` and `float` do not mix. `+` also joins two `str`.
 - `/` is for floats, `//` for integers; `%` for integers and floats.
-- Bit operators and shifts need integers. `&& || !` need `bool`.
+- Bit operators and shifts need integers. `and`, `or` and `not` require `bool` operands and produce `bool`.
 - Comparisons `< <= > >=` need two numbers or two `str`; `== !=` need equal types, or an
   `object` against `0`. The result is `bool`.
 - `-x` needs a number, `~x` an integer, `*r` a reference, `&x` / `&mut x` give a reference.

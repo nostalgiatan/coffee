@@ -1,7 +1,7 @@
 use * in ssa
 
-/#/ Takes `i` out of its block's list (a parameter is not in that list).
-fn unlink(f: &Fun, i: int) => void:
+# Takes `i` out of its block's list (a parameter is not in that list).
+def unlink(f: &Fun, i: int) -> void:
     let b = f.blk[i]
     let p = f.pv[i]
     let n = f.nx[i]
@@ -16,16 +16,16 @@ fn unlink(f: &Fun, i: int) => void:
     f.pv[i] = -1
     f.nx[i] = -1
 
-/#/ One use fewer for every operand of `i`.
-fn unuse(f: &Fun, i: int) => void:
+# One use fewer for every operand of `i`.
+def unuse(f: &Fun, i: int) -> void:
     for k in 0..f.nval(i):
         let v = f.val_at(i, k)
         if v >= 0:
             let x = f.follow(v)
             f.uses[x] = f.uses[x] - 1
 
-/#/ An edge that goes nowhere any more: its arguments are not used.
-fn cut_edge(f: &Fun, e: int) => void:
+# An edge that goes nowhere any more: its arguments are not used.
+def cut_edge(f: &Fun, e: int) -> void:
     if f.eto[e] < 0:
         return
     for k in 0..f.eargn[e]:
@@ -34,23 +34,23 @@ fn cut_edge(f: &Fun, e: int) => void:
     f.eargn[e] = 0
     f.eto[e] = -1
 
-/#/ Deletes instruction `i`: out of its list, its operands unused, its edges cut.
-fn delete_inst(f: &Fun, i: int) => void:
+# Deletes instruction `i`: out of its list, its operands unused, its edges cut.
+def delete_inst(f: &Fun, i: int) -> void:
     unuse(f, i)
     let o = f.op[i]
-    if o == int(Op.Br) || o == int(Op.CondBr) || o == int(Op.Switch):
+    if o == int(Op.Br) or o == int(Op.CondBr) or o == int(Op.Switch):
         for q in 0..f.nsucc(f.blk[i]):
             cut_edge(f, f.succ_edge(f.blk[i], q))
     unlink(f, i)
 
-/#/ ---- constant branches ---------------------------------------------------
+# ---- constant branches ---------------------------------------------------
 
-/#/ `condbr` on a constant is a `br` to the edge taken; the other edge is cut.
-fn fold_branches(f: &Fun) => bool:
-    let changed = false
+# `condbr` on a constant is a `br` to the edge taken; the other edge is cut.
+def fold_branches(f: &Fun) -> bool:
+    let changed = False
     for b in 0..f.nb:
         let t = f.blast[b]
-        if t >= 0 && f.op[t] == int(Op.CondBr):
+        if t >= 0 and f.op[t] == int(Op.CondBr):
             let c = f.follow(f.a[t])
             if f.is_const(c):
                 let keep = f.b[t]
@@ -65,26 +65,26 @@ fn fold_branches(f: &Fun) => bool:
                 f.a[t] = -1
                 f.b[t] = -1
                 f.c[t] = -1
-                changed = true
+                changed = True
     return changed
 
-/#/ ---- jumps to jumps ----------------------------------------------------
+# ---- jumps to jumps ----------------------------------------------------
 
-/#/ An edge into a block that only jumps on goes to where that block goes, with what that jump passes.
-/#/ The forwarding block loses its predecessors and is dropped as unreachable.
-fn thread_jumps(f: &Fun) => bool:
-    let changed = false
+# An edge into a block that only jumps on goes to where that block goes, with what that jump passes.
+# The forwarding block loses its predecessors and is dropped as unreachable.
+def thread_jumps(f: &Fun) -> bool:
+    let changed = False
     for e in 0..f.ne:
         let guard = 0
-        while f.eto[e] > 0 && f.eargn[e] == 0 && guard < 8:
+        while f.eto[e] > 0 and f.eargn[e] == 0 and guard < 8:
             guard = guard + 1
             let b = f.eto[e]
             let t = f.blast[b]
-            if f.npar[b] != 0 || t < 0 || f.bfirst[b] != t || f.op[t] != int(Op.Br):
+            if f.npar[b] != 0 or t < 0 or f.bfirst[b] != t or f.op[t] != int(Op.Br):
                 break
             let e2 = f.aux[t]
             let to = f.eto[e2]
-            if to < 0 || to == b || e2 == e:
+            if to < 0 or to == b or e2 == e:
                 break
             let at = f.np
             for k in 0..f.eargn[e2]:
@@ -94,13 +94,13 @@ fn thread_jumps(f: &Fun) => bool:
             f.eargs[e] = at
             f.eargn[e] = f.eargn[e2]
             f.eto[e] = to
-            changed = true
+            changed = True
     return changed
 
-/#/ ---- unreachable blocks --------------------------------------------------
+# ---- unreachable blocks --------------------------------------------------
 
-/#/ Removes the blocks no path from the entry reaches, and renumbers the rest.
-fn drop_unreachable(f: &Fun) => bool:
+# Removes the blocks no path from the entry reaches, and renumbers the rest.
+def drop_unreachable(f: &Fun) -> bool:
     let seen: buf<int> = new_buf(int, f.nb + 1)
     let stack: buf<int> = new_buf(int, f.nb + 1)
     let sp = 0
@@ -113,7 +113,7 @@ fn drop_unreachable(f: &Fun) => bool:
         for q in 0..f.nsucc(b):
             let e = f.succ_edge(b, q)
             let to = f.eto[e]
-            if to >= 0 && seen[to] == 0:
+            if to >= 0 and seen[to] == 0:
                 seen[to] = 1
                 stack[sp] = to
                 sp = sp + 1
@@ -122,7 +122,7 @@ fn drop_unreachable(f: &Fun) => bool:
         if seen[b] == 0:
             dead = dead + 1
     if dead == 0:
-        return false
+        return False
     for b in 0..f.nb:
         if seen[b] == 0:
             let i = f.blast[b]
@@ -132,7 +132,7 @@ fn drop_unreachable(f: &Fun) => bool:
                 i = p
             f.bfirst[b] = -1
             f.blast[b] = -1
-    /#/ renumber
+    # renumber
     let map: buf<int> = new_buf(int, f.nb + 1)
     let n = 0
     for b in 0..f.nb:
@@ -162,29 +162,29 @@ fn drop_unreachable(f: &Fun) => bool:
             f.eto[e] = map[f.eto[e]]
         if f.efrom[e] >= 0:
             f.efrom[e] = map[f.efrom[e]]
-    return true
+    return True
 
-/#/ ---- merging blocks ------------------------------------------------------
+# ---- merging blocks ------------------------------------------------------
 
-/#/ How many live edges enter block `b`.
-fn pred_count(f: &Fun, b: int) => int:
+# How many live edges enter block `b`.
+def pred_count(f: &Fun, b: int) -> int:
     let n = 0
     for e in 0..f.ne:
         if f.eto[e] == b:
             n = n + 1
     return n
 
-/#/ The first live edge that enters block `b`.
-fn pred_first(f: &Fun, b: int) => int:
+# The first live edge that enters block `b`.
+def pred_first(f: &Fun, b: int) -> int:
     for e in 0..f.ne:
         if f.eto[e] == b:
             return e
     return -1
 
-/#/ A block that only one block enters, by a plain jump, joins that block.
-fn merge_blocks(f: &Fun) => bool:
-    let changed = false
-    /#/ how many edges enter each block, and the first: joining blocks changes neither for the others
+# A block that only one block enters, by a plain jump, joins that block.
+def merge_blocks(f: &Fun) -> bool:
+    let changed = False
+    # how many edges enter each block, and the first: joining blocks changes neither for the others
     let pcn: buf<int> = new_buf(int, f.nb + 1)
     let pfe: buf<int> = new_buf(int, f.nb + 1)
     for e in 0..f.ne:
@@ -193,21 +193,21 @@ fn merge_blocks(f: &Fun) => bool:
             if pcn[t] == 0:
                 pfe[t] = e
             pcn[t] = pcn[t] + 1
-    /#/ the block a joined block went into; the edges that leave it are renamed at the end
+    # the block a joined block went into; the edges that leave it are renamed at the end
     let into: buf<int> = new_buf(int, f.nb + 1)
     for b in 0..f.nb:
         into[b] = b
     for b in 1..f.nb:
-        if f.bfirst[b] >= 0 && pcn[b] == 1:
+        if f.bfirst[b] >= 0 and pcn[b] == 1:
             let e = pfe[b]
             let a = f.efrom[e]
-            while a >= 0 && into[a] != a:
+            while a >= 0 and into[a] != a:
                 a = into[a]
             let t = -1
             if a >= 0:
                 t = f.blast[a]
-            if a != b && a >= 0 && t >= 0 && f.op[t] == int(Op.Br) && f.aux[t] == e:
-                /#/ the parameters are what the edge passes
+            if a != b and a >= 0 and t >= 0 and f.op[t] == int(Op.Br) and f.aux[t] == e:
+                # the parameters are what the edge passes
                 let p = f.pfirst[b]
                 let k = 0
                 while p >= 0:
@@ -219,7 +219,7 @@ fn merge_blocks(f: &Fun) => bool:
                 f.pfirst[b] = -1
                 f.plast[b] = -1
                 f.npar[b] = 0
-                /#/ the jump goes, the block's instructions follow the rest of `a`
+                # the jump goes, the block's instructions follow the rest of `a`
                 f.eargn[e] = 0
                 f.eto[e] = -1
                 unlink(f, t)
@@ -238,29 +238,29 @@ fn merge_blocks(f: &Fun) => bool:
                 f.bfirst[b] = -1
                 f.blast[b] = -1
                 into[b] = a
-                changed = true
+                changed = True
     if changed:
         for q in 0..f.ne:
             let x = f.efrom[q]
-            while x >= 0 && into[x] != x:
+            while x >= 0 and into[x] != x:
                 x = into[x]
             f.efrom[q] = x
     return changed
 
-/#/ ---- dead code -----------------------------------------------------------
+# ---- dead code -----------------------------------------------------------
 
-/#/ Can nobody tell that `i` was removed, when its value is not used?
-fn removable(f: &Fun, i: int) => bool:
+# Can nobody tell that `i` was removed, when its value is not used?
+def removable(f: &Fun, i: int) -> bool:
     let o = f.op[i]
-    if f.tab.has(o, f_term()) || f.tab.has(o, f_writes()) || f.tab.has(o, f_consumes()):
-        return false
-    if o == int(Op.Param) || o == int(Op.Call) || o == int(Op.CCall) || o == int(Op.CallI) || o == int(Op.Clone) || o == int(Op.VLoop):
-        return false
-    return true
+    if f.tab.has(o, f_term()) or f.tab.has(o, f_writes()) or f.tab.has(o, f_consumes()):
+        return False
+    if o == int(Op.Param) or o == int(Op.Call) or o == int(Op.CCall) or o == int(Op.CallI) or o == int(Op.Clone) or o == int(Op.VLoop):
+        return False
+    return True
 
-/#/ Removes the instructions whose value nobody uses, from the end of each block backwards.
-/#/ The use counts, from the instructions and edges that are there.
-fn recount_uses(f: &Fun) => void:
+# Removes the instructions whose value nobody uses, from the end of each block backwards.
+# The use counts, from the instructions and edges that are there.
+def recount_uses(f: &Fun) -> void:
     for i in 0..f.ni:
         f.uses[i] = 0
     for b in 0..f.nb:
@@ -278,44 +278,44 @@ fn recount_uses(f: &Fun) => void:
                 let x = f.follow(f.pool[f.eargs[e] + k])
                 f.uses[x] = f.uses[x] + 1
 
-fn dead_code(f: &Fun) => bool:
-    let changed = false
+def dead_code(f: &Fun) -> bool:
+    let changed = False
     recount_uses(f)
     for b in 0..f.nb:
         let i = f.blast[b]
         while i >= 0:
             let p = f.pv[i]
-            if f.uses[i] == 0 && f.fwd[i] < 0 && removable(f, i):
+            if f.uses[i] == 0 and f.fwd[i] < 0 and removable(f, i):
                 delete_inst(f, i)
-                changed = true
+                changed = True
             i = p
     return changed
 
-/#/ Removes the parameters of the blocks (not the entry's) that nobody uses, and the
-/#/ arguments the edges pass to them.
-fn dead_params(f: &Fun) => bool:
-    let changed = false
+# Removes the parameters of the blocks (not the entry's) that nobody uses, and the
+# arguments the edges pass to them.
+def dead_params(f: &Fun) -> bool:
+    let changed = False
     for b in 1..f.nb:
         let n = f.npar[b]
         let keep: buf<int> = new_buf(int, n + 1)
-        let any = false
+        let any = False
         let p = f.pfirst[b]
         let k = 0
         while p >= 0:
             keep[k] = 1
-            /#/ nobody uses it, or only the jump around the loop hands it back to itself
+            # nobody uses it, or only the jump around the loop hands it back to itself
             let own = 0
             for e in 0..f.ne:
-                if f.eto[e] == b && k < f.eargn[e]:
+                if f.eto[e] == b and k < f.eargn[e]:
                     let x = f.follow(f.pool[f.eargs[e] + k])
                     if x == p:
                         own = own + 1
-                    elif (f.op[x] == int(Op.Add) || f.op[x] == int(Op.Sub)) && f.uses[x] == 1 && f.follow(f.a[x]) == p && f.follow(f.b[x]) != p && rp_is_int(f.rep[x]):
-                        /#/ or the step `p + c`, which only goes round the loop to p
+                    elif (f.op[x] == int(Op.Add) or f.op[x] == int(Op.Sub)) and f.uses[x] == 1 and f.follow(f.a[x]) == p and f.follow(f.b[x]) != p and rp_is_int(f.rep[x]):
+                        # or the step `p + c`, which only goes round the loop to p
                         own = own + 1
             if f.uses[p] == own:
                 keep[k] = 0
-                any = true
+                any = True
             p = f.nx[p]
             k = k + 1
         if any:
@@ -325,7 +325,7 @@ fn dead_params(f: &Fun) => bool:
                     let start = f.np
                     let out = 0
                     for j in 0..m:
-                        if j < n && keep[j] == 0:
+                        if j < n and keep[j] == 0:
                             let x = f.follow(f.pool[f.eargs[e] + j])
                             f.uses[x] = f.uses[x] - 1
                         else:
@@ -349,7 +349,7 @@ fn dead_params(f: &Fun) => bool:
                     last = q
                     cnt = cnt + 1
                 q = nxt
-            /#/ parameter numbers are their position
+            # parameter numbers are their position
             let r = first
             let pos = 0
             while r >= 0:
@@ -359,11 +359,11 @@ fn dead_params(f: &Fun) => bool:
             f.pfirst[b] = first
             f.plast[b] = last
             f.npar[b] = cnt
-            changed = true
+            changed = True
     return changed
 
-/#/ Puts the just-made `x` (at the end of its block) right before `i`.
-fn link_before(f: &Fun, x: int, i: int) => void:
+# Puts the just-made `x` (at the end of its block) right before `i`.
+def link_before(f: &Fun, x: int, i: int) -> void:
     unlink(f, x)
     let p = f.pv[i]
     f.blk[x] = f.blk[i]

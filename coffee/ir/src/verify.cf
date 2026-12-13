@@ -1,7 +1,7 @@
-/#/ The checker of the IR. It runs after the builder and after every pass in tests, so a
-/#/ mistake in one is found where it was made. It checks the shape (one terminator, last),
-/#/ the edges (target, number and type of arguments), the types the operation needs, and that
-/#/ every use is dominated by its definition.
+# The checker of the IR. It runs after the builder and after every pass in tests, so a
+# mistake in one is found where it was made. It checks the shape (one terminator, last),
+# the edges (target, number and type of arguments), the types the operation needs, and that
+# every use is dominated by its definition.
 use * in print
 
 enum Ve:
@@ -20,7 +20,7 @@ class VDiags:
     blk: buf<int>
     n: int
 
-    fn add(self, code: int, inst: int, blk: int) => void:
+    def add(self, code: int, inst: int, blk: int) -> void:
         if self.n >= len(self.code):
             let cap = (self.n + 1) * 2
             self.code = buf_resize(self.code, cap)
@@ -31,74 +31,74 @@ class VDiags:
         self.blk[self.n] = blk
         self.n = self.n + 1
 
-    fn count(self, code: int) => int:
+    def count(self, code: int) -> int:
         let c = 0
         for i in 0..self.n:
             if self.code[i] == code:
                 c = c + 1
         return c
 
-fn new_vdiags() => VDiags:
+def new_vdiags() -> VDiags:
     return VDiags { code: new_buf(int, 8), inst: new_buf(int, 8), blk: new_buf(int, 8), n: 0 }
 
-/#/ Are the operand and result representations what operation `i` needs?
-fn types_ok(f: &Fun, i: int) => bool:
+# Are the operand and result representations what operation `i` needs?
+def types_ok(f: &Fun, i: int) -> bool:
     let o = f.op[i]
     let r = f.rep[i]
-    if o == int(Op.Add) || o == int(Op.Sub) || o == int(Op.Mul) || o == int(Op.SDiv) || o == int(Op.UDiv) || o == int(Op.SRem) || o == int(Op.URem) || o == int(Op.And) || o == int(Op.Or) || o == int(Op.Xor) || o == int(Op.Shl) || o == int(Op.AShr) || o == int(Op.LShr) || o == int(Op.SMulHi) || o == int(Op.UMulHi):
-        return rp_is_int(r) && f.rep[f.follow(f.a[i])] == r && f.rep[f.follow(f.b[i])] == r
-    if o == int(Op.Neg) || o == int(Op.Not):
-        return rp_is_int(r) && f.rep[f.follow(f.a[i])] == r
-    if o == int(Op.FAdd) || o == int(Op.FSub) || o == int(Op.FMul) || o == int(Op.FDiv) || o == int(Op.FRem):
-        return rp_is_float(r) && f.rep[f.follow(f.a[i])] == r && f.rep[f.follow(f.b[i])] == r
+    if o == int(Op.Add) or o == int(Op.Sub) or o == int(Op.Mul) or o == int(Op.SDiv) or o == int(Op.UDiv) or o == int(Op.SRem) or o == int(Op.URem) or o == int(Op.And) or o == int(Op.Or) or o == int(Op.Xor) or o == int(Op.Shl) or o == int(Op.AShr) or o == int(Op.LShr) or o == int(Op.SMulHi) or o == int(Op.UMulHi):
+        return rp_is_int(r) and f.rep[f.follow(f.a[i])] == r and f.rep[f.follow(f.b[i])] == r
+    if o == int(Op.Neg) or o == int(Op.Not):
+        return rp_is_int(r) and f.rep[f.follow(f.a[i])] == r
+    if o == int(Op.FAdd) or o == int(Op.FSub) or o == int(Op.FMul) or o == int(Op.FDiv) or o == int(Op.FRem):
+        return rp_is_float(r) and f.rep[f.follow(f.a[i])] == r and f.rep[f.follow(f.b[i])] == r
     if o == int(Op.FNeg):
-        return rp_is_float(r) && f.rep[f.follow(f.a[i])] == r
+        return rp_is_float(r) and f.rep[f.follow(f.a[i])] == r
     if o == int(Op.Cmp):
         let x = f.rep[f.follow(f.a[i])]
-        return r == int(Rp.I8) && x == f.rep[f.follow(f.b[i])] && (rp_is_int(x) || x == int(Rp.Ptr))
+        return r == int(Rp.I8) and x == f.rep[f.follow(f.b[i])] and (rp_is_int(x) or x == int(Rp.Ptr))
     if o == int(Op.FCmp):
         let x = f.rep[f.follow(f.a[i])]
-        return r == int(Rp.I8) && rp_is_float(x) && x == f.rep[f.follow(f.b[i])]
+        return r == int(Rp.I8) and rp_is_float(x) and x == f.rep[f.follow(f.b[i])]
     if o == int(Op.Trunc):
         let x = f.rep[f.follow(f.a[i])]
-        return rp_is_int(x) && rp_is_int(r) && rp_bits(x) > rp_bits(r)
-    if o == int(Op.SExt) || o == int(Op.ZExt):
+        return rp_is_int(x) and rp_is_int(r) and rp_bits(x) > rp_bits(r)
+    if o == int(Op.SExt) or o == int(Op.ZExt):
         let x = f.rep[f.follow(f.a[i])]
-        return rp_is_int(x) && rp_is_int(r) && rp_bits(x) < rp_bits(r)
-    /#/ an address is a pointer, or the integer of `peek8` and `poke64` (the memory of the runtime)
+        return rp_is_int(x) and rp_is_int(r) and rp_bits(x) < rp_bits(r)
+    # an address is a pointer, or the integer of `peek8` and `poke64` (the memory of the runtime)
     if o == int(Op.Load):
         let ar = f.rep[f.follow(f.a[i])]
-        return (ar == int(Rp.Ptr) || ar == int(Rp.I64)) && r != int(Rp.Void)
+        return (ar == int(Rp.Ptr) or ar == int(Rp.I64)) and r != int(Rp.Void)
     if o == int(Op.Store):
         let ar = f.rep[f.follow(f.a[i])]
-        return (ar == int(Rp.Ptr) || ar == int(Rp.I64)) && f.rep[f.follow(f.b[i])] != int(Rp.Void)
+        return (ar == int(Rp.Ptr) or ar == int(Rp.I64)) and f.rep[f.follow(f.b[i])] != int(Rp.Void)
     if o == int(Op.Field):
-        return f.rep[f.follow(f.a[i])] == int(Rp.Ptr) && r == int(Rp.Ptr)
+        return f.rep[f.follow(f.a[i])] == int(Rp.Ptr) and r == int(Rp.Ptr)
     if o == int(Op.Index):
-        return f.rep[f.follow(f.a[i])] == int(Rp.Ptr) && rp_is_int(f.rep[f.follow(f.b[i])]) && r == int(Rp.Ptr)
+        return f.rep[f.follow(f.a[i])] == int(Rp.Ptr) and rp_is_int(f.rep[f.follow(f.b[i])]) and r == int(Rp.Ptr)
     if o == int(Op.CondBr):
         return f.rep[f.follow(f.a[i])] == int(Rp.I8)
     if o == int(Op.Switch):
         return rp_is_int(f.rep[f.follow(f.a[i])])
-    if o == int(Op.Extract) || o == int(Op.Insert):
+    if o == int(Op.Extract) or o == int(Op.Insert):
         return f.rep[f.follow(f.a[i])] >= rp_first_agg()
-    return true
+    return True
 
-fn dominates(idom: &buf<int>, a: int, b: int) => bool:
+def dominates(idom: &buf<int>, a: int, b: int) -> bool:
     let x = b
     while x >= 0:
         if x == a:
-            return true
+            return True
         if idom[x] == x:
-            return false
+            return False
         x = idom[x]
-    return false
+    return False
 
-/#/ Checks function `f`; the findings are in the result.
-fn verify(f: &Fun) => VDiags:
+# Checks function `f`; the findings are in the result.
+def verify(f: &Fun) -> VDiags:
     let d = new_vdiags()
     let nb = f.nb
-    /#/ position of each instruction in its block (parameters come before everything)
+    # position of each instruction in its block (parameters come before everything)
     let pos: buf<int> = new_buf(int, f.ni + 1)
     for b in 0..nb:
         let k = 0
@@ -106,12 +106,12 @@ fn verify(f: &Fun) => VDiags:
         while i >= 0:
             pos[i] = k
             k = k + 1
-            if f.tab.has(f.op[i], f_term()) && f.nx[i] >= 0:
+            if f.tab.has(f.op[i], f_term()) and f.nx[i] >= 0:
                 d.add(int(Ve.MidTerminator), i, b)
-            if !types_ok(f, i):
+            if not types_ok(f, i):
                 d.add(int(Ve.OpType), i, b)
             i = f.nx[i]
-        if !f.terminated(b):
+        if not f.terminated(b):
             d.add(int(Ve.NoTerminator), -1, b)
         else:
             let t = f.blast[b]
@@ -119,12 +119,12 @@ fn verify(f: &Fun) => VDiags:
                 if f.ret == int(Rp.Void):
                     if f.a[t] >= 0:
                         d.add(int(Ve.RetType), t, b)
-                elif f.a[t] < 0 || f.rep[f.follow(f.a[t])] != f.ret:
+                elif f.a[t] < 0 or f.rep[f.follow(f.a[t])] != f.ret:
                     d.add(int(Ve.RetType), t, b)
             for s in 0..f.nsucc(b):
                 let e = f.succ_edge(b, s)
                 let to = f.eto[e]
-                if to < 0 || to >= nb:
+                if to < 0 or to >= nb:
                     d.add(int(Ve.EdgeTarget), t, b)
                 elif f.eargn[e] != f.npar[to]:
                     d.add(int(Ve.EdgeArity), t, b)
@@ -134,7 +134,7 @@ fn verify(f: &Fun) => VDiags:
                             d.add(int(Ve.EdgeType), t, b)
     if nb == 0:
         return d
-    /#/ blocks reachable from the entry, in reverse post-order
+    # blocks reachable from the entry, in reverse post-order
     let visited: buf<int> = new_buf(int, nb)
     let ci: buf<int> = new_buf(int, nb)
     let stack: buf<int> = new_buf(int, nb)
@@ -145,10 +145,10 @@ fn verify(f: &Fun) => VDiags:
     visited[0] = 1
     while sp > 0:
         let b = stack[sp - 1]
-        if f.terminated(b) && ci[b] < f.nsucc(b):
+        if f.terminated(b) and ci[b] < f.nsucc(b):
             let t = f.eto[f.succ_edge(b, ci[b])]
             ci[b] = ci[b] + 1
-            if t >= 0 && t < nb && visited[t] == 0:
+            if t >= 0 and t < nb and visited[t] == 0:
                 visited[t] = 1
                 stack[sp] = t
                 sp = sp + 1
@@ -161,14 +161,14 @@ fn verify(f: &Fun) => VDiags:
     for k in 0..np:
         rpo[k] = post[np - 1 - k]
         num[rpo[k]] = k
-    /#/ the predecessors of each block among the reachable ones, in reverse post-order
+    # the predecessors of each block among the reachable ones, in reverse post-order
     let pstart: buf<int> = new_buf(int, nb + 1)
     for k in 0..np:
         let pb = rpo[k]
         if f.terminated(pb):
             for s in 0..f.nsucc(pb):
                 let t = f.eto[f.succ_edge(pb, s)]
-                if t >= 0 && t < nb:
+                if t >= 0 and t < nb:
                     pstart[t + 1] = pstart[t + 1] + 1
     for b in 0..nb:
         pstart[b + 1] = pstart[b + 1] + pstart[b]
@@ -179,17 +179,17 @@ fn verify(f: &Fun) => VDiags:
         if f.terminated(pb):
             for s in 0..f.nsucc(pb):
                 let t = f.eto[f.succ_edge(pb, s)]
-                if t >= 0 && t < nb:
+                if t >= 0 and t < nb:
                     plist[pstart[t] + pfill[t]] = pb
                     pfill[t] = pfill[t] + 1
-    /#/ immediate dominators (Cooper, Harvey, Kennedy)
+    # immediate dominators (Cooper, Harvey, Kennedy)
     let idom: buf<int> = new_buf(int, nb)
     for b in 0..nb:
         idom[b] = -1
     idom[0] = 0
-    let changed = true
+    let changed = True
     while changed:
-        changed = false
+        changed = False
         for k in 1..np:
             let b = rpo[k]
             let nd = -1
@@ -209,8 +209,8 @@ fn verify(f: &Fun) => VDiags:
                         nd = x
             if nd != idom[b]:
                 idom[b] = nd
-                changed = true
-    /#/ every use must be dominated by its definition
+                changed = True
+    # every use must be dominated by its definition
     for k in 0..np:
         let b = rpo[k]
         let i = f.bfirst[b]
@@ -226,18 +226,18 @@ fn verify(f: &Fun) => VDiags:
             i = f.nx[i]
     return d
 
-fn check_use(f: &Fun, d: &VDiags, idom: &buf<int>, pos: &buf<int>, v: int, user: int, ub: int) => void:
+def check_use(f: &Fun, d: &VDiags, idom: &buf<int>, pos: &buf<int>, v: int, user: int, ub: int) -> void:
     if v < 0:
         return
-    let def = f.follow(v)
-    let db = f.blk[def]
+    let definition = f.follow(v)
+    let db = f.blk[definition]
     if db < 0:
         return
     if db == ub:
-        if f.op[def] == int(Op.Param):
+        if f.op[definition] == int(Op.Param):
             return
-        if pos[def] >= pos[user]:
+        if pos[definition] >= pos[user]:
             d.add(int(Ve.NotDominated), user, ub)
         return
-    if !dominates(idom, db, ub):
+    if not dominates(idom, db, ub):
         d.add(int(Ve.NotDominated), user, ub)

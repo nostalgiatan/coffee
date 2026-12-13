@@ -1,11 +1,11 @@
-/#/ Coffee lexer, written in Coffee.
-/#/
-/#/ `lex` turns source text into a `Tokens` table. Lexemes are never copied:
-/#/ a token is a kind plus the byte range [start, end) of the source it came
-/#/ from, and a 1-based line/column. Layout follows Python: NEWLINE, INDENT and
-/#/ DEDENT tokens are synthesised from indentation, and newlines inside
-/#/ brackets or after a trailing binary operator do not end a statement.
-/#/ Malformed input never aborts; it becomes an `Error` token.
+# Coffee lexer, written in Coffee.
+#
+# `lex` turns source text into a `Tokens` table. Lexemes are never copied:
+# a token is a kind plus the byte range [start, end) of the source it came
+# from, and a 1-based line/column. Layout follows Python: NEWLINE, INDENT and
+# DEDENT tokens are synthesised from indentation, and newlines inside
+# brackets or after a trailing binary operator do not end a statement.
+# Malformed input never aborts; it becomes an `Error` token.
 use * in token
 
 class Tokens:
@@ -16,7 +16,7 @@ class Tokens:
     col: buf<int>
     count: int
 
-    fn push(self, kind: int, start: int, end: int, line: int, col: int) => void:
+    def push(self, kind: int, start: int, end: int, line: int, col: int) -> void:
         let at = self.count
         if at >= len(self.kind):
             let cap = (at + 1) * 2
@@ -32,56 +32,56 @@ class Tokens:
         self.col[at] = col
         self.count = at + 1
 
-    fn last_kind(self) => int:
+    def last_kind(self) -> int:
         if self.count == 0:
             return -1
         return self.kind[self.count - 1]
 
-    fn kind_at(self, i: int) => int:
-        if i < 0 || i >= self.count:
+    def kind_at(self, i: int) -> int:
+        if i < 0 or i >= self.count:
             return -1
         return self.kind[i]
 
-fn new_tokens() => Tokens:
+def new_tokens() -> Tokens:
     return Tokens { kind: new_buf(int, 64), start: new_buf(int, 64), end: new_buf(int, 64), line: new_buf(int, 64), col: new_buf(int, 64), count: 0 }
 
-/#/ ---- character classes -------------------------------------------------
+# ---- character classes -------------------------------------------------
 
-fn byte(src: &str, i: int) => int:
-    if i < 0 || i >= len(src):
+def byte(src: &str, i: int) -> int:
+    if i < 0 or i >= len(src):
         return 0
     return int(src[i])
 
-/#/ The length of the source being lexed. Indexing a `str` costs a walk to its NUL (the bounds
-/#/ check), so `lex_into` copies the source into a `buf<int>` of bytes and the scanners read that.
+# The length of the source being lexed. Indexing a `str` costs a walk to its NUL (the bounds
+# check), so `lex_into` copies the source into a `buf<int>` of bytes and the scanners read that.
 let lexed_len = 0
 
-/#/ Byte `i` of the source being lexed; 0 outside it.
-fn sbyte(src: &buf<int>, i: int) => int:
-    if i < 0 || i >= lexed_len:
+# Byte `i` of the source being lexed; 0 outside it.
+def sbyte(src: &buf<int>, i: int) -> int:
+    if i < 0 or i >= lexed_len:
         return 0
     return src[i]
 
-fn is_digit(c: int) => bool:
-    return c >= '0' && c <= '9'
+def is_digit(c: int) -> bool:
+    return c >= '0' and c <= '9'
 
-fn is_hex(c: int) => bool:
-    return is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+def is_hex(c: int) -> bool:
+    return is_digit(c) or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F')
 
-fn is_alpha(c: int) => bool:
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+def is_alpha(c: int) -> bool:
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_'
 
-fn is_ident(c: int) => bool:
-    return is_alpha(c) || is_digit(c)
+def is_ident(c: int) -> bool:
+    return is_alpha(c) or is_digit(c)
 
-/#/ ---- keywords ----------------------------------------------------------
+# ---- keywords ----------------------------------------------------------
 
-/#/ The keywords, separated by spaces, in the order of the `Kw` token kinds from `KwFn` on.
-fn keyword_table() => str:
-    return "fn c class type packed enum of if elif else while for in match let mv clone copy rm clean raise return break continue use as true false int float bool string str void"
+# The keywords, separated by spaces, in the order of the `Kw` token kinds from `KwDef` on.
+def keyword_table() -> str:
+    return "def c class type packed enum of if elif else while for in match let mv clone copy del clean raise return break continue use as True False int float bool string str void and or not"
 
-/#/ The keyword text with, after it, their number and the (start, length) of each.
-fn keyword_index(text: &buf<int>, tn: int) => buf<int>:
+# The keyword text with, after it, their number and the (start, length) of each.
+def keyword_index(text: &buf<int>, tn: int) -> buf<int>:
     let nk = 0
     for p in 0..tn:
         if text[p] == ' ':
@@ -95,7 +95,7 @@ fn keyword_index(text: &buf<int>, tn: int) => buf<int>:
     let p = 0
     while p < tn:
         let q = p
-        while q < tn && text[q] != ' ':
+        while q < tn and text[q] != ' ':
             q = q + 1
         out[tn + 1 + 2 * idx] = p
         out[tn + 2 + 2 * idx] = q - p
@@ -103,42 +103,49 @@ fn keyword_index(text: &buf<int>, tn: int) => buf<int>:
         p = q + 1
     return out
 
-fn keyword_scan(src: &buf<int>, s: int, e: int, table: &buf<int>, tn: int) => int:
+def keyword_scan(src: &buf<int>, s: int, e: int, table: &buf<int>, tn: int) -> int:
     let n = e - s
-    /#/ the longest keyword is `continue`; no keyword starts with any other letter than these
+    # the longest keyword is `continue`; no keyword starts with any other letter than these
     if n > 8:
         return -1
     let c0 = sbyte(src, s)
-    if c0 < 'a' || c0 > 'w' || c0 == 'd' || c0 == 'g' || c0 == 'h' || c0 == 'j' || c0 == 'k' || c0 == 'n' || c0 == 'q':
+    if (c0 < 'a' and c0 != 'T' and c0 != 'F') or c0 > 'w':
         return -1
-    /#/ `table` holds the text, then the number of keywords and a (start, length) pair for each
+    # `table` holds the text, then the number of keywords and a (start, length) pair for each
     let nk = table[tn]
     let idx = 0
     while idx < nk:
         let p = table[tn + 1 + 2 * idx]
-        if table[tn + 2 + 2 * idx] == n && table[p] == c0:
-            let same = true
+        if table[tn + 2 + 2 * idx] == n and table[p] == c0:
+            let same = True
             for k in 1..n:
                 if sbyte(src, s + k) != table[p + k]:
-                    same = false
+                    same = False
                     break
             if same:
                 return idx
         idx = idx + 1
     return -1
 
-/#/ Token kind of the word at [s, e): a keyword kind or Ident.
-fn word_kind(src: &buf<int>, s: int, e: int, table: &buf<int>, tn: int) => int:
+# Token kind of the word at [s, e): a keyword kind or Ident.
+def word_kind(src: &buf<int>, s: int, e: int, table: &buf<int>, tn: int) -> int:
     let idx = keyword_scan(src, s, e, table, tn)
     if idx < 0:
         return int(Tk.Ident)
-    return int(Tk.KwFn) + idx
+    let kind = int(Tk.KwDef) + idx
+    if kind <= int(Tk.KwVoid):
+        return kind
+    if kind == int(Tk.KwVoid) + 1:
+        return int(Tk.And)
+    if kind == int(Tk.KwVoid) + 2:
+        return int(Tk.Or)
+    return int(Tk.Not)
 
-/#/ ---- operators ---------------------------------------------------------
+# ---- operators ---------------------------------------------------------
 
-/#/ Kind of the two-byte operator (a, b), or -1.
-fn op2_kind(a: int, b: int) => int:
-    if a == '/' && b == '/':
+# Kind of the two-byte operator (a, b), or -1.
+def op2_kind(a: int, b: int) -> int:
+    if a == '/' and b == '/':
         return int(Tk.SlashSlash)
     if b == '=':
         if a == '+':
@@ -151,32 +158,30 @@ fn op2_kind(a: int, b: int) => int:
             return int(Tk.SlashEq)
         if a == '%':
             return int(Tk.PercentEq)
-    if a == '<' && b == '<':
+    if a == '<' and b == '<':
         return int(Tk.Shl)
-    if a == '>' && b == '>':
+    if a == '>' and b == '>':
         return int(Tk.Shr)
-    if a == '&' && b == '&':
-        return int(Tk.AmpAmp)
-    if a == '|' && b == '|':
-        return int(Tk.PipePipe)
-    if a == '=' && b == '=':
+    if (a == '&' and b == '&') or (a == '|' and b == '|'):
+        return int(Tk.Error)
+    if a == '=' and b == '=':
         return int(Tk.EqEq)
-    if a == '!' && b == '=':
+    if a == '!' and b == '=':
         return int(Tk.NotEq)
-    if a == '<' && b == '=':
+    if a == '<' and b == '=':
         return int(Tk.Le)
-    if a == '>' && b == '=':
+    if a == '>' and b == '=':
         return int(Tk.Ge)
-    if a == '=' && b == '>':
+    if a == '-' and b == '>':
         return int(Tk.Arrow)
-    if a == ':' && b == ':':
+    if a == ':' and b == ':':
         return int(Tk.ColonColon)
-    if a == '.' && b == '.':
+    if a == '.' and b == '.':
         return int(Tk.DotDot)
     return -1
 
-/#/ Kind of the one-byte operator or delimiter c, or -1.
-fn op1_kind(c: int) => int:
+# Kind of the one-byte operator or delimiter c, or -1.
+def op1_kind(c: int) -> int:
     if c == '+':
         return int(Tk.Plus)
     if c == '-':
@@ -197,8 +202,8 @@ fn op1_kind(c: int) => int:
         return int(Tk.Lt)
     if c == '>':
         return int(Tk.Gt)
-    if c == '!':
-        return int(Tk.Bang)
+    if c == '@':
+        return int(Tk.At)
     if c == '~':
         return int(Tk.Tilde)
     if c == '=':
@@ -225,94 +230,94 @@ fn op1_kind(c: int) => int:
         return int(Tk.RBrace)
     return -1
 
-/#/ A statement continues on the next line after these (Plus..Ge and `=`).
-fn continues_line(kind: int) => bool:
-    return (kind >= int(Tk.Plus) && kind <= int(Tk.Ge)) || kind == int(Tk.Assign) || (kind >= int(Tk.PlusEq) && kind <= int(Tk.SlashSlashEq))
+# A statement continues on the next line after these (Plus..Ge and `=`).
+def continues_line(kind: int) -> bool:
+    return (kind >= int(Tk.Plus) and kind <= int(Tk.Ge)) or kind == int(Tk.Assign) or (kind >= int(Tk.PlusEq) and kind <= int(Tk.SlashSlashEq))
 
-/#/ True when the stream ends in the type suffix `int(4)+` / `float(8)-`,
-/#/ whose trailing sign is part of the type and does not continue the line.
-fn ends_in_size_suffix(t: &Tokens) => bool:
+# True when the stream ends in the type suffix `int(4)+` / `float(8)-`,
+# whose trailing sign is part of the type and does not continue the line.
+def ends_in_size_suffix(t: &Tokens) -> bool:
     let n = t.count
     if n < 5:
-        return false
+        return False
     let k = t.kind[n - 1]
-    if k != int(Tk.Plus) && k != int(Tk.Minus):
-        return false
-    if t.kind[n - 2] != int(Tk.RParen) || t.kind[n - 3] != int(Tk.Int) || t.kind[n - 4] != int(Tk.LParen):
-        return false
-    return t.kind[n - 5] == int(Tk.KwInt) || t.kind[n - 5] == int(Tk.KwFloat)
+    if k != int(Tk.Plus) and k != int(Tk.Minus):
+        return False
+    if t.kind[n - 2] != int(Tk.RParen) or t.kind[n - 3] != int(Tk.Int) or t.kind[n - 4] != int(Tk.LParen):
+        return False
+    return t.kind[n - 5] == int(Tk.KwInt) or t.kind[n - 5] == int(Tk.KwFloat)
 
-/#/ True when the stream ends in `>` or `>>` that closes a `<` earlier on the same
-/#/ line (`buf<int>`), which is a type, not a trailing comparison.
-fn ends_in_type_args(t: &Tokens) => bool:
+# True when the stream ends in `>` or `>>` that closes a `<` earlier on the same
+# line (`buf<int>`), which is a type, not a trailing comparison.
+def ends_in_type_args(t: &Tokens) -> bool:
     let n = t.count
     if n < 2:
-        return false
+        return False
     let k = t.kind[n - 1]
-    if k != int(Tk.Gt) && k != int(Tk.Shr):
-        return false
+    if k != int(Tk.Gt) and k != int(Tk.Shr):
+        return False
     let i = n - 2
     while i >= 0:
         let q = t.kind[i]
-        if q == int(Tk.Newline) || q == int(Tk.Indent) || q == int(Tk.Dedent):
-            return false
+        if q == int(Tk.Newline) or q == int(Tk.Indent) or q == int(Tk.Dedent):
+            return False
         if q == int(Tk.Lt):
-            return true
+            return True
         i = i - 1
-    return false
+    return False
 
-/#/ ---- literals ----------------------------------------------------------
+# ---- literals ----------------------------------------------------------
 
-/#/ End (exclusive) of the digits/underscores run starting at i that satisfy
-/#/ the radix: 2, 8, 10 or 16.
-fn scan_digits(src: &buf<int>, i: int, radix: int) => int:
+# End (exclusive) of the digits/underscores run starting at i that satisfy
+# the radix: 2, 8, 10 or 16.
+def scan_digits(src: &buf<int>, i: int, radix: int) -> int:
     let j = i
-    while true:
+    while True:
         let c = sbyte(src, j)
         let ok = c == '_'
         if radix == 16:
-            ok = ok || is_hex(c)
+            ok = ok or is_hex(c)
         elif radix == 2:
-            ok = ok || c == '0' || c == '1'
+            ok = ok or c == '0' or c == '1'
         elif radix == 8:
-            ok = ok || (c >= '0' && c <= '7')
+            ok = ok or (c >= '0' and c <= '7')
         else:
-            ok = ok || is_digit(c)
-        if !ok:
+            ok = ok or is_digit(c)
+        if not ok:
             break
         j = j + 1
     return j
 
-fn skip_ident(src: &buf<int>, i: int) => int:
+def skip_ident(src: &buf<int>, i: int) -> int:
     let j = i
     while is_ident(sbyte(src, j)):
         j = j + 1
     return j
 
-/#/ Scans a number starting at i. Returns the end, negated when malformed.
-/#/ Whether it is a float is a separate question: `number_is_float`.
-fn scan_number(src: &buf<int>, i: int) => int:
+# Scans a number starting at i. Returns the end, negated when malformed.
+# Whether it is a float is a separate question: `number_is_float`.
+def scan_number(src: &buf<int>, i: int) -> int:
     let c0 = sbyte(src, i)
     let c1 = sbyte(src, i + 1)
     let j = i
-    if c0 == '0' && (c1 == 'x' || c1 == 'X' || c1 == 'b' || c1 == 'B' || c1 == 'o' || c1 == 'O'):
+    if c0 == '0' and (c1 == 'x' or c1 == 'X' or c1 == 'b' or c1 == 'B' or c1 == 'o' or c1 == 'O'):
         let radix = 16
-        if c1 == 'b' || c1 == 'B':
+        if c1 == 'b' or c1 == 'B':
             radix = 2
-        elif c1 == 'o' || c1 == 'O':
+        elif c1 == 'o' or c1 == 'O':
             radix = 8
         j = scan_digits(src, i + 2, radix)
-        if j == i + 2 || is_ident(sbyte(src, j)):
+        if j == i + 2 or is_ident(sbyte(src, j)):
             return 0 - (skip_ident(src, j) + 1)
         return j
     j = scan_digits(src, i, 10)
-    if sbyte(src, j) == '.' && is_digit(sbyte(src, j + 1)):
+    if sbyte(src, j) == '.' and is_digit(sbyte(src, j + 1)):
         j = scan_digits(src, j + 1, 10)
     let e = sbyte(src, j)
-    if e == 'e' || e == 'E':
+    if e == 'e' or e == 'E':
         let k = j + 1
         let sg = sbyte(src, k)
-        if sg == '+' || sg == '-':
+        if sg == '+' or sg == '-':
             k = k + 1
         if is_digit(sbyte(src, k)):
             j = scan_digits(src, k, 10)
@@ -320,32 +325,32 @@ fn scan_number(src: &buf<int>, i: int) => int:
         return 0 - (skip_ident(src, j) + 1)
     return j
 
-fn number_is_float(src: &buf<int>, s: int, e: int) => bool:
+def number_is_float(src: &buf<int>, s: int, e: int) -> bool:
     if sbyte(src, s) == '0':
         let c1 = sbyte(src, s + 1)
-        if c1 == 'x' || c1 == 'X' || c1 == 'b' || c1 == 'B' || c1 == 'o' || c1 == 'O':
-            return false
+        if c1 == 'x' or c1 == 'X' or c1 == 'b' or c1 == 'B' or c1 == 'o' or c1 == 'O':
+            return False
     for k in s..e:
         let c = sbyte(src, k)
-        if c == '.' || c == 'e' || c == 'E':
-            return true
-    return false
+        if c == '.' or c == 'e' or c == 'E':
+            return True
+    return False
 
-/#/ Validates the escape whose backslash is at i; returns its length or 0.
-fn escape_len(src: &buf<int>, i: int) => int:
+# Validates the escape whose backslash is at i; returns its length or 0.
+def escape_len(src: &buf<int>, i: int) -> int:
     let c = sbyte(src, i + 1)
-    if c == 'n' || c == 't' || c == 'r' || c == '\\' || c == '"' || c == '\'' || c == '0':
+    if c == 'n' or c == 't' or c == 'r' or c == '\\' or c == '"' or c == '\'' or c == '0':
         return 2
-    if c == 'x' && is_hex(sbyte(src, i + 2)) && is_hex(sbyte(src, i + 3)):
+    if c == 'x' and is_hex(sbyte(src, i + 2)) and is_hex(sbyte(src, i + 3)):
         return 4
     return 0
 
-/#/ Scans a string whose opening quote is at i. Returns the end past the
-/#/ closing quote, negated when the string is unterminated or has a bad escape.
-fn scan_string(src: &buf<int>, i: int) => int:
+# Scans a string whose opening quote is at i. Returns the end past the
+# closing quote, negated when the string is unterminated or has a bad escape.
+def scan_string(src: &buf<int>, i: int) -> int:
     let n = lexed_len
     let j = i + 1
-    let bad = false
+    let bad = False
     while j < n:
         let c = sbyte(src, j)
         if c == '"':
@@ -357,7 +362,7 @@ fn scan_string(src: &buf<int>, i: int) => int:
         if c == '\\':
             let l = escape_len(src, j)
             if l == 0:
-                bad = true
+                bad = True
                 j = j + 1
             else:
                 j = j + l
@@ -365,20 +370,20 @@ fn scan_string(src: &buf<int>, i: int) => int:
             j = j + 1
     return 0 - n
 
-/#/ Can `b` begin the expression of an f-string `{...}`?
-fn fpart_starts(b: int) => bool:
-    return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || (b >= '0' && b <= '9') || b == '(' || b == '-' || b == '!' || b == '[' || b == '"'
+# Can `b` begin the expression of an f-string `{...}`?
+def fpart_starts(b: int) -> bool:
+    return (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or b == '_' or (b >= '0' and b <= '9') or b == '(' or b == '-' or b == '!' or b == '[' or b == '"'
 
-/#/ Scans an f-string whose opening quote is at i: like `scan_string`, but a string inside `{...}`
-/#/ is part of the expression, and `{{` is a brace of the text.
-fn scan_fstring(src: &buf<int>, i: int) => int:
+# Scans an f-string whose opening quote is at i: like `scan_string`, but a string inside `{...}`
+# is part of the expression, and `{{` is a brace of the text.
+def scan_fstring(src: &buf<int>, i: int) -> int:
     let n = lexed_len
     let j = i + 1
-    let bad = false
+    let bad = False
     let depth = 0
     while j < n:
         let c = sbyte(src, j)
-        if c == '"' && depth == 0:
+        if c == '"' and depth == 0:
             if bad:
                 return 0 - (j + 1)
             return j + 1
@@ -393,15 +398,15 @@ fn scan_fstring(src: &buf<int>, i: int) => int:
         if c == '\\':
             let l = escape_len(src, j)
             if l == 0:
-                bad = true
+                bad = True
                 j = j + 1
             else:
                 j = j + l
         elif c == '{':
-            if depth == 0 && sbyte(src, j + 1) == '{':
+            if depth == 0 and sbyte(src, j + 1) == '{':
                 j = j + 2
             else:
-                if depth > 0 || fpart_starts(sbyte(src, j + 1)):
+                if depth > 0 or fpart_starts(sbyte(src, j + 1)):
                     depth = depth + 1
                 j = j + 1
         elif c == '}':
@@ -412,86 +417,86 @@ fn scan_fstring(src: &buf<int>, i: int) => int:
             j = j + 1
     return 0 - n
 
-/#/ Scans a char literal whose opening quote is at i; negated when malformed.
-fn scan_char(src: &buf<int>, i: int) => int:
+# Scans a char literal whose opening quote is at i; negated when malformed.
+def scan_char(src: &buf<int>, i: int) -> int:
     let c = sbyte(src, i + 1)
     if c == '\\':
         let l = escape_len(src, i + 1)
-        if l != 0 && sbyte(src, i + 1 + l) == '\'':
+        if l != 0 and sbyte(src, i + 1 + l) == '\'':
             return i + l + 2
-    elif c != 0 && c != '\'' && c != '\n' && sbyte(src, i + 2) == '\'':
+    elif c != 0 and c != '\'' and c != '\n' and sbyte(src, i + 2) == '\'':
         return i + 3
     let j = i + 1
-    while j < lexed_len && sbyte(src, j) != '\'' && sbyte(src, j) != '\n':
+    while j < lexed_len and sbyte(src, j) != '\'' and sbyte(src, j) != '\n':
         j = j + 1
     if sbyte(src, j) == '\'':
         j = j + 1
     return 0 - j
 
-/#/ ---- comments ----------------------------------------------------------
+# ---- comments ----------------------------------------------------------
 
-/#/ End of the `/#/ ...` line comment at i (the newline is not consumed).
-fn skip_line_comment(src: &buf<int>, i: int) => int:
+# End of the `# ...` line comment at i (the newline is not consumed).
+def skip_line_comment(src: &buf<int>, i: int) -> int:
     let j = i
-    while j < lexed_len && sbyte(src, j) != '\n':
+    while j < lexed_len and sbyte(src, j) != '\n':
         j = j + 1
     return j
 
-/#/ End of the `/#* ... *#/` comment at i; negated when it never closes.
-fn skip_block_comment(src: &buf<int>, i: int) => int:
+# End of the `/* ... */` comment at i; negated when it never closes.
+def skip_block_comment(src: &buf<int>, i: int) -> int:
     let n = lexed_len
-    let j = i + 3
+    let j = i + 2
     while j < n:
-        if sbyte(src, j) == '*' && sbyte(src, j + 1) == '#' && sbyte(src, j + 2) == '/':
-            return j + 3
+        if sbyte(src, j) == '*' and sbyte(src, j + 1) == '/':
+            return j + 2
         j = j + 1
     return 0 - n
 
-fn starts_line_comment(src: &buf<int>, i: int) => bool:
-    return sbyte(src, i) == '/' && sbyte(src, i + 1) == '#' && sbyte(src, i + 2) == '/'
+def starts_line_comment(src: &buf<int>, i: int) -> bool:
+    return sbyte(src, i) == '#'
 
-fn starts_block_comment(src: &buf<int>, i: int) => bool:
-    return sbyte(src, i) == '/' && sbyte(src, i + 1) == '#' && sbyte(src, i + 2) == '*'
+def starts_block_comment(src: &buf<int>, i: int) -> bool:
+    return sbyte(src, i) == '/' and sbyte(src, i + 1) == '*'
 
-fn count_newlines(src: &buf<int>, a: int, b: int) => int:
+def count_newlines(src: &buf<int>, a: int, b: int) -> int:
     let k = 0
     for i in a..b:
         if sbyte(src, i) == '\n':
             k = k + 1
     return k
 
-/#/ Offset just past the last newline in [a, b), or -1 if there is none.
-fn after_last_newline(src: &buf<int>, a: int, b: int) => int:
+# Offset just past the last newline in [a, b), or -1 if there is none.
+def after_last_newline(src: &buf<int>, a: int, b: int) -> int:
     let r = -1
     for i in a..b:
         if sbyte(src, i) == '\n':
             r = i + 1
     return r
 
-/#/ ---- the lexer ---------------------------------------------------------
+# ---- the lexer ---------------------------------------------------------
 
-/#/ The bytes of `s` as a buffer (one extra zero slot at the end).
-fn bytes_of_str(s: &str) => buf<int>:
+# The bytes of `s` as a buffer (one extra zero slot at the end).
+def bytes_of_str(s: &str) -> buf<int>:
     let size = len(s)
     let b: buf<int> = new_buf(int, size + 1)
     for q in 0..size:
         b[q] = int(s[q])
     return b
 
-fn lex(src: &str) => Tokens:
+def lex(src: &str) -> Tokens:
     let b = bytes_of_str(src)
     return lex_bytes(&b, len(src))
 
-/#/ The tokens of the `size` bytes in `src`.
-fn lex_bytes(src: &buf<int>, size: int) => Tokens:
+# The tokens of the `size` bytes in `src`.
+def lex_bytes(src: &buf<int>, size: int) -> Tokens:
     let t = new_tokens()
-    lex_into(src, size, 0, size, &t, true, 1, 0)
+    lex_into(src, size, 0, size, &t, True, 1, 0)
     return t
 
-/#/ Appends the tokens of `src[from, n)` to `t`, ending with an Eof. `at_bol` says the range
-/#/ starts a line (indentation counts); `line` and `line_start` place it in the file. An
-/#/ f-string's `{expression}` is lexed this way, after the main stream.
-fn lex_into(src: &buf<int>, size: int, from: int, n: int, t: &Tokens, at_bol0: bool, line0: int, line_start0: int) => void:
+# Appends the tokens of `src[from, n)` to `t`, ending with an Eof. `at_bol` says the range
+# starts a line (indentation counts); `line` and `line_start` place it in the file. An
+# f-string's `{expression}` is lexed this way, after the main stream.
+def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &Tokens, at_bol0: bool, line0: int, line_start0: int) -> void:
     lexed_len = size
     let kt = keyword_table()
     let kn = len(kt)
@@ -506,20 +511,31 @@ fn lex_into(src: &buf<int>, size: int, from: int, n: int, t: &Tokens, at_bol0: b
     let i = from
     while i < n:
         if at_bol:
-            /#/ Measure indentation; blank and comment-only lines are ignored.
+            # Measure indentation; blank and comment-only lines are ignored.
             let ind = 0
             let j = i
-            while sbyte(src, j) == ' ' || sbyte(src, j) == '\t':
+            while sbyte(src, j) == ' ' or sbyte(src, j) == '\t':
                 if sbyte(src, j) == '\t':
                     t.push(int(Tk.Error), j, j + 1, line, j - line_start + 1)
                     ind = ind + 4
                 else:
                     ind = ind + 1
                 j = j + 1
+            while starts_block_comment(src, j):
+                let end = skip_block_comment(src, j)
+                if end < 0:
+                    break
+                let nl = after_last_newline(src, j, end)
+                if nl >= 0:
+                    line = line + count_newlines(src, j, end)
+                    line_start = nl
+                j = end
+                while sbyte(src, j) == ' ' or sbyte(src, j) == '\t':
+                    j = j + 1
             let c = sbyte(src, j)
             if j >= n:
                 i = j
-            elif c == '\n' || c == '\r':
+            elif c == '\n' or c == '\r':
                 if c == '\r':
                     j = j + 1
                 i = j
@@ -531,7 +547,7 @@ fn lex_into(src: &buf<int>, size: int, from: int, n: int, t: &Tokens, at_bol0: b
                 i = skip_line_comment(src, j)
             else:
                 i = j
-                at_bol = false
+                at_bol = False
                 let top = stack[sp - 1]
                 if ind > top:
                     if sp >= len(stack):
@@ -541,7 +557,7 @@ fn lex_into(src: &buf<int>, size: int, from: int, n: int, t: &Tokens, at_bol0: b
                         sp = sp + 1
                         t.push(int(Tk.Indent), j, j, line, j - line_start + 1)
                 elif ind < top:
-                    while sp > 1 && ind < stack[sp - 1]:
+                    while sp > 1 and ind < stack[sp - 1]:
                         sp = sp - 1
                         t.push(int(Tk.Dedent), j, j, line, j - line_start + 1)
                     if ind != stack[sp - 1]:
@@ -549,18 +565,18 @@ fn lex_into(src: &buf<int>, size: int, from: int, n: int, t: &Tokens, at_bol0: b
         else:
             let c = sbyte(src, i)
             let col = i - line_start + 1
-            if c == ' ' || c == '\t' || c == '\r':
+            if c == ' ' or c == '\t' or c == '\r':
                 i = i + 1
             elif c == '\n':
                 let last = t.last_kind()
-                let ends = last != int(Tk.Newline) && last != int(Tk.Indent) && last != int(Tk.Dedent) && last >= 0
-                let cont = continues_line(last) && !ends_in_size_suffix(t) && !ends_in_type_args(t)
-                if depth == 0 && ends && !cont:
+                let ends = last != int(Tk.Newline) and last != int(Tk.Indent) and last != int(Tk.Dedent) and last >= 0
+                let cont = continues_line(last) and not ends_in_size_suffix(t) and not ends_in_type_args(t)
+                if depth == 0 and ends and not cont:
                     t.push(int(Tk.Newline), i, i + 1, line, col)
                 i = i + 1
                 line = line + 1
                 line_start = i
-                at_bol = depth == 0 && !cont
+                at_bol = depth == 0 and not cont
             elif starts_line_comment(src, i):
                 i = skip_line_comment(src, i)
             elif starts_block_comment(src, i):
@@ -583,7 +599,7 @@ fn lex_into(src: &buf<int>, size: int, from: int, n: int, t: &Tokens, at_bol0: b
                 else:
                     t.push(int(Tk.Int), i, e, line, col)
                 i = e
-            elif c == 'f' && sbyte(src, i + 1) == '"':
+            elif c == 'f' and sbyte(src, i + 1) == '"':
                 let e = scan_fstring(src, i + 1)
                 if e < 0:
                     e = 0 - e
@@ -613,18 +629,9 @@ fn lex_into(src: &buf<int>, size: int, from: int, n: int, t: &Tokens, at_bol0: b
                 else:
                     t.push(int(Tk.Char), i, e, line, col)
                 i = e
-            elif c == '#':
-                let e = i + 1
-                while is_ident(sbyte(src, e)):
-                    e = e + 1
-                if e == i + 1:
-                    t.push(int(Tk.Error), i, e, line, col)
-                else:
-                    t.push(int(Tk.Listener), i, e, line, col)
-                i = e
             else:
                 let k2 = op2_kind(c, sbyte(src, i + 1))
-                if k2 == int(Tk.SlashSlash) && sbyte(src, i + 2) == '=':
+                if k2 == int(Tk.SlashSlash) and sbyte(src, i + 2) == '=':
                     t.push(int(Tk.SlashSlashEq), i, i + 3, line, col)
                     i = i + 3
                 elif k2 >= 0:
@@ -633,16 +640,16 @@ fn lex_into(src: &buf<int>, size: int, from: int, n: int, t: &Tokens, at_bol0: b
                 else:
                     let k1 = op1_kind(c)
                     if k1 < 0:
-                        /#/ one Error per stray character, not per UTF-8 byte
+                        # one Error per stray character, not per UTF-8 byte
                         let e = i + 1
-                        while sbyte(src, e) >= 128 && sbyte(src, e) < 192:
+                        while sbyte(src, e) >= 128 and sbyte(src, e) < 192:
                             e = e + 1
                         t.push(int(Tk.Error), i, e, line, col)
                         i = e - 1
                     else:
-                        if k1 == int(Tk.LParen) || k1 == int(Tk.LBracket) || k1 == int(Tk.LBrace):
+                        if k1 == int(Tk.LParen) or k1 == int(Tk.LBracket) or k1 == int(Tk.LBrace):
                             depth = depth + 1
-                        elif k1 == int(Tk.RParen) || k1 == int(Tk.RBracket) || k1 == int(Tk.RBrace):
+                        elif k1 == int(Tk.RParen) or k1 == int(Tk.RBracket) or k1 == int(Tk.RBrace):
                             if depth == 0:
                                 k1 = int(Tk.Error)
                             else:
@@ -653,7 +660,7 @@ fn lex_into(src: &buf<int>, size: int, from: int, n: int, t: &Tokens, at_bol0: b
     if depth > 0:
         t.push(int(Tk.Error), n, n, line, col)
     let last = t.last_kind()
-    if last >= 0 && last != int(Tk.Newline) && last != int(Tk.Indent) && last != int(Tk.Dedent):
+    if last >= 0 and last != int(Tk.Newline) and last != int(Tk.Indent) and last != int(Tk.Dedent):
         t.push(int(Tk.Newline), n, n, line, col)
     while sp > 1:
         sp = sp - 1

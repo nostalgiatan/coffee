@@ -1,5 +1,5 @@
-/#/ `-O0 -g --static` under gdb: arguments, locals and the fields of a class have the right values.
-/#/ Skipped (passes) when gdb is not installed.
+# `-O0 -g --static` under gdb: arguments, locals and the fields of a class have the right values.
+# Skipped (passes) when gdb is not installed.
 use * in say
 use * in drive
 use * in cstr
@@ -11,19 +11,19 @@ use * in minrt
 use * in static_link
 use system, fflush in libc of c
 
-fn has(t: &Txt, w: &str) => bool:
+def has(t: &Txt, w: &str) -> bool:
     for i in 0..t.n:
         let k = 0
-        while k < len(w) && i + k < t.n && t.b[i + k] == int(w[k]):
+        while k < len(w) and i + k < t.n and t.b[i + k] == int(w[k]):
             k = k + 1
         if k == len(w):
-            return true
-    return false
+            return True
+    return False
 
-fn main() => int:
+def main() -> int:
     if system("command -v gdb > /dev/null 2>&1") != 0:
         return 0
-    let src = "class P:\n    x: int\n    name: str\n\nfn sum(n: int, p: &P) => int:\n    let acc = 0\n    let f = 1.5\n    let ok = true\n    let s = \"hi\"\n    for i in 0..n:\n        acc = acc + i + p.x\n    return acc\n\nfn main() => int:\n    let p = P { x: 2, name: \"bob\" }\n    let r = sum(4, &p)\n    return r - 14\n"
+    let src = "class P:\n    x: int\n    name: str\n\ndef sum(n: int, p: &P) -> int:\n    let acc = 0\n    let f = 1.5\n    let ok = True\n    let s = \"hi\"\n    for i in 0..n:\n        acc = acc + i + p.x\n    return acc\n\ndef main() -> int:\n    let p = P { x: 2, name: \"bob\" }\n    let r = sum(4, &p)\n    return r - 14\n"
     system("rm -rf gdbt && mkdir gdbt")
     let sp = txt_of("gdbt/t.cf")
     let st = txt_of(&src)
@@ -35,15 +35,15 @@ fn main() => int:
     let lp = txt_of("gdbt/gdb.log")
     let log = read_file(&lp)
     let m = 0
-    if !has(&log, "n = 4") || !has(&log, "acc = 0") || !has(&log, "f = 1.5") || !has(&log, "ok = true") || !has(&log, "s = 0x") || !has(&log, "\"hi\""):
+    if not has(&log, "n = 4") or not has(&log, "acc = 0") or not has(&log, "f = 1.5") or not has(&log, "ok = true") or not has(&log, "s = 0x") or not has(&log, "\"hi\""):
         say("MISS: locals or arguments\n")
         m = m + 1
-    if !has(&log, "x = 2") || !has(&log, "name = 0x") || !has(&log, "\"bob\"") || !has(&log, "t.cf:11"):
+    if not has(&log, "x = 2") or not has(&log, "name = 0x") or not has(&log, "\"bob\"") or not has(&log, "t.cf:11"):
         say("MISS: class fields or line\n")
         m = m + 1
 
-    /#/ an enum with payloads: the tag and the fields of the variant
-    let esrc = "enum Shape:\n    Circle(r: float)\n    Rect(w: int, h: int)\n    Dot\n\nfn area(s: &Shape, k: int) => int:\n    let t = k + 1\n    return t\n\nfn main() => int:\n    let s = Shape.Rect(3, 4)\n    let a = area(&s, 5)\n    return a - 6\n"
+    # an enum with payloads: the tag and the fields of the variant
+    let esrc = "enum Shape:\n    Circle(r: float)\n    Rect(w: int, h: int)\n    Dot\n\ndef area(s: &Shape, k: int) -> int:\n    let t = k + 1\n    return t\n\ndef main() -> int:\n    let s = Shape.Rect(3, 4)\n    let a = area(&s, 5)\n    return a - 6\n"
     let ep = txt_of("gdbt/e.cf")
     let et = txt_of(&esrc)
     write_file(&ep, &et)
@@ -53,17 +53,17 @@ fn main() => int:
     system("cd gdbt && gdb -batch -ex 'break 7' -ex run -ex 'print s->Rect' -ex 'print s->tag' ./e > gdb2.log 2>&1")
     let lp2 = txt_of("gdbt/gdb2.log")
     let log2 = read_file(&lp2)
-    if !has(&log2, "_0 = 3, _1 = 4") || !has(&log2, "= 1"):
+    if not has(&log2, "_0 = 3, _1 = 4") or not has(&log2, "= 1"):
         say("MISS: enum payload\n")
         m = m + 1
-    /#/ a breakpoint on the first instruction: the frame is found by the call frame information
+    # a breakpoint on the first instruction: the frame is found by the call frame information
     system("cd gdbt && gdb -batch -ex 'break *sum' -ex run -ex bt ./t > gdb3.log 2>&1")
     let lp3 = txt_of("gdbt/gdb3.log")
     let log3 = read_file(&lp3)
-    if !has(&log3, "#1 ") || !has(&log3, "in main () at t.cf:16"):
+    if not has(&log3, "#1 ") or not has(&log3, "in main () at t.cf:16"):
         say("MISS: backtrace from the first instruction\n")
         m = m + 1
-    /#/ the same program through the JIT: `cfjit --gdb` leaves the debug file and a gdb script
+    # the same program through the JIT: `cfjit --gdb` leaves the debug file and a gdb script
     if system("command -v cfjit > /dev/null 2>&1") == 0:
         if system("cd gdbt && coffee2 t.cf -g -O0 --emit-cir -o t.cir > build4.log 2>&1 && cfjit t.cir --gdb > jit.log 2>&1") != 0:
             say("MISS: cfjit --gdb\n")
@@ -71,11 +71,11 @@ fn main() => int:
         system("cd gdbt && gdb -batch -x t.cir.gdb -ex run -ex 'break 11' -ex continue -ex bt -ex 'info args' -ex 'info locals' -ex 'print *p' --args cfjit t.cir --gdb > gdb4.log 2>&1")
         let lp4 = txt_of("gdbt/gdb4.log")
         let log4 = read_file(&lp4)
-        if !has(&log4, "n = 4") || !has(&log4, "acc = 0") || !has(&log4, "x = 2") || !has(&log4, "in main () at t.cf:16"):
+        if not has(&log4, "n = 4") or not has(&log4, "acc = 0") or not has(&log4, "x = 2") or not has(&log4, "in main () at t.cf:16"):
             say("MISS: variables or backtrace in JIT code\n")
             m = m + 1
-    /#/ linked by `cc` (--dynamic), and built in pieces (--incremental): lines and backtraces
-    let dsrc = "use puts in libc of c\n\nfn twice(n: int) => int:\n    let k = n * 2\n    return k\n\nfn main() => int:\n    puts(\"hello\")\n    let r = twice(4)\n    return r - 8\n"
+    # linked by `cc` (--dynamic), and built in pieces (--incremental): lines and backtraces
+    let dsrc = "use puts in libc of c\n\ndef twice(n: int) -> int:\n    let k = n * 2\n    return k\n\ndef main() -> int:\n    puts(\"hello\")\n    let r = twice(4)\n    return r - 8\n"
     let dp = txt_of("gdbt/d.cf")
     let dt = txt_of(&dsrc)
     write_file(&dp, &dt)
@@ -87,24 +87,24 @@ fn main() => int:
     let log5 = read_file(&lp5)
     let lp6 = txt_of("gdbt/gdb6.log")
     let log6 = read_file(&lp6)
-    if !has(&log5, "n = 4") || !has(&log5, "in main () at d.cf:9"):
+    if not has(&log5, "n = 4") or not has(&log5, "in main () at d.cf:9"):
         say("MISS: dynamic variables or backtrace\n")
         m = m + 1
-    if !has(&log6, "twice () at d.cf:4") || !has(&log6, "in main () at d.cf:9"):
+    if not has(&log6, "twice () at d.cf:4") or not has(&log6, "in main () at d.cf:9"):
         say("MISS: incremental lines or backtrace\n")
         m = m + 1
-    /#/ -O1: the variables are kept in the frame too, so they show up with the same values
+    # -O1: the variables are kept in the frame too, so they show up with the same values
     if system("cd gdbt && coffee2 t.cf --static -g -O1 -o t1 > build7.log 2>&1 && gdb -batch -ex 'break 11' -ex run -ex 'info args' -ex 'info locals' ./t1 > gdb7.log 2>&1") != 0:
         say("MISS: -O1 build\n")
         return m + 1
     let lp7 = txt_of("gdbt/gdb7.log")
     let log7 = read_file(&lp7)
-    if !has(&log7, "n = 4") || !has(&log7, "f = 1.5") || !has(&log7, "ok = true"):
+    if not has(&log7, "n = 4") or not has(&log7, "f = 1.5") or not has(&log7, "ok = true"):
         say("MISS: variables at -O1\n")
         m = m + 1
-    /#/ -g keeps every variable in the frame; a float constant stored there once stayed uninitialized
-    /#/ (the loop below never ended)
-    let fsrc = "fn bits(s: str, single: bool) => int:\n    let m = 0\n    let digits = 0\n    let scale = 0\n    let seen_dot = false\n    let k = 0\n    while k < len(s):\n        let c = int(s[k])\n        if c >= 48 && c <= 57:\n            m = m * 10 + (c - 48)\n            if m > 0:\n                digits = digits + 1\n            if seen_dot:\n                scale = scale - 1\n        elif c == 46:\n            seen_dot = true\n        k = k + 1\n    if m == 0:\n        return 0\n    let v = float(m)\n    let p = 1.0\n    let q = scale\n    if q < 0:\n        q = 0 - q\n    for i in 0..q:\n        p = p * 10.0\n    if scale < 0:\n        v = v / p\n    else:\n        v = v * p\n    let ex = 0\n    while v >= 2.0:\n        v = v / 2.0\n        ex = ex + 1\n    while v < 1.0:\n        v = v * 2.0\n        ex = ex - 1\n    if single:\n        return ex\n    return ex + 1000\n\nfn main() => int:\n    return bits(\"3.25\", false) - 1001\n"
+    # -g keeps every variable in the frame; a float constant stored there once stayed uninitialized
+    # (the loop below never ended)
+    let fsrc = "def bits(s: str, single: bool) -> int:\n    let m = 0\n    let digits = 0\n    let scale = 0\n    let seen_dot = False\n    let k = 0\n    while k < len(s):\n        let c = int(s[k])\n        if c >= 48 and c <= 57:\n            m = m * 10 + (c - 48)\n            if m > 0:\n                digits = digits + 1\n            if seen_dot:\n                scale = scale - 1\n        elif c == 46:\n            seen_dot = True\n        k = k + 1\n    if m == 0:\n        return 0\n    let v = float(m)\n    let p = 1.0\n    let q = scale\n    if q < 0:\n        q = 0 - q\n    for i in 0..q:\n        p = p * 10.0\n    if scale < 0:\n        v = v / p\n    else:\n        v = v * p\n    let ex = 0\n    while v >= 2.0:\n        v = v / 2.0\n        ex = ex + 1\n    while v < 1.0:\n        v = v * 2.0\n        ex = ex - 1\n    if single:\n        return ex\n    return ex + 1000\n\ndef main() -> int:\n    return bits(\"3.25\", False) - 1001\n"
     let fp = txt_of("gdbt/fb.cf")
     let ft = txt_of(&fsrc)
     write_file(&fp, &ft)

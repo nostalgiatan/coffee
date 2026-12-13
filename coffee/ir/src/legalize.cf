@@ -1,14 +1,14 @@
-/#/ The last rewrite of a function before the machine code is made, on the function itself: what
-/#/ every target would otherwise do the same way becomes the ordinary form (see
-/#/ docs/explanation/ir-lowering-design.md). `.cir` files hold the function before this runs, so
-/#/ one file serves every target.
+# The last rewrite of a function before the machine code is made, on the function itself: what
+# every target would otherwise do the same way becomes the ordinary form (see
+# docs/explanation/ir-lowering-design.md). `.cir` files hold the function before this runs, so
+# one file serves every target.
 use * in fun
 use * in names
 use * in rep
 use * in txt
 
-/#/ Turns the instruction `i` into a C call of `name` with the operands `x`, `y` (-1: none).
-fn lz_to_ccall(f: &Fun, sy: &Names, i: int, name: &str, x: int, y: int) => void:
+# Turns the instruction `i` into a C call of `name` with the operands `x`, `y` (-1: none).
+def lz_to_ccall(f: &Fun, sy: &Names, i: int, name: &str, x: int, y: int) -> void:
     let w = new_txt()
     w.put(name)
     let id = sy.intern(&w)
@@ -29,9 +29,9 @@ fn lz_to_ccall(f: &Fun, sy: &Names, i: int, name: &str, x: int, y: int) => void:
     f.aux[i] = id
     f.bump_uses(i, 1)
 
-/#/ The multiplier that divides by `d` (not a power of two; `l` is the log2 of `d` rounded up):
-/#/ 1 + floor(2^(63 + l) / d), taken as a 64-bit pattern, by long division one bit at a time.
-fn magic_mult(d: int, l: int) => int:
+# The multiplier that divides by `d` (not a power of two; `l` is the log2 of `d` rounded up):
+# 1 + floor(2^(63 + l) / d), taken as a 64-bit pattern, by long division one bit at a time.
+def magic_mult(d: int, l: int) -> int:
     let q = 0
     let r = 0
     let bit = 63 + l
@@ -46,9 +46,9 @@ fn magic_mult(d: int, l: int) => int:
         bit = bit - 1
     return q + 1
 
-/#/ The multiplier of the unsigned division by `d` (not a power of two; `l` is the log2 of `d` rounded
-/#/ up) without its 65th bit: floor(2^64 * (2^l - d) / d) + 1, by long division one bit at a time.
-fn magic_umult(d: int, l: int) => int:
+# The multiplier of the unsigned division by `d` (not a power of two; `l` is the log2 of `d` rounded
+# up) without its 65th bit: floor(2^64 * (2^l - d) / d) + 1, by long division one bit at a time.
+def magic_umult(d: int, l: int) -> int:
     let q = 0
     let r = (1 << l) - d
     for bit in 0..64:
@@ -59,8 +59,8 @@ fn magic_umult(d: int, l: int) => int:
             q = q + 1
     return q + 1
 
-/#/ A new instruction of the integer operation `op` just before `i`, in the block of `i`.
-fn lz_before(f: &Fun, i: int, op: int, x: int, y: int) => int:
+# A new instruction of the integer operation `op` just before `i`, in the block of `i`.
+def lz_before(f: &Fun, i: int, op: int, x: int, y: int) -> int:
     let n = f.mk(op, int(Rp.I64), 0 - 1, x, y, 0 - 1, 0)
     let p = f.pv[i]
     f.nx[n] = i
@@ -73,8 +73,8 @@ fn lz_before(f: &Fun, i: int, op: int, x: int, y: int) => int:
     f.blk[n] = f.blk[i]
     return n
 
-/#/ Makes `i` the instruction `op x, y`.
-fn lz_become(f: &Fun, i: int, op: int, x: int, y: int) => void:
+# Makes `i` the instruction `op x, y`.
+def lz_become(f: &Fun, i: int, op: int, x: int, y: int) -> void:
     f.op[i] = op
     f.a[i] = x
     f.b[i] = y
@@ -82,15 +82,15 @@ fn lz_become(f: &Fun, i: int, op: int, x: int, y: int) => void:
     f.aux[i] = 0
     f.bump_uses(i, 1)
 
-/#/ A 64-bit division or remainder `i` by the constant `d` >= 2, without a divide instruction.
-/#/ Signed: x + (d - 1 when x is negative), shifted, for a power of two; else
-/#/ q = (mulhi(m, x) + x >> (l - 1)) - (x >> 63) with m = 1 + floor(2^(63 + l) / d). Unsigned:
-/#/ a shift or a mask for a power of two; else q = (t + ((x - t) >> 1)) >> (l - 1) with t = the high
-/#/ half of x * m.
-fn lz_divconst(f: &Fun, i: int, d: int) => void:
+# A 64-bit division or remainder `i` by the constant `d` >= 2, without a divide instruction.
+# Signed: x + (d - 1 when x is negative), shifted, for a power of two; else
+# q = (mulhi(m, x) + x >> (l - 1)) - (x >> 63) with m = 1 + floor(2^(63 + l) / d). Unsigned:
+# a shift or a mask for a power of two; else q = (t + ((x - t) >> 1)) >> (l - 1) with t = the high
+# half of x * m.
+def lz_divconst(f: &Fun, i: int, d: int) -> void:
     let o = f.op[i]
-    let signed = o == int(Op.SDiv) || o == int(Op.SRem)
-    let rem = o == int(Op.SRem) || o == int(Op.URem)
+    let signed = o == int(Op.SDiv) or o == int(Op.SRem)
+    let rem = o == int(Op.SRem) or o == int(Op.URem)
     let pow2 = (d & (d - 1)) == 0
     let k = 0
     while (1 << k) < d:
@@ -99,14 +99,14 @@ fn lz_divconst(f: &Fun, i: int, d: int) => void:
     let i64 = int(Rp.I64)
     f.bump_uses(i, 0 - 1)
     f.line = f.ln[i]
-    if !signed && pow2:
+    if not signed and pow2:
         if rem:
             lz_become(f, i, int(Op.And), x, f.cint(i64, d - 1))
         else:
             lz_become(f, i, int(Op.LShr), x, f.cint(i64, k))
         return
-    if !signed && !pow2:
-        /#/ q = (t + ((x - t) >> 1)) >> (k - 1) with t = mulhu(x, m) and m = 2^64 * (2^k - d) / d + 1
+    if not signed and not pow2:
+        # q = (t + ((x - t) >> 1)) >> (k - 1) with t = mulhu(x, m) and m = 2^64 * (2^k - d) / d + 1
         let t = lz_before(f, i, int(Op.UMulHi), x, f.cint(i64, magic_umult(d, k)))
         let df = lz_before(f, i, int(Op.Sub), x, t)
         let hf = lz_before(f, i, int(Op.LShr), df, f.cint(i64, 1))
@@ -141,10 +141,10 @@ fn lz_divconst(f: &Fun, i: int, d: int) => void:
     else:
         lz_become(f, i, int(Op.Sub), t2, s)
 
-/#/ The `Switch` that ends block `b` (instruction `i`) becomes a chain of tests: each block compares
-/#/ the value with one case and branches to that case's edge or to the next test; the last one
-/#/ falls to the default. The edges keep their arguments; they leave from the new blocks now.
-fn lz_switch(f: &Fun, b: int, i: int) => void:
+# The `Switch` that ends block `b` (instruction `i`) becomes a chain of tests: each block compares
+# the value with one case and branches to that case's edge or to the next test; the last one
+# falls to the default. The edges keep their arguments; they leave from the new blocks now.
+def lz_switch(f: &Fun, b: int, i: int) -> void:
     let n = f.b[i]
     let d = f.c[i]
     let start = f.aux[i]
@@ -174,7 +174,7 @@ fn lz_switch(f: &Fun, b: int, i: int) => void:
         f.efrom[hit] = tb
         f.efrom[other] = tb
         if k == 0:
-            /#/ the test goes before the terminator, which is reused as the branch
+            # the test goes before the terminator, which is reused as the branch
             let p = f.pv[i]
             f.nx[cm] = i
             f.pv[cm] = p
@@ -195,12 +195,12 @@ fn lz_switch(f: &Fun, b: int, i: int) => void:
             f.raw(int(Op.CondBr), int(Rp.Void), 0 - 1, cm, hit, other, 0)
         tb = nxt
 
-/#/ `Switch` becomes a chain of tests; `Alloc`, `Free` and `FRem` become calls of `malloc`, `free` and `fmod`.
-fn legalize(f: &Fun, sy: &Names) => void:
+# `Switch` becomes a chain of tests; `Alloc`, `Free` and `FRem` become calls of `malloc`, `free` and `fmod`.
+def legalize(f: &Fun, sy: &Names) -> void:
     let nb0 = f.nb
     for b in 0..nb0:
         let t = f.blast[b]
-        if t >= 0 && f.op[t] == int(Op.Switch):
+        if t >= 0 and f.op[t] == int(Op.Switch):
             lz_switch(f, b, t)
     for b in 0..f.nb:
         let i = f.bfirst[b]
@@ -211,9 +211,9 @@ fn legalize(f: &Fun, sy: &Names) => void:
                 lz_to_ccall(f, sy, i, "malloc", sz, -1)
             elif o == int(Op.Free):
                 lz_to_ccall(f, sy, i, "free", f.a[i], -1)
-            elif o == int(Op.SDiv) || o == int(Op.SRem) || o == int(Op.UDiv) || o == int(Op.URem):
+            elif o == int(Op.SDiv) or o == int(Op.SRem) or o == int(Op.UDiv) or o == int(Op.URem):
                 let y = f.follow(f.b[i])
-                if f.rep[i] == int(Rp.I64) && f.op[y] == int(Op.Const) && f.rep[y] == int(Rp.I64) && f.aux[y] >= 2 && f.aux[y] <= 2147483647:
+                if f.rep[i] == int(Rp.I64) and f.op[y] == int(Op.Const) and f.rep[y] == int(Rp.I64) and f.aux[y] >= 2 and f.aux[y] <= 2147483647:
                     lz_divconst(f, i, f.aux[y])
             elif o == int(Op.FRem):
                 if f.rep[i] == int(Rp.F32):

@@ -1,34 +1,34 @@
-/#/ `cfjit --gdb`: an ELF file with the DWARF of the generated code, for `add-symbol-file`.
-/#/
-/#/ The image is mapped at `gdb_base()`; the file has one section `.text` (address 0, the size of the
-/#/ code) and the debug sections made from the line table by `ld/src/dwcore.cf`, with function addresses
-/#/ that are offsets in the image. `add-symbol-file prog.cir.dbg 0x40000000` moves them to where the code is.
+# `cfjit --gdb`: an ELF file with the DWARF of the generated code, for `add-symbol-file`.
+#
+# The image is mapped at `gdb_base()`; the file has one section `.text` (address 0, the size of the
+# code) and the debug sections made from the line table by `ld/src/dwcore.cf`, with function addresses
+# that are offsets in the image. `add-symbol-file prog.cir.dbg 0x40000000` moves them to where the code is.
 use * in image
 use * in elf
 use * in dwcore
 use * in txt
 
-fn gdb_base() => int:
+def gdb_base() -> int:
     return 1073741824
 
-/#/ The size of the function that starts at `at`: the distance to the next symbol of the image.
-fn fn_size(im: &Image, at: int) => int:
+# The size of the function that starts at `at`: the distance to the next symbol of the image.
+def fn_size(im: &Image, at: int) -> int:
     let end = im.text_n
     for q in 0..im.nsym:
         let b = im.sym_at[q]
-        if b > at && b < end:
+        if b > at and b < end:
             end = b
     return end - at
 
-/#/ The ELF file for the line table `dbg` (`lines_dump`) of the code in `im`; empty when no function has lines.
-fn gdb_elf(im: &Image, dbg: &Txt) => Txt:
+# The ELF file for the line table `dbg` (`lines_dump`) of the code in `im`; empty when no function has lines.
+def gdb_elf(im: &Image, dbg: &Txt) -> Txt:
     let ta = new_dw_list()
     let ts = new_dw_list()
     let start = 0
     for i in 0..dbg.n + 1:
-        if i < dbg.n && dbg.b[i] != 10:
+        if i < dbg.n and dbg.b[i] != 10:
             continue
-        if i > start + 2 && dbg.b[start] == int('F') && dbg.b[start + 1] == 32:
+        if i > start + 2 and dbg.b[start] == int('F') and dbg.b[start + 1] == 32:
             let w = new_txt()
             for k in start + 2..i:
                 w.put_byte(dbg.b[k])
@@ -45,7 +45,7 @@ fn gdb_elf(im: &Image, dbg: &Txt) => Txt:
     let dli = new_txt()
     let dfr = new_txt()
     let out = new_txt()
-    if !build_dwarf_core(dbg, &ta, &ts, &dab, &din, &dli, &dfr):
+    if not build_dwarf_core(dbg, &ta, &ts, &dab, &din, &dli, &dfr):
         return out
     let sh = new_txt()
     sh.put_byte(0)
@@ -67,7 +67,7 @@ fn gdb_elf(im: &Image, dbg: &Txt) => Txt:
     let n_shs = sh.n
     sh.put(".shstrtab")
     sh.put_byte(0)
-    /#/ the ELF header over 64 zero bytes, then the section contents
+    # the ELF header over 64 zero bytes, then the section contents
     for k in 0..64:
         out.put_byte(0)
     let off_dab = out.n

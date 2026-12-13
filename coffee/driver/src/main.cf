@@ -1,7 +1,7 @@
-/#/ The self-hosted compiler: `coffee2 input.cf [-o out] [-I dir] [-O0..-O3] [--emit-obj]`.
-/#/ The code generator is our own x86-64 backend; the system `cc` links the object.
-/#/ The standard C library gives a program no arguments, so they are read from /proc/self/cmdline.
-/#/ The modules are listed here, each once: an import reached by two paths is a conflict.
+# The self-hosted compiler: `coffee2 input.cf [-o out] [-I dir] [-O0..-O3] [--emit-obj]`.
+# The code generator is our own x86-64 backend; the system `cc` links the object.
+# The standard C library gives a program no arguments, so they are read from /proc/self/cmdline.
+# The modules are listed here, each once: an import reached by two paths is a conflict.
 use * in drive
 use * in cirgen
 use * in minrt
@@ -25,53 +25,53 @@ class Cli:
     flat_only: bool
     level: int
     bad: int
-    /#/ the directory of the object cache when the build is incremental
+    # the directory of the object cache when the build is incremental
     cache: Txt
-    /#/ the processes that build units at once; 0 means one per processor
+    # the processes that build units at once; 0 means one per processor
     jobs: int
     static_link: bool
     dynamic: bool
     auto_static: bool
     emit_cir: bool
-    /#/ where `--lines` puts the line table
+    # where `--lines` puts the line table
     lines_path: Txt
-    /#/ `--stats`: a table of what was generated for each function; `--lint-perf`: findings about slow or pointless code
+    # `--stats`: a table of what was generated for each function; `--lint-perf`: findings about slow or pointless code
     stats: bool
     lint: bool
     debug: bool
-    /#/ `-c`: the input is a C header and the output a `.cfc`; `--have-c`: also write a `.h` for the `c fn` the program defines
+    # `-c`: the input is a C header and the output a `.cfc`; `--have-c`: also write a `.h` for the `c def` the program defines
     gen_cfc: bool
     have_c: bool
 
-    fn set_input(self, w: &Txt) => void:
+    def set_input(self, w: &Txt) -> void:
         self.input.put_all(w)
 
-    fn set_output(self, w: &Txt) => void:
+    def set_output(self, w: &Txt) -> void:
         self.output.put_all(w)
 
-    fn set_level(self, l: int) => void:
+    def set_level(self, l: int) -> void:
         self.level = l
 
-    fn set_emit_only(self) => void:
-        self.emit_only = true
+    def set_emit_only(self) -> void:
+        self.emit_only = True
 
-    fn set_flat_only(self) => void:
-        self.flat_only = true
+    def set_flat_only(self) -> void:
+        self.flat_only = True
 
-    fn set_bad(self) => void:
+    def set_bad(self) -> void:
         self.bad = 1
 
-    fn input_str(self) => str:
+    def input_str(self) -> str:
         return txt_str(&self.input)
 
-    fn read_input(self) => Txt:
+    def read_input(self) -> Txt:
         return read_file(&self.input)
 
-    fn input_dir(self) => Txt:
+    def input_dir(self) -> Txt:
         return dir_of(&self.input)
 
-    /#/ The output path: the one given, else `<input>.o` or `a.out`.
-    fn out_path(self) => Txt:
+    # The output path: the one given, else `<input>.o` or `a.out`.
+    def out_path(self) -> Txt:
         let out = copy_txt(&self.output)
         if out.n == 0:
             if self.flat_only:
@@ -87,15 +87,15 @@ class Cli:
                 out.put("a.out")
         return out
 
-/#/ The arguments, split at the NUL bytes.
-fn cmdline() => Txt:
+# The arguments, split at the NUL bytes.
+def cmdline() -> Txt:
     let p = txt_of("/proc/self/cmdline")
     return read_file(&p)
 
-fn parse_cli(fl: &Flat) => Cli:
-    let cli = Cli { input: new_txt(), output: new_txt(), emit_only: false, flat_only: false, level: 1, bad: 0, cache: new_txt(), jobs: 0, static_link: false, dynamic: false, auto_static: false, emit_cir: false, lines_path: new_txt(), stats: false, lint: false, debug: false, gen_cfc: false, have_c: false }
-    /#/ the default target is the machine the compiler runs on (a compiler cross compiled for aarch64 or
-    /#/ riscv64 writes code for it); `--target=` below overrides
+def parse_cli(fl: &Flat) -> Cli:
+    let cli = Cli { input: new_txt(), output: new_txt(), emit_only: False, flat_only: False, level: 1, bad: 0, cache: new_txt(), jobs: 0, static_link: False, dynamic: False, auto_static: False, emit_cir: False, lines_path: new_txt(), stats: False, lint: False, debug: False, gen_cfc: False, have_c: False }
+    # the default target is the machine the compiler runs on (a compiler cross compiled for aarch64 or
+    # riscv64 writes code for it); `--target=` below overrides
     let hm = host_machine()
     if hm == 183:
         set_target(&txt_of("aarch64-linux"))
@@ -105,7 +105,7 @@ fn parse_cli(fl: &Flat) => Cli:
         set_ld_arch(target_arch)
     let raw = cmdline()
     let words = new_txt()
-    /#/ one word per line
+    # one word per line
     for i in 0..raw.n:
         if raw.b[i] == 0:
             words.put_byte(10)
@@ -113,12 +113,12 @@ fn parse_cli(fl: &Flat) => Cli:
             words.put_byte(raw.b[i])
     let n = 0
     let s = 0
-    let want_out = false
-    set_verify(false)
-    let want_inc = false
-    let want_cache = false
-    let want_lines = false
-    let want_jobs = false
+    let want_out = False
+    set_verify(False)
+    let want_inc = False
+    let want_cache = False
+    let want_lines = False
+    let want_jobs = False
     for i in 0..words.n:
         if words.b[i] == 10:
             let w = slice(&words, s, i)
@@ -128,15 +128,15 @@ fn parse_cli(fl: &Flat) => Cli:
                 continue
             if want_out:
                 cli.set_output(&w)
-                want_out = false
+                want_out = False
             elif want_inc:
                 fl.add_dir(&w)
-                want_inc = false
+                want_inc = False
             elif want_jobs:
-                want_jobs = false
+                want_jobs = False
                 let v = 0
                 for k in 0..w.n:
-                    if w.b[k] < 48 || w.b[k] > 57:
+                    if w.b[k] < 48 or w.b[k] > 57:
                         say("error: -j wants a number\n")
                         cli.set_bad()
                         v = 0 - 1
@@ -146,47 +146,47 @@ fn parse_cli(fl: &Flat) => Cli:
                     cli.jobs = v
             elif want_cache:
                 cli.cache.put_all(&w)
-                want_cache = false
+                want_cache = False
             elif want_lines:
                 cli.lines_path.put_all(&w)
-                want_lines = false
+                want_lines = False
                 set_lines()
             elif w.is("-o"):
-                want_out = true
+                want_out = True
             elif w.is("--stats"):
-                cli.stats = true
+                cli.stats = True
             elif w.is("--lint-perf"):
-                cli.lint = true
+                cli.lint = True
             elif w.is("--lines"):
-                want_lines = true
+                want_lines = True
             elif w.is("-I"):
-                want_inc = true
+                want_inc = True
             elif w.is("--incremental"):
-                want_cache = true
+                want_cache = True
             elif w.is("-j"):
-                want_jobs = true
-            elif w.is("-c") || w.is("--gen-cfc"):
-                cli.gen_cfc = true
+                want_jobs = True
+            elif w.is("-c") or w.is("--gen-cfc"):
+                cli.gen_cfc = True
             elif w.is("--have-c"):
-                cli.have_c = true
+                cli.have_c = True
             elif w.is("--static"):
-                cli.static_link = true
+                cli.static_link = True
             elif w.is("--dynamic"):
-                cli.dynamic = true
+                cli.dynamic = True
             elif w.is("--no-cc"):
-                cli.dynamic = true
+                cli.dynamic = True
                 set_builtin_dynamic()
             elif w.is("--sandbox"):
-                set_sandbox(true)
+                set_sandbox(True)
             elif w.is("--verify"):
-                set_verify(true)
+                set_verify(True)
             elif w.is("--emit-ir"):
                 set_ir_dump()
             elif w.is("--align"):
                 set_fn_align()
             elif w.is("-g"):
                 set_keep_syms()
-                cli.debug = true
+                cli.debug = True
             elif w.is("--time"):
                 time_start()
             elif w.is("--pic"):
@@ -194,7 +194,7 @@ fn parse_cli(fl: &Flat) => Cli:
             elif w.is("--emit-obj"):
                 cli.set_emit_only()
             elif w.is("--emit-cir"):
-                cli.emit_cir = true
+                cli.emit_cir = True
             elif w.is("--emit-flat"):
                 cli.set_flat_only()
             elif has_prefix(&w, "--target="):
@@ -209,8 +209,8 @@ fn parse_cli(fl: &Flat) => Cli:
                 else:
                     set_ld_arch(target_arch)
                     set_ld_win64(tg_win64())
-            elif has_prefix(&w, "--strength=") && w.n == 12:
-                /#/ which loop rewrites run (a bit set, see `set_strength`), whatever the target says; for measuring them
+            elif has_prefix(&w, "--strength=") and w.n == 12:
+                # which loop rewrites run (a bit set, see `set_strength`), whatever the target says; for measuring them
                 set_strength(w.b[11] - int('0'))
             elif w.is("-O0"):
                 cli.set_level(0)
@@ -220,7 +220,7 @@ fn parse_cli(fl: &Flat) => Cli:
                 cli.set_level(1)
             elif w.is("-O3"):
                 cli.set_level(1)
-            elif w.n > 0 && w.b[0] == int('-'):
+            elif w.n > 0 and w.b[0] == int('-'):
                 say(f"error: unknown option '{txt_str(&w)}'\n")
                 cli.set_bad()
             elif cli.input.n == 0:
@@ -230,16 +230,16 @@ fn parse_cli(fl: &Flat) => Cli:
                 cli.set_bad()
     return cli
 
-/#/ The working directory, from `PWD` in the environment; empty when it is not there.
-fn count_lines(t: &Txt) => int:
+# The working directory, from `PWD` in the environment; empty when it is not there.
+def count_lines(t: &Txt) -> int:
     let n = 0
     for i in 0..t.n:
         if t.b[i] == 10:
             n = n + 1
     return n
 
-/#/ The directory part of a path ("." when there is none).
-fn dir_of(path: &Txt) => Txt:
+# The directory part of a path ("." when there is none).
+def dir_of(path: &Txt) -> Txt:
     let cut = 0 - 1
     for i in 0..path.n:
         if path.b[i] == 47:
@@ -250,15 +250,15 @@ fn dir_of(path: &Txt) => Txt:
         return txt_of("/")
     return slice(path, 0, cut)
 
-fn usage() => int:
+def usage() -> int:
     say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir] [-O0|-O1|-O2|-O3] [--emit-obj] [--emit-cir] [--emit-flat] [--lines file] [--incremental dir] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 -c header.h [-o output.cfc]\n")
     fflush(0)
     return 2
 
-fn main() => int:
+def main() -> int:
     let fl = new_flat()
     let cli = parse_cli(&fl)
-    if cli.bad > 0 || cli.input.n == 0:
+    if cli.bad > 0 or cli.input.n == 0:
         return usage()
     let src = cli.read_input()
     if src.n < 0:
@@ -284,12 +284,12 @@ fn main() => int:
         fl.write_to(&flat_path)
         return 0
     let pwd = new_txt()
-    if cli.debug || cli.lines_path.n > 0 || cli.lint:
+    if cli.debug or cli.lines_path.n > 0 or cli.lint:
         pwd = pwd_of()
     set_line_map(&fl.seg_line, &fl.seg_src, &fl.seg_unit, fl.nseg, &fl.units, fl.lines, &pwd)
-    set_diag_source(true)
+    set_diag_source(True)
     if cli.emit_cir:
-        /#/ -O0 makes the module of the first tier: the IR as lowered, not optimized
+        # -O0 makes the module of the first tier: the IR as lowered, not optimized
         let cir_opt = 0
         if cli.level > 0:
             cir_opt = 1
@@ -297,14 +297,14 @@ fn main() => int:
         if cli.debug:
             set_debug_vars()
         let cir = build_cir_map(copy_bytes(&fl.out.b, fl.out.n), fl.out.n, cir_opt, fl.cfc_str(), &vmap)
-        set_diag_source(false)
+        set_diag_source(False)
         no_lines()
         if cir.n == 0:
             return 1
         let cir_path = cli.out_path()
         write_file(&cir_path, &cir)
         if cli.debug:
-            /#/ the map of the lines, beside the module, for `cfjit --gdb`
+            # the map of the lines, beside the module, for `cfjit --gdb`
             let map = new_txt()
             put_line_map(&fl.seg_line, &fl.seg_src, &fl.seg_unit, fl.nseg, &fl.units, fl.lines, &pwd, &map)
             map.put_all(&vmap)
@@ -312,13 +312,13 @@ fn main() => int:
             map_path.put(".map")
             write_file(&map_path, &map)
         return 0
-    if target_os == os_windows() && cli.static_link:
+    if target_os == os_windows() and cli.static_link:
         say("error: --static has no meaning for Windows: the program is linked with the C runtime of MinGW-w64\n")
         return 1
-    if !cli.emit_only && !cli.dynamic && target_os != os_windows() && can_link_static(&fl.out, fl.static_objs_complete()):
-        /#/ nothing the built-in C library lacks is imported: no `cc` needed
-        cli.static_link = true
-        cli.auto_static = true
+    if not cli.emit_only and not cli.dynamic and target_os != os_windows() and can_link_static(&fl.out, fl.static_objs_complete()):
+        # nothing the built-in C library lacks is imported: no `cc` needed
+        cli.static_link = True
+        cli.auto_static = True
     let opt = 0
     if cli.level > 0:
         opt = 1
@@ -328,10 +328,10 @@ fn main() => int:
         set_lint_perf()
     if cli.debug:
         set_debug()
-        /#/ the types of separately built files would not agree, so no variables then
+        # the types of separately built files would not agree, so no variables then
         if cli.cache.n == 0:
             set_debug_vars()
-    if cli.cache.n > 0 && !cli.emit_only:
+    if cli.cache.n > 0 and not cli.emit_only:
         let target = cli.out_path()
         let jobs = cli.jobs
         if jobs == 0:
@@ -341,7 +341,7 @@ fn main() => int:
         hoist_classes(&tree)
         return build_incremental(&fl, tree, &cli.cache, &target, opt, jobs, cli.static_link, cli.auto_static, cli.debug)
     let obj = build_txt(&fl.out, opt, fl.cfc_str())
-    set_diag_source(false)
+    set_diag_source(False)
     no_perf()
     if obj.n == 0:
         return 1
@@ -357,7 +357,7 @@ fn main() => int:
     no_lines()
     let out = cli.out_path()
     let obj_path = copy_txt(&out)
-    if !cli.emit_only:
+    if not cli.emit_only:
         obj_path.put(".o")
     write_file(&obj_path, &obj)
     if cli.emit_only:
@@ -370,7 +370,7 @@ fn main() => int:
     let rt_path = copy_txt(&obj_path)
     rt_path.put(".rt.o")
     if cli.static_link:
-        /#/ the C library is a program of its own, so its names cannot clash with the program's imports
+        # the C library is a program of its own, so its names cannot clash with the program's imports
         let mrt = min_rt_text()
         let rt_obj = build_text(bytes_of_str(&mrt), len(mrt), opt, "")
         if rt_obj.n == 0:
@@ -378,14 +378,14 @@ fn main() => int:
         write_file(&rt_path, &rt_obj)
         list.put_all(&rt_path)
         list.put_byte(10)
-    /#/ the objects and archives of the C libraries the program imports
+    # the objects and archives of the C libraries the program imports
     let extra = fl.static_objs()
     list.put_all(&extra)
     let flags = new_txt()
     fl.link_flags(&flags)
     let rc = link_objects(&list, &quoted, &flags, &out, cli.static_link, cli.auto_static)
-    if rc == 0 && cli.debug:
-        /#/ a program `cc` linked has no DWARF yet: build it from the symbols the link kept
+    if rc == 0 and cli.debug:
+        # a program `cc` linked has no DWARF yet: build it from the symbols the link kept
         let exe = read_file(&out)
         let more = add_dwarf(&exe, &lines_txt)
         if more.n > 0:

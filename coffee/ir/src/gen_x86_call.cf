@@ -1,4 +1,4 @@
-/#/ x86-64: the System V calling convention, passing arguments and taking results.
+# x86-64: the System V calling convention, passing arguments and taking results.
 use * in gen
 use * in asm
 use * in gen_x86_regs
@@ -9,25 +9,25 @@ use * in gen_dbg
 use * in elf
 use * in dbgtype
 
-fn g_push_arg(g: &Gen, v: int) => void:
+def g_push_arg(g: &Gen, v: int) -> void:
     if g.nav >= len(g.av):
         g.av = buf_resize(g.av, (g.nav + 1) * 2)
     g.av[g.nav] = v
     g.nav = g.nav + 1
 
-/#/ ---- values ------------------------------------------------------------
+# ---- values ------------------------------------------------------------
 
-fn g_is_int_class(g: &Gen, r: int) => bool:
-    return r != int(Rp.F32) && r != int(Rp.F64)
+def g_is_int_class(g: &Gen, r: int) -> bool:
+    return r != int(Rp.F32) and r != int(Rp.F64)
 
-/#/ The call to the symbol `sym` (or the address in r11 when `sym` < 0) with the values queued
-/#/ in `av`; the result of instruction `i` is stored.
-fn g_do_call(g: &Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool) => void:
+# The call to the symbol `sym` (or the address in r11 when `sym` < 0) with the values queued
+# in `av`; the result of instruction `i` is stored.
+def g_do_call(g: &Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool) -> void:
     let ret = f.rep[i]
     let sret = ret >= rp_first_agg()
     let win = tg_win64()
-    /#/ where each argument goes: the number of its integer or xmm register, -1 for the stack. System V counts the two
-    /#/ kinds apart; Win64 counts the positions, so that the third argument is r8 (or xmm2) whatever kind the first two were.
+    # where each argument goes: the number of its integer or xmm register, -1 for the stack. System V counts the two
+    # kinds apart; Win64 counts the positions, so that the third argument is r8 (or xmm2) whatever kind the first two were.
     if len(g.al) < g.nav + 1:
         g.al = new_buf(int, (g.nav + 1) * 2)
     let ni = 0
@@ -40,7 +40,7 @@ fn g_do_call(g: &Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool) => v
     let nxr = 0
     for k in 0..g.nav:
         let r = f.rep[g_res(g, f, g.av[k])]
-        if r >= rp_first_agg() || g_is_int_class(g, r):
+        if r >= rp_first_agg() or g_is_int_class(g, r):
             if ni < tg_int_args():
                 g.al[k] = ni
             else:
@@ -61,7 +61,7 @@ fn g_do_call(g: &Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool) => v
                 ni = ni + 1
     if on_stack % 2 == 1:
         g.a.sub_ri(4, 8)
-    /#/ the stack arguments, last first
+    # the stack arguments, last first
     let k = g.nav - 1
     while k >= 0:
         if g.al[k] < 0:
@@ -101,10 +101,10 @@ fn g_do_call(g: &Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool) => v
                 else:
                     g_ld(g, 0, f, v)
                     g.a.movq_x(at, 0, r == int(Rp.F32))
-                if win && variadic:
-                    /#/ a variadic callee reads the first four arguments from the integer registers
+                if win and variadic:
+                    # a variadic callee reads the first four arguments from the integer registers
                     g.a.movq_r(int_reg(at), at, r == int(Rp.F32))
-    if variadic && !win:
+    if variadic and not win:
         g.a.mov_ri(0, nxr)
     if sym < 0:
         g.a.call_reg(11)
@@ -116,22 +116,22 @@ fn g_do_call(g: &Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool) => v
     pop = pop * 8 + tg_shadow()
     if pop > 0:
         g.a.add_ri(4, pop)
-    if ret == int(Rp.Void) || sret || f.uses[i] == 0:
+    if ret == int(Rp.Void) or sret or f.uses[i] == 0:
         return
     if g_is_int_class(g, ret):
         g_st(g, i, 0)
     else:
         g_xfin(g, f, i, 0)
 
-/#/ The symbol of the function the name number `id` of `sy` stands for.
-fn g_callee(g: &Gen, sy: &Names, id: int) => int:
+# The symbol of the function the name number `id` of `sy` stands for.
+def g_callee(g: &Gen, sy: &Names, id: int) -> int:
     let w = new_txt()
     sy.put(&w, id)
     return g.o.sym(&w)
 
-/#/ ---- instructions ------------------------------------------------------
+# ---- instructions ------------------------------------------------------
 
-fn g_cc_of(g: &Gen, p: int) => int:
+def g_cc_of(g: &Gen, p: int) -> int:
     if p == int(Pr.Eq):
         return cc_e()
     if p == int(Pr.Ne):

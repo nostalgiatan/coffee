@@ -120,12 +120,12 @@ IR 之后的两个变换:
 
 - **映像**:代码加桩、只读数据、可写数据、槽。加载器映射成可写,填槽,再切成读执行、读、读写,**从不同时可写可执行**。外部调用经桩和槽,名字表 `Exports` 放宿主函数和先载入的模块定义的函数。
 - **格式**:`.cir`(可移植对象)、`.cim`(带符号和导入的映像,CIM2)。
-- **库**:`libcfjit.a`/`.so` + `cfjit.h`,纯 C ABI(整数和指针):`new/free/register/load/sym/replace/unload`。热替换的粒度是**模块**,旧模块保持映射由宿主确认安静后卸载;一次一个线程;每个模块有自己的堆。没有 `main` 的库靠 `cf_init` 给模块级变量赋值;`--pic` 把非 `c fn` 的符号隐藏;`cf_syscall` 的桩由目标层给出。
+- **库**:`libcfjit.a`/`.so` + `cfjit.h`,纯 C ABI(整数和指针):`new/free/register/load/sym/replace/unload`。热替换的粒度是**模块**,旧模块保持映射由宿主确认安静后卸载;一次一个线程;每个模块有自己的堆。没有 `main` 的库靠 `cf_init` 给模块级变量赋值;`--pic` 把非 `c def` 的符号隐藏;`cf_syscall` 的桩由目标层给出。
 - **跨系统**:`mmap`/`mprotect` 换成 `VirtualAlloc`/`VirtualProtect`;aarch64 写完代码要做指令缓存同步;macOS 要 `MAP_JIT`;陷阱用信号或结构化异常。
 
 ## 9. 运行时
 
-`rt/src/min.cf` 是所有系统共用的,`os_<系统>_<架构>.cf` 是系统部分(系统调用号和调用约定)。Windows 和 macOS 没有稳定的系统调用号,要换成对导入函数的调用(`c fn` 已经能声明),所以那不是"换号码"。
+`rt/src/min.cf` 是所有系统共用的,`os_<系统>_<架构>.cf` 是系统部分(系统调用号和调用约定)。Windows 和 macOS 没有稳定的系统调用号,要换成对导入函数的调用(`c def` 已经能声明),所以那不是"换号码"。
 
 ## 10. 路线
 

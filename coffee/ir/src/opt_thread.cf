@@ -1,26 +1,26 @@
 use * in opt_analysis
 use * in opt_flags
 
-/#/ The value of `v` in block `b` when parameter k of `b` is `known[k]` (`isk[k]` = 1): a constant, a known parameter, or a conversion or
-/#/ compare of such; `miss[0]` is set when it cannot be told.
-fn tc_eval(f: &Fun, b: int, v0: int, known: &buf<int>, isk: &buf<int>, miss: &buf<int>) => int:
+# The value of `v` in block `b` when parameter k of `b` is `known[k]` (`isk[k]` = 1): a constant, a known parameter, or a conversion or
+# compare of such; `miss[0]` is set when it cannot be told.
+def tc_eval(f: &Fun, b: int, v0: int, known: &buf<int>, isk: &buf<int>, miss: &buf<int>) -> int:
     let v = f.follow(v0)
     if f.is_const(v):
         return f.cval(v)
     let o = f.op[v]
-    if o == int(Op.Param) && f.blk[v] == b:
+    if o == int(Op.Param) and f.blk[v] == b:
         let k = f.aux[v]
-        if k < len(known) && isk[k] == 1:
+        if k < len(known) and isk[k] == 1:
             return known[k]
         miss[0] = 1
         return 0
-    if f.blk[v] == b && (o == int(Op.ZExt) || o == int(Op.Trunc) || o == int(Op.SExt)) && f.a[v] >= 0:
+    if f.blk[v] == b and (o == int(Op.ZExt) or o == int(Op.Trunc) or o == int(Op.SExt)) and f.a[v] >= 0:
         let x = tc_eval(f, b, f.a[v], known, isk, miss)
         let r = f.rep[v]
         if o == int(Op.ZExt):
             return unsigned_of(f.rep[f.follow(f.a[v])], x)
         return wrap(r, x)
-    if f.blk[v] == b && o == int(Op.Cmp):
+    if f.blk[v] == b and o == int(Op.Cmp):
         let p = f.aux[v]
         let x = tc_eval(f, b, f.a[v], known, isk, miss)
         let y = tc_eval(f, b, f.b[v], known, isk, miss)
@@ -35,41 +35,41 @@ fn tc_eval(f: &Fun, b: int, v0: int, known: &buf<int>, isk: &buf<int>, miss: &bu
     miss[0] = 1
     return 0
 
-/#/ An edge that passes constants to a block which does nothing but test them goes straight to the side the test takes: the flag of
-/#/ `while go:` set to false on the way out no longer comes back to the test. The block's values may be used only by its own edges.
-fn thread_const_params(f: &Fun) => bool:
+# An edge that passes constants to a block which does nothing but test them goes straight to the side the test takes: the flag of
+# `while go:` set to false on the way out no longer comes back to the test. The block's values may be used only by its own edges.
+def thread_const_params(f: &Fun) -> bool:
     if (strength_mode & 4) == 0:
-        return false
-    let changed = false
+        return False
+    let changed = False
     let ne0 = f.ne
     for e in 0..ne0:
         let b = f.eto[e]
-        if b <= 0 || f.eargn[e] == 0 || f.eargn[e] != f.npar[b] || f.efrom[e] == b:
+        if b <= 0 or f.eargn[e] == 0 or f.eargn[e] != f.npar[b] or f.efrom[e] == b:
             continue
         let t = f.blast[b]
-        if t < 0 || f.op[t] != int(Op.CondBr):
+        if t < 0 or f.op[t] != int(Op.CondBr):
             continue
-        /#/ nothing but pure instructions that the test is made of
-        let pure = true
+        # nothing but pure instructions that the test is made of
+        let pure = True
         let i = f.bfirst[b]
-        while i != t && i >= 0:
+        while i != t and i >= 0:
             let o = f.op[i]
-            if !(o == int(Op.ZExt) || o == int(Op.Trunc) || o == int(Op.SExt) || o == int(Op.Cmp)):
-                pure = false
+            if not (o == int(Op.ZExt) or o == int(Op.Trunc) or o == int(Op.SExt) or o == int(Op.Cmp)):
+                pure = False
             i = f.nx[i]
-        if !pure:
+        if not pure:
             continue
         let n = f.npar[b]
         let known: buf<int> = new_buf(int, n + 1)
         let isk: buf<int> = new_buf(int, n + 1)
-        let any = false
+        let any = False
         for k in 0..n:
             let a = f.follow(f.pool[f.eargs[e] + k])
             if f.is_const(a):
                 known[k] = f.cval(a)
                 isk[k] = 1
-                any = true
-        if !any:
+                any = True
+        if not any:
             continue
         let miss: buf<int> = new_buf(int, 1)
         let c = tc_eval(f, b, f.a[t], &known, &isk, &miss)
@@ -79,64 +79,64 @@ fn thread_const_params(f: &Fun) => bool:
         if c == 0:
             e2 = f.c[t]
         let to = f.eto[e2]
-        if to < 0 || to == b:
+        if to < 0 or to == b:
             continue
-        /#/ the arguments of the edge taken may be parameters of `b` (replaced by what `e` passes) or values from outside
-        let ok = true
+        # the arguments of the edge taken may be parameters of `b` (replaced by what `e` passes) or values from outside
+        let ok = True
         for k in 0..f.eargn[e2]:
             let x = f.follow(f.pool[f.eargs[e2] + k])
-            if f.blk[x] == b && !(f.op[x] == int(Op.Param)):
-                ok = false
-        if !ok:
+            if f.blk[x] == b and not (f.op[x] == int(Op.Param)):
+                ok = False
+        if not ok:
             continue
-        /#/ and nothing else reads what `b` defines
+        # and nothing else reads what `b` defines
         let p = f.pfirst[b]
         let ext = 0
         while p >= 0:
             ext = ext + f.uses[p]
             p = f.nx[p]
-        /#/ uses of parameters by instructions of `b`, and by the edges of `b`
+        # uses of parameters by instructions of `b`, and by the edges of `b`
         let inb = 0
         i = f.bfirst[b]
         while i >= 0:
             for u in 0..f.nval(i):
                 let v = f.val_at(i, u)
-                if v >= 0 && f.op[f.follow(v)] == int(Op.Param) && f.blk[f.follow(v)] == b:
+                if v >= 0 and f.op[f.follow(v)] == int(Op.Param) and f.blk[f.follow(v)] == b:
                     inb = inb + 1
             i = f.nx[i]
         for q in 0..f.nsucc(b):
             let e3 = f.succ_edge(b, q)
             for u in 0..f.eargn[e3]:
                 let v = f.follow(f.pool[f.eargs[e3] + u])
-                if f.op[v] == int(Op.Param) && f.blk[v] == b:
+                if f.op[v] == int(Op.Param) and f.blk[v] == b:
                     inb = inb + 1
         if inb != ext:
-            /#/ a parameter of `b` is used past the way out: the block that way gets a parameter of its own for it
-            if !tc_extend(f, b, e2, t):
+            # a parameter of `b` is used past the way out: the block that way gets a parameter of its own for it
+            if not tc_extend(f, b, e2, t):
                 continue
-        /#/ the instructions of `b` are used by itself only
-        let outer = false
+        # the instructions of `b` are used by itself only
+        let outer = False
         i = f.bfirst[b]
-        while i != t && i >= 0:
+        while i != t and i >= 0:
             let inner = 0
             let j = f.nx[i]
             while j >= 0:
                 for u in 0..f.nval(j):
-                    if f.val_at(j, u) >= 0 && f.follow(f.val_at(j, u)) == i:
+                    if f.val_at(j, u) >= 0 and f.follow(f.val_at(j, u)) == i:
                         inner = inner + 1
                 j = f.nx[j]
             if f.uses[i] != inner:
-                outer = true
+                outer = True
             i = f.nx[i]
         if outer:
             continue
         tc_redirect(f, e, e2, b)
-        changed = true
+        changed = True
     return changed
 
-/#/ The parameters of `b` that are used outside it, all in blocks the target of edge `e2` dominates (and that block is entered only
-/#/ along `e2`), are passed along `e2` as parameters the target gets, which the uses there read instead.
-fn tc_extend(f: &Fun, b: int, e2: int, t: int) => bool:
+# The parameters of `b` that are used outside it, all in blocks the target of edge `e2` dominates (and that block is entered only
+# along `e2`), are passed along `e2` as parameters the target gets, which the uses there read instead.
+def tc_extend(f: &Fun, b: int, e2: int, t: int) -> bool:
     let to = f.eto[e2]
     let nin = 0
     for e in 0..f.ne:
@@ -150,33 +150,33 @@ fn tc_extend(f: &Fun, b: int, e2: int, t: int) => bool:
     for e in 0..f.ne:
         if f.eto[e] == to2:
             nin2 = nin2 + 1
-    if nin != 1 || to <= 0 || to2 <= 0 || to2 == b:
-        return false
+    if nin != 1 or to <= 0 or to2 <= 0 or to2 == b:
+        return False
     let nb = f.nb
     let rpo: buf<int> = new_buf(int, nb + 1)
     let idom: buf<int> = new_buf(int, nb + 1)
     let pc: buf<int> = new_buf(int, nb + 2)
     let pl: buf<int> = new_buf(int, f.ne + 1)
     dominators(f, &rpo, &idom, &pc, &pl)
-    /#/ the blocks `to` dominates
+    # the blocks `to` dominates
     let inr: buf<int> = new_buf(int, nb + 1)
     let inr2: buf<int> = new_buf(int, nb + 1)
     for r in 0..nb:
         let y = r
         let guard = 0
-        while y >= 0 && y != to && idom[y] >= 0 && idom[y] != y && guard < nb + 2:
+        while y >= 0 and y != to and idom[y] >= 0 and idom[y] != y and guard < nb + 2:
             y = idom[y]
             guard = guard + 1
-        if y == to && r != b:
+        if y == to and r != b:
             inr[r] = 1
         y = r
         guard = 0
-        while y >= 0 && y != to2 && idom[y] >= 0 && idom[y] != y && guard < nb + 2:
+        while y >= 0 and y != to2 and idom[y] >= 0 and idom[y] != y and guard < nb + 2:
             y = idom[y]
             guard = guard + 1
-        if y == to2 && r != b && inr[r] == 0:
+        if y == to2 and r != b and inr[r] == 0:
             inr2[r] = 1
-    /#/ every use of a parameter of `b` outside `b` must be in that region
+    # every use of a parameter of `b` outside `b` must be in that region
     let np = f.npar[b]
     let want: buf<int> = new_buf(int, np + 1)
     let nw = 0
@@ -188,7 +188,7 @@ fn tc_extend(f: &Fun, b: int, e2: int, t: int) => bool:
         while i >= 0:
             for u in 0..f.nval(i):
                 let v = f.val_at(i, u)
-                if v >= 0 && f.follow(v) == p:
+                if v >= 0 and f.follow(v) == p:
                     inside = inside + 1
             i = f.nx[i]
         for k in 0..f.nsucc(b):
@@ -197,7 +197,7 @@ fn tc_extend(f: &Fun, b: int, e2: int, t: int) => bool:
                 if f.follow(f.pool[f.eargs[e3] + u]) == p:
                     inside = inside + 1
         if f.uses[p] > inside:
-            /#/ count the uses in the region
+            # count the uses in the region
             let inreg = 0
             for r in 0..nb:
                 if inr[r] == 1:
@@ -205,7 +205,7 @@ fn tc_extend(f: &Fun, b: int, e2: int, t: int) => bool:
                     while j >= 0:
                         for u in 0..f.nval(j):
                             let v = f.val_at(j, u)
-                            if v >= 0 && f.follow(v) == p:
+                            if v >= 0 and f.follow(v) == p:
                                 inreg = inreg + 1
                         j = f.nx[j]
                     for k in 0..f.nsucc(r):
@@ -213,7 +213,7 @@ fn tc_extend(f: &Fun, b: int, e2: int, t: int) => bool:
                         for u in 0..f.eargn[e3]:
                             if f.follow(f.pool[f.eargs[e3] + u]) == p:
                                 inreg = inreg + 1
-            /#/ and in the region of the side not taken, which `b` still leads to alone
+            # and in the region of the side not taken, which `b` still leads to alone
             let inreg2 = 0
             for r in 0..nb:
                 if inr2[r] == 1:
@@ -221,7 +221,7 @@ fn tc_extend(f: &Fun, b: int, e2: int, t: int) => bool:
                     while j >= 0:
                         for u in 0..f.nval(j):
                             let v = f.val_at(j, u)
-                            if v >= 0 && f.follow(v) == p:
+                            if v >= 0 and f.follow(v) == p:
                                 inreg2 = inreg2 + 1
                         j = f.nx[j]
                     for k in 0..f.nsucc(r):
@@ -229,16 +229,16 @@ fn tc_extend(f: &Fun, b: int, e2: int, t: int) => bool:
                         for u in 0..f.eargn[e3]:
                             if f.follow(f.pool[f.eargs[e3] + u]) == p:
                                 inreg2 = inreg2 + 1
-            if inside + inreg + inreg2 != f.uses[p] || (inreg2 > 0 && nin2 != 1):
-                return false
+            if inside + inreg + inreg2 != f.uses[p] or (inreg2 > 0 and nin2 != 1):
+                return False
             if inreg > 0:
                 want[nw] = p
                 nw = nw + 1
         p = f.nx[p]
         q = q + 1
     if nw == 0:
-        return true
-    /#/ the new parameters, their arguments on `e2`, and the uses
+        return True
+    # the new parameters, their arguments on `e2`, and the uses
     let at = f.np
     for k in 0..f.eargn[e2]:
         f.pool_put(f.follow(f.pool[f.eargs[e2] + k]))
@@ -261,7 +261,7 @@ fn tc_extend(f: &Fun, b: int, e2: int, t: int) => bool:
                 while j >= 0:
                     for u in 0..f.nval(j):
                         let v = f.val_at(j, u)
-                        if v >= 0 && f.follow(v) == want[k]:
+                        if v >= 0 and f.follow(v) == want[k]:
                             f.set_val_at(j, u, pn)
                             f.uses[want[k]] = f.uses[want[k]] - 1
                             f.uses[pn] = f.uses[pn] + 1
@@ -273,15 +273,15 @@ fn tc_extend(f: &Fun, b: int, e2: int, t: int) => bool:
                             f.pool[f.eargs[e3] + u] = pn
                             f.uses[want[k]] = f.uses[want[k]] - 1
                             f.uses[pn] = f.uses[pn] + 1
-    return true
+    return True
 
-/#/ Edge `e` into block `b` is made a copy of edge `e2` out of it: the arguments of `e2` that are parameters of `b` are what `e` passes.
-fn tc_redirect(f: &Fun, e: int, e2: int, b: int) => void:
+# Edge `e` into block `b` is made a copy of edge `e2` out of it: the arguments of `e2` that are parameters of `b` are what `e` passes.
+def tc_redirect(f: &Fun, e: int, e2: int, b: int) -> void:
     let to = f.eto[e2]
     let at = f.np
     for k in 0..f.eargn[e2]:
         let x = f.follow(f.pool[f.eargs[e2] + k])
-        if f.op[x] == int(Op.Param) && f.blk[x] == b:
+        if f.op[x] == int(Op.Param) and f.blk[x] == b:
             f.pool_put(f.pool[f.eargs[e] + f.aux[x]])
         else:
             f.pool_put(x)
@@ -295,21 +295,21 @@ fn tc_redirect(f: &Fun, e: int, e2: int, b: int) => void:
         let x = f.follow(f.pool[f.eargs[e] + k])
         f.uses[x] = f.uses[x] + 1
 
-/#/ An edge into a block that only jumps on, with parameters, goes to where that block jumps, passing what it was passed.
-fn thread_forward(f: &Fun) => bool:
+# An edge into a block that only jumps on, with parameters, goes to where that block jumps, passing what it was passed.
+def thread_forward(f: &Fun) -> bool:
     if (strength_mode & 4) == 0:
-        return false
-    let changed = false
+        return False
+    let changed = False
     for e in 0..f.ne:
         let b = f.eto[e]
-        if b <= 0 || f.efrom[e] == b || f.npar[b] == 0 || f.eargn[e] != f.npar[b]:
+        if b <= 0 or f.efrom[e] == b or f.npar[b] == 0 or f.eargn[e] != f.npar[b]:
             continue
         let t = f.blast[b]
-        if t < 0 || f.bfirst[b] != t || f.op[t] != int(Op.Br):
+        if t < 0 or f.bfirst[b] != t or f.op[t] != int(Op.Br):
             continue
         let e2 = f.aux[t]
         let to = f.eto[e2]
-        if to < 0 || to == b:
+        if to < 0 or to == b:
             continue
         let ext = 0
         let p = f.pfirst[b]
@@ -319,10 +319,10 @@ fn thread_forward(f: &Fun) => bool:
         let inb = 0
         for u in 0..f.eargn[e2]:
             let v = f.follow(f.pool[f.eargs[e2] + u])
-            if f.op[v] == int(Op.Param) && f.blk[v] == b:
+            if f.op[v] == int(Op.Param) and f.blk[v] == b:
                 inb = inb + 1
         if inb != ext:
             continue
         tc_redirect(f, e, e2, b)
-        changed = true
+        changed = True
     return changed

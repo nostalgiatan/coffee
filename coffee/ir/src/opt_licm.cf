@@ -1,70 +1,70 @@
 use * in opt_analysis
 
-/#/ ---- loop-invariant code ---------------------------------------------------
+# ---- loop-invariant code ---------------------------------------------------
 
-/#/ Does instruction `i` write memory or call something?
-/#/ Is `v` the address of (a field of) what a reference parameter of the function points to?
-fn deref_ok(f: &Fun, v: int) => bool:
+# Does instruction `i` write memory or call something?
+# Is `v` the address of (a field of) what a reference parameter of the function points to?
+def deref_ok(f: &Fun, v: int) -> bool:
     let x = f.follow(v)
-    while x >= 0 && f.op[x] == int(Op.Field) && f.a[x] >= 0:
+    while x >= 0 and f.op[x] == int(Op.Field) and f.a[x] >= 0:
         x = f.follow(f.a[x])
-    return x >= 0 && f.op[x] == int(Op.Param) && f.blk[x] == 0 && f.ty[x] == 0 && f.rep[x] == int(Rp.Ptr)
+    return x >= 0 and f.op[x] == int(Op.Param) and f.blk[x] == 0 and f.ty[x] == 0 and f.rep[x] == int(Rp.Ptr)
 
-/#/ What kind of memory the write `i` changes: 1 for a store of a float, 2 for a store of a small integer,
-/#/ 3 for a store of a 64-bit integer into a buffer element,
-/#/ 0 for anything else. A float or a small integer is never part of the pointer or length of a buffer
-/#/ (nor of the other 8-byte things), so such a store leaves those as they were; a load of a float is
-/#/ changed by a store of a float only, a load of a small integer by a store of a small integer.
-fn store_class(f: &Fun, i: int) => int:
-    if f.op[i] != int(Op.Store) || f.b[i] < 0:
+# What kind of memory the write `i` changes: 1 for a store of a float, 2 for a store of a small integer,
+# 3 for a store of a 64-bit integer into a buffer element,
+# 0 for anything else. A float or a small integer is never part of the pointer or length of a buffer
+# (nor of the other 8-byte things), so such a store leaves those as they were; a load of a float is
+# changed by a store of a float only, a load of a small integer by a store of a small integer.
+def store_class(f: &Fun, i: int) -> int:
+    if f.op[i] != int(Op.Store) or f.b[i] < 0:
         return 0
     let r = f.rep[f.follow(f.b[i])]
     if rp_is_float(r):
         return 1
-    if r == int(Rp.I8) || r == int(Rp.I16) || r == int(Rp.I32):
+    if r == int(Rp.I8) or r == int(Rp.I16) or r == int(Rp.I32):
         return 2
-    /#/ a wide integer stored into an element of a buffer: the header of a buffer (its pointer and length)
-    /#/ is not in the block of elements, so a load through a reference parameter is not changed
-    if r == int(Rp.I64) && f.op[f.follow(f.a[i])] == int(Op.Index):
+    # a wide integer stored into an element of a buffer: the header of a buffer (its pointer and length)
+    # is not in the block of elements, so a load through a reference parameter is not changed
+    if r == int(Rp.I64) and f.op[f.follow(f.a[i])] == int(Op.Index):
         return 3
     return 0
 
-/#/ May the load `i` read something that the writes of a loop (`mem`: of any kind, `memf`: only floats,
-/#/ `memn`: only small integers, `memw`: only elements of buffers, which every load but one through a
-/#/ reference parameter may read) change?
-fn load_blocked(f: &Fun, i: int, mem: bool, memf: bool, memn: bool, memw: bool) => bool:
+# May the load `i` read something that the writes of a loop (`mem`: of any kind, `memf`: only floats,
+# `memn`: only small integers, `memw`: only elements of buffers, which every load but one through a
+# reference parameter may read) change?
+def load_blocked(f: &Fun, i: int, mem: bool, memf: bool, memn: bool, memw: bool) -> bool:
     if mem:
-        return true
+        return True
     let r = f.rep[i]
-    if memf && rp_is_float(r):
-        return true
-    if memn && (r == int(Rp.I8) || r == int(Rp.I16) || r == int(Rp.I32)):
-        return true
-    if !memw:
-        return false
-    /#/ the pointer of a buffer, or a field (its length, a field of a class): not what a `&int` may point at
-    return !(deref_ok(f, f.a[i]) && (r == int(Rp.Ptr) || f.op[f.follow(f.a[i])] == int(Op.Field)))
+    if memf and rp_is_float(r):
+        return True
+    if memn and (r == int(Rp.I8) or r == int(Rp.I16) or r == int(Rp.I32)):
+        return True
+    if not memw:
+        return False
+    # the pointer of a buffer, or a field (its length, a field of a class): not what a `&int` may point at
+    return not (deref_ok(f, f.a[i]) and (r == int(Rp.Ptr) or f.op[f.follow(f.a[i])] == int(Op.Field)))
 
-fn writes_memory(f: &Fun, i: int) => bool:
+def writes_memory(f: &Fun, i: int) -> bool:
     let o = f.op[i]
-    if o == int(Op.Store) || o == int(Op.Call) || o == int(Op.CCall) || o == int(Op.CallI) || o == int(Op.Alloc) || o == int(Op.Free) || o == int(Op.Drop) || o == int(Op.Clone) || o == int(Op.FRem):
-        return true
-    return f.tab.has(o, f_writes()) || f.tab.has(o, f_consumes())
+    if o == int(Op.Store) or o == int(Op.Call) or o == int(Op.CCall) or o == int(Op.CallI) or o == int(Op.Alloc) or o == int(Op.Free) or o == int(Op.Drop) or o == int(Op.Clone) or o == int(Op.FRem):
+        return True
+    return f.tab.has(o, f_writes()) or f.tab.has(o, f_consumes())
 
-/#/ Moves the instructions of a loop that depend only on what is computed before it to just before
-/#/ the end of the block that enters the loop (made when the loop has several entries or the entry
-/#/ block branches two ways). A load moves when nothing in the loop writes memory and it is in the
-/#/ header, which runs whenever the loop is entered.
-fn hoist_invariants(f: &Fun) => bool:
+# Moves the instructions of a loop that depend only on what is computed before it to just before
+# the end of the block that enters the loop (made when the loop has several entries or the entry
+# block branches two ways). A load moves when nothing in the loop writes memory and it is in the
+# header, which runs whenever the loop is entered.
+def hoist_invariants(f: &Fun) -> bool:
     if f.nb < 2:
-        return false
+        return False
     let nb = f.nb
     let rpo: buf<int> = new_buf(int, nb + 1)
     let idom: buf<int> = new_buf(int, nb + 1)
     let pc: buf<int> = new_buf(int, nb + 2)
     let pl: buf<int> = new_buf(int, f.ne + 1)
     let np = dominators(f, &rpo, &idom, &pc, &pl)
-    let changed = false
+    let changed = False
     let inl: buf<int> = new_buf(int, nb + 1)
     let work: buf<int> = new_buf(int, nb + 1)
     let moved: buf<int> = new_buf(int, f.ni + 1)
@@ -74,11 +74,11 @@ fn hoist_invariants(f: &Fun) => bool:
     while k >= 1:
         let h = rpo[k]
         k = k - 1
-        /#/ what was marked for the loop before is not invariant in this one
+        # what was marked for the loop before is not invariant in this one
         for r in 0..prev:
             moved[list[r]] = 0
         prev = 0
-        /#/ the latches: predecessors that the header dominates
+        # the latches: predecessors that the header dominates
         let nw = 0
         for q in 0..nb:
             inl[q] = 0
@@ -86,9 +86,9 @@ fn hoist_invariants(f: &Fun) => bool:
         for q in pc[h]..pc[h + 1]:
             let t = pl[q]
             let x = t
-            while x != h && x != 0 && idom[x] >= 0 && idom[x] != x:
+            while x != h and x != 0 and idom[x] >= 0 and idom[x] != x:
                 x = idom[x]
-            if x == h && inl[t] == 0:
+            if x == h and inl[t] == 0:
                 inl[t] = 1
                 work[nw] = t
                 nw = nw + 1
@@ -99,17 +99,17 @@ fn hoist_invariants(f: &Fun) => bool:
             let b = work[nw]
             for q in pc[b]..pc[b + 1]:
                 let t = pl[q]
-                if inl[t] == 0 && idom[t] >= 0:
+                if inl[t] == 0 and idom[t] >= 0:
                     inl[t] = 1
                     work[nw] = t
                     nw = nw + 1
-        /#/ memory written in the loop?
-        /#/ (a store of a float cannot change an integer or pointer in memory, so such a loop leaves the
-        /#/ buffer headers it indexes as they were: `memf` blocks only the loads of floats)
-        let mem = false
-        let memf = false
-        let memn = false
-        let memw = false
+        # memory written in the loop?
+        # (a store of a float cannot change an integer or pointer in memory, so such a loop leaves the
+        # buffer headers it indexes as they were: `memf` blocks only the loads of floats)
+        let mem = False
+        let memf = False
+        let memn = False
+        let memw = False
         for r in 0..np:
             let b = rpo[r]
             if inl[b] == 1:
@@ -118,26 +118,26 @@ fn hoist_invariants(f: &Fun) => bool:
                     if writes_memory(f, i):
                         let sc = store_class(f, i)
                         if sc == 1:
-                            memf = true
+                            memf = True
                         elif sc == 2:
-                            memn = true
+                            memn = True
                         elif sc == 3:
-                            memw = true
+                            memw = True
                         else:
-                            mem = true
+                            mem = True
                     i = f.nx[i]
-        /#/ the one block outside the loop that jumps to the header
+        # the one block outside the loop that jumps to the header
         let pre0 = -1
         let outs0 = 0
         for e in 0..f.ne:
             if f.eto[e] == h:
                 let fb = f.efrom[e]
-                if fb >= 0 && fb < nb && inl[fb] == 0 && idom[fb] >= 0:
+                if fb >= 0 and fb < nb and inl[fb] == 0 and idom[fb] >= 0:
                     outs0 = outs0 + 1
                     pre0 = fb
         if outs0 != 1:
             pre0 = -1
-        /#/ what can move, in order
+        # what can move, in order
         let n = 0
         for r in 0..np:
             let b = rpo[r]
@@ -146,53 +146,53 @@ fn hoist_invariants(f: &Fun) => bool:
                 while i >= 0:
                     let o = f.op[i]
                     let nxt = f.nx[i]
-                    /#/ a load of what the header loads, in a loop that writes nothing, is that load
-                    if o == int(Op.Load) && !load_blocked(f, i, mem, memf, memn, memw) && b != h && f.fwd[i] < 0:
+                    # a load of what the header loads, in a loop that writes nothing, is that load
+                    if o == int(Op.Load) and not load_blocked(f, i, mem, memf, memn, memw) and b != h and f.fwd[i] < 0:
                         let j = f.bfirst[h]
                         let found = -1
-                        while j >= 0 && found < 0:
-                            if f.op[j] == int(Op.Load) && f.fwd[j] < 0 && f.rep[j] == f.rep[i] && f.ty[j] == f.ty[i] && f.follow(f.a[j]) == f.follow(f.a[i]):
+                        while j >= 0 and found < 0:
+                            if f.op[j] == int(Op.Load) and f.fwd[j] < 0 and f.rep[j] == f.rep[i] and f.ty[j] == f.ty[i] and f.follow(f.a[j]) == f.follow(f.a[i]):
                                 found = j
                             j = f.nx[j]
-                        /#/ or the last load of it in the block that enters the loop, if nothing writes after it
-                        if found < 0 && pre0 >= 0:
+                        # or the last load of it in the block that enters the loop, if nothing writes after it
+                        if found < 0 and pre0 >= 0:
                             let q = f.blast[pre0]
-                            while q >= 0 && found < 0 && !writes_memory(f, q):
-                                if f.op[q] == int(Op.Load) && f.fwd[q] < 0 && f.rep[q] == f.rep[i] && f.ty[q] == f.ty[i] && f.follow(f.a[q]) == f.follow(f.a[i]):
+                            while q >= 0 and found < 0 and not writes_memory(f, q):
+                                if f.op[q] == int(Op.Load) and f.fwd[q] < 0 and f.rep[q] == f.rep[i] and f.ty[q] == f.ty[i] and f.follow(f.a[q]) == f.follow(f.a[i]):
                                     found = q
                                 q = f.pv[q]
                         if found >= 0:
                             replace_inst(f, i, found)
-                            changed = true
+                            changed = True
                             i = nxt
                             continue
-                    if o == int(Op.Load) && f.fwd[i] < 0 && !load_blocked(f, i, mem, memf, memn, memw) && b != h && deref_ok(f, f.a[i]):
-                        /#/ a read through a reference parameter cannot fault, so it may run before the loop is known to be entered;
-                        /#/ one equal to a load already moved is that load
+                    if o == int(Op.Load) and f.fwd[i] < 0 and not load_blocked(f, i, mem, memf, memn, memw) and b != h and deref_ok(f, f.a[i]):
+                        # a read through a reference parameter cannot fault, so it may run before the loop is known to be entered;
+                        # one equal to a load already moved is that load
                         let same = -1
                         for rr in 0..n:
                             let j = list[rr]
-                            if same < 0 && f.op[j] == int(Op.Load) && f.rep[j] == f.rep[i] && f.ty[j] == f.ty[i] && f.follow(f.a[j]) == f.follow(f.a[i]):
+                            if same < 0 and f.op[j] == int(Op.Load) and f.rep[j] == f.rep[i] and f.ty[j] == f.ty[i] and f.follow(f.a[j]) == f.follow(f.a[i]):
                                 same = j
                         if same >= 0:
                             replace_inst(f, i, same)
-                            changed = true
+                            changed = True
                             i = nxt
                             continue
-                        if f.blk[f.follow(f.a[i])] < 0 || inl[f.blk[f.follow(f.a[i])]] == 0:
+                        if f.blk[f.follow(f.a[i])] < 0 or inl[f.blk[f.follow(f.a[i])]] == 0:
                             moved[i] = 1
                             list[n] = i
                             n = n + 1
                             i = nxt
                             continue
-                    if f.fwd[i] < 0 && (pure_op(o) || (o == int(Op.Load) && !load_blocked(f, i, mem, memf, memn, memw) && b == h)):
-                        let ok = true
+                    if f.fwd[i] < 0 and (pure_op(o) or (o == int(Op.Load) and not load_blocked(f, i, mem, memf, memn, memw) and b == h)):
+                        let ok = True
                         for u in 0..f.nval(i):
                             let v = f.val_at(i, u)
                             if v >= 0:
                                 let x = f.follow(v)
-                                if f.blk[x] >= 0 && inl[f.blk[x]] == 1 && moved[x] == 0:
-                                    ok = false
+                                if f.blk[x] >= 0 and inl[f.blk[x]] == 1 and moved[x] == 0:
+                                    ok = False
                         if ok:
                             moved[i] = 1
                             list[n] = i
@@ -201,20 +201,20 @@ fn hoist_invariants(f: &Fun) => bool:
         prev = n
         if n == 0:
             continue
-        /#/ the block to move them to
+        # the block to move them to
         let outs = 0
         let oe = -1
         for e in 0..f.ne:
             let to = f.eto[e]
             if to == h:
                 let fb = f.efrom[e]
-                if fb >= 0 && fb < nb && inl[fb] == 0 && idom[fb] >= 0:
+                if fb >= 0 and fb < nb and inl[fb] == 0 and idom[fb] >= 0:
                     outs = outs + 1
                     oe = e
         if outs == 0:
             continue
         let pre = -1
-        if outs == 1 && f.op[f.blast[f.efrom[oe]]] == int(Op.Br):
+        if outs == 1 and f.op[f.blast[f.efrom[oe]]] == int(Op.Br):
             pre = f.efrom[oe]
         else:
             let keep = f.cur
@@ -230,9 +230,9 @@ fn hoist_invariants(f: &Fun) => bool:
             for e in 0..f.ne - 1:
                 if f.eto[e] == h:
                     let fb = f.efrom[e]
-                    if fb >= 0 && fb < nb && inl[fb] == 0 && idom[fb] >= 0:
+                    if fb >= 0 and fb < nb and inl[fb] == 0 and idom[fb] >= 0:
                         f.eto[e] = pre
-            return true
+            return True
         let t = f.blast[pre]
         for r in 0..n:
             let i = list[r]
@@ -245,5 +245,5 @@ fn hoist_invariants(f: &Fun) => bool:
             else:
                 f.bfirst[pre] = i
             f.pv[t] = i
-        changed = true
+        changed = True
     return changed

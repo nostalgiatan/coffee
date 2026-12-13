@@ -10,12 +10,12 @@
 
 `ir/src/drive.cf` 提供辅助函数。`expect_exit(源码, 期望退出码)` 把源码编译、链接、运行,比较退出码,返回 0 或 1:
 
-```
+```coffee
 use * in drive
 
-fn main() => int:
+def main() -> int:
     let m = 0
-    m = m + expect_exit("fn main() => int:\n    return 3\n", 3)
+    m = m + expect_exit("def main() -> int:\n    return 3\n", 3)
     return m
 ```
 
@@ -27,7 +27,7 @@ fn main() => int:
 
 手工构造 IR,调用 `optimize`,再数指令。`tests/test_opt.cf` 里有 `count_op(f, 操作码)` 和 `sound(编号, f)`(检查验证器没有报错)可以直接用:
 
-```
+```coffee
 let f = new_fun("name", int(Rp.I64))
 let b = f.new_block()
 f.set_block(b)

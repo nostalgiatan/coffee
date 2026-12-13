@@ -24,7 +24,7 @@ def esc(s):
 
 
 lines = ['use * in own_probe', 'use printf, fflush, putchar in libc of c', '',
-         'fn report(t: &Tys, a: &Ast, g: &Syms, m: int, file: int) => int:',
+         'def report(t: &Tys, a: &Ast, g: &Syms, m: int, file: int) -> int:',
          '    let r = check_types(t, g, a, m)',
          '    let f = check_own(t, g, a, &r)',
          '    for i in 0..f.diags.n:',
@@ -33,7 +33,7 @@ lines = ['use * in own_probe', 'use printf, fflush, putchar in libc of c', '',
          '            putchar(a.byte_at(k))',
          '        putchar(10)',
          '    fflush(0)',
-         '    return f.diags.n', '', 'fn main() => int:', '    let g = new_globals()', '    let t = new_tys()', '    let bad = 0']
+         '    return f.diags.n', '', 'def main() -> int:', '    let g = new_globals()', '    let t = new_tys()', '    let bad = 0']
 for i, f in enumerate(files):
     lines.append('    let a%d = parse("%s")' % (i, esc(open(f, encoding='utf8').read())))
 for i, f in enumerate(modules):

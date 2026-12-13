@@ -1,19 +1,19 @@
 use * in opt_cfg
 
-/#/ Does the value of `i` depend on its operands alone (no memory, no call)?
-fn pure_op(o: int) => bool:
-    if o >= int(Op.Add) && o <= int(Op.FNeg) && o != int(Op.FRem):
-        return true
-    if o >= int(Op.Cmp) && o <= int(Op.Insert):
-        return true
-    return o == int(Op.Field) || o == int(Op.Index)
+# Does the value of `i` depend on its operands alone (no memory, no call)?
+def pure_op(o: int) -> bool:
+    if o >= int(Op.Add) and o <= int(Op.FNeg) and o != int(Op.FRem):
+        return True
+    if o >= int(Op.Cmp) and o <= int(Op.Insert):
+        return True
+    return o == int(Op.Field) or o == int(Op.Index)
 
-fn commutes(o: int) => bool:
-    return o == int(Op.Add) || o == int(Op.Mul) || o == int(Op.And) || o == int(Op.Or) || o == int(Op.Xor) || o == int(Op.FAdd) || o == int(Op.FMul)
+def commutes(o: int) -> bool:
+    return o == int(Op.Add) or o == int(Op.Mul) or o == int(Op.And) or o == int(Op.Or) or o == int(Op.Xor) or o == int(Op.FAdd) or o == int(Op.FMul)
 
-/#/ The operands of pure instruction `i` as values, the first two in a fixed order when the
-/#/ operation commutes. Returns them in `k[0..3]`.
-fn operands(f: &Fun, i: int, k: &buf<int>) => void:
+# The operands of pure instruction `i` as values, the first two in a fixed order when the
+# operation commutes. Returns them in `k[0..3]`.
+def operands(f: &Fun, i: int, k: &buf<int>) -> void:
     let x = -1
     let y = -1
     let z = -1
@@ -23,7 +23,7 @@ fn operands(f: &Fun, i: int, k: &buf<int>) => void:
         y = f.follow(f.b[i])
     if f.c[i] >= 0:
         z = f.follow(f.c[i])
-    if commutes(f.op[i]) && x > y:
+    if commutes(f.op[i]) and x > y:
         let t = x
         x = y
         y = t
@@ -31,9 +31,9 @@ fn operands(f: &Fun, i: int, k: &buf<int>) => void:
     k[1] = y
     k[2] = z
 
-/#/ The blocks reachable from the entry in reverse post-order (`rpo`, the count returned) and their
-/#/ immediate dominators (`idom`, -1 for the unreachable).
-fn dominators(f: &Fun, rpo: &buf<int>, idom: &buf<int>, pc: &buf<int>, pl: &buf<int>) => int:
+# The blocks reachable from the entry in reverse post-order (`rpo`, the count returned) and their
+# immediate dominators (`idom`, -1 for the unreachable).
+def dominators(f: &Fun, rpo: &buf<int>, idom: &buf<int>, pc: &buf<int>, pl: &buf<int>) -> int:
     let nb = f.nb
     let visited: buf<int> = new_buf(int, nb + 1)
     let ci: buf<int> = new_buf(int, nb + 1)
@@ -45,11 +45,11 @@ fn dominators(f: &Fun, rpo: &buf<int>, idom: &buf<int>, pc: &buf<int>, pl: &buf<
     visited[0] = 1
     while sp > 0:
         let b = stack[sp - 1]
-        if f.terminated(b) && ci[b] < f.nsucc(b):
-            /#/ the last successor first, so that the first one comes first in reverse post-order
+        if f.terminated(b) and ci[b] < f.nsucc(b):
+            # the last successor first, so that the first one comes first in reverse post-order
             let t = f.eto[f.succ_edge(b, f.nsucc(b) - 1 - ci[b])]
             ci[b] = ci[b] + 1
-            if t >= 0 && t < nb && visited[t] == 0:
+            if t >= 0 and t < nb and visited[t] == 0:
                 visited[t] = 1
                 stack[sp] = t
                 sp = sp + 1
@@ -64,7 +64,7 @@ fn dominators(f: &Fun, rpo: &buf<int>, idom: &buf<int>, pc: &buf<int>, pl: &buf<
     for b in 0..nb:
         idom[b] = -1
     idom[0] = 0
-    /#/ the predecessors: those of block b are pl[pc[b] .. pc[b + 1]]
+    # the predecessors: those of block b are pl[pc[b] .. pc[b + 1]]
     for k in 0..np:
         let b = rpo[k]
         for s in 0..f.nsucc(b):
@@ -81,9 +81,9 @@ fn dominators(f: &Fun, rpo: &buf<int>, idom: &buf<int>, pc: &buf<int>, pl: &buf<
             if t >= 0:
                 pl[pc[t] + fill[t]] = b
                 fill[t] = fill[t] + 1
-    let changed = true
+    let changed = True
     while changed:
-        changed = false
+        changed = False
         for k in 1..np:
             let b = rpo[k]
             let nd = -1
@@ -103,11 +103,11 @@ fn dominators(f: &Fun, rpo: &buf<int>, idom: &buf<int>, pc: &buf<int>, pl: &buf<
                         nd = x
             if nd != idom[b]:
                 idom[b] = nd
-                changed = true
+                changed = True
     return np
 
-/#/ Replaces instruction `i` by the value `v` everywhere.
-fn replace_inst(f: &Fun, i: int, v: int) => void:
+# Replaces instruction `i` by the value `v` everywhere.
+def replace_inst(f: &Fun, i: int, v: int) -> void:
     f.uses[v] = f.uses[v] + f.uses[i]
     f.fwd[i] = v
     unuse(f, i)

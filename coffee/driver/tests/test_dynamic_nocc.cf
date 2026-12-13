@@ -1,14 +1,14 @@
-/#/ `--no-cc`: a program that uses the C library (`printf`, `sqrt`) is linked dynamically by the built-in
-/#/ linker, with no `cc` on the PATH; the output goes through stdio, which the C library flushes at exit.
+# `--no-cc`: a program that uses the C library (`printf`, `sqrt`) is linked dynamically by the built-in
+# linker, with no `cc` on the PATH; the output goes through stdio, which the C library flushes at exit.
 use * in say
 use * in files
 use * in cstr
 use * in txt
 use system, fflush in libc of c
 
-fn main() => int:
+def main() -> int:
     system("rm -rf dn && mkdir dn")
-    let src = "use printf, puts in libc of c\nuse sqrt in libm of c\n\nfn main() => int:\n    puts(\"hello\")\n    printf(\"%.1f %d\\n\", sqrt(16.0), 7)\n    return 3\n"
+    let src = "use printf, puts in libc of c\nuse sqrt in libm of c\n\ndef main() -> int:\n    puts(\"hello\")\n    printf(\"%.1f %d\\n\", sqrt(16.0), 7)\n    return 3\n"
     let p = txt_of("dn/d.cf")
     let t = txt_of(&src)
     write_file(&p, &t)
@@ -21,15 +21,15 @@ fn main() => int:
     if o.n != 12:
         say(f"MISS: output has {o.n} bytes, want 12\n")
         m = 1
-    /#/ C code that reads library variables directly (copy relocations), when a C compiler can make the object
+    # C code that reads library variables directly (copy relocations), when a C compiler can make the object
     if system("command -v cc > /dev/null 2>&1") == 0:
         let cs = "#include <stdio.h>\nextern char **environ;\nint f(int x) { fputs(\"hi\\n\", stdout); return environ != 0 ? x + 1 : 0; }\n"
-        let us = "use f in g3 of c\n\nfn main() => int:\n    return f(41)\n"
+        let us = "use f in g3 of c\n\ndef main() -> int:\n    return f(41)\n"
         let cp = txt_of("dn/g3.c")
         let ct = txt_of(&cs)
         write_file(&cp, &ct)
         let cf = txt_of("dn/g3.cfc")
-        let cft = txt_of("c fn f(x: int(4)+) => int(4)+:\n")
+        let cft = txt_of("c def f(x: int(4)+) -> int(4)+:\n")
         write_file(&cf, &cft)
         let up = txt_of("dn/u3.cf")
         let ut = txt_of(&us)
@@ -38,17 +38,17 @@ fn main() => int:
         if r2 != 10752:
             say(f"MISS: copy relocations: status {r2}, want 10752\n")
             m = m + 1
-    /#/ a shared library next to its `.cfc`: found at run time through DT_RUNPATH, with no LD_LIBRARY_PATH
+    # a shared library next to its `.cfc`: found at run time through DT_RUNPATH, with no LD_LIBRARY_PATH
     if system("command -v cc > /dev/null 2>&1") == 0:
         let ls = "int twice(int x) { return x * 2; }\n"
         let lp = txt_of("dn/libso1.c")
         let lt = txt_of(&ls)
         write_file(&lp, &lt)
         let sc = txt_of("dn/so1.cfc")
-        let sct = txt_of("c fn twice(x: int(4)+) => int(4)+:\n")
+        let sct = txt_of("c def twice(x: int(4)+) -> int(4)+:\n")
         write_file(&sc, &sct)
         let sp = txt_of("dn/s1.cf")
-        let st = txt_of("use twice in so1 of c\n\nfn main() => int:\n    return twice(21)\n")
+        let st = txt_of("use twice in so1 of c\n\ndef main() -> int:\n    return twice(21)\n")
         write_file(&sp, &st)
         let r3 = system("cd dn && cc -shared -fPIC -o libso1.so libso1.c && PATH=$(dirname $(command -v coffee2)):/nonexistent coffee2 s1.cf --no-cc -o s1 > build3.log 2>&1 && env -u LD_LIBRARY_PATH ./s1")
         if r3 != 10752:

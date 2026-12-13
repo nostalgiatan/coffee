@@ -1,20 +1,20 @@
-/#/ The type table of the type checker.
-/#/
-/#/ A type is a row of four `buf<int>` columns and has an id. Types are hash-consed, so two
-/#/ types are the same type exactly when their ids are equal. Operands:
-/#/
-/#/   Error                         the type of an expression that is already reported wrong
-/#/   Void, Bool, Str, Object
-/#/   Int     a=bytes  b=1 signed    Float  a=bytes
-/#/   Buf     a=element (-1: the raw C pointer `buf`)     Slice  a=element
-/#/   Array   a=element  b=length
-/#/   Ref     a=target  b=1 for `&mut`
-/#/   Tuple   a=first argument  b=count
-/#/   Fn      a=first argument  b=count (parameters)  c=return type
-/#/   Named   a=symbol row of the class or enum  b=first argument  c=count (type arguments)
-/#/   Param   a=the type parameter's number
-/#/
-/#/ Argument lists (tuple elements, parameters, type arguments) live in one pool.
+# The type table of the type checker.
+#
+# A type is a row of four `buf<int>` columns and has an id. Types are hash-consed, so two
+# types are the same type exactly when their ids are equal. Operands:
+#
+#   Error                         the type of an expression that is already reported wrong
+#   Void, Bool, Str, Object
+#   Int     a=bytes  b=1 signed    Float  a=bytes
+#   Buf     a=element (-1: the raw C pointer `buf`)     Slice  a=element
+#   Array   a=element  b=length
+#   Ref     a=target  b=1 for `&mut`
+#   Tuple   a=first argument  b=count
+#   Fn      a=first argument  b=count (parameters)  c=return type
+#   Named   a=symbol row of the class or enum  b=first argument  c=count (type arguments)
+#   Param   a=the type parameter's number
+#
+# Argument lists (tuple elements, parameters, type arguments) live in one pool.
 use * in sema
 use Syms, Sk in sym_table
 
@@ -41,19 +41,19 @@ class Tys:
     b: buf<int>
     c: buf<int>
     hash: buf<int>
-    /#/ chains of types by hash: heads (type + 1) and next
+    # chains of types by hash: heads (type + 1) and next
     bh: buf<int>
     bn: buf<int>
     n: int
     args: buf<int>
     args_n: int
-    /#/ the cursor of `from_ref`
+    # the cursor of `from_ref`
     pos: int
     params: int
-    /#/ 1 while the first `>` of a `>>` token has been taken
+    # 1 while the first `>` of a `>>` token has been taken
     half: int
 
-    fn grow(self) => void:
+    def grow(self) -> void:
         if self.n < len(self.kind):
             return
         let cap = (self.n + 1) * 2
@@ -64,31 +64,31 @@ class Tys:
         self.hash = buf_resize(self.hash, cap)
         self.bn = buf_resize(self.bn, cap)
 
-    fn set_pos(self, p: int) => void:
+    def set_pos(self, p: int) -> void:
         self.pos = p
 
-    fn set_half(self, h: int) => void:
+    def set_half(self, h: int) -> void:
         self.half = h
 
-    fn set_args_n(self, n: int) => void:
+    def set_args_n(self, n: int) -> void:
         self.args_n = n
 
-    fn push_arg(self, t: int) => void:
+    def push_arg(self, t: int) -> void:
         if self.args_n >= len(self.args):
             self.args = buf_resize(self.args, (self.args_n + 1) * 2)
         self.args[self.args_n] = t
         self.args_n = self.args_n + 1
 
-    fn list_hash(self, start: int, count: int) => int:
+    def list_hash(self, start: int, count: int) -> int:
         let h = 7
         for i in 0..count:
             h = (h * 31 + self.args[start + i] + 1) % 1000003
         return h
 
-    /#/ The id of the type with these operands, adding it when new. For the list kinds the
-    /#/ arguments were just pushed from `start`; an equal earlier list replaces them.
-    fn intern(self, kind: int, a: int, b: int, c: int, start: int) => int:
-        let list = kind == int(Ty.Tuple) || kind == int(Ty.Fn) || kind == int(Ty.Named)
+    # The id of the type with these operands, adding it when new. For the list kinds the
+    # arguments were just pushed from `start`; an equal earlier list replaces them.
+    def intern(self, kind: int, a: int, b: int, c: int, start: int) -> int:
+        let list = kind == int(Ty.Tuple) or kind == int(Ty.Fn) or kind == int(Ty.Named)
         let count = 0
         if list:
             if kind == int(Ty.Named):
@@ -103,12 +103,12 @@ class Tys:
             h = (h * 31 + self.list_hash(start, count)) % 1000003
         let j = self.bh[(h & 1073741823) % len(self.bh)] - 1
         while j >= 0:
-            if self.hash[j] == h && self.kind[j] == kind:
-                let same = false
+            if self.hash[j] == h and self.kind[j] == kind:
+                let same = False
                 if list:
                     same = self.same_list(j, kind, a, b, c, start, count)
                 else:
-                    same = self.a[j] == a && self.b[j] == b && self.c[j] == c
+                    same = self.a[j] == a and self.b[j] == b and self.c[j] == c
                 if same:
                     if list:
                         self.args_n = start
@@ -121,7 +121,7 @@ class Tys:
             self.a[i] = a
             self.b[i] = start
             self.c[i] = count
-        elif kind == int(Ty.Tuple) || kind == int(Ty.Fn):
+        elif kind == int(Ty.Tuple) or kind == int(Ty.Fn):
             self.a[i] = start
             self.b[i] = count
             self.c[i] = c
@@ -135,92 +135,92 @@ class Tys:
         self.n = i + 1
         return i
 
-    fn same_list(self, i: int, kind: int, a: int, b: int, c: int, start: int, count: int) => bool:
+    def same_list(self, i: int, kind: int, a: int, b: int, c: int, start: int, count: int) -> bool:
         if kind == int(Ty.Named):
-            if self.a[i] != a || self.c[i] != count:
-                return false
+            if self.a[i] != a or self.c[i] != count:
+                return False
         else:
-            if self.b[i] != count || self.c[i] != c:
-                return false
+            if self.b[i] != count or self.c[i] != c:
+                return False
         let at = self.b[i]
         if kind != int(Ty.Named):
             at = self.a[i]
         for k in 0..count:
             if self.args[at + k] != self.args[start + k]:
-                return false
-        return true
+                return False
+        return True
 
-    fn simple(self, kind: int) => int:
+    def simple(self, kind: int) -> int:
         return self.intern(kind, 0, 0, 0, 0)
 
-    fn int_ty(self, bytes: int, signed: bool) => int:
+    def int_ty(self, bytes: int, signed: bool) -> int:
         let s = 0
         if signed:
             s = 1
         return self.intern(int(Ty.Int), bytes, s, 0, 0)
 
-    fn float_ty(self, bytes: int) => int:
+    def float_ty(self, bytes: int) -> int:
         return self.intern(int(Ty.Float), bytes, 0, 0, 0)
 
-    fn buf_of(self, elem: int) => int:
+    def buf_of(self, elem: int) -> int:
         return self.intern(int(Ty.Buf), elem, 0, 0, 0)
 
-    fn slice_of(self, elem: int) => int:
+    def slice_of(self, elem: int) -> int:
         return self.intern(int(Ty.Slice), elem, 0, 0, 0)
 
-    fn array_of(self, elem: int, count: int) => int:
+    def array_of(self, elem: int, count: int) -> int:
         return self.intern(int(Ty.Array), elem, count, 0, 0)
 
-    fn ref_to(self, target: int, mutable: bool) => int:
+    def ref_to(self, target: int, mutable: bool) -> int:
         let m = 0
         if mutable:
             m = 1
         return self.intern(int(Ty.Ref), target, m, 0, 0)
 
-    fn named(self, row: int) => int:
+    def named(self, row: int) -> int:
         return self.intern(int(Ty.Named), row, 0, 0, self.args_n)
 
-    fn param_ty(self, number: int) => int:
+    def param_ty(self, number: int) -> int:
         return self.intern(int(Ty.Param), number, 0, 0, 0)
 
-    /#/ The nth argument of a list type.
-    fn arg(self, t: int, i: int) => int:
+    # The nth argument of a list type.
+    def arg(self, t: int, i: int) -> int:
         return self.args[self.args_n_of(t) + i]
 
-    fn args_n_of(self, t: int) => int:
+    def args_n_of(self, t: int) -> int:
         if self.kind[t] == int(Ty.Named):
             return self.b[t]
         return self.a[t]
 
-    fn count_of(self, t: int) => int:
+    def count_of(self, t: int) -> int:
         if self.kind[t] == int(Ty.Named):
             return self.c[t]
         return self.b[t]
 
-    fn is_int(self, t: int) => bool:
+    def is_int(self, t: int) -> bool:
         return self.kind[t] == int(Ty.Int)
 
-    fn is_numeric(self, t: int) => bool:
-        return self.kind[t] == int(Ty.Int) || self.kind[t] == int(Ty.Float)
+    def is_numeric(self, t: int) -> bool:
+        return self.kind[t] == int(Ty.Int) or self.kind[t] == int(Ty.Float)
 
-    fn is_error(self, t: int) => bool:
+    def is_error(self, t: int) -> bool:
         return self.kind[t] == int(Ty.Error)
 
-    /#/ Resources move and are dropped; values are copied. A `&T` is a value.
-    fn is_resource(self, t: int) => bool:
+    # Resources move and are dropped; values are copied. A `&T` is a value.
+    def is_resource(self, t: int) -> bool:
         let k = self.kind[t]
-        if k == int(Ty.Str) || k == int(Ty.Buf) || k == int(Ty.Slice) || k == int(Ty.Object) || k == int(Ty.Named):
-            return true
+        if k == int(Ty.Str) or k == int(Ty.Buf) or k == int(Ty.Slice) or k == int(Ty.Object) or k == int(Ty.Named):
+            return True
         if k == int(Ty.Array):
             return self.is_resource(self.a[t])
         if k == int(Ty.Tuple):
             for i in 0..self.b[t]:
                 if self.is_resource(self.arg(t, i)):
-                    return true
-        return false
+                    return True
+        return False
 
-fn new_tys() => Tys:
+def new_tys() -> Tys:
     let t = Tys { kind: new_buf(int, 32), a: new_buf(int, 32), b: new_buf(int, 32), c: new_buf(int, 32), hash: new_buf(int, 32), bh: new_buf(int, 16384), bn: new_buf(int, 32), n: 0, args: new_buf(int, 32), args_n: 0, pos: 0, params: 0, half: 0 }
-    /#/ id 0 is the Error type, so that a zeroed slot reads as "already reported"
+    # id 0 is the Error type, so that a zeroed slot reads as "already reported"
     t.simple(int(Ty.Error))
     return t

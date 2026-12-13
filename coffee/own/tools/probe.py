@@ -32,7 +32,7 @@ def load():
 
 items, std = load()
 lines = ['use * in own_probe', 'use printf, fflush, putchar in libc of c', '',
-         'fn one(i: int, src: str, t: &Tys, g: &Syms) => int:',
+         'def one(i: int, src: str, t: &Tys, g: &Syms) -> int:',
          '    let a = parse(src)',
          '    let m = declare_module(g, &a, "t")',
          '    declare_types(t, g, &a, m)',
@@ -44,7 +44,7 @@ lines = ['use * in own_probe', 'use printf, fflush, putchar in libc of c', '',
          '            putchar(a.byte_at(b))',
          '        putchar(10)',
          '    fflush(0)',
-         '    return 0', '', 'fn main() => int:', '    let t = new_tys()']
+         '    return 0', '', 'def main() -> int:', '    let t = new_tys()']
 for j, (name, text) in enumerate(std):
     lines.append('    let s%d = parse("%s")' % (j, esc(text)))
 for n, (i, src) in enumerate(items):

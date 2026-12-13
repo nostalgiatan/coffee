@@ -1,5 +1,5 @@
 """Compares the Coffee analyzer with the Rust compiler on programs written in the Rust test
-suite (any string literal there that contains `fn main`).
+suite (any string literal there that contains `def main`).
 
 A program the Rust compiler accepts must give no error here (false positive otherwise). For a
 program it rejects with a name/declaration error (E101 E103 E106 E200 E201 E600) this reports
@@ -58,7 +58,7 @@ def programs():
                     end = t.find('"' + '#' * h, start)
                     if end < 0: break
                     b = t[start:end]
-                    if 'fn main' in b and b not in seen:
+                    if 'def main' in b and b not in seen:
                         seen.add(b); found.append(b)
                     i = end + 1 + h
                     continue
@@ -67,7 +67,7 @@ def programs():
                 while j < n and t[j] != '"':
                     j += 2 if t[j] == '\\' else 1
                 b = unescape(t[i + 1:j])
-                if b and 'fn main' in b and '{{' not in b and '{}' not in b and b not in seen:
+                if b and 'def main' in b and '{{' not in b and '{}' not in b and b not in seen:
                     seen.add(b); found.append(b)
                 i = j + 1
                 continue
@@ -94,7 +94,7 @@ def rust_verdict(src):
 
 def sema_verdicts(chunk):
     lines = ['use * in sema_probe', 'use printf, fflush in libc of c', '',
-             'fn one(i: int, src: str, s0: &Ast, s1: &Ast, s2: &Ast, s3: &Ast) => int:',
+             'def one(i: int, src: str, s0: &Ast, s1: &Ast, s2: &Ast, s3: &Ast) -> int:',
              '    let a = parse(src)',
              '    let g = new_globals()',
              '    declare_module(&g, s0, "' + STD[0][0] + '")',
@@ -110,7 +110,7 @@ def sema_verdicts(chunk):
              '        pline = a.toks.line[a.err_tok[0]]',
              '    printf("%d errors=%d parse=%d,%d,%d codes=", i, r.diags.errors(), a.err_count, pcode, pline)',
              '    for k in 0..r.diags.n:', '        printf("%d,", r.diags.code[k])',
-             '    printf("\\n")', '    fflush(0)', '    return 0', '', 'fn main() => int:']
+             '    printf("\\n")', '    fflush(0)', '    return 0', '', 'def main() -> int:']
     for j, (name, text) in enumerate(STD):
         lines.append('    let s%d = parse("%s")' % (j, esc(text)))
     for i, src in enumerate(chunk):

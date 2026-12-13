@@ -9,9 +9,9 @@ compiler's `src/types/` as a reference for what has to be handled, not as the sp
     let t = new_tys()
     let a = parse(src)
     let m = declare_module(&g, &a, "main")
-    declare_types(&t, &g, &a, m)          // signatures: functions, methods, fields, variants
-    let r = check_types(&t, &g, &a, m)    // bodies
-    r.diags.n                              // findings; r.node[n] is the type of node n
+    declare_types(&t, &g, &a, m)          # signatures: functions, methods, fields, variants
+    let r = check_types(&t, &g, &a, m)    # bodies
+    r.diags.n                              # findings; r.node[n] is the type of node n
 
 Modules a module imports from are declared (both `declare_module` and `declare_types`) first.
 

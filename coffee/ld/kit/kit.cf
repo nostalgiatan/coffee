@@ -1,13 +1,13 @@
-/#/ Helpers for the tests: a small writer of x86-64 relocatable objects with any sections,
-/#/ symbols and relocations (the compiler's own `elf.cf` writes only what it needs), a writer
-/#/ of `ar` archives, and running a linked program.
+# Helpers for the tests: a small writer of x86-64 relocatable objects with any sections,
+# symbols and relocations (the compiler's own `elf.cf` writes only what it needs), a writer
+# of `ar` archives, and running a linked program.
 use * in exe
 use system, chmod in libc of c
 
 class Mk:
     sh: Txt
     st: Txt
-    /#/ sections 1..: name offset in `sh`, type, flags, align, size and bytes
+    # sections 1..: name offset in `sh`, type, flags, align, size and bytes
     s_name: Col
     s_type: Col
     s_flags: Col
@@ -15,21 +15,21 @@ class Mk:
     s_size: Col
     s_data: Txt
     s_at: Col
-    /#/ symbols 1..: name offset in `st`, info, shndx, value, size
+    # symbols 1..: name offset in `st`, info, shndx, value, size
     y_name: Col
     y_info: Col
     y_shndx: Col
     y_val: Col
     y_size: Col
-    /#/ relocations: section, offset, type, symbol, addend
+    # relocations: section, offset, type, symbol, addend
     r_sec: Col
     r_off: Col
     r_type: Col
     r_sym: Col
     r_add: Col
 
-    /#/ A section; its number (from 1). `NOBITS` sections (type 8) take `size`, others `bytes`.
-    fn sec(self, name: &str, ty: int, flags: int, align: int, bytes: &Txt, size: int) => int:
+    # A section; its number (from 1). `NOBITS` sections (type 8) take `size`, others `bytes`.
+    def sec(self, name: &str, ty: int, flags: int, align: int, bytes: &Txt, size: int) -> int:
         self.s_name.push(self.sh.n)
         self.sh.put(name)
         self.sh.put_byte(0)
@@ -46,20 +46,20 @@ class Mk:
                 self.s_data.put_byte(0)
         return self.s_name.n
 
-    fn text(self, bytes: &Txt) => int:
+    def text(self, bytes: &Txt) -> int:
         return self.sec(".text", 1, 6, 16, bytes, 0)
 
-    fn rodata(self, bytes: &Txt) => int:
+    def rodata(self, bytes: &Txt) -> int:
         return self.sec(".rodata", 1, 2, 8, bytes, 0)
 
-    fn data(self, bytes: &Txt) => int:
+    def data(self, bytes: &Txt) -> int:
         return self.sec(".data", 1, 3, 8, bytes, 0)
 
-    fn bss(self, size: int) => int:
+    def bss(self, size: int) -> int:
         return self.sec(".bss", 8, 3, 8, &self.sh, size)
 
-    /#/ A symbol; its number (from 1). Local symbols must be added before the others.
-    fn sym(self, name: &str, bind: int, ty: int, shndx: int, val: int, size: int) => int:
+    # A symbol; its number (from 1). Local symbols must be added before the others.
+    def sym(self, name: &str, bind: int, ty: int, shndx: int, val: int, size: int) -> int:
         if len(name) == 0:
             self.y_name.push(0)
         else:
@@ -72,22 +72,22 @@ class Mk:
         self.y_size.push(size)
         return self.y_name.n
 
-    /#/ A global function in section `shndx` at `val`.
-    fn func(self, name: &str, shndx: int, val: int) => int:
+    # A global function in section `shndx` at `val`.
+    def func(self, name: &str, shndx: int, val: int) -> int:
         return self.sym(name, 1, 2, shndx, val, 0)
 
-    /#/ A reference to a symbol defined elsewhere.
-    fn undef(self, name: &str) => int:
+    # A reference to a symbol defined elsewhere.
+    def undef(self, name: &str) -> int:
         return self.sym(name, 1, 0, 0, 0, 0)
 
-    fn rel(self, sec: int, off: int, ty: int, sym: int, addend: int) => void:
+    def rel(self, sec: int, off: int, ty: int, sym: int, addend: int) -> void:
         self.r_sec.push(sec)
         self.r_off.push(off)
         self.r_type.push(ty)
         self.r_sym.push(sym)
         self.r_add.push(addend)
 
-    fn shdr(self, t: &Txt, name: int, ty: int, flags: int, off: int, size: int, link: int, info: int, align: int, ent: int) => void:
+    def shdr(self, t: &Txt, name: int, ty: int, flags: int, off: int, size: int, link: int, info: int, align: int, ent: int) -> void:
         put32(t, name)
         put32(t, ty)
         put64(t, flags)
@@ -99,13 +99,13 @@ class Mk:
         put64(t, align)
         put64(t, ent)
 
-    fn bytes(self) => Txt:
+    def bytes(self) -> Txt:
         let ns = self.s_name.n
         let nl = 0
         for k in 0..self.y_info.n:
             if self.y_info.b[k] >> 4 == 0:
                 nl = nl + 1
-        /#/ the symbol table: the null symbol, then ours
+        # the symbol table: the null symbol, then ours
         let syms = new_txt()
         put_zeros(&syms, 24)
         for k in 0..self.y_info.n:
@@ -118,7 +118,7 @@ class Mk:
         let strs = new_txt()
         strs.put_byte(0)
         strs.put_all(&self.st)
-        /#/ one .rela section for each section that has relocations
+        # one .rela section for each section that has relocations
         let rela = new_txt()
         let rs = new_col()
         let ro = new_col()
@@ -198,13 +198,13 @@ class Mk:
             out.b[k] = h.b[k]
         return out
 
-fn new_mk() => Mk:
+def new_mk() -> Mk:
     let sh = new_txt()
     sh.put_byte(0)
     return Mk { sh: sh, st: new_txt(), s_name: new_col(), s_type: new_col(), s_flags: new_col(), s_align: new_col(), s_size: new_col(), s_data: new_txt(), s_at: new_col(), y_name: new_col(), y_info: new_col(), y_shndx: new_col(), y_val: new_col(), y_size: new_col(), r_sec: new_col(), r_off: new_col(), r_type: new_col(), r_sym: new_col(), r_add: new_col() }
 
-/#/ An object with `.text` that is `mov eax, v; ret` at `name`.
-fn const_fn_obj(name: &str, v: int) => Txt:
+# An object with `.text` that is `mov eax, v; ret` at `name`.
+def const_fn_obj(name: &str, v: int) -> Txt:
     let m = new_mk()
     let code = new_txt()
     code.put_byte(184)
@@ -214,22 +214,22 @@ fn const_fn_obj(name: &str, v: int) => Txt:
     let f = m.func(name, t, 0)
     return m.bytes()
 
-/#/ Pads `t` with spaces to `n` bytes.
-fn field(t: &Txt, n: int) => void:
+# Pads `t` with spaces to `n` bytes.
+def field(t: &Txt, n: int) -> void:
     while t.n < n:
         t.put_byte(32)
 
-/#/ An archive: member objects in order, and the symbol index naming for each member the symbols it
-/#/ defines (`symnames` of `add` is the names separated by spaces).
+# An archive: member objects in order, and the symbol index naming for each member the symbols it
+# defines (`symnames` of `add` is the names separated by spaces).
 class Ar:
     body: Txt
-    /#/ where the header of each member is in `body`
+    # where the header of each member is in `body`
     at: Col
-    /#/ the names in the index, each ended by a NUL, and the member each belongs to
+    # the names in the index, each ended by a NUL, and the member each belongs to
     nm: Txt
     nm_mem: Col
 
-    fn add(self, name: &str, obj: &Txt, symnames: &str) => void:
+    def add(self, name: &str, obj: &Txt, symnames: &str) -> void:
         let k = self.at.n
         self.at.push(self.body.n)
         let hd = new_txt()
@@ -251,24 +251,24 @@ class Ar:
         self.body.put_all(obj)
         if self.body.n % 2 == 1:
             self.body.put_byte(10)
-        let open = false
+        let open = False
         for q in 0..len(symnames):
             if ch(symnames, q) == 32:
                 if open:
                     self.nm.put_byte(0)
-                    open = false
+                    open = False
             else:
-                if !open:
+                if not open:
                     self.nm_mem.push(k)
-                    open = true
+                    open = True
                 self.nm.put_byte(ch(symnames, q))
         if open:
             self.nm.put_byte(0)
 
-    fn bytes(self) => Txt:
+    def bytes(self) -> Txt:
         let cnt = self.nm_mem.n
         let nbytes = 4 + 4 * cnt + self.nm.n
-        /#/ the members start after the index (padded to an even size)
+        # the members start after the index (padded to an even size)
         let first = 8 + 60 + nbytes + nbytes % 2
         let t = new_txt()
         t.put("!<arch>\n")
@@ -299,41 +299,41 @@ class Ar:
         t.put_all(&self.body)
         return t
 
-fn new_ar() => Ar:
+def new_ar() -> Ar:
     return Ar { body: new_txt(), at: new_col(), nm: new_txt(), nm_mem: new_col() }
 
-/#/ Links the added inputs and writes the executable; false if the link failed.
-fn write_linked(l: &Linker, path: &str) => bool:
+# Links the added inputs and writes the executable; false if the link failed.
+def write_linked(l: &Linker, path: &str) -> bool:
     let exe = link_exe(l)
     if exe.n == 0:
-        return false
+        return False
     let p = txt_of(path)
     write_file(&p, &exe)
     chmod(path, 493)
-    return true
+    return True
 
-/#/ Runs `./path`; its exit code (-1 if it did not exit normally).
-fn run_code(path: &str) => int:
+# Runs `./path`; its exit code (-1 if it did not exit normally).
+def run_code(path: &str) -> int:
     let st = system(path)
-    if st < 0 || st % 256 != 0:
+    if st < 0 or st % 256 != 0:
         return 0 - 1
     return st // 256
 
-fn add_obj(l: &Linker, o: &Txt, name: &str) => void:
+def add_obj(l: &Linker, o: &Txt, name: &str) -> void:
     let w = txt_of(name)
     l.add_file(o, &w)
 
-fn hex_val(c: int) => int:
-    if c >= 48 && c <= 57:
+def hex_val(c: int) -> int:
+    if c >= 48 and c <= 57:
         return c - 48
-    if c >= 97 && c <= 102:
+    if c >= 97 and c <= 102:
         return c - 87
-    if c >= 65 && c <= 70:
+    if c >= 65 and c <= 70:
         return c - 55
     return 0 - 1
 
-/#/ Appends the bytes written as hex digit pairs (`"E8 00 00 00 00"`; spaces are ignored).
-fn hex(t: &Txt, s: &str) => void:
+# Appends the bytes written as hex digit pairs (`"E8 00 00 00 00"`; spaces are ignored).
+def hex(t: &Txt, s: &str) -> void:
     let hi = 0 - 1
     for k in 0..len(s):
         let v = hex_val(ch(s, k))
@@ -344,8 +344,8 @@ fn hex(t: &Txt, s: &str) => void:
                 t.put_byte(hi * 16 + v)
                 hi = 0 - 1
 
-/#/ An object whose `main` calls each of `names` (in order) and sums their results (`eax`).
-fn caller_obj(names: &str) => Txt:
+# An object whose `main` calls each of `names` (in order) and sums their results (`eax`).
+def caller_obj(names: &str) -> Txt:
     let m = new_mk()
     let c = new_txt()
     hex(&c, "4531C0")
@@ -354,7 +354,7 @@ fn caller_obj(names: &str) => Txt:
     let p = 0
     let word = new_txt()
     for k in 0..len(names) + 1:
-        if k == len(names) || ch(names, k) == 32:
+        if k == len(names) or ch(names, k) == 32:
             if word.n > 0:
                 at.push(c.n + 1)
                 hex(&c, "E8 00000000 4101C0")
@@ -370,8 +370,8 @@ fn caller_obj(names: &str) => Txt:
         m.rel(t, at.b[k], 4, sy.b[k], 0 - 4)
     return m.bytes()
 
-/#/ An object with `name` returning `v` that also calls each function in `calls`.
-fn fn_calling(name: &str, v: int, calls: &str) => Txt:
+# An object with `name` returning `v` that also calls each function in `calls`.
+def fn_calling(name: &str, v: int, calls: &str) -> Txt:
     let m = new_mk()
     let c = new_txt()
     hex(&c, "B8")

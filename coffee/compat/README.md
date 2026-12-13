@@ -30,10 +30,9 @@ Found while porting; the cases for these are left out or written to the self-hos
 
 ## Not ported
 
-About 120 of the 1063 Rust tests are not here. They test the Rust compiler itself and have no
-counterpart in the self-hosted one:
+About 120 of the 1063 Rust tests are not here. They test the Rust compiler itself. This list describes test coverage. The current [CLI](../../docs/reference/cli.md) includes `-c`, `--have-c` and `--static`.
 
-- the command line: `--emit-ast`, `--jit`, `-c` (header to `.cfc`), `--have-c` (header from `c fn`
+- the command line: `--emit-ast`, `--jit`, `-c` (header to `.cfc`), `--have-c` (header from `c def`
   exports), `--static`, `--show-memory`, version and help text;
 - project mode: `coffee.toml` `[dependencies]`, packages, `fetch`, `std install`, `init`, the process lock;
 - the C dependency graph (`c_dep_graph`, `c_dep_graph_gen`, `c_diag`): the generator that maps headers to libraries;

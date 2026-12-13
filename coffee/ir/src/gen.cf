@@ -1,18 +1,18 @@
-/#/ From the IR of a function to x86-64, the plainest way: every value has a place in the frame,
-/#/ an instruction loads its operands into registers, computes and stores the result. No register
-/#/ allocation yet; the point is a correct code generator that stands on its own.
-/#/
-/#/ Scalars may live in the callee-saved registers rbx, r12 to r15 instead of the frame: a linear
-/#/ scan over live ranges (from a dataflow over the blocks) gives the busiest values a register for
-/#/ their whole range; the rest stay in the frame. Nothing is saved around calls, the callee keeps them.
-/#/
-/#/ Frame (rbp-relative): [rbp-8] the pointer a function returning an aggregate was given, then one
-/#/ 8-byte-aligned place per value (the memory layout for an aggregate, 8 bytes for a scalar, whose
-/#/ upper bytes are not meaningful), the `slot` areas, and a scratch area for edge copies.
-/#/
-/#/ Calls follow the System V convention for scalars (integers and pointers in rdi, rsi, rdx, rcx,
-/#/ r8, r9, floats in xmm0 to xmm7, the rest on the stack). An aggregate is passed as a pointer to
-/#/ its place in the caller's frame and returned through a pointer in the first integer register.
+# From the IR of a function to x86-64, the plainest way: every value has a place in the frame,
+# an instruction loads its operands into registers, computes and stores the result. No register
+# allocation yet; the point is a correct code generator that stands on its own.
+#
+# Scalars may live in the callee-saved registers rbx, r12 to r15 instead of the frame: a linear
+# scan over live ranges (from a dataflow over the blocks) gives the busiest values a register for
+# their whole range; the rest stay in the frame. Nothing is saved around calls, the callee keeps them.
+#
+# Frame (rbp-relative): [rbp-8] the pointer a function returning an aggregate was given, then one
+# 8-byte-aligned place per value (the memory layout for an aggregate, 8 bytes for a scalar, whose
+# upper bytes are not meaningful), the `slot` areas, and a scratch area for edge copies.
+#
+# Calls follow the System V convention for scalars (integers and pointers in rdi, rsi, rdx, rcx,
+# r8, r9, floats in xmm0 to xmm7, the rest on the stack). An aggregate is passed as a pointer to
+# its place in the caller's frame and returned through a pointer in the first integer register.
 use * in elf
 use * in target_x86
 use * in dbgtype
@@ -23,7 +23,7 @@ use * in gen_x86_call
 use * in gen_x86_isel
 use * in gen_x86_vec
 use * in gen_x86_fun
-fn int_reg(k: int) => int:
+def int_reg(k: int) -> int:
     if tg_win64():
         if k == 0:
             return 1
@@ -44,80 +44,80 @@ fn int_reg(k: int) => int:
         return 8
     return 9
 
-fn round8(n: int) => int:
+def round8(n: int) -> int:
     return (n + 7) // 8 * 8
 
 class Gen:
     a: Asm
     o: Obj
-    /#/ the place of each value, as the distance below rbp; for a `slot` its area
+    # the place of each value, as the distance below rbp; for a `slot` its area
     voff: buf<int>
-    /#/ sandbox code: 1 for a value whose bytes are in the shadow frame (r14 + offset), not the host frame
+    # sandbox code: 1 for a value whose bytes are in the shadow frame (r14 + offset), not the host frame
     sh: buf<int>
     sframe: int
     tmp: int
     frame: int
     err: int
     av: buf<int>
-    /#/ where the arguments of the call being made go (see `g_do_call`)
+    # where the arguments of the call being made go (see `g_do_call`)
     al: buf<int>
     nav: int
-    /#/ where the string literals are in .rodata, by number
+    # where the string literals are in .rodata, by number
     sbase: int
     soff: buf<int>
     nstr: int
-    /#/ the register a value lives in, -1 for the frame; the registers used (saved in the prologue)
+    # the register a value lives in, -1 for the frame; the registers used (saved in the prologue)
     home: buf<int>
     xhome: buf<int>
-    /#/ the order the blocks of the function are emitted in
+    # the order the blocks of the function are emitted in
     ord: buf<int>
     emit: buf<int>
     xsg: buf<int>
     did: buf<int>
     nsaved: int
-    /#/ Win64: the bytes at the bottom of the frame where a `c fn` keeps xmm6..xmm15, 0 for none
+    # Win64: the bytes at the bottom of the frame where a `c def` keeps xmm6..xmm15, 0 for none
     xsave: int
-    /#/ 8 when [rbp-8] holds the pointer a function returning an aggregate was given, else 0
+    # 8 when [rbp-8] holds the pointer a function returning an aggregate was given, else 0
     rbase: int
     saved: buf<int>
-    /#/ the edges leaving a block
+    # the edges leaving a block
     ed: buf<int>
     ned: int
     ra_lo: buf<int>
     ra_hi: buf<int>
     ra_wt: buf<int>
-    /#/ the uses that are not of a value defined in the same block: value and block, `nuq` of them
+    # the uses that are not of a value defined in the same block: value and block, `nuq` of them
     uq_d: buf<int>
     uq_b: buf<int>
     nuq: int
-    /#/ per dense value: the block it is defined in, and whether its definition was passed in the scan of the uses
+    # per dense value: the block it is defined in, and whether its definition was passed in the scan of the uses
     ra_dblk: buf<int>
     ra_dset: buf<int>
-    /#/ the positions of the instructions that call something, in order
+    # the positions of the instructions that call something, in order
     ra_cp: buf<int>
     ra_ncp: int
-    /#/ per call position: the caller-saved registers (bit 0 r10, 1 r8, 2 r9, 3 r11, 4 rdi) the callee may write
+    # per call position: the caller-saved registers (bit 0 r10, 1 r8, 2 r9, 3 r11, 4 rdi) the callee may write
     ra_cm: buf<int>
-    /#/ the name id of the function being generated (-1: none), and per name id of a function of this
-    /#/ object already generated, 8 + the registers it and everything it calls may write
+    # the name id of the function being generated (-1: none), and per name id of a function of this
+    # object already generated, 8 + the registers it and everything it calls may write
     cur: int
     msk: buf<int>
     fmask: int
-    /#/ how many times each value is used, counted again for the function being generated
+    # how many times each value is used, counted again for the function being generated
     nuse: buf<int>
-    /#/ the address a load or store was folded into: base, index (-1 if none), scale, displacement
+    # the address a load or store was folded into: base, index (-1 if none), scale, displacement
     am_base: int
     am_idx: int
     am_scale: int
     am_disp: int
-    /#/ the shared exit of a function that saves registers: its label, and whether a return jumps there
+    # the shared exit of a function that saves registers: its label, and whether a return jumps there
     epi: int
     epi_jump: bool
-    /#/ float constants kept in an xmm register from the entry on (they are used in loops)
+    # float constants kept in an xmm register from the entry on (they are used in loops)
     hc: buf<int>
     nhc: int
-    /#/ float constants read from the end of the function's own code: the bits and label of each, and the
-    /#/ relocations that read them (and which constant), with the symbol of the function
+    # float constants read from the end of the function's own code: the bits and label of each, and the
+    # relocations that read them (and which constant), with the symbol of the function
     fk_bits: buf<int>
     fk_lab: buf<int>
     nfk: int
@@ -125,56 +125,56 @@ class Gen:
     fu_k: buf<int>
     nfu: int
     fsym: int
-    /#/ the source lines of the code: the offset in the text of the object where the code of a line
-    /#/ starts, and the line (of the flattened text); `mk_*` are those of the function being made
+    # the source lines of the code: the offset in the text of the object where the code of a line
+    # starts, and the line (of the flattened text); `mk_*` are those of the function being made
     lm_at: buf<int>
     lm_ln: buf<int>
     lm_n: int
     mk_l: buf<int>
     mk_ln: buf<int>
     mk_n: int
-    /#/ the functions with line marks: symbol, start in the text, first mark
+    # the functions with line marks: symbol, start in the text, first mark
     lf_sym: buf<int>
     lf_start: buf<int>
     lf_m0: buf<int>
     lf_n: int
-    /#/ `-O0 -g`: the types, and the variables of each function with a line table (`V` lines; `vr_s`/`vr_e`
-    /#/ say which part of `vtxt` is the one of function number `lf` k)
+    # `-O0 -g`: the types, and the variables of each function with a line table (`V` lines; `vr_s`/`vr_e`
+    # say which part of `vtxt` is the one of function number `lf` k)
     dt: DbgTypes
     vtxt: Txt
     vr_s: buf<int>
     vr_e: buf<int>
-    /#/ the live ranges' by-products: the instruction of each dense value, the value a loop parameter may share a register with, the weights, the end position
+    # the live ranges' by-products: the instruction of each dense value, the value a loop parameter may share a register with, the weights, the end position
     dv: buf<int>
     coal: buf<int>
     dn: buf<int>
     ptop: int
 
 
-fn g_add_str(g: &Gen, off: int) => void:
+def g_add_str(g: &Gen, off: int) -> void:
     if g.nstr >= len(g.soff):
         g.soff = buf_resize(g.soff, (g.nstr + 1) * 2)
     g.soff[g.nstr] = off
     g.nstr = g.nstr + 1
 
-fn g_add_rodata(g: &Gen, t: &Txt) => void:
+def g_add_rodata(g: &Gen, t: &Txt) -> void:
     g.o.ro.put_all(t)
 
-/#/ Makes `name` an object of `size` zero bytes in `.data`.
-fn g_add_global(g: &Gen, name: &Txt, size: int) => void:
+# Makes `name` an object of `size` zero bytes in `.data`.
+def g_add_global(g: &Gen, name: &Txt, size: int) -> void:
     g.o.define_data(g.o.sym(name), size)
 
-fn g_bad(g: &Gen) => void:
+def g_bad(g: &Gen) -> void:
     g.err = g.err + 1
 
-fn new_gen() => Gen:
-    return Gen { a: new_asm(), o: new_obj(), voff: new_buf(int, 64), sh: new_buf(int, 64), sframe: 0, tmp: 0, frame: 0, err: 0, av: new_buf(int, 16), al: new_buf(int, 16), nav: 0, sbase: 256, soff: new_buf(int, 16), nstr: 0, home: new_buf(int, 64), xhome: new_buf(int, 64), ord: new_buf(int, 16), emit: new_buf(int, 16), xsg: new_buf(int, 64), did: new_buf(int, 64), nsaved: 0, xsave: 0, rbase: 0, saved: new_buf(int, 8), ed: new_buf(int, 16), ned: 0, ra_lo: new_buf(int, 1), ra_hi: new_buf(int, 1), ra_wt: new_buf(int, 1), uq_d: new_buf(int, 16), uq_b: new_buf(int, 16), nuq: 0, ra_dblk: new_buf(int, 1), ra_dset: new_buf(int, 1), ra_cp: new_buf(int, 16), ra_ncp: 0, ra_cm: new_buf(int, 16), cur: -1, msk: new_buf(int, 16), fmask: 0, nuse: new_buf(int, 64), am_base: 0, am_idx: -1, am_scale: 1, am_disp: 0, epi: 0, epi_jump: false, hc: new_buf(int, 16), nhc: 0, fk_bits: new_buf(int, 8), fk_lab: new_buf(int, 8), nfk: 0, fu_rl: new_buf(int, 16), fu_k: new_buf(int, 16), nfu: 0, fsym: 0, lm_at: new_buf(int, 64), lm_ln: new_buf(int, 64), lm_n: 0, mk_l: new_buf(int, 64), mk_ln: new_buf(int, 64), mk_n: 0, lf_sym: new_buf(int, 64), lf_start: new_buf(int, 64), lf_m0: new_buf(int, 64), lf_n: 0, dt: new_dbg_types(), vtxt: new_txt(), vr_s: new_buf(int, 64), vr_e: new_buf(int, 64), dv: new_buf(int, 1), coal: new_buf(int, 1), dn: new_buf(int, 1), ptop: 0 }
+def new_gen() -> Gen:
+    return Gen { a: new_asm(), o: new_obj(), voff: new_buf(int, 64), sh: new_buf(int, 64), sframe: 0, tmp: 0, frame: 0, err: 0, av: new_buf(int, 16), al: new_buf(int, 16), nav: 0, sbase: 256, soff: new_buf(int, 16), nstr: 0, home: new_buf(int, 64), xhome: new_buf(int, 64), ord: new_buf(int, 16), emit: new_buf(int, 16), xsg: new_buf(int, 64), did: new_buf(int, 64), nsaved: 0, xsave: 0, rbase: 0, saved: new_buf(int, 8), ed: new_buf(int, 16), ned: 0, ra_lo: new_buf(int, 1), ra_hi: new_buf(int, 1), ra_wt: new_buf(int, 1), uq_d: new_buf(int, 16), uq_b: new_buf(int, 16), nuq: 0, ra_dblk: new_buf(int, 1), ra_dset: new_buf(int, 1), ra_cp: new_buf(int, 16), ra_ncp: 0, ra_cm: new_buf(int, 16), cur: -1, msk: new_buf(int, 16), fmask: 0, nuse: new_buf(int, 64), am_base: 0, am_idx: -1, am_scale: 1, am_disp: 0, epi: 0, epi_jump: False, hc: new_buf(int, 16), nhc: 0, fk_bits: new_buf(int, 8), fk_lab: new_buf(int, 8), nfk: 0, fu_rl: new_buf(int, 16), fu_k: new_buf(int, 16), nfu: 0, fsym: 0, lm_at: new_buf(int, 64), lm_ln: new_buf(int, 64), lm_n: 0, mk_l: new_buf(int, 64), mk_ln: new_buf(int, 64), mk_n: 0, lf_sym: new_buf(int, 64), lf_start: new_buf(int, 64), lf_m0: new_buf(int, 64), lf_n: 0, dt: new_dbg_types(), vtxt: new_txt(), vr_s: new_buf(int, 64), vr_e: new_buf(int, 64), dv: new_buf(int, 1), coal: new_buf(int, 1), dn: new_buf(int, 1), ptop: 0 }
 
-fn rsize_scalar(r: int) => int:
+def rsize_scalar(r: int) -> int:
     if r == int(Rp.I8):
         return 1
     if r == int(Rp.I16):
         return 2
-    if r == int(Rp.I32) || r == int(Rp.F32):
+    if r == int(Rp.I32) or r == int(Rp.F32):
         return 4
     return 8
