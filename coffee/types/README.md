@@ -19,7 +19,7 @@ Modules a module imports from are declared (both `declare_module` and `declare_t
 
 - `src/ty.cf` — the type table: interned types, equal types have equal ids.
 - `src/type_ref.cf` — printing types (`show`) and the byte-text `Out` used by tests.
-- `src/reader.cf` — `Reader`: spelled types (`mut [u8]`, `(int, str)`, `Box<int>`) to ids,
+- `src/reader.cf` — `Reader`: spelled types (`&mut [u8]`, `(int, str)`, `Box<int>`) to ids,
   and the signature of a function in a module's scope.
 - `src/declare.cf` — the declaration pass; types go in `ty` of the symbol rows.
 - `src/storage.cf` — the storage of every type (representation, size, ownership, drop, clone),
@@ -30,11 +30,12 @@ Modules a module imports from are declared (both `declare_module` and `declare_t
 
 ## Testing
 
-    coffee test --test-mode -I ../sema/src -I ../parser/src -I ../lexer/src -I src
+    tea test -j 1
 
-`tools/corpus.py` type-checks every `.cf` file of the repository (std, lexer, parser, sema,
-types and their tests, the example programs) as one program: it must report nothing, and it
-prints what share of the expression nodes got a type. `tools/differential.py` compares the
+The [corpus checker](../driver/tools/corpus.md) with `--stage types` checks each entry
+and its imports and reports how many visited nodes received a type.
+
+`tools/differential.py` compares the
 verdicts with the Rust compiler on the programs in the Rust test suite: no program it accepts
 may get a finding here (`MISSED=1` lists the ones it rejects and this does not).
 
@@ -45,8 +46,7 @@ borrowing are the next stage. Aliases are transparent where Rust makes them newt
 
 ## Where it stands
 
-Corpus: 52 files, no findings, 99.6% of the expression nodes typed (the rest are calls into
-libc, which has no signatures yet). Differential against the Rust compiler on 896 programs:
+Differential against the Rust compiler on 896 programs:
 673 both accept, 56 both reject, 0 false positives. The 74 programs it rejects and this
 does not are mostly ownership and borrow errors (the next stage), undefined names and
 declarations (`coffee/sema` reports those), and C functions called with the wrong types.

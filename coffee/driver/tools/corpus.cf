@@ -1,0 +1,138 @@
+# Check independent entry points with the same module resolution as coffee2.
+from drive import *
+from cstr import *
+from args import *
+from flat import *
+from nested import *
+from json_decode import *
+
+# json_decode uses the driver's line counter for generated units.
+def count_lines(t: &Txt) -> int:
+    let n = 0
+    for i in 0..t.n:
+        if t.b[i] == 10:
+            n += 1
+    return n
+
+def entry_dir(path: &Txt) -> Txt:
+    let i = path.n
+    while i > 0:
+        i -= 1
+        if path.b[i] == '/':
+            if i == 0:
+                return txt_of("/")
+            return slice(path, 0, i)
+    return txt_of(".")
+
+def check_stage(take a: Ast, cfc: str, stage: &Txt) -> bool:
+    if a.err_count > 0:
+        report_parse_errors(&a)
+        return False
+    if stage.is("parser"):
+        return True
+    let t = new_tys()
+    let g = new_globals()
+    if stage.is("own"):
+        let p = prepare_ast(a, cfc, &mut t, &mut g)
+        return p.ok
+    # The shorter runs stop before prepare_ast would invoke the next checker.
+    if len(cfc) > 0:
+        declare_user_cfc(&mut t, &mut g, cfc, "user.cfc")
+    let m = declare_module(&mut g, &a, "t")
+    let sc = check(&mut a, &mut g, m)
+    if sc.diags.errors() > 0:
+        for k in 0..sc.diags.n:
+            if not sc_is_warning(sc.diags.code[k]):
+                say_diagnostic(&a, sc.diags.tok[k], "  ", f"scope error E{sc_number(sc.diags.code[k])}", "\n")
+        return False
+    if stage.is("sema"):
+        return True
+    declare_types(&mut t, &mut g, &a, m)
+    let ty = check_types(&mut t, &mut g, &mut a, m)
+    for k in 0..ty.diags.n:
+        say_diagnostic(&a, ty.diags.tok[k], "  ", f"type finding E{te_number(ty.diags.code[k])}", "\n")
+    let visited = 0
+    let typed = 0
+    for i in 0..a.count:
+        if ty.node[i] >= 0:
+            visited += 1
+            if not t.is_error(ty.node[i]):
+                typed += 1
+    say(f"  typed {typed} of {visited} visited nodes\n")
+    return ty.diags.n == 0
+
+def check_entry(path: &Txt, dirs: &Txt, stage: &Txt) -> bool:
+    let src = read_file(path)
+    if src.n <= 0:
+        say(f"empty or unreadable entry '{txt_str(path)}'\n")
+        return False
+    let fl = new_flat()
+    fl.dirs.put_all(dirs)
+    let scope = new_module_scope()
+    fl.flatten_with_scope(&src, &entry_dir(path), path, &mut scope)
+    if fl.errs > 0:
+        return False
+    let tree = parse_bytes_flat(copy_bytes(&fl.out.b, fl.out.n), fl.out.n)
+    let fixed = renamed_classes_in(&tree, &fl.out)
+    if fixed.n > 0:
+        fl.out = fixed
+        tree = parse_bytes_flat(copy_bytes(&fl.out.b, fl.out.n), fl.out.n)
+    if expand_json_calls(&tree, &mut fl, &mut scope):
+        tree = parse_bytes_flat(copy_bytes(&fl.out.b, fl.out.n), fl.out.n)
+    if fl.errs > 0:
+        return False
+    hoist_classes(&mut tree)
+    set_line_map(&fl.seg_line, &fl.seg_src, &fl.seg_unit, fl.nseg, &fl.units, fl.lines, &new_txt())
+    let reader = def(file: &Txt) -> Txt:
+        return read_file(file)
+    set_diag_files(src, reader)
+    let ok = check_stage(tree, fl.cfc_str(), stage)
+    set_diag_source(False)
+    no_lines()
+    return ok
+
+def usage() -> int:
+    say("usage: corpus [--stage parser|sema|types|own] [-I dir]... entry.cf ...\n")
+    return 2
+
+def main() -> int:
+    let args = read_args()
+    let stage = txt_of("own")
+    let dirs = new_txt()
+    let entries = new_buf(int, args.n)
+    let n = 0
+    let i = 1
+    while i < args.n:
+        let w = args.get(i)
+        if w.is("-I") or w.is("--stage"):
+            i += 1
+            if i >= args.n:
+                return usage()
+            let value = args.get(i)
+            if value.n == 0 or value.b[0] == '-':
+                return usage()
+            if w.is("-I"):
+                dirs.put_all(&value)
+                dirs.put_byte(10)
+            else:
+                if not (value.is("parser") or value.is("sema") or value.is("types") or value.is("own")):
+                    return usage()
+                stage = value
+        elif w.n == 0 or w.b[0] == '-':
+            return usage()
+        else:
+            entries[n] = i
+            n += 1
+        i += 1
+    if n == 0:
+        return usage()
+    let failed = 0
+    for k in 0..n:
+        let path = args.get(entries[k])
+        say(f"{txt_str(&stage)} {txt_str(&path)}\n")
+        if not check_entry(&path, &dirs, &stage):
+            failed += 1
+    say(f"entries {n}, failed {failed}\n")
+    if failed > 0:
+        return 1
+    return 0

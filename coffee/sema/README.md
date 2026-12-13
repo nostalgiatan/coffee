@@ -16,7 +16,7 @@ E200, E201, E600), plus unused-variable warnings.
 - arity of calls to known functions; unknown and missing fields in struct literals
 - `v.name` on a variable of a known class: the class or an ancestor must have it
 - `break`/`continue` outside a loop, `return` outside a function, missing returns
-- imports: unknown modules and names, `use * in m` copying
+- unknown modules and imported names, selective aliases, `from m import *` and module aliases
 - a nested or anonymous function reading a local of the function around it
 - handler names in `@catch(handler)`, a user `class Error`
 
@@ -30,9 +30,11 @@ Type errors are out of scope; that is the next stage.
 
 ## Testing
 
-    coffee test --test-mode -I ../parser/src -I ../lexer/src -I src
+    tea test -j 1
 
-`tools/corpus.py` runs the analyzer over every `.cf` file in the repository (expects no errors).
+The [corpus checker](../driver/tools/corpus.md) with `--stage sema` resolves imports
+and checks names and scopes for each entry. Warnings do not fail a check.
+
 `tools/differential.py` compares it with the Rust compiler on the programs embedded in the
 Rust test suite: it expects no false positives (`MISSED=1` lists what it does not catch).
 Current numbers: 895 programs, 672 both accept, 62 both reject, 0 false positives, 8 missed
