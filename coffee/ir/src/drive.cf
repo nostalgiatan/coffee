@@ -43,7 +43,7 @@ def copy_bytes(b: &buf<int>, size: int) -> buf<int>:
     return r
 
 # Like `build_obj`, for the `size` bytes in `bytes`.
-def build_bytes(bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
+def build_bytes(take bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
     if prints_numbers(&bytes, size):
         let text = fmt_rt_text()
         let rt = bytes_of_str(&text)
@@ -57,7 +57,7 @@ def build_bytes(bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
         return build_text(both, size + rn + 1, opt, cfc)
     return build_text(bytes, size, opt, cfc)
 
-def build_text(bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
+def build_text(take bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
     let t = new_tys()
     let g = new_globals()
     let lw = module_of(bytes, size, opt, cfc, &t, &g)
@@ -137,12 +137,12 @@ class Prep:
     ok: bool
 
 # Runs the front end over the `size` bytes in `bytes`.
-def prepare(bytes: buf<int>, size: int, cfc: str, t: &Tys, g: &Syms) -> Prep:
+def prepare(take bytes: buf<int>, size: int, cfc: str, t: &Tys, g: &Syms) -> Prep:
     return prepare_ast(parse_bytes(bytes, size), cfc, t, g)
 
 # `prepare` for a tree that is already parsed (the caller may have blanked function bodies it
 # does not need checked: a function with no body is a declaration).
-def prepare_ast(a: Ast, cfc: str, t: &Tys, g: &Syms) -> Prep:
+def prepare_ast(take a: Ast, cfc: str, t: &Tys, g: &Syms) -> Prep:
     if len(cfc) > 0:
         declare_user_cfc(t, g, cfc, "user.cfc")
     let m = declare_module(g, &a, "t")
@@ -206,7 +206,10 @@ def lower_prepared(p: &Prep, t: &Tys, g: &Syms, opt: int, only: int, unit: &buf<
         it = p.a.next[it]
     lw.run_instances(t, g, &p.ty, &p.a, &body)
     if lw.bad > 0:
-        report_unsupported(&p.a, lw.bad_node)
+        if lw.bad_copy:
+            say_diagnostic(&p.a, p.a.tok[lw.bad_node], "", "type finding E104", "\n")
+        else:
+            report_unsupported(&p.a, lw.bad_node)
         return lw
     lw.emit_glue(t, g)
     lw.optimize_module()
@@ -214,7 +217,7 @@ def lower_prepared(p: &Prep, t: &Tys, g: &Syms, opt: int, only: int, unit: &buf<
 
 # The module of `src` lowered and optimized, not yet generated; `bad` is set when the front
 # end or the lowering refused it.
-def module_of(bytes: buf<int>, size: int, opt: int, cfc: str, t: &Tys, g: &Syms) -> Lower:
+def module_of(take bytes: buf<int>, size: int, opt: int, cfc: str, t: &Tys, g: &Syms) -> Lower:
     let p = prepare(bytes, size, cfc, t, g)
     if not p.ok:
         let lw = new_lower()

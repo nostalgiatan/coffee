@@ -1,0 +1,115 @@
+use cfjit_new, cfjit_free, cfjit_load, cfjit_sym, cfjit_register, cfjit_replace, cfjit_unload in cfjit of c
+use cfjit_call_i64_isolated, cfjit_run_i64_isolated in cfjit of c
+use open, read, close, write, waitpid in libc of c
+
+def read_bytes(path: &str, dst: object, size: int) -> int:
+    let fd = open(path, 0, 0 as object)
+    if fd < 0:
+        return -1
+    let n = int(read(int(fd), dst, size))
+    close(int(fd))
+    return n
+
+def expect_call(h: int, name: &str, arg: int, want: int, value: int, reason: &str) -> int:
+    let out = new_buf(int, 1)
+    out[0] = 987
+    let err = new_buf(i8, 128)
+    err[0] = i8(88)
+    let rc = cfjit_call_i64_isolated(h, name, arg, buf_ptr(out), buf_ptr(err), 128)
+    let message = buf_ptr(err) as str
+    if rc != want or out[0] != value or message != *reason:
+        write(2, name as object, len(name))
+        write(2, " failed\n" as object, 8)
+        write(2, message as object, len(message))
+        write(2, "\n" as object, 1)
+        return 1
+    return 0
+
+def exercise(h: int) -> int:
+    let data = new_buf(i8, 1048576)
+    if read_bytes("/proc/self/exe", buf_ptr(data), 20) != 20:
+        return 1
+    let machine = int(data[18]) & 255
+    let out = new_buf(int, 1)
+    let err = new_buf(i8, 128)
+    let p = buf_ptr(data)
+    let r = buf_ptr(out)
+    let e = buf_ptr(err)
+    let n = read_bytes("plugin.cir", p, len(data))
+    if n <= 0 or n == len(data):
+        return 2
+    out[0] = 987
+    if cfjit_load(h, 0 as object, n, e, 128) != -1 or cfjit_run_i64_isolated(h, p, 0, "bump", 1, r, e, 128) != -1:
+        return 21
+    if cfjit_run_i64_isolated(h, p, 3, "bump", 1, r, e, 128) != -3 or out[0] != 987 or (e as str) != "not a usable .cir":
+        return 3
+    if cfjit_run_i64_isolated(h, p, n, "may_panic", -1, r, e, 128) != -4 or out[0] != 987:
+        return 4
+    if cfjit_run_i64_isolated(h, p, n, "bounds", 1, r, e, 128) != 0 or out[0] != 22 or err[0] != 0:
+        return 5
+    if int(cfjit_sym(h, "bounds")) != 0:
+        return 6
+    let first = cfjit_load(h, p, n, e, 128)
+    if first != 1:
+        return 7
+    let miss = expect_call(h, "bounds", 99, -4, 987, "plugin exited with status 1 without returning")
+    miss = miss + expect_call(h, "may_panic", -1, -4, 987, "plugin exited with status 1 without returning")
+    miss = miss + expect_call(h, "may_panic", 42, 0, 42, "")
+    miss = miss + expect_call(h, "quit", 0, -4, 987, "plugin exited with status 0 without returning")
+    miss = miss + expect_call(h, "quit", 42, -4, 987, "plugin exited with status 42 without returning")
+    miss = miss + expect_call(h, "stop_child", machine, -5, 987, "plugin terminated by signal 9")
+    miss = miss + expect_call(h, "bounds", 0, 0, 11, "")
+    miss = miss + expect_call(h, "checked_entry", -1, 0, -27, "")
+    # The private global starts at zero again after each isolated invocation.
+    miss = miss + expect_call(h, "bump", -9000000001, 0, -9000000001, "")
+    miss = miss + expect_call(h, "bump", 0, 0, 0, "")
+    let bad = "no matching module entry (int) -> int"
+    miss = miss + expect_call(h, "two", 1, -2, 987, &bad)
+    miss = miss + expect_call(h, "missing", 1, -2, 987, &bad)
+    # Register an alias of a real entry. Matching its address alone must not
+    # turn the host registration into a module export.
+    if int(cfjit_sym(h, "coffee_g_counter")) == 0 or cfjit_register(h, "host_only", cfjit_sym(h, "bump")) != 0:
+        return 8
+    miss = miss + expect_call(h, "coffee_g_counter", 1, -2, 987, &bad)
+    miss = miss + expect_call(h, "host_only", 1, -2, 987, &bad)
+    if miss != 0:
+        return 9
+    err[1] = i8(77)
+    if cfjit_call_i64_isolated(0, "bump", 1, r, e, 1) != -1 or err[0] != 0 or err[1] != 77:
+        return 10
+    if cfjit_call_i64_isolated(h, "bump", 1, 0 as object, 0 as object, 0) != -1:
+        return 11
+    # Continue in this same host and context, including the original direct ABI.
+    let addr = int(cfjit_sym(h, "bump"))
+    if addr == 0 or call_addr(addr, 5) != 5 or expect_call(h, "bump", 2, 0, 7, "") != 0 or call_addr(addr, 1) != 6:
+        return 12
+    if cfjit_replace(h, first, 0 as object, n, e, 128) != -1 or expect_call(h, "bump", 0, 0, 6, "") != 0:
+        return 22
+    let fresh = cfjit_replace(h, first, p, n, e, 128)
+    if fresh != 2 or expect_call(h, "bump", 0, 0, 0, "") != 0 or call_addr(addr, 0) != 6:
+        return 23
+    if cfjit_unload(h, first) != 0:
+        return 24
+    let size = read_bytes("next.cir", p, len(data))
+    if size <= 0 or size == len(data):
+        return 13
+    if cfjit_run_i64_isolated(h, p, size, "bump", 8, r, e, 128) != -2:
+        return 14
+    let second = cfjit_load(h, p, size, e, 128)
+    if second != 3 or expect_call(h, "twice", 21, 0, 42, "") != 0:
+        return 15
+    if cfjit_unload(h, fresh) != 0 or expect_call(h, "bump", 0, -2, 987, &bad) != 0:
+        return 16
+    if cfjit_unload(h, second) != 0 or waitpid(-1, r, 1) >= 0:
+        return 17
+    return 0
+
+def main() -> int:
+    let h = cfjit_new()
+    if h == 0:
+        return 20
+    let rc = exercise(h)
+    cfjit_free(h)
+    if rc != 0:
+        return rc
+    return 73

@@ -1,0 +1,63 @@
+use * in drive
+
+def reject_resource(src: str, code: int) -> int:
+    let got = first_error(src)
+    if got == code:
+        return 0
+    say(f"FAIL: expected E{code}, got {got}\n{src}\n")
+    return 1
+
+def reject_instance_copy(src: str) -> int:
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_of(bytes_of_str(&src), len(src), 1, "", &t, &g)
+    if lw.bad > 0 and lw.bad_copy:
+        return 0
+    say(f"FAIL: specialization did not reject a unique handle copy\n{src}\n")
+    return 1
+
+def main() -> int:
+    let user = "class User:\n    name: str\n    def change(mut self):\n        self.name = \"changed\"\n"
+    let see = "def show(u: User) -> int:\n    return len(u.name)\n"
+    let edit = "def rename(mut u: User, name: str) -> int:\n    u.name = clone name\n    return show(u)\n"
+    let save = "def save(take u: User) -> int:\n    return show(u)\n"
+    let start = "def main() -> int:\n    u = User(name=\"Coffee\")\n"
+    let f = user + see + edit + save
+    let m = expect_exit(f + start + "    n = show(u)\n    rename(u, \"Coffee Language\")\n    return n + show(u) + save(u)\n", 36)
+    m += expect_exit(f + start + "    a = clone u\n    a.change()\n    return show(u) + show(a)\n", 13)
+    m += expect_exit(f + start + "    let consume: def(take User) -> int = save\n    return consume(u)\n", 6)
+    m += reject_resource(f + start + "    save(u)\n    return show(u)\n", 302)
+    m += reject_resource(f + "def bad(u: User):\n    u.change()\n", 303)
+    m += reject_resource(f + "def bad(u: User):\n    rename(u, \"bad\")\n", 303)
+    m += reject_resource(f + "def bad(u: User):\n    alias = &u\n    alias.name = \"bad\"\n", 303)
+    m += reject_resource(f + "def bad(u: User):\n    del u\n", 302)
+    m += reject_resource(f + "def bad(u: User) -> User:\n    return u\n", 302)
+    m += reject_resource(f + "def both(u: User, mut v: User):\n    v.name = clone u.name\n" + start + "    both(u, u)\n    return 0\n", 401)
+    m += reject_resource(user + "    def replace(mut self, old: str):\n        self.name = clone old\n" + start + "    u.replace(u.name)\n    return 0\n", 303)
+    m += reject_resource(user + "def bad() -> User:\n    return User(name=\"a\", name=\"b\")\n", 201)
+    m += expect_exit("class Count:\n    n: int\ndef inc(mut n: int):\n    n += 1\ndef main() -> int:\n    v = Count(n=41)\n    inc(v.n)\n    return v.n\n", 42)
+
+    let log = "let log = 0\nclass Guard:\n    n: int\n    def __drop__(self):\n        log = log * 10 + self.n\n"
+    let fail = "class IOError of Error:\ndef fail() -> int raises IOError:\n    raise IOError(\"disk\")\n"
+    let run = "def run() -> int raises IOError:\n    a = Guard(n=1)\n    with Guard(n=2) as b:\n        return fail()?\n"
+    let recover = "def fallback(e: IOError) -> int:\n    return log + len(e.message)\n"
+    m += expect_exit(log + fail + run + recover + "@catch(fallback)\ndef main() -> int:\n    return run()?\n", 25)
+    m += expect_exit(log + fail + run + "def main() -> int:\n    try:\n        return run()?\n    except IOError as e:\n        return log + len(e.message)\n", 25)
+    m += expect_exit(log + "def main() -> int:\n    with Guard(n=4) as a:\n        b = Guard(n=2)\n        del b\n    return log\n", 24)
+    m += reject_resource(log + "def bad() -> Guard:\n    with Guard(n=4) as a:\n        return a\n", 302)
+    m += reject_resource(log + "def bad(g: Guard):\n    g.__drop__()\n", 104)
+    m += reject_resource(log + "class Box:\n    g: Guard\ndef bad(b: Box) -> Box:\n    return clone b\n", 104)
+    m += reject_resource(log + "class Box<T>:\n    item: T\ndef bad(b: Box<Box<Guard>>) -> Box<Box<Guard>>:\n    return clone b\n", 104)
+    m += reject_resource(log + "def bad(g: Guard):\n    match g:\n        alias -> log += alias.n\n", 104)
+    m += reject_resource(log + "def bad(b: buf<Guard>):\n    c = buf_resize(b, 1)\n", 104)
+    m += expect_exit(log + "def run():\n    g = Guard(n=7)\n    match g:\n        _ -> return\ndef main() -> int:\n    run()\n    return log\n", 7)
+    let dup = "def dup<T>(g: T) -> T:\n    return clone g\n"
+    m += reject_instance_copy(log + dup + "def main():\n    other = dup(Guard(n=3))\n")
+    m += expect_exit(dup + "def main() -> int:\n    return len(dup(\"coffee\"))\n", 6)
+    m += reject_instance_copy(log + "def inspect<T>(g: T) -> int:\n    match g:\n        alias -> return 42\ndef main() -> int:\n    return inspect(Guard(n=3))\n")
+    m += reject_instance_copy(log + "def grow<T>(b: buf<T>) -> buf<T>:\n    return buf_resize(b, 2)\ndef main():\n    b = new_buf(Guard, 1)\n    c = grow(b)\n")
+    m += reject_resource("class Bad:\n    def __drop__(self) -> int:\n        return 1\n", 110)
+    m += reject_resource("def h(err: Error) -> bool:\n    return True\n@catch(h)\ndef run() -> int:\n    raise Error(\"bad\")\n", 100)
+    m += reject_resource("def bad() -> Error:\n    return Error(code=1, message=\"a\", note=\"b\")\n", 201)
+    m += expect_exit("class Failure of Error:\n    message: str\ndef main() -> int:\n    try:\n        raise Failure(code=1, note=\"aa\", e=0, message=\"xyz\")\n    except Failure as err:\n        return len(err.note) * 10 + len(err.message)\n", 23)
+    return m

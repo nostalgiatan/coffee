@@ -29,7 +29,7 @@ class Mk:
     r_add: Col
 
     # A section; its number (from 1). `NOBITS` sections (type 8) take `size`, others `bytes`.
-    def sec(self, name: &str, ty: int, flags: int, align: int, bytes: &Txt, size: int) -> int:
+    def sec(mut self, name: &str, ty: int, flags: int, align: int, bytes: &Txt, size: int) -> int:
         self.s_name.push(self.sh.n)
         self.sh.put(name)
         self.sh.put_byte(0)
@@ -46,20 +46,20 @@ class Mk:
                 self.s_data.put_byte(0)
         return self.s_name.n
 
-    def text(self, bytes: &Txt) -> int:
+    def text(mut self, bytes: &Txt) -> int:
         return self.sec(".text", 1, 6, 16, bytes, 0)
 
-    def rodata(self, bytes: &Txt) -> int:
+    def rodata(mut self, bytes: &Txt) -> int:
         return self.sec(".rodata", 1, 2, 8, bytes, 0)
 
-    def data(self, bytes: &Txt) -> int:
+    def data(mut self, bytes: &Txt) -> int:
         return self.sec(".data", 1, 3, 8, bytes, 0)
 
-    def bss(self, size: int) -> int:
-        return self.sec(".bss", 8, 3, 8, &self.sh, size)
+    def bss(mut self, size: int) -> int:
+        return self.sec(".bss", 8, 3, 8, &new_txt(), size)
 
     # A symbol; its number (from 1). Local symbols must be added before the others.
-    def sym(self, name: &str, bind: int, ty: int, shndx: int, val: int, size: int) -> int:
+    def sym(mut self, name: &str, bind: int, ty: int, shndx: int, val: int, size: int) -> int:
         if len(name) == 0:
             self.y_name.push(0)
         else:
@@ -73,14 +73,14 @@ class Mk:
         return self.y_name.n
 
     # A global function in section `shndx` at `val`.
-    def func(self, name: &str, shndx: int, val: int) -> int:
+    def func(mut self, name: &str, shndx: int, val: int) -> int:
         return self.sym(name, 1, 2, shndx, val, 0)
 
     # A reference to a symbol defined elsewhere.
-    def undef(self, name: &str) -> int:
+    def undef(mut self, name: &str) -> int:
         return self.sym(name, 1, 0, 0, 0, 0)
 
-    def rel(self, sec: int, off: int, ty: int, sym: int, addend: int) -> void:
+    def rel(mut self, sec: int, off: int, ty: int, sym: int, addend: int) -> void:
         self.r_sec.push(sec)
         self.r_off.push(off)
         self.r_type.push(ty)
@@ -229,7 +229,7 @@ class Ar:
     nm: Txt
     nm_mem: Col
 
-    def add(self, name: &str, obj: &Txt, symnames: &str) -> void:
+    def add(mut self, name: &str, obj: &Txt, symnames: &str) -> void:
         let k = self.at.n
         self.at.push(self.body.n)
         let hd = new_txt()

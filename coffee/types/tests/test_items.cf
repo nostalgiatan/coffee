@@ -20,7 +20,7 @@ def main() -> int:
     m = m + miss_t("def f(a: int(1)+) -> int:\n    return 0\n\ndef main() -> int:\n    return f(500)\n", mis, 1)
     m = m + miss_ok("def f(s: &str) -> int:\n    return len(s)\n\ndef main() -> int:\n    return f(\"abc\")\n")
     # classes: fields, struct literals, methods
-    let cls = "class P:\n    x: int\n    s: str\n\n    def get(self) -> int:\n        return self.x\n\n    def put(self, v: int) -> void:\n        self.x = v\n\n"
+    let cls = "class P:\n    x: int\n    s: str\n\n    def get(self) -> int:\n        return self.x\n\n    def put(mut self, v: int) -> void:\n        self.x = v\n\n"
     m = m + miss_ok(cls + "def main() -> int:\n    let p = P { x: 1, s: \"a\" }\n    p.put(4)\n    return p.get() + p.x\n")
     m = m + miss_t(cls + "def main() -> int:\n    let p = P { x: 1, s: \"a\" }\n    return p.y\n", fnf, 1)
     m = m + miss_t(cls + "def main() -> int:\n    let p = P { x: \"no\", s: \"a\" }\n    return 0\n", mis, 1)
@@ -72,4 +72,17 @@ def main() -> int:
     # only an Error can be raised
     m = m + miss_ok("class E of Error:\n    x: int\n\ndef f() -> void raises Error:\n    raise E { code: 1, note: \"n\", e: 0, x: 2 }\n")
     m = m + miss_t("def f() -> void raises Error:\n    raise 1\n", mis, 1)
+    let errors = "class IOError of Error:\nclass Missing of IOError:\nclass ParseError of Error:\n"
+    let unhandled = int(Te.UnhandledError)
+    let invalid = int(Te.InvalidPropagation)
+    m += miss_ok(errors + "def f() -> void raises IOError:\n    raise Missing(\"disk\")\n")
+    m += miss_t(errors + "def f() -> void raises Missing:\n    raise IOError(7)\n", unhandled, 1)
+    m += miss_t(errors + "def f() -> void raises IOError:\n    raise ParseError(7)\n", unhandled, 1)
+    m += miss_t(errors + "def main() -> int raises Missing:\n    return 0\n", invalid, 1)
+    m += miss_t("class OtherError:\ndef f() -> void raises OtherError:\n    return\n", invalid, 1)
+    # A try handles only its body. Rethrowing uses the outer declaration.
+    let rescue = "    try:\n        raise Missing(7)\n    except IOError as err:\n        raise err\n"
+    m += miss_ok(errors + "def f() -> void raises Error:\n" + rescue)
+    m += miss_t(errors + "def f() -> void raises Missing:\n" + rescue, unhandled, 1)
+    m += miss_t(errors + "def f() -> void raises Error:\n    try:\n        raise IOError(7)\n    except ParseError as err:\n        return\n", unhandled, 1)
     return m

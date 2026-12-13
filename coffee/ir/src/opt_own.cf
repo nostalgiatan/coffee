@@ -1,9 +1,70 @@
-use * in opt_cfg
+use * in opt_analysis
 
 # ---- ownership -----------------------------------------------------------
 
-# An `alloc` whose only use is the `free` that follows is no allocation at all.
-# `y = clone x; ...; drop x` with no other use of `x` makes `y` be `x`: the copy is never made.
+# A release can witness transfer only in the clone's own block. Never look through
+# an effect (including a call to a user destructor), even if it has no arguments.
+def clone_release(f: &Fun, i: int, x: int) -> int:
+    let j = f.nx[i]
+    while j >= 0:
+        let o = f.op[j]
+        if o == int(Op.Drop) or o == int(Op.Free):
+            if f.follow(f.a[j]) == x:
+                return j
+            # Scope exit releases locals in reverse order. Keep the copy's
+            # release when the very next instruction releases the original
+            # in exactly the same way. The caller checks that release too.
+            let k = f.nx[j]
+            if f.follow(f.a[j]) == i and k >= 0 and f.op[k] == o and f.aux[k] == f.aux[j] and f.follow(f.a[k]) == x:
+                return k
+            return -1
+        if not pure_op(o) and o != int(Op.Load):
+            return -1
+        j = f.nx[j]
+    return -1
+
+# For each last clone, record the release (plus one). The caller must also
+# prove that the copy and release describe the same type and have no hooks.
+# Starting with all uses (edges included), discharge only earlier local accesses.
+# Deriving an address replaces one use with ALL uses of that address. A saved
+# address, pointer-valued read, call or later access therefore blocks transfer.
+def last_clones(f: &Fun) -> buf<int>:
+    let found = False
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0 and not found:
+            found = f.op[i] == int(Op.Clone)
+            i = f.nx[i]
+    if not found:
+        return new_buf(int, 0)
+    let releases: buf<int> = new_buf(int, f.ni + 1)
+    let root: buf<int> = new_buf(int, f.ni + 1)
+    let left: buf<int> = new_buf(int, f.ni + 1)
+    recount_uses(f)
+    for i in 0..f.ni:
+        root[i] = i
+        left[i] = f.uses[i]
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            let o = f.op[i]
+            if o == int(Op.Clone):
+                let x = f.follow(f.a[i])
+                if f.blk[x] == b and left[x] == 2 and root[x] == x and f.rep[x] == int(Rp.Ptr):
+                    if f.op[x] == int(Op.Alloc) or f.op[x] == int(Op.Param) or f.op[x] == int(Op.Clone) or f.op[x] == int(Op.Call):
+                        releases[i] = clone_release(f, i, x) + 1
+            elif o == int(Op.Field) or o == int(Op.Index) or o == int(Op.Load) or o == int(Op.Store):
+                let x = root[f.follow(f.a[i])]
+                if f.blk[x] == b:
+                    if o == int(Op.Field) or o == int(Op.Index):
+                        root[i] = x
+                        left[x] = left[x] - 1 + f.uses[i]
+                    elif o == int(Op.Store) or rp_is_int(f.rep[i]) or rp_is_float(f.rep[i]):
+                        left[x] = left[x] - 1
+            i = f.nx[i]
+    return releases
+
+# An allocation used only by a matching free needs no storage.
 def own_opt(f: &Fun) -> bool:
     let changed = False
     for b in 0..f.nb:
@@ -21,21 +82,6 @@ def own_opt(f: &Fun) -> bool:
                     delete_inst(f, j)
                     delete_inst(f, i)
                     changed = True
-            elif o == int(Op.Clone) and f.fwd[i] < 0:
-                let x = f.follow(f.a[i])
-                if f.uses[x] == 2:
-                    let j = f.nx[i]
-                    while j >= 0 and not (f.op[j] == int(Op.Drop) and f.follow(f.a[j]) == x):
-                        j = f.nx[j]
-                    if j >= 0:
-                        if nxt == j:
-                            nxt = f.nx[j]
-                        delete_inst(f, j)
-                        f.uses[x] = f.uses[x] + f.uses[i]
-                        f.fwd[i] = x
-                        unlink(f, i)
-                        f.uses[x] = f.uses[x] - 1
-                        changed = True
             i = nxt
     return changed
 

@@ -1,0 +1,82 @@
+# "from" and "import" are contextual. Consult the file's tokens only when a
+# physical line looks like an import, so block comments stay untouched.
+def is_from_line(src: &Txt, lo: int, hi: int) -> bool:
+    return hi - lo >= 5 and src.b[lo] == 'f' and src.b[lo + 1] == 'r' and src.b[lo + 2] == 'o' and src.b[lo + 3] == 'm' and (src.b[lo + 4] == 32 or src.b[lo + 4] == 9)
+
+# Accumulate only identifier components. Return the first selected name,
+# or -1 for malformed paths, lists, aliases or multi-line imports.
+def from_members(src: &Txt, tk: &Tokens, start: int, module: &Txt) -> int:
+    let q = start + 1
+    while True:
+        if not module_ident(tk.kind_at(q)):
+            return -1
+        for z in tk.start[q]..tk.end[q]:
+            module.put_byte(src.b[z])
+        q += 1
+        if tk.kind_at(q) != int(Tk.Dot):
+            break
+        module.put_byte('.')
+        q += 1
+    if tk.kind_at(q) != int(Tk.Ident) or not slice(src, tk.start[q], tk.end[q]).is("import"):
+        return -1
+    q += 1
+    let first = q
+    while True:
+        if not module_ident(tk.kind_at(q)):
+            return -1
+        q += 1
+        if tk.kind_at(q) == int(Tk.KwAs):
+            if not module_ident(tk.kind_at(q + 1)):
+                return -1
+            q += 2
+        if tk.kind_at(q) == int(Tk.Newline):
+            if tk.line[q] == tk.line[start]:
+                return first
+            return -1
+        if tk.kind_at(q) != int(Tk.Comma):
+            return -1
+        q += 1
+    return -1
+
+# Only std and std.* use the standard library layout. An unrelated fs.cf
+# beside the entry must never satisfy "from std.fs import ...".
+def from_dirs(module: &Txt, dir: &Txt, root: &Txt, dirs: &Txt, leaf: &Txt) -> Txt:
+    let stdlib = module.is("std") or find_in(module, 0, module.n, "std.") == 0
+    let begin = 0
+    if stdlib and module.n > 3:
+        begin = 4
+    let sub = new_txt()
+    for i in begin..module.n:
+        if module.b[i] == '.':
+            sub.put_byte('/')
+            sub.put_all(leaf)
+            leaf.clear()
+        else:
+            leaf.put_byte(module.b[i])
+
+    let roots = new_txt()
+    if not stdlib:
+        roots.put_all(dir)
+        roots.put_byte(10)
+    roots.put_all(dirs)
+    if stdlib:
+        roots.put("library/std/src\n")
+    elif not root.same(dir):
+        roots.put_all(root)
+        roots.put_byte(10)
+    let all = new_txt()
+    let lo = 0
+    for i in 0..roots.n:
+        if roots.b[i] == 10:
+            let end = i
+            while end > lo + 1 and roots.b[end - 1] == '/':
+                end -= 1
+            if end > lo:
+                let base = slice(&roots, lo, end)
+                all.put_all(&base)
+                if stdlib and not base.is("std/src") and (base.n < 8 or not slice(&base, base.n - 8, base.n).is("/std/src")):
+                    all.put("/std/src")
+                all.put_all(&sub)
+                all.put_byte(10)
+            lo = i + 1
+    return all

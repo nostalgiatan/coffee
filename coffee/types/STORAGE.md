@@ -34,13 +34,16 @@ a `str` here?", the answer is this table.
 | `[T]` slice | `{ptr, i64}` | 16/8 | borrowed elements | move | its elements | shallow |
 | `[T; N]` | `ptr` | 8/8 | `N` elements | copy if `T` is, else move | its elements | deep |
 | `(A, B)` | `{A, B}` | fields, natural alignment | | copy if all are, else move | its fields | deep |
-| `&T`, `mut T` | `ptr` | 8/8 | see below | borrow | nothing | shallow |
+| `&T`, `&mut T` | `ptr` | 8/8 | see below | borrow | nothing | shallow |
 | `def(..) -> R` | `ptr` | 8/8 | code | copy | nothing | bit |
-| class | `ptr` | 8/8 | parent fields, then own, natural alignment | move | its fields, then the block | deep |
+| class | `ptr` | 8/8 | parent fields, then own, natural alignment | move | destructor hooks, fields, then the block | deep if permitted |
 | enum, no payloads | `i64` | 8/8 | | copy | nothing | bit |
 | enum with payloads | `ptr` | 8/8 | `{i64 tag, payload}`, as big as the biggest variant | move | the live variant's fields, then the block | deep |
 
-`own` decides what `let b = a` means: copy duplicates, move transfers (the source is gone),
+An aggregate that owns a value with a destructor has clone mode `never`.
+The [destructor rules](RULES.md#destructors) also apply when specializing a generic function.
+
+`own` decides what `let b = a` means. Copy duplicates, move transfers (the source is gone),
 borrow copies the pointer and owns nothing. The memory stage reads it from here.
 
 ## References

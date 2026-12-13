@@ -1,0 +1,50 @@
+use _exit in libc of c
+
+let counter = 0
+
+c def bump(x: int) -> int:
+    counter = counter + x
+    return counter
+
+c def bounds(x: int) -> int:
+    let items = [11, 22]
+    return items[x]
+
+c def may_panic(x: int) -> int:
+    if x < 0:
+        panic("isolated plugin panic\n")
+    return x
+
+c def quit(x: int) -> int:
+    _exit(x)
+    return 123
+
+# SIGKILL cannot be caught or ignored. Only target this process.
+c def stop_child(machine: int) -> int:
+    let getpid_nr = 172
+    let kill_nr = 129
+    if machine == 62:
+        getpid_nr = 39
+        kill_nr = 62
+    let pid = syscall(getpid_nr, 0, 0, 0, 0, 0, 0)
+    if pid > 1:
+        syscall(kill_nr, pid, 9, 0, 0, 0, 0)
+    return 0
+
+c def two(x: int, y: int) -> int:
+    return x + y
+
+class NegativeInput of Error:
+
+def checked_value(x: int) -> int raises NegativeInput:
+    if x < 0:
+        raise NegativeInput(27, "negative")
+    return x
+
+# An application error is translated at the C ABI boundary. No hidden
+# Error pointer or child-owned string crosses the process boundary.
+c def checked_entry(x: int) -> int:
+    try:
+        return checked_value(x)
+    except NegativeInput as err:
+        return 0 - err.code

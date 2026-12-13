@@ -83,11 +83,13 @@ def sbxfn_expand(f: &Fun, lib: &Lib, c: int, tg: &buf<int>, nt: int) -> void:
 
 # Rewrites the function values of every function the module generates.
 def sbx_indirect(lw: &Lower) -> void:
-    let lib = &lw.lib
+    sbx_rewrite(&lw.lib, &lw.f, &lw.ext_slot)
+
+def sbx_rewrite(lib: &Lib, f: &Fun, ext_slot: &buf<int>) -> void:
     let tg: buf<int> = new_buf(int, 16)
     let nt = 0
     for n in 0..lib.nf:
-        if lw.ext_slot[n] == 1:
+        if ext_slot[n] == 1:
             continue
         let i0 = lib.f_i0[n]
         for q in 0..lib.f_ni[n]:
@@ -107,7 +109,7 @@ def sbx_indirect(lw: &Lower) -> void:
                     tg[nt] = id
                     nt = nt + 1
     for n in 0..lib.nf:
-        if lw.ext_slot[n] == 1:
+        if ext_slot[n] == 1:
             continue
         let i0 = lib.f_i0[n]
         let has = False
@@ -117,8 +119,7 @@ def sbx_indirect(lw: &Lower) -> void:
                 has = True
         if not has:
             continue
-        lib.restore(n, &lw.f)
-        let f = &lw.f
+        lib.restore(n, f)
         for i in 0..f.ni:
             if f.op[i] == int(Op.FnAddr):
                 let id = f.aux[i]

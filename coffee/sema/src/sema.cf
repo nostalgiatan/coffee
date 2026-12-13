@@ -33,6 +33,7 @@ def new_globals() -> Syms:
     let g = new_syms()
     let builtins = builtin_names()
     add_words(&g, &builtins, int(Sk.Builtin))
+    g.add_text("panic", int(Sk.Builtin), -1, -1)
     let c_funcs = c_function_names()
     add_words(&g, &c_funcs, int(Sk.Extern))
     let c_types = c_type_names()
@@ -43,6 +44,15 @@ def new_globals() -> Syms:
     g.add_text("note", int(Sk.Field), e, -1)
     g.add_text("e", int(Sk.Field), e, -1)
     return g
+
+def error_message_field(g: &Syms, i: int, a: &Ast, s: int, e: int) -> bool:
+    if g.mod[i] != -1 or g.kind[i] != int(Sk.Field) or g.pool[g.off[i]] != 'n' or e - s != 7:
+        return False
+    let name = "message"
+    for j in 0..7:
+        if a.byte_at(s + j) != byte(name, j):
+            return False
+    return True
 
 # The number of ordinary parameters of def node `f`.
 def param_count(a: &Ast, f: int) -> int:
@@ -157,6 +167,10 @@ def ends(a: &Ast, st: int) -> bool:
     let k = a.kind[st]
     if k == int(Nk.Return) or k == int(Nk.Raise):
         return True
+    if k == int(Nk.ExprStmt) and a.pa[st] >= 0 and a.kind[a.pa[st]] == int(Nk.Call):
+        let callee = a.pa[a.pa[st]]
+        if callee >= 0 and a.kind[callee] == int(Nk.Name) and tok_is(a, a.tok[callee], "panic"):
+            return True
     if k == int(Nk.Try):
         return ends(a, a.pa[st]) and ends(a, a.pb[st])
     if k == int(Nk.Block):
@@ -219,12 +233,12 @@ class Checker:
     capture_named: bool
     cur_class: int
 
-    def diag(self, tok: int, code: int) -> void:
+    def diag(mut self, tok: int, code: int) -> void:
         self.diags.add(tok, code)
 
     # ---- scope ---------------------------------------------------------
 
-    def pop(self, mark: int) -> void:
+    def pop(mut self, mark: int) -> void:
         let i = mark
         while i < self.loc.n:
             if self.loc.kind[i] == int(Sk.Local) and self.loc.used[i] == 0 and self.loc.first_byte(i) != '_':
@@ -233,14 +247,14 @@ class Checker:
         self.loc.truncate(mark)
 
     # Declares a local or parameter; redeclaring a live one of this function is an error.
-    def declare(self, a: &Ast, tok: int, kind: int) -> void:
+    def declare(mut self, a: &Ast, tok: int, kind: int) -> void:
         let prior = self.loc.find_tok(a, tok, self.fn_base)
         if prior >= 0 and (self.loc.kind[prior] == int(Sk.Local) or self.loc.kind[prior] == int(Sk.Param)):
             self.diag(tok, int(Sc.DuplicateName))
         self.loc.add_tok(a, tok, kind, -1, self.cur)
 
     # A read of the name at `tok`.
-    def use_name(self, a: &Ast, tok: int) -> void:
+    def use_name(mut self, a: &Ast, tok: int) -> void:
         let i = self.loc.find_tok(a, tok, 0)
         if i < 0:
             self.diag(tok, int(Sc.UndefinedName))
@@ -249,7 +263,7 @@ class Checker:
             self.check_capture(i, tok)
 
     # A nested function or anonymous function cannot read the locals around it.
-    def check_capture(self, i: int, tok: int) -> void:
+    def check_capture(mut self, i: int, tok: int) -> void:
         if self.capture_lo >= 0 and i >= self.capture_lo and i < self.fn_base:
             if self.loc.kind[i] == int(Sk.Local) or self.loc.kind[i] == int(Sk.Param):
                 if self.capture_named:
@@ -259,7 +273,7 @@ class Checker:
 
     # ---- types ---------------------------------------------------------
 
-    def type_ref(self, a: &Ast, t: int) -> void:
+    def type_ref(mut self, a: &Ast, t: int) -> void:
         if t < 0:
             return
         let i = a.tok[t]
@@ -274,7 +288,7 @@ class Checker:
 
     # ---- expressions ---------------------------------------------------
 
-    def expr(self, a: &Ast, g: &Syms, n: int) -> void:
+    def expr(mut self, a: &Ast, g: &Syms, n: int) -> void:
         if n < 0:
             return
         let k = a.kind[n]
@@ -306,7 +320,7 @@ class Checker:
             self.function(a, g, n, False)
 
     # `v.name` on a variable whose class is known: the class must have that field or method.
-    def member(self, a: &Ast, g: &Syms, n: int) -> void:
+    def member(mut self, a: &Ast, g: &Syms, n: int) -> void:
         let o = a.pa[n]
         if a.pd[n] == 1 or o < 0 or a.kind[o] != int(Nk.Name) or a.tok[n] < 0:
             return
@@ -319,7 +333,7 @@ class Checker:
         if ci >= 0 and self.member_row(a, g, ci, a.tok[n], True) == -1:
             self.diag(a.tok[n], int(Sc.UnknownField))
 
-    def call(self, a: &Ast, g: &Syms, n: int) -> void:
+    def call(mut self, a: &Ast, g: &Syms, n: int) -> void:
         let callee = a.pa[n]
         let before = self.diags.n
         self.expr(a, g, callee)
@@ -339,7 +353,7 @@ class Checker:
                 self.diag(a.tok[callee], int(Sc.ArityMismatch))
 
     # `Class { f: v, ... }`: the class exists and the fields are exactly its own.
-    def struct_lit(self, a: &Ast, g: &Syms, n: int) -> void:
+    def struct_lit(mut self, a: &Ast, g: &Syms, n: int) -> void:
         let t = a.pa[n]
         let ci = -1
         if t >= 0 and a.kind[t] == int(Nk.Name):
@@ -358,8 +372,11 @@ class Checker:
         let f = a.child[n]
         while f >= 0:
             self.expr(a, g, a.pa[f])
-            if ci >= 0 and self.field_of(a, g, ci, a.tok[f]) < 0:
-                self.diag(a.tok[f], int(Sc.UnknownField))
+            if ci >= 0:
+                # Match by declaration so aliases cannot initialize one slot twice.
+                a.pd[f] = self.field_of(a, g, ci, a.tok[f])
+                if a.pd[f] < 0:
+                    self.diag(a.tok[f], int(Sc.UnknownField))
             given = given + 1
             f = a.next[f]
         if ci >= 0:
@@ -384,7 +401,7 @@ class Checker:
             let last_parent = -1
             let q = g.member_head(cur) - 1
             while q >= 0:
-                if (g.kind[q] == int(Sk.Field) or (methods and g.kind[q] == int(Sk.Method))) and (best < 0 or q < best) and g.same_span(q, a, s, e, h):
+                if (g.kind[q] == int(Sk.Field) or (methods and g.kind[q] == int(Sk.Method))) and (best < 0 or q < best) and (g.same_span(q, a, s, e, h) or error_message_field(g, q, a, s, e)):
                     best = q
                 if g.kind[q] == int(Sk.Parent) and q > last_parent:
                     last_parent = q
@@ -401,7 +418,7 @@ class Checker:
         return -1
 
     # Every field of class `ci` must be given in struct literal `n`.
-    def missing_fields(self, a: &Ast, g: &Syms, ci: int, n: int) -> void:
+    def missing_fields(mut self, a: &Ast, g: &Syms, ci: int, n: int) -> void:
         let cur = ci
         let depth = 0
         while cur >= 0 and depth < 32:
@@ -415,7 +432,9 @@ class Checker:
                     let found = False
                     let f = a.child[n]
                     while f >= 0:
-                        if g.same_span(i, a, a.toks.start[a.tok[f]], a.toks.end[a.tok[f]], g.span_hash(a, a.toks.start[a.tok[f]], a.toks.end[a.tok[f]])):
+                        if a.pd[f] == i:
+                            if found:
+                                self.diag(a.tok[f], int(Sc.DuplicateName))
                             found = True
                         f = a.next[f]
                     if not found and not (cur == ci and g.mod[i] == -1 and g.size[i] == 1 and g.pool[g.off[i]] == 'e'):
@@ -424,7 +443,7 @@ class Checker:
             depth = depth + 1
 
     # `{name}` inside an f-string reads `name`. Only marks it used: the text is not parsed.
-    def fstr(self, a: &Ast, g: &Syms, n: int) -> void:
+    def fstr(mut self, a: &Ast, g: &Syms, n: int) -> void:
         let p = a.child[n]
         while p >= 0:
             self.expr(a, g, a.pa[p])
@@ -432,7 +451,7 @@ class Checker:
 
     # ---- statements ----------------------------------------------------
 
-    def stmts(self, a: &Ast, g: &Syms, block: int) -> void:
+    def stmts(mut self, a: &Ast, g: &Syms, block: int) -> void:
         if block < 0:
             return
         let c = a.child[block]
@@ -440,16 +459,27 @@ class Checker:
             self.stmt(a, g, c)
             c = a.next[c]
 
-    def block(self, a: &Ast, g: &Syms, b: int) -> void:
+    def block(mut self, a: &Ast, g: &Syms, b: int) -> void:
         if b < 0:
             return
         let mark = self.loc.n
         self.stmts(a, g, b)
         self.pop(mark)
 
-    def stmt(self, a: &Ast, g: &Syms, n: int) -> void:
+    def stmt(mut self, a: &Ast, g: &Syms, n: int) -> void:
         let k = a.kind[n]
-        if k == int(Nk.Let):
+        if k == int(Nk.Assign) and a.pd[n] == 1 and self.in_fn == 1 and a.pa[n] >= 0 and a.kind[a.pa[n]] == int(Nk.Name):
+            let name = a.tok[a.pa[n]]
+            if self.loc.find_tok(a, name, 0) < 0:
+                k = int(Nk.Let)
+                a.kind[n] = k
+                a.pa[n] = name
+                a.pc[n] = a.pb[n]
+                a.pb[n] = -1
+                a.pd[n] = 0
+        if k == int(Nk.Block):
+            self.block(a, g, n)
+        elif k == int(Nk.Let):
             self.expr(a, g, a.pc[n])
             # a class or enum name alone is a type, not a value
             let init = a.pc[n]
@@ -551,7 +581,7 @@ class Checker:
                 self.loc.add_tok(a, a.pa[n], int(Sk.Enum), -1, self.cur)
             self.enum_decl(a, g, n)
 
-    def ret(self, a: &Ast, g: &Syms, n: int) -> void:
+    def ret(mut self, a: &Ast, g: &Syms, n: int) -> void:
         self.expr(a, g, a.pa[n])
         if self.in_fn == 0:
             self.diag(a.tok[n], int(Sc.ReturnOutsideFn))
@@ -562,7 +592,7 @@ class Checker:
 
     # A pattern binds the names inside a variant pattern (`E.S(s)`), ignores `_` and
     # otherwise reads constants.
-    def pattern(self, a: &Ast, g: &Syms, p: int) -> void:
+    def pattern(mut self, a: &Ast, g: &Syms, p: int) -> void:
         if p < 0:
             return
         let k = a.kind[p]
@@ -609,7 +639,7 @@ class Checker:
             self.expr(a, g, p)
 
     # A later alternative of an or-pattern: its names are the ones rows `mark..mid` already bound.
-    def pattern_alt(self, a: &Ast, g: &Syms, p: int, mark: int, mid: int, seen: &buf<int>) -> void:
+    def pattern_alt(mut self, a: &Ast, g: &Syms, p: int, mark: int, mid: int, seen: &buf<int>) -> void:
         if p < 0:
             return
         let k = a.kind[p]
@@ -664,7 +694,7 @@ class Checker:
 
     # ---- declarations --------------------------------------------------
 
-    def listener(self, a: &Ast, l: int) -> void:
+    def listener(mut self, a: &Ast, l: int) -> void:
         let t = a.tok[l]
         let i = self.loc.find_tok(a, t, 0)
         if i < 0 or self.loc.kind[i] != int(Sk.Fn):
@@ -691,7 +721,7 @@ class Checker:
 
 
     # `method`: a method whose last statement is a bare expression returns its value.
-    def function(self, a: &Ast, g: &Syms, f: int, method: bool) -> void:
+    def function(mut self, a: &Ast, g: &Syms, f: int, method: bool) -> void:
         let saved_base = self.fn_base
         let saved_loops = self.loops
         let saved_in = self.in_fn
@@ -747,7 +777,7 @@ class Checker:
         self.in_fn = saved_in
         self.ret_void = saved_void
 
-    def class_decl(self, a: &Ast, g: &Syms, c: int) -> void:
+    def class_decl(mut self, a: &Ast, g: &Syms, c: int) -> void:
         let mark = self.loc.n
         let saved_base = self.fn_base
         let saved_class = self.cur_class
@@ -783,7 +813,7 @@ class Checker:
         self.loc.truncate(mark)
 
     # Is the member named by `tok` already declared by an earlier member of `c`?
-    def dup_member(self, a: &Ast, c: int, m: int, tok: int) -> void:
+    def dup_member(mut self, a: &Ast, c: int, m: int, tok: int) -> void:
         if tok < 0:
             return
         let o = a.child[c]
@@ -798,7 +828,7 @@ class Checker:
                 return
             o = a.next[o]
 
-    def enum_decl(self, a: &Ast, g: &Syms, e: int) -> void:
+    def enum_decl(mut self, a: &Ast, g: &Syms, e: int) -> void:
         let v = a.child[e]
         while v >= 0:
             let o = a.child[e]
@@ -816,7 +846,7 @@ class Checker:
     # ---- modules -------------------------------------------------------
 
     # Brings the builtins, the module's own names and its imports into scope.
-    def prelude(self, a: &Ast, g: &Syms, m: int) -> void:
+    def prelude(mut self, a: &Ast, g: &Syms, m: int) -> void:
         for i in 0..g.n:
             if g.mod[i] == -1 and (g.kind[i] == int(Sk.Builtin) or g.kind[i] == int(Sk.Extern) or g.kind[i] == int(Sk.Class) or g.kind[i] == int(Sk.Alias)):
                 self.loc.copy_row(g, i)
@@ -830,7 +860,7 @@ class Checker:
             it = a.next[it]
 
     # A function imported from a C library takes the signature a `.cfc` (bundled, or the program's own) gave it.
-    def bundled_sig(self, a: &Ast, g: &Syms, r: int, tok: int) -> void:
+    def bundled_sig(mut self, a: &Ast, g: &Syms, r: int, tok: int) -> void:
         let st = a.toks.start[tok]
         let en = a.toks.end[tok]
         let h = g.span_hash(a, st, en)
@@ -839,7 +869,7 @@ class Checker:
                 self.loc.ty[r] = g.ty[i]
                 self.loc.info[r] = g.info[i]
 
-    def import(self, a: &Ast, g: &Syms, u: int) -> void:
+    def import(mut self, a: &Ast, g: &Syms, u: int) -> void:
         if a.pa[u] < 0:
             return
         if a.pc[u] == 1:
@@ -874,7 +904,7 @@ class Checker:
             s = a.next[s]
 
     # Everything module `mid` exports and, transitively, what it star-imports.
-    def import_all(self, g: &Syms, mid: int) -> void:
+    def import_all(mut self, g: &Syms, mid: int) -> void:
         for k in 0..self.seen_n:
             if self.seen[k] == mid:
                 return
@@ -892,14 +922,14 @@ class Checker:
                     self.import_all(g, t)
 
     # Copies global row `i` into scope unless the same name is already imported.
-    def import_row(self, g: &Syms, i: int) -> void:
+    def import_row(mut self, g: &Syms, i: int) -> void:
         for k in 0..self.loc.n:
             if self.loc.hash[k] == g.hash[i] and self.loc.size[k] == g.size[i] and self.loc.mod[k] == g.mod[i] and self.loc.kind[k] == g.kind[i]:
                 return
         self.loc.copy_row(g, i)
 
     # Module-level duplicates: two top-level items with one name.
-    def top_duplicates(self, a: &Ast) -> void:
+    def top_duplicates(mut self, a: &Ast) -> void:
         let it = a.child[a.root]
         while it >= 0:
             let name = self.item_name(a, it)
@@ -924,7 +954,7 @@ class Checker:
             return a.pa[it]
         return -1
 
-    def module(self, a: &Ast, g: &Syms, m: int) -> void:
+    def module(mut self, a: &Ast, g: &Syms, m: int) -> void:
         self.cur = m
         self.prelude(a, g, m)
         self.top_duplicates(a)

@@ -1,0 +1,197 @@
+# Specialize Json.parse<T> after module resolution. Only the callee changes:
+# the original argument expression, parentheses and optional ? stay in place.
+def json_class(a: &Ast, name: int) -> int:
+    let c = a.child[a.root]
+    while c >= 0:
+        if a.kind[c] == int(Nk.Class) and same_tok(a, a.pa[c], name):
+            return c
+        c = a.next[c]
+    return -1
+
+def json_word(fl: &Flat, a: &Ast, tok: int) -> str:
+    return txt_str(&slice(&fl.out, a.toks.start[tok], a.toks.end[tok]))
+
+def json_reject(fl: &Flat, a: &Ast, tok: int, reason: &str) -> int:
+    let line = a.toks.line[tok]
+    let where = fl.source_prefix(fl.unit_of_line(line), fl.src_of_line(line))
+    say(f"{where}error: Json.parse: {reason} near '{json_word(fl, a, tok)}'\n")
+    fl.count_error()
+    return -1
+
+def json_scalar(k: int) -> str:
+    if k == int(Tk.KwStr):
+        return "str"
+    if k == int(Tk.KwInt):
+        return "int"
+    if k == int(Tk.KwBool):
+        return "bool"
+    if k == int(Tk.KwFloat):
+        return "float"
+    return ""
+
+class JsonDecoders:
+    prefix: Txt
+    helpers: Names
+    active: buf<int>
+    code: Txt
+
+    # Return the helper name id. Specializations are shared only within
+    # one Json module, since two modules can supply different readers.
+    def generate(mut self, a: &Ast, fl: &Flat, scope: &ModuleScope, dest: int, ref: int, depth: int) -> int:
+        let tok = a.tok[ref]
+        if a.end[ref] != tok + 1 or a.toks.kind[tok] != int(Tk.Ident):
+            return json_reject(fl, a, tok, "expected a concrete class")
+        let c = json_class(a, tok)
+        if c < 0 or a.pd[c] == 1 or a.pb[c] >= 0 or a.pc[c] == 1:
+            return json_reject(fl, a, tok, "expected a plain class without inheritance")
+        if self.active[c] != 0 or depth > 128:
+            return json_reject(fl, a, tok, "recursive or excessively nested object")
+        let name = json_word(fl, a, tok)
+        let helper = copy_txt(&self.prefix)
+        helper.put_int(dest)
+        helper.put("_parse_")
+        helper.put(&name)
+        let prior = self.helpers.find(&helper)
+        if prior >= 0:
+            return prior
+        self.active[c] = 1
+        let body = new_txt()
+        let fields = new_txt()
+        let field = a.child[c]
+        let index = 0
+        while field >= 0:
+            if a.kind[field] == int(Nk.Fn) and a.pa[field] >= 0 and tok_is(a, a.pa[field], "__drop__"):
+                return json_reject(fl, a, tok, "cannot decode a resource with a destructor")
+            if a.kind[field] == int(Nk.TypeParam):
+                return json_reject(fl, a, tok, "generic classes are unsupported")
+            if a.kind[field] == int(Nk.Field):
+                let key = json_word(fl, a, a.tok[field])
+                let ty = a.pa[field]
+                let t = a.tok[ty]
+                if a.end[ty] != t + 1 or a.pb[field] >= 0:
+                    return json_reject(fl, a, a.tok[field], "unsupported field type")
+                let kind = json_scalar(a.toks.kind[t])
+                let nested = -1
+                if kind == "":
+                    if a.toks.kind[t] != int(Tk.Ident):
+                        return json_reject(fl, a, a.tok[field], "unsupported field type")
+                    nested = self.generate(a, fl, scope, dest, ty, depth + 1)
+                    if nested < 0:
+                        return -1
+                    kind = "object"
+                let original = f"json_field_{kind}"
+                let reader = scope.symbol_for(dest, &original)
+                if reader.n == 0:
+                    let message = f"missing {original} in Json module"
+                    return json_reject(fl, a, a.tok[field], &message)
+                # Bind each successful result before the next fallible read.
+                body.put("    let v")
+                body.put_int(index)
+                body.put(" = ")
+                if nested >= 0:
+                    self.helpers.put(&body, nested)
+                    body.put_byte('(')
+                body.put_all(&reader)
+                body.put("(&text, \"")
+                body.put(&key)
+                body.put("\")?")
+                if nested >= 0:
+                    body.put(")?")
+                body.put_byte(10)
+                if index > 0:
+                    fields.put(", ")
+                fields.put(&key)
+                fields.put(": ")
+                if kind == "str" or nested >= 0:
+                    fields.put("take ")
+                fields.put_byte('v')
+                fields.put_int(index)
+                index += 1
+            field = a.next[field]
+        if index == 0:
+            return json_reject(fl, a, tok, "expected at least one field")
+        self.code.put("def ")
+        self.code.put_all(&helper)
+        self.code.put("(text: str) -> ")
+        self.code.put(&name)
+        self.code.put(" raises Error:\n")
+        self.code.put_all(&body)
+        self.code.put("    return ")
+        self.code.put(&name)
+        self.code.put(" { ")
+        self.code.put_all(&fields)
+        self.code.put(" }\n")
+        self.active[c] = 0
+        return self.helpers.add_bytes(&helper)
+
+def json_receiver(a: &Ast, n: int) -> int:
+    if a.kind[n] != int(Nk.Call) or a.pb[n] < 0:
+        return -1
+    let m = a.pa[n]
+    if a.kind[m] != int(Nk.Member) or a.pd[m] == 1 or not a.is_word(a.tok[m], "parse"):
+        return -1
+    let obj = a.pa[m]
+    if a.kind[obj] != int(Nk.Name) or a.tok[obj] != a.tok[n]:
+        return -1
+    return a.tok[obj]
+
+def expand_json_calls(a: &Ast, fl: &Flat, scope: &ModuleScope) -> bool:
+    if a.err_count > 0:
+        return False
+    let first = 0
+    while first < a.count and json_receiver(a, first) < 0:
+        first += 1
+    if first == a.count:
+        return False
+    # Import-free files skip module resolution.
+    if scope.defs.n == 0:
+        scope.collect(fl, &a.toks, 0)
+    let prefix = txt_of("__cf_json_")
+    let pattern = txt_str(&prefix)
+    while find_in(&fl.out, 0, fl.out.n, &pattern) >= 0:
+        prefix.put_byte('_')
+        pattern = txt_str(&prefix)
+    let gen = JsonDecoders { prefix: take prefix, helpers: new_names(), active: new_buf(int, a.count), code: new_txt() }
+    let out = new_txt()
+    let pos = 0
+    for n in first..a.count:
+        let tok = json_receiver(a, n)
+        if tok < 0:
+            continue
+        let c = json_class(a, tok)
+        if c < 0:
+            continue
+        let dest = fl.unit_of_line(a.toks.line[a.pa[c]])
+        let symbol = scope.symbol_for(dest, "Json")
+        if symbol.n == 0 or not symbol.same(&slice(&fl.out, a.toks.start[tok], a.toks.end[tok])):
+            continue
+        if a.child[n] < 0 or a.next[a.child[n]] >= 0:
+            json_reject(fl, a, tok, "expected exactly one text argument")
+            return False
+        let id = gen.generate(a, fl, scope, dest, a.pb[n], 1)
+        if id < 0:
+            return False
+        let start = a.toks.start[tok]
+        # Compound assignment can parse the same target twice.
+        if start < pos:
+            continue
+        for i in pos..start:
+            out.put_byte(fl.out.b[i])
+        gen.helpers.put(&out, id)
+        pos = a.toks.start[a.end[a.pb[n]] + 1]
+        for i in start..pos:
+            if fl.out.b[i] == 10:
+                out.put_byte(10)
+    if pos == 0:
+        return False
+    for i in pos..fl.out.n:
+        out.put_byte(fl.out.b[i])
+    # Keep the existing line map intact and give incremental builds a unit
+    # for generated bodies, separate from the original application files.
+    let unit = fl.begin_unit(&txt_of("__coffee_json_decode.cf"))
+    fl.src_line = 1
+    fl.enter(unit)
+    out.put_all(&gen.code)
+    fl.lines += count_lines(&gen.code)
+    fl.out = take out
+    return True

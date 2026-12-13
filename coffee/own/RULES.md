@@ -18,12 +18,30 @@ The forward solve starts at entry and unions possible states at each reachable
 join. It runs until no entry state grows. This preserves moves on individual
 error paths even when the success path reinitializes the variable.
 
+## Calls and ownership
+
+For a resource such as a class instance, the signature determines what the
+callee may do. The [type checker](../types/RULES.md) inserts eligible borrows
+before the ownership pass.
+
+| Parameter | Example call | Ownership |
+| --- | --- | --- |
+| `u: User` | `show(u)` | Read the caller's resource. Even the last call leaves ownership with the caller. |
+| `mut u: User` | `rename(u, name)` | Borrow writable storage. The caller sees the changes and still owns `u`. |
+| `take u: User` | `save(u)` | Transfer ownership to the callee. The same rule applies through `def(take User) -> int`. |
+
+A plain resource parameter like `u: User` cannot be moved, returned by value,
+rebound or dropped (E302). Writing its fields, calling a mutating method on it or
+passing it for mutable access gives E303. A method borrows its receiver.
+Only `mut self` can write receiver fields or call another mutating method
+on `self`. Neither receiver form transfers ownership.
+
 ## Moves
 
-A *consuming* position takes a value: the initializer of `let`, the right side of `=`, a
-by-value argument, a `return` value, and elements of class, tuple and array
-literals. A `for` iterable or `match` scrutinee is only read. The type checker inserts
-shared borrows at eligible calls before this stage, as described in [the type rules](../types/RULES.md).
+Consuming positions include an initializer, the right side of an assignment,
+a `take` argument, an enum payload, a return or raise operand and the elements
+of class, tuple and array literals. A `for` iterable or `match` scrutinee is
+only read.
 
 1. Consuming a resource variable `a` **moves** it when `a` is not used again on any path from
    there (it is dead afterwards). That is the implicit move; the source is gone.
@@ -33,18 +51,34 @@ shared borrows at eligible calls before this stage, as described in [the type ru
    is E301. "May" means on some path: a move in one branch of an `if` poisons the join.
 4. `let a = ...` or `a = ...` makes the variable live again, whatever it was.
 5. A resource cannot be moved out of a place: `p.name`, `a[i]` and `*r` in a consuming position
-   are E302, even when the assignment target has the same spelling. `clone p.name` and
-   `&p.name` are fine; so is any copy-type field.
+   are E302, even when the assignment target has the same spelling. Borrow with
+   `&p.name` or use `clone p.name` if the field supports cloning. Copy fields can be read by value.
 6. `del a` drops early; `a` must be live and not borrowed, and is dropped afterwards.
-7. `clone` of a `buf` is an error (storage says `never`); `copy` and `clean` are errors.
+7. `clone` rejects buffers and resources with destructors as described below.
+   `copy` and `clean` are errors.
 
 `let b = take a` explicitly moves `a` into `b`. `take` requires a consuming position
-and the name of a local or by-value parameter. References, globals, fields, indexed
+and the name of an owned local or owned parameter. References, globals, fields, indexed
 or dereferenced places and temporaries are excluded. Even a scalar that would
 normally copy becomes unavailable. Reading it before reassignment is E300.
 
-Moving a resource into an aggregate consumes it. A subsequent `del` of the old
-variable is E300 until a new value is assigned to that variable.
+The [JSON decoder](../driver/JSON_DECODE.md) illustrates the distinction.
+It reads fields through `&text`, then constructs
+`Endpoint { host: take v0, port: v1 }`. This moves the string and copies
+the integer. A subsequent `del v0` would give E300.
+
+## Cleanup
+
+An owned instance can define `__drop__(self)` for automatic cleanup. The
+[signature and clone restrictions](../types/RULES.md#destructors) are checked
+before ownership analysis. Cleanup runs the derived class hook before base
+hooks and then releases owned fields. A move transfers cleanup to the new
+owner. An early `del` leaves no second drop at scope exit.
+
+`with Guard(n=2) as b:` binds an owned resource for the block. It must stay
+there for cleanup. Moving it (including a return or a `take` argument),
+rebinding it or using `del b` gives E302. Normal exit, early return and
+error unwinding release live owners in reverse declaration order.
 
 At the end of a variable's scope the result records whether it is still owned on every path
 (drop it), on none (nothing to do) or on some (it needs a drop flag).
@@ -52,18 +86,20 @@ At the end of a variable's scope the result records whether it is still owned on
 ## Errors and scope exits
 
 The checker follows the typed callee of each call. A valid `Ty.Fn` with
-`t.effect[sig] == 1` adds a failure edge after the arguments have been
+`t.effect[sig] > 0` adds a failure edge after the arguments have been
 evaluated, before the result is bound or the enclosing expression continues.
-This includes calls without `?` inside `try`. A plain call adds no failure
+This includes calls without `?` inside `try`. An infallible call adds no failure
 edge. `Nk.Raises` describes the function signature and introduces no binding.
 
 `raise` consumes its operand and has only an error exit. An error ends
-statement loans and unwinds to the nearest enclosing handler, or exits
-the function if none is in scope. Only the successful path continues past
+statement loans and unwinds to the single nearest handler, or exits
+the function if none is in scope. The type checker has already verified
+that the destination accepts the error class. There is no search for
+another matching handler. Only the successful path continues past
 a propagating call. Each handler sees the moves and drops that preceded
 each possible failure. Reraising in a handler goes to the outer handler.
 
-`except Error as err` binds an owned `Error` within that handler. Its
+`except E as err` binds an owned value of the declared class `E` within that handler. Its
 declaration for `exit_of` is the `Nk.Try` node. A value of 1 means still
 owned, 2 means moved or dropped, and 3 means path-dependent. The same
 scope-exit checks run on normal fallthrough, jumps and error edges.
@@ -80,13 +116,14 @@ origin. A field, index or dereference borrowed through a reference records
 the possible parents at that point. Rebinding the parent later leaves the
 existing reborrow attached to its original storage.
 
-1. `&place` and `mut place` start loans. Evaluating a reference argument
+1. `&place` and `mut place` (also `&mut place`) start loans. Evaluating a reference argument
    also keeps its loans active through the statement. Assignment reads
    the old binding before replacing it, including in `r = relay(r)`.
 2. Creating a new loan checks the loans still held in scope. Overlapping
    loans may coexist only if shared. Conflicting borrows and simultaneous
    reference arguments with a common origin and a mutable parameter give
-   E401. This includes aliases forwarded through nested calls.
+   E401. This includes aliases forwarded through nested calls and passing
+   `both(u, u)` to `both(u: User, mut v: User)`.
 3. Reads, writes and scope exits use liveness. Moving, dropping or writing
    borrowed storage, reading mutably borrowed storage, or writing through
    a mutable reference while another live name holds the same loan gives
@@ -96,6 +133,12 @@ existing reborrow attached to its original storage.
    the owner's scope. An outer binding overwritten before its next read
    can safely outlive the old loan. Storing a local or input loan in a
    global reference binding also gives E400.
+
+The low-level parameter form `p: &User` still permits aggregate writes
+such as `p.name = "new"`. A local shared alias such as `alias = &u` is
+read-only. Writing `alias.name` or calling a mutating method through
+`alias` gives E303. This distinction concerns access through the reference.
+Rebinding a local reference replaces its loan.
 
 ## Reference results
 
@@ -116,5 +159,6 @@ reference inputs. Input positions from 60 onward are conservatively
 included. Summaries describe input positions, without field paths or
 correlations between branches. An indexed place overlaps every index.
 The checker does not model arbitrary references stored inside aggregates,
-raw pointer round trips, or captured loans. Shared class field write
-policy and generated cleanup code belong to other stages.
+raw pointer round trips, or captured loans. IR lowering emits the cleanup
+code. See the [resource contract tests](../ir/tests/test_resource_contract.cf)
+for diagnostics and cleanup order.

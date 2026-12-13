@@ -56,6 +56,9 @@ class Reader:
         let k = a.toks.kind[t.pos]
         if k == int(Tk.Amp) or k == int(Tk.KwMut):
             t.set_pos(t.pos + 1)
+            if k == int(Tk.Amp) and t.pos < end and a.toks.kind[t.pos] == int(Tk.KwMut):
+                k = int(Tk.KwMut)
+                t.set_pos(t.pos + 1)
             let target = self.read_ty(t, a, end)
             return t.ref_to(target, k == int(Tk.KwMut))
         if k == int(Tk.LBracket):
@@ -135,7 +138,12 @@ class Reader:
         let count = 0
         while t.pos < end and a.toks.kind[t.pos] != close and not (close == int(Tk.Gt) and a.toks.kind[t.pos] == int(Tk.Shr)):
             let before = t.pos
+            let transfer = a.toks.kind[t.pos] == int(Tk.KwTake)
+            if transfer:
+                t.set_pos(t.pos + 1)
             let item = self.read_ty(t, a, end)
+            if transfer:
+                item = -1 - item
             if count >= len(found):
                 found = buf_resize(found, count * 2 + 2)
             found[count] = item
@@ -166,7 +174,7 @@ class Reader:
 
     # Gives the type parameters among `f`'s children the numbers 0, 1, … in `scope` and returns
     # the scope mark to pop back to.
-    def bind_params(self, t: &Tys, a: &Ast, f: int) -> int:
+    def bind_params(mut self, t: &Tys, a: &Ast, f: int) -> int:
         let mark = self.sc.loc.n
         let k = 0
         let p = a.child[f]
@@ -183,7 +191,7 @@ class Reader:
         return mark
 
     # The function type of `f` seen from `scope`; a method gets its receiver first.
-    def fn_sig(self, t: &Tys, a: &Ast, f: int, class_ty: int) -> int:
+    def fn_sig(mut self, t: &Tys, a: &Ast, f: int, class_ty: int) -> int:
         let mark = self.bind_params(t, a, f)
         let effect = 0
         let items = new_buf(int, 8)
@@ -196,16 +204,22 @@ class Reader:
                 let param = self.from_ref(t, a, a.pa[p])
                 if a.pd[p] == 1:
                     param = t.ref_to(param, True)
+                elif a.pd[p] == 2:
+                    param = -1 - param
                 items[count] = param
                 count = count + 1
             elif a.kind[p] == int(Nk.Raises):
-                effect = 1
+                let row = self.sc.loc.find_tok(a, a.tok[p], 0)
+                if row >= 0 and self.sc.loc.kind[row] == int(Sk.Class):
+                    effect = self.sc.loc.info[row] + 1
             elif a.kind[p] == int(Nk.SelfParam):
                 # `self` is the class itself (a method borrows it)
                 if count >= len(items):
                     items = buf_resize(items, count * 2)
                 if class_ty >= 0:
                     items[count] = class_ty
+                    if a.pd[p] == 1:
+                        items[count] = -1 - class_ty
                 else:
                     items[count] = 0
                 count = count + 1

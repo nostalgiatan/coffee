@@ -7,7 +7,8 @@
  * `c fn log_line(msg: string) => void:`, and `use log_line in host of c`).
  *
  * No function may be called from two threads at once for one process (the compiler's switches are
- * global). Code of a module runs on the caller's thread and stack. */
+ * global). A direct call through cfjit_sym runs on the caller's thread and stack and can exit the
+ * host. The isolated calls below require a single-threaded Linux process. */
 #ifndef CFJIT_H
 #define CFJIT_H
 #include <stddef.h>
@@ -30,6 +31,20 @@ long cfjit_load(cfjit_ctx, const void *data, long n, char *err, long errn);
 /* The address of a function or datum called `name` that a module defines or the host registered; NULL
  * when there is none. A `c fn` is callable through it with the C convention. */
 void *cfjit_sym(cfjit_ctx, const char *name);
+
+/* Synchronous child process, one module entry of type long(long). Returns 0 and writes *out on
+ * normal return (including a negative result). Otherwise *out is unchanged. Optional err[0..errn)
+ * gets a NUL-terminated diagnostic on failure or an empty string on success.
+ * -1 invalid argument/context, -2 no matching module entry, -3 module load failed,
+ * -4 child exited without returning (even exit(0)), -5 fatal signal, -6 isolation failed.
+ * Private memory changes are lost. Inherited descriptors and shared mappings can have side effects.
+ * No timeout or security sandbox. See README.md for the fork and SIGCHLD requirements. */
+long cfjit_call_i64_isolated(cfjit_ctx, const char *name, long arg, long *out, char *err, long errn);
+
+/* Also isolates loading the .cir. The entry must be a new export of this module. Nothing is
+ * installed in the parent context. */
+long cfjit_run_i64_isolated(cfjit_ctx, const void *data, long n, const char *name, long arg,
+                            long *out, char *err, long errn);
 
 /* Takes module `n` out and unmaps it. 0; -1 no such module; -2 another module calls into it. */
 long cfjit_unload(cfjit_ctx, long n);

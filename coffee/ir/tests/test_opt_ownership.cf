@@ -1,0 +1,277 @@
+use * in drive
+
+def check_count(f: &Fun, op: int, want: int) -> int:
+    let got = 0
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            if f.op[i] == op:
+                got = got + 1
+            i = f.nx[i]
+    if got != want:
+        say(f"op {op} expected {want}, got {got}\n")
+        return 1
+    return 0
+
+def inspect_ir(f: &Fun, rs: &Reps) -> int:
+    let text = ir_text(f, rs)
+    for i in 0..text.n:
+        say_byte(text.b[i])
+    let d = verify(f)
+    if d.n > 0:
+        say(f"verifier error {d.code[0]}\n")
+        return 1
+    return 0
+
+# Lower actual source once, then run the module optimizer on the same IR.
+def source_cases() -> int:
+    let src = "class P:\n    n: int\n\nclass S:\n    name: str\n"
+    src += "\ndef last(k: int) -> P:\n    p = P(n=k)\n    p.n = p.n + 2\n    return clone p\n"
+    src += "\ndef owned() -> S:\n    s = S(name=\"abc\")\n    return clone s\n"
+    src += "\ndef both(k: int) -> int:\n    p = P(n=k)\n    q = clone p\n    q.n = 5\n    return p.n + q.n\n"
+    src += "\ndef unused(k: int) -> int:\n    p = P(n=k)\n    return k\n"
+    src += "\ndef local(k: int) -> int:\n    p = P(n=k)\n    return p.n\n"
+    src += "\ndef scoped(k: int) -> int:\n    p = P(n=k)\n    q = clone p\n    return q.n\n"
+    src += "\ndef main() -> int:\n    return 0\n"
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_of(bytes_of_str(&src), len(src), 0, "", &t, &g)
+    if lw.bad != 0:
+        say("lowering failed\n")
+        return 1
+    let m = 0
+    for phase in 0..2:
+        if phase == 1:
+            module_opt(&lw.lib, &lw.f, &lw.rs, False)
+        say(f"phase {phase}\n")
+        for k in 0..6:
+            let name = new_txt()
+            if k == 0:
+                name.put("last")
+            elif k == 1:
+                name.put("owned")
+            elif k == 2:
+                name.put("both")
+            elif k == 3:
+                name.put("unused")
+            elif k == 4:
+                name.put("local")
+            else:
+                name.put("scoped")
+            let n = lw.lib.find(lw.names.find(&name))
+            if n < 0:
+                say(f"missing function {k}\n")
+                return 1
+            lw.lib.restore(n, &lw.f)
+            m = m + inspect_ir(&lw.f, &lw.rs)
+            if k < 2:
+                m = m + check_count(&lw.f, int(Op.Clone), 1 - phase)
+                m = m + check_count(&lw.f, int(Op.Alloc), 1)
+                if k == 0:
+                    m = m + check_count(&lw.f, int(Op.Free), 1 - phase)
+                else:
+                    m = m + check_count(&lw.f, int(Op.Drop), 1 - phase)
+            elif k == 2:
+                m = m + check_count(&lw.f, int(Op.Clone), 1)
+            else:
+                m = m + check_count(&lw.f, int(Op.Alloc), 1 - phase)
+                if k == 5:
+                    m = m + check_count(&lw.f, int(Op.Clone), 1 - phase)
+                    m = m + check_count(&lw.f, int(Op.Free), 2 * (1 - phase))
+                else:
+                    m = m + check_count(&lw.f, int(Op.Free), 1 - phase)
+                m = m + check_count(&lw.f, int(Op.Store), 1 - phase)
+                m = m + check_count(&lw.f, int(Op.Slot), 0)
+                if k != 3:
+                    m = m + check_count(&lw.f, int(Op.Load), 1 - phase)
+                if phase == 1 and lw.f.follow(lw.f.a[lw.f.blast[0]]) != lw.f.pfirst[0]:
+                    say("expected original parameter\n")
+                    m = m + 1
+    return m
+
+# Exercise the exact call shape used for a destructor, including a call
+# inside the drop glue. A live derived address can hide a use of the owner.
+enum CopyCase:
+    ReadBefore
+    ReadAfter
+    Borrowed
+    OtherType
+    HookBetween
+    HookInside
+    WrongSize
+    SavedAddress
+
+def copy_case(kind: int) -> int:
+    let ptr = int(Rp.Ptr)
+    let r = int(Rp.I64)
+    let rs = new_reps()
+    let lib = new_lib()
+    let c = new_fun("clone.7", ptr)
+    c.set_block(c.new_block())
+    let p = c.param(0, ptr, -1)
+    let dest = c.alloc(8)
+    c.store(dest, c.load(r, -1, p))
+    c.ret_v(dest)
+    lib.save(&c, 0, 10)
+    let name = "drop.7"
+    if kind == int(CopyCase.OtherType):
+        name = "drop.8"
+    let d = new_fun(&name, int(Rp.Void))
+    d.set_block(d.new_block())
+    let item = d.param(0, ptr, -1)
+    if kind == int(CopyCase.HookInside):
+        d.arg(item)
+        d.call(int(Rp.Void), -1, 99)
+    d.free_n(item, 8)
+    d.ret_void()
+    lib.save(&d, 1, 11)
+    let f = new_fun("transfer", ptr)
+    f.set_block(f.new_block())
+    let x = f.param(0, ptr, -1)
+    let out = f.param(0, ptr, -1)
+    let field = f.field(x, 0)
+    let v = -1
+    if kind == int(CopyCase.ReadBefore):
+        v = f.load(r, -1, field)
+    if kind == int(CopyCase.SavedAddress):
+        f.store(out, field)
+    let y = f.clone_of(x, 10)
+    if kind == int(CopyCase.ReadAfter):
+        v = f.load(r, -1, field)
+    if kind == int(CopyCase.HookBetween):
+        f.arg(x)
+        f.call(int(Rp.Void), -1, 99)
+    if kind == int(CopyCase.WrongSize):
+        f.free_n(x, 16)
+    elif kind != int(CopyCase.Borrowed):
+        f.drop_of(x, 11)
+    if v >= 0:
+        f.store(out, v)
+    f.ret_v(y)
+    lib.save(&f, 2, 12)
+    say(f"copy case {kind}\n")
+    let m = inspect_ir(&f, &rs)
+    module_opt(&lib, &f, &rs, False)
+    lib.restore(2, &f)
+    m = m + inspect_ir(&f, &rs)
+    let keep = 1
+    if kind == int(CopyCase.ReadBefore):
+        keep = 0
+        if f.follow(f.a[f.blast[0]]) != x:
+            m = m + 1
+    m = m + check_count(&f, int(Op.Clone), keep)
+    if kind == int(CopyCase.WrongSize):
+        m = m + check_count(&f, int(Op.Free), 1)
+    elif kind == int(CopyCase.Borrowed):
+        m = m + check_count(&f, int(Op.Drop), 0)
+    else:
+        m = m + check_count(&f, int(Op.Drop), keep)
+    if kind == int(CopyCase.HookInside):
+        lib.restore(1, &f)
+        m = m + inspect_ir(&f, &rs)
+    if kind == int(CopyCase.HookBetween) or kind == int(CopyCase.HookInside):
+        m = m + check_count(&f, int(Op.Call), 1)
+        let i = f.bfirst[0]
+        while i >= 0 and f.op[i] != int(Op.Call):
+            i = f.nx[i]
+        if i < 0 or f.aux[i] != 99 or f.follow(f.val_at(i, 0)) != f.pfirst[0]:
+            return m + 1
+        let j = f.nx[i]
+        if j < 0 or (f.op[j] != int(Op.Drop) and f.op[j] != int(Op.Free)):
+            return m + 1
+    return m
+
+enum StorageCase:
+    Dead
+    Escapes
+    Overlap
+    Destructor
+    Edge
+    Large
+
+def storage_case(kind: int) -> int:
+    let ptr = int(Rp.Ptr)
+    let r = int(Rp.I64)
+    let rs = new_reps()
+    let lib = new_lib()
+    let f = new_fun("storage", r)
+    f.set_block(f.new_block())
+    let cond = f.param(0, int(Rp.I8), -1)
+    let out = f.param(0, ptr, -1)
+    let size = 16
+    if kind == int(StorageCase.Large):
+        size = 8192
+    let x = f.alloc(size)
+    let addr = f.index(f.field(x, 0), f.cint(r, 1), 8)
+    let v = f.call(r, -1, 80)
+    f.store(addr, v)
+    let result = v
+    if kind == int(StorageCase.Escapes):
+        f.store(out, addr)
+    elif kind == int(StorageCase.Overlap):
+        f.store(f.field(x, 8), f.cint(int(Rp.I8), 1))
+        result = f.load(r, -1, addr)
+    elif kind == int(StorageCase.Destructor):
+        f.arg(x)
+        f.call(int(Rp.Void), -1, 99)
+    elif kind == int(StorageCase.Edge):
+        let join = f.new_block()
+        f.arg(addr)
+        let yes = f.mk_edge(join)
+        f.arg(out)
+        f.condbr(cond, yes, f.mk_edge(join))
+        f.set_block(join)
+        result = f.load(r, -1, f.param(join, ptr, -1))
+    if kind != int(StorageCase.Escapes):
+        f.free_n(x, size)
+    if kind == int(StorageCase.Dead) or kind == int(StorageCase.Large):
+        result = f.cint(r, 7)
+    f.ret_v(result)
+    lib.save(&f, 0, 1)
+    say(f"storage case {kind}\n")
+    let m = inspect_ir(&f, &rs)
+    module_opt(&lib, &f, &rs, False)
+    lib.restore(0, &f)
+    m = m + inspect_ir(&f, &rs)
+    if kind == int(StorageCase.Dead) or kind == int(StorageCase.Large):
+        m = m + check_count(&f, int(Op.Alloc), 0) + check_count(&f, int(Op.Free), 0)
+        m = m + check_count(&f, int(Op.Slot), 0) + check_count(&f, int(Op.Store), 0)
+        m = m + check_count(&f, int(Op.Call), 1)
+    elif kind == int(StorageCase.Overlap):
+        m = m + check_count(&f, int(Op.Load), 1) + check_count(&f, int(Op.Store), 2)
+        m = m + check_count(&f, int(Op.Slot), 1)
+    else:
+        m = m + check_count(&f, int(Op.Alloc), 1)
+        if kind == int(StorageCase.Escapes):
+            m = m + check_count(&f, int(Op.Store), 2)
+        else:
+            m = m + check_count(&f, int(Op.Store), 1) + check_count(&f, int(Op.Free), 1)
+        if kind == int(StorageCase.Destructor):
+            m = m + check_count(&f, int(Op.Call), 2)
+    return m
+
+# Without definitions we cannot rule out an effectful drop.
+def standalone_case() -> int:
+    let rs = new_reps()
+    let f = new_fun("standalone", int(Rp.Ptr))
+    f.set_block(f.new_block())
+    let x = f.param(0, int(Rp.Ptr), -1)
+    let out = f.param(0, int(Rp.Ptr), -1)
+    f.store(out, f.load(int(Rp.I64), -1, f.field(x, 0)))
+    let y = f.clone_of(x, 1)
+    f.drop_of(x, 2)
+    f.ret_v(y)
+    let m = inspect_ir(&f, &rs)
+    optimize(&f)
+    m = m + inspect_ir(&f, &rs)
+    m = m + check_count(&f, int(Op.Store), 1)
+    return m + check_count(&f, int(Op.Clone), 1) + check_count(&f, int(Op.Drop), 1)
+
+def main() -> int:
+    let m = source_cases() + standalone_case()
+    for k in 0..8:
+        m = m + copy_case(k)
+    for k in 0..6:
+        m = m + storage_case(k)
+    say(f"ownership failures {m}\n")
+    return m

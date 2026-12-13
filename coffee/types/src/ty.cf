@@ -54,7 +54,7 @@ class Tys:
     # 1 while the first `>` of a `>>` token has been taken
     half: int
 
-    def grow(self) -> void:
+    def grow(mut self) -> void:
         if self.n < len(self.kind):
             return
         let cap = (self.n + 1) * 2
@@ -66,16 +66,16 @@ class Tys:
         self.effect = buf_resize(self.effect, cap)
         self.bn = buf_resize(self.bn, cap)
 
-    def set_pos(self, p: int) -> void:
+    def set_pos(mut self, p: int) -> void:
         self.pos = p
 
-    def set_half(self, h: int) -> void:
+    def set_half(mut self, h: int) -> void:
         self.half = h
 
-    def set_args_n(self, n: int) -> void:
+    def set_args_n(mut self, n: int) -> void:
         self.args_n = n
 
-    def push_arg(self, t: int) -> void:
+    def push_arg(mut self, t: int) -> void:
         if self.args_n >= len(self.args):
             self.args = buf_resize(self.args, (self.args_n + 1) * 2)
         self.args[self.args_n] = t
@@ -89,7 +89,7 @@ class Tys:
 
     # The id of the type with these operands, adding it when new. For the list kinds the
     # arguments were just pushed from `start`; an equal earlier list replaces them.
-    def intern(self, kind: int, a: int, b: int, c: int, start: int) -> int:
+    def intern(mut self, kind: int, a: int, b: int, c: int, start: int) -> int:
         let list = kind == int(Ty.Tuple) or kind == int(Ty.Fn) or kind == int(Ty.Named)
         let count = 0
         if list:
@@ -157,42 +157,49 @@ class Tys:
                 return False
         return True
 
-    def simple(self, kind: int) -> int:
+    def simple(mut self, kind: int) -> int:
         return self.intern(kind, 0, 0, 0, 0)
 
-    def int_ty(self, bytes: int, signed: bool) -> int:
+    def int_ty(mut self, bytes: int, signed: bool) -> int:
         let s = 0
         if signed:
             s = 1
         return self.intern(int(Ty.Int), bytes, s, 0, 0)
 
-    def float_ty(self, bytes: int) -> int:
+    def float_ty(mut self, bytes: int) -> int:
         return self.intern(int(Ty.Float), bytes, 0, 0, 0)
 
-    def buf_of(self, elem: int) -> int:
+    def buf_of(mut self, elem: int) -> int:
         return self.intern(int(Ty.Buf), elem, 0, 0, 0)
 
-    def slice_of(self, elem: int) -> int:
+    def slice_of(mut self, elem: int) -> int:
         return self.intern(int(Ty.Slice), elem, 0, 0, 0)
 
-    def array_of(self, elem: int, count: int) -> int:
+    def array_of(mut self, elem: int, count: int) -> int:
         return self.intern(int(Ty.Array), elem, count, 0, 0)
 
-    def ref_to(self, target: int, mutable: bool) -> int:
+    def ref_to(mut self, target: int, mutable: bool) -> int:
         let m = 0
         if mutable:
             m = 1
         return self.intern(int(Ty.Ref), target, m, 0, 0)
 
-    def named(self, row: int) -> int:
+    def named(mut self, row: int) -> int:
         return self.intern(int(Ty.Named), row, 0, 0, self.args_n)
 
-    def param_ty(self, number: int) -> int:
+    def param_ty(mut self, number: int) -> int:
         return self.intern(int(Ty.Param), number, 0, 0, 0)
 
-    # The nth argument of a list type.
+    # Signature modes participate in interning, including for indirect calls.
+    # A negative entry encodes take (or mut self in the receiver slot).
+    def marked(self, t: int, i: int) -> bool:
+        return self.kind[t] == int(Ty.Fn) and i < self.b[t] and self.args[self.a[t] + i] < 0
+
     def arg(self, t: int, i: int) -> int:
-        return self.args[self.args_n_of(t) + i]
+        let x = self.args[self.args_n_of(t) + i]
+        if x < 0:
+            return -1 - x
+        return x
 
     def args_n_of(self, t: int) -> int:
         if self.kind[t] == int(Ty.Named):

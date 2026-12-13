@@ -171,6 +171,7 @@ class Ast:
     root: int
     pos: int
     half: int
+    with_as: int
     depth: int
     err_tok: buf<int>
     err_code: buf<int>
@@ -178,7 +179,7 @@ class Ast:
 
     # ---- table ---------------------------------------------------------
 
-    def add(self, kind: int, tok: int) -> int:
+    def add(mut self, kind: int, tok: int) -> int:
         let i = self.count
         if i >= len(self.kind):
             let cap = (i + 1) * 2
@@ -204,11 +205,11 @@ class Ast:
         return i
 
     # Closes node n at the current position and returns it.
-    def fin(self, n: int) -> int:
+    def fin(mut self, n: int) -> int:
         self.end[n] = self.pos
         return n
 
-    def record(self, tok: int, code: int) -> void:
+    def record(mut self, tok: int, code: int) -> void:
         let i = self.err_count
         # too deep ends the parse: everything after it is fallout of the unwinding
         if i > 0 and self.err_code[i - 1] == int(Ec.TooDeep):
@@ -233,14 +234,14 @@ class Ast:
             return int(Tk.Eof)
         return self.toks.kind[i]
 
-    def bump(self) -> void:
+    def bump(mut self) -> void:
         if self.toks.kind[self.pos] != int(Tk.Eof):
             self.pos = self.pos + 1
 
     def at(self, kind: int) -> bool:
         return self.toks.kind[self.pos] == kind
 
-    def eat(self, kind: int) -> bool:
+    def eat(mut self, kind: int) -> bool:
         if self.toks.kind[self.pos] == kind:
             self.bump()
             return True
@@ -267,7 +268,7 @@ class Ast:
     # ---- errors --------------------------------------------------------
 
     # Records an error at the current token and returns an Error node.
-    def fail(self, code: int) -> int:
+    def fail(mut self, code: int) -> int:
         self.record(self.pos, code)
         let n = self.add(int(Nk.Error), self.pos)
         self.pa[n] = code
@@ -275,7 +276,7 @@ class Ast:
 
     # Skips to just past the end of the current statement, keeping Indent/Dedent
     # balanced: a Dedent that closes the enclosing block is left for the caller.
-    def sync(self) -> void:
+    def sync(mut self) -> void:
         let nest = 0
         while True:
             let k = self.peek()
@@ -293,7 +294,7 @@ class Ast:
             self.bump()
 
     # Ends a simple statement: a Newline, or the Dedent/Eof that also ends the line.
-    def end_stmt(self) -> void:
+    def end_stmt(mut self) -> void:
         let k = self.peek()
         # an expression that ended in an indented block (an anonymous def) has no newline
         if self.pos > 0 and self.toks.kind[self.pos - 1] == int(Tk.Dedent):
@@ -307,7 +308,7 @@ class Ast:
     # ---- types ---------------------------------------------------------
 
     # Consumes the `>` that closes a type argument list; `>>` closes two lists.
-    def close_angle(self) -> bool:
+    def close_angle(mut self) -> bool:
         let k = self.peek()
         if k == int(Tk.Gt):
             self.bump()
@@ -322,12 +323,12 @@ class Ast:
         return False
 
     # Parses the tokens of a type; the result is a TypeRef over their range.
-    def parse_type(self) -> int:
+    def parse_type(mut self) -> int:
         let n = self.add(int(Nk.TypeRef), self.pos)
         self.type_tokens()
         return self.fin(n)
 
-    def type_tokens(self) -> void:
+    def type_tokens(mut self) -> void:
         self.depth = self.depth + 1
         if self.depth > max_depth():
             self.record(self.pos, int(Ec.TooDeep))
@@ -337,7 +338,6 @@ class Ast:
         if k == int(Tk.Amp) or k == int(Tk.KwMut):
             self.bump()
             if k == int(Tk.Amp) and self.at(int(Tk.KwMut)):
-                self.record(self.pos, int(Ec.UnexpectedToken))
                 self.bump()
             self.type_tokens()
         elif k == int(Tk.LBracket):
@@ -367,6 +367,7 @@ class Ast:
             if self.eat(int(Tk.LParen)):
                 while self.peek() != int(Tk.RParen) and self.peek() != int(Tk.Eof) and self.peek() != int(Tk.Newline):
                     let before = self.pos
+                    self.eat(int(Tk.KwTake))
                     self.type_tokens()
                     if not self.eat(int(Tk.Comma)):
                         break
@@ -405,7 +406,7 @@ class Ast:
 
     # ---- expressions ---------------------------------------------------
 
-    def parse_expr(self) -> int:
+    def parse_expr(mut self) -> int:
         self.depth = self.depth + 1
         if self.depth > max_depth():
             let e = self.fail(int(Ec.TooDeep))
@@ -427,7 +428,7 @@ class Ast:
         self.depth = self.depth - 1
         return left
 
-    def parse_binary(self, min_prec: int) -> int:
+    def parse_binary(mut self, min_prec: int) -> int:
         let start = self.pos
         let left = self.parse_unary()
         while True:
@@ -446,7 +447,7 @@ class Ast:
             left = self.fin(n)
         return left
 
-    def parse_unary(self) -> int:
+    def parse_unary(mut self) -> int:
         let k = self.peek()
         let is_prefix = k == int(Tk.Minus) or k == int(Tk.Not) or k == int(Tk.Tilde) or k == int(Tk.Star) or k == int(Tk.Amp) or k == int(Tk.KwMut) or k == int(Tk.KwTake) or k == int(Tk.KwClone) or k == int(Tk.KwCopy)
         if not is_prefix:
@@ -463,7 +464,7 @@ class Ast:
             self.pc[n] = int(Tk.Amp)
             self.pd[n] = 1
         elif k == int(Tk.Amp) and self.at(int(Tk.KwMut)):
-            self.record(self.pos, int(Ec.UnexpectedToken))
+            self.pd[n] = 1
             self.bump()
         if k == int(Tk.Not):
             self.pa[n] = self.parse_binary(3)
@@ -494,15 +495,42 @@ class Ast:
             after = self.peek_at(5)
         return after == int(Tk.Comma)
 
-    def parse_postfix(self) -> int:
+    # Probe a tight `name<T>(` without allocating a node for a comparison.
+    # type_tokens can split >> and record errors, so restore both on a miss.
+    def call_type(mut self) -> int:
+        let start = self.pos
+        if self.toks.end[start - 1] != self.toks.start[start] or self.half != 0:
+            return -1
+        let errors = self.err_count
+        self.bump()
+        self.type_tokens()
+        let end = self.pos + self.half
+        if self.err_count == errors and self.close_angle() and self.half == 0 and self.at(int(Tk.LParen)) and self.toks.end[self.pos - 1] == self.toks.start[self.pos]:
+            let t = self.add(int(Nk.TypeRef), start + 1)
+            self.end[t] = end
+            return t
+        self.pos = start
+        self.half = 0
+        self.err_count = errors
+        return -1
+
+    def parse_postfix(mut self) -> int:
         let start = self.pos
         let left = self.parse_primary()
         while True:
             let k = self.peek()
-            if k == int(Tk.LParen):
+            let type_arg = -1
+            if k == int(Tk.Lt) and (self.kind[left] == int(Nk.Name) or self.kind[left] == int(Nk.Member)):
+                type_arg = self.call_type()
+                if type_arg < 0:
+                    break
+            if k == int(Tk.LParen) and self.kind[left] == int(Nk.Name) and self.peek_at(1) == int(Tk.Ident) and self.peek_at(2) == int(Tk.Assign):
+                left = self.parse_struct_lit(left, start, int(Tk.Assign), int(Tk.RParen))
+            elif k == int(Tk.LParen) or type_arg >= 0:
                 let n = self.add(int(Nk.Call), start)
                 self.bump()
                 self.pa[n] = left
+                self.pb[n] = type_arg
                 if self.sized_elem_ahead() and self.kind[left] == int(Nk.Name) and self.word_is(self.tok[left], "new_buf"):
                     # `new_buf(int(1)-, n)`, `new_buf(float(4), n)`: the element type is spelled as a type here, not as a cast
                     let first = self.parse_type()
@@ -530,6 +558,8 @@ class Ast:
                     self.record(self.pos, int(Ec.ExpectedClose))
                 left = self.fin(n)
             elif k == int(Tk.KwAs):
+                if self.pos == self.with_as:
+                    break
                 let n = self.add(int(Nk.Cast), start)
                 self.bump()
                 self.pa[n] = left
@@ -548,27 +578,29 @@ class Ast:
                     self.record(self.pos, int(Ec.ExpectedName))
                 left = self.fin(n)
             elif k == int(Tk.LBrace) and self.kind[left] == int(Nk.Name):
-                left = self.parse_struct_lit(left, start)
+                left = self.parse_struct_lit(left, start, int(Tk.Colon), int(Tk.RBrace))
             else:
                 break
         return left
 
-    # `Name { field: value, ... }`, the `{` still ahead.
-    def parse_struct_lit(self, name: int, start: int) -> int:
+    # `Name(field=value)` and `Name { field: value }` share a field list.
+    def parse_struct_lit(mut self, name: int, start: int, sep: int, close: int) -> int:
         let n = self.add(int(Nk.StructLit), start)
         self.bump()
         self.pa[n] = name
         let first = -1
         let last = -1
-        while self.peek() != int(Tk.RBrace) and self.peek() != int(Tk.Eof):
+        while self.peek() != close and self.peek() != int(Tk.Eof):
             let f = self.add(int(Nk.FieldInit), self.pos)
             if self.at(int(Tk.Ident)):
                 self.tok[f] = self.pos
                 self.bump()
             else:
                 self.record(self.pos, int(Ec.ExpectedName))
-            if self.eat(int(Tk.Colon)):
+            if self.eat(sep):
                 self.pa[f] = self.parse_expr()
+            elif sep == int(Tk.Assign):
+                self.record(self.pos, int(Ec.ExpectedAssign))
             else:
                 self.record(self.pos, int(Ec.ExpectedColon))
             self.fin(f)
@@ -579,13 +611,13 @@ class Ast:
             last = f
             if not self.eat(int(Tk.Comma)):
                 break
-        if not self.eat(int(Tk.RBrace)):
+        if not self.eat(close):
             self.record(self.pos, int(Ec.ExpectedClose))
         self.child[n] = first
         return self.fin(n)
 
     # Comma-separated expressions up to and including `close`; the first one is returned.
-    def parse_list(self, close: int) -> int:
+    def parse_list(mut self, close: int) -> int:
         let first = -1
         let last = -1
         while self.peek() != close and self.peek() != int(Tk.Eof):
@@ -604,7 +636,7 @@ class Ast:
             self.record(self.pos, int(Ec.ExpectedClose))
         return first
 
-    def parse_primary(self) -> int:
+    def parse_primary(mut self) -> int:
         let k = self.peek()
         if k == int(Tk.Int):
             return self.leaf(int(Nk.Int))
@@ -653,7 +685,7 @@ class Ast:
 
     # `f"text {expr} text"`: each `{expr}` is lexed after the main token stream and parsed
     # from there; a `{` not followed by an expression is part of the text.
-    def parse_fstr(self) -> int:
+    def parse_fstr(mut self) -> int:
         let tk = self.pos
         let n = self.add(int(Nk.FStr), tk)
         self.bump()
@@ -701,7 +733,7 @@ class Ast:
         self.child[n] = first
         return self.fin(n)
 
-    def leaf(self, kind: int) -> int:
+    def leaf(mut self, kind: int) -> int:
         let n = self.add(kind, self.pos)
         self.bump()
         return self.fin(n)
@@ -709,7 +741,7 @@ class Ast:
     # ---- statements ----------------------------------------------------
 
     # `:` then an indented block, or a single statement on the same line.
-    def parse_block(self) -> int:
+    def parse_block(mut self) -> int:
         let n = self.add(int(Nk.Block), self.pos)
         self.depth = self.depth + 1
         if self.depth > max_depth():
@@ -743,7 +775,7 @@ class Ast:
         self.depth = self.depth - 1
         return self.fin(n)
 
-    def parse_stmt(self) -> int:
+    def parse_stmt(mut self) -> int:
         let k = self.peek()
         let start = self.pos
         if k == int(Tk.KwLet):
@@ -783,6 +815,10 @@ class Ast:
             return self.fin(n)
         if k == int(Tk.KwIf):
             return self.parse_if()
+        if self.is_word(start, "with"):
+            let alias = self.with_alias()
+            if alias >= 0:
+                return self.parse_with(alias)
         if self.peek_at(1) == int(Tk.Colon) and self.is_word(start, "try"):
             return self.parse_try()
         if k == int(Tk.KwWhile):
@@ -802,11 +838,12 @@ class Ast:
         return self.parse_expr_stmt()
 
     # An expression statement, or an assignment when `=` follows the target.
-    def parse_expr_stmt(self) -> int:
+    def parse_expr_stmt(mut self) -> int:
         let start = self.pos
         let e = self.parse_expr()
         if self.at(int(Tk.Assign)):
             let n = self.add(int(Nk.Assign), start)
+            self.pd[n] = 1
             self.bump()
             self.pa[n] = e
             self.pb[n] = self.parse_expr()
@@ -821,7 +858,7 @@ class Ast:
         return self.fin(n)
 
     # `t op= v` is `t = t op v`: the target is parsed a second time so the tree has no shared node.
-    def parse_compound(self, start: int, target: int, ck: int) -> int:
+    def parse_compound(mut self, start: int, target: int, ck: int) -> int:
         let op_tok = self.pos
         let n = self.add(int(Nk.Assign), start)
         self.pos = start
@@ -841,7 +878,7 @@ class Ast:
         self.end_stmt()
         return self.fin(n)
 
-    def parse_let(self) -> int:
+    def parse_let(mut self) -> int:
         let n = self.add(int(Nk.Let), self.pos)
         self.bump()
         if self.at(int(Tk.Ident)):
@@ -857,7 +894,7 @@ class Ast:
         return self.fin(n)
 
     # `if` or `elif` at the cursor; an `elif` chain nests in the else slot.
-    def parse_if(self) -> int:
+    def parse_if(mut self) -> int:
         let n = self.add(int(Nk.If), self.pos)
         self.bump()
         self.pa[n] = self.parse_expr()
@@ -872,9 +909,43 @@ class Ast:
                 self.pc[n] = self.parse_block()
         return self.fin(n)
 
+    # Only the final `as name:` ends the initializer. Other uses of `with`
+    # remain ordinary names, and earlier casts still parse as postfixes.
+    def with_alias(self) -> int:
+        let i = 1
+        while self.peek_at(i) != int(Tk.Newline) and self.peek_at(i) != int(Tk.Eof):
+            if self.peek_at(i) == int(Tk.KwAs):
+                if self.peek_at(i + 1) == int(Tk.Colon) or (self.peek_at(i + 1) == int(Tk.Ident) and self.peek_at(i + 2) == int(Tk.Colon)):
+                    return self.pos + i
+            i = i + 1
+        return -1
+
+    def parse_with(mut self, alias: int) -> int:
+        let start = self.pos
+        let binding = self.add(int(Nk.Let), start)
+        self.pd[binding] = 2
+        self.bump()
+        let outer = self.with_as
+        self.with_as = alias
+        self.pc[binding] = self.parse_expr()
+        self.with_as = outer
+        if not self.eat(int(Tk.KwAs)):
+            self.record(self.pos, int(Ec.UnexpectedToken))
+        if self.at(int(Tk.Ident)):
+            self.pa[binding] = self.pos
+            self.bump()
+        else:
+            self.record(self.pos, int(Ec.ExpectedName))
+        self.fin(binding)
+        let body = self.parse_block()
+        self.tok[body] = start
+        self.next[binding] = self.child[body]
+        self.child[body] = binding
+        return body
+
     # `try: ... except Error as err: ...`. Leave the next statement in place
     # if the required handler is missing.
-    def parse_try(self) -> int:
+    def parse_try(mut self) -> int:
         let n = self.add(int(Nk.Try), self.pos)
         self.bump()
         self.pa[n] = self.parse_block()
@@ -897,7 +968,7 @@ class Ast:
         self.pb[n] = self.parse_block()
         return self.fin(n)
 
-    def parse_for(self) -> int:
+    def parse_for(mut self) -> int:
         let n = self.add(int(Nk.For), self.pos)
         self.bump()
         if self.at(int(Tk.Ident)):
@@ -911,7 +982,7 @@ class Ast:
         self.pc[n] = self.parse_block()
         return self.fin(n)
 
-    def parse_match(self) -> int:
+    def parse_match(mut self) -> int:
         let n = self.add(int(Nk.Match), self.pos)
         self.bump()
         self.pa[n] = self.parse_expr()
@@ -939,7 +1010,7 @@ class Ast:
         return self.fin(n)
 
     # `pattern -> statement`, or `pattern ->` followed by an indented block.
-    def parse_arm(self) -> int:
+    def parse_arm(mut self) -> int:
         let n = self.add(int(Nk.Arm), self.pos)
         self.pa[n] = self.parse_expr()
         # `pattern if cond -> body`
@@ -976,7 +1047,7 @@ class Ast:
 
     # ---- items ---------------------------------------------------------
 
-    def parse_item(self) -> int:
+    def parse_item(mut self) -> int:
         let k = self.peek()
         if k == int(Tk.KwUse):
             return self.parse_use()
@@ -1006,7 +1077,7 @@ class Ast:
         return n
 
     # `type Name: type`
-    def parse_type_alias(self) -> int:
+    def parse_type_alias(mut self) -> int:
         let n = self.add(int(Nk.TypeAlias), self.pos)
         self.bump()
         if self.at(int(Tk.Ident)):
@@ -1022,7 +1093,7 @@ class Ast:
         return self.fin(n)
 
     # `use m`, `use m as a`, `use f, g in m [as a] [of c]`, `use * in m`.
-    def parse_use(self) -> int:
+    def parse_use(mut self) -> int:
         let n = self.add(int(Nk.Use), self.pos)
         self.bump()
         let first = -1
@@ -1083,7 +1154,7 @@ class Ast:
 
     # `<T, U>` after a name. Only functions allow a bound such as `T: Sized`.
     # Returns the new list tail; `first` is updated through the node's child slot.
-    def parse_type_params(self, owner: int, last: int) -> int:
+    def parse_type_params(mut self, owner: int, last: int) -> int:
         self.bump()
         while self.at(int(Tk.Ident)):
             let tp = self.add(int(Nk.TypeParam), self.pos)
@@ -1106,7 +1177,7 @@ class Ast:
             self.record(self.pos, int(Ec.ExpectedClose))
         return last
 
-    def parse_catch(self, allow_c: bool) -> int:
+    def parse_catch(mut self, allow_c: bool) -> int:
         let start = self.pos
         self.bump()
         if not self.is_word(self.pos, "catch"):
@@ -1130,7 +1201,7 @@ class Ast:
 
     # `def name<T>(params) -> ret [raises Error]:` body. `c def` has consumed its `c`.
     # Interface signatures end after the return type and optional raises clause.
-    def parse_fn(self, is_c: int, listener: int, signature: bool) -> int:
+    def parse_fn(mut self, is_c: int, listener: int, signature: bool) -> int:
         let n = self.add(int(Nk.Fn), self.pos)
         self.bump()
         self.pd[n] = is_c
@@ -1154,22 +1225,27 @@ class Ast:
             last = self.parse_type_params(n, last)
         if not self.eat(int(Tk.LParen)):
             self.record(self.pos, int(Ec.ExpectedClose))
-        if signature and not self.is_word(self.pos, "self"):
+        if signature and not self.is_word(self.pos, "self") and not (self.at(int(Tk.KwMut)) and self.is_word(self.pos + 1, "self")):
             self.record(self.pos, int(Ec.ExpectedName))
         while self.peek() != int(Tk.RParen) and self.peek() != int(Tk.Eof) and self.peek() != int(Tk.Newline):
             let p = -1
             let is_mut = self.eat(int(Tk.KwMut))
+            let is_take = not is_mut and self.eat(int(Tk.KwTake))
             if self.at(int(Tk.Ident)) and self.is_word(self.pos, "self"):
-                if is_mut or (signature and last >= 0):
+                if is_take or (signature and last >= 0):
                     self.record(self.pos, int(Ec.UnexpectedToken))
                 p = self.leaf(int(Nk.SelfParam))
+                if is_mut:
+                    self.pd[p] = 1
             elif self.at(int(Tk.Ident)):
                 p = self.add(int(Nk.Param), self.pos)
                 if is_mut:
                     self.pd[p] = 1
+                elif is_take:
+                    self.pd[p] = 2
                 self.bump()
                 if self.eat(int(Tk.Colon)):
-                    if is_mut and (self.at(int(Tk.Amp)) or self.at(int(Tk.KwMut))):
+                    if (is_mut or is_take) and (self.at(int(Tk.Amp)) or self.at(int(Tk.KwMut))):
                         self.record(self.pos, int(Ec.UnexpectedToken))
                     self.pa[p] = self.parse_type()
                 else:
@@ -1220,7 +1296,7 @@ class Ast:
         return self.fin(n)
 
     # `[packed] class Name<T> [of Parent]:` or `interface Name:`.
-    def parse_class(self, is_interface: bool) -> int:
+    def parse_class(mut self, is_interface: bool) -> int:
         let n = self.add(int(Nk.Class), self.pos)
         if is_interface:
             self.pd[n] = 1
@@ -1309,7 +1385,7 @@ class Ast:
         return self.fin(n)
 
     # `enum Name:` then variants: `A`, `B(type)`, `C(x: type, y: type)`.
-    def parse_enum(self) -> int:
+    def parse_enum(mut self) -> int:
         let n = self.add(int(Nk.Enum), self.pos)
         self.bump()
         if self.at(int(Tk.Ident)):
@@ -1370,10 +1446,10 @@ class Ast:
 
     # `c` is a keyword only in `c def` and after `of` (`use f in lib of c`); elsewhere
     # it is an ordinary name.
-    def demote_c(self) -> void:
+    def demote_c(mut self) -> void:
         self.demote_c_from(0)
 
-    def demote_c_from(self, first: int) -> void:
+    def demote_c_from(mut self, first: int) -> void:
         for i in first..self.toks.count:
             if self.toks.kind[i] == int(Tk.KwC):
                 let after_of = i > 0 and self.toks.kind[i - 1] == int(Tk.KwOf)
@@ -1381,7 +1457,7 @@ class Ast:
                 if not after_of and not before_fn:
                     self.toks.kind[i] = int(Tk.Ident)
 
-    def parse_program(self) -> void:
+    def parse_program(mut self) -> void:
         self.demote_c()
         let n = self.add(int(Nk.Program), 0)
         let first = -1
@@ -1403,8 +1479,8 @@ class Ast:
         self.child[n] = first
         self.root = self.fin(n)
 
-def new_ast(bytes: buf<int>, size: int, toks: Tokens) -> Ast:
-    return Ast { bytes: bytes, size: size, toks: toks, kind: new_buf(int, 64), tok: new_buf(int, 64), end: new_buf(int, 64), pa: new_buf(int, 64), pb: new_buf(int, 64), pc: new_buf(int, 64), pd: new_buf(int, 64), child: new_buf(int, 64), next: new_buf(int, 64), count: 0, root: -1, pos: 0, half: 0, depth: 0, err_tok: new_buf(int, 8), err_code: new_buf(int, 8), err_count: 0 }
+def new_ast(take bytes: buf<int>, size: int, take toks: Tokens) -> Ast:
+    return Ast { bytes: bytes, size: size, toks: toks, kind: new_buf(int, 64), tok: new_buf(int, 64), end: new_buf(int, 64), pa: new_buf(int, 64), pb: new_buf(int, 64), pc: new_buf(int, 64), pd: new_buf(int, 64), child: new_buf(int, 64), next: new_buf(int, 64), count: 0, root: -1, pos: 0, half: 0, with_as: -1, depth: 0, err_tok: new_buf(int, 8), err_code: new_buf(int, 8), err_count: 0 }
 
 # Lexes and parses `src`; the result owns the source and the tokens.
 # Moves the classes declared inside function bodies to the end of the program's items: a class
@@ -1439,14 +1515,14 @@ def parse_flat(src: str) -> Ast:
     return parse_bytes_flat(bytes_of_str(&src), len(src))
 
 # `parse_flat` of the `size` bytes in `bytes`.
-def parse_bytes_flat(bytes: buf<int>, size: int) -> Ast:
+def parse_bytes_flat(take bytes: buf<int>, size: int) -> Ast:
     let toks = lex_bytes(&bytes, size)
     let ast = new_ast(bytes, size, toks)
     ast.parse_program()
     return ast
 
 # `parse` of the `size` bytes in `bytes`.
-def parse_bytes(bytes: buf<int>, size: int) -> Ast:
+def parse_bytes(take bytes: buf<int>, size: int) -> Ast:
     let ast = parse_bytes_flat(bytes, size)
     hoist_classes(&ast)
     return ast

@@ -52,6 +52,8 @@ The shape form prints one letter per node (see `node_char`) and its operands in
 parentheses: `1 + 2 * 3` is `P(;([+](i[*](ii))))`.
 It uses `H` for `Raises`, `J` for `Try`, and `k?` for calls marked for propagation.
 See the [phase 4 report](PHASE4.md) for AST fields and targeted test results.
+The [phase 5 report](PHASE5.md) covers parameter modes, named construction,
+explicit call types, scoped bindings and the plain assignment flag.
 
 ## Running
 

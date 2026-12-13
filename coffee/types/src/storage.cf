@@ -2,6 +2,68 @@
 # implements; every function here is that table, row by row.
 use * in declare
 
+def destructor(g: &Syms, owner: int) -> int:
+    let row = g.member_head(owner) - 1
+    while row >= 0:
+        if g.kind[row] == int(Sk.Method) and g.size[row] == 8:
+            let name = "__drop__"
+            let ok = True
+            for i in 0..8:
+                if g.pool[g.off[row] + i] != byte(name, i):
+                    ok = False
+            if ok:
+                return row
+        row = g.member_next(row) - 1
+    return -1
+
+# Copying a handle would give two destructors the same resource.
+def contains_destructor(t: &Tys, g: &Syms, x: int) -> bool:
+    let ty = x
+    while ty >= 0 and (t.kind[ty] == int(Ty.Buf) or t.kind[ty] == int(Ty.Array)):
+        ty = t.a[ty]
+    if ty < 0 or (t.kind[ty] != int(Ty.Named) and t.kind[ty] != int(Ty.Tuple)):
+        return False
+    let path = new_buf(int, 128)
+    return unique_resource(t, g, ty, &path, 0)
+
+def unique_resource(t: &Tys, g: &Syms, x: int, path: &buf<int>, depth: int) -> bool:
+    if x < 0:
+        return False
+    let k = t.kind[x]
+    if k == int(Ty.Array) or k == int(Ty.Buf):
+        return unique_resource(t, g, t.a[x], path, depth)
+    if k == int(Ty.Tuple):
+        for i in 0..t.count_of(x):
+            if unique_resource(t, g, t.arg(x, i), path, depth):
+                return True
+    if k != int(Ty.Named):
+        return False
+    # Box<Box<Guard>> visits the same declaration with distinct arguments.
+    # Stop only on an identical instantiated type. Reject unbounded expansion.
+    for i in 0..depth:
+        if path[i] == x:
+            return False
+    if depth == len(path):
+        return True
+    path[depth] = x
+    let row = t.a[x]
+    if destructor(g, row) >= 0:
+        return True
+    let q = g.member_head(row) - 1
+    while q >= 0:
+        if g.kind[q] == int(Sk.Parent):
+            let parent = g.find_class_row(q)
+            if parent >= 0 and unique_resource(t, g, t.named(parent), path, depth + 1):
+                return True
+        if g.kind[q] == int(Sk.Field) and g.ty[q] >= 0 and unique_resource(t, g, subst_env(t, g.ty[q], x), path, depth + 1):
+            return True
+        if g.kind[q] == int(Sk.Variant) and g.ty[q] >= 0 and t.kind[g.ty[q]] == int(Ty.Fn):
+            for j in 0..t.count_of(g.ty[q]):
+                if unique_resource(t, g, subst_env(t, t.arg(g.ty[q], j), x), path, depth + 1):
+                    return True
+        q = g.member_next(q) - 1
+    return False
+
 enum Own:
     Copy
     Move
@@ -47,6 +109,8 @@ def subst_env(t: &Tys, ty: int, env: int) -> int:
         let items = new_buf(int, count + 1)
         for i in 0..count:
             items[i] = subst_env(t, t.arg(ty, i), env)
+            if t.marked(ty, i):
+                items[i] = -1 - items[i]
         let start = t.args_n
         for i in 0..count:
             t.push_arg(items[i])
@@ -237,7 +301,7 @@ def st_clone(t: &Tys, g: &Syms, x: int) -> int:
     let k = t.kind[x]
     if st_own(t, g, x) == int(Own.Copy):
         return int(Clone.Bit)
-    if k == int(Ty.Buf):
+    if k == int(Ty.Buf) or contains_destructor(t, g, x):
         return int(Clone.Never)
     if k == int(Ty.Object) or k == int(Ty.Ref) or k == int(Ty.Slice):
         return int(Clone.Shallow)

@@ -1,5 +1,6 @@
 # Include a resolved file once, retaining its import edges for module-local name resolution.
 use * in module_scope
+use * in module_import
 
 class Flat:
     out: Txt
@@ -7,6 +8,8 @@ class Flat:
     paths: Names
     # the directories to search, one per line
     dirs: Txt
+    # Entry directory for package-qualified imports inside dependencies.
+    root: Txt
     errs: int
     # the C libraries other than libc and libm, one per line; their `.cfc` text; where they were found
     libs: Txt
@@ -27,14 +30,14 @@ class Flat:
     cur_unit: int
 
     # Starts a new source file called `name`; its number.
-    def begin_unit(self, name: &Txt) -> int:
+    def begin_unit(mut self, name: &Txt) -> int:
         self.units.put_all(name)
         self.units.put_byte(10)
         self.nunit = self.nunit + 1
         return self.nunit - 1
 
     # From the next line of `out` on, the text is from file `u`.
-    def enter(self, u: int) -> void:
+    def enter(mut self, u: int) -> void:
         if self.nseg >= len(self.seg_line):
             self.seg_line = buf_resize(self.seg_line, (self.nseg + 1) * 2)
             self.seg_unit = buf_resize(self.seg_unit, (self.nseg + 1) * 2)
@@ -45,7 +48,7 @@ class Flat:
         self.nseg = self.nseg + 1
         self.cur_unit = u
 
-    def nl(self) -> void:
+    def nl(mut self) -> void:
         self.out.put_byte(10)
         self.lines = self.lines + 1
 
@@ -100,7 +103,7 @@ class Flat:
             return ""
         return f"{txt_str(&name)}:{line}: "
 
-    def add_dir(self, w: &Txt) -> void:
+    def add_dir(mut self, w: &Txt) -> void:
         self.dirs.put_all(w)
         self.dirs.put_byte(10)
 
@@ -179,7 +182,7 @@ class Flat:
         write_file(path, &self.out)
 
     # A line that imports from a C library other than libc and libm brings that library's `.cfc`.
-    def note_c_lib(self, src: &Txt, lo: int, hi: int, dir: &Txt) -> void:
+    def note_c_lib(mut self, src: &Txt, lo: int, hi: int, dir: &Txt) -> void:
         let lib = c_lib_name(src, lo, hi)
         if lib.n == 0 or lib.is("libc") or lib.is("libm") or has_line(&self.libs, &lib):
             return
@@ -197,19 +200,15 @@ class Flat:
             self.lib_dirs.put_all(&found)
             self.lib_dirs.put_byte(10)
 
-    def count_error(self) -> void:
+    def count_error(mut self) -> void:
         self.errs = self.errs + 1
 
-    # The text of `module`: first next to the file that imports it (`dir`), then in each search
-    # directory. `found` gets the directory it was found in.
+    # Preserve the literal filenames and search order of bootstrap imports.
     def find_module(self, dir: &Txt, module: &Txt, found: &Txt) -> Txt:
         return self.find_file(dir, module, ".cf", found)
 
     # File `name` + `ext` in the same places; for `.cfc` also in a `lib` directory of each.
     def find_file(self, dir: &Txt, module: &Txt, extension: &str, found: &Txt) -> Txt:
-        let ext = txt_of(extension)
-        let src = new_txt()
-        src.n = 0 - 1
         let all = new_txt()
         all.put_all(dir)
         all.put_byte(10)
@@ -225,15 +224,20 @@ class Flat:
                             all.put_byte(all.b[z])
                         all.put("/lib")
                     st = q + 1
+        return self.find_in_dirs(&all, module, &txt_of(extension), found)
+
+    def find_in_dirs(self, all: &Txt, module: &Txt, ext: &Txt, found: &Txt) -> Txt:
+        let src = new_txt()
+        src.n = 0 - 1
         let s = 0
         for i in 0..all.n + 1:
             if i == all.n or all.b[i] == 10:
                 if i > s and src.n < 0:
-                    let d = slice(&all, s, i)
+                    let d = slice(all, s, i)
                     let p = copy_txt(&d)
                     p.put_byte(47)
                     p.put_all(module)
-                    p.put_all(&ext)
+                    p.put_all(ext)
                     let got = new_txt()
                     if not ext.is(".cf") or self.paths.find(&module_path(&p)) < 0:
                         got = read_file(&p)
@@ -245,13 +249,20 @@ class Flat:
         return src
 
     # Bind only after the graph is complete: a later import can introduce a collision.
-    def flatten(self, src: &Txt, dir: &Txt, name: &Txt) -> void:
+    def flatten(mut self, src: &Txt, dir: &Txt, name: &Txt) -> void:
         let scope = new_module_scope()
-        self.include_unit(src, dir, name, &scope)
-        if self.errs == 0 and scope.uses.n > 0:
-            scope.resolve(&self)
+        self.flatten_with_scope(src, dir, name, &scope)
 
-    def include_unit(self, src: &Txt, dir: &Txt, name: &Txt, scope: &ModuleScope) -> void:
+    # Clients synthesizing calls can retain the resolved bindings.
+    def flatten_with_scope(mut self, src: &Txt, dir: &Txt, name: &Txt, scope: &ModuleScope) -> void:
+        self.root.put_all(dir)
+        self.include_unit(src, dir, name, scope)
+        if self.errs == 0:
+            let prelude = may_call_print(&self.out)
+            if scope.uses.n > 0 or prelude:
+                scope.resolve(&self, prelude)
+
+    def include_unit(mut self, src: &Txt, dir: &Txt, name: &Txt, scope: &ModuleScope) -> void:
         let parent = self.cur_unit
         let back = self.src_line
         let u = self.begin_unit(name)
@@ -263,35 +274,68 @@ class Flat:
             self.src_line = back + 1
             self.enter(parent)
 
-    def flatten_text(self, src: &Txt, dir: &Txt, scope: &ModuleScope) -> void:
+    # The importing line is replaced by the first expansion, or a blank
+    # line for a repeated edge. Implicit imports have no line to replace.
+    def import_unit(mut self, dir: &Txt, module: &Txt, dotted: bool, scope: &ModuleScope, u: int, ln: int) -> int:
+        let found = new_txt()
+        let leaf = new_txt()
+        let text = new_txt()
+        if dotted:
+            let all = from_dirs(module, dir, &self.root, &self.dirs, &leaf)
+            text = self.find_in_dirs(&all, &leaf, &txt_of(".cf"), &found)
+        else:
+            leaf.put_all(module)
+            text = self.find_module(dir, module, &found)
+        if text.n < 0:
+            self.count_error()
+            say(f"{self.source_prefix(u, ln)}error: module '{txt_str(module)}' not found\n")
+            return -1
+        let path = copy_txt(&found)
+        path.put_byte('/')
+        path.put_all(&leaf)
+        path.put(".cf")
+        let target = self.paths.find(&module_path(&path))
+        if target < 0:
+            target = self.nunit
+            self.include_unit(&text, &found, &path, scope)
+        return target
+
+    def flatten_text(mut self, src: &Txt, dir: &Txt, scope: &ModuleScope) -> void:
         let start = 0
         let ln = 1
+        let tk = new_tokens()
+        let q = 0
         for i in 0..src.n + 1:
             if i == src.n or src.b[i] == 10:
                 self.src_line = ln
                 ln = ln + 1
                 let module = use_module(src, start, i)
-                if module.n > 0:
-                    let found = new_txt()
-                    let text = self.find_module(dir, &module, &found)
-                    if text.n < 0:
-                        self.count_error()
-                        say(f"{self.source_prefix(self.cur_unit, self.src_line)}error: module '{txt_str(&module)}' not found\n")
-                        self.nl()
-                    else:
-                        let path = copy_txt(&found)
-                        path.put_byte(47)
-                        path.put_all(&module)
-                        path.put(".cf")
-                        let prior = self.paths.find(&module_path(&path))
-                        let target = prior
-                        if prior < 0:
-                            target = self.nunit
-                        scope.record(&slice(src, start, i), self.cur_unit, self.src_line, target)
-                        if prior < 0:
-                            self.include_unit(&text, &found, &path, scope)
-                        else:
+                let first = -1
+                if is_from_line(src, start, i):
+                    if tk.count == 0:
+                        tk = lex_bytes(&src.b, src.n)
+                    while q < tk.count and (tk.start[q] < start or tk.kind[q] == int(Tk.Dedent)):
+                        q += 1
+                    if q < tk.count and tk.start[q] == start and tk.kind[q] == int(Tk.Ident):
+                        first = from_members(src, &tk, q, &module)
+                        if first < 0:
+                            self.count_error()
+                            say(f"{self.source_prefix(self.cur_unit, self.src_line)}error: expected 'from module import name [as alias], ...'\n")
                             self.nl()
+                            start = i + 1
+                            continue
+                if module.n > 0:
+                    let u = self.cur_unit
+                    let line = self.src_line
+                    let before = self.nunit
+                    let target = self.import_unit(dir, &module, first >= 0, scope, u, line)
+                    if self.nunit == before:
+                        self.nl()
+                    if target >= 0:
+                        if first >= 0:
+                            scope.record_members(src, &tk, first, tk.count, u, line, target)
+                        else:
+                            scope.record(&slice(src, start, i), u, line, target)
                 else:
                     self.note_c_lib(src, start, i, dir)
                     if is_use_line(src, start, i) and find_in(src, start, i, " as ") >= 0:
@@ -302,13 +346,24 @@ class Flat:
                 start = i + 1
 
 def new_flat() -> Flat:
-    return Flat { out: new_txt(), paths: new_names(), dirs: new_txt(), errs: 0, libs: new_txt(), cfc: new_txt(), lib_dirs: new_txt(), units: new_txt(), nunit: 0, seg_line: new_buf(int, 16), seg_unit: new_buf(int, 16), seg_src: new_buf(int, 16), src_line: 1, nseg: 0, lines: 0, cur_unit: -1 }
+    return Flat { out: new_txt(), paths: new_names(), dirs: new_txt(), root: new_txt(), errs: 0, libs: new_txt(), cfc: new_txt(), lib_dirs: new_txt(), units: new_txt(), nunit: 0, seg_line: new_buf(int, 16), seg_unit: new_buf(int, 16), seg_src: new_buf(int, 16), src_line: 1, nseg: 0, lines: 0, cur_unit: -1 }
 
 def module_path(path: &Txt) -> Txt:
+    # Use the same key for e.g. ./pkg/x.cf and pkg//x.cf. Preserve ".."
+    # because a preceding directory may be a symbolic link.
+    let key = new_txt()
+    if path.n > 0 and path.b[0] == '/':
+        key.put_byte('/')
     let lo = 0
-    while lo + 1 < path.n and path.b[lo] == '.' and path.b[lo + 1] == '/':
-        lo = lo + 2
-    return slice(path, lo, path.n)
+    for i in 0..path.n + 1:
+        if i == path.n or path.b[i] == '/':
+            if i > lo and not (i == lo + 1 and path.b[lo] == '.'):
+                if key.n > 0 and key.b[key.n - 1] != '/':
+                    key.put_byte('/')
+                for k in lo..i:
+                    key.put_byte(path.b[k])
+            lo = i + 1
+    return key
 
 # Is `w` in the lines of `t` (a line equal to it)?
 def has_line(t: &Txt, w: &Txt) -> bool:

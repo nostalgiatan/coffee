@@ -11,6 +11,7 @@ use * in flat
 use * in linemap
 use * in addwarf
 use * in nested
+use * in json_decode
 use * in alias
 use * in incr
 use * in timing
@@ -43,22 +44,22 @@ class Cli:
     gen_cfc: bool
     have_c: bool
 
-    def set_input(self, w: &Txt) -> void:
+    def set_input(mut self, w: &Txt) -> void:
         self.input.put_all(w)
 
-    def set_output(self, w: &Txt) -> void:
+    def set_output(mut self, w: &Txt) -> void:
         self.output.put_all(w)
 
-    def set_level(self, l: int) -> void:
+    def set_level(mut self, l: int) -> void:
         self.level = l
 
-    def set_emit_only(self) -> void:
+    def set_emit_only(mut self) -> void:
         self.emit_only = True
 
-    def set_flat_only(self) -> void:
+    def set_flat_only(mut self) -> void:
         self.flat_only = True
 
-    def set_bad(self) -> void:
+    def set_bad(mut self) -> void:
         self.bad = 1
 
     def input_str(self) -> str:
@@ -269,7 +270,8 @@ def main() -> int:
     if cli.have_c:
         have_c_main(&cli.input, &src)
     let dir = cli.input_dir()
-    fl.flatten(&src, &dir, &cli.input)
+    let scope = new_module_scope()
+    fl.flatten_with_scope(&src, &dir, &cli.input, &scope)
     if fl.errs > 0:
         return 1
     phase("flatten")
@@ -278,6 +280,10 @@ def main() -> int:
     if fixed.n > 0:
         fl.out = fixed
         tree = parse_bytes_flat(copy_bytes(&fl.out.b, fl.out.n), fl.out.n)
+    if expand_json_calls(&tree, &fl, &scope):
+        tree = parse_bytes_flat(copy_bytes(&fl.out.b, fl.out.n), fl.out.n)
+    if fl.errs > 0:
+        return 1
     phase("rename")
     if cli.flat_only:
         let flat_path = cli.out_path()

@@ -403,6 +403,62 @@ def self_inline(f: &Fun, lib: &Lib, n: int) -> bool:
 
 # ---- escape analysis -----------------------------------------------------
 
+def glue_named(lib: &Lib, n: int, prefix: &str) -> bool:
+    if n < 0 or lib.f_nn[n] <= len(prefix) or lib.f_nb[n] == 0 or lib.npar[lib.f_b0[n]] != 1:
+        return False
+    let start = lib.f_n0[n]
+    for i in 0..len(prefix):
+        if lib.nm[start + i] != ch(prefix, i):
+            return False
+    let digit = lib.nm[start + len(prefix)]
+    return digit >= 48 and digit <= 57
+
+# A base-class copy followed by a derived-class drop (e.g. raising an
+# error) is not a move. Match the complete type suffix, including the unit
+# tag. For plain classes lowering emits a sized free instead of drop glue.
+def movable_glue(f: &Fun, lib: &Lib, i: int, j: int) -> bool:
+    let c = lib.find(f.aux[i])
+    if not glue_named(lib, c, "clone.") or lib.f_ret[c] != int(Rp.Ptr):
+        return False
+    let plain = f.op[j] == int(Op.Free)
+    let size = 0
+    # Inspect even unlinked rows so that inlining a hook cannot hide it.
+    # Generated string copies use C allocation/memcpy inside clone glue.
+    for k in 0..lib.f_ni[c]:
+        let r = lib.f_i0[c] + k
+        let o = lib.op[r]
+        if o == int(Op.Call) or o == int(Op.CallI) or o == int(Op.Drop) or o == int(Op.Clone) or (plain and o == int(Op.CCall)):
+            return False
+        if o == int(Op.Alloc):
+            if size != 0:
+                return False
+            size = lib.ty[r]
+    if plain:
+        let x = f.follow(f.a[i])
+        return size > 0 and f.aux[j] == size + 1 and (f.op[x] != int(Op.Alloc) or f.ty[x] == size)
+    let d = lib.find(f.aux[j])
+    if not glue_named(lib, d, "drop.") or lib.f_ret[d] != int(Rp.Void) or lib.f_nn[c] != lib.f_nn[d] + 1:
+        return False
+    for k in 5..lib.f_nn[d]:
+        if lib.nm[lib.f_n0[c] + k + 1] != lib.nm[lib.f_n0[d] + k]:
+            return False
+    for k in 0..lib.f_ni[d]:
+        let o = lib.op[lib.f_i0[d] + k]
+        if o == int(Op.Call) or o == int(Op.CallI) or o == int(Op.CCall) or o == int(Op.Drop) or o == int(Op.Clone) or o == int(Op.Store) or o == int(Op.VLoop):
+            return False
+    return True
+
+def move_last_clones(f: &Fun, lib: &Lib) -> bool:
+    let releases = last_clones(f)
+    let changed = False
+    for i in 0..len(releases):
+        let j = releases[i] - 1
+        if j >= 0 and movable_glue(f, lib, i, j):
+            delete_inst(f, j)
+            replace_inst(f, i, f.follow(f.a[i]))
+            changed = True
+    return changed
+
 # Is `x` (an address) the base of a use that cannot let it outlive the function's frame: a load or store
 # through it, an address derived from it, a comparison, a call whose callee keeps no pointer in
 # parameter `q`? `release` allows the `free` of the root `c` itself and, when `glue` is set, its `drop`
@@ -429,10 +485,8 @@ def escape_use_ok(f: &Fun, lib: &Lib, i: int, q: int, x: int, c: int, release: b
         return ((lib.f_nc[n] >> q) & 1) == 1
     return False
 
-# `base[x]` is the root a value derives from (`x` itself for a root), -1 for any other value. Sets `bad[c]`
-# for the roots with a use that may keep the pointer: an edge argument, a returned or stored pointer,
-# a call that may keep it, anything else the list in `escape_use_ok` does not name.
-def escape_scan(f: &Fun, lib: &Lib, base: &buf<int>, bad: &buf<int>, release: bool) -> void:
+# `base[x]` is the root a value derives from (itself for a root), -1 otherwise.
+def address_bases(f: &Fun, base: &buf<int>) -> void:
     let grown = True
     while grown:
         grown = False
@@ -445,6 +499,20 @@ def escape_scan(f: &Fun, lib: &Lib, base: &buf<int>, bad: &buf<int>, release: bo
                         base[i] = r
                         grown = True
                 i = f.nx[i]
+
+def mark_edge_escapes(f: &Fun, base: &buf<int>, bad: &buf<int>) -> void:
+    for e in 0..f.ne:
+        if f.eto[e] >= 0:
+            for k in 0..f.eargn[e]:
+                let c = base[f.follow(f.pool[f.eargs[e] + k])]
+                if c >= 0:
+                    bad[c] = 1
+
+# An edge argument, a returned or stored pointer, a call that may keep it,
+# or any use outside the list in escape_use_ok disqualifies the root.
+def escape_scan(f: &Fun, lib: &Lib, base: &buf<int>, bad: &buf<int>, release: bool) -> void:
+    address_bases(f, base)
+    mark_edge_escapes(f, base, bad)
     for b in 0..f.nb:
         let i = f.bfirst[b]
         while i >= 0:
@@ -457,12 +525,96 @@ def escape_scan(f: &Fun, lib: &Lib, base: &buf<int>, bad: &buf<int>, release: bo
                         if c >= 0 and not escape_use_ok(f, lib, i, q, x, c, release):
                             bad[c] = 1
             i = f.nx[i]
-    for e in 0..f.ne:
-        if f.eto[e] >= 0:
-            for k in 0..f.eargn[e]:
-                let c = base[f.follow(f.pool[f.eargs[e] + k])]
-                if c >= 0:
-                    bad[c] = 1
+
+# Moving a clone can leave two address computations for the same field.
+# Compare the offset/stride and the actual operands, not just the root.
+def same_address(f: &Fun, p: int, q: int) -> bool:
+    let x = f.follow(p)
+    let y = f.follow(q)
+    for depth in 0..8:
+        if x == y:
+            return True
+        let o = f.op[x]
+        if o != f.op[y] or f.aux[x] != f.aux[y]:
+            return False
+        if o == int(Op.Index):
+            if f.follow(f.b[x]) != f.follow(f.b[y]):
+                return False
+        elif o != int(Op.Field):
+            return False
+        x = f.follow(f.a[x])
+        y = f.follow(f.a[y])
+    return x == y
+
+# A private block can lose its stores when no read remains. Even a call
+# proved not to capture an address may read or mutate it, so reject ALL
+# calls here. Store operands are values: keep their producers' side effects.
+def private_storage(f: &Fun) -> bool:
+    let any = False
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0 and not any:
+            any = f.op[i] == int(Op.Slot) or f.op[i] == int(Op.Alloc)
+            i = f.nx[i]
+    if not any:
+        return False
+    let base: buf<int> = new_buf(int, f.ni + 1)
+    let bad: buf<int> = new_buf(int, f.ni + 1)
+    let last: buf<int> = new_buf(int, f.ni + 1)
+    let read: buf<int> = new_buf(int, f.ni + 1)
+    for i in 0..f.ni:
+        base[i] = -1
+        if f.op[i] == int(Op.Slot) or f.op[i] == int(Op.Alloc):
+            base[i] = i
+    address_bases(f, &base)
+    mark_edge_escapes(f, &base, &bad)
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            let o = f.op[i]
+            for q in 0..f.nval(i):
+                let v = f.val_at(i, q)
+                if v >= 0:
+                    let x = f.follow(v)
+                    let c = base[x]
+                    if c >= 0:
+                        let access = o == int(Op.Field) or o == int(Op.Index) or o == int(Op.Store) or o == int(Op.Load)
+                        let release = o == int(Op.Free) and x == c and f.op[c] == int(Op.Alloc)
+                        if q != 0 or not (access or release):
+                            bad[c] = 1
+            i = f.nx[i]
+    # Only the last store to the entire root is available. A write through
+    # any other field or index may overlap. Never forward across a block.
+    let changed = False
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            let nxt = f.nx[i]
+            let o = f.op[i]
+            if o == int(Op.Store) or o == int(Op.Load):
+                let p = f.follow(f.a[i])
+                let c = base[p]
+                if c >= 0 and bad[c] == 0:
+                    let st = last[c] - 1
+                    if o == int(Op.Store):
+                        last[c] = i + 1
+                    elif f.op[c] == int(Op.Slot) and st >= 0 and f.blk[st] == b and same_address(f, f.a[st], p) and f.rep[f.follow(f.b[st])] == f.rep[i]:
+                        replace_inst(f, i, f.follow(f.b[st]))
+                        changed = True
+                    else:
+                        read[c] = 1
+            i = nxt
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            let nxt = f.nx[i]
+            if f.op[i] == int(Op.Store) or f.op[i] == int(Op.Free):
+                let c = base[f.follow(f.a[i])]
+                if c >= 0 and bad[c] == 0 and read[c] == 0:
+                    delete_inst(f, i)
+                    changed = True
+            i = nxt
+    return changed
 
 # The pointer parameters of `f` it lets escape not at all (bit q set), and bit 40: parameter 0 is
 # only released (the shape of a drop glue).
@@ -747,7 +899,7 @@ def tail_recursion(f: &Fun, self_id: int) -> bool:
     return True
 
 # Optimizes every function of `lib`, callees first. `f` is the working function.
-def module_opt(lib: &Lib, f: &Fun, rs: &Reps) -> void:
+def module_opt(lib: &Lib, f: &Fun, rs: &Reps, debug_slots: bool) -> void:
     let order = call_order(lib)
     for k in 0..lib.nf:
         let n = order[k]
@@ -759,9 +911,14 @@ def module_opt(lib: &Lib, f: &Fun, rs: &Reps) -> void:
             optimize_rs(f, rs, True)
         if tail_recursion(f, lib.f_id[n]):
             optimize_rs(f, rs, True)
+        if move_last_clones(f, lib):
+            optimize_rs(f, rs, True)
         if escape_alloc(f, lib):
             optimize_rs(f, rs, True)
         if self_inline(f, lib, n):
+            optimize_rs(f, rs, True)
+        # A debugger reads local slots even when no instruction does.
+        if not debug_slots and private_storage(f):
             optimize_rs(f, rs, True)
         let vectorized = 0
         while vectorized < 4 and vectorize(f):

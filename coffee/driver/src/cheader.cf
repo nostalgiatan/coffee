@@ -68,7 +68,7 @@ class CHdr:
     f_text: Txt
     f_kind: int
 
-    def add_tok(self, s: int, e: int) -> void:
+    def add_tok(mut self, s: int, e: int) -> void:
         if self.nt >= len(self.ts):
             self.ts = buf_resize(self.ts, self.nt * 2 + 16)
             self.te = buf_resize(self.te, self.nt * 2 + 16)
@@ -77,7 +77,7 @@ class CHdr:
         self.nt = self.nt + 1
 
     # Splits the text into tokens: words, numbers, strings and single characters (`...` is one token).
-    def lex(self) -> void:
+    def lex(mut self) -> void:
         let n = self.src.n
         let i = 0
         let bol = True
@@ -189,7 +189,7 @@ class CHdr:
                 i = i + 1
         return i
 
-    def add_alias(self, name: &Txt, text: &Txt, kind: int) -> void:
+    def add_alias(mut self, name: &Txt, text: &Txt, kind: int) -> void:
         self.aliases.put_all(name)
         self.aliases.put_byte('=')
         self.aliases.put_all(text)
@@ -198,7 +198,10 @@ class CHdr:
         self.aliases.put_byte(10)
 
     # Looks `name` up in the list of lines `name=text=kind`; the last match wins.
-    def find_in(self, list: &Txt, name: &Txt, kinded: bool) -> bool:
+    def find_in(mut self, name: &Txt, kinded: bool) -> bool:
+        let list = &self.aliases
+        if not kinded:
+            list = &self.tags
         let found = False
         let i = 0
         while i < list.n:
@@ -223,26 +226,26 @@ class CHdr:
             i = j + 1
         return found
 
-    def find_alias(self, name: &Txt) -> bool:
-        return self.find_in(&self.aliases, name, True)
+    def find_alias(mut self, name: &Txt) -> bool:
+        return self.find_in(name, True)
 
-    def find_tag(self, name: &Txt) -> bool:
-        return self.find_in(&self.tags, name, False)
+    def find_tag(mut self, name: &Txt) -> bool:
+        return self.find_in(name, False)
 
     # A new opaque type `name`.
-    def add_handle(self, name: &Txt) -> void:
+    def add_handle(mut self, name: &Txt) -> void:
         self.types.put("type ")
         self.types.put_all(name)
         self.types.put(": object\n")
         self.add_alias(name, name, 2)
 
-    def seed(self) -> void:
+    def seed(mut self) -> void:
         self.aliases.put("size_t=int=0\nssize_t=int=0\nptrdiff_t=int=0\nintptr_t=int=0\nuintptr_t=int=0\ntime_t=int=0\noff_t=int=0\n")
         self.aliases.put("int8_t=int(1)+=1\nuint8_t=int(1)-=1\nint16_t=int(2)+=0\nuint16_t=int(2)-=0\nint32_t=int(4)+=0\nuint32_t=int(4)-=0\nint64_t=int=0\nuint64_t=int(8)-=0\n")
         self.aliases.put("pid_t=int(4)+=0\nwchar_t=int(4)+=0\nbool=bool=0\nFILE=FILE=2\n")
 
     # Reads declaration specifiers at `p` into `sp_*`.
-    def specs(self) -> void:
+    def specs(mut self) -> void:
         self.sp_static = False
         self.sp_typedef = False
         self.sp_anon = False
@@ -434,7 +437,7 @@ class CHdr:
         return True
 
     # The parameters after `(` at `p0`, as `name: type, ...` in `out`; the index after the `)`.
-    def params_into(self, p0: int, out: &Txt) -> int:
+    def params_into(mut self, p0: int, out: &Txt) -> int:
         let p = p0
         if self.eq(p, "void") and self.eq(p + 1, ")"):
             return p + 2
@@ -482,7 +485,7 @@ class CHdr:
         return p
 
     # Reads one declarator at `p` into `d_*`: stars, a name, a parameter list or array brackets.
-    def declarator(self) -> void:
+    def declarator(mut self) -> void:
         let p = self.p
         let depth = 0
         let name = new_txt()
@@ -533,7 +536,7 @@ class CHdr:
         self.d_bad = bad
 
     # One top-level declaration.
-    def top(self) -> void:
+    def top(mut self) -> void:
         let p = self.p
         if self.eq(p, ";") or self.eq(p, "}"):
             self.p = p + 1
@@ -587,7 +590,7 @@ class CHdr:
                     self.p = self.p + 1
                 return
 
-    def typedef_one(self, btext: &Txt, bk: int, anon: bool) -> void:
+    def typedef_one(mut self, btext: &Txt, bk: int, anon: bool) -> void:
         if self.d_fn:
             return
         if anon and self.d_depth == 0 and not self.d_fnptr:
@@ -596,13 +599,15 @@ class CHdr:
             self.add_handle(&nm)
             return
         if self.d_depth == 0 and not self.d_fnptr:
-            self.add_alias(&self.d_name, btext, bk)
+            let name = copy_txt(&self.d_name)
+            self.add_alias(&name, btext, bk)
             return
         let ty = new_txt()
         if self.render(btext, bk, self.d_depth, self.d_fnptr, False, &ty):
-            self.add_alias(&self.d_name, &ty, 0)
+            let name = copy_txt(&self.d_name)
+            self.add_alias(&name, &ty, 0)
 
-    def emit_fn(self, btext: &Txt, bk: int) -> void:
+    def emit_fn(mut self, btext: &Txt, bk: int) -> void:
         let ret = new_txt()
         let ok = self.render(btext, bk, self.d_depth, False, True, &ret)
         if not ok or self.d_bad:
@@ -620,7 +625,7 @@ class CHdr:
         self.fns.put_all(&ret)
         self.fns.put(":\n")
 
-def new_chdr(src: Txt) -> CHdr:
+def new_chdr(take src: Txt) -> CHdr:
     let g = CHdr { src: src, ts: new_buf(int, 256), te: new_buf(int, 256), nt: 0, p: 0, types: new_txt(), fns: new_txt(), nfn: 0, nskip: 0, aliases: new_txt(), tags: new_txt(), sp_text: new_txt(), sp_kind: 9, sp_static: False, sp_typedef: False, sp_anon: False, d_name: new_txt(), d_depth: 0, d_fn: False, d_fnptr: False, d_params: new_txt(), d_bad: False, p_bad: False, f_text: new_txt(), f_kind: 0 }
     g.seed()
     return g

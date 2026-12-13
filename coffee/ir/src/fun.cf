@@ -122,7 +122,7 @@ class Fun:
     # ---- storage -----------------------------------------------------------
 
     # Starts a new function in the same columns: the buffers keep their size.
-    def reset(self, name: &Txt, ret: int) -> void:
+    def reset(mut self, name: &Txt, ret: int) -> void:
         let nm: buf<int> = new_buf(int, name.n)
         for k in 0..name.n:
             nm[k] = name.b[k]
@@ -139,11 +139,11 @@ class Fun:
         self.attrs = 0
         self.clear_vn()
 
-    def set_attrs(self, a: int) -> void:
+    def set_attrs(mut self, a: int) -> void:
         self.attrs = a
 
     # Room for at least `ni` instructions, `nb` blocks, `ne` edges and `np` pool entries.
-    def ensure(self, ni: int, nb: int, ne: int, np: int) -> void:
+    def ensure(mut self, ni: int, nb: int, ne: int, np: int) -> void:
         if ni > len(self.op):
             let cap = ni + 1
             self.op = buf_resize(self.op, cap)
@@ -176,7 +176,7 @@ class Fun:
             self.pool = buf_resize(self.pool, np + 1)
 
     # The function has `ni` instructions, `nb` blocks, `ne` edges and `np` pool entries.
-    def set_counts(self, ni: int, nb: int, ne: int, np: int) -> void:
+    def set_counts(mut self, ni: int, nb: int, ne: int, np: int) -> void:
         self.ni = ni
         self.nb = nb
         self.ne = ne
@@ -186,12 +186,12 @@ class Fun:
         self.cur = -1
 
     # Forgets the shared values: the table no longer describes the instructions.
-    def reset_vn(self) -> void:
+    def reset_vn(mut self) -> void:
         self.clear_vn()
 
     # An empty table of value numbers. One grown for a big function is dropped for a small one
     # rather than cleared: clearing costs its size for every function after it.
-    def clear_vn(self) -> void:
+    def clear_vn(mut self) -> void:
         if self.vn_n * 8 < len(self.vn) and len(self.vn) > 256:
             self.vn = new_buf(int, 64)
         elif self.vn_n > 0:
@@ -205,7 +205,7 @@ class Fun:
         self.vn_n = 0
 
     # Sets operand `k` of instruction `i`, the inverse of `val_at`.
-    def set_val_at(self, i: int, k: int, v: int) -> void:
+    def set_val_at(mut self, i: int, k: int, v: int) -> void:
         let o = self.op[i]
         if o == int(Op.Call) or o == int(Op.CCall) or o == int(Op.VLoop):
             self.pool[self.a[i] + k] = v
@@ -227,7 +227,7 @@ class Fun:
             x = self.fwd[x]
         return x
 
-    def grow_i(self) -> void:
+    def grow_i(mut self) -> void:
         if self.ni >= len(self.op):
             let cap = (self.ni + 1) * 2
             self.op = buf_resize(self.op, cap)
@@ -244,7 +244,7 @@ class Fun:
             self.fwd = buf_resize(self.fwd, cap)
             self.blk = buf_resize(self.blk, cap)
 
-    def pool_put(self, v: int) -> int:
+    def pool_put(mut self, v: int) -> int:
         if self.np >= len(self.pool):
             self.pool = buf_resize(self.pool, (self.np + 1) * 2)
         self.pool[self.np] = v
@@ -283,7 +283,7 @@ class Fun:
             return self.b[i]
         return self.c[i]
 
-    def bump_uses(self, i: int, d: int) -> void:
+    def bump_uses(mut self, i: int, d: int) -> void:
         for k in 0..self.nval(i):
             let v = self.val_at(i, k)
             if v >= 0:
@@ -291,7 +291,7 @@ class Fun:
 
     # ---- blocks ------------------------------------------------------------
 
-    def new_block(self) -> int:
+    def new_block(mut self) -> int:
         if self.nb >= len(self.bfirst):
             let cap = (self.nb + 1) * 2
             self.bfirst = buf_resize(self.bfirst, cap)
@@ -309,10 +309,10 @@ class Fun:
         return n
 
     # Keeps only the first `n` blocks (the optimizer renumbers them to the front).
-    def set_blocks(self, n: int) -> void:
+    def set_blocks(mut self, n: int) -> void:
         self.nb = n
 
-    def set_block(self, b: int) -> void:
+    def set_block(mut self, b: int) -> void:
         self.cur = b
 
     def terminated(self, b: int) -> bool:
@@ -320,7 +320,7 @@ class Fun:
         return l >= 0 and self.tab.has(self.op[l], f_term())
 
     # A new parameter of block `b`; its value is the instruction.
-    def param(self, b: int, rep: int, ty: int) -> int:
+    def param(mut self, b: int, rep: int, ty: int) -> int:
         let i = self.mk(int(Op.Param), rep, ty, -1, -1, -1, self.npar[b])
         self.blk[i] = b
         self.pv[i] = self.plast[b]
@@ -342,7 +342,7 @@ class Fun:
     # ---- instructions ------------------------------------------------------
 
     # A new instruction, in no block yet.
-    def mk(self, op: int, rep: int, ty: int, a: int, b: int, c: int, aux: int) -> int:
+    def mk(mut self, op: int, rep: int, ty: int, a: int, b: int, c: int, aux: int) -> int:
         self.grow_i()
         let i = self.ni
         self.op[i] = op
@@ -362,7 +362,7 @@ class Fun:
         self.bump_uses(i, 1)
         return i
 
-    def link(self, i: int) -> void:
+    def link(mut self, i: int) -> void:
         let b = self.cur
         self.blk[i] = b
         self.pv[i] = self.blast[b]
@@ -374,7 +374,7 @@ class Fun:
         self.blast[b] = i
 
     # A new instruction at the end of the current block.
-    def raw(self, op: int, rep: int, ty: int, a: int, b: int, c: int, aux: int) -> int:
+    def raw(mut self, op: int, rep: int, ty: int, a: int, b: int, c: int, aux: int) -> int:
         let i = self.mk(op, rep, ty, a, b, c, aux)
         self.link(i)
         return i
@@ -388,14 +388,14 @@ class Fun:
         h = hmix(h, c)
         return hmix(h, aux)
 
-    def vn_put(self, i: int) -> void:
+    def vn_put(mut self, i: int) -> void:
         let cap = len(self.vn)
         let h = self.key_hash(self.op[i], self.rep[i], self.a[i], self.b[i], self.c[i], self.aux[i]) % cap
         while self.vn[h] >= 0:
             h = (h + 1) % cap
         self.vn[h] = i
 
-    def vn_grow(self) -> void:
+    def vn_grow(mut self) -> void:
         let ids: buf<int> = new_buf(int, self.vn_n + 1)
         let k = 0
         for j in 0..len(self.vn):
@@ -411,7 +411,7 @@ class Fun:
 
     # The instruction with these operands in the current block (or a constant); a new one
     # when there is none. Only for operations with no effect.
-    def share(self, op: int, rep: int, ty: int, a: int, b: int, c: int, aux: int) -> int:
+    def share(mut self, op: int, rep: int, ty: int, a: int, b: int, c: int, aux: int) -> int:
         let cap = len(self.vn)
         let h = self.key_hash(op, rep, a, b, c, aux) % cap
         while self.vn[h] >= 0:
@@ -432,21 +432,21 @@ class Fun:
 
     # ---- constants ---------------------------------------------------------
 
-    def cint(self, rep: int, v: int) -> int:
+    def cint(mut self, rep: int, v: int) -> int:
         return self.share(int(Op.Const), rep, -1, -1, -1, -1, wrap(rep, v))
 
     # A float constant, given as its bit pattern.
-    def cfloat(self, rep: int, bits: int) -> int:
+    def cfloat(mut self, rep: int, bits: int) -> int:
         return self.share(int(Op.Const), rep, -1, -1, -1, -1, bits)
 
-    def undef(self, rep: int) -> int:
+    def undef(mut self, rep: int) -> int:
         return self.share(int(Op.Undef), rep, -1, -1, -1, -1, 0)
 
-    def strlit(self, id: int) -> int:
+    def strlit(mut self, id: int) -> int:
         return self.share(int(Op.StrLit), int(Rp.Ptr), -1, -1, -1, -1, id)
 
     # The address of the function named `id`.
-    def fnaddr(self, id: int) -> int:
+    def fnaddr(mut self, id: int) -> int:
         return self.raw(int(Op.FnAddr), int(Rp.Ptr), -1, -1, -1, -1, id)
 
     def is_const(self, v: int) -> bool:
@@ -501,7 +501,7 @@ class Fun:
         return wrap(rep, ux - (ux // uy) * uy)
 
     # `x op y`. Constants fold, identities collapse, an equal earlier one is reused.
-    def bin(self, op: int, x0: int, y0: int) -> int:
+    def bin(mut self, op: int, x0: int, y0: int) -> int:
         let x = self.follow(x0)
         let y = self.follow(y0)
         let rep = self.rep[x]
@@ -557,7 +557,7 @@ class Fun:
                 return x
         return self.share(op, rep, ty, x, y, -1, 0)
 
-    def neg(self, x0: int) -> int:
+    def neg(mut self, x0: int) -> int:
         let x = self.follow(x0)
         let rep = self.rep[x]
         if self.is_const(x):
@@ -567,7 +567,7 @@ class Fun:
         return self.share(int(Op.Neg), rep, self.ty[x], x, -1, -1, 0)
 
     # Bitwise not.
-    def bnot(self, x0: int) -> int:
+    def bnot(mut self, x0: int) -> int:
         let x = self.follow(x0)
         let rep = self.rep[x]
         if self.is_const(x):
@@ -605,7 +605,7 @@ class Fun:
         return ux == uy or lt
 
     # An integer comparison; the result is an `i8`.
-    def cmp(self, p: int, x0: int, y0: int) -> int:
+    def cmp(mut self, p: int, x0: int, y0: int) -> int:
         let x = self.follow(x0)
         let y = self.follow(y0)
         let rep = self.rep[x]
@@ -632,11 +632,11 @@ class Fun:
         return self.share(int(Op.Cmp), i8, -1, x, y, -1, p)
 
     # A comparison of floats; never folded.
-    def fcmp(self, p: int, x0: int, y0: int) -> int:
+    def fcmp(mut self, p: int, x0: int, y0: int) -> int:
         return self.share(int(Op.FCmp), int(Rp.I8), -1, self.follow(x0), self.follow(y0), -1, p)
 
     # A conversion to representation `to`.
-    def conv(self, op: int, to: int, x0: int) -> int:
+    def conv(mut self, op: int, to: int, x0: int) -> int:
         let x = self.follow(x0)
         if self.rep[x] == to:
             return x
@@ -648,7 +648,7 @@ class Fun:
         return self.share(op, to, -1, x, -1, -1, 0)
 
     # Element `idx` of `agg`: the value itself when `agg` was built by `insert`s of it.
-    def extract(self, rep: int, agg: int, idx: int) -> int:
+    def extract(mut self, rep: int, agg: int, idx: int) -> int:
         let g = self.follow(agg)
         while self.op[g] == int(Op.Insert):
             if self.aux[g] == idx:
@@ -658,95 +658,95 @@ class Fun:
             return self.undef(rep)
         return self.share(int(Op.Extract), rep, -1, self.follow(agg), -1, -1, idx)
 
-    def insert(self, agg: int, v: int, idx: int) -> int:
+    def insert(mut self, agg: int, v: int, idx: int) -> int:
         let g = self.follow(agg)
         return self.share(int(Op.Insert), self.rep[g], self.ty[g], g, self.follow(v), -1, idx)
 
     # ---- memory ------------------------------------------------------------
 
-    def slot(self, ty: int) -> int:
+    def slot(mut self, ty: int) -> int:
         return self.raw(int(Op.Slot), int(Rp.Ptr), ty, -1, -1, -1, 0)
 
-    def load(self, rep: int, ty: int, p: int) -> int:
+    def load(mut self, rep: int, ty: int, p: int) -> int:
         return self.raw(int(Op.Load), rep, ty, self.follow(p), -1, -1, 0)
 
-    def store(self, p: int, v: int) -> int:
+    def store(mut self, p: int, v: int) -> int:
         return self.raw(int(Op.Store), int(Rp.Void), -1, self.follow(p), self.follow(v), -1, 0)
 
     # The address of field `idx` (an offset in bytes) of the block `p` points to.
-    def field(self, p: int, off: int) -> int:
+    def field(mut self, p: int, off: int) -> int:
         return self.share(int(Op.Field), int(Rp.Ptr), -1, self.follow(p), -1, -1, off)
 
     # The address of element `i` (an i64) of an array of `size`-byte elements at `p`.
-    def index(self, p: int, i: int, size: int) -> int:
+    def index(mut self, p: int, i: int, size: int) -> int:
         return self.share(int(Op.Index), int(Rp.Ptr), -1, self.follow(p), self.follow(i), -1, size)
 
     # ---- calls and ownership -----------------------------------------------
 
     # Queues an argument of the next call or edge.
-    def arg(self, v: int) -> void:
+    def arg(mut self, v: int) -> void:
         if self.pn >= len(self.pend):
             self.pend = buf_resize(self.pend, (self.pn + 1) * 2)
         self.pend[self.pn] = self.follow(v)
         self.pn = self.pn + 1
 
-    def take_pending(self) -> int:
+    def take_pending(mut self) -> int:
         let start = self.np
         for k in 0..self.pn:
             self.pool_put(self.pend[k])
         return start
 
-    def call(self, rep: int, ty: int, callee: int) -> int:
+    def call(mut self, rep: int, ty: int, callee: int) -> int:
         let n = self.pn
         let start = self.take_pending()
         self.pn = 0
         return self.raw(int(Op.Call), rep, ty, start, n, -1, callee)
 
     # A C call; `variadic` is kept for the emitter.
-    def ccall(self, rep: int, ty: int, callee: int, variadic: int) -> int:
+    def ccall(mut self, rep: int, ty: int, callee: int, variadic: int) -> int:
         let n = self.pn
         let start = self.take_pending()
         self.pn = 0
         return self.raw(int(Op.CCall), rep, ty, start, n, variadic, callee)
 
     # A vector loop (see `gen_vloop`): the queued arguments, `lane` the element kind, `shape` the counts.
-    def vloop(self, lane: int, shape: int) -> int:
+    def vloop(mut self, lane: int, shape: int) -> int:
         let n = self.pn
         let start = self.take_pending()
         self.pn = 0
         return self.raw(int(Op.VLoop), int(Rp.I64), -1, start, n, lane, shape)
 
-    def calli(self, rep: int, ty: int, f: int) -> int:
+    def calli(mut self, rep: int, ty: int, f: int) -> int:
         let n = self.pn
         let start = self.take_pending()
         self.pn = 0
         return self.raw(int(Op.CallI), rep, ty, start, n, self.follow(f), 0)
 
-    def alloc(self, ty: int) -> int:
+    def alloc(mut self, ty: int) -> int:
         return self.raw(int(Op.Alloc), int(Rp.Ptr), ty, -1, -1, -1, 0)
 
     # Releases the block of `p`.
-    def free(self, p: int) -> int:
+    def free(mut self, p: int) -> int:
         return self.raw(int(Op.Free), int(Rp.Void), -1, self.follow(p), -1, -1, 0)
 
     # Releases the block of `p`, which is `n` bytes (the size is what the type says, so a
     # backend with its own allocator need not keep it in a header).
-    def free_n(self, p: int, n: int) -> int:
+    def free_n(mut self, p: int, n: int) -> int:
         return self.raw(int(Op.Free), int(Rp.Void), -1, self.follow(p), -1, -1, n + 1)
 
     # Drops the owner `v`; `glue` is the number of the function that does it.
-    def drop_of(self, v: int, glue: int) -> int:
+    def drop_of(mut self, v: int, glue: int) -> int:
         return self.raw(int(Op.Drop), int(Rp.Void), -1, self.follow(v), -1, -1, glue)
 
     # A deep copy of `v`, made by the function number `glue`.
-    def clone_of(self, v: int, glue: int) -> int:
+    def clone_of(mut self, v: int, glue: int) -> int:
         let x = self.follow(v)
         return self.raw(int(Op.Clone), self.rep[x], -1, x, -1, -1, glue)
 
     # ---- edges and terminators ---------------------------------------------
 
     # An edge to `target` passing the queued arguments.
-    def mk_edge(self, target: int) -> int:
+    def mk_edge(mut self, target: int) -> int:
         if self.ne >= len(self.eto):
             let cap = (self.ne + 1) * 2
             self.efrom = buf_resize(self.efrom, cap)
@@ -765,19 +765,19 @@ class Fun:
         self.ne = e + 1
         return e
 
-    def kill_edge(self, e: int) -> void:
+    def kill_edge(mut self, e: int) -> void:
         for k in 0..self.eargn[e]:
             let v = self.pool[self.eargs[e] + k]
             self.uses[v] = self.uses[v] - 1
         self.eargn[e] = 0
         self.eto[e] = -1
 
-    def br(self, target: int) -> int:
+    def br(mut self, target: int) -> int:
         let e = self.mk_edge(target)
         return self.raw(int(Op.Br), int(Rp.Void), -1, -1, -1, -1, e)
 
     # A branch on `cond`; a constant condition is a plain jump.
-    def condbr(self, cond: int, e1: int, e2: int) -> int:
+    def condbr(mut self, cond: int, e1: int, e2: int) -> int:
         let c = self.follow(cond)
         if self.is_const(c):
             if self.cval(c) != 0:
@@ -787,7 +787,7 @@ class Fun:
             return self.raw(int(Op.Br), int(Rp.Void), -1, -1, -1, -1, e2)
         return self.raw(int(Op.CondBr), int(Rp.Void), -1, c, e1, e2, 0)
 
-    def sw_case(self, v: int, e: int) -> void:
+    def sw_case(mut self, v: int, e: int) -> void:
         if self.cn >= len(self.cv):
             self.cv = buf_resize(self.cv, (self.cn + 1) * 2)
             self.ce = buf_resize(self.ce, (self.cn + 1) * 2)
@@ -795,7 +795,7 @@ class Fun:
         self.ce[self.cn] = e
         self.cn = self.cn + 1
 
-    def switch(self, v: int, default_edge: int) -> int:
+    def switch(mut self, v: int, default_edge: int) -> int:
         let n = self.cn
         let start = self.np
         for k in 0..n:
@@ -804,13 +804,13 @@ class Fun:
         self.cn = 0
         return self.raw(int(Op.Switch), int(Rp.Void), -1, self.follow(v), n, default_edge, start)
 
-    def ret_v(self, v: int) -> int:
+    def ret_v(mut self, v: int) -> int:
         return self.raw(int(Op.Ret), int(Rp.Void), -1, self.follow(v), -1, -1, 0)
 
-    def ret_void(self) -> int:
+    def ret_void(mut self) -> int:
         return self.raw(int(Op.Ret), int(Rp.Void), -1, -1, -1, -1, 0)
 
-    def unreachable(self) -> int:
+    def unreachable(mut self) -> int:
         return self.raw(int(Op.Unreachable), int(Rp.Void), -1, -1, -1, -1, 0)
 
     # The edges that leave block `b`, in order; `k` counts from 0.
