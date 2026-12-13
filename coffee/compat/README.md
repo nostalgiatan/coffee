@@ -17,6 +17,10 @@ syntax parses (`parses`): the Rust helper does not resolve modules, the self-hos
 Rust tests assert `is_err()` under a name that says so; they are `rejected` here. Tests that only
 tried to compile a program and accepted either outcome were dropped.
 
+The fixtures use current Coffee syntax. Five aggregate tests now drop only the
+owning container and run under the memory checker. Dropping a moved element
+separately is E300, covered by the ownership tests.
+
 ## Where the two compilers differ
 
 Found while porting; the cases for these are left out or written to the self-hosted behaviour.

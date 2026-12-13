@@ -21,8 +21,8 @@ need no special cases, and the answer is exact for the graph, not conservative a
 
 A *consuming* position takes a value: the initializer of `let`, the right side of `=`, a
 by-value argument, a `return` value, `mv a b`, and elements of class, tuple and array
-literals. A `for` iterable or `match` scrutinee is only read. Borrows bind to a
-variable only when written directly in its initializer (`let r = &x`), not through a call.
+literals. A `for` iterable or `match` scrutinee is only read. The type checker inserts
+shared borrows at eligible calls before this stage, as described in [the type rules](../types/RULES.md).
 
 1. Consuming a resource variable `a` **moves** it when `a` is not used again on any path from
    there (it is dead afterwards). That is the implicit move; the source is gone.
@@ -36,10 +36,8 @@ variable only when written directly in its initializer (`let r = &x`), not throu
 6. `del a` drops early; `a` must be live and not borrowed, and is dropped afterwards.
 7. `clone` of a `buf` is an error (storage says `never`); `copy` and `clean` are errors.
 
-Packing a resource variable into an aggregate (`Ev.Pack`, state bit 8) has the same
-last-use and borrowing checks as a move. For compatibility, one subsequent `del` of the
-old variable is allowed: the generated drop flag is already clear. This does not allow
-reading the old variable, using it twice in a literal or dropping it twice.
+Moving a resource into an aggregate consumes it. A subsequent `del` of the old
+variable is E300 until a new value is assigned to that variable.
 
 At the end of a variable's scope the result records whether it is still owned on every path
 (drop it), on none (nothing to do) or on some (it needs a drop flag).
@@ -48,6 +46,9 @@ At the end of a variable's scope the result records whether it is still owned on
 
 A place is a variable, a field path `p.x.y`, or an index `a[i]`. Two places overlap when one is
 a prefix of the other; different fields do not overlap; an index overlaps any other index.
+
+The checker solves the graph for each group of 60 loans. Every pass checks all
+accesses against its group, including borrows originating in another group.
 
 1. `&place` and `&mut place` start a loan. A loan lives while the reference that holds it is
    used again; a loan that is not stored anywhere ends with its statement. A reference

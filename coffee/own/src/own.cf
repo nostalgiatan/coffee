@@ -11,7 +11,6 @@ enum Ev:
     Assign
     Use
     Consume
-    Pack
     Move
     Borrow
     Drop
@@ -136,6 +135,7 @@ class Flow:
     lmut: buf<int>
     lthru: buf<int>
     nl: int
+    loan_base: int
     s0: int
     # results
     diags: ODiags
@@ -372,26 +372,18 @@ class Flow:
         elif k == int(Nk.StructLit):
             let f = a.child[n]
             while f >= 0:
-                self.pack_element(t, g, ty, a, a.pa[f])
+                self.ex(t, g, ty, a, a.pa[f], True)
                 f = a.next[f]
         elif k == int(Nk.Tuple) or k == int(Nk.Array):
             let c = a.child[n]
             while c >= 0:
-                self.pack_element(t, g, ty, a, c)
+                self.ex(t, g, ty, a, c, True)
                 c = a.next[c]
         elif k == int(Nk.Range):
             self.ex(t, g, ty, a, a.pa[n], True)
             self.ex(t, g, ty, a, a.pb[n], True)
         elif k == int(Nk.FStr):
             self.fstr(t, g, ty, a, n)
-
-    def pack_element(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, node: int) -> void:
-        if node >= 0 and a.kind[node] == int(Nk.Name):
-            let var = self.lookup_var(a, a.tok[node])
-            if var >= 0 and self.own_of(t, g, self.v_ty[var]) == int(Own.Move):
-                self.ev_add(int(Ev.Pack), var, node, 0, 0, 0, 0)
-                return
-        self.ex(t, g, ty, a, node, True)
 
     # The expressions of an f-string are read, not moved.
     def fstr(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
@@ -410,21 +402,23 @@ class Flow:
                 let mutable = 0
                 if a.pd[n] == 1:
                     mutable = 1
-                let loan = -1
-                if self.nl < 60:
-                    loan = self.nl
-                    self.lroot[loan] = v
-                    self.lps[loan] = self.keep_path()
-                    self.lpl[loan] = self.plen
-                    self.lmut[loan] = mutable
-                    let thru = 0
-                    if t.kind[self.v_ty[v]] == int(Ty.Ref) or self.v_param[v] != 0:
-                        thru = 1
-                    self.lthru[loan] = thru
-                    self.nl = self.nl + 1
-                    self.ev_add(int(Ev.Borrow), v, n, self.lps[loan], self.plen, mutable, loan)
-                else:
-                    self.ev_add(int(Ev.Use), v, n, 0, 0, 0, 0)
+                let loan = self.nl
+                if loan >= len(self.lroot):
+                    let capacity = (loan + 1) * 2
+                    self.lroot = buf_resize(self.lroot, capacity)
+                    self.lps = buf_resize(self.lps, capacity)
+                    self.lpl = buf_resize(self.lpl, capacity)
+                    self.lmut = buf_resize(self.lmut, capacity)
+                    self.lthru = buf_resize(self.lthru, capacity)
+                self.lroot[loan] = v
+                self.lps[loan] = self.keep_path()
+                self.lpl[loan] = self.plen
+                self.lmut[loan] = mutable
+                self.lthru[loan] = 0
+                if t.kind[self.v_ty[v]] == int(Ty.Ref) or self.v_param[v] != 0:
+                    self.lthru[loan] = 1
+                self.nl = self.nl + 1
+                self.ev_add(int(Ev.Borrow), v, n, self.lps[loan], self.plen, mutable, loan)
             return
         if k == int(Tk.Star):
             let x = ty.node[n]
@@ -846,7 +840,7 @@ class Flow:
                 b = b - 1
 
     def reads_var(self, k: int) -> bool:
-        return k == int(Ev.Use) or k == int(Ev.Consume) or k == int(Ev.Pack) or k == int(Ev.Borrow) or k == int(Ev.Move) or k == int(Ev.Write)
+        return k == int(Ev.Use) or k == int(Ev.Consume) or k == int(Ev.Borrow) or k == int(Ev.Move) or k == int(Ev.Write)
 
     # Do two places of the same variable overlap? An index step matches any index.
     def overlap(self, s1: int, l1: int, s2: int, l2: int) -> bool:
@@ -871,13 +865,21 @@ class Flow:
                 m = m | self.w[nv + h]
         return m
 
+    def loan_bit(self, loan: int) -> int:
+        let offset = loan - self.loan_base
+        if offset < 0 or offset >= 60:
+            return 0
+        return 1 << offset
+
     # kind: 0 read, 1 write/move/drop, 2 shared borrow, 3 mutable borrow
     def access(self, a: &Ast, i: int, node: int, v: int, ps: int, pl: int, kind: int) -> void:
         let m = self.active(i, kind >= 2)
         if m == 0:
             return
-        for l in 0..self.nl:
-            if (m & (1 << l)) != 0 and self.lroot[l] == v and self.overlap(ps, pl, self.lps[l], self.lpl[l]):
+        for l in self.loan_base..self.nl:
+            if l >= self.loan_base + 60:
+                break
+            if (m & self.loan_bit(l)) != 0 and self.lroot[l] == v and self.overlap(ps, pl, self.lps[l], self.lpl[l]):
                 if kind >= 2:
                     if kind == 3 or self.lmut[l] != 0:
                         self.diags.add(a.tok[node], int(Oe.BorrowConflict))
@@ -886,7 +888,7 @@ class Flow:
 
     def check_state(self, a: &Ast, node: int, v: int) -> void:
         let s = self.w[v]
-        if (s & (2 | 8)) != 0:
+        if (s & 2) != 0:
             self.diags.add(a.tok[node], int(Oe.UseAfterMove))
         elif (s & 4) != 0:
             self.diags.add(a.tok[node], int(Oe.UseAfterDrop))
@@ -909,7 +911,7 @@ class Flow:
             if report:
                 self.check_state(a, n, v)
                 self.access(a, i, n, v, self.ea[i], self.eb[i], 0)
-        elif k == int(Ev.Consume) or k == int(Ev.Pack):
+        elif k == int(Ev.Consume):
             if report:
                 self.check_state(a, n, v)
                 self.access(a, i, n, v, 0, 0, 1)
@@ -918,8 +920,6 @@ class Flow:
                     self.diags.add(a.tok[n], int(Oe.CopyResource))
             else:
                 self.w[v] = 2
-                if k == int(Ev.Pack):
-                    self.w[v] = 8
                 if report:
                     self.moved_at[n] = 1
         elif k == int(Ev.Move):
@@ -931,7 +931,7 @@ class Flow:
             if report:
                 self.check_state(a, n, v)
                 self.access(a, i, n, v, self.ea[i], self.eb[i], 2 + self.ec[i])
-            self.w[2 * nv] = self.w[2 * nv] | (1 << self.ed[i])
+            self.w[2 * nv] = self.w[2 * nv] | self.loan_bit(self.ed[i])
         elif k == int(Ev.Drop):
             if report:
                 let s = self.w[v]
@@ -948,7 +948,7 @@ class Flow:
         elif k == int(Ev.Bind):
             let mask = 0
             for l in self.ea[i]..self.eb[i]:
-                mask = mask | (1 << l)
+                mask = mask | self.loan_bit(l)
             self.w[nv + v] = self.w[nv + v] | mask
         elif k == int(Ev.Flow):
             self.w[nv + v] = self.w[nv + v] | self.w[nv + self.ea[i]]
@@ -958,15 +958,17 @@ class Flow:
                     if self.lthru[l] == 0:
                         self.diags.add(a.tok[n], int(Oe.ReturnsLocalRef))
                 if v >= 0:
-                    for l in 0..self.nl:
-                        if (self.w[nv + v] & (1 << l)) != 0 and self.lthru[l] == 0:
+                    for l in self.loan_base..self.nl:
+                        if l >= self.loan_base + 60:
+                            break
+                        if (self.w[nv + v] & self.loan_bit(l)) != 0 and self.lthru[l] == 0:
                             self.diags.add(a.tok[n], int(Oe.ReturnsLocalRef))
         elif k == int(Ev.Scope):
             if report:
                 let s = self.w[v]
                 if (s & 1) != 0:
                     self.v_exit[v] = self.v_exit[v] | 1
-                if (s & (6 | 8)) != 0:
+                if (s & 6) != 0:
                     self.v_exit[v] = self.v_exit[v] | 2
             self.w[nv + v] = 0
         elif k == int(Ev.End):
@@ -1066,12 +1068,17 @@ class Flow:
         self.leave_scopes(0)
         self.be[self.cur] = self.ne
         self.liveness()
-        self.solve(a)
+        self.loan_base = 0
+        while True:
+            self.solve(a)
+            self.loan_base = self.loan_base + 60
+            if self.loan_base >= self.nl:
+                break
         for v in 0..self.nv:
             self.exit_of[self.v_node[v]] = self.v_exit[v]
 
 def new_flow(a: &Ast) -> Flow:
-    return Flow { ek: new_buf(int, 64), ev: new_buf(int, 64), en: new_buf(int, 64), ea: new_buf(int, 64), eb: new_buf(int, 64), ec: new_buf(int, 64), ed: new_buf(int, 64), ne: 0, bs: new_buf(int, 16), be: new_buf(int, 16), nb: 0, ef: new_buf(int, 16), et: new_buf(int, 16), nedge: 0, cur: -1, v_tok: new_buf(int, 16), v_ty: new_buf(int, 16), v_param: new_buf(int, 16), v_node: new_buf(int, 16), v_exit: new_buf(int, 16), nv: 0, sc: new_syms(), ss: new_buf(int, 16), sn: 0, lh: new_buf(int, 8), lx: new_buf(int, 8), ld: new_buf(int, 8), nl_loops: 0, pp: new_buf(int, 64), pn: 0, pt: new_buf(int, 16), plen: 0, pvar: -1, lroot: new_buf(int, 64), lps: new_buf(int, 64), lpl: new_buf(int, 64), lmut: new_buf(int, 64), lthru: new_buf(int, 64), nl: 0, s0: 0, diags: new_odiags(), moved_at: new_buf(int, a.count + 1), exit_of: new_buf(int, a.count + 1), lv_start: new_buf(int, 1), lv_pos: new_buf(int, 1), lv_blk: new_buf(int, 1), lv_w: 1, reach: new_buf(int, 1), st_in: new_buf(int, 1), live_in: new_buf(int, 1), live_out: new_buf(int, 1), w: new_buf(int, 1) }
+    return Flow { ek: new_buf(int, 64), ev: new_buf(int, 64), en: new_buf(int, 64), ea: new_buf(int, 64), eb: new_buf(int, 64), ec: new_buf(int, 64), ed: new_buf(int, 64), ne: 0, bs: new_buf(int, 16), be: new_buf(int, 16), nb: 0, ef: new_buf(int, 16), et: new_buf(int, 16), nedge: 0, cur: -1, v_tok: new_buf(int, 16), v_ty: new_buf(int, 16), v_param: new_buf(int, 16), v_node: new_buf(int, 16), v_exit: new_buf(int, 16), nv: 0, sc: new_syms(), ss: new_buf(int, 16), sn: 0, lh: new_buf(int, 8), lx: new_buf(int, 8), ld: new_buf(int, 8), nl_loops: 0, pp: new_buf(int, 64), pn: 0, pt: new_buf(int, 16), plen: 0, pvar: -1, lroot: new_buf(int, 64), lps: new_buf(int, 64), lpl: new_buf(int, 64), lmut: new_buf(int, 64), lthru: new_buf(int, 64), nl: 0, loan_base: 0, s0: 0, diags: new_odiags(), moved_at: new_buf(int, a.count + 1), exit_of: new_buf(int, a.count + 1), lv_start: new_buf(int, 1), lv_pos: new_buf(int, 1), lv_blk: new_buf(int, 1), lv_w: 1, reach: new_buf(int, 1), st_in: new_buf(int, 1), live_in: new_buf(int, 1), live_out: new_buf(int, 1), w: new_buf(int, 1) }
 
 # Checks every function and method of module `m` (tree `a`); `ty` is the typer's result for
 # it. Findings are in `diags`, implicit moves in `moved_at`.
