@@ -9,6 +9,20 @@ This is **not** CoffeeScript (`*.coffee`). Scope name is `source.coffee-lang` so
 ## Check highlighting
 
 ```coffee
+def inc(mut x: int) -> void:
+    x += 1
+
+def main() -> int:
+    let value = 41
+    let r: mut int = mut value
+    inc(r)
+    let result = take value
+    return result
+```
+
+Use **Developer: Inspect Editor Tokens and Scopes**. Expect `keyword.other.coffee-lang` for `take` and `storage.modifier.coffee-lang` for all three uses of `mut`. The names `takeaway` and `mutable` should stay plain.
+
+```coffee
 #word is a comment
 def on_error(err: Error) -> bool:
     return False

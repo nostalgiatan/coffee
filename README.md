@@ -20,6 +20,24 @@ def main() -> int:
 
 Use `#` for line comments (including `#word`) and `/* ... */` for block comments. Functions, function types, anonymous functions and `c def` declarations use `->`, as do `match` arms. Boolean literals are `True` and `False`. The operators `not`, `and` and `or` take and return `bool`. Comparisons bind more tightly than `not`, followed by `and` and then `or`.
 
+### Moving and borrowing
+
+`take` and `mut` are reserved words. A resource such as a string moves implicitly in `let b = a` if this is the last use of `a` on every path. Use `let b = clone a` to keep the original or `let b = take a` to move it explicitly. Only a local or by-value parameter name can be taken in a by-value position. This invalidates even a scalar until reassignment (E300 on use). References, globals, fields, indexed elements and temporaries are excluded.
+
+```coffee
+def inc(mut x: int) -> void:
+    x += 1
+
+def main() -> int:
+    let value = 41
+    inc(mut value)
+    return value
+```
+
+This returns 42. Prefix `mut` on a parameter name allows direct updates to integers, floats and booleans only. It cannot qualify `self` or a reference parameter. With an explicit reference `x: mut T`, use `*x` for a scalar, `x.field` for a class field or `x[i]` for a buffer element. Both forms require `mut value` or an existing mutable reference at the call site.
+
+Shared borrowing uses `&value` and `&T`. Coffee calls can infer `&` for a local or by-value parameter matching a concrete `&T` exactly in its underlying type. Both `T` and the result must be strings, integers, floats or booleans, with `void` also allowed as a result. See the [ownership rules](coffee/own/RULES.md).
+
 ## Build
 
 x86-64 or aarch64 Linux is all that is needed: no C compiler either. A committed seed per architecture (a static executable of the compiler) builds it:
@@ -39,7 +57,7 @@ tea build / tea run                       # coffee.toml [build] main
 
 Run the whole suite with `coffee/compat` (1023 cases ported from the Rust tests) and each stage's own `tests/` through `tea test --compiler /tmp/coffee-seed/coffee2`. After a compiler change, `build-from-seed.sh <dir> --refresh` updates the seeds (on x86-64 both, the aarch64 one cross compiled). What is missing and what is limited: [docs/explanation/status.md](docs/explanation/status.md).
 
-`int(N)+` / `float(N)`: **N is bytes** (`int(4)+` ≈ C `int`). Memory: values copy, resources (`class`, `str`, `buf`, slices) move or `clone`; `del` drops early; `&` / `&mut` borrow. See [docs/explanation/ownership-and-drop.md](docs/explanation/ownership-and-drop.md).
+`int(N)+` / `float(N)` use **N bytes** (`int(4)+` ≈ C `int`). Resources drop at scope exit unless moved or dropped early with `del`. See [ownership and drop](docs/explanation/ownership-and-drop.md).
 
 ## Not done
 

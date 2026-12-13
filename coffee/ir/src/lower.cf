@@ -1591,7 +1591,7 @@ class Lower:
         let x = self.nd(t, ty, o)
         if k == int(Tk.Amp):
             return self.borrow(t, g, ty, a, n)
-        if k == int(Tk.KwClone) or k == int(Tk.KwMv):
+        if k == int(Tk.KwClone) or k == int(Tk.KwTake):
             let res = self.nd(t, ty, n)
             if self.rep(t, g, res) < 0:
                 self.unsupported(n)
@@ -1632,10 +1632,12 @@ class Lower:
         self.unsupported(n)
         return v
 
-    # `&x` and `&mut x`: the handle itself for a handle type, else the address of the slot.
+    # `&x` and `mut x`: the handle itself for a handle type, else the address of the slot.
     def borrow(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> int:
         let o = a.pa[n]
         let x = self.nd(t, ty, o)
+        if a.kind[o] == int(Nk.Unary) and a.pc[o] == int(Tk.Star) and a.pd[o] == 1:
+            return self.ex(t, g, ty, a, a.pa[o])
         if is_handle(t, g, x):
             return self.exb(t, g, ty, a, o)
         if a.kind[o] == int(Nk.Name):
@@ -1724,8 +1726,6 @@ class Lower:
             while extra >= 0:
                 self.rm_stmt(t, g, ty, a, extra)
                 extra = a.next[extra]
-        elif k == int(Nk.Mv):
-            self.mv_stmt(t, g, ty, a, n)
         elif k == int(Nk.If):
             self.if_stmt(t, g, ty, a, n)
         elif k == int(Nk.While):
@@ -1835,20 +1835,6 @@ class Lower:
             self.unsupported(e)
             return
         self.drop_var(t, g, a, v)
-
-    # `mv a b` and `clone a b`: a new variable `b` made from `a`.
-    def mv_stmt(self, t: &Tys, g: &Syms, ty: &Typer, a: &Ast, n: int) -> void:
-        let src = a.pa[n]
-        let x = self.nd(t, ty, n)
-        if src < 0 or a.kind[src] != int(Nk.Name) or self.rep(t, g, x) < 0 or a.pb[n] < 0:
-            self.unsupported(n)
-            return
-        let v = self.ex(t, g, ty, a, src)
-        if a.pc[n] == 1:
-            v = self.clone_value(t, g, v, x)
-        else:
-            v = self.consume(t, g, a, src, v, x)
-        self.bind_var(t, g, a, a.pb[n], x, v)
 
     # Branches to `yes` or `no` on the condition `n`: `and`, `or` and `!` become jumps, not a value that
     # is made and then tested.
@@ -3183,7 +3169,7 @@ class Lower:
         let v = self.ex(t, g, ty, a, n)
         let x = self.nd(t, ty, n)
         let k = a.kind[n]
-        let owned_unary = k == int(Nk.Unary) and (a.pc[n] == int(Tk.KwClone) or a.pc[n] == int(Tk.KwMv))
+        let owned_unary = k == int(Nk.Unary) and (a.pc[n] == int(Tk.KwClone) or a.pc[n] == int(Tk.KwTake))
         if needs_drop(t, g, x) and (k == int(Nk.Call) or k == int(Nk.StructLit) or k == int(Nk.Array) or k == int(Nk.Binary) or owned_unary):
             if self.tmp_n >= len(self.tmp_v):
                 self.tmp_v = buf_resize(self.tmp_v, (self.tmp_n + 1) * 2)

@@ -17,6 +17,7 @@ from ref_lexer import lex
 
 FRAG = [
     'def', 'c def', 'let', 'del', 'c', 'int', 'float', 'x', 'abc', '_a',
+    'take', 'mut', 'mut x', 'take x', 'clone', 'mv', '&mut',
     'True', 'False', 'and', 'or', 'not', ' and\n', ' or\n', 'not ',
     '1', '23', '0x1F', '0b101', '0o7', '1_0', '1.5', '2e3', '1e', '0x', '12ab',
     '.', '..', ',', ':', ';', '(', ')', '[', ']', '{', '}', '+', '-', '*', '/',

@@ -334,9 +334,10 @@ class Ast:
             self.depth = self.depth - 1
             return
         let k = self.peek()
-        if k == int(Tk.Amp):
+        if k == int(Tk.Amp) or k == int(Tk.KwMut):
             self.bump()
-            if self.peek() == int(Tk.Ident) and self.is_word(self.pos, "mut"):
+            if k == int(Tk.Amp) and self.at(int(Tk.KwMut)):
+                self.record(self.pos, int(Ec.UnexpectedToken))
                 self.bump()
             self.type_tokens()
         elif k == int(Tk.LBracket):
@@ -447,7 +448,7 @@ class Ast:
 
     def parse_unary(self) -> int:
         let k = self.peek()
-        let is_prefix = k == int(Tk.Minus) or k == int(Tk.Not) or k == int(Tk.Tilde) or k == int(Tk.Star) or k == int(Tk.Amp) or k == int(Tk.KwMv) or k == int(Tk.KwClone) or k == int(Tk.KwCopy)
+        let is_prefix = k == int(Tk.Minus) or k == int(Tk.Not) or k == int(Tk.Tilde) or k == int(Tk.Star) or k == int(Tk.Amp) or k == int(Tk.KwMut) or k == int(Tk.KwTake) or k == int(Tk.KwClone) or k == int(Tk.KwCopy)
         if not is_prefix:
             return self.parse_postfix()
         self.depth = self.depth + 1
@@ -458,9 +459,12 @@ class Ast:
         let n = self.add(int(Nk.Unary), self.pos)
         self.pc[n] = k
         self.bump()
-        if k == int(Tk.Amp) and self.peek() == int(Tk.Ident) and self.is_word(self.pos, "mut"):
-            self.bump()
+        if k == int(Tk.KwMut):
+            self.pc[n] = int(Tk.Amp)
             self.pd[n] = 1
+        elif k == int(Tk.Amp) and self.at(int(Tk.KwMut)):
+            self.record(self.pos, int(Ec.UnexpectedToken))
+            self.bump()
         if k == int(Tk.Not):
             self.pa[n] = self.parse_binary(3)
         else:
@@ -760,17 +764,6 @@ class Ast:
                         else:
                             self.next[last] = e
                         last = e
-            self.end_stmt()
-            return self.fin(n)
-        # `mv a b` moves a into the new name b; `mv a` inside an expression is unary
-        if (k == int(Tk.KwMv) or k == int(Tk.KwClone)) and self.peek_at(1) == int(Tk.Ident) and self.peek_at(2) == int(Tk.Ident):
-            let n = self.add(int(Nk.Mv), start)
-            if k == int(Tk.KwClone):
-                self.pc[n] = 1
-            self.bump()
-            self.pa[n] = self.leaf(int(Nk.Name))
-            self.pb[n] = self.pos
-            self.bump()
             self.end_stmt()
             return self.fin(n)
         if k == int(Tk.KwBreak) or k == int(Tk.KwContinue):
@@ -1114,12 +1107,19 @@ class Ast:
             self.record(self.pos, int(Ec.ExpectedClose))
         while self.peek() != int(Tk.RParen) and self.peek() != int(Tk.Eof) and self.peek() != int(Tk.Newline):
             let p = -1
+            let is_mut = self.eat(int(Tk.KwMut))
             if self.at(int(Tk.Ident)) and self.is_word(self.pos, "self"):
+                if is_mut:
+                    self.record(self.pos, int(Ec.UnexpectedToken))
                 p = self.leaf(int(Nk.SelfParam))
             elif self.at(int(Tk.Ident)):
                 p = self.add(int(Nk.Param), self.pos)
+                if is_mut:
+                    self.pd[p] = 1
                 self.bump()
                 if self.eat(int(Tk.Colon)):
+                    if is_mut and (self.at(int(Tk.Amp)) or self.at(int(Tk.KwMut))):
+                        self.record(self.pos, int(Ec.UnexpectedToken))
                     self.pa[p] = self.parse_type()
                 else:
                     self.record(self.pos, int(Ec.ExpectedColon))

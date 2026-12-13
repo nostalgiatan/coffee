@@ -54,14 +54,10 @@ class Reader:
         if t.pos >= end:
             return 0
         let k = a.toks.kind[t.pos]
-        if k == int(Tk.Amp):
+        if k == int(Tk.Amp) or k == int(Tk.KwMut):
             t.set_pos(t.pos + 1)
-            let mutable = False
-            if t.pos < end and tok_is(a, t.pos, "mut"):
-                mutable = True
-                t.set_pos(t.pos + 1)
             let target = self.read_ty(t, a, end)
-            return t.ref_to(target, mutable)
+            return t.ref_to(target, k == int(Tk.KwMut))
         if k == int(Tk.LBracket):
             t.set_pos(t.pos + 1)
             let elem = self.read_ty(t, a, end)
@@ -182,7 +178,7 @@ class Reader:
             p = a.next[p]
         return mark
 
-    # The function type of `f` seen from `scope`; a method gets `&mut Class` first.
+    # The function type of `f` seen from `scope`; a method gets its receiver first.
     def fn_sig(self, t: &Tys, a: &Ast, f: int, class_ty: int) -> int:
         let mark = self.bind_params(t, a, f)
         let items = new_buf(int, 8)
@@ -192,7 +188,10 @@ class Reader:
             if a.kind[p] == int(Nk.Param):
                 if count >= len(items):
                     items = buf_resize(items, count * 2)
-                items[count] = self.from_ref(t, a, a.pa[p])
+                let param = self.from_ref(t, a, a.pa[p])
+                if a.pd[p] == 1:
+                    param = t.ref_to(param, True)
+                items[count] = param
                 count = count + 1
             elif a.kind[p] == int(Nk.SelfParam):
                 # `self` is the class itself (a method borrows it)

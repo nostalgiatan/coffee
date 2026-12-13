@@ -7,7 +7,7 @@ differs from the Rust compiler in `src/types/` it says so, and each has a test.
 
 `int(N)+` / `int(N)-` (N bytes, signed/unsigned), `float(N)`, `bool`, `str`, `void`, `object`
 (a raw C pointer), `buf<T>` / `buf` (owned buffer / raw owned pointer), `[T]` slice, `[T; N]`
-array, `(A, B)` tuple, `&T` / `&mut T`, `def(A) -> R`, a class or enum, `Name<A>`.
+array, `(A, B)` tuple, `&T` / `mut T`, `def(A) -> R`, a class or enum, `Name<A>`.
 Types are interned: equal types have equal ids.
 
 ## Error type
@@ -23,13 +23,17 @@ reports nothing, so one mistake gives one message.
 3. `float(4)` widens to `float(8)`. An integer never becomes a float, nor a float an integer.
 4. An integer *literal* (also `-lit`) fits any integer type that holds its value; a float
    literal fits `float(4)` when finite and in range. A variable is never narrowed.
-5. `&mut T` is accepted as `&T`. A string literal is accepted as `&str`.
-   For a concrete shared parameter `&T`, a local or by-value parameter of exactly
+5. `mut T` is accepted as `&T`. A string literal is accepted as `&str`.
+   In Coffee calls with a concrete shared parameter `&T`, a local or by-value parameter of exactly
    type `T` can be passed by name when `T` is a string, integer, float or boolean
    and the result is one of those types or void. The checker rewrites that argument
    to a shared borrow before ownership checking. Assignment, mutable parameters
    and calls returning references do not infer borrows.
-6. `[T; N]`, `&[T; N]`, `&buf<T>` and `&mut buf<T>` are accepted as `[T]`.
+   For mutable access, pass `mut value` or an existing mutable reference.
+   In `def inc(mut x: int) -> void:`, the body updates the caller's value with `x += 1`.
+   This prefix form accepts only integers, floats and booleans, excluding references
+   and `self`. Use `x: mut T` for other types or explicit dereferencing with `*x`.
+6. `[T; N]`, `&[T; N]`, `&buf<T>` and `mut buf<T>` are accepted as `[T]`.
 7. The literal `0` is a null `object`. An `object` can supply a raw `buf`. Copy a C string with `p as str`.
 8. A class is accepted where its ancestor class is wanted by reference or value.
 9. Nothing else: not bool/int, not int/object, not class/class.
@@ -42,7 +46,7 @@ reports nothing, so one mistake gives one message.
 - Bit operators and shifts need integers. `and`, `or` and `not` require `bool` operands and produce `bool`.
 - Comparisons `< <= > >=` need two numbers or two `str`; `== !=` need equal types, or an
   `object` against `0`. The result is `bool`.
-- `-x` needs a number, `~x` an integer, `*r` a reference, `&x` / `&mut x` give a reference.
+- `-x` needs a number, `~x` an integer, `*r` a reference, `&x` / `mut x` give a reference.
 
 ## Calls and members
 

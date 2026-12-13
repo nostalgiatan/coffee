@@ -19,7 +19,7 @@ Modules a module imports from are declared (both `declare_module` and `declare_t
 
 - `src/ty.cf` — the type table: interned types, equal types have equal ids.
 - `src/type_ref.cf` — printing types (`show`) and the byte-text `Out` used by tests.
-- `src/reader.cf` — `Reader`: spelled types (`&mut [u8]`, `(int, str)`, `Box<int>`) to ids,
+- `src/reader.cf` — `Reader`: spelled types (`mut [u8]`, `(int, str)`, `Box<int>`) to ids,
   and the signature of a function in a module's scope.
 - `src/declare.cf` — the declaration pass; types go in `ty` of the symbol rows.
 - `src/storage.cf` — the storage of every type (representation, size, ownership, drop, clone),

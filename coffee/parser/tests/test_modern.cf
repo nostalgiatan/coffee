@@ -1,13 +1,45 @@
 use * in tree_shape
 
-# syntax added after the first parser: `::`, `as`, `del a, b`, `mv`/`clone`, `type`,
+def check_params() -> int:
+    let a = parse("def f(mut x: int, y: mut T, z: &T) -> void:\n    x += 1\n")
+    if a.err_count != 0:
+        return 1
+    let x = a.child[a.child[a.root]]
+    if x < 0 or a.kind[x] != int(Nk.Param) or a.tok[x] != 4 or a.pd[x] != 1:
+        return 1
+    let t = a.pa[x]
+    if t < 0 or a.kind[t] != int(Nk.TypeRef) or a.tok[t] != 6 or a.end[t] != 7:
+        return 1
+    let y = a.next[x]
+    if y < 0 or a.kind[y] != int(Nk.Param) or a.tok[y] != 8 or a.pd[y] != -1:
+        return 1
+    let u = a.pa[y]
+    if u < 0 or a.kind[u] != int(Nk.TypeRef) or a.tok[u] != 10 or a.end[u] != 12:
+        return 1
+    return 0
+
+def check_unary(src: str, op: int, flag: int) -> int:
+    let a = parse(src)
+    if a.err_count != 0:
+        return 1
+    let n = a.pc[a.child[a.root]]
+    if n < 0 or a.kind[n] != int(Nk.Unary) or a.pc[n] != op or a.pd[n] != flag:
+        return 1
+    return 0
+
+# syntax added after the first parser: `::`, `as`, `del a, b`, `take`/`clone`, `type`,
 # `else if`, match guards, empty class bodies and body-less `c def`.
 def main() -> int:
     let m = 0
     m = m + miss_parse("let a = m::f\n", "P(L(m(w)))")
     m = m + miss_parse("let a = b as int\n", "P(L(u(wt)))")
     m = m + miss_parse("def f() -> void:\n    del a, b\n", "P(F(tB(r(ww))))")
-    m = m + miss_parse("def f() -> void:\n    mv a b\n    clone a b\n", "P(F(tB(y(w)y(w))))")
+    m = m + miss_parse("def f() -> void:\n    let b = take a\n    let d = clone b\n", "P(F(tB(L([take](w))L([clone](w)))))")
+    m = m + miss_parse("let mv = 1\n", "P(L(i))")
+    m = m + check_params()
+    m = m + check_unary("let b = take a\n", int(Tk.KwTake), -1)
+    m = m + check_unary("let b = mut a\n", int(Tk.Amp), 1)
+    m = m + check_unary("let b = &a\n", int(Tk.Amp), -1)
     m = m + miss_parse("type X: int\n", "P(e)")
     m = m + miss_parse("def f() -> void:\n    if a:\n        b\n    else if c:\n        d\n", "P(F(tB(I(wB(;(w))I(wB(;(w)))))))")
     m = m + miss_parse("def f(e: E) -> int:\n    match e:\n        A if x -> return 1\n        _ -> return 0\n", "P(F(p(t)tB(M(wa(wB(R(i))w)a(wB(R(i)))))))")

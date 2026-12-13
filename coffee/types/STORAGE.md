@@ -34,7 +34,7 @@ a `str` here?", the answer is this table.
 | `[T]` slice | `{ptr, i64}` | 16/8 | borrowed elements | move | its elements | shallow |
 | `[T; N]` | `ptr` | 8/8 | `N` elements | copy if `T` is, else move | its elements | deep |
 | `(A, B)` | `{A, B}` | fields, natural alignment | | copy if all are, else move | its fields | deep |
-| `&T`, `&mut T` | `ptr` | 8/8 | see below | borrow | nothing | shallow |
+| `&T`, `mut T` | `ptr` | 8/8 | see below | borrow | nothing | shallow |
 | `def(..) -> R` | `ptr` | 8/8 | code | copy | nothing | bit |
 | class | `ptr` | 8/8 | parent fields, then own, natural alignment | move | its fields, then the block | deep |
 | enum, no payloads | `i64` | 8/8 | | copy | nothing | bit |
