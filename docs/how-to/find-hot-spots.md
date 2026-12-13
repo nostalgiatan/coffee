@@ -1,20 +1,21 @@
 # 如何找热点和无意义的代码
 
-目标:找出程序(或编译器自己)的时间花在哪里,以及哪些代码做了没有意义的事。
+先按[构建指南](build-the-compiler.md) 设置 `PATH` 和项目磁盘上的临时目录。采样需要 x86-64 Linux，系统须允许跟踪子进程。只看编译统计时可以跳到第二节。
 
 ## 找热点
 
 ```bash
 tea prof                 # 当前项目的入口,-O1,打印热点
-tea prof --jit           # 同一个程序,经 cfjit 运行,剖析生成的机器码
 tea prof app.cf --top 10 --hz 2000 -- 参数
 ```
 
-不用 `tea` 时:
+`tea prof` 默认静态链接。JIT 采样选项 `--jit` 会让 `cfjit` 向固定的系统临时路径写入 perf 映射，无法通过 `TMPDIR` 改到项目盘。仅使用项目盘时选上面的原生模式。
+
+直接调用 `cfprof` 时，可用 `--seconds` 限制运行时间。需要系统动态库的程序去掉 `--static`。
 
 ```bash
 coffee2 app.cf --static -g -O1 --lines app.lines -o app
-cfprof --lines app.lines -- ./app
+cfprof --lines app.lines --seconds 5 -- ./app
 ```
 
 先看 self% 最高的函数,再看它的 called from 和 line 表,确定是哪个调用点、哪一行。需要火焰图时加 `--folded out.txt`。程序卡住或太慢时用 `--seconds 5`,到时间杀掉并报告停在哪里。
@@ -22,11 +23,10 @@ cfprof --lines app.lines -- ./app
 ## 检查生成的代码
 
 ```bash
-coffee2 app.cf --stats        # 每个函数的代码量、load/store、调用、分配、栈帧里的值
-coffee2 app.cf --lint-perf    # 循环里的分配和复制、循环不变的除法、只写不读的变量……
+coffee2 app.cf --emit-obj --stats --lint-perf -o "$TMPDIR/app.profile.o"
 ```
 
-`--stats` 的 spills 列高的函数,寄存器不够用,把它拆小。`--lint-perf` 的每条发现带 `文件:行`,按函数列出。发现不一定是错:`perf` 类是代价的提示,`pointless` 类基本可以删。
+`--stats` 按生成的代码大小列出前 30 个函数和全部函数的合计。`spills` 较高时，结合栈帧大小和热点样本检查寄存器压力。`--lint-perf` 给出循环内分配、复制等提示。删除看似无用的操作前，先检查副作用和测试结果。
 
 ## 剖析编译器自己
 

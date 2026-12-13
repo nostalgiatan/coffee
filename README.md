@@ -142,6 +142,12 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 
 状态码 0 表示正常返回，整数结果仅在成功时写入 `out`。上表的进程内接口没有超时。多线程宿主可启动 `cfjit --worker --timeout-ms=500 plugin.cir entry i64 result.txt`。超时会终止并回收直接子进程，退出码为 124。进程隔离不限制插件权限。`cfjit_unsafe_sym` 只返回原始地址，不检查签名。直接调用可能终止宿主。卸载模块或释放上下文后不得继续使用模块地址。详见 [Coffee 声明](coffee/jit/include/cfjit.cfc)和[调用约束](coffee/jit/README.md#returning-plugin-failures-to-the-host)。
 
+## 编译器性能与架构
+
+Linux x86-64 上，静态 `coffee2` 约 1.33 MiB。2026-12-13 在 Ryzen 9 8945HX 上用单进程编译自身，五次中位数为 1.90 秒。复用全部缓存为 0.43 秒，改动入口帮助文字为 0.50 秒，首次填充增量缓存为 4.83 秒。整程序构建峰值常驻内存约 406 MiB。
+
+默认优化相对 `-O0`，11 个小程序的速度比几何平均为 1.29 倍。测量口径、逐项结果和复测命令见[性能实测](docs/explanation/performance.md)。模块、所有权、SSA、后端及 JIT 的关系见[总体架构](docs/explanation/architecture.md)。
+
 ## 当前限制
 
 - Windows 有编译后端，原生运行时和 JIT 尚未就绪。暂不支持 macOS。

@@ -1,5 +1,7 @@
 # JIT 的分层、热替换和预处理
 
+> **现状**　下文保留分层方案和历次测量。已实现的缓存和模块替换见[JIT 加载与嵌入接口](jit-design.md#内存里的链接linux)，插件调用和超时见 [cfjit 使用说明](../../coffee/jit/README.md)。
+
 状态:设计稿;其中的 `image()`(阶段 2)、映像缓存已实现,分层和 OSR 没有。上下文见 [JIT 后端的设计](jit-design.md) 和 [沙盒的设计](sandbox-design.md)。
 
 ## 为什么我们的 JIT 简单

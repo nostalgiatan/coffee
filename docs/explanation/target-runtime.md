@@ -1,30 +1,32 @@
 # 运行时按目标分开
 
-`--static` 的程序带着一个很小的 C 库(`rt/src/min.cf`),它不依赖任何系统库,所以系统调用必须按目标写。这篇文章说明现在怎么分,以及加一个新系统或新架构要做什么。
+Linux 上，`--static` 程序使用内置的最小 C 运行库。公共代码负责分配和字符串等操作，各目标单独处理系统调用。
 
 ## 现在的布局
 
-- `rt/src/min.cf`:各系统共有的部分,堆、`memcpy`、`strlen`、`strdup`、`strcmp`、`calloc`。它只用 `peek`/`poke` 和一个函数 `cf_mmap(n)`。
-- `rt/src/os_<系统>_<架构>.cf`:这个系统自己的部分。现在有 `os_linux_x86_64.cf` 和 `os_linux_aarch64.cf`。文件里有一行 `# @split`:它前面(只有 `cf_mmap`)接在 `min.cf` 的状态变量之后,后面(`write`、`exit`、`open`、`read`、`close`、`remove`、`access`、`chmod`、`clock_gettime`、`fork`、`waitpid`、`execve`、`_exit`、`fflush`、`system`)接在 `min.cf` 的末尾。
-- `rt/gen.sh` 把这些文件做成 `ir/src/minrt.cf` 里的文本函数;`ir/src/target.cf` 的 `min_rt_text()` 按当前目标把它们拼起来。x86-64 Linux 拼出来的文本和分开之前逐字节相同。
+- [coffee/rt/src/min.cf](../../coffee/rt/src/min.cf) 提供堆管理、内存操作、字符串和数值转换等公共函数。
+- [os_linux_x86_64.cf](../../coffee/rt/src/os_linux_x86_64.cf) 服务于 x86-64。[os_linux_aarch64.cf](../../coffee/rt/src/os_linux_aarch64.cf) 使用 Linux 通用系统调用表，供 AArch64 和 RV64 共用。
+- [coffee/rt/gen.sh](../../coffee/rt/gen.sh) 按 `# @split` 拆分源码，生成 [coffee/ir/src/minrt.cf](../../coffee/ir/src/minrt.cf)。[`min_rt_text()`](../../coffee/ir/src/target.cf) 把目标的 `cf_mmap` 插到公共状态变量之后，把其余系统函数接到公共代码末尾。
 
 ## 一个系统要提供的函数
 
-名字和含义固定,和 C 库的同名函数一致:`cf_mmap(n)`(映射 `n` 字节、清零的内存,返回地址)、`write`、`exit`、`open`、`read`、`close`、`remove`、`access`、`chmod`、`clock_gettime`、`fork`、`waitpid`、`execve`、`_exit`、`fflush`、`system`。
+目标层用 `cf_mmap(n)` 映射清零的内存，用 `cf_environ()` 取得进程环境。它还提供 `write`、`exit`、`open`、`read`、`close`、`remove`、`access`、`getcwd`、`chmod`、`clock_gettime`、`fork`、`waitpid`、`execve`、`_exit`、`fflush` 和 `system`。
 
 aarch64 Linux 用的是通用的系统调用表,没有 `open`、`fork`、`unlink`:用 `openat`/`unlinkat`/`faccessat`/`fchmodat`(目录取 `AT_FDCWD`,即 -100)和 `clone`(旗标 `SIGCHLD`)代替,`exit` 是 `exit_group`(94)。
 
 ## `cf_syscall`
 
-程序里的内置 `syscall(n, a, b, c, d, e, f)` 编成对 `cf_syscall` 的调用,由链接器补上这个函数:把 C 调用约定的参数搬进系统调用指令用的寄存器。机器码按架构不同,放在 `ld/src/link.cf` 的 `syscall_stub()`,由驱动用 `--target=` 通过 `set_ld_arch` 选。x86-64 是 `syscall`,aarch64 是 `svc #0`(`x8` 放号码,`x0`..`x5` 放参数),riscv64 是 `ecall`(`a7` 放号码,`a0`..`a5` 放参数)。
+内置 `syscall(n, a, b, c, d, e, f)` 编成对 `cf_syscall` 的调用。[链接器](../../coffee/ld/src/link.cf)和 [IR 目标层](../../coffee/ir/src/target.cf)共用 [coffee/ld/src/stub.cf](../../coffee/ld/src/stub.cf) 的 `syscall_stub_for`，按架构把 C 调用参数搬进系统调用寄存器。x86-64 用 `syscall`，AArch64 用 `svc #0`，RV64 用 `ecall`。
 
-## 还没有的
+## Linux 目标与沙盒
 
 - riscv64:同 aarch64 用通用系统调用表和 `os_linux_aarch64.cf`;`cfld` 认机器号 243 和 `R_RISCV_*` 重定位,补 riscv64 的 `_start`,见 [riscv64 后端参考](../reference/riscv64-backend.md)。
 - aarch64:已经可以链接和运行(`cfld` 认机器号 183 和 `R_AARCH64_*` 重定位,补 aarch64 的 `_start`),见 [aarch64 后端参考](../reference/aarch64-backend.md)。
-- 沙箱镜像里的 `cf_syscall`(`ir/src/image.cf`)只有 x86-64 的版本。
+- [沙盒映像](../../coffee/ir/src/image.cf)在三种架构上都使用受限的 `cf_syscall`，仅支持退出、堆映射和经授权的读写。其他调用返回 `-ENOSYS`。
 
 ## Windows
+
+> **现状**　[Windows 目标](../reference/windows-backend.md)已支持 Win64 调用约定和 COFF 输出，链接依赖 MinGW-w64，驱动拒绝 `--static`。以下保留最初的移植计划。
 
 Windows 没有稳定的系统调用号,程序必须通过 `kernel32.dll` 的导出函数(`VirtualAlloc`、`WriteFile`、`ReadFile`、`CreateFileW`、`ExitProcess` 等)和系统打交道。所以一个 Windows 目标要的东西比加一个 Linux 架构多:
 

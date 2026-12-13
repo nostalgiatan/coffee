@@ -1,5 +1,7 @@
 # riscv64 后端参考
 
+本页源码路径相对 `coffee/`。现行跨目标检查见 [cross_cases](../../coffee/ir/tools/cross_cases.md) 和 [cross-gates.sh](../../coffee/driver/tools/cross-gates.sh)。前者从 `coffee/` 运行，后者从仓库根目录调用，另做沙盒和自编译检查。下文 Python 工具的结果、用例数量和性能数据保留为历史记录。
+
 `--target=riscv64-linux`(可写成 `riscv64`)为 RV64GC 的 Linux 生成代码(用到 I、M、F、D,不用压缩指令)。另有两个带扩展的目标:`riscv64-linux-rva22`(再用 Zba、Zbb:`sh1add`/`sh2add`/`sh3add` 做缩放地址,`add.uw`、`sext.b`、`sext.h`、`zext.h` 做扩展)和 `riscv64-linux-rva23`(再加向量扩展 V:向量循环)。扩展目标的程序要在支持它们的处理器上运行,qemu 用 `-cpu rva22u64` / `-cpu rva23u64`。输出是 `--emit-obj` 的可重定位 ELF64(机器号 243,`e_flags` = 4,双精度浮点 ABI);加 `--static` 由 `cfld` 链进 `rt/src/os_linux_aarch64.cf` 的运行时(riscv64 和 aarch64 用同一张通用系统调用号表,`exit_group` 是 94),得到可以直接运行的可执行文件。没有 riscv 机器时用 `qemu-riscv64` 运行。
 
 文件:`ir/src/asm_rv.cf`(指令编码 `rv_*`,写进与 x86、aarch64 共用的 `Asm` 缓冲区)、`target_rv.cf`(寄存器分工,函数名以 `tr_` 开头)、`gen_rv_regs.cf`(帧、操作数装载、边上的复制)、`gen_rv_call.cf`(调用约定)、`gen_rv_isel.cf`(每个操作的指令)、`gen_rv_fun.cf`(一个函数和目标文件)。结构与 [aarch64 后端](aarch64-backend.md)相同,`target.cf` 的 `gen_function` 和 `target_object` 按 `target_arch`(2)选择。
@@ -23,9 +25,9 @@
 | 被调用者保存 | s0 到 s11、fs0 到 fs11(用到才存) |
 | 生成器暂存 | t0 到 t2 放操作数和结果,t3、t4 放地址,t5 放间接调用的目标,t6 放汇编器造的大立即数 |
 
-值的放法与别的目标一样:每个值在帧里有 8 字节对齐的位置,忙的整数值分到一小组被调用者保存寄存器里(`tr_pool_reg`),浮点值以位的形式放在帧里,用到时装进浮点寄存器。帧以 s0 为基准,向上:`[s0]` 旧 s0,`[s0+8]` ra,返回聚合时 `[s0+16]` 是隐藏指针,然后是保存的寄存器、各个值的位置、`slot` 区和边复制的暂存区。
+[gr_alloc_regs](../../coffee/ir/src/gen_rv_regs.cf) 对活跃区间做线性扫描。整数池包括 s1 到 s11，符合调用约束的值还可使用 a2 到 a7。跨调用的浮点值使用 fs0 到 fs11，其他浮点值可用 ft2 到 ft11。放不进寄存器的值回到帧里。帧以 s0 为基准，`[s0]` 为旧 s0，`[s0+8]` 为 ra，返回聚合时 `[s0+16]` 是隐藏指针，然后是保存的寄存器、值的位置、`Slot` 区和边复制的暂存区。
 
-## 验证
+## 历史验证
 
 - 191 个 `compat` 的 `exits` 用例用 `--target=riscv64-linux --static` 编译,在 qemu-riscv64 下退出码都对(`ir/tools/a64cases.py --target=riscv64-linux`)。
 - `ir/tools/a64progs/` 的 11 个程序和两个生成的大程序(6000 个同时活着的值;1.6 MB 的函数)在 qemu-riscv64 下的退出码和输出与原生 x86-64 版本逐字相同(`a64diff.py --target=riscv64-linux`)。
@@ -33,7 +35,7 @@
 - 整个编译器编成 riscv64 对象(362 000 行反汇编)用 `llvm-objdump --mattr=+m,+f,+d` 没有一条无效指令;编成 riscv64 可执行文件后在 qemu 下运行,用它编出的 `--static` 编译器与原生编出的**逐字节相同**。
 - 单元测试 `ld/tests/test_stub.cf` 检查 riscv64 的 `cf_syscall`(`ecall`、`ret` 的编码)。
 
-## 性能
+## 历史性能测量
 
 没有 riscv 真机,所以拿 clang 当参照:`ir/tools/rvbench/run.sh <coffee2>`(用 `TARGET=` 选目标)把 8 个小核(各有 Coffee 和 C 两份)编成 riscv64,在 `qemu-riscv64 -one-insn-per-tb -d exec` 下数**执行的指令条数**,和 `clang -O2`(带同样的扩展)的同一核比较,退出码必须一致。指令数不是时间,但同一条流水线上的差别大致和它成正比,而且不受模拟器速度影响。数字是 Coffee 比 clang -O2 的倍数(越小越好):
 
@@ -63,7 +65,7 @@ IR 一层的三个优化(`opt_strength.cf`、`opt_thread.cf`),位集由 `set_str
 
 `ir/tools/a64progs/loops.cf` 覆盖这些循环(常量、负、变步长,嵌套,标志循环,窄整数),和原生版本比输出。
 
-剩下的差距:`hash` 的活跃值超过 11 个寄存器,有溢出;`collatz` 里 `n // 2` 要 4 条指令(整数是有符号的,不能像 C 那样假定不溢出);riscv 没有缩放寻址(`Zba` 的 `sh3add` 可省,基线 RV64GC 没有)。
+早期测量中，`hash` 的活跃值超过 11 个寄存器，曾出现溢出，后来扩大了可用寄存器池。`collatz` 里 `n // 2` 当时要 4 条指令。基线 RV64GC 缺少 `Zba` 的 `sh3add` 等缩放寻址指令。
 
 ## 向量循环(rva23)
 
@@ -84,6 +86,6 @@ IR 一层的三个优化(`opt_strength.cf`、`opt_thread.cf`),位集由 `set_str
 
 `cfjit prog.cir --target=riscv64`(riscv64 版的 `cfjit`,qemu-riscv64 下运行)把映像放在任意地址:符号地址用 `auipc`+`addi`(`rv_pcrel`,重定位种类 23、24,距离由 `make_image` 填),调用是 `auipc`+`jalr` 一对(种类 19);外部函数的桩是 `auipc t6; ld t6, 槽; jalr x0, 0(t6); ebreak`(16 字节),槽由加载器填;代码变成可执行后用 `riscv_flush_icache`(系统调用 259)刷指令缓存。`--with=` 模块照常工作。测试:`jit/tests/test_jit_rv.cf`;191 个 `exits` 用例用 `a64cases.py --sandbox=<cfjit> --plain` 跑:188 个退出码正确,其余 3 个是与 libc 同名函数的用例(前端就不收)。
 
-## 还没有
+## 目标差异
 
-基线 RV64GC 的向量循环(没有向量扩展,`set_vector_loops(False)`;rva23 有)、浮点之外的循环变量强度削弱到 x86-64 和 aarch64(要先在那两个目标上量)、调试信息(`-g`)的 riscv 变体、`--pic`、压缩指令和浮点以外的扩展。
+基线目标不生成压缩指令和 RVV 向量循环。rva22 启用 Zba、Zbb，rva23 额外启用向量循环。三个 riscv64 目标都启用乘积和地址强度削弱以及跳转线程化，x86-64 与 aarch64 默认只启用其中的乘积优化和跳转线程化。选择逻辑见 [target.cf](../../coffee/ir/src/target.cf)。

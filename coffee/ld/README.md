@@ -1,14 +1,30 @@
-# ld — a static linker for the self-hosted compiler
+# coffee/ld
 
-Links the x86-64 ELF objects (`.o`, written by `ir/src/elf.cf`) and `ar` archives into a static
-executable without `cc`. No LLVM, no Rust, no libc: it is a Coffee program built by `coffee2`.
+The [driver](../driver/README.md) uses this linker in-process for static Linux
+executables on x86-64, AArch64 and RV64. It supplies the bundled runtime and
+sets the target architecture. The linker reads [ELF objects](../ir/src/elf.cf)
+and indexed `ar` archives. It can also produce dynamically linked x86-64 Linux
+executables when `coffee2` needs a dynamic link and `--no-cc` is set or `cc` is missing.
 
-    coffee2 src/main.cf -I src -I ../ir/src -I ../driver/src -o cfld
-    coffee2 prog.cf --emit-obj -o prog.o
-    cfld prog.o -o prog              # a `main` without `_start` gets one that calls it and exits
-    cfld [-o out] [-L dir]... file.o file.a -lname ...
+## Standalone cfld
 
-The driver links with `cc` by default; `coffee2 --static` uses this linker in-process instead, with the C library of `rt/src/min.cf`. `cfld` itself supplies `_start` and `cf_syscall` (the `syscall` intrinsic's stub) when an input needs them.
+Build the x86-64 command from the repository root after [bootstrap](../driver/README.md#bootstrap-on-linux).
+For the example, use a `prog.cf` whose `main` simply returns an integer.
+
+```bash
+W="$PWD/target/coffee-seed"
+export TMPDIR="$W" TMP="$W" TEMP="$W" PATH="$W:$PATH"
+coffee2 coffee/ld/src/main.cf -I coffee/ld/src -I coffee/ir/src \
+    -I coffee/driver/src -I coffee/lexer/src -j 1 -o "$W/cfld"
+coffee2 prog.cf --emit-obj -o "$W/prog.o"
+"$W/cfld" "$W/prog.o" -o "$W/prog"
+```
+
+`cfld` adds `_start` and the `cf_syscall` stub when needed. Supply any other
+runtime definitions as inputs. Use `coffee2 --static` to include the bundled
+runtime automatically. For `cfld`, `-L dir` adds a search directory and `-lname`
+looks for `libname.a` by default. Place `--dynamic` before `-lname` to search for
+a shared library instead. `-g` retains a symbol table for static executables.
 
 ## Layout
 
@@ -16,6 +32,8 @@ The driver links with `cc` by default; `coffee2 --static` uses this linker in-pr
 |---|---|
 | `src/link.cf` | `Linker`: reading objects/archives, symbol resolution, layout, `build_image`, `apply_relocs` |
 | `src/exe.cf` | `link_exe`: the ELF64 executable around the image (headers, segments, entry) |
+| `src/dynlink.cf` | Dynamic loader tables, import stubs and eager binding on x86-64 Linux |
+| `src/dwarf.cf`, `src/dwcore.cf`, `src/addwarf.cf` | DWARF generation and post-link debug information |
 | `src/main.cf`, `src/args.cf` | the `cfld` command |
 | `src/col.cf` | growable integer columns, little-endian reads/writes |
 | `kit/kit.cf` | for the tests: writer of arbitrary objects (`Mk`) and archives (`Ar`), run a program |
@@ -23,7 +41,7 @@ The driver links with `cc` by default; `coffee2 --static` uses this linker in-pr
 ## The two halves
 
 `Linker.layout` + `build_image` produce a flat memory image (`Txt`) whose addresses are `rva`s from
-the load address; `Linker.apply_relocs(mem, base)` patches it for any `base`. The latter touches no
+the load address. `linker.apply_relocs(&mut mem, base)` patches it for any `base`. The latter touches no
 file, so a JIT can use it: add objects, `layout`, `build_image`, `apply_relocs` with the address the
 image was mapped at (`tests/test_image.cf` does this for two bases). `link_exe` is the file writer
 on top: it applies the relocations for `0x400000` and cuts the image into `PT_LOAD` pieces
@@ -33,8 +51,9 @@ and in memory, so the file has no page padding).
 ## What works
 
 - Sections are joined into four groups by flags: text, rodata (read-only, with the GOT), data, bss.
-- Relocations: `R_X86_64_64`, `PC32`, `PLT32`, `GOTPCREL`, `GOTPCRELX`, `REX_GOTPCRELX` (a GOT slot,
-  no relaxation), `32`, `32S`, `PC64`; range-checked.
+- x86-64 relocations include `R_X86_64_64`, `PC32`, `PLT32`, `GOTPCREL`, `GOTPCRELX`,
+  `REX_GOTPCRELX`, `32`, `32S` and `PC64`. [link.cf](src/link.cf) also handles
+  AArch64 and RISC-V relocations emitted by the compiler.
 - Symbols: global, weak (strong wins in either order), local, section, absolute, common (merged,
   the larger wins); duplicate and undefined names are errors.
 - Archives with a symbol index: members are pulled in until nothing is needed, in command-line order
@@ -51,13 +70,18 @@ from the driver for the same effect. (`tests/test_gc.cf`)
 
 - TLS sections and relocations, IFUNC (`R_X86_64_IRELATIVE`), `.init_array`/`.fini_array` and the
   `__init_array_start`-style linker-defined symbols, `_GLOBAL_OFFSET_TABLE_`, `__ehdr_start`.
-- `crt1.o`/`crti.o`/`crtn.o` and `libgcc.a`; linker scripts; shared libraries (`-l` finds only `.a`).
+- `crt1.o`/`crti.o`/`crtn.o` and `libgcc.a`, general linker scripts.
 - `COMDAT`/`.group`, `SHF_MERGE` string merging, `.eh_frame_hdr`.
-- Relaxation of GOTPCREL, a symbol table in the output.
+- Relaxation of GOTPCREL.
 
 ## Tests
 
-    cd ld && tea test --compiler <dir>/coffee2 -j 8
+With the environment above, run from the repository root.
 
-Each test builds objects (with `kit` or with the compiler's own `Asm`/`write_elf`), links them with
-`Linker`, writes the executable, runs it and compares the exit code.
+```bash
+(cd coffee/ld && tea test --compiler "$W/coffee2" -j 1)
+```
+
+The test include paths still come from [tea.toml](tea.toml). Tests cover object
+and archive handling, relocation at different bases, section collection and
+the exit status of linked programs.

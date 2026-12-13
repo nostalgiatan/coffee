@@ -5,13 +5,18 @@
 # program shows up as WRONG instead of as a fast result.
 C=$(realpath "${1:?path of coffee2}"); N=${2:-5}
 B=$(dirname "$(realpath "$0")"); L=$B/../../lexer/src
-D=$(mktemp -d /tmp/coffee_bench.XXXXXX); trap 'rm -rf "$D"' EXIT
+root=${TMPDIR:-"$B/../../../target"}
+mkdir -p "$root" || exit 1
+D=$(mktemp -d "$root/coffee_bench.XXXXXX") || exit 1
+trap 'rm -rf "$D"' EXIT
+[[ "$N" =~ ^[1-9][0-9]*$ ]] || exit 2
+bad=0
 printf "%-9s %9s %10s %9s  %s\n" program "run (s)" "code (B)" "build (s)" check
 for p in fib acc sieve collatz mandel sort hash objects strings matmul bits; do
   s=$(date +%s.%N)
-  "$C" "$B/$p.cf" -I "$L" --static -o "$D/$p" >/dev/null 2>&1 || { printf "%-9s  compile failed\n" $p; continue; }
+  "$C" "$B/$p.cf" -I "$L" --static -o "$D/$p" >/dev/null 2>&1 || { printf "%-9s  compile failed\n" $p; bad=1; continue; }
   e=$(date +%s.%N); bt=$(echo "$e - $s" | bc)
-  "$C" "$B/$p.cf" -I "$L" --emit-obj -o "$D/$p.o" >/dev/null 2>&1
+  "$C" "$B/$p.cf" -I "$L" --emit-obj -o "$D/$p.o" >/dev/null 2>&1 || exit 1
   sz=$(stat -c %s "$D/$p.o")
   best=999
   for i in $(seq "$N"); do
@@ -21,6 +26,7 @@ for p in fib acc sieve collatz mandel sort hash objects strings matmul bits; do
   done
   got=$(tr '\n' ' ' < "$D/out" | sed 's/ *$//')
   want=$(grep "^$p " "$B/expected.txt" | cut -d' ' -f2-)
-  ok=ok; [ "$got" == "$want" ] || ok="WRONG (got: $got)"
+  ok=ok; [ "$got" == "$want" ] || { ok="WRONG (got: $got)"; bad=1; }
   printf "%-9s %9.2f %10d %9.2f  %s\n" $p "$best" "$sz" "$bt" "$ok"
 done
+exit "$bad"

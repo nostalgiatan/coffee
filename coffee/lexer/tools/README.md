@@ -1,17 +1,17 @@
 # Differential lexer checks
 
-Build from the repository root on Linux with a freshly bootstrapped `coffee2` on PATH.
-The standard library reads arguments from `/proc/self/cmdline`.
+Start at the repository root on Linux after [bootstrap](../../driver/README.md#bootstrap-on-linux).
+The standard library reads arguments from `/proc/self/cmdline`. The final command
+uses the seed and case count from [CI](../../../.github/workflows/ci.yml).
 
 ```bash
-export TMPDIR="$PWD/target/parallel/lexercheck"
-mkdir -p "$TMPDIR"
-cd "$TMPDIR"
-coffee2 ../../../coffee/lexer/tools/fuzz.cf \
-  -I ../../../coffee/lexer/src -I ../../../library/std/src -j 1 --static -o fuzz
-./fuzz
-./fuzz 42 10000
-./fuzz 42 --case 1
+W="$PWD/target/coffee-seed"
+export TMPDIR="$W" TMP="$W" TEMP="$W"
+"$W/coffee2" coffee/lexer/tools/fuzz.cf -I coffee/lexer/src -I library/std/src \
+    -j 1 --static -o "$W/fuzz"
+"$W/fuzz"
+"$W/fuzz" 42 --case 1
+"$W/fuzz" 20261212 10000
 ```
 
 `fuzz.cf` runs two fixed checks for `?` before the random cases. The default seed is 1
@@ -21,7 +21,7 @@ Adjacent fragments can merge into identifiers, literals, operators or comments.
 The generator and case numbering are specific to this Coffee tool.
 
 On the first random mismatch the tool prints the escaped input, expected and actual
-shapes, violation count and replay arguments. Run `./fuzz <seed> --case <index>`
+shapes, violation count and replay arguments. Run `"$W/fuzz" <seed> --case <index>`
 with the same generator to print and check that input alone after the fixed checks.
 Exit codes are 0 for agreement, 1 for a failed check and 2 for invalid arguments.
 
@@ -36,7 +36,7 @@ Most operators still share `o` and keywords share `k`. Agreement does not establ
 exact kinds, spans or positions for every token. Generated inputs include UTF-8
 and malformed Coffee, but do not cover arbitrary binary data.
 
-## Local validation with boot3
+## Historical validation
 
 - Seeds 1, 42 and -77 passed 300, 10,000 and 30,000 random cases respectively.
 - A temporary driver copy mapped `Tk.Question` to `o` in the random comparison.

@@ -2,14 +2,23 @@
 
 这篇教程带你从一个空目录开始,写一个会打印斐波那契数的程序,把它编译成可执行文件并运行,最后换一种方式生成机器码再运行一次。大约需要十分钟。
 
-开始之前,你需要一个能用的 `coffee2`。如果还没有,先按 [构建编译器](../how-to/build-the-compiler.md) 做出来,然后回到这里。下面的手动链接步骤会用到系统的 `cc`。
+在 Linux 上先按[构建编译器](../how-to/build-the-compiler.md) 准备 `coffee2`。查看指令和手动链接是可选步骤，需要 `objdump` 和系统的 `cc`。
 
 ## 1. 写程序
 
-新建一个目录,在里面创建 `hello.cf`:
+从仓库根目录进入项目磁盘上的示例目录。
+
+```bash
+W="$PWD/target/coffee-seed"
+export PATH="$W:$PATH" TMPDIR="$W" TMP="$W" TEMP="$W"
+mkdir -p "$W/first-program"
+cd "$W/first-program"
+```
+
+在这里创建 `hello.cf`。
 
 ```coffee
-from libc import printf of c
+from libc import write of c
 
 def fib(n: int) -> int:
     if n < 2:
@@ -18,11 +27,13 @@ def fib(n: int) -> int:
 
 def main() -> int:
     for i in 0..10:
-        printf("fib(%d) = %d\n", i, fib(i))
+        let value = fib(i)
+        let line = f"fib({i}) = {value}\n"
+        write(1, line, len(line))
     return 0
 ```
 
-第一行从 C 的标准库里取 `printf`。`def` 定义函数，`-> int` 指定返回类型。`0..10` 包含 0，不含 10。Coffee 用缩进表示块,`main` 的返回值就是进程的退出码。
+第一行从 libc 导入 `write`，内置运行时也提供这个函数。`def` 定义函数，`-> int` 指定返回类型。Coffee 用缩进表示块。`0..10` 包含 0，不含 10。每轮循环用格式化字符串生成一行，再用 `write` 把 `len(line)` 个字节写入标准输出（文件描述符 1）。`main` 的返回值就是进程的退出码。
 
 ## 2. 编译
 
@@ -49,16 +60,9 @@ coffee2 hello.cf --emit-obj -o hello.o
 objdump -d hello.o | head -30
 ```
 
-看到的是每个函数的指令。接下来直接跳到第 5 节。
+这里显示反汇编的开头。去掉 `| head -30` 可以查看全部指令。
 
-下面保留的是第一代的 LLVM 输出命令。自举编译器不支持它。
-
-```bash
-coffee2 hello.cf --emit-llvm -o hello.ll
-head hello.ll
-```
-
-第一代输出的文件开头是一些 `declare` 行，后面是每个函数的定义。
+> 历史说明：第一代 Rust/LLVM 编译器用 `--emit-llvm` 输出以 `declare` 和函数定义为主的 `.ll` 文件。现行 `coffee2` 已移除该选项，可用 `coffee2 hello.cf --emit-ir --emit-obj -o hello.o` 查看 Coffee 自己的 IR。
 
 ## 5. 自己链接
 

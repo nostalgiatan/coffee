@@ -1,13 +1,12 @@
 # 如何生成目标文件和检查机器码
 
-目标:用自举编译器自己的 x86-64 后端生成目标文件,或者直接得到可执行文件。
-
-前提:x86-64 Linux。后端目前只支持这一个目标。
+先按[构建指南](build-the-compiler.md) 将 `target/coffee-seed` 加入 `PATH`。下面以 Linux 本机的 `prog.cf` 为例，默认目标由运行中的编译器决定。
 
 ## 直接生成可执行文件
 
 ```bash
 coffee2 prog.cf -o prog
+./prog
 ```
 
 ## 只生成目标文件
@@ -18,26 +17,36 @@ coffee2 prog.cf --emit-obj -o prog.o
 
 不给 `-o` 时,输出文件叫 `prog.cf.o`。
 
-然后自己链接:
+Linux 本机也可用系统工具链自行链接普通目标文件。
 
 ```bash
-clang prog.o -o prog -lm
+cc prog.o -o prog -lm
 ```
 
-链接依然用 `clang`。后端自己写 ELF 目标文件,但没有写链接器。
+直接构建时，满足内置运行时条件的程序会自动尝试内置链接器 `cfld`。显式 `--static` 可避免回退到系统工具链。调用其他 C 库时见[链接 C 库](link-a-c-library.md)。
+
+## 交叉生成
+
+以下三个命令分别生成 aarch64 Linux 对象、riscv64 Linux 静态程序和 Windows COFF 对象。运行跨架构程序需要对应机器或模拟器，链接 Windows 程序需要 MinGW-w64。
+
+```bash
+coffee2 prog.cf --target=aarch64-linux --emit-obj -o prog.a64.o
+coffee2 prog.cf --target=riscv64-linux --static -o prog.rv64
+coffee2 prog.cf --target=x86_64-windows --emit-obj -o prog.obj
+```
 
 ## 检查生成的指令
 
 ```bash
-objdump -d prog.o
+objdump -dr prog.o
 ```
 
 ## 调试
 
-- 编译时出现 `machine code: N functions could not be translated`,说明有 N 个函数用到了后端没处理的 IR 操作。
+- 出现 `machine code: N functions could not be translated` 时，先看前面的 `no machine code for function` 定位函数，再用 `--emit-ir --verify --emit-obj` 检查进入后端的 IR。
 - 想知道某个问题是不是后端造成的,把同一个程序用 `-O0` 编译,对比有没有优化器时的结果。
 
 ## 相关
 
-- 后端的约定和限制:[x86-64 后端参考](../reference/x86-backend.md)
+- 后端约定与限制见 [x86-64](../reference/x86-backend.md)、[aarch64](../reference/aarch64-backend.md)、[riscv64](../reference/riscv64-backend.md) 和 [Windows](../reference/windows-backend.md)。
 - 设计取舍:[后端的取舍](../explanation/backend-choices.md)

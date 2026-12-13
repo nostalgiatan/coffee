@@ -65,7 +65,7 @@ fn main() => int:
 
 ## 实现状态（2026-11-04）
 
-已落地，并由 [aggregate_storage_tests.rs](../../../tests/aggregate_storage_tests.rs) 覆盖（返回值稳定性 + 用 `LD_PRELOAD` 计数的 malloc/free 配平）：
+已落地，并由 `rust-stage0-final:tests/aggregate_storage_tests.rs` 覆盖（返回值稳定性 + 用 `LD_PRELOAD` 计数的 malloc/free 配平）：
 
 - class 实例和带 payload 的枚举值一律 `malloc`（`emit_heap_alloc`），不再有 `alloca` 指针逃出函数。
 - `Class__drop` 对**所有** class 生成（不再只限有 `fn new` 的），先递归 drop 字段，最后 `free(self)`；`Enum__drop` 对带 payload 的枚举生成，只 `free` 本体。`__drop` 在方法体编译之前声明，类自己的方法也能 drop 自己类型的参数和局部。

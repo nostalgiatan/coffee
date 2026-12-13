@@ -1,7 +1,6 @@
 # 跨平台框架:分层、接口和实施顺序
 
-> 总体架构和路线以 `architecture.md` 为准;这份文档保留目标表字段和各系统要点的细节。
-
+> **现状**　目标支持范围见[现状清单](status.md)，路线见[总体架构](architecture.md)。下文保留原实施顺序和当时的验证路径。当前构建工作目录见[构建编译器](../how-to/build-the-compiler.md)。
 
 这份文档把已经做的(`ir-lowering-design.md`、`target-runtime.md`、`backend-sharing.md`、`sandbox-design.md`、`sandbox-pointers.md`)收成一个框架,并定出剩下的步骤。原则只有一条:**一个目标 = 一份数据 + 一小组函数;其余代码不知道目标是谁。**
 

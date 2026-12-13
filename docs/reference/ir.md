@@ -14,7 +14,8 @@
 | `a` `b` `c` | 操作数,具体含义由操作码决定 |
 | `aux` | 附加整数:常量值、字段偏移、比较谓词、被调用函数号、边号 |
 | `nx` `pv` | 同一个块里的下一条、上一条 |
-| `uses` | 使用次数,每个优化遍都保持正确 |
+| `uses` | 使用次数 |
+| `ln` | 指令对应的展开后源码行号，未知时为 0 |
 | `fwd` | 被替换成另一条指令时指向它 |
 | `blk` | 所在的块 |
 
@@ -28,8 +29,8 @@
 
 | 组 | 操作 |
 |---|---|
-| 值 | `Param` `Const` `StrLit` `Undef` |
-| 整数运算 | `Add` `Sub` `Mul` `SDiv` `UDiv` `SRem` `URem` `And` `Or` `Xor` `Shl` `AShr` `LShr` `Neg` `Not` |
+| 值 | `Param` `Const` `StrLit` `FnAddr` `Undef` |
+| 整数运算 | `Add` `Sub` `Mul` `SMulHi` `UMulHi` `SDiv` `UDiv` `SRem` `URem` `And` `Or` `Xor` `Shl` `AShr` `LShr` `Neg` `Not` |
 | 浮点运算 | `FAdd` `FSub` `FMul` `FDiv` `FRem` `FNeg` |
 | 比较 | `Cmp`(整数,谓词 `Eq` `Ne` `SLt` `SLe` `SGt` `SGe` `ULt` `ULe` `UGt` `UGe`) `FCmp`(谓词 `OEq` `ONe` `OLt` `OLe` `OGt` `OGe`) |
 | 转换 | `Trunc` `SExt` `ZExt` `FpToSi` `FpToUi` `SiToFp` `UiToFp` `FpExt` `FpTrunc` `Bitcast` `PtrToInt` `IntToPtr` |
@@ -38,7 +39,7 @@
 | 调用 | `Call`(Coffee 函数) `CCall`(C 函数) `CallI`(间接) |
 | 所有权 | `Alloc` `Free` `Drop` `Clone` `OwnMove` |
 | 终结 | `Br` `CondBr` `Switch` `Ret` `Unreachable` |
-| 向量循环 | `VLoop`:一次做一个向量的循环,由 `vectorize` 产生,参数见 `gen_vloop`;值是它停下的位置,从那里起标量循环接着做 |
+| 向量循环 | `VLoop` 由 `vectorize` 产生，返回向量循环停下的位置，后续标量循环从这里继续。x86-64 实现见 [g_gen_vloop](../../coffee/ir/src/gen_x86_vec.cf)。 |
 
 操作的性质(纯、可交换、读、写、终结、消耗、陷阱、分配)存在 `OpTab` 里。打印、验证、折叠都查这张表。
 
@@ -58,7 +59,8 @@
 | `fold_branches` | 条件恒定的 `CondBr` 变成 `Br` |
 | `drop_unreachable` | 删除到不了的块 |
 | `merge_blocks` | 只有一个前驱的块并入前驱 |
-| `own_opt` | 只被紧随其后的 `Free` 使用的 `Alloc` 一起删除;`y = clone x` 后立刻 `drop x` 时 `y` 就是 `x` |
+| `own_opt` | 若 `Alloc` 的唯一用途是同一块内后续的 `Free`，一起删除这两条指令。 |
+| `move_last_clones` | 模块优化确认原值最后一次使用、同块释放、克隆与释放逻辑匹配且无可观察的钩子副作用时，用原值替换克隆并删除对应释放。 |
 | `stack_alloc` | 在同一块内分配又释放,中间只有 `Load` `Store` `Field` `Index` 的 `Alloc` 改成 `Slot` |
 | `escape_alloc` | 模块级逃逸分析:指针不逃出函数的 `Alloc`(可跨块释放、可传给不保留它的函数、可由只释放自己的 drop glue 释放)改成 `Slot`,`Free` 去掉 |
 | `dead_code` | 无人使用的指令和块参数 |
@@ -69,7 +71,7 @@
 
 ## 验证器
 
-`verify.cf` 检查:每个块以终结指令结束,边的参数个数和类型,操作的类型,支配关系。优化遍之后会再运行一次。
+[verify.cf](../../coffee/ir/src/verify.cf) 检查块的终结指令、边的参数个数和类型、操作类型及支配关系。`coffee2` 默认关闭该检查。加 `--verify` 后，在生成原生机器码前逐函数验证。`tea test` 编译测试程序时会传入此选项。要验证某一遍的结果，可在测试中直接调用 `verify(&f)`。
 
 ## 相关
 

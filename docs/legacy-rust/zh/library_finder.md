@@ -548,6 +548,6 @@ project/
 ## 另请参阅
 
 - [编译器模块](compiler.md) - 编译编排
-- [链接器模块](compiler/linker.md) - 链接实现
+- `rust-stage0-final:src/compiler/linker.rs` - 链接实现
 - [C 集成模块](c_integration.md) - C 库导入
-- [主模块](main.rs) - 编译器入口点
+- `rust-stage0-final:src/main.rs` - 编译器入口点
