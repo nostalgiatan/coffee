@@ -1,0 +1,72 @@
+use StringBuilder, str_slice, starts_with, ends_with, find, find_from, contains, trim, split, join in strings
+use StrBuf in mem
+use replace, bytes_equal in strings
+
+def main() -> int:
+    let s = "  咖啡\t\r\n"
+    if trim(s) != "咖啡" or trim("") != "" or trim("\t \n") != "":
+        return 1
+    if str_slice(s, 2, 5) != "咖" or str_slice(s, -1, 2) != "" or str_slice(s, 2, 1) != "":
+        return 2
+    if str_slice(s, 1, 100) != "" or str_slice(s, len(s), len(s)) != "":
+        return 3
+    if not starts_with(s, "  咖") or not ends_with(s, "\r\n") or ends_with("a", "aa"):
+        return 4
+    if find(s, "啡") != 5 or find("", "") != 0 or contains("ab", "abc"):
+        return 5
+    if find_from("aaa", "aa", 1) != 1 or find_from("x", "", 2) != -1 or find_from("x", "x", -1) != -1:
+        return 6
+    let parts = split("::a::::b::", "::")
+    if parts.length() != 5 or join(&parts, "/") != "/a//b/":
+        return 7
+    let one = split(&s, "")
+    let empty = split("", ",")
+    if one.length() != 1 or one.get(0) != s or empty.length() != 1:
+        return 8
+
+    let b = StringBuilder::new()
+    if b.append_byte(-1) or b.append_byte(256) or b.length() != 0:
+        return 9
+    for n in 0..256:
+        if not b.append_byte(n):
+            return 10
+    let all = b.build()
+    let duplicate = clone b
+    b.clear()
+    b.append("abc")
+    b.append_int(-123)
+    if b.build() != "abc-123" or len(all) != 256 or duplicate.length() != 256:
+        return 11
+    let rebuilt = duplicate.build()
+    for n in 0..256:
+        if int(all[n]) != n or int(rebuilt[n]) != n:
+            return 12
+    let nul = str_slice(&all, 0, 1)
+    if find(&all, &nul) != 0 or find_from(&all, &nul, 1) != -1:
+        return 13
+
+    let words = StrBuf::new()
+    if words.pop() != "" or join(&words, ",") != "":
+        return 14
+    for i in 0..130:
+        words.push(f"item-{i}")
+    let saved = words.get(0)
+    let snapshot = clone words
+    let moved = take words
+    if moved.pop() != "item-129" or moved.get(129) != "" or moved.get(-1) != "":
+        return 15
+    moved.clear()
+    moved.push("again")
+    if saved != "item-0" or moved.get(0) != "again" or snapshot.length() != 130:
+        return 16
+    del moved
+    for i in 0..130:
+        if snapshot.get(i) != f"item-{i}":
+            return 17
+    if replace("aaaaa", "aa", "x") != "xxa" or replace("ab", "", "-") != "ab":
+        return 18
+    if bytes_equal("x\0a", "x\0b") or bytes_equal("x", "x\0"):
+        return 19
+    if not bytes_equal(&all, &rebuilt) or not bytes_equal("x\0b", "x\0b"):
+        return 20
+    return 0

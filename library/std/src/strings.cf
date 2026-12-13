@@ -1,0 +1,114 @@
+use StrBuf in mem
+
+class StringBuilder:
+    bytes: buf<u8>
+    size: int
+
+    def new() -> StringBuilder:
+        StringBuilder { bytes: new_buf(u8, 64), size: 0 }
+
+    def length(self) -> int:
+        return self.size
+
+    def clear(self) -> void:
+        self.size = 0
+
+    def append_byte(self, b: int) -> bool:
+        if b < 0 or b > 255:
+            return False
+        if self.size == len(self.bytes):
+            self.bytes = buf_resize(self.bytes, self.size * 2)
+        self.bytes[self.size] = u8(b)
+        self.size += 1
+        return True
+
+    def append(self, s: &str) -> void:
+        for i in 0..len(s):
+            self.append_byte(int(s[i]))
+
+    def append_int(self, n: int) -> void:
+        let digits = f"{n}"
+        self.append(&digits)
+
+    def build(self) -> str:
+        let result = str_alloc(self.size)
+        for i in 0..self.size:
+            str_put(result, i, int(self.bytes[i]))
+        return result
+
+# All offsets count bytes. Each result owns its storage, including empty slices.
+def str_slice(s: &str, lo: int, hi: int) -> str:
+    if lo < 0 or hi < lo or hi > len(s):
+        return ""
+    let result = str_alloc(hi - lo)
+    for i in lo..hi:
+        str_put(result, i - lo, int(s[i]))
+    return result
+
+def str_matches_at(s: &str, part: &str, at: int) -> bool:
+    if at < 0 or at > len(s) - len(part):
+        return False
+    for i in 0..len(part):
+        if s[at + i] != part[i]:
+            return False
+    return True
+
+def bytes_equal(a: &str, b: &str) -> bool:
+    return len(a) == len(b) and str_matches_at(a, b, 0)
+
+def starts_with(s: &str, prefix: &str) -> bool:
+    return str_matches_at(s, prefix, 0)
+
+def ends_with(s: &str, suffix: &str) -> bool:
+    return str_matches_at(s, suffix, len(s) - len(suffix))
+
+def find_from(s: &str, part: &str, start: int) -> int:
+    if start < 0:
+        return -1
+    for i in start..len(s) - len(part) + 1:
+        if str_matches_at(s, part, i):
+            return i
+    return -1
+
+def find(s: &str, part: &str) -> int:
+    return find_from(s, part, 0)
+
+def contains(s: &str, part: &str) -> bool:
+    return find(s, part) >= 0
+
+def ascii_space(b: int) -> bool:
+    return b == 32 or (b >= 9 and b <= 13)
+
+def trim(s: &str) -> str:
+    let lo = 0
+    let hi = len(s)
+    while lo < hi and ascii_space(int(s[lo])):
+        lo += 1
+    while lo < hi and ascii_space(int(s[hi - 1])):
+        hi -= 1
+    return str_slice(s, lo, hi)
+
+# Keep empty fields. An empty separator means no split.
+def split(s: &str, sep: &str) -> StrBuf:
+    let fields = StrBuf::new()
+    let start = 0
+    if len(sep) > 0:
+        let pos = find_from(s, sep, start)
+        while pos >= 0:
+            fields.push(str_slice(s, start, pos))
+            start = pos + len(sep)
+            pos = find_from(s, sep, start)
+    fields.push(str_slice(s, start, len(s)))
+    return fields
+
+def join(fields: &StrBuf, sep: &str) -> str:
+    let out = StringBuilder::new()
+    for i in 0..fields.length():
+        if i > 0:
+            out.append(sep)
+        out.append(&fields.items[i])
+    return out.build()
+
+def replace(s: &str, old: &str, replacement: &str) -> str:
+    let parts = split(s, old)
+    return join(&parts, replacement)
