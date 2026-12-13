@@ -6,7 +6,7 @@ It takes the token table of `coffee/lexer` and builds a syntax tree.
 ## API
 
 ```coffee
-use * in parser
+from parser import *
 
 let a = parse("def add(a: int, b: int) -> int:\n    return a + b\n")
 a.root                       # node id of the Program
@@ -24,6 +24,8 @@ trees: a `TypeRef` node covers the tokens of the type.
 
 ## What it does
 
+- Explicit mutable borrows use `&mut value` in expressions and `&mut T` in types.
+  Parameter and receiver declarations keep `mut x: T` and `mut self`.
 - Recursive descent with precedence climbing; `not a == b and c` groups as `(not (a == b)) and c`.
 - `->` introduces the result of a `def` or a `match` arm. `@catch(handler)` goes on its own line before a function.
 - The parser recognizes `raises Error` after an explicit result type, `try:` paired with
@@ -46,7 +48,7 @@ The parser handles expressions inside f-strings. Semantic checks run in the next
 | `src/tree_shape.cf` | compact text form of a tree (`shape`, `miss_parse`, `miss_error`) |
 | `src/tree_dump.cf` | printers for debugging |
 | `tests/test_*.cf` | one program per area; each exits with its number of failed checks |
-| `tools/corpus.py` | parses the std library, the examples, and the lexer and parser sources |
+| [Corpus checker](../driver/tools/corpus.md) | `--stage parser` parses each entry and its imports |
 
 The shape form prints one letter per node (see `node_char`) and its operands in
 parentheses: `1 + 2 * 3` is `P(;([+](i[*](ii))))`.
@@ -59,9 +61,8 @@ explicit call types, scoped bindings and the plain assignment flag.
 
 ```bash
 cd coffee/parser
-coffee test --test-mode -I ../lexer/src
-COFFEE=$(command -v coffee) python3 tools/corpus.py
+tea test -j 1
 ```
 
-The lexer is a package dependency (`coffee.toml`); `-I ../lexer/src` is for `coffee test`,
-which compiles each test as a single file.
+The lexer is a package dependency in `coffee.toml`. See the [corpus examples](../driver/tools/corpus.md)
+for a parse-only pass over the lexer and parser sources.

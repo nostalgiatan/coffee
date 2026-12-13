@@ -23,9 +23,10 @@ answered on the graph, `return`, `break`, `continue` and loops need no special c
 - `src/own_diag.cf` — findings (E300 E301 E302 E303 E400 E401).
 - `src/own.cf` — `Flow`: the builder, liveness, move state, loans, the driver `check_own`.
 - `src/own_probe.cf` — helpers for tests.
-- `tests/` — Coffee tests; `tools/corpus.py` runs the checker on every `.cf` of the repository
-  (must give no findings), `tools/differential.py` compares it with the Rust compiler on the
+- `tests/` — Coffee tests. The [corpus checker](../driver/tools/corpus.md) runs through
+  ownership checking by default (`--stage own`).
+  `tools/differential.py` compares it with the Rust compiler on the
   programs of the Rust test suite (no false positives allowed), `tools/probe.py` prints
   findings for chosen programs.
 
-Run the tests: `coffee test --test-mode -I ../types/src -I ../sema/src -I ../parser/src -I ../lexer/src -I src`.
+Run `tea test -j 1` from `coffee/own`.
