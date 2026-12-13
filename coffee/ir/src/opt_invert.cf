@@ -1,4 +1,4 @@
-use * in opt_licm
+from opt_licm import *
 
 # ---- loop inversion ----------------------------------------------------------
 
@@ -19,7 +19,7 @@ def inv_val(f: &Fun, v0: int, hpv: &buf<int>, nh: int, e: int, ks: &buf<int>, kd
 # Replaces the jump `t` (along `e`) to a loop header by the header's test: copies of the header's
 # instructions, then a branch to the header along `e` when the test holds, else to `x` with `xa` as
 # the arguments of the exit (those of the old exit edge, then the header parameters used after the loop).
-def inv_site(f: &Fun, t: int, e: int, hterm: int, hpv: &buf<int>, nh: int, hi: &buf<int>, nhi: int, x: int, xa: &buf<int>, nxa: int, xp: &buf<int>, nxp: int, body_true: bool) -> void:
+def inv_site(f: &mut Fun, t: int, e: int, hterm: int, hpv: &buf<int>, nh: int, hi: &buf<int>, nhi: int, x: int, xa: &buf<int>, nxa: int, xp: &buf<int>, nxp: int, body_true: bool) -> void:
     let blk = f.blk[t]
     let ks: buf<int> = new_buf(int, nhi + 1)
     let kd: buf<int> = new_buf(int, nhi + 1)
@@ -51,7 +51,7 @@ def inv_site(f: &Fun, t: int, e: int, hterm: int, hpv: &buf<int>, nh: int, hi: &
 # in front of the loop and at each jump back makes the body the loop proper: its loads of what the loop
 # does not change can then be hoisted. Done for one loop that has such a load (and whose test is a
 # few plain instructions, with a single exit that nothing else enters); returns whether it did.
-def invert_loops(f: &Fun) -> bool:
+def invert_loops(f: &mut Fun) -> bool:
     if f.nb < 3:
         return False
     let nb = f.nb
@@ -59,7 +59,7 @@ def invert_loops(f: &Fun) -> bool:
     let idom: buf<int> = new_buf(int, nb + 1)
     let pc: buf<int> = new_buf(int, nb + 2)
     let pl: buf<int> = new_buf(int, f.ne + 1)
-    let np = dominators(f, &rpo, &idom, &pc, &pl)
+    let np = dominators(f, &mut rpo, &mut idom, &mut pc, &mut pl)
     let inl: buf<int> = new_buf(int, nb + 1)
     let work: buf<int> = new_buf(int, nb + 1)
     for k in 1..np:
@@ -300,13 +300,13 @@ def invert_loops(f: &Fun) -> bool:
 # An order of the blocks, in `ord` (all `nb` blocks): reverse post-order; with `rotate`, a loop's
 # header moved after its last block (the test is at the bottom, entered by one jump); and the blocks
 # that end in `unreachable` (the failed checks) at the end so the likely way is the fall-through.
-def block_order(f: &Fun, ord: &buf<int>, rotate: bool) -> void:
+def block_order(f: &Fun, ord: &mut buf<int>, rotate: bool) -> void:
     let nb = f.nb
     let rpo: buf<int> = new_buf(int, nb + 1)
     let idom: buf<int> = new_buf(int, nb + 1)
     let pc: buf<int> = new_buf(int, nb + 2)
     let pl: buf<int> = new_buf(int, f.ne + 1)
-    let np = dominators(f, &rpo, &idom, &pc, &pl)
+    let np = dominators(f, &mut rpo, &mut idom, &mut pc, &mut pl)
     let seen: buf<int> = new_buf(int, nb + 1)
     let hot: buf<int> = new_buf(int, nb + 1)
     let nh = 0

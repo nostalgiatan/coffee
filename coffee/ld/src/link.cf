@@ -12,10 +12,10 @@
 #
 # Image addresses are `rva`s, relative to the load address (`base`); an executable is loaded
 # at `0x400000`.
-use * in col
-use * in cstr
-use * in files
-use * in stub
+from col import *
+from cstr import *
+from files import *
+from stub import *
 use fflush in libc of c
 
 # the four groups sections are joined into, in image order
@@ -925,7 +925,7 @@ class Linker:
     # The image: zeros, with the bytes of every section that has some in its place.
     def build_image(self) -> Txt:
         let mem = new_txt()
-        put_zeros(&mem, self.image_size)
+        put_zeros(&mut mem, self.image_size)
         for s in 0..self.sc_type.n:
             let g = self.sc_grp.b[s]
             if g >= 0 and g != g_bss():
@@ -963,7 +963,7 @@ class Linker:
 
     # Patches `mem`, the image from `build_image`, for a load address of `base`: fills the GOT
     # and applies every relocation. Returns the number of errors.
-    def apply_relocs(mut self, mem: &Txt, base: int) -> int:
+    def apply_relocs(mut self, mem: &mut Txt, base: int) -> int:
         let bad = 0
         for y in 0..self.y_got.n:
             if self.y_got.b[y] >= 0:
@@ -1005,7 +1005,7 @@ class Linker:
         return bad
 
     # One relocation of an aarch64 object: `at` is the place in the image, `p` its address.
-    def apply_a64(mut self, mem: &Txt, at: int, p: int, ty: int, sym: int, a: int, base: int, r: int) -> int:
+    def apply_a64(mut self, mem: &mut Txt, at: int, p: int, ty: int, sym: int, a: int, base: int, r: int) -> int:
         let s = self.sym_addr(sym, base) + a
         if ty == 257:
             wr64(mem, at, s)
@@ -1052,7 +1052,7 @@ class Linker:
 
     # One RISC-V relocation: the 32 and 64-bit data words, a call (auipc and jalr, 8 bytes), and the upper and lower parts of an
     # absolute address (lui and addi, or a load).
-    def apply_rv(mut self, mem: &Txt, at: int, p: int, ty: int, sym: int, a: int, base: int, r: int) -> int:
+    def apply_rv(mut self, mem: &mut Txt, at: int, p: int, ty: int, sym: int, a: int, base: int, r: int) -> int:
         let s = self.sym_addr(sym, base) + a
         if ty == 2:
             wr64(mem, at, s)
@@ -1082,7 +1082,7 @@ class Linker:
             return 0
         return self.reloc_err("unsupported relocation type", r)
 
-    def put_signed(mut self, mem: &Txt, at: int, v: int, r: int) -> int:
+    def put_signed(mut self, mem: &mut Txt, at: int, v: int, r: int) -> int:
         if v < 0 - 2147483648 or v > 2147483647:
             return self.reloc_err("relocation out of range", r)
         wr32(mem, at, v)
@@ -1095,4 +1095,4 @@ class Linker:
         return 1
 
 def new_linker() -> Linker:
-    return Linker { blob: new_txt(), errs: 0, nin: 0, in_sec0: new_col(), in_sym0: new_col(), sc_type: new_col(), sc_flags: new_col(), sc_off: new_col(), sc_size: new_col(), sc_align: new_col(), sc_grp: new_col(), sc_goff: new_col(), sc_rva: new_col(), y_sec: new_col(), y_val: new_col(), y_size: new_col(), y_bind: new_col(), y_type: new_col(), y_nm: new_col(), y_rva: new_col(), y_got: new_col(), r_sec: new_col(), r_off: new_col(), r_type: new_col(), r_sym: new_col(), r_add: new_col(), pool: new_txt(), nm_off: new_col(), ht: new_buf(int, 64), g_def: new_col(), g_how: new_col(), g_need: new_col(), pulled: new_col(), gsize: new_buf(int, 4), galign: new_buf(int, 4), gbase: new_buf(int, 4), ngot: 0, got_rva: 0, sg_off: new_col(), sg_rva: new_col(), sg_fsz: new_col(), sg_msz: new_col(), sg_flags: new_col(), image_size: 0, gc_on: False, quiet: False, syms: False, dbg: new_txt(), nshdr: 0, live: new_buf(int, 1), dyn_on: False, g_dyn: new_col(), dyn_ix: new_col(), dyn_ids: new_col(), g_dty: new_col(), g_dsz: new_col(), g_dval: new_col(), dyn_alias: new_col(), cp_off: new_col(), so_names: new_txt(), so_used: new_col(), so_count: 0, dyn_str: new_txt(), str_so: new_col(), str_sym: new_col(), nneed: 0, rpath: new_txt(), str_rpath: 0, d_stub: 0, d_interp: 0, d_hash: 0, d_sym: 0, d_str: 0, d_rela: 0, d_dynamic: 0, d_got: 0 }
+    return Linker(blob=new_txt(), errs=0, nin=0, in_sec0=new_col(), in_sym0=new_col(), sc_type=new_col(), sc_flags=new_col(), sc_off=new_col(), sc_size=new_col(), sc_align=new_col(), sc_grp=new_col(), sc_goff=new_col(), sc_rva=new_col(), y_sec=new_col(), y_val=new_col(), y_size=new_col(), y_bind=new_col(), y_type=new_col(), y_nm=new_col(), y_rva=new_col(), y_got=new_col(), r_sec=new_col(), r_off=new_col(), r_type=new_col(), r_sym=new_col(), r_add=new_col(), pool=new_txt(), nm_off=new_col(), ht=new_buf(int, 64), g_def=new_col(), g_how=new_col(), g_need=new_col(), pulled=new_col(), gsize=new_buf(int, 4), galign=new_buf(int, 4), gbase=new_buf(int, 4), ngot=0, got_rva=0, sg_off=new_col(), sg_rva=new_col(), sg_fsz=new_col(), sg_msz=new_col(), sg_flags=new_col(), image_size=0, gc_on=False, quiet=False, syms=False, dbg=new_txt(), nshdr=0, live=new_buf(int, 1), dyn_on=False, g_dyn=new_col(), dyn_ix=new_col(), dyn_ids=new_col(), g_dty=new_col(), g_dsz=new_col(), g_dval=new_col(), dyn_alias=new_col(), cp_off=new_col(), so_names=new_txt(), so_used=new_col(), so_count=0, dyn_str=new_txt(), str_so=new_col(), str_sym=new_col(), nneed=0, rpath=new_txt(), str_rpath=0, d_stub=0, d_interp=0, d_hash=0, d_sym=0, d_str=0, d_rela=0, d_dynamic=0, d_got=0)

@@ -1,22 +1,23 @@
 # cfjit: runs a `.cir` module. It reads the file, generates the machine code in memory and calls
 # `main`. It needs no front end, no linker and no C library: `cfjit prog.cir`.
-use * in cir
-use * in image
-use * in loader
-use * in sandbox
-use * in sandbox_a64
-use * in hostcall
-use * in sbxcheck_a64
-use * in sbxfn
-use * in sbxcheck_rv
-use * in sbxcheck
-use * in sbxrules
-use * in imgfile
-use * in cstr
-use * in files
-use * in linemap
-use * in gdbelf
-use * in varmap
+from cir import *
+from image import *
+from loader import *
+from sandbox import *
+from sandbox_a64 import *
+from hostcall import *
+from sbxcheck_a64 import *
+from sbxfn import *
+from sbxcheck_rv import *
+from sbxcheck import *
+from sbxrules import *
+from imgfile import *
+from cstr import *
+from files import *
+from linemap import *
+from gdbelf import *
+from varmap import *
+from worker import *
 
 # The second word of the command line.
 def path_arg() -> Txt:
@@ -30,7 +31,7 @@ def path_arg() -> Txt:
             p.put_byte(raw.b[i])
     return p
 
-def image_for(lw: &Lower, sbx: bool) -> Image:
+def image_for(lw: &mut Lower, sbx: bool) -> Image:
     if sbx:
         return image_sbx_of(lw)
     return image_of(lw)
@@ -164,7 +165,7 @@ def host_args() -> Txt:
 
 # The module in the file `path` (made with `coffee2 --emit-cir`; it may have no `main`) loaded and linked
 # against `syms`, and what it defines added to them. 0 when it worked; else a message was said.
-def load_with(path: &Txt, syms: &Exports) -> int:
+def load_with(path: &Txt, syms: &mut Exports) -> int:
     let cir = read_file(path)
     if cir.n < 0:
         say(f"cfjit: cannot read {txt_str(path)}\n")
@@ -172,21 +173,21 @@ def load_with(path: &Txt, syms: &Exports) -> int:
     # a module of `--with=` is loaded unsandboxed, whatever the main module is
     rv_pcrel = target_arch == arch_riscv64()
     let lw = new_lower()
-    let e = read_cir(&cir, &lw)
+    let e = read_cir(&cir, &mut lw)
     if e != 0:
         say(f"cfjit: {txt_str(path)} is not a usable .cir (code {e})\n")
         return 2
-    prune_unreached(&lw)
+    prune_unreached(&mut lw)
     lw.generate()
     if lw.ver_err > 0 or lw.mc_err > 0:
         say(f"cfjit: {txt_str(path)}: the code could not be made\n")
         return 2
-    let im = image_of(&lw)
+    let im = image_of(&mut lw)
     if im.err != 0:
         say(f"cfjit: {txt_str(path)}: a relocation could not be applied\n")
         return 2
     let missing = new_txt()
-    let base = link_image(&im, syms, 0, &missing)
+    let base = link_image(&im, syms, 0, &mut missing)
     if base == 0:
         if missing.n > 0:
             say(f"cfjit: {txt_str(path)} calls '{txt_str(&missing)}', which nothing offers\n")
@@ -197,6 +198,9 @@ def load_with(path: &Txt, syms: &Exports) -> int:
     return 0
 
 def main() -> int:
+    let path = path_arg()
+    if path.is("--worker"):
+        return worker_main()
     # the IR checker is on (7 ms of a 109 ms start for the compiler's module); `--no-verify` turns it off
     set_verify(not flag_arg("--no-verify"))
     # `--sandbox=base` keeps the start of the linear memory in a register instead of `gs`: the form that other processors can have
@@ -212,7 +216,6 @@ def main() -> int:
     let sbx = flag_arg("--sandbox") or bm
     # unsandboxed riscv64 images sit at any address: symbol addresses are pc-relative
     rv_pcrel = rv64 and not sbx
-    let path = path_arg()
     if path.n == 0:
         say("usage: cfjit program.cir\n")
         return 2
@@ -250,7 +253,7 @@ def main() -> int:
     if use_cache:
         let ct = read_file(&cache_path)
         if ct.n > 0:
-            at = read_cim(&ct, key, &im)
+            at = read_cim(&ct, key, &mut im)
             if at == 0 - 2:
                 im = blank_image()
     if at == 0 - 2:
@@ -270,16 +273,16 @@ def main() -> int:
                     set_debug_vars()
                     gdb_map = mt
         lap(timing, "read file + key", t0)
-        let e = read_cir(&cir, &lw)
+        let e = read_cir(&cir, &mut lw)
         lap(timing, "read_cir (done at)", t0)
         if e != 0:
             say(f"cfjit: not a usable .cir (code {e})\n")
             return 2
         if gdb_map.n > 0:
-            read_var_map(&gdb_map, &lw)
-        prune_unreached(&lw)
+            read_var_map(&gdb_map, &mut lw)
+        prune_unreached(&mut lw)
         if sbx:
-            sbx_indirect(&lw)
+            sbx_indirect(&mut lw)
         lap(timing, "prune (done at)", t0)
         lw.generate()
         lap(timing, "generate (done at)", t0)
@@ -288,11 +291,11 @@ def main() -> int:
             let lp = copy_txt(&path)
             lp.put(".lines")
             let raw = new_txt()
-            lines_dump(&lw.mc, &raw)
+            lines_dump(&lw.mc, &mut raw)
             write_file(&lp, &raw)
         let dbg_raw = new_txt()
         if want_gdb:
-            lines_dump(&lw.mc, &dbg_raw)
+            lines_dump(&lw.mc, &mut dbg_raw)
             no_lines()
         if lw.ver_err > 0:
             say(f"cfjit: the IR of {lw.ver_err} functions did not pass the check\n")
@@ -300,7 +303,7 @@ def main() -> int:
         if lw.mc_err > 0:
             say(f"cfjit: {lw.mc_err} functions could not be translated\n")
             return 2
-        im = image_for(&lw, sbx)
+        im = image_for(&mut lw, sbx)
         lap(timing, "image (done at)", t0)
         if im.err != 0:
             say("cfjit: a relocation could not be applied\n")
@@ -344,7 +347,7 @@ def main() -> int:
             for q in from..i:
                 lp.put_byte(libs.b[q])
             from = i + 1
-            if load_with(&lp, &syms) != 0:
+            if load_with(&lp, &mut syms) != 0:
                 return 2
     if sbx:
         # the host functions of the sandbox code: the `--host=` ones, found among what the `--with=` modules define
@@ -422,7 +425,7 @@ def main() -> int:
     if want_gdb:
         want_at = gdb_base()
     let missing = new_txt()
-    let base = link_image(&im, &syms, want_at, &missing)
+    let base = link_image(&im, &syms, want_at, &mut missing)
     if base == 0:
         if missing.n > 0:
             say(f"cfjit: the module calls '{txt_str(&missing)}', which nothing offers\n")

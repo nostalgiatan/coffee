@@ -1,14 +1,16 @@
 # 模块导入、隔离与冲突诊断
 
-## Python 风格的选择性导入
+## Coffee 模块导入
 
-以下写法和原有 `use` 可以混用。每次导入只在当前源文件中绑定所选名字。
+按名称导入、通配符导入和模块别名都在当前源文件中绑定名字。`use` 仅用于 `use write in libc of c` 这样的 C 导入。
 
 ```coffee
 from std.fs import File
 from std.json import Json, json_field_str as field
 from std import print, println as line
 from app.tools.format import title as heading, subtitle
+from helpers import *
+import app.tools.format as fmt
 ```
 
 | 写法 | 查找位置 |
@@ -19,11 +21,11 @@ from app.tools.format import title as heading, subtitle
 
 `std` 和 `std.*` 优先按命令行顺序查询 `-I`。指向 `std/src` 的目录直接使用，其他目录下查找 `std/src`，最后尝试当前工作目录下的 `library/std/src`。因此从仓库根启动无需另加路径，在其他目录可用 `-I <仓库>/library` 或 `-I <仓库>/library/std/src`。同目录的普通 `fs.cf` 不会代替标准库。找到文件后，以它所在的实际目录解析内部依赖。
 
-`from` 和 `import` 在导入行中按上下文识别，不增加词法关键字。`src/module_import.cf` 检查单行顶层路径和名字列表。支持逐名 `as` 和行尾注释，不支持相对点号、括号列表、尾逗号和 `from ... import *`。需要开放导入时可继续使用 `use * in ...`。
+`from` 和 `import` 在导入行中按上下文识别，不增加词法关键字。`src/module_import.cf` 检查单行顶层路径和名字列表。支持逐名 `as` 和行尾注释。通配符必须单独使用，模块导入必须提供别名。不支持相对点号、括号列表或尾逗号。
 
 ### 按需提供 print
 
-`print("hello")` 可以省略导入。展开器处理完显式依赖和顶层声明后，只为有未绑定直接调用的文件补上标准库 `print`，多个文件共用同一个 `std.cf`。同名声明、显式绑定、已识别的局部遮蔽优先。注释、普通字符串、`obj.print(...)`、`T::print(...)` 和单独引用函数值不会触发加载。没有此类调用的自举代码无需提供标准库。需要隐式导入却找不到 `std` 时，诊断指向首次调用所在的源文件和行。
+`print("hello")` 可以省略导入。展开器处理完显式依赖和顶层声明后，只为有未绑定直接调用的文件补上标准库 `print`，多个文件共用同一个 `std.cf`。同名声明、显式绑定、已识别的局部遮蔽优先。注释、普通字符串、`obj.print(...)`、`T.print(...)` 和单独引用函数值不会触发加载。没有此类调用的自举代码无需提供标准库。需要隐式导入却找不到 `std` 时，诊断指向首次调用所在的源文件和行。
 
 ### 取得改写后的符号
 
@@ -31,7 +33,7 @@ from app.tools.format import title as heading, subtitle
 
 ```coffee
 let scope = new_module_scope()
-fl.flatten_with_scope(&src, &dir, &name, &scope)
+fl.flatten_with_scope(&src, &dir, &name, &mut scope)
 if fl.errs == 0:
     let dest = scope.target_for(0, "Json")
     let helper = scope.symbol_for(dest, "json_field_str")
@@ -39,28 +41,28 @@ if fl.errs == 0:
 
 `target_for` 在找不到绑定时返回 `-1`。如果已经定位到类声明，可直接用 `fl.unit_of_line` 取得声明文件编号。`symbol_for` 按声明原名查询，返回与正文改写共用同一规则的 `Txt`，无此声明时为空。选择性导入的实测结果为 `__cfm4_Json` 和 `__cfm4_json_field_str`。编号取决于依赖遍历顺序，原文已有 `__cfm` 时前缀还会增加下划线。开放导入、名字冲突和 C 导出也会影响单个声明的拼写，生成代码应逐个查询。
 
-## 既有 use 导入约定
+## 别名和通配符
 
 两个模块都声明 `value`、`Box` 或内部辅助函数时，可以分别限定名称。
 
 ```coffee
-use left as a
-use right as b
+import left as a
+import right as b
 
 def main() -> int:
-    let x: a.Box = a.Box { value: a.value() }
-    let y: b.Box = b.Box { value: b.value() }
+    let x: a.Box = a.Box(value=a.value())
+    let y: b.Box = b.Box(value=b.value())
     return x.value + y.value
 ```
 
-- `use left as a` 只把模块别名绑定到当前文件。`a.value` 必须由 `left.cf` 自己声明，不能回退到入口文件或其他依赖中的同名声明。
-- `use value as first, helper as h in left` 和 `use value as second in right` 分别绑定到原声明。入口仍可定义自己的 `value`。重复绑定同一目标可以复用，同一个局部名字指向不同目标则报错。
-- `use left` 和 `use * in left` 继续开放整个模块。普通自举代码依赖唯一名字在平铺文本中的可见性，保留这种行为。如果两个开放导入引入同名声明，请改用不同模块别名或选择性导入。
-- `use … of c` 行保留，`c def` 保持外部名。两个文件导出同名 C 符号时，Coffee 别名不能消除 ABI 冲突。
+- `import left as a` 只把模块别名绑定到当前文件。`a.value` 必须由 `left.cf` 自己声明，不能回退到入口文件或其他依赖中的同名声明。
+- `from left import value as first, helper as h` 和 `from right import value as second` 分别绑定到原声明。入口仍可定义自己的 `value`。重复绑定同一目标可以复用，同一个局部名字指向不同目标则报错。
+- `from left import *` 开放整个模块。自举代码依赖唯一名字在平铺文本中的可见性。如果两个开放导入引入同名声明，请改用不同模块别名或选择性导入。
+- `use … in lib of c` 行保留，`c def` 保持外部名。两个文件导出同名 C 符号时，Coffee 别名不能消除 ABI 冲突。
 
 ## 实现与诊断
 
-`src/flat.cf` 对原有 `use` 先查导入者所在目录，再按顺序查 `-I`。以解析出的路径登记源文件，入口也登记。重复导入仍记录绑定，正文只展开一次。进入和返回文件时保留原行号映射。
+`src/flat.cf` 以解析出的路径登记源文件，入口也登记。重复导入仍记录绑定，正文只展开一次。进入和返回文件时保留原行号映射。
 
 `src/module_scope.cf` 在依赖收集结束后索引顶层声明，再逐文件绑定。需要隔离的声明、内部调用、类型引用及外部引用统一使用带源文件编号的内部名。生成前检查前缀是否已在原文出现。普通、无冲突的开放导入跳过改写。`src/alias.cf` 处理局部遮蔽和插值表达式，并为只传一段文本的旧调用方保留 `renamed_aliases`。
 
@@ -72,6 +74,12 @@ entry.cf:4: error: ambiguous name 'shared', use a module alias
 entry.cf:5: error: module './one.cf' has no declaration 'other'
 ./api_b.cf:1: error: conflicting C export 'api_value'
 ```
+
+## 2026-12-13 · v6 定向验证
+
+在 `target/v6/imports/live` 隔离复制工作区源码。用双语法 bridge 编译迁移后的驱动，再由新驱动自举。两次均用 `--static -j 1`，产物逐字节一致。自举展开测试覆盖 108 个源文件，展开结果与命令行 `--emit-flat` 一致。
+
+直接编译运行 driver 的 `test_modules`、`test_modules_from`、`test_modules_bootstrap`、`test_driver`、`test_json_decode`，parser 的 `test_items` 以及 sema、compat 的 `test_imports`，8 个测试文件通过。标准库用例使用工作区已迁移可变借用的 `io.cf`、`json.cf`、`sys.cf`。覆盖旧模块导入拒绝、连续通配符和点分模块别名。另用 Coffee 导出 `twice`，通过 `demo.cfc` 和 `demo.o` 静态链接调用，确认展开文本保留 `use twice in demo of c` 且程序退出码为 0。未刷新种子。
 
 ## 2026-12-12 · v5 定向验证
 

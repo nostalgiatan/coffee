@@ -1,9 +1,9 @@
 # `tea build` keeps one object per source file and rebuilds only what a change reaches. The
 # compiler says how many it compiled and reused; the test reads that line from the build log.
-use * in say
-use * in txt
-use * in cstr
-use * in files
+from say import *
+from txt import *
+from cstr import *
+from files import *
 use system, fflush in libc of c
 
 def expect(what: int, got: int, want: int) -> int:
@@ -31,8 +31,8 @@ def main() -> int:
     system("rm -rf proj && mkdir -p proj/src")
     put("proj/coffee.toml", "[package]\nname = \"app\"\n\n[build]\nmain = \"src/main.cf\"\ninclude = [\"src\"]\n")
     put("proj/src/util.cf", "def add(a: int, b: int) -> int:\n    return a + b\n")
-    put("proj/src/other.cf", "use * in util\n\ndef twice(a: int) -> int:\n    return add(a, a)\n")
-    put("proj/src/main.cf", "use * in other\nuse * in util\n\ndef main() -> int:\n    return twice(add(1, 2))\n")
+    put("proj/src/other.cf", "from util import *\n\ndef twice(a: int) -> int:\n    return add(a, a)\n")
+    put("proj/src/main.cf", "from other import *\nfrom util import *\n\ndef main() -> int:\n    return twice(add(1, 2))\n")
     m = m + expect(1, build(), 0)
     m = m + expect(2, said("3 compiled, 0 reused"), 0)
     m = m + expect(3, (system("proj/target/build/app") >> 8) & 255, 6)
@@ -40,18 +40,18 @@ def main() -> int:
     m = m + expect(4, build(), 0)
     m = m + expect(5, said("0 compiled, 3 reused"), 0)
     # a comment is not a change
-    put("proj/src/other.cf", "use * in util\n\n# twice\ndef twice(a: int) -> int:\n    return add(a, a)\n")
+    put("proj/src/other.cf", "from util import *\n\n# twice\ndef twice(a: int) -> int:\n    return add(a, a)\n")
     m = m + expect(6, build(), 0)
     m = m + expect(7, said("0 compiled, 3 reused"), 0)
     # a body that others only call: `twice` is small, so `main`, which inlines it, is rebuilt too
-    put("proj/src/other.cf", "use * in util\n\ndef twice(a: int) -> int:\n    return add(a, a) + 1\n")
+    put("proj/src/other.cf", "from util import *\n\ndef twice(a: int) -> int:\n    return add(a, a) + 1\n")
     m = m + expect(8, build(), 0)
     m = m + expect(9, said("2 compiled, 1 reused"), 0)
     m = m + expect(10, (system("proj/target/build/app") >> 8) & 255, 7)
     # a new parameter reaches every file that sees the function
     put("proj/src/util.cf", "def add(a: int, b: int, c: int) -> int:\n    return a + b + c\n")
-    put("proj/src/other.cf", "use * in util\n\ndef twice(a: int) -> int:\n    return add(a, a, 0) + 1\n")
-    put("proj/src/main.cf", "use * in other\nuse * in util\n\ndef main() -> int:\n    return twice(add(1, 2, 0))\n")
+    put("proj/src/other.cf", "from util import *\n\ndef twice(a: int) -> int:\n    return add(a, a, 0) + 1\n")
+    put("proj/src/main.cf", "from other import *\nfrom util import *\n\ndef main() -> int:\n    return twice(add(1, 2, 0))\n")
     m = m + expect(11, build(), 0)
     m = m + expect(12, said("3 compiled, 0 reused"), 0)
     m = m + expect(13, (system("proj/target/build/app") >> 8) & 255, 7)
@@ -59,7 +59,7 @@ def main() -> int:
     m = m + expect(14, (system("cd proj && tea build --whole > whole.log 2>&1") >> 8) & 255, 0)
     m = m + expect(15, (system("proj/target/build/app") >> 8) & 255, 7)
     # a file that prints a number brings the runtime in; the other files stay as they were
-    put("proj/src/main.cf", "use * in other\nuse * in util\n\ndef main() -> int:\n    let s = f\"{twice(add(1, 2, 0))}!\"\n    return len(s)\n")
+    put("proj/src/main.cf", "from other import *\nfrom util import *\n\ndef main() -> int:\n    let s = f\"{twice(add(1, 2, 0))}!\"\n    return len(s)\n")
     m = m + expect(16, build(), 0)
     m = m + expect(17, said("2 compiled, 2 reused"), 0)
     m = m + expect(18, (system("proj/target/build/app") >> 8) & 255, 2)
@@ -67,24 +67,24 @@ def main() -> int:
     m = m + expect(20, said("0 compiled, 4 reused"), 0)
     # a file sees the items it names, and what their interfaces name in turn: `main` never says `P`,
     # but `mk` returns one, so a new type of its field reaches `main`; `other` names nothing of util
-    put("proj/src/util.cf", "class P:\n    x: int\n\ndef mk() -> P:\n    return P { x: 5 }\n\ndef unrelated() -> int:\n    return 1\n")
+    put("proj/src/util.cf", "class P:\n    x: int\n\ndef mk() -> P:\n    return P(x=5)\n\ndef unrelated() -> int:\n    return 1\n")
     put("proj/src/other.cf", "def standalone() -> int:\n    return 2\n")
-    put("proj/src/main.cf", "use * in other\nuse * in util\n\ndef main() -> int:\n    let v = mk().x\n    return len(f\"{v}\") + standalone()\n")
+    put("proj/src/main.cf", "from other import *\nfrom util import *\n\ndef main() -> int:\n    let v = mk().x\n    return len(f\"{v}\") + standalone()\n")
     m = m + expect(21, build(), 0)
     m = m + expect(22, (system("proj/target/build/app") >> 8) & 255, 3)
-    put("proj/src/util.cf", "class P:\n    x: float\n\ndef mk() -> P:\n    return P { x: 5.0 }\n\ndef unrelated() -> int:\n    return 1\n")
+    put("proj/src/util.cf", "class P:\n    x: float\n\ndef mk() -> P:\n    return P(x=5.0)\n\ndef unrelated() -> int:\n    return 1\n")
     m = m + expect(23, build(), 0)
     m = m + expect(24, said("2 compiled, 2 reused"), 0)
     m = m + expect(25, (system("proj/target/build/app") >> 8) & 255, 5)
     # a function nobody names changes: only its own file is rebuilt
-    put("proj/src/util.cf", "class P:\n    x: float\n\ndef mk() -> P:\n    return P { x: 5.0 }\n\ndef unrelated(n: int) -> int:\n    return n\n")
+    put("proj/src/util.cf", "class P:\n    x: float\n\ndef mk() -> P:\n    return P(x=5.0)\n\ndef unrelated(n: int) -> int:\n    return n\n")
     m = m + expect(26, build(), 0)
     m = m + expect(27, said("1 compiled, 3 reused"), 0)
     # a small function's body is part of its interface: the files that call it inline it, so they
     # are rebuilt when it changes (a longer one is only a header)
     put("proj/src/util.cf", "def bump(n: int) -> int:\n    return n + 3\n")
     put("proj/src/other.cf", "def standalone() -> int:\n    return 2\n")
-    put("proj/src/main.cf", "use * in other\nuse * in util\n\ndef main() -> int:\n    return bump(1) + standalone()\n")
+    put("proj/src/main.cf", "from other import *\nfrom util import *\n\ndef main() -> int:\n    return bump(1) + standalone()\n")
     m = m + expect(28, build(), 0)
     m = m + expect(29, (system("proj/target/build/app") >> 8) & 255, 6)
     put("proj/src/util.cf", "def bump(n: int) -> int:\n    return n + 4\n")

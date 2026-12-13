@@ -1,28 +1,28 @@
 # riscv64: the calling convention (LP64D), passing arguments and taking results.
-use * in gen
-use * in asm
-use * in asm_rv
-use * in target_rv
-use * in gen_x86_regs
-use * in regalloc
-use * in gen_x86_call
-use * in gen_x86_isel
-use * in gen_rv_regs
-use * in gen_rv_isel
-use * in gen_rv_fun
+from gen import *
+from asm import *
+from asm_rv import *
+from target_rv import *
+from gen_x86_regs import *
+from regalloc import *
+from gen_x86_call import *
+from gen_x86_isel import *
+from gen_rv_regs import *
+from gen_rv_isel import *
+from gen_rv_fun import *
 
 # The address of aggregate `x` (a place in the frame, or an undefined value) into `reg`.
-def gr_agg_addr(g: &Gen, f: &Fun, reg: int, x: int) -> void:
+def gr_agg_addr(g: &mut Gen, f: &Fun, reg: int, x: int) -> void:
     if f.op[x] == int(Op.Undef):
-        rv_adr_sym(&g.a, reg, 1, 0)
+        rv_adr_sym(&mut g.a, reg, 1, 0)
     else:
-        rv_addi(&g.a, reg, gr_sb(g, x), g.voff[x])
+        rv_addi(&mut g.a, reg, gr_sb(g, x), g.voff[x])
 
 # The call to the symbol `sym` (or to the function value in the `c` operand of `i` when `sym` < 0, through t5) with the values queued in
 # `av`; the result of instruction `i` is stored. An aggregate goes as a pointer to its place in
 # the caller's frame; one that is returned is written through the pointer passed as the first argument. In a variadic call the floats travel in
 # integer registers.
-def gr_do_call(g: &Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool) -> void:
+def gr_do_call(g: &mut Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool) -> void:
     let ret = f.rep[i]
     let sret = ret >= rp_first_agg()
     # where each argument goes: 0 an integer register, 1 a float register, 2 the stack
@@ -53,7 +53,7 @@ def gr_do_call(g: &Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool) ->
         rv_err = True
         return
     if sbytes > 0:
-        rv_addi(&g.a, 2, 2, 0 - sbytes)
+        rv_addi(&mut g.a, 2, 2, 0 - sbytes)
     let j = 0
     for k in 0..g.nav:
         if cls[k] == 2:
@@ -62,11 +62,11 @@ def gr_do_call(g: &Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool) ->
                 gr_agg_addr(g, f, tr_s0(), x)
             else:
                 gr_ld(g, tr_s0(), f, g.av[k])
-            rv_st(&g.a, 2, 8 * j, tr_s0(), 8)
+            rv_st(&mut g.a, 2, 8 * j, tr_s0(), 8)
             j = j + 1
     ni = 0
     if sret:
-        rv_addi(&g.a, tr_int_arg(0), gr_sb(g, i), g.voff[i])
+        rv_addi(&mut g.a, tr_int_arg(0), gr_sb(g, i), g.voff[i])
         ni = 1
     let cx = 0
     for k in 0..g.nav:
@@ -84,11 +84,11 @@ def gr_do_call(g: &Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool) ->
             cx = cx + 1
     if sym < 0:
         gr_ld(g, tr_ind(), f, f.c[i])
-        rv_callr(&g.a, tr_ind())
+        rv_callr(&mut g.a, tr_ind())
     else:
-        rv_call_sym(&g.a, sym)
+        rv_call_sym(&mut g.a, sym)
     if sbytes > 0:
-        rv_addi(&g.a, 2, 2, sbytes)
+        rv_addi(&mut g.a, 2, 2, sbytes)
     if ret == int(Rp.Void) or sret or f.uses[i] == 0:
         return
     if g_is_int_class(g, ret):

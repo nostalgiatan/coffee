@@ -1,5 +1,5 @@
-use * in opt_analysis
-use * in opt_flags
+from opt_analysis import *
+from opt_flags import *
 
 # ---- strength reduction ------------------------------------------------------
 
@@ -36,7 +36,7 @@ def sr_feeds_add(f: &Fun, inl: &buf<int>, v: int) -> bool:
     return False
 
 # Gives edge `e` one more argument, `v`.
-def sr_add_arg(f: &Fun, e: int, v: int) -> void:
+def sr_add_arg(f: &mut Fun, e: int, v: int) -> void:
     let start = f.np
     for j in 0..f.eargn[e]:
         f.pool_put(f.pool[f.eargs[e] + j])
@@ -46,7 +46,7 @@ def sr_add_arg(f: &Fun, e: int, v: int) -> void:
     f.uses[v] = f.uses[v] + 1
 
 # A new instruction in block `b`, before its last one.
-def sr_make(f: &Fun, b: int, op: int, rep: int, ty: int, x: int, y: int, aux: int) -> int:
+def sr_make(f: &mut Fun, b: int, op: int, rep: int, ty: int, x: int, y: int, aux: int) -> int:
     let r = f.mk(op, rep, ty, x, y, -1, aux)
     let t = f.blast[b]
     let p = f.pv[t]
@@ -61,7 +61,7 @@ def sr_make(f: &Fun, b: int, op: int, rep: int, ty: int, x: int, y: int, aux: in
     return r
 
 # A value `x * y` or `x + y` made before the end of block `b` (a constant when both are).
-def sr_arith(f: &Fun, b: int, op: int, x: int, y: int) -> int:
+def sr_arith(f: &mut Fun, b: int, op: int, x: int, y: int) -> int:
     let rep = f.rep[x]
     if f.is_const(x) and f.is_const(y):
         if op == int(Op.Mul):
@@ -73,7 +73,7 @@ def sr_arith(f: &Fun, b: int, op: int, x: int, y: int) -> int:
 
 # In a loop entered once and stepped by a constant, `iv * c` and `base + iv * size` (for `c`, `base` that do not change in the
 # loop) become parameters of the loop header of their own, started before the loop and stepped by an add at each back edge.
-def strength_reduce(f: &Fun) -> bool:
+def strength_reduce(f: &mut Fun) -> bool:
     if strength_mode == 0 or not strength_on or f.nb < 2:
         return False
     let nb = f.nb
@@ -81,7 +81,7 @@ def strength_reduce(f: &Fun) -> bool:
     let idom: buf<int> = new_buf(int, nb + 1)
     let pc: buf<int> = new_buf(int, nb + 2)
     let pl: buf<int> = new_buf(int, f.ne + 1)
-    let np = dominators(f, &rpo, &idom, &pc, &pl)
+    let np = dominators(f, &mut rpo, &mut idom, &mut pc, &mut pl)
     let inl: buf<int> = new_buf(int, nb + 1)
     let work: buf<int> = new_buf(int, nb + 1)
     let changed = False

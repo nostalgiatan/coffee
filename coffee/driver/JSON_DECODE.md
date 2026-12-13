@@ -13,7 +13,16 @@ class Config:
 
 def load(text: str) -> Config raises Error:
     return Json.parse<Config>(text)?
+
+class Tree<T>:
+    value: T
+    children: buf<Tree<T>>
+
+def forest(text: str) -> buf<Tree<str>> raises Error:
+    return Json.parse<buf<Tree<str>>>(text)?
 ```
+
+`forest` 可读取 `[{"value":"leaf","children":[]}]`。叶子必须带有空的 `children` 数组。省略字段会报 `Missing`，传入 `null` 会报 `Type`。
 
 ## 生成规则
 
@@ -21,37 +30,38 @@ def load(text: str) -> Config raises Error:
 
 `json_decode.cf` 识别 `Nk.Call.pb` 中有显式类型、被调用者为 `Json.parse` 的调用。按 `Json` 定义所在的源文件，用 `ModuleScope.symbol_for` 分别取得各读取器的实际名字。支持导入别名和模块私有前缀。读取器缺失时报告原字段位置，避免误用其他模块的同名函数。
 
-生成器只替换调用的函数名和类型实参，保留原实参列表、后缀和 `?`。表达式只求值一次。每个 JSON 模块和目标类的组合共用一个普通函数。以未改名的读取器为例，内层函数形如
+生成器只替换调用的函数名和类型实参，保留原实参列表、后缀和 `?`。表达式只求值一次。每个 JSON 模块和具体目标类型的组合共用一个普通函数。紧邻的 `>>` 可同时结束泛型实参和调用类型列表。以未改名的读取器为例，内层函数形如
 
 ```coffee
 def __cf_json_1_parse_Endpoint(text: str) -> Endpoint raises Error:
     let v0 = json_field_str(&text, "host")?
     let v1 = json_field_int(&text, "port")?
-    return Endpoint { host: take v0, port: v1 }
+    return Endpoint(host=take v0, port=v1)
 ```
 
 嵌套字段先调用 `json_field_object`，再把结果传给内层函数。各次读取按字段声明顺序执行，成功的值先绑定到局部变量，最后构造对象。生成的函数追加到独立的源文件段，供增量编译识别。读取器会按字段重新扫描对象，宽对象的开销随字段数增加。
 
+## 数组、泛型与递归
+
+- 根或字段均可为 `buf<T>` 或 `[T; N]`。元素可以是四种标量、普通类、具体泛型类或数组。数组字段先用 `json_field_array` 取原文，再与根数组一样通过 [json_array](../../library/std/JSON.md) 校验并索引元素。
+- `buf<T>` 按实际元素数一次分配，用生成的类型别名让 `new_buf` 也能接受复合元素。定长数组要求长度完全一致。由于资源元素必须一起初始化，生成器先依次读取，再构造数组字面量。为控制展开规模，N 限 1 至 1024 的整数字面量。
+- 生成器将顶层类放入独立的类型表，用编译器的 `Reader` 读取类型、`subst_env` 代入当前类的实参。支持多参数及嵌套实例化，`Box<Box<int>>` 和 `Box<int>` 使用不同函数。构造表达式写作 `Box(value=...)`，由编译器从字段推断类型参数。
+- 生成必填字段和定长数组时检查当前路径上的具体类型。变长数组先登记函数名，等当前必填路径完成后再展开元素。因此每个递归环都必须经过至少一个可为空的 `buf<T>`。自引用、互相引用、泛型递归均遵循此规则。只有必填字段的环会被拒绝，即使同一模型另有数组字段。
+- 生成路径和类型嵌套设 128 层上限，单次类型展开还检查约 16 KiB 的拼写预算，防止泛型实参无限增长。输入的运行时深度由标准库另行检查，根容器也计一层。
+
 ## 边界
 
-- 只接受一个文本实参及一个显式目标类型。目标为有字段的顶层普通类，支持 `str`、`int`、`float`、`bool` 和同样满足条件的嵌套类。拒绝定义了 `__drop__` 的类，以免从外部输入构造需要释放的句柄。其余方法不参与解码。
-- 拒绝空类、继承、接口、泛型类、packed 类、递归对象、超过 128 层的对象，以及数组、引用、枚举、类型别名、定宽数值等不支持的字段类型。
+- 只接受一个文本实参及一个显式目标类型。根必须是数组或有字段的顶层普通类。字段和元素支持 `str`、`int`、`float`、`bool`、嵌套类和数组。拒绝定义了 `__drop__` 的类，以免从外部输入构造需要释放的句柄。其余方法不参与解码。
+- 拒绝空类、继承、接口、packed 类、未具体化的泛型、引用、枚举、用户类型别名和定宽数值。`[T]` 是借用切片，解码结果需要持有元素存储，请使用 `buf<T>`。
 - 传播读取器的原始 `Error`。错误处理、实参类型和返回类型仍由后续编译阶段检查。生成仅在驱动入口执行。
 
-## 集成前的定向验证记录
+## 相关测试
 
-集成后新增了析构类拒绝测试和[完整配置示例回归](tests/test_config.cf)。最终验证见[项目状态](../../docs/explanation/status.md)。
-
-2026-12-12 在 `target/parallel/syntax5/decode` 解开 `git archive HEAD`（`ebaf777`），再从共享仓库复制当前编译器、标准库 Coffee 源码和两个专属测试，包括已迁移的 `mut self`。所有临时目录环境变量指向仓库内 `target/parallel/syntax5` 的绝对路径。
-
-最初的 bridge 编译基线解析器冒烟测试时报告 E302。切换到指定的 `target/v5/stage3` 后，使用 `-j 1` 和 driver 包的 include 目录构建驱动。迁移过程中的中间副本曾因标准库和编译器方法缺少 `mut self` 报 E303。同步迁移后的源码并重建，最终结果如下。
-
-| 验证 | 结果 |
+| 测试文件 | 覆盖内容 |
 | --- | --- |
-| `tests/test_json_decode.cf` | 通过。检查模块和生成名冲突、重复调用去重、无关调用、同模块读取器缺失、实参数量及不支持类型的诊断。 |
-| `tests/json_decode/config.cf` | 通过。真实 `std.json`、导入别名、四种标量、嵌套对象、输入只求值一次、内层缺失字段传播及局部同名读取器。 |
-| 同一配置用例的 `--incremental` 冷构建 | 8 个单元编译，运行退出码 0。未验证二次缓存复用。 |
+| [test_json_decode.cf](tests/test_json_decode.cf) | 模块符号绑定、重复调用去重、读取器缺失、泛型实参数量、必填环和无限增长的泛型 |
+| [config.cf](tests/json_decode/config.cf) | 导入别名、四种标量、嵌套对象、实参只求值一次、内层缺键和同名读取器 |
+| [models.cf](tests/json_decode/models.cf) | 定长与变长数组、嵌套泛型、递归树、间接递归及部分读取后出错 |
+| [test_config.cf](tests/test_config.cf) | 标准库配置示例及文件和解码错误处理 |
 
-从隔离副本的 `coffee/driver` 运行 `tea test`，显式指定上述驱动为 `--compiler`，同时让 PATH 中的 `coffee2` 指向该驱动。参数为 `-j 1`、driver 包的 include 目录、`-I ../../library/std/src` 和上表的两个测试文件。测试程序仅在各自的 tea 运行目录内生成样本。
-
-证据均在 `target/parallel/syntax5/`。驱动为 `driver-mut`，构建日志为 `decode-mut.log`，扁平化输出为 `config-mut.flat`，增量产物为 `config-mut-inc` 和 `config-mut-cache/`。两个测试的日志和退出码在 `decode/coffee/driver/target/test/{test_json_decode,config}/`，两份 `status` 都为 0。未刷新种子，未运行全量兼容测试。
+`test_json_decode.cf` 会编译并执行 `config.cf` 和 `models.cf` 两个夹具。运行测试时，确保 PATH 中的 `coffee2` 与 `tea test --compiler` 指定的驱动一致。部分用例会通过 PATH 再次调用编译器。

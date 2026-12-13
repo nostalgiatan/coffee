@@ -1,0 +1,29 @@
+from own_probe import *
+
+def main() -> int:
+    let change = "def change(mut s: str):\n    s = s + \"!\"\n"
+    let start = "def run():\n    let text = \"old\"\n"
+    let m = origins(change + start + "    change(text)\n    del text\n", 0)
+    m += origins(change + "def bad(s: str):\n    change(s)\n", 303)
+    m += origins(change + "class Box:\n    s: str\ndef bad(box: Box):\n    change(box.s)\n", 303)
+    m += origins("def bad(mut s: str) -> str:\n    return s\n", 302)
+    m += origins("def bad(mut s: str):\n    let moved = take s\n", 302)
+    m += origins("def bad(mut s: str):\n    let other = s\n", 302)
+    m += origins("def bad(mut s: str):\n    s = s\n", 302)
+    m += origins("def bad(mut s: str) -> int:\n    let view = &s\n    s = \"new\"\n    return len(view)\n", 303)
+    m += origins("def bad() -> &mut str:\n    let s = \"local\"\n    return &mut s\n", 400)
+    m += origins(change + start + "    del text\n    change(text)\n", 301)
+    m += origins(change + start + "    let view = &text\n    change(text)\n", 401)
+    let pair = "def pair(mut a: str, mut b: str):\n    a = clone b\n"
+    m += origins(pair + start + "    pair(text, text)\n", 401)
+    m += origins(pair + "def bad(mut s: str):\n    pair(s, &mut s)\n", 401)
+    m += origins(change + "def bad(r: &mut str) -> int:\n    let view: &str = r\n    change(&mut *r)\n    return len(view)\n", 401)
+    m += origins(change + start + "    let r = &mut text\n    change(r)\n    let result = text + (\"a\" + \"b\")\n", 0)
+    let view = "def renew(r: &mut str) -> &str:\n    *r = \"new\"\n    return r\n"
+    m += origins(view + "def bad(r: &mut str) -> int:\n    let before: &str = r\n    let after = renew(r)\n    return len(before) + len(after)\n", 401)
+    let reset = "def reset(mut s: str) -> str:\n    s = \"new\"\n    return \"suffix\"\n"
+    m += origins(reset + start + "    let result = text + reset(text)\n", 401)
+    m += origins(reset + "def bad(r: &mut str) -> str:\n    return r + reset(r)\n", 401)
+    m += origins(reset + "def ok(mut s: str, mut other: str):\n    s = s + reset(other)\n", 0)
+    m += origins("def idx(mut s: str) -> int:\n    s = \"new\"\n    return 0\n" + start + "    let b = text[idx(text)]\n", 401)
+    return m

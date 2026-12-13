@@ -31,8 +31,8 @@
 下面的 Coffee 程序复用仓库内的 `drive` 和 `ld/src/exe`，在 x86-64 Linux 上逐项检查 0 至 255。O0、O1 均返回预期值 73，见 `native.log`。将代码块保存为上述工作目录的 `check_guarded.cf`，用同一 `coffee2 -j 1 --verify` 和上述包含目录，另加 `-I <仓库>/coffee/driver/src` 与 `-o check_guarded`，在该目录运行生成的程序。此项单独执行，常规 IR 测试仍使用原有包配置。
 
 ```coffee
-use * in drive
-use * in exe
+from drive import *
+from exe import *
 use chmod in libc of c
 
 def run_guarded(level: int, path: &str) -> int:

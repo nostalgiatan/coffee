@@ -2,14 +2,14 @@
 # `jit/include/cfjit.h`. A context holds the functions the host offers and the modules loaded; a
 # module is a `.cir` (made by `coffee2 --emit-cir`) that is linked in memory against both. The
 # functions of a module that are `c def` keep their names and the C calling convention, so the host
-# calls them through the address `cfjit_sym` gives and the module calls the host's through the names
+# can call them by name (isolated.cf) and the module calls the host's through the names
 # `cfjit_register` was given. Build: `jit/tools/build-lib.sh`.
-use * in cir
-use * in image
-use * in loader
-use * in cstr
-use * in files
-use * in isolated
+from cir import *
+from image import *
+from loader import *
+from cstr import *
+from files import *
+from isolated import *
 
 # A context: the table of names, and for each module where it is, the addresses its stubs were
 # given (to find who depends on whom) and the names it defines. Names are kept in `arena`.
@@ -34,10 +34,15 @@ class Ctx:
     ne: int
     exp_name: buf<int>
     exp_addr: buf<int>
-    exp_unary_i64: buf<bool>
+    exp_arity: buf<int>  # -1 for data and unsupported signatures
+    exp_ret: buf<int>
+
+    # The handles index a global buffer. Mutate its elements via a receiver.
+    def load(mut self, cir: &Txt, why: &mut Txt) -> int:
+        return ctx_load(self, cir, why)
 
 def new_ctx() -> Ctx:
-    return Ctx { ex: new_exports(), arena: new_txt(), nm: 0, m_state: new_buf(int, 8), m_base: new_buf(int, 8), m_size: new_buf(int, 8), m_imp0: new_buf(int, 8), m_nimp: new_buf(int, 8), m_exp0: new_buf(int, 8), m_nexp: new_buf(int, 8), ni: 0, imp_name: new_buf(int, 16), imp_slot: new_buf(int, 16), imp_addr: new_buf(int, 16), ne: 0, exp_name: new_buf(int, 16), exp_addr: new_buf(int, 16), exp_unary_i64: new_buf(bool, 16) }
+    return Ctx(ex=new_exports(), arena=new_txt(), nm=0, m_state=new_buf(int, 8), m_base=new_buf(int, 8), m_size=new_buf(int, 8), m_imp0=new_buf(int, 8), m_nimp=new_buf(int, 8), m_exp0=new_buf(int, 8), m_nexp=new_buf(int, 8), ni=0, imp_name=new_buf(int, 16), imp_slot=new_buf(int, 16), imp_addr=new_buf(int, 16), ne=0, exp_name=new_buf(int, 16), exp_addr=new_buf(int, 16), exp_arity=new_buf(int, 16), exp_ret=new_buf(int, 16))
 
 # The contexts, by handle (1 to 16). A library has no `main` to run the initializers of module-level
 # values; `cf_init` is the function that does (every entry point calls `boot` first).
@@ -52,15 +57,18 @@ def cf_init() -> void:
 def boot() -> void:
     if booted == 0:
         cf_init()
-        # As in the driver, select the native backend before generating code or
-        # using the loader's architecture-specific Linux system calls.
-        embed_machine = host_machine()
-        if embed_machine == 183:
-            set_target(&txt_of("aarch64-linux"))
-        elif embed_machine == 243:
-            set_target(&txt_of("riscv64-linux"))
-            rv_pcrel = True
-        booted = 1
+        boot_native()
+
+# The CLI has already run global initializers in main. Only library users
+# need cf_init before selecting the native backend and Linux syscall ABI.
+def boot_native() -> void:
+    embed_machine = host_machine()
+    if embed_machine == 183:
+        set_target(&txt_of("aarch64-linux"))
+    elif embed_machine == 243:
+        set_target(&txt_of("riscv64-linux"))
+        rv_pcrel = True
+    booted = 1
 
 def ctx_ok(h: int) -> bool:
     boot()
@@ -102,13 +110,13 @@ def put_err_name(err: object, n: int, before: &str, name: &Txt, after: &str) -> 
     put_err(err, n, &m)
 
 # The name `w` stored in the arena of `c`: where.
-def keep_name(c: &Ctx, w: &Txt) -> int:
+def keep_name(c: &mut Ctx, w: &Txt) -> int:
     let at = c.arena.n
     c.arena.put_all(w)
     c.arena.put_byte(0)
     return at
 
-def ensure_mod(c: &Ctx) -> void:
+def ensure_mod(c: &mut Ctx) -> void:
     if c.nm >= len(c.m_state):
         let cap = (c.nm + 1) * 2
         c.m_state = buf_resize(c.m_state, cap)
@@ -119,40 +127,41 @@ def ensure_mod(c: &Ctx) -> void:
         c.m_exp0 = buf_resize(c.m_exp0, cap)
         c.m_nexp = buf_resize(c.m_nexp, cap)
 
-def ensure_imp(c: &Ctx) -> void:
+def ensure_imp(c: &mut Ctx) -> void:
     if c.ni >= len(c.imp_name):
         let cap = (c.ni + 1) * 2
         c.imp_name = buf_resize(c.imp_name, cap)
         c.imp_slot = buf_resize(c.imp_slot, cap)
         c.imp_addr = buf_resize(c.imp_addr, cap)
 
-def ensure_exp(c: &Ctx) -> void:
+def ensure_exp(c: &mut Ctx) -> void:
     if c.ne >= len(c.exp_name):
         let cap = (c.ne + 1) * 2
         c.exp_name = buf_resize(c.exp_name, cap)
         c.exp_addr = buf_resize(c.exp_addr, cap)
-        c.exp_unary_i64 = buf_resize(c.exp_unary_i64, cap)
+        c.exp_arity = buf_resize(c.exp_arity, cap)
+        c.exp_ret = buf_resize(c.exp_ret, cap)
 
 # Reads, generates, links and records the module in `cir`. The number of the module (from 1), or a
 # negative code with the reason in `why`: -1 the file is no usable .cir, -2 the code could not be
 # made, -3 the system has no memory, -4 the module calls a name nothing offers.
-def ctx_load(c: &Ctx, cir: &Txt, why: &Txt) -> int:
+def ctx_load(c: &mut Ctx, cir: &Txt, why: &mut Txt) -> int:
     let lw = new_lower()
-    let e = read_cir(cir, &lw)
+    let e = read_cir(cir, &mut lw)
     if e != 0:
         why.put("not a usable .cir")
         return 0 - 1
-    prune_unreached(&lw)
+    prune_unreached(&mut lw)
     lw.generate()
     if lw.ver_err > 0 or lw.mc_err > 0:
         why.put("the code could not be made")
         return 0 - 2
-    let im = image_of(&lw)
+    let im = image_of(&mut lw)
     if im.err != 0:
         why.put("a relocation could not be applied")
         return 0 - 2
     let missing = new_txt()
-    let base = link_image(&im, &c.ex, 0, &missing)
+    let base = link_image(&im, &c.ex, 0, &mut missing)
     if base == 0:
         if missing.n > 0:
             why.put("the module calls '")
@@ -188,7 +197,12 @@ def ctx_load(c: &Ctx, cir: &Txt, why: &Txt) -> int:
             ensure_exp(c)
             c.exp_name[c.ne] = keep_name(c, &w)
             c.exp_addr[c.ne] = a
-            c.exp_unary_i64[c.ne] = im.sym_at[k] >= 0 and im.sym_at[k] < im.text_n and unary_i64(&lw, &w)
+            c.exp_arity[c.ne] = -1
+            if im.sym_at[k] >= 0 and im.sym_at[k] < im.text_n:
+                let fn = lw.lib.find(lw.names.find(&w))
+                if fn >= 0:
+                    c.exp_arity[c.ne] = isolated_arity(&lw.lib, fn)
+                    c.exp_ret[c.ne] = lw.lib.f_ret[fn]
             c.ne = c.ne + 1
     c.m_nexp[id] = c.ne - n0
     return id
@@ -245,18 +259,16 @@ c def cfjit_load(h: int, data: object, n: int, err: object, errn: int) -> int:
     if int(data) == 0 or n <= 0:
         put_err_lit(err, errn, "not a usable .cir")
         return 0 - 1
-    let c = &ctxs[h - 1]
     let cir = bytes_txt(data, n)
     let why = new_txt()
-    let id = ctx_load(c, &cir, &why)
+    let id = ctxs[h - 1].load(&cir, &mut why)
     if id < 0:
         put_err(err, errn, &why)
         return id
     return id + 1
 
-# The address of the function or datum called `name` that the context knows (the host's or a
-# module's), 0 when there is none.
-c def cfjit_sym(h: int, name: object) -> object:
+# Unchecked address, or null. The caller owns ABI and lifetime checks.
+c def cfjit_unsafe_sym(h: int, name: object) -> object:
     if not ctx_ok(h):
         return 0 as object
     let c = &ctxs[h - 1]
@@ -313,7 +325,7 @@ c def cfjit_replace(h: int, n: int, data: object, len_: int, err: object, errn: 
     ctxs[h - 1].ex.drop_range(lo, hi)
     let cir = bytes_txt(data, len_)
     let why = new_txt()
-    let id = ctx_load(c, &cir, &why)
+    let id = ctxs[h - 1].load(&cir, &mut why)
     if id < 0:
         for k in c.m_exp0[old]..c.m_exp0[old] + c.m_nexp[old]:
             let nm = name_txt(&c.arena, c.exp_name[k])

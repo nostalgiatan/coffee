@@ -1,13 +1,13 @@
 # Reads types in the scope of a module: the names that module sees, aliases and type
 # parameters included, with their types in `ty`.
-use * in type_ref
+from type_ref import *
 
 class Reader:
     sc: Checker
 
     # The type spelled by the name `tok` in a scope: a builtin, class, enum or alias. Error when
     # it names none of them (the analyzer reports that).
-    def named_ty(self, t: &Tys, a: &Ast, tok: int) -> int:
+    def named_ty(self, t: &mut Tys, a: &Ast, tok: int) -> int:
         if tok_is(a, tok, "int") or tok_is(a, tok, "i64"):
             return t.int_ty(8, True)
         if tok_is(a, tok, "i8"):
@@ -30,7 +30,7 @@ class Reader:
             return t.float_ty(4)
         if tok_is(a, tok, "bool"):
             return t.simple(int(Ty.Bool))
-        if tok_is(a, tok, "str") or tok_is(a, tok, "string"):
+        if tok_is(a, tok, "str"):
             return t.simple(int(Ty.Str))
         if tok_is(a, tok, "void"):
             return t.simple(int(Ty.Void))
@@ -50,17 +50,17 @@ class Reader:
         return 0
 
     # Reads one type at `t.pos`.
-    def read_ty(self, t: &Tys, a: &Ast, end: int) -> int:
+    def read_ty(self, t: &mut Tys, a: &Ast, end: int) -> int:
         if t.pos >= end:
             return 0
         let k = a.toks.kind[t.pos]
-        if k == int(Tk.Amp) or k == int(Tk.KwMut):
+        if k == int(Tk.Amp):
             t.set_pos(t.pos + 1)
-            if k == int(Tk.Amp) and t.pos < end and a.toks.kind[t.pos] == int(Tk.KwMut):
-                k = int(Tk.KwMut)
+            let is_mut = t.pos < end and a.toks.kind[t.pos] == int(Tk.KwMut)
+            if is_mut:
                 t.set_pos(t.pos + 1)
             let target = self.read_ty(t, a, end)
-            return t.ref_to(target, k == int(Tk.KwMut))
+            return t.ref_to(target, is_mut)
         if k == int(Tk.LBracket):
             t.set_pos(t.pos + 1)
             let elem = self.read_ty(t, a, end)
@@ -131,7 +131,7 @@ class Reader:
 
     # Reads comma-separated types up to the token `close`, pushes them as arguments and returns
     # how many there were.
-    def read_list(self, t: &Tys, a: &Ast, end: int, close: int) -> int:
+    def read_list(self, t: &mut Tys, a: &Ast, end: int, close: int) -> int:
         # nested lists push their own arguments while this one is being read, so each
         # element is collected first and pushed after
         let found = new_buf(int, 8)
@@ -166,7 +166,7 @@ class Reader:
         return count
 
     # The type a TypeRef node spells.
-    def from_ref(self, t: &Tys, a: &Ast, node: int) -> int:
+    def from_ref(self, t: &mut Tys, a: &Ast, node: int) -> int:
         if node < 0:
             return 0
         t.set_pos(a.tok[node])
@@ -174,7 +174,7 @@ class Reader:
 
     # Gives the type parameters among `f`'s children the numbers 0, 1, … in `scope` and returns
     # the scope mark to pop back to.
-    def bind_params(mut self, t: &Tys, a: &Ast, f: int) -> int:
+    def bind_params(mut self, t: &mut Tys, a: &Ast, f: int) -> int:
         let mark = self.sc.loc.n
         let k = 0
         let p = a.child[f]
@@ -191,7 +191,7 @@ class Reader:
         return mark
 
     # The function type of `f` seen from `scope`; a method gets its receiver first.
-    def fn_sig(mut self, t: &Tys, a: &Ast, f: int, class_ty: int) -> int:
+    def fn_sig(mut self, t: &mut Tys, a: &Ast, f: int, class_ty: int) -> int:
         let mark = self.bind_params(t, a, f)
         let effect = 0
         let items = new_buf(int, 8)

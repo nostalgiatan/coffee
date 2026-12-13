@@ -1,7 +1,7 @@
-use * in tree_shape
+from tree_shape import *
 
 def check_params() -> int:
-    let a = parse("def f(mut x: int, y: mut T, z: &T) -> void:\n    x += 1\n")
+    let a = parse("def f(mut x: int, y: &mut T, z: &T) -> void:\n    x += 1\n")
     if a.err_count != 0:
         return 1
     let x = a.child[a.child[a.root]]
@@ -14,7 +14,7 @@ def check_params() -> int:
     if y < 0 or a.kind[y] != int(Nk.Param) or a.tok[y] != 8 or a.pd[y] != -1:
         return 1
     let u = a.pa[y]
-    if u < 0 or a.kind[u] != int(Nk.TypeRef) or a.tok[u] != 10 or a.end[u] != 12:
+    if u < 0 or a.kind[u] != int(Nk.TypeRef) or a.tok[u] != 10 or a.end[u] != 13:
         return 1
     return 0
 
@@ -27,21 +27,22 @@ def check_unary(src: str, op: int, flag: int) -> int:
         return 1
     return 0
 
-# syntax added after the first parser: `::`, `as`, `del a, b`, `take`/`clone`, `type`,
-# `else if`, match guards, empty class bodies and body-less `c def`.
+# syntax added after the first parser: `as`, `del a, b`, `take`/`clone`, `type`,
+# `elif`, match guards, empty class bodies and body-less `c def`.
 def main() -> int:
     let m = 0
-    m = m + miss_parse("let a = m::f\n", "P(L(m(w)))")
+    m = m + miss_parse("let copy = clean.f\n", "P(L(m(w)))")
+    m = m + miss_error("let a = T::f()\n", int(Ec.ExpectedNewline), 1)
     m = m + miss_parse("let a = b as int\n", "P(L(u(wt)))")
     m = m + miss_parse("def f() -> void:\n    del a, b\n", "P(F(tB(r(ww))))")
     m = m + miss_parse("def f() -> void:\n    let b = take a\n    let d = clone b\n", "P(F(tB(L([take](w))L([clone](w)))))")
     m = m + miss_parse("let mv = 1\n", "P(L(i))")
     m = m + check_params()
     m = m + check_unary("let b = take a\n", int(Tk.KwTake), -1)
-    m = m + check_unary("let b = mut a\n", int(Tk.Amp), 1)
+    m = m + check_unary("let b = &mut a\n", int(Tk.Amp), 1)
     m = m + check_unary("let b = &a\n", int(Tk.Amp), -1)
     m = m + miss_parse("type X: int\n", "P(e)")
-    m = m + miss_parse("def f() -> void:\n    if a:\n        b\n    else if c:\n        d\n", "P(F(tB(I(wB(;(w))I(wB(;(w)))))))")
+    m = m + miss_parse("def f() -> void:\n    if a:\n        b\n    elif c:\n        d\n", "P(F(tB(I(wB(;(w))I(wB(;(w)))))))")
     m = m + miss_parse("def f(e: E) -> int:\n    match e:\n        A if x -> return 1\n        _ -> return 0\n", "P(F(p(t)tB(M(wa(wB(R(i))w)a(wB(R(i)))))))")
     m = m + miss_parse("class A:\n", "P(C)")
     m = m + miss_parse("c def go() -> void:\n\nlet a = 1\n", "P(F(tB)L(i))")

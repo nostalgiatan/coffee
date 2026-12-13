@@ -3,10 +3,10 @@
 # The image is mapped at `gdb_base()`; the file has one section `.text` (address 0, the size of the
 # code) and the debug sections made from the line table by `ld/src/dwcore.cf`, with function addresses
 # that are offsets in the image. `add-symbol-file prog.cir.dbg 0x40000000` moves them to where the code is.
-use * in image
-use * in elf
-use * in dwcore
-use * in txt
+from image import *
+from elf import *
+from dwcore import *
+from txt import *
 
 def gdb_base() -> int:
     return 1073741824
@@ -34,18 +34,18 @@ def gdb_elf(im: &Image, dbg: &Txt) -> Txt:
                 w.put_byte(dbg.b[k])
             let at = im.find(&w)
             if at >= 0:
-                dw_push(&ta, at)
-                dw_push(&ts, fn_size(im, at))
+                dw_push(&mut ta, at)
+                dw_push(&mut ts, fn_size(im, at))
             else:
-                dw_push(&ta, 0 - 1)
-                dw_push(&ts, 0)
+                dw_push(&mut ta, 0 - 1)
+                dw_push(&mut ts, 0)
         start = i + 1
     let dab = new_txt()
     let din = new_txt()
     let dli = new_txt()
     let dfr = new_txt()
     let out = new_txt()
-    if not build_dwarf_core(dbg, &ta, &ts, &dab, &din, &dli, &dfr):
+    if not build_dwarf_core(dbg, &ta, &ts, &mut dab, &mut din, &mut dli, &mut dfr):
         return out
     let sh = new_txt()
     sh.put_byte(0)
@@ -80,16 +80,16 @@ def gdb_elf(im: &Image, dbg: &Txt) -> Txt:
     out.put_all(&dfr)
     let off_shs = out.n
     out.put_all(&sh)
-    pad_to(&out, 8)
+    pad_to(&mut out, 8)
     let shoff = out.n
     for k in 0..64:
         out.put_byte(0)
-    shdr(&out, n_text, 8, 6, 64, im.text_n, 0, 0, 16, 0)
-    shdr(&out, n_dab, 1, 0, off_dab, dab.n, 0, 0, 1, 0)
-    shdr(&out, n_din, 1, 0, off_din, din.n, 0, 0, 1, 0)
-    shdr(&out, n_dli, 1, 0, off_dli, dli.n, 0, 0, 1, 0)
-    shdr(&out, n_dfr, 1, 0, off_dfr, dfr.n, 0, 0, 1, 0)
-    shdr(&out, n_shs, 3, 0, off_shs, sh.n, 0, 0, 1, 0)
+    shdr(&mut out, n_text, 8, 6, 64, im.text_n, 0, 0, 16, 0)
+    shdr(&mut out, n_dab, 1, 0, off_dab, dab.n, 0, 0, 1, 0)
+    shdr(&mut out, n_din, 1, 0, off_din, din.n, 0, 0, 1, 0)
+    shdr(&mut out, n_dli, 1, 0, off_dli, dli.n, 0, 0, 1, 0)
+    shdr(&mut out, n_dfr, 1, 0, off_dfr, dfr.n, 0, 0, 1, 0)
+    shdr(&mut out, n_shs, 3, 0, off_shs, sh.n, 0, 0, 1, 0)
     let h = new_txt()
     h.put_byte(127)
     h.put("ELF")
@@ -98,19 +98,19 @@ def gdb_elf(im: &Image, dbg: &Txt) -> Txt:
     h.put_byte(1)
     for k in 0..9:
         h.put_byte(0)
-    w16(&h, 2)
-    w16(&h, 62)
-    w32(&h, 1)
-    w64(&h, 0)
-    w64(&h, 0)
-    w64(&h, shoff)
-    w32(&h, 0)
-    w16(&h, 64)
-    w16(&h, 0)
-    w16(&h, 0)
-    w16(&h, 64)
-    w16(&h, 7)
-    w16(&h, 6)
+    w16(&mut h, 2)
+    w16(&mut h, 62)
+    w32(&mut h, 1)
+    w64(&mut h, 0)
+    w64(&mut h, 0)
+    w64(&mut h, shoff)
+    w32(&mut h, 0)
+    w16(&mut h, 64)
+    w16(&mut h, 0)
+    w16(&mut h, 0)
+    w16(&mut h, 64)
+    w16(&mut h, 7)
+    w16(&mut h, 6)
     for k in 0..64:
         out.b[k] = h.b[k]
     return out

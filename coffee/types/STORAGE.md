@@ -51,8 +51,9 @@ borrow copies the pointer and owns nothing. The memory stage reads it from here.
 `&T` is a `ptr`. For a *handle* type (`str`, class, enum with payloads, `object`, raw `buf`)
 the reference **is** the handle: a borrowed copy of the same pointer, so `&str` can go to C
 as a `const char *` and `&Class` needs no second indirection. For every other type it points
-at the place holding the value. `*r` reverses this. This is the one place where the rule
-depends on the form of the target, and it depends on nothing else.
+at the place holding the value. `*r` reverses this. A writable `&mut str`
+points to the slot holding the string pointer so a replacement updates the
+owner. See [mutable strings](../ir/MUT_STR.md).
 
 ## String literals
 

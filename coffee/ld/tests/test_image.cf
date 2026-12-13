@@ -1,15 +1,15 @@
 # The relocation step on its own, for a loader that keeps the image in memory: the same image
 # relocated for two load addresses differs exactly where an absolute address is stored.
-use * in kit
+from kit import *
 
 def main() -> int:
     let bad = 0
     let m = new_mk()
     let dt = new_txt()
-    put_zeros(&dt, 16)
+    put_zeros(&mut dt, 16)
     let s_dt = m.data(&dt)
     let c = new_txt()
-    hex(&c, "E8 00000000 C3")
+    hex(&mut c, "E8 00000000 C3")
     let s_text = m.text(&c)
     let y_main = m.func("main", s_text, 0)
     let y_help = m.undef("helper")
@@ -18,15 +18,15 @@ def main() -> int:
     m.rel(s_dt, 0, 1, y_help, 0)
     m.rel(s_dt, 8, 1, y_weak, 0)
     let l = new_linker()
-    add_obj(&l, &m.bytes(), "main.o")
-    add_obj(&l, &const_fn_obj("helper", 5), "helper.o")
+    add_obj(&mut l, &m.bytes(), "main.o")
+    add_obj(&mut l, &const_fn_obj("helper", 5), "helper.o")
     l.check_undefined()
     l.layout()
     if l.errs > 0:
         return 1
     let a = l.build_image()
     let b = l.build_image()
-    if l.apply_relocs(&a, 65536) != 0 or l.apply_relocs(&b, 131072) != 0:
+    if l.apply_relocs(&mut a, 65536) != 0 or l.apply_relocs(&mut b, 131072) != 0:
         return 2
     let main_at = l.sym_addr(l.find_def("main"), 0)
     let help_at = l.sym_addr(l.find_def("helper"), 0)

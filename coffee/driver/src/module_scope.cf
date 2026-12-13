@@ -1,5 +1,5 @@
-use * in alias
-use * in names
+from alias import *
+from names import *
 
 # A name in one file denotes (target file, original spelling). Module aliases
 # have remote = -1. A wildcard has local = -1 and is expanded after discovery.
@@ -47,7 +47,7 @@ class ModuleRows:
         return -1
 
 def module_rows() -> ModuleRows:
-    return ModuleRows { owner: new_buf(int, 16), line: new_buf(int, 16), local: new_buf(int, 16), target: new_buf(int, 16), remote: new_buf(int, 16), n: 0, head: new_buf(int, 16), link: new_buf(int, 16) }
+    return ModuleRows(owner=new_buf(int, 16), line=new_buf(int, 16), local=new_buf(int, 16), target=new_buf(int, 16), remote=new_buf(int, 16), n=0, head=new_buf(int, 16), link=new_buf(int, 16))
 
 def module_ident(k: int) -> bool:
     return k == int(Tk.Ident) or k == int(Tk.KwC)
@@ -68,27 +68,18 @@ class ModuleScope:
     abi: buf<int>
     prefix: Txt
 
-    def record(mut self, text: &Txt, u: int, ln: int, dest: int) -> void:
-        let tk = lex_bytes(&text.b, text.n)
-        let inn = -1
-        for q in 1..tk.count:
-            if tk.kind[q] == int(Tk.KwIn):
-                inn = q
-        if inn < 0:
-            if tk.kind_at(2) == int(Tk.KwAs) and module_ident(tk.kind_at(3)):
-                let alias = self.names.intern(&slice(text, tk.start[3], tk.end[3]))
-                self.uses.add(u, ln, alias, dest, -1)
-            else:
-                self.uses.add(u, ln, -1, dest, -1)
+    # Module aliases, wildcards and selected names share one binding table.
+    def record_members(mut self, text: &Txt, tk: &Tokens, first: int, end: int, u: int, ln: int, dest: int) -> void:
+        let q = first
+        if tk.kind_at(q) == int(Tk.KwAs):
+            let alias = self.names.intern(&slice(text, tk.start[q + 1], tk.end[q + 1]))
+            self.uses.add(u, ln, alias, dest, -1)
             return
-        self.record_members(text, &tk, 1, inn, u, ln, dest)
-
-    # Both syntaxes bind the same list of names to one resolved source unit.
-    def record_members(mut self, text: &Txt, tk: &Tokens, q: int, end: int, u: int, ln: int, dest: int) -> void:
+        if tk.kind_at(q) == int(Tk.Star):
+            self.uses.add(u, ln, -1, dest, -1)
+            return
         while q < end and tk.kind[q] != int(Tk.Newline):
-            if tk.kind[q] == int(Tk.Star):
-                self.uses.add(u, ln, -1, dest, -1)
-            elif module_ident(tk.kind[q]):
+            if module_ident(tk.kind[q]):
                 let orig = self.names.intern(&slice(text, tk.start[q], tk.end[q]))
                 let name = orig
                 if tk.kind_at(q + 1) == int(Tk.KwAs) and module_ident(tk.kind_at(q + 2)):
@@ -99,10 +90,10 @@ class ModuleScope:
 
     def spelling(self, id: int) -> str:
         let word = new_txt()
-        self.names.put(&word, id)
+        self.names.put(&mut word, id)
         return txt_str(&word)
 
-    def bind(mut self, fl: &Flat, u: int, ln: int, name: int, dest: int, orig: int) -> void:
+    def bind(mut self, fl: &mut Flat, u: int, ln: int, name: int, dest: int, orig: int) -> void:
         let i = self.bound.lookup(u, name)
         if i < 0:
             self.bound.add(u, ln, name, dest, orig)
@@ -115,7 +106,7 @@ class ModuleScope:
             let file = fl.unit_name(u)
             say(f"{fl.source_prefix(u, ln)}error: conflicting binding '{self.spelling(name)}' (also at {txt_str(&file)}:{first}), use distinct aliases\n")
 
-    def collect(mut self, fl: &Flat, tk: &Tokens, offset: int) -> void:
+    def collect(mut self, fl: &mut Flat, tk: &Tokens, offset: int) -> void:
         for q in 0..tk.count:
             if tk.start[q] < offset or tk.col[q] != 1:
                 continue
@@ -139,7 +130,7 @@ class ModuleScope:
             self.defs.add(u, ln, id, u, id)
             self.bind(fl, u, ln, id, u, id)
 
-    def imports(mut self, fl: &Flat) -> void:
+    def imports(mut self, fl: &mut Flat) -> void:
         self.opened = new_buf(int, fl.nunit)
         self.opened[0] = 1
         self.clash = new_buf(int, self.names.cnt + 1)
@@ -170,7 +161,7 @@ class ModuleScope:
                     self.opened[dest] = -1
                 self.bind(fl, u, ln, local, dest, orig)
 
-    def missing(self, fl: &Flat, u: int, ln: int, dest: int, word: str) -> void:
+    def missing(self, fl: &mut Flat, u: int, ln: int, dest: int, word: str) -> void:
         let file = fl.unit_name(dest)
         fl.count_error()
         say(f"{fl.source_prefix(u, ln)}error: module '{txt_str(&file)}' has no declaration '{word}'\n")
@@ -180,7 +171,7 @@ class ModuleScope:
             return False
         return self.opened[dest] != 1 or self.clash[id] != 0
 
-    def put_symbol(self, out: &Txt, dest: int, id: int) -> void:
+    def put_symbol(self, out: &mut Txt, dest: int, id: int) -> void:
         if self.private_name(dest, id):
             out.put_all(&self.prefix)
             out.put_int(dest)
@@ -199,12 +190,12 @@ class ModuleScope:
         let out = new_txt()
         let id = self.names.find(&txt_of(original))
         if self.defs.lookup(dest, id) >= 0:
-            self.put_symbol(&out, dest, id)
+            self.put_symbol(&mut out, dest, id)
         return out
 
     # Delay the prelude until explicit imports and even later definitions
     # are known. All files needing print share the same std source unit.
-    def implicit_print(mut self, fl: &Flat, tk: &Tokens) -> void:
+    def implicit_print(mut self, fl: &mut Flat, tk: &Tokens) -> void:
         let calls = print_calls(fl, tk)
         let id = self.names.intern(&txt_of("print"))
         for i in 0..self.uses.n:
@@ -218,12 +209,12 @@ class ModuleScope:
                 continue
             if target < 0:
                 let root = copy_txt(&fl.root)
-                target = fl.import_unit(&root, &txt_of("std"), True, &self, u, ln)
+                target = fl.import_unit(&root, &txt_of("std"), &mut self, u, ln)
                 if target < 0:
                     return
             self.uses.add(u, ln, id, target, id)
 
-    def resolve(mut self, fl: &Flat, prelude: bool) -> void:
+    def resolve(mut self, fl: &mut Flat, prelude: bool) -> void:
         let tk = lex_bytes(&fl.out.b, fl.out.n)
         self.collect(fl, &tk, 0)
         if prelude and fl.errs == 0:
@@ -250,24 +241,22 @@ class ModuleScope:
             self.prefix.put_byte('_')
             pattern = txt_str(&self.prefix)
         let out = new_txt()
-        self.rewrite(fl, &module_tokens(&fl.out, &tk), &out)
+        self.rewrite(fl, &module_tokens(&fl.out, &tk), &mut out)
         fl.out = out
 
-    def rewrite(self, fl: &Flat, tk: &Tokens, out: &Txt) -> void:
+    def rewrite(self, fl: &mut Flat, tk: &Tokens, out: &mut Txt) -> void:
         let pos = 0
         let word = new_txt()
         let locals = module_locals(self.names.cnt + 1)
-        let in_use = False
+        let import_line = -1
         let q = -1
         while q + 1 < tk.count:
             q = q + 1
             let k = tk.kind[q]
             locals.step(tk, q)
-            if k == int(Tk.KwUse):
-                in_use = True
-            elif k == int(Tk.Newline):
-                in_use = False
-            if in_use or not module_ident(k) or module_member(tk, q):
+            if k == int(Tk.KwUse) or (k == int(Tk.Ident) and tk.col[q] == 1 and is_import_line(&fl.out, tk.start[q], fl.out.n)):
+                import_line = tk.line[q]
+            if tk.line[q] == import_line or not module_ident(k) or module_member(tk, q):
                 continue
             word.clear()
             for z in tk.start[q]..tk.end[q]:
@@ -316,4 +305,4 @@ class ModuleScope:
             pos = pos + 1
 
 def new_module_scope() -> ModuleScope:
-    return ModuleScope { names: new_names(), uses: module_rows(), defs: module_rows(), bound: module_rows(), opened: new_buf(int, 1), clash: new_buf(int, 1), abi: new_buf(int, 16), prefix: txt_of("__cfm") }
+    return ModuleScope(names=new_names(), uses=module_rows(), defs=module_rows(), bound=module_rows(), opened=new_buf(int, 1), clash=new_buf(int, 1), abi=new_buf(int, 16), prefix=txt_of("__cfm"))

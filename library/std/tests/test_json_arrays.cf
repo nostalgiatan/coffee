@@ -1,0 +1,71 @@
+from std.json import JsonCode, json_field_array, json_array
+from std.strings import StringBuilder, contains
+
+def array_error(text: &str, code: int) -> bool:
+    try:
+        let items = json_array(text, -1)
+    except Error as err:
+        return err.code == code
+    return False
+
+def array_values() -> int raises Error:
+    let raw = json_field_array("{\"\\u0061\": [ \"hi\\u0000\", -9, 0.25e1, true, {\"v\":1}, [2,3] ] }", "a")?
+    let items = json_array(&raw, 6)?
+    del raw
+    if items.count != 6 or items.item_int(1)? != -9 or items.item_float(2)? != 2.5:
+        return 1
+    if items.item_array(5)? != "[2,3]" or items.item_object(4)? != "{\"v\":1}":
+        return 2
+    if not items.item_bool(3)? or len(items.item_str(0)?) != 3:
+        return 3
+    let empty = json_array(" \n[ ]\t", 0)?
+    if empty.count != 0:
+        return 4
+    let b = StringBuilder.new()
+    b.append("[0")
+    for i in 1..150:
+        b.append(&f",{i}")
+    b.append("]")
+    let many = json_array(&b.build(), -1)?
+    if many.count != 150 or many.item_int(149)? != 149 or many.item_int(0)? != 0:
+        return 5
+    return 0
+
+def main() -> int:
+    try:
+        let status = array_values()
+        if status != 0:
+            return status
+    except Error as err:
+        return 10 + err.code
+    if not array_error("{}", int(JsonCode.Type)) or not array_error("[1,]", int(JsonCode.Syntax)) or not array_error("[] []", int(JsonCode.Syntax)):
+        return 20
+    let b = StringBuilder.new()
+    for i in 0..129:
+        b.append("[")
+    for i in 0..129:
+        b.append("]")
+    if not array_error(&b.build(), int(JsonCode.Depth)):
+        return 21
+    try:
+        let items = json_array("[0,1.2]", -1)
+        let wrong = items.item_int(1)
+        return 22
+    except Error as err:
+        if err.code != int(JsonCode.Type) or not contains(&err.note, "[1]"):
+            return 23
+    try:
+        let items = json_array("[9223372036854775808]", -1)
+        let wrong = items.item_int(0)
+        return 24
+    except Error as err:
+        if err.code != int(JsonCode.Range):
+            return 25
+    try:
+        let items = json_array("[]", -1)
+        let wrong = items.item_str(0)
+        return 26
+    except Error as err:
+        if err.code != int(JsonCode.Range):
+            return 27
+    return 0

@@ -7,11 +7,11 @@
 # into the linear memory, which must be followed by `l`, the number of bytes at it (the whole range must be mapped
 # memory of the module, else the run ends in a trap), `l` that length. The result is `i`, `v` (none) or `p` (an
 # address in the linear memory becomes its offset, any other 0). At most six arguments, no floating point.
-use * in asm
-use * in txt
-use * in loader
-use * in asm_a64
-use * in asm_rv
+from asm import *
+from txt import *
+from loader import *
+from asm_a64 import *
+from asm_rv import *
 
 class Hosts:
     names: Txt
@@ -52,7 +52,7 @@ class Hosts:
         return name_txt(&self.sigs, self.sig_at[k])
 
 def new_hosts() -> Hosts:
-    return Hosts { names: new_txt(), sigs: new_txt(), at: new_buf(int, 4), sig_at: new_buf(int, 4), addr: new_buf(int, 4), n: 0 }
+    return Hosts(names=new_txt(), sigs=new_txt(), at=new_buf(int, 4), sig_at=new_buf(int, 4), addr=new_buf(int, 4), n=0)
 
 # Is `sig` a signature (see above)?
 def sig_ok(sig: &Txt) -> bool:
@@ -148,40 +148,40 @@ def host_tramp_a64(fn_addr: int, sig: &Txt, region: int, lo: int, limit: int, ct
         if sig.b[i] == 112:
             let p = i
             let l = i + 1
-            a64_mov_ri(&a, 11, limit)
-            a64_cmp_rr(&a, l, 11)
-            a64_bcc(&a, ac_hi(), bad)
-            a64_extend(&a, p, p, 4, False)
-            a64_mov_ri(&a, 10, lo)
-            a64_cmp_rr(&a, p, 10)
-            a64_bcc(&a, ac_lo(), bad)
-            a64_add_rr(&a, 10, p, l)
-            a64_cmp_rr(&a, 10, 11)
-            a64_bcc(&a, ac_hi(), bad)
-            a64_add_rr(&a, p, p, 28)
+            a64_mov_ri(&mut a, 11, limit)
+            a64_cmp_rr(&mut a, l, 11)
+            a64_bcc(&mut a, ac_hi(), bad)
+            a64_extend(&mut a, p, p, 4, False)
+            a64_mov_ri(&mut a, 10, lo)
+            a64_cmp_rr(&mut a, p, 10)
+            a64_bcc(&mut a, ac_lo(), bad)
+            a64_add_rr(&mut a, 10, p, l)
+            a64_cmp_rr(&mut a, 10, 11)
+            a64_bcc(&mut a, ac_hi(), bad)
+            a64_add_rr(&mut a, p, p, 28)
         i = i + 1
-    a64_addsub_ri(&a, True, 31, 31, 16)
-    a64_save_fp_lr(&a)
-    a64_mov_ri(&a, 9, fn_addr)
-    a64_blr(&a, 9)
-    a64_load_fp_lr(&a)
-    a64_addsub_ri(&a, False, 31, 31, 16)
+    a64_addsub_ri(&mut a, True, 31, 31, 16)
+    a64_save_fp_lr(&mut a)
+    a64_mov_ri(&mut a, 9, fn_addr)
+    a64_blr(&mut a, 9)
+    a64_load_fp_lr(&mut a)
+    a64_addsub_ri(&mut a, False, 31, 31, 16)
     if sig.b[i + 1] == 112:
         let ok = a.new_label()
-        a64_sub_rr(&a, 0, 0, 28)
-        a64_mov_ri(&a, 11, limit)
-        a64_cmp_rr(&a, 0, 11)
-        a64_bcc(&a, ac_lo(), ok)
-        a64_mov_ri(&a, 0, 0)
+        a64_sub_rr(&mut a, 0, 0, 28)
+        a64_mov_ri(&mut a, 11, limit)
+        a64_cmp_rr(&mut a, 0, 11)
+        a64_bcc(&mut a, ac_lo(), ok)
+        a64_mov_ri(&mut a, 0, 0)
         a.bind(ok)
-    a64_ret(&a)
+    a64_ret(&mut a)
     a.bind(bad)
-    a64_mov_ri(&a, 10, ctrl)
-    a64_mov_ri(&a, 11, 11)
-    a64_st(&a, 10, 16, 11, 8)
-    a64_mov_ri(&a, 9, trap)
-    a64_w(&a, 3592355840 | (9 << 5))
-    a64_end_fun(&a)
+    a64_mov_ri(&mut a, 10, ctrl)
+    a64_mov_ri(&mut a, 11, 11)
+    a64_st(&mut a, 10, 16, 11, 8)
+    a64_mov_ri(&mut a, 9, trap)
+    a64_w(&mut a, 3592355840 | (9 << 5))
+    a64_end_fun(&mut a)
     return clone a.c
 
 # The same trampoline for riscv64: the arguments in a0 to a5, s10 the start of the linear memory.
@@ -194,34 +194,34 @@ def host_tramp_rv(fn_addr: int, sig: &Txt, region: int, lo: int, limit: int, ctr
         if sig.b[i] == 112:
             let p = 10 + i
             let l = 11 + i
-            rv_li(&a, 5, limit)
-            rv_bcc(&a, 6, 5, l, bad)
-            rv_extend(&a, p, p, 4, False)
-            rv_li(&a, 6, lo)
-            rv_bcc(&a, 6, p, 6, bad)
-            rv_add(&a, 7, p, l)
-            rv_bcc(&a, 6, 5, 7, bad)
-            rv_add(&a, p, p, 26)
+            rv_li(&mut a, 5, limit)
+            rv_bcc(&mut a, 6, 5, l, bad)
+            rv_extend(&mut a, p, p, 4, False)
+            rv_li(&mut a, 6, lo)
+            rv_bcc(&mut a, 6, p, 6, bad)
+            rv_add(&mut a, 7, p, l)
+            rv_bcc(&mut a, 6, 5, 7, bad)
+            rv_add(&mut a, p, p, 26)
         i = i + 1
-    rv_addi(&a, 2, 2, 0 - 16)
-    rv_st(&a, 2, 0, 1, 8)
-    rv_li(&a, 5, fn_addr)
-    rv_callr(&a, 5)
-    rv_ld(&a, 1, 2, 0, 8)
-    rv_addi(&a, 2, 2, 16)
+    rv_addi(&mut a, 2, 2, 0 - 16)
+    rv_st(&mut a, 2, 0, 1, 8)
+    rv_li(&mut a, 5, fn_addr)
+    rv_callr(&mut a, 5)
+    rv_ld(&mut a, 1, 2, 0, 8)
+    rv_addi(&mut a, 2, 2, 16)
     if sig.b[i + 1] == 112:
         let ok = a.new_label()
-        rv_sub(&a, 10, 10, 26)
-        rv_li(&a, 5, limit)
-        rv_bcc(&a, 6, 10, 5, ok)
-        rv_li(&a, 10, 0)
+        rv_sub(&mut a, 10, 10, 26)
+        rv_li(&mut a, 5, limit)
+        rv_bcc(&mut a, 6, 10, 5, ok)
+        rv_li(&mut a, 10, 0)
         a.bind(ok)
-    rv_ret(&a)
+    rv_ret(&mut a)
     a.bind(bad)
-    rv_li(&a, 5, ctrl)
-    rv_li(&a, 6, 11)
-    rv_st(&a, 5, 16, 6, 8)
-    rv_li(&a, 7, trap)
-    rv_w(&a, (7 << 15) | 103)
-    rv_end_fun(&a)
+    rv_li(&mut a, 5, ctrl)
+    rv_li(&mut a, 6, 11)
+    rv_st(&mut a, 5, 16, 6, 8)
+    rv_li(&mut a, 7, trap)
+    rv_w(&mut a, (7 << 15) | 103)
+    rv_end_fun(&mut a)
     return clone a.c

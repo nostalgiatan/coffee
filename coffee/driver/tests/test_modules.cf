@@ -1,8 +1,8 @@
 # Run inside tea's test directory. Exercise the current flattener directly,
 # then hand the standalone result (no Coffee imports) to the host compiler.
-use * in cstr
-use * in files
-use * in flat
+from cstr import *
+from files import *
+from flat import *
 use system in libc of c
 
 def module_check(ok: bool, label: str) -> int:
@@ -27,25 +27,25 @@ def module_run(fl: &Flat, label: str) -> int:
 def module_examples() -> int:
     write_file(&txt_of("left.cf"), &txt_of("let base = 2\nclass Box:\n    value: int\n    def value_of(self) -> int:\n        return self.value\ndef helper(n: int) -> int:\n    if n == 0:\n        return base\n    return helper(n - 1) + 1\ndef value() -> int:\n    return helper(3)\n"))
     write_file(&txt_of("right.cf"), &txt_of("let base = 6\nclass Box:\n    value: int\n    def value_of(self) -> int:\n        return self.value + 1\ndef helper(n: int) -> int:\n    return base * n\ndef value() -> int:\n    return helper(2)\n"))
-    let src = "use left as a\nuse right as b\nuse left as again\ndef value() -> int:\n    return 30\ndef main() -> int:\n    let x: a.Box = a.Box { value: a.value() }\n    let y = b.Box { value: b.value() }\n    let text = \"a.value()\" # b.value()\n    return x.value_of() + y.value_of() + again.value() + value() - 53\n"
+    let src = "import left as a\nimport right as b\nimport left as again\ndef value() -> int:\n    return 30\ndef main() -> int:\n    let x: a.Box = a.Box(value=a.value())\n    let y = b.Box(value=b.value())\n    let text = \"a.value()\" # b.value()\n    return x.value_of() + y.value_of() + again.value() + value() - 53\n"
     let fl = module_test(&src)
     let misses = module_run(&fl, "qualified functions, globals, types and recursion")
-    let rescue = module_test("use left as err\ndef main() -> int:\n    let n = err.value()\n    try:\n        raise Error(n)\n    except Error as err:\n        n = err.code\n    return n - err.value()\n")
+    let rescue = module_test("import left as err\ndef main() -> int:\n    let n = err.value()\n    try:\n        raise Error(n)\n    except Error as err:\n        n = err.code\n    return n - err.value()\n")
     misses += module_run(&rescue, "exception binding shadows module in handler only")
     misses = misses + module_check(fl.nunit == 3, "one unit per resolved file")
     misses = misses + module_check(find_in(&fl.out, 0, fl.out.n, "\"a.value()\" # b.value()") >= 0, "literal and comment")
     misses = misses + module_check(fl.src_of_line(fl.lines - 1) == 10 and fl.unit_of_line(fl.lines - 1) == 0, "parent source map")
-    let selected = module_test("use value as first, helper as h in left\nuse value as second in right\ndef value() -> int:\n    return 4\ndef main() -> int:\n    return first() + second() + h(0) + value() - 23\n")
+    let selected = module_test("from left import value as first, helper as h\nfrom right import value as second\ndef value() -> int:\n    return 4\ndef main() -> int:\n    return first() + second() + h(0) + value() - 23\n")
     misses = misses + module_run(&selected, "selective imports and local definition")
-    let mixed = module_test("use * in left\nuse right as other\nuse left as one\ndef main() -> int:\n    return value() + other.value() + one.value() - 22\n")
+    let mixed = module_test("from left import *\nimport right as other\nimport left as one\ndef main() -> int:\n    return value() + other.value() + one.value() - 22\n")
     misses = misses + module_run(&mixed, "mixed open and qualified imports")
-    let shadow = module_test("use left as a\nuse value as read_value in right\nclass Cell:\n    a: int\ndef local(a: Cell, read_value: int) -> int:\n    return a.a + read_value\ndef main() -> int:\n    let a = Cell { a: a.value() }\n    let read_value = read_value()\n    return local(a, read_value) - 17\n")
+    let shadow = module_test("import left as a\nfrom right import value as read_value\nclass Cell:\n    a: int\ndef local(a: Cell, read_value: int) -> int:\n    return a.a + read_value\ndef main() -> int:\n    let a = Cell(a=a.value())\n    let read_value = read_value()\n    return local(a, read_value) - 17\n")
     misses = misses + module_run(&shadow, "parameters, local initializers and fields")
-    let interp = module_test("use left as a\nuse right as b\ndef main() -> int:\n    let s = f\"a.value() {a.value()}:{b.value()}\"\n    return len(s) - 14\n")
+    let interp = module_test("import left as a\nimport right as b\ndef main() -> int:\n    let s = f\"a.value() {a.value()}:{b.value()}\"\n    return len(s) - 14\n")
     misses = misses + module_run(&interp, "interpolated calls")
-    let capture = module_test("use * in left\nuse left as a\ndef main() -> int:\n    let value = 1\n    let __cfm1_value = 2\n    return a.value() - value - __cfm1_value - 2\n")
+    let capture = module_test("from left import *\nimport left as a\ndef main() -> int:\n    let value = 1\n    let __cfm1_value = 2\n    return a.value() - value - __cfm1_value - 2\n")
     misses = misses + module_run(&capture, "qualified calls avoid local and generated names")
-    let loop = module_test("use left as a\ndef main() -> int:\n    let n = 0\n    for a in 0..a.value():\n        n = n + a\n    return n - a.value() * 2\n")
+    let loop = module_test("import left as a\ndef main() -> int:\n    let n = 0\n    for a in 0..a.value():\n        n = n + a\n    return n - a.value() * 2\n")
     misses = misses + module_run(&loop, "loop variable scope")
     return misses
 
@@ -54,46 +54,46 @@ def module_graph() -> int:
         return 1
     write_file(&txt_of("east/local.cf"), &txt_of("def shared() -> int:\n    return 10\n"))
     write_file(&txt_of("west/local.cf"), &txt_of("def shared() -> int:\n    return 20\n"))
-    let wrapper = txt_of("use local as part\ndef read_part() -> int:\n    return part.shared()\n")
+    let wrapper = txt_of("import local as part\ndef read_part() -> int:\n    return part.shared()\n")
     write_file(&txt_of("east/e.cf"), &wrapper)
     write_file(&txt_of("west/w.cf"), &wrapper)
     let fl = new_flat()
     fl.add_dir(&txt_of("east"))
     fl.add_dir(&txt_of("west"))
-    fl.flatten(&txt_of("use e as a\nuse w as b\ndef main() -> int:\n    return a.read_part() * 2 - b.read_part()\n"), &txt_of("."), &txt_of("entry.cf"))
+    fl.flatten(&txt_of("import e as a\nimport w as b\ndef main() -> int:\n    return a.read_part() * 2 - b.read_part()\n"), &txt_of("."), &txt_of("entry.cf"))
     let m = module_check(fl.nunit == 5, "resolved paths distinguish same basename")
     m = m + module_run(&fl, "file-local aliases over separate dependencies")
     write_file(&txt_of("leaf.cf"), &txt_of("use write in libc of c\ndef leaf_fn() -> int:\n    return 3\n"))
-    write_file(&txt_of("branch.cf"), &txt_of("use * in leaf\ndef branch_fn() -> int:\n    return leaf_fn()\n"))
-    let plain = module_test("use * in branch\nuse * in leaf\ndef main() -> int:\n    return branch_fn() - leaf_fn()\n")
+    write_file(&txt_of("branch.cf"), &txt_of("from leaf import *\ndef branch_fn() -> int:\n    return leaf_fn()\n"))
+    let plain = module_test("from branch import *\nfrom leaf import *\ndef main() -> int:\n    return branch_fn() - leaf_fn()\n")
     m = m + module_check(plain.nunit == 3 and plain.errs == 0 and plain.out.is("use write in libc of c\ndef leaf_fn() -> int:\n    return 3\n\ndef branch_fn() -> int:\n    return leaf_fn()\n\n\ndef main() -> int:\n    return branch_fn() - leaf_fn()\n\n"), "unchanged diamond and C use")
-    write_file(&txt_of("cycle.cf"), &txt_of("use * in entry\ndef cycle_fn() -> int:\n    return 1\n"))
-    let cycle = module_test("use * in cycle\ndef main() -> int:\n    return cycle_fn() - 1\n")
+    write_file(&txt_of("cycle.cf"), &txt_of("from entry import *\ndef cycle_fn() -> int:\n    return 1\n"))
+    let cycle = module_test("from cycle import *\ndef main() -> int:\n    return cycle_fn() - 1\n")
     m = m + module_check(cycle.errs == 0 and cycle.nunit == 2, "cycle back to entry")
     return m
 
 def module_conflicts() -> int:
     write_file(&txt_of("one.cf"), &txt_of("def shared() -> int:\n    return 1\n"))
     write_file(&txt_of("two.cf"), &txt_of("def shared() -> int:\n    return 2\n"))
-    let m = module_check(module_test("use one as a\nuse two as a\n").errs == 1, "duplicate module alias")
-    m = m + module_check(module_test("use * in one\nuse two\n").errs == 1, "wildcard clash")
-    m = m + module_check(module_test("use shared in one\nuse shared in two\n").errs == 1, "selective clash")
-    m = m + module_check(module_test("use one as a\nuse two as b\ndef main() -> int:\n    return shared()\n").errs == 1, "ambiguous unqualified call")
-    m = m + module_check(module_test("use one as a\nuse shared as a in two\n").errs == 1, "mixed alias clash")
-    m = m + module_check(module_test("use shared as f in one\ndef f() -> int:\n    return 0\n").errs == 1, "local declaration clash")
-    m = m + module_check(module_test("use nope in one\n").errs == 1, "missing import")
-    m = m + module_check(module_test("use one as a\nuse two as b\ndef main() -> int:\n    return b.nope()\n").errs == 1, "unknown member")
-    m = m + module_check(module_test("use one as a\ndef other() -> int:\n    return 0\ndef main() -> int:\n    return a.other()\n").errs == 1, "member must belong to its target")
-    write_file(&txt_of("wrapper.cf"), &txt_of("use one as u\nuse two as u\n"))
-    m = m + module_check(module_test("use * in wrapper\n").errs == 1, "conflict in dependency")
+    let m = module_check(module_test("import one as a\nimport two as a\n").errs == 1, "duplicate module alias")
+    m = m + module_check(module_test("from one import *\nfrom two import *\n").errs == 1, "wildcard clash")
+    m = m + module_check(module_test("from one import shared\nfrom two import shared\n").errs == 1, "selective clash")
+    m = m + module_check(module_test("import one as a\nimport two as b\ndef main() -> int:\n    return shared()\n").errs == 1, "ambiguous unqualified call")
+    m = m + module_check(module_test("import one as a\nfrom two import shared as a\n").errs == 1, "mixed alias clash")
+    m = m + module_check(module_test("from one import shared as f\ndef f() -> int:\n    return 0\n").errs == 1, "local declaration clash")
+    m = m + module_check(module_test("from one import nope\n").errs == 1, "missing import")
+    m = m + module_check(module_test("import one as a\nimport two as b\ndef main() -> int:\n    return b.nope()\n").errs == 1, "unknown member")
+    m = m + module_check(module_test("import one as a\ndef other() -> int:\n    return 0\ndef main() -> int:\n    return a.other()\n").errs == 1, "member must belong to its target")
+    write_file(&txt_of("wrapper.cf"), &txt_of("import one as u\nimport two as u\n"))
+    m = m + module_check(module_test("from wrapper import *\n").errs == 1, "conflict in dependency")
     let api = txt_of("c def api_value() -> int:\n    return 1\n")
     write_file(&txt_of("api_a.cf"), &api)
     write_file(&txt_of("api_b.cf"), &api)
-    let fixed = module_test("use api_a as api\ndef main() -> int:\n    return api.api_value() - 1\n")
+    let fixed = module_test("import api_a as api\ndef main() -> int:\n    return api.api_value() - 1\n")
     m = m + module_check(fixed.errs == 0 and find_in(&fixed.out, 0, fixed.out.n, "c def api_value()") >= 0 and find_in(&fixed.out, 0, fixed.out.n, "return api_value()") >= 0, "fixed C name")
-    m = m + module_check(module_test("use api_a as a\nuse api_b as b\n").errs == 1, "duplicate C exports")
-    let legacy = renamed_aliases(&txt_of("use one as x\nuse a as y, b as z in two\ndef f() -> int:\n    return x.f() + y() + z()\n"))
-    m = m + module_check(legacy.is("use one as x\nuse a as y, b as z in two\ndef f() -> int:\n    return f() + a() + b()\n"), "standalone alias helper")
+    m = m + module_check(module_test("import api_a as a\nimport api_b as b\n").errs == 1, "duplicate C exports")
+    let legacy = renamed_aliases(&txt_of("import one as x\nfrom two import a as y, b as z\ndef f() -> int:\n    return x.f() + y() + z()\n"))
+    m = m + module_check(legacy.is("import one as x\nfrom two import a as y, b as z\ndef f() -> int:\n    return f() + a() + b()\n"), "standalone alias helper")
     return m
 
 def main() -> int:

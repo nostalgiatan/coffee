@@ -12,7 +12,7 @@ def stream(seed: &str, index: int) -> Stream:
     let h = 1
     for j in 0..len(key):
         h = (h * 131 + int(key[j])) % 2147483646
-    return Stream { state: h + 1 }
+    return Stream(state=h + 1)
 
 # Nodes 0..3 are x, i, start and a constant. Each new node joins
 # two adjacent subtrees, so all four operands occur exactly once.
@@ -22,8 +22,8 @@ class Expr:
     rhs: buf<int>
     op: buf<int>
 
-def expression(rng: &Stream) -> Expr:
-    let e = Expr { literal: 2 + rng.below(14), lhs: new_buf(int, 7), rhs: new_buf(int, 7), op: new_buf(int, 7) }
+def expression(rng: &mut Stream) -> Expr:
+    let e = Expr(literal=2 + rng.below(14), lhs=new_buf(int, 7), rhs=new_buf(int, 7), op=new_buf(int, 7))
     let roots = [0, 1, 2, 3]
     for k in 0..3:
         let pos = k + rng.below(4 - k)
@@ -112,9 +112,9 @@ def generate(seed: &str, index: int) -> Sample:
     let period = 2 + rng.below(5)
     let shift = rng.below(period)
     let cut = 1 + rng.below(period - 1)
-    let left = expression(&rng)
-    let right = expression(&rng)
-    let p = Program { period: period, shift: shift, cut: cut, left: left, right: right }
+    let left = expression(&mut rng)
+    let right = expression(&mut rng)
+    let p = Program(period=period, shift=shift, cut=cut, left=left, right=right)
     let counts = [0, 1, period, 7 + rng.below(6)]
     let calls = ""
     let expected = ""
@@ -140,7 +140,7 @@ def generate(seed: &str, index: int) -> Sample:
     let b = render(&p.right, 6)
     source = source + f"        if (i + {shift}) % {period} < {cut}:\n            x = {a} % 1009\n        else:\n            x = {b} % 1009\n"
     if transfer:
-        source = source + "        accumulate(mut total, x, i)\n"
+        source = source + "        accumulate(&mut total, x, i)\n"
     else:
         source = source + "        total = total + x * (i + 1)\n"
     if index % 2 == 1:
@@ -151,7 +151,7 @@ def generate(seed: &str, index: int) -> Sample:
     else:
         source = source + "    return total\n\ndef main() -> int:\n    let output = " + formatted + "\n"
     source = source + "    write(1, output as object, len(output))\n    return 0\n"
-    return Sample { source: source, expected: expected + "\n" }
+    return Sample(source=source, expected=expected + "\n")
 
 def invalid(code: int) -> str:
     if code == 200:
@@ -159,5 +159,5 @@ def invalid(code: int) -> str:
     if code == 300:
         return "def main() -> int:\n    let x = 7\n    let y = take x\n    return x + y\n"
     if code == 400:
-        return "def escape(x: int) -> mut int:\n    return mut x\n\ndef main() -> int:\n    let p = escape(3)\n    return *p\n"
-    return "def pair(mut x: int, mut y: int) -> void:\n    x += y\n\ndef main() -> int:\n    let x = 5\n    let r = mut x\n    let s = r\n    pair(r, s)\n    return x\n"
+        return "def escape(x: int) -> &mut int:\n    return &mut x\n\ndef main() -> int:\n    let p = escape(3)\n    return *p\n"
+    return "def pair(mut x: int, mut y: int) -> void:\n    x += y\n\ndef main() -> int:\n    let x = 5\n    let r = &mut x\n    let s = r\n    pair(r, s)\n    return x\n"

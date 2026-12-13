@@ -1,0 +1,18 @@
+from types_probe import *
+
+def main() -> int:
+    let edit = "def edit(mut s: str):\n    s = \"new\"\n    s += \"!\"\n"
+    let m = miss_ok(edit + "def forward(ref: &mut str):\n    edit(ref)\n    edit(&mut *ref)\n    *ref = clone *ref\n")
+    m += miss_ok(edit + "class Box:\n    name: str\ndef run(mut b: Box):\n    edit(b.name)\n")
+    let invalid = int(Te.InvalidOperation)
+    m += miss_t(edit + "def bad():\n    edit(&mut \"constant\")\n", invalid, 1)
+    m += miss_t(edit + "let text = \"global\"\ndef bad():\n    edit(&mut text)\n", invalid, 1)
+    m += miss_t("def bad(mut s: str):\n    del s\n", invalid, 1)
+    m += miss_t("def bad(mut s: str):\n    s[0] = 65\n", invalid, 1)
+    m += miss_t("def bad(s: &mut str):\n    s[0] = 65\n", invalid, 1)
+    m += miss_t(edit + "def bad(s: &str):\n    edit(&mut *s)\n", invalid, 1)
+    m += miss_t("def bad(s: &str):\n    *s = \"new\"\n", invalid, 1)
+    m += miss_t(edit + "def bad(s: &str):\n    edit(s)\n", int(Te.Mismatch), 1)
+    m += miss_t(edit + "def bad():\n    edit(\"constant\")\n", int(Te.Mismatch), 1)
+    m += miss_t("def bad(mut s: str):\n    s = 1\n", int(Te.Mismatch), 1)
+    return m

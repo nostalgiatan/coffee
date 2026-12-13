@@ -1,12 +1,12 @@
 # The numbers `cfprof` prints, from the samples and the symbols.
-use * in files
-use * in txt
-use * in say
-use * in cstr
-use * in symtab
+from files import *
+from txt import *
+from say import *
+from cstr import *
+from symtab import *
 
 # `v` (1/1000 units) as `12.3`, in a field of width `w`.
-def put_pct(out: &Txt, count: int, total: int, w: int) -> void:
+def put_pct(out: &mut Txt, count: int, total: int, w: int) -> void:
     let p = 0
     if total > 0:
         p = count * 1000 // total
@@ -18,7 +18,7 @@ def put_pct(out: &Txt, count: int, total: int, w: int) -> void:
         out.put_byte(32)
     out.put_all(&t)
 
-def put_num(out: &Txt, v: int, w: int) -> void:
+def put_num(out: &mut Txt, v: int, w: int) -> void:
     let t = new_txt()
     t.put_int(v)
     for k in t.n..w:
@@ -35,7 +35,7 @@ def argmax(c: &buf<int>, n: int) -> int:
             best = i
     return best
 
-def print_report(s: &Samples, st: &Symtab, top: int, hz: int, ms: int) -> void:
+def print_report(s: &Samples, st: &mut Symtab, top: int, hz: int, ms: int) -> void:
     let nsym = st.n + 1
     let self_c: buf<int> = new_buf(int, nsym + 1)
     let incl_c: buf<int> = new_buf(int, nsym + 1)
@@ -109,14 +109,14 @@ def print_report(s: &Samples, st: &Symtab, top: int, hz: int, ms: int) -> void:
         let b = argmax(&self_c, nsym)
         if b < 0:
             break
-        put_pct(&out, self_c[b], s.count, 7)
-        put_pct(&out, incl_c[b], s.count, 7)
-        put_num(&out, self_c[b], 9)
+        put_pct(&mut out, self_c[b], s.count, 7)
+        put_pct(&mut out, incl_c[b], s.count, 7)
+        put_num(&mut out, self_c[b], 9)
         out.put("  ")
         if b == st.n:
             out.put("[unknown]")
         else:
-            st.name_to(b, &out)
+            st.name_to(b, &mut out)
         out.put_byte(10)
         self_c[b] = 0
     # by self% only the first `top` were taken; the inclusive ones that matter follow
@@ -125,13 +125,13 @@ def print_report(s: &Samples, st: &Symtab, top: int, hz: int, ms: int) -> void:
         let b = argmax(&incl_c, nsym)
         if b < 0:
             break
-        put_pct(&out, incl_c[b], s.count, 7)
-        put_num(&out, incl_c[b], 9)
+        put_pct(&mut out, incl_c[b], s.count, 7)
+        put_num(&mut out, incl_c[b], 9)
         out.put("  ")
         if b == st.n:
             out.put("[unknown]")
         else:
-            st.name_to(b, &out)
+            st.name_to(b, &mut out)
         out.put_byte(10)
         incl_c[b] = 0
     out.put("\n  called from (the functions with the most self time)\n")
@@ -140,7 +140,7 @@ def print_report(s: &Samples, st: &Symtab, top: int, hz: int, ms: int) -> void:
         if hot[h] == st.n:
             out.put("[unknown]")
         else:
-            st.name_to(hot[h], &out)
+            st.name_to(hot[h], &mut out)
         out.put(" <-")
         let row: buf<int> = new_buf(int, nsym + 1)
         for q in 0..nsym:
@@ -153,9 +153,9 @@ def print_report(s: &Samples, st: &Symtab, top: int, hz: int, ms: int) -> void:
             if b == st.n:
                 out.put("[unknown]")
             else:
-                st.name_to(b, &out)
+                st.name_to(b, &mut out)
             out.put(" (")
-            put_pct(&out, row[b], s.count, 0)
+            put_pct(&mut out, row[b], s.count, 0)
             out.put("%)")
             row[b] = 0
         out.put_byte(10)
@@ -165,10 +165,10 @@ def print_report(s: &Samples, st: &Symtab, top: int, hz: int, ms: int) -> void:
             let b = argmax(&line_c, nplace)
             if b < 0:
                 break
-            put_pct(&out, line_c[b], s.count, 7)
-            put_num(&out, line_c[b], 9)
+            put_pct(&mut out, line_c[b], s.count, 7)
+            put_num(&mut out, line_c[b], 9)
             out.put("  ")
-            st.places.put(&out, b)
+            st.places.put(&mut out, b)
             out.put_byte(10)
             line_c[b] = 0
     say(txt_str(&out))
@@ -182,7 +182,7 @@ def write_folded(s: &Samples, st: &Symtab, path: &Txt) -> void:
         let f = nf - 1
         while f >= 0:
             let sym = st.find(s.d[at + 1 + f])
-            st.name_to(sym, &out)
+            st.name_to(sym, &mut out)
             if f > 0:
                 out.put_byte(59)
             f = f - 1

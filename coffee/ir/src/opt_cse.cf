@@ -1,4 +1,4 @@
-use * in opt_analysis
+from opt_analysis import *
 
 # ---- common subexpressions and known conditions ------------------------------
 
@@ -72,7 +72,7 @@ def known_low_zero(f: &Fun, idom: &buf<int>, npred: &buf<int>, pred1: &buf<int>,
 # edge of x != k), remember k for x until we leave b's dominator subtree.
 # Store constant ids plus one so zero means unknown. Never forward x itself:
 # its definition can also reach the other arm.
-def enter_equality(f: &Fun, b: int, pb: int, facts: &buf<int>) -> int:
+def enter_equality(f: &Fun, b: int, pb: int, facts: &mut buf<int>) -> int:
     let t = f.blast[pb]
     if t < 0 or f.op[t] != int(Op.CondBr):
         return -1
@@ -97,7 +97,7 @@ def enter_equality(f: &Fun, b: int, pb: int, facts: &buf<int>) -> int:
 
 # Only non-constants need a lookup: new constants can have ids past the
 # original instruction count. Do not speculate about shifts or division.
-def fold_on_edge(f: &Fun, i: int, facts: &buf<int>) -> bool:
+def fold_on_edge(f: &mut Fun, i: int, facts: &buf<int>) -> bool:
     let o = f.op[i]
     if not (o == int(Op.Add) or o == int(Op.Sub) or o == int(Op.Mul) or o == int(Op.And) or o == int(Op.Or) or o == int(Op.Xor) or o == int(Op.Cmp)):
         return False
@@ -126,7 +126,7 @@ def fold_on_edge(f: &Fun, i: int, facts: &buf<int>) -> bool:
 # block already computed is that one. Then a branch on a condition that a dominating branch has
 # decided (the block is entered by one edge of it) goes one way only: the second bounds check
 # of `a[i]` and the checks the loop condition implies.
-def cse_branches(f: &Fun) -> bool:
+def cse_branches(f: &mut Fun) -> bool:
     if f.nb < 2:
         return False
     let nb = f.nb
@@ -134,7 +134,7 @@ def cse_branches(f: &Fun) -> bool:
     let idom: buf<int> = new_buf(int, nb + 1)
     let pc: buf<int> = new_buf(int, nb + 2)
     let pl: buf<int> = new_buf(int, f.ne + 1)
-    let np = dominators(f, &rpo, &idom, &pc, &pl)
+    let np = dominators(f, &mut rpo, &mut idom, &mut pc, &mut pl)
     let changed = False
     # the dominator tree, and the single predecessor of each block (-1: none or several)
     let head: buf<int> = new_buf(int, nb + 1)
@@ -191,7 +191,7 @@ def cse_branches(f: &Fun) -> bool:
             mark[b] = nlog
             bound[b] = -1
             if b != 0 and npred[b] == 1:
-                bound[b] = enter_equality(f, b, pred1[b], &facts)
+                bound[b] = enter_equality(f, b, pred1[b], &mut facts)
                 if bound[b] >= 0:
                     active = active + 1
             avn[b] = 0
@@ -220,7 +220,7 @@ def cse_branches(f: &Fun) -> bool:
                 if active > 0 and f.fwd[i] < 0 and fold_on_edge(f, i, &facts):
                     changed = True
                 elif pure_op(f.op[i]) and f.fwd[i] < 0:
-                    operands(f, i, &ka)
+                    operands(f, i, &mut ka)
                     let h = hmix(hmix(hmix(hmix(hmix(f.op[i], f.rep[i]), ka[0]), ka[1]), ka[2]), f.aux[i]) % cap
                     if h < 0:
                         h = h + cap
@@ -228,7 +228,7 @@ def cse_branches(f: &Fun) -> bool:
                     while tab[h] >= 0 and found < 0:
                         let e = tab[h]
                         if f.op[e] == f.op[i] and f.rep[e] == f.rep[i] and f.aux[e] == f.aux[i]:
-                            operands(f, e, &kb)
+                            operands(f, e, &mut kb)
                             if kb[0] == ka[0] and kb[1] == ka[1] and kb[2] == ka[2]:
                                 found = e
                         if found < 0:

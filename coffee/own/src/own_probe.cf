@@ -1,17 +1,17 @@
 # Helpers for tests and tools: check the ownership of a source and count what was found.
-use * in say
-use * in own
+from say import *
+from own import *
 use fflush in libc of c
 
 # Declares, checks types and ownership of `src` as a module of its own.
 def ocheck(src: str) -> Flow:
     let g = new_globals()
     let a = parse(src)
-    let m = declare_module(&g, &a, "t")
+    let m = declare_module(&mut g, &a, "t")
     let t = new_tys()
-    declare_types(&t, &g, &a, m)
-    let r = check_types(&t, &g, &a, m)
-    return check_own(&t, &g, &a, &r)
+    declare_types(&mut t, &mut g, &a, m)
+    let r = check_types(&mut t, &mut g, &mut a, m)
+    return check_own(&t, &mut g, &a, &r)
 
 # 1 when `src` does not yield exactly `want` findings with `code`, else 0.
 def miss_o(src: str, code: int, want: int) -> int:
@@ -34,11 +34,11 @@ def miss_clean(src: str) -> int:
 def origins(src: str, want: int) -> int:
     let g = new_globals()
     let a = parse(clone src)
-    let m = declare_module(&g, &a, "t")
+    let m = declare_module(&mut g, &a, "t")
     let t = new_tys()
-    declare_types(&t, &g, &a, m)
-    let r = check_types(&t, &g, &a, m)
-    let f = check_own(&t, &g, &a, &r)
+    declare_types(&mut t, &mut g, &a, m)
+    let r = check_types(&mut t, &mut g, &mut a, m)
+    let f = check_own(&t, &mut g, &a, &r)
     if a.err_count == 0 and r.diags.n == 0:
         if want == 0 and f.diags.n == 0:
             return 0

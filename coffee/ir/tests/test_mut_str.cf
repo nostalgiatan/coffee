@@ -1,0 +1,34 @@
+from drive import *
+
+# Both lowering modes run with the address and leak checks in run_object.
+def check_text(src: str, want: int) -> int:
+    for opt in 0..2:
+        let obj = build_src(src, opt)
+        if obj.n == 0:
+            say(f"FAIL: no object at opt={opt}\n{src}\n")
+            return 1
+        let got = run_object(&obj, True)
+        if got != want:
+            say(f"FAIL: opt={opt} got {got}, want {want}\n{src}\n")
+            return 1
+    return 0
+
+def main() -> int:
+    let read = "def size(s: &str) -> int:\n    return len(s)\n"
+    let add = "def add(mut s: str):\n    s += \"!\"\n"
+    let start = "def main() -> int:\n    let text = \"a\" + \"b\"\n"
+    let relay = "def relay(mut s: str) -> int:\n    add(s)\n    add(&mut s)\n    add(&mut s)\n    return size(s) + size(&s)\n"
+    let m = check_text(read + add + relay + start + "    let n = relay(text)\n    if text == \"ab!!!\" and text[2] == 33:\n        return n + size(text) + size(\"ok\")\n    return 0\n", 17)
+    let edit = "def edit(s: &mut str):\n    *s = \"base\"\n    add(&mut *s)\n    *s = s + \"?\"\n"
+    let outer = "def outer(s: &mut str) -> int:\n    edit(s)\n    let shared: &str = s\n    if s == \"base!?\" and s[0] == 98 and f\"{s}\" == *s:\n        return size(s) + len(shared) + len(s)\n    return 0\n"
+    m += check_text(read + add + edit + outer + start + "    let ref = &mut text\n    let n = outer(ref)\n    return n + len(text)\n", 24)
+    let box = "class Box:\n    name: str\n    def change(mut self):\n        add(self.name)\nclass Item:\n    box: Box\n"
+    let fields = "def update(mut item: Item):\n    add(item.box.name)\n    item.box.change()\n"
+    m += check_text(add + box + fields + start + "    let item = Item(box=Box(name=text))\n    update(item)\n    add(&mut item.box.name)\n    return len(item.box.name)\n", 5)
+    let replace = "def replace(mut s: str, take next: str) -> str:\n    let old = clone s\n    s = next\n    return old\n"
+    m += check_text(replace + start + "    for i in 0..12:\n        let before = replace(text, \"replacement\")\n        if i == 0 and before != \"ab\":\n            return 0\n    let final = take text\n    return len(final)\n", 11)
+    let owned = "def owned(take s: str) -> str:\n    add(s)\n    return s\n"
+    m += check_text(add + owned + start + "    let result = owned(text)\n    return len(result)\n", 3)
+    let view = "def renew(r: &mut str) -> &str:\n    *r = \"new\"\n    return r\n"
+    m += check_text(view + start + "    let after = renew(&mut text)\n    return len(after) + len(text)\n", 6)
+    return m

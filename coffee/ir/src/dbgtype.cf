@@ -11,8 +11,8 @@
 #
 # The type of a variable is the one `dbg_type` returns: a class variable holds a pointer, so its type
 # is the pointer to the struct (id 1000000 + the class's type).
-use * in storage
-use * in txt
+from storage import *
+from txt import *
 
 class DbgTypes:
     done: buf<int>
@@ -20,10 +20,10 @@ class DbgTypes:
     out: Txt
 
 def new_dbg_types() -> DbgTypes:
-    return DbgTypes { done: new_buf(int, 64), n: 0, out: new_txt() }
+    return DbgTypes(done=new_buf(int, 64), n=0, out=new_txt())
 
 # Is the id new? Then it is entered.
-def dbg_new(d: &DbgTypes, id: int) -> bool:
+def dbg_new(d: &mut DbgTypes, id: int) -> bool:
     for i in 0..d.n:
         if d.done[i] == id:
             return False
@@ -33,24 +33,24 @@ def dbg_new(d: &DbgTypes, id: int) -> bool:
     d.n = d.n + 1
     return True
 
-def dbg_int(d: &DbgTypes) -> int:
+def dbg_int(d: &mut DbgTypes) -> int:
     if dbg_new(d, 3000000):
         d.out.put("T 3000000 i 8 1\n")
     return 3000000
 
-def dbg_ptr(d: &DbgTypes, id: int, target: int) -> void:
+def dbg_ptr(d: &mut DbgTypes, id: int, target: int) -> void:
     d.out.put("T ")
     d.out.put_int(id)
     d.out.put(" p ")
     d.out.put_int(target)
     d.out.put_byte(10)
 
-def dbg_put_name(d: &DbgTypes, g: &Syms, row: int) -> void:
+def dbg_put_name(d: &mut DbgTypes, g: &Syms, row: int) -> void:
     for k in 0..g.size[row]:
         d.out.put_byte(g.pool[g.off[row] + k])
 
 # A pair of pointer and length as a struct.
-def dbg_pair(d: &DbgTypes, id: int, name: &str, elem: int) -> void:
+def dbg_pair(d: &mut DbgTypes, id: int, name: &str, elem: int) -> void:
     let li = dbg_int(d)
     let pid = 2000000 + elem
     if dbg_new(d, pid):
@@ -66,7 +66,7 @@ def dbg_pair(d: &DbgTypes, id: int, name: &str, elem: int) -> void:
     d.out.put(":8\n")
 
 # The struct line of class `x` (the fields of its ancestors first), and the types of its fields.
-def dbg_class(d: &DbgTypes, t: &Tys, g: &Syms, x: int) -> void:
+def dbg_class(d: &mut DbgTypes, t: &mut Tys, g: &mut Syms, x: int) -> void:
     let chain = new_buf(int, 8)
     let n = 0
     let cur = t.a[x]
@@ -111,7 +111,7 @@ def dbg_class(d: &DbgTypes, t: &Tys, g: &Syms, x: int) -> void:
 
 # The block of enum `x` that has payloads: the tag, and each variant's payload over the same bytes
 # (only the variant the tag names holds values).
-def dbg_enum(d: &DbgTypes, t: &Tys, g: &Syms, x: int) -> void:
+def dbg_enum(d: &mut DbgTypes, t: &mut Tys, g: &mut Syms, x: int) -> void:
     let row = t.a[x]
     let li = dbg_int(d)
     let members = new_txt()
@@ -166,7 +166,7 @@ def dbg_enum(d: &DbgTypes, t: &Tys, g: &Syms, x: int) -> void:
     d.out.put_byte(10)
 
 # Describes type `x` and what it names, once; the id a variable of this type has.
-def dbg_type(d: &DbgTypes, t: &Tys, g: &Syms, x: int) -> int:
+def dbg_type(d: &mut DbgTypes, t: &mut Tys, g: &mut Syms, x: int) -> int:
     let k = t.kind[x]
     if k == int(Ty.Void) or k == int(Ty.Error):
         return 0 - 1

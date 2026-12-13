@@ -1,8 +1,8 @@
 # Coffee parser, written in Coffee: tokens in, node table out. See `ast.cf` for the
 # shape of the table. Parsing never aborts: a malformed construct becomes an Error
 # node, is recorded in the error table and parsing resumes at the next statement.
-use * in lexer
-use * in ast
+from lexer import *
+from ast import *
 
 # The format spec of an f-string part, `{x:spec}`: `[[fill]align][0][width][.precision][type]`.
 # `fill` is a space or one of `0 - * _ . # = + | ~ x`; `align` is `<`, `>` or `^`; `type` is
@@ -34,7 +34,7 @@ def fspec_fill(c: int) -> bool:
 
 # The spec of f-string part `part`.
 def fspec_of(a: &Ast, part: int) -> FSpec:
-    let sp = FSpec { ok: True, present: False, fill: 32, align: 0, zero: False, width: 0, prec: -1, kind: 0 }
+    let sp = FSpec(ok=True, present=False, fill=32, align=0, zero=False, width=0, prec=-1, kind=0)
     if a.pd[part] < 0:
         return sp
     sp.present = True
@@ -335,10 +335,9 @@ class Ast:
             self.depth = self.depth - 1
             return
         let k = self.peek()
-        if k == int(Tk.Amp) or k == int(Tk.KwMut):
+        if k == int(Tk.Amp):
             self.bump()
-            if k == int(Tk.Amp) and self.at(int(Tk.KwMut)):
-                self.bump()
+            self.eat(int(Tk.KwMut))
             self.type_tokens()
         elif k == int(Tk.LBracket):
             self.bump()
@@ -388,7 +387,7 @@ class Ast:
                 self.bump()
                 if self.peek() == int(Tk.Plus) or self.peek() == int(Tk.Minus):
                     self.bump()
-        elif k == int(Tk.KwBool) or k == int(Tk.KwStr) or k == int(Tk.KwString) or k == int(Tk.KwVoid):
+        elif k == int(Tk.KwBool) or k == int(Tk.KwStr) or k == int(Tk.KwVoid):
             self.bump()
         elif k == int(Tk.Ident):
             self.bump()
@@ -449,7 +448,7 @@ class Ast:
 
     def parse_unary(mut self) -> int:
         let k = self.peek()
-        let is_prefix = k == int(Tk.Minus) or k == int(Tk.Not) or k == int(Tk.Tilde) or k == int(Tk.Star) or k == int(Tk.Amp) or k == int(Tk.KwMut) or k == int(Tk.KwTake) or k == int(Tk.KwClone) or k == int(Tk.KwCopy)
+        let is_prefix = k == int(Tk.Minus) or k == int(Tk.Not) or k == int(Tk.Tilde) or k == int(Tk.Star) or k == int(Tk.Amp) or k == int(Tk.KwTake) or k == int(Tk.KwClone)
         if not is_prefix:
             return self.parse_postfix()
         self.depth = self.depth + 1
@@ -460,12 +459,8 @@ class Ast:
         let n = self.add(int(Nk.Unary), self.pos)
         self.pc[n] = k
         self.bump()
-        if k == int(Tk.KwMut):
-            self.pc[n] = int(Tk.Amp)
+        if k == int(Tk.Amp) and self.eat(int(Tk.KwMut)):
             self.pd[n] = 1
-        elif k == int(Tk.Amp) and self.at(int(Tk.KwMut)):
-            self.pd[n] = 1
-            self.bump()
         if k == int(Tk.Not):
             self.pa[n] = self.parse_binary(3)
         else:
@@ -525,7 +520,7 @@ class Ast:
                 if type_arg < 0:
                     break
             if k == int(Tk.LParen) and self.kind[left] == int(Nk.Name) and self.peek_at(1) == int(Tk.Ident) and self.peek_at(2) == int(Tk.Assign):
-                left = self.parse_struct_lit(left, start, int(Tk.Assign), int(Tk.RParen))
+                left = self.parse_struct_lit(left, start)
             elif k == int(Tk.LParen) or type_arg >= 0:
                 let n = self.add(int(Nk.Call), start)
                 self.bump()
@@ -565,10 +560,8 @@ class Ast:
                 self.pa[n] = left
                 self.pb[n] = self.parse_type()
                 left = self.fin(n)
-            elif k == int(Tk.Dot) or k == int(Tk.ColonColon):
+            elif k == int(Tk.Dot):
                 let n = self.add(int(Nk.Member), start)
-                if k == int(Tk.ColonColon):
-                    self.pd[n] = 1
                 self.bump()
                 self.pa[n] = left
                 if self.at(int(Tk.Ident)):
@@ -577,32 +570,28 @@ class Ast:
                 else:
                     self.record(self.pos, int(Ec.ExpectedName))
                 left = self.fin(n)
-            elif k == int(Tk.LBrace) and self.kind[left] == int(Nk.Name):
-                left = self.parse_struct_lit(left, start, int(Tk.Colon), int(Tk.RBrace))
             else:
                 break
         return left
 
-    # `Name(field=value)` and `Name { field: value }` share a field list.
-    def parse_struct_lit(mut self, name: int, start: int, sep: int, close: int) -> int:
+    # Name(field=value) is a constructor. Resolve the empty case in sema.
+    def parse_struct_lit(mut self, name: int, start: int) -> int:
         let n = self.add(int(Nk.StructLit), start)
         self.bump()
         self.pa[n] = name
         let first = -1
         let last = -1
-        while self.peek() != close and self.peek() != int(Tk.Eof):
+        while self.peek() != int(Tk.RParen) and self.peek() != int(Tk.Eof):
             let f = self.add(int(Nk.FieldInit), self.pos)
             if self.at(int(Tk.Ident)):
                 self.tok[f] = self.pos
                 self.bump()
             else:
                 self.record(self.pos, int(Ec.ExpectedName))
-            if self.eat(sep):
+            if self.eat(int(Tk.Assign)):
                 self.pa[f] = self.parse_expr()
-            elif sep == int(Tk.Assign):
-                self.record(self.pos, int(Ec.ExpectedAssign))
             else:
-                self.record(self.pos, int(Ec.ExpectedColon))
+                self.record(self.pos, int(Ec.ExpectedAssign))
             self.fin(f)
             if first < 0:
                 first = f
@@ -611,7 +600,7 @@ class Ast:
             last = f
             if not self.eat(int(Tk.Comma)):
                 break
-        if not self.eat(close):
+        if not self.eat(int(Tk.RParen)):
             self.record(self.pos, int(Ec.ExpectedClose))
         self.child[n] = first
         return self.fin(n)
@@ -651,7 +640,7 @@ class Ast:
         if k == int(Tk.KwTrue) or k == int(Tk.KwFalse):
             return self.leaf(int(Nk.Bool))
         # `int(x)`, `str(x)` ... are casts spelled as calls on a type keyword
-        if k == int(Tk.Ident) or k == int(Tk.KwInt) or k == int(Tk.KwFloat) or k == int(Tk.KwBool) or k == int(Tk.KwStr) or k == int(Tk.KwString):
+        if k == int(Tk.Ident) or k == int(Tk.KwInt) or k == int(Tk.KwFloat) or k == int(Tk.KwBool) or k == int(Tk.KwStr):
             return self.leaf(int(Nk.Name))
         if k == int(Tk.LParen):
             let start = self.pos
@@ -711,7 +700,9 @@ class Ast:
                 let upto = j
                 if colon >= 0:
                     upto = colon
-                lex_into(&self.bytes, self.size, i + 1, upto, &self.toks, False, self.toks.line[tk], self.toks.start[tk] - self.toks.col[tk] + 1)
+                let source_line = self.toks.line[tk]
+                let source_start = self.toks.start[tk] - self.toks.col[tk] + 1
+                lex_into(&self.bytes, self.size, i + 1, upto, &mut self.toks, False, source_line, source_start)
                 self.demote_c_from(from)
                 self.pos = from
                 self.pa[part] = self.parse_expr()
@@ -780,21 +771,19 @@ class Ast:
         let start = self.pos
         if k == int(Tk.KwLet):
             return self.parse_let()
-        if k == int(Tk.KwReturn) or k == int(Tk.KwRaise) or k == int(Tk.KwDel) or k == int(Tk.KwClean):
+        if k == int(Tk.KwReturn) or k == int(Tk.KwRaise) or k == int(Tk.KwDel):
             let kind = int(Nk.Return)
             if k == int(Tk.KwRaise):
                 kind = int(Nk.Raise)
             elif k == int(Tk.KwDel):
                 kind = int(Nk.Rm)
-            elif k == int(Tk.KwClean):
-                kind = int(Nk.Clean)
             let n = self.add(kind, start)
             self.bump()
             let nk = self.peek()
             if nk != int(Tk.Newline) and nk != int(Tk.Dedent) and nk != int(Tk.Eof):
                 self.pa[n] = self.parse_expr()
                 # `del a, b, c` drops several: the extra targets are the children
-                if (kind == int(Nk.Rm) or kind == int(Nk.Clean)) and self.at(int(Tk.Comma)):
+                if kind == int(Nk.Rm) and self.at(int(Tk.Comma)):
                     let last = -1
                     while self.eat(int(Tk.Comma)):
                         let e = self.parse_expr()
@@ -903,10 +892,7 @@ class Ast:
             self.pc[n] = self.parse_if()
         elif self.at(int(Tk.KwElse)):
             self.bump()
-            if self.at(int(Tk.KwIf)):
-                self.pc[n] = self.parse_if()
-            else:
-                self.pc[n] = self.parse_block()
+            self.pc[n] = self.parse_block()
         return self.fin(n)
 
     # Only the final `as name:` ends the initializer. Other uses of `with`
@@ -1049,8 +1035,8 @@ class Ast:
 
     def parse_item(mut self) -> int:
         let k = self.peek()
-        if k == int(Tk.KwUse):
-            return self.parse_use()
+        if k == int(Tk.KwUse) or self.is_word(self.pos, "from") or self.is_word(self.pos, "import"):
+            return self.parse_import()
         if k == int(Tk.At):
             return self.parse_catch(True)
         if k == int(Tk.KwDef):
@@ -1092,63 +1078,66 @@ class Ast:
         self.end_stmt()
         return self.fin(n)
 
-    # `use m`, `use m as a`, `use f, g in m [as a] [of c]`, `use * in m`.
-    def parse_use(mut self) -> int:
+    def import_name(mut self) -> int:
+        let tok = self.pos
+        if self.eat(int(Tk.Ident)):
+            return tok
+        self.record(tok, int(Ec.ExpectedName))
+        return -1
+
+    # The driver resolves paths before compilation. Direct parser clients
+    # also see Coffee imports, with each selected alias on its own Name.
+    def parse_import(mut self) -> int:
         let n = self.add(int(Nk.Use), self.pos)
+        let native = self.at(int(Tk.KwUse))
+        let qualified = self.is_word(self.pos, "import")
         self.bump()
-        let first = -1
-        let last = -1
-        let names = 0
-        # `use in lib of c` names nothing
-        while not self.at(int(Tk.KwIn)):
-            let sym = -1
-            if self.at(int(Tk.Star)):
-                sym = self.leaf(int(Nk.Star))
-            elif self.at(int(Tk.Ident)):
-                sym = self.leaf(int(Nk.Name))
-            else:
-                self.record(self.pos, int(Ec.ExpectedName))
-                break
-            names = names + 1
-            # `use f as g in m`
-            if self.at(int(Tk.KwAs)):
-                self.bump()
-                if self.at(int(Tk.Ident)):
-                    self.pb[n] = self.pos
-                    self.bump()
+        if not native:
+            self.pa[n] = self.import_name()
+            while self.eat(int(Tk.Dot)):
+                self.pa[n] = self.import_name()
+            if qualified:
+                if self.eat(int(Tk.KwAs)):
+                    self.pb[n] = self.import_name()
                 else:
+                    self.record(self.pos, int(Ec.UnexpectedToken))
+                self.end_stmt()
+                return self.fin(n)
+            if self.is_word(self.pos, "import"):
+                self.bump()
+            else:
+                self.record(self.pos, int(Ec.UnexpectedToken))
+        let last = -1
+        if self.at(int(Tk.Star)):
+            self.child[n] = self.leaf(int(Nk.Star))
+            # A trailing '*' suppresses the lexer's usual newline.
+            if not native and self.toks.line[self.pos] > self.toks.line[self.tok[n]]:
+                return self.fin(n)
+        elif not native or not self.at(int(Tk.KwIn)):
+            while True:
+                if not self.at(int(Tk.Ident)):
                     self.record(self.pos, int(Ec.ExpectedName))
-            if first < 0:
-                first = sym
-            else:
-                self.next[last] = sym
-            last = sym
-            if not self.eat(int(Tk.Comma)):
-                break
-        if self.eat(int(Tk.KwIn)):
-            if self.at(int(Tk.Ident)):
-                self.pa[n] = self.pos
-                self.bump()
-            else:
-                self.record(self.pos, int(Ec.ExpectedName))
-            self.child[n] = first
-        elif first >= 0:
-            # no `in`: the single name is the module itself
-            if names > 1 or self.kind[first] == int(Nk.Star):
+                    break
+                let sym = self.leaf(int(Nk.Name))
+                if self.eat(int(Tk.KwAs)):
+                    self.pb[sym] = self.import_name()
+                if last < 0:
+                    self.child[n] = sym
+                else:
+                    self.next[last] = sym
+                last = sym
+                if not self.eat(int(Tk.Comma)):
+                    break
+        if native:
+            if not self.eat(int(Tk.KwIn)):
                 self.record(self.pos, int(Ec.ExpectedIn))
-            self.pa[n] = self.tok[first]
-        if self.eat(int(Tk.KwAs)):
-            if self.at(int(Tk.Ident)):
-                self.pb[n] = self.pos
-                self.bump()
             else:
-                self.record(self.pos, int(Ec.ExpectedName))
-        if self.at(int(Tk.KwOf)):
-            self.bump()
-            if self.eat(int(Tk.KwC)):
-                self.pc[n] = 1
-            else:
-                self.record(self.pos, int(Ec.ExpectedName))
+                let lib = self.import_name()
+                if self.eat(int(Tk.KwOf)) and self.eat(int(Tk.KwC)):
+                    self.pa[n] = lib
+                    self.pc[n] = 1
+                else:
+                    self.record(self.pos, int(Ec.UnexpectedToken))
         self.end_stmt()
         return self.fin(n)
 
@@ -1480,12 +1469,12 @@ class Ast:
         self.root = self.fin(n)
 
 def new_ast(take bytes: buf<int>, size: int, take toks: Tokens) -> Ast:
-    return Ast { bytes: bytes, size: size, toks: toks, kind: new_buf(int, 64), tok: new_buf(int, 64), end: new_buf(int, 64), pa: new_buf(int, 64), pb: new_buf(int, 64), pc: new_buf(int, 64), pd: new_buf(int, 64), child: new_buf(int, 64), next: new_buf(int, 64), count: 0, root: -1, pos: 0, half: 0, with_as: -1, depth: 0, err_tok: new_buf(int, 8), err_code: new_buf(int, 8), err_count: 0 }
+    return Ast(bytes=bytes, size=size, toks=toks, kind=new_buf(int, 64), tok=new_buf(int, 64), end=new_buf(int, 64), pa=new_buf(int, 64), pb=new_buf(int, 64), pc=new_buf(int, 64), pd=new_buf(int, 64), child=new_buf(int, 64), next=new_buf(int, 64), count=0, root=-1, pos=0, half=0, with_as=-1, depth=0, err_tok=new_buf(int, 8), err_code=new_buf(int, 8), err_count=0)
 
 # Lexes and parses `src`; the result owns the source and the tokens.
 # Moves the classes declared inside function bodies to the end of the program's items: a class
 # is a module-level thing for every later stage.
-def hoist_classes(a: &Ast) -> void:
+def hoist_classes(a: &mut Ast) -> void:
     let last = a.child[a.root]
     if last < 0:
         return
@@ -1524,10 +1513,10 @@ def parse_bytes_flat(take bytes: buf<int>, size: int) -> Ast:
 # `parse` of the `size` bytes in `bytes`.
 def parse_bytes(take bytes: buf<int>, size: int) -> Ast:
     let ast = parse_bytes_flat(bytes, size)
-    hoist_classes(&ast)
+    hoist_classes(&mut ast)
     return ast
 
 def parse(src: str) -> Ast:
     let ast = parse_flat(src)
-    hoist_classes(&ast)
+    hoist_classes(&mut ast)
     return ast

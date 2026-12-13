@@ -7,8 +7,8 @@ lib.cfjit_new.restype = ctypes.c_long
 lib.cfjit_register.argtypes = [ctypes.c_long, ctypes.c_char_p, ctypes.c_void_p]
 lib.cfjit_load.argtypes = [ctypes.c_long, ctypes.c_char_p, ctypes.c_long, ctypes.c_char_p, ctypes.c_long]
 lib.cfjit_load.restype = ctypes.c_long
-lib.cfjit_sym.argtypes = [ctypes.c_long, ctypes.c_char_p]
-lib.cfjit_sym.restype = ctypes.c_void_p
+lib.cfjit_unsafe_sym.argtypes = [ctypes.c_long, ctypes.c_char_p]
+lib.cfjit_unsafe_sym.restype = ctypes.c_void_p
 
 HOST = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_long)
 seen = []
@@ -24,7 +24,7 @@ err = ctypes.create_string_buffer(200)
 for path in sys.argv[2:]:
     data = open(path, "rb").read()
     assert lib.cfjit_load(ctx, data, len(data), err, 200) > 0, err.value
-run = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_long)(lib.cfjit_sym(ctx, b"run"))
+run = ctypes.CFUNCTYPE(ctypes.c_long, ctypes.c_long)(lib.cfjit_unsafe_sym(ctx, b"run"))
 assert run(3) == 62, run(3)
 assert seen == [3], seen
 print("ok")

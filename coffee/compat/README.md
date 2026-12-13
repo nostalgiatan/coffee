@@ -12,10 +12,14 @@ self-hosted compiler with `tea test`. A case is a program and one expectation:
 the cases a first pass left out. Every one passes. A fourth kind, `balanced(name, src)`, runs the program
 and fails on a memory error or a leak (the Rust `assert_balanced`).
 
-Some ports differ from the Rust test on purpose. Four `imports` cases only check that the `use`
+Some ports differ from the Rust test on purpose. Four `imports` cases only check that the Coffee import
 syntax parses (`parses`): the Rust helper does not resolve modules, the self-hosted driver does. Two
 Rust tests assert `is_err()` under a name that says so; they are `rejected` here. Tests that only
 tried to compile a program and accepted either outcome were dropped.
+
+Case IDs retain the original `::` separator and historical diagnostic names. Embedded programs
+call static functions with `T.make()`. The old `copy a b` and `clean out` statements now fail
+with the ordinary parse error E002 because both leading words are identifiers.
 
 The fixtures use current Coffee syntax. Five aggregate tests now drop only the
 owning container and run under the memory checker. Dropping a moved element
@@ -29,8 +33,8 @@ Found while porting; the cases for these are left out or written to the self-hos
 
 - Arithmetic never traps: overflow wraps and division by zero is not checked, so the Rust tests of
   those traps are not here. An out-of-range index still traps.
-- A function that gets a value through `&T` may assign its fields (`c.x = 9`); the compiler's own
-  sources rely on it. The Rust compiler rejected that. A store through `*r = v` with `r: &T` is rejected.
+- Shared references (`&T`) reject field writes and stores through `*r = v`.
+  Use `mut x: T` for a mutable parameter or `&mut T` for an explicit mutable reference.
 - `buf<T>` may hold `str` and classes (the compiler's own `buf<Txt>` does); the Rust compiler allowed only values.
 - A class may not have a field and a method with the same name (the Rust compiler read the field).
 

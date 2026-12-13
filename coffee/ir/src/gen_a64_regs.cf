@@ -7,17 +7,17 @@
 # meaningful), the `slot` areas, and a scratch area for edge copies. A float is kept as its bits in
 # such a place and moved to a float register for each operation. x9 to x11 hold operands, x12 and
 # x13 addresses (see target_a64.cf).
-use * in gen
-use * in asm
-use * in asm_a64
-use * in target_a64
-use * in gen_x86_regs
-use * in regalloc
-use * in gen_x86_call
-use * in gen_x86_isel
-use * in gen_a64_call
-use * in gen_a64_isel
-use * in gen_a64_fun
+from gen import *
+from asm import *
+from asm_a64 import *
+from target_a64 import *
+from gen_x86_regs import *
+from regalloc import *
+from gen_x86_call import *
+from gen_x86_isel import *
+from gen_a64_call import *
+from gen_a64_isel import *
+from gen_a64_fun import *
 
 # The base register of the bytes of value `x`: x29, or x27 (the shadow frame in the linear memory) for the
 # aggregates and slots of sandbox code.
@@ -27,40 +27,40 @@ def ga_sb(g: &Gen, x: int) -> int:
     return ta_fp()
 
 # reg = the value (a scalar, 8 bytes; narrower ones have meaningful low bytes only)
-def ga_ld(g: &Gen, reg: int, f: &Fun, v: int) -> void:
+def ga_ld(g: &mut Gen, reg: int, f: &Fun, v: int) -> void:
     let x = g_res(g, f, v)
     let k = f.op[x]
     if g.home[x] >= 0:
         if g.home[x] != reg:
-            a64_mov_rr(&g.a, reg, g.home[x])
+            a64_mov_rr(&mut g.a, reg, g.home[x])
     elif g.xhome[x] >= 0:
-        a64_fmov_from(&g.a, reg, g.xhome[x], f.rep[x] == int(Rp.F32))
+        a64_fmov_from(&mut g.a, reg, g.xhome[x], f.rep[x] == int(Rp.F32))
     elif k == int(Op.Const):
         if f.rep[x] == int(Rp.F32):
-            a64_mov_ri(&g.a, reg, f.aux[x] & 4294967295)
+            a64_mov_ri(&mut g.a, reg, f.aux[x] & 4294967295)
         else:
-            a64_mov_ri(&g.a, reg, f.aux[x])
+            a64_mov_ri(&mut g.a, reg, f.aux[x])
     elif k == int(Op.Undef):
-        a64_mov_ri(&g.a, reg, 0)
+        a64_mov_ri(&mut g.a, reg, 0)
     elif k == int(Op.StrLit):
-        a64_adr_sym(&g.a, reg, 1, g.sbase + g_so(g, f.aux[x]))
+        a64_adr_sym(&mut g.a, reg, 1, g.sbase + g_so(g, f.aux[x]))
     elif k == int(Op.Slot):
-        a64_addsub_ri(&g.a, False, reg, ga_sb(g, x), g.voff[x])
+        a64_addsub_ri(&mut g.a, False, reg, ga_sb(g, x), g.voff[x])
     else:
-        a64_ld(&g.a, reg, ga_sb(g, x), g.voff[x], 8)
+        a64_ld(&mut g.a, reg, ga_sb(g, x), g.voff[x], 8)
 
 # reg = the value extended from its width
-def ga_ld_ext(g: &Gen, reg: int, f: &Fun, v: int, signed: bool) -> void:
+def ga_ld_ext(g: &mut Gen, reg: int, f: &Fun, v: int, signed: bool) -> void:
     ga_ld(g, reg, f, v)
     let x = g_res(g, f, v)
     let r = f.rep[x]
     if f.op[x] == int(Op.Cmp):
         return
     if r == int(Rp.I8) or r == int(Rp.I16) or r == int(Rp.I32):
-        a64_extend(&g.a, reg, reg, rsize_scalar(r), signed)
+        a64_extend(&mut g.a, reg, reg, rsize_scalar(r), signed)
 
 # The register that holds `v`: its own when it has one, else `scratch`, loaded with it.
-def ga_src(g: &Gen, f: &Fun, v: int, scratch: int) -> int:
+def ga_src(g: &mut Gen, f: &Fun, v: int, scratch: int) -> int:
     let h = g.home[g_res(g, f, v)]
     if h >= 0:
         return h
@@ -68,19 +68,19 @@ def ga_src(g: &Gen, f: &Fun, v: int, scratch: int) -> int:
     return scratch
 
 # The float register of float `v`: its own when it has one, else `scratch`, loaded with it.
-def ga_fsrc(g: &Gen, f: &Fun, v: int, scratch: int) -> int:
+def ga_fsrc(g: &mut Gen, f: &Fun, v: int, scratch: int) -> int:
     let x = g_res(g, f, v)
     if g.xhome[x] >= 0:
         return g.xhome[x]
     let single = f.rep[x] == int(Rp.F32)
     let k = f.op[x]
     if k == int(Op.Const) and f.aux[x] == 0:
-        a64_fmov_to(&g.a, scratch, 31, single)
+        a64_fmov_to(&mut g.a, scratch, 31, single)
     elif k == int(Op.Const) or k == int(Op.Undef) or k == int(Op.StrLit) or k == int(Op.Slot) or g.home[x] >= 0:
         ga_ld(g, 9, f, x)
-        a64_fmov_to(&g.a, scratch, 9, single)
+        a64_fmov_to(&mut g.a, scratch, 9, single)
     else:
-        a64_fldst(&g.a, True, scratch, ga_sb(g, x), g.voff[x], rsize_scalar(f.rep[x]))
+        a64_fldst(&mut g.a, True, scratch, ga_sb(g, x), g.voff[x], rsize_scalar(f.rep[x]))
     return scratch
 
 # Where the float instruction `i` makes its result: its own register, else `scratch`.
@@ -90,18 +90,18 @@ def ga_fdst(g: &Gen, i: int, scratch: int) -> int:
     return scratch
 
 # The result of float instruction `i` is in float register `v`: kept there, or stored.
-def ga_ffin(g: &Gen, f: &Fun, i: int, v: int) -> void:
+def ga_ffin(g: &mut Gen, f: &Fun, i: int, v: int) -> void:
     if g.xhome[i] >= 0:
         if g.xhome[i] != v:
-            a64_fmov_vv(&g.a, False, g.xhome[i], v)
+            a64_fmov_vv(&mut g.a, False, g.xhome[i], v)
     else:
-        a64_fldst(&g.a, False, v, ga_sb(g, i), g.voff[i], rsize_scalar(f.rep[i]))
+        a64_fldst(&mut g.a, False, v, ga_sb(g, i), g.voff[i], rsize_scalar(f.rep[i]))
 
 # Float register `d` = the float value `v`.
-def ga_fmove(g: &Gen, f: &Fun, d: int, v: int) -> void:
+def ga_fmove(g: &mut Gen, f: &Fun, d: int, v: int) -> void:
     let r = ga_fsrc(g, f, v, d)
     if r != d:
-        a64_fmov_vv(&g.a, False, d, r)
+        a64_fmov_vv(&mut g.a, False, d, r)
 
 # Where instruction `i` makes its result: its own register, else `scratch`.
 def ga_dst(g: &Gen, i: int, scratch: int) -> int:
@@ -110,21 +110,21 @@ def ga_dst(g: &Gen, i: int, scratch: int) -> int:
     return scratch
 
 # The result of instruction `i` is in `reg`: kept in its register or stored in its place.
-def ga_st(g: &Gen, i: int, reg: int) -> void:
+def ga_st(g: &mut Gen, i: int, reg: int) -> void:
     if g.home[i] >= 0:
         if g.home[i] != reg:
-            a64_mov_rr(&g.a, g.home[i], reg)
+            a64_mov_rr(&mut g.a, g.home[i], reg)
     elif g.xhome[i] >= 0:
-        a64_fmov_to(&g.a, g.xhome[i], reg, g.xsg[i] == 1)
+        a64_fmov_to(&mut g.a, g.xhome[i], reg, g.xsg[i] == 1)
     else:
-        a64_st(&g.a, ga_sb(g, i), g.voff[i], reg, 8)
+        a64_st(&mut g.a, ga_sb(g, i), g.voff[i], reg, 8)
 
 # For an aggregate value: the base register and displacement of its bytes (an undefined one
 # reads from the start of the read-only data).
-def ga_ab_reg(g: &Gen, f: &Fun, v: int) -> int:
+def ga_ab_reg(g: &mut Gen, f: &Fun, v: int) -> int:
     let x = g_res(g, f, v)
     if f.op[x] == int(Op.Undef):
-        a64_adr_sym(&g.a, ta_ind(), 1, 0)
+        a64_adr_sym(&mut g.a, ta_ind(), 1, 0)
         return ta_ind()
     return ga_sb(g, x)
 
@@ -135,45 +135,45 @@ def ga_ab_disp(g: &Gen, f: &Fun, v: int) -> int:
     return g.voff[x]
 
 # n bytes from [sb + sd] to [db + dd], through x9.
-def ga_copy_mem(g: &Gen, db: int, dd: int, sb: int, sd: int, n: int) -> void:
+def ga_copy_mem(g: &mut Gen, db: int, dd: int, sb: int, sd: int, n: int) -> void:
     let k = 0
     while k + 8 <= n:
-        a64_ld(&g.a, 9, sb, sd + k, 8)
-        a64_st(&g.a, db, dd + k, 9, 8)
+        a64_ld(&mut g.a, 9, sb, sd + k, 8)
+        a64_st(&mut g.a, db, dd + k, 9, 8)
         k = k + 8
     if k + 4 <= n:
-        a64_ld(&g.a, 9, sb, sd + k, 4)
-        a64_st(&g.a, db, dd + k, 9, 4)
+        a64_ld(&mut g.a, 9, sb, sd + k, 4)
+        a64_st(&mut g.a, db, dd + k, 9, 4)
         k = k + 4
     if k + 2 <= n:
-        a64_ld(&g.a, 9, sb, sd + k, 2)
-        a64_st(&g.a, db, dd + k, 9, 2)
+        a64_ld(&mut g.a, 9, sb, sd + k, 2)
+        a64_st(&mut g.a, db, dd + k, 9, 2)
         k = k + 2
     if k < n:
-        a64_ld(&g.a, 9, sb, sd + k, 1)
-        a64_st(&g.a, db, dd + k, 9, 1)
+        a64_ld(&mut g.a, 9, sb, sd + k, 1)
+        a64_st(&mut g.a, db, dd + k, 9, 1)
 
 # Value `v` to [db + dd], in full: a scalar as 8 bytes, an aggregate as its layout.
-def ga_val_to(g: &Gen, f: &Fun, rs: &Reps, db: int, dd: int, v: int) -> void:
+def ga_val_to(g: &mut Gen, f: &Fun, rs: &Reps, db: int, dd: int, v: int) -> void:
     let x = g_res(g, f, v)
     let r = f.rep[x]
     if r >= rp_first_agg():
         let sb = ga_ab_reg(g, f, x)
         ga_copy_mem(g, db, dd, sb, ga_ab_disp(g, f, x), rsize(rs, r))
     elif g.xhome[x] >= 0:
-        a64_fldst(&g.a, False, g.xhome[x], db, dd, rsize_scalar(r))
+        a64_fldst(&mut g.a, False, g.xhome[x], db, dd, rsize_scalar(r))
     else:
         let rv = ga_src(g, f, x, 9)
-        a64_st(&g.a, db, dd, rv, 8)
+        a64_st(&mut g.a, db, dd, rv, 8)
 
 # Gives every value its place; the size of the frame.
-def ga_layout(g: &Gen, f: &Fun, rs: &Reps) -> void:
+def ga_layout(g: &mut Gen, f: &Fun, rs: &Reps) -> void:
     layout_frame(g, f, rs, 16, False, 32000)
 
 # Copies what edge `e` passes into the parameters of the block it enters; through a scratch
 # area when the copies are not independent (an argument is itself a parameter of that block, or lives
 # in the register of a parameter written before it).
-def ga_edge_copy(g: &Gen, f: &Fun, rs: &Reps, e: int) -> void:
+def ga_edge_copy(g: &mut Gen, f: &Fun, rs: &Reps, e: int) -> void:
     let to = f.eto[e]
     let n = f.eargn[e]
     if n == 0:
@@ -200,9 +200,9 @@ def ga_edge_copy(g: &Gen, f: &Fun, rs: &Reps, e: int) -> void:
     for k in 0..n:
         let sz = g_place_size(g, rs, f.rep[p])
         if g.home[p] >= 0:
-            a64_ld(&g.a, g.home[p], ta_fp(), g.tmp + at, 8)
+            a64_ld(&mut g.a, g.home[p], ta_fp(), g.tmp + at, 8)
         elif g.xhome[p] >= 0:
-            a64_fldst(&g.a, True, g.xhome[p], ta_fp(), g.tmp + at, rsize_scalar(f.rep[p]))
+            a64_fldst(&mut g.a, True, g.xhome[p], ta_fp(), g.tmp + at, rsize_scalar(f.rep[p]))
         else:
             ga_copy_mem(g, ga_sb(g, p), g.voff[p], ta_fp(), g.tmp + at, sz)
         at = at + sz
@@ -216,7 +216,7 @@ def ga_pool_reg(r: int) -> int:
 # Gives the values that deserve one a register (`home`; -1 for the frame), by linear scan over
 # the live ranges of `g_live_ranges`, the least wanted value going to the frame when there are
 # no more registers. Floats go to v8..v15 (kept by a callee) when they live across a call, else to v16..v31.
-def ga_alloc_regs(g: &Gen, f: &Fun, rs: &Reps) -> void:
+def ga_alloc_regs(g: &mut Gen, f: &Fun, rs: &Reps) -> void:
     let nd = g_live_ranges(g, f, rs, False)
     g.nsaved = 0
     if nd == 0:

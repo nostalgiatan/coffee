@@ -67,11 +67,11 @@ def __cf_fmt_int(v: int) -> str:
 
 # ---- a bignum: 48 limbs of 28 bits, least significant first ------------------
 
-def __cf_bn_zero(a: &buf<int>, nl: int) -> void:
+def __cf_bn_zero(a: &mut buf<int>, nl: int) -> void:
     for i in 0..nl:
         a[i] = 0
 
-def __cf_bn_set(a: &buf<int>, v: int, nl: int) -> void:
+def __cf_bn_set(a: &mut buf<int>, v: int, nl: int) -> void:
     __cf_bn_zero(a, nl)
     let w = v
     let i = 0
@@ -80,12 +80,12 @@ def __cf_bn_set(a: &buf<int>, v: int, nl: int) -> void:
         w = w // 268435456
         i += 1
 
-def __cf_bn_copy(d: &buf<int>, s: &buf<int>, nl: int) -> void:
+def __cf_bn_copy(d: &mut buf<int>, s: &buf<int>, nl: int) -> void:
     for i in 0..nl:
         d[i] = s[i]
 
 # a = a * m, for 0 <= m <= 2^28
-def __cf_bn_mul(a: &buf<int>, m: int, nl: int) -> void:
+def __cf_bn_mul(a: &mut buf<int>, m: int, nl: int) -> void:
     let carry = 0
     for i in 0..nl:
         let t = a[i] * m + carry
@@ -93,7 +93,7 @@ def __cf_bn_mul(a: &buf<int>, m: int, nl: int) -> void:
         carry = t // 268435456
 
 # a = a * 2^bits
-def __cf_bn_shl(a: &buf<int>, bits: int, nl: int) -> void:
+def __cf_bn_shl(a: &mut buf<int>, bits: int, nl: int) -> void:
     let left = bits
     while left > 0:
         let step = left
@@ -116,7 +116,7 @@ def __cf_bn_cmp(a: &buf<int>, b: &buf<int>, nl: int) -> int:
         i -= 1
     return 0
 
-def __cf_bn_add(a: &buf<int>, b: &buf<int>, nl: int) -> void:
+def __cf_bn_add(a: &mut buf<int>, b: &buf<int>, nl: int) -> void:
     let carry = 0
     for i in 0..nl:
         let t = a[i] + b[i] + carry
@@ -124,7 +124,7 @@ def __cf_bn_add(a: &buf<int>, b: &buf<int>, nl: int) -> void:
         carry = t // 268435456
 
 # a = a - b, for a >= b
-def __cf_bn_sub(a: &buf<int>, b: &buf<int>, nl: int) -> void:
+def __cf_bn_sub(a: &mut buf<int>, b: &buf<int>, nl: int) -> void:
     let borrow = 0
     for i in 0..nl:
         let t = a[i] - b[i] - borrow
@@ -135,7 +135,7 @@ def __cf_bn_sub(a: &buf<int>, b: &buf<int>, nl: int) -> void:
         a[i] = t
 
 # Is (r + mp) * times >= s (> s when `even` is false)? `t` is scratch.
-def __cf_bn_high(r: &buf<int>, mp: &buf<int>, s: &buf<int>, t: &buf<int>, even: bool, times: int, nl: int) -> bool:
+def __cf_bn_high(r: &buf<int>, mp: &buf<int>, s: &buf<int>, t: &mut buf<int>, even: bool, times: int, nl: int) -> bool:
     __cf_bn_copy(t, r, nl)
     __cf_bn_add(t, mp, nl)
     if times != 1:
@@ -150,7 +150,7 @@ def __cf_bn_high(r: &buf<int>, mp: &buf<int>, s: &buf<int>, t: &buf<int>, even: 
 # The digits of f * 2^e (f below 2^53, e at least -1074) that read back as the same double: they
 # go to `dg`, and the result is the decimal exponent k, the value being 0.d1d2... * 10^k. The
 # number of digits is in dg[40].
-def __cf_digits(f: int, e: int, dg: &buf<int>) -> int:
+def __cf_digits(f: int, e: int, dg: &mut buf<int>) -> int:
     let ae = e
     if ae < 0:
         ae = 0 - ae
@@ -163,58 +163,58 @@ def __cf_digits(f: int, e: int, dg: &buf<int>) -> int:
     let mp: buf<int> = new_buf(int, 48)
     let mm: buf<int> = new_buf(int, 48)
     let t: buf<int> = new_buf(int, 48)
-    __cf_bn_set(&r, f, nl)
+    __cf_bn_set(&mut r, f, nl)
     if e >= 0:
         if f != 4503599627370496:
-            __cf_bn_shl(&r, e + 1, nl)
-            __cf_bn_set(&s, 2, nl)
-            __cf_bn_set(&mp, 1, nl)
-            __cf_bn_shl(&mp, e, nl)
-            __cf_bn_copy(&mm, &mp, nl)
+            __cf_bn_shl(&mut r, e + 1, nl)
+            __cf_bn_set(&mut s, 2, nl)
+            __cf_bn_set(&mut mp, 1, nl)
+            __cf_bn_shl(&mut mp, e, nl)
+            __cf_bn_copy(&mut mm, &mp, nl)
         else:
-            __cf_bn_shl(&r, e + 2, nl)
-            __cf_bn_set(&s, 4, nl)
-            __cf_bn_set(&mp, 1, nl)
-            __cf_bn_shl(&mp, e + 1, nl)
-            __cf_bn_set(&mm, 1, nl)
-            __cf_bn_shl(&mm, e, nl)
+            __cf_bn_shl(&mut r, e + 2, nl)
+            __cf_bn_set(&mut s, 4, nl)
+            __cf_bn_set(&mut mp, 1, nl)
+            __cf_bn_shl(&mut mp, e + 1, nl)
+            __cf_bn_set(&mut mm, 1, nl)
+            __cf_bn_shl(&mut mm, e, nl)
     elif e == 0 - 1074 or f != 4503599627370496:
-        __cf_bn_mul(&r, 2, nl)
-        __cf_bn_set(&s, 2, nl)
-        __cf_bn_shl(&s, 0 - e, nl)
-        __cf_bn_set(&mp, 1, nl)
-        __cf_bn_set(&mm, 1, nl)
+        __cf_bn_mul(&mut r, 2, nl)
+        __cf_bn_set(&mut s, 2, nl)
+        __cf_bn_shl(&mut s, 0 - e, nl)
+        __cf_bn_set(&mut mp, 1, nl)
+        __cf_bn_set(&mut mm, 1, nl)
     else:
-        __cf_bn_mul(&r, 4, nl)
-        __cf_bn_set(&s, 2, nl)
-        __cf_bn_shl(&s, 1 - e, nl)
-        __cf_bn_set(&mp, 2, nl)
-        __cf_bn_set(&mm, 1, nl)
+        __cf_bn_mul(&mut r, 4, nl)
+        __cf_bn_set(&mut s, 2, nl)
+        __cf_bn_shl(&mut s, 1 - e, nl)
+        __cf_bn_set(&mut mp, 2, nl)
+        __cf_bn_set(&mut mm, 1, nl)
     # scale so that (r + mp) < s and (r + mp) * 10 >= s; k counts the powers of ten
     let k = 0
-    while __cf_bn_high(&r, &mp, &s, &t, even, 1, nl):
-        __cf_bn_mul(&s, 10, nl)
+    while __cf_bn_high(&r, &mp, &s, &mut t, even, 1, nl):
+        __cf_bn_mul(&mut s, 10, nl)
         k += 1
-    while not __cf_bn_high(&r, &mp, &s, &t, even, 10, nl):
-        __cf_bn_mul(&r, 10, nl)
-        __cf_bn_mul(&mp, 10, nl)
-        __cf_bn_mul(&mm, 10, nl)
+    while not __cf_bn_high(&r, &mp, &s, &mut t, even, 10, nl):
+        __cf_bn_mul(&mut r, 10, nl)
+        __cf_bn_mul(&mut mp, 10, nl)
+        __cf_bn_mul(&mut mm, 10, nl)
         k -= 1
     let n = 0
     let more = True
     while more:
-        __cf_bn_mul(&r, 10, nl)
-        __cf_bn_mul(&mp, 10, nl)
-        __cf_bn_mul(&mm, 10, nl)
+        __cf_bn_mul(&mut r, 10, nl)
+        __cf_bn_mul(&mut mp, 10, nl)
+        __cf_bn_mul(&mut mm, 10, nl)
         let d = 0
         while __cf_bn_cmp(&r, &s, nl) >= 0:
-            __cf_bn_sub(&r, &s, nl)
+            __cf_bn_sub(&mut r, &s, nl)
             d += 1
         let c1 = __cf_bn_cmp(&r, &mm, nl)
         let low = c1 < 0
         if even:
             low = c1 <= 0
-        let high = __cf_bn_high(&r, &mp, &s, &t, even, 1, nl)
+        let high = __cf_bn_high(&r, &mp, &s, &mut t, even, 1, nl)
         if not low and not high:
             dg[n] = d
             n += 1
@@ -222,7 +222,7 @@ def __cf_digits(f: int, e: int, dg: &buf<int>) -> int:
             more = False
             if low and high:
                 # both ends are possible: the nearer one, the upper on a tie
-                __cf_bn_mul(&r, 2, nl)
+                __cf_bn_mul(&mut r, 2, nl)
                 if __cf_bn_cmp(&r, &s, nl) >= 0:
                     d += 1
             elif high:
@@ -342,7 +342,7 @@ def __cf_g_mul(a: int(8)-, b: int(8)-) -> int(8)-:
     return ac + (ad >> 32) + (bc >> 32) + (tmp >> 32)
 
 # Moves the last digit down while that gets closer to w; false if the digits are not certain.
-def __cf_g_weed(dg: &buf<int>, n: int, dist: int(8)-, unsafe: int(8)-, rest0: int(8)-, tenk: int(8)-, unit: int(8)-) -> bool:
+def __cf_g_weed(dg: &mut buf<int>, n: int, dist: int(8)-, unsafe: int(8)-, rest0: int(8)-, tenk: int(8)-, unit: int(8)-) -> bool:
     let rest = rest0
     let small = dist - unit
     let big = dist + unit
@@ -357,7 +357,7 @@ def __cf_g_weed(dg: &buf<int>, n: int, dist: int(8)-, unsafe: int(8)-, rest0: in
 
 # The digits of f * 2^e (see __cf_digits) by Grisu3: the decimal exponent, or 1000000 when it is
 # not sure.
-def __cf_grisu(f: int, e: int, dg: &buf<int>) -> int:
+def __cf_grisu(f: int, e: int, dg: &mut buf<int>) -> int:
     let fail = 1000000
     let wf = f as int(8)-
     let we = e
@@ -465,9 +465,9 @@ def __cf_fmt_float(x: float) -> str:
         f = f // 2
         e += 1
     let dg: buf<int> = new_buf(int, 48)
-    let k = __cf_grisu(f, e, &dg)
+    let k = __cf_grisu(f, e, &mut dg)
     if k == 1000000:
-        k = __cf_digits(f, e, &dg)
+        k = __cf_digits(f, e, &mut dg)
     return __cf_layout(&dg, k, neg)
 
 # ---- format specs: `{x:>8}`, `{n:08x}`, `{x:.3}` -------------------------------
@@ -597,7 +597,7 @@ def __cf_fmt_radix(v: int, radix: int, upper: int) -> str:
     return out
 
 # a = a / d, for 0 < d <= 2^28; the result is the remainder
-def __cf_bn_divsmall(a: &buf<int>, d: int) -> int:
+def __cf_bn_divsmall(a: &mut buf<int>, d: int) -> int:
     let rem = 0
     let i = 47
     while i >= 0:
@@ -641,11 +641,11 @@ def __cf_fmt_fixed(x: float, prec: int) -> str:
             f = f // 2
             e += 1
         # n = x * 10^prec, rounded to an integer
-        __cf_bn_set(&n, f, 48)
+        __cf_bn_set(&mut n, f, 48)
         for i in 0..prec:
-            __cf_bn_mul(&n, 10, 48)
+            __cf_bn_mul(&mut n, 10, 48)
         if e >= 0:
-            __cf_bn_shl(&n, e, 48)
+            __cf_bn_shl(&mut n, e, 48)
         else:
             let left = 0 - e
             let sticky = False
@@ -660,7 +660,7 @@ def __cf_fmt_fixed(x: float, prec: int) -> str:
                     p = p * 2
                 if last > 0:
                     sticky = True
-                last = __cf_bn_divsmall(&n, p)
+                last = __cf_bn_divsmall(&mut n, p)
                 half = p // 2
                 left -= step
             # `last` holds the top discarded bits, `sticky` says whether any lower ones were set
@@ -671,12 +671,12 @@ def __cf_fmt_fixed(x: float, prec: int) -> str:
                 up = sticky or n[0] % 2 == 1
             if up:
                 let one: buf<int> = new_buf(int, 48)
-                __cf_bn_set(&one, 1, 48)
-                __cf_bn_add(&n, &one, 48)
+                __cf_bn_set(&mut one, 1, 48)
+                __cf_bn_add(&mut n, &one, 48)
     let digits: buf<int> = new_buf(int, 400)
     let cnt = 0
     while not __cf_bn_is_zero(&n):
-        digits[cnt] = __cf_bn_divsmall(&n, 10)
+        digits[cnt] = __cf_bn_divsmall(&mut n, 10)
         cnt += 1
     while cnt < prec + 1:
         digits[cnt] = 0

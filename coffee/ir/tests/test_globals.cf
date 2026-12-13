@@ -1,6 +1,6 @@
 # Module-level `let` of str, class, enum and array, run under the address sanitizer and the leak checker.
-use * in say
-use * in drive
+from say import *
+from drive import *
 use fflush in libc of c
 
 def expect(what: int, got: int, want: int) -> int:
@@ -11,7 +11,7 @@ def expect(what: int, got: int, want: int) -> int:
     return 0
 
 def head() -> str:
-    return "class Q:\n    n: int\n    name: str\n\nenum E:\n    A(n: int)\n    B\n\nlet greeting: str = \"hi\"\nlet q: Q = Q { n: 5, name: \"qq\" }\nlet e: E = E.A(3)\nlet table: [int; 3] = [1, 2, 3]\nlet words: [str; 2] = [\"a\", \"bc\"]\nlet count = 0\nlet pair: (int, int) = (3, 4)\nlet owned: (int, str) = (1, \"ab\")\nlet store: buf<int> = new_buf(int, 4)\nlet view: [int] = [5, 6, 7]\n\n"
+    return "class Q:\n    n: int\n    name: str\n\nenum E:\n    A(n: int)\n    B\n\nlet greeting: str = \"hi\"\nlet q: Q = Q(n=5, name=\"qq\")\nlet e: E = E.A(3)\nlet table: [int; 3] = [1, 2, 3]\nlet words: [str; 2] = [\"a\", \"bc\"]\nlet count = 0\nlet pair: (int, int) = (3, 4)\nlet owned: (int, str) = (1, \"ab\")\nlet store: buf<int> = new_buf(int, 4)\nlet view: [int] = [5, 6, 7]\n\n"
 
 def prog(body: str) -> str:
     return head() + "def pair_sum(p: (int, int)) -> int:\n    let t = 0\n    for x in p:\n        t += x\n    return t\n\ndef first(b: &buf<int>) -> int:\n    return b[0]\n\ndef count_of(s: &[int]) -> int:\n    return len(s)\n\ndef sum(x: &Q) -> int:\n    return x.n\n\ndef main() -> int:\n" + body
@@ -27,7 +27,7 @@ def main() -> int:
     m = m + expect(5, run_src(prog("    q.n = 9\n    q.name = \"zzz\"\n    return q.n + len(q.name) - 12\n"), True), 0)
     m = m + expect(6, run_src(prog("    table[1] = 5\n    table = [7, 8, 9]\n    return table[1] + table[2] - 17\n"), True), 0)
     m = m + expect(7, run_src(prog("    words = [\"x\", \"yz\"]\n    return len(words[1]) - 2\n"), True), 0)
-    m = m + expect(8, run_src(prog("    q = Q { n: 1, name: \"new\" }\n    return q.n + len(q.name) - 4\n"), True), 0)
+    m = m + expect(8, run_src(prog("    q = Q(n=1, name=\"new\")\n    return q.n + len(q.name) - 4\n"), True), 0)
     m = m + expect(9, run_src(prog("    count += 2\n    count += 3\n    return count - 5\n"), True), 0)
     m = m + expect(10, run_src(prog("    let c = clone greeting\n    return len(c) - 2\n"), True), 0)
     # an array read as a value is a copy

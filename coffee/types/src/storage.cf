@@ -1,8 +1,8 @@
 # The storage of every type, computed in one place. See STORAGE.md for the table this
 # implements; every function here is that table, row by row.
-use * in declare
+from declare import *
 
-def destructor(g: &Syms, owner: int) -> int:
+def destructor(g: &mut Syms, owner: int) -> int:
     let row = g.member_head(owner) - 1
     while row >= 0:
         if g.kind[row] == int(Sk.Method) and g.size[row] == 8:
@@ -17,16 +17,16 @@ def destructor(g: &Syms, owner: int) -> int:
     return -1
 
 # Copying a handle would give two destructors the same resource.
-def contains_destructor(t: &Tys, g: &Syms, x: int) -> bool:
+def contains_destructor(t: &mut Tys, g: &mut Syms, x: int) -> bool:
     let ty = x
     while ty >= 0 and (t.kind[ty] == int(Ty.Buf) or t.kind[ty] == int(Ty.Array)):
         ty = t.a[ty]
     if ty < 0 or (t.kind[ty] != int(Ty.Named) and t.kind[ty] != int(Ty.Tuple)):
         return False
     let path = new_buf(int, 128)
-    return unique_resource(t, g, ty, &path, 0)
+    return unique_resource(t, g, ty, &mut path, 0)
 
-def unique_resource(t: &Tys, g: &Syms, x: int, path: &buf<int>, depth: int) -> bool:
+def unique_resource(t: &mut Tys, g: &mut Syms, x: int, path: &mut buf<int>, depth: int) -> bool:
     if x < 0:
         return False
     let k = t.kind[x]
@@ -86,7 +86,7 @@ enum Clone:
     Unknown
 
 # `ty` with the type parameters replaced by the type arguments of `env`, a `Name<A, B>`.
-def subst_env(t: &Tys, ty: int, env: int) -> int:
+def subst_env(t: &mut Tys, ty: int, env: int) -> int:
     if env < 0 or ty < 0 or t.kind[env] != int(Ty.Named):
         return ty
     let k = t.kind[ty]
@@ -122,7 +122,7 @@ def subst_env(t: &Tys, ty: int, env: int) -> int:
     return ty
 
 # Does enum `e` (a row of `g`) have a variant that carries values?
-def has_payload(t: &Tys, g: &Syms, e: int) -> bool:
+def has_payload(t: &Tys, g: &mut Syms, e: int) -> bool:
     let q = g.member_head(e) - 1
     while q >= 0:
         if g.kind[q] == int(Sk.Variant) and g.ty[q] >= 0 and t.kind[g.ty[q]] == int(Ty.Fn):
@@ -130,8 +130,13 @@ def has_payload(t: &Tys, g: &Syms, e: int) -> bool:
         q = g.member_next(q) - 1
     return False
 
+# A mutable string reference addresses the owner's replaceable pointer.
+# A shared string reference is still the text pointer itself.
+def is_mut_str(t: &Tys, x: int) -> bool:
+    return x >= 0 and t.kind[x] == int(Ty.Ref) and t.b[x] == 1 and t.kind[t.a[x]] == int(Ty.Str)
+
 # Is the value of `x` a single pointer to a block it stands for?
-def is_handle(t: &Tys, g: &Syms, x: int) -> bool:
+def is_handle(t: &Tys, g: &mut Syms, x: int) -> bool:
     let k = t.kind[x]
     if k == int(Ty.Str) or k == int(Ty.Object) or k == int(Ty.Array):
         return True
@@ -165,7 +170,7 @@ def st_align(t: &Tys, g: &Syms, x: int) -> int:
     return 8
 
 # The size of a value of `x`: what it takes in a register, a variable or a field.
-def st_size(t: &Tys, g: &Syms, x: int) -> int:
+def st_size(t: &Tys, g: &mut Syms, x: int) -> int:
     let k = t.kind[x]
     if k == int(Ty.Void) or k == int(Ty.Error):
         return 0
@@ -190,7 +195,7 @@ def st_size(t: &Tys, g: &Syms, x: int) -> int:
     return 8
 
 # The size of the block a handle points at; -1 when it is not known statically.
-def st_block(t: &Tys, g: &Syms, x: int) -> int:
+def st_block(t: &mut Tys, g: &mut Syms, x: int) -> int:
     let k = t.kind[x]
     if k == int(Ty.Array):
         if t.b[x] < 0:
@@ -204,7 +209,7 @@ def st_block(t: &Tys, g: &Syms, x: int) -> int:
 
 # A class's block: the fields of its ancestors, then its own. `mode` 0 gives the size, 1 the
 # alignment.
-def class_block(t: &Tys, g: &Syms, x: int, mode: int) -> int:
+def class_block(t: &mut Tys, g: &mut Syms, x: int, mode: int) -> int:
     let chain = new_buf(int, 8)
     let n = 0
     let cur = t.a[x]
@@ -233,7 +238,7 @@ def class_block(t: &Tys, g: &Syms, x: int, mode: int) -> int:
     return align_up(size, align)
 
 # An enum with payloads is `{i64 tag, payload}`, as big as its biggest variant.
-def enum_block(t: &Tys, g: &Syms, x: int) -> int:
+def enum_block(t: &mut Tys, g: &mut Syms, x: int) -> int:
     let best = 8
     for i in 0..g.n:
         if g.info[i] == t.a[x] and g.kind[i] == int(Sk.Variant) and g.ty[i] >= 0 and t.kind[g.ty[i]] == int(Ty.Fn):
@@ -248,7 +253,7 @@ def enum_block(t: &Tys, g: &Syms, x: int) -> int:
     return best
 
 # Copy, move or borrow.
-def st_own(t: &Tys, g: &Syms, x: int) -> int:
+def st_own(t: &Tys, g: &mut Syms, x: int) -> int:
     let k = t.kind[x]
     if k == int(Ty.Void) or k == int(Ty.Bool) or k == int(Ty.Int) or k == int(Ty.Float) or k == int(Ty.Fn):
         return int(Own.Copy)
@@ -270,7 +275,7 @@ def st_own(t: &Tys, g: &Syms, x: int) -> int:
     return int(Own.Unknown)
 
 # What dropping a value of `x` does.
-def st_drop(t: &Tys, g: &Syms, x: int) -> int:
+def st_drop(t: &Tys, g: &mut Syms, x: int) -> int:
     let k = t.kind[x]
     if k == int(Ty.Void) or k == int(Ty.Bool) or k == int(Ty.Int) or k == int(Ty.Float) or k == int(Ty.Fn) or k == int(Ty.Ref) or k == int(Ty.Object):
         return int(Drop.Nothing)
@@ -297,7 +302,7 @@ def st_drop(t: &Tys, g: &Syms, x: int) -> int:
     return int(Drop.Unknown)
 
 # What `clone` of a value of `x` does.
-def st_clone(t: &Tys, g: &Syms, x: int) -> int:
+def st_clone(t: &mut Tys, g: &mut Syms, x: int) -> int:
     let k = t.kind[x]
     if st_own(t, g, x) == int(Own.Copy):
         return int(Clone.Bit)
@@ -310,7 +315,7 @@ def st_clone(t: &Tys, g: &Syms, x: int) -> int:
     return int(Clone.Unknown)
 
 # The LLVM type of a value of `x`, spelled out.
-def st_repr(o: &Out, t: &Tys, g: &Syms, x: int) -> void:
+def st_repr(o: &mut Out, t: &Tys, g: &mut Syms, x: int) -> void:
     let k = t.kind[x]
     if k == int(Ty.Void):
         o.put("none")
@@ -338,7 +343,7 @@ def st_repr(o: &Out, t: &Tys, g: &Syms, x: int) -> void:
     else:
         o.put("ptr")
 
-def put_own(o: &Out, own: int) -> void:
+def put_own(o: &mut Out, own: int) -> void:
     if own == int(Own.Copy):
         o.put("copy")
         return
@@ -350,7 +355,7 @@ def put_own(o: &Out, own: int) -> void:
         return
     o.put("?")
 
-def put_drop(o: &Out, d: int) -> void:
+def put_drop(o: &mut Out, d: int) -> void:
     if d == int(Drop.Nothing):
         o.put("nothing")
         return
@@ -368,7 +373,7 @@ def put_drop(o: &Out, d: int) -> void:
         return
     o.put("?")
 
-def put_clone(o: &Out, c: int) -> void:
+def put_clone(o: &mut Out, c: int) -> void:
     if c == int(Clone.Bit):
         o.put("bit")
         return
@@ -384,7 +389,7 @@ def put_clone(o: &Out, c: int) -> void:
     o.put("?")
 
 # `repr size/align own drop clone`, and `block N` for a handle with a known block.
-def describe(o: &Out, t: &Tys, g: &Syms, x: int) -> void:
+def describe(o: &mut Out, t: &mut Tys, g: &mut Syms, x: int) -> void:
     st_repr(o, t, g, x)
     o.put(" ")
     o.put_int(st_size(t, g, x))

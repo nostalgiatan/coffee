@@ -8,7 +8,7 @@ check moves, writes and loan lifetimes.
 
 `int(N)+` / `int(N)-` (N bytes, signed/unsigned), `float(N)`, `bool`, `str`, `void`, `object`
 (a raw C pointer), `buf<T>` / `buf` (owned buffer / raw owned pointer), `[T]` slice, `[T; N]`
-array, `(A, B)` tuple, `&T` / `mut T` (also `&mut T`), `def(A) -> R`, a class or enum, `Name<A>`.
+array, `(A, B)` tuple, `&T` / `&mut T`, `def(A) -> R`, a class or enum, `Name<A>`.
 Types are interned: equal types have equal ids.
 
 ## Diagnostic recovery
@@ -25,7 +25,7 @@ It fits everywhere to suppress cascading diagnostics. The built-in class
 3. `float(4)` widens to `float(8)`. An integer never becomes a float, nor a float an integer.
 4. An integer *literal* (also `-lit`) fits any integer type that holds its value; a float
    literal fits `float(4)` when finite and in range. A variable is never narrowed.
-5. `mut T` is accepted as `&T`. A string literal is accepted as `&str`.
+5. `&mut T` is accepted as `&T`. A string literal is accepted as `&str`.
    Calls can also insert borrows as described below.
 6. An array or a shared or mutable reference to an array or typed buffer
    supplies a slice `[T]` with the same element type.
@@ -44,7 +44,7 @@ It fits everywhere to suppress cascading diagnostics. The built-in class
 - Bit operators and shifts need integers. `and`, `or` and `not` require `bool` operands and produce `bool`.
 - Comparisons `< <= > >=` need two numbers or two `str`; `== !=` need equal types, or an
   `object` against `0`. The result is `bool`.
-- `-x` needs a number, `~x` an integer, `*r` a reference, `&x` / `mut x` give a reference.
+- `-x` needs a number, `~x` an integer, `*r` a reference, `&x` / `&mut x` give a reference.
 
 ## Calls and members
 
@@ -68,20 +68,19 @@ It fits everywhere to suppress cascading diagnostics. The built-in class
   `take u: User` receives ownership. Calling `save(u)` suffices to transfer
   a resource to a `take` parameter. `save(take u)` makes the move explicit.
   `take` is part of the function type, including `def(take User) -> int`.
-- `mut u: User` borrows for writing. The caller may omit `mut` in
+- `mut u: User` borrows for writing. The caller may omit `&mut` in
   `rename(u, name)` or `inc(v.n)`. The prefix form supports numbers,
-  booleans, named types and buffers. For numbers and booleans the body
+  booleans, strings, named types and buffers. For numbers and booleans the body
   uses the value directly, as in `def inc(mut n: int)` with `n += 1`.
 - For a concrete reference parameter and a non-reference result, the
   checker can borrow a local or parameter name of the exact target type.
   Shared inference is limited to strings, integers, floats and booleans.
   Mutable inference also accepts writable field and index expressions.
   Assignment and `take` parameters do not insert these borrows.
-- Low-level code can use `x: mut T` or `x: &mut T` with explicit `*x`,
-  and form a mutable reference with `mut value` or `&mut value`. A store
-  through `*x` requires a mutable reference to a non-handle type.
-  An explicit `x: &T` function parameter still allows aggregate field
-  writes. A local shared alias `r = &u` cannot write fields (E303).
+- Low-level code can use `x: &mut T` with explicit `*x`, and form a
+  mutable reference with `&mut value`. A store through `*x` requires a
+  mutable reference to a non-handle type or a [string slot](../ir/MUT_STR.md).
+  Shared `&T` references forbid aggregate field writes (E303).
 
 In a `Ty.Fn` signature, `t.arg` returns the underlying type and `t.marked`
 identifies a `take` parameter or a `mut self` receiver. Other `mut` parameters

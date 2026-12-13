@@ -1,4 +1,4 @@
-use * in perfscan
+from perfscan import *
 use write in libc of c
 
 let diag_source_on = False
@@ -35,7 +35,7 @@ def diagnostic_text(a: &Ast, tok: int, indent: &str, message: &str) -> Txt:
         line = a.toks.line[tok]
     let out = new_txt()
     if diag_source_on and dbg_seg_of(line) >= 0:
-        put_place(&out, line)
+        put_place(&mut out, line)
         out.put(": ")
         out.put(message)
     else:
@@ -46,7 +46,7 @@ def diagnostic_text(a: &Ast, tok: int, indent: &str, message: &str) -> Txt:
             out.put_int(line)
     return out
 
-def put_diag_help(out: &Txt, message: &str) -> void:
+def put_diag_help(out: &mut Txt, message: &str) -> void:
     let msg = new_txt()
     msg.put(message)
     if msg.is("type finding E113"):
@@ -107,7 +107,7 @@ def diag_cells(b: &buf<int>, i: int, end: int) -> int:
 
 # Columns count bytes like the lexer. Pad from the same gutter as the
 # excerpt so even a terminal with non-default tab stops aligns the caret.
-def put_diag_line(out: &Txt, b: &buf<int>, start: int, end: int, at: int, flat: bool) -> void:
+def put_diag_line(out: &mut Txt, b: &buf<int>, start: int, end: int, at: int, flat: bool) -> void:
     let lo = start
     let hi = end
     if at - lo > 100:
@@ -149,7 +149,7 @@ def put_diag_line(out: &Txt, b: &buf<int>, start: int, end: int, at: int, flat: 
 # Flattening may replace a qualified name or lengthen a local class name.
 # Recover the offset from an unchanged prefix or suffix. If both sides
 # changed, show the exact compiled text and label its coordinate explicitly.
-def put_original_line(out: &Txt, src: &Txt, line: int, a: &Ast, lo: int, hi: int, at: int) -> bool:
+def put_original_line(out: &mut Txt, src: &Txt, line: int, a: &Ast, lo: int, hi: int, at: int) -> bool:
     if src.n <= 0 or line < 1:
         return False
     let start = 0
@@ -179,7 +179,7 @@ def put_original_line(out: &Txt, src: &Txt, line: int, a: &Ast, lo: int, hi: int
         return True
     return False
 
-def put_diag_context(out: &Txt, a: &Ast, tok: int) -> void:
+def put_diag_context(out: &mut Txt, a: &Ast, tok: int) -> void:
     if tok < 0 or tok >= a.toks.count:
         return
     let line = a.toks.line[tok]
@@ -203,7 +203,7 @@ def put_diag_context(out: &Txt, a: &Ast, tok: int) -> void:
     else:
         if unit != diag_unit:
             let path = new_txt()
-            put_unit_name(&path, unit)
+            put_unit_name(&mut path, unit)
             let reader = diag_read
             diag_import = reader(&path)
             diag_unit = unit
@@ -216,8 +216,8 @@ def diagnostic_report(a: &Ast, tok: int, indent: &str, message: &str, suffix: &s
     out.put(suffix)
     # report_unsupported still has to finish its ", near '...'" on this line.
     if diag_source_on and len(suffix) == 1 and suffix[0] == 10:
-        put_diag_context(&out, a, tok)
-        put_diag_help(&out, message)
+        put_diag_context(&mut out, a, tok)
+        put_diag_help(&mut out, message)
     return out
 
 def say_diagnostic(a: &Ast, tok: int, indent: &str, message: str, suffix: &str) -> void:

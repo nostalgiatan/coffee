@@ -6,7 +6,7 @@
 # Symbol numbers in the object: 0 is null, 1 the `.rodata` section, then the symbols of `Obj`
 # in the order they were made (`2 + k`). All of them are global; the locals before them are the
 # two above.
-use * in asm
+from asm import *
 
 # `--pic`: the symbols that are not offered to the world get hidden visibility.
 let elf_hide = False
@@ -85,13 +85,13 @@ class Obj:
                 slot = (slot + 1) & mask
             self.hx[slot] = k + 1
 
-    def dump_ro(self, t: &Txt) -> void:
+    def dump_ro(self, t: &mut Txt) -> void:
         t.put_all(&self.ro)
 
-    def dump_data(self, t: &Txt) -> void:
+    def dump_data(self, t: &mut Txt) -> void:
         t.put_all(&self.data)
 
-    def dump_str(self, t: &Txt) -> void:
+    def dump_str(self, t: &mut Txt) -> void:
         t.put_all(&self.names)
 
     def define(mut self, sym: int, at: int, size: int) -> void:
@@ -118,30 +118,30 @@ class Obj:
 def new_obj() -> Obj:
     let nm = new_txt()
     nm.put_byte(0)
-    let o = Obj { ro: new_txt(), names: nm, s_name: new_buf(int, 16), s_def: new_buf(int, 16), s_size: new_buf(int, 16), s_sec: new_buf(int, 16), s_pub: new_buf(int, 16), data: new_txt(), ns: 0, hx: new_buf(int, 256), dbg: new_txt() }
+    let o = Obj(ro=new_txt(), names=nm, s_name=new_buf(int, 16), s_def=new_buf(int, 16), s_size=new_buf(int, 16), s_sec=new_buf(int, 16), s_pub=new_buf(int, 16), data=new_txt(), ns=0, hx=new_buf(int, 256), dbg=new_txt())
     # the zero block that stands in for `undef` aggregates
     for k in 0..256:
         o.ro.put_byte(0)
     return o
 
-def w16(t: &Txt, v: int) -> void:
+def w16(t: &mut Txt, v: int) -> void:
     for k in 0..2:
         t.put_byte((v >> (8 * k)) & 255)
 
-def w32(t: &Txt, v: int) -> void:
+def w32(t: &mut Txt, v: int) -> void:
     for k in 0..4:
         t.put_byte((v >> (8 * k)) & 255)
 
-def w64(t: &Txt, v: int) -> void:
+def w64(t: &mut Txt, v: int) -> void:
     for k in 0..8:
         t.put_byte((v >> (8 * k)) & 255)
 
-def pad_to(t: &Txt, align: int) -> void:
+def pad_to(t: &mut Txt, align: int) -> void:
     while t.n % align != 0:
         t.put_byte(0)
 
 # One section header.
-def shdr(t: &Txt, name: int, ty: int, flags: int, off: int, size: int, link: int, info: int, align: int, ent: int) -> void:
+def shdr(t: &mut Txt, name: int, ty: int, flags: int, off: int, size: int, link: int, info: int, align: int, ent: int) -> void:
     w32(t, name)
     w32(t, ty)
     w64(t, flags)
@@ -247,21 +247,21 @@ def write_elf(o: &Obj, a: &Asm) -> Txt:
             return new_txt()
         if fn_rz[cur] == 0:
             fn_ra[cur] = rela.n
-        w64(&rela, at - o.s_def[fn_sym[cur]])
-        w64(&rela, (a.rl_sym[k] << 32) | a.rl_ty[k])
-        w64(&rela, a.rl_add[k])
+        w64(&mut rela, at - o.s_def[fn_sym[cur]])
+        w64(&mut rela, (a.rl_sym[k] << 32) | a.rl_ty[k])
+        w64(&mut rela, a.rl_add[k])
         fn_rz[cur] = fn_rz[cur] + 24
     let syms = new_txt()
     for k in 0..24:
         syms.put_byte(0)
-    w32(&syms, 0)
+    w32(&mut syms, 0)
     syms.put_byte(3)
     syms.put_byte(0)
-    w16(&syms, 2)
-    w64(&syms, 0)
-    w64(&syms, 0)
+    w16(&mut syms, 2)
+    w64(&mut syms, 0)
+    w64(&mut syms, 0)
     for k in 0..o.ns:
-        w32(&syms, o.s_name[k])
+        w32(&mut syms, o.s_name[k])
         if o.s_def[k] >= 0:
             if o.s_sec[k] == 8:
                 syms.put_byte(17)
@@ -274,35 +274,35 @@ def write_elf(o: &Obj, a: &Asm) -> Txt:
             else:
                 syms.put_byte(0)
             if fn_of[k] >= 0:
-                w16(&syms, 9 + 2 * fn_of[k])
-                w64(&syms, 0)
+                w16(&mut syms, 9 + 2 * fn_of[k])
+                w64(&mut syms, 0)
             else:
-                w16(&syms, o.s_sec[k])
-                w64(&syms, o.s_def[k])
-            w64(&syms, o.s_size[k])
+                w16(&mut syms, o.s_sec[k])
+                w64(&mut syms, o.s_def[k])
+            w64(&mut syms, o.s_size[k])
         else:
             syms.put_byte(16)
             syms.put_byte(0)
-            w16(&syms, 0)
-            w64(&syms, 0)
-            w64(&syms, 0)
+            w16(&mut syms, 0)
+            w64(&mut syms, 0)
+            w64(&mut syms, 0)
     # layout
     for k in 0..64:
         out.put_byte(0)
     let off_text = out.n
     let fn_off: buf<int> = new_buf(int, nf + 1)
     for j in 0..nf:
-        pad_to(&out, 16)
+        pad_to(&mut out, 16)
         fn_off[j] = out.n
         for q in 0..o.s_size[fn_sym[j]]:
             out.put_byte(a.c.b[o.s_def[fn_sym[j]] + q])
-    pad_to(&out, 16)
+    pad_to(&mut out, 16)
     let off_ro = out.n
-    o.dump_ro(&out)
-    pad_to(&out, 8)
+    o.dump_ro(&mut out)
+    pad_to(&mut out, 8)
     let off_data = out.n
-    o.dump_data(&out)
-    pad_to(&out, 8)
+    o.dump_data(&mut out)
+    pad_to(&mut out, 8)
     let off_rela = out.n
     out.put_all(&rela)
     let off_dbg = out.n
@@ -310,25 +310,25 @@ def write_elf(o: &Obj, a: &Asm) -> Txt:
     let off_sym = out.n
     out.put_all(&syms)
     let off_str = out.n
-    o.dump_str(&out)
+    o.dump_str(&mut out)
     let off_shs = out.n
     out.put_all(&sh)
-    pad_to(&out, 8)
+    pad_to(&mut out, 8)
     let off_sh = out.n
-    shdr(&out, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-    shdr(&out, n_text, 1, 6, off_text, 0, 0, 0, fn_align, 0)
-    shdr(&out, n_ro, 1, 2, off_ro, o.ro.n, 0, 0, 16, 0)
-    shdr(&out, n_rela, 4, 64, off_rela, 0, 5, 1, 8, 24)
-    shdr(&out, n_note, 1, 0, off_shs, 0, 0, 0, 1, 0)
-    shdr(&out, n_sym, 2, 0, off_sym, syms.n, 6, 2, 8, 24)
-    shdr(&out, n_str, 3, 0, off_str, o.names.n, 0, 0, 1, 0)
-    shdr(&out, n_shs, 3, 0, off_shs, sh.n, 0, 0, 1, 0)
-    shdr(&out, n_data, 1, 3, off_data, o.data.n, 0, 0, 8, 0)
+    shdr(&mut out, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    shdr(&mut out, n_text, 1, 6, off_text, 0, 0, 0, fn_align, 0)
+    shdr(&mut out, n_ro, 1, 2, off_ro, o.ro.n, 0, 0, 16, 0)
+    shdr(&mut out, n_rela, 4, 64, off_rela, 0, 5, 1, 8, 24)
+    shdr(&mut out, n_note, 1, 0, off_shs, 0, 0, 0, 1, 0)
+    shdr(&mut out, n_sym, 2, 0, off_sym, syms.n, 6, 2, 8, 24)
+    shdr(&mut out, n_str, 3, 0, off_str, o.names.n, 0, 0, 1, 0)
+    shdr(&mut out, n_shs, 3, 0, off_shs, sh.n, 0, 0, 1, 0)
+    shdr(&mut out, n_data, 1, 3, off_data, o.data.n, 0, 0, 8, 0)
     for j in 0..nf:
-        shdr(&out, fn_tn[j], 1, 6, fn_off[j], o.s_size[fn_sym[j]], 0, 0, fn_align, 0)
-        shdr(&out, fn_rn[j], 4, 64, off_rela + fn_ra[j], fn_rz[j], 5, 9 + 2 * j, 8, 24)
+        shdr(&mut out, fn_tn[j], 1, 6, fn_off[j], o.s_size[fn_sym[j]], 0, 0, fn_align, 0)
+        shdr(&mut out, fn_rn[j], 4, 64, off_rela + fn_ra[j], fn_rz[j], 5, 9 + 2 * j, 8, 24)
     if ndbg == 1:
-        shdr(&out, n_dbg, 1, 0, off_dbg, o.dbg.n, 0, 0, 1, 0)
+        shdr(&mut out, n_dbg, 1, 0, off_dbg, o.dbg.n, 0, 0, 1, 0)
     # the file header, over the zeros at the start
     let h = new_txt()
     h.put_byte(127)
@@ -338,19 +338,19 @@ def write_elf(o: &Obj, a: &Asm) -> Txt:
     h.put_byte(1)
     for k in 0..9:
         h.put_byte(0)
-    w16(&h, 1)
-    w16(&h, 62)
-    w32(&h, 1)
-    w64(&h, 0)
-    w64(&h, 0)
-    w64(&h, off_sh)
-    w32(&h, 0)
-    w16(&h, 64)
-    w16(&h, 0)
-    w16(&h, 0)
-    w16(&h, 64)
-    w16(&h, 9 + 2 * nf + ndbg)
-    w16(&h, 7)
+    w16(&mut h, 1)
+    w16(&mut h, 62)
+    w32(&mut h, 1)
+    w64(&mut h, 0)
+    w64(&mut h, 0)
+    w64(&mut h, off_sh)
+    w32(&mut h, 0)
+    w16(&mut h, 64)
+    w16(&mut h, 0)
+    w16(&mut h, 0)
+    w16(&mut h, 64)
+    w16(&mut h, 9 + 2 * nf + ndbg)
+    w16(&mut h, 7)
     for k in 0..64:
         out.b[k] = h.b[k]
     return out

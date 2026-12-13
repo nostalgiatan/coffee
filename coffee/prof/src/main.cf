@@ -8,12 +8,12 @@
 # Functions come from the program's own symbol table (`-g`, else the symbols are not kept) and from
 # `/tmp/perf-PID.map` when the program is `cfjit --perf-map`; source lines from a line table made with
 # `coffee2 prog.cf -g --lines file` (or `cfjit prog.cir --lines`).
-use * in cstr
-use * in files
-use * in say
-use * in txt
-use * in symtab
-use * in report
+from cstr import *
+from files import *
+from say import *
+from txt import *
+from symtab import *
+from report import *
 
 # ---- the command line --------------------------------------------------------
 
@@ -171,7 +171,7 @@ def now_ns() -> int:
     return v
 
 # Runs the child to its end, taking a sample every `period` ns; returns the exit status of the child.
-def sample_run(pid: int, period: int, limit: int, s: &Samples, st: &Symtab) -> int:
+def sample_run(pid: int, period: int, limit: int, s: &mut Samples, st: &mut Symtab) -> int:
     let scratch = sys_mmap(4096)
     syscall(61, pid, scratch, 1073741824, 0, 0, 0)
     let status = peek64(scratch) & 65535
@@ -290,9 +290,9 @@ def main() -> int:
     if pid < 0:
         say("cfprof: cannot start the program\n")
         return 2
-    let s = Samples { d: new_buf(int, 1024), n: 0, count: 0 }
+    let s = Samples(d=new_buf(int, 1024), n=0, count=0)
     let t0 = now_ns()
-    let rc = sample_run(pid, 1000000000 // hz, seconds * 1000000000, &s, &st)
+    let rc = sample_run(pid, 1000000000 // hz, seconds * 1000000000, &mut s, &mut st)
     let secs_ms = (now_ns() - t0) // 1000000
     # JIT code: the map the program wrote
     let pm = txt_of("/tmp/perf-")
@@ -301,7 +301,7 @@ def main() -> int:
     st.load_perf_map(&pm)
     if lines_path.n > 0:
         st.load_lines(&lines_path)
-    print_report(&s, &st, top, hz, secs_ms)
+    print_report(&s, &mut st, top, hz, secs_ms)
     if folded_path.n > 0:
         write_folded(&s, &st, &folded_path)
     return rc

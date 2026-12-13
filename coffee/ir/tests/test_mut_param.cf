@@ -1,4 +1,4 @@
-use * in drive
+from drive import *
 
 def run_both(src: str, want: int) -> int:
     let failures = expect_exit(clone src, want)
@@ -24,42 +24,44 @@ def main() -> int:
     let inc = "def inc(mut x: int) -> void:\n    x += 1\n"
     let start = "def main() -> int:\n    let value = 5\n"
     let edit = "def edit(mut x: int) -> int:\n    let old = x\n    x = x * 2\n    x += 3\n    return old\n"
-    failures += run_both(edit + start + "    let before = edit(mut value)\n    return before * 10 + value\n", 63)
+    failures += run_both(edit + start + "    let before = edit(&mut value)\n    return before * 10 + value\n", 63)
     let update = "def update(mut ratio: float, mut flag: bool) -> void:\n    ratio += 0.5\n    flag = not flag\n"
-    failures += run_both(update + "def main() -> int:\n    let r = 1.5\n    let ok = False\n    update(mut r, mut ok)\n    if ok and r == 2.0:\n        return 42\n    return 0\n", 42)
-    let bump = "def bump(x: mut int) -> void:\n    *x = *x + 2\n"
+    failures += run_both(update + "def main() -> int:\n    let r = 1.5\n    let ok = False\n    update(&mut r, &mut ok)\n    if ok and r == 2.0:\n        return 42\n    return 0\n", 42)
+    let bump = "def bump(x: &mut int) -> void:\n    *x = *x + 2\n"
     let read = "def read(x: &int) -> int:\n    return *x\n"
-    failures += run_both(inc + start + "    let ref = mut value\n    inc(ref)\n    return value\n", 6)
-    let forward = "def forward(mut x: int) -> void:\n    inc(mut x)\n    bump(mut x)\n"
-    failures += run_both(inc + bump + forward + read + start + "    inc(mut value)\n    forward(mut value)\n    return read(&value)\n", 9)
-    let fill = "def fill(xs: mut buf<int>) -> void:\n    xs[0] = 42\n"
-    failures += run_both(fill + "def main() -> int:\n    let xs = new_buf(int, 1)\n    fill(mut xs)\n    return xs[0]\n", 42)
+    failures += run_both(inc + start + "    let ref = &mut value\n    inc(ref)\n    return value\n", 6)
+    let forward = "def forward(mut x: int) -> void:\n    inc(&mut x)\n    bump(&mut x)\n"
+    failures += run_both(inc + bump + forward + read + start + "    inc(&mut value)\n    forward(&mut value)\n    return read(&value)\n", 9)
+    let fill = "def fill(xs: &mut buf<int>) -> void:\n    xs[0] = 42\n"
+    failures += run_both(fill + "def main() -> int:\n    let xs = new_buf(int, 1)\n    fill(&mut xs)\n    return xs[0]\n", 42)
     let pair = "def pair(mut x: int, mut y: int) -> void:\n    x += y\n"
     let mix = "def mix(mut x: int, y: &int) -> void:\n    x += *y\n"
-    failures += diagnostic(pair + start + "    pair(mut value, mut value)\n    return 0\n", 401)
-    let ref = start + "    let ref = mut value\n"
+    failures += diagnostic(pair + start + "    pair(&mut value, &mut value)\n    return 0\n", 401)
+    let buffers = "def pair(mut a: buf<int>, mut b: buf<int>):\n    a[0] = b[0]\n"
+    failures += diagnostic(buffers + start + "    let xs = new_buf(int, 1)\n    pair(xs, xs)\n    return 0\n", 401)
+    let ref = start + "    let ref = &mut value\n"
     failures += diagnostic(pair + ref + "    pair(ref, ref)\n    return 0\n", 401)
     failures += diagnostic(pair + ref + "    let alias = ref\n    pair(ref, alias)\n    return 0\n", 401)
-    failures += diagnostic(pair + "def forward(ref: mut int) -> void:\n    let alias = ref\n    pair(ref, alias)\n", 401)
+    failures += diagnostic(pair + "def forward(ref: &mut int) -> void:\n    let alias = ref\n    pair(ref, alias)\n", 401)
     failures += diagnostic(mix + ref + "    let alias: &int = ref\n    mix(ref, alias)\n    return 0\n", 401)
-    failures += diagnostic(pair + ref + "    pair(ref, mut value)\n    return 0\n", 401)
-    failures += diagnostic("def bad(value: int) -> mut int:\n    return mut value\n", 400)
-    failures += diagnostic("def bad(value: int) -> mut int:\n    let local = mut value\n    return local\n", 400)
-    failures += diagnostic("def bad(ref: mut str) -> void:\n    *ref = \"new\"\n", 104)
-    failures += diagnostic(inc + start + "    inc(mut 42)\n    return 0\n", 104)
-    failures += diagnostic(inc + "let counter = 0\ndef main() -> int:\n    inc(mut counter)\n    return counter\n", 104)
+    failures += diagnostic(pair + ref + "    pair(ref, &mut value)\n    return 0\n", 401)
+    failures += diagnostic("def bad(value: int) -> &mut int:\n    return &mut value\n", 400)
+    failures += diagnostic("def bad(value: int) -> &mut int:\n    let local = &mut value\n    return local\n", 400)
+    failures += diagnostic("def bad(ref: &str) -> void:\n    *ref = \"new\"\n", 104)
+    failures += diagnostic(inc + start + "    inc(&mut 42)\n    return 0\n", 104)
+    failures += diagnostic(inc + "let counter = 0\ndef main() -> int:\n    inc(&mut counter)\n    return counter\n", 104)
     failures += diagnostic("def bad(mut x: int) -> void:\n    del x\n", 104)
-    failures += run_both(pair + ref + "    let second = 37\n    let other = mut second\n    pair(ref, other)\n    return value\n", 42)
-    failures += run_both(read + "def relay(mut x: int) -> int:\n    x += 1\n    return read(x)\n" + start + "    return relay(mut value)\n", 6)
-    failures += run_both(inc + "class Box:\n    n: int\ndef main() -> int:\n    let box = Box { n: 41 }\n    inc(mut box.n)\n    return box.n\n", 42)
-    failures += diagnostic(mix + start + "    mix(mut value, &value)\n    return 0\n", 401)
-    failures += diagnostic(pair + "def forward(mut x: int) -> void:\n    pair(mut x, mut x)\n", 401)
+    failures += run_both(pair + ref + "    let second = 37\n    let other = &mut second\n    pair(ref, other)\n    return value\n", 42)
+    failures += run_both(read + "def relay(mut x: int) -> int:\n    x += 1\n    return read(x)\n" + start + "    return relay(&mut value)\n", 6)
+    failures += run_both(inc + "class Box:\n    n: int\ndef main() -> int:\n    let box = Box(n=41)\n    inc(&mut box.n)\n    return box.n\n", 42)
+    failures += diagnostic(mix + start + "    mix(&mut value, &value)\n    return 0\n", 401)
+    failures += diagnostic(pair + "def forward(mut x: int) -> void:\n    pair(&mut x, &mut x)\n", 401)
     failures += diagnostic("def change(mut x: int) -> int:\n    let view = &x\n    x += 1\n    return *view\n", 303)
     failures += diagnostic("def overwrite(mut x: int) -> int:\n    let view = &x\n    x = 7\n    return *view\n", 303)
     failures += run_both(inc + start + "    inc(value)\n    return value\n", 6)
-    failures += invalid_param("def bad(mut x: str) -> int:\n    return 0\n")
+    failures += invalid_param("def bad(mut x: [int]) -> int:\n    return 0\n")
     failures += diagnostic("def bad(mut x: &int) -> int:\n    return 0\n", 2)
-    failures += diagnostic("def bad(mut x: mut int) -> int:\n    return 0\n", 2)
+    failures += diagnostic("def bad(mut x: &mut int) -> int:\n    return 0\n", 2)
     failures += diagnostic("class Box:\n    n: int\n    def bad(mut self) -> int:\n        self.n += 1\n        return self.n\n", -1)
     failures += diagnostic("def main() -> int:\n    let mut = 1\n    return 0\n", 2)
     failures += run_both(inc + start + "    inc(&mut value)\n    return value\n", 6)

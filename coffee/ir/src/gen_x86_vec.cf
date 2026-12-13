@@ -1,20 +1,20 @@
 # x86-64: the vector loop (`VLoop`) as SSE2.
-use * in gen
-use * in asm
-use * in gen_x86_regs
-use * in gen_x86_call
-use * in gen_x86_isel
-use * in gen_x86_fun
-use * in gen_dbg
-use * in elf
-use * in dbgtype
+from gen import *
+from asm import *
+from gen_x86_regs import *
+from gen_x86_call import *
+from gen_x86_isel import *
+from gen_x86_fun import *
+from gen_dbg import *
+from elf import *
+from dbgtype import *
 
 # The vector loop `i`: while a whole vector of elements is left (`i0 + W <= n`), it computes `W` elements
 # at once and steps `W`; its value is where it stopped, from where the scalar loop that follows goes on.
 # The arguments are the start and the end, the base address of each buffer, the loop invariants (kept
 # in xmm8..), then the program (see `vectorize`): a postfix list of loads, invariants, operations and
 # stores. It writes rax, rcx, rdx, rsi, rdi, r8..r11 and every xmm register, like a call.
-def g_gen_vloop(g: &Gen, f: &Fun, i: int) -> void:
+def g_gen_vloop(g: &mut Gen, f: &Fun, i: int) -> void:
     let base = f.a[i]
     let lane = f.c[i] & 15
     # a reduction: 0 none, else 1 +, 2 -, 3 ^, 4 |, 5 &; the accumulator is in the slot that is the first operand
@@ -139,7 +139,7 @@ def g_gen_vloop(g: &Gen, f: &Fun, i: int) -> void:
     g_st(g, i, 0)
 
 # The program of a vector loop for the vector at the index in rax plus `disp` bytes.
-def g_vl_body(g: &Gen, f: &Fun, pbase: int, plen: int, eb: int, lane: int, fl: bool, dbl: bool, disp: int, rk: int) -> void:
+def g_vl_body(g: &mut Gen, f: &Fun, pbase: int, plen: int, eb: int, lane: int, fl: bool, dbl: bool, disp: int, rk: int) -> void:
     # `inv[k]` is the invariant a stack slot stands for (it is copied only when something writes to the slot)
     let inv: buf<int> = new_buf(int, plen + 2)
     let sp = 0
@@ -200,7 +200,7 @@ def g_vl_reg(g: &Gen, k: int) -> int:
     return 7
 
 # `x[a] = x[a] op x[b]` for the vector operation `op` (add 0, sub 1, mul 2, div 3, and 4, or 5, xor 6).
-def g_vl_bin(g: &Gen, op: int, lane: int, fl: bool, dbl: bool, a: int, b: int) -> void:
+def g_vl_bin(g: &mut Gen, op: int, lane: int, fl: bool, dbl: bool, a: int, b: int) -> void:
     if fl:
         let opc = 88
         if op == 1:

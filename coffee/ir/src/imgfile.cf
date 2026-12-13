@@ -4,7 +4,7 @@
 # code and the linear memory, and a hash of all of that. A file that does not match its key or
 # itself is not used; a file that does match is still only as safe as the disk it came from, so the
 # sandbox checks the code of an image again whatever its source.
-use * in image
+from image import *
 
 # FNV-1a, 64 bits, of the bytes of `t` after the state `h`.
 def fnv64(t: &Txt, h0: int) -> int:
@@ -21,7 +21,7 @@ def cim_key(cir: &Txt, mode: int) -> int:
     return fnv64(cir, fnv64_start() ^ (mode + 1))
 
 def blank_image() -> Image:
-    return Image { b: new_txt(), text_n: 0, ro_at: 0, data_at: 0, stub_at: 0, rx_end: 0, ro_end: 0, slot_at: 0, total: 0, names: new_txt(), sym_name: new_buf(int, 1), sym_at: new_buf(int, 1), nsym: 0, imp_name: new_buf(int, 1), imp_slot: new_buf(int, 1), nimp: 0, err: 0, lin: new_txt(), lin_at: 0, data_lin: 0, ss_base: 0, ss_top: 0, limit: 0, exit_at: 0, hc_at: 0, sys_at: -1 }
+    return Image(b=new_txt(), text_n=0, ro_at=0, data_at=0, stub_at=0, rx_end=0, ro_end=0, slot_at=0, total=0, names=new_txt(), sym_name=new_buf(int, 1), sym_at=new_buf(int, 1), nsym=0, imp_name=new_buf(int, 1), imp_slot=new_buf(int, 1), nimp=0, err=0, lin=new_txt(), lin_at=0, data_lin=0, ss_base=0, ss_top=0, limit=0, exit_at=0, hc_at=0, sys_at=-1)
 
 # The file for `im` (whose `main` is at `main_at`, -1 when it has none) made for `key`. After the
 # four letters come 23 words: the key, `main_at`, `text_n`, `exit_at`, `hc_at`, `sys_at`, `lin_at`,
@@ -31,39 +31,40 @@ def blank_image() -> Image:
 def write_cim(im: &Image, main_at: int, key: int) -> Txt:
     let out = new_txt()
     out.put("CIM2")
-    w64(&out, key)
-    w64(&out, main_at)
-    w64(&out, im.text_n)
-    w64(&out, im.exit_at)
-    w64(&out, im.hc_at)
-    w64(&out, im.sys_at)
-    w64(&out, im.lin_at)
-    w64(&out, im.data_lin)
-    w64(&out, im.ss_base)
-    w64(&out, im.ss_top)
-    w64(&out, im.limit)
-    w64(&out, im.ro_at)
-    w64(&out, im.data_at)
-    w64(&out, im.stub_at)
-    w64(&out, im.rx_end)
-    w64(&out, im.ro_end)
-    w64(&out, im.slot_at)
-    w64(&out, im.total)
-    w64(&out, im.nsym)
-    w64(&out, im.nimp)
-    w64(&out, im.names.n)
-    w64(&out, im.b.n)
-    w64(&out, im.lin.n)
+    w64(&mut out, key)
+    w64(&mut out, main_at)
+    w64(&mut out, im.text_n)
+    w64(&mut out, im.exit_at)
+    w64(&mut out, im.hc_at)
+    w64(&mut out, im.sys_at)
+    w64(&mut out, im.lin_at)
+    w64(&mut out, im.data_lin)
+    w64(&mut out, im.ss_base)
+    w64(&mut out, im.ss_top)
+    w64(&mut out, im.limit)
+    w64(&mut out, im.ro_at)
+    w64(&mut out, im.data_at)
+    w64(&mut out, im.stub_at)
+    w64(&mut out, im.rx_end)
+    w64(&mut out, im.ro_end)
+    w64(&mut out, im.slot_at)
+    w64(&mut out, im.total)
+    w64(&mut out, im.nsym)
+    w64(&mut out, im.nimp)
+    w64(&mut out, im.names.n)
+    w64(&mut out, im.b.n)
+    w64(&mut out, im.lin.n)
     out.put_all(&im.names)
     for k in 0..im.nsym:
-        w64(&out, im.sym_name[k])
-        w64(&out, im.sym_at[k])
+        w64(&mut out, im.sym_name[k])
+        w64(&mut out, im.sym_at[k])
     for k in 0..im.nimp:
-        w64(&out, im.imp_name[k])
-        w64(&out, im.imp_slot[k])
+        w64(&mut out, im.imp_name[k])
+        w64(&mut out, im.imp_slot[k])
     out.put_all(&im.b)
     out.put_all(&im.lin)
-    w64(&out, fnv64(&out, fnv64_start()))
+    let checksum = fnv64(&out, fnv64_start())
+    w64(&mut out, checksum)
     return out
 
 def cim_word(t: &Txt, at: int) -> int:
@@ -78,7 +79,7 @@ def cim_head(t: &Txt, i: int) -> int:
 
 # Fills `im` from the file `t` when it was made for `key` and is whole: the place of `main` (-1 when
 # the module has none); else -2.
-def read_cim(t: &Txt, key: int, im: &Image) -> int:
+def read_cim(t: &Txt, key: int, im: &mut Image) -> int:
     let head = 4 + 23 * 8
     if t.n < head + 8:
         return 0 - 2

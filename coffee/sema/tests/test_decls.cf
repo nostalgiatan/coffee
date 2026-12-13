@@ -1,4 +1,4 @@
-use * in sema_probe
+from sema_probe import *
 
 def main() -> int:
     let m = 0
@@ -13,7 +13,7 @@ def main() -> int:
     m = m + miss_diag("def f(x: Foo) -> int:\n    return 1\n", ty, 1)
     m = m + miss_diag("def f() -> Foo:\n    return 1\n", ty, 1)
     m = m + miss_diag("class A:\n    b: Missing\n", ty, 1)
-    m = m + miss_diag("class A:\n    x: int\n\ndef f(a: A, b: &A, c: mut A, d: buf<int>, e: [A; 2]) -> int:\n    return 1\n", ty, 0)
+    m = m + miss_diag("class A:\n    x: int\n\ndef f(a: A, b: &A, c: &mut A, d: buf<int>, e: [A; 2]) -> int:\n    return 1\n", ty, 0)
     m = m + miss_diag("class B<T>:\n    v: T\n\ndef f(b: B<int>) -> int:\n    return 1\n", ty, 0)
     m = m + miss_diag("def id<T>(x: T) -> T:\n    return x\n", ty, 0)
     m = m + miss_diag("def f(x: T) -> int:\n    return 1\n", ty, 1)
@@ -22,11 +22,11 @@ def main() -> int:
     m = m + miss_diag("class A of Nope:\n    x: int\n", int(Sc.UnknownParent), 1)
     m = m + miss_diag("class P:\n    x: int\n\nclass A of P:\n    y: int\n", int(Sc.UnknownParent), 0)
     # struct literals: the class, its fields, all of them
-    m = m + miss_diag("class A:\n    x: int\n    y: int\n\ndef f() -> int:\n    let a = A { x: 1, y: 2 }\n    return a.x\n", int(Sc.UnknownField), 0)
-    m = m + miss_diag("class A:\n    x: int\n\ndef f() -> int:\n    let a = A { z: 1 }\n    return 0\n", int(Sc.UnknownField), 1)
-    m = m + miss_diag("class A:\n    x: int\n    y: int\n\ndef f() -> int:\n    let a = A { x: 1 }\n    return a.x\n", int(Sc.MissingField), 1)
-    m = m + miss_diag("def f() -> int:\n    let a = Nope { x: 1 }\n    return 0\n", int(Sc.UndefinedName), 1)
-    m = m + miss_diag("def g() -> int:\n    return 1\n\ndef f() -> int:\n    let a = g { x: 1 }\n    return 0\n", int(Sc.NotAClass), 1)
+    m = m + miss_diag("class A:\n    x: int\n    y: int\n\ndef f() -> int:\n    let a = A(x=1, y=2)\n    return a.x\n", int(Sc.UnknownField), 0)
+    m = m + miss_diag("class A:\n    x: int\n\ndef f() -> int:\n    let a = A(z=1)\n    return 0\n", int(Sc.UnknownField), 1)
+    m = m + miss_diag("class A:\n    x: int\n    y: int\n\ndef f() -> int:\n    let a = A(x=1)\n    return a.x\n", int(Sc.MissingField), 1)
+    m = m + miss_diag("def f() -> int:\n    let a = Nope(x=1)\n    return 0\n", int(Sc.UndefinedName), 1)
+    m = m + miss_diag("def g() -> int:\n    return 1\n\ndef f() -> int:\n    let a = g(x=1)\n    return 0\n", int(Sc.NotAClass), 1)
     # call arity of known functions
     m = m + miss_diag("def f(x: int) -> int:\n    return x\n\ndef main() -> int:\n    return f(1, 2)\n", int(Sc.ArityMismatch), 1)
     m = m + miss_diag("def f(x: int) -> int:\n    return x\n\ndef main() -> int:\n    return f()\n", int(Sc.ArityMismatch), 1)

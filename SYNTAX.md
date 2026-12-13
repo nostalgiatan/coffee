@@ -28,11 +28,7 @@
 
 程序入口写成 `def main() -> int:` 或 `def main() -> void:`。前者返回退出码，后者正常结束时退出码为 0。
 
-### 与第一代的差异
-
-- 第一代 Rust/LLVM 编译器已归档，见 [历史文档](docs/legacy-rust/README.md)。它不支持本页的新拼写，也不支持复合赋值、完整的格式化字符串或存放资源元素的 `buf<T>`。
-- 自举编译器没有移植第一代的包管理、C 依赖图、LLVM 输出和整数溢出、除零检查。下标越界仍会终止程序。详见[现状](docs/explanation/status.md)和[兼容测试说明](coffee/compat/README.md)。
-- 普通资源参数默认只读借用。用 `mut` 允许修改，用 `take` 接收所有权。错误声明和处理器可以指定 `Error` 或其子类。
+普通资源参数默认只读借用。用 `mut x: T` 允许修改，用 `take x: T` 接收所有权。错误声明和处理器可以指定 `Error` 或其子类。
 
 ---
 
@@ -55,13 +51,13 @@ foo, _bar, my_var_123, ClassName, my_function
 ```
 def, class, type, packed, enum, of
 if, elif, else, while, for, in, match
-let, take, mut, clone, copy, del, clean, raise, return, break, continue
+let, take, mut, clone, del, raise, return, break, continue
 use, as
 True, False, and, or, not
-int, float, bool, string, str, void
+int, float, bool, str, void
 ```
 
-`take` 和 `mut` 是保留字，不能用作标识符。`c` 在 `c def` 和 `of c` 中有特殊含义，其他位置可以作为名字。`copy` 与 `clean` 仍可被解析，但类型检查为错误，不是受支持的操作。
+`take` 和 `mut` 是保留字，不能用作标识符。`c` 在 `c def` 和 `of c` 中有特殊含义，其他位置可以作为名字。
 
 ### 注释
 
@@ -82,7 +78,7 @@ let n = 8 // 2  # 整数除法
 ```coffee
 "Hello, World!"      # 普通字符串
 "Line 1\nLine 2"     # 支持转义字符
-f"Hello {name}"      # 格式化字符串（f-string）
+f"Hello {name}"      # 格式化字符串
 ```
 
 ---
@@ -108,7 +104,7 @@ f"Hello {name}"      # 格式化字符串（f-string）
 | `float(4)` | 4 字节浮点数 | 32 位 | `float` |
 | `float(8)` | 8 字节浮点数 | 64 位 | `double` |
 | `bool` | 布尔类型 | 1 字节 | `_Bool` / `bool` |
-| `str` / `string` | 字符串类型 | 指针 | `const char*` |
+| `str` | 字符串类型 | 指针 | `const char*` |
 | `void` | 空类型 | - | `void` |
 
 **短名** `i8`、`i16`、`i32`、`i64` 分别表示 1、2、4、8 字节有符号整数，对应的无符号类型是 `u8`、`u16`、`u32`、`u64`。`f32`、`f64` 分别是 `float(4)`、`float(8)`。
@@ -162,10 +158,10 @@ let positive: def(int) -> bool = def(n: int) -> bool:
 
 ```coffee
 &T        # 共享引用
-&mut T    # 可变引用，也可写 mut T
+&mut T    # 可变引用
 ```
 
-局部共享别名只读。底层 `&T` 形参对聚合内容的写入有例外，见[参数与借用](#参数与借用)。
+共享引用 `&T` 始终只读，形参和局部绑定遵循相同规则。详见[参数与借用](#参数与借用)。
 
 #### 泛型应用
 
@@ -191,7 +187,7 @@ count = count + 1
 let small: i32 = 42
 ```
 
-也可用 `let` 显式声明并选择是否标注类型。
+`let` 用于显式声明，可以附带类型标注。更新已有变量时直接赋值。
 ```coffee
 let x: int = 42
 let y: float = 3.14
@@ -219,7 +215,7 @@ let total = n + 8          # int
 let limit = 10
 let greeting: str = "hi"
 let table: [int; 3] = [1, 2, 3]
-let origin: Point = Point { x: 0, y: 0 }
+let origin: Point = Point(x=0, y=0)
 ```
 
 全局变量归程序所有。可以读取字段、借用、修改元素或整体重新赋值。赋新值时会释放旧资源。`take` 不能用于全局变量。不能用 `del`、传给 `take` 形参或直接返回等方式取走全局资源。需要独立副本时可用 `clone greeting`。
@@ -255,7 +251,7 @@ t %= 4
 t //= 2   # 整数除；浮点用 /=
 ```
 
-`t op= v` 就是 `t = t op v`，目标可以是变量、字段或下标。目标表达式可能求值两次，所以不要在下标里放有副作用的调用。自举编译器支持；Rust 版（stage0）不支持。
+`t op= v` 就是 `t = t op v`，目标可以是变量、字段或下标。目标表达式可能求值两次，所以不要在下标里放有副作用的调用。
 
 ### return 语句
 
@@ -344,7 +340,7 @@ let ok = not x == y and ready or paused
 not x        # 逻辑非
 ~x           # 位非（按位取反）
 &x           # 共享借用（变量、字段 p.x、下标 a[i]）
-&mut x       # 可变借用，也可写 mut x
+&mut x       # 可变借用
 take x       # 显式移动到需要所有权的位置
 clone x      # 克隆
 *r           # 解引用
@@ -403,7 +399,7 @@ def main() -> int:
 
 ### 多行语句
 
-括号 `() [] {}` 未闭合，或行尾是二元运算符（`+ - * / // % & | ^ << >> and or == != < > <= >=` 等）时，下一行继续同一条语句，括号内可以夹注释；报错行号仍指向原始行。
+圆括号或方括号未闭合，或行尾是二元运算符（`+ - * / // % & | ^ << >> and or == != < > <= >=` 等）时，下一行继续同一条语句。括号内可以夹注释。
 
 ```coffee
 let total = add(1,
@@ -433,18 +429,24 @@ bool(value)      # 转换为布尔值
 [1, 2, 3, 4, 5]
 ```
 
-### 结构体字面量
+### 类实例构造
 
-用类名和命名字段构造对象。下列两种写法等价。
+类实例只用圆括号构造。有字段的类逐个写出 `字段名=表达式`，无字段类使用空圆括号。
 
 ```coffee
-Point(x=10, y=20)
-Point { x: 10, y: 20 }
+class Point:
+    x: int
+    y: int
+
+class Marker:
+
+let point = Point(x=10, y=20)
+let marker = Marker()
 ```
 
-只有直接跟在名字后的第一个实参形如 `字段名=表达式` 时，圆括号才按字段列表解析，后续字段也要命名。`Point()` 和 `Point(10, 20)` 按普通调用解析。命名构造不提供通用的函数关键字实参。
+普通类的字段不能按位置传入。命名字段只用于构造实例，普通函数调用按位置传参。`raise Error(...)` 的简写见[构造错误](#构造错误)。
 
-### 格式化字符串 (f-string)
+### 格式化字符串
 
 ```coffee
 f"Hello {name}, you are {age} years old!"
@@ -452,7 +454,9 @@ f"Hello {name}, you are {age} years old!"
 
 `{...}` 里可以写任意表达式（`{n + 1}`、`{p.name}`、`{f(&s)}`、`{-n}`），类型必须是 `str`、整数、浮点或 `bool`，别的类型是 E104。`str` 只是被读取，不会移走；整数按十进制打印，浮点打印成能读回同一个值的最短十进制（`5.0`、`0.1`、`1e+16`、`1.5e-07`、`inf`、`nan`；指数在 -4 到 16 之间用小数点形式）。`{` 后面不是表达式开头（比如空格）时按字面字符处理。`{{` 和 `}}` 是字面的大括号；表达式里可以写字符串字面量（`{name + "!"}`）。
 
-`{表达式:格式}` 的格式是 `[[填充]对齐][0][宽度][.小数位][类型]`：对齐 `<` `>` `^`，填充是 ` 0-*_.#=+|~x` 之一，类型 `x` `X` `b` `o`（整数的进制）或 `f`（浮点）。例：`{n:5}`、`{s:*^9}`、`{n:08b}`、`{x:.2}`、`{x:8.3f}`。数字默认靠右，`str` / `bool` 默认靠左；`0` 在符号后补零（不能和 `str` / `bool` 同用）；`.N`（0 到 30）按最近偶数舍入，是精确的十进制展开。`str` / `bool` 不能带类型和小数位，整数不能带小数位和 `f`，浮点不能带进制类型，否则是 E104。数字转文字是 Coffee 自己写的（`coffee/rt/src/fmt.cf`），不依赖 C 库；只有用到时编译器才把它加进程序。自举编译器支持完整形式；Rust 版（stage0）只认 `{变量名}`。
+`{表达式:格式}` 的格式是 `[[填充]对齐][0][宽度][.小数位][类型]`。对齐可选 `<`、`>`、`^`，填充是 ` 0-*_.#=+|~x` 之一。整数进制可选 `x`、`X`、`b`、`o`，浮点可用 `f`。例如 `{n:5}`、`{s:*^9}`、`{n:08b}`、`{x:.2}`、`{x:8.3f}`。
+
+数字默认靠右，`str` 和 `bool` 默认靠左。数字格式中的 `0` 在符号后补零。`.N`（0 到 30）对精确十进制展开按最近偶数舍入。`str` 和 `bool` 不能带类型、小数位或补零标记，整数不能带小数位和 `f`，浮点不能带进制类型，否则报 E104。数字转换由 `coffee/rt/src/fmt.cf` 实现，编译器按需加入程序。
 
 ---
 
@@ -578,13 +582,13 @@ match e:
 let b: buf<int> = new_buf(int, 16)   # 16 个元素，全部为 0
 b[3] = 7                             # 越界会终止程序
 let n = len(b)                       # 元素个数
-b = buf_resize(b, 32)                # 新缓冲区：独立复制保留的元素，新增部分清零，消耗旧缓冲区
+b = buf_resize(b, 32)                # 复制保留的元素，新增部分清零，赋值时释放原缓冲区
 memset(buf_ptr(b), 0, 8)             # buf_ptr 显式取出 object 交给 C，调用期间 b 必须还活着
 ```
 
 `buf<T>` 拥有存储块。`let c = b` 在最后一次使用时转移所有权，普通参数 `b: buf<T>` 只借用。写元素用 `mut b: buf<T>`，接管缓冲区用 `take b: buf<T>`。字段里的缓冲区随所属对象一起释放。裸 `buf` 是 C 边界上的拥有型指针，例如 `let p: buf = malloc(n)`。
 
-`&buf<T>` 和 `&mut buf<T>` 可读下标和长度。`&buf<T>` 也可传给 `[T]` 参数。切片 `b[lo..hi]`、`b[lo..]`、`b[..hi]` 是只读视图，越界会终止程序。子切片目前只能直接用在实参、`len(...)` 等位置，不能保存为 `let s = b[1..3]`。
+`&buf<T>` 允许读下标和长度，也可传给 `[T]` 参数。要通过引用写元素，使用 `&mut buf<T>`。切片 `b[lo..hi]`、`b[lo..]`、`b[..hi]` 是只读视图，越界会终止程序。子切片目前只能直接用在实参、`len(...)` 等位置，不能保存为 `let s = b[1..3]`。
 
 不能直接 `clone` 一个 `buf<T>`。克隆允许复制的类时，其中的缓冲区字段和资源元素会独立复制。`buf_resize` 保留原缓冲区并复制元素，元素自身或其拥有的字段带有析构方法时会报 E104。
 
@@ -594,7 +598,7 @@ memset(buf_ptr(b), 0, 8)             # buf_ptr 显式取出 object 交给 C，�
 
 ### 其他限制（目前）
 
-- 同一作用域重复定义函数是 E201。缩进必须回到某个已有层级。`else if` 等价于 `elif`。
+- 同一作用域重复定义函数是 E201。缩进必须回到某个已有层级。多分支条件使用 `elif`。
 - 元组下标 `t.0` 不支持（报错会明说），请用带命名字段的类。
 - 支持函数值。嵌套函数和匿名函数不能捕获外层局部变量。继承没有动态分派。
 
@@ -668,15 +672,35 @@ def main() -> int:
     value = 9
     reset(&mut value)
     inc(value)
-    inc(mut value)
+    inc(&mut value)
     return value
 ```
 
-上例返回 2。`mut x: T` 可以直接改整数、浮点数或布尔值，也可修改类的字段和缓冲区的元素。`mut x: str` 不受支持。调用时可省略 `mut`，也可以显式写 `mut value`、`&mut value` 或传已有可变引用。实参须可写，例如局部变量、可写字段 `inc(v.n)` 或元素。临时值和全局变量不能直接作可变借用目标。
+上例返回 2。`mut x: T` 可以直接修改标量、类的字段和缓冲区的元素。可以直接传可写位置，如 `inc(value)`、`inc(v.n)`，也可以显式借用 `&mut value` 或传入已有可变引用。临时值和全局变量不能直接作可变借用目标。
 
-`x: &mut T` 也可写成 `x: mut T`。显式引用通过 `*x` 读写标量，直接用 `x.field` 或 `x[i]` 访问聚合内容。不能通过 `*x = value` 整体替换字符串或类实例。不要在参数名前的 `mut` 或 `take` 上叠加引用类型。
+显式可变引用写作 `x: &mut T`。通过 `*x` 读写标量，直接用 `x.field` 或 `x[i]` 访问聚合内容。不能通过 `*x = value` 整体替换类实例。不要在参数名前的 `mut` 或 `take` 上叠加引用类型。
 
-当前编译器仍允许通过底层 `&T` 函数形参写聚合内容，例如 `def edit(p: &Point):` 中的 `p.x = 1`。对局部对象 `p` 建立共享别名 `alias = &p` 后，写入 `alias.x` 会报 E303。普通资源参数 `p: Point` 也只读。需要修改对象的接口请声明 `mut p: Point`。
+`&T` 只允许读取和调用只读方法。通过共享引用不能写字段或缓冲区元素、调用 `mut self` 方法，也不能把它转交给要求可写借用的参数。这些限制同样适用于嵌套字段。
+
+#### 重新绑定字符串
+
+`mut s: str` 允许用赋值或 `+=` 更新调用方的字符串。显式引用 `r: &mut str` 用 `*r = ...` 重新绑定。两者都不能按下标写字节。调用方保留所有权，借用期间不能取走或释放该字符串。
+
+```coffee
+def greet_user(mut s: str):
+    s = "Hello, " + s
+    s += "!"
+
+def clear_text(r: &mut str):
+    *r = ""
+
+def main() -> int:
+    let name = "Ada"
+    greet_user(name)
+    print(name)
+    clear_text(&mut name)
+    return len(name)
+```
 
 用 `--have-c` 导出标量可变参数时，C 头文件使用指针类型。例如 `c def bump(mut n: int) -> void` 对应 `void bump(long long* n)`。
 
@@ -784,7 +808,7 @@ packed class DataStruct:
 
 ### 构造函数
 
-`Point(x=1, y=2)` 直接初始化字段。上例的 `new` 没有 `self`，是一个普通静态方法，调用写作 `Point.new(1, 2)`。`Point::new(1, 2)` 也可用。
+`Point(x=1, y=2)` 直接初始化字段。上例的 `new` 没有 `self`，是一个普通静态方法。静态方法和实例方法都用 `.` 调用，例如 `Point.new(1, 2)` 和 `p.get_x()`。
 
 ### 方法定义
 
@@ -854,37 +878,21 @@ Rgb(r: int, g: int, b: int)
 
 ### 导入 Coffee 模块
 
-在文件顶层用 `from ... import ...` 选择名字，每个名字可单独指定别名。导入只绑定到当前文件。
+在文件顶层选择导入的名字，函数和类可以写在同一个列表中，每个名字可单独指定别名。导入只绑定到当前文件。
 
 ```coffee
 from std.fs import File
 from std.json import Json, json_field_str as field
-from std import println as line
+from std import println as line, eprintln
+from std.numbers import *
+import std.strings as strings
 ```
 
-`from app.tools import f` 查找 `app/tools.cf`。导入行暂不支持相对路径、括号列表、尾逗号或 `import *`。直接调用未绑定的 `print("hello")` 会按需加载标准库，`println` 等其他函数要显式导入。
+- `from app.tools import f, g as other` 查找 `app/tools.cf`，在当前文件中使用 `f` 和 `other`。
+- `from std.numbers import *` 开放导入该模块的名字，可以直接调用 `format_int(42)`。多个模块有同名声明时，用按名导入或模块别名消除冲突。
+- `import std.strings as strings` 绑定模块别名，通过 `strings.trim(&text)` 访问模块中的声明。
 
-原有的 `use` 仍可使用。
-
-```coffee
-use module_name
-use module_name as alias
-```
-
-### 导入模块中的特定功能
-
-```coffee
-use function_name in module_name
-use function_name as alias in module_name
-use fn_a, fn_b in module_name
-use * in module_name
-```
-
-`use f as g in m` 在本文件里把函数 `f` 叫作 `g`，每个名字可以各带一个 `as`。用 `use left as a` 和 `use right as b` 可以分别访问 `a.value()` 和 `b.value()`。限定名称必须在对应文件中声明。两个开放导入引入同名声明会报冲突。驱动仍会把模块展开到一个文本中，开放导入的唯一名字可能跨文件可见。详见[模块隔离与冲突诊断](coffee/driver/MODULES.md)。
-
-逗号列表可以同时导入函数和类。`use * in m` 开放整个模块。C 的多符号导入写成 `use a, b in libc of c`。
-
-在 Linux 上做原始指针偏移时，参考[标准库 sys](library/std/src/sys.cf) 的显式转换。优先用带类型的 `buf<T>` 和下标。
+导入写在一行内，不使用相对点号、括号列表或尾逗号。直接调用未绑定的 `print("hello")` 会按需加载标准库，`println` 等其他函数要显式导入。查找路径见[包依赖](#包依赖)。
 
 ### 导入 C 函数
 
@@ -902,7 +910,7 @@ use my_function in mylib of c
 
 libc 和 libm 的签名已内置。其他库的 `.cfc` 声明放在源文件旁、`lib/` 或 `-I` 指定的目录中。也可用 `coffee2 -c header.h` 从头文件生成声明，再检查结果。详见[链接 C 库](docs/how-to/link-a-c-library.md)。
 
-`use` 写在模块顶层、函数定义之前。
+`use ... in ... of c` 仅用于 C 导入，写在模块顶层、函数定义之前。
 
 ---
 
@@ -923,28 +931,7 @@ def main() -> int:
     return saved.get(1) + saved.get(19) + saved.length()
 ```
 
-`IntBuf.push` 自动扩容，`get` 越界返回 0。`clone values` 会复制缓冲区，`take values` 会转移所有权。底层字段已由 `p` 和 `cap` 改为 `items: buf<int>`，请用 `length()` 获取实际元素个数。
-
-第一代的 `[dependencies.packages]`、`[dependencies.c_libraries]`、`coffee fetch` 和 `coffee std install` 均未移植。
-
-<details>
-<summary>仅供识别第一代项目的配置，自举工具链不支持</summary>
-
-```toml
-[dependencies.c_libraries.z]
-headers = ["zlib.h"]
-```
-
-```toml
-[dependencies.packages.foo]
-url = "https://example.com/foo.tar.gz"
-hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-
-[dependencies.packages.local_bar]
-path = "../bar"
-```
-
-</details>
+`IntBuf.push` 自动扩容，`get` 越界返回 0。`clone values` 会复制缓冲区，`take values` 会转移所有权。用 `length()` 获取实际元素个数。
 
 ---
 
@@ -960,7 +947,7 @@ def id<T>(take x: T) -> T:
     return x
 
 def main() -> int:
-    let box: Box<int> = Box { value: 1 }
+    let box: Box<int> = Box(value=1)
     return id(box.value)
 ```
 
@@ -992,7 +979,22 @@ def main() -> int:
 
 程序返回 42。`Json.parse<Config>(text)` 由 `coffee2` 驱动生成解码函数。显式类型实参只有一个，`<` 紧跟方法名，`>` 紧接后面的 `(`。文本实参只求值一次。解码按字段声明顺序读取，失败时传递读取器的 `Error`。
 
-目标须为有字段的顶层普通类。字段可以是 `str`、`int`、`float`、`bool` 或同样满足条件的嵌套类。带 `__drop__` 的类不能从 JSON 构造。暂不支持继承、泛型类、紧凑类、递归类型、超过 128 层的对象，以及数组、引用、枚举、类型别名或定宽数值字段。详见 [JSON 解码](coffee/driver/JSON_DECODE.md)和[字段读取规则](library/std/JSON.md)。
+根类型可以是有字段的顶层普通类、具体泛型类、变长数组 `buf<T>` 或定长数组 `[T; N]`。字段和元素还可以是 `str`、`int`、`float` 或 `bool`。定长数组的 N 须为 1 至 1024 的整数字面量，输入长度必须匹配。`[T]` 是借用切片，不能作为解码结果。
+
+```coffee
+from std.json import Json
+
+class Node<T>:
+    value: T
+    children: buf<Node<T>>
+
+def load_nodes(text: str) -> buf<Node<int>> raises Error:
+    return Json.parse<buf<Node<int>>>(text)?
+```
+
+输入 `[{"value":1,"children":[]}]` 表示一个叶节点。递归环必须经过能以空数组终止的 `buf<T>`。只经过必填对象或非空定长数组的环、不断产生新类型的泛型递归都会被拒绝。输入最多嵌套 128 层容器，根计一层。
+
+解码不支持空类、继承、接口、紧凑类、定义了 `__drop__` 的类，以及引用、枚举、用户类型别名或定宽数值字段。详见 [JSON 解码](coffee/driver/JSON_DECODE.md)和[字段读取规则](library/std/JSON.md)。
 
 ### 接口约束
 
@@ -1011,7 +1013,7 @@ def measure<T: Sized>(x: T) -> int:
     return x.size()
 
 def main() -> int:
-    let b = Box { n: 42 }
+    let b = Box(n=42)
     return measure(b)
 ```
 
@@ -1026,7 +1028,7 @@ def main() -> int:
 - **调用函数**时，普通资源形参和 `self` 默认只读借用。`mut` 允许修改，所有权仍在调用方。只有 `take` 形参接管资源。详见[参数与借用](#参数与借用)。
 - **初始化、赋值、返回、传给 `take` 形参、构造对象或容器**时，资源变量若在后续所有路径上都不再使用，可以隐式移动。否则报 E302。循环回到下一轮也算一条路径。要保留原值，可对允许复制的类型使用 `clone`。
 - 不能直接从字段、下标或解引用的位置搬出资源，例如 `return p.name`、`let x = a[i]`。可借用或写 `return clone p.name`。显式移动后再读报 E300，提前释放后再读报 E301。重新赋值后变量持有新值。
-- 作用域退出时自动释放仍持有的资源。数组、元组、类和缓冲区会释放所拥有的元素或字段。引用和切片不释放底层对象。`del` 可提前释放，`copy` 和 `clean` 不可用。
+- 作用域退出时自动释放仍持有的资源。数组、元组、类和缓冲区会释放所拥有的元素或字段。引用和切片不释放底层对象。`del` 可提前释放。
 - `object` 是 C 句柄，Coffee 不会自动 `free` 它指向的对象。裸 `buf` 拥有可用 `free` 释放的指针，例如 `let p: buf = malloc(n)`。需要专用释放函数的句柄可以封装在带 `__drop__` 的类中。
 
 详见[资源契约用例](coffee/ir/tests/test_resource_contract.cf)和[存储分类](coffee/types/STORAGE.md)。
@@ -1218,8 +1220,8 @@ def parse_digit(c: int, pos: int) -> ParseResult:
 
 ```coffee
 # libc.cfc
-c def printf(format: string, args: object) -> int(4)+:
-c def puts(s: string) -> int(4)+:
+c def printf(format: str, args: object) -> int(4)+:
+c def puts(s: str) -> int(4)+:
 c def exit(status: int) -> void:
 ```
 
@@ -1245,7 +1247,7 @@ use sin, cos in libm of c
 | `float(8)` | `double` |
 | `float(4)` | `float` |
 | `bool` | `_Bool` |
-| `string` | `const char*` |
+| `str` | `const char*` |
 | `void` | `void` |
 
 ### Coffee 函数导出到 C
@@ -1262,7 +1264,7 @@ c def coffee_function(param: type) -> return_type:
 从高到低：
 
 1. 函数调用、成员访问、下标：`()` `.` `[]`（可任意串联：`a[1].x`、`c.me().get()`、`mk()[2]`）
-2. 高优先级一元运算符 `~`、`-`、`&`、`mut`、`*`、`take`、`clone`
+2. 高优先级一元运算符 `~`、`-`、`&`、`&mut`、`*`、`take`、`clone`
 3. 乘除取模: `*`, `/`, `//`, `%`
 4. 加减: `+`, `-`
 5. 移位: `<<`, `>>`
@@ -1357,10 +1359,10 @@ def main() -> int:
 ```
 def, class, type, packed, enum, of
 if, elif, else, while, for, in, match
-let, take, mut, clone, copy, del, clean, raise, return, break, continue
+let, take, mut, clone, del, raise, return, break, continue
 use, as
 True, False, and, or, not
-int, float, bool, string, str, void
+int, float, bool, str, void
 ```
 
 `c` 用于 `c def` 和 `of c`。`from`、`import`、`interface`、`with`、`raises`、`try`、`except` 和 `catch` 在对应语法中按上下文识别。
@@ -1369,7 +1371,7 @@ int, float, bool, string, str, void
 
 ```
 + - * / // % = += -= *= /= //= %= < > <= >= == != ~ and or not << >>
--> :: .. . ( ) [ ] { } ; : , & | ^ @ ?
+-> .. . ( ) [ ] ; : , & &mut | ^ @ ?
 ```
 
 ### 转义字符

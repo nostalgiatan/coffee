@@ -1,4 +1,4 @@
-use * in drive
+from drive import *
 
 def run_both(src: str, want: int) -> int:
     let failures = expect_exit(clone src, want)
@@ -18,7 +18,7 @@ def main() -> int:
     let size = "def size(take s: str) -> int:\n    return len(s)\n"
     let packet = "class Packet:\n    words: buf<str>\n"
     let relay = "def relay(take p: Packet) -> Packet:\n    return take p\n"
-    let body = start + "    let a = Packet { words: new_buf(str, 2) }\n    a.words[1] = \"cof\" + \"fee\"\n    let b = take a\n    let c = relay(take b)\n    return len(c.words[1])\n"
+    let body = start + "    let a = Packet(words=new_buf(str, 2))\n    a.words[1] = \"cof\" + \"fee\"\n    let b = take a\n    let c = relay(take b)\n    return len(c.words[1])\n"
     failures += run_both(packet + relay + body, 6)
     failures += run_both(size + text + "    let b = clone a\n    let c = a\n    return size(take b) + len(c)\n", 12)
     failures += run_both(start + "    let a = 42\n    let b = take a\n    return b\n", 42)
@@ -27,9 +27,9 @@ def main() -> int:
     failures += diagnostic(start + "    let a = 7\n    let b = take a\n    return a\n", 300)
     failures += diagnostic(text + "    let view = &a\n    let b = take a\n    return len(view)\n", 303)
     failures += diagnostic("def read(x: &int) -> int:\n    let y = take x\n    return 0\n", 302)
-    failures += diagnostic("def read(x: mut int) -> int:\n    let y = take x\n    return 0\n", 302)
+    failures += diagnostic("def read(x: &mut int) -> int:\n    let y = take x\n    return 0\n", 302)
     failures += diagnostic("def read(mut x: int) -> int:\n    return take x\n", 302)
-    failures += diagnostic("class Box:\n    n: int\n" + start + "    let box = Box { n: 3 }\n    return take box.n\n", 302)
+    failures += diagnostic("class Box:\n    n: int\n" + start + "    let box = Box(n=3)\n    return take box.n\n", 302)
     failures += diagnostic(start + "    let xs = new_buf(int, 2)\n    return take xs[0]\n", 302)
     failures += diagnostic("def make() -> int:\n    return 3\n" + start + "    return take make()\n", 302)
     failures += diagnostic("let count = 3\n" + start + "    return take count\n", 302)

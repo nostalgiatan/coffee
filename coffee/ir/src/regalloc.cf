@@ -1,7 +1,7 @@
 # Register allocation and frame services that do not depend on the instruction set: which values want a register, use counts, folding of addresses, the edges of a block, hints, and the frame size of a value. Shared by the x86-64 and aarch64 code generators (docs/explanation/cross-platform-framework.md, 4).
-use * in gen
-use * in asm
-use * in target_x86
+from gen import *
+from asm import *
+from target_x86 import *
 
 # Can value `v` live in a register? Scalars made by instructions or block parameters.
 def g_wants_reg(g: &Gen, f: &Fun, v: int) -> bool:
@@ -26,7 +26,7 @@ def g_crosses(g: &Gen, lo: int, hi: int) -> bool:
     return a < g.ra_ncp and g.ra_cp[a] < hi
 
 # Counts the uses of every value of `f`, through forwarding and `own.move`.
-def g_count_uses(g: &Gen, f: &Fun) -> void:
+def g_count_uses(g: &mut Gen, f: &Fun) -> void:
     if len(g.nuse) < f.ni + 1:
         g.nuse = new_buf(int, f.ni + 1)
     for v in 0..f.ni + 1:
@@ -70,7 +70,7 @@ def g_folds(g: &Gen, f: &Fun, x: int) -> bool:
 
 # The address of the folded `x` as base, index, scale and displacement in `am_*`; what is not
 # in a register of its own is loaded into `s1` (the base) and `s2` (the index).
-def g_addr_of(g: &Gen, f: &Fun, x: int, s1: int, s2: int) -> void:
+def g_addr_of(g: &mut Gen, f: &Fun, x: int, s1: int, s2: int) -> void:
     g.am_base = g_src(g, f, f.a[x], s1)
     if f.op[x] == int(Op.Index) and g_near_const(g, f, f.b[x]):
         g.am_idx = -1
@@ -86,7 +86,7 @@ def g_addr_of(g: &Gen, f: &Fun, x: int, s1: int, s2: int) -> void:
         g.am_disp = f.aux[x]
 
 # The edges leaving block `b`, in `ed`.
-def g_term_edges(g: &Gen, f: &Fun, b: int) -> void:
+def g_term_edges(g: &mut Gen, f: &Fun, b: int) -> void:
     g.ned = 0
     let t = f.blast[b]
     if t < 0:
@@ -98,7 +98,7 @@ def g_term_edges(g: &Gen, f: &Fun, b: int) -> void:
         g_add_edge(g, f.b[t])
         g_add_edge(g, f.c[t])
 
-def g_add_edge(g: &Gen, e: int) -> void:
+def g_add_edge(g: &mut Gen, e: int) -> void:
     if g.ned >= len(g.ed):
         g.ed = buf_resize(g.ed, (g.ned + 1) * 2)
     g.ed[g.ned] = e
@@ -118,7 +118,7 @@ def g_hint_reg(g: &Gen, f: &Fun, v: int) -> int:
     return -1
 
 # Give the float constant `v` a number as a value to keep in a register, once; returns the new count.
-def g_hoist_const(g: &Gen, f: &Fun, v: int, nd: int) -> int:
+def g_hoist_const(g: &mut Gen, f: &Fun, v: int, nd: int) -> int:
     if v < 0:
         return nd
     let x = g_res(g, f, v)
@@ -140,7 +140,7 @@ let ra_int_consts = False
 let ra_loop_calls = False
 
 # `v` is operand `k` of instruction `i`: hoist it if it is such a constant (see `ra_int_consts`); returns the new count.
-def g_hoist_use(g: &Gen, f: &Fun, i: int, k: int, nd: int) -> int:
+def g_hoist_use(g: &mut Gen, f: &Fun, i: int, k: int, nd: int) -> int:
     let v = f.val_at(i, k)
     if not ra_int_consts or v < 0 or ra_loop_calls:
         return g_hoist_const(g, f, v, nd)
@@ -172,7 +172,7 @@ def g_hoist_use(g: &Gen, f: &Fun, i: int, k: int, nd: int) -> int:
     g.did[x] = nd
     return nd + 1
 
-def g_note_use(g: &Gen, f: &Fun, v: int, b: int, p: int, w: int) -> void:
+def g_note_use(g: &mut Gen, f: &Fun, v: int, b: int, p: int, w: int) -> void:
     if v < 0:
         return
     let x = g_res(g, f, v)
@@ -194,7 +194,7 @@ def g_note_use(g: &Gen, f: &Fun, v: int, b: int, p: int, w: int) -> void:
     g.nuq = g.nuq + 1
 
 # Is value `d` live out of block `b`: live into one of its successors?
-def g_live_out_of(g: &Gen, f: &Fun, b: int, d: int, lvb: &buf<int>, lvs: &buf<int>, lve: &buf<int>) -> bool:
+def g_live_out_of(g: &mut Gen, f: &Fun, b: int, d: int, lvb: &buf<int>, lvs: &buf<int>, lve: &buf<int>) -> bool:
     g_term_edges(g, f, b)
     for k in 0..g.ned:
         let t = f.eto[g.ed[k]]
@@ -228,7 +228,7 @@ def g_hid(g: &Gen, x: int) -> int:
 # is the largest frame sandbox code may have (0: no limit). Sandbox code keeps aggregates and the slots whose
 # address is taken in the shadow frame, in the linear memory: a pointer to them is an offset like any other,
 # and the host stack holds only what the code cannot name (return addresses, saved registers, spilled scalars).
-def layout_frame(g: &Gen, f: &Fun, rs: &Reps, hdr: int, down: bool, frame_cap: int) -> void:
+def layout_frame(g: &mut Gen, f: &Fun, rs: &Reps, hdr: int, down: bool, frame_cap: int) -> void:
     if len(g.voff) < f.ni + 1:
         g.voff = new_buf(int, f.ni + 1)
         g.sh = new_buf(int, f.ni + 1)
@@ -304,7 +304,7 @@ def shadow_off(down: bool, scur: int, sz: int) -> int:
     return 0 - scur
 
 # Puts value `v` of `sz` bytes at `cur` (the offset after it when `down`); the new end of the frame.
-def layout_place(g: &Gen, v: int, cur: int, sz: int, down: bool) -> int:
+def layout_place(g: &mut Gen, v: int, cur: int, sz: int, down: bool) -> int:
     if down:
         g.voff[v] = cur + sz
     else:
@@ -359,7 +359,7 @@ def lscan_order(g: &Gen, nd: int) -> buf<int>:
 # in this order: the register of the value it is coalesced with, the register `g_hint_reg` names, the first free
 # one; when none is free the least wanted of the live values and this one goes to the frame. Returns which
 # registers were used (1 per slot).
-def lscan_int(g: &Gen, f: &Fun, order: &buf<int>, nd: int, regs: &buf<int>, npool: int, allow: &buf<int>, skip: &buf<int>) -> buf<int>:
+def lscan_int(g: &mut Gen, f: &Fun, order: &buf<int>, nd: int, regs: &buf<int>, npool: int, allow: &buf<int>, skip: &buf<int>) -> buf<int>:
     let occ: buf<int> = new_buf(int, npool)
     let used: buf<int> = new_buf(int, npool)
     for r in 0..npool:

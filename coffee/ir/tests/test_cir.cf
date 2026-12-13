@@ -1,6 +1,6 @@
-use * in say
-use * in drive
-use * in cir
+from say import *
+from drive import *
+from cir import *
 use fflush in libc of c
 
 def expect(what: int, got: int, want: int) -> int:
@@ -15,14 +15,14 @@ def expect(what: int, got: int, want: int) -> int:
 def round_trip(src: str, opt: int) -> int:
     let t = new_tys()
     let g = new_globals()
-    let lw = module_of(bytes_of_str(&src), len(src), opt, "", &t, &g)
+    let lw = module_of(bytes_of_str(&src), len(src), opt, "", &mut t, &mut g)
     if lw.bad > 0:
         return 2
     let cir = write_cir(&lw, opt)
     lw.generate()
     let direct = lw.object()
     let lw2 = new_lower()
-    if read_cir(&cir, &lw2) != 0:
+    if read_cir(&cir, &mut lw2) != 0:
         return 3
     lw2.generate()
     let again = lw2.object()
@@ -40,15 +40,15 @@ def strings() -> str:
     return "def main() -> int:\n    let s = \"hello\"\n    let t = s + \" world\"\n    return len(t)\n"
 
 def classes() -> str:
-    return "class P:\n    a: int\n    b: float\n\ndef id(take p: P) -> P:\n    return p\n\ndef main() -> int:\n    let q = id(P { a: 5, b: 1.5 })\n    let u = (q.a, 2)\n    return q.a\n"
+    return "class P:\n    a: int\n    b: float\n\ndef id(take p: P) -> P:\n    return p\n\ndef main() -> int:\n    let q = id(P(a=5, b=1.5))\n    let u = (q.a, 2)\n    return q.a\n"
 
 def globals() -> str:
     return "let counter = 0\n\ndef bump() -> void:\n    counter = counter + 1\n\ndef main() -> int:\n    bump()\n    bump()\n    return counter\n"
 
 def zigzag(v: int) -> int:
     let t = new_txt()
-    put_var(&t, v)
-    let r = Rd { at: 0, end: t.n, bad: 0 }
+    put_var(&mut t, v)
+    let r = Rd(at=0, end=t.n, bad=0)
     let back = r.var(&t)
     if back != v or r.at != t.n:
         return 1
@@ -77,12 +77,12 @@ def main() -> int:
     let t2 = new_tys()
     let g2 = new_globals()
     let src = fib()
-    let lw = module_of(bytes_of_str(&src), len(src), 1, "", &t2, &g2)
+    let lw = module_of(bytes_of_str(&src), len(src), 1, "", &mut t2, &mut g2)
     let cir = write_cir(&lw, 1)
     let lw3 = new_lower()
     cir.b[cir.n - 3] = cir.b[cir.n - 3] ^ 1
-    m = m + expect(20, read_cir(&cir, &lw3), cir_bad_sum())
+    m = m + expect(20, read_cir(&cir, &mut lw3), cir_bad_sum())
     let lw4 = new_lower()
     cir.b[0] = 0
-    m = m + expect(21, read_cir(&cir, &lw4), cir_bad_magic())
+    m = m + expect(21, read_cir(&cir, &mut lw4), cir_bad_magic())
     return m

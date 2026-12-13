@@ -1,6 +1,6 @@
 # Independent shape oracle. Keep the vocabulary and continuation rules local.
-use IntBuf in mem
-use contains, str_slice, str_matches_at, find_from, StringBuilder in strings
+from mem import IntBuf
+from strings import contains, str_slice, str_matches_at, find_from, StringBuilder
 
 def peek(s: &str, i: int) -> int:
     if i >= len(s):
@@ -29,7 +29,7 @@ def ref_word(word: str) -> int:
     if word == "not":
         return 'o'
     let key = f" {word} "
-    if contains(" def c class type packed enum of if elif else while for in match let take mut clone copy del clean raise return break continue use as True False bool string str void ", &key):
+    if contains(" def c class type packed enum of if elif else while for in match let take mut clone del raise return break continue use as True False bool str void ", &key):
         return 'k'
     return 'w'
 
@@ -109,7 +109,7 @@ def ref_string(s: &str, mut i: int, formatted: bool) -> int:
             if braces == 0:
                 return kind
             i -= 1
-            if ref_string(s, mut i, False) == 'X':
+            if ref_string(s, &mut i, False) == 'X':
                 return 'X'
         elif c == '\\':
             let end = escaped_end(s, i - 1)
@@ -129,11 +129,11 @@ def ref_string(s: &str, mut i: int, formatted: bool) -> int:
 def ref_token(s: &str, mut i: int) -> int:
     let c = int(s[i])
     if decimal(c):
-        return ref_number(s, mut i)
+        return ref_number(s, &mut i)
     if c == '\'':
-        return ref_char(s, mut i)
+        return ref_char(s, &mut i)
     if c == '"' or str_matches_at(s, "f\"", i):
-        return ref_string(s, mut i, c == 'f')
+        return ref_string(s, &mut i, c == 'f')
     if name_byte(c):
         let start = i
         while name_byte(peek(s, i)):
@@ -148,7 +148,7 @@ def ref_token(s: &str, mut i: int) -> int:
         if pair == "&&" or pair == "||":
             i += 2
             return 'X'
-        if pair == "->" or pair == "::" or pair == "..":
+        if pair == "->" or pair == "..":
             i += 2
             return 'o'
         if pair == ">>":
@@ -182,11 +182,11 @@ def ref_continues(tags: &IntBuf) -> bool:
         return True
     return op == 'B' or op == '<'
 
-def ref_newline(tags: &IntBuf) -> void:
+def ref_newline(mut tags: IntBuf) -> void:
     if tags.length() > 0 and not among(tags.get(tags.length() - 1), "NID"):
         tags.push('N')
 
-def ref_layout(tags: &IntBuf, levels: &IntBuf, width: int) -> void:
+def ref_layout(mut tags: IntBuf, mut levels: IntBuf, width: int) -> void:
     if width > levels.get(levels.length() - 1):
         if levels.length() == 128:
             tags.push('X')
@@ -201,8 +201,8 @@ def ref_layout(tags: &IntBuf, levels: &IntBuf, width: int) -> void:
         tags.push('X')
 
 def ref_lex(s: &str) -> str:
-    let tags = IntBuf::new()
-    let levels = IntBuf::new()
+    let tags = IntBuf.new()
+    let levels = IntBuf.new()
     levels.push(0)
     let depth = 0
     let i = 0
@@ -228,7 +228,7 @@ def ref_lex(s: &str) -> str:
             i += 1
             if width >= 0 or (c == '\n' and depth == 0 and not ref_continues(&tags)):
                 if width < 0:
-                    ref_newline(&tags)
+                    ref_newline(tags)
                 width = 0
                 leading = True
             continue
@@ -240,12 +240,12 @@ def ref_lex(s: &str) -> str:
                 i = close + 2
                 continue
         if width >= 0:
-            ref_layout(&tags, &levels, width)
+            ref_layout(tags, levels, width)
             width = -1
         if block:
             tags.push('X')
             break
-        let tag = ref_token(s, mut i)
+        let tag = ref_token(s, &mut i)
         if among(tag, "([{"):
             depth += 1
         elif among(tag, ")]}"):
@@ -256,9 +256,9 @@ def ref_lex(s: &str) -> str:
         tags.push(tag)
     if depth > 0:
         tags.push('X')
-    ref_newline(&tags)
-    ref_layout(&tags, &levels, 0)
-    let result = StringBuilder::new()
+    ref_newline(tags)
+    ref_layout(tags, levels, 0)
+    let result = StringBuilder.new()
     for j in 0..tags.length():
         let tag = tags.get(j)
         if tag == 'T':

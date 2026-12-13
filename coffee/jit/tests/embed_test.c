@@ -33,14 +33,14 @@ int main(int argc, char **argv) {
     CHECK(strstr(err, "nothing_here") != NULL);
     long ma = cfjit_load(c, a1, n1, err, sizeof err);
     CHECK(ma > 0);
-    long (*compute)(long) = (long (*)(long))cfjit_sym(c, "compute");
+    long (*compute)(long) = (long (*)(long))cfjit_unsafe_sym(c, "compute");
     CHECK(compute != NULL);
     CHECK(compute(3) == 31);
     long mb = cfjit_load(c, b, n2, err, sizeof err);
     CHECK(mb > 0);
-    long (*run)(long) = (long (*)(long))cfjit_sym(c, "run");
+    long (*run)(long) = (long (*)(long))cfjit_unsafe_sym(c, "run");
     CHECK(run(3) == 62);
-    CHECK(cfjit_sym(c, "no_such") == NULL);
+    CHECK(cfjit_unsafe_sym(c, "no_such") == NULL);
     /* b calls into a: a cannot go yet */
     CHECK(cfjit_unload(c, ma) == -2);
     /* replace a by a version that adds 100; b's call is rebound, the old code stays mapped */
@@ -48,7 +48,7 @@ int main(int argc, char **argv) {
     CHECK(ma2 > 0 && ma2 != ma);
     CHECK(run(3) == 260);
     CHECK(compute(3) == 31);                       /* the old address still works until it is freed */
-    long (*compute2)(long) = (long (*)(long))cfjit_sym(c, "compute");
+    long (*compute2)(long) = (long (*)(long))cfjit_unsafe_sym(c, "compute");
     CHECK(compute2 != compute && compute2(3) == 130);
     CHECK(cfjit_unload(c, ma) == 0);               /* the retired module */
     /* a replacement that lacks what b calls is refused and changes nothing */
@@ -59,7 +59,7 @@ int main(int argc, char **argv) {
     CHECK(cfjit_unload(c, ma2) == -2);
     CHECK(cfjit_unload(c, mb) == 0);
     CHECK(cfjit_unload(c, ma2) == 0);
-    CHECK(cfjit_sym(c, "compute") == NULL);
+    CHECK(cfjit_unsafe_sym(c, "compute") == NULL);
     cfjit_free(c);
     printf("ok\n");
     return 0;

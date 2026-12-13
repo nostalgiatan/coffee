@@ -1,0 +1,25 @@
+from drive import *
+
+def reject_write(src: str) -> int:
+    let got = first_error(src)
+    if got == 303:
+        return 0
+    say(f"FAIL: expected read-only access E303, got {got}\n{src}\n")
+    return 1
+
+def main() -> int:
+    let point = "class Point:\n    n: int\n    def update(mut self):\n        self.n += 1\n"
+    let shared = point + "def bad(p: &Point):\n"
+    let view = point + "def view(p: &Point) -> &Point:\n    return p\ndef bad(p: &Point):\n"
+    let field = point + "class Wrapper:\n    p: &Point\ndef bad(mut w: Wrapper):\n"
+    let m = reject_write(shared + "    p.n = 2\n")
+    m += reject_write(shared + "    p.update()\n")
+    m += reject_write(shared + "    p.assign(\"n\", 2)\n")
+    m += reject_write(view + "    view(p).n += 1\n")
+    m += reject_write(view + "    view(p).update()\n")
+    m += reject_write(field + "    w.p.n = 3\n")
+    m += reject_write(field + "    w.p.update()\n")
+    m += reject_write(point + "def bad():\n    p = Point(n=0)\n    (&p).update()\n")
+    m += reject_write("def bad(items: &buf<int>):\n    items[0] = 1\n")
+    m += expect_exit(point + "def edit(p: &mut Point):\n    p.n += 1\n    p.update()\ndef read(p: &Point) -> int:\n    return p.n\ndef main() -> int:\n    p = Point(n=40)\n    edit(&mut p)\n    return read(&p)\n", 42)
+    return m

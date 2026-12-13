@@ -7,8 +7,8 @@
 #
 # Not written yet: the unwind data (`.pdata`, `.xdata`), so that an exception cannot pass through the generated functions, and the
 # line table (`.cf_lines`).
-use * in asm
-use * in elf
+from asm import *
+from elf import *
 
 # The COFF section flags of alignment `n` (a power of two up to 8192): the field is the exponent plus one, in bits 20 to 23.
 def coff_align(n: int) -> int:
@@ -20,7 +20,7 @@ def coff_align(n: int) -> int:
     return e << 20
 
 # One section header; `name` is the 8 bytes (or `/` and the offset in the string table).
-def coff_sh(t: &Txt, name: &Txt, size: int, raw: int, relocs: int, nrel: int, flags: int) -> void:
+def coff_sh(t: &mut Txt, name: &Txt, size: int, raw: int, relocs: int, nrel: int, flags: int) -> void:
     for k in 0..8:
         if k < name.n:
             t.put_byte(name.b[k])
@@ -42,7 +42,7 @@ def coff_sh(t: &Txt, name: &Txt, size: int, raw: int, relocs: int, nrel: int, fl
         w32(t, flags)
 
 # The name of a section for the header: itself when it fits in 8 bytes, else `/` and the decimal offset of the name in the string table.
-def coff_secname(st: &Txt, name: &Txt) -> Txt:
+def coff_secname(st: &mut Txt, name: &Txt) -> Txt:
     let r = new_txt()
     if name.n <= 8:
         r.put_all(name)
@@ -54,7 +54,7 @@ def coff_secname(st: &Txt, name: &Txt) -> Txt:
     return r
 
 # A symbol table entry: the name inline or at `soff` in the string table (given when `long`).
-def coff_sym(t: &Txt, name: &Txt, inline: bool, soff: int, value: int, sec: int, ty: int, cls: int, aux: int) -> void:
+def coff_sym(t: &mut Txt, name: &Txt, inline: bool, soff: int, value: int, sec: int, ty: int, cls: int, aux: int) -> void:
     if inline:
         for k in 0..8:
             if k < name.n:
@@ -129,9 +129,9 @@ def write_coff(o: &Obj, a: &Asm) -> Txt:
         fn_ra[j] = rel.n
         if fn_rn[j] > 65534:
             # the first record holds the count (including itself)
-            w32(&rel, fn_rn[j] + 1)
-            w32(&rel, 0)
-            w16(&rel, 0)
+            w32(&mut rel, fn_rn[j] + 1)
+            w32(&mut rel, 0)
+            w16(&mut rel, 0)
         for k in k0..a.nrl:
             if fn_at[k] != j:
                 break
@@ -139,21 +139,21 @@ def write_coff(o: &Obj, a: &Asm) -> Txt:
             if sy == 1:
                 sy = 0
             let rt = a.rl_ty[k]
-            w32(&rel, a.rl_at[k] - o.s_def[fn_sym[j]])
-            w32(&rel, sy)
+            w32(&mut rel, a.rl_at[k] - o.s_def[fn_sym[j]])
+            w32(&mut rel, sy)
             if rt == r_pc32() or rt == r_plt32():
-                w16(&rel, 4)
+                w16(&mut rel, 4)
             elif rt == r_abs32():
-                w16(&rel, 2)
+                w16(&mut rel, 2)
             elif rt == 1:
-                w16(&rel, 1)
+                w16(&mut rel, 1)
             else:
                 say(f"coff: the relocation type {rt} has no COFF form\n")
                 return new_txt()
             k0 = k + 1
     # the string table starts with its own size
     let st = new_txt()
-    w32(&st, 0)
+    w32(&mut st, 0)
     # the section headers
     let sh = new_txt()
     let nm = new_txt()
@@ -182,33 +182,33 @@ def write_coff(o: &Obj, a: &Asm) -> Txt:
         while o.names.b[at] != 0:
             nm.put_byte(o.names.b[at])
             at = at + 1
-        let sn = coff_secname(&st, &nm)
+        let sn = coff_secname(&mut st, &nm)
         let rp = 0
         if fn_rn[j] > 0:
             rp = rpos[j]
-        coff_sh(&sh, &sn, o.s_size[fn_sym[j]], fn_off[j], rp, fn_rn[j], fl_text)
+        coff_sh(&mut sh, &sn, o.s_size[fn_sym[j]], fn_off[j], rp, fn_rn[j], fl_text)
     nm.clear()
     nm.put(".rdata")
-    coff_sh(&sh, &nm, o.ro.n, rdata_off, 0, 0, 1073741888 | coff_align(16))
+    coff_sh(&mut sh, &nm, o.ro.n, rdata_off, 0, 0, 1073741888 | coff_align(16))
     if has_data:
         nm.clear()
         nm.put(".data")
-        coff_sh(&sh, &nm, o.data.n, data_off, 0, 0, 3221225536 | coff_align(8))
+        coff_sh(&mut sh, &nm, o.data.n, data_off, 0, 0, 3221225536 | coff_align(8))
     if drect.n > 0:
         nm.clear()
         nm.put(".drectve")
-        coff_sh(&sh, &nm, drect.n, drect_off, 0, 0, 1051136)
+        coff_sh(&mut sh, &nm, drect.n, drect_off, 0, 0, 1051136)
     # the symbols
     let syms = new_txt()
     let nsyms = 0
     nm.clear()
     nm.put(".rdata")
-    coff_sym(&syms, &nm, True, 0, 0, nf + 1, 0, 3, 1)
-    w32(&syms, o.ro.n)
-    w16(&syms, 0)
-    w16(&syms, 0)
-    w32(&syms, 0)
-    w16(&syms, nf + 1)
+    coff_sym(&mut syms, &nm, True, 0, 0, nf + 1, 0, 3, 1)
+    w32(&mut syms, o.ro.n)
+    w16(&mut syms, 0)
+    w16(&mut syms, 0)
+    w32(&mut syms, 0)
+    w16(&mut syms, nf + 1)
     for q in 0..4:
         syms.put_byte(0)
     nsyms = 2
@@ -228,27 +228,27 @@ def write_coff(o: &Obj, a: &Asm) -> Txt:
             st.put_all(&nm)
             st.put_byte(0)
         if o.s_def[k] < 0:
-            coff_sym(&syms, &nm, inl, soff, 0, 0, 0, 2, 0)
+            coff_sym(&mut syms, &nm, inl, soff, 0, 0, 0, 2, 0)
         elif o.s_sec[k] == 8:
-            coff_sym(&syms, &nm, inl, soff, o.s_def[k], nf + 2, 0, 2, 0)
+            coff_sym(&mut syms, &nm, inl, soff, o.s_def[k], nf + 2, 0, 2, 0)
         else:
-            coff_sym(&syms, &nm, inl, soff, 0, fn_of[k], 32, 2, 0)
+            coff_sym(&mut syms, &nm, inl, soff, 0, fn_of[k], 32, 2, 0)
         nsyms = nsyms + 1
     let sym_off = rel_off + rel.n
     # the file
     let out = new_txt()
-    w16(&out, 34404)
-    w16(&out, nsec)
-    w32(&out, 0)
-    w32(&out, sym_off)
-    w32(&out, nsyms)
-    w16(&out, 0)
-    w16(&out, 0)
+    w16(&mut out, 34404)
+    w16(&mut out, nsec)
+    w32(&mut out, 0)
+    w32(&mut out, sym_off)
+    w32(&mut out, nsyms)
+    w16(&mut out, 0)
+    w16(&mut out, 0)
     out.put_all(&sh)
     for j in 0..nf:
         for q in 0..o.s_size[fn_sym[j]]:
             out.put_byte(a.c.b[o.s_def[fn_sym[j]] + q])
-        pad_to(&out, 4)
+        pad_to(&mut out, 4)
     # the displacement of a call or a reference is kept in the code, as the addend plus 4 (COFF's relative form is to the byte after it)
     for k in 0..a.nrl:
         let j = fn_at[k]
@@ -263,13 +263,13 @@ def write_coff(o: &Obj, a: &Asm) -> Txt:
         else:
             for q in 0..4:
                 out.b[p + q] = (v >> (8 * q)) & 255
-    o.dump_ro(&out)
-    pad_to(&out, 4)
+    o.dump_ro(&mut out)
+    pad_to(&mut out, 4)
     if has_data:
-        o.dump_data(&out)
-        pad_to(&out, 4)
+        o.dump_data(&mut out)
+        pad_to(&mut out, 4)
     out.put_all(&drect)
-    pad_to(&out, 4)
+    pad_to(&mut out, 4)
     out.put_all(&rel)
     out.put_all(&syms)
     # the size of the string table, in its first four bytes

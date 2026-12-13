@@ -23,7 +23,7 @@ class Project:
     # true when the lists came from `tea.toml`
     legacy: bool
 
-def add_inc_line(inc: &Txt, items: &Txt) -> void:
+def add_inc_line(inc: &mut Txt, items: &Txt) -> void:
     let s = 0
     for i in 0..items.n:
         if items.b[i] == 10:
@@ -34,7 +34,7 @@ def add_inc_line(inc: &Txt, items: &Txt) -> void:
             s = i + 1
 
 def load_project(warn: bool) -> Project:
-    let p = Project { name: new_txt(), main: txt_of("src/main.cf"), build_inc: new_txt(), test_inc: new_txt(), legacy: False }
+    let p = Project(name=new_txt(), main=txt_of("src/main.cf"), build_inc=new_txt(), test_inc=new_txt(), legacy=False)
     let path = txt_of("coffee.toml")
     let t = read_file(&path)
     let found = False
@@ -51,12 +51,12 @@ def load_project(warn: bool) -> Project:
                 p.main = cut(&items, 0, items.n - 1)
         let bi = toml_value(&t, "build", "include")
         if bi.n >= 0:
-            add_inc_line(&p.build_inc, &toml_items(&bi))
+            add_inc_line(&mut p.build_inc, &toml_items(&bi))
             found = True
         p.test_inc.put_all(&p.build_inc)
         let ti = toml_value(&t, "test", "include")
         if ti.n >= 0:
-            add_inc_line(&p.test_inc, &toml_items(&ti))
+            add_inc_line(&mut p.test_inc, &toml_items(&ti))
             found = True
     if not found:
         let old = txt_of("tea.toml")
@@ -64,7 +64,7 @@ def load_project(warn: bool) -> Project:
         if o.n > 0:
             let ti = toml_value(&o, "test", "include")
             if ti.n >= 0:
-                add_inc_line(&p.test_inc, &toml_items(&ti))
+                add_inc_line(&mut p.test_inc, &toml_items(&ti))
                 p.legacy = True
                 if warn:
                     say("tea: reading the include list of tea.toml; move it to [build] include in coffee.toml\n")

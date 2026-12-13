@@ -3,8 +3,8 @@
 # the stubs of the external functions jump through, and the setting of the rights of each part
 # (the code and the stubs read and execute, the rodata read, the data and the slots read and write; never
 # writable and executable at once).
-use * in image
-use * in files
+from image import *
+from files import *
 
 # `mmap` flags: private and anonymous; protections: read, write
 def load_flags() -> int:
@@ -90,7 +90,7 @@ class Exports:
         self.n = self.n + 1
 
 def new_exports() -> Exports:
-    return Exports { names: new_txt(), at: new_buf(int, 16), addr: new_buf(int, 16), n: 0 }
+    return Exports(names=new_txt(), at=new_buf(int, 16), addr=new_buf(int, 16), n=0)
 
 # The name that starts at `at` in `names`.
 def name_txt(names: &Txt, at: int) -> Txt:
@@ -102,7 +102,7 @@ def name_txt(names: &Txt, at: int) -> Txt:
     return w
 
 # The image in memory at `base`: the symbols it defines are added to `syms`, except `main`.
-def export_image(im: &Image, base: int, syms: &Exports) -> void:
+def export_image(im: &Image, base: int, syms: &mut Exports) -> void:
     for k in 0..im.nsym:
         let w = name_txt(&im.names, im.sym_name[k])
         if not w.is("main"):
@@ -111,7 +111,7 @@ def export_image(im: &Image, base: int, syms: &Exports) -> void:
 # The image in memory, linked to `syms`: its address; 0 when the system refused the memory, or when
 # the image calls something `syms` does not define, whose name is then in `missing`. `want` is
 # the address to load at, 0 for any (and a `want` that is taken is a failure).
-def link_image(im: &Image, syms: &Exports, want: int, missing: &Txt) -> int:
+def link_image(im: &Image, syms: &Exports, want: int, missing: &mut Txt) -> int:
     let flags = load_flags()
     if want != 0:
         # MAP_FIXED_NOREPLACE
@@ -142,13 +142,13 @@ def link_image(im: &Image, syms: &Exports, want: int, missing: &Txt) -> int:
 def load_image(im: &Image) -> int:
     let syms = new_exports()
     let missing = new_txt()
-    return link_image(im, &syms, 0, &missing)
+    return link_image(im, &syms, 0, &mut missing)
 
 # Like `load_image`, at the address `want` (0 when it is taken); for `--gdb`, so the addresses are known.
 def load_image_at(im: &Image, want: int) -> int:
     let syms = new_exports()
     let missing = new_txt()
-    return link_image(im, &syms, want, &missing)
+    return link_image(im, &syms, want, &mut missing)
 
 # The bytes of `t` to the memory at `base`.
 def copy_in(base: int, t: &Txt) -> void:
