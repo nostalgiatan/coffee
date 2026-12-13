@@ -7,26 +7,37 @@ set -eu
 W=$(cd "$1" && pwd)
 T=${2:-$W/cross}
 mkdir -p "$T"
+T=$(cd "$T" && pwd)
+export TMPDIR="$T" TMP="$T" TEMP="$T"
 cd "$(dirname "$0")/../.."
 I="-I driver/src -I ir/src -I ld/src -I own/src -I types/src -I sema/src -I parser/src -I lexer/src -I rt/src"
 J="-I jit/src -I driver/src -I ir/src -I ld/src -I own/src -I types/src -I sema/src -I parser/src -I lexer/src"
 bad=0
+"$W/coffee2" ir/tools/cross_cases.cf -I driver/tools $I -j 1 --verify --no-cc -o "$T/cross_cases"
+run_cases() {
+  log=$1
+  shift
+  if "$T/cross_cases" "$W/coffee2" --expect=191 -j 1 "$@" > "$log" 2>&1; then
+    tail -3 "$log"
+  else
+    cat "$log"
+    bad=1
+  fi
+}
 for t in riscv64-linux riscv64-linux-rva22 riscv64-linux-rva23 aarch64-linux; do
   echo "== cases $t"
-  python3 ir/tools/a64cases.py "$W/coffee2" --target=$t -j 4 | tail -3 | tee "$T/cases.$t"
-  grep -q "'ok': 191} of 191" "$T/cases.$t" || bad=1
+  run_cases "$T/cases.$t" --target="$t"
 done
 for t in riscv64 aarch64; do
   echo "== sandbox $t"
-  "$W/coffee2" jit/src/main.cf $J --target=$t-linux --static -o "$T/cfjit.$t"
-  python3 ir/tools/a64cases.py "$W/coffee2" --target=$t-linux --sandbox="$T/cfjit.$t" -j 4 | tail -3 | tee "$T/sbx.$t"
-  grep -q "'ok': 191} of 191" "$T/sbx.$t" || bad=1
+  "$W/coffee2" jit/src/main.cf $J --target=$t-linux --static -j 1 -o "$T/cfjit.$t"
+  run_cases "$T/sbx.$t" --target="$t-linux" --sandbox="$T/cfjit.$t"
 done
 for t in riscv64:qemu-riscv64 aarch64:qemu-aarch64; do
   a=${t%%:*}; q=${t#*:}
   echo "== self-compile $a"
-  "$W/coffee2" driver/src/main.cf $I --target=$a-linux --static -o "$T/c2.$a"
-  "$q" "$T/c2.$a" driver/src/main.cf $I --target=$a-linux --static -o "$T/c2b.$a"
+  "$W/coffee2" driver/src/main.cf $I --target=$a-linux --static -j 1 -o "$T/c2.$a"
+  "$q" "$T/c2.$a" driver/src/main.cf $I --target=$a-linux --static -j 1 -o "$T/c2b.$a"
   cmp "$T/c2.$a" "$T/c2b.$a" || bad=1
 done
 exit $bad

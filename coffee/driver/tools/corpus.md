@@ -32,7 +32,7 @@ done
 ## Choosing entries and stages
 
 ```text
-corpus [--stage parser|sema|types|own] [-I dir]... entry.cf ...
+corpus [--stage parser|sema|types|own] [--probe] [-I dir]... entry.cf ...
 ```
 
 Pass the same entry files and search directories you would give `coffee2`. For a
@@ -57,9 +57,42 @@ The summary counts entries and failed entries, including empty or unreadable fil
 Exit status is `0` for a clean run, `1` for any failed entry and `2` for invalid
 arguments or an empty entry list.
 
+## Probing findings
+
+After building the tool above, pass one or more files in the desired order.
+
+```bash
+"$out/corpus" --probe --stage types -I library/std/src first.cf second.cf
+"$out/corpus" --probe --stage own -I library/std/src first.cf second.cf
+```
+
+The first number is the zero-based entry index. For example, returning
+`"wrong"` from an `int` function in the second file gives a row like
+`1 code=100 line=2 name="wrong" want=int(8)+ found=str`. An ownership
+finding looks like `0 code=301 line=4 name=s`. Lines are one-based.
+Imported tokens get a `file=` field when mapped. Tokens come from the
+flattened tree and may reflect renamed identifiers.
+
+Both modes print all type findings. The ownership mode also prints all
+ownership findings. Entry headers, summaries and exit codes still apply.
+Use `-I library/std/src` for standard library imports. These modes replace
+the former type and ownership Python probes. Their `--diff` numbers indexed
+strings extracted from the archived Rust `tests/*.rs`. Those inputs are
+absent here. Pass the selected programs as Coffee files instead.
+
+## Tool tests
+
+From the repository root, reuse the Bash `includes` array above.
+
+```bash
+target/coffee-seed/tea test --compiler "${COFFEE2:-$PWD/target/coffee-seed/coffee2}" \
+    -j 1 "${includes[@]}" coffee/sema/tools/test_c_names.cf coffee/driver/tools/test_probe.cf
+```
+
 ## Validation on 2026-12-13
 
-The ownership pass accepted 92 compiler entries and 13 standard library tests.
-The two test files edited afterwards also passed a focused recheck. Negative
+The ownership pass accepted 108 entries with relative entry paths and absolute
+include directories. They comprise the compiler entry, 94 tests from lexer
+through IR and 13 standard library tests. Negative
 fixtures covered each stage, import failures, missing files and an empty list.
 The four former per-stage Python corpus generators have been removed.

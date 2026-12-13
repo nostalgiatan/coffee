@@ -1,0 +1,104 @@
+# Read the literal exits(name, program, status) calls in compat/tests.
+from lexer import *
+from txt import *
+from args import *
+from libc import strcmp, open, close of c
+
+# Paths and embedded source must survive the conversion byte for byte.
+def txt_str(t: &Txt) -> str:
+    let s = str_alloc(t.n)
+    for i in 0..t.n:
+        str_put(s, i, t.b[i])
+    return s
+
+class Inputs:
+    paths: buf<str>
+    n: int
+
+    def insert(mut self, take path: str) -> void:
+        if self.n == len(self.paths):
+            self.paths = buf_resize(self.paths, self.n * 2)
+        let i = self.n
+        while i > 0 and strcmp(self.paths[i - 1], path) > 0:
+            self.paths[i] = clone self.paths[i - 1]
+            i -= 1
+        self.paths[i] = path
+        self.n += 1
+
+# Linux getdents64: offset 16 holds the two-byte record length and
+# offset 19 starts the NUL-terminated name. No shell glob or locale order.
+def list_inputs(dir: &str, files: &mut Inputs) -> bool:
+    let nr = 61
+    if host_machine() == 62:
+        nr = 217
+    let fd = open(dir, 65536, 0 as object)
+    if fd < 0:
+        return False
+    let bytes = new_buf(u8, 8192)
+    let got = syscall(nr, fd, int(buf_ptr(bytes)), len(bytes))
+    while got > 0:
+        let i = 0
+        while i + 19 < got:
+            let size = int(bytes[i + 16]) + 256 * int(bytes[i + 17])
+            if size < 20 or i + size > got:
+                close(fd)
+                return False
+            let name = ((int(buf_ptr(bytes)) + i + 19) as object) as str
+            let n = len(name)
+            if n > 3 and name[0] != '.' and name[n - 3] == '.' and name[n - 2] == 'c' and name[n - 1] == 'f':
+                files.insert(f"{dir}/{name}")
+            i += size
+        if i != got:
+            close(fd)
+            return False
+        got = syscall(nr, fd, int(buf_ptr(bytes)), len(bytes))
+    close(fd)
+    return got == 0
+
+# Unwrap exactly one level. An escaped backslash before e.g. xff must
+# remain a backslash in the program passed to the target compiler.
+def literal(src: &Txt, tk: &Tokens, k: int) -> str:
+    let out = new_txt()
+    let i = tk.start[k] + 1
+    while i < tk.end[k] - 1:
+        let c = src.b[i]
+        if c == '\\':
+            i += 1
+            c = src.b[i]
+            if c == 'n':
+                c = 10
+            elif c == 't':
+                c = 9
+            elif c != '"' and c != '\\':
+                out.put_byte('\\')
+        out.put_byte(c)
+        i += 1
+    return txt_str(&out)
+
+class ExitCase:
+    name: str
+    source: str
+    want: int
+
+def read_case(src: &Txt, tk: &Tokens, k: int, item: &mut ExitCase) -> bool:
+    if tk.kind_at(k + 2) != int(Tk.Str) or tk.kind_at(k + 3) != int(Tk.Comma):
+        return False
+    if tk.kind_at(k + 4) != int(Tk.Str) or tk.kind_at(k + 5) != int(Tk.Comma):
+        return False
+    let pos = k + 6
+    let negative = tk.kind_at(pos) == int(Tk.Minus)
+    if negative:
+        pos += 1
+    if tk.kind_at(pos) != int(Tk.Int) or tk.kind_at(pos + 1) != int(Tk.RParen):
+        return False
+    let n = 0
+    for i in tk.start[pos]..tk.end[pos]:
+        if not is_digit(src.b[i]):
+            return False
+        n = (n * 10 + src.b[i] - '0') & 255
+    if negative:
+        n = (0 - n) & 255
+    item.name = literal(src, tk, k + 2)
+    item.source = literal(src, tk, k + 4)
+    item.want = n
+    return len(item.name) > 0 and len(item.source) > 0

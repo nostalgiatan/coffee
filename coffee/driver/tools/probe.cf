@@ -1,0 +1,43 @@
+# The file index is zero-based. Preserve the original line number when the
+# driver has inserted imports, and identify findings in imported files.
+from typer import *
+from gen_dbg import *
+from libc import write of c
+
+def probe_text(a: &Ast, tok: int, code: int, index: int) -> Txt:
+    let out = new_txt()
+    out.put(&f"{index} code={code} line=")
+    if tok < 0 or tok >= a.toks.count:
+        out.put("0 name=")
+        return out
+    let line = a.toks.line[tok]
+    let seg = dbg_seg_of(line)
+    if seg >= 0:
+        line = dbg_seg_src[seg] + line - 1 - dbg_seg_line[seg]
+    out.put_int(line)
+    out.put(" name=")
+    for i in a.toks.start[tok]..a.toks.end[tok]:
+        out.put_byte(a.byte_at(i))
+    if seg >= 0 and dbg_seg_unit[seg] != 0:
+        out.put(" file=")
+        put_unit_name(&mut out, dbg_seg_unit[seg])
+    return out
+
+def type_probe(a: &Ast, t: &Tys, g: &Syms, ty: &Typer, k: int, index: int) -> Txt:
+    let out = probe_text(a, ty.diags.tok[k], te_number(ty.diags.code[k]), index)
+    let types = new_out()
+    types.put(" want=")
+    show(&mut types, t, g, ty.diags.want[k])
+    types.put(" found=")
+    show(&mut types, t, g, ty.diags.found[k])
+    for i in 0..types.n:
+        out.put_byte(types.b[i])
+    return out
+
+# Keep token bytes intact even for non-ASCII string literals.
+def say_probe(out: &Txt) -> void:
+    let bytes = new_buf(i8, out.n + 1)
+    for i in 0..out.n:
+        bytes[i] = i8(out.b[i])
+    bytes[out.n] = 10
+    write(1, buf_ptr(bytes), out.n + 1)

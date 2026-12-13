@@ -5,6 +5,7 @@ from args import *
 from flat import *
 from nested import *
 from json_decode import *
+from probe import *
 
 # json_decode uses the driver's line counter for generated units.
 def count_lines(t: &Txt) -> int:
@@ -24,7 +25,7 @@ def entry_dir(path: &Txt) -> Txt:
             return slice(path, 0, i)
     return txt_of(".")
 
-def check_stage(take a: Ast, cfc: str, stage: &Txt) -> bool:
+def check_stage(take a: Ast, cfc: str, stage: &Txt, probe_index: int) -> bool:
     if a.err_count > 0:
         report_parse_errors(&a)
         return False
@@ -32,10 +33,11 @@ def check_stage(take a: Ast, cfc: str, stage: &Txt) -> bool:
         return True
     let t = new_tys()
     let g = new_globals()
-    if stage.is("own"):
+    if stage.is("own") and probe_index < 0:
         let p = prepare_ast(a, cfc, &mut t, &mut g)
         return p.ok
-    # The shorter runs stop before prepare_ast would invoke the next checker.
+    # Probe mode needs the diagnostics themselves, including findings past the
+    # driver's display limit. Keep normal ownership runs on prepare_ast.
     if len(cfc) > 0:
         declare_user_cfc(&mut t, &mut g, cfc, "user.cfc")
     let m = declare_module(&mut g, &a, "t")
@@ -44,11 +46,21 @@ def check_stage(take a: Ast, cfc: str, stage: &Txt) -> bool:
         for k in 0..sc.diags.n:
             if not sc_is_warning(sc.diags.code[k]):
                 say_diagnostic(&a, sc.diags.tok[k], "  ", f"scope error E{sc_number(sc.diags.code[k])}", "\n")
-        return False
+        if probe_index < 0:
+            return False
     if stage.is("sema"):
         return True
     declare_types(&mut t, &mut g, &a, m)
     let ty = check_types(&mut t, &mut g, &mut a, m)
+    if probe_index >= 0:
+        for k in 0..ty.diags.n:
+            say_probe(&type_probe(&a, &t, &g, &ty, k, probe_index))
+        if stage.is("types"):
+            return sc.diags.errors() == 0 and ty.diags.n == 0
+        let flow = check_own(&t, &mut g, &a, &ty)
+        for k in 0..flow.diags.n:
+            say_probe(&probe_text(&a, flow.diags.tok[k], oe_number(flow.diags.code[k]), probe_index))
+        return sc.diags.errors() == 0 and ty.diags.n == 0 and flow.diags.n == 0
     for k in 0..ty.diags.n:
         say_diagnostic(&a, ty.diags.tok[k], "  ", f"type finding E{te_number(ty.diags.code[k])}", "\n")
     let visited = 0
@@ -61,7 +73,7 @@ def check_stage(take a: Ast, cfc: str, stage: &Txt) -> bool:
     say(f"  typed {typed} of {visited} visited nodes\n")
     return ty.diags.n == 0
 
-def check_entry(path: &Txt, dirs: &Txt, stage: &Txt) -> bool:
+def check_entry(path: &Txt, dirs: &Txt, stage: &Txt, probe_index: int) -> bool:
     let src = read_file(path)
     if src.n <= 0:
         say(f"empty or unreadable entry '{txt_str(path)}'\n")
@@ -86,25 +98,28 @@ def check_entry(path: &Txt, dirs: &Txt, stage: &Txt) -> bool:
     let reader = def(file: &Txt) -> Txt:
         return read_file(file)
     set_diag_files(src, reader)
-    let ok = check_stage(tree, fl.cfc_str(), stage)
+    let ok = check_stage(tree, fl.cfc_str(), stage, probe_index)
     set_diag_source(False)
     no_lines()
     return ok
 
 def usage() -> int:
-    say("usage: corpus [--stage parser|sema|types|own] [-I dir]... entry.cf ...\n")
+    say("usage: corpus [--stage parser|sema|types|own] [--probe] [-I dir]... entry.cf ...\n")
     return 2
 
 def main() -> int:
     let args = read_args()
     let stage = txt_of("own")
+    let probe = False
     let dirs = new_txt()
     let entries = new_buf(int, args.n)
     let n = 0
     let i = 1
     while i < args.n:
         let w = args.get(i)
-        if w.is("-I") or w.is("--stage"):
+        if w.is("--probe"):
+            probe = True
+        elif w.is("-I") or w.is("--stage"):
             i += 1
             if i >= args.n:
                 return usage()
@@ -124,13 +139,16 @@ def main() -> int:
             entries[n] = i
             n += 1
         i += 1
-    if n == 0:
+    if n == 0 or (probe and not (stage.is("types") or stage.is("own"))):
         return usage()
     let failed = 0
     for k in 0..n:
         let path = args.get(entries[k])
         say(f"{txt_str(&stage)} {txt_str(&path)}\n")
-        if not check_entry(&path, &dirs, &stage):
+        let index = -1
+        if probe:
+            index = k
+        if not check_entry(&path, &dirs, &stage, index):
             failed += 1
     say(f"entries {n}, failed {failed}\n")
     if failed > 0:

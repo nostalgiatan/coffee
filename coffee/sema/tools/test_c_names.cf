@@ -1,0 +1,24 @@
+from c_names_format import *
+
+def main() -> int:
+    let funcs = new_names()
+    let types = new_names()
+    let body = new_txt()
+    let src = txt_of("# c def hidden()\r\n  type FILE: object  # alias\r\nc/* a\nb */def f():\nc def f():\n/*type Lost: int*/\nc def g():")
+    if not signatures(&src, &mut funcs, &mut types, &mut body):
+        return 1
+    if not body.is("    s = s + \"type FILE: object\\n\"\n    s = s + \"c def f():\\n\"\n    s = s + \"c def f():\\n\"\n    s = s + \"c def g():\\n\"\n"):
+        return 2
+    let out = new_txt()
+    put_names(&mut out, "functions", &funcs)
+    if not out.is("def functions() -> str:\n    let s = \"f\"\n    s = s + \" g\"\n    return s\n\n"):
+        return 3
+    out.clear()
+    put_names(&mut out, "aliases", &types)
+    if not out.is("def aliases() -> str:\n    let s = \"FILE\"\n    s = s + \" \"\n    return s\n\n"):
+        return 4
+    if signatures(&txt_of("c def bad(\""), &mut funcs, &mut types, &mut body):
+        return 5
+    if signatures(&txt_of("/* missing end"), &mut funcs, &mut types, &mut body):
+        return 6
+    return 0

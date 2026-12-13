@@ -1,0 +1,151 @@
+# Reuse the native differential tool's Linux process, clock and file helpers.
+from diff_process import *
+from cross_inputs import *
+from libc import execvp, strstr, getenv of c
+
+class Command:
+    words: buf<str>
+    n: int
+
+    def add(mut self, take word: str) -> void:
+        self.words[self.n] = word
+        self.n += 1
+
+def command(exe: &str) -> Command:
+    let cmd = Command(words=new_buf(str, 10), n=0)
+    cmd.add(clone *exe)
+    return cmd
+
+# A failed exec or redirect must never match the requested exit byte.
+def launch(os: &Linux, cmd: &Command, log: &str, want: int) -> void:
+    let failed = (want + 1) & 255
+    if syscall(os.session) < 0 or not restrict_child(os, 4, 0):
+        _exit(failed)
+    if not redirect("/dev/null", 0, 0) or not redirect(log, 1, 193) or dup2(1, 2) != 2:
+        _exit(failed)
+    let argv = new_buf(int, cmd.n + 1)
+    for i in 0..cmd.n:
+        argv[i] = int(cmd.words[i] as object)
+    argv[cmd.n] = 0
+    execvp(cmd.words[0], int(buf_ptr(argv)))
+    say(f"cannot execute {cmd.words[0]}\n")
+    _exit(failed)
+
+# Return a negative code on a signal, timeout or supervisor error.
+def execute(os: &Linux, cmd: &Command, log: &str, want: int) -> int:
+    let start = now_ns()
+    if start < 0:
+        return -257
+    let pid = int(fork())
+    if pid < 0:
+        return -257
+    if pid == 0:
+        launch(os, cmd, log, want)
+        _exit((want + 1) & 255)
+    let status = new_buf(int, 1)
+    status[0] = 0
+    while True:
+        let done = waitpid(pid, buf_ptr(status), 1)
+        if done == pid:
+            let sig = status[0] & 127
+            if sig != 0:
+                return 0 - sig
+            return (status[0] >> 8) & 255
+        let now = now_ns()
+        if done < 0 or now < 0 or now - start >= 120000000000:
+            syscall(os.signal, 0 - pid, 9)
+            syscall(os.signal, pid, 9)
+            waitpid(pid, buf_ptr(status), 0)
+            if done < 0 or now < 0:
+                return -257
+            return -256
+        usleep(1000)
+    return -257
+
+class Settings:
+    compiler: str
+    target: str
+    sandbox: str
+    plain: bool
+    filter: str
+    expect: int
+
+def qemu_command(opt: &Settings, output: &str) -> Command:
+    let arch = "riscv64"
+    if opt.target == "aarch64-linux":
+        arch = "aarch64"
+    let cmd = command(&f"qemu-{arch}")
+    if opt.target == "riscv64-linux-rva22":
+        cmd.add("-cpu")
+        cmd.add("rva22u64")
+    elif opt.target == "riscv64-linux-rva23":
+        cmd.add("-cpu")
+        cmd.add("rva23u64")
+    if len(opt.sandbox) > 0:
+        cmd.add(clone opt.sandbox)
+    cmd.add(clone *output)
+    if len(opt.sandbox) > 0:
+        cmd.add(f"--target={arch}")
+        if not opt.plain:
+            cmd.add("--sandbox=base")
+    return cmd
+
+# QEMU can return 1 silently on a missing image. Check the input before
+# interpreting any exit status as a result from the guest.
+def valid_image(path: &str, opt: &Settings, cir: bool) -> bool:
+    let fd = open(path, 0, 0 as object)
+    if fd < 0:
+        return False
+    let head = new_buf(u8, 20)
+    let n = read(fd, buf_ptr(head), 20)
+    close(fd)
+    if cir:
+        return n >= 8 and memcmp(buf_ptr(head), "CIR1" as object, 4) == 0
+    if n != 20 or memcmp(buf_ptr(head), "\x7fELF" as object, 4) != 0 or head[4] != 2 or head[5] != 1:
+        return False
+    let machine = int(head[18]) + 256 * int(head[19])
+    if opt.target == "aarch64-linux":
+        return machine == 183
+    return machine == 243
+
+# Loader errors can have the same exit code as a legitimate program.
+def loader_error(log: &str) -> bool:
+    let msg = read_file(&txt_of(log))
+    if msg.n < 0:
+        return True
+    let s = txt_str(&msg)
+    return int(strstr(s, "cfjit: ")) != 0 or int(strstr(s, "qemu-aarch64:")) != 0 or int(strstr(s, "qemu-riscv64:")) != 0
+
+def run_case(os: &Linux, opt: &Settings, dir: &str, item: &ExitCase) -> bool:
+    let src = f"{dir}/case.cf"
+    let out = f"{dir}/case"
+    let mode = "--static"
+    if len(opt.sandbox) > 0:
+        mode = "--emit-cir"
+        out = f"{dir}/case.cir"
+    let build = f"{dir}/compile.log"
+    let log = f"{dir}/qemu.log"
+    if not save(&src, &item.source):
+        say(f"cannot write {src}\n")
+        return False
+    let cmd = command(&opt.compiler)
+    cmd.add(clone src)
+    cmd.add("-j")
+    cmd.add("1")
+    cmd.add(f"--target={opt.target}")
+    cmd.add(mode)
+    cmd.add("-o")
+    cmd.add(clone out)
+    let rc = execute(os, &cmd, &build, 0)
+    if rc != 0 or not valid_image(&out, opt, len(opt.sandbox) > 0):
+        say(f"FAIL {item.name} compile status={rc}, check output and {build}\n")
+        return False
+    let qemu = qemu_command(opt, &out)
+    let got = execute(os, &qemu, &log, item.want)
+    if got != item.want or loader_error(&log):
+        say(f"FAIL {item.name} {qemu.words[0]} got={got} want={item.want}, see {log}\n")
+        return False
+    if unlink(src) != 0 or unlink(out) != 0 or unlink(build) != 0 or unlink(log) != 0:
+        say(f"cannot clean {dir}\n")
+        return False
+    return True

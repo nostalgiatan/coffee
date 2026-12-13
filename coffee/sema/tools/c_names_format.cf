@@ -1,0 +1,97 @@
+# Convert the bundled, string-free C signatures to Coffee source.
+from names import *
+from lexer import *
+from args import *
+from cstr import *
+
+def blank(c: int) -> bool:
+    return c == 32 or (c >= 9 and c <= 13)
+
+def skip_blank(s: &Txt, pos: int) -> int:
+    let i = pos
+    while i < s.n and blank(s.b[i]):
+        i += 1
+    return i
+
+# Preserve first occurrence order across both libraries.
+def collect_name(s: &Txt, funcs: &mut Names, types: &mut Names) -> void:
+    let i = 0
+    let fn = s.n > 1 and s.b[0] == 'c' and blank(s.b[1])
+    if fn:
+        i = skip_blank(s, 1)
+        if i + 3 >= s.n or not cut(s, i, i + 3).is("def") or not blank(s.b[i + 3]):
+            return
+        i += 3
+    else:
+        if s.n <= 4 or not cut(s, 0, 4).is("type") or not blank(s.b[4]):
+            return
+        i = 4
+    let start = skip_blank(s, i)
+    i = start
+    while i < s.n and is_ident(s.b[i]):
+        i += 1
+    if i == start or i == s.n:
+        return
+    if fn and s.b[i] == '(':
+        funcs.intern(&cut(s, start, i))
+    elif not fn and s.b[i] == ':':
+        types.intern(&cut(s, start, i))
+
+# Replace each comment with a space before trimming and splitting lines.
+def signatures(src: &Txt, funcs: &mut Names, types: &mut Names, out: &mut Txt) -> bool:
+    let line = new_txt()
+    let i = 0
+    while i <= src.n:
+        if i == src.n or src.b[i] == 10 or src.b[i] == 13:
+            while line.n > 0 and blank(line.b[line.n - 1]):
+                line.n -= 1
+            let start = skip_blank(&line, 0)
+            if start < line.n:
+                let s = cut(&line, start, line.n)
+                collect_name(&s, funcs, types)
+                out.put("    s = s + \"")
+                out.put_all(&s)
+                out.put("\\n\"\n")
+            line.clear()
+            i += 1
+        elif src.b[i] == '#':
+            while i < src.n and src.b[i] != 10 and src.b[i] != 13:
+                i += 1
+        elif src.b[i] == '/' and i + 1 < src.n and src.b[i + 1] == '*':
+            i += 2
+            while i + 1 < src.n and (src.b[i] != '*' or src.b[i + 1] != '/'):
+                i += 1
+            if i + 1 >= src.n:
+                return False
+            i += 2
+            line.put_byte(32)
+        else:
+            if src.b[i] == 34 or src.b[i] == 92:
+                return False
+            line.put_byte(src.b[i])
+            i += 1
+    return True
+
+def put_names(out: &mut Txt, name: &str, words: &Names) -> void:
+    out.put(&f"def {name}() -> str:\n    let s = \"")
+    if words.cnt > 0:
+        words.put(out, 0)
+    # The old generator always emitted one continuation, even for FILE alone.
+    out.put("\"\n    s = s + \" ")
+    let width = 0
+    for i in 1..words.cnt:
+        let size = words.off[i + 1] - words.off[i]
+        if width + size + 1 > 96:
+            out.put("\"\n    s = s + \" ")
+            width = 0
+        elif width > 0:
+            out.put_byte(32)
+            width += 1
+        words.put(out, i)
+        width += size
+    out.put("\"\n    return s\n\n")
+
+def put_source(out: &mut Txt, name: &str, body: &Txt) -> void:
+    out.put(&f"def {name}() -> str:\n    let s = \"\"\n")
+    out.put_all(body)
+    out.put("    return s\n")
