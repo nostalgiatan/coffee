@@ -8,6 +8,11 @@ coffee2 -j 1 jit/src/main.cf -I jit/src -I ld/src -I driver/src -I ir/src -I own
 cfjit prog.cir
 ```
 
+Use the [native benchmark](tools/bench-native.md) to measure startup with an
+empty image cache, cache hits, loop time and peak RSS. The [product roadmap](../../docs/architecture/jit-ecosystem.md)
+tracks proposed bindings and instance isolation. The threading and sandbox
+limits below apply to the current release.
+
 ## Calling an export from a multithreaded host
 
 Launch a fresh Linux executable for each request using the host's process API, for example `posix_spawn` with an argument vector. The host needs no JIT library, raw address or in-process call to `fork`. The new single-threaded `cfjit` process shares the library's fork-based implementation to load and call one export in its child.
@@ -73,7 +78,9 @@ Run `tea test -j 1 tests/test_cim.cf` from `coffee/jit` with `coffee2` on PATH. 
 
 The image is laid out in pages with their own rights: the code and the stubs of the external functions (read, execute), the rodata (read), the data and the slots the stubs jump through (read, write). Nothing is writable and executable at once. A call of a function the module does not define goes through a stub and a slot; the loader fills the slots with addresses from a table of names (`Exports` in `src/loader.cf`), which holds what the modules loaded before define.
 
-`Exports` uses the IR [name table](../ir/src/names.cf) to look up symbols by hash and compare the full name on a match. The first live definition wins. Unloading scans only live bindings and clears their addresses in the unloaded range. A later definition can reuse the name ID. The index retains distinct names until the context is freed.
+`Exports` uses the IR [name table](../ir/src/names.cf) to look up symbols by hash and compare the full name on a match. The first live definition wins. Unloading scans only live bindings and clears addresses in the unloaded range. Rebinding a retained name reuses its ID.
+
+After removing bindings, the loader rebuilds the index from live names when the number of distinct names reaches twice the peak live count since the last rebuild plus 256. This leaves room for two alternating modules. Rebuilding can renumber private index entries. Module numbers and resolved addresses stay unchanged. The embedding context keeps separate module records and name copies.
 
 `cfjit main.cir --with=lib.cir --with=more.cir` loads the modules of `--with=` first, in order, each able to call what the ones before it define, and then `main.cir`. A module is a `.cir` made by `coffee2 --emit-cir`; it needs no `main`. What it exports are its functions (`c def` keep their exact names); the program that calls one declares it in a `.cfc` (`c def twice(x: int) -> int:`) and imports it with `from lib import twice of c`. A call nothing offers stops the load with the name (`cfjit: the module calls 'twice', which nothing offers`). `--cache` keeps the symbols and imports, so a cached image links against the modules supplied on this run.
 
