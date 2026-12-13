@@ -1,0 +1,152 @@
+# Run under tea with the tested coffee2 first on PATH.
+from cstr import *
+from files import *
+from flat import *
+from libc import chdir, mkdir, rename, system, _exit of c
+
+def require(ok: bool, reason: str) -> void:
+    if not ok:
+        say(f"MISS {reason}\n")
+        _exit(1)
+
+def put(path: &str, body: str) -> void:
+    require(write_complete(&txt_of(path), &txt_of(&body)), f"writing {path}")
+
+# Return raw executable bytes on success, diagnostic bytes on rejection.
+# Never run a surviving executable after a failed build.
+def build(cmd: &str, want: &str, error: &str) -> Txt:
+    let status = system(f"{cmd} > out/build.log 2>&1")
+    let log = read_file(&txt_of("out/build.log"))
+    if len(error) > 0:
+        require(status == 256 and find_in(&log, 0, log.n, error) >= 0, f"expected {error}, status {status}\n{txt_str(&log)}")
+        # Linking follows the build statistics, which differ by construction.
+        let ld = find_in(&log, 0, log.n, "ld: ")
+        if ld >= 0:
+            return slice(&log, ld, log.n)
+        return log
+    require(status == 0, f"compiler status {status}\n{txt_str(&log)}")
+    let exe = read_file(&txt_of("out/app"))
+    require(exe.n > 0, "missing executable")
+    let rc = system("./out/app > out/result 2>&1")
+    let result = read_file(&txt_of("out/result"))
+    require(rc == 256 * len(want) and result.is(want), f"expected '{want}', got '{txt_str(&result)}' status {rc}")
+    return exe
+
+# Move the entire output directory, so even argv, cwd and output paths
+# match. Only the first build's state survives to the next edit.
+def pair(jobs: int, flags: &str, want: &str, error: &str) -> Txt:
+    let cmd = f"coffee2 entry.cf -O1 --static --verify {flags} -j {jobs} --incremental out/obj -o out/app"
+    let saved = f"saved{jobs}"
+    require(rename(saved, "out") == 0, "restoring cache")
+    let actual = build(&cmd, want, error)
+    require(rename("out", saved) == 0 and mkdir("out", 493) == 0, "starting empty cache")
+    let clean = build(&cmd, want, error)
+    require(actual.same(&clean), f"-j {jobs} incremental and clean differ ({actual.n} vs {clean.n} bytes)")
+    require(system("rm -rf out") == 0, "removing clean build")
+    return actual
+
+def edit(label: str, want: str, error: str, parallel: bool) -> void:
+    say(f"edit {label}\n")
+    let flags = "-I first -I base"
+    let serial = pair(1, &flags, &want, &error)
+    if parallel:
+        let other = pair(2, &flags, &want, &error)
+        require(serial.same(&other), "-j 1 and -j 2 differ")
+
+# adjust is private to ink and exceeds the small-function token limit.
+def ink(step: int, word: str, contract: str) -> str:
+    let body = "def adjust(seed: int) -> int:\n    let n = seed\n    for i in 0..4:\n        if i % 2 == 0:\n"
+    body += f"            n += i + {step}\n"
+    body += "        else:\n            n -= i\n    if n > 100:\n        return 100\n    if n < 0:\n        return 0\n    return n\n"
+    body += f"def value() -> int{contract}:\n    return adjust(7)\n"
+    return body + f"def label() -> str:\n    return \"{word}\"\n"
+
+def panel(imports: str, local: str, expr: str) -> str:
+    let own = "def value() -> int:\n    return 4\ndef render() -> str:\n"
+    let binding = f"    let {local} = value()\n"
+    return imports + own + binding + "    return f\"{tag()}:{" + expr + "}:{" + local + "}\"\n"
+
+def source_edits() -> void:
+    put("entry.cf", "import pkg.panel as p\nfrom libc import write of c\ndef main() -> int:\n    let text = p.render()\n    write(1, text as object, len(text))\n    return len(text)\n")
+    let imports = "from ink import label as tag, value as remote\n"
+    put("pkg/panel.cf", panel(imports, "mark", "remote()"))
+    put("base/ink.cf", ink(1, "sky", ""))
+    edit("initial", "sky:7:4", "", False)
+    put("base/ink.cf", ink(2, "sky", ""))
+    edit("private body", "sky:9:4", "", False)
+    put("base/ink.cf", ink(2, "sea", ""))
+    edit("equal length", "sea:9:4", "", False)
+    put("base/ink.cf", ink(2, "seaglass", ""))
+    edit("longer literal", "seaglass:9:4", "", False)
+
+    # Both modules declare value. The initializer still calls the one in
+    # panel, then the new local hides it inside the interpolation.
+    put("pkg/panel.cf", panel(imports, "value", "remote()"))
+    edit("local rename", "seaglass:9:4", "", False)
+    let comment = "/*\nfrom missing import value as remote\n*/\n"
+    put("pkg/panel.cf", comment + panel(imports, "value", "remote()"))
+    edit("comment", "seaglass:9:4", "", True)
+    let expr = "remote() + value"
+    put("pkg/panel.cf", comment + panel(imports, "value", expr))
+    edit("interpolation", "seaglass:13:4", "", True)
+
+    # Only the leaf changes. Its unchanged caller must now be diagnosed
+    # at the interpolation site. Moving the site must move the diagnostic.
+    put("base/ink.cf", ink(2, "seaglass", " raises Error"))
+    edit("contract", "", "pkg/panel.cf:9: type finding E113", True)
+    put("pkg/panel.cf", panel(imports, "value", expr))
+    edit("moved diagnostic", "", "pkg/panel.cf:6: type finding E113", True)
+    put("base/ink.cf", ink(3, "seaglass", ""))
+    edit("repair", "seaglass:15:4", "", True)
+
+    put("first/ink.cf", ink(4, "red", ""))
+    edit("earlier search result", "red:17:4", "", False)
+    put("base/colors/ink.cf", ink(5, "blue", "") + "def spare() -> int:\n    return 2\n")
+    let path = "from colors.ink import label as tag, "
+    put("pkg/panel.cf", panel(path + "value as remote\n", "value", expr))
+    edit("dotted path", "blue:19:4", "", False)
+    # Retarget just the imported name, preserving offsets and all uses.
+    put("pkg/panel.cf", panel(path + "spare as remote\n", "value", expr))
+    edit("rebound alias", "blue:6:4", "", False)
+
+def export_text(name: str, text: str) -> str:
+    let body = f"c def {name}() -> int:\n    let s = \"{text}\"\n"
+    return body + "    write(1, s as object, len(s))\n    return len(s)\n"
+
+def library(first: str, symbol: str, second: str) -> void:
+    put("paint.cf", "from libc import write of c\n" + export_text("amber", first) + export_text(symbol, second))
+    require(system("coffee2 paint.cf --emit-obj -O1 --verify -j 1 -o paint.o") == 0, "emitting paint.o")
+    let obj = read_file(&txt_of("paint.o"))
+    require(find_in(&obj, 0, obj.n, &first) >= 0 and find_in(&obj, 0, obj.n, &second) >= 0, "missing input literals")
+
+def linked(live: str, dead: str) -> void:
+    say(f"link {live}\n")
+    let exe = pair(1, "-I paint.cfc", &live, "")
+    require(find_in(&exe, 0, exe.n, &live) >= 0 and find_in(&exe, 0, exe.n, &dead) < 0, "wrong reachable data")
+
+def link_edits() -> void:
+    put("entry.cf", "from pkg.panel import render\ndef main() -> int:\n    return render()\n")
+    put("paint.cfc", "c def amber() -> int:\nc def violet() -> int:\n")
+    let panel_src = "from paint import amber, violet of c\ndef render() -> int:\n    return "
+    let first = "amber-record"
+    let second = "violet-record"
+    library(first, "violet", second)
+    put("pkg/panel.cf", panel_src + "amber()\n")
+    linked(first, second)
+    # Switch the call relocation. The second literal now moves over the
+    # discarded first record. From here on only the external object changes.
+    put("pkg/panel.cf", panel_src + "violet()\n")
+    linked(second, first)
+    library(first, "absent", second)
+    say("link missing export\n")
+    pair(1, "-I paint.cfc", "", "ld: undefined symbol: violet")
+    let longer = "a-longer-dead-amber-record"
+    library(longer, "violet", "deep-violet")
+    linked("deep-violet", longer)
+
+def main() -> int:
+    require(system("rm -rf incremental-edits && mkdir incremental-edits") == 0 and chdir("incremental-edits") == 0, "setup")
+    require(system("mkdir -p pkg first base/colors saved1 saved2") == 0, "project directories")
+    source_edits()
+    link_edits()
+    return 0
