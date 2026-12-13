@@ -24,9 +24,9 @@ coffee2 coffee/prof/src/main.cf -I coffee/prof/src -I coffee/driver/src \
 
 [CLI tests](tests/test_cli.cf) supply NUL-separated arguments to the parser.
 [Report tests](tests/test_report.cf) supply synthetic stacks, symbols and
-source lines. They also cover colliding addresses, overlapping ELF and JIT
-symbols and a change of load base between reports. Neither test imports
-the entry point or runs a profile target.
+source lines. They check 2,048 distinct PCs across symbol boundaries and gaps,
+collisions, overlapping ELF and JIT symbols and a change of load base between
+reports. Neither test imports the entry point or runs a profile target.
 Tea stores the compile and run logs under `coffee/prof/target/test/`.
 
 ## Profile a native program
@@ -94,7 +94,8 @@ Keep frame pointers and use `-g` for function names. Missing frame pointers and
 sampling near a return can truncate the stack. Samples stay in memory until
 the program finishes. Each pass over the recorded stacks uses a 16 KiB cache
 for 1,024 exact program addresses. Repeated return addresses can reuse a symbol
-lookup. A collision triggers the usual symbol search. The profiler follows
+lookup. The cache compares the full address before reading the symbol ID.
+A miss uses the same binary search as an uncached lookup. The profiler follows
 the initial child only. Other threads and descendants are excluded. Only
 the explicit Linux perf option `cfjit --perf-map` uses a fixed system path
 outside `TMPDIR`.

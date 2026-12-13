@@ -54,4 +54,61 @@ def main() -> int:
         if syms.find(&w) != want:
             say(f"wrong binding after reload for entry_{i}\n")
             return 4
+    return repeat_exports() + churn_exports()
+
+# Alternating two large modules with disjoint exports should reuse
+# even the last name ID. A policy based only on the live count after a
+# drop would discard this whole table on every iteration.
+def repeat_exports() -> int:
+    let syms = new_exports()
+    let w = new_txt()
+    for r in 0..8:
+        let base = (r % 2) * 1024
+        for i in 0..1024:
+            w.clear()
+            w.put("same_")
+            w.put_int(base + i)
+            syms.add(&w, 1000 + i)
+        syms.drop_range(1000, 2024)
+        if syms.n != 0 or syms.names.find(&w) != base + 1023 or syms.find(&w) != 0:
+            return 5
+    return 0
+
+# Keep a host binding and a later provider across many unrelated unloads.
+# Rebinding a low ID after the provider puts the live IDs out of order.
+def churn_exports() -> int:
+    let syms = new_exports()
+    let host = txt_of("host")
+    let first = txt_of("first")
+    let provider = txt_of("provider")
+    syms.add(&host, 77)
+    syms.add(&first, 100)
+    syms.add(&provider, 200)
+    syms.drop_range(100, 101)
+    syms.add(&first, 300)
+    let w = new_txt()
+    let rebuilds = 0
+    for r in 0..128:
+        for i in 0..32:
+            w.clear()
+            w.put("transient_")
+            w.put_int(r * 32 + i)
+            syms.add(&w, 1000 + i)
+        syms.add(&provider, 1001)
+        let before = syms.names.cnt
+        syms.drop_range(1000, 1032)
+        if syms.names.cnt < before:
+            rebuilds += 1
+        if syms.n != 3 or syms.find(&host) != 77 or syms.find(&first) != 300 or syms.find(&provider) != 200 or syms.find(&w) != 0:
+            return 6
+    if rebuilds == 0 or rebuilds > 32 or len(syms.addr) > 1024 or syms.names.cnt > 1024:
+        say(f"unbounded or frequent rebuilds: {syms.names.cnt} names, {rebuilds} rebuilds\n")
+        return 7
+    syms.drop_range(200, 201)
+    if syms.find(&provider) != 0 or syms.find(&txt_of("transient_0")) != 0:
+        return 8
+    syms.add(&provider, 400)
+    syms.add(&txt_of("transient_0"), 500)
+    if syms.find(&provider) != 400 or syms.find(&txt_of("transient_0")) != 500 or syms.n != 4:
+        return 9
     return 0

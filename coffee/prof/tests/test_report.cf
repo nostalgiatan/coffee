@@ -156,6 +156,24 @@ def colliding_pcs() -> int:
     m += check(moved.self_c[0] == 1 and moved.self_c[1] == 1 and moved.self_c[3] == 0, "new pass uses current base")
     return m
 
+# Two full cache lengths of distinct PCs. Check the last byte of each
+# symbol and the first byte of each gap against the generated layout.
+def cold_pcs() -> int:
+    let st = new_symtab()
+    let name = txt_of("fn")
+    for i in 0..256:
+        st.add(i * 8, 3, &name)
+    st.ne = 127
+    let cache = new_pc_cache()
+    for pc in 0..2048:
+        let expected = st.n
+        if pc % 8 < 3:
+            expected = pc // 8
+        if cache.bucket(&st, pc) != expected:
+            say(f"FAIL cold lookup at PC {pc}, expected bucket {expected}\n")
+            return 1
+    return 0
+
 def main() -> int:
     let m = empty_report()
     m += totals()
@@ -163,6 +181,7 @@ def main() -> int:
     m += unmapped()
     m += one_sample()
     m += colliding_pcs()
+    m += cold_pcs()
     if m == 0:
         say("PASS cfprof counts, ranking, report and folded stacks\n")
     return m
