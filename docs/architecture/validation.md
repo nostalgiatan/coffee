@@ -4,6 +4,13 @@
 
 **先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
 
+## 流式逐行读取与 JSONL 筛选（2026-12-13）
+
+Linux x86-64。新增 [LineReader 测试](../../library/std/tests/test_line_reader.cf)后复跑标准库 18 个文件和 Tea 的标准库安装测试，全部通过。所有权检查通过 18 个测试入口和一个示例入口。下方整编回归的 282 个文件加上新增的逐行读取测试，分轮共覆盖 283 个文件。
+
+- 与 `split_lines` 对照空输入、空行、NUL、独立 CR、跨 8 KiB 块的 CRLF 与 UTF-8、末行无换行。另测零上限、超长行后继续、连续 EOF、关闭的描述符和丢弃读取器后原文件仍可读。
+- 在 `ulimit -v 16384` 下分别输入 33,579,031 字节的长行样本和 2,097,153 条短行。[筛选示例](../../library/std/examples/jsonl_filter.cf)的命中行和诊断与提取接口前的参考输出一致。65,536 字节加 CRLF 的记录保留，多一个字节时只报告一次，下一条仍能命中。关闭标准输入后退出 2，向 `/dev/full` 写入时报告行号并退出 3。使用 `tea std install` 在独立目录构建的示例与直接使用仓库标准库的产物逐字节一致。
+
 ## JIT 宿主打包和按名调用（2026-12-13）
 
 Linux x86-64。原始 PIC 对象与使用 f-string 的 Coffee 宿主静态链接时会重复定义格式化函数。[打包脚本](../../coffee/jit/tools/build-lib.sh)将隐藏符号改为局部绑定后，用 `nm` 检查对象、静态库和共享库，三者对外定义的名称都与 [cfjit.cfc](../../coffee/jit/include/cfjit.cfc) 的 13 个声明一致。定向复跑 [test_embed.cf](../../coffee/jit/tests/test_embed.cf) 通过。Coffee 宿主使用内置链接器，包含同名 `boot` 和 f-string，返回预期的 73。C 静态宿主和 Python ctypes 动态宿主也通过。

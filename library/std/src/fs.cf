@@ -1,6 +1,6 @@
 from io import IoCode, read_all_fd, write_all_fd
-from sys import sys_open, sys_close, sys_path_has_nul
-from strings import split_lines
+from sys import sys_open, sys_close, sys_path_has_nul, sys_read_into
+from strings import StringBuilder, split_lines
 from mem import StrBuf
 
 def file_open_mode(path: &str, flags: int, operation: &str) -> int raises Error:
@@ -94,3 +94,68 @@ def append_file(path: &str, data: &str) -> void raises Error:
 def read_lines(path: &str) -> StrBuf raises Error:
     let text = read_file(path)?
     return split_lines(&text)
+
+# A reader can read ahead. Do not interleave other reads on this descriptor.
+# The caller keeps it open and remains responsible for closing it.
+class LineReader:
+    fd: int
+    limit: int
+    chunk: buf<u8>
+    pos: int
+    end: int
+    done: bool
+    line: StringBuilder
+    number: int
+
+    def from_fd(fd: int, limit: int) -> LineReader raises Error:
+        if limit < 0:
+            raise Error(int(IoCode.Read), "negative line limit")
+        return LineReader(fd=fd, limit=limit, chunk=new_buf(u8, 8192), pos=0, end=0, done=False, line=StringBuilder.new(), number=0)
+
+    def text(self) -> str:
+        return self.line.build()
+
+    # An overlong line is consumed in full before reporting the error.
+    def next(mut self) -> bool raises Error:
+        self.line.clear()
+        if self.done:
+            return False
+        let over = False
+        let cr = False
+        while True:
+            if self.pos == self.end:
+                self.pos = 0
+                self.end = sys_read_into(self.fd, &mut self.chunk, 0)
+                if self.end < 0:
+                    self.done = True
+                    self.line.clear()
+                    raise Error(int(IoCode.Read), f"read failed on fd {self.fd}")
+                if self.end == 0:
+                    self.done = True
+                    if not cr and not over and self.line.length() == 0:
+                        return False
+            let b = -1
+            if not self.done:
+                b = int(self.chunk[self.pos])
+                self.pos += 1
+            if b == 10:
+                break
+            # A CR counts towards the limit only once we know it is data.
+            if cr and not over:
+                if self.line.length() == self.limit:
+                    over = True
+                else:
+                    self.line.append_byte(13)
+            if b < 0:
+                break
+            cr = b == 13
+            if not cr and not over:
+                if self.line.length() == self.limit:
+                    over = True
+                else:
+                    self.line.append_byte(b)
+        self.number += 1
+        if over:
+            self.line.clear()
+            raise Error(int(IoCode.LineTooLong), f"line {self.number}: exceeds {self.limit} bytes")
+        return True
