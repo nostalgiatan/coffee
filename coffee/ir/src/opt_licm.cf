@@ -78,31 +78,8 @@ def hoist_invariants(f: &mut Fun) -> bool:
         for r in 0..prev:
             moved[list[r]] = 0
         prev = 0
-        # the latches: predecessors that the header dominates
-        let nw = 0
-        for q in 0..nb:
-            inl[q] = 0
-        inl[h] = 1
-        for q in pc[h]..pc[h + 1]:
-            let t = pl[q]
-            let x = t
-            while x != h and x != 0 and idom[x] >= 0 and idom[x] != x:
-                x = idom[x]
-            if x == h and inl[t] == 0:
-                inl[t] = 1
-                work[nw] = t
-                nw = nw + 1
-        if nw == 0:
+        if not mark_loop(h, &idom, &pc, &pl, &mut inl, &mut work):
             continue
-        while nw > 0:
-            nw = nw - 1
-            let b = work[nw]
-            for q in pc[b]..pc[b + 1]:
-                let t = pl[q]
-                if inl[t] == 0 and idom[t] >= 0:
-                    inl[t] = 1
-                    work[nw] = t
-                    nw = nw + 1
         # memory written in the loop?
         # (a store of a float cannot change an integer or pointer in memory, so such a loop leaves the
         # buffer headers it indexes as they were: `memf` blocks only the loads of floats)

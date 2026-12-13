@@ -72,6 +72,11 @@ def syscall_stub() -> buf<int>:
         return syscall_stub_for(10)
     return syscall_stub_for(ld_arch)
 
+# Read the section columns once per section. Both buffer accesses stay checked.
+def copy_section(dst: &mut buf<int>, at: int, src: &buf<int>, start: int, n: int) -> void:
+    for k in 0..n:
+        dst[at + k] = src[start + k]
+
 class Linker:
     # all input files, one after the other
     blob: Txt
@@ -1046,9 +1051,8 @@ class Linker:
         let mem = Txt(b=new_buf(int, self.image_size), n=self.image_size)
         for s in 0..self.sc_type.n:
             let g = self.sc_grp.b[s]
-            if g >= 0 and g != g_bss():
-                for k in 0..self.sc_size.b[s]:
-                    mem.b[self.sc_rva.b[s] + k] = self.blob.b[self.sc_off.b[s] + k]
+            if g >= 0 and g != g_bss() and self.sc_size.b[s] > 0:
+                copy_section(&mut mem.b, self.sc_rva.b[s], &self.blob.b, self.sc_off.b[s], self.sc_size.b[s])
         return mem
 
     # ---- relocation ---------------------------------------------------------------------------

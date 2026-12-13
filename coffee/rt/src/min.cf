@@ -143,29 +143,36 @@ c def free(ptr: object) -> void:
                 cf_unlink_slab(link, after)
 
 c def memcpy(dst: object, src: object, n: int) -> object:
-    let d = int(dst)
-    let s = int(src)
-    let i = 0
-    while i + 32 <= n:
-        let a = peek64((s + i) as object)
-        let b = peek64((s + i + 8) as object)
-        let c = peek64((s + i + 16) as object)
-        let e = peek64((s + i + 24) as object)
-        poke64((d + i) as object, a)
-        poke64((d + i + 8) as object, b)
-        poke64((d + i + 16) as object, c)
-        poke64((d + i + 24) as object, e)
-        i = i + 32
+    if n < 8:
+        for i in 0..n:
+            poke8((int(dst) + i) as object, peek8((int(src) + i) as object))
+        return dst
+    # Advance copies of the unmanaged handles. The first word needs no
+    # address arithmetic and the original pointers stay available for the tail.
+    let d = clone dst
+    let s = clone src
+    let left = n
+    # Keep all four loads before any store. Some callers overlap blocks.
+    while left >= 32:
+        let a = peek64(s)
+        let b = peek64((int(s) + 8) as object)
+        let c = peek64((int(s) + 16) as object)
+        let e = peek64((int(s) + 24) as object)
+        poke64(d, a)
+        poke64((int(d) + 8) as object, b)
+        poke64((int(d) + 16) as object, c)
+        poke64((int(d) + 24) as object, e)
+        s = (int(s) + 32) as object
+        d = (int(d) + 32) as object
+        left -= 32
+    # One offset suffices for the remaining zero to three whole words.
+    let i = n - left
     while i + 8 <= n:
-        poke64((d + i) as object, peek64((s + i) as object))
-        i = i + 8
-    if i < n and n >= 8:
-        # the last bytes: one word that overlaps what was copied (the blocks do not overlap)
-        poke64((d + n - 8) as object, peek64((s + n - 8) as object))
-        i = n
-    while i < n:
-        poke8((d + i) as object, peek8((s + i) as object))
-        i = i + 1
+        poke64((int(dst) + i) as object, peek64((int(src) + i) as object))
+        i += 8
+    # Preserve the final overlapping word copy. Here n is at least 8.
+    if i < n:
+        poke64((int(dst) + n - 8) as object, peek64((int(src) + n - 8) as object))
     return dst
 
 c def calloc(n: int, m: int) -> object:

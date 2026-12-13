@@ -72,6 +72,8 @@ class Flow:
     # blocks of events and the edges between them
     bs: buf<int>
     be: buf<int>
+    # Circular list in event order, independent of CFG edges and block ids.
+    bnext: buf<int>
     nb: int
     ef: buf<int>
     et: buf<int>
@@ -171,9 +173,11 @@ class Flow:
             let cap = (self.nb + 1) * 2
             self.bs = buf_resize(self.bs, cap)
             self.be = buf_resize(self.be, cap)
+            self.bnext = buf_resize(self.bnext, cap)
         let b = self.nb
         self.bs[b] = 0
         self.be[b] = 0
+        self.bnext[b] = 0
         self.nb = b + 1
         return b
 
@@ -181,6 +185,7 @@ class Flow:
     def enter(mut self, b: int) -> void:
         if self.cur >= 0:
             self.be[self.cur] = self.ne
+            self.bnext[self.cur] = b
         self.cur = b
         self.bs[b] = self.ne
 
@@ -1425,7 +1430,6 @@ class Flow:
         self.w = new_buf(int, width)
         self.st_in = new_buf(int, self.nb * width + 1)
         self.reach = new_buf(int, self.nb + 1)
-        self.reach[0] = 1
         # the edges out of each block
         let oc: buf<int> = new_buf(int, self.nb + 2)
         for e in 0..self.nedge:
@@ -1437,24 +1441,24 @@ class Flow:
         for e in 0..self.nedge:
             oe[oc[self.ef[e]] + ofill[self.ef[e]]] = e
             ofill[self.ef[e]] = ofill[self.ef[e]] + 1
-        # blocks whose entry state changed are run again, the others are not
-        let dirty: buf<int> = new_buf(int, self.nb + 1)
-        let work: buf<int> = new_buf(int, self.nb * 8 + 8)
-        let wh = 0
-        let wt = 0
-        work[0] = 0
-        wt = 1
-        dirty[0] = 1
-        while wh < wt:
-            let b = work[wh % len(work)]
-            wh = wh + 1
-            dirty[b] = 0
+        # Visit branches before their join, even when the join was allocated
+        # first. A back edge can mark an earlier block for the next sweep.
+        # reach: 0 unseen, 1 reached, 2 reached and pending (counted once).
+        self.reach[0] = 2
+        let pending = 1
+        let next = 0
+        while pending > 0:
+            let b = next
+            next = self.bnext[b]
+            if self.reach[b] != 2:
+                continue
+            self.reach[b] = 1
+            pending -= 1
             self.run_block(a, b, width, False)
             for k in oc[b]..oc[b + 1]:
                 let to = self.et[oe[k]]
                 let grew = False
                 if self.reach[to] == 0:
-                    self.reach[to] = 1
                     for j in 0..width:
                         self.st_in[to * width + j] = self.w[j]
                     grew = True
@@ -1464,10 +1468,9 @@ class Flow:
                         if x != self.st_in[to * width + j]:
                             self.st_in[to * width + j] = x
                             grew = True
-                if grew and dirty[to] == 0 and wt - wh < len(work):
-                    dirty[to] = 1
-                    work[wt % len(work)] = to
-                    wt = wt + 1
+                if grew and self.reach[to] != 2:
+                    self.reach[to] = 2
+                    pending += 1
         if self.derived:
             self.close_parents()
         for b in 0..self.nb:
@@ -1605,7 +1608,7 @@ class Flow:
             self.exit_of[self.v_node[v]] = self.v_exit[v]
 
 def new_flow(a: &Ast) -> Flow:
-    return Flow(ek=new_buf(int, 64), ev=new_buf(int, 64), en=new_buf(int, 64), ea=new_buf(int, 64), eb=new_buf(int, 64), ec=new_buf(int, 64), ed=new_buf(int, 64), ne=0, bs=new_buf(int, 16), be=new_buf(int, 16), nb=0, ef=new_buf(int, 16), et=new_buf(int, 16), nedge=0, cur=-1, v_tok=new_buf(int, 16), v_ty=new_buf(int, 16), v_param=new_buf(int, 16), v_node=new_buf(int, 16), v_exit=new_buf(int, 16), nv=0, sc=new_syms(), ss=new_buf(int, 16), sn=0, lh=new_buf(int, 8), lx=new_buf(int, 8), ld=new_buf(int, 8), nl_loops=0, handler=-1, handler_depth=0, pp=new_buf(int, 64), pn=0, pt=new_buf(int, 16), plen=0, pvar=-1, lroot=new_buf(int, 64), lps=new_buf(int, 64), lpl=new_buf(int, 64), lmut=new_buf(int, 64), lthru=new_buf(int, 64), lparam=new_buf(int, 64), parents=new_buf(int, 1), derived=False, nl=0, words=1, source=new_buf(int, a.count + 1), result=new_buf(int, a.count + 1), fn_flags=new_buf(u8, a.count + 1), own_checked=0, own_reused=0, own_inferred=0, summarizing=-1, carries=new_buf(int, 1), field_var=new_buf(int, 8), field_tok=new_buf(int, 8), nf=0, diags=new_odiags(), moved_at=new_buf(int, a.count + 1), exit_of=new_buf(int, a.count + 1), lv_start=new_buf(int, 1), lv_pos=new_buf(int, 1), lv_blk=new_buf(int, 1), lv_w=1, reach=new_buf(int, 1), st_in=new_buf(int, 1), live_in=new_buf(int, 1), live_out=new_buf(int, 1), w=new_buf(int, 1))
+    return Flow(ek=new_buf(int, 64), ev=new_buf(int, 64), en=new_buf(int, 64), ea=new_buf(int, 64), eb=new_buf(int, 64), ec=new_buf(int, 64), ed=new_buf(int, 64), ne=0, bs=new_buf(int, 16), be=new_buf(int, 16), bnext=new_buf(int, 16), nb=0, ef=new_buf(int, 16), et=new_buf(int, 16), nedge=0, cur=-1, v_tok=new_buf(int, 16), v_ty=new_buf(int, 16), v_param=new_buf(int, 16), v_node=new_buf(int, 16), v_exit=new_buf(int, 16), nv=0, sc=new_syms(), ss=new_buf(int, 16), sn=0, lh=new_buf(int, 8), lx=new_buf(int, 8), ld=new_buf(int, 8), nl_loops=0, handler=-1, handler_depth=0, pp=new_buf(int, 64), pn=0, pt=new_buf(int, 16), plen=0, pvar=-1, lroot=new_buf(int, 64), lps=new_buf(int, 64), lpl=new_buf(int, 64), lmut=new_buf(int, 64), lthru=new_buf(int, 64), lparam=new_buf(int, 64), parents=new_buf(int, 1), derived=False, nl=0, words=1, source=new_buf(int, a.count + 1), result=new_buf(int, a.count + 1), fn_flags=new_buf(u8, a.count + 1), own_checked=0, own_reused=0, own_inferred=0, summarizing=-1, carries=new_buf(int, 1), field_var=new_buf(int, 8), field_tok=new_buf(int, 8), nf=0, diags=new_odiags(), moved_at=new_buf(int, a.count + 1), exit_of=new_buf(int, a.count + 1), lv_start=new_buf(int, 1), lv_pos=new_buf(int, 1), lv_blk=new_buf(int, 1), lv_w=1, reach=new_buf(int, 1), st_in=new_buf(int, 1), live_in=new_buf(int, 1), live_out=new_buf(int, 1), w=new_buf(int, 1))
 
 # Export only Fn results. -1 (unknown or inapplicable) and 0 (no input
 # origins) are both valid. -2 means there was no typed function here.

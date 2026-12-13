@@ -1,4 +1,6 @@
-# Static runtime allocation
+# Static runtime
+
+## Allocation
 
 [The Coffee runtime](src/min.cf) supplies the single-threaded heap in
 statically linked Linux programs, including the self-hosted compiler.
@@ -32,6 +34,20 @@ does not apply. Direct large mappings still require working `munmap`.
 Generated code assumes successful allocation. A failed kernel mapping
 still faults on initialization, including at the JIT heap quota.
 
+## Static memory copies
+
+The bundled `memcpy` advances two pointers per 32-byte group, then uses
+one offset for up to three words. Some callers overlap the ranges. Preserve
+the forward order, including all four loads before the first store in each
+group and the final word ending at the requested length. For fewer than
+eight bytes, copy individual bytes forward. Use `memmove` when the entire
+source must behave as a snapshot.
+
+[Copy checks](tests/test_memcpy.cf) compare the complete buffer and return
+address against a byte model for lengths 0 through 105. Both shift directions,
+equal pointers, unaligned starts and disjoint ranges are covered. A right
+shift by one byte catches a store moved ahead of the other loads.
+
 ## Build and checks
 
 The compiler building a binary supplies its runtime. Run `sh coffee/rt/gen.sh`
@@ -46,7 +62,7 @@ With `C` set to the absolute path of the rebuilt compiler, run from the
 repository root on Linux with procfs mounted.
 
 ```sh
-(cd coffee/rt && tea test -j 1 --compiler "$C" tests/test_heap.cf \
+(cd coffee/rt && tea test -j 1 --compiler "$C" tests/test_memcpy.cf tests/test_heap.cf \
   tests/test_heap_blocks.cf tests/test_heap_reclaim.cf tests/test_heap_reuse.cf)
 "$C" coffee/rt/tools/bench_heap.cf -I coffee/lexer/src --static -O1 -j 1 -o "$TMPDIR/bench_heap"
 "$TMPDIR/bench_heap"

@@ -252,6 +252,11 @@ let verify_on = True
 def set_verify(on: bool) -> void:
     verify_on = on
 
+# Mix both halves before masking. Multiplying the packed key alone
+# sends every variable in the same block to the same starting bucket.
+def definition_hash(key: int) -> int:
+    return (key * 40503) ^ ((key >> 32) * 2654435761)
+
 class Lower:
     f: Fun
     rs: Reps
@@ -461,13 +466,12 @@ class Lower:
                 return
             self.keep_current()
 
-    # The function node of the top-level function named by token `tok` of `a`, -1 if none.
-    def fn_node_of(self, a: &Ast, tok: int) -> int:
-        let it = a.child[a.root]
-        while it >= 0:
-            if a.kind[it] == int(Nk.Fn) and a.pa[it] == tok:
-                return it
-            it = a.next[it]
+    # A local function can have the same spelling. Only accept the token
+    # that actually declared this top-level function in the current tree.
+    def fn_node_of(self, g: &Syms, ty: &Typer, a: &Ast, tok: int) -> int:
+        let f = ty.fn_decl(g, a, tok)
+        if f >= 0 and a.pa[f] == tok:
+            return f
         return -1
 
     # The method node named like token `tok` in the class node of class row `row`, -1 if none.
@@ -565,9 +569,9 @@ class Lower:
     # ---- variables -----------------------------------------------------------
 
     def d_find(self, v: int, b: int) -> int:
-        let key = v * 4194304 + b + 1
+        let key = (v << 32) | (b + 1)
         let m = len(self.dk) - 1
-        let h = (key * 40503) & m
+        let h = definition_hash(key) & m
         while self.dk[h] != 0:
             if self.dk[h] == key:
                 return self.dv[h]
@@ -579,24 +583,19 @@ class Lower:
             let cap = len(self.dk) * 2
             let nk: buf<int> = new_buf(int, cap)
             let nv: buf<int> = new_buf(int, cap)
-            for i in 0..cap:
-                nk[i] = 0
             for i in 0..len(self.dk):
                 let key = self.dk[i]
                 if key != 0:
-                    let h = (key * 40503) & (cap - 1)
+                    let h = definition_hash(key) & (cap - 1)
                     while nk[h] != 0:
                         h = (h + 1) & (cap - 1)
                     nk[h] = key
                     nv[h] = self.dv[i]
             self.dk = nk
             self.dv = nv
-        let key = v * 4194304 + b + 1
-        self.d_put(key, val)
-
-    def d_put(mut self, key: int, val: int) -> void:
+        let key = (v << 32) | (b + 1)
         let m = len(self.dk) - 1
-        let h = (key * 40503) & m
+        let h = definition_hash(key) & m
         while self.dk[h] != 0 and self.dk[h] != key:
             h = (h + 1) & m
         if self.dk[h] == 0:
@@ -1469,7 +1468,7 @@ class Lower:
         let inst_env = -1
         let fnode = -1
         if k == int(Sk.Fn):
-            fnode = self.fn_node_of(a, ty.rd.sc.loc.tok[r])
+            fnode = self.fn_node_of(g, ty, a, ty.rd.sc.loc.tok[r])
             if fnode >= 0 and type_param_count(a, fnode) > 0:
                 inst_env = self.infer_env(t, ty, a, n, sig, type_param_count(a, fnode))
                 if inst_env < 0:
@@ -1614,7 +1613,7 @@ class Lower:
                         return self.f.fnaddr(self.nf_id[nf])
                     let row = ty.lookup(a, a.tok[n])
                     if row >= 0 and ty.rd.sc.loc.kind[row] == int(Sk.Fn):
-                        let fnode = self.fn_node_of(a, ty.rd.sc.loc.tok[row])
+                        let fnode = self.fn_node_of(g, ty, a, ty.rd.sc.loc.tok[row])
                         if fnode >= 0 and type_param_count(a, fnode) == 0:
                             let nm = new_txt()
                             for q in a.toks.start[a.tok[n]]..a.toks.end[a.tok[n]]:
@@ -2270,7 +2269,7 @@ class Lower:
             return -1
         return ty.rd.sc.loc.info[r]
 
-    def handler_id(mut self, a: &Ast, l: int) -> int:
+    def handler_id(mut self, g: &Syms, ty: &Typer, a: &Ast, l: int) -> int:
         let decl = a.pa[l]
         for i in 0..self.iq_n:
             if self.iq_nm[i] >= 0 and a.pa[self.iq_node[i]] == decl:
@@ -2278,7 +2277,7 @@ class Lower:
         let name = new_txt()
         for q in a.toks.start[a.tok[l]]..a.toks.end[a.tok[l]]:
             name.put_byte(a.byte_at(q))
-        let target = self.fn_node_of(a, decl)
+        let target = self.fn_node_of(g, ty, a, decl)
         if target < 0 or a.pd[target] != 1:
             keep_off_runtime(&mut name)
         return self.names.intern(&name)
@@ -3906,8 +3905,6 @@ class Lower:
             self.nested_declare_self(a, fn_node)
         self.sc.truncate(0)
         self.dk = new_buf(int, 64)
-        for i in 0..64:
-            self.dk[i] = 0
         self.dv = new_buf(int, 64)
         self.dn = 0
         self.nv = 0
@@ -3925,7 +3922,7 @@ class Lower:
         let lp = a.child[fn_node]
         while lp >= 0:
             if a.kind[lp] == int(Nk.Listener):
-                self.lis = self.handler_id(a, lp)
+                self.lis = self.handler_id(g, ty, a, lp)
                 self.error_ty = ty.node[lp]
             lp = a.next[lp]
         if rr < 0 or body < 0:

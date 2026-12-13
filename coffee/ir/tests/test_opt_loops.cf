@@ -1,0 +1,71 @@
+from opt_analysis import *
+
+# Two latches reach the inner header through a shared fork. After the outer
+# loop, a cycle has two entries, followed by a block with only a self-edge back.
+def main() -> int:
+    let f = new_fun("headers", int(Rp.I8))
+    let entry = f.new_block()
+    let outer = f.new_block()
+    let inner = f.new_block()
+    let fork = f.new_block()
+    let left = f.new_block()
+    let right = f.new_block()
+    let next = f.new_block()
+    let split = f.new_block()
+    let a = f.new_block()
+    let b = f.new_block()
+    let spin = f.new_block()
+    let done = f.new_block()
+    f.set_block(entry)
+    let flag = f.param(entry, int(Rp.I8), -1)
+    f.br(outer)
+    f.set_block(outer)
+    f.condbr(flag, f.mk_edge(inner), f.mk_edge(split))
+    f.set_block(inner)
+    f.condbr(flag, f.mk_edge(fork), f.mk_edge(next))
+    f.set_block(fork)
+    f.condbr(flag, f.mk_edge(left), f.mk_edge(right))
+    f.set_block(left)
+    f.br(inner)
+    f.set_block(right)
+    f.condbr(flag, f.mk_edge(inner), f.mk_edge(inner))
+    f.set_block(next)
+    f.br(outer)
+    f.set_block(split)
+    f.condbr(flag, f.mk_edge(a), f.mk_edge(b))
+    f.set_block(a)
+    f.br(b)
+    f.set_block(b)
+    f.condbr(flag, f.mk_edge(a), f.mk_edge(spin))
+    f.set_block(spin)
+    f.condbr(flag, f.mk_edge(spin), f.mk_edge(done))
+    f.set_block(done)
+    f.ret_v(flag)
+    let d = verify(&f)
+    if d.n != 0:
+        say("invalid loop fixture\n")
+        return 1
+    let rpo = new_buf(int, f.nb + 1)
+    let idom = new_buf(int, f.nb + 1)
+    let pc = new_buf(int, f.nb + 2)
+    let pl = new_buf(int, f.ne + 1)
+    let inl = new_buf(int, f.nb + 1)
+    let work = new_buf(int, f.nb + 1)
+    let np = dominators(&f, &mut rpo, &mut idom, &mut pc, &mut pl)
+    if np != f.nb:
+        return 1
+    # Reuse the same marks. The inner loop must exclude the outer latch.
+    for h in 1..f.nb:
+        let hit = mark_loop(h, &idom, &pc, &pl, &mut inl, &mut work)
+        if hit != (h == outer or h == inner):
+            say(f"unexpected loop classification at {h}\n")
+            return 1
+        if hit:
+            let last = right
+            if h == outer:
+                last = next
+            for k in 0..f.nb:
+                if (inl[k] == 1) != (k >= h and k <= last):
+                    say(f"bad loop member {k} for header {h}\n")
+                    return 1
+    return 0

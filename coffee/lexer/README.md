@@ -113,3 +113,19 @@ contains the native 64-bit count followed by the live kind, start, end, line
 and column arrays. Compare outputs from the same host and inputs with `cmp`.
 [Range tests](tests/test_lex_ranges.cf) also pin recovery, indentation and
 source positions for appended slices.
+
+### Identifier scanning
+
+The lexer folds ASCII case and tests each letter or digit range with an
+unsigned subtraction and comparison. Bytes below the lower bound wrap above
+the range. The underscore is checked separately. [Byte class tests](tests/test_tokens.cf)
+compare all 256 inputs with explicit ASCII ranges, including the expression
+starters in f-strings. With the `bccca0d` compiler at `-O1`, `skip_ident`
+loads the logical source length once and inlines `is_ident` in its checked loop.
+
+On Linux x86-64, five alternating runs of each build against the same
+128 files (`coffee/{driver,parser,sema,types,own,ir,lexer}/src/*.cf`, 451,848
+tokens) with `bench_lex 18 0` gave median CPU times of 22.03 ms per pass
+at `bccca0d` and 20.84 ms after this change. With `bench_lex 360 16384` on
+`coffee/parser/src/parser.cf`, the medians were 633 and 565 µs. These
+measure fresh lexer scans only. Both builds produced identical token columns.

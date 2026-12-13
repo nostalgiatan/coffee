@@ -1,0 +1,57 @@
+from types_probe import *
+
+# Neither the imported name nor its alias is a top-level declaration of the caller.
+def imported() -> int:
+    let lib = parse("def make<T>() -> int:\n    return 3\n")
+    let a = parse("from lib import make, make as other\ndef id<T>(x: T) -> T:\n    return x\ndef use() -> int:\n    return id(make()) + other()\n")
+    let g = new_globals()
+    let t = new_tys()
+    let l = declare_module(&mut g, &lib, "lib")
+    declare_types(&mut t, &mut g, &lib, l)
+    let m = declare_module(&mut g, &a, "app")
+    let sc = check(&mut a, &mut g, m)
+    declare_types(&mut t, &mut g, &a, m)
+    let ty = check_types(&mut t, &mut g, &mut a, m)
+    for tok in 0..a.toks.count:
+        if tok_is(&a, tok, "make") or tok_is(&a, tok, "other"):
+            if ty.fn_decl(&g, &a, tok) != -1:
+                return 1
+    return lib.err_count + a.err_count + sc.diags.errors() + ty.diags.n
+
+# An ordinary module still exposes declaration nodes to lowering. A parameter
+# token has the required spelling, but is not itself the declaration token.
+def ordinary() -> int:
+    let a = parse("let value: int = 1\ndef use(answer: int) -> int:\n    return answer\ndef answer() -> int:\n    return value\n")
+    let g = new_globals()
+    let m = declare_module(&mut g, &a, "app")
+    let ty = new_typer(&a, &g, m)
+    let value = a.child[a.root]
+    let use = a.next[value]
+    let answer = a.next[use]
+    let param = a.tok[a.child[use]]
+    if ty.fn_decl(&g, &a, a.pa[answer]) != answer or ty.fn_decl(&g, &a, param) != answer:
+        return 1
+    if ty.fn_decl(&g, &a, a.pa[value]) != -1:
+        return 1
+    if ty.fn_decl(&g, &a, -1) != -1 or ty.fn_decl(&g, &a, a.toks.count) != -1:
+        return 1
+    return a.err_count
+
+def main() -> int:
+    let bad = int(Te.InvalidOperation)
+    let m = imported() + ordinary()
+    # A parameter absent from the signature still has to be bound, even on a forward call.
+    let use = "def use() -> int:\n    return make()\n"
+    let plain = "def make() -> int:\n    return 1\n"
+    let generic = "def make<T>() -> int:\n    return 1\n"
+    m += miss_t(use + generic, bad, 1)
+    m += miss_t("let initial: int = make()\n" + generic, bad, 1)
+    m += miss_t("def pick<T, U>(x: T) -> T:\n    return x\ndef use() -> int:\n    return pick(3)\n", bad, 1)
+    # When checking past a duplicate declaration, the first function still supplies the count.
+    m += miss_t(use + plain + generic, bad, 0)
+    m += miss_t(use + generic + plain, bad, 1)
+    # Aa and BB have the same name hash. Only BB has a missing type argument.
+    let collision = "def Aa() -> int:\n    return 1\ndef BB<T>() -> int:\n    return 2\n"
+    m += miss_ok(collision + "def use() -> int:\n    return Aa()\n")
+    m += miss_t(collision + "def use() -> int:\n    return BB()\n", bad, 1)
+    return m
