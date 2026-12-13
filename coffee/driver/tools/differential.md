@@ -6,14 +6,15 @@ The harness uses the system libc for process and file operations. The
 `--no-cc` option selects Coffee's built-in linker for the harness.
 
 ```sh
+export PATH="$PWD/target/coffee-seed:$PATH"
 mkdir -p target/parallel/diff
 export TMPDIR="$PWD/target/parallel/diff"
-target/v3/coffee2 coffee/driver/tools/differential.cf -j 1 --no-cc -o "$TMPDIR/differential"
-"$TMPDIR/differential" target/v3/coffee2 --seed 20261212 --cases 32 --diagnostics
+coffee2 coffee/driver/tools/differential.cf -j 1 --no-cc -o "$TMPDIR/differential"
+"$TMPDIR/differential" coffee2 --seed 20261212 --cases 32 --diagnostics
 ```
 
 After a CI bootstrap, substitute `"$RUNNER_TEMP/w/coffee2"` for
-`target/v3/coffee2` in both commands. The positional argument selects the
+`coffee2` in both commands. The positional argument selects the
 compiler under test by path or by name on `PATH`. A previously built harness
 can also test a different compiler. The two adjacent modules
 [`diff_cases.cf`](diff_cases.cf) and [`diff_process.cf`](diff_process.cf)
@@ -95,7 +96,7 @@ For example, to replay a single program with the same tool revision and
 compiler, run
 
 ```sh
-"$TMPDIR/differential" target/v3/coffee2 --seed 20261212 --case 9
+"$TMPDIR/differential" coffee2 --seed 20261212 --case 9
 ```
 
 For seed 20261212, case 9 has expected output `-10 -2 28 -846` plus a
@@ -104,7 +105,7 @@ capture. Scheduling affects timeout reproduction.
 
 ## Local validation
 
-On Linux x86-64 the existing `target/v3/coffee2` passed the 32-program
+On Linux x86-64 both the previous and freshly bootstrapped compilers passed the 32-program
 example above. Targeted checks also covered single-index replay, invalid
 arguments, a compiler error, timeout artifacts and process-group termination.
 The Linux syscall selection includes AArch64 and riscv64. These hosts were
