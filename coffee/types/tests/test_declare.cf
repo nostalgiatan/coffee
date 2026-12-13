@@ -1,19 +1,19 @@
-use * in say
-use * in declare
+from say import *
+from declare import *
 use fflush in libc of c
 
 # 1 when the declared type of the global named `name` in `src` is not spelled `want`.
 def miss(src: str, name: &str, want: &str) -> int:
     let a = parse(src)
     let g = new_globals()
-    let m = declare_module(&g, &a, "t")
+    let m = declare_module(&mut g, &a, "t")
     let t = new_tys()
-    declare_types(&t, &g, &a, m)
+    declare_types(&mut t, &mut g, &a, m)
     let o = new_out()
     let found = False
     for i in 0..g.n:
         if g.mod[i] == m and g.kind[i] != int(Sk.Module) and g.ty[i] >= 0 and row_is(&g, i, name):
-            show(&o, &t, &g, g.ty[i])
+            show(&mut o, &t, &g, g.ty[i])
             found = True
     if found and o.is(want):
         return 0
@@ -35,7 +35,7 @@ def main() -> int:
     let m = 0
     m = m + miss("def f(a: int, b: str) -> bool:\n    return True\n", "f", "def(int(8)+, str) -> bool")
     m = m + miss("def f() -> void:\n    return\n", "f", "def() -> void")
-    m = m + miss("def f(a: mut [u8]) -> (int, str):\n    return (1, \"\")\n", "f", "def(mut [int(1)-]) -> (int(8)+, str)")
+    m = m + miss("def f(a: &mut [u8]) -> (int, str):\n    return (1, \"\")\n", "f", "def(&mut [int(1)-]) -> (int(8)+, str)")
     m = m + miss("def g(b: B) -> B:\n    return b\n\nclass B:\n    x: int\n", "g", "def(B) -> B")
     m = m + miss("class B:\n    x: float\n    s: str\n", "x", "float(8)")
     m = m + miss("class B:\n    x: float\n\n    def get(self, k: int) -> float:\n        return self.x\n", "get", "def(B, int(8)+) -> float(8)")
@@ -43,6 +43,6 @@ def main() -> int:
     m = m + miss("enum E:\n    A\n    B(int, str)\n", "B", "def(int(8)+, str) -> E")
     m = m + miss("type H: object\n\ndef f(h: H) -> void:\n    return\n", "f", "def(object) -> void")
     m = m + miss("let K: int = 5\n", "K", "int(8)+")
-    m = m + miss("class B:\n    x: int\n\n    def new(x: int) -> B:\n        return B { x: x }\n", "new", "def(int(8)+) -> B")
+    m = m + miss("class B:\n    x: int\n\n    def new(x: int) -> B:\n        return B(x=x)\n", "new", "def(int(8)+) -> B")
     m = m + miss("def id<T>(x: T) -> T:\n    return x\n", "id", "def(T0) -> T0")
     return m

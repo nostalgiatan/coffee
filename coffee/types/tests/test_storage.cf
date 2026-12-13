@@ -1,23 +1,23 @@
-use * in say
-use * in storage
-use Reader in reader
+from say import *
+from storage import *
+from reader import Reader
 
 # 1 when the storage of `let x: <ty>` after `decls` is not described as `want`.
 def miss(decls: str, ty: str, want: &str) -> int:
     let a = parse(decls + "let x: " + ty + " = 0\n")
     let g = new_globals()
-    let m = declare_module(&g, &a, "t")
+    let m = declare_module(&mut g, &a, "t")
     let t = new_tys()
-    declare_types(&t, &g, &a, m)
-    let rd = Reader { sc: scope_of(&a, &g, m) }
+    declare_types(&mut t, &mut g, &a, m)
+    let rd = Reader(sc=scope_of(&a, &g, m))
     let it = a.child[a.root]
     let last = it
     while it >= 0:
         last = it
         it = a.next[it]
-    let id = rd.from_ref(&t, &a, a.pb[last])
+    let id = rd.from_ref(&mut t, &a, a.pb[last])
     let o = new_out()
-    describe(&o, &t, &g, id)
+    describe(&mut o, &mut t, &mut g, id)
     if o.is(want):
         return 0
     for i in 0..o.n:
@@ -46,7 +46,7 @@ def main() -> int:
     m = m + miss("", "[u8]", "{ptr, i64} 16/8 move elems shallow")
     # references and functions
     m = m + miss("", "&str", "ptr 8/8 borrow nothing shallow")
-    m = m + miss("", "mut int", "ptr 8/8 borrow nothing shallow")
+    m = m + miss("", "&mut int", "ptr 8/8 borrow nothing shallow")
     m = m + miss("", "def(int) -> int", "ptr 8/8 copy nothing bit")
     # arrays and tuples
     m = m + miss("", "[int; 4]", "ptr 8/8 copy nothing bit block 32")

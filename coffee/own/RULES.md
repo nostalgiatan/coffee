@@ -55,7 +55,7 @@ only read.
    `&p.name` or use `clone p.name` if the field supports cloning. Copy fields can be read by value.
 6. `del a` drops early; `a` must be live and not borrowed, and is dropped afterwards.
 7. `clone` rejects buffers and resources with destructors as described below.
-   `copy` and `clean` are errors.
+   `copy` and `clean` are ordinary identifiers.
 
 `let b = take a` explicitly moves `a` into `b`. `take` requires a consuming position
 and the name of an owned local or owned parameter. References, globals, fields, indexed
@@ -64,7 +64,7 @@ normally copy becomes unavailable. Reading it before reassignment is E300.
 
 The [JSON decoder](../driver/JSON_DECODE.md) illustrates the distinction.
 It reads fields through `&text`, then constructs
-`Endpoint { host: take v0, port: v1 }`. This moves the string and copies
+`Endpoint(host=take v0, port=v1)`. This moves the string and copies
 the integer. A subsequent `del v0` would give E300.
 
 ## Cleanup
@@ -116,7 +116,7 @@ origin. A field, index or dereference borrowed through a reference records
 the possible parents at that point. Rebinding the parent later leaves the
 existing reborrow attached to its original storage.
 
-1. `&place` and `mut place` (also `&mut place`) start loans. Evaluating a reference argument
+1. `&place` and `&mut place` start loans. Evaluating a reference argument
    also keeps its loans active through the statement. Assignment reads
    the old binding before replacing it, including in `r = relay(r)`.
 2. Creating a new loan checks the loans still held in scope. Overlapping
@@ -134,11 +134,12 @@ existing reborrow attached to its original storage.
    can safely outlive the old loan. Storing a local or input loan in a
    global reference binding also gives E400.
 
-The low-level parameter form `p: &User` still permits aggregate writes
-such as `p.name = "new"`. A local shared alias such as `alias = &u` is
-read-only. Writing `alias.name` or calling a mutating method through
-`alias` gives E303. This distinction concerns access through the reference.
-Rebinding a local reference replaces its loan.
+Shared references are read-only, including parameters, local aliases,
+references returned by calls and fields containing references. Writing a
+field or buffer element, or invoking a mutating method through a shared
+reference gives E303. Use `mut p: User` or `p: &mut User` for writable access.
+Rebinding a local reference replaces its loan. See the
+[shared access tests](../ir/tests/test_shared_access.cf).
 
 ## Reference results
 

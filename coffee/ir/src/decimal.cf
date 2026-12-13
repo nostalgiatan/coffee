@@ -2,11 +2,11 @@
 # conversion in `float_bits` cannot do (a long mantissa, a large or small exponent). The value is
 # m * 10^scale with m below 10^18, worked out on a bignum of 48 limbs of 28 bits.
 
-def dec_zero(a: &buf<int>) -> void:
+def dec_zero(a: &mut buf<int>) -> void:
     for i in 0..48:
         a[i] = 0
 
-def dec_set(a: &buf<int>, v: int) -> void:
+def dec_set(a: &mut buf<int>, v: int) -> void:
     dec_zero(a)
     let w = v
     let i = 0
@@ -15,12 +15,12 @@ def dec_set(a: &buf<int>, v: int) -> void:
         w = w // 268435456
         i += 1
 
-def dec_copy(d: &buf<int>, s: &buf<int>) -> void:
+def dec_copy(d: &mut buf<int>, s: &buf<int>) -> void:
     for i in 0..48:
         d[i] = s[i]
 
 # a = a * m, for 0 <= m <= 2^28
-def dec_mul(a: &buf<int>, m: int) -> void:
+def dec_mul(a: &mut buf<int>, m: int) -> void:
     let carry = 0
     for i in 0..48:
         let t = a[i] * m + carry
@@ -28,7 +28,7 @@ def dec_mul(a: &buf<int>, m: int) -> void:
         carry = t // 268435456
 
 # a = a * 2^bits
-def dec_shl(a: &buf<int>, bits: int) -> void:
+def dec_shl(a: &mut buf<int>, bits: int) -> void:
     let left = bits
     while left > 0:
         let step = left
@@ -52,7 +52,7 @@ def dec_cmp(a: &buf<int>, b: &buf<int>) -> int:
     return 0
 
 # a = a - b, for a >= b
-def dec_sub(a: &buf<int>, b: &buf<int>) -> void:
+def dec_sub(a: &mut buf<int>, b: &buf<int>) -> void:
     let borrow = 0
     for i in 0..48:
         let t = a[i] - b[i] - borrow
@@ -85,27 +85,27 @@ def decimal_bits(m: int, scale: int) -> int:
     let r: buf<int> = new_buf(int, 48)
     let d: buf<int> = new_buf(int, 48)
     let t: buf<int> = new_buf(int, 48)
-    dec_set(&r, m)
-    dec_set(&d, 1)
+    dec_set(&mut r, m)
+    dec_set(&mut d, 1)
     if scale >= 0:
         for i in 0..scale:
-            dec_mul(&r, 10)
+            dec_mul(&mut r, 10)
     else:
         for i in 0..0 - scale:
-            dec_mul(&d, 10)
+            dec_mul(&mut d, 10)
     # scale r / d into (2^55, 2^57): q = floor(r / d) then has 56 or 57 bits and value = q * 2^-k
     let k = 56 + dec_bits(&d) - dec_bits(&r)
     if k > 0:
-        dec_shl(&r, k)
+        dec_shl(&mut r, k)
     else:
-        dec_shl(&d, 0 - k)
+        dec_shl(&mut d, 0 - k)
     let q = 0
     let b = 56
     while b >= 0:
-        dec_copy(&t, &d)
-        dec_shl(&t, b)
+        dec_copy(&mut t, &d)
+        dec_shl(&mut t, b)
         if dec_cmp(&t, &r) <= 0:
-            dec_sub(&r, &t)
+            dec_sub(&mut r, &t)
             q = q + (1 << b)
         b -= 1
     let sticky = dec_bits(&r) > 0

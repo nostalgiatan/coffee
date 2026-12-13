@@ -1,5 +1,6 @@
-use cfjit_new, cfjit_free, cfjit_load, cfjit_sym, cfjit_register, cfjit_replace, cfjit_unload in cfjit of c
+use cfjit_new, cfjit_free, cfjit_load, cfjit_unsafe_sym, cfjit_register, cfjit_replace, cfjit_unload in cfjit of c
 use cfjit_call_i64_isolated, cfjit_run_i64_isolated in cfjit of c
+use cfjit_call_i64v_isolated, cfjit_run_i64v_isolated, cfjit_call_void_isolated, cfjit_run_void_isolated in cfjit of c
 use open, read, close, write, waitpid in libc of c
 
 def read_bytes(path: &str, dst: object, size: int) -> int:
@@ -25,6 +26,48 @@ def expect_call(h: int, name: &str, arg: int, want: int, value: int, reason: &st
         return 1
     return 0
 
+def expect_vector(h: int, name: &str, args: object, argc: int, want: int, value: int) -> int:
+    let out = new_buf(int, 1)
+    out[0] = 987
+    let err = new_buf(i8, 128)
+    err[0] = i8(88)
+    let rc = cfjit_call_i64v_isolated(h, name, args, argc, buf_ptr(out), buf_ptr(err), len(err))
+    if rc != want or out[0] != value or (err[0] == 0) != (want == 0):
+        write(2, name as object, len(name))
+        write(2, " vector failed\n" as object, 15)
+        return 1
+    return 0
+
+def exercise_vectors(h: int, args: object, err: object) -> int:
+    let nilp = 0 as object
+    let miss = expect_vector(h, "zero", nilp, 0, 0, -9000000001)
+    miss += expect_vector(h, "bump", args, 1, 0, 1)
+    miss += expect_vector(h, "two", args, 2, 0, 3)
+    miss += expect_vector(h, "three", args, 3, 0, 123)
+    miss += expect_vector(h, "four", args, 4, 0, 1234)
+    miss += expect_vector(h, "five", args, 5, 0, 12345)
+    miss += expect_vector(h, "six", args, 6, 0, 123456)
+    miss += expect_vector(h, "seven", args, 6, -2, 987)
+    miss += expect_vector(h, "seven", args, 7, -1, 987)
+    miss += expect_vector(h, "zero", nilp, -1, -1, 987)
+    miss += expect_vector(h, "two", nilp, 2, -1, 987)
+    miss += expect_vector(h, "mixed", args, 3, -2, 987)
+    miss += expect_vector(h, "narrow", nilp, 0, -2, 987)
+    miss += expect_vector(h, "clear", nilp, 0, -2, 987)
+    if miss != 0:
+        return 30
+    if cfjit_call_i64v_isolated(h, "zero", nilp, 0, nilp, err, 128) != -1:
+        return 31
+    if cfjit_call_void_isolated(h, "zero", nilp, 0, err, 128) != -2 or (err as str) != "no matching module entry () -> void":
+        return 32
+    if cfjit_call_void_isolated(h, "pointer_last", args, 2, err, 128) != -2:
+        return 33
+    if cfjit_call_void_isolated(h, "clear", nilp, 0, err, 128) != 0 or peek8(err) != 0:
+        return 34
+    if cfjit_call_void_isolated(h, "check_six", args, 6, nilp, 0) != 0:
+        return 35
+    return 0
+
 def exercise(h: int) -> int:
     let data = new_buf(i8, 1048576)
     if read_bytes("/proc/self/exe", buf_ptr(data), 20) != 20:
@@ -47,11 +90,33 @@ def exercise(h: int) -> int:
         return 4
     if cfjit_run_i64_isolated(h, p, n, "bounds", 1, r, e, 128) != 0 or out[0] != 22 or err[0] != 0:
         return 5
-    if int(cfjit_sym(h, "bounds")) != 0:
+    let args = new_buf(int, 6)
+    for i in 0..6:
+        args[i] = i + 1
+    let av = buf_ptr(args)
+    let nilp = 0 as object
+    if cfjit_run_i64v_isolated(h, p, n, "six", av, 6, r, e, 128) != 0 or out[0] != 123456:
+        return 36
+    if cfjit_run_i64v_isolated(h, p, n, "check_six", av, 6, r, e, 128) != -2 or out[0] != 123456:
+        return 37
+    if cfjit_run_void_isolated(h, p, n, "clear", nilp, 0, e, 128) != 0 or err[0] != 0:
+        return 38
+    args[5] = -9000000001
+    if cfjit_run_void_isolated(h, p, n, "check_six", av, 6, e, 128) != -4:
+        return 39
+    if cfjit_run_i64v_isolated(h, p, n, "six", av, 6, r, e, 128) != 0 or out[0] != -8999876551:
+        return 40
+    args[5] = 6
+    if cfjit_run_void_isolated(h, nilp, n, "clear", nilp, 0, e, 128) != -1:
+        return 41
+    if expect_vector(h, "six", av, 6, -2, 987) != 0:
         return 6
     let first = cfjit_load(h, p, n, e, 128)
     if first != 1:
         return 7
+    let vectors = exercise_vectors(h, av, e)
+    if vectors != 0:
+        return vectors
     let miss = expect_call(h, "bounds", 99, -4, 987, "plugin exited with status 1 without returning")
     miss = miss + expect_call(h, "may_panic", -1, -4, 987, "plugin exited with status 1 without returning")
     miss = miss + expect_call(h, "may_panic", 42, 0, 42, "")
@@ -68,7 +133,7 @@ def exercise(h: int) -> int:
     miss = miss + expect_call(h, "missing", 1, -2, 987, &bad)
     # Register an alias of a real entry. Matching its address alone must not
     # turn the host registration into a module export.
-    if int(cfjit_sym(h, "coffee_g_counter")) == 0 or cfjit_register(h, "host_only", cfjit_sym(h, "bump")) != 0:
+    if int(cfjit_unsafe_sym(h, "coffee_g_counter")) == 0 or cfjit_register(h, "host_only", cfjit_unsafe_sym(h, "bump")) != 0:
         return 8
     miss = miss + expect_call(h, "coffee_g_counter", 1, -2, 987, &bad)
     miss = miss + expect_call(h, "host_only", 1, -2, 987, &bad)
@@ -80,7 +145,7 @@ def exercise(h: int) -> int:
     if cfjit_call_i64_isolated(h, "bump", 1, 0 as object, 0 as object, 0) != -1:
         return 11
     # Continue in this same host and context, including the original direct ABI.
-    let addr = int(cfjit_sym(h, "bump"))
+    let addr = int(cfjit_unsafe_sym(h, "bump"))
     if addr == 0 or call_addr(addr, 5) != 5 or expect_call(h, "bump", 2, 0, 7, "") != 0 or call_addr(addr, 1) != 6:
         return 12
     if cfjit_replace(h, first, 0 as object, n, e, 128) != -1 or expect_call(h, "bump", 0, 0, 6, "") != 0:
@@ -95,12 +160,21 @@ def exercise(h: int) -> int:
         return 13
     if cfjit_run_i64_isolated(h, p, size, "bump", 8, r, e, 128) != -2:
         return 14
+    # A same-name export already in the context cannot satisfy a one-shot call.
+    if cfjit_run_i64v_isolated(h, p, size, "two", av, 2, r, e, 128) != -2:
+        return 42
+    if cfjit_run_void_isolated(h, p, size, "two", nilp, 0, e, 128) != -2:
+        return 43
     let second = cfjit_load(h, p, size, e, 128)
     if second != 3 or expect_call(h, "twice", 21, 0, 42, "") != 0:
         return 15
+    if cfjit_unload(h, second) != 0 or cfjit_replace(h, fresh, p, size, e, 128) != 4:
+        return 44
+    if expect_vector(h, "two", av, 2, -2, 987) != 0 or cfjit_call_void_isolated(h, "two", nilp, 0, e, 128) != 0:
+        return 45
     if cfjit_unload(h, fresh) != 0 or expect_call(h, "bump", 0, -2, 987, &bad) != 0:
         return 16
-    if cfjit_unload(h, second) != 0 or waitpid(-1, r, 1) >= 0:
+    if cfjit_unload(h, 4) != 0 or cfjit_call_void_isolated(h, "two", nilp, 0, e, 128) != -2 or waitpid(-1, r, 1) >= 0:
         return 17
     return 0
 

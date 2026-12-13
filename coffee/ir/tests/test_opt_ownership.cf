@@ -1,4 +1,4 @@
-use * in drive
+from drive import *
 
 def check_count(f: &Fun, op: int, want: int) -> int:
     let got = 0
@@ -35,14 +35,14 @@ def source_cases() -> int:
     src += "\ndef main() -> int:\n    return 0\n"
     let t = new_tys()
     let g = new_globals()
-    let lw = module_of(bytes_of_str(&src), len(src), 0, "", &t, &g)
+    let lw = module_of(bytes_of_str(&src), len(src), 0, "", &mut t, &mut g)
     if lw.bad != 0:
         say("lowering failed\n")
         return 1
     let m = 0
     for phase in 0..2:
         if phase == 1:
-            module_opt(&lw.lib, &lw.f, &lw.rs, False)
+            module_opt(&mut lw.lib, &mut lw.f, &lw.rs, False)
         say(f"phase {phase}\n")
         for k in 0..6:
             let name = new_txt()
@@ -62,7 +62,7 @@ def source_cases() -> int:
             if n < 0:
                 say(f"missing function {k}\n")
                 return 1
-            lw.lib.restore(n, &lw.f)
+            lw.lib.restore(n, &mut lw.f)
             m = m + inspect_ir(&lw.f, &lw.rs)
             if k < 2:
                 m = m + check_count(&lw.f, int(Op.Clone), 1 - phase)
@@ -151,8 +151,8 @@ def copy_case(kind: int) -> int:
     lib.save(&f, 2, 12)
     say(f"copy case {kind}\n")
     let m = inspect_ir(&f, &rs)
-    module_opt(&lib, &f, &rs, False)
-    lib.restore(2, &f)
+    module_opt(&mut lib, &mut f, &rs, False)
+    lib.restore(2, &mut f)
     m = m + inspect_ir(&f, &rs)
     let keep = 1
     if kind == int(CopyCase.ReadBefore):
@@ -167,7 +167,7 @@ def copy_case(kind: int) -> int:
     else:
         m = m + check_count(&f, int(Op.Drop), keep)
     if kind == int(CopyCase.HookInside):
-        lib.restore(1, &f)
+        lib.restore(1, &mut f)
         m = m + inspect_ir(&f, &rs)
     if kind == int(CopyCase.HookBetween) or kind == int(CopyCase.HookInside):
         m = m + check_count(&f, int(Op.Call), 1)
@@ -230,8 +230,8 @@ def storage_case(kind: int) -> int:
     lib.save(&f, 0, 1)
     say(f"storage case {kind}\n")
     let m = inspect_ir(&f, &rs)
-    module_opt(&lib, &f, &rs, False)
-    lib.restore(0, &f)
+    module_opt(&mut lib, &mut f, &rs, False)
+    lib.restore(0, &mut f)
     m = m + inspect_ir(&f, &rs)
     if kind == int(StorageCase.Dead) or kind == int(StorageCase.Large):
         m = m + check_count(&f, int(Op.Alloc), 0) + check_count(&f, int(Op.Free), 0)
@@ -262,7 +262,7 @@ def standalone_case() -> int:
     f.drop_of(x, 2)
     f.ret_v(y)
     let m = inspect_ir(&f, &rs)
-    optimize(&f)
+    optimize(&mut f)
     m = m + inspect_ir(&f, &rs)
     m = m + check_count(&f, int(Op.Store), 1)
     return m + check_count(&f, int(Op.Clone), 1) + check_count(&f, int(Op.Drop), 1)

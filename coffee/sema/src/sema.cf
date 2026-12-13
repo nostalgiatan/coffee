@@ -5,16 +5,16 @@
 # locals) and reports undefined and duplicate names, unknown types, call arity, struct
 # literal fields, loop and return placement, and functions that can fall off their end.
 # Types of expressions are not computed here; that is the type checker's job.
-use * in sema_diag
-use * in sym_table
-use * in c_names
+from sema_diag import *
+from sym_table import *
+from c_names import *
 
 # Names every module sees: the primitive types, the casts and the intrinsics.
 def builtin_names() -> str:
-    return "int float bool str string void nil buf object len new_buf buf_resize buf_ptr subslice sizeof range wrapping_add wrapping_sub wrapping_mul peek8 peek64 poke8 poke64 str_alloc str_put syscall call_addr i8 i16 i32 i64 u8 u16 u32 u64 f32 f64"
+    return "int float bool str void nil buf object len new_buf buf_resize buf_ptr subslice sizeof range wrapping_add wrapping_sub wrapping_mul peek8 peek64 poke8 poke64 str_alloc str_put syscall call_addr i8 i16 i32 i64 u8 u16 u32 u64 f32 f64"
 
 # Adds each space-separated word of `words` as a module-less row of `kind`.
-def add_words(g: &Syms, words: &str, kind: int) -> void:
+def add_words(g: &mut Syms, words: &str, kind: int) -> void:
     let start = 0
     for i in 0..len(words) + 1:
         if i == len(words) or byte(words, i) == ' ':
@@ -32,12 +32,12 @@ def add_words(g: &Syms, words: &str, kind: int) -> void:
 def new_globals() -> Syms:
     let g = new_syms()
     let builtins = builtin_names()
-    add_words(&g, &builtins, int(Sk.Builtin))
+    add_words(&mut g, &builtins, int(Sk.Builtin))
     g.add_text("panic", int(Sk.Builtin), -1, -1)
     let c_funcs = c_function_names()
-    add_words(&g, &c_funcs, int(Sk.Extern))
+    add_words(&mut g, &c_funcs, int(Sk.Extern))
     let c_types = c_type_names()
-    add_words(&g, &c_types, int(Sk.Builtin))
+    add_words(&mut g, &c_types, int(Sk.Builtin))
     let e = g.add_text("Error", int(Sk.Class), 0, -1)
     g.info[e] = e
     g.add_text("code", int(Sk.Field), e, -1)
@@ -65,7 +65,7 @@ def param_count(a: &Ast, f: int) -> int:
     return c
 
 # Adds the top-level names of `a` to `g` as module `name`; returns the module id.
-def declare_module(g: &Syms, a: &Ast, name: &str) -> int:
+def declare_module(g: &mut Syms, a: &Ast, name: &str) -> int:
     let m = g.add_text(name, int(Sk.Module), 0, -1)
     g.mod[m] = m
     let it = a.child[a.root]
@@ -100,7 +100,7 @@ def declare_module(g: &Syms, a: &Ast, name: &str) -> int:
         elif k == int(Nk.TypeAlias) and a.pa[it] >= 0:
             g.add_tok(a, a.pa[it], int(Sk.Alias), 0, m)
         elif k == int(Nk.Use) and a.pa[it] >= 0 and a.pc[it] != 1:
-            # `use * in x` is transitive: whoever imports this module sees x's names too
+            # `from x import *` also exposes x's names to wildcard importers.
             let s = a.child[it]
             while s >= 0:
                 if a.kind[s] == int(Nk.Star):
@@ -288,7 +288,7 @@ class Checker:
 
     # ---- expressions ---------------------------------------------------
 
-    def expr(mut self, a: &Ast, g: &Syms, n: int) -> void:
+    def expr(mut self, a: &mut Ast, g: &mut Syms, n: int) -> void:
         if n < 0:
             return
         let k = a.kind[n]
@@ -306,7 +306,7 @@ class Checker:
             self.expr(a, g, a.pa[n])
             self.type_ref(a, a.pb[n])
         elif k == int(Nk.Call):
-            self.call(a, g, n)
+            self.call(a, g, n, False)
         elif k == int(Nk.StructLit):
             self.struct_lit(a, g, n)
         elif k == int(Nk.Array) or k == int(Nk.Tuple):
@@ -320,7 +320,7 @@ class Checker:
             self.function(a, g, n, False)
 
     # `v.name` on a variable whose class is known: the class must have that field or method.
-    def member(mut self, a: &Ast, g: &Syms, n: int) -> void:
+    def member(mut self, a: &Ast, g: &mut Syms, n: int) -> void:
         let o = a.pa[n]
         if a.pd[n] == 1 or o < 0 or a.kind[o] != int(Nk.Name) or a.tok[n] < 0:
             return
@@ -333,8 +333,16 @@ class Checker:
         if ci >= 0 and self.member_row(a, g, ci, a.tok[n], True) == -1:
             self.diag(a.tok[n], int(Sc.UnknownField))
 
-    def call(mut self, a: &Ast, g: &Syms, n: int) -> void:
+    def call(mut self, a: &mut Ast, g: &mut Syms, n: int, raising: bool) -> void:
         let callee = a.pa[n]
+        # Empty() and f() have identical syntax. Resolve by binding, so
+        # a shadowing callable remains an ordinary call.
+        if not raising and a.child[n] < 0 and a.pb[n] < 0 and a.pd[n] != 1 and callee >= 0 and a.kind[callee] == int(Nk.Name):
+            let row = self.loc.find_tok(a, a.tok[callee], 0)
+            if row >= 0 and self.loc.kind[row] == int(Sk.Class):
+                a.kind[n] = int(Nk.StructLit)
+                self.struct_lit(a, g, n)
+                return
         let before = self.diags.n
         self.expr(a, g, callee)
         # an unknown member that is called is a missing method, not a missing field
@@ -352,8 +360,8 @@ class Checker:
             if i >= 0 and self.loc.kind[i] == int(Sk.Fn) and self.loc.info[i] != argc:
                 self.diag(a.tok[callee], int(Sc.ArityMismatch))
 
-    # `Class { f: v, ... }`: the class exists and the fields are exactly its own.
-    def struct_lit(mut self, a: &Ast, g: &Syms, n: int) -> void:
+    # `Class(f=v, ...)`: the class exists and the fields are exactly its own.
+    def struct_lit(mut self, a: &mut Ast, g: &mut Syms, n: int) -> void:
         let t = a.pa[n]
         let ci = -1
         if t >= 0 and a.kind[t] == int(Nk.Name):
@@ -383,12 +391,12 @@ class Checker:
             self.missing_fields(a, g, ci, n)
 
     # The Field row of class `ci`, or of one of its ancestors, named like `tok`; -1 if none.
-    def field_of(self, a: &Ast, g: &Syms, ci: int, tok: int) -> int:
+    def field_of(self, a: &Ast, g: &mut Syms, ci: int, tok: int) -> int:
         return self.member_row(a, g, ci, tok, False)
 
     # Like `field_of`, with methods counted too when `methods`. -2 when an ancestor cannot
     # be found, so nothing can be said.
-    def member_row(self, a: &Ast, g: &Syms, ci: int, tok: int, methods: bool) -> int:
+    def member_row(self, a: &Ast, g: &mut Syms, ci: int, tok: int, methods: bool) -> int:
         let s = a.toks.start[tok]
         let e = a.toks.end[tok]
         let h = g.span_hash(a, s, e)
@@ -443,7 +451,7 @@ class Checker:
             depth = depth + 1
 
     # `{name}` inside an f-string reads `name`. Only marks it used: the text is not parsed.
-    def fstr(mut self, a: &Ast, g: &Syms, n: int) -> void:
+    def fstr(mut self, a: &mut Ast, g: &mut Syms, n: int) -> void:
         let p = a.child[n]
         while p >= 0:
             self.expr(a, g, a.pa[p])
@@ -451,7 +459,7 @@ class Checker:
 
     # ---- statements ----------------------------------------------------
 
-    def stmts(mut self, a: &Ast, g: &Syms, block: int) -> void:
+    def stmts(mut self, a: &mut Ast, g: &mut Syms, block: int) -> void:
         if block < 0:
             return
         let c = a.child[block]
@@ -459,14 +467,14 @@ class Checker:
             self.stmt(a, g, c)
             c = a.next[c]
 
-    def block(mut self, a: &Ast, g: &Syms, b: int) -> void:
+    def block(mut self, a: &mut Ast, g: &mut Syms, b: int) -> void:
         if b < 0:
             return
         let mark = self.loc.n
         self.stmts(a, g, b)
         self.pop(mark)
 
-    def stmt(mut self, a: &Ast, g: &Syms, n: int) -> void:
+    def stmt(mut self, a: &mut Ast, g: &mut Syms, n: int) -> void:
         let k = a.kind[n]
         if k == int(Nk.Assign) and a.pd[n] == 1 and self.in_fn == 1 and a.pa[n] >= 0 and a.kind[a.pa[n]] == int(Nk.Name):
             let name = a.tok[a.pa[n]]
@@ -508,9 +516,9 @@ class Checker:
             self.expr(a, g, a.pb[n])
         elif k == int(Nk.Return):
             self.ret(a, g, n)
-        elif k == int(Nk.Clean):
-            # `clean out` is a type error, not an undefined name
-            return
+        elif k == int(Nk.Raise) and a.pa[n] >= 0 and a.kind[a.pa[n]] == int(Nk.Call):
+            # Keep raise E(...) for the type checker's positional error constructor.
+            self.call(a, g, a.pa[n], True)
         elif k == int(Nk.Raise) or k == int(Nk.Rm) or k == int(Nk.ExprStmt):
             self.expr(a, g, a.pa[n])
             let extra = a.child[n]
@@ -581,7 +589,7 @@ class Checker:
                 self.loc.add_tok(a, a.pa[n], int(Sk.Enum), -1, self.cur)
             self.enum_decl(a, g, n)
 
-    def ret(mut self, a: &Ast, g: &Syms, n: int) -> void:
+    def ret(mut self, a: &mut Ast, g: &mut Syms, n: int) -> void:
         self.expr(a, g, a.pa[n])
         if self.in_fn == 0:
             self.diag(a.tok[n], int(Sc.ReturnOutsideFn))
@@ -592,7 +600,7 @@ class Checker:
 
     # A pattern binds the names inside a variant pattern (`E.S(s)`), ignores `_` and
     # otherwise reads constants.
-    def pattern(mut self, a: &Ast, g: &Syms, p: int) -> void:
+    def pattern(mut self, a: &mut Ast, g: &mut Syms, p: int) -> void:
         if p < 0:
             return
         let k = a.kind[p]
@@ -617,7 +625,7 @@ class Checker:
                 self.pattern(a, g, c)
                 c = a.next[c]
         elif k == int(Nk.StructLit):
-            # `Point { x: 0, y: b }`: each field holds a pattern
+            # `Point(x=0, y=b)`: each field holds a pattern
             let t = a.pa[p]
             if t >= 0 and a.kind[t] == int(Nk.Name):
                 self.use_name(a, a.tok[t])
@@ -631,7 +639,7 @@ class Checker:
             self.pattern(a, g, a.pa[p])
             let mid = self.loc.n
             let seen: buf<int> = new_buf(int, mid - mark + 1)
-            self.pattern_alt(a, g, a.pb[p], mark, mid, &seen)
+            self.pattern_alt(a, g, a.pb[p], mark, mid, &mut seen)
             for i in 0..mid - mark:
                 if seen[i] == 0 and self.loc.kind[mark + i] == int(Sk.Local):
                     self.diag(a.tok[p], int(Sc.UndefinedName))
@@ -639,7 +647,7 @@ class Checker:
             self.expr(a, g, p)
 
     # A later alternative of an or-pattern: its names are the ones rows `mark..mid` already bound.
-    def pattern_alt(mut self, a: &Ast, g: &Syms, p: int, mark: int, mid: int, seen: &buf<int>) -> void:
+    def pattern_alt(mut self, a: &mut Ast, g: &mut Syms, p: int, mark: int, mid: int, seen: &mut buf<int>) -> void:
         if p < 0:
             return
         let k = a.kind[p]
@@ -694,7 +702,7 @@ class Checker:
 
     # ---- declarations --------------------------------------------------
 
-    def listener(mut self, a: &Ast, l: int) -> void:
+    def listener(mut self, a: &mut Ast, l: int) -> void:
         let t = a.tok[l]
         let i = self.loc.find_tok(a, t, 0)
         if i < 0 or self.loc.kind[i] != int(Sk.Fn):
@@ -721,7 +729,7 @@ class Checker:
 
 
     # `method`: a method whose last statement is a bare expression returns its value.
-    def function(mut self, a: &Ast, g: &Syms, f: int, method: bool) -> void:
+    def function(mut self, a: &mut Ast, g: &mut Syms, f: int, method: bool) -> void:
         let saved_base = self.fn_base
         let saved_loops = self.loops
         let saved_in = self.in_fn
@@ -777,7 +785,7 @@ class Checker:
         self.in_fn = saved_in
         self.ret_void = saved_void
 
-    def class_decl(mut self, a: &Ast, g: &Syms, c: int) -> void:
+    def class_decl(mut self, a: &mut Ast, g: &mut Syms, c: int) -> void:
         let mark = self.loc.n
         let saved_base = self.fn_base
         let saved_class = self.cur_class
@@ -887,9 +895,8 @@ class Checker:
         if mid < 0:
             self.diag(a.pa[u], int(Sc.UnknownModule))
             return
-        if a.child[u] < 0:
-            # `use m` imports the whole module
-            self.import_all(g, mid)
+        if a.pb[u] >= 0:
+            self.loc.add_tok(a, a.pb[u], int(Sk.Module), mid, mid)
             return
         let s = a.child[u]
         while s >= 0:
@@ -899,6 +906,9 @@ class Checker:
                 let i = g.find_in_module(a, a.tok[s], mid)
                 if i < 0 or not exported(g.kind[i]):
                     self.diag(a.tok[s], int(Sc.UnknownImport))
+                elif a.pb[s] >= 0:
+                    let row = self.loc.add_tok(a, a.pb[s], g.kind[i], g.info[i], mid)
+                    self.loc.ty[row] = g.ty[i]
                 else:
                     self.import_row(g, i)
             s = a.next[s]
@@ -954,7 +964,7 @@ class Checker:
             return a.pa[it]
         return -1
 
-    def module(mut self, a: &Ast, g: &Syms, m: int) -> void:
+    def module(mut self, a: &mut Ast, g: &mut Syms, m: int) -> void:
         self.cur = m
         self.prelude(a, g, m)
         self.top_duplicates(a)
@@ -974,14 +984,14 @@ class Checker:
 # A checker holding only the names module `m` sees (the module's own, imported ones and
 # the builtins): the scope the type checker reads signatures in.
 def scope_of(a: &Ast, g: &Syms, m: int) -> Checker:
-    let c = Checker { loc: new_syms(), diags: new_diags(), fn_base: 0, loops: 0, in_fn: 0, ret_void: True, cur: m, seen: new_buf(int, 8), seen_n: 0, capture_lo: -1, capture_named: True, cur_class: -1 }
+    let c = Checker(loc=new_syms(), diags=new_diags(), fn_base=0, loops=0, in_fn=0, ret_void=True, cur=m, seen=new_buf(int, 8), seen_n=0, capture_lo=-1, capture_named=True, cur_class=-1)
     c.cur = m
     c.prelude(a, g, m)
     return c
 
 # Checks module `m` of `g` (see `declare_module`) whose tree is `a`; the findings are in
 # the result's `diags`.
-def check(a: &Ast, g: &Syms, m: int) -> Checker:
-    let c = Checker { loc: new_syms(), diags: new_diags(), fn_base: 0, loops: 0, in_fn: 0, ret_void: True, cur: m, seen: new_buf(int, 8), seen_n: 0, capture_lo: -1, capture_named: True, cur_class: -1 }
+def check(a: &mut Ast, g: &mut Syms, m: int) -> Checker:
+    let c = Checker(loc=new_syms(), diags=new_diags(), fn_base=0, loops=0, in_fn=0, ret_void=True, cur=m, seen=new_buf(int, 8), seen_n=0, capture_lo=-1, capture_named=True, cur_class=-1)
     c.module(a, g, m)
     return c

@@ -1,32 +1,36 @@
-# Compatibility helper for clients with only one source text and no files
-# to resolve. The driver itself records real targets in Flat.include_unit.
-use * in parser
+# Rewrite a single source text without resolving files on disk.
+from parser import *
 
 def renamed_aliases(src: &Txt) -> Txt:
     let scope = new_module_scope()
-    let start = 0
-    let ln = 1
-    for i in 0..src.n + 1:
-        if i == src.n or src.b[i] == 10:
-            if is_use_line(src, start, i) and find_in(src, start, i, " as ") >= 0:
-                scope.record(&slice(src, start, i), 0, ln, -1)
-            start = i + 1
-            ln = ln + 1
+    let tk = lex_bytes(&src.b, src.n)
+    for q in 0..tk.count:
+        if tk.col[q] != 1:
+            continue
+        if tk.kind[q] == int(Tk.KwUse):
+            let inn = c_import_in(&tk, q)
+            if inn >= 0:
+                scope.record_members(src, &tk, q + 1, inn, 0, tk.line[q], -1)
+        elif tk.kind[q] == int(Tk.Ident) and is_import_line(src, tk.start[q], src.n):
+            let module = new_txt()
+            let first = import_members(src, &tk, q, &mut module)
+            if first >= 0:
+                scope.record_members(src, &tk, first, tk.count, 0, tk.line[q], -1)
     if scope.uses.n == 0:
         return new_txt()
     let fl = new_flat()
     fl.begin_unit(&txt_of("input.cf"))
     fl.enter(0)
     fl.out.put_all(src)
-    fl.lines = ln
-    scope.resolve(&fl, False)
+    fl.lines = tk.line[tk.count - 1]
+    scope.resolve(&mut fl, False)
     if fl.out.same(src):
         return new_txt()
     return copy_txt(&fl.out)
 
 # Insert only the tokens of interpolated expressions. The parser's delimiter
 # helpers skip strings, balanced brackets and format specifications.
-def module_parts(src: &Txt, tk: &Tokens, q: int, out: &Tokens) -> void:
+def module_parts(src: &Txt, tk: &Tokens, q: int, out: &mut Tokens) -> void:
     let start = tk.start[q]
     let n = tk.end[q] - start
     let bytes = new_buf(int, n)
@@ -54,7 +58,7 @@ def module_tokens(src: &Txt, tk: &Tokens) -> Tokens:
     for q in 0..tk.count:
         out.push(tk.kind[q], tk.start[q], tk.end[q], tk.line[q], tk.col[q])
         if tk.kind[q] == int(Tk.FStr):
-            module_parts(src, tk, q, &out)
+            module_parts(src, tk, q, &mut out)
     return out
 
 # A local declaration can hide a module binding. Track the indentation
@@ -104,18 +108,18 @@ class ModuleLocals:
             return True
         if self.hidden[id] > 0 and self.hidden[id] <= self.depth:
             return True
-        # Constructor labels, field declarations and struct literal labels.
+        # Constructor labels and field declarations.
         if tk.kind_at(q + 1) == int(Tk.Assign) and (prev == int(Tk.LParen) or prev == int(Tk.Comma)):
             return True
         if tk.kind_at(q + 1) != int(Tk.Colon):
             return False
-        return prev == int(Tk.LBrace) or prev == int(Tk.Comma) or prev == int(Tk.Indent) or prev == int(Tk.Newline) or prev == int(Tk.Dedent)
+        return prev == int(Tk.Comma) or prev == int(Tk.Indent) or prev == int(Tk.Newline) or prev == int(Tk.Dedent)
 
 def module_locals(count: int) -> ModuleLocals:
-    return ModuleLocals { depth: 0, params: False, hidden: new_buf(int, count), pending: -1 }
+    return ModuleLocals(depth=0, params=False, hidden=new_buf(int, count), pending=-1)
 
 def module_member(tk: &Tokens, q: int) -> bool:
-    return tk.kind_at(q - 1) == int(Tk.Dot) or tk.kind_at(q - 1) == int(Tk.ColonColon)
+    return tk.kind_at(q - 1) == int(Tk.Dot)
 
 # Cheap filter for the bootstrap graph, which contains printf, printers
 # and a module named print. Tokens still decide whether a call is free.

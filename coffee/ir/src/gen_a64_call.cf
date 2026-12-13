@@ -1,27 +1,27 @@
 # aarch64: the calling convention (AAPCS64), passing arguments and taking results.
-use * in gen
-use * in asm
-use * in asm_a64
-use * in target_a64
-use * in gen_x86_regs
-use * in regalloc
-use * in gen_x86_call
-use * in gen_x86_isel
-use * in gen_a64_regs
-use * in gen_a64_isel
-use * in gen_a64_fun
+from gen import *
+from asm import *
+from asm_a64 import *
+from target_a64 import *
+from gen_x86_regs import *
+from regalloc import *
+from gen_x86_call import *
+from gen_x86_isel import *
+from gen_a64_regs import *
+from gen_a64_isel import *
+from gen_a64_fun import *
 
 # The address of aggregate `x` (a place in the frame, or an undefined value) into `reg`.
-def ga_agg_addr(g: &Gen, f: &Fun, reg: int, x: int) -> void:
+def ga_agg_addr(g: &mut Gen, f: &Fun, reg: int, x: int) -> void:
     if f.op[x] == int(Op.Undef):
-        a64_adr_sym(&g.a, reg, 1, 0)
+        a64_adr_sym(&mut g.a, reg, 1, 0)
     else:
-        a64_addsub_ri(&g.a, False, reg, ga_sb(g, x), g.voff[x])
+        a64_addsub_ri(&mut g.a, False, reg, ga_sb(g, x), g.voff[x])
 
 # The call to the symbol `sym` (or to the function value in the `c` operand of `i` when `sym` < 0, through x16) with the values queued in
 # `av`; the result of instruction `i` is stored. An aggregate goes as a pointer to its place in
 # the caller's frame; one that is returned is written through the pointer in x8.
-def ga_do_call(g: &Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool) -> void:
+def ga_do_call(g: &mut Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool) -> void:
     let ret = f.rep[i]
     let sret = ret >= rp_first_agg()
     # where each argument goes: 0 an integer register, 1 a float register, 2 the stack
@@ -50,7 +50,7 @@ def ga_do_call(g: &Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool) ->
         a64_err = True
         return
     if sbytes > 0:
-        a64_addsub_ri(&g.a, True, 31, 31, sbytes)
+        a64_addsub_ri(&mut g.a, True, 31, 31, sbytes)
     let j = 0
     for k in 0..g.nav:
         if cls[k] == 2:
@@ -59,10 +59,10 @@ def ga_do_call(g: &Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool) ->
                 ga_agg_addr(g, f, 9, x)
             else:
                 ga_ld(g, 9, f, g.av[k])
-            a64_st(&g.a, 31, 8 * j, 9, 8)
+            a64_st(&mut g.a, 31, 8 * j, 9, 8)
             j = j + 1
     if sret:
-        a64_addsub_ri(&g.a, False, ta_sret(), ga_sb(g, i), g.voff[i])
+        a64_addsub_ri(&mut g.a, False, ta_sret(), ga_sb(g, i), g.voff[i])
     let ci = 0
     let cx = 0
     for k in 0..g.nav:
@@ -80,11 +80,11 @@ def ga_do_call(g: &Gen, f: &Fun, rs: &Reps, i: int, sym: int, variadic: bool) ->
             cx = cx + 1
     if sym < 0:
         ga_ld(g, ta_ind(), f, f.c[i])
-        a64_blr(&g.a, ta_ind())
+        a64_blr(&mut g.a, ta_ind())
     else:
-        a64_bl_sym(&g.a, sym)
+        a64_bl_sym(&mut g.a, sym)
     if sbytes > 0:
-        a64_addsub_ri(&g.a, False, 31, 31, sbytes)
+        a64_addsub_ri(&mut g.a, False, 31, 31, sbytes)
     if ret == int(Rp.Void) or sret or f.uses[i] == 0:
         return
     if g_is_int_class(g, ret):

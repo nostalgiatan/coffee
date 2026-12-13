@@ -1,13 +1,13 @@
 # x86-64: the machine instructions of each IR operation, and the loads and stores of operands.
-use * in gen
-use * in asm
-use * in gen_x86_regs
-use * in gen_x86_call
-use * in gen_x86_vec
-use * in gen_x86_fun
-use * in gen_dbg
-use * in elf
-use * in dbgtype
+from gen import *
+from asm import *
+from gen_x86_regs import *
+from gen_x86_call import *
+from gen_x86_vec import *
+from gen_x86_fun import *
+from gen_dbg import *
+from elf import *
+from dbgtype import *
 
 # The value an operand stands for, through forwarding and `own.move`.
 def g_res(g: &Gen, f: &Fun, v: int) -> int:
@@ -17,7 +17,7 @@ def g_res(g: &Gen, f: &Fun, v: int) -> int:
     return x
 
 # reg = the value (a scalar, 8 bytes; narrower ones have meaningful low bytes only)
-def g_ld(g: &Gen, reg: int, f: &Fun, v: int) -> void:
+def g_ld(g: &mut Gen, reg: int, f: &Fun, v: int) -> void:
     let x = g_res(g, f, v)
     let k = f.op[x]
     if k == int(Op.Const):
@@ -52,7 +52,7 @@ def g_vb(g: &Gen, x: int) -> int:
     return 5
 
 # The register that holds `v`: its own when it has one, else `scratch`, loaded with it.
-def g_src(g: &Gen, f: &Fun, v: int, scratch: int) -> int:
+def g_src(g: &mut Gen, f: &Fun, v: int, scratch: int) -> int:
     let h = g.home[g_res(g, f, v)]
     if h >= 0:
         return h
@@ -64,7 +64,7 @@ def g_home_of(g: &Gen, f: &Fun, v: int) -> int:
     return g.home[g_res(g, f, v)]
 
 # reg = the value extended from its width
-def g_ld_ext(g: &Gen, reg: int, f: &Fun, v: int, signed: bool) -> void:
+def g_ld_ext(g: &mut Gen, reg: int, f: &Fun, v: int, signed: bool) -> void:
     g_ld(g, reg, f, v)
     let x = g_res(g, f, v)
     let r = f.rep[x]
@@ -75,7 +75,7 @@ def g_ld_ext(g: &Gen, reg: int, f: &Fun, v: int, signed: bool) -> void:
         g.a.extend(reg, reg, rsize_scalar(r), signed)
 
 # mov [rbp - place of i], reg
-def g_st(g: &Gen, i: int, reg: int) -> void:
+def g_st(g: &mut Gen, i: int, reg: int) -> void:
     if g.home[i] >= 0:
         if g.home[i] != reg:
             g.a.mov_rr(g.home[i], reg)
@@ -85,7 +85,7 @@ def g_st(g: &Gen, i: int, reg: int) -> void:
         g.a.store(5, 0 - g.voff[i], reg, 8)
 
 # The xmm register of float `v`: its own when it has one, else `scratch`, loaded with it.
-def g_xsrc(g: &Gen, f: &Fun, v: int, scratch: int) -> int:
+def g_xsrc(g: &mut Gen, f: &Fun, v: int, scratch: int) -> int:
     let x = g_res(g, f, v)
     if g.xhome[x] >= 0:
         return g.xhome[x]
@@ -97,7 +97,7 @@ def g_xsrc(g: &Gen, f: &Fun, v: int, scratch: int) -> int:
     return scratch
 
 # xmm `reg` = the float constant `x`, read from the pool after the function's code.
-def g_load_fconst(g: &Gen, reg: int, f: &Fun, x: int) -> void:
+def g_load_fconst(g: &mut Gen, reg: int, f: &Fun, x: int) -> void:
     let single = f.rep[x] == int(Rp.F32)
     let bits = f.aux[x]
     if single:
@@ -127,7 +127,7 @@ def g_xdst(g: &Gen, i: int) -> int:
     return 0
 
 # The result of instruction `i` is in xmm `x`: kept there, or stored.
-def g_xfin(g: &Gen, f: &Fun, i: int, x: int) -> void:
+def g_xfin(g: &mut Gen, f: &Fun, i: int, x: int) -> void:
     if g.xhome[i] >= 0:
         if g.xhome[i] != x:
             g.a.movaps(g.xhome[i], x)
@@ -136,7 +136,7 @@ def g_xfin(g: &Gen, f: &Fun, i: int, x: int) -> void:
         g_st(g, i, 0)
 
 # For an aggregate value: the base register and displacement of its bytes.
-def g_ab_reg(g: &Gen, f: &Fun, v: int) -> int:
+def g_ab_reg(g: &mut Gen, f: &Fun, v: int) -> int:
     let x = g_res(g, f, v)
     if f.op[x] == int(Op.Undef):
         g.a.lea_rip(6, 1, 0)
@@ -150,7 +150,7 @@ def g_ab_disp(g: &Gen, f: &Fun, v: int) -> int:
     return 0 - g.voff[x]
 
 # n bytes from [sb + sd] to [db + dd], through rax.
-def g_copy_mem(g: &Gen, db: int, dd: int, sb: int, sd: int, n: int) -> void:
+def g_copy_mem(g: &mut Gen, db: int, dd: int, sb: int, sd: int, n: int) -> void:
     let k = 0
     while k + 8 <= n:
         g.a.load(0, sb, sd + k, 8)
@@ -169,7 +169,7 @@ def g_copy_mem(g: &Gen, db: int, dd: int, sb: int, sd: int, n: int) -> void:
         g.a.store(db, dd + k, 0, 1)
 
 # Value `v` to [db + dd], in full: a scalar as 8 bytes, an aggregate as its layout.
-def g_val_to(g: &Gen, f: &Fun, rs: &Reps, db: int, dd: int, v: int) -> void:
+def g_val_to(g: &mut Gen, f: &Fun, rs: &Reps, db: int, dd: int, v: int) -> void:
     let x = g_res(g, f, v)
     let r = f.rep[x]
     if r >= rp_first_agg():
@@ -200,7 +200,7 @@ def g_fflag_ok(g: &Gen, f: &Fun, i: int) -> bool:
 
 # Compare the operands of the float compare `i` and return the condition that holds when it is true.
 # An unordered result sets CF, so `a` and `ae` are false for it, as the compare requires.
-def g_fcmp_flags(g: &Gen, f: &Fun, i: int) -> int:
+def g_fcmp_flags(g: &mut Gen, f: &Fun, i: int) -> int:
     let p = f.aux[i]
     let single = f.rep[g_res(g, f, f.a[i])] == int(Rp.F32)
     let xa = g_xsrc(g, f, f.a[i], 0)
@@ -234,7 +234,7 @@ def g_small_imm(g: &Gen, f: &Fun, v: int) -> bool:
     return f.aux[x] >= 0 - 2147483648 and f.aux[x] <= 2147483647
 
 # Sets the flags for the integer compare `i`.
-def g_cmp_flags(g: &Gen, f: &Fun, i: int) -> void:
+def g_cmp_flags(g: &mut Gen, f: &Fun, i: int) -> void:
     let signed = g_is_signed_pred(g, f.aux[i])
     let wr = f.rep[g_res(g, f, f.a[i])]
     if wr == int(Rp.I64) or wr == int(Rp.Ptr):
@@ -252,7 +252,7 @@ def g_cmp_flags(g: &Gen, f: &Fun, i: int) -> void:
     g_ld_ext(g, 1, f, f.b[i], signed)
     g.a.cmp_rr(0, 1)
 
-def g_gen_inst(g: &Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) -> void:
+def g_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) -> void:
     let op = f.op[i]
     let r = f.rep[i]
     if op == int(Op.Param) or op == int(Op.Slot) or op == int(Op.OwnMove) or op == int(Op.Const) or op == int(Op.StrLit) or op == int(Op.Undef):

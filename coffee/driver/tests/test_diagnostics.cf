@@ -1,8 +1,8 @@
-use * in drive
-use * in cstr
-use * in files
-use * in flat
-use * in alias
+from drive import *
+from cstr import *
+from files import *
+from flat import *
+from alias import *
 use system in libc of c
 
 def expect_rejection(flags: str, want: &str) -> int:
@@ -41,8 +41,8 @@ def main() -> int:
         return 1
     let entry = txt_of("diag/entry.cf")
     let part = txt_of("diag/lib/part.cf")
-    write_file(&entry, &txt_of("\nuse * in wrapper\nuse * in part\ndef main() -> int:\n    return wrapped()\n"))
-    write_file(&txt_of("diag/lib/wrapper.cf"), &txt_of("\nuse * in part\ndef wrapped() -> int:\n    return value()\n"))
+    write_file(&entry, &txt_of("\nfrom wrapper import *\nfrom part import *\ndef main() -> int:\n    return wrapped()\n"))
+    write_file(&txt_of("diag/lib/wrapper.cf"), &txt_of("\nfrom part import *\ndef wrapped() -> int:\n    return value()\n"))
     write_file(&part, &txt_of("def value() -> int:\n    return missing\n"))
     m = m + expect_rejection("", "diag/lib/part.cf:2: scope error E200")
     m = m + expect_rejection("--incremental diag/cache -j 1", "diag/lib/part.cf:2: scope error E200")
@@ -50,11 +50,11 @@ def main() -> int:
     m = m + expect_rejection("--emit-obj", "diag/lib/part.cf:1: parse error 3")
     m = m + expect_rejection("--incremental diag/cache -j 1", "diag/lib/part.cf:1: parse error 3")
     write_file(&part, &txt_of("def value() -> int:\n    return 1\n"))
-    write_file(&entry, &txt_of("use * in wrapper\nuse * in part\ndef main() -> int:\n    return \"bad\"\n"))
+    write_file(&entry, &txt_of("from wrapper import *\nfrom part import *\ndef main() -> int:\n    return \"bad\"\n"))
     m = m + expect_rejection("--emit-cir", "diag/entry.cf:4: type finding E100")
-    write_file(&entry, &txt_of("use * in wrapper\ndef main() -> int:\n    let s = \"a\" + \"b\"\n    del s\n    return len(s)\n"))
+    write_file(&entry, &txt_of("from wrapper import *\ndef main() -> int:\n    let s = \"a\" + \"b\"\n    del s\n    return len(s)\n"))
     m = m + expect_rejection("", "diag/entry.cf:5: ownership finding E301")
-    write_file(&part, &txt_of("\nuse * in absent_module\n"))
+    write_file(&part, &txt_of("\nfrom absent_module import *\n"))
     m = m + expect_rejection("", "diag/lib/part.cf:2: error: module 'absent_module' not found")
     write_file(&part, &txt_of("use f in absent_lib of c\n"))
     m = m + expect_rejection("", "diag/lib/part.cf:1: error: no absent_lib.cfc next to the program, in lib/ or in an -I directory")

@@ -1,8 +1,8 @@
 # DWARF for an executable another linker made (`--dynamic`, where `cc` links): the sections are built
 # from the line table the compiler kept in memory and the addresses and sizes in the executable's own
 # symbol table, and appended to the file with the section header table moved to the end.
-use * in dwcore
-use * in txt
+from dwcore import *
+from txt import *
 
 def ef_rd(t: &Txt, at: int, n: int) -> int:
     let v = 0
@@ -10,11 +10,11 @@ def ef_rd(t: &Txt, at: int, n: int) -> int:
         v = v | (t.b[at + k] << (8 * k))
     return v
 
-def ef_wr(t: &Txt, at: int, n: int, v: int) -> void:
+def ef_wr(t: &mut Txt, at: int, n: int, v: int) -> void:
     for k in 0..n:
         t.b[at + k] = (v >> (8 * k)) & 255
 
-def ef_w(t: &Txt, n: int, v: int) -> void:
+def ef_w(t: &mut Txt, n: int, v: int) -> void:
     for k in 0..n:
         t.put_byte((v >> (8 * k)) & 255)
 
@@ -91,14 +91,14 @@ def add_dwarf(exe: &Txt, dbg: &Txt) -> Txt:
                 if (ef_rd(exe, e + 4, 1) & 15) == 2 and ef_name_is(exe, sy_str + ef_rd(exe, e, 4), &w):
                     addr = ef_rd(exe, e + 8, 8)
                     size = ef_rd(exe, e + 16, 8)
-            dw_push(&ta, addr)
-            dw_push(&ts, size)
+            dw_push(&mut ta, addr)
+            dw_push(&mut ts, size)
         start = i + 1
     let dab = new_txt()
     let din = new_txt()
     let dli = new_txt()
     let dfr = new_txt()
-    if not build_dwarf_core(dbg, &ta, &ts, &dab, &din, &dli, &dfr):
+    if not build_dwarf_core(dbg, &ta, &ts, &mut dab, &mut din, &mut dli, &mut dfr):
         return none
     let out = new_txt()
     out.put_all(exe)
@@ -139,8 +139,8 @@ def add_dwarf(exe: &Txt, dbg: &Txt) -> Txt:
     for k in 0..shnum * 64:
         out.put_byte(exe.b[shoff + k])
     # the string table section now lives at the end
-    ef_wr(&out, new_sh + shstr * 64 + 24, 8, o_str)
-    ef_wr(&out, new_sh + shstr * 64 + 32, 8, str_len)
+    ef_wr(&mut out, new_sh + shstr * 64 + 24, 8, o_str)
+    ef_wr(&mut out, new_sh + shstr * 64 + 32, 8, str_len)
     for q in 0..4:
         let nm = n_dab
         let off = o_dab
@@ -157,16 +157,16 @@ def add_dwarf(exe: &Txt, dbg: &Txt) -> Txt:
             nm = n_dfr
             off = o_dfr
             sz = dfr.n
-        ef_w(&out, 4, nm)
-        ef_w(&out, 4, 1)
-        ef_w(&out, 8, 0)
-        ef_w(&out, 8, 0)
-        ef_w(&out, 8, off)
-        ef_w(&out, 8, sz)
-        ef_w(&out, 4, 0)
-        ef_w(&out, 4, 0)
-        ef_w(&out, 8, 1)
-        ef_w(&out, 8, 0)
-    ef_wr(&out, 40, 8, new_sh)
-    ef_wr(&out, 60, 2, shnum + 4)
+        ef_w(&mut out, 4, nm)
+        ef_w(&mut out, 4, 1)
+        ef_w(&mut out, 8, 0)
+        ef_w(&mut out, 8, 0)
+        ef_w(&mut out, 8, off)
+        ef_w(&mut out, 8, sz)
+        ef_w(&mut out, 4, 0)
+        ef_w(&mut out, 4, 0)
+        ef_w(&mut out, 8, 1)
+        ef_w(&mut out, 8, 0)
+    ef_wr(&mut out, 40, 8, new_sh)
+    ef_wr(&mut out, 60, 2, shnum + 4)
     return out

@@ -1,4 +1,4 @@
-use * in drive
+from drive import *
 
 def catch_error(src: str, want: int) -> int:
     let got = first_error(clone src)
@@ -17,7 +17,7 @@ def main() -> int:
     m = m + catch_error(handler + "def inner() -> int:\n" + caller, 113)
     m = m + expect_exit(handler + "def inner() -> int raises Error:\n" + caller, 42)
     m = m + expect_exit("def main() -> int:\n    def h(err: Error) -> int:\n        return err.code\n    @catch(h)\n    def f() -> int:\n        raise Error(13)\n    return f()\n", 13)
-    m = m + expect_exit("def h(err: Error) -> int:\n    return len(err.note)\nclass Box:\n    @catch(h)\n    def f(self) -> int:\n        raise Error(5, \"abc\")\ndef main() -> int:\n    let b = Box {}\n    return b.f()\n", 3)
+    m = m + expect_exit("def h(err: Error) -> int:\n    return len(err.note)\nclass Box:\n    @catch(h)\n    def f(self) -> int:\n        raise Error(5, \"abc\")\ndef main() -> int:\n    let b = Box()\n    return b.f()\n", 3)
     m = m + catch_error("def h(err: Error) -> void:\n    return\n@catch(h)\nc def f() -> void:\n    raise Error(1)\n", -1)
     m = m + catch_error("@other(h)\ndef f():\n    return\n", 2)
     m = m + catch_error("@catch()\ndef f():\n    return\n", 2)
@@ -30,7 +30,7 @@ def main() -> int:
     let body = "@catch(h)\ndef f() -> int:\n    return 0\n"
     m = m + catch_error("class Other:\n    n: int\ndef h(err: Other) -> int:\n    return 1\n" + body, 100)
     let bad = "class Bad of Error:\n    n: int\ndef h(err: Bad) -> int:\n    return err.n\n"
-    m = m + expect_exit(bad + "@catch(h)\ndef main() -> int:\n    raise Bad { code: 1, note: \"disk\", e: 0, n: 42 }\n", 42)
+    m = m + expect_exit(bad + "@catch(h)\ndef main() -> int:\n    raise Bad(code=1, note=\"disk\", e=0, n=42)\n", 42)
     m = m + catch_error(bad + "@catch(h)\ndef main() -> int:\n    raise Error(1)\n", 113)
     m = m + catch_error("def h(take err: Error) -> int:\n    return 1\n" + body, 100)
     m = m + catch_error("class Bad of Error:\ndef h(take err: Bad) -> int:\n    return 1\n" + body, 100)

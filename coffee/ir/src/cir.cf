@@ -4,7 +4,7 @@
 # `write_cir` takes the functions of a `Lower` as they are in its `Lib` (those of other files,
 # kept only for inlining, are left out); `read_cir` fills a fresh `Lower` with them, after which
 # `generate` and `object` work as if the front end had run.
-use * in lower
+from lower import *
 
 # error codes of `read_cir`
 def cir_bad_magic() -> int:
@@ -22,7 +22,7 @@ def cir_bad_range() -> int:
 # ---- writing -------------------------------------------------------------
 
 # `v` as a zigzag number in 7-bit groups, low group first, the top bit set while more follow.
-def put_var(t: &Txt, v: int) -> void:
+def put_var(t: &mut Txt, v: int) -> void:
     let u = (v << 1) ^ (v >> 63)
     while True:
         let low = u & 127
@@ -32,16 +32,16 @@ def put_var(t: &Txt, v: int) -> void:
             return
         t.put_byte(low | 128)
 
-def put_u32(t: &Txt, v: int) -> void:
+def put_u32(t: &mut Txt, v: int) -> void:
     for k in 0..4:
         t.put_byte((v >> (8 * k)) & 255)
 
-def put_tag(t: &Txt, s: &str) -> void:
+def put_tag(t: &mut Txt, s: &str) -> void:
     for k in 0..4:
         t.put_byte(ch(s, k))
 
 # `n` values of `c` from `from`: mode 0 as they are, 1 minus their own index, 2 minus the one before.
-def put_col(t: &Txt, c: &buf<int>, from: int, n: int, mode: int) -> void:
+def put_col(t: &mut Txt, c: &buf<int>, from: int, n: int, mode: int) -> void:
     let prev = 0
     for k in 0..n:
         let v = c[from + k]
@@ -59,21 +59,21 @@ def fnv(t: &Txt, from: int) -> int:
         h = ((h ^ t.b[k]) * 16777619) & 4294967295
     return h
 
-def put_names(t: &Txt, nm: &Names) -> void:
+def put_names(t: &mut Txt, nm: &Names) -> void:
     put_var(t, nm.cnt)
     for id in 0..nm.cnt:
         put_var(t, nm.off[id + 1] - nm.off[id])
         for k in nm.off[id]..nm.off[id + 1]:
             t.put_byte(nm.b[k])
 
-def put_reps(t: &Txt, rs: &Reps) -> void:
+def put_reps(t: &mut Txt, rs: &Reps) -> void:
     put_var(t, rs.n)
     for r in 0..rs.n:
         put_var(t, rs.count[r])
         for k in 0..rs.count[r]:
             put_var(t, rs.pool[rs.start[r] + k])
 
-def put_funs(t: &Txt, lw: &Lower) -> void:
+def put_funs(t: &mut Txt, lw: &Lower) -> void:
     let lib = &lw.lib
     let count = 0
     for n in 0..lib.nf:
@@ -124,19 +124,19 @@ def put_funs(t: &Txt, lw: &Lower) -> void:
 # The module of `lw` as a `.cir` file; `flags` bit 0 says the IR was optimized.
 def write_cir(lw: &Lower, flags: int) -> Txt:
     let s_nm = new_txt()
-    put_names(&s_nm, &lw.names)
+    put_names(&mut s_nm, &lw.names)
     let s_rp = new_txt()
-    put_reps(&s_rp, &lw.rs)
+    put_reps(&mut s_rp, &lw.rs)
     let s_st = new_txt()
-    put_var(&s_st, lw.sbytes.n)
+    put_var(&mut s_st, lw.sbytes.n)
     s_st.put_all(&lw.sbytes)
     let s_gl = new_txt()
-    put_var(&s_gl, lw.gl_n)
+    put_var(&mut s_gl, lw.gl_n)
     for k in 0..lw.gl_n:
-        put_var(&s_gl, lw.gl_name[k])
-        put_var(&s_gl, lw.gl_size[k])
+        put_var(&mut s_gl, lw.gl_name[k])
+        put_var(&mut s_gl, lw.gl_size[k])
     let s_fu = new_txt()
-    put_funs(&s_fu, lw)
+    put_funs(&mut s_fu, lw)
     let body = new_txt()
     body.put_all(&s_nm)
     body.put_all(&s_rp)
@@ -144,20 +144,20 @@ def write_cir(lw: &Lower, flags: int) -> Txt:
     body.put_all(&s_gl)
     body.put_all(&s_fu)
     let out = new_txt()
-    put_tag(&out, "CIR1")
-    put_var(&out, flags)
-    put_var(&out, 5)
-    put_tag(&out, "NAME")
-    put_var(&out, s_nm.n)
-    put_tag(&out, "REPS")
-    put_var(&out, s_rp.n)
-    put_tag(&out, "STRS")
-    put_var(&out, s_st.n)
-    put_tag(&out, "GLOB")
-    put_var(&out, s_gl.n)
-    put_tag(&out, "FUNS")
-    put_var(&out, s_fu.n)
-    put_u32(&out, fnv(&body, 0))
+    put_tag(&mut out, "CIR1")
+    put_var(&mut out, flags)
+    put_var(&mut out, 5)
+    put_tag(&mut out, "NAME")
+    put_var(&mut out, s_nm.n)
+    put_tag(&mut out, "REPS")
+    put_var(&mut out, s_rp.n)
+    put_tag(&mut out, "STRS")
+    put_var(&mut out, s_st.n)
+    put_tag(&mut out, "GLOB")
+    put_var(&mut out, s_gl.n)
+    put_tag(&mut out, "FUNS")
+    put_var(&mut out, s_fu.n)
+    put_u32(&mut out, fnv(&body, 0))
     out.put_all(&body)
     return out
 
@@ -227,7 +227,7 @@ def tag_val(s: &str) -> int:
     return v
 
 # Reads `n` values into `c` from `to`; the inverse of `put_col`.
-def get_col(r: &Rd, t: &Txt, c: &buf<int>, to: int, n: int, mode: int) -> void:
+def get_col(r: &mut Rd, t: &Txt, c: &mut buf<int>, to: int, n: int, mode: int) -> void:
     let prev = 0
     for k in 0..n:
         let v = 0
@@ -266,7 +266,7 @@ def chains_ok(lib: &Lib, i0: int, ni: int, b0: int, nb: int) -> bool:
             i = lib.nx[i0 + i]
     return True
 
-def get_funs(r: &Rd, t: &Txt, lw: &Lower, nnames: int, nreps: int) -> int:
+def get_funs(r: &mut Rd, t: &Txt, lw: &mut Lower, nnames: int, nreps: int) -> int:
     let count = r.count(t, 7)
     if r.bad != 0:
         return cir_bad_section()
@@ -301,33 +301,33 @@ def get_funs(r: &Rd, t: &Txt, lw: &Lower, nnames: int, nreps: int) -> int:
         lw.lib.f_nn[n] = nn
         lw.lib.f_ret[n] = ret
         lw.lib.f_id[n] = id
-        get_col(r, t, &lw.lib.nm, lw.lib.nmn, nn, 0)
+        get_col(r, t, &mut lw.lib.nm, lw.lib.nmn, nn, 0)
         let i0 = lw.lib.ni
-        get_col(r, t, &lw.lib.op, i0, ni, 0)
-        get_col(r, t, &lw.lib.rep, i0, ni, 0)
-        get_col(r, t, &lw.lib.ty, i0, ni, 0)
-        get_col(r, t, &lw.lib.a, i0, ni, 0)
-        get_col(r, t, &lw.lib.b, i0, ni, 0)
-        get_col(r, t, &lw.lib.c, i0, ni, 0)
-        get_col(r, t, &lw.lib.aux, i0, ni, 0)
-        get_col(r, t, &lw.lib.nx, i0, ni, 1)
-        get_col(r, t, &lw.lib.pv, i0, ni, 1)
-        get_col(r, t, &lw.lib.uses, i0, ni, 0)
-        get_col(r, t, &lw.lib.ln, i0, ni, 2)
-        get_col(r, t, &lw.lib.fwd, i0, ni, 0)
-        get_col(r, t, &lw.lib.blk, i0, ni, 2)
+        get_col(r, t, &mut lw.lib.op, i0, ni, 0)
+        get_col(r, t, &mut lw.lib.rep, i0, ni, 0)
+        get_col(r, t, &mut lw.lib.ty, i0, ni, 0)
+        get_col(r, t, &mut lw.lib.a, i0, ni, 0)
+        get_col(r, t, &mut lw.lib.b, i0, ni, 0)
+        get_col(r, t, &mut lw.lib.c, i0, ni, 0)
+        get_col(r, t, &mut lw.lib.aux, i0, ni, 0)
+        get_col(r, t, &mut lw.lib.nx, i0, ni, 1)
+        get_col(r, t, &mut lw.lib.pv, i0, ni, 1)
+        get_col(r, t, &mut lw.lib.uses, i0, ni, 0)
+        get_col(r, t, &mut lw.lib.ln, i0, ni, 2)
+        get_col(r, t, &mut lw.lib.fwd, i0, ni, 0)
+        get_col(r, t, &mut lw.lib.blk, i0, ni, 2)
         let b0 = lw.lib.nb
-        get_col(r, t, &lw.lib.bfirst, b0, nb, 0)
-        get_col(r, t, &lw.lib.blast, b0, nb, 0)
-        get_col(r, t, &lw.lib.pfirst, b0, nb, 0)
-        get_col(r, t, &lw.lib.plast, b0, nb, 0)
-        get_col(r, t, &lw.lib.npar, b0, nb, 0)
+        get_col(r, t, &mut lw.lib.bfirst, b0, nb, 0)
+        get_col(r, t, &mut lw.lib.blast, b0, nb, 0)
+        get_col(r, t, &mut lw.lib.pfirst, b0, nb, 0)
+        get_col(r, t, &mut lw.lib.plast, b0, nb, 0)
+        get_col(r, t, &mut lw.lib.npar, b0, nb, 0)
         let e0 = lw.lib.ne
-        get_col(r, t, &lw.lib.efrom, e0, ne, 0)
-        get_col(r, t, &lw.lib.eto, e0, ne, 0)
-        get_col(r, t, &lw.lib.eargs, e0, ne, 0)
-        get_col(r, t, &lw.lib.eargn, e0, ne, 0)
-        get_col(r, t, &lw.lib.pool, lw.lib.np, np, 0)
+        get_col(r, t, &mut lw.lib.efrom, e0, ne, 0)
+        get_col(r, t, &mut lw.lib.eto, e0, ne, 0)
+        get_col(r, t, &mut lw.lib.eargs, e0, ne, 0)
+        get_col(r, t, &mut lw.lib.eargn, e0, ne, 0)
+        get_col(r, t, &mut lw.lib.pool, lw.lib.np, np, 0)
         if r.bad != 0:
             return cir_bad_section()
         # links and blocks stay inside the function; the rest is the verifier's to check
@@ -345,10 +345,10 @@ def get_funs(r: &Rd, t: &Txt, lw: &Lower, nnames: int, nreps: int) -> int:
     return 0
 
 # Puts the module in `t` into `lw`, a fresh `Lower`. 0 when it read, else an error code.
-def read_cir(t: &Txt, lw: &Lower) -> int:
+def read_cir(t: &Txt, lw: &mut Lower) -> int:
     if t.n < 8 or tag_of(t, 0) != tag_val("CIR1"):
         return cir_bad_magic()
-    let h = Rd { at: 4, end: t.n, bad: 0 }
+    let h = Rd(at=4, end=t.n, bad=0)
     let flags = h.var(t)
     let nsec = h.count(t, 5)
     if h.bad != 0 or nsec != 5:
@@ -383,7 +383,7 @@ def read_cir(t: &Txt, lw: &Lower) -> int:
         from[k] = at
         at = at + lens[k]
     # names
-    let r = Rd { at: from[0], end: from[0] + lens[0], bad: 0 }
+    let r = Rd(at=from[0], end=from[0] + lens[0], bad=0)
     let nnames = r.count(t, 1)
     lw.names = new_names()
     for q in 0..nnames:
@@ -397,7 +397,7 @@ def read_cir(t: &Txt, lw: &Lower) -> int:
     if r.at != r.end:
         return cir_bad_section()
     # aggregate representations
-    r = Rd { at: from[1], end: from[1] + lens[1], bad: 0 }
+    r = Rd(at=from[1], end=from[1] + lens[1], bad=0)
     let nreps = r.count(t, 1)
     lw.rs = new_reps()
     for q in 0..nreps:
@@ -414,7 +414,7 @@ def read_cir(t: &Txt, lw: &Lower) -> int:
     if r.at != r.end:
         return cir_bad_section()
     # strings: each is an 8-byte length, the text and a NUL
-    r = Rd { at: from[2], end: from[2] + lens[2], bad: 0 }
+    r = Rd(at=from[2], end=from[2] + lens[2], bad=0)
     let slen = r.count(t, 1)
     if r.bad != 0:
         return cir_bad_section()
@@ -430,10 +430,10 @@ def read_cir(t: &Txt, lw: &Lower) -> int:
             sl = sl | (lw.sbytes.b[off + sb] << (8 * sb))
         if sl < 0 or off + 9 + sl > slen:
             return cir_bad_range()
-        g_add_str(&lw.mc, off + 8)
+        g_add_str(&mut lw.mc, off + 8)
         off = off + 9 + sl
     # globals
-    r = Rd { at: from[3], end: from[3] + lens[3], bad: 0 }
+    r = Rd(at=from[3], end=from[3] + lens[3], bad=0)
     let ng = r.count(t, 2)
     lw.gl_name = new_buf(int, ng + 1)
     lw.gl_size = new_buf(int, ng + 1)
@@ -446,8 +446,8 @@ def read_cir(t: &Txt, lw: &Lower) -> int:
     if r.at != r.end:
         return cir_bad_section()
     # functions
-    r = Rd { at: from[4], end: from[4] + lens[4], bad: 0 }
-    let fe = get_funs(&r, t, lw, nnames, nreps)
+    r = Rd(at=from[4], end=from[4] + lens[4], bad=0)
+    let fe = get_funs(&mut r, t, lw, nnames, nreps)
     if fe != 0:
         return fe
     if r.at != r.end:
@@ -458,7 +458,7 @@ def read_cir(t: &Txt, lw: &Lower) -> int:
 # ---- what is reached -----------------------------------------------------
 
 # Marks the function with name number `id` and everything it can reach as wanted in `seen`.
-def reach_from(lw: &Lower, id: int, seen: &buf<int>) -> void:
+def reach_from(lw: &Lower, id: int, seen: &mut buf<int>) -> void:
     let lib = &lw.lib
     let work: buf<int> = new_buf(int, lib.nf + 1)
     let nw = 0
@@ -518,12 +518,12 @@ def txt_word(s: str) -> Txt:
 
 # Leaves out of the code generated the functions that `main` cannot reach: the runtime comes
 # with every module, and a program uses a little of it. Returns how many were left out.
-def prune_unreached(lw: &Lower) -> int:
+def prune_unreached(lw: &mut Lower) -> int:
     let seen: buf<int> = new_buf(int, lw.lib.nf + 1)
     let id = lw.names.find(&txt_word("main"))
     if id < 0:
         return 0
-    reach_from(lw, id, &seen)
+    reach_from(lw, id, &mut seen)
     let dropped = 0
     for n in 0..lw.lib.nf:
         if seen[n] == 0 and lw.ext_slot[n] == 0:

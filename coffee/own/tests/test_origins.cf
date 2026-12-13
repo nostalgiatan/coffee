@@ -1,4 +1,4 @@
-use * in own_probe
+from own_probe import *
 
 def main() -> int:
     let m = 0
@@ -17,25 +17,25 @@ def main() -> int:
     m += origins(start + "    while *r > 0:\n        let z = 0\n        r = &z\n        continue\n    return 0\n", 400)
     m += origins(start + "    if True:\n        let r = r\n        x = 3\n        return *r\n    return 0\n", 303)
     m += origins("def bad() -> &str:\n    return &(\"a\" + \"b\")\n", 400)
-    let pair = "def pair(a: mut int, b: &int) -> void:\n    *a = *b\n"
-    let identity = "def identity(a: mut int) -> mut int:\n    return a\n"
-    let refs = pair + identity + "def forward(r: mut int) -> void:\n    let q = r\n"
+    let pair = "def pair(a: &mut int, b: &int) -> void:\n    *a = *b\n"
+    let identity = "def identity(a: &mut int) -> &mut int:\n    return a\n"
+    let refs = pair + identity + "def forward(r: &mut int) -> void:\n    let q = r\n"
     m += origins(refs + "    pair(identity(q), r)\n", 401)
     m += origins(refs + "    pair(r, identity(identity(q)))\n", 401)
     m += origins(refs + "    let y = 2\n    pair(identity(q), &y)\n", 0)
     m += origins(refs + "    *q = 1\n    let x = *r\n", 303)
     m += origins(refs + "    let x = *r\n    *q = 1\n", 0)
-    let edit = "def edit(x: mut int) -> void:\n    *x = 2\ndef write(r: mut int) -> int:\n"
+    let edit = "def edit(x: &mut int) -> void:\n    *x = 2\ndef write(r: &mut int) -> int:\n"
     m += origins(edit + "    let shared: &int = r\n    edit(r)\n    return *shared\n", 401)
     m += origins(edit + "    let q = &*r\n    edit(r)\n    return *q\n", 401)
     m += origins(edit + "    let q = &*r\n    let old = *q\n    edit(r)\n    return old\n", 0)
     m += origins("let root = 0\nlet saved = &root\ndef leak(x: &int) -> void:\n    saved = x\n", 400)
     let box = "class Box:\n    x: int\n    y: int\n"
-    let fields = box + "def run(r: mut Box) -> int:\n    let q = r\n    let a = mut q.x\n"
+    let fields = box + "def run(r: &mut Box) -> int:\n    let q = r\n    let a = &mut q.x\n"
     m += origins(fields + "    let b = &r.x\n    return *a\n", 401)
     m += origins(fields + "    r.x = 1\n    return *a\n", 303)
-    m += origins(fields + "    let b = mut r.y\n    return *a + *b\n", 0)
-    m += origins(box + "def bad() -> &int:\n    let b = Box { x: 1, y: 2 }\n    let q = &b\n    return &q.x\n", 400)
+    m += origins(fields + "    let b = &mut r.y\n    return *a + *b\n", 0)
+    m += origins(box + "def bad() -> &int:\n    let b = Box(x=1, y=2)\n    let q = &b\n    return &q.x\n", 400)
     m += origins(box + "def ok(b: &Box) -> &int:\n    let q = b\n    return &q.x\n", 0)
     m += origins("def bad() -> &int:\n    let n = 1\n    let q = &n\n    return &*q\n", 400)
     # The last expression and the tail arms of a match can return implicitly.
@@ -43,19 +43,19 @@ def main() -> int:
     m += origins("def bad(flag: bool, x: &int) -> &int:\n    let n = 1\n    match flag:\n        True -> &n\n        False -> x\n", 400)
     m += origins("def bad() -> &int:\n    let n = 1\n    let r = &n\n    match r:\n        q -> return q\n", 400)
     let methods = box + "    def get(self) -> &int:\n        return &self.x\n    def give(self, x: &int) -> &int:\n        return x\n"
-    m += origins(methods + "def bad() -> &int:\n    let b = Box { x: 1, y: 2 }\n    return b.get()\n", 400)
-    m += origins(methods + "def ok(x: &int) -> &int:\n    let b = Box { x: 1, y: 2 }\n    return b.give(x)\n", 0)
+    m += origins(methods + "def bad() -> &int:\n    let b = Box(x=1, y=2)\n    return b.get()\n", 400)
+    m += origins(methods + "def ok(x: &int) -> &int:\n    let b = Box(x=1, y=2)\n    return b.give(x)\n", 0)
     m += origins(methods + "def ok(b: &Box) -> &int:\n    return b.get()\n", 0)
     let via = methods + "def view(b: &Box) -> &Box:\n    return b\n"
     m += origins(via + "def ok(b: &Box) -> &int:\n    return &view(b).x\n", 0)
-    m += origins(via + "def bad() -> &int:\n    let b = Box { x: 1, y: 2 }\n    return view(&b).get()\n", 400)
-    m += origins(via + "def run() -> int:\n    let b = Box { x: 1, y: 2 }\n    let q = &b\n    let item = &q.x\n    del b\n    return *item\n", 303)
+    m += origins(via + "def bad() -> &int:\n    let b = Box(x=1, y=2)\n    return view(&b).get()\n", 400)
+    m += origins(via + "def run() -> int:\n    let b = Box(x=1, y=2)\n    let q = &b\n    let item = &q.x\n    del b\n    return *item\n", 303)
     m += origins("def recurse(x: &int, y: &int, done: bool) -> &int:\n    if done:\n        return x\n    return recurse(y, x, True)\ndef bad(x: &int) -> &int:\n    let z = 1\n    return recurse(x, &z, False)\n", 400)
-    let many = box + "def read(x: &int) -> int:\n    return *x\ndef run(r: mut Box) -> int:\n    let q = r\n    let n = 1\n"
+    let many = box + "def read(x: &int) -> int:\n    return *x\ndef run(r: &mut Box) -> int:\n    let q = r\n    let n = 1\n"
     for i in 0..121:
         many = many + "    read(n)\n"
-    m += origins(many + "    let x = mut q.x\n    let y = mut r.x\n    return *x\n", 401)
-    m += origins(many + "    let x = mut q.x\n    let y = mut r.y\n    return *x + *y\n", 0)
+    m += origins(many + "    let x = &mut q.x\n    let y = &mut r.x\n    return *x\n", 401)
+    m += origins(many + "    let x = &mut q.x\n    let y = &mut r.y\n    return *x + *y\n", 0)
     # Statement-only arguments of a value-returning call must not escape.
     m += origins("def log(a: &str, b: &str) -> bool:\n    return False\ndef check() -> bool:\n    let stage = \"compile\"\n    return log(&stage, &f\"{stage} failed\")\n", 0)
     return m

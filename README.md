@@ -25,7 +25,9 @@ coffee2 hello.cf -I library/std/src -j 1 -o hello
 ./hello
 ```
 
-函数内首次给未绑定的名字赋值会创建局部变量，也可写 `let count: int = 0`。`0..4` 不含 4。比较先于 `not` 求值，再依次是 `and`、`or`。布尔值写作 `True` 和 `False`。行注释用 `#`，块注释用 `/* ... */`。
+函数内首次给未绑定的名字赋值会创建局部变量。用 `let count: int = 0` 显式声明，后续赋值直接写 `count = 1`。`0..4` 不含 4。多分支条件写作 `if`、`elif`、`else`。比较先于 `not` 求值，再依次是 `and`、`or`。布尔值写作 `True` 和 `False`。行注释用 `#`，块注释用 `/* ... */`。
+
+Coffee 模块可按名导入（`from std import println, eprintln as warn`）、开放导入（`from std.numbers import *`）或绑定模块别名（`import std.strings as strings`，调用 `strings.trim(&text)`）。`use printf in libc of c` 专用于 C 导入。
 
 ## 读取、修改和转移资源
 
@@ -51,7 +53,9 @@ def main() -> int:
 
 程序返回 9。`size(user)` 只读借用，调用后仍可使用 `user`。方法要写字段就声明 `mut self`。`name` 是借来的字符串，存进字段前用 `clone` 取得独立副本。`save(user)` 把所有权交给 `take user`，调用后不能再读原变量。
 
-普通函数用 `mut user: User` 借用并修改对象，调用时可省略 `mut`。标量也可用 `mut n: int` 原地修改。底层可变引用写作 `&mut T`。当前编译器仍允许通过 `&T` 形参写聚合内容，局部共享别名则只读。详见[参数与借用](SYNTAX.md#参数与借用)。
+类实例用圆括号构造。有字段时逐个写出字段名和等号，如 `User(name="Ada")`。无字段类用 `Marker()`。静态方法和实例方法都用 `.` 调用。
+
+`&T` 是只读引用。通过它不能写字段、改缓冲区元素或调用 `mut self` 方法。需要修改调用方的值时，声明 `mut x: T`，如 `mut name: str` 允许用 `name = "Coffee"` 重新绑定字符串。显式可变引用的类型写作 `&mut T`，借用表达式写作 `&mut value`。详见[参数与借用](SYNTAX.md#参数与借用)。
 
 ## 文件与 JSON
 
@@ -79,7 +83,7 @@ def main() -> int:
 
 在运行目录放入内容为 `{"port":8080}` 的 `config.json`，程序会输出 `8080`。`with` 将文件的生命周期限定在块内，正常结束、提前返回或传播错误都会关闭文件。不能转移块内绑定的文件。`File` 定义了析构方法 `__drop__(self) -> void`。该方法由编译器自动调用，禁止手动调用。文件及持有文件的对象都不能克隆。
 
-`Json.parse<Config>` 由编译器按字段生成解码代码，支持 `str`、`int`、`float`、`bool` 和嵌套普通类。详见[导入规则](coffee/driver/MODULES.md)和 [JSON 解码范围](coffee/driver/JSON_DECODE.md)。
+`Json.parse<T>` 可以解码普通类、具体泛型类、变长数组 `buf<T>` 和定长数组 `[T; N]`。字段和元素还支持 `str`、`int`、`float`、`bool`。例如 `Json.parse<buf<Config>>(text)?` 读取配置列表。递归模型的每个环都要经过能用空数组终止的 `buf<T>`。详见 [JSON 解码范围](coffee/driver/JSON_DECODE.md)。
 
 ## 类型化错误
 
@@ -122,12 +126,23 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 | `tea build`、`tea run` | 构建、运行 `coffee.toml` 中配置的入口 |
 | `tea test -j 1` | 单线程运行当前包的测试 |
 
-编译器包含 SSA 优化器、ELF 目标文件生成器和链接器 `cfld`，自举无需 Rust 或 LLVM。`cfjit` 提供即时编译和沙箱。`int(N)+`、`float(N)` 中的 `N` 按字节计，`int(4)+` 对应 C 的 `int`。
+编译器包含 SSA 优化器、ELF 目标文件生成器和链接器 `cfld`，自举无需 Rust 或 LLVM。`int(N)+`、`float(N)` 中的 `N` 按字节计，`int(4)+` 对应 C 的 `int`。
 
 各阶段的测试可在对应包目录运行，包括 [兼容性测试](coffee/compat/)和[标准库测试](library/std/tests/)。另有用 Coffee 编写的[差分测试工具](coffee/driver/tools/differential.md)和[词法检查工具](coffee/lexer/tools/README.md)。
+
+### 嵌入 cfjit
+
+`cfjit prog.cir` 即时编译并执行模块，命令行可选 `--sandbox`。在单线程 Linux 宿主中，优先使用按名称调用的[库接口](coffee/jit/include/cfjit.h)。下表两组接口都在子进程执行入口。`run` 还将加载放在子进程内，父进程的模块表保持不变。
+
+| 参数和结果 | 调用已加载模块 | 加载并调用传入的 `.cir` |
+| --- | --- | --- |
+| 1 个 i64，返回 i64 | `cfjit_call_i64_isolated` | `cfjit_run_i64_isolated` |
+| 0 至 6 个 i64，返回 i64 | `cfjit_call_i64v_isolated` | `cfjit_run_i64v_isolated` |
+| 0 至 6 个 i64，无返回值 | `cfjit_call_void_isolated` | `cfjit_run_void_isolated` |
+
+状态码 0 表示正常返回，整数结果仅在成功时写入 `out`。子进程隔离不提供安全沙箱或超时。`cfjit_unsafe_sym` 只返回原始地址，不检查签名。直接调用可能终止宿主。卸载模块或释放上下文后不得继续使用模块地址。详见 [Coffee 声明](coffee/jit/include/cfjit.cfc)和[调用约束](coffee/jit/README.md#returning-plugin-failures-to-the-host)。
 
 ## 当前限制
 
 - Windows 有编译后端，原生运行时和 JIT 尚未就绪。暂不支持 macOS。
-- 尚无包管理器，也未移植第一代的 C 依赖图。接口使用静态分派，匿名函数不能捕获局部变量。
-- 第一代 Rust/LLVM 编译器已归档，最后的标签为 `rust-stage0-final`。可查阅[历史文档](docs/legacy-rust/README.md)、[两代差异](docs/explanation/stage0.md)和[项目现状](docs/explanation/status.md)。
+- 依赖需放在本地，通过 `-I` 或 `coffee.toml` 配置查找路径。接口使用静态分派，匿名函数不能捕获局部变量。详见[项目现状](docs/explanation/status.md)。

@@ -1,13 +1,13 @@
 # x86-64: one function (prologue, blocks, epilogue), and the object file.
-use * in gen
-use * in asm
-use * in gen_x86_regs
-use * in gen_x86_call
-use * in gen_x86_isel
-use * in gen_x86_vec
-use * in gen_dbg
-use * in elf
-use * in dbgtype
+from gen import *
+from asm import *
+from gen_x86_regs import *
+from gen_x86_call import *
+from gen_x86_isel import *
+from gen_x86_vec import *
+from gen_dbg import *
+from elf import *
+from dbgtype import *
 
 def g_elf(g: &Gen) -> Txt:
     return write_elf(&g.o, &g.a)
@@ -18,7 +18,7 @@ def g_win_export(g: &Gen) -> bool:
 
 # The frame of `n` bytes; on Windows a frame of a page or more is touched page by page from the top, so that the guard page of the
 # stack is reached in order.
-def g_alloc_frame(g: &Gen, n: int) -> void:
+def g_alloc_frame(g: &mut Gen, n: int) -> void:
     if tg_win64() and n > 4096:
         let left = n
         while left > 4096:
@@ -29,18 +29,18 @@ def g_alloc_frame(g: &Gen, n: int) -> void:
         return
     g.a.sub_ri(4, n)
 
-def g_save_xmm(g: &Gen) -> void:
+def g_save_xmm(g: &mut Gen) -> void:
     if g.xsave > 0:
         for k in 0..10:
             g.a.movups_st(5, 0 - g.frame + 16 * k, 6 + k)
 
-def g_restore_xmm(g: &Gen) -> void:
+def g_restore_xmm(g: &mut Gen) -> void:
     if g.xsave > 0:
         for k in 0..10:
             g.a.movups_ld(6 + k, 5, 0 - g.frame + 16 * k)
 
 # The saved registers come back by pop, from below the frame's locals.
-def g_epilogue(g: &Gen) -> void:
+def g_epilogue(g: &mut Gen) -> void:
     g_restore_xmm(g)
     if g.sframe > 0 and not g.a.acc.bm:
         g.a.add_ri(14, g.sframe)
@@ -55,7 +55,7 @@ def g_epilogue(g: &Gen) -> void:
     g.a.ret()
 
 # Generates function `f`; returns false if something could not be translated.
-def g_gen_fun(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
+def g_gen_fun(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
     g.err = 0
     g.rbase = 0
     if f.ret >= rp_first_agg():
@@ -72,8 +72,8 @@ def g_gen_fun(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
         g.emit = new_buf(int, f.nb + 1)
     # the registers are given along the plain order (a header before its loop), the code is
     # written in the rotated one
-    block_order(f, &g.ord, False)
-    block_order(f, &g.emit, True)
+    block_order(f, &mut g.ord, False)
+    block_order(f, &mut g.emit, True)
     g_alloc_regs(g, f, rs)
     g_count_uses(g, f)
     g.xsave = 0

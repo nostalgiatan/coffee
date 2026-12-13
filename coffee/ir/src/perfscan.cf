@@ -3,10 +3,10 @@
 # `--lint-perf` (findings with a place: allocation in a loop, a division by a loop-invariant value,
 # a store nobody reads, a load of the same address twice, arithmetic that does nothing, a block
 # that is allocated and only freed, many values in the frame).
-use * in fun
-use * in names
-use * in gen
-use * in op
+from fun import *
+from names import *
+from gen import *
+from op import *
 
 let stats_on = False
 let lint_on = False
@@ -26,7 +26,7 @@ def st_cols() -> int:
 let fstats = new_fnstats()
 
 def new_fnstats() -> FnStats:
-    return FnStats { nm: new_txt(), nm_at: new_buf(int, 64), v: new_buf(int, 64 * 13), n: 0 }
+    return FnStats(nm=new_txt(), nm_at=new_buf(int, 64), v=new_buf(int, 64 * 13), n=0)
 
 def set_stats() -> void:
     stats_on = True
@@ -40,7 +40,7 @@ def no_perf() -> void:
     lint_on = False
 
 # the place of a line of the flattened text: `file:line` when the driver gave the map
-def put_place(out: &Txt, ln: int) -> void:
+def put_place(out: &mut Txt, ln: int) -> void:
     if ln <= 0:
         out.put("?")
         return
@@ -58,7 +58,7 @@ let last_finding = new_txt()
 
 def finding(f: &Fun, i: int, fname: &Txt, code: &str, msg: &str) -> void:
     let t = new_txt()
-    put_place(&t, f.ln[i])
+    put_place(&mut t, f.ln[i])
     t.put(": ")
     t.put(code)
     t.put(": in '")
@@ -78,11 +78,11 @@ def is_call(op: int) -> bool:
 def callee_name(f: &Fun, names: &Names, i: int) -> Txt:
     let w = new_txt()
     if f.op[i] == int(Op.Call) or f.op[i] == int(Op.CCall):
-        names.put(&w, f.aux[i])
+        names.put(&mut w, f.aux[i])
     return w
 
 # Marks the operands of instruction `i` as escaping uses in `esc` (by value number).
-def mark_operands(f: &Fun, i: int, esc: &buf<int>) -> void:
+def mark_operands(f: &Fun, i: int, esc: &mut buf<int>) -> void:
     let op = f.op[i]
     if op == int(Op.Br) or op == int(Op.Unreachable) or op == int(Op.Const) or op == int(Op.Param) or op == int(Op.Slot) or op == int(Op.Alloc):
         return
@@ -193,7 +193,7 @@ def scan_fun(f: &Fun, names: &Names, fname: &Txt, code: int, spills: int, nsaved
                 let p = f.follow(f.a[i])
                 if p >= 0:
                     frees[p] = frees[p] + 1
-            mark_operands(f, i, &esc)
+            mark_operands(f, i, &mut esc)
             i = f.nx[i]
     if stats_on:
         let r = fstats.n
@@ -291,7 +291,7 @@ def scan_fun(f: &Fun, names: &Names, fname: &Txt, code: int, spills: int, nsaved
         lint_txt.put_int(spills)
         lint_txt.put(" values live in the frame (register pressure); split the function or shorten the live ranges\n")
 
-def pf_col(out: &Txt, v: int, w: int) -> void:
+def pf_col(out: &mut Txt, v: int, w: int) -> void:
     let t = new_txt()
     t.put_int(v)
     for k in t.n..w:
@@ -299,7 +299,7 @@ def pf_col(out: &Txt, v: int, w: int) -> void:
     out.put_all(&t)
 
 # The `--stats` table: the `top` functions with the most code, then the totals.
-def stats_report(out: &Txt, top: int) -> void:
+def stats_report(out: &mut Txt, top: int) -> void:
     let used: buf<int> = new_buf(int, fstats.n + 1)
     let tot: buf<int> = new_buf(int, st_cols())
     for r in 0..fstats.n:

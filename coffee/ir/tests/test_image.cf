@@ -1,6 +1,6 @@
-use * in say
-use * in drive
-use * in image
+from say import *
+from drive import *
+from image import *
 use fflush, system in libc of c
 
 def expect(what: int, got: int, want: int) -> int:
@@ -16,57 +16,57 @@ def exe_of(im: &Image, main_at: int) -> Txt:
     let out = new_txt()
     let base = 4194304
     let code_at = 192
-    w32(&out, 1179403647)
+    w32(&mut out, 1179403647)
     out.put_byte(2)
     out.put_byte(1)
     out.put_byte(1)
     for k in 0..9:
         out.put_byte(0)
-    w16(&out, 2)
-    w16(&out, 62)
-    w32(&out, 1)
-    w64(&out, base + 128)
-    w64(&out, 64)
-    w64(&out, 0)
-    w32(&out, 0)
-    w16(&out, 64)
-    w16(&out, 56)
-    w16(&out, 1)
-    w16(&out, 0)
-    w16(&out, 0)
-    w16(&out, 0)
+    w16(&mut out, 2)
+    w16(&mut out, 62)
+    w32(&mut out, 1)
+    w64(&mut out, base + 128)
+    w64(&mut out, 64)
+    w64(&mut out, 0)
+    w32(&mut out, 0)
+    w16(&mut out, 64)
+    w16(&mut out, 56)
+    w16(&mut out, 1)
+    w16(&mut out, 0)
+    w16(&mut out, 0)
+    w16(&mut out, 0)
     # the one program header: load everything, readable, writable, executable
-    w32(&out, 1)
-    w32(&out, 7)
-    w64(&out, 0)
-    w64(&out, base)
-    w64(&out, base)
+    w32(&mut out, 1)
+    w32(&mut out, 7)
+    w64(&mut out, 0)
+    w64(&mut out, base)
+    w64(&mut out, base)
     let trap_at = image_round(code_at + im.b.n, 16)
-    w64(&out, trap_at + 16)
-    w64(&out, trap_at + 16)
-    w64(&out, 4096)
-    pad_to(&out, 128)
+    w64(&mut out, trap_at + 16)
+    w64(&mut out, trap_at + 16)
+    w64(&mut out, 4096)
+    pad_to(&mut out, 128)
     # call main; mov edi, eax; mov eax, 60; syscall
     out.put_byte(232)
-    w32(&out, (code_at + main_at) - (128 + 5))
+    w32(&mut out, (code_at + main_at) - (128 + 5))
     out.put_byte(137)
     out.put_byte(199)
     out.put_byte(184)
-    w32(&out, 60)
+    w32(&mut out, 60)
     out.put_byte(15)
     out.put_byte(5)
-    pad_to(&out, code_at)
+    pad_to(&mut out, code_at)
     out.put_all(&im.b)
     # every external function is this: exit(99)
     for k in 0..im.nimp:
         let slot = code_at + im.imp_slot[k]
         for q in 0..8:
             out.b[slot + q] = ((base + trap_at) >> (8 * q)) & 255
-    pad_to(&out, 16)
+    pad_to(&mut out, 16)
     out.put_byte(191)
-    w32(&out, 99)
+    w32(&mut out, 99)
     out.put_byte(184)
-    w32(&out, 60)
+    w32(&mut out, 60)
     out.put_byte(15)
     out.put_byte(5)
     return out
@@ -75,11 +75,11 @@ def exe_of(im: &Image, main_at: int) -> Txt:
 def run_image(src: str) -> int:
     let t = new_tys()
     let g = new_globals()
-    let lw = module_of(bytes_of_str(&src), len(src), 1, "", &t, &g)
+    let lw = module_of(bytes_of_str(&src), len(src), 1, "", &mut t, &mut g)
     if lw.bad > 0:
         return -1
     lw.generate()
-    let im = image_of(&lw)
+    let im = image_of(&mut lw)
     if im.err != 0:
         return -2
     let w = new_txt()

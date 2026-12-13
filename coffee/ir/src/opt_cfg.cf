@@ -1,7 +1,7 @@
-use * in ssa
+from ssa import *
 
 # Takes `i` out of its block's list (a parameter is not in that list).
-def unlink(f: &Fun, i: int) -> void:
+def unlink(f: &mut Fun, i: int) -> void:
     let b = f.blk[i]
     let p = f.pv[i]
     let n = f.nx[i]
@@ -17,7 +17,7 @@ def unlink(f: &Fun, i: int) -> void:
     f.nx[i] = -1
 
 # One use fewer for every operand of `i`.
-def unuse(f: &Fun, i: int) -> void:
+def unuse(f: &mut Fun, i: int) -> void:
     for k in 0..f.nval(i):
         let v = f.val_at(i, k)
         if v >= 0:
@@ -25,7 +25,7 @@ def unuse(f: &Fun, i: int) -> void:
             f.uses[x] = f.uses[x] - 1
 
 # An edge that goes nowhere any more: its arguments are not used.
-def cut_edge(f: &Fun, e: int) -> void:
+def cut_edge(f: &mut Fun, e: int) -> void:
     if f.eto[e] < 0:
         return
     for k in 0..f.eargn[e]:
@@ -35,7 +35,7 @@ def cut_edge(f: &Fun, e: int) -> void:
     f.eto[e] = -1
 
 # Deletes instruction `i`: out of its list, its operands unused, its edges cut.
-def delete_inst(f: &Fun, i: int) -> void:
+def delete_inst(f: &mut Fun, i: int) -> void:
     unuse(f, i)
     let o = f.op[i]
     if o == int(Op.Br) or o == int(Op.CondBr) or o == int(Op.Switch):
@@ -46,7 +46,7 @@ def delete_inst(f: &Fun, i: int) -> void:
 # ---- constant branches ---------------------------------------------------
 
 # `condbr` on a constant is a `br` to the edge taken; the other edge is cut.
-def fold_branches(f: &Fun) -> bool:
+def fold_branches(f: &mut Fun) -> bool:
     let changed = False
     for b in 0..f.nb:
         let t = f.blast[b]
@@ -72,7 +72,7 @@ def fold_branches(f: &Fun) -> bool:
 
 # An edge into a block that only jumps on goes to where that block goes, with what that jump passes.
 # The forwarding block loses its predecessors and is dropped as unreachable.
-def thread_jumps(f: &Fun) -> bool:
+def thread_jumps(f: &mut Fun) -> bool:
     let changed = False
     for e in 0..f.ne:
         let guard = 0
@@ -100,7 +100,7 @@ def thread_jumps(f: &Fun) -> bool:
 # ---- unreachable blocks --------------------------------------------------
 
 # Removes the blocks no path from the entry reaches, and renumbers the rest.
-def drop_unreachable(f: &Fun) -> bool:
+def drop_unreachable(f: &mut Fun) -> bool:
     let seen: buf<int> = new_buf(int, f.nb + 1)
     let stack: buf<int> = new_buf(int, f.nb + 1)
     let sp = 0
@@ -182,7 +182,7 @@ def pred_first(f: &Fun, b: int) -> int:
     return -1
 
 # A block that only one block enters, by a plain jump, joins that block.
-def merge_blocks(f: &Fun) -> bool:
+def merge_blocks(f: &mut Fun) -> bool:
     let changed = False
     # how many edges enter each block, and the first: joining blocks changes neither for the others
     let pcn: buf<int> = new_buf(int, f.nb + 1)
@@ -260,7 +260,7 @@ def removable(f: &Fun, i: int) -> bool:
 
 # Removes the instructions whose value nobody uses, from the end of each block backwards.
 # The use counts, from the instructions and edges that are there.
-def recount_uses(f: &Fun) -> void:
+def recount_uses(f: &mut Fun) -> void:
     for i in 0..f.ni:
         f.uses[i] = 0
     for b in 0..f.nb:
@@ -278,7 +278,7 @@ def recount_uses(f: &Fun) -> void:
                 let x = f.follow(f.pool[f.eargs[e] + k])
                 f.uses[x] = f.uses[x] + 1
 
-def dead_code(f: &Fun) -> bool:
+def dead_code(f: &mut Fun) -> bool:
     let changed = False
     recount_uses(f)
     for b in 0..f.nb:
@@ -293,7 +293,7 @@ def dead_code(f: &Fun) -> bool:
 
 # Removes the parameters of the blocks (not the entry's) that nobody uses, and the
 # arguments the edges pass to them.
-def dead_params(f: &Fun) -> bool:
+def dead_params(f: &mut Fun) -> bool:
     let changed = False
     for b in 1..f.nb:
         let n = f.npar[b]
@@ -363,7 +363,7 @@ def dead_params(f: &Fun) -> bool:
     return changed
 
 # Puts the just-made `x` (at the end of its block) right before `i`.
-def link_before(f: &Fun, x: int, i: int) -> void:
+def link_before(f: &mut Fun, x: int, i: int) -> void:
     unlink(f, x)
     let p = f.pv[i]
     f.blk[x] = f.blk[i]

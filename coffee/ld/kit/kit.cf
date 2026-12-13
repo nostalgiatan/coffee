@@ -1,7 +1,7 @@
 # Helpers for the tests: a small writer of x86-64 relocatable objects with any sections,
 # symbols and relocations (the compiler's own `elf.cf` writes only what it needs), a writer
 # of `ar` archives, and running a linked program.
-use * in exe
+from exe import *
 use system, chmod in libc of c
 
 class Mk:
@@ -87,7 +87,7 @@ class Mk:
         self.r_sym.push(sym)
         self.r_add.push(addend)
 
-    def shdr(self, t: &Txt, name: int, ty: int, flags: int, off: int, size: int, link: int, info: int, align: int, ent: int) -> void:
+    def shdr(self, t: &mut Txt, name: int, ty: int, flags: int, off: int, size: int, link: int, info: int, align: int, ent: int) -> void:
         put32(t, name)
         put32(t, ty)
         put64(t, flags)
@@ -107,14 +107,14 @@ class Mk:
                 nl = nl + 1
         # the symbol table: the null symbol, then ours
         let syms = new_txt()
-        put_zeros(&syms, 24)
+        put_zeros(&mut syms, 24)
         for k in 0..self.y_info.n:
-            put32(&syms, self.y_name.b[k])
+            put32(&mut syms, self.y_name.b[k])
             syms.put_byte(self.y_info.b[k])
             syms.put_byte(0)
-            put16(&syms, self.y_shndx.b[k])
-            put64(&syms, self.y_val.b[k])
-            put64(&syms, self.y_size.b[k])
+            put16(&mut syms, self.y_shndx.b[k])
+            put64(&mut syms, self.y_val.b[k])
+            put64(&mut syms, self.y_size.b[k])
         let strs = new_txt()
         strs.put_byte(0)
         strs.put_all(&self.st)
@@ -128,9 +128,9 @@ class Mk:
             let start = rela.n
             for k in 0..self.r_sec.n:
                 if self.r_sec.b[k] == s:
-                    put64(&rela, self.r_off.b[k])
-                    put64(&rela, (self.r_sym.b[k] << 32) | self.r_type.b[k])
-                    put64(&rela, self.r_add.b[k])
+                    put64(&mut rela, self.r_off.b[k])
+                    put64(&mut rela, (self.r_sym.b[k] << 32) | self.r_type.b[k])
+                    put64(&mut rela, self.r_add.b[k])
             if rela.n > start:
                 rs.push(s)
                 ro.push(start)
@@ -150,7 +150,7 @@ class Mk:
         names.put(".shstrtab")
         names.put_byte(0)
         let out = new_txt()
-        put_zeros(&out, 64)
+        put_zeros(&mut out, 64)
         let off_data = out.n
         out.put_all(&self.s_data)
         let off_rela = out.n
@@ -166,34 +166,34 @@ class Mk:
         let off_sh = out.n
         let nsh = 1 + ns + rs.n + 3
         let symtab_ix = 1 + ns + rs.n
-        self.shdr(&out, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        self.shdr(&mut out, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         for s in 0..ns:
-            self.shdr(&out, self.s_name.b[s], self.s_type.b[s], self.s_flags.b[s], off_data + self.s_at.b[s], self.s_size.b[s], 0, 0, self.s_align.b[s], 0)
+            self.shdr(&mut out, self.s_name.b[s], self.s_type.b[s], self.s_flags.b[s], off_data + self.s_at.b[s], self.s_size.b[s], 0, 0, self.s_align.b[s], 0)
         for k in 0..rs.n:
-            self.shdr(&out, n_rela, 4, 64, off_rela + ro.b[k], rz.b[k], symtab_ix, rs.b[k], 8, 24)
-        self.shdr(&out, n_sym, 2, 0, off_sym, syms.n, symtab_ix + 1, nl + 1, 8, 24)
-        self.shdr(&out, n_str, 3, 0, off_str, strs.n, 0, 0, 1, 0)
-        self.shdr(&out, n_shs, 3, 0, off_shs, names.n, 0, 0, 1, 0)
+            self.shdr(&mut out, n_rela, 4, 64, off_rela + ro.b[k], rz.b[k], symtab_ix, rs.b[k], 8, 24)
+        self.shdr(&mut out, n_sym, 2, 0, off_sym, syms.n, symtab_ix + 1, nl + 1, 8, 24)
+        self.shdr(&mut out, n_str, 3, 0, off_str, strs.n, 0, 0, 1, 0)
+        self.shdr(&mut out, n_shs, 3, 0, off_shs, names.n, 0, 0, 1, 0)
         let h = new_txt()
         h.put_byte(127)
         h.put("ELF")
         h.put_byte(2)
         h.put_byte(1)
         h.put_byte(1)
-        put_zeros(&h, 9)
-        put16(&h, 1)
-        put16(&h, 62)
-        put32(&h, 1)
-        put64(&h, 0)
-        put64(&h, 0)
-        put64(&h, off_sh)
-        put32(&h, 0)
-        put16(&h, 64)
-        put16(&h, 0)
-        put16(&h, 0)
-        put16(&h, 64)
-        put16(&h, nsh)
-        put16(&h, nsh - 1)
+        put_zeros(&mut h, 9)
+        put16(&mut h, 1)
+        put16(&mut h, 62)
+        put32(&mut h, 1)
+        put64(&mut h, 0)
+        put64(&mut h, 0)
+        put64(&mut h, off_sh)
+        put32(&mut h, 0)
+        put16(&mut h, 64)
+        put16(&mut h, 0)
+        put16(&mut h, 0)
+        put16(&mut h, 64)
+        put16(&mut h, nsh)
+        put16(&mut h, nsh - 1)
         for k in 0..64:
             out.b[k] = h.b[k]
         return out
@@ -201,21 +201,21 @@ class Mk:
 def new_mk() -> Mk:
     let sh = new_txt()
     sh.put_byte(0)
-    return Mk { sh: sh, st: new_txt(), s_name: new_col(), s_type: new_col(), s_flags: new_col(), s_align: new_col(), s_size: new_col(), s_data: new_txt(), s_at: new_col(), y_name: new_col(), y_info: new_col(), y_shndx: new_col(), y_val: new_col(), y_size: new_col(), r_sec: new_col(), r_off: new_col(), r_type: new_col(), r_sym: new_col(), r_add: new_col() }
+    return Mk(sh=sh, st=new_txt(), s_name=new_col(), s_type=new_col(), s_flags=new_col(), s_align=new_col(), s_size=new_col(), s_data=new_txt(), s_at=new_col(), y_name=new_col(), y_info=new_col(), y_shndx=new_col(), y_val=new_col(), y_size=new_col(), r_sec=new_col(), r_off=new_col(), r_type=new_col(), r_sym=new_col(), r_add=new_col())
 
 # An object with `.text` that is `mov eax, v; ret` at `name`.
 def const_fn_obj(name: &str, v: int) -> Txt:
     let m = new_mk()
     let code = new_txt()
     code.put_byte(184)
-    put32(&code, v)
+    put32(&mut code, v)
     code.put_byte(195)
     let t = m.text(&code)
     let f = m.func(name, t, 0)
     return m.bytes()
 
 # Pads `t` with spaces to `n` bytes.
-def field(t: &Txt, n: int) -> void:
+def field(t: &mut Txt, n: int) -> void:
     while t.n < n:
         t.put_byte(32)
 
@@ -235,17 +235,17 @@ class Ar:
         let hd = new_txt()
         hd.put(name)
         hd.put("/")
-        field(&hd, 16)
+        field(&mut hd, 16)
         hd.put("0")
-        field(&hd, 28)
+        field(&mut hd, 28)
         hd.put("0")
-        field(&hd, 34)
+        field(&mut hd, 34)
         hd.put("0")
-        field(&hd, 40)
+        field(&mut hd, 40)
         hd.put("644")
-        field(&hd, 48)
+        field(&mut hd, 48)
         hd.put_int(obj.n)
-        field(&hd, 58)
+        field(&mut hd, 58)
         hd.put("`\n")
         self.body.put_all(&hd)
         self.body.put_all(obj)
@@ -274,17 +274,17 @@ class Ar:
         t.put("!<arch>\n")
         let hd = new_txt()
         hd.put("/")
-        field(&hd, 16)
+        field(&mut hd, 16)
         hd.put("0")
-        field(&hd, 28)
+        field(&mut hd, 28)
         hd.put("0")
-        field(&hd, 34)
+        field(&mut hd, 34)
         hd.put("0")
-        field(&hd, 40)
+        field(&mut hd, 40)
         hd.put("0")
-        field(&hd, 48)
+        field(&mut hd, 48)
         hd.put_int(nbytes)
-        field(&hd, 58)
+        field(&mut hd, 58)
         hd.put("`\n")
         t.put_all(&hd)
         for j in 0..4:
@@ -300,10 +300,10 @@ class Ar:
         return t
 
 def new_ar() -> Ar:
-    return Ar { body: new_txt(), at: new_col(), nm: new_txt(), nm_mem: new_col() }
+    return Ar(body=new_txt(), at=new_col(), nm=new_txt(), nm_mem=new_col())
 
 # Links the added inputs and writes the executable; false if the link failed.
-def write_linked(l: &Linker, path: &str) -> bool:
+def write_linked(l: &mut Linker, path: &str) -> bool:
     let exe = link_exe(l)
     if exe.n == 0:
         return False
@@ -319,7 +319,7 @@ def run_code(path: &str) -> int:
         return 0 - 1
     return st // 256
 
-def add_obj(l: &Linker, o: &Txt, name: &str) -> void:
+def add_obj(l: &mut Linker, o: &Txt, name: &str) -> void:
     let w = txt_of(name)
     l.add_file(o, &w)
 
@@ -333,7 +333,7 @@ def hex_val(c: int) -> int:
     return 0 - 1
 
 # Appends the bytes written as hex digit pairs (`"E8 00 00 00 00"`; spaces are ignored).
-def hex(t: &Txt, s: &str) -> void:
+def hex(t: &mut Txt, s: &str) -> void:
     let hi = 0 - 1
     for k in 0..len(s):
         let v = hex_val(ch(s, k))
@@ -348,7 +348,7 @@ def hex(t: &Txt, s: &str) -> void:
 def caller_obj(names: &str) -> Txt:
     let m = new_mk()
     let c = new_txt()
-    hex(&c, "4531C0")
+    hex(&mut c, "4531C0")
     let sy = new_col()
     let at = new_col()
     let p = 0
@@ -357,13 +357,13 @@ def caller_obj(names: &str) -> Txt:
         if k == len(names) or ch(names, k) == 32:
             if word.n > 0:
                 at.push(c.n + 1)
-                hex(&c, "E8 00000000 4101C0")
+                hex(&mut c, "E8 00000000 4101C0")
                 let nm = txt_str(&word)
                 sy.push(m.undef(&nm))
             word.clear()
         else:
             word.put_byte(ch(names, k))
-    hex(&c, "4489C0 C3")
+    hex(&mut c, "4489C0 C3")
     let t = m.text(&c)
     let f = m.func("main", t, 0)
     for k in 0..at.n:
@@ -374,9 +374,9 @@ def caller_obj(names: &str) -> Txt:
 def fn_calling(name: &str, v: int, calls: &str) -> Txt:
     let m = new_mk()
     let c = new_txt()
-    hex(&c, "B8")
-    put32(&c, v)
-    hex(&c, "C3")
+    hex(&mut c, "B8")
+    put32(&mut c, v)
+    hex(&mut c, "C3")
     let t = m.text(&c)
     let f = m.func(name, t, 0)
     return m.bytes()

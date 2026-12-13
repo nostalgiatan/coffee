@@ -1,11 +1,13 @@
 # "from" and "import" are contextual. Consult the file's tokens only when a
 # physical line looks like an import, so block comments stay untouched.
-def is_from_line(src: &Txt, lo: int, hi: int) -> bool:
-    return hi - lo >= 5 and src.b[lo] == 'f' and src.b[lo + 1] == 'r' and src.b[lo + 2] == 'o' and src.b[lo + 3] == 'm' and (src.b[lo + 4] == 32 or src.b[lo + 4] == 9)
+def is_import_line(src: &Txt, lo: int, hi: int) -> bool:
+    if hi - lo >= 5 and src.b[lo] == 'f' and slice(src, lo, lo + 4).is("from"):
+        return src.b[lo + 4] == 32 or src.b[lo + 4] == 9
+    return hi - lo >= 7 and src.b[lo] == 'i' and slice(src, lo, lo + 6).is("import") and (src.b[lo + 6] == 32 or src.b[lo + 6] == 9)
 
-# Accumulate only identifier components. Return the first selected name,
+# Accumulate only identifier components. Return the first name, '*' or 'as',
 # or -1 for malformed paths, lists, aliases or multi-line imports.
-def from_members(src: &Txt, tk: &Tokens, start: int, module: &Txt) -> int:
+def import_members(src: &Txt, tk: &Tokens, start: int, module: &mut Txt) -> int:
     let q = start + 1
     while True:
         if not module_ident(tk.kind_at(q)):
@@ -17,10 +19,20 @@ def from_members(src: &Txt, tk: &Tokens, start: int, module: &Txt) -> int:
             break
         module.put_byte('.')
         q += 1
+    if src.b[tk.start[start]] == 'i':
+        if tk.kind_at(q) == int(Tk.KwAs) and module_ident(tk.kind_at(q + 1)) and tk.kind_at(q + 2) == int(Tk.Newline) and tk.line[q + 2] == tk.line[start]:
+            return q
+        return -1
     if tk.kind_at(q) != int(Tk.Ident) or not slice(src, tk.start[q], tk.end[q]).is("import"):
         return -1
     q += 1
     let first = q
+    if tk.kind_at(q) == int(Tk.Star):
+        # A trailing '*' normally continues an arithmetic expression, so
+        # the lexer can omit Newline. Check the physical line instead.
+        if tk.line[q] == tk.line[start] and (tk.kind_at(q + 1) == int(Tk.Newline) or tk.line[q + 1] > tk.line[q]):
+            return first
+        return -1
     while True:
         if not module_ident(tk.kind_at(q)):
             return -1
@@ -40,7 +52,7 @@ def from_members(src: &Txt, tk: &Tokens, start: int, module: &Txt) -> int:
 
 # Only std and std.* use the standard library layout. An unrelated fs.cf
 # beside the entry must never satisfy "from std.fs import ...".
-def from_dirs(module: &Txt, dir: &Txt, root: &Txt, dirs: &Txt, leaf: &Txt) -> Txt:
+def from_dirs(module: &Txt, dir: &Txt, root: &Txt, dirs: &Txt, leaf: &mut Txt) -> Txt:
     let stdlib = module.is("std") or find_in(module, 0, module.n, "std.") == 0
     let begin = 0
     if stdlib and module.n > 3:

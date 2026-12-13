@@ -1,5 +1,5 @@
 # A nonzero effect is a global class row + 1. Zero has no error class to match.
-use * in sema
+from sema import *
 
 # Listener declarations are already bound to the token of their target.
 # Follow those identities, so unrelated nested functions can share a name.
@@ -24,12 +24,12 @@ def listener_cycle(a: &Ast, fn: int) -> bool:
         at = target - 1
     return False
 
-def effect_accepts(g: &Syms, expected: int, actual: int) -> bool:
+def effect_accepts(g: &mut Syms, expected: int, actual: int) -> bool:
     return effect_chain(g, expected, actual, False)
 
 # Even an exact match must reach the builtin. A positional raise constructor
 # initializes only Error's fields, so check every intervening class for fields.
-def effect_chain(g: &Syms, expected: int, actual: int, plain: bool) -> bool:
+def effect_chain(g: &mut Syms, expected: int, actual: int, plain: bool) -> bool:
     if expected <= 0 or expected > g.n or actual <= 0 or actual > g.n:
         return False
     let row = actual - 1
@@ -63,7 +63,7 @@ def effect_chain(g: &Syms, expected: int, actual: int, plain: bool) -> bool:
 
 # Resolve a raises/except name before signature types have been declared.
 # A scope row's info retains the global row, including for imported classes.
-def effect_type(g: &Syms, a: &Ast, m: int, tok: int) -> int:
+def effect_type(g: &mut Syms, a: &Ast, m: int, tok: int) -> int:
     if tok < 0 or tok >= a.toks.count or a.toks.kind[tok] != int(Tk.Ident):
         return 0
     let row = g.find_in_module(a, tok, m)

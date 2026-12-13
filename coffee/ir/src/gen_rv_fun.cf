@@ -1,37 +1,37 @@
 # riscv64: one function (prologue, blocks, epilogue), and the object file.
-use * in gen
-use * in asm
-use * in asm_rv
-use * in target_rv
-use * in gen_x86_regs
-use * in regalloc
-use * in gen_x86_call
-use * in gen_x86_isel
-use * in gen_rv_regs
-use * in gen_rv_call
-use * in gen_rv_isel
-use * in gen_rv_vec
-use * in gen_dbg
-use * in elf
-use * in dbgtype
+from gen import *
+from asm import *
+from asm_rv import *
+from target_rv import *
+from gen_x86_regs import *
+from regalloc import *
+from gen_x86_call import *
+from gen_x86_isel import *
+from gen_rv_regs import *
+from gen_rv_call import *
+from gen_rv_isel import *
+from gen_rv_vec import *
+from gen_dbg import *
+from elf import *
+from dbgtype import *
 
 # Frees the frame and returns.
-def gr_epilogue(g: &Gen) -> void:
+def gr_epilogue(g: &mut Gen) -> void:
     for k in 0..g.nsaved:
         if g.saved[k] >= 32:
-            rv_fldst(&g.a, True, g.saved[k] - 32, tr_fp(), 16 + g.rbase + 8 * k, 8)
+            rv_fldst(&mut g.a, True, g.saved[k] - 32, tr_fp(), 16 + g.rbase + 8 * k, 8)
         else:
-            rv_ld(&g.a, g.saved[k], tr_fp(), 16 + g.rbase + 8 * k, 8)
-    rv_ld(&g.a, tr_ra(), tr_fp(), 8, 8)
+            rv_ld(&mut g.a, g.saved[k], tr_fp(), 16 + g.rbase + 8 * k, 8)
+    rv_ld(&mut g.a, tr_ra(), tr_fp(), 8, 8)
     if g.sframe > 0:
-        rv_bump(&g.a, rv_sbx_sh(), 0 - g.sframe)
-    rv_ld(&g.a, tr_fp(), tr_fp(), 0, 8)
-    rv_addi(&g.a, 2, 2, g.frame)
-    rv_ret(&g.a)
+        rv_bump(&mut g.a, rv_sbx_sh(), 0 - g.sframe)
+    rv_ld(&mut g.a, tr_fp(), tr_fp(), 0, 8)
+    rv_addi(&mut g.a, 2, 2, g.frame)
+    rv_ret(&mut g.a)
 
 # Generates function `f`; returns false if something could not be translated. If a branch is out of reach (a conditional one
 # reaches 4 KiB, a jump 1 MiB) the function is made again with the longer forms.
-def gr_gen_fun(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
+def gr_gen_fun(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
     rv_far = 0
     rv_range_miss = 0
     rv_err = False
@@ -45,7 +45,7 @@ def gr_gen_fun(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
     rv_far = 0
     return ok
 
-def gr_gen_fun1(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
+def gr_gen_fun1(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
     g.err = 0
     g.rbase = 0
     if f.ret >= rp_first_agg():
@@ -59,8 +59,8 @@ def gr_gen_fun1(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
         g.ord = new_buf(int, f.nb + 1)
         g.emit = new_buf(int, f.nb + 1)
     # the registers are given along the plain order, the code is written in the rotated one
-    block_order(f, &g.ord, False)
-    block_order(f, &g.emit, True)
+    block_order(f, &mut g.ord, False)
+    block_order(f, &mut g.emit, True)
     g_count_uses(g, f)
     gr_alloc_regs(g, f, rs)
     gr_layout(g, f, rs)
@@ -68,21 +68,21 @@ def gr_gen_fun1(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
     for b in 0..f.nb:
         g.a.new_label()
     # s0 = sp = the bottom of the frame, where the caller's s0 and ra are saved
-    rv_addi(&g.a, 2, 2, 0 - g.frame)
-    rv_st(&g.a, 2, 0, tr_fp(), 8)
-    rv_st(&g.a, 2, 8, tr_ra(), 8)
-    rv_mov_rr(&g.a, tr_fp(), 2)
+    rv_addi(&mut g.a, 2, 2, 0 - g.frame)
+    rv_st(&mut g.a, 2, 0, tr_fp(), 8)
+    rv_st(&mut g.a, 2, 8, tr_ra(), 8)
+    rv_mov_rr(&mut g.a, tr_fp(), 2)
     if g.sframe > 0:
-        rv_bump(&g.a, rv_sbx_sh(), g.sframe)
+        rv_bump(&mut g.a, rv_sbx_sh(), g.sframe)
     let ci = 0
     if g.rbase > 0:
-        rv_st(&g.a, tr_fp(), 16, tr_int_arg(0), 8)
+        rv_st(&mut g.a, tr_fp(), 16, tr_int_arg(0), 8)
         ci = 1
     for k in 0..g.nsaved:
         if g.saved[k] >= 32:
-            rv_fldst(&g.a, False, g.saved[k] - 32, tr_fp(), 16 + g.rbase + 8 * k, 8)
+            rv_fldst(&mut g.a, False, g.saved[k] - 32, tr_fp(), 16 + g.rbase + 8 * k, 8)
         else:
-            rv_st(&g.a, tr_fp(), 16 + g.rbase + 8 * k, g.saved[k], 8)
+            rv_st(&mut g.a, tr_fp(), 16 + g.rbase + 8 * k, g.saved[k], 8)
     # the parameters of the entry block
     let cx = 0
     let cs = 0
@@ -97,7 +97,7 @@ def gr_gen_fun1(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
                     gr_st(g, p, tr_int_arg(ci))
                 ci = ci + 1
             else:
-                rv_ld(&g.a, tr_s1(), tr_fp(), g.frame + 8 * cs, 8)
+                rv_ld(&mut g.a, tr_s1(), tr_fp(), g.frame + 8 * cs, 8)
                 if r >= rp_first_agg():
                     gr_copy_mem(g, gr_sb(g, p), g.voff[p], tr_s1(), 0, rsize(rs, r))
                 else:
@@ -106,12 +106,12 @@ def gr_gen_fun1(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
         else:
             if cx < tr_nfloat_args():
                 if g.xhome[p] >= 0:
-                    rv_fmv_ff(&g.a, g.xhome[p], tr_float_arg(cx))
+                    rv_fmv_ff(&mut g.a, g.xhome[p], tr_float_arg(cx))
                 else:
-                    rv_fldst(&g.a, False, tr_float_arg(cx), gr_sb(g, p), g.voff[p], rsize_scalar(r))
+                    rv_fldst(&mut g.a, False, tr_float_arg(cx), gr_sb(g, p), g.voff[p], rsize_scalar(r))
                 cx = cx + 1
             else:
-                rv_ld(&g.a, tr_s1(), tr_fp(), g.frame + 8 * cs, 8)
+                rv_ld(&mut g.a, tr_s1(), tr_fp(), g.frame + 8 * cs, 8)
                 gr_st(g, p, tr_s1())
                 cs = cs + 1
         p = f.nx[p]
@@ -121,17 +121,17 @@ def gr_gen_fun1(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
         if g.dv[g.did[c]] != c:
             continue
         if g.home[c] >= 0:
-            rv_li(&g.a, g.home[c], f.aux[c])
+            rv_li(&mut g.a, g.home[c], f.aux[c])
         elif g.xhome[c] >= 0:
             let single = f.rep[c] == int(Rp.F32)
             if f.aux[c] == 0:
-                rv_fmv_to(&g.a, g.xhome[c], 0, single)
+                rv_fmv_to(&mut g.a, g.xhome[c], 0, single)
             else:
                 let bits = f.aux[c]
                 if single:
                     bits = bits & 4294967295
-                rv_li(&g.a, tr_s0(), bits)
-                rv_fmv_to(&g.a, g.xhome[c], tr_s0(), single)
+                rv_li(&mut g.a, tr_s0(), bits)
+                rv_fmv_to(&mut g.a, g.xhome[c], tr_s0(), single)
     g.mk_n = 0
     let last_ln = 0
     for oi in 0..f.nb:
@@ -153,7 +153,7 @@ def gr_gen_fun1(g: &Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
                 nxt = g.emit[oi + 1]
             gr_gen_inst(g, f, rs, sy, i, nxt)
             i = f.nx[i]
-    let ok = rv_end_fun(&g.a)
+    let ok = rv_end_fun(&mut g.a)
     let w = new_txt()
     for k in 0..len(f.nm):
         w.put_byte(f.nm[k])

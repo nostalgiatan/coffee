@@ -1,15 +1,15 @@
 # x86-64: which registers a value may live in, the allocation of them over live ranges, the frame layout and the moves along edges. The machine's facts (the pool, the caller-saved slots, call masks) are in target_x86.cf.
-use * in gen
-use * in regalloc
-use * in asm
-use * in gen_x86_call
-use * in gen_x86_isel
-use * in gen_x86_vec
-use * in gen_x86_fun
-use * in gen_dbg
-use * in target_x86
-use * in elf
-use * in dbgtype
+from gen import *
+from regalloc import *
+from asm import *
+from gen_x86_call import *
+from gen_x86_isel import *
+from gen_x86_vec import *
+from gen_x86_fun import *
+from gen_dbg import *
+from target_x86 import *
+from elf import *
+from dbgtype import *
 
 # Does instruction `i` make a call (so that the registers a callee may write are lost)?
 def g_is_clobber(g: &Gen, f: &Fun, i: int) -> bool:
@@ -99,7 +99,7 @@ def g_at_call(g: &Gen, p: int) -> bool:
 # `g.dv`, `g.dn`, `g.coal`): the part of register allocation every target shares. `home` and `xhome` are cleared;
 # the number of such values is returned. With `hoist`, float constants used in loops get a value of their own to keep in a register.
 # Live ranges are single intervals of the block order, made from the liveness of every block.
-def g_live_ranges(g: &Gen, f: &Fun, rs: &Reps, hoist: bool) -> int:
+def g_live_ranges(g: &mut Gen, f: &Fun, rs: &Reps, hoist: bool) -> int:
     let n = f.ni
     if len(g.home) < n + 1:
         g.home = new_buf(int, n + 1)
@@ -384,7 +384,7 @@ def g_live_ranges(g: &Gen, f: &Fun, rs: &Reps, hoist: bool) -> int:
     return nd
 
 # Chooses a register for the values that deserve one: `home` of every value (-1 for the frame).
-def g_alloc_regs(g: &Gen, f: &Fun, rs: &Reps) -> void:
+def g_alloc_regs(g: &mut Gen, f: &Fun, rs: &Reps) -> void:
     let nd = g_live_ranges(g, f, rs, True)
     if nd == 0:
         return
@@ -468,14 +468,14 @@ def g_alloc_regs(g: &Gen, f: &Fun, rs: &Reps) -> void:
             g.nsaved = g.nsaved + 1
 
 # Gives every value its place; the size of the frame.
-def g_layout(g: &Gen, f: &Fun, rs: &Reps) -> void:
+def g_layout(g: &mut Gen, f: &Fun, rs: &Reps) -> void:
     layout_frame(g, f, rs, 0, True, 0)
 
 # ---- edges -------------------------------------------------------------
 
 # Copies what edge `e` passes into the parameters of the block it enters; through a scratch
 # area when an argument is itself a parameter of that block (the copies are simultaneous).
-def g_edge_copy(g: &Gen, f: &Fun, rs: &Reps, e: int) -> void:
+def g_edge_copy(g: &mut Gen, f: &Fun, rs: &Reps, e: int) -> void:
     let to = f.eto[e]
     let n = f.eargn[e]
     if n == 0:
@@ -537,7 +537,7 @@ def g_move_src(g: &Gen, f: &Fun, x: int) -> int:
 
 # The simultaneous copies of edge `e` into the parameters (all in registers) as moves in an order
 # where no move overwrites what a later one reads; a cycle is broken through a scratch register.
-def g_edge_moves(g: &Gen, f: &Fun, e: int) -> void:
+def g_edge_moves(g: &mut Gen, f: &Fun, e: int) -> void:
     let to = f.eto[e]
     let n = f.eargn[e]
     let pd: buf<int> = new_buf(int, n + 1)
@@ -587,7 +587,7 @@ def g_edge_moves(g: &Gen, f: &Fun, e: int) -> void:
 
 # One move: parameter `p` from the value `ax` (which sits in the register numbered `src`, or -2 / -3
 # when that was copied to rcx / xmm0).
-def g_emit_move(g: &Gen, f: &Fun, p: int, ax: int, src: int) -> void:
+def g_emit_move(g: &mut Gen, f: &Fun, p: int, ax: int, src: int) -> void:
     if g.home[p] >= 0:
         if src == -2:
             g.a.mov_rr(g.home[p], 1)

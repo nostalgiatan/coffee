@@ -2,10 +2,10 @@
 # `cfjit` are found through PATH. Programs that work give the result they give natively; programs
 # that reach outside the sandbox, divide by zero or run out of stack end in a trap (exit 139 and
 # the signal on stderr); an address with high bits set is the same address as without them.
-use * in say
-use * in txt
-use * in cstr
-use * in files
+from say import *
+from txt import *
+from cstr import *
+from files import *
 use system, fflush in libc of c
 
 def expect(what: int, got: int, want: int) -> int:
@@ -48,7 +48,7 @@ def main() -> int:
     # the heap: an array
     m = m + expect(3, run_sbx("def main() -> int:\n    let a = [3, 4, 5, 6]\n    let t = 0\n    for i in 0..4:\n        t = t + a[i]\n    return t\n"), 18)
     # a value the code borrows mutably
-    m = m + expect(4, run_sbx("def inc(x: mut int) -> void:\n    *x = *x + 5\n\ndef main() -> int:\n    let v = 10\n    inc(mut v)\n    inc(mut v)\n    return v\n"), 20)
+    m = m + expect(4, run_sbx("def inc(x: &mut int) -> void:\n    *x = *x + 5\n\ndef main() -> int:\n    let v = 10\n    inc(&mut v)\n    inc(&mut v)\n    return v\n"), 20)
     # a string literal
     m = m + expect(5, run_sbx("def pick(s: &str, i: int) -> int:\n    return int(s[i])\n\ndef main() -> int:\n    return pick(\"hello\", 1)\n"), 101)
     # exit, here from a failed bounds check

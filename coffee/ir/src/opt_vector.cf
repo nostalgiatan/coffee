@@ -1,5 +1,5 @@
-use * in opt_licm
-use * in opt_flags
+from opt_licm import *
+from opt_flags import *
 
 # ---- vectorization ----------------------------------------------------------
 
@@ -29,7 +29,7 @@ class VCtx:
     minseq: int
 
 def new_vctx(lane: int, ni: int) -> VCtx:
-    return VCtx { ok: True, lane: lane, prog: new_buf(int, 64), np: 0, ptrs: new_buf(int, 8), pta: new_buf(int, 8), ptb: new_buf(int, 8), pts: new_buf(int, 8), ptv: new_buf(int, 8), nptr: 0, invs: new_buf(int, 8), ninv: 0, depth: 0, stores: 0, nload: 0, seq: new_buf(int, ni + 1), minseq: -1 }
+    return VCtx(ok=True, lane=lane, prog=new_buf(int, 64), np=0, ptrs=new_buf(int, 8), pta=new_buf(int, 8), ptb=new_buf(int, 8), pts=new_buf(int, 8), ptv=new_buf(int, 8), nptr=0, invs=new_buf(int, 8), ninv=0, depth=0, stores=0, nload=0, seq=new_buf(int, ni + 1), minseq=-1)
 
 # The element kind of a value of representation `r`, -1 for none.
 def v_lane_of(r: int) -> int:
@@ -82,9 +82,9 @@ class VXtra:
     n: int
 
 def new_vxtra(ni: int) -> VXtra:
-    return VXtra { on: new_buf(int, ni), step: new_buf(int, ni), sv: new_buf(int, ni), adj: new_buf(int, ni), cur: new_buf(int, 8), n: 0 }
+    return VXtra(on=new_buf(int, ni), step=new_buf(int, ni), sv=new_buf(int, ni), adj=new_buf(int, ni), cur=new_buf(int, 8), n=0)
 
-def vx_clear(x: &VXtra) -> void:
+def vx_clear(x: &mut VXtra) -> void:
     for q in 0..x.n:
         x.on[x.cur[q]] = 0
     x.n = 0
@@ -100,9 +100,9 @@ class VAff:
     t1: int
 
 def new_vaff() -> VAff:
-    return VAff { ok: True, s: 0, sv: -1, nt: 0, t0: -1, t1: -1 }
+    return VAff(ok=True, s=0, sv=-1, nt=0, t0=-1, t1=-1)
 
-def v_aff_term(r: &VAff, x: int) -> void:
+def v_aff_term(r: &mut VAff, x: int) -> void:
     if r.nt == 0:
         r.t0 = x
     elif r.nt == 1:
@@ -112,7 +112,7 @@ def v_aff_term(r: &VAff, x: int) -> void:
         return
     r.nt = r.nt + 1
 
-def v_aff(f: &Fun, inl: &buf<int>, iv: int, xt: &VXtra, x0: int, r: &VAff) -> void:
+def v_aff(f: &Fun, inl: &buf<int>, iv: int, xt: &VXtra, x0: int, r: &mut VAff) -> void:
     if not r.ok:
         return
     let x = f.follow(x0)
@@ -151,14 +151,14 @@ def v_aff(f: &Fun, inl: &buf<int>, iv: int, xt: &VXtra, x0: int, r: &VAff) -> vo
             return
         let m = new_vaff()
         if f.is_const(cv):
-            v_aff(f, inl, iv, xt, other, &m)
+            v_aff(f, inl, iv, xt, other, &mut m)
             if not m.ok or m.nt > 0 or m.sv >= 0 or m.s < 1:
                 r.ok = False
                 return
             r.s = r.s + m.s * f.cval(cv)
         elif v_outside(f, inl, cv):
             # the other factor is the counter, times a loop invariant
-            v_aff(f, inl, iv, xt, other, &m)
+            v_aff(f, inl, iv, xt, other, &mut m)
             if not m.ok or m.nt > 0 or m.sv >= 0 or m.s != 1:
                 r.ok = False
                 return
@@ -171,18 +171,18 @@ def v_aff(f: &Fun, inl: &buf<int>, iv: int, xt: &VXtra, x0: int, r: &VAff) -> vo
     v_aff_fin(r)
 
 # Adds the loop invariant `x` as the stride (one only, and not along with a constant one).
-def v_aff_stride(r: &VAff, x: int) -> void:
+def v_aff_stride(r: &mut VAff, x: int) -> void:
     if r.sv >= 0 or r.s != 0:
         r.ok = False
         return
     r.sv = x
 
-def v_aff_fin(r: &VAff) -> void:
+def v_aff_fin(r: &mut VAff) -> void:
     if r.s < 0 or r.s > 1048576 or (r.s > 1 and not vec_wide) or (r.sv >= 0 and (not vec_wide or r.s != 0)):
         r.ok = False
 
 # The index of the pointer for `base` with the affine index `ax` (added if new), -1 (and not ok) when there are too many.
-def v_ptr(c: &VCtx, base: int, ax: &VAff) -> int:
+def v_ptr(c: &mut VCtx, base: int, ax: &VAff) -> int:
     let k = 0
     while k < c.nptr and not (c.ptrs[k] == base and c.pta[k] == ax.t0 and c.ptb[k] == ax.t1 and c.pts[k] == ax.s and c.ptv[k] == ax.sv):
         k = k + 1
@@ -198,7 +198,7 @@ def v_ptr(c: &VCtx, base: int, ax: &VAff) -> int:
         c.nptr = k + 1
     return k
 
-def v_push(c: &VCtx, code: int, arg: int) -> void:
+def v_push(c: &mut VCtx, code: int, arg: int) -> void:
     if c.np >= len(c.prog):
         c.prog = buf_resize(c.prog, c.np * 2)
     c.prog[c.np] = code | (arg << 8)
@@ -208,7 +208,7 @@ def v_outside(f: &Fun, inl: &buf<int>, v: int) -> bool:
     return f.blk[v] < 0 or inl[f.blk[v]] == 0
 
 # Adds the program of the value `v0`.
-def v_emit(c: &VCtx, f: &Fun, inl: &buf<int>, iv: int, xt: &VXtra, v0: int) -> void:
+def v_emit(c: &mut VCtx, f: &Fun, inl: &buf<int>, iv: int, xt: &VXtra, v0: int) -> void:
     if not c.ok:
         return
     let v = f.follow(v0)
@@ -240,7 +240,7 @@ def v_emit(c: &VCtx, f: &Fun, inl: &buf<int>, iv: int, xt: &VXtra, v0: int) -> v
             c.ok = False
             return
         let ax = new_vaff()
-        v_aff(f, inl, iv, xt, f.b[a], &ax)
+        v_aff(f, inl, iv, xt, f.b[a], &mut ax)
         let base = f.follow(f.a[a])
         if not ax.ok or (ax.s < 1 and ax.sv < 0) or not v_outside(f, inl, base) or c.seq[v] < c.minseq:
             c.ok = False
@@ -296,14 +296,14 @@ def v_emit(c: &VCtx, f: &Fun, inl: &buf<int>, iv: int, xt: &VXtra, v0: int) -> v
         c.ok = False
 
 # Appends `op a b` to `pre` before its last instruction `t`.
-def v_op(f: &Fun, pre: int, t: int, op: int, rep: int, a: int, b: int, aux: int) -> int:
+def v_op(f: &mut Fun, pre: int, t: int, op: int, rep: int, a: int, b: int, aux: int) -> int:
     f.set_block(pre)
     let x = f.raw(op, rep, -1, a, b, -1, aux)
     link_before(f, x, t)
     return x
 
 # `i * s + t0 + t1` before `t` of `pre`.
-def v_aff_val(f: &Fun, pre: int, t: int, i: int, s: int, sv: int, t0: int, t1: int) -> int:
+def v_aff_val(f: &mut Fun, pre: int, t: int, i: int, s: int, sv: int, t0: int, t1: int) -> int:
     let r = -1
     if sv >= 0:
         r = v_op(f, pre, t, int(Op.Mul), int(Rp.I64), i, sv, 0)
@@ -325,7 +325,7 @@ def v_aff_val(f: &Fun, pre: int, t: int, i: int, s: int, sv: int, t0: int, t1: i
 
 # The pointer the vector loop gets for `base` with the terms and stride: where the elements `i0 * 1 + ...` start so that
 # the loop's `ptr + i * size` is the first address (`i0` being where the loop starts); built at the end of block `vb`.
-def v_ptr_val(f: &Fun, vb: int, base: int, t0: int, t1: int, s: int, sv: int, i0: int, esz: int, plus: bool, start: int) -> int:
+def v_ptr_val(f: &mut Fun, vb: int, base: int, t0: int, t1: int, s: int, sv: int, i0: int, esz: int, plus: bool, start: int) -> int:
     if t0 < 0 and s == 1 and sv < 0 and not plus:
         return base
     f.set_block(vb)
@@ -358,7 +358,7 @@ def set_vector_loops(on: bool) -> void:
 # jump. Then a vector loop goes in front of it: when `n` is within the length of every buffer checked, it
 # does as many elements as it can, a vector at a time, and the loop goes on with the rest (and fails the
 # check where it would have). Returns whether it changed anything; the loop is looked at once.
-def vectorize(f: &Fun) -> bool:
+def vectorize(f: &mut Fun) -> bool:
     if no_vector or f.nb < 3:
         return False
     let nb = f.nb
@@ -366,12 +366,12 @@ def vectorize(f: &Fun) -> bool:
     let idom: buf<int> = new_buf(int, nb + 1)
     let pc: buf<int> = new_buf(int, nb + 2)
     let pl: buf<int> = new_buf(int, f.ne + 1)
-    let np = dominators(f, &rpo, &idom, &pc, &pl)
+    let np = dominators(f, &mut rpo, &mut idom, &mut pc, &mut pl)
     let inl: buf<int> = new_buf(int, nb + 1)
     let work: buf<int> = new_buf(int, nb + 1)
     let xt = new_vxtra(f.ni + 1)
     for k in 1..np:
-        vx_clear(&xt)
+        vx_clear(&mut xt)
         let h = rpo[k]
         let hterm = f.blast[h]
         if hterm < 0 or f.op[hterm] != int(Op.CondBr) or f.npar[h] < 1 or f.npar[h] > 6:
@@ -641,7 +641,7 @@ def vectorize(f: &Fun) -> bool:
                         if f.op[cc] != int(Op.Cmp) or f.aux[cc] != int(Pr.ULt):
                             ok = False
                         else:
-                            v_aff(f, &inl, iv, &xt, f.a[cc], &cx)
+                            v_aff(f, &inl, iv, &xt, f.a[cc], &mut cx)
                             if not cx.ok or (cx.s < 1 and cx.sv < 0):
                                 ok = False
                         if ok:
@@ -703,7 +703,7 @@ def vectorize(f: &Fun) -> bool:
             let sv = f.follow(f.b[store])
             let sx = new_vaff()
             if f.op[sa] == int(Op.Index):
-                v_aff(f, &inl, iv, &xt, f.b[sa], &sx)
+                v_aff(f, &inl, iv, &xt, f.b[sa], &mut sx)
             if v_lane_of(f.rep[sv]) != lane or f.op[sa] != int(Op.Index) or not sx.ok or (sx.s < 1 and sx.sv < 0) or f.aux[sa] != v_elem_size(lane):
                 c.ok = False
                 break
@@ -718,19 +718,19 @@ def vectorize(f: &Fun) -> bool:
                 if f.op[sv] != int(Op.Trunc):
                     c.ok = False
                     break
-                v_emit(&c, f, &inl, iv, &xt, f.a[sv])
+                v_emit(&mut c, f, &inl, iv, &xt, f.a[sv])
             else:
-                v_emit(&c, f, &inl, iv, &xt, sv)
+                v_emit(&mut c, f, &inl, iv, &xt, sv)
             if not c.ok or c.depth != 1:
                 c.ok = False
                 break
-            let ks = v_ptr(&c, sbase, &sx)
+            let ks = v_ptr(&mut c, sbase, &sx)
             if ks < 0:
                 break
             if sx.s == 1 and sx.sv < 0:
-                v_push(&c, 4, ks)
+                v_push(&mut c, 4, ks)
             else:
-                v_push(&c, 6, ks)
+                v_push(&mut c, 6, ks)
             c.depth = 0
         if rk > 0:
             c.minseq = -1
@@ -742,9 +742,9 @@ def vectorize(f: &Fun) -> bool:
             elif rk == 5:
                 bop = 4
             for q in 0..nt:
-                v_emit(&c, f, &inl, iv, &xt, terms[q])
+                v_emit(&mut c, f, &inl, iv, &xt, terms[q])
                 if q > 0:
-                    v_push(&c, 3, bop)
+                    v_push(&mut c, 3, bop)
                     c.depth = c.depth - 1
             if c.depth != 1:
                 c.ok = False

@@ -1,4 +1,4 @@
-use * in drive
+from drive import *
 
 def accept(src: str) -> int:
     let m = expect_exit(clone src, 42)
@@ -16,12 +16,12 @@ def main() -> int:
     let bound = "interface Sized:\n    def size(self) -> int\n"
     let box = "class Box:\n    n: int\n    def size(self) -> int:\n        return self.n\n"
     let measure = "def measure<T: Sized>(x: T) -> int:\n    return x.size()\n"
-    let entry = "def main() -> int:\n    let b = Box { n: 42 }\n"
+    let entry = "def main() -> int:\n    let b = Box(n=42)\n"
     let run = entry + "    return measure(b)\n"
     m += accept(bound + box + measure + run)
     m += accept(bound + box + measure + "def relay<U: Sized>(arg: U) -> int:\n    return measure(arg)\n" + entry + "    return relay(b)\n")
     m += accept(bound + box + "def measure<T: Sized>(x: &T) -> int:\n    return x.size()\n" + entry + "    return measure(&b)\n")
-    m += accept(bound + box + "class Other:\n    def size(self) -> int:\n        return 7\ndef add<A: Sized, B: Sized>(x: A, y: B) -> int:\n    return x.size() + y.size()\n" + entry + "    return add(b, Other {}) - 7\n")
+    m += accept(bound + box + "class Other:\n    def size(self) -> int:\n        return 7\ndef add<A: Sized, B: Sized>(x: A, y: B) -> int:\n    return x.size() + y.size()\n" + entry + "    return add(b, Other()) - 7\n")
     m += accept(bound + "class Box<T>:\n    n: T\n    def size(self) -> T:\n        return self.n\n" + measure + run)
     let fallible = "interface Readable:\n    def read(self, i: int) -> int raises Error\ndef first<T: Readable>(x: T) -> int raises Error:\n    return x.read(0)?\n"
     let read = entry + "    try:\n        return first(b)\n    except Error as err:\n        return err.code\n"

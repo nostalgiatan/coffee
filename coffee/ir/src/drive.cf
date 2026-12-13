@@ -1,7 +1,7 @@
 # Test support: source text through our front end, IR and machine code, linked by clang, and run.
-use * in lower
-use * in fmtrt
-use * in diag_source
+from lower import *
+from fmtrt import *
+from diag_source import *
 use system, fflush, access in libc of c
 
 # Says which node the lowering could not handle: its kind, line, and the text of its token.
@@ -60,11 +60,11 @@ def build_bytes(take bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
 def build_text(take bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
     let t = new_tys()
     let g = new_globals()
-    let lw = module_of(bytes, size, opt, cfc, &t, &g)
+    let lw = module_of(bytes, size, opt, cfc, &mut t, &mut g)
     if lw.bad > 0:
         return new_txt()
     lw.generate()
-    lw.emit_glue(&t, &g)
+    lw.emit_glue(&mut t, &mut g)
     if lw.ver_err > 0:
         say(f"verifier: {lw.ver_err} functions with findings\n")
         fflush(0)
@@ -94,20 +94,17 @@ def prints_numbers(bytes: &buf<int>, size: int) -> bool:
     return any
 
 # The number of the first parse error: 1 for a character or `//` comment, 3 for a missing
-# colon or indent, 110 for `copy`, else 2.
+# colon or indent, else 2.
 def parse_number(a: &Ast) -> int:
     let t = a.err_tok[0]
     if a.toks.kind[t] == int(Tk.Error) or a.toks.kind[t] == int(Tk.SlashSlash):
         return 1
-    for back in 0..3:
-        if t - back >= 0 and a.toks.kind[t - back] == int(Tk.KwCopy):
-            return 110
     let c = a.err_code[0]
     if c == int(Ec.ExpectedColon) or c == int(Ec.ExpectedIndent):
         return 3
     return 2
 
-# What the front end says about `src`: -1 for nothing, 0 for a parse error, else the number of the
+# What the front end says about `src`: -1 for nothing, 1..3 for a parse error, else the number of the
 # first scope, type or ownership finding.
 def first_error(src: str) -> int:
     let t = new_tys()
@@ -115,16 +112,16 @@ def first_error(src: str) -> int:
     let a = parse(src)
     if a.err_count > 0:
         return parse_number(&a)
-    let m = declare_module(&g, &a, "t")
-    let sc = check(&a, &g, m)
+    let m = declare_module(&mut g, &a, "t")
+    let sc = check(&mut a, &mut g, m)
     for k in 0..sc.diags.n:
         if not sc_is_warning(sc.diags.code[k]):
             return sc_number(sc.diags.code[k])
-    declare_types(&t, &g, &a, m)
-    let ty = check_types(&t, &g, &a, m)
+    declare_types(&mut t, &mut g, &a, m)
+    let ty = check_types(&mut t, &mut g, &mut a, m)
     if ty.diags.n > 0:
         return te_number(ty.diags.code[0])
-    let fl = check_own(&t, &g, &a, &ty)
+    let fl = check_own(&t, &mut g, &a, &ty)
     if fl.diags.n > 0:
         return oe_number(fl.diags.code[0])
     return 0 - 1
@@ -137,18 +134,18 @@ class Prep:
     ok: bool
 
 # Runs the front end over the `size` bytes in `bytes`.
-def prepare(take bytes: buf<int>, size: int, cfc: str, t: &Tys, g: &Syms) -> Prep:
+def prepare(take bytes: buf<int>, size: int, cfc: str, t: &mut Tys, g: &mut Syms) -> Prep:
     return prepare_ast(parse_bytes(bytes, size), cfc, t, g)
 
 # `prepare` for a tree that is already parsed (the caller may have blanked function bodies it
 # does not need checked: a function with no body is a declaration).
-def prepare_ast(take a: Ast, cfc: str, t: &Tys, g: &Syms) -> Prep:
+def prepare_ast(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms) -> Prep:
     if len(cfc) > 0:
         declare_user_cfc(t, g, cfc, "user.cfc")
     let m = declare_module(g, &a, "t")
-    let sc = check(&a, g, m)
+    let sc = check(&mut a, g, m)
     declare_types(t, g, &a, m)
-    let ty = check_types(t, g, &a, m)
+    let ty = check_types(t, g, &mut a, m)
     let fl = check_own(t, g, &a, &ty)
     let ok = True
     if sc.diags.errors() > 0 or ty.diags.n > 0 or a.err_count > 0 or fl.diags.n > 0:
@@ -165,12 +162,12 @@ def prepare_ast(take a: Ast, cfc: str, t: &Tys, g: &Syms) -> Prep:
                 say_diagnostic(&a, fl.diags.tok[k], "  ", f"ownership finding E{oe_number(fl.diags.code[k])}", "\n")
         fflush(0)
         ok = False
-    return Prep { a: a, ty: ty, ok: ok }
+    return Prep(a=a, ty=ty, ok=ok)
 
 # The functions of a prepared program lowered and optimized, not yet generated. With `only` >= 0
 # just the top-level items whose `unit[node]` is `only` are lowered (the rest are called by name from
 # other objects), and the names the compiler makes end in `tag`.
-def lower_prepared(p: &Prep, t: &Tys, g: &Syms, opt: int, only: int, unit: &buf<int>, tag: &str, ext: &buf<int>) -> Lower:
+def lower_prepared(p: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, only: int, unit: &buf<int>, tag: &str, ext: &buf<int>) -> Lower:
     let lw = new_lower()
     lw.opt = opt
     lw.lib.reserve(p.a.toks.count * 4)
@@ -184,7 +181,7 @@ def lower_prepared(p: &Prep, t: &Tys, g: &Syms, opt: int, only: int, unit: &buf<
         if p.a.kind[it] == int(Nk.Fn) and type_param_count(&p.a, it) == 0:
             if not other or ext[it] == 1:
                 lw.ext_mode = other
-                lw.function(t, g, &p.ty, &p.a, it, -1)
+                lw.function(t, g, &mut p.ty, &p.a, it, -1)
                 if lw.bad > 0:
                     report_unsupported(&p.a, lw.bad_node)
                     return lw
@@ -196,7 +193,7 @@ def lower_prepared(p: &Prep, t: &Tys, g: &Syms, opt: int, only: int, unit: &buf<
             while c >= 0:
                 if p.a.kind[c] == int(Nk.Fn) and (not other or ext[c] == 1):
                     lw.ext_mode = other
-                    lw.function(t, g, &p.ty, &p.a, c, row)
+                    lw.function(t, g, &mut p.ty, &p.a, c, row)
                     if lw.bad > 0:
                         report_unsupported(&p.a, lw.bad_node)
                         return lw
@@ -204,7 +201,7 @@ def lower_prepared(p: &Prep, t: &Tys, g: &Syms, opt: int, only: int, unit: &buf<
                     lw.ext_mode = False
                 c = p.a.next[c]
         it = p.a.next[it]
-    lw.run_instances(t, g, &p.ty, &p.a, &body)
+    lw.run_instances(t, g, &mut p.ty, &p.a, &body)
     if lw.bad > 0:
         if lw.bad_copy:
             say_diagnostic(&p.a, p.a.tok[lw.bad_node], "", "type finding E104", "\n")
@@ -217,14 +214,14 @@ def lower_prepared(p: &Prep, t: &Tys, g: &Syms, opt: int, only: int, unit: &buf<
 
 # The module of `src` lowered and optimized, not yet generated; `bad` is set when the front
 # end or the lowering refused it.
-def module_of(take bytes: buf<int>, size: int, opt: int, cfc: str, t: &Tys, g: &Syms) -> Lower:
+def module_of(take bytes: buf<int>, size: int, opt: int, cfc: str, t: &mut Tys, g: &mut Syms) -> Lower:
     let p = prepare(bytes, size, cfc, t, g)
     if not p.ok:
         let lw = new_lower()
         lw.bad = 1
         return lw
     let none: buf<int> = new_buf(int, 1)
-    let lw = lower_prepared(&p, t, g, opt, -1, &none, "", &none)
+    let lw = lower_prepared(&mut p, t, g, opt, -1, &none, "", &none)
     let has_main = False
     let it = p.a.child[p.a.root]
     while it >= 0:
@@ -247,14 +244,14 @@ def run_src(src: str, leaks: bool) -> int:
 def lowered_lines(src: str, opt: int, name: str) -> int:
     let t = new_tys()
     let g = new_globals()
-    let lw = module_of(bytes_of_str(&src), len(src), opt, "", &t, &g)
+    let lw = module_of(bytes_of_str(&src), len(src), opt, "", &mut t, &mut g)
     let w = new_txt()
     w.put(&name)
     let k = lw.lib.find(lw.names.find(&w))
     if k < 0:
         return -1
     let f = new_fun("", 0)
-    lw.lib.restore(k, &f)
+    lw.lib.restore(k, &mut f)
     let n = 0
     for b in 0..f.nb:
         let i = f.bfirst[b]
@@ -267,14 +264,14 @@ def lowered_lines(src: str, opt: int, name: str) -> int:
 def calls_of(src: str, opt: int, name: str) -> int:
     let t = new_tys()
     let g = new_globals()
-    let lw = module_of(bytes_of_str(&src), len(src), opt, "", &t, &g)
+    let lw = module_of(bytes_of_str(&src), len(src), opt, "", &mut t, &mut g)
     let w = new_txt()
     w.put(&name)
     let id = lw.names.find(&w)
     let f = new_fun("", 0)
     let n = 0
     for k in 0..lw.lib.nf:
-        lw.lib.restore(k, &f)
+        lw.lib.restore(k, &mut f)
         for b in 0..f.nb:
             let i = f.bfirst[b]
             while i >= 0:
@@ -287,7 +284,7 @@ def calls_of(src: str, opt: int, name: str) -> int:
 def effects_of(src: str, opt: int, name: str) -> int:
     let t = new_tys()
     let g = new_globals()
-    let lw = module_of(bytes_of_str(&src), len(src), opt, "", &t, &g)
+    let lw = module_of(bytes_of_str(&src), len(src), opt, "", &mut t, &mut g)
     let w = new_txt()
     w.put(&name)
     let k = lw.lib.find(lw.names.find(&w))

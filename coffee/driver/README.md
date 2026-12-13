@@ -5,9 +5,10 @@ tree behind a command line.
 
     coffee2 input.cf [-o output] [-I dir] [-O0|-O1|-O2|-O3] [--emit-obj] [--emit-flat]
 
-- Imports of Coffee modules are resolved this way: the module's text goes in front
-  of the importing file, once, and its `use` line is dropped (`src/flat.cf`). Modules are looked for
-  next to the importing file, then in each `-I` directory. `use ... of c` lines stay.
+- Write `from module import f, g`, `from module import *` or `import module as x`.
+  The driver expands each file once and resolves aliases before parsing.
+  Only C imports such as `use write in libc of c` remain in the flattened text.
+  See [module lookup and binding](MODULES.md) for dotted paths and standard library lookup.
 - The result is lowered to x86-64 machine code (`-O0` leaves the IR optimizer off) and the system `cc` links the `.o`.
   `--emit-obj` stops at that `.o`, `--emit-flat` at the flattened source. CLI diagnostics
   use the original file and line when mapped, otherwise the flattened line if available.

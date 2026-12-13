@@ -1,9 +1,9 @@
-use * in opt_analysis
-use * in opt_flags
+from opt_analysis import *
+from opt_flags import *
 
 # The value of `v` in block `b` when parameter k of `b` is `known[k]` (`isk[k]` = 1): a constant, a known parameter, or a conversion or
 # compare of such; `miss[0]` is set when it cannot be told.
-def tc_eval(f: &Fun, b: int, v0: int, known: &buf<int>, isk: &buf<int>, miss: &buf<int>) -> int:
+def tc_eval(f: &Fun, b: int, v0: int, known: &buf<int>, isk: &buf<int>, miss: &mut buf<int>) -> int:
     let v = f.follow(v0)
     if f.is_const(v):
         return f.cval(v)
@@ -37,7 +37,7 @@ def tc_eval(f: &Fun, b: int, v0: int, known: &buf<int>, isk: &buf<int>, miss: &b
 
 # An edge that passes constants to a block which does nothing but test them goes straight to the side the test takes: the flag of
 # `while go:` set to false on the way out no longer comes back to the test. The block's values may be used only by its own edges.
-def thread_const_params(f: &Fun) -> bool:
+def thread_const_params(f: &mut Fun) -> bool:
     if (strength_mode & 4) == 0:
         return False
     let changed = False
@@ -72,7 +72,7 @@ def thread_const_params(f: &Fun) -> bool:
         if not any:
             continue
         let miss: buf<int> = new_buf(int, 1)
-        let c = tc_eval(f, b, f.a[t], &known, &isk, &miss)
+        let c = tc_eval(f, b, f.a[t], &known, &isk, &mut miss)
         if miss[0] == 1:
             continue
         let e2 = f.b[t]
@@ -136,7 +136,7 @@ def thread_const_params(f: &Fun) -> bool:
 
 # The parameters of `b` that are used outside it, all in blocks the target of edge `e2` dominates (and that block is entered only
 # along `e2`), are passed along `e2` as parameters the target gets, which the uses there read instead.
-def tc_extend(f: &Fun, b: int, e2: int, t: int) -> bool:
+def tc_extend(f: &mut Fun, b: int, e2: int, t: int) -> bool:
     let to = f.eto[e2]
     let nin = 0
     for e in 0..f.ne:
@@ -157,7 +157,7 @@ def tc_extend(f: &Fun, b: int, e2: int, t: int) -> bool:
     let idom: buf<int> = new_buf(int, nb + 1)
     let pc: buf<int> = new_buf(int, nb + 2)
     let pl: buf<int> = new_buf(int, f.ne + 1)
-    dominators(f, &rpo, &idom, &pc, &pl)
+    dominators(f, &mut rpo, &mut idom, &mut pc, &mut pl)
     # the blocks `to` dominates
     let inr: buf<int> = new_buf(int, nb + 1)
     let inr2: buf<int> = new_buf(int, nb + 1)
@@ -276,7 +276,7 @@ def tc_extend(f: &Fun, b: int, e2: int, t: int) -> bool:
     return True
 
 # Edge `e` into block `b` is made a copy of edge `e2` out of it: the arguments of `e2` that are parameters of `b` are what `e` passes.
-def tc_redirect(f: &Fun, e: int, e2: int, b: int) -> void:
+def tc_redirect(f: &mut Fun, e: int, e2: int, b: int) -> void:
     let to = f.eto[e2]
     let at = f.np
     for k in 0..f.eargn[e2]:
@@ -296,7 +296,7 @@ def tc_redirect(f: &Fun, e: int, e2: int, b: int) -> void:
         f.uses[x] = f.uses[x] + 1
 
 # An edge into a block that only jumps on, with parameters, goes to where that block jumps, passing what it was passed.
-def thread_forward(f: &Fun) -> bool:
+def thread_forward(f: &mut Fun) -> bool:
     if (strength_mode & 4) == 0:
         return False
     let changed = False

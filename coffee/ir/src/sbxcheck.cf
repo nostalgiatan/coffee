@@ -15,9 +15,9 @@
 #
 # The code is decoded from its start to its end in one go, so the instruction boundaries the check
 # sees are those the processor sees.
-use * in txt
-use * in sbxrules
-use * in target_x86
+from txt import *
+from sbxrules import *
+from target_x86 import *
 
 class Dec:
     tgt: int
@@ -30,7 +30,7 @@ class Dec:
     wr: int
 
 def new_dec() -> Dec:
-    return Dec { tgt: -1, kind: 0, why: 0, ends: False, acc: -1, wr: -1 }
+    return Dec(tgt=-1, kind=0, why=0, ends=False, acc=-1, wr=-1)
 
 # Is the code of the base-register kind (`Asm.bm`)? Then a memory operand is `[r15 + s]` right after a 32-bit
 # `lea` of s that no jump bypasses, and nothing writes r15, so every address is the start of the linear memory plus a
@@ -43,7 +43,7 @@ def sbx_set_base(on: bool) -> void:
 # Why the last instruction was refused (a number from `dec_no`), for the message of the loader.
 let sbx_why = 0
 
-def dec_no(d: &Dec, why: int) -> int:
+def dec_no(d: &mut Dec, why: int) -> int:
     d.why = why
     sbx_why = why
     sbx_rule = sbr_of_x86(why)
@@ -63,7 +63,7 @@ def dec_s8(code: &Txt, i: int) -> int:
 
 # The length of the instruction at `at` in the `n` bytes of `code`, or -1 when it is refused
 # (`d.why` says why). For a jump or call `d.kind` is 1 or 2 and `d.tgt` the offset it goes to.
-def sbx_decode(code: &Txt, at: int, n: int, d: &Dec) -> int:
+def sbx_decode(code: &Txt, at: int, n: int, d: &mut Dec) -> int:
     d.tgt = -1
     d.kind = 0
     d.ends = False
@@ -326,7 +326,7 @@ def sbx_verify(code: &Txt, n: int, entry: int) -> int:
     let last = 0
     let falls = False
     while i < n:
-        let l = sbx_decode(code, i, n, &d)
+        let l = sbx_decode(code, i, n, &mut d)
         if l < 0:
             return i
         bnd[i] = 1
@@ -345,7 +345,7 @@ def sbx_verify(code: &Txt, n: int, entry: int) -> int:
         tg[k] = 0
     i = 0
     while i < n:
-        let l = sbx_decode(code, i, n, &d)
+        let l = sbx_decode(code, i, n, &mut d)
         if d.kind != 0:
             let t = d.tgt
             if not (d.kind == 2 and sbx_call_entry(t, entry)):
@@ -359,7 +359,7 @@ def sbx_verify(code: &Txt, n: int, entry: int) -> int:
     i = 0
     let prev = 0 - 1
     while i < n:
-        let l = sbx_decode(code, i, n, &d)
+        let l = sbx_decode(code, i, n, &mut d)
         if d.acc >= 0:
             if prev != d.acc or tg[i] == 1:
                 sbx_rule = sbr_adjacent()

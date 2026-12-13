@@ -31,7 +31,7 @@ def hg_word_in(list: &str, w: &Txt) -> bool:
 # A parameter named like a Coffee keyword gets a `_` after it.
 def hg_safe(name: &Txt) -> Txt:
     let r = copy_txt(name)
-    if hg_word_in(" def let if else elif for while in return use class copy clone take mut del type as c True False nil and or not match enum pub self ", name):
+    if hg_word_in(" def let if else elif for while in return use class clone take mut del type as c True False nil and or not match enum pub self ", name):
         r.put("_")
     return r
 
@@ -414,7 +414,7 @@ class CHdr:
             self.sp_kind = 9
 
     # The Coffee type for a base type behind `depth` stars; false when it has none.
-    def render(self, base: &Txt, kind: int, depth: int, fnptr: bool, result: bool, out: &Txt) -> bool:
+    def render(self, base: &Txt, kind: int, depth: int, fnptr: bool, result: bool, out: &mut Txt) -> bool:
         if fnptr:
             out.put("object")
             return True
@@ -428,7 +428,7 @@ class CHdr:
             return False
         if depth == 1:
             if kind == 1 and base.is("int(1)+") and not result:
-                out.put("string")
+                out.put("str")
                 return True
             if kind == 2:
                 out.put_all(base)
@@ -437,7 +437,7 @@ class CHdr:
         return True
 
     # The parameters after `(` at `p0`, as `name: type, ...` in `out`; the index after the `)`.
-    def params_into(mut self, p0: int, out: &Txt) -> int:
+    def params_into(mut self, p0: int, out: &mut Txt) -> int:
         let p = p0
         if self.eq(p, "void") and self.eq(p + 1, ")"):
             return p + 2
@@ -458,7 +458,7 @@ class CHdr:
                 self.declarator()
                 p = self.p
                 let ty = new_txt()
-                let ok = self.render(&btext, bk, self.d_depth, self.d_fnptr or self.d_fn, False, &ty)
+                let ok = self.render(&btext, bk, self.d_depth, self.d_fnptr or self.d_fn, False, &mut ty)
                 if self.d_name.n == 0:
                     let an = f"a{idx}"
                     out.put(&an)
@@ -517,7 +517,7 @@ class CHdr:
                 p = p + 1
             if self.eq(p, "("):
                 self.p_bad = False
-                p = self.params_into(p + 1, &params)
+                p = self.params_into(p + 1, &mut params)
                 bad = self.p_bad
                 is_fn = True
             while self.eq(p, "["):
@@ -603,13 +603,13 @@ class CHdr:
             self.add_alias(&name, btext, bk)
             return
         let ty = new_txt()
-        if self.render(btext, bk, self.d_depth, self.d_fnptr, False, &ty):
+        if self.render(btext, bk, self.d_depth, self.d_fnptr, False, &mut ty):
             let name = copy_txt(&self.d_name)
             self.add_alias(&name, &ty, 0)
 
     def emit_fn(mut self, btext: &Txt, bk: int) -> void:
         let ret = new_txt()
-        let ok = self.render(btext, bk, self.d_depth, False, True, &ret)
+        let ok = self.render(btext, bk, self.d_depth, False, True, &mut ret)
         if not ok or self.d_bad:
             self.nskip = self.nskip + 1
             self.fns.put("# skipped ")
@@ -626,7 +626,7 @@ class CHdr:
         self.fns.put(":\n")
 
 def new_chdr(take src: Txt) -> CHdr:
-    let g = CHdr { src: src, ts: new_buf(int, 256), te: new_buf(int, 256), nt: 0, p: 0, types: new_txt(), fns: new_txt(), nfn: 0, nskip: 0, aliases: new_txt(), tags: new_txt(), sp_text: new_txt(), sp_kind: 9, sp_static: False, sp_typedef: False, sp_anon: False, d_name: new_txt(), d_depth: 0, d_fn: False, d_fnptr: False, d_params: new_txt(), d_bad: False, p_bad: False, f_text: new_txt(), f_kind: 0 }
+    let g = CHdr(src=src, ts=new_buf(int, 256), te=new_buf(int, 256), nt=0, p=0, types=new_txt(), fns=new_txt(), nfn=0, nskip=0, aliases=new_txt(), tags=new_txt(), sp_text=new_txt(), sp_kind=9, sp_static=False, sp_typedef=False, sp_anon=False, d_name=new_txt(), d_depth=0, d_fn=False, d_fnptr=False, d_params=new_txt(), d_bad=False, p_bad=False, f_text=new_txt(), f_kind=0)
     g.seed()
     return g
 
@@ -714,7 +714,7 @@ def hg_has_line(list: &Txt, name: &Txt) -> bool:
     return False
 
 # The C spelling of the Coffee type `t`; false when there is none.
-def hg_ctype(t: &Txt, handles: &Txt, out: &Txt) -> bool:
+def hg_ctype(t: &Txt, handles: &Txt, out: &mut Txt) -> bool:
     if t.is("int"):
         out.put("long long")
     elif t.is("float"):
@@ -723,7 +723,7 @@ def hg_ctype(t: &Txt, handles: &Txt, out: &Txt) -> bool:
         out.put("bool")
     elif t.is("void"):
         out.put("void")
-    elif t.is("str") or t.is("string"):
+    elif t.is("str"):
         out.put("const char*")
     elif t.is("object") or t.is("buf"):
         out.put("void*")
@@ -811,7 +811,7 @@ def have_c_header(src: &Txt, guard: &Txt) -> Txt:
                     if r < src.n and r > q:
                         indented = True
             if indented:
-                if c_export(src, i + 6, j, &handles, &decls):
+                if c_export(src, i + 6, j, &handles, &mut decls):
                     count = count + 1
         i = j + 1
     let out = new_txt()
@@ -841,7 +841,7 @@ def hg_mut_prefix(text: &Txt) -> bool:
     return text.n > 3 and hg_starts(text, 0, "mut") and (text.b[3] == ' ' or text.b[3] == 9)
 
 # Adds the C prototype of the `c def` line `[lo, hi)` of `src` (after `c def `) to `decls`; false when a type has no C spelling.
-def c_export(src: &Txt, lo: int, hi: int, handles: &Txt, decls: &Txt) -> bool:
+def c_export(src: &Txt, lo: int, hi: int, handles: &Txt, decls: &mut Txt) -> bool:
     let paren = lo
     while paren < hi and src.b[paren] != '(':
         paren = paren + 1
@@ -872,7 +872,7 @@ def c_export(src: &Txt, lo: int, hi: int, handles: &Txt, decls: &Txt) -> bool:
             rt2.n = rt2.n - 1
         let rt3 = hg_trim(&rt2)
         ret.clear()
-        if not hg_ctype(&rt3, handles, &ret):
+        if not hg_ctype(&rt3, handles, &mut ret):
             say(f"warning: --have-c: '{txt_str(&name)}' skipped, its result type has no C spelling\n")
             return False
     let line = new_txt()
@@ -905,15 +905,19 @@ def c_export(src: &Txt, lo: int, hi: int, handles: &Txt, decls: &Txt) -> bool:
                 let pn2 = hg_trim(&pn)
                 let pt = slice(&par2, colon + 1, par2.n)
                 let pt2 = hg_trim(&pt)
-                let writable = hg_mut_prefix(&pn2) or hg_mut_prefix(&pt2)
+                let writable = hg_mut_prefix(&pn2)
                 if hg_mut_prefix(&pn2):
                     let bare_name = slice(&pn2, 4, pn2.n)
                     pn2 = hg_trim(&bare_name)
-                elif hg_mut_prefix(&pt2):
-                    let bare_type = slice(&pt2, 4, pt2.n)
+                elif pt2.n > 0 and pt2.b[0] == '&':
+                    let target = hg_trim(&slice(&pt2, 1, pt2.n))
+                    if not hg_mut_prefix(&target):
+                        return False
+                    writable = True
+                    let bare_type = slice(&target, 4, target.n)
                     pt2 = hg_trim(&bare_type)
                 let cty = new_txt()
-                if not hg_ctype(&pt2, handles, &cty) or (writable and (cty.is("void") or cty.b[cty.n - 1] == '*')):
+                if not hg_ctype(&pt2, handles, &mut cty) or (writable and (cty.is("void") or cty.b[cty.n - 1] == '*')):
                     say(f"warning: --have-c: '{txt_str(&name)}' skipped, the type of '{txt_str(&pn2)}' has no C spelling\n")
                     return False
                 if writable:

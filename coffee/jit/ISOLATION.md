@@ -1,16 +1,36 @@
 # 嵌入式 JIT 隔离执行验证
 
-下文记录 2026-12-12 的独立验证。2026-12-13 集成后，Linux x86-64 上的 9 个 JIT 测试文件全部通过，包括隔离调用和现有嵌入接口。
+2026-12-13 扩展了隔离调用的签名范围，并增加独立进程入口。集成回归中 JIT 的 10 个测试文件全部通过。下文的 `target/v*` 是当时的临时验证路径，最终工具放在 `target/coffee-seed`。
+
+## 多线程宿主使用独立 worker
+
+多线程宿主可通过进程启动接口（如 `posix_spawn`）传入独立的参数数组，每个请求启动一次 `cfjit --worker MODULE.cir ENTRY i64|void RESULT [ARG ...]`。宿主无需在本进程调用 fork 或获取裸地址。[worker](src/worker.cf) 在新的单线程 Linux 进程内复用一次性隔离接口，仍由其子进程完成加载与调用。只接受单个本机模块，不能引用宿主回调、已加载模块或普通 CLI 的其他选项。
+
+每次在私有目录中指定不同的未占用结果路径。只有 worker 正常退出且状态为 0 时才读取完整一行 `i64 <有符号十进制整数>\n` 或 `void\n`。插件输出保留在 stdout 和 stderr。结果文件在子进程正常返回后独占创建，已有文件不会被覆盖。路径冲突、写入失败或进程异常时丢弃结果。发布失败时插件可能已产生外部副作用。退出状态和调用示例见 [README](README.md#calling-an-export-from-a-multithreaded-host)。
+
+在 `target/v6/jit-worker/tree` 的 `f41dfc7` 归档上覆盖当时的迁移和 JIT 改动，使用 `target/v6/run` 的工具和 `-j 1`。运行 `tea test --compiler "$(command -v coffee2)" -j 1 tests/test_worker.cf tests/test_isolated.cf`，**2/2 通过**。两个测试分别在 x86-64 原生、QEMU AArch64 和 QEMU RV64 通过。日志见 `target/v6/jit-worker/logs/test.log` 及副本中 `coffee/jit/target/test/test_{worker,isolated}/run.log`。
+
+- [worker 测试](tests/test_worker.cf) 覆盖伪装成结果的插件 stdout、旧结果路径、i64 两端及越界、零与六参数、void、错误签名、缺失入口、损坏模块、panic、退出 0 和 42。
+- 原生另验普通 main、缓存首次生成与命中、普通 sandbox 模式均返回预期的 42。插件信号 9 对应状态 15，结果目录不存在对应 73。并发启动两个独立 worker 分别取得 19 和 -23。争用同一路径时仅一个成功，另一个返回 73。未在实际多线程宿主内集成验证。
 
 ## 审计和改动
 
-- 原有 `cfjit_sym` 交出裸地址。直接调用时，插件运行在宿主线程上。当前 IR 将越界降为退出 1，`panic(message)` 先写 stderr，再走相同的退出路径。旧调用方式仍有退出宿主的风险。
-- [embed.cf](src/embed.cf) 在加载时记录导出函数的 IR 参数和返回值，按宿主 ELF 选择后端，RV64 开启 PC 相对寻址。原加载、替换入口会拒绝空指针或非正长度。旧 ABI 的签名不变。
-- [isolated.cf](src/isolated.cf) 提供 `cfjit_call_i64_isolated` 和 `cfjit_run_i64_isolated`。前者调用已加载的函数，后者将解码、生成、链接、调用都放在子进程里。两者仅支持单个 64 位整数参数和整数返回值。状态码见 [README](README.md#returning-plugin-failures-to-the-host)。
+- 裸地址入口改名为 `cfjit_unsafe_sym`，不保留旧名别名。直接调用仍在宿主线程上运行，可能终止宿主。调用方负责核对 ABI，并在卸载或释放上下文前停止使用模块地址。
+- [embed.cf](src/embed.cf) 只为代码区内可匹配 IR 定义的导出记录签名。逐项检查入口参数链，拒绝指针、浮点、窄整数、隐式错误参数和超限签名。调用时核对存活模块、符号名、地址、参数数量和返回表示。相同 IR 表示的源类型无法进一步区分。
+- [isolated.cf](src/isolated.cf) 的 `cfjit_call_*` 调用已加载的函数，`cfjit_run_*` 将解码、生成、链接和调用都放在子进程里，且只允许本次新增的导出。两组都支持 `i64v_isolated` 和 `void_isolated`，分别返回整数结果或只报告调用状态。原一元 `i64_isolated` 接口复用整数向量路径。状态码见 [README](README.md#returning-plugin-failures-to-the-host)。
+- [call_addr 降低逻辑](../ir/src/lower.cf) 最多传递 6 个整数参数。向量接口接受 0–6 个连续的 i64，零参数可传空指针。负数、超限或缺少必要参数时在 fork 前返回 -1。签名不符返回 -2。void 入口正常返回时只写完成标记，不传回寄存器值。
 - 父进程只等待本次 fork 的 PID，遇 EINTR 重试，最后解除回复页映射。子进程正常返回后才写入完成标记，因此 `exit(0)` 也会报告失败。子进程通过 `_exit` 结束，私有映射随进程释放。只有成功时才写结果。
 - [cfjit.cfc](include/cfjit.cfc) 是 Coffee 接口声明，[cfjit.h](include/cfjit.h) 只补充 ABI 声明和说明。新增实现、测试与夹具均用 Coffee。入参在调用期间借用，不接管宿主缓冲区，无需迁移为 `take`。测试源码中没有写入 `self` 的方法。
 
-## 验证证据
+## 本次定向验证
+
+在 `target/v6/jit-api/tree` 使用 `git archive HEAD`（`f41dfc7`）加本次 JIT 改动。另在 `target/v6/jit-api/migrated` 使用包含同期 `&mut` 迁移的工作区快照。两份副本均用 `target/v5/seed-build` 的工具，将该目录置于 PATH 首位，在各自的 `coffee/jit` 运行 `tea test --compiler "$(command -v coffee2)" -j 1 tests/test_isolated.cf`。
+
+- 两次各选中 1 个测试文件并通过。各自的 `target/test/test_isolated/run.log` 均记录 x86-64 原生、QEMU AArch64 和 QEMU RV64 宿主通过。
+- [Coffee 宿主](tests/isolated/host.cf) 覆盖 0–6 参数、顺序和有符号大整数、void 正常返回及提前退出、错误参数数量和类型、错误返回类型、空指针、同名导出冲突、替换后签名变化和卸载。原有 panic、信号、上下文存活及子进程回收检查继续执行。
+- 用第一份副本的 PIC 对象链接动态库，`nm -D --defined-only` 确认新入口已导出、旧裸地址名已移除。日志在 `target/v6/jit-api/logs`。本次仅迁移既有 C 和 Python 示例中的符号引用，未运行这两种宿主或完整 JIT 套件。
+
+## 历史验证（扩展签名前）
 
 以 `git archive HEAD` 的 `ebaf777f4de4faba80dd89901298ef059dc229cd` 为底，在 `target/parallel/jit5/current` 覆盖当时工作区的 JIT、driver、IR、ld、lexer、own、parser、sema 和 types 源码。证据对应这个快照，未包含之后的自动 `mut self` 迁移。临时文件、TMPDIR、TMP 和 TEMP 均在项目持久盘 `target/parallel/jit5` 下。
 
@@ -31,7 +51,7 @@
 
 ## 适用边界
 
-- 仅在单线程 Linux 宿主中使用。需要可读的 `/proc/self/exe`、可等待的子进程、适合 fork 后运行的回调。没有超时或权限限制。恶意代码、死循环和资源耗尽仍需外部措施。
+- 进程内隔离接口仅限单线程 Linux 宿主。需要可读的 `/proc/self/exe`、可等待的子进程、适合 fork 后运行的回调。worker 还需要可读的 `/proc/self/cmdline`。两条路径都不提供安全沙箱、超时或权限限制。需要取消时由外部监督整个进程组，仅结束 worker 可能留下插件子进程。
 - 私有堆、全局变量和回调状态的更改不会写回宿主。继承的描述符、显式共享映射和外部副作用可能持续。进程隔离不提供共享内存调用语义。
 - panic 文本留在 stderr。返回码 -4 和退出状态 1 无法区分 panic、越界和显式退出 1。应用的类型化错误需在插件入口内处理。
 - ARM64 和 RV64 仅验证 Linux 用户态 QEMU，未验证真机和非 4 KiB 页。未注入 fork、mmap、wait4 失败或 EINTR，未测多线程、非 Linux 或跨进程资源耗尽。

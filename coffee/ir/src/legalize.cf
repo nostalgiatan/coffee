@@ -2,13 +2,13 @@
 # every target would otherwise do the same way becomes the ordinary form (see
 # docs/explanation/ir-lowering-design.md). `.cir` files hold the function before this runs, so
 # one file serves every target.
-use * in fun
-use * in names
-use * in rep
-use * in txt
+from fun import *
+from names import *
+from rep import *
+from txt import *
 
 # Turns the instruction `i` into a C call of `name` with the operands `x`, `y` (-1: none).
-def lz_to_ccall(f: &Fun, sy: &Names, i: int, name: &str, x: int, y: int) -> void:
+def lz_to_ccall(f: &mut Fun, sy: &mut Names, i: int, name: &str, x: int, y: int) -> void:
     let w = new_txt()
     w.put(name)
     let id = sy.intern(&w)
@@ -60,7 +60,7 @@ def magic_umult(d: int, l: int) -> int:
     return q + 1
 
 # A new instruction of the integer operation `op` just before `i`, in the block of `i`.
-def lz_before(f: &Fun, i: int, op: int, x: int, y: int) -> int:
+def lz_before(f: &mut Fun, i: int, op: int, x: int, y: int) -> int:
     let n = f.mk(op, int(Rp.I64), 0 - 1, x, y, 0 - 1, 0)
     let p = f.pv[i]
     f.nx[n] = i
@@ -74,7 +74,7 @@ def lz_before(f: &Fun, i: int, op: int, x: int, y: int) -> int:
     return n
 
 # Makes `i` the instruction `op x, y`.
-def lz_become(f: &Fun, i: int, op: int, x: int, y: int) -> void:
+def lz_become(f: &mut Fun, i: int, op: int, x: int, y: int) -> void:
     f.op[i] = op
     f.a[i] = x
     f.b[i] = y
@@ -87,7 +87,7 @@ def lz_become(f: &Fun, i: int, op: int, x: int, y: int) -> void:
 # q = (mulhi(m, x) + x >> (l - 1)) - (x >> 63) with m = 1 + floor(2^(63 + l) / d). Unsigned:
 # a shift or a mask for a power of two; else q = (t + ((x - t) >> 1)) >> (l - 1) with t = the high
 # half of x * m.
-def lz_divconst(f: &Fun, i: int, d: int) -> void:
+def lz_divconst(f: &mut Fun, i: int, d: int) -> void:
     let o = f.op[i]
     let signed = o == int(Op.SDiv) or o == int(Op.SRem)
     let rem = o == int(Op.SRem) or o == int(Op.URem)
@@ -144,7 +144,7 @@ def lz_divconst(f: &Fun, i: int, d: int) -> void:
 # The `Switch` that ends block `b` (instruction `i`) becomes a chain of tests: each block compares
 # the value with one case and branches to that case's edge or to the next test; the last one
 # falls to the default. The edges keep their arguments; they leave from the new blocks now.
-def lz_switch(f: &Fun, b: int, i: int) -> void:
+def lz_switch(f: &mut Fun, b: int, i: int) -> void:
     let n = f.b[i]
     let d = f.c[i]
     let start = f.aux[i]
@@ -196,7 +196,7 @@ def lz_switch(f: &Fun, b: int, i: int) -> void:
         tb = nxt
 
 # `Switch` becomes a chain of tests; `Alloc`, `Free` and `FRem` become calls of `malloc`, `free` and `fmod`.
-def legalize(f: &Fun, sy: &Names) -> void:
+def legalize(f: &mut Fun, sy: &mut Names) -> void:
     let nb0 = f.nb
     for b in 0..nb0:
         let t = f.blast[b]

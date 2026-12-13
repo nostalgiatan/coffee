@@ -4,7 +4,7 @@
 #
 # Effect bits of a function: it reads memory it does not own (1), writes memory (2),
 # allocates (4), calls C or something unknown (8), never returns (16), may not terminate (32).
-use * in lib
+from lib import *
 
 def fx_reads() -> int:
     return 1
@@ -61,7 +61,7 @@ def has_cycle(f: &Fun) -> bool:
 
 # The effects of `f`, a function of the module `lib`; a callee that is not summarized yet
 # (recursion) or not in the module counts as anything.
-def summarize(f: &Fun, lib: &Lib) -> int:
+def summarize(f: &Fun, lib: &mut Lib) -> int:
     let fx = 0
     let returns = False
     for b in 0..f.nb:
@@ -101,7 +101,7 @@ def summarize(f: &Fun, lib: &Lib) -> int:
 
 # A call whose value nobody uses, of a function that only reads, always returns and ends,
 # is not made.
-def dead_calls(f: &Fun, lib: &Lib) -> bool:
+def dead_calls(f: &mut Fun, lib: &mut Lib) -> bool:
     let changed = False
     for b in 0..f.nb:
         let i = f.blast[b]
@@ -117,7 +117,7 @@ def dead_calls(f: &Fun, lib: &Lib) -> bool:
     return changed
 
 # The functions in an order where callees come first (a cycle is cut where it is found).
-def call_order(lib: &Lib) -> buf<int>:
+def call_order(lib: &mut Lib) -> buf<int>:
     let seen: buf<int> = new_buf(int, lib.nf + 1)
     let out: buf<int> = new_buf(int, lib.nf + 1)
     let stack: buf<int> = new_buf(int, lib.nf + 1)
@@ -190,7 +190,7 @@ let loop_inline = 40
 
 # Is the call `c` of `f` to one that may be inlined: a finished function of the module, small,
 # other than `f`, taking as many arguments as the call passes?
-def inlinable(f: &Fun, lib: &Lib, c: int, cur: int) -> int:
+def inlinable(f: &Fun, lib: &mut Lib, c: int, cur: int) -> int:
     if f.op[c] != int(Op.Call) or f.fwd[c] >= 0:
         return -1
     let n = lib.find(f.aux[c])
@@ -210,7 +210,7 @@ def inlinable(f: &Fun, lib: &Lib, c: int, cur: int) -> int:
 # Replaces the call `c` (in block `B`) by the body of function `n`: the block is split at the
 # call, the callee's blocks are copied in with their numbers shifted, its entry parameters are
 # the call's arguments and each `ret` jumps to the rest of the block, passing the result.
-def inline_call(f: &Fun, lib: &Lib, c: int, n: int) -> void:
+def inline_call(f: &mut Fun, lib: &Lib, c: int, n: int) -> void:
     let bb = f.blk[c]
     let nargs = f.b[c]
     let args: buf<int> = new_buf(int, nargs + 1)
@@ -344,7 +344,7 @@ def shift(v: int, by: int) -> int:
     return v + by
 
 # Inlines the calls of `f` the policy accepts; returns whether it did any.
-def inline_calls(f: &Fun, lib: &Lib, cur: int) -> bool:
+def inline_calls(f: &mut Fun, lib: &mut Lib, cur: int) -> bool:
     let any = False
     let budget = 16
     let again = True
@@ -367,7 +367,7 @@ def inline_calls(f: &Fun, lib: &Lib, cur: int) -> bool:
 # Expands the self-calls of `f` (function `n` of `lib`) by one level: each is replaced by a copy of the
 # body as it is now, so half as many calls are made. Only for a small body, and only when the copies
 # stay small. Returns whether it did.
-def self_inline(f: &Fun, lib: &Lib, n: int) -> bool:
+def self_inline(f: &mut Fun, lib: &mut Lib, n: int) -> bool:
     let id = lib.f_id[n]
     let calls = 0
     let live = 0
@@ -416,7 +416,7 @@ def glue_named(lib: &Lib, n: int, prefix: &str) -> bool:
 # A base-class copy followed by a derived-class drop (e.g. raising an
 # error) is not a move. Match the complete type suffix, including the unit
 # tag. For plain classes lowering emits a sized free instead of drop glue.
-def movable_glue(f: &Fun, lib: &Lib, i: int, j: int) -> bool:
+def movable_glue(f: &Fun, lib: &mut Lib, i: int, j: int) -> bool:
     let c = lib.find(f.aux[i])
     if not glue_named(lib, c, "clone.") or lib.f_ret[c] != int(Rp.Ptr):
         return False
@@ -448,7 +448,7 @@ def movable_glue(f: &Fun, lib: &Lib, i: int, j: int) -> bool:
             return False
     return True
 
-def move_last_clones(f: &Fun, lib: &Lib) -> bool:
+def move_last_clones(f: &mut Fun, lib: &mut Lib) -> bool:
     let releases = last_clones(f)
     let changed = False
     for i in 0..len(releases):
@@ -463,7 +463,7 @@ def move_last_clones(f: &Fun, lib: &Lib) -> bool:
 # through it, an address derived from it, a comparison, a call whose callee keeps no pointer in
 # parameter `q`? `release` allows the `free` of the root `c` itself and, when `glue` is set, its `drop`
 # by a drop glue that only releases it.
-def escape_use_ok(f: &Fun, lib: &Lib, i: int, q: int, x: int, c: int, release: bool) -> bool:
+def escape_use_ok(f: &Fun, lib: &mut Lib, i: int, q: int, x: int, c: int, release: bool) -> bool:
     let o = f.op[i]
     if o == int(Op.Load) or o == int(Op.Field) or o == int(Op.Index) or o == int(Op.Store):
         return q == 0
@@ -486,7 +486,7 @@ def escape_use_ok(f: &Fun, lib: &Lib, i: int, q: int, x: int, c: int, release: b
     return False
 
 # `base[x]` is the root a value derives from (itself for a root), -1 otherwise.
-def address_bases(f: &Fun, base: &buf<int>) -> void:
+def address_bases(f: &Fun, base: &mut buf<int>) -> void:
     let grown = True
     while grown:
         grown = False
@@ -500,7 +500,7 @@ def address_bases(f: &Fun, base: &buf<int>) -> void:
                         grown = True
                 i = f.nx[i]
 
-def mark_edge_escapes(f: &Fun, base: &buf<int>, bad: &buf<int>) -> void:
+def mark_edge_escapes(f: &Fun, base: &buf<int>, bad: &mut buf<int>) -> void:
     for e in 0..f.ne:
         if f.eto[e] >= 0:
             for k in 0..f.eargn[e]:
@@ -510,7 +510,7 @@ def mark_edge_escapes(f: &Fun, base: &buf<int>, bad: &buf<int>) -> void:
 
 # An edge argument, a returned or stored pointer, a call that may keep it,
 # or any use outside the list in escape_use_ok disqualifies the root.
-def escape_scan(f: &Fun, lib: &Lib, base: &buf<int>, bad: &buf<int>, release: bool) -> void:
+def escape_scan(f: &Fun, lib: &mut Lib, base: &mut buf<int>, bad: &mut buf<int>, release: bool) -> void:
     address_bases(f, base)
     mark_edge_escapes(f, base, bad)
     for b in 0..f.nb:
@@ -549,7 +549,7 @@ def same_address(f: &Fun, p: int, q: int) -> bool:
 # A private block can lose its stores when no read remains. Even a call
 # proved not to capture an address may read or mutate it, so reject ALL
 # calls here. Store operands are values: keep their producers' side effects.
-def private_storage(f: &Fun) -> bool:
+def private_storage(f: &mut Fun) -> bool:
     let any = False
     for b in 0..f.nb:
         let i = f.bfirst[b]
@@ -566,8 +566,8 @@ def private_storage(f: &Fun) -> bool:
         base[i] = -1
         if f.op[i] == int(Op.Slot) or f.op[i] == int(Op.Alloc):
             base[i] = i
-    address_bases(f, &base)
-    mark_edge_escapes(f, &base, &bad)
+    address_bases(f, &mut base)
+    mark_edge_escapes(f, &base, &mut bad)
     for b in 0..f.nb:
         let i = f.bfirst[b]
         while i >= 0:
@@ -618,7 +618,7 @@ def private_storage(f: &Fun) -> bool:
 
 # The pointer parameters of `f` it lets escape not at all (bit q set), and bit 40: parameter 0 is
 # only released (the shape of a drop glue).
-def param_summary(f: &Fun, lib: &Lib) -> int:
+def param_summary(f: &Fun, lib: &mut Lib) -> int:
     if f.nb == 0:
         return 0
     let nptr = 0
@@ -643,7 +643,7 @@ def param_summary(f: &Fun, lib: &Lib) -> int:
                 first = p
         p = f.nx[p]
         q = q + 1
-    escape_scan(f, lib, &base, &bad, False)
+    escape_scan(f, lib, &mut base, &mut bad, False)
     let m = 0
     let p2 = f.pfirst[0]
     let q2 = 0
@@ -658,7 +658,7 @@ def param_summary(f: &Fun, lib: &Lib) -> int:
         for k in 0..f.ni:
             base2[k] = -1
         base2[first] = first
-        escape_scan(f, lib, &base2, &bad2, True)
+        escape_scan(f, lib, &mut base2, &mut bad2, True)
         if bad2[first] == 0:
             m = m | (1 << 40)
     return m
@@ -666,7 +666,7 @@ def param_summary(f: &Fun, lib: &Lib) -> int:
 # An `alloc` whose pointer does not escape (see `escape_scan`) lives in the frame: it becomes a `slot` and
 # its `free`s go. A `drop` of it by a glue that only releases it is made a call and inlined first, so
 # the glue's `free` goes too. Any block of the function may hold the alloc and the release.
-def escape_alloc(f: &Fun, lib: &Lib) -> bool:
+def escape_alloc(f: &mut Fun, lib: &mut Lib) -> bool:
     let any = False
     let budget = 8
     let again = True
@@ -693,7 +693,7 @@ def escape_alloc(f: &Fun, lib: &Lib) -> bool:
                     base[i] = i
                     total = total + f.ty[i]
                 i = f.nx[i]
-        escape_scan(f, lib, &base, &bad, True)
+        escape_scan(f, lib, &mut base, &mut bad, True)
         if budget > 0:
             for b in 0..f.nb:
                 let i = f.bfirst[b]
@@ -774,7 +774,7 @@ def tre_before(f: &Fun, x: int, c: int) -> bool:
 # call (`fib(n - 1) + fib(n - 2)` is the first call's value plus the second's), is a loop: the parameters
 # become the parameters of a new loop header, and so does an accumulator `acc` that the "something" is added
 # to; every other return gives `acc` plus its value. Sums wrap, so the order does not matter.
-def tail_recursion(f: &Fun, self_id: int) -> bool:
+def tail_recursion(f: &mut Fun, self_id: int) -> bool:
     if f.nb == 0 or f.ret != int(Rp.I64) or f.ni > 4000:
         return False
     let kind: buf<int> = new_buf(int, f.nb + 1)
@@ -899,7 +899,7 @@ def tail_recursion(f: &Fun, self_id: int) -> bool:
     return True
 
 # Optimizes every function of `lib`, callees first. `f` is the working function.
-def module_opt(lib: &Lib, f: &Fun, rs: &Reps, debug_slots: bool) -> void:
+def module_opt(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool) -> void:
     let order = call_order(lib)
     for k in 0..lib.nf:
         let n = order[k]

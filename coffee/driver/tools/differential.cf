@@ -1,6 +1,6 @@
 # Native differential checks. Build and run from the repository root.
-use * in diff_cases
-use * in diff_process
+from diff_cases import *
+from diff_process import *
 use strcmp, memcpy, getenv, getcwd, readlink, atof in libc of c
 
 def message(fd: int, text: &str) -> void:
@@ -152,8 +152,8 @@ class Args:
         self.pos += 1
         return (int(buf_ptr(self.bytes)) + start) as object as str
 
-def parse(args: &Options) -> int:
-    let a = Args { bytes: new_buf(i8, 2097152), pos: 0, n: 0 }
+def parse(args: &mut Options) -> int:
+    let a = Args(bytes=new_buf(i8, 2097152), pos=0, n=0)
     let fd = open("/proc/self/cmdline", 0, 0 as object)
     if fd < 0:
         return error("cannot open /proc/self/cmdline")
@@ -272,8 +272,8 @@ def check(r: &Runner, label: &str, index: int, source: &str, expected: &str) -> 
     return True
 
 def main() -> int:
-    let args = Options { compiler: "", seed: "1", first: 0, count: 32, timeout: "10", ns: 10000000000, diagnostics: False }
-    let parsed = parse(&args)
+    let args = Options(compiler="", seed="1", first=0, count=32, timeout="10", ns=10000000000, diagnostics=False)
+    let parsed = parse(&mut args)
     if parsed != 1:
         return parsed
     let os = platform()
@@ -295,7 +295,7 @@ def main() -> int:
     mkdir("target", 493)
     mkdir("target/parallel", 493)
     mkdir("target/parallel/diff", 493)
-    let r = Runner { os: os, root: f"{cwd}/target/parallel/diff", compiler: compiler, replay: replay, args: args }
+    let r = Runner(os=os, root=f"{cwd}/target/parallel/diff", compiler=compiler, replay=replay, args=args)
     for i in r.args.first..r.args.first + r.args.count:
         let sample = generate(&r.args.seed, i)
         if not check(&r, &f"case-{i}", i, &sample.source, &sample.expected):

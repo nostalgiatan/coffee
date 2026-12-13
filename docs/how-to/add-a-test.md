@@ -11,7 +11,7 @@
 `ir/src/drive.cf` 提供辅助函数。`expect_exit(源码, 期望退出码)` 把源码编译、链接、运行,比较退出码,返回 0 或 1:
 
 ```coffee
-use * in drive
+from drive import *
 
 def main() -> int:
     let m = 0

@@ -1,4 +1,4 @@
-use * in drive
+from drive import *
 
 def check_edge(label: str, got: int, want: int) -> int:
     if got == want:
@@ -16,7 +16,7 @@ def edge_ops(f: &Fun, op: int) -> int:
             i = f.nx[i]
     return n
 
-def optimize_checked(f: &Fun) -> int:
+def optimize_checked(f: &mut Fun) -> int:
     let before = verify(f)
     if before.n != 0:
         return check_edge("input verifier", before.n, 0)
@@ -50,7 +50,7 @@ def wrapped_arm() -> int:
     f.ret_v(f.cint(r, 99))
     let n = edge_ops(&f, -1)
     let b = f.nb
-    let m = optimize_checked(&f)
+    let m = optimize_checked(&mut f)
     say(f"wrapped: blocks {b} -> {f.nb}, instructions {n} -> {edge_ops(&f, -1)}\n")
     m = m + check_edge("remaining branch", edge_ops(&f, int(Op.CondBr)), 1)
     m = m + check_edge("other addition", edge_ops(&f, int(Op.Add)), 1)
@@ -82,7 +82,7 @@ def masked_edges() -> int:
     let bits = f.bin(int(Op.Or), low, f.cint(r, 16))
     let out = f.bin(int(Op.Xor), bits, f.cint(r, 3))
     f.ret_v(out)
-    let m = optimize_checked(&f)
+    let m = optimize_checked(&mut f)
     m = m + check_edge("Ne true stays dynamic", f.follow(unknown), unknown)
     m = m + check_edge("masked value", f.follow(out), f.cint(r, 29))
     return m + check_edge("one dynamic mask", edge_ops(&f, int(Op.And)), 1)
@@ -111,7 +111,7 @@ def nested_edges() -> int:
     f.set_block(other)
     let dynamic = f.bin(int(Op.Mul), x, y)
     f.ret_v(dynamic)
-    let m = optimize_checked(&f)
+    let m = optimize_checked(&mut f)
     m = m + check_edge("nested product", f.follow(product), f.cint(r, 42))
     m = m + check_edge("nested difference", f.follow(zero), f.cint(r, 0))
     m = m + check_edge("shared exit", f.follow(dynamic), dynamic)
@@ -131,7 +131,7 @@ def parallel_edges() -> int:
     f.set_block(join)
     let bits = f.bin(int(Op.Xor), x, f.cint(r, 5))
     f.ret_v(bits)
-    let m = optimize_checked(&f)
+    let m = optimize_checked(&mut f)
     return m + check_edge("parallel edges", f.follow(bits), bits)
 
 # The first iteration has x == 3, but the back edge has no such constraint on i.
@@ -154,7 +154,7 @@ def loop_edges() -> int:
     f.condbr(f.cmp(int(Pr.SLt), next, f.cint(r, 9)), back, f.mk_edge(done))
     f.set_block(done)
     f.ret_v(f.bin(int(Op.Sub), x, f.cint(r, 1)))
-    let m = optimize_checked(&f)
+    let m = optimize_checked(&mut f)
     m = m + check_edge("loop induction", f.follow(next), next)
     return m + check_edge("loop test", edge_ops(&f, int(Op.CondBr)), 2)
 

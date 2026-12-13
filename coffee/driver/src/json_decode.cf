@@ -11,50 +11,159 @@ def json_class(a: &Ast, name: int) -> int:
 def json_word(fl: &Flat, a: &Ast, tok: int) -> str:
     return txt_str(&slice(&fl.out, a.toks.start[tok], a.toks.end[tok]))
 
-def json_reject(fl: &Flat, a: &Ast, tok: int, reason: &str) -> int:
+def json_reject(fl: &mut Flat, a: &Ast, tok: int, reason: &str) -> int:
     let line = a.toks.line[tok]
     let where = fl.source_prefix(fl.unit_of_line(line), fl.src_of_line(line))
     say(f"{where}error: Json.parse: {reason} near '{json_word(fl, a, tok)}'\n")
     fl.count_error()
     return -1
 
-def json_scalar(k: int) -> str:
-    if k == int(Tk.KwStr):
+def json_kind(t: &Tys, x: int) -> str:
+    if x <= 0:
+        return ""
+    let k = t.kind[x]
+    if k == int(Ty.Str):
         return "str"
-    if k == int(Tk.KwInt):
+    if k == int(Ty.Int) and t.a[x] == 8 and t.b[x] == 1:
         return "int"
-    if k == int(Tk.KwBool):
+    if k == int(Ty.Bool):
         return "bool"
-    if k == int(Tk.KwFloat):
+    if k == int(Ty.Float) and t.a[x] == 8:
         return "float"
+    if k == int(Ty.Named):
+        return "object"
+    if k == int(Ty.Buf) or k == int(Ty.Array):
+        return "array"
     return ""
+
+# Only top-level classes participate. In this private type table a Named
+# row refers directly to the declaration node in the flattened tree.
+def json_reader(a: &Ast) -> Reader:
+    let rd = Reader(sc=scope_of(a, &new_syms(), 0))
+    let c = a.child[a.root]
+    while c >= 0:
+        if a.kind[c] == int(Nk.Class):
+            rd.sc.loc.add_tok(a, a.pa[c], int(Sk.Class), c, 0)
+        c = a.next[c]
+    return rd
+
+# Bound the expanded spelling as well as its depth. A growing generic
+# such as Grow<Pair<T,T>> can double its spelling at each step.
+def json_spell(a: &Ast, fl: &Flat, t: &Tys, x: int, out: &mut Txt, depth: int) -> bool:
+    if depth > 128 or out.n > 16384 or x <= 0:
+        return False
+    let k = t.kind[x]
+    if k == int(Ty.Buf) or k == int(Ty.Array):
+        if k == int(Ty.Buf):
+            out.put("buf<")
+        else:
+            out.put("[")
+        if not json_spell(a, fl, t, t.a[x], out, depth + 1):
+            return False
+        if k == int(Ty.Buf):
+            out.put(">")
+        else:
+            if t.b[x] < 1 or t.b[x] > 1024:
+                return False
+            out.put(&f"; {t.b[x]}]")
+        return True
+    if k != int(Ty.Named):
+        let kind = json_kind(t, x)
+        out.put(&kind)
+        return kind != ""
+    let c = t.a[x]
+    let name = json_word(fl, a, a.pa[c])
+    out.put(&name)
+    let param = a.child[c]
+    for i in 0..t.count_of(x):
+        if param < 0 or a.kind[param] != int(Nk.TypeParam):
+            return False
+        if i == 0:
+            out.put("<")
+        else:
+            out.put(", ")
+        if not json_spell(a, fl, t, t.arg(x, i), out, depth + 1):
+            return False
+        param = a.next[param]
+    if t.count_of(x) > 0:
+        out.put(">")
+    return param < 0 or a.kind[param] != int(Nk.TypeParam)
 
 class JsonDecoders:
     prefix: Txt
     helpers: Names
+    rd: Reader
+    t: Tys
     active: buf<int>
+    pending: buf<int>
+    queued: int
     code: Txt
+
+    def resolve(mut self, a: &Ast, ref: int, env: int) -> int:
+        # Keep fixed-width spellings distinct from the supported primitives.
+        for tok in a.tok[ref]..a.end[ref]:
+            if a.toks.kind[tok] == int(Tk.LParen) or tok_is(a, tok, "i64") or tok_is(a, tok, "f64"):
+                return 0
+        let mark = self.rd.sc.loc.n
+        if env >= 0:
+            let c = self.t.a[env]
+            self.rd.bind_params(&mut self.t, a, c)
+        self.t.half = 0
+        let x = self.rd.from_ref(&mut self.t, a, ref)
+        self.rd.sc.loc.truncate(mark)
+        if env < 0:
+            return x
+        return subst_env(&mut self.t, x, env)
+
+    def helper(self, a: &Ast, fl: &Flat, dest: int, x: int) -> Txt:
+        let name = copy_txt(&self.prefix)
+        name.put_int(dest)
+        if self.t.kind[x] == int(Ty.Named) and self.t.count_of(x) == 0:
+            name.put("_parse_")
+            let word = json_word(fl, a, a.pa[self.t.a[x]])
+            name.put(&word)
+        else:
+            name.put("_type_")
+            name.put_int(x)
+        return name
 
     # Return the helper name id. Specializations are shared only within
     # one Json module, since two modules can supply different readers.
-    def generate(mut self, a: &Ast, fl: &Flat, scope: &ModuleScope, dest: int, ref: int, depth: int) -> int:
-        let tok = a.tok[ref]
-        if a.end[ref] != tok + 1 or a.toks.kind[tok] != int(Tk.Ident):
-            return json_reject(fl, a, tok, "expected a concrete class")
-        let c = json_class(a, tok)
-        if c < 0 or a.pd[c] == 1 or a.pb[c] >= 0 or a.pc[c] == 1:
-            return json_reject(fl, a, tok, "expected a plain class without inheritance")
-        if self.active[c] != 0 or depth > 128:
-            return json_reject(fl, a, tok, "recursive or excessively nested object")
-        let name = json_word(fl, a, tok)
-        let helper = copy_txt(&self.prefix)
-        helper.put_int(dest)
-        helper.put("_parse_")
-        helper.put(&name)
+    def generate(mut self, a: &Ast, fl: &mut Flat, scope: &ModuleScope, dest: int, x: int, tok: int, depth: int) -> int:
+        let helper = self.helper(a, fl, dest, x)
         let prior = self.helpers.find(&helper)
         if prior >= 0:
             return prior
-        self.active[c] = 1
+        if depth > 128:
+            return json_reject(fl, a, tok, "excessively nested or expanding recursive type")
+        for i in 0..depth - 1:
+            if self.active[i] == x:
+                return json_reject(fl, a, tok, "recursive model requires an empty-array base case")
+        self.active[depth - 1] = x
+        let target = new_txt()
+        if not json_spell(a, fl, &self.t, x, &mut target, 1):
+            if self.t.kind[x] == int(Ty.Array) and (self.t.b[x] < 1 or self.t.b[x] > 1024):
+                return json_reject(fl, a, tok, "fixed array length must be a literal from 1 to 1024")
+            return json_reject(fl, a, tok, "unsupported field type or invalid generic arity")
+        # Defer every optional edge until the required-field DFS has finished.
+        # A cached helper can then never hide a cycle of mandatory fields.
+        if self.t.kind[x] == int(Ty.Buf):
+            let at = self.queued
+            if at + 3 > len(self.pending):
+                self.pending = buf_resize(self.pending, at * 2 + 6)
+            self.pending[at] = x
+            self.pending[at + 1] = tok
+            self.pending[at + 2] = depth
+            self.queued += 3
+            return self.helpers.add_bytes(&helper)
+        if self.t.kind[x] == int(Ty.Array):
+            if not self.array_body(a, fl, scope, dest, x, tok, depth):
+                return -1
+            return self.helpers.add_bytes(&helper)
+        let c = self.t.a[x]
+        if a.pd[c] == 1 or a.pb[c] >= 0 or a.pc[c] == 1:
+            return json_reject(fl, a, tok, "expected a plain class without inheritance")
+        let name = json_word(fl, a, a.pa[c])
         let body = new_txt()
         let fields = new_txt()
         let field = a.child[c]
@@ -62,23 +171,17 @@ class JsonDecoders:
         while field >= 0:
             if a.kind[field] == int(Nk.Fn) and a.pa[field] >= 0 and tok_is(a, a.pa[field], "__drop__"):
                 return json_reject(fl, a, tok, "cannot decode a resource with a destructor")
-            if a.kind[field] == int(Nk.TypeParam):
-                return json_reject(fl, a, tok, "generic classes are unsupported")
             if a.kind[field] == int(Nk.Field):
                 let key = json_word(fl, a, a.tok[field])
-                let ty = a.pa[field]
-                let t = a.tok[ty]
-                if a.end[ty] != t + 1 or a.pb[field] >= 0:
+                let ty = self.resolve(a, a.pa[field], x)
+                let kind = json_kind(&self.t, ty)
+                if kind == "" or a.pb[field] >= 0:
                     return json_reject(fl, a, a.tok[field], "unsupported field type")
-                let kind = json_scalar(a.toks.kind[t])
                 let nested = -1
-                if kind == "":
-                    if a.toks.kind[t] != int(Tk.Ident):
-                        return json_reject(fl, a, a.tok[field], "unsupported field type")
-                    nested = self.generate(a, fl, scope, dest, ty, depth + 1)
+                if kind == "object" or kind == "array":
+                    nested = self.generate(a, fl, scope, dest, ty, a.tok[field], depth + 1)
                     if nested < 0:
                         return -1
-                    kind = "object"
                 let original = f"json_field_{kind}"
                 let reader = scope.symbol_for(dest, &original)
                 if reader.n == 0:
@@ -89,7 +192,7 @@ class JsonDecoders:
                 body.put_int(index)
                 body.put(" = ")
                 if nested >= 0:
-                    self.helpers.put(&body, nested)
+                    self.helpers.put(&mut body, nested)
                     body.put_byte('(')
                 body.put_all(&reader)
                 body.put("(&text, \"")
@@ -101,8 +204,8 @@ class JsonDecoders:
                 if index > 0:
                     fields.put(", ")
                 fields.put(&key)
-                fields.put(": ")
-                if kind == "str" or nested >= 0:
+                fields.put_byte('=')
+                if self.t.is_resource(ty):
                     fields.put("take ")
                 fields.put_byte('v')
                 fields.put_int(index)
@@ -113,16 +216,106 @@ class JsonDecoders:
         self.code.put("def ")
         self.code.put_all(&helper)
         self.code.put("(text: str) -> ")
-        self.code.put(&name)
+        self.code.put_all(&target)
         self.code.put(" raises Error:\n")
         self.code.put_all(&body)
         self.code.put("    return ")
         self.code.put(&name)
-        self.code.put(" { ")
+        self.code.put_byte('(')
         self.code.put_all(&fields)
-        self.code.put(" }\n")
-        self.active[c] = 0
+        self.code.put(")\n")
         return self.helpers.add_bytes(&helper)
+
+    def array_body(mut self, a: &Ast, fl: &mut Flat, scope: &ModuleScope, dest: int, x: int, tok: int, depth: int) -> bool:
+        let elem = self.t.a[x]
+        let kind = json_kind(&self.t, elem)
+        let nested = -1
+        if kind == "object" or kind == "array":
+            nested = self.generate(a, fl, scope, dest, elem, tok, depth + 1)
+            if nested < 0:
+                return False
+        let reader = scope.symbol_for(dest, "json_array")
+        if reader.n == 0:
+            json_reject(fl, a, tok, "missing json_array in Json module")
+            return False
+        let helper = self.helper(a, fl, dest, x)
+        # Apply the spelling limit to one type, never to accumulated code.
+        let element = new_txt()
+        if not json_spell(a, fl, &self.t, elem, &mut element, 1):
+            json_reject(fl, a, tok, "unsupported array element type")
+            return False
+        let size = -1
+        if self.t.kind[x] == int(Ty.Array):
+            size = self.t.b[x]
+        else:
+            # new_buf accepts a name, including an alias for a compound type.
+            self.code.put("type ")
+            self.code.put_all(&helper)
+            self.code.put("_elem: ")
+            self.code.put_all(&element)
+            self.code.put_byte(10)
+        self.code.put("def ")
+        self.code.put_all(&helper)
+        self.code.put("(text: str) -> ")
+        if size < 0:
+            self.code.put("buf<")
+            self.code.put_all(&element)
+            self.code.put(">")
+        else:
+            self.code.put("[")
+            self.code.put_all(&element)
+            self.code.put(&f"; {size}]")
+        self.code.put(" raises Error:\n    let items = ")
+        self.code.put_all(&reader)
+        self.code.put(&f"(&text, {size})?\n")
+        if size < 0:
+            self.code.put("    let result = new_buf(")
+            self.code.put_all(&helper)
+            self.code.put("_elem, items.count)\n    for i in 0..items.count:\n        let value = ")
+            self.item(&kind, nested, "i")
+            self.code.put("        result[i] = take value\n    return result\n")
+        else:
+            # Resource elements of fixed arrays must be initialized together.
+            for i in 0..size:
+                self.code.put(&f"    let v{i} = ")
+                let index = f"{i}"
+                self.item(&kind, nested, &index)
+            self.code.put("    return [")
+            for i in 0..size:
+                if i > 0:
+                    self.code.put(", ")
+                self.code.put(&f"take v{i}")
+            self.code.put("]\n")
+        return True
+
+    def item(mut self, kind: &str, nested: int, index: &str) -> void:
+        if nested >= 0:
+            self.helpers.put(&mut self.code, nested)
+            self.code.put_byte('(')
+        self.code.put(&f"items.item_{kind}({index})?")
+        if nested >= 0:
+            self.code.put(")?")
+        self.code.put_byte(10)
+
+    def root(mut self, a: &Ast, fl: &mut Flat, scope: &ModuleScope, dest: int, ref: int) -> int:
+        let x = self.resolve(a, ref, -1)
+        let kind = json_kind(&self.t, x)
+        if x == 0:
+            return json_reject(fl, a, a.tok[ref], "expected a plain class or supported array type")
+        if kind != "object" and kind != "array":
+            return json_reject(fl, a, a.tok[ref], "expected a concrete class or array")
+        let id = self.generate(a, fl, scope, dest, x, a.tok[ref], 1)
+        if id < 0:
+            return -1
+        while self.queued > 0:
+            self.queued -= 3
+            let at = self.queued
+            let depth = self.pending[at + 2]
+            for i in 0..depth:
+                self.active[i] = 0
+            if not self.array_body(a, fl, scope, dest, self.pending[at], self.pending[at + 1], depth):
+                return -1
+        return id
 
 def json_receiver(a: &Ast, n: int) -> int:
     if a.kind[n] != int(Nk.Call) or a.pb[n] < 0:
@@ -135,7 +328,7 @@ def json_receiver(a: &Ast, n: int) -> int:
         return -1
     return a.tok[obj]
 
-def expand_json_calls(a: &Ast, fl: &Flat, scope: &ModuleScope) -> bool:
+def expand_json_calls(a: &Ast, fl: &mut Flat, scope: &mut ModuleScope) -> bool:
     if a.err_count > 0:
         return False
     let first = 0
@@ -151,7 +344,7 @@ def expand_json_calls(a: &Ast, fl: &Flat, scope: &ModuleScope) -> bool:
     while find_in(&fl.out, 0, fl.out.n, &pattern) >= 0:
         prefix.put_byte('_')
         pattern = txt_str(&prefix)
-    let gen = JsonDecoders { prefix: take prefix, helpers: new_names(), active: new_buf(int, a.count), code: new_txt() }
+    let gen = JsonDecoders(prefix=take prefix, helpers=new_names(), rd=json_reader(a), t=new_tys(), active=new_buf(int, 128), pending=new_buf(int, 12), queued=0, code=new_txt())
     let out = new_txt()
     let pos = 0
     for n in first..a.count:
@@ -168,7 +361,7 @@ def expand_json_calls(a: &Ast, fl: &Flat, scope: &ModuleScope) -> bool:
         if a.child[n] < 0 or a.next[a.child[n]] >= 0:
             json_reject(fl, a, tok, "expected exactly one text argument")
             return False
-        let id = gen.generate(a, fl, scope, dest, a.pb[n], 1)
+        let id = gen.root(a, fl, scope, dest, a.pb[n])
         if id < 0:
             return False
         let start = a.toks.start[tok]
@@ -177,8 +370,12 @@ def expand_json_calls(a: &Ast, fl: &Flat, scope: &ModuleScope) -> bool:
             continue
         for i in pos..start:
             out.put_byte(fl.out.b[i])
-        gen.helpers.put(&out, id)
-        pos = a.toks.start[a.end[a.pb[n]] + 1]
+        gen.helpers.put(&mut out, id)
+        # For parse<Box<int>>(...) the last >> closes both lists.
+        let after = a.end[a.pb[n]]
+        if a.toks.kind[after] != int(Tk.LParen):
+            after += 1
+        pos = a.toks.start[after]
         for i in start..pos:
             if fl.out.b[i] == 10:
                 out.put_byte(10)

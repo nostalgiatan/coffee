@@ -1,9 +1,9 @@
 # `coffee2 --static` links with the linker of `ld/` and the C library of `rt/src/min.cf`: the
 # program needs no shared library and still allocates, copies strings and prints numbers.
-use * in say
-use * in txt
-use * in cstr
-use * in files
+from say import *
+from txt import *
+from cstr import *
+from files import *
 use system, fflush in libc of c
 
 def expect(what: int, got: int, want: int) -> int:
@@ -22,7 +22,7 @@ def put(path: &str, text: &str) -> void:
 def main() -> int:
     let m = 0
     system("rm -rf st && mkdir st")
-    put("st/a.cf", "class P:\n    x: int\n    name: str\n\ndef main() -> int:\n    let b: buf<int> = new_buf(int, 4)\n    for i in 0..1000:\n        let p = P { x: i, name: f\"n{i}\" }\n        b[1] = b[1] + len(p.name)\n    let s = f\"{b[1]} {2.5}\"\n    return len(s)\n")
+    put("st/a.cf", "class P:\n    x: int\n    name: str\n\ndef main() -> int:\n    let b: buf<int> = new_buf(int, 4)\n    for i in 0..1000:\n        let p = P(x=i, name=f\"n{i}\")\n        b[1] = b[1] + len(p.name)\n    let s = f\"{b[1]} {2.5}\"\n    return len(s)\n")
     m = m + expect(1, status("coffee2 st/a.cf --static -o st/a"), 0)
     m = m + expect(2, status("st/a"), 8)
     m = m + expect(3, status("ldd st/a > /dev/null 2>&1"), 1)

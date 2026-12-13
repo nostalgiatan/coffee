@@ -1,4 +1,4 @@
-use * in opt_analysis
+from opt_analysis import *
 
 # ---- ownership -----------------------------------------------------------
 
@@ -28,7 +28,7 @@ def clone_release(f: &Fun, i: int, x: int) -> int:
 # Starting with all uses (edges included), discharge only earlier local accesses.
 # Deriving an address replaces one use with ALL uses of that address. A saved
 # address, pointer-valued read, call or later access therefore blocks transfer.
-def last_clones(f: &Fun) -> buf<int>:
+def last_clones(f: &mut Fun) -> buf<int>:
     let found = False
     for b in 0..f.nb:
         let i = f.bfirst[b]
@@ -65,7 +65,7 @@ def last_clones(f: &Fun) -> buf<int>:
     return releases
 
 # An allocation used only by a matching free needs no storage.
-def own_opt(f: &Fun) -> bool:
+def own_opt(f: &mut Fun) -> bool:
     let changed = False
     for b in 0..f.nb:
         let i = f.bfirst[b]
@@ -88,7 +88,7 @@ def own_opt(f: &Fun) -> bool:
 # An `alloc` that is freed in its own block and used only by loads and stores through it (and
 # field and index addresses of it) in between does not outlive the block: it becomes a `slot`
 # and the `free` goes. A pointer that is passed, stored, returned or used elsewhere keeps it on the heap.
-def stack_alloc(f: &Fun) -> bool:
+def stack_alloc(f: &mut Fun) -> bool:
     let ipos: buf<int> = new_buf(int, f.ni + 1)
     let free_of: buf<int> = new_buf(int, f.ni + 1)
     let base: buf<int> = new_buf(int, f.ni + 1)
@@ -164,7 +164,7 @@ def stack_alloc(f: &Fun) -> bool:
 # Runs the passes: cleanup, own-opt, cleanup again for what that exposed.
 # Moves every `extract` to just after the aggregate it reads, and keeps one of those that read
 # the same element: a field of a value defined before a loop is read once, not each time round.
-def hoist_extracts(f: &Fun) -> bool:
+def hoist_extracts(f: &mut Fun) -> bool:
     let changed = False
     let seen = 0
     for b in 0..f.nb:

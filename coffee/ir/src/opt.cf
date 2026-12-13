@@ -9,18 +9,18 @@
 #
 # Every pass keeps the use counts of the columns right, so the next one can rely on them.
 # Not here yet: effect summaries, inlining and the attributes that come from them.
-use * in opt_cfg
-use * in opt_own
-use * in opt_analysis
-use * in opt_cse
-use * in opt_range
-use * in opt_licm
-use * in opt_flags
-use * in opt_thread
-use * in opt_strength
-use * in opt_vector
-use * in opt_invert
-use * in opt_aggregate
+from opt_cfg import *
+from opt_own import *
+from opt_analysis import *
+from opt_cse import *
+from opt_range import *
+from opt_licm import *
+from opt_flags import *
+from opt_thread import *
+from opt_strength import *
+from opt_vector import *
+from opt_invert import *
+from opt_aggregate import *
 
 # ---- trap blocks ------------------------------------------------------------
 
@@ -45,7 +45,7 @@ def same_trap(f: &Fun, b: int, c: int) -> bool:
     return True
 
 # The failed checks of a function that make the same call are one block.
-def merge_traps(f: &Fun) -> bool:
+def merge_traps(f: &mut Fun) -> bool:
     let changed = False
     let canon: buf<int> = new_buf(int, f.nb + 1)
     let nc = 0
@@ -65,13 +65,13 @@ def merge_traps(f: &Fun) -> bool:
                         changed = True
     return changed
 
-def optimize(f: &Fun) -> void:
+def optimize(f: &mut Fun) -> void:
     let rs = new_reps()
     optimize_rs(f, &rs, False)
 
 # The passes that only reshape the control flow, run until none of them has more to do: jumps
 # threaded, branches decided, traps shared, blocks that nothing reaches dropped, blocks joined.
-def cfg_cleanup(f: &Fun) -> bool:
+def cfg_cleanup(f: &mut Fun) -> bool:
     let any = False
     let again = True
     let n = 0
@@ -95,7 +95,7 @@ def cfg_cleanup(f: &Fun) -> bool:
 
 # The passes that look at what the instructions compute.
 # The variable part of the integer add `i` whose other operand is a constant (that one in `k[0]`), else -1.
-def add_const_part(f: &Fun, i: int, k: &buf<int>) -> int:
+def add_const_part(f: &Fun, i: int, k: &mut buf<int>) -> int:
     if f.op[i] != int(Op.Add) or f.a[i] < 0 or f.b[i] < 0:
         return -1
     let x = f.follow(f.a[i])
@@ -110,7 +110,7 @@ def add_const_part(f: &Fun, i: int, k: &buf<int>) -> int:
 
 # `(x + c1) + c2` becomes `x + (c1 + c2)`, so that an address computed by chained adds of constants
 # is one offset. The inner add stays for its other users, or goes dead.
-def reassoc_adds(f: &Fun) -> bool:
+def reassoc_adds(f: &mut Fun) -> bool:
     let changed = False
     let k1: buf<int> = new_buf(int, 2)
     let k2: buf<int> = new_buf(int, 2)
@@ -118,9 +118,9 @@ def reassoc_adds(f: &Fun) -> bool:
         let i = f.bfirst[b]
         while i >= 0:
             if f.op[i] == int(Op.Add) and rp_is_int(f.rep[i]) and f.fwd[i] < 0:
-                let x = add_const_part(f, i, &k1)
+                let x = add_const_part(f, i, &mut k1)
                 if x >= 0 and f.op[x] == int(Op.Add) and f.rep[x] == f.rep[i]:
-                    let v = add_const_part(f, x, &k2)
+                    let v = add_const_part(f, x, &mut k2)
                     if v >= 0:
                         let c = f.cint(f.rep[i], wrap(f.rep[i], k1[0] + k2[0]))
                         f.a[i] = v
@@ -133,7 +133,7 @@ def reassoc_adds(f: &Fun) -> bool:
 
 # An integer operation whose operands became constants after it was built (a variable that never changes, seen through the
 # block parameters) is the constant: `size - 1` for `let size = 262144`.
-def fold_consts(f: &Fun) -> bool:
+def fold_consts(f: &mut Fun) -> bool:
     let changed = False
     for b in 0..f.nb:
         let i = f.bfirst[b]
@@ -149,7 +149,7 @@ def fold_consts(f: &Fun) -> bool:
             i = nxt
     return changed
 
-def value_passes(f: &Fun, rs: &Reps, split: bool) -> bool:
+def value_passes(f: &mut Fun, rs: &Reps, split: bool) -> bool:
     let changed = False
     if fold_consts(f):
         changed = True
@@ -183,7 +183,7 @@ def value_passes(f: &Fun, rs: &Reps, split: bool) -> bool:
         changed = True
     return changed
 
-def optimize_rs(f: &Fun, rs: &Reps, split: bool) -> void:
+def optimize_rs(f: &mut Fun, rs: &Reps, split: bool) -> void:
     fold_extracts(f)
     hoist_extracts(f)
     # the control flow is put in order before each look at the values, so the passes that look at

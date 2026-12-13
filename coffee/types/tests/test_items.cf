@@ -1,4 +1,4 @@
-use * in types_probe
+from types_probe import *
 
 def main() -> int:
     let m = 0
@@ -21,22 +21,22 @@ def main() -> int:
     m = m + miss_ok("def f(s: &str) -> int:\n    return len(s)\n\ndef main() -> int:\n    return f(\"abc\")\n")
     # classes: fields, struct literals, methods
     let cls = "class P:\n    x: int\n    s: str\n\n    def get(self) -> int:\n        return self.x\n\n    def put(mut self, v: int) -> void:\n        self.x = v\n\n"
-    m = m + miss_ok(cls + "def main() -> int:\n    let p = P { x: 1, s: \"a\" }\n    p.put(4)\n    return p.get() + p.x\n")
-    m = m + miss_t(cls + "def main() -> int:\n    let p = P { x: 1, s: \"a\" }\n    return p.y\n", fnf, 1)
-    m = m + miss_t(cls + "def main() -> int:\n    let p = P { x: \"no\", s: \"a\" }\n    return 0\n", mis, 1)
-    m = m + miss_t(cls + "def main() -> int:\n    let p = P { x: 1, s: \"a\", z: 2 }\n    return 0\n", fnf, 1)
-    m = m + miss_t(cls + "def main() -> int:\n    let p = P { x: 1, s: \"a\" }\n    return p.nope()\n", mnf, 1)
-    m = m + miss_t(cls + "def main() -> int:\n    let p = P { x: 1, s: \"a\" }\n    p.put(\"x\")\n    return 0\n", mis, 1)
-    m = m + miss_t(cls + "def main() -> int:\n    let p = P { x: 1, s: \"a\" }\n    p.put(1, 2)\n    return 0\n", ar, 1)
-    m = m + miss_t(cls + "def main() -> int:\n    let p = P { x: 1, s: \"a\" }\n    let s: int = p.s\n    return 0\n", mis, 1)
+    m = m + miss_ok(cls + "def main() -> int:\n    let p = P(x=1, s=\"a\")\n    p.put(4)\n    return p.get() + p.x\n")
+    m = m + miss_t(cls + "def main() -> int:\n    let p = P(x=1, s=\"a\")\n    return p.y\n", fnf, 1)
+    m = m + miss_t(cls + "def main() -> int:\n    let p = P(x=\"no\", s=\"a\")\n    return 0\n", mis, 1)
+    m = m + miss_t(cls + "def main() -> int:\n    let p = P(x=1, s=\"a\", z=2)\n    return 0\n", fnf, 1)
+    m = m + miss_t(cls + "def main() -> int:\n    let p = P(x=1, s=\"a\")\n    return p.nope()\n", mnf, 1)
+    m = m + miss_t(cls + "def main() -> int:\n    let p = P(x=1, s=\"a\")\n    p.put(\"x\")\n    return 0\n", mis, 1)
+    m = m + miss_t(cls + "def main() -> int:\n    let p = P(x=1, s=\"a\")\n    p.put(1, 2)\n    return 0\n", ar, 1)
+    m = m + miss_t(cls + "def main() -> int:\n    let p = P(x=1, s=\"a\")\n    let s: int = p.s\n    return 0\n", mis, 1)
     m = m + miss_t(cls + "def main() -> int:\n    let q: P = 5\n    return 0\n", mis, 1)
     # a method's last bare value is its result
     m = m + miss_ok("class A:\n    n: int\n\n    def v(self) -> int:\n        self.n\n")
     m = m + miss_t("class A:\n    n: int\n\n    def v(self) -> str:\n        self.n\n", mis, 1)
     # a class passes by reference where an ancestor is wanted
     let inh = "class A:\n    x: int\n\nclass B of A:\n    y: int\n\n"
-    m = m + miss_ok(inh + "def f(a: &A) -> int:\n    return a.x\n\ndef main() -> int:\n    let b = B { x: 1, y: 2 }\n    return f(&b) + b.x + b.y\n")
-    m = m + miss_t(inh + "def f(b: &B) -> int:\n    return b.y\n\ndef main() -> int:\n    let a = A { x: 1 }\n    return f(&a)\n", mis, 1)
+    m = m + miss_ok(inh + "def f(a: &A) -> int:\n    return a.x\n\ndef main() -> int:\n    let b = B(x=1, y=2)\n    return f(&b) + b.x + b.y\n")
+    m = m + miss_t(inh + "def f(b: &B) -> int:\n    return b.y\n\ndef main() -> int:\n    let a = A(x=1)\n    return f(&a)\n", mis, 1)
     # enums
     let en = "enum E:\n    A\n    B(int, str)\n\n"
     m = m + miss_ok(en + "def main() -> int:\n    let a = E.A\n    let b = E.B(1, \"x\")\n    return 0\n")
@@ -53,8 +53,8 @@ def main() -> int:
     # generics
     m = m + miss_ok("def id<T>(x: T) -> T:\n    return x\n\ndef main() -> int:\n    let a: int = id(5)\n    let s: str = id(\"s\")\n    return a\n")
     m = m + miss_t("def id<T>(x: T) -> T:\n    return x\n\ndef main() -> int:\n    let a: str = id(5)\n    return 0\n", mis, 1)
-    m = m + miss_ok("class Box<T>:\n    v: T\n\n    def get(self) -> T:\n        return self.v\n\ndef main() -> int:\n    let b = Box { v: 7 }\n    return b.get()\n")
-    m = m + miss_t("class Box<T>:\n    v: T\n\n    def get(self) -> T:\n        return self.v\n\ndef main() -> int:\n    let b = Box { v: 7 }\n    let s: str = b.get()\n    return 0\n", mis, 1)
+    m = m + miss_ok("class Box<T>:\n    v: T\n\n    def get(self) -> T:\n        return self.v\n\ndef main() -> int:\n    let b = Box(v=7)\n    return b.get()\n")
+    m = m + miss_t("class Box<T>:\n    v: T\n\n    def get(self) -> T:\n        return self.v\n\ndef main() -> int:\n    let b = Box(v=7)\n    let s: str = b.get()\n    return 0\n", mis, 1)
     # locals: shadowing, closures see their own, globals
     m = m + miss_ok("let K: int = 5\n\ndef main() -> int:\n    return K + 1\n")
     m = m + miss_t("let K: int = 5\n\ndef main() -> int:\n    let s: str = K\n    return 0\n", mis, 1)
@@ -70,7 +70,7 @@ def main() -> int:
     m = m + miss_t("def f(x: int) -> int:\n    match x:\n        0 -> \"zero\"\n        _ -> 1\n    return 0\n", mis, 1)
     m = m + miss_ok("def f(t: (int, int)) -> int:\n    match t:\n        (x, y) -> return x + y\n    return 0\n")
     # only an Error can be raised
-    m = m + miss_ok("class E of Error:\n    x: int\n\ndef f() -> void raises Error:\n    raise E { code: 1, note: \"n\", e: 0, x: 2 }\n")
+    m = m + miss_ok("class E of Error:\n    x: int\n\ndef f() -> void raises Error:\n    raise E(code=1, note=\"n\", e=0, x=2)\n")
     m = m + miss_t("def f() -> void raises Error:\n    raise 1\n", mis, 1)
     let errors = "class IOError of Error:\nclass Missing of IOError:\nclass ParseError of Error:\n"
     let unhandled = int(Te.UnhandledError)

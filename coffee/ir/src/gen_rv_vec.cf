@@ -4,16 +4,16 @@
 # nothing was done, x11 the end, x12..x17 and x28 the buffers (stepped along), x7 the address of the accumulator's slot, x29 the
 # elements left, x5 vl, x6 the bytes of a round; v16..v23 the stack of the program, v24 the accumulator, v8..v15 the invariants.
 # Like a call it may write all of these. Tails are undisturbed (`tu`) so the accumulator keeps its other lanes.
-use * in gen
-use * in asm
-use * in asm_rv
-use * in target_rv
-use * in gen_x86_regs
-use * in gen_x86_call
-use * in gen_x86_isel
-use * in gen_rv_regs
-use * in gen_rv_isel
-use * in gen_rv_fun
+from gen import *
+from asm import *
+from asm_rv import *
+from target_rv import *
+from gen_x86_regs import *
+from gen_x86_call import *
+from gen_x86_isel import *
+from gen_rv_regs import *
+from gen_rv_isel import *
+from gen_rv_fun import *
 
 # The register grouping in use (1, 2, 4 or 8 registers a vector: the most that holds the program) and how many invariants it has:
 # invariant `j` is the group `j`, stack slot `s` the group `ni + s`, the accumulator the group after the stack.
@@ -23,22 +23,22 @@ let gr_vl_depth: int = 0
 # the stride in bytes of each buffer (0 for the unit ones)
 
 # Steps the buffers by the `vl` elements (x5) just done.
-def gr_vl_step(g: &Gen, es: int, np: int, smap: int) -> void:
+def gr_vl_step(g: &mut Gen, es: int, np: int, smap: int) -> void:
     for k in 0..8:
         if k < np:
             let si = (smap >> (4 * k)) & 15
             if si > 0:
-                rv_mul(&g.a, 6, 5, 29 + si)
-                rv_add(&g.a, gr_vl_buf(k), gr_vl_buf(k), 6)
+                rv_mul(&mut g.a, 6, 5, 29 + si)
+                rv_add(&mut g.a, gr_vl_buf(k), gr_vl_buf(k), 6)
     if es > 0:
-        rv_shift_i(&g.a, 0, 6, 5, es)
+        rv_shift_i(&mut g.a, 0, 6, 5, es)
     for k in 0..8:
         if k < np:
             if ((smap >> (4 * k)) & 15) == 0:
                 if es > 0:
-                    rv_add(&g.a, gr_vl_buf(k), gr_vl_buf(k), 6)
+                    rv_add(&mut g.a, gr_vl_buf(k), gr_vl_buf(k), 6)
                 else:
-                    rv_add(&g.a, gr_vl_buf(k), gr_vl_buf(k), 5)
+                    rv_add(&mut g.a, gr_vl_buf(k), gr_vl_buf(k), 5)
 
 def gr_vl_inv(j: int) -> int:
     return j * gr_vl_l
@@ -66,7 +66,7 @@ def gr_vl_buf(k: int) -> int:
     return 28
 
 # The vector loop `i`.
-def gr_gen_vloop(g: &Gen, f: &Fun, i: int) -> void:
+def gr_gen_vloop(g: &mut Gen, f: &Fun, i: int) -> void:
     let base = f.a[i]
     let lane = f.c[i] & 15
     let rk = f.c[i] >> 4
@@ -131,38 +131,38 @@ def gr_gen_vloop(g: &Gen, f: &Fun, i: int) -> void:
     gr_vl_l = 8
     while gr_vl_l > 1 and (ni + depth + 1) * gr_vl_l > 32:
         gr_vl_l = gr_vl_l // 2
-    rv_vsetvli(&g.a, 5, 0, es + 8 * gr_vl_lmul())
+    rv_vsetvli(&mut g.a, 5, 0, es + 8 * gr_vl_lmul())
     for j in 0..ni:
         gr_ld(g, 6, f, f.pool[base + at + 2 + np + j])
-        rv_vsplat(&g.a, gr_vl_inv(j), 6)
+        rv_vsplat(&mut g.a, gr_vl_inv(j), 6)
     if rk == 5:
-        rv_vsplat_i(&g.a, gr_vl_acc(), 0 - 1)
+        rv_vsplat_i(&mut g.a, gr_vl_acc(), 0 - 1)
     elif rk > 0:
-        rv_vsplat_i(&g.a, gr_vl_acc(), 0)
+        rv_vsplat_i(&mut g.a, gr_vl_acc(), 0)
     let top = g.a.new_label()
     let done = g.a.new_label()
-    rv_sub(&g.a, 29, 11, 10)
-    rv_bcc(&g.a, 5, 0, 29, done)
+    rv_sub(&mut g.a, 29, 11, 10)
+    rv_bcc(&mut g.a, 5, 0, 29, done)
     if es > 0:
-        rv_shift_i(&g.a, 0, 6, 10, es)
+        rv_shift_i(&mut g.a, 0, 6, 10, es)
         for k in 0..np:
-            rv_add(&g.a, gr_vl_buf(k), gr_vl_buf(k), 6)
+            rv_add(&mut g.a, gr_vl_buf(k), gr_vl_buf(k), 6)
     else:
         for k in 0..np:
-            rv_add(&g.a, gr_vl_buf(k), gr_vl_buf(k), 10)
+            rv_add(&mut g.a, gr_vl_buf(k), gr_vl_buf(k), 10)
     g.a.bind(top)
-    rv_vsetvli(&g.a, 5, 29, es + 8 * gr_vl_lmul())
+    rv_vsetvli(&mut g.a, 5, 29, es + 8 * gr_vl_lmul())
     gr_vl_body(g, f, base + nops, plen, es, fl, rk, smap)
     gr_vl_step(g, es, np, smap)
-    rv_sub(&g.a, 29, 29, 5)
-    rv_bcc(&g.a, 1, 29, 0, top)
-    rv_mov_rr(&g.a, 10, 11)
+    rv_sub(&mut g.a, 29, 29, 5)
+    rv_bcc(&mut g.a, 1, 29, 0, top)
+    rv_mov_rr(&mut g.a, 10, 11)
     g.a.bind(done)
     if rk > 0:
         # the lanes of the accumulator together with the value in the slot, which gets the result
-        rv_vsetvli(&g.a, 5, 0, es + 8 * gr_vl_lmul())
-        rv_ld(&g.a, 6, 7, 0, 8)
-        rv_vmv_sx(&g.a, gr_vl_stk(0), 6)
+        rv_vsetvli(&mut g.a, 5, 0, es + 8 * gr_vl_lmul())
+        rv_ld(&mut g.a, 6, 7, 0, 8)
+        rv_vmv_sx(&mut g.a, gr_vl_stk(0), 6)
         let f6 = 0
         if rk == 3:
             f6 = 3
@@ -170,13 +170,13 @@ def gr_gen_vloop(g: &Gen, f: &Fun, i: int) -> void:
             f6 = 2
         elif rk == 5:
             f6 = 1
-        rv_vop(&g.a, f6, 2, gr_vl_stk(0), gr_vl_acc(), gr_vl_stk(0))
-        rv_vmv_xs(&g.a, 6, gr_vl_stk(0))
-        rv_st(&g.a, 7, 0, 6, 8)
+        rv_vop(&mut g.a, f6, 2, gr_vl_stk(0), gr_vl_acc(), gr_vl_stk(0))
+        rv_vmv_xs(&mut g.a, 6, gr_vl_stk(0))
+        rv_st(&mut g.a, 7, 0, 6, 8)
     gr_st(g, i, 10)
 
 # The program of a vector loop for the vector at the buffers' pointers.
-def gr_vl_body(g: &Gen, f: &Fun, pbase: int, plen: int, es: int, fl: bool, rk: int, smap: int) -> void:
+def gr_vl_body(g: &mut Gen, f: &Fun, pbase: int, plen: int, es: int, fl: bool, rk: int, smap: int) -> void:
     # `inv[k]` is the invariant a stack slot stands for (it is copied only when something writes to the slot)
     let inv: buf<int> = new_buf(int, plen + 2)
     let sp = 0
@@ -185,11 +185,11 @@ def gr_vl_body(g: &Gen, f: &Fun, pbase: int, plen: int, es: int, fl: bool, rk: i
         let code = tk & 255
         let arg = tk >> 8
         if code == 1:
-            rv_vmem(&g.a, True, es, gr_vl_stk(sp), gr_vl_buf(arg))
+            rv_vmem(&mut g.a, True, es, gr_vl_stk(sp), gr_vl_buf(arg))
             inv[sp] = 0 - 1
             sp = sp + 1
         elif code == 5:
-            rv_vlse(&g.a, es, gr_vl_stk(sp), gr_vl_buf(arg), 29 + ((smap >> (4 * arg)) & 15))
+            rv_vlse(&mut g.a, es, gr_vl_stk(sp), gr_vl_buf(arg), 29 + ((smap >> (4 * arg)) & 15))
             inv[sp] = 0 - 1
             sp = sp + 1
         elif code == 2:
@@ -209,9 +209,9 @@ def gr_vl_body(g: &Gen, f: &Fun, pbase: int, plen: int, es: int, fl: bool, rk: i
             if inv[sp - 1] >= 0:
                 v = gr_vl_inv(inv[sp - 1])
             if code == 6:
-                rv_vsse(&g.a, es, v, gr_vl_buf(arg), 29 + ((smap >> (4 * arg)) & 15))
+                rv_vsse(&mut g.a, es, v, gr_vl_buf(arg), 29 + ((smap >> (4 * arg)) & 15))
             else:
-                rv_vmem(&g.a, False, es, v, gr_vl_buf(arg))
+                rv_vmem(&mut g.a, False, es, v, gr_vl_buf(arg))
             sp = sp - 1
     if rk > 0:
         let v = gr_vl_stk(sp - 1)
@@ -226,14 +226,14 @@ def gr_vl_body(g: &Gen, f: &Fun, pbase: int, plen: int, es: int, fl: bool, rk: i
             f6 = 10
         elif rk == 5:
             f6 = 9
-        rv_vop(&g.a, f6, 0, gr_vl_acc(), gr_vl_acc(), v)
+        rv_vop(&mut g.a, f6, 0, gr_vl_acc(), gr_vl_acc(), v)
 
 # v[vd] = v[vs] (vor with itself).
-def rv_vmv_vv(g: &Gen, vd: int, vs: int) -> void:
-    rv_vop(&g.a, 10, 0, vd, vs, vs)
+def rv_vmv_vv(g: &mut Gen, vd: int, vs: int) -> void:
+    rv_vop(&mut g.a, 10, 0, vd, vs, vs)
 
 # `x[a] = x[a] op x[b]` for the vector operation `op` (add 0, sub 1, mul 2, div 3, and 4, or 5, xor 6).
-def gr_vl_bin(g: &Gen, op: int, fl: bool, a: int, b: int) -> void:
+def gr_vl_bin(g: &mut Gen, op: int, fl: bool, a: int, b: int) -> void:
     if fl:
         let f6 = 0
         if op == 1:
@@ -242,17 +242,17 @@ def gr_vl_bin(g: &Gen, op: int, fl: bool, a: int, b: int) -> void:
             f6 = 36
         elif op == 3:
             f6 = 32
-        rv_vop(&g.a, f6, 1, a, a, b)
+        rv_vop(&mut g.a, f6, 1, a, a, b)
         return
     if op == 2:
-        rv_vop(&g.a, 37, 2, a, a, b)
+        rv_vop(&mut g.a, 37, 2, a, a, b)
     elif op == 4:
-        rv_vop(&g.a, 9, 0, a, a, b)
+        rv_vop(&mut g.a, 9, 0, a, a, b)
     elif op == 5:
-        rv_vop(&g.a, 10, 0, a, a, b)
+        rv_vop(&mut g.a, 10, 0, a, a, b)
     elif op == 6:
-        rv_vop(&g.a, 11, 0, a, a, b)
+        rv_vop(&mut g.a, 11, 0, a, a, b)
     elif op == 1:
-        rv_vop(&g.a, 2, 0, a, a, b)
+        rv_vop(&mut g.a, 2, 0, a, a, b)
     else:
-        rv_vop(&g.a, 0, 0, a, a, b)
+        rv_vop(&mut g.a, 0, 0, a, a, b)

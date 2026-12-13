@@ -1,4 +1,4 @@
-use * in drive
+from drive import *
 
 def checked(src: str, want: int) -> int:
     let bad = expect_exit(clone src, want)
@@ -24,9 +24,9 @@ def main() -> int:
     m += checked(fail + main_fn + "    let x = 0\n    for n in 0..4:\n        try:\n            x += read(n)\n        except Error as e:\n            x += e.code\n    return x\n", 46)
     m += checked(fail + main_fn + "    try:\n        if read(1) > 0:\n            raise Error(40, \"ok\")\n        return read(0)\n" + handler, 42)
     m += checked(fail + "def pair(a: str, n: int) -> int:\n    return len(a) + n\n" + main_fn + "    try:\n        return pair(\"ab\" + \"cd\", read(0))\n" + handler, 42)
-    m += checked(fail + "class Pair:\n    a: str\n    n: int\n" + main_fn + "    try:\n        let p = Pair { a: \"ab\" + \"cd\", n: read(0) }\n        return p.n\n" + handler, 42)
+    m += checked(fail + "class Pair:\n    a: str\n    n: int\n" + main_fn + "    try:\n        let p = Pair(a=\"ab\" + \"cd\", n=read(0))\n        return p.n\n" + handler, 42)
     m += checked("def fire() -> void raises Error:\n    raise Error(40, \"ok\")\n" + main_fn + "    try:\n        fire()\n        return 0\n" + handler, 42)
-    m += checked("class Reader:\n    def read(self) -> str raises Error:\n        raise Error(40, \"ok\")\n" + main_fn + "    let r = Reader {}\n    try:\n        return len(r.read())\n" + handler, 42)
+    m += checked("class Reader:\n    def read(self) -> str raises Error:\n        raise Error(40, \"ok\")\n" + main_fn + "    let r = Reader()\n    try:\n        return len(r.read())\n" + handler, 42)
     m += checked(fail + "def check<T>(take s: T, n: int) -> T raises Error:\n    read(n)?\n    return s\n" + main_fn + "    try:\n        return len(check(\"abc\", 0))\n" + handler, 42)
     m += checked(fail + main_fn + "    let x = 1\n    try:\n        x = read(4)\n        x = read(0)\n    except Error as e:\n        x += e.code\n    return x\n", 44)
     m += rejects(fail + main_fn + "    return read(1)\n", 113)
@@ -36,8 +36,8 @@ def main() -> int:
     m += rejects(main_fn + "    raise Error(1, 2)\n", 100)
     m += checked(fail + main_fn + "    let fn = read\n    try:\n        return fn(0)\n" + handler, 42)
     m += rejects(fail + main_fn + "    let fn = read\n    return fn(0)\n", 113)
-    m += checked(main_fn + "    try:\n        raise Error { code: 40, note: \"ok\" }\n" + handler, 42)
-    m += checked("class Detailed of Error:\n    detail: str\n" + main_fn + "    try:\n        raise Detailed { code: 40, note: \"ok\", e: 0, detail: \"long\" + \"er\" }\n" + handler, 42)
+    m += checked(main_fn + "    try:\n        raise Error(code=40, note=\"ok\")\n" + handler, 42)
+    m += checked("class Detailed of Error:\n    detail: str\n" + main_fn + "    try:\n        raise Detailed(code=40, note=\"ok\", e=0, detail=\"long\" + \"er\")\n" + handler, 42)
     m += rejects(fail + main_fn + "    return read(1)?\n", 113)
     m += rejects(fail + "def bad() -> int raises Error:\n    return read(1)\n", 113)
     m += rejects("def f() -> int:\n    return 1\n" + main_fn + "    return f()?\n", 114)

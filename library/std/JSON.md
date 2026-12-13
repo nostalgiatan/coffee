@@ -1,8 +1,8 @@
-# JSON 对象字段读取
+# JSON 对象字段与数组读取
 
-`src/json.cf` 提供空类 `Json` 和五个顶层函数。`Json.parse<Config>(text)?` 的静态类型构造由编译器生成。这里仅实现字段读取、格式校验和数值转换。
+`src/json.cf` 提供空类 `Json`、字段读取函数和数组索引。`Json.parse<Config>(text)?`、`Json.parse<buf<int>>(text)?` 等静态类型构造由[驱动生成](../../coffee/driver/JSON_DECODE.md)。这里实现字段与元素读取、格式校验和数值转换。
 
-五个函数的参数均为 `(text: &str, key: &str)`，均声明 `raises Error`。调用方保留输入和键的所有权。返回的字符串有独立存储，输入释放后仍可使用。
+六个字段函数的参数均为 `(text: &str, key: &str)`，均声明 `raises Error`。调用方保留输入和键的所有权。返回的字符串有独立存储，输入释放后仍可使用。
 
 | 函数 | 返回类型 | 接受的 JSON 值 |
 | --- | --- | --- |
@@ -11,38 +11,70 @@
 | `json_field_float` | `float` | 整数、小数及科学计数法，转换为 binary64 |
 | `json_field_bool` | `bool` | `true` 或 `false` |
 | `json_field_object` | `str` | 从左花括号到配对右花括号的原文，保留内部空白及转义，可递归读取 |
+| `json_field_array` | `str` | 从左方括号到配对右方括号的原文，保留内部空白及转义 |
 
-## 生成器接入
+## 数组
 
-v4 按模块绑定符号。只导入 `use Json in json` 时，在调用方源码直接写 `json_field_*` 会报 E200。若在名称绑定前生成调用，需将用到的函数也导入调用方。若在绑定后生成，需解析到 `Json` 所属模块的函数符号。`--emit-flat` 中的模块编号随导入图变化，不能写死。被调用函数的错误可用 `?` 向上传递。
+```coffee
+from std.json import json_array
+
+def sum_array(text: str) -> int raises Error:
+    let items = json_array(&text, -1)?
+    let total = 0
+    for i in 0..items.count:
+        total += items.item_int(i)?
+    return total
+```
+
+`json_array(text: &str, size: int) -> JsonArray raises Error` 读取完整的根数组。负数表示不限长度，非负数要求精确匹配。空数组的 `count` 为 0。扫描时只记录直接元素的起止字节，返回值拥有独立文本和索引。输入长度为 N、元素数为 M 时，建索引耗时 O(N)，存储开销为文本副本和 O(M) 个偏移。访问一个元素无需再次扫描前面的元素。
+
+下标从 0 开始。`item_str(i)`、`item_int(i)`、`item_float(i)`、`item_bool(i)`、`item_object(i)`、`item_array(i)` 与同名后缀的字段读取器使用相同的返回类型、转义和数值规则。它们会复用解析器的工作区，均声明 `mut self` 和 `raises Error`。可重复或乱序读取，字符串和容器原文可独立于数组存活。
+
+## 按模型解码
+
+```coffee
+from std.json import Json as Codec
+
+class Tree<T>:
+    value: T
+    children: buf<Tree<T>>
+
+def read_tree(text: str) -> Tree<str> raises Error:
+    return Codec.parse<Tree<str>>(text)?
+```
+
+`{"value":"leaf","children":[]}` 表示叶节点。每个递归环必须经过可为空的 `buf<T>`。缺少 `children` 会报 `Missing`，传入 `null` 会报 `Type`。必填对象和非空定长数组构成的环无法终止，驱动会拒绝生成。泛型参数必须具体，展开不能无限增长。
+
+数组既可作为字段，也可作为根。`Codec.parse<buf<Tree<str>>>(text)?` 读取多棵树。`Codec.parse<[int; 2]>(text)?` 要求恰好两个整数。定长数组长度限 1 至 1024 的整数字面量。自动解码不返回借用切片 `[T]`。
+
+只调用 `Json.parse<T>` 时导入 `Json` 即可，驱动从定义该类的模块解析读取器。直接调用字段或数组函数时需另行导入，如 `from std.json import json_field_array, json_array`。
 
 ## 校验和错误
 
 每次查询扫描完整的根对象，只匹配第一层解码后与键逐字节相等的名称。区分大小写，不做 Unicode 规范化。支持 JSON 的所有标准转义、UTF-16 代理对和原始 UTF-8。拒绝非法码点、过长编码、未转义控制字符及孤立代理项。只接受空格、制表、回车和换行作为空白。
 
-数组、对象及 `null` 均参与语法校验。没有单独的数组读取接口，`null` 不能作为上述五种类型的值。未请求字段只检查语法，不检查该字段的数值范围或同名冲突。每次调用独立扫描，读取同一个长度为 N 的对象的 K 个字段需要 O(K × N) 时间。递归读取时错误位置相对于当次传入的对象。
+数组、对象及 `null` 均参与语法校验。`null` 不能作为上述字段或元素类型的值。未请求字段只检查语法，不检查该字段的数值范围或同名冲突。每次字段调用独立扫描，读取同一个长度为 N 的对象的 K 个字段需要 O(K × N) 时间。递归读取时错误位置相对于当次传入的容器。
 
 捕获 `Error` 后可用 `err.code` 与 `int(JsonCode.Missing)` 等比较。`err.note` 提供字段名或从 0 开始的字节偏移。
 
 | `JsonCode` | 含义 |
 | --- | --- |
-| `Syntax` | 根不是对象、语法或编码错误、尾随内容 |
+| `Syntax` | 字段查询时根不是对象、语法或编码错误、尾随内容 |
 | `Missing` | 根对象缺少请求的键 |
-| `Type` | 字段类型不匹配，说明中包含期望类型 |
-| `Range` | 整数越界，或非零浮点数舍入后为零或无穷大 |
-| `Depth` | 容器嵌套超过 128 层，根对象计为第 1 层 |
+| `Type` | 字段或元素类型不匹配、数组读取时根不是数组、数组长度不符 |
+| `Range` | 数组下标或整数越界，或非零浮点数舍入后为零或无穷大 |
+| `Depth` | 容器嵌套超过 128 层，根对象或数组计为第 1 层 |
 | `Duplicate` | 同一请求键在根对象中出现多次，包括转义后同名 |
 
 `src/json_decimal.cf` 只处理已通过语法检查的数字。它用有界整数比值完成二进制舍入，正好处于中点时取偶数，支持次正规数和带符号的零。实现不调用外部数值解析函数。
 
-## 定向验证
-
-在从 `git archive HEAD` 导出的 `ebaf777` 隔离副本中，加入上述两个源文件及下列测试。使用已有 `target/v4/final/tea`，在副本的 `library/std` 下通过 `test --compiler <target/v4/final/coffee2 的绝对路径> -j 1` 指定测试文件。三项分别通过。
+## 相关测试
 
 | 测试文件 | 覆盖内容 |
 | --- | --- |
-| `tests/test_json.cf` | 五种返回类型、递归、输入释放、转义、Unicode、含 NUL 的键和值 |
+| `tests/test_json.cf` | 标量和子对象、输入释放、转义、Unicode、含 NUL 的键和值 |
+| `tests/test_json_arrays.cf` | 数组字段、空数组、乱序读取、索引扩容、元素类型、范围和嵌套深度 |
 | `tests/test_json_errors.cf` | 缺键、类型、重复键、畸形数字、非法编码、逐字节截断、128 与 129 层边界 |
 | `tests/test_json_numbers.cf` | 整数上下界、浮点极值、舍入中点、超长尾数及指数 |
 
-这些测试直接调用标准库函数，未验证编译器生成的 `Json.parse<T>` 或跨平台运行结果。
+以上用例直接调用标准库函数。`Json.parse<T>` 生成代码的用例见[驱动测试](../../coffee/driver/JSON_DECODE.md#相关测试)。

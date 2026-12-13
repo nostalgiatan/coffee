@@ -1,13 +1,13 @@
 # `-c header.h` (a `.cfc` from a C header) and `--have-c` (a `.h` from the `c def` a program defines), as functions and
 # through the command line. The round trip needs `cc` and `coffee2` on the path; without them that part passes.
-use * in say
-use * in drive
-use * in cstr
-use * in files
-use * in flat
-use * in nested
-use * in alias
-use * in cheader
+from say import *
+from drive import *
+from cstr import *
+from files import *
+from flat import *
+from nested import *
+from alias import *
+from cheader import *
 use system, fflush in libc of c
 
 def has(t: &Txt, w: &str) -> bool:
@@ -47,11 +47,11 @@ def main() -> int:
     m = m + want(3, &cfc, "c def counter_new(start: int(4)+) -> Counter:\n")
     m = m + want(4, &cfc, "c def counter_free(c_: Counter) -> void:\n")
     m = m + want(5, &cfc, "c def scale(x: float, f: float(4), n: int, u: int(8)-, sz: int) -> float:\n")
-    m = m + want(6, &cfc, "c def greeting(who: string) -> object:\n")
+    m = m + want(6, &cfc, "c def greeting(who: str) -> object:\n")
     m = m + want(7, &cfc, "c def pt_new() -> Pt:\n")
     m = m + want(8, &cfc, "skipped by_value")
     m = m + want(9, &cfc, "c def hash(d: object, len: int, c_: int(4)+) -> int(4)-:\n")
-    m = m + want(10, &cfc, "c def say2(fmt: string, args: object) -> int(4)+:\n")
+    m = m + want(10, &cfc, "c def say2(fmt: str, args: object) -> int(4)+:\n")
     m = m + want(11, &cfc, "c def on(cb: object, f: object, a: object) -> void:\n")
     m = m + unwanted(12, &cfc, "hidden")
     m = m + want(13, &cfc, "skipped ld")
@@ -69,7 +69,7 @@ def main() -> int:
     m = m + unwanted(19, &hh, "proto")
     m = m + unwanted(20, &hh, "helper")
     m = m + want(21, &hh, "#ifndef MY_LIB_H\n")
-    let refs = txt_of("c def adjust(mut n: int, delta: mut float, mut flag: bool) -> void:\n    n += 1\n")
+    let refs = txt_of("c def adjust(mut n: int, delta: &mut float, mut flag: bool) -> void:\n    n += 1\n")
     let ref_header = have_c_header(&refs, &guard)
     m = m + want(22, &ref_header, "void adjust(long long* n, double* delta, bool* flag);\n")
     let words = header_to_cfc(&txt_of("int read_pair(int take, int mut);"), "words.h")
@@ -85,7 +85,7 @@ def main() -> int:
         say("MISS #30: -c round trip\n")
         m = m + 1
     # --have-c: the header of a Coffee library, a C program that calls it
-    put_file("chdt/lib.cf", "type Box: object\n\nc def add(a: int, b: int(4)+) -> int:\n    return a + int(b)\n\nc def twice(x: int(4)+) -> int(4)+:\n    return x * 2\n\nc def bump(mut n: int, flag: mut bool) -> void:\n    n += 1\n    *flag = True\n")
+    put_file("chdt/lib.cf", "type Box: object\n\nc def add(a: int, b: int(4)+) -> int:\n    return a + int(b)\n\nc def twice(x: int(4)+) -> int(4)+:\n    return x * 2\n\nc def bump(mut n: int, flag: &mut bool) -> void:\n    n += 1\n    *flag = True\n")
     put_file("chdt/main.c", "#include \"lib.h\"\nint main(void){ long long n = 41; bool flag = false; bump(&n, &flag); if(n != 42 || !flag) return 1; return (int)add(40, 2) - 42 + twice(3) - 6; }\n")
     if system("cd chdt && coffee2 --have-c lib.cf --emit-obj && cc main.c lib.cf.o -o main && ./main") != 0:
         say("MISS #31: --have-c round trip\n")

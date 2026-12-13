@@ -7,37 +7,37 @@
 # The host keeps a control block that the sandbox cannot name, as on x86-64: [0] the host stack pointer to return
 # to, [8] the top of the stack of the code, [16] the signal of a trap (0 when the run ended by itself). The stubs
 # are hand-made words: nothing here is sandbox code.
-use * in image
-use * in asm
-use * in loader
-use * in sandbox
-use * in hostcall
-use * in sandbox_rv
+from image import *
+from asm import *
+from loader import *
+from sandbox import *
+from hostcall import *
+from sandbox_rv import *
 
-def w32a(t: &Txt, w: int) -> void:
+def w32a(t: &mut Txt, w: int) -> void:
     for b in 0..4:
         t.put_byte((w >> (8 * b)) & 255)
 
 # `mov xd, #v` (64-bit, any value), through the assembler.
-def put_mov(a: &Asm, rd: int, v: int) -> void:
+def put_mov(a: &mut Asm, rd: int, v: int) -> void:
     a64_mov_ri(a, rd, v)
 
 # stp / ldp of two registers at [sp, #off]: signed offset form, then the pre-index store and post-index load.
-def a64_stp_sp(a: &Asm, r1: int, r2: int, off: int) -> void:
+def a64_stp_sp(a: &mut Asm, r1: int, r2: int, off: int) -> void:
     a64_w(a, 2835349504 | (((off // 8) & 127) << 15) | (r2 << 10) | (31 << 5) | r1)
 
-def a64_ldp_sp(a: &Asm, r1: int, r2: int, off: int) -> void:
+def a64_ldp_sp(a: &mut Asm, r1: int, r2: int, off: int) -> void:
     a64_w(a, 2839543808 | (((off // 8) & 127) << 15) | (r2 << 10) | (31 << 5) | r1)
 
 # sp = xn, and xd = sp (`add .., #0`)
-def a64_sp_from(a: &Asm, rn: int) -> void:
+def a64_sp_from(a: &mut Asm, rn: int) -> void:
     a64_w(a, 2432696351 | (rn << 5))
 
-def a64_from_sp(a: &Asm, rd: int) -> void:
+def a64_from_sp(a: &mut Asm, rd: int) -> void:
     a64_w(a, 2432696320 | (31 << 5) | rd)
 
 # Saves x19 to x30 below sp (96 bytes).
-def save_host(a: &Asm) -> void:
+def save_host(a: &mut Asm) -> void:
     a64_addsub_ri(a, True, 31, 31, 96)
     a64_stp_sp(a, 29, 30, 0)
     for k in 0..5:
@@ -45,7 +45,7 @@ def save_host(a: &Asm) -> void:
     a64_stp_sp(a, 27, 28, 80)
 
 # Back to the host: sp from the control block, the saved registers, return with x0 as it is.
-def leave_host(a: &Asm, ctrl: int) -> void:
+def leave_host(a: &mut Asm, ctrl: int) -> void:
     put_mov(a, 9, ctrl)
     a64_ld(a, 10, 9, 0, 8)
     a64_sp_from(a, 10)
@@ -61,29 +61,29 @@ def leave_host(a: &Asm, ctrl: int) -> void:
 # calls `main`.
 def stub_enter_a64(ss_base: int, entry: int, region: int, ctrl: int) -> Txt:
     let a = new_asm()
-    save_host(&a)
-    a64_from_sp(&a, 9)
-    a64_st(&a, 0, 0, 9, 8)
-    a64_ld(&a, 9, 0, 8, 8)
-    a64_sp_from(&a, 9)
-    put_mov(&a, 28, region)
-    put_mov(&a, 27, ss_base)
-    put_mov(&a, 9, entry)
-    a64_blr(&a, 9)
-    leave_host(&a, ctrl)
+    save_host(&mut a)
+    a64_from_sp(&mut a, 9)
+    a64_st(&mut a, 0, 0, 9, 8)
+    a64_ld(&mut a, 9, 0, 8, 8)
+    a64_sp_from(&mut a, 9)
+    put_mov(&mut a, 28, region)
+    put_mov(&mut a, 27, ss_base)
+    put_mov(&mut a, 9, entry)
+    a64_blr(&mut a, 9)
+    leave_host(&mut a, ctrl)
     return clone a.c
 
 # Reached after the handler moved the faulting instruction here: back to the host with x0 0.
 def stub_trap_a64(ctrl: int) -> Txt:
     let a = new_asm()
-    a64_mov_ri(&a, 0, 0)
-    leave_host(&a, ctrl)
+    a64_mov_ri(&mut a, 0, 0)
+    leave_host(&mut a, ctrl)
     return clone a.c
 
 # Where the exit of the sandbox code goes (x0 holds the status): back to the host with it.
 def stub_exit_a64(ctrl: int) -> Txt:
     let a = new_asm()
-    leave_host(&a, ctrl)
+    leave_host(&mut a, ctrl)
     return clone a.c
 
 # The signal handler (x0 the signal, x2 the saved state; the pc is at 440 in it): when the instruction that faulted is in
@@ -91,26 +91,26 @@ def stub_exit_a64(ctrl: int) -> Txt:
 def stub_handler_a64(code_lo: int, code_hi: int, trap: int, ctrl: int) -> Txt:
     let a = new_asm()
     let out = a.new_label()
-    a64_ld(&a, 3, 2, 440, 8)
-    put_mov(&a, 4, code_lo)
-    a64_cmp_rr(&a, 3, 4)
-    a64_bcc(&a, ac_lo(), out)
-    put_mov(&a, 4, code_hi)
-    a64_cmp_rr(&a, 3, 4)
-    a64_bcc(&a, ac_hs(), out)
-    put_mov(&a, 4, ctrl)
-    a64_st(&a, 4, 24, 3, 8)
-    a64_ld(&a, 5, 2, 176, 8)
-    a64_st(&a, 4, 32, 5, 8)
-    put_mov(&a, 3, trap)
-    a64_st(&a, 2, 440, 3, 8)
-    a64_st(&a, 4, 16, 0, 8)
-    a64_ret(&a)
+    a64_ld(&mut a, 3, 2, 440, 8)
+    put_mov(&mut a, 4, code_lo)
+    a64_cmp_rr(&mut a, 3, 4)
+    a64_bcc(&mut a, ac_lo(), out)
+    put_mov(&mut a, 4, code_hi)
+    a64_cmp_rr(&mut a, 3, 4)
+    a64_bcc(&mut a, ac_hs(), out)
+    put_mov(&mut a, 4, ctrl)
+    a64_st(&mut a, 4, 24, 3, 8)
+    a64_ld(&mut a, 5, 2, 176, 8)
+    a64_st(&mut a, 4, 32, 5, 8)
+    put_mov(&mut a, 3, trap)
+    a64_st(&mut a, 2, 440, 3, 8)
+    a64_st(&mut a, 4, 16, 0, 8)
+    a64_ret(&mut a)
     a.bind(out)
-    put_mov(&a, 0, 134)
-    put_mov(&a, 8, 94)
-    a64_w(&a, 3556769793)
-    a64_end_fun(&a)
+    put_mov(&mut a, 0, 134)
+    put_mov(&mut a, 8, 94)
+    a64_w(&mut a, 3556769793)
+    a64_end_fun(&mut a)
     return clone a.c
 
 # The host side of `read` (n 0) and `write` (n 1), reached from the sandbox with x0 the number, x1 the descriptor,
@@ -121,36 +121,36 @@ def stub_io_a64(n: int, ctrl: int, limit: int) -> Txt:
     let a = new_asm()
     let badfd = a.new_label()
     let efault = a.new_label()
-    a64_cmp_ri(&a, 1, 63)
-    a64_bcc(&a, ac_hi(), badfd)
-    put_mov(&a, 9, ctrl + 512 + 64 * n)
-    a64_add_rr(&a, 9, 9, 1)
-    a64_ld(&a, 9, 9, 0, 1)
-    a64_cbz(&a, 9, badfd)
-    put_mov(&a, 10, limit)
-    a64_cmp_rr(&a, 3, 10)
-    a64_bcc(&a, ac_hi(), efault)
-    put_mov(&a, 11, 4294967295)
-    a64_and_rr(&a, 2, 2, 11)
-    a64_add_rr(&a, 12, 2, 3)
-    a64_cmp_rr(&a, 12, 10)
-    a64_bcc(&a, ac_hi(), efault)
-    a64_mov_rr(&a, 0, 1)
-    a64_add_rr(&a, 1, 28, 2)
-    a64_mov_rr(&a, 2, 3)
+    a64_cmp_ri(&mut a, 1, 63)
+    a64_bcc(&mut a, ac_hi(), badfd)
+    put_mov(&mut a, 9, ctrl + 512 + 64 * n)
+    a64_add_rr(&mut a, 9, 9, 1)
+    a64_ld(&mut a, 9, 9, 0, 1)
+    a64_cbz(&mut a, 9, badfd)
+    put_mov(&mut a, 10, limit)
+    a64_cmp_rr(&mut a, 3, 10)
+    a64_bcc(&mut a, ac_hi(), efault)
+    put_mov(&mut a, 11, 4294967295)
+    a64_and_rr(&mut a, 2, 2, 11)
+    a64_add_rr(&mut a, 12, 2, 3)
+    a64_cmp_rr(&mut a, 12, 10)
+    a64_bcc(&mut a, ac_hi(), efault)
+    a64_mov_rr(&mut a, 0, 1)
+    a64_add_rr(&mut a, 1, 28, 2)
+    a64_mov_rr(&mut a, 2, 3)
     if n == 1:
-        put_mov(&a, 8, 64)
+        put_mov(&mut a, 8, 64)
     else:
-        put_mov(&a, 8, 63)
-    a64_w(&a, 3556769793)
-    a64_ret(&a)
+        put_mov(&mut a, 8, 63)
+    a64_w(&mut a, 3556769793)
+    a64_ret(&mut a)
     a.bind(badfd)
-    a64_mov_ri(&a, 0, 0 - 9)
-    a64_ret(&a)
+    a64_mov_ri(&mut a, 0, 0 - 9)
+    a64_ret(&mut a)
     a.bind(efault)
-    a64_mov_ri(&a, 0, 0 - 14)
-    a64_ret(&a)
-    a64_end_fun(&a)
+    a64_mov_ri(&mut a, 0, 0 - 14)
+    a64_ret(&mut a)
+    a64_end_fun(&mut a)
     return clone a.c
 
 # The handler of the CPU quota (SIGALRM): when the code of the sandbox was running, it is stopped like on a fault; when
@@ -158,26 +158,26 @@ def stub_io_a64(n: int, ctrl: int, limit: int) -> Txt:
 def stub_alarm_a64(code_lo: int, code_hi: int, trap: int, ctrl: int) -> Txt:
     let a = new_asm()
     let out = a.new_label()
-    a64_ld(&a, 3, 2, 440, 8)
-    put_mov(&a, 4, code_lo)
-    a64_cmp_rr(&a, 3, 4)
-    a64_bcc(&a, ac_lo(), out)
-    put_mov(&a, 4, code_hi)
-    a64_cmp_rr(&a, 3, 4)
-    a64_bcc(&a, ac_hs(), out)
-    put_mov(&a, 3, trap)
-    a64_st(&a, 2, 440, 3, 8)
-    put_mov(&a, 4, ctrl)
-    a64_st(&a, 4, 16, 0, 8)
-    a64_ret(&a)
+    a64_ld(&mut a, 3, 2, 440, 8)
+    put_mov(&mut a, 4, code_lo)
+    a64_cmp_rr(&mut a, 3, 4)
+    a64_bcc(&mut a, ac_lo(), out)
+    put_mov(&mut a, 4, code_hi)
+    a64_cmp_rr(&mut a, 3, 4)
+    a64_bcc(&mut a, ac_hs(), out)
+    put_mov(&mut a, 3, trap)
+    a64_st(&mut a, 2, 440, 3, 8)
+    put_mov(&mut a, 4, ctrl)
+    a64_st(&mut a, 4, 16, 0, 8)
+    a64_ret(&mut a)
     a.bind(out)
-    put_mov(&a, 0, 0)
-    put_mov(&a, 1, ctrl + 352)
-    put_mov(&a, 2, 0)
-    put_mov(&a, 8, 103)
-    a64_w(&a, 3556769793)
-    a64_ret(&a)
-    a64_end_fun(&a)
+    put_mov(&mut a, 0, 0)
+    put_mov(&mut a, 1, ctrl + 352)
+    put_mov(&mut a, 2, 0)
+    put_mov(&mut a, 8, 103)
+    a64_w(&mut a, 3556769793)
+    a64_ret(&mut a)
+    a64_end_fun(&mut a)
     return clone a.c
 
 # Makes the signal `sig` run the handler (kernel sigaction of arm64: handler, flags, mask; the kernel supplies the return).

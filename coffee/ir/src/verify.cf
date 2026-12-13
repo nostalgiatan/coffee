@@ -2,7 +2,7 @@
 # mistake in one is found where it was made. It checks the shape (one terminator, last),
 # the edges (target, number and type of arguments), the types the operation needs, and that
 # every use is dominated by its definition.
-use * in print
+from print import *
 
 enum Ve:
     NoTerminator
@@ -39,7 +39,7 @@ class VDiags:
         return c
 
 def new_vdiags() -> VDiags:
-    return VDiags { code: new_buf(int, 8), inst: new_buf(int, 8), blk: new_buf(int, 8), n: 0 }
+    return VDiags(code=new_buf(int, 8), inst=new_buf(int, 8), blk=new_buf(int, 8), n=0)
 
 # Are the operand and result representations what operation `i` needs?
 def types_ok(f: &Fun, i: int) -> bool:
@@ -217,16 +217,16 @@ def verify(f: &Fun) -> VDiags:
         while i >= 0:
             let nu = f.nval(i)
             for u in 0..nu:
-                check_use(f, &d, &idom, &pos, f.val_at(i, u), i, b)
+                check_use(f, &mut d, &idom, &pos, f.val_at(i, u), i, b)
             if i == f.blast[b]:
                 for s in 0..f.nsucc(b):
                     let e = f.succ_edge(b, s)
                     for a in 0..f.eargn[e]:
-                        check_use(f, &d, &idom, &pos, f.pool[f.eargs[e] + a], i, b)
+                        check_use(f, &mut d, &idom, &pos, f.pool[f.eargs[e] + a], i, b)
             i = f.nx[i]
     return d
 
-def check_use(f: &Fun, d: &VDiags, idom: &buf<int>, pos: &buf<int>, v: int, user: int, ub: int) -> void:
+def check_use(f: &Fun, d: &mut VDiags, idom: &buf<int>, pos: &buf<int>, v: int, user: int, ub: int) -> void:
     if v < 0:
         return
     let definition = f.follow(v)

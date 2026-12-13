@@ -6,7 +6,7 @@ It is the first stage handed over from the Rust compiler: source text in, a toke
 ## API
 
 ```coffee
-use * in lexer
+from lexer import *
 
 let src = "def add(a: int) -> int:\n    return a\n"
 let t = lex(&src)            # Tokens
@@ -29,7 +29,8 @@ lexemes are never copied. Kinds live in `src/token.cf` (`enum Tk`).
 - Literals: decimal, `0x`/`0b`/`0o`, `_` separators, floats with exponent, strings with
   `\n \t \r \\ \" \' \0 \xHH`, `f"..."`, char literals.
 - `True` and `False` are boolean literals. `and`, `or` and `not` are whole words. `!=` compares for inequality.
-- `raises`, `try` and `except` remain identifiers. `?` produces `Tk.Question` and does not continue a line.
+- `copy`, `clean`, `raises`, `try` and `except` are identifiers. `?` produces `Tk.Question` and does not continue a line.
+- Static calls such as `T.make()` use the same dot token as instance calls. Two adjacent colons produce two `Tk.Colon` tokens.
 - Malformed input never aborts: it becomes an `Error` token (unterminated string/comment, bad
   escape, bad number or char, stray byte, unbalanced bracket, tab indentation, inconsistent dedent).
 
@@ -58,7 +59,7 @@ coffee --bin            # build ./target/debug/lexer
 
 - `tests/test_*.cf` pin the behaviour per area, including error recovery and the `;`, UTF-8 and
   `#`-inside-a-string cases found while verifying.
-- `check.cf::invariants` is asserted on a realistic program: ranges ordered and inside the source,
+- The `invariants` check in `check.cf` runs on a realistic program with ranges ordered and inside the source,
   positions monotonic, Indent/Dedent balanced, and the text between tokens only blanks or comments.
 - [The Coffee differential fuzzer](tools/README.md) compares random inputs with an
   independent lexer in `tools/ref_lexer.cf` and checks structural invariants. It distinguishes

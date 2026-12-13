@@ -1,0 +1,75 @@
+# Run the actual CLI in a separate process. Each command uses fixed test
+# inputs in tea's private test directory. Never parse stdout as a reply.
+from files import *
+from txt import *
+from cstr import *
+use system in libc of c
+
+def worker_case(cli: &str, request: &str, status: int, record: &str) -> int:
+    let result = txt_of("reply")
+    remove_file(&result)
+    let st = system(f"{cli} --worker {request} > plugin.out 2> worker.err")
+    let got = read_file(&result)
+    let diagnostic = read_file(&txt_of("worker.err"))
+    let ok = st == (status << 8)
+    if status == 0:
+        ok = ok and got.is(record)
+    else:
+        ok = ok and got.n < 0 and diagnostic.n > 0
+    if not ok:
+        say(f"worker {request}: wait status {st}, expected exit {status}, reply size {got.n}\n")
+        return 1
+    return 0
+
+def worker_suite(target: &str, cli: &str) -> int:
+    let dirs = "-I ../../../src -I ../../../../ld/src -I ../../../../driver/src -I ../../../../ir/src -I ../../../../own/src -I ../../../../types/src -I ../../../../sema/src -I ../../../../parser/src -I ../../../../lexer/src"
+    if system(f"coffee2 -j 1 ../../../src/main.cf {target} {dirs} --verify --static --no-cc -o cfjit") != 0:
+        return 1
+    if system(f"coffee2 -j 1 ../../../tests/isolated/plugin.cf {target} --emit-cir -o plugin.cir") != 0:
+        return 1
+    let miss = worker_case(cli, "plugin.cir noisy i64 reply -9223372036854775808", 0, "i64 -9223372036854775808\n")
+    let printed = read_file(&txt_of("plugin.out"))
+    if not printed.is("i64 999\n"):
+        say("plugin stdout missing or contaminated\n")
+        miss += 1
+    # Reuse the successful path. The new call must fail and preserve the file.
+    let st = system(f"{cli} --worker plugin.cir zero i64 reply > plugin.out 2> worker.err")
+    let stale = read_file(&txt_of("reply"))
+    if st != (73 << 8) or not stale.is("i64 -9223372036854775808\n"):
+        say("worker accepted an existing path or changed its contents\n")
+        miss += 1
+    miss += worker_case(cli, "plugin.cir zero i64 reply", 0, "i64 -9000000001\n")
+    miss += worker_case(cli, "plugin.cir bump i64 reply +9223372036854775807", 0, "i64 9223372036854775807\n")
+    miss += worker_case(cli, "plugin.cir six i64 reply 1 2 3 4 5 6", 0, "i64 123456\n")
+    miss += worker_case(cli, "plugin.cir check_six void reply 1 2 3 4 5 6", 0, "void\n")
+    miss += worker_case(cli, "plugin.cir clear void reply", 0, "void\n")
+    miss += worker_case(cli, "plugin.cir clear i64 reply", 12, "")
+    miss += worker_case(cli, "plugin.cir zero void reply", 12, "")
+    miss += worker_case(cli, "plugin.cir mixed i64 reply 1 2 3", 12, "")
+    miss += worker_case(cli, "plugin.cir two i64 reply 1", 12, "")
+    miss += worker_case(cli, "plugin.cir missing i64 reply", 12, "")
+    miss += worker_case(cli, "plugin.cir may_panic i64 reply -1", 14, "")
+    miss += worker_case(cli, "plugin.cir quit i64 reply 0", 14, "")
+    miss += worker_case(cli, "plugin.cir quit i64 reply 42", 14, "")
+    miss += worker_case(cli, "plugin.cir check_six void reply 1 2 3 4 5 0", 14, "")
+    miss += worker_case(cli, "plugin.cir bump i64 reply 9223372036854775808", 64, "")
+    miss += worker_case(cli, "plugin.cir bump i64 reply -9223372036854775809", 64, "")
+    miss += worker_case(cli, "plugin.cir bump i64 reply -", 64, "")
+    miss += worker_case(cli, "plugin.cir bump i64 reply ''", 64, "")
+    miss += worker_case(cli, "plugin.cir bump i64 reply 1x", 64, "")
+    miss += worker_case(cli, "plugin.cir six i64 reply 1 2 3 4 5 6 7", 64, "")
+    miss += worker_case(cli, "plugin.cir zero float reply", 64, "")
+    miss += worker_case(cli, "absent.cir zero i64 reply", 66, "")
+    write_file(&txt_of("bad.cir"), &txt_of("bad"))
+    miss += worker_case(cli, "bad.cir zero i64 reply", 13, "")
+    miss += worker_case(cli, "plugin.cir two i64 reply 1 -1", 0, "i64 0\n")
+    say(f"worker {cli}: {miss} failures\n")
+    return miss
+
+def main() -> int:
+    let miss = worker_suite("", "./cfjit")
+    if system("command -v qemu-aarch64 > /dev/null") == 0:
+        miss += worker_suite("--target=aarch64-linux", "qemu-aarch64 ./cfjit")
+    if system("command -v qemu-riscv64 > /dev/null") == 0:
+        miss += worker_suite("--target=riscv64-linux", "qemu-riscv64 ./cfjit")
+    return miss

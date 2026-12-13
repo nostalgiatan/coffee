@@ -1,4 +1,4 @@
-use * in own_probe
+from own_probe import *
 
 def prog(body: str) -> str:
     return "class P:\n    name: str\n    n: int\n\nenum E:\n    A(int)\n    B\n\ndef consume(take s: str) -> void:\n    return\n\ndef main() -> int:\n" + body + "    return 0\n"
@@ -10,27 +10,27 @@ def main() -> int:
     let viol = int(Oe.BorrowViolation)
     let conf = int(Oe.BorrowConflict)
     let ret = int(Oe.ReturnsLocalRef)
-    m = m + miss_o(prog("    let p = P { name: \"abc\", n: 1 }\n    p.name = p.name\n"), cres, 1)
+    m = m + miss_o(prog("    let p = P(name=\"abc\", n=1)\n    p.name = p.name\n"), cres, 1)
     m = m + miss_o(prog("    let items = new_buf(str, 2)\n    items[0] = \"abc\"\n    items[0] = items[0]\n"), cres, 1)
     m = m + miss_clean(prog("    let items = new_buf(str, 2)\n    items[0] = \"abc\"\n    items[0] = clone items[0]\n"))
-    m = m + miss_o(prog("    let s = \"a\" + \"b\"\n    let p = P { name: s, n: 1 }\n    consume(s)\n"), cres, 1)
+    m = m + miss_o(prog("    let s = \"a\" + \"b\"\n    let p = P(name=s, n=1)\n    consume(s)\n"), cres, 1)
     m = m + miss_o(prog("    let s = \"a\" + \"b\"\n    let pair = (s, s)\n"), cres, 1)
     m = m + miss_o(prog("    let s = \"a\" + \"b\"\n    let items = [s, s]\n"), cres, 1)
-    m = m + miss_o(prog("    let s = \"a\" + \"b\"\n    let p = P { name: s, n: 1 }\n    del p\n    del s\n"), moved, 1)
+    m = m + miss_o(prog("    let s = \"a\" + \"b\"\n    let p = P(name=s, n=1)\n    del p\n    del s\n"), moved, 1)
     m = m + miss_o(prog("    let s = \"a\" + \"b\"\n    let pair = (s, 1)\n    del s\n"), moved, 1)
     m = m + miss_o(prog("    let s = \"a\" + \"b\"\n    let items = [s]\n    del s\n"), moved, 1)
     m = m + miss_clean(prog("    let s = \"a\" + \"b\"\n    let items = [s]\n    s = \"new\"\n    del s\n"))
-    m = m + miss_clean(prog("    let s = \"a\" + \"b\"\n    let p = P { name: clone s, n: 1 }\n    consume(s)\n"))
+    m = m + miss_clean(prog("    let s = \"a\" + \"b\"\n    let p = P(name=clone s, n=1)\n    consume(s)\n"))
     # a resource cannot be taken out of a field, a cres can
-    m = m + miss_o(prog("    let p = P { name: \"a\" + \"b\", n: 1 }\n    consume(p.name)\n"), cres, 1)
-    m = m + miss_clean(prog("    let p = P { name: \"a\" + \"b\", n: 1 }\n    let k = p.n\n    consume(clone p.name)\n"))
+    m = m + miss_o(prog("    let p = P(name=\"a\" + \"b\", n=1)\n    consume(p.name)\n"), cres, 1)
+    m = m + miss_clean(prog("    let p = P(name=\"a\" + \"b\", n=1)\n    let k = p.n\n    consume(clone p.name)\n"))
     # match looks at its subject
     m = m + miss_clean(prog("    let e = E.A(1)\n    match e:\n        E.A(x) -> x\n        E.B -> 0\n    del e\n"))
     # a field borrowed mutably cannot be read, another field can
-    m = m + miss_o(prog("    let p = P { name: \"a\" + \"b\", n: 1 }\n    let r = mut p.n\n    let k = p.n\n    let z = *r\n"), viol, 1)
-    m = m + miss_clean(prog("    let p = P { name: \"a\" + \"b\", n: 1 }\n    let r = mut p.n\n    let k = len(&p.name)\n    let z = *r\n"))
+    m = m + miss_o(prog("    let p = P(name=\"a\" + \"b\", n=1)\n    let r = &mut p.n\n    let k = p.n\n    let z = *r\n"), viol, 1)
+    m = m + miss_clean(prog("    let p = P(name=\"a\" + \"b\", n=1)\n    let r = &mut p.n\n    let k = len(&p.name)\n    let z = *r\n"))
     # two mutable borrows of one place
-    m = m + miss_o(prog("    let a = 1\n    let r = mut a\n    let q = mut a\n    let z = *r\n"), conf, 1)
+    m = m + miss_o(prog("    let a = 1\n    let r = &mut a\n    let q = &mut a\n    let z = *r\n"), conf, 1)
     # references that escape
     m = m + miss_o("def f() -> &int:\n    let a = 1\n    return &a\n\ndef main() -> int:\n    return 0\n", ret, 1)
     m = m + miss_clean("def f(a: &int) -> &int:\n    return a\n\ndef main() -> int:\n    return 0\n")

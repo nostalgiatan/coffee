@@ -1,6 +1,6 @@
-use StringBuilder, bytes_equal, str_matches_at, str_slice in strings
-use parse_int in numbers
-use json_decimal in json_decimal
+from strings import StringBuilder, bytes_equal, str_matches_at, str_slice
+from numbers import parse_int
+from json_decimal import json_decimal
 
 # The compiler supplies the specialization of Json.parse<T>.
 class Json:
@@ -24,6 +24,10 @@ class JsonReader:
     lo: int
     hi: int
     scratch: StringBuilder
+    # Only a root array records element boundaries. Nested containers
+    # still participate in the same depth and syntax checks.
+    bounds: buf<int>
+    count: int
 
     def peek(self, text: &str) -> int:
         if self.pos >= len(text):
@@ -208,6 +212,13 @@ class JsonReader:
                 self.spaces(text)
             let start = self.pos
             self.value(text, depth, key)?
+            if depth == 1 and not is_map:
+                let at = self.count * 2
+                if at >= len(self.bounds):
+                    self.bounds = buf_resize(self.bounds, at * 2 + 8)
+                self.bounds[at] = start
+                self.bounds[at + 1] = self.pos
+                self.count += 1
             if wanted:
                 if self.lo >= 0:
                     raise Error(int(JsonCode.Duplicate), f"JSON duplicate field '{key}' at byte {start}")
@@ -220,23 +231,34 @@ class JsonReader:
                 raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos}: expected comma or closing delimiter")
             self.spaces(text)
 
-def json_lookup(text: &str, key: &str, expected: &str) -> str raises Error:
-    let reader = JsonReader { pos: 0, lo: -1, hi: 0, scratch: StringBuilder::new() }
+def json_root(text: &str, key: &str, array: bool) -> JsonReader raises Error:
+    let reader = JsonReader(pos=0, lo=-1, hi=0, scratch=StringBuilder.new(), bounds=new_buf(int, 0), count=0)
     reader.spaces(text)
-    if reader.peek(text) != '{':
+    if array and reader.peek(text) != '[':
+        raise Error(int(JsonCode.Type), f"JSON byte {reader.pos}: expected array")
+    if not array and reader.peek(text) != '{':
         raise Error(int(JsonCode.Syntax), f"JSON byte {reader.pos}: expected root object")
     reader.container(text, 1, key)?
     reader.spaces(text)
     if reader.pos != len(text):
         raise Error(int(JsonCode.Syntax), f"JSON byte {reader.pos}: trailing input")
+    return reader
+
+def json_lookup(text: &str, key: &str, expected: &str) -> str raises Error:
+    let reader = json_root(text, key, False)?
     if reader.lo < 0:
         raise Error(int(JsonCode.Missing), f"JSON missing field '{key}'")
+    return json_token(&mut reader, text, key, expected)?
+
+def json_token(reader: &mut JsonReader, text: &str, key: &str, expected: &str) -> str raises Error:
     let b = int(text[reader.lo])
     if bytes_equal(expected, "str") and b == '"':
         reader.pos = reader.lo
         reader.quoted(text, True)?
         return reader.scratch.build()
     if bytes_equal(expected, "object") and b == '{':
+        return str_slice(text, reader.lo, reader.hi)
+    if bytes_equal(expected, "array") and b == '[':
         return str_slice(text, reader.lo, reader.hi)
     if bytes_equal(expected, "bool") and (b == 't' or b == 'f'):
         return str_slice(text, reader.lo, reader.hi)
@@ -254,10 +276,16 @@ def json_field_str(text: &str, key: &str) -> str raises Error:
 def json_field_object(text: &str, key: &str) -> str raises Error:
     return json_lookup(text, key, "object")?
 
+def json_field_array(text: &str, key: &str) -> str raises Error:
+    return json_lookup(text, key, "array")?
+
 def json_field_int(text: &str, key: &str) -> int raises Error:
     let token = json_lookup(text, key, "int")?
+    return json_int_value(&token, key)?
+
+def json_int_value(token: &str, key: &str) -> int raises Error:
     let n = 0
-    if not parse_int(&token, mut n):
+    if not parse_int(token, &mut n):
         raise Error(int(JsonCode.Range), f"JSON field '{key}': int out of range")
     return n
 
@@ -267,7 +295,55 @@ def json_field_bool(text: &str, key: &str) -> bool raises Error:
 
 def json_field_float(text: &str, key: &str) -> float raises Error:
     let token = json_lookup(text, key, "float")?
+    return json_float_value(&token, key)?
+
+def json_float_value(token: &str, key: &str) -> float raises Error:
     let n = 0.0
-    if not json_decimal(&token, mut n):
+    if not json_decimal(token, &mut n):
         raise Error(int(JsonCode.Range), f"JSON field '{key}': float out of range")
     return n
+
+# Own the indexed text so offsets cannot outlive or be used with a
+# different input. Decode only the element requested by the caller.
+class JsonArray:
+    text: str
+    reader: JsonReader
+    count: int
+
+    def token(mut self, i: int, expected: &str) -> str raises Error:
+        if i < 0 or i >= self.count:
+            raise Error(int(JsonCode.Range), f"JSON array index {i} out of range")
+        self.reader.lo = self.reader.bounds[2 * i]
+        self.reader.hi = self.reader.bounds[2 * i + 1]
+        let key = f"[{i}]"
+        return json_token(&mut self.reader, &self.text, &key, expected)?
+
+    def item_int(mut self, i: int) -> int raises Error:
+        let token = self.token(i, "int")?
+        let key = f"[{i}]"
+        return json_int_value(&token, &key)?
+
+    def item_float(mut self, i: int) -> float raises Error:
+        let token = self.token(i, "float")?
+        let key = f"[{i}]"
+        return json_float_value(&token, &key)?
+
+    def item_bool(mut self, i: int) -> bool raises Error:
+        let token = self.token(i, "bool")?
+        return token == "true"
+
+    def item_str(mut self, i: int) -> str raises Error:
+        return self.token(i, "str")?
+
+    def item_object(mut self, i: int) -> str raises Error:
+        return self.token(i, "object")?
+
+    def item_array(mut self, i: int) -> str raises Error:
+        return self.token(i, "array")?
+
+def json_array(text: &str, size: int) -> JsonArray raises Error:
+    let reader = json_root(text, "", True)?
+    let count = reader.count
+    if size >= 0 and size != count:
+        raise Error(int(JsonCode.Type), f"JSON expected {size} array elements, got {count}")
+    return JsonArray(text=clone *text, reader=take reader, count=count)

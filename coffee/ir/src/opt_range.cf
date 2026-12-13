@@ -1,4 +1,4 @@
-use * in opt_analysis
+from opt_analysis import *
 
 # ---- value ranges and bounds checks --------------------------------------
 
@@ -69,7 +69,7 @@ def rg_negate(p: int) -> int:
     return -1
 
 # The range of the whole value `v` (what it is wherever it is defined), without any branch's help.
-def rg_global(c: &RgCtx, f: &Fun, v: int) -> void:
+def rg_global(c: &mut RgCtx, f: &Fun, v: int) -> void:
     if f.is_const(v):
         let k = rg_clamp(f.cval(v))
         c.rl = k
@@ -83,7 +83,7 @@ def rg_global(c: &RgCtx, f: &Fun, v: int) -> void:
 
 # The range of `v0` in block `b`: its own range, narrowed by the branches that decide the way into `b` or into a
 # block that dominates it.
-def rg_at(c: &RgCtx, f: &Fun, v0: int, b: int) -> void:
+def rg_at(c: &mut RgCtx, f: &Fun, v0: int, b: int) -> void:
     let v = f.follow(v0)
     rg_global(c, f, v)
     let lo = c.rl
@@ -142,7 +142,7 @@ def rg_max(a: int, b: int) -> int:
     return b
 
 # The range of instruction `i` from the ranges of its operands in its block, left in `c.rl`, `c.rh`.
-def rg_eval(c: &RgCtx, f: &Fun, i: int) -> void:
+def rg_eval(c: &mut RgCtx, f: &Fun, i: int) -> void:
     let o = f.op[i]
     let b = f.blk[i]
     let top = rg_inf
@@ -241,7 +241,7 @@ def rg_eval(c: &RgCtx, f: &Fun, i: int) -> void:
 # One round over the values in reverse post-order; `mode` 0 joins the new range into the old one, 1 widens
 # (a bound that moved goes to no bound), 2 takes the new range (narrowing, from a state that is already sound).
 # Returns whether a range changed.
-def rg_round(c: &RgCtx, f: &Fun, rpo: &buf<int>, np: int, inh: &buf<int>, innext: &buf<int>, mode: int) -> bool:
+def rg_round(c: &mut RgCtx, f: &Fun, rpo: &buf<int>, np: int, inh: &buf<int>, innext: &buf<int>, mode: int) -> bool:
     let changed = False
     for r in 0..np:
         let b = rpo[r]
@@ -275,7 +275,7 @@ def rg_round(c: &RgCtx, f: &Fun, rpo: &buf<int>, np: int, inh: &buf<int>, innext
     return changed
 
 # Stores a new range for `v` by the rules of `rg_round`; whether it differs from the old one.
-def rg_set(c: &RgCtx, v: int, nl: int, nh: int, mode: int) -> bool:
+def rg_set(c: &mut RgCtx, v: int, nl: int, nh: int, mode: int) -> bool:
     let ol = c.lo[v]
     let oh = c.hi[v]
     let l = nl
@@ -306,7 +306,7 @@ def rg_set(c: &RgCtx, v: int, nl: int, nh: int, mode: int) -> bool:
 # A bounds check `ult x, len` that the ranges (or the loop condition `x < len` on the way in) show to hold is
 # not made: its branch goes the one way. Ranges are of the loop counters and what is computed from them with
 # sums, products by constants and the like, narrowed by the branches that decide the way into a block.
-def range_checks(f: &Fun) -> bool:
+def range_checks(f: &mut Fun) -> bool:
     if f.nb < 2 or f.ni > 6000:
         return False
     # a check against a length that is not a constant can only be settled by a loop condition against the
@@ -341,7 +341,7 @@ def range_checks(f: &Fun) -> bool:
     let idom: buf<int> = new_buf(int, nb + 1)
     let pc: buf<int> = new_buf(int, nb + 2)
     let pl: buf<int> = new_buf(int, f.ne + 1)
-    let np = dominators(f, &rpo, &idom, &pc, &pl)
+    let np = dominators(f, &mut rpo, &mut idom, &mut pc, &mut pl)
     let inh: buf<int> = new_buf(int, nb + 1)
     let innext: buf<int> = new_buf(int, f.ne + 1)
     let nin: buf<int> = new_buf(int, nb + 1)
@@ -369,7 +369,7 @@ def range_checks(f: &Fun) -> bool:
             if not inside:
                 nin[to] = nin[to] + 1
                 sedge[to] = e
-    let c = RgCtx { lo: new_buf(int, f.ni + 1), hi: new_buf(int, f.ni + 1), idom: idom, fcmp: new_buf(int, nb + 1), fpol: new_buf(int, nb + 1), need: new_buf(int, f.ni + 1), rl: 0, rh: 0 }
+    let c = RgCtx(lo=new_buf(int, f.ni + 1), hi=new_buf(int, f.ni + 1), idom=idom, fcmp=new_buf(int, nb + 1), fpol=new_buf(int, nb + 1), need=new_buf(int, f.ni + 1), rl=0, rh=0)
     for v in 0..f.ni:
         c.lo[v] = rg_inf
         c.hi[v] = 0 - rg_inf
@@ -444,15 +444,15 @@ def range_checks(f: &Fun) -> bool:
                                 grew = True
                     i = f.nx[i]
     let rounds = 0
-    while rg_round(&c, f, &rpo, np, &inh, &innext, 0) and rounds < 4:
+    while rg_round(&mut c, f, &rpo, np, &inh, &innext, 0) and rounds < 4:
         rounds = rounds + 1
     let wide = 0
-    while rg_round(&c, f, &rpo, np, &inh, &innext, 1) and wide < 12:
+    while rg_round(&mut c, f, &rpo, np, &inh, &innext, 1) and wide < 12:
         wide = wide + 1
     if wide >= 12:
         return False
     for q in 0..3:
-        rg_round(&c, f, &rpo, np, &inh, &innext, 2)
+        rg_round(&mut c, f, &rpo, np, &inh, &innext, 2)
     let changed = False
     for r in 0..np:
         let b = rpo[r]
@@ -463,10 +463,10 @@ def range_checks(f: &Fun) -> bool:
                 let x = f.follow(f.a[cm])
                 let lv = f.follow(f.b[cm])
                 if f.rep[x] == int(Rp.I64) and f.rep[lv] == int(Rp.I64):
-                    rg_at(&c, f, x, b)
+                    rg_at(&mut c, f, x, b)
                     let xl = c.rl
                     let xh = c.rh
-                    rg_at(&c, f, lv, b)
+                    rg_at(&mut c, f, lv, b)
                     let ll = c.rl
                     let ok = xl >= 0 and xl <= xh and xh < ll
                     # or the loop condition `x < len` on the way in, with x not negative

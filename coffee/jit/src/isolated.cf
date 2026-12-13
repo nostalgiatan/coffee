@@ -12,20 +12,29 @@ enum JitCall:
     Signal
     System
 
-# Check the actual IR calling convention before discarding the Lower. A data
-# symbol, a registered host function or a function with hidden arguments is
-# not a unary integer entry point.
-def unary_i64(lw: &Lower, name: &Txt) -> bool:
-    let n = lw.lib.find(lw.names.find(name))
-    let lib = &lw.lib
-    if n < 0 or lib.f_ret[n] != int(Rp.I64) or lib.f_nb[n] == 0:
-        return False
+# call_addr lowers at most six integer arguments. Walk the entire entry
+# parameter list, including any hidden error pointer, before discarding IR.
+def isolated_arity(lib: &Lib, n: int) -> int:
+    if lib.f_nb[n] <= 0 or (lib.f_ret[n] != int(Rp.I64) and lib.f_ret[n] != int(Rp.Void)):
+        return -1
     let b = lib.f_b0[n]
+    let argc = lib.npar[b]
+    if argc < 0 or argc > 6:
+        return -1
     let p = lib.pfirst[b]
-    return lib.npar[b] == 1 and p >= 0 and p < lib.f_ni[n] and lib.rep[lib.f_i0[n] + p] == int(Rp.I64)
+    for i in 0..argc:
+        if p < 0 or p >= lib.f_ni[n]:
+            return -1
+        let at = lib.f_i0[n] + p
+        if lib.op[at] != int(Op.Param) or lib.rep[at] != int(Rp.I64):
+            return -1
+        p = lib.nx[at]
+    if p != -1:
+        return -1
+    return argc
 
 # For a one-shot load, only accept a new export of that exact module.
-def isolated_entry(c: &Ctx, module_id: int, name: &Txt) -> int:
+def isolated_entry(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int) -> int:
     let addr = c.ex.find(name)
     if addr == 0:
         return 0
@@ -33,31 +42,54 @@ def isolated_entry(c: &Ctx, module_id: int, name: &Txt) -> int:
         if c.m_state[id] != 1 or (module_id >= 0 and id != module_id):
             continue
         for k in c.m_exp0[id]..c.m_exp0[id] + c.m_nexp[id]:
-            if c.exp_addr[k] == addr and c.exp_unary_i64[k]:
+            if c.exp_addr[k] == addr and c.exp_arity[k] == argc and c.exp_ret[k] == ret:
                 let w = name_txt(&c.arena, c.exp_name[k])
                 if w.same(name):
                     return addr
     return 0
 
+# Read only the arguments of the verified signature. The return register
+# has no defined value for a void entry and is discarded by the caller.
+def isolated_dispatch(addr: int, args: int, argc: int) -> int:
+    if argc == 0:
+        return call_addr(addr)
+    let a = peek64(args)
+    if argc == 1:
+        return call_addr(addr, a)
+    let b = peek64(args + 8)
+    if argc == 2:
+        return call_addr(addr, a, b)
+    let c = peek64(args + 16)
+    if argc == 3:
+        return call_addr(addr, a, b, c)
+    let d = peek64(args + 24)
+    if argc == 4:
+        return call_addr(addr, a, b, c, d)
+    let e = peek64(args + 32)
+    if argc == 5:
+        return call_addr(addr, a, b, c, d, e)
+    return call_addr(addr, a, b, c, d, e, peek64(args + 40))
+
 # The anonymous page starts zeroed. Offset 0 holds the completion marker,
 # offset 8 the full signed result and offset 16 a bounded load diagnostic.
 # Write the marker only after the plugin returns, even for a zero result.
-def isolated_child(c: &Ctx, data: object, n: int, name: &Txt, arg: int, page: int) -> void:
+def isolated_child(h: int, data: object, n: int, name: &Txt, args: object, argc: int, ret: int, page: int) -> void:
     let id = -1
     if n > 0:
         let cir = bytes_txt(data, n)
         let why = new_txt()
-        id = ctx_load(c, &cir, &why)
+        id = ctxs[h - 1].load(&cir, &mut why)
         if id < 0:
             put_err((page + 16) as object, 4080, &why)
             poke64(page, 0 - int(JitCall.Load))
             return
-    let addr = isolated_entry(c, id, name)
+    let addr = isolated_entry(&ctxs[h - 1], id, name, argc, ret)
     if addr == 0:
         poke64(page, 0 - int(JitCall.Entry))
         return
-    let value = call_addr(addr, arg)
-    poke64(page + 8, value)
+    let value = isolated_dispatch(addr, int(args), argc)
+    if ret == int(Rp.I64):
+        poke64(page + 8, value)
     poke64(page, 1)
 
 def isolated_failure(kind: JitCall, err: object, errn: int, reason: &str) -> int:
@@ -66,7 +98,7 @@ def isolated_failure(kind: JitCall, err: object, errn: int, reason: &str) -> int
 
 # wait4 on just our pid. Raw Linux errors let us retry EINTR even with the
 # minimal runtime, which has no errno. The wait status is a private int32.
-def isolated_wait(pid: int, page: int, out: object, err: object, errn: int) -> int:
+def isolated_wait(pid: int, page: int, argc: int, out: object, err: object, errn: int) -> int:
     let wait4_nr = 260
     if target_arch == arch_x86_64():
         wait4_nr = 61
@@ -84,7 +116,16 @@ def isolated_wait(pid: int, page: int, out: object, err: object, errn: int) -> i
     if code != 0 or marker == 0:
         return isolated_failure(JitCall.Exit, err, errn, &f"plugin exited with status {code} without returning")
     if marker == 0 - int(JitCall.Entry):
-        return isolated_failure(JitCall.Entry, err, errn, "no matching module entry (int) -> int")
+        let reason = "no matching module entry ("
+        for i in 0..argc:
+            if i > 0:
+                reason += ", "
+            reason += "int"
+        if int(out) == 0:
+            reason += ") -> void"
+        else:
+            reason += ") -> int"
+        return isolated_failure(JitCall.Entry, err, errn, &reason)
     if marker == 0 - int(JitCall.Load):
         # Bound the parent's read independently of anything the child wrote.
         poke8(page + 4095, 0)
@@ -93,14 +134,17 @@ def isolated_wait(pid: int, page: int, out: object, err: object, errn: int) -> i
         return marker
     if marker != 1:
         return isolated_failure(JitCall.System, err, errn, "invalid child reply")
-    poke64(int(out), peek64(page + 8))
+    if int(out) != 0:
+        poke64(int(out), peek64(page + 8))
     if int(err) != 0 and errn > 0:
         poke8(int(err), 0)
     return int(JitCall.Ok)
 
-def invoke_isolated(h: int, data: object, n: int, name: object, arg: int, out: object, err: object, errn: int) -> int:
-    if not ctx_ok(h) or int(out) == 0 or int(name) == 0 or peek8(name) == 0:
+def invoke_isolated(h: int, data: object, n: int, name: object, args: object, argc: int, ret: int, out: object, err: object, errn: int) -> int:
+    if not ctx_ok(h) or (ret == int(Rp.I64) and int(out) == 0) or int(name) == 0 or peek8(name) == 0:
         return isolated_failure(JitCall.Invalid, err, errn, "invalid context, name or result pointer")
+    if argc < 0 or argc > 6 or (argc > 0 and int(args) == 0):
+        return isolated_failure(JitCall.Invalid, err, errn, "expected 0 to 6 integer arguments")
     if embed_machine != 62 and embed_machine != 183 and embed_machine != 243:
         return isolated_failure(JitCall.System, err, errn, "unknown Linux host architecture")
     let w = c_txt(name)
@@ -110,23 +154,42 @@ def invoke_isolated(h: int, data: object, n: int, name: object, arg: int, out: o
         return isolated_failure(JitCall.System, err, errn, "reply mmap failed")
     let pid = int(fork())
     if pid == 0:
-        isolated_child(&ctxs[h - 1], data, n, &w, arg, page)
+        isolated_child(h, data, n, &w, args, argc, ret, page)
         _exit(0)
     let rc = 0
     if pid < 0:
         rc = isolated_failure(JitCall.System, err, errn, "fork failed")
     else:
-        rc = isolated_wait(pid, page, out, err, errn)
+        rc = isolated_wait(pid, page, argc, out, err, errn)
     syscall(sc_munmap(), page, 4096, 0, 0, 0, 0)
     return rc
 
 # Call an already loaded function against a snapshot of the current context.
-c def cfjit_call_i64_isolated(h: int, name: object, arg: int, out: object, err: object, errn: int) -> int:
-    return invoke_isolated(h, 0 as object, 0, name, arg, out, err, errn)
+c def cfjit_call_i64v_isolated(h: int, name: object, args: object, argc: int, out: object, err: object, errn: int) -> int:
+    return invoke_isolated(h, 0 as object, 0, name, args, argc, int(Rp.I64), out, err, errn)
+
+c def cfjit_call_void_isolated(h: int, name: object, args: object, argc: int, err: object, errn: int) -> int:
+    return invoke_isolated(h, 0 as object, 0, name, args, argc, int(Rp.Void), 0 as object, err, errn)
 
 # Include decoding, code generation and linking in the child. No module is
 # installed in the parent, even on success.
-c def cfjit_run_i64_isolated(h: int, data: object, n: int, name: object, arg: int, out: object, err: object, errn: int) -> int:
+c def cfjit_run_i64v_isolated(h: int, data: object, n: int, name: object, args: object, argc: int, out: object, err: object, errn: int) -> int:
     if int(data) == 0 or n <= 0:
         return isolated_failure(JitCall.Invalid, err, errn, "missing module bytes")
-    return invoke_isolated(h, data, n, name, arg, out, err, errn)
+    return invoke_isolated(h, data, n, name, args, argc, int(Rp.I64), out, err, errn)
+
+c def cfjit_run_void_isolated(h: int, data: object, n: int, name: object, args: object, argc: int, err: object, errn: int) -> int:
+    if int(data) == 0 or n <= 0:
+        return isolated_failure(JitCall.Invalid, err, errn, "missing module bytes")
+    return invoke_isolated(h, data, n, name, args, argc, int(Rp.Void), 0 as object, err, errn)
+
+# Preserve the original unary integer API through the same checked path.
+c def cfjit_call_i64_isolated(h: int, name: object, arg: int, out: object, err: object, errn: int) -> int:
+    let args = new_buf(int, 1)
+    args[0] = arg
+    return cfjit_call_i64v_isolated(h, name, buf_ptr(args), 1, out, err, errn)
+
+c def cfjit_run_i64_isolated(h: int, data: object, n: int, name: object, arg: int, out: object, err: object, errn: int) -> int:
+    let args = new_buf(int, 1)
+    args[0] = arg
+    return cfjit_run_i64v_isolated(h, data, n, name, buf_ptr(args), 1, out, err, errn)
