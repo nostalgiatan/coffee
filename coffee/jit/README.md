@@ -59,15 +59,21 @@ Before the sandbox code runs, `ir/src/sbxcheck.cf` checks its machine code (only
 
 `SANDBOX=1 tests/compare.sh ...` compares exit codes and output.
 
-`cfjit prog.cir --cache` keeps the generated image next to the `.cir` (`prog.cir.cim`, `prog.cir.sbx.cim`) and uses it while the `.cir` is unchanged (`tea jit` passes it).
+`cfjit prog.cir --cache` keeps the generated image next to the module. `tea jit` passes this flag. The native, sandbox and base-register variants use `prog.cir.cim`, `prog.cir.sbx.cim` and `prog.cir.sbxb.cim`. AArch64 and RV64 add `.a64` or `.rv64` before `.cim`.
 
-`cfjit` runs the IR checker on every function and refuses a module that fails it (`--no-verify` skips it); `--no-run` stops after the image is made. `cfjit prog.cir --time` prints the start-up phases (read_cir, prune, generate, image) in milliseconds on stdout. `coffee2 -O0 --emit-cir` makes the unoptimized module.
+The [CIM3 key](../ir/src/imgfile.cf) covers the running `cfjit` executable, the entire `.cir` including optimization flags, the target architecture, the sandbox variant and the IR verification setting. Changing only a timestamp keeps the entry valid. An old format, a different key or a failed checksum causes regeneration. The hashes detect stale data and accidental damage. Keep native images in a trusted directory.
+
+The [CLI](src/main.cf) streams `/proc/self/exe` once per cache lookup. If it cannot read the executable, it generates normally without reading or writing the cache. `--lines` and `--gdb` also bypass the cache because their output needs fresh line marks. Runtime arguments, imports, stream permissions and quotas are applied at run time. The sandbox checks machine code before every execution, including cache hits.
+
+By default `cfjit` checks the IR of every function it generates and refuses a module that fails. `--no-verify` skips that check. Switching it on or off replaces the entry at the same path on successful generation. `--no-run` stops after the image is ready. With `--time`, a hit prints the final timing without the `read_cir` or `generate` phases. `coffee2 -O0 --emit-cir` makes the unoptimized module.
+
+Run `tea test -j 1 tests/test_cim.cf` from `coffee/jit` with `coffee2` on PATH. The [test](tests/test_cim.cf) builds the CLI locally. Set `CFJIT` to the absolute path of an existing build to test that binary instead. Only a private copy is modified.
 
 ## Linking in memory
 
 The image is laid out in pages with their own rights: the code and the stubs of the external functions (read, execute), the rodata (read), the data and the slots the stubs jump through (read, write). Nothing is writable and executable at once. A call of a function the module does not define goes through a stub and a slot; the loader fills the slots with addresses from a table of names (`Exports` in `src/loader.cf`), which holds what the modules loaded before define.
 
-`cfjit main.cir --with=lib.cir --with=more.cir` loads the modules of `--with=` first, in order, each able to call what the ones before it define, and then `main.cir`. A module is a `.cir` made by `coffee2 --emit-cir`; it needs no `main`. What it exports are its functions (`c def` keep their exact names); the program that calls one declares it in a `.cfc` (`c def twice(x: int) -> int:`) and imports it with `from lib import twice of c`. A call nothing offers stops the load with the name (`cfjit: the module calls 'twice', which nothing offers`). `--cache` keeps the symbols and the imports of the image (format `CIM2`), so a kept image links the same way.
+`cfjit main.cir --with=lib.cir --with=more.cir` loads the modules of `--with=` first, in order, each able to call what the ones before it define, and then `main.cir`. A module is a `.cir` made by `coffee2 --emit-cir`; it needs no `main`. What it exports are its functions (`c def` keep their exact names); the program that calls one declares it in a `.cfc` (`c def twice(x: int) -> int:`) and imports it with `from lib import twice of c`. A call nothing offers stops the load with the name (`cfjit: the module calls 'twice', which nothing offers`). `--cache` keeps the symbols and imports, so a cached image links against the modules supplied on this run.
 
 Each module has its own copy of the runtime (its own heap): memory one module allocates can be freed in another, but a pointer into a module's data is that module's business. The sandbox (`--sandbox`) still refuses any call outside the module.
 
@@ -147,6 +153,7 @@ Integer forms require a writable, aligned 64-bit `out`. Void forms omit it and i
 
 - `cfjit prog.cir --lines` writes `prog.cir.lines` (`F name`, `L offset line`; the line is a line of
   `coffee2 --emit-flat` output, the offset is from the start of the function).
+- `cfjit prog.cir --jit-map=FILE` writes addresses, sizes and function names for the current load. Use a private path reserved by [cfprof](../prof/README.md) or let `tea prof --jit` manage it. This option cannot be combined with sandbox execution or `--perf-map`.
 - `cfjit prog.cir --perf-map` writes `/tmp/perf-PID.map` once the image is loaded, so `perf` names JIT addresses.
 - `coffee2 prog.cf --lines file -g` does the same for AOT code, with `file:line` instead of flat lines;
   `coffee/driver/tools/cfline.sh exe file addr` looks an address up.

@@ -44,6 +44,8 @@ def main() -> int:
 
 ## 文件和输入输出
 
+### 读取
+
 `from std.fs import File` 提供只读文件。以下接口按描述符的所有权选择。
 
 | 接口 | 读取和关闭行为 |
@@ -54,11 +56,34 @@ def main() -> int:
 
 以上读取都返回独立字符串，空文件返回空串，失败时丢弃部分结果。输入需要能完整放入内存。
 
-- `std.fs` 的 `write_file(&path, &data)` 截断或创建，`append_file(&path, &data)` 追加或创建。两者均为 `-> void raises Error`，只关闭一次。写入和关闭同时失败时保留写入错误，文件可能已部分修改。文件接口拒绝含 NUL 的路径。采用 Linux 打开标志，新文件权限为 0666 再应用 umask。
+### 写入与追加
+
+一次写完时用 `std.fs` 的 `write_file(&path, &data)`（截断或创建）或 `append_file(&path, &data)`（追加或创建）。两者均为 `-> void raises Error`，只关闭一次。写入和关闭同时失败时保留写入错误。
+
+分次写入时用 `FileWriter` 独占一个只写描述符。下面的函数把两段数据用一个零字节隔开，在返回前检查关闭结果。
+
+```coffee
+from std.fs import FileWriter
+
+def write_parts(path: str, first: &str, second: &str) -> void raises Error:
+    with FileWriter.create(path)? as writer:
+        writer.write(first)?
+        writer.write("\0")?
+        writer.write(second)?
+        writer.close()?
+```
+
+- `FileWriter.create(path: str)` 在打开时截断已有文件。改用 `FileWriter.append(path: str)` 可保留原内容，每次底层写入都追加到当时的文件末尾。两者均为 `-> FileWriter raises Error`，文件不存在时创建。文件接口拒绝含 NUL 的路径，采用 Linux 打开标志，新文件权限为 0666 再应用 umask。
+- `writer.write(data: &str) -> void raises Error` 借用数据，按字节长度写入，保留 NUL。空串可写。遇到短写会继续写剩余字节，出错或无进展时报告 `IoCode.Write`。文件可能已写入部分数据，重试整个参数可能产生重复内容。
+- `writer.close() -> void raises Error` 需要可写借用。首次调用即使报告 `IoCode.Close` 也会将资源标为已关闭。再次关闭无操作，之后写入任何数据（包括空串）都报告 `IoCode.Write`。不要手动关闭或改写 `writer.fd`。
+- 正常离开 `with`、提前返回或传播错误时，析构只关闭仍打开的描述符，忽略关闭错误，保留正在传播的错误。需要检查关闭结果时，在成功路径上显式调用 `writer.close()?`。关闭成功不保证数据已落盘，分次写入也不保证整体原子性。
+
+### 描述符与错误
+
 - `std.io` 的 `write_all_fd(fd, &text)` 处理短写并返回是否写完。描述符由调用方关闭。读写遇到底层错误即失败，不区分 errno，不保证原子替换或落盘。
 - `std` 的 `print`、`println` 写标准输出，`eprint`、`eprintln` 写标准错误。`std.io` 的 `write_fd(fd, text)` 写指定描述符。这些函数按完整字节长度输出，忽略写错误。可用 `from std import exit` 导入 `exit(code)` 退出程序。
 
-用 `from std.io import IoCode` 引入错误分类。`err.code` 对应 `int(IoCode.Open)`（1）、`int(IoCode.Read)`（2）、`int(IoCode.Write)`（3）或 `int(IoCode.Close)`（4）。`err.note` 给出操作和路径或描述符。路径含 NUL 时只报告原因，避免显示截断的路径。
+用 `from std.io import IoCode` 引入错误分类。`err.code` 对应 `int(IoCode.Open)`（1）、`int(IoCode.Read)`（2）、`int(IoCode.Write)`（3）或 `int(IoCode.Close)`（4）。`err.note` 给出操作和路径或描述符。路径含 NUL 或写入资源已关闭时只报告原因。
 
 ## JSON 对象与数组
 
@@ -141,8 +166,11 @@ def main() -> int:
 在 `library/std` 目录使用与源码匹配的 `coffee2` 和 `tea`。以下命令选择文件、输入输出和 JSON 读取测试。自动生成的模型解码用例见[驱动测试](../../coffee/driver/JSON_DECODE.md#相关测试)。
 
 ```sh
-tea test -j 1 -I src tests/test_file.cf tests/test_io.cf tests/test_json*.cf
+tea test -j 1 -I src tests/test_file.cf tests/test_fs.cf tests/test_file_writer*.cf tests/test_io.cf
+tea test -j 1 -I src tests/test_json*.cf
 ```
+
+写入测试在 Linux 上通过 `/dev/full` 触发写入错误。短写测试读取 `/proc/self/exe` 选择 x86-64、AArch64 或 RV64 的系统调用号，向非阻塞管道写入超过容量的数据，核对错误码和实际写入的前缀。
 
 ## 按行读取与字符串映射
 

@@ -58,10 +58,13 @@
 - [x] E400 检查类字段、元组、数组及经 `object` 转回的局部引用，详见[来源分析的范围](own/RULES.md#limits)
 - [x] 构造使用 `T(field=value)` 或空类的 `T()`，移除旧构造、旧类型名和旧调用拼法
 - [x] [可变字符串参数](ir/MUT_STR.md)可重绑，不能原地改写字节
+- [x] [三个实验目标](../docs/architecture/scalar-objects.md)可写出带调用重定位的 ELF 对象，独立链接器和 QEMU 已验证固定整数接口
+- [x] [标准库 FileWriter](../library/std/README.md)支持创建、追加、短写重试及可报告关闭错误
 - [x] [JSON 解码](driver/JSON_DECODE.md)支持定长数组、缓冲区、泛型和通过空数组结束的递归。定长数组用循环解码并转移所有权，取消 1024 项上限
 
 ## tea
 
+- [x] `tea prof --jit` 使用项目盘映射，`--seconds`、`--hz`、`--top` 与采样器共用范围校验
 - [x] `tea test --cache` 对可复现的本地测试校验成功记录，默认仍执行测试
 
 ## 第一代(Rust)有而现在没有的
@@ -71,7 +74,8 @@
 - [x] 从 `.h` 生成 `.cfc`(`coffee2 -c header.h`):`coffee/driver/src/cheader.cf`,自己读头文件的文本,不用 libclang;结构体当不透明的 `type X: object`,按值的结构体、`long double` 写成注释跳过,不读 `.c`,不展开宏、不跟 `#include`
 - [x] [本地 C 静态库依赖图](tea/NATIVE_DEPS.md)按使用者在前的顺序链接，测试缓存检查实际对象或归档
 - [x] 从 `c def` 导出生成 `.h`(`--have-c`):只看输入文件里带函数体的 `c def`,不导出类
-- [ ] 包依赖和 `fetch`、`std install`(`library/std` 还在仓库里)
+- [x] `[dependencies]` 本地包及 [Tea 标准库快照](../docs/reference/tea-std-install.md)，源和目标均由命令行指定
+- [ ] 远端 `fetch` 和版本求解仍未提供
 - [x] `--static`:驱动用 `ld/` 的链接器和 `rt/src/min.cf` 的 C 库,链出不依赖 libc 的可执行文件
 - [x] 编译器自己可以 `--static` 构建，重建自身可逐字节复现:源码不再用 `printf`/`fopen` 系列,改用 `say` 和 `open`/`read`/`write`;`min.cf` 补了 `open read close remove access chmod clock_gettime fork waitpid _exit execve system fflush`
 - [x] `--static` 在程序只导入 `min.cf` 有的 libc 函数时自动生效(`--dynamic` 强制 `cc`);编译器自己因此默认就是静态的

@@ -1,0 +1,275 @@
+# Both sides of this link are Coffee. LLD and QEMU only check the outputs.
+from say import *
+from files import *
+from cstr import *
+from txt import *
+from col import rd16, rd32, rd64
+from addwarf import ef_section, elf_section_bytes, ef_name_is
+from libc import system, access of c
+
+def fixture(name: str, body: str) -> void:
+    write_file(&txt_of(&f"scalar_objects/{name}"), &txt_of(&body))
+
+# Two references to scale, an aliased import, a call back into the caller
+# and a local call in the library. The ninth argument is negative, and
+# both the tenth argument and the return path have nonzero upper bits.
+def sources() -> void:
+    let combine = "c def combine(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int, j: int) -> int:\n"
+    let scale = "c def scale(v: int) -> int:\n"
+    let echo = "c def echo(v: int) -> int:\n"
+    fixture("calc.cfc", combine + scale)
+    fixture("client.cfc", echo)
+    fixture("calc.cf", "from client import echo of c\n\n" + combine +
+        "    if a != 4294967311 or j - a != 5 or i != -9:\n        return 0\n" +
+        "    return echo(4294967296 + b + c + d + e + f + g + h - i)\n\n" +
+        scale + "    return wide(v)\n\ndef wide(v: int) -> int:\n    return 4294967296 + v\n")
+    fixture("client.cf", "from calc import combine as gather, scale of c\n\n" + echo +
+        "    return v + 1\n\ndef main() -> int:\n    let x = scale(15)\n" +
+        "    let y = gather(x, 2, 3, 4, 5, 6, 7, 8, -9, x + 5)\n" +
+        "    if y != 4294967341 or x != 4294967311:\n        return 1\n" +
+        "    return y - scale(0) + x - 4294967296\n")
+    fixture("reserved.cf", "def _start() -> int:\n    return 1\n")
+    fixture("badmain.cf", "def main(v: int) -> int:\n    return v\n")
+    fixture("data.cf", "let count = 4\ndef next(v: int) -> int:\n    return v + 1\n")
+    fixture("byte.cf", "def widen(v: u8) -> int:\n    return int(v)\n")
+    fixture("flag.cf", "def flag(v: int) -> bool:\n    return v > 0\n")
+    fixture("runtime.cf", "def main() -> int:\n    return syscall(1)\n")
+    fixture("bundle.cf", "from libc import getpid of c\ndef main() -> int:\n    return getpid()\n")
+    fixture("other.cfc", "c def narrow(x: u8) -> int:\nc def many(v: int, args: object) -> int:\n")
+    fixture("narrow.cf", "from other import narrow of c\ndef main() -> int:\n    return narrow(1)\n")
+    fixture("vararg.cf", "from other import many of c\ndef main() -> int:\n    return many(1, 2)\n")
+
+class Tables:
+    text: Txt
+    syms: Txt
+    strings: Txt
+    rela: Txt
+
+    # Require one entry per spelling, including a twice-used import.
+    def symbol(self, name: &str, defined: bool) -> int:
+        let index = 0
+        for k in 1..self.syms.n // 24:
+            let pos = 24 * k
+            if not ef_name_is(&self.strings, rd32(&self.syms, pos), &txt_of(name)):
+                continue
+            if index != 0 or rd16(&self.syms, pos + 4) != 0x12:
+                return -1
+            let sec = rd16(&self.syms, pos + 6)
+            let start = rd64(&self.syms, pos + 8)
+            let size = rd64(&self.syms, pos + 16)
+            if defined:
+                if sec != 1 or start < 0 or size <= 0 or start > self.text.n - size or ((start | size) & 3) != 0:
+                    return -1
+            elif sec != 0 or start != 0 or size != 0:
+                return -1
+            index = k
+        return index
+
+    def calls(self, machine: int, client: bool, level: int) -> bool:
+        let main_fn = self.symbol("main", client)
+        let scale = self.symbol("scale", not client)
+        let combine = self.symbol("combine", not client)
+        let echo = self.symbol("echo", client)
+        let entry = self.symbol("_start", client)
+        let wide = self.symbol("wide", True)
+        if scale <= 0 or combine <= 0 or echo <= 0:
+            return False
+        if client:
+            if main_fn <= 0 or entry <= 0 or self.rela.n != 4 * 24 or self.syms.n != 6 * 24:
+                return False
+        elif main_fn != 0 or entry != 0 or wide <= 0 or self.syms.n != 5 * 24:
+            return False
+        let seen = new_buf(int, self.syms.n // 24)
+        let prev = -1
+        for pos in 0..self.rela.n // 24:
+            let r = pos * 24
+            let at = rd64(&self.rela, r)
+            if at <= prev or (at & 3) != 0 or at > self.text.n - 4 or rd64(&self.rela, r + 16) != 0:
+                return False
+            prev = at
+            let sym = rd32(&self.rela, r + 12)
+            let ty = rd32(&self.rela, r + 8)
+            let word = rd32(&self.text, at)
+            if machine == 258:
+                if ty != 66 or word != 0x54000000:
+                    return False
+            elif machine == 21:
+                if ty != 10 or word != 0x48000001 or at > self.text.n - 8 or rd32(&self.text, at + 4) != 0x60000000:
+                    return False
+            else:
+                # n64 LE swaps the symbol and type words and packs three types.
+                if sym != 0x04000000 or word != 0x0c000000 or at > self.text.n - 8 or rd32(&self.text, at + 4) != 0:
+                    return False
+                sym = ty
+            if sym <= 0 or sym >= len(seen):
+                return False
+            seen[sym] += 1
+        if client:
+            return seen[main_fn] == 1 and seen[scale] == 2 and seen[combine] == 1
+        # The optimizer may inline the local helper; echo must stay external.
+        let local = seen[wide]
+        return seen[echo] == 1 and self.rela.n == (1 + local) * 24 and (local == 1 or (level == 1 and local == 0))
+
+def object_ok(e: &Txt, machine: int, name: str, level: int) -> bool:
+    if e.n < 64 or rd32(e, 0) != 0x464c457f or rd32(e, 4) != 0x010102 or rd16(e, 16) != 1 or rd16(e, 18) != machine:
+        return False
+    if rd64(e, 24) != 0 or rd64(e, 32) != 0 or rd32(e, 54) != 0 or rd16(e, 58) != 64:
+        return False
+    let sh = rd64(e, 40)
+    let count = rd16(e, 60)
+    if sh < 64 or (sh & 7) != 0 or count < 7 or sh > e.n - 64 * count or rd16(e, 62) >= count:
+        return False
+    for i in 1..count:
+        let sec = sh + i * 64
+        let off = rd64(e, sec + 24)
+        let size = rd64(e, sec + 32)
+        if off < 64 or size < 0 or off > sh - size:
+            return False
+    let flags = rd32(e, 48)
+    if (machine == 258 and flags != 0x43) or (machine == 21 and flags != 2) or (machine == 8 and flags != 0x60000001):
+        return False
+    if machine == 8:
+        let abi = elf_section_bytes(e, ".MIPS.abiflags")
+        let options = elf_section_bytes(e, ".MIPS.options")
+        if abi.n != 24 or rd32(&abi, 0) != 0x01400000 or rd32(&abi, 4) != 0x03000002 or options.n != 40 or rd16(&options, 0) != 0x2801:
+            return False
+    if ef_section(e, ".text") != 1 or ef_section(e, ".rela.text") != 2 or ef_section(e, ".symtab") != 3 or ef_section(e, ".strtab") != 4:
+        return False
+    let r = sh + 128
+    let s = sh + 192
+    if rd64(e, sh + 72) != 6 or rd32(e, r + 4) != 4 or rd32(e, r + 40) != 3 or rd32(e, r + 44) != 1 or rd64(e, r + 56) != 24:
+        return False
+    if rd32(e, s + 4) != 2 or rd32(e, s + 40) != 4 or rd32(e, s + 44) != 1 or rd64(e, s + 56) != 24:
+        return False
+    let tab = Tables(text=elf_section_bytes(e, ".text"), syms=elf_section_bytes(e, ".symtab"),
+        strings=elf_section_bytes(e, ".strtab"), rela=elf_section_bytes(e, ".rela.text"))
+    if name == "leaf":
+        return tab.symbol("twice", True) == 1 and tab.syms.n == 48 and tab.rela.n == 0 and rd64(&tab.syms, 40) == tab.text.n
+    return tab.calls(machine, name == "client", level)
+
+def compile_pair(target: str, machine: int, level: int, dir: str) -> bool:
+    let cc = f"coffee2 --target={target} --emit-obj --verify -j 1 -O{level}"
+    for k in 0..2:
+        let name = "client"
+        if k == 1:
+            name = "calc"
+        let out = f"{dir}/{name}.o"
+        remove_file(&txt_of(&out))
+        if system(f"{cc} scalar_objects/{name}.cf -o {out} > {dir}/{name}.log 2>&1") != 0:
+            let log = read_file(&txt_of(&f"{dir}/{name}.log"))
+            say(f"MISS: {out} failed to build\n{txt_str(&log)}")
+            return False
+        let obj = read_file(&txt_of(&out))
+        if not object_ok(&obj, machine, name, level):
+            say(f"MISS: {out} ELF header, symbols or calls\n")
+            return False
+        say(f"PASS {out} ET_REL machine {machine}, symbols and relocations\n")
+    return True
+
+# No -o, no main, no call sites. No linker or emulator needed to check it.
+def leaf_object(target: str, machine: int) -> int:
+    let path = f"scalar_objects/{target}.cf.o"
+    fixture(f"{target}.cf", "def twice(v: int) -> int:\n    return v + v\n")
+    remove_file(&txt_of(&path))
+    let st = system(f"cd scalar_objects && coffee2 {target}.cf --target={target} --emit-obj -O0 -j 1")
+    if st != 0 or access(path, 1) == 0 or not object_ok(&read_file(&txt_of(&path)), machine, "leaf", 0):
+        say(f"MISS: {path} expected a non-executable leaf object\n")
+        return 1
+    say(f"PASS {path} ET_REL leaf without calls\n")
+    return 0
+
+def contains(t: &Txt, want: &str) -> bool:
+    for i in 0..t.n:
+        let k = 0
+        while k < len(want) and i + k < t.n and t.b[i + k] == want[k]:
+            k += 1
+        if k == len(want):
+            return True
+    return False
+
+def reject(target: str, name: str, flags: str, reason: &str) -> int:
+    let path = txt_of("scalar_objects/rejected")
+    remove_file(&path)
+    let st = system(f"cd scalar_objects && coffee2 {name}.cf --target={target} -O0 -j 1 {flags} -o rejected > reject.log 2>&1")
+    let log = read_file(&txt_of("scalar_objects/reject.log"))
+    if st != 256 or read_file(&path).n >= 0 or not contains(&log, reason):
+        say(f"MISS: {target} {name} {flags}, want rejection, status {st}\n{txt_str(&log)}")
+        return 1
+    say(f"REJECT {target} {name} {flags}\n")
+    return 0
+
+def link_pair(dir: str, runner: str, machine: int) -> int:
+    let ld = "ld.lld --threads=1 --fatal-warnings -static -e _start"
+    let missing = txt_of(&f"{dir}/missing")
+    remove_file(&missing)
+    let rc = system(f"cd {dir} && {ld} client.o -o missing > missing.log 2>&1")
+    let log = read_file(&txt_of(&f"{dir}/missing.log"))
+    if rc != 256 or read_file(&missing).n >= 0 or not contains(&log, "undefined symbol: scale") or not contains(&log, "undefined symbol: combine"):
+        say(f"MISS: {dir} expected two unresolved symbols\n{txt_str(&log)}")
+        return 1
+    say(f"REJECT {dir} missing calc.o\n")
+    let inputs = "client.o calc.o"
+    for k in 0..2:
+        if k == 1:
+            inputs = "-Ttext=0x12000000 calc.o client.o"
+        let out = f"{dir}/linked{k}"
+        remove_file(&txt_of(&out))
+        if system(f"cd {dir} && {ld} {inputs} -o linked{k} > link{k}.log 2>&1") != 0:
+            let errors = read_file(&txt_of(&f"{dir}/link{k}.log"))
+            say(f"MISS: {out} failed to link\n{txt_str(&errors)}")
+            return 1
+        let exe = read_file(&txt_of(&out))
+        if exe.n < 64 or rd16(&exe, 16) != 2 or rd16(&exe, 18) != machine or rd64(&exe, 24) == 0 or rd16(&exe, 56) == 0:
+            say(f"MISS: {out} expected linked ET_EXEC\n")
+            return 1
+        if k == 1 and rd64(&exe, 24) <= 0x12000000:
+            say(f"MISS: {out} expected _start after relocated calc.o\n")
+            return 1
+        if len(runner) == 0:
+            continue
+        let st = system(f"timeout 10 {runner} ./{out}")
+        if st != 60 * 256:
+            say(f"MISS: {out} status {st}, want exit 60\n")
+            return 1
+        say(f"PASS {out} {runner} exit 60\n")
+    return 0
+
+def run(target: str, machine: int, take runner: str, link: bool) -> int:
+    if system(f"command -v {runner} > /dev/null 2>&1") != 0:
+        say(f"SKIP: {runner} unavailable, no execution\n")
+        runner = ""
+    let m = leaf_object(target, machine)
+    for level in 0..2:
+        let dir = f"scalar_objects/{target}-O{level}"
+        if system(f"mkdir -p {dir}") != 0 or not compile_pair(target, machine, level, dir):
+            return 1
+        if link:
+            m += link_pair(dir, runner, machine)
+    m += reject(target, "client", "", "ccall")
+    m += reject(target, "client", "--emit-obj --emit-flat", "unsupported scalar --emit-obj")
+    m += reject(target, "client", "--emit-obj --align", "unsupported scalar --emit-obj")
+    m += reject(target, "client", "--emit-obj --incremental cache", "restricted --emit-obj")
+    m += reject(target, "client", "--emit-obj --pic", "restricted --emit-obj")
+    m += reject(target, "client", "--emit-obj --dynamic", "restricted --emit-obj")
+    m += reject(target, "reserved", "--emit-obj", "reserve _start")
+    m += reject(target, "badmain", "--emit-obj", "require def main()")
+    m += reject(target, "data", "--emit-obj", "no global data")
+    m += reject(target, "byte", "--emit-obj", "require i64 parameters")
+    m += reject(target, "flag", "--emit-obj", "require an i64 return")
+    m += reject(target, "runtime", "--emit-obj", "fixed i64 signature")
+    m += reject(target, "bundle", "--emit-obj", "fixed i64 signature")
+    m += reject(target, "narrow", "--emit-obj", "fixed i64 signature")
+    m += reject(target, "vararg", "--emit-obj", "fixed i64 signature")
+    return m
+
+def main() -> int:
+    if system("mkdir -p scalar_objects") != 0:
+        return 1
+    sources()
+    let link = system("command -v ld.lld > /dev/null 2>&1") == 0
+    if not link:
+        say("SKIP: ld.lld unavailable, no linking or execution\n")
+    let m = run("loongarch64-linux", 258, "qemu-loongarch64", link)
+    m += run("ppc64le-linux", 21, "qemu-ppc64le", link)
+    m += run("mips64el-linux", 8, "qemu-mips64el", link)
+    return m

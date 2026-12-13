@@ -1,0 +1,43 @@
+# Simulate the JIT writer without launching a traced program.
+from symtab import *
+from cstr import *
+
+def main() -> int:
+    let path = txt_of("sample map")
+    let st = new_symtab()
+    let fd = reserve_jit_map(&path)
+    if fd < 0 or reserve_jit_map(&path) >= 0:
+        say("FAIL map reservation or concurrent reuse\n")
+        return 1
+    remove_file(&path)
+    write_file(&path, &txt_of("1000 20 stale\n"))
+    if st.load_jit_map(fd) or st.n != 0 or reserve_jit_map(&path) >= 0:
+        say("FAIL empty result, replacement or pre-existing map\n")
+        return 1
+    if not read_file(&path).is("1000 20 stale\n"):
+        say("FAIL stale map changed\n")
+        return 1
+    remove_file(&path)
+    fd = reserve_jit_map(&path)
+    if fd < 0 or not write_complete(&path, &txt_of("1000 20 valid\n2000 1a truncated")):
+        say("FAIL incomplete map fixture\n")
+        return 1
+    remove_file(&path)
+    if st.load_jit_map(fd) or st.n != 0:
+        say("FAIL partial JIT map accepted\n")
+        return 1
+    fd = reserve_jit_map(&path)
+    if fd < 0 or not write_complete(&path, &txt_of("2000 1a main\n1000 20 helper\n")):
+        say("FAIL new map\n")
+        return 1
+    remove_file(&path)
+    if not st.load_jit_map(fd) or st.n != 2 or st.find(0x2019) != 1 or st.find(0x201a) >= 0:
+        say("FAIL JIT symbol ranges\n")
+        return 1
+    let name = new_txt()
+    st.name_to(st.find(0x1001), &mut name)
+    if not name.is("helper"):
+        say("FAIL JIT name\n")
+        return 1
+    say("PASS cfprof fresh JIT map and symbol lookup\n")
+    return 0

@@ -1,6 +1,7 @@
-# Direct Linux executables for experimental 64-bit little-endian targets.
-# The ELF machine number selects an encoder. No object or runtime fallback.
+# Experimental little-endian Linux targets. Share the instruction stream
+# and frame layout between direct executables and relocatable objects.
 from drive import *
+from scalar_object import *
 from files import *
 from cstr import *
 from emit_loongarch64 import *
@@ -23,11 +24,6 @@ def scalar_entry() -> int:
 # One page-aligned RX mapping. Pad the headers to a 16-byte entry boundary.
 def scalar_elf(code: &Txt, machine: int) -> Txt:
     let t = new_txt()
-    let flags = 0x43  # LoongArch LP64D, object ABI v1
-    if machine == 21:
-        flags = 2  # PPC64 ELFv2
-    elif machine == 8:
-        flags = 0x60000001  # MIPS64 n64, noreorder
     let base = scalar_entry() - 128
     let size = 128 + code.n
     w32(&mut t, 0x464c457f)
@@ -39,7 +35,7 @@ def scalar_elf(code: &Txt, machine: int) -> Txt:
     w64(&mut t, scalar_entry())
     w64(&mut t, 64)
     w64(&mut t, 0)
-    w32(&mut t, flags)
+    w32(&mut t, scalar_flags(machine))
     w16(&mut t, 64)
     w16(&mut t, 56)
     w16(&mut t, 1)
@@ -60,10 +56,12 @@ def scalar_elf(code: &Txt, machine: int) -> Txt:
 def scalar_rep(r: int) -> bool:
     return r == int(Rp.I64) or r == int(Rp.I8)
 
-# Branches are local to a function. Calls (including the entry stub) refer
-# to Lib function numbers and are patched once all prologues have addresses.
+# Branches are local to a function. Calls refer to Lib function numbers
+# or, only in objects, -1 minus the name number of an imported function.
 class ScalarCode:
     machine: int
+    relocatable: bool
+    imports: buf<int>
     code: Txt
     fix: buf<int>
     call_at: buf<int>
@@ -130,7 +128,11 @@ class ScalarCode:
         return mi_patch(&mut self.code, at, dest, cond, link, scalar_entry())
 
     def link(mut self, n: int) -> void:
-        let at = self.jump(False)
+        let at = self.code.n
+        if self.relocatable:
+            scalar_call_word(&mut self.code, self.machine)
+        else:
+            at = self.jump(False)
         self.call_at[self.ncall] = at
         self.callee[self.ncall] = n
         self.ncall += 1
@@ -161,22 +163,36 @@ class ScalarCode:
         return True
 
     def direct_call(mut self, f: &Fun, i: int, lib: &mut Lib) -> bool:
-        let n = lib.find(f.aux[i])
-        if n < 0 or lib.f_nb[n] == 0:
-            say("error: scalar call requires a defined Coffee function\n")
-            return False
-        let entry = lib.f_b0[n]
-        if f.b[i] != lib.npar[entry] or f.rep[i] != lib.f_ret[n]:
-            say("error: scalar call signature mismatch\n")
-            return False
+        let id = f.aux[i]
+        let n = lib.find(id)
+        let p = -1
+        if f.op[i] == int(Op.CCall):
+            if n >= 0 or id < 0 or id >= len(self.imports) or self.imports[id] != f.b[i] + 1 or f.c[i] != 0 or f.rep[i] != int(Rp.I64):
+                say("error: scalar object call requires a fixed i64 signature from a user .cfc\n")
+                return False
+            n = -1 - id
+        else:
+            if n < 0 or lib.f_nb[n] == 0:
+                say("error: scalar call requires a defined Coffee function\n")
+                return False
+            let entry = lib.f_b0[n]
+            if f.b[i] != lib.npar[entry] or f.rep[i] != lib.f_ret[n]:
+                say("error: scalar call signature mismatch\n")
+                return False
+            p = lib.plast[entry]
         # Materialize stack arguments first, using temp 0 while it is free.
         # Filling registers afterwards reads only constants and private homes.
-        let p = lib.plast[entry]
         let k = f.b[i]
         while k > 0:
             k -= 1
             let v = f.follow(f.val_at(i, k))
-            if p < 0 or v < 0 or f.rep[v] != lib.rep[lib.f_i0[n] + p]:
+            let want = int(Rp.I64)
+            if n >= 0:
+                if p < 0:
+                    return False
+                want = lib.rep[lib.f_i0[n] + p]
+                p = lib.pv[lib.f_i0[n] + p]
+            if v < 0 or f.rep[v] != want:
                 say("error: scalar call argument mismatch\n")
                 return False
             if k >= 8:
@@ -185,7 +201,6 @@ class ScalarCode:
                 self.store(0, self.stack_arg(k))
             elif not self.operand(f, k, v):
                 return False
-            p = lib.pv[lib.f_i0[n] + p]
         self.link(n)
         if f.rep[i] != int(Rp.Void):
             self.store(0, self.home(i))
@@ -208,7 +223,7 @@ class ScalarCode:
 
     def instruction(mut self, f: &Fun, i: int, lib: &mut Lib) -> bool:
         let op = f.op[i]
-        if op == int(Op.Call):
+        if op == int(Op.Call) or (self.relocatable and op == int(Op.CCall)):
             return self.direct_call(f, i, lib)
         if op == int(Op.Br):
             return self.edge(f, f.aux[i])
@@ -279,7 +294,7 @@ class ScalarCode:
                     scratch = args
             let i = f.bfirst[b]
             while i >= 0:
-                if f.op[i] == int(Op.Call) and f.b[i] > 8:
+                if (f.op[i] == int(Op.Call) or (self.relocatable and f.op[i] == int(Op.CCall))) and f.b[i] > 8:
                     # Every argument needs a parameter row in the callee.
                     if f.b[i] > 256:
                         say("error: scalar call exceeds the 256-row callee limit\n")
@@ -304,6 +319,9 @@ class ScalarCode:
             if p < 0 or not scalar_rep(f.rep[p]):
                 say("error: scalar targets require i64 or i8 parameters\n")
                 return False
+            if self.relocatable and f.rep[p] != int(Rp.I64):
+                say("error: scalar objects require i64 parameters\n")
+                return False
             if k < 8:
                 self.store(k, self.home(p))
             else:
@@ -318,6 +336,9 @@ class ScalarCode:
             return False
         if f.nb == 0 or verify(f).n != 0:
             say("error: scalar target requires valid IR\n")
+            return False
+        if self.relocatable and f.ret != int(Rp.I64):
+            say("error: scalar objects require an i64 return\n")
             return False
         if not scalar_rep(f.ret) and f.ret != int(Rp.Void):
             say("error: scalar targets require an i64, i8 or void return\n")
@@ -357,22 +378,55 @@ class ScalarCode:
                     return False
         return True
 
-def scalar_program(take tree: Ast, opt: int, machine: int, cfc: str) -> Txt:
+    def object_file(self, lw: &Lower, labels: &buf<int>) -> Txt:
+        let obj = new_scalar_object()
+        let syms = new_buf(int, lw.names.cnt)
+        if labels[0] > 0:
+            obj.symbol(&txt_of("_start"), 0, labels[0])
+        for n in 0..lw.lib.nf:
+            let id = lw.lib.f_id[n]
+            let name = new_txt()
+            lw.names.put(&mut name, id)
+            syms[id] = obj.symbol(&name, labels[n], labels[n + 1] - labels[n])
+        for k in 0..self.ncall:
+            let n = self.callee[k]
+            let id = -1 - n
+            if n >= 0:
+                id = lw.lib.f_id[n]
+            elif syms[id] == 0:
+                let name = new_txt()
+                lw.names.put(&mut name, id)
+                syms[id] = obj.symbol(&name, -1, 0)
+            obj.call(self.machine, self.call_at[k], syms[id])
+        return obj.elf(self.machine, &self.code)
+
+def scalar_program(take tree: Ast, opt: int, machine: int, cfc: str, relocatable: bool) -> Txt:
     hoist_classes(&mut tree)
     let t = new_tys()
     let g = new_globals()
+    let first = g.n
     let lw = module_ast(tree, opt, cfc, &mut t, &mut g)
     if lw.bad > 0:
         return new_txt()
     let main_fn = lw.lib.find(lw.names.find(&txt_of("main")))
-    if main_fn < 0 or lw.lib.f_nb[main_fn] == 0 or lw.lib.f_ret[main_fn] != int(Rp.I64) or lw.lib.npar[lw.lib.f_b0[main_fn]] != 0:
+    if (main_fn < 0 and not relocatable) or (main_fn >= 0 and (lw.lib.f_nb[main_fn] == 0 or lw.lib.f_ret[main_fn] != int(Rp.I64) or lw.lib.npar[lw.lib.f_b0[main_fn]] != 0)):
         say("error: scalar targets require def main() -> int\n")
         return new_txt()
-    let gen = ScalarCode(machine=machine, code=new_txt(), fix=new_buf(int, 1),
+    let imports = new_buf(int, 0)
+    if relocatable:
+        if not scalar_object_machine(machine) or lw.lib.nf == 0 or lw.gl_n != 0:
+            say("error: scalar objects require functions and no global data on a supported target\n")
+            return new_txt()
+        if lw.lib.find(lw.names.find(&txt_of("_start"))) >= 0:
+            say("error: scalar objects reserve _start for the main entry stub\n")
+            return new_txt()
+        imports = scalar_imports(&g, first, &t, &lw.names)
+    let gen = ScalarCode(machine=machine, relocatable=relocatable, imports=imports, code=new_txt(), fix=new_buf(int, 1),
         call_at=new_buf(int, lw.lib.ni + 1), callee=new_buf(int, lw.lib.ni + 1),
         ncall=0, frame=0, base=0)
-    gen.start(main_fn)
-    let labels = new_buf(int, lw.lib.nf)
+    if main_fn >= 0:
+        gen.start(main_fn)
+    let labels = new_buf(int, lw.lib.nf + 1)
     let f = new_fun("", 0)
     for n in 0..lw.lib.nf:
         if lw.lib.find(lw.lib.f_id[n]) != n:
@@ -385,6 +439,9 @@ def scalar_program(take tree: Ast, opt: int, machine: int, cfc: str) -> Txt:
             lw.names.put(&mut name, lw.lib.f_id[n])
             say(f"  in scalar function {txt_str(&name)}\n")
             return new_txt()
+    if relocatable:
+        labels[lw.lib.nf] = gen.code.n
+        return gen.object_file(&lw, &labels)
     for k in 0..gen.ncall:
         if not gen.patch(gen.call_at[k], labels[gen.callee[k]], int(Op.Call)):
             say("error: scalar call out of range\n")

@@ -73,7 +73,7 @@ when their buffers are dropped.
 
 `--emit-cir` saves the module before legalization so multiple targets can use it.
 [cfjit](../jit/README.md) can generate and run native code from that module.
-For native objects, `target.cf` selects the target and calling convention.
+For the backends below, `target.cf` selects the target and calling convention.
 
 | Backend | Target description | Encoder | Code generation |
 | --- | --- | --- | --- |
@@ -81,15 +81,15 @@ For native objects, `target.cf` selects the target and calling convention.
 | [AArch64](../../docs/reference/aarch64-backend.md) | `target_a64.cf` | `asm_a64.cf` | `gen_a64_*.cf` |
 | [RV64](../../docs/reference/riscv64-backend.md) | `target_rv.cf` | `asm_rv.cf` | `gen_rv_*.cf` |
 
-`elf.cf` writes relocatable ELF objects for Linux. The [Windows target](../../docs/reference/windows-backend.md)
+`elf.cf` writes relocatable Linux ELF objects for these three backends. The [Windows target](../../docs/reference/windows-backend.md)
 uses the Win64 calling convention and `coff.cf` for x86-64 COFF.
 The [driver](../driver/README.md) selects the linker.
 
-### Direct ELF generation for experimental Linux targets
+### ELF executables and objects for experimental Linux targets
 
 The [scalar driver](../driver/src/scalar.cf) shares `module_ast` and the SSA
-verifier with the object backends. The entry is a parameterless `main`
-returning `I64`. It walks reachable blocks in reverse postorder, reserves one
+verifier with the backends above. It bypasses their legalization and register
+allocation passes. It walks reachable blocks in reverse postorder, reserves one
 eight-byte slot per SSA row and stages all edge arguments before overwriting
 block parameters. The row count plus the largest edge argument count must
 fit in 256 slots. The [swap regression](../driver/tests/test_scalar_targets.cf)
@@ -98,11 +98,30 @@ exercises a loop back edge with crossing assignments.
 [LoongArch64](src/emit_loongarch64.cf), [PPC64LE](src/emit_ppc64le.cf) and
 [MIPS64EL](src/emit_mips64el.cf) encode scalar operations, direct calls and
 returns. Frames are aligned to 16 bytes. Eight arguments fit in registers
-and the rest use the stack. The entry stub calls `main` and exits with its
-result. The driver wraps the code in a single RX
-segment in an ELF64 executable. This path bypasses legalization, register
-allocation and object generation. External calls, runtime and JIT are unavailable.
-See [supported operations, QEMU results and next steps](../../docs/architecture/targets.md).
+and the rest use the stack. Both paths patch intra-function branches in place.
+
+- For a direct executable (`ET_EXEC`), the driver resolves all calls within
+  the module and writes a single RX segment. The entry stub calls a
+  parameterless `main` returning `I64` and exits with its result. Helpers
+  may also take or return `I8` and can return `void`.
+- For `--emit-obj`, the [scalar ELF writer](../driver/src/scalar_object.cf)
+  emits one `.text` section and no load segments in an `ET_REL` object.
+  Each surviving direct call gets a zero-addend entry in `.rela.text`,
+  including calls within the object and the call from `_start` to `main`.
+  LoongArch64 uses `R_LARCH_B26`, PPC64LE uses `R_PPC64_REL24` and MIPS64EL
+  uses `R_MIPS_26`. Library objects without `main` omit the entry stub.
+
+In object mode all function parameters and results must be `I64`. Internal
+byte operations remain available. The driver accepts external calls only
+through fixed-arity declarations in user `.cfc` files with 64-bit integer
+arguments and results. Definitions are strong global symbols. Repeated
+references to an import share one undefined symbol under its original name.
+
+The [cross-object tests](../driver/tests/test_scalar_objects.cf) use LLD
+independently to link pairs of Coffee objects. The compiler generates both
+ELF formats directly. These targets have no integrated linker, runtime or JIT.
+See [object and ABI limits](../../docs/architecture/scalar-objects.md) and
+[direct execution tests](../../docs/architecture/targets.md).
 
 ## Tests and cross-target CI
 

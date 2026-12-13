@@ -1,5 +1,8 @@
 from lexer import *
 
+def same_capacity(t: &Tokens, slots: int) -> bool:
+    return len(t.kind) == slots and len(t.start) == slots and len(t.end) == slots and len(t.line) == slots and len(t.col) == slots
+
 def main() -> int:
     # Force several resizes. Exercise the unsigned half of every position.
     let t = new_tokens()
@@ -17,4 +20,17 @@ def main() -> int:
     let bad = lex_bytes(&empty, 4294967295)
     if bad.count != 2 or bad.kind_at(0) != int(Tk.Error) or bad.last_kind() != int(Tk.Eof):
         return 4
+    # A caller can allocate exactly enough space, or start empty and grow.
+    let src = bytes_of_str("x")
+    for cap in 0..4:
+        let a = new_tokens_with_capacity(cap)
+        if a.count != 0 or not same_capacity(&a, cap):
+            return 5
+        lex_into(&src, 1, 0, 1, &mut a, True, 1, 0)
+        if a.count != 3 or a.kind_at(0) != int(Tk.Ident) or a.kind_at(1) != int(Tk.Newline) or a.last_kind() != int(Tk.Eof):
+            return 6
+        if not same_capacity(&a, len(a.kind)) or (cap == 3 and len(a.kind) != cap):
+            return 7
+        if a.start[0] != 0 or a.end[0] != 1 or a.line[2] != 1 or a.col[2] != 2:
+            return 8
     return 0

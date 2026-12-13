@@ -26,7 +26,7 @@ def open_edges() -> int:
     let tk = fl.flatten_with_scope(&src, &txt_of("."), &txt_of("entry.cf"), &mut scope)
     let m = binding_check(fl.errs == 0 and fl.modules.parsed == 3 and tk.count > 0, "cold prefix indexes")
     let prefix = import_prefix(&src)
-    m += binding_check(prefix.count > 0 and prefix.end[prefix.count - 1] < find_in(&src, 0, src.n, "def nonprint"), "import scan stops before body")
+    m += binding_check(prefix.count > 0 and prefix.end[prefix.count - 1] == find_in(&src, 0, src.n, "def nonprint"), "import scan stops before body")
     m += binding_check(may_call_print(&fl.out) and not print_candidate(&fl.out, &tk), "print suffix does not expand interpolation tokens")
     m += binding_check(scope.bound.n == scope.defs.n and scope.uses.n == 3, "wildcards kept as edges")
     m += binding_check(scope.target_for(0, "outer") == 1 and scope.target_for(1, "inner") == 2 and scope.target_for(0, "inner") == -1, "direct edges only")
@@ -49,6 +49,21 @@ def same_map(a: &Flat, b: &Flat) -> bool:
         if a.seg_line[i] != b.seg_line[i] or a.seg_src[i] != b.seg_src[i] or a.seg_unit[i] != b.seg_unit[i]:
             return False
     return True
+
+# A repeated wildcard expands to a blank line inside a continued expression.
+# The last candidate must see the same physical newline as the full lexer.
+def wildcard_boundary() -> int:
+    write_file(&txt_of("pkg/lib.cf"), &txt_of("def value() -> int: return 4\ndef extra() -> int: return 6\n"))
+    let src = txt_of("from pkg.lib import *\r\nfrom lib import value\r\n/*\r\nimport bogus as bad\r\n*/\r\ndef main() -> int:\r\n    return (\r\nfrom lib import *\r\n    value() + extra())\r\n")
+    let plain = new_flat()
+    plain.dirs.put("pkg/\n")
+    let scope = new_module_scope()
+    plain.flatten_with_scope(&src, &txt_of("."), &txt_of("entry.cf"), &mut scope)
+    let cached = indexed_flat()
+    cached.dirs.put("pkg/\n")
+    cached.flatten(&src, &txt_of("."), &txt_of("entry.cf"))
+    let m = binding_check(plain.nunit == 2 and same_map(&plain, &cached), "last wildcard in continued expression")
+    return m + binding_check(scope.target_for(0, "value") == 1 and scope.target_for(0, "extra") == 1, "selected name and direct wildcard through different paths")
 
 def qualified_edges() -> int:
     write_file(&txt_of("leaf.cf"), &txt_of("class Box:\n    x: int\ndef get() -> int: return 7\n"))
@@ -108,4 +123,4 @@ def main() -> int:
     remove_file(&cache_path(&dir, &cache_digest(&txt_of("entry.cf")), ".imports"))
     remove_file(&cache_path(&dir, &cache_digest(&txt_of("./mid.cf")), ".imports"))
     remove_file(&cache_path(&dir, &cache_digest(&txt_of("./leaf.cf")), ".imports"))
-    return open_edges() + qualified_edges() + repeated_search()
+    return open_edges() + wildcard_boundary() + qualified_edges() + repeated_search()

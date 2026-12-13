@@ -1,0 +1,110 @@
+# Synthetic argv only. Never import the profiler entry point or run a program.
+from cli import *
+from cstr import *
+
+# A bar separates words, preserving spaces and empty arguments.
+def command(args: &str) -> Txt:
+    let raw = new_txt()
+    raw.put("cfprof")
+    raw.put_byte(0)
+    if len(args) > 0:
+        for i in 0..len(args):
+            if args[i] == '|':
+                raw.put_byte(0)
+            else:
+                raw.put_byte(int(args[i]))
+        raw.put_byte(0)
+    return raw
+
+def reject(args: &str, reason: &str) -> int:
+    let p = parse_options(&command(args))
+    if p.program != -1 or not p.error.is(reason):
+        say(f"FAIL {args}  program={p.program}  error={txt_str(&p.error)}  expected={reason}\n")
+        return 1
+    return 0
+
+def missing(option: &str) -> int:
+    let reason = f"{option} requires a value"
+    let m = reject(option, &reason)
+    m += reject(&f"{option}||prog", &reason)
+    m += reject(&f"{option}|--|prog", &reason)
+    m += reject(&f"{option}|--top|2|prog", &reason)
+    return m
+
+def invalid(option: &str, value: &str, limit: int) -> int:
+    return reject(&f"{option}|{value}|prog", &f"{option} requires a positive decimal integer in 1..{limit}, got '{value}'")
+
+def numbers(option: &str, limit: int) -> int:
+    let m = missing(option)
+    m += invalid(option, "0", limit)
+    m += invalid(option, "000", limit)
+    m += invalid(option, "-1", limit)
+    m += invalid(option, "+1", limit)
+    m += invalid(option, " 1", limit)
+    m += invalid(option, "1 ", limit)
+    m += invalid(option, "1e3", limit)
+    m += invalid(option, "0x10", limit)
+    m += invalid(option, "１", limit)
+    m += invalid(option, "2.5", limit)
+    m += invalid(option, "1x", limit)
+    m += invalid(option, &f"{limit + 1}", limit)
+    # 2^64 + 1 would wrap to a valid 1 in an unchecked accumulator.
+    m += invalid(option, "18446744073709551617", limit)
+    return m
+
+def valid_options() -> int:
+    let raw = command("app|--hz|0|--bogus||--")
+    let p = parse_options(&raw)
+    if p.jit_map.n != 0 or p.error.n != 0 or p.program != 1 or p.argc != 7 or p.hz != 997 or p.top != 25 or p.seconds != 0:
+        say("FAIL defaults or options after program\n")
+        return 1
+    if not word_at(&raw, p.program + 1).is("--hz") or word_at(&raw, 5).n != 0 or not word_at(&raw, 6).is("--"):
+        say("FAIL program arguments\n")
+        return 1
+    let args = command("--hz|1000000000|--top|10000|--seconds|9223372036|--lines|a b|--folded|./-out|--syms|elf|--|-app|--bad")
+    let q = parse_options(&args)
+    if q.error.n != 0 or q.program != 14 or not word_at(&args, q.program).is("-app") or q.argc != 16:
+        say("FAIL end of options\n")
+        return 1
+    if q.hz != 1000000000 or q.top != 10000 or q.seconds != 9223372036:
+        say("FAIL inclusive limits\n")
+        return 1
+    if q.period_ns() != 1 or q.limit_ns() != 9223372036000000000:
+        say("FAIL nanosecond limits\n")
+        return 1
+    if not q.lines_path.is("a b") or not q.folded_path.is("./-out") or not q.syms_path.is("elf"):
+        say("FAIL paths\n")
+        return 1
+    let j = parse_options(&command("--jit-map|a b.map|--|cfjit|app.cir|--jit-map=a b.map"))
+    if j.program != 4 or not j.jit_map.is("a b.map"):
+        say("FAIL JIT map option or child arguments\n")
+        return 1
+    let r = parse_options(&command("--top|4|--top|001|--hz|1|--seconds|1|app"))
+    if r.error.n != 0 or r.program != 9 or r.hz != 1 or r.top != 1 or r.seconds != 1:
+        say("FAIL minimum values or repeated option\n")
+        return 1
+    if r.period_ns() != 1000000000 or r.limit_ns() != 1000000000 or p.limit_ns() != 0:
+        say("FAIL one-second period or timeout\n")
+        return 1
+    return 0
+
+def main() -> int:
+    let m = valid_options()
+    m += numbers("--hz", 1000000000)
+    m += numbers("--top", 10000)
+    m += numbers("--seconds", 9223372036)
+    m += missing("--lines")
+    m += missing("--folded")
+    m += missing("--syms")
+    m += missing("--jit-map")
+    m += reject("--folded|-o|app", "--folded requires a value")
+    m += reject("--syms|elf|--bogus|prog", "unknown option '--bogus'")
+    m += reject("-x|prog", "unknown option '-x'")
+    m += reject("--hz=3|prog", "unknown option '--hz=3'")
+    m += reject("", "missing program")
+    m += reject("--", "missing program")
+    m += reject("--top|5", "missing program")
+    m += reject("--||app", "missing program")
+    if m == 0:
+        say("PASS cfprof options and program boundary\n")
+    return m

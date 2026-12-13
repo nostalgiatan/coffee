@@ -1,8 +1,17 @@
 # Function symbols and source lines for `cfprof`: from the ELF symbol table of the program, from
-# `/tmp/perf-PID.map` (JIT code), and from a line table (`F name`, `L offset file:line`).
+# an explicit JIT map, and from a line table (`F name`, `L offset file:line`).
 from files import *
 from txt import *
 from names import *
+from libc import open, close of c
+
+# Reserve a fresh file before launch. O_CREAT | O_EXCL | O_CLOEXEC, mode 0600.
+# Keep the descriptor so a replacement at the same path cannot supply symbols.
+def reserve_jit_map(path: &Txt) -> int:
+    let name = txt_str(path)
+    if not path.same(&txt_of(&name)):
+        return -1
+    return int(open(name, 64 | 128 | 524288, 384 as object))
 
 class Symtab:
     addr: buf<int>
@@ -96,11 +105,15 @@ class Symtab:
         self.ne = self.n
         self.sort_range(0, self.ne)
 
-    # `/tmp/perf-PID.map`: `hex_address hex_size name` lines.
-    def load_perf_map(mut self, path: &Txt) -> void:
-        let t = read_file(path)
-        if t.n <= 0:
-            return
+    # Consume the reserved file once. Each row is `hex_address hex_size name`.
+    def load_jit_map(mut self, fd: int) -> bool:
+        let path = txt_of("/proc/self/fd/")
+        path.put_int(fd)
+        let t = read_file(&path)
+        close(fd)
+        if t.n <= 0 or t.b[t.n - 1] != 10:
+            return False
+        let before = self.n
         let start = 0
         for i in 0..t.n + 1:
             if i < t.n and t.b[i] != 10:
@@ -124,6 +137,7 @@ class Symtab:
                 self.add(a, sz, &w)
             start = i + 1
         self.sort_range(self.ne, self.n)
+        return self.n > before
 
     # The load address of a position independent program: the first line of `/proc/PID/maps` that names it.
     def set_base_from_maps(mut self, pid: int) -> void:
@@ -194,7 +208,7 @@ class Symtab:
         return pc - self.addr[k]
 
     def name_to(self, k: int, out: &mut Txt) -> void:
-        if k < 0:
+        if k < 0 or k >= self.n:
             out.put("[unknown]")
             return
         let p = self.nm[k]
@@ -205,6 +219,9 @@ class Symtab:
     # A line table: `D dir` lines are ignored, `F name` starts a function, `L offset place` a row.
     def load_lines(mut self, path: &Txt) -> void:
         let t = read_file(path)
+        self.parse_lines(&t)
+
+    def parse_lines(mut self, t: &Txt) -> void:
         if t.n <= 0:
             return
         let start = 0
@@ -268,7 +285,7 @@ class Symtab:
 
     # The place (an id of `places`) of `pc` in symbol `k`, -1 when the line table has none.
     def place_of(mut self, k: int, pc: int) -> int:
-        if k < 0 or self.lf_n == 0:
+        if k < 0 or k >= self.n or self.lf_n == 0:
             return 0 - 1
         let f = self.lf_of(k)
         if f < 0:

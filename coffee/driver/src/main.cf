@@ -275,9 +275,13 @@ def compile_request(allow_reuse: bool) -> int:
             say("error: -I library.cfc requires the native static linker\n")
             return 1
         cli.static_link = True
-    if cli.scalar != 0 and (cli.emit_only or cli.dynamic or cli.emit_cir or cli.gen_cfc or cli.have_c or cli.cache.n > 0 or cli.debug or cli.stats or cli.lint or cli.lines_path.n > 0 or target_sandbox or elf_hide):
-        say("error: experimental scalar targets support only direct static executables and --emit-flat\n")
-        return 1
+    if cli.scalar != 0:
+        if cli.dynamic or cli.emit_cir or cli.gen_cfc or cli.have_c or cli.cache.n > 0 or cli.debug or cli.stats or cli.lint or cli.lines_path.n > 0 or target_sandbox or elf_hide:
+            say("error: experimental scalar targets support only direct static executables, --emit-flat or restricted --emit-obj\n")
+            return 1
+        if cli.emit_only and (not scalar_object_machine(cli.scalar) or cli.static_link or cli.flat_only or fn_align > 4 or strength_mode != 0):
+            say("error: unsupported scalar --emit-obj target or option combination\n")
+            return 1
     let src = cli.read_input()
     if src.n < 0:
         say(f"error: cannot read '{cli.input_str()}'\n")
@@ -314,10 +318,16 @@ def compile_request(allow_reuse: bool) -> int:
         pwd = pwd_of()
     set_line_map(&fl.seg_line, &fl.seg_src, &fl.seg_unit, fl.nseg, &fl.units, fl.lines, &pwd)
     if cli.scalar != 0:
-        let exe = scalar_program(tree, cli.level, cli.scalar, fl.cfc_str())
-        if exe.n == 0:
+        let image = scalar_program(tree, cli.level, cli.scalar, fl.cfc_str(), cli.emit_only)
+        if image.n == 0:
             return 1
-        return write_executable(&cli.out_path(), &exe)
+        let path = cli.out_path()
+        if cli.emit_only:
+            if not write_complete(&path, &image) or not read_file(&path).same(&image):
+                say(f"error: cannot write '{txt_str(&path)}'\n")
+                return 1
+            return 0
+        return write_executable(&path, &image)
     if cli.emit_cir:
         # -O0 makes the module of the first tier: the IR as lowered, not optimized
         let cir_opt = 0

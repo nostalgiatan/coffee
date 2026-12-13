@@ -1,0 +1,145 @@
+# Linux operations missing from Tea's static libc. All input lookups use a
+# single component relative to a pinned directory. Never follow a symlink.
+from libc import read, write, close of c
+
+def std_contains(s: &str, sub: &str) -> bool:
+    for i in 0..len(s) - len(sub) + 1:
+        let j = 0
+        while j < len(sub) and s[i + j] == sub[j]:
+            j += 1
+        if j == len(sub):
+            return True
+    return False
+
+class StdFd:
+    fd: int
+
+    def __drop__(self) -> void:
+        if self.fd >= 0:
+            close(self.fd)
+
+class StdStat:
+    kind: int
+    dev: int
+    ino: int
+
+    def same(self, other: &StdStat) -> bool:
+        return self.dev == other.dev and self.ino == other.ino
+
+class StdFs:
+    open_at: int
+    mkdir_at: int
+    unlink_at: int
+    rename_at2: int
+    stat_x: int
+    dents: int
+    pid: int
+    directory: int
+    nofollow: int
+
+    # statx(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH, STATX_TYPE | STATX_INO).
+    # Fixed offsets on all three little-endian hosts: mode 28, ino 32,
+    # dev_major and dev_minor 136 and 140.
+    def info(self, dir: int, name: &str) -> StdStat raises Error:
+        let data = new_buf(int, 32)
+        if syscall(self.stat_x, dir, int(name as object), 4352, 257, int(buf_ptr(data))) != 0 or (data[0] & 257) != 257:
+            if len(name) == 0:
+                raise Error(1, "cannot verify opened file or directory")
+            raise Error(1, f"cannot inspect {name}")
+        return StdStat(kind=(data[3] >> 32) & 61440, dev=data[17], ino=data[4])
+
+    # O_PATH for ancestors. Only directories enumerated by getdents64
+    # require read permission.
+    def anchor(self, dir: int, name: &str) -> StdFd:
+        return StdFd(fd=syscall(self.open_at, dir, int(name as object), self.directory | self.nofollow | 2097152, 0))
+
+    # Check actual ancestors, including when cwd itself is inside --from.
+    def outside(self, dir: int, source: int) -> void raises Error:
+        let root = self.info(source, "")?
+        let here = self.anchor(dir, ".")
+        let current = self.info(here.fd, "")?
+        while True:
+            if root.same(&current):
+                raise Error(1, "destination is inside the source package")
+            here = self.anchor(here.fd, "..")
+            let parent = self.info(here.fd, "")?
+            if parent.same(&current):
+                return
+            current = parent
+
+    # Only --to may create missing parents. Check before the first write,
+    # and never create a directory just to climb back out of it with '..'.
+    def path(self, path: &Txt, source: int) -> StdFd raises Error:
+        let start = "."
+        if path.b[0] == '/':
+            start = "/"
+        let dir = self.anchor(-100, &start)
+        if dir.fd < 0:
+            raise Error(1, f"cannot open {start}")
+        let checked = False
+        let lo = 0
+        for i in 0..path.n + 1:
+            if i < path.n and path.b[i] != '/':
+                continue
+            let part = cut(path, lo, i)
+            lo = i + 1
+            if part.n == 0 or part.is("."):
+                continue
+            let name = txt_str(&part)
+            let child = self.anchor(dir.fd, &name)
+            if child.fd == -2 and source >= 0:
+                if not checked:
+                    self.outside(dir.fd, source)?
+                    checked = True
+                    let rest = txt_str(&cut(path, i, path.n)) + "/"
+                    if std_contains(&rest, "/../"):
+                        raise Error(1, "missing parent before '..' in destination")
+                if syscall(self.mkdir_at, dir.fd, int(name as object), 493) != 0:
+                    raise Error(1, f"cannot create parent {name}")
+                child = self.anchor(dir.fd, &name)
+            if child.fd < 0:
+                raise Error(1, f"cannot open directory {name} (links are not allowed)")
+            dir = child
+        if source >= 0 and not checked:
+            self.outside(dir.fd, source)?
+        return dir
+
+    # Validate the type before opening (in particular, never wait on a FIFO).
+    # O_NOFOLLOW | O_NONBLOCK and a second check on the opened descriptor
+    # keep a replaced path from supplying a different file.
+    def load(self, dir: int, name: &str, before: &StdStat) -> str raises Error:
+        if before.kind != 32768:
+            raise Error(1, f"expected a regular file: {name}")
+        let file = StdFd(fd=syscall(self.open_at, dir, int(name as object), self.nofollow | 2048, 0))
+        if file.fd < 0:
+            raise Error(1, f"cannot read {name}")
+        if not before.same(&self.info(file.fd, "")?):
+            raise Error(1, f"source changed: {name}")
+        let data = new_buf(u8, 8192)
+        let n = 0
+        while True:
+            if n == len(data):
+                data = buf_resize(data, n * 2)
+            let got = read(file.fd, (int(buf_ptr(data)) + n) as object, len(data) - n)
+            if got < 0:
+                raise Error(1, f"read failed: {name}")
+            if got == 0:
+                break
+            n += got
+        let text = str_alloc(n)
+        for i in 0..n:
+            str_put(text, i, int(data[i]))
+        return text
+
+def std_fs() -> StdFs raises Error:
+    let arch = host_machine()
+    if arch == 62:
+        return StdFs(open_at=257, mkdir_at=258, unlink_at=263, rename_at2=316, stat_x=332, dents=217, pid=syscall(39), directory=65536, nofollow=131072)
+    if arch == 183 or arch == 243:
+        let directory = 65536
+        let nofollow = 131072
+        if arch == 183:
+            directory = 16384
+            nofollow = 32768
+        return StdFs(open_at=56, mkdir_at=34, unlink_at=35, rename_at2=276, stat_x=291, dents=61, pid=syscall(172), directory=directory, nofollow=nofollow)
+    raise Error(1, "unsupported Linux host")

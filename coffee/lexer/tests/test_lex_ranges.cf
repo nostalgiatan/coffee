@@ -1,0 +1,64 @@
+from check import *
+
+def row(t: &Tokens, i: int, k: int, lo: int, hi: int, line: int, col: int) -> int:
+    if t.kind_at(i) != k or t.start[i] != lo or t.end[i] != hi:
+        return 1
+    return miss_pos(t, i, line, col)
+
+def numbers() -> int:
+    # An E in hex is a digit. A missing exponent keeps the sign separate.
+    let t = lex("0xE 0B_ 1..5 1.0E-2 1e+z 0o78x 2.3e4a")
+    let bad = miss_count(&t, 13)
+    bad += row(&t, 0, int(Tk.Int), 0, 3, 1, 1)
+    bad += row(&t, 1, int(Tk.Int), 4, 7, 1, 5)
+    bad += row(&t, 2, int(Tk.Int), 8, 9, 1, 9)
+    bad += row(&t, 3, int(Tk.DotDot), 9, 11, 1, 10)
+    bad += row(&t, 4, int(Tk.Int), 11, 12, 1, 12)
+    bad += row(&t, 5, int(Tk.Float), 13, 19, 1, 14)
+    bad += row(&t, 6, int(Tk.Error), 20, 22, 1, 21)
+    bad += row(&t, 7, int(Tk.Plus), 22, 23, 1, 23)
+    bad += row(&t, 8, int(Tk.Ident), 23, 24, 1, 24)
+    bad += row(&t, 9, int(Tk.Error), 25, 30, 1, 26)
+    bad += row(&t, 10, int(Tk.Error), 31, 37, 1, 32)
+    bad += row(&t, 11, int(Tk.Newline), 37, 37, 1, 38)
+    return bad + row(&t, 12, int(Tk.Eof), 37, 37, 1, 38)
+
+def layout() -> int:
+    # Only the leading tab is indentation. Spaces and tabs after the block
+    # comment are skipped. The two-space dedent has no matching level.
+    let t = lex("a\r\n\tb\n  /*x\n*/ \tc\n#tail")
+    let bad = miss_count(&t, 11)
+    bad += row(&t, 0, int(Tk.Ident), 0, 1, 1, 1)
+    bad += row(&t, 1, int(Tk.Newline), 2, 3, 1, 3)
+    bad += row(&t, 2, int(Tk.Error), 3, 4, 2, 1)
+    bad += row(&t, 3, int(Tk.Indent), 4, 4, 2, 2)
+    bad += row(&t, 4, int(Tk.Ident), 4, 5, 2, 2)
+    bad += row(&t, 5, int(Tk.Newline), 5, 6, 2, 3)
+    bad += row(&t, 6, int(Tk.Dedent), 16, 16, 4, 5)
+    bad += row(&t, 7, int(Tk.Error), 16, 16, 4, 5)
+    bad += row(&t, 8, int(Tk.KwC), 16, 17, 4, 5)
+    bad += row(&t, 9, int(Tk.Newline), 17, 18, 4, 6)
+    return bad + row(&t, 10, int(Tk.Eof), 23, 23, 5, 6)
+
+def slices() -> int:
+    let t = lex("pre")
+    let s = "  if+2.5}tail"
+    let b = bytes_of_str(&s)
+    lex_into(&b, len(s), 2, 8, &mut t, False, 9, -2)
+    let bad = miss_count(&t, 8)
+    bad += row(&t, 2, int(Tk.Eof), 3, 3, 1, 4)
+    bad += row(&t, 3, int(Tk.KwIf), 2, 4, 9, 5)
+    bad += row(&t, 4, int(Tk.Plus), 4, 5, 9, 7)
+    bad += row(&t, 5, int(Tk.Float), 5, 8, 9, 8)
+    bad += row(&t, 6, int(Tk.Newline), 8, 8, 9, 11)
+    bad += row(&t, 7, int(Tk.Eof), 8, 8, 9, 11)
+    # Logical EOF can be followed by more identifier bytes in the buffer.
+    let extra = bytes_of_str("classtail")
+    lex_into(&extra, 5, 0, 5, &mut t, False, 10, -3)
+    t.rebase(8, 20)
+    bad += miss_count(&t, 11)
+    bad += row(&t, 8, int(Tk.KwClass), 20, 25, 10, 4)
+    return bad + row(&t, 10, int(Tk.Eof), 25, 25, 10, 9)
+
+def main() -> int:
+    return numbers() + layout() + slices()

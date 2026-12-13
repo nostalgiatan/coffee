@@ -1,0 +1,139 @@
+# Synthetic PCs, line records and stacks. No child, procfs or map files.
+from report import *
+
+def check(ok: bool, what: &str) -> int:
+    if not ok:
+        say(f"FAIL {what}\n")
+        return 1
+    return 0
+
+def symbols() -> Symtab:
+    let st = new_symtab()
+    # Address order and line-table order deliberately differ from name order.
+    st.add(100, 16, &txt_of("zeta"))
+    st.add(200, 16, &txt_of("alpha"))
+    st.add(300, 16, &txt_of("outer"))
+    st.add(400, 16, &txt_of("beta"))
+    st.ne = st.n
+    st.base = 1000
+    st.parse_lines(&txt_of("F zeta\nL 0 z.cf:9\nL 4 b.cf:2\nF alpha\nL 0 a.cf:1\nF outer\nL 0 o.cf:8\n"))
+    return st
+
+def stack(s: &mut Samples, depth: int, a: int, b: int, c: int, d: int) -> void:
+    let frames = new_buf(int, 4)
+    frames[0] = a
+    frames[1] = b
+    frames[2] = c
+    frames[3] = d
+    s.record(&frames, depth)
+
+def fixture(reverse: bool) -> Samples:
+    let s = new_samples()
+    for i in 0..6:
+        let k = i
+        if reverse:
+            k = 5 - i
+        if k == 0:
+            stack(&mut s, 4, 1101, 1102, 1301, 1202)
+        elif k == 1:
+            stack(&mut s, 4, 1104, 1401, 1302, 1201)
+        elif k == 2:
+            stack(&mut s, 3, 1200, 1301, 1202, 0)
+        elif k == 3:
+            stack(&mut s, 2, 1201, 1301, 0, 0)
+        elif k == 4:
+            stack(&mut s, 3, 9999, 9998, 1301, 0)
+        else:
+            stack(&mut s, 1, 8888, 0, 0, 0)
+    return s
+
+def empty_report() -> int:
+    let s = new_samples()
+    let st = symbols()
+    stack(&mut s, 0, 0, 0, 0, 0)
+    stack(&mut s, 5, 0, 0, 0, 0)
+    let out = render_report(&s, &mut st, 25, 997, 0)
+    let m = check(out.is("cfprof: 0 samples at 997 Hz, 0 ms\n\nNo samples collected. Try a longer run or a higher --hz.\n"), "zero samples")
+    m += check(folded_stacks(&s, &st).n == 0, "empty folded output")
+    let pct = new_txt()
+    put_pct(&mut pct, 0, 0, 7)
+    m += check(pct.is("    0.0"), "zero denominator")
+    return m
+
+def totals() -> int:
+    let s = fixture(False)
+    let st = symbols()
+    let c = count_samples(&s, &mut st)
+    let m = check(c.total == 6 and c.self_c[0] == 2 and c.self_c[1] == 2 and c.self_c[4] == 2, "one leaf per stack")
+    m += check(c.incl_c[0] == 2 and c.incl_c[1] == 4 and c.incl_c[2] == 5 and c.incl_c[3] == 1 and c.incl_c[4] == 2, "one inclusive count per distinct symbol")
+    m += check(c.line_c[0] == 1 and c.line_c[1] == 1 and c.line_c[2] == 2 and c.line_c[3] == 0, "leaf offsets and unknown PCs")
+    let hot = top_rows(&st, &c.self_c, 0, 1, False)
+    let incl = top_rows(&st, &c.incl_c, 0, 1, False)
+    let lines = top_rows(&st, &c.line_c, 0, 1, True)
+    m += check(len(hot) == 1 and hot[0] == 1 and len(incl) == 1 and incl[0] == 2 and len(lines) == 1 and lines[0] == 2, "independent top-1 cutoffs")
+    m += check(c.self_c[1] == 2 and c.incl_c[2] == 5 and c.line_c[2] == 2, "ranking preserves counts")
+    let folded = folded_stacks(&s, &st)
+    m += check(folded.is("alpha;outer;zeta;zeta 1\nalpha;outer;beta;zeta 1\nalpha;outer;alpha 1\nouter;alpha 1\nouter;[unknown];[unknown] 1\n[unknown] 1\n"), "one outermost-first folded row per stack")
+    return m
+
+def tables() -> int:
+    let st = symbols()
+    let out = render_report(&fixture(False), &mut st, 25, 500, 12)
+    let reversed = render_report(&fixture(True), &mut st, 25, 500, 12)
+    let m = check(out.same(&reversed), "sample order must not affect tables")
+    let want = txt_of("cfprof: 6 samples at 500 Hz, 12 ms\n\n")
+    want.put("  self%  incl%  samples  function\n")
+    want.put("   33.3   66.6        2  alpha\n")
+    want.put("   33.3   33.3        2  zeta\n")
+    want.put("   33.3   33.3        2  [unknown]\n")
+    want.put("\n  incl%  samples  function (by inclusive time)\n")
+    want.put("   83.3        5  outer\n")
+    want.put("   66.6        4  alpha\n")
+    want.put("   33.3        2  zeta\n")
+    want.put("   33.3        2  [unknown]\n")
+    want.put("   16.6        1  beta\n")
+    want.put("\n  called from (caller samples, % of all samples)\n")
+    want.put("  alpha <- outer (2, 33.3%)\n")
+    want.put("  zeta <- beta (1, 16.6%) outer (1, 16.6%)\n")
+    want.put("  [unknown] <- outer (1, 16.6%)\n")
+    want.put("\n  self%  samples  line\n")
+    want.put("   33.3        2  a.cf:1\n")
+    want.put("   16.6        1  b.cf:2\n")
+    want.put("   16.6        1  z.cf:9\n")
+    if not out.same(&want):
+        say(f"FAIL report counts or ordering\n{txt_str(&out)}")
+        m += 1
+    return m
+
+def unmapped() -> int:
+    let st = symbols()
+    let s = new_samples()
+    # Fill the original buffer and cross its growth boundary.
+    for i in 0..513:
+        stack(&mut s, 1, 9999, 0, 0, 0)
+    let out = render_report(&s, &mut st, 10000, 1, 6000)
+    let want = txt_of("cfprof: 513 samples at 1 Hz, 6000 ms\n\n  self%  incl%  samples  function\n  100.0  100.0      513  [unknown]\n")
+    want.put("\n  incl%  samples  function (by inclusive time)\n  100.0      513  [unknown]\n")
+    want.put("\n  called from (caller samples, % of all samples)\n  [unknown] <- (none)\n")
+    want.put("\n  self%  samples  line\n  (no matching source lines)\n")
+    return check(out.same(&want), "unknown-only samples, no false caller or line")
+
+def one_sample() -> int:
+    let st = new_symtab()
+    let s = new_samples()
+    stack(&mut s, 2, 100, 200, 0, 0)
+    let out = render_report(&s, &mut st, 1, 997, 2)
+    let want = txt_of("cfprof: 1 sample at 997 Hz, 2 ms\n\n  self%  incl%  samples  function\n  100.0  100.0        1  [unknown]\n")
+    want.put("\n  incl%  samples  function (by inclusive time)\n  100.0        1  [unknown]\n")
+    want.put("\n  called from (caller samples, % of all samples)\n  [unknown] <- (none)\n")
+    return check(out.same(&want), "one sample without symbol or line tables")
+
+def main() -> int:
+    let m = empty_report()
+    m += totals()
+    m += tables()
+    m += unmapped()
+    m += one_sample()
+    if m == 0:
+        say("PASS cfprof counts, ranking, report and folded stacks\n")
+    return m

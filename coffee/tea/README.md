@@ -22,11 +22,12 @@ Use `[build] include` for module directories shared by builds and tests, and
 
 | Command | What it runs |
 | --- | --- |
+| [`tea std install --from DIR --to DIR/std`](../../docs/reference/tea-std-install.md) | Copy an offline standard library snapshot to a new package directory and print the dependency entry. |
 | [`tea deps [--test]`](src/deps.cf) | List local package sources in search order and [native libraries](NATIVE_DEPS.md) in static link order. |
 | [`tea build`](src/cmd_build.cf) | Use `-j N` with `build` or `run` to set the compiler worker count. Incremental compilation to `target/build/<name>` with objects in `target/obj`. `--whole` compiles the whole program together. `--debug` selects `target/debug`, `-g` and, unless overridden, `-O0`. |
 | `tea run` | Builds and runs the entry. Use `--` before program arguments. |
 | [`tea jit`](src/cmd_jit.cf) | Writes `.cir` under `target/jit` and runs `cfjit --cache`. Use `--no-run` to stop after producing IR. |
-| [`tea prof`](src/cmd_prof.cf) | Builds with debug information under `target/prof` and runs `cfprof`. `--jit` profiles generated code. |
+| [`tea prof`](src/cmd_prof.cf) | Builds with debug information under `target/prof` and runs `cfprof`. `--jit` profiles generated code using a fresh map under `target/prof`. `--seconds N` bounds the sampling time. |
 | [`tea test`](src/cmd_test.cf) | Compiles and runs individual test programs. |
 
 `tea jit` and `tea prof` also accept an explicit `file.cf`. See the

@@ -17,6 +17,8 @@ coffee2 prog.cf --target=x86_64-windows -o prog.exe
 
 ## 在 Linux 上跑 Win64 PE
 
+2026-12-13，用自举编译器 `8877bd8c0a46` 复验。Wine 10.0 与 MinGW-w64 GCC 13-win32 下，`-O0`、`-O2` 两项专项均返回 73，另有 191 个程序通过退出码和输出检查。尚未在 Windows 真机验证。
+
 2026-12-13，在合入两项优化之前，Win64 独立副本用 `dc27ead` 的种子编译器和仅修复入口的编译器分别运行了下表测试。两轮结果相同。主机使用 Wine 10.0 和 MinGW-w64 GCC 13-win32。
 
 | 层次 | 验证结果 |

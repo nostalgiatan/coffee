@@ -1,0 +1,180 @@
+# ELF64 LE for the scalar encoders. One .text per input, no load address,
+# no program headers. Only call sites need the linker, even within .text.
+from drive import *
+
+def scalar_object_machine(machine: int) -> bool:
+    return machine == 258 or machine == 21 or machine == 8
+
+def scalar_flags(machine: int) -> int:
+    if machine == 258:
+        return 0x43  # LoongArch LP64D, object ABI v1
+    if machine == 21:
+        return 2  # PPC64 ELFv2
+    return 0x60000001  # MIPS64 n64, noreorder
+
+# Only externs added by user .cfc files, never a builtin or a synthetic
+# runtime call. Index by IR name. Zero means unavailable, otherwise arity+1.
+def scalar_imports(g: &Syms, first: int, t: &Tys, names: &Names) -> buf<int>:
+    let arity = new_buf(int, names.cnt + 1)
+    for k in first..g.n:
+        if g.kind[k] != int(Sk.Extern) or g.mod[k] != -1 or g.info[k] == 1:
+            continue
+        let sig = g.ty[k]
+        if sig < 0 or t.kind[sig] != int(Ty.Fn) or t.effect[sig] != 0:
+            continue
+        let ret = t.c[sig]
+        if t.kind[ret] != int(Ty.Int) or t.a[ret] != 8:
+            continue
+        let ok = True
+        for j in 0..t.count_of(sig):
+            let arg = t.arg(sig, j)
+            if t.kind[arg] != int(Ty.Int) or t.a[arg] != 8:
+                ok = False
+                break
+        let name = new_txt()
+        for j in 0..g.size[k]:
+            name.put_byte(g.pool[g.off[k] + j])
+        let id = names.find(&name)
+        if ok and id >= 0 and not name.is("cf_syscall") and not name.is("_start") and not name.is("main"):
+            arity[id] = t.count_of(sig) + 1
+    return arity
+
+# Zero displacement. The linker supplies the target, including for _start.
+def scalar_call_word(code: &mut Txt, machine: int) -> void:
+    if machine == 258:
+        w32(code, 0x54000000)  # bl
+    elif machine == 21:
+        w32(code, 0x48000001)  # bl, ELFv2 local entry offset zero
+        w32(code, 0x60000000)  # reserved post-call nop
+    elif machine == 8:
+        w32(code, 0x0c000000)  # non-PIC jal, no fixed load address
+        w32(code, 0)  # delay slot
+
+def scalar_mips_metadata(out: &mut Txt) -> void:
+    # .MIPS.abiflags v0, MIPS64 revision 1, 64-bit GPRs, soft float.
+    w16(out, 0)
+    out.put_byte(64)
+    out.put_byte(1)
+    out.put_byte(2)
+    out.put_byte(0)
+    out.put_byte(0)
+    out.put_byte(3)
+    w64(out, 0)
+    w64(out, 0)
+    # .MIPS.options, ODK_REGINFO. Conservatively cover zero, v0, a0..a7,
+    # sp and ra. No coprocessor registers or gp-relative accesses.
+    out.put_byte(1)
+    out.put_byte(40)
+    w16(out, 0)
+    w32(out, 0)
+    w32(out, 0xa0000ff5)
+    w32(out, 0)
+    for k in 0..3:
+        w64(out, 0)
+
+def scalar_string(table: &mut Txt, name: &str) -> int:
+    let at = table.n
+    table.put(name)
+    table.put_byte(0)
+    return at
+
+class ScalarObject:
+    strings: Txt
+    symbols: Txt
+    rela: Txt
+
+    # Every definition is a strong function in section 1. An import has
+    # SHN_UNDEF, zero value and zero size. Symbol 0 is reserved by ELF.
+    def symbol(mut self, name: &Txt, pos: int, size: int) -> int:
+        let index = self.symbols.n // 24
+        w32(&mut self.symbols, self.strings.n)
+        self.strings.put_all(name)
+        self.strings.put_byte(0)
+        w16(&mut self.symbols, 0x12)  # STB_GLOBAL | STT_FUNC, default visibility
+        if pos < 0:
+            w16(&mut self.symbols, 0)
+            w64(&mut self.symbols, 0)
+        else:
+            w16(&mut self.symbols, 1)
+            w64(&mut self.symbols, pos)
+        w64(&mut self.symbols, size)
+        return index
+
+    def call(mut self, machine: int, at: int, sym: int) -> void:
+        w64(&mut self.rela, at)
+        if machine == 258:
+            w64(&mut self.rela, (sym << 32) | 66)  # R_LARCH_B26
+        elif machine == 21:
+            w64(&mut self.rela, (sym << 32) | 10)  # R_PPC64_REL24
+        elif machine == 8:
+            # n64 LE has a 32-bit symbol first, then ssym/type3/type2/type.
+            w32(&mut self.rela, sym)
+            w32(&mut self.rela, 4 << 24)  # R_MIPS_26
+        w64(&mut self.rela, 0)
+
+    def elf(self, machine: int, code: &Txt) -> Txt:
+        let sh = new_txt()
+        sh.put_byte(0)
+        let text = scalar_string(&mut sh, ".text")
+        let rela = scalar_string(&mut sh, ".rela.text")
+        let sym = scalar_string(&mut sh, ".symtab")
+        let strings = scalar_string(&mut sh, ".strtab")
+        let sections = scalar_string(&mut sh, ".shstrtab")
+        let stack = scalar_string(&mut sh, ".note.GNU-stack")
+        let abi = 0
+        let options = 0
+        let count = 7
+        if machine == 8:
+            abi = scalar_string(&mut sh, ".MIPS.abiflags")
+            options = scalar_string(&mut sh, ".MIPS.options")
+            count += 2
+        let out = new_txt()
+        w32(&mut out, 0x464c457f)
+        w32(&mut out, 0x010102)
+        w64(&mut out, 0)
+        w16(&mut out, 1)  # ET_REL
+        w16(&mut out, machine)
+        w32(&mut out, 1)
+        w64(&mut out, 0)  # e_entry
+        w64(&mut out, 0)  # e_phoff
+        w64(&mut out, 0)  # e_shoff, filled below
+        w32(&mut out, scalar_flags(machine))
+        w16(&mut out, 64)
+        w32(&mut out, 0)  # e_phentsize, e_phnum
+        w16(&mut out, 64)
+        w16(&mut out, count)
+        w16(&mut out, 5)
+        out.put_all(code)
+        pad_to(&mut out, 8)
+        let off_abi = out.n
+        if machine == 8:
+            scalar_mips_metadata(&mut out)
+        let off_rela = out.n
+        out.put_all(&self.rela)
+        let off_sym = out.n
+        out.put_all(&self.symbols)
+        let off_str = out.n
+        out.put_all(&self.strings)
+        let off_sh = out.n
+        out.put_all(&sh)
+        pad_to(&mut out, 8)
+        for i in 0..8:
+            out.b[40 + i] = (out.n >> (8 * i)) & 255
+        shdr(&mut out, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        shdr(&mut out, text, 1, 6, 64, code.n, 0, 0, 4, 0)
+        shdr(&mut out, rela, 4, 64, off_rela, self.rela.n, 3, 1, 8, 24)
+        shdr(&mut out, sym, 2, 0, off_sym, self.symbols.n, 4, 1, 8, 24)
+        shdr(&mut out, strings, 3, 0, off_str, self.strings.n, 0, 0, 1, 0)
+        shdr(&mut out, sections, 3, 0, off_sh, sh.n, 0, 0, 1, 0)
+        shdr(&mut out, stack, 1, 0, off_sh, 0, 0, 0, 1, 0)
+        if machine == 8:
+            shdr(&mut out, abi, 0x7000002a, 2, off_abi, 24, 0, 0, 8, 24)
+            shdr(&mut out, options, 0x7000000d, 0x08000002, off_abi + 24, 40, 0, 0, 8, 1)
+        return out
+
+def new_scalar_object() -> ScalarObject:
+    let obj = ScalarObject(strings=new_txt(), symbols=new_txt(), rela=new_txt())
+    obj.strings.put_byte(0)
+    for i in 0..24:
+        obj.symbols.put_byte(0)
+    return obj

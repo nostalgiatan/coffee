@@ -1,24 +1,38 @@
-# An image on disk (`.cim`): the flat image of a module as `image_of` or `image_sbx_of` made it, so
-# a later run is a read and a `mmap` instead of reading the `.cir`, optimizing and generating. The
-# file holds the key it was made for (the hash of the `.cir`, the mode), the places a loader needs, the
+# A cached image (`.cim`) is the flat image made by `image_of` or `image_sbx_of`.
+# A hit still hashes the `.cir` bytes but skips IR decoding and code generation. The
+# file holds the key it was made for (generator, options and `.cir`), the places a loader needs, the
 # code and the linear memory, and a hash of all of that. A file that does not match its key or
 # itself is not used; a file that does match is still only as safe as the disk it came from, so the
 # sandbox checks the code of an image again whatever its source.
 from image import *
 
-# FNV-1a, 64 bits, of the bytes of `t` after the state `h`.
-def fnv64(t: &Txt, h0: int) -> int:
+# FNV-1a, shared by the packed executable stream and the bytes in a Txt.
+def fnv64_byte(h: int, b: int) -> int:
+    return wrapping_mul(h ^ b, 1099511628211)
+
+def fnv64(t: &Txt, n: int, h0: int) -> int:
     let h = h0
-    for i in 0..t.n:
-        h = (h ^ int(t.b[i])) * 1099511628211
+    for i in 0..n:
+        h = fnv64_byte(h, t.b[i])
     return h
 
 def fnv64_start() -> int:
     return 0 - 3750763034362895579
 
-# The key of a `.cir` for a mode (0 native, 1 sandbox, 2 sandbox in the base-register form): its content, and the mode.
-def cim_key(cir: &Txt, mode: int) -> int:
-    return fnv64(cir, fnv64_start() ^ (mode + 1))
+# Fixed-width generator inputs followed by the entire CIR, including its optimization flags.
+# Mode is 0 native, 1 sandbox, 2 base-register sandbox. All current CLI targets are Linux.
+def cim_key(cir: &Txt, tool: int, arch: int, mode: int, verify: bool) -> int:
+    let ctx = new_txt()
+    w64(&mut ctx, tool)
+    w64(&mut ctx, arch)
+    if verify:
+        mode = mode | 4
+    ctx.put_byte(mode)
+    return fnv64(cir, cir.n, fnv64(&ctx, ctx.n, fnv64_start()))
+
+# CIM2 had the same layout but did not identify the producer or verifier setting.
+def cim_magic() -> str:
+    return "CIM3"
 
 def blank_image() -> Image:
     return Image(b=new_txt(), text_n=0, ro_at=0, data_at=0, stub_at=0, rx_end=0, ro_end=0, slot_at=0, total=0, names=new_txt(), sym_name=new_buf(int, 1), sym_at=new_buf(int, 1), nsym=0, imp_name=new_buf(int, 1), imp_slot=new_buf(int, 1), nimp=0, err=0, lin=new_txt(), lin_at=0, data_lin=0, ss_base=0, ss_top=0, limit=0, exit_at=0, hc_at=0, sys_at=-1)
@@ -30,7 +44,7 @@ def blank_image() -> Image:
 # then the names, a (name, place) pair per symbol and per import, the code and the memory.
 def write_cim(im: &Image, main_at: int, key: int) -> Txt:
     let out = new_txt()
-    out.put("CIM2")
+    out.put(&cim_magic())
     w64(&mut out, key)
     w64(&mut out, main_at)
     w64(&mut out, im.text_n)
@@ -63,7 +77,7 @@ def write_cim(im: &Image, main_at: int, key: int) -> Txt:
         w64(&mut out, im.imp_slot[k])
     out.put_all(&im.b)
     out.put_all(&im.lin)
-    let checksum = fnv64(&out, fnv64_start())
+    let checksum = fnv64(&out, out.n, fnv64_start())
     w64(&mut out, checksum)
     return out
 
@@ -83,8 +97,10 @@ def read_cim(t: &Txt, key: int, im: &mut Image) -> int:
     let head = 4 + 23 * 8
     if t.n < head + 8:
         return 0 - 2
-    if t.b[0] != 67 or t.b[1] != 73 or t.b[2] != 77 or t.b[3] != 50:
-        return 0 - 2
+    let magic = cim_magic()
+    for i in 0..4:
+        if t.b[i] != int(magic[i]):
+            return 0 - 2
     if cim_head(t, 0) != key:
         return 0 - 2
     let nsym = cim_head(t, 18)
@@ -96,10 +112,7 @@ def read_cim(t: &Txt, key: int, im: &mut Image) -> int:
         return 0 - 2
     if head + nn + 16 * nsym + 16 * nimp + nb + nl + 8 != t.n:
         return 0 - 2
-    let body = new_txt()
-    for i in 0..t.n - 8:
-        body.put_byte(int(t.b[i]))
-    if fnv64(&body, fnv64_start()) != cim_word(t, t.n - 8):
+    if fnv64(t, t.n - 8, fnv64_start()) != cim_word(t, t.n - 8):
         return 0 - 2
     im.text_n = cim_head(t, 2)
     im.exit_at = cim_head(t, 3)

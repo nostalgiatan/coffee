@@ -1,0 +1,94 @@
+# The CLI must fail before publication, including for an empty destination,
+# dangling link or special input file. Run in Tea's per-test directory.
+from say import *
+from txt import *
+from files import *
+from cstr import *
+from libc import system, _exit of c
+
+def fixture(command: &str) -> void:
+    if system(f"cd cases && {command}") != 0:
+        say(f"fixture failed: {command}\n")
+        _exit(1)
+
+def put(path: &str, data: &str) -> void:
+    if not write_complete(&txt_of(&f"cases/{path}"), &txt_of(data)):
+        say(f"fixture failed: {path}\n")
+        _exit(1)
+
+def check(args: &str, want: int) -> int:
+    let status = system(f"cd cases && timeout 10 tea std {args} > check.log 2>&1")
+    let log = read_file(&txt_of("cases/check.log"))
+    if status == 256 * want and log.n > 0:
+        return 0
+    say(f"tea std {args}: expected exit {want}, status {status}\n{txt_str(&log)}\n")
+    return 1
+
+def main() -> int:
+    if system("rm -rf cases && mkdir -p cases/base/src/sub cases/other/src cases/empty/std cases/file cases/link") != 0:
+        return 1
+    let m = check("", 2)
+    m += check("install --from base", 2)
+    m += check("install --to out/std", 2)
+    m += check("install --from base --from base", 2)
+    m += check("install --to out/std --to out/std", 2)
+    m += check("install --from '' --to out/std", 2)
+    m += check("install --from base --to ''", 2)
+    m += check("install --from base --to out/std --force", 2)
+    m += check("fetch --from base --to out/std", 2)
+    m += check("install --from https://example.invalid/std --to out/std", 2)
+    m += check("install --from base --to out/not-std", 2)
+    m += check("install --from base --to 'out/bad\"name/std'", 2)
+
+    let bad = "install --from base --to out/std"
+    let header = "[package]\nname = \"std\"\n"
+    let code = "def answer() -> int:\n    return 42\n"
+    m += check(&bad, 1)
+    put("base/coffee.toml", &header)
+    m += check(&bad, 1)
+    put("base/src/std.cf", "")
+    m += check(&bad, 1)
+    put("base/src/std.cf", &code)
+    put("base/coffee.toml", "[package]\nname = \"other\"\n")
+    m += check(&bad, 1)
+    # Relative dependencies would be reinterpreted from a different root.
+    put("base/coffee.toml", &f"{header}[ dependencies ] # not standalone\nextra = \"../other\"\n")
+    m += check("install --from base --to indirect/std", 1)
+    put("base/coffee.toml", &f"{header}[dependencies]\n# empty\n[test-dependencies]\nprivate = \"../missing\"\n")
+    fixture("ln -s base alias && ln -s ../base/coffee.toml other/coffee.toml")
+    put("other/src/std.cf", &code)
+    m += check("install --from alias/ --to out/std", 1)
+    m += check("install --from alias/../base --to out/std", 1)
+    m += check("install --from other --to out/std", 1)
+    fixture("unlink other/coffee.toml && unlink other/src/std.cf && ln -s ../../base/src/std.cf other/src/std.cf")
+    put("other/coffee.toml", &header)
+    m += check("install --from other --to out/std", 1)
+    fixture("mv other/src other/saved && ln -s ../base/src other/src")
+    m += check("install --from other --to out/std", 1)
+    fixture("ln -s ../../.. base/src/sub/cycle")
+    m += check(&bad, 1)
+    fixture("unlink base/src/sub/cycle && ln -s ../std.cf base/src/sub/alias.cf")
+    m += check(&bad, 1)
+    fixture("unlink base/src/sub/alias.cf && mkfifo base/src/sub/pipe.cf")
+    m += check(&bad, 1)
+    fixture("unlink base/src/sub/pipe.cf && test ! -e out && test ! -e indirect")
+
+    # Check actual directory ancestry before creating even a missing parent.
+    m += check("install --from base --to base/src/../nested/std", 1)
+    m += check("install --from base --to base/src/sub/std", 1)
+    m += check("install --from base --to alias/nested/std", 1)
+    m += check("install --from base --to missing/../std", 1)
+    fixture("test ! -e base/nested && test ! -e base/src/sub/std && test ! -e missing && test ! -e std")
+    fixture("ln -s empty parent-link && ln -s missing link/std")
+    put("file/std", "keep\n")
+    m += check("install --from base --to parent-link/next/std", 1)
+    m += check("install --from base --to empty/std", 1)
+    m += check("install --from base --to file/std", 1)
+    m += check("install --from base --to link/std", 1)
+    fixture("test -d empty/std && test ! -e empty/std/src && test ! -e empty/next && test -L link/std && test ! -e link/missing")
+    if not read_file(&txt_of("cases/file/std")).is("keep\n"):
+        return 1
+    m += check("install --from base --to 'literal $(touch unexpected)/std'", 0)
+    fixture("test ! -e unexpected && test -f 'literal $(touch unexpected)/std/src/std.cf'")
+    fixture("test -z \"$(find . -name '.tea-std-*' -print -quit)\"")
+    return m

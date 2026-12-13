@@ -1,5 +1,6 @@
 #!/bin/sh
-# The gates under qemu-user include the scalar targets below. The ported cases run on
+# The gates under qemu-user include the scalar targets below. LLD is used only
+# as an independent consumer of their ET_REL objects. The ported cases run on
 # riscv64, rva22, rva23 and aarch64, inside the sandbox of a `cfjit` built for the target, and the
 # compiler built for riscv64 and aarch64 compiles itself to the same bytes.
 # usage: cross-gates.sh <dir with coffee2> [work dir]
@@ -14,6 +15,7 @@ I="-I driver/src -I ir/src -I ld/src -I own/src -I types/src -I sema/src -I pars
 J="-I jit/src -I driver/src -I ir/src -I ld/src -I own/src -I types/src -I sema/src -I parser/src -I lexer/src"
 echo "== scalar targets under QEMU"
 "$W/coffee2" driver/tests/test_scalar_targets.cf $I -j 1 --verify --no-cc -o "$T/test_scalar_targets"
+"$W/coffee2" driver/tests/test_scalar_objects.cf $I -j 1 --verify --no-cc -o "$T/test_scalar_objects"
 "$W/coffee2" driver/tests/test_wide_literals.cf $I -j 1 --verify --no-cc -o "$T/test_wide_literals"
 (
   cd "$T"
@@ -22,7 +24,9 @@ echo "== scalar targets under QEMU"
   for q in qemu-loongarch64 qemu-ppc64le qemu-mips64el; do
     command -v "$q" >/dev/null || { echo "missing required emulator: $q" >&2; exit 1; }
   done
+  command -v ld.lld >/dev/null || { echo "missing ld.lld for scalar object checks" >&2; exit 1; }
   ./test_scalar_targets
+  ./test_scalar_objects
   ./test_wide_literals
 )
 

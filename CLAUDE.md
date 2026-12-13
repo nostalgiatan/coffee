@@ -54,7 +54,8 @@ includes=(-I coffee/driver/src -I coffee/ir/src -I coffee/ld/src -I coffee/lexer
   `"$W/gen_c_names" -o coffee/sema/src/c_names.cf` after changing those declarations.
 - Run [cross_cases](coffee/ir/tools/cross_cases.md) from `coffee/` so it can
   find `compat/tests/`. [Cross CI](coffee/driver/tools/cross-gates.sh) builds its
-  own runner in `$W/cross/` by default and uses QEMU user mode. The Python
+  own runner in `$W/cross/` by default. It uses QEMU user mode and `ld.lld`
+  to check the experimental [ELF objects](docs/architecture/scalar-objects.md). The Python
   AArch64 simulator is optional.
 
 ### Tests
@@ -92,7 +93,8 @@ the stage list, standard library tests, differential checks and seed checks.
   file. Tokens, referenced interfaces, small bodies available for inlining,
   compiler changes, C declarations and optimization settings affect reuse.
   The front end checks bodies of stale files. Section collection removes
-  unreachable functions at link time.
+  unreachable functions at link time and compacts reachable data in objects
+  marked with `.cf_gc1`.
 - [cfjit](coffee/jit/README.md) loads IR and generates native code.
   `cfjit --worker [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]`
   invokes a named export with 0–8 signed decimal i64 arguments. Use a fresh

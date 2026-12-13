@@ -18,6 +18,7 @@ Coffee 是带 Python 式缩进语法的静态类型语言,有双向的 C 互操�
 - [链接 C 库](how-to/link-a-c-library.md)
 - [生成机器码](how-to/emit-machine-code.md)
 - [运行测试](how-to/run-the-tests.md)
+- [采样原生和 JIT 程序](how-to/find-hot-spots.md)
 - [添加测试](how-to/add-a-test.md)
 
 ## 参考
@@ -31,7 +32,9 @@ Coffee 是带 Python 式缩进语法的静态类型语言,有双向的 C 互操�
 - [aarch64 后端](reference/aarch64-backend.md)
 - [Windows 目标](reference/windows-backend.md)
 - [riscv64 后端](reference/riscv64-backend.md)
-- [tea](reference/tea.md)
+- [Tea](reference/tea.md) · [离线安装标准库](reference/tea-std-install.md) · [本地 C 静态库](../coffee/tea/NATIVE_DEPS.md)
+- [cfprof 采样选项和计数规则](reference/cfprof.md)
+- [实验目标的可重定位对象](architecture/scalar-objects.md)
 - [自举编译器语法及与第一代的差异](../SYNTAX.md)
 - 类型存储表:[coffee/types/STORAGE.md](../coffee/types/STORAGE.md)
 - 所有权规则:[coffee/own/RULES.md](../coffee/own/RULES.md)

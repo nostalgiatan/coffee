@@ -1,0 +1,118 @@
+from std.fs import FileWriter, append_file, read_file
+from std.io import IoCode
+from std.strings import bytes_equal
+from std.sys import sys_open, sys_close
+from std import eprintln
+
+# Linux reuses the lowest free descriptor.
+def next_writer_slot() -> int:
+    let fd = sys_open(".", 0)
+    if fd < 0 or not sys_close(fd):
+        return -1
+    return fd
+
+def append_and_return(path: str) -> int raises Error:
+    with FileWriter.append(path)? as writer:
+        writer.write("\0C")?
+        # Another opener advances EOF. Each append must still land at EOF.
+        append_file(&path, "X")?
+        writer.write("D\0")?
+        return 17
+
+def rejects_open() -> bool:
+    try:
+        with FileWriter.create("writer.bin\0ignored") as writer:
+            return False
+    except Error as err:
+        if err.code != int(IoCode.Open) or err.note != "cannot write: path contains NUL":
+            return False
+    try:
+        with FileWriter.append(".") as writer:
+            return False
+    except Error as err:
+        return err.code == int(IoCode.Open) and err.note == "cannot open for append: ."
+
+def rejects_closed_write(writer: FileWriter, data: &str) -> bool:
+    try:
+        writer.write(data)
+        return False
+    except Error as err:
+        return err.code == int(IoCode.Write) and err.note == "cannot write: file is closed"
+
+# A failed write unwinds the block. Losing the descriptor makes close fail
+# too, but cleanup must preserve the original write error.
+def reports_write_error(path: str, slot: int, lose_fd: bool) -> bool:
+    try:
+        with FileWriter.append(path) as writer:
+            if lose_fd and not sys_close(writer.fd):
+                return False
+            writer.write("bad")
+            return False
+    except Error as err:
+        if err.code != int(IoCode.Write) or err.note != f"write failed on fd {slot}":
+            return False
+        return next_writer_slot() == slot
+
+# Force EBADF only in the failure case. Reuse the slot before the second
+# close and before drop, so either one retrying would close a different file.
+def check_close(slot: int, fail: bool) -> bool raises Error:
+    let replacement = -1
+    let rejected = False
+    with FileWriter.create("close.bin")? as writer:
+        writer.write("saved")?
+        if fail and not sys_close(writer.fd):
+            return False
+        let failed = False
+        try:
+            writer.close()
+        except Error as err:
+            if err.code != int(IoCode.Close) or err.note != f"close after write failed on fd {slot}":
+                return False
+            failed = True
+        if failed != fail:
+            return False
+        replacement = sys_open("replacement.bin", 577)
+        writer.close()?
+        rejected = rejects_closed_write(writer, "") and rejects_closed_write(writer, "bad")
+    let alive = sys_close(replacement)
+    let data = read_file("replacement.bin")?
+    return replacement == slot and alive and rejected and len(data) == 0
+
+def check_writer() -> int raises Error:
+    let path = "writer.bin"
+    let slot = next_writer_slot()
+    if slot < 0:
+        return 1
+    with FileWriter.append(path)? as initial:
+        initial.write("old contents")?
+    with FileWriter.create(path)? as writer:
+        let data = "A\0"
+        writer.write(&data)?
+        writer.write("")?
+        writer.write("B")?
+    if next_writer_slot() != slot:
+        return 2
+    if append_and_return(path)? != 17 or next_writer_slot() != slot:
+        return 3
+    if not rejects_open():
+        return 4
+    let saved = read_file(&path)?
+    if not bytes_equal(&saved, "A\0B\0CXD\0"):
+        return 5
+    if not reports_write_error("/dev/full", slot, False):
+        return 6
+    if not reports_write_error(path, slot, True):
+        return 7
+    if not check_close(slot, False)?:
+        return 8
+    if not check_close(slot, True)?:
+        return 9
+    return 0
+
+def unexpected_writer(err: Error) -> int:
+    eprintln(clone err.note)
+    return 10 + err.code
+
+@catch(unexpected_writer)
+def main() -> int:
+    return check_writer()

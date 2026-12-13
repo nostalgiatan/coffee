@@ -1,0 +1,99 @@
+# Run under tea test with the rebuilt Tea and coffee2 on PATH.
+from say import *
+from txt import *
+from cstr import *
+from files import *
+from args import *
+from libc import system, _exit of c
+
+def put(file: &str, data: &str) -> void:
+    if not write_complete(&txt_of(file), &txt_of(data)):
+        say(f"fixture write failed: {file}\n")
+        _exit(1)
+
+def check(cmd: &str, want: int) -> int:
+    let status = system(f"cd std-case/app && ( {cmd} ) >check.log 2>&1")
+    if status == 256 * want:
+        return 0
+    let log = read_file(&txt_of("std-case/app/check.log"))
+    say(f"{cmd}: expected exit {want}, status {status}\n{command_text(&log)}\n")
+    return 1
+
+def expect(file: &str, data: &str) -> int:
+    let got = read_file(&txt_of(file))
+    if got.is(data):
+        return 0
+    say(f"unexpected contents of {file}\n")
+    return 1
+
+def output(data: &str) -> int:
+    return expect("std-case/app/check.log", data)
+
+def main() -> int:
+    # Tea runs this program in coffee/tea/target/test/test_std_install.
+    let repo = "../../../../../library/std"
+    let cwd = command_text(&pwd_of())
+    let source = txt_of(&f"{cwd}/{repo}")
+    let install = txt_of("tea std install --from ")
+    quoted(&mut install, &source)
+    install.put(" --to ")
+    quoted(&mut install, &txt_of(&f"{cwd}/std-case/base/std"))
+    if system("rm -rf std-case && mkdir -p std-case/app/src std-case/app/tests std-case/helper/src") != 0:
+        return 1
+    let app = "[package]\nname = \"demo\"\n[dependencies]\nstd = \"vendor's #1/std\"\nhelper = \"../helper\"\n"
+    let entry = "from std import println\nfrom helper import message\ndef main() -> int:\n    println(message())\n    return 0\n"
+    let test = "from std.numbers import parse_int\nfrom helper import message\ndef main() -> int:\n    let value = 0\n    if parse_int(&message(), value) and value == 42:\n        return 0\n    return 1\n"
+    put("std-case/app/coffee.toml", &app)
+    put("std-case/app/src/main.cf", &entry)
+    put("std-case/app/tests/check.cf", &test)
+    put("std-case/helper/coffee.toml", "[package]\nname = \"helper\"\n[dependencies]\nstd = \"../app/vendor's #1/std\"\n")
+    put("std-case/helper/src/helper.cf", "from std.numbers import format_int\ndef message() -> str:\n    return format_int(42)\n")
+    let m = check("tea deps", 1)
+    if check(&command_text(&install), 0) != 0:
+        return 1
+    let manifest = read_file(&txt_of(&f"{repo}/coffee.toml"))
+    let numbers = read_file(&txt_of(&f"{repo}/src/numbers.cf"))
+    if manifest.n <= 0 or numbers.n <= 0:
+        return 1
+    m += expect("std-case/base/std/coffee.toml", &command_text(&manifest))
+    m += expect("std-case/base/std/src/numbers.cf", &command_text(&numbers))
+    if system("cd std-case/base/std && mkdir -p src/sub/target src/sub/.git tests && ln -s .. src/sub/target/cycle") != 0:
+        return 1
+    put("std-case/base/std/src/sub/add.cf", "def add() -> int:\n    return 42\n")
+    # Cross multiple read buffers and preserve UTF-8 and CRLF byte for byte.
+    let header = "# 本地声明\r\n"
+    for i in 0..11:
+        header = header + header
+    put("std-case/base/std/src/sub/header.cfc", &header)
+    put("std-case/base/std/src/sub/.git/hidden.cf", "hidden")
+    put("std-case/base/std/src/sub/target/built.cf", "built")
+    put("std-case/base/std/src/sub/note.txt", "ignored")
+    put("std-case/base/std/tests/unused.cf", "ignored")
+    let copy = "tea std install --to \"vendor's #1/std/\" --from ../base/std/"
+    if check(&copy, 0) != 0:
+        return 1
+    m += output("installed std from ../base/std/ to vendor's #1/std\n[dependencies]\nstd = \"vendor's #1/std\"\n")
+    m += expect("std-case/app/coffee.toml", &app)
+    m += expect("std-case/base/std/coffee.toml", &command_text(&manifest))
+    m += expect("std-case/app/vendor's #1/std/coffee.toml", &command_text(&manifest))
+    m += expect("std-case/app/vendor's #1/std/src/sub/add.cf", "def add() -> int:\n    return 42\n")
+    m += expect("std-case/app/vendor's #1/std/src/sub/header.cfc", &header)
+    m += check("cd \"vendor's #1/std\" && test ! -e tests && test ! -e src/sub/note.txt && test ! -e src/sub/target && test ! -e src/sub/.git", 0)
+
+    # No hard links back to the input, no updates of a previously installed
+    # tree, no implicit library/std in the consuming project's working directory.
+    put("std-case/base/std/src/numbers.cf", "changed after installation\n")
+    m += check(&copy, 1)
+    m += expect("std-case/app/vendor's #1/std/src/numbers.cf", &command_text(&numbers))
+    let listing = "std -> vendor's #1/std/src\nhelper -> ../helper/src\n"
+    m += check("tea deps", 0)
+    m += output(&listing)
+    m += check("tea deps --test", 0)
+    m += output(&listing)
+    m += check("tea build --debug -j 1", 0)
+    m += check("./target/debug/demo", 0)
+    m += output("42\n")
+    m += check("tea test -j 1 tests/check.cf", 0)
+    m += expect("std-case/app/target/test/check/status", "0")
+    m += expect("std-case/app/coffee.toml", &app)
+    return m

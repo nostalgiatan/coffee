@@ -100,14 +100,16 @@ JIT 只需要 IR 核心、opt、gen、asm 和一个加载器,约 180 KB;带上�
 ## 已知风险
 
 - `Gen` 里有对 `Obj` 的直接引用(`o.sym`、`define`)。`image()` 要么复用这些表再导出,要么抽出一个更小的接口;倾向前者,改动最小。
-- 优化器和生成器带有 `verify` 开关、`ir_dump` 等调试全局。`cfjit` 要保证它们默认关闭,否则体积和速度都白费。
+- 早期方案考虑默认关闭 `verify` 和 `ir_dump` 以减少开销。根据[启动测量](jit-tiers.md)，当前 `cfjit` 默认开启 IR 验证，只有 `--no-verify` 会关闭它。沙盒的机器码检查始终开启。
 - 读 .cir 必须拒绝坏输入(长度、索引越界),因为 JIT 是在执行它读到的东西。格式里放了每节长度和一个校验和,读入时先验证再用。
 
 ## 内存里的链接(Linux)
 
 [驱动](../../coffee/driver/src/main.cf)把入口文件和导入的源码合并，[连同运行时](../../coffee/ir/src/cirgen.cf)生成一个 `.cir`。源码导入只在当前文件绑定名字，详见[模块导入](../../SYNTAX.md#模块导入)。独立生成的多个 `.cir` 可在加载时按导出符号链接。
 
-[`tea jit`](../../coffee/tea/src/cmd_jit.cf) 按编译器和源文件的修改时间决定是否重新生成 `.cir`。[格式读写接口](../../coffee/ir/src/cir.cf)中，`write_cir(&lw, flags)` 返回 `Txt`，`read_cir(&t, &mut lw)` 把模块读入 `lw`，成功返回 0。原生和沙盒映像分别由 [`image_of` 和 `image_sbx_of`](../../coffee/ir/src/image.cf) 生成。[`cfjit --cache`](../../coffee/ir/src/imgfile.cf) 按 `.cir` 内容和运行模式复用映像。
+[`tea jit`](../../coffee/tea/src/cmd_jit.cf) 根据[构建输入与产物内容](../../coffee/tea/src/jit_inputs.cf)决定是否重新生成 `.cir`。[格式读写接口](../../coffee/ir/src/cir.cf)中，`write_cir(&lw, flags)` 返回 `Txt`，`read_cir(&t, &mut lw)` 把模块读入 `lw`，成功返回 0。原生和沙盒映像分别由 [`image_of` 和 `image_sbx_of`](../../coffee/ir/src/image.cf) 生成。
+
+[`cfjit --cache`](../../coffee/jit/src/main.cf) 单独检查机器码映像。它从 `/proc/self/exe` 分块读取正在运行的工具，按工具内容摘要、目标架构、原生或两种沙盒模式、IR 验证开关和整份 `.cir`（含优化标志）计算[映像键](../../coffee/ir/src/imgfile.cf)。同一路径上的工具即使大小和修改时间都没变，内容变了也要重新生成。读不到完整工具时跳过缓存读写。`--lines` 和 `--gdb` 需要生成时的行号信息，也跳过缓存。
 
 加载器现在做三件事,而不只是复制:
 
@@ -115,7 +117,7 @@ JIT 只需要 IR 核心、opt、gen、asm 和一个加载器,约 180 KB;带上�
 2. **按名字解析外部函数。** 模块里不是自己定义的函数,调用经过一个桩(`jmp [rip+槽]`),槽在加载时填上地址。地址来自 `Exports`:一张名字到地址的表,宿主可以往里放函数(`add`),先加载的模块导出的函数也放进去(`export_image`,`main` 除外)。解析不了的名字使加载失败,并报出名字。
 3. **多个模块依次链接。** `cfjit main.cir --with=a.cir --with=b.cir`:先按顺序加载 `a`、`b`,后者可以调用前者,最后加载 `main`。模块不需要 `main`。同名的导出,先加载的留下。
 
-`.cim`(缓存的映像)是 `CIM2`:除了映像本身还存符号表、导入表和各段的位置,所以缓存的映像也能链接。
+`.cim` 使用 `CIM3` 标记，保留符号表、导入表和各段的位置。旧的 `CIM2` 缺少工具和验证设置的约束，读取时直接判为未命中。命中要求版本、键和文件校验和均匹配。哈希用于判断内容变化和损坏，不能保证来源可信。加载器仍按本次运行提供的模块解析导入，沙盒仍在每次执行前检查机器码。
 
 命令行的 `--with` 加载原生模块。沙盒只能通过下文的 `--host` 调用显式登记的宿主函数。嵌入库另有模块替换和卸载接口。当前仍不支持单个函数热替换、跨模块共享数据符号或在 Windows、macOS 上加载。
 
