@@ -128,7 +128,7 @@ JIT 只需要 IR 核心、opt、gen、asm 和一个加载器,约 180 KB;带上�
 - **宿主函数**通过 `cfjit_register(ctx, name, fn)` 注册，使用 C 调用约定。模块在 `.cfc` 声明函数后按名导入，例如 `from lib import twice of c`。调用 libc 时同样写作 `from libc import write of c`。
 - **载入**时用 `cfjit_load` 传入内存中的 `.cir` 字节。接口声明见 [cfjit.h](../../coffee/jit/include/cfjit.h) 和 [cfjit.cfc](../../coffee/jit/include/cfjit.cfc)。
 - **替换**以模块为单位。`cfjit_replace` 先链接新模块，再改写其他模块中指向旧模块的调用槽。旧模块保持映射，宿主确认其中没有代码在执行后，调用 `cfjit_unload` 卸载。
-- **库的形式**:`libcfjit.so`(`--pic` 生成,不是 `c def` 的符号都隐藏)和 `libcfjit.a`。没有 `main` 的库靠函数 `cf_init` 给模块级变量赋初值。
+- **库的形式**。[打包脚本](../../coffee/jit/tools/build-lib.sh)生成 `libcfjit.so`、`libcfjit.a` 和供 Coffee 静态链接的 `cfjit.o`，并复制两种宿主声明。`--pic` 隐藏内部符号，打包时再用 `objcopy --localize-hidden` 将它们改为局部绑定，避免与宿主的同名函数冲突。没有 `main` 的库靠函数 `cf_init` 给模块级变量赋初值。
 
 ### 从宿主调用插件
 

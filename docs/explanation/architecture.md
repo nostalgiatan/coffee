@@ -148,7 +148,7 @@ Linux 上优先使用[按名隔离调用](../../coffee/jit/ISOLATION.md)，可�
 
 - **映像**:代码加桩、只读数据、可写数据、槽。加载器映射成可写,填槽,再切成读执行、读、读写,**从不同时可写可执行**。外部调用经桩和槽,名字表 `Exports` 放宿主函数和先载入的模块定义的函数。
 - **格式**采用 `.cir` 存放 IR，`.cim` 存放含符号和导入的机器码映像。[CIM3](jit-design.md) 校验工具内容、目标、模式、验证设置和完整 CIR。
-- **库**:`libcfjit.a`/`.so` + `cfjit.h`,纯 C ABI(整数和指针):`new/free/register/load/unsafe_sym/replace/unload`。热替换的粒度是**模块**,旧模块保持映射由宿主确认安静后卸载;一次一个线程;每个模块有自己的堆。没有 `main` 的库靠 `cf_init` 给模块级变量赋值;`--pic` 把非 `c def` 的符号隐藏;`cf_syscall` 的桩由目标层给出。
+- **库**。[打包脚本](../../coffee/jit/tools/build-lib.sh)为 C 宿主生成 `libcfjit.a`、`libcfjit.so` 和 `cfjit.h`，为 Coffee 宿主提供 `cfjit.o` 和 `cfjit.cfc`。只公开 `cfjit_*` 接口。热替换以模块为单位，宿主确认旧模块已无调用后再卸载。库要求单线程，每个模块有自己的堆。没有 `main` 的库靠 `cf_init` 初始化模块级变量。`cf_syscall` 的桩由目标层给出。
 - **跨系统**:`mmap`/`mprotect` 换成 `VirtualAlloc`/`VirtualProtect`;aarch64 写完代码要做指令缓存同步;macOS 要 `MAP_JIT`;陷阱用信号或结构化异常。
 
 ## 9. 运行时

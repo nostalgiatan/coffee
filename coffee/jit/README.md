@@ -88,7 +88,16 @@ Each module has its own copy of the runtime (its own heap): memory one module al
 
 ## As a library, for other languages
 
-`jit/tools/build-lib.sh <coffee2> <dir>` builds `libcfjit.a`, `libcfjit.so` and `cfjit.h` (`jit/include/cfjit.h` is the reference: the functions, the codes they return, the rules). `--pic` makes the compiler put the target's system call stub (`tg_syscall_stub` in `ir/src/target.cf`) into the object, so `cc` only links the shared object; the library otherwise uses the host's C library. The API is plain C with `long` and pointers, so any language with a C FFI can use it:
+On Linux, the [packaging script](tools/build-lib.sh) builds `libcfjit.a` and `libcfjit.so` for C hosts and puts `cfjit.o` beside `cfjit.cfc` for Coffee hosts. See [cfjit.h](include/cfjit.h) for the C ABI, status codes and lifetime rules. The ABI uses `long` and pointers.
+
+From the repository root, build the library and link the [Coffee test host](tests/isolated/format_host.cf). Running this host returns 73 on success.
+
+```sh
+coffee/jit/tools/build-lib.sh "$(command -v coffee2)" target/jit-lib
+coffee2 coffee/jit/tests/isolated/format_host.cf -I target/jit-lib --static --no-cc -o target/jit-host
+```
+
+Packaging uses `ar`, `cc` and `objcopy` (set `OBJCOPY` to choose a compatible executable). The compiler includes the target's system call stub with `--pic`. Hidden symbols in a raw PIC object still have global binding and can clash with the host's own helpers, including the f-string formatter. The script runs `objcopy --localize-hidden` before linking or archiving, leaving only the public `cfjit_*` definitions global. Compiler bootstrap does not require this packaging step.
 
 | call | meaning |
 |---|---|
