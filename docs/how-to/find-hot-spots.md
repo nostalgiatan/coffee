@@ -7,11 +7,12 @@
 ```bash
 tea prof                 # 当前项目的入口,-O1,打印热点
 tea prof app.cf --top 10 --hz 2000 -- 参数
+tea prof app.cf --jit --seconds 5
 ```
 
-`tea prof` 默认静态链接。JIT 采样选项 `--jit` 会让 `cfjit` 向固定的系统临时路径写入 perf 映射，无法通过 `TMPDIR` 改到项目盘。仅使用项目盘时选上面的原生模式。
+`tea prof` 默认静态链接。加 `--jit` 时工具在 `target/prof/` 交换本次加载的函数地址，采样完成后清理映射。若进程异常终止，遗留的同名映射会阻止重用。
 
-直接调用 `cfprof` 时，可用 `--seconds` 限制运行时间。需要系统动态库的程序去掉 `--static`。
+`tea prof` 和 `cfprof` 都支持用 `--seconds` 限制运行时间。需要系统动态库的程序去掉 `--static`。
 
 ```bash
 coffee2 app.cf --static -g -O1 --lines app.lines -o app

@@ -22,7 +22,7 @@ Coffee 的编译器有过两代。第一代用 Rust 写成,编到 LLVM。第二�
 这些没有迁移,需要时要在第二代或 `tea` 里重新做:
 
 - `[dependencies.c_libraries]` 的依赖图和自动生成。当前可以用 `-c` 从头文件生成 `.cfc`，用 `--have-c` 从 `c def` 导出 `.h`，见[链接 C 库](../how-to/link-a-c-library.md)。
-- 包依赖仍需在本地提供。旧版的 `coffee fetch`、`[dependencies.packages]`、`coffee std install` 和内嵌标准库没有迁移。现在由 [Tea](../reference/tea.md) 在 `coffee.toml` 的 `[dependencies]` 中声明本地包，也能用 `-I` 或 `include` 指定搜索目录。标准库还会尝试当前目录下的 `library/std/src`。未绑定的 `print(...)` 可触发按需加载，其他名字按[模块导入规则](../../SYNTAX.md#模块导入)显式导入。
+- 包依赖仍需在本地提供。旧版的 `coffee fetch`、`[dependencies.packages]` 和内嵌标准库没有迁移。[`tea std install`](../reference/tea-std-install.md)要求显式提供本地源码和新目录。现在由 [Tea](../reference/tea.md) 在 `coffee.toml` 的 `[dependencies]` 中声明本地包，也能用 `-I` 或 `include` 指定搜索目录。标准库还会尝试当前目录下的 `library/std/src`。未绑定的 `print(...)` 可触发按需加载，其他名字按[模块导入规则](../../SYNTAX.md#模块导入)显式导入。
 - 编译器的 `--static-lib`、`--jit`、`--emit-llvm` / `--emit-bc`、`--emit-ast`、`--show-memory` 没有迁移。现在用 [`tea jit`](../reference/tea.md#tea-jit) 调度 `coffee2 --emit-cir` 和 `cfjit`。
 - 运行时陷阱:算术溢出和除零不再检查(越界下标仍然陷阱)。
 - `coffee run` / `coffee test` 的项目模式:由 `tea run` / `tea test` / `tea build` 代替。

@@ -10,6 +10,7 @@ tea <command> [options]
 
 | 命令 | 作用 |
 |---|---|
+| `std install --from DIR --to DIR/std` | [离线安装标准库](tea-std-install.md)，拒绝覆盖，输出可加入 `[dependencies]` 的本地路径。 |
 | `deps [--test]` | 校验本地项目依赖，按搜索顺序列出包名与源目录，再按静态链接顺序列出原生库。 |
 | `test` | 运行当前目录 `tests/` 里的测试。 |
 | `build` | 编译 `coffee.toml` 的入口,得到 `target/build/<包名>`。 |
@@ -127,10 +128,10 @@ kit = "../dev's kit"
 ## tea prof
 
 ```
-tea prof [file.cf] [-I dir]... [-O0|-O1] [--jit] [--hz N] [--top N] [--folded 文件] [--compiler path] [--prof path] [--cfjit path] [-- 程序参数...]
+tea prof [file.cf] [-I dir]... [-O0|-O1] [--jit] [--hz N] [--top N] [--seconds N] [--folded 文件] [--compiler path] [--prof path] [--cfjit path] [-- 程序参数...]
 ```
 
-省略文件时用 `[build] main`。每次重新编译，默认 `-O1`，加 `-g`，返回采样程序的退出码。原生模式加 `--static`，行号表在 `target/prof/<主文件名>.lines`。JIT 模式经 `cfjit --lines` 生成 `.cir.lines`，再用 `--perf-map` 写出函数映射。该映射使用固定系统临时路径，不能写入该路径时请使用原生模式。采样条件见 [cfprof](cfprof.md)。
+省略文件时用 `[build] main`。每次重新编译，默认 `-O1`，加 `-g`，返回采样程序的退出码。原生模式加 `--static`，行号表在 `target/prof/<主文件名>.lines`。JIT 模式经 `cfjit --lines` 生成 `.cir.lines`，再由采样器在 `target/prof/` 新建一次性的 `jit-<进程号>.map`。已有同名文件时停止，采样结束后删除映射。`--seconds N` 到时终止被测程序，输出报告并返回 124。`--hz`、`--top`、`--seconds` 在编译前按 [cfprof 的取值范围](cfprof.md)校验。
 
 ## tea jit
 
@@ -142,4 +143,4 @@ tea jit [file.cf] [-I dir]... [--compiler path] [--jit path] [--target name] [--
 
 `--emit-cir` 不走原生链接清单。Tea 用旁边的 `.cir.inputs` 校验工作目录、完整编译命令（含入口、有序搜索路径和目标）、编译器内容、入口、入口目录与搜索目录及默认 `library/std/src` 下的 `.cf`、`.cfc` 路径与内容，以及 CIR 内容。保留时间戳的修改、新增覆盖和删除都会触发重建。扫描失败时禁用复用，未引用文件变化也可能重建。同一输出目录按单写者使用。
 
-`--jit path` 指定 `cfjit`，默认从 `PATH` 查找。`--target name` 传给编译器和 JIT，切换目标自动重建。跨架构时需提供目标版 `cfjit`，用 `--runner cmd` 指定单个模拟器可执行文件。`cfjit --cache` 在模块旁缓存 `.cim`，按模块内容和运行模式复用。返回程序退出码，前端失败时返回 1。
+`--jit path` 指定 `cfjit`，默认从 `PATH` 查找。`--target name` 传给编译器和 JIT，切换目标自动重建。跨架构时需提供目标版 `cfjit`，用 `--runner cmd` 指定单个模拟器可执行文件。`cfjit --cache` 在模块旁缓存 `.cim`，按 [CIM3](../../coffee/jit/README.md) 校验工具、模块内容、验证设置、目标和运行模式。返回程序退出码，前端失败时返回 1。

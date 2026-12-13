@@ -1,0 +1,97 @@
+# Parse /proc/self/cmdline without opening any files or starting a child.
+from txt import *
+from prof_flags import *
+
+class ProfOptions:
+    hz: int
+    top: int
+    seconds: int
+    lines_path: Txt
+    folded_path: Txt
+    syms_path: Txt
+    jit_map: Txt
+    argc: int
+    # Only a successful parse publishes the index of the program.
+    program: int
+    error: Txt
+
+    def period_ns(self) -> int:
+        return 1000000000 // self.hz
+
+    def limit_ns(self) -> int:
+        return self.seconds * 1000000000
+
+def word_at(raw: &Txt, k: int) -> Txt:
+    let w = new_txt()
+    let n = 0
+    for i in 0..raw.n:
+        if raw.b[i] == 0:
+            if n == k:
+                break
+            n += 1
+        elif n == k:
+            w.put_byte(raw.b[i])
+    return w
+
+def count_words(raw: &Txt) -> int:
+    let n = 0
+    for i in 0..raw.n:
+        if raw.b[i] == 0:
+            n += 1
+    return n
+
+def parse_options(raw: &Txt) -> ProfOptions:
+    let p = ProfOptions(hz=997, top=25, seconds=0, lines_path=new_txt(), folded_path=new_txt(), syms_path=new_txt(), jit_map=new_txt(), argc=count_words(raw), program=-1, error=new_txt())
+    let i = 1
+    while i < p.argc:
+        let w = word_at(raw, i)
+        if w.is("--"):
+            i += 1
+            break
+        if w.n == 0 or w.b[0] != '-':
+            break
+        let limit = prof_limit(&w)
+        if limit == 0 and not w.is("--lines") and not w.is("--folded") and not w.is("--syms") and not w.is("--jit-map"):
+            p.error.put("unknown option '")
+            p.error.put_all(&w)
+            p.error.put("'")
+            return p
+        let value = word_at(raw, i + 1)
+        # A negative number gets the range diagnostic. A path beginning
+        # with '-' must be written with a directory prefix such as ./.
+        let dash = value.n > 0 and value.b[0] == '-'
+        let next_option = dash and value.n > 1 and value.b[1] == '-'
+        if value.n == 0 or next_option or (limit == 0 and dash):
+            p.error.put_all(&w)
+            p.error.put(" requires a value")
+            return p
+        if limit > 0:
+            let n = prof_decimal(&value, limit)
+            if n == 0:
+                p.error.put_all(&w)
+                p.error.put(" requires a positive decimal integer in 1..")
+                p.error.put_int(limit)
+                p.error.put(", got '")
+                p.error.put_all(&value)
+                p.error.put("'")
+                return p
+            if w.is("--hz"):
+                p.hz = n
+            elif w.is("--top"):
+                p.top = n
+            else:
+                p.seconds = n
+        elif w.is("--jit-map"):
+            p.jit_map = value
+        elif w.is("--lines"):
+            p.lines_path = value
+        elif w.is("--folded"):
+            p.folded_path = value
+        else:
+            p.syms_path = value
+        i += 2
+    if i >= p.argc or word_at(raw, i).n == 0:
+        p.error.put("missing program")
+        return p
+    p.program = i
+    return p

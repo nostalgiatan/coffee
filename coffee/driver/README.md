@@ -19,6 +19,9 @@ coffee/driver/tools/build-from-seed.sh "$W"
 `coffee/driver/seed/`. It compares `gen1` with `gen2` byte for byte. If they differ,
 `gen2` must reproduce itself as `gen3`. This needs no C compiler, Rust or LLVM.
 The script installs `coffee2`, `tea`, `cfjit` and `cfprof` in `$W`.
+[Packaging](tools/package.sh) copies the library without `target` or `.git`
+directories. A [local standard library snapshot](../../docs/reference/tea-std-install.md)
+can be installed from the extracted `library/std` directory.
 It checks both seeds on x86-64 (cross-compiling for AArch64) and only the native
 seed on AArch64. Add `--refresh` only to replace outdated committed seeds.
 
@@ -39,9 +42,10 @@ coffee2 -c header.h [-o output.cfc]
   `from libc import write of c`. See [module lookup](MODULES.md) and
   [source locations in diagnostics](DIAGNOSTICS.md).
 - `--emit-cir` writes a [portable IR object](../../docs/reference/ir-object.md).
-  `--emit-obj` stops at a native object. The Linux backends emit ELF for x86-64,
-  AArch64 and RV64. `--target=x86_64-windows` emits COFF and uses MinGW-w64 to link.
-- For the three Linux object backends the driver tries the [built-in static linker](../ld/README.md) when
+  `--emit-obj` stops at a native object. Linux targets emit ELF, including the
+  [restricted scalar objects](../../docs/architecture/scalar-objects.md) described below.
+  `--target=x86_64-windows` emits COFF and uses MinGW-w64 to link.
+- On x86-64, AArch64 and RV64 Linux the driver tries the [built-in static linker](../ld/README.md) when
   the bundled runtime and available objects or archives cover the imports.
   `--static` requires a static link. `--dynamic` skips automatic static linking.
   Dynamic linking normally uses `cc`. On x86-64 Linux, `--no-cc` or a missing `cc`
@@ -55,22 +59,41 @@ See the [CLI reference](../../docs/reference/cli.md) for incremental builds, deb
 information, verification and output names. The driver reads arguments from
 `/proc/self/cmdline`.
 
-## Experimental Linux executables
+## Experimental Linux executables and objects
 
-Use the full target name `loongarch64-linux`, `ppc64le-linux` or `mips64el-linux`.
-For example, `coffee2 input.cf --target=ppc64le-linux -O1 -o app` produces a
-static ELF executable for `qemu-ppc64le ./app`. A parameterless `main` can call
-other scalar functions in the module, including recursive functions.
+Use the full name `loongarch64-linux`, `ppc64le-linux` or `mips64el-linux`.
+After expansion and specialization, [scalar.cf](src/scalar.cf) checks the SSA.
+Use `--emit-ir` to inspect it or `--emit-flat` alone to stop before lowering.
 
-After expansion and specialization, [scalar.cf](src/scalar.cf) checks the SSA
-and writes the executable directly. `--static` is optional. `--emit-ir` prints
-the SSA and `--emit-flat` stops before lowering. The driver rejects object,
-CIR, incremental, dynamic and sandbox builds. No runtime or linker is involved.
+By default, `coffee2 input.cf --target=ppc64le-linux -O1 -j 1 -o app` writes a
+static ELF64 executable (`ET_EXEC`) for `qemu-ppc64le ./app`. A parameterless
+`main` can call other scalar functions in the module, including recursive
+functions. External calls are rejected. `--static` is optional.
 
-The [Coffee regression](tests/test_scalar_targets.cf) passed 60 QEMU runs and
-54 rejection checks across the three targets. Put the compiler under test on
-`PATH` as `coffee2` and check the run log for skipped emulators. See the
-[commands, limits and roadmap](../../docs/architecture/targets.md).
+With `--emit-obj`, [scalar_object.cf](src/scalar_object.cf) writes a relocatable
+ELF64 object (`ET_REL`) and stops. The default output for `input.cf` is
+`input.cf.o`. Compile the caller and library separately as in the
+[separate compilation example](../../docs/architecture/scalar-objects.md#如何分开编译).
+
+- Ordinary Coffee imports still expand into one module. For a separate
+  definition, use `from calc import twice of c` with a matching fixed-arity
+  declaration in a user-supplied `calc.cfc`. All arguments and the result
+  must be 64-bit integers. The linker resolves names without checking types.
+- Every function in the object must have `I64` parameters and an `I64` result.
+  Global data, built-in library calls, `cf_syscall` and varargs are rejected.
+  Only an object with `main` defines the reserved `_start` stub. Link exactly
+  one such object. Library objects can omit `main`.
+- Do not combine `--emit-obj` with `--static`, `--emit-flat` or `--align`.
+  Neither path supports CIR, incremental builds, dynamic linking, the
+  Coffee runtime, JIT or sandboxing. See the [CLI limits](../../docs/reference/cli.md#实验标量目标).
+
+The [direct executable regression](tests/test_scalar_targets.cf) passed 60
+QEMU runs and 54 rejection checks. The [object tests](tests/test_scalar_objects.cf)
+used LLD independently to link Coffee objects for 12 QEMU runs across two
+optimization levels and two layouts. All exited with status 60. The driver
+invokes no linker on these targets and needs no LLVM installation. Put the
+compiler under test on `PATH` as `coffee2` and check the logs for `SKIP`
+when LLD or an emulator is missing. See the [acceptance notes](../../docs/architecture/targets.md).
 
 ## Reusing the parsed program
 

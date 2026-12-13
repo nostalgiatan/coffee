@@ -16,15 +16,20 @@ class Tokens:
     col: buf<u32>
     count: int
 
+    def grow(mut self) -> void:
+        let cap = len(self.kind) * 2
+        if cap == 0:
+            cap = 1
+        self.kind = buf_resize(self.kind, cap)
+        self.start = buf_resize(self.start, cap)
+        self.end = buf_resize(self.end, cap)
+        self.line = buf_resize(self.line, cap)
+        self.col = buf_resize(self.col, cap)
+
     def push(mut self, kind: int, start: int, end: int, line: int, col: int) -> void:
         let at = self.count
         if at >= len(self.kind):
-            let cap = (at + 1) * 2
-            self.kind = buf_resize(self.kind, cap)
-            self.start = buf_resize(self.start, cap)
-            self.end = buf_resize(self.end, cap)
-            self.line = buf_resize(self.line, cap)
-            self.col = buf_resize(self.col, cap)
+            self.grow()
         self.kind[at] = u8(kind)
         self.start[at] = u32(start)
         self.end[at] = u32(end)
@@ -52,8 +57,15 @@ class Tokens:
             return -1
         return self.kind[i]
 
+# The caller supplies a slot count, including any layout and Eof tokens.
+def new_tokens_with_capacity(slots: int) -> Tokens:
+    let cap = slots
+    if cap < 0:
+        cap = 0
+    return Tokens(kind=new_buf(u8, cap), start=new_buf(u32, cap), end=new_buf(u32, cap), line=new_buf(u32, cap), col=new_buf(u32, cap), count=0)
+
 def new_tokens() -> Tokens:
-    return Tokens(kind=new_buf(u8, 64), start=new_buf(u32, 64), end=new_buf(u32, 64), line=new_buf(u32, 64), col=new_buf(u32, 64), count=0)
+    return new_tokens_with_capacity(64)
 
 # ---- character classes -------------------------------------------------
 
@@ -62,8 +74,8 @@ def byte(src: &str, i: int) -> int:
         return 0
     return int(src[i])
 
-# The length of the source being lexed. Indexing a `str` costs a walk to its NUL (the bounds
-# check), so scanners read a buffer of source bytes instead.
+# The logical size may be smaller than the backing buffer. In particular,
+# lookahead must ignore any unused capacity after the last source byte.
 let lexed_len = 0
 
 # Byte `i` of the source being lexed; 0 outside it.
@@ -79,85 +91,128 @@ def is_hex(c: int) -> bool:
     return is_digit(c) or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F')
 
 def is_alpha(c: int) -> bool:
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_'
+    # ASCII letters differ only in bit 5. Folding leaves high bytes high.
+    let lower = c | 32
+    return (lower >= 'a' and lower <= 'z') or c == '_'
 
 def is_ident(c: int) -> bool:
     return is_alpha(c) or is_digit(c)
 
 # ---- keywords ----------------------------------------------------------
 
-# The keywords, separated by spaces, in the order of the `Kw` token kinds from `KwDef` on.
-def keyword_table() -> str:
-    return "def c class type packed enum of if elif else while for in match let take mut clone del raise return break continue as True False int float bool str void and or not"
+# The first byte already matched. Check the whole remaining spelling,
+# including the length, before accepting a keyword.
+def keyword_matches(src: &buf<int>, s: int, n: int, word: &str) -> bool:
+    if n != len(word):
+        return False
+    for k in 1..n:
+        if src[s + k] != word[k]:
+            return False
+    return True
 
-# The keyword text with, after it, their number and the (start, length) of each.
-def keyword_index(text: &buf<int>, tn: int) -> buf<int>:
-    let nk = 0
-    for p in 0..tn:
-        if text[p] == ' ':
-            nk = nk + 1
-    nk = nk + 1
-    let out: buf<int> = new_buf(int, tn + 2 + 2 * nk)
-    for p in 0..tn:
-        out[p] = text[p]
-    out[tn] = nk
-    let idx = 0
-    let p = 0
-    while p < tn:
-        let q = p
-        while q < tn and text[q] != ' ':
-            q = q + 1
-        out[tn + 1 + 2 * idx] = p
-        out[tn + 2 + 2 * idx] = q - p
-        idx = idx + 1
-        p = q + 1
-    return out
-
-def keyword_scan(src: &buf<int>, s: int, e: int, table: &buf<int>, tn: int) -> int:
+# Only inspect candidates with this initial. No per-lex keyword buffers.
+def word_kind(src: &buf<int>, s: int, e: int) -> int:
     let n = e - s
-    # the longest keyword is `continue`; no keyword starts with any other letter than these
-    if n > 8:
-        return -1
-    let c0 = sbyte(src, s)
-    if (c0 < 'a' and c0 != 'T' and c0 != 'F') or c0 > 'w':
-        return -1
-    # `table` holds the text, then the number of keywords and a (start, length) pair for each
-    let nk = table[tn]
-    let idx = 0
-    while idx < nk:
-        let p = table[tn + 1 + 2 * idx]
-        if table[tn + 2 + 2 * idx] == n and table[p] == c0:
-            let same = True
-            for k in 1..n:
-                if sbyte(src, s + k) != table[p + k]:
-                    same = False
-                    break
-            if same:
-                return idx
-        idx = idx + 1
-    return -1
-
-# Token kind of the word at [s, e): a keyword kind or Ident.
-def word_kind(src: &buf<int>, s: int, e: int, table: &buf<int>, tn: int) -> int:
-    let idx = keyword_scan(src, s, e, table, tn)
-    if idx < 0:
+    let c = src[s]
+    if n == 1:
+        if c == 'c':
+            return int(Tk.KwC)
         return int(Tk.Ident)
-    let kind = int(Tk.KwDef) + idx
-    if kind <= int(Tk.KwVoid):
-        return kind
-    if kind == int(Tk.KwVoid) + 1:
-        return int(Tk.And)
-    if kind == int(Tk.KwVoid) + 2:
-        return int(Tk.Or)
-    return int(Tk.Not)
+    if n > 8:
+        return int(Tk.Ident)
+    if c == 'i':
+        if keyword_matches(src, s, n, "int"):
+            return int(Tk.KwInt)
+        if keyword_matches(src, s, n, "if"):
+            return int(Tk.KwIf)
+        if keyword_matches(src, s, n, "in"):
+            return int(Tk.KwIn)
+    elif c == 'l':
+        if keyword_matches(src, s, n, "let"):
+            return int(Tk.KwLet)
+    elif c == 'r':
+        if keyword_matches(src, s, n, "return"):
+            return int(Tk.KwReturn)
+        if keyword_matches(src, s, n, "raise"):
+            return int(Tk.KwRaise)
+    elif c == 'd':
+        if keyword_matches(src, s, n, "def"):
+            return int(Tk.KwDef)
+        if keyword_matches(src, s, n, "del"):
+            return int(Tk.KwDel)
+    elif c == 'e':
+        if keyword_matches(src, s, n, "else"):
+            return int(Tk.KwElse)
+        if keyword_matches(src, s, n, "elif"):
+            return int(Tk.KwElif)
+        if keyword_matches(src, s, n, "enum"):
+            return int(Tk.KwEnum)
+    elif c == 'a':
+        if keyword_matches(src, s, n, "and"):
+            return int(Tk.And)
+        if keyword_matches(src, s, n, "as"):
+            return int(Tk.KwAs)
+    elif c == 'o':
+        if keyword_matches(src, s, n, "or"):
+            return int(Tk.Or)
+        if keyword_matches(src, s, n, "of"):
+            return int(Tk.KwOf)
+    elif c == 'm':
+        if keyword_matches(src, s, n, "mut"):
+            return int(Tk.KwMut)
+        if keyword_matches(src, s, n, "match"):
+            return int(Tk.KwMatch)
+    elif c == 'f':
+        if keyword_matches(src, s, n, "for"):
+            return int(Tk.KwFor)
+        if keyword_matches(src, s, n, "float"):
+            return int(Tk.KwFloat)
+    elif c == 'c':
+        if keyword_matches(src, s, n, "class"):
+            return int(Tk.KwClass)
+        if keyword_matches(src, s, n, "clone"):
+            return int(Tk.KwClone)
+        if keyword_matches(src, s, n, "continue"):
+            return int(Tk.KwContinue)
+    elif c == 't':
+        if keyword_matches(src, s, n, "take"):
+            return int(Tk.KwTake)
+        if keyword_matches(src, s, n, "type"):
+            return int(Tk.KwType)
+    elif c == 'b':
+        if keyword_matches(src, s, n, "bool"):
+            return int(Tk.KwBool)
+        if keyword_matches(src, s, n, "break"):
+            return int(Tk.KwBreak)
+    elif c == 's' and keyword_matches(src, s, n, "str"):
+        return int(Tk.KwStr)
+    elif c == 'n' and keyword_matches(src, s, n, "not"):
+        return int(Tk.Not)
+    elif c == 'w' and keyword_matches(src, s, n, "while"):
+        return int(Tk.KwWhile)
+    elif c == 'v' and keyword_matches(src, s, n, "void"):
+        return int(Tk.KwVoid)
+    elif c == 'p' and keyword_matches(src, s, n, "packed"):
+        return int(Tk.KwPacked)
+    elif c == 'T' and keyword_matches(src, s, n, "True"):
+        return int(Tk.KwTrue)
+    elif c == 'F' and keyword_matches(src, s, n, "False"):
+        return int(Tk.KwFalse)
+    return int(Tk.Ident)
 
 # ---- operators ---------------------------------------------------------
 
 # Kind of the two-byte operator (a, b), or -1.
 def op2_kind(a: int, b: int) -> int:
-    if a == '/' and b == '/':
-        return int(Tk.SlashSlash)
     if b == '=':
+        if a == '=':
+            return int(Tk.EqEq)
+        if a == '!':
+            return int(Tk.NotEq)
+        if a == '<':
+            return int(Tk.Le)
+        if a == '>':
+            return int(Tk.Ge)
         if a == '+':
             return int(Tk.PlusEq)
         if a == '-':
@@ -168,28 +223,39 @@ def op2_kind(a: int, b: int) -> int:
             return int(Tk.SlashEq)
         if a == '%':
             return int(Tk.PercentEq)
-    if a == '<' and b == '<':
-        return int(Tk.Shl)
-    if a == '>' and b == '>':
-        return int(Tk.Shr)
-    if (a == '&' and b == '&') or (a == '|' and b == '|'):
-        return int(Tk.Error)
-    if a == '=' and b == '=':
-        return int(Tk.EqEq)
-    if a == '!' and b == '=':
-        return int(Tk.NotEq)
-    if a == '<' and b == '=':
-        return int(Tk.Le)
-    if a == '>' and b == '=':
-        return int(Tk.Ge)
-    if a == '-' and b == '>':
+    elif a == b:
+        if a == '.':
+            return int(Tk.DotDot)
+        if a == '/':
+            return int(Tk.SlashSlash)
+        if a == '<':
+            return int(Tk.Shl)
+        if a == '>':
+            return int(Tk.Shr)
+        if a == '&' or a == '|':
+            return int(Tk.Error)
+    elif a == '-' and b == '>':
         return int(Tk.Arrow)
-    if a == '.' and b == '.':
-        return int(Tk.DotDot)
     return -1
 
 # Kind of the one-byte operator or delimiter c, or -1.
 def op1_kind(c: int) -> int:
+    if c == '.':
+        return int(Tk.Dot)
+    if c == ',':
+        return int(Tk.Comma)
+    if c == '(':
+        return int(Tk.LParen)
+    if c == ')':
+        return int(Tk.RParen)
+    if c == ':':
+        return int(Tk.Colon)
+    if c == '=':
+        return int(Tk.Assign)
+    if c == '[':
+        return int(Tk.LBracket)
+    if c == ']':
+        return int(Tk.RBracket)
     if c == '+':
         return int(Tk.Plus)
     if c == '-':
@@ -216,24 +282,8 @@ def op1_kind(c: int) -> int:
         return int(Tk.Question)
     if c == '~':
         return int(Tk.Tilde)
-    if c == '=':
-        return int(Tk.Assign)
-    if c == '.':
-        return int(Tk.Dot)
-    if c == ',':
-        return int(Tk.Comma)
     if c == ';':
         return int(Tk.Semi)
-    if c == ':':
-        return int(Tk.Colon)
-    if c == '(':
-        return int(Tk.LParen)
-    if c == ')':
-        return int(Tk.RParen)
-    if c == '[':
-        return int(Tk.LBracket)
-    if c == ']':
-        return int(Tk.RBracket)
     if c == '{':
         return int(Tk.LBrace)
     if c == '}':
@@ -282,8 +332,8 @@ def ends_in_type_args(t: &Tokens) -> bool:
 # the radix: 2, 8, 10 or 16.
 def scan_digits(src: &buf<int>, i: int, radix: int) -> int:
     let j = i
-    while True:
-        let c = sbyte(src, j)
+    while j < lexed_len:
+        let c = src[j]
         let ok = c == '_'
         if radix == 16:
             ok = ok or is_hex(c)
@@ -300,14 +350,15 @@ def scan_digits(src: &buf<int>, i: int, radix: int) -> int:
 
 def skip_ident(src: &buf<int>, i: int) -> int:
     let j = i
-    while is_ident(sbyte(src, j)):
+    while j < lexed_len and is_ident(src[j]):
         j = j + 1
     return j
 
-# Scans a number starting at i. Returns the end, negated when malformed.
-# Whether it is a float is a separate question: `number_is_float`.
-def scan_number(src: &buf<int>, i: int) -> int:
-    let c0 = sbyte(src, i)
+# Return the exclusive end and classify in the same pass. A malformed
+# exponent leaves its sign for the next token, just like other suffixes.
+def scan_number(src: &buf<int>, i: int, mut kind: int) -> int:
+    kind = int(Tk.Int)
+    let c0 = src[i]
     let c1 = sbyte(src, i + 1)
     let j = i
     if c0 == '0' and (c1 == 'x' or c1 == 'X' or c1 == 'b' or c1 == 'B' or c1 == 'o' or c1 == 'O'):
@@ -318,11 +369,13 @@ def scan_number(src: &buf<int>, i: int) -> int:
             radix = 8
         j = scan_digits(src, i + 2, radix)
         if j == i + 2 or is_ident(sbyte(src, j)):
-            return 0 - (skip_ident(src, j) + 1)
+            kind = int(Tk.Error)
+            return skip_ident(src, j)
         return j
-    j = scan_digits(src, i, 10)
+    j = scan_digits(src, i + 1, 10)
     if sbyte(src, j) == '.' and is_digit(sbyte(src, j + 1)):
-        j = scan_digits(src, j + 1, 10)
+        kind = int(Tk.Float)
+        j = scan_digits(src, j + 2, 10)
     let e = sbyte(src, j)
     if e == 'e' or e == 'E':
         let k = j + 1
@@ -330,21 +383,12 @@ def scan_number(src: &buf<int>, i: int) -> int:
         if sg == '+' or sg == '-':
             k = k + 1
         if is_digit(sbyte(src, k)):
-            j = scan_digits(src, k, 10)
+            kind = int(Tk.Float)
+            j = scan_digits(src, k + 1, 10)
     if is_ident(sbyte(src, j)):
-        return 0 - (skip_ident(src, j) + 1)
+        kind = int(Tk.Error)
+        return skip_ident(src, j)
     return j
-
-def number_is_float(src: &buf<int>, s: int, e: int) -> bool:
-    if sbyte(src, s) == '0':
-        let c1 = sbyte(src, s + 1)
-        if c1 == 'x' or c1 == 'X' or c1 == 'b' or c1 == 'B' or c1 == 'o' or c1 == 'O':
-            return False
-    for k in s..e:
-        let c = sbyte(src, k)
-        if c == '.' or c == 'e' or c == 'E':
-            return True
-    return False
 
 # Validates the escape whose backslash is at i; returns its length or 0.
 def escape_len(src: &buf<int>, i: int) -> int:
@@ -448,7 +492,7 @@ def scan_char(src: &buf<int>, i: int) -> int:
 # End of the `# ...` line comment at i (the newline is not consumed).
 def skip_line_comment(src: &buf<int>, i: int) -> int:
     let j = i
-    while j < lexed_len and sbyte(src, j) != '\n':
+    while j < lexed_len and src[j] != '\n':
         j = j + 1
     return j
 
@@ -514,10 +558,6 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
         t.push(int(Tk.Eof), 0, 0, 1, 1)
         return
     lexed_len = size
-    let kt = keyword_table()
-    let kn = len(kt)
-    let kws0 = bytes_of_str(&kt)
-    let kws = keyword_index(&kws0, kn)
     let stack = new_buf(int, 128)
     let sp = 1
     let depth = 0
@@ -530,14 +570,16 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
             # Measure indentation; blank and comment-only lines are ignored.
             let ind = 0
             let j = i
-            while sbyte(src, j) == ' ' or sbyte(src, j) == '\t':
-                if sbyte(src, j) == '\t':
+            let c = sbyte(src, j)
+            while c == ' ' or c == '\t':
+                if c == '\t':
                     t.push(int(Tk.Error), j, j + 1, line, j - line_start + 1)
                     ind = ind + 4
                 else:
                     ind = ind + 1
                 j = j + 1
-            while starts_block_comment(src, j):
+                c = sbyte(src, j)
+            while c == '/' and sbyte(src, j + 1) == '*':
                 let end = skip_block_comment(src, j)
                 if end < 0:
                     break
@@ -546,9 +588,10 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
                     line = line + count_newlines(src, j, end)
                     line_start = nl
                 j = end
-                while sbyte(src, j) == ' ' or sbyte(src, j) == '\t':
+                c = sbyte(src, j)
+                while c == ' ' or c == '\t':
                     j = j + 1
-            let c = sbyte(src, j)
+                    c = sbyte(src, j)
             if j >= n:
                 i = j
             elif c == '\n' or c == '\r':
@@ -559,7 +602,7 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
                     i = i + 1
                     line = line + 1
                     line_start = i
-            elif starts_line_comment(src, j):
+            elif c == '#':
                 i = skip_line_comment(src, j)
             else:
                 i = j
@@ -593,9 +636,9 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
                 line = line + 1
                 line_start = i
                 at_bol = depth == 0 and not cont
-            elif starts_line_comment(src, i):
+            elif c == '#':
                 i = skip_line_comment(src, i)
-            elif starts_block_comment(src, i):
+            elif c == '/' and sbyte(src, i + 1) == '*':
                 let e = skip_block_comment(src, i)
                 if e < 0:
                     e = 0 - e
@@ -606,14 +649,9 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
                     line_start = nl
                 i = e
             elif is_digit(c):
-                let e = scan_number(src, i)
-                if e < 0:
-                    e = 0 - e - 1
-                    t.push(int(Tk.Error), i, e, line, col)
-                elif number_is_float(src, i, e):
-                    t.push(int(Tk.Float), i, e, line, col)
-                else:
-                    t.push(int(Tk.Int), i, e, line, col)
+                let kind = int(Tk.Int)
+                let e = scan_number(src, i, &mut kind)
+                t.push(kind, i, e, line, col)
                 i = e
             elif c == 'f' and sbyte(src, i + 1) == '"':
                 let e = scan_fstring(src, i + 1)
@@ -624,10 +662,8 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
                     t.push(int(Tk.FStr), i, e, line, col)
                 i = e
             elif is_alpha(c):
-                let e = i + 1
-                while is_ident(sbyte(src, e)):
-                    e = e + 1
-                t.push(word_kind(src, i, e, &kws, kn), i, e, line, col)
+                let e = skip_ident(src, i + 1)
+                t.push(word_kind(src, i, e), i, e, line, col)
                 i = e
             elif c == '"':
                 let e = scan_string(src, i)

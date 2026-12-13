@@ -40,6 +40,42 @@ def read_file(path: &str) -> str raises Error:
         raise Error(int(IoCode.Close), f"close after read failed: {path}")
     return data
 
+# Linux O_WRONLY | O_CREAT with O_APPEND or O_TRUNC respectively.
+def file_write_flags(append: bool) -> int:
+    if append:
+        return 1089
+    return 577
+
+class FileWriter:
+    fd: int
+
+    def create(path: str) -> FileWriter raises Error:
+        let fd = file_open_mode(&path, file_write_flags(False), "write")?
+        return FileWriter(fd=fd)
+
+    def append(path: str) -> FileWriter raises Error:
+        let fd = file_open_mode(&path, file_write_flags(True), "append")?
+        return FileWriter(fd=fd)
+
+    def write(self, data: &str) -> void raises Error:
+        if self.fd < 0:
+            raise Error(int(IoCode.Write), "cannot write: file is closed")
+        if not write_all_fd(self.fd, data):
+            raise Error(int(IoCode.Write), f"write failed on fd {self.fd}")
+
+    def close(mut self) -> void raises Error:
+        let fd = self.fd
+        if fd < 0:
+            return
+        # Even on failure the kernel may already have reused this number.
+        self.fd = -1
+        if not sys_close(fd):
+            raise Error(int(IoCode.Close), f"close after write failed on fd {fd}")
+
+    def __drop__(self) -> void:
+        if self.fd >= 0:
+            sys_close(self.fd)
+
 def file_write_mode(path: &str, data: &str, flags: int, operation: &str) -> void raises Error:
     let fd = file_open_mode(path, flags, operation)?
     let ok = write_all_fd(fd, data)
@@ -49,12 +85,11 @@ def file_write_mode(path: &str, data: &str, flags: int, operation: &str) -> void
     if not closed:
         raise Error(int(IoCode.Close), f"close after {operation} failed: {path}")
 
-# Linux O_WRONLY | O_CREAT with O_TRUNC or O_APPEND respectively.
 def write_file(path: &str, data: &str) -> void raises Error:
-    file_write_mode(path, data, 577, "write")?
+    file_write_mode(path, data, file_write_flags(False), "write")?
 
 def append_file(path: &str, data: &str) -> void raises Error:
-    file_write_mode(path, data, 1089, "append")?
+    file_write_mode(path, data, file_write_flags(True), "append")?
 
 def read_lines(path: &str) -> StrBuf raises Error:
     let text = read_file(path)?

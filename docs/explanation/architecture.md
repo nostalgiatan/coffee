@@ -15,7 +15,7 @@
 
 ## 2. 一张图
 
-下图从需要编译的源码开始，展示常规目标的对象和 JIT 路径。命中静态构建清单时，驱动在进入前端前返回。[实验目标](../architecture/targets.md) `loongarch64-linux`、`ppc64le-linux` 和 `mips64el-linux` 可将整数运算、分支、循环、模块内调用和递归直接编译为静态 ELF，不支持目标文件、JIT、运行时或自举。
+下图从需要编译的源码开始，展示常规目标的对象和 JIT 路径。命中静态构建清单时，驱动在进入前端前返回。[实验目标](../architecture/targets.md) `loongarch64-linux`、`ppc64le-linux` 和 `mips64el-linux` 可将整数运算、分支、循环、模块内调用和递归直接编译为静态 ELF，也能输出[带调用重定位的对象](../architecture/scalar-objects.md)。尚未接入通用链接器、JIT、运行时或自举。
 
 ```
  .cf ─► 前端(词法 → 语法 → 名字 → 类型 → 所有权) ─► IR(SSA) ─► modopt ─┬─► .cir(可移植对象,legalize 之前)
@@ -147,7 +147,7 @@
 Linux 上优先使用[按名隔离调用](../../coffee/jit/ISOLATION.md)，可传 0–8 个 i64，返回 i64 或 void。库内隔离接口要求单线程。多线程宿主可启动独立 worker，并用 `--timeout-ms` 限制直接子进程的执行时间。进程隔离不限制文件、网络或其他权限。需要机器码沙盒时另用 `cfjit --sandbox`。
 
 - **映像**:代码加桩、只读数据、可写数据、槽。加载器映射成可写,填槽,再切成读执行、读、读写,**从不同时可写可执行**。外部调用经桩和槽,名字表 `Exports` 放宿主函数和先载入的模块定义的函数。
-- **格式**:`.cir`(可移植对象)、`.cim`(带符号和导入的映像,CIM2)。
+- **格式**采用 `.cir` 存放 IR，`.cim` 存放含符号和导入的机器码映像。[CIM3](jit-design.md) 校验工具内容、目标、模式、验证设置和完整 CIR。
 - **库**:`libcfjit.a`/`.so` + `cfjit.h`,纯 C ABI(整数和指针):`new/free/register/load/unsafe_sym/replace/unload`。热替换的粒度是**模块**,旧模块保持映射由宿主确认安静后卸载;一次一个线程;每个模块有自己的堆。没有 `main` 的库靠 `cf_init` 给模块级变量赋值;`--pic` 把非 `c def` 的符号隐藏;`cf_syscall` 的桩由目标层给出。
 - **跨系统**:`mmap`/`mprotect` 换成 `VirtualAlloc`/`VirtualProtect`;aarch64 写完代码要做指令缓存同步;macOS 要 `MAP_JIT`;陷阱用信号或结构化异常。
 

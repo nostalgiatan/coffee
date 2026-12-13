@@ -18,9 +18,16 @@
 | 机器码与目标文件 | `ir/src/target.cf`、`gen*.cf`、`asm*.cf`、`elf.cf`、`coff.cf` | 生成机器码和重定位信息。Linux 的 x86-64、AArch64 和 RV64 输出 ELF64 对象，x86-64 Windows 输出 COFF。 |
 | 运行时与链接 | `driver/src/static_link.cf`、`ld/`、`rt/` | 内置静态链接器可对标记了 `.cf_gc1` 的对象压实可达数据。其他对象保守保留数据。外部链接器遵循其自身规则。 |
 
-整程序和对象输出走 `build_ast`，CIR 走 `build_cir_ast`，增量构建走 `build_incremental`。三条路径都接收驱动处理过的 `Ast`。前两条按需追加数字格式化代码，CIR 还追加最小运行时，均只扫描新增段。增量构建单独编译和缓存运行时对象。
+常规后端的整程序和对象输出走 `build_ast`，CIR 走 `build_cir_ast`，增量构建走 `build_incremental`。三条路径都接收驱动处理过的 `Ast`。前两条按需追加数字格式化代码，CIR 还追加最小运行时，均只扫描新增段。增量构建单独编译和缓存运行时对象。
 
-[实验目标](../architecture/targets.md) `loongarch64-linux`、`ppc64le-linux` 和 `mips64el-linux` 支持整数运算、分支、循环、模块内直接调用和递归，直接写出静态 ELF。它们不支持目标文件、JIT、运行时或自举。
+## 实验目标的两种 ELF 输出
+
+[实验目标](../architecture/targets.md) `loongarch64-linux`、`ppc64le-linux` 和 `mips64el-linux` 在导入展开和调用特化后进入 [`scalar_program`](../../coffee/driver/src/scalar.cf)。它通过 `module_ast` 完成检查、降低和优化，验证每个保留函数的 SSA。两条路径共用栈帧布局和参数搬运，均在函数内回填分支。
+
+- 默认直接生成静态 `ET_EXEC`。入口桩调用无参 `main`，再以其结果退出。驱动在模块内解析并回填所有直接调用，支持递归，拒绝外部调用。
+- `--emit-obj` 改由 [`scalar_object.cf`](../../coffee/driver/src/scalar_object.cf) 写出 `ET_REL`。每个保留的直接调用都有一条重定位，包括同一对象内的调用。有 `main` 才生成 `_start`。库可省略入口。对象中所有函数的参数和结果限于 `I64`，外部调用只接受用户 `.cfc` 中的定参声明，参数和返回值均须为 64 位整数。驱动写入并回读对象后返回。
+
+[跨对象验收](../architecture/scalar-objects.md)另用 LLD 静态链接两个 Coffee 对象，再由 QEMU 运行。驱动不调用 LLD，也未接入 Coffee 链接器、运行时、JIT 或沙盒。
 
 ## 增量构建复用了什么
 

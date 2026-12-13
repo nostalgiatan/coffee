@@ -1,0 +1,170 @@
+# Exercise the real CLI in tea's private test directory.
+# A successful exit alone cannot distinguish a hit from regeneration.
+from txt import *
+from cstr import *
+from files import *
+from cir import *
+from imgfile import *
+from libc import system, chmod, access, strstr, getenv of c
+
+# Build this checkout, even when PATH still contains a bootstrap cfjit.
+# An absolute CFJIT path allows testing an already built binary.
+def test_tool() -> Txt:
+    let supplied = getenv("CFJIT")
+    if int(supplied) != 0:
+        let path = supplied as str
+        return read_file(&txt_of(&path))
+    let dirs = "-I ../../../src -I ../../../../ld/src -I ../../../../driver/src -I ../../../../ir/src -I ../../../../own/src -I ../../../../types/src -I ../../../../sema/src -I ../../../../parser/src -I ../../../../lexer/src"
+    if system(f"coffee2 -j 1 -O1 ../../../src/main.cf {dirs} --verify --static --no-cc -o cfjit") != 0:
+        return new_txt()
+    return read_file(&txt_of("cfjit"))
+
+def check(label: &str, options: &str, status: int, hit: bool) -> int:
+    let rc = system(f"./local-jit app.cir --cache --time {options} > phases 2>&1")
+    let log = read_file(&txt_of("phases"))
+    let phases = txt_str(&log)
+    let done = int(strstr(phases, "after the drop of the IR")) != 0
+    let generated = int(strstr(phases, "generate (done at)")) != 0
+    if rc == status * 256 and done and generated != hit:
+        say(f"{label}  generated={generated} exit={status}\n")
+        return 0
+    say(f"MISS {label}, wait status {rc}, expected exit {status}, hit {hit}\n{phases}")
+    return 1
+
+def emit(value: int, level: &str) -> bool:
+    let src = txt_of(&f"def main() -> int:\n    return {value}\n")
+    if not write_complete(&txt_of("app.cf"), &src):
+        return False
+    return system(f"coffee2 -j 1 {level} -g app.cf --emit-cir -o app.cir") == 0
+
+# Place a valid but incompatible image at the precise path being probed.
+def displaced(src: &str, dest: &str, options: &str) -> int:
+    let data = read_file(&txt_of(src))
+    if data.n <= 0 or not write_complete(&txt_of(dest), &data):
+        return 1
+    let m = check(dest, &f"--no-run {options}", 0, False)
+    return m + check(dest, &f"--no-run {options}", 0, True)
+
+# Keep every other input fixed. A foreign key and an old version each
+# have a valid checksum, so a rejection cannot be due to file damage.
+def incompatible(tool: &Txt, cache: &Txt) -> int:
+    let cir = read_file(&txt_of("app.cir"))
+    let digest = fnv64(tool, tool.n, fnv64_start())
+    let native = cim_key(&cir, digest, arch_x86_64(), 0, True)
+    let arm = cim_key(&cir, digest, arch_aarch64(), 0, True)
+    let rv = cim_key(&cir, digest, arch_riscv64(), 0, True)
+    let data = read_file(cache)
+    let im = blank_image()
+    let at = read_cim(&data, native, &mut im)
+    if at < 0 or native == arm or native == rv or arm == rv:
+        say("MISS target keys or executable digest\n")
+        return 1
+    if not write_complete(cache, &write_cim(&im, at, arm)):
+        return 1
+    let m = check("foreign target key", "--no-run", 0, False)
+    data.b[3] = '2'
+    data.n -= 8
+    let checksum = fnv64(&data, data.n, fnv64_start())
+    w64(&mut data, checksum)
+    if not write_complete(cache, &data):
+        return m + 1
+    return m + check("CIM2 with current key", "--no-run", 0, False)
+
+# A return type mismatch survives CIR decoding but fails IR verification.
+# Only generate the image. Never run this fixture.
+def require_verify() -> int:
+    let path = txt_of("app.cir")
+    let lw = new_lower()
+    if read_cir(&read_file(&path), &mut lw) != 0:
+        return 1
+    let id = lw.names.find(&txt_of("main"))
+    for i in 0..lw.lib.nf:
+        if lw.lib.f_id[i] == id:
+            lw.lib.f_ret[i] = int(Rp.I32)
+    if not write_complete(&path, &write_cir(&lw, lw.opt)):
+        return 1
+    let m = check("unchecked return type", "--no-verify --no-run", 0, False)
+    m += check("unchecked return type hit", "--no-verify --no-run", 0, True)
+    let rc = system("./local-jit app.cir --cache --no-run > verify.log 2>&1")
+    let log = read_file(&txt_of("verify.log"))
+    if rc != 2 * 256 or int(strstr(txt_str(&log), "did not pass the check")) == 0:
+        say("MISS default verifier accepted unchecked image\n")
+        return m + 1
+    return m
+
+def main() -> int:
+    let tool = test_tool()
+    let local = txt_of("local-jit")
+    let cache = txt_of("app.cir.cim")
+    remove_file(&local)
+    remove_file(&cache)
+    # An inert trailer lets us change only the last byte of the private copy.
+    if tool.n <= 0:
+        return 1
+    tool.put_byte(1)
+    if not write_complete(&local, &tool) or chmod("local-jit", 493) != 0 or not emit(17, "-O0"):
+        return 1
+    if system("touch -t 200001010000 local-jit app.cir") != 0:
+        return 1
+    let m = check("cold", "--no-run", 0, False)
+    m += check("hit", "", 17, True)
+    m += incompatible(&tool, &cache)
+    tool.b[tool.n - 1] = 2
+    if not write_complete(&local, &tool) or system("touch -r app.cir local-jit") != 0:
+        return m + 1
+    m += check("same path, size and mtime, new JIT", "", 17, False)
+    m += check("new JIT hit", "", 17, True)
+    if system("touch local-jit") != 0:
+        return m + 1
+    m += check("same bytes, new mtime", "", 17, True)
+    m += check("disable verifier", "--no-verify", 17, False)
+    m += check("unchecked hit", "--no-verify", 17, True)
+    m += check("require verifier", "", 17, False)
+
+    let lines = txt_of("app.cir.lines")
+    remove_file(&lines)
+    m += check("line table", "--lines --no-run", 0, False)
+    if read_file(&lines).n <= 0:
+        say("MISS line table\n")
+        m += 1
+    m += check("debug info", "--gdb --no-run", 0, False)
+    m += check("ordinary entry kept", "", 17, True)
+
+    m += displaced("app.cir.cim", "app.cir.sbx.cim", "--sandbox")
+    m += displaced("app.cir.sbx.cim", "app.cir.sbxb.cim", "--sandbox=base")
+    m += check("sandbox hit", "--sandbox --allow=", 17, True)
+
+    let first = read_file(&txt_of("app.cir"))
+    if not emit(18, "-O0") or system("touch -t 200001010000 app.cir") != 0:
+        return m + 1
+    let second = read_file(&txt_of("app.cir"))
+    if first.n != second.n or first.same(&second):
+        say("bad same-size CIR fixture\n")
+        return m + 1
+    m += check("same size and mtime, new CIR", "", 18, False)
+    m += check("new CIR hit", "", 18, True)
+    if not emit(18, "-O1"):
+        return m + 1
+    m += check("optimized CIR", "", 18, False)
+    let damaged = read_file(&cache)
+    if damaged.n <= 0:
+        return m + 1
+    damaged.b[damaged.n - 1] = damaged.b[damaged.n - 1] ^ 1
+    if not write_complete(&cache, &damaged):
+        return m + 1
+    m += check("bad checksum", "", 18, False)
+    m += check("repaired entry", "", 18, True)
+    # An execute-only JIT must not reuse or publish an unidentified image.
+    if chmod("local-jit", 73) != 0:
+        return m + 1
+    if access("local-jit", 4) != 0:
+        m += check("unreadable JIT", "", 18, False)
+        m += check("unreadable JIT again", "", 18, False)
+    else:
+        say("SKIP execute-only fixture is readable by this user\n")
+    if chmod("local-jit", 493) != 0:
+        return m + 1
+    m += check("identified entry kept", "", 18, True)
+    m += require_verify()
+    say(f"cfjit image cache: {m} failures\n")
+    return m

@@ -24,6 +24,19 @@ def main() -> int:
     m = m + expect(2, system("test -x proj/target/build/hello"), 0)
     st = system("cd proj && tea run -j 1 > run.log 2>&1")
     m = m + expect(3, (st >> 8) & 255, 42)
+    # Reject invalid numeric options before launching even the compiler.
+    m += expect(5, system("cd proj && tea prof --compiler absent --seconds 0 > badseconds 2>&1"), 512)
+    m += expect(6, system("cd proj && tea prof --compiler absent --top 10001 > badtop 2>&1"), 512)
+    m += expect(7, system("cd proj && tea prof --compiler absent --hz > badhz 2>&1"), 512)
+    # Echoing the arguments needs no tracing privileges.
+    m += expect(8, system("cd proj && tea prof --prof echo --hz 1 --top 3 --seconds 5 -- --top 7 > actual"), 0)
+    let args = read_file(&txt_of("proj/actual"))
+    if not args.is("--lines target/prof/main.lines --hz 1 --top 3 --seconds 5 -- ./target/prof/main --top 7\n"):
+        say(f"unexpected profile command: {txt_str(&args)}\n")
+        m += 1
+    # The profiler and JIT must get the same local map, on opposite sides of --.
+    m += expect(9, system("cd proj && tea prof --jit --cfjit true --prof echo --seconds 1 -- hi > jitargs"), 0)
+    m += expect(10, system("grep -Exq -- '--lines target/prof/main[.]cir[.]lines --seconds 1 --jit-map (target/prof/jit-[0-9]+[.]map) -- true target/prof/main[.]cir --cache --jit-map=\\1 hi' proj/jitargs"), 0)
     write_file(&txt_of("proj/src/main.cf"), &txt_of("def main() -> int:\n    return nope()\n"))
     st = system("cd proj && tea build -j 1 > bad.log 2>&1")
     m = m + expect(4, (st >> 8) & 255, 1)

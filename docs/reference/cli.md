@@ -37,7 +37,7 @@ coffee2 -c header.h [-o output.cfc]
 | `-g` | 输出文件保留符号表(函数和数据的名字、大小、地址)和节头,gdb、perf 能显示名字,并生成 DWARF(版本 4):每个函数一个子程序、一段行号序列、`.debug_frame` 调用帧信息(所以断在函数第一条指令也能 `bt`),gdb 能按源码行下断点、单步、`bt` 显示 `文件:行`,valgrind/callgrind 的报告里有 `文件:行`。文件名是各 `.cf` 源文件(相对路径加编译时的 `PWD`),不是展开后的文本。变量和类型:每个参数和局部变量放在栈帧里,`info args`、`info locals`、`print x`、`print *p`、`ptype` 可用(任何 `-O` 级别都一样,代价是变量不再进寄存器,所以 `-g` 的代码比不带 `-g` 的慢);类的变量显示为指向结构体的指针,`&类` 与类变量是同一个指针,`str` 显示为字符串,`buf`/切片/元组显示为结构体,带 payload 的 enum 显示为 `tag` 加各变体的字段(只有 `tag` 所指的变体有值)。`--static`:DWARF 由自带的链接器生成。`--dynamic`(`cc` 链接):链接后用可执行文件自己的符号表补 DWARF,有变量。`--incremental`:每个文件的目标文件带行号表,链接后补 DWARF,只有行号和回溯,没有变量(各文件分开编译,类型编号不一致)。JIT 见 `cfjit --gdb`。不给 `-g` 时输出没有符号表也没有节头(`--static`),用 `cc` 链接时加 `-s`。 |
 | `--verify` | 常规后端在翻译每个函数前运行 IR 验证器，默认关闭，`tea test` 会开启。实验标量目标始终验证保留的每个函数。 |
 | `--align` | 每个函数从 16 字节边界开始(`tea` 的发布构建加这个)。不给时函数紧挨着放,文件更小。 |
-| `--static` | 实验标量目标默认直接写静态 ELF。常规 Linux 目标把程序与 `rt/src/min.cf` 里用 Coffee 写的 C 库（`malloc`、`calloc`、`free`、`memcpy`、`strlen`、`strdup`、`strcmp`、`open`、`read`、`write`、`close`、`remove`、`access`、`getcwd`、`chmod`、`fork`、`waitpid`、`system`、`clock_gettime`、`exit` 等）通过内置链接器静态链接，可与 `--incremental` 一起使用。没有可用静态定义的符号（如 `printf`）会报 `undefined symbol`。 |
+| `--static` | 实验标量目标默认直接写静态 ELF，`--static` 不能与 `--emit-obj` 同用。常规 Linux 目标把程序与 `rt/src/min.cf` 里用 Coffee 写的 C 库（`malloc`、`calloc`、`free`、`memcpy`、`strlen`、`strdup`、`strcmp`、`open`、`read`、`write`、`close`、`remove`、`access`、`getcwd`、`chmod`、`fork`、`waitpid`、`system`、`clock_gettime`、`exit` 等）通过内置链接器静态链接，可与 `--incremental` 一起使用。没有可用静态定义的符号（如 `printf`）会报 `undefined symbol`。 |
 | `--time` | 每个阶段花的毫秒数:展开、改名、解析、哈希、前端、逐文件的降低/代码生成/写对象(或并行时合在一起)、链接。 |
 
 ## 代码生成目标
@@ -48,19 +48,30 @@ coffee2 -c header.h [-o output.cfc]
 | `riscv64-linux-rva22`、`riscv64-linux-rva23` | RVA22 启用 Zba、Zbb，RVA23 另启用向量扩展。 |
 | `x86_64-windows`（也可写 `x86_64-windows-gnu`） | [Windows 目标](windows-backend.md) 使用 Win64 调用约定，生成 COFF 对象，由 MinGW-w64 链接。 |
 | `x86_64-linux-ms` | 在 ELF 中测试 Win64 调用约定。 |
-| `loongarch64-linux`、`ppc64le-linux`、`mips64el-linux` | [实验标量目标](../architecture/targets.md) 须写全名，支持无参入口、标量参数、模块内调用、循环和递归，直接生成静态 ELF64。 |
+| `loongarch64-linux`、`ppc64le-linux`、`mips64el-linux` | [实验标量目标](../architecture/targets.md) 须写全名。默认生成静态 ELF64 可执行文件，`--emit-obj` 生成[受限的 ELF64 对象](../architecture/scalar-objects.md)。 |
 
-实验标量目标默认输出可执行文件，`--static` 可省略。可用 `--emit-ir` 查看 SSA，
+### 实验标量目标
+
+默认直接生成 `ET_EXEC`，`--static` 可省略。程序需要无参 `main`，支持循环、模块内直接调用和递归，拒绝跨对象调用。可用 `--emit-ir` 查看 SSA，
 或用 `--emit-flat` 只输出展开源码。以下命令适用于满足[指令和栈槽限制](../architecture/targets.md#从-ssa-生成-elf)的程序。
 
 ```bash
-coffee2 input.cf --target=loongarch64-linux -O1 --emit-ir -o app
+coffee2 input.cf --target=loongarch64-linux -O1 --emit-ir -j 1 -o app
 qemu-loongarch64 ./app
 ```
 
-这三个目标不经过对象生成或链接，拒绝 `--emit-obj`、`--emit-cir`、`--incremental`、
-`--dynamic`、`--no-cc`、`--pic`、`--sandbox`、`-g`、`--lines`、`--stats`、
-`--lint-perf`、`-c`（`--gen-cfc`）和 `--have-c`。其中 `--no-cc` 请求内置动态链接。
+用 `--emit-obj` 分别编译[示例中的调用方和库](../architecture/scalar-objects.md#如何分开编译)。驱动写出小端 ELF64 `ET_REL` 后停止，省略 `-o` 时输出名保留输入扩展名，如 `client.cf.o`。
+
+```bash
+coffee2 client.cf --target=loongarch64-linux --emit-obj --verify -O0 -j 1 -o client.o
+coffee2 calc.cf   --target=loongarch64-linux --emit-obj --verify -O0 -j 1 -o calc.o
+```
+
+- 调用方用 `from calc import twice of c` 读取用户 `calc.cfc` 中的 `c def` 声明。参数个数须固定，每个参数和返回值都须为 64 位整数。普通 Coffee 导入会把实现展开到同一模块。
+- 对象至少定义一个函数，所有函数的 IR 参数和返回值都须为 `I64`。若定义 `main`，它必须无参。不接受全局数据、内置库调用、`cf_syscall` 或可变参数。库可省略 `main`。有 `main` 的对象会定义保留符号 `_start`，链接时只放入一份。
+- 驱动不链接这些对象。示例另用 LLD 静态链接两个 Coffee 对象以独立核对结果，编译器不依赖 LLVM。链接器只按符号名解析，声明须与另一对象的定义匹配。
+
+三个实验目标均拒绝 `--emit-cir`、`--incremental`、`--dynamic`、`--no-cc`、`--pic`、`--sandbox`、`-g`、`--lines`、`--stats`、`--lint-perf`、`-c`（`--gen-cfc`）、`--have-c` 和显式静态库绑定 `-I 路径/库名.cfc`。查找声明可用 `-I 目录`。`--emit-obj` 还拒绝 `--static`、`--emit-flat`、`--align` 和生效的非零 `--strength` 设置。
 
 ## 增量缓存
 
@@ -104,7 +115,7 @@ libc 和 libm 的签名内置在编译器里。其他 C 库要有 `<库名>.cfc`
 - 只在 Linux 和 Android 上能用:参数从 `/proc/self/cmdline` 读取。
 - 机器码目标与宿主支持不同,见[平台现状](../explanation/status.md)。
 - 前端诊断优先显示原文件与行号，例如 `lib/part.cf:2: scope error E200`。可定位时附源码、指示符和从 1 起算的字节列号，常见错误附修复提示。无法恢复原列时标记展开列号。详见[诊断示例](../../coffee/driver/DIAGNOSTICS.md)。
-- 常规 Linux 目标在内置 C 库和随 `.cfc` 提供的 `<库>.o` 或 `lib<库>.a` 能满足导入时，默认使用内置静态链接器。其余情况通常调用 `cc`。x86-64 上没有 `cc` 或加 `--no-cc` 时可由内置链接器动态链接。实验标量目标只生成独立的静态可执行文件。
+- 常规 Linux 目标在内置 C 库和随 `.cfc` 提供的 `<库>.o` 或 `lib<库>.a` 能满足导入时，默认使用内置静态链接器。其余情况通常调用 `cc`。x86-64 上没有 `cc` 或加 `--no-cc` 时可由内置链接器动态链接。[实验标量目标](#实验标量目标)直接写出可执行文件或可重定位对象，不参与上述自动链接。
 
 ## 相关
 

@@ -1,0 +1,95 @@
+# coffee/prof
+
+[cfprof](src/main.cf) samples one program it starts on x86-64 Linux. It needs
+procfs and permission to trace the child with `ptrace`. Only a live profile
+requires tracing. See the [command reference](../../docs/reference/cfprof.md)
+for the options and the [profiling guide](../../docs/how-to/find-hot-spots.md)
+for the Tea workflow.
+
+## Build and test without tracing
+
+From the repository root with an existing `coffee2` and `tea` in
+`target/coffee-seed`, build a separate binary on the project disk.
+
+```bash
+W="$PWD/target/prof-work"
+mkdir -p "$W"
+export TMPDIR="$W" TMP="$W" TEMP="$W" PATH="$PWD/target/coffee-seed:$PATH"
+coffee2 coffee/prof/src/main.cf -I coffee/prof/src -I coffee/driver/src \
+  -I coffee/ir/src -I coffee/ld/src -I coffee/own/src -I coffee/types/src \
+  -I coffee/sema/src -I coffee/parser/src -I coffee/lexer/src \
+  --static --verify -j 1 -O1 -o "$W/cfprof"
+(cd coffee/prof && tea test -j 1 tests/test_cli.cf tests/test_report.cf tests/test_jit_map.cf)
+```
+
+[CLI tests](tests/test_cli.cf) supply NUL-separated arguments to the parser.
+[Report tests](tests/test_report.cf) supply synthetic stacks, symbols and
+source lines. Neither test imports the entry point or runs a profile target.
+Tea stores the compile and run logs under `coffee/prof/target/test/`.
+
+## Profile a native program
+
+The second command below runs and stops the program repeatedly. Use it only
+where tracing is allowed. The example assumes a standalone `app.cf` and the
+work directory above.
+
+```bash
+coffee2 app.cf -O1 -j 1 --static -g --lines "$W/app.lines" -o "$W/app"
+"$W/cfprof" --hz 997 --top 10 --seconds 5 --lines "$W/app.lines" \
+  --folded "$W/app.folded" -- "$W/app" arg
+```
+
+Use separate option and value words. Numbers take ASCII decimal digits only,
+with leading zeros allowed. The last valid occurrence wins. Any invalid
+occurrence ends parsing with a diagnostic and usage on stderr, status 2,
+before program lookup or launch.
+
+| Option | Accepted value | Default |
+| --- | --- | --- |
+| `--hz` | 1–1000000000 samples per second | 997 |
+| `--top` | 1–10000 rows per function or line table | 25 |
+| `--seconds` | 1–9223372036 seconds | No time limit |
+| `--lines` | Source line table from the same build | No line table |
+| `--folded` | Output file for folded stacks | No folded output |
+| `--jit-map` | Fresh local file for the JIT symbol map | No JIT map |
+| `--syms` | ELF containing matching function symbols | Program executable |
+
+Use `./-name` for option paths beginning with a dash. Use `--` before a program
+name beginning with a dash. The first program word ends option parsing, so
+even `--hz` after that word is a program argument. On normal completion
+cfprof returns the child's exit status. Expiry of `--seconds` kills the child,
+prints the report and returns 124. The time check runs between samples.
+
+## JIT symbols
+
+`tea prof --jit` passes the same fresh path under `target/prof` to both tools.
+To do this directly, run `cfprof --jit-map run.map -- cfjit app.cir --jit-map=run.map`
+in a private project directory. The profiler refuses an existing path and reads
+the map from the descriptor it reserved. It removes the path after sampling.
+An interrupted run can leave a file behind. The [map tests](tests/test_jit_map.cf)
+exercise replacement, incomplete writes and symbol lookup without tracing.
+
+## Interpret the report
+
+- Each stack contributes one self sample for its innermost function. Each
+  distinct function on the stack gets one inclusive sample, even in recursion.
+  Unresolved addresses share `[unknown]` and have no source line.
+- Percentages use all samples as the denominator and truncate to one decimal
+  place. The line table counts only resolved leaves. The caller table shows
+  up to six displayed self leaders and three callers per leader. It counts
+  the first different function outward, with the count and share in parentheses.
+- Rows sort by descending count, then label bytes, with `[unknown]` last
+  among ties. Identically named symbols retain symbol order. Zero samples
+  produce a short diagnostic and empty folded output. Otherwise each sample
+  writes one outermost-first stack and weight `1` in observation order.
+  `--top` only limits the text report.
+
+## Limits
+
+The requested frequency sets the sleep interval. Scheduling and the cost of
+each stop reduce the observed rate. Short runs may end before the first sample.
+Keep frame pointers and use `-g` for function names. Missing frame pointers and
+sampling near a return can truncate the stack. Samples stay in memory until
+the program finishes. The profiler follows the initial child, with no collection
+across other threads or descendants. Only the explicit Linux perf option
+`cfjit --perf-map` uses a fixed system path outside `TMPDIR`.

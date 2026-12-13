@@ -41,7 +41,7 @@ export PATH="$W:$PATH" TMPDIR="$W" TMP="$W" TEMP="$W"
 ```bash
 (
   set -e
-  for pkg in coffee/{lexer,parser,sema,types,own,ir,rt,ld,jit,driver,tea,compat} library/std; do
+  for pkg in coffee/{lexer,parser,sema,types,own,ir,rt,ld,jit,prof,driver,tea,compat} library/std; do
     printf '== %s\n' "$pkg"
     (cd "$pkg" && tea test --compiler "$W/coffee2" -j 1)
   done
@@ -52,6 +52,6 @@ export PATH="$W:$PATH" TMPDIR="$W" TMP="$W" TEMP="$W"
 
 - 前端批量检查用 [corpus](../../coffee/driver/tools/corpus.md)，只检查到所选阶段，不运行输入程序。核对 C 声明时从根目录执行 `"$W/gen_c_names" --check`。
 - 编译器差分检查见 [differential](../../coffee/driver/tools/differential.md)。CI 还单独执行词法模糊测试和种子同步检查。
-- 跨目标退出码检查按 [cross_cases](../../coffee/ir/tools/cross_cases.md) 从 `coffee/` 运行，传入目标和预期数量。完整 [cross-gates.sh](../../coffee/driver/tools/cross-gates.sh) 还会构建目标版 JIT、跑沙盒用例和自编译比较，需要 QEMU。可选依赖缺失而跳过的用例不能算作实机验证。
+- 跨目标退出码检查按 [cross_cases](../../coffee/ir/tools/cross_cases.md) 从 `coffee/` 运行，传入目标和预期数量。完整 [cross-gates.sh](../../coffee/driver/tools/cross-gates.sh) 还会构建目标版 JIT、跑沙盒用例和自编译比较，需要 QEMU 以及独立核对实验目标重定位的 `ld.lld`。可选依赖缺失而跳过的用例不能算作实机验证。
 
 新增用例见[如何添加测试](add-a-test.md)。

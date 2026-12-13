@@ -1,0 +1,79 @@
+# Fresh token tables from resident source bytes. See ../README.md.
+from lexer import *
+from args import read_args
+from numbers import parse_int
+from fs import read_file
+from io import write_fd
+from libc import clock_gettime, write of c
+
+class Input:
+    data: buf<int>
+    size: int
+
+# Use the same fixed capacity on both sides of a comparison, independently
+# of any size heuristic in the compiler. Zero exercises normal growth.
+def scan_file(src: &Input, cap: int) -> Tokens:
+    if cap == 0:
+        return lex_bytes(&src.data, src.size)
+    # Also builds against the lexer before new_tokens_with_capacity.
+    let t = Tokens(kind=new_buf(u8, cap), start=new_buf(u32, cap), end=new_buf(u32, cap), line=new_buf(u32, cap), col=new_buf(u32, cap), count=0)
+    lex_into(&src.data, src.size, 0, src.size, &mut t, True, 1, 0)
+    return t
+
+# Native binary records for byte-for-byte comparison on one host. Exclude
+# spare capacity, but frame each file with its count, including Eof.
+def dump_columns(t: &Tokens) -> bool:
+    let n = t.count
+    let size = 4 * n
+    if write(1, &n, 8) != 8 or write(1, buf_ptr(t.kind), n) != n:
+        return False
+    if write(1, buf_ptr(t.start), size) != size or write(1, buf_ptr(t.end), size) != size:
+        return False
+    return write(1, buf_ptr(t.line), size) == size and write(1, buf_ptr(t.col), size) == size
+
+def cpu_ns() -> int:
+    let ts = new_buf(int, 2)
+    if clock_gettime(2, buf_ptr(ts)) != 0:
+        return -1
+    return ts[0] * 1000000000 + ts[1]
+
+def bench_failure(err: Error) -> int:
+    write_fd(2, f"bench_lex: {err.note}\n")
+    return 2
+
+@catch(bench_failure)
+def main() -> int:
+    let args = read_args()
+    let files = args.length() - 3
+    let rounds = 0
+    let cap = 0
+    if files < 1 or not parse_int(&args.items[1], &mut rounds) or not parse_int(&args.items[2], &mut cap) or rounds < 0 or cap < 0:
+        write_fd(2, "usage: bench_lex rounds(0=dump) slots(0=default) file...\n")
+        return 2
+    let inputs = new_buf(Input, files)
+    let bytes = 0
+    let tokens = 0
+    let slots = 0
+    for i in 0..files:
+        let s = read_file(&args.items[3 + i])
+        inputs[i] = Input(data=bytes_of_str(&s), size=len(s))
+        bytes += len(s)
+        let t = scan_file(&inputs[i], cap)
+        if t.last_kind() != int(Tk.Eof) or (rounds == 0 and not dump_columns(&t)):
+            return 1
+        tokens += t.count
+        slots += len(t.kind)
+    if rounds == 0:
+        return 0
+
+    let seen = 0
+    let start = cpu_ns()
+    for r in 0..rounds:
+        for i in 0..files:
+            let t = scan_file(&inputs[i], cap)
+            seen += t.count
+    let end = cpu_ns()
+    if start < 0 or end <= start or seen != tokens * rounds:
+        return 1
+    write_fd(1, f"files={files} bytes={bytes} tokens={tokens} slots={slots} columns={17 * slots} rounds={rounds} cpu_ns/pass={(end - start) // rounds}\n")
+    return 0

@@ -9,7 +9,7 @@
 | 项 | 现状 |
 |---|---|
 | Linux x86-64、aarch64、riscv64(含 rva22、rva23) | 编译器、链接器、JIT、沙盒都有。aarch64 和 riscv64 **只在 qemu-user 下测过**,没有在真机上跑过;riscv64 的向量扩展(RVV)在真硬件上的行为未验证 |
-| [实验性 Linux 目标](../architecture/targets.md) | `loongarch64-linux`、`ppc64le-linux`、`mips64el-linux` 支持整数运算、分支、循环、模块内直接调用与递归，直接生成静态 ELF。不支持目标文件、JIT、运行时或自举 |
+| [实验性 Linux 目标](../architecture/targets.md) | `loongarch64-linux`、`ppc64le-linux`、`mips64el-linux` 支持整数运算、分支、循环、模块内直接调用与递归。默认直接生成静态 `ET_EXEC`，`--emit-obj` 可生成[受限标量对象](../architecture/scalar-objects.md)（`ET_REL`）。未接入 Coffee 链接器、运行时、JIT 或沙盒，未验证真机与自举 |
 | [Windows x86-64](../reference/windows-backend.md) | 编译器生成 COFF，普通 `main` 和导出的 `c def` 均按 Win64 约定保存非易失寄存器。MinGW-w64 提供链接器和 C 运行库。没有异常展开信息、Coffee 自带的 Windows 运行时或加载器，不支持 `--static`、JIT 和沙盒 |
 | macOS、iOS、32 位 | 没有。iOS 因系统不允许 JIT 明确不做 |
 | 发布的包 | 只有 Linux:x86-64 原生,riscv64、riscv64-rva23、aarch64 由 x86-64 交叉编译。没有 Windows 和 macOS 的包;`v0.9.0` 的包在 `.gitattributes`、`editors/` 之前的提交上构建 |
@@ -19,6 +19,7 @@
 
 ## 2. 链接和 C 互操作
 
+- **三个实验目标的跨对象调用**已验证 Coffee 调用 Coffee。对象中所有函数的参数和返回值限于 `I64`，外部调用只接受用户 `.cfc` 中固定参数个数的 64 位整数签名。`--emit-obj` 写出对象后停止。验收时另用 LLD 静态链接，12 次 QEMU 运行均退出 60。编译器不依赖 LLVM。第三方 C 对象、系统库和动态链接均未验证。
 - **Win64 入口修复**的独立版本在 Linux 上用 Wine 运行过 PE。合入私有对象和循环优化的后端副本核对了 COFF 反汇编与 MinGW 交叉链接，未运行 PE。`x86_64-linux-ms` 在 Linux 上用 ELF 验证调用约定。Windows 真机、结构化异常展开和调试器回溯未验证。
 - **动态链接只有 x86-64。** aarch64、riscv64 的 `cfld` 只做静态链接;没有这两个目标的 C 库和加载器可测,所以没写。
 - **动态链接不支持:** TLS 符号(`R_X86_64_GOTTPOFF`;C 里常见的 `errno` 经 `__errno_location()`,不受影响)、显式符号版本(按默认版本绑定)、懒绑定(全部 `BIND_NOW`,启动时解析所有导入)、PIE 和地址随机化(可执行文件固定装在 0x400000)、`-g` 的符号表(动态链接时不写)、生成共享库(`-shared`)。
@@ -67,9 +68,10 @@
 
 ## 6. 构建、测试和发布
 
-- [Tea 只支持本地依赖](../reference/tea.md#本地依赖与-tea-deps)。`tea deps` 按声明顺序深度优先列出 `[dependencies]`，共享包只列一次。`tea deps --test` 和测试还包含根项目的 `[test-dependencies]`。依赖只导出 `src` 搜索路径，包名不隔离模块。尚无远端下载、版本求解或旧版 `fetch`、`std install`、`init` 命令。
+- [Tea 只支持本地依赖](../reference/tea.md#本地依赖与-tea-deps)。`tea deps` 按声明顺序深度优先列出 `[dependencies]`，共享包只列一次。`tea deps --test` 和测试还包含根项目的 `[test-dependencies]`。包名不隔离模块。源码依赖导出 `src` 搜索路径，原生依赖单独按链接顺序传递。[`tea std install`](../reference/tea-std-install.md)复制显式指定的本地标准库，拒绝覆盖。尚无远端下载、版本求解或 `init` 命令。
 - `tea build` 和 `tea run` 总是调用驱动，默认使用[原生增量缓存](../../coffee/driver/INCREMENTAL.md)。`tea jit` 另用 `.cir.inputs` 校验编译条件、源码候选和 CIR。扫描依赖 GNU `find`，未引用文件的变化也可能触发重建，扫描失败则禁用复用。缓存与输出目录应位于可信的本地环境，同一时间只由一个构建进程写入。
 - **远端运行状态未核实。** `cross`(安装 qemu-user、跑三个目标的门槛)和 `seed-aarch64`(`ubuntu-24.04-arm` 真机)是新写的,在 GitHub 上第一次运行之前未验证;本地只验证了它们调用的脚本。
+- [验收记录](../architecture/validation.md)列出当前 14 个包的 260 个文件、三个目标的自举与 Wine 测试。`CIM3` 校验 JIT 工具、目标、验证设置、运行模式和 CIR 内容。`tea prof --jit` 将映射保存在项目下并在采样后清理。
 - **测试规模:** 各阶段 `tea test` 加 compat 的 63 个文件(1023 个用例),以及 [Coffee 跨目标检查器](../../coffee/ir/tools/cross_cases.md)的 191 个 `exits` 用例(在 riscv64、rva22、rva23、aarch64、两个沙盒上)。新增[固定种子的随机差分测试](../../coffee/driver/tools/differential.md)和资源缓冲区释放回归。尚未做覆盖率引导的模糊测试或全面的内存压力测试。
 - **覆盖的缺口:** 兼容性测试在 aarch64 和 riscv64 上重点覆盖 `exits` 组，`rejected`、`balanced` 型在这两个目标上不适用或没跑。C 互操作在非 x86 目标上只有 `driver/tests/test_static_lib.cf` 一个测试。
 - **种子是二进制。** 每次改编译器输出都要刷新,忘了刷新会让 CI 的"seed is current"失败。

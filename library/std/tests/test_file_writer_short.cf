@@ -1,0 +1,52 @@
+from std.fs import File, FileWriter, read_file
+from std.io import IoCode
+from std.strings import starts_with
+from std import eprintln
+
+# Fill a nonblocking Linux pipe in one short write. With no reader draining
+# it, the next write fails with EAGAIN. The prefix must survive the error.
+def check_short_write() -> int raises Error:
+    # Select pipe2 and fcntl by ELF machine, as in the Coffee driver.
+    let elf = read_file("/proc/self/exe")?
+    if len(elf) < 20 or elf[4] != 2 or elf[5] != 1:
+        return 1
+    let machine = elf[18] + 256 * elf[19]
+    let pipe2 = 59
+    let fcntl = 25
+    if machine == 62:
+        pipe2 = 293
+        fcntl = 72
+    elif machine != 183 and machine != 243:
+        return 1
+    let pair = new_buf(i32, 2)
+    if syscall(pipe2, int(buf_ptr(pair)), 2048) != 0:
+        return 2
+    with File(fd=int(pair[0])) as reader:
+        # F_SETPIPE_SZ rounds up to one page. Keep the request below
+        # sys_write_all's chunk limit so the kernel itself returns short.
+        let size = syscall(fcntl, int(pair[1]), 1031, 4096)
+        with FileWriter(fd=int(pair[1])) as writer:
+            if size < 4096 or size >= 1048576:
+                return 3
+            let data = str_alloc(size + 1)
+            for i in 0..len(data):
+                str_put(data, i, i % 251)
+            try:
+                writer.write(&data)
+                return 4
+            except Error as err:
+                if err.code != int(IoCode.Write):
+                    return 5
+            writer.close()?
+            let prefix = reader.read()?
+            if len(prefix) != size or not starts_with(&data, &prefix):
+                return 6
+    return 0
+
+def unexpected_short_write(err: Error) -> int:
+    eprintln(clone err.note)
+    return 10 + err.code
+
+@catch(unexpected_short_write)
+def main() -> int:
+    return check_short_write()

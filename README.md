@@ -125,8 +125,11 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 | `coffee2 input.cf --emit-obj` | 只生成目标文件 |
 | `coffee2 input.cf --incremental target/obj -j 1` | 按源文件增量编译，复用未变化的目标文件 |
 | `coffee2 -c header.h` | 从 C 头文件生成 `.cfc` 声明 |
+| `tea std install --from library/std --to vendor/std` | [安装标准库快照](docs/reference/tea-std-install.md)，保留项目清单，拒绝覆盖 |
+| `tea deps --test` | 查看本地源码路径与 [C 静态库的链接顺序](coffee/tea/NATIVE_DEPS.md) |
 | `tea build`、`tea run` | 构建、运行 `coffee.toml` 中配置的入口 |
-| `tea test -j 1` | 单线程运行当前包的测试 |
+| `tea test -j 1` | 单线程运行当前包的测试。可复现测试可选 `--cache` |
+| `tea prof --jit --seconds 5` | 在项目盘[采样 JIT 代码](docs/how-to/find-hot-spots.md)，时限 5 秒 |
 
 编译器包含 SSA 优化器、ELF 目标文件生成器和链接器 `cfld`，自举无需 Rust 或 LLVM。`int(N)+`、`float(N)` 中的 `N` 按字节计，`int(4)+` 对应 C 的 `int`。
 
@@ -148,11 +151,12 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 
 [编译器架构演进](docs/architecture/README.md)用配置读取示例追踪源码、类型、所有权和机器码之间的数据流，记录并行任务的依赖、短生命周期 AST 实验和每阶段的验收结果。
 
-2026-12-13 在 Linux x86-64（Ryzen 9 8945HX）上，静态 `coffee2` 约 1.38 MiB。单进程自编译三轮，整程序构建中位数为 **1.85 秒**，峰值 RSS 中位数为 **139.1 MiB**。首次填充增量缓存耗时 2.42 秒。无改动的 21 次构建全部命中清单，中位数为 **23.008 毫秒**，P95 为 28.011 毫秒。
+2026-12-13 在 Linux x86-64（Ryzen 9 8945HX）上，静态 `coffee2` 为 **1,494,432 字节**。用当前源码单进程自编译三轮，三份产物都与种子一致，墙钟中位数 **1.85 秒**，峰值 RSS 中位数 **138.8 MiB**。
 
-单文件修改 `usage()` 返回码和还原的中位数分别为 0.74 秒和 0.76 秒。与旧版改帮助文字的 0.50 秒相比有退化，但两轮输入不同，无法据此归因。旧版 `41866ec` 的 11 项小程序基准（默认优化相对 `-O0` 几何平均 1.29 倍）本轮未复测。详见[性能实测](docs/explanation/performance.md)和[总体架构](docs/explanation/architecture.md)。
+固定使用 `7799c01` 的源码，旧种子和新版交替三轮。空增量缓存耗时从 2.47 秒降至 2.20 秒，单改入口从 0.74 秒降至 **0.40 秒**。无修改时，21 次内部清单检查的中位数从 24 毫秒降至 **21 毫秒**。详见[性能实测](docs/explanation/performance.md)和[验收结果](docs/architecture/validation.md)。
 
 ## 当前限制
 
+- [LoongArch64、PPC64LE、MIPS64EL](docs/architecture/targets.md) 可生成标量静态程序及受限的可重定位对象。跨对象只验收了 Coffee 函数之间的固定 64 位整数调用。
 - Windows 有编译后端，原生运行时和 JIT 尚未就绪。暂不支持 macOS。
 - 依赖需放在本地，通过 `-I` 或 `coffee.toml` 配置查找路径。接口使用静态分派，匿名函数不能捕获局部变量。详见[项目现状](docs/explanation/status.md)。

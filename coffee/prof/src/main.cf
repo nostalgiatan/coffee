@@ -3,46 +3,19 @@
 # keeps frame pointers), and reports where the time went: by function (self and inclusive) and by
 # source line.
 #
-#     cfprof [--hz N] [--top N] [--seconds N] [--lines file] [--folded file] [--syms elf] [--] program [args...]
+#     cfprof [--hz N] [--top N] [--seconds N] [--lines file] [--folded file] [--syms elf] [--jit-map file] [--] program [args...]
 #
 # Functions come from the program's own symbol table (`-g`, else the symbols are not kept) and from
-# `/tmp/perf-PID.map` when the program is `cfjit --perf-map`; source lines from a line table made with
+# `--jit-map file` when running `cfjit prog.cir --jit-map=file`; source lines from a line table made with
 # `coffee2 prog.cf -g --lines file` (or `cfjit prog.cir --lines`).
 from cstr import *
 from files import *
 from say import *
 from txt import *
+from cli import *
 from symtab import *
 from report import *
-
-# ---- the command line --------------------------------------------------------
-
-# The words of the command line, NUL-separated, from the second.
-def args_raw() -> Txt:
-    return read_file(&txt_of("/proc/self/cmdline"))
-
-def word_at(raw: &Txt, k: int) -> Txt:
-    let w = new_txt()
-    let n = 0
-    for i in 0..raw.n:
-        if raw.b[i] == 0:
-            n = n + 1
-        elif n == k:
-            w.put_byte(raw.b[i])
-    return w
-
-def count_words(raw: &Txt) -> int:
-    let n = 0
-    for i in 0..raw.n:
-        if raw.b[i] == 0:
-            n = n + 1
-    return n
-
-def num_of(w: &Txt) -> int:
-    let v = 0
-    for i in 0..w.n:
-        v = v * 10 + w.b[i] - 48
-    return v
+from libc import write, close of c
 
 # ---- the child ---------------------------------------------------------------
 
@@ -145,18 +118,6 @@ def start_child(raw: &Txt, a: int, b: int, exe: &Txt) -> int:
 
 # ---- sampling ----------------------------------------------------------------
 
-# The samples: for each one, its depth and then the return addresses, innermost first.
-class Samples:
-    d: buf<int>
-    n: int
-    count: int
-
-    def push(mut self, v: int) -> void:
-        if self.n >= len(self.d):
-            self.d = buf_resize(self.d, (self.n + 1) * 2)
-        self.d[self.n] = v
-        self.n = self.n + 1
-
 def peek_word(pid: int, at: int, scratch: int) -> int:
     poke64(scratch, 0)
     if syscall(101, 2, pid, at, scratch, 0, 0) < 0:
@@ -189,8 +150,9 @@ def sample_run(pid: int, period: int, limit: int, s: &mut Samples, st: &mut Symt
             return 124
         syscall(101, 7, pid, 0, sig, 0, 0)
         sig = 0
-        poke64(scratch + 640, 0)
-        poke64(scratch + 648, period)
+        # At 1 Hz the timespec is (1, 0), since tv_nsec must be below 1e9.
+        poke64(scratch + 640, period // 1000000000)
+        poke64(scratch + 648, period % 1000000000)
         syscall(35, scratch + 640, 0, 0, 0, 0, 0)
         syscall(62, pid, 19, 0, 0, 0, 0)
         let r = syscall(61, pid, scratch, 1073741824, 0, 0, 0)
@@ -234,74 +196,51 @@ def sample_run(pid: int, period: int, limit: int, s: &mut Samples, st: &mut Symt
             if next <= bp:
                 break
             bp = next
-        s.push(nf)
-        for k in 0..nf:
-            s.push(frames[k])
-        s.count = s.count + 1
+        s.record(&frames, nf)
     return 0
 
 def main() -> int:
-    let raw = args_raw()
-    let nw = count_words(&raw)
-    let hz = 997
-    let top = 25
-    let lines_path = new_txt()
-    let folded_path = new_txt()
-    let syms_path = new_txt()
-    let seconds = 0
-    let i = 1
-    while i < nw:
-        let w = word_at(&raw, i)
-        if w.is("--hz") and i + 1 < nw:
-            hz = num_of(&word_at(&raw, i + 1))
-            i = i + 1
-        elif w.is("--top") and i + 1 < nw:
-            top = num_of(&word_at(&raw, i + 1))
-            i = i + 1
-        elif w.is("--lines") and i + 1 < nw:
-            lines_path = word_at(&raw, i + 1)
-            i = i + 1
-        elif w.is("--folded") and i + 1 < nw:
-            folded_path = word_at(&raw, i + 1)
-            i = i + 1
-        elif w.is("--seconds") and i + 1 < nw:
-            seconds = num_of(&word_at(&raw, i + 1))
-            i = i + 1
-        elif w.is("--syms") and i + 1 < nw:
-            syms_path = word_at(&raw, i + 1)
-            i = i + 1
-        elif w.is("--"):
-            i = i + 1
-            break
-        else:
-            break
-        i = i + 1
-    if i >= nw or hz < 1:
-        say("usage: cfprof [--hz N] [--top N] [--seconds N] [--lines file] [--folded file] [--syms elf] [--] program [args...]\n")
+    let raw = read_file(&txt_of("/proc/self/cmdline"))
+    let p = parse_options(&raw)
+    if p.program < 0:
+        let msg = f"cfprof: {txt_str(&p.error)}\nusage: cfprof [--hz N] [--top N] [--seconds N] [--lines file] [--folded file] [--syms elf] [--jit-map file] [--] program [args...]\n"
+        write(2, msg as object, len(msg))
         return 2
     let env = read_file(&txt_of("/proc/self/environ"))
-    let prog = word_at(&raw, i)
+    let prog = word_at(&raw, p.program)
     let exe = find_exe(&prog, &env)
     let st = new_symtab()
-    if syms_path.n == 0:
-        syms_path = clone_txt(&exe)
-    st.load_elf(&syms_path)
-    let pid = start_child(&raw, i, nw, &exe)
+    if p.syms_path.n == 0:
+        st.load_elf(&exe)
+    else:
+        st.load_elf(&p.syms_path)
+    let map_fd = -1
+    if p.jit_map.n > 0:
+        map_fd = reserve_jit_map(&p.jit_map)
+        if map_fd < 0:
+            let msg = f"cfprof: cannot create fresh JIT map {txt_str(&p.jit_map)}\n"
+            write(2, msg as object, len(msg))
+            return 2
+    let pid = start_child(&raw, p.program, p.argc, &exe)
     if pid < 0:
+        if map_fd >= 0:
+            close(map_fd)
+            remove_file(&p.jit_map)
         say("cfprof: cannot start the program\n")
         return 2
-    let s = Samples(d=new_buf(int, 1024), n=0, count=0)
+    let s = new_samples()
     let t0 = now_ns()
-    let rc = sample_run(pid, 1000000000 // hz, seconds * 1000000000, &mut s, &mut st)
+    let rc = sample_run(pid, p.period_ns(), p.limit_ns(), &mut s, &mut st)
     let secs_ms = (now_ns() - t0) // 1000000
-    # JIT code: the map the program wrote
-    let pm = txt_of("/tmp/perf-")
-    pm.put_int(pid)
-    pm.put(".map")
-    st.load_perf_map(&pm)
-    if lines_path.n > 0:
-        st.load_lines(&lines_path)
-    print_report(&s, &mut st, top, hz, secs_ms)
-    if folded_path.n > 0:
-        write_folded(&s, &st, &folded_path)
+    if map_fd >= 0:
+        remove_file(&p.jit_map)
+        if not st.load_jit_map(map_fd):
+            let msg = f"cfprof: no complete JIT map at {txt_str(&p.jit_map)}\n"
+            write(2, msg as object, len(msg))
+    if p.lines_path.n > 0:
+        st.load_lines(&p.lines_path)
+    let out = render_report(&s, &mut st, p.top, p.hz, secs_ms)
+    say(txt_str(&out))
+    if p.folded_path.n > 0:
+        write_file(&p.folded_path, &folded_stacks(&s, &st))
     return rc

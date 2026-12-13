@@ -1,0 +1,186 @@
+# tea std install --from library/std --to vendor/std
+# Collect a standalone source package before making any destination writes.
+from std_files import *
+
+class StdEntry:
+    path: str
+    data: str
+    directory: bool
+
+class StdSnapshot:
+    entries: buf<StdEntry>
+    count: int
+    has_std: bool
+
+    def add(mut self, path: &str, take data: str, directory: bool) -> void:
+        if self.count == len(self.entries):
+            self.entries = buf_resize(self.entries, self.count * 2)
+        self.entries[self.count] = StdEntry(path=clone *path, data=data, directory=directory)
+        self.count += 1
+
+    def collect(mut self, fs: &StdFs, parent: int, name: &str, path: &str, depth: int) -> void raises Error:
+        let dir = StdFd(fd=syscall(fs.open_at, parent, int(name as object), fs.directory | fs.nofollow, 0))
+        if dir.fd < 0 or depth > 64:
+            raise Error(1, f"cannot descend into {path}")
+        self.add(path, "", True)
+        # Linux getdents64: d_reclen at 16, NUL-terminated d_name at 19.
+        let buf = new_buf(u8, 8192)
+        while True:
+            let n = syscall(fs.dents, dir.fd, int(buf_ptr(buf)), len(buf))
+            if n == 0:
+                return
+            if n < 0:
+                raise Error(1, f"cannot list {path}")
+            let i = 0
+            while i < n:
+                if i + 20 > n:
+                    raise Error(1, f"short directory entry in {path}")
+                let size = int(buf[i + 16]) + 256 * int(buf[i + 17])
+                if size < 20 or i + size > n:
+                    raise Error(1, f"invalid directory entry in {path}")
+                let leaf = ((int(buf_ptr(buf)) + i + 19) as object) as str
+                i += size
+                if leaf == "." or leaf == ".." or leaf == "target" or leaf == ".git":
+                    continue
+                let child = f"{path}/{leaf}"
+                let stat = fs.info(dir.fd, &leaf)?
+                if stat.kind == 16384:
+                    self.collect(fs, dir.fd, &leaf, &child, depth + 1)?
+                elif stat.kind != 32768:
+                    raise Error(1, f"link or special file in {child}")
+                elif ends_with(&txt_of(&leaf), ".cf") or ends_with(&txt_of(&leaf), ".cfc"):
+                    let data = fs.load(dir.fd, &leaf, &stat)?
+                    if child == "src/std.cf" and len(data) > 0:
+                        self.has_std = True
+                    self.add(&child, data, False)
+
+    # The staging directory is private and newly created. The list is in
+    # parent-first order, so the same list in reverse suffices for rollback.
+    def publish(self, fs: &StdFs, parent: int) -> void raises Error:
+        let tmp = f".tea-std-{fs.pid}"
+        if syscall(fs.mkdir_at, parent, int(tmp as object), 448) != 0:
+            raise Error(1, f"cannot create staging directory {tmp}")
+        let stage = fs.anchor(parent, &tmp)
+        let made = 0
+        try:
+            if stage.fd < 0:
+                raise Error(1, f"cannot open {tmp}")
+            for i in 0..self.count:
+                let entry = &self.entries[i]
+                let path = int(entry.path as object)
+                if entry.directory:
+                    if syscall(fs.mkdir_at, stage.fd, path, 493) != 0:
+                        raise Error(1, f"cannot create {entry.path}")
+                    made += 1
+                else:
+                    # O_WRONLY | O_CREAT | O_EXCL. Check short writes and close.
+                    let fd = syscall(fs.open_at, stage.fd, path, 193, 420)
+                    if fd < 0:
+                        raise Error(1, f"cannot create {entry.path}")
+                    made += 1
+                    let done = 0
+                    while done < len(entry.data):
+                        let wrote = write(fd, (int(entry.data as object) + done) as object, len(entry.data) - done)
+                        if wrote <= 0:
+                            break
+                        done += wrote
+                    if close(fd) != 0 or done != len(entry.data):
+                        raise Error(1, f"cannot write {entry.path}")
+            # RENAME_NOREPLACE also protects empty directories and broken links.
+            let rc = syscall(fs.rename_at2, parent, int(tmp as object), parent, int("std" as object), 1)
+            if rc == -17:
+                raise Error(1, "destination already exists")
+            if rc != 0:
+                raise Error(1, f"cannot publish std with RENAME_NOREPLACE ({rc})")
+        except Error as err:
+            while made > 0:
+                made -= 1
+                let flags = 0
+                if self.entries[made].directory:
+                    flags = 512
+                syscall(fs.unlink_at, stage.fd, int(self.entries[made].path as object), flags)
+            if syscall(fs.unlink_at, parent, int(tmp as object), 512) != 0:
+                say(f"tea: cannot clean up {tmp}\n")
+            raise err
+
+# A copied relative dependency would resolve against a different directory.
+# Inspect the header like deps.cf, without visiting any referenced paths.
+# Test dependencies and include lists are private to the source project.
+def std_manifest(doc: &Txt) -> void raises Error:
+    let raw = toml_value(doc, "package", "name")
+    if raw.n < 0 or not dep_string(&raw, 0, raw.n).is("std"):
+        raise Error(1, "expected [package] name = \"std\" in coffee.toml")
+    let active = False
+    let seen = False
+    let start = 0
+    for end in 0..doc.n + 1:
+        if end < doc.n and doc.b[end] != 10:
+            continue
+        let lo = dep_space(doc, start, end)
+        start = end + 1
+        if lo == end or doc.b[lo] == '#':
+            continue
+        if doc.b[lo] == '[':
+            let begin = dep_space(doc, lo + 1, end)
+            let hi = begin
+            while hi < end and dep_key(doc.b[hi]):
+                hi += 1
+            active = cut(doc, begin, hi).is("dependencies")
+            if active:
+                let stop = dep_space(doc, hi, end)
+                let after = dep_space(doc, stop + 1, end)
+                if seen or stop == end or doc.b[stop] != ']' or (after < end and doc.b[after] != '#'):
+                    raise Error(1, "expected a single plain [dependencies] header")
+                seen = True
+        elif active:
+            raise Error(1, "std must be standalone (nonempty [dependencies])")
+
+def std_install(src: &Txt, dst: &Txt) -> void raises Error:
+    let fs = std_fs()?
+    let root = fs.path(src, -1)?
+    let manifest = fs.load(root.fd, "coffee.toml", &fs.info(root.fd, "coffee.toml")?)?
+    std_manifest(&txt_of(&manifest))?
+    let pkg = StdSnapshot(entries=new_buf(StdEntry, 16), count=0, has_std=False)
+    pkg.add("coffee.toml", manifest, False)
+    pkg.collect(&fs, root.fd, "src", "src", 0)?
+    if not pkg.has_std:
+        raise Error(1, "expected a nonempty src/std.cf")
+    let parent = fs.path(&dir_part(dst), root.fd)?
+    pkg.publish(&fs, parent.fd)?
+
+def std_usage() -> int:
+    say("usage: tea std install --from PATH --to PATH/std\n")
+    return 2
+
+def run_std(a: &Args) -> int:
+    if a.n != 7 or not a.is(2, "install"):
+        return std_usage()
+    let src = new_txt()
+    let dst = new_txt()
+    let i = 3
+    while i < a.n:
+        let path = a.get(i + 1)
+        if path.n == 0 or path.b[0] == '-' or not printable(&path) or std_contains(&txt_str(&path), "://"):
+            return std_usage()
+        if a.is(i, "--from") and src.n == 0:
+            src = path
+        elif a.is(i, "--to") and dst.n == 0:
+            dst = path
+        else:
+            return std_usage()
+        i += 2
+    while dst.n > 1 and dst.b[dst.n - 1] == '/':
+        dst.n -= 1
+    # deps adds /src, and the driver recognizes only std/src. Make sure
+    # the printed dependency can be pasted into the existing TOML subset.
+    let value = txt_of(&f"\"{txt_str(&dst)}\"")
+    if not dep_string(&value, 0, value.n).same(&dst) or (not dst.is("std") and not ends_with(&dst, "/std")):
+        say("tea: --to must name a new std directory usable in [dependencies]\n")
+        return 2
+    try:
+        std_install(&src, &dst)
+    except Error as err:
+        say(f"tea: {txt_str(&src)} -> {txt_str(&dst)}: {err.note}\n")
+        return 1
+    say(f"installed std from {txt_str(&src)} to {txt_str(&dst)}\n[dependencies]\nstd = {txt_str(&value)}\n")
+    return 0

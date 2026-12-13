@@ -24,6 +24,13 @@ The input length must be less than 4,294,967,295 bytes so the one-based
 EOF line and column fit. Larger lengths produce `Error` and `Eof` before
 scanning. [Column tests](tests/test_compact_tokens.cf) cover growth and unsigned positions.
 
+Use `lex_bytes(&bytes, size)` for a fresh scan of an existing `buf<int>`.
+To supply a capacity hint, create `new_tokens_with_capacity(slots)` and pass
+it to `lex_into`. Count slots in tokens, including layout and `Eof`. The
+caller chooses the estimate. The table starts empty, accepts a zero hint and
+grows all five columns together if needed. `new_tokens()` starts at 64 slots.
+Appending a slice preserves earlier tokens and adds its own `Eof`.
+
 ## What it does
 
 - Python-style layout: `Newline`, `Indent`, `Dedent` tokens; blank and comment-only lines are
@@ -48,7 +55,7 @@ An f-string is one token. The parser lexes its embedded expressions separately.
 | file | role |
 | --- | --- |
 | `src/token.cf` | `enum Tk` |
-| `src/lexer.cf` | `Tokens`, `lex` |
+| `src/lexer.cf` | `Tokens`, `lex`, `lex_bytes`, `lex_into` |
 | `src/check.cf` | assertion helpers for tests (`miss_shape`, `miss_text`, ...) |
 | `src/dump.cf` | token printers for debugging |
 | `src/say.cf` | shared output helpers using `from libc import write of c` |
@@ -77,3 +84,32 @@ export TMPDIR="$W" TMP="$W" TEMP="$W" PATH="$W:$PATH"
   `Tk.Question` from other operators and checks its spelling. Run `fuzz <seed> <count>`
   or replay a single input with `fuzz <seed> --case <index>`.
 - A non-ASCII character outside a string or comment is one `Error` token, not one per byte.
+
+## Measuring fresh scans
+
+[bench_lex.cf](tools/bench_lex.cf) takes a pass count, a starting slot count
+per file and one or more input paths. Run from the repository root on Linux
+with the bootstrapped `coffee2` on PATH.
+
+```bash
+mkdir -p work
+export TMPDIR="$PWD/work" TMP="$PWD/work" TEMP="$PWD/work"
+coffee2 coffee/lexer/tools/bench_lex.cf -I coffee/lexer/src -I library/std/src \
+    -j 1 -O1 --static -o work/bench_lex
+work/bench_lex 400 0 library/std/src/*.cf
+work/bench_lex 8 0 coffee/parser/src/parser.cf
+work/bench_lex 0 0 library/std/src/*.cf > work/std.columns
+```
+
+The tool loads each source and warms up once before timing. Every measured
+scan allocates a fresh table. A slot count of zero uses normal growth. To
+isolate scanning, use the same sufficiently large slot count for both builds.
+`cpu_ns/pass` covers one pass over all inputs in process CPU time. `columns`
+sums the final capacities in bytes across files. Peak RSS includes the input
+buffers, allocator and other process memory and must be measured separately.
+
+With zero passes the tool writes binary records to stdout. Each record
+contains the native 64-bit count followed by the live kind, start, end, line
+and column arrays. Compare outputs from the same host and inputs with `cmp`.
+[Range tests](tests/test_lex_ranges.cf) also pin recovery, indentation and
+source positions for appended slices.

@@ -32,7 +32,7 @@ jobs:
       - name: Test every stage
         run: |
           export PATH="$RUNNER_TEMP/w:$PATH"
-          for d in lexer parser sema types own ir rt ld jit driver tea compat; do
+          for d in lexer parser sema types own ir rt ld jit prof driver tea compat; do
             echo "== $d"
             (cd coffee/$d && tea test --compiler "$RUNNER_TEMP/w/coffee2" -j 4)
           done
@@ -51,8 +51,10 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - name: Install qemu-user
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-user python3
+      # LLD independently checks the relocations of experimental targets.
+      # The seed build and Coffee's own linker do not use it.
+      - name: Install QEMU and the independent ELF linker for cross tests
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-user lld
       - name: Build from the seed
         run: coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/w"
       - name: Cross gates with required QEMU execution

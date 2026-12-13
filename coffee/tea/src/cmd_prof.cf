@@ -1,11 +1,12 @@
 # `tea prof`: build the program with debug information and run it under the sampling profiler `cfprof`.
 #
-#     tea prof [file.cf] [-I dir]... [-O0|-O1] [--jit] [--hz N] [--top N] [--folded file]
+#     tea prof [file.cf] [-I dir]... [-O0|-O1] [--jit] [--hz N] [--top N] [--seconds N] [--folded file]
 #              [--compiler path] [--prof path] [--cfjit path] [-- program arguments...]
 #
 # Without a file the entry of `coffee.toml` is used. The program and its line table are made in
 # `target/prof`. With `--jit` the program goes through `cfjit` (the profile is of the generated code).
 from libc import system, fflush of c
+from prof_flags import *
 
 class Prof:
     compiler: Txt
@@ -17,11 +18,12 @@ class Prof:
     use_jit: bool
     hz: Txt
     top: Txt
+    seconds: Txt
     folded: Txt
     bad: int
 
 def parse_prof(a: &Args) -> Prof:
-    let p = Prof(compiler=txt_of("coffee2"), prof=txt_of("cfprof"), jit=txt_of("cfjit"), file=new_txt(), inc=new_txt(), opt=txt_of("-O1"), use_jit=False, hz=new_txt(), top=new_txt(), folded=new_txt(), bad=0)
+    let p = Prof(compiler=txt_of("coffee2"), prof=txt_of("cfprof"), jit=txt_of("cfjit"), file=new_txt(), inc=new_txt(), opt=txt_of("-O1"), use_jit=False, hz=new_txt(), top=new_txt(), seconds=new_txt(), folded=new_txt(), bad=0)
     let i = 2
     while i < a.n:
         let w = a.get(i)
@@ -42,12 +44,19 @@ def parse_prof(a: &Args) -> Prof:
         elif w.is("--cfjit") and i + 1 < a.n:
             p.jit = a.get(i + 1)
             i = i + 1
-        elif w.is("--hz") and i + 1 < a.n:
-            p.hz = a.get(i + 1)
-            i = i + 1
-        elif w.is("--top") and i + 1 < a.n:
-            p.top = a.get(i + 1)
-            i = i + 1
+        elif prof_limit(&w) > 0:
+            let limit = prof_limit(&w)
+            if i + 1 >= a.n or prof_decimal(&a.get(i + 1), limit) == 0:
+                say(f"tea: {txt_str(&w)} requires a positive decimal integer in 1..{limit}\n")
+                p.bad = 1
+                return p
+            i += 1
+            if w.is("--hz"):
+                p.hz = a.get(i)
+            elif w.is("--top"):
+                p.top = a.get(i)
+            else:
+                p.seconds = a.get(i)
         elif w.is("--folded") and i + 1 < a.n:
             p.folded = a.get(i + 1)
             i = i + 1
@@ -124,16 +133,25 @@ def run_prof(a: &Args) -> int:
     if p.top.n > 0:
         r.put(" --top ")
         quoted(&mut r, &p.top)
+    if p.seconds.n > 0:
+        r.put(" --seconds ")
+        quoted(&mut r, &p.seconds)
     if p.folded.n > 0:
         r.put(" --folded '")
         quote_into(&mut r, &p.folded)
         r.put("'")
+    # Both occurrences of $$ expand in this one shell. cfprof reserves the file exclusively.
+    let map_path = "target/prof/jit-$$.map"
+    if p.use_jit:
+        r.put(" --jit-map ")
+        r.put(map_path)
     r.put(" -- '")
     if p.use_jit:
         quote_into(&mut r, &p.jit)
         r.put("' '")
         quote_into(&mut r, &base)
-        r.put(".cir' --cache --perf-map")
+        r.put(".cir' --cache --jit-map=")
+        r.put(map_path)
     else:
         r.put("./")
         quote_into(&mut r, &base)

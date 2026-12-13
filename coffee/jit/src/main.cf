@@ -18,10 +18,28 @@ from linemap import *
 from gdbelf import *
 from varmap import *
 from worker import *
+from libc import open, read, close of c
+
+# Hash the running executable, even if its pathname was replaced. Stream packed
+# bytes instead of expanding the binary into a Txt. Zero disables reads and writes.
+def jit_tool_hash() -> int:
+    let fd = open("/proc/self/exe", 0, 0 as object)
+    if fd < 0:
+        return 0
+    let chunk = new_buf(u8, 65536)
+    let h = fnv64_start()
+    let got = read(fd, buf_ptr(chunk), len(chunk))
+    let nonempty = got > 0
+    while got > 0:
+        for i in 0..got:
+            h = fnv64_byte(h, int(chunk[i]))
+        got = read(fd, buf_ptr(chunk), len(chunk))
+    if close(fd) != 0 or got < 0 or not nonempty:
+        return 0
+    return h
 
 # The second word of the command line.
-def path_arg() -> Txt:
-    let raw = read_file(&txt_of("/proc/self/cmdline"))
+def path_arg(raw: &Txt) -> Txt:
     let p = new_txt()
     let words = 0
     for i in 0..raw.n:
@@ -37,18 +55,37 @@ def image_for(lw: &mut Lower, sbx: bool) -> Image:
     return image_of(lw)
 
 # Is the word `flag` on the command line?
-def flag_arg(flag: &str) -> bool:
-    let raw = read_file(&txt_of("/proc/self/cmdline"))
+def flag_arg(raw: &Txt, flag: &str) -> bool:
     let w = new_txt()
-    let on = False
     for i in 0..raw.n:
         if raw.b[i] == 0:
             if w.is(flag):
-                on = True
+                return True
             w.clear()
         else:
             w.put_byte(raw.b[i])
-    return on
+    return False
+
+# A single --jit-map=FILE, separate from Linux perf's fixed path.
+def jit_map_arg(raw: &Txt, path: &mut Txt) -> bool:
+    let prefix = "--jit-map="
+    let w = new_txt()
+    let word = 0
+    for i in 0..raw.n:
+        if raw.b[i] != 0:
+            w.put_byte(raw.b[i])
+            continue
+        if word >= 2:
+            if w.is("--jit-map"):
+                return False
+            if has_prefix(&w, &prefix):
+                if path.n > 0 or w.n == len(prefix):
+                    return False
+                for k in len(prefix)..w.n:
+                    path.put_byte(w.b[k])
+        word += 1
+        w.clear()
+    return path.same(&txt_of(&txt_str(path)))
 
 # The streams a sandbox may use: `--allow=stdin,stdout,stderr` (a subset; `--allow=` is none).
 # Bits 0, 1, 2 of the result. Without the option all three.
@@ -198,22 +235,29 @@ def load_with(path: &Txt, syms: &mut Exports) -> int:
     return 0
 
 def main() -> int:
-    let path = path_arg()
+    # Use one command line for the path, generation options and cache lookup.
+    let cmd = read_file(&txt_of("/proc/self/cmdline"))
+    let path = path_arg(&cmd)
     if path.is("--worker"):
         return worker_main()
     # the IR checker is on (7 ms of a 109 ms start for the compiler's module); `--no-verify` turns it off
-    set_verify(not flag_arg("--no-verify"))
+    set_verify(not flag_arg(&cmd, "--no-verify"))
     # `--sandbox=base` keeps the start of the linear memory in a register instead of `gs`: the form that other processors can have
-    let bm = flag_arg("--sandbox=base")
+    let bm = flag_arg(&cmd, "--sandbox=base")
     # `--target=aarch64`: generate (and load) aarch64 code, for a `cfjit` built for aarch64; the default is x86-64
-    let a64 = flag_arg("--target=aarch64") or flag_arg("--target=aarch64-linux")
+    let a64 = flag_arg(&cmd, "--target=aarch64") or flag_arg(&cmd, "--target=aarch64-linux")
     if a64:
         set_target(&txt_of("aarch64-linux"))
     # `--target=riscv64`: the same for riscv64 (sandbox only, base instruction set)
-    let rv64 = flag_arg("--target=riscv64") or flag_arg("--target=riscv64-linux")
+    let rv64 = flag_arg(&cmd, "--target=riscv64") or flag_arg(&cmd, "--target=riscv64-linux")
     if rv64:
         set_target(&txt_of("riscv64-linux"))
-    let sbx = flag_arg("--sandbox") or bm
+    let sbx = flag_arg(&cmd, "--sandbox") or bm
+    let jit_map = new_txt()
+    let perf_map = flag_arg(&cmd, "--perf-map")
+    if not jit_map_arg(&cmd, &mut jit_map) or (jit_map.n > 0 and (perf_map or sbx)):
+        say("cfjit: use one --jit-map=FILE with a printable path, without --perf-map or --sandbox\n")
+        return 2
     # unsandboxed riscv64 images sit at any address: symbol addresses are pc-relative
     rv_pcrel = rv64 and not sbx
     if path.n == 0:
@@ -223,34 +267,34 @@ def main() -> int:
     if cir.n < 0:
         say("cfjit: cannot read the file\n")
         return 2
-    # with --cache the image is kept next to the .cir, and used while the .cir and the mode are the same
-    let want_gdb = flag_arg("--gdb")
-    # the debug file needs the line marks of a generation, which a cached image does not have
-    let use_cache = flag_arg("--cache") and not want_gdb
-    let timing = flag_arg("--time")
+    # Both side outputs need line marks which are absent from a cached image.
+    let want_gdb = flag_arg(&cmd, "--gdb")
+    let want_lines = flag_arg(&cmd, "--lines")
+    let timing = flag_arg(&cmd, "--time")
     let t0 = now_us()
-    let mode = 0
+    let tool = 0
+    if flag_arg(&cmd, "--cache") and not want_gdb and not want_lines:
+        tool = jit_tool_hash()
+    let use_cache = tool != 0
     let cache_path = new_txt()
-    cache_path.put_all(&path)
-    if sbx:
-        mode = 1
-        cache_path.put(".sbx")
-        if bm:
-            mode = 2
-            cache_path.put("b")
-    if a64:
-        mode = mode + 16
-        cache_path.put(".a64")
-    if rv64:
-        mode = mode + 32
-        cache_path.put(".rv64")
-    cache_path.put(".cim")
     let key = 0
-    if use_cache:
-        key = cim_key(&cir, mode)
     let im = blank_image()
     let at = 0 - 2
     if use_cache:
+        let mode = 0
+        cache_path.put_all(&path)
+        if sbx:
+            mode = 1
+            cache_path.put(".sbx")
+            if bm:
+                mode = 2
+                cache_path.put("b")
+        if a64:
+            cache_path.put(".a64")
+        if rv64:
+            cache_path.put(".rv64")
+        cache_path.put(".cim")
+        key = cim_key(&cir, tool, target_arch, mode, verify_on)
         let ct = read_file(&cache_path)
         if ct.n > 0:
             at = read_cim(&ct, key, &mut im)
@@ -260,7 +304,6 @@ def main() -> int:
         let lw = new_lower()
         lw.mc.a.acc.sbx = sbx
         lw.mc.a.acc.bm = bm
-        let want_lines = flag_arg("--lines")
         let gdb_map = new_txt()
         if want_gdb or want_lines:
             # the line map and the variables, from beside the module
@@ -332,7 +375,7 @@ def main() -> int:
         if use_cache:
             write_file(&cache_path, &write_cim(&im, at, key))
     lap(timing, "after the drop of the IR", t0)
-    if flag_arg("--no-run"):
+    if flag_arg(&cmd, "--no-run"):
         return 0
     if at < 0:
         say("cfjit: the module has no main\n")
@@ -384,7 +427,7 @@ def main() -> int:
             sbx_set_import_step(sbx_entry_stride())
             sbx_set_imports(imp_lo, imp_lo + sbx_entry_stride() * im.nimp)
         # the code of the sandbox is mapped by `sandbox_run`, which writes the map once it knows where
-        sbx_want_perf_map(flag_arg("--perf-map"))
+        sbx_want_perf_map(perf_map)
         if rv64:
             let badrv = sbx_verify_rv(&im.b, im.text_n, im.sys_at)
             if badrv >= 0:
@@ -432,8 +475,11 @@ def main() -> int:
         else:
             say("cfjit: out of memory\n")
         return 2
-    if flag_arg("--perf-map"):
+    if perf_map:
         write_perf_map(&im, base)
+    elif jit_map.n > 0 and not write_jit_map(&im, base, &jit_map):
+        say(f"cfjit: cannot write JIT map {txt_str(&jit_map)}\n")
+        return 2
     if want_gdb and traced():
         # stop for the debugger now that the code is in memory: SIGTRAP; `continue` runs the program
         syscall(sc_kill(), syscall(sc_getpid(), 0, 0, 0, 0, 0, 0), 5, 0, 0, 0, 0)

@@ -26,7 +26,11 @@ else
   "$W/coffee2" prof/src/main.cf -I prof/src $INC --target=$T --static -o "$D/bin/cfprof"
   "$W/coffee2" ld/src/main.cf -I ld/src $INC -I rt/src --target=$T --static -o "$D/bin/cfld"
 fi
-cp -r "$R/library" "$D/library"
+# A local package may be built immediately after testing the standard
+# library. Do not ship test executables, logs or nested build caches.
+tar -C "$R" --exclude=target --exclude=.git -cf "$D/library.tar" library
+tar -C "$D" -xf "$D/library.tar"
+rm "$D/library.tar"
 cp "$R/README.md" "$R/SYNTAX.md" "$D/"
 tar -C "$O" -czf "$O/$P.tar.gz" "$P"
 (cd "$O" && sha256sum "$P.tar.gz" > "$P.tar.gz.sha256")
