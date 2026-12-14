@@ -1,0 +1,100 @@
+from index_file import IndexFile
+from index_darwin import mac_lsp_openat, getattrlistbulk, fgetattrlist of c
+from libc import close of c
+from std.strings import split
+
+# Darwin attrlist has a 16-bit bitmap count, a reserved halfword and five
+# attribute groups. Only request common attributes. The packed layout is
+# shared by both Mac architectures, independent of stat/dirent symbol versions.
+def mac_index_attrs(mask: int) -> buf<u32>:
+    let attrs = new_buf(u32, 6)
+    attrs[0] = u32(5)
+    attrs[1] = u32(mask)
+    return attrs
+
+def mac_index_source(parent: int, name: &str, expected: int) -> IndexFile raises Error:
+    # O_NOFOLLOW | O_NONBLOCK. A FIFO substituted after listing cannot block.
+    let file = IndexFile(fd=mac_lsp_openat(parent, *name, 0), identity="")
+    let attrs = mac_index_attrs(0x0200000a)  # DEVID, OBJTYPE, FILEID
+    let info = new_buf(u32, 5)
+    if file.fd < 0 or fgetattrlist(file.fd, buf_ptr(attrs), buf_ptr(info), 20, 0) != 0 or info[0] != 20 or info[2] != 1:
+        raise Error(1, "cannot verify workspace source")
+    let ino = int(info[3]) | (int(info[4]) << 32)
+    if expected != -1 and ino != expected:
+        raise Error(1, "workspace source replaced")
+    file.identity = f"{info[1]}/{ino}"
+    return file
+
+def index_identity(raw: &str) -> str raises Error:
+    let file = mac_index_source(-2, raw, -1)?
+    return clone file.identity
+
+def mac_index_anchor(parent: int, name: &str) -> int raises Error:
+    # Darwin AT_FDCWD is -2. Open each directory with O_DIRECTORY | O_NOFOLLOW.
+    let fd = mac_lsp_openat(parent, *name, 1)
+    if fd < 0:
+        raise Error(1, "cannot anchor workspace directory")
+    return fd
+
+class IndexDirectory:
+    fd: int
+    attrs: buf<u32>
+    batch: buf<u32>
+    pos: int
+    left: int
+    entry_type: int
+    ino: int
+
+    def __drop__(self) -> void:
+        close(self.fd)
+
+    def open_at(parent: int, name: &str) -> IndexDirectory raises Error:
+        let fd = mac_index_anchor(parent, name)?
+        # RETURNED_ATTRS, NAME, OBJTYPE, FILEID
+        return IndexDirectory(fd=fd, attrs=mac_index_attrs(0x82000009), batch=new_buf(u32, 2048), pos=0, left=0, entry_type=0, ino=0)
+
+    def root(path: &str) -> IndexDirectory raises Error:
+        let dir = IndexDirectory.open_at(-2, "/")?
+        let parts = split(path, "/")
+        for i in 0..parts.len:
+            if len(parts.items[i]) > 0:
+                let next = mac_index_anchor(dir.fd, &parts.items[i])?
+                close(dir.fd)
+                dir.fd = next
+        return dir
+
+    def child(self, leaf: &str, path: &str) -> IndexDirectory raises Error:
+        return IndexDirectory.open_at(self.fd, leaf)?
+
+    def next(mut self) -> str raises Error:
+        if self.left == 0:
+            self.left = getattrlistbulk(self.fd, buf_ptr(self.attrs), buf_ptr(self.batch), 8192, 0)
+            self.pos = 0
+            if self.left < 0:
+                raise Error(1, "cannot list workspace directory")
+            if self.left == 0:
+                return ""
+        # Length, returned attribute_set_t, name reference, vnode type, file ID.
+        let i = self.pos
+        if i + 11 > len(self.batch) or (self.batch[i + 1] & 0x02000009) != 0x02000009:
+            raise Error(1, "incomplete workspace entry")
+        let size = int(self.batch[i])
+        let start = 24 + int(self.batch[i + 6])
+        let n = int(self.batch[i + 7])
+        if size % 4 != 0 or size > 8192 - i * 4 or start < 44 or n < 2 or start + n > size:
+            raise Error(1, "invalid workspace entry")
+        self.entry_type = int(self.batch[i + 8])
+        self.ino = int(self.batch[i + 9]) | (int(self.batch[i + 10]) << 32)
+        self.pos += size // 4
+        self.left -= 1
+        return ((int(buf_ptr(self.batch)) + i * 4 + start) as object) as str
+
+    def kind(mut self, leaf: &str) -> int raises Error:
+        if self.entry_type == 2:
+            return 16384
+        if self.entry_type == 1:
+            return 32768
+        return 0
+
+    def source(self, leaf: &str, path: &str) -> IndexFile raises Error:
+        return mac_index_source(self.fd, leaf, self.ino)?

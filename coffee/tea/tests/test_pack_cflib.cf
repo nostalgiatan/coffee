@@ -1,0 +1,141 @@
+# Run with rebuilt tea and coffee2 on PATH. The original provider sources
+# are deleted by portable(), and the entire input tree moves before unpack.
+from txt import *
+from cstr import *
+from files import *
+from args import *
+from std_files import *
+from std.sha256 import sha256
+from std.strings import contains, starts_with, replace, str_slice, find, find_from
+from libc import access of c
+from test_pack import put, check, absent, forged, reject, enter, setup
+from test_pack_deps import bad_manifest, make_pkg, mutate
+from test_shared_cflib import portable, only_dso
+
+def bad_libraries(fs: &StdFs, root: &str, dep: &str, data: &str) -> void raises Error:
+    let input = "vendor dir/scale.cflib"
+    put(&input, "CFL2\0broken")?
+    bad_manifest(root)?
+    put(&input, data)?
+    bad_manifest(&replace(root, "link=\"shared\"", "link=\"static\""))?
+    bad_manifest(&replace(root, "vendor dir/scale.cflib", "vendor dir/bias.cflib"))?
+    bad_manifest(&replace(root, "link=\"shared\"", "version=\"1.0.0\""))?
+    bad_manifest(&(*root + "other=\"vendor dir/bias.cflib\"\n"))?
+    put("vendor dir/other.cflib", data)?
+    bad_manifest(&(*root + "other=\"vendor dir/other.cflib\"\n"))?
+    setup(fs, "different")?
+    put("different/scale.cflib", data)?
+    bad_manifest(&replace(root, "vendor dir/scale.cflib", "different/scale.cflib"))?
+    let symlink_at = 36
+    if host_machine() == 62:
+        symlink_at = 266
+    if syscall(symlink_at, int("vendor dir" as object), -100, int("alias" as object)) != 0 or syscall(symlink_at, int("vendor dir/scale.cflib" as object), -100, int("link.cflib" as object)) != 0:
+        raise Error(1, "cannot create library aliases")
+    bad_manifest(&replace(root, "vendor dir/scale.cflib", "alias/scale.cflib"))?
+    bad_manifest(&(*dep + "fake=\"link.cflib\"\n"))?
+    bad_manifest(&(*dep + "fake=\"missing.cflib\"\n"))?
+
+def damaged_bundle(archive: &str, data: &str) -> void raises Error:
+    let body = str_slice(archive, 0, len(archive) - 64)
+    let at = find(&body, data)
+    let lock = find(&body, "F coffee.lock\n")
+    if not starts_with(&body, "coffee-pack 3 sha256\n") or at < 0 or lock <= at or find_from(&body, data, at + 1) >= 0:
+        raise Error(1, "expected exactly one copy of the shared binary and a lock")
+    # Recompute the outer SHA-256 to exercise inner checks, including
+    # conflicting modes, a changed but valid decision and an invalid CFL2.
+    mutate(&body, "coffee-pack 3", "coffee-pack 2")?
+    mutate(&body, "F scale.cflib", "F ../xx.cflib")?
+    mutate(&body, "vendor/alias/scale.cflib", "vendor/alias/other.cflib")?
+    mutate(&body, "vendor/alias/scale.cflib\", link = \"shared\"", "vendor/alias/scale.cflib\", link = \"static\"")?
+    mutate(&body, "link = \"shared\"", "link = \"static\"")?
+    mutate(&body, "coffee-lock 1", "coffee-lock 2")?
+    forged(&str_slice(&body, 0, lock), "")?
+    forged(&body, "extra")?
+    let changed = clone *archive
+    str_put(changed, at + 4, (int(changed[at + 4]) + 1) % 256)
+    reject(&changed)?
+    forged(&str_slice(&changed, 0, len(body)), "")?
+
+def offline_binary() -> void raises Error:
+    let fs = std_fs()?
+    let base = f"pack-cflib-{fs.pid}"
+    while access(base, 0) == 0:
+        base += "x"
+    setup(&fs, &base)?
+    enter(&base)?
+    setup(&fs, "original")?
+    enter("original")?
+    setup(&fs, "src")?
+    setup(&fs, "vendor dir")?
+    portable("scale", "c def scale(x: int) -> int:\n    return x * 4\n")?
+    portable("bias", "c def bias(x: int) -> int:\n    return x + 2\n")?
+    let scale = read_file(&txt_of("vendor dir/scale.cflib"))
+    let bias = read_file(&txt_of("vendor dir/bias.cflib"))
+    let root = "[package]\nname=\"app\"\n[dependencies]\n"
+    let plain = "offset=\"vendor dir/bias.cflib\"\n"
+    let shared = "alias={path=\"vendor dir/scale.cflib\",link=\"shared\"}\n"
+    let ordinary = root + "child=\"child\"\n" + shared + plain
+    let mixed = ordinary + "[test-dependencies]\nfixtures=\"fixtures\"\n"
+    let main = "from scale import scale of c\nfrom bias import bias of c\ndef main() -> int:\n    return bias(scale(10))\n"
+    put("src/main.cf", &main)?
+    put("coffee.toml", &(root + plain + replace(&shared, "shared", "static")))?
+    check("pack --deps --to ../static.pack", 0)?
+    absent("coffee.lock")?
+    make_pkg(&fs, "child", "[package]\nname=\"child\"\n[dependencies]\nalias={link=\"shared\",path=\"../vendor dir/scale.cflib\"}\nbase=\"../base\"\n", "child", "from base import n\ndef number() -> int:\n    return n()\n")?
+    make_pkg(&fs, "base", "[package]\nname=\"base\"\n", "base", "def n() -> int:\n    return 10\n")?
+    make_pkg(&fs, "fixtures", "[package]\nname=\"fixtures\"\n", "fixtures", "def example() -> int:\n    return 7\n")?
+    put("src/main.cf", &("from child import number\n" + replace(&main, "scale(10)", "scale(number())")))?
+    bad_libraries(&fs, &ordinary, &root, &command_text(&scale))?
+    put("coffee.toml", &mixed)?
+    check("lock", 0)?
+    let old = read_file(&txt_of("coffee.lock"))
+    remove_file(&txt_of("fixtures/coffee.toml"))
+    # A different valid provider must not silently replace a pinned input.
+    portable("scale", "c def scale(x: int) -> int:\n    return x * 5\n")?
+    check("pack --deps --to ../stale.pack", 1)?
+    absent("../stale.pack")?
+    put("vendor dir/scale.cflib", &command_text(&scale))?
+    check("pack --deps --to ../mixed.pack", 0)?
+    if not file_matches(&txt_of("coffee.lock"), &old) or not file_matches(&txt_of("coffee.toml"), &txt_of(&mixed)):
+        raise Error(1, "packing changed original project")
+    enter("..")?
+    if syscall(fs.rename_at2, -100, int("original" as object), -100, int("hidden" as object), 1) != 0:
+        raise Error(1, "cannot hide original inputs")
+    check("unpack static.pack --to static_app", 0)?
+    enter("static_app")?
+    check("lock --check", 0)?
+    check("run --debug --locked -j 1", 42)?
+    enter("..")?
+    let archive = read_file(&txt_of("mixed.pack"))
+    damaged_bundle(&command_text(&archive), &command_text(&scale))?
+    check("unpack mixed.pack --to restored", 0)?
+    check("unpack mixed.pack --to restored", 1)?
+    enter("restored")?
+    absent("vendor/fixtures")?
+    check("lock --check", 0)?
+    let lib = "vendor/alias/scale.cflib"
+    let lock = command_text(&read_file(&txt_of("coffee.lock")))
+    if not file_matches(&txt_of(&lib), &scale) or not file_matches(&txt_of("vendor/offset/bias.cflib"), &bias):
+        raise Error(1, "binary bytes changed")
+    if not contains(&lock, &f"{sha256(&command_text(&scale))} cflib vendor/child/../alias/scale.cflib\n") or not contains(&lock, " source vendor/child/../base/src/base.cf\n"):
+        raise Error(1, "missing relocated lock records")
+    check("run --debug --locked -j 1", 42)?
+    only_dso(&fs, "target/debug")?
+    check("pack --deps --to ../again.pack", 0)?
+    if not file_matches(&txt_of("../again.pack"), &archive):
+        raise Error(1, "relocated binary bundle changed bytes")
+    put(&lib, &command_text(&bias))?
+    check("lock --check", 1)?
+    check("build --debug --locked -j 1", 1)?
+    put(&lib, &command_text(&scale))?
+    let manifest = command_text(&read_file(&txt_of("coffee.toml")))
+    put("coffee.toml", &replace(&manifest, "link = \"static\"", "link = \"shared\""))?
+    check("lock --check", 1)?
+
+def main() -> int:
+    try:
+        offline_binary()
+    except Error as err:
+        say(f"FAIL: {err.note}\n")
+        return 1
+    return 0

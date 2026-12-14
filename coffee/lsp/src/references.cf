@@ -29,13 +29,13 @@ def reference_document(path: &str) -> int:
             at = i
     return at
 
-# Only the worker owns these sources. Open paths are excluded at discovery,
+# The current query owns these sources. Open paths are excluded at discovery,
 # so the same editor text wins for entries, importers and their dependencies.
 let disk_index = WorkspaceIndex.new()
 
 def reference_key(raw: &str) -> str:
     let key = lsp_path(raw)
-    when target.os == "linux":
+    when target.os != "windows":
         if disk_index.paths.len > 0 and *raw != key and reference_document(&key) < 0:
             let disk = disk_index.physical(raw)
             if len(disk) > 0:
@@ -377,15 +377,14 @@ def workspace_references(args: &Args, path: &str, query: LspQuery, offset: int, 
     let index = reference_document(path)
     if index < 0:
         return empty
-    when target.os == "linux":
-        disk_index = WorkspaceIndex.new()
-        let opened = StrMap.new()
-        for i in 0..workspace.count:
-            opened.put(&workspace.documents[i].path, "")
-        try:
-            disk_index.populate(&workspace.root, path, &opened)
-        except Error as err:
-            return "incomplete"
+    disk_index = WorkspaceIndex.new()
+    let opened = StrMap.new()
+    for i in 0..workspace.count:
+        opened.put(&workspace.documents[i].path, "")
+    try:
+        disk_index.populate(&workspace.root, path, &opened)
+    except Error as err:
+        return "incomplete"
     let doc = &workspace.documents[index]
     let entry = ReferenceFile.load(args, doc, replacement)
     let q = entry.token(offset)
@@ -447,8 +446,7 @@ def workspace_references(args: &Args, path: &str, query: LspQuery, offset: int, 
     if rename:
         if not search.declaration:
             return "conflict"
-        when target.os == "linux":
-            if len(search.alias) == 0 and not disk_index.unchanged(&workspace.root, path, &opened):
-                return "incomplete"
+        if len(search.alias) == 0 and not disk_index.unchanged(&workspace.root, path, &opened):
+            return "incomplete"
         return "{\"changes\":{" + search.out.build() + "}}"
     return "[" + search.out.build() + "]"

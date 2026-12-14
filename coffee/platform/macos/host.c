@@ -25,6 +25,13 @@ int64_t mac_open(const char *path, int64_t flags, void *mode) {
     return -1;
 }
 
+// LSP workspace traversal. Darwin arm64 requires a fixed-signature bridge
+// to openat, just as mac_open does for open. Never create a workspace file.
+int64_t mac_lsp_openat(int64_t parent, const char *name, int64_t directory) {
+    int flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | (directory ? O_DIRECTORY : O_NONBLOCK);
+    return openat(parent < 0 ? AT_FDCWD : (int)parent, name, flags);
+}
+
 int64_t mac_source(const char *path) {
     int fd = open(path, O_RDONLY | O_NONBLOCK);
     if (fd < 0) return -1;

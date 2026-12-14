@@ -1,0 +1,93 @@
+# Exercise the actual stdio server. Under Wine put cflsp.exe beside the
+# fixture and run this Linux test with CFLSP_WINE=1 (Wine's default Z:).
+from wire import wire_write_fd, wire_read_fd, path_uri, json_quote
+from win_path import win_root, win_uri
+from std.fs import File, FileWriter, write_file, read_file
+from std.env import env_or
+from std.json import json_field_int, json_field_object, json_field_array, json_array
+from std.strings import contains
+from std import eprintln
+from libc import getcwd, mkdir, system of c
+
+def failed(err: Error) -> int:
+    eprintln(clone err.note)
+    return 1
+
+def require(ok: bool, msg: &str) -> void raises Error:
+    if not ok:
+        raise Error(1, clone *msg)
+
+def send(fd: int, body: &str) -> void raises Error:
+    wire_write_fd(fd, &("{\"jsonrpc\":\"2.0\"," + body + "}"))?
+
+def request(fd: int, id: int, method: &str, doc: &str, extra: &str) -> void raises Error:
+    let args = doc + "},\"position\":{\"line\":0,\"character\":17}" + extra + "}"
+    send(fd, &("\"id\":" + f"{id}" + ",\"method\":\"textDocument/" + method + "\",\"params\":" + args))?
+
+def response(fd: int, id: int) -> str raises Error:
+    while True:
+        let msg = wire_read_fd(fd)?
+        if contains(&msg, "textDocument/publishDiagnostics"):
+            continue
+        require(json_field_int(&msg, "id")? == id and not contains(&msg, "\"error\":"), &msg)?
+        return msg
+    return ""
+
+@catch(failed)
+def main() -> int:
+    require(win_root("c:/project one/.") == "/C:/project one", "drive cwd")
+    require(win_root("/z:/dir/..") == "" and win_root("//host/share") == "", "drive root or UNC")
+    let bytes = new_buf(u8, 4096)
+    require(int(getcwd(buf_ptr(bytes), len(bytes))) != 0, "getcwd")
+    let path = (buf_ptr(bytes) as str) + "/project one"
+    let root = path_uri(&path)
+    let command = "cflsp"
+    if env_or("CFLSP_WINE", "") == "1":
+        root = win_uri(&("/Z:" + path))
+        command = "wine64 ./cflsp.exe"
+    mkdir("project one", 493)
+    mkdir("project one/sub", 493)
+    mkdir("project one/build", 493)
+    let module = "def value() -> int: return 1\n"
+    let client = "from leaf import value\ndef use() -> int: return value()\n"
+    write_file("project one/leaf.cf", &module)
+    write_file("project one/app.cf", "# overridden\n")
+    write_file("project one/sub/使用.cf", &client)
+    write_file("project one/build/ignored.cf", "\0")
+    write_file("outside.cf", "\0")
+    let owner = root + "/leaf.cf"
+    let peer = root + "/sub/%E4%BD%BF%E7%94%A8.cf"
+    let doc = "{\"textDocument\":{\"uri\":" + json_quote(&(root + "/app.cf"))
+    let other = "{\"textDocument\":{\"uri\":" + json_quote(&peer)
+    let requests = FileWriter.create("requests")
+    let fd = requests.fd
+    let context = ",\"context\":{\"includeDeclaration\":true}"
+    send(fd, &("\"id\":1,\"method\":\"initialize\",\"params\":{\"workspaceFolders\":[{\"uri\":" + json_quote(&root) + "}]}"))
+    send(fd, &("\"method\":\"textDocument/didOpen\",\"params\":" + doc + ",\"version\":1,\"text\":" + json_quote(&client) + "}}"))
+    request(fd, 2, "references", &doc, &context)
+    request(fd, 3, "prepareRename", &doc, "")
+    send(fd, &("\"method\":\"textDocument/didOpen\",\"params\":" + other + ",\"version\":1,\"text\":\"# overlay\"}}"))
+    request(fd, 4, "references", &doc, &context)
+    send(fd, &("\"method\":\"textDocument/didClose\",\"params\":" + other + "}}"))
+    request(fd, 5, "rename", &doc, ",\"newName\":\"fresh\"")
+    send(fd, "\"id\":6,\"method\":\"shutdown\",\"params\":{}")
+    send(fd, "\"method\":\"exit\"")
+    requests.close()
+    require(system(command + " -I 'project one' < requests > replies") == 0, "server failed")
+    let replies = File.open("replies")
+    let r = replies.fd
+    response(r, 1)
+    let all = response(r, 2)
+    require(json_array(&json_field_array(&all, "result"), -1).count == 5 and contains(&all, &owner) and contains(&all, &peer), &all)
+    let span = response(r, 3)
+    require(contains(&span, "\"character\":17"), &span)
+    let overlay = response(r, 4)
+    require(json_array(&json_field_array(&overlay, "result"), -1).count == 3 and not contains(&overlay, &peer), &overlay)
+    let edit = response(r, 5)
+    let changes = json_field_object(&json_field_object(&edit, "result"), "changes")
+    require(json_array(&json_field_array(&changes, &owner), -1).count == 1, &edit)
+    require(json_array(&json_field_array(&changes, &peer), -1).count == 2 and contains(&changes, "\"newText\":\"fresh\""), &edit)
+    require(json_array(&json_field_array(&changes, &(root + "/app.cf")), -1).count == 2, &edit)
+    response(r, 6)
+    require(read_file("project one/leaf.cf") == module, "server wrote disk source")
+    return 0

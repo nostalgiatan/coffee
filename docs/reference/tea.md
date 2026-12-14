@@ -7,7 +7,7 @@
 ## Portable libraries
 
 On Linux, `tea build --lib` emits `target/build/<package>.cflib` for
-[self-contained functions with scalar results and integer borrows, length views or fixed arrays](../architecture/cflib.md). To use a
+[functions with scalar, borrow, fixed-array and string transfer contracts](../architecture/cflib.md). To use a
 file without its source, declare it under `[dependencies]`.
 
 ```toml
@@ -27,7 +27,8 @@ library fail resolution. Shared builds need the host glibc loader.
 `check` and `lsp` read declarations without loading the library.
 `build --lib`, `jit` and `prof` reject shared inputs.
 
-Binary inputs do not support version constraints or `pack --deps`.
+Binary inputs use content hashes and do not support version constraints.
+[Offline bundles](#rebuild-offline-with-dependencies) preserve their link modes.
 Publish a closed library without external dependencies. A consumer can
 still use other source packages.
 
@@ -471,8 +472,16 @@ tea unpack "$archive" --to restored
 (cd restored && tea lock && tea build --locked -j 1)
 ```
 
-[`pack --deps`](../../coffee/tea/src/pack_deps.cf) writes
-`coffee-pack 2 sha256`. The root build entry and include paths must stay
+If a build dependency is a portable library, [`pack --deps`](../../coffee/tea/src/pack_deps.cf)
+writes `coffee-pack 3 sha256`. Tea packages each binary once under
+`vendor/<key>/<module>.cflib`, preserves its static or shared binding and
+generates a lock for the relocated tree. Unpack checks the index, bytes and
+lock before writing the project. Run `tea build --locked` there. Shared
+objects are built on the destination Linux host. The 32 MiB limit includes
+the lock. [Tests](../../coffee/tea/tests/test_pack_cflib.cf) cover mixed
+graphs, damaged inputs and conflicting exports.
+
+Source-only bundles use `coffee-pack 2 sha256`. The root build entry and include paths must stay
 within `src/`. Tea collects local source packages in the order it first
 visits them in a depth-first traversal. It rewrites the archived manifests
 so direct and transitive dependencies live under `vendor/<name>` at the

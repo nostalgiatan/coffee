@@ -4,7 +4,7 @@
 
 ## 可移植库
 
-Linux 上运行 `tea build --lib` 可将自包含的标量函数（支持整数借用、只读长度参数与定长数组）写成 `target/build/<包名>.cflib`。使用方在 `[dependencies]` 下添加 `scale = { path = "vendor/scale.cflib", link = "static" }`，源码使用 `from scale import scale of c`。文件名决定模块名，`link` 可省略。`tea lock` 记录 SHA-256，构建、检查与 LSP 都收到文件级 `-I`。二进制依赖暂不支持版本约束和 `pack --deps`。详见[可移植库](../architecture/cflib.zh-CN.md)。
+Linux 上运行 `tea build --lib` 可将满足可移植约定的函数（支持整数借用、只读长度、定长数组与字符串转移）写成 `target/build/<包名>.cflib`。使用方在 `[dependencies]` 下添加 `scale = { path = "vendor/scale.cflib", link = "static" }`，源码使用 `from scale import scale of c`。文件名决定模块名，`link` 可省略。`tea lock` 记录 SHA-256，构建、检查与 LSP 都收到文件级 `-I`。二进制依赖按摘要锁定，暂不支持版本约束。`pack --deps` 保留链接模式。详见[可移植库](../architecture/cflib.zh-CN.md)。
 
 Linux x86-64、AArch64 或 RV64 的完整原生工具链下，可设 `link = "shared"`，执行 `tea lock` 和 `tea run --locked`。将可执行文件与 `lib<模块>-<sha256>.so` 放在同一目录，由 glibc 加载器按 `$ORIGIN` 查找。不同库可混合静态与共享方式，同一库的模式冲突会报错。`check`、`lsp` 只读声明。`build --lib`、`jit`、`prof` 拒绝共享依赖。
 
@@ -210,7 +210,9 @@ tea unpack "$archive" --to restored
 (cd restored && tea lock && tea build --locked -j 1)
 ```
 
-[`--deps`](../../coffee/tea/src/pack_deps.cf) 写入 `coffee-pack 2 sha256`，解包时自动识别。构建入口与搜索路径必须在 `src` 内。按首次深度优先访问顺序收集本地源码依赖，重写清单中的路径，传递依赖放在根目录的 `vendor/<名称>`。共享包只存一份，每条边都要满足版本约束。拒绝循环、包身份冲突和原生依赖。至多 1,024 个包、16,384 条边，正文上限 32 MiB。归档只保存构建所需的规范化清单和源码，不含原有锁、测试依赖及其他资源。
+构建依赖中含可移植库时，[`--deps`](../../coffee/tea/src/pack_deps.cf) 写入 `coffee-pack 3 sha256`。每个库只存一份，路径为 `vendor/<依赖键>/<模块名>.cflib`。归档保留静态或共享链接选项，按新路径生成锁文件。解包前校验库索引、内容和新锁，解包后可直接 `tea build --locked`。共享库由目标 Linux 宿主生成。32 MiB 上限包含锁文件。见[混合依赖测试](../../coffee/tea/tests/test_pack_cflib.cf)。
+
+只有源码依赖时写入 `coffee-pack 2 sha256`，解包时自动识别。构建入口与搜索路径必须在 `src` 内。按首次深度优先访问顺序收集本地源码依赖，重写清单中的路径，传递依赖放在根目录的 `vendor/<名称>`。共享包只存一份，每条边都要满足版本约束。拒绝循环、包身份冲突和原生依赖。至多 1,024 个包、16,384 条边，正文上限 32 MiB。归档只保存构建所需的规范化清单和源码，不含原有锁、测试依赖及其他资源。
 
 ### 用 tea update 切换本地依赖
 

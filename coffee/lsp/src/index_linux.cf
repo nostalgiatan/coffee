@@ -1,0 +1,67 @@
+from std_files import StdFs, StdFd, StdStat, std_fs
+from std.strings import split
+from index_file import IndexFile
+
+def index_identity(raw: &str) -> str raises Error:
+    let fs = std_fs()?
+    let info = fs.info(-100, raw)?
+    return f"{info.dev}/{info.ino}"
+
+# Tea's directory_names materializes an entire directory. Yield one record
+# at a time so even ignored names count towards the request's entry limit.
+class IndexDirectory:
+    fs: StdFs
+    dir: StdFd
+    batch: buf<u8>
+    pos: int
+    end: int
+    info: StdStat
+
+    def open_at(fs: &StdFs, parent: int, leaf: &str) -> IndexDirectory raises Error:
+        let dir = StdFd(fd=syscall(fs.open_at, parent, int(leaf as object), fs.directory | fs.nofollow, 0))
+        if dir.fd < 0:
+            raise Error(1, "cannot open workspace directory")
+        return IndexDirectory(fs=clone *fs, dir=dir, batch=new_buf(u8, 8192), pos=0, end=0, info=StdStat(kind=0, dev=0, ino=0))
+
+    def root(path: &str) -> IndexDirectory raises Error:
+        let fs = std_fs()?
+        let dir = fs.anchor(-100, "/")
+        let parts = split(path, "/")
+        for i in 0..parts.len:
+            if len(parts.items[i]) == 0:
+                continue
+            dir = fs.anchor(dir.fd, &parts.items[i])
+            if dir.fd < 0:
+                raise Error(1, "cannot anchor workspace")
+        return IndexDirectory.open_at(&fs, dir.fd, ".")?
+
+    def child(self, leaf: &str, path: &str) -> IndexDirectory raises Error:
+        return IndexDirectory.open_at(&self.fs, self.dir.fd, leaf)?
+
+    def next(mut self) -> str raises Error:
+        if self.pos == self.end:
+            self.end = syscall(self.fs.dents, self.dir.fd, int(buf_ptr(self.batch)), len(self.batch))
+            self.pos = 0
+            if self.end < 0:
+                raise Error(1, "cannot list workspace directory")
+            if self.end == 0:
+                return ""
+        let i = self.pos
+        if i + 20 > self.end:
+            raise Error(1, "short directory record")
+        let size = int(self.batch[i + 16]) + 256 * int(self.batch[i + 17])
+        if size < 20 or i + size > self.end:
+            raise Error(1, "invalid directory record")
+        self.pos += size
+        return ((int(buf_ptr(self.batch)) + i + 19) as object) as str
+
+    def kind(mut self, leaf: &str) -> int raises Error:
+        self.info = self.fs.info(self.dir.fd, leaf)?
+        return self.info.kind
+
+    def source(self, leaf: &str, path: &str) -> IndexFile raises Error:
+        let fd = syscall(self.fs.open_at, self.dir.fd, int(leaf as object), self.fs.nofollow | 2048, 0)
+        let file = IndexFile(fd=fd, identity=f"{self.info.dev}/{self.info.ino}")
+        if fd < 0 or not self.info.same(&self.fs.info(fd, "")?):
+            raise Error(1, "cannot verify workspace source")
+        return file

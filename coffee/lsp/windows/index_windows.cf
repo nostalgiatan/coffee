@@ -1,0 +1,106 @@
+from index_file import IndexFile
+from std.platform.wide import wide_text
+from index_io import GetLastError, CloseHandle, WideCharToMultiByte of c
+from index_io import FindFirstFileW, FindNextFileW, FindClose, CreateFileW, GetFileInformationByHandle, _open_osfhandle of c
+from lsp_cancel import GetFileType of c
+from std.strings import str_slice, replace
+
+# Keep /C:/... keys in the index. Use verbatim paths for native calls so a
+# device spelling, trailing dot or space cannot silently select another file.
+def index_wide(path: &str) -> buf<u16> raises Error:
+    let name = replace(&str_slice(path, 1, len(path)), "/", "\\")
+    let wide = wide_text(&("\\\\?\\" + name))
+    if len(wide) == 0:
+        raise Error(1, "invalid workspace path")
+    return wide
+
+# Open the reparse point itself. Pin directories without delete or write
+# sharing for as long as any child can be reached through this prefix.
+def index_handle(path: &str, directory: bool, info: &mut buf<u32>) -> int raises Error:
+    let wide = index_wide(path)?
+    let access = 0x80000000
+    let share = 7
+    let flags = 0x00200000
+    if directory:
+        access = 128
+        share = 1
+        flags = flags | 0x02000000
+    let handle = CreateFileW(buf_ptr(wide), access, share, 0, 3, flags, 0)
+    if handle == -1:
+        raise Error(1, "cannot open workspace path")
+    if GetFileType(handle) != 1 or GetFileInformationByHandle(handle, buf_ptr(*info)) == 0 or (info[0] & 0x440) != 0 or ((info[0] & 16) != 0) != directory:
+        CloseHandle(handle)
+        raise Error(1, "cannot verify workspace path")
+    return handle
+
+class IndexDirectory:
+    pins: buf<int>
+    count: int
+    search: int
+    data: buf<u32>
+    first: bool
+
+    def __drop__(self) -> void:
+        if self.search != -1:
+            FindClose(self.search)
+        for i in 0..self.count:
+            CloseHandle(self.pins[i])
+
+    def start(path: &str, root: bool) -> IndexDirectory raises Error:
+        # WIN32_FIND_DATAW is 592 bytes. cFileName begins at offset 44.
+        let dir = IndexDirectory(pins=new_buf(int, 1), count=0, search=-1, data=new_buf(u32, 148), first=True)
+        let info = new_buf(u32, 13)
+        if root:
+            dir.pins = new_buf(int, len(path))
+            for i in 4..len(path):
+                if path[i] == '/':
+                    dir.pins[dir.count] = index_handle(&str_slice(path, 0, i), True, &mut info)?
+                    dir.count += 1
+        dir.pins[dir.count] = index_handle(path, True, &mut info)?
+        dir.count += 1
+        let pattern = index_wide(&(path + "/*"))?
+        dir.search = FindFirstFileW(buf_ptr(pattern), buf_ptr(dir.data))
+        if dir.search == -1 and GetLastError() != 2:
+            raise Error(1, "cannot list workspace directory")
+        return dir
+
+    def root(path: &str) -> IndexDirectory raises Error:
+        return IndexDirectory.start(path, True)?
+
+    def child(self, leaf: &str, path: &str) -> IndexDirectory raises Error:
+        return IndexDirectory.start(path, False)?
+
+    def next(mut self) -> str raises Error:
+        if self.search == -1:
+            return ""
+        if not self.first and FindNextFileW(self.search, buf_ptr(self.data)) == 0:
+            if GetLastError() == 18:
+                return ""
+            raise Error(1, "cannot finish workspace directory")
+        self.first = False
+        let name = (int(buf_ptr(self.data)) + 44) as object
+        let n = WideCharToMultiByte(65001, 128, name, -1, 0 as object, 0, 0 as object, 0 as object)
+        if n <= 1:
+            raise Error(1, "invalid workspace filename")
+        let text = str_alloc(n - 1)
+        if WideCharToMultiByte(65001, 128, name, -1, text as object, n, 0 as object, 0 as object) != n:
+            raise Error(1, "cannot convert workspace filename")
+        return text
+
+    def kind(mut self, leaf: &str) -> int raises Error:
+        # Skip hidden entries, devices and all reparse points (including junctions).
+        if (self.data[0] & 0x442) != 0:
+            return 0
+        if (self.data[0] & 16) != 0:
+            return 16384
+        return 32768
+
+    def source(self, leaf: &str, path: &str) -> IndexFile raises Error:
+        let info = new_buf(u32, 13)
+        let handle = index_handle(path, False, &mut info)?
+        # _O_BINARY | _O_NOINHERIT. The CRT owns the handle on success.
+        let fd = _open_osfhandle(handle, 0x8080)
+        if fd < 0:
+            CloseHandle(handle)
+            raise Error(1, "cannot read workspace source")
+        return IndexFile(fd=fd, identity=f"{info[7]}/{info[11]}/{info[12]}")

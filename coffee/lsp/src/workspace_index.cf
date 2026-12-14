@@ -1,15 +1,21 @@
-# A request-local snapshot. The Linux worker exits after one query. Never
-# publish disk documents as open buffers or cache a negative directory probe.
+# Each query owns a fresh snapshot. Never publish disk documents as open
+# buffers or cache a negative directory probe.
 from std.maps import StrMap
 from std.mem import StrBuf
-from std.strings import starts_with, ends_with, split, StringBuilder
+from std.strings import starts_with, ends_with, StringBuilder
 from std.json import JsonCode, json_field_str, json_field_object, json_field_reader, json_field_array, json_array
 from std.path import path_normalize
 from wire import uri_path, wire_width
-when target.os == "linux":
-    from std_files import StdFs, StdFd, StdStat, std_fs
-    from std.sys import sys_read_into
-    from libc import strcmp of c
+from std.sys import sys_read_into
+from libc import strcmp of c
+from index_file import IndexFile
+when target.os == "windows":
+    from index_windows import IndexDirectory
+    from win_path import win_root
+elif target.os == "macos":
+    from index_macos import IndexDirectory, index_identity
+else:
+    from index_linux import IndexDirectory, index_identity
 
 def index_path_ok(path: &str) -> bool:
     for i in 0..len(path):
@@ -44,11 +50,15 @@ def index_root(body: &str, cwd: &str) -> str:
         let path = uri_path(&uri)
         if len(path) > 4096 or not index_path_ok(&path):
             return ""
-        root = path_normalize(&path)
+        root = take path
     except Error as err:
         if err.code != int(JsonCode.Missing):
             return ""
         root = clone *cwd
+    when target.os == "windows":
+        root = win_root(&root)
+    else:
+        root = path_normalize(&root)
     if len(root) <= 1 or len(root) > 4096 or root[0] != '/' or not index_path_ok(&root):
         return ""
     return root
@@ -63,131 +73,102 @@ class WorkspaceIndex:
     def new() -> WorkspaceIndex:
         return WorkspaceIndex(paths=StrBuf.new(), sources=StrMap.new(), identities=StrMap.new(), bytes=0, entries=0)
 
-    when target.os == "linux":
-        # Never read an entire oversized file to discover its size. Check
-        # the opened inode too, before accepting any bytes for this path.
-        def source(mut self, fs: &StdFs, parent: int, name: &str, info: &StdStat, path: &str) -> void raises Error:
-            if self.paths.len >= 1024:
-                raise Error(1, "workspace source count limit")
-            let file = StdFd(fd=syscall(fs.open_at, parent, int(name as object), fs.nofollow | 2048, 0))
-            if file.fd < 0 or not info.same(&fs.info(file.fd, "")?):
-                raise Error(1, "cannot verify workspace source")
-            let data = StringBuilder(bytes=new_buf(u8, 8192), size=0)
-            while True:
-                if data.size == len(data.bytes):
-                    if data.size == 1048576:
-                        data.bytes = buf_resize(data.bytes, data.size + 1)
-                    else:
-                        data.bytes = buf_resize(data.bytes, data.size * 2)
-                let n = sys_read_into(file.fd, &mut data.bytes, data.size)
-                if n < 0:
-                    raise Error(1, "cannot read workspace source")
-                if n == 0:
-                    break
-                data.size += n
-                self.bytes += n
-                if data.size > 1048576 or self.bytes > 16777216:
-                    raise Error(1, "workspace byte limit")
-            let text = data.build()
-            let at = 0
-            while at < len(text):
-                let width = wire_width(&text, at)
-                if width == 0 or text[at] == 0:
-                    raise Error(1, "invalid workspace source")
-                at += width
-            let identity = f"{info.dev}/{info.ino}"
-            if not self.identities.put(&identity, path):
-                self.identities.put(&identity, "")
-            self.sources.put(path, &text)
-            self.paths.push(clone *path)
+    # Read at most one byte past the per-file limit, even on a growing file.
+    def source(mut self, file: &IndexFile, path: &str) -> void raises Error:
+        let data = StringBuilder(bytes=new_buf(u8, 8192), size=0)
+        while True:
+            if data.size == len(data.bytes):
+                if data.size == 1048576:
+                    data.bytes = buf_resize(data.bytes, data.size + 1)
+                else:
+                    data.bytes = buf_resize(data.bytes, data.size * 2)
+            let n = sys_read_into(file.fd, &mut data.bytes, data.size)
+            if n < 0:
+                raise Error(1, "cannot read workspace source")
+            if n == 0:
+                break
+            data.size += n
+            self.bytes += n
+            if data.size > 1048576 or self.bytes > 16777216:
+                raise Error(1, "workspace byte limit")
+        let text = data.build()
+        let at = 0
+        while at < len(text):
+            let width = wire_width(&text, at)
+            if width == 0 or text[at] == 0:
+                raise Error(1, "invalid workspace source")
+            at += width
+        if not self.identities.put(&file.identity, path):
+            self.identities.put(&file.identity, "")
+        self.sources.put(path, &text)
+        self.paths.push(clone *path)
 
-        # A driver key can contain ".." after a symlink. Match the
-        # selected disk file, not a different module at the lexical path.
+    # A driver key can contain ".." after a symlink. Match the file
+    # selected by the OS, not another declaration at the lexical path.
+    when target.os != "windows":
         def physical(self, raw: &str) -> str:
             try:
-                let fs = std_fs()
-                let info = fs.info(-100, raw)
-                return self.identities.get(&f"{info.dev}/{info.ino}")
+                return self.identities.get(&index_identity(raw))
             except Error as err:
                 return ""
 
-        # Tea's directory_names materializes an entire directory. Budget
-        # getdents64 records instead, including ignored names and non-sources.
-        def walk(mut self, fs: &StdFs, parent: int, name: &str, path: &str, depth: int, opened: &StrMap) -> void raises Error:
-            if depth > 12 or len(path) > 4096:
-                raise Error(1, "workspace directory limit")
-            let dir = StdFd(fd=syscall(fs.open_at, parent, int(name as object), fs.directory | fs.nofollow, 0))
-            if dir.fd < 0:
-                raise Error(1, "cannot open workspace directory")
-            let batch = new_buf(u8, 8192)
-            while True:
-                let n = syscall(fs.dents, dir.fd, int(buf_ptr(batch)), len(batch))
-                if n < 0:
-                    raise Error(1, "cannot list workspace directory")
-                if n == 0:
-                    return
-                let i = 0
-                while i < n:
-                    self.entries += 1
-                    if self.entries > 16384 or i + 20 > n:
-                        raise Error(1, "workspace entry limit or short directory record")
-                    let size = int(batch[i + 16]) + 256 * int(batch[i + 17])
-                    if size < 20 or i + size > n:
-                        raise Error(1, "invalid directory record")
-                    let leaf = ((int(buf_ptr(batch)) + i + 19) as object) as str
-                    i += size
-                    if starts_with(&leaf, ".") or leaf == "target" or leaf == "node_modules" or leaf == "build" or leaf == "dist":
-                        continue
-                    let info = fs.info(dir.fd, &leaf)?
-                    if info.kind != 16384 and (info.kind != 32768 or not ends_with(&leaf, ".cf")):
-                        continue
-                    let child = path + "/" + leaf
-                    if not index_path_ok(&leaf) or len(child) > 4096:
-                        raise Error(1, "invalid workspace path")
-                    if info.kind == 16384:
-                        self.walk(fs, dir.fd, &leaf, &child, depth + 1, opened)?
-                    elif not opened.contains(&child):
-                        self.source(fs, dir.fd, &leaf, &info, &child)?
-
-        def populate(mut self, root: &str, path: &str, opened: &StrMap) -> void raises Error:
-            if len(root) <= 1 or not starts_with(path, &(root + "/")):
+    def walk(mut self, dir: &mut IndexDirectory, path: &str, depth: int, opened: &StrMap) -> void raises Error:
+        while True:
+            let leaf = dir.next()?
+            if len(leaf) == 0:
                 return
-            let fs = std_fs()?
-            # Anchor every component without following directory symlinks.
-            let dir = fs.anchor(-100, "/")
-            let parts = split(root, "/")
-            for i in 0..parts.len:
-                if len(parts.items[i]) == 0:
-                    continue
-                dir = fs.anchor(dir.fd, &parts.items[i])
-                if dir.fd < 0:
-                    raise Error(1, "cannot anchor workspace")
-            self.walk(&fs, dir.fd, ".", root, 0, opened)?
-            # Sort indices once, without copying long paths on each swap.
-            let order = new_buf(int, self.paths.len)
-            for i in 0..self.paths.len:
-                let j = i
-                while j > 0 and strcmp(self.paths.items[order[j - 1]], self.paths.items[i]) > 0:
-                    order[j] = order[j - 1]
-                    j -= 1
-                order[j] = i
-            let sorted = StrBuf.new()
-            for i in 0..self.paths.len:
-                sorted.push(self.paths.get(order[i]))
-            self.paths = sorted
+            self.entries += 1
+            if self.entries > 16384:
+                raise Error(1, "workspace entry limit")
+            if starts_with(&leaf, ".") or leaf == "target" or leaf == "node_modules" or leaf == "build" or leaf == "dist":
+                continue
+            let kind = dir.kind(&leaf)?
+            if kind != 16384 and (kind != 32768 or not ends_with(&leaf, ".cf")):
+                continue
+            let child = path + "/" + leaf
+            if not index_path_ok(&leaf) or len(child) > 4096:
+                raise Error(1, "invalid workspace path")
+            if kind == 16384:
+                if depth >= 12:
+                    raise Error(1, "workspace directory limit")
+                let nested = dir.child(&leaf, &child)?
+                self.walk(&mut nested, &child, depth + 1, opened)?
+            elif not opened.contains(&child):
+                if self.paths.len >= 1024:
+                    raise Error(1, "workspace source count limit")
+                let file = dir.source(&leaf, &child)?
+                self.source(&file, &child)?
 
-        # Refuse a partial edit if a source appeared, vanished or changed
-        # while bindings were being checked. No reliance on size or mtime.
-        def unchanged(self, root: &str, path: &str, opened: &StrMap) -> bool:
-            let current = WorkspaceIndex.new()
-            try:
-                current.populate(root, path, opened)
-            except Error as err:
+    def populate(mut self, root: &str, path: &str, opened: &StrMap) -> void raises Error:
+        if len(root) <= 1 or not starts_with(path, &(root + "/")):
+            return
+        let dir = IndexDirectory.root(root)?
+        self.walk(&mut dir, root, 0, opened)?
+        # Sort indices once, without copying long paths on each swap.
+        let order = new_buf(int, self.paths.len)
+        for i in 0..self.paths.len:
+            let j = i
+            while j > 0 and strcmp(self.paths.items[order[j - 1]], self.paths.items[i]) > 0:
+                order[j] = order[j - 1]
+                j -= 1
+            order[j] = i
+        let sorted = StrBuf.new()
+        for i in 0..self.paths.len:
+            sorted.push(self.paths.get(order[i]))
+        self.paths = sorted
+
+    # Refuse a partial edit if a source appeared, vanished or changed
+    # while bindings were being checked. No reliance on size or mtime.
+    def unchanged(self, root: &str, path: &str, opened: &StrMap) -> bool:
+        let current = WorkspaceIndex.new()
+        try:
+            current.populate(root, path, opened)
+        except Error as err:
+            return False
+        if current.paths.len != self.paths.len:
+            return False
+        for i in 0..self.paths.len:
+            let key = &self.paths.items[i]
+            if *key != current.paths.items[i] or self.sources.get(key) != current.sources.get(key):
                 return False
-            if current.paths.len != self.paths.len:
-                return False
-            for i in 0..self.paths.len:
-                let key = &self.paths.items[i]
-                if *key != current.paths.items[i] or self.sources.get(key) != current.sources.get(key):
-                    return False
-            return True
+        return True

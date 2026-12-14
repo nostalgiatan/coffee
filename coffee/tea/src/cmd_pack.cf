@@ -1,4 +1,4 @@
-# v1 preserves one local package. See pack_deps.cf for v2 bundles.
+# v1 preserves one local package. See pack_deps.cf for v2 and v3 bundles.
 # v1: magic, F coffee.toml, D src, sorted children, E. Each D opens a
 # directory ending in E. Each F is followed by decimal size LF and raw bytes.
 # The final 64 lowercase hex digits cover every preceding byte, headers too.
@@ -51,13 +51,14 @@ class PackWriter:
     out: StringBuilder
     count: int
     files: int
+    pins: Txt
 
     def append(mut self, data: &str) -> void raises Error:
         if len(data) > pack_limit() - self.out.size:
             raise Error(1, "package exceeds 32 MiB")
         self.out.append(data)
 
-    def tree(mut self, fs: &StdFs, parent: int, name: &str, depth: int, path_len: int) -> void raises Error:
+    def tree(mut self, fs: &StdFs, parent: int, name: &str, depth: int, path_len: int, pinned: &str) -> void raises Error:
         let dir = pack_directory(fs, parent, name)
         if dir.fd < 0 or depth > 64:
             raise Error(1, f"cannot descend into {name}")
@@ -74,10 +75,15 @@ class PackWriter:
             let size = path_len + 1 + len(leaf)
             if not pack_name(&leaf) or size >= 4096 or self.count > 16384:
                 raise Error(1, "invalid source path or too many entries")
+            let child = ""
+            if len(pinned) > 0:
+                child = f"{pinned}/{leaf}"
             if info.kind == 16384:
-                self.tree(fs, dir.fd, &leaf, depth + 1, size)?
+                self.tree(fs, dir.fd, &leaf, depth + 1, size, &child)?
             else:
                 let data = pack_read(fs, dir.fd, &leaf, pack_limit() - self.out.size)?
+                if len(child) > 0 and self.pins.n <= pack_limit():
+                    lock_record(&mut self.pins, "source", &child, &data)
                 self.append(&f"F {leaf}\n{len(data)}\n")?
                 self.append(&data)?
                 self.files += 1
@@ -138,16 +144,35 @@ def pack_failure(err: Error) -> int:
 def pack_body(fs: &StdFs, deps: bool, parent: int) -> str raises Error:
     if deps:
         let bundle = new_bundle("", parent)
-        bundle.writer.append(&bundle_magic())?
-        bundle.visit(fs, &new_txt(), &txt_of("."), &new_txt(), 0)?
-        return bundle.writer.out.build()
+        if pack_has_lock(fs):
+            bundle.writer.pins.put("coffee-lock 1 sha256\n")
+        bundle.collect(fs)?
+        if bundle.writer.out.size > pack_limit() - len(bundle_magic()):
+            raise Error(1, "package exceeds 32 MiB")
+        if bundle.graph.portable.count == 0:
+            return bundle_magic() + bundle.writer.out.build()
+        # The ordinary graph is the prefix of a project lock. Test-only
+        # dependencies are outside the bundle and need not be available.
+        if bundle.writer.pins.n > 0:
+            let original = pack_read(fs, -100, "coffee.lock", pack_limit())?
+            if not starts_with(&original, &command_text(&bundle.writer.pins)):
+                raise Error(1, "stale coffee.lock for bundle inputs")
+        # Use the decoder to validate and lock exactly the bytes to ship.
+        # Do not reopen any project inputs or write to the original lock.
+        let decoded = new_bundle(binary_magic() + bundle.writer.out.build(), -1)
+        decoded.collect(fs)?
+        let lock = command_text(&decoded.graph.lock)
+        let header = f"F coffee.lock\n{len(lock)}\n"
+        if len(decoded.reader.body) + len(header) + len(lock) > pack_limit():
+            raise Error(1, "package exceeds 32 MiB")
+        return decoded.reader.body + header + lock
     let manifest = pack_read(fs, -100, "coffee.toml", 1048576)?
     pack_manifest(&manifest)?
-    let writer = PackWriter(out=StringBuilder.new(), count=0, files=0)
+    let writer = PackWriter(out=StringBuilder.new(), count=0, files=0, pins=new_txt())
     writer.append(&pack_magic())?
     writer.append(&f"{len(manifest)}\n")?
     writer.append(&manifest)?
-    writer.tree(fs, -100, "src", 0, 3)?
+    writer.tree(fs, -100, "src", 0, 3, "")?
     if writer.files == 0:
         raise Error(1, "expected .cf or .cfc files under src")
     return writer.out.build()
@@ -158,7 +183,7 @@ def pack_bytes(fs: &StdFs, deps: bool, parent: int) -> str raises Error:
 
 def pack_contents(deps: bool) -> str:
     if deps:
-        return "source with local dependencies, no native libraries"
+        return "source with local dependencies, no native objects"
     return "source only, no transitive dependencies or native libraries"
 
 @catch(pack_failure)
@@ -179,7 +204,14 @@ def unpack_body(fs: &StdFs, take body: str, deps: bool, parent: int, dst: &str) 
     let end = len(body)
     if deps:
         let bundle = new_bundle(body, -1)
-        bundle.visit(fs, &new_txt(), &txt_of("."), &new_txt(), 0)?
+        bundle.collect(fs)?
+        if bundle.graph.lock.n > 0:
+            if not bytes_equal(&bundle.reader.line()?, "F coffee.lock"):
+                raise Error(1, "expected bundle lock")
+            let lock = bundle.reader.payload(pack_limit())?
+            if not bytes_equal(&lock, &command_text(&bundle.graph.lock)):
+                raise Error(1, "bundle coffee.lock mismatch")
+            bundle.pkg.add("coffee.lock", lock, False)
         if bundle.reader.pos != end:
             raise Error(1, "trailing bundle data")
         pack_install(fs, parent, dst, &bundle.pkg)?
@@ -205,10 +237,12 @@ def run_unpack(a: &Args) -> int:
     let src = txt_str(&a.get(2))
     let dir = pack_parent(&fs, &src)?
     let data = pack_read(&fs, dir.fd, &basename(&src), pack_limit() + 64)?
-    let deps = starts_with(&data, &bundle_magic())
+    let deps = starts_with(&data, &bundle_magic()) or starts_with(&data, &binary_magic())
     let end = len(data) - 64
     let magic = pack_magic()
-    if deps:
+    if starts_with(&data, &binary_magic()):
+        magic = binary_magic()
+    elif deps:
         magic = bundle_magic()
     if end < len(magic) or not starts_with(&data, &magic):
         raise Error(1, "invalid or unsupported coffee-pack version")

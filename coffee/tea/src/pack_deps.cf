@@ -1,14 +1,21 @@
 # v2 carries one manifest + src tree per first DFS visit, root first.
+# v3 adds one F <module>.cflib per binary leaf and a final F coffee.lock.
 # No archive entry chooses a package directory. Recompute the layout when
 # decoding and require byte-identical manifests before accepting any files.
 from deps import *
 from pack_snapshot import StdEntry, StdSnapshot
 from pack_host import *
 from init_cli import init_name
-from std.strings import StringBuilder, starts_with, bytes_equal, contains
+from cflib_index import cfl_index
+from std.maps import StrMap
+from std.path import basename
+from std.strings import StringBuilder, starts_with, bytes_equal, contains, str_slice
 
 def bundle_magic() -> str:
     return "coffee-pack 2 sha256\n"
+
+def binary_magic() -> str:
+    return "coffee-pack 3 sha256\n"
 
 class BundleEdge:
     name: Txt
@@ -100,8 +107,6 @@ def bundle_manifest(doc: &Txt, root: bool) -> BundleManifest raises Error:
         if not init_name(&key) or eq >= end or doc.b[eq] != '=' or result.count >= 1024:
             raise Error(1, "invalid or excessive bundle dependencies")
         let spec = dependency_spec(doc, eq + 1, end)
-        if txt_ends_with(&spec.path, ".cflib"):
-            raise Error(1, "pack --deps cannot bundle .cflib dependencies")
         if spec.path.n == 0 or spec.path.n >= 4096 or not native_path(&spec.path):
             raise Error(1, "expected a local dependency path and optional version")
         for i in 0..result.count:
@@ -110,7 +115,17 @@ def bundle_manifest(doc: &Txt, root: bool) -> BundleManifest raises Error:
         let path = f"../{txt_str(&key)}"
         if root:
             path = f"vendor/{txt_str(&key)}"
-        if spec.version.n == 0:
+        if txt_ends_with(&spec.path, ".cflib"):
+            # The key names the dependency, the filename names its imports.
+            let leaf = basename(&txt_str(&spec.path))
+            let stem = cut(&txt_of(&leaf), 0, len(leaf) - 6)
+            if not pack_member(&txt_str(&key)) or not pack_name(&leaf) or not static_c_name(&stem):
+                raise Error(1, f"invalid portable library name: {leaf}")
+            let mode = "static"
+            if spec.shared:
+                mode = "shared"
+            out.put(&f"{txt_str(&key)} = {{ path = \"{path}/{leaf}\", link = \"{mode}\" }}\n")
+        elif spec.version.n == 0:
             out.put(&f"{txt_str(&key)} = \"{path}\"\n")
         else:
             out.put(&f"{txt_str(&key)} = {{ path = \"{path}\", version = \"{txt_str(&spec.version)}\" }}\n")
@@ -133,18 +148,88 @@ class Bundle:
     pkg: StdSnapshot
     destination: int  # archive parent fd on pack, -1 on unpack
     edges: int
+    exports: StrMap
 
-    def visit(mut self, fs: &StdFs, name: &Txt, dir: &Txt, version: &Txt, depth: int) -> void raises Error:
-        if dir.n >= 4096:
+    # Lock the decoded snapshot, never the original project or a path
+    # supplied by a lock record. Preserve the resolver's first DFS spelling
+    # (e.g. vendor/child/../base), even though the install path is shorter.
+    def lock_sources(mut self, dir: &Txt, prefix: &str, first: int) -> void raises Error:
+        for i in first..self.pkg.count:
+            let entry = &self.pkg.entries[i]
+            if entry.directory:
+                continue
+            let relative = str_slice(&entry.path, len(prefix), len(entry.path))
+            let path = txt_str(&dep_join(dir, &txt_of(&relative)))
+            if len(path) >= 4096:
+                raise Error(1, "relocated source path too long")
+            if i == first:
+                lock_record(&mut self.graph.lock, "manifest", &path, &entry.data)
+            elif len(prefix) > 0:
+                lock_record(&mut self.graph.lock, "source", &path, &entry.data)
+            if self.graph.lock.n > pack_limit():
+                raise Error(1, "excessive bundle lock")
+
+    def library(mut self, fs: &StdFs, name: &Txt, path: &Txt, identity: &Txt, shared: bool, parent: int) -> void raises Error:
+        let leaf = basename(&txt_str(path))
+        let slot = self.graph.portable.count
+        for i in 0..slot:
+            if basename(&txt_str(&self.graph.portable.files[i].path)) == leaf:
+                raise Error(1, f"duplicate portable module {leaf}")
+        if self.destination >= 0:
+            # vendor/<key> and its file, plus vendor and the v3 lock once.
+            self.writer.count += 2
+            if self.graph.count == 1:
+                self.writer.count += 1
+            if slot == 0:
+                self.writer.count += 1
+            if self.writer.count > 16384:
+                raise Error(1, "too many bundle entries")
+            let data = pack_read(fs, parent, &leaf, pack_limit() - self.writer.out.size)?
+            if self.writer.pins.n > 0:
+                lock_record(&mut self.writer.pins, "cflib", &txt_str(path), &data)
+            self.writer.append(&f"F {leaf}\n{len(data)}\n")?
+            self.writer.append(&data)?
+        else:
+            if self.graph.lock.n == 0 or not bytes_equal(&self.reader.line()?, &f"F {leaf}"):
+                raise Error(1, f"expected portable library {leaf} in a v3 bundle")
+            let data = self.reader.payload(pack_limit())?
+            let index = cfl_index(&txt_of(&data))
+            if index.count == 0:
+                raise Error(1, f"invalid portable library {leaf}")
+            for i in 0..index.count:
+                let symbol = &index.names[i]
+                if symbol.n > 0 and not self.exports.put(&txt_str(symbol), ""):
+                    raise Error(1, f"duplicate portable export {txt_str(symbol)}")
+            lock_record(&mut self.graph.lock, "cflib", &txt_str(path), &data)
+            self.pkg.add(&txt_str(identity), data, False)
+        if slot == len(self.graph.portable.files):
+            self.graph.portable.files = buf_resize(self.graph.portable.files, slot * 2)
+        self.graph.portable.files[slot] = PortableInput(path=copy_txt(identity), shared=shared, digest="")
+        self.graph.portable.count += 1
+        register_package(&mut self.graph, name, identity, new_txt(), identity, False)
+
+    def visit(mut self, fs: &StdFs, name: &Txt, dir: &Txt, version: &Txt, shared: bool, depth: int) -> void raises Error:
+        # v2 does not use the expanded dependency path during extraction.
+        if dir.n >= 4096 and (self.destination >= 0 or self.graph.lock.n > 0):
             raise Error(1, "dependency path too long")
         let source = StdFd(fd=-1)
+        let binary = txt_ends_with(dir, ".cflib")
+        let identity = copy_txt(dir)
         if self.destination >= 0:
-            source = fs.path(dir, -1)?
+            if binary:
+                source = pack_parent(fs, &txt_str(dir))?
+            else:
+                source = fs.path(dir, -1)?
+        elif depth > 0:
+            # Repeated edges must compare in memory without probing the host.
+            identity = txt_of(&f"vendor/{txt_str(name)}")
+            if binary:
+                identity.put(&f"/{basename(&txt_str(dir))}")
         for i in 0..self.graph.count:
             if self.graph.packages[i].name.same(name):
                 if i == 0:
                     raise Error(1, "dependency refers back to the root package")
-                if not visit_package(&mut self.graph, name, dir, version, depth, False):
+                if not visit_package(&mut self.graph, name, &identity, version, depth, shared):
                     raise Error(1, "invalid shared dependency")
                 return
             if i > 0 and pack_alias(&self.graph.packages[i].name, name):
@@ -152,6 +237,16 @@ class Bundle:
         let index = self.graph.count
         if depth > 64 or index >= 1024:
             raise Error(1, "bundle exceeds 64 levels or 1024 packages")
+        let prefix = ""
+        if depth > 0:
+            prefix = f"vendor/{txt_str(name)}/"
+            if self.destination < 0:
+                if index == 1:
+                    self.pkg.add("vendor", "", True)
+                self.pkg.add(&f"vendor/{txt_str(name)}", "", True)
+        if binary:
+            self.library(fs, name, dir, &identity, shared, source.fd)?
+            return
         let data = ""
         if self.destination < 0:
             if not bytes_equal(&self.reader.line()?, "F coffee.toml"):
@@ -165,21 +260,17 @@ class Bundle:
             raise Error(1, "bundle exceeds 16384 dependency edges")
         if depth > 0 and (not manifest.name.same(name) or not check_package_version(name, dir, &manifest.version, version)):
             raise Error(1, f"invalid dependency for {txt_str(name)}")
-        let prefix = ""
-        if depth > 0:
-            prefix = f"vendor/{txt_str(name)}/"
         if self.destination < 0:
             if not bytes_equal(&manifest.text, &data) or not bytes_equal(&self.reader.line()?, "D src"):
                 raise Error(1, "invalid bundle manifest or missing src")
-            if index == 1:
-                self.pkg.add("vendor", "", True)
-            if depth > 0:
-                self.pkg.add(&f"vendor/{txt_str(name)}", "", True)
+            let first = self.pkg.count
             self.pkg.add(&(prefix + "coffee.toml"), data, False)
             let before = self.reader.files
             self.reader.tree(&mut self.pkg, &(prefix + "src"), 0)?
             if self.reader.files == before:
                 raise Error(1, "empty bundle source directory")
+            if self.graph.lock.n > 0:
+                self.lock_sources(dir, &prefix, first)?
         else:
             if depth > 0:
                 # Count vendor/name, coffee.toml and src against the same
@@ -189,28 +280,41 @@ class Bundle:
                     self.writer.count += 1
             let src = fs.anchor(source.fd, "src")
             fs.outside(self.destination, src.fd)?
+            let pinned = ""
+            if self.writer.pins.n > 0:
+                lock_record(&mut self.writer.pins, "manifest", &txt_str(&dep_join(dir, &txt_of("coffee.toml"))), &data)
+                if depth > 0:
+                    pinned = txt_str(&dep_join(dir, &txt_of("src")))
             self.writer.append(&f"F coffee.toml\n{len(manifest.text)}\n")?
             self.writer.append(&manifest.text)?
             let before = self.writer.files
-            self.writer.tree(fs, source.fd, "src", 0, len(prefix) + 3)?
+            self.writer.tree(fs, source.fd, "src", 0, len(prefix) + 3, &pinned)?
             if self.writer.files == before:
                 raise Error(1, "empty bundle source directory")
         if index == len(self.graph.packages):
             self.graph.packages = buf_resize(self.graph.packages, index * 2)
-        self.graph.packages[index] = LocalPackage(name=copy_txt(&manifest.name), dir=copy_txt(dir), version=copy_txt(&manifest.version), active=True)
+        self.graph.packages[index] = LocalPackage(name=copy_txt(&manifest.name), dir=identity, version=copy_txt(&manifest.version), active=True)
         self.graph.count += 1
         for i in 0..manifest.count:
             let edge = &manifest.edges[i]
             let child = dep_join(dir, &edge.spec.path)
-            if self.destination < 0:
-                # Identical synthetic paths keep shared-edge checks in memory.
-                child = txt_of(&f"vendor/{txt_str(&edge.name)}")
-            self.visit(fs, &edge.name, &child, &edge.spec.version, depth + 1)?
+            self.visit(fs, &edge.name, &child, &edge.spec.version, edge.spec.shared, depth + 1)?
         self.graph.packages[index].active = False
+
+    def collect(mut self, fs: &StdFs) -> void raises Error:
+        self.visit(fs, &new_txt(), &txt_of("."), &new_txt(), False, 0)?
+        if self.graph.lock.n > 0:
+            if self.graph.portable.count == 0 or self.pkg.count >= 16386:
+                raise Error(1, "missing portable library or excessive bundle entries")
+            if self.graph.lock.n > pack_limit():
+                raise Error(1, "excessive bundle lock")
 
 def new_bundle(take body: str, destination: int) -> Bundle:
     let graph = Dependencies(os="", portable=portable_inputs(), packages=new_buf(LocalPackage, 8), count=0, libs=new_buf(NativeLibrary, 0), nlib=0, inc=new_txt(), listing=new_txt(), lock=new_txt())
-    let writer = PackWriter(out=StringBuilder.new(), count=0, files=0)
+    let writer = PackWriter(out=StringBuilder.new(), count=0, files=0, pins=new_txt())
     let reader = PackReader(body=body, pos=len(bundle_magic()), files=0)
     let pkg = StdSnapshot(entries=new_buf(StdEntry, 16), count=0)
-    return Bundle(graph=graph, writer=writer, reader=reader, pkg=pkg, destination=destination, edges=0)
+    if starts_with(&reader.body, &binary_magic()):
+        graph.lock.put("coffee-lock 1 sha256\n")
+        reader.pos = len(binary_magic())
+    return Bundle(graph=graph, writer=writer, reader=reader, pkg=pkg, destination=destination, edges=0, exports=StrMap.new())

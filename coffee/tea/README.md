@@ -80,7 +80,7 @@ Use `[build] include` for module directories shared by builds and tests, and
 | --- | --- |
 | [`tea init [NAME]`](src/cmd_init.cf) | Create a manifest, program and test in this directory without overwriting existing files. |
 | [`tea lock [--check]`](src/cmd_lock.cf) | Write a deterministic SHA-256 inventory or verify it read-only. Pass `--locked` to build, run, test, check or lsp. |
-| [`tea pack --to FILE` and `tea unpack FILE --to DIR`](src/cmd_pack.cf) | Transfer a single source package offline. Add [`--deps`](src/pack_deps.cf) to bundle the transitive local sources for an offline build. SHA-256 covers the manifest and source tree. Neither command overwrites its destination. |
+| [`tea pack --to FILE` and `tea unpack FILE --to DIR`](src/cmd_pack.cf) | Transfer a single source package offline. Add [`--deps`](src/pack_deps.cf) to include transitive local sources and portable libraries. SHA-256 covers the entire archive body. Both commands require a new destination. |
 | [`tea update NAME --path DIR [--test]`](src/cmd_update.cf) | Check the proposed graph, edit one path and refresh the entire lock. |
 | [`tea lsp [--test] [--locked]`](../lsp/README.md) | Start cflsp with this project's import search order. |
 | [`tea fmt [--check] FILE.cf...`](src/cmd_fmt.cf) | Format explicit files or list differences. Re-lex before replacing each file. |
@@ -136,13 +136,47 @@ even when `--debug` selects `target/debug` and `-O0`. Declare native objects
 and archives explicitly with `[dependencies.c_libraries]` or file-valued
 `-I` inputs. The shared link does not search include directories for native
 implementations. Tests with shared inputs rebuild even with `--cache`. `check` and `lsp` use declarations only. `build --lib`,
-`jit`, `prof` and other targets reject shared inputs. `pack --deps` remains
-source-only. Run the [deployment regression](tests/test_shared_cflib.cf)
+`jit`, `prof` and other targets reject shared inputs.
+Run the [deployment regression](tests/test_shared_cflib.cf)
 with the rebuilt Tea first on `PATH` in this directory.
 
 ```sh
 tea test -j 1 tests/test_shared_cflib.cf tests/test_cflib.cf
 ```
+
+## Rebuild with portable dependencies offline
+
+Run these commands in a project with a direct or transitive `.cflib`
+dependency. Use the rebuilt Tea and a compatible local `coffee2`.
+
+```sh
+tea pack --deps --to ../app.cfp
+tea unpack ../app.cfp --to ../restored
+(cd ../restored && tea lock --check && tea build --debug --locked -j 1)
+```
+
+Tea writes `coffee-pack 3 sha256` when the ordinary dependency graph
+contains a portable library. Each library appears once under
+`vendor/<dependency-key>/<module>.cflib`. The filename preserves the import
+name even when the key differs. Rewritten manifests record `link = "static"`
+for the default and explicit static cases, or `link = "shared"`. The build
+creates any required shared objects on the destination Linux host.
+
+If the original project has a `coffee.lock`, its ordinary dependency records
+must match the inputs being packed. Test-only records stay local. Tea leaves
+the project untouched and creates a lock for the relocated manifests, dependency
+sources and binary bytes. Unpack recomputes this lock before publication.
+Both operations check the CFL2 index and checksum, reject conflicting paths
+or link modes, and reject duplicate module names or exported symbols.
+The compiler checks function bodies during the build.
+
+The 32 MiB archive body limit includes the lock. Bundles exclude tests,
+native objects and generated shared libraries. Target and feature tables
+remain unsupported. Source-only bundles retain v2 and need `tea lock` after
+unpacking. Single-package archives retain v1.
+
+Run the [offline regression](tests/test_pack_cflib.cf) from this directory
+with the rebuilt Tea first on `PATH` using `tea test -j 1 tests/test_pack_cflib.cf`.
 
 ## Tests
 
@@ -192,7 +226,7 @@ A versioned dependency uses a one-line table, for example
 `std = { path = "vendor/std", version = "^0.1.0" }`. Every incoming edge checks
 the selected package. See the [version and archive reference](../../docs/reference/tea.md#版本与离线更新)
 for exact, caret, tilde and minimum versions, size limits and lock recovery.
-Archives exclude transitive packages, native objects, tests and other assets.
+Single-package archives exclude transitive packages, native objects, tests and other assets.
 A checksum detects corruption. Verify package provenance separately.
 
 Each key must match the referenced project's `[package] name`. Use ASCII

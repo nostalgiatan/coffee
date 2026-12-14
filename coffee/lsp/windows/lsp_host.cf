@@ -7,6 +7,7 @@ from libc import memcpy of c
 from std.strings import StringBuilder, str_slice, ends_with
 from wire import wire_body_limit
 from win_path import win_path, win_uri
+from workspace_index import WorkspaceIndex
 
 # The server is serial. Route every front-end write (including raw source
 # excerpts) to memory until the snapshot finishes. Never buffer RPC frames.
@@ -89,6 +90,9 @@ def run_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset: i
     capturing = False
     # Unlike fork, this process retains the compiler's diagnostic globals.
     set_diag_source(False)
+    if is_reference_query(query):
+        # Release the request's source buffers even after a partial walk.
+        disk_index = WorkspaceIndex.new()
     let probes = import_probes.build()
     import_probes = StringBuilder.new()
     if capture_failed:
