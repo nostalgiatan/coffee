@@ -23,20 +23,21 @@ from incr_parse import *
 
 # Both bodies and transitive interfaces include syntax-sensitive adjacency.
 # The closing angle may be part of a >> token in a nested type argument.
-def hash_token(h: &mut Hash, a: &Ast, q: int) -> void:
-    let k = a.toks.kind[q]
-    h.add(k)
-    if k == int(Tk.Lt) or k == int(Tk.Question) or (k == int(Tk.LParen) and (a.toks.kind_at(q - 1) == int(Tk.Gt) or a.toks.kind_at(q - 1) == int(Tk.Shr))):
-        if a.toks.tight_before(q):
-            h.add(258)
-    # Token bounds include synthetic spellings appended to the AST bytes.
-    for i in a.toks.start[q]..a.toks.end[q]:
-        h.add(a.bytes[i])
-    h.add(257)
-
-def hash_tokens(h: &mut Hash, a: &Ast, lo: int, hi: int) -> void:
+def hash_tokens(dst: &mut Hash, a: &Ast, lo: int, hi: int) -> void:
+    # Keep both hash lanes local across the entire run.
+    let h = Hash(a=dst.a, b=dst.b)
     for q in lo..hi:
-        hash_token(h, a, q)
+        let k = a.toks.kind[q]
+        h.add(k)
+        if k == int(Tk.Lt) or k == int(Tk.Question) or (k == int(Tk.LParen) and (a.toks.kind_at(q - 1) == int(Tk.Gt) or a.toks.kind_at(q - 1) == int(Tk.Shr))):
+            if a.toks.tight_before(q):
+                h.add(258)
+        # Token bounds include synthetic spellings appended to the AST bytes.
+        for i in a.toks.start[q]..a.toks.end[q]:
+            h.add(a.bytes[i])
+        h.add(257)
+    dst.a = h.a
+    dst.b = h.b
 
 # A hash that also remembers the identifier tokens it went over.
 class Walk:
@@ -82,8 +83,9 @@ def literal_index(a: &Ast) -> buf<int>:
 # Adds the tokens `lo` up to `hi` of `a` (kind and spelling), and notes the identifiers.
 def walk_tokens(w: &mut Walk, a: &Ast, lo: int, hi: int, literals: &buf<int>) -> void:
     let h = Hash(a=w.a, b=w.b)
+    # Flush each run through its literal before hashing the embedded tokens.
+    let start = lo
     for q in lo..hi:
-        hash_token(&mut h, a, q)
         if a.toks.kind[q] == int(Tk.Ident):
             w.note(q)
         elif a.toks.kind[q] == int(Tk.FStr) and len(literals) > 0:
@@ -93,10 +95,13 @@ def walk_tokens(w: &mut Walk, a: &Ast, lo: int, hi: int, literals: &buf<int>) ->
             let lit = literals[literal_slot(a, literals, q)] - 1
             if lit < 0:
                 continue
+            hash_tokens(&mut h, a, start, q + 1)
+            start = q + 1
             hash_tokens(&mut h, a, a.pa[lit], a.pb[lit])
             for j in a.pa[lit]..a.pb[lit]:
                 if a.toks.kind[j] == int(Tk.Ident):
                     w.note(j)
+    hash_tokens(&mut h, a, start, hi)
     w.a = h.a
     w.b = h.b
 
@@ -265,6 +270,8 @@ class Items:
     count: int
     node: buf<int>
     unit: buf<int>
+    # Node + 1 for classes and small functions shared with dependents.
+    inline_node: buf<int>
     ia: buf<int>
     ib: buf<int>
     # the items named by item i are m_list[m_at[i] .. m_at[i + 1])
@@ -273,6 +280,8 @@ class Items:
     # Open addressing: item + 1 by slot, full identifier hash by item.
     ht: buf<int>
     name_hash: buf<int>
+    # Possible name lengths modulo 32, by first byte.
+    lengths: buf<int>
     # the hash of the C imports, which every file sees
     cimp_a: int
     cimp_b: int
@@ -292,6 +301,10 @@ def ident_hash(a: &Ast, tok: int) -> int:
 
 # A matching hash only filters probes. Compare bytes and retain every overload.
 def items_named(it: &Items, a: &Ast, tok: int, out: &mut buf<int>) -> int:
+    let lo = a.toks.start[tok]
+    let size = a.toks.end[tok] - lo
+    if size > 0 and (it.lengths[a.bytes[lo]] & (1 << (size & 31))) == 0:
+        return 0
     let mask = len(it.ht) - 1
     let h = ident_hash(a, tok)
     let i = h & mask
@@ -316,7 +329,7 @@ def build_items(fl: &Flat, a: &Ast, n: int, plan: &mut OwnPlan) -> Items:
         top = a.next[top]
     while cap < named * 2 + 2:
         cap = cap * 2
-    let it = Items(count=0, node=new_buf(int, named + 1), unit=new_buf(int, named + 1), ia=new_buf(int, named + 1), ib=new_buf(int, named + 1), m_at=new_buf(int, named + 2), m_list=new_buf(int, 16), ht=new_buf(int, cap), name_hash=new_buf(int, named + 1), cimp_a=0, cimp_b=0)
+    let it = Items(count=0, node=new_buf(int, named + 1), unit=new_buf(int, named + 1), inline_node=new_buf(int, named + 1), ia=new_buf(int, named + 1), ib=new_buf(int, named + 1), m_at=new_buf(int, named + 2), m_list=new_buf(int, 16), ht=new_buf(int, cap), name_hash=new_buf(int, named + 1), lengths=new_buf(int, 256), cimp_a=0, cimp_b=0)
     top = a.child[a.root]
     let cimp = new_walk()
     while top >= 0:
@@ -328,7 +341,13 @@ def build_items(fl: &Flat, a: &Ast, n: int, plan: &mut OwnPlan) -> Items:
             it.node[it.count] = top
             it.unit[it.count] = u
             let mask = cap - 1
-            it.name_hash[it.count] = ident_hash(a, item_name(a, top))
+            let tok = item_name(a, top)
+            let lo = a.toks.start[tok]
+            let size = a.toks.end[tok] - lo
+            if size > 0:
+                let first = a.bytes[lo]
+                it.lengths[first] = it.lengths[first] | (1 << (size & 31))
+            it.name_hash[it.count] = ident_hash(a, tok)
             let i = it.name_hash[it.count] & mask
             while it.ht[i] != 0:
                 i = (i + 1) & mask
@@ -357,6 +376,7 @@ def build_items(fl: &Flat, a: &Ast, n: int, plan: &mut OwnPlan) -> Items:
         # Inlining needs small bodies. Semantic identity only needs their
         # signatures plus the separately checked return-origin dependency.
         if small_fn(a, it.node[x]) or a.kind[it.node[x]] == int(Nk.Class):
+            it.inline_node[x] = it.node[x] + 1
             let sig = new_walk()
             walk_interface(&mut sig, a, it.node[x], &literals, False)
             plan.shape.add(sig.a)
@@ -445,11 +465,10 @@ def unit_keys(fl: &Flat, a: &Ast, take spans: buf<Col>, ch: &Txt, opt: int, cfc:
             if mark[x] == u + 1:
                 k.add(it.ia[x])
                 k.add(it.ib[x])
-                let kd = a.kind[it.node[x]]
-                if kd == int(Nk.Class) or (kd == int(Nk.Fn) and small_fn(a, it.node[x])):
+                if it.inline_node[x] != 0:
                     if ne >= len(ext_nodes):
                         ext_nodes = buf_resize(ext_nodes, ne * 2)
-                    ext_nodes[ne] = it.node[x]
+                    ext_nodes[ne] = it.inline_node[x] - 1
                     ne = ne + 1
         keys.put_all(&k.hex())
         keys.put_byte(10)

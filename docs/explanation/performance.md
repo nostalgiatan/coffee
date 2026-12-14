@@ -29,6 +29,43 @@ One run took 1.52 s and 1.45 s for the two generations, 1.96 s cold,
 127 of 128 objects. This is a local sample. For comparisons, keep the CPU,
 inputs and compiler flags fixed, repeat runs and report the median and spread.
 
+<a id="method-reuse"></a>
+
+### Reusing method bodies and declarations · 2026-12-14
+
+Four alternating pairs on a Ryzen 9 8945HX used Linux x86-64, logical CPU
+7 and `--static -j 1 --time`. Both compilers built the same `8be9c5d`
+sources. Each pair used fresh caches. Wall times cover the compiler
+process from invocation to exit, measured with Bash `EPOCHREALTIME`.
+The table gives the median and full range in milliseconds.
+
+| Workload | Compiler at `8be9c5d` | With method reuse and nested coroutines |
+|---|---:|---:|
+| Full build | 1,381 (1,375–1,418) | 1,370 (1,368–1,422) |
+| Empty incremental cache | 1,915 (1,881–2,016) | 1,935 (1,876–1,982) |
+| Unchanged | 24.2 (23.9–24.6) | 22.5 (22.3–23.0) |
+| Entry edit | 188.1 (175.4–194.8) | 151.3 (148.9–160.1) |
+| Restore | 177.5 (177.1–188.2) | 151.4 (147.5–158.5) |
+
+The edit changed `usage()` from 2 to 3. Each edit and restore rebuilt
+one object, reused 128 and replayed the static link. The harness compared
+the executables byte for byte between compilers for every workload and
+checked the incremental exit codes. All four edits improved. The median
+empty-cache build cost an extra 20 ms, with overlapping ranges.
+
+For the edit, [eligible method bodies](../../coffee/driver/src/incr_parse.cf)
+raised the number of omitted bodies from 749 to 1,375. Both compilers
+checked 157 functions and reused 2,022 ownership results. Median expansion
+fell from 51 to 45 ms, renaming from 27.5 to 18 ms, front-end checks from
+27 to 20 ms, lowering from 19 to 15.5 ms and linking from 27 to 23 ms.
+The 100 ms target still requires roughly 51 ms of savings on this input.
+
+The refreshed static compiler is **1,576,960 bytes** (+11,344). Its two
+self-hosted generations had SHA-256
+`d3a6411d88fa335104cad7dad339441ed78ee22003c240b203cbca6eabebba40`.
+See the [validation record](../architecture/validation.md#nested-resume)
+for coverage of invalidation, cleanup and other targets.
+
 ### Incremental imports · 2026-12-14
 
 The driver now reads imported source as packed bytes on the incremental

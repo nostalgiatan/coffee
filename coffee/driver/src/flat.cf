@@ -5,6 +5,16 @@ from module_parse import *
 from static_cfc import *
 from timing import *
 
+# A repeated .cf edge has an existing target and empty text. Otherwise
+# the winning file is in raw (command line) or text (source callback).
+class ModuleSearch:
+    path: Txt
+    target: int
+    raw: ModuleBytes
+
+def new_module_search() -> ModuleSearch:
+    return ModuleSearch(path=new_txt(), target=-1, raw=no_module_bytes())
+
 class Flat:
     modules: ModuleCache
     # Target OS of std.platform.*, independent of the build host.
@@ -258,39 +268,45 @@ class Flat:
         return self.find_in_dirs(&all, module, &txt_of(extension), found)
 
     def find_in_dirs(mut self, all: &Txt, module: &Txt, ext: &Txt, found: &mut Txt) -> Txt:
-        let raw = no_module_bytes()
-        return self.search_dirs(all, module, ext, found, &mut raw, False)
+        let result = new_module_search()
+        return self.search_dirs(all, module, ext, found, False, &mut result)
 
-    # A newly loaded disk module returns its bytes in raw. A repeated
-    # edge succeeds with empty text and raw.n == -1, just like a wide read.
-    def search_dirs(mut self, all: &Txt, module: &Txt, ext: &Txt, found: &mut Txt, raw: &mut ModuleBytes, disk: bool) -> Txt:
-        let src = new_txt()
-        src.n = 0 - 1
+    # Keep the winning spelling and the lookup result together. Even for
+    # an included module, replay every earlier probe in search order.
+    def search_dirs(mut self, all: &Txt, module: &Txt, ext: &Txt, found: &mut Txt, disk: bool, result: &mut ModuleSearch) -> Txt:
+        let text = Txt(b=new_buf(int, 0), n=0)
+        let source = ext.is(".cf")
         let s = 0
         for i in 0..all.n + 1:
-            if i == all.n or all.b[i] == 10:
-                if i > s and src.n < 0:
-                    let d = slice(all, s, i)
-                    let p = copy_txt(&d)
-                    p.put_byte(47)
-                    p.put_all(module)
-                    p.put_all(ext)
-                    let got = new_txt()
-                    if not ext.is(".cf") or self.paths.find(&module_path(&p, &self.cwd)) < 0:
-                        if disk:
-                            if not raw.load(&p):
-                                got.n = -1
-                        else:
-                            let reader = self.source_reader
-                            got = reader(&p)
-                        if got.n < 0:
-                            self.modules.missing(&p)
-                    if got.n >= 0:
-                        src = got
-                        found.clear()
-                        found.put_all(&d)
-                s = i + 1
-        return src
+            if i < all.n and all.b[i] != 10:
+                continue
+            let lo = s
+            s = i + 1
+            if i == lo:
+                continue
+            result.path.clear()
+            binding_append(&mut result.path, all, lo, i)
+            result.path.put_byte('/')
+            result.path.put_all(module)
+            result.path.put_all(ext)
+            if source:
+                result.target = self.paths.find(&module_path(&result.path, &self.cwd))
+            text.n = 0
+            if result.target < 0:
+                if disk:
+                    if not result.raw.load(&result.path):
+                        text.n = -1
+                else:
+                    let reader = self.source_reader
+                    text = reader(&result.path)
+                if text.n < 0:
+                    self.modules.missing(&result.path)
+                    continue
+            found.clear()
+            binding_append(found, all, lo, i)
+            return text
+        text.n = -1
+        return text
 
     # Bind only after the graph is complete: a later import can introduce a collision.
     def flatten(mut self, src: &Txt, dir: &Txt, name: &Txt) -> void:
@@ -336,25 +352,21 @@ class Flat:
         let found = new_txt()
         let leaf = new_txt()
         let all = from_dirs(module, dir, &self.root, &self.dirs, self.windows, &mut leaf)
-        let raw = no_module_bytes()
+        let result = new_module_search()
         let disk = self.modules.disk
-        let text = self.search_dirs(&all, &leaf, &txt_of(".cf"), &mut found, &mut raw, disk)
+        let text = self.search_dirs(&all, &leaf, &txt_of(".cf"), &mut found, disk, &mut result)
         if text.n < 0:
             self.count_error()
             say(f"{self.source_prefix(u, ln)}error: module '{txt_str(module)}' not found\n")
             return -1
-        let path = copy_txt(&found)
-        path.put_byte('/')
-        path.put_all(&leaf)
-        path.put(".cf")
-        let target = self.paths.find(&module_path(&path, &self.cwd))
-        if target < 0:
-            target = self.nunit
-            if raw.n >= 0:
-                let tk = self.modules.packed_imports(&path, &raw, &mut text)
-                self.include_parsed(&text, &found, &path, scope, &tk, &raw)
-            else:
-                self.include_unit(&text, &found, &path, scope)
+        if result.target >= 0:
+            return result.target
+        let target = self.nunit
+        if result.raw.n >= 0:
+            let tk = self.modules.packed_imports(&result.path, &result.raw, &mut text)
+            self.include_parsed(&text, &found, &result.path, scope, &tk, &result.raw)
+        else:
+            self.include_unit(&text, &found, &result.path, scope)
         return target
 
     # Copy one uninterrupted span, counting physical lines as before. A
@@ -400,12 +412,12 @@ class Flat:
             let module = new_txt()
             let end = -1
             let line = self.src_line
+            let at = start
             if self.modules.context.n > 0:
                 # Include native imports, repeated edges and the original path
                 # even if two spellings resolve to the same file.
                 self.modules.edges.add(self.cur_unit)
                 self.modules.edges.add(line)
-                let at = start
                 while at < src.n and src.b[at] != 10:
                     self.modules.edges.add(src.b[at])
                     at += 1
@@ -433,6 +445,7 @@ class Flat:
                     self.nl()
                 if target >= 0:
                     scope.record_members(src, tk, first, tk.count, u, line, target)
+            start = at
             while start < src.n and src.b[start] != 10:
                 start += 1
             start += 1
@@ -460,7 +473,7 @@ def new_flat() -> Flat:
 def module_path(path: &Txt, cwd: &Txt) -> Txt:
     # Use the same key for e.g. ./pkg/x.cf and pkg//x.cf. Preserve ".."
     # because a preceding directory may be a symbolic link.
-    let key = new_txt()
+    let key = Txt(b=new_buf(int, cwd.n + path.n + 1), n=0)
     if path.n > 0 and path.b[0] == '/':
         key.put_byte('/')
     else:
@@ -471,8 +484,7 @@ def module_path(path: &Txt, cwd: &Txt) -> Txt:
             if i > lo and not (i == lo + 1 and path.b[lo] == '.'):
                 if key.n > 0 and key.b[key.n - 1] != '/':
                     key.put_byte('/')
-                for k in lo..i:
-                    key.put_byte(path.b[k])
+                binding_append(&mut key, path, lo, i)
             lo = i + 1
     return key
 
@@ -500,7 +512,8 @@ def slice(t: &Txt, lo: int, hi: int) -> Txt:
         r.b[i - lo] = t.b[i]
     return r
 
-# Does the line of `t` that starts at `lo` and ends at `hi` have `w` in it, at `at` or after?
+# Find the first occurrence in [lo, hi). Skip four impossible starts at
+# once on long scans for print and the collision-free symbol prefix.
 def find_in(t: &Txt, lo: int, hi: int, w: &str) -> int:
     let n = len(w)
     if hi <= lo:
@@ -508,14 +521,22 @@ def find_in(t: &Txt, lo: int, hi: int, w: &str) -> int:
     if n == 0:
         return lo
     let first = int(w[0])
-    for i in lo..hi - n + 1:
+    let i = lo
+    let stop = hi - n
+    while i <= stop:
+        while i <= stop - 3 and t.b[i] != first and t.b[i + 1] != first and t.b[i + 2] != first and t.b[i + 3] != first:
+            i += 4
+        if i > stop:
+            break
         if t.b[i] != first:
+            i += 1
             continue
         let k = 1
         while k < n and t.b[i + k] == int(w[k]):
             k = k + 1
         if k == n:
             return i
+        i += 1
     return -1
 
 # Match original libc symbols, never aliases or names mentioned in comments.

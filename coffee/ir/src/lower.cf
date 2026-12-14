@@ -185,27 +185,6 @@ def needs_drop(t: &Tys, g: &mut Syms, x: int) -> bool:
         return g.kind[t.a[x]] == int(Sk.Class)
     return False
 
-# Is `x` a class none of whose fields owns anything? Its drop is then only the free.
-def class_plain(t: &mut Tys, g: &mut Syms, x: int) -> bool:
-    if g.kind[t.a[x]] != int(Sk.Class):
-        return False
-    let cur = t.a[x]
-    let n = 0
-    while cur >= 0 and n < 8:
-        if destructor(g, cur) >= 0:
-            return False
-        for i in 0..g.n:
-            if g.info[i] == cur and g.kind[i] == int(Sk.Field) and g.ty[i] >= 0:
-                if needs_drop(t, g, subst_env(t, g.ty[i], x)):
-                    return False
-        n = n + 1
-        let next = -1
-        for i in 0..g.n:
-            if g.info[i] == cur and g.kind[i] == int(Sk.Parent):
-                next = g.find_class_row(i)
-        cur = next
-    return True
-
 # Is a value of type `x` moved, not copied, when it is used as a value? (Arrays are
 # copied: a copy is a new block.)
 def is_moved(t: &Tys, g: &mut Syms, x: int) -> bool:
@@ -354,10 +333,10 @@ class Lower:
     lib: Lib
     # the name number of the function in `f`
     cur_id: int
-    # per class row of the globals: its chain of ancestors (`ch_len` + 1, 0 when not made yet; the
-    # classes are `ch_at[sym * 8 ..]`) and its field rows (`fl_len` + 1, `fl_from` into `fl_pool`);
-    # made again when the globals have grown (`fc_gn`)
+    # Per class row, cache ancestor and field rows, never substituted types.
+    # Lengths store count + 1, with zero for an uncached row.
     fc_gn: int
+    fc_gen: int
     ch_len: buf<int>
     ch_at: buf<int>
     fl_len: buf<int>
@@ -2844,7 +2823,11 @@ class Lower:
         let w = new_txt()
         while facts.site[k] < end:
             let i = facts.site[k]
-            if i < fn_node or not direct_addr(a, i) or ty.node[a.pa[i]] < 0:
+            if i < fn_node or not direct_addr(a, i):
+                return False
+            # A last method's interval can include later, detached bodies.
+            # Keep their names exactly as scan_addr does, even without types.
+            if ty.node[a.pa[i]] < 0 and a.tok[i] < a.end[fn_node]:
                 return False
             self.note_addr(t, ty, a, i, &mut w)
             k += 1
@@ -2958,30 +2941,35 @@ class Lower:
 
     # Like `find_field`, for the name spelled by the bytes `s`..`e` of the source.
     def find_field_by(mut self, t: &mut Tys, g: &mut Syms, a: &Ast, cls: int, s: int, e: int) -> int:
-        self.fc_check(g)
         let sym = t.a[cls]
+        let n = self.class_chain(g, sym)
+        return self.find_field_span(t, g, a, cls, sym, n, s, e)
+
+    # Member chains are newest first. The first parent is the last one
+    # the forward scan in class_block would select.
+    def class_chain(mut self, g: &mut Syms, sym: int) -> int:
+        self.fc_check(g)
         if self.ch_len[sym] == 0:
-            let chain: buf<int> = new_buf(int, 8)
             let n = 0
             let cur = sym
             while cur >= 0 and n < 8:
-                chain[n] = cur
+                self.ch_at[sym * 8 + n] = cur
                 n = n + 1
-                let next = -1
-                for i in 0..g.n:
-                    if g.info[i] == cur and g.kind[i] == int(Sk.Parent):
-                        next = g.find_class_row(i)
-                cur = next
-            for k in 0..n:
-                self.ch_at[sym * 8 + k] = chain[k]
+                let p = g.member_head(cur) - 1
+                while p >= 0 and g.kind[p] != int(Sk.Parent):
+                    p = g.member_next(p) - 1
+                if p < 0:
+                    break
+                cur = g.find_class_row(p)
             self.ch_len[sym] = n + 1
-        return self.find_field_span(t, g, a, cls, sym, self.ch_len[sym] - 1, s, e)
+        return self.ch_len[sym] - 1
 
-    # Makes the caches of `find_field_by` empty when the globals have more rows than they were made for.
+    # Truncation can replace rows without changing the final count.
     def fc_check(mut self, g: &Syms) -> void:
-        if self.fc_gn == g.n:
+        if self.fc_gn == g.n and self.fc_gen == g.gen:
             return
         self.fc_gn = g.n
+        self.fc_gen = g.gen
         if len(self.ch_len) < g.n + 1:
             self.ch_len = new_buf(int, g.n * 2 + 1)
             self.ch_at = new_buf(int, (g.n * 2 + 1) * 8)
@@ -2994,17 +2982,25 @@ class Lower:
         self.fl_n = 0
 
     # The field rows of class row `owner`, in order, in `fl_pool[fl_from[owner] ..]`.
-    def field_rows(mut self, g: &Syms, owner: int) -> int:
+    def field_rows(mut self, g: &mut Syms, owner: int) -> int:
         if self.fl_len[owner] == 0:
             self.fl_from[owner] = self.fl_n
-            let k = 0
-            for i in 0..g.n:
-                if g.info[i] == owner and g.kind[i] == int(Sk.Field) and g.ty[i] >= 0:
+            let i = g.member_head(owner) - 1
+            while i >= 0:
+                if g.kind[i] == int(Sk.Field) and g.ty[i] >= 0:
                     if self.fl_n >= len(self.fl_pool):
                         self.fl_pool = buf_resize(self.fl_pool, (self.fl_n + 1) * 2)
                     self.fl_pool[self.fl_n] = i
                     self.fl_n = self.fl_n + 1
-                    k = k + 1
+                i = g.member_next(i) - 1
+            # Restore declaration order before any type substitution.
+            let k = self.fl_n - self.fl_from[owner]
+            for j in 0..k // 2:
+                let lo = self.fl_from[owner] + j
+                let hi = self.fl_n - 1 - j
+                let tmp = self.fl_pool[lo]
+                self.fl_pool[lo] = self.fl_pool[hi]
+                self.fl_pool[hi] = tmp
             self.fl_len[owner] = k + 1
         return self.fl_len[owner] - 1
 
@@ -3477,6 +3473,23 @@ class Lower:
         self.glue_n = self.glue_n + 1
         return id
 
+    # A plain class needs only a free. Check derived fields first.
+    def class_plain(mut self, t: &mut Tys, g: &mut Syms, x: int) -> bool:
+        let sym = t.a[x]
+        if g.kind[sym] != int(Sk.Class):
+            return False
+        let n = self.class_chain(g, sym)
+        for c in 0..n:
+            let owner = self.ch_at[sym * 8 + c]
+            if destructor(g, owner) >= 0:
+                return False
+            let count = self.field_rows(g, owner)
+            let start = self.fl_from[owner]
+            for j in start..start + count:
+                if needs_drop(t, g, subst_env(t, g.ty[self.fl_pool[j]], x)):
+                    return False
+        return True
+
     # Releases the value `v` of type `x`.
     def drop_value(mut self, t: &mut Tys, g: &mut Syms, v: int, x: int) -> void:
         let k = t.kind[x]
@@ -3491,7 +3504,7 @@ class Lower:
             self.f.free(data)
         elif k == int(Ty.Array) and not needs_drop(t, g, t.a[x]):
             self.f.free_n(v, st_size(t, g, t.a[x]) * t.b[x])
-        elif k == int(Ty.Named) and class_plain(t, g, x):
+        elif k == int(Ty.Named) and self.class_plain(t, g, x):
             # nothing inside to release: the drop is the free, no call
             self.f.free_n(v, st_block(t, g, x))
         elif k == int(Ty.Tuple):
@@ -3617,32 +3630,25 @@ class Lower:
 
     # The fields of class type `x` in layout order, in `lay_ty` and `lay_off`.
     def layout(mut self, t: &mut Tys, g: &mut Syms, x: int) -> void:
-        let chain: buf<int> = new_buf(int, 8)
-        let n = 0
-        let cur = t.a[x]
-        while cur >= 0 and n < 8:
-            chain[n] = cur
-            n = n + 1
-            let next = -1
-            for i in 0..g.n:
-                if g.info[i] == cur and g.kind[i] == int(Sk.Parent):
-                    next = g.find_class_row(i)
-            cur = next
+        let sym = t.a[x]
+        let n = self.class_chain(g, sym)
         self.lay_n = 0
         let off = 0
         let c = n - 1
         while c >= 0:
-            for i in 0..g.n:
-                if g.info[i] == chain[c] and g.kind[i] == int(Sk.Field) and g.ty[i] >= 0:
-                    let ft = subst_env(t, g.ty[i], x)
-                    off = align_up(off, st_align(t, g, ft))
-                    if self.lay_n >= len(self.lay_ty):
-                        self.lay_ty = buf_resize(self.lay_ty, (self.lay_n + 1) * 2)
-                        self.lay_off = buf_resize(self.lay_off, (self.lay_n + 1) * 2)
-                    self.lay_ty[self.lay_n] = ft
-                    self.lay_off[self.lay_n] = off
-                    self.lay_n = self.lay_n + 1
-                    off = off + st_size(t, g, ft)
+            let owner = self.ch_at[sym * 8 + c]
+            let count = self.field_rows(g, owner)
+            let start = self.fl_from[owner]
+            for j in start..start + count:
+                let ft = subst_env(t, g.ty[self.fl_pool[j]], x)
+                off = align_up(off, st_align(t, g, ft))
+                if self.lay_n >= len(self.lay_ty):
+                    self.lay_ty = buf_resize(self.lay_ty, (self.lay_n + 1) * 2)
+                    self.lay_off = buf_resize(self.lay_off, (self.lay_n + 1) * 2)
+                self.lay_ty[self.lay_n] = ft
+                self.lay_off[self.lay_n] = off
+                self.lay_n = self.lay_n + 1
+                off = off + st_size(t, g, ft)
             c = c - 1
 
     # Generates the drop and clone functions asked for so far, as machine code.
@@ -4099,4 +4105,4 @@ def new_lower() -> Lower:
     return lw
 
 def make_lower() -> Lower:
-    return Lower(f=new_fun("", 0), rs=new_reps(), names=new_names(), nstr=0, cd_name=new_buf(int, 8), cd_sig=new_buf(int, 8), cd_var=new_buf(int, 8), cd_n=0, sc=new_syms(), v_rep=new_buf(int, 16), v_ty=new_buf(int, 16), v_slot=new_buf(int, 16), dv_fn=new_buf(int, 16), dv_tid=new_buf(int, 16), dv_slot=new_buf(int, 16), dv_par=new_buf(int, 16), dv_nm=new_buf(int, 16), dv_names=new_txt(), dv_n=0, in_params=False, v_flag=new_buf(int, 16), tmp_v=new_buf(int, 8), tmp_ty=new_buf(int, 8), tmp_n=0, no_own=0, own_st=new_buf(int, 16), own_n=0, ld=new_buf(int, 8), glue_ty=new_buf(int, 8), glue_kind=new_buf(int, 8), glue_n=0, glue_done=0, lay_ty=new_buf(int, 8), lay_off=new_buf(int, 8), lay_n=0, addr=new_names(), scanned=0, fty=0, rt_exit=0, rt_calloc=0, rt_strlen=0, rt_malloc=0, main_fn=False, rt_free=0, rt_strdup=0, rt_memcpy=0, rt_strcmp=0, rt_write=0, or_mark=-1, opt=1, mc=new_gen(), sbytes=new_txt(), mc_err=0, ver_err=0, lib=new_lib(), cur_id=-1, fc_gn=-1, ch_len=new_buf(int, 8), ch_at=new_buf(int, 64), fl_len=new_buf(int, 8), fl_from=new_buf(int, 8), fl_pool=new_buf(int, 16), fl_n=0, penv=-1, ue=new_buf(int, 16), iq_node=new_buf(int, 8), iq_env=new_buf(int, 8), iq_cls=new_buf(int, 8), iq_nm=new_buf(int, 8), nf_tok=new_buf(int, 8), nf_node=new_buf(int, 8), nf_id=new_buf(int, 8), nf_n=0, pnm=-1, tag=new_txt(), uses_rt=False, ext_mode=False, ext_slot=new_buf(int, 16), gl_name=new_buf(int, 8), gl_size=new_buf(int, 8), gl_n=0, tailb=-1, tailm=-1, retx=-1, iq_n=0, iq_done=0, lis=-1, error_ty=-1, error_out=-1, rescue=-1, rescue_var=-1, rescue_mark=0, pending_v=new_buf(int, 8), pending_ty=new_buf(int, 8), pending_n=0, nv=0, dk=new_buf(int, 64), dv=new_buf(int, 64), dn=0, sealed=new_buf(int, 16), inc_head=new_buf(int, 16), inc_var=new_buf(int, 16), inc_par=new_buf(int, 16), inc_next=new_buf(int, 16), inc_n=0, pe_head=new_buf(int, 16), pe_next=new_buf(int, 16), pe_cap=new_buf(int, 16), lc=new_buf(int, 8), lb=new_buf(int, 8), nloops=0, ret_ty=0, bad=0, bad_node=-1, bad_copy=False)
+    return Lower(f=new_fun("", 0), rs=new_reps(), names=new_names(), nstr=0, cd_name=new_buf(int, 8), cd_sig=new_buf(int, 8), cd_var=new_buf(int, 8), cd_n=0, sc=new_syms(), v_rep=new_buf(int, 16), v_ty=new_buf(int, 16), v_slot=new_buf(int, 16), dv_fn=new_buf(int, 16), dv_tid=new_buf(int, 16), dv_slot=new_buf(int, 16), dv_par=new_buf(int, 16), dv_nm=new_buf(int, 16), dv_names=new_txt(), dv_n=0, in_params=False, v_flag=new_buf(int, 16), tmp_v=new_buf(int, 8), tmp_ty=new_buf(int, 8), tmp_n=0, no_own=0, own_st=new_buf(int, 16), own_n=0, ld=new_buf(int, 8), glue_ty=new_buf(int, 8), glue_kind=new_buf(int, 8), glue_n=0, glue_done=0, lay_ty=new_buf(int, 8), lay_off=new_buf(int, 8), lay_n=0, addr=new_names(), scanned=0, fty=0, rt_exit=0, rt_calloc=0, rt_strlen=0, rt_malloc=0, main_fn=False, rt_free=0, rt_strdup=0, rt_memcpy=0, rt_strcmp=0, rt_write=0, or_mark=-1, opt=1, mc=new_gen(), sbytes=new_txt(), mc_err=0, ver_err=0, lib=new_lib(), cur_id=-1, fc_gn=-1, fc_gen=-1, ch_len=new_buf(int, 8), ch_at=new_buf(int, 64), fl_len=new_buf(int, 8), fl_from=new_buf(int, 8), fl_pool=new_buf(int, 16), fl_n=0, penv=-1, ue=new_buf(int, 16), iq_node=new_buf(int, 8), iq_env=new_buf(int, 8), iq_cls=new_buf(int, 8), iq_nm=new_buf(int, 8), nf_tok=new_buf(int, 8), nf_node=new_buf(int, 8), nf_id=new_buf(int, 8), nf_n=0, pnm=-1, tag=new_txt(), uses_rt=False, ext_mode=False, ext_slot=new_buf(int, 16), gl_name=new_buf(int, 8), gl_size=new_buf(int, 8), gl_n=0, tailb=-1, tailm=-1, retx=-1, iq_n=0, iq_done=0, lis=-1, error_ty=-1, error_out=-1, rescue=-1, rescue_var=-1, rescue_mark=0, pending_v=new_buf(int, 8), pending_ty=new_buf(int, 8), pending_n=0, nv=0, dk=new_buf(int, 64), dv=new_buf(int, 64), dn=0, sealed=new_buf(int, 16), inc_head=new_buf(int, 16), inc_var=new_buf(int, 16), inc_par=new_buf(int, 16), inc_next=new_buf(int, 16), inc_n=0, pe_head=new_buf(int, 16), pe_next=new_buf(int, 16), pe_cap=new_buf(int, 16), lc=new_buf(int, 8), lb=new_buf(int, 8), nloops=0, ret_ty=0, bad=0, bad_node=-1, bad_copy=False)

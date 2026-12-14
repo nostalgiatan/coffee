@@ -74,6 +74,25 @@ def record_artifact(data: &mut Txt, path: &Txt, digest: &Txt) -> bool:
     data.put_byte(10)
     return True
 
+# Receipts and flags are tiny. Hash them through EOF without allocating
+# a full object read buffer per file. Skip publication on a length mismatch.
+def record_sidecar(data: &mut Txt, path: &Txt, size: int) -> bool:
+    let fd = open(txt_str(path), 0, 0 as object)
+    if fd < 0:
+        return False
+    let bytes = new_buf(u8, size + 1)
+    let n = 0
+    let got = read(fd, buf_ptr(bytes), len(bytes))
+    while got > 0 and n + got <= size:
+        n += got
+        got = read(fd, (int(buf_ptr(bytes)) + n) as object, len(bytes) - n)
+    if close(fd) != 0 or got != 0 or n != size:
+        return False
+    let h = new_hash()
+    h.add_packed(&bytes, 0, n)
+    h.add(256)
+    return record_artifact(data, path, &h.hex())
+
 # Both optional records are published AFTER successful output. If the
 # destination already contains that output, even through a symlink or a
 # hard link, leave it alone. Never depend on textual path equivalence.
@@ -109,11 +128,11 @@ def publish_manifest(fl: &Flat, output_digest: &Txt, plain: &Txt, reused: int, l
                 return
             path.n -= 2
             path.put(".key")
-            if not record_artifact(&mut data, &path, &file_digest(&path)):
+            if not record_sidecar(&mut data, &path, 65):
                 return
             path.n -= 4
             path.put(".rt")
-            if not record_artifact(&mut data, &path, &file_digest(&path)):
+            if not record_sidecar(&mut data, &path, 1):
                 return
             start = i + 1
     publish_link_record(&manifest_path(&fl.modules.dir), &mut data, output_digest)
@@ -129,7 +148,14 @@ def read_replay(out: &Txt, expected: &Txt) -> ReplayImage:
     while True:
         let pos = image.n
         if pos == len(image.b):
-            image.b = buf_resize(image.b, pos * 2)
+            # The first PT_LOAD file size is only an allocation hint.
+            # Bound it even for corrupt headers and always read through EOF.
+            let capacity = pos * 2
+            if pos == 65536:
+                let text_end = peek64((int(buf_ptr(image.b)) + 96) as object)
+                while capacity <= text_end and capacity < 4194304:
+                    capacity *= 2
+            image.b = buf_resize(image.b, capacity)
         let room = len(image.b) - pos
         if room > 65536:
             room = 65536
@@ -177,14 +203,10 @@ def verify_replay(out: &Txt, image: &ReplayImage) -> Txt:
                 return new_txt()
             h.add(256)
             return h.hex()
-        if got > image.n - pos:
+        if not replay_matches(image, pos, &chunk, got):
             close(fd)
             return new_txt()
-        for i in 0..got:
-            if chunk[i] != image.b[pos + i]:
-                close(fd)
-                return new_txt()
-            h.add(int(chunk[i]))
+        h.add_packed(&chunk, 0, got)
         pos += got
 
 # Like link_static, but retain the exact bytes produced by the built-in

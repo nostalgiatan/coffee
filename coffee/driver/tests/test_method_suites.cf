@@ -1,0 +1,94 @@
+# Exercise syntax exclusions independently of what the backend can lower.
+from cstr import *
+from files import *
+from flat import *
+from drive import *
+from incr_parse import *
+
+def unit(fl: &mut Flat, name: &str, source: str) -> void:
+    let text = txt_of(&source)
+    fl.enter(fl.begin_unit(&txt_of(name)))
+    fl.copy_lines(&text, 0, text.n)
+    fl.modules.sources.put_all(&cache_digest(&text))
+
+def retained(fl: &Flat, prev: &Txt, enabled: bool, want_error: bool) -> bool:
+    let cache = new_suite_cache()
+    let a = parse_suites(fl, new_tokens(), &mut cache, prev, enabled)
+    return cache.omitted.n == 0 and (a.err_count > 0) == want_error
+
+def main() -> int:
+    let fl = new_flat()
+    fl.modules.context = cache_digest(&txt_of("compiler"))
+    let sum = "1"
+    for i in 1..24:
+        sum += "+1"
+    let body = "(self) -> int:\n        return -" + sum + "\n"
+    let src = "class Empty:\ninterface I:\n    def get(self) -> int\n"
+    src += "class Box<T>:\n    def generic_class" + body
+    src += "packed class Bits:\n    bits: int:3\n    def packed_method" + body
+    src += "class Parent:\nclass Child of Parent:\n    def derived" + body
+    src += "class Mixed:\n    n: int\n    def exact(self) -> int:\n        return " + sum + "\n"
+    src += "    def eligible" + body + "    def generic_method<T>" + body
+    src += "    @catch(handler)\n    def decorated" + body
+    src += "    def other(self) -> int:\n        let parse = 1\n        return " + sum + "\n"
+    src += "    def nested(self) -> int:\n        class Inner:\n            n: int\n        return " + sum + "\n"
+    src += "    def interp(self) -> str:\n        let n = " + sum + "\n        return f\"{n}\"\n"
+    src += "    def later" + body + "def top() -> int:\n    return 1+" + sum + "\n"
+    unit(&mut fl, "lib", src)
+    unit(&mut fl, "entry", "def main() -> int: return 1\n")
+    let cold = new_suite_cache()
+    let a = parse_suites(&fl, new_tokens(), &mut cold, &new_txt(), True)
+    if a.err_count != 0 or cold.omitted.n != 0:
+        say(f"cold errors {a.err_count}\n")
+        return 1
+    let hot = new_suite_cache()
+    let b = parse_suites(&fl, new_tokens(), &mut hot, &cold.data, True)
+    if b.err_count != 0 or hot.omitted.n != 3 or not hot.data.same(&cold.data):
+        say(f"warm errors {b.err_count}, skipped {hot.omitted.n}\n")
+        return 2
+    let first = hot.omitted.b[0]
+    let second = hot.omitted.b[1]
+    let last = hot.omitted.b[2]
+    if not b.is_word(b.pa[first], "eligible") or not b.is_word(b.pa[second], "later") or not b.is_word(b.pa[last], "top"):
+        return 3
+    let exact = -1
+    for i in 0..b.count:
+        if b.kind[i] == int(Nk.Fn) and b.is_word(b.pa[i], "exact"):
+            exact = i
+        let j = b.source_id(i)
+        if j >= a.count or b.kind[i] != a.kind[j] or b.tok[i] != a.tok[j] or b.end[i] != a.end[j] or b.source_id(b.next[i]) != a.next[j]:
+            return 4
+    if exact < 0 or b.end[exact] - b.tok[exact] != 60 or b.end[first] - b.tok[first] != 61:
+        return 5
+    let known = new_buf(int, b.count)
+    known[first] = 1
+    known[last] = 1
+    if hot.approved(&known):
+        return 6
+    known[second] = 1
+    if not hot.approved(&known) or not retained(&fl, &cold.data, False, False):
+        return 7
+    fl.modules.context = cache_digest(&txt_of("other compiler"))
+    if not retained(&fl, &cold.data, True, False):
+        return 8
+    fl.modules.context = cache_digest(&txt_of("compiler"))
+    # Simulate a same-length binding rewrite after source fingerprinting.
+    # Only the changed method must lose its permit.
+    let pos = find_in(&fl.out, int(b.toks.start[b.tok[first]]), int(b.toks.end[b.end[first] - 1]), "1+")
+    if pos < 0:
+        return 9
+    fl.out.b[pos] = '2'
+    let changed = new_suite_cache()
+    let c = parse_suites(&fl, new_tokens(), &mut changed, &cold.data, True)
+    if c.err_count != 0 or changed.omitted.n != 2 or not c.is_word(c.pa[changed.omitted.b[0]], "later"):
+        return 10
+    fl.out.b[pos] = '1'
+    # A field error before the first candidate poisons the cursor. Keep
+    # the receipt and file digests fixed so only parser checks can stop it.
+    let at = find_in(&fl.out, 0, fl.out.n, "n: int\n    def exact")
+    if at < 0:
+        return 11
+    fl.out.b[at + 1] = 32
+    if not retained(&fl, &cold.data, True, True):
+        return 12
+    return 0

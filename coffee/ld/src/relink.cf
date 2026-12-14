@@ -59,6 +59,26 @@ class ReplayImage:
     b: buf<u8>
     n: int
 
+# Compare whole words where both buffers have eight valid bytes left.
+# A short read can start the next comparison at an unaligned offset.
+def replay_matches(image: &ReplayImage, pos: int, chunk: &buf<u8>, n: int) -> bool:
+    if pos < 0 or pos > image.n or image.n > len(image.b):
+        return False
+    if n < 0 or n > len(chunk) or n > image.n - pos:
+        return False
+    let i = 0
+    if pos % 8 == 0:
+        let a = int(buf_ptr(image.b)) + pos
+        let b = int(buf_ptr(*chunk))
+        while i <= n - 8:
+            if peek64((a + i) as object) != peek64((b + i) as object):
+                return False
+            i += 8
+    for j in i..n:
+        if chunk[j] != image.b[pos + j]:
+            return False
+    return True
+
 def swap_text(obj: &mut Txt, exe: &mut ReplayImage, src: int, dst: int, lo: int, hi: int) -> void:
     for k in lo..hi:
         let old = exe.b[dst + k]

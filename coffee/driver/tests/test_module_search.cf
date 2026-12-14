@@ -1,0 +1,85 @@
+# Each repeated edge still observes earlier misses. A file appearing at
+# one of those paths must win even with unchanged, cached import tokens.
+from cstr import *
+from files import *
+from flat import *
+from libc import system, chdir of c
+
+def search_case(early: bool, parsed: int) -> int:
+    let fl = new_flat()
+    fl.modules.disk = True
+    fl.modules.dir = txt_of("cache")
+    fl.modules.compiler = cache_digest(&txt_of("tool"))
+    fl.modules.context = cache_digest(&txt_of("context"))
+    fl.dirs.put("early\nearly\nlate\n")
+    let entry = txt_of("from leaf import * # first\r\nfrom leaf import * # again\ndef main() -> int: return value()")
+    fl.flatten(&entry, &txt_of("."), &txt_of("entry.cf"))
+    let path = txt_of("late/leaf.cf")
+    let misses = txt_of("-./leaf.cf\n-early/leaf.cf\n-early/leaf.cf\n")
+    if early:
+        path = txt_of("early/leaf.cf")
+        misses = txt_of("-./leaf.cf\n")
+    let body = read_file(&path)
+    let probes = txt_of("+")
+    probes.put_all(&cache_digest(&entry))
+    probes.put("entry.cf\n")
+    probes.put_all(&misses)
+    probes.put_byte('+')
+    probes.put_all(&cache_digest(&body))
+    probes.put_all(&path)
+    probes.put_byte(10)
+    probes.put_all(&misses)
+    if fl.errs != 0 or fl.nunit != 2 or not fl.unit_name(1).same(&path) or not fl.modules.probes.same(&probes):
+        say("wrong winning path or probe order\n")
+        return 1
+    body.put("\n\ndef main() -> int: return value()\n")
+    if fl.modules.parsed != parsed or fl.modules.reused != 2 - parsed or not fl.out.same(&body) or fl.src_of_line(fl.lines) != 3:
+        say("wrong cache reuse or repeated import layout\n")
+        return 1
+    return 0
+
+def clear_search_cache(path: &str) -> void:
+    remove_file(&cache_path(&txt_of("cache"), &cache_digest(&txt_of(path)), ".imports"))
+
+# The first four offsets and every tail length must still respect hi.
+def search_bounds() -> int:
+    let src = txt_of("print!")
+    for i in 0..16:
+        let word = src.n
+        src.put("print")
+        if find_in(&src, 6, src.n, "print") != word or find_in(&src, 6, src.n - 1, "print") != -1:
+            return 1
+        src.n = word
+        src.put_byte('x')
+    return 0
+
+# An earlier miss can precede a hit on an already included path even
+# when all source text is supplied by an editor.
+def editor_case() -> int:
+    let fl = new_flat()
+    fl.dirs.put("virtual///\n")
+    fl.source_reader = def(path: &Txt) -> Txt:
+        if path.is("virtual/leaf.cf"):
+            return txt_of("def value() -> int: return 9")
+        return Txt(b=new_buf(int, 0), n=-1)
+    fl.flatten(&txt_of("from leaf import *\nfrom leaf import *"), &txt_of("."), &txt_of("main.cf"))
+    if fl.errs != 0 or fl.nunit != 2 or not fl.out.is("def value() -> int: return 9\n\n"):
+        return 1
+    return 0
+
+def main() -> int:
+    if system("mkdir -p search-case/early search-case/late search-case/cache") != 0 or chdir("search-case") != 0:
+        return 1
+    clear_search_cache("entry.cf")
+    clear_search_cache("early/leaf.cf")
+    clear_search_cache("late/leaf.cf")
+    remove_file(&txt_of("early/leaf.cf"))
+    write_file(&txt_of("late/leaf.cf"), &txt_of("def value() -> int: return 7"))
+    let m = search_bounds() + editor_case()
+    m += search_case(False, 2)
+    m += search_case(False, 0)
+    write_file(&txt_of("early/leaf.cf"), &txt_of("def value() -> int: return 8"))
+    m += search_case(True, 1)
+    m += search_case(True, 0)
+    say(f"module search failures: {m}\n")
+    return m

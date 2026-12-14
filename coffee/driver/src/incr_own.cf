@@ -102,7 +102,8 @@ class OwnPlan:
         return touched
 
     def publish(self, a: &Ast, flow: &Flow, path: &Txt, bodies: &Txt, prev: &Txt, known: &buf<int>) -> void:
-        let data = self.shape.hex()
+        let data = Txt(b=new_buf(int, 64 + bodies.n + self.nodes.n * 25), n=0)
+        data.put_all(&self.shape.hex())
         data.put_all(bodies)
         for i in 0..self.nodes.n:
             let f = self.nodes.b[i]
@@ -146,15 +147,16 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
         if plan.matches(&a, &prev, bodies, &mut changed, &mut roots):
             let touched = plan.callers(&a, &mut roots)
             # Even unchanged bodies need local types when generating code.
-            let ext = new_buf(int, a.count + 1)
+            # Only known entries consume a mask. Use the other slots to mark
+            # inline bodies until the decision for each function is made.
+            masks = new_buf(int, a.count + 1)
             for i in 0..ntodo:
                 changed[todo[i]] = 1
-                mark_inline(&a, kk, todo[i], &mut ext)
+                mark_inline(&a, kk, todo[i], &mut masks)
             known = new_buf(int, a.count + 1)
-            masks = new_buf(int, a.count + 1)
             for i in 0..plan.nodes.n:
                 let f = plan.nodes.b[i]
-                if changed[plan.units.b[i]] == 0 and touched[f] == 0 and ext[f] == 0:
+                if changed[plan.units.b[i]] == 0 and touched[f] == 0 and masks[f] == 0:
                     masks[f] = rd64(&prev, 32 + bodies.n + i * 25 + 1)
                     known[f] = 1
                     a.pc[f] = -1
@@ -167,9 +169,13 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
     if len(cfc) > 0:
         declare_user_cfc(t, g, cfc, "user.cfc")
     let m = declare_module(g, &a, "t")
-    let sc = check(&mut a, g, m)
+    let sc = check_with_known(&mut a, g, m, &known)
     declare_types(t, g, &a, m)
-    let ty = check_types(t, g, &mut a, m)
+    let ty = new_typer(&a, g, m)
+    if len(known) > 0 and sc.diags.errors() == 0:
+        ty.module_with_known(t, g, &mut a, &known)
+    else:
+        ty.module(t, g, &mut a)
     let addr = new_addr_facts()
     let flow = check_module_own(t, g, &a, &ty, &known, &masks, &mut addr, True)
     for i in 0..plan.nodes.n:

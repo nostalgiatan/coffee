@@ -178,6 +178,7 @@ class Ast:
     pos: int
     half: int
     with_as: int
+    in_async: bool
     depth: int
     err_tok: buf<int>
     err_code: buf<int>
@@ -801,6 +802,8 @@ class Ast:
             first = self.parse_stmt()
         self.child[n] = first
         self.depth = self.depth - 1
+        if self.in_async:
+            self.pd[n] = self.count
         return self.fin(n)
 
     def parse_stmt(mut self) -> int:
@@ -842,6 +845,13 @@ class Ast:
         if k == int(Tk.KwIf):
             return self.parse_if()
         if k == int(Tk.Ident) and self.is_word(start, "await") and self.peek_at(1) != int(Tk.Assign):
+            if self.in_async:
+                let n = self.add(int(Nk.Await), start)
+                self.bump()
+                self.pa[n] = self.parse_expr()
+                self.end_stmt()
+                self.pd[n] = self.count
+                return self.fin(n)
             self.record(start, int(Ec.AwaitPosition))
             self.bump()
         if self.is_word(start, "with"):
@@ -920,6 +930,8 @@ class Ast:
         if self.eat(int(Tk.Assign)):
             self.pc[n] = self.parse_expr()
         self.end_stmt()
+        if self.in_async:
+            self.pd[n] = self.count
         return self.fin(n)
 
     # `if` or `elif` at the cursor; an `elif` chain nests in the else slot.
@@ -1237,7 +1249,12 @@ class Ast:
             self.bump()
             self.pc[n] = self.fin(self.add(int(Nk.Block), self.pos))
         else:
+            # A nested function has its own return path, even when its
+            # definition appears inside the expression of an await.
+            let outer = self.in_async
+            self.in_async = False
             self.pc[n] = self.parse_block()
+            self.in_async = outer
         return self.fin(n)
 
     # Leave ordinary definitions at the start of the Block, before its colon.
@@ -1331,6 +1348,21 @@ class Ast:
     # `[packed] class Name<T> [of Parent]:` or `interface Name:`.
     def parse_class(mut self, is_interface: bool) -> int:
         let n = self.add(int(Nk.Class), self.pos)
+        let last = self.parse_class_head(n, is_interface)
+        # Only ordinary classes can be empty.
+        if not self.eat(int(Tk.Indent)):
+            if is_interface:
+                self.record(self.pos, int(Ec.ExpectedIndent))
+            return self.fin(n)
+        while self.peek() != int(Tk.Dedent) and self.peek() != int(Tk.Eof):
+            let m = self.parse_class_member(is_interface)
+            last = self.link_class_member(n, last, m)
+        self.eat(int(Tk.Dedent))
+        return self.fin(n)
+
+    # Leave the optional Indent to the caller. Type parameters precede
+    # fields and methods in the same child list.
+    def parse_class_head(mut self, n: int, is_interface: bool) -> int:
         if is_interface:
             self.pd[n] = 1
             self.bump()
@@ -1363,59 +1395,58 @@ class Ast:
                 self.end_stmt()
             elif not self.eat(int(Tk.Newline)):
                 self.record(self.pos, int(Ec.ExpectedNewline))
-        # Only ordinary classes can be empty.
-        if not self.eat(int(Tk.Indent)):
-            if is_interface:
-                self.record(self.pos, int(Ec.ExpectedIndent))
-            return self.fin(n)
-        while self.peek() != int(Tk.Dedent) and self.peek() != int(Tk.Eof):
-            let before = self.pos
-            let m = -1
-            if self.at(int(Tk.KwDef)):
-                m = self.parse_fn(0, -1, is_interface)
-            elif is_interface and self.at(int(Tk.Indent)):
-                # Skip a forbidden body without swallowing the next signature.
-                self.record(self.pos, int(Ec.UnexpectedToken))
+        return last
+
+    def parse_class_member(mut self, is_interface: bool) -> int:
+        let before = self.pos
+        let m = -1
+        if self.at(int(Tk.KwDef)):
+            m = self.parse_fn(0, -1, is_interface)
+        elif is_interface and self.at(int(Tk.Indent)):
+            # Skip a forbidden body without swallowing the next signature.
+            self.record(self.pos, int(Ec.UnexpectedToken))
+            self.bump()
+            let nest = 1
+            while nest > 0 and not self.at(int(Tk.Eof)):
+                if self.at(int(Tk.Indent)):
+                    nest = nest + 1
+                elif self.at(int(Tk.Dedent)):
+                    nest = nest - 1
                 self.bump()
-                let nest = 1
-                while nest > 0 and not self.at(int(Tk.Eof)):
-                    if self.at(int(Tk.Indent)):
-                        nest = nest + 1
-                    elif self.at(int(Tk.Dedent)):
-                        nest = nest - 1
-                    self.bump()
-            elif not is_interface and self.at(int(Tk.At)):
-                m = self.parse_catch(False)
-            elif not is_interface and self.at(int(Tk.Ident)):
-                m = self.add(int(Nk.Field), self.pos)
-                self.bump()
-                if self.eat(int(Tk.Colon)):
-                    self.pa[m] = self.parse_type()
-                else:
-                    self.record(self.pos, int(Ec.ExpectedColon))
-                # packed classes: `field: int:3` is a 3-bit field
-                if self.at(int(Tk.Colon)):
-                    self.bump()
-                    if self.at(int(Tk.Int)):
-                        self.pb[m] = self.pos
-                        self.bump()
-                    else:
-                        self.record(self.pos, int(Ec.ExpectedExpr))
-                self.fin(m)
-                self.end_stmt()
+        elif not is_interface and self.at(int(Tk.At)):
+            m = self.parse_catch(False)
+        elif not is_interface and self.at(int(Tk.Ident)):
+            m = self.add(int(Nk.Field), self.pos)
+            self.bump()
+            if self.eat(int(Tk.Colon)):
+                self.pa[m] = self.parse_type()
             else:
-                self.record(self.pos, int(Ec.ExpectedItem))
-                self.sync()
-            if m >= 0:
-                if self.child[n] < 0:
-                    self.child[n] = m
-                else:
-                    self.next[last] = m
-                last = m
-            if self.pos == before:
+                self.record(self.pos, int(Ec.ExpectedColon))
+            # packed classes: `field: int:3` is a 3-bit field
+            if self.at(int(Tk.Colon)):
                 self.bump()
-        self.eat(int(Tk.Dedent))
-        return self.fin(n)
+                if self.at(int(Tk.Int)):
+                    self.pb[m] = self.pos
+                    self.bump()
+                else:
+                    self.record(self.pos, int(Ec.ExpectedExpr))
+            self.fin(m)
+            self.end_stmt()
+        else:
+            self.record(self.pos, int(Ec.ExpectedItem))
+            self.sync()
+        if self.pos == before:
+            self.bump()
+        return m
+
+    def link_class_member(mut self, n: int, last: int, m: int) -> int:
+        if m < 0:
+            return last
+        if self.child[n] < 0:
+            self.child[n] = m
+        else:
+            self.next[last] = m
+        return m
 
     # `enum Name:` then variants: `A`, `B(type)`, `C(x: type, y: type)`.
     def parse_enum(mut self) -> int:
@@ -1543,7 +1574,7 @@ def packed_ast(bytes: &buf<int>, size: int, take toks: Tokens) -> Ast:
     let packed_src = new_buf(u8, size + 1)
     for i in 0..size:
         packed_src[i] = u8(bytes[i])
-    return Ast(gaps=new_buf(int, 0), bytes=packed_src, scan_bytes=new_buf(int, 0), size=size, toks=toks, kind=new_buf(int, 64), tok=new_buf(int, 64), end=new_buf(int, 64), pa=new_buf(int, 64), pb=new_buf(int, 64), pc=new_buf(int, 64), pd=new_buf(int, 64), child=new_buf(int, 64), next=new_buf(int, 64), count=0, root=-1, pos=0, half=0, with_as=-1, depth=0, err_tok=new_buf(int, 8), err_code=new_buf(int, 8), err_count=0)
+    return Ast(gaps=new_buf(int, 0), bytes=packed_src, scan_bytes=new_buf(int, 0), size=size, toks=toks, kind=new_buf(int, 64), tok=new_buf(int, 64), end=new_buf(int, 64), pa=new_buf(int, 64), pb=new_buf(int, 64), pc=new_buf(int, 64), pd=new_buf(int, 64), child=new_buf(int, 64), next=new_buf(int, 64), count=0, root=-1, pos=0, half=0, with_as=-1, in_async=False, depth=0, err_tok=new_buf(int, 8), err_code=new_buf(int, 8), err_count=0)
 
 # Lexes and parses `src`; the result owns the source and the tokens.
 # Moves the classes declared inside function bodies to the end of the program's items: a class

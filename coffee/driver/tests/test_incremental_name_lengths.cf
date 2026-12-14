@@ -1,0 +1,38 @@
+# Run with the tested coffee2 first on PATH.
+from cstr import *
+from files import *
+from flat import *
+from libc import system, chdir of c
+
+def check_names(compiled: int, value: int) -> int:
+    let rc = system("coffee2 entry.cf --static -j 1 --time --incremental obj -o app > names.log 2>&1")
+    let log = read_file(&txt_of("names.log"))
+    let counts = f"incremental: {compiled} compiled, {3 - compiled} reused"
+    if compiled < 0:
+        counts = "incremental: "
+    if rc == 0 and find_in(&log, 0, log.n, &counts) >= 0 and system("./app") == value * 256:
+        return 0
+    say(txt_str(&log))
+    return 1
+
+def main() -> int:
+    if system("mkdir -p name-lengths") != 0 or chdir("name-lengths") != 0:
+        return 1
+    # Lengths 1 and 33 share a filter bit. A third name sets a different
+    # bit for the same first byte. Only the long name and xyz are called.
+    let name = "x12345678123456781234567812345678"
+    let entry = "from lib import *\ndef main() -> int: return len(f\"{" + name + "()}\") + len(f\"{xyz()}\") + 2\n"
+    let head = "def x() -> int: return "
+    let mid = "\ndef " + name + "() -> int: return "
+    let tail = "\ndef xyz() -> int: return "
+    write_file(&txt_of("entry.cf"), &txt_of(&entry))
+    let lib = txt_of("lib.cf")
+    write_file(&lib, &txt_of(&(head + "1" + mid + "7" + tail + "8\n")))
+    let misses = check_names(-1, 4)
+    write_file(&lib, &txt_of(&(head + "2" + mid + "7" + tail + "8\n")))
+    misses += check_names(1, 4)
+    write_file(&lib, &txt_of(&(head + "2" + mid + "77" + tail + "8\n")))
+    misses += check_names(2, 5)
+    write_file(&lib, &txt_of(&(head + "2" + mid + "77" + tail + "88\n")))
+    misses += check_names(2, 6)
+    return misses

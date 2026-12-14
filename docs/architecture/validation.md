@@ -8,6 +8,28 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+<a id="nested-resume"></a>
+
+## Nested suspension and incremental parsing · 2026-12-14
+
+The Linux x86-64 run passed 216 test files across parser (14), sema (7),
+types (10), ownership (9), linker (13), IR (77), driver (51) and std (35).
+The differential smoke test ran 32 cases in two modes plus 8 diagnostic
+checks. The [paired measurements](../explanation/performance.md#method-reuse)
+use the same input for both compilers and include the cold-cache regression.
+
+| Area | Checks |
+|---|---|
+| Resume paths | [Nested branches and loops](../../library/std/tests/test_async_flow.cf) check guard side effects, repeated suspension, early exits, cancellation and slot reuse. [Integer ranges](../../library/std/tests/test_async_range.cf) check one evaluation per bound, empty ranges, strings, booleans and exact destructor order. |
+| Lifetimes | [Frame tests](../../library/std/tests/test_task_frame.cf) check identity across growth and release on cancellation. These and both control-flow tests ran under Valgrind with no errors or live heap blocks at exit. [Parser cases](../../coffee/parser/tests/test_async.cf) reject cross-step borrows and waits in nested functions and unsupported statements. |
+| Incremental builds | [Aliased async imports](../../coffee/driver/tests/test_async_control.cf) check executable results 42 and 43 before and after an edit. [Methods](../../coffee/driver/tests/test_incremental_methods.cf) check cold and warm bytes, truncated receipts and changed return origins. [Header diagnostics](../../coffee/driver/tests/test_incremental_headers.cf) compare scope, type and effect errors with fresh builds. |
+| Reuse boundaries | [Member layouts](../../coffee/ir/tests/test_prepared_layout.cf) check inheritance, generic substitution and refreshed symbol rows. [Static replay](../../coffee/driver/tests/test_replay_output.cf) checks modified executables and trailing bytes in sidecar files. |
+| Targets | The three task tests ran under QEMU on AArch64 and RV64 and linked as Win64 PE executables. [Cross gates](../../coffee/driver/tools/cross-gates.sh) passed scalar checks, four static and two sandbox sets of 191 cases, and byte-identical AArch64 and RV64 self-compiles. Native ARM64 and Windows jobs run the task tests separately. |
+
+The scheduler remains cooperative. Only initialized integers, booleans
+and owned strings can live across a suspension. The standard string-slot
+transfer uses the 64-bit runtime representation. See the [task contract](../reference/async.md#function-and-state-rules).
+
 ## Tasks, protocols, recovery and live rules · 2026-12-14
 
 Linux x86-64 local checks used the refreshed, statically linked compiler.

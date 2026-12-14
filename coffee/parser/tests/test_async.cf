@@ -4,7 +4,15 @@ def main() -> int:
     let m = miss_error("await delay(1)\n", int(Ec.AwaitPosition), 1)
     m += miss_error("async def job() -> int:\n    return 0\n", int(Ec.AsyncSignature), 1)
     m += miss_error("async def job(task: Task) -> int:\n    return 0\n", int(Ec.AsyncSignature), 1)
-    m += miss_error("async def job(mut task: Task) -> int:\n    if task.ready:\n        await wait()\n    return 0\n", int(Ec.AwaitPosition), 1)
+    let head = "async def job(mut task: Task) -> int:\n"
+    m += miss_error(head + "    if task.ready:\n        await wait()\n    return 0\n", 0, 0)
+    m += miss_error(head + "    await def() -> int:\n        await wait()\n        return 0\n    return 0\n", int(Ec.AwaitPosition), 1)
+    m += miss_error(head + "    for v in items:\n        await wait()\n    return 0\n", int(Ec.AwaitPosition), 1)
+    m += miss_error(head + "    with acquire() as file:\n        await wait()\n    return 0\n", int(Ec.AwaitPosition), 1)
+    m += miss_error(head + "    try:\n        await wait()\n    except Error as e:\n        return 1\n    return 0\n", int(Ec.AwaitPosition), 1)
+    m += miss_error(head + "    while True:\n        let r = &task.value\n        await wait()\n        return *r\n    return 0\n", int(Ec.AsyncLocal), 1)
+    m += miss_error(head + "    let owner = acquire()\n    if task.ready:\n        await wait()\n    return owner.id\n", int(Ec.AsyncLocal), 1)
+    m += miss_error("let x = 0\n" + head + "    let x = read()\n    await wait()\n    let x = x + 1\n    return x\n", int(Ec.AsyncLocal), 1)
     m += miss_error("async def job(mut task: Task) -> int:\n    let task = 3\n    return task\n", int(Ec.AsyncLocal), 1)
     m += miss_error("let name = 42\nasync def job(mut task: Task) -> int:\n    let name = read()\n    await wait()\n    return name\n", int(Ec.AsyncLocal), 1)
     m += miss_error("async def job(mut task: Task) -> int:\n    let n = read()\n    await wait()\n    await read(n)\n    return 0\n", int(Ec.AsyncLocal), 1)
@@ -12,7 +20,9 @@ def main() -> int:
     if a.err_count != 0:
         return m + 1
     let fn = a.child[a.root]
-    let branch = a.child[a.pc[fn]]
-    if a.kind[fn] != int(Nk.Fn) or a.kind[branch] != int(Nk.If) or a.kind[a.next[branch]] != int(Nk.If):
+    if a.kind[fn] != int(Nk.Fn) or a.kind[a.child[a.pc[fn]]] != int(Nk.Let):
         return m + 1
+    for i in 0..a.count:
+        if a.kind[i] == int(Nk.Await):
+            return m + 1
     return m

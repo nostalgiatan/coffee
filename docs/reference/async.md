@@ -58,20 +58,52 @@ input 30
 answer 42
 ```
 
+## Suspend inside a loop
+
+Pass `sum_even` to `s.spawn(sum_even, 5)` with the imports above. It yields
+at 0, 2 and 4 and returns 6 on the fourth turn.
+
+```coffee
+async def sum_even(mut task: Task) -> int:
+    let total = 0
+    for i in range(task.value):
+        if i % 2 == 0:
+            let label = f"adding {i}"
+            await yield_now()
+            println(label)
+            total += i
+    return total
+```
+
+Each `await` is a statement. Its expression produces a `Wait`. A task resumes
+just after the wait, without running the branch condition a second time.
+`while`, `break`, `continue` and nested `if/elif/else` work as usual. Integer
+ranges (`lo..hi`, `range(hi)`, `range(lo, hi)`) evaluate their bounds once
+on entry and exclude the upper bound.
+
 ## Function and state rules
 
 - Declare a top-level function with one mutable parameter and an `int`
-  result, as in `async def add(mut task: Task) -> int`. A custom task type
-  can provide `resume_at` and `suspend`, plus `save_int` and `load_int` for
-  saved integers. `Scheduler.spawn` takes a `def(&mut Task) -> int`.
-- Write each `await` on its own line directly in the function body.
-  Keep it outside branches, loops and expressions. With `Task`, the
-  expression after `await` produces a `Wait`.
-- Only outermost locals declared as `let n: int = ...` or initialized
-  with an integer literal such as `let extra = 12` survive suspension.
-  Use the explicit type for computed integers, including `task.value`.
-  Keep owned strings in `task.text`. Keep local resources and borrows
-  within one step.
+  result. `Scheduler.spawn` takes a `def(&mut Task) -> int`.
+- The frame keeps initialized `let` locals of type `int`, `bool` and owned
+  `str`. Annotate computed values, for example `let n: int = task.value`.
+  Integer, boolean, string and interpolated string literals need no annotation.
+  The frame takes ownership of strings without copying their contents.
+  Completion and cancellation release the frame.
+- A statement containing a possible suspension starts a new segment, even
+  when the branch is skipped. Keep borrows and other resource owners within
+  one segment. A local destructor can run at the end of that segment.
+  The compiler rejects unsupported locals used across the boundary.
+- Keep waits out of expressions, collection loops, `match`, `with`,
+  `try/except` and nested functions.
+
+For a custom step driver, the [compiler](../../coffee/parser/src/coroutine.cf)
+reads `pc: int` (initially 0), calls `suspend_at(request, state)` and returns 0
+on suspension. Keep the supplied state until the next call. Provide
+`save_int`/`load_int`, `save_bool`/`load_bool` and `save_str`/`load_str` for
+the types used. Integer ranges also need integer slots. The standard
+implementation moves a 64-bit string handle and clears the source slot.
+Application code should leave the cursor and storage to the scheduler.
 
 ## Waits and results
 

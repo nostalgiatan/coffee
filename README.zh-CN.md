@@ -84,7 +84,7 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 |---|---|
 | 开发命令行工具 | [cfquery](apps/cfquery/README.md) 逐行筛选 JSONL。[Tea](docs/reference/tea.zh-CN.md) 负责编译、测试和离线打包。 |
 | 提供本机 HTTP 服务 | [cfserver](apps/cfserver/README.zh-CN.md) 用非阻塞 IPv4 TCP 在一个线程上管理 32 个连接。只监听回环地址，每个连接按顺序处理至多 100 个请求，不提供 TLS。 |
-| 调度任务 | [运行两个协程](docs/reference/async.zh-CN.md)，用 `async def` 和 `await` 在单线程上等待定时器或套接字，也可以取消任务。 |
+| 调度任务 | [在循环中挂起](docs/reference/async.zh-CN.md#在循环中挂起)，恢复后直接使用原来的局部字符串。在单线程上等待定时器、套接字或其他任务。 |
 | 连接网络服务 | 使用 [HTTP 客户端和 WebSocket 服务端](library/std/README.zh-CN.md)。Linux 的可选 [HTTPS 包](library/tls/README.zh-CN.md) 使用 OpenSSL 3。 |
 | 在线更换规则 | Linux 上的 [cfrules](apps/cfrules/README.zh-CN.md) 先试运行新的 JIT 模块，加载失败继续沿用旧规则。 |
 | 编辑多文件项目 | [cflsp](coffee/lsp/README.zh-CN.md) 支持增量编辑、按类型补全、在已打开文件中查找模块符号引用及重命名。[Tea](docs/reference/tea.zh-CN.md#版本与离线更新) 可更新本地依赖。Windows 还支持[中断恢复](docs/reference/tea.zh-CN.md#tea-recover)。 |
@@ -95,7 +95,7 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 
 ## 可复现的验证结果
 
-Linux x86-64 静态编译器为 **1,565,616 字节**，连续两代自编译结果逐字节一致。同一份源码的[四组交替测试](docs/explanation/performance.md#incremental-imports--2026-12-14)中，单改中位数从 **180 降至 170 毫秒**。整编耗时 1.35 秒，空增量缓存构建从 1.84 增至 1.875 秒。可以[在自己的机器上复测](docs/explanation/performance.md#reproduce-the-bootstrap)整编、缓存命中和单文件修改。
+Linux x86-64 静态编译器为 **1,576,960 字节**，连续两代自编译结果逐字节一致。同一份源码的[四组交替测试](docs/explanation/performance.md#method-reuse)中，单改中位数从 **188 降至 151 毫秒**。整编耗时 1.37 秒，空增量缓存构建从 1.92 增至 1.94 秒。可以[在自己的机器上复测](docs/explanation/performance.md#reproduce-the-bootstrap)整编、缓存命中和单文件修改。
 
 [增强版 CI](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) 在 **Linux x86-64、Linux ARM64 和 Windows x86-64 各验证了 4,096 次 HTTP 响应**。Linux x86-64 的嵌入测试还校验了 100 万次 JIT 调用。这些测试验证负载下的正确性，耗时会随机器和运行环境变化。
 

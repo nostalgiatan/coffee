@@ -4,11 +4,17 @@ The parser of the second-generation (self-hosted) Coffee compiler, written in Co
 It takes the token table of `coffee/lexer` and builds a syntax tree.
 
 The [incremental driver](../driver/src/incr_parse.cf) can omit validated
-top-level function bodies and keep their original token ranges. It shares
+top-level functions' bodies and direct method bodies of plain classes
+while keeping the original token ranges. It shares
 the suite boundary check with the [short-tree experiment](src/short_ast.cf).
 Reopening individual bodies remains an [experiment](../../docs/architecture/short-ast.md)
 with separate [comparisons](tests/test_short_ast.cf) and a [benchmark](tools/bench_short.cf).
 See [node capacity](NODE_CAPACITY.md) for allocation costs and limits.
+
+[Coroutine lowering](src/coroutine.cf) assigns a state to each standalone
+`await` and expands the function before name resolution. A resume cursor
+skips completed branches and re-enters loops at the suspended statement.
+See [supported control flow and frame types](../../docs/reference/async.md).
 
 ## API
 

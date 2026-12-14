@@ -1,0 +1,72 @@
+# Run with the driver under test first on PATH.
+from cstr import *
+from files import *
+from flat import *
+from libc import system, chdir, mkdir, getpid of c
+
+def save_src(path: &str, src: str) -> void:
+    write_file(&txt_of(path), &txt_of(&src))
+
+# Check diagnostics in full, including the token positions of failing edits.
+def reject(label: str, clue: &str, reused: bool) -> int:
+    let cmd = "coffee2 entry.cf --static -j 1 -o app --incremental "
+    let hot = system(cmd + "obj --time > hot.log 2>&1")
+    let cold = system(cmd + "clean-" + label + " --time > cold.log 2>&1")
+    let log = read_file(&txt_of("hot.log"))
+    let expected = read_file(&txt_of("cold.log"))
+    let i = find_in(&log, 0, log.n, "front end:")
+    let j = find_in(&expected, 0, expected.n, "front end:")
+    let used = find_in(&log, 0, log.n, "1 checked, 2 reused") >= 0
+    if used == reused and hot == 256 and cold == 256 and i >= 0 and j >= 0 and slice(&log, i, log.n).same(&slice(&expected, j, expected.n)) and find_in(&log, i, log.n, clue) >= 0:
+        say(f"{label} ok\n")
+        return 0
+    say(f"{label} failed\n{txt_str(&log)}\n{txt_str(&expected)}\n")
+    return 1
+
+def accept(label: str, value: int, clue: &str) -> int:
+    let status = system("coffee2 entry.cf --static -j 1 -o app --incremental obj --time > build.log 2>&1")
+    let log = read_file(&txt_of("build.log"))
+    if status == 0 and find_in(&log, 0, log.n, clue) >= 0 and system("./app") == value * 256:
+        say(f"{label} ok\n")
+        return 0
+    say(f"{label} failed\n{txt_str(&log)}")
+    return 1
+
+def main() -> int:
+    let dir = f"headers-{getpid()}"
+    if mkdir(dir, 493) != 0 or chdir(dir) != 0:
+        return 1
+    let pad = "let z = 1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1\n"
+    let method = "class Box:\n    n: int\n    def plus(self, x: int) -> int:\n        " + pad + "        return self.n + x\n"
+    let body = " -> int:\n    " + pad + "    return x\n"
+    let lib = method + "def read_num(x: int)" + body
+    let use = "from lib import Box, read_num\ndef main() -> int:\n    let b = Box(n=3)\n    return b.plus(read_num("
+    save_src("lib.cf", lib)
+    save_src("entry.cf", use + "2))\n")
+    let misses = accept("base", 5, "0 reused, 0 inferred")
+    save_src("entry.cf", use + "3 + 1))\n")
+    misses += accept("method and function", 7, "1 checked, 2 reused")
+    save_src("entry.cf", use + "False))\n")
+    misses += reject("wrong-arg", "type finding E", True)
+    misses += reject("repeat", "type finding E", True)
+    save_src("entry.cf", use + "unknown))\n")
+    misses += reject("undefined", "scope error E200", True)
+    save_src("entry.cf", use + "5))\n")
+    save_src("lib.cf", method + "def read_num(x: Missing)" + body)
+    misses += reject("header-type", "scope error E101", False)
+    save_src("lib.cf", method + "def read_num(x: int, x: int)" + body)
+    misses += reject("duplicate-param", "scope error E201", False)
+    save_src("lib.cf", method + "    def plus(self, x: int) -> int:\n        return x\n" + "def read_num(x: int)" + body)
+    misses += reject("duplicate-method", "scope error E201", False)
+    save_src("lib.cf", lib)
+    misses += accept("repair", 8, "1 checked, 2 reused")
+    # Changing the effect must invalidate the header. The same call must
+    # still fail when the updated declaration is subsequently reused.
+    let effect = "def read_num(x: int) -> int raises Error:\n    " + pad + "    return x\n"
+    save_src("lib.cf", method + effect)
+    misses += reject("new-effect", "type finding E113", False)
+    save_src("entry.cf", "from lib import Box, read_num\ndef main() -> int:\n    let b = Box(n=3)\n    return b.plus(5)\n")
+    misses += accept("handled", 8, "0 reused, 0 inferred")
+    save_src("entry.cf", use + "6))\n")
+    misses += reject("reused-effect", "type finding E113", True)
+    return misses

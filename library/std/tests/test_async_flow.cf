@@ -1,0 +1,133 @@
+from std.tasks import Task, Scheduler, yield_now
+from std import eprintln
+
+let guard_trace = 0
+
+def checked(tag: int, condition: bool) -> bool:
+    guard_trace = guard_trace * 10 + tag
+    return condition
+
+# Each arm makes the same two-digit value independently in n and msg.
+# Re-entering the outer guard after the first yield would change the arm.
+async def choose(mut task: Task) -> int:
+    let n: int = task.value
+    let msg: str = f"{n}"
+    if checked(1, n < 4):
+        if checked(2, n == 1):
+            n += 10
+            await yield_now()
+            msg = msg + "1"
+        elif checked(3, n == 2):
+            n += 20
+            await yield_now()
+            msg = msg + "2"
+        else:
+            n += 30
+            await yield_now()
+            msg = msg + "3"
+        await yield_now()
+    else:
+        n += 40
+        msg = msg + "4"
+    if msg != f"{n}":
+        return -1
+    return n
+
+def check_branch(value: int, path: int, ticks: int, expected: int) -> bool raises Error:
+    guard_trace = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(choose, value)?
+    for i in 0..ticks:
+        if s.tick(0)? != 1 or guard_trace != path:
+            return False
+    return s.active == 0 and s.result(id)? == expected
+
+let loop_checks = 0
+let resumes = 0
+
+def below_limit(n: int) -> bool:
+    loop_checks += 1
+    return n < 6
+
+async def walk(mut task: Task) -> int:
+    let n: int = task.value
+    let msg: str = f"{n}"
+    while below_limit(n):
+        n += 1
+        if n == 2:
+            continue
+        msg = msg + f"{n}"
+        await yield_now()
+        resumes += 1
+        if n == 3:
+            continue
+        if n == 4:
+            break
+        msg = msg + "."
+    if task.value == 0 and msg != "01.34":
+        return -1
+    if task.value == 4 and msg != "45.6.":
+        return -2
+    return n
+
+def result_error(s: Scheduler, id: int, code: int) -> bool:
+    try:
+        let value = s.result(id)
+    except Error as err:
+        return err.code == code
+    return False
+
+def check_loops() -> int raises Error:
+    let s = Scheduler.new(3)?
+    let cancelled = s.spawn(walk, 0)?
+    let live = s.spawn(walk, 4)?
+    if s.tick(0)? != 2 or loop_checks != 2 or resumes != 0:
+        return 5
+    if s.tick(0)? != 2 or loop_checks != 5 or resumes != 2:
+        return 6
+    # Both have yielded twice, with different strings still live.
+    if s.active != 2 or not result_error(s, cancelled, 3):
+        return 7
+    s.cancel(cancelled)?
+    s.cancel(cancelled)?
+    if s.active != 1 or not result_error(s, cancelled, 2):
+        return 8
+    if s.tick(0)? != 1 or loop_checks != 6 or resumes != 3 or s.active != 0:
+        return 9
+    if s.result(live)? != 6 or not result_error(s, cancelled, 2):
+        return 10
+
+    # Reuse both slots with their inputs swapped. The third task never yields.
+    s.reset()?
+    loop_checks = 0
+    resumes = 0
+    let full = s.spawn(walk, 4)?
+    let early = s.spawn(walk, 0)?
+    let empty = s.spawn(walk, 6)?
+    if s.tick(0)? != 3 or loop_checks != 3 or resumes != 0 or s.active != 2 or s.result(empty)? != 6:
+        return 11
+    # The early task skips 2 and reaches the yield at 3 in this same tick.
+    if s.tick(0)? != 2 or loop_checks != 6 or resumes != 2 or s.active != 2:
+        return 12
+    if s.tick(0)? != 2 or loop_checks != 8 or resumes != 4 or s.active != 1 or s.result(full)? != 6:
+        return 13
+    # Breaking at 4 must not evaluate the while condition again.
+    if s.tick(0)? != 1 or loop_checks != 8 or resumes != 5 or s.active != 0 or s.result(early)? != 4:
+        return 14
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    if not check_branch(1, 12, 3, 11)?:
+        return 1
+    if not check_branch(2, 123, 3, 22)?:
+        return 2
+    if not check_branch(3, 123, 3, 33)?:
+        return 3
+    if not check_branch(4, 1, 1, 44)?:
+        return 4
+    return check_loops()?

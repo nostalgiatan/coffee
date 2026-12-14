@@ -113,7 +113,8 @@ when LLD or an emulator is missing. See the [acceptance notes](../../docs/archit
 expansion. On a miss the driver can reuse import indexes, [tokens from
 complete spans](src/module_tokens_cache.cf), declaration positions, alias
 rewrites and validated return-borrow summaries. It may omit unchanged
-[function bodies](src/incr_parse.cf) during parsing. If any omitted body
+[function and method bodies](src/incr_parse.cf) during parsing. Methods
+must belong directly to a plain `class Name:` declaration. If any omitted body
 is needed, it retries with a full tree. Changes to a reference source
 recheck transitive callers even if their machine code is current. See the
 [ownership tests](tests/test_incremental_origins.cf). Static builds can

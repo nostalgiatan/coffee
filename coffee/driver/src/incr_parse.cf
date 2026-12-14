@@ -70,6 +70,54 @@ def suite_hash(a: &Ast, start: int, after: int) -> Hash:
 def clean_cursor(a: &Ast) -> bool:
     return a.err_count == 0 and a.half == 0 and a.depth == 0 and a.with_as == -1
 
+def plain_suite(a: &Ast) -> bool:
+    return a.at(int(Tk.KwDef)) and a.peek_at(1) == int(Tk.Ident) and a.peek_at(2) == int(Tk.LParen) and clean_cursor(a)
+
+# Top-level functions and direct methods share a single source-order cursor.
+class SuiteCursor:
+    index: int
+    row: int
+    eof: int
+    same: buf<u8>
+
+    def parse_fn(mut self, a: &mut Ast, fl: &Flat, cache: &mut SuiteCache, prev: &Txt) -> int:
+        self.index += 1
+        let index = self.index
+        let p = self.row
+        while p < prev.n and get_offset(prev, p) < index:
+            p += 28
+        self.row = p
+        let start = a.pos
+        let f = a.parse_fn_head(0, -1, False)
+        let block = a.pos
+        let u = fl.unit_of_line(a.toks.line[start])
+        let after = -1
+        if clean_cursor(a):
+            after = suite_end(&a.toks, block, self.eof)
+        let nodes = 0
+        let h = Hash(a=0, b=0)
+        if after - start > 60:
+            h = suite_hash(a, start, after)
+            if self.same[u] == 1 and p < prev.n and get_offset(prev, p) == index and get_offset(prev, p + 4) == after - block and rd64(prev, p + 12) == h.a and rd64(prev, p + 20) == h.b:
+                nodes = get_offset(prev, p + 8)
+        if nodes > 0 and (h.a != 0 or h.b != 0):
+            let b = a.add(int(Nk.Block), block)
+            a.pos = after
+            a.pc[f] = a.fin(b)
+            cache.omitted.push(f)
+            cache.gaps.push(b)
+            cache.gaps.push(nodes)
+        else:
+            a.pc[f] = a.parse_block()
+            nodes = a.count - a.pc[f] - 1
+        if (h.a != 0 or h.b != 0) and clean_cursor(a) and a.pos == after:
+            put_offset(&mut cache.data, index)
+            put_offset(&mut cache.data, after - block)
+            put_offset(&mut cache.data, nodes)
+            put64(&mut cache.data, h.a)
+            put64(&mut cache.data, h.b)
+        return a.fin(f)
+
 # One row per eligible definition: ordinal, block length, number of
 # descendants, two digest words. Skips still leave a real Block boundary
 # for interface hashing and a full main token stream for dependency edges.
@@ -101,46 +149,29 @@ def parse_suites(fl: &Flat, take tk: Tokens, cache: &mut SuiteCache, prev: &Txt,
     a.demote_c()
     a.root = a.add(int(Nk.Program), 0)
     let last = -1
-    let index = 0
+    let cursor = SuiteCursor(index=0, row=p, eof=eof, same=same)
     while a.pos < eof and not a.at(int(Tk.Eof)):
-        if not a.at(int(Tk.KwDef)) or a.peek_at(1) != int(Tk.Ident) or a.peek_at(2) != int(Tk.LParen) or not clean_cursor(&a):
+        let item = -1
+        if plain_suite(&a):
+            item = cursor.parse_fn(&mut a, fl, cache, prev)
+        elif a.at(int(Tk.KwClass)) and a.peek_at(1) == int(Tk.Ident) and a.peek_at(2) == int(Tk.Colon) and clean_cursor(&a):
+            item = a.add(int(Nk.Class), a.pos)
+            let tail = a.parse_class_head(item, False)
+            if a.eat(int(Tk.Indent)):
+                while not a.at(int(Tk.Dedent)) and not a.at(int(Tk.Eof)):
+                    let m = -1
+                    if plain_suite(&a):
+                        m = cursor.parse_fn(&mut a, fl, cache, prev)
+                    else:
+                        m = a.parse_class_member(False)
+                    tail = a.link_class_member(item, tail, m)
+                a.eat(int(Tk.Dedent))
+            a.fin(item)
+        else:
             last = a.parse_items(last, a.pos + 1)
             continue
-        index += 1
-        while p < prev.n and get_offset(prev, p) < index:
-            p += 28
-        let start = a.pos
-        let f = a.parse_fn_head(0, -1, False)
-        let block = a.pos
-        let u = fl.unit_of_line(a.toks.line[start])
-        let after = -1
-        if clean_cursor(&a):
-            after = suite_end(&a.toks, block, eof)
-        let nodes = 0
-        let h = Hash(a=0, b=0)
-        if after - start > 60:
-            h = suite_hash(&a, start, after)
-            if same[u] == 1 and p < prev.n and get_offset(prev, p) == index and get_offset(prev, p + 4) == after - block and rd64(prev, p + 12) == h.a and rd64(prev, p + 20) == h.b:
-                nodes = get_offset(prev, p + 8)
-        if nodes > 0 and (h.a != 0 or h.b != 0):
-            let b = a.add(int(Nk.Block), block)
-            a.pos = after
-            a.pc[f] = a.fin(b)
-            cache.omitted.push(f)
-            cache.gaps.push(b)
-            cache.gaps.push(nodes)
-        else:
-            a.pc[f] = a.parse_block()
-            nodes = a.count - a.pc[f] - 1
-        if (h.a != 0 or h.b != 0) and clean_cursor(&a) and a.pos == after:
-            put_offset(&mut cache.data, index)
-            put_offset(&mut cache.data, after - block)
-            put_offset(&mut cache.data, nodes)
-            put64(&mut cache.data, h.a)
-            put64(&mut cache.data, h.b)
-        a.fin(f)
-        a.link_item(last, f)
-        last = f
+        a.link_item(last, item)
+        last = item
     a.fin(a.root)
     if cache.gaps.n > 0:
         a.gaps = new_buf(int, cache.gaps.n)

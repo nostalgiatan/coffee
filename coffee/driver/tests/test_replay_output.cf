@@ -1,0 +1,67 @@
+# Run with the driver under test first in PATH.
+# The previous executable can be damaged even when its length is intact.
+from cstr import *
+from files import *
+from flat import *
+from col import *
+from libc import system, chdir, mkdir, getpid of c
+
+def build(expected: &str, code: int) -> bool:
+    if system("coffee2 entry.cf --static -j 1 --time --incremental obj -o app > build.log 2>&1") != 0:
+        return False
+    let log = read_file(&txt_of("build.log"))
+    if txt_of(expected).is("full"):
+        if find_in(&log, 0, log.n, "incremental: 0 compiled,") < 0 or find_in(&log, 0, log.n, "manifest hit") >= 0:
+            return False
+        if find_in(&log, 0, log.n, "reused static output") >= 0 or find_in(&log, 0, log.n, "replayed static link") >= 0:
+            return False
+    elif find_in(&log, 0, log.n, expected) < 0:
+        return False
+    return system("./app") == code * 256
+
+def extend_record(ext: &str, size: int) -> bool:
+    let name = txt_of("entry_")
+    name.put_all(&slice(&cache_digest(&txt_of("entry.cf")), 0, 8))
+    let path = cache_path(&txt_of("obj"), &name, ext)
+    let data = read_file(&path)
+    if data.n != size:
+        return False
+    data.put_byte('x')
+    return write_complete(&path, &data) and build("1 compiled", 100) and build("manifest hit", 100)
+
+def main() -> int:
+    let dir = f"replay-{getpid()}"
+    if mkdir(dir, 493) != 0 or chdir(dir) != 0:
+        return 9
+    let src = txt_of("def main() -> int:\n    let s = \"")
+    for i in 0..65537:
+        src.put_byte('a')
+    src.put("\"\n    return int(s[65536]) + 2\n")
+    let entry = txt_of("entry.cf")
+    let app = txt_of("app")
+    if not write_complete(&entry, &src) or not build("1 compiled", 99) or system("ln app alias") != 0:
+        return 1
+    let original = read_file(&app)
+    if original.n <= 65536:
+        return 2
+    src.b[src.n - 2] = '3'
+    if not write_complete(&entry, &src) or not build("replayed static link", 100):
+        return 3
+    let expected = read_file(&app)
+    if expected.same(&original) or not file_matches(&txt_of("alias"), &expected):
+        return 4
+    # The allocation hint must stay bounded, and the old digest must fail.
+    let bad = copy_txt(&expected)
+    wr64(&mut bad, 96, 9223372036854775807)
+    if not write_complete(&app, &bad) or not build("full", 100) or not file_matches(&app, &expected):
+        return 5
+    bad = copy_txt(&expected)
+    bad.put_byte(0)
+    if not write_complete(&app, &bad) or not build("full", 100) or not file_matches(&app, &expected):
+        return 6
+    # A matching prefix of a receipt or runtime flag cannot yield a hit.
+    if not extend_record(".key", 65):
+        return 7
+    if not extend_record(".rt", 1):
+        return 8
+    return 0

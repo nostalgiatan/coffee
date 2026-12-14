@@ -1348,7 +1348,11 @@ class Typer:
     # Checks the body of function `f` and returns its type. `class_ty` is the class type of a
     # method (its `self`), -1 otherwise.
     def function(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, f: int, class_ty: int) -> int:
-        let fty = self.rd.fn_sig(t, a, f, class_ty)
+        return self.function_with_sig(t, g, a, f, class_ty, -1)
+
+    def function_with_sig(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, f: int, class_ty: int, fty: int) -> int:
+        if fty < 0:
+            fty = self.rd.fn_sig(t, a, f, class_ty)
         self.set(f, fty)
         if a.pb[f] >= 0:
             self.set(a.pb[f], t.c[fty])
@@ -1880,6 +1884,10 @@ class Typer:
         self.pop(mark)
 
     def module(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast) -> void:
+        let none = new_buf(int, 0)
+        self.module_with_known(t, g, a, &none)
+
+    def module_with_known(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, known: &buf<int>) -> void:
         let it = a.child[a.root]
         while it >= 0:
             if a.kind[it] == int(Nk.Let):
@@ -1889,7 +1897,15 @@ class Typer:
         while it >= 0:
             let k = a.kind[it]
             if k == int(Nk.Fn):
-                self.function(t, g, a, it, -1)
+                # Only detached top-level functions can use the signature
+                # just interned by declare_types. Check the exact declaration
+                # token and still validate effects and type the return node.
+                let sig = -1
+                if it < len(known) and known[it] == 1 and a.pc[it] < 0 and a.pa[it] >= 0 and t.half == 0:
+                    let r = g.find_in_module(a, a.pa[it], self.cur)
+                    if r >= 0 and g.kind[r] == int(Sk.Fn) and g.tok[r] == a.pa[it] and g.ty[r] >= 0 and t.kind[g.ty[r]] == int(Ty.Fn):
+                        sig = g.ty[r]
+                self.function_with_sig(t, g, a, it, -1, sig)
             elif k == int(Nk.Class):
                 self.class_decl(t, g, a, it)
             elif k != int(Nk.Let) and k != int(Nk.Import) and k != int(Nk.Enum) and k != int(Nk.TypeAlias):

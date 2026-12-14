@@ -1,0 +1,31 @@
+# Verify exact read-back across word boundaries, short reads and spare capacity.
+from exe import *
+
+def main() -> int:
+    let image = ReplayImage(b=new_buf(u8, 65568), n=65559)
+    for i in 0..image.n:
+        image.b[i] = u8((i * 193) & 255)
+    let chunk = new_buf(u8, 32)
+    for pos in 65528..65560:
+        let n = image.n - pos
+        for i in 0..n:
+            chunk[i] = image.b[pos + i]
+        if not replay_matches(&image, pos, &chunk, n):
+            return 1
+        # Capacity beyond the image is zero-filled and must never match.
+        chunk[n] = 0
+        if replay_matches(&image, pos, &chunk, n + 1):
+            return 2
+        for i in 0..n:
+            chunk[i] = u8(int(chunk[i]) ^ 128)
+            if replay_matches(&image, pos, &chunk, n):
+                return 3
+            chunk[i] = image.b[pos + i]
+    if replay_matches(&image, -1, &chunk, 1) or replay_matches(&image, 0, &chunk, -1):
+        return 4
+    if replay_matches(&image, 0, &chunk, 33) or replay_matches(&image, image.n + 1, &chunk, 0):
+        return 5
+    image.n = len(image.b) + 1
+    if replay_matches(&image, 0, &chunk, 0):
+        return 6
+    return 0

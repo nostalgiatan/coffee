@@ -1,0 +1,81 @@
+from drive import *
+
+# The last method's address interval overlaps a detached function. Its
+# untyped &value must still give the method parameter a slot.
+def detached_address() -> int:
+    let src = "class A:\n    def last(self, value: int) -> int:\n        return value\ndef later(value: int) -> int:\n    let r = &value\n    return *r\n"
+    let a = parse(src)
+    let cls = a.child[a.root]
+    let later = a.next[cls]
+    a.pc[later] = -1
+    let t = new_tys()
+    let g = new_globals()
+    let p = prepare_ast(a, "", &mut t, &mut g)
+    if not p.ok or p.addr.n != 1 or p.ty.node[p.a.pa[p.addr.site[0]]] >= 0:
+        return 1
+    let unit = new_buf(int, p.a.count)
+    let ext = new_buf(int, p.a.count)
+    unit[later] = 1
+    let fast = lower_prepared(&mut p, &mut t, &mut g, 0, 0, &unit, "_test", &ext)
+    if fast.bad != 0 or fast.lib.nf != 1 or fast.scanned != 0 or fast.addr.cnt != 1:
+        return 2
+    p.addr = new_addr_facts()
+    let slow = lower_prepared(&mut p, &mut t, &mut g, 0, 0, &unit, "_test", &ext)
+    if slow.bad != 0 or slow.scanned == 0:
+        return 3
+    fast.generate()
+    slow.generate()
+    let obj = fast.object()
+    if fast.ver_err + slow.ver_err + fast.mc_err + slow.mc_err != 0 or obj.n == 0 or not obj.same(&slow.object()):
+        return 4
+    return 0
+
+def release_op(lw: &mut Lower, t: &mut Tys, g: &mut Syms, x: int) -> int:
+    let v = lw.f.alloc(st_block(t, g, x))
+    lw.drop_value(t, g, v, x)
+    return lw.f.op[lw.f.ni - 1]
+
+# A member chain mixes fields and methods in reverse declaration order.
+# Reuse its rows across two instantiations, then replace its last row.
+def shared_rows() -> int:
+    let t = new_tys()
+    let g = new_syms()
+    let base = g.add_text("Base", int(Sk.Class), 0, 0)
+    let flag = g.add_text("flag", int(Sk.Field), base, 0)
+    let box = g.add_text("Box", int(Sk.Class), 0, 0)
+    g.add_text("Base", int(Sk.Parent), box, 0)
+    let item = g.add_text("item", int(Sk.Field), box, 0)
+    g.add_text("get", int(Sk.Method), box, 0)
+    let last = g.add_text("last", int(Sk.Field), box, 0)
+    let small = t.int_ty(2, False)
+    let text = t.simple(int(Ty.Str))
+    g.ty[flag] = t.simple(int(Ty.Bool))
+    g.ty[item] = t.param_ty(0)
+    g.ty[last] = small
+    t.push_arg(small)
+    let plain = t.intern(int(Ty.Named), box, 0, 1, t.args_n - 1)
+    t.push_arg(text)
+    let owned = t.intern(int(Ty.Named), box, 0, 1, t.args_n - 1)
+    let lw = new_lower()
+    lw.layout(&mut t, &mut g, plain)
+    if lw.lay_n != 3 or lw.lay_off[0] != 0 or lw.lay_off[1] != 2 or lw.lay_off[2] != 4 or lw.fl_n != 3:
+        return 1
+    lw.layout(&mut t, &mut g, owned)
+    if lw.fl_n != 3 or lw.lay_ty[1] != text or lw.lay_off[1] != 8 or lw.lay_off[2] != 16:
+        return 2
+    lw.f.set_block(lw.f.new_block())
+    if release_op(&mut lw, &mut t, &mut g, plain) != int(Op.Free) or release_op(&mut lw, &mut t, &mut g, owned) != int(Op.Drop):
+        return 3
+    g.truncate(last)
+    g.add_text("__drop__", int(Sk.Method), box, 0)
+    lw.layout(&mut t, &mut g, plain)
+    if lw.lay_n != 2 or release_op(&mut lw, &mut t, &mut g, plain) != int(Op.Drop):
+        return 4
+    return 0
+
+def main() -> int:
+    let addr = detached_address()
+    let rows = shared_rows()
+    if addr + rows != 0:
+        say(f"FAIL: detached_address={addr} shared_rows={rows}\n")
+    return addr + rows

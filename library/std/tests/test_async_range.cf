@@ -1,0 +1,49 @@
+from std.tasks import Task, yield_now
+
+let bounds = 0
+let drops = 0
+
+class Guard:
+    value: int
+
+    def __drop__(self):
+        drops = drops * 10 + self.value
+
+def bound(value: int) -> int:
+    bounds = bounds * 10 + value
+    return value
+
+async def visit(mut task: Task) -> int:
+    let total: int = 0
+    for i in bound(1)..bound(5):
+        if i == 2:
+            continue
+        for j in range(2):
+            let label = f"{i}.{j}"
+            let last: bool = i == 4
+            let guard = Guard(value=i)
+            await yield_now()
+            if f"{i}.{j}" != label:
+                return -1
+            if last:
+                break
+            total += i * 10 + j
+        if i == 4:
+            break
+    for k in range(4, 2):
+        await yield_now()
+        return -2
+    await yield_now()
+    return total
+
+def main() -> int:
+    let t = Task.new(0)
+    for step in 0..6:
+        t.suspended = False
+        let got = visit(t)
+        if got != 0 or not t.suspended or bounds != 15:
+            return 1
+    t.suspended = False
+    if visit(t) != 82 or t.suspended or bounds != 15 or drops != 11334:
+        return 2
+    return 0

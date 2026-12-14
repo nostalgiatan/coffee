@@ -58,18 +58,32 @@ input 30
 answer 42
 ```
 
+## 在循环中挂起
+
+沿用上面的导入，调用 `s.spawn(sum_even, 5)`。任务在 0、2、4 各让出一次执行机会，第四轮返回 6。
+
+```coffee
+async def sum_even(mut task: Task) -> int:
+    let total = 0
+    for i in range(task.value):
+        if i % 2 == 0:
+            let label = f"adding {i}"
+            await yield_now()
+            println(label)
+            total += i
+    return total
+```
+
+每个 `await` 都是独立语句，后面的表达式产生一个 `Wait`。任务从该语句之后继续执行，恢复时不会重复判断已经选定的分支。可以使用嵌套的 `if/elif/else`、`while`、`break` 和 `continue`。整数范围 `lo..hi`、`range(hi)`、`range(lo, hi)` 在进入循环时只求值一次，不含上界。
+
 ## 函数与状态
 
-- 在顶层定义函数，使用一个可变参数并返回 `int`，例如
-  `async def add(mut task: Task) -> int`。自定义任务类型可以实现
-  `resume_at` 和 `suspend`，如需保存整数，再实现 `save_int` 和 `load_int`。
-  `Scheduler.spawn` 接受的函数类型为 `def(&mut Task) -> int`。
-- 每个 `await` 必须在函数体最外层单独占一行，不能放入分支、循环或
-  表达式中。使用 `Task` 时，`await` 后的表达式产生一个 `Wait`。
-- 跨暂停点只保存函数体最外层两种形式的局部变量，即显式声明类型的
-  `let n: int = ...` 和用整数字面量初始化的 `let extra = 12`。
-  包括 `task.value` 在内的计算结果都要显式标注 `int`。
-  需要跨暂停点持有的字符串放在 `task.text` 中。局部资源和借用只在同一步内使用。
+- 在顶层定义函数，使用一个可变参数并返回 `int`。`Scheduler.spawn` 接受的函数类型为 `def(&mut Task) -> int`。
+- 任务帧可以保存已初始化的 `let` 局部变量，支持 `int`、`bool` 和拥有所有权的 `str`。计算结果要标明类型，例如 `let n: int = task.value`。整数、布尔、字符串和插值字符串字面量可以省略类型。字符串通过所有权转移进出任务帧，无需复制内容。任务完成或取消时释放任务帧。
+- 含有挂起点的控制语句会开启新执行段，即使运行时跳过该分支也一样。借用和其他资源应在同一段内使用，局部析构函数可能在段末执行。编译器会拒绝跨段使用不支持的局部变量。
+- 表达式、集合循环、`match`、`with`、`try/except` 和嵌套函数内暂不支持挂起。
+
+自定义任务驱动需要提供初值为 0 的 `pc: int`。[编译器](../../coffee/parser/src/coroutine.cf)在挂起时调用 `suspend_at(request, state)` 并返回 0。任务需保留该状态至下一次调用，并按用到的类型提供 `save_int`/`load_int`、`save_bool`/`load_bool` 和 `save_str`/`load_str`。整数范围也需要整数槽位。标准库按 64 位句柄移动字符串并清空原槽位。应用代码应将状态和槽位交给调度器管理。
 
 ## 等待与结果
 

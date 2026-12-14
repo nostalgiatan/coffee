@@ -809,6 +809,10 @@ class Checker:
         self.ret_void = saved_void
 
     def class_decl(mut self, a: &mut Ast, g: &mut Syms, c: int) -> void:
+        let none = new_buf(int, 0)
+        self.class_with_known(a, g, c, &none)
+
+    def class_with_known(mut self, a: &mut Ast, g: &mut Syms, c: int, known: &buf<int>) -> void:
         let mark = self.loc.n
         let saved_base = self.fn_base
         let saved_class = self.cur_class
@@ -845,7 +849,8 @@ class Checker:
                         self.diag(tok, int(Sc.DuplicateName))
             elif k == int(Nk.Fn):
                 self.dup_member(a, c, m, a.pa[m])
-                self.function(a, g, m, True)
+                if not checked_header(a, m, known):
+                    self.function(a, g, m, True)
             m = a.next[m]
         self.fn_base = saved_base
         self.cur_class = saved_class
@@ -1000,6 +1005,10 @@ class Checker:
         return -1
 
     def module(mut self, a: &mut Ast, g: &mut Syms, m: int) -> void:
+        let none = new_buf(int, 0)
+        self.module_with_known(a, g, m, &none)
+
+    def module_with_known(mut self, a: &mut Ast, g: &mut Syms, m: int, known: &buf<int>) -> void:
         self.cur = m
         self.prelude(a, g, m)
         self.top_duplicates(a)
@@ -1007,9 +1016,10 @@ class Checker:
         while it >= 0:
             let k = a.kind[it]
             if k == int(Nk.Fn):
-                self.function(a, g, it, False)
+                if not checked_header(a, it, known):
+                    self.function(a, g, it, False)
             elif k == int(Nk.Class):
-                self.class_decl(a, g, it)
+                self.class_with_known(a, g, it, known)
             elif k == int(Nk.Enum):
                 self.enum_decl(a, g, it)
             elif k != int(Nk.Import):
@@ -1027,6 +1037,23 @@ def scope_of(a: &Ast, g: &Syms, m: int) -> Checker:
 # Checks module `m` of `g` (see `declare_module`) whose tree is `a`; the findings are in
 # the result's `diags`.
 def check(a: &mut Ast, g: &mut Syms, m: int) -> Checker:
+    let none = new_buf(int, 0)
+    return check_with_known(a, g, m, &none)
+
+# Only a successful check of the same declarations, imports and bindings
+# can certify detached headers. Listeners still need their current token
+# bindings. Module and member duplicate checks run outside this shortcut.
+def checked_header(a: &Ast, f: int, known: &buf<int>) -> bool:
+    if a.pc[f] >= 0 or f >= len(known) or known[f] != 1:
+        return False
+    let p = a.child[f]
+    while p >= 0:
+        if a.kind[p] == int(Nk.Listener) or a.kind[p] == int(Nk.TypeParam):
+            return False
+        p = a.next[p]
+    return True
+
+def check_with_known(a: &mut Ast, g: &mut Syms, m: int, known: &buf<int>) -> Checker:
     let c = Checker(loc=new_syms(), diags=new_diags(), fn_base=0, loops=0, in_fn=0, ret_void=True, cur=m, seen=new_buf(int, 8), seen_n=0, capture_lo=-1, capture_named=True, cur_class=-1)
-    c.module(a, g, m)
+    c.module_with_known(a, g, m, known)
     return c

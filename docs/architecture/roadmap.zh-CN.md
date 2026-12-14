@@ -12,18 +12,18 @@
 
 ## 当前工作
 
-本轮编译性能对照以 `b548a63` 为共同输入。平台和用例范围见[验收记录](validation.md)。
+本轮编译性能对照以 `8be9c5d` 为共同输入。平台和用例范围见[验收记录](validation.md)。
 
 | 方向 | 已验证 | 后续验证 |
 |---|---|---|
 | HTTP 长连接 | [cfserver](../../apps/cfserver/README.zh-CN.md) 支持 32 个并发连接，每连接按序处理至多 100 条请求。压力测试覆盖分片、流水线和主动关闭。 | 测量快慢混合负载下的尾延迟、吞吐量和内存。 |
-| 协程 | [无栈任务](../reference/async.zh-CN.md)等待套接字、定时器和其他任务，取消时释放任务帧。 | 扩展到嵌套语句，校验跨分支的生命周期。 |
+| 协程 | [无栈任务](../reference/async.zh-CN.md)可在嵌套分支、`while` 和整数范围循环中恢复，任务帧保留整数、布尔值和拥有所有权的字符串。 | 先验证通用资源的析构和错误路径，再支持在 `with`、`try` 中挂起。 |
 | 网络 | [HTTP 客户端与 WebSocket 服务端](../../library/std/README.zh-CN.md)限制消息大小。Linux 上可选 [TLS 和 HTTPS](../../library/tls/README.zh-CN.md)。 | 测试互操作性、慢速对端和 Windows TLS 后端。 |
 | 更新恢复 | Windows [tea recover](../reference/tea.zh-CN.md#tea-recover) 在恢复前校验两份文件。 | 分开验证存储故障和进程中断。 |
 | LSP | [增量同步、取消与重构](../../coffee/lsp/README.zh-CN.md)使用已打开文档的快照。 | 索引未打开文件，测量大型重命名耗时。 |
 | 规则服务 | Linux 上的 [cfrules](../../apps/cfrules/README.zh-CN.md) 先验证本地可信规则，失败时继续使用旧版。 | 测量并发调用和热更新延迟。 |
 
-[四对测量](../explanation/performance.md#incremental-imports--2026-12-14)中入口单改从 180 降至 170 毫秒，整编为 1.35 秒。下一步跟踪空增量缓存路径的 1.875 秒和单改展开的 48 毫秒，目标仍是单改 100 毫秒、整编 1 秒。
+[四对测量](../explanation/performance.md#method-reuse)中入口单改从 188 降至 151 毫秒，整编为 1.37 秒。下一步分析单改的源码展开（45 毫秒）和静态链接（23 毫秒），单独跟踪空缓存构建（1.94 秒）。目标仍是单改 100 毫秒、整编 1 秒。
 
 **编译器优先级。** 以下测量均来自上一轮或更早的记录。基线 `dc27ead` 的[单进程测量](../explanation/performance.md)为完整自举 1.90 s、整程序峰值约 406 MiB、空增量缓存 4.83 s、无修改 430 ms、修改入口函数 500 ms。**先保证行为一致，分别观察时间、内存和产物体积。** 任何一项变快都不能替代正确性验收。
 

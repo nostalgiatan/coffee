@@ -96,7 +96,7 @@ the new network clients, editor refactoring and Windows update recovery.
 |---|---|
 | Build a command-line tool | [cfquery](apps/cfquery/README.md) filters JSONL one record at a time. [Tea](docs/reference/tea.md) builds, tests and bundles projects for offline use. |
 | Serve local HTTP requests | [cfserver](apps/cfserver/README.md) multiplexes 32 connections on one thread with nonblocking IPv4 TCP. It serves up to 100 ordered requests per connection on loopback, without TLS. |
-| Schedule work | [Run two coroutines](docs/reference/async.md) with `async def`, `await`, timers, socket readiness and cancellation on a single thread. |
+| Schedule work | [Suspend inside a loop](docs/reference/async.md#suspend-inside-a-loop) and resume with the same local strings. Wait on timers, sockets and other tasks on a single thread. |
 | Connect to a service | Use the [HTTP client and WebSocket server](library/std/README.md#tcp-and-http). [HTTPS](library/tls/README.md) is an optional Linux package using OpenSSL 3. |
 | Change a rule while serving requests | [cfrules](apps/cfrules/README.md) tests a replacement JIT module on Linux and keeps the previous rule if loading fails. |
 | Edit a multi-file project | [cflsp](coffee/lsp/README.md) checks incremental edits, completes typed members and finds or renames module symbols in open files. [Tea](docs/reference/tea.md#switch-local-dependencies-with-tea-update) updates local dependencies. Windows also supports [interrupted update recovery](docs/reference/tea.md#tea-recover). |
@@ -109,10 +109,11 @@ system imports. macOS is unsupported. See the [platform details](GUIDE.md#curren
 
 ## Evidence you can reproduce
 
-The static Linux x86-64 compiler is **1,565,616 bytes**. Two self-compilation
-generations matched byte for byte. In [four paired builds](docs/explanation/performance.md#incremental-imports--2026-12-14)
-the median single-file edit fell from **180 to 170 ms**. The full build took
-1.35 s. Starting with an empty incremental cache took 1.875 s, up from 1.84 s.
+The static Linux x86-64 compiler is **1,576,960 bytes**. Two self-compilation
+generations matched byte for byte. In [four paired builds](docs/explanation/performance.md#method-reuse)
+of the same source, the median single-file edit fell from **188 to 151 ms**.
+The full build took 1.37 s. Starting with an empty incremental cache took
+1.94 s, up from 1.92 s.
 [Reproduce the measurements](docs/explanation/performance.md#reproduce-the-bootstrap)
 to compare full builds, cache hits and edits on your machine.
 

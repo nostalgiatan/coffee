@@ -45,22 +45,22 @@ priority numbers below apply only to compiler work.
 
 ## Current work
 
-The latest compiler comparison uses `b548a63` as a common input.
+The latest compiler comparison uses `8be9c5d` as a common input.
 The [validation record](validation.md) lists the coverage and remaining gaps.
 
 | Area | Verified | Next check |
 |---|---|---|
 | Persistent HTTP | [cfserver](../../apps/cfserver/README.md) handles 32 peers and up to 100 ordered requests per connection. The stress client checks fragmented bodies, pipelining and explicit close. | Measure tail latency, throughput and memory with mixed client speeds. |
-| Coroutines | [Stackless tasks](../reference/async.md) yield on sockets, timers and joins. Cancellation releases the frame. | Extend suspension points to nested statements and check lifetimes across branches. |
+| Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, while loops and integer ranges. Frames retain integers, booleans and owned strings. | Check cleanup for arbitrary owners and exception paths before accepting waits inside `with` and `try`. |
 | Networking | [HTTP clients and WebSocket server](../../library/std/README.md#tcp-and-http) have bounded framing. [TLS and HTTPS](../../library/tls/README.md) use an optional Linux dependency. | Exercise interoperability, measure slow-peer behavior and add a Windows TLS backend. |
 | Recovery | Windows [tea recover](../reference/tea.md#tea-recover) checks both files before it repairs an interrupted update. | Test storage failures separately from process interruption. |
 | LSP | [Incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) operate on open snapshots. | Index unopened files and measure the latency of large renames. |
 | Rule service | [cfrules](../../apps/cfrules/README.md) stages a trusted replacement on Linux and keeps the working version on failure. | Measure concurrent evaluations and reload latency. |
 
-[Four paired builds](../explanation/performance.md#incremental-imports--2026-12-14)
-put the entry edit at 170 ms, down from 180 ms. The full build took 1.35 s.
-Investigate the cold incremental path (1.875 s) as well as the remaining
-48 ms of expansion. The targets remain 100 ms for an edit and 1 s for a full build.
+[Four paired builds](../explanation/performance.md#method-reuse) put the entry
+edit at 151 ms, down from 188 ms. The full build took 1.37 s. Profile source
+expansion (45 ms) and static linking (23 ms) next. Track the empty cache
+separately (1.94 s). The targets remain 100 ms for an edit and 1 s for a full build.
 
 **Compiler priorities.** The measurements below come from the previous round
 or earlier. The [single-process baseline](../explanation/performance.md) at
