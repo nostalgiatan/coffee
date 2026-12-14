@@ -1,6 +1,6 @@
 # tea 参考
 
-[Windows x86-64 预览](../../coffee/platform/windows/README.md)支持 `init`、`deps`、`fmt`、`check`、`build`、`run`、`lsp`。它读取本地 Coffee 依赖及版本约束，在 `tea.exe` 旁查找 `coffee2.exe` 和 `cflsp.exe`，单进程整编为 `target/build/<项目名>.exe`。`fmt` 需要指定文件。锁文件、测试、归档、更新、`--debug` 和原生静态依赖暂限 Linux。下文以 Linux 为准。
+[Windows x86-64 预览](../../coffee/platform/windows/README.md)支持 `init`、`deps`、`fmt`、`check`、`build`、`run`、`test`、`lsp`。它读取本地 Coffee 依赖及版本约束，在 `tea.exe` 旁查找 `coffee2.exe` 和 `cflsp.exe`，单进程整编为 `target/build/<项目名>.exe`。`fmt` 需要指定文件。`test` 按顺序编译和运行 `tests/*.cf` 或指定的相对路径，限 `-j 1`，每个测试进程限时 600 秒，不支持缓存和并行运行。锁文件、归档、更新、`--debug` 和原生静态依赖暂限 Linux。下文以 Linux 为准。
 
 `tea` 在当前目录管理 Coffee 项目。各命令的入口见 [main.cf](../../coffee/tea/src/main.cf)。
 
@@ -14,7 +14,7 @@ tea <command> [options]
 |---|---|
 | `init [NAME]` | 在当前目录创建清单、程序和测试。 |
 | `lock [--check]` | 生成本地依赖锁或只读核验。 |
-| `pack --to FILE`、`unpack FILE --to DIR` | [离线分发源码包](#版本与离线更新)。 |
+| `pack [--deps] --to FILE`、`unpack FILE --to DIR` | [离线分发源码包](#版本与离线更新)。 |
 | `update NAME --path DIR [--test]` | 改用指定的本地包，验证版本并刷新锁。 |
 | `lsp [--test] [--locked]` | 使用项目搜索目录[启动语言服务器](#tea-lsp)。 |
 | `check [--locked]` | 编译并验证项目入口，不链接，不生成项目产物。 |
@@ -172,7 +172,20 @@ tea check --locked
 ```
 
 - [pack 与 unpack](../../coffee/tea/src/cmd_pack.cf) 使用确定性的 `coffee-pack 1 sha256` 格式。包含一份 `coffee.toml` 和 `src/` 下的 `.cf`、`.cfc`，排除 `.git`、`target`、原生对象和测试。清单限制 1 MiB，正文 32 MiB，源码目录下至多 16,384 项，递归深度上限 64。拒绝链接、特殊文件、越界路径和重复项。校验整个正文后，在目标父目录暂存并一次发布。
-- SHA-256 用来发现损坏。归档没有签名，使用前仍需确认来源。它只携带单个包，传递依赖、原生库和其他资源需另外准备。移动包时保持清单中相对路径有效。
+- SHA-256 用来发现损坏。归档没有签名，使用前仍需确认来源。默认只携带单个包，移动时保持清单中相对路径有效。
+
+### 连同依赖离线复建
+
+在仓库根目录使用新版 Linux Tea，输出目录需未被占用。以下命令只需已安装的工具链，不下载依赖。
+
+```bash
+archive="$PWD/cfquery.cfp"
+(cd apps/cfquery && tea pack --deps --to "$archive")
+tea unpack "$archive" --to restored
+(cd restored && tea lock && tea build --locked -j 1)
+```
+
+[`--deps`](../../coffee/tea/src/pack_deps.cf) 写入 `coffee-pack 2 sha256`，解包时自动识别。构建入口与搜索路径必须在 `src` 内。按首次深度优先访问顺序收集本地源码依赖，重写清单中的路径，传递依赖放在根目录的 `vendor/<名称>`。共享包只存一份，每条边都要满足版本约束。拒绝循环、包身份冲突和原生依赖。至多 1,024 个包、16,384 条边，正文上限 32 MiB。归档只保存构建所需的规范化清单和源码，不含原有锁、测试依赖及其他资源。
 - [update](../../coffee/tea/src/cmd_update.cf) 只改根项目对应条目的路径，保留版本要求、注释与换行。默认操作 `[dependencies]`，加 `--test` 改 `[test-dependencies]`。指定本地目录即可，不会扫描候选版本或联网。原生库仍使用独立的 [C 依赖表](../../coffee/tea/NATIVE_DEPS.md)。
 - 先检查整个候选图，再发布清单并刷新**整份锁**，请一起审阅两个文件的差异。发布锁失败时尝试换回原清单。两个文件独立重命名，请保持单写者。中途断电或进程被终止后可用 `tea lock --check` 检查一致性，先检查遗留的 `.tea-update-*`，再决定恢复或更新锁。
 

@@ -1,0 +1,207 @@
+# v2 carries one manifest + src tree per first DFS visit, root first.
+# No archive entry chooses a package directory. Recompute the layout when
+# decoding and require byte-identical manifests before accepting any files.
+from deps import *
+from init_cli import init_name
+from std.strings import StringBuilder, starts_with, bytes_equal
+
+def bundle_magic() -> str:
+    return "coffee-pack 2 sha256\n"
+
+class BundleEdge:
+    name: Txt
+    spec: DependencySpec
+
+class BundleManifest:
+    name: Txt
+    version: Txt
+    edges: buf<BundleEdge>
+    count: int
+    text: str
+
+# A source bundle carries only build inputs. Reconstruct the public package
+# metadata, root entry and include list, and ordinary edges. Test settings,
+# private build options of dependencies and unrelated paths stay local.
+def bundle_build(out: &mut Txt, doc: &Txt) -> void raises Error:
+    let main = toml_value(doc, "build", "main")
+    let inc = toml_value(doc, "build", "include")
+    if main.n < 0 and inc.n < 0:
+        return
+    out.put("[build]\n")
+    if main.n >= 0:
+        let path = txt_str(&dep_string(&main, 0, main.n))
+        if not starts_with(&path, "src/") or std_contains(&path, "/../") or not pack_source(&path):
+            raise Error(1, "bundle entry must be under src")
+        out.put(&f"main = \"{path}\"\n")
+    if inc.n >= 0:
+        let items = toml_items(&inc)
+        out.put("include = [")
+        let start = 0
+        for i in 0..items.n:
+            if items.b[i] != 10:
+                continue
+            let item = cut(&items, start, i)
+            let path = txt_str(&item)
+            if not printable(&item) or (path != "src" and not starts_with(&path, "src/")) or std_contains(&(path + "/"), "/../") or std_contains(&path, "\\"):
+                raise Error(1, "bundle includes must be under src")
+            if start > 0:
+                out.put(", ")
+            out.put(&f"\"{path}\"")
+            start = i + 1
+        out.put("]\n")
+
+def bundle_manifest(doc: &Txt, root: bool) -> BundleManifest raises Error:
+    let raw = toml_value(doc, "package", "name")
+    let name = dep_string(&raw, 0, raw.n)
+    if not init_name(&name):
+        raise Error(1, "invalid bundle package name")
+    let result = BundleManifest(name=name, version=package_version(doc), edges=new_buf(BundleEdge, 4), count=0, text="")
+    let out = txt_of(&f"[package]\nname = \"{txt_str(&result.name)}\"\n")
+    if result.version.n > 0:
+        out.put(&f"version = \"{txt_str(&result.version)}\"\n")
+    if root:
+        bundle_build(&mut out, doc)?
+    let active = False
+    let declared = False
+    let start = 0
+    for end in 0..doc.n + 1:
+        if end < doc.n and doc.b[end] != 10:
+            continue
+        let lo = dep_space(doc, start, end)
+        start = end + 1
+        if lo == end or doc.b[lo] == '#':
+            continue
+        if doc.b[lo] == '[':
+            let key = dep_space(doc, lo + 1, end)
+            let hi = key
+            while hi < end and dep_key(doc.b[hi]):
+                hi += 1
+            active = cut(doc, key, hi).is("dependencies")
+            if active:
+                let close_at = dep_space(doc, hi, end)
+                let after = dep_space(doc, close_at + 1, end)
+                if declared or close_at == end or doc.b[close_at] != ']' or (after < end and doc.b[after] != '#'):
+                    raise Error(1, "expected one [dependencies] section, no native libraries")
+                declared = True
+                out.put("[dependencies]\n")
+            continue
+        if not active:
+            continue
+        let hi = lo
+        while hi < end and dep_key(doc.b[hi]):
+            hi += 1
+        let key = cut(doc, lo, hi)
+        let eq = dep_space(doc, hi, end)
+        if not init_name(&key) or eq >= end or doc.b[eq] != '=' or result.count >= 1024:
+            raise Error(1, "invalid or excessive bundle dependencies")
+        let spec = dependency_spec(doc, eq + 1, end)
+        if spec.path.n == 0 or spec.path.n >= 4096 or not native_path(&spec.path):
+            raise Error(1, "expected a local dependency path and optional version")
+        for i in 0..result.count:
+            if result.edges[i].name.same(&key):
+                raise Error(1, f"duplicate dependency: {txt_str(&key)}")
+        let path = f"../{txt_str(&key)}"
+        if root:
+            path = f"vendor/{txt_str(&key)}"
+        if spec.version.n == 0:
+            out.put(&f"{txt_str(&key)} = \"{path}\"\n")
+        else:
+            out.put(&f"{txt_str(&key)} = {{ path = \"{path}\", version = \"{txt_str(&spec.version)}\" }}\n")
+        if result.count == len(result.edges):
+            result.edges = buf_resize(result.edges, result.count * 2)
+        result.edges[result.count] = BundleEdge(name=key, spec=spec)
+        result.count += 1
+    if out.n > 1048576:
+        raise Error(1, "bundle manifest exceeds 1 MiB")
+    result.text = command_text(&out)
+    return result
+
+# Use Tea's LocalPackage graph and visit_package for repeated edges (cycle,
+# identity and version checks). First visits must use bounded no-follow reads
+# instead of the normal resolver, or consume the next archived record.
+class Bundle:
+    graph: Dependencies
+    writer: PackWriter
+    reader: PackReader
+    pkg: StdSnapshot
+    destination: int  # archive parent fd on pack, -1 on unpack
+    edges: int
+
+    def visit(mut self, fs: &StdFs, name: &Txt, dir: &Txt, version: &Txt, depth: int) -> void raises Error:
+        if dir.n >= 4096:
+            raise Error(1, "dependency path too long")
+        let source = StdFd(fd=-1)
+        if self.destination >= 0:
+            source = fs.path(dir, -1)?
+        for i in 0..self.graph.count:
+            if self.graph.packages[i].name.same(name):
+                if i == 0:
+                    raise Error(1, "dependency refers back to the root package")
+                if not visit_package(&mut self.graph, name, dir, version, depth):
+                    raise Error(1, "invalid shared dependency")
+                return
+        let index = self.graph.count
+        if depth > 64 or index >= 1024:
+            raise Error(1, "bundle exceeds 64 levels or 1024 packages")
+        let data = ""
+        if self.destination < 0:
+            if not bytes_equal(&self.reader.line()?, "F coffee.toml"):
+                raise Error(1, "expected a bundle manifest")
+            data = self.reader.payload(1048576)?
+        else:
+            data = pack_read(fs, source.fd, "coffee.toml", 1048576)?
+        let manifest = bundle_manifest(&txt_of(&data), depth == 0)?
+        self.edges += manifest.count
+        if self.edges > 16384:
+            raise Error(1, "bundle exceeds 16384 dependency edges")
+        if depth > 0 and (not manifest.name.same(name) or not check_package_version(name, dir, &manifest.version, version)):
+            raise Error(1, f"invalid dependency for {txt_str(name)}")
+        let prefix = ""
+        if depth > 0:
+            prefix = f"vendor/{txt_str(name)}/"
+        if self.destination < 0:
+            if not bytes_equal(&manifest.text, &data) or not bytes_equal(&self.reader.line()?, "D src"):
+                raise Error(1, "invalid bundle manifest or missing src")
+            if index == 1:
+                self.pkg.add("vendor", "", True)
+            if depth > 0:
+                self.pkg.add(&f"vendor/{txt_str(name)}", "", True)
+            self.pkg.add(&(prefix + "coffee.toml"), data, False)
+            let before = self.reader.files
+            self.reader.tree(&mut self.pkg, &(prefix + "src"), 0)?
+            if self.reader.files == before:
+                raise Error(1, "empty bundle source directory")
+        else:
+            if depth > 0:
+                # Count vendor/name, coffee.toml and src against the same
+                # snapshot limit as the reader, plus vendor on its first use.
+                self.writer.count += 3
+                if index == 1:
+                    self.writer.count += 1
+            let src = fs.anchor(source.fd, "src")
+            fs.outside(self.destination, src.fd)?
+            self.writer.append(&f"F coffee.toml\n{len(manifest.text)}\n")?
+            self.writer.append(&manifest.text)?
+            let before = self.writer.files
+            self.writer.tree(fs, source.fd, "src", 0, len(prefix) + 3)?
+            if self.writer.files == before:
+                raise Error(1, "empty bundle source directory")
+        if index == len(self.graph.packages):
+            self.graph.packages = buf_resize(self.graph.packages, index * 2)
+        self.graph.packages[index] = LocalPackage(name=copy_txt(&manifest.name), dir=copy_txt(dir), version=copy_txt(&manifest.version), active=True)
+        self.graph.count += 1
+        for i in 0..manifest.count:
+            let edge = &manifest.edges[i]
+            let child = dep_join(dir, &edge.spec.path)
+            if self.destination < 0:
+                # Identical synthetic paths keep shared-edge checks in memory.
+                child = txt_of(&f"vendor/{txt_str(&edge.name)}")
+            self.visit(fs, &edge.name, &child, &edge.spec.version, depth + 1)?
+        self.graph.packages[index].active = False
+
+def new_bundle(take body: str, destination: int) -> Bundle:
+    let graph = Dependencies(packages=new_buf(LocalPackage, 8), count=0, libs=new_buf(NativeLibrary, 0), nlib=0, inc=new_txt(), listing=new_txt(), lock=new_txt())
+    let writer = PackWriter(out=StringBuilder.new(), count=0, files=0)
+    let reader = PackReader(body=body, pos=len(bundle_magic()), files=0)
+    let pkg = StdSnapshot(entries=new_buf(StdEntry, 16), count=0, has_std=False)
+    return Bundle(graph=graph, writer=writer, reader=reader, pkg=pkg, destination=destination, edges=0)

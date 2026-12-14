@@ -33,7 +33,26 @@ static BOOL inherit_stdio(STARTUPINFOW *si) {
                            0, TRUE, DUPLICATE_SAME_ACCESS);
 }
 
-int64_t tea_spawn(const char *const *argv, int64_t sibling) {
+/* Test children share a fresh log, never the caller's input or console. */
+static BOOL test_stdio(STARTUPINFOW *si, const char *log) {
+    SECURITY_ATTRIBUTES sa = {sizeof(sa), NULL, TRUE};
+    wchar_t *path = wide(log, 1);
+    if (!path) return FALSE;
+    si->cb = sizeof(*si);
+    si->dwFlags = STARTF_USESTDHANDLES;
+    si->hStdOutput = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, &sa,
+                                 CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(path);
+    if (si->hStdOutput == INVALID_HANDLE_VALUE) return FALSE;
+    si->hStdInput = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE self = GetCurrentProcess();
+    return si->hStdInput != INVALID_HANDLE_VALUE &&
+           DuplicateHandle(self, si->hStdOutput, self, &si->hStdError,
+                           0, TRUE, DUPLICATE_SAME_ACCESS);
+}
+
+int64_t tea_spawn(const char *const *argv, int64_t sibling, const char *cwd, const char *log) {
     if (!argv[0] || !argv[0][0] || strchr(argv[0], '"'))
         return -1;
     wchar_t *line = malloc(COMMAND_CAP * sizeof(*line));
@@ -52,19 +71,24 @@ int64_t tea_spawn(const char *const *argv, int64_t sibling) {
     }
     STARTUPINFOW si = {0};
     PROCESS_INFORMATION child;
-    ok = ok && inherit_stdio(&si) &&
-         CreateProcessW(sibling ? exe : NULL, line, NULL, NULL, TRUE, 0, NULL, NULL, &si, &child);
+    wchar_t *dir = *cwd ? wide(cwd, 1) : NULL;
+    ok = ok && (!*cwd || dir) && (*log ? test_stdio(&si, log) : inherit_stdio(&si)) &&
+         CreateProcessW(sibling || dir ? exe : NULL, line, NULL, NULL, TRUE, 0, NULL, dir, &si, &child);
+    free(dir);
     free(line);
     free(exe);
-    if (si.hStdInput) CloseHandle(si.hStdInput);
-    if (si.hStdOutput) CloseHandle(si.hStdOutput);
+    if (si.hStdInput && si.hStdInput != INVALID_HANDLE_VALUE) CloseHandle(si.hStdInput);
+    if (si.hStdOutput && si.hStdOutput != INVALID_HANDLE_VALUE) CloseHandle(si.hStdOutput);
     if (si.hStdError) CloseHandle(si.hStdError);
     if (!ok)
         return -1;
     CloseHandle(child.hThread);
     DWORD status;
-    ok = WaitForSingleObject(child.hProcess, INFINITE) == WAIT_OBJECT_0 &&
-         GetExitCodeProcess(child.hProcess, &status);
+    /* The compiler has no timeout. Only the test runs with a private cwd. */
+    DWORD waited = WaitForSingleObject(child.hProcess, *cwd ? 600000 : INFINITE);
+    if (waited == WAIT_TIMEOUT && TerminateProcess(child.hProcess, 124))
+        waited = WaitForSingleObject(child.hProcess, INFINITE);
+    ok = waited == WAIT_OBJECT_0 && GetExitCodeProcess(child.hProcess, &status);
     CloseHandle(child.hProcess);
     return ok ? (int64_t)status : -1;
 }
@@ -190,5 +214,104 @@ done:
     if (!ok)
         for (int i = 0; i < 2; ++i)
             if (created[i]) RemoveDirectoryW(dirs[i]);
+    return ok;
+}
+
+/* One UTF-8 leaf per line. Never run a partial selection on enumeration
+   or conversion failure. FindFirstFileW wildcards can match short aliases,
+   so filter the actual long names. */
+char *tea_test_names(void) {
+    DWORD attr = GetFileAttributesW(L"tests");
+    if (attr == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND)
+        return calloc(1, 1);
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY) ||
+        (attr & FILE_ATTRIBUTE_REPARSE_POINT))
+        return NULL;
+    WIN32_FIND_DATAW entry;
+    HANDLE it = FindFirstFileW(L"tests\\*", &entry);
+    if (it == INVALID_HANDLE_VALUE)
+        return GetLastError() == ERROR_FILE_NOT_FOUND ? calloc(1, 1) : NULL;
+    size_t used = 0, cap = 1024;
+    char *names = malloc(cap);
+    if (!names) goto fail;
+    do {
+        const wchar_t *name = entry.cFileName;
+        const wchar_t *suffix = wcsrchr(name, L'.');
+        if (*name == L'.' || !suffix || wcscmp(suffix, L".cf")) continue;
+        if (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) goto fail;
+        if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        for (const wchar_t *p = name; *p; ++p)
+            if (*p < 32 || *p == 127) goto fail;
+        char leaf[3 * MAX_PATH];
+        int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name, -1,
+                                    leaf, sizeof(leaf), NULL, NULL);
+        if (!n) goto fail;
+        if (used + n >= cap) {
+            cap *= 2;
+            char *more = realloc(names, cap);
+            if (!more) goto fail;
+            names = more;
+        }
+        memcpy(names + used, leaf, n);
+        used += n;
+        names[used - 1] = '\n';
+    } while (FindNextFileW(it, &entry));
+    if (GetLastError() != ERROR_NO_MORE_FILES) goto fail;
+    FindClose(it);
+    names[used] = 0;
+    return names;
+fail:
+    FindClose(it);
+    free(names);
+    return NULL;
+}
+
+/* Check every prefix of a project-relative path, including the leaf.
+   Reject drive/stream syntax, parent components and Win32 normalization.
+   Return 0 on failure, 1 for an empty file and 2 for a nonempty file. */
+int64_t tea_test_path(const char *path) {
+    wchar_t *w = wide(path, 1);
+    if (!w) return 0;
+    int result = 0;
+    for (wchar_t *part = w; ; ) {
+        wchar_t *end = wcschr(part, L'\\');
+        if (end) *end = 0;
+        size_t len = wcslen(part);
+        if (!len || wcspbrk(part, L":<>|?*\"") || part[len - 1] == L' ' ||
+            (part[len - 1] == L'.' && wcscmp(part, L".")))
+            break;
+        WIN32_FILE_ATTRIBUTE_DATA info;
+        if (!GetFileAttributesExW(w, GetFileExInfoStandard, &info) ||
+            (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)))
+            break;
+        if (!end) {
+            if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                result = (info.nFileSizeHigh || info.nFileSizeLow) ? 2 : 1;
+            break;
+        }
+        if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) break;
+        *end = L'\\';
+        part = end + 1;
+    }
+    free(w);
+    return result;
+}
+
+int64_t tea_same_name(const char *left, const char *right) {
+    wchar_t *a = wide(left, 0), *b = wide(right, 0);
+    int cmp = a && b ? CompareStringOrdinal(a, -1, b, -1, TRUE) : 0;
+    free(a);
+    free(b);
+    return !cmp || cmp == CSTR_EQUAL;
+}
+
+/* Unlink stale regular outputs instead of truncating through aliases. */
+int64_t tea_clear_result(const char *path) {
+    wchar_t *w = wide(path, 1);
+    if (!w) return 0;
+    DWORD attr = GetFileAttributesW(w);
+    BOOL ok = attr == INVALID_FILE_ATTRIBUTES ? GetLastError() == ERROR_FILE_NOT_FOUND :
+              !(attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) && DeleteFileW(w);
+    free(w);
     return ok;
 }

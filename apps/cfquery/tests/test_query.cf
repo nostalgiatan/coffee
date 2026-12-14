@@ -1,0 +1,74 @@
+from main import run_cli, help_text
+from std import eprintln
+from std.fs import File, FileWriter, read_file, write_file
+from std.mem import StrBuf
+from std.strings import contains, StringBuilder
+
+# Exercise the same argument and stream handling as main, without a subprocess.
+def check_case(args: [str], source: str, status: int, output: str, diagnostic: str) -> bool raises Error:
+    let argv = StrBuf.new()
+    argv.push("cfquery")
+    for i in 0..len(args):
+        argv.push(clone args[i])
+    write_file("stdin.jsonl", &source)?
+    let code = 0
+    with File.open("stdin.jsonl")? as input:
+        with FileWriter.create("stdout.txt")? as out:
+            with FileWriter.create("stderr.txt")? as err:
+                code = run_cli(&argv, input.fd, out.fd, err.fd)
+    let actual = read_file("stdout.txt")?
+    let errors = read_file("stderr.txt")?
+    let reported = errors == ""
+    if diagnostic != "":
+        reported = contains(&errors, &diagnostic)
+    if code != status or actual != output or not reported:
+        eprintln(f"exit {code}, stdout [{actual}], stderr [{errors}]")
+        return False
+    return True
+
+def failed(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(failed)
+def main() -> int:
+    write_file("data.jsonl", "{\"level\":2}\r\n{\"level\":\"2\"}\n{\"level\":20e-1}")
+    if not check_case(["--input", "data.jsonl", "--field", "level", "--equals", "2", "--count"], "", 0, "2\n", ""):
+        return 1
+    let big = "{\"n\":9007199254740992}\n{\"n\":9007199254740993}\n"
+    if not check_case(["--field", "n", "--equals", "9007199254740993"], big, 0, "{\"n\":9007199254740993}\n", ""):
+        return 2
+    let mixed = " {\"v\":-15e-1} \r\nbroken\n{\"v\":-1.5}"
+    if not check_case(["--equals", "-1.50", "--field", "v"], mixed, 0, " {\"v\":-15e-1} \n{\"v\":-1.5}\n", "line 2:"):
+        return 3
+    if not check_case(["--count", "--strict", "--field", "v", "--equals", "-1.5"], mixed, 1, "", "line 2:"):
+        return 4
+    if not check_case(["--equals", "\"ok\""], "{\"keep\":\"\\u006fk\"}", 0, "{\"keep\":\"\\u006fk\"}\n", ""):
+        return 5
+    if not check_case(["--count"], "", 0, "0\n", ""):
+        return 6
+    if not check_case(["--strict"], "{}\n{\"keep\":true}", 1, "", "line 1:"):
+        return 7
+    if not check_case(["--equals", "[]"], "", 64, "", "--equals:"):
+        return 8
+    if not check_case(["--count", "--count"], "", 64, "", "duplicate"):
+        return 9
+    if not check_case(["--input", "missing.jsonl"], "", 2, "", "missing.jsonl"):
+        return 10
+
+    # Make both lines valid JSON so only the byte limit can reject the second.
+    let row = "{\"keep\":true}"
+    let pad = StringBuilder.new()
+    for i in 0..(65536 - len(row)):
+        pad.append_byte(32)
+    let full = row + pad.build()
+    let boundary = full + "\r\n" + full + " \n" + row
+    if not check_case(["--count"], boundary, 0, "2\n", "line 2: exceeds 65536 bytes"):
+        return 11
+    if not check_case(["--count", "--strict"], boundary, 1, "", "line 2: exceeds 65536 bytes"):
+        return 12
+    if not check_case(["--help", "--input", "missing.jsonl"], "", 0, help_text() + "\n", ""):
+        return 13
+    if not check_case(["--strict"], row + "\n\n" + row, 1, row + "\n", "line 2:"):
+        return 14
+    return 0
