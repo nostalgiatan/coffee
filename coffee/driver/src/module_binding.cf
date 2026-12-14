@@ -91,12 +91,72 @@ def binding_equal(data: &Txt, p: int, want: &Txt, start: int) -> bool:
             return False
     return True
 
-# A fresh rewrite and a replay both produce (old start, old end, new end)
+# A fresh rewrite and a replay both produce (old start, old end, replacement end)
 # triples in source order. They are local to this expansion, never persisted.
 def binding_move(moves: &mut Col, lo: int, hi: int, after: int) -> void:
     moves.push(lo)
     moves.push(hi)
     moves.push(after)
+
+def copy_bindings(src: &Txt, values: &Txt, moves: &Col, size: int) -> Txt:
+    let out = Txt(b=new_buf(int, size), n=0)
+    let pos = 0
+    let off = 0
+    for j in 0..moves.n // 3:
+        let row = j * 3
+        binding_append(&mut out, src, pos, moves.b[row])
+        let next = off + moves.b[row + 2] - out.n
+        binding_append(&mut out, values, off, next)
+        pos = moves.b[row + 1]
+        off = next
+    binding_append(&mut out, src, pos, src.n)
+    return out
+
+def shift_bindings(src: &mut Txt, values: &Txt, moves: &Col) -> void:
+    let i = moves.n
+    let end = src.n
+    let off = values.n
+    while i > 0:
+        i -= 3
+        let lo = moves.b[i]
+        let hi = moves.b[i + 1]
+        let delta = moves.b[i + 2] - hi
+        if delta > 0:
+            while end > hi:
+                end -= 1
+                src.b[end + delta] = src.b[end]
+        let start = lo
+        if i > 0:
+            start += moves.b[i - 1] - moves.b[i - 2]
+        off -= moves.b[i + 2] - start
+        for j in start..moves.b[i + 2]:
+            src.b[j] = values.b[off + j - start]
+        end = lo
+
+# Rewrites collect only replacement bytes. Translate their cumulative ends
+# to positions in the final source before handing the table to the lexer.
+# If no prefix shrinks, a backward pass can never overwrite unread input.
+# Negative shifts or insufficient capacity take the forward copy path.
+def apply_bindings(fl: &mut Flat, values: &Txt, moves: &mut Col) -> void:
+    if moves.n == 0:
+        return
+    let removed = 0
+    let reverse = True
+    let i = 0
+    while i < moves.n:
+        let hi = moves.b[i + 1]
+        removed += hi - moves.b[i]
+        let delta = moves.b[i + 2] - removed
+        if delta < 0:
+            reverse = False
+        moves.b[i + 2] = hi + delta
+        i += 3
+    let size = fl.out.n - removed + values.n
+    if reverse and size <= len(fl.out.b):
+        shift_bindings(&mut fl.out, values, moves)
+        fl.out.n = size
+    else:
+        fl.out = copy_bindings(&fl.out, values, moves, size)
 
 # Preserve the original layout only for whole identifier-to-identifier
 # substitutions. A qualified name, interpolation, keyword or quote boundary
@@ -289,15 +349,14 @@ class BindingIndex:
 
     # Unmodified spans have identical input bytes and binding environment.
     # Offsets are relative to the span, never to a previous flat program.
-    def replay(mut self, fl: &Flat, s: int, out: &mut Txt, mut pos: int) -> void:
+    def replay(mut self, fl: &Flat, s: int, out: &mut Txt) -> void:
         let base = fl.seg_byte[s]
         let start = self.offsets.b[s]
         let p = start + 4
         let end = p + get_offset(&self.patches, start)
         while p < end:
             let lo = base + get_offset(&self.patches, p)
-            binding_append(out, &fl.out, pos, lo)
-            pos = base + get_offset(&self.patches, p + 4)
+            let pos = base + get_offset(&self.patches, p + 4)
             let n = get_offset(&self.patches, p + 8)
             p += 12
             binding_append(out, &self.patches, p, p + n)

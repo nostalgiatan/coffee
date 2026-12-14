@@ -34,6 +34,16 @@
 
 [模块绑定](src/module_binding.cf)在本轮内记录原始起止位置和改名后的结束位置，新生成和从缓存恢复的替换共用同一检查。若每次替换都完整覆盖单个普通标识符，且改名后仍是普通标识符，驱动二分定位首个替换，修正后续字节偏移与同行列号，直接交给解析器。限定名、插值内部、关键字、相邻双引号以及位置不一致的改写回到完整分词。位置表不写入磁盘。测试逐项比较记号种类、行列与区间，并验证缓存回放。
 
+### Applying sparse edits
+
+Fresh edits and cache replays collect only replacement bytes. The driver turns
+their cumulative lengths into final offsets. When every edited prefix stays
+at least as long as its input and the result fits the buffer, it moves
+unchanged spans backwards in place. Otherwise it copies forward into an
+exactly sized buffer. Both paths feed the same token checks and preserve the
+disk format. [The move tests](tests/test_binding_moves.cf) compare source
+bytes, token boundaries and positions across growth, shrinkage and mixed edits.
+
 ### 怎样读 `--time`
 
 | 输出 | 含义 |

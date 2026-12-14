@@ -1,0 +1,51 @@
+# Compare both sparse rendering paths with direct text construction.
+from flat import *
+from files import *
+from cstr import *
+
+def check_edits(a: &str, b: &str, c: &str, tight: bool) -> int:
+    let fl = new_flat()
+    let src = "pre AA x BBB CC tail\r\n"
+    let expected = "pre " + a + " x " + b + " " + c + " tail\r\n"
+    let capacity = 256
+    if tight:
+        capacity = len(src)
+    fl.out = Txt(b=new_buf(int, capacity), n=0)
+    fl.out.put(src)
+    let original = int(buf_ptr(fl.out.b))
+    let tk = lex_bytes(&fl.out.b, fl.out.n)
+    let moves = new_col()
+    let names = new_txt()
+    names.put(a)
+    binding_move(&mut moves, 4, 6, names.n)
+    names.put(b)
+    binding_move(&mut moves, 9, 12, names.n)
+    names.put(c)
+    binding_move(&mut moves, 13, 15, names.n)
+    apply_bindings(&mut fl, &names, &mut moves)
+    if not fl.out.is(&expected):
+        say(f"source mismatch: {expected}")
+        return 1
+    if len(a) >= 2 and len(a) + len(b) >= 5 and names.n >= 7 and len(expected) <= capacity and int(buf_ptr(fl.out.b)) != original:
+        say("unexpected allocation for an expanding edit\n")
+        return 1
+    if not move_identifiers(&mut tk, &fl.out, &moves):
+        return 1
+    let full = lex_bytes(&fl.out.b, fl.out.n)
+    if full.count != tk.count:
+        return 1
+    for q in 0..full.count:
+        if tk.kind[q] != full.kind[q] or tk.start[q] != full.start[q] or tk.end[q] != full.end[q] or tk.line[q] != full.line[q] or tk.col[q] != full.col[q]:
+            say(f"token {q} mismatch: {expected}")
+            return 1
+    return 0
+
+def main() -> int:
+    let vals = ["z", "xy", "abc", "longer_name"]
+    let failures = 0
+    for a in 0..4:
+        for b in 0..4:
+            for c in 0..4:
+                failures += check_edits(&vals[a], &vals[b], &vals[c], False)
+                failures += check_edits(&vals[a], &vals[b], &vals[c], True)
+    return failures
