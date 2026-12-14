@@ -1,58 +1,90 @@
-# Coffee 编译器架构演进
+<a id="coffee-编译器架构演进"></a>
 
-**目标是让每份源码只解析一次，让每项分析结果能被多个阶段复用，让互不依赖的工作同时推进。** 一个输入没变时，最短的编译路径是校验后直接复用已有产物。
+# Coffee compiler architecture roadmap
 
-本目录维护下一步改什么、为什么改、用什么证据决定是否保留。源码基线为 `dc27ead`，首版记录于 2026-12-13。已经交付的能力查[总体架构](../explanation/architecture.md)、[流水线参考](../reference/pipeline.md)和[现状](../explanation/status.md)。首轮七条工作线已经集成。后续复用了返回来源和取址记录，新增声明索引、长函数正文省略和静态链接布局回放。类型检查和降低共享函数声明索引，所有权按建图顺序调度，五处循环变换共用回边识别。限定整数直接生成 SSA 的实验已暂停。各项状态统一记在[路线表](roadmap.md)。
+English · [简体中文](README.zh-CN.md) · [Coffee](../../README.md) · [Documentation](../README.md)
 
-## 从一个问题开始
+**Parse each source file once, share analysis results across stages and run
+independent tasks in parallel.** When inputs are unchanged, the shortest build
+path is to validate and reuse the existing output.
 
-| 想解决的问题 | 入口 |
-|---|---|
-| 为什么一个配置文件读写示例会触发多次解析？ | [沿着 load_config 追到错误出口](baseline.md) |
-| 一次扫描可以给哪些任务供数？哪些任务能并行？ | [数据流、依赖和并行调度](dataflow.md) |
-| 所有权检查得出的移动与借用信息如何交给 IR？ | [对照控制流与资源清理](ownership.md) |
-| 能否直接从解析器生成带类型的 SSA？ | [缩短 AST 生命周期的对照实验](short-ast.md) |
-| 如何从空目录离线构建、测试和复建？ | [Tea 项目流程](../reference/tea.md#新项目) · [实测范围](validation.md#离线开发工具链2026-12-13) |
-| 如何让编辑器读取未保存的模块？ | [原生语言服务器](../../coffee/lsp/README.md) · [离线更新和跨架构验证](validation.md#原生语言服务器与离线包2026-12-13) |
-| 如何交付独立 JIT、语言绑定和开发工具？ | [第二阶段 JIT 与第三阶段生态](jit-ecosystem.md) |
-| 七条工作线怎样并行推进，谁先集成？ | [路线、决策和交接](roadmap.md) |
-| 新 CPU 目标共用哪段代码，能运行哪些程序？ | [三个实验后端与验收范围](targets.md) |
-| 如何证明改动更快、结果正确、缓存没用错？ | [验收方法与结果记录](validation.md) |
+This directory records proposed changes, their rationale and the evidence for
+keeping them. The first analysis used `dc27ead` on 2026-12-13. For the compiler
+as it works today, see the [architecture overview](../explanation/architecture.md),
+[pipeline reference](../reference/pipeline.md) and [project status](../explanation/status.md).
 
-## 目标数据流
+The first seven workstreams have been integrated. The [roadmap](roadmap.md)
+tracks subsequent changes.
 
-下图是设计方向。箭头表示消费者需要的输入。读图时可以先看最上方两个提前结束的分支。
+- The compiler reuses analysis results that identify where returned borrows originate and which values have their addresses taken.
+- Incremental builds can skip eligible long function bodies in unchanged files and reuse the layout of a previous static link.
+- Type checking and lowering share a function declaration index. Ownership analysis follows graph construction order. Five loop transformations share the same logic for identifying back edges.
+- The experiment with direct SSA generation for a subset of integer operations is on hold.
+
+<a id="从一个问题开始"></a>
+
+## Where to start
+
+| Question | Suggested reading |
+| --- | --- |
+| Why did the compiler parse a configuration example more than once? | [Follow `load_config` from source to error exits](baseline.md) |
+| Which tasks can share a scan or run in parallel? | [Data flow, dependencies and scheduling](dataflow.md) |
+| How does information about moves and borrows reach the IR? | [Control flow and resource cleanup](ownership.md) |
+| Can the parser emit typed SSA directly? | [Experiments with shorter AST lifetimes](short-ast.md) |
+| How do I build, test and rebuild offline from an empty directory? | [Tea project workflow](../reference/tea.md#新项目) · [What was tested](validation.md#离线开发工具链2026-12-13) |
+| How can the editor read unsaved modules? | [Native language server](../../coffee/lsp/README.md) · [Offline updates and cross-architecture tests](validation.md#原生语言服务器与离线包2026-12-13) |
+| How will the standalone JIT, bindings and developer tools ship? | [Phase 2 JIT and phase 3 ecosystem](jit-ecosystem.md) |
+| Which of the seven workstreams can proceed together, and which should merge first? | [Roadmap, decisions and handoffs](roadmap.md) |
+| What code do the new CPU targets share, and what can they run? | [Three experimental backends and their test coverage](targets.md) |
+| How do we check speed, correctness and cache reuse? | [Validation methods and results](validation.md) |
+
+<a id="目标数据流"></a>
+
+## Proposed data flow
+
+Each arrow points from a prerequisite to its consumer. Start with the two
+shortcuts near the top. A build can reuse the final output or skip code
+generation for a valid object.
 
 ```mermaid
 flowchart TD
-    A["构建请求与有序搜索路径"] --> B{"输入、构建条件与输出都匹配？"}
-    B -->|是| Z["复用最终产物"]
-    B -->|否| C["解析变化的文件，复用未变的模块记录"]
-    C --> D["导入图、声明与接口"]
-    C --> E["源码位置与诊断索引"]
-    D --> F{"函数及其依赖是否变化？"}
-    F -->|否| G["复用可链接的对象"]
-    F -->|是| H["绑定、类型与控制流"]
-    H --> I["引用来源、移动和错误出口"]
-    H --> J["局部 SSA 草稿"]
-    I --> K["按路径补齐清理并验证"]
+    A["Build request and ordered search paths"] --> B{"Do inputs, build settings and output match?"}
+    B -->|Yes| Z["Reuse final output"]
+    B -->|No| C["Parse changed files and reuse unchanged module records"]
+    C --> D["Import graph, declarations and interfaces"]
+    C --> E["Source locations and diagnostic index"]
+    D --> F{"Has the function or any dependency changed?"}
+    F -->|No| G["Reuse object file"]
+    F -->|Yes| H["Name binding, types and control flow"]
+    H --> I["Reference origins, moves and error exits"]
+    H --> J["Draft local SSA"]
+    I --> K["Insert cleanup on each path and verify"]
     J --> K
     E --> K
-    K --> L["优化并冻结可移植 IR"]
-    L --> M["目标相关转换与机器码"]
-    L --> N["CIR 与调试映射"]
-    G --> O["按确定顺序链接"]
+    K --> L["Optimize and freeze portable IR"]
+    L --> M["Target-specific transformations and machine code"]
+    L --> N["CIR and debug maps"]
+    G --> O["Link in deterministic order"]
     M --> O
-    N --> P["JIT 加载"]
+    N --> P["Load into the JIT"]
 ```
 
-图中画出了不同产物的可选路径。普通构建无需额外生成 CIR。返回借用来源按函数和方法复用，后端对象缓存以源文件为单位。只有同一对象包含的函数和其他依赖都有效，才能复用整个对象。
+A normal build can skip CIR generation. The compiler tracks the origins of
+returned borrows per function or method and caches object files per source
+file. It can reuse an object only if all functions in that object and all
+other dependencies are still valid.
 
-## 推进约定
+<a id="推进约定"></a>
 
-1. 开工前在[路线表](roadmap.md)选一项，说明要消除的重复工作、依赖的上游结果和会改变的文件。涉及共享文件时指定合并顺序。
-2. 优先给真实程序补观察点。用[验收表](validation.md)记录基线、反例和退出条件。以同一输入对照，保留能解释变化的指标。
-3. 只有集成版本通过相关验证才更新主线状态。同步修改受影响的参考文档、README、测试和本目录。影响自举时更新并核对种子。
-4. 方向改变时，在[决策记录](roadmap.md#决策记录)追加证据、被替代的判断和新选择。历史实验保留测量环境与适用范围。
+## Working on the roadmap
 
-**下一步并行推进应用验收、并发性能与增量前端。** [C、Rust 和 Python](../../coffee/jit/bindings/README.md) 已通过同一组嵌入样本。 [同输入测量](../explanation/performance.md)中，整编 IR 优化为 450 ms。静态回放复用对象摘要后，单改仍需展开源码和重建作用域。[同实例调用、线程批处理与故障隔离](dataflow.md#嵌入式-jit-的并发边界)已有[性能与回收记录](validation.md)，应用与绑定见[JIT 与生态路线](jit-ecosystem.md)。
+1. Choose an item on the [roadmap](roadmap.md). Identify the repeated work to remove, the upstream results you need and the files you expect to change. Agree on a merge order for shared files.
+2. Instrument real programs first. Record the baseline, counterexamples and stopping criteria in the [validation record](validation.md). Compare identical inputs and keep metrics that explain the difference.
+3. Update mainline status only after the integrated build passes the relevant checks. Update the affected references, READMEs, tests and architecture notes together. For bootstrap changes, update and verify the seeds.
+4. When the plan changes, add the evidence, the earlier conclusion and the new decision to the [decision log](roadmap.md#决策记录). Keep the environment and scope of earlier experiments on record.
+
+**Three priorities can proceed in parallel.**
+
+- **Application testing.** The [C, Rust and Python hosts](../../coffee/jit/bindings/README.md) passed the same embedding examples. See the [JIT and ecosystem roadmap](jit-ecosystem.md) for applications and bindings.
+- **Concurrency performance.** The [validation record](validation.md) covers performance and resource cleanup for [concurrent calls on one instance, threaded batches and fault isolation](dataflow.md#嵌入式-jit-的并发边界).
+- **Incremental front end.** Even when the static linker reuses object digests, a single edit still requires source expansion and scope reconstruction. In a separate [comparison using identical inputs](../explanation/performance.md), IR optimization took about 450 ms in a full build.

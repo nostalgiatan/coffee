@@ -1,10 +1,21 @@
-# 如何构建自举编译器 `coffee2`
+<a id="如何构建自举编译器-coffee2"></a>
 
-在 x86-64 或 aarch64 Linux 上从仓库根目录操作。需要 Bash、gzip 和常用的 GNU 命令行工具。自举本身不需要 C 编译器、Rust 或 LLVM。
+# Build the self-hosted compiler `coffee2`
 
-## 从种子构建
+[简体中文](build-the-compiler.zh-CN.md)
 
-使用项目磁盘上的绝对路径，切换到各包目录后仍能找到同一套工具。已有工具且只想运行测试时，跳过最后一行。
+The repository includes a statically linked Coffee compiler (the *seed*)
+for x86-64 and AArch64 Linux. It builds the toolchain without a C compiler,
+Rust or LLVM. You'll need Bash, gzip, GNU coreutils and `cmp`. The Linux
+driver reads its arguments from `/proc/self/cmdline`.
+
+<a id="从种子构建"></a>
+
+## Build from the seed
+
+Start at the repository root in Bash. Use a path without spaces because the
+[build script](../../coffee/driver/tools/build-from-seed.sh) splits its list
+of include directories on whitespace.
 
 ```bash
 W="$PWD/target/coffee-seed"
@@ -13,35 +24,68 @@ export TMPDIR="$W" TMP="$W" TEMP="$W" PATH="$W:$PATH"
 coffee/driver/tools/build-from-seed.sh "$W"
 ```
 
-脚本在 `$W` 下生成 `coffee2`、`tea`、[`cflsp`](../../coffee/lsp/README.md)、`cfjit` 和 `cfprof`。同目录的辅助工具各有构建入口，按需另编，输出路径用 `-o "$W/工具名"` 指定。
+The absolute path keeps the same tools and temporary directory on the
+project disk when you change directories. In a new shell, repeat the first
+three lines to reuse an existing build.
 
-| 工具 | 用途与构建说明 |
-|---|---|
-| `corpus` | [批量检查源码到指定前端阶段](../../coffee/driver/tools/corpus.md) |
-| `gen_c_names` | [核对 libc 和 libm 的内置声明](../../coffee/sema/README.md#checking-the-bundled-signatures) |
-| `cross_cases` | [用 QEMU 对照跨目标退出码](../../coffee/ir/tools/cross_cases.md) |
+The script puts `coffee2`, `tea`, [`cflsp`](../../coffee/lsp/README.md),
+`cfjit` and `cfprof` in `$W`. Try it out with
+[your first Coffee program](../tutorials/first-program.md).
 
-## 区分自举成功和种子同步
+Build these additional tools separately as needed. Use `-o "$W/tool-name"`
+to keep them alongside `coffee2`.
 
-[构建脚本](../../coffee/driver/tools/build-from-seed.sh) 根据 `uname -m` 解压 `coffee/driver/seed/coffee2-x86_64.gz` 或 `coffee2-aarch64.gz`。编译器根据自身 ELF 头选择默认目标，可用 `--target=` 覆盖。
+| Tool | Purpose and build instructions |
+| --- | --- |
+| `corpus` | [Check source files through a selected front-end stage](../../coffee/driver/tools/corpus.md) |
+| `gen_c_names` | [Check the bundled libc and libm declarations](../../coffee/sema/README.md#checking-the-bundled-signatures) |
+| `cross_cases` | [Compare exit codes across targets with QEMU](../../coffee/ir/tools/cross_cases.md) |
 
-1. 种子编译当前源码得到 `gen1`，再用 `gen1` 编译出 `gen2`。两者逐字节相同时，采用 `gen1`。
-2. 若不同，再用 `gen2` 编译出 `gen3`。要求 `gen2` 与 `gen3` 逐字节相同，采用 `gen2`，否则构建失败。
-3. 脚本另外比较最终编译器与已提交的种子。在 x86-64 上还会用 `--target=aarch64-linux --static` 交叉编译并比较 aarch64 种子。提示 `the seed is older` 时本地构建仍可成功，[CI](../../.github/workflows/ci.yml) 的种子检查要求 `seed is current`。
+<a id="区分自举成功和种子同步"></a>
 
-仅在维护种子时执行以下命令。它会改写仓库中有差异的压缩种子，x86-64 主机检查两份，aarch64 主机只检查本机这一份。
+## Check the bootstrap and seed status
 
-```bash
-coffee/driver/tools/build-from-seed.sh "$W" --refresh
-```
+The script uses `uname -m` to select `coffee2-x86_64.gz` or
+`coffee2-aarch64.gz` from [the seed directory](../../coffee/driver/seed/).
+The compiler reads its own ELF header to choose a default target. Use
+`--target=TARGET` to override it.
 
-刷新也要先用现有种子编译源码。若源码引入旧种子无法解析的新语法，需先用兼容源码引导出支持该语法的编译器。
+**Can the compiler reproduce itself?** The script builds up to three
+generations from the same sources. Two consecutive generations must match
+byte for byte.
 
-## 第一代(Rust)
+1. The seed builds `gen1`, which builds `gen2`. If they match, the script
+   copies `gen1` to `coffee2`.
+2. If they differ, `gen2` builds `gen3`. If those match, the script copies
+   `gen2` to `coffee2`. Otherwise it stops with
+   `no fixed point: gen2 and gen3 differ`.
 
-第一代编译器的最后一个版本保存在 Git 标签 `rust-stage0-final`。当时的构建命令是 `cargo build --release`，需要 LLVM 21.1。最初的种子由它引导出来，日常构建直接使用仓库里的种子。
+**Are the committed seeds current?** The script compares the resulting
+compiler with the unpacked seed. On x86-64 it also cross-compiles with
+`--target=aarch64-linux --static` and checks the AArch64 seed. On AArch64
+it checks only the native seed.
 
-## 相关
+- `seed is current` means all checked seeds match. CI requires this message.
+- `the seed is older` means at least one seed differs. A successful local
+  build is still usable.
 
-- 命令行选项:[命令行参考](../reference/cli.md)
-- 为什么要比较两次:[为什么用固定点检查自举](../explanation/stage0.md)
+For seed maintenance only, `coffee/driver/tools/build-from-seed.sh "$W" --refresh`
+rewrites the compressed seeds that differ. This still starts with the
+existing seed. When adding syntax, implement support using code the old seed
+can compile. Refresh the seeds before using that syntax in the compiler
+itself.
+
+<a id="第一代rust"></a>
+
+## First-generation compiler (Rust)
+
+The first seeds came from the Rust compiler, archived at `rust-stage0-final`.
+Its historical build command was `cargo build --release` with LLVM 21.1.
+Current builds start from the committed seeds.
+
+<a id="相关"></a>
+
+## Related reading
+
+- [Compiler command-line options](../reference/cli.md)
+- [Why the bootstrap checks for a fixed point](../explanation/stage0.md)

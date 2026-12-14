@@ -1,98 +1,265 @@
-# 路线、决策和交接
+# Roadmap, decisions and handoffs
 
-[目录](README.md) · [验收方法](validation.md) · [主线现状](../explanation/status.md)
+<a id="路线决策和交接"></a>
+<a id="路线、决策和交接"></a>
 
-本页负责追踪待办、依赖与取舍。[总体架构](../explanation/architecture.md)描述当前整体结构及早期移植路线。把实验结论移入主线时，保留基线和测量口径。
+[简体中文](roadmap.zh-CN.md) · [Architecture index](README.md) · [Validation](validation.md) · [Current status](../explanation/status.md)
 
-## 产品阶段与编译器的关系
+This page tracks pending work, dependencies and trade-offs. The
+[architecture overview](../explanation/architecture.md) describes the current
+design and the early porting plan. When integrating an experiment, keep its
+baseline and measurement method with the results.
 
-[Win64 宿主预览](../../coffee/platform/windows/README.md)已接通内置 PE 链接、Tea 锁文件、构建与串行测试、LSP 补全、Winsock 2 和独立 worker。Wine 下验证了自编译 COFF、C 与 Coffee 宿主、插件退出、崩溃和超时。下一步在 Windows 真机运行 `smoke.cmd`，验证路径、文件替换和进程回收，独立评估沙盒权限。
+<a id="产品阶段与编译器的关系"></a>
 
-[第二阶段 JIT 与第三阶段生态](jit-ecosystem.md)描述应用场景、API 边界和交付条件。下表的顺序仅用于安排编译器内部工作。产品线已验证同实例共享调用、静态宿主的原生线程批处理、进程快照任务和多线程宿主的隔离入口。普通进程和沙盒已共用按名调用、入口依赖分析和结果协议。第三阶段已跑通从 `tea init` 到锁定本地依赖、编译检查、格式化、并发测试和离线复建。现在也能用 [Tea](../reference/tea.md#版本与离线更新) 分发源码包、校验本地版本和更新依赖，用 [cflsp](../../coffee/lsp/README.md) 检查未保存的入口和导入模块。[cfquery](../../apps/cfquery/README.md) 支持流式 JSONL 查询。[cfserver](../../apps/cfserver/README.md) 提供本机 HTTP 服务。`tea pack --deps` 归档应用和本地标准库，解包后可直接在 Linux 和 Windows 上构建。
+## Product phases and compiler work
 
-## 当前工作
+The [Win64 host preview](../../coffee/platform/windows/README.md) includes
+built-in PE linking, Tea lockfiles, builds and serial tests, LSP completion,
+Winsock 2 and a standalone worker. Tests under Wine covered self-compilation
+to COFF, C and Coffee hosts, and plugins that exit, crash or time out. Next,
+run `smoke.cmd` on a physical Windows machine to check paths, file replacement
+and process cleanup. Evaluate sandbox permissions separately.
 
-基线 `dc27ead` 的[单进程测量](../explanation/performance.md)为完整自举 1.90 s、整程序峰值约 406 MiB、空增量缓存 4.83 s、无修改 430 ms、修改入口函数 500 ms。**先保证行为一致，分别观察时间、内存和产物体积。** 任何一项变快都不能替代正确性验收。
+The [JIT and ecosystem roadmap](jit-ecosystem.md) describes use cases, API
+boundaries and delivery criteria for the second and third phases. The
+priority numbers below apply only to compiler work.
 
-| 顺序 | 工作与交付边界 | 状态 | 升级条件 |
-|---|---|---|---|
-| 1 | 合并文件索引、解析复用和内存布局 | 已集成并复验 | 统一驱动入口，原生、CIR、对象、增量和语料检查用同一规则，保留诊断位置 |
-| 1 | 合并私有对象消除与循环变换 | 已集成并复验 | 两项调度都保留，反例、析构、调试及不同优化级别通过 |
-| 1 | Win64 入口 ABI、Tea 依赖和标准库 | 已集成并复验 | 在同一编译器上复验 COFF 和项目依赖，区分 Wine 和真机 |
-| 2 | 对以上合成版本做固定点和可重复测量 | 已测，整编时间未达标 | [验收记录](validation.md)列出已测、未测及退化。近期目标为无修改低于 100 ms、完整编译峰值低于 200 MiB、自举接近 1 s |
-| 2 | [LoongArch64、PPC64LE、MIPS64EL](targets.md) 共享标量后端 | 已支持模块内调用及[受限 ELF 对象](scalar-objects.md) | 三个平台的调用重定位已由 LLD 独立核验。下一步是把这些重定位接入 Coffee 静态链接器 |
-| 3 | 整编和各组件热点 | [已集成并复验](validation.md) | 已复用支配分析、前驱表和指令发射顺序的上游数据。下一步定位函数内重复遍历和常量取余成本 |
-| 3 | 模块接口、跨文件稳定符号和依赖 | 已复用声明位置、别名替换和返回来源 | [失效矩阵](dataflow.md)中的每种修改都有可运行正反例，改一个私有函数不必重做全图绑定 |
-| 4 | 函数级短树、所有权结果交接、并行调度 | 已接入增量长函数正文省略，取址信息已交给 Lower | 对照现有控制流和清理，单进程与多进程结果一致，内存峰值可控 |
-| 4 | JIT、Tea、cfprof 和标准库 | 已集成导出索引压缩、JIT 基准、批量路径解析、采样地址缓存和 JSON 原文比较 | [测量](validation.md)覆盖 CLI 启动、计算和索引占用。已测同实例调用与纯整数批处理。下一步测不同并发度下的锁等待和尾延迟 |
-| 5 | 限定语法直接生成 SSA | [独立对照](short-ast.md)后暂停 | 仅覆盖 0.095% 的自举 IR，构建时间无稳定改善。待能实质减少语法树分配再评估 |
+- In the second phase, JIT tests covered concurrent calls on a shared
+  instance, batches on native threads in a statically linked host, process
+  snapshot jobs and isolated calls from multithreaded hosts. Ordinary
+  processes and sandboxed workers share named calls, entry point dependency
+  analysis and the result protocol.
+- The third phase covered the workflow from `tea init` through locking local
+  dependencies, checking builds, formatting, running tests in parallel and
+  rebuilding offline. [Tea](../reference/tea.md#版本与离线更新) can distribute
+  source archives, check local versions and update dependencies.
+  [cflsp](../../coffee/lsp/README.md) checks unsaved entry files and imported
+  modules.
+- [cfquery](../../apps/cfquery/README.md) runs queries on streaming JSONL data.
+  [cfserver](../../apps/cfserver/README.md) serves HTTP on loopback.
+  Both editions of Tea can bundle applications and local source dependencies
+  with `tea pack --deps` and rebuild them after `tea unpack`.
 
-长期探索目标为完整自举 500–800 ms、修改单文件 20–50 ms、无修改 5–20 ms、峰值 100–150 MiB、静态编译器不超过 3 MiB。用途是指导下一项实验。对照基线或硬件变动时重新测定，不能把目标写成已实现的数据。
+<a id="当前工作"></a>
 
-## 集成后的优先级
+## Current work
 
-以 `f5bc61d` 为共同输入的[四对测量](../explanation/performance.md)中，整编 1.49 → 1.45 秒，单改 230 → 200 ms，无修改内部校验保持 22 ms。当前源码整编中位数 1.49 秒。整编 1 秒和单改 100 ms 仍是目标。
+We tested the changes below against `c6c7000` on Linux and under Wine.
+The [validation record](validation.md) lists the coverage and remaining gaps.
 
-1. **产品。** [Rust 和 Python](../../coffee/jit/bindings/README.md) 已复用 C 宿主的样本，覆盖热替换、资源回收与两种进程模式。下一步用 Coffee 编写可热替换的规则处理器，验证配置加载、替换失败后继续服务及并发请求的尾延迟。编辑器已复用 [Tea 的依赖图](../../coffee/tea/src/deps.cf)和编译器前端。测试和 JIT 共用原生目录扫描。LSP 已按导入边重检受影响的文档，也能补全局部名称和模块成员。下一步测量大项目响应时间、支持请求取消和实例成员。Windows 已能读写源码依赖锁，仍需移植归档和更新命令。HTTP 服务下一步测量慢客户端与并发等待。
-2. **整编。** [支配分析](../../coffee/ir/src/opt_analysis.cf)和[块顺序](../../coffee/ir/src/opt_invert.cf)已减少重复遍历。[范围分析](../../coffee/ir/src/opt_range.cf)已在多轮求解中共用比较操作数。共同输入的 IR 优化中位数为 451.5 ms、Lower 为 308.5 ms。下一轮重采样分析函数内分配与重复扫描，保留优化级别、回边和可达性对照。
-3. **单改。** [分段记号](../../coffee/driver/INCREMENTAL.md#分段记号)和静态重链接已接入。本轮复用普通标识符改名后的记号，入口单改的展开、改名、前端、链接为 68、24.5、30、27 ms。继续验证能否复用作用域声明环境，保留声明顺序、同名遮蔽、泛型和返回借用变化的诊断。
-4. **生成程序。** x86-64 非沙盒短分支在 Collatz 上已受益。`acc` 的平方取余仍慢于 GCC 和 Clang，继续考察有符号常量除法，保留负数、极值、窄整数与零除行为。
-
-### 上一轮整编分段
-
-`bccca0d` 同输入的四对测量中，整编为 1.865 → 1.545 秒，单改为 235 → 215 ms。原生整编在 `object` 总数下增加七项明细，解析器从驱动借用展开文本。每轮基线分别保留，不把不同输入的测量串接成加速比。
-
-### 上一轮增量优化
-
-[上轮集成](validation.md)已接入声明位置与别名替换复用、非调试长函数正文省略、连续记号区间以及静态 ELF 布局回放。[同输入对照](../explanation/performance.md)使用 `6754181` 源码。单改入口中位数 660 → 340 ms，链接阶段 210 → 54 ms，单改峰值 RSS 99.9 → 50.8 MiB。无修改内部检查为 25 ms。声明位置复用对别名密集的模块图收益明显，通配导入图的独立对照没有测出加速。
-
-当时计划先缩短扫描与前端检查。分段计时显示整编的 IR 优化和降低合计占一半以上，两条线可以分别安排。
-
-### 前一次集成
-
-以 `7799c01` 为相同输入时，空缓存 2.20 秒、单改 400 毫秒、内部命中 21 毫秒。该轮工具自编译为 1.85 秒。单改时展开与链接合计约占一半，这组数据用于确定模块绑定复用和静态重链接的优先级。
-
-### 早期对照
-
-2026-12-13 的[复测](../explanation/performance.md)中，整程序自编译 1.85 s，峰值 139.1 MiB，空缓存 2.42 s，无修改约 23 ms，修改入口 740 ms。后两项都只执行一次链接或更少，时间差主要产生在清单失效后的全图检查和链接。旧版与新版测量输入不同。
-
-[借用回归](../../coffee/driver/tests/test_incremental_semantics.cf)证明仅凭函数签名和内联阈值跳过检查会漏报悬垂引用。现已[按函数核对返回来源](../../coffee/driver/INCREMENTAL.md#跨文件返回借用)，沿调用依赖传播变更。针对 `7799c01` 同一份输入，修改入口中位数降至 470 ms，空缓存升至 2.56 s。优先解决展开和逐单元降低的成本。
-
-后续已缩短导入扫描并只优化本单元可达的外部候选。与原版重新交替测量，空缓存从 2.46 s 降至 2.19 s，单改从 740 ms 降至 410 ms，整编仍约 1.8 s。单改时展开、改名、前端和链接分别占 96、67、60、120 ms。下一步应减少未改模块的绑定和链接工作。详见[同输入测量](../explanation/performance.md)。
-
-## 七条工作线的初始证据
-
-2026-12-13，七份实现均从 `dc27ead` 独立开始。以下为各自交接时的结果。**数据存在重叠，不能相加或当成同一编译器的表现。**
-
-| 工作线 | 首轮证据 | 合并时最容易漏掉的地方 |
+| Area | Verified | Next check |
 |---|---|---|
-| 模块缓存 | 111 个源文件，直接调用驱动，无修改中位 439 → 23 ms，新版 21 次，P95 为 24 ms。修改入口一次为 469 ms | 原副本用测试入口。正式入口必须在展开前调用命中检查。记录搜索失败候选、运行时、输出和对象完整性。动态及外部库链接不适用整次命中 |
-| 解析复用 | 同一输入三对自举，1.92 → 1.71 s，峰值约 406 → 365 MiB。解析及改名阶段 78 → 38 ms | `flat.cf` 与缓存线重叠。追加 JSON 和数值格式化声明后保留插值边界与原列。对象阶段约 1.40 s，内部还需细分 |
-| 内存 | 新运行时生效后单次峰值 405.55 → 172.22 MiB。旧种子开始的前两次仍为 406.57 和 303.75 MiB | 压缩记号与源码、诊断窗口、IR 空闲区间、SSA 参数池和大块归还需要一起核对。`diag_source.cf` 与解析线重叠。运行时源码和生成文本同步更新 |
-| 逃逸 | 六个正例的静态堆分配点 7 → 0，其中一个副本使用栈槽 | 不等同于动态分配次数。保留地址外传、重叠写、未知调用、调试可见性和用户析构的反例 |
-| 循环 | 640×640 整数矩阵，八对交替测量，墙钟中位 460 → 200 ms。样例体积 5160 → 5480 字节 | 只命中特定静态形状，四列展开与融合仍是标量操作。与逃逸线同时修改 `modopt.cf`，需检查尾列、别名回退和寄存器压力 |
-| 项目与标准库 | Tea 5 项、标准库 7 项、三包配置示例 1 项通过。示例输出 `coffee:4096` | 包路径与 `-I` 顺序必须传到构建、测试和 JIT。测试专用依赖不得影响常规构建。没有引入远端包安装或版本求解 |
-| Windows | Wine 10 下 191 个 PE 和两个专项程序通过。新增 COFF 断言在修复前失败、修复后通过 | 普通 `main` 也由 CRT 调用，需保留 Win64 非易失寄存器。仅靠正常退出无法发现该缺陷。当时未验证 Windows 真机、SEH 或 Windows 原生 JIT |
+| Concurrent HTTP | [cfserver](../../apps/cfserver/README.md) completed 32 connections in reverse order. A paused POST allowed another client to reach `/health`. Timeouts freed slots. | Measure tail latency, throughput and memory with mixed client speeds. |
+| Asynchronous I/O | [std.net](../../library/std/src/net.cf) supports readiness polling and nonblocking IPv4 TCP. Tests covered backpressure, EOF, refusal and handle closure. | Measure larger event sets before choosing another polling interface. |
+| Offline distribution | Linux and Windows Tea [packed and unpacked](../reference/tea.md#连同依赖离线复建) matching archives. Locked builds reproduced the server executable. | Check junctions on native Windows and port local dependency updates. |
+| Type-aware LSP completion | [Session tests](../../coffee/lsp/tests/test_session.cf) cover inferred fields, methods, imported types, shadowing, unsaved changes and UTF-16 edits. | Measure large-project response times and support cancellation. |
 
-## 多线合并顺序
+Sparse rewrites cut the median entry edit from 200 to 190 ms. The
+[full build comparison](../explanation/performance.md) was within run-to-run
+variation. The 100 ms edit and 1 s full build goals remain open.
 
-1. **前端**。先对齐记号和源码存储，再接入复用 AST 的各个入口，最后接入构建清单。保留缓存未命中路径和失败诊断。对具有相同源文件的不同搜索环境做对照。
-2. **中后端**。在同一个 [module_opt](../../coffee/ir/src/modopt.cf) 中复核调用摘要、私有存储清理、循环融合与向量化的先后关系。每次改变控制流后核对使用计数、块参数和失效的分析结果。
-3. **应用与平台**。分别在标准库配置项目和真实 PE 上验证前两组的合成结果。构建器传给驱动的路径顺序必须可观测。平台调用约定由目标层控制。
-4. **统一验收**。先锁定源码和工具哈希，再做固定点、分层回归和测量。对比同一份输入在旧编译器和新编译器下的输出。语义优化改变机器码时，说明预期差异并验证运行结果。只把验收过的源码、测试、文档和必要种子纳入主线。
+**Compiler priorities.** The measurements below come from the previous round
+or earlier. The [single-process baseline](../explanation/performance.md) at
+`dc27ead` recorded a 1.90 s full bootstrap, about 406 MiB peak memory for a
+whole-program build, 4.83 s with an empty incremental cache, 430 ms with no
+changes and 500 ms after editing the entry function. **Verify equivalent
+behavior first. Track time, memory and output size separately.** A speedup
+alone cannot establish correctness.
 
-## 决策记录
-
-| 日期 | 选择 | 理由 | 什么证据会改变选择 |
+| Priority | Scope | Status | Criteria and next steps |
 |---|---|---|---|
-| 2026-12-13 | 一轮内共享支配树，改边或分裂前置块后重算 | 只改值时可达图不变，多个消费者可以借用同一张表 | 新变换若改变后继、边数或块编号，必须在下次读取前失效 |
-| 2026-12-13 | 只给词法状态闭合的展开段保存相对记号 | 续行和缩进可以跨段，不能按文件直接拼接记号 | 保守回退过多或冷缓存写入抵消收益时重新评估 |
-| 2026-12-13 | 类型检查生成当次声明索引，降低时核对声明记号 | 同名的局部函数不能复用顶层节点。按符号行查找可以省去逐调用扫描整棵树 | 存储跨树复用时必须定义稳定身份，当前表只随本次检查存活 |
-| 2026-12-13 | 用数据依赖决定任务顺序，先共享结果，再扩大并行 | 无修改时仍花费大量时间重复展开与改写，增加工作进程无法消除这段工作 | 新测量显示串行成本已转移到链接或其他阶段 |
-| 2026-12-13 | 先尝试按函数缩短 AST 生命周期，保留类型和所有权求解 | 泛型需要回看定义，循环与引用摘要需要求解，清理依赖具体出口 | 受限直接生成的真实负载收益超过长期维护和诊断代价 |
-| 2026-12-13 | 共用控制流事实，暂时保留所有权图和 SSA 图各自的表示 | 两者描述的粒度不同，降低会插入临时值、清理块和错误边 | [对照实验](ownership.md)证明边映射完整且可显著减少重复工作 |
-| 2026-12-13 | 保持 Coffee 实现和自举，去除已退役语法 | 现有种子能编译主线。过渡版本仅用于引导新种子 | 新语法影响引导时记录过渡步骤，完成后移除临时入口 |
+| 1 | Integrate file indexing, parser reuse and memory layout | Integrated and retested | Use one driver entry point and consistent rules for native builds, CIR, objects, incremental builds and corpus checks. Preserve diagnostic locations. |
+| 1 | Combine private object elimination and loop transformations | Integrated and retested | Keep both passes in the schedule. Check counterexamples, destructors, debug builds and different optimization levels. |
+| 1 | Win64 entry ABI, Tea dependencies and the standard library | Integrated and retested | Retest COFF and project dependencies with the same compiler. Record Wine and physical Windows results separately. |
+| 2 | Check the combined compiler for a bootstrap fixed point and repeatable measurements | Measured. Full builds still miss the time target. | The [validation record](validation.md) lists coverage, gaps and regressions. Near-term goals are under 100 ms for unchanged builds, under 200 MiB peak memory for full builds and a bootstrap close to 1 s. |
+| 2 | Shared scalar backend for [LoongArch64, PPC64LE and MIPS64EL](targets.md) | Supports calls within a module and [restricted ELF objects](scalar-objects.md) | LLD independently verified call relocations on all three targets. Next, handle those relocations in Coffee’s static linker. |
+| 3 | Hot spots in full builds and individual components | [Integrated and retested](validation.md) | Dominance analysis, predecessor tables and instruction emission order now reuse upstream data. Profile repeated traversals within functions and the cost of remainders with constant divisors. |
+| 3 | Module interfaces, stable symbols across files and dependencies | Reuses declaration locations, alias substitutions and return origins | Provide runnable positive and negative cases for every edit in the [invalidation matrix](dataflow.md). Editing a private function should avoid rebinding the entire graph. |
+| 4 | Short-lived per-function ASTs, ownership results and parallel scheduling | Incremental builds can skip long function bodies. Lower receives address-taking information. | Compare control flow and cleanup with the existing implementation. Match single-process and multiprocess results and bound peak memory. |
+| 4 | JIT, Tea, cfprof and the standard library | Integrated export index compression, JIT benchmarks, batched path resolution, a cache for sampled addresses and comparisons of raw JSON text | [Measurements](validation.md) cover CLI startup, computation and index size. Tests covered shared-instance calls and pure integer batches. Next, measure lock waits and tail latency at different concurrency levels. |
+| 5 | Generate SSA directly for a syntax subset | Paused after an [isolated comparison](short-ast.md) | The subset covered only 0.095% of the bootstrap IR and gave no consistent build time improvement. Revisit when it can materially reduce AST allocation. |
 
-## 每次交接更新哪些内容
+Long-term targets guide experiment selection. Aim for a full bootstrap in
+500–800 ms, a single-file edit in 20–50 ms, an unchanged build in 5–20 ms,
+peak memory of 100–150 MiB and a static compiler no larger than 3 MiB.
+Repeat measurements when the baseline or hardware changes. Keep these
+targets separate from observed results.
 
-在对应工作行更新当前状态，追加一条含日期和基线的验证记录。写清谁产生数据、哪些消费者使用、什么时候失效、由谁释放；列出代码入口、最小反例、复现命令、测量结果、未测场景和下一步。如果实验被否决，保留原因并关闭该项，避免后续仅凭历史提议重新启动。
+<a id="集成后的优先级"></a>
+
+## Priorities after integration
+
+In the previous round, [four paired runs](../explanation/performance.md)
+on the same `f5bc61d` sources showed shorter full builds (1.49 → 1.45 s)
+and faster rebuilds after a single edit (230 → 200 ms). Internal cache
+validation with no changes stayed at 22 ms. Measured separately, full builds
+of that round’s own sources took a median of 1.49 s. The targets remain
+1 s for a full build and 100 ms for a single edit.
+
+1. **Products.** The [Rust and Python bindings](../../coffee/jit/bindings/README.md)
+   reuse the C host examples to test hot replacement, resource cleanup and
+   both process modes. Next, write a hot-swappable rules engine in Coffee.
+   Check configuration loading, continuity of service after a failed
+   replacement and tail latency under concurrent requests. The editor
+   reuses [Tea’s dependency graph](../../coffee/tea/src/deps.cf) and the
+   compiler front end. Tests and the JIT share native directory scanning.
+   The language server uses import edges to recheck affected documents
+   and completes local names and module members. Windows Tea reads and
+   writes source dependency locks. Work on packing and unpacking is under
+   way. Porting the update command remains a separate task. See
+   [current work](#current-work) for HTTP concurrency, asynchronous I/O,
+   Windows archives and type-aware LSP completion.
+2. **Full builds.** [Dominance analysis](../../coffee/ir/src/opt_analysis.cf)
+   and [block ordering](../../coffee/ir/src/opt_invert.cf) now require fewer
+   traversals. [Range analysis](../../coffee/ir/src/opt_range.cf) reuses
+   comparison operands across solver iterations. On the previous round’s
+   common input, median times were 451.5 ms for IR optimization and
+   308.5 ms for Lower. Profile allocations and repeated scans within
+   functions again. Keep comparisons across optimization levels and checks
+   for back edges and reachability.
+3. **Single edits.** [Segmented token caching](../../coffee/driver/INCREMENTAL.md#分段记号)
+   and static relinking are integrated. The previous round reused tokens
+   after renaming ordinary identifiers. After an entry function edit,
+   flattening, renaming, front-end checks and linking took 68, 24.5, 30
+   and 27 ms, respectively. Investigate reusing the declarations in each
+   scope while preserving diagnostics for declaration order, shadowing,
+   generics and changes to returned borrows.
+4. **Generated code.** Short branches improved Collatz performance on
+   x86-64 outside the sandbox. Squaring and taking the remainder in `acc`
+   is still slower than in GCC and Clang. Investigate signed division by constants
+   while preserving behavior for negative operands, extreme values, narrow
+   integers and division by zero.
+
+<a id="上一轮整编分段"></a>
+
+### Previous full build breakdown
+
+In four paired runs on identical `bccca0d` sources, full builds took
+1.865 → 1.545 s and single edits took 235 → 215 ms. Native full builds
+gained seven timing entries under the `object` total. The parser now
+borrows the flattened text from the driver. Keep each round’s baseline
+separate. A speedup ratio requires the same inputs throughout.
+
+<a id="上一轮增量优化"></a>
+
+### Previous incremental optimizations
+
+After the [earlier integration](validation.md), the compiler could reuse
+declaration locations and alias substitutions, skip long function bodies
+in non-debug builds, use contiguous token ranges and replay static ELF layouts.
+The [comparison on identical sources](../explanation/performance.md)
+used `6754181`. For an entry function edit, median time was
+660 → 340 ms, linking took 210 → 54 ms and peak RSS was 99.9 → 50.8 MiB.
+Internal validation with no changes took 25 ms. Reusing declaration
+locations helped module graphs with many aliases. An isolated comparison
+on a graph with wildcard imports showed no speedup.
+
+The plan then was to shorten scanning and front-end checks first.
+Stage timings showed that IR optimization and lowering together accounted
+for over half of a full build. The two efforts could proceed independently.
+
+<a id="前一次集成"></a>
+
+### Earlier integration
+
+With `7799c01` as the common input, a cold cache build took 2.20 s, a
+single edit took 400 ms and an internal cache hit took 21 ms. That round’s
+tool compiled itself in 1.85 s. Flattening and linking accounted for about
+half the time after a single edit. These results set the priorities for
+module binding reuse and static relinking.
+
+<a id="早期对照"></a>
+
+### Early comparisons
+
+The [2026-12-13 rerun](../explanation/performance.md) recorded 1.85 s for
+whole-program self-compilation, 139.1 MiB peak memory, 2.42 s with a cold
+cache, about 23 ms with no changes and 740 ms after an entry function edit.
+Each of the last two cases linked at most once. Most of the difference
+came from checking the entire graph and linking after manifest invalidation.
+The old and new versions used different inputs.
+
+A [borrow regression](../../coffee/driver/tests/test_incremental_semantics.cf)
+showed that skipping checks based only on function signatures and inlining
+thresholds could miss dangling references. The compiler now
+[checks return origins per function](../../coffee/driver/INCREMENTAL.md#跨文件返回借用)
+and propagates changes along call dependencies. On the same `7799c01`
+input, the median for an entry function edit fell to 470 ms and cold cache
+time rose to 2.56 s. Flattening and lowering each compilation unit became
+the priorities.
+
+Subsequent work shortened import scanning and restricted optimization of
+external candidates to those reachable from the current unit. Alternating
+runs against the original version reduced cold cache time from 2.46 s to
+2.19 s and single-edit time from 740 ms to 410 ms. Full builds still took
+about 1.8 s. After a single edit, flattening, renaming, front-end checks
+and linking took 96, 67, 60 and 120 ms, respectively. The next step was to
+reduce binding and linking work for unchanged modules. See the
+[measurements on identical inputs](../explanation/performance.md).
+
+<a id="七条工作线的初始证据"></a>
+
+## Initial evidence from seven workstreams
+
+On 2026-12-13, seven implementations started independently from `dc27ead`.
+The table records the results at each handoff. **The experiments overlap.
+Adding their gains or attributing them to a single compiler would be misleading.**
+
+| Workstream | First results | What to check during integration |
+|---|---|---|
+| Module cache | Direct driver invocation on 111 source files. Median time with no changes was 439 → 23 ms. Across 21 runs of the new version, P95 was 24 ms. One entry function edit took 469 ms. | The isolated copy used a test entry point. Check for a cache hit before flattening at the production entry point. Track failed lookup candidates and verify the runtime, output and object files. Builds with dynamic linking or external libraries cannot reuse the entire build. |
+| Parser reuse | Three paired bootstraps on identical inputs took 1.92 → 1.71 s. Peak memory was about 406 → 365 MiB. Parsing and renaming took 78 → 38 ms. | Both this work and the cache changes touch `flat.cf`. Preserve interpolation boundaries and original columns when appending JSON and number formatting declarations. The object stage took about 1.40 s and needed finer timing. |
+| Memory | Once the new runtime took effect, peak memory in a single run fell from 405.55 to 172.22 MiB. The first two runs starting from the old seed still peaked at 406.57 and 303.75 MiB. | Check compact tokens and source storage, diagnostic windows, free ranges in the IR, the SSA parameter pool and release of large blocks together. Parser work also touches `diag_source.cf`. Update the runtime source and generated text together. |
+| Escape analysis | Across six positive cases, static heap allocation sites fell from 7 to 0. One copy used a stack slot. | These counts measure allocation sites. Runtime allocation counts can differ. Keep counterexamples for escaping addresses, overlapping writes, unknown calls, debugger visibility and user-defined destructors. |
+| Loops | Eight alternating pairs on a 640×640 integer matrix gave median wall times of 460 → 200 ms. The sample grew from 5160 to 5480 bytes. | Only specific static shapes qualify. Four-column unrolling and fusion still use scalar operations. Escape analysis also changes `modopt.cf`. Check leftover columns, fallback when inputs alias and register pressure. |
+| Projects and standard library | 5 Tea tests, 7 standard library tests and 1 configuration example with three packages passed. The example printed `coffee:4096`. | Propagate package paths and `-I` ordering to builds, tests and the JIT. Keep test-only dependencies out of regular builds. The scope excluded remote package installation and version solving. |
+| Windows | Under Wine 10, 191 PE programs and two focused programs passed. The new COFF assertion failed before the fix and passed after it. | The CRT also calls ordinary `main`, which must preserve Win64 nonvolatile registers. A normal exit alone misses this defect. Physical Windows machines, SEH and native Windows JIT execution were untested in that round. |
+
+<a id="多线合并顺序"></a>
+
+## Integration order
+
+1. **Front end.** Align token and source storage first. Then connect every
+   entry point that reuses the AST and add the build manifest last. Preserve
+   the cache miss path and failure diagnostics. Compare the same source files
+   under different search environments.
+2. **Middle and back ends.** Review the order of call summaries, private
+   storage elimination, loop fusion and vectorization in the same
+   [module_opt](../../coffee/ir/src/modopt.cf). After each control flow
+   change, check use counts, block parameters and invalidated analyses.
+3. **Applications and platforms.** Validate the combined changes from both
+   steps with a standard library configuration project and real PE binaries.
+   Make the order of paths passed from the build tool to the driver observable.
+   The target layer controls platform calling conventions.
+4. **Combined validation.** Pin source and tool hashes before checking the
+   bootstrap fixed point, running regression tests by layer and measuring
+   performance. Compare the old and new compilers’ outputs on identical inputs.
+   When a semantic optimization changes machine code, explain the expected
+   difference and verify execution. Integrate only validated sources, tests,
+   documentation and necessary seeds.
+
+<a id="决策记录"></a>
+
+## Decision log
+
+| Date | Decision | Rationale | When to revisit |
+|---|---|---|---|
+| 2026-12-13 | Share the dominator tree within one iteration. Recompute it after changing edges or splitting out a preheader. | Changes to values alone preserve reachability, so several consumers can borrow the same table. | If a new transformation changes successors, edge counts or block numbering, invalidate the tree before the next read. |
+| 2026-12-13 | Cache tokens with relative offsets only for lexically self-contained segments of flattened text. | Line continuations and indentation can cross segment boundaries. Concatenating tokens by file can change the result. | Reassess if conservative fallback is frequent or cold cache writes offset the gains. |
+| 2026-12-13 | Build a declaration index for each type check and verify declaration tokens during lowering. | A local function can share a name with a top-level function and still require its own node. Looking up the symbol row avoids scanning the tree at each call. | The index lives for one check. Reusing storage across trees requires stable identities. |
+| 2026-12-13 | Schedule work by data dependencies. Share results before adding parallelism. | Unchanged builds still spend substantial time repeating expansion and rewriting. More workers cannot eliminate that work. | New measurements show that linking or another stage now dominates serial work. |
+| 2026-12-13 | First try shortening the lifetime of each function’s AST. Keep the type and ownership solvers. | The compiler revisits generic definitions. Loops and reference summaries require iterative analysis. Cleanup depends on the exit taken. | Direct generation for a restricted subset shows gains on real workloads that outweigh long-term maintenance and diagnostic costs. |
+| 2026-12-13 | Share control flow facts while retaining separate ownership and SSA graphs for now. | The graphs differ in granularity. Lowering introduces temporaries, cleanup blocks and error edges. | A [controlled comparison](ownership.md) shows complete edge mapping and a substantial reduction in duplicate work. |
+| 2026-12-13 | Keep the implementation and bootstrap in Coffee. Remove retired syntax. | The existing seed compiles the mainline sources. Transitional versions serve only to bootstrap new seeds. | If new syntax affects bootstrap, document the transition and remove temporary entry points once it is complete. |
+
+<a id="每次交接更新哪些内容"></a>
+
+## What to update at each handoff
+
+Update the status in the relevant row and append a dated validation entry
+with the baseline. Identify who produces the data, who consumes it, when it
+becomes invalid and who releases it. List code entry points, minimal
+counterexamples, reproduction commands, measurements, untested scenarios
+and next steps. When rejecting an experiment, record the reason and close
+the item so the original proposal alone cannot restart it.

@@ -1,4 +1,6 @@
-# Coffee 编译器性能实测
+# Coffee compiler benchmarks
+
+<a id="coffee-编译器性能实测"></a>
 
 ## Sparse module rewrites · 2026-12-14
 
