@@ -1,0 +1,105 @@
+from std.tasks import Task, Scheduler, delay, yield_now
+from std import eprintln
+
+def check_slots() -> int:
+    let task = Task.new(7)
+    let payload = str_alloc(65537)
+    for i in 0..len(payload):
+        str_put(payload, i, i % 251)
+    let address = int(payload as object)
+    task.save_str(0, take payload)
+    # The same index can hold an integer and a string. Check every growth,
+    # since a later allocation could reuse the address of a discarded copy.
+    for i in 1..65:
+        let word = f"slot {i}"
+        task.save_int(i, int(word as object))
+        task.save_str(i, take word)
+        if int(task.saved_str[0] as object) != address:
+            return 1
+    task.save_str(64, "replacement")
+    task.save_str(256, "")
+    if task.load_str(64) != "replacement" or task.load_str(256) != "":
+        return 2
+    if task.load_str(64) != "" or task.load_str(128) != "":
+        return 3
+    for i in 1..64:
+        let word = task.load_str(i)
+        if int(word as object) != task.load_int(i) or word != f"slot {i}":
+            return 4
+    let restored = task.load_str(0)
+    task.save_str(0, "reused")
+    del task
+    if int(restored as object) != address or len(restored) != 65537:
+        return 5
+    for i in 0..len(restored):
+        if restored[i] != i % 251:
+            return 6
+    return 0
+
+# Manually model a branch, a backwards edge and an old-style suspension.
+# Leave slot 33 occupied on both the cancellation and completion paths.
+def step(mut task: Task) -> int:
+    if task.resume_at(0):
+        if len(task.saved_str) != 0 or task.text != "":
+            return -1
+        let label = f"task {task.value}"
+        task.save_int(1, int(label as object))
+        task.save_str(1, take label)
+        task.save_str(33, f"pending {task.value}")
+        task.text = f"text {task.value}"
+        if task.value == 0:
+            task.suspend_at(delay(60000), 8)
+        else:
+            task.suspend_at(yield_now(), 8)
+        return 0
+    if task.resume_at(8):
+        let label = task.load_str(1)
+        if int(label as object) != task.load_int(1) or label != f"task {task.value}":
+            return -2
+        task.save_str(1, take label)
+        task.suspend_at(yield_now(), 2)
+        return 0
+    if task.resume_at(2):
+        task.suspend(yield_now())
+        return 0
+    if not task.resume_at(3) or task.text != f"text {task.value}":
+        return -3
+    let label = task.load_str(1)
+    if int(label as object) != task.load_int(1) or label != f"task {task.value}":
+        return -4
+    return task.value
+
+def check_scheduler() -> int raises Error:
+    let s = Scheduler.new(3)?
+    for round in 0..8:
+        let slow = s.spawn(step, 0)?
+        let a = s.spawn(step, 11 + round)?
+        let b = s.spawn(step, 23 + round)?
+        if slow != 0 or s.tick(0)? != 3 or s.active != 3:
+            return 7
+        if s.entries[slow].frame.waiter.timeout_ms != 60000 or s.entries[slow].frame.pc != 8:
+            return 8
+        s.cancel(slow)?
+        s.cancel(slow)?
+        if s.active != 2 or not s.entries[slow].cancelled or len(s.entries[slow].frame.saved_str) != 0:
+            return 9
+        for turn in 0..3:
+            if s.tick(0)? != 2:
+                return 10
+        if s.active != 0 or s.result(a)? != 11 + round or s.result(b)? != 23 + round:
+            return 11
+        if len(s.entries[a].frame.saved_str) != 0 or len(s.entries[b].frame.saved_str) != 0:
+            return 12
+        s.reset()?
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    let code = check_slots()
+    if code != 0:
+        return code
+    return check_scheduler()

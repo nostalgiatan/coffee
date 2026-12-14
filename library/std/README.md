@@ -197,6 +197,11 @@ See [the server loop](../../apps/cfserver/src/connections.cf) and
 `Reactor`. A blocking call stalls every task. See the
 [async reference](../../docs/reference/async.md) for `async def` and `await`.
 
+The task frame owns strings saved at suspension. Completion and cancellation
+release them. The [frame tests](tests/test_task_frame.cf) check that growing
+the slot buffer preserves the original strings and that cancelled tasks
+leave no saved values behind.
+
 1. Create `Scheduler.new(capacity)?` with a positive capacity. Call
    `scheduler.spawn(step, value)?` to get a task ID. The step has type
    `def(&mut Task) -> int` and starts with `task.value` set to `value`.

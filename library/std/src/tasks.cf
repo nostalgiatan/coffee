@@ -26,7 +26,7 @@ def join_task(id: int) -> Wait:
         return delay(-1)
     return Wait(fd=-1, interest=0, timeout_ms=0, target=id)
 
-# The compiler emits resume_at and suspend calls for async definitions.
+# A suspension can advance to the next segment or select a branch or loop.
 # No borrowed stack addresses survive suspension.
 class Task:
     pc: int
@@ -37,17 +37,22 @@ class Task:
     waiter: Wait
     suspended: bool
     saved: buf<int>
+    saved_str: buf<str>
 
     def new(value: int) -> Task:
-        return Task(pc=0, value=value, text="", events=0, joined=0, waiter=yield_now(), suspended=False, saved=new_buf(int, 0))
+        return Task(pc=0, value=value, text="", events=0, joined=0, waiter=yield_now(), suspended=False, saved=new_buf(int, 0), saved_str=new_buf(str, 0))
 
     def resume_at(self, state: int) -> bool:
         return self.pc == state
 
     def suspend(mut self, take request: Wait) -> void:
+        let state = self.pc + 1
+        self.suspend_at(take request, state)
+
+    def suspend_at(mut self, take request: Wait, state: int) -> void:
         self.waiter = take request
         self.suspended = True
-        self.pc += 1
+        self.pc = state
 
     def save_int(mut self, index: int, value: int) -> void:
         if index >= len(self.saved):
@@ -56,6 +61,37 @@ class Task:
 
     def load_int(self, index: int) -> int:
         return self.saved[index]
+
+    def save_bool(mut self, index: int, value: bool) -> void:
+        if value:
+            self.save_int(index, 1)
+        else:
+            self.save_int(index, 0)
+
+    def load_bool(self, index: int) -> bool:
+        return self.load_int(index) != 0
+
+    def save_str(mut self, index: int, take value: str) -> void:
+        if index >= len(self.saved_str):
+            # buf_resize clones resource elements. Move only occupied slots.
+            let grown = new_buf(str, 2 * index + 1)
+            for i in 0..len(self.saved_str):
+                if int(self.saved_str[i] as object) != 0:
+                    grown[i] = self.load_str(i)
+            self.saved_str = take grown
+        self.saved_str[index] = take value
+
+    def load_str(mut self, index: int) -> str:
+        # A mutable str reference addresses one 64-bit owning handle. Restore
+        # the zeroed buf<str> slot before handing that handle to the caller.
+        let slot = &mut self.saved_str[index]
+        let owner = peek64(slot)
+        if owner == 0:
+            return ""
+        let value: str
+        poke64(slot, 0)
+        poke64(&mut value, owner)
+        return take value
 
 class Entry:
     step: def(&mut Task) -> int
