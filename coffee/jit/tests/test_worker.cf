@@ -36,6 +36,48 @@ def worker_case(cli: &str, request: &str, status: int, record: &str) -> int:
         return 1
     return 0
 
+def append_word(t: &mut Txt, x: int) -> void:
+    for i in 0..8:
+        t.put_byte((x >> (8 * i)) & 255)
+
+# Replay the binary transport directly on each target, including a short
+# payload that must fail before allocating the size declared in the header.
+def worker_frame(cli: &str) -> int:
+    let path = txt_of("frame")
+    let t = new_txt()
+    append_word(&mut t, 1128683313)
+    append_word(&mut t, 9223372036854775807)
+    for i in 0..10:
+        append_word(&mut t, 0)
+    write_file(&path, &t)
+    if system(f"{cli} --worker-fd zero 3<>frame") != (66 << 8):
+        return 1
+    t.clear()
+    let plugin = read_file(&txt_of("plugin.cir"))
+    append_word(&mut t, 1128683313)
+    append_word(&mut t, plugin.n)
+    append_word(&mut t, 1)
+    append_word(&mut t, 0)
+    append_word(&mut t, 37)
+    for i in 0..7:
+        append_word(&mut t, 0)
+    t.put_all(&plugin)
+    write_file(&path, &t)
+    if system(f"{cli} --worker-fd bump 3<>frame") != 0:
+        return 1
+    let got = read_file(&path)
+    if got.n != t.n + 4096:
+        return 1
+    for i in 0..4096:
+        let want = 0
+        if i == 0:
+            want = 1
+        if i == 8:
+            want = 37
+        if got.b[t.n + i] != want:
+            return 1
+    return 0
+
 def worker_suite(target: &str, cli: &str, machine: int) -> int:
     let dirs = "-I ../../../src -I ../../../../ld/src -I ../../../../driver/src -I ../../../../ir/src -I ../../../../own/src -I ../../../../types/src -I ../../../../sema/src -I ../../../../parser/src -I ../../../../lexer/src"
     let compiler = "\"${COFFEE2:-coffee2}\""
@@ -44,6 +86,7 @@ def worker_suite(target: &str, cli: &str, machine: int) -> int:
     if system(compiler + f" -j 1 ../../../tests/isolated/plugin.cf {target} --emit-cir -o plugin.cir") != 0:
         return 1
     let miss = worker_case(cli, "plugin.cir noisy i64 reply -9223372036854775808", 0, "i64 -9223372036854775808\n")
+    miss += worker_frame(cli)
     let printed = read_file(&txt_of("plugin.out"))
     if not printed.is("i64 999\n"):
         say("plugin stdout missing or contaminated\n")

@@ -1,0 +1,130 @@
+# Single-threaded Linux parent. A job owns one waitable child and one
+# shared reply page. The module mappings belong to the child's snapshot.
+from libc import fork, _exit of c
+
+class JitJob:
+    key: int
+    owner: int
+    pid: int
+    page: int
+    argc: int
+    is_void: bool
+
+type JobSlot: buf<JitJob>
+
+# Do not expose a sibling's reply page or PID to a reentrant callback.
+# fork copied the registry, so these changes are private to the child.
+def detach_jobs() -> void:
+    for s in 0..len(ctxs):
+        if len(ctxs[s]) == 0 or ctxs[s][0].pending == 0:
+            continue
+        for j in 0..len(ctxs[s][0].jobs):
+            if len(ctxs[s][0].jobs[j]) > 0:
+                syscall(sc_munmap(), ctxs[s][0].jobs[j][0].page, 4096, 0, 0, 0, 0)
+                ctxs[s][0].jobs[j] = new_buf(JitJob, 0)
+        ctxs[s][0].pending = 0
+
+def job_slot(s: int, key: int) -> int:
+    if s < 0 or key <= 0:
+        return -1
+    let owner = syscall(sc_getpid(), 0, 0, 0, 0, 0, 0)
+    for j in 0..len(ctxs[s][0].jobs):
+        if len(ctxs[s][0].jobs[j]) > 0:
+            let job = &ctxs[s][0].jobs[j][0]
+            if job.key == key and job.owner == owner:
+                return j
+    return -1
+
+def release_job(s: int, j: int) -> void:
+    syscall(sc_munmap(), ctxs[s][0].jobs[j][0].page, 4096, 0, 0, 0, 0)
+    ctxs[s][0].jobs[j] = new_buf(JitJob, 0)
+    ctxs[s][0].pending -= 1
+
+def submit_job(h: int, name: object, args: object, argc: int, ret: int, err: object, errn: int) -> int:
+    let s = ctx_slot(h)
+    let bad = check_call(s, name, args, argc, False, err, errn)
+    if bad != 0:
+        return bad
+    if ctxs[s][0].readers != 0:
+        return isolated_failure(JitCall.System, err, errn, "context is busy")
+    if embed_machine != 62 and embed_machine != 183 and embed_machine != 243:
+        return isolated_failure(JitCall.System, err, errn, "unknown Linux host architecture")
+    let w = c_txt(name)
+    let pin = EntryPin(addr=0, mode=0)
+    if not find_entry(&ctxs[s][0], -1, &w, argc, ret, &mut pin):
+        return entry_mismatch(argc, ret == int(Rp.Void), err, errn)
+    let j = 0
+    while j < len(ctxs[s][0].jobs) and len(ctxs[s][0].jobs[j]) > 0:
+        j += 1
+    if j == len(ctxs[s][0].jobs):
+        return isolated_failure(JitCall.System, err, errn, "too many pending jobs")
+    let key = fresh_handle()
+    if key == 0:
+        return isolated_failure(JitCall.System, err, errn, "job handle space exhausted")
+    let page = sys_mmap(4096, load_prot(), 33)
+    if not mapped(page):
+        return isolated_failure(JitCall.System, err, errn, "reply mmap failed")
+    let owner = syscall(sc_getpid(), 0, 0, 0, 0, 0, 0)
+    let pid = int(fork())
+    if pid == 0:
+        detach_jobs()
+        child_dispatch(s, pin.addr, args, argc, ret, page)
+        _exit(0)
+    if pid < 0:
+        syscall(sc_munmap(), page, 4096, 0, 0, 0, 0)
+        return isolated_failure(JitCall.System, err, errn, "fork failed")
+    ctxs[s][0].jobs[j] = new_buf(JitJob, 1)
+    ctxs[s][0].jobs[j][0] = JitJob(key=key, owner=owner, pid=pid, page=page, argc=argc, is_void=ret == int(Rp.Void))
+    ctxs[s][0].pending += 1
+    if int(err) != 0 and errn > 0:
+        poke8(int(err), 0)
+    return key
+
+c def cfjit_submit_i64v(h: int, name: object, args: object, argc: int, err: object, errn: int) -> int:
+    return submit_job(h, name, args, argc, int(Rp.I64), err, errn)
+
+c def cfjit_submit_void(h: int, name: object, args: object, argc: int, err: object, errn: int) -> int:
+    return submit_job(h, name, args, argc, int(Rp.Void), err, errn)
+
+# Invalid arguments leave the handle intact. Once supervision starts,
+# consume it even on a signal, exit, timeout or wait error.
+c def cfjit_wait(h: int, key: int, out: object, timeout_ms: int, err: object, errn: int) -> int:
+    let s = ctx_slot(h)
+    let j = job_slot(s, key)
+    if j < 0:
+        return isolated_failure(JitCall.Invalid, err, errn, "no such job")
+    let job = &ctxs[s][0].jobs[j][0]
+    if job.is_void != (int(out) == 0) or timeout_ms < 0 or timeout_ms > 2147483647:
+        return isolated_failure(JitCall.Invalid, err, errn, "invalid result pointer or timeout")
+    let deadline = 0
+    if timeout_ms > 0:
+        let ts = new_buf(int, 2)
+        let now = isolated_now_ns(int(buf_ptr(ts)))
+        if now < 0:
+            return isolated_failure(JitCall.System, err, errn, "clock_gettime failed")
+        deadline = now + timeout_ms * 1000000
+    let status = new_buf(i32, 1)
+    let rc = isolated_reap(job.pid, int(buf_ptr(status)), deadline, err, errn)
+    if rc == 0:
+        rc = isolated_reply(int(status[0]), job.page, job.argc, out, err, errn)
+    release_job(s, j)
+    return rc
+
+c def cfjit_cancel(h: int, key: int) -> int:
+    let s = ctx_slot(h)
+    let j = job_slot(s, key)
+    if j < 0:
+        return -1
+    let pid = ctxs[s][0].jobs[j][0].pid
+    let status = new_buf(i32, 1)
+    let p = int(buf_ptr(status))
+    let got = isolated_wait4(pid, p, 1)
+    if got == 0:
+        let sent = syscall(sc_kill(), pid, 9, 0, 0, 0, 0)
+        if sent != 0 and sent != -3:
+            return -6
+        got = isolated_wait4(pid, p, 0)
+    release_job(s, j)
+    if got != pid:
+        return -6
+    return 0

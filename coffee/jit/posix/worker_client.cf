@@ -1,0 +1,56 @@
+# Unlike fork-based calls this API is usable from a multithreaded host.
+# No parent module state, callbacks or plugin code cross this boundary.
+from jit_posix import cfjit_posix_start, cfjit_posix_finish of c
+
+def worker_boot() -> void:
+    let guard = lock_registry()
+    boot()
+
+def invoke_worker(exe: object, data: object, n: int, name: object, args: object, argc: int, out: object, is_void: bool, timeout_ms: int, err: object, errn: int) -> int:
+    worker_boot()
+    if int(exe) == 0 or peek8(exe) == 0 or int(data) == 0 or n <= 0 or n > 9223372036854771615:
+        return isolated_failure(JitCall.Invalid, err, errn, "missing worker executable or module")
+    if int(name) == 0 or peek8(name) == 0 or (not is_void and int(out) == 0):
+        return isolated_failure(JitCall.Invalid, err, errn, "invalid name or result pointer")
+    if argc < 0 or argc > isolated_arg_limit() or (argc > 0 and int(args) == 0):
+        return isolated_failure(JitCall.Invalid, err, errn, "expected 0 to 8 integer arguments")
+    if timeout_ms < 0 or timeout_ms > 2147483647:
+        return isolated_failure(JitCall.Invalid, err, errn, "invalid timeout")
+    let header = new_buf(int, worker_words())
+    header[0] = worker_tag()
+    header[1] = n
+    header[2] = argc
+    if is_void:
+        header[3] = 1
+    for i in 0..argc:
+        header[4 + i] = peek64(int(args) + i * 8)
+    let pid = new_buf(int, 1)
+    let status = new_buf(i32, 1)
+    let reply = new_buf(int, 512)
+    let page = int(buf_ptr(reply))
+    let deadline = 0
+    if timeout_ms > 0:
+        let ts = new_buf(int, 2)
+        let now = isolated_now_ns(int(buf_ptr(ts)))
+        if now < 0:
+            return isolated_failure(JitCall.System, err, errn, "clock_gettime failed")
+        deadline = now + timeout_ms * 1000000
+    let bytes = len(header) * 8
+    let fd = cfjit_posix_start(exe, name, buf_ptr(header), bytes, data, n, buf_ptr(pid))
+    if fd < 0:
+        return isolated_failure(JitCall.System, err, errn, "cannot start cfjit worker")
+    let rc = isolated_reap(pid[0], int(buf_ptr(status)), deadline, err, errn)
+    let received = cfjit_posix_finish(fd, bytes + n, buf_ptr(reply))
+    if rc != 0:
+        return rc
+    if received != 4096:
+        if received != 0 and status[0] == 0:
+            return isolated_failure(JitCall.System, err, errn, "incomplete worker reply")
+        poke64(page, 0)
+    return isolated_reply(int(status[0]), page, argc, out, err, errn)
+
+c def cfjit_run_i64v_worker(exe: object, data: object, n: int, name: object, args: object, argc: int, out: object, timeout_ms: int, err: object, errn: int) -> int:
+    return invoke_worker(exe, data, n, name, args, argc, out, False, timeout_ms, err, errn)
+
+c def cfjit_run_void_worker(exe: object, data: object, n: int, name: object, args: object, argc: int, timeout_ms: int, err: object, errn: int) -> int:
+    return invoke_worker(exe, data, n, name, args, argc, 0 as object, True, timeout_ms, err, errn)

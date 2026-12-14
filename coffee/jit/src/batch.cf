@@ -1,0 +1,61 @@
+# Included only in the packaged libraries. Both implementations join every
+# launched range before dropping the input reservation or any backing buffer.
+from batch_gate import *
+
+# Called on a fresh thread. No allocator, runtime globals or host callbacks.
+c def cfjit_apply_range(task: object) -> object:
+    let p = int(task)
+    let addr = peek64(p)
+    let src = peek64(p + 8)
+    let dst = peek64(p + 16)
+    let count = peek64(p + 24)
+    for i in 0..count:
+        poke64(dst + 8 * i, call_addr(addr, peek64(src + 8 * i)))
+    return 0 as object
+
+def run_ranges(addr: int, inputs: int, n: int, results: int, workers: int) -> bool:
+    let tasks = new_buf(int, workers * 4)
+    let records = new_buf(int, workers * 2)
+    let rt = int(buf_ptr(records))
+    let start = int(buf_ptr(tasks))
+    let spawned = 0
+    let offset = 0
+    for k in 0..workers:
+        let count = (n - offset) // (workers - k)
+        tasks[4 * k] = addr
+        tasks[4 * k + 1] = inputs + 8 * offset
+        tasks[4 * k + 2] = results + 8 * offset
+        tasks[4 * k + 3] = count
+        offset += count
+        if k == workers - 1:
+            cfjit_apply_range((start + k * 32) as object)
+        elif range_start(rt + k * 16, start + k * 32):
+            spawned += 1
+        else:
+            break
+    for k in 0..spawned:
+        range_join(rt + k * 16)
+    return spawned == workers - 1
+
+c def cfjit_map_i64(h: int, name: object, inputs: object, n: int, outputs: object, workers: int, err: object, errn: int) -> int:
+    if n <= 0 or n > 1152921504606846974 or int(inputs) == 0 or int(outputs) == 0 or workers < 1 or workers > 16:
+        return isolated_failure(JitCall.Invalid, err, errn, "expected nonempty i64 vectors and 1 to 16 workers")
+    let pin = EntryPin(addr=0, mode=0)
+    let slot = pin_entry(h, name, inputs, 1, int(Rp.I64), outputs, err, errn, &mut pin, True)
+    if slot < 0:
+        return slot
+    let count = workers
+    if count > n:
+        count = n
+    # Stage output for aliasing and partial thread creation failure.
+    let results = new_buf(int, n)
+    let ok = run_ranges(pin.addr, int(inputs), n, int(buf_ptr(results)), count)
+    if not ok:
+        unpin_entry(slot, &pin)
+        return isolated_failure(JitCall.System, err, errn, "cannot start map worker")
+    for i in 0..n:
+        poke64(int(outputs) + i * 8, results[i])
+    if int(err) != 0 and errn > 0:
+        poke8(int(err), 0)
+    unpin_entry(slot, &pin)
+    return 0

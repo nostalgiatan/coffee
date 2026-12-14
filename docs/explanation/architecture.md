@@ -144,11 +144,11 @@
 
 ## 8. JIT 和内嵌
 
-Linux 上优先使用[按名隔离调用](../../coffee/jit/ISOLATION.md)，可传 0–8 个 i64，返回 i64 或 void。库内隔离接口要求单线程。多线程宿主可启动独立 worker，并用 `--timeout-ms` 限制直接子进程的执行时间。进程隔离不限制文件、网络或其他权限。需要机器码沙盒时另用 `cfjit --sandbox`。
+Linux 上优先使用[按名隔离调用](../../coffee/jit/ISOLATION.md)，可传 0–8 个 i64，返回 i64 或 void。单线程宿主可使用同步 `*_isolated` 或提交快照任务。多线程宿主可用 `*_worker` 接口或独立命令行进程，设置直接子进程的超时时间。进程隔离不限制文件、网络或其他权限。需要机器码沙盒时另用 `cfjit --sandbox`。
 
 - **映像**:代码加桩、只读数据、可写数据、槽。加载器映射成可写,填槽,再切成读执行、读、读写,**从不同时可写可执行**。外部调用经桩和槽,名字表 `Exports` 放宿主函数和先载入的模块定义的函数。
 - **格式**采用 `.cir` 存放 IR，`.cim` 存放含符号和导入的机器码映像。[CIM3](jit-design.md) 校验工具内容、目标、模式、验证设置和完整 CIR。
-- **库**。[打包脚本](../../coffee/jit/tools/build-lib.sh)为 C 宿主生成 `libcfjit.a`、`libcfjit.so` 和 `cfjit.h`，为 Coffee 宿主提供 `cfjit.o` 和 `cfjit.cfc`。只公开 `cfjit_*` 接口。热替换以模块为单位，宿主确认旧模块已无调用后再卸载。库要求单线程，每个模块有自己的堆。没有 `main` 的库靠 `cf_init` 初始化模块级变量。`cf_syscall` 的桩由目标层给出。
+- **库**。[打包脚本](../../coffee/jit/tools/build-lib.sh)为 C 宿主生成 `libcfjit.a`、`libcfjit.so` 和 `cfjit.h`，为 Coffee 宿主提供 `cfjit.o` 和 `cfjit.cfc`。只公开 `cfjit_*` 接口。热替换以模块为单位，宿主确认旧模块已无调用后再卸载。每个模块有自己的堆。同一实例允许经过检查的无状态调用重叠。Coffee 静态宿主用一个协调线程管理实例，`cfjit_map_i64` 可以并行计算。没有 `main` 的库靠 `cf_init` 初始化模块级变量。`cf_syscall` 的桩由目标层给出。
 - **跨系统**:`mmap`/`mprotect` 换成 `VirtualAlloc`/`VirtualProtect`;aarch64 写完代码要做指令缓存同步;macOS 要 `MAP_JIT`;陷阱用信号或结构化异常。
 
 ## 9. 运行时

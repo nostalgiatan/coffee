@@ -18,24 +18,37 @@ coffee/jit/tools/bench-embed.sh target/coffee-seed 100
 
 另起一个动态链接的宿主测量 `hot`。读取 CIR 后分别计时首次创建、加载和可信按名调用，单位为微秒。随后用同一个实例执行十批，每批 100,000 次 `compute(i)`，每次校验结果等于 `i + 1`。每行耗时为该批次每次调用的平均微秒数，包含签名检查和实例保护。该测量不含进程启动、动态库装载及文件读取。
 
+最后用[静态 Coffee 客户端](tools/bench_map.cf)测量批处理。每组 4,096 项，每项执行 [20,000 次整数递推](tools/map_work.cf)。1、2、4、8 线程轮换顺序，各五次。单调时钟覆盖分配结果缓冲区、启动、计算、等待、复制和回收，不含加载及逐项 AOT 校验。实测见[验收记录](../../docs/architecture/validation.md)。
+
 ## 同进程并发和关闭
 
-Linux 多线程宿主用 `-pthread` 链接 `libcfjit.a` 或 `libcfjit.so`。只对可信模块使用 `cfjit_call_i64v` 和 `cfjit_call_void`。插件在当前线程执行，保留私有写入，也可能终止宿主。禁止取消线程或跨调用跳转。独立的 `cfjit.o` 和所有 `*_isolated` 接口仍要求单线程宿主。
+Linux 多线程宿主用 `-pthread` 链接 `libcfjit.a` 或 `libcfjit.so`。只对可信模块使用 `cfjit_call_i64v` 和 `cfjit_call_void`。插件在当前线程执行，保留私有写入，也可能终止宿主。禁止取消线程或跨调用跳转。每次重叠调用都要使用独立的可写结果与诊断缓冲区。
 
-[并发测试](tests/embed_threads.c)让两个实例通过同名导出进入不同回调，两个回调都到达后才允许返回。实例执行、加载或替换期间，同实例再次调用、注册、加载、替换或关闭返回 -6，卸载返回 -2，`cfjit_free` 不执行关闭。收到忙状态时，等当前操作结束后再试。使用 `cfjit_close` 确认关闭成功。裸地址不受跟踪，宿主负责先停用再卸载。
+[并发测试](tests/embed_threads.c)让两个实例通过同名导出进入不同回调，两个回调都到达后才允许返回。[同实例测试](tests/embed_shared.c)让两个线程同时进入同一个回调。加载时按[整数操作和调用图](src/parallel.cf)给入口分类。无状态入口和经过 `cfjit_register_parallel` 声明的线程安全、可重入回调允许并发。普通回调、跨模块调用、递归和内存操作保留独占。执行时不持有注册表锁。最后一个调用结束前，冲突的调用、注册、加载、替换或关闭返回 -6，卸载返回 -2，`cfjit_free` 不执行关闭。使用 `cfjit_close` 确认关闭成功。裸地址不受跟踪，宿主负责先停用再卸载。
 
-从仓库根目录复验，确保 `coffee2` 和 `tea` 已在 PATH。最后两行使用 Valgrind，可按需运行。
+[静态 Coffee 宿主](tests/isolated/map.cf)通过 `cfjit_map_i64` 对一元纯整数函数做批处理，同进程最多 16 个线程，包含协调线程。其他线程不分配内存、不接触注册表或宿主回调。独立的 `cfjit.o` 使用 Linux 线程入口和带保护页的私有栈，只有协调线程能调用管理接口。POSIX 库使用 pthread。[测试](tests/embed_map.c)覆盖同实例与跨实例重叠、原位计算、非法入口，以及创建第二个线程失败后等待第一个线程并保留原输出。
+
+从仓库根目录复验，确保 `coffee2` 和 `tea` 已在 PATH。下列 Valgrind 检查可按需运行。关闭 glibc 线程栈缓存的原因见[验收记录](../../docs/architecture/validation.md)。
 
 ```sh
-(cd coffee/jit && tea test -j 1 tests/test_embed.cf)
+(cd coffee/jit && tea test -j 2 tests/test_embed.cf tests/test_parallel.cf tests/test_isolated.cf tests/test_worker.cf)
 cd coffee/jit/target/test/test_embed
-valgrind --tool=helgrind --error-exitcode=97 ./threads_static ema1.cir emb.cir ema2.cir embad.cir emz.cir
-valgrind --leak-check=full --error-exitcode=97 ./threads_static ema1.cir emb.cir ema2.cir embad.cir emz.cir
+valgrind --tool=helgrind --error-exitcode=97 ./shared_calls ema1.cir emb.cir ema2.cir embad.cir emz.cir
+GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0 valgrind --tool=helgrind --error-exitcode=97 ./embed_map emz.cir ema1.cir
+valgrind --leak-check=full --error-exitcode=97 ./embed_map emz.cir ema1.cir
 ```
 
 下文的 `target/v*` 是早期临时验证路径，最终工具放在 `target/coffee-seed`。
 
+## 已加载模块的异步任务
+
+单线程 Linux 父进程可以用 [`cfjit_submit_i64v` 与 `cfjit_submit_void`](src/jobs.cf) 提交已加载入口。每个任务持有提交时的独立进程快照和一页回复。父进程可以继续提交、替换和卸载。每实例最多 16 个未回收任务，关闭前需全部等待或取消。[测试](tests/isolated/jobs.cf)覆盖容量、乱序收取、跨实例拒绝、过期句柄、快照状态和子进程回收。
+
+`cfjit_wait` 从调用时开始计时。0 表示不限时，1 到 2147483647 表示毫秒。超时返回 -7 并回收直接子进程。参数错误和第一次读取时钟失败时任务仍在，可再次等待或用 `cfjit_cancel` 取消。整数任务要求结果指针，void 任务传空指针。插件退出和信号终止分别返回 -4 和 -5。私有写入不会带回父进程。
+
 ## 多线程宿主使用独立 worker
+
+Linux POSIX 库提供 [`cfjit_run_i64v_worker` 与 `cfjit_run_void_worker`](posix/worker_client.cf)。传入同版可执行文件路径和 CIR 字节，[启动层](posix/spawn.c)为每次请求创建匿名文件，再用 `posix_spawn` 运行新进程。内部协议使用子进程文件描述符 3，模块应保留该描述符。父进程只收取该 PID 的结果。超时从准备请求开始计算，写入和启动期间可能延后检查。超时返回 -7，库回收直接子进程。保持 `SIGCHLD` 可等待，避免其他线程代为回收。[四线程宿主](tests/embed_worker.c)检查异常退出、描述符计数和残留子进程。
 
 多线程宿主可通过进程启动接口（如 `posix_spawn`）传入独立的参数数组，每个请求启动一次 `cfjit --worker [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]`。宿主无需在本进程调用 fork 或获取裸地址。[worker](src/worker.cf) 在新的单线程 Linux 进程内复用一次性隔离实现，仍由其子进程完成加载与调用。只接受单个本机模块，不能引用宿主回调、已加载模块或普通 CLI 的其他选项。
 
@@ -95,8 +108,8 @@ valgrind --leak-check=full --error-exitcode=97 ./threads_static ema1.cir emb.cir
 
 ## 适用边界
 
-- 进程内隔离接口仅限单线程 Linux 宿主，仍无超时。需要可读的 `/proc/self/exe`、可等待的子进程、适合 fork 后运行的回调。worker 还需要可读的 `/proc/self/cmdline`。超时只管理直接子进程。外部取消时应监督整个进程树，仅结束 worker 可能留下插件子进程。
-- 两条路径都不降权。插件继承凭据、环境和打开的描述符，能按继承权限调用系统调用、读写结果目录、联网、发送信号或另起进程。私有目录与独占创建无法防止同权限插件伪造结果。运行不可信代码需由外部实施权限隔离、限制描述符和资源。
+- 同步 `*_isolated` 仅限单线程 Linux 宿主且没有超时。需要可读的 `/proc/self/exe`、可等待的子进程、适合 fork 后运行的回调。worker 还需要可读的 `/proc/self/cmdline`。超时只管理直接子进程。外部取消时应监督整个进程树，仅结束命令行 `--worker` 可能留下插件子进程。
+- 上述进程隔离路径都不降权。插件继承凭据、环境和打开的描述符，能按继承权限调用系统调用、读写结果目录、联网、发送信号或另起进程。私有目录与独占创建无法防止同权限插件伪造结果。运行不可信代码需由外部实施权限隔离、限制描述符和资源。
 - 私有堆、全局变量和回调状态的更改不会写回宿主。继承的描述符、显式共享映射和外部副作用可能持续。进程隔离不提供共享内存调用语义。
 - panic 文本留在 stderr。返回码 -4 和退出状态 1 无法区分 panic、越界和显式退出 1。应用的类型化错误需在插件入口内处理。
-- ARM64 和 RV64 仅验证 Linux 用户态 QEMU，未验证真机和非 4 KiB 页。未注入 fork、mmap、wait4 失败或 EINTR，未测多线程、非 Linux 或跨进程资源耗尽。
+- ARM64 和 RV64 仅验证 Linux 用户态 QEMU，未验证真机和非 4 KiB 页。未注入 fork、mmap、wait4 失败或 EINTR，多线程 POSIX 库只在原生 Linux x86-64 验证。未测非 Linux 或跨进程资源耗尽。

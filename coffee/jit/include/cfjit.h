@@ -6,10 +6,11 @@
  * cfjit_register (declared in the module's source by a .cfc file, `c def log_line(msg: str) -> void:`,
  * and `from host import log_line of c`).
  *
- * Different contexts can execute concurrently. Only one execution at a time per context:
- * another call or run on a busy context returns -6. The *_isolated functions still require
- * a single-threaded Linux process. Multithreaded hosts can launch cfjit --worker as a
- * separate executable (see README.md). */
+ * The POSIX libraries allow concurrent calls across contexts and, for eligible
+ * exports, within a context. The standalone cfjit.o has one API
+ * coordinator and can start native threads inside cfjit_map_i64.
+ * The *_isolated and submit/wait/cancel APIs require a single-threaded Linux parent.
+ * Multithreaded hosts can use the *_worker functions for process isolation. */
 #ifndef CFJIT_H
 #define CFJIT_H
 #include <stddef.h>
@@ -24,7 +25,7 @@ typedef int64_t cfjit_ctx;   /* 0 is no context */
 cfjit_ctx cfjit_new(void);
 /* Unmaps live and retired modules and drops their metadata. Stop all direct
  * uses of module addresses first. Returns 0 on success, -1 for an invalid
- * context or -6 if busy. */
+ * context or -6 if busy, including while any job remains unreaped. */
 int64_t cfjit_close(cfjit_ctx ctx);
 /* Like cfjit_close, but ignores invalid or busy contexts. */
 void cfjit_free(cfjit_ctx);
@@ -34,6 +35,11 @@ void cfjit_free(cfjit_ctx);
  * Addresses inside another context's JIT mappings are rejected.
  * The host must keep its functions alive. */
 int64_t cfjit_register(cfjit_ctx, const char *name, void *fn);
+
+/* Same contract as cfjit_register, with a host guarantee that fn is thread-safe
+ * and reentrant. Only genuine host functions qualify. No JIT module addresses
+ * are allowed, even from this context. */
+int64_t cfjit_register_parallel(cfjit_ctx, const char *name, void *fn);
 
 /* Loads the module in data[0..n). Its handle (> 0), or a negative code with the reason in err[0..errn):
  * -1 bad context or CIR, -2 code generation failed, -3 memory or handles exhausted, -4 unresolved import
@@ -45,19 +51,32 @@ int64_t cfjit_load(cfjit_ctx, const void *data, int64_t n, char *err, int64_t er
  * throughout use, including preventing concurrent unload or context close/free. */
 void *cfjit_unsafe_sym(cfjit_ctx, const char *name);
 
-/* Synchronous calls by name. Vector forms borrow argc (0..8) consecutive int64_t
- * values. args may be NULL only for zero arguments. The module entry must match
- * every argument and the requested return (int64_t or void). Integer forms require
- * out and write it only on success. */
+/* Calls by name. Vector forms borrow argc (0..8) consecutive int64_t values.
+ * args may be NULL only for zero arguments. The module entry must match every
+ * argument and the requested return (int64_t or void). Integer results require
+ * out at call or wait time. Only success writes out. */
 
 /* Trusted plugins only. Call a loaded entry in the host process. A plugin that
  * exits or faults can terminate the host. Returns 0 on normal return,
  * -1 invalid input, -2 signature or name mismatch, -6 busy. Optional err
- * is NUL-terminated on failure and cleared on success if errn is positive. */
+ * is NUL-terminated on failure and cleared on success if errn is positive.
+ *
+ * cfjit_call_i64v and cfjit_call_void automatically allow concurrent calls on
+ * one context when conservative analysis proves the exports stateless. Direct
+ * calls to hosts registered with cfjit_register_parallel are eligible. Calls
+ * through ordinary registrations and plugins that write shared state remain
+ * exclusive. Conflicting calls or context updates return -6 (unload returns -2). */
 int64_t cfjit_call_i64v(cfjit_ctx ctx, const char *name, const int64_t *args, int64_t argc,
                         int64_t *out, char *err, int64_t errn);
 int64_t cfjit_call_void(cfjit_ctx ctx, const char *name, const int64_t *args, int64_t argc,
                         char *err, int64_t errn);
+
+/* Trusted pure i64(i64) only. Apply to n > 0 elements with 1..16 threads
+ * including the calling thread. Arrays may overlap. Failure leaves outputs
+ * untouched. Returns -2 for unsupported entries (including host callbacks),
+ * -1 for invalid arguments, -6 when busy or thread creation fails. */
+int64_t cfjit_map_i64(cfjit_ctx, const char *name, const int64_t *inputs, int64_t n,
+                       int64_t *outputs, int64_t workers, char *err, int64_t errn);
 
 /* Synchronous child process. The two unary forms take int64_t(int64_t). All forms return 0 on
  * normal return. Optional err[0..errn) gets a NUL-terminated diagnostic on failure or an empty
@@ -82,6 +101,44 @@ int64_t cfjit_call_void_isolated(cfjit_ctx, const char *name, const int64_t *arg
                                  char *err, int64_t errn);
 int64_t cfjit_run_void_isolated(cfjit_ctx, const void *data, int64_t n, const char *name,
                                 const int64_t *args, int64_t argc, char *err, int64_t errn);
+
+/* Asynchronous calls on loaded entries. Each submit forks a snapshot under
+ * the same fork and SIGCHLD requirements as *_isolated. It returns immediately
+ * with a positive job handle, -1 for invalid input, -2 for a name or signature
+ * mismatch, or -6 for a busy context, full job table or system failure.
+ * Up to 16 jobs per context may await reaping. Earlier jobs do not block
+ * further submissions, replacement or unload. Each child keeps its snapshot.
+ * Until all jobs are reaped, cfjit_close returns -6 and cfjit_free does nothing. */
+int64_t cfjit_submit_i64v(cfjit_ctx ctx, const char *name, const int64_t *args, int64_t argc,
+                          char *err, int64_t errn);
+int64_t cfjit_submit_void(cfjit_ctx ctx, const char *name, const int64_t *args, int64_t argc,
+                          char *err, int64_t errn);
+
+/* Wait and reap. The timeout starts at wait, with 0 for unlimited or
+ * 1..2147483647 milliseconds. Timeout kills and reaps the child and returns -7.
+ * Otherwise child results use the *_isolated statuses. Pass NULL for a void job
+ * and a writable int64_t pointer for an i64 job. Failure leaves out unchanged.
+ * Invalid wait arguments return -1 without consuming the job. A failure
+ * reading the initial clock returns -6 and also leaves the job pending. Both wait and
+ * cancel return -1 for invalid, stale, already reaped or other-context jobs. */
+int64_t cfjit_wait(cfjit_ctx ctx, int64_t job, int64_t *out, int64_t timeout_ms,
+                   char *err, int64_t errn);
+/* Terminate and reap the job. Returns 0 on success. */
+int64_t cfjit_cancel(cfjit_ctx ctx, int64_t job);
+
+/* POSIX libcfjit.a and libcfjit.so only. Multithreaded hosts may call these
+ * concurrently. Pass the explicit path to a native cfjit executable in exe.
+ * Each call uses posix_spawn to start a fresh process that loads the supplied
+ * CIR without inheriting any context, modules or host registrations.
+ * timeout_ms accepts 0 (unlimited) or 1..2147483647. Status codes match
+ * cfjit_run_*_isolated (0, -1 through -6), plus -7 for timeout. Keep SIGCHLD
+ * waitable and let this call reap its child. No permission sandbox. */
+int64_t cfjit_run_i64v_worker(const char *exe, const void *data, int64_t n, const char *name,
+                              const int64_t *args, int64_t argc, int64_t *out, int64_t timeout_ms,
+                              char *err, int64_t errn);
+int64_t cfjit_run_void_worker(const char *exe, const void *data, int64_t n, const char *name,
+                              const int64_t *args, int64_t argc, int64_t timeout_ms,
+                              char *err, int64_t errn);
 
 /* Unmap module n and drop its metadata. 0 on success, -1 invalid context
  * or module, -2 the context is busy or another live or retired module

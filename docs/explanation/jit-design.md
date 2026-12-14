@@ -133,16 +133,16 @@ Linux 嵌入库通过 C ABI 提供固定宽度的 `int64_t` 和指针参数。�
 
 ### 从宿主调用插件
 
-Linux C 宿主可以通过 `cfjit_call_i64v` 和 `cfjit_call_void` 调用可信模块。不同实例可同时执行。进入回调前释放注册表锁，并保持上下文忙状态，阻止卸载、重绑定和关闭。`cfjit_close` 成功返回 0，失效句柄返回 -1，忙时返回 -6。可信调用保留全局变量的修改，插件崩溃会影响宿主。详见[生命周期测试](../../coffee/jit/ISOLATION.md)。
+Linux C 宿主可以通过 `cfjit_call_i64v` 和 `cfjit_call_void` 调用可信模块。不同实例可同时执行。同实例内，[调用图分析](../../coffee/jit/src/parallel.cf)允许无状态整数代码和显式声明为线程安全、可重入的宿主回调重叠，内存访问等保守独占。打包后的 Coffee 静态宿主可用 `cfjit_map_i64` 并行运行无回调的纯整数入口。进入回调前释放注册表锁，并保持上下文忙状态，阻止卸载、重绑定和关闭。`cfjit_close` 成功返回 0，失效句柄返回 -1，忙时返回 -6。可信调用保留全局变量的修改，插件崩溃会影响宿主。详见[生命周期测试](../../coffee/jit/ISOLATION.md)。
 
-Linux 单线程宿主可按名[隔离调用](../../coffee/jit/ISOLATION.md)。两组接口均在子进程中核对入口签名并执行，接收 0–8 个 i64 参数。库接口同步等待，没有超时。函数返回调用状态，只有成功时才写入整数结果。
+Linux 单线程宿主可按名[隔离调用](../../coffee/jit/ISOLATION.md)。两组接口均在子进程中核对入口签名并执行，接收 0–8 个 i64 参数。下表的 `*_isolated` 接口同步等待，没有超时。函数返回调用状态，只有成功时才写入整数结果。
 
 | 调用方式 | i64 结果 | void 入口 |
 | --- | --- | --- |
 | 调用已加载的导出 | `cfjit_call_i64v_isolated` | `cfjit_call_void_isolated` |
 | 在子进程加载并调用新导出 | `cfjit_run_i64v_isolated` | `cfjit_run_void_isolated` |
 
-多线程宿主可启动[独立 worker](../../coffee/jit/README.md#calling-an-export-from-a-multithreaded-host)，一次调用一个模块的指定入口。
+单线程父进程还可以通过 [submit、wait 和 cancel](../../coffee/jit/src/jobs.cf) 管理已加载入口的快照任务。父进程替换和卸载不影响子进程，等待时可以指定超时。多线程宿主可通过 `cfjit_run_i64v_worker`、`cfjit_run_void_worker` 或命令行启动[独立 worker](../../coffee/jit/README.md#calling-an-export-from-a-multithreaded-host)，一次调用一个模块的指定入口。
 
 ```text
 cfjit --worker [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]

@@ -1,0 +1,88 @@
+from cfjit import cfjit_new, cfjit_load, cfjit_map_i64, cfjit_close of c
+from libc import open, read, close of c
+
+def sample(i: int) -> int:
+    return (i - 18) * 1000000007
+
+def check_map(h: int, n: int, workers: int, in_place: bool) -> bool:
+    let inputs = new_buf(int, n + 1)
+    let outputs = new_buf(int, n + 1)
+    for i in 0..len(inputs):
+        inputs[i] = sample(i)
+        outputs[i] = -987
+    let dst = buf_ptr(outputs)
+    if in_place:
+        dst = buf_ptr(inputs)
+    let err = new_buf(i8, 128)
+    err[0] = i8(88)
+    if cfjit_map_i64(h, "transform", buf_ptr(inputs), n, dst, workers, buf_ptr(err), len(err)) != 0 or err[0] != 0:
+        return False
+    for i in 0..n:
+        # The plugin adds x + k for k = 1 through 7 to its initial x.
+        let want = 8 * sample(i) + 28
+        if in_place:
+            if inputs[i] != want:
+                return False
+        elif outputs[i] != want or inputs[i] != sample(i):
+            return False
+    return inputs[n] == sample(n) and outputs[n] == -987
+
+def rejected(h: int, name: &str, n: int, workers: int, want: int) -> bool:
+    let inputs = new_buf(int, 5)
+    let outputs = new_buf(int, 5)
+    for i in 0..5:
+        inputs[i] = i & 1
+        outputs[i] = 9000000001 + i
+    let err = new_buf(i8, 128)
+    if cfjit_map_i64(h, name, buf_ptr(inputs), n, buf_ptr(outputs), workers, buf_ptr(err), len(err)) != want:
+        return False
+    for i in 0..5:
+        if outputs[i] != 9000000001 + i:
+            return False
+    return True
+
+def exercise(h: int) -> int:
+    let data = new_buf(i8, 1048576)
+    let fd = open("plugin.cir", 0, 0 as object)
+    if fd < 0:
+        return 2
+    let size = int(read(int(fd), buf_ptr(data), len(data)))
+    close(int(fd))
+    let err = new_buf(i8, 128)
+    if size <= 0 or size == len(data) or cfjit_load(h, buf_ptr(data), size, buf_ptr(err), len(err)) <= 0:
+        return 3
+    # 37 leaves a remainder for every parallel worker count.
+    if not check_map(h, 37, 1, False):
+        return 4
+    if not check_map(h, 37, 2, False):
+        return 5
+    if not check_map(h, 37, 4, False):
+        return 6
+    if not check_map(h, 37, 16, False):
+        return 7
+    if not check_map(h, 37, 4, True):
+        return 8
+    if not check_map(h, 3, 16, True) or not check_map(h, 1, 16, False):
+        return 9
+    if not rejected(h, "transform", 5, 0, -1) or not rejected(h, "transform", 5, 17, -1):
+        return 10
+    if not rejected(h, "transform", 0, 2, -1) or not rejected(h, "transform", -1, 2, -1):
+        return 11
+    if not rejected(h, "missing", 5, 2, -2) or not rejected(h, "two", 5, 2, -2):
+        return 12
+    if not rejected(h, "bounds", 5, 2, -2):
+        return 13
+    if not rejected(h, "noisy", 5, 2, -2):
+        return 14
+    if not rejected(h, "bump", 5, 1, -2) or not rejected(h, "bump", 5, 4, -2):
+        return 15
+    return 73
+
+def main() -> int:
+    let h = cfjit_new()
+    if h == 0:
+        return 1
+    let rc = exercise(h)
+    if cfjit_close(h) != 0:
+        return 16
+    return rc

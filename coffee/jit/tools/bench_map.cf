@@ -1,0 +1,51 @@
+# A freestanding Coffee client. Include thread creation, joins and output
+# publication in the timed region. Check every slot against the AOT result.
+from cfjit import cfjit_new, cfjit_load, cfjit_map_i64, cfjit_close of c
+from libc import open, read, close, clock_gettime of c
+from say import say
+from map_work import mix_sample
+
+def measure(h: int) -> int:
+    let data = new_buf(i8, 1048576)
+    let fd = open("map.cir", 0, 0 as object)
+    if fd < 0:
+        return 2
+    let size = int(read(int(fd), buf_ptr(data), len(data)))
+    close(int(fd))
+    let nilp = 0 as object
+    if size <= 0 or size == len(data) or cfjit_load(h, buf_ptr(data), size, nilp, 0) <= 0:
+        return 3
+    let n = 4096
+    let inputs = new_buf(int, n)
+    let expected = new_buf(int, n)
+    let results = new_buf(int, n)
+    for i in 0..n:
+        inputs[i] = i + 1
+        expected[i] = mix_sample(inputs[i])
+    let begin = new_buf(int, 2)
+    let end = new_buf(int, 2)
+    say("threads items wall_us\n")
+    for k in 0..20:
+        let threads = 1 << ((k + k // 4) % 4)
+        for i in 0..n:
+            results[i] = -1
+        if clock_gettime(1, buf_ptr(begin)) != 0:
+            return 4
+        let rc = cfjit_map_i64(h, "mix_sample", buf_ptr(inputs), n, buf_ptr(results), threads, nilp, 0)
+        if clock_gettime(1, buf_ptr(end)) != 0 or rc != 0:
+            return 5
+        for i in 0..n:
+            if results[i] != expected[i]:
+                return 6
+        let us = ((end[0] - begin[0]) * 1000000000 + end[1] - begin[1]) // 1000
+        say(f"{threads} {n} {us}\n")
+    return 0
+
+def main() -> int:
+    let h = cfjit_new()
+    if h <= 0:
+        return 1
+    let rc = measure(h)
+    if cfjit_close(h) != 0:
+        return 7
+    return rc

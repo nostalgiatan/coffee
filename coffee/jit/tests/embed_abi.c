@@ -12,6 +12,7 @@ CHECK_ABI(cfjit_new, cfjit_ctx (*)(void));
 CHECK_ABI(cfjit_free, void (*)(cfjit_ctx));
 CHECK_ABI(cfjit_close, int64_t (*)(cfjit_ctx));
 CHECK_ABI(cfjit_register, int64_t (*)(cfjit_ctx, const char *, void *));
+CHECK_ABI(cfjit_register_parallel, int64_t (*)(cfjit_ctx, const char *, void *));
 CHECK_ABI(cfjit_load, int64_t (*)(cfjit_ctx, const void *, int64_t, char *, int64_t));
 CHECK_ABI(cfjit_unsafe_sym, void *(*)(cfjit_ctx, const char *));
 CHECK_ABI(cfjit_unload, int64_t (*)(cfjit_ctx, int64_t));
@@ -25,6 +26,11 @@ CHECK_ABI(cfjit_call_i64v_isolated, call_i64v);
 CHECK_ABI(cfjit_call_void, call_void);
 CHECK_ABI(cfjit_call_void_isolated, call_void);
 
+CHECK_ABI(cfjit_submit_i64v, call_void);
+CHECK_ABI(cfjit_submit_void, call_void);
+CHECK_ABI(cfjit_wait, int64_t (*)(cfjit_ctx, int64_t, int64_t *, int64_t, char *, int64_t));
+CHECK_ABI(cfjit_cancel, int64_t (*)(cfjit_ctx, int64_t));
+
 CHECK_ABI(cfjit_call_i64_isolated, int64_t (*)(cfjit_ctx, const char *, int64_t,
                                                int64_t *, char *, int64_t));
 CHECK_ABI(cfjit_run_i64_isolated, int64_t (*)(cfjit_ctx, const void *, int64_t, const char *,
@@ -33,3 +39,10 @@ CHECK_ABI(cfjit_run_i64v_isolated, int64_t (*)(cfjit_ctx, const void *, int64_t,
                                                const int64_t *, int64_t, int64_t *, char *, int64_t));
 CHECK_ABI(cfjit_run_void_isolated, int64_t (*)(cfjit_ctx, const void *, int64_t, const char *,
                                                const int64_t *, int64_t, char *, int64_t));
+
+CHECK_ABI(cfjit_run_i64v_worker, int64_t (*)(const char *, const void *, int64_t, const char *,
+                                             const int64_t *, int64_t, int64_t *, int64_t, char *, int64_t));
+CHECK_ABI(cfjit_run_void_worker, int64_t (*)(const char *, const void *, int64_t, const char *,
+                                             const int64_t *, int64_t, int64_t, char *, int64_t));
+CHECK_ABI(cfjit_map_i64, int64_t (*)(cfjit_ctx, const char *, const int64_t *, int64_t,
+                                      int64_t *, int64_t, char *, int64_t));

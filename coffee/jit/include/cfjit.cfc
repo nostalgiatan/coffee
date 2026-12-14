@@ -2,6 +2,8 @@ c def cfjit_new() -> int:
 c def cfjit_close(h: int) -> int:
 c def cfjit_free(h: int) -> void:
 c def cfjit_register(h: int, name: str, fn_addr: object) -> int:
+# Only for thread-safe, reentrant host functions. Only the coordinator calls the standalone API.
+c def cfjit_register_parallel(h: int, name: str, fn_addr: object) -> int:
 c def cfjit_load(h: int, data: object, n: int, err: object, errn: int) -> int:
 c def cfjit_unsafe_sym(h: int, name: str) -> object:
 c def cfjit_unload(h: int, n: int) -> int:
@@ -14,3 +16,12 @@ c def cfjit_call_i64v_isolated(h: int, name: str, args: object, argc: int, out: 
 c def cfjit_run_i64v_isolated(h: int, data: object, n: int, name: str, args: object, argc: int, out: object, err: object, errn: int) -> int:
 c def cfjit_call_void_isolated(h: int, name: str, args: object, argc: int, err: object, errn: int) -> int:
 c def cfjit_run_void_isolated(h: int, data: object, n: int, name: str, args: object, argc: int, err: object, errn: int) -> int:
+
+# Submit forks a snapshot in a single-threaded Linux parent. Reap each positive job before close.
+c def cfjit_submit_i64v(h: int, name: str, args: object, argc: int, err: object, errn: int) -> int:
+c def cfjit_submit_void(h: int, name: str, args: object, argc: int, err: object, errn: int) -> int:
+# Wait takes a result pointer for i64 or 0 as object for void. Timeout starts here (0 means unlimited).
+c def cfjit_wait(h: int, job: int, out: object, timeout_ms: int, err: object, errn: int) -> int:
+c def cfjit_cancel(h: int, job: int) -> int:
+# Trusted unary integer map, available in the packaged cfjit.o. No callbacks.
+c def cfjit_map_i64(h: int, name: str, inputs: object, n: int, outputs: object, workers: int, err: object, errn: int) -> int:

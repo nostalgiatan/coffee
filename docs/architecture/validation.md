@@ -4,6 +4,29 @@
 
 **先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
 
+## 同实例并发、静态批处理与进程故障隔离（2026-12-13）
+
+基线 `627a124`，Linux x86-64，Ryzen 9 8945HX。只修改 JIT 及相关测试、工具和文档。使用已有的自举编译器，未更新种子。
+
+- JIT 包 **14 个测试文件全部通过**。调整内部请求长度校验并加入同实例批处理对照后，定向复验 `test_worker.cf` 和 `test_embed.cf`，2/2 通过。[分类测试](../../coffee/jit/tests/test_parallel.cf)在 `-O0` 和 `-O1` 下均检查了纯整数、条件分支、共享状态、宿主回调和间接依赖。核对 [C11 声明](../../coffee/jit/tests/embed_abi.c)、[Coffee 声明](../../coffee/jit/include/cfjit.cfc)和全局定义。独立对象 22 项，两种 POSIX 库各 24 项，差异仅为两个 `*_worker` 接口。
+- [静态与动态 C 宿主](../../coffee/jit/tests/embed_shared.c)用信号量确认两个调用同时停留在同一个回调中。先放行其中一个，剩余调用仍阻止卸载、替换与关闭。普通回调继续独占。[批处理测试](../../coffee/jit/tests/embed_map.c)覆盖相同和不同实例并发、原位输入、1 至 16 线程的边界，以及第二次创建线程失败时回收已启动线程、输出不变、后续调用正常。另在静态 Coffee 客户端中用 `ulimit -v 24576` 限制虚拟内存，连续 20 轮交替执行 4 线程成功和 16 线程启动失败，逐项核对失败输出不变。最后 4 线程原位调用和关闭成功。
+- [快照任务](../../coffee/jit/tests/isolated/jobs.cf)在本机和 QEMU AArch64、RV64 上通过满表、取消、超时、乱序收取、卸载与过期句柄检查。三目标还分别通过 [Coffee 批处理](../../coffee/jit/tests/isolated/map.cf)的 1、2、4、16 线程用例和 [worker 帧测试](../../coffee/jit/tests/test_worker.cf)的截断输入与有效回复。两个交叉验证对象用 Clang 汇编 Linux 入口、LLD 合并对象。未做对应架构真机或跨架构 pthread 验证。
+- [多线程进程隔离](../../coffee/jit/tests/embed_worker.c)由四个宿主线程并发启动请求。插件 panic、退出、信号 9 和死循环超时后，后续请求正常。核对了文件描述符数量和可等待子进程。这里只监督直接子进程，未测试权限隔离。另将 [README](../../coffee/jit/README.md) 的批处理与 worker 片段分别放入静态 Coffee 和 C 宿主，得到 `[36, 44, 52, 60]` 和 `42`。
+- Valgrind 对 `shared_calls` 的 Helgrind 和 Memcheck 均报 0 错。批处理第一次运行 Helgrind 在 glibc 线程栈复用和 TLS 初始化中报告 448 次冲突，涉及 3 处。设置 `GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0` 后，同一测试及扩充后的并发测试均为 0 错。两种宿主的 Memcheck 均无确定泄漏。此对照仅覆盖测试中的调用顺序，不能证明所有调度下无竞争。
+
+### 计算与调用成本
+
+[静态 Coffee 基准](../../coffee/jit/tools/bench_map.cf)使用 `--static --no-cc`，4,096 项各做 20,000 次整数递推。每种线程数轮换运行 5 次并核对所有结果，采样 `/proc` 观察到 1、2、4、8 个线程。计时包括线程创建、等待及提交结果，详见[复测方式](../../coffee/jit/ISOLATION.md)。
+
+| 线程数 | 中位耗时 | 相对单线程 |
+|---:|---:|---:|
+| 1 | 167.285 ms | 1.00× |
+| 2 | 85.051 ms | 1.97× |
+| 4 | 42.077 ms | 3.98× |
+| 8 | 21.229 ms | 7.88× |
+
+该结果只适用于此计算密集型批次。另以同一 [C 宿主](../../coffee/jit/tests/embed_churn.c)和同一 CIR 在逻辑核 7 交替加载前后两版动态库，各 4 轮，每轮 10 批。按批均值的中位数计，热按名调用每批 100,000 次，每次 0.301 → 0.295 µs。加载并卸载每批 20 次，每次 5.515 → 5.592 ms，增加约 1.4%。原生静态 `cfjit` 从 482,672 增到 493,648 字节。未重跑无关的编译器、标准库或其他平台测试。
+
 ## 同进程多实例与静态回放集成（2026-12-13）
 
 基线 `11624f0`，Linux x86-64，Ryzen 9 8945HX。[编译性能](../explanation/performance.md)与 JIT 宿主分别计时。

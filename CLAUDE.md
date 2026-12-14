@@ -100,7 +100,11 @@ the stage list, standard library tests, differential checks and seed checks.
   invokes a named export with 0–8 signed decimal i64 arguments. Use a fresh
   result path in a private directory. The optional timeout immediately follows
   `--worker`. On expiry the worker kills and reaps the direct child and exits
-  124. Without it the wait is blocking. The isolated library calls have no timeout.
+  124. Without it the wait is blocking. The synchronous `*_isolated` calls have no
+  deadline. Multithreaded hosts can use `cfjit_run_i64v_worker` or
+  `cfjit_run_void_worker` with the matching executable. Their timeouts and
+  those of `cfjit_wait` return -7. Use `cfjit_map_i64` only for trusted,
+  pure integer exports. See [host tests](coffee/jit/ISOLATION.md).
   [cfprof](docs/reference/cfprof.md) samples native and JIT programs.
 
 ## Source conventions
