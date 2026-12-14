@@ -5,7 +5,7 @@ Coffee 是一门用缩进表示代码块的静态类型语言。源文件使用 
 | 平台 | 编译和运行 | 项目与编辑器 |
 | --- | --- | --- |
 | Linux x86-64、AArch64、RV64 | ELF、原生链接、JIT、独立 worker 和沙盒 | [Tea](docs/reference/tea.md)、[cflsp](coffee/lsp/README.md)、分析工具 |
-| [Windows x86-64 预览](coffee/platform/windows/README.md) | 内置 PE 链接、JIT、嵌入 DLL、带超时的独立 worker | Tea 的七个命令、cflsp，已用 Wine 验证 |
+| [Windows x86-64 预览](coffee/platform/windows/README.md) | 内置 PE 链接、JIT、嵌入 DLL、带超时的独立 worker | Tea 的八个命令、cflsp，已用 Wine 验证 |
 
 另有三个[实验性 Linux 目标](docs/architecture/targets.md)（`loongarch64-linux`、`ppc64le-linux`、`mips64el-linux`）。它们支持整数运算、分支、循环、模块内直接调用和递归，可生成静态 ELF，可用外部 LLD 链接受限标量对象，尚无 Coffee 运行时、JIT 或自举。
 
@@ -101,6 +101,18 @@ def main() -> int:
 
 处理大文件或管道时，可以用 [LineReader](library/std/README.md#流式逐行读取) 设置单行字节上限，逐行筛选。[JSONL 示例](library/std/examples/jsonl_filter.cf)读取标准输入，默认筛选 `keep` 为真的记录，也可以用 `--field 有效` 指定字段，或用 `--field 价 --equals -1.5` [精确比较 JSON 标量](library/std/JSON.md#标量比较)。输出保留原始行号，遇到坏行会报告并继续读取。
 
+### 使用完整的命令行工具
+
+[cfquery](apps/cfquery/README.md) 是一个用 Coffee 编写的 Tea 项目，能从管道和文件筛选 JSONL。下面的 Linux 示例输出 `2`，数值 `20e-1` 等于 `2`，字符串 `"2"` 不匹配。
+
+```bash
+(cd apps/cfquery && tea test -j 1 && tea build -j 1)
+printf '%s\n' '{"level":2}' '{"level":"2"}' '{"level":20e-1}' |
+  apps/cfquery/target/build/cfquery --field level --equals 2 --count
+```
+
+Windows 工具包内含 `cfquery.exe`。Linux 上可执行 [`tea pack --deps`](docs/reference/tea.md#连同依赖离线复建) 将应用和传递依赖打成一个源码包。解包后 Linux 和 Windows 可以共用同一份项目目录。
+
 ## 类型化错误
 
 ```coffee
@@ -177,10 +189,11 @@ New-Item -ItemType Directory -Path demo
 Set-Location demo
 & "$tools\tea.exe" init demo
 & "$tools\tea.exe" check
+& "$tools\tea.exe" test -j 1
 & "$tools\tea.exe" run
 ```
 
-最后一条命令打印 `Hello, Coffee!`，程序保存在 `target/build/demo.exe`。Windows Tea 支持 `init`、`deps`、`fmt`、`check`、`build`、`run` 和 `lsp`。编辑器可在项目根目录启动 `tea.exe lsp`，复用项目搜索路径。详细步骤见 [Windows 指南](docs/reference/windows-backend.md)。
+最后一条命令打印 `Hello, Coffee!`，程序保存在 `target/build/demo.exe`。Windows Tea 支持 `init`、`deps`、`fmt`、`check`、`build`、`run`、`test` 和 `lsp`。编辑器可在项目根目录启动 `tea.exe lsp`，复用项目搜索路径。详细步骤见 [Windows 指南](docs/reference/windows-backend.md)。
 
 ### 嵌入 cfjit
 
@@ -221,9 +234,7 @@ cfjit --worker --sandbox --mem=8 --timeout-ms=2000 sample.cir two i64 answer.txt
 
 [编译器架构演进](docs/architecture/README.md)用配置读取示例追踪源码、类型、所有权和机器码之间的数据流，记录并行任务的依赖、短生命周期 AST 实验和每阶段的验收结果。
 
-2026-12-14 从种子生成的 Linux x86-64 静态 `coffee2` 为 **1,547,744 字节**，前两代自编译结果逐字节相同。上一轮在 Ryzen 9 8945HX 上测得单进程自编译中位数 1.40 秒，峰值 RSS 中位数 129.7 MiB。该计时早于 Windows 链接器集成。
-
-固定使用 `11624f0` 源码，同一核上交替跑四对。整编中位数为 1.405 → 1.410 秒，单改入口为 185 → 180 毫秒，无修改内部校验为 21.5 → 21 毫秒。单改打开对象文件读取的次数从 255 降至 131。详见[性能实测与 GCC、Clang 运行对照](docs/explanation/performance.md)和[验收结果](docs/architecture/validation.md)。
+2026-12-14，Linux x86-64 上从种子生成的静态 `coffee2` 为 **1,549,776 字节**，前两代自编译结果逐字节相同。单进程自编译三次，中位数 **1.50 秒**，峰值 RSS 为 **131.3 MiB**。修改入口函数后增量编译中位数为 **230 毫秒**，无改动的内部校验中位数为 **22 毫秒**。详见[性能实测与 GCC、Clang 运行对照](docs/explanation/performance.md)和[验收记录](docs/architecture/validation.md)。
 
 ## 当前限制
 

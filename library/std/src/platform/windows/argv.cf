@@ -1,0 +1,26 @@
+from kernel32 import GetCommandLineW, LocalFree, WideCharToMultiByte of c
+from shell32 import CommandLineToArgvW of c
+from libc import memcpy of c
+
+# Keep the argument terminators (including empty arguments) so parse_cmdline
+# has the same input contract as on Linux. Do not normalize user data as paths.
+def platform_cmdline() -> str raises Error:
+    let argc = new_buf(i32, 1)
+    let argv = CommandLineToArgvW(GetCommandLineW(), buf_ptr(argc))
+    if int(argv) == 0:
+        raise Error(1, "cannot read Windows command line")
+    # CreateProcessW limits a command line to 32767 UTF-16 code units.
+    let bytes = new_buf(u8, 3 * 32767 + 1)
+    let n = 0
+    let word = new_buf(int, 1)
+    for i in 0..int(argc[0]):
+        memcpy(buf_ptr(word), (int(argv) + 8 * i) as object, 8)
+        let size = WideCharToMultiByte(65001, 128, word[0] as object, -1, (int(buf_ptr(bytes)) + n) as object, len(bytes) - n, 0 as object, 0 as object)
+        if size <= 0:
+            LocalFree(argv)
+            raise Error(1, "invalid Unicode in Windows command line")
+        n += size
+    LocalFree(argv)
+    let data = str_alloc(n)
+    memcpy(data as object, buf_ptr(bytes), n)
+    return data

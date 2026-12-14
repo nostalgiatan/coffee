@@ -1,0 +1,66 @@
+# Synchronous Linux child process. Build both vectors before fork and keep
+# their backing strings borrowed until waitpid. No command interpolation.
+from libc import fork, execve, waitpid, _exit of c
+from std.mem import StrBuf, IntBuf
+from environment import process_environment
+from std.strings import str_slice, contains
+
+# Internal execve view. The borrowed buffer must outlive the fork.
+def process_envp(env: &str) -> IntBuf:
+    let envp = IntBuf.new()
+    for i in 0..len(env):
+        if i == 0 or env[i - 1] == 0:
+            envp.push(int(env as object) + i)
+    envp.push(0)
+    return envp
+
+def command_paths(name: &str, env: &str) -> StrBuf:
+    let paths = StrBuf.new()
+    if contains(name, "/"):
+        paths.push(clone *name)
+        return paths
+    let search = "/bin:/usr/bin"
+    let start = 0
+    for i in 0..len(env):
+        if env[i] == 0:
+            if i - start >= 5 and str_slice(env, start, start + 5) == "PATH=":
+                search = str_slice(env, start + 5, i)
+                break
+            start = i + 1
+    start = 0
+    for i in 0..len(search) + 1:
+        if i == len(search) or search[i] == ':':
+            if i == start:
+                paths.push(clone *name)
+            else:
+                paths.push(str_slice(&search, start, i) + "/" + name)
+            start = i + 1
+    return paths
+
+def command_wait(words: &StrBuf, env: &str) -> int raises Error:
+    let argv = new_buf(int, words.len + 1)
+    for i in 0..words.len:
+        argv[i] = int(words.items[i] as object)
+    argv[words.len] = 0
+    let envp = process_envp(env)
+    let paths = command_paths(&words.items[0], env)
+    let pid = fork()
+    if pid < 0:
+        raise Error(2, "could not fork child process")
+    if pid == 0:
+        for i in 0..paths.len:
+            execve(paths.items[i], int(buf_ptr(argv)), int(buf_ptr(envp.items)))
+        _exit(127)
+    let status = new_buf(int, 1)
+    let result = waitpid(pid, buf_ptr(status), 0)
+    while result == -4:
+        result = waitpid(pid, buf_ptr(status), 0)
+    if result != pid:
+        raise Error(3, "could not wait for child process")
+    if (status[0] & 127) != 0:
+        return 128 + (status[0] & 127)
+    return (status[0] >> 8) & 255
+
+def platform_run(words: &StrBuf) -> int raises Error:
+    let env = process_environment()?
+    return command_wait(words, &env)?

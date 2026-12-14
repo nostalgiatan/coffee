@@ -14,7 +14,17 @@
 
 前两组命令分别执行 EXE 和 Windows CIR，均打印 `Hello from Coffee on Windows! 42`。脚本会重建示例的两个 EXE 和四个 CIR，测试两种嵌入宿主，最后打印 `Win64 smoke passed`。请另存改过的示例。
 
-`coffee2.exe` 默认将程序链接为 `a.exe`。内置 PE 链接器处理单个 Coffee COFF 对象，按需导入 MSVCRT 和 `cfjit.dll`。无需安装 MinGW-w64。另可选 `--emit-obj`、`--emit-flat` 或 `--emit-cir`。支持 Unicode 路径、`-I 目录`、`--verify`、`-j 1` 和 `-O0` 至 `-O3`。使用内置 `print` 时加 `-I library/std/src`。包内只包含部分标准库，如字符串、数字、映射、JSON 和 SHA-256。
+`coffee2.exe` 默认将程序链接为 `a.exe`。内置 PE 链接器处理单个 Coffee COFF 对象，按需导入 MSVCRT、Kernel32、Shell32 和 `cfjit.dll`。无需安装 MinGW-w64。另可选 `--emit-obj`、`--emit-flat` 或 `--emit-cir`。支持 Unicode 路径、`-I 目录`、`--verify`、`-j 1` 和 `-O0` 至 `-O3`。使用内置 `print` 时加 `-I library/std/src`。标准库提供参数、环境变量、文件、子进程、时钟、编码和 JSON 等模块。保留 `library/std/src/platform/windows` 子目录。内置链接生成的程序按二进制读写标准流，输出 LF 时不会自动追加 CR。
+
+### 查询日志
+
+包内的 `cfquery.exe` 逐行读取 JSONL。以下命令输出 `2`，字符串 `"2"` 不参与数值匹配。
+
+```powershell
+'{"level":2}', '{"level":"2"}', '{"level":20e-1}' | .\cfquery.exe --field level --equals 2 --count
+```
+
+使用 `--input 文件名` 读取 UTF-8 文件，支持中文和空格。每行最多 65,536 字节，默认跳过坏行并向标准错误报告，`--strict` 遇到坏行退出。
 
 ## 建立项目
 
@@ -26,14 +36,15 @@ Set-Location demo
 & "$tools\tea.exe" deps
 & "$tools\tea.exe" fmt --check src/main.cf
 & "$tools\tea.exe" check
+& "$tools\tea.exe" test -j 1
 & "$tools\tea.exe" build
 & "$tools\tea.exe" run
 Set-Location $tools
 ```
 
-预期输出 `Hello, Coffee!`，产物为 `demo/target/build/demo.exe`。Tea 在自身目录查找编译器和语言服务器，支持本地 Coffee 包及版本约束，单进程全量编译。去掉 `--check` 会写回格式化结果，避免同时编辑同一文件。暂不支持锁文件、打包、测试命令、增量构建或原生静态依赖。
+预期输出 `Hello, Coffee!`，产物为 `demo/target/build/demo.exe`。Tea 在自身目录查找编译器和语言服务器，支持本地 Coffee 包及版本约束，单进程全量编译。去掉 `--check` 会写回格式化结果，避免同时编辑同一文件。`tea test` 按顺序运行 `tests/*.cf` 或指定的相对路径。`target/test/<名称>/` 保存编译日志、运行日志及退出状态。选中零项会报错。每个测试子进程限时 600 秒，仅管理直接子进程。暂不支持锁文件、打包、测试缓存、增量构建或原生静态依赖。
 
-在编辑器中把语言服务器命令设置为 `tea.exe` 的完整路径，参数为 `lsp`，工作目录选项目根目录。也可直接启动 `cflsp.exe -I src`。两者用标准输入输出通信。支持本地盘符 URI 与 UTF-16 位置，暂不支持 UNC 路径。Windows 版在服务器进程内依次分析文档。
+在编辑器中把语言服务器命令设置为 `tea.exe` 的完整路径，参数为 `lsp`，工作目录选项目根目录。也可直接启动 `cflsp.exe -I src`。两者用标准输入输出通信。支持本地盘符 URI 与 UTF-16 位置，暂不支持 UNC 路径。Windows 版在服务器进程内依次分析文档。打开、修改或关闭导入文件时，编辑器会收到受影响文档的最新诊断。
 
 ## 运行可信插件
 

@@ -67,7 +67,8 @@
 - [x] [本地版本检查、源码归档和依赖更新](../docs/reference/tea.md#版本与离线更新)
 - [x] 测试与 JIT 直接遍历输入目录，JIT 与采样器使用原生参数数组
 - [x] [原生语言服务器](lsp/README.md)接入项目搜索路径，支持未保存文档诊断及跨模块顶层定义跳转
-- [ ] 按受影响的导入关系重检其他已打开文档，支持请求取消
+- [x] 按直接、传递及缺失导入路径重检受影响的打开文档
+- [ ] 支持语言服务器请求取消和编辑补全
 
 - [x] `tea prof --jit` 使用项目盘映射，`--seconds`、`--hz`、`--top` 与采样器共用范围校验
 - [x] `tea test --cache` 对可复现的本地测试校验成功记录，默认仍执行测试
@@ -80,6 +81,7 @@
 - [x] [本地 C 静态库依赖图](tea/NATIVE_DEPS.md)按使用者在前的顺序链接，测试缓存检查实际对象或归档
 - [x] 从 `c def` 导出生成 `.h`(`--have-c`):只看输入文件里带函数体的 `c def`,不导出类
 - [x] `[dependencies]` 本地包及 [Tea 标准库快照](../docs/reference/tea-std-install.md)，源和目标均由命令行指定
+- [x] `tea pack --deps` 收集传递源码依赖，用 [cfquery](../apps/cfquery/README.md) 验证离线复建
 - [ ] 远端 `fetch` 和版本求解仍未提供
 - [x] `--static`:驱动用 `ld/` 的链接器和 `rt/src/min.cf` 的 C 库,链出不依赖 libc 的可执行文件
 - [x] 编译器自己可以 `--static` 构建，重建自身可逐字节复现:源码不再用 `printf`/`fopen` 系列,改用 `say` 和 `open`/`read`/`write`;`min.cf` 补了 `open read close remove access chmod clock_gettime fork waitpid _exit execve system fflush`
@@ -96,7 +98,7 @@
 
 - [x] [Win64 原生预览](platform/windows/README.md)支持 COFF、CIR、展开源码、独立 JIT 和可信嵌入，在 Wine 下对照自编译对象
 - [ ] 在 Windows x86-64 真机运行 `smoke.cmd`，验证 Unicode 路径和 DLL 回收
-- [x] [内置 PE 链接](ld/src/pe.cf)、Tea 七个命令、LSP 和带超时的独立 worker 已在 Wine 验收
+- [x] [内置 PE 链接](ld/src/pe.cf)、Tea 八个命令、LSP 和带超时的独立 worker 已在 Wine 验收
 - [ ] 实现 Windows 沙盒的权限限制，单独验证文件、网络与子进程边界
 
 - [x] [Win64 独立程序和 C 宿主](ir/tools/winembed/README.md)在 Wine 下验证 DLL 与静态库两种链接方式

@@ -1,0 +1,23 @@
+from std.time import monotonic_ns, unix_ms
+
+def clock_error(err: Error) -> int:
+    return 10 + err.code
+
+@catch(clock_error)
+def main() -> int:
+    let first = monotonic_ns()?
+    if first < 0:
+        return 2
+    let previous = first
+    for i in 0..1024:
+        # The wall clock can be adjusted independently of the counter.
+        if unix_ms()? <= 0:
+            return 3
+        let current = monotonic_ns()?
+        if current < previous:
+            return 4
+        previous = current
+    # Individual readings can tie, but the full sample should show progress.
+    if previous == first:
+        return 5
+    return 0

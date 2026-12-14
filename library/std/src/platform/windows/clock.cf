@@ -1,0 +1,41 @@
+from kernel32 import GetSystemTimeAsFileTime, QueryPerformanceCounter, QueryPerformanceFrequency of c
+
+# floor(ticks * 1e9 / frequency) for the ticks left after whole seconds.
+def fraction_ns(ticks: int, frequency: int) -> int:
+    if ticks <= 9223372036854775807 // 1000000000:
+        return ticks * 1000000000 // frequency
+    # For unusually high frequencies, find the last nanosecond whose
+    # required tick count, ceil(ns * frequency / 1e9), fits in ticks.
+    let whole = frequency // 1000000000
+    let rest = frequency % 1000000000
+    let low = 0
+    let high = 1000000000
+    while high - low > 1:
+        let mid = (low + high) // 2
+        let needed = mid * whole + (mid * rest + 999999999) // 1000000000
+        if needed <= ticks:
+            low = mid
+        else:
+            high = mid
+    return low
+
+def clock_monotonic_ns() -> int raises Error:
+    # LARGE_INTEGER is signed and 64 bits wide on Win64.
+    let frequency = 0
+    let ticks = 0
+    if QueryPerformanceFrequency(&mut frequency) == 0 or frequency <= 0:
+        raise Error(1, "invalid performance counter frequency")
+    if QueryPerformanceCounter(&mut ticks) == 0 or ticks < 0:
+        raise Error(1, "invalid performance counter reading")
+    let seconds = ticks // frequency
+    let nanos = fraction_ns(ticks % frequency, frequency)
+    if seconds > (9223372036854775807 - nanos) // 1000000000:
+        raise Error(2, "performance counter out of range")
+    return seconds * 1000000000 + nanos
+
+def clock_unix_ms() -> int raises Error:
+    # On little-endian Win64 the low and high DWORDs form an unsigned
+    # count of 100 ns intervals since 1601. Divide before shifting epochs.
+    let filetime: u64 = 0
+    GetSystemTimeAsFileTime(&mut filetime)
+    return int(filetime // u64(10000)) - 11644473600000

@@ -1,0 +1,28 @@
+from std.io import read_all_fd
+from std.sys import sys_open, sys_close
+from std.strings import str_matches_at, str_slice
+
+# Both lookups and execve use the initial process environment.
+def process_environment() -> str raises Error:
+    let fd = sys_open("/proc/self/environ", 0)
+    if fd < 0:
+        raise Error(4, "cannot open process environment")
+    let env = ""
+    try:
+        env = read_all_fd(fd)
+    except Error as err:
+        sys_close(fd)
+        raise err
+    sys_close(fd)
+    return env
+
+def platform_env(name: &str, fallback: &str) -> str raises Error:
+    let raw = process_environment()?
+    let start = 0
+    for i in 0..len(raw) + 1:
+        if i == len(raw) or raw[i] == 0:
+            let end = start + len(name)
+            if end < i and raw[end] == '=' and str_matches_at(&raw, name, start):
+                return str_slice(&raw, end + 1, i)
+            start = i + 1
+    return clone *fallback

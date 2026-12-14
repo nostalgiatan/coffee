@@ -1,0 +1,113 @@
+from std.encoding import EncodingCode, base64_encode, base64_decode, hex_encode, hex_decode
+from std.strings import bytes_equal, contains
+from std import eprintln
+
+def check_vector(data: &str, b64: &str, hex: &str) -> bool raises Error:
+    let encoded = base64_encode(data)
+    let digits = hex_encode(data)
+    if not bytes_equal(&encoded, b64) or not bytes_equal(&digits, hex):
+        return False
+    let from_base64 = base64_decode(b64)?
+    let from_hex = hex_decode(hex)?
+    return bytes_equal(&from_base64, data) and bytes_equal(&from_hex, data)
+
+def round_trip(size: int) -> bool raises Error:
+    let data = str_alloc(size)
+    for i in 0..size:
+        str_put(data, i, i & 255)
+    let b64 = base64_encode(&data)
+    let hex = hex_encode(&data)
+    if len(b64) != (size + 2) // 3 * 4 or len(hex) != size * 2:
+        return False
+    let from_base64 = base64_decode(&b64)?
+    let from_hex = hex_decode(&hex)?
+    return bytes_equal(&from_base64, &data) and bytes_equal(&from_hex, &data)
+
+def rejects_base64(text: &str, code: int, detail: &str) -> bool:
+    try:
+        let ignored = base64_decode(text)
+    except Error as err:
+        return err.code == code and contains(&err.note, detail)
+    return False
+
+def rejects_hex(text: &str, code: int, detail: &str) -> bool:
+    try:
+        let ignored = hex_decode(text)
+    except Error as err:
+        return err.code == code and contains(&err.note, detail)
+    return False
+
+def unexpected_encoding(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(unexpected_encoding)
+def main() -> int:
+    # RFC 4648 section 10, with lowercase hex output.
+    if not check_vector("", "", ""):
+        return 1
+    if not check_vector("f", "Zg==", "66"):
+        return 2
+    if not check_vector("fo", "Zm8=", "666f"):
+        return 3
+    if not check_vector("foo", "Zm9v", "666f6f"):
+        return 4
+    if not check_vector("foob", "Zm9vYg==", "666f6f62"):
+        return 5
+    if not check_vector("fooba", "Zm9vYmE=", "666f6f6261"):
+        return 6
+    if not check_vector("foobar", "Zm9vYmFy", "666f6f626172"):
+        return 7
+
+    if not check_vector("\0", "AA==", "00") or not check_vector("\0a\0b\0", "AGEAYgA=", "0061006200"):
+        return 8
+    if not check_vector("\xd3\xdf\xbf", "09+/", "d3dfbf") or not check_vector("\0\xff\x80\0", "AP+AAA==", "00ff8000"):
+        return 9
+    let mixed = hex_decode("00aBcDeF")
+    if not bytes_equal(&mixed, "\0\xab\xcd\xef"):
+        return 10
+    # All byte values, with each possible final group size.
+    for size in 0..259:
+        if not round_trip(size):
+            return 11
+    if not round_trip(8193):
+        return 12
+
+    let length = int(EncodingCode.Length)
+    let character = int(EncodingCode.Character)
+    let padding = int(EncodingCode.Padding)
+    if not rejects_hex("a", length, "even") or not rejects_hex("123", length, "even"):
+        return 13
+    if not rejects_hex("0x12", character, "byte 1") or not rejects_hex("G0", character, "byte 0"):
+        return 14
+    if not rejects_hex("ff 0", character, "byte 2") or not rejects_hex("00\0f", character, "byte 2"):
+        return 15
+    if not rejects_hex("0\xff", character, "byte 1") or not rejects_hex("a:", character, "byte 1"):
+        return 16
+    if not rejects_base64("A", length, "four") or not rejects_base64("Zg", length, "four"):
+        return 17
+    if not rejects_base64("Zm8", length, "four") or not rejects_base64("Zg===", length, "four"):
+        return 18
+    if not rejects_base64("====", padding, "byte 0") or not rejects_base64("A===", padding, "byte 1"):
+        return 19
+    if not rejects_base64("AA=A", padding, "byte 2") or not rejects_base64("AA==AAAA", padding, "byte 2"):
+        return 20
+    if not rejects_base64("AAA=AAAA", padding, "byte 3") or not rejects_base64("=AAA", padding, "byte 0"):
+        return 21
+    # These would produce the same bytes as Zg== and Zm8= if pad bits were ignored.
+    if not rejects_base64("Zh==", padding, "pad bits") or not rejects_base64("Zm9=", padding, "pad bits"):
+        return 22
+    if not rejects_base64("Zm9vZh==", padding, "byte 5") or not rejects_base64("Zm9vZm9=", padding, "byte 6"):
+        return 23
+    if not rejects_base64("-AAA", character, "byte 0") or not rejects_base64("AAA_", character, "byte 3"):
+        return 24
+    if not rejects_base64("AA A", character, "byte 2") or not rejects_base64("AA\nA", character, "byte 2"):
+        return 25
+    if not rejects_base64("A\0==", character, "byte 1") or not rejects_base64("AA\xff=", character, "byte 2"):
+        return 26
+    # Exercise each remaining unused bit on its own.
+    if not rejects_base64("AC==", padding, "pad bits") or not rejects_base64("AE==", padding, "pad bits"):
+        return 27
+    if not rejects_base64("AI==", padding, "pad bits") or not rejects_base64("AAC=", padding, "pad bits"):
+        return 28
+    return 0

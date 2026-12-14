@@ -18,6 +18,10 @@ def send(fd: int, fields: &str) -> void raises Error:
     let body = "{\"jsonrpc\":\"2.0\"," + fields + "}"
     wire_write_fd(fd, &body)?
 
+def open_doc(fd: int, doc: &str, version: int, text: &str) -> void raises Error:
+    let params = doc + ",\"languageId\":\"coffee\",\"version\":" + f"{version}" + ",\"text\":" + json_quote(text) + "}}"
+    send(fd, &("\"method\":\"textDocument/didOpen\",\"params\":" + params))?
+
 def change(fd: int, doc: &str, version: int, text: &str) -> void raises Error:
     let params = doc + ",\"version\":" + f"{version}" + "},\"contentChanges\":[{\"text\":" + json_quote(text) + "}]}"
     send(fd, &("\"method\":\"textDocument/didChange\",\"params\":" + params))?
@@ -27,22 +31,23 @@ def receive(fd: int) -> str raises Error:
     require(json_field_str(&body, "jsonrpc")? == "2.0", "expected JSON-RPC 2.0")?
     return body
 
-def diagnostics(fd: int, uri: &str, broken: bool) -> void raises Error:
+def diagnostics(fd: int, uri: &str, version: int, expected: &str) -> void raises Error:
     let msg = receive(fd)?
     require(json_field_str(&msg, "method")? == "textDocument/publishDiagnostics", "expected diagnostics")?
     let params = json_field_object(&msg, "params")?
-    require(json_field_str(&params, "uri")? == *uri, "wrong diagnostics URI")?
+    require(json_field_str(&params, "uri")? == *uri, &("wrong diagnostics URI: " + msg))?
+    require(json_field_int(&params, "version")? == version, &("wrong diagnostics version: " + msg))?
     let raw = json_field_array(&params, "diagnostics")?
     let items = json_array(&raw, -1)?
-    if not broken:
-        require(items.count == 0, "expected diagnostics to clear")?
+    if len(expected) == 0:
+        require(items.count == 0, &("expected diagnostics to clear: " + msg))?
         return
     for i in 0..items.count:
         let item = items.item_object(i)?
         let message = json_field_str(&item, "message")?
-        if contains(&message, "E200"):
+        if contains(&message, expected):
             return
-    raise Error(1, "missing E200 for unsaved text")
+    raise Error(1, "missing " + expected + " in " + msg)
 
 @catch(fail)
 def main() -> int:
@@ -59,19 +64,27 @@ def main() -> int:
     write_file("coffee.toml", "[package]\nname = \"app\"\n[dependencies]\ntools = {path = \"lib\", version = \"^1.0.0\"}\n")
     write_file("lib/coffee.toml", "[package]\nname = \"tools\"\nversion = \"1.1.0\"\n")
     write_file("lib/src/tools.cf", "# disk module\ndef answer() -> int:\n    return 42\n")
+    let middle = "from tools import answer as go\ndef value() -> int: return go()\n"
+    write_file("lib/src/middle.cf", &middle)
     let uri = path_uri(&(root + "/未保存 file.cf"))
     let dep_uri = path_uri(&(root + "/lib/src/tools.cf"))
     let dep = "{\"textDocument\":{\"uri\":" + json_quote(&dep_uri)
     let doc = "{\"textDocument\":{\"uri\":" + json_quote(&uri)
+    let mid_uri = path_uri(&(root + "/lib/src/middle.cf"))
+    let mid = "{\"textDocument\":{\"uri\":" + json_quote(&mid_uri)
+    let other_uri = path_uri(&(root + "/other/tools.cf"))
+    let other = "{\"textDocument\":{\"uri\":" + json_quote(&other_uri)
+    let peer_uri = path_uri(&(root + "/other/peer.cf"))
+    let peer = "{\"textDocument\":{\"uri\":" + json_quote(&peer_uri)
     let bad = "def main() -> int:\n    return missing\n"
     let good = "from tools import answer as go\ndef main() -> int:\n    return len(\"😀😀\") + go()\n"
     let requests = FileWriter.create("requests")
     let fd = requests.fd
     send(fd, "\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}")
     send(fd, "\"method\":\"initialized\",\"params\":{}")
-    send(fd, &("\"method\":\"textDocument/didOpen\",\"params\":" + doc + ",\"languageId\":\"coffee\",\"version\":1,\"text\":" + json_quote(&bad) + "}}"))
+    open_doc(fd, &doc, 1, &bad)
     let overlay = "# unsaved\n# moved\ndef answer() -> int:\n    return 43\n"
-    send(fd, &("\"method\":\"textDocument/didOpen\",\"params\":" + dep + ",\"languageId\":\"coffee\",\"version\":1,\"text\":" + json_quote(&overlay) + "}}"))
+    open_doc(fd, &dep, 1, &overlay)
     let batch = doc + ",\"version\":3},\"contentChanges\":[{\"text\":\"\"},{\"text\":" + json_quote(&good) + "}]}"
     send(fd, &("\"method\":\"textDocument/didChange\",\"params\":" + batch))
     change(fd, &doc, 2, &bad)
@@ -80,7 +93,29 @@ def main() -> int:
     send(fd, &("\"method\":\"textDocument/didClose\",\"params\":" + dep + "}}"))
     send(fd, &("\"id\":3,\"method\":\"textDocument/definition\",\"params\":" + doc + "},\"position\":{\"line\":2,\"character\":26}}"))
     change(fd, &doc, 4, &bad)
+    # The middle module is initially only on disk. A same-named file in
+    # another directory must not trigger a publication for the importer.
+    change(fd, &doc, 5, "import middle as m\ndef main() -> int: return m.value()\n")
+    let renamed = "def renamed() -> int: return 9\n"
+    open_doc(fd, &other, 1, &renamed)
+    open_doc(fd, &dep, 7, &renamed)
+    open_doc(fd, &mid, 2, &middle)
+    change(fd, &dep, 8, &overlay)
+    change(fd, &dep, 7, &renamed)
+    change(fd, &other, 2, &overlay)
+    # Removing the edge must also drop the app's transitive dependency.
+    change(fd, &mid, 3, "def value() -> int: return 0\n")
+    change(fd, &dep, 9, &renamed)
+    send(fd, &("\"method\":\"textDocument/didClose\",\"params\":" + mid + "}}"))
+    send(fd, &("\"method\":\"textDocument/didClose\",\"params\":" + dep + "}}"))
     send(fd, &("\"method\":\"textDocument/didClose\",\"params\":" + doc + "}}"))
+    # A previously missing file completes a cycle. Neither buffer exists
+    # on disk. Closing the first one also moves peer to another slot.
+    change(fd, &other, 3, "from peer import second\ndef first() -> int: return second()\n")
+    open_doc(fd, &peer, 1, "from tools import first\ndef second() -> int: return 1\n")
+    change(fd, &peer, 2, "from tools import first\ndef second() -> int: return 2\n")
+    send(fd, &("\"method\":\"textDocument/didClose\",\"params\":" + other + "}}"))
+    open_doc(fd, &other, 4, "def first() -> int: return 4\n")
     send(fd, "\"id\":2,\"method\":\"shutdown\",\"params\":null")
     send(fd, "\"method\":\"exit\"")
     requests.close()
@@ -95,9 +130,9 @@ def main() -> int:
     require(json_field_int(&init, "id") == 1, "initialize id")
     let result = json_field_object(&init, "result")
     json_field_object(&result, "capabilities")
-    diagnostics(stream, &uri, True)
-    diagnostics(stream, &dep_uri, False)
-    diagnostics(stream, &uri, False)
+    diagnostics(stream, &uri, 1, "E200")
+    diagnostics(stream, &dep_uri, 1, "")
+    diagnostics(stream, &uri, 3, "")
     # Version 2 must neither publish nor replace the version 3 snapshot.
     let jump = receive(stream)
     require(json_field_str(&jump, "id") == "jump", "definition id")
@@ -106,14 +141,44 @@ def main() -> int:
     let span = json_field_object(&target, "range")
     let start = json_field_object(&span, "start")
     require(json_field_int(&start, "line") == 2 and json_field_int(&start, "character") == 4, "unsaved answer location")
-    diagnostics(stream, &dep_uri, False)
+    diagnostics(stream, &dep_uri, 1, "")
+    diagnostics(stream, &uri, 3, "")
     let disk = receive(stream)
     let disk_target = json_field_object(&disk, "result")
     let disk_span = json_field_object(&disk_target, "range")
     let disk_start = json_field_object(&disk_span, "start")
     require(json_field_int(&disk_start, "line") == 1, "disk after didClose")
-    diagnostics(stream, &uri, True)
-    diagnostics(stream, &uri, False)
+    diagnostics(stream, &uri, 4, "E200")
+    diagnostics(stream, &uri, 5, "")
+    diagnostics(stream, &other_uri, 1, "")
+    diagnostics(stream, &dep_uri, 7, "")
+    diagnostics(stream, &uri, 5, "has no declaration 'answer'")
+    diagnostics(stream, &mid_uri, 2, "has no declaration 'answer'")
+    diagnostics(stream, &uri, 5, "has no declaration 'answer'")
+    diagnostics(stream, &dep_uri, 8, "")
+    diagnostics(stream, &uri, 5, "")
+    diagnostics(stream, &mid_uri, 2, "")
+    diagnostics(stream, &other_uri, 2, "")
+    diagnostics(stream, &mid_uri, 3, "")
+    diagnostics(stream, &uri, 5, "")
+    diagnostics(stream, &dep_uri, 9, "")
+    # Closing middle restores the disk edge, closing tools fixes the app.
+    diagnostics(stream, &mid_uri, 3, "")
+    diagnostics(stream, &uri, 5, "has no declaration 'answer'")
+    diagnostics(stream, &dep_uri, 9, "")
+    diagnostics(stream, &uri, 5, "")
+    diagnostics(stream, &uri, 5, "")
+    diagnostics(stream, &other_uri, 3, "module 'peer' not found")
+    diagnostics(stream, &peer_uri, 1, "")
+    diagnostics(stream, &other_uri, 3, "")
+    diagnostics(stream, &peer_uri, 2, "")
+    diagnostics(stream, &other_uri, 3, "")
+    diagnostics(stream, &other_uri, 3, "")
+    # Peer now resolves tools via -I, where 'first' is absent.
+    diagnostics(stream, &peer_uri, 2, "has no declaration 'first'")
+    # Reopening the nearer path supersedes the successful -I lookup.
+    diagnostics(stream, &other_uri, 4, "")
+    diagnostics(stream, &peer_uri, 2, "")
     let done = receive(stream)
     require(json_field_int(&done, "id") == 2 and json_field_scalar(&done, "result").kind == JsonScalarKind.Null, "shutdown")
     require(wire_read_fd(stream) == "", "unexpected trailing frame")

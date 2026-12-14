@@ -94,6 +94,11 @@ mkdir app
         frame '{"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{"textDocument":'"$doc"',"position":{"line":3,"character":13}}}'
         frame '{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///C:/coffee/%E6%B5%8B%20a.cf","version":2},"contentChanges":[{"text":"def test() -> int:\n    return missing()\n"}]}}'
         frame '{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":'"$doc"'}}'
+        # A previously missing import is provided by an editor buffer,
+        # then disappears. The unmodified importer must get all three reports.
+        frame '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///C:/coffee/client.cf","version":1,"text":"from supplied import answer\ndef test() -> int:\n    return answer()\n"}}}'
+        frame '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///C:/coffee/supplied.cf","version":1,"text":"def answer() -> int:\n    return 42\n"}}}'
+        frame '{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///C:/coffee/supplied.cf"}}}'
         frame '{"jsonrpc":"2.0","id":3,"method":"shutdown"}'
         frame '{"jsonrpc":"2.0","method":"exit"}'
     } > requests
@@ -102,6 +107,9 @@ mkdir app
     cmp direct project
     grep -qF 'src/main.cf' direct
     grep -qF '"version":2,"diagnostics":[{"severity":1' direct
+    client='"uri":"file:///C:/coffee/client.cf","version":1,"diagnostics":'
+    test "$(grep -Fc "${client}[]" direct)" = 1
+    test "$(grep -Fc "${client}[{" direct)" = 2
     grep -qF '"id":3,"result":null' direct
 )
 mkdir worker

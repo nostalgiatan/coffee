@@ -60,12 +60,20 @@ def import_members(src: &Txt, tk: &Tokens, start: int, module: &mut Txt, mut nat
 
 # Only std and std.* use the standard library layout. An unrelated fs.cf
 # beside the entry must never satisfy "from std.fs import ...".
-def from_dirs(module: &Txt, dir: &Txt, root: &Txt, dirs: &Txt, leaf: &mut Txt) -> Txt:
+def from_dirs(module: &Txt, dir: &Txt, root: &Txt, dirs: &Txt, windows: bool, leaf: &mut Txt) -> Txt:
     let stdlib = module.is("std") or find_in(module, 0, module.n, "std.") == 0
     let begin = 0
     if stdlib and module.n > 3:
         begin = 4
     let sub = new_txt()
+    # std.platform.<module> always belongs to the selected target. Do
+    # not probe the other OS, even when its source happens to be installed.
+    if stdlib and module.n > 13 and find_in(module, 0, 13, "std.platform.") == 0:
+        begin = 13
+        if windows:
+            sub.put("/platform/windows")
+        else:
+            sub.put("/platform/linux")
     for i in begin..module.n:
         if module.b[i] == '.':
             sub.put_byte('/')

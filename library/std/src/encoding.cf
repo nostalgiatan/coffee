@@ -1,0 +1,105 @@
+# RFC 4648 byte strings. Error offsets are zero-based byte positions.
+enum EncodingCode:
+    Ok
+    Length
+    Character
+    Padding
+
+# Emit lowercase hex and accept either case on input.
+def hex_encode(data: &str) -> str:
+    let digits = "0123456789abcdef"
+    let result = str_alloc(len(data) * 2)
+    for i in 0..len(data):
+        let b = int(data[i])
+        str_put(result, 2 * i, int(digits[b >> 4]))
+        str_put(result, 2 * i + 1, int(digits[b & 15]))
+    return result
+
+def hex_value(text: &str, at: int) -> int raises Error:
+    let c = int(text[at])
+    if c >= '0' and c <= '9':
+        return c - '0'
+    if c >= 'a' and c <= 'f':
+        return c - 'a' + 10
+    if c >= 'A' and c <= 'F':
+        return c - 'A' + 10
+    raise Error(int(EncodingCode.Character), f"hex byte {at}: expected hex digit")
+
+def hex_decode(text: &str) -> str raises Error:
+    if len(text) % 2 != 0:
+        raise Error(int(EncodingCode.Length), "hex requires an even number of digits")
+    let result = str_alloc(len(text) // 2)
+    for i in 0..len(result):
+        let high = hex_value(text, 2 * i)?
+        let low = hex_value(text, 2 * i + 1)?
+        str_put(result, i, (high << 4) | low)
+    return result
+
+# Standard alphabet, mandatory padding for partial groups, no line breaks.
+def base64_encode(data: &str) -> str:
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let groups = (len(data) + 2) // 3
+    let result = str_alloc(groups * 4)
+    for group in 0..groups:
+        let i = group * 3
+        let j = group * 4
+        let word = int(data[i]) << 16
+        if i + 1 < len(data):
+            word = word | (int(data[i + 1]) << 8)
+        if i + 2 < len(data):
+            word = word | int(data[i + 2])
+        str_put(result, j, int(alphabet[word >> 18]))
+        str_put(result, j + 1, int(alphabet[(word >> 12) & 63]))
+        if i + 1 < len(data):
+            str_put(result, j + 2, int(alphabet[(word >> 6) & 63]))
+        else:
+            str_put(result, j + 2, '=')
+        if i + 2 < len(data):
+            str_put(result, j + 3, int(alphabet[word & 63]))
+        else:
+            str_put(result, j + 3, '=')
+    return result
+
+def base64_value(text: &str, at: int) -> int raises Error:
+    let c = int(text[at])
+    if c >= 'A' and c <= 'Z':
+        return c - 'A'
+    if c >= 'a' and c <= 'z':
+        return c - 'a' + 26
+    if c >= '0' and c <= '9':
+        return c - '0' + 52
+    if c == '+':
+        return 62
+    if c == '/':
+        return 63
+    if c == '=':
+        raise Error(int(EncodingCode.Padding), f"Base64 byte {at}: misplaced padding")
+    raise Error(int(EncodingCode.Character), f"Base64 byte {at}: invalid character")
+
+def base64_decode(text: &str) -> str raises Error:
+    let n = len(text)
+    if n % 4 != 0:
+        raise Error(int(EncodingCode.Length), "Base64 length must be a multiple of four")
+    # Only the final two positions can be padding. Reject any other '=' as we go.
+    let padding = 0
+    if n > 0 and text[n - 1] == '=':
+        padding = 1
+        if text[n - 2] == '=':
+            padding = 2
+    let result = str_alloc(n // 4 * 3 - padding)
+    let pending = 0
+    let bits = 0
+    let j = 0
+    for i in 0..n - padding:
+        let digit = base64_value(text, i)?
+        pending = (pending << 6) | digit
+        bits += 6
+        if bits >= 8:
+            bits -= 8
+            str_put(result, j, pending >> bits)
+            j += 1
+            pending = pending & ((1 << bits) - 1)
+    # The final sextet has four unused bits before '==' or two before '='.
+    if pending != 0:
+        raise Error(int(EncodingCode.Padding), f"Base64 byte {n - padding - 1}: nonzero pad bits")
+    return result

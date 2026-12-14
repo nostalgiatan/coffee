@@ -7,6 +7,8 @@ from timing import *
 
 class Flat:
     modules: ModuleCache
+    # Target OS of std.platform.*, independent of the build host.
+    windows: bool
     # Editors can supply unsaved sources without changing import precedence.
     source_reader: def(&Txt) -> Txt
     out: Txt
@@ -315,7 +317,7 @@ class Flat:
     def import_unit(mut self, dir: &Txt, module: &Txt, scope: &mut ModuleScope, u: int, ln: int) -> int:
         let found = new_txt()
         let leaf = new_txt()
-        let all = from_dirs(module, dir, &self.root, &self.dirs, &mut leaf)
+        let all = from_dirs(module, dir, &self.root, &self.dirs, self.windows, &mut leaf)
         let text = self.find_in_dirs(&all, &leaf, &txt_of(".cf"), &mut found)
         if text.n < 0:
             self.count_error()
@@ -416,7 +418,7 @@ def count_lines(t: &Txt) -> int:
 def new_flat() -> Flat:
     let reader = def(path: &Txt) -> Txt:
         return read_file(path)
-    return Flat(source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), src_line=1, nseg=0, lines=0, cur_unit=-1)
+    return Flat(windows=False, source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), src_line=1, nseg=0, lines=0, cur_unit=-1)
 
 def module_path(path: &Txt, cwd: &Txt) -> Txt:
     # Use the same key for e.g. ./pkg/x.cf and pkg//x.cf. Preserve ".."

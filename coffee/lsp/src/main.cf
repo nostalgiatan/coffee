@@ -7,6 +7,7 @@ from wire import *
 from std.json import JsonCode, JsonReader, json_field_reader, json_field_str, json_field_object, json_field_array, json_field_int, json_array
 from std.strings import str_slice, bytes_equal
 from std.io import write_all_fd
+from std.maps import StrMap
 
 def rpc_result(id: &str, value: &str) -> void raises Error:
     rpc_write(&("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":" + value + "}"))?
@@ -32,6 +33,23 @@ def publish(document: &Document, diagnostics: &str) -> void raises Error:
     let params = "{\"uri\":" + json_quote(&document.uri) + ",\"version\":" + f"{document.version}" + ",\"diagnostics\":" + diagnostics + "}"
     rpc_write(&("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":" + params + "}"))?
 
+def diagnose(args: &Args, index: int) -> void raises Error:
+    let doc = &workspace.documents[index]
+    let result = Analysis(reply="", probes="")
+    try:
+        result = analyze(args, &doc.path, &doc.text, -1)
+        workspace.documents[index].imports = result.import_set()
+    except Error as err:
+        result.reply = "[" + finding(&doc.text, 0, 0, &err.note) + "]"
+    publish(doc, &result.reply)?
+
+# Each document already tracks transitive paths. A single pass handles
+# cycles and shared dependencies without recursively notifying importers.
+def refresh_importers(args: &Args, path: &str, skip: int) -> void raises Error:
+    for i in 0..workspace.count:
+        if i != skip and workspace.documents[i].imports.contains(path):
+            diagnose(args, i)?
+
 class Server:
     ready: bool
     stopped: bool
@@ -48,11 +66,13 @@ class Server:
         let index = self.lookup(&uri)
         if bytes_equal(method, "textDocument/didClose"):
             if index >= 0:
+                let path = clone workspace.documents[index].path
                 publish(&workspace.documents[index], "[]")?
                 workspace.count -= 1
                 if index != workspace.count:
                     workspace.documents[index] = clone workspace.documents[workspace.count]
-                workspace.documents[workspace.count] = Document(uri="", path="", text="", version=0)
+                workspace.documents[workspace.count] = Document(uri="", path="", text="", version=0, imports=StrMap.new())
+                refresh_importers(args, &path, -1)?
             return
         let version = json_field_int(&item, "version")?
         if index >= 0 and version <= workspace.documents[index].version:
@@ -70,7 +90,7 @@ class Server:
                     workspace.documents = buf_resize(workspace.documents, workspace.count * 2)
                 index = workspace.count
                 workspace.count += 1
-            workspace.documents[index] = Document(uri=uri, path=path, text=text, version=version)
+            workspace.documents[index] = Document(uri=uri, path=path, text=text, version=version, imports=StrMap.new())
         else:
             if index < 0:
                 return
@@ -89,13 +109,8 @@ class Server:
             let text = json_field_str(&change, "text")?
             workspace.documents[index].text = text
             workspace.documents[index].version = version
-        let doc = &workspace.documents[index]
-        let findings = ""
-        try:
-            findings = analyze(args, &doc.path, &doc.text, -1)
-        except Error as err:
-            findings = "[" + finding(&doc.text, 0, 0, &err.note) + "]"
-        publish(doc, &findings)?
+        diagnose(args, index)?
+        refresh_importers(args, &workspace.documents[index].path, index)?
 
     def definition(self, args: &Args, params: &str) -> str raises Error:
         let item = json_field_object(params, "textDocument")?
@@ -111,7 +126,8 @@ class Server:
         if pos < 0:
             return "null"
         try:
-            return analyze(args, &doc.path, &doc.text, pos)
+            let result = analyze(args, &doc.path, &doc.text, pos)
+            return clone result.reply
         except Error as err:
             raise Error(-32603, clone err.note)
 

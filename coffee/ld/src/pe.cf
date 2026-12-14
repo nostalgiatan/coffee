@@ -46,7 +46,27 @@ def pe_member(list: &str, name: &Txt) -> bool:
             start = i + 1
     return False
 
-def pe_import(name: &Txt, jit: bool, spelling: &mut Txt) -> int:
+# A program can use several system DLLs without pulling in cfjit.dll.
+# Bit positions match the import table groups below.
+def pe_libraries(libs: &Txt) -> int:
+    let mask = 1
+    let lib = new_txt()
+    for i in 0..libs.n:
+        if libs.b[i] != 10:
+            lib.put_byte(libs.b[i])
+            continue
+        if lib.is("cfjit"):
+            mask = mask | 2
+        elif lib.is("kernel32"):
+            mask = mask | 4
+        elif lib.is("shell32"):
+            mask = mask | 8
+        elif not lib.is("msvcrt"):
+            return -1
+        lib.clear()
+    return mask
+
+def pe_import(name: &Txt, libraries: int, spelling: &mut Txt) -> int:
     if pe_member("malloc calloc realloc free memcpy memmove memset memcmp memchr strlen strcmp strncmp strcpy strncpy strcat strncat strchr strrchr strstr strtol strtoul strtod strspn strcspn strpbrk strcoll strxfrm", name) or pe_member("exit _exit abort atexit puts putchar printf fprintf sprintf sscanf scanf fscanf getchar fgetc fputc fputs fgets fopen fclose fflush fread fwrite fseek ftell feof ferror perror rewind remove rename tmpfile clearerr setbuf setvbuf ungetc", name) or pe_member("abs labs atof atoi atol rand srand getenv system isalpha isalnum isdigit isspace islower isupper tolower toupper qsort bsearch sin cos tan asin acos atan atan2 sinh cosh tanh exp log log10 pow sqrt ceil floor fabs fmod fmodf", name):
         spelling.put_all(name)
         return 0
@@ -54,7 +74,16 @@ def pe_import(name: &Txt, jit: bool, spelling: &mut Txt) -> int:
         spelling.put("_")
         spelling.put_all(name)
         return 0
-    if jit and pe_member("cfjit_new cfjit_close cfjit_free cfjit_register cfjit_register_parallel cfjit_load cfjit_unsafe_sym cfjit_call_i64v cfjit_call_void cfjit_map_i64 cfjit_unload cfjit_replace", name):
+    if pe_member("_wopen", name):
+        spelling.put_all(name)
+        return 0
+    if (libraries & 4) != 0 and pe_member("GetCommandLineW LocalFree WideCharToMultiByte MultiByteToWideChar GetSystemTimeAsFileTime QueryPerformanceCounter QueryPerformanceFrequency GetEnvironmentVariableW SetLastError GetLastError CreateProcessW CloseHandle WaitForSingleObject GetExitCodeProcess", name):
+        spelling.put_all(name)
+        return 2
+    if (libraries & 8) != 0 and name.is("CommandLineToArgvW"):
+        spelling.put_all(name)
+        return 3
+    if (libraries & 2) != 0 and pe_member("cfjit_new cfjit_close cfjit_free cfjit_register cfjit_register_parallel cfjit_load cfjit_unsafe_sym cfjit_call_i64v cfjit_call_void cfjit_map_i64 cfjit_unload cfjit_replace", name):
         spelling.put_all(name)
         return 1
     return -1
@@ -139,10 +168,13 @@ class PeImports:
 
     def build(mut self, at: int, code: &mut Txt) -> Txt:
         let out = new_txt()
-        let ndll = 1
+        let present = new_buf(int, 4)
+        let ndll = 0
         for i in 0..self.dll.n:
-            if self.dll.b[i] == 1:
-                ndll = 2
+            let d = self.dll.b[i]
+            if present[d] == 0:
+                present[d] = 1
+                ndll += 1
         self.dirs = (ndll + 1) * 20
         self.iat_size = (self.dll.n + ndll) * 8
         let first = align_to(self.dirs, 8)
@@ -150,15 +182,23 @@ class PeImports:
         put_zeros(&mut out, names)
         out.put_all(&self.names)
         let pos = first
-        for d in 0..ndll:
-            wr32(&mut out, d * 20, at + pos + self.iat_size)
+        let desc = 0
+        for d in 0..4:
+            if present[d] == 0:
+                continue
+            wr32(&mut out, desc, at + pos + self.iat_size)
             let dll_name = at + out.n
-            wr32(&mut out, d * 20 + 12, dll_name)
-            wr32(&mut out, d * 20 + 16, at + pos)
+            wr32(&mut out, desc + 12, dll_name)
+            wr32(&mut out, desc + 16, at + pos)
+            desc += 20
             if d == 0:
                 out.put("msvcrt.dll")
-            else:
+            elif d == 1:
                 out.put("cfjit.dll")
+            elif d == 2:
+                out.put("kernel32.dll")
+            else:
+                out.put("shell32.dll")
             out.put_byte(0)
             for i in 0..self.dll.n:
                 if self.dll.b[i] == d:
@@ -272,7 +312,7 @@ def pe_image(code: &Txt, ro: &Txt, data: &Txt, imports: &Txt, fix: &Txt, imp: &P
     pe_align(&mut out, 512)
     return out
 
-def pe_link(obj: &Txt, jit: bool) -> Txt:
+def pe_link(obj: &Txt, libraries: int) -> Txt:
     if obj.n < 20 or rd16(obj, 0) != 0x8664 or rd16(obj, 16) != 0:
         return pe_error("expected AMD64 COFF")
     let n = rd16(obj, 2)
@@ -303,7 +343,19 @@ def pe_link(obj: &Txt, jit: bool) -> Txt:
     # the relocated main pointer, then exit(eax) to flush CRT streams.
     let code = new_txt()
     put32(&mut code, 0x28ec8348)  # sub rsp,40
+    # Like the Win64 tool hosts, use byte streams. CRT text mode expands
+    # LF to CRLF on write and truncates reads at the first Ctrl-Z.
+    let modes = new_col()
+    for fd in 0..3:
+        code.put_byte(0xb9)  # mov ecx,fd
+        put32(&mut code, fd)
+        code.put_byte(0xba)  # mov edx,_O_BINARY
+        put32(&mut code, 0x8000)
+        code.put_byte(0xe8)
+        modes.push(code.n)
+        put32(&mut code, 0)
     put16(&mut code, 0x15ff)  # call [rip+disp32]
+    let main_fixup = code.n
     put32(&mut code, 0)
     put16(&mut code, 0xc189)  # mov ecx,eax
     code.put_byte(0xe8)  # call exit thunk, one byte past the trap
@@ -311,6 +363,10 @@ def pe_link(obj: &Txt, jit: bool) -> Txt:
     code.put_byte(0xcc)
     let imp = PeImports(names=new_txt(), off=new_col(), dll=new_col(), stub=new_col(), dirs=0, iat_size=0)
     imp.add(0, &txt_of("exit"), &mut code)
+    let set_mode = code.n
+    for i in 0..modes.n:
+        wr32(&mut code, modes.b[i], set_mode - modes.b[i] - 4)
+    imp.add(0, &txt_of("_setmode"), &mut code)
     for id in 2..ns:
         if used[id] == 0:
             continue
@@ -319,7 +375,7 @@ def pe_link(obj: &Txt, jit: bool) -> Txt:
             used[id] = 4096 + imp.stub.b[0]
             continue
         let spelling = new_txt()
-        let library = pe_import(&name, jit, &mut spelling)
+        let library = pe_import(&name, libraries, &mut spelling)
         if library < 0:
             return pe_error(&f"unsupported import '{txt_str(&name)}'")
         used[id] = 4096 + code.n
@@ -335,7 +391,7 @@ def pe_link(obj: &Txt, jit: bool) -> Txt:
     pe_align(&mut ro, 8)
     let main_ptr = sec.rva[rs] + ro.n
     put64(&mut ro, pe_base() + sec.rva[root])
-    wr32(&mut code, 6, main_ptr - 4106)
+    wr32(&mut code, main_fixup, main_ptr - (4096 + main_fixup + 4))
     let data = new_txt()
     let data_at = align_to(sec.rva[rs] + ro.n, 4096)
     if rs < n and (rd32(obj, 20 + rs * 40 + 36) & 0x80000000) != 0:
