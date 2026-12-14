@@ -35,8 +35,7 @@ def macho_pool(o: &Obj, a: &Asm) -> bool:
             return True
     return False
 
-# Symbol 1 denotes the whole read-only pool. Validate the exact instruction
-# forms produced by lea_rip and a64_adr_sym, including both halves of ADRP/ADD.
+# Check address loads, including both halves of an ARM64 page pair.
 def macho_literal(a: &Asm, k: int, arm: bool, size: int) -> bool:
     let at = a.rl_at[k]
     let off = a.rl_add[k]
@@ -48,7 +47,7 @@ def macho_literal(a: &Asm, k: int, arm: bool, size: int) -> bool:
         return False
     if a.rl_ty[k] != r_a64_add_lo12() or a.rl_ty[k - 1] != r_a64_adr_page():
         return False
-    if a.rl_at[k - 1] != at - 4 or a.rl_sym[k - 1] != 1 or a.rl_add[k - 1] != off:
+    if a.rl_at[k - 1] != at - 4 or a.rl_sym[k - 1] != a.rl_sym[k] or a.rl_add[k - 1] != off:
         return False
     let page = a64_get(a, at - 4)
     let rd = page & 31
@@ -71,7 +70,7 @@ def macho_float(o: &Obj, a: &Asm, k: int) -> bool:
     return a.c.b[at - 3] == 0x0f and a.c.b[at - 2] == 0x10 and (a.c.b[at - 1] & 0xc7) == 5 and a64_get(a, at) == 0
 
 # ARM64_RELOC_ADDEND precedes the relocation it modifies. Both halves
-# refer to the local __const symbol (index 0), with the same signed addend.
+# refer to the same symbol with the same signed addend.
 def macho_page(t: &mut Txt, at: int, off: int, flags: int) -> void:
     if off != 0:
         w32(t, at)
@@ -91,18 +90,28 @@ def macho_relocs(t: &mut Txt, o: &Obj, a: &Asm, arm: bool, index: &buf<int>) -> 
             say(f"macho: invalid relocation offset {at}\n")
             return False
         limit = at
-        if id == 1 and macho_literal(a, k, arm, o.ro.n):
+        # Address loads can point at the literal pool or a symbol in this
+        # object. An imported address would need a GOT relocation.
+        let addr = -1
+        let size = 0
+        if id == 1:
+            addr = 0
+            size = o.ro.n
+        elif id >= 2 and id - 2 < o.ns and o.s_def[id - 2] >= 0:
+            addr = index[id - 2]
+            size = o.s_size[id - 2]
+        if addr >= 0 and macho_literal(a, k, arm, size):
             if arm:
-                macho_page(t, at, a.rl_add[k], 0x4c000000)  # PAGEOFF12
-                macho_page(t, at - 4, a.rl_add[k], 0x3d000000)  # PAGE21
+                macho_page(t, at, a.rl_add[k], 0x4c000000 | addr)  # PAGEOFF12
+                macho_page(t, at - 4, a.rl_add[k], 0x3d000000 | addr)  # PAGE21
                 k -= 1
                 limit -= 4
             else:
                 w32(t, at)
-                w32(t, 0x1d000000)  # X86_64_RELOC_SIGNED
-        elif not arm and id >= 2 and id - 2 < o.ns and a.rl_ty[k] == r_pc32() and macho_float(o, a, k):
+                w32(t, 0x1d000000 | addr)  # X86_64_RELOC_SIGNED
+        elif not arm and id >= 2 and id - 2 < o.ns and o.s_sec[id - 2] == 1 and a.rl_ty[k] == r_pc32() and macho_float(o, a, k):
             continue
-        elif id >= 2 and id - 2 < o.ns and macho_branch(a, k, arm):
+        elif id >= 2 and id - 2 < o.ns and o.s_sec[id - 2] == 1 and macho_branch(a, k, arm):
             w32(t, at)
             # BRANCH26 / BRANCH, extern=1, length=2, pcrel=1
             w32(t, 0x2d000000 | index[id - 2])
@@ -115,7 +124,10 @@ def macho_section(t: &mut Txt, name: &str, addr: int, size: int, off: int, rel: 
     t.put(name)
     pad_to(t, 8)
     w64(t, 0)
-    t.put("__TEXT")
+    if *name == "__data":
+        t.put("__DATA")
+    else:
+        t.put("__TEXT")
     pad_to(t, 8)
     w64(t, 0)
     w64(t, addr)
@@ -132,8 +144,8 @@ def macho_section(t: &mut Txt, name: &str, addr: int, size: int, off: int, rel: 
         w32(t, 0)
 
 def write_macho(o: &Obj, a: &Asm, arm: bool) -> Txt:
-    if o.data.n != 0 or o.dbg.n != 0:
-        say("macho: writable data and debug sections are unsupported\n")
+    if o.dbg.n != 0:
+        say("macho: debug sections are unsupported\n")
         return new_txt()
     if a.acc.sbx or (arm and a.c.n % 4 != 0):
         say("macho: unsupported sandbox or misaligned code\n")
@@ -144,6 +156,11 @@ def write_macho(o: &Obj, a: &Asm, arm: bool) -> Txt:
     if macho_pool(o, a):
         locals = 1
         size = ro + o.ro.n
+    let data = (size + 15) // 16 * 16
+    let sections = 1 + locals
+    if o.data.n > 0:
+        sections += 1
+        size = data + o.data.n
     # r_address is signed and r_symbolnum has only 24 bits.
     if size > 0x7fffffff or o.ns + locals > 0x1000000:
         say("macho: too much code or data, or too many symbols\n")
@@ -169,7 +186,8 @@ def write_macho(o: &Obj, a: &Asm, arm: bool) -> Txt:
             let addr = o.s_def[k]
             if (addr < 0) != (group == 1):
                 continue
-            if o.s_sec[k] != 1 or addr < -1 or (addr < 0 and o.s_size[k] != 0):
+            let writable = o.s_sec[k] == 8 and addr >= 0
+            if (o.s_sec[k] != 1 and not writable) or addr < -1 or (addr < 0 and o.s_size[k] != 0):
                 say(f"macho: unsupported symbol {k + 2}\n")
                 return new_txt()
             let p = o.s_name[k]
@@ -190,14 +208,21 @@ def write_macho(o: &Obj, a: &Asm, arm: bool) -> Txt:
             names.put_byte(0)
             if addr >= 0:
                 let span = o.s_size[k]
-                if span <= 0 or addr > a.c.n - span or (arm and (addr % 4 != 0 or span % 4 != 0)):
+                let section = 1
+                if writable:
+                    if span <= 0 or addr > o.data.n - span:
+                        say(f"macho: invalid data range for symbol {k + 2}\n")
+                        return new_txt()
+                    section = sections
+                    addr += data
+                elif span <= 0 or addr > a.c.n - span or (arm and (addr % 4 != 0 or span % 4 != 0)):
                     say(f"macho: invalid function range for symbol {k + 2}\n")
                     return new_txt()
                 let flags = 0x0f  # N_SECT | N_EXT
                 if elf_hide and o.s_pub[k] == 0:
                     flags = flags | 0x10  # N_PEXT
                 syms.put_byte(flags)
-                syms.put_byte(1)
+                syms.put_byte(section)
                 defs += 1
             else:
                 syms.put_byte(1)  # N_UNDF | N_EXT
@@ -209,7 +234,7 @@ def write_macho(o: &Obj, a: &Asm, arm: bool) -> Txt:
     let records = new_txt()
     if not macho_relocs(&mut records, o, a, arm, &index):
         return new_txt()
-    let segment = 72 + 80 * (1 + locals)
+    let segment = 72 + 80 * sections
     let commands = segment + 24 + 24 + 80
     let code = (32 + commands + 15) // 16 * 16
     let rel = (code + size + 7) // 8 * 8
@@ -241,7 +266,7 @@ def write_macho(o: &Obj, a: &Asm, arm: bool) -> Txt:
     w64(&mut out, size)
     w32(&mut out, 7)
     w32(&mut out, 7)
-    w32(&mut out, 1 + locals)
+    w32(&mut out, sections)
     w32(&mut out, 0)
     let flags = 0x80000400  # pure instructions unless the text has a constant pool
     if not arm and records.n < 8 * a.nrl:
@@ -249,6 +274,9 @@ def write_macho(o: &Obj, a: &Asm, arm: bool) -> Txt:
     macho_section(&mut out, "__text", 0, a.c.n, code, rel, records.n // 8, flags)
     if locals != 0:
         macho_section(&mut out, "__const", ro, o.ro.n, code + ro, 0, 0, 0)
+
+    if o.data.n > 0:
+        macho_section(&mut out, "__data", data, o.data.n, code + data, 0, 0, 0)
 
     w32(&mut out, 0x32)  # LC_BUILD_VERSION
     w32(&mut out, 24)
@@ -279,13 +307,16 @@ def write_macho(o: &Obj, a: &Asm, arm: bool) -> Txt:
             if a.rl_ty[k] == r_pc32():
                 # SIGNED measures from the end of the displacement.
                 let off = a.rl_add[k] + 4
-                if a.rl_sym[k] != 1:
+                if a.rl_sym[k] != 1 and macho_float(o, a, k):
                     off = o.s_def[a.rl_sym[k] - 2] + a.rl_add[k] - a.rl_at[k]
                 for i in 0..4:
                     out.b[code + a.rl_at[k] + i] = (off >> (8 * i)) & 255
     if locals != 0:
         pad_to(&mut out, 16)
         o.dump_ro(&mut out)
+    if o.data.n > 0:
+        pad_to(&mut out, 16)
+        o.dump_data(&mut out)
     pad_to(&mut out, 8)
     out.put_all(&records)
     out.put_all(&syms)

@@ -12,19 +12,19 @@
 
 ## 当前工作
 
-本轮编译性能对照以 `3de0197` 为共同输入。平台和用例范围见[验收记录](validation.md)。
+本轮编译性能对照以 `9de9011` 为共同输入。平台和用例范围见[验收记录](validation.md)。
 
 | 方向 | 已验证 | 后续验证 |
 |---|---|---|
-| [可移植目标](../reference/portable-targets.zh-CN.md) | 新增九种原生对象目标和独立的整数 Wasm 模块，编译器按输出系统解析导入。 | 在 FreeBSD 实机运行适配器，再扩展 ABI 测试和标准库。 |
+| [可移植目标](../reference/portable-targets.zh-CN.md) | ARM64 PE、Mach-O 部分链接、Mac 与 Windows ARM64 工具对象、x86-64 QEMU 裸机启动和 Wasm 字符串、缓冲区与整数宿主导入。 | 扩展 Mach-O 可写数据合并，验证 FreeBSD ARM64 和 RV64 启动，打包原生工具。 |
 | HTTP 长连接 | [cfserver](../../apps/cfserver/README.zh-CN.md) 支持 32 个并发连接，每连接按序处理至多 100 条请求。压力测试覆盖分片、流水线和主动关闭。 | 测量快慢混合负载下的尾延迟、吞吐量和内存。 |
-| 协程 | [无栈任务](../reference/async.zh-CN.md)可在嵌套分支、不绑定名字的 `match` 分支、`while` 和整数范围循环中恢复，任务帧保留整数、布尔值和拥有所有权的字符串。 | 先验证通用资源的析构和错误路径，再支持在 `with`、`try` 中挂起。 |
+| 协程 | [无栈任务](../reference/async.zh-CN.md)可在嵌套分支、不绑定名字的 `match` 分支、`while` 和整数范围循环中恢复，任务帧保留整数、布尔值、字符串和直接构造的简单资源。 | 先验证通用资源的析构和错误路径，再支持在 `with`、`try` 中挂起。 |
 | 网络 | [HTTP 客户端与 WebSocket 服务端](../../library/std/README.zh-CN.md)限制消息大小。Linux 上可选 [TLS 和 HTTPS](../../library/tls/README.zh-CN.md)。 | 测试互操作性、慢速对端和 Windows TLS 后端。 |
 | 更新恢复 | Windows [tea recover](../reference/tea.zh-CN.md#tea-recover) 在恢复前校验两份文件。 | 分开验证存储故障和进程中断。 |
 | LSP | [增量同步、取消与重构](../../coffee/lsp/README.zh-CN.md)使用已打开文档的快照。 | 索引未打开文件，测量大型重命名耗时。 |
 | 规则服务 | Linux 上的 [cfrules](../../apps/cfrules/README.zh-CN.md) 先验证本地可信规则，失败时继续使用旧版。 | 测量并发调用和热更新延迟。 |
 
-[四对测量](../explanation/performance.md#portable-builds)中入口单改从 148.5 降至 140.1 毫秒，整编为 1.36 秒。下一步分析单改的源码展开（41 毫秒）、前端检查（19 毫秒）和静态链接（20 毫秒），单独跟踪空缓存构建（1.85 秒）。目标仍是单改 100 毫秒、整编 1 秒。
+[四对测量](../explanation/performance.md#host-builds)中入口单改从 151.6 降至 139.2 毫秒，整编为 1.43 秒。下一步分析源码展开（41 毫秒）、前端检查（20 毫秒）和静态链接（20.5 毫秒），单独跟踪空缓存构建（1.97 秒）。目标仍是单改 100 毫秒、整编 1 秒。
 
 **编译器优先级。** 以下测量均来自上一轮或更早的记录。基线 `dc27ead` 的[单进程测量](../explanation/performance.md)为完整自举 1.90 s、整程序峰值约 406 MiB、空增量缓存 4.83 s、无修改 430 ms、修改入口函数 500 ms。**先保证行为一致，分别观察时间、内存和产物体积。** 任何一项变快都不能替代正确性验收。
 

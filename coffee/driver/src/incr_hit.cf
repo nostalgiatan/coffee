@@ -2,7 +2,8 @@
 # flatten, semantic analysis or the linker. Never replay a command or use
 # paths from this record for writes.
 from static_link import *
-from libc import open, read, write, close, chmod of c
+from host_io import tool_open
+from libc import read, write, close, chmod of c
 
 def build_context(compiler: &Txt, cwd: &Txt, args: &Txt) -> Txt:
     let h = new_hash()
@@ -56,7 +57,7 @@ def read_output_block(fd: int, bytes: &mut buf<u8>, pos: int) -> int:
     return n
 
 def output_file_digest(path: &Txt) -> Txt:
-    let fd = open(txt_str(path), 0, 0 as object)
+    let fd = tool_open(txt_str(path), 0, 0 as object)
     if fd < 0:
         return new_txt()
     let bytes = new_buf(u8, output_block_size())
@@ -133,7 +134,7 @@ def record_artifact(data: &mut Txt, path: &Txt, digest: &Txt) -> bool:
 # Receipts and flags are tiny. Hash them through EOF without allocating
 # a full object read buffer per file. Skip publication on a length mismatch.
 def record_sidecar(data: &mut Txt, path: &Txt, size: int) -> bool:
-    let fd = open(txt_str(path), 0, 0 as object)
+    let fd = tool_open(txt_str(path), 0, 0 as object)
     if fd < 0:
         return False
     let bytes = new_buf(u8, size + 1)
@@ -231,7 +232,7 @@ def write_replay(out: &Txt, image: &ReplayImage, span: &ReplaySpan, blocks: &mut
     if blocks.n != (image.n + output_block_size() - 1) // output_block_size() * 32:
         return new_txt()
     let path = txt_str(out)
-    let fd = open(path, 1, 0 as object)
+    let fd = tool_open(path, 1, 0 as object)
     if fd < 0:
         return new_txt()
     let pos = 0

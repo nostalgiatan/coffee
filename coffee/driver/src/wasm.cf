@@ -1,16 +1,5 @@
-# Standalone WebAssembly. Function, type and Lib indices coincide.
-from drive import *
-from dwcore import *
-from cstr import *
-from files import *
-
-def wasm_blob(t: &mut Txt, data: &Txt) -> void:
-    dw_uleb(t, data.n)
-    t.put_all(data)
-
-def wasm_section(t: &mut Txt, tag: int, data: &Txt) -> void:
-    t.put_byte(tag)
-    wasm_blob(t, data)
+# Standalone WebAssembly. Defined functions follow the host imports.
+from wasm_module import *
 
 def wasm_cmp(pred: int) -> int:
     if pred == int(Pr.Eq):
@@ -67,6 +56,10 @@ def wasm_binary(op: int) -> int:
 class WasmBody:
     code: Txt
     pc: int
+    host_index: buf<int>
+    host_arity: buf<int>
+    strings: buf<int>
+    frame: int
 
     def indexed(mut self, opcode: int, index: int) -> void:
         self.code.put_byte(opcode)
@@ -78,9 +71,13 @@ class WasmBody:
 
     def operand(mut self, f: &Fun, value: int) -> bool:
         let v = f.follow(value)
-        if v < 0 or (f.rep[v] != int(Rp.I64) and f.rep[v] != int(Rp.I8)):
+        if v < 0 or (f.rep[v] != int(Rp.I64) and f.rep[v] != int(Rp.I8) and f.rep[v] != int(Rp.Ptr)):
             return False
-        if f.op[v] == int(Op.Const):
+        if f.op[v] == int(Op.StrLit):
+            if f.aux[v] < 0 or f.aux[v] >= len(self.strings):
+                return False
+            self.constant(self.strings[f.aux[v]])
+        elif f.op[v] == int(Op.Const) and f.rep[v] != int(Rp.Ptr):
             self.constant(f.aux[v])
         elif f.blk[v] >= 0:
             self.indexed(0x20, self.pc + 1 + v)
@@ -103,7 +100,158 @@ class WasmBody:
         self.indexed(0x0c, depth)
         return True
 
-    def instruction(mut self, f: &Fun, i: int, lib: &mut Lib) -> bool:
+    def restore_frame(mut self) -> void:
+        if self.frame >= 0:
+            self.indexed(0x20, self.frame)
+            self.indexed(0x24, 0)  # global.set cursor
+
+    def trap_if(mut self) -> void:
+        self.code.put_byte(0x04)
+        self.code.put_byte(0x40)
+        self.restore_frame()
+        self.code.put_byte(0x00)
+        self.code.put_byte(0x0b)
+
+    # The ABI passes no references. Reclaim the function's entire scratch
+    # region at return and pop the latest block immediately on a LIFO free.
+    # Each block has one extra word containing the end address.
+    def allocate(mut self, f: &Fun, i: int, zero: bool) -> bool:
+        let size = 1
+        if zero:
+            if f.b[i] != 2:
+                return False
+            let elem = f.follow(f.val_at(i, 1))
+            if not f.is_const(elem) or (f.aux[elem] != 1 and f.aux[elem] != 8):
+                return False
+            size = f.aux[elem]
+        elif f.b[i] != 1:
+            return False
+        let count = f.follow(f.val_at(i, 0))
+        if self.frame < 0 or f.rep[count] != int(Rp.I64) or not self.operand(f, count):
+            return False
+        # Bound the count before multiplying, including negative lengths.
+        self.constant(4294967295 // size)
+        self.code.put_byte(0x56)  # i64.gt_u
+        self.trap_if()
+        if not zero:
+            # A string allocation includes the length word and terminator.
+            self.operand(f, count)
+            self.constant(9)
+            self.code.put_byte(0x54)
+            self.trap_if()
+        let end = self.pc + 1 + i
+        self.indexed(0x23, 0)
+        self.constant(8)
+        self.code.put_byte(0x7c)
+        self.operand(f, count)
+        self.constant(size)
+        self.code.put_byte(0x7e)
+        self.code.put_byte(0x7c)
+        self.indexed(0x22, end)
+        self.constant(4294967295)
+        self.code.put_byte(0x56)
+        self.trap_if()
+        # Required pages minus current pages, with unsigned i64 arithmetic.
+        self.indexed(0x20, end)
+        self.constant(65535)
+        self.code.put_byte(0x7c)
+        self.constant(16)
+        self.code.put_byte(0x88)
+        self.indexed(0x3f, 0)
+        self.code.put_byte(0xad)
+        self.code.put_byte(0x7d)
+        self.indexed(0x22, self.frame + 1)
+        self.constant(0)
+        self.code.put_byte(0x55)
+        self.code.put_byte(0x04)
+        self.code.put_byte(0x40)
+        self.indexed(0x20, self.frame + 1)
+        self.code.put_byte(0xa7)
+        self.indexed(0x40, 0)  # memory.grow
+        self.code.put_byte(0x41)
+        dw_sleb(&mut self.code, -1)
+        self.code.put_byte(0x46)
+        self.trap_if()
+        self.code.put_byte(0x0b)
+        self.indexed(0x23, 0)
+        self.code.put_byte(0xa7)
+        self.indexed(0x20, end)
+        self.indexed(0x37, 0)
+        self.code.put_byte(0)
+        if zero:
+            self.indexed(0x23, 0)
+            self.constant(8)
+            self.code.put_byte(0x7c)
+            self.code.put_byte(0xa7)
+            self.indexed(0x41, 0)
+            self.operand(f, count)
+            self.constant(size)
+            self.code.put_byte(0x7e)
+            self.code.put_byte(0xa7)
+            self.indexed(0xfc, 11)  # memory.fill
+            self.code.put_byte(0)
+        self.indexed(0x23, 0)
+        self.constant(8)
+        self.code.put_byte(0x7c)
+        self.indexed(0x20, end)
+        self.indexed(0x24, 0)
+        return True
+
+    def release(mut self, f: &Fun, value: int) -> bool:
+        if self.frame < 0 or not self.operand(f, value):
+            return False
+        self.constant(8)
+        self.code.put_byte(0x7d)
+        self.indexed(0x22, self.frame + 1)
+        self.code.put_byte(0xa7)
+        self.indexed(0x29, 0)
+        self.code.put_byte(0)
+        self.indexed(0x23, 0)
+        self.code.put_byte(0x51)
+        self.code.put_byte(0x04)
+        self.code.put_byte(0x40)
+        self.indexed(0x20, self.frame + 1)
+        self.indexed(0x24, 0)
+        self.code.put_byte(0x0b)
+        return True
+
+    def call(mut self, f: &Fun, i: int, lw: &mut Lower) -> bool:
+        let id = f.aux[i]
+        let n = -1
+        if f.op[i] == int(Op.Call):
+            n = lw.lib.find(id)
+            if n < 0 or lw.lib.f_nb[n] == 0 or f.b[i] != lw.lib.npar[lw.lib.f_b0[n]]:
+                return False
+            n += lw.cd_n
+        elif f.c[i] != 0:
+            return False
+        elif f.rep[i] == int(Rp.Ptr):
+            if id == lw.rt_malloc or id == lw.rt_calloc:
+                return self.allocate(f, i, id == lw.rt_calloc)
+            if id != lw.rt_memcpy or f.b[i] != 3:
+                return False
+            for k in 0..3:
+                if not self.operand(f, f.val_at(i, k)):
+                    return False
+                self.code.put_byte(0xa7)
+            self.indexed(0xfc, 10)  # memory.copy
+            self.code.put_byte(0)
+            self.code.put_byte(0)
+            return self.operand(f, f.val_at(i, 0))
+        elif id >= 0 and id < len(self.host_index):
+            n = self.host_index[id] - 1
+            if n < 0 or self.host_arity[n] != f.b[i]:
+                return False
+        if n < 0 or f.rep[i] != int(Rp.I64):
+            return False
+        for k in 0..f.b[i]:
+            let v = f.follow(f.val_at(i, k))
+            if v < 0 or f.rep[v] != int(Rp.I64) or not self.operand(f, v):
+                return False
+        self.indexed(0x10, n)
+        return True
+
+    def instruction(mut self, f: &Fun, i: int, lw: &mut Lower) -> bool:
         let op = f.op[i]
         if op == int(Op.Br):
             return self.edge(f, f.aux[i], 1)
@@ -120,20 +268,59 @@ class WasmBody:
         if op == int(Op.Ret):
             if not self.operand(f, f.a[i]):
                 return False
+            self.restore_frame()
             self.code.put_byte(0x0f)
             return True
-        let rep = f.rep[i]
-        if rep != int(Rp.I64) and rep != int(Rp.I8):
+        if op == int(Op.Unreachable):
+            self.restore_frame()
+            self.code.put_byte(0)
+            return True
+        if op == int(Op.CCall) and f.aux[i] == lw.rt_exit:
+            # The bounds-check failure block ends in unreachable.
+            return f.nx[i] >= 0 and f.op[f.nx[i]] == int(Op.Unreachable)
+        if op == int(Op.Free):
+            return self.release(f, f.a[i])
+        # Integer-address peek/poke intrinsics are outside the linear-memory ABI.
+        if (op == int(Op.Store) or op == int(Op.Load)) and f.rep[f.follow(f.a[i])] != int(Rp.Ptr):
             return False
-        if op == int(Op.Call):
-            let n = lib.find(f.aux[i])
-            if n < 0 or lib.f_nb[n] == 0 or rep != int(Rp.I64) or f.b[i] != lib.npar[lib.f_b0[n]]:
+        if op == int(Op.Store):
+            let r = f.rep[f.follow(f.b[i])]
+            if (r != int(Rp.I64) and r != int(Rp.I8)) or not self.operand(f, f.a[i]):
                 return False
-            for k in 0..f.b[i]:
-                let v = f.follow(f.val_at(i, k))
-                if v < 0 or f.rep[v] != int(Rp.I64) or not self.operand(f, v):
-                    return False
-            self.indexed(0x10, n)
+            self.code.put_byte(0xa7)
+            if not self.operand(f, f.b[i]):
+                return False
+            if r == int(Rp.I8):
+                self.indexed(0x3c, 0)
+            else:
+                self.indexed(0x37, 0)
+            self.code.put_byte(0)
+            return True
+        let rep = f.rep[i]
+        if op == int(Op.Call) or op == int(Op.CCall):
+            if not self.call(f, i, lw):
+                return False
+        elif op == int(Op.Index):
+            if not self.operand(f, f.a[i]) or not self.operand(f, f.b[i]):
+                return False
+            if f.aux[i] != 1:
+                self.constant(f.aux[i])
+                self.code.put_byte(0x7e)
+            self.code.put_byte(0x7c)
+        elif rep != int(Rp.I64) and rep != int(Rp.I8):
+            return False
+        elif op == int(Op.PtrToInt) and rep == int(Rp.I64):
+            if not self.operand(f, f.a[i]):
+                return False
+        elif op == int(Op.Load):
+            if not self.operand(f, f.a[i]):
+                return False
+            self.code.put_byte(0xa7)  # i32.wrap_i64 at the memory boundary
+            if rep == int(Rp.I8):
+                self.indexed(0x30, 0)  # i64.load8_s, like trunc to i8
+            else:
+                self.indexed(0x29, 0)
+            self.code.put_byte(0)
         elif op == int(Op.Neg) and rep == int(Rp.I64):
             self.constant(0)
             if not self.operand(f, f.a[i]):
@@ -171,12 +358,21 @@ class WasmBody:
         self.indexed(0x21, self.pc + 1 + i)
         return True
 
-    def emit(mut self, f: &Fun, lib: &mut Lib) -> bool:
-        # Parameters, zero-initialized dispatch local, then one i64 per SSA row.
+    def emit(mut self, f: &Fun, lw: &mut Lower) -> bool:
         self.pc = f.npar[0]
+        self.frame = -1
+        let locals = f.ni + 1
+        for i in 0..f.ni:
+            if f.op[i] == int(Op.CCall) and (f.aux[i] == lw.rt_malloc or f.aux[i] == lw.rt_calloc):
+                self.frame = self.pc + locals
+                locals += 2
+                break
         self.code.put_byte(1)
-        dw_uleb(&mut self.code, f.ni + 1)
+        dw_uleb(&mut self.code, locals)
         self.code.put_byte(0x7e)
+        if self.frame >= 0:
+            self.indexed(0x23, 0)
+            self.indexed(0x21, self.frame)
         let p = f.pfirst[0]
         for k in 0..self.pc:
             if f.rep[p] != int(Rp.I64):
@@ -197,7 +393,7 @@ class WasmBody:
             self.code.put_byte(0x40)
             let i = f.bfirst[b]
             while i >= 0:
-                if not self.instruction(f, i, lib):
+                if not self.instruction(f, i, lw):
                     let op = f.op[i]
                     let name = new_txt()
                     for j in 0..f.tab.size[op]:
@@ -215,6 +411,11 @@ def wasm_program(take tree: Ast, opt: int, cfc: str) -> Txt:
     hoist_classes(&mut tree)
     let t = new_tys()
     let g = new_globals()
+    let requested = new_names()
+    if not wasm_requests(&tree, &g, &mut requested) or not wasm_declarations(&cfc):
+        say("error: unsupported wasm operation: only explicit wasm_host imports with user .cfc declarations are allowed\n")
+        return new_txt()
+    let first = g.n
     let lw = module_ast(tree, opt, cfc, &mut t, &mut g)
     if lw.bad > 0:
         return new_txt()
@@ -222,14 +423,28 @@ def wasm_program(take tree: Ast, opt: int, cfc: str) -> Txt:
     if nf == 0 or lw.gl_n != 0:
         say("error: wasm requires functions and no global data\n")
         return new_txt()
+    if lw.sbytes.n > 4294967295 - wasm_base():
+        say("error: wasm string data exceeds the address space\n")
+        return new_txt()
     let types = new_txt()
+    let imports = new_txt()
     let funcs = new_txt()
-    let exports = new_txt()
+    let entries = new_txt()
     let bodies = new_txt()
-    dw_uleb(&mut types, nf)
+    dw_uleb(&mut types, nf + lw.cd_n)
+    if not wasm_imports(&mut lw, &mut t, &g, first, &requested, &mut types, &mut imports):
+        say("error: unsupported wasm operation: expected explicit wasm_host functions with fixed int parameters and int result\n")
+        return new_txt()
     dw_uleb(&mut funcs, nf)
-    dw_uleb(&mut exports, nf)
     dw_uleb(&mut bodies, nf)
+    let heap = False
+    let body = WasmBody(code=new_txt(), pc=0, strings=new_buf(int, lw.nstr), frame=-1,
+        host_index=new_buf(int, lw.names.cnt), host_arity=new_buf(int, lw.cd_n))
+    for j in 0..lw.cd_n:
+        body.host_index[lw.cd_name[j]] = j + 1
+        body.host_arity[j] = t.count_of(lw.cd_sig[j])
+    for j in 0..lw.nstr:
+        body.strings[j] = wasm_base() + lw.mc.soff[j]
     let f = new_fun("", 0)
     for n in 0..nf:
         let id = lw.lib.f_id[n]
@@ -245,26 +460,48 @@ def wasm_program(take tree: Ast, opt: int, cfc: str) -> Txt:
         if ir_dump:
             let dump = ir_text(&f, &lw.rs)
             say(txt_str(&dump))
-        let body = WasmBody(code=new_txt(), pc=0)
-        if not body.emit(&f, &mut lw.lib):
+        # At -O0 scalarized buffer accesses leave dead aggregate inserts.
+        for i in 0..f.ni:
+            if f.op[i] == int(Op.Insert):
+                fold_extracts(&mut f)
+                dead_code(&mut f)
+                break
+        body.code.clear()
+        if not body.emit(&f, &mut lw):
             say(f"  in wasm function {txt_str(&name)}\n")
             return new_txt()
-        types.put_byte(0x60)
-        dw_uleb(&mut types, f.npar[0])
-        for k in 0..f.npar[0]:
-            types.put_byte(0x7e)
-        types.put_byte(1)
-        types.put_byte(0x7e)
-        dw_uleb(&mut funcs, n)
-        wasm_blob(&mut exports, &name)
-        exports.put_byte(0)
-        dw_uleb(&mut exports, n)
+        if body.frame >= 0:
+            heap = True
+        wasm_type(&mut types, f.npar[0])
+        dw_uleb(&mut funcs, lw.cd_n + n)
+        wasm_blob(&mut entries, &name)
+        entries.put_byte(0)
+        dw_uleb(&mut entries, lw.cd_n + n)
         wasm_blob(&mut bodies, &body.code)
+    let memory = heap or lw.sbytes.n > 0
+    let exports = new_txt()
+    if memory:
+        if lw.lib.find(lw.names.find(&txt_of("memory"))) >= 0:
+            say("error: wasm linear memory requires the export name memory\n")
+            return new_txt()
+        dw_uleb(&mut exports, nf + 1)
+        wasm_blob(&mut entries, &txt_of("memory"))
+        entries.put_byte(2)
+        entries.put_byte(0)
+    else:
+        dw_uleb(&mut exports, nf)
+    exports.put_all(&entries)
     let image = new_txt()
     dw_w32(&mut image, 0x6d736100)
     dw_w32(&mut image, 1)
     wasm_section(&mut image, 1, &types)
+    if lw.cd_n > 0:
+        wasm_section(&mut image, 2, &imports)
     wasm_section(&mut image, 3, &funcs)
+    if memory:
+        wasm_memory(&mut image, lw.sbytes.n, heap)
     wasm_section(&mut image, 7, &exports)
     wasm_section(&mut image, 10, &bodies)
+    if lw.sbytes.n > 0:
+        wasm_data(&mut image, &lw.sbytes)
     return image

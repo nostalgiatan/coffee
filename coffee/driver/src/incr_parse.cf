@@ -51,19 +51,31 @@ def suite_header(fl: &Flat) -> Txt:
     data.put_all(&fl.modules.sources)
     return data
 
+# Scalar forms of Hash.add for long, mixed token and position streams.
+# Keeping the lanes separate avoids storing an intermediate Hash per field.
+def token_lane_a(x: int, value: int) -> int:
+    return wrapping_mul(x ^ value, 1099511628211)
+
+def token_lane_b(y: int, value: int) -> int:
+    return wrapping_mul(y ^ (value + 977), 6364136223846793005)
+
 # The current stream has already been rebound. Include the spelling and
 # relative layout as well as synthetic tokens. Keep interpolation streams,
 # nested definitions and calls subject to JSON specialization in the parser.
 def suite_hash(a: &Ast, start: int, after: int) -> Hash:
-    let h = new_hash()
+    let seed = new_hash()
+    let x = seed.a
+    let y = seed.b
     let lo = int(a.toks.start[start])
     for q in start..after:
-        let k = a.toks.kind[q]
-        if k == int(Tk.FStr) or k == int(Tk.KwClass) or k == int(Tk.KwEnum) or (k == int(Tk.KwDef) and q != start) or (k == int(Tk.Ident) and a.is_word(q, "parse")):
+        let k = int(a.toks.kind[q])
+        let begin = int(a.toks.start[q]) - lo
+        let end = int(a.toks.end[q]) - lo
+        if k == int(Tk.FStr) or k == int(Tk.KwClass) or k == int(Tk.KwEnum) or (k == int(Tk.KwDef) and q != start) or (k == int(Tk.Ident) and end - begin == 5 and a.is_word(q, "parse")):
             return Hash(a=0, b=0)
-        h.add(k)
-        h.add(int(a.toks.start[q]) - lo)
-        h.add(int(a.toks.end[q]) - lo)
+        x = token_lane_a(token_lane_a(token_lane_a(x, k), begin), end)
+        y = token_lane_b(token_lane_b(token_lane_b(y, k), begin), end)
+    let h = Hash(a=x, b=y)
     h.add_packed(&a.bytes, lo, int(a.toks.end[after - 1]))
     return h
 
@@ -127,10 +139,13 @@ def parse_suites(fl: &Flat, take tk: Tokens, cache: &mut SuiteCache, prev: &Txt,
     cache.data = suite_header(fl)
     let p = cache.data.n
     let same = new_buf(u8, fl.nunit)
-    if prev.n >= p and (prev.n - p) % 28 == 0 and slice(prev, 0, 64).same(&slice(&cache.data, 0, 64)):
+    if prev.n >= p and (prev.n - p) % 28 == 0 and binding_equal(prev, 0, &cache.data, 0) and binding_equal(prev, 32, &cache.data, 32):
+        # Leave room for the seal without resizing for each group of rows.
+        if len(cache.data.b) < prev.n + 32:
+            cache.data.b = buf_resize(cache.data.b, prev.n + 32)
         for u in 0..fl.nunit:
             let j = 68 + u * 32
-            if slice(prev, j, j + 32).same(&slice(&cache.data, j, j + 32)):
+            if binding_equal(prev, j, &cache.data, j):
                 same[u] = 1
     else:
         p = prev.n

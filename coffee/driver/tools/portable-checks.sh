@@ -23,10 +23,11 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
     esac
     case "$target" in
         *-macos)
+            "$cc" --target="$target" --link-objects "${pair[@]}" --emit-obj -o "$out/combined.$target.o"
             cpu=x86_64
             if [[ $target == aarch64-* ]]; then cpu=arm64; fi
             ld.lld -flavor darwin -arch "$cpu" -dylib -platform_version macos 11 11 \
-                -o "$out/$target.dylib" "${pair[@]}"
+                -o "$out/$target.dylib" "$out/combined.$target.o"
             ;;
         aarch64-windows)
             ld.lld -flavor link /machine:arm64 /dll /noentry /export:score "/implib:$out/score.lib" "/out:$out/score.dll" "${pair[@]}"
@@ -39,3 +40,11 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
     esac
     echo "PASS $target"
 done
+
+cp "$src/check.c" "$out/"
+"$cc" coffee/platform/windows/tests/hello.cf --target=aarch64-windows --no-cc -o "$out/hello.exe"
+export PATH="$(dirname "$cc"):$PATH"
+coffee/platform/windows/arm64/build.sh "$out/windows"
+coffee/platform/macos/build.sh "$out/mac"
+COFFEE2="$cc" coffee/platform/macos/tea/build.sh "$out/tea"
+coffee/jit/portable/build.sh "$cc" "$out"

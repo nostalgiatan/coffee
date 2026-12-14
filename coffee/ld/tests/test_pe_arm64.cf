@@ -1,0 +1,138 @@
+# Use Coffee's COFF writer and decode the linked instructions independently.
+from pe import *
+from coff import *
+from asm_a64 import *
+
+def arm_object() -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let start = o.sym(&txt_of("main"))
+    let helper = o.sym(&txt_of("helper"))
+    let dead = o.sym(&txt_of("unused"))
+    let unknown = o.sym(&txt_of("not_an_import"))
+    let last = o.sym(&txt_of("GetLastError"))
+    let print = o.sym(&txt_of("puts"))
+    let pad = o.sym(&txt_of("pad"))
+    let cell = o.sym(&txt_of("cell"))
+    o.define_data(pad, 4096)
+    o.define_data(cell, 8)
+    while o.ro.n < 4661:
+        o.ro.put_byte(0)
+    let msg = o.rodata(&txt_of("across pages"))
+    a64_bl_sym(&mut a, unknown)
+    o.define(dead, 0, 4)
+    # A negative addend moves to the previous page. Tail-call an import.
+    a64_adr_sym(&mut a, 5, cell, -8)
+    let jump = a.pos()
+    a.reloc(last, r_a64_jump26(), 0)
+    a64_set(&mut a, jump, 0x14000000)
+    o.define(helper, 4, 12)
+    let at = a.pos()
+    a64_addsub_ri(&mut a, True, 31, 31, 16)
+    a64_save_fp_lr(&mut a)
+    a64_adr_sym(&mut a, 0, 1, msg)
+    a64_bl_sym(&mut a, print)
+    a64_bl_sym(&mut a, helper)
+    a64_load_fp_lr(&mut a)
+    a64_addsub_ri(&mut a, False, 31, 31, 16)
+    a64_ret(&mut a)
+    o.define(start, at, a.pos() - at)
+    return write_coff_arm64(&o, &a)
+
+def branch(mem: &Txt, pc: int, op: int) -> int:
+    let word = rd32(mem, pc)
+    if (word & 0xfc000000) != op:
+        return 0
+    return pc + (((word & 0x03ffffff) << 38) >> 36)
+
+# Decode ADRP followed by either ADD or a scaled 64-bit LDR.
+def address(mem: &Txt, pc: int, reg: int, load: bool) -> int:
+    let hi = rd32(mem, pc)
+    let lo = rd32(mem, pc + 4)
+    let op = 0x91000000
+    let scale = 1
+    if load:
+        op = 0xf9400000
+        scale = 8
+    if (hi & 0x9f00001f) != (0x90000000 | reg) or (lo & 0xffc003ff) != (op | (reg << 5) | reg):
+        return 0
+    let pages = ((hi >> 29) & 3) + ((hi >> 3) & 0x1ffffc)
+    return (pc & ~4095) + ((pages << 43) >> 31) + ((lo >> 10) & 4095) * scale
+
+def thunk(mem: &Txt, pc: int, op: int, slot: int, name: &str) -> bool:
+    let at = branch(mem, pc, op)
+    return at > 0 and at + 12 <= mem.n and address(mem, at, 16, True) == slot and
+        rd32(mem, at + 8) == 0xd61f0200 and cstr_at(mem, rd64(mem, slot) + 2).is(name)
+
+def inspect_arm(e: &Txt) -> int:
+    if e.n < 1024 or rd16(e, 0) != 0x5a4d:
+        return 1
+    let pe = rd32(e, 60)
+    let opt = pe + 24
+    let table = opt + rd16(e, pe + 20)
+    if rd32(e, pe) != 0x4550 or rd16(e, pe + 4) != 0xaa64 or rd16(e, opt) != 0x20b:
+        return 2
+    let size = rd32(e, opt + 56)
+    let mem = Txt(b=new_buf(int, size), n=size)
+    for i in 0..rd16(e, pe + 6):
+        let s = table + i * 40
+        for k in 0..rd32(e, s + 8):
+            mem.b[rd32(e, s + 12) + k] = e.b[rd32(e, s + 20) + k]
+    let imports = rd32(e, opt + 120)
+    let crt = rd32(&mem, imports + 16)
+    let kernel = rd32(&mem, imports + 36)
+    if not cstr_at(&mem, rd32(&mem, imports + 12)).is("msvcrt.dll") or not cstr_at(&mem, rd32(&mem, imports + 32)).is("kernel32.dll"):
+        return 3
+    let entry = rd32(e, opt + 16)
+    for fd in 0..3:
+        let pc = entry + 12 * fd
+        if rd32(&mem, pc) != 0x52800000 + fd * 32 or rd32(&mem, pc + 4) != 0x52900001 or not thunk(&mem, pc + 8, 0x94000000, crt + 8, "_setmode"):
+            return 4
+    let slot = address(&mem, entry + 36, 16, True)
+    let fix = rd32(e, opt + 152)
+    if slot == 0 or rd32(&mem, fix) != (slot & ~4095) or rd16(&mem, fix + 8) != 0xa000 + (slot & 4095):
+        return 5
+    if rd32(&mem, entry + 44) != 0xd63f0200 or not thunk(&mem, entry + 48, 0x94000000, crt, "exit"):
+        return 6
+    let start = rd64(&mem, slot) - rd64(e, opt + 24)
+    let msg = address(&mem, start + 8, 0, False)
+    if msg != rd32(e, table + 52) + 4661 or not cstr_at(&mem, msg).is("across pages"):
+        return 7
+    if not thunk(&mem, start + 16, 0x94000000, crt + 16, "puts"):
+        return 8
+    let helper = branch(&mem, start + 20, 0x94000000)
+    if helper <= 0 or helper >= start or address(&mem, helper, 5, False) != rd32(e, table + 92) + 4088:
+        return 9
+    if not thunk(&mem, helper + 8, 0x14000000, kernel, "GetLastError"):
+        return 10
+    return 0
+
+def main() -> int:
+    let obj = arm_object()
+    let libs = pe_libraries(&txt_of("kernel32\n"))
+    let result = inspect_arm(&link_pe_arm64(&obj, libs))
+    if result != 0:
+        say(f"ARM64 PE check {result} failed\n")
+        return result
+    if link_pe_arm64(&obj, 1).n != 0 or link_pe_arm64(&obj, pe_libraries(&txt_of("unknown\n"))).n != 0:
+        return 11
+    if pe_link(&obj, libs).n != 0:
+        return 12
+    let helper_header = 20 + 40
+    let rel = rd32(&obj, helper_header + 24)
+    let code = rd32(&obj, helper_header + 20)
+    # The minimum signed branch addend plus a backward jump to an import
+    # is out of range. This exercises overflow without a 128 MiB fixture.
+    wr32(&mut obj, code + 8, 0x16000000)
+    if link_pe_arm64(&obj, libs).n != 0:
+        return 13
+    wr32(&mut obj, code + 8, 0x14000000)
+    # Corrupt the live helper's first relocation, then its ADRP instruction.
+    wr32(&mut obj, rel, 1)
+    if link_pe_arm64(&obj, libs).n != 0:
+        return 14
+    wr32(&mut obj, rel, 0)
+    wr32(&mut obj, code, 0x94000000)
+    if link_pe_arm64(&obj, libs).n != 0:
+        return 15
+    return 0

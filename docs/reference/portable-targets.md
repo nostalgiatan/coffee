@@ -24,8 +24,18 @@ console.log(new WebAssembly.Instance(mod).exports.twice(21n))'
 The result is `42n`. JavaScript passes Coffee integers as BigInts. Coffee
 emits the binary directly. Node is just one way to load it. This subset
 supports integer functions, branches, loops, recursion and direct calls.
-It exports the functions and needs no linear memory. Globals, heap operations,
-floating-point interfaces, indirect calls and host imports are unsupported.
+A pure integer module needs no memory. Local strings and typed buffers
+add exported linear memory. Strings store a little-endian 64-bit byte
+length, UTF-8 bytes and a trailing zero. Buffers can grow memory and
+normal returns reclaim temporary storage. Recreate the instance after a trap
+if a frame held allocations. There is no general heap or WASI adapter.
+
+To call JavaScript, put `c def answer() -> int:` in `wasm_host.cfc` beside
+your source. Import it with `from wasm_host import answer of c` and call
+`answer()`. Pass `{wasm_host: {answer: () => 42n}}` as the second argument
+to `new WebAssembly.Instance`. The boundary accepts fixed-arity integer
+functions. String and buffer handles stay inside Coffee. Globals,
+floating-point interfaces and indirect calls remain unsupported.
 See the [executable examples](../../coffee/driver/tests/test_wasm.mjs).
 
 ## Call a function from a native host
@@ -33,8 +43,8 @@ See the [executable examples](../../coffee/driver/tests/test_wasm.mjs).
 | Target | Artifact | Who finishes the build |
 |---|---|---|
 | `x86_64-macos`, `aarch64-macos` | Mach-O object, minimum macOS 11 | A macOS host links against its system libraries. |
-| `aarch64-windows` | ARM64 COFF object | A host linker creates the DLL or EXE. |
-| `x86_64-freebsd`, `aarch64-freebsd`, `riscv64-freebsd` | FreeBSD ELF64 object | Supply the host libraries and entry point. Native FreeBSD execution is unverified. |
+| `aarch64-windows` | ARM64 COFF or PE32+ | Coffee links one whole program with selected imports. Use a host linker for DLLs. |
+| `x86_64-freebsd`, `aarch64-freebsd`, `riscv64-freebsd` | FreeBSD ELF64 object | Supply the host libraries and entry point. CI runs the x86-64 test in a FreeBSD guest. |
 | `x86_64-none`, `aarch64-none`, `riscv64-none` | ELF64 object | Supply startup, layout and any referenced functions. No board support is implied. |
 
 Compile the [example](../../coffee/driver/tests/portable/) from the repository root.
@@ -55,17 +65,67 @@ cc coffee/driver/tests/portable/check.c host.o score.o check.o -o check
 ./check
 ```
 
-These nine targets require `--emit-obj` or `--emit-flat`. The [target system](../../coffee/ir/src/target_system.cf)
-selects `std.platform.*` modules even during cross compilation. A missing
-adapter is an import error. The driver omits the Linux syscall stub and
-rejects `cf_syscall`, incremental linking, debug images and sandbox builds.
-The macOS and FreeBSD adapters cover [clocks and environment variables](../../library/std/README.md).
+## Choose the linker
 
-Start with fixed-arity 64-bit integer C interfaces. ARM64 macOS and Windows
-limit C calls to eight arguments and exclude varargs. Windows ARM64 rejects
-frames of 4096 bytes or more and supplies no SEH unwind records. Mach-O
-supports direct calls and read-only literals, with no writable globals or
-function-address relocations. These are object backends only. See the
-[link checks](../../coffee/driver/tools/portable-checks.sh) for host commands.
-LLD is an independent test tool. The [three scalar Linux targets](../architecture/scalar-objects.md)
-have their own built-in linker for Coffee objects.
+```bash
+coffee2 --target=aarch64-macos --link-objects host.o score.o --emit-obj -o combined.o
+coffee2 coffee/platform/windows/tests/hello.cf --target=aarch64-windows --no-cc -o hello.exe
+```
+
+Coffee can combine its own Mach-O text, direct calls and literal sections.
+Unresolved imports stay available for the final SDK link. Substitute
+`combined.o` for `host.o score.o` in the C command above. The full object
+writer also supports writable globals and function addresses. Send objects
+using those features directly to the system linker. The native Mac driver
+invokes `/usr/bin/cc` for same-architecture executables.
+
+On Windows ARM64 the built-in linker emits a console executable. Use
+`--emit-obj` for a COFF object instead. ARM64 macOS and Windows limit
+C calls to eight fixed arguments. Windows ARM64 rejects frames of 4096 bytes
+or more and supplies no SEH unwind records. The [target system](../../coffee/ir/src/target_system.cf)
+selects `std.platform.*` imports. Missing adapters are errors. These ports
+exclude Linux syscalls, incremental linking, debug images and sandbox builds.
+
+## Build the host previews
+
+Start on Linux with the current `coffee2` on `PATH`. The
+[CI build](../../coffee/driver/tools/portable-checks.sh) uses LLD as an
+independent check. The individual build scripts only stage sources and
+emit target objects. Copy the outputs to a matching host with this checkout.
+
+```bash
+coffee/platform/macos/build.sh objects/mac
+coffee/platform/macos/tea/build.sh objects/tea
+coffee/platform/windows/arm64/build.sh objects/windows
+coffee/jit/portable/build.sh "$(command -v coffee2)" objects
+```
+
+On an Intel or Apple Silicon Mac with Command Line Tools, run the following.
+
+```bash
+sh objects/mac/link.sh
+sh objects/mac/smoke.sh
+sh objects/tea/link.sh
+PATH="$PWD/objects/mac:$PATH" sh objects/tea/smoke.sh
+```
+
+Mac Tea supports init, dependency listing, lock, formatting, check, build,
+run, serial tests and LSP launch. Use whole builds and `-j 1`. On Windows
+ARM64 with MSVC and PowerShell 7, run
+`./coffee/platform/windows/arm64/native.ps1 -Objects objects/windows -BuiltinPE`.
+Both previews include a compiler and stdio language server. The
+[embedding probes](../../coffee/jit/portable/) link a trusted, single-threaded
+C host against `cfjit.TARGET.o`. Supply matching first and second CIR files.
+The Mac probe uses ordinary local executables without hardened runtime.
+These ports have no isolated JIT worker or packaged SDK.
+
+## Exercise the startup boundary
+
+FreeBSD and freestanding targets require an external final link. CI links
+the clock, environment and call test under FreeBSD x86-64. ARM64 and RV64
+FreeBSD checks stop at objects and independent linking. Run
+`coffee/driver/tools/bare-x86_64.sh "$(command -v coffee2)" target/bare`
+on Linux with GNU binutils, QEMU system x86 and PC firmware. A Multiboot
+stub enters long mode, calls Coffee and prints `CF42` on COM1. The harness
+checks the entire transcript and exit status 85. Physical boards, ARM64
+and RV64 startup are outside this test.

@@ -45,23 +45,24 @@ priority numbers below apply only to compiler work.
 
 ## Current work
 
-The latest compiler comparison uses `3de0197` as a common input.
+The latest compiler comparison uses `9de9011` as a common input.
 The [validation record](validation.md) lists the coverage and remaining gaps.
 
 | Area | Verified | Next check |
 |---|---|---|
-| [Portable targets](../reference/portable-targets.md) | Nine new object targets and standalone integer Wasm. The compiler selects OS imports independently of the host. | Test the FreeBSD adapters on FreeBSD. Extend the native ABI checks before porting more of the library. |
+| [Portable targets](../reference/portable-targets.md) | ARM64 PE, partial Mach-O links, Mac and Windows ARM64 tool objects, x86-64 QEMU boot and Wasm strings, buffers and integer imports. | Extend Mac partial linking to writable data, test FreeBSD ARM64 and RV64 startup, and package native tools. |
 | Persistent HTTP | [cfserver](../../apps/cfserver/README.md) handles 32 peers and up to 100 ordered requests per connection. The stress client checks fragmented bodies, pipelining and explicit close. | Measure tail latency, throughput and memory with mixed client speeds. |
-| Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops and integer ranges. Frames retain integers, booleans and owned strings. | Check cleanup for arbitrary owners and exception paths before accepting waits inside `with` and `try`. |
+| Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops and integer ranges. Frames retain integers, booleans, strings and directly constructed owners with simple fields. | Check cleanup for arbitrary owners and exception paths before accepting waits inside `with` and `try`. |
 | Networking | [HTTP clients and WebSocket server](../../library/std/README.md#tcp-and-http) have bounded framing. [TLS and HTTPS](../../library/tls/README.md) use an optional Linux dependency. | Exercise interoperability, measure slow-peer behavior and add a Windows TLS backend. |
 | Recovery | Windows [tea recover](../reference/tea.md#tea-recover) checks both files before it repairs an interrupted update. | Test storage failures separately from process interruption. |
 | LSP | [Incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) operate on open snapshots. | Index unopened files and measure the latency of large renames. |
 | Rule service | [cfrules](../../apps/cfrules/README.md) stages a trusted replacement on Linux and keeps the working version on failure. | Measure concurrent evaluations and reload latency. |
 
-[Four paired builds](../explanation/performance.md#portable-builds) put the entry
-edit at 140.1 ms, down from 148.5 ms. The full build took 1.36 s. Profile
-source expansion (41 ms), front-end checks (19 ms) and static linking (20 ms)
-next. Track the empty cache separately (1.85 s). The targets remain 100 ms for an edit and 1 s for a full build.
+[Four paired builds](../explanation/performance.md#host-builds) put the entry
+edit at 139.2 ms, down from 151.6 ms. Full builds took 1.43 s. Profile
+source expansion (41 ms), front-end checks (20 ms) and static linking
+(20.5 ms) next. Track the empty cache separately (1.97 s). The targets
+remain 100 ms for an edit and 1 s for a full build.
 
 **Compiler priorities.** The measurements below come from the previous round
 or earlier. The [single-process baseline](../explanation/performance.md) at

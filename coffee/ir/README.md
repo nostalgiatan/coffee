@@ -1,5 +1,9 @@
 # coffee/ir
 
+[Mach-O output](src/macho.cf) includes writable globals and function
+addresses on both Mac architectures. [CIR](src/cir.cf) records the runtime
+OS separately from the host CPU. Mac JIT images use 16 KiB boundaries.
+
 Coffee lowers the typed syntax tree to SSA. Values and instructions live in
 columns. Branches pass arguments to block parameters at control-flow joins.
 See the [IR reference](../../docs/reference/ir.md) and [design notes](DESIGN.md).

@@ -1,0 +1,32 @@
+from tea_host import tea_pid, tea_anchor, tea_info, tea_mkdir, tea_stage, tea_publish, tea_remove of c
+from libc import close of c
+
+class StdFd:
+    fd: int
+
+    def __drop__(self) -> void:
+        if self.fd >= 0:
+            close(self.fd)
+
+class StdStat:
+    kind: int
+    dev: int
+    ino: int
+
+    def same(self, other: &StdStat) -> bool:
+        return self.dev == other.dev and self.ino == other.ino
+
+class StdFs:
+    pid: int
+
+    def info(self, dir: int, name: &str) -> StdStat raises Error:
+        let data = new_buf(int, 3)
+        if tea_info(dir, *name, buf_ptr(data)) != 0:
+            raise Error(1, f"cannot inspect {name}")
+        return StdStat(kind=data[0], dev=data[1], ino=data[2])
+
+    def anchor(self, dir: int, name: &str) -> StdFd:
+        return StdFd(fd=tea_anchor(dir, *name))
+
+def std_fs() -> StdFs raises Error:
+    return StdFs(pid=tea_pid())

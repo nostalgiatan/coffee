@@ -1,0 +1,143 @@
+/* Single-threaded trusted API. Use tests/win64/{first,second}.cf compiled
+ * for the selected host. Only cfjit.h supplies Coffee API declarations. */
+#include "cfjit.h"
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#elif defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "line %d: %s\n", __LINE__, #expr); exit(1); \
+} } while (0)
+
+struct cir {
+    void *data;
+    int64_t size;
+};
+
+static struct cir read_cir(const char *path) {
+    FILE *f = fopen(path, "rb");
+    CHECK(f && fseek(f, 0, SEEK_END) == 0);
+    long n = ftell(f);
+    CHECK(n > 3 && fseek(f, 0, SEEK_SET) == 0);
+    struct cir image = {malloc((size_t)n), n};
+    CHECK(image.data && fread(image.data, 1, (size_t)n, f) == (size_t)n);
+    CHECK(fclose(f) == 0);
+    return image;
+}
+
+static int64_t host_scale(int64_t x) {
+    return 3 * x;
+}
+
+typedef int64_t (*unary)(int64_t);
+_Static_assert(sizeof(unary) == sizeof(void *), "function pointer size");
+
+static int64_t call(cfjit_ctx ctx, const char *name, const int64_t *args,
+                    int64_t argc, int64_t expected) {
+    char err[200] = "!";
+    int64_t result = INT64_MIN;
+    int64_t status = cfjit_call_i64v(ctx, name, args, argc, &result, err, sizeof err);
+    if (status != expected)
+        fprintf(stderr, "%s returned %" PRId64 ": %.200s\n", name, status, err);
+    CHECK(status == expected);
+    if (status == 0) CHECK(!err[0]);
+    else CHECK(result == INT64_MIN && err[0] && memchr(err, 0, sizeof err));
+    return result;
+}
+
+static void check_code_page(void *entry, int live) {
+#ifdef __APPLE__
+    mach_vm_address_t addr = (mach_vm_address_t)(uintptr_t)entry;
+    mach_vm_size_t size = 0;
+    vm_region_basic_info_data_64_t info;
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t object = MACH_PORT_NULL;
+    kern_return_t rc = mach_vm_region(mach_task_self(), &addr, &size,
+                                      VM_REGION_BASIC_INFO_64,
+                                      (vm_region_info_t)&info, &count, &object);
+    if (object != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), object);
+    /* A hole returns the next region, or KERN_INVALID_ADDRESS at the end. */
+    if (!live) {
+        CHECK(rc == KERN_INVALID_ADDRESS ||
+              (rc == KERN_SUCCESS && addr > (mach_vm_address_t)(uintptr_t)entry));
+        return;
+    }
+    CHECK(rc == KERN_SUCCESS && addr <= (mach_vm_address_t)(uintptr_t)entry);
+    CHECK(info.protection == (VM_PROT_READ | VM_PROT_EXECUTE));
+#elif defined(_WIN32)
+    MEMORY_BASIC_INFORMATION page;
+    CHECK(VirtualQuery(entry, &page, sizeof page) != 0);
+    if (live) CHECK(page.State == MEM_COMMIT && page.Protect == PAGE_EXECUTE_READ);
+    else CHECK(page.State == MEM_FREE);
+#else
+    (void)entry;
+    (void)live;
+#endif
+}
+
+int main(int argc, char **argv) {
+    if (argc != 3) {
+        fprintf(stderr, "usage: host first.cir second.cir\n");
+        return 2;
+    }
+    struct cir first = read_cir(argv[1]), second = read_cir(argv[2]);
+    cfjit_ctx ctx = cfjit_new();
+    CHECK(ctx > 0);
+    char err[200] = {0};
+    int64_t missing = cfjit_load(ctx, first.data, first.size, err, sizeof err);
+    if (missing != -4) fprintf(stderr, "initial load: %" PRId64 " %.200s\n", missing, err);
+    CHECK(missing == -4 && memchr(err, 0, sizeof err) && strstr(err, "host_scale"));
+
+    unary scale = host_scale;
+    void *callback;
+    memcpy(&callback, &scale, sizeof callback);
+    CHECK(cfjit_register(ctx, "host_scale", callback) == 0);
+    int64_t old = cfjit_load(ctx, first.data, first.size, err, sizeof err);
+    if (old <= 0) fprintf(stderr, "load: %.200s\n", err);
+    CHECK(old > 0);
+    void *address = cfjit_unsafe_sym(ctx, "compute");
+    CHECK(address);
+    check_code_page(address, 1);
+    unary original;
+    memcpy(&original, &address, sizeof original);
+
+    int64_t x = -INT64_C(5000000000);
+    const int64_t wide = INT64_C(4294967296);
+    const int64_t args[] = {wide + 1, 2, 3, 4, 5, 6, 7, 8 - wide};
+    const int64_t weighted = 204 - 7 * wide;
+    CHECK(call(ctx, "compute", &x, 1, 0) == 3 * x + 1);
+    CHECK(call(ctx, "eight", args, 8, 0) == weighted);
+    call(ctx, "eight", args, 7, -2);
+    call(ctx, "compute", NULL, 1, -1);
+    CHECK(call(ctx, "state", NULL, 0, 0) == 0);
+    CHECK(cfjit_call_void(ctx, "store_eight", args, 8, err, sizeof err) == 0);
+    CHECK(!err[0] && call(ctx, "state", NULL, 0, 0) == weighted);
+
+    CHECK(cfjit_replace(ctx, old, second.data, 3, err, sizeof err) == -1);
+    CHECK(err[0] && call(ctx, "compute", &x, 1, 0) == 3 * x + 1);
+    int64_t fresh = cfjit_replace(ctx, old, second.data, second.size, err, sizeof err);
+    if (fresh <= 0) fprintf(stderr, "replace: %.200s\n", err);
+    CHECK(fresh > 0 && fresh != old);
+    CHECK(call(ctx, "compute", &x, 1, 0) == 3 * x + 100);
+    call(ctx, "state", NULL, 0, -2);
+    CHECK(original(x) == 3 * x + 1);
+    CHECK(cfjit_unload(ctx, old) == 0);
+    check_code_page(address, 0);
+    CHECK(cfjit_unload(ctx, old) == -1);
+    CHECK(call(ctx, "compute", &x, 1, 0) == 3 * x + 100);
+    CHECK(cfjit_unload(ctx, fresh) == 0);
+    call(ctx, "compute", &x, 1, -2);
+    CHECK(cfjit_close(ctx) == 0 && cfjit_close(ctx) == -1);
+    free(first.data);
+    free(second.data);
+    puts("ok");
+    return 0;
+}

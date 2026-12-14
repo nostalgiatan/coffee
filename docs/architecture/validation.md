@@ -8,6 +8,24 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Linkers, native hosts and suspended owners · 2026-12-14
+
+On Linux x86-64 the two self-built generations were identical, with SHA-256
+`41d9e0850ea8ffae04aca362069684afe13b1a50b61d08f6505803794dd63e4a`.
+The eight affected packages passed 251 files across parser (15), linker
+(17), driver (56), LSP (9), IR (80), std (38), Tea (22) and JIT (14).
+The LSP worker test passed separately after its import moved to `lsp_posix`.
+Ownership checks covered 131 compiler and 38 std entries. Six Linux QEMU
+configurations passed 191 cases each. ARM64 and RV64 also ran the owner
+fixture and reached compiler fixed points. See the [timings](../explanation/performance.md#host-builds).
+
+| Boundary | Reproduction and required result |
+|---|---|
+| Wasm | [Node suite](../../coffee/driver/tests/test_wasm.mjs) checks integer arithmetic, strings, buffer reuse, host imports and rejection diagnostics at multiple optimization levels. |
+| No OS | [x86-64 boot](../../coffee/driver/tools/bare-x86_64.sh) passed under QEMU TCG with the exact serial line `CF42` and exit 85. No physical hardware was tested. |
+| Native hosts | [Cross builds](../../coffee/driver/tools/portable-checks.sh) produce ARM64 PE, two Mach-O partial links and compiler, Tea, LSP and JIT objects. Linux LLD checked all eight Mac tool objects. Linux also ran the [C lifecycle and mapping doubles](../../coffee/jit/portable/test-linux.sh). |
+| Platform CI | [The workflow](../../.github/workflows/ci.yml) separately links and runs the tools and trusted embedding on each Mac architecture and Windows ARM64. The FreeBSD x86-64 guest links and runs a C caller with clock and environment adapters. Check the run for the exact revision before claiming a native pass. |
+
 <a id="portable-targets"></a>
 
 ## Portable targets and suspended match arms · 2026-12-14

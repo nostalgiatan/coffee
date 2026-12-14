@@ -25,7 +25,7 @@ cfjit --worker [--sandbox [--mem=N]] [--timeout-ms=N] MODULE.cir ENTRY i64|void 
 | 字段 | 类型 | 含义 |
 |---|---|---|
 | magic | bytes(4) | `CIR1` |
-| flags | varint | 位 0 表示 IR 已优化。位 1 选择运行时，0 为 Linux，1 为 Windows。`x86_64-linux-ms` 仍属于 Linux。 |
+| flags | varint | 位 0 表示 IR 已优化。位 1 至 3 选择运行时，0 为 Linux，1 为 Windows，2 为 macOS，3 为 FreeBSD。`x86_64-linux-ms` 仍属于 Linux。 |
 | nsec | varint | 固定为 5 |
 | 每节: tag, len | bytes(4), varint | 节标签和字节长度 |
 | sum | bytes(4) | 以上所有节内容的 FNV-1a(32 位) |
@@ -75,7 +75,7 @@ cfjit --worker [--sandbox [--mem=N]] [--timeout-ms=N] MODULE.cir ENTRY i64|void 
 
 `read_cir` 对文件结构和部分索引做以下检查，失败时返回错误码。
 
-- 运行时不匹配返回 5。Windows 模块的名字表若含保留符号 `cf_syscall`，返回 6。生成端和镜像链接端也拒绝该符号。头部标志不在校验和内，不能作为信任依据。[跨系统回归](../../coffee/ir/tests/test_cir_windows.cf)覆盖改写标志的情况。
+- 运行时不匹配返回 5。非 Linux 模块的名字表若含保留符号 `cf_syscall`，返回 6。生成端和镜像链接端也拒绝该符号。头部标志不在校验和内，不能作为信任依据。[跨系统回归](../../coffee/ir/tests/test_cir_windows.cf)覆盖改写标志的情况。
 - 魔数、节长度之和等于文件长度、校验和相符。
 - 函数和全局变量的名字号、函数返回表示、聚合元素表示及字符串记录长度在允许范围内。聚合只能引用标量或先前登记的聚合。
 - 各列计数受剩余字节数约束。`nx`、`pv`、`bfirst`、`blast` 位于 `[-1, ni)`，边端点位于 `[-1, nb)`。从块首沿 `nx` 遍历时，块号必须有效，步数不得超过 `ni`。

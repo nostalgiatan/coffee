@@ -83,8 +83,34 @@ def syscalls() -> int:
     m += expect_win("Windows syscall sandbox", sbx.err == image_bad_syscall() and sbx.b.n == 0)
     return m
 
+def portable_cir() -> int:
+    set_target(&txt_word("aarch64-macos"))
+    let cir = compile_cir("c def twice(x: int) -> int: return x + x\n", 1)
+    let mac = new_lower()
+    if read_cir(&cir, &mut mac) != 0:
+        return expect_win("read Mac module", False)
+    mac.generate()
+    let image = image_of(&mut mac)
+    let m = expect_win("Mac page layout", image.err == 0 and image.rx_end == 16384 and image.ro_end == 32768)
+    set_target(&txt_word("x86_64-macos"))
+    let intel = new_lower()
+    m += expect_win("same system, different CPU", read_cir(&cir, &mut intel) == 0)
+    set_target(&txt_word("aarch64-windows"))
+    let win = new_lower()
+    m += expect_win("Mac on Windows", read_cir(&cir, &mut win) == cir_bad_target())
+    let os = compile_cir("c def value() -> int: return 123\n", 0)
+    set_target(&txt_word("x86_64-windows"))
+    let other = new_lower()
+    m += expect_win("Windows across CPUs", read_cir(&os, &mut other) == 0)
+    set_target(&txt_word("x86_64-freebsd"))
+    let bsd = new_lower()
+    m += expect_win("Mac on FreeBSD", read_cir(&cir, &mut bsd) == cir_bad_target())
+    m += expect_win("FreeBSD syscall", compile_cir("def main() -> int: return syscall(39)\n", 0).n == 0)
+    return m
+
 def main() -> int:
-    let m = plain(0)
+    let m = portable_cir()
+    m += plain(0)
     m += plain(1)
     m += formatted()
     m += formatted_exports()

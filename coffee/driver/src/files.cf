@@ -1,11 +1,12 @@
 # Reading and writing whole files by a path held in a `Txt`.
-from libc import open, read, write, close, remove, access, getcwd of c
+from host_io import tool_open
+from libc import read, write, close, remove, access, getcwd of c
 
 def open_readable(path: &Txt) -> int:
     let p = txt_str(path)
     if access(p, 4) != 0:
         return -1
-    return open(p, 0, 0 as object)
+    return tool_open(p, 0, 0 as object)
 
 # Grow only the packed bytes. Files such as /proc/self/cmdline need not
 # have a known size. A read error must not turn a prefix into a valid file.
@@ -68,7 +69,7 @@ def write_output(path: &Txt, t: &Txt) -> int:
 def write_complete(path: &Txt, t: &Txt) -> bool:
     if t.n < 0:
         return False
-    let fd = open(txt_str(path), 577, 420 as object)
+    let fd = tool_open(txt_str(path), 577, 420 as object)
     if fd < 0:
         return False
     let size = t.n
@@ -108,7 +109,7 @@ def copy_txt(t: &Txt) -> Txt:
 
 # The machine this program runs on, from its own ELF header: 62 x86-64, 183 aarch64, 243 riscv64; 0 when unknown.
 def host_machine() -> int:
-    let fd = open("/proc/self/exe", 0, 0 as object)
+    let fd = tool_open("/proc/self/exe", 0, 0 as object)
     if fd < 0:
         return 0
     let head: buf<i8> = new_buf(i8, 32)

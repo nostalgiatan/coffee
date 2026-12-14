@@ -1,5 +1,11 @@
 # jit
 
+For Intel and ARM64 Macs and Windows ARM64, see the [trusted C embedding
+preview](../../docs/reference/portable-targets.md#build-the-host-previews).
+The [native probe](portable/host.c) exercises callbacks, replacement, unload
+and close from one thread. These ports require a matching CIR runtime and
+do not include the isolated worker.
+
 On Linux, `cfjit prog.cir` runs a `.cir` module: it reads the IR object, generates machine code in memory, loads the flat image and calls `main`. No front end, no linker, no C library.
 
 ```bash

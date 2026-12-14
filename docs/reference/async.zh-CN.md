@@ -80,6 +80,7 @@ async def sum_even(mut task: Task) -> int:
 
 - 在顶层定义函数，使用一个可变参数并返回 `int`。`Scheduler.spawn` 接受的函数类型为 `def(&mut Task) -> int`。
 - 任务帧可以保存已初始化的 `let` 局部变量，支持 `int`、`bool` 和拥有所有权的 `str`。计算结果要标明类型，例如 `let n: int = task.value`。整数、布尔、字符串和插值字符串字面量可以省略类型。字符串通过所有权转移进出任务帧，无需复制内容。任务完成或取消时释放任务帧。
+- [资源所有者](../../library/std/tests/test_async_owner.cf)可用 `let g: Guard = Guard(id=4, name="xy")` 跨 `await` 存活。普通类须先声明，定义 `__drop__`，字段限 `int`、`bool`、`str`。显式标注类型并直接构造，暂不支持重绑定、继承、借用字段或工厂返回值。挂起时资源移动到任务帧，恢复时清空槽位。取消时按逆序各析构一次。自定义驱动应实现 [Task](../../library/std/src/tasks.cf) 的 `save_owner` 和 `load_owner` 契约。
 - 含有挂起点的控制语句会开启新执行段，即使运行时跳过该分支也一样。借用和其他资源应在同一段内使用，局部析构函数可能在段末执行。编译器会拒绝跨段使用不支持的局部变量。
 - [`match` 分支](../../library/std/tests/test_async_match.cf)可挂起。恢复时直接进入已选分支，不再计算匹配表达式或守卫。只要有分支挂起，所有分支都只能用字面量、通配符或不绑定名字的模式。不挂起的匹配仍可绑定名字。
 - 表达式、集合循环、`with`、`try/except` 和嵌套函数内暂不支持挂起。

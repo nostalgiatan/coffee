@@ -1,0 +1,43 @@
+# A native Apple host uses the system SDK for the final executable.
+from mac_host import mac_arg, mac_arm, mac_link of c
+
+def driver_system() -> int:
+    return os_macos()
+
+def driver_setup() -> bool:
+    if mac_arm() != 0:
+        set_target(&txt_of("aarch64-macos"))
+    else:
+        set_target(&txt_of("x86_64-macos"))
+    set_ld_arch(target_arch)
+    return True
+
+def native_host_link() -> bool:
+    return target_os == os_macos() and (target_arch == arch_aarch64()) == (mac_arm() != 0)
+
+def link_native_object(obj: &Txt, out: &Txt) -> int:
+    if not native_host_link() or obj.n <= 0:
+        return 1
+    let payload = new_buf(u8, obj.n)
+    for i in 0..obj.n:
+        payload[i] = u8(obj.b[i])
+    return mac_link(buf_ptr(payload), obj.n, txt_str(out))
+
+def cmdline() -> Txt:
+    let args = new_txt()
+    let i = 0
+    while True:
+        let arg = mac_arg(i)
+        if int(arg) == 0:
+            break
+        args.put(&(arg as str))
+        args.put_byte(0)
+        i += 1
+    return args
+
+# Incremental workers currently require the Linux linker and cache.
+def start_worker() -> int:
+    return -1
+
+def wait_worker(pid: int) -> bool:
+    return False

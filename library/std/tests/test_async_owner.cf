@@ -1,0 +1,157 @@
+from std.tasks import Task, Scheduler, yield_now, delay
+from std import eprintln
+
+let drops = 0
+let made = 0
+
+class Guard:
+    id: int
+    name: str
+
+    def __drop__(self):
+        drops = drops * 10 + self.id + len(self.name)
+
+class Ticket:
+    id: int
+
+    def __drop__(self):
+        drops = drops * 10 + self.id
+
+def acquire() -> int:
+    made += 1
+    return made
+
+# Force growth with a live slot and a gap. The second wait sees both
+# owners again, even though the last read of the ticket is before it.
+async def pair(mut task: Task) -> int:
+    let guard: Guard = Guard(id=acquire(), name=f"{task.value}")
+    let n: int = task.value
+    let ticket: Ticket = Ticket(id=7)
+    await yield_now()
+    guard.id += 1
+    n += ticket.id
+    await yield_now()
+    return n + guard.id + len(guard.name)
+
+async def nested(mut task: Task) -> int:
+    let guard: Guard = Guard(id=1, name="a")
+    for i in 0..2:
+        let item: Ticket = Ticket(id=i + 3)
+        if task.value > 0:
+            await yield_now()
+        guard.id += item.id
+    return guard.id
+
+async def invalid(mut task: Task) -> int:
+    let guard: Ticket = Ticket(id=9)
+    await delay(-1)
+    return guard.id
+
+async def siblings(mut task: Task) -> int:
+    if task.value == 1:
+        let first: Ticket = Ticket(id=2)
+        await yield_now()
+        task.value += first.id
+    if task.value == 3:
+        let second: Guard = Guard(id=4, name="xy")
+        await yield_now()
+        return second.id
+    return -1
+
+async def early(mut task: Task) -> int:
+    let guard: Ticket = Ticket(id=6)
+    await yield_now()
+    let next = take guard
+    let id = next.id
+    del next
+    return id
+
+def check_error(mut s: Scheduler) -> bool:
+    try:
+        s.tick(0)
+    except Error as err:
+        return err.code == 1
+    return False
+
+def check() -> int raises Error:
+    let s = Scheduler.new(2)?
+    let live = s.spawn(pair, 3)?
+    let stopped = s.spawn(pair, 4)?
+    if s.tick(0)? != 2 or made != 2 or drops != 0:
+        return 1
+    s.cancel(stopped)?
+    s.cancel(stopped)?
+    if drops != 73 or s.tick(0)? != 1 or drops != 73:
+        return 2
+    s.run()?
+    s.cancel(live)?
+    if s.result(live)? != 13 or made != 2 or drops != 7373:
+        return 3
+
+    s.reset()?
+    drops = 0
+    let resumed = s.spawn(pair, 5)?
+    s.tick(0)?
+    s.tick(0)?
+    s.cancel(resumed)?
+    if made != 3 or drops != 75:
+        return 4
+
+    s.reset()?
+    drops = 0
+    let loop = s.spawn(nested, 1)?
+    s.tick(0)?
+    if drops != 0:
+        return 5
+    s.tick(0)?
+    if drops != 3:
+        return 6
+    s.run()?
+    if s.result(loop)? != 8 or drops != 349:
+        return 7
+
+    s.reset()?
+    drops = 0
+    let skipped = s.spawn(nested, 0)?
+    let moved = s.spawn(early, 0)?
+    s.run()?
+    if s.result(skipped)? != 8 or s.result(moved)? != 6 or drops != 3496:
+        return 8
+
+    s.reset()?
+    drops = 0
+    let bad = s.spawn(invalid, 0)?
+    if not check_error(s) or s.active != 0 or drops != 9:
+        return 9
+    s.cancel(bad)?
+    if drops != 9:
+        return 10
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    let result = check()?
+    if result != 0:
+        eprintln(f"case {result}, made {made}, drops {drops}")
+        return result
+    # Direct destruction of a suspended frame also owns cleanup.
+    drops = 0
+    let t = Task.new(1)
+    nested(t)
+    del t
+    if drops != 32:
+        return 11
+    drops = 0
+    let other = Task.new(1)
+    siblings(other)
+    siblings(other)
+    if drops != 2 or other.value != 3:
+        return 12
+    del other
+    if drops != 26:
+        return 13
+    return 0

@@ -165,7 +165,7 @@ def floats() -> int:
     m += expect(51, bad.n, 0)
     return m
 
-# A function address is not a branch or a read-only pool reference.
+# Local addresses use symbol relocations. Imported addresses need a GOT.
 def addresses(arm: bool) -> int:
     let o = new_obj()
     let a = new_asm()
@@ -175,8 +175,17 @@ def addresses(arm: bool) -> int:
     else:
         a.lea_rip(0, f, 0)
     o.define(f, 0, a.pos())
+    let ok = write_macho(&o, &a, arm)
+    let m = expect(52, rd32(&ok, 0), 0xfeedfacf)
+    let flags = 0x1d000000
+    if arm:
+        flags = 0x4c000000
+    m += expect(55, rd32(&ok, rd32(&ok, 160) + 4), flags)
+    o.s_def[f - 2] = -1
+    o.s_size[f - 2] = 0
     let bad = write_macho(&o, &a, arm)
-    return expect(52, bad.n, 0)
+    m += expect(56, bad.n, 0)
+    return m
 
 def tail_branch() -> int:
     let o = new_obj()
@@ -207,5 +216,11 @@ def main() -> int:
     m += expect(46, rd32(&t, 164), 0)
     o.define_data(symbol(&mut o, "data"), 8)
     t = write_macho(&o, &a, False)
-    m += expect(47, t.n, 0)
+    m += expect(47, rd32(&t, 96), 2)
+    m += expect(57, rd32(&t, 216), 16)
+    m += expect(58, rd32(&t, 224), 8)
+    m += expect(59, rd32(&t, 232), rd32(&t, 152) + 16)
+    o.s_size[1] = 9
+    t = write_macho(&o, &a, False)
+    m += expect(60, t.n, 0)
     return m

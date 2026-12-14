@@ -11,6 +11,8 @@ class OwnPlan:
     nodes: Col
     units: Col
     literals: buf<int>
+    # Direct item references share the checked ownership record.
+    references: Txt
     retry: bool
     reparse: bool
 
@@ -37,11 +39,14 @@ class OwnPlan:
         walk_tokens(&mut w, a, a.tok[f], a.end[f], &self.literals)
         return Hash(a=w.a, b=w.b)
 
-    # Record layout: graph digest, per-unit token digests, then one
-    # [carrier byte, result word, two digest words] per eligible function.
+    # Graph digest, per-unit token digests, then one carrier byte and
+    # three words per function. The direct reference lists follow this.
+    def prefix_size(self, bodies: &Txt) -> int:
+        return 32 + bodies.n + self.nodes.n * 25
+
     # Check all possible carriers before detaching even a single body.
     def matches(self, a: &Ast, data: &Txt, bodies: &Txt, changed: &mut buf<int>, roots: &mut Col) -> bool:
-        if data.n != 32 + bodies.n + self.nodes.n * 25 or not slice(data, 0, 32).same(&self.shape.hex()):
+        if data.n != self.prefix_size(bodies) or not binding_equal(data, 0, &self.shape.hex(), 0):
             return False
         for u in 0..bodies.n // 33:
             for j in u * 33..u * 33 + 33:
@@ -102,7 +107,7 @@ class OwnPlan:
         return touched
 
     def publish(self, a: &Ast, flow: &Flow, path: &Txt, bodies: &Txt, prev: &Txt, known: &buf<int>) -> void:
-        let data = Txt(b=new_buf(int, 64 + bodies.n + self.nodes.n * 25), n=0)
+        let data = Txt(b=new_buf(int, self.prefix_size(bodies) + self.references.n + 32), n=0)
         data.put_all(&self.shape.hex())
         data.put_all(bodies)
         for i in 0..self.nodes.n:
@@ -125,6 +130,7 @@ class OwnPlan:
                 data.put_byte(0)
                 put64(&mut data, mask)
                 put_zeros(&mut data, 16)
+        data.put_all(&self.references)
         seal_record(&mut data)
         write_file(path, &data)
 
@@ -133,18 +139,16 @@ def own_plan(context: &Txt, units: &Txt, cfc: &str) -> OwnPlan:
     h.add_txt(context)
     h.add_txt(units)
     h.add_txt(&txt_of(cfc))
-    return OwnPlan(shape=h, nodes=new_col(), units=new_col(), literals=new_buf(int, 0), retry=False, reparse=False)
+    return OwnPlan(shape=h, nodes=new_col(), units=new_col(), literals=new_buf(int, 0), references=new_txt(), retry=False, reparse=False)
 
-def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: &mut OwnPlan, dir: &Txt, bodies: &Txt, kk: &Keys, todo: &buf<int>, ntodo: int, allow_reuse: bool, suites: &SuiteCache) -> Prep:
+def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: &mut OwnPlan, dir: &Txt, bodies: &Txt, kk: &Keys, todo: &buf<int>, ntodo: int, prev: &Txt, suites: &SuiteCache) -> Prep:
     let path = cache_path(dir, &txt_of("ownership"), "")
-    let prev = new_txt()
     let known = new_buf(int, 0)
     let masks = new_buf(int, 0)
-    if allow_reuse and ntodo < bodies.n // 33:
-        prev = read_record(&path)
+    if prev.n > 0 and ntodo < bodies.n // 33:
         let changed = new_buf(int, len(todo))
         let roots = new_col()
-        if plan.matches(&a, &prev, bodies, &mut changed, &mut roots):
+        if plan.matches(&a, prev, bodies, &mut changed, &mut roots):
             let touched = plan.callers(&a, &mut roots)
             # Even unchanged bodies need local types when generating code.
             # Only known entries consume a mask. Use the other slots to mark
@@ -157,7 +161,7 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
             for i in 0..plan.nodes.n:
                 let f = plan.nodes.b[i]
                 if changed[plan.units.b[i]] == 0 and touched[f] == 0 and masks[f] == 0:
-                    masks[f] = rd64(&prev, 32 + bodies.n + i * 25 + 1)
+                    masks[f] = rd64(prev, 32 + bodies.n + i * 25 + 1)
                     known[f] = 1
                     a.pc[f] = -1
     if not suites.approved(&known):
@@ -189,5 +193,5 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
         say(f"ownership: {flow.own_checked} checked, {flow.own_reused} reused, {flow.own_inferred} inferred\n")
     let ok = front_ok(&a, &sc, &ty, &flow)
     if ok:
-        plan.publish(&a, &flow, &path, bodies, &prev, &known)
+        plan.publish(&a, &flow, &path, bodies, prev, &known)
     return Prep(a=a, ty=ty, ok=ok, addr=addr)

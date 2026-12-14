@@ -1,4 +1,4 @@
-# Link one AMD64 object produced by write_coff. Only the CLI feeds this
+# Link one AMD64 or ARM64 object produced by coff_object. Only the CLI feeds this
 # linker. Follow references from main before resolving external functions.
 from exe import *
 from col import *
@@ -150,9 +150,49 @@ def pe_mark(obj: &Txt, sec: &mut PeSections, root: int, tab: int, ns: int, used:
                 pending.push(dst)
     return True
 
+# ARM64 uses 4 KiB pages for ADRP even when the host page size differs.
+def pe_arm64_adrp(reg: int, pages: int) -> int:
+    return 0x90000000 | ((pages & 3) << 29) | (((pages >> 2) & 0x7ffff) << 5) | reg
+
+# Load an aligned pointer from the IAT or the relocated main slot into IP0.
+def pe_arm64_load(code: &mut Txt, at: int, slot: int) -> void:
+    let pages = (slot >> 12) - ((4096 + at) >> 12)
+    wr32(code, at, pe_arm64_adrp(16, pages))
+    wr32(code, at + 4, 0xf9400210 | (((slot & 4095) >> 3) << 10))  # ldr x16,[x16,#lo12]
+
+# Decode the in-place addends written by coff_arm64_word. Only patch the
+# immediate field of the matching instruction, preserving opcode and registers.
+def pe_arm64_reloc(code: &mut Txt, at: int, ty: int, target: int) -> bool:
+    let w = rd32(code, at)
+    let pc = 4096 + at
+    if ty == 3 and (w & 0x7c000000) == 0x14000000:  # BRANCH26: B or BL
+        let add = (w & 0x3ffffff) << 2
+        if add >= 0x8000000:
+            add -= 0x10000000
+        let delta = target + add - pc
+        if delta % 4 != 0 or delta < -134217728 or delta >= 134217728:
+            return False
+        wr32(code, at, (w & 0xfc000000) | ((delta >> 2) & 0x3ffffff))
+    elif ty == 4 and (w & 0x9f000000) == 0x90000000:  # PAGEBASE_REL21
+        # COFF stores a signed byte addend here. Round only after adding it.
+        let add = ((w >> 29) & 3) | (((w >> 5) & 0x7ffff) << 2)
+        if add >= 0x100000:
+            add -= 0x200000
+        let pages = ((target + add) >> 12) - (pc >> 12)
+        if pages < -1048576 or pages >= 1048576:
+            return False
+        wr32(code, at, pe_arm64_adrp(w & 31, pages))
+    elif ty == 6 and (w & 0xffc00000) == 0x91000000:  # PAGEOFFSET_12A
+        let lo = (target + ((w >> 10) & 4095)) & 4095
+        wr32(code, at, (w & 0xffc003ff) | (lo << 10))
+    else:
+        return False
+    return True
+
 # Emit IMAGE_IMPORT_DESCRIPTORs, IAT, lookup tables, then DLL and hint/name
-# strings. Each imported function gets a RIP-relative tail jump in .text.
+# strings. Each imported function gets a PC-relative tail jump in .text.
 class PeImports:
+    machine: int
     names: Txt
     off: Col
     dll: Col
@@ -168,8 +208,12 @@ class PeImports:
         self.names.put_all(name)
         self.names.put_byte(0)
         pe_align(&mut self.names, 2)
-        put16(code, 0x25ff)  # ff 25, jmp [rip+disp32]
-        put32(code, 0)
+        if self.machine == 0xaa64:
+            put_zeros(code, 8)  # ADRP + LDR, filled when the IAT is placed
+            put32(code, 0xd61f0200)  # br x16
+        else:
+            put16(code, 0x25ff)  # ff 25, jmp [rip+disp32]
+            put32(code, 0)
 
     def build(mut self, at: int, code: &mut Txt) -> Txt:
         let out = new_txt()
@@ -213,7 +257,10 @@ class PeImports:
                     wr64(&mut out, pos, hint)
                     wr64(&mut out, pos + self.iat_size, hint)
                     let p = self.stub.b[i]
-                    wr32(code, p + 2, at + pos - (4096 + p + 6))
+                    if self.machine == 0xaa64:
+                        pe_arm64_load(code, p, at + pos)
+                    else:
+                        wr32(code, p + 2, at + pos - (4096 + p + 6))
                     pos += 8
             pos += 8
         return out
@@ -257,7 +304,7 @@ def pe_image(code: &Txt, ro: &Txt, data: &Txt, imports: &Txt, fix: &Txt, imp: &P
     put32(&mut out, 128)
     put_zeros(&mut out, 64)
     put32(&mut out, 0x4550)  # PE signature
-    put16(&mut out, 0x8664)
+    put16(&mut out, imp.machine)
     put16(&mut out, 5)
     put_zeros(&mut out, 12)
     put16(&mut out, 240)
@@ -319,8 +366,68 @@ def pe_image(code: &Txt, ro: &Txt, data: &Txt, imports: &Txt, fix: &Txt, imp: &P
     pe_align(&mut out, 512)
     return out
 
+# Neither entry returns. Set all three standard streams to binary mode,
+# call through the relocated main pointer, then exit with its low 32 bits.
+def pe_arm64_entry(code: &mut Txt, imp: &mut PeImports) -> int:
+    let modes = new_col()
+    for fd in 0..3:
+        put32(code, 0x52800000 | (fd << 5))  # mov w0,fd
+        put32(code, 0x52900001)  # mov w1,_O_BINARY
+        modes.push(code.n)
+        put32(code, 0)  # bl _setmode
+    let main_fixup = code.n
+    put_zeros(code, 8)
+    put32(code, 0xd63f0200)  # blr x16
+    put32(code, 0x94000002)  # bl exit thunk, with main's result in w0
+    put32(code, 0xd4200000)  # brk #0
+    imp.add(0, &txt_of("exit"), code)
+    let set_mode = code.n
+    for i in 0..modes.n:
+        let at = modes.b[i]
+        wr32(code, at, 0x94000000 | ((set_mode - at) >> 2))
+    imp.add(0, &txt_of("_setmode"), code)
+    return main_fixup
+
+def pe_amd64_entry(code: &mut Txt, imp: &mut PeImports) -> int:
+    put32(code, 0x28ec8348)  # sub rsp,40 (shadow space and alignment)
+    let modes = new_col()
+    for fd in 0..3:
+        code.put_byte(0xb9)  # mov ecx,fd
+        put32(code, fd)
+        code.put_byte(0xba)  # mov edx,_O_BINARY
+        put32(code, 0x8000)
+        code.put_byte(0xe8)
+        modes.push(code.n)
+        put32(code, 0)
+    put16(code, 0x15ff)  # call [rip+disp32]
+    let main_fixup = code.n
+    put32(code, 0)
+    put16(code, 0xc189)  # mov ecx,eax
+    code.put_byte(0xe8)  # call exit thunk, one byte past the trap
+    put32(code, 1)
+    code.put_byte(0xcc)
+    imp.add(0, &txt_of("exit"), code)
+    let set_mode = code.n
+    for i in 0..modes.n:
+        wr32(code, modes.b[i], set_mode - modes.b[i] - 4)
+    imp.add(0, &txt_of("_setmode"), code)
+    return main_fixup
+
 def pe_link(obj: &Txt, libraries: int) -> Txt:
-    if obj.n < 20 or rd16(obj, 0) != 0x8664 or rd16(obj, 16) != 0:
+    return pe_link_machine(obj, libraries, 0x8664)
+
+def link_pe_arm64(obj: &Txt, libraries: int) -> Txt:
+    # pe_libraries returns -1 for an unsupported library. Its bits would
+    # otherwise enable every optional group in pe_import.
+    if libraries < 0:
+        return pe_error("unsupported import library")
+    return pe_link_machine(obj, libraries, 0xaa64)
+
+def pe_link_machine(obj: &Txt, libraries: int, machine: int) -> Txt:
+    let arm64 = machine == 0xaa64
+    if obj.n < 20 or rd16(obj, 0) != machine or rd16(obj, 16) != 0:
+        if arm64:
+            return pe_error("expected ARM64 COFF")
         return pe_error("expected AMD64 COFF")
     let n = rd16(obj, 2)
     let tab = rd32(obj, 8)
@@ -346,34 +453,13 @@ def pe_link(obj: &Txt, libraries: int) -> Txt:
     let used = new_buf(int, ns)
     if not pe_mark(obj, &mut sec, root, tab, ns, &mut used):
         return pe_error("invalid COFF reference")
-    # Win64 entry: reserve 32 bytes of shadow space, align, call through
-    # the relocated main pointer, then exit(eax) to flush CRT streams.
+    let imp = PeImports(machine=machine, names=new_txt(), off=new_col(), dll=new_col(), stub=new_col(), dirs=0, iat_size=0)
     let code = new_txt()
-    put32(&mut code, 0x28ec8348)  # sub rsp,40
-    # Like the Win64 tool hosts, use byte streams. CRT text mode expands
-    # LF to CRLF on write and truncates reads at the first Ctrl-Z.
-    let modes = new_col()
-    for fd in 0..3:
-        code.put_byte(0xb9)  # mov ecx,fd
-        put32(&mut code, fd)
-        code.put_byte(0xba)  # mov edx,_O_BINARY
-        put32(&mut code, 0x8000)
-        code.put_byte(0xe8)
-        modes.push(code.n)
-        put32(&mut code, 0)
-    put16(&mut code, 0x15ff)  # call [rip+disp32]
-    let main_fixup = code.n
-    put32(&mut code, 0)
-    put16(&mut code, 0xc189)  # mov ecx,eax
-    code.put_byte(0xe8)  # call exit thunk, one byte past the trap
-    put32(&mut code, 1)
-    code.put_byte(0xcc)
-    let imp = PeImports(names=new_txt(), off=new_col(), dll=new_col(), stub=new_col(), dirs=0, iat_size=0)
-    imp.add(0, &txt_of("exit"), &mut code)
-    let set_mode = code.n
-    for i in 0..modes.n:
-        wr32(&mut code, modes.b[i], set_mode - modes.b[i] - 4)
-    imp.add(0, &txt_of("_setmode"), &mut code)
+    let main_fixup = 0
+    if arm64:
+        main_fixup = pe_arm64_entry(&mut code, &mut imp)
+    else:
+        main_fixup = pe_amd64_entry(&mut code, &mut imp)
     for id in 2..ns:
         if used[id] == 0:
             continue
@@ -389,6 +475,8 @@ def pe_link(obj: &Txt, libraries: int) -> Txt:
         imp.add(library, &spelling, &mut code)
     for s in 1..rs:
         if sec.live[s] != 0:
+            if arm64 and (sec.size[s] == 0 or sec.size[s] % 4 != 0):
+                return pe_error("invalid ARM64 function size")
             pe_align(&mut code, 16)
             sec.rva[s] = 4096 + code.n
             pe_copy(&mut code, obj, sec.raw[s], sec.size[s])
@@ -398,7 +486,10 @@ def pe_link(obj: &Txt, libraries: int) -> Txt:
     pe_align(&mut ro, 8)
     let main_ptr = sec.rva[rs] + ro.n
     put64(&mut ro, pe_base() + sec.rva[root])
-    wr32(&mut code, main_fixup, main_ptr - (4096 + main_fixup + 4))
+    if arm64:
+        pe_arm64_load(&mut code, main_fixup, main_ptr)
+    else:
+        wr32(&mut code, main_fixup, main_ptr - (4096 + main_fixup + 4))
     let data = new_txt()
     let data_at = align_to(sec.rva[rs] + ro.n, 4096)
     if rs < n and (rd32(obj, 20 + rs * 40 + 36) & 0x80000000) != 0:
@@ -421,7 +512,12 @@ def pe_link(obj: &Txt, libraries: int) -> Txt:
             if dst != 0:
                 target = sec.rva[dst] + rd32(obj, tab + 18 * id + 8)
             let at = sec.rva[s] + offset - 4096
-            if ty == 4 and offset + 4 <= sec.size[s]:
+            if arm64:
+                if dst != 0 and (sec.rva[dst] == 0 or (ty == 3 and dst >= rs)):
+                    return pe_error("invalid ARM64 COFF relocation target")
+                if offset % 4 != 0 or offset + 4 > sec.size[s] or not pe_arm64_reloc(&mut code, at, ty, target):
+                    return pe_error("unsupported or invalid ARM64 COFF relocation")
+            elif ty == 4 and offset + 4 <= sec.size[s]:
                 let rel = target + rd32(&code, at) - (4096 + at + 4)
                 wr32(&mut code, at, rel)
             elif ty == 1 and offset + 8 <= sec.size[s]:

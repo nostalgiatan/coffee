@@ -1,0 +1,292 @@
+# Partial link for the little-endian macOS objects emitted by write_macho.
+# Decode into Obj/Asm so the writer owns grouping, relocation indices and
+# final file offsets. Keep unresolved symbols for the native linker.
+from macho import *
+from asm import *
+from asm_a64 import *
+from elf import *
+from col import *
+from cstr import *
+from files import *
+
+def mach_zeros(b: &Txt, lo: int, hi: int) -> bool:
+    for i in lo..hi:
+        if b.b[i] != 0:
+            return False
+    return True
+
+# One unnamed segment, __text and optionally __const, LC_BUILD_VERSION,
+# LC_SYMTAB and LC_DYSYMTAB. Bound all tables before allocating from counts.
+def mach_layout(b: &Txt, arm: bool) -> bool:
+    if b.n < 320 or b.n > len(b.b) or b.n > 0xffffffff or rd32(b, 0) != 0xfeedfacf:
+        return False
+    if arm:
+        if rd32(b, 4) != 0x0100000c or rd32(b, 8) != 0:
+            return False
+    elif rd32(b, 4) != 0x01000007 or rd32(b, 8) != 3:
+        return False
+    let ns = rd32(b, 96)
+    if ns != 1 and ns != 2:
+        return False
+    let segment = 72 + ns * 80
+    let build = 32 + segment
+    let tab = build + 24
+    let dyn = tab + 24
+    let code = align_to(dyn + 80, 16)
+    if b.n < code or rd32(b, 12) != 1 or rd32(b, 16) != 4 or rd32(b, 20) != segment + 128 or rd64(b, 24) != 0x2000:
+        return False
+    if rd32(b, 32) != 0x19 or rd32(b, 36) != segment or not mach_zeros(b, 40, 64):
+        return False
+    if rd64(b, 72) != code or rd32(b, 88) != 7 or rd32(b, 92) != 7 or rd32(b, 100) != 0:
+        return False
+    let size = rd64(b, 144)
+    if size <= 0 or size > b.n - code or (arm and size % 4 != 0):
+        return False
+    let span = size
+    let ro = align_to(size, 16)
+    if ns == 2:
+        let pool = rd64(b, 224)
+        if pool <= 0 or pool > b.n - code - ro or not mach_zeros(b, code + size, code + ro):
+            return False
+        span = ro + pool
+    if span > 0x7fffffff or rd64(b, 64) != span or rd64(b, 80) != span:
+        return False
+    let rel = align_to(code + span, 8)
+    let nr = rd32(b, 164)
+    let sym = rel + nr * 8
+    let count = rd32(b, tab + 12)
+    let strings = sym + count * 16
+    let length = rd32(b, tab + 20)
+    if count > 0x1000000 or length == 0 or length % 8 != 0 or strings + length != b.n:
+        return False
+    # Compare canonical section records including names, flags and alignment.
+    let sections = new_txt()
+    macho_section(&mut sections, "__text", 0, size, code, rel, nr, 0x80000400)
+    if ns == 2:
+        macho_section(&mut sections, "__const", ro, span - ro, code + ro, 0, 0, 0)
+    for i in 0..sections.n:
+        if b.b[104 + i] != sections.b[i]:
+            return False
+    if rd32(b, build) != 0x32 or rd32(b, build + 4) != 24 or rd32(b, build + 8) != 1 or rd32(b, build + 12) != 0xb0000 or rd64(b, build + 16) != 0:
+        return False
+    if rd32(b, tab) != 2 or rd32(b, tab + 4) != 24 or rd32(b, tab + 8) != sym or rd32(b, tab + 16) != strings:
+        return False
+    let local = ns - 1
+    let defs = rd32(b, dyn + 20)
+    if rd32(b, dyn) != 11 or rd32(b, dyn + 4) != 80 or rd32(b, dyn + 8) != 0:
+        return False
+    if rd32(b, dyn + 12) != local or rd32(b, dyn + 16) != local or defs == 0 or defs > size:
+        return False
+    if rd32(b, dyn + 24) != local + defs or rd32(b, dyn + 28) != count - local - defs:
+        return False
+    return mach_zeros(b, dyn + 32, code) and mach_zeros(b, code + span, rel) and b.b[strings] == 0
+
+# Intern the external names without Mach-O's leading underscore. The text
+# base is distinct for every input, so it also identifies repeated names
+# within one symbol table, even when both occurrences are imports.
+def mach_symbols(b: &Txt, arm: bool, base: int, o: &mut Obj, seen: &mut Col,
+                 index: &mut buf<int>, starts: &mut buf<u8>) -> bool:
+    let tab = 32 + rd32(b, 36) + 24
+    let sym = rd32(b, tab + 8)
+    let strings = rd32(b, tab + 16)
+    let local = rd32(b, 96) - 1
+    let undef = rd32(b, tab + 48)  # iundefsym
+    let pos = strings + 1
+    for k in 0..len(index):
+        let s = sym + 16 * k
+        if rd32(b, s) != pos - strings or pos >= b.n:
+            return False
+        let kind = rd32(b, s + 4)
+        let addr = rd64(b, s + 8)
+        if k < local:
+            if kind != 0x020e or addr != rd64(b, 216) or not cstr_at(b, pos).is("l_cf_ro"):
+                return False
+            pos += 8
+            index[k] = 1
+            continue
+        if b.b[pos] != '_':
+            return False
+        let name = cstr_at(b, pos + 1)
+        pos += name.n + 2
+        if name.n == 0 or pos > b.n:
+            return False
+        let id = o.sym(&name)
+        index[k] = id
+        if id - 2 == seen.n:
+            seen.push(base)
+        elif seen.b[id - 2] == base:
+            return False
+        else:
+            seen.b[id - 2] = base
+        if k >= undef:
+            if kind != 1 or addr != 0:
+                return False
+            continue
+        if (kind != 0x010f and kind != 0x011f) or addr < 0 or addr >= len(starts) or (arm and addr % 4 != 0):
+            return False
+        if o.s_def[id - 2] >= 0:
+            say(f"macho: duplicate definition _{txt_str(&name)}\n")
+            return False
+        if starts[addr] != 0:
+            return False
+        starts[addr] = 1
+        # nlist has no function size. The writer only needs a checked
+        # upper bound for direct calls and references to the constant pool.
+        o.define(id, base + addr, len(starts) - addr)
+        if kind == 0x010f:
+            o.s_pub[id - 2] = 1
+    return starts[0] != 0 and align_to(pos, 8) == b.n and mach_zeros(b, pos, b.n)
+
+def mach_copy(out: &mut Txt, b: &Txt, lo: int, hi: int) -> void:
+    for i in lo..hi:
+        out.put_byte(b.b[i])
+
+# Walk records backwards, in code order. A relocation may not overlap a
+# preceding instruction or straddle a symbol boundary (subsections).
+def mach_code(b: &Txt, arm: bool, a: &mut Asm, index: &buf<int>, starts: &buf<u8>, pool: int, ro: int) -> bool:
+    let code = rd32(b, 152)
+    let rel = rd32(b, 160)
+    let r = rel + rd32(b, 164) * 8
+    let next = 0
+    while r > rel:
+        r -= 8
+        let at = rd32(b, r)
+        let info = rd32(b, r + 4)
+        let id = info & 0xffffff
+        let kind = info >> 24
+        if at < next or at > len(starts) - 4 or (arm and at % 4 != 0) or id >= len(index):
+            return False
+        let word = rd32(b, code + at)
+        let begin = at
+        let end = at + 4
+        if kind == 0x2d and index[id] >= 2:
+            if not arm:
+                begin -= 1
+        elif pool > 0 and id == 0 and not arm and kind == 0x1d:
+            begin -= 3
+        elif pool > 0 and id == 0 and arm and kind == 0x3d:
+            end += 4
+        else:
+            return False
+        if begin < next or end > len(starts):
+            return False
+        for i in begin + 1..end:
+            if starts[i] != 0:
+                return False
+        mach_copy(&mut a.c, b, code + next, code + at)
+        # Asm.reloc emits a zero field. Restore the original instructions
+        # before checking them with the same predicates as the writer.
+        if kind == 0x2d:
+            if arm:
+                let ty = r_a64_call26()
+                if word == 0x14000000:
+                    ty = r_a64_jump26()
+                a.reloc(index[id], ty, 0)
+                a64_set(a, a.c.n - 4, word)
+            else:
+                if word != 0:
+                    return False
+                a.reloc(index[id], r_plt32(), -4)
+            if not macho_branch(a, a.nrl - 1, arm):
+                return False
+        elif not arm:
+            # SIGNED stores the pool offset in the displacement itself.
+            if word >= pool:
+                return False
+            a.reloc(1, r_pc32(), ro + word - 4)
+        else:
+            # In file order: [ADDEND] PAGEOFF12 [ADDEND] PAGE21.
+            let off = 0
+            if r >= rel + 8 and rd32(b, r - 4) >> 24 == 0xa4:
+                r -= 8
+                off = rd32(b, r + 4) & 0xffffff
+                if rd32(b, r) != at or off == 0 or off >= pool or ro + off > 0x7fffff:
+                    return False
+            if r < rel + 8 or rd32(b, r - 8) != at + 4 or rd32(b, r - 4) != 0x4c000000:
+                return False
+            r -= 8
+            if off != 0:
+                if r < rel + 8 or rd32(b, r - 8) != at + 4 or rd32(b, r - 4) != 0xa4000000 + off:
+                    return False
+                r -= 8
+            a.reloc(1, r_a64_adr_page(), ro + off)
+            a64_set(a, a.c.n - 4, word)
+            a.reloc(1, r_a64_add_lo12(), ro + off)
+            a64_set(a, a.c.n - 4, rd32(b, code + at + 4))
+        if kind != 0x2d and not macho_literal(a, a.nrl - 1, arm, ro + pool):
+            return False
+        next = end
+    mach_copy(&mut a.c, b, code + next, code + len(starts))
+    return True
+
+def mach_add(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Col) -> bool:
+    if not mach_layout(b, arm):
+        return False
+    let base = align_to(a.c.n, 16)
+    let size = rd64(b, 144)
+    let pool = 0
+    let ro = o.ro.n
+    if rd32(b, 96) == 2:
+        pool = rd64(b, 224)
+        ro = align_to(ro, 16)
+    if base + size + ro + pool > 0x7fffffff:
+        return False
+    let tab = 32 + rd32(b, 36) + 24
+    let index = new_buf(int, rd32(b, tab + 12))
+    let starts = new_buf(u8, size)
+    if not mach_symbols(b, arm, base, o, seen, &mut index, &mut starts):
+        return False
+    if pool > 0:
+        pad_to(&mut o.ro, 16)
+        let start = rd32(b, 232)
+        mach_copy(&mut o.ro, b, start, start + pool)
+    pad_to(&mut a.c, 16)
+    return mach_code(b, arm, a, &index, &starts, pool, ro)
+
+def link_macho_files(paths: &Txt, arm: bool) -> Txt:
+    if paths.n <= 0 or paths.n > len(paths.b) or paths.b[paths.n - 1] != 10:
+        say("macho: expected newline-terminated object paths\n")
+        return new_txt()
+    let o = new_obj()
+    o.ro.clear()
+    let a = new_asm()
+    let seen = new_col()
+    let path = new_txt()
+    for i in 0..paths.n:
+        let c = paths.b[i]
+        if c != 10:
+            if (c < 32 and c != 9) or c > 126:
+                say("macho: invalid object path\n")
+                return new_txt()
+            path.put_byte(c)
+            continue
+        if path.n == 0:
+            say("macho: empty object path\n")
+            return new_txt()
+        let b = read_file(&path)
+        if b.n < 0:
+            say(f"macho: cannot read {txt_str(&path)}\n")
+            return new_txt()
+        if not mach_add(&b, arm, &mut o, &mut a, &mut seen):
+            say(f"macho: invalid or unsupported object for target: {txt_str(&path)}\n")
+            return new_txt()
+        path.clear()
+    let out = write_macho(&o, &a, arm)
+    if out.n == 0 or elf_hide:
+        return out
+    # Preserve input N_PEXT independently of the driver's global --pic.
+    # The writer puts all definitions in Obj order after the pool symbol.
+    if not mach_layout(&out, arm):
+        say("macho: unexpected output layout\n")
+        return new_txt()
+    let tab = 32 + rd32(&out, 36) + 24
+    let s = rd32(&out, tab + 8) + 16 * rd32(&out, tab + 36)
+    for k in 0..o.ns:
+        if o.s_def[k] >= 0:
+            if s > out.n - 16 or rd32(&out, s + 4) != 0x010f:
+                say("macho: unexpected output symbol\n")
+                return new_txt()
+            if o.s_pub[k] == 0:
+                out.b[s + 4] = 0x1f
+            s += 16
+    return out

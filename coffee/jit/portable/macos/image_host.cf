@@ -1,0 +1,31 @@
+# Trusted in-process JIT for ordinary, non-hardened macOS executables.
+from darwin import mmap, mprotect, munmap, sys_icache_invalidate of c
+
+def jit_host_os() -> int:
+    return os_macos()
+
+def image_allocate(want: int, size: int) -> int:
+    # MAP_PRIVATE | MAP_ANON, initially read/write. Never replace a mapping.
+    let base = mmap(want, size, 3, 4098, -1, 0)
+    if base == -1:
+        return 0
+    if base == 0 or (want != 0 and base != want):
+        image_release(base, size)
+        return 0
+    return base
+
+def image_release(base: int, size: int) -> void:
+    munmap(base, size)
+
+def image_seal(base: int, code: int, ro: int, n: int) -> bool:
+    # Require the same 16 KiB image boundaries on Intel and Apple Silicon.
+    # Rounding a 4 KiB layout here could make adjacent data executable.
+    if code % 16384 != 0 or ro != code or n % 16384 != 0:
+        return False
+    if n > 0 and mprotect(base + ro, n, 1) != 0:
+        return False
+    if code > 0:
+        if mprotect(base, code, 5) != 0:
+            return False
+        sys_icache_invalidate(base, code)
+    return True

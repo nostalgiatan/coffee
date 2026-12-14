@@ -29,6 +29,33 @@ One run took 1.52 s and 1.45 s for the two generations, 1.96 s cold,
 127 of 128 objects. This is a local sample. For comparisons, keep the CPU,
 inputs and compiler flags fixed, repeat runs and report the median and spread.
 
+<a id="host-builds"></a>
+
+### Incremental reference reuse and host previews · 2026-12-14
+
+Four alternating pairs built identical `9de9011` sources on logical CPU 7
+of a Ryzen 9 8945HX under Linux x86-64, with `--static -j 1 --time`.
+Bash `EPOCHREALTIME` measured invocation through exit. The table gives
+medians and ranges in milliseconds.
+
+| Workload | Compiler at `9de9011` | With host previews |
+|---|---:|---:|
+| Full | 1,420.1 (1,410.5–1,450.4) | 1,430.3 (1,414.2–1,465.9) |
+| Empty incremental cache | 1,987.5 (1,943.9–2,075.2) | 1,967.9 (1,942.3–1,998.1) |
+| Unchanged | 23.2 (22.9–23.3) | 23.2 (23.2–23.3) |
+| Entry edit | 151.6 (149.3–172.2) | 139.2 (137.3–141.3) |
+| Restore | 149.8 (147.3–157.3) | 138.9 (138.0–139.8) |
+
+Each pair started with a fresh cache. Changing `usage()` from 2 to 3
+and restoring it rebuilt one object and reused 132. Every incremental
+executable returned its expected status. Outputs for each input matched
+across compilers and repetitions. Median edit time fell 8.1%. Dependency
+keys fell from 11 to 6 ms, source flattening from 44 to 41 ms and renaming
+from 19 to 17 ms. Static link replay stayed at 20.5 ms. Full builds rose
+0.7% and the ranges overlap. The [reference tests](../../coffee/driver/INCREMENTAL.md)
+cover candidate filtering and invalidation. The new compiler grew from
+1,624,784 to 1,661,872 bytes. The 100 ms edit target remains open.
+
 <a id="portable-builds"></a>
 
 ### Reusing source digests and verified output blocks · 2026-12-14

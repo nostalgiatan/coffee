@@ -1,0 +1,120 @@
+# Linux and macOS share the forked front end and cancellation protocol.
+from cache_bytes import new_hash
+from std.sys import sys_read_into
+from std.io import read_all_fd, write_all_fd
+from std.strings import str_slice, StringBuilder
+from libc import fork, close, _exit of c
+from cancel import inbox, check_cancelled
+
+# On a hit the parent needs only a digest, never a wide source buffer.
+def lsp_disk_stamp(path: &str) -> str:
+    try:
+        let opened = open_source(path)
+        let bytes = new_buf(u8, 16384)
+        let h = new_hash()
+        while True:
+            let n = sys_read_into(opened.fd, &mut bytes, 0)
+            if n < 0:
+                return "-"
+            if n == 0:
+                break
+            for i in 0..n:
+                h.add(int(bytes[i]))
+        h.add(256)
+        return command_text(&h.hex())
+    except Error as err:
+        return "-"
+
+def lsp_read_disk(path: &str) -> Txt:
+    try:
+        let opened = open_source(path)
+        return txt_of(&read_all_fd(opened.fd))
+    except Error as err:
+        let missing = new_txt()
+        missing.n = -1
+        return missing
+
+def lsp_input_ready() -> bool:
+    return lsp_poll(-1) == 1
+
+# Drain the report concurrently with queued stdin. Never wait for the
+# next RPC frame, or for EOF on a pipe that the child is still filling.
+def read_snapshot(input: int) -> str raises Error:
+    if not inbox.watching():
+        return read_all_fd(input)?
+    let report = StringBuilder(bytes=new_buf(u8, 8192), size=0)
+    while True:
+        if inbox.watching():
+            let mask = lsp_poll(input)
+            if mask < 0:
+                raise Error(1, "compiler pipe poll failed")
+            if (mask & 1) != 0:
+                inbox.read_ready()
+                check_cancelled()?
+            if (mask & 2) == 0:
+                continue
+        if report.size == len(report.bytes):
+            report.bytes = buf_resize(report.bytes, report.size * 2)
+        let n = sys_read_into(input, &mut report.bytes, report.size)
+        if n < 0:
+            raise Error(1, "compiler pipe read failed")
+        if n == 0:
+            break
+        report.size += n
+    return report.build()
+
+def run_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset: int) -> Analysis raises Error:
+    let fds = new_buf(int, 1)
+    if lsp_pipe(buf_ptr(fds)) != 0:
+        raise Error(1, "cannot open diagnostic pipe")
+    let input = fds[0] & 0xffffffff
+    let output = fds[0] >> 32
+    let pid = fork()
+    if pid == 0:
+        close(input)
+        if lsp_redirect(output) != 1:
+            _exit(2)
+        close(output)
+        let rc = check_snapshot(args, path, text, query, offset)
+        # Frame both metadata sections from the end. Source excerpts can
+        # contain NUL, but neither paths nor the import index can.
+        if not write_all_fd(1, &("\0" + import_probes.build() + "\0" + graph_report)):
+            _exit(2)
+        _exit(rc)
+    close(output)
+    if pid < 0:
+        close(input)
+        raise Error(1, "cannot start compiler front end")
+    let report = ""
+    let failed = False
+    let cancelled = False
+    try:
+        report = read_snapshot(input)
+    except Error as err:
+        failed = True
+        cancelled = err.code == -32800
+        # Only this unreaped child owns the report. Discard partial bytes
+        # and always wait, including when the child won the exit race.
+        lsp_cancel_process(pid)
+    close(input)
+    let status = new_buf(int, 1)
+    let result = lsp_wait(pid, buf_ptr(status))
+    while result == -4:
+        result = lsp_wait(pid, buf_ptr(status))
+    if cancelled and result == pid:
+        raise Error(-32800, "Request cancelled")
+    if result != pid or failed or (status[0] != 0 and status[0] != 256):
+        raise Error(1, "compiler front end failed")
+    let end = len(report)
+    while end > 0 and report[end - 1] != 0:
+        end -= 1
+    let start = end - 1
+    while start > 0 and report[start - 1] != 0:
+        start -= 1
+    if start <= 0:
+        raise Error(1, "missing compiler import report")
+    graph_report = str_slice(&report, end, len(report))
+    let probes = str_slice(&report, start, end - 1)
+    report = str_slice(&report, 0, start - 1)
+    let reply = snapshot_result(path, text, query, status[0] == 0, &report)
+    return Analysis(reply=reply, probes=probes)

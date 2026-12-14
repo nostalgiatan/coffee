@@ -1,5 +1,7 @@
 # 增量编译与模块导入缓存
 
+[依赖引用测试](tests/test_incremental_references.cf)覆盖引用收集与复用。名字长度和首尾字节只用于快速排除候选，命中后仍逐字节比较并保留全部重载。令牌哈希保留紧邻标记和合成拼写。[同源对照](../../docs/explanation/performance.md#host-builds)分别记录单改、还原、整编和空缓存开销。
+
 `--incremental DIR` 使用本机编译缓存。驱动在 [main.cf](src/main.cf) 调用 `incremental_hit`。搜索规则和名字绑定见 [MODULES.md](MODULES.md)。
 
 [记号缓存](src/module_tokens_cache.cf)对原样复制的文件尾段复用本轮的源文件摘要，记录尾段长度，单独计算展开后的前缀摘要。无法确认尾段时仍对整段求摘要。见[尾段回归](tests/test_module_tail.cf)。

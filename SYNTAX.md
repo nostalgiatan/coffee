@@ -783,7 +783,9 @@ Write `await` as a statement. It can appear in nested conditionals,
 `while` loops, integer ranges and `match` arms whose patterns bind no names.
 Register the function with `Scheduler.spawn`. A direct call executes one
 segment. The task frame can save initialized `int`, `bool` and owned `str`
-locals. Annotate computed initializers. Keep other owners and borrows
+locals. An explicitly typed, directly constructed class with `__drop__`
+and only `int`, `bool` or `str` fields can also survive suspension.
+Declare the class first. Keep other owners and borrows
 within a segment. See [waits and cancellation](docs/reference/async.md).
 
 <a id="安全缓冲区-buft"></a>

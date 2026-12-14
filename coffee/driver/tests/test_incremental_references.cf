@@ -1,0 +1,67 @@
+# Keep the driver under test first on PATH. A hit on the direct reference
+# list must still follow today's inline dependencies and item numbering.
+from cstr import *
+from files import *
+from flat import *
+from libc import system, chdir, getpid, mkdir of c
+
+def build_refs(value: int, compiled: int) -> bool:
+    let rc = system("coffee2 entry.cf --static --verify -j 1 --time --incremental obj -o app > build.log 2>&1")
+    let log = read_file(&txt_of("build.log"))
+    let clue = f"incremental: {compiled} compiled,"
+    if rc == 0 and find_in(&log, 0, log.n, &clue) >= 0 and find_in(&log, 0, log.n, "manifest hit") < 0 and system("./app") == value * 256:
+        return True
+    say(f"expected {value}, {compiled} compiled\n{txt_str(&log)}")
+    return False
+
+def main() -> int:
+    let dir = f"reference-case-{getpid()}"
+    if mkdir(dir, 493) != 0 or chdir(dir) != 0:
+        return 1
+    let entry = txt_of("entry.cf")
+    let lib = txt_of("lib.cf")
+    let leaf = txt_of("leaf.cf")
+    let text = txt_of("from lib import *\ndef main() -> int: return one() + two()\n")
+    write_file(&entry, &text)
+    let header = "from leaf import *\n"
+    let one = "def one() -> int: return value()\n"
+    let two = "def two() -> int: return 2\n"
+    let spare = "def spare() -> int: return 9\n"
+    write_file(&lib, &txt_of(&(header + one + two + spare)))
+    write_file(&leaf, &txt_of("def value() -> int: return 3\n"))
+    if not build_refs(5, 3):
+        return 2
+    write_file(&leaf, &txt_of("def value() -> int: return 4\n"))
+    if not build_refs(6, 3):
+        return 3
+    # The old ordinal for one now refers to spare. Reusing it would
+    # omit the reachable inline function and pull in the unrelated one.
+    write_file(&lib, &txt_of(&(header + spare + two + one)))
+    if not build_refs(6, 2):
+        return 4
+    let path = txt_of("obj/ownership")
+    let saved = read_record(&path)
+    # Three units, five functions. The first list holds two item indices.
+    let at = 32 + 3 * 33 + 5 * 25 + 32
+    if saved.n < at + 20 or get_offset(&saved, at) != 2:
+        return 5
+    # Re-seal each malformed record. No prefix of a rejected list can
+    # reach the dependency walk, even if the last unit alone is damaged.
+    for i in 0..4:
+        let broken = copy_txt(&saved)
+        if i == 0:
+            broken.b[at + 4] = 255
+        elif i == 1:
+            for j in 0..4:
+                broken.b[at + 8 + j] = broken.b[at + 4 + j]
+        elif i == 2:
+            broken.n -= 1
+        else:
+            broken.put_byte(0)
+        seal_record(&mut broken)
+        write_file(&path, &broken)
+        text.put("# changed comment\n")
+        write_file(&entry, &text)
+        if not build_refs(6, 0) or not read_record(&path).same(&saved):
+            return 6 + i
+    return 0

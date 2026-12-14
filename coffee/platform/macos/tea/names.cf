@@ -1,0 +1,37 @@
+from tea_host import tea_entries, tea_next, tea_end, tea_input of c
+from std.mem import StrBuf
+
+class Entries:
+    handle: object
+
+    def __drop__(self) -> void:
+        if int(self.handle) != 0:
+            tea_end(self.handle)
+
+# A directory stream owns the returned bytes until the next call.
+# Copy only selected leaves. Test inputs may be aliases, outputs may not.
+def read_names(leaves: &mut StrBuf, dir: &str, tests: int) -> bool:
+    let entries = Entries(handle=tea_entries(*dir))
+    if int(entries.handle) == 0:
+        return False
+    while True:
+        let next = tea_next(entries.handle)
+        if int(next) == 0:
+            return False
+        let name = txt_of(&(next as str))
+        if name.n == 0:
+            break
+        if name.is(".") or name.is(".."):
+            continue
+        if tests != 0:
+            if name.b[0] == '.' or not txt_ends_with(&name, ".cf"):
+                continue
+            let kind = tea_input(f"{dir}/{command_text(&name)}")
+            if kind < 0:
+                return False
+            if kind == 0:
+                continue
+        if not printable(&name):
+            return False
+        leaves.push(txt_str(&name))
+    return True

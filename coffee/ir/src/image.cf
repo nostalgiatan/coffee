@@ -87,7 +87,7 @@ def make_image(o: &Obj, a: &Asm) -> Image:
     let nimp = 0
     for k in 0..o.ns:
         if o.s_def[k] < 0 and name_is(&o.names, o.s_name[k], "cf_syscall"):
-            if target_os == os_windows():
+            if target_os != os_linux():
                 im.err = image_bad_syscall()
                 return im
             sys_sym = k
@@ -105,9 +105,14 @@ def make_image(o: &Obj, a: &Asm) -> Image:
     if sys_sym >= 0:
         code = tg_syscall_stub()
         code_end = sys_at + len(code)
-    im.rx_end = image_round(code_end, 4096)
+    # Keep the three regions on separate host pages. AArch64 ADRP
+    # relocations below still use the ISA's 4 KiB unit.
+    let page = 4096
+    if target_os == os_macos():
+        page = 16384
+    im.rx_end = image_round(code_end, page)
     im.ro_at = im.rx_end
-    im.ro_end = im.ro_at + image_round(o.ro.n, 4096)
+    im.ro_end = im.ro_at + image_round(o.ro.n, page)
     im.data_at = im.ro_end
     im.slot_at = image_round(im.data_at + o.data.n, 8)
     im.total = im.slot_at + 8 * nimp
@@ -298,7 +303,7 @@ def make_image_sbx(o: &Obj, a: &Asm) -> Image:
     let sys_sym = -1
     for k in 0..o.ns:
         if o.s_def[k] < 0 and name_is(&o.names, o.s_name[k], "cf_syscall"):
-            if target_os == os_windows():
+            if target_os != os_linux():
                 im.err = image_bad_syscall()
                 return im
             sys_sym = k

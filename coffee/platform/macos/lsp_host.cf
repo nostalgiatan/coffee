@@ -1,0 +1,65 @@
+from args import Args, parse_args, printable, command_text
+from lsp_posix import *
+from std.path import path_normalize
+from std.sys import sys_path_has_nul
+from std.strings import ends_with
+from libc import close of c
+from mac_host import mac_arg, mac_source, mac_poll, mac_pipe, mac_redirect, mac_cancel, mac_wait of c
+from wire import path_uri
+
+def lsp_system() -> int:
+    return os_macos()
+
+def lsp_args() -> Args raises Error:
+    let raw = new_txt()
+    let i = 0
+    while True:
+        let arg = mac_arg(i)
+        if int(arg) == 0:
+            break
+        raw.put(&(arg as str))
+        raw.put_byte(0)
+        i += 1
+    if i == 0:
+        raise Error(1, "missing process arguments")
+    return parse_args(&raw)
+
+def lsp_include(dir: &Txt) -> Txt:
+    if not printable(dir) or ends_with(&command_text(dir), ".cfc"):
+        return Txt(b=new_buf(int, 1), n=-1)
+    return copy_txt(dir)
+
+def lsp_path(path: &str) -> str:
+    return path_normalize(path)
+
+def lsp_uri(path: &str) -> str:
+    return path_uri(path)
+
+class SourceFd:
+    fd: int
+
+    def __drop__(self) -> void:
+        close(self.fd)
+
+def open_source(path: &str) -> SourceFd raises Error:
+    if sys_path_has_nul(path):
+        raise Error(1, "invalid path")
+    let fd = mac_source(path)
+    if fd < 0:
+        raise Error(1, "not a regular source")
+    return SourceFd(fd=fd)
+
+def lsp_poll(worker: int) -> int:
+    return mac_poll(worker)
+
+def lsp_pipe(pair: object) -> int:
+    return mac_pipe(pair)
+
+def lsp_redirect(fd: int) -> int:
+    return mac_redirect(fd)
+
+def lsp_cancel_process(pid: int) -> void:
+    mac_cancel(pid)
+
+def lsp_wait(pid: int, status: object) -> int:
+    return mac_wait(pid, status)

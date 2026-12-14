@@ -51,6 +51,10 @@ def coroutine_storage(a: &Ast, n: int) -> int:
             return 2
         if k == int(Tk.KwBool):
             return 3
+        let init = a.pc[n]
+        if k == int(Tk.Ident) and a.kind[init] == int(Nk.StructLit) and coroutine_same(a, a.tok[ty], a.tok[a.pa[init]]):
+            # Only a candidate. Check the declaration before assigning a slot.
+            return 4
     else:
         let k = a.kind[a.pc[n]]
         if k == int(Nk.Int):
@@ -60,6 +64,68 @@ def coroutine_storage(a: &Ast, n: int) -> int:
         if k == int(Nk.Bool):
             return 3
     return 0
+
+# Only directly constructed, already declared classes with a destructor
+# and no possible borrowed fields can cross a wait. Do not guess through
+# aliases, inherited layouts, generic arguments or opaque handles.
+def coroutine_owner_class(a: &Ast, name: int) -> bool:
+    if a.root < 0 or a.is_word(name, "object") or a.is_word(name, "buf"):
+        return False
+    let c = a.child[a.root]
+    while c >= 0:
+        if a.kind[c] == int(Nk.Class) and a.pa[c] >= 0 and coroutine_same(a, a.pa[c], name):
+            if a.pb[c] >= 0 or a.pc[c] == 1 or a.pd[c] == 1:
+                return False
+            let drop = False
+            let m = a.child[c]
+            while m >= 0:
+                if a.kind[m] == int(Nk.Field):
+                    let ty = a.pa[m]
+                    if ty < 0 or a.end[ty] != a.tok[ty] + 1:
+                        return False
+                    let k = a.toks.kind[a.tok[ty]]
+                    if k != int(Tk.KwInt) and k != int(Tk.KwBool) and k != int(Tk.KwStr):
+                        return False
+                elif a.kind[m] == int(Nk.Fn):
+                    if a.pa[m] >= 0 and a.is_word(a.pa[m], "__drop__"):
+                        drop = True
+                else:
+                    return False
+                m = a.next[m]
+            return drop
+        c = a.next[c]
+    return False
+
+# Each load and cancellation callback gets its own copy of the original
+# type reference. Nothing outside the frame needs an erased handle.
+def coroutine_owner_cast(a: &mut Ast, ty: int, value: int) -> int:
+    let t = a.add(int(Nk.TypeRef), a.tok[ty])
+    a.end[t] = a.end[ty]
+    let cast = a.add(int(Nk.Cast), a.pos)
+    a.pa[cast] = value
+    a.pb[cast] = t
+    return a.fin(cast)
+
+# def($handle: object): let $owner = $handle as T
+# The ordinary scope exit emits both the class hook and field cleanup.
+def coroutine_release(a: &mut Ast, ty: int) -> int:
+    let fn = a.add(int(Nk.Fn), a.pos)
+    a.pd[fn] = 0
+    let handle = coroutine_token(a, a.pos, int(Tk.Ident), "$handle")
+    let p = a.add(int(Nk.Param), handle)
+    let raw = coroutine_token(a, a.pos, int(Tk.Ident), "object")
+    let t = a.add(int(Nk.TypeRef), raw)
+    a.end[t] = raw + 1
+    a.pa[p] = t
+    a.child[fn] = a.fin(p)
+    let block = a.add(int(Nk.Block), a.pos)
+    let owner = a.add(int(Nk.Let), a.pos)
+    a.pa[owner] = coroutine_token(a, a.pos, int(Tk.Ident), "$owner")
+    let value = a.fin(a.add(int(Nk.Name), handle))
+    a.pc[owner] = coroutine_owner_cast(a, ty, value)
+    a.child[block] = a.fin(owner)
+    a.pc[fn] = a.fin(block)
+    return a.fin(fn)
 
 def coroutine_append(a: &mut Ast, block: int, last: int, n: int) -> int:
     if last < 0:
@@ -161,6 +227,19 @@ class Coroutine:
     def pauses(self, a: &Ast, n: int) -> bool:
         return self.bound(a, n) > self.waits[a.tok[n] - self.first]
 
+    # A spill refers to a source binding by spelling, before resolution.
+    # Never erase a shadowing value or a replacement of a different class.
+    def owner(self, a: &Ast, decl: int) -> bool:
+        let name = a.pa[decl]
+        for i in self.offset..self.offset + len(self.uses):
+            if i != decl and (a.kind[i] == int(Nk.Let) or a.kind[i] == int(Nk.For) or a.kind[i] == int(Nk.Fn)) and a.pa[i] >= 0 and coroutine_same(a, name, a.pa[i]):
+                return False
+            if a.kind[i] == int(Nk.Assign) and a.kind[a.pa[i]] == int(Nk.Name) and coroutine_same(a, name, a.tok[a.pa[i]]):
+                return False
+            if a.kind[i] == int(Nk.Class) or a.kind[i] == int(Nk.TypeAlias):
+                return False
+        return coroutine_owner_class(a, a.tok[a.pb[decl]])
+
     # Compute a conservative last reference in the original, contiguous
     # node range. This includes interpolations, whose tokens live past EOF.
     def index(mut self, a: &mut Ast, block: int) -> void:
@@ -235,6 +314,9 @@ class Coroutine:
                 a.pc[decl] = task_call(a, self.frame, "load_str", arg)
             elif storage == 3:
                 a.pc[decl] = task_call(a, self.frame, "load_bool", arg)
+            elif storage == 4:
+                let value = task_call(a, self.frame, "load_owner", arg)
+                a.pc[decl] = coroutine_owner_cast(a, a.pb[original], value)
             else:
                 a.pc[decl] = task_call(a, self.frame, "load_int", arg)
             return a.fin(decl)
@@ -244,6 +326,13 @@ class Coroutine:
             a.pa[stmt] = task_call(a, self.frame, "save_str", arg)
         elif storage == 3:
             a.pa[stmt] = task_call(a, self.frame, "save_bool", arg)
+        elif storage == 4:
+            let move = a.add(int(Nk.Unary), a.pos)
+            a.pc[move] = int(Tk.KwTake)
+            a.pa[move] = a.next[arg]
+            a.next[arg] = a.fin(move)
+            a.next[move] = coroutine_release(a, a.pb[original])
+            a.pa[stmt] = task_call(a, self.frame, "save_owner", arg)
         else:
             a.pa[stmt] = task_call(a, self.frame, "save_int", arg)
         return a.fin(stmt)
@@ -421,9 +510,14 @@ class Coroutine:
                 if a.kind[st] == int(Nk.Fn) and self.uses[st - self.offset] >= boundary:
                     a.record(a.tok[st], int(Ec.AsyncLocal))
                 if a.kind[st] == int(Nk.Let) and self.uses[st - self.offset] >= boundary:
-                    if coroutine_storage(a, st) == 0:
+                    let storage = coroutine_storage(a, st)
+                    if storage == 0 or (storage == 4 and not self.owner(a, st)):
                         a.record(a.pa[st], int(Ec.AsyncLocal))
                     else:
+                        if storage == 4:
+                            # Restore runs on every re-entry into this suite.
+                            # Keep the slot live even past the last field read.
+                            self.uses[st - self.offset] = a.pd[block]
                         self.saved[self.count] = st
                         self.count += 1
                 st = a.next[st]

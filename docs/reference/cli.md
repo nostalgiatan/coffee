@@ -199,6 +199,8 @@ to inspect them.
 WebAssembly and nine native object targets. Use `--emit-obj` with
 `x86_64-macos`, `aarch64-macos`, `aarch64-windows` or any of `x86_64`,
 `aarch64`, `riscv64` followed by `-freebsd` or `-none`.
+Use `--target=aarch64-windows --no-cc` to produce an EXE directly.
+For a partial Mach-O link, use `--target=aarch64-macos --link-objects a.o b.o --emit-obj -o combined.o` or select Intel macOS.
 
 <a id="实验标量目标"></a>
 

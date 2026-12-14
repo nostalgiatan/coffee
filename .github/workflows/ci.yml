@@ -116,7 +116,7 @@ jobs:
           "$TMPDIR/net-test"
           "$TMPDIR/coffee2" library/std/tests/test_reactor.cf -I library -j 1 --verify --static -o "$TMPDIR/reactor-test"
           "$TMPDIR/reactor-test"
-          for test in tasks task_frame async_flow async_range async_match time_bounds http_client websocket; do
+          for test in tasks task_frame async_flow async_range async_match async_owner time_bounds http_client websocket; do
             "$TMPDIR/coffee2" "library/std/tests/test_$test.cf" -I library -j 1 --verify --static -o "$TMPDIR/$test-test"
             timeout 30 "$TMPDIR/$test-test"
           done
@@ -132,20 +132,45 @@ jobs:
       - name: Check standalone WebAssembly and link portable objects
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends lld
+          sudo apt-get install -y --no-install-recommends lld qemu-system-x86 seabios
           gzip -dc coffee/driver/seed/coffee2-x86_64.gz > "$RUNNER_TEMP/coffee2"
           chmod +x "$RUNNER_TEMP/coffee2"
           node coffee/driver/tests/test_wasm.mjs "$RUNNER_TEMP/coffee2" "$RUNNER_TEMP/wasm"
+          coffee/driver/tools/bare-x86_64.sh "$RUNNER_TEMP/coffee2" "$RUNNER_TEMP/bare"
+          coffee/jit/portable/test-linux.sh "$RUNNER_TEMP/coffee2" "$RUNNER_TEMP/jit"
           coffee/driver/tools/portable-checks.sh "$RUNNER_TEMP/coffee2" "$RUNNER_TEMP/objects"
       - uses: actions/upload-artifact@v7
         with:
           name: portable-objects
-          path: |
-            ${{ runner.temp }}/objects/*-macos.o
-            ${{ runner.temp }}/objects/check.exe
-            ${{ runner.temp }}/objects/score.dll
+          path: ${{ runner.temp }}/objects/
           if-no-files-found: error
           retention-days: 1
+
+  freebsd:
+    needs: portable
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: portable-objects
+          path: objects
+      - name: Boot FreeBSD
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
+        with:
+          operating_system: freebsd
+          version: '15.1'
+          architecture: x86-64
+          sync_files: runner-to-vm
+      - name: Link and call Coffee on FreeBSD
+        shell: cpa.sh {0}
+        run: |
+          set -eu
+          uname -a
+          test "$(uname -s)" = FreeBSD
+          cc objects/check.c objects/*.x86_64-freebsd.o -o check
+          ./check
 
   macos:
     needs: portable
@@ -170,8 +195,21 @@ jobs:
       - name: Call Coffee from the native macOS C toolchain
         run: |
           test "$(uname -m)" = "${{ matrix.host }}"
-          cc coffee/driver/tests/portable/check.c objects/*.${{ matrix.cpu }}-macos.o -o "$RUNNER_TEMP/check"
+          cc coffee/driver/tests/portable/check.c objects/combined.${{ matrix.cpu }}-macos.o objects/check.${{ matrix.cpu }}-macos.o -o "$RUNNER_TEMP/check"
           "$RUNNER_TEMP/check"
+      - name: Link and run the native compiler and language server
+        run: |
+          sh objects/mac/link.sh
+          sh objects/mac/smoke.sh
+      - name: Link Tea and exercise a local package
+        run: |
+          sh objects/tea/link.sh
+          PATH="$PWD/objects/mac:$PATH" sh objects/tea/smoke.sh
+      - name: Exercise trusted C embedding and live replacement
+        if: ${{ !cancelled() }}
+        run: |
+          target=${{ matrix.cpu }}-macos
+          coffee/jit/portable/test-macos.sh objects/cfjit.$target.o objects/first.$target.cir objects/second.$target.cir
 
   windows-arm64:
     needs: portable
@@ -182,9 +220,20 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: portable-objects
-      - name: Call the ARM64 DLL from a native Coffee executable
+          path: objects
+      - name: Run a native DLL caller and a Coffee-linked executable
         shell: pwsh
-        run: ./coffee/driver/tests/portable/check.ps1
+        working-directory: objects
+        run: |
+          ../coffee/driver/tests/portable/check.ps1
+          $hello = & ./hello.exe
+          if ($LASTEXITCODE -or "$hello" -cne 'Hello from Coffee on Windows! 42') { throw 'ARM64 PE failed' }
+      - name: Build and run the compiler, Tea, LSP and embedded JIT
+        shell: pwsh
+        run: |
+          ./coffee/platform/windows/arm64/native.ps1 -Objects objects/windows -BuiltinPE
+          ./coffee/jit/portable/test-windows.cmd objects/cfjit.aarch64-windows.o objects/first.aarch64-windows.cir objects/second.aarch64-windows.cir
+          if ($LASTEXITCODE) { throw 'ARM64 JIT failed' }
 
   # The release workflow exercises its own final ZIP for tags.
   windows-sdk:

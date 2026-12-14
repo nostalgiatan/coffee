@@ -1,0 +1,154 @@
+# Standalone Wasm sections. Each function has its own type at the same
+# index. Imported functions precede every definition in both index spaces.
+from drive import *
+from dwcore import *
+from cstr import *
+from files import *
+
+def wasm_blob(t: &mut Txt, data: &Txt) -> void:
+    dw_uleb(t, data.n)
+    t.put_all(data)
+
+def wasm_section(t: &mut Txt, tag: int, data: &Txt) -> void:
+    t.put_byte(tag)
+    wasm_blob(t, data)
+
+def wasm_type(types: &mut Txt, arity: int) -> void:
+    types.put_byte(0x60)
+    dw_uleb(types, arity)
+    for k in 0..arity:
+        types.put_byte(0x7e)
+    types.put_byte(1)
+    types.put_byte(0x7e)
+
+def wasm_word(a: &Ast, tok: int) -> Txt:
+    let word = new_txt()
+    for j in a.toks.start[tok]..a.toks.end[tok]:
+        word.put_byte(a.byte_at(j))
+    return word
+
+# The driver concatenates .cfc files and the front end makes the whole
+# declaration table visible. Check library provenance before lowering.
+def wasm_requests(a: &Ast, g: &Syms, requested: &mut Names) -> bool:
+    let it = a.child[a.root]
+    while it >= 0:
+        if a.kind[it] == int(Nk.Import) and a.pc[it] == 1:
+            if a.pa[it] < 0 or not tok_is(a, a.pa[it], "wasm_host"):
+                return False
+            let s = a.child[it]
+            while s >= 0:
+                let tok = a.tok[s]
+                if a.kind[s] != int(Nk.Name) or g.find_in_module(a, tok, -1) >= 0 or tok_is(a, tok, "cf_syscall"):
+                    return False
+                requested.intern(&wasm_word(a, tok))
+                s = a.next[s]
+        it = a.next[it]
+    # Calls introduced by lowering (e.g. malloc) may use internal memory
+    # operations. Refuse implicit bundled calls but preserve local definitions
+    # that shadow a bundled name.
+    for i in 0..a.count:
+        if a.kind[i] == int(Nk.Call) and a.pa[i] >= 0 and a.kind[a.pa[i]] == int(Nk.Name):
+            let tok = a.tok[a.pa[i]]
+            let row = g.find_in_module(a, tok, -1)
+            if row >= 0 and g.kind[row] == int(Sk.Extern):
+                let defn = a.child[a.root]
+                while defn >= 0:
+                    if a.kind[defn] == int(Nk.Fn) and a.pa[defn] >= 0 and same_tok(a, a.pa[defn], tok):
+                        break
+                    defn = a.next[defn]
+                if defn < 0:
+                    return False
+    return True
+
+def wasm_declarations(cfc: &str) -> bool:
+    if len(cfc) == 0:
+        return True
+    let a = parse(*cfc)
+    if a.err_count > 0:
+        return False
+    let seen = new_names()
+    let it = a.child[a.root]
+    while it >= 0:
+        if a.kind[it] != int(Nk.Fn) or a.pd[it] != 1 or a.pa[it] < 0 or a.pc[it] < 0 or a.child[a.pc[it]] >= 0:
+            return False
+        let name = wasm_word(&a, a.pa[it])
+        if seen.find(&name) >= 0:
+            return False
+        seen.add_bytes(&name)
+        it = a.next[it]
+    return True
+
+# Match the explicit list against newly declared, fixed signed-int
+# signatures. Emit only functions that were called by the program.
+def wasm_imports(lw: &mut Lower, t: &mut Tys, g: &Syms, first: int, requested: &Names, types: &mut Txt, imports: &mut Txt) -> bool:
+    let integer = t.int_ty(8, True)
+    let signatures = new_buf(int, lw.names.cnt)
+    let matched = 0
+    for k in first..g.n:
+        if g.kind[k] != int(Sk.Extern) or g.mod[k] != -1:
+            continue
+        let name = new_txt()
+        for j in 0..g.size[k]:
+            name.put_byte(g.pool[g.off[k] + j])
+        if requested.find(&name) < 0:
+            continue
+        let sig = g.ty[k]
+        if sig < 0 or g.info[k] == 1 or t.kind[sig] != int(Ty.Fn) or t.effect[sig] != 0 or t.c[sig] != integer:
+            return False
+        for j in 0..t.count_of(sig):
+            if t.arg(sig, j) != integer or t.marked(sig, j):
+                return False
+        matched += 1
+        let id = lw.names.find(&name)
+        if id >= 0:
+            if lw.lib.find(id) >= 0:
+                return False
+            signatures[id] = sig + 1
+    if matched != requested.cnt:
+        return False
+    dw_uleb(imports, lw.cd_n)
+    let module = txt_of("wasm_host")
+    for i in 0..lw.cd_n:
+        let id = lw.cd_name[i]
+        if lw.cd_sig[i] < 0 or lw.cd_var[i] != 0 or signatures[id] != lw.cd_sig[i] + 1:
+            return False
+        let name = new_txt()
+        lw.names.put(&mut name, id)
+        wasm_type(types, t.count_of(lw.cd_sig[i]))
+        wasm_blob(imports, &module)
+        wasm_blob(imports, &name)
+        imports.put_byte(0)
+        dw_uleb(imports, i)
+    return True
+
+# Reserve address zero. Keep the lowering's [u64 length][bytes][NUL]
+# layout intact, including unaligned length words and embedded zeroes.
+def wasm_base() -> int:
+    return 8
+
+def wasm_memory(image: &mut Txt, size: int, heap: bool) -> void:
+    let start = wasm_base() + size
+    let mem = new_txt()
+    mem.put_byte(1)
+    mem.put_byte(0)
+    dw_uleb(&mut mem, (start + 65535) // 65536)
+    wasm_section(image, 5, &mem)
+    if heap:
+        let globals = new_txt()
+        globals.put_byte(1)
+        globals.put_byte(0x7e)
+        globals.put_byte(1)
+        globals.put_byte(0x42)
+        dw_sleb(&mut globals, start)
+        globals.put_byte(0x0b)
+        wasm_section(image, 6, &globals)
+
+def wasm_data(image: &mut Txt, bytes: &Txt) -> void:
+    let data = new_txt()
+    data.put_byte(1)
+    data.put_byte(0)
+    data.put_byte(0x41)
+    dw_sleb(&mut data, wasm_base())
+    data.put_byte(0x0b)
+    wasm_blob(&mut data, bytes)
+    wasm_section(image, 11, &data)

@@ -406,33 +406,7 @@ class Flat:
         let size = base + raw.n
         if size > len(self.out.b):
             self.out.b = buf_resize(self.out.b, size * 2)
-        let lines = 0
-        # Widen four packed bytes per iteration, counting physical LFs.
-        let i = lo
-        while i <= raw.n - 4:
-            let a = raw.b[i]
-            let b = raw.b[i + 1]
-            let c = raw.b[i + 2]
-            let d = raw.b[i + 3]
-            self.out.b[base + i] = a
-            self.out.b[base + i + 1] = b
-            self.out.b[base + i + 2] = c
-            self.out.b[base + i + 3] = d
-            if a == 10:
-                lines += 1
-            if b == 10:
-                lines += 1
-            if c == 10:
-                lines += 1
-            if d == 10:
-                lines += 1
-            i += 4
-        while i < raw.n:
-            let b = raw.b[i]
-            self.out.b[base + i] = b
-            if b == 10:
-                lines += 1
-            i += 1
+        let lines = widen_tail(&mut self.out.b, base, &raw.b, lo, raw.n)
         self.out.n = size
         self.lines += lines
         self.src_line += lines
@@ -498,6 +472,16 @@ class Flat:
             if raw.n > src.n:
                 self.copy_tail(raw, src.n)
             self.nl()
+
+# Pass the buffers directly so each byte needs just one read and store.
+def widen_tail(dst: &mut buf<int>, base: int, src: &buf<u8>, lo: int, hi: int) -> int:
+    let lines = 0
+    for i in lo..hi:
+        let b = int(src[i])
+        dst[base + i] = b
+        # Only a zero XOR gives 256 for an unsigned byte.
+        lines += (256 - (b ^ 10)) >> 8
+    return lines
 
 def count_lines(t: &Txt) -> int:
     let n = 0

@@ -26,6 +26,22 @@ def join_task(id: int) -> Wait:
         return delay(-1)
     return Wait(fd=-1, interest=0, timeout_ms=0, target=id)
 
+# A class owner is one handle. The compiler supplies a noncapturing
+# cleanup function for its exact type. Zero means ownership left the slot.
+class TaskOwner:
+    handle: int
+    release: def(object) -> void
+
+    def extract(mut self) -> int:
+        let value = self.handle
+        self.handle = 0
+        return value
+
+    def __drop__(self):
+        if self.handle != 0:
+            let cleanup = self.release
+            cleanup(self.handle as object)
+
 # A suspension can advance to the next segment or select a branch or loop.
 # No borrowed stack addresses survive suspension.
 class Task:
@@ -38,9 +54,10 @@ class Task:
     suspended: bool
     saved: buf<int>
     saved_str: buf<str>
+    saved_owner: buf<TaskOwner>
 
     def new(value: int) -> Task:
-        return Task(pc=0, value=value, text="", events=0, joined=0, waiter=yield_now(), suspended=False, saved=new_buf(int, 0), saved_str=new_buf(str, 0))
+        return Task(pc=0, value=value, text="", events=0, joined=0, waiter=yield_now(), suspended=False, saved=new_buf(int, 0), saved_str=new_buf(str, 0), saved_owner=new_buf(TaskOwner, 0))
 
     def resume_at(self, state: int) -> bool:
         return self.pc == state
@@ -70,6 +87,28 @@ class Task:
 
     def load_bool(self, index: int) -> bool:
         return self.load_int(index) != 0
+
+    # Buffer cleanup visits elements from low to high. Count from the
+    # other end so cancellation unwinds in reverse declaration order.
+    def save_owner(mut self, index: int, take value: object, release: def(object) -> void) -> void:
+        let size = len(self.saved_owner)
+        if index >= size:
+            let grown = new_buf(TaskOwner, 2 * index + 1)
+            for i in 0..size:
+                if int(self.saved_owner[i] as object) != 0 and self.saved_owner[i].handle != 0:
+                    let handle = self.saved_owner[i].extract()
+                    grown[len(grown) - size + i] = TaskOwner(handle=handle, release=self.saved_owner[i].release)
+            self.saved_owner = take grown
+        let at = len(self.saved_owner) - 1 - index
+        if int(self.saved_owner[at] as object) != 0 and self.saved_owner[at].handle == 0:
+            # Sibling suites can reuse this index for a different class.
+            self.saved_owner[at].release = release
+            self.saved_owner[at].handle = int(value)
+        else:
+            self.saved_owner[at] = TaskOwner(handle=int(value), release=release)
+
+    def load_owner(mut self, index: int) -> object:
+        return self.saved_owner[len(self.saved_owner) - 1 - index].extract() as object
 
     def save_str(mut self, index: int, take value: str) -> void:
         if index >= len(self.saved_str):

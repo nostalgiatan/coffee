@@ -90,6 +90,13 @@ on entry and exclude the upper bound.
   Integer, boolean, string and interpolated string literals need no annotation.
   The frame takes ownership of strings without copying their contents.
   Completion and cancellation release the frame.
+- A [resource owner](../../library/std/tests/test_async_owner.cf) such as
+  `let g: Guard = Guard(id=4, name="xy")` may cross an `await`. Declare an
+  ordinary class with `__drop__` before the task. Its fields must be `int`,
+  `bool` or `str`. Use an explicit type and direct construction. Rebinding,
+  inheritance, borrowed fields and factory results are unsupported.
+  Suspension moves the owner into the frame. Resumption clears its slot.
+  Cancellation drops saved owners once in reverse order.
 - A statement containing a possible suspension starts a new segment, even
   when the branch is skipped. Keep borrows and other resource owners within
   one segment. A local destructor can run at the end of that segment.
@@ -105,7 +112,8 @@ For a custom step driver, the [compiler](../../coffee/parser/src/coroutine.cf)
 reads `pc: int` (initially 0), calls `suspend_at(request, state)` and returns 0
 on suspension. Keep the supplied state until the next call. Provide
 `save_int`/`load_int`, `save_bool`/`load_bool` and `save_str`/`load_str` for
-the types used. Integer ranges also need integer slots. The standard
+the types used. Classes also require `save_owner` and `load_owner` with
+per-slot cleanup as in [Task](../../library/std/src/tasks.cf). Integer ranges also need integer slots. The standard
 implementation moves a 64-bit string handle and clears the source slot.
 Application code should leave the cursor and storage to the scheduler.
 

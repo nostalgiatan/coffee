@@ -20,16 +20,18 @@ const mod = new WebAssembly.Module(code)
 console.log(new WebAssembly.Instance(mod).exports.twice(21n))'
 ```
 
-结果为 `42n`。JavaScript 用 BigInt 传递 Coffee 整数。编译器直接生成模块，Node 只用于演示加载。当前支持整数函数、分支、循环、递归和直接调用。模块导出函数，不使用线性内存，暂不支持全局变量、堆操作、浮点接口、间接调用或宿主导入。另见[可运行用例](../../coffee/driver/tests/test_wasm.mjs)。
+结果是 `42n`。纯整数程序无需线性内存。局部字符串与类型化缓冲区按需导出 `memory`。字符串使用 64 位小端字节长度、UTF-8 内容和末尾零。缓冲区可扩容，函数正常返回时回收临时空间。若带分配的调用触发陷阱，建议重建实例。暂不提供通用堆和 WASI。
 
-## 从原生宿主调用
+在同目录的 `wasm_host.cfc` 中声明 `c def answer() -> int:`，用 `from wasm_host import answer of c` 导入。创建实例时传入第二个参数 `{wasm_host: {answer: () => 42n}}`。宿主接口限固定数量的整数参数和整数返回值。[可执行示例](../../coffee/driver/tests/test_wasm.mjs)覆盖字符串、缓冲区和导入。
 
-| 目标 | 产物 | 宿主职责 |
-|---|---|---|
-| `x86_64-macos`、`aarch64-macos` | Mach-O 对象，最低 macOS 11 | 链接系统库 |
-| `aarch64-windows` | ARM64 COFF 对象 | 用宿主链接器生成 DLL 或 EXE |
-| `x86_64-freebsd`、`aarch64-freebsd`、`riscv64-freebsd` | FreeBSD ELF64 对象 | 提供系统库和入口。尚未在 FreeBSD 上运行 |
-| `x86_64-none`、`aarch64-none`、`riscv64-none` | ELF64 对象 | 提供启动代码、内存布局和外部符号。未验证开发板 |
+## 原生目标与链接器
+
+| 目标 | 产物与边界 |
+|---|---|
+| `x86_64-macos`、`aarch64-macos` | 输出 Mach-O 对象，支持可写全局变量和函数地址。原生驱动用系统 SDK 完成最终链接。 |
+| `aarch64-windows` | 输出 COFF 或用内置链接器将单个整程序对象生成控制台 EXE。DLL 仍需宿主链接器。 |
+| `x86_64-freebsd`、`aarch64-freebsd`、`riscv64-freebsd` | 输出 ELF64 对象。CI 在 FreeBSD x86-64 虚拟机中链接运行，另外两种架构只做交叉验证。 |
+| `x86_64-none`、`aarch64-none`、`riscv64-none` | 输出 ELF64 对象。宿主提供启动代码和内存布局。 |
 
 在仓库根目录编译[示例](../../coffee/driver/tests/portable/)。调用方通过固定签名引用另一个对象中的函数，第三个对象检查宿主的时钟与环境变量。
 
@@ -46,6 +48,17 @@ cc coffee/driver/tests/portable/check.c host.o score.o check.o -o check
 ./check
 ```
 
-九个原生目标须指定 `--emit-obj` 或 `--emit-flat`。[输出系统](../../coffee/ir/src/target_system.cf)决定 `std.platform.*` 导入目录，缺少适配器时直接报错。驱动不注入 Linux 系统调用桩，拒绝 `cf_syscall`、增量链接、调试映像和沙盒。macOS 与 FreeBSD 已提供[时钟和环境变量](../../library/std/README.zh-CN.md)适配器。
+Coffee 可合并自身生成的 Mach-O 代码、直接调用与只读字面量，保留外部符号。上方命令中的 `host.o score.o` 可换成以下生成的 `combined.o`。含可写数据或函数地址的对象请直接交给系统链接器。
 
-建议从固定参数的 64 位整数 C 接口开始。ARM64 的 macOS 和 Windows 最多支持八个 C 参数，不支持可变参数。Windows ARM64 拒绝大于等于 4096 字节的栈帧，尚无 SEH 展开记录。Mach-O 支持直接调用和只读字面量，暂不支持可写全局变量及函数地址重定位。详见[链接验证脚本](../../coffee/driver/tools/portable-checks.sh)。LLD 只作独立验证。[三个 Linux 标量目标](../architecture/scalar-objects.md)可用内置链接器连接 Coffee 对象。
+```bash
+coffee2 --target=aarch64-macos --link-objects host.o score.o --emit-obj -o combined.o
+coffee2 coffee/platform/windows/tests/hello.cf --target=aarch64-windows --no-cc -o hello.exe
+```
+
+ARM64 的 macOS 和 Windows 最多支持八个固定 C 参数。Windows ARM64 拒绝大于等于 4096 字节的栈帧，暂缺 SEH 展开记录。编译器根据[输出系统](../../coffee/ir/src/target_system.cf)选择标准库适配器。这些平台暂不支持 Linux 系统调用、增量链接、调试映像和沙盒。
+
+## 工具链预览与启动验证
+
+按[构建与运行命令](portable-targets.md#build-the-host-previews)在 Linux 生成目标对象，再在对应系统链接。macOS 双架构与 Windows ARM64 预览版提供编译器、Tea、标准输入输出 LSP，以及供可信单线程宿主链接的 [C 嵌入测试](../../coffee/jit/portable/)。macOS 需要 Command Line Tools，Tea 仅支持整包编译和串行测试。Windows ARM64 需要 MSVC 和 PowerShell 7。当前未提供隔离 worker 和发行包。
+
+Linux 上可用 `coffee/driver/tools/bare-x86_64.sh "$(command -v coffee2)" target/bare` 运行裸机启动测试。需要 GNU binutils、QEMU 系统模拟器和 PC 固件。测试核对 COM1 输出 `CF42` 和退出码 85。尚未验证开发板及其他架构启动。

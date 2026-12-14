@@ -5,6 +5,7 @@
 from drive import *
 from scalar import *
 from scalar_link import link_scalar_files
+from mach_link import link_macho_files
 from wasm import wasm_program
 from cirgen import *
 from minrt import *
@@ -20,9 +21,12 @@ from alias import *
 from incr import *
 from timing import *
 from static_link import *
-from pe import pe_link, pe_libraries
+from pe import pe_link, pe_libraries, link_pe_arm64
 from cheader import *
 from libc import fflush, system, exit of c
+
+def windows_driver() -> bool:
+    return driver_system() == os_windows()
 
 class Cli:
     scalar: int
@@ -90,6 +94,8 @@ class Cli:
             elif self.emit_cir:
                 out.put_all(&self.input)
                 out.put(".cir")
+            elif self.link_only and self.emit_only:
+                out.put("a.o")
             elif self.emit_only:
                 out.put_all(&self.input)
                 out.put(".o")
@@ -286,7 +292,7 @@ def usage() -> int:
         say("usage: coffee2.exe input.cf [--emit-obj|--emit-cir|--emit-flat] [--no-cc] [-o output] [-I dir] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target=x86_64-windows]\n")
         fflush(0)
         return 2
-    say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc] [-O0|-O1|-O2|-O3] [--emit-obj] [--emit-cir] [--emit-flat] [--lines file] [--incremental dir] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 -c header.h [-o output.cfc]\n")
+    say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc] [-O0|-O1|-O2|-O3] [--emit-obj] [--emit-cir] [--emit-flat] [--lines file] [--incremental dir] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... --emit-obj [-o combined.o]\n       coffee2 -c header.h [-o output.cfc]\n")
     fflush(0)
     return 2
 
@@ -317,24 +323,47 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     if fl.errs > 0:
         return 1
     if cli.link_only:
-        if not scalar_object_machine(cli.scalar) or cli.objects.n == 0 or windows_driver() or cli.emit_only or cli.flat_only or cli.dynamic or cli.cache.n > 0 or cli.gen_cfc or cli.have_c or cli.emit_cir or cli.debug or cli.stats or cli.lint or target_sandbox or elf_hide or cli.lines_path.n > 0 or fl.static_inputs.n > 0 or fl.dirs.n > 0:
-            say("error: --link-objects requires a scalar Linux target and object paths only\n")
+        let partial = target_os == os_macos() and cli.scalar == 0 and not cli.wasm and cli.emit_only and not cli.static_link
+        let scalar = scalar_object_machine(cli.scalar) and not cli.emit_only and not windows_driver()
+        if (not scalar and not partial) or cli.objects.n == 0 or cli.flat_only or cli.dynamic or cli.cache.n > 0 or cli.gen_cfc or cli.have_c or cli.emit_cir or cli.debug or cli.stats or cli.lint or target_sandbox or elf_hide or cli.lines_path.n > 0 or fl.static_inputs.n > 0 or fl.dirs.n > 0:
+            say("error: --link-objects requires scalar Linux objects or macOS objects with --emit-obj\n")
             return 1
+        if partial:
+            let combined = link_macho_files(&cli.objects, target_arch == arch_aarch64())
+            if combined.n == 0:
+                return 1
+            phase("link")
+            let path = cli.out_path()
+            if write_output(&path, &combined) != 0 or not file_matches(&path, &combined):
+                return 1
+            return 0
         let image = link_scalar_files(&cli.objects, cli.scalar)
         if image.n == 0:
             return 1
         phase("link")
         return write_executable(&cli.out_path(), &image)
+    if cli.scalar == 0 and not cli.wasm and windows_arm64():
+        if (cli.dynamic and not use_builtin_dynamic) or cli.cache.n > 0 or cli.static_link or cli.debug or target_sandbox or fl.static_inputs.n > 0 or cli.gen_cfc:
+            say("error: ARM64 Windows requires the built-in PE linker or an object, CIR or flat output\n")
+            return 1
     if cli.wasm or (cli.scalar == 0 and object_only_target()):
-        if cli.dynamic or cli.static_link or cli.emit_cir or cli.gen_cfc or cli.cache.n > 0 or cli.debug or target_sandbox or fl.static_inputs.n > 0:
+        let allow_cir = not cli.wasm and (target_os == os_macos() or target_os == os_freebsd())
+        if cli.dynamic or cli.static_link or (cli.emit_cir and not allow_cir) or cli.gen_cfc or cli.cache.n > 0 or cli.debug or target_sandbox or fl.static_inputs.n > 0:
             say("error: selected target has no hosted runtime, debug image or incremental linker\n")
             return 1
         if cli.wasm:
             if cli.emit_only or cli.have_c or cli.stats or cli.lint or cli.lines_path.n > 0 or elf_hide or fn_align > 4 or strength_mode != 0:
                 say("error: wasm32-none generates a standalone module or --emit-flat only\n")
                 return 1
-        elif cli.emit_only == cli.flat_only:
-            say("error: selected target requires --emit-obj or --emit-flat\n")
+        elif not (cli.emit_only or cli.flat_only or cli.emit_cir or native_host_link()):
+            say("error: selected target requires --emit-obj, --emit-flat or a supported CIR target\n")
+            return 1
+    if cli.scalar == 0 and ((cli.emit_only and (cli.flat_only or cli.emit_cir)) or (cli.flat_only and cli.emit_cir)):
+        say("error: select only one output mode\n")
+        return 1
+    if driver_system() == os_macos():
+        if cli.cache.n > 0 or (not (cli.emit_only or cli.flat_only or cli.emit_cir or cli.wasm) and target_os == os_linux() and cli.scalar == 0):
+            say("error: the macOS driver does not host Linux links or incremental caches\n")
             return 1
     if windows_driver():
         if not (cli.emit_only or cli.flat_only or cli.emit_cir or cli.wasm) and (target_os != os_windows() or cli.scalar != 0):
@@ -342,9 +371,6 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             return 1
         if cli.gen_cfc or cli.have_c:
             say("error: C header generation is unsupported on Windows\n")
-            return 1
-        if (cli.emit_only and (cli.flat_only or cli.emit_cir)) or (cli.flat_only and cli.emit_cir):
-            say("error: select only one output mode\n")
             return 1
     if fl.static_inputs.n > 0:
         if cli.dynamic or cli.scalar != 0 or cli.emit_cir:
@@ -445,7 +471,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     if target_os == os_windows() and not cli.emit_only and (cli.cache.n != 0 or target_sandbox):
         say("error: Windows executables do not support incremental builds or sandbox mode\n")
         return 1
-    if fl.static_inputs.n == 0 and not cli.emit_only and not cli.dynamic and target_os != os_windows() and not fl.needs_host and fl.static_objs_complete():
+    if fl.static_inputs.n == 0 and not cli.emit_only and not cli.dynamic and target_os == os_linux() and not fl.needs_host and fl.static_objs_complete():
         # nothing the built-in C library lacks is imported: no `cc` needed
         cli.static_link = True
         cli.auto_static = True
@@ -492,14 +518,22 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             return 1
     no_lines()
     let out = cli.out_path()
+    if not cli.emit_only and native_host_link():
+        let status = link_native_object(&obj, &out)
+        phase("link")
+        return status
     if target_os == os_windows() and not cli.emit_only:
         let libraries = pe_libraries(&fl.libs)
         let native = libraries >= 0
-        if windows_driver() or use_builtin_dynamic or (native and not cli.dynamic):
+        if windows_driver() or windows_arm64() or use_builtin_dynamic or (native and not cli.dynamic):
             if not native:
                 say("error: the PE linker does not support this library\n")
                 return 1
-            let pe = pe_link(&obj, libraries)
+            let pe = new_txt()
+            if windows_arm64():
+                pe = link_pe_arm64(&obj, libraries)
+            else:
+                pe = pe_link(&obj, libraries)
             phase("link")
             if pe.n == 0:
                 return 1

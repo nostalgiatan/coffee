@@ -1,0 +1,290 @@
+# Real Coffee objects, with independent checks of the resulting Mach-O
+# records. No native macOS SDK, external assembler or linker is needed.
+from mach_link import *
+from libc import system of c
+
+def accepts(b: &Txt, arm: bool) -> bool:
+    let o = new_obj()
+    o.ro.clear()
+    let a = new_asm()
+    let seen = new_col()
+    return mach_add(b, arm, &mut o, &mut a, &mut seen)
+
+def corrupt(b: &mut Txt, arm: bool, pos: int, bits: int) -> int:
+    b.b[pos] = b.b[pos] ^ bits
+    let ok = accepts(b, arm)
+    b.b[pos] = b.b[pos] ^ bits
+    if ok:
+        say(f"accepted malformed Mach-O at byte {pos}, mask {bits}\n")
+        return 1
+    return 0
+
+def invalid(b: &mut Txt, arm: bool) -> int:
+    let rel = rd32(b, 160)
+    let sy = rd32(b, 296)
+    let st = rd32(b, 304)
+    let code = rd32(b, 152)
+    let bad = 0
+    # Header, CPU/subtype, segment, sections, build version and tables.
+    bad += corrupt(b, arm, 0, 1)
+    bad += corrupt(b, arm, 4, 1)
+    bad += corrupt(b, arm, 8, 1)
+    bad += corrupt(b, arm, 12, 1)
+    bad += corrupt(b, arm, 20, 8)
+    bad += corrupt(b, arm, 24, 1)
+    bad += corrupt(b, arm, 36, 8)
+    bad += corrupt(b, arm, 71, 128)
+    bad += corrupt(b, arm, 96, 1)
+    bad += corrupt(b, arm, 151, 128)
+    bad += corrupt(b, arm, 152, 1)
+    bad += corrupt(b, arm, 156, 1)
+    bad += corrupt(b, arm, 160, 8)
+    bad += corrupt(b, arm, 167, 128)
+    bad += corrupt(b, arm, 168, 1)
+    bad += corrupt(b, arm, 186, 1)
+    bad += corrupt(b, arm, 216, 1)
+    bad += corrupt(b, arm, 231, 128)
+    bad += corrupt(b, arm, 236, 1)
+    bad += corrupt(b, arm, 244, 1)
+    bad += corrupt(b, arm, 272, 1)
+    bad += corrupt(b, arm, 296, 8)
+    bad += corrupt(b, arm, 303, 128)
+    bad += corrupt(b, arm, 304, 8)
+    bad += corrupt(b, arm, 308, 8)
+    bad += corrupt(b, arm, 332, 1)
+    bad += corrupt(b, arm, 340, 1)
+    # Pool identity, string indices, symbol types, definition and import.
+    bad += corrupt(b, arm, st + 1, 1)
+    bad += corrupt(b, arm, sy + 8, 1)
+    bad += corrupt(b, arm, sy + 19, 128)
+    bad += corrupt(b, arm, sy + 21, 1)
+    bad += corrupt(b, arm, sy + 22, 1)
+    bad += corrupt(b, arm, sy + 24, 1)
+    bad += corrupt(b, arm, sy + 31, 128)
+    bad += corrupt(b, arm, sy + 40, 1)
+    bad += corrupt(b, arm, st + rd32(b, sy + 16), 1)
+    # Branch address, opcode/immediate, symbol index, flags and order.
+    bad += corrupt(b, arm, rel + 3, 128)
+    bad += corrupt(b, arm, code + rd32(b, rel), 1)
+    bad += corrupt(b, arm, rel + 4, 128)
+    bad += corrupt(b, arm, rel + 7, 1)
+    bad += corrupt(b, arm, rel + 8, rd32(b, rel) ^ rd32(b, rel + 8))
+    if arm:
+        # Both ADDEND records must match and belong to this ADRP/ADD.
+        bad += corrupt(b, arm, rel + 16, 4)
+        bad += corrupt(b, arm, rel + 20, 1)
+        bad += corrupt(b, arm, rel + 28, 1)
+        bad += corrupt(b, arm, rel + 36, 1)
+        bad += corrupt(b, arm, rel + 44, 1)
+        bad += corrupt(b, arm, code + rd32(b, rel + 40) + 4, 1)
+    else:
+        bad += corrupt(b, arm, rel + 20, 1)
+        bad += corrupt(b, arm, code + rd32(b, rel + 16) - 2, 1)
+        bad += corrupt(b, arm, code + rd32(b, rel + 16) + 3, 128)
+    let full = b.n
+    for n in 0..full:
+        b.n = n
+        if accepts(b, arm):
+            say(f"accepted truncated Mach-O, length {n}\n")
+            bad += 1
+            break
+    b.n = full
+    return bad
+
+def symbol_is(t: &Txt, k: int, name: &str, kind: int, value: int) -> bool:
+    let s = rd32(t, 296) + 16 * k
+    let pos = rd32(t, 304) + rd32(t, s)
+    return cstr_at(t, pos).is(name) and rd32(t, s + 4) == kind and rd64(t, s + 8) == value
+
+# Check both pool contents and every relocation, including the second
+# input's shifted addend and the two imports sharing one _puts entry.
+def part(t: &Txt, src: &Txt, arm: bool, base: int, ro: int, r: int, twice: int, puts_id: int) -> bool:
+    let dest = rd32(t, 232) + ro
+    let pool = rd32(src, 232)
+    for i in 0..rd64(src, 224):
+        if t.b[dest + i] != src.b[pool + i]:
+            return False
+    for k in 0..rd32(src, 164):
+        let q = rd32(src, 160) + k * 8
+        let at = rd32(src, q)
+        let info = rd32(src, q + 4)
+        if info >> 24 == 0x2d:
+            let id = info & 0xffffff
+            if symbol_is(src, id, "_twice", 1, 0):
+                info = 0x2d000000 + twice
+            elif symbol_is(src, id, "_puts", 1, 0):
+                info = 0x2d000000 + puts_id
+            else:
+                return False
+        elif arm and info >> 24 == 0xa4:
+            info += ro
+        elif not arm and info == 0x1d000000:
+            if rd32(t, rd32(t, 152) + base + at) != rd32(src, rd32(src, 152) + at) + ro:
+                return False
+        if rd32(t, r) != at + base or rd32(t, r + 4) != info:
+            return False
+        r += 8
+    return True
+
+def joined(t: &Txt, first: &Txt, second: &Txt, arm: bool, reverse: bool) -> bool:
+    if not accepts(t, arm) or rd32(t, 96) != 2 or rd32(t, 300) != 4 or rd32(t, 332) != 2 or rd32(t, 340) != 1:
+        return False
+    let base = align_to(rd64(first, 144), 16)
+    let ro = align_to(rd64(first, 224), 16)
+    if rd64(t, 144) != base + rd64(second, 144) or rd64(t, 224) != ro + rd64(second, 224):
+        return False
+    if not symbol_is(t, 0, "l_cf_ro", 0x020e, align_to(rd64(t, 144), 16)) or not symbol_is(t, 3, "_puts", 1, 0):
+        return False
+    let twice = 2
+    if reverse:
+        twice = 1
+        if not symbol_is(t, 1, "_twice", 0x010f, 0) or not symbol_is(t, 2, "_client", 0x010f, base):
+            return False
+    elif not symbol_is(t, 1, "_client", 0x010f, 0) or not symbol_is(t, 2, "_twice", 0x010f, base):
+        return False
+    let r = rd32(t, 160)
+    if rd32(t, 164) != rd32(first, 164) + rd32(second, 164):
+        return False
+    return part(t, second, arm, base, ro, r, twice, 3) and part(t, first, arm, 0, 0, r + rd32(second, 164) * 8, twice, 3)
+
+# Staged and direct links can encounter names in different orders. Resolve
+# by name and check each branch against its own output symbol index.
+def resolved(t: &Txt, a: &Txt, b: &Txt, arm: bool) -> bool:
+    if not accepts(t, arm) or rd32(t, 300) != 4 or rd32(t, 340) != 0:
+        return False
+    let base = align_to(rd64(a, 144), 16)
+    let ro = align_to(rd64(a, 224), 16)
+    let twice = 2
+    if symbol_is(t, 3, "_twice", 0x010f, base):
+        twice = 3
+    let host = 5 - twice
+    if not symbol_is(t, twice, "_twice", 0x010f, base) or not symbol_is(t, host, "_puts", 0x010f, base + align_to(rd64(b, 144), 16)):
+        return False
+    let r = rd32(t, 160)
+    return part(t, b, arm, base, ro, r, twice, host) and part(t, a, arm, 0, 0, r + rd32(b, 164) * 8, twice, host)
+
+# No pool, a private definition, an intra-object call, and an import.
+# A single-object partial link must preserve even the N_PEXT visibility.
+def plain(cc: &str, arm: bool) -> int:
+    if system(f"{cc} --pic plain.cf -o plain.o") != 0:
+        return 1
+    let p = read_file(&txt_of("plain.o"))
+    if not accepts(&p, arm) or rd32(&p, 96) != 1 or rd32(&p, 164) != 2:
+        return 1
+    if not link_macho_files(&txt_of("plain.o\n"), arm).same(&p):
+        return 1
+    if system(f"{cc} arith.cf -o arith.o") != 0:
+        return 1
+    let simple = link_macho_files(&txt_of("plain.o\narith.o\n"), arm)
+    if not accepts(&simple, arm) or rd32(&simple, 96) != 1 or rd32(&simple, 252) != 3 or rd32(&simple, 260) != 0:
+        return 1
+    let calls = rd32(&simple, 160)
+    if rd32(&simple, calls + 4) != 0x2d000001 or rd32(&simple, calls + 12) != 0x2d000002:
+        return 1
+    if rd64(&simple, rd32(&simple, 216) + 40) != align_to(rd64(&p, 144), 16):
+        return 1
+    let mixed = link_macho_files(&txt_of("plain.o\nb.o\n"), arm)
+    if not accepts(&mixed, arm) or not symbol_is(&mixed, 2, "_inner", 0x011f, 0):
+        return 1
+    if not symbol_is(&mixed, 3, "_twice", 0x010f, align_to(rd64(&p, 144), 16)):
+        return 1
+    let sy = rd32(&p, 216)
+    let addr = rd64(&p, sy + 8)
+    # Reject two symbols at zero, or a subsection starting inside a call.
+    wr64(&mut p, sy + 8, 0)
+    if accepts(&p, arm):
+        return 1
+    let rel = rd32(&p, 160)
+    let inside = rd32(&p, rel) + 1
+    wr64(&mut p, sy + 8, inside)
+    if accepts(&p, arm):
+        return 1
+    wr64(&mut p, sy + 8, addr)
+    # The second and third names have equal length. Copy the definition
+    # over the import to exercise duplicate names within a single input.
+    let st = rd32(&p, 224)
+    for i in 0..6:
+        p.b[st + rd32(&p, sy + 32) + i] = p.b[st + rd32(&p, sy + 16) + i]
+    if accepts(&p, arm):
+        return 1
+    return 0
+
+# An ARM64 reference at pool offset zero needs no ADDEND records. Moving
+# its pool beyond a page must create both records and keep the B opcode.
+def zero_addend() -> int:
+    let o = new_obj()
+    let a = new_asm()
+    let sym = o.sym(&txt_of("literal"))
+    a64_adr_sym(&mut a, 9, 1, 0)
+    a.reloc(o.sym(&txt_of("tail")), r_a64_jump26(), 0)
+    a64_set(&mut a, 8, 0x14000000)
+    o.define(sym, 0, 12)
+    let lit = write_macho(&o, &a, True)
+    if not accepts(&lit, True) or rd32(&lit, 164) != 3:
+        return 1
+    let first = new_obj()
+    let code = new_asm()
+    let f = first.sym(&txt_of("first"))
+    while first.ro.n < 4097:
+        first.ro.put_byte(1)
+    a64_ret(&mut code)
+    first.define(f, 0, 4)
+    let prefix = write_macho(&first, &code, True)
+    if not write_complete(&txt_of("first.o"), &prefix) or not write_complete(&txt_of("literal.o"), &lit):
+        return 1
+    let out = link_macho_files(&txt_of("first.o\nliteral.o\n"), True)
+    if not accepts(&out, True) or rd32(&out, 164) != 5 or rd32(&out, rd32(&out, 152) + 24) != 0x14000000:
+        return 1
+    let r = rd32(&out, 160)
+    if rd32(&out, r + 12) != 0xa4001010 or rd32(&out, r + 28) != 0xa4001010:
+        return 1
+    return 0
+
+def pair(target: str, arm: bool) -> int:
+    let cc = f"coffee2 --target={target} --emit-obj -O0 --verify -j 1"
+    if system(f"{cc} client.cf -o a.o") != 0 or system(f"{cc} twice.cf -o b.o") != 0 or system(f"{cc} host.cf -o host.o") != 0:
+        return 1
+    let a = read_file(&txt_of("a.o"))
+    let b = read_file(&txt_of("b.o"))
+    let host = read_file(&txt_of("host.o"))
+    if not accepts(&a, arm) or not accepts(&b, arm) or not accepts(&host, arm) or rd32(&host, 96) != 1 or rd32(&host, 164) != 0:
+        return 1
+    let bad = invalid(&mut a, arm)
+    bad += plain(&cc, arm)
+    let paths = txt_of("a.o\nb.o\n")
+    let ab = link_macho_files(&paths, arm)
+    let ba = link_macho_files(&txt_of("b.o\na.o\n"), arm)
+    if not joined(&ab, &a, &b, arm, False) or not joined(&ba, &b, &a, arm, True):
+        say(f"bad Mach-O merge for {target}\n")
+        return 1
+    if not write_complete(&txt_of(&f"{target}.o"), &ab):
+        return 1
+    # Re-link the partial object and resolve the remaining external symbol.
+    let staged = link_macho_files(&txt_of(&f"{target}.o\nhost.o\n"), arm)
+    let direct = link_macho_files(&txt_of("a.o\nb.o\nhost.o\n"), arm)
+    if not resolved(&staged, &a, &b, arm) or not resolved(&direct, &a, &b, arm):
+        return 1
+    if not link_macho_files(&txt_of("host.o\n"), arm).same(&host):
+        return 1
+    if link_macho_files(&paths, not arm).n != 0 or link_macho_files(&txt_of("a.o\nb.o\nb.o\n"), arm).n != 0:
+        return 1
+    if link_macho_files(&txt_of("a.o\nb.o"), arm).n != 0 or link_macho_files(&txt_of("a.o\n\n"), arm).n != 0:
+        return 1
+    let nul = txt_of("a.o")
+    nul.put_byte(0)
+    nul.put("\n")
+    if link_macho_files(&nul, arm).n != 0:
+        return 1
+    a.n -= 1
+    if not write_complete(&txt_of("short.o"), &a) or link_macho_files(&txt_of("a.o\nb.o\nshort.o\n"), arm).n != 0:
+        return 1
+    return bad
+
+def main() -> int:
+    write_file(&txt_of("arith.cf"), &txt_of("c def twice(x: int) -> int: return x + x\n"))
+    write_file(&txt_of("plain.cf"), &txt_of("from lib import twice of c\ndef inner(x: int) -> int: return twice(x) + 1\nc def entry(x: int) -> int: return inner(x) + 1\n"))
+    write_file(&txt_of("lib.cfc"), &txt_of("c def twice(x: int) -> int:\n"))
+    write_file(&txt_of("client.cf"), &txt_of("from lib import twice of c\nfrom libc import puts of c\nc def client(x: int) -> int:\n    puts(\"alpha\")\n    return twice(x) + 1\n"))
+    write_file(&txt_of("twice.cf"), &txt_of("from libc import puts of c\nc def twice(x: int) -> int:\n    puts(\"beta\")\n    return x + x\n"))
+    write_file(&txt_of("host.cf"), &txt_of("c def puts(s: &str) -> int:\n    return 0\n"))
+    return pair("x86_64-macos", False) + pair("aarch64-macos", True) + zero_addend()

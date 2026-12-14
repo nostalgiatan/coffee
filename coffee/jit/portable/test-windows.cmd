@@ -1,0 +1,15 @@
+@echo off
+setlocal
+rem Run in an ARM64 MSVC developer prompt. Build beside the input object.
+if "%~3"=="" (
+    echo usage: test-windows.cmd cfjit.aarch64-windows.o first.cir second.cir 1>&2
+    exit /b 2
+)
+set "out=%~dp1"
+set "TEMP=%out%"
+set "TMP=%out%"
+cl.exe /nologo /c /std:c11 /W4 /WX /D_CRT_SECURE_NO_WARNINGS /I"%~dp0..\include" /Fo"%out%cfjit-host.obj" "%~dp0host.c" || exit /b 1
+cl.exe /nologo /c /std:c11 /W4 /WX /D_CRT_SECURE_NO_WARNINGS /Fo"%out%cfjit-io.obj" "%~dp0io.c" || exit /b 1
+link.exe /nologo /machine:arm64 /subsystem:console /stack:33554432 /out:"%out%cfjit-host.exe" "%out%cfjit-host.obj" "%out%cfjit-io.obj" "%~f1" kernel32.lib oldnames.lib || exit /b 1
+"%out%cfjit-host.exe" "%~f2" "%~f3"
+exit /b %errorlevel%
