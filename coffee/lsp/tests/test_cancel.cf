@@ -1,0 +1,103 @@
+# Exercise the real server with interleaved edits, requests and cancellations.
+from wire import wire_write_fd, wire_read_fd, json_quote
+from std.fs import File, FileWriter
+from std.json import json_field_int, json_field_str, json_field_array, json_field_object
+from std.strings import contains
+from std import eprintln
+from libc import system of c
+
+let doc = "{\"uri\":\"file:///unsaved.cf\""
+
+def send(fd: int, fields: &str) -> void raises Error:
+    wire_write_fd(fd, &("{\"jsonrpc\":\"2.0\"," + fields + "}"))?
+
+def change(fd: int, version: int, edits: &str) -> void raises Error:
+    let params = "{\"textDocument\":" + doc + ",\"version\":" + f"{version}" + "},\"contentChanges\":[" + edits + "]}"
+    send(fd, &("\"method\":\"textDocument/didChange\",\"params\":" + params))?
+
+def request(fd: int, id: &str, method: &str, row: int) -> void raises Error:
+    let point = "{\"line\":" + f"{row}" + ",\"character\":27}"
+    let params = "{\"textDocument\":" + doc + "},\"position\":" + point + "}"
+    send(fd, &("\"id\":" + id + ",\"method\":\"textDocument/" + method + "\",\"params\":" + params))?
+
+def cancel(fd: int, id: &str) -> void raises Error:
+    send(fd, &("\"method\":\"$/cancelRequest\",\"params\":{\"id\":" + id + "}"))?
+
+def require(ok: bool, body: &str) -> void raises Error:
+    if not ok:
+        raise Error(1, "unexpected response: " + body)
+
+def diagnostics(fd: int, version: int, clean: bool) -> void raises Error:
+    let body = wire_read_fd(fd)?
+    let params = json_field_object(&body, "params")?
+    let findings = json_field_array(&params, "diagnostics")?
+    require(json_field_int(&params, "version")? == version, &body)?
+    require((clean and findings == "[]") or (not clean and contains(&findings, "E200")), &body)?
+
+def failure(err: Error) -> int:
+    eprintln(clone err.note)
+    return 1
+
+@catch(failure)
+def main() -> int:
+    let out = FileWriter.create("requests")
+    let fd = out.fd
+    send(fd, "\"id\":1,\"method\":\"initialize\"")
+    let src = "def jump() -> int: return 1\n# 😀\ndef main() -> int: return jump()\n"
+    send(fd, &("\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":" + doc + ",\"version\":1,\"text\":" + json_quote(&src) + "}}"))
+    # The second edit splits a surrogate. The first must roll back and
+    # the same version must still be admissible for the corrected batch.
+    change(fd, 2, "{\"text\":\"# 😀\"},{\"range\":{\"start\":{\"line\":0,\"character\":3},\"end\":{\"line\":0,\"character\":4}},\"text\":\"\"}")
+    cancel(fd, "4")
+    request(fd, "4", "definition", 2)
+    request(fd, "\"4\"", "completion", 2)
+    let insert = "{\"range\":{\"start\":{\"line\":1,\"character\":4},\"end\":{\"line\":1,\"character\":4}},\"text\":\"\\n# extra\"}"
+    let broken = "{\"range\":{\"start\":{\"line\":3,\"character\":26},\"end\":{\"line\":3,\"character\":30}},\"text\":\"missing\"}"
+    change(fd, 2, &(insert + "," + broken))
+    cancel(fd, "\"4\"")
+    change(fd, 2, "{\"text\":\"\"}")
+    change(fd, 1, "{\"text\":\"\"}")
+    request(fd, "\"jump\"", "definition", 3)
+    cancel(fd, "\"j\\u0075mp\"")
+    change(fd, 3, "{\"range\":{\"start\":{\"line\":3,\"character\":26},\"end\":{\"line\":3,\"character\":33}},\"rangeLength\":7,\"text\":\"jump\"}")
+    request(fd, "9", "definition", 3)
+    cancel(fd, "9")
+    request(fd, "9", "completion", 3)
+    request(fd, "12", "rename", 3)
+    cancel(fd, "12")
+    cancel(fd, "false")
+    send(fd, "\"id\":10,\"method\":\"$/cancelRequest\",\"params\":{\"id\":9}")
+    send(fd, "\"id\":11,\"method\":\"shutdown\"")
+    send(fd, "\"method\":\"exit\"")
+    cancel(fd, "9")
+    out.close()
+    require(system("cflsp < requests > responses 2> errors") == 0, "server exit")
+    let input = File.open("responses")
+    let stream = input.fd
+    let init = wire_read_fd(stream)
+    let result = json_field_object(&init, "result")
+    let caps = json_field_object(&result, "capabilities")
+    let sync = json_field_object(&caps, "textDocumentSync")
+    require(json_field_int(&sync, "change") == 2 and json_field_str(&caps, "positionEncoding") == "utf-16", &init)
+    diagnostics(stream, 1, True)
+    let jump = wire_read_fd(stream)
+    let target = json_field_object(&jump, "result")
+    require(json_field_int(&jump, "id") == 4 and json_field_str(&target, "uri") == "file:///unsaved.cf", &jump)
+    let ids = ["4", "jump"]
+    for i in 0..2:
+        let body = wire_read_fd(stream)
+        let error = json_field_object(&body, "error")
+        require(json_field_str(&body, "id") == ids[i] and json_field_int(&error, "code") == -32800, &body)
+        diagnostics(stream, i + 2, i == 1)
+    let stopped = wire_read_fd(stream)
+    let error = json_field_object(&stopped, "error")
+    require(json_field_int(&stopped, "id") == 9 and json_field_int(&error, "code") == -32800, &stopped)
+    let again = wire_read_fd(stream)
+    require(json_field_int(&again, "id") == 9 and contains(&json_field_array(&again, "result"), "jump"), &again)
+    let rename = wire_read_fd(stream)
+    require(json_field_int(&rename, "id") == 12 and json_field_int(&json_field_object(&rename, "error"), "code") == -32800, &rename)
+    let invalid = wire_read_fd(stream)
+    require(json_field_int(&invalid, "id") == 10 and json_field_int(&json_field_object(&invalid, "error"), "code") == -32601, &invalid)
+    let done = wire_read_fd(stream)
+    require(json_field_int(&done, "id") == 11 and wire_read_fd(stream) == "", &done)
+    return 0

@@ -2,6 +2,7 @@
 # The server is serial. On Linux the worker inherits the selected slot
 # read-only and returns its observations with the report.
 from args import Args, command_text
+from cancel import check_cancelled
 from cache_bytes import new_hash, cache_digest
 from std.strings import StringBuilder, split_lines, str_slice, ends_with, starts_with
 from std.maps import StrMap
@@ -107,14 +108,17 @@ def analyze(args: &Args, path: &str, text: &str, query: LspQuery, offset: int) -
             graph_slot = at
         if item.query == query and item.offset == offset and item.source == source:
             if valid_probes(&item.result.probes):
+                check_cancelled()?
                 analysis_cache.hits += 1
                 return clone item.result
             # The same dependency just failed validation. Avoid probing it
             # a third time during graph replay on the cold path.
             graph_slot = -1
             break
+    check_cancelled()?
     analysis_cache.runs += 1
     let result = run_snapshot(args, path, text, query, offset)?
+    check_cancelled()?
     # A completed diagnostic with findings is reusable. Exceptions and
     # incomplete host reports never reach this publication point.
     if starts_with(&graph_report, "+"):

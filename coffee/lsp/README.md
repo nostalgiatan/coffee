@@ -24,7 +24,7 @@ Configure a stdio language server for `.cf` files. Use the directory containing
 ```
 
 - `tea lsp` passes extra `-I` paths, project search directories and dependencies
-  in that order. Add `--test` for test dependencies and `--locked` to verify
+  in that order. Add `--test` for test paths and dependencies and `--locked` to verify
   the dependency lock before startup. Use `--server PATH` to select a binary.
   Restart the server after changing the project manifest.
 - For individual files, start `cflsp -I /path/to/library/std/src` directly.
@@ -42,11 +42,79 @@ Configure a stdio language server for `.cf` files. Use the directory containing
 
 | Request or notification | Behavior |
 |---|---|
-| `initialize`, `shutdown`, `exit` | Advertise UTF-16 positions, full synchronization, definitions and completion. Send shutdown before exit. |
-| `textDocument/didOpen`, `didChange` | Publish versioned diagnostics. Ignore stale versions and use the last full text in a batch. |
+| `initialize`, `shutdown`, `exit` | Advertise UTF-16 positions, incremental sync (`textDocumentSync.change = 2`), definition, completion, references and rename with preparation. Send `shutdown` before `exit`. |
+| `textDocument/didOpen`, `textDocument/didChange` | Publish versioned diagnostics on open and after each accepted batch of edits. |
 | `textDocument/didClose` | Clear diagnostics and discard the snapshot. Future imports read from disk. |
-| `textDocument/definition` | Find local or directly imported top-level declarations, including aliases and interpolation references. Unresolved targets return null. |
+| `textDocument/definition` | Find top-level declarations in the current file or a direct import, including through aliases and interpolation expressions. Unresolved targets return `null`. |
 | `textDocument/completion` | Complete parameters, locals, top-level names, imports and members. A dot triggers completion. Each text edit replaces the whole identifier at the cursor. |
+| `textDocument/references` | Return locations in open documents. Set `context.includeDeclaration` to `true` to include the defining declaration if open. An unresolved target returns `[]`. |
+| `textDocument/prepareRename` | Return the identifier's UTF-16 range or `null` if the target is ineligible. |
+| `textDocument/rename` | Return a `WorkspaceEdit` with `changes` grouped by URI, or `null` for an ineligible target. The client applies the edits. |
+| `$/cancelRequest` | Send a notification with the original request ID in `params.id`. A cancelled request receives error `-32800`. |
+
+## Incremental synchronization
+
+For an open document, send a higher version and a nonempty `contentChanges`
+array. A [batch](src/changes.cf) can mix range edits and full replacements.
+Each range addresses the text left by the previous item. To replace the
+whole document, send only `text` in that item.
+
+Lines and columns start at zero. Columns count UTF-16 code units.
+If supplied, `rangeLength` must match the removed text in those units.
+A CRLF is one line break but counts as two units. If any item is invalid,
+the server rejects the entire batch. Examples include reversed ranges and
+endpoints inside surrogate pairs. The text and version stay unchanged, so
+the client can retry the corrected batch with the same version. The server
+ignores duplicate or older versions and empty batches.
+
+Opening, changing or closing a file rechecks its open direct and indirect
+importers once, including those that previously failed to find the file.
+External changes on disk alone do not trigger diagnostics.
+
+## References and rename
+
+Open the files you want to search or edit. [Reference search](src/references.cf)
+can resolve a declaration on disk, but only reports occurrences in open
+documents. Both rename requests require the defining file to be open too.
+There is no background workspace scan.
+
+For example, suppose `lib.cf` defines a top-level function `value` and an
+open file contains the following code.
+
+```coffee
+from lib import value as pick
+import lib as m
+
+def run() -> str:
+    return f"{m.value()} {pick()}"
+```
+
+- Searching for references on `pick` or the `value` in `m.value` finds the
+  same symbol. Results include both names in the import and both calls.
+- Rename `value` to update its declaration, the imported name and
+  `m.value`. The explicit alias `pick` and its calls keep their spelling.
+- Rename `pick` to change only the alias and its uses in this file.
+
+These operations follow unique top-level bindings, including wildcard
+imports. They skip shadowed uses, comments and literal string text. Locals,
+instance members and the module alias `m` are unsupported targets. C exports
+cannot be renamed. An invalid Coffee identifier in `newName` gives `-32602`.
+A conflicting binding, a rename that cannot be verified during the scan or
+an oversized reference or edit list gives `-32803`.
+
+## Request cancellation
+
+[Cancellation](src/cancel.cf) is best effort for definition, completion,
+references, `prepareRename` and `rename`. IDs must match in type and value
+(`1` and `"1"` differ). The server reads ahead without applying later edits
+early. It pauses read-ahead once it queues 128 messages or at least 16 MiB
+of bodies. A cancellation sent before its request does not carry over.
+Document notifications and diagnostics run to completion.
+
+On [Linux](src/lsp_host.cf), the server can stop and reap a running analysis
+child. On [Windows](windows/lsp_host.cf), it checks for cancellation before
+and after in-process analysis. A request can finish before the server sees
+the cancellation.
 
 ## Instance members
 
@@ -76,13 +144,16 @@ incomplete. Go to Definition currently targets top-level declarations.
 ## Analysis and limits
 
 [Framing](src/wire.cf) limits headers to 8 KiB and bodies to 16 MiB.
-[Analysis](src/frontend.cf) runs serially. Linux forks a short-lived child on
-a cache miss. The [Windows adapter](windows/lsp_host.cf) runs in process, so a
+[Analysis](src/frontend.cf) runs serially. Diagnostics check syntax, scope,
+types and ownership without running user code. If no error maps to the
+current file, the server reports the failure at the start of the file.
+Linux forks a short-lived child for uncached analysis. On Windows a
 front-end crash requires restarting the server. Both use the compiler's
 [module search](../driver/src/flat.cf) and [declaration index](../driver/src/module_scope.cf).
 
-The [analysis cache](src/analysis_cache.cf) holds up to 32 replies across
-requests, including diagnostics with errors. Each slot allows 256 KiB for
+The [analysis cache](src/analysis_cache.cf) holds up to 32 replies for
+diagnostics (including errors), definition and completion. References and
+both rename requests bypass it. Each slot allows 256 KiB for
 the reply, dependency probes and optional import index. It keys results by
 source content, path, search order, request kind and cursor offset. A hit
 rechecks unsaved and on-disk dependencies, including previously missing
@@ -94,23 +165,25 @@ and checks the edited text. If discovery changed, it searches again.
 [Regression tests](tests/test_analysis_cache.cf) compare cold and reused
 results, including missing paths, cycles and edits to transitive imports.
 
-Opening, changing or closing a file rechecks its open direct and indirect
-importers once, including previously missing paths. External changes on disk
-alone do not trigger diagnostics. Range edits, background workspace scans and
-request cancellation remain unsupported.
-
 <a id="验证"></a>
 
 ## Verify
 
-Run from the repository root after building the tools.
+Run these focused tests on Linux from the repository root after building
+`coffee2`, `tea` and `cflsp` from the current sources.
 
 ```bash
 W="$PWD/target/coffee-seed"
-export PATH="$W:$PATH" TMPDIR="$W" TMP="$W" TEMP="$W"
-(cd coffee/lsp && tea test --compiler "$W/coffee2" -j 2)
+export PATH="$W:$PATH" TMPDIR="$PWD/target" TMP="$PWD/target" TEMP="$PWD/target"
+(cd coffee/lsp && tea test --compiler "$W/coffee2" -j 1 \
+  tests/test_changes.cf tests/test_cancel.cf tests/test_cancel_worker.cf \
+  tests/test_references.cf)
 ```
 
+These four tests cover [edit batches](tests/test_changes.cf),
+[cancellation and version handling](tests/test_cancel.cf),
+[Linux worker cleanup](tests/test_cancel_worker.cf) and
+[references and rename](tests/test_references.cf).
 The [session test](tests/test_session.cf) compares direct and Tea-launched
 responses. Additional suites cover [diagnostics](tests/test_diagnostics.cf),
 [framing and coordinates](tests/test_wire.cf) and

@@ -14,8 +14,8 @@ tea <command> [options]
 
 This reference describes Linux unless it says otherwise. The
 [Windows x86-64 preview](../../coffee/platform/windows/README.md) supports
-`init`, `deps`, `fmt`, `lock`, `update`, `pack`, `pack --deps`, `unpack`, `check`, `build`,
-`run`, `test` and `lsp`.
+`init`, `deps`, `fmt`, `lock`, `update`, `recover`, `pack`, `pack --deps`, `unpack`,
+`check`, `build`, `run`, `test` and `lsp`.
 
 - Windows Tea resolves local Coffee dependencies and checks their version
   requirements. It looks for `coffee2.exe` and `cflsp.exe` beside `tea.exe`.
@@ -38,6 +38,7 @@ This reference describes Linux unless it says otherwise. The
 | [`pack [--deps] --to FILE`](#transfer-a-source-package) | Archive one source package or include its local source dependencies. |
 | [`unpack FILE --to DIR`](#transfer-a-source-package) | Verify an archive and extract it into a new directory. |
 | [`update NAME --path DIR [--test]`](#switch-local-dependencies-with-tea-update) | Switch to a local package, check version requirements and refresh the lock. |
+| [`recover`](#tea-recover) | Recover an interrupted `tea update` in the current directory on Windows. |
 | [`lsp [--test] [--locked]`](#tea-lsp) | Start the language server with the project's search paths. |
 | [`check [--locked]`](#tea-check-and-tea-fmt) | Compile and verify the project entry without linking or keeping build artifacts. |
 | [`fmt [--check] FILE.cf...`](#tea-check-and-tea-fmt) | Format the named sources or list files that need changes. |
@@ -433,8 +434,8 @@ nor contacts a server. Native libraries still use the separate
 Tea validates the proposed dependency graph before replacing the manifest
 and refreshing **the entire lock**. Review both diffs together. If the
 lock replacement fails, Tea tries to restore the old manifest. Tea renames
-the two files separately, so allow only one writer at a time. After
-a power failure or an interrupted update, run `tea lock --check` and
+the two files separately, so allow only one writer at a time. On Linux,
+after a power failure or an interrupted update, run `tea lock --check` and
 inspect any remaining `.tea-update-*` files before deciding whether to
 restore the previous state or regenerate the lock.
 
@@ -443,7 +444,49 @@ original bytes through open handles before installing staged files. It
 rejects malformed lock records, files held against replacement and linked
 destinations. A missing lock can be created. If the existing lock has
 invalid syntax, inspect it before explicitly regenerating it with `tea lock`.
-An interruption can leave `.tea-update-*.old` backups.
+
+## tea recover
+
+**Windows only.** If `tea update` stops unexpectedly, leave all
+`.tea-update-*` files in place. Run [`tea recover`](../../coffee/tea/windows/update_host.cf)
+with no arguments in the original project directory under the original
+Windows account. A pending or unsafe `.tea-update-pending` blocks `tea init`,
+`tea update` and `tea lock`. The read-only `tea lock --check` remains
+available. It cannot repair a partial update.
+
+Before moving either destination, Tea publishes the journal as
+`.tea-update-pending`. The [Windows adapter](../../coffee/tea/windows/update.c)
+uses user-scoped DPAPI without prompting, with the volume serial number,
+directory ID and journal file ID as additional input. Tea needs access to
+the user's DPAPI keys. A copy of the journal has a different file ID, even
+in the original directory. Copying the entire project also breaks recovery.
+DPAPI protects only the journal. Other processes running as the same user
+can also use those keys.
+If Tea cannot protect the journal, publication stops before either
+destination moves.
+
+[Recovery](../../coffee/tea/windows/update_recover.cf) checks both
+`coffee.toml` and `coffee.lock`, their staged files and `.old` backups
+against the journal before changing anything. It verifies file identities,
+sizes, SHA-256 digests and placement.
+
+| State | Result |
+|---|---|
+| No journal | Exit 0. Leave untracked staging files and backups alone. |
+| Both files match the intended result | Exit 0 after keeping the update and removing remaining backups. |
+| Valid incomplete update | Exit 0 after restoring the previous state. If there was no lock, the project remains without one. |
+| Unreadable or invalid journal, busy or linked files, unexpected edits or inconsistent state | Exit 1. Preserve the files for inspection. |
+
+Tea removes the journal last. If rollback or cleanup fails, Tea returns 1.
+Resolve any file access conflict and retry `tea recover`. Extra arguments,
+including `--force`, return 2. After recovery, review both files and run
+`tea lock --check` if a lock exists. The previous lock may already have
+been stale.
+
+Tea calls `FlushFileBuffers` on staged files and the journal. The manifest
+and lock still move separately. Recovery covers process interruption.
+Physical power loss can leave renames or file data missing or out of order,
+so recovery is not guaranteed.
 
 ## tea lsp
 
@@ -452,9 +495,14 @@ project root. The editor exchanges JSON-RPC messages with the server
 over standard input and output. At startup, Tea resolves the same search
 paths it would use for a build. Add `--test` for test-only directories and `--locked`
 to verify dependencies before launch. By default, Tea looks for `cflsp`
-on `PATH`. Restart the server after editing the project manifest. See the
+on `PATH` on Linux and `cflsp.exe` beside `tea.exe` on Windows.
+Restart the server after editing the project manifest. See the
 [language server guide](../../coffee/lsp/README.md) for supported features
 and editor setup.
+
+The Windows server accepts incremental edits and checks for cancellation
+before and after analysis. It cannot interrupt analysis in progress.
+Find references and rename for module-level symbols cover open documents only.
 
 <a id="测试结果"></a>
 

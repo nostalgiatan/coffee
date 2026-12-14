@@ -19,6 +19,10 @@ c def tea_pack_kind(path: str) -> int:
 c def tea_pack_size(fd: int) -> int:
 c def tea_pack_publish(parent: int, leaf: str, entries: object, count: int) -> int:
 c def tea_update_pin(path: str, before: str, size: int, replace: int) -> int:
-c def tea_update_stage(path: str, data: str, size: int) -> int:
+c def tea_update_stage(path: str, data: str, size: int, cwd: int) -> int:
 c def tea_update_move(handle: int, dst: str) -> int:
 c def tea_update_close(handle: int, discard: int) -> int:
+c def tea_update_open(path: str, replace: int) -> int:
+c def tea_update_id(handle: int) -> int:
+c def tea_update_size(handle: int) -> int:
+c def tea_update_read(handle: int, data: object, size: int, cwd: int) -> int:

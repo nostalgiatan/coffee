@@ -1,11 +1,12 @@
-# Native stdio server. Full-document synchronization keeps the source
-# used for each request tied to a specific editor version.
+# Native stdio server. A complete edit batch commits one editor version.
 from frontend import *
+from changes import apply_changes
+from cancel import inbox, rpc_id, check_cancelled
 from args import Args
 from lsp_host import lsp_args, lsp_include, lsp_path
 from wire import *
-from std.json import JsonCode, JsonReader, json_field_reader, json_field_str, json_field_object, json_field_array, json_field_int, json_array
-from std.strings import str_slice, bytes_equal
+from std.json import JsonReader, json_field_str, json_field_object, json_field_array, json_field_int, json_field_bool, json_array
+from std.strings import bytes_equal
 from std.io import write_all_fd
 from std.maps import StrMap
 
@@ -15,19 +16,6 @@ def rpc_result(id: &str, value: &str) -> void raises Error:
 def rpc_error(id: &str, code: int, message: &str) -> void raises Error:
     let body = "{\"code\":" + f"{code}" + ",\"message\":" + json_quote(message) + "}"
     rpc_write(&("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"error\":" + body + "}"))?
-
-def rpc_id(body: &str) -> str raises Error:
-    try:
-        let reader = json_field_reader(body, "id")
-        let token = str_slice(body, reader.lo, reader.hi)
-        if token[0] == '"':
-            return token
-        let number = json_field_int(body, "id")
-        return f"{number}"
-    except Error as err:
-        if err.code == int(JsonCode.Missing):
-            return ""
-        raise err
 
 def publish(document: &Document, diagnostics: &str) -> void raises Error:
     let params = "{\"uri\":" + json_quote(&document.uri) + ",\"version\":" + f"{document.version}" + ",\"diagnostics\":" + diagnostics + "}"
@@ -97,16 +85,7 @@ class Server:
             let changes = json_array(&json_field_array(params, "contentChanges")?, -1)?
             if changes.count == 0:
                 return
-            # Apply the last full replacement in this notification.
-            let change = changes.item_object(changes.count - 1)?
-            # Only full sync was advertised. Never treat a range as a replacement.
-            try:
-                let range_field = json_field_reader(&change, "range")
-                return
-            except Error as err:
-                if err.code != int(JsonCode.Missing):
-                    raise err
-            let text = json_field_str(&change, "text")?
+            let text = apply_changes(&workspace.documents[index].text, &mut changes)?
             workspace.documents[index].text = text
             workspace.documents[index].version = version
         diagnose(args, index)?
@@ -117,7 +96,17 @@ class Server:
         let uri = json_field_str(&item, "uri")?
         let index = self.lookup(&uri)
         let empty = "null"
-        if query == LspQuery.Completion:
+        let name = ""
+        if query == LspQuery.References:
+            let context = json_field_object(params, "context")?
+            if json_field_bool(&context, "includeDeclaration")?:
+                query = LspQuery.ReferencesWithDeclaration
+            empty = "[]"
+        elif query == LspQuery.Rename:
+            name = json_field_str(params, "newName")?
+            if not lsp_valid_name(&name):
+                raise Error(-32602, "Expected a Coffee identifier")
+        elif query == LspQuery.Completion:
             empty = "[]"
         if index < 0:
             return empty
@@ -128,10 +117,14 @@ class Server:
         let pos = lsp_offset(&doc.text, row, col)
         if pos < 0:
             return empty
+        if is_reference_query(query):
+            return reference_query(args, &doc.path, query, pos, &name)?
         try:
             let result = analyze(args, &doc.path, &doc.text, query, pos)
             return clone result.reply
         except Error as err:
+            if err.code == -32800:
+                raise err
             raise Error(-32603, clone err.note)
 
     # -1 continues reading. Only an exit notification ends a session.
@@ -169,7 +162,7 @@ class Server:
             return -1
         if method == "initialize" and not self.ready:
             self.ready = True
-            rpc_result(&id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1},\"definitionProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"cflsp\"}}")?
+            rpc_result(&id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"definitionProvider\":true,\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"cflsp\"}}")?
         elif not self.ready:
             rpc_error(&id, -32002, "Server not initialized")?
         elif self.stopped or method == "initialize":
@@ -177,17 +170,26 @@ class Server:
         elif method == "shutdown":
             self.stopped = True
             rpc_result(&id, "null")?
-        elif method == "textDocument/definition" or method == "textDocument/completion":
+        elif method == "textDocument/definition" or method == "textDocument/completion" or method == "textDocument/references" or method == "textDocument/prepareRename" or method == "textDocument/rename":
+            inbox.begin(&id)
             try:
+                check_cancelled()
                 let params = json_field_object(body, "params")
                 let query = LspQuery.Definition
                 if method == "textDocument/completion":
                     query = LspQuery.Completion
+                elif method == "textDocument/references":
+                    query = LspQuery.References
+                elif method == "textDocument/prepareRename":
+                    query = LspQuery.PrepareRename
+                elif method == "textDocument/rename":
+                    query = LspQuery.Rename
                 let reply = self.at_position(args, &params, query)
+                check_cancelled()
                 rpc_result(&id, &reply)
             except Error as err:
-                if err.code == -32603:
-                    rpc_error(&id, -32603, &err.note)?
+                if err.code == -32603 or err.code == -32803 or err.code == -32800:
+                    rpc_error(&id, err.code, &err.note)?
                 else:
                     rpc_error(&id, -32602, &err.note)?
         else:
@@ -209,7 +211,7 @@ def main() -> int:
         i += 2
     let server = Server(ready=False, stopped=False)
     while True:
-        let body = rpc_read()
+        let body = inbox.next()
         if len(body) == 0:
             return 0
         let rc = server.dispatch(&args, &body)

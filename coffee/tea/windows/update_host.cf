@@ -1,5 +1,5 @@
-from tea_win import tea_lock_open, tea_update_pin, tea_update_stage, tea_update_move, tea_update_close of c
-from update_publish import *
+from tea_win import tea_lock_open, tea_update_pin, tea_update_stage, tea_update_move, tea_update_close, tea_update_open, tea_update_id, tea_update_read, tea_update_size, tea_lock_kind of c
+from update_recover import *
 
 class UpdateInput:
     doc: Txt
@@ -20,5 +20,20 @@ def update_input(fs: &StdFs) -> UpdateInput raises Error:
     return UpdateInput(doc=txt_of(&doc), lock=lock, size=size)
 
 def publish_update(fs: &StdFs, input: &UpdateInput, out: &Txt, lock: &Txt) -> int raises Error:
-    update_pair(&command_text(&input.doc), &command_text(out), &input.lock, input.size, &command_text(lock))?
+    update_pair(fs.cwd.fd, &command_text(&input.doc), &command_text(out), &input.lock, input.size, &command_text(lock))?
+    return 0
+
+@catch(update_failure)
+def run_recover(a: &Args) -> int:
+    if a.n != 2:
+        say("usage: tea recover\n")
+        return 2
+    let fs = std_fs()?
+    let result = recover_update(fs.cwd.fd)?
+    if result == 0:
+        say("tea: no pending update, untracked staging files were left alone\n")
+    elif result == 1:
+        say("tea: restored pre-update files\n")
+    else:
+        say("tea: kept completed update and cleaned up backups\n")
     return 0

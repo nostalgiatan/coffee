@@ -2,7 +2,7 @@
 
 [English](tea.md)
 
-[Windows x86-64 预览](../../coffee/platform/windows/README.zh-CN.md)支持 `init`、`deps`、`fmt`、`lock`、`update`、`pack`、`pack --deps`、`unpack`、`check`、`build`、`run`、`test`、`lsp`。它读取本地 Coffee 依赖及版本约束，在 `tea.exe` 旁查找 `coffee2.exe` 和 `cflsp.exe`，单进程整编为 `target/build/<项目名>.exe`。`fmt` 需要指定文件。`test` 按顺序编译和运行 `tests/*.cf` 或指定的相对路径，限 `-j 1`，每个测试进程限时 600 秒，不支持缓存和并行运行。`--debug` 和原生静态依赖暂限 Linux。下文未特别说明时以 Linux 为准。
+[Windows x86-64 预览](../../coffee/platform/windows/README.zh-CN.md)支持 `init`、`deps`、`fmt`、`lock`、`update`、`recover`、`pack`、`pack --deps`、`unpack`、`check`、`build`、`run`、`test`、`lsp`。它读取本地 Coffee 依赖及版本约束，在 `tea.exe` 旁查找 `coffee2.exe` 和 `cflsp.exe`，单进程整编为 `target/build/<项目名>.exe`。`fmt` 需要指定文件。`test` 按顺序编译和运行 `tests/*.cf` 或指定的相对路径，限 `-j 1`，每个测试进程限时 600 秒，不支持缓存和并行运行。`--debug` 和原生静态依赖暂限 Linux。下文未特别说明时以 Linux 为准。
 
 `tea` 在当前目录管理 Coffee 项目。各命令的入口见 [main.cf](../../coffee/tea/src/main.cf)。
 
@@ -18,6 +18,7 @@ tea <command> [options]
 | `lock [--check]` | 生成本地依赖锁或只读核验。 |
 | `pack [--deps] --to FILE`、`unpack FILE --to DIR` | [离线分发源码包](#版本与离线更新)。 |
 | `update NAME --path DIR [--test]` | 改用指定的本地包，验证版本并刷新锁。 |
+| [`recover`](#tea-recover) | 在当前目录恢复中断的 `tea update`，仅限 Windows。 |
 | `lsp [--test] [--locked]` | 使用项目搜索目录[启动语言服务器](#tea-lsp)。 |
 | `check [--locked]` | 编译并验证项目入口，不链接，不生成项目产物。 |
 | `fmt [--check] FILE.cf...` | 格式化指定源码或列出需要修改的文件。 |
@@ -200,12 +201,33 @@ tea unpack "$archive" --to restored
 ### 用 tea update 切换本地依赖
 
 - [update](../../coffee/tea/src/cmd_update.cf) 只改根项目对应条目的路径，保留版本要求、注释与换行。默认操作 `[dependencies]`，加 `--test` 改 `[test-dependencies]`。指定本地目录即可，不会扫描候选版本或联网。原生库仍使用独立的 [C 依赖表](../../coffee/tea/NATIVE_DEPS.md)。
-- 先检查整个候选图，再发布清单并刷新**整份锁**，请一起审阅两个文件的差异。发布锁失败时尝试换回原清单。两个文件独立重命名，请保持单写者。中途断电或进程被终止后可用 `tea lock --check` 检查一致性，先检查遗留的 `.tea-update-*`，再决定恢复或更新锁。
-- [Windows 实现](../../coffee/tea/windows/update_publish.cf)在发布前通过打开的句柄核对原始内容，拒绝覆盖格式错误的锁、被占用而无法替换的文件和链接目标。缺锁时可创建新锁。格式损坏时先检查，再显式运行 `tea lock`。中断后可能留下 `.tea-update-*.old`。
+- 先检查整个候选图，再发布清单并刷新**整份锁**，请一起审阅两个文件的差异。发布锁失败时尝试换回原清单。两个文件独立重命名，请保持单写者。在 Linux 上，中途断电或进程被终止后可用 `tea lock --check` 检查一致性，先检查遗留的 `.tea-update-*`，再决定恢复或更新锁。
+- [Windows 实现](../../coffee/tea/windows/update_publish.cf)在发布前通过打开的句柄核对原始内容，拒绝覆盖格式错误的锁、被占用而无法替换的文件和链接目标。缺锁时可创建新锁。格式损坏时先检查，再显式运行 `tea lock`。
+
+## tea recover
+
+**仅限 Windows。** 若 `tea update` 意外中断，保留原处的所有 `.tea-update-*` 文件，使用原 Windows 账户在原项目目录运行 [`tea recover`](../../coffee/tea/windows/update_host.cf)，不加参数。若 `.tea-update-pending` 待处理或不安全，Tea 会阻止 `tea init`、`tea update` 和 `tea lock`。仍可运行只读的 `tea lock --check`，但它无法修复未完成的更新。
+
+移动任一目标文件前，Tea 先将日志发布为 `.tea-update-pending`。[Windows 适配层](../../coffee/tea/windows/update.c)使用当前用户范围的 DPAPI，禁止交互提示，并将卷序列号、目录 ID 和日志文件 ID 作为附加输入。Tea 必须能访问原用户的 DPAPI 密钥。即使在原目录中复制日志，副本的文件 ID 也会改变。复制整个项目后同样无法在副本中恢复。DPAPI 只保护日志，同一用户运行的其他进程也能使用这些密钥。若无法保护日志，Tea 会在移动任何目标文件前停止发布。
+
+[恢复逻辑](../../coffee/tea/windows/update_recover.cf)在修改前先根据日志核对 `coffee.toml`、`coffee.lock` 及其暂存文件和 `.old` 备份，检查文件标识、大小、SHA-256 摘要和所在位置。
+
+| 状态 | 结果 |
+|---|---|
+| 没有日志 | 返回 0，保留未登记的暂存文件和备份。 |
+| 两个文件均符合更新后的预期 | 保留更新，清理剩余备份后返回 0。 |
+| 更新未完成且状态通过校验 | 恢复原状后返回 0，原先没有锁文件时仍保持无锁。 |
+| 日志不可读或无效、文件被占用或存在链接、内容被改动或状态不一致 | 返回 1，保留文件以便检查。 |
+
+Tea 最后才删除日志。若回滚或清理失败，返回 1。排除文件访问冲突后可重试 `tea recover`。传入任何额外参数（包括 `--force`）均返回 2。恢复后请检查两个文件，若存在锁文件，再运行 `tea lock --check`。旧锁在更新前可能已经失效。
+
+Tea 对暂存文件和日志调用 `FlushFileBuffers`，清单和锁仍分别重命名。恢复机制处理的是进程中断。物理断电可能导致重命名或文件数据丢失、落盘顺序变化，因此不保证可恢复。
 
 ## tea lsp
 
-从项目根目录启动 `tea lsp [--test] [--locked] [-I DIR]... [--server PATH]`。编辑器通过标准输入输出收发 JSON-RPC。启动时解析与构建相同的搜索目录，`--test` 加入测试专用目录，`--locked` 在启动前校验依赖。默认从 PATH 寻找 `cflsp`。项目清单变更后请重启服务。支持范围及编辑器配置见[语言服务器](../../coffee/lsp/README.zh-CN.md)。
+从项目根目录启动 `tea lsp [--test] [--locked] [-I DIR]... [--server PATH]`。编辑器通过标准输入输出收发 JSON-RPC。启动时解析与构建相同的搜索目录，`--test` 加入测试专用目录，`--locked` 在启动前校验依赖。Linux 默认从 `PATH` 寻找 `cflsp`，Windows 默认在 `tea.exe` 旁寻找 `cflsp.exe`。项目清单变更后请重启服务。支持范围及编辑器配置见[语言服务器](../../coffee/lsp/README.zh-CN.md)。
+
+Windows 版支持增量同步，在分析前后检查取消请求，无法中途打断正在进行的分析。模块级符号的查找引用和重命名仅覆盖已打开的文档。
 
 ## 测试结果
 

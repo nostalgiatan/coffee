@@ -1,0 +1,105 @@
+# Linux: exercise the real fork / report path without sleeps or timing races.
+from frontend import *
+from lsp_host import run_snapshot, lsp_machine
+from analysis_cache import analyze, analysis_cache
+from cancel import inbox, check_cancelled
+from args import parse_args, command_text
+from wire import wire_write_fd
+from std.io import write_all_fd
+from std.strings import str_slice
+from libc import close, waitpid of c
+
+def failure(err: Error) -> int:
+    say(f"FAIL: {err.note}\n")
+    return 99
+
+@catch(failure)
+def main() -> int:
+    let pipe2 = 59
+    let dup3 = 24
+    if lsp_machine == 62:
+        pipe2 = 293
+        dup3 = 292
+    let fds = new_buf(i32, 2)
+    if syscall(pipe2, int(buf_ptr(fds)), 0) != 0:
+        return 1
+    if fds[0] != 0:
+        if syscall(dup3, int(fds[0]), 0, 0) != 0:
+            return 1
+        close(int(fds[0]))
+    let out = int(fds[1])
+    let args = parse_args(&txt_of("cflsp\0"))
+    let path = command_text(&workspace.cwd) + "/worker.cf"
+    let text = "def main() -> int: return 0\n"
+    let body = "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":2}}"
+    let n = len(body)
+    inbox.begin("1")
+    # Leave the pipe open with an unfinished header. The report must
+    # still be drained and the request must complete.
+    if not write_all_fd(out, "Content-Len"):
+        return 2
+    let ok = analyze(&args, &path, &text, LspQuery.Definition, 0)
+    if ok.reply != "null" or analysis_cache.count != 1:
+        return 3
+    if not write_all_fd(out, &(f"gth: {n}\r\n\r\n" + str_slice(&body, 0, n - 1))):
+        return 4
+    check_cancelled()
+    if inbox.frame.done != n - 1:
+        return 5
+    inbox.begin("2")
+    if not write_all_fd(out, "}"):
+        return 6
+    # Bypass the pre-analysis check so only the parent supervising the
+    # child can see the last byte. It must reap even a fast-finishing child.
+    try:
+        let unexpected = run_snapshot(&args, &path, &text, LspQuery.Completion, 0)
+        return 7
+    except Error as err:
+        if err.code != -32800:
+            return 8
+    let status = new_buf(i32, 1)
+    if waitpid(-1, buf_ptr(status), 1) >= 0 or inbox.next() != body:
+        return 9
+
+    # Check cancellation before returning an existing cache entry and
+    # before starting another worker. Neither may publish a new entry.
+    for i in 0..2:
+        inbox.begin("2")
+        wire_write_fd(out, &body)
+        try:
+            let unexpected = analyze(&args, &path, &text, LspQuery.Definition, i)
+            return 10
+        except Error as err:
+            if err.code != -32800 or inbox.next() != body:
+                return 11
+    if analysis_cache.runs != 1 or analysis_cache.hits != 0 or analysis_cache.count != 1:
+        return 12
+    # Fill and wrap the queue. Excess frames must stay readable in order.
+    inbox.begin("3")
+    let capacity = len(inbox.queue)
+    for i in 0..capacity + 1:
+        wire_write_fd(out, &f"{i}")
+    check_cancelled()
+    if inbox.count != capacity:
+        return 13
+    for i in 0..capacity + 1:
+        if inbox.next() != f"{i}":
+            return 14
+
+    # A framing error during lookahead is terminal only after the
+    # current reply and every complete frame preceding the error.
+    inbox.begin("4")
+    wire_write_fd(out, "{}")
+    if not write_all_fd(out, "Content-Length: 2\r\n\r\nx"):
+        return 15
+    close(out)
+    let again = analyze(&args, &path, &text, LspQuery.Definition, 0)
+    if again.reply != ok.reply or analysis_cache.hits != 1 or inbox.next() != "{}":
+        return 16
+    try:
+        let unexpected = inbox.next()
+        return 17
+    except Error as err:
+        if err.note != "truncated LSP body":
+            return 18
+    return 0

@@ -1,0 +1,53 @@
+from std.json import JsonArray, JsonCode, json_field_int, json_field_object, json_field_str
+from wire import WireCursor
+
+def seek_change(cursor: &mut WireCursor, text: &str, span: &str, key: &str) -> int raises Error:
+    let point = json_field_object(span, key)?
+    let line = json_field_int(&point, "line")?
+    let character = json_field_int(&point, "character")?
+    let units = cursor.seek(text, line, character)
+    if units < 0:
+        raise Error(1, "invalid UTF-16 edit range")
+    return units
+
+def apply_change(text: &str, change: &str) -> str raises Error:
+    let replacement = json_field_str(change, "text")?
+    let length = -1
+    try:
+        length = json_field_int(change, "rangeLength")
+        if length < 0:
+            raise Error(1, "negative rangeLength")
+    except Error as err:
+        if err.code != int(JsonCode.Missing):
+            raise err
+    let span = ""
+    try:
+        span = json_field_object(change, "range")
+    except Error as err:
+        if err.code == int(JsonCode.Missing) and length < 0:
+            return replacement
+        raise err
+    # A single forward scan validates both endpoints and their order.
+    let cursor = WireCursor(offset=0, line=0, character=0)
+    seek_change(&mut cursor, text, &span, "start")?
+    let start = cursor.offset
+    let removed = seek_change(&mut cursor, text, &span, "end")?
+    let end = cursor.offset
+    if length >= 0 and length != removed:
+        raise Error(1, "rangeLength does not match edit range")
+    let result = str_alloc(len(text) - (end - start) + len(replacement))
+    for i in 0..start:
+        str_put(result, i, int(text[i]))
+    for i in 0..len(replacement):
+        str_put(result, start + i, int(replacement[i]))
+    for i in end..len(text):
+        str_put(result, start + len(replacement) + i - end, int(text[i]))
+    return result
+
+# Resolve each range against the preceding edit's result. Only the caller
+# publishes the final text and version, after every item has succeeded.
+def apply_changes(source: &str, changes: &mut JsonArray) -> str raises Error:
+    let text = apply_change(source, &changes.item_object(0)?)?
+    for i in 1..changes.count:
+        text = apply_change(&text, &changes.item_object(i)?)?
+    return text

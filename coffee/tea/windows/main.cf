@@ -20,7 +20,7 @@ from host import cf_host_args, cf_host_setup of c
 from tea_win import tea_spawn, tea_dir of c
 
 def usage() -> int:
-    say("usage: tea init [NAME]\n       tea fmt [--check] FILE.cf...\n       tea lock [--check]\n       tea pack [--deps] --to FILE\n       tea unpack FILE --to DIR\n       tea update NAME --path DIR [--test]\n       tea check [--locked] [-I DIR]... [-j 1] [--compiler PATH]\n       tea build|run [--locked] [-O0..-O3] [-I DIR]... [-j 1] [--compiler PATH] [--whole] [run only: -- ARGS...]\n       tea test [--locked] [-I DIR]... [-j 1] [--compiler PATH] [FILE.cf]...\n       tea lsp [--test] [--locked] [-I DIR]... [--server PATH]\n       tea deps [--test]\n")
+    say("usage: tea init [NAME]\n       tea fmt [--check] FILE.cf...\n       tea lock [--check]\n       tea pack [--deps] --to FILE\n       tea unpack FILE --to DIR\n       tea update NAME --path DIR [--test]\n       tea recover\n       tea check [--locked] [-I DIR]... [-j 1] [--compiler PATH]\n       tea build|run [--locked] [-O0..-O3] [-I DIR]... [-j 1] [--compiler PATH] [--whole] [run only: -- ARGS...]\n       tea test [--locked] [-I DIR]... [-j 1] [--compiler PATH] [FILE.cf]...\n       tea lsp [--test] [--locked] [-I DIR]... [--server PATH]\n       tea deps [--test]\n")
     return 2
 
 def includes(words: &mut StrBuf, paths: &Txt) -> void:
@@ -169,6 +169,12 @@ def main() -> int:
         return run_pack(&a)
     if a.is(1, "unpack"):
         return run_unpack(&a)
+    if a.is(1, "recover"):
+        return run_recover(&a)
+    if a.is(1, "update") or a.is(1, "init") or (a.is(1, "lock") and a.n == 2):
+        if tea_lock_kind(update_journal()) != -2:
+            say("tea: pending or unsafe .tea-update-pending, run tea recover before writing project files\n")
+            return 1
     if a.is(1, "update"):
         return run_update(&a)
     if a.is(1, "lock"):

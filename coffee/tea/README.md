@@ -1,7 +1,8 @@
 # coffee/tea
 
 The [Windows x86-64 preview](../platform/windows/README.md) supports `init`,
-`deps`, `fmt`, `lock`, `update`, `check`, `build`, `run`, `test`, `lsp`, `pack` and `unpack`. Keep `coffee2.exe` and
+`deps`, `fmt`, `lock`, `update`, `recover`, `check`, `build`, `run`, `test`, `lsp`,
+`pack` and `unpack`. Keep `coffee2.exe` and
 `cflsp.exe` beside `tea.exe`. Builds use a single process and the built-in PE
 linker. `lock --check` and `--locked` on check, build, run, test and lsp verify
 the same local Coffee sources and test dependencies as on Linux. Preserve
@@ -11,11 +12,18 @@ Both systems can create and extract single packages and `--deps` bundles
 using the [same codec](src/cmd_pack.cf). The [archive tests](windows/tests/check-pack.sh)
 compare the resulting bytes and exercise invalid paths and existing destinations.
 Choose a new destination and keep package paths portable across both filesystems.
-Use `tea update NAME --path DIR [--test]` on either platform.
-Both validate the complete dependency graph before switching paths.
-[Windows publication](windows/update_publish.cf) checks both original files
-and rolls back a failed second replacement. Use one writer and verify
-`tea lock --check` after an interruption.
+
+Use `tea update NAME --path DIR [--test]` on either platform. Both validate
+the complete dependency graph before switching paths. Allow one writer.
+[Windows publication](windows/update_publish.cf) flushes staged changes and
+a DPAPI-protected journal before replacing the manifest and lock separately.
+If the process stops, run [`tea recover`](../../docs/reference/tea.md#tea-recover)
+under the original Windows account in the original project directory.
+[Recovery](windows/update_recover.cf) keeps a verified complete update or
+rolls back a verified partial one. It leaves untracked files alone.
+Check an existing lock with `tea lock --check` afterwards. Recovery after
+physical power loss is not guaranteed.
+
 The remaining commands and the test instructions below target Linux.
 
 [tea](src/main.cf) reads the current project's configuration and invokes

@@ -50,56 +50,71 @@ def wire_header(line: &str, length: int) -> int raises Error:
         raise Error(1, "empty LSP body")
     return size
 
-# Read just through CRLF CRLF. No read-ahead state survives between requests.
-# Only EOF before the first header byte is clean. Frame errors are terminal.
-def wire_read_fd(fd: int) -> str raises Error:
-    let byte = new_buf(u8, 1)
-    let line = StringBuilder.new()
-    let length = 0
-    let used = 0
-    let cr = False
-    while True:
-        if used == wire_header_limit:
+# One read per step. A readiness check only promises some bytes, never
+# the rest of the frame. Retain partial headers and bodies across requests.
+class WireFrame:
+    line: StringBuilder
+    length: int
+    used: int
+    cr: bool
+    data: buf<u8>
+    done: int
+
+    def new() -> WireFrame:
+        return WireFrame(line=StringBuilder.new(), length=0, used=0, cr=False, data=new_buf(u8, 1), done=-1)
+
+    def step(mut self, fd: int) -> bool raises Error:
+        if self.done >= 0:
+            let count = sys_read_into(fd, &mut self.data, self.done)
+            if count < 0:
+                raise Error(2, "LSP body read failed")
+            if count == 0:
+                raise Error(1, "truncated LSP body")
+            self.done += count
+            return self.done == self.length
+        if self.used == wire_header_limit:
             raise Error(1, "LSP headers too large")
-        let n = sys_read_into(fd, &mut byte, 0)
+        let n = sys_read_into(fd, &mut self.data, 0)
         if n < 0:
             raise Error(2, "LSP header read failed")
         if n == 0:
-            if used == 0:
-                return ""
+            if self.used == 0:
+                return True
             raise Error(1, "truncated LSP header")
-        used += 1
-        let b = int(byte[0])
-        if cr:
+        self.used += 1
+        let b = int(self.data[0])
+        if self.cr:
             if b != '\n':
                 raise Error(1, "expected LF after CR in LSP header")
-            if line.length() == 0:
-                break
-            let field = line.build()
-            length = wire_header(&field, length)?
-            line.clear()
-            cr = False
+            if self.line.length() == 0:
+                if self.length == 0:
+                    raise Error(1, "missing Content-Length")
+                self.data = new_buf(u8, self.length)
+                self.done = 0
+            else:
+                let field = self.line.build()
+                self.length = wire_header(&field, self.length)?
+                self.line.clear()
+            self.cr = False
         elif b == '\r':
-            cr = True
+            self.cr = True
         elif b == '\t' or (b >= 32 and b < 127):
-            line.append_byte(b)
+            self.line.append_byte(b)
         else:
             raise Error(1, "invalid LSP header byte")
-    if length == 0:
-        raise Error(1, "missing Content-Length")
-    let body = new_buf(u8, length)
-    let done = 0
-    while done < length:
-        let count = sys_read_into(fd, &mut body, done)
-        if count < 0:
-            raise Error(2, "LSP body read failed")
-        if count == 0:
-            raise Error(1, "truncated LSP body")
-        done += count
-    let payload = str_alloc(length)
-    for i in 0..length:
-        str_put(payload, i, int(body[i]))
-    return payload
+        return False
+
+    def payload(self) -> str:
+        let result = str_alloc(self.length)
+        for i in 0..self.length:
+            str_put(result, i, int(self.data[i]))
+        return result
+
+def wire_read_fd(fd: int) -> str raises Error:
+    let frame = WireFrame.new()
+    while not frame.step(fd)?:
+        continue
+    return frame.payload()
 
 def rpc_read() -> str raises Error:
     return wire_read_fd(0)?
@@ -264,14 +279,28 @@ class WireCursor:
                 self.character += 1
         return True
 
-def lsp_offset(src: &str, line: int, character: int) -> int:
-    if line < 0 or character < 0:
-        return -1
-    let cursor = WireCursor(offset=0, line=0, character=0)
-    while cursor.line < line or (cursor.line == line and cursor.character < character):
-        if not cursor.advance(src, len(src)):
+    # Seek forward to an exact position, returning the number of UTF-16
+    # units crossed or -1. A CRLF counts as two units but has no midpoint.
+    def seek(mut self, src: &str, line: int, character: int) -> int:
+        if line < self.line or character < 0:
             return -1
-    if cursor.line != line or cursor.character != character:
+        let units = 0
+        while self.line < line or (self.line == line and self.character < character):
+            let at = self.offset
+            let column = self.character
+            if not self.advance(src, len(src)):
+                return -1
+            if self.character == 0:
+                units += self.offset - at
+            else:
+                units += self.character - column
+        if self.line != line or self.character != character:
+            return -1
+        return units
+
+def lsp_offset(src: &str, line: int, character: int) -> int:
+    let cursor = WireCursor(offset=0, line=0, character=0)
+    if cursor.seek(src, line, character) < 0:
         return -1
     return cursor.offset
 

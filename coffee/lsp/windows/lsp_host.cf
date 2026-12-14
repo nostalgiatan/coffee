@@ -2,6 +2,7 @@ from args import Args, parse_args, command_text
 from host import cf_host_setup of c
 from host_args import windows_args
 from lsp_io import cf_lsp_write of c
+from lsp_cancel import GetStdHandle, GetFileType, PeekNamedPipe of c
 from libc import memcpy of c
 from std.strings import StringBuilder, str_slice, ends_with
 from wire import wire_body_limit
@@ -29,6 +30,18 @@ c def __wrap_write(fd: int(4)+, data: object, n: int) -> int(4)+:
 
 def lsp_windows() -> bool:
     return True
+
+# Disk input is always readable (including EOF). A pipe may contain
+# only part of a frame. Never issue a speculative read on a console.
+def lsp_input_ready() -> bool:
+    let handle = GetStdHandle(-10)
+    let kind = GetFileType(handle)
+    if kind == 1:
+        return True
+    if kind != 3:
+        return False
+    let available = new_buf(i32, 1)
+    return PeekNamedPipe(handle, 0, 0, 0, buf_ptr(available), 0) != 0 and available[0] > 0
 
 def lsp_args() -> Args raises Error:
     if cf_host_setup() != 0:

@@ -129,36 +129,51 @@ def lsp_local(locals: &mut ModuleLocals, src: &Txt, tk: &Tokens, i: int, id: int
         locals.hide(id, locals.depth + 1)
     return True
 
-# Replay only the spelling under consideration, as in print_calls. For a
-# qualified use it is the receiver, not the member, that can be shadowed.
-def lsp_hidden(src: &Txt, tk: &Tokens, q: int, word: &str) -> bool:
-    let locals = module_locals(1)
-    let in_enum = False
-    let first = 0
-    let scoped = False
-    for i in 0..q + 1:
-        locals.step(tk, i)
+# Navigation replays one spelling up to the cursor. A reference search
+# advances the same state once for all relevant bindings in a document.
+class LspVisibility:
+    locals: ModuleLocals
+    in_enum: bool
+    first: int
+    scoped: bool
+
+    def new(count: int) -> LspVisibility:
+        return LspVisibility(locals=module_locals(count), in_enum=False, first=0, scoped=False)
+
+    def step(mut self, tk: &Tokens, i: int) -> void:
+        self.locals.step(tk, i)
         let k = tk.kind[i]
         if tk.col[i] == 1 and k != int(Tk.Dedent):
-            in_enum = k == int(Tk.KwEnum)
+            self.in_enum = k == int(Tk.KwEnum)
         if lsp_item_start(tk, i):
-            first = i
-            scoped = False
+            self.first = i
+            self.scoped = False
         if k == int(Tk.KwMatch):
-            scoped = True
+            self.scoped = True
         elif (k == int(Tk.KwDef) or k == int(Tk.KwClass)) and tk.kind_at(i + 2) == int(Tk.Lt):
-            scoped = True
-        if not module_ident(k) or module_member(tk, i):
+            self.scoped = True
+
+    def hidden(self, src: &Txt, tk: &Tokens, q: int, word: &str, id: int) -> bool:
+        if self.locals.hidden[id] > 0 and self.locals.hidden[id] <= self.locals.depth:
+            return True
+        if self.in_enum:
+            let prev = tk.kind_at(q - 1)
+            if prev == int(Tk.KwEnum):
+                return False
+            return prev == int(Tk.Indent) or prev == int(Tk.Newline) or tk.kind_at(q + 1) == int(Tk.Colon)
+        return self.scoped and lsp_scoped_binding(src, tk, self.first, q, word)
+
+def lsp_hidden(src: &Txt, tk: &Tokens, q: int, word: &str) -> bool:
+    let visible = LspVisibility.new(1)
+    for i in 0..q + 1:
+        visible.step(tk, i)
+        if not module_ident(tk.kind[i]) or module_member(tk, i):
             continue
         if src.b[tk.start[i]] != word[0] or not keyword_matches(&src.b, tk.start[i], tk.end[i] - tk.start[i], word):
             continue
-        if lsp_local(&mut locals, src, tk, i, 0) and i == q:
+        if lsp_local(&mut visible.locals, src, tk, i, 0) and i == q:
             return True
-        if i == q and in_enum:
-            let prev = tk.kind_at(i - 1)
-            let next = tk.kind_at(i + 1)
-            return prev == int(Tk.Indent) or prev == int(Tk.Newline) or next == int(Tk.Colon)
-    return scoped and lsp_scoped_binding(src, tk, first, q, word)
+    return visible.hidden(src, tk, q, word, 0)
 
 def lsp_reference(fl: &Flat, scope: &ModuleScope, src: &Txt, tk: &Tokens, q: int) -> LspTarget:
     let start = q

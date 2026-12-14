@@ -1,100 +1,275 @@
-# Exercise the Windows publisher on Linux. Handles 1/2 are the original
-# manifest/lock and 3/4 are the stages. Fail one operation at a time.
+# Linux host adapter for the Windows Coffee state machine. Kill a writer
+# without unwinding, then reopen real files in another process. Only the
+# Windows native test exercises DPAPI and Win32 sharing rules.
 from say import *
-from libc import _exit of c
-from std.strings import ends_with, starts_with
 from update_publish import *
+from update_recover import *
+from libc import _exit, getpid, fork, waitpid, getenv, mkdir, chdir, rmdir, open, close, read, write, lseek, lstat, fstat, readlink, unlink, rename, symlink of c
+from std.fs import read_file, write_file
+from std.strings import str_slice
 
+let paths: buf<str> = new_buf(str, 256)
+let opened = 0
 let fail_at = 0
 let step = 0
-let handles = 0
-let live = 0
-let manifest_id = 0
-let lock_id = 0
+let cut_at = 0
+let changes = 0
+let crashes = 0
 
 def require(ok: bool, note: &str) -> void:
     if not ok:
-        say(f"failure at {fail_at}, step {step}: {note}\n")
+        say(f"failure at {fail_at}, step {step}, crash {cut_at}, changes {changes}: {note}\n")
         _exit(1)
 
 def fault() -> bool:
     step += 1
     return step == fail_at
 
-def acquire(id: int) -> int:
-    if fault():
+def changed() -> void:
+    changes += 1
+    if changes == cut_at:
+        _exit(86)
+
+def tea_lock_kind(path: str) -> int:
+    let info = new_buf(int, 32)
+    if lstat(path, buf_ptr(info)) != 0:
+        return -2
+    return 1
+
+def acquire(fd: int, path: &str) -> int:
+    require(fd >= 0 and fd < len(paths) and len(paths[fd]) == 0, "invalid handle")
+    opened += 1
+    paths[fd] = clone *path
+    return fd
+
+def tea_update_open(path: str, replace: int) -> int:
+    if tea_lock_kind(path) == -2:
+        return -2
+    let first = new_buf(u8, 1)
+    if readlink(path, buf_ptr(first), 1) >= 0:
         return -1
-    let bit = 1 << id
-    require((handles & bit) == 0, "handle opened twice")
-    handles = handles | bit
-    live = live | bit
-    return id
+    let fd = open(path, 0, 0 as object)
+    if fd < 0:
+        return -1
+    let info = new_buf(int, 32)
+    let leaf = new_buf(int, 32)
+    # The inode occupies word 1 on both Linux CI hosts. Cross-check
+    # lstat and fstat; test inputs are single-writer fixtures.
+    if fstat(fd, buf_ptr(info)) != 0 or lstat(path, buf_ptr(leaf)) != 0 or info[1] != leaf[1]:
+        close(fd)
+        return -1
+    return acquire(fd, &path)
+
+def tea_update_id(fd: int) -> int:
+    let info = new_buf(int, 32)
+    require(fstat(fd, buf_ptr(info)) == 0, "fstat")
+    return info[1]
+
+def tea_update_size(fd: int) -> int:
+    let n = lseek(fd, 0, 2)
+    require(lseek(fd, 0, 0) == 0, "seek")
+    return n
+
+def tea_update_read(fd: int, data: object, n: int, cwd: int) -> int:
+    if cwd >= 0 and cwd != 7:
+        return -1
+    return read(fd, data, n)
 
 def tea_update_pin(path: str, before: str, size: int, replace: int) -> int:
-    require(len(before) == size, "snapshot length")
-    if path == "coffee.toml":
-        return acquire(manifest_id)
-    require(path == "coffee.lock" and lock_id != 0, "pin existing lock")
-    return acquire(lock_id)
-
-def tea_update_stage(path: str, data: str, size: int) -> int:
-    require(starts_with(&path, ".tea-update-") and len(data) == size, "staging")
-    if ends_with(&path, "-coffee.toml"):
-        return acquire(3)
-    require(ends_with(&path, "-coffee.lock"), "lock stage name")
-    return acquire(4)
-
-def tea_update_move(id: int, path: str) -> int:
-    require((handles & (1 << id)) != 0, "move closed handle")
     if fault():
+        return -1
+    let fd = tea_update_open(path, replace)
+    let data = str_alloc(size)
+    require(fd >= 0 and read(fd, data as object, size) == size and data == before, "pin snapshot")
+    return fd
+
+def tea_update_stage(path: str, data: str, size: int, cwd: int) -> int:
+    if fault():
+        return -1
+    let fd = open(path, 193, 384 as object)
+    require(fd >= 0 and write(fd, data as object, size) == size, "exclusive staging")
+    changed()
+    return acquire(fd, &path)
+
+def tea_update_move(fd: int, dst: str) -> int:
+    require(len(paths[fd]) > 0, "move closed handle")
+    if fault() or tea_lock_kind(dst) != -2:
         return 0
-    if path == "coffee.toml":
-        require(manifest_id == 0, "manifest overwrite")
-        manifest_id = id
-    elif path == "coffee.lock":
-        require(lock_id == 0, "lock overwrite")
-        lock_id = id
-    elif id == 1:
-        require(ends_with(&path, "-coffee.toml.old"), "manifest backup")
-        manifest_id = 0
-    else:
-        require(id == 2 and ends_with(&path, "-coffee.lock.old"), "lock backup")
-        lock_id = 0
+    require(rename(paths[fd], dst) == 0, "move")
+    paths[fd] = clone dst
+    changed()
     return 1
 
-def tea_update_close(id: int, discard: int) -> int:
-    let bit = 1 << id
-    require((handles & bit) != 0, "double close")
-    handles -= bit
+def tea_update_close(fd: int, discard: int) -> int:
+    require(len(paths[fd]) > 0 and close(fd) == 0, "double close")
+    opened -= 1
+    let ok = 1
     if discard != 0:
-        live -= bit
-        if manifest_id == id:
-            manifest_id = 0
-        if lock_id == id:
-            lock_id = 0
-    return 1
+        if fault():
+            ok = 0
+        else:
+            require(unlink(paths[fd]) == 0, "remove pinned file")
+            changed()
+    paths[fd] = ""
+    return ok
 
-def exercise(fail: int, size: int, path: &str, lock: &str, want_doc: int, want_lock: int) -> void:
-    fail_at = fail
+def reset(size: int) -> void raises Error:
+    write_file("coffee.toml", "a")?
+    if size >= 0:
+        write_file("coffee.lock", "b")?
+    else:
+        unlink("coffee.lock")
     step = 0
-    manifest_id = 1
-    lock_id = 2
-    live = 6
-    if size < 0:
-        lock_id = 0
-        live = 2
+    fail_at = 0
+    changes = 0
+
+def check_pair(doc: &str, lock: &str, prefix: &str) -> void raises Error:
+    require(read_file("coffee.toml")? == *doc, "wrong manifest")
+    if len(lock) == 0:
+        require(tea_lock_kind("coffee.lock") == -2, "expected missing lock")
+    else:
+        require(read_file("coffee.lock")? == *lock, "wrong lock")
+    require(recover_update(7)? == 0 and opened == 0, "pending journal or leaked handles")
+    require(tea_lock_kind(*prefix + "-coffee.toml") == -2 and tea_lock_kind(*prefix + "-coffee.lock") == -2, "stage leaked")
+    require(tea_lock_kind(*prefix + "-coffee.toml.old") == -2 and tea_lock_kind(*prefix + "-coffee.lock.old") == -2, "backup leaked")
+    require(tea_lock_kind(*prefix + "-journal") == -2, "unpublished journal leaked")
+
+def exercise(fail: int, size: int, path: &str, lock: &str, want_doc: &str, want_lock: &str) -> void raises Error:
+    reset(size)?
+    fail_at = fail
     let ok = True
     try:
-        update_pair("a", path, "b", size, lock)
+        update_pair(7, "a", path, "b", size, lock)
     except Error as err:
         ok = False
-    require(ok == (fail == 0), "unexpected result")
-    require(manifest_id == want_doc and lock_id == want_lock, "wrong published files")
-    let expected = 1 << want_doc
-    if want_lock != 0:
-        expected = expected | 1 << want_lock
-    require(handles == 0 and live == expected, "leaked handles, stages or backups")
+    require(ok == (fail == 0) and opened == 0, "unexpected result or leaked handles")
+    if fail >= 11:
+        require(recover_update(7)? == 2, "resume cleanup")
+    check_pair(want_doc, want_lock, &f".tea-update-{getpid()}")?
 
+def crash(point: int, size: int, doc: &str, lock: &str, recovering: bool) -> str raises Error:
+    let pid = fork()
+    require(pid >= 0, "fork")
+    if pid == 0:
+        changes = 0
+        cut_at = point
+        if recovering:
+            recover_update(7)?
+        else:
+            update_pair(7, "a", doc, "b", size, lock)?
+        _exit(2)
+    let status = new_buf(int, 1)
+    require(waitpid(pid, buf_ptr(status), 0) == pid and status[0] == 86 * 256, &f"missed crash point {point}")
+    crashes += 1
+    return f".tea-update-{pid}"
+
+# A crash before journal publication must not cause guessing or sweeping.
+def unrecorded(point: int) -> void raises Error:
+    reset(1)?
+    let prefix = crash(point, 1, "d", "c", False)?
+    require(recover_update(7)? == 0, "unpublished record trusted")
+    require(unlink(prefix + "-coffee.toml") == 0, "unclaimed stage lost")
+    if point >= 2:
+        require(unlink(prefix + "-coffee.lock") == 0, "unclaimed lock lost")
+    if point >= 3:
+        require(unlink(prefix + "-journal") == 0, "unclaimed journal lost")
+    check_pair("a", "b", &prefix)?
+
+def interrupt(point: int, size: int, doc: &str, lock: &str, commit: int, again: int) -> void raises Error:
+    reset(size)?
+    let prefix = crash(point, size, doc, lock, False)?
+    if again > 0:
+        crash(again, size, doc, lock, True)?
+    let result = recover_update(7)?
+    if point >= commit:
+        require(result == 2 or result == 0, "completed update rolled back")
+        check_pair(doc, lock, &prefix)?
+    elif size < 0:
+        require(result == 1 or result == 0, "missing lock recovery")
+        check_pair("a", "", &prefix)?
+    else:
+        require(result == 1 or result == 0, "partial update committed")
+        check_pair("a", "b", &prefix)?
+
+def refuse(cwd: int) -> void:
+    let before = changes
+    try:
+        recover_update(cwd)
+        require(False, "accepted unsafe recovery")
+    except Error as err:
+        require(changes == before and opened == 0 and tea_lock_kind(update_journal()) == 1, "mutated before validation")
+
+# Fail while a recovery is rolling back or cleaning up. No handle may
+# escape the error, and the next invocation must finish the same rollback.
+def retry_error(point: int) -> void raises Error:
+    reset(1)?
+    let prefix = crash(7, 1, "d", "c", False)?
+    fail_at = point
+    try:
+        recover_update(7)
+        require(False, "missing recovery failure")
+    except Error as err:
+        require(opened == 0 and tea_lock_kind(update_journal()) == 1, "lost recovery record")
+    require(recover_update(7)? == 1, "retry failed")
+    check_pair("a", "b", &prefix)?
+
+def conflicts() -> void raises Error:
+    reset(1)?
+    let prefix = crash(6, 1, "d", "c", False)?
+    let backup = prefix + "-coffee.toml.old"
+    let stage = prefix + "-coffee.lock"
+    let journal = update_journal()
+    let record = read_file(&journal)?
+    refuse(8)
+    let tail = str_slice(&record, len("tea-update 1\n") + len(prefix) - len(".tea-update-"), len(record))
+    write_file(&journal, &("tea-update 1\n../bad" + tail))?
+    refuse(7)
+    write_file(&journal, &(record + "extra"))?
+    refuse(7)
+    write_file(&journal, &record)?
+    write_file("coffee.toml", "x")?
+    refuse(7)
+    require(read_file("coffee.toml")? == "x", "user edit overwritten")
+    write_file("coffee.toml", "d")?
+    write_file("coffee.lock", "manual lock")?
+    refuse(7)
+    write_file("coffee.lock", "b")?
+    require(rename(stage, "saved") == 0, "hide lock stage")
+    refuse(7)
+    require(rename("saved", stage) == 0, "restore lock stage")
+    write_file(&backup, "z")?
+    refuse(7)
+    write_file(&backup, "a")?
+    require(rename(backup, "saved") == 0, "hide backup")
+    refuse(7)
+    write_file(&backup, "a")?
+    refuse(7)
+    require(unlink(backup) == 0 and rename("saved", backup) == 0, "restore backup")
+    require(rename(stage, "saved") == 0 and symlink("saved", stage) == 0, "stage link")
+    refuse(7)
+    require(unlink(stage) == 0 and rename("saved", stage) == 0, "restore stage")
+    require(rename(journal, "saved") == 0 and symlink("saved", journal) == 0, "journal link")
+    refuse(7)
+    require(unlink(journal) == 0 and rename("saved", journal) == 0, "restore journal")
+    # A valid file identity in the wrong order must not cause cleanup.
+    require(rename("coffee.toml", prefix + "-coffee.toml") == 0, "manifest gap")
+    require(rename("coffee.lock", stage + ".old") == 0, "lock gap")
+    refuse(7)
+    require(rename(stage + ".old", "coffee.lock") == 0, "undo invalid order")
+    require(recover_update(7)? == 1, "retry after conflicts")
+    check_pair("a", "b", &prefix)?
+    reset(-1)?
+    let absent = crash(6, -1, "d", "c", False)?
+    write_file("coffee.lock", "b")?
+    refuse(7)
+    require(unlink("coffee.lock") == 0 and recover_update(7)? == 1, "conflicting lock")
+    check_pair("a", "", &absent)?
+
+def failed(err: Error) -> int:
+    say(f"update test: {err.note}\n")
+    return 1
+
+@catch(failed)
 def main() -> int:
     let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     let root = "coffee-lock 1 sha256\n" + digest + " manifest coffee.toml\n"
@@ -102,12 +277,37 @@ def main() -> int:
     require(not update_lock_format("damaged"), "missing header")
     require(not update_lock_format(&(root + digest + " source file")), "missing newline")
     require(not update_lock_format(&(root + "bad hash source file\n")), "bad hash")
-    exercise(0, 1, "d", "c", 3, 4)
-    for i in 1..9:
-        exercise(i, 1, "d", "c", 1, 2)
-    exercise(0, -1, "d", "c", 3, 4)
-    exercise(6, -1, "d", "c", 1, 0)
-    exercise(0, 1, "a", "c", 1, 4)
-    exercise(5, 1, "a", "c", 1, 2)
-    exercise(0, 1, "a", "b", 1, 2)
+    for i in 0..len(paths):
+        paths[i] = ""
+    let dir = f"update-test-{getpid()}"
+    let root_path = getenv("TMPDIR")
+    require(int(root_path) != 0 and chdir(root_path as str) == 0 and mkdir(dir, 448) == 0 and chdir(dir) == 0, "private test directory")
+    exercise(0, 1, "d", "c", "d", "c")?
+    for i in 1..11:
+        exercise(i, 1, "d", "c", "a", "b")?
+    for i in 11..14:
+        exercise(i, 1, "d", "c", "d", "c")?
+    exercise(0, -1, "d", "c", "d", "c")?
+    exercise(8, -1, "d", "c", "a", "")?
+    exercise(0, 1, "a", "c", "a", "c")?
+    exercise(7, 1, "a", "c", "a", "b")?
+    exercise(0, 1, "a", "b", "a", "b")?
+    for i in 1..4:
+        unrecorded(i)?
+    for i in 4..12:
+        interrupt(i, 1, "d", "c", 8, 0)?
+    for i in 4..10:
+        interrupt(i, -1, "d", "c", 7, 0)?
+    for i in 3..8:
+        interrupt(i, 1, "a", "c", 5, 0)?
+        interrupt(i, 1, "d", "b", 5, 0)?
+    for i in 1..7:
+        interrupt(7, 1, "d", "c", 8, i)?
+    for i in 1..4:
+        interrupt(8, 1, "d", "c", 8, i)?
+    for i in 1..7:
+        retry_error(i)?
+    conflicts()?
+    require(unlink("coffee.toml") == 0 and chdir("..") == 0 and rmdir(dir) == 0, "leftover files")
+    say(f"Windows update rollback and recovery passed ({crashes} process interruptions)\n")
     return 0

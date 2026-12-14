@@ -34,7 +34,7 @@ The linked programs use binary standard streams, so writing LF does not add CR.
 - Add `-I library/std/src` for the built-in `print` function. Keep the entire
   bundled `library/std/src` directory. Dependency locks cover all platforms.
   The library includes arguments, environment variables, files, subprocesses,
-  clocks, encodings, JSON, IPv4 TCP and HTTP messages.
+  clocks, encodings, JSON, IPv4 TCP, HTTP messages and `std.tasks`.
 
 <a id="查询日志"></a>
 
@@ -108,11 +108,33 @@ with version constraints and builds the entire program in one process.
   verifies without writing. Use `--locked` with `check`, `build`, `run`, `test`
   or `lsp`. Review changes before refreshing a stale lock with `tea.exe lock`.
 
-To switch an existing local dependency, run
-`tea.exe update NAME --path DIR` at the project root. Add `--test` for a
-test dependency. Tea validates the whole graph before replacing the path
-and refreshing `coffee.lock`. Check both files with `tea.exe lock --check`.
-Use one writer. If interrupted, inspect any `.tea-update-*.old` backups.
+<a id="更新与恢复本地依赖"></a>
+
+### Update and recover local dependencies
+
+Run `tea.exe update NAME --path DIR` at the project root to switch an
+existing dependency. Add `--test` for a test dependency. Tea validates the
+whole graph before changing the path in `coffee.toml` and refreshing
+`coffee.lock`. Allow only one writer.
+
+If the process stops unexpectedly, keep all `.tea-update-*` files in place.
+Run **`tea.exe recover`** with no arguments in the original project directory
+under the original Windows account. Windows DPAPI protects the journal
+without prompting and binds it to the volume, directory and journal file
+identities. A copied journal or project cannot be used for recovery.
+
+- Tea keeps a verified, complete update and removes its backups. For a
+  verified partial update it restores the previous files, including the
+  absence of a lock if there was none. Check an existing lock with
+  `tea.exe lock --check` afterwards.
+- Without `.tea-update-pending`, recovery succeeds and leaves stray files
+  alone. If Tea cannot verify the journal or files, preserve them for
+  inspection. A pending or unsafe journal blocks `init`, `update` and
+  writing a new lock.
+
+Tea flushes the staged files and journal before replacing either file.
+The manifest and lock move separately. Recovery after physical power loss
+is not guaranteed.
 
 <a id="打包与解包"></a>
 
@@ -150,8 +172,13 @@ Set the language server command to the full path of `tea.exe` with argument
 `cflsp.exe -I src` directly. Both use standard input and output. Use local
 drive-letter URIs and UTF-16 positions. UNC paths are unsupported.
 
-The Windows server analyzes documents sequentially in its own process. Opening,
-editing or closing an import refreshes diagnostics in affected documents.
+The Windows server accepts incremental edits and analyzes documents
+sequentially in its own process. It checks for cancellation before and
+after analysis. A cancellation cannot interrupt analysis in progress.
+Opening, editing or closing an import refreshes diagnostics in affected
+documents. Find references and rename work across **open documents** for
+module-level symbols. Open the files you want to include before renaming.
+
 Go to definition and name completion are available. Type a module alias and
 `.` to list its top-level declarations. On an instance such as `item.`, the
 server uses its inferred type to suggest fields and methods, including

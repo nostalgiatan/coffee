@@ -2,13 +2,11 @@
 
 [English](README.md) · 简体中文
 
-在 Linux 上按[自举指南](../../docs/how-to/build-the-compiler.zh-CN.md)构建，确保 `tea` 和 `cflsp` 在编辑器的 PATH 里。服务器用 Coffee 编写，直接链接编译器前端。分析时无需额外的解释器、外部编译进程或临时源文件。
-
-在 [Windows x86-64 工具包](../platform/windows/README.zh-CN.md)中，使用 `tea.exe lsp` 或 `cflsp.exe -I src`。支持盘符路径（例如 `file:///C:/demo/main.cf`），暂不支持 UNC 或以 `.cfc` 文件作为搜索根。[Windows 适配](windows/lsp_host.cf)在服务器进程内串行分析，前端进程崩溃需要重启服务。下文的进程隔离和测试命令适用于 Linux。
+`cflsp` 直接链接 Coffee 编译器前端，分析未保存的缓冲区及其依赖，无需写入临时源文件。
 
 ## 接入编辑器
 
-为 `.cf` 配置一个使用标准输入输出的 LSP 客户端。项目的工作目录取 `coffee.toml` 所在目录。以下为客户端配置示意，具体字段名由编辑器决定。
+在 Linux 上按[自举指南](../../docs/how-to/build-the-compiler.zh-CN.md)构建，确保 `tea` 和 `cflsp` 在编辑器的 PATH 里。在 Windows 上使用 [x86-64 工具包](../platform/windows/README.zh-CN.md)，将客户端的启动命令设为 `tea.exe`。为 `.cf` 文件配置使用标准输入输出的语言服务器，工作目录取 `coffee.toml` 所在目录。具体配置字段由编辑器决定。
 
 ```json
 {
@@ -18,40 +16,93 @@
 }
 ```
 
-- `tea lsp` 在启动时解析项目，依次传入额外的 `-I`、项目搜索目录和依赖。用 `--test` 加入测试目录及依赖，`--locked` 要求磁盘清单与锁一致，`--server PATH` 指定服务器。更改项目依赖后重启服务。
-- 对于没有项目清单的文件，可直接启动 `cflsp -I /path/to/library/std/src`。可重复使用 `-I`。Linux 工作目录和搜索参数沿用编译器的可打印 ASCII 限制。文档 URI 支持百分号编码的本地绝对路径，包括空格和中文。
-- 标准输出专供 JSON-RPC，启动错误写到标准错误。进程等待客户端发送带 `Content-Length` 的帧，在终端直接键入一行 JSON 不会触发请求。[VS Code 语法包](../../editors/vscode/README.md)仅提供高亮，需要另外配置 LSP 客户端。
+- `tea lsp` 在启动时依次传入额外的 `-I`、项目搜索目录和依赖。用 `--test` 加入测试目录及依赖，`--locked` 在启动前校验依赖锁，`--server PATH` 指定服务器。更改项目清单后重启服务。
+- 对于单个文件，可直接启动 `cflsp -I /path/to/library/std/src`。可重复使用 `-I`。Linux 工作目录和搜索参数沿用编译器的可打印 ASCII 限制。文档 URI 支持百分号编码的空格和 Unicode 字符。Windows 支持盘符路径，如 `file:///C:/demo/main.cf`，暂不支持 UNC 路径或以 `.cfc` 文件作为搜索根。
+- 标准输出专供带 `Content-Length` 帧头的 JSON-RPC 消息，启动错误写到标准错误。[VS Code 语法包](../../editors/vscode/README.md)提供高亮，需要另外配置 LSP 客户端。
 
 ## 已支持
 
 | 请求或通知 | 行为 |
 |---|---|
-| `initialize`、`shutdown`、`exit` | 声明 UTF-16 坐标、全文同步、定义跳转和补全。退出前应调用 shutdown。 |
-| `textDocument/didOpen`、`didChange` | 对当前文档发布带版本的诊断。忽略过期版本，批量全文变更采用最后一份文本。 |
+| `initialize`、`shutdown`、`exit` | 声明 UTF-16 坐标、增量同步（`textDocumentSync.change = 2`）、定义跳转、补全、引用查找、重命名及其预检查。退出前先发 `shutdown`，再发 `exit`。 |
+| `textDocument/didOpen`、`textDocument/didChange` | 打开文档及每批编辑成功后发布带版本的诊断。 |
 | `textDocument/didClose` | 清空诊断，删除内存副本。下次导入从磁盘读取。 |
-| `textDocument/definition` | 跳转到本文件或直接导入的顶层声明，支持选择导入、通配、别名和插值中的引用。无法确定目标时返回 null。 |
-| `textDocument/completion` | 按前缀补全局部变量、形参、顶层名称、选择导入、通配导入和别名。输入模块别名或实例与 `.` 触发成员补全，返回 UTF-16 `textEdit` 覆盖整个当前名称。 |
+| `textDocument/definition` | 跳转到本文件或直接导入的顶层声明，支持别名和插值表达式中的引用。无法确定目标时返回 `null`。 |
+| `textDocument/completion` | 补全形参、局部变量、顶层名称、导入和成员。输入 `.` 触发补全，每个候选的文本编辑覆盖光标处的整个标识符。 |
+| `textDocument/references` | 返回已打开文档中的引用位置。`context.includeDeclaration` 为 `true` 且声明文件已打开时，结果包含声明位置。无法确定目标时返回 `[]`。 |
+| `textDocument/prepareRename` | 返回标识符的 UTF-16 范围。目标不支持重命名时返回 `null`。 |
+| `textDocument/rename` | 返回 `WorkspaceEdit`，其中 `changes` 按 URI 分组，由客户端应用。目标不支持重命名时返回 `null`。 |
+| `$/cancelRequest` | 发送通知，在 `params.id` 中传入原请求 ID。取消成功时，原请求收到错误 `-32800`。 |
 
-[协议层](src/wire.cf)限制头部 8 KiB、正文 16 MiB，按 UTF-16 码元换算位置。[前端](src/frontend.cf)在分析缓存未命中时派生一个短生命周期的 Linux 子进程，使用同一份已打开文档快照。驱动的 [Flat](../driver/src/flat.cf) 负责搜索模块，[声明索引](../driver/src/module_scope.cf)提供定义位置。诊断经过解析、作用域、类型和所有权检查，不运行用户代码。导入文件报错且无法映射时，在当前文件开头给出提示。
+## 增量同步
 
-[分析缓存](src/analysis_cache.cf)跨请求保留至多 32 份结果，包括完整的错误诊断。每槽的回复、依赖记录与可选导入索引合计最多 256 KiB。键包含源码内容、路径、搜索顺序、请求类型和光标偏移。命中前重新检查未保存的文档、磁盘内容和先前未找到的候选路径。`-I` 指定 `.cfc` 文件时跳过缓存。
+对已打开的文档，发送更高的版本号和非空的 `contentChanges` 数组。[同一批编辑](src/changes.cf)可混用范围编辑和全文替换。每个范围都以应用前一项后的文本为准。要替换全文，该项只需提供 `text`。
+
+行号和列号从零开始，列号按 UTF-16 码元计算。若提供 `rangeLength`，其值必须等于被替换文本的 UTF-16 码元数。CRLF 算一次换行，占两个码元。任一项无效（例如范围倒置或端点落在代理对中间）会导致整批被拒绝。原文和版本号保持不变，客户端可用同一版本号重发修正后的整批编辑。服务器忽略过期或重复的版本和空批次。
+
+打开、修改或关闭文档时，服务器会对直接或间接导入该文件的其他已打开文档各重检一次，包括先前未找到该文件的文档。外部程序单独改写磁盘文件不会触发诊断。
+
+## 引用与重命名
+
+请先打开要搜索或修改的文件。[引用查找](src/references.cf)可以解析磁盘上的声明，但只返回已打开文档中的位置。预检查和重命名还要求声明文件已打开。服务器不会在后台扫描整个工作区。
+
+假设 `lib.cf` 定义了顶层函数 `value`，另一个已打开的文件中有以下代码。
+
+```coffee
+from lib import value as pick
+import lib as m
+
+def run() -> str:
+    return f"{m.value()} {pick()}"
+```
+
+- 在 `pick` 或 `m.value` 的 `value` 上查找引用，会定位到同一声明。结果包括导入语句中的原名和别名，以及两处调用。
+- 重命名 `value` 会修改声明、导入语句中的原名和 `m.value` 中的成员名。显式别名 `pick` 及其调用保持原样。
+- 重命名 `pick` 只修改当前文件中的别名及其使用处。
+
+这些操作要求顶层绑定唯一，支持通配导入，跳过被遮蔽的名称、注释和字符串中的普通文本。局部变量、实例成员和模块别名 `m` 不能作为目标。C 导出符号不能重命名。`newName` 不是合法的 Coffee 标识符时返回 `-32602`。扫描时发现名称冲突、无法验证重命名，或引用及编辑列表超出大小限制时返回 `-32803`。
+
+## 请求取消
+
+[取消通知](src/cancel.cf)适用于定义跳转、补全、引用查找、重命名预检查和重命名。ID 的类型和值必须匹配（`1` 和 `"1"` 不同）。服务器预读消息时不会提前应用后续编辑。队列达到 128 条消息或正文累计达到 16 MiB 时暂停预读。先于请求发送的取消通知对该请求无效。文档同步通知和诊断不受取消影响。
+
+[Linux](src/lsp_host.cf) 可以终止并回收正在分析的子进程。[Windows](windows/lsp_host.cf) 在进程内分析前后检查取消通知。请求可能在服务器读到取消通知之前完成。
+
+## 实例成员
+
+```coffee
+class Widget:
+    width: int
+
+    def doubled(self) -> int:
+        return self.width * 2
+
+def measure(item: Widget) -> int:
+    return item.width
+```
+
+将光标放在 `item.` 之后，即可看到字段 `width` 和方法 `doubled`。[补全](src/completion.cf)使用编辑器快照中的模块绑定、声明和接收者类型，支持显式类型、构造推断、导入别名、`self` 和继承。局部绑定可遮蔽模块。字段和实例方法的候选类型分别为 5 和 2。实例候选排除静态方法和 `__drop__`。普通字符串和注释中不提供候选，插值表达式内仍可补全。
+
+接收者类型不明确、导入失败或无法可靠恢复语法时，成员补全可能返回空列表。部分模式绑定的候选尚不完整。定义跳转目前只支持顶层声明。
+
+## 分析与局限
+
+[协议层](src/wire.cf)限制帧头 8 KiB、正文 16 MiB。[前端](src/frontend.cf)串行分析。诊断检查语法、作用域、类型和所有权，不运行用户代码。如果没有任何错误能映射到当前文件，服务器会在文件开头提示检查失败。Linux 在无法复用分析结果时派生短生命周期的子进程。在 Windows 上，前端崩溃后需要重启服务。两个平台都使用编译器的[模块搜索](../driver/src/flat.cf)和[声明索引](../driver/src/module_scope.cf)。
+
+[分析缓存](src/analysis_cache.cf)最多保留 32 份诊断（包括错误）、定义跳转和补全结果。引用查找、重命名预检查和重命名均绕过缓存。每槽的回复、依赖记录和可选导入索引合计最多 256 KiB。键包含源码内容、路径、搜索顺序、请求类型和光标偏移。命中前重新检查未保存的文档、磁盘内容和先前未找到的候选路径。`-I` 指定 `.cfc` 文件时跳过缓存。
 
 编辑正文时，若导入前缀与依赖未变，可复用[导入索引](src/import_index.cf)。名称绑定与检查会重新执行，导入变化时重新搜索。[回归测试](tests/test_analysis_cache.cf)对比冷、热结果，覆盖缺失路径、循环导入和传递依赖变化。
 
-[补全](src/completion.cf)利用编辑器快照中的导入关系与声明索引，未保存的依赖也可参与。局部同名绑定会遮蔽模块。普通字符串和注释中不提供候选，插值表达式内仍可补全。复杂模式绑定的候选尚不完整。
-
-实例补全用编译器的声明环境及类型检查分析接收者。支持显式类型、构造推断、`self`、继承和导入别名，字段与实例方法分别使用 LSP 类型 5 和 2。静态方法和 `__drop__` 不作为实例候选。接收者无法确定、导入失败或语法错误影响解析时可返回空列表。
-
-当前串行处理请求。打开、修改或关闭文档会重检直接或间接导入它的其他已打开文档。每份文档只重检一次。分析时记录实际查找的路径，包括未找到的候选项，因此打开缺失模块或关闭遮蔽磁盘文件的缓冲区也能更新诊断。外部程序单独改写磁盘文件不会触发此流程。尚未实现增量范围编辑、全项目后台重检、取消请求、普通实例成员导航。对残缺语法或复杂遮蔽的定位仍有局限。
-
 ## 验证
 
-在仓库根目录执行，使用上面构建的工具目录。
+在 Linux 上用当前源码构建 `coffee2`、`tea` 和 `cflsp` 后，从仓库根目录执行以下定向测试。
 
 ```bash
 W="$PWD/target/coffee-seed"
-export PATH="$W:$PATH" TMPDIR="$W" TMP="$W" TEMP="$W"
-(cd coffee/lsp && tea test --compiler "$W/coffee2" -j 2)
+export PATH="$W:$PATH" TMPDIR="$PWD/target" TMP="$PWD/target" TEMP="$PWD/target"
+(cd coffee/lsp && tea test --compiler "$W/coffee2" -j 1 \
+  tests/test_changes.cf tests/test_cancel.cf tests/test_cancel_worker.cf \
+  tests/test_references.cf)
 ```
 
-[会话测试](tests/test_session.cf)对照直接启动与按项目启动的响应，覆盖中文路径、表情字符、未保存的导入、关闭后回退磁盘以及锁失效。[诊断测试](tests/test_diagnostics.cf)检查协议错误恢复和三类编译错误。其他用例覆盖[帧与坐标](tests/test_wire.cf)和[定义与遮蔽](tests/test_definition.cf)。
+这四项测试覆盖[批量编辑](tests/test_changes.cf)、[取消与版本处理](tests/test_cancel.cf)、[Linux 子进程回收](tests/test_cancel_worker.cf)和[引用与重命名](tests/test_references.cf)。另有[会话测试](tests/test_session.cf)对照直接启动与通过 Tea 启动的响应，以及[诊断](tests/test_diagnostics.cf)、[帧与坐标](tests/test_wire.cf)和[定义与遮蔽](tests/test_definition.cf)测试。

@@ -1,0 +1,109 @@
+from update_publish import *
+from std.strings import starts_with, str_slice, split, bytes_equal
+from std.mem import StrBuf
+
+def update_digits(s: &str) -> bool:
+    if len(s) == 0 or len(s) > 10 or (len(s) > 1 and s[0] == '0'):
+        return False
+    for i in 0..len(s):
+        if s[i] < '0' or s[i] > '9':
+            return False
+    return True
+
+def valid_stamp(s: &str) -> bool:
+    let end = len(s) - 65
+    if end < 1 or s[end] != ':' or not update_digits(&str_slice(s, 0, end)):
+        return False
+    for i in end + 1..len(s):
+        let c = s[i]
+        if not ((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f')):
+            return False
+    return True
+
+# No paths in the record. Only a canonical decimal PID can enter a leaf.
+# Manifest before/after, lock before/after. Only the old lock may be absent.
+def valid_update_record(fields: &StrBuf) -> bool:
+    let f = &fields.items
+    if fields.len != 7 or not bytes_equal(&f[0], "tea-update 1") or len(f[6]) != 0:
+        return False
+    if not update_digits(&f[1]) or f[1] == "0":
+        return False
+    if not valid_stamp(&f[2]) or not valid_stamp(&f[3]) or not valid_stamp(&f[5]):
+        return False
+    if not bytes_equal(&f[4], "-") and not valid_stamp(&f[4]):
+        return False
+    return f[2] != f[3] or f[4] != f[5]
+
+def recovery_open(path: &str, replace: int) -> UpdateHandle raises Error:
+    let fd = tea_update_open(*path, replace)
+    if fd == -1:
+        raise Error(1, f"cannot pin {path} (busy, linked or unsafe), leaving update files intact")
+    return update_handle(fd)
+
+def recovery_stamp(fd: int, old: &str, fresh: &str, path: &str) -> str raises Error:
+    if fd < 0:
+        return "-"
+    let size = tea_update_size(fd)
+    let prefix = f"{size}:"
+    if size < 0 or (not starts_with(old, &prefix) and not starts_with(fresh, &prefix)):
+        raise Error(1, f"unexpected size for {path}, inspect update files before retrying")
+    let data = str_alloc(size)
+    if tea_update_read(fd, data as object, size, -1) != size:
+        raise Error(1, f"cannot read {path} during recovery")
+    return update_stamp(fd, &data)?
+
+# Open all three names before classifying a file. Missing stages are valid
+# only after rollback, missing backups only after commit (or no prior lock).
+def inspect_update(prefix: &str, name: &str, old: &str, fresh: &str) -> UpdateFile raises Error:
+    let tmp = f"{prefix}-{name}"
+    let backup = tmp + ".old"
+    let replace = 1
+    if *old == *fresh:
+        replace = 0
+    let live = recovery_open(name, replace)?
+    let stage = recovery_open(&tmp, 1)?
+    let saved = recovery_open(&backup, 1)?
+    let current = recovery_stamp(live.fd, old, fresh, name)?
+    let staged = recovery_stamp(stage.fd, fresh, fresh, &tmp)?
+    let prior = recovery_stamp(saved.fd, old, old, &backup)?
+    if current == *old and saved.fd < 0:
+        if replace == 0 and stage.fd < 0:
+            return UpdateFile(name=clone *name, tmp=tmp, old=live, stage=stage, phase=UpdatePhase.Fixed)
+        if replace != 0 and (stage.fd < 0 or staged == *fresh):
+            return UpdateFile(name=clone *name, tmp=tmp, old=live, stage=stage, phase=UpdatePhase.Ready)
+    if replace != 0 and live.fd < 0 and saved.fd >= 0 and prior == *old and staged == *fresh:
+        return UpdateFile(name=clone *name, tmp=tmp, old=saved, stage=stage, phase=UpdatePhase.Gap)
+    if replace != 0 and current == *fresh and stage.fd < 0 and (saved.fd < 0 or prior == *old):
+        return UpdateFile(name=clone *name, tmp=tmp, old=saved, stage=live, phase=UpdatePhase.Installed)
+    raise Error(1, f"unexpected identity, contents or placement for {name}, {tmp} or {backup}, refusing recovery")
+
+def update_installed(file: &UpdateFile) -> bool:
+    return file.phase == UpdatePhase.Fixed or file.phase == UpdatePhase.Installed
+
+# Verify the pair before the first mutation. The manifest always moves
+# first. Until the pair is complete we must still have both generations.
+def recover_update(cwd: int) -> int raises Error:
+    let journal = recovery_open(&update_journal(), 1)?
+    if journal.fd < 0:
+        return 0
+    let buf = str_alloc(512)
+    let n = tea_update_read(journal.fd, buf as object, len(buf), cwd)
+    if n <= 0 or n > len(buf):
+        raise Error(1, "untrusted .tea-update-pending, use the original Windows account and directory, inspect files manually")
+    let fields = split(&str_slice(&buf, 0, n), "\n")
+    let f = &fields.items
+    if not valid_update_record(&fields):
+        raise Error(1, "invalid .tea-update-pending, refusing recovery")
+    let prefix = f".tea-update-{f[1]}"
+    let doc = inspect_update(&prefix, "coffee.toml", &f[2], &f[3])?
+    let lock = inspect_update(&prefix, "coffee.lock", &f[4], &f[5])?
+    if update_installed(&doc) and update_installed(&lock):
+        finish_update(&mut doc, &mut lock, &mut journal, True)?
+        return 2
+    if lock.phase == UpdatePhase.Installed or (lock.phase == UpdatePhase.Gap and not update_installed(&doc)):
+        raise Error(1, "inconsistent update order, refusing recovery")
+    if doc.phase == UpdatePhase.Installed or doc.phase == UpdatePhase.Gap or lock.phase == UpdatePhase.Gap:
+        if doc.old.fd < 0 or (doc.phase != UpdatePhase.Fixed and doc.stage.fd < 0) or (lock.phase != UpdatePhase.Fixed and lock.stage.fd < 0):
+            raise Error(1, "missing stage or backup, refusing recovery")
+    finish_update(&mut doc, &mut lock, &mut journal, False)?
+    return 1

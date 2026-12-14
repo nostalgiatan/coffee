@@ -16,7 +16,7 @@
 
 前两组命令分别执行 EXE 和 Windows CIR，均打印 `Hello from Coffee on Windows! 42`。脚本会重建示例的两个 EXE 和四个 CIR，测试两种嵌入宿主，最后打印 `Win64 smoke passed`。请另存改过的示例。
 
-`coffee2.exe` 默认将程序链接为 `a.exe`。内置 PE 链接器处理单个 Coffee COFF 对象，按需导入 MSVCRT、Kernel32、Shell32、Winsock 2 和 `cfjit.dll`。无需安装 MinGW-w64。另可选 `--emit-obj`、`--emit-flat` 或 `--emit-cir`。支持 Unicode 路径、`-I 目录`、`--verify`、`-j 1` 和 `-O0` 至 `-O3`。使用内置 `print` 时加 `-I library/std/src`。标准库提供参数、环境变量、文件、子进程、时钟、编码、JSON、IPv4 TCP 和 HTTP 消息模块。保留完整的 `library/std/src`，依赖锁涵盖全部平台源码。内置链接生成的程序按二进制读写标准流，输出 LF 时不会自动追加 CR。
+`coffee2.exe` 默认将程序链接为 `a.exe`。内置 PE 链接器处理单个 Coffee COFF 对象，按需导入 MSVCRT、Kernel32、Shell32、Winsock 2 和 `cfjit.dll`。无需安装 MinGW-w64。另可选 `--emit-obj`、`--emit-flat` 或 `--emit-cir`。支持 Unicode 路径、`-I 目录`、`--verify`、`-j 1` 和 `-O0` 至 `-O3`。使用内置 `print` 时加 `-I library/std/src`。标准库提供参数、环境变量、文件、子进程、时钟、编码、JSON、IPv4 TCP、HTTP 消息和 `std.tasks`。保留完整的 `library/std/src`，依赖锁涵盖全部平台源码。内置链接生成的程序按二进制读写标准流，输出 LF 时不会自动追加 CR。
 
 ### 查询日志
 
@@ -56,9 +56,18 @@ Set-Location $tools
 
 预期输出 `Hello, Coffee!`，产物为 `demo/target/build/demo.exe`。Tea 在自身目录查找编译器和语言服务器，支持本地 Coffee 包及版本约束，单进程全量编译。去掉 `--check` 会写回格式化结果，避免同时编辑同一文件。`tea test` 按顺序运行 `tests/*.cf` 或指定的相对路径。`target/test/<名称>/` 保存编译日志、运行日志及退出状态。选中零项会报错。每个测试子进程限时 600 秒，仅管理直接子进程。暂不支持测试缓存、增量构建或原生静态依赖。
 
-切换已有依赖时，在项目根目录运行 `tea.exe update NAME --path DIR`。测试依赖加 `--test`。Tea 会先校验整张依赖图，再修改路径并刷新锁。请保持单写者。中断后先检查 `.tea-update-*.old` 备份及 `tea.exe lock --check` 结果。
-
 本地源码包与 Linux 共用 `coffee.lock`。清单、路径拼写、换行和依赖源码字节都要一致。`lock --check` 只检查，`check`、`build`、`run`、`test`、`lsp` 都可加 `--locked`。锁失效时先检查变化，再用 `tea.exe lock` 更新。
+
+### 更新与恢复本地依赖
+
+在项目根目录运行 `tea.exe update NAME --path DIR` 切换已有依赖。测试依赖加 `--test`。Tea 会先校验整张依赖图，再修改 `coffee.toml` 中的路径并刷新 `coffee.lock`。同一时间只允许一个写入者。
+
+若进程意外退出，保留原处的所有 `.tea-update-*` 文件。使用原 Windows 账户在原项目目录运行 **`tea.exe recover`**，无需参数。Windows DPAPI 在无交互模式下保护日志，并将其绑定到卷、目录和日志文件的标识。复制日志或整个项目后无法在副本中恢复。
+
+- 校验通过后，若更新已完成，Tea 保留更新并清理备份。若更新只完成了一部分，Tea 恢复更新前的状态，原先没有锁文件时仍保持无锁。恢复后如有锁文件，用 `tea.exe lock --check` 检查。
+- 没有 `.tea-update-pending` 时，恢复命令成功退出，其他遗留文件保持原样。若无法校验日志或相关文件，保留现场以便检查。日志待处理或不安全时，Tea 会阻止 `init`、`update` 和写锁操作。
+
+Tea 在替换前会将暂存文件和日志刷盘。清单和锁分别重命名，物理断电后不保证可恢复。
 
 ### 打包与解包
 
@@ -76,7 +85,11 @@ Pop-Location
 
 ### 编辑器设置
 
-在编辑器中把语言服务器命令设置为 `tea.exe` 的完整路径，参数为 `lsp`，工作目录选项目根目录。也可直接启动 `cflsp.exe -I src`。两者用标准输入输出通信。支持本地盘符 URI 与 UTF-16 位置，暂不支持 UNC 路径。Windows 版在服务器进程内依次分析文档。打开、修改或关闭导入文件时，编辑器会收到受影响文档的最新诊断。支持定义跳转和名称补全，输入模块别名与 `.` 会列出其顶层声明。 输入 `item.` 时，服务器按实例类型提示字段和方法，包含继承成员和未保存依赖的变化。
+在编辑器中把语言服务器命令设置为 `tea.exe` 的完整路径，参数为 `lsp`，工作目录选项目根目录。也可直接启动 `cflsp.exe -I src`。两者用标准输入输出通信。支持本地盘符 URI 与 UTF-16 位置，暂不支持 UNC 路径。
+
+Windows 版支持增量同步，在服务器进程内依次分析文档。服务器在分析前后检查取消请求，无法中途打断正在进行的分析。打开、修改或关闭导入文件时，编辑器会收到受影响文档的最新诊断。模块级符号的查找引用和重命名仅覆盖**已打开的文档**。重命名前请先打开要纳入的文件。
+
+支持定义跳转和名称补全。输入模块别名与 `.` 会列出其顶层声明。输入 `item.` 时，服务器按实例类型提示字段和方法，包含继承成员和未保存依赖的变化。
 
 ## 运行可信插件
 

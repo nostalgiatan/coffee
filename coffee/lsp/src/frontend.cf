@@ -13,6 +13,7 @@ from std.maps import StrMap
 from std.strings import str_matches_at, starts_with, str_slice, split_lines, StringBuilder
 from wire import *
 from definition import *
+from references import *
 from completion import *
 from analysis_cache import *
 from import_index import *
@@ -21,6 +22,10 @@ enum LspQuery:
     Diagnostics
     Definition
     Completion
+    References
+    ReferencesWithDeclaration
+    PrepareRename
+    Rename
 
 class Document:
     uri: str
@@ -70,19 +75,49 @@ def definition_json(fl: &Flat, scope: &ModuleScope, src: &Txt, offset: int) -> s
         pos += 1
     return "null"
 
-# Follow compile_request through ownership checking. No object generation,
-# compiler invocation, temporary source file or execution of user code.
-def check_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset: int) -> int:
-    import_probes = StringBuilder.new()
+def is_reference_query(query: LspQuery) -> bool:
+    return query == LspQuery.References or query == LspQuery.ReferencesWithDeclaration or query == LspQuery.PrepareRename or query == LspQuery.Rename
+
+# The worker inherits every open buffer. Neither its reply nor its import
+# graphs belong in the single-entry analysis cache. Only rename needs a
+# payload in addition to the path, query kind and byte offset.
+def reference_query(args: &Args, path: &str, query: LspQuery, offset: int, name: &str) -> str raises Error:
+    let reply = ""
+    try:
+        let result = run_snapshot(args, path, name, query, offset)
+        reply = clone result.reply
+    except Error as err:
+        if err.code == -32800:
+            raise err
+        raise Error(-32603, clone err.note)
+    if reply == "conflict":
+        raise Error(-32803, "Rename would conflict with another binding or cannot be verified")
+    if reply == "overflow":
+        raise Error(-32803, "Reference result exceeds LSP size limit")
+    return reply
+
+def snapshot_flat(args: &Args, reader: def(&Txt) -> Txt) -> Flat:
     let fl = new_flat()
     fl.windows = lsp_windows()
-    let reader = def(file: &Txt) -> Txt:
-        return editor_read(file)
     fl.source_reader = reader
     let i = 1
     while i < args.n:
         fl.add_dir(&lsp_include(&args.get(i + 1)))
         i += 2
+    return fl
+
+# Follow compile_request through ownership checking. No object generation,
+# compiler invocation, temporary source file or execution of user code.
+def check_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset: int) -> int:
+    import_probes = StringBuilder.new()
+    if is_reference_query(query):
+        let reply = workspace_references(args, path, query, offset, text)
+        if not write_all_fd(1, &("\n" + reply)):
+            return 2
+        return 0
+    let reader = def(file: &Txt) -> Txt:
+        return editor_read(file)
+    let fl = snapshot_flat(args, reader)
     if fl.errs > 0:
         return 1
     let src = txt_of(text)
@@ -196,12 +231,15 @@ def snapshot_result(path: &str, text: &str, query: LspQuery, ok: bool, report: &
             while start > 0 and report[start - 1] != 10:
                 start -= 1
             let reply = str_slice(report, start, len(report))
-            if query == LspQuery.Completion:
+            if is_reference_query(query):
+                if reply == "conflict" or reply == "overflow" or reply == "null" or starts_with(&reply, "[") or starts_with(&reply, "{\"changes\":") or starts_with(&reply, "{\"start\":"):
+                    return reply
+            elif query == LspQuery.Completion:
                 if starts_with(&reply, "["):
                     return reply
             elif reply == "null" or starts_with(&reply, "{\"uri\":"):
                 return reply
-        if query == LspQuery.Completion:
+        if query == LspQuery.Completion or query == LspQuery.References or query == LspQuery.ReferencesWithDeclaration:
             return "[]"
         return "null"
     if ok:

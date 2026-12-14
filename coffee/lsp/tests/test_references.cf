@@ -1,0 +1,169 @@
+# Exercise the real stdio server with unsaved modules and no source files.
+from wire import wire_write_fd, wire_read_fd, json_quote
+from std.fs import File, FileWriter
+from std.json import json_field_int, json_field_object, json_field_array, json_field_bool, json_array
+from std.strings import contains
+from std import eprintln
+from libc import system of c
+
+def failed(err: Error) -> int:
+    eprintln(clone err.note)
+    return 1
+
+def check(ok: bool, message: &str) -> void raises Error:
+    if not ok:
+        raise Error(1, clone *message)
+
+def send(fd: int, body: &str) -> void raises Error:
+    wire_write_fd(fd, &("{\"jsonrpc\":\"2.0\"," + body + "}"))?
+
+def document(name: &str) -> str:
+    return "\"textDocument\":{\"uri\":\"file:///refs/" + name + ".cf\""
+
+def opened(fd: int, name: &str, text: &str) -> void raises Error:
+    send(fd, &("\"method\":\"textDocument/didOpen\",\"params\":{" + document(name) + ",\"version\":1,\"text\":" + json_quote(text) + "}}"))?
+
+def at(fd: int, id: int, method: &str, file: &str, row: int, col: int, extra: &str) -> void raises Error:
+    let point = "\"position\":{\"line\":" + f"{row}" + ",\"character\":" + f"{col}" + "}"
+    send(fd, &("\"id\":" + f"{id}" + ",\"method\":\"textDocument/" + method + "\",\"params\":{" + document(file) + "}," + point + extra + "}"))?
+
+def rename(fd: int, id: int, name: &str) -> void raises Error:
+    at(fd, id, "rename", "lib", 1, 4, &(",\"newName\":" + json_quote(name)))?
+
+def response(fd: int, id: int) -> str raises Error:
+    while True:
+        let msg = wire_read_fd(fd)?
+        if contains(&msg, "textDocument/publishDiagnostics"):
+            continue
+        check(json_field_int(&msg, "id")? == id, &msg)?
+        return msg
+    return ""
+
+def expect_error(fd: int, id: int, code: int) -> void raises Error:
+    let msg = response(fd, id)?
+    let err = json_field_object(&msg, "error")?
+    check(json_field_int(&err, "code")? == code, &msg)?
+
+def span(row: int, start: int, end: int) -> str:
+    return "{\"start\":{\"line\":" + f"{row}" + ",\"character\":" + f"{start}" + "},\"end\":{\"line\":" + f"{row}" + ",\"character\":" + f"{end}" + "}}"
+
+def edit(row: int, start: int, end: int, name: &str) -> str:
+    return "{\"range\":" + span(row, start, end) + ",\"newText\":" + json_quote(name) + "}"
+
+def changes(fd: int, id: int) -> str raises Error:
+    let msg = response(fd, id)?
+    let result = json_field_object(&msg, "result")?
+    return json_field_object(&result, "changes")?
+
+def locations(fd: int, id: int, count: int) -> str raises Error:
+    let msg = response(fd, id)?
+    let raw = json_field_array(&msg, "result")?
+    check(json_array(&raw, -1)?.count == count, &msg)?
+    return raw
+
+@catch(failed)
+def main() -> int:
+    let requests = FileWriter.create("requests")
+    let fd = requests.fd
+    let yes = ",\"context\":{\"includeDeclaration\":true}"
+    let no = ",\"context\":{\"includeDeclaration\":false}"
+    send(fd, "\"id\":1,\"method\":\"initialize\",\"params\":{}")
+    opened(fd, "lib", "# unsaved\r\ndef value() -> int: return 5\r\nlet other = 1\r\nlet used = value()\r\n")
+    opened(fd, "app", "from lib import value as pick\nimport lib as m\ndef run() -> str:\n    return f\"😀{m.value()} {pick()} value\" # value\ndef shadow(pick: int) -> int: return pick\n")
+    opened(fd, "reader", "from lib import *\ndef read(taken: int) -> int:\n    let value = value()\n    return value + taken\ndef local(value: int) -> int: return value\n")
+    opened(fd, "other/lib", "def value() -> int: return 7\n")
+    opened(fd, "other/use", "from lib import value\ndef call() -> int: return value()\n")
+    at(fd, 2, "references", "app", 3, 28, &yes)
+    at(fd, 3, "references", "lib", 1, 4, &no)
+    at(fd, 4, "prepareRename", "app", 3, 19, "")
+    at(fd, 5, "prepareRename", "reader", 3, 12, "")
+    at(fd, 6, "rename", "app", 3, 19, ",\"newName\":\"fresh\"")
+    at(fd, 7, "rename", "app", 3, 28, ",\"newName\":\"choose\"")
+    rename(fd, 8, "taken")
+    rename(fd, 9, "other")
+    rename(fd, 10, "if")
+    rename(fd, 11, "bad-name")
+    at(fd, 12, "references", "app", 3, 14, &yes)
+    at(fd, 13, "references", "app", 3, 17, &yes)
+    at(fd, 14, "references", "app", 3, 18, ",\"context\":{\"includeDeclaration\":1}")
+    at(fd, 15, "definition", "app", 3, 19, "")
+    let update = "from lib import value\ndef again() -> int: return value() + value()\n"
+    send(fd, &("\"method\":\"textDocument/didChange\",\"params\":{" + document("reader") + ",\"version\":2},\"contentChanges\":[{\"text\":" + json_quote(&update) + "}]}"))
+    rename(fd, 16, "taken")
+    at(fd, 17, "references", "lib", 1, 4, &no)
+    at(fd, 18, "definition", "app", 3, 19, "")
+    send(fd, &("\"method\":\"textDocument/didClose\",\"params\":{" + document("reader") + "}}"))
+    at(fd, 19, "references", "lib", 1, 4, &no)
+    opened(fd, "same", "from lib import value as value\ndef use() -> int: return value()\nlet moved = 0\n")
+    rename(fd, 20, "moved")
+    at(fd, 21, "rename", "same", 1, 26, ",\"newName\":\"local\"")
+    opened(fd, "conflict", "from lib import *\nlet reserved = 1\n")
+    rename(fd, 22, "reserved")
+    opened(fd, "patterns", "let n = 1\ndef choose(x: int) -> int:\n    match x:\n        n -> return n\n    return n\nclass T:\n    n: int\ndef identity<T>(x: T) -> T: return x\ndef get(x: T) -> int: return x.n\n")
+    at(fd, 23, "references", "patterns", 0, 4, &yes)
+    at(fd, 24, "references", "patterns", 5, 6, &yes)
+    at(fd, 25, "rename", "patterns", 8, 11, ",\"newName\":\"Box\"")
+    at(fd, 26, "rename", "patterns", 0, 4, ",\"newName\":\"x\"")
+    opened(fd, "foreign", "from libc import write of c\nlet size = 0\n")
+    at(fd, 27, "rename", "foreign", 1, 5, ",\"newName\":\"write\"")
+    opened(fd, "kinds", "enum Kind:\n    A\n    B\nlet first = Kind.A\n")
+    at(fd, 28, "rename", "kinds", 3, 13, ",\"newName\":\"Color\"")
+    at(fd, 29, "references", "kinds", 0, 6, &yes)
+    opened(fd, "plain", "from lib import value\ndef example() -> int: return value()\n")
+    at(fd, 30, "rename", "plain", 0, 17, ",\"newName\":\"changed\"")
+    at(fd, 31, "rename", "plain", 1, 30, ",\"newName\":\"example\"")
+    send(fd, "\"id\":32,\"method\":\"shutdown\"")
+    send(fd, "\"method\":\"exit\"")
+    requests.close()
+    check(system("cflsp < requests > responses") == 0, "cflsp failed")
+    let replies = File.open("responses")
+    let stream = replies.fd
+    let init = json_field_object(&response(stream, 1), "result")
+    let caps = json_field_object(&init, "capabilities")
+    check(json_field_bool(&caps, "referencesProvider") and json_field_bool(&json_field_object(&caps, "renameProvider"), "prepareProvider"), &caps)
+    let all = locations(stream, 2, 7)
+    check(contains(&all, &span(1, 4, 9)) and not contains(&all, "/other/"), &all)
+    let uses = locations(stream, 3, 6)
+    check(not contains(&uses, &span(1, 4, 9)) and contains(&uses, &span(3, 28, 32)), &uses)
+    check(json_field_object(&response(stream, 4), "result") == span(3, 18, 23), "UTF-16 prepare range")
+    check(contains(&response(stream, 5), "\"result\":null"), "local rename")
+    let edits = changes(stream, 6)
+    let lib = "\"file:///refs/lib.cf\":[" + edit(1, 4, 9, "fresh") + "," + edit(3, 11, 16, "fresh") + "]"
+    let app = "\"file:///refs/app.cf\":[" + edit(0, 16, 21, "fresh") + "," + edit(3, 18, 23, "fresh") + "]"
+    let reader = "\"file:///refs/reader.cf\":[" + edit(2, 16, 21, "fresh") + "]"
+    check(edits == "{" + lib + "," + app + "," + reader + "}", &edits)
+    let alias = changes(stream, 7)
+    check(alias == "{\"file:///refs/app.cf\":[" + edit(0, 25, 29, "choose") + "," + edit(3, 28, 32, "choose") + "]}", &alias)
+    expect_error(stream, 8, -32803)
+    expect_error(stream, 9, -32803)
+    expect_error(stream, 10, -32602)
+    expect_error(stream, 11, -32602)
+    locations(stream, 12, 0)
+    locations(stream, 13, 0)
+    expect_error(stream, 14, -32602)
+    let before = json_field_object(&response(stream, 15), "result")
+    let updated = changes(stream, 16)
+    check(contains(&updated, &edit(1, 37, 42, "taken")) and not contains(&updated, "fresh"), &updated)
+    locations(stream, 17, 8)
+    check(json_field_object(&response(stream, 18), "result") == before, "definition after workspace edit")
+    locations(stream, 19, 5)
+    let moved = changes(stream, 20)
+    check(json_field_array(&moved, "file:///refs/same.cf") == "[" + edit(0, 16, 21, "moved") + "]", &moved)
+    let local = changes(stream, 21)
+    check(local == "{\"file:///refs/same.cf\":[" + edit(0, 25, 30, "local") + "," + edit(1, 25, 30, "local") + "]}", &local)
+    expect_error(stream, 22, -32803)
+    let patterns = locations(stream, 23, 2)
+    check(contains(&patterns, &span(4, 11, 12)), &patterns)
+    locations(stream, 24, 2)
+    let types = changes(stream, 25)
+    check(types == "{\"file:///refs/patterns.cf\":[" + edit(5, 6, 7, "Box") + "," + edit(8, 11, 12, "Box") + "]}", &types)
+    expect_error(stream, 26, -32803)
+    expect_error(stream, 27, -32803)
+    let kinds = changes(stream, 28)
+    check(kinds == "{\"file:///refs/kinds.cf\":[" + edit(0, 5, 9, "Color") + "," + edit(3, 12, 16, "Color") + "]}", &kinds)
+    locations(stream, 29, 2)
+    let plain = changes(stream, 30)
+    check(json_field_array(&plain, "file:///refs/plain.cf") == "[" + edit(0, 16, 21, "changed") + "," + edit(1, 29, 34, "changed") + "]", &plain)
+    expect_error(stream, 31, -32803)
+    check(contains(&response(stream, 32), "\"result\":null"), "shutdown")
+    return 0

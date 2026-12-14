@@ -5,9 +5,10 @@ from std.path import path_normalize
 from std.sys import sys_open, sys_read_into
 from std_files import StdFd, std_fs
 from std.io import read_all_fd, write_all_fd
-from std.strings import str_slice
+from std.strings import str_slice, StringBuilder
 from libc import fork, waitpid, close, _exit of c
 from wire import path_uri
+from cancel import inbox, check_cancelled
 
 def lsp_windows() -> bool:
     return False
@@ -61,10 +62,68 @@ def lsp_read_disk(path: &str) -> Txt:
         missing.n = -1
         return missing
 
+# LE64 pollfd packs fd, events and revents into one word. Without a
+# worker, probe stdin with a zero timeout. Otherwise wait for either fd.
+let lsp_machine = host_machine()
+let lsp_poll_rows = new_buf(int, 4)
+
+def lsp_poll(worker: int) -> int:
+    let ppoll = 73
+    if lsp_machine == 62:
+        ppoll = 271
+    let ptr = int(buf_ptr(lsp_poll_rows))
+    let timeout = ptr + 16
+    let count = 1
+    lsp_poll_rows[0] = 1 << 32
+    if worker >= 0:
+        lsp_poll_rows[1] = worker | (1 << 32)
+        count = 2
+        timeout = 0
+    let n = -4
+    while n == -4:
+        n = syscall(ppoll, ptr, count, timeout, 0, 0, 0)
+    if n < 0:
+        return -1
+    let mask = 0
+    if (lsp_poll_rows[0] >> 48) != 0:
+        mask = 1
+    if count == 2 and (lsp_poll_rows[1] >> 48) != 0:
+        mask += 2
+    return mask
+
+def lsp_input_ready() -> bool:
+    return lsp_poll(-1) == 1
+
+# Drain the report concurrently with queued stdin. Never wait for the
+# next RPC frame, or for EOF on a pipe that the child is still filling.
+def read_snapshot(input: int) -> str raises Error:
+    if not inbox.watching():
+        return read_all_fd(input)?
+    let report = StringBuilder(bytes=new_buf(u8, 8192), size=0)
+    while True:
+        if inbox.watching():
+            let mask = lsp_poll(input)
+            if mask < 0:
+                raise Error(1, "compiler pipe poll failed")
+            if (mask & 1) != 0:
+                inbox.read_ready()
+                check_cancelled()?
+            if (mask & 2) == 0:
+                continue
+        if report.size == len(report.bytes):
+            report.bytes = buf_resize(report.bytes, report.size * 2)
+        let n = sys_read_into(input, &mut report.bytes, report.size)
+        if n < 0:
+            raise Error(1, "compiler pipe read failed")
+        if n == 0:
+            break
+        report.size += n
+    return report.build()
+
 def run_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset: int) -> Analysis raises Error:
     let pipe2 = 59
     let dup3 = 24
-    if host_machine() == 62:
+    if lsp_machine == 62:
         pipe2 = 293
         dup3 = 292
     let fds = new_buf(int, 1)
@@ -85,19 +144,30 @@ def run_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset: i
             _exit(2)
         _exit(rc)
     close(output)
+    if pid < 0:
+        close(input)
+        raise Error(1, "cannot start compiler front end")
     let report = ""
     let failed = False
+    let cancelled = False
     try:
-        report = read_all_fd(input)
+        report = read_snapshot(input)
     except Error as err:
         failed = True
+        cancelled = err.code == -32800
+        # Only this unreaped child owns the report. Discard partial bytes
+        # and always wait, including when the child won the exit race.
+        let kill_nr = 129
+        if lsp_machine == 62:
+            kill_nr = 62
+        syscall(kill_nr, pid, 9, 0, 0, 0, 0)
     close(input)
     let status = new_buf(int, 1)
-    if pid < 0:
-        raise Error(1, "cannot start compiler front end")
     let result = waitpid(pid, buf_ptr(status), 0)
     while result == -4:
         result = waitpid(pid, buf_ptr(status), 0)
+    if cancelled and result == pid:
+        raise Error(-32800, "Request cancelled")
     if result != pid or failed or (status[0] != 0 and status[0] != 256):
         raise Error(1, "compiler front end failed")
     let end = len(report)

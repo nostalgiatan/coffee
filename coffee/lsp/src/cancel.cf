@@ -1,0 +1,118 @@
+from wire import WireFrame, wire_body_limit, json_quote
+from std.json import JsonCode, json_field_reader, json_field_str, json_field_object, json_field_int
+
+# Compare IDs by value while keeping string "1" distinct from integer 1.
+# A missing ID yields an empty token. The empty string ID keeps its quotes.
+def rpc_id(body: &str) -> str raises Error:
+    try:
+        let reader = json_field_reader(body, "id")
+        if body[reader.lo] == '"':
+            return json_quote(&json_field_str(body, "id"))
+        let number = json_field_int(body, "id")
+        return f"{number}"
+    except Error as err:
+        if err.code == int(JsonCode.Missing):
+            return ""
+        raise err
+
+class QueuedRpc:
+    body: str
+    target: str
+
+# Peek at notifications only. Ordinary dispatch still owns protocol errors,
+# editor state and response order. Keep cancellation in its original place
+# so it cannot affect a request sent after it, even if the ID is reused.
+class RpcInbox:
+    frame: WireFrame
+    queue: buf<QueuedRpc>
+    head: int
+    count: int
+    bytes: int
+    closed: bool
+    error_code: int
+    error_note: str
+    active: str
+    cancelled: bool
+
+    def new() -> RpcInbox:
+        return RpcInbox(frame=WireFrame.new(), queue=new_buf(QueuedRpc, 128), head=0, count=0, bytes=0, closed=False, error_code=0, error_note="", active="", cancelled=False)
+
+    def next(mut self) -> str raises Error:
+        self.active = ""
+        self.cancelled = False
+        if self.count > 0:
+            let at = self.head
+            let body = clone self.queue[at].body
+            self.queue[at] = QueuedRpc(body="", target="")
+            self.bytes -= len(body)
+            self.head = (at + 1) % len(self.queue)
+            self.count -= 1
+            return body
+        if self.error_code != 0:
+            raise Error(self.error_code, clone self.error_note)
+        if self.closed:
+            return ""
+        while not self.frame.step(0)?:
+            continue
+        let body = self.frame.payload()
+        self.frame = WireFrame.new()
+        return body
+
+    def begin(mut self, id: &str) -> void:
+        self.active = clone *id
+        self.cancelled = False
+        for i in 0..self.count:
+            if self.queue[(self.head + i) % len(self.queue)].target == *id:
+                self.cancelled = True
+                return
+
+    def watching(self) -> bool:
+        # Bound lookahead by both frame count and payload volume. Leave
+        # excess input on the transport until dispatch frees queue space.
+        return len(self.active) > 0 and not self.closed and self.count < len(self.queue) and self.bytes < wire_body_limit
+
+    def inspect(mut self, body: &str) -> str:
+        try:
+            let method = json_field_str(body, "method")
+            if method != "$/cancelRequest" and method != "exit":
+                return ""
+            if json_field_str(body, "jsonrpc") != "2.0" or len(rpc_id(body)) != 0:
+                return ""
+            if method == "exit":
+                self.closed = True
+                return ""
+            let params = json_field_object(body, "params")
+            return rpc_id(&params)
+        except Error as err:
+            return ""
+
+    def read_ready(mut self) -> void:
+        try:
+            if not self.frame.step(0):
+                return
+        except Error as err:
+            # Report a terminal framing error after all earlier messages.
+            self.closed = True
+            self.error_code = err.code
+            self.error_note = clone err.note
+            return
+        let body = self.frame.payload()
+        self.frame = WireFrame.new()
+        if len(body) == 0:
+            self.closed = True
+            return
+        let target = self.inspect(&body)
+        if target == self.active:
+            self.cancelled = True
+        let at = (self.head + self.count) % len(self.queue)
+        self.bytes += len(body)
+        self.queue[at] = QueuedRpc(body=body, target=target)
+        self.count += 1
+
+let inbox = RpcInbox.new()
+
+def check_cancelled() -> void raises Error:
+    while not inbox.cancelled and inbox.watching() and lsp_input_ready():
+        inbox.read_ready()
+    if inbox.cancelled:
+        raise Error(-32800, "Request cancelled")

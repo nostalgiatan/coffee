@@ -1,0 +1,341 @@
+# Workspace navigation uses the original tokens of each open file. Unit and
+# name numbers are local to one expansion, so compare paths and spellings.
+from definition import *
+from args import Args, command_text
+from std.path import dirname
+from std.strings import StringBuilder, bytes_equal, contains
+from wire import WireCursor, json_quote, wire_body_limit
+
+def lsp_valid_name(name: &str) -> bool:
+    if len(name) == 0 or not is_alpha(name[0]) or bytes_equal(name, "_") or bytes_equal(name, "async") or bytes_equal(name, "await"):
+        return False
+    for i in 1..len(name):
+        if not is_ident(name[i]):
+            return False
+    let text = txt_of(name)
+    return module_ident(word_kind(&text.b, 0, text.n))
+
+def reference_document(path: &str) -> int:
+    let at = -1
+    for i in 0..workspace.count:
+        if bytes_equal(&workspace.documents[i].path, path):
+            if at >= 0:
+                return -1
+            at = i
+    return at
+
+def reference_path(fl: &Flat, unit: int) -> str:
+    return lsp_path(&command_text(&module_path(&fl.unit_name(unit), &fl.cwd)))
+
+class ReferenceFile:
+    fl: Flat
+    scope: ModuleScope
+    src: Txt
+    tk: Tokens
+
+    def load(args: &Args, doc: &Document, replacement: &str) -> ReferenceFile:
+        # No cache publication, so avoid collecting dependency digests.
+        let reader = def(file: &Txt) -> Txt:
+            return read_source(&command_text(&module_path(file, &workspace.cwd)))
+        let fl = snapshot_flat(args, reader)
+        let src = txt_of(&doc.text)
+        let dir = txt_of(&dirname(&doc.path))
+        fl.root.put_all(&dir)
+        let scope = new_module_scope()
+        fl.include_unit(&src, &dir, &txt_of(&doc.path), &mut scope)
+        if fl.errs == 0:
+            # Even a standalone file needs a declaration index here.
+            let prelude = may_call_print(&fl.out)
+            scope.resolve(&mut fl, prelude)
+        if len(replacement) > 0:
+            scope.names.intern(&txt_of(replacement))
+        let tk = module_tokens(&src, &lex_bytes(&src.b, src.n))
+        return ReferenceFile(fl=fl, scope=scope, src=src, tk=tk)
+
+    def token(self, offset: int) -> int:
+        for q in 0..self.tk.count:
+            if module_ident(self.tk.kind[q]) and self.tk.start[q] <= offset and offset < self.tk.end[q]:
+                return q
+        return -1
+
+    def unit(self, path: &str) -> int:
+        let paths = &self.fl.paths
+        let exact = paths.find(&txt_of(path))
+        if exact >= 0:
+            return exact
+        # Driver keys can retain ".." in a search directory.
+        for u in 0..paths.cnt:
+            let key = new_txt()
+            paths.put(&mut key, u)
+            if lsp_path(&command_text(&key)) == *path:
+                return u
+        return -1
+
+    def unique(self, unit: int, id: int) -> bool:
+        let rows = &self.scope.defs
+        let i = rows.lookup(unit, id)
+        if i < 0:
+            return False
+        i = rows.link[i] - 1
+        while i >= 0:
+            if rows.owner[i] == unit:
+                return False
+            i = rows.link[i] - 1
+        return True
+
+    def id(self, q: int) -> int:
+        return self.scope.names.find_span(&self.src, self.tk.start[q], self.tk.end[q])
+
+    # ModuleRows represents "import x" and "import x as x" identically.
+    # Distinguish both from the implicit print edge, which has no token.
+    def selected(self, id: int, aliased: bool) -> bool:
+        let row = self.scope.uses.lookup(0, id)
+        if row < 0 or self.scope.uses.remote[row] != id:
+            return False
+        for i in 0..self.tk.count:
+            if not import_start(&self.src, &self.tk, i):
+                continue
+            let module = new_txt()
+            let end = -1
+            let first = import_members(&self.src, &self.tk, i, &mut module, &mut end)
+            if first < 0 or end >= 0:
+                continue
+            let q = first
+            while q < self.tk.count and self.tk.line[q] == self.tk.line[i] and module_ident(self.tk.kind[q]):
+                let named = self.tk.kind_at(q + 1) == int(Tk.KwAs)
+                if self.id(q) == id and named == aliased and (not named or self.id(q + 2) == id):
+                    return True
+                if named:
+                    q += 2
+                q += 2
+        return False
+
+    # Plain C imports are left in the flattened text and can be absent
+    # from the driver's Coffee binding table.
+    def native_conflict(self, first: int, id: int) -> bool:
+        let module = new_txt()
+        let end = -1
+        let start = import_members(&self.src, &self.tk, first, &mut module, &mut end)
+        if start >= 0 and end >= 0:
+            for q in start..end:
+                if module_ident(self.tk.kind[q]) and self.tk.kind_at(q + 1) != int(Tk.KwAs) and self.id(q) == id:
+                    return True
+        return False
+
+# Advance through original UTF-8 once, including CRLF and supplementary
+# characters. All emitted spans are ASCII identifier tokens.
+def reference_range(cursor: &mut WireCursor, text: &str, start: int, end: int) -> str:
+    while cursor.advance(text, start):
+        continue
+    let col = cursor.character
+    let last = col + end - start
+    let line = f"{cursor.line}"
+    return "{\"start\":{\"line\":" + line + ",\"character\":" + f"{col}" + "},\"end\":{\"line\":" + line + ",\"character\":" + f"{last}" + "}}"
+
+class ReferenceSearch:
+    path: str
+    name: str
+    alias: str
+    replacement: str
+    query: LspQuery
+    out: StringBuilder
+    count: int
+    declaration: bool
+    cursor: WireCursor
+    uri: str
+
+    def emit(mut self, doc: &Document, tk: &Tokens, q: int) -> void:
+        let span = reference_range(&mut self.cursor, &doc.text, tk.start[q], tk.end[q])
+        if self.query == LspQuery.Rename:
+            if self.count == 0:
+                if self.out.size > 0:
+                    self.out.append(",")
+                self.out.append(&self.uri)
+                self.out.append(":[")
+            else:
+                self.out.append(",")
+            self.out.append(&("{\"range\":" + span + ",\"newText\":" + json_quote(&self.replacement) + "}"))
+        else:
+            if self.out.size > 0:
+                self.out.append(",")
+            self.out.append(&("{\"uri\":" + self.uri + ",\"range\":" + span + "}"))
+        self.count += 1
+
+    # A selected import contributes its remote token, even when the local
+    # spelling is different. Only an explicit alias rename edits the alias.
+    def imported(mut self, file: &ReferenceFile, doc: &Document, unit: int, first: int, q: int) -> void:
+        let target = lsp_import_target(&file.scope, &file.src, &file.tk, first, q)
+        if target.unit != unit or not target.name.is(&self.name):
+            return
+        if self.query == LspQuery.Rename:
+            let alias = file.tk.kind_at(q - 1) == int(Tk.KwAs)
+            if alias != (len(self.alias) > 0):
+                return
+            if alias and not slice(&file.src, file.tk.start[q], file.tk.end[q]).is(&self.alias):
+                return
+            if alias:
+                self.declaration = True
+        self.emit(doc, &file.tk, q)
+
+    # A wildcard can introduce a conflict even in an importer with no uses.
+    # Qualified members and explicitly aliased imports do not introduce a
+    # new unqualified name when their remote declaration changes.
+    def scan(mut self, file: &ReferenceFile, doc: &Document) -> bool:
+        let unit = file.unit(&self.path)
+        if unit < 0:
+            return True
+        let rename = self.query == LspQuery.Rename
+        let scoped_alias = len(self.alias) > 0
+        let uses = &file.scope.uses
+        let direct = unit == 0
+        for i in 0..uses.n:
+            if uses.owner[i] == 0 and uses.target[i] == unit:
+                direct = True
+        if not direct:
+            return True
+        let orig = file.scope.names.find(&txt_of(&self.name))
+        if file.fl.errs > 0 or not file.unique(unit, orig) or reference_document(&doc.path) < 0:
+            return not rename
+        let next = file.scope.names.find(&txt_of(&self.replacement))
+        # 1 selects the token itself, 2 selects the member of a module.
+        let ids = new_buf(int, file.scope.names.cnt)
+        let exposed = unit == 0
+        let selected = False
+        if scoped_alias:
+            let alias = file.scope.names.find(&txt_of(&self.alias))
+            ids[alias] = 1
+            exposed = True
+        else:
+            for i in 0..uses.n:
+                if uses.owner[i] != 0 or uses.target[i] != unit:
+                    continue
+                let local = uses.local[i]
+                if local < 0:
+                    exposed = True
+                elif uses.remote[i] < 0:
+                    ids[local] = 2
+                elif uses.remote[i] == orig:
+                    if local == orig:
+                        selected = True
+                    elif not rename:
+                        ids[local] = 1
+            if selected:
+                if not rename or file.selected(orig, False):
+                    exposed = True
+                elif not file.selected(orig, True):
+                    # Renaming an implicit print would leave no import.
+                    return False
+            if exposed and (not rename or not file.selected(orig, True)):
+                ids[orig] = 1
+        if rename and exposed:
+            if file.scope.bound.lookup(0, next) >= 0 or file.scope.target_for(0, &self.replacement) >= 0:
+                return False
+
+        self.count = 0
+        self.uri = json_quote(&doc.uri)
+        self.cursor = WireCursor(offset=0, line=0, character=0)
+        let tk = &file.tk
+        let src = &file.src
+        let visible = LspVisibility.new(len(ids))
+        let first = -1
+        let decl = -1
+        for q in 0..tk.count:
+            if self.out.size >= wire_body_limit - 256:
+                return False
+            visible.step(tk, q)
+            if import_start(src, tk, q):
+                first = q
+                if rename and exposed and file.native_conflict(q, next):
+                    return False
+            if tk.col[q] == 1 and unit == 0 and not scoped_alias:
+                decl = declaration_name(src, tk, q)
+            if not module_ident(tk.kind[q]):
+                continue
+            let id = file.id(q)
+            if first >= 0 and tk.line[first] == tk.line[q]:
+                if id >= 0 and (id == orig or ids[id] == 1):
+                    self.imported(file, doc, unit, first, q)
+                continue
+            if id < 0 or module_member(tk, q) or (ids[id] == 0 and id != next):
+                continue
+            if lsp_local(&mut visible.locals, src, tk, q, id) or ids[id] == 0:
+                continue
+            if visible.hidden(src, tk, q, &file.scope.spelling(id), id):
+                continue
+            if ids[id] == 2:
+                if tk.kind_at(q + 1) == int(Tk.Dot) and module_ident(tk.kind_at(q + 2)) and file.id(q + 2) == orig:
+                    self.emit(doc, tk, q + 2)
+            elif q == decl:
+                self.declaration = True
+                if self.query != LspQuery.References:
+                    self.emit(doc, tk, q)
+            elif rename and visible.hidden(src, tk, q, &self.replacement, next):
+                return False
+            else:
+                self.emit(doc, tk, q)
+        if rename and self.count > 0:
+            self.out.append("]")
+        return True
+
+def workspace_references(args: &Args, path: &str, query: LspQuery, offset: int, replacement: &str) -> str:
+    let rename = query == LspQuery.Rename or query == LspQuery.PrepareRename
+    let empty = "[]"
+    if rename:
+        empty = "null"
+    let index = reference_document(path)
+    if index < 0:
+        return empty
+    let doc = &workspace.documents[index]
+    let entry = ReferenceFile.load(args, doc, replacement)
+    let q = entry.token(offset)
+    if q < 0 or entry.fl.errs > 0:
+        return empty
+    let tk = &entry.tk
+    # Definition navigation also accepts the receiver in m.value. Only
+    # the member token denotes an occurrence for references and edits.
+    let binding = entry.scope.bound.lookup(0, entry.id(q))
+    if binding >= 0 and entry.scope.bound.remote[binding] < 0 and not module_member(tk, q) and tk.kind_at(q + 1) == int(Tk.Dot):
+        return empty
+    let target = lsp_reference(&entry.fl, &entry.scope, &entry.src, tk, q)
+    let id = entry.scope.names.find(&target.name)
+    if target.unit < 0 or not entry.unique(target.unit, id):
+        return empty
+    let owner = reference_path(&entry.fl, target.unit)
+    let alias = ""
+    let original = command_text(&target.name)
+    if rename:
+        if reference_document(&owner) < 0 or (id < len(entry.scope.abi) and entry.scope.abi[id] == target.unit + 1):
+            return empty
+        let word = slice(&entry.src, tk.start[q], tk.end[q])
+        if not word.same(&target.name) or (entry.selected(id, True) and not module_member(tk, q) and tk.kind_at(q + 1) != int(Tk.KwAs)):
+            alias = command_text(&word)
+        if query == LspQuery.PrepareRename:
+            return location_range(&doc.text, tk.start[q], tk.end[q])
+        if not lsp_valid_name(replacement):
+            return empty
+        if word.is(replacement):
+            return "{\"changes\":{}}"
+    let search = ReferenceSearch(path=owner, name=original, alias=alias, replacement=clone *replacement, query=query, out=StringBuilder.new(), count=0, declaration=False, cursor=WireCursor(offset=0, line=0, character=0), uri="")
+    for i in 0..workspace.count:
+        let other = &workspace.documents[i]
+        if i != index and len(search.alias) > 0:
+            continue
+        let ok = True
+        if i == index:
+            ok = search.scan(&entry, other)
+        else:
+            # Named imports contain the remote spelling. Wildcards can
+            # still introduce a collision without mentioning the name.
+            if not contains(&other.text, &search.name) and (not rename or not contains(&other.text, "*")):
+                continue
+            let file = ReferenceFile.load(args, other, replacement)
+            ok = search.scan(&file, other)
+        if search.out.size >= wire_body_limit - 256:
+            return "overflow"
+        if not ok:
+            return "conflict"
+    if rename:
+        if not search.declaration:
+            return "conflict"
+        return "{\"changes\":{" + search.out.build() + "}}"
+    return "[" + search.out.build() + "]"

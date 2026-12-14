@@ -1,74 +1,144 @@
 from libc import getpid of c
 from std.strings import bytes_equal, starts_with, str_matches_at
+from std.sha256 import sha256
 
-# A stage and its original stay open and cannot be renamed by another
-# process. Before commit only the stage is disposable. Afterwards only
-# the original (under the backup name) is disposable.
-class UpdateFile:
-    name: str
-    backup: str
-    old: int
-    stage: int
-    committed: int
+# An immutable journal is renamed into place before the first destination
+# moves. No phase writes: the pinned files themselves identify progress.
+def update_journal() -> str:
+    return ".tea-update-pending"
+
+class UpdateHandle:
+    fd: int
+    discard: int
 
     def __drop__(self) -> void:
-        if self.stage >= 0 and tea_update_close(self.stage, 1 - self.committed) == 0:
-            say(f"tea: cannot close staging file for {self.name}\n")
-        if self.old >= 0 and tea_update_close(self.old, self.committed) == 0:
-            say(f"tea: cannot clean up {self.backup}\n")
+        if self.fd >= 0 and tea_update_close(self.fd, self.discard) == 0:
+            say("tea: cannot close update file, inspect .tea-update-*\n")
 
-    def restore(self) -> void:
-        if self.old >= 0 and tea_update_move(self.old, self.name) == 0:
-            say(f"tea: could not roll back {self.name}, inspect {self.backup}\n")
+    def remove(mut self) -> void raises Error:
+        if self.fd >= 0:
+            let fd = self.fd
+            self.fd = -1
+            if tea_update_close(fd, 1) == 0:
+                raise Error(1, "update cleanup interrupted, run tea recover")
 
-    def install(self) -> bool:
-        if self.stage < 0:
+def update_handle(fd: int) -> UpdateHandle:
+    return UpdateHandle(fd=fd, discard=0)
+
+enum UpdatePhase:
+    Fixed
+    Ready
+    Gap
+    Installed
+
+class UpdateFile:
+    name: str
+    tmp: str
+    old: UpdateHandle
+    stage: UpdateHandle
+    phase: UpdatePhase
+
+    def install(mut self) -> bool:
+        if self.phase == UpdatePhase.Fixed:
             return True
-        if self.old >= 0 and tea_update_move(self.old, self.backup) == 0:
+        if self.old.fd >= 0:
+            if tea_update_move(self.old.fd, self.tmp + ".old") == 0:
+                return False
+            self.phase = UpdatePhase.Gap
+        if tea_update_move(self.stage.fd, self.name) == 0:
             return False
-        if tea_update_move(self.stage, self.name) != 0:
-            return True
-        self.restore()
-        return False
+        self.phase = UpdatePhase.Installed
+        return True
 
-    def undo(mut self) -> void:
-        if self.stage >= 0:
-            if tea_update_close(self.stage, 1) == 0:
-                say(f"tea: cannot remove new {self.name}\n")
-            self.stage = -1
-            self.restore()
+    # Reverse the same moves, including a rename back to staging. A crash
+    # during rollback leaves a state reachable during forward publication.
+    def undo(self) -> void raises Error:
+        if self.phase == UpdatePhase.Installed and tea_update_move(self.stage.fd, self.tmp) == 0:
+            raise Error(1, f"cannot move new {self.name} aside, run tea recover")
+        if (self.phase == UpdatePhase.Gap or self.phase == UpdatePhase.Installed) and self.old.fd >= 0:
+            if tea_update_move(self.old.fd, self.name) == 0:
+                raise Error(1, f"cannot restore {self.name} from {self.tmp}.old, run tea recover")
 
-def prepare_update(name: &str, before: &str, size: int, data: &str) -> UpdateFile raises Error:
-    let tmp = f".tea-update-{getpid()}-{name}"
-    let file = UpdateFile(name=clone *name, backup=tmp + ".old", old=-1, stage=-1, committed=0)
+    def cleanup(mut self, commit: bool) -> void raises Error:
+        if self.phase != UpdatePhase.Fixed:
+            if commit:
+                self.old.remove()?
+            else:
+                self.stage.remove()?
+
+# The journal is always removed last. If disposal fails the remaining
+# handles close without deleting any evidence needed for another attempt.
+def finish_update(doc: &mut UpdateFile, lock: &mut UpdateFile, journal: &mut UpdateHandle, commit: bool) -> void raises Error:
+    if not commit:
+        lock.undo()?
+        doc.undo()?
+    doc.cleanup(commit)?
+    lock.cleanup(commit)?
+    journal.remove()?
+
+def prepare_update(prefix: &str, name: &str, before: &str, size: int, data: &str) -> UpdateFile raises Error:
+    let tmp = f"{prefix}-{name}"
+    if tea_lock_kind(tmp) != -2 or tea_lock_kind(tmp + ".old") != -2:
+        raise Error(1, f"unexpected update files for {name}, inspect {tmp} and {tmp}.old")
+    let file = UpdateFile(name=clone *name, tmp=tmp, old=update_handle(-1), stage=update_handle(-1), phase=UpdatePhase.Ready)
     if size >= 0:
-        # Even a no-op input must match the snapshot until the other
-        # file is published. It only needs read access in that case.
         let replace = 1
         if bytes_equal(before, data):
             replace = 0
-        file.old = tea_update_pin(*name, *before, size, replace)
-        if file.old < 0:
+        file.old.fd = tea_update_pin(*name, *before, size, replace)
+        if file.old.fd < 0:
             raise Error(1, f"cannot replace {name} (changed, linked or not writable)")
         if replace == 0:
+            file.phase = UpdatePhase.Fixed
             return file
-    file.stage = tea_update_stage(tmp, *data, len(data))
-    if file.stage < 0:
+    elif tea_lock_kind(*name) != -2:
+        raise Error(1, f"{name} appeared during update")
+    file.stage.fd = tea_update_stage(file.tmp, *data, len(data), -1)
+    if file.stage.fd < 0:
         raise Error(1, f"cannot stage {name}")
+    file.stage.discard = 1
     return file
 
-def update_pair(doc: &str, out: &str, before: &str, size: int, lock: &str) -> void raises Error:
-    let manifest = prepare_update("coffee.toml", doc, len(doc), out)?
-    let inventory = prepare_update("coffee.lock", before, size, lock)?
-    if not manifest.install():
-        raise Error(1, "cannot publish coffee.toml")
-    if not inventory.install():
-        manifest.undo()
-        raise Error(1, "cannot publish coffee.lock")
-    if manifest.stage >= 0:
-        manifest.committed = 1
-    if inventory.stage >= 0:
-        inventory.committed = 1
+# Bind both identity and contents. Keep the byte count outside the digest
+# so a substituted large file can be rejected before allocating its size.
+def update_stamp(fd: int, data: &str) -> str raises Error:
+    if fd < 0:
+        return "-"
+    let id = tea_update_id(fd)
+    if id == 0:
+        raise Error(1, "cannot verify update file identity")
+    let hash = sha256(&f"{id} {sha256(data)}")
+    return f"{len(data)}:{hash}"
+
+def update_stamps(file: &UpdateFile, before: &str, data: &str) -> str raises Error:
+    let old = update_stamp(file.old.fd, before)?
+    if file.phase == UpdatePhase.Fixed:
+        return f"{old}\n{old}"
+    let fresh = update_stamp(file.stage.fd, data)?
+    return f"{old}\n{fresh}"
+
+def update_pair(cwd: int, doc: &str, out: &str, before: &str, size: int, lock: &str) -> void raises Error:
+    let pid = getpid()
+    let prefix = f".tea-update-{pid}"
+    let manifest = prepare_update(&prefix, "coffee.toml", doc, len(doc), out)?
+    let inventory = prepare_update(&prefix, "coffee.lock", before, size, lock)?
+    if manifest.phase == UpdatePhase.Fixed and inventory.phase == UpdatePhase.Fixed:
+        return
+    let a = update_stamps(&manifest, doc, out)?
+    let b = update_stamps(&inventory, before, lock)?
+    let record = f"tea-update 1\n{pid}\n{a}\n{b}\n"
+    let journal = UpdateHandle(fd=tea_update_stage(prefix + "-journal", record, len(record), cwd), discard=1)
+    if journal.fd < 0:
+        raise Error(1, "cannot protect or flush update journal, check Windows user profile and project permissions")
+    if tea_update_move(journal.fd, update_journal()) == 0:
+        raise Error(1, "cannot publish update journal, check for another writer or run tea recover")
+    journal.discard = 0
+    manifest.stage.discard = 0
+    inventory.stage.discard = 0
+    let commit = manifest.install() and inventory.install()
+    finish_update(&mut manifest, &mut inventory, &mut journal, commit)?
+    if not commit:
+        raise Error(1, "cannot publish dependency update, original files restored")
 
 # Permit stale digests but never overwrite a damaged inventory during
 # an update. Explicit tea lock remains the way to regenerate it.

@@ -1,0 +1,54 @@
+from changes import apply_changes
+from wire import json_quote
+from std import eprintln
+from std.json import json_array
+
+def edit(a: int, b: int, c: int, d: int, text: &str, length: int) -> str:
+    let start = "{\"line\":" + f"{a}" + ",\"character\":" + f"{b}" + "}"
+    let end = "{\"line\":" + f"{c}" + ",\"character\":" + f"{d}" + "}"
+    let range = "{\"start\":" + start + ",\"end\":" + end + "}"
+    return "{\"range\":" + range + ",\"rangeLength\":" + f"{length}" + ",\"text\":" + json_quote(text) + "}"
+
+def apply(source: &str, items: &str) -> str raises Error:
+    let changes = json_array(&("[" + items + "]"), -1)?
+    return apply_changes(source, &mut changes)?
+
+def failure(err: Error) -> int:
+    eprintln(clone err.note)
+    return 99
+
+@catch(failure)
+def main() -> int:
+    let src = "a中😀é\r\nx\rz\n"
+    let replace = edit(0, 2, 1, 1, "雪\n😀ab", 6)
+    let insert = edit(1, 2, 1, 2, "!", 0)
+    let remove = edit(1, 3, 2, 0, "", 3)
+    let batch = replace + "," + insert + "," + remove
+    if apply(&src, &batch) != "a中雪\n😀!z\n":
+        return 1
+    let full = "{\"text\":\"\\ud83d\\ude00\\r\\n\"}"
+    let mixed = batch + "," + full + "," + edit(1, 0, 1, 0, "end\0", 0)
+    if apply(&src, &mixed) != "😀\r\nend\0":
+        return 2
+    if apply("", &edit(0, 0, 0, 0, "😀", 0)) != "😀":
+        return 3
+
+    # Neither a preceding valid edit nor a later replacement masks an
+    # invalid item. Rejected edits include both halves of a surrogate pair.
+    let bad = [
+        edit(0, 3, 0, 4, "", 1), edit(0, 2, 0, 3, "", 1),
+        edit(0, 5, 0, 4, "", 0), edit(0, 0, 0, 6, "", 6),
+        edit(0, -1, 0, 0, "", 0), edit(-1, 0, 0, 0, "", 0),
+        edit(4, 0, 4, 0, "", 0), edit(0, 2, 0, 4, "", 1),
+        edit(0, 5, 1, 0, "", 1), edit(0, 0, 0, 0, "", -1),
+        "{\"text\":\"x\",\"range\":null}", "{\"text\":\"x\",\"range\":{}}",
+        "{\"text\":\"x\",\"rangeLength\":0}", "{\"text\":null}", "{}", "false"
+    ]
+    for i in 0..len(bad):
+        let items = "{\"text\":" + json_quote(&src) + "}," + bad[i] + "," + full
+        try:
+            let unexpected = apply(&src, &items)
+            return 10 + i
+        except Error as err:
+            continue
+    return 0
