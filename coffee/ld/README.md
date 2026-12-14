@@ -15,11 +15,18 @@ Supply exactly one `_start`. The restricted format supports direct calls,
 without archives, a runtime or a system linker. See the
 [object layout and examples](../../docs/architecture/scalar-objects.md).
 
-## Partial Mach-O links
+[Shared checks](src/ldcore.cf) cover bounded layout, symbol addresses,
+relocation field widths and ARM64 branch and page offsets. Format readers
+still own import resolution and addends. Only Linux ELF supports incremental
+layout replay.
+
+## Mach-O links
 
 [The Mach-O reader](src/mach_link.cf) merges matching Coffee text, literal
 and direct call objects into one relocatable object for the Mac SDK.
-It preserves unresolved symbols. See [examples and limits](../../docs/reference/portable-targets.md#choose-the-linker).
+It preserves unresolved symbols. The [final writer](src/mach_exe.cf)
+also accepts a closed set of functions with one main and read-only literals.
+Use `--no-cc` for a direct executable with an ad hoc signature. See [examples and limits](../../docs/reference/portable-targets.md#choose-the-linker).
 
 ## Win64 console executables
 

@@ -1,4 +1,6 @@
 from flat import *
+from selection import *
+from conditions import may_have_when, select_suites
 from cstr import *
 from alias import *
 from module_scope import *
@@ -218,6 +220,14 @@ def lsp_reference(fl: &Flat, scope: &ModuleScope, src: &Txt, tk: &Tokens, q: int
 def lsp_definition(fl: &Flat, scope: &ModuleScope, src: &Txt, offset: int) -> LspTarget:
     if offset < 0 or offset >= src.n or fl.nunit == 0:
         return lsp_no_target()
+    if may_have_when(src):
+        let selected = select_suites(&fl.cfg, src, &fl.unit_name(0))
+        if selected.n < 0:
+            return lsp_no_target()
+        return selected_definition(fl, scope, &selected, suite_cursor(src, &selected, offset))
+    return selected_definition(fl, scope, src, offset)
+
+def selected_definition(fl: &Flat, scope: &ModuleScope, src: &Txt, offset: int) -> LspTarget:
     let tk = lex_bytes(&src.b, src.n)
     for q in 0..tk.count:
         if tk.start[q] <= offset and offset < tk.end[q]:

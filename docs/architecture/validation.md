@@ -8,6 +8,27 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Integrated target selection and native links · 2026-12-14
+
+The full Linux x86-64 seed and two generations matched SHA-256
+`63b2a28721ba5ca23616a14460769c8a5bc5cd4e78bf3b33814ceb906c67be8d`.
+[Profile checks](../reference/profiles.md) verified a native-only fixed
+point, full vs. single-backend ELF output, disabled targets and the C host's
+success, crash, timeout and recovery cases. [Measurements](../explanation/performance.md#profile-builds)
+separate the fixed input from the new checkout.
+
+Local package tests passed 258 files across parser (15), linker (20),
+driver (58), LSP (10), IR (80), std (38), Tea (23) and JIT (14).
+The feature case also passed after Tea forwarded test mode to the editor.
+Ownership corpora covered 131 compiler and 38 std entries. Six QEMU
+configurations passed 191 cases each, including two sandbox configurations.
+RV64 and AArch64 reproduced their compilers under QEMU.
+
+Linux produced Windows x86-64 tool executables, ARM64 Windows and both Mac
+tool objects, plus two Mach-O executables from three objects each. Native
+execution and signature verification belong to the platform CI jobs.
+See also the separate [library selection experiment](cflib.md).
+
 ## Compile-time selection
 
 The [driver test](../../coffee/driver/tests/test_conditions.cf) builds the

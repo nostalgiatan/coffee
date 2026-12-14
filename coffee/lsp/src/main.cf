@@ -3,7 +3,7 @@ from frontend import *
 from changes import apply_changes
 from cancel import inbox, rpc_id, check_cancelled
 from args import Args
-from lsp_host import lsp_args, lsp_include, lsp_path
+from lsp_host import lsp_args, lsp_path
 from wire import *
 from std.json import JsonReader, json_field_str, json_field_object, json_field_array, json_field_int, json_field_bool, json_array
 from std.strings import bytes_equal
@@ -203,12 +203,9 @@ def lsp_failure(err: Error) -> int:
 @catch(lsp_failure)
 def main() -> int:
     let args = lsp_args()
-    let i = 1
-    while i < args.n:
-        if not args.is(i, "-I") or i + 1 >= args.n or lsp_include(&args.get(i + 1)).n < 0:
-            write_all_fd(2, "usage: cflsp [-I dir]...\n")
-            return 2
-        i += 2
+    if not valid_lsp_args(&args):
+        write_all_fd(2, "usage: cflsp [-I dir]... [--target=cpu-os] [--features=a,b] [--test] [-g]\n")
+        return 2
     let server = Server(ready=False, stopped=False)
     while True:
         let body = inbox.next()

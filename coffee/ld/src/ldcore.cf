@@ -1,0 +1,44 @@
+# Format-neutral coordinates. All limits are exclusive, all offsets are
+# relative to the same origin as their limit. Never add untrusted extents
+# before bounding them. No allocations or target globals are needed here.
+def ld_span(at: int, size: int, limit: int) -> bool:
+    return at >= 0 and at <= limit and size >= 0 and size <= limit - at
+
+# Place a section after the previous one. Check the padding as well as
+# the payload and return its aligned start, or -1 on failure.
+def ld_place(cursor: int, alignment: int, size: int, limit: int) -> int:
+    if alignment <= 0 or not ld_span(cursor, size, limit):
+        return -1
+    let rem = cursor % alignment
+    if rem == 0:
+        return cursor
+    let pad = alignment - rem
+    if pad > limit - cursor - size:
+        return -1
+    return cursor + pad
+
+# A section-relative definition may label the end of a section. Frontends
+# requiring an instruction there must also check that it is not the end.
+def ld_symbol_rva(base: int, value: int, size: int) -> int:
+    if base < 0 or value < 0 or value > size or value > 9223372036854775807 - base:
+        return -1
+    return base + value
+
+# The next byte free after a relocation. Ordered streams pass the previous
+# end. Unordered ELF RELAs pass zero. Zero width means an unknown encoding.
+def ld_field_end(prev: int, at: int, width: int, size: int) -> int:
+    if prev < 0 or at < prev or width <= 0 or not ld_span(at, width, size):
+        return -1
+    return at + width
+
+# ELF keeps the original word. COFF first decodes and removes its inline
+# addend. Both then insert the same signed, scaled instruction fields.
+def ld_branch26(word: int, delta: int) -> int:
+    if delta % 4 != 0 or delta < -134217728 or delta >= 134217728:
+        return -1
+    return word | ((delta >> 2) & 0x3ffffff)
+
+def ld_adrp(word: int, pages: int) -> int:
+    if pages < -1048576 or pages >= 1048576:
+        return -1
+    return word | ((pages & 3) << 29) | (((pages >> 2) & 0x7ffff) << 5)

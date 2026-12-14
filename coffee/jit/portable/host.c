@@ -1,6 +1,5 @@
-/* Single-threaded trusted API. Use tests/win64/{first,second}.cf compiled
- * for the selected host. Only cfjit.h supplies Coffee API declarations. */
-#include "cfjit.h"
+/* Single-threaded embedding probe. Use the target CIR pair from build.sh. */
+#include "worker.h"
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +10,10 @@
 #elif defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#endif
+#ifndef _WIN32
+#include <errno.h>
+#include <sys/wait.h>
 #endif
 
 #define CHECK(expr) do { if (!(expr)) { \
@@ -39,6 +42,33 @@ static int64_t host_scale(int64_t x) {
 
 typedef int64_t (*unary)(int64_t);
 _Static_assert(sizeof(unary) == sizeof(void *), "function pointer size");
+
+int64_t cfjit_worker_setup(cfjit_ctx ctx) {
+    unary scale = host_scale;
+    void *callback;
+    memcpy(&callback, &scale, sizeof callback);
+    return cfjit_register(ctx, "host_scale", callback);
+}
+
+static void check_workers(struct cir first, const int64_t *args, int64_t weighted) {
+    const int64_t zero = 0;
+    int64_t out = INT64_MIN;
+    CHECK(cfjit_portable_run(first.data, first.size, "eight", args, 8, &out, 10000) == 0);
+    CHECK(out == weighted);
+    CHECK(cfjit_portable_run(first.data, first.size, "clear", NULL, 0, NULL, 10000) == 0);
+    CHECK(cfjit_portable_run(first.data, first.size, "eight", args, 7, &out, 10000) == -2);
+    CHECK(cfjit_portable_run(first.data, 3, "state", NULL, 0, &out, 10000) == -3);
+    CHECK(cfjit_portable_run(first.data, first.size, "fault", &zero, 1, &out, 10000) == -5);
+    CHECK(out == weighted);
+    CHECK(cfjit_portable_run(first.data, first.size, "spin", NULL, 0, &out, 1000) == -7);
+    CHECK(out == weighted);
+    CHECK(cfjit_portable_run(first.data, first.size, "compute", args, 1, &out, 10000) == 0);
+    CHECK(out == 3 * args[0] + 1);
+#ifndef _WIN32
+    CHECK(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
+#endif
+    puts("PASS trusted subprocess worker (no sandbox): call, crash, timeout, recovery");
+}
 
 static int64_t call(cfjit_ctx ctx, const char *name, const int64_t *args,
                     int64_t argc, int64_t expected) {
@@ -84,6 +114,10 @@ static void check_code_page(void *entry, int live) {
 }
 
 int main(int argc, char **argv) {
+#ifdef _WIN32
+    if (argc == 4 && strcmp(argv[1], "--worker-child") == 0)
+        return (int)cfjit_worker_child(strtoll(argv[2], NULL, 10), strtoll(argv[3], NULL, 10));
+#endif
     if (argc != 3) {
         fprintf(stderr, "usage: host first.cir second.cir\n");
         return 2;
@@ -96,10 +130,7 @@ int main(int argc, char **argv) {
     if (missing != -4) fprintf(stderr, "initial load: %" PRId64 " %.200s\n", missing, err);
     CHECK(missing == -4 && memchr(err, 0, sizeof err) && strstr(err, "host_scale"));
 
-    unary scale = host_scale;
-    void *callback;
-    memcpy(&callback, &scale, sizeof callback);
-    CHECK(cfjit_register(ctx, "host_scale", callback) == 0);
+    CHECK(cfjit_worker_setup(ctx) == 0);
     int64_t old = cfjit_load(ctx, first.data, first.size, err, sizeof err);
     if (old <= 0) fprintf(stderr, "load: %.200s\n", err);
     CHECK(old > 0);
@@ -120,6 +151,9 @@ int main(int argc, char **argv) {
     CHECK(call(ctx, "state", NULL, 0, 0) == 0);
     CHECK(cfjit_call_void(ctx, "store_eight", args, 8, err, sizeof err) == 0);
     CHECK(!err[0] && call(ctx, "state", NULL, 0, 0) == weighted);
+
+    check_workers(first, args, weighted);
+    CHECK(call(ctx, "state", NULL, 0, 0) == weighted);
 
     CHECK(cfjit_replace(ctx, old, second.data, 3, err, sizeof err) == -1);
     CHECK(err[0] && call(ctx, "compute", &x, 1, 0) == 3 * x + 1);

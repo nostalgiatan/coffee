@@ -24,6 +24,12 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
     case "$target" in
         *-macos)
             "$cc" --target="$target" --link-objects "${pair[@]}" --emit-obj -o "$out/combined.$target.o"
+            "$cc" "$src/entry.cf" "${args[@]}" -o "$out/entry.$target.o"
+            "$cc" --target="$target" --link-objects "$out/entry.$target.o" "${pair[@]}" --no-cc -o "$out/direct.$target"
+            if "$cc" --target="$target" --link-objects "$out/entry.$target.o" --no-cc -o "$out/missing"; then
+                echo 'unexpected success with unresolved symbol' >&2
+                exit 1
+            fi
             cpu=x86_64
             if [[ $target == aarch64-* ]]; then cpu=arm64; fi
             ld.lld -flavor darwin -arch "$cpu" -dylib -platform_version macos 11 11 \

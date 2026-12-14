@@ -1,0 +1,101 @@
+# Exercise the real snapshot worker and the parent cache in one process.
+from frontend import *
+from analysis_cache import analyze, analysis_cache
+from args import Args, command_text, parse_args
+from files import write_file
+from std.maps import StrMap
+from std.strings import contains, find
+from libc import system of c
+
+def require(ok: bool, note: &str) -> void raises Error:
+    if not ok:
+        raise Error(1, clone *note)
+
+def failed(err: Error) -> int:
+    say(f"FAIL: {err.note}\n")
+    return 1
+
+def diagnostics(args: &Args, path: &str, text: &str, want: &str) -> void raises Error:
+    let result = analyze(args, path, text, LspQuery.Diagnostics, -1)?
+    require(contains(&result.reply, want), &(result.reply + " expected " + want))?
+
+def config_cases(path: &str) -> void raises Error:
+    require(not valid_lsp_args(&parse_args(&txt_of("cflsp\0--target=wrong\0"))), "invalid target")?
+    require(not valid_lsp_args(&parse_args(&txt_of("cflsp\0--features=x,,y\0"))), "invalid feature list")?
+    require(not valid_lsp_args(&parse_args(&txt_of("cflsp\0--test\0-I\0"))), "missing directory")?
+    let args = parse_args(&txt_of("cflsp\0--target=aarch64-windows\0-I\0lib\0--features=a,b\0--test\0-g\0"))
+    let source = "when target.arch == \"aarch64\" and build.feature(\"a\") and build.feature(\"b\") and build.test and build.debug:\n    from std.platform.choice import value\nelse:\n    from absent import value\ndef main() -> int: return value()\n"
+    require(system("mkdir -p lib/std/src/platform/windows") == 0, "fixture directory")?
+    write_file(&txt_of("lib/std/src/platform/windows/choice.cf"), &txt_of("when target.os == \"windows\":\n    def value() -> int: return 1\n"))
+    let first = analyze(&args, path, &source, LspQuery.Diagnostics, -1)?
+    require(first.reply == "[]" and contains(&first.probes, "/windows/choice.cf") and not contains(&first.probes, "absent.cf"), &first.reply)?
+    let runs = analysis_cache.runs
+    diagnostics(&parse_args(&txt_of("cflsp\0--target=x86_64-windows\0-I\0lib\0--features=a,b\0--test\0-g\0")), path, &source, "not found")?
+    diagnostics(&parse_args(&txt_of("cflsp\0--target=aarch64-windows\0-I\0lib\0--features=a\0--test\0-g\0")), path, &source, "not found")?
+    diagnostics(&parse_args(&txt_of("cflsp\0--target=aarch64-windows\0-I\0lib\0--features=a,b\0-g\0")), path, &source, "not found")?
+    diagnostics(&parse_args(&txt_of("cflsp\0--target=aarch64-windows\0-I\0lib\0--features=a,b\0--test\0")), path, &source, "not found")?
+    diagnostics(&args, path, &source, "[]")?
+    require(analysis_cache.runs == runs + 4 and analysis_cache.hits == 1, "configuration cache identity")?
+    let jump = analyze(&args, path, &source, LspQuery.Definition, find(&source, "value\n"))?
+    require(contains(&jump.reply, "choice.cf") and contains(&jump.reply, "\"line\":1,\"character\":8"), &jump.reply)?
+    let member = "when build.test:\n    import std.platform.choice as m\n    def main() -> int: return m.va\n"
+    let items = analyze(&args, path, &member, LspQuery.Completion, find(&member, "m.va") + 4)?
+    require(contains(&items.reply, "\"label\":\"value\"") and contains(&items.reply, "\"line\":2,\"character\":32"), &items.reply)?
+    diagnostics(&args, path, "# note\nwhen build.typo:\n    let x = 1\n", "invalid when condition")?
+
+def replay_cases(path: &str) -> void raises Error:
+    let args = parse_args(&txt_of("cflsp\0--test\0"))
+    let prefix = "from leaf import value\n"
+    let plain = prefix + "def main() -> int: return value()\n"
+    let block = prefix + "when build.test:\n    def main() -> int: return value()\nelse:\n    from absent import x\n"
+    write_file(&txt_of("leaf.cf"), &txt_of("def value() -> int: return 1\n"))
+    diagnostics(&args, path, &plain, "[]")?
+    let before = analysis_cache.reused_units
+    diagnostics(&args, path, &block, "[]")?
+    require(analysis_cache.reused_units == before, "conditional edit replayed raw source")?
+    write_file(&txt_of("leaf.cf"), &txt_of("when build.test:\n    def value() -> int: return 1\nelse:\n    from absent import x\n"))
+    diagnostics(&args, path, &plain, "[]")?
+    diagnostics(&args, path, &(plain + "# body edit\n"), "[]")?
+    require(analysis_cache.reused_units == before, "conditional dependency replayed")?
+    diagnostics(&parse_args(&txt_of("cflsp\0")), path, &plain, "not found")?
+    # An unsaved dependency can select a different import without an
+    # entry edit. Closing it must restore the disk selection.
+    let leaf = command_text(&workspace.cwd) + "/leaf.cf"
+    workspace.documents[0] = Document(uri="file:///leaf.cf", path=leaf, text="when build.test:\n    from absent import value\n", version=1, imports=StrMap.new())
+    workspace.count = 1
+    diagnostics(&args, path, &plain, "not found")?
+    workspace.count = 0
+    diagnostics(&args, path, &plain, "[]")?
+
+def position_cases(path: &str) -> void raises Error:
+    let args = parse_args(&txt_of("cflsp\0-g\0--test\0"))
+    let text = "when build.debug:\r\n    when build.test:\r\n        def value() -> int: return 1\r\n        def main() -> int:\r\n            return len(\"😀\") + value()\r\nelse:\r\n    def value() -> int: return value()\r\n"
+    let at = find(&text, "+ value") + 2
+    let off = find(&text, "return value") + 7
+    let jump = analyze(&args, path, &text, LspQuery.Definition, at)?
+    require(contains(&jump.reply, "\"line\":2,\"character\":12"), &jump.reply)?
+    let inactive = analyze(&args, path, &text, LspQuery.Definition, off)?
+    require(inactive.reply == "null", &inactive.reply)?
+    let items = analyze(&args, path, &text, LspQuery.Completion, at + 2)?
+    require(contains(&items.reply, "\"label\":\"value\"") and contains(&items.reply, "\"line\":4,\"character\":31"), &items.reply)?
+    let empty = analyze(&args, path, &text, LspQuery.Completion, off + 1)?
+    require(empty.reply == "[]", &empty.reply)?
+    let bad = "when build.debug:\r\n    def main() -> int:\r\n        when build.test:\r\n            return len(\"😀\") + missing\r\n"
+    diagnostics(&args, path, &bad, "\"line\":3,\"character\":31")?
+    workspace.documents[0] = Document(uri="file:///entry.cf", path=clone *path, text=clone text, version=1, imports=StrMap.new())
+    workspace.count = 1
+    let refs = reference_query(&args, path, LspQuery.ReferencesWithDeclaration, at, "")?
+    require(contains(&refs, "\"line\":2,\"character\":12") and contains(&refs, "\"line\":4,\"character\":31") and not contains(&refs, "\"line\":6"), &refs)?
+    let span = reference_query(&args, path, LspQuery.PrepareRename, at, "")?
+    require(contains(&span, "\"line\":4,\"character\":31"), &span)?
+    let edits = reference_query(&args, path, LspQuery.Rename, at, "renamed")?
+    require(contains(&edits, "\"line\":2,\"character\":12") and contains(&edits, "\"line\":4,\"character\":31") and not contains(&edits, "\"line\":6"), &edits)?
+
+@catch(failed)
+def main() -> int:
+    let path = command_text(&workspace.cwd) + "/entry.cf"
+    config_cases(&path)
+    replay_cases(&path)
+    position_cases(&path)
+    say("conditional LSP checks passed\n")
+    return 0

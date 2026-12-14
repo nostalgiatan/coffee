@@ -27,6 +27,8 @@ tracks subsequent changes.
 
 | Question | Suggested reading |
 | --- | --- |
+| What should a native library contain? | [`.cflib` design proposal and ABI experiment](cflib.md) |
+| Can I ship just one backend? | [Linux compiler profiles](../reference/profiles.md) |
 | Why did the compiler parse a configuration example more than once? | [Follow `load_config` from source to error exits](baseline.md) |
 | Which tasks can share a scan or run in parallel? | [Data flow, dependencies and scheduling](dataflow.md) |
 | How does information about moves and borrows reach the IR? | [Control flow and resource cleanup](ownership.md) |

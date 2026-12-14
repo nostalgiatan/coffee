@@ -42,7 +42,7 @@ See the [executable examples](../../coffee/driver/tests/test_wasm.mjs).
 
 | Target | Artifact | Who finishes the build |
 |---|---|---|
-| `x86_64-macos`, `aarch64-macos` | Mach-O object, minimum macOS 11 | A macOS host links against its system libraries. |
+| `x86_64-macos`, `aarch64-macos` | Mach-O object or executable, minimum macOS 11 | Use the SDK for external imports or writable data. |
 | `aarch64-windows` | ARM64 COFF or PE32+ | Coffee links one whole program with selected imports. Use a host linker for DLLs. |
 | `x86_64-freebsd`, `aarch64-freebsd`, `riscv64-freebsd` | FreeBSD ELF64 object | Supply the host libraries and entry point. CI runs the x86-64 test in a FreeBSD guest. |
 | `x86_64-none`, `aarch64-none`, `riscv64-none` | ELF64 object | Supply startup, layout and any referenced functions. No board support is implied. |
@@ -77,7 +77,20 @@ Unresolved imports stay available for the final SDK link. Substitute
 `combined.o` for `host.o score.o` in the C command above. The full object
 writer also supports writable globals and function addresses. Send objects
 using those features directly to the system linker. The native Mac driver
-invokes `/usr/bin/cc` for same-architecture executables.
+invokes `/usr/bin/cc` by default for same-architecture executables.
+
+For pure functions and read-only literals, supply a single `main` and
+resolve all calls. Coffee writes the executable and ad hoc signature.
+The program still uses dyld and libSystem at startup. The following
+example exits with 42 on ARM64 macOS.
+
+```bash
+coffee2 coffee/driver/tests/portable/entry.cf --target=aarch64-macos --emit-obj -o entry.o
+coffee2 --target=aarch64-macos --link-objects entry.o host.o score.o --no-cc -o direct
+codesign --verify --verbose ./direct
+```
+
+A single source can also use `coffee2 app.cf --target=x86_64-macos --no-cc -o app`.
 
 On Windows ARM64 the built-in linker emits a console executable. Use
 `--emit-obj` for a COFF object instead. ARM64 macOS and Windows limit
@@ -117,7 +130,9 @@ Both previews include a compiler and stdio language server. The
 [embedding probes](../../coffee/jit/portable/) link a trusted, single-threaded
 C host against `cfjit.TARGET.o`. Supply matching first and second CIR files.
 The Mac probe uses ordinary local executables without hardened runtime.
-These ports have no isolated JIT worker or packaged SDK.
+Use [portable child calls](../../coffee/jit/README.md#portable-child-calls)
+to handle a crash or timeout in a trusted plugin. Only the direct child is
+supervised. These previews lack a sandbox and a packaged SDK.
 
 ## Exercise the startup boundary
 

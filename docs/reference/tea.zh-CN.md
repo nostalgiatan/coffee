@@ -2,6 +2,14 @@
 
 [English](tea.md)
 
+## 条件依赖与特性
+
+根清单的 `[features]` 支持 `default = ["fast"]`、`fast = ["math"]`、`math = []` 这样的传递关系。每个名称只展开一次。`tea check --no-default-features --features math` 关闭默认组并选择指定特性。源文件使用 `when build.feature("math"):`。`test` 和 `lsp --test` 同时启用 `build.test`。切换条件后重启语言服务器。
+
+`build`、`check`、`run`、`test`、`lsp`、`deps` 和 `lock` 均接受选择参数。`[target.windows.dependencies]` 和 `[target.linux.test-dependencies]` 只在目标系统匹配时加入普通依赖图，也支持 `macos`、`freebsd`、`none`。依赖图改变后重新执行相应目标的 `tea lock`。Windows 和 macOS 宿主用 `check` 和 `lsp` 查看其他目标。Linux 显式指定目标时使用整编。`pack --deps` 暂拒绝带特性或条件表的清单。详见[完整示例](tea.md#select-dependencies-and-features)。
+
+## 项目命令
+
 [Windows x86-64 预览](../../coffee/platform/windows/README.zh-CN.md)支持 `init`、`deps`、`fmt`、`lock`、`update`、`recover`、`pack`、`pack --deps`、`unpack`、`check`、`build`、`run`、`test`、`lsp`。它读取本地 Coffee 依赖及版本约束，在 `tea.exe` 旁查找 `coffee2.exe` 和 `cflsp.exe`，单进程整编为 `target/build/<项目名>.exe`。`fmt` 需要指定文件。`test` 按顺序编译和运行 `tests/*.cf` 或指定的相对路径，限 `-j 1`，每个测试进程限时 600 秒，不支持缓存和并行运行。`--debug` 和原生静态依赖暂限 Linux。下文未特别说明时以 Linux 为准。
 
 `tea` 在当前目录管理 Coffee 项目。各命令的入口见 [main.cf](../../coffee/tea/src/main.cf)。

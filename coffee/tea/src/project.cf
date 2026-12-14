@@ -11,6 +11,9 @@
 #     include = ["kit"]               # more directories for the tests only
 #
 
+from selection import *
+from tea_features import *
+
 class Project:
     name: Txt
     main: Txt
@@ -46,14 +49,29 @@ def load_project(tests: bool) -> Project:
     return project_with_lock(tests, LockMode.Ignore)
 
 def project_with_lock(tests: bool, mode: LockMode) -> Project:
+    let s = host_selection()
+    let p = selected_project(tests, mode, &mut s)
+    if not p.bad and s.enabled.n > 0:
+        say("tea: this host command cannot forward project features\n")
+        p.bad = True
+    return p
+
+def selected_project(tests: bool, mode: LockMode, s: &mut Selection) -> Project:
     let path = txt_of("coffee.toml")
     let t = read_manifest(&path, mode != LockMode.Ignore)
-    return project_from_text(&t, tests, mode)
+    return selected_text(&t, tests, mode, s)
 
 def project_from_text(t: &Txt, tests: bool, mode: LockMode) -> Project:
+    let s = host_selection()
+    return selected_text(t, tests, mode, &mut s)
+
+def selected_text(t: &Txt, tests: bool, mode: LockMode, s: &mut Selection) -> Project:
     let p = Project(name=new_txt(), main=txt_of("src/main.cf"), inc=new_txt(), deps=new_txt(), lock_text=new_txt(), bad=False)
     if mode != LockMode.Ignore and t.n <= 0:
         say("tea: lock requires a nonempty coffee.toml\n")
+        p.bad = True
+        return p
+    if not read_features(t, s):
         p.bad = True
         return p
     if t.n > 0:
@@ -78,7 +96,7 @@ def project_from_text(t: &Txt, tests: bool, mode: LockMode) -> Project:
         if tests and ti.n >= 0:
             project_includes(&mut p, &ti)
     if t.n > 0 and not p.bad:
-        p.bad = not resolve_dependencies(&mut p, t, tests, mode)
+        p.bad = not resolve_dependencies(&mut p, t, tests, mode, &s.os)
     if p.name.n == 0:
         p.name = txt_of("a.out")
     return p

@@ -1,0 +1,74 @@
+# Only for a single-threaded parent with waitable SIGCHLD. The child owns
+# a private fork snapshot. No sandbox or restriction on inherited descriptors.
+from libc import fork, pipe, read, write, close, waitpid, _exit, usleep of c
+from worker_posix import kill, cf_host_interrupted, cf_host_monotonic_ms of c
+
+def wait_worker_pid(pid: int, status: object, flags: int) -> int:
+    let got = waitpid(pid, status, flags)
+    while got < 0 and cf_host_interrupted() != 0:
+        got = waitpid(pid, status, flags)
+    return got
+
+def supervise_worker(pid: int, deadline: int) -> int:
+    let status = new_buf(i32, 1)
+    let flags = 0
+    if deadline > 0:
+        flags = 1  # WNOHANG
+    while True:
+        let got = wait_worker_pid(pid, buf_ptr(status), flags)
+        if got == pid:
+            if (int(status[0]) & 127) != 0:
+                return 15
+            if status[0] != 0:
+                return 14
+            return 0
+        if got != 0:
+            return 16
+        let now = cf_host_monotonic_ms()
+        if now < 0 or now >= deadline:
+            # Discard late replies even if the child exits just before kill.
+            kill(pid, 9)
+            if wait_worker_pid(pid, buf_ptr(status), 0) != pid or now < 0:
+                return 16
+            return 124
+        usleep(1000)
+    return 16
+
+def spawn_worker(data: object, n: int, name: object, args: object, argc: int, is_void: int, timeout_ms: int, out: object) -> int:
+    let deadline = 0
+    if timeout_ms > 0:
+        let start = cf_host_monotonic_ms()
+        if start < 0:
+            return 16
+        deadline = start + timeout_ms
+    let fds = new_buf(i32, 2)
+    let reply = new_buf(int, 2)
+    if pipe(int(buf_ptr(fds))) != 0:
+        return 16
+    let pid = fork()
+    if pid == 0:
+        close(int(fds[0]))
+        reply[0] = cfjit_worker_invoke(data, n, name, args, argc, is_void, (int(buf_ptr(reply)) + 8) as object)
+        # One atomic record, smaller than PIPE_BUF. Plugin stdout is unrelated.
+        let sent = write(int(fds[1]), buf_ptr(reply), 16)
+        while sent < 0 and cf_host_interrupted() != 0:
+            sent = write(int(fds[1]), buf_ptr(reply), 16)
+        if sent != 16:
+            _exit(16)
+        _exit(0)
+    close(int(fds[1]))
+    let rc = 16
+    if pid > 0:
+        rc = supervise_worker(pid, deadline)
+    if rc == 0:
+        let got = read(int(fds[0]), buf_ptr(reply), 16)
+        while got < 0 and cf_host_interrupted() != 0:
+            got = read(int(fds[0]), buf_ptr(reply), 16)
+        if got == 16:
+            rc = reply[0]
+            if rc == 0:
+                poke64(int(out), reply[1])
+        else:
+            rc = 14
+    close(int(fds[0]))
+    return rc

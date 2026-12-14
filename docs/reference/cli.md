@@ -200,9 +200,18 @@ WebAssembly and nine native object targets. Use `--emit-obj` with
 `x86_64-macos`, `aarch64-macos`, `aarch64-windows` or any of `x86_64`,
 `aarch64`, `riscv64` followed by `-freebsd` or `-none`.
 Use `--target=aarch64-windows --no-cc` to produce an EXE directly.
+Use `--target=aarch64-macos --no-cc` to link self-contained functions
+and literals directly, including `--link-objects` input. See [Mac limits](portable-targets.md#choose-the-linker).
 For a partial Mach-O link, use `--target=aarch64-macos --link-objects a.o b.o --emit-obj -o combined.o` or select Intel macOS.
 
 <a id="实验标量目标"></a>
+
+### Compile-time configuration
+
+Use `--features=fast,trace`, `--test` and `-g` for
+[conditional suites](../../SYNTAX.md#compile-time-selection). The driver
+uses the output target for imports and keeps the host separate. For a
+compiler limited to one target see [profiles](profiles.md).
 
 ### Experimental scalar targets
 

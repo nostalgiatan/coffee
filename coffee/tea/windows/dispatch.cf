@@ -1,0 +1,94 @@
+# Keep argv construction identical for the two serial Tea hosts.
+from std.mem import StrBuf
+from tea_platform import *
+
+def includes(words: &mut StrBuf, paths: &Txt) -> void:
+    let start = 0
+    for i in 0..paths.n:
+        if paths.b[i] == 10:
+            words.push("-I")
+            words.push(span_str(paths, start, i))
+            start = i + 1
+
+# Tea resolves defaults and transitive features before invoking either tool.
+def compiler_selection(words: &mut StrBuf, s: &Selection) -> void:
+    if s.enabled.n > 0:
+        words.push(f"--features={txt_str(&s.enabled)}")
+    if s.target.n > 0:
+        words.push(f"--target={txt_str(&s.target)}")
+
+# Check and LSP can inspect other targets. Only link for this host.
+def native_link(s: &Selection) -> bool:
+    if s.target.n == 0:
+        return True
+    when target.os == "windows" and target.arch == "aarch64":
+        if s.target.is("aarch64-windows"):
+            return True
+    elif target.os == "windows":
+        if s.target.is("x86_64-windows") or s.target.is("x86_64-windows-gnu"):
+            return True
+    elif target.arch == "aarch64":
+        if s.target.is("aarch64-macos"):
+            return True
+    else:
+        if s.target.is("x86_64-macos"):
+            return True
+    say(f"tea: {host_label()} does not support cross-linking for {txt_str(&s.target)}\n")
+    return False
+
+def launch(words: &StrBuf, sibling: bool) -> int:
+    return launch_to(words, sibling, "", "")
+
+def launch_to(words: &StrBuf, sibling: bool, cwd: &str, log: &str) -> int:
+    let argv = new_buf(int, words.len + 1)
+    for i in 0..words.len:
+        argv[i] = int(words.items[i] as object)
+    argv[words.len] = 0
+    let adjacent = 0
+    if sibling:
+        adjacent = 1
+    let status = tea_spawn(buf_ptr(argv), adjacent, *cwd, *log)
+    if status < 0:
+        say(f"tea: cannot launch or wait for {words.items[0]}\n")
+        if len(cwd) > 0:
+            return 125
+        return 1
+    return status
+
+def run_lsp(a: &Args) -> int:
+    let server = tool_name("cflsp")
+    let sibling = sibling_tools()
+    let tests = False
+    let s = host_selection()
+    let mode = LockMode.Ignore
+    let inc = new_txt()
+    let i = 2
+    while i < a.n:
+        if a.is(i, "--test"):
+            tests = True
+        elif a.is(i, "--locked"):
+            mode = LockMode.Check
+        elif a.is(i, "--server") and i + 1 < a.n and a.get(i + 1).n > 0:
+            i += 1
+            server = txt_str(&a.get(i))
+            sibling = False
+        elif a.is(i, "-I") and i + 1 < a.n and a.get(i + 1).n > 0:
+            i += 1
+            inc.put_all(&a.get(i))
+            inc.put_byte(10)
+        else:
+            i = selection_option(&mut s, a, i)
+            if i <= 0:
+                return usage()
+        i += 1
+    let pr = selected_project(tests, mode, &mut s)
+    if pr.bad:
+        return 1
+    let words = StrBuf.new()
+    words.push(server)
+    includes(&mut words, &inc)
+    includes(&mut words, &pr.inc)
+    if tests:
+        words.push("--test")
+    compiler_selection(&mut words, &s)
+    return launch(&words, sibling)

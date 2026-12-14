@@ -1,23 +1,15 @@
-from tea_win import tea_names, tea_lock_kind, tea_lock_open, tea_replace of c
-from libc import free, strcmp, close of c
+from names import read_names
+from tea_platform import *
+from libc import strcmp, close of c
 from std.mem import StrBuf
 from std.io import read_all_fd
 
-# Match Linux byte order regardless of the Windows filesystem locale.
+# Match Linux byte order regardless of the host filesystem locale.
 # Test discovery requests complete paths, the lock walker needs leaves.
 def sorted_names(files: &mut StrBuf, dir: &str, tests: int) -> bool:
-    let raw = tea_names(*dir, tests)
-    if int(raw) == 0:
-        return False
-    let names = txt_of(&(raw as str))
-    free(raw)
     let leaves = StrBuf.new()
-    let start = 0
-    for i in 0..names.n:
-        if names.b[i] != 10:
-            continue
-        leaves.push(span_str(&names, start, i))
-        start = i + 1
+    if not read_names(&mut leaves, dir, tests):
+        return False
     # Sort indices, as in std_files.directory_names. Avoid repeatedly
     # cloning long paths in large source directories.
     let order = new_buf(int, leaves.len)

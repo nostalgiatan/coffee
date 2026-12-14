@@ -107,11 +107,21 @@ try {
         if ($LASTEXITCODE -or "$greeting" -cne 'Hello, Coffee!') { throw 'Sample failed' }
         Test-Lsp
         if ($BuiltinPE) {
-            & "$out/tea.exe" build --locked -j 1
+            & "$out/tea.exe" build --target=aarch64-windows --locked -j 1
             if ($LASTEXITCODE) { throw 'tea build failed' }
             Assert-Arm64 target/build/demo.exe
             $greeting = & .\target\build\demo.exe
             if ($LASTEXITCODE -or "$greeting" -cne 'Hello, Coffee!') { throw 'Built-in PE sample failed' }
+            Add-Content coffee.toml "`n[features]`nfast = []"
+            @'
+def main() -> int:
+    when target.arch == "aarch64" and build.feature("fast"):
+        return 42
+    else:
+        return 1
+'@ | Set-Content src/main.cf -Encoding utf8NoBOM
+            & "$out/tea.exe" run --features fast -j 1
+            if ($LASTEXITCODE -ne 42) { throw 'ARM64 feature selection or output replacement failed' }
         }
     } finally { Pop-Location }
     Write-Host 'ARM64 coffee2, tea and cflsp smoke passed'

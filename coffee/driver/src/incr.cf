@@ -14,7 +14,8 @@
 # different times never define the same symbol. The optimizer works inside one file, but the small
 # functions and methods (`small_fn`) of the files a file can see are lowered into it as well, for
 # inlining only: their bodies are part of their interface, and their code stays in their own file.
-from libc import system, fflush, _exit of c
+from libc import system, fflush, _exit, read, close of c
+from host_io import tool_open
 from driver_host import *
 
 from incr_hit import *
@@ -54,6 +55,12 @@ class Walk:
     b: int
     ids: buf<int>
     n: int
+
+    def reset(mut self) -> void:
+        let seed = new_hash()
+        self.a = seed.a
+        self.b = seed.b
+        self.n = 0
 
     def note(mut self, tok: int) -> void:
         if self.n >= len(self.ids):
@@ -164,9 +171,8 @@ def node_unit(fl: &Flat, a: &Ast, n: int, runtime: int) -> int:
         return runtime
     return fl.unit_of_line(line)
 
-# The cache name of file `u`: its base name and a hash of its whole path.
-def object_name(fl: &Flat, u: int) -> Txt:
-    let path = fl.unit_name(u)
+# Compute the cache name while the key builder has the original path.
+def object_name(path: &Txt) -> Txt:
     let lo = 0
     for i in 0..path.n:
         if path.b[i] == 47:
@@ -183,19 +189,38 @@ def object_name(fl: &Flat, u: int) -> Txt:
             r.put_byte(95)
     r.put_byte(95)
     let h = new_hash()
-    h.add_txt(&path)
+    h.add_txt(path)
     let x = h.hex()
     for i in 0..8:
         r.put_byte(x.b[i])
     return r
 
+# A receipt and its runtime marker are fixed-size. Read one byte beyond
+# the expected size to reject trailing data, including after short reads.
+def read_sidecar(path: &Txt, size: int) -> Txt:
+    let fd = tool_open(txt_str(path), 0, 0 as object)
+    if fd < 0:
+        return new_txt()
+    let bytes = new_buf(u8, size + 1)
+    let n = 0
+    let got = read(fd, buf_ptr(bytes), size + 1)
+    while got > 0 and n + got <= size:
+        n += got
+        got = read(fd, (int(buf_ptr(bytes)) + n) as object, size + 1 - n)
+    if close(fd) != 0 or got != 0 or n != size:
+        return new_txt()
+    let data = Txt(b=new_buf(int, size), n=size)
+    for i in 0..size:
+        data.b[i] = int(bytes[i])
+    return data
+
 # One receipt binds the key to BOTH object bytes and the runtime marker.
 # Publish it last. Interrupted writes, previous formats and missing files miss.
 def receipt_digest(dir: &Txt, name: &Txt, want: &Txt) -> Txt:
-    let have = read_file(&cache_path(dir, name, ".key"))
-    if have.n != 65 or not slice(&have, 0, 32).same(want):
+    let have = read_sidecar(&cache_path(dir, name, ".key"), 65)
+    if have.n != 65 or want.n != 32 or not binding_equal(&have, 0, want, 0):
         return new_txt()
-    let rt = read_file(&cache_path(dir, name, ".rt"))
+    let rt = read_sidecar(&cache_path(dir, name, ".rt"), 1)
     if rt.n != 1 or rt.b[0] != have.b[64] or (rt.b[0] != '0' and rt.b[0] != '1'):
         return new_txt()
     return slice(&have, 32, 64)
@@ -379,11 +404,14 @@ def build_items(fl: &Flat, a: &Ast, n: int, plan: &mut OwnPlan) -> Items:
         top = a.next[top]
     it.cimp_a = cimp.a
     it.cimp_b = cimp.b
-    # interfaces and the names in them
+    # Only the current interface needs identifier positions. Keep the
+    # scratch buffers across items, resetting both digest lanes and length.
+    let w = new_walk()
+    let sig = new_walk()
     let found: buf<int> = new_buf(int, it.count + 1)
     let nm = 0
     for x in 0..it.count:
-        let w = new_walk()
+        w.reset()
         walk_interface(&mut w, a, it.node[x], &literals, True)
         it.ia[x] = w.a
         it.ib[x] = w.b
@@ -391,7 +419,7 @@ def build_items(fl: &Flat, a: &Ast, n: int, plan: &mut OwnPlan) -> Items:
         # signatures plus the separately checked return-origin dependency.
         if small_fn(a, it.node[x]) or a.kind[it.node[x]] == int(Nk.Class):
             it.inline_node[x] = it.node[x] + 1
-            let sig = new_walk()
+            sig.reset()
             walk_interface(&mut sig, a, it.node[x], &literals, False)
             plan.shape.add(sig.a)
             plan.shape.add(sig.b)
@@ -414,6 +442,7 @@ def build_items(fl: &Flat, a: &Ast, n: int, plan: &mut OwnPlan) -> Items:
 # The keys of the files, and for each file the nodes whose small functions it gets to inline.
 class Keys:
     text: Txt
+    names: buf<Txt>
     # the nodes of file u are ext_nodes[ext_at[u] .. ext_at[u + 1])
     ext_at: buf<int>
     ext_nodes: buf<int>
@@ -483,6 +512,8 @@ def unit_keys(fl: &Flat, a: &Ast, take spans: buf<Col>, ch: &Txt, opt: int, cfc:
     let ext_nodes: buf<int> = new_buf(int, 16)
     let ne = 0
     let cfc_t = txt_of(cfc)
+    let names = new_buf(Txt, n)
+    let start = 0
     for u in 0..n:
         let sp = 0
         ext_at[u] = ne
@@ -531,7 +562,14 @@ def unit_keys(fl: &Flat, a: &Ast, take spans: buf<Col>, ch: &Txt, opt: int, cfc:
         let k = new_hash()
         k.add_txt(ch)
         k.add(opt)
-        k.add_txt(&fl.unit_name(u))
+        # Walk the newline-separated paths once, in unit order.
+        let end = start
+        while end < fl.units.n and fl.units.b[end] != 10:
+            end += 1
+        let path = slice(&fl.units, start, end)
+        start = end + 1
+        k.add_txt(&path)
+        names[u] = object_name(&path)
         k.add_txt(&cfc_t)
         k.add_words(&bodies.b, u * 33, u * 33 + 32)
         k.add(256)
@@ -554,7 +592,7 @@ def unit_keys(fl: &Flat, a: &Ast, take spans: buf<Col>, ch: &Txt, opt: int, cfc:
     else:
         prev.n = 0
     ext_at[n] = ne
-    return Keys(text=keys, ext_at=ext_at, ext_nodes=ext_nodes)
+    return Keys(text=keys, names=names, ext_at=ext_at, ext_nodes=ext_nodes)
 
 # Does the program define the number-printing runtime itself (the runtime's own tests do)?
 def defines_runtime(a: &Ast) -> bool:
@@ -578,12 +616,12 @@ def mark_inline(a: &Ast, kk: &Keys, u: int, ext: &mut buf<int>) -> void:
                     ext[c] = 1
                 c = a.next[c]
 
-# Builds the object of unit `u` into `dir`, with the key `kt`. False when the unit has findings.
-def compile_unit(prep: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, u: int, unit: &buf<int>, name: &Txt, kt: &Txt, dir: &Txt, kk: &Keys) -> bool:
+# Builds the object of unit `u` into `dir`. False when the unit has findings.
+def compile_unit(prep: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, u: int, unit: &buf<int>, dir: &Txt, kk: &Keys) -> bool:
     # the names the compiler makes end in the object's own name, so objects built at different
     # times (and numbers of files) never define the same symbol
     let tag = txt_of("_u_")
-    tag.put_all(name)
+    tag.put_all(&kk.names[u])
     let ts = txt_str(&tag)
     let ext: buf<int> = new_buf(int, prep.a.count + 1)
     mark_inline(&prep.a, kk, u, &mut ext)
@@ -596,10 +634,11 @@ def compile_unit(prep: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, u: int, u
     lw.emit_glue(t, g)
     let t2 = unit_clock()
     if lw.ver_err > 0 or lw.mc_err > 0:
-        say(f"incremental: {lw.ver_err + lw.mc_err} functions with findings in {txt_str(name)}\n")
+        say(f"incremental: {lw.ver_err + lw.mc_err} functions with findings in {txt_str(&kk.names[u])}\n")
         return False
     let obj = lw.object()
-    if not store_object(dir, name, kt, &obj, lw.uses_rt):
+    let kt = slice(&kk.text, u * 33, u * 33 + 32)
+    if not store_object(dir, &kk.names[u], &kt, &obj, lw.uses_rt):
         return False
     if t_on:
         unit_times(t1 - t0, t2 - t1, now_ms() - t2)
@@ -680,7 +719,6 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     # the stale files: those whose object is missing or built from other tokens or interfaces
     let todo: buf<int> = new_buf(int, n + 1)
     let ntodo = 0
-    let names: buf<Txt> = new_buf(Txt, n + 1)
     let cached_link = static_link and fl.modules.context.n > 0 and fl.libs.n == 0 and not fl.needs_host
     # Retain only receipt digests until the last cache write before linking.
     # Unit names are sanitized, but a newline in the directory would break
@@ -691,22 +729,20 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         if not out.same(&layout) and access(txt_str(out), 1) == 0 and access(txt_str(&layout), 4) == 0:
             verified = new_buf(Txt, n)
     for u in 0..n:
-        let name = object_name(fl, u)
         let want = slice(&kk.text, u * 33, u * 33 + 32)
         let current = False
         if u < len(verified):
             # Missing objects need their complete function bodies now.
-            if access(txt_str(&cache_path(dir, &name, ".o")), 4) == 0:
-                verified[u] = receipt_digest(dir, &name, &want)
+            if access(txt_str(&cache_path(dir, &kk.names[u], ".o")), 4) == 0:
+                verified[u] = receipt_digest(dir, &kk.names[u], &want)
             else:
                 verified[u] = new_txt()
             current = verified[u].n == 32
         else:
-            current = key_current(dir, &name, &want)
+            current = key_current(dir, &kk.names[u], &want)
         if not current:
             todo[ntodo] = u
             ntodo = ntodo + 1
-        names[u] = name
     let compiled = ntodo
     let reused = n - ntodo
     let objs = new_txt()
@@ -739,7 +775,7 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         if workers <= 1:
             for i in 0..ntodo:
                 let u = todo[i]
-                if not compile_unit(&mut prep, &mut t, &mut g, opt, u, &unit, &names[u], &slice(&kk.text, u * 33, u * 33 + 32), dir, &kk):
+                if not compile_unit(&mut prep, &mut t, &mut g, opt, u, &unit, dir, &kk):
                     return 1
             unit_phases()
         else:
@@ -772,7 +808,7 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
                     while i < ntodo and ok:
                         if owner[i] == w:
                             let u = todo[i]
-                            ok = compile_unit(&mut prep, &mut t, &mut g, opt, u, &unit, &names[u], &slice(&kk.text, u * 33, u * 33 + 32), dir, &kk)
+                            ok = compile_unit(&mut prep, &mut t, &mut g, opt, u, &unit, dir, &kk)
                         i = i + 1
                     fflush(0)
                     if ok:
@@ -796,14 +832,17 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     # the objects, and the number-printing runtime when some file calls it and none defines it
     let uses = False
     for u in 0..n:
-        let name = clone names[u]
+        let path = cache_path(dir, &kk.names[u], ".o")
         objs.put(" '")
-        objs.put_all(&cache_path(dir, &name, ".o"))
+        objs.put_all(&path)
         objs.put("'")
-        plain.put_all(&cache_path(dir, &name, ".o"))
+        plain.put_all(&path)
         plain.put_byte(10)
-        let fg = read_file(&cache_path(dir, &name, ".rt"))
-        if fg.n > 0 and fg.b[0] == 49:
+        let fg = read_sidecar(&cache_path(dir, &kk.names[u], ".rt"), 1)
+        if fg.n != 1 or (fg.b[0] != '0' and fg.b[0] != '1'):
+            say(f"incremental: invalid runtime marker for '{txt_str(&kk.names[u])}'\n")
+            return 1
+        if fg.b[0] == '1':
             uses = True
     if uses and not defines:
         let rk = new_hash()
@@ -852,7 +891,7 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     # Validate even if the layout later fails. An omitted body may now be
     # required: -2 restarts with a full tree and eager key_current checks.
     for u in 0..len(verified):
-        if verified[u].n == 32 and not file_digest(&cache_path(dir, &names[u], ".o")).same(&verified[u]):
+        if verified[u].n == 32 and not file_digest(&cache_path(dir, &kk.names[u], ".o")).same(&verified[u]):
             if t_on:
                 say(f"incremental: object verification failed after compiling {compiled}, retrying\n")
             return -2
@@ -870,7 +909,7 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         # `cc` made this one: DWARF from the line tables of the objects and the symbols it kept
         let dbg = new_txt()
         for u in 0..n:
-            let ob = read_file(&cache_path(dir, &clone names[u], ".o"))
+            let ob = read_file(&cache_path(dir, &kk.names[u], ".o"))
             let sec = elf_section_bytes(&ob, ".cf_lines")
             dbg.put_all(&sec)
         let exe = read_file(out)

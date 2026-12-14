@@ -1,0 +1,31 @@
+# Tea only needs whole-file reads and the current directory on Darwin.
+from host_io import tool_open
+from libc import access, getcwd of c
+
+def txt_of(s: &str) -> Txt:
+    let t = new_txt()
+    t.put(s)
+    return t
+
+def copy_txt(t: &Txt) -> Txt:
+    let out = new_txt()
+    out.put_all(t)
+    return out
+
+# Follow input aliases as before. lock_bytes owns the descriptor and
+# rejects partial reads and close failures even for unlocked manifests.
+def read_file(path: &Txt) -> Txt:
+    let file = txt_str(path)
+    if access(file, 4) == 0:
+        try:
+            let data = lock_bytes(tool_open(file, 0, 0 as object), &file)
+            return txt_of(&data)
+        except Error as err:
+            return Txt(b=new_buf(int, 1), n=-1)
+    return Txt(b=new_buf(int, 1), n=-1)
+
+def pwd_of() -> Txt:
+    let bytes = new_buf(u8, 4096)
+    if int(getcwd(buf_ptr(bytes), len(bytes))) == 0:
+        return new_txt()
+    return txt_of(&(buf_ptr(bytes) as str))

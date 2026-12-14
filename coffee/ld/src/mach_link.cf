@@ -6,6 +6,7 @@ from asm import *
 from asm_a64 import *
 from elf import *
 from col import *
+from ldcore import *
 from cstr import *
 from files import *
 
@@ -122,7 +123,8 @@ def mach_symbols(b: &Txt, arm: bool, base: int, o: &mut Obj, seen: &mut Col,
             if kind != 1 or addr != 0:
                 return False
             continue
-        if (kind != 0x010f and kind != 0x011f) or addr < 0 or addr >= len(starts) or (arm and addr % 4 != 0):
+        let value = ld_symbol_rva(base, addr, len(starts))
+        if (kind != 0x010f and kind != 0x011f) or value < 0 or addr == len(starts) or (arm and addr % 4 != 0):
             return False
         if o.s_def[id - 2] >= 0:
             say(f"macho: duplicate definition _{txt_str(&name)}\n")
@@ -132,7 +134,7 @@ def mach_symbols(b: &Txt, arm: bool, base: int, o: &mut Obj, seen: &mut Col,
         starts[addr] = 1
         # nlist has no function size. The writer only needs a checked
         # upper bound for direct calls and references to the constant pool.
-        o.define(id, base + addr, len(starts) - addr)
+        o.define(id, value, len(starts) - addr)
         if kind == 0x010f:
             o.s_pub[id - 2] = 1
     return starts[0] != 0 and align_to(pos, 8) == b.n and mach_zeros(b, pos, b.n)
@@ -154,22 +156,24 @@ def mach_code(b: &Txt, arm: bool, a: &mut Asm, index: &buf<int>, starts: &buf<u8
         let info = rd32(b, r + 4)
         let id = info & 0xffffff
         let kind = info >> 24
-        if at < next or at > len(starts) - 4 or (arm and at % 4 != 0) or id >= len(index):
+        if (arm and at % 4 != 0) or id >= len(index):
             return False
-        let word = rd32(b, code + at)
         let begin = at
-        let end = at + 4
+        let width = 4
         if kind == 0x2d and index[id] >= 2:
             if not arm:
                 begin -= 1
         elif pool > 0 and id == 0 and not arm and kind == 0x1d:
             begin -= 3
         elif pool > 0 and id == 0 and arm and kind == 0x3d:
-            end += 4
+            width = 8
         else:
             return False
-        if begin < next or end > len(starts):
+        # Include any x86 opcode bytes in the overlap check.
+        let end = ld_field_end(next, begin, at - begin + width, len(starts))
+        if end < 0:
             return False
+        let word = rd32(b, code + at)
         for i in begin + 1..end:
             if starts[i] != 0:
                 return False
@@ -222,14 +226,17 @@ def mach_code(b: &Txt, arm: bool, a: &mut Asm, index: &buf<int>, starts: &buf<u8
 def mach_add(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Col) -> bool:
     if not mach_layout(b, arm):
         return False
-    let base = align_to(a.c.n, 16)
     let size = rd64(b, 144)
+    let base = ld_place(a.c.n, 16, size, 0x7fffffff)
+    if base < 0:
+        return False
     let pool = 0
-    let ro = o.ro.n
+    let alignment = 1
     if rd32(b, 96) == 2:
         pool = rd64(b, 224)
-        ro = align_to(ro, 16)
-    if base + size + ro + pool > 0x7fffffff:
+        alignment = 16
+    let ro = ld_place(o.ro.n, alignment, pool, 0x7fffffff - base - size)
+    if ro < 0:
         return False
     let tab = 32 + rd32(b, 36) + 24
     let index = new_buf(int, rd32(b, tab + 12))

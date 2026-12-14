@@ -54,6 +54,8 @@ coffee2 -c header.h [-o output.cfc]
 | `x86_64-linux-ms` | 在 ELF 中测试 Win64 调用约定。 |
 | `loongarch64-linux`、`ppc64le-linux`、`mips64el-linux` | [实验标量目标](../architecture/targets.md) 须写全名。默认生成静态 ELF64 可执行文件，`--emit-obj` 生成[受限的 ELF64 对象](../architecture/scalar-objects.md)。 |
 
+用 `--features=fast,trace`、`--test` 和 `-g` 控制 `when` 条件。导入按输出目标选择。仅需单个后端时参见[构建预设](profiles.zh-CN.md)。Intel 与 ARM64 macOS 支持 `--no-cc` 直接链接纯函数和只读常量，也可配合 `--link-objects` 使用。
+
 [可移植目标](portable-targets.zh-CN.md)包含独立模块 `wasm32-none` 和九个原生对象目标。`--emit-obj` 可选择 `x86_64-macos`、`aarch64-macos`、`aarch64-windows`，或将 `x86_64`、`aarch64`、`riscv64` 之一与 `-freebsd` 或 `-none` 组合。`--target=aarch64-windows --no-cc` 直接生成 EXE。用 `--target=aarch64-macos --link-objects a.o b.o --emit-obj -o combined.o` 合并部分 Mach-O 对象，也可选择 Intel macOS。
 
 ### 实验标量目标

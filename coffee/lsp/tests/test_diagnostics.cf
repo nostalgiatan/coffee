@@ -60,11 +60,16 @@ def main() -> int:
     change(fd, 2, "def main() -> int:\r\n    return len(\"😀\") + missing\r\n")
     change(fd, 3, "def main() -> int:\n    let a = \"item\"\n    del a\n    return len(a)\n")
     change(fd, 4, "def main() -> int:\n    return 0\n")
+    change(fd, 5, "when host.arch != \"wasm32\" and target.arch == \"wasm32\" and build.debug and build.test and build.feature(\"b\"):\n    def main() -> int:\n        return missing\nelse:\n    from absent import x\n")
+    change(fd, 6, "# header\nwhen build.unknown:\n    let x = 1\n")
+    change(fd, 7, "when build.test:\n    def main() -> int: return 0\n")
     request(fd, 5, "shutdown")
     request(fd, 6, "textDocument/definition")
     wire_write_fd(fd, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}")
     input.close()
-    if system("cflsp < in > out") != 0:
+    if system("! cflsp --features=a,,b < in > rejected 2> errors && test ! -s rejected && test -s errors") != 0:
+        return 1
+    if system("cflsp --target=wasm32-none --features=a,b --test -g < in > out") != 0:
         return 1
     let output = File.open("out")
     let stream = output.fd
@@ -78,6 +83,9 @@ def main() -> int:
     expect_issue(stream, 2, "E200", 1, 23)
     expect_issue(stream, 3, "E301", 3, 15)
     expect_issue(stream, 4, "", 0, 0)
+    expect_issue(stream, 5, "E200", 2, 15)
+    expect_issue(stream, 6, "invalid when condition", 1, 0)
+    expect_issue(stream, 7, "", 0, 0)
     expect_id(stream, 5)
     expect_error(stream, -32600)
     if wire_read_fd(stream) != "":

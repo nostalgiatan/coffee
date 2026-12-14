@@ -137,7 +137,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/coffee2"
           node coffee/driver/tests/test_wasm.mjs "$RUNNER_TEMP/coffee2" "$RUNNER_TEMP/wasm"
           coffee/driver/tools/bare-x86_64.sh "$RUNNER_TEMP/coffee2" "$RUNNER_TEMP/bare"
-          coffee/jit/portable/test-linux.sh "$RUNNER_TEMP/coffee2" "$RUNNER_TEMP/jit"
+          coffee/driver/tools/profile-checks.sh "$RUNNER_TEMP/coffee2" "$RUNNER_TEMP/profiles"
           coffee/driver/tools/portable-checks.sh "$RUNNER_TEMP/coffee2" "$RUNNER_TEMP/objects"
       - uses: actions/upload-artifact@v7
         with:
@@ -199,6 +199,12 @@ jobs:
           "$RUNNER_TEMP/check"
       - name: Link and run the native compiler and language server
         run: |
+          app=objects/direct.${{ matrix.cpu }}-macos
+          chmod +x "$app"
+          codesign --verify --verbose "$app"
+          rc=0
+          "$app" || rc=$?
+          test "$rc" = 42
           sh objects/mac/link.sh
           sh objects/mac/smoke.sh
       - name: Link Tea and exercise a local package

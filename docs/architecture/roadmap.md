@@ -50,7 +50,7 @@ The [validation record](validation.md) lists the coverage and remaining gaps.
 
 | Area | Verified | Next check |
 |---|---|---|
-| [Portable targets](../reference/portable-targets.md) | ARM64 PE, partial Mach-O links, Mac and Windows ARM64 tool objects, x86-64 QEMU boot and Wasm strings, buffers and integer imports. | Extend Mac partial linking to writable data, test FreeBSD ARM64 and RV64 startup, and package native tools. |
+| [Portable targets](../reference/portable-targets.md) | ARM64 PE, partial and self-contained Mach-O links, Mac and Windows ARM64 tool objects, x86-64 QEMU boot and Wasm strings, buffers and integer imports. | Extend Mac partial linking to writable data, test FreeBSD ARM64 and RV64 startup, and package native tools. |
 | Persistent HTTP | [cfserver](../../apps/cfserver/README.md) handles 32 peers and up to 100 ordered requests per connection. The stress client checks fragmented bodies, pipelining and explicit close. | Measure tail latency, throughput and memory with mixed client speeds. |
 | Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops and integer ranges. Frames retain integers, booleans, strings and directly constructed owners with simple fields. | Check cleanup for arbitrary owners and exception paths before accepting waits inside `with` and `try`. |
 | Networking | [HTTP clients and WebSocket server](../../library/std/README.md#tcp-and-http) have bounded framing. [TLS and HTTPS](../../library/tls/README.md) use an optional Linux dependency. | Exercise interoperability, measure slow-peer behavior and add a Windows TLS backend. |
@@ -58,11 +58,17 @@ The [validation record](validation.md) lists the coverage and remaining gaps.
 | LSP | [Incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) operate on open snapshots. | Index unopened files and measure the latency of large renames. |
 | Rule service | [cfrules](../../apps/cfrules/README.md) stages a trusted replacement on Linux and keeps the working version on failure. | Measure concurrent evaluations and reload latency. |
 
-[Four paired builds](../explanation/performance.md#host-builds) put the entry
-edit at 139.2 ms, down from 151.6 ms. Full builds took 1.43 s. Profile
-source expansion (41 ms), front-end checks (20 ms) and static linking
-(20.5 ms) next. Track the empty cache separately (1.97 s). The targets
-remain 100 ms for an edit and 1 s for a full build.
+[Four paired builds](../explanation/performance.md#profile-builds) measured
+144.7 ms per edit and 1.452 s per full build. Profile flattening (46.5 ms)
+before changing the cache format. Keep the cold build (1.981 s) separate.
+The targets remain 100 ms and 1 s.
+
+[Profiles](../reference/profiles.md) use compile-time selection to remove
+unused imports. Extend them beyond Linux after testing the host adapters.
+The next [native library experiment](cflib.md) needs a producer that binds
+an object's calling convention to its declaration. Keep the shared linker
+checks independent of file format. Validate layout replay separately on
+each format before extending it beyond Linux ELF.
 
 **Compiler priorities.** The measurements below come from the previous round
 or earlier. The [single-process baseline](../explanation/performance.md) at

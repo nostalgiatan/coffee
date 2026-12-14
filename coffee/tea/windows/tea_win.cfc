@@ -8,6 +8,7 @@ c def tea_lock_kind(path: str) -> int:
 c def tea_lock_open(path: str) -> int:
 c def tea_test_path(path: str) -> int:
 c def tea_same_name(left: str, right: str) -> int:
+c def tea_publish_build(source: str, path: str) -> int:
 c def tea_clear_result(path: str) -> int:
 c def tea_pack_member(path: str) -> int:
 c def tea_pack_cwd() -> int:

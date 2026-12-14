@@ -1,0 +1,62 @@
+# Run with the driver under test first on PATH. Two units share a basename
+# but must retain independent object keys and runtime markers.
+from cstr import *
+from files import *
+from flat import *
+from libc import system, chdir, mkdir, getpid of c
+
+def check_build(compiled: int, value: int) -> bool:
+    let status = system("coffee2 entry.cf --static -j 1 --verify --time --incremental obj -o app > build.log 2>&1")
+    let log = read_file(&txt_of("build.log"))
+    let clue = f"incremental: {compiled} compiled, {3 - compiled} reused"
+    if status == 0 and find_in(&log, 0, log.n, &clue) >= 0 and system("./app") == value * 256:
+        return True
+    say(f"expected {clue}, exit {value}\n{txt_str(&log)}")
+    return False
+
+def sidecar(unit: &str, ext: &str) -> Txt:
+    let name = txt_of("value_")
+    name.put_all(&slice(&cache_digest(&txt_of(unit)), 0, 8))
+    return cache_path(&txt_of("obj"), &name, ext)
+
+def repair(path: &Txt, size: int, image: &Txt) -> bool:
+    let original = read_file(path)
+    if original.n != size:
+        say(f"unexpected size for {txt_str(path)}\n")
+        return False
+    # A valid prefix must not conceal a trailing byte. A short read must
+    # not inherit bytes from a previous unit's receipt.
+    for i in 0..2:
+        let damaged = copy_txt(&original)
+        if i == 0:
+            damaged.put_byte(0)
+        else:
+            damaged.n -= 1
+        if not write_complete(path, &damaged) or not check_build(1, 11):
+            return False
+        if not file_matches(path, &original) or not file_matches(&txt_of("app"), image):
+            return False
+    return True
+
+def main() -> int:
+    let dir = f"receipt-case-{getpid()}"
+    if mkdir(dir, 493) != 0 or chdir(dir) != 0 or system("mkdir left right") != 0:
+        return 1
+    let head = "import left.value as a\nimport right.value as b\ndef main() -> int: return a.get() + b.get() + "
+    write_file(&txt_of("entry.cf"), &txt_of(&(head + "0\n")))
+    write_file(&txt_of("left/value.cf"), &txt_of("def get() -> int: return 4\n"))
+    write_file(&txt_of("right/value.cf"), &txt_of("def get() -> int: return 7\n"))
+    if not check_build(3, 11):
+        return 2
+    let image = read_file(&txt_of("app"))
+    if not repair(&sidecar("./left/value.cf", ".key"), 65, &image):
+        return 3
+    if not repair(&sidecar("./right/value.cf", ".rt"), 1, &image):
+        return 4
+    write_file(&txt_of("entry.cf"), &txt_of(&(head + "1\n")))
+    if not check_build(1, 12):
+        return 5
+    write_file(&txt_of("entry.cf"), &txt_of(&(head + "0\n")))
+    if not check_build(1, 11) or not file_matches(&txt_of("app"), &image):
+        return 6
+    return 0

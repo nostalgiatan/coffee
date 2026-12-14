@@ -3,8 +3,8 @@
 For Intel and ARM64 Macs and Windows ARM64, see the [trusted C embedding
 preview](../../docs/reference/portable-targets.md#build-the-host-previews).
 The [native probe](portable/host.c) exercises callbacks, replacement, unload
-and close from one thread. These ports require a matching CIR runtime and
-do not include the isolated worker.
+and close from one thread. These ports require a matching CIR runtime.
+[Child calls](#portable-child-calls) support crash and timeout recovery.
 
 On Linux, `cfjit prog.cir` runs a `.cir` module: it reads the IR object, generates machine code in memory, loads the flat image and calls `main`. No front end, no linker, no C library.
 
@@ -19,6 +19,21 @@ empty image cache, cache hits, loop time and peak RSS. The [product roadmap](../
 tracks instance isolation and future work. Use the [C API](include/cfjit.h)
 or the official [Rust](bindings/rust/README.md) and [Python](bindings/python/README.md)
 bindings. See [build and test instructions](bindings/README.md) for Linux hosts.
+
+## Portable child calls
+
+For trusted single-threaded hosts on Linux, macOS and Windows ARM64, link
+the [portable object](portable/build.sh) with [host I/O](portable/io.c)
+and implement `cfjit_worker_setup`. The [example](portable/host.c) calls
+`cfjit_portable_run` with CIR bytes, an entry name, integer arguments,
+a result pointer (NULL for void) and a timeout in milliseconds (0 waits).
+A failure leaves the result unchanged. See [status codes](portable/worker.h).
+
+POSIX requires a waitable child and callbacks usable after fork. Windows
+hosts dispatch `--worker-child` before normal startup and link the process
+adapter shown in [the test](portable/test-windows.cmd). Each call supervises
+only its direct child. A process boundary contains a crash but grants no
+sandbox restrictions. For multithreaded Linux embedders use the POSIX API below.
 
 ## Windows x86-64 preview
 

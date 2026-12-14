@@ -1,0 +1,56 @@
+# Darwin retains argv for the process lifetime. Read the original words
+# directly, including empty arguments and arbitrary bytes after --.
+from tea_host import tea_arg of c
+
+class Args:
+    n: int
+
+    def get(self, i: int) -> Txt:
+        return txt_of(&(tea_arg(i) as str))
+
+    def is(self, i: int, want: &str) -> bool:
+        return self.get(i).is(want)
+
+def read_args() -> Args:
+    let n = 0
+    while int(tea_arg(n)) != 0:
+        n += 1
+    return Args(n=n)
+
+def cut(t: &Txt, lo: int, hi: int) -> Txt:
+    let out = new_txt()
+    for i in lo..hi:
+        out.put_byte(t.b[i])
+    return out
+
+# Job counts and version components share the signed 32-bit limit.
+def parse_int(w: &Txt) -> int:
+    let value = 0
+    for i in 0..w.n:
+        let digit = w.b[i] - '0'
+        if digit < 0 or digit > 9:
+            return -1
+        value = value * 10 + digit
+        if value > 2147483647:
+            return -1
+    return value
+
+def command_text(t: &Txt) -> str:
+    let s = str_alloc(t.n)
+    for i in 0..t.n:
+        str_put(s, i, t.b[i])
+    return s
+
+def printable(w: &Txt) -> bool:
+    for i in 0..w.n:
+        if w.b[i] < 32 or w.b[i] > 126:
+            return False
+    return True
+
+def txt_ends_with(w: &Txt, tail: &str) -> bool:
+    if w.n < len(tail):
+        return False
+    for i in 0..len(tail):
+        if w.b[w.n - len(tail) + i] != ch(tail, i):
+            return False
+    return True

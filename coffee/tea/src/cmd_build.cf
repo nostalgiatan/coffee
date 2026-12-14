@@ -12,6 +12,13 @@
 from std.process import Command
 from libc import fflush of c
 from build_args import *
+from std.sha256 import sha256
+
+def compiler_selection(cmd: &mut Command, s: &Selection) -> void:
+    if s.enabled.n > 0:
+        cmd.arg(f"--features={txt_str(&s.enabled)}")
+    if s.target.n > 0:
+        cmd.arg(f"--target={txt_str(&s.target)}")
 
 def compiler_includes(cmd: &mut Command, paths: &Txt) -> void:
     let start = 0
@@ -25,18 +32,42 @@ def dispatch_failed(err: Error) -> int:
     say(f"tea: {err.note}\n")
     return 1
 
+# A compiler that exits successfully without writing its output must
+# never cause a previous selection to be executed. Publish only a fresh
+# file and keep the last successful executable intact on failure.
+def compile_selected(cmd: &mut Command, out: &str) -> int raises Error:
+    let fs = std_fs()?
+    let stage = f"target/.tea-build-{fs.pid}"
+    if syscall(fs.mkdir_at, -100, int(stage as object), 448) != 0:
+        raise Error(1, f"cannot stage {stage}")
+    let file = f"{stage}/bin"
+    cmd.arg(file)
+    let rc = 1
+    try:
+        rc = cmd.run()
+        if rc == 0 and (not jit_nonempty(&txt_of(&file)) or syscall(fs.rename_at2, -100, int(file as object), -100, int(out as object), 0) != 0):
+            say(f"tea: cannot publish compiler output {out}\n")
+            rc = 1
+    except Error as err:
+        rc = dispatch_failed(err)
+    remove_file(&txt_of(&file))
+    remove_file(&txt_of(&(file + ".o")))
+    syscall(fs.unlink_at, -100, int(stage as object), 512)
+    return rc
+
 @catch(dispatch_failed)
 def run_build(a: &Args) -> int:
-    let b = parse_build(a)
+    let b = build_options(a, True)
     if b.bad > 0:
         return 2
-    let pr = project_with_lock(False, b.mode)
+    let pr = selected_project(False, b.mode, &mut b.selection)
     if pr.bad:
         return 1
     let cmd = Command.new(txt_str(&b.compiler))
     cmd.arg(txt_str(&pr.main))
     compiler_includes(&mut cmd, &b.inc)
     compiler_includes(&mut cmd, &pr.inc)
+    compiler_selection(&mut cmd, &b.selection)
     if b.level.n > 0:
         cmd.arg(txt_str(&b.level))
     if b.jobs > 0:
@@ -45,7 +76,8 @@ def run_build(a: &Args) -> int:
     let out = "/dev/null"
     if b.check:
         cmd.arg("--verify")
-        cmd.arg("--emit-obj")
+        if not b.selection.target.is("wasm32-none"):
+            cmd.arg("--emit-obj")
     else:
         let dir = "build"
         let cache = "obj"
@@ -53,19 +85,27 @@ def run_build(a: &Args) -> int:
             dir = "debug"
             cache = "obj-debug"
             cmd.arg("-g")
-        else:
+        elif not b.selection.target.is("wasm32-none"):
             cmd.arg("--align")
         if not target_directory(&dir):
             return 1
         out = f"target/{dir}/{txt_str(&pr.name)}"
-        if not b.whole:
+        # Some targets (including PE) have no incremental linker. On the
+        # host, never share parsed modules or objects across feature sets.
+        if not b.whole and b.selection.target.n == 0:
+            if b.selection.enabled.n > 0:
+                cache += "-" + sha256(&txt_str(&b.selection.enabled))
             if not target_directory(&cache):
                 return 1
             cmd.arg("--incremental")
             cmd.arg(f"target/{cache}")
     cmd.arg("-o")
-    cmd.arg(out)
-    let rc = cmd.run()?
+    let rc = 0
+    if not b.check and (b.selection.enabled.n > 0 or b.selection.target.n > 0 or not b.selection.defaults or not b.compiler.is("coffee2")):
+        rc = compile_selected(&mut cmd, &out)?
+    else:
+        cmd.arg(out)
+        rc = cmd.run()?
     if rc != 0:
         say(f"tea: {txt_str(&b.compiler)} exited {rc}\n")
         return 1

@@ -2,7 +2,13 @@
 # comments, literal boundaries and continuations. No identifier substitution.
 from build_config import *
 from lexer import *
-from cstr import *
+
+# Keys and values here are validated ASCII, independent of host path encoding.
+def when_ascii(src: &Txt, lo: int, hi: int) -> str:
+    let s = str_alloc(hi - lo)
+    for i in lo..hi:
+        str_put(s, i - lo, src.b[i])
+    return s
 
 # The common path needs no second token stream.
 def may_have_when(src: &Txt) -> bool:
@@ -26,7 +32,7 @@ def when_string(src: &Txt, t: &Tokens, at: int) -> str:
     for i in t.start[at] + 1..t.end[at] - 1:
         if not config_name_byte(src.b[i]):
             return ""
-    return span_str(src, t.start[at] + 1, t.end[at] - 1)
+    return when_ascii(src, t.start[at] + 1, t.end[at] - 1)
 
 def when_truth(flag: bool) -> int:
     if flag:
@@ -79,7 +85,7 @@ def when_atom(cfg: &BuildConfig, src: &Txt, t: &Tokens, lo: int, hi: int) -> int
             actual = "64"
             if cfg.cpu == "wasm32":
                 actual = "32"
-            value = span_str(src, t.start[lo + 4], t.end[lo + 4])
+            value = when_ascii(src, t.start[lo + 4], t.end[lo + 4])
     if len(actual) == 0 or len(value) == 0:
         return -1
     return when_truth((actual == value) == (t.kind[lo + 3] == int(Tk.EqEq)))

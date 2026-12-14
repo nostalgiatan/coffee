@@ -3,6 +3,9 @@ from drive import *
 from cstr import *
 from files import *
 from flat import *
+from conditions import may_have_when, select_suites
+from selection import suite_shifts
+from col import new_col
 from nested import *
 from json_decode import *
 from args import *
@@ -96,14 +99,63 @@ def reference_query(args: &Args, path: &str, query: LspQuery, offset: int, name:
         raise Error(-32803, "Reference result exceeds LSP size limit")
     return reply
 
-def snapshot_flat(args: &Args, reader: def(&Txt) -> Txt) -> Flat:
-    let fl = new_flat()
-    fl.platform = lsp_system()
-    fl.source_reader = reader
+# This is the architecture of the server executable, before any editor
+# target override. All three host adapters use the same build-time value.
+def lsp_cpu() -> str:
+    when target.arch == "aarch64":
+        return "aarch64"
+    elif target.arch == "riscv64":
+        return "riscv64"
+    elif target.arch == "loongarch64":
+        return "loongarch64"
+    elif target.arch == "mips64el":
+        return "mips64el"
+    elif target.arch == "ppc64le":
+        return "ppc64le"
+    else:
+        return "x86_64"
+
+# Validate before starting the protocol. Only a captured snapshot may
+# open a file-valued -I, since the driver can print archive diagnostics.
+def lsp_options(args: &Args, fl: &mut Flat, load: bool) -> bool:
+    fl.cfg.host(lsp_system(), lsp_cpu())
     let i = 1
     while i < args.n:
-        fl.add_dir(&lsp_include(&args.get(i + 1)))
-        i += 2
+        let arg = args.get(i)
+        if arg.is("-I"):
+            i += 1
+            if i >= args.n:
+                return False
+            let dir = lsp_include(&args.get(i))
+            if dir.n <= 0:
+                return False
+            if load:
+                fl.add_dir(&dir)
+        elif arg.is("--test"):
+            fl.cfg.test = True
+        elif arg.is("-g"):
+            fl.cfg.debug = True
+        elif starts_with(&command_text(&arg), "--target="):
+            if not fl.cfg.select(&slice(&arg, 9, arg.n)):
+                return False
+        elif starts_with(&command_text(&arg), "--features="):
+            if not fl.cfg.add_features(&slice(&arg, 11, arg.n)):
+                return False
+        else:
+            return False
+        i += 1
+    fl.platform = fl.cfg.system
+    return True
+
+def valid_lsp_args(args: &Args) -> bool:
+    let fl = new_flat()
+    return lsp_options(args, &mut fl, False)
+
+def snapshot_flat(args: &Args, reader: def(&Txt) -> Txt) -> Flat:
+    let fl = new_flat()
+    fl.source_reader = reader
+    if not lsp_options(args, &mut fl, True):
+        fl.count_error()
     return fl
 
 # Follow compile_request through ownership checking. No object generation,
@@ -126,6 +178,16 @@ def check_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset:
         if not write_all_fd(1, &("\n" + items)):
             return 2
         return 0
+    let shifts = new_col()
+    if query == LspQuery.Diagnostics and may_have_when(&src):
+        # Give diagnostic_report the same spelling that went into binding.
+        # It can then undo alias rewrites before we restore indentation.
+        let selected = select_suites(&fl.cfg, &src, &txt_of(path))
+        if selected.n < 0:
+            return 1
+        shifts = suite_shifts(&src, &selected)
+        src = take selected
+        fl.conditional = True
     let snap = include_snapshot(fl, &src, &txt_of(&dirname(path)), &txt_of(path))
     let tokens = new_tokens()
     if snap.fl.errs == 0:
@@ -149,6 +211,15 @@ def check_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset:
     let globals = new_globals()
     let prep = prepare_ast(tree, snap.fl.cfc_str(), &mut types, &mut globals)
     if not prep.ok:
+        # Private worker output only. Emit changes in indentation after
+        # the findings, leaving the first dependency message intact.
+        if shifts.n > 0:
+            let changes = StringBuilder.new()
+            for line in 1..shifts.n:
+                if shifts.b[line] != shifts.b[line - 1]:
+                    changes.append(&f"@shift {line} {shifts.b[line]}\n")
+            if not write_all_fd(1, &changes.build()):
+                return 2
         return 1
     return 0
 
@@ -181,6 +252,16 @@ def finding(text: &str, row: int, column: int, message: &str) -> str:
 # file. A flattened-only column is deliberately anchored at line start.
 def diagnostic_json(path: &str, text: &str, report: &str) -> str:
     let lines = split_lines(report)
+    let starts = new_col()
+    let shifts = new_col()
+    for i in 0..lines.len:
+        let change = &lines.items[i]
+        if starts_with(change, "@shift "):
+            for j in 7..len(*change):
+                if change[j] == 32:
+                    starts.push(decimal_at(change, 7))
+                    shifts.push(decimal_at(change, j + 1))
+                    break
     let prefix = path + ":"
     let out = StringBuilder.new()
     out.append("[")
@@ -204,6 +285,11 @@ def diagnostic_json(path: &str, text: &str, report: &str) -> str:
                     column = decimal_at(&mark, k + 9)
                     if column > 0:
                         column -= 1
+                        let run = 0
+                        while run < starts.n and starts.b[run] <= row:
+                            run += 1
+                        if run > 0:
+                            column += shifts.b[run - 1]
                     break
             if i + 3 < lines.len and starts_with(&lines.items[i + 3], "  help: "):
                 message = message + " " + str_slice(&lines.items[i + 3], 8, len(lines.items[i + 3]))

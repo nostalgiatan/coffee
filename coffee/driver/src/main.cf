@@ -3,10 +3,12 @@
 # The host supplies the default target and NUL-separated arguments.
 # The flattener records each resolved source once, retaining every import binding.
 from drive import *
-from scalar import *
-from scalar_link import link_scalar_files
-from mach_link import link_macho_files
-from wasm import wasm_program
+when not build.feature("coffee.single"):
+    from scalar import *
+    from scalar_link import link_scalar_files
+    from mach_link import link_macho_files
+    from mach_exe import link_mach_executable
+    from wasm import wasm_program
 from cirgen import *
 from minrt import *
 from cstr import *
@@ -21,7 +23,8 @@ from alias import *
 from incr import *
 from timing import *
 from static_link import *
-from pe import pe_link, pe_libraries, link_pe_arm64
+when not build.feature("coffee.single"):
+    from pe import pe_link, pe_libraries, link_pe_arm64
 from cheader import *
 from libc import fflush, system, exit of c
 
@@ -107,14 +110,30 @@ class Cli:
                 out.put("a.out")
         return out
 
+# This is the target of the compiler being built, independent of the
+# architecture on which that compiler will run.
+when build.feature("coffee.single"):
+    def configured_backend() -> str:
+        when build.feature("coffee.aarch64"):
+            return "aarch64-linux"
+        elif build.feature("coffee.riscv64"):
+            return "riscv64-linux"
+        else:
+            return "x86_64-linux"
+
 def parse_cli(fl: &mut Flat) -> Cli:
     let cli = Cli(scalar=0, wasm=False, link_only=False, objects=new_txt(), input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), jobs=0, static_link=False, dynamic=False, auto_static=False, emit_cir=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
-    let host_cpu = "x86_64"
-    if target_arch == arch_aarch64():
-        host_cpu = "aarch64"
-    elif target_arch == arch_riscv64():
-        host_cpu = "riscv64"
-    fl.cfg.host(driver_system(), host_cpu)
+    when target.arch == "aarch64":
+        fl.cfg.host(driver_system(), "aarch64")
+    elif target.arch == "riscv64":
+        fl.cfg.host(driver_system(), "riscv64")
+    else:
+        fl.cfg.host(driver_system(), "x86_64")
+    when build.feature("coffee.single"):
+        let backend = txt_of(&configured_backend())
+        fl.cfg.select(&backend)
+        set_target(&backend)
+        set_ld_arch(target_arch)
     let raw = cmdline()
     let words = new_txt()
     # one word per line
@@ -249,12 +268,18 @@ def parse_cli(fl: &mut Flat) -> Cli:
                     say(f"error: unknown target '{txt_str(&tn)}' (known: {target_names()}, loongarch64-linux, ppc64le-linux, mips64el-linux, wasm32-none)\n")
                     cli.set_bad()
                     return cli
-                cli.scalar = scalar_machine(&tn)
-                cli.wasm = tn.is("wasm32-none")
-                if cli.scalar != 0 or cli.wasm:
-                    set_vector_loops(False)
-                    set_strength(0)
-                    continue
+                when not build.feature("coffee.single"):
+                    cli.scalar = scalar_machine(&tn)
+                    cli.wasm = tn.is("wasm32-none")
+                    if cli.scalar != 0 or cli.wasm:
+                        set_vector_loops(False)
+                        set_strength(0)
+                        continue
+                else:
+                    if fl.cfg.system != os_linux() or fl.cfg.ms or fl.cfg.extensions != 0 or f"{fl.cfg.cpu}-linux" != configured_backend():
+                        say(f"error: this compiler only supports {configured_backend()}\n")
+                        cli.set_bad()
+                        return cli
                 let st = set_target(&tn)
                 if st == 1:
                     say(f"error: unknown target '{txt_str(&tn)}' (known: {target_names()}, loongarch64-linux, ppc64le-linux, mips64el-linux, wasm32-none)\n")
@@ -305,11 +330,17 @@ def dir_of(path: &Txt) -> Txt:
     return slice(path, 0, cut)
 
 def usage() -> int:
+    when build.feature("coffee.single"):
+        say(f"usage: coffee2 input.cf [--target={configured_backend()}] [-I dir] [-o output] [--emit-obj|--emit-cir|--emit-flat] [--features=a,b] [--test]\n")
+        return 2
     if windows_driver():
-        say("usage: coffee2.exe input.cf [--emit-obj|--emit-cir|--emit-flat] [--no-cc] [-o output] [-I dir] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target=x86_64-windows]\n")
+        let win_cpu = "x86_64"
+        when target.arch == "aarch64":
+            win_cpu = "aarch64"
+        say(f"usage: coffee2.exe input.cf [--emit-obj|--emit-cir|--emit-flat] [--no-cc] [-o output] [-I dir] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows]\n")
         fflush(0)
         return 2
-    say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc] [-O0|-O1|-O2|-O3] [--emit-obj] [--emit-cir] [--emit-flat] [--lines file] [--incremental dir] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... --emit-obj [-o combined.o]\n       coffee2 -c header.h [-o output.cfc]\n")
+    say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc] [-O0|-O1|-O2|-O3] [--emit-obj] [--emit-cir] [--emit-flat] [--lines file] [--incremental dir] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h [-o output.cfc]\n")
     fflush(0)
     return 2
 
@@ -335,40 +366,53 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         return usage()
     if fl.errs > 0:
         return 1
-    if cli.link_only:
-        let partial = target_os == os_macos() and cli.scalar == 0 and not cli.wasm and cli.emit_only and not cli.static_link
-        let scalar = scalar_object_machine(cli.scalar) and not cli.emit_only and not windows_driver()
-        if (not scalar and not partial) or cli.objects.n == 0 or cli.flat_only or cli.dynamic or cli.cache.n > 0 or cli.gen_cfc or cli.have_c or cli.emit_cir or cli.debug or cli.stats or cli.lint or target_sandbox or elf_hide or cli.lines_path.n > 0 or fl.static_inputs.n > 0 or fl.dirs.n > 0:
-            say("error: --link-objects requires scalar Linux objects or macOS objects with --emit-obj\n")
-            return 1
-        if partial:
-            let combined = link_macho_files(&cli.objects, target_arch == arch_aarch64())
-            if combined.n == 0:
+    when not build.feature("coffee.single"):
+        if cli.link_only:
+            let mach_input = target_os == os_macos() and cli.scalar == 0 and not cli.wasm and not cli.static_link
+            let partial = mach_input and cli.emit_only and not cli.dynamic
+            let direct = mach_input and not cli.emit_only and use_builtin_dynamic
+            let scalar = scalar_object_machine(cli.scalar) and not cli.emit_only and not windows_driver()
+            if (not scalar and not partial and not direct) or cli.objects.n == 0 or cli.flat_only or (cli.dynamic and not direct) or cli.cache.n > 0 or cli.gen_cfc or cli.have_c or cli.emit_cir or cli.debug or cli.stats or cli.lint or target_sandbox or elf_hide or cli.lines_path.n > 0 or fl.static_inputs.n > 0 or fl.dirs.n > 0:
+                say("error: --link-objects requires scalar Linux objects or macOS objects with --emit-obj or --no-cc\n")
+                return 1
+            if partial or direct:
+                let combined = link_macho_files(&cli.objects, target_arch == arch_aarch64())
+                if combined.n == 0:
+                    return 1
+                phase("link")
+                let path = cli.out_path()
+                if direct:
+                    let app = link_mach_executable(&combined, target_arch == arch_aarch64())
+                    if app.n == 0:
+                        return 1
+                    return write_executable(&path, &app)
+                if write_output(&path, &combined) != 0 or not file_matches(&path, &combined):
+                    return 1
+                return 0
+            let image = link_scalar_files(&cli.objects, cli.scalar)
+            if image.n == 0:
                 return 1
             phase("link")
-            let path = cli.out_path()
-            if write_output(&path, &combined) != 0 or not file_matches(&path, &combined):
-                return 1
-            return 0
-        let image = link_scalar_files(&cli.objects, cli.scalar)
-        if image.n == 0:
+            return write_executable(&cli.out_path(), &image)
+    else:
+        if cli.link_only:
+            say("error: --link-objects is unavailable in this compiler profile\n")
             return 1
-        phase("link")
-        return write_executable(&cli.out_path(), &image)
     if cli.scalar == 0 and not cli.wasm and windows_arm64():
         if (cli.dynamic and not use_builtin_dynamic) or cli.cache.n > 0 or cli.static_link or cli.debug or target_sandbox or fl.static_inputs.n > 0 or cli.gen_cfc:
             say("error: ARM64 Windows requires the built-in PE linker or an object, CIR or flat output\n")
             return 1
     if cli.wasm or (cli.scalar == 0 and object_only_target()):
         let allow_cir = not cli.wasm and (target_os == os_macos() or target_os == os_freebsd())
-        if cli.dynamic or cli.static_link or (cli.emit_cir and not allow_cir) or cli.gen_cfc or cli.cache.n > 0 or cli.debug or target_sandbox or fl.static_inputs.n > 0:
+        let local_mach = target_os == os_macos() and use_builtin_dynamic and not cli.wasm and not (cli.emit_only or cli.flat_only or cli.emit_cir)
+        if (cli.dynamic and not local_mach) or cli.static_link or (cli.emit_cir and not allow_cir) or cli.gen_cfc or cli.cache.n > 0 or cli.debug or target_sandbox or fl.static_inputs.n > 0:
             say("error: selected target has no hosted runtime, debug image or incremental linker\n")
             return 1
         if cli.wasm:
             if cli.emit_only or cli.have_c or cli.stats or cli.lint or cli.lines_path.n > 0 or elf_hide or fn_align > 4 or strength_mode != 0:
                 say("error: wasm32-none generates a standalone module or --emit-flat only\n")
                 return 1
-        elif not (cli.emit_only or cli.flat_only or cli.emit_cir or native_host_link()):
+        elif not (cli.emit_only or cli.flat_only or cli.emit_cir or local_mach or native_host_link()):
             say("error: selected target requires --emit-obj, --emit-flat or a supported CIR target\n")
             return 1
     if cli.scalar == 0 and ((cli.emit_only and (cli.flat_only or cli.emit_cir)) or (cli.flat_only and cli.emit_cir)):
@@ -390,13 +434,14 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             say("error: -I library.cfc requires the native static linker\n")
             return 1
         cli.static_link = True
-    if cli.scalar != 0:
-        if cli.dynamic or cli.emit_cir or cli.gen_cfc or cli.have_c or cli.cache.n > 0 or cli.debug or cli.stats or cli.lint or cli.lines_path.n > 0 or target_sandbox or elf_hide:
-            say("error: experimental scalar targets support only direct static executables, --emit-flat or restricted --emit-obj\n")
-            return 1
-        if cli.emit_only and (not scalar_object_machine(cli.scalar) or cli.static_link or cli.flat_only or fn_align > 4 or strength_mode != 0):
-            say("error: unsupported scalar --emit-obj target or option combination\n")
-            return 1
+    when not build.feature("coffee.single"):
+        if cli.scalar != 0:
+            if cli.dynamic or cli.emit_cir or cli.gen_cfc or cli.have_c or cli.cache.n > 0 or cli.debug or cli.stats or cli.lint or cli.lines_path.n > 0 or target_sandbox or elf_hide:
+                say("error: experimental scalar targets support only direct static executables, --emit-flat or restricted --emit-obj\n")
+                return 1
+            if cli.emit_only and (not scalar_object_machine(cli.scalar) or cli.static_link or cli.flat_only or fn_align > 4 or strength_mode != 0):
+                say("error: unsupported scalar --emit-obj target or option combination\n")
+                return 1
     let src = cli.read_input()
     if src.n < 0:
         say(f"error: cannot read '{cli.input_str()}'\n")
@@ -437,22 +482,23 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     if cli.debug or cli.lines_path.n > 0 or cli.lint:
         pwd = pwd_of()
     set_line_map(&fl.seg_line, &fl.seg_src, &fl.seg_unit, fl.nseg, &fl.units, fl.lines, &pwd)
-    if cli.wasm:
-        let module = wasm_program(tree, cli.level, fl.cfc_str())
-        if module.n == 0:
-            return 1
-        return write_output(&cli.out_path(), &module)
-    if cli.scalar != 0:
-        let image = scalar_program(tree, cli.level, cli.scalar, fl.cfc_str(), cli.emit_only)
-        if image.n == 0:
-            return 1
-        let path = cli.out_path()
-        if cli.emit_only:
-            if not write_complete(&path, &image) or not read_file(&path).same(&image):
-                say(f"error: cannot write '{txt_str(&path)}'\n")
+    when not build.feature("coffee.single"):
+        if cli.wasm:
+            let module = wasm_program(tree, cli.level, fl.cfc_str())
+            if module.n == 0:
                 return 1
-            return 0
-        return write_executable(&path, &image)
+            return write_output(&cli.out_path(), &module)
+        if cli.scalar != 0:
+            let image = scalar_program(tree, cli.level, cli.scalar, fl.cfc_str(), cli.emit_only)
+            if image.n == 0:
+                return 1
+            let path = cli.out_path()
+            if cli.emit_only:
+                if not write_complete(&path, &image) or not read_file(&path).same(&image):
+                    say(f"error: cannot write '{txt_str(&path)}'\n")
+                    return 1
+                return 0
+            return write_executable(&path, &image)
     if cli.emit_cir:
         # -O0 makes the module of the first tier: the IR as lowered, not optimized
         let cir_opt = 0
@@ -531,26 +577,33 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             return 1
     no_lines()
     let out = cli.out_path()
-    if not cli.emit_only and native_host_link():
-        let status = link_native_object(&obj, &out)
-        phase("link")
-        return status
-    if target_os == os_windows() and not cli.emit_only:
-        let libraries = pe_libraries(&fl.libs)
-        let native = libraries >= 0
-        if windows_driver() or windows_arm64() or use_builtin_dynamic or (native and not cli.dynamic):
-            if not native:
-                say("error: the PE linker does not support this library\n")
+    when not build.feature("coffee.single"):
+        if not cli.emit_only and target_os == os_macos() and use_builtin_dynamic:
+            let mach = link_mach_executable(&obj, target_arch == arch_aarch64())
+            if mach.n == 0:
                 return 1
-            let pe = new_txt()
-            if windows_arm64():
-                pe = link_pe_arm64(&obj, libraries)
-            else:
-                pe = pe_link(&obj, libraries)
             phase("link")
-            if pe.n == 0:
-                return 1
-            return write_output(&out, &pe)
+            return write_executable(&out, &mach)
+        if not cli.emit_only and native_host_link():
+            let status = link_native_object(&obj, &out)
+            phase("link")
+            return status
+        if target_os == os_windows() and not cli.emit_only:
+            let libraries = pe_libraries(&fl.libs)
+            let native = libraries >= 0
+            if windows_driver() or windows_arm64() or use_builtin_dynamic or (native and not cli.dynamic):
+                if not native:
+                    say("error: the PE linker does not support this library\n")
+                    return 1
+                let pe = new_txt()
+                if windows_arm64():
+                    pe = link_pe_arm64(&obj, libraries)
+                else:
+                    pe = pe_link(&obj, libraries)
+                phase("link")
+                if pe.n == 0:
+                    return 1
+                return write_output(&out, &pe)
     let obj_path = copy_txt(&out)
     if not cli.emit_only:
         obj_path.put(".o")

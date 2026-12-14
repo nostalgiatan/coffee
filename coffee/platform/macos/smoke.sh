@@ -14,6 +14,11 @@ done
 rc=0
 './first build' || rc=$?
 test "$rc" = 42
+./coffee2 'first build.cf' --verify --no-cc -j 1 -o direct
+codesign --verify --verbose ./direct
+rc=0
+./direct || rc=$?
+test "$rc" = 42
 ./coffee2 'first build.cf' --emit-obj -o first.o
 ./coffee2 'first build.cf' --emit-cir -o first.cir
 test -s first.o && test -s first.cir

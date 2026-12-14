@@ -104,16 +104,21 @@ the new network clients, editor refactoring and Windows update recovery.
 | Embed a computation | [Export a WebAssembly function or a native object](docs/reference/portable-targets.md) for macOS, Windows ARM64, FreeBSD or a host without an OS. |
 | Explore the compiler | Follow [the compilation pipeline](docs/reference/pipeline.md), inspect [machine code](docs/how-to/emit-machine-code.md) or [run a test](docs/how-to/run-the-tests.md). |
 
+Use [`when`](SYNTAX.md#compile-time-selection) to select imports before
+type checking. [Tea](docs/reference/tea.md#select-dependencies-and-features)
+and the editor share the selected target and features.
+
 **Current limits.** Package dependencies are local. Incremental builds and
 the JIT sandbox are Linux-only. The Windows preview supports selected
-system imports. Windows ARM64 can link EXEs directly. The macOS preview uses the system SDK. See the [platform details](GUIDE.md#current-limitations).
+system imports. Windows ARM64 can link EXEs directly. macOS supports direct links for self-contained code and SDK links for host imports. See the [platform details](GUIDE.md#current-limitations).
 
 ## Evidence you can reproduce
 
-The static Linux x86-64 compiler is **1,661,872 bytes**. Two self-compilation
-generations matched byte for byte. In [four paired builds](docs/explanation/performance.md#host-builds)
-of the same source, the median single-file edit fell from **151.6 to 139.2 ms**.
-Full builds took 1.42 and 1.43 s. An empty incremental cache took 1.99 and 1.97 s.
+The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,695,952 bytes**.
+The native-only build is **1,433,624 bytes**. Both reproduced themselves byte
+for byte. In [four paired builds](docs/explanation/performance.md#profile-builds)
+of the same input, the median edit took **144.7 ms**, previously 145.5 ms.
+Full builds took 1.448 and 1.452 s. The empty cache took 1.966 and 1.981 s.
 [Reproduce the measurements](docs/explanation/performance.md#reproduce-the-bootstrap)
 to compare full builds, cache hits and edits on your machine.
 

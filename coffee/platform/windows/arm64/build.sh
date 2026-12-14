@@ -34,8 +34,7 @@ for tool in "$@"; do
             ;;
         coffee2)
             cp "$root/driver/src/"{main,incr,scalar,wasm,wasm_module}.cf "$src/"
-            sed 's/x86_64-windows/aarch64-windows/g' "$p/driver_host.cf" > "$src/driver_host.cf"
-            sed -i 's/x86_64-windows/aarch64-windows/g' "$src/main.cf"
+            cp "$p/driver_host.cf" "$src/"
             inc=(-I "$p")
             modules=(driver ir ld own types sema parser lexer)
             lib=

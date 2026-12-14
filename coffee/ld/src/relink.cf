@@ -4,16 +4,33 @@
 from link import *
 
 def relink_width(ty: int) -> int:
-    if ld_arch == 0 and (ty == 2 or ty == 4 or ty == 10):
-        return 4
-    if ld_arch == 1 and (ty == 275 or ty == 277 or ty == 282 or ty == 283):
-        return 4
-    if ld_arch == 2:
-        if ty == 26 or ty == 27:
-            return 4
-        if ty == 19:
-            return 8
-    return 0
+    return elf_reloc_width(ld_arch, ty, True)
+
+# Both recording and replay require ordered, disjoint code sections and
+# one matching RELA table per function. A different sh_link would cause
+# the generic ELF reader to skip the fields that replay must protect.
+def relink_sections(l: &Linker, first: int, base: int, end: int, limit: int, n: int) -> bool:
+    let sh = rd64(&l.blob, base + 40)
+    if n < 10 or n % 2 != 0 or first + n > l.sc_type.n or limit < 64 or sh < limit or sh != end - base - 64 * n:
+        return False
+    let prev = 64
+    for k in 2..n:
+        let s = first + k
+        let off = l.sc_off.b[s] - base
+        if k < 9 or k % 2 == 0 or k == n - 1:
+            if off < limit:
+                return False
+            if k >= 10 and k % 2 == 0:
+                let h = base + sh + 64 * k
+                if l.sc_type.b[s] != 4 or rd32(&l.blob, h + 40) != 5 or rd32(&l.blob, h + 44) != k - 1:
+                    return False
+            elif l.sc_type.b[s] == 4 and l.sc_size.b[s] != 0:
+                return False
+            continue
+        if l.sc_type.b[s] != 1 or l.sc_flags.b[s] != 6 or off < prev or not ld_span(off, l.sc_size.b[s], limit):
+            return False
+        prev = off + l.sc_size.b[s]
+    return True
 
 # ends holds the blob end after each add_file, before synthetic inputs.
 # The .cf_gc1 writer puts code between the ELF header and .rodata,
@@ -21,35 +38,23 @@ def relink_width(ty: int) -> int:
 # post-GC file position of each function (zero if dead). In the first
 # PT_LOAD, file offset == RVA even after packing.
 def record_layout(l: &Linker, ends: &Col, plan: &mut Txt) -> bool:
-    if l.syms or l.dyn_on or l.pools.n != ends.n or l.blob.n > 4294967295 or l.sg_fsz.b[0] > 4294967295:
+    if l.errs != 0 or l.sg_fsz.n == 0 or l.syms or l.dyn_on or l.pools.n != ends.n or l.blob.n > 4294967295 or l.sg_fsz.b[0] > 4294967295:
         return False
     let base = 0
     for i in 0..ends.n:
-        if l.pools.b[i] != i or l.blob.b[base] != 127:
+        if l.pools.b[i] != i or ends.b[i] > l.blob.n or not ld_span(base, 64, ends.b[i]) or l.blob.b[base] != 127:
             return False
         let first = l.in_sec0.b[i]
         let n = rd16(&l.blob, base + 60)
         let limit = l.sc_off.b[first + 2] - base
-        let sh = rd64(&l.blob, base + 40)
-        if n < 10 or n % 2 != 0 or first + n > l.sc_type.n or limit < 64 or sh < limit or sh != ends.b[i] - base - 64 * n:
+        if not relink_sections(l, first, base, ends.b[i], limit, n):
             return False
+        let count = (n - 10) // 2
         put32(plan, ends.b[i] - base)
         put32(plan, limit)
-        put32(plan, (n - 10) // 2)
-        let prev = 64
-        for k in 2..n:
-            let s = first + k
-            let off = l.sc_off.b[s] - base
-            if k < 9 or k % 2 == 0 or k == n - 1:
-                if off < limit:
-                    return False
-                if k >= 10 and k % 2 == 0 and (l.sc_type.b[s] != 4 or rd32(&l.blob, base + sh + 64 * k + 44) != k - 1):
-                    return False
-                continue
-            if l.sc_type.b[s] != 1 or l.sc_flags.b[s] != 6 or off < prev or l.sc_size.b[s] > limit - off:
-                return False
-            prev = off + l.sc_size.b[s]
-            put32(plan, l.sc_rva.b[s])
+        put32(plan, count)
+        for j in 0..count:
+            put32(plan, l.sc_rva.b[first + 9 + 2 * j])
         base = ends.b[i]
     return True
 
@@ -62,9 +67,7 @@ class ReplayImage:
 # Compare whole words where both buffers have eight valid bytes left.
 # A short read can start the next comparison at an unaligned offset.
 def replay_matches(image: &ReplayImage, pos: int, chunk: &buf<u8>, n: int) -> bool:
-    if pos < 0 or pos > image.n or image.n > len(image.b):
-        return False
-    if n < 0 or n > len(chunk) or n > image.n - pos:
+    if image.n > len(image.b) or n > len(chunk) or not ld_span(pos, n, image.n):
         return False
     let i = 0
     if pos % 8 == 0:
@@ -97,26 +100,24 @@ def swap_text(obj: &mut Txt, exe: &mut ReplayImage, src: int, dst: int, lo: int,
 # then checks the reconstructed *entire* old object, including all headers,
 # symbols, RELAs, relocation sites, data, padding and even discarded code.
 def replay_object(plan: &Txt, at: int, count: int, limit: int, dst_end: int, text_end: int, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
-    if obj.n < limit or obj.b[0] != 127 or rd16(obj, 60) != 10 + count * 2 or rd64(obj, 40) != obj.n - 64 * (10 + count * 2):
+    if limit < 64 or obj.n < limit or obj.n > len(obj.b) or obj.b[0] != 127 or rd16(obj, 60) != 10 + count * 2:
         return False
     let l = new_linker()
     l.quiet = True
     l.add_file(obj, &txt_of("relink"))
     if l.errs != 0 or l.pools.n != 1 or l.sc_off.b[2] != limit:
         return False
-    let src_end = 64
+    if not relink_sections(&l, 0, 0, obj.n, limit, l.sc_type.n):
+        return False
     let r = 0
     for j in 0..count:
         let s = 9 + 2 * j
         let src = l.sc_off.b[s]
         let size = l.sc_size.b[s]
         let dst = rd32(plan, at + j * 4)
-        if src < src_end or src > limit or size < 0 or size > limit - src:
-            return False
-        src_end = src + size
         if dst == 0:
             continue
-        if dst < dst_end or dst + size > text_end:
+        if dst < dst_end or not ld_span(dst, size, text_end):
             return False
         dst_end = dst + size
         if span.hi == 0:
@@ -128,10 +129,11 @@ def replay_object(plan: &Txt, at: int, count: int, limit: int, dst_end: int, tex
         while r < l.r_sec.n and l.r_sec.b[r] == s:
             let off = l.r_off.b[r]
             let width = relink_width(l.r_type.b[r])
-            if width == 0 or off < lo or off > size - width:
+            let end = ld_field_end(lo, off, width, size)
+            if end < 0:
                 return False
             swap_text(obj, exe, src, dst, lo, off)
-            lo = off + width
+            lo = end
             r += 1
         swap_text(obj, exe, src, dst, lo, size)
     return True
@@ -141,11 +143,17 @@ def replay_object(plan: &Txt, at: int, count: int, limit: int, dst_end: int, tex
 def replay_layout_span(plan: &Txt, start: int, n: int, changed: int, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
     span.lo = 0
     span.hi = 0
+    if plan.n > len(plan.b) or not ld_span(start, 0, plan.n) or n <= 0:
+        return False
     if changed < -1 or changed >= n or exe.n < 120 or exe.n > len(exe.b):
         return False
     let head = new_txt()
     for i in 0..120:
         head.put_byte(int(exe.b[i]))
+    if rd32(&head, 0) != 0x464c457f or rd32(&head, 4) != 0x010102 or rd16(&head, 16) != 2:
+        return False
+    if rd64(&head, 32) != 64 or rd16(&head, 54) != 56 or rd64(&head, 72) != 0:
+        return False
     if rd16(&head, 18) != machine_of(ld_arch) or rd32(&head, 64) != 1 or rd32(&head, 68) != 5:
         return False
     let first = 64 + 56 * rd16(&head, 56)
@@ -155,13 +163,13 @@ def replay_layout_span(plan: &Txt, start: int, n: int, changed: int, obj: &mut T
         return False
     let at = start
     for i in 0..n:
-        if at + 12 > plan.n:
+        if not ld_span(at, 12, plan.n):
             return False
         let size = rd32(plan, at)
         let limit = rd32(plan, at + 4)
         let count = rd32(plan, at + 8)
         at += 12
-        if limit < 64 or limit + 64 * (10 + 2 * count) > size or at + count * 4 > plan.n:
+        if limit < 64 or 10 + 2 * count > 65535 or limit + 64 * (10 + 2 * count) > size or not ld_span(at, count * 4, plan.n):
             return False
         for j in 0..count:
             let dst = rd32(plan, at + j * 4)
@@ -172,6 +180,8 @@ def replay_layout_span(plan: &Txt, start: int, n: int, changed: int, obj: &mut T
         if i == changed:
             if size != obj.n or not replay_object(plan, at, count, limit, first, last, obj, exe, span):
                 return False
+            if span.hi > prev:
+                prev = span.hi
         at += 4 * count
     return at == plan.n
 

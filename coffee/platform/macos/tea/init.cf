@@ -1,0 +1,103 @@
+# Darwin init uses directory handles and exclusive rename for publication.
+from init_cli import *
+from std_files import *
+from std.io import write_all_fd
+
+# Each file has a different parent. Stage in that same directory, including
+# when src or tests already exists, and keep its descriptor until rollback.
+class InitFile:
+    parent: str
+    leaf: str
+    dir: StdFd
+    made_dir: bool
+    owned: str
+    stamp: StdStat
+
+    def stage(mut self, fs: &StdFs, root: int, data: &str) -> void raises Error:
+        if self.dir.fd == -2:
+            if tea_mkdir(root, self.parent) != 0:
+                raise Error(1, f"cannot create {self.parent}")
+            self.made_dir = True
+            self.dir = fs.anchor(root, &self.parent)
+            if self.dir.fd < 0:
+                raise Error(1, f"cannot open {self.parent}")
+        # O_WRONLY | O_CREAT | O_EXCL, with no follow even for broken links.
+        let tmp = f".tea-init-{fs.pid}"
+        let fd = tea_stage(self.dir.fd, tmp)
+        if fd < 0:
+            raise Error(1, f"cannot stage {self.parent}/{self.leaf}")
+        self.owned = tmp
+        try:
+            self.stamp = fs.info(fd, "")
+        except Error as err:
+            close(fd)
+            raise err
+        let ok = write_all_fd(fd, data)
+        if close(fd) != 0 or not ok:
+            raise Error(1, f"cannot write {self.parent}/{self.leaf}")
+
+    def check_dir(self, fs: &StdFs, root: int) -> void raises Error:
+        let opened = fs.info(self.dir.fd, "")?
+        if not opened.same(&fs.info(root, &self.parent)?):
+            raise Error(1, f"directory changed: {self.parent}")
+
+    def check_file(self, fs: &StdFs) -> void raises Error:
+        if not self.stamp.same(&fs.info(self.dir.fd, &self.owned)?):
+            raise Error(1, f"file changed: {self.parent}/{self.owned}")
+
+    def publish(mut self, fs: &StdFs, root: int) -> void raises Error:
+        self.check_dir(fs, root)?
+        self.check_file(fs)?
+        # RENAME_EXCL is authoritative even after a successful preflight.
+        if tea_publish(self.dir.fd, self.owned, self.leaf) != 0:
+            raise Error(1, f"cannot publish {self.parent}/{self.leaf} without overwriting")
+        self.owned = clone self.leaf
+
+    def rollback(self, fs: &StdFs, root: int) -> void:
+        try:
+            if len(self.owned) > 0:
+                self.check_file(fs)
+                if tea_remove(self.dir.fd, self.owned, 0) != 0:
+                    raise Error(1, f"cannot remove {self.parent}/{self.owned}")
+            if self.made_dir:
+                self.check_dir(fs, root)
+                if tea_remove(root, self.parent, 1) != 0:
+                    raise Error(1, f"cannot remove {self.parent}")
+        except Error as err:
+            say(f"tea: init cleanup: {err.note}\n")
+
+def init_target(fs: &StdFs, root: int, parent: &str, leaf: &str) -> InitFile raises Error:
+    let dir = fs.anchor(root, parent)
+    if dir.fd >= 0:
+        # Inspect the leaf without opening a FIFO or following a link.
+        let old = tea_info(dir.fd, *leaf, 0 as object)
+        if old >= 0:
+            raise Error(1, f"{parent}/{leaf} already exists")
+        if old != -2:
+            raise Error(1, f"cannot inspect {parent}/{leaf}")
+    elif dir.fd != -2:
+        raise Error(1, f"cannot open directory {parent} (links are not allowed)")
+    return InitFile(parent=clone *parent, leaf=clone *leaf, dir=dir, made_dir=False, owned="", stamp=StdStat(kind=0, dev=0, ino=0))
+
+def init_project(name: &str) -> void raises Error:
+    let fs = std_fs()?
+    let root = fs.anchor(-100, ".")
+    if root.fd < 0:
+        raise Error(1, "cannot open current directory")
+    # Check that rollback can inspect the root before creating anything.
+    fs.info(root.fd, "")?
+    let manifest = init_target(&fs, root.fd, ".", "coffee.toml")?
+    let src = init_target(&fs, root.fd, "src", "main.cf")?
+    let test = init_target(&fs, root.fd, "tests", "test_main.cf")?
+    try:
+        src.stage(&fs, root.fd, "from libc import write of c\n\ndef greeting() -> str:\n    return \"Hello, Coffee!\\n\"\n\ndef main() -> int:\n    let line = greeting()\n    write(1, line, len(line))\n    return 0\n")
+        test.stage(&fs, root.fd, "from main import greeting\n\ndef main() -> int:\n    if greeting() != \"Hello, Coffee!\\n\":\n        return 1\n    return 0\n")
+        manifest.stage(&fs, root.fd, &f"[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[build]\nmain = \"src/main.cf\"\ninclude = [\"src\"]\n")
+        src.publish(&fs, root.fd)
+        test.publish(&fs, root.fd)
+        manifest.publish(&fs, root.fd)
+    except Error as err:
+        manifest.rollback(&fs, root.fd)
+        test.rollback(&fs, root.fd)
+        src.rollback(&fs, root.fd)
+        raise err

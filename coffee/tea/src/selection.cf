@@ -1,0 +1,77 @@
+# The same selection drives dependency traversal and compiler arguments.
+# Use the compiler's platform import rule when building Tea itself.
+from build_config import *
+
+def tea_host_os() -> str:
+    when target.os == "windows":
+        return "windows"
+    elif target.os == "macos":
+        return "macos"
+    else:
+        return "linux"
+
+class Selection:
+    target: Txt
+    os: str
+    requested: Txt
+    defaults: bool
+    enabled: Txt
+
+def host_selection() -> Selection:
+    return Selection(target=new_txt(), os=tea_host_os(), requested=new_txt(), defaults=True, enabled=new_txt())
+
+# Match the driver's names, including the ABI and ISA suffixes. An unknown
+# target must never fall back to the host's dependencies in deps or lock.
+def selection_os(name: &Txt) -> str:
+    let cfg = new_build_config()
+    if cfg.select(name):
+        return platform_directory(cfg.system)
+    return ""
+
+def feature_name(t: &Txt, lo: int, hi: int) -> bool:
+    if lo >= hi or t.b[lo] == '-':
+        return False
+    for i in lo..hi:
+        if not dep_key(t.b[i]):
+            return False
+    return True
+
+# Return the last consumed index, zero for unrelated arguments, -1 on
+# malformed input. The caller selects the diagnostic stream (LSP uses fd 2).
+def selection_option(s: &mut Selection, a: &Args, at: int) -> int:
+    let w = a.get(at)
+    if w.is("--no-default-features"):
+        s.defaults = False
+        return at
+    let last = at
+    let value = new_txt()
+    let target = w.is("--target") or (w.n >= 9 and cut(&w, 0, 9).is("--target="))
+    if w.is("--features") or w.is("--target"):
+        last += 1
+        if last >= a.n:
+            return -1
+        value = a.get(last)
+    elif target:
+        value = cut(&w, 9, w.n)
+    elif w.n >= 11 and cut(&w, 0, 11).is("--features="):
+        value = cut(&w, 11, w.n)
+    else:
+        return 0
+    if target:
+        if s.target.n > 0:
+            return -1
+        s.os = selection_os(&value)
+        if len(s.os) == 0:
+            return -1
+        s.target = value
+    else:
+        let start = 0
+        for i in 0..value.n + 1:
+            if i == value.n or value.b[i] == ',':
+                if not feature_name(&value, start, i):
+                    return -1
+                start = i + 1
+        if s.requested.n > 0:
+            s.requested.put(",")
+        s.requested.put_all(&value)
+    return last

@@ -1,6 +1,9 @@
 # Workspace navigation uses the original tokens of each open file. Unit and
 # name numbers are local to one expansion, so compare paths and spellings.
 from definition import *
+from selection import suite_shifts
+from conditions import may_have_when, select_suites
+from col import Col, new_col
 from args import Args, command_text
 from std.path import dirname
 from std.strings import StringBuilder, bytes_equal, contains
@@ -32,6 +35,7 @@ class ReferenceFile:
     scope: ModuleScope
     src: Txt
     tk: Tokens
+    shifts: Col
 
     def load(args: &Args, doc: &Document, replacement: &str) -> ReferenceFile:
         # No cache publication, so avoid collecting dependency digests.
@@ -49,12 +53,24 @@ class ReferenceFile:
             scope.resolve(&mut fl, prelude)
         if len(replacement) > 0:
             scope.names.intern(&txt_of(replacement))
+        let shifts = new_col()
+        if fl.errs == 0 and may_have_when(&src):
+            let selected = select_suites(&fl.cfg, &src, &txt_of(&doc.path))
+            shifts = suite_shifts(&src, &selected)
+            src = take selected
         let tk = module_tokens(&src, &lex_bytes(&src.b, src.n))
-        return ReferenceFile(fl=fl, scope=scope, src=src, tk=tk)
+        return ReferenceFile(fl=fl, scope=scope, src=src, tk=tk, shifts=shifts)
+
+    def shift(self, q: int) -> int:
+        let line = self.tk.line[q]
+        if line < self.shifts.n:
+            return self.shifts.b[line]
+        return 0
 
     def token(self, offset: int) -> int:
         for q in 0..self.tk.count:
-            if module_ident(self.tk.kind[q]) and self.tk.start[q] <= offset and offset < self.tk.end[q]:
+            let at = offset - self.shift(q)
+            if module_ident(self.tk.kind[q]) and self.tk.start[q] <= at and at < self.tk.end[q]:
                 return q
         return -1
 
@@ -144,8 +160,9 @@ class ReferenceSearch:
     cursor: WireCursor
     uri: str
 
-    def emit(mut self, doc: &Document, tk: &Tokens, q: int) -> void:
-        let span = reference_range(&mut self.cursor, &doc.text, tk.start[q], tk.end[q])
+    def emit(mut self, doc: &Document, file: &ReferenceFile, q: int) -> void:
+        let delta = file.shift(q)
+        let span = reference_range(&mut self.cursor, &doc.text, file.tk.start[q] + delta, file.tk.end[q] + delta)
         if self.query == LspQuery.Rename:
             if self.count == 0:
                 if self.out.size > 0:
@@ -175,7 +192,7 @@ class ReferenceSearch:
                 return
             if alias:
                 self.declaration = True
-        self.emit(doc, &file.tk, q)
+        self.emit(doc, file, q)
 
     # A wildcard can introduce a conflict even in an importer with no uses.
     # Qualified members and explicitly aliased imports do not introduce a
@@ -264,15 +281,15 @@ class ReferenceSearch:
                 continue
             if ids[id] == 2:
                 if tk.kind_at(q + 1) == int(Tk.Dot) and module_ident(tk.kind_at(q + 2)) and file.id(q + 2) == orig:
-                    self.emit(doc, tk, q + 2)
+                    self.emit(doc, file, q + 2)
             elif q == decl:
                 self.declaration = True
                 if self.query != LspQuery.References:
-                    self.emit(doc, tk, q)
+                    self.emit(doc, file, q)
             elif rename and visible.hidden(src, tk, q, &self.replacement, next):
                 return False
             else:
-                self.emit(doc, tk, q)
+                self.emit(doc, file, q)
         if rename and self.count > 0:
             self.out.append("]")
         return True
@@ -310,7 +327,7 @@ def workspace_references(args: &Args, path: &str, query: LspQuery, offset: int, 
         if not word.same(&target.name) or (entry.selected(id, True) and not module_member(tk, q) and tk.kind_at(q + 1) != int(Tk.KwAs)):
             alias = command_text(&word)
         if query == LspQuery.PrepareRename:
-            return location_range(&doc.text, tk.start[q], tk.end[q])
+            return location_range(&doc.text, tk.start[q] + entry.shift(q), tk.end[q] + entry.shift(q))
         if not lsp_valid_name(replacement):
             return empty
         if word.is(replacement):

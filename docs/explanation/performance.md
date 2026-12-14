@@ -29,6 +29,38 @@ One run took 1.52 s and 1.45 s for the two generations, 1.96 s cold,
 127 of 128 objects. This is a local sample. For comparisons, keep the CPU,
 inputs and compiler flags fixed, repeat runs and report the median and spread.
 
+<a id="profile-builds"></a>
+
+### Conditional imports and object receipts · 2026-12-14
+
+On Linux x86-64 (Ryzen 9 8945HX, CPU 7), both compilers built the
+`c5d7668` source, static, `-j 1 --time`. Four paired runs alternated order.
+Each pair began with a fresh cache per compiler. An edit changed the usage
+exit code from 2 to 3, then restored it. Each edit and restore compiled
+one unit and reused 135. Executables matched across compilers for each
+input. Values are median elapsed times in milliseconds.
+
+| Operation | `c5d7668` | Conditional compiler |
+|---|---:|---:|
+| Full | 1448.3 | 1452.4 |
+| Cold cache | 1965.6 | 1980.7 |
+| Manifest hit | 23.63 | 23.67 |
+| Edit | 145.45 | 144.66 |
+| Restore | 145.26 | 144.03 |
+
+The edit ranges overlap (145.01–145.74 and 143.94–145.16 ms).
+Flattening took 46.5 ms, renaming 17 ms, front-end checks 19 ms, lowering
+19 ms and linking 20.5 ms. Receipts avoid redundant cache work, but this
+sample shows little overall change and a slightly slower cold build.
+
+On the new checkout itself a separate `measure-bootstrap.sh` run took
+1.53 and 1.51 s, 2.05 s cold and 0.15 s for an edit (139 reused).
+The [profile check](../reference/profiles.md) measured 1,695,952 bytes
+for full, 1,433,624 for native, 1,487,784 for an AArch64-only cross
+compiler and 1,497,232 for RV64-only. Its embedded PIC object was
+2,021,856 bytes before linking. All four compiler executables ran on
+Linux x86-64.
+
 <a id="host-builds"></a>
 
 ### Incremental reference reuse and host previews · 2026-12-14

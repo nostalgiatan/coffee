@@ -10,6 +10,7 @@ class LocalPackage:
     active: bool
 
 class Dependencies:
+    os: str
     packages: buf<LocalPackage>
     count: int
     libs: buf<NativeLibrary>
@@ -81,6 +82,7 @@ def resolve_section(g: &mut Dependencies, dir: &Txt, doc: &Txt, section: &str, d
     let native = txt_of(section).is("dependencies.c_libraries")
     let active = False
     let declared = False
+    let targeted = False
     let seen = new_buf(Txt, 8)
     let count = 0
     let start = 0
@@ -102,6 +104,29 @@ def resolve_section(g: &mut Dependencies, dir: &Txt, doc: &Txt, section: &str, d
             while stop < hi and dep_key(doc.b[stop]):
                 stop += 1
             let key = cut(doc, begin, stop)
+            let conditional = key.is("target")
+            if conditional:
+                active = False
+                let dot = dep_space(doc, stop, hi)
+                let os_start = dep_space(doc, dot + 1, hi)
+                let os_end = os_start
+                while os_end < hi and dep_key(doc.b[os_end]):
+                    os_end += 1
+                let os = cut(doc, os_start, os_end)
+                let sep = dep_space(doc, os_end, hi)
+                if dot >= hi or doc.b[dot] != '.' or sep >= hi or doc.b[sep] != '.' or not (os.is("linux") or os.is("windows") or os.is("macos") or os.is("freebsd") or os.is("none")):
+                    say(f"tea: {txt_str(dir)}/coffee.toml:{line}: expected [target.<os>.dependencies]\n")
+                    return False
+                if not os.is(&g.os):
+                    continue
+                begin = dep_space(doc, sep + 1, hi)
+                stop = begin
+                while stop < hi and dep_key(doc.b[stop]):
+                    stop += 1
+                key = cut(doc, begin, stop)
+                if not key.is("dependencies") and not key.is("test-dependencies"):
+                    say(f"tea: {txt_str(dir)}/coffee.toml:{line}: invalid target dependency section\n")
+                    return False
             let dot = dep_space(doc, stop, hi)
             if key.is("dependencies") and dot < hi and doc.b[dot] == '.':
                 let sub = dep_space(doc, dot + 1, hi)
@@ -117,10 +142,13 @@ def resolve_section(g: &mut Dependencies, dir: &Txt, doc: &Txt, section: &str, d
                 if hi == end or dep_space(doc, stop, hi) != hi or (after < end and doc.b[after] != '#'):
                     say(f"tea: {txt_str(dir)}/coffee.toml:{line}: invalid [{section}] header\n")
                     return False
-                if declared:
+                if (conditional and targeted) or (not conditional and declared):
                     say(f"tea: {txt_str(dir)}/coffee.toml:{line}: duplicate [{section}] header\n")
                     return False
-                declared = True
+                if conditional:
+                    targeted = True
+                else:
+                    declared = True
             continue
         if not active:
             continue
@@ -171,8 +199,8 @@ def resolve_manifest(g: &mut Dependencies, dir: &Txt, doc: &Txt, depth: int) -> 
         return False
     return resolve_section(g, dir, doc, "dependencies", depth, -1)
 
-def resolve_dependencies(p: &mut Project, doc: &Txt, tests: bool, mode: LockMode) -> bool:
-    let g = Dependencies(packages=new_buf(LocalPackage, 8), count=1, libs=new_buf(NativeLibrary, 8), nlib=0, inc=new_txt(), listing=new_txt(), lock=new_txt())
+def resolve_dependencies(p: &mut Project, doc: &Txt, tests: bool, mode: LockMode, os: &str) -> bool:
+    let g = Dependencies(os=clone *os, packages=new_buf(LocalPackage, 8), count=1, libs=new_buf(NativeLibrary, 8), nlib=0, inc=new_txt(), listing=new_txt(), lock=new_txt())
     if mode != LockMode.Ignore:
         g.lock.put("coffee-lock 1 sha256\n")
         lock_record(&mut g.lock, "manifest", "coffee.toml", &command_text(doc))
@@ -202,10 +230,19 @@ def resolve_dependencies(p: &mut Project, doc: &Txt, tests: bool, mode: LockMode
     return True
 
 def run_deps(a: &Args) -> int:
-    if a.n > 3 or (a.n == 3 and not a.is(2, "--test")):
-        say("usage: tea deps [--test]\n")
-        return 2
-    let pr = load_project(a.n == 3)
+    let s = host_selection()
+    let tests = False
+    let i = 2
+    while i < a.n:
+        if a.is(i, "--test") and not tests:
+            tests = True
+        else:
+            i = selection_option(&mut s, a, i)
+            if i <= 0:
+                say("usage: tea deps [--test] [--target=TARGET] [--features a,b] [--no-default-features]\n")
+                return 2
+        i += 1
+    let pr = selected_project(tests, LockMode.Ignore, &mut s)
     if pr.bad:
         return 1
     say(txt_str(&pr.deps))

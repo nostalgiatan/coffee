@@ -4,6 +4,46 @@
 
 [简体中文](tea.zh-CN.md)
 
+## Select dependencies and features
+
+The root `coffee.toml` can declare features and OS-specific local dependencies.
+
+```toml
+[features]
+default = ["fast"]
+fast = ["math"]
+math = []
+trace = []
+
+[target.windows.dependencies]
+io = "win_io"
+
+[target.linux.dependencies]
+io = "posix_io"
+```
+
+```bash
+tea check --no-default-features --features trace
+tea lock --target=x86_64-windows
+tea lsp --locked --target=x86_64-windows --features fast
+```
+
+A feature enables its listed children. Tea expands each name once, checks
+unknown names and emits enabled names in declaration order. `default` is a
+group. Test the result with `when build.feature("math"):`. Explicit
+`--features` accepts a comma-separated list. `test` and `lsp --test` also
+enable `build.test`. Restart the server when changing this selection.
+
+`build`, `check`, `run`, `test`, `lsp`, `deps` and `lock` accept selection
+options. Target sections augment the ordinary dependency or test-dependency
+table. Choose `linux`, `macos`, `windows`, `freebsd` or `none`. Regenerate
+the lock when the selected graph changes. Use `check` or `lsp` for foreign
+targets on native Mac and Windows hosts. An explicit target uses a whole
+build on Linux. `pack --deps` rejects conditional sections and feature
+tables until the bundle records their selection.
+
+## Project commands
+
 Tea manages the Coffee project in the current directory. The
 [command dispatcher](../../coffee/tea/src/main.cf) selects the implementation
 for each command.

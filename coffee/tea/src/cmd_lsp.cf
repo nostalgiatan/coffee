@@ -12,6 +12,7 @@ def server_error(err: Error) -> int:
 def run_lsp(a: &Args) -> int:
     let server = "cflsp"
     let tests = False
+    let s = host_selection()
     let mode = LockMode.Ignore
     let inc = new_txt()
     let i = 2
@@ -28,8 +29,10 @@ def run_lsp(a: &Args) -> int:
             inc.put_all(&a.get(i))
             inc.put_byte(10)
         else:
-            write_all_fd(2, "usage: tea lsp [--test] [--locked] [-I DIR]... [--server PATH]\n")
-            return 2
+            i = selection_option(&mut s, a, i)
+            if i <= 0:
+                write_all_fd(2, "usage: tea lsp [--test] [--locked] [-I DIR]... [--server PATH] [--features a,b] [--no-default-features] [--target=TARGET]\n")
+                return 2
         i += 1
     let fcntl_nr = 25
     let dup3 = 24
@@ -40,11 +43,14 @@ def run_lsp(a: &Args) -> int:
     let saved = StdFd(fd=syscall(fcntl_nr, 1, 1030, 3))
     if saved.fd < 0 or syscall(dup3, 2, 1, 0) != 1:
         raise Error(1, "cannot reserve stdout for JSON-RPC")
-    let pr = project_with_lock(tests, mode)
+    let pr = selected_project(tests, mode, &mut s)
     fflush(0)
     if syscall(dup3, saved.fd, 1, 0) != 1 or pr.bad:
         return 1
     let cmd = Command.new(server)
     compiler_includes(&mut cmd, &inc)
     compiler_includes(&mut cmd, &pr.inc)
+    if tests:
+        cmd.arg("--test")
+    compiler_selection(&mut cmd, &s)
     return cmd.run()?

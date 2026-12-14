@@ -1,0 +1,46 @@
+from tea_win import tea_spawn, tea_dir, tea_same_dir, tea_replace, tea_lock_kind, tea_lock_open, tea_test_path, tea_same_name, tea_clear_result of c
+from std.mem import StrBuf
+
+def host_label() -> str:
+    return "Windows"
+
+def dep_absolute(path: &Txt) -> bool:
+    return (path.n > 0 and path.b[0] == '/') or (path.n >= 3 and path.b[1] == ':' and path.b[2] == '/')
+
+# host_args has already validated UTF-8. Exclude alternate data streams.
+def fmt_path(path: &Txt) -> bool:
+    for i in 0..path.n:
+        if path.b[i] == ':' and i != 1:
+            return False
+    return True
+
+def tool_name(base: &str) -> str:
+    return f"{base}.exe"
+
+def sibling_tools() -> bool:
+    return True
+
+def test_input(file: &str) -> bool:
+    return tea_test_path(*file) != 0
+
+def test_output_name(stem: &Txt) -> bool:
+    return win_name(stem) and stem.b[stem.n - 1] != '.' and stem.b[stem.n - 1] != ' '
+
+def test_cache_error() -> int:
+    return usage()
+
+def test_link_options(words: &mut StrBuf) -> void:
+    words.push("--no-cc")
+
+def test_binary(dir: &str) -> str:
+    return f"{dir}/bin.exe"
+
+# CreateProcess needs the absolute program path before switching directories.
+def test_workdir(dir: &str) -> str:
+    let cwd = pwd_of()
+    if cwd.n == 0:
+        return ""
+    return txt_str(&dep_join(&cwd, &txt_of(dir)))
+
+def test_program(full: &str) -> str:
+    return test_binary(full)

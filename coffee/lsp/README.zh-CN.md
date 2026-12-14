@@ -4,6 +4,10 @@
 
 `cflsp` 直接链接 Coffee 编译器前端，分析未保存的缓冲区及其依赖，无需写入临时源文件。
 
+## 选择构建配置
+
+`cflsp --target=aarch64-windows --features=fast,trace --test -g` 与编译器选择相同的 `when` 分支。各参数均可选。分析缓存区分配置，选中分支的坐标映射回原文。使用 [Tea](../../docs/reference/tea.zh-CN.md) 展开默认特性和条件依赖，切换配置后重启服务。
+
 ## 接入编辑器
 
 在 Linux 上按[自举指南](../../docs/how-to/build-the-compiler.zh-CN.md)构建，确保 `tea` 和 `cflsp` 在编辑器的 PATH 里。在 Windows 上使用 [x86-64 工具包](../platform/windows/README.zh-CN.md)，将客户端的启动命令设为 `tea.exe`。为 `.cf` 文件配置使用标准输入输出的语言服务器，工作目录取 `coffee.toml` 所在目录。具体配置字段由编辑器决定。

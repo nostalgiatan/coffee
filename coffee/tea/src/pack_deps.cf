@@ -78,7 +78,10 @@ def bundle_manifest(doc: &Txt, root: bool) -> BundleManifest raises Error:
             let hi = key
             while hi < end and dep_key(doc.b[hi]):
                 hi += 1
-            active = cut(doc, key, hi).is("dependencies")
+            let section = cut(doc, key, hi)
+            if section.is("target") or section.is("features"):
+                raise Error(1, "pack --deps cannot preserve target or feature declarations")
+            active = section.is("dependencies")
             if active:
                 let close_at = dep_space(doc, hi, end)
                 let after = dep_space(doc, close_at + 1, end)
@@ -204,7 +207,7 @@ class Bundle:
         self.graph.packages[index].active = False
 
 def new_bundle(take body: str, destination: int) -> Bundle:
-    let graph = Dependencies(packages=new_buf(LocalPackage, 8), count=0, libs=new_buf(NativeLibrary, 0), nlib=0, inc=new_txt(), listing=new_txt(), lock=new_txt())
+    let graph = Dependencies(os="", packages=new_buf(LocalPackage, 8), count=0, libs=new_buf(NativeLibrary, 0), nlib=0, inc=new_txt(), listing=new_txt(), lock=new_txt())
     let writer = PackWriter(out=StringBuilder.new(), count=0, files=0)
     let reader = PackReader(body=body, pos=len(bundle_magic()), files=0)
     let pkg = StdSnapshot(entries=new_buf(StdEntry, 16), count=0)

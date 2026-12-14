@@ -378,6 +378,22 @@ int64_t tea_same_name(const char *left, const char *right) {
     return !cmp || cmp == CSTR_EQUAL;
 }
 
+/* Replace the executable in a single same-volume operation. A failed move
+   leaves the previous build in place, including when it is still running. */
+int64_t tea_publish_build(const char *source, const char *path) {
+    wchar_t *src = wide(source, 1), *dst = wide(path, 1);
+    BOOL ok = FALSE;
+    if (src && dst && tea_test_path(source) == 2) {
+        DWORD attr = GetFileAttributesW(dst);
+        if (attr == INVALID_FILE_ATTRIBUTES ? GetLastError() == ERROR_FILE_NOT_FOUND :
+            !(attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+            ok = MoveFileExW(src, dst, MOVEFILE_REPLACE_EXISTING);
+    }
+    free(src);
+    free(dst);
+    return ok;
+}
+
 /* Unlink stale regular outputs instead of truncating through aliases. */
 int64_t tea_clear_result(const char *path) {
     wchar_t *w = wide(path, 1);

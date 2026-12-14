@@ -28,7 +28,7 @@ console.log(new WebAssembly.Instance(mod).exports.twice(21n))'
 
 | 目标 | 产物与边界 |
 |---|---|
-| `x86_64-macos`、`aarch64-macos` | 输出 Mach-O 对象，支持可写全局变量和函数地址。原生驱动用系统 SDK 完成最终链接。 |
+| `x86_64-macos`、`aarch64-macos` | 输出 Mach-O 对象，支持可写全局变量和函数地址。原生驱动默认使用 SDK。纯函数与只读常量可用 `--no-cc` 直接生成带临时签名的可执行文件，也可先用 `--link-objects` 组合。仍需 dyld 和 libSystem 启动。[三对象示例](portable-targets.md#choose-the-linker)。 |
 | `aarch64-windows` | 输出 COFF 或用内置链接器将单个整程序对象生成控制台 EXE。DLL 仍需宿主链接器。 |
 | `x86_64-freebsd`、`aarch64-freebsd`、`riscv64-freebsd` | 输出 ELF64 对象。CI 在 FreeBSD x86-64 虚拟机中链接运行，另外两种架构只做交叉验证。 |
 | `x86_64-none`、`aarch64-none`、`riscv64-none` | 输出 ELF64 对象。宿主提供启动代码和内存布局。 |
@@ -59,6 +59,6 @@ ARM64 的 macOS 和 Windows 最多支持八个固定 C 参数。Windows ARM64 �
 
 ## 工具链预览与启动验证
 
-按[构建与运行命令](portable-targets.md#build-the-host-previews)在 Linux 生成目标对象，再在对应系统链接。macOS 双架构与 Windows ARM64 预览版提供编译器、Tea、标准输入输出 LSP，以及供可信单线程宿主链接的 [C 嵌入测试](../../coffee/jit/portable/)。macOS 需要 Command Line Tools，Tea 仅支持整包编译和串行测试。Windows ARM64 需要 MSVC 和 PowerShell 7。当前未提供隔离 worker 和发行包。
+按[构建与运行命令](portable-targets.md#build-the-host-previews)在 Linux 生成目标对象，再在对应系统链接。macOS 双架构与 Windows ARM64 预览版提供编译器、Tea、标准输入输出 LSP，以及供可信单线程宿主链接的 [C 嵌入测试](../../coffee/jit/portable/)。macOS 需要 Command Line Tools，Tea 仅支持整包编译和串行测试。Windows ARM64 需要 MSVC 和 PowerShell 7。[子进程接口](../../coffee/jit/README.md#portable-child-calls)可处理可信插件的崩溃和超时，只管理直接子进程。暂无沙盒和发行包。
 
 Linux 上可用 `coffee/driver/tools/bare-x86_64.sh "$(command -v coffee2)" target/bare` 运行裸机启动测试。需要 GNU binutils、QEMU 系统模拟器和 PC 固件。测试核对 COM1 输出 `CF42` 和退出码 85。尚未验证开发板及其他架构启动。

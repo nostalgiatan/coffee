@@ -45,12 +45,18 @@ def lock_matches(out: &Txt, old: &Txt, mode: LockMode) -> bool raises Error:
 
 def run_lock(a: &Args) -> int:
     let mode = LockMode.Write
-    if a.n == 3 and a.is(2, "--check"):
-        mode = LockMode.Check
-    elif a.n != 2:
-        say("usage: tea lock [--check]\n")
-        return 2
-    let pr = project_with_lock(True, mode)
+    let s = host_selection()
+    let i = 2
+    while i < a.n:
+        if a.is(i, "--check") and mode == LockMode.Write:
+            mode = LockMode.Check
+        else:
+            i = selection_option(&mut s, a, i)
+            if i <= 0:
+                say("usage: tea lock [--check] [--target=TARGET] [--features a,b] [--no-default-features]\n")
+                return 2
+        i += 1
+    let pr = selected_project(True, mode, &mut s)
     if pr.bad:
         return 1
     return 0

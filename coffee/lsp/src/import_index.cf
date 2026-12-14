@@ -1,6 +1,7 @@
 # Save discovery before binding. A body edit can change collisions, implicit
 # print imports and every rewritten name, so always run resolve again.
 from flat import *
+from conditions import may_have_when
 from args import command_text
 from std.strings import StringBuilder, split_lines, split, str_slice
 from std.mem import StrBuf
@@ -25,7 +26,9 @@ def import_signature(src: &Txt) -> str:
 # in discovery order. Negative probes may occur before or after any unit.
 # Native .cfc expansion has additional state, so leave it to Flat.
 def record_imports(fl: &Flat, scope: &ModuleScope, src: &Txt) -> str:
-    if fl.errs != 0 or fl.nunit < 2 or fl.libs.n > 0 or import_probes.size + fl.units.n > slot_limit:
+    # Replay copies raw bytes, which cannot reconstruct selected suites
+    # in either the entry or a transitive dependency.
+    if fl.conditional or fl.errs != 0 or fl.nunit < 2 or fl.libs.n > 0 or import_probes.size + fl.units.n > slot_limit:
         return ""
     let out = StringBuilder.new()
     out.append(&import_signature(src))
@@ -172,10 +175,12 @@ class Snapshot:
     scope: ModuleScope
 
 def include_snapshot(take fl: Flat, src: &Txt, dir: &Txt, name: &Txt) -> Snapshot:
-    if graph_slot >= 0:
+    # An edit after the last import can introduce the first conditional.
+    if graph_slot >= 0 and not fl.conditional and not may_have_when(src):
         let trial = new_flat()
         let bindings = new_module_scope()
         if replay_imports(&analysis_cache.slots[graph_slot], src, &mut trial, &mut bindings):
+            trial.cfg = clone fl.cfg
             trial.platform = fl.platform
             trial.source_reader = fl.source_reader
             trial.dirs = copy_txt(&fl.dirs)

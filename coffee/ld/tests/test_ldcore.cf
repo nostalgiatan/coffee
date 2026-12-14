@@ -1,0 +1,98 @@
+# Check coordinates against literal answers, including the last legal byte.
+# The format tests below use real object writers, not the checked helpers.
+from kit import *
+from pe import *
+from coff import *
+from mach_link import *
+
+def coordinates() -> bool:
+    let top = 9223372036854775807
+    if ld_place(17, 16, 8, 40) != 32 or ld_place(17, 16, 8, 39) != -1:
+        return False
+    if ld_place(top, 16, 0, top) != -1 or ld_place(0, 0, 1, 8) != -1:
+        return False
+    if ld_symbol_rva(32, 8, 8) != 40 or ld_symbol_rva(top, 1, 1) != -1:
+        return False
+    if ld_field_end(4, 4, 8, 12) != 12 or ld_field_end(4, 3, 8, 12) != -1:
+        return False
+    if ld_field_end(0, top, 4, top) != -1 or ld_field_end(0, 0, 0, 8) != -1:
+        return False
+    if ld_branch26(0x94000000, -134217728) != 0x96000000 or ld_branch26(0x14000000, 134217724) != 0x15ffffff:
+        return False
+    if ld_branch26(0, -134217732) != -1 or ld_branch26(0, 134217728) != -1 or ld_branch26(0, 2) != -1:
+        return False
+    if ld_adrp(0x90000001, -1048576) != 0x90800001 or ld_adrp(0x90000001, 1048575) != 0xf07fffe1:
+        return False
+    return ld_adrp(0, 1048576) == -1 and ld_adrp(0, -1048577) == -1
+
+# The adjacent section and padding are inside the image but outside the
+# source section. A rejected field must leave even those bytes unchanged.
+def elf_field() -> bool:
+    let m = new_mk()
+    let s = m.text(&txt_of("12345678"))
+    let other = m.text(&txt_of("abcdefgh"))
+    let sym = m.func("other", other, 0)
+    m.rel(s, 1, 1, sym, 0)
+    let l = new_linker()
+    add_obj(&mut l, &m.bytes(), "field.o")
+    l.layout()
+    if l.errs != 0 or l.sc_rva.b[other] - l.sc_rva.b[s] != 16:
+        return False
+    let bytes = l.build_image()
+    if l.apply_relocs(&mut bytes, 0) != 1 or not bytes.same(&l.build_image()):
+        return False
+    let bad = new_mk()
+    let sec = bad.text(&txt_of("abc"))
+    bad.func("main", sec, 4)
+    let invalid = new_linker()
+    add_obj(&mut invalid, &bad.bytes(), "symbol.o")
+    invalid.layout()
+    return invalid.errs == 1
+
+def accepts_mach(b: &Txt) -> bool:
+    let o = new_obj()
+    o.ro.clear()
+    let a = new_asm()
+    let seen = new_col()
+    return mach_add(b, False, &mut o, &mut a, &mut seen)
+
+# Two direct calls. The second field can overlap the first while staying
+# entirely inside the function. Mach-O stores them in reverse order.
+def calls() -> bool:
+    let o = new_obj()
+    let a = new_asm()
+    let entry = o.sym(&txt_of("main"))
+    let helper = o.sym(&txt_of("helper"))
+    a.call_sym(helper)
+    a.call_sym(helper)
+    a.ret()
+    o.define(entry, 0, a.pos())
+    let pos = a.pos()
+    a.ret()
+    o.define(helper, pos, 1)
+    let pe = write_coff(&o, &a)
+    let mach = write_macho(&o, &a, False)
+    if pe_link(&pe, 1).n == 0 or not accepts_mach(&mach):
+        return False
+    let rel = rd32(&pe, 44)
+    let second = rd32(&pe, rel + 10)
+    wr32(&mut pe, rel + 10, 4)
+    if pe_link(&pe, 1).n != 0:
+        return False
+    wr32(&mut pe, rel + 10, second)
+    let tab = rd32(&pe, 8)
+    wr32(&mut pe, tab + 3 * 18 + 8, 2)
+    if pe_link(&pe, 1).n != 0:
+        return False
+    let r = rd32(&mach, 160)
+    wr32(&mut mach, r, 5)
+    return not accepts_mach(&mach)
+
+def main() -> int:
+    if not coordinates():
+        return 1
+    if not elf_field():
+        return 2
+    if not calls():
+        return 3
+    return 0

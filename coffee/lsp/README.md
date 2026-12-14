@@ -7,6 +7,15 @@ buffers and their dependencies without writing temporary source files.
 
 <a id="接入编辑器"></a>
 
+## Select a build
+
+`cflsp --target=aarch64-windows --features=fast,trace --test -g` selects
+the same `when` suites as the compiler. All flags are optional. The server
+keys analysis by configuration and maps selected ranges to the original
+buffer. Conditional imports bypass unfiltered prefix reuse. Launch through
+[Tea](../../docs/reference/tea.md#select-dependencies-and-features) to expand
+project defaults, feature groups and target dependencies. Restart on changes.
+
 ## Connect an editor
 
 On Linux, [build the tools](../../docs/how-to/build-the-compiler.md) and put

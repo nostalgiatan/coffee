@@ -1,3 +1,6 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 /* Compiler file helpers use Linux flag values. Keep the variadic CRT call
  * here so the Coffee ARM64 boundary has a fixed signature. */
 #include <fcntl.h>
@@ -21,3 +24,18 @@ int cf_host_open(const char *path, int64_t flags, void *mode) {
 #endif
     return -1;
 }
+
+#ifndef _WIN32
+#include <errno.h>
+#include <time.h>
+
+int cf_host_interrupted(void) {
+    return errno == EINTR;
+}
+
+int64_t cf_host_monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return -1;
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+#endif

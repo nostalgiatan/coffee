@@ -92,11 +92,13 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 | 嵌入计算逻辑 | [导出 WebAssembly 函数或原生对象](docs/reference/portable-targets.zh-CN.md)，供 macOS、Windows ARM64、FreeBSD 或无操作系统的宿主使用。 |
 | 了解编译器 | 阅读[编译流水线](docs/reference/pipeline.zh-CN.md)，[检查机器码](docs/how-to/emit-machine-code.zh-CN.md)，或[运行测试](docs/how-to/run-the-tests.zh-CN.md)。 |
 
-**当前限制**包括仅支持本地依赖，增量构建和 JIT 沙盒限 Linux，Windows 预览版只支持部分系统导入。Windows ARM64 已可直接链接 EXE，macOS 预览版使用系统 SDK。详见[平台说明](GUIDE.zh-CN.md#当前限制)。
+用 [`when`](SYNTAX.zh-CN.md) 在类型检查前选择导入。[Tea](docs/reference/tea.zh-CN.md) 和编辑器共享目标与特性选择。
+
+**当前限制**包括仅支持本地依赖，增量构建和 JIT 沙盒限 Linux，Windows 预览版只支持部分系统导入。Windows ARM64 已可直接链接 EXE，macOS 可直接链接自包含的计算程序，使用外部导入时仍需系统 SDK。详见[平台说明](GUIDE.zh-CN.md#当前限制)。
 
 ## 可复现的验证结果
 
-Linux x86-64 静态编译器为 **1,661,872 字节**，连续两代自编译结果逐字节一致。同一份源码的[四组交替测试](docs/explanation/performance.md#host-builds)中，单改中位数从 **151.6 降至 139.2 毫秒**。两版整编分别耗时 1.42 和 1.43 秒，空缓存构建分别为 1.99 和 1.97 秒。可以[在自己的机器上复测](docs/explanation/performance.md#reproduce-the-bootstrap)整编、缓存命中和单文件修改。
+Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,695,952 字节**，仅支持宿主目标的版本为 **1,433,624 字节**。两者各自连续两代自举均逐字节一致。[四组交替测试](docs/explanation/performance.md#profile-builds)使用同一份源码，单改中位数从 145.5 变为 **144.7 毫秒**。整编分别为 1.448 和 1.452 秒，空缓存分别为 1.966 和 1.981 秒。可以[在自己的机器上复测](docs/explanation/performance.md#reproduce-the-bootstrap)整编、缓存命中和单文件修改。
 
 [增强版 CI](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) 在 **Linux x86-64、Linux ARM64 和 Windows x86-64 各验证了 4,096 次 HTTP 响应**。Linux x86-64 的嵌入测试还校验了 100 万次 JIT 调用。这些测试验证负载下的正确性，耗时会随机器和运行环境变化。
 

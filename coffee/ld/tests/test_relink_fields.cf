@@ -1,0 +1,92 @@
+# Exercise the actual replay path without a driver or target emulator.
+# The edited instruction follows a backwards call. Both AUIPC and JALR
+# must be skipped on RV64 even though there is only one RELA.
+from kit import *
+from elf import *
+from asm_rv import *
+from asm_a64 import *
+
+def backend_object(arch: int, value: int) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let helper = o.sym(&txt_of("helper"))
+    let entry = o.sym(&txt_of("main"))
+    if arch == 1:
+        a64_ret(&mut a)
+        a64_bl_sym(&mut a, helper)
+        a64_mov_ri(&mut a, 0, value)
+        a64_ret(&mut a)
+    else:
+        rv_ret(&mut a)
+        rv_call_sym(&mut a, helper)
+        rv_li(&mut a, 10, value)
+        rv_ret(&mut a)
+    o.define(helper, 0, 4)
+    o.define(entry, 4, a.pos() - 4)
+    let obj = write_elf_sections(&o, &a, True)
+    obj.b[18] = machine_of(arch)
+    wr32(&mut obj, 48, eflags_of(arch))
+    return obj
+
+def packed_copy(t: &Txt) -> ReplayImage:
+    let b = new_buf(u8, t.n)
+    for i in 0..t.n:
+        b[i] = u8(t.b[i])
+    return ReplayImage(b=b, n=t.n)
+
+def check_replay(arch: int) -> int:
+    set_ld_arch(arch)
+    let old = backend_object(arch, 1)
+    let next = backend_object(arch, 2)
+    let l = new_linker()
+    add_obj(&mut l, &old, "old.o")
+    let before = link_exe(&mut l)
+    let ends = new_col()
+    ends.push(old.n)
+    let plan = new_txt()
+    if before.n == 0 or not record_layout(&l, &ends, &mut plan) or plan.n != 20:
+        return 1
+    let full = new_linker()
+    add_obj(&mut full, &next, "next.o")
+    let expected = link_exe(&mut full)
+    let image = packed_copy(&before)
+    if before.same(&expected) or expected.n != image.n or not replay_layout(&plan, 0, 1, 0, &mut next, &mut image):
+        return 2
+    if not old.same(&next):
+        return 3
+    for i in 0..image.n:
+        if int(image.b[i]) != expected.b[i]:
+            return 4
+    # Require direct rejection, without relying on the driver's digest.
+    let sh = rd64(&old, 40)
+    let rela = rd64(&old, sh + 12 * 64 + 24)
+    let offsets = [sh + 12 * 64 + 40, sh + 12 * 64 + 44, rela + 12, rela, sh + 11 * 64 + 8]
+    for i in 0..5:
+        let corrupt = backend_object(arch, 2)
+        wr32(&mut corrupt, offsets[i], 0xffffffff)
+        let out = packed_copy(&before)
+        if replay_layout(&plan, 0, 1, 0, &mut corrupt, &mut out):
+            return 5 + i
+    if arch == 2:
+        # CALL (18) is valid in a full link but not emitted for replay.
+        let external = backend_object(arch, 2)
+        wr32(&mut external, rela + 8, 18)
+        let normal = new_linker()
+        add_obj(&mut normal, &external, "external.o")
+        if not link_exe(&mut normal).same(&expected) or replay_layout(&plan, 0, 1, 0, &mut external, &mut image):
+            return 10
+    if replay_layout(&plan, -1, 1, -1, &mut next, &mut image):
+        return 11
+    image.b[0] = u8(0)
+    if replay_layout(&plan, 0, 1, -1, &mut next, &mut image):
+        return 12
+    return 0
+
+def main() -> int:
+    let arm = check_replay(1)
+    if arm != 0:
+        return arm
+    let rv = check_replay(2)
+    if rv != 0:
+        return 20 + rv
+    return 0

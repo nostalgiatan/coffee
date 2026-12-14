@@ -1,45 +1,36 @@
 from txt import *
 from cstr import *
 from files import *
-from args import *
+from cli import *
 from toml import *
 from project import *
 from deps import *
 from cmd_lock import *
-from lock_host import *
-from cmd_init import *
+from win_lock import *
+from init import *
 from cmd_fmt import *
 from build_args import *
 from dispatch import *
-from cmd_test import run_test
+from win_test import run_test
 from std.mem import StrBuf
-from tea_host import tea_arg, tea_dir, tea_lock_kind, tea_test_path, tea_pid of c
+from tea_host import tea_pid of c
 from libc import mkdir, remove, rename of c
 
 def usage() -> int:
     say("usage: tea init [NAME]\n       tea deps [--test]\n       tea lock [--check]\n       tea fmt [--check] FILE.cf...\n       tea check [--locked] [-I DIR]... [-j 1] [--compiler PATH]\n       tea build|run [--locked] [-O0..-O3] [-I DIR]... [-j 1] [--compiler PATH] [--whole] [run only: -- ARGS...]\n       tea test [--locked] [-I DIR]... [-j 1] [--compiler PATH] [FILE.cf]...\n       tea lsp [--test] [--locked] [-I DIR]... [--server PATH]\nmacOS supports whole builds and serial tests without caching.\n")
+    say("Use [--features a,b] [--no-default-features] [--target=TARGET] with build, check, run, test, lsp, deps or lock. Build, run and test require a native target.\n")
     return 2
 
-def read_args() -> Args:
-    let raw = new_txt()
-    let i = 0
-    while True:
-        let word = tea_arg(i)
-        if int(word) == 0:
-            break
-        raw.put(&(word as str))
-        raw.put_byte(0)
-        i += 1
-    return parse_args(&raw)
-
 def run_build(a: &Args) -> int:
-    let b = parse_build(a)
+    let b = build_options(a, True)
     if b.bad != 0 or b.compiler.n == 0:
         return usage()
     if b.debug or b.jobs > 1:
         say("tea: macOS supports whole builds with -j 1, without --debug\n")
         return 2
-    let pr = project_with_lock(False, b.mode)
+    if not b.check and not native_link(&b.selection):
+        return 2
+    let pr = selected_project(False, b.mode, &mut b.selection)
     if pr.bad:
         return 1
     let words = StrBuf.new()
@@ -47,6 +38,7 @@ def run_build(a: &Args) -> int:
     words.push(txt_str(&pr.main))
     includes(&mut words, &b.inc)
     includes(&mut words, &pr.inc)
+    compiler_selection(&mut words, &b.selection)
     if b.level.n > 0:
         words.push(txt_str(&b.level))
     words.push("-j")
@@ -56,7 +48,8 @@ def run_build(a: &Args) -> int:
     let pending = "/dev/null"
     if b.check:
         words.push("--verify")
-        words.push("--emit-obj")
+        if not b.selection.target.is("wasm32-none"):
+            words.push("--emit-obj")
     else:
         out = f"target/build/{txt_str(&pr.name)}"
         if tea_dir("target", 1) == 0 or tea_dir("target/build", 1) == 0:

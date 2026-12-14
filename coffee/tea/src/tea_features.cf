@@ -1,0 +1,147 @@
+# Features are root-package switches. Each string names another declared
+# switch. "default" groups the automatically selected roots.
+class TeaFeature:
+    name: Txt
+    children: Txt
+    enabled: bool
+
+class TeaFeatures:
+    items: buf<TeaFeature>
+    count: int
+
+    def find(self, name: &Txt) -> int:
+        for i in 0..self.count:
+            if self.items[i].name.same(name):
+                return i
+        return -1
+
+    # Check even dormant references. Mark before enqueueing, so cycles and
+    # diamonds terminate without recursion. Emit in declaration order.
+    def select(mut self, s: &mut Selection) -> bool:
+        let pending = new_buf(int, self.count)
+        let n = 0
+        let root = self.find(&txt_of("default"))
+        if root >= 0 and s.defaults:
+            self.items[root].enabled = True
+            pending[n] = root
+            n += 1
+        let next = 0
+        for step in 0..self.count * 2 + 1:
+            let names = new_txt()
+            if step < self.count:
+                names = copy_txt(&self.items[step].children)
+            elif step == self.count:
+                names = copy_txt(&s.requested)
+            elif next < n:
+                names = copy_txt(&self.items[pending[next]].children)
+                next += 1
+            else:
+                break
+            if names.n == 0:
+                continue
+            let lo = 0
+            for i in 0..names.n + 1:
+                if i < names.n and names.b[i] != ',':
+                    continue
+                let name = cut(&names, lo, i)
+                lo = i + 1
+                let index = self.find(&name)
+                if index < 0:
+                    say(f"tea: unknown feature '{txt_str(&name)}' in [features] or --features\n")
+                    return False
+                if step >= self.count and not self.items[index].enabled:
+                    self.items[index].enabled = True
+                    pending[n] = index
+                    n += 1
+        for i in 0..self.count:
+            if self.items[i].enabled and i != root:
+                if s.enabled.n > 0:
+                    s.enabled.put(",")
+                s.enabled.put_all(&self.items[i].name)
+        return True
+
+# One array, possibly spanning lines. A bracket in a comment is inert.
+def feature_array(t: &Txt, at: int, names: &mut Txt) -> int:
+    let i = dep_space(t, at, t.n)
+    if i >= t.n or t.b[i] != '[':
+        return -1
+    i += 1
+    let comma = False
+    while i < t.n:
+        i = dep_space(t, i, t.n)
+        if i == t.n:
+            break
+        if t.b[i] == ']':
+            return i + 1
+        if t.b[i] == '#':
+            while i < t.n and t.b[i] != 10:
+                i += 1
+        elif t.b[i] == 10:
+            i += 1
+        elif comma and t.b[i] == ',':
+            i += 1
+            comma = False
+        elif not comma and t.b[i] == '"':
+            let hi = dep_quote(t, i, t.n)
+            if not feature_name(t, i + 1, hi):
+                return -1
+            if names.n > 0:
+                names.put(",")
+            names.put_all(&cut(t, i + 1, hi))
+            i = hi + 1
+            comma = True
+        else:
+            break
+    return -1
+
+def read_features(t: &Txt, s: &mut Selection) -> bool:
+    let table = TeaFeatures(items=new_buf(TeaFeature, 8), count=0)
+    let active = False
+    let seen = False
+    let start = 0
+    while start < t.n:
+        let end = start
+        while end < t.n and t.b[end] != 10:
+            end += 1
+        let lo = dep_space(t, start, end)
+        start = end + 1
+        if lo == end or t.b[lo] == '#':
+            continue
+        if t.b[lo] == '[':
+            let key = dep_space(t, lo + 1, end)
+            let hi = key
+            while hi < end and dep_key(t.b[hi]):
+                hi += 1
+            active = cut(t, key, hi).is("features")
+            if active:
+                let close_at = dep_space(t, hi, end)
+                let tail = dep_space(t, close_at + 1, end)
+                if seen or close_at == end or t.b[close_at] != ']' or (tail < end and t.b[tail] != '#'):
+                    say("tea: coffee.toml: invalid or duplicate [features] header\n")
+                    return False
+                seen = True
+            continue
+        if not active:
+            continue
+        let hi = lo
+        while hi < end and dep_key(t.b[hi]):
+            hi += 1
+        let name = cut(t, lo, hi)
+        let eq = dep_space(t, hi, end)
+        if not feature_name(t, lo, hi) or eq == end or t.b[eq] != '=' or table.find(&name) >= 0:
+            say(f"tea: coffee.toml: invalid or duplicate [features] key '{txt_str(&name)}'\n")
+            return False
+        let children = new_txt()
+        let stop = feature_array(t, eq + 1, &mut children)
+        if stop < 0:
+            say(f"tea: coffee.toml: expected an array of feature names for '{txt_str(&name)}'\n")
+            return False
+        start = dep_space(t, stop, t.n)
+        if start < t.n and t.b[start] != 10 and t.b[start] != '#':
+            say(f"tea: coffee.toml: unexpected text after feature '{txt_str(&name)}'\n")
+            return False
+        if table.count == len(table.items):
+            table.items = buf_resize(table.items, table.count * 2)
+        table.items[table.count] = TeaFeature(name=name, children=children, enabled=False)
+        table.count += 1
+    return table.select(s)

@@ -1,0 +1,63 @@
+# Run with Tea and a conditional-source compiler on PATH.
+from say import *
+from txt import *
+from files import *
+from cstr import *
+from libc import system, _exit of c
+
+def require(ok: bool, note: &str) -> void:
+    if not ok:
+        say(f"FAIL: {note}\n")
+        _exit(1)
+
+def put(path: &str, data: &str) -> void:
+    require(write_complete(&txt_of(path), &txt_of(data)), path)
+
+def run(cmd: &str, want: int) -> void:
+    let rc = system(f"cd app && tea {cmd} > report 2> errors")
+    if rc != want * 256:
+        let out = read_file(&txt_of("app/report"))
+        let err = read_file(&txt_of("app/errors"))
+        say(f"tea {cmd}: expected {want}, got {rc}\n{txt_str(&out)}{txt_str(&err)}\n")
+        _exit(1)
+
+def main() -> int:
+    require(system("mkdir -p app/src app/tests app/lin/src app/win/src app/base/src") == 0, "fixtures")
+    let manifest = "[package]\nname=\"sample\"\n[features]\ndefault=[\"fast\", # ]\n]\nfast=[\"math\"]\nmath=[]\nextra=[]\n[target.linux.dependencies]\nchoice=\"lin\"\n[target.windows.dependencies]\nchoice=\"win\"\n[target.macos.dependencies]\nmissing=\"absent\"\n"
+    put("app/coffee.toml", &manifest)
+    put("app/lin/coffee.toml", "[package]\nname=\"choice\"\n[target.linux.dependencies]\nbase=\"../base\"\n[target.windows.dependencies]\ntrap=\"absent\"\n")
+    put("app/win/coffee.toml", "[package]\nname=\"choice\"\n")
+    put("app/base/coffee.toml", "[package]\nname=\"base\"\n")
+    put("app/base/src/base.cf", "def base() -> int:\n    return 41\n")
+    put("app/lin/src/choice.cf", "from base import base\ndef value() -> int:\n    return base() + 1\n")
+    put("app/win/src/choice.cf", "def value() -> int:\n    return 13\n")
+    put("app/src/main.cf", "from choice import value\nwhen build.feature(\"math\"):\n    def main() -> int:\n        return value()\nelse:\n    def main() -> int:\n        return 7\n")
+    put("app/tests/one.cf", "when build.test and build.feature(\"math\"):\n    def main() -> int:\n        return 0\nelse:\n    def main() -> int:\n        return 1\n")
+    run("lock", 0)
+    run("check --locked -j 1", 0)
+    run("run --locked -j 1", 42)
+    run("run --no-default-features -j 1", 7)
+    run("run --no-default-features --features extra,fast -j 1 -- --features bogus", 42)
+    run("run --features=extra --compiler true -j 1", 1)
+    run("run -j 1", 42)
+    run("test -j 1 --cache", 0)
+    run("test -j 1 --cache --no-default-features", 1)
+    run("lock --check --target=x86_64-windows", 1)
+    run("lock --check", 0)
+    run("check -j 1 --target=aarch64-linux", 0)
+    run("build -j 1 --target=x86_64-windows", 0)
+    run("lsp --server echo --features=extra,fast --target=x86_64-windows", 0)
+    require(read_file(&txt_of("app/report")).is("-I win/src --features=fast,math,extra --target=x86_64-windows\n"), "server arguments")
+    run("lsp --test --server echo", 0)
+    require(read_file(&txt_of("app/report")).is("-I lin/src -I lin/../base/src --test --features=fast,math\n"), "test mode in server")
+    run("lsp --server echo --features missing", 1)
+    require(read_file(&txt_of("app/report")).n == 0, "LSP diagnostics on stdout")
+    run("deps --features=fast,", 2)
+    run("deps --target=unknown", 2)
+    put("app/coffee.toml", "[features]\na=[\"absent\"]\n")
+    run("deps", 1)
+    put("app/coffee.toml", "[features]\na=[\"a\" \"a\"]\n")
+    run("deps", 1)
+    put("app/coffee.toml", "[features]\na=[]\na=[]\n")
+    run("deps", 1)
+    return 0

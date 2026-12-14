@@ -1,4 +1,6 @@
 from definition import *
+from selection import suite_cursor
+from conditions import may_have_when, select_suites
 from drive import parse_flattened
 from typer import *
 from module_binding import binding_append
@@ -212,13 +214,25 @@ def lsp_completion(take fl: Flat, path: &str, text: &str, src: &Txt, offset: int
     binding_append(&mut probe, src, 0, lo)
     probe.put(&marker)
     binding_append(&mut probe, src, hi, src.n)
+    let at = lo
+    if may_have_when(src):
+        # Insert before selection so even an empty line in an inactive
+        # suite loses its marker. Keep the edit range in the original text.
+        let selected = select_suites(&fl.cfg, &probe, &txt_of(path))
+        if selected.n < 0:
+            return "[]"
+        at = suite_cursor(&probe, &selected, lo)
+        if at < 0 or at + len(marker) > selected.n or not keyword_matches(&selected.b, at, len(marker), &marker):
+            return "[]"
+        probe = take selected
+        fl.conditional = True
     let tk = lex_bytes(&probe.b, probe.n)
     for i in 0..tk.count:
-        if tk.kind[i] == int(Tk.FStr) and tk.start[i] < lo and lo < tk.end[i]:
+        if tk.kind[i] == int(Tk.FStr) and tk.start[i] < at and at < tk.end[i]:
             tk = module_tokens(&probe, &tk)
             break
     let q = 0
-    while q < tk.count and (tk.start[q] != lo or not module_ident(tk.kind[q])):
+    while q < tk.count and (tk.start[q] != at or not module_ident(tk.kind[q])):
         q += 1
     if q == tk.count:
         return "[]"

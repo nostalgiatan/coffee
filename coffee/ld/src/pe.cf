@@ -2,6 +2,7 @@
 # linker. Follow references from main before resolving external functions.
 from exe import *
 from col import *
+from ldcore import *
 from cstr import *
 
 def pe_base() -> int:
@@ -152,7 +153,7 @@ def pe_mark(obj: &Txt, sec: &mut PeSections, root: int, tab: int, ns: int, used:
 
 # ARM64 uses 4 KiB pages for ADRP even when the host page size differs.
 def pe_arm64_adrp(reg: int, pages: int) -> int:
-    return 0x90000000 | ((pages & 3) << 29) | (((pages >> 2) & 0x7ffff) << 5) | reg
+    return ld_adrp(0x90000000 | reg, pages)
 
 # Load an aligned pointer from the IAT or the relocated main slot into IP0.
 def pe_arm64_load(code: &mut Txt, at: int, slot: int) -> void:
@@ -169,19 +170,20 @@ def pe_arm64_reloc(code: &mut Txt, at: int, ty: int, target: int) -> bool:
         let add = (w & 0x3ffffff) << 2
         if add >= 0x8000000:
             add -= 0x10000000
-        let delta = target + add - pc
-        if delta % 4 != 0 or delta < -134217728 or delta >= 134217728:
+        let branch = ld_branch26(w & 0xfc000000, target + add - pc)
+        if branch < 0:
             return False
-        wr32(code, at, (w & 0xfc000000) | ((delta >> 2) & 0x3ffffff))
+        wr32(code, at, branch)
     elif ty == 4 and (w & 0x9f000000) == 0x90000000:  # PAGEBASE_REL21
         # COFF stores a signed byte addend here. Round only after adding it.
         let add = ((w >> 29) & 3) | (((w >> 5) & 0x7ffff) << 2)
         if add >= 0x100000:
             add -= 0x200000
         let pages = ((target + add) >> 12) - (pc >> 12)
-        if pages < -1048576 or pages >= 1048576:
+        let adrp = pe_arm64_adrp(w & 31, pages)
+        if adrp < 0:
             return False
-        wr32(code, at, pe_arm64_adrp(w & 31, pages))
+        wr32(code, at, adrp)
     elif ty == 6 and (w & 0xffc00000) == 0x91000000:  # PAGEOFFSET_12A
         let lo = (target + ((w >> 10) & 4095)) & 4095
         wr32(code, at, (w & 0xffc003ff) | (lo << 10))
@@ -425,7 +427,7 @@ def link_pe_arm64(obj: &Txt, libraries: int) -> Txt:
 
 def pe_link_machine(obj: &Txt, libraries: int, machine: int) -> Txt:
     let arm64 = machine == 0xaa64
-    if obj.n < 20 or rd16(obj, 0) != machine or rd16(obj, 16) != 0:
+    if obj.n < 20 or obj.n > len(obj.b) or rd16(obj, 0) != machine or rd16(obj, 16) != 0:
         if arm64:
             return pe_error("expected ARM64 COFF")
         return pe_error("expected AMD64 COFF")
@@ -446,8 +448,9 @@ def pe_link_machine(obj: &Txt, libraries: int, machine: int) -> Txt:
     for id in 2..ns:
         let p = tab + id * 18
         if obj.b[p] == 'm' and pe_symbol(obj, p, strings).is("main"):
+            if root != 0 or rd32(obj, p + 8) != 0:
+                return pe_error("invalid main definition")
             root = rd16(obj, p + 12)
-            break
     if root <= 0 or root >= rs:
         return pe_error("no main function")
     let used = new_buf(int, ns)
@@ -477,8 +480,12 @@ def pe_link_machine(obj: &Txt, libraries: int, machine: int) -> Txt:
         if sec.live[s] != 0:
             if arm64 and (sec.size[s] == 0 or sec.size[s] % 4 != 0):
                 return pe_error("invalid ARM64 function size")
-            pe_align(&mut code, 16)
-            sec.rva[s] = 4096 + code.n
+            let start = ld_place(code.n, 16, sec.size[s], 0xffffffff - 4096)
+            if start < 0:
+                return pe_error("code exceeds RVA range")
+            let padding = start - code.n
+            put_zeros(&mut code, padding)
+            sec.rva[s] = 4096 + start
             pe_copy(&mut code, obj, sec.raw[s], sec.size[s])
     let ro = new_txt()
     sec.rva[rs] = align_to(4096 + code.n, 4096)
@@ -502,6 +509,7 @@ def pe_link_machine(obj: &Txt, libraries: int, machine: int) -> Txt:
     for s in 1..rs:
         if sec.live[s] == 0:
             continue
+        let next = 0
         for j in 0..sec.count[s]:
             let p = sec.rel[s] + 10 * j
             let offset = rd32(obj, p)
@@ -510,17 +518,25 @@ def pe_link_machine(obj: &Txt, libraries: int, machine: int) -> Txt:
             let dst = rd16(obj, tab + 18 * id + 12)
             let target = used[id]
             if dst != 0:
-                target = sec.rva[dst] + rd32(obj, tab + 18 * id + 8)
+                target = ld_symbol_rva(sec.rva[dst], rd32(obj, tab + 18 * id + 8), sec.size[dst])
+                if sec.rva[dst] == 0 or target < 0 or (dst < rs and target == sec.rva[dst] + sec.size[dst]):
+                    return pe_error("invalid COFF relocation target")
+            let width = 4
+            if not arm64 and ty == 1:
+                width = 8
+            next = ld_field_end(next, offset, width, sec.size[s])
+            if next < 0:
+                return pe_error("invalid COFF relocation extent")
             let at = sec.rva[s] + offset - 4096
             if arm64:
-                if dst != 0 and (sec.rva[dst] == 0 or (ty == 3 and dst >= rs)):
+                if ty == 3 and dst >= rs:
                     return pe_error("invalid ARM64 COFF relocation target")
-                if offset % 4 != 0 or offset + 4 > sec.size[s] or not pe_arm64_reloc(&mut code, at, ty, target):
+                if offset % 4 != 0 or not pe_arm64_reloc(&mut code, at, ty, target):
                     return pe_error("unsupported or invalid ARM64 COFF relocation")
-            elif ty == 4 and offset + 4 <= sec.size[s]:
+            elif ty == 4:
                 let rel = target + rd32(&code, at) - (4096 + at + 4)
                 wr32(&mut code, at, rel)
-            elif ty == 1 and offset + 8 <= sec.size[s]:
+            elif ty == 1:
                 let address = pe_base() + target + rd64(&code, at)
                 wr64(&mut code, at, address)
                 sites.push(4096 + at)

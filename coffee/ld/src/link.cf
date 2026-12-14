@@ -13,6 +13,7 @@
 # Image addresses are `rva`s, relative to the load address (`base`); an executable is loaded
 # at `0x400000`.
 from col import *
+from ldcore import *
 from cstr import *
 from files import *
 from stub import *
@@ -54,6 +55,37 @@ def machine_of(arch: int) -> int:
     if arch == 2:
         return 243
     return 62
+
+# Only backend-emitted forms are eligible for replay. A full link also
+# accepts external objects. An RV call always covers both instructions.
+def elf_reloc_width(arch: int, ty: int, replay: bool) -> int:
+    if arch == 0:
+        if ty == 2 or ty == 4 or ty == 10:
+            return 4
+        if not replay:
+            if ty == 1 or ty == 24:
+                return 8
+            if ty == 9 or ty == 11 or ty == 41 or ty == 42:
+                return 4
+    elif arch == 1:
+        if ty == 275 or ty == 277 or ty == 282 or ty == 283:
+            return 4
+        if not replay:
+            if ty == 257:
+                return 8
+            if ty == 258 or ty == 261 or ty == 278 or (ty >= 284 and ty <= 286) or ty == 299 or ty == 311 or ty == 312:
+                return 4
+    elif arch == 2:
+        if ty == 19 or (not replay and ty == 18):
+            return 8
+        if ty == 26 or ty == 27:
+            return 4
+        if not replay:
+            if ty == 2:
+                return 8
+            if ty == 1 or ty == 28:
+                return 4
+    return 0
 
 # The ELF flags of the architecture: RISC-V says which float ABI the code follows (double, 4).
 def eflags_of(arch: int) -> int:
@@ -104,7 +136,7 @@ class Linker:
     y_bind: Col
     y_type: Col
     y_nm: Col
-    # the address of a common symbol, and the slot in the GOT of a symbol (-1: none)
+    # The laid-out RVA of a section definition or common, and its GOT slot (-1: none).
     y_rva: Col
     y_got: Col
     # ---- relocations
@@ -295,14 +327,18 @@ class Linker:
     # A restricted frontend can select its ELF machine without changing ld_arch.
     def add_object_for(mut self, off: int, who: &Txt, machine: int) -> void:
         let b = &self.blob
-        if b.n < off + 64 or b.b[off] != 127 or b.b[off + 1] != 69 or b.b[off + 2] != 76 or b.b[off + 3] != 70:
+        if not ld_span(off, 64, b.n) or b.b[off] != 127 or b.b[off + 1] != 69 or b.b[off + 2] != 76 or b.b[off + 3] != 70:
             self.err("not an ELF file:", who)
             return
         if b.b[off + 4] != 2 or b.b[off + 5] != 1 or rd16(b, off + 16) != 1 or rd16(b, off + 18) != machine:
             self.err("not a relocatable object of the target machine:", who)
             return
-        let shoff = off + rd64(b, off + 40)
+        let table = rd64(b, off + 40)
         let shnum = rd16(b, off + 60)
+        if not ld_span(table, 64 * shnum, b.n - off):
+            self.err("invalid section table:", who)
+            return
+        let shoff = off + table
         let sec0 = self.sc_type.n
         let sym0 = self.y_sec.n
         self.in_sec0.push(sec0)
@@ -312,10 +348,16 @@ class Linker:
         for i in 0..shnum:
             let h = shoff + 64 * i
             let ty = rd32(b, h + 4)
+            let pos = rd64(b, h + 24)
+            let size = rd64(b, h + 32)
+            # NOBITS has no file extent. All tables used below do.
+            if size < 0 or (ty != 8 and not ld_span(pos, size, b.n - off)):
+                self.err("invalid section extent:", who)
+                return
             self.sc_type.push(ty)
             self.sc_flags.push(rd64(b, h + 8))
-            self.sc_off.push(off + rd64(b, h + 24))
-            self.sc_size.push(rd64(b, h + 32))
+            self.sc_off.push(off + pos)
+            self.sc_size.push(size)
             self.sc_align.push(rd64(b, h + 48))
             self.sc_grp.push(0 - 1)
             self.sc_goff.push(0)
@@ -325,6 +367,9 @@ class Linker:
         # Only the compiler's ELF layout opts in. Old objects and arbitrary
         # assembly (including ordinary .rodata and .data) remain opaque.
         let shs = rd16(b, off + 62)
+        if shs > 0 and (shs >= shnum or self.sc_type.b[sec0 + shs] != 3):
+            self.err("invalid section names:", who)
+            return
         if shs == 7 and symtab == 5 and shnum >= 10:
             let names = self.sc_off.b[sec0 + shs]
             let last = shoff + 64 * (shnum - 1)
@@ -335,7 +380,7 @@ class Linker:
             let names = self.sc_off.b[sec0 + shs]
             for i in 0..shnum:
                 let w = cstr_at(b, names + rd32(b, shoff + 64 * i))
-                if w.n == 9 and w.is(".cf_lines"):
+                if w.n == 9 and w.is(".cf_lines") and self.sc_type.b[sec0 + i] != 8:
                     let from = self.sc_off.b[sec0 + i]
                     for q in 0..self.sc_size.b[sec0 + i]:
                         self.dbg.put_byte(b.b[from + q])
@@ -345,7 +390,15 @@ class Linker:
         let sh = shoff + 64 * symtab
         let nsym = rd64(b, sh + 32) // 24
         let at = off + rd64(b, sh + 24)
-        let strs = self.sc_off.b[sec0 + rd32(b, sh + 40)]
+        let strtab = rd32(b, sh + 40)
+        if strtab >= shnum or self.sc_type.b[sec0 + strtab] != 3 or rd64(b, sh + 32) % 24 != 0:
+            self.err("invalid symbol table:", who)
+            return
+        let strs = self.sc_off.b[sec0 + strtab]
+        let length = self.sc_size.b[sec0 + strtab]
+        if length > 0 and b.b[strs + length - 1] != 0:
+            self.err("unterminated symbol strings:", who)
+            return
         for k in 0..nsym:
             let e = at + 24 * k
             let info = self.blob.b[e + 4]
@@ -356,6 +409,9 @@ class Linker:
             elif shndx == 65522:
                 sec = common_sec()
             elif shndx != 0:
+                if shndx >= shnum:
+                    self.err("invalid symbol section:", who)
+                    return
                 sec = sec0 + shndx
             let bind = info >> 4
             if bind > 2:
@@ -363,7 +419,11 @@ class Linker:
             let ty = info & 15
             let nm = 0 - 1
             if k > 0 and ty != 3 and ty != 4:
-                let w = cstr_at(&self.blob, strs + rd32(&self.blob, e))
+                let name = rd32(&self.blob, e)
+                if name >= length:
+                    self.err("invalid symbol name:", who)
+                    return
+                let w = cstr_at(&self.blob, strs + name)
                 if w.n > 0:
                     nm = self.intern(&w)
             if bind != 0 and nm < 0:
@@ -382,6 +442,9 @@ class Linker:
             let s = sec0 + i
             if self.sc_type.b[s] == 4 and rd32(&self.blob, shoff + 64 * i + 40) == symtab:
                 let target = sec0 + rd32(&self.blob, shoff + 64 * i + 44)
+                if target >= sec0 + shnum or self.sc_size.b[s] % 24 != 0:
+                    self.err("invalid relocation table:", who)
+                    return
                 let n = self.sc_size.b[s] // 24
                 for k in 0..n:
                     let e = self.sc_off.b[s] + 24 * k
@@ -390,6 +453,9 @@ class Linker:
                         # MIPS n64 LE: symbol first, then ssym/type3/type2/type.
                         # The scalar reader has ruled out compound relocations.
                         info = (rd32(&self.blob, e + 8) << 32) | self.blob.b[e + 15]
+                    if (info >> 32) < 0 or (info >> 32) >= nsym:
+                        self.err("invalid relocation symbol:", who)
+                        return
                     self.r_sec.push(target)
                     self.r_off.push(rd64(&self.blob, e))
                     self.r_type.push(info & 4294967295)
@@ -480,6 +546,9 @@ class Linker:
     # Adds the file `data` as one input; an object, or an archive whose members are pulled in as
     # the symbols they define are needed.
     def add_file(mut self, data: &Txt, who: &Txt) -> void:
+        if data.n < 0 or data.n > len(data.b):
+            self.err("invalid input length:", who)
+            return
         let off = self.blob.n
         self.blob.put_all(data)
         if data.n >= 8 and data.b[0] == 33 and data.b[1] == 60:
@@ -864,6 +933,8 @@ class Linker:
     # Decides where everything goes: the group and image address of each section, the slots of
     # the GOT, the common symbols, and the pieces of the file.
     def layout(mut self) -> void:
+        # Each byte of the image occupies an int in Txt.
+        let capacity = 9223372036854775807 // 8
         self.gsize = new_buf(int, 4)
         self.galign = new_buf(int, 4)
         self.gbase = new_buf(int, 4)
@@ -881,9 +952,12 @@ class Linker:
                 let a = self.sc_align.b[s]
                 if a < 1:
                     a = 1
-                self.gsize[g] = align_to(self.gsize[g], a)
-                self.sc_goff.b[s] = self.gsize[g]
-                self.gsize[g] = self.gsize[g] + self.sc_size.b[s]
+                let start = ld_place(self.gsize[g], a, self.sc_size.b[s], capacity)
+                if start < 0:
+                    self.msg("invalid section layout")
+                    return
+                self.sc_goff.b[s] = start
+                self.gsize[g] = start + self.sc_size.b[s]
                 if a > self.galign[g]:
                     self.galign[g] = a
         # imports: a stub in the text for each, the GOT slots first
@@ -917,9 +991,12 @@ class Linker:
                 let a = self.y_val.b[sid]
                 if a < 1:
                     a = 1
-                self.gsize[3] = align_to(self.gsize[3], a)
-                self.y_rva.b[sid] = self.gsize[3]
-                self.gsize[3] = self.gsize[3] + self.y_size.b[sid]
+                let start = ld_place(self.gsize[3], a, self.y_size.b[sid], capacity)
+                if start < 0:
+                    self.msg("invalid common symbol layout")
+                    return
+                self.y_rva.b[sid] = start
+                self.gsize[3] = start + self.y_size.b[sid]
                 if a > self.galign[3]:
                     self.galign[3] = a
         # data an import names is copied into .bss (the program refers to it directly)
@@ -987,14 +1064,27 @@ class Linker:
             self.sg_msz.push(bss + self.gsize[3] - rva)
             self.sg_flags.push(6)
             end_r = bss + self.gsize[3]
+        if end_r > capacity:
+            self.msg("image too large")
+            return
         self.image_size = end_r
         for s in 0..self.sc_type.n:
             if self.sc_grp.b[s] >= 0:
                 self.sc_rva.b[s] = self.gbase[self.sc_grp.b[s]] + self.sc_goff.b[s]
-        for id in 0..self.nm_off.n:
-            if self.g_how.b[id] == 1:
-                let sid = self.g_def.b[id]
-                self.y_rva.b[sid] = self.y_rva.b[sid] + self.gbase[3]
+        # Resolve once after collection has settled sizes and offsets. The
+        # load base can still change between calls to apply_relocs.
+        for sid in 0..self.y_sec.n:
+            let sec = self.y_sec.b[sid]
+            if sec == common_sec():
+                let id = self.y_nm.b[sid]
+                if id >= 0 and self.g_def.b[id] == sid:
+                    self.y_rva.b[sid] += self.gbase[3]
+            elif sec >= 0 and self.sc_grp.b[sec] >= 0:
+                let rva = ld_symbol_rva(self.sc_rva.b[sec], self.y_val.b[sid], self.sc_size.b[sec])
+                if rva < 0:
+                    self.msg("symbol outside section")
+                    return
+                self.y_rva.b[sid] = rva
 
     # The places of the dynamic-linking tables: read-only ones at the end of the read-only group, the
     # GOT and the dynamic section at the end of the data group.
@@ -1078,11 +1168,9 @@ class Linker:
             return 0
         if sec == abs_sec():
             return self.y_val.b[f]
-        if sec == common_sec():
-            return base + self.y_rva.b[f]
-        if self.sc_grp.b[sec] < 0:
+        if sec >= 0 and self.sc_grp.b[sec] < 0:
             return 0
-        return base + self.sc_rva.b[sec] + self.y_val.b[f]
+        return base + self.y_rva.b[f]
 
     def got_addr(self, sid: int, base: int) -> int:
         let f = self.final_sym(sid)
@@ -1094,6 +1182,9 @@ class Linker:
     # Patches `mem`, the image from `build_image`, for a load address of `base`: fills the GOT
     # and applies every relocation. Returns the number of errors.
     def apply_relocs(mut self, mem: &mut Txt, base: int) -> int:
+        if mem.n < self.image_size or mem.n > len(mem.b):
+            self.msg("invalid relocation image")
+            return 1
         let bad = 0
         for y in 0..self.y_got.n:
             if self.y_got.b[y] >= 0:
@@ -1102,12 +1193,19 @@ class Linker:
             let s = self.r_sec.b[r]
             if self.sc_grp.b[s] >= 0:
                 let ty = self.r_type.b[r]
+                if ty == 0:
+                    continue
+                let width = elf_reloc_width(ld_arch, ty, False)
+                if width == 0:
+                    bad += self.reloc_err("unsupported relocation type", r)
+                    continue
+                if ld_field_end(0, self.r_off.b[r], width, self.sc_size.b[s]) < 0:
+                    bad += self.reloc_err("relocation outside section", r)
+                    continue
                 let at = self.sc_rva.b[s] + self.r_off.b[r]
                 let p = base + at
                 let a = self.r_add.b[r]
                 let sym = self.r_sym.b[r]
-                if ty == 0:
-                    continue
                 if ld_arch == 1:
                     bad = bad + self.apply_a64(mem, at, p, ty, sym, a, base, r)
                     continue
@@ -1149,19 +1247,19 @@ class Linker:
             return 0
         let w = rd32(mem, at)
         if ty == 283 or ty == 282:
-            let d = s - p
-            if d % 4 != 0 or d < 0 - 134217728 or d >= 134217728:
+            let branch = ld_branch26(w, s - p)
+            if branch < 0:
                 return self.reloc_err("branch out of range", r)
-            wr32(mem, at, w | ((d >> 2) & 67108863))
+            wr32(mem, at, branch)
             return 0
         if ty == 275 or ty == 311:
             let t = s
             if ty == 311:
                 t = self.got_addr(sym, base)
-            let d = (t >> 12) - (p >> 12)
-            if d < 0 - 1048576 or d >= 1048576:
+            let adrp = ld_adrp(w, (t >> 12) - (p >> 12))
+            if adrp < 0:
                 return self.reloc_err("page offset out of range", r)
-            wr32(mem, at, w | ((d & 3) << 29) | (((d >> 2) & 524287) << 5))
+            wr32(mem, at, adrp)
             return 0
         let lo = s & 4095
         if ty == 277 or ty == 278:

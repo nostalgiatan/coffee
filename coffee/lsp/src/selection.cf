@@ -1,0 +1,34 @@
+# Selection keeps physical line starts. Only the spaces introduced by
+# enclosing when suites move from the beginning to the end of a line.
+from txt import Txt
+from col import Col, new_col
+
+def suite_shift(raw: &Txt, selected: &Txt, start: int) -> int:
+    let before = start
+    let after = start
+    while before < raw.n and raw.b[before] == 32:
+        before += 1
+    while after < selected.n and selected.b[after] == 32:
+        after += 1
+    if before > after:
+        return before - after
+    return 0
+
+def suite_cursor(raw: &Txt, selected: &Txt, offset: int) -> int:
+    let start = offset
+    while start > 0 and raw.b[start - 1] != 10:
+        start -= 1
+    let at = offset - suite_shift(raw, selected, start)
+    if at < start:
+        return -1
+    return at
+
+# Token lines are one-based. Keep all lexer and scope operations on the
+# selected bytes, converting offsets only at the editor boundary.
+def suite_shifts(raw: &Txt, selected: &Txt) -> Col:
+    let shifts = new_col()
+    shifts.push(0)
+    for i in 0..raw.n:
+        if i == 0 or raw.b[i - 1] == 10:
+            shifts.push(suite_shift(raw, selected, i))
+    return shifts

@@ -1,0 +1,324 @@
+# Final link of a single Coffee MH_OBJECT (possibly from link_macho_files).
+# All references are PC-relative. dyld calls _main and handles its return
+# value via libSystem, without any imported symbols or fixups in the image.
+from mach_link import *
+from ldcore import ld_adrp, ld_branch26
+
+# mach_add already checked each opcode, addend, symbol and relocation pair.
+# Use file offsets as RVAs: __TEXT starts at file offset zero.
+def mach_exe_relocate(o: &Obj, a: &mut Asm, code: int, pool: int, arm: bool) -> bool:
+    for k in 0..a.nrl:
+        let at = a.rl_at[k]
+        let pc = code + at
+        let ty = a.rl_ty[k]
+        let id = a.rl_sym[k]
+        let target = pool
+        if id != 1:
+            target = code + o.s_def[id - 2]
+        target += a.rl_add[k]
+        if not arm:
+            # Both CALL and LEA have -4 in their translated addends.
+            let delta = target - pc
+            if delta < -2147483648 or delta > 2147483647:
+                return False
+            wr32(&mut a.c, at, delta)
+        else:
+            let bits = 0
+            if ty == r_a64_adr_page():
+                # ADRP always operates on 4 KiB pages, even on Apple Silicon.
+                bits = ld_adrp(0, (target >> 12) - (pc >> 12))
+                if bits < 0:
+                    return False
+            elif ty == r_a64_add_lo12():
+                bits = (target & 4095) << 10
+            elif ty == r_a64_call26() or ty == r_a64_jump26():
+                bits = ld_branch26(0, target - pc)
+                if bits < 0:
+                    return False
+            else:
+                return False
+            let word = a64_get(a, at)
+            a64_set(a, at, word | bits)
+    return True
+
+def mach_exe_segment(out: &mut Txt, name: &str, addr: int, span: int, off: int, size: int, prot: int, count: int) -> void:
+    w32(out, 0x19)  # LC_SEGMENT_64
+    w32(out, 72 + 80 * count)
+    out.put(name)
+    put_zeros(out, 16 - len(name))
+    w64(out, addr)
+    w64(out, span)
+    w64(out, off)
+    w64(out, size)
+    w32(out, prot)
+    w32(out, prot)
+    w32(out, count)
+    w32(out, 0)
+
+def mach_exe_be32(out: &mut Txt, word: int) -> void:
+    for i in 0..4:
+        out.put_byte((word >> (24 - 8 * i)) & 255)
+
+# Adapted from library/std/src/sha256.cf. The bootstrap compiler has no
+# std search path. Hash binary Txt ranges directly and return raw bytes.
+def mach_exe_rotr(x: int, n: int) -> int:
+    return (x >> n) | ((x << (32 - n)) & 0xffffffff)
+
+# FIPS 180-4 SHA-256 over the exact bytes of data, including embedded NULs.
+def mach_exe_hash(data: &Txt, start: int, size: int) -> Txt:
+    let k = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
+        0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+        0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+        0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+        0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
+        0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+        0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+    ]
+    let state = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+    ]
+    let mask = 0xffffffff
+    let w = new_buf(int, 64)
+    # Reserve one marker byte and eight bytes for the big-endian bit count.
+    let last = (size + 8) // 64
+    for block in 0..last + 1:
+        for i in 0..16:
+            let p = block * 64 + i * 4
+            if p + 4 <= size:
+                w[i] = rd32be(data, start + p)
+            else:
+                let word = 0
+                for j in p..p + 4:
+                    word = word << 8
+                    if j < size:
+                        word = word | data.b[start + j]
+                    elif j == size:
+                        word = word | 0x80
+                w[i] = word
+        if block == last:
+            w[14] = size >> 29
+            w[15] = (size & 0x1fffffff) << 3
+
+        for i in 16..64:
+            let x = w[i - 15]
+            let y = w[i - 2]
+            let s0 = mach_exe_rotr(x, 7) ^ mach_exe_rotr(x, 18) ^ (x >> 3)
+            let s1 = mach_exe_rotr(y, 17) ^ mach_exe_rotr(y, 19) ^ (y >> 10)
+            w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & mask
+
+        let a = state[0]
+        let b = state[1]
+        let c = state[2]
+        let d = state[3]
+        let e = state[4]
+        let f = state[5]
+        let g = state[6]
+        let h = state[7]
+        for i in 0..64:
+            let sum1 = mach_exe_rotr(e, 6) ^ mach_exe_rotr(e, 11) ^ mach_exe_rotr(e, 25)
+            let choose = (e & f) ^ ((~e) & g)
+            let t1 = h + sum1 + choose + k[i] + w[i]
+            let sum0 = mach_exe_rotr(a, 2) ^ mach_exe_rotr(a, 13) ^ mach_exe_rotr(a, 22)
+            let majority = (a & b) ^ (a & c) ^ (b & c)
+            let t2 = sum0 + majority
+            h = g
+            g = f
+            f = e
+            e = (d + t1) & mask
+            d = c
+            c = b
+            b = a
+            a = (t1 + t2) & mask
+        state[0] = (state[0] + a) & mask
+        state[1] = (state[1] + b) & mask
+        state[2] = (state[2] + c) & mask
+        state[3] = (state[3] + d) & mask
+        state[4] = (state[4] + e) & mask
+        state[5] = (state[5] + f) & mask
+        state[6] = (state[6] + g) & mask
+        state[7] = (state[7] + h) & mask
+
+    let digest = new_txt()
+    for i in 0..8:
+        mach_exe_be32(&mut digest, state[i])
+    return digest
+
+# Embedded signature with one SHA-256 CodeDirectory. Its fixed header is
+# 88 bytes, followed by 16 bytes for the identifier and the code slots.
+def mach_exe_sign(out: &mut Txt, text: int, slots: int) -> void:
+    let limit = out.n
+    let length = 104 + slots * 32
+    mach_exe_be32(out, 0xfade0cc0)  # CSMAGIC_EMBEDDED_SIGNATURE
+    mach_exe_be32(out, 24 + length)
+    mach_exe_be32(out, 1)
+    mach_exe_be32(out, 0)  # CSSLOT_CODEDIRECTORY
+    mach_exe_be32(out, 24)
+    mach_exe_be32(out, 0)
+    mach_exe_be32(out, 0xfade0c02)
+    mach_exe_be32(out, length)
+    mach_exe_be32(out, 0x20400)
+    mach_exe_be32(out, 0x20002)  # CS_LINKER_SIGNED | CS_ADHOC
+    mach_exe_be32(out, 104)
+    mach_exe_be32(out, 88)
+    mach_exe_be32(out, 0)
+    mach_exe_be32(out, slots)
+    mach_exe_be32(out, limit)
+    mach_exe_be32(out, 0x2002000c)  # 32 bytes, SHA-256, platform 0, 4 KiB
+    put_zeros(out, 32)  # reserved, scatter, team, codeLimit64, execSegBase
+    mach_exe_be32(out, 0)
+    mach_exe_be32(out, text)
+    mach_exe_be32(out, 0)
+    mach_exe_be32(out, 1)  # CS_EXECSEG_MAIN_BINARY
+    out.put("coffee")
+    put_zeros(out, 10)
+    for i in 0..slots:
+        let start = i * 4096
+        let size = limit - start
+        if size > 4096:
+            size = 4096
+        let hash = mach_exe_hash(out, start, size)
+        out.put_all(&hash)
+
+def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
+    let o = new_obj()
+    o.ro.clear()
+    let a = new_asm()
+    let seen = new_col()
+    if not mach_add(obj, arm, &mut o, &mut a, &mut seen):
+        say("macho: invalid or unsupported object for executable\n")
+        return new_txt()
+    for k in 0..o.ns:
+        if o.s_def[k] < 0:
+            let name = cstr_at(&o.names, o.s_name[k])
+            say(f"macho: unsupported import _{txt_str(&name)}\n")
+            return new_txt()
+    let main_id = o.sym(&txt_of("main"))
+    let entry = o.s_def[main_id - 2]
+    if entry < 0:
+        say("macho: missing entry point _main\n")
+        return new_txt()
+
+    let page = 4096
+    if arm:
+        page = 16384
+    let base = 0x100000000
+    let ns = rd32(obj, 96)
+    let commands = 3 * 72 + ns * 80 + 48 + 24 + 80 + 32 + 24 + 24 + 24 + 56 + 16
+    let code = align_to(32 + commands, 16)
+    let pool = align_to(code + a.c.n, 16)
+    let text = align_to(pool + o.ro.n, page)
+    if not mach_exe_relocate(&o, &mut a, code, pool, arm):
+        say("macho: relocation out of range\n")
+        return new_txt()
+
+    # Retain the object's names and symbol order as local debugging symbols.
+    # With no undefined symbols, __LINKEDIT needs only nlists, names and signature.
+    let tab = 32 + rd32(obj, 36) + 24
+    let sym = rd32(obj, tab + 8)
+    let count = rd32(obj, tab + 12)
+    let names = rd32(obj, tab + 20)
+    let sig = align_to(text + 16 * count + names, 16)
+    let slots = (sig + 4095) // 4096
+    let sig_size = 128 + slots * 32
+    let end = sig + sig_size
+    if end > 0xffffffff:
+        say("macho: executable too large\n")
+        return new_txt()
+    let out = new_txt()
+    mach_copy(&mut out, obj, 0, 12)  # magic, CPU and subtype
+    w32(&mut out, 2)  # MH_EXECUTE
+    w32(&mut out, 12)
+    w32(&mut out, commands)
+    w32(&mut out, 0x200085)  # NOUNDEFS | DYLDLINK | TWOLEVEL | PIE
+    w32(&mut out, 0)
+    mach_exe_segment(&mut out, "__PAGEZERO", 0, base, 0, 0, 0, 0)
+    mach_exe_segment(&mut out, "__TEXT", base, text, 0, text, 5, ns)
+    macho_section(&mut out, "__text", base + code, a.c.n, code, 0, 0, 0x80000400)
+    if ns == 2:
+        macho_section(&mut out, "__const", base + pool, o.ro.n, pool, 0, 0, 0)
+    mach_exe_segment(&mut out, "__LINKEDIT", base + text, end - text, text, end - text, 1, 0)
+    w32(&mut out, 0x80000022)  # LC_DYLD_INFO_ONLY
+    w32(&mut out, 48)
+    put_zeros(&mut out, 40)
+    w32(&mut out, 2)  # LC_SYMTAB
+    w32(&mut out, 24)
+    w32(&mut out, text)
+    w32(&mut out, count)
+    w32(&mut out, text + 16 * count)
+    w32(&mut out, names)
+    w32(&mut out, 11)  # LC_DYSYMTAB
+    w32(&mut out, 80)
+    w32(&mut out, 0)
+    w32(&mut out, count)
+    w32(&mut out, count)
+    w32(&mut out, 0)
+    w32(&mut out, count)
+    put_zeros(&mut out, 52)
+    w32(&mut out, 14)  # LC_LOAD_DYLINKER
+    w32(&mut out, 32)
+    w32(&mut out, 12)
+    out.put("/usr/lib/dyld")
+    pad_to(&mut out, 8)
+    w32(&mut out, 27)  # LC_UUID
+    w32(&mut out, 24)
+    let uuid = out.n
+    put_zeros(&mut out, 16)
+    w32(&mut out, 0x32)  # LC_BUILD_VERSION
+    w32(&mut out, 24)
+    w32(&mut out, 1)
+    w32(&mut out, 0xb0000)
+    w32(&mut out, 0xb0000)
+    w32(&mut out, 0)
+    w32(&mut out, 0x80000028)  # LC_MAIN
+    w32(&mut out, 24)
+    w64(&mut out, code + entry)
+    w64(&mut out, 0)
+    w32(&mut out, 12)  # LC_LOAD_DYLIB
+    w32(&mut out, 56)
+    w32(&mut out, 24)
+    w32(&mut out, 0)
+    w32(&mut out, 0x10000)
+    w32(&mut out, 0x10000)
+    out.put("/usr/lib/libSystem.B.dylib")
+    pad_to(&mut out, 8)
+    w32(&mut out, 0x1d)  # LC_CODE_SIGNATURE
+    w32(&mut out, 16)
+    w32(&mut out, sig)
+    w32(&mut out, sig_size)
+    if out.n != 32 + commands:
+        return new_txt()
+    pad_to(&mut out, 16)
+    out.put_all(&a.c)
+    pad_to(&mut out, 16)
+    out.put_all(&o.ro)
+    pad_to(&mut out, page)
+    mach_copy(&mut out, obj, sym, obj.n)
+    for k in 0..count:
+        let pos = text + 16 * k
+        out.b[pos + 4] = 0x0e  # N_SECT, local
+        let addr = rd64(&out, pos + 8)
+        wr64(&mut out, pos + 8, base + code + addr)
+    pad_to(&mut out, 16)
+    if out.n != sig:
+        return new_txt()
+    # Make the UUID reproducible and cover it with the final page hashes.
+    let hash = mach_exe_hash(&out, 0, out.n)
+    for i in 0..16:
+        out.b[uuid + i] = hash.b[i]
+    out.b[uuid + 6] = (out.b[uuid + 6] & 15) | 0x50
+    out.b[uuid + 8] = (out.b[uuid + 8] & 63) | 0x80
+    mach_exe_sign(&mut out, text, slots)
+    if out.n != end:
+        return new_txt()
+    return out

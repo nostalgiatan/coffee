@@ -1,4 +1,5 @@
 class Build:
+    selection: Selection
     compiler: Txt
     inc: Txt
     level: Txt
@@ -11,7 +12,10 @@ class Build:
     bad: int
 
 def parse_build(a: &Args) -> Build:
-    let b = Build(compiler=txt_of("coffee2"), inc=new_txt(), level=new_txt(), jobs=0, rest=a.n, whole=False, debug=False, mode=LockMode.Ignore, check=a.is(1, "check"), bad=0)
+    return build_options(a, False)
+
+def build_options(a: &Args, selections: bool) -> Build:
+    let b = Build(selection=host_selection(), compiler=txt_of("coffee2"), inc=new_txt(), level=new_txt(), jobs=0, rest=a.n, whole=False, debug=False, mode=LockMode.Ignore, check=a.is(1, "check"), bad=0)
     let i = 2
     while i < a.n:
         let w = a.get(i)
@@ -40,8 +44,14 @@ def parse_build(a: &Args) -> Build:
         elif not b.check and w.n == 3 and w.b[0] == '-' and w.b[1] == 'O' and w.b[2] >= '0' and w.b[2] <= '3':
             b.level = w
         else:
-            say(f"tea: unknown option '{txt_str(&w)}'\n")
-            b.bad = 1
+            let last = 0
+            if selections:
+                last = selection_option(&mut b.selection, a, i)
+            if last <= 0:
+                say(f"tea: unknown or invalid option '{txt_str(&w)}'\n")
+                b.bad = 1
+                return b
+            i = last
         i += 1
     if b.check or (b.debug and b.level.n == 0):
         b.level = txt_of("-O0")

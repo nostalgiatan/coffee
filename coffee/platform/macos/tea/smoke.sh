@@ -42,7 +42,7 @@ printf '\n[test-dependencies]\nhelper = "local"\n' >> coffee.toml
 test "$(tea deps --test)" = 'helper -> local/src'
 tea lock
 tea lock --check
-test "$(tea lsp --test --locked --server /bin/echo)" = '-I src -I local/src'
+test "$(tea lsp --test --locked --server /bin/echo)" = '-I src -I local/src --test'
 tea check -j 1 --locked
 test ! -e target
 tea build -j 1
@@ -64,6 +64,59 @@ test "$(cat target/test/exit/status)" = 7
 cp local/src/helper.cf src/main.cf
 printf '\ndef main() -> int:\n    return code()\n' >> src/main.cf
 expect_code 7 tea run --locked -j 1
+
+# Tea expands defaults once and forwards test mode to the language server.
+cat >>coffee.toml <<'EOF'
+
+[features]
+default = ["fast"]
+fast = ["math"]
+math = []
+extra = []
+EOF
+tea lock
+test "$(tea lsp --test --locked --server /bin/echo)" = '-I src -I local/src --test --features=fast,math'
+test "$(tea lsp --no-default-features --features extra --server /bin/echo)" = '-I src --features=extra'
+test "$(tea lsp --features=extra,fast --target=x86_64-windows --server /bin/echo)" = '-I src --features=fast,math,extra --target=x86_64-windows'
+expect_code 1 tea lsp --features missing --server /bin/echo
+expect_code 2 tea test --features=fast,
+cat >src/main.cf <<'EOF'
+when build.feature("math"):
+    def main() -> int:
+        return 42
+elif build.feature("extra"):
+    def main() -> int:
+        return 13
+else:
+    def main() -> int:
+        return 7
+EOF
+tea check -j 1 --locked --features extra
+check_args=$(tea check -j 1 --no-default-features --features extra --target=x86_64-windows --compiler /bin/echo)
+case " $check_args " in
+    *" --features=extra --target=x86_64-windows "*) ;;
+    *) exit 1 ;;
+esac
+tea build -j 1 --locked
+expect_code 42 target/build/demo
+expect_code 7 tea run -j 1 --no-default-features
+expect_code 13 tea run -j 1 --no-default-features --features=extra -- --features missing
+expect_code 1 tea run -j 1 --features fast --compiler /usr/bin/true
+expect_code 2 tea run -j 1 --target=x86_64-windows
+expect_code 13 target/build/demo
+cat >tests/features.cf <<'EOF'
+when build.test and build.feature("math"):
+    def main() -> int:
+        return 0
+else:
+    def main() -> int:
+        return 3
+EOF
+tea test -j 1 --locked tests/features.cf
+expect_code 1 tea test -j 1 --no-default-features tests/features.cf
+test "$(cat target/test/features/status)" = 3
+tea test -j 1 --no-default-features --features fast tests/features.cf
+expect_code 2 tea test -j 1 --target=x86_64-windows tests/features.cf
 printf '# changed\n' >> local/src/helper.cf
 expect_code 1 tea lock --check
 expect_code 1 tea build --locked

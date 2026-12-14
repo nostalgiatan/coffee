@@ -1,0 +1,53 @@
+# Single-threaded, trusted native modules only. Process fault isolation,
+# no sandbox. Only the direct child is supervised.
+from embed_core import *
+from trusted import *
+from portable_worker import cfjit_worker_setup of c
+from worker_host import spawn_worker
+
+# The Windows mapping adapter and the POSIX child share this entry point.
+# The plugin is decoded, compiled and invoked only in the disposable process.
+c def cfjit_worker_invoke(data: object, n: int, name: object, args: object, argc: int, is_void: int, out: object) -> int:
+    let ctx = cfjit_new()
+    if ctx <= 0 or cfjit_worker_setup(ctx) != 0:
+        return 16
+    let none = 0 as object
+    if cfjit_load(ctx, data, n, none, 0) <= 0:
+        return 13
+    let rc = 0
+    if is_void != 0:
+        rc = cfjit_call_void(ctx, name, args, argc, none, 0)
+    else:
+        rc = cfjit_call_i64v(ctx, name, args, argc, out, none, 0)
+    if cfjit_close(ctx) != 0:
+        return 16
+    if rc == -2:
+        return 12
+    if rc != 0:
+        return 16
+    return 0
+
+# NULL out selects void. Only a complete successful reply can update out.
+c def cfjit_portable_run(data: object, n: int, name: object, args: object, argc: int, out: object, timeout_ms: int) -> int:
+    if int(data) == 0 or n <= 0 or n > 2147483647 or int(name) == 0 or peek8(name) == 0:
+        return -1
+    if argc < 0 or argc > isolated_arg_limit() or (argc > 0 and int(args) == 0) or timeout_ms < 0 or timeout_ms > 2147483647:
+        return -1
+    let value = new_buf(int, 1)
+    let is_void = 0
+    if int(out) == 0:
+        is_void = 1
+    # Even a zero-length memcpy in the Windows transport needs a valid pointer.
+    let words = new_buf(int, 8)
+    for i in 0..argc:
+        words[i] = peek64(int(args) + i * 8)
+    let rc = spawn_worker(data, n, name, buf_ptr(words), argc, is_void, timeout_ms, buf_ptr(value))
+    if rc == 0:
+        if is_void == 0:
+            poke64(int(out), value[0])
+        return 0
+    if rc >= 12 and rc <= 16:
+        return 10 - rc
+    if rc == 124:
+        return -7
+    return -6

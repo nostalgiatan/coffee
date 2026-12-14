@@ -14,6 +14,7 @@ from test_runner import test_execute
 from libc import fflush, fork, waitpid, _exit, access, read, write of c
 
 class Plan:
+    selection: Selection
     compiler: Txt
     # Raw directories in search order, one per line, also used by the cache.
     inc: Txt
@@ -30,7 +31,7 @@ class Plan:
         self.files.put_byte(10)
 
 def parse_plan(a: &Args) -> Plan:
-    let p = Plan(compiler=txt_of("coffee2"), inc=new_txt(), files=new_txt(), jobs=4, mode=LockMode.Ignore, cache=False, one=new_txt(), bad=0)
+    let p = Plan(selection=host_selection(), compiler=txt_of("coffee2"), inc=new_txt(), files=new_txt(), jobs=4, mode=LockMode.Ignore, cache=False, one=new_txt(), bad=0)
     let i = 2
     while i < a.n:
         let w = a.get(i)
@@ -52,11 +53,15 @@ def parse_plan(a: &Args) -> Plan:
             i = i + 1
         elif w.is("--locked"):
             p.mode = LockMode.Check
-        elif txt_ends_with(&w, ".cf"):
+        elif txt_ends_with(&w, ".cf") and w.b[0] != '-':
             p.add_file(&w)
         else:
-            say(f"tea: unknown option '{txt_str(&w)}'\n")
-            p.bad = 1
+            let last = selection_option(&mut p.selection, a, i)
+            if last <= 0:
+                say(f"tea: unknown or invalid option '{txt_str(&w)}'\n")
+                p.bad = 1
+                return p
+            i = last
         i = i + 1
     return p
 
@@ -175,6 +180,8 @@ def compile_test(fs: &StdFs, dir: int, p: &Plan, path: &str) -> bool raises Erro
     let cmd = Command.new(txt_str(&p.compiler))
     cmd.arg(txt_str(&p.one))
     cmd.arg("--verify")
+    cmd.arg("--test")
+    compiler_selection(&mut cmd, &p.selection)
     cmd.arg("-j")
     cmd.arg("1")
     compiler_includes(&mut cmd, &p.inc)
@@ -338,7 +345,7 @@ def report(p: &Plan) -> int:
     return failed
 
 def test_project(p: &mut Plan, me: &Txt, fs: &StdFs) -> int raises Error:
-    let pr = project_with_lock(True, p.mode)
+    let pr = selected_project(True, p.mode, &mut p.selection)
     if pr.bad:
         return 1
     p.inc.put_all(&pr.inc)

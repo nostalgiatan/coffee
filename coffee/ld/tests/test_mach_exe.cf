@@ -1,0 +1,127 @@
+# Decode the executable independently of the Mach-O writer. These checks
+# also run on hosts that cannot launch macOS binaries.
+from mach_exe import *
+from libc import system of c
+
+def command_pos(b: &Txt, tag: int) -> int:
+    let p = 32
+    let found = -1
+    for i in 0..rd32(b, 16):
+        if p > b.n - 8:
+            return -1
+        let size = rd32(b, p + 4)
+        if size < 8 or size % 8 != 0 or p + size > b.n:
+            return -1
+        if rd32(b, p) == tag:
+            found = p
+        p += size
+    if p != 32 + rd32(b, 20):
+        return -1
+    return found
+
+def signed_image(b: &Txt, text: int) -> bool:
+    let cmd = command_pos(b, 0x1d)
+    if cmd < 0:
+        return False
+    let sig = rd32(b, cmd + 8)
+    let size = rd32(b, cmd + 12)
+    let slots = (sig + 4095) // 4096
+    if sig % 16 != 0 or sig + size != b.n or size != 128 + slots * 32:
+        return False
+    if rd32be(b, sig) != 0xfade0cc0 or rd32be(b, sig + 4) != size or rd32be(b, sig + 8) != 1 or rd32be(b, sig + 16) != 24:
+        return False
+    let cd = sig + 24
+    if rd32be(b, cd) != 0xfade0c02 or rd32be(b, cd + 4) != size - 24 or rd32be(b, cd + 12) != 0x20002:
+        return False
+    if rd32be(b, cd + 16) != 104 or rd32be(b, cd + 28) != slots or rd32be(b, cd + 32) != sig:
+        return False
+    if rd32be(b, cd + 36) != 0x2002000c or rd32be(b, cd + 76) != text or rd32be(b, cd + 84) != 1:
+        return False
+    for i in 0..slots:
+        let n = sig - i * 4096
+        if n > 4096:
+            n = 4096
+        let hash = mach_exe_hash(b, 4096 * i, n)
+        for j in 0..32:
+            if b.b[cd + 104 + i * 32 + j] != hash.b[j]:
+                return False
+    return True
+
+def inspect_image(b: &Txt, obj: &Txt, arm: bool) -> bool:
+    if b.n < 4096 or rd32(b, 0) != 0xfeedfacf or rd64(b, 4) != rd64(obj, 4) or rd32(b, 12) != 2 or rd32(b, 24) != 0x200085:
+        return False
+    let entry = command_pos(b, 0x80000028)
+    let linker = command_pos(b, 14)
+    let lib = command_pos(b, 12)
+    let dyn = command_pos(b, 11)
+    if entry < 0 or linker < 0 or lib < 0 or dyn < 0 or rd32(b, dyn + 28) != 0:
+        return False
+    if not cstr_at(b, linker + 12).is("/usr/lib/dyld") or not cstr_at(b, lib + 24).is("/usr/lib/libSystem.B.dylib"):
+        return False
+    let text = rd64(b, 104 + 48)
+    let page = 4096
+    if arm:
+        page = 16384
+    if text % page != 0 or rd64(b, 128) != 0x100000000 or rd32(b, 164) != 5 or not signed_image(b, text):
+        return False
+    let code = rd32(b, 176 + 48)
+    let pool = rd32(b, 256 + 48)
+    if rd64(b, 208) != 0x100000000 + code or rd64(b, 288) != 0x100000000 + pool or rd32(b, 236) != 0:
+        return False
+    # The pool symbol precedes _count and _main. The last relocation
+    # in code order is a backward call from _main to _count.
+    let main_off = rd64(obj, rd32(obj, 296) + 40)
+    if main_off <= 0 or rd64(b, entry + 8) != code + main_off:
+        return False
+    let rel = rd32(obj, 160)
+    let at = code + rd32(obj, rel)
+    let literal = 0
+    if arm:
+        let call = rd32(b, at)
+        if (call >> 26) != 0x25 or at + ((call << 38) >> 36) != code:
+            return False
+        let pc = code + rd32(obj, rel + 32)
+        let hi = rd32(b, pc)
+        let lo = rd32(b, pc + 4)
+        let pages = ((hi >> 29) & 3) | ((hi >> 3) & 0x1ffffc)
+        literal = (pc & ~4095) + (pages << 12) + ((lo >> 10) & 4095)
+    else:
+        if b.b[at - 1] != 0xe8 or at + 4 + ((rd32(b, at) << 32) >> 32) != code:
+            return False
+        let pc = code + rd32(obj, rel + 8)
+        literal = pc + 4 + rd32(b, pc)
+    return literal >= pool and literal < text and cstr_at(b, literal).is("mac")
+
+def check_target(target: str, arm: bool) -> int:
+    let cc = f"coffee2 --target={target} --emit-obj -O0 --verify -j 1"
+    if system(f"{cc} mach_entry.cf -o mach_entry.o") != 0:
+        return 1
+    let obj = read_file(&txt_of("mach_entry.o"))
+    let b = link_mach_executable(&obj, arm)
+    if not inspect_image(&b, &obj, arm) or not write_complete(&txt_of(&f"{target}.exe"), &b):
+        say(f"bad executable for {target}\n")
+        return 1
+    if link_mach_executable(&obj, not arm).n != 0:
+        return 1
+    obj.n -= 1
+    if link_mach_executable(&obj, arm).n != 0:
+        return 1
+    obj.n += 1
+    let rel = rd32(&obj, 160)
+    wr32(&mut obj, rel + 4, 0xffffffff)
+    if link_mach_executable(&obj, arm).n != 0:
+        return 1
+    if system(f"{cc} mach_import.cf -o mach_import.o") != 0:
+        return 1
+    let imp = read_file(&txt_of("mach_import.o"))
+    if not mach_layout(&imp, arm) or link_mach_executable(&imp, arm).n != 0:
+        return 1
+    return 0
+
+def main() -> int:
+    let digest = mach_exe_hash(&txt_of("abc"), 0, 3)
+    if not digest.is("\xba\x78\x16\xbf\x8f\x01\xcf\xea\x41\x41\x40\xde\x5d\xae\x22\x23\xb0\x03\x61\xa3\x96\x17\x7a\x9c\xb4\x10\xff\x61\xf2\x00\x15\xad"):
+        return 1
+    write_file(&txt_of("mach_entry.cf"), &txt_of("def count(s: &str) -> int: return len(s)\ndef main() -> int: return count(\"mac\") + 40\n"))
+    write_file(&txt_of("mach_import.cf"), &txt_of("from libc import puts of c\ndef main() -> int: return puts(\"no\")\n"))
+    return check_target("x86_64-macos", False) + check_target("aarch64-macos", True)
