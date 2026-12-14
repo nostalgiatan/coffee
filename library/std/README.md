@@ -202,7 +202,11 @@ See [the server loop](../../apps/cfserver/src/connections.cf) and
 `Reactor`. A blocking call stalls every task. See the
 [async reference](../../docs/reference/async.md) for `async def` and `await`.
 
-The task frame owns strings saved at suspension. Completion and cancellation
+Use `cancel_all()?` to cancel remaining tasks in reverse spawn order.
+`close()?` closes the scheduler to new work. Scope exit also closes it.
+See the [cleanup tests](tests/test_scheduler_close.cf).
+
+The task frame owns strings and supported resource owners saved at suspension. Completion and cancellation
 release them. The [frame tests](tests/test_task_frame.cf) check that growing
 the slot buffer preserves the original strings and that cancelled tasks
 leave no saved values behind.

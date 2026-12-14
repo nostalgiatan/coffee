@@ -125,7 +125,9 @@ target/loopback
 
 [std.tasks](src/tasks.cf) 基于 `Reactor` 在单线程上协作调度任务。阻塞调用会让所有任务停顿。`async def` 和 `await` 的用法见[异步任务参考](../../docs/reference/async.zh-CN.md)。
 
-挂起期间由任务帧持有保存的字符串。任务完成或取消时释放这些字符串。[任务帧测试](tests/test_task_frame.cf)验证槽位扩容后字符串的地址不变，取消任务后不再持有保存的值。
+`cancel_all()?` 逆序取消未完成任务，`close()?` 关闭调度器并拒绝新任务。作用域结束时也会自动关闭，详见[清理测试](tests/test_scheduler_close.cf)。
+
+挂起期间由任务帧持有保存的字符串和受支持的资源。任务完成或取消时释放这些字符串。[任务帧测试](tests/test_task_frame.cf)验证槽位扩容后字符串的地址不变，取消任务后不再持有保存的值。
 
 1. 用正容量调用 `Scheduler.new(capacity)?`，再用 `scheduler.spawn(step, value)?` 获取任务 ID。`step` 的类型为 `def(&mut Task) -> int`，`task.value` 的初值为 `value`。
 2. 每次 `scheduler.tick(max_ms)?` 对每个就绪任务最多执行一段，返回实际执行的段数。`max_ms` 限制等待事件的时间。`scheduler.run()?` 持续调度，直到没有活动任务。

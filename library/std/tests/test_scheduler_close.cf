@@ -1,0 +1,223 @@
+from std import eprintln
+from std.tasks import Task, Scheduler, delay, join_task, readable, yield_now
+
+let drops = 0
+let resumed = 0
+
+class Guard:
+    id: int
+
+    def __drop__(self):
+        drops = drops * 10 + self.id
+
+async def sleep(mut task: Task) -> int:
+    let outer: Guard = Guard(id=task.value)
+    let inner: Guard = Guard(id=task.value + 1)
+    await delay(60000)
+    resumed += 1
+    return outer.id + inner.id
+
+async def follow(mut task: Task) -> int:
+    let guard: Guard = Guard(id=3)
+    await join_task(task.value)
+    resumed += 1
+    return guard.id
+
+async def invalid(mut task: Task) -> int:
+    let guard: Guard = Guard(id=4)
+    await delay(-1)
+    return guard.id
+
+async def queued(mut task: Task) -> int:
+    let guard: Guard = Guard(id=4)
+    await yield_now()
+    resumed += 1
+    return guard.id
+
+async def reading(mut task: Task) -> int:
+    let guard: Guard = Guard(id=5)
+    await readable(task.value, 60000)
+    resumed += 1
+    return guard.id
+
+def complete(mut task: Task) -> int:
+    let guard = Guard(id=6)
+    return task.value
+
+# Even a callback with global access cannot tear down its own frame or
+# add a new task while the scheduler is releasing saved owners.
+let shared = new_buf(Scheduler, 1)
+
+def during_step(mut task: Task) -> int:
+    # Independent siblings can still be registered and cancelled here.
+    try:
+        let other = shared[0].spawn(complete, 0)
+        shared[0].cancel(other)
+    except Error as err:
+        return -1
+    try:
+        shared[0].cancel_all()
+        return -2
+    except Error as err:
+        if err.code != 6 or shared[0].active != 2:
+            return -3
+    try:
+        shared[0].cancel(task.value)
+        return -4
+    except Error as err:
+        if err.code != 6:
+            return -5
+    try:
+        shared[0].close()
+    except Error as err:
+        return err.code
+    return -6
+
+class DuringDrop:
+    id: int
+
+    def __drop__(self):
+        try:
+            shared[0].spawn(complete, 0)
+        except Error as err:
+            drops = drops * 10 + err.code
+
+async def hold(mut task: Task) -> int:
+    let guard: DuringDrop = DuringDrop(id=7)
+    await yield_now()
+    return guard.id
+
+def check_boundary() -> bool raises Error:
+    shared[0] = Scheduler.new(4)?
+    let id = shared[0].spawn(during_step, 0)?
+    shared[0].spawn(hold, 0)?
+    shared[0].tick(0)?
+    shared[0].cancel_all()?
+    let ok = shared[0].result(id)? == 6 and not shared[0].closed and shared[0].active == 0 and drops == 6
+    shared[0].close()?
+    return ok
+
+def leave_early() -> int raises Error:
+    with Scheduler.new(2)? as s:
+        let first = s.spawn(sleep, 1)?
+        s.spawn(follow, first)?
+        s.tick(0)?
+        return drops
+
+def leave_on_error() -> void raises Error:
+    with Scheduler.new(3)? as s:
+        let first = s.spawn(sleep, 1)?
+        s.spawn(follow, first)?
+        s.spawn(invalid, 0)?
+        s.run()?
+
+def check_error() -> bool:
+    try:
+        leave_on_error()
+    except Error as err:
+        return err.code == 1 and err.note == "invalid task timeout" and drops == 4321
+    return False
+
+def cancelled(s: Scheduler, id: int) -> bool:
+    try:
+        let value = s.result(id)
+    except Error as err:
+        return err.code == 2
+    return False
+
+def rejects_closed(mut s: Scheduler, op: int) -> bool:
+    try:
+        if op == 0:
+            s.spawn(complete, 0)
+        elif op == 1:
+            s.reset()
+        elif op == 2:
+            s.tick(0)
+        elif op == 3:
+            s.run()
+        else:
+            s.park(0)
+    except Error as err:
+        return err.code == 5
+    return False
+
+def check_stop() -> int raises Error:
+    let s = Scheduler.new(5)?
+    let timer = s.spawn(sleep, 1)?
+    s.spawn(follow, timer)?
+    let ready = s.spawn(queued, 0)?
+    # Only arm the descriptor. Cancellation must never poll it.
+    let reader = s.spawn(reading, 17)?
+    if s.tick(0)? != 4 or drops != 0:
+        return 3
+    if s.reactor.deadlines[timer] == 0 or s.reactor.fds[reader] != 17:
+        return 4
+    s.cancel(ready)?
+    s.cancel_all()?
+    s.cancel_all()?
+    if drops != 45321 or s.active != 0 or s.tick(0)? != 0:
+        return 5
+    for id in 0..4:
+        if not cancelled(s, id) or s.entries[id].waiting_for != -1 or s.entries[id].ready:
+            return 6
+        if s.reactor.deadlines[id] != 0 or s.reactor.fds[id] != -1 or s.reactor.interests[id] != 0:
+            return 7
+
+    # Only an explicit reset can reuse an ID. Close keeps completed results
+    # and stops both yielded and never-started work, even with spare capacity.
+    if s.spawn(complete, 42)? != 4:
+        return 8
+    s.run()?
+    s.reset()?
+    if drops != 453216:
+        return 8
+    drops = 0
+    let done = s.spawn(complete, 42)?
+    let live = s.spawn(queued, 0)?
+    s.tick(0)?
+    let pending = s.spawn(complete, 0)?
+    s.close()?
+    s.close()?
+    s.cancel(live)?
+    if done != 0 or s.result(done)? != 42 or not cancelled(s, live) or not cancelled(s, pending):
+        return 9
+    for op in 0..5:
+        if not rejects_closed(s, op):
+            return 10 + op
+    if not s.closed or s.active != 0 or s.count != 3 or drops != 64:
+        return 15
+    return 0
+
+def check() -> int raises Error:
+    if leave_early()? != 0 or drops != 321:
+        return 1
+    drops = 0
+    if not check_error():
+        return 2
+    drops = 0
+    let code = check_stop()?
+    if code != 0:
+        return code
+    if drops != 64 or resumed != 0:
+        return 16
+    drops = 0
+    if not check_boundary()?:
+        return 17
+    drops = 0
+    with Scheduler.new(1)? as s:
+        s.spawn(sleep, 1)?
+        s.tick(0)?
+    if drops != 21:
+        return 18
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    let code = check()?
+    if code != 0:
+        eprintln(f"case {code}, drops {drops}, resumed {resumed}")
+    return code

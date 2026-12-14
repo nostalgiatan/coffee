@@ -143,17 +143,34 @@ class Entry:
 
 # IDs are stable until reset. Finish at most one segment per ready task
 # per turn. Never block in the reactor while some other task can run.
+# Use "with Scheduler.new(capacity)? as s" to bound all tasks to a scope.
 class Scheduler:
     reactor: Reactor
     entries: buf<Entry>
     count: int
     active: int
+    closed: bool
+    running: int
+    releasing: bool
 
     def new(capacity: int) -> Scheduler raises Error:
         let r = Reactor.new(capacity)?
-        return Scheduler(reactor=take r, entries=new_buf(Entry, capacity), count=0, active=0)
+        return Scheduler(reactor=take r, entries=new_buf(Entry, capacity), count=0, active=0, closed=False, running=-1, releasing=False)
+
+    # A step or a saved owner's destructor may reach this scheduler through
+    # a global. Never let it replace a borrowed frame or restart dispatch.
+    def check_boundary(self) -> void raises Error:
+        if self.running >= 0 or self.releasing:
+            raise Error(6, "scheduler callback is running")
+
+    def check_open(self) -> void raises Error:
+        if self.closed:
+            raise Error(5, "scheduler is closed")
+        if self.releasing:
+            raise Error(6, "scheduler is releasing a task")
 
     def spawn(mut self, step: def(&mut Task) -> int, value: int) -> int raises Error:
+        self.check_open()?
         if self.count == len(self.entries):
             raise Error(1, "scheduler is full")
         let id = self.count
@@ -178,24 +195,54 @@ class Scheduler:
         self.check(id)?
         if self.entries[id].done:
             return
+        if self.running == id or self.releasing:
+            raise Error(6, "task frame is busy")
         self.reactor.cancel(id)?
         self.entries[id].done = True
         self.entries[id].cancelled = cancelled
         self.entries[id].ready = False
         self.entries[id].waiting_for = -1
         self.entries[id].result = result
+        self.releasing = True
         self.entries[id].frame = Task.new(0)
+        self.releasing = False
         self.active -= 1
 
     def cancel(mut self, id: int) -> void raises Error:
         self.finish(id, 0, True)?
 
+    # Between segments, unwind in reverse spawn order without running a
+    # continuation. Each cancellation disarms the slot before dropping its
+    # frame. As with cancel(id), results and IDs survive until reset.
+    def cancel_all(mut self) -> void raises Error:
+        self.check_boundary()?
+        let id = self.count
+        while id > 0 and self.active > 0:
+            id -= 1
+            self.cancel(id)?
+
+    # Closing is terminal. Results remain readable, even after repeated close.
+    def close(mut self) -> void raises Error:
+        self.check_boundary()?
+        self.closed = True
+        self.cancel_all()?
+
+    def __drop__(mut self) -> void:
+        try:
+            self.close()
+        except Error as err:
+            # Never replace an error leaving the scope. Owned fields still
+            # release any remaining frames and reactor storage.
+            return
+
     def reset(mut self) -> void raises Error:
+        self.check_open()?
         if self.active != 0:
             raise Error(1, "tasks are still active")
         self.count = 0
 
     def park(mut self, id: int) -> void raises Error:
+        self.check_open()?
         let wait = &self.entries[id].frame.waiter
         if wait.target != -1:
             self.check(wait.target)?
@@ -211,6 +258,8 @@ class Scheduler:
         self.reactor.arm(id, wait.fd, wait.interest, deadline)?
 
     def tick(mut self, max_ms: int) -> int raises Error:
+        self.check_open()?
+        self.check_boundary()?
         if max_ms < 0:
             raise Error(1, "negative scheduler wait")
         if self.active == 0:
@@ -250,7 +299,9 @@ class Scheduler:
             self.entries[i].ready = False
             self.entries[i].frame.suspended = False
             let call = self.entries[i].step
+            self.running = i
             let result = call(&mut self.entries[i].frame)
+            self.running = -1
             ran += 1
             if not self.entries[i].frame.suspended:
                 self.finish(i, result, False)?
@@ -264,5 +315,6 @@ class Scheduler:
         return ran
 
     def run(mut self) -> void raises Error:
+        self.check_open()?
         while self.active > 0:
             self.tick(60000)?
