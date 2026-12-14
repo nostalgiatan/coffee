@@ -312,12 +312,18 @@ class ModuleScope:
         while find_in(&fl.out, 0, fl.out.n, &pattern) >= 0:
             self.prefix.put_byte('_')
             pattern = txt_str(&self.prefix)
-        let out = new_txt()
-        if index.valid:
+        # Leave space for prefixes when most input bytes are copied unchanged.
+        let out = Txt(b=new_buf(int, fl.out.n + fl.out.n // 4), n=0)
+        # Without interpolations the complete token table is already usable.
+        # Indexed rewrites expand only the individual spans they visit.
+        if not index.valid and parts.count == 0:
+            for q in 0..tk.count:
+                if tk.kind[q] == int(Tk.FStr):
+                    parts = module_tokens(&fl.out, &tk)
+                    break
+        if parts.count == 0:
             self.rewrite(fl, &tk, &mut out, &mut index)
         else:
-            if parts.count == 0:
-                parts = module_tokens(&fl.out, &tk)
             self.rewrite(fl, &parts, &mut out, &mut index)
         if fl.errs == 0:
             index.publish(fl)
@@ -330,7 +336,7 @@ class ModuleScope:
         if not index.valid:
             self.rewrite_range(fl, tk, out, &mut locals, &mut pos, -1, &mut index.data)
         else:
-            let replay = index.offsets.n == fl.nseg and get_offset(&index.patches, 0) == self.prefix.n
+            let replay = index.offsets.n == fl.nseg and index.prefix_len == self.prefix.n
             put_offset(&mut index.data, self.prefix.n)
             for s in 0..fl.nseg:
                 if index.valid and replay and index.changed[fl.seg_unit[s]] == 0:
@@ -350,17 +356,11 @@ class ModuleScope:
                 wr32(&mut index.data, start, bytes)
                 # Never skip over live local state. On a non-neutral
                 # boundary keep walking and do not publish this run.
-                if locals.depth != 0 or locals.params or locals.pending >= 0 or locals.header != 0 or locals.inline_depth != 0:
+                if locals.depth != 0 or locals.params or locals.pending >= 0 or locals.header != 0 or locals.inline_depth != 0 or locals.active.n != 0:
                     index.valid = False
-                for j in 0..len(locals.hidden):
-                    if locals.hidden[j] != 0:
-                        index.valid = False
-                        break
             if replay and index.valid:
                 fl.modules.rewrites_reused = index.reused
-        while pos < fl.out.n:
-            out.put_byte(fl.out.b[pos])
-            pos += 1
+        binding_append(out, &fl.out, pos, fl.out.n)
 
     def rewrite_range(self, fl: &mut Flat, tk: &Tokens, out: &mut Txt, locals: &mut ModuleLocals, mut pos: int, base: int, edits: &mut Txt) -> void:
         let word = new_txt()
@@ -403,9 +403,7 @@ class ModuleScope:
                     continue
             elif orig == id and not self.private_name(dest, orig):
                 continue
-            while pos < tk.start[first]:
-                out.put_byte(fl.out.b[pos])
-                pos = pos + 1
+            binding_append(out, &fl.out, pos, tk.start[first])
             let before = out.n
             # Keep source line counts for a qualified name split inside brackets.
             for z in tk.start[first]..tk.start[q]:
@@ -421,8 +419,7 @@ class ModuleScope:
                 put_offset(edits, tk.start[first] - base)
                 put_offset(edits, pos - base)
                 put_offset(edits, out.n - before)
-                for j in before..out.n:
-                    edits.put_byte(out.b[j])
+                binding_append(edits, out, before, out.n)
 
 def new_module_scope() -> ModuleScope:
     return ModuleScope(names=new_names(), uses=module_rows(), defs=module_rows(), bound=module_rows(), opened=new_buf(int, 1), clash=new_buf(int, 1), abi=new_buf(int, 16), prefix=txt_of("__cfm"))

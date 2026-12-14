@@ -12,6 +12,8 @@ class RgCtx:
     hi: buf<int>
     fcmp: buf<int>
     fpol: buf<int>
+    lhs: buf<int>
+    rhs: buf<int>
     need: buf<int>
     rl: int
     rh: int
@@ -93,8 +95,8 @@ def rg_at(c: &mut RgCtx, f: &Fun, dom: &DomInfo, v0: int, b: int) -> void:
     while x >= 0:
         let fc = c.fcmp[x]
         if fc >= 0:
-            let a = f.follow(f.a[fc])
-            let bb = f.follow(f.b[fc])
+            let a = c.lhs[x]
+            let bb = c.rhs[x]
             if (a == v or bb == v) and a != bb:
                 let pr = f.aux[fc]
                 if c.fpol[x] == 0:
@@ -363,7 +365,25 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
             if not inside:
                 nin[to] = nin[to] + 1
                 sedge[to] = e
-    let c = RgCtx(lo=new_buf(int, f.ni + 1), hi=new_buf(int, f.ni + 1), fcmp=new_buf(int, nb + 1), fpol=new_buf(int, nb + 1), need=new_buf(int, f.ni + 1), rl=0, rh=0)
+    let fcmp = new_buf(int, nb + 1)
+    let fpol = new_buf(int, nb + 1)
+    for b in 0..nb:
+        fcmp[b] = -1
+        if nin[b] == 1:
+            let e = sedge[b]
+            let t = f.blast[f.efrom[e]]
+            if t >= 0 and f.op[t] == int(Op.CondBr) and f.b[t] != f.c[t]:
+                let cm = f.follow(f.a[t])
+                if f.op[cm] == int(Op.Cmp):
+                    if e == f.b[t]:
+                        fcmp[b] = cm
+                        fpol[b] = 1
+                    elif e == f.c[t]:
+                        fcmp[b] = cm
+                        fpol[b] = 0
+    # Reuse the incoming-edge scratch space. Forwarding links stay fixed
+    # throughout range analysis, so all rounds can share the resolved pair.
+    let c = RgCtx(lo=new_buf(int, f.ni + 1), hi=new_buf(int, f.ni + 1), fcmp=fcmp, fpol=fpol, lhs=nin, rhs=sedge, need=new_buf(int, f.ni + 1), rl=0, rh=0)
     for v in 0..f.ni:
         c.lo[v] = rg_inf
         c.hi[v] = 0 - rg_inf
@@ -372,24 +392,17 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
         c.lo[ep] = 0 - rg_inf
         c.hi[ep] = rg_inf
         ep = f.nx[ep]
-    for b in 0..nb:
-        c.fcmp[b] = -1
-        if nin[b] == 1:
-            let e = sedge[b]
-            let p = f.efrom[e]
-            let t = f.blast[p]
-            if t >= 0 and f.op[t] == int(Op.CondBr) and f.b[t] != f.c[t]:
-                let cm = f.follow(f.a[t])
-                if f.op[cm] == int(Op.Cmp) and rp_is_int(f.rep[f.follow(f.a[cm])]) and f.rep[f.follow(f.a[cm])] == int(Rp.I64):
-                    if e == f.b[t]:
-                        c.fcmp[b] = cm
-                        c.fpol[b] = 1
-                    elif e == f.c[t]:
-                        c.fcmp[b] = cm
-                        c.fpol[b] = 0
     # only the values the checks depend on get a range: the operands of the checked pairs, what those are
     # computed from, and the other side of the branches that narrow them
     for b in 0..nb:
+        let fc = c.fcmp[b]
+        if fc >= 0:
+            let a = f.follow(f.a[fc])
+            if f.rep[a] == int(Rp.I64):
+                c.lhs[b] = a
+                c.rhs[b] = f.follow(f.b[fc])
+            else:
+                c.fcmp[b] = -1
         let t = f.blast[b]
         if t >= 0 and f.op[t] == int(Op.CondBr):
             let cm = f.follow(f.a[t])
@@ -402,8 +415,8 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
         for b in 0..nb:
             let fc = c.fcmp[b]
             if fc >= 0:
-                let x1 = f.follow(f.a[fc])
-                let x2 = f.follow(f.b[fc])
+                let x1 = c.lhs[b]
+                let x2 = c.rhs[b]
                 if (c.need[x1] == 1) != (c.need[x2] == 1):
                     c.need[x1] = 1
                     c.need[x2] = 1
@@ -467,7 +480,7 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
                     let y = b
                     while not ok and y >= 0:
                         let fc = c.fcmp[y]
-                        if fc >= 0 and c.fpol[y] == 1 and f.aux[fc] == int(Pr.SLt) and f.follow(f.a[fc]) == x and f.follow(f.b[fc]) == lv and xl >= 0:
+                        if fc >= 0 and c.fpol[y] == 1 and f.aux[fc] == int(Pr.SLt) and c.lhs[y] == x and c.rhs[y] == lv and xl >= 0:
                             ok = True
                         if y == 0 or dom.idom[y] == y or dom.idom[y] < 0:
                             break

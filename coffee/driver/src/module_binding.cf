@@ -3,6 +3,19 @@
 from cache_bytes import *
 from col import *
 
+# Copy a run of unchanged source or a validated range of the old record
+# with one capacity check, just as Txt.put_all does for an entire buffer.
+def binding_append(out: &mut Txt, src: &Txt, lo: int, hi: int) -> void:
+    if hi <= lo:
+        return
+    let base = out.n
+    let size = base + hi - lo
+    if size > len(out.b):
+        out.b = buf_resize(out.b, size * 2)
+    for i in lo..hi:
+        out.b[base + i - lo] = src.b[i]
+    out.n = size
+
 def binding_graph(fl: &Flat, scope: &ModuleScope, prelude: bool) -> Txt:
     let h = new_hash()
     h.add_txt(&txt_of("declarations-1"))
@@ -88,6 +101,7 @@ class BindingIndex:
     counts: Col
     data: Txt
     patches: Txt
+    prefix_len: int
     offsets: Col
 
     # Record all tokens outside ordinary top-level function bodies.
@@ -133,6 +147,9 @@ class BindingIndex:
         let p = 32 + fl.modules.sources.n
         let hit = old.n >= p and binding_equal(old, 0, graph, 0)
         self.data = copy_txt(graph)
+        # The previous record usually fits the new patches and checksum.
+        if hit and old.n + 32 > len(self.data.b):
+            self.data.b = buf_resize(self.data.b, old.n + 32)
         self.data.put_all(&fl.modules.sources)
         self.rows = new_col()
         self.counts = new_col()
@@ -164,8 +181,7 @@ class BindingIndex:
                         return False
                     self.rows.push(q)
                     prev = pos
-                for j in p..p + 40 + 4 * n:
-                    self.data.put_byte(old.b[j])
+                binding_append(&mut self.data, old, p, p + 40 + 4 * n)
             else:
                 let shape = self.scan(fl, tk, s, prelude)
                 if shape.n == 0 or (hit and (self.rows.n - begin != n or not binding_equal(old, p, &shape, 0))):
@@ -178,17 +194,21 @@ class BindingIndex:
             self.counts.push(self.rows.n)
             p += 40 + n * 4
         self.offsets = new_col()
+        self.prefix_len = -1
         if not hit or p == old.n:
             return True
         # For renamed graphs a suffix holds the chosen prefix length
         # and a length-prefixed list of byte replacements per span.
-        self.patches = slice(old, p, old.n)
-        p = 4
+        # Keep absolute record offsets so replay can borrow the original bytes.
+        if p + 4 > old.n:
+            return False
+        self.prefix_len = get_offset(old, p)
+        p += 4
         for s in 0..fl.nseg:
-            if p + 4 > self.patches.n:
+            if p + 4 > old.n:
                 return False
-            let limit = p + 4 + get_offset(&self.patches, p)
-            if limit > self.patches.n:
+            let limit = p + 4 + get_offset(old, p)
+            if limit > old.n:
                 return False
             self.offsets.push(p)
             p += 4
@@ -199,16 +219,16 @@ class BindingIndex:
             while p < limit:
                 if p + 12 > limit:
                     return False
-                let lo = get_offset(&self.patches, p)
-                let hi = get_offset(&self.patches, p + 4)
-                let nbytes = get_offset(&self.patches, p + 8)
+                let lo = get_offset(old, p)
+                let hi = get_offset(old, p + 4)
+                let nbytes = get_offset(old, p + 8)
                 if lo < last or hi <= lo or nbytes == 0 or (self.changed[fl.seg_unit[s]] == 0 and fl.seg_byte[s] + hi > stop):
                     return False
                 last = hi
                 p += 12 + nbytes
             if p != limit:
                 return False
-        return p == self.patches.n
+        return p == old.n
 
     # Unmodified spans have identical input bytes and binding environment.
     # Offsets are relative to the span, never to a previous flat program.
@@ -219,16 +239,13 @@ class BindingIndex:
         let end = p + get_offset(&self.patches, start)
         while p < end:
             let lo = base + get_offset(&self.patches, p)
-            for z in pos..lo:
-                out.put_byte(fl.out.b[z])
+            binding_append(out, &fl.out, pos, lo)
             pos = base + get_offset(&self.patches, p + 4)
             let n = get_offset(&self.patches, p + 8)
             p += 12
-            for z in p..p + n:
-                out.put_byte(self.patches.b[z])
+            binding_append(out, &self.patches, p, p + n)
             p += n
-        for j in start..end:
-            self.data.put_byte(self.patches.b[j])
+        binding_append(&mut self.data, &self.patches, start, end)
 
     def collect_into(self, fl: &mut Flat, scope: &mut ModuleScope, tk: &Tokens) -> void:
         fl.modules.declarations_reused = self.reused
@@ -247,7 +264,7 @@ class BindingIndex:
             write_file(&self.path, &self.data)
 
 def binding_index(fl: &Flat, scope: &ModuleScope, tk: &Tokens, prelude: bool) -> BindingIndex:
-    let idx = BindingIndex(valid=False, path=new_txt(), cuts=new_buf(int, 0), changed=new_buf(int, 0), reused=0, rows=new_col(), counts=new_col(), data=new_txt(), patches=new_txt(), offsets=new_col())
+    let idx = BindingIndex(valid=False, path=new_txt(), cuts=new_buf(int, 0), changed=new_buf(int, 0), reused=0, rows=new_col(), counts=new_col(), data=new_txt(), patches=new_txt(), prefix_len=-1, offsets=new_col())
     if fl.modules.context.n != 32 or fl.modules.compiler.n != 32 or fl.modules.dir.n == 0 or fl.modules.sources.n != 32 * fl.nunit or fl.nunit < 2 or fl.out.n >= 4294967295 or scope.defs.n != 0 or scope.bound.n != 0:
         return idx
     idx.cuts = binding_cuts(fl, tk)
@@ -258,6 +275,8 @@ def binding_index(fl: &Flat, scope: &ModuleScope, tk: &Tokens, prelude: bool) ->
     let old = read_record(&idx.path)
     let graph = binding_graph(fl, scope, prelude)
     idx.valid = idx.prepare(fl, tk, prelude, &old, &graph)
-    if not idx.valid and old.n > 0:
+    if idx.valid and idx.offsets.n > 0:
+        idx.patches = old
+    elif not idx.valid and old.n > 0:
         idx.valid = idx.prepare(fl, tk, prelude, &new_txt(), &graph)
     return idx

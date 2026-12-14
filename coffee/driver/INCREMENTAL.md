@@ -2,6 +2,8 @@
 
 `--incremental DIR` 使用本机编译缓存。驱动在 [main.cf](src/main.cf) 调用 `incremental_hit`。搜索规则和名字绑定见 [MODULES.md](MODULES.md)。
 
+绑定缓存沿用原有记录格式。校验通过的改名补丁直接引用上一份记录的字节区间。前缀长度、各段长度、替换范围和记录末尾必须一致。即使校验和正确，只要末段被截断，也会放弃整份补丁并重新扫描。见[截断回归](tests/test_binding_reuse.cf)。
+
 ## 哪些构建能跳过链接
 
 驱动在读取入口并处理 C 头文件选项后、展开依赖前检查 `DIR/build.manifest`。清单只记录本次实际成功的内置静态链接。自动静态链接也适用。带外部库、需要主机库、动态链接或回退到系统链接器的构建继续走正常链接流程。`--emit-obj`、`--emit-flat`、`--emit-cir`、`--have-c`、`--lines`、`--stats`、`--lint-perf` 和 `--emit-ir` 等额外输出不能由该清单代替。

@@ -19,6 +19,8 @@ See the [IR reference](../../docs/reference/ir.md) and [design notes](DESIGN.md)
 | `image.cf`, `imgfile.cf` | Lay out a native image for the JIT and cache it on disk as `.cim` |
 | `legalize.cf`, `gen.cf`, `regalloc.cf`, `gen_dbg.cf` | Shared rewrites before instruction selection, generator state, register allocation and debug information |
 
+[Range analysis](src/opt_range.cf) resolves forwarded comparison operands once per invocation. Its incoming-edge counters and edge indices become storage for these pairs after the branch facts have been computed. Forwarding links are read-only during the analysis. A later invocation resolves them again, as checked by [test_follow.cf](tests/test_follow.cf).
+
 [Ownership checking](../own/src/own.cf) records direct address-taking sites
 while it visits the typed tree. Lower reuses these positions for a matching
 function and scans again when coverage is uncertain. During incremental

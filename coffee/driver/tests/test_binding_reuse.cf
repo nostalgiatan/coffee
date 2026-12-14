@@ -88,6 +88,15 @@ def rewrite_cases() -> int:
     put_fixture("mid.cf", "import leaf as z\ndef relay() -> int:\n    return len(f\"{z.value()}\")\n")
     put_fixture("leaf.cf", "def value() -> int: return 7")
     let m = compare_binding("alias cold", &src, "C", 0, 0)
+    # Even with a valid checksum, a short final patch must invalidate all
+    # earlier offsets. The subsequent edit should use the repaired record.
+    let record = read_record(&txt_of("index/bindings"))
+    if record.n < 1:
+        return m + check_binding(False, "missing alias record")
+    record.n -= 1
+    seal_record(&mut record)
+    write_file(&txt_of("index/bindings"), &record)
+    m += compare_binding("sealed truncated alias patch", &src, "C", 0, 0)
     put_fixture("leaf.cf", "def value() -> int:\n    let s = 44\n    return s\n")
     m += compare_binding("relative patches, interpolation, local and parameter", &src, "C", 2, 2)
     put_fixture("mid.cf", "import leaf as z\ndef relay() -> int:\n    let z = z.value()\n    return len(f\"{z}\")\n")
