@@ -44,7 +44,7 @@ coffee2 -c header.h [-o output.cfc]
 - `--emit-cir` writes an [IR object for the selected runtime](../../docs/reference/ir-object.md).
   `--emit-obj` stops at a native object. Linux targets emit ELF, including the
   [restricted scalar objects](../../docs/architecture/scalar-objects.md) described below.
-  `--target=x86_64-windows` emits COFF and uses MinGW-w64 to link.
+  `--target=x86_64-windows` emits COFF and links supported console programs internally.
 - On x86-64, AArch64 and RV64 Linux the driver tries the [built-in static linker](../ld/README.md) when
   the bundled runtime and available objects or archives cover the imports.
   `--static` requires a static link. `--dynamic` skips automatic static linking.
@@ -63,10 +63,13 @@ information, verification and output names. The Linux driver reads arguments fro
 
 The [Win64 build](tools/build-win64.sh) uses the same compiler entry point and
 a [Windows host adapter](../platform/windows/driver_host.cf). `coffee2.exe`
-defaults to Win64 and accepts one of `--emit-obj`, `--emit-cir` or `--emit-flat`.
-Use `-I` for directories. Incremental builds, direct linking, header generation
-and parallel workers remain Linux features. The [SDK](../platform/windows/README.md)
-includes the JIT executable, DLL and two host examples.
+defaults to a Win64 console executable (`a.exe`). Use `--emit-obj`,
+`--emit-cir` or `--emit-flat` to stop earlier. The [PE linker](../ld/src/pe.cf)
+supports a single whole-program object with selected CRT imports and the
+`cfjit.dll` API. Use `-I` for directories. Incremental builds, header
+generation and parallel workers remain Linux features. The
+[SDK](../platform/windows/README.md) includes Tea, cflsp, the JIT executable,
+DLL and two host examples.
 
 ## Experimental Linux executables and objects
 

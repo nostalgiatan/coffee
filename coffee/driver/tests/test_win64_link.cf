@@ -1,0 +1,240 @@
+# Linux: tea test with coffee2 first on PATH. No Windows tools or execution.
+# Pass a single path to the test binary to inspect the same sample linked
+# elsewhere (e.g. by coffee2.exe on Windows) instead of invoking the driver.
+from say import *
+from files import *
+from cstr import *
+from txt import *
+from args import read_args
+from col import rd16, rd32, rd64
+from libc import system, access of c
+
+class Image:
+    table: int
+    count: int
+    iat: int
+    iat_size: int
+
+    # An RVA must have real bytes in the section, not just virtual zero-fill
+    # or the padding at the end of the raw data.
+    def offset(self, e: &Txt, rva: int, size: int, flags: int) -> int:
+        for i in 0..self.count:
+            let s = self.table + i * 40
+            let delta = rva - rd32(e, s + 12)
+            if delta >= 0 and delta + size <= rd32(e, s + 8) and delta + size <= rd32(e, s + 16):
+                if (rd32(e, s + 36) & flags) == flags:
+                    return rd32(e, s + 20) + delta
+        return -1
+
+    def name(self, e: &Txt, rva: int, fold: bool) -> Txt:
+        let at = self.offset(e, rva, 1, 0)
+        let name = new_txt()
+        if at < 0:
+            return name
+        while at < e.n and e.b[at] != 0:
+            let c = e.b[at]
+            if fold and c >= 'A' and c <= 'Z':
+                c += 32
+            name.put_byte(c)
+            at += 1
+        if self.offset(e, rva, name.n + 1, 0) < 0:
+            name.clear()
+        return name
+
+    # Walk each DLL's lookup table, allowing FirstThunk itself as the
+    # lookup table. Unbound 64-bit IAT entries must agree including the NUL.
+    def imports(self, e: &Txt, start: int, size: int) -> bool:
+        let base = self.offset(e, start, size, 0)
+        if base < 0 or self.iat_size < 16 or self.iat_size % 8 != 0 or self.offset(e, self.iat, self.iat_size, 0) < 0:
+            return False
+        let found_puts = False
+        let found_strlen = False
+        for i in 0..size // 20:
+            let d = base + 20 * i
+            if rd64(e, d) == 0 and rd64(e, d + 8) == 0 and rd32(e, d + 16) == 0:
+                return found_puts and found_strlen
+            let dll = self.name(e, rd32(e, d + 12), True)
+            let slot = rd32(e, d + 16)
+            let lookup = rd32(e, d)
+            if dll.n == 0 or slot < self.iat or (slot - self.iat) % 8 != 0:
+                return False
+            if lookup == 0:
+                lookup = slot
+            let first = slot
+            while True:
+                if slot + 8 > self.iat + self.iat_size:
+                    return False
+                let at = self.offset(e, lookup, 8, 0)
+                let dest = self.offset(e, slot, 8, 0)
+                if at < 0 or dest < 0 or rd64(e, at) != rd64(e, dest):
+                    return False
+                let hint = rd64(e, at)
+                if hint == 0:
+                    if slot == first:
+                        return False
+                    break
+                # Negative entries are ordinal imports. Named imports start
+                # with a two-byte hint, followed by a case-sensitive string.
+                if hint < 0 and (hint & 0x7fffffffffff0000) != 0:
+                    return False
+                if hint > 0:
+                    if hint > 0xffffffff or self.offset(e, hint, 3, 0) < 0:
+                        return False
+                    let symbol = self.name(e, hint + 2, False)
+                    if symbol.n == 0:
+                        return False
+                    if dll.is("msvcrt.dll"):
+                        found_puts = found_puts or symbol.is("puts")
+                        found_strlen = found_strlen or symbol.is("strlen")
+                lookup += 8
+                slot += 8
+        return False
+
+def inspect(e: &Txt) -> str:
+    if e.n < 64 or rd16(e, 0) != 0x5a4d:
+        return "DOS header"
+    let pe = rd32(e, 60)
+    if pe < 64 or pe + 24 > e.n or rd32(e, pe) != 0x4550:
+        return "PE signature"
+    let count = rd16(e, pe + 6)
+    let opt = pe + 24
+    let table = opt + rd16(e, pe + 20)
+    # Executable image, neither a DLL nor marked RELOCS_STRIPPED.
+    if rd16(e, pe + 4) != 0x8664 or (rd16(e, pe + 22) & 0x2003) != 2:
+        return "AMD64 executable flags"
+    if count == 0 or table + count * 40 > e.n or table < opt + 112 or rd16(e, opt) != 0x20b:
+        return "PE32+ headers"
+    let dirs = rd32(e, opt + 108)
+    if dirs <= 12 or opt + 112 + 8 * dirs > table:
+        return "data directories"
+    if rd16(e, opt + 68) != 3 or (rd16(e, opt + 70) & 0x40) == 0:
+        return "console subsystem or ASLR"
+    if (rd64(e, opt + 24) & 0xffff) != 0:
+        return "image base alignment"
+    let va = rd32(e, opt + 32)
+    let file = rd32(e, opt + 36)
+    let image = rd32(e, opt + 56)
+    let headers = rd32(e, opt + 60)
+    if file == 0 or (file & (file - 1)) != 0 or va < file or (va & (va - 1)) != 0:
+        return "section or file alignment"
+    if headers < table + count * 40 or headers > e.n or headers % file != 0 or image % va != 0:
+        return "header or image size"
+    for i in 0..count:
+        let s = table + i * 40
+        let rva = rd32(e, s + 12)
+        let span = rd32(e, s + 8)
+        let raw = rd32(e, s + 16)
+        let pos = rd32(e, s + 20)
+        if rva < headers or rva % va != 0 or rva + span > image:
+            return "section virtual range"
+        if raw > 0 and (pos < headers or pos % file != 0 or raw % file != 0 or pos + raw > e.n):
+            return "section file range"
+        # Check pairwise so no section order is implied.
+        for j in 0..i:
+            let other = table + j * 40
+            let start = rd32(e, other + 12)
+            let length = rd32(e, other + 8)
+            if span > 0 and length > 0 and rva < start + length and start < rva + span:
+                return "overlapping section RVAs"
+            start = rd32(e, other + 20)
+            length = rd32(e, other + 16)
+            if raw > 0 and length > 0 and pos < start + length and start < pos + raw:
+                return "overlapping section file ranges"
+    # PE32+ directory 1 describes imports and directory 12 covers the IAT.
+    let p = Image(table=table, count=count, iat=rd32(e, opt + 208), iat_size=rd32(e, opt + 212))
+    if p.offset(e, rd32(e, opt + 16), 1, 0x20000000) < 0:
+        return "entry point outside executable bytes"
+    if not p.imports(e, rd32(e, opt + 120), rd32(e, opt + 124)):
+        return "import descriptors, MSVCRT puts/strlen or IAT"
+    return ""
+
+def check(path: &Txt) -> int:
+    let reason = inspect(&read_file(path))
+    if len(reason) != 0:
+        say(f"MISS {txt_str(path)}: {reason}\n")
+        return 1
+    say(f"PASS {txt_str(path)} AMD64 PE32+ console, ASLR, entry and imports\n")
+    return 0
+
+# Resolve the compiler before hiding all external linking tools.
+def build(name: str, flags: str, out: str, log: str) -> int:
+    let cc = "cc=$(command -v coffee2) && PATH=/nonexistent \"$cc\""
+    return system(f"{cc} win64_link/{name}.cf --target=x86_64-windows --verify -j 1 {flags} -o win64_link/{out} > win64_link/{log}.log 2>&1")
+
+def linked(level: int) -> int:
+    let path = txt_of(&f"win64_link/app{level}.exe")
+    remove_file(&path)
+    if access(txt_str(&path), 0) == 0:
+        say(f"MISS stale output {txt_str(&path)}\n")
+        return 1
+    if build("entry", f"--no-cc -O{level}", f"app{level}.exe", f"app{level}") != 0:
+        let log = read_file(&txt_of(&f"win64_link/app{level}.log"))
+        say(f"MISS -O{level} linking win64_link.cf\n{txt_str(&log)}")
+        return 1
+    return check(&path)
+
+# 126/127 from the shell and signal exits are not diagnostics from coffee2.
+def diagnosed(status: int, log: &Txt) -> bool:
+    return status >= 256 and status < 126 * 256 and status % 256 == 0 and log.n > 0
+
+# A bad Coffee fixture must not pass as a linker rejection.
+def rejected(name: str, body: str) -> int:
+    let path = f"win64_link/{name}.exe"
+    let obj = txt_of(&f"win64_link/{name}.obj")
+    remove_file(&txt_of(&path))
+    remove_file(&obj)
+    if not write_complete(&txt_of(&f"win64_link/{name}.cf"), &txt_of(&body)):
+        return 1
+    let rc = build(name, "--emit-obj", f"{name}.obj", f"{name}-obj")
+    let coff = read_file(&obj)
+    if rc != 0 or coff.n < 20 or rd16(&coff, 0) != 0x8664:
+        say(f"MISS {name} COFF precondition, see win64_link/{name}-obj.log\n")
+        return 1
+    rc = build(name, "--no-cc", f"{name}.exe", name)
+    let log = read_file(&txt_of(&f"win64_link/{name}.log"))
+    if not diagnosed(rc, &log) or access(path, 0) == 0:
+        say(f"MISS {name}: expected diagnostic and no executable, status {rc}\n{txt_str(&log)}")
+        return 1
+    return 0
+
+# The object can be written beside the directory, but the final PE cannot
+# be written over it. Exercise this separately from symbol resolution.
+def write_error() -> int:
+    if system("mkdir -p win64_link/blocked.exe") != 0:
+        return 1
+    let rc = build("entry", "--no-cc", "blocked.exe", "blocked")
+    let log = read_file(&txt_of("win64_link/blocked.log"))
+    if not diagnosed(rc, &log) or system("test -d win64_link/blocked.exe") != 0:
+        say(f"MISS failed PE write, status {rc}\n{txt_str(&log)}")
+        return 1
+    return 0
+
+def prepare() -> bool:
+    if system("mkdir -p win64_link") != 0:
+        return False
+    let root = new_txt()
+    for i in 0..12:
+        let src = read_file(&txt_of(&f"{txt_str(&root)}coffee/platform/windows/tests/win64_link.cf"))
+        if src.n > 0:
+            return write_complete(&txt_of("win64_link/entry.cf"), &src) and
+                write_complete(&txt_of("win64_link/unknown.cfc"), &txt_of("c def coffee_unresolved_win64() -> int:\n"))
+        root.put("../")
+    return False
+
+def main() -> int:
+    let args = read_args()
+    if args.n == 2:
+        return check(&args.get(1))
+    if args.n != 1:
+        say("usage: test_win64_link [win64_link.exe]\n")
+        return 2
+    if not prepare():
+        say("MISS preparing coffee/platform/windows/tests/win64_link.cf\n")
+        return 1
+    let failed = linked(0) + linked(2)
+    # A missing linker would reject every program, even the valid one.
+    if failed != 0:
+        return failed
+    failed += rejected("no_main", "def helper() -> int:\n    return 4\n")
+    failed += rejected("unresolved", "from unknown import coffee_unresolved_win64 of c\n\ndef main() -> int:\n    return coffee_unresolved_win64()\n")
+    return failed + write_error()

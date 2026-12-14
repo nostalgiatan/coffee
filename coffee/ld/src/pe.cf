@@ -1,0 +1,372 @@
+# Link one AMD64 object produced by write_coff. Only the CLI feeds this
+# linker. Follow references from main before resolving external functions.
+from exe import *
+from col import *
+from cstr import *
+
+def pe_base() -> int:
+    return 0x140000000
+
+def pe_align(t: &mut Txt, n: int) -> void:
+    put_zeros(t, align_to(t.n, n) - t.n)
+
+def pe_error(msg: &str) -> Txt:
+    say(f"PE: {msg}\n")
+    return new_txt()
+
+def pe_copy(out: &mut Txt, obj: &Txt, pos: int, size: int) -> void:
+    for i in pos..pos + size:
+        out.put_byte(obj.b[i])
+
+def pe_symbol(obj: &Txt, pos: int, strings: int) -> Txt:
+    let name = new_txt()
+    if rd32(obj, pos) == 0:
+        let off = rd32(obj, pos + 4)
+        if off >= 4 and strings + off < obj.n:
+            return cstr_at(obj, strings + off)
+        return name
+    for i in pos..pos + 8:
+        if obj.b[i] == 0:
+            break
+        name.put_byte(obj.b[i])
+    return name
+
+# The import library for each symbol is part of the target ABI. Do not
+# guess a DLL name from arbitrary input or defer unknown names to startup.
+def pe_member(list: &str, name: &Txt) -> bool:
+    let start = 0
+    for i in 0..len(list) + 1:
+        if i == len(list) or list[i] == ' ':
+            if i - start == name.n:
+                let k = 0
+                while k < name.n and list[start + k] == name.b[k]:
+                    k += 1
+                if k == name.n:
+                    return True
+            start = i + 1
+    return False
+
+def pe_import(name: &Txt, jit: bool, spelling: &mut Txt) -> int:
+    if pe_member("malloc calloc realloc free memcpy memmove memset memcmp memchr strlen strcmp strncmp strcpy strncpy strcat strncat strchr strrchr strstr strtol strtoul strtod strspn strcspn strpbrk strcoll strxfrm", name) or pe_member("exit _exit abort atexit puts putchar printf fprintf sprintf sscanf scanf fscanf getchar fgetc fputc fputs fgets fopen fclose fflush fread fwrite fseek ftell feof ferror perror rewind remove rename tmpfile clearerr setbuf setvbuf ungetc", name) or pe_member("abs labs atof atoi atol rand srand getenv system isalpha isalnum isdigit isspace islower isupper tolower toupper qsort bsearch sin cos tan asin acos atan atan2 sinh cosh tanh exp log log10 pow sqrt ceil floor fabs fmod fmodf", name):
+        spelling.put_all(name)
+        return 0
+    if pe_member("write read close open access getcwd chdir chmod rmdir unlink dup dup2 strdup getpid isatty fileno fdopen lseek hypot", name):
+        spelling.put("_")
+        spelling.put_all(name)
+        return 0
+    if jit and pe_member("cfjit_new cfjit_close cfjit_free cfjit_register cfjit_register_parallel cfjit_load cfjit_unsafe_sym cfjit_call_i64v cfjit_call_void cfjit_map_i64 cfjit_unload cfjit_replace", name):
+        spelling.put_all(name)
+        return 1
+    return -1
+
+# A symbol refers to a section and offset or to an import thunk. A zero
+# target means undefined. COFF symbol 1 is the .rdata auxiliary record.
+class PeSections:
+    size: buf<int>
+    raw: buf<int>
+    rel: buf<int>
+    count: buf<int>
+    rva: buf<int>
+    live: buf<int>
+
+def pe_sections(obj: &Txt, n: int, tab: int, sec: &mut PeSections) -> bool:
+    for i in 1..n + 1:
+        let h = 20 + (i - 1) * 40
+        let raw = rd32(obj, h + 20)
+        let size = rd32(obj, h + 16)
+        let r = rd32(obj, h + 24)
+        let count = rd16(obj, h + 32)
+        if raw < 20 + n * 40 or raw + size > tab:
+            return False
+        if (rd32(obj, h + 36) & 0x1000000) != 0:
+            if count != 65535 or r + 10 > tab:
+                return False
+            count = rd32(obj, r) - 1
+            r += 10
+        if count < 0 or r + 10 * count > tab:
+            return False
+        sec.size[i] = size
+        sec.raw[i] = raw
+        sec.rel[i] = r
+        sec.count[i] = count
+    return True
+
+# Scan relocation records once per reachable function. Do not import
+# unused functions from the bundled formatting runtime.
+def pe_mark(obj: &Txt, sec: &mut PeSections, root: int, tab: int, ns: int, used: &mut buf<int>) -> bool:
+    let pending = new_col()
+    pending.push(root)
+    sec.live[root] = 1
+    let head = 0
+    while head < pending.n:
+        let s = pending.b[head]
+        head += 1
+        for j in 0..sec.count[s]:
+            let p = sec.rel[s] + 10 * j
+            let id = rd32(obj, p + 4)
+            if id == 1 or id >= ns:
+                return False
+            let dst = rd16(obj, tab + id * 18 + 12)
+            if dst >= len(sec.live):
+                return False
+            if dst == 0:
+                used[id] = 1
+            elif sec.live[dst] == 0:
+                sec.live[dst] = 1
+                pending.push(dst)
+    return True
+
+# Emit IMAGE_IMPORT_DESCRIPTORs, IAT, lookup tables, then DLL and hint/name
+# strings. Each imported function gets a RIP-relative tail jump in .text.
+class PeImports:
+    names: Txt
+    off: Col
+    dll: Col
+    stub: Col
+    dirs: int
+    iat_size: int
+
+    def add(mut self, dll: int, name: &Txt, code: &mut Txt) -> void:
+        self.dll.push(dll)
+        self.off.push(self.names.n)
+        self.stub.push(code.n)
+        put16(&mut self.names, 0)
+        self.names.put_all(name)
+        self.names.put_byte(0)
+        pe_align(&mut self.names, 2)
+        put16(code, 0x25ff)  # ff 25, jmp [rip+disp32]
+        put32(code, 0)
+
+    def build(mut self, at: int, code: &mut Txt) -> Txt:
+        let out = new_txt()
+        let ndll = 1
+        for i in 0..self.dll.n:
+            if self.dll.b[i] == 1:
+                ndll = 2
+        self.dirs = (ndll + 1) * 20
+        self.iat_size = (self.dll.n + ndll) * 8
+        let first = align_to(self.dirs, 8)
+        let names = first + 2 * self.iat_size
+        put_zeros(&mut out, names)
+        out.put_all(&self.names)
+        let pos = first
+        for d in 0..ndll:
+            wr32(&mut out, d * 20, at + pos + self.iat_size)
+            let dll_name = at + out.n
+            wr32(&mut out, d * 20 + 12, dll_name)
+            wr32(&mut out, d * 20 + 16, at + pos)
+            if d == 0:
+                out.put("msvcrt.dll")
+            else:
+                out.put("cfjit.dll")
+            out.put_byte(0)
+            for i in 0..self.dll.n:
+                if self.dll.b[i] == d:
+                    let hint = at + names + self.off.b[i]
+                    wr64(&mut out, pos, hint)
+                    wr64(&mut out, pos + self.iat_size, hint)
+                    let p = self.stub.b[i]
+                    wr32(code, p + 2, at + pos - (4096 + p + 6))
+                    pos += 8
+            pos += 8
+        return out
+
+# Sorted DIR64 fixups are grouped by page, with ABSOLUTE padding words.
+def pe_relocs(sites: &Col) -> Txt:
+    let out = new_txt()
+    let i = 0
+    while i < sites.n:
+        let page = sites.b[i] & ~4095
+        let pos = out.n
+        put32(&mut out, page)
+        put32(&mut out, 0)
+        while i < sites.n and (sites.b[i] & ~4095) == page:
+            put16(&mut out, 0xa000 + sites.b[i] - page)
+            i += 1
+        pe_align(&mut out, 4)
+        let size = out.n - pos
+        wr32(&mut out, pos + 4, size)
+    return out
+
+def pe_section(out: &mut Txt, name: &str, bytes: &Txt, rva: int, flags: int, file: int) -> int:
+    out.put(name)
+    put_zeros(out, 8 - len(name))
+    put32(out, bytes.n)
+    put32(out, rva)
+    put32(out, align_to(bytes.n, 512))
+    put32(out, file)
+    put_zeros(out, 12)
+    put32(out, flags)
+    return file + align_to(bytes.n, 512)
+
+def pe_image(code: &Txt, ro: &Txt, data: &Txt, imports: &Txt, fix: &Txt, imp: &PeImports) -> Txt:
+    let ro_at = align_to(4096 + code.n, 4096)
+    let data_at = align_to(ro_at + ro.n, 4096)
+    let imp_at = align_to(data_at + data.n, 4096)
+    let fix_at = align_to(imp_at + imports.n, 4096)
+    let out = new_txt()
+    out.put("MZ")
+    put_zeros(&mut out, 58)
+    put32(&mut out, 128)
+    put_zeros(&mut out, 64)
+    put32(&mut out, 0x4550)  # PE signature
+    put16(&mut out, 0x8664)
+    put16(&mut out, 5)
+    put_zeros(&mut out, 12)
+    put16(&mut out, 240)
+    put16(&mut out, 34)  # executable, large address aware
+    put16(&mut out, 0x20b)  # PE32+
+    put16(&mut out, 1)
+    put32(&mut out, align_to(code.n, 512))
+    put_zeros(&mut out, 8)
+    put32(&mut out, 4096)  # entry point
+    put32(&mut out, 4096)  # base of code
+    put64(&mut out, pe_base())
+    put32(&mut out, 4096)
+    put32(&mut out, 512)
+    put32(&mut out, 6)
+    put32(&mut out, 0)
+    put32(&mut out, 6)
+    put32(&mut out, 0)
+    put32(&mut out, align_to(fix_at + fix.n, 4096))
+    put32(&mut out, 1024)
+    put32(&mut out, 0)
+    put16(&mut out, 3)  # console
+    put16(&mut out, 0x160)  # high entropy, dynamic base, NX
+    put64(&mut out, 33554432)
+    put64(&mut out, 4096)
+    put64(&mut out, 1048576)
+    put64(&mut out, 4096)
+    put32(&mut out, 0)
+    put32(&mut out, 16)
+    for k in 0..16:
+        if k == 1:
+            put32(&mut out, imp_at)
+            put32(&mut out, imp.dirs)
+        elif k == 5:
+            put32(&mut out, fix_at)
+            put32(&mut out, fix.n)
+        elif k == 12:
+            put32(&mut out, imp_at + align_to(imp.dirs, 8))
+            put32(&mut out, imp.iat_size)
+        else:
+            put64(&mut out, 0)
+    let file = 1024  # header + five sections, rounded to FileAlignment
+    file = pe_section(&mut out, ".text", code, 4096, 0x60000020, file)
+    file = pe_section(&mut out, ".rdata", ro, ro_at, 0x40000040, file)
+    file = pe_section(&mut out, ".data", data, data_at, 0xc0000040, file)
+    file = pe_section(&mut out, ".idata", imports, imp_at, 0xc0000040, file)
+    file = pe_section(&mut out, ".reloc", fix, fix_at, 0x42000040, file)
+    # Optional header offset 8 is SizeOfInitializedData.
+    wr32(&mut out, 160, file - 1024 - align_to(code.n, 512))
+    pe_align(&mut out, 512)
+    out.put_all(code)
+    pe_align(&mut out, 512)
+    out.put_all(ro)
+    pe_align(&mut out, 512)
+    out.put_all(data)
+    pe_align(&mut out, 512)
+    out.put_all(imports)
+    pe_align(&mut out, 512)
+    out.put_all(fix)
+    pe_align(&mut out, 512)
+    return out
+
+def pe_link(obj: &Txt, jit: bool) -> Txt:
+    if obj.n < 20 or rd16(obj, 0) != 0x8664 or rd16(obj, 16) != 0:
+        return pe_error("expected AMD64 COFF")
+    let n = rd16(obj, 2)
+    let tab = rd32(obj, 8)
+    let ns = rd32(obj, 12)
+    let strings = tab + 18 * ns
+    if n == 0 or tab < 20 + n * 40 or ns < 3 or strings + 4 > obj.n or strings + rd32(obj, strings) != obj.n:
+        return pe_error("invalid COFF tables")
+    let sec = PeSections(size=new_buf(int, n + 1), raw=new_buf(int, n + 1), rel=new_buf(int, n + 1), count=new_buf(int, n + 1), rva=new_buf(int, n + 1), live=new_buf(int, n + 1))
+    if not pe_sections(obj, n, tab, &mut sec):
+        return pe_error("invalid section bounds")
+    let rs = rd16(obj, tab + 12)
+    if rs < 1 or rs > n:
+        return pe_error("missing .rdata")
+    let root = 0
+    # main is an inline, NUL-padded COFF name.
+    for id in 2..ns:
+        let p = tab + id * 18
+        if obj.b[p] == 'm' and pe_symbol(obj, p, strings).is("main"):
+            root = rd16(obj, p + 12)
+            break
+    if root <= 0 or root >= rs:
+        return pe_error("no main function")
+    let used = new_buf(int, ns)
+    if not pe_mark(obj, &mut sec, root, tab, ns, &mut used):
+        return pe_error("invalid COFF reference")
+    # Win64 entry: reserve 32 bytes of shadow space, align, call through
+    # the relocated main pointer, then exit(eax) to flush CRT streams.
+    let code = new_txt()
+    put32(&mut code, 0x28ec8348)  # sub rsp,40
+    put16(&mut code, 0x15ff)  # call [rip+disp32]
+    put32(&mut code, 0)
+    put16(&mut code, 0xc189)  # mov ecx,eax
+    code.put_byte(0xe8)  # call exit thunk, one byte past the trap
+    put32(&mut code, 1)
+    code.put_byte(0xcc)
+    let imp = PeImports(names=new_txt(), off=new_col(), dll=new_col(), stub=new_col(), dirs=0, iat_size=0)
+    imp.add(0, &txt_of("exit"), &mut code)
+    for id in 2..ns:
+        if used[id] == 0:
+            continue
+        let name = pe_symbol(obj, tab + id * 18, strings)
+        if name.is("exit"):
+            used[id] = 4096 + imp.stub.b[0]
+            continue
+        let spelling = new_txt()
+        let library = pe_import(&name, jit, &mut spelling)
+        if library < 0:
+            return pe_error(&f"unsupported import '{txt_str(&name)}'")
+        used[id] = 4096 + code.n
+        imp.add(library, &spelling, &mut code)
+    for s in 1..rs:
+        if sec.live[s] != 0:
+            pe_align(&mut code, 16)
+            sec.rva[s] = 4096 + code.n
+            pe_copy(&mut code, obj, sec.raw[s], sec.size[s])
+    let ro = new_txt()
+    sec.rva[rs] = align_to(4096 + code.n, 4096)
+    pe_copy(&mut ro, obj, sec.raw[rs], sec.size[rs])
+    pe_align(&mut ro, 8)
+    let main_ptr = sec.rva[rs] + ro.n
+    put64(&mut ro, pe_base() + sec.rva[root])
+    wr32(&mut code, 6, main_ptr - 4106)
+    let data = new_txt()
+    let data_at = align_to(sec.rva[rs] + ro.n, 4096)
+    if rs < n and (rd32(obj, 20 + rs * 40 + 36) & 0x80000000) != 0:
+        sec.rva[rs + 1] = data_at
+        pe_copy(&mut data, obj, sec.raw[rs + 1], sec.size[rs + 1])
+    if data.n == 0:
+        data.put_byte(0)
+    let imports = imp.build(align_to(data_at + data.n, 4096), &mut code)
+    let sites = new_col()
+    for s in 1..rs:
+        if sec.live[s] == 0:
+            continue
+        for j in 0..sec.count[s]:
+            let p = sec.rel[s] + 10 * j
+            let offset = rd32(obj, p)
+            let id = rd32(obj, p + 4)
+            let ty = rd16(obj, p + 8)
+            let dst = rd16(obj, tab + 18 * id + 12)
+            let target = used[id]
+            if dst != 0:
+                target = sec.rva[dst] + rd32(obj, tab + 18 * id + 8)
+            let at = sec.rva[s] + offset - 4096
+            if ty == 4 and offset + 4 <= sec.size[s]:
+                let rel = target + rd32(&code, at) - (4096 + at + 4)
+                wr32(&mut code, at, rel)
+            elif ty == 1 and offset + 8 <= sec.size[s]:
+                let address = pe_base() + target + rd64(&code, at)
+                wr64(&mut code, at, address)
+                sites.push(4096 + at)
+            else:
+                return pe_error("unsupported or invalid COFF relocation")
+    sites.push(main_ptr)
+    let fix = pe_relocs(&sites)
+    return pe_image(&code, &ro, &data, &imports, &fix, &imp)
