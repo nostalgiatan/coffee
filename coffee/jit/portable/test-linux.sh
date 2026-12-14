@@ -21,6 +21,12 @@ echo "PASS Darwin image host (Linux doubles)"
 "$compiler" "$here/library.cf" -I "$jit/src" -I "$root/ld/src" -I "$root/driver/src" \
     -I "$root/ir/src" -I "$root/own/src" -I "$root/types/src" -I "$root/sema/src" \
     -I "$root/parser/src" -I "$root/lexer/src" --emit-obj --pic -j 1 --verify -o "$out/core.o"
+# A Coffee definition of unlink would intercept a host's POSIX file cleanup.
+nm -g --defined-only "$out/core.o" > "$out/exports"
+if grep -Eq '[[:space:]]unlink$' "$out/exports"; then
+    echo 'unexpected POSIX unlink definition in the embedded compiler' >&2
+    exit 1
+fi
 for name in first second; do
     "$compiler" "$jit/tests/win64/$name.cf" --emit-cir -j 1 --verify -o "$out/$name.cir"
 done

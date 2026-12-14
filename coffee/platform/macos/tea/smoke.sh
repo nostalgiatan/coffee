@@ -1,6 +1,6 @@
 #!/bin/sh
 # After link.sh, put the native coffee2 on PATH or next to tea.
-set -eu
+set -eux
 cd "$(dirname "$0")"
 export PATH="$PWD:$PATH"
 fixtures=$PWD

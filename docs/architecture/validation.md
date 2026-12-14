@@ -26,6 +26,14 @@ fixture and reached compiler fixed points. See the [timings](../explanation/perf
 | Native hosts | [Cross builds](../../coffee/driver/tools/portable-checks.sh) produce ARM64 PE, two Mach-O partial links and compiler, Tea, LSP and JIT objects. Linux LLD checked all eight Mac tool objects. Linux also ran the [C lifecycle and mapping doubles](../../coffee/jit/portable/test-linux.sh). |
 | Platform CI | [The workflow](../../.github/workflows/ci.yml) separately links and runs the tools and trusted embedding on each Mac architecture and Windows ARM64. The FreeBSD x86-64 guest links and runs a C caller with clock and environment adapters. Check the run for the exact revision before claiming a native pass. |
 
+[The first native run](https://github.com/nostalgiatan/coffee/actions/runs/49273411376)
+passed Windows ARM64 tool and embedding checks, both Mac embedding probes
+and the FreeBSD guest. Both Mac compilers exited after the SDK link because
+a Coffee optimizer function exported the POSIX name `unlink`. A Linux host
+double reproduced the wrong call. Renaming the instruction helper fixed the
+reproduction without changing either Linux seed. The Linux JIT test now
+checks the symbol table and the Mac smoke test checks temporary file removal.
+
 <a id="portable-targets"></a>
 
 ## Portable targets and suspended match arms · 2026-12-14

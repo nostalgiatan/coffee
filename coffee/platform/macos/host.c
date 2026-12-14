@@ -95,7 +95,10 @@ int64_t mac_link(const unsigned char *data, int64_t count, const char *output) {
             fprintf(stderr, "coffee2: cc failed to start (%s)\n", strerror(rc));
         }
     }
-    unlink(path);
+    if (unlink(path) < 0) {
+        perror("coffee2: removing temporary object");
+        result = 1;
+    }
     free(path);
     return result;
 }
