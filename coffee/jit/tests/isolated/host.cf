@@ -114,7 +114,7 @@ def exercise(h: int) -> int:
     if expect_vector(h, "six", av, 6, -2, 987) != 0:
         return 6
     let first = cfjit_load(h, p, n, e, 128)
-    if first != 1:
+    if first <= 0:
         return 7
     let vectors = exercise_vectors(h, av, e)
     if vectors != 0:
@@ -153,7 +153,7 @@ def exercise(h: int) -> int:
     if cfjit_replace(h, first, 0 as object, n, e, 128) != -1 or expect_call(h, "bump", 0, 0, 6, "") != 0:
         return 22
     let fresh = cfjit_replace(h, first, p, n, e, 128)
-    if fresh != 2 or expect_call(h, "bump", 0, 0, 0, "") != 0 or call_addr(addr, 0) != 6:
+    if fresh <= 0 or fresh == first or expect_call(h, "bump", 0, 0, 0, "") != 0 or call_addr(addr, 0) != 6:
         return 23
     if cfjit_unload(h, first) != 0:
         return 24
@@ -168,15 +168,18 @@ def exercise(h: int) -> int:
     if cfjit_run_void_isolated(h, p, size, "two", nilp, 0, e, 128) != -2:
         return 43
     let second = cfjit_load(h, p, size, e, 128)
-    if second != 3 or expect_call(h, "twice", 21, 0, 42, "") != 0:
+    if second <= 0 or second == first or second == fresh or expect_call(h, "twice", 21, 0, 42, "") != 0:
         return 15
-    if cfjit_unload(h, second) != 0 or cfjit_replace(h, fresh, p, size, e, 128) != 4:
+    if cfjit_unload(h, second) != 0:
+        return 44
+    let last = cfjit_replace(h, fresh, p, size, e, 128)
+    if last <= 0 or last == second or last == fresh:
         return 44
     if expect_vector(h, "two", av, 2, -2, 987) != 0 or cfjit_call_void_isolated(h, "two", nilp, 0, e, 128) != 0:
         return 45
     if cfjit_unload(h, fresh) != 0 or expect_call(h, "bump", 0, -2, 987, &bad) != 0:
         return 16
-    if cfjit_unload(h, 4) != 0 or cfjit_call_void_isolated(h, "two", nilp, 0, e, 128) != -2 or waitpid(-1, r, 1) >= 0:
+    if cfjit_unload(h, last) != 0 or cfjit_call_void_isolated(h, "two", nilp, 0, e, 128) != -2 or waitpid(-1, r, 1) >= 0:
         return 17
     return 0
 

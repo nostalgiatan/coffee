@@ -125,6 +125,7 @@ JIT 只需要 IR 核心、opt、gen、asm 和一个加载器,约 180 KB;带上�
 
 目标读者主要是别的语言的宿主(Python、Rust、Go、Lua、Java 等),Coffee 自己用它的机会小。所以接口取最窄的形状:一个 C ABI 的库,只有整数和指针,没有回调类型、没有结构体、没有异常。
 
+- **实例与资源**。实例和模块使用不复用的正整数句柄，句柄与内部槽位分离。[加载配置](../../coffee/jit/src/embed_config.cf)在正常与错误出口恢复宿主的设置。每个模块单独持有名称、导入槽和导出签名，卸载时释放。旧模块仍持有的导入会阻止过早卸载提供方。关闭实例会同时解除在用和已替换模块的映射。使用直接地址的宿主必须先结束调用。
 - **宿主函数**通过 `cfjit_register(ctx, name, fn)` 注册，使用 C 调用约定。模块在 `.cfc` 声明函数后按名导入，例如 `from lib import twice of c`。调用 libc 时同样写作 `from libc import write of c`。
 - **载入**时用 `cfjit_load` 传入内存中的 `.cir` 字节。接口声明见 [cfjit.h](../../coffee/jit/include/cfjit.h) 和 [cfjit.cfc](../../coffee/jit/include/cfjit.cfc)。
 - **替换**以模块为单位。`cfjit_replace` 先链接新模块，再改写其他模块中指向旧模块的调用槽。旧模块保持映射，宿主确认其中没有代码在执行后，调用 `cfjit_unload` 卸载。

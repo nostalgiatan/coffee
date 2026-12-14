@@ -54,7 +54,7 @@ def main() -> int:
         if syms.find(&w) != want:
             say(f"wrong binding after reload for entry_{i}\n")
             return 4
-    return repeat_exports() + churn_exports()
+    return repeat_exports() + churn_exports() + long_exports() + peak_exports()
 
 # Alternating two large modules with disjoint exports should reuse
 # even the last name ID. A policy based only on the live count after a
@@ -111,4 +111,46 @@ def churn_exports() -> int:
     syms.add(&txt_of("transient_0"), 500)
     if syms.find(&provider) != 400 or syms.find(&txt_of("transient_0")) != 500 or syms.n != 4:
         return 9
+    return 0
+
+# A long live spelling must not force a rebuild on every small unload.
+# Once it goes away, even a single stale ID can be expensive.
+def long_exports() -> int:
+    let syms = new_exports()
+    let w = new_txt()
+    for i in 0..131072:
+        w.put_byte('x')
+    syms.add(&w, 100)
+    syms.add(&txt_of("host"), 77)
+    for i in 0..8:
+        syms.add(&txt_of("small"), 200)
+        syms.drop_range(200, 201)
+        if syms.names.find(&txt_of("small")) != 2:
+            return 10
+    let before = syms.capacity_bytes()
+    syms.drop_range(100, 101)
+    let after = syms.capacity_bytes()
+    say(f"long: {before} -> {after} bytes\n")
+    if after > 4096 or len(syms.names.b) > 256 or syms.find(&w) != 0 or syms.find(&txt_of("host")) != 77:
+        return 11
+    return 0
+
+# Remove a one-off peak in stages, retaining the last ID across renumbering.
+def peak_exports() -> int:
+    let syms = new_exports()
+    let w = new_txt()
+    for i in 0..32768:
+        w.clear()
+        w.put_int(i)
+        syms.add(&w, i + 1)
+    let before = syms.capacity_bytes()
+    syms.drop_range(1, 16385)
+    syms.drop_range(16385, 32768)
+    let after = syms.capacity_bytes()
+    say(f"peak: {before} -> {after} bytes, {len(syms.live)} live slots\n")
+    if after > 4096 or len(syms.live) > 32 or syms.n != 1 or syms.find(&w) != 32768:
+        return 12
+    syms.add(&txt_of("0"), 42)
+    if syms.find(&txt_of("0")) != 42 or syms.find(&w) != 32768:
+        return 13
     return 0

@@ -42,12 +42,15 @@ def isolated_entry(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int) -> 
     let addr = c.ex.find(name)
     if addr == 0:
         return 0
-    for id in 0..c.nm:
-        if c.m_state[id] != 1 or (module_id >= 0 and id != module_id):
+    for id in 0..len(c.mods):
+        if len(c.mods[id]) == 0 or (module_id >= 0 and id != module_id):
             continue
-        for k in c.m_exp0[id]..c.m_exp0[id] + c.m_nexp[id]:
-            if c.exp_addr[k] == addr and c.exp_arity[k] == argc and c.exp_ret[k] == ret:
-                let w = name_txt(&c.arena, c.exp_name[k])
+        let m = &c.mods[id][0]
+        if m.retired:
+            continue
+        for k in 0..m.ne:
+            if m.exp_addr[k] == addr and m.exp_arity[k] == argc and m.exp_ret[k] == ret:
+                let w = name_txt(&m.arena, m.exp_name[k])
                 if w.same(name):
                     return addr
     return 0
@@ -83,21 +86,25 @@ def isolated_dispatch(addr: int, args: int, argc: int) -> int:
 # The anonymous page starts zeroed. Offset 0 holds the completion marker,
 # offset 8 the full signed result and offset 16 a bounded load diagnostic.
 # Write the marker only after the plugin returns, even for a zero result.
-def isolated_child(h: int, data: object, n: int, name: &Txt, args: object, argc: int, ret: int, page: int) -> void:
+def isolated_child(slot: int, data: object, n: int, name: &Txt, args: object, argc: int, ret: int, page: int) -> void:
     let id = -1
     if n > 0:
         let cir = bytes_txt(data, n)
         let why = new_txt()
-        id = ctxs[h - 1].load(&cir, &mut why)
+        id = ctxs[slot][0].load(&cir, &mut why)
         if id < 0:
             put_err((page + 16) as object, 4080, &why)
             poke64(page, 0 - int(JitCall.Load))
             return
-    let addr = isolated_entry(&ctxs[h - 1], id, name, argc, ret)
+    let addr = isolated_entry(&ctxs[slot][0], id, name, argc, ret)
     if addr == 0:
         poke64(page, 0 - int(JitCall.Entry))
         return
+    # In the child a host callback can re-enter the library. Never let
+    # it retire or unmap the code that will receive its return.
+    ctxs[slot][0].in_call = True
     let value = isolated_dispatch(addr, int(args), argc)
+    ctxs[slot][0].in_call = False
     if ret == int(Rp.I64):
         poke64(page + 8, value)
     poke64(page, 1)
@@ -114,7 +121,7 @@ def isolated_now_ns(ts: int) -> int:
 # Raw Linux errors let us retry EINTR even with the minimal runtime.
 def isolated_wait4(pid: int, status: int, options: int) -> int:
     let wait4_nr = 260
-    if target_arch == arch_x86_64():
+    if loader_arch() == arch_x86_64():
         wait4_nr = 61
     let got = -4
     while got == -4:
@@ -130,7 +137,7 @@ def isolated_reap(pid: int, status: int, deadline: int, err: object, errn: int) 
             return 0
         return isolated_failure(JitCall.System, err, errn, "wait4 failed")
     let sleep_nr = 101
-    if target_arch == arch_x86_64():
+    if loader_arch() == arch_x86_64():
         sleep_nr = 35
     let ts = new_buf(int, 2)
     let ptr = int(buf_ptr(ts))
@@ -199,7 +206,8 @@ def isolated_reply(status: int, page: int, argc: int, out: object, err: object, 
     return int(JitCall.Ok)
 
 def invoke_isolated(h: int, data: object, n: int, name: object, args: object, argc: int, ret: int, out: object, err: object, errn: int, timeout_ms: int) -> int:
-    if not ctx_ok(h) or (ret == int(Rp.I64) and int(out) == 0) or int(name) == 0 or peek8(name) == 0:
+    let slot = ctx_slot(h)
+    if slot < 0 or (ret == int(Rp.I64) and int(out) == 0) or int(name) == 0 or peek8(name) == 0:
         return isolated_failure(JitCall.Invalid, err, errn, "invalid context, name or result pointer")
     if argc < 0 or argc > isolated_arg_limit() or (argc > 0 and int(args) == 0):
         return isolated_failure(JitCall.Invalid, err, errn, "expected 0 to 8 integer arguments")
@@ -210,7 +218,6 @@ def invoke_isolated(h: int, data: object, n: int, name: object, args: object, ar
     let page = sys_mmap(4096, load_prot(), 33)
     if not mapped(page):
         return isolated_failure(JitCall.System, err, errn, "reply mmap failed")
-    let status = new_buf(i32, 1)
     let deadline = 0
     if timeout_ms > 0:
         let ts = new_buf(int, 2)
@@ -221,12 +228,14 @@ def invoke_isolated(h: int, data: object, n: int, name: object, args: object, ar
         deadline = now + timeout_ms * 1000000
     let pid = int(fork())
     if pid == 0:
-        isolated_child(h, data, n, &w, args, argc, ret, page)
+        isolated_child(slot, data, n, &w, args, argc, ret, page)
         _exit(0)
     let rc = 0
     if pid < 0:
         rc = isolated_failure(JitCall.System, err, errn, "fork failed")
     else:
+        # Only the parent waits. The child uses _exit and never unwinds this frame.
+        let status = new_buf(i32, 1)
         rc = isolated_reap(pid, int(buf_ptr(status)), deadline, err, errn)
         if rc == 0:
             rc = isolated_reply(int(status[0]), page, argc, out, err, errn)

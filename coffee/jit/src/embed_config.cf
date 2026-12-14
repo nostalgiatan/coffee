@@ -1,0 +1,58 @@
+from lower import *
+
+# The IR backend still uses process globals. Scope the settings to a
+# synchronous load, including link_image and all early returns. This does
+# not allow concurrent compilation. A fresh Lower owns the error counts.
+class EmbedCompileScope:
+    arch: int
+    os: int
+    win64: bool
+    sandbox: bool
+    align: int
+    ext: int
+    pcrel: bool
+    verify: bool
+    dump: bool
+    vars: bool
+    stats: bool
+    lint: bool
+    int_consts: bool
+    loop_calls: bool
+
+    def __drop__(self) -> void:
+        target_arch = self.arch
+        target_os = self.os
+        set_win64(self.win64)
+        set_sandbox(self.sandbox)
+        fn_align = self.align
+        rv_ext = self.ext
+        rv_pcrel = self.pcrel
+        set_verify(self.verify)
+        ir_dump = self.dump
+        dbg_vars = self.vars
+        stats_on = self.stats
+        lint_on = self.lint
+        ra_int_consts = self.int_consts
+        ra_loop_calls = self.loop_calls
+
+def enter_embed_compile(machine: int) -> EmbedCompileScope:
+    let saved = EmbedCompileScope(arch=target_arch, os=target_os, win64=tg_win64(), sandbox=target_sandbox, align=fn_align, ext=rv_ext, pcrel=rv_pcrel, verify=verify_on, dump=ir_dump, vars=dbg_vars, stats=stats_on, lint=lint_on, int_consts=ra_int_consts, loop_calls=ra_loop_calls)
+    # CIR is already lowered. Avoid set_target's unrelated optimizer
+    # switches and its monotonic increase of function alignment.
+    target_arch = embed_arch(machine)
+    target_os = os_linux()
+    set_win64(False)
+    set_sandbox(False)
+    fn_align = 1
+    if target_arch != arch_x86_64():
+        fn_align = 4
+    rv_ext = 0
+    rv_pcrel = target_arch == arch_riscv64()
+    set_verify(True)
+    ir_dump = False
+    dbg_vars = False
+    # Never append JIT functions to the host's fstats or lint buffers.
+    no_perf()
+    ra_int_consts = False
+    ra_loop_calls = False
+    return saved
