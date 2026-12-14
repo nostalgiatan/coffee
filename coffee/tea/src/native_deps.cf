@@ -28,7 +28,6 @@ def native_edge(g: &mut Dependencies, parent: int, child: int) -> void:
         g.libs[parent].children = buf_resize(g.libs[parent].children, n * 2)
     g.libs[parent].children[n] = child
     g.libs[parent].count += 1
-    g.libs[child].incoming += 1
 
 def visit_native(g: &mut Dependencies, name: &Txt, dir: &Txt, depth: int, parent: int) -> bool:
     for i in 0..g.nlib:
@@ -66,6 +65,8 @@ def visit_native(g: &mut Dependencies, name: &Txt, dir: &Txt, depth: int, parent
     if index == len(g.libs):
         g.libs = buf_resize(g.libs, index * 2)
     g.libs[index] = NativeLibrary(name=copy_txt(name), dir=copy_txt(dir), cfc=path, obj=clone lib.obj, active=True, children=new_buf(int, 4), count=0, incoming=0, depth=1)
+    if g.lock.n > 0 and not lock_native(&mut g.lock, &g.libs[index].cfc, &g.libs[index].obj):
+        return False
     g.nlib += 1
     native_edge(g, parent, index)
     let manifest = dep_join(dir, &txt_of("coffee.toml"))
@@ -73,10 +74,12 @@ def visit_native(g: &mut Dependencies, name: &Txt, dir: &Txt, depth: int, parent
         if not native_file(&manifest):
             say(f"tea: expected a file at {txt_str(&manifest)} for C library {txt_str(name)}\n")
             return False
-        let doc = read_file(&manifest)
+        let doc = read_manifest(&manifest, g.lock.n > 0)
         if doc.n < 0:
             say(f"tea: cannot read {txt_str(&manifest)} for C library {txt_str(name)}\n")
             return False
+        if g.lock.n > 0:
+            lock_record(&mut g.lock, "manifest", &txt_str(&manifest), &command_text(&doc))
         if not resolve_section(g, dir, &doc, "dependencies.c_libraries", depth, index):
             return False
     g.libs[index].active = False
@@ -86,6 +89,10 @@ def visit_native(g: &mut Dependencies, name: &Txt, dir: &Txt, depth: int, parent
 # keeping a shared provider behind *all* of its consumers. Propagate depth
 # again because a completed node can be reached later on a longer path.
 def order_native(g: &mut Dependencies) -> bool:
+    for i in 0..g.nlib:
+        for j in 0..g.libs[i].count:
+            let child = g.libs[i].children[j]
+            g.libs[child].incoming += 1
     for step in 0..g.nlib:
         let next = -1
         for i in 0..g.nlib:

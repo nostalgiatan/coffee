@@ -1,6 +1,7 @@
 # Run with the rebuilt tea and coffee2 first on PATH. Every object comes
 # from Coffee. ld's Coffee test kit writes the indexed archive.
 from kit import *
+from std.strings import starts_with, ends_with
 from libc import system of c
 
 def put(path: &str, body: str) -> void:
@@ -17,6 +18,26 @@ def check(cmd: &str, code: int, message: &str) -> int:
 def tea(args: &str, code: int, message: &str) -> int:
     let command = f"cd app && tea {args}"
     return check(&command, code, message)
+
+# Reject the changed input before compiler dispatch, leaving the lock intact.
+def stale(args: &str, record: &str) -> int:
+    let path = txt_of("app/coffee.lock")
+    let before = read_file(&path)
+    if tea(args, 1, "") != 0:
+        return 1
+    let log = txt_str(&read_file(&txt_of("check.log")))
+    if not starts_with(&log, "tea: stale coffee.lock ") or not ends_with(&log, &f" {record}'. Run tea lock\n"):
+        say(f"FAIL tea {args}: expected stale {record}, got '{log}'\n")
+        return 1
+    if not file_matches(&path, &before):
+        say(f"FAIL tea {args}: modified coffee.lock\n")
+        return 1
+    return 0
+
+def relock() -> int:
+    if tea("lock", 0, "") != 0:
+        return 1
+    return tea("lock --check", 0, "")
 
 def object_file(name: &str, includes: &str) -> int:
     let cmd = f"coffee2 {name}.cf -j 1 -O0 --emit-obj {includes} -o {name}.o"
@@ -48,11 +69,10 @@ def prepare() -> int:
         return 1
     put("peak/peak.cfc", "c def total() -> int:\n")
     put("peak/peak.cf", "from left import get_left of c\nfrom right import get_right of c\nc def total() -> int:\n    return get_left() + get_right()\n")
-    put("extra/extra.cfc", "c def expected() -> int:\n")
+    put("extra/extra.cfc", "c def expected() -> int: # v1\n")
     put("extra/extra.cf", "c def expected() -> int:\n    return 42\n")
     if object_file("peak/peak", "-I left -I right") != 0 or object_file("extra/extra", "") != 0:
         return 1
-    put("peak/coffee.toml", "[dependencies.c_libraries]\nleft = \"../left\"\nright = \"../right\"\n")
     put("left/coffee.toml", "[dependencies.c_libraries]\nbase = \"../base's #1\" # first\n")
     put("right/coffee.toml", "[ dependencies . c_libraries ]\r\nbase = \"../alias\"\r\n")
     put("bridge/coffee.toml", "[package]\nname = \"bridge\"\n[dependencies.c_libraries]\npeak = \"../peak\"\n[test-dependencies]\nunused = \"../missing\"\n")
@@ -81,6 +101,8 @@ def main() -> int:
     if prepare() != 0:
         return 1
     let table = "[dependencies.c_libraries]\n"
+    let peak = table + "left = \"../left\"\nright = \"../right\"\n"
+    put("peak/coffee.toml", peak)
     let project = "[package]\nname = \"app\"\n[dependencies]\nbridge = \"../bridge\"\n[test-dependencies]\ndev = \"../dev\"\n"
     let root = project + table + "peak = \"../peak\"\n"
     put("app/coffee.toml", root)
@@ -93,21 +115,36 @@ def main() -> int:
     m += check("coffee2 app/src/main.cf -j 1 -O0 -I peak/peak.cfc -I left/left.cfc -I alias/lib/base.cfc -I right/right.cfc -o wrong", 1, "ld: undefined symbol: base_b\n")
     m += check("coffee2 app/src/main.cf -j 1 -O0 -I peak/peak.cfc --dynamic", 1, "error: -I library.cfc requires the native static linker\n")
     m += check("coffee2 app/src/main.cf -j 1 -O0 -I peak/peak.cfc --emit-cir", 1, "error: -I library.cfc requires the native static linker\n")
+    # An extra edge to the shared provider leaves the resolved list unchanged.
+    m += tea("lock", 0, "")
+    put("peak/coffee.toml", peak + "base = \"../alias\"\n")
+    m += tea("deps", 0, &normal)
+    m += stale("build --locked -j 1 --compiler absent", "manifest ../peak/coffee.toml")
+    put("peak/coffee.toml", peak)
+    m += tea("lock --check", 0, "")
+    # A same-size edit to test-only declarations must invalidate the lock.
+    put("extra/extra.cfc", "c def expected() -> int: # v2\n")
+    m += stale("check --locked -j 1 --compiler absent", "declarations ../dev/../extra/extra.cfc")
+    m += relock()
     m += tea("run --whole -O0 -j 1", 42, "")
     m += static_exe("app/target/build/app")
-    m += tea("test -j 1 tests/verify.cf", 0, "")
+    m += tea("test --locked -j 1 tests/verify.cf", 0, "")
     m += static_exe("app/target/test/verify/bin")
     # The Coffee package alone exports the graph, with no root C table.
     put("app/coffee.toml", project)
-    m += tea("run -O0 -j 1", 42, "")
+    m += tea("lock", 0, "")
+    m += tea("run --locked -O0 -j 1", 42, "")
     m += static_exe("app/target/build/app")
     m += tea("test --cache -j 1 tests/verify.cf", 0, "")
     m += tea("test --cache -j 1 tests/verify.cf", 0, "")
     m += check("test -f app/target/test/verify/result.cache.hit", 0, "")
     # Change just one archive member. Cached Coffee units can be reused;
     # the executable must be linked again.
+    let base = "../bridge/../peak/../left/../base's #1/lib"
     m += base_archive(24)
-    m += tea("run -O0 -j 1", 43, "")
+    m += stale("run --locked -j 1 --compiler absent", &f"object {base}/libbase.a")
+    m += tea("lock", 0, "")
+    m += tea("run --locked -O0 -j 1", 43, "")
     # No .cfc or test source changed. The archive alone must invalidate
     # the previous success. The rerun now computes 43 - 42.
     m += tea("test --cache -j 1 tests/verify.cf", 1, "")
@@ -120,8 +157,12 @@ def main() -> int:
         put("override.cf", header + f"{value}\n")
         m += object_file("override", "")
         m += check("cp override.o alias/lib/base.o", 0, "")
+        m += stale("lock --check", &f"object {base}/base.o")
+        m += relock()
         m += tea("test --cache -j 1 tests/verify.cf", i % 2, "")
     remove_file(&txt_of("alias/lib/base.o"))
+    m += stale("lock --check", &f"object {base}/libbase.a")
+    m += relock()
     m += tea("test --cache -j 1 tests/verify.cf", 1, "")
     m += check("test ! -e app/target/test/verify/result.cache.hit && test \"$(cat app/target/test/verify/status)\" = 1", 0, "")
     put("app/coffee.toml", root)

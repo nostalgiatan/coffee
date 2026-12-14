@@ -3,12 +3,15 @@
 # Each test gets a directory of its own, `target/test/<name>/`, with the program (`bin`), the
 # output of the compiler (`compile.log`), the output of the run (`run.log`) and `status`. The
 # program runs inside that directory, so tests that write scratch files do not meet each other
-# and several can run at once: `xargs -P` starts `tea test --one <file>` for each.
+# and the parent forks at most -j workers, reporting in selection order.
 #
-#     tea test [--cache] [-I dir]... [--compiler path] [-j N] [file.cf]...
+#     tea test [--cache] [--locked] [-I dir]... [--compiler path] [-j N] [file.cf]...
 #
 # Include directories also come from `coffee.toml`: `[build] include` and `[test] include`.
-from libc import system, fflush, open, close of c
+from std_files import *
+from std.process import Command
+from test_runner import test_execute
+from libc import fflush, fork, waitpid, _exit, access, read, write of c
 
 class Plan:
     compiler: Txt
@@ -17,6 +20,7 @@ class Plan:
     # the test files, one per line
     files: Txt
     jobs: int
+    mode: LockMode
     cache: bool
     one: Txt
     bad: int
@@ -25,16 +29,8 @@ class Plan:
         self.files.put_all(f)
         self.files.put_byte(10)
 
-def ends_with(w: &Txt, tail: &str) -> bool:
-    if w.n < len(tail):
-        return False
-    for i in 0..len(tail):
-        if w.b[w.n - len(tail) + i] != ch(tail, i):
-            return False
-    return True
-
 def parse_plan(a: &Args) -> Plan:
-    let p = Plan(compiler=txt_of("coffee2"), inc=new_txt(), files=new_txt(), jobs=4, cache=False, one=new_txt(), bad=0)
+    let p = Plan(compiler=txt_of("coffee2"), inc=new_txt(), files=new_txt(), jobs=4, mode=LockMode.Ignore, cache=False, one=new_txt(), bad=0)
     let i = 2
     while i < a.n:
         let w = a.get(i)
@@ -54,10 +50,9 @@ def parse_plan(a: &Args) -> Plan:
                 say("tea: -j wants a positive number\n")
                 p.bad = 1
             i = i + 1
-        elif w.is("--one") and i + 1 < a.n:
-            p.one = a.get(i + 1)
-            i = i + 1
-        elif ends_with(&w, ".cf"):
+        elif w.is("--locked"):
+            p.mode = LockMode.Check
+        elif txt_ends_with(&w, ".cf"):
             p.add_file(&w)
         else:
             say(f"tea: unknown option '{txt_str(&w)}'\n")
@@ -72,7 +67,7 @@ def stem_of(f: &Txt) -> Txt:
         if f.b[i] == '/':
             lo = i + 1
     let hi = f.n
-    if ends_with(f, ".cf"):
+    if txt_ends_with(f, ".cf"):
         hi = f.n - 3
     return cut(f, lo, hi)
 
@@ -105,88 +100,200 @@ def unique_outputs(files: &Txt) -> bool:
         n += 1
     return n > 0 and start == files.n
 
-# Linux flock(LOCK_EX) is not in the bundled static libc. O_DIRECTORY |
-# O_CLOEXEC keeps tests and their descendants from inheriting the lock.
-def lock_tests(dir: &Txt) -> int:
-    let machine = host_machine()
-    let flock = 32
-    let directory = 65536
-    if machine == 62:
-        flock = 73
-    elif machine == 183:
-        directory = 16384
-    elif machine != 243:
-        return -1
-    let fd = open(txt_str(dir), directory | 524288, 0 as object)
-    if fd < 0:
-        return -1
-    if syscall(flock, fd, 2) != 0:
-        close(fd)
-        return -1
-    return fd
+# Match tests/*.cf, without shell expansion or locale-dependent ordering.
+def discover_tests(fs: &StdFs, p: &mut Plan) -> void raises Error:
+    let dir = StdFd(fd=syscall(fs.open_at, -100, int("tests" as object), fs.directory, 0))
+    if dir.fd < 0:
+        raise Error(1, "no tests in tests/")
+    let names = directory_names(fs, dir.fd, "tests")?
+    for i in 0..names.len:
+        let name = names.get(i)
+        let leaf = txt_of(&name)
+        if name[0] == '.' or not txt_ends_with(&leaf, ".cf"):
+            continue
+        # O_PATH follows input aliases without blocking on FIFOs.
+        let entry = StdFd(fd=syscall(fs.open_at, dir.fd, int(name as object), 2097152, 0))
+        let stat = fs.info(entry.fd, "")?
+        if stat.kind != 32768:
+            continue
+        if not printable(&leaf):
+            raise Error(1, "invalid test output name")
+        p.files.put("tests/")
+        p.add_file(&leaf)
+    if p.files.n == 0:
+        raise Error(1, "no tests in tests/")
 
-# Compiles and runs one test; the result is left in `<dir>/status`: `compile` or the exit code.
-def run_one(p: &Plan, me: &Txt, d: &Txt) -> int:
-    let dir = txt_str(d)
+# O_PATH | O_NOFOLLOW also identifies a dangling link without opening its target.
+def reject_test_link(fs: &StdFs, dir: int, name: &str) -> void raises Error:
+    let file = StdFd(fd=syscall(fs.open_at, dir, int(name as object), 2097152 | fs.nofollow, 0))
+    if file.fd == -2:
+        return
+    let stat = fs.info(file.fd, "")?
+    if stat.kind == 40960:
+        raise Error(1, f"link in test output: {name}")
+
+# Lock the parent during dispatch and reporting, or the individual worker
+# directory in case a previous parent was interrupted.
+def lock_tests(fs: &StdFs, stem: &Txt) -> StdFd raises Error:
+    let target = ensure_child(fs, -100, "target")
+    if target.fd < 0:
+        raise Error(1, "cannot open target (links are not allowed)")
+    let dir = ensure_child(fs, target.fd, "test")
+    if dir.fd >= 0 and stem.n > 0:
+        dir = ensure_child(fs, dir.fd, &txt_str(stem))
+    if dir.fd < 0:
+        raise Error(1, "cannot open test directory (links are not allowed)")
+    # flock needs a readable descriptor, not an O_PATH anchor. O_CLOEXEC
+    # keeps tests and their descendants from inheriting the lock.
+    let lock = StdFd(fd=syscall(fs.open_at, dir.fd, int("." as object), fs.directory | 524288, 0))
+    let flock = 32
+    if host_machine() == 62:
+        flock = 73
+    if lock.fd < 0 or syscall(flock, lock.fd, 2) != 0:
+        raise Error(1, "cannot lock test directory")
+    if stem.n == 0:
+        reject_test_link(fs, lock.fd, "list")?
+    else:
+        reject_test_link(fs, lock.fd, "bin")?
+        reject_test_link(fs, lock.fd, "status")?
+        reject_test_link(fs, lock.fd, "compile.log")?
+        reject_test_link(fs, lock.fd, "run.log")?
+    return lock
+
+# Only the forked worker changes its descriptors. In particular the test
+# cannot consume the user's terminal input or the next worker's selection.
+def compile_test(fs: &StdFs, dir: int, p: &Plan, path: &str) -> bool raises Error:
+    let log = StdFd(fd=syscall(fs.open_at, dir, int("compile.log" as object), 193, 420))
+    let input = StdFd(fd=syscall(fs.open_at, -100, int("/dev/null" as object), 0, 0))
+    let dup3 = 24
+    if host_machine() == 62:
+        dup3 = 292
+    if log.fd < 0 or input.fd < 0:
+        return False
+    if syscall(dup3, input.fd, 0, 0) != 0 or syscall(dup3, log.fd, 1, 0) != 1 or syscall(dup3, log.fd, 2, 0) != 2:
+        return False
+    let cmd = Command.new(txt_str(&p.compiler))
+    cmd.arg(txt_str(&p.one))
+    cmd.arg("--verify")
+    cmd.arg("-j")
+    cmd.arg("1")
+    compiler_includes(&mut cmd, &p.inc)
+    cmd.arg("-o")
+    let bin = f"{path}/bin"
+    cmd.arg(bin)
+    let rc = cmd.run()?
+    if rc != 0 or access(bin, 1) != 0:
+        say(f"tea: compiler exited {rc} or produced no executable\n")
+        return False
+    let file = fs.info(dir, "bin")?
+    if file.kind != 32768:
+        return False
+    let fd = StdFd(fd=syscall(fs.open_at, dir, int("bin" as object), fs.nofollow, 0))
+    let byte = new_buf(u8, 1)
+    return fd.fd >= 0 and read(fd.fd, buf_ptr(byte), 1) == 1
+
+def clear_result(fs: &StdFs, dir: int, name: &str) -> bool:
+    let rc = syscall(fs.unlink_at, dir, int(name as object), 0)
+    return rc == 0 or rc == -2
+
+def run_one(p: &Plan, me: &Txt, fs: &StdFs) -> int raises Error:
+    let stem = stem_of(&p.one)
+    let lock = lock_tests(fs, &stem)?
+    let d = dir_of_test(&stem)
+    let dir = txt_str(&d)
     let status = txt_of(&f"{dir}/status")
     let stamp = txt_of(&f"{dir}/result.cache")
-    let c = new_txt()
-    quoted(&mut c, &p.compiler)
-    c.put(" ")
-    quoted(&mut c, &p.one)
-    c.put(" --verify -j 1")
-    add_inc_line(&mut c, &p.inc)
-    c.put(&f" -o '{dir}/bin' > '{dir}/compile.log' 2>&1")
-    let r = txt_of(&f"cd './{dir}' && timeout 600 ./bin > run.log 2>&1")
     let inputs = new_txt()
     let hit = txt_of(&f"{dir}/result.cache.hit")
     remove_file(&hit)
     if p.cache:
-        inputs = test_inputs(p, me, d, &c, &r)
-        if test_hit(&inputs, d, &stamp) and write_complete(&hit, &txt_of("1")):
+        inputs = test_inputs(p, me, &d)
+        if test_hit(&inputs, &d, &stamp) and write_complete(&hit, &txt_of("1")):
             return 0
-    # Invalidate even for an uncached run. Never run an earlier executable
-    # if the compiler fails or reports success without producing a binary.
+    # Never run a previous binary if the compiler didn't emit one.
     remove_file(&stamp)
-    if system(f"cd './{dir}' && rm -f status bin compile.log run.log") != 0:
+    if not clear_result(fs, lock.fd, "status") or not clear_result(fs, lock.fd, "bin") or not clear_result(fs, lock.fd, "compile.log") or not clear_result(fs, lock.fd, "run.log"):
         return 1
-    if system(txt_str(&c)) != 0 or system(f"cd './{dir}' && test -f bin && test -s bin && test -x bin") != 0:
+    if not compile_test(fs, lock.fd, p, &dir)?:
         if write_complete(&status, &txt_of("compile")):
             return 0
         return 1
     let compiled = new_txt()
     if inputs.n > 0:
-        compiled = compiled_digest(d)
-    let st = system(txt_str(&r))
-    let code = new_txt()
-    if (st & 127) != 0:
-        code.put_int(128 + (st & 127))
-    else:
-        code.put_int((st >> 8) & 255)
-    if not write_complete(&status, &code):
+        compiled = compiled_digest(&d)
+    let code = test_execute(&dir, 600)
+    if not write_complete(&status, &txt_of(&f"{code}")):
         return 1
-    if st == 0 and compiled.n > 0 and inputs.same(&test_inputs(p, me, d, &c, &r)):
-        publish_test(&inputs, &compiled, d, &stamp)
+    if code == 0 and compiled.n > 0 and inputs.same(&test_inputs(p, me, &d)):
+        publish_test(&inputs, &compiled, &d, &stamp)
     return 0
 
-# Starts `tea test --one` for every listed file, `jobs` at a time.
-def run_all(p: &Plan, me: &Txt) -> bool:
-    let list = txt_of("target/test/list")
-    if not write_complete(&list, &p.files):
+def run_all(p: &mut Plan, me: &Txt, fs: &StdFs) -> bool:
+    if not write_complete(&txt_of("target/test/list"), &p.files):
         return False
-    let c = txt_of("xargs -P ")
-    c.put_int(p.jobs)
-    c.put(" -d '\\n' -n 1 '")
-    quote_into(&mut c, me)
-    c.put("' test --compiler '")
-    quote_into(&mut c, &p.compiler)
-    c.put("'")
-    if p.cache:
-        c.put(" --cache -j ")
-        c.put_int(p.jobs)
-    add_inc_line(&mut c, &p.inc)
-    c.put(" --one < target/test/list")
-    return system(txt_str(&c)) == 0
+    let next = 0
+    let active = 0
+    let ok = True
+    let status = new_buf(int, 1)
+    fflush(0)
+    while active > 0 or (ok and next < p.files.n):
+        while ok and active < p.jobs and next < p.files.n:
+            let end = next
+            while end < p.files.n and p.files.b[end] != 10:
+                end += 1
+            let pid = fork()
+            if pid == 0:
+                p.one = cut(&p.files, next, end)
+                try:
+                    let result = run_one(p, me, fs)
+                    fflush(0)
+                    _exit(result)
+                except Error as err:
+                    say(f"tea: {err.note}\n")
+                    fflush(0)
+                    _exit(1)
+            if pid < 0:
+                ok = False
+                break
+            next = end + 1
+            active += 1
+        if active > 0:
+            let done = waitpid(-1, buf_ptr(status), 0)
+            if done == -4:
+                continue
+            if done < 0:
+                return False
+            if status[0] != 0:
+                ok = False
+            active -= 1
+    return ok
+
+# Show at most 30 lines from the final 16 KiB, even for a runaway test.
+def log_tail(log: &Txt) -> void:
+    let file = StdFd(fd=open_readable(log))
+    if file.fd < 0:
+        return
+    let seek = 62
+    if host_machine() == 62:
+        seek = 8
+    let size = syscall(seek, file.fd, 0, 2)
+    let offset = 0
+    if size > 16384:
+        offset = size - 16384
+    if size <= 0 or syscall(seek, file.fd, offset, 0) < 0:
+        return
+    let data = new_buf(u8, 16384)
+    let n = read(file.fd, buf_ptr(data), len(data))
+    let start = n
+    let lines = 0
+    while start > 0:
+        if start != n and data[start - 1] == 10:
+            lines += 1
+            if lines == 30:
+                break
+        start -= 1
+    if n > start:
+        write(1, (int(buf_ptr(data)) + start) as object, n - start)
 
 # Prints the line of each test and, for a failure, the end of its log. Returns the failures.
 def report(p: &Plan) -> int:
@@ -222,10 +329,7 @@ def report(p: &Plan) -> int:
             say(f"    {txt_str(&f)} ... FAILED (exit {txt_str(&st)})\n")
             log.put("/run.log")
         fflush(0)
-        let tail = txt_of("tail -n 30 '")
-        quote_into(&mut tail, &log)
-        tail.put("'")
-        system(txt_str(&tail))
+        log_tail(&log)
     if failed == 0:
         say(f"\ntest result: ok. {passed} passed; 0 failed\n")
     else:
@@ -233,21 +337,17 @@ def report(p: &Plan) -> int:
     fflush(0)
     return failed
 
-def test_project(p: &mut Plan, me: &Txt) -> int:
-    let pr = load_project(True)
+def test_project(p: &mut Plan, me: &Txt, fs: &StdFs) -> int raises Error:
+    let pr = project_with_lock(True, p.mode)
     if pr.bad:
         return 1
     p.inc.put_all(&pr.inc)
     remove_file(&txt_of("target/test/list"))
     if p.files.n == 0:
-        if system("ls -d tests/*.cf > target/test/list 2>/dev/null") != 0:
-            say("tea: no tests in tests/\n")
-            return 1
-        let list = txt_of("target/test/list")
-        p.files = read_file(&list)
+        discover_tests(fs, p)?
     if not unique_outputs(&p.files):
         return 1
-    if not run_all(p, me):
+    if not run_all(p, me, fs):
         say("tea: failed to dispatch tests\n")
         return 1
     if report(p) > 0:
@@ -259,30 +359,10 @@ def run_test(a: &Args) -> int:
     if p.bad > 0:
         return 2
     let me = a.get(0)
-    if p.one.n > 0:
-        let stem = stem_of(&p.one)
-        if not output_name(&stem) or stem.is("list"):
-            say("tea: invalid test output name\n")
-            return 1
-        let d = dir_of_test(&stem)
-        let dir = txt_str(&d)
-        if system(f"test ! -L '{dir}' && mkdir -p '{dir}'") != 0:
-            return 1
-        # Also serialize a worker left running by an interrupted parent.
-        let worker = lock_tests(&d)
-        if worker < 0:
-            return 1
-        let result = run_one(&p, &me, &d)
-        close(worker)
-        return result
-    # A second invocation must not replace list, logs or status between
-    # dispatch and report. Lock the directory, not the replaceable list.
-    if system("mkdir -p target/test") != 0:
+    try:
+        let fs = std_fs()
+        let lock = lock_tests(&fs, &new_txt())
+        return test_project(&mut p, &me, &fs)
+    except Error as err:
+        say(f"tea: {err.note}\n")
         return 1
-    let fd = lock_tests(&txt_of("target/test"))
-    if fd < 0:
-        say("tea: cannot lock target/test\n")
-        return 1
-    let rc = test_project(&mut p, &me)
-    close(fd)
-    return rc

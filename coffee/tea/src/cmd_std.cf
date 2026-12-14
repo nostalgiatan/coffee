@@ -1,6 +1,7 @@
 # tea std install --from library/std --to vendor/std
 # Collect a standalone source package before making any destination writes.
 from std_files import *
+from std.io import write_all_fd
 
 class StdEntry:
     path: str
@@ -23,36 +24,22 @@ class StdSnapshot:
         if dir.fd < 0 or depth > 64:
             raise Error(1, f"cannot descend into {path}")
         self.add(path, "", True)
-        # Linux getdents64: d_reclen at 16, NUL-terminated d_name at 19.
-        let buf = new_buf(u8, 8192)
-        while True:
-            let n = syscall(fs.dents, dir.fd, int(buf_ptr(buf)), len(buf))
-            if n == 0:
-                return
-            if n < 0:
-                raise Error(1, f"cannot list {path}")
-            let i = 0
-            while i < n:
-                if i + 20 > n:
-                    raise Error(1, f"short directory entry in {path}")
-                let size = int(buf[i + 16]) + 256 * int(buf[i + 17])
-                if size < 20 or i + size > n:
-                    raise Error(1, f"invalid directory entry in {path}")
-                let leaf = ((int(buf_ptr(buf)) + i + 19) as object) as str
-                i += size
-                if leaf == "." or leaf == ".." or leaf == "target" or leaf == ".git":
-                    continue
-                let child = f"{path}/{leaf}"
-                let stat = fs.info(dir.fd, &leaf)?
-                if stat.kind == 16384:
-                    self.collect(fs, dir.fd, &leaf, &child, depth + 1)?
-                elif stat.kind != 32768:
-                    raise Error(1, f"link or special file in {child}")
-                elif ends_with(&txt_of(&leaf), ".cf") or ends_with(&txt_of(&leaf), ".cfc"):
-                    let data = fs.load(dir.fd, &leaf, &stat)?
-                    if child == "src/std.cf" and len(data) > 0:
-                        self.has_std = True
-                    self.add(&child, data, False)
+        let names = directory_names(fs, dir.fd, path)?
+        for i in 0..names.len:
+            let leaf = names.get(i)
+            if leaf == "target" or leaf == ".git":
+                continue
+            let child = f"{path}/{leaf}"
+            let stat = fs.info(dir.fd, &leaf)?
+            if stat.kind == 16384:
+                self.collect(fs, dir.fd, &leaf, &child, depth + 1)?
+            elif stat.kind != 32768:
+                raise Error(1, f"link or special file in {child}")
+            elif txt_ends_with(&txt_of(&leaf), ".cf") or txt_ends_with(&txt_of(&leaf), ".cfc"):
+                let data = fs.load(dir.fd, &leaf, &stat)?
+                if child == "src/std.cf" and len(data) > 0:
+                    self.has_std = True
+                self.add(&child, data, False)
 
     # The staging directory is private and newly created. The list is in
     # parent-first order, so the same list in reverse suffices for rollback.
@@ -78,13 +65,8 @@ class StdSnapshot:
                     if fd < 0:
                         raise Error(1, f"cannot create {entry.path}")
                     made += 1
-                    let done = 0
-                    while done < len(entry.data):
-                        let wrote = write(fd, (int(entry.data as object) + done) as object, len(entry.data) - done)
-                        if wrote <= 0:
-                            break
-                        done += wrote
-                    if close(fd) != 0 or done != len(entry.data):
+                    let ok = write_all_fd(fd, &entry.data)
+                    if close(fd) != 0 or not ok:
                         raise Error(1, f"cannot write {entry.path}")
             # RENAME_NOREPLACE also protects empty directories and broken links.
             let rc = syscall(fs.rename_at2, parent, int(tmp as object), parent, int("std" as object), 1)
@@ -174,7 +156,7 @@ def run_std(a: &Args) -> int:
     # deps adds /src, and the driver recognizes only std/src. Make sure
     # the printed dependency can be pasted into the existing TOML subset.
     let value = txt_of(&f"\"{txt_str(&dst)}\"")
-    if not dep_string(&value, 0, value.n).same(&dst) or (not dst.is("std") and not ends_with(&dst, "/std")):
+    if not dep_string(&value, 0, value.n).same(&dst) or (not dst.is("std") and not txt_ends_with(&dst, "/std")):
         say("tea: --to must name a new std directory usable in [dependencies]\n")
         return 2
     try:

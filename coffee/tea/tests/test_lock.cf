@@ -1,0 +1,97 @@
+# Exercise the public CLI with only Coffee tools on PATH. Fixtures use
+# the normal shell before entering that environment.
+from say import *
+from txt import *
+from cstr import *
+from files import *
+from libc import system, access, _exit of c
+
+def require(ok: bool, note: &str) -> void:
+    if not ok:
+        say(f"FAIL: {note}\n")
+        _exit(1)
+
+def put(path: &str, data: &str) -> void:
+    require(write_complete(&txt_of(path), &txt_of(data)), path)
+
+def run(cmd: &str, want: int) -> void:
+    let rc = system(f"cd project && PATH=\"$PWD/../only\" tea {cmd} > report 2>&1")
+    if rc != want * 256:
+        let report = read_file(&txt_of("project/report"))
+        say(f"tea {cmd}: expected {want}, got {rc}\n{txt_str(&report)}\n")
+        _exit(1)
+
+def lockfile() -> Txt:
+    return read_file(&txt_of("project/coffee.lock"))
+
+def main() -> int:
+    require(system("rm -rf only project moved && mkdir only project && ln -s \"$(realpath \"$(command -v tea)\")\" only/tea && ln -s \"$(realpath \"$(command -v coffee2)\")\" only/coffee2") == 0, "tools")
+    run("lock", 1)
+    run("init app", 0)
+    run("check --locked", 1)
+    run("lock --check", 1)
+    require(lockfile().n < 0, "missing lock silently created")
+    require(system("cd project && mkdir -p pkg/src 'core #1/src/sub' dev/src && ln -s 'core #1' alias") == 0, "fixtures")
+    let manifest = "[package]\nname = \"app\"\n[dependencies]\npkg = \"pkg\"\ncore = \"alias\"\n[test-dependencies]\ndev = \"dev\"\n"
+    put("project/coffee.toml", &manifest)
+    put("project/pkg/coffee.toml", "[package]\nname = \"pkg\"\n[dependencies]\ncore = \"../core #1\"\n")
+    put("project/pkg/src/pkg.cf", "from core import answer\ndef value() -> int:\n    return answer()\n")
+    put("project/core #1/coffee.toml", "[package]\nname = \"core\"\n")
+    let core = "def answer() -> int:\n    return 42\n"
+    put("project/core #1/src/core.cf", &core)
+    put("project/dev/coffee.toml", "[package]\nname = \"dev\"\n")
+    let dev = "def expected() -> int:\n    return 42\n"
+    put("project/dev/src/dev.cf", &dev)
+    let main_src = "from pkg import value\ndef main() -> int:\n    return value()\n"
+    put("project/src/main.cf", &main_src)
+    put("project/tests/test_main.cf", "from dev import expected\nfrom pkg import value\ndef main() -> int:\n    return value() - expected()\n")
+    run("lock", 0)
+    let original = lockfile()
+    require(original.n > 300, "missing records")
+    run("lock --check", 0)
+    run("fmt --check src/main.cf", 0)
+    run("check --locked", 0)
+    require(access("project/target", 0) != 0, "check wrote project outputs")
+    run("run --locked -j 1", 42)
+    put("project/tests/second.cf", "def main() -> int:\n    return 0\n")
+    run("test --locked -j 2", 0)
+    require(read_file(&txt_of("project/target/test/list")).is("tests/second.cf\ntests/test_main.cf\n"), "parallel selection")
+    run("lock", 0)
+    require(lockfile().same(&original), "unstable lock")
+    put("project/src/main.cf", "from dev import expected\ndef main() -> int:\n    return expected()\n")
+    run("lock --check", 0)
+    run("check --locked", 1)
+    put("project/src/main.cf", &main_src)
+    put("project/dev/src/dev.cf", "# changed\n")
+    run("test --locked", 1)
+    run("build --locked", 1)
+    put("project/dev/src/dev.cf", &dev)
+    put("project/core #1/src/core.cf", "def answer() -> int:\n    return 43\n")
+    run("run --locked", 1)
+    require(lockfile().same(&original), "stale lock overwritten")
+    run("lock", 0)
+    run("run --locked -j 1", 43)
+    put("project/core #1/src/core.cf", &core)
+    run("lock", 0)
+    require(lockfile().same(&original), "restored graph")
+    put("project/core #1/src/sub/extra.cf", "")
+    run("lock --check", 1)
+    remove_file(&txt_of("project/core #1/src/sub/extra.cf"))
+    put("project/coffee.toml", &(manifest + "\n# changed\n"))
+    run("lock --check", 1)
+    put("project/coffee.toml", &manifest)
+    put("project/coffee.lock", "damaged")
+    run("lock --check", 1)
+    run("lock", 0)
+    require(system("cd project && mv pkg/coffee.toml backup && mkfifo pkg/coffee.toml") == 0, "special manifest")
+    require(system("cd project && timeout 3 tea lock --check > report") == 256, "manifest must not block")
+    require(system("cd project && rm pkg/coffee.toml && mv backup pkg/coffee.toml") == 0, "restore")
+    require(system("cd project && ln -s ../core.cf 'core #1/src/sub/other.cf'") == 0, "bad source")
+    run("lock", 1)
+    require(lockfile().same(&original), "failed scan replaced lock")
+    require(system("cd project && rm 'core #1/src/sub/other.cf' && mv coffee.lock saved && ln -s saved coffee.lock") == 0, "bad lock")
+    run("lock", 1)
+    run("lock --check", 1)
+    require(system("cd project && rm coffee.lock && mv saved coffee.lock && cd .. && mv project moved && rm -rf moved/target") == 0, "relocate")
+    require(system("cd moved && PATH=\"$PWD/../only\" tea run --locked --whole") == 42 * 256, "offline rebuild")
+    return 0

@@ -4,6 +4,15 @@
 
 **先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
 
+## 离线开发工具链（2026-12-13）
+
+以 `71c1a74` 为基线，Linux x86-64 本机使用同一份 `coffee2`。更新 [Tea 构建入口](../../coffee/driver/tools/build-from-seed.sh) 的标准库搜索目录，从独立工作目录编译 Tea，与仓库根目录启用 `--verify --static` 的产物逐字节一致。静态 Tea 从 165,312 增至 223,872 字节，增加 58,560 字节。编译器和种子未改动。
+
+- **分组回归。** [标准库](../../library/std/tests/) 22 个测试文件通过，Tea 15 个测试文件通过。首轮 Tea 有一个超时测试与被测模块同名，改为 [test_timeout.cf](../../coffee/tea/tests/test_timeout.cf) 后定向复验通过。整合共用文件写入、依赖图和缓存发布后复验相关 11 项通过。驱动的配置、JSON 解码、模块导入、绑定复用和绑定工作量 5 项通过。未重复全量编译器和 JIT 测试。
+- **独立应用。** 在只含 `tea` 和 `coffee2` 的 `PATH` 中执行 `init`、`std install`、`lock`、`fmt --check`、`check --locked`、`test --locked`、`build` 和 `run`。把 [JSONL 示例](../../library/std/examples/jsonl_filter.cf) 作为入口，`--field 价 --equals -1.5` 只输出第 1、4 行，跳过字符串和相邻小数并报告第 3 行的语法错误。独立核对了锁中的 16 个 SHA-256 摘要。只复制清单、锁、源码、测试和本地依赖到第二个目录，使用同一编译器和 `--whole -j 1` 重建得到字节相同的程序。这只验证该样本和环境。
+- **边界。** [包锁测试](../../coffee/tea/tests/test_lock.cf)覆盖测试依赖隔离、传递依赖、新增来源、损坏及失败不覆盖。[本地原生测试](../../coffee/tea/tests/test_native_deps.cf)覆盖声明、对象、归档及依赖边。格式化器检查幂等性、插值、CRLF、注释和拒绝改写。测试运行器验证捕获输出、正常退出、信号退出、1 秒超时杀掉同组后代并继续运行。外部测试夹具可使用额外工具。
+- **跨架构。** 分别用 QEMU 用户模式运行 AArch64、RV64 静态 Tea，检查新项目初始化、锁、格式化、检查和运行。最终按打包参数复验带本地标准库的锁、格式写回及各 2 个并发测试。两组均调用本机 x86-64 `coffee2` 生成和执行测试程序，未在外架构真机运行。
+
 ## Rust 与 Python 宿主绑定（2026-12-13）
 
 使用 `ebd2f9f` 的 [C 宿主测试](../../coffee/jit/tests/test_embed.cf)生成的同一份可执行文件、库和三个 CIR 模块。运行 [test-bindings.sh](../../coffee/jit/tools/test-bindings.sh)，Linux x86-64 上 Python 3.14.4 **12/12** 通过，Rust 1.98.0 **10/10** 集成测试通过，其中实例 4 项、进程 5 项、回收 1 项。Rust 使用离线调试构建，Python 使用标准库。两份 README 示例分别在独立 Rust 应用与 Python 进程得到 42。`cargo fmt --check` 和 `cargo clippy --all-targets -- -D warnings` 通过。未将语言绑定加入编译器自举。

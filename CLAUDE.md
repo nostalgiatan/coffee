@@ -67,6 +67,12 @@ relevant test file. Omit the filename to select the package's `tests/*.cf`.
 (cd coffee/parser && tea test --compiler "$W/coffee2" -j 1 tests/test_smoke.cf)
 ```
 
+Tea uses the in-tree standard library. When compiling Tea directly, include
+`-I library` from the repository root. Run `tea fmt --check FILE.cf` on
+changed sources and `tea check` in a package with a build entry. For a project
+with a committed `coffee.lock`, use `--locked` to check declared inputs
+before compiling. See the [Tea reference](docs/reference/tea.md).
+
 `tea test` enables `--verify`. Check the selected count and read
 `target/test/<stem>/compile.log` and `run.log` under the package for full output.
 Some [IR](coffee/ir/README.md) and [compatibility](coffee/compat/README.md)

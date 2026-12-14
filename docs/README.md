@@ -33,7 +33,7 @@ Coffee 是带 Python 式缩进语法的静态类型语言,有双向的 C 互操�
 - [aarch64 后端](reference/aarch64-backend.md)
 - [Windows 目标](reference/windows-backend.md)
 - [riscv64 后端](reference/riscv64-backend.md)
-- [Tea](reference/tea.md) · [离线安装标准库](reference/tea-std-install.md) · [本地 C 静态库](../coffee/tea/NATIVE_DEPS.md)
+- [Tea 新项目](reference/tea.md#新项目) · [依赖锁](reference/tea.md#tea-lock) · [代码检查与格式化](reference/tea.md#tea-check-与-tea-fmt) · [离线安装标准库](reference/tea-std-install.md) · [本地 C 静态库](../coffee/tea/NATIVE_DEPS.md)
 - [cfprof 采样选项和计数规则](reference/cfprof.md)
 - [实验目标的可重定位对象](architecture/scalar-objects.md)
 - [自举编译器语法及与第一代的差异](../SYNTAX.md)

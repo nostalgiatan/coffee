@@ -13,6 +13,26 @@ export TMPDIR="$PWD/target/tea-work" TMP="$PWD/target/tea-work" TEMP="$PWD/targe
 (cd coffee/lexer && tea run --debug --whole)
 ```
 
+## Start a project offline
+
+Run these commands in an empty Linux directory with `tea` and `coffee2` on
+`PATH`. The generated example uses Coffee's built-in runtime.
+
+```sh
+tea init hello
+tea lock
+tea fmt --check src/main.cf tests/test_main.cf
+tea check --locked
+tea test --locked -j 2
+tea run --locked -j 1
+```
+
+Check in `coffee.lock` alongside the manifest. After an intentional dependency
+change, run `tea lock` and review the diff. [Lock scope and examples](../../docs/reference/tea.md#tea-lock)
+cover the root manifest, transitive local packages, test dependencies and
+selected native inputs. Keep those files locally available. Paths and hashes
+cannot restore missing content.
+
 ## Projects and commands
 
 [Project loading](src/project.cf) reads `coffee.toml`. The entry is `[build] main`
@@ -22,6 +42,10 @@ Use `[build] include` for module directories shared by builds and tests, and
 
 | Command | What it runs |
 | --- | --- |
+| [`tea init [NAME]`](src/cmd_init.cf) | Create a manifest, program and test in this directory without overwriting existing files. |
+| [`tea lock [--check]`](src/cmd_lock.cf) | Write a deterministic SHA-256 inventory or verify it read-only. Pass `--locked` to build, run, test or check. |
+| [`tea fmt [--check] FILE.cf...`](src/cmd_fmt.cf) | Format explicit files or list differences. Re-lex before replacing each file. |
+| [`tea check`](src/cmd_build.cf) | Compile the project entry with IR verification and discard the object. No link or project outputs. |
 | [`tea std install --from DIR --to DIR/std`](../../docs/reference/tea-std-install.md) | Copy an offline standard library snapshot to a new package directory and print the dependency entry. |
 | [`tea deps [--test]`](src/deps.cf) | List local package sources in search order and [native libraries](NATIVE_DEPS.md) in static link order. |
 | [`tea build`](src/cmd_build.cf) | Use `-j N` with `build` or `run` to set the compiler worker count. Incremental compilation to `target/build/<name>` with objects in `target/obj`. `--whole` compiles the whole program together. `--debug` selects `target/debug`, `-g` and, unless overridden, `-O0`. |
@@ -36,24 +60,25 @@ Use `[build] include` for module directories shared by builds and tests, and
 ## Tests
 
 ```text
-tea test [--cache] [-I dir]... [--compiler path] [-j N] [file.cf]...
+tea test [--locked] [--cache] [-I dir]... [--compiler path] [-j N] [file.cf]...
 ```
 
 With no filenames, tea selects `tests/*.cf`. To rerun one test, pass its
 project-relative path, for example `tea test -j 1 tests/test_tokens.cf` in
 `coffee/lexer`. Tea uses `coffee2 --verify` and runs up to four tests concurrently
-by default via `xargs -P`.
+by default. Tea enumerates files in byte order and forks workers directly.
 
 Use `--cache` for deterministic tests whose inputs are covered by the
 [cache checks](../../docs/reference/tea.md). An `ok (cached)` result skips
 both compilation and execution. Each worker resolves the test directory,
-Tea and the compiler together from the project directory. It resolves
-`timeout` from the test directory to respect relative `PATH` entries.
+Tea and the compiler together from the project directory. The optional input scan uses GNU `find` and `realpath`. An unavailable scan forces a fresh run.
 Changing a tool's resolved path invalidates the result even if its bytes
 are unchanged. Tests that depend on external data, environment variables
 or side effects should use the default full run.
 
-Each compiled test runs under `timeout 600` in `target/test/<stem>/` with
+The [Linux runner](src/test_runner.cf) gives each compiled test 600 seconds.
+On timeout it kills the test's process group and reports 124. Compilation has
+no such deadline. Tests run in `target/test/<stem>/` with
 `bin`, `compile.log`, `run.log` and
 `status`. Check those logs for the full failure output. `target/test/list` records
 the selection. Exit status is 0 for success, 1 for failed or missing tests and

@@ -1,0 +1,102 @@
+# Linux syscalls missing from Tea's static libc. Use raw wait4 as well
+# so EINTR has the same value with either libc.
+from libc import fork, execve, _exit, open, close, clock_gettime of c
+from std.process import process_environment, process_envp
+from std.sys import sys_path_has_nul
+
+class TestSys:
+    setpgid: int
+    chdir: int
+    dup3: int
+    mask: int
+    timedwait: int
+    wait4: int
+    kill: int
+
+    # SIGCHLD is blocked across fork, so a fast exit cannot be lost between
+    # wait4(WNOHANG) and rt_sigtimedwait. Other child events only wake us.
+    def collect(self, pid: int, signals: int, seconds: int) -> int:
+        let status = new_buf(int, 1)
+        let ts = new_buf(int, 2)
+        let deadline = 0
+        let code = 125
+        while True:
+            let done = syscall(self.wait4, pid, int(buf_ptr(status)), 1, 0)
+            if done == pid:
+                let sig = status[0] & 127
+                if sig != 0:
+                    return 128 + sig
+                return (status[0] >> 8) & 255
+            if done == -4:
+                continue
+            if done < 0:
+                return 125
+            if clock_gettime(1, buf_ptr(ts)) != 0:
+                break
+            let now = ts[0] * 1000000000 + ts[1]
+            if deadline == 0:
+                deadline = now + seconds * 1000000000
+            let left = deadline - now
+            if left <= 0:
+                code = 124
+                break
+            ts[0] = left // 1000000000
+            ts[1] = left % 1000000000
+            let rc = syscall(self.timedwait, signals, 0, int(buf_ptr(ts)), 8)
+            if rc < 0 and rc != -4 and rc != -11:
+                break
+        # Keep the PID reserved until both kills, including the case where
+        # the child has not yet established its process group.
+        syscall(self.kill, pid, 9)
+        syscall(self.kill, 0 - pid, 9)
+        let result = syscall(self.wait4, pid, int(buf_ptr(status)), 0, 0)
+        while result == -4:
+            result = syscall(self.wait4, pid, int(buf_ptr(status)), 0, 0)
+        return code
+
+def test_execute(dir: &str, seconds: int) -> int:
+    if sys_path_has_nul(dir) or seconds <= 0 or seconds > 2147483647:
+        return 125
+    let machine = host_machine()
+    let os = TestSys(setpgid=154, chdir=49, dup3=24, mask=135, timedwait=137, wait4=260, kill=129)
+    let nofollow = 131072
+    if machine == 62:
+        os = TestSys(setpgid=109, chdir=80, dup3=292, mask=14, timedwait=128, wait4=61, kill=62)
+    elif machine == 183:
+        nofollow = 32768
+    elif machine != 243:
+        return 125
+
+    # As in std.process, keep the initial environment alive through fork.
+    let env = ""
+    try:
+        env = process_environment()
+    except Error as err:
+        return 125
+    let envp = process_envp(&env)
+    let argv = new_buf(int, 2)
+    argv[0] = int("./bin" as object)
+    argv[1] = 0
+    let mask = new_buf(int, 2)
+    mask[0] = 65536  # SIGCHLD (17)
+    let signals = int(buf_ptr(mask))
+    let saved = signals + 8
+    if syscall(os.mask, 0, signals, saved, 8) != 0:
+        return 125
+    let pid = int(fork())
+    if pid == 0:
+        if syscall(os.mask, 2, saved, 0, 8) != 0 or syscall(os.setpgid, 0, 0) != 0 or syscall(os.chdir, int(dir as object)) != 0:
+            _exit(125)
+        # O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK
+        let fd = open("run.log", 577 | nofollow | 2048, 438 as object)
+        if fd < 0 or (fd != 1 and syscall(os.dup3, fd, 1, 0) != 1) or (fd != 2 and syscall(os.dup3, fd, 2, 0) != 2):
+            _exit(125)
+        if fd != 1 and fd != 2:
+            close(fd)
+        execve("./bin", int(buf_ptr(argv)), int(buf_ptr(envp.items)))
+        _exit(127)
+    let code = 125
+    if pid > 0:
+        code = os.collect(pid, signals, seconds)
+    syscall(os.mask, 2, saved, 0, 8)
+    return code

@@ -1,0 +1,138 @@
+# tea init [NAME] creates a project in the current directory.
+from std_files import *
+from std.io import write_all_fd
+
+# A package name must also work as a bare dependency key and an output file.
+def init_name(name: &Txt) -> bool:
+    if name.n == 0 or name.n > 255 or name.b[0] == '-':
+        return False
+    for i in 0..name.n:
+        if not dep_key(name.b[i]):
+            return False
+    return True
+
+def init_default() -> Txt:
+    let cwd = pwd_of()
+    let start = cwd.n
+    while start > 0 and cwd.b[start - 1] != '/':
+        start -= 1
+    let name = cut(&cwd, start, cwd.n)
+    if init_name(&name):
+        return name
+    return txt_of("app")
+
+# Each file has a different parent. Stage in that same directory, including
+# when src or tests already exists, and keep its descriptor until rollback.
+class InitFile:
+    parent: str
+    leaf: str
+    dir: StdFd
+    made_dir: bool
+    owned: str
+    stamp: StdStat
+
+    def stage(mut self, fs: &StdFs, root: int, data: &str) -> void raises Error:
+        if self.dir.fd == -2:
+            if syscall(fs.mkdir_at, root, int(self.parent as object), 493) != 0:
+                raise Error(1, f"cannot create {self.parent}")
+            self.made_dir = True
+            self.dir = fs.anchor(root, &self.parent)
+            if self.dir.fd < 0:
+                raise Error(1, f"cannot open {self.parent}")
+        # O_WRONLY | O_CREAT | O_EXCL, with no follow even for broken links.
+        let tmp = f".tea-init-{fs.pid}"
+        let fd = syscall(fs.open_at, self.dir.fd, int(tmp as object), fs.nofollow | 193, 420)
+        if fd < 0:
+            raise Error(1, f"cannot stage {self.parent}/{self.leaf}")
+        self.owned = tmp
+        try:
+            self.stamp = fs.info(fd, "")
+        except Error as err:
+            close(fd)
+            raise err
+        let ok = write_all_fd(fd, data)
+        if close(fd) != 0 or not ok:
+            raise Error(1, f"cannot write {self.parent}/{self.leaf}")
+
+    def check_dir(self, fs: &StdFs, root: int) -> void raises Error:
+        let opened = fs.info(self.dir.fd, "")?
+        if not opened.same(&fs.info(root, &self.parent)?):
+            raise Error(1, f"directory changed: {self.parent}")
+
+    def check_file(self, fs: &StdFs) -> void raises Error:
+        if not self.stamp.same(&fs.info(self.dir.fd, &self.owned)?):
+            raise Error(1, f"file changed: {self.parent}/{self.owned}")
+
+    def publish(mut self, fs: &StdFs, root: int) -> void raises Error:
+        self.check_dir(fs, root)?
+        self.check_file(fs)?
+        # RENAME_NOREPLACE is authoritative even after a successful preflight.
+        if syscall(fs.rename_at2, self.dir.fd, int(self.owned as object), self.dir.fd, int(self.leaf as object), 1) != 0:
+            raise Error(1, f"cannot publish {self.parent}/{self.leaf} without overwriting")
+        self.owned = clone self.leaf
+
+    def rollback(self, fs: &StdFs, root: int) -> void:
+        try:
+            if len(self.owned) > 0:
+                self.check_file(fs)
+                if syscall(fs.unlink_at, self.dir.fd, int(self.owned as object), 0) != 0:
+                    raise Error(1, f"cannot remove {self.parent}/{self.owned}")
+            if self.made_dir:
+                self.check_dir(fs, root)
+                if syscall(fs.unlink_at, root, int(self.parent as object), 512) != 0:
+                    raise Error(1, f"cannot remove {self.parent}")
+        except Error as err:
+            say(f"tea: init cleanup: {err.note}\n")
+
+def init_target(fs: &StdFs, root: int, parent: &str, leaf: &str) -> InitFile raises Error:
+    let dir = fs.anchor(root, parent)
+    if dir.fd >= 0:
+        # O_PATH | O_NOFOLLOW inspects even a FIFO or a dangling symlink.
+        let old = StdFd(fd=syscall(fs.open_at, dir.fd, int(leaf as object), fs.nofollow | 2097152, 0))
+        if old.fd >= 0:
+            raise Error(1, f"{parent}/{leaf} already exists")
+        if old.fd != -2:
+            raise Error(1, f"cannot inspect {parent}/{leaf}")
+    elif dir.fd != -2:
+        raise Error(1, f"cannot open directory {parent} (links are not allowed)")
+    return InitFile(parent=clone *parent, leaf=clone *leaf, dir=dir, made_dir=False, owned="", stamp=StdStat(kind=0, dev=0, ino=0))
+
+def init_project(name: &str) -> void raises Error:
+    let fs = std_fs()?
+    let root = fs.anchor(-100, ".")
+    if root.fd < 0:
+        raise Error(1, "cannot open current directory")
+    # Rollback needs statx. Refuse unsupported hosts before creating anything.
+    fs.info(root.fd, "")?
+    let manifest = init_target(&fs, root.fd, ".", "coffee.toml")?
+    let src = init_target(&fs, root.fd, "src", "main.cf")?
+    let test = init_target(&fs, root.fd, "tests", "test_main.cf")?
+    try:
+        src.stage(&fs, root.fd, "from libc import write of c\n\ndef greeting() -> str:\n    return \"Hello, Coffee!\\n\"\n\ndef main() -> int:\n    let line = greeting()\n    write(1, line, len(line))\n    return 0\n")
+        test.stage(&fs, root.fd, "from main import greeting\n\ndef main() -> int:\n    if greeting() != \"Hello, Coffee!\\n\":\n        return 1\n    return 0\n")
+        manifest.stage(&fs, root.fd, &f"[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[build]\nmain = \"src/main.cf\"\ninclude = [\"src\"]\n")
+        src.publish(&fs, root.fd)
+        test.publish(&fs, root.fd)
+        manifest.publish(&fs, root.fd)
+    except Error as err:
+        manifest.rollback(&fs, root.fd)
+        test.rollback(&fs, root.fd)
+        src.rollback(&fs, root.fd)
+        raise err
+
+def run_init(a: &Args) -> int:
+    let name = new_txt()
+    if a.n == 2:
+        name = init_default()
+    elif a.n == 3:
+        name = a.get(2)
+    if not init_name(&name):
+        say("usage: tea init [NAME]\nNAME accepts 1 to 255 ASCII letters, digits, '_' and '-' (no leading '-')\n")
+        return 2
+    try:
+        init_project(&txt_str(&name))
+    except Error as err:
+        say(f"tea: init: {err.note}\n")
+        return 1
+    say(f"initialized {txt_str(&name)} in the current directory\n")
+    return 0

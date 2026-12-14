@@ -2,38 +2,34 @@
 # from known paths. The previous record supplies no paths or commands.
 from libc import system, access, open, read, close of c
 
-# Resolve in the same directory as the command (notably for a relative
-# PATH when timeout is run inside the test directory).
+# Resolve Tea and the compiler from the project directory.
 def test_tool(cmd: &mut Txt, tool: &Txt) -> void:
     cmd.put("tool=$(command -v ")
     quoted(cmd, tool)
     cmd.put(") && test -f \"$tool\" && test -x \"$tool\"")
 
-def test_inputs(p: &Plan, me: &Txt, d: &Txt, compile: &Txt, run: &Txt) -> Txt:
+def test_inputs(p: &Plan, me: &Txt, d: &Txt) -> Txt:
     let cwd = pwd_of()
     if cwd.n == 0:
         return new_txt()
     let h = jit_digest()
     h.text(&cwd)
     h.text(me)
-    h.text(compile)
-    h.text(run)
+    h.text(&p.compiler)
+    h.text(&p.one)
+    h.text(&p.inc)
     h.text(&txt_of(&f"-j {p.jobs}"))
     if not h.file(&txt_of("/proc/self/exe")):
         return new_txt()
     let dir = txt_str(d)
     let scan = txt_of(&f"{dir}/inputs.scan")
     remove_file(&scan)
-    # Batch the three project-relative paths in record order. Resolve
-    # timeout separately because the test runs from its own directory.
     let cmd = txt_of("( ")
     test_tool(&mut cmd, me)
     cmd.put(" && tea_tool=\"$tool\" && ")
     test_tool(&mut cmd, &p.compiler)
     cmd.put(&f" && realpath -ez -- '{dir}' \"$tea_tool\" \"$tool\"")
-    cmd.put(&f" && (cd './{dir}' && ")
-    test_tool(&mut cmd, &txt_of("timeout"))
-    cmd.put(" && realpath -ez -- \"$tool\") && ")
+    cmd.put(" && ")
     find_sources(&mut cmd, &p.one, &p.inc, True)
     # A final empty field distinguishes a complete scan from a short read.
     cmd.put(&f" && printf '\\0' ) > '{dir}/inputs.scan' 2>/dev/null")
@@ -118,6 +114,13 @@ def publish_test(inputs: &Txt, compiled: &Txt, d: &Txt, stamp: &Txt) -> void:
     let tmp = dep_join(d, &txt_of("result.cache.new"))
     remove_file(&tmp)
     if record.n > 0 and write_complete(&tmp, &record):
-        if system(f"mv -fT '{txt_str(&tmp)}' '{txt_str(stamp)}' 2>/dev/null") == 0:
+        try:
+            let fs = std_fs()
+            let src = txt_str(&tmp)
+            let dst = txt_str(stamp)
+            if syscall(fs.rename_at2, -100, int(src as object), -100, int(dst as object), 0) == 0:
+                return
+        except Error as err:
+            remove_file(&tmp)
             return
     remove_file(&tmp)

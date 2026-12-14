@@ -1,6 +1,50 @@
-# Linux operations missing from Tea's static libc. All input lookups use a
-# single component relative to a pinned directory. Never follow a symlink.
-from libc import read, write, close of c
+# Linux operations missing from Tea's static libc. Directory anchors and
+# regular-file loads reject links at the final component.
+from libc import read, close, strcmp of c
+from std.mem import StrBuf
+
+# getdents64 order depends on the filesystem. Share one bytewise order
+# between source snapshots, dependency locks and test discovery.
+def directory_names(fs: &StdFs, fd: int, path: &str) -> StrBuf raises Error:
+    let names = StrBuf.new()
+    let buf = new_buf(u8, 8192)
+    while True:
+        let n = syscall(fs.dents, fd, int(buf_ptr(buf)), len(buf))
+        if n == 0:
+            break
+        if n < 0:
+            raise Error(1, f"cannot list {path}")
+        let i = 0
+        while i < n:
+            if i + 20 > n:
+                raise Error(1, f"short directory entry in {path}")
+            let size = int(buf[i + 16]) + 256 * int(buf[i + 17])
+            if size < 20 or i + size > n:
+                raise Error(1, f"invalid directory entry in {path}")
+            let name = ((int(buf_ptr(buf)) + i + 19) as object) as str
+            i += size
+            if name != "." and name != "..":
+                names.push(name)
+    # Sort indices so long names need only one copy after enumeration.
+    let order = new_buf(int, names.len)
+    for i in 0..names.len:
+        order[i] = i
+    let gap = 1
+    while gap < names.len // 3:
+        gap = gap * 3 + 1
+    while gap > 0:
+        for i in gap..names.len:
+            let next = order[i]
+            let j = i
+            while j >= gap and strcmp(names.items[order[j - gap]], names.items[next]) > 0:
+                order[j] = order[j - gap]
+                j -= gap
+            order[j] = next
+        gap = gap // 3
+    let sorted = StrBuf.new()
+    for i in 0..names.len:
+        sorted.push(names.get(order[i]))
+    return sorted
 
 def std_contains(s: &str, sub: &str) -> bool:
     for i in 0..len(s) - len(sub) + 1:
@@ -143,3 +187,27 @@ def std_fs() -> StdFs raises Error:
             nofollow = 32768
         return StdFs(open_at=56, mkdir_at=34, unlink_at=35, rename_at2=276, stat_x=291, dents=61, pid=syscall(172), directory=directory, nofollow=nofollow)
     raise Error(1, "unsupported Linux host")
+
+# Linux mkdirat can race another Tea invocation. Reopen even on EEXIST
+# and reject links or non-directories at each level.
+def ensure_child(fs: &StdFs, parent: int, name: &str) -> StdFd:
+    let dir = fs.anchor(parent, name)
+    if dir.fd == -2:
+        let rc = syscall(fs.mkdir_at, parent, int(name as object), 511)
+        if rc == 0 or rc == -17:
+            return fs.anchor(parent, name)
+    return dir
+
+def target_directory(name: &str) -> bool:
+    try:
+        let fs = std_fs()
+        let target = ensure_child(&fs, -100, "target")
+        if target.fd >= 0:
+            let dir = ensure_child(&fs, target.fd, name)
+            if dir.fd >= 0:
+                return True
+    except Error as err:
+        say(f"tea: {err.note}\n")
+        return False
+    say(f"tea: cannot create target/{name} (expected directories, no links)\n")
+    return False

@@ -1,0 +1,232 @@
+# tea fmt [--check] FILE.cf...
+# Only edit gaps between lexer spans. No expression parsing or reflow.
+from lexer import *
+from std_files import *
+from std.io import write_all_fd
+
+def fmt_open(k: int) -> bool:
+    return k == int(Tk.LParen) or k == int(Tk.LBracket) or k == int(Tk.LBrace)
+
+def fmt_close(k: int) -> bool:
+    return k == int(Tk.RParen) or k == int(Tk.RBracket) or k == int(Tk.RBrace)
+
+def fmt_separator(k: int) -> bool:
+    return k == int(Tk.Comma) or k == int(Tk.Colon) or k == int(Tk.Semi)
+
+def fmt_spaced(k: int, depth: int) -> bool:
+    # Leave named constructor arguments alone, e.g. Point(x=1, y=2).
+    return k == int(Tk.Arrow) or (depth == 0 and (k == int(Tk.Assign) or (k >= int(Tk.PlusEq) and k <= int(Tk.SlashSlashEq))))
+
+def fmt_horizontal(c: int) -> bool:
+    return c == ' ' or c == '\t'
+
+def fmt_copy(out: &mut Txt, src: &Txt, lo: int, hi: int) -> void:
+    for i in lo..hi:
+        out.put_byte(src.b[i])
+
+# Called with the lexer's current source. A comment or line break in the
+# gap disables spacing rules, including inside continued statements.
+def fmt_gap(out: &mut Txt, src: &Txt, lo: int, hi: int, left: int, right: int, depth: int) -> void raises Error:
+    let i = lo
+    while i < hi and fmt_horizontal(src.b[i]):
+        i += 1
+    if i == hi and left >= 0 and right >= 0:
+        if fmt_open(left) or fmt_close(right) or fmt_separator(right):
+            return
+        if fmt_separator(left) or fmt_spaced(left, depth) or fmt_spaced(right, depth):
+            out.put_byte(' ')
+            return
+        fmt_copy(out, src, lo, hi)
+        return
+    # Trim only outside block comments. A '#' consumes every byte up
+    # to the line ending, even if it contains a block comment opener.
+    i = lo
+    while i < hi:
+        let start = i
+        if src.b[i] == '#':
+            i = skip_line_comment(&src.b, i)
+            if i > start and src.b[i - 1] == '\r':
+                i -= 1
+        elif starts_block_comment(&src.b, i):
+            i = skip_block_comment(&src.b, i)
+        elif fmt_horizontal(src.b[i]) or src.b[i] == '\n' or src.b[i] == '\r':
+            i += 1
+        else:
+            raise Error(1, "unexpected bytes between tokens")
+        if i <= start or i > hi:
+            raise Error(1, "invalid comment span")
+        fmt_copy(out, src, start, i)
+        if i == src.n or src.b[i] == '\n' or src.b[i] == '\r':
+            while out.n > 0 and fmt_horizontal(out.b[out.n - 1]):
+                out.n -= 1
+
+# The parser uses adjacency for generic calls and postfix '?'. Match the
+# same boundaries as the driver's hash_token, as well as all layout kinds.
+def fmt_equivalent(src: &Txt, before: &Tokens, out: &Txt) -> bool:
+    let after = lex_bytes(&out.b, out.n)
+    if before.count != after.count:
+        return False
+    let line = 0
+    for q in 0..before.count:
+        let k = before.kind_at(q)
+        if k == int(Tk.Error) or k != after.kind_at(q):
+            return False
+        # The last Newline may have been synthesised at EOF.
+        if k == int(Tk.Newline) or k == int(Tk.Indent) or k == int(Tk.Dedent) or k == int(Tk.Eof):
+            continue
+        # Continuation indentation need not produce an Indent token.
+        if before.line[q] != line:
+            if before.col[q] != after.col[q]:
+                return False
+            line = before.line[q]
+        let prev = before.kind_at(q - 1)
+        if k == int(Tk.Lt) or k == int(Tk.Question) or (k == int(Tk.LParen) and (prev == int(Tk.Gt) or prev == int(Tk.Shr))):
+            if before.tight_before(q) != after.tight_before(q):
+                return False
+        let n = int(before.end[q]) - int(before.start[q])
+        if before.line[q] != after.line[q] or n != int(after.end[q]) - int(after.start[q]):
+            return False
+        for j in 0..n:
+            if src.b[before.start[q] + j] != out.b[after.start[q] + j]:
+                return False
+    return True
+
+def fmt_source(src: &Txt) -> Txt raises Error:
+    let crlf = False
+    for i in 0..src.n:
+        if src.b[i] == 0:
+            raise Error(1, "NUL in source")
+        if src.b[i] == '\r' and (i + 1 == src.n or src.b[i + 1] != '\n'):
+            raise Error(1, "bare CR in source")
+        if src.b[i] == '\n':
+            crlf = i > 0 and src.b[i - 1] == '\r'
+    let t = lex_bytes(&src.b, src.n)
+    let out = new_txt()
+    let stack = new_buf(u8, 16)
+    let depth = 0
+    let left = -1
+    let pos = 0
+    for q in 0..t.count:
+        let k = t.kind_at(q)
+        if k == int(Tk.Error):
+            raise Error(1, f"lexer error at {t.line[q]}:{t.col[q]}")
+        if k == int(Tk.Newline) or k == int(Tk.Indent) or k == int(Tk.Dedent) or k == int(Tk.Eof):
+            continue
+        fmt_gap(&mut out, src, pos, t.start[q], left, k, depth)?
+        fmt_copy(&mut out, src, t.start[q], t.end[q])
+        pos = t.end[q]
+        left = k
+        # The lexer counts bracket depth but does not check matching pairs.
+        if fmt_open(k):
+            if depth == len(stack):
+                stack = buf_resize(stack, depth * 2)
+            # In Tk each opening delimiter immediately precedes its closer.
+            stack[depth] = u8(k + 1)
+            depth += 1
+        elif fmt_close(k):
+            if depth == 0 or stack[depth - 1] != k:
+                raise Error(1, f"mismatched delimiter at {t.line[q]}:{t.col[q]}")
+            depth -= 1
+    fmt_gap(&mut out, src, pos, src.n, left, -1, depth)?
+    while out.n > 0 and (out.b[out.n - 1] == '\n' or out.b[out.n - 1] == '\r'):
+        out.n -= 1
+    if out.n > 0:
+        if crlf:
+            out.put_byte('\r')
+        out.put_byte('\n')
+    if not src.same(&out) and not fmt_equivalent(src, &t, &out):
+        raise Error(1, "refusing a change to the token stream")
+    return out
+
+# StdFs pins the parent directory and checks the opened file's identity.
+# Also retain statx mode, link count and change time for replacement.
+class FmtStat:
+    file: StdStat
+    mode: int
+    links: int
+    sec: int
+    nsec: int
+
+def fmt_stat(fs: &StdFs, dir: int, name: &str) -> FmtStat raises Error:
+    # AT_SYMLINK_NOFOLLOW, STATX_TYPE | MODE | NLINK | CTIME | INO.
+    let data = new_buf(int, 32)
+    if syscall(fs.stat_x, dir, int(name as object), 256, 391, int(buf_ptr(data))) != 0 or (data[0] & 391) != 391:
+        raise Error(1, "cannot inspect file")
+    let mode = (data[3] >> 32) & 65535
+    let file = StdStat(kind=mode & 61440, dev=data[17], ino=data[4])
+    return FmtStat(file=file, mode=mode & 4095, links=data[2] & 4294967295, sec=data[12], nsec=data[13])
+
+def fmt_replace(fs: &StdFs, dir: int, name: &str, before: &FmtStat, out: &Txt) -> void raises Error:
+    if before.links != 1 or before.mode > 511:
+        raise Error(1, "refusing to replace a hard link or special mode file")
+    let tmp = f".tea-fmt-{fs.pid}"
+    # O_WRONLY | O_CREAT | O_EXCL with private permissions until complete.
+    let fd = syscall(fs.open_at, dir, int(tmp as object), 193, 384)
+    if fd < 0:
+        raise Error(1, "cannot create staging file")
+    let data = command_text(out)
+    let fchmod = 52
+    if host_machine() == 62:
+        fchmod = 91
+    let ok = write_all_fd(fd, &data) and syscall(fchmod, fd, before.mode) == 0
+    try:
+        if close(fd) != 0 or not ok:
+            raise Error(1, "cannot finish staging file")
+        let now = fmt_stat(fs, dir, name)?
+        if not now.file.same(&before.file) or now.sec != before.sec or now.nsec != before.nsec or now.links != before.links or now.mode != before.mode:
+            raise Error(1, "file changed during formatting")
+        if syscall(fs.rename_at2, dir, int(tmp as object), dir, int(name as object), 0) != 0:
+            raise Error(1, "cannot replace file")
+    except Error as err:
+        if syscall(fs.unlink_at, dir, int(tmp as object), 0) != 0:
+            say(f"tea fmt: cannot clean up {tmp}\n")
+        raise err
+
+def fmt_file(path: &Txt, check: bool) -> bool raises Error:
+    let fs = std_fs()?
+    let start = 0
+    for i in 0..path.n:
+        if path.b[i] == '/':
+            start = i + 1
+    let name = txt_str(&cut(path, start, path.n))
+    let parent = cut(path, 0, start)
+    if parent.n == 0:
+        parent.put(".")
+    let dir = fs.path(&parent, -1)?
+    let before = fmt_stat(&fs, dir.fd, &name)?
+    let src = txt_of(&fs.load(dir.fd, &name, &before.file)?)
+    let out = fmt_source(&src)?
+    if src.same(&out):
+        return True
+    if check:
+        say(f"{txt_str(path)}\n")
+        return False
+    fmt_replace(&fs, dir.fd, &name, &before, &out)?
+    return True
+
+def fmt_usage() -> int:
+    say("usage: tea fmt [--check] FILE.cf...\n")
+    return 2
+
+def run_fmt(a: &Args) -> int:
+    let first = 2
+    let check = a.n > first and a.is(first, "--check")
+    if check:
+        first += 1
+    if first >= a.n:
+        return fmt_usage()
+    # Validate the full argument list before editing the first path.
+    for i in first..a.n:
+        let path = a.get(i)
+        if path.n < 3 or path.b[0] == '-' or not printable(&path) or not cut(&path, path.n - 3, path.n).is(".cf"):
+            return fmt_usage()
+    let rc = 0
+    for i in first..a.n:
+        let path = a.get(i)
+        try:
+            if not fmt_file(&path, check):
+                rc = 1
+        except Error as err:
+            say(f"tea fmt: {txt_str(&path)}: {err.note}\n")
+            rc = 1
+    return rc

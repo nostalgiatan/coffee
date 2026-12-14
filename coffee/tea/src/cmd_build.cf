@@ -1,137 +1,126 @@
 # `tea build` and `tea run`: compile the entry of `coffee.toml` (`[build] main`, default
 # `src/main.cf`) with `coffee2` into `target/build/<package name>`; `run` then starts it.
 #
-#     tea build [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug]
-#     tea run   [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug] [-- program arguments...]
+#     tea check [--locked] [-I dir]... [--compiler path] [-j N]
+#     tea build [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug]
+#     tea run   [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug] [-- program arguments...]
 #
 # The build is incremental: one object per source file in `target/obj`, rebuilt only when it or the
 # interface of another file changed. `--whole` makes one object for the program instead.
 # `--debug` builds into `target/debug` with `-g` (the file keeps the names of its functions) and, unless
 # a level is given, `-O0`; the default is a release build: `target/build`, no symbols, functions start on 16-byte boundaries (`--align`).
-from libc import system, fflush of c
+from std.process import Command
+from libc import fflush of c
 
 class Build:
     compiler: Txt
-    # ` -I 'dir'` for each directory given on the command line
     inc: Txt
-    # ` -O1` or empty
     level: Txt
     jobs: int
-    # the program's arguments, each ` 'word'`
-    args: Txt
-    # true: one object for the whole program, no cache
+    rest: int
     whole: bool
     debug: bool
+    mode: LockMode
+    check: bool
     bad: int
 
 def parse_build(a: &Args) -> Build:
-    let b = Build(compiler=txt_of("coffee2"), inc=new_txt(), level=new_txt(), jobs=0, args=new_txt(), whole=False, debug=False, bad=0)
+    let b = Build(compiler=txt_of("coffee2"), inc=new_txt(), level=new_txt(), jobs=0, rest=a.n, whole=False, debug=False, mode=LockMode.Ignore, check=a.is(1, "check"), bad=0)
     let i = 2
-    let rest = False
     while i < a.n:
         let w = a.get(i)
-        if rest:
-            b.args.put(" '")
-            quote_into(&mut b.args, &w)
-            b.args.put("'")
-        elif w.is("--"):
-            rest = True
+        if w.is("--") and a.is(1, "run"):
+            b.rest = i + 1
+            break
         elif w.is("-I") and i + 1 < a.n:
-            let d = a.get(i + 1)
-            b.inc.put(" -I '")
-            quote_into(&mut b.inc, &d)
-            b.inc.put("'")
-            i = i + 1
+            b.inc.put_all(&a.get(i + 1))
+            b.inc.put_byte(10)
+            i += 1
         elif w.is("-j") and i + 1 < a.n:
             b.jobs = parse_int(&a.get(i + 1))
             if b.jobs < 1:
                 say("tea: -j wants a positive number\n")
                 b.bad = 1
             i += 1
-        elif w.is("--debug"):
+        elif w.is("--locked"):
+            b.mode = LockMode.Check
+        elif w.is("--debug") and not b.check:
             b.debug = True
-        elif w.is("--whole"):
+        elif w.is("--whole") and not b.check:
             b.whole = True
         elif w.is("--compiler") and i + 1 < a.n:
             b.compiler = a.get(i + 1)
-            i = i + 1
-        elif w.n == 3 and w.b[0] == '-' and w.b[1] == 'O' and w.b[2] >= '0' and w.b[2] <= '3':
-            b.level = txt_of(" ")
-            b.level.put_all(&w)
+            i += 1
+        elif not b.check and w.n == 3 and w.b[0] == '-' and w.b[1] == 'O' and w.b[2] >= '0' and w.b[2] <= '3':
+            b.level = w
         else:
             say(f"tea: unknown option '{txt_str(&w)}'\n")
             b.bad = 1
-        i = i + 1
-    if b.debug and b.level.n == 0:
-        b.level = txt_of(" -O0")
+        i += 1
+    if b.check or (b.debug and b.level.n == 0):
+        b.level = txt_of("-O0")
     return b
 
-# target/build/<name>
-def program_path(b: &Build, pr: &Project) -> Txt:
-    let p = txt_of("target/build/")
-    if b.debug:
-        p = txt_of("target/debug/")
-    p.put_all(&pr.name)
-    return p
+def compiler_includes(cmd: &mut Command, paths: &Txt) -> void:
+    let start = 0
+    for i in 0..paths.n:
+        if paths.b[i] == 10:
+            cmd.arg("-I")
+            cmd.arg(txt_str(&cut(paths, start, i)))
+            start = i + 1
 
-# Compiles the entry; 0 when it worked.
-def build_program(b: &Build, pr: &Project) -> int:
-    if b.debug:
-        system("mkdir -p target/debug")
-    else:
-        system("mkdir -p target/build")
-    let out = program_path(b, pr)
-    let c = txt_of("'")
-    quote_into(&mut c, &b.compiler)
-    c.put("' '")
-    quote_into(&mut c, &pr.main)
-    c.put("'")
-    c.put_all(&b.inc)
-    add_inc_line(&mut c, &pr.inc)
-    c.put_all(&b.level)
-    if b.jobs > 0:
-        c.put(" -j ")
-        c.put_int(b.jobs)
-    if b.debug:
-        c.put(" -g")
-    else:
-        c.put(" --align")
-    if not b.whole:
-        if b.debug:
-            c.put(" --incremental target/obj-debug")
-        else:
-            c.put(" --incremental target/obj")
-    c.put(" -o '")
-    quote_into(&mut c, &out)
-    c.put("'")
-    if system(txt_str(&c)) != 0:
-        say("tea: build failed\n")
-        fflush(0)
-        return 1
-    return 0
+def dispatch_failed(err: Error) -> int:
+    say(f"tea: {err.note}\n")
+    return 1
 
+@catch(dispatch_failed)
 def run_build(a: &Args) -> int:
     let b = parse_build(a)
     if b.bad > 0:
         return 2
-    let pr = load_project(False)
+    let pr = project_with_lock(False, b.mode)
     if pr.bad:
         return 1
-    return build_program(&b, &pr)
-
-def run_run(a: &Args) -> int:
-    let b = parse_build(a)
-    if b.bad > 0:
-        return 2
-    let pr = load_project(False)
-    if pr.bad:
+    let cmd = Command.new(txt_str(&b.compiler))
+    cmd.arg(txt_str(&pr.main))
+    compiler_includes(&mut cmd, &b.inc)
+    compiler_includes(&mut cmd, &pr.inc)
+    if b.level.n > 0:
+        cmd.arg(txt_str(&b.level))
+    if b.jobs > 0:
+        cmd.arg("-j")
+        cmd.arg(f"{b.jobs}")
+    let out = "/dev/null"
+    if b.check:
+        cmd.arg("--verify")
+        cmd.arg("--emit-obj")
+    else:
+        let dir = "build"
+        let cache = "obj"
+        if b.debug:
+            dir = "debug"
+            cache = "obj-debug"
+            cmd.arg("-g")
+        else:
+            cmd.arg("--align")
+        if not target_directory(&dir):
+            return 1
+        out = f"target/{dir}/{txt_str(&pr.name)}"
+        if not b.whole:
+            if not target_directory(&cache):
+                return 1
+            cmd.arg("--incremental")
+            cmd.arg(f"target/{cache}")
+    cmd.arg("-o")
+    cmd.arg(out)
+    let rc = cmd.run()?
+    if rc != 0:
+        say(f"tea: {txt_str(&b.compiler)} exited {rc}\n")
         return 1
-    if build_program(&b, &pr) != 0:
-        return 1
-    let c = txt_of("'")
-    quote_into(&mut c, &program_path(&b, &pr))
-    c.put("'")
-    c.put_all(&b.args)
+    if not a.is(1, "run"):
+        return 0
+    let program = Command.new(out)
+    for i in b.rest..a.n:
+        program.arg(command_text(&a.get(i)))
     fflush(0)
-    let st = system(command_text(&c))
-    return (st >> 8) & 255
+    return program.run()?

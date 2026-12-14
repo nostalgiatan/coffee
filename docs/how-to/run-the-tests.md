@@ -10,7 +10,7 @@ export PATH="$W:$PATH" TMPDIR="$W" TMP="$W" TEMP="$W"
 (cd coffee/ir && tea test --compiler "$W/coffee2" -j 1 tests/test_opt.cf)
 ```
 
-在包目录里运行 [tea test](../reference/tea.md#tea-test)，它读取当前包的 `coffee.toml`。需要 `xargs`、`timeout` 等工具。以下命令沿用上面的环境，括号让每次命令执行后回到仓库根目录。
+在包目录里运行 [tea test](../reference/tea.md#tea-test)，它读取当前包的 `coffee.toml`。Tea 直接调度工作进程并限制测试时长。测试程序自身可能需要额外工具。以下命令沿用上面的环境，括号让每次命令执行后回到仓库根目录。
 
 ```bash
 # 一次选多个文件
@@ -29,7 +29,7 @@ export PATH="$W:$PATH" TMPDIR="$W" TMP="$W" TEMP="$W"
 | 结果 | 排查位置 |
 |---|---|
 | `FAILED (compile)` | 看 `compile.log`，核对编译器、导入目录和诊断。 |
-| `FAILED (exit N)` | 看 `run.log` 和 `status`。测试程序运行受 `timeout 600` 限制，124 可能表示超时。编译阶段没有这个限制。 |
+| `FAILED (exit N)` | 看 `run.log` 和 `status`。测试程序运行时限为 600 秒，124 可能表示超时。编译阶段没有这个限制。 |
 | `FAILED (no result)` | 没有读到有效的状态记录，先核对测试目录和子命令是否启动。 |
 
 [IR 运行类辅助函数](../../coffee/ir/src/drive.cf) 还会把待测源码生成的目标文件用 `clang -fsanitize=address` 链接，需要 Clang 和 ASan 运行库。遇到 `FAIL: got 99` 时检查该测试目录的 `ir_lower_err`。这是内层程序的标准错误，后续用例可能覆盖它。`expect_exit_early` 只关闭泄漏检测。

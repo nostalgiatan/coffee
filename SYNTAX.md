@@ -936,7 +936,7 @@ C 导入写在模块顶层。`of c` 只允许跟在显式符号列表之后，�
 
 ## 包依赖
 
-`std` 和 `std.*` 优先使用 `-I` 指定的标准库，再尝试当前目录下的 `library/std/src`。在仓库外可传 `-I <仓库>/library/std/src` 或 `-I <仓库>/library`。其他依赖也需放在本地。用 `tea` 构建时，在 `coffee.toml` 的 `[build]` 中设置 `include`，测试还可以添加 `[test] include`。详见 [tea 参考](docs/reference/tea.md)。
+`std` 和 `std.*` 优先使用 `-I` 指定的标准库，再尝试当前目录下的 `library/std/src`。在仓库外可传 `-I <仓库>/library/std/src` 或 `-I <仓库>/library`。其他依赖也需放在本地。用 `tea` 构建时，在 `coffee.toml` 的 `[build]` 中设置 `include`，测试还可以添加 `[test] include`。可用 `tea init` 创建清单，`tea lock` 记录本地依赖，`tea build --locked` 在编译前检查锁。详见 [Tea 参考](docs/reference/tea.md)。
 
 在仓库根目录用 `coffee2 example.cf -I library/std/src -o example` 编译下面的示例。程序返回 42。
 

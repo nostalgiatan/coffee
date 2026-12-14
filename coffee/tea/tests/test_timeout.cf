@@ -1,0 +1,87 @@
+from txt import *
+from cstr import *
+from files import *
+from args import *
+from std_files import *
+from test_runner import test_execute
+from libc import write, fork, waitpid, access of c
+from stage_time import now_ms
+
+# Re-exec this Coffee test via /proc/self/exe. The mode file is visible
+# only after the child changes directory.
+def fixture(fs: &StdFs) -> int:
+    let mode = read_file(&txt_of("mode"))
+    if mode.is("exit"):
+        write(1, "out" as object, 3)
+        write(2, "err" as object, 3)
+        let args = read_args()
+        if args.n != 1 or not args.is(0, "./bin"):
+            return 1
+        let env = read_file(&txt_of("/proc/self/environ"))
+        say(f"{env.n}")
+        return 255
+    if mode.is("signal"):
+        let kill = 129
+        if host_machine() == 62:
+            kill = 62
+        syscall(kill, fs.pid, 9)
+    if mode.is("timeout"):
+        let sleep = 101
+        if host_machine() == 62:
+            sleep = 35
+        let ts = new_buf(int, 2)
+        ts[0] = 5
+        ts[1] = 0
+        if fork() < 0:
+            return 1
+        syscall(sleep, int(buf_ptr(ts)), 0)
+    return 0
+
+def check_run(mode: &str, seconds: int, expected: int, log: &str) -> int:
+    if not write_complete(&txt_of("run here/mode"), &txt_of(mode)):
+        return 1
+    let code = test_execute("run here", seconds)
+    if code == expected and file_matches(&txt_of("run here/run.log"), &txt_of(log)):
+        return 0
+    say(f"FAIL {mode}: got {code}, expected {expected} and log '{log}'\n")
+    return 1
+
+def runner_tests(fs: &StdFs) -> int:
+    let link = 36
+    let prctl = 167
+    if host_machine() == 62:
+        link = 266
+        prctl = 157
+    let dir = ensure_child(fs, -100, "run here")
+    if dir.fd < 0:
+        return 1
+    syscall(fs.unlink_at, dir.fd, int("bin" as object), 0)
+    if test_execute("run here", 2) != 127:
+        return 2
+    if syscall(link, int("/proc/self/exe" as object), dir.fd, int("bin" as object)) != 0:
+        return 3
+    let env = read_file(&txt_of("/proc/self/environ"))
+    let bad = check_run("exit", 600, 255, &f"outerr{env.n}")
+    bad += check_run("signal", 2, 137, "")
+    # PR_SET_CHILD_SUBREAPER lets us verify that the grandchild died too.
+    if syscall(prctl, 36, 1, 0, 0, 0) != 0:
+        return 4
+    let start = now_ms()
+    bad += check_run("timeout", 1, 124, "")
+    let status = new_buf(int, 1)
+    if waitpid(-1, buf_ptr(status), 0) <= 0 or status[0] != 9 or waitpid(-1, buf_ptr(status), 1) >= 0:
+        return 5
+    let elapsed = now_ms() - start
+    if elapsed < 950 or elapsed >= 4500:
+        return 6
+    return bad + check_run("ok", 2, 0, "")
+
+def main() -> int:
+    try:
+        let fs = std_fs()
+        if access("mode", 0) == 0:
+            return fixture(&fs)
+        return runner_tests(&fs)
+    except Error as err:
+        say(f"{err.note}\n")
+        return 1

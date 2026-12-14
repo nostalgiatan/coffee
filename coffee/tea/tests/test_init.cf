@@ -1,0 +1,89 @@
+# Run with the rebuilt Tea on PATH. Only the fixture and subsequent project
+# commands use that PATH. Every init runs with an empty search path.
+from say import *
+from txt import *
+from cstr import *
+from files import *
+from libc import system, _exit of c
+
+def fixture(cmd: &str) -> void:
+    if system(f"cd init-case && {cmd}") != 0:
+        say(f"fixture failed: {cmd}\n")
+        _exit(1)
+
+def check(dir: &str, args: &str, want: int) -> int:
+    let st = system(f"tool=$(command -v tea) && cd init-case/{dir} && PATH= exec \"$tool\" init {args} > ../log 2>&1")
+    let log = read_file(&txt_of("init-case/log"))
+    if st == want * 256 and log.n > 0:
+        return 0
+    say(f"{dir}: tea init {args}: expected exit {want}, status {st}\n{txt_str(&log)}\n")
+    return 1
+
+def expect(path: &str, want: &str) -> int:
+    if read_file(&txt_of(&f"init-case/{path}")).is(want):
+        return 0
+    say(f"unexpected contents of {path}\n")
+    return 1
+
+def main() -> int:
+    if system("rm -rf init-case && mkdir -p init-case/demo init-case/named/src init-case/named/tests init-case/bad.dir init-case/invalid") != 0:
+        return 1
+    let m = check("demo", "", 0)
+    fixture("cd demo && tea build -j 1 && test -x target/build/demo && tea run -j 1 > output && grep -qx 'Hello, Coffee!' output && tea test -j 1 && test -x target/test/test_main/bin")
+    # Re-initializing must preserve edited files and the original name.
+    fixture("cd demo && printf original > src/main.cf && printf check > tests/test_main.cf")
+    let before = read_file(&txt_of("init-case/demo/coffee.toml"))
+    m += check("demo", "changed", 1)
+    m += expect("demo/coffee.toml", &txt_str(&before))
+    m += expect("demo/src/main.cf", "original")
+    m += expect("demo/tests/test_main.cf", "check")
+
+    fixture("printf keep > named/src/other.cf && printf safe > named/tests/notes")
+    m += check("named", "my-Pkg_2", 0)
+    m += expect("named/src/other.cf", "keep")
+    m += expect("named/tests/notes", "safe")
+    fixture("cd named && grep -qx 'name = \"my-Pkg_2\"' coffee.toml && test -f src/main.cf && test -f tests/test_main.cf")
+    m += check("bad.dir", "", 0)
+    fixture("grep -qx 'name = \"app\"' bad.dir/coffee.toml")
+    m += check("invalid", "''", 2)
+    m += check("invalid", "../other", 2)
+    m += check("invalid", "--force", 2)
+    m += check("invalid", "'bad\"name'", 2)
+    m += check("invalid", "one two", 2)
+    fixture("cd invalid && test ! -e coffee.toml && test ! -e src && test ! -e tests")
+
+    # Each conflict alone must fail before creating the other two paths.
+    fixture("mkdir -p manifest source/src suite/tests && : > manifest/coffee.toml && printf saved > source/src/main.cf && printf old > suite/tests/test_main.cf")
+    m += check("manifest", "", 1)
+    m += check("source", "", 1)
+    m += check("suite", "", 1)
+    fixture("test -f manifest/coffee.toml && test ! -s manifest/coffee.toml && test ! -e manifest/src && test ! -e manifest/tests")
+    fixture("test ! -e source/coffee.toml && test ! -e source/tests && test ! -e suite/coffee.toml && test ! -e suite/src")
+    m += expect("source/src/main.cf", "saved")
+    m += expect("suite/tests/test_main.cf", "old")
+    fixture("mkdir -p blocked occupied/tests/test_main.cf && printf file > blocked/tests")
+    m += check("blocked", "", 1)
+    m += check("occupied", "", 1)
+    m += expect("blocked/tests", "file")
+    fixture("test -d occupied/tests/test_main.cf && test ! -e occupied/src && test ! -e blocked/src && test ! -e blocked/coffee.toml")
+
+    fixture("mkdir -p outside parent child broken/src link/tests && ln -s ../outside parent/src && ln -s ../outside child/tests")
+    fixture("ln -s ../outside/missing outside/coffee.toml && ln -s ../../outside/missing broken/src/main.cf && ln -s ../../source/src/main.cf link/tests/test_main.cf")
+    m += check("parent", "", 1)
+    m += check("child", "", 1)
+    m += check("outside", "", 1)
+    m += check("broken", "", 1)
+    m += check("link", "", 1)
+    fixture("test -L parent/src && test -L child/tests && test ! -e outside/main.cf && test ! -e outside/test_main.cf && test ! -e outside/missing")
+    fixture("test -L outside/coffee.toml && test -L broken/src/main.cf && test -L link/tests/test_main.cf && test ! -e child/src && test ! -e link/src")
+    m += expect("source/src/main.cf", "saved")
+
+    # exec keeps the shell PID. Occupy the second staging path to force a
+    # failure after creation of src and its temporary file.
+    fixture("mkdir -p rollback/tests")
+    let st = system("tool=$(command -v tea) && cd init-case/rollback && printf keep > tests/.tea-init-$$ && PATH= exec \"$tool\" init > ../log 2>&1")
+    if st != 256:
+        say(f"expected staging failure, status {st}\n")
+        m += 1
+    fixture("cd rollback && test ! -e src && test ! -e coffee.toml && test ! -e tests/test_main.cf && grep -qx keep tests/.tea-init-*")
+    return m
