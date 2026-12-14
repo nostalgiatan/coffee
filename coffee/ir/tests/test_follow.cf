@@ -1,0 +1,64 @@
+from opt_range import *
+
+# Queries must leave every link intact, including when the target is zero.
+def check_chain() -> int:
+    let f = new_fun("chain", int(Rp.I64))
+    let b = f.new_block()
+    for i in 0..257:
+        let v = f.param(b, int(Rp.I64), -1)
+        f.fwd[v] = i - 1
+    if f.follow(-1) != -1 or f.follow(-7) != -7:
+        return 1
+    for i in 0..257:
+        if f.follow(i) != 0 or f.fwd[i] != i - 1:
+            return 2
+    f.fwd[128] = -1
+    if f.follow(256) != 128 or f.follow(127) != 0:
+        return 3
+    return 0
+
+# The loop guard is i < limit. A limit of nine cannot prove i < 8.
+# After redirecting the chain to eight a fresh analysis can prove it.
+def check_limit() -> int:
+    let r = int(Rp.I64)
+    let f = new_fun("limit", r)
+    let entry = f.new_block()
+    let head = f.new_block()
+    let body = f.new_block()
+    let step = f.new_block()
+    let done = f.new_block()
+    f.set_block(entry)
+    let limit = f.param(entry, r, -1)
+    let mid = f.param(entry, r, -1)
+    let eight = f.cint(r, 8)
+    let nine = f.cint(r, 9)
+    f.arg(f.cint(r, 0))
+    f.br(head)
+    f.set_block(head)
+    let i = f.param(head, r, -1)
+    f.condbr(f.cmp(int(Pr.SLt), i, limit), f.mk_edge(body), f.mk_edge(done))
+    f.set_block(body)
+    let check = f.cmp(int(Pr.ULt), i, eight)
+    let t = f.condbr(check, f.mk_edge(step), f.mk_edge(done))
+    f.set_block(step)
+    f.arg(f.bin(int(Op.Add), i, f.cint(r, 1)))
+    f.br(head)
+    f.set_block(done)
+    f.ret_v(i)
+    f.fwd[limit] = mid
+    f.fwd[mid] = nine
+    let dom = dominators(&f)
+    if range_checks(&mut f, &dom) or f.a[t] != check:
+        return 4
+    f.fwd[mid] = eight
+    if not range_checks(&mut f, &dom) or not f.is_const(f.a[t]) or f.cval(f.a[t]) != 1:
+        return 5
+    if f.fwd[limit] != mid or f.fwd[mid] != eight:
+        return 6
+    return 0
+
+def main() -> int:
+    let bad = check_chain()
+    if bad != 0:
+        return bad
+    return check_limit()

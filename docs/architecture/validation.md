@@ -4,6 +4,20 @@
 
 **先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
 
+## IR 转发与模块绑定集成（2026-12-13）
+
+以 `93d579d` 为基线，整编、空缓存、单改、还原和别名密集工程见[同输入测量](../explanation/performance.md)。x86-64 两代自举产物相同。AArch64 与 RV64 在 QEMU 下分别自编译并比对，AArch64 同时与刷新后的种子一致。
+
+| 目标 | SHA-256 |
+|---|---|
+| x86-64 | `607bd787c1010ecc9bb3e14cdb002b129acd2a0561644284c2e2fd4066b469a0` |
+| AArch64 | `71f1c5697e85c3906cc3d00881ad9725f600196751f72fe4c60362ff332d69df` |
+| RV64 | `d7473228f7a2499be33f43c795939681d341f7980d6935aaeafe03b12fab54fa` |
+
+- 分轮核对 **6 包 216 个文件**的最终状态，IR 73、驱动 39、兼容 63、JIT 13、标准库 18、Tea 10，全部通过。新增或扩展了[转发链与范围分析](../../coffee/ir/tests/test_follow.cf)、[嵌套遮蔽](../../coffee/driver/tests/test_alias_inline.cf)及[校验和有效的截断记录](../../coffee/driver/tests/test_binding_reuse.cf)回归。
+- 差分种子 20261215，32 个案例、64 次原生运行与 8 组诊断通过。所有权语料覆盖 122 个编译器和测试入口，另有 19 个标准库测试与示例入口。C 声明核对 173 个函数、1 个类型。
+- [跨架构检查](../../coffee/driver/tools/cross-gates.sh)通过，含四种静态配置和两种沙盒各 191 个案例，以及三个实验标量目标。未重跑其余八个包、Wine 和远端 CI，未验证跨目标真机。
+
 ## JIT 多实例隔离与资源回收（2026-12-13）
 
 基线 `93d579d`，Linux x86-64，单线程 C 宿主。运行 [bench-embed.sh](../../coffee/jit/tools/bench-embed.sh) 的四个独立进程，每组 10 批，每批 100 次。使用同一份 [C 宿主](../../coffee/jit/tests/embed_churn.c)对比两版静态库。表中为第 1,000 次减第 100 次的进程 RSS，初次加载和分配器预热不计入增量。

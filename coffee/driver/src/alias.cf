@@ -1,5 +1,6 @@
 # Rewrite a single source text without resolving files on disk.
 from parser import *
+from col import *
 
 def renamed_aliases(src: &Txt) -> Txt:
     let scope = new_module_scope()
@@ -69,6 +70,8 @@ class ModuleLocals:
     header: int
     inline_depth: int
     hidden: buf<int>
+    # Exactly the ids with a nonzero hiding depth, once each.
+    active: Col
     pending: int
 
     def step(mut self, tk: &Tokens, q: int) -> void:
@@ -90,7 +93,7 @@ class ModuleLocals:
             self.header = 0
             self.params = False
             if self.pending >= 0:
-                self.hidden[self.pending] = self.depth
+                self.hide(self.pending, self.depth)
                 self.pending = -1
         elif k == int(Tk.Indent):
             self.depth = self.depth + 1
@@ -117,10 +120,21 @@ class ModuleLocals:
                 self.depth += 1
                 self.inline_depth += 1
 
+    def hide(mut self, id: int, level: int) -> void:
+        if self.hidden[id] == 0:
+            self.active.push(id)
+        self.hidden[id] = level
+
     def leave(mut self, replacement: int) -> void:
-        for i in 0..len(self.hidden):
-            if self.hidden[i] > self.depth:
-                self.hidden[i] = replacement
+        let keep = 0
+        for i in 0..self.active.n:
+            let id = self.active.b[i]
+            if self.hidden[id] > self.depth:
+                self.hidden[id] = replacement
+            if self.hidden[id] != 0:
+                self.active.b[keep] = id
+                keep += 1
+        self.active.n = keep
 
     def skip(mut self, tk: &Tokens, q: int, id: int) -> bool:
         let prev = tk.kind_at(q - 1)
@@ -136,7 +150,7 @@ class ModuleLocals:
             if rescue:
                 self.header = 1
             if self.hidden[id] == 0:
-                self.hidden[id] = self.depth + 1
+                self.hide(id, self.depth + 1)
             return True
         if self.hidden[id] > 0 and self.hidden[id] <= self.depth:
             return True
@@ -148,7 +162,7 @@ class ModuleLocals:
         return prev == int(Tk.Comma) or prev == int(Tk.Indent) or prev == int(Tk.Newline) or prev == int(Tk.Dedent)
 
 def module_locals(count: int) -> ModuleLocals:
-    return ModuleLocals(depth=0, params=False, header=0, inline_depth=0, hidden=new_buf(int, count), pending=-1)
+    return ModuleLocals(depth=0, params=False, header=0, inline_depth=0, hidden=new_buf(int, count), active=new_col(), pending=-1)
 
 def module_member(tk: &Tokens, q: int) -> bool:
     return tk.kind_at(q - 1) == int(Tk.Dot)
