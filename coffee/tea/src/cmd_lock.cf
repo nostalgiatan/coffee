@@ -1,8 +1,6 @@
 # A single lock covers the declared build and test graphs. Resolve again
 # on every check. Nothing from the lock is interpreted as a path or command.
 from std.sha256 import sha256
-from std_files import *
-from std.io import write_all_fd
 
 enum LockMode:
     Ignore
@@ -14,104 +12,36 @@ def lock_failure(err: Error) -> bool:
     say(f"tea: {err.note}\n")
     return False
 
-# Reject special files before reading a manifest in a locked graph.
-def read_manifest(path: &Txt, locked: bool) -> Txt:
-    if not locked:
-        return read_file(path)
-    try:
-        let fs = std_fs()
-        let file = txt_str(path)
-        let info = fs.info(-100, &file)
-        let bytes = fs.load(-100, &file, &info)
-        return txt_of(&bytes)
-    except Error as err:
-        say(f"tea: {err.note}\n")
-        let missing = new_txt()
-        missing.n = -1
-        return missing
-
 def lock_record(out: &mut Txt, kind: &str, path: &str, data: &str) -> void:
     out.put(&f"{sha256(data)} {kind} {path}\n")
 
-# Stream one file at a time in deterministic directory order. A new file
-# can shadow an existing import even when the manifest hasn't changed.
-def lock_sources(fs: &StdFs, out: &mut Txt, parent: int, name: &str, path: &str, depth: int) -> void raises Error:
-    let dir = StdFd(fd=syscall(fs.open_at, parent, int(name as object), fs.directory | fs.nofollow, 0))
-    if dir.fd < 0 or depth > 64:
-        raise Error(1, f"cannot lock source directory {path}")
-    let names = directory_names(fs, dir.fd, path)?
-    for i in 0..names.len:
-        let leaf = names.get(i)
-        let child = f"{path}/{leaf}"
-        let info = fs.info(dir.fd, &leaf)?
-        if info.kind == 16384:
-            lock_sources(fs, out, dir.fd, &leaf, &child, depth + 1)?
-        elif info.kind != 32768:
-            raise Error(1, f"link or special file in {child}")
-        else:
-            let file = txt_of(&leaf)
-            if txt_ends_with(&file, ".cf") or txt_ends_with(&file, ".cfc") or txt_ends_with(&file, ".o") or txt_ends_with(&file, ".a"):
-                if not printable(&txt_of(&child)):
-                    raise Error(1, "dependency paths must be printable ASCII")
-                lock_record(out, "source", &child, &fs.load(dir.fd, &leaf, &info)?)
+def lock_input(leaf: &str, child: &str) -> bool raises Error:
+    let file = txt_of(leaf)
+    if txt_ends_with(&file, ".cf") or txt_ends_with(&file, ".cfc") or txt_ends_with(&file, ".o") or txt_ends_with(&file, ".a"):
+        if not printable(&txt_of(child)):
+            raise Error(1, "dependency paths must be printable ASCII")
+        return True
+    return False
 
-@catch(lock_failure)
-def lock_package(out: &mut Txt, doc: &Txt, file: &Txt, src: &Txt) -> bool:
-    let fs = std_fs()?
-    lock_record(out, "manifest", &txt_str(file), &command_text(doc))
-    let path = txt_str(src)
-    lock_sources(&fs, out, -100, &path, &path, 0)?
-    return True
-
-@catch(lock_failure)
-def lock_native(out: &mut Txt, cfc: &Txt, obj: &Txt) -> bool:
-    let fs = std_fs()?
-    let path = txt_str(cfc)
-    let object_path = txt_str(obj)
-    lock_record(out, "declarations", &path, &fs.load(-100, &path, &fs.info(-100, &path)?)?)
-    lock_record(out, "object", &object_path, &fs.load(-100, &object_path, &fs.info(-100, &object_path)?)?)
-    return True
-
-def write_lock(fs: &StdFs, data: &str) -> void raises Error:
-    let tmp = f".tea-lock-{fs.pid}"
-    let fd = syscall(fs.open_at, -100, int(tmp as object), 193, 420)
-    if fd < 0:
-        raise Error(1, f"cannot create {tmp}")
-    let ok = write_all_fd(fd, data)
-    if close(fd) != 0 or not ok or syscall(fs.rename_at2, -100, int(tmp as object), -100, int("coffee.lock" as object), 0) != 0:
-        syscall(fs.unlink_at, -100, int(tmp as object), 0)
-        raise Error(1, "cannot publish coffee.lock")
-
-@catch(lock_failure)
-def finish_lock(out: &Txt, mode: LockMode) -> bool:
-    let fs = std_fs()?
-    let file = "coffee.lock"
-    let current = StdFd(fd=syscall(fs.open_at, -100, int(file as object), fs.nofollow | 2097152, 0))
-    if current.fd >= 0:
-        let info = fs.info(current.fd, "")?
-        let old = txt_of(&fs.load(-100, &file, &info)?)
-        if out.same(&old):
-            return True
-        if mode == LockMode.Check:
-            let line = 1
-            let start = 0
-            for i in 0..out.n:
-                if i >= old.n or out.b[i] != old.b[i]:
-                    break
-                if out.b[i] == 10:
-                    line += 1
-                    start = i + 1
-            let end = start
-            while end < out.n and out.b[end] != 10:
-                end += 1
-            let want = txt_str(&cut(out, start, end))
-            raise Error(1, f"stale coffee.lock at line {line}, expected '{want}'. Run tea lock")
-    elif current.fd != -2:
-        raise Error(1, "cannot inspect coffee.lock")
-    elif mode == LockMode.Check:
-        raise Error(1, "missing coffee.lock. Run tea lock")
-    write_lock(&fs, &command_text(out))?
-    return True
+# Return True when the old lock already matches. A check never writes.
+def lock_matches(out: &Txt, old: &Txt, mode: LockMode) -> bool raises Error:
+    if out.same(old):
+        return True
+    if mode != LockMode.Check:
+        return False
+    let line = 1
+    let start = 0
+    for i in 0..out.n:
+        if i >= old.n or out.b[i] != old.b[i]:
+            break
+        if out.b[i] == 10:
+            line += 1
+            start = i + 1
+    let end = start
+    while end < out.n and out.b[end] != 10:
+        end += 1
+    let want = txt_str(&cut(out, start, end))
+    raise Error(1, f"stale coffee.lock at line {line}, expected '{want}'. Run tea lock")
 
 def run_lock(a: &Args) -> int:
     let mode = LockMode.Write

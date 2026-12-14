@@ -116,6 +116,19 @@ def lsp_item_start(tk: &Tokens, i: int) -> bool:
     let prev = tk.kind_at(i - 1)
     return i == 0 or prev == int(Tk.Newline) or prev == int(Tk.Dedent)
 
+# Keep receiver and with bindings consistent across navigation and completion.
+def lsp_local(locals: &mut ModuleLocals, src: &Txt, tk: &Tokens, i: int, id: int) -> bool:
+    let prev = tk.kind_at(i - 1)
+    let receiver = locals.params and (prev == int(Tk.LParen) or prev == int(Tk.KwMut)) and slice(src, tk.start[i], tk.end[i]).is("self")
+    let resource = prev == int(Tk.KwAs) and tk.kind_at(i + 1) == int(Tk.Colon)
+    if not receiver and not resource:
+        return locals.skip(tk, i, id)
+    if resource:
+        locals.header = 1
+    if locals.hidden[id] == 0:
+        locals.hide(id, locals.depth + 1)
+    return True
+
 # Replay only the spelling under consideration, as in print_calls. For a
 # qualified use it is the receiver, not the member, that can be shadowed.
 def lsp_hidden(src: &Txt, tk: &Tokens, q: int, word: &str) -> bool:
@@ -139,22 +152,11 @@ def lsp_hidden(src: &Txt, tk: &Tokens, q: int, word: &str) -> bool:
             continue
         if src.b[tk.start[i]] != word[0] or not keyword_matches(&src.b, tk.start[i], tk.end[i] - tk.start[i], word):
             continue
-        let prev = tk.kind_at(i - 1)
-        let next = tk.kind_at(i + 1)
-        # The receiver has no type colon. A with binding can follow a
-        # call or other expression outside the driver's except pattern.
-        let receiver = locals.params and (prev == int(Tk.LParen) or prev == int(Tk.KwMut)) and slice(src, tk.start[i], tk.end[i]).is("self")
-        let resource = prev == int(Tk.KwAs) and next == int(Tk.Colon)
-        if receiver or resource:
-            if resource:
-                locals.header = 1
-            if locals.hidden[0] == 0:
-                locals.hide(0, locals.depth + 1)
-            if i == q:
-                return True
-        elif locals.skip(tk, i, 0) and i == q:
+        if lsp_local(&mut locals, src, tk, i, 0) and i == q:
             return True
         if i == q and in_enum:
+            let prev = tk.kind_at(i - 1)
+            let next = tk.kind_at(i + 1)
             return prev == int(Tk.Indent) or prev == int(Tk.Newline) or next == int(Tk.Colon)
     return scoped and lsp_scoped_binding(src, tk, first, q, word)
 

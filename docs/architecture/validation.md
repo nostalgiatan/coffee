@@ -4,6 +4,12 @@
 
 **先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
 
+## 项目补全与 Windows 依赖锁（2026-12-14）
+
+- Linux 运行 [LSP 会话](../../coffee/lsp/tests/test_session.cf)在内的全部 4 个测试文件。18 个补全请求覆盖未保存的导入、局部遮蔽、点号触发、UTF-16 范围和残缺源码。Wine 下直接启动与经 Tea 启动的响应逐字节一致，核对补全、诊断与定义跳转。
+- Linux Tea 的锁、依赖、版本、带依赖打包与更新测试共 5 项通过。[Win64 锁测试](../../coffee/tea/windows/tests/check-lock.sh)在 Wine 下对照同一份 Linux 锁，成功构建、运行、测试并启动指定服务器。验证缺锁、测试依赖和传递依赖变化、文件增删、二进制内容变化、原生库拒绝及硬链接写入失败后保留旧锁。Wine 未暴露目录联接的重解析点，该项跳过。
+- [Windows 项目测试](../../coffee/tea/windows/tests/check.sh)覆盖显式选择、零选中、编译及运行失败。另运行 [SDK 检查](../../coffee/platform/windows/tests/check.sh)，验证自编译 COFF、主机适配、Unicode 路径与独立 worker。以上仅在 Wine 中运行。
+
 ## 模块记号复用与 PE 导入（2026-12-14）
 
 - 从 `f5bc61d` 的种子构建，两代静态 x86-64 编译器逐字节一致，1,552,096 字节，SHA-256 为 `3ae3bf6c607ec351f8e4ed128067315b0ccd282ed1f00c13923e124f82fff250`。同步刷新 AArch64 种子，并在 QEMU 下用它再次自编译，字节一致。

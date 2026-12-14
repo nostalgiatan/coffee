@@ -13,6 +13,12 @@ from std.maps import StrMap
 from std.strings import str_matches_at, starts_with, str_slice, split_lines, StringBuilder
 from wire import *
 from definition import *
+from completion import *
+
+enum LspQuery:
+    Diagnostics
+    Definition
+    Completion
 
 class Document:
     uri: str
@@ -91,13 +97,13 @@ def definition_json(fl: &Flat, scope: &ModuleScope, src: &Txt, offset: int) -> s
 
 # Follow compile_request through ownership checking. No object generation,
 # compiler invocation, temporary source file or execution of user code.
-def check_snapshot(args: &Args, path: &str, text: &str, offset: int) -> int:
+def check_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset: int) -> int:
     import_probes.clear()
     let fl = new_flat()
     fl.windows = lsp_windows()
     let reader = def(file: &Txt) -> Txt:
         return editor_read(file, False)
-    if offset < 0:
+    if query == LspQuery.Diagnostics:
         let import_reader = def(file: &Txt) -> Txt:
             return editor_read(file, True)
         fl.source_reader = import_reader
@@ -110,9 +116,14 @@ def check_snapshot(args: &Args, path: &str, text: &str, offset: int) -> int:
     if fl.errs > 0:
         return 1
     let src = txt_of(text)
+    if query == LspQuery.Completion:
+        let items = lsp_completion(&mut fl, path, text, &src, offset)
+        if not write_all_fd(1, &("\n" + items)):
+            return 2
+        return 0
     let scope = new_module_scope()
     let tokens = fl.flatten_with_scope(&src, &txt_of(&dirname(path)), &txt_of(path), &mut scope)
-    if offset >= 0:
+    if query == LspQuery.Definition:
         let reply = definition_json(&fl, &scope, &src, offset)
         if not write_all_fd(1, &("\n" + reply)):
             return 2
@@ -202,17 +213,22 @@ def diagnostic_json(path: &str, text: &str, report: &str) -> str:
     out.append("]")
     return out.build()
 
-def snapshot_result(path: &str, text: &str, offset: int, ok: bool, report: &str) -> str:
-    if offset >= 0:
+def snapshot_result(path: &str, text: &str, query: LspQuery, ok: bool, report: &str) -> str:
+    if query != LspQuery.Diagnostics:
         # The compiler may already have reported a missing import. Its
         # diagnostics precede the final, single-line JSON result.
         if ok:
             let start = len(report)
             while start > 0 and report[start - 1] != 10:
                 start -= 1
-            let location = str_slice(report, start, len(report))
-            if location == "null" or starts_with(&location, "{\"uri\":"):
-                return location
+            let reply = str_slice(report, start, len(report))
+            if query == LspQuery.Completion:
+                if starts_with(&reply, "["):
+                    return reply
+            elif reply == "null" or starts_with(&reply, "{\"uri\":"):
+                return reply
+        if query == LspQuery.Completion:
+            return "[]"
         return "null"
     if ok:
         return "[]"

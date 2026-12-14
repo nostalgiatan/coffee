@@ -2,7 +2,8 @@
 from wire import wire_write_fd, wire_read_fd, json_quote, path_uri
 from std.fs import File, FileWriter, write_file
 from std.json import json_field_str, json_field_object, json_field_int, json_field_array, json_array, json_field_scalar, JsonScalarKind
-from std.strings import StringBuilder, contains
+from std.strings import StringBuilder, contains, split_lines
+from std.maps import StrMap
 from std import eprintln
 from libc import getcwd, mkdir, system of c
 
@@ -31,23 +32,26 @@ def receive(fd: int) -> str raises Error:
     require(json_field_str(&body, "jsonrpc")? == "2.0", "expected JSON-RPC 2.0")?
     return body
 
-def diagnostics(fd: int, uri: &str, version: int, expected: &str) -> void raises Error:
+def publication(fd: int, uri: &str, version: int) -> str raises Error:
     let msg = receive(fd)?
     require(json_field_str(&msg, "method")? == "textDocument/publishDiagnostics", "expected diagnostics")?
     let params = json_field_object(&msg, "params")?
     require(json_field_str(&params, "uri")? == *uri, &("wrong diagnostics URI: " + msg))?
     require(json_field_int(&params, "version")? == version, &("wrong diagnostics version: " + msg))?
-    let raw = json_field_array(&params, "diagnostics")?
+    return json_field_array(&params, "diagnostics")?
+
+def diagnostics(fd: int, uri: &str, version: int, expected: &str) -> void raises Error:
+    let raw = publication(fd, uri, version)?
     let items = json_array(&raw, -1)?
     if len(expected) == 0:
-        require(items.count == 0, &("expected diagnostics to clear: " + msg))?
+        require(items.count == 0, &("expected diagnostics to clear: " + raw))?
         return
     for i in 0..items.count:
         let item = items.item_object(i)?
         let message = json_field_str(&item, "message")?
         if contains(&message, expected):
             return
-    raise Error(1, "missing " + expected + " in " + msg)
+    raise Error(1, "missing " + expected + " in " + raw)
 
 @catch(fail)
 def main() -> int:
@@ -116,6 +120,7 @@ def main() -> int:
     change(fd, &peer, 2, "from tools import first\ndef second() -> int: return 2\n")
     send(fd, &("\"method\":\"textDocument/didClose\",\"params\":" + other + "}}"))
     open_doc(fd, &other, 4, "def first() -> int: return 4\n")
+    completion_requests(fd, &doc, &dep)
     send(fd, "\"id\":2,\"method\":\"shutdown\",\"params\":null")
     send(fd, "\"method\":\"exit\"")
     requests.close()
@@ -129,7 +134,10 @@ def main() -> int:
     let init = receive(stream)
     require(json_field_int(&init, "id") == 1, "initialize id")
     let result = json_field_object(&init, "result")
-    json_field_object(&result, "capabilities")
+    let caps = json_field_object(&result, "capabilities")
+    let provider = json_field_object(&caps, "completionProvider")
+    let triggers = json_array(&json_field_array(&provider, "triggerCharacters"), 1)
+    require(triggers.item_str(0) == ".", "completion trigger")
     diagnostics(stream, &uri, 1, "E200")
     diagnostics(stream, &dep_uri, 1, "")
     diagnostics(stream, &uri, 3, "")
@@ -179,7 +187,102 @@ def main() -> int:
     # Reopening the nearer path supersedes the successful -I lookup.
     diagnostics(stream, &other_uri, 4, "")
     diagnostics(stream, &peer_uri, 2, "")
+    completion_responses(stream, &uri, &dep_uri)
     let done = receive(stream)
     require(json_field_int(&done, "id") == 2 and json_field_scalar(&done, "result").kind == JsonScalarKind.Null, "shutdown")
     require(wire_read_fd(stream) == "", "unexpected trailing frame")
     return 0
+
+def complete(fd: int, doc: &str, id: int, row: int, col: int) -> void raises Error:
+    let point = "{\"line\":" + f"{row}" + ",\"character\":" + f"{col}" + "}"
+    send(fd, &("\"id\":" + f"{id}" + ",\"method\":\"textDocument/completion\",\"params\":" + doc + "},\"position\":" + point + "}"))?
+
+def completion_requests(fd: int, doc: &str, dep: &str) -> void raises Error:
+    complete(fd, doc, 10, 0, 0)?
+    open_doc(fd, dep, 10, "let amount = 3\ndef answer() -> int: return amount\n")?
+    let imports = "import tools as t\nfrom tools import answer as chosen\nfrom middle import *\n"
+    open_doc(fd, doc, 6, &(imports + "let limit = 7\ndef run() -> int:\n    let temp = 1\n    return len(\"😀\") + t.answer()\n"))?
+    complete(fd, doc, 11, 6, 17)?
+    complete(fd, doc, 12, 6, 23)?
+    complete(fd, doc, 13, 6, 25)?
+    complete(fd, doc, 14, 6, 27)?
+    change(fd, dep, 11, "def answer() -> int: return 5\ndef another() -> int: return 2\n")?
+    complete(fd, doc, 15, 6, 27)?
+    send(fd, &("\"method\":\"textDocument/didClose\",\"params\":" + dep + "}}"))?
+    complete(fd, doc, 16, 6, 25)?
+    change(fd, doc, 7, "import tools as t\ndef run(t: int) -> int:\n    return t.")?
+    complete(fd, doc, 17, 2, 13)?
+    complete(fd, doc, 18, 2, 12)?
+    change(fd, doc, 8, "from absent import bad\nimport tools as t\ndef run() -> int:\n    return t.")?
+    complete(fd, doc, 19, 3, 13)?
+    change(fd, doc, 9, "let earlier = 1\n# ear\ndef run() -> int:\n    return ear")?
+    complete(fd, doc, 20, 1, 5)?
+    complete(fd, doc, 21, 3, 14)?
+    change(fd, doc, 10, "import tools as t\ndef run() -> int:\n    if True:\n        let t = t.answer()\n        return t.\n    return t.answer()\n")?
+    complete(fd, doc, 22, 3, 18)?
+    complete(fd, doc, 23, 4, 17)?
+    complete(fd, doc, 24, 5, 13)?
+    change(fd, doc, 11, "import middle as m\ndef run() -> str:\n    return f\"m. {m.value()}\"\n")?
+    complete(fd, doc, 25, 2, 15)?
+    complete(fd, doc, 26, 2, 19)?
+    change(fd, doc, 12, "from tools import *\ndef run() -> int:\n    return answer()\n")?
+    complete(fd, doc, 27, 2, 11)?
+
+# Check exact membership, including duplicates, independently of ordering.
+def completions(fd: int, id: int, labels: &str) -> str raises Error:
+    let msg = receive(fd)?
+    require(json_field_int(&msg, "id")? == id, &("wrong completion id: " + msg))?
+    let items = json_array(&json_field_array(&msg, "result")?, -1)?
+    let expected = split_lines(labels)
+    require(items.count == expected.len, &("wrong completion count: " + msg))?
+    let seen = StrMap.new()
+    let item = ""
+    for i in 0..items.count:
+        item = items.item_object(i)?
+        let label = json_field_str(&item, "label")?
+        let edit = json_field_object(&item, "textEdit")?
+        require(json_field_str(&edit, "newText")? == label, "completion edit")?
+        seen.put(&label, "")
+    for i in 0..expected.len:
+        require(seen.contains(&expected.items[i]), &("missing completion: " + msg))?
+    return item
+
+def completion_responses(fd: int, uri: &str, dep: &str) -> void raises Error:
+    completions(fd, 10, "")?
+    diagnostics(fd, dep, 10, "")?
+    diagnostics(fd, uri, 6, "")?
+    completions(fd, 11, "")?
+    completions(fd, 12, "t\nchosen\nvalue\nlimit\nrun\ntemp")?
+    completions(fd, 13, "answer\namount")?
+    let item = completions(fd, 14, "answer")?
+    let edit = json_field_object(&item, "textEdit")?
+    let span = json_field_object(&edit, "range")?
+    let start = json_field_object(&span, "start")?
+    let end = json_field_object(&span, "end")?
+    require(json_field_int(&start, "line")? == 6 and json_field_int(&start, "character")? == 25, "UTF-16 prefix start")?
+    require(json_field_int(&end, "line")? == 6 and json_field_int(&end, "character")? == 31, "replace whole identifier")?
+    diagnostics(fd, dep, 11, "")?
+    diagnostics(fd, uri, 6, "")?
+    completions(fd, 15, "answer\nanother")?
+    diagnostics(fd, dep, 11, "")?
+    diagnostics(fd, uri, 6, "")?
+    completions(fd, 16, "answer")?
+    publication(fd, uri, 7)?
+    completions(fd, 17, "")?
+    let local = completions(fd, 18, "t")?
+    require(json_field_int(&local, "kind")? == 6, "shadowing parameter")?
+    diagnostics(fd, uri, 8, "module 'absent' not found")?
+    completions(fd, 19, "answer")?
+    diagnostics(fd, uri, 9, "E200")?
+    completions(fd, 20, "")?
+    completions(fd, 21, "earlier")?
+    publication(fd, uri, 10)?
+    # The new local is hidden in its initializer and expires on dedent.
+    completions(fd, 22, "answer")?
+    completions(fd, 23, "")?
+    completions(fd, 24, "answer")?
+    diagnostics(fd, uri, 11, "")?
+    completions(fd, 25, "")?
+    completions(fd, 26, "value")?
+    diagnostics(fd, uri, 12, "")?
+    completions(fd, 27, "answer\nrun")?

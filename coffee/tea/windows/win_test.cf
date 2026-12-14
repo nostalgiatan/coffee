@@ -1,29 +1,8 @@
 # Serial Windows runner. Keep the compiler in the project and give only
 # the test process a private working directory.
-from tea_win import tea_test_names, tea_test_path, tea_same_name, tea_clear_result, tea_dir of c
-from libc import free, strcmp, open, write, close of c
+from tea_win import tea_test_path, tea_same_name, tea_clear_result, tea_dir of c
+from libc import open, write, close of c
 from std.mem import StrBuf
-
-def discover_tests(files: &mut StrBuf) -> bool:
-    let raw = tea_test_names()
-    if int(raw) == 0:
-        return False
-    let names = txt_of(&(raw as str))
-    free(raw)
-    let start = 0
-    for i in 0..names.n:
-        if names.b[i] != 10:
-            continue
-        let path = f"tests/{span_str(&names, start, i)}"
-        start = i + 1
-        # Match Linux byte order, independent of the filesystem locale.
-        let j = files.len
-        files.push("")
-        while j > 0 and strcmp(files.items[j - 1], path) > 0:
-            files.items[j] = files.get(j - 1)
-            j -= 1
-        files.items[j] = path
-    return True
 
 def test_dirs(files: &StrBuf, dirs: &mut StrBuf) -> bool:
     for i in 0..files.len:
@@ -109,6 +88,7 @@ def run_one(file: &str, dir: &str, compiler: &str, sibling: bool, inc: &Txt) -> 
 
 def run_test(a: &Args) -> int:
     let compiler = "coffee2.exe"
+    let mode = LockMode.Ignore
     let sibling = True
     let inc = new_txt()
     let files = StrBuf.new()
@@ -123,6 +103,8 @@ def run_test(a: &Args) -> int:
             i += 1
             inc.put_all(&a.get(i))
             inc.put_byte(10)
+        elif w.is("--locked"):
+            mode = LockMode.Check
         elif w.is("-j") and i + 1 < a.n and a.is(i + 1, "1"):
             i += 1
         elif txt_ends_with(&w, ".cf") and w.b[0] != '-':
@@ -130,14 +112,14 @@ def run_test(a: &Args) -> int:
         else:
             return usage()
         i += 1
-    let pr = load_project(True)
+    let pr = project_with_lock(True, mode)
     if pr.bad:
         return 1
     inc.put_all(&pr.inc)
     if not test_root() or tea_clear_result("target/test/list") == 0:
         say("tea: cannot prepare target/test\n")
         return 1
-    if files.len == 0 and not discover_tests(&mut files):
+    if files.len == 0 and not sorted_names(&mut files, "tests", 1):
         say("tea: cannot safely enumerate tests/\n")
         return 1
     if files.len == 0:

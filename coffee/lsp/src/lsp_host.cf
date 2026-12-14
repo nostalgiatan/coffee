@@ -37,7 +37,7 @@ def lsp_read_disk(path: &str) -> Txt:
         missing.n = -1
         return missing
 
-def analyze(args: &Args, path: &str, text: &str, offset: int) -> Analysis raises Error:
+def analyze(args: &Args, path: &str, text: &str, query: LspQuery, offset: int) -> Analysis raises Error:
     let pipe2 = 59
     let dup3 = 24
     if host_machine() == 62:
@@ -54,10 +54,10 @@ def analyze(args: &Args, path: &str, text: &str, offset: int) -> Analysis raises
         if syscall(dup3, output, 1, 0) != 1:
             _exit(2)
         close(output)
-        let rc = check_snapshot(args, path, text, offset)
+        let rc = check_snapshot(args, path, text, query, offset)
         # Send probes through the private pipe even for a failed check.
         # Only paths follow the last NUL, so arbitrary excerpts stay intact.
-        if offset < 0 and not write_all_fd(1, &("\0" + import_probes.build())):
+        if query == LspQuery.Diagnostics and not write_all_fd(1, &("\0" + import_probes.build())):
             _exit(2)
         _exit(rc)
     close(output)
@@ -77,7 +77,7 @@ def analyze(args: &Args, path: &str, text: &str, offset: int) -> Analysis raises
     if result != pid or failed or (status[0] != 0 and status[0] != 256):
         raise Error(1, "compiler front end failed")
     let probes = ""
-    if offset < 0:
+    if query == LspQuery.Diagnostics:
         let start = len(report)
         while start > 0 and report[start - 1] != 0:
             start -= 1
@@ -85,5 +85,5 @@ def analyze(args: &Args, path: &str, text: &str, offset: int) -> Analysis raises
             raise Error(1, "missing compiler import report")
         probes = str_slice(&report, start, len(report))
         report = str_slice(&report, 0, start - 1)
-    let reply = snapshot_result(path, text, offset, status[0] == 0, &report)
+    let reply = snapshot_result(path, text, query, status[0] == 0, &report)
     return Analysis(reply=reply, probes=probes)
