@@ -112,6 +112,20 @@ def copy_bindings(src: &Txt, values: &Txt, moves: &Col, size: int) -> Txt:
     binding_append(&mut out, src, pos, src.n)
     return out
 
+# Copy backwards even inside each group. A replacement may grow by
+# just one byte, so the input and output ranges can overlap.
+def shift_text_right(data: &mut buf<int>, lo: int, hi: int, delta: int) -> void:
+    let p = hi
+    while p >= lo + 4:
+        p -= 4
+        data[p + delta + 3] = data[p + 3]
+        data[p + delta + 2] = data[p + 2]
+        data[p + delta + 1] = data[p + 1]
+        data[p + delta] = data[p]
+    while p > lo:
+        p -= 1
+        data[p + delta] = data[p]
+
 def shift_bindings(src: &mut Txt, values: &Txt, moves: &Col) -> void:
     let i = moves.n
     let end = src.n
@@ -122,9 +136,7 @@ def shift_bindings(src: &mut Txt, values: &Txt, moves: &Col) -> void:
         let hi = moves.b[i + 1]
         let delta = moves.b[i + 2] - hi
         if delta > 0:
-            while end > hi:
-                end -= 1
-                src.b[end + delta] = src.b[end]
+            shift_text_right(&mut src.b, hi, end, delta)
         let start = lo
         if i > 0:
             start += moves.b[i - 1] - moves.b[i - 2]
@@ -158,6 +170,44 @@ def apply_bindings(fl: &mut Flat, values: &Txt, moves: &mut Col) -> void:
     else:
         fl.out = copy_bindings(&fl.out, values, moves, size)
 
+# Find the first token reaching past an edit start. Probe short runs
+# locally, then bisect the interval for widely separated edits.
+def binding_token(tk: &Tokens, first: int, pos: int) -> int:
+    let lo = first
+    let hi = first
+    let step = 1
+    while hi < tk.count and tk.end[hi] <= pos:
+        lo = hi + 1
+        hi += step
+        step *= 2
+    if hi > tk.count:
+        hi = tk.count
+    while lo < hi:
+        let mid = (lo + hi) // 2
+        if tk.end[mid] <= pos:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+# A run between edits has a single byte displacement. Only tokens on
+# the last edited line need column updates, including the next edit.
+# Return the column displacement left at the end of this run.
+def shift_token_run(tk: &mut Tokens, first: int, after: int, shift: int, columns: int) -> int:
+    if columns != 0:
+        let line = tk.line[first - 1]
+        let q = first
+        while q < after and tk.line[q] == line:
+            tk.col[q] = u32(int(tk.col[q]) + columns)
+            q += 1
+        if q < after:
+            columns = 0
+    if shift != 0:
+        for q in first..after:
+            tk.start[q] = u32(int(tk.start[q]) + shift)
+            tk.end[q] = u32(int(tk.end[q]) + shift)
+    return columns
+
 # Preserve the original layout only for whole identifier-to-identifier
 # substitutions. A qualified name, interpolation, keyword or quote boundary
 # can change tokenization. On any mismatch the caller discards the table.
@@ -166,46 +216,34 @@ def move_identifiers(tk: &mut Tokens, out: &Txt, moves: &Col) -> bool:
         return True
     if out.n >= 4294967295:
         return False
-    let q = 0
-    let hi = tk.count
-    while q < hi:
-        let mid = (q + hi) // 2
-        if tk.end[mid] <= moves.b[0]:
-            q = mid + 1
-        else:
-            hi = mid
-    let i = 0
+    let first = 0
     let shift = 0
-    let line = -1
     let columns = 0
-    while q < tk.count:
-        let start = int(tk.start[q])
-        let end = int(tk.end[q])
-        let at = start + shift
-        let row = int(tk.line[q])
-        if row == line:
-            tk.col[q] = u32(int(tk.col[q]) + columns)
-        else:
-            columns = 0
-        if i < moves.n and end > moves.b[i]:
-            if tk.kind[q] != int(Tk.Ident) or start != moves.b[i] or end != moves.b[i + 1]:
+    let i = 0
+    while i < moves.n:
+        let q = binding_token(tk, first, moves.b[i])
+        if q >= tk.count or tk.kind[q] != int(Tk.Ident) or tk.start[q] != moves.b[i] or tk.end[q] != moves.b[i + 1]:
+            return False
+        let at = moves.b[i] + shift
+        let stop = moves.b[i + 2]
+        if stop <= at or stop > out.n or not is_alpha(out.b[at]) or (at > 0 and is_ident(out.b[at - 1])):
+            return False
+        for j in at + 1..stop:
+            if not is_ident(out.b[j]):
                 return False
-            let stop = moves.b[i + 2]
-            if stop <= at or stop > out.n or not is_alpha(out.b[at]) or (at > 0 and is_ident(out.b[at - 1])):
-                return False
-            for j in at + 1..stop:
-                if not is_ident(out.b[j]):
-                    return False
-            if word_kind(&out.b, at, stop) != int(Tk.Ident) or (stop < out.n and out.b[stop] == '"'):
-                return False
-            columns += stop - end - shift
-            shift = stop - end
-            line = row
-            i += 3
-        tk.start[q] = u32(at)
-        tk.end[q] = u32(end + shift)
-        q += 1
-    return i == moves.n
+        if word_kind(&out.b, at, stop) != int(Tk.Ident) or (stop < out.n and out.b[stop] == '"'):
+            return False
+        # Include the identifier's start in the old displacement. Its
+        # end and the following run use the new displacement.
+        columns = shift_token_run(tk, first, q + 1, shift, columns)
+        let next = stop - moves.b[i + 1]
+        columns += next - shift
+        shift = next
+        tk.end[q] = u32(stop)
+        first = q + 1
+        i += 3
+    shift_token_run(tk, first, tk.count, shift, columns)
+    return True
 
 class BindingIndex:
     valid: bool

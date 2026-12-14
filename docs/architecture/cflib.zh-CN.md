@@ -10,10 +10,10 @@
 
 - `coffee2 scale.cf --emit-lib` 生成 `scale.cflib`。Linux 上的 `tea build --lib` 写入 `target/build/<包名>.cflib`。
 - `coffee2 client.cf -I scale.cflib --static` 从未解析符号出发，只解码实际引用的函数和它们调用的函数。源文件使用 `from scale import scale of c`。
-- `--emit-obj` 从全部导出出发，按目标生成 ELF、COFF 或 Mach-O 对象。`--shared` 可生成自包含的 Linux x86-64 共享库。`-c scale.cflib` 导出配套的 `.cfc`。
+- `--emit-obj` 从全部导出出发，按目标生成 ELF、COFF 或 Mach-O 对象。`--shared` 可生成自包含的 Linux 共享库（x86-64、AArch64 或 RV64）。`-c scale.cflib` 导出配套的 `.cfc`。
 - `cfjit --worker` 可直接调用指定导出。常驻 JIT 加载所有导出。示例中 `scale(11)` 为 40，原生客户端另加 2。
 
-`coffee.toml` 的库依赖目前支持静态方式，可省略 `link`。Tea 锁定库文件的 SHA-256。共享方式需要显式生成共享库并按系统加载规则部署。
+`coffee.toml` 的库依赖默认静态链接。Linux x86-64、AArch64 和 RV64 宿主可选 [`link = "shared"`](../reference/tea.zh-CN.md#可移植库)。Tea 锁定清单和库文件的 SHA-256。部署时把生成的共享库和程序放在同一目录。
 
 ```toml
 [dependencies]
@@ -22,7 +22,7 @@ scale = { path = "vendor/scale.cflib", link = "static" }
 
 ## 包内放什么
 
-[CFL2](../reference/ir-object.md) 统一了两种库的头部和函数编码。用 `--emit-lib` 生成可移植库，允许零到八个 `int`、`bool`、`&int` 或 `&mut int` 参数，返回 `int` 或 `bool`。至少需要一个 `c def` 导出。索引用可选掩码记录类型及借用方式。整数借用仅供当前调用直接读写，写入要求独占借用，不能保存、转发或返回指针。无源码调用 `update(&mut x, &x)` 仍会报告 E401。尚未支持自定义资源跨库转移。
+[CFL2](../reference/ir-object.md) 统一了两种库的头部和函数编码。用 `--emit-lib` 生成可移植库，允许零到八个 `int`、`bool`、`&int`、`&mut int`、`&str`、`&[int]` 或 `&[int; N]` 参数，返回 `int` 或 `bool`。至少需要一个 `c def` 导出。索引用可选掩码记录类型及借用方式。字符串和整数切片借用仅支持 `len`，分别读取字节数和元素数。整数借用仅供当前调用直接读写，写入要求独占借用，不能保存、转发或返回指针。无源码调用 `update(&mut x, &x)` 仍会报告 E401。定长数组支持界内的常量下标读取，签名保留长度。私有泛型在生产端特化为整数或布尔实例，使用方只看到具体导出。尚未支持自定义资源跨库转移。
 
 在 Linux 上用 [Tea](../reference/tea.zh-CN.md#tea-jit) 配合 `--runner` 时，编译前会读取来宾 JIT 的文件头。可用 `qemu-aarch64 ./cfjit.aarch64 --print-target` 确认架构。操作系统或系统调用架构不匹配时，需为该目标重新生成运行时库。
 

@@ -115,7 +115,7 @@ qemu-aarch64 ./cfjit.aarch64 x.cflib
 tea jit x.cf --runner qemu-aarch64 --jit ./cfjit.aarch64
 ```
 
-Linux 上 `cfjit` 从自身可执行文件识别架构。QEMU 下 `--print-target` 输出 `aarch64-linux`。显式传入 `--target=aarch64` 时会核对架构。保留 Linux 系统调用的运行时库也必须匹配，否则加载器要求重新编译。映像(`ir/src/image.cf` 的 `make_image`)按目标写:外部函数的桩是 16 字节(`adrp x16, 槽`、`ldr x16, [x16, #lo12]`、`br x16`、`nop`),`cf_syscall` 用 `ld/src/stub.cf` 的那张表,重定位按类型(283/282/275/277)填进指令。映像的基址是页对齐的,所以用映像内的偏移就够。没有刷指令缓存的调用:Linux 在页变成可执行(`mprotect`)时让指令缓存看到新代码。
+Linux 上 `cfjit` 从自身可执行文件识别架构。QEMU 下 `--print-target` 输出 `aarch64-linux`。显式传入 `--target=aarch64` 时会核对架构。保留 Linux 系统调用的运行时库也必须匹配，否则加载器要求重新编译。映像(`ir/src/image.cf` 的 `make_image`)按目标写:外部函数的桩是 16 字节(`adrp x16, 槽`、`ldr x16, [x16, #lo12]`、`br x16`、`nop`),`cf_syscall` 用 `ir/src/stub.cf` 的那张表,重定位按类型(283/282/275/277)填进指令。映像的基址是页对齐的,所以用映像内的偏移就够。没有刷指令缓存的调用:Linux 在页变成可执行(`mprotect`)时让指令缓存看到新代码。
 
 测试:`jit/tests/compare.sh` 加环境变量 `JITRUN=qemu-aarch64 CFLIBARGS=--target=aarch64-linux`,把各阶段的 `tests/` 在原生和 aarch64 `cfjit` 下各跑一遍比较;lexer、parser、sema、types、own、ir 的用例全部一致。静态运行时多了 `fmod`(`FRem` 在 aarch64 上是对 `fmod` 的调用,x86 上是 `fprem`)。
 

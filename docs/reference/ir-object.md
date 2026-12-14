@@ -7,7 +7,7 @@ variants of a source file. Either command replaces the final `.cf` with
 
 | Profile | Producer | Consumers |
 |---|---|---|
-| Portable | `coffee2 scale.cf --emit-lib` | `-I scale.cflib` on Linux, `-c`, `--emit-obj`, Linux x86-64 `--shared`, JIT |
+| Portable | `coffee2 scale.cf --emit-lib` | `-I scale.cflib` on Linux, `-c`, `--emit-obj`, Linux `--shared` (x86-64, AArch64, RV64), JIT |
 | Runtime | `coffee2 app.cf --emit-lib=runtime` | `cfjit app.cflib`, workers and embedding APIs for the matching OS and any recorded syscall CPU |
 
 For runtime debug information, add `-g` and keep `app.cflib.map` beside
@@ -41,9 +41,11 @@ at byte 12. Each function, including each private helper, has one entry.
 | Field | Encoding |
 |---|---|
 | Body length | u32, excluding the directory entry |
-| Signature | u8 with arity 0–8 in bits 0–3 and a boolean result in bit 7 |
+| Signature | u8 with arity 0–8 or escape 15 in bits 0–3 and a boolean result in bit 7 |
 | Export length | u8, zero for a private function |
-| Parameter masks | One u8 for each set flag in descending order. Bit 6 selects `bool`, bit 5 selects `&int`, bit 4 selects `&mut int` |
+| Extended signature | Only for escape 15. One u8 with arity 0–8 in bits 0–3, `&str` flag in bit 4, `&[int]` flag in bit 5 and `&[int; N]` flag in bit 6. At least one flag is required and bit 7 must be zero. |
+| Parameter masks | One u8 per present mask. Start with signature flags 6, 5 and 4 for `bool`, `&int` and `&mut int`, then extended flags 4, 5 and 6 for `&str`, `&[int]` and fixed arrays. |
+| Array lengths | One little-endian u32 for each fixed-array bit in parameter order. Counts range from 1 to 268435455. The reader checks the selected body's parameter lengths and constant element offsets. |
 | Export | Identifier bytes without terminator |
 
 Bit zero in each mask describes the first argument. Present masks must
@@ -51,8 +53,13 @@ be nonempty, disjoint and confined to the declared arity. Other parameters
 and results are `int`. The [producer](../../coffee/ir/src/cflib_emit.cf)
 checks source types before lowering. The [reader](../../coffee/ir/src/portable_ir.cf)
 checks the selected entry representations, loads, stores and direct calls.
-Borrowed arguments permit direct integer reads and exclusive writes.
-Returning or forwarding a borrow is outside this profile.
+Integer borrows permit direct reads and exclusive writes.
+[Read-only views](../../coffee/ir/tests/portable_views.md) permit only
+the length load. A string stores its byte count eight bytes before the
+text pointer. An integer slice stores its element count eight bytes after
+the descriptor address. Neither parameter grants element access.
+[Fixed arrays](../../coffee/ir/tests/portable-arrays.md) allow aligned, in-range
+constant element reads. Returning or forwarding a borrow is outside this profile.
 
 Bodies follow in ordinal order. Prefix sums of their lengths give direct
 offsets. Calls use the callee ordinal. Private names, stored function

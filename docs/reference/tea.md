@@ -7,7 +7,7 @@
 ## Portable libraries
 
 On Linux, `tea build --lib` emits `target/build/<package>.cflib` for
-[self-contained functions with scalar results and optional integer borrows](../architecture/cflib.md). To use a
+[self-contained functions with scalar results and integer borrows, length views or fixed arrays](../architecture/cflib.md). To use a
 file without its source, declare it under `[dependencies]`.
 
 ```toml
@@ -18,9 +18,18 @@ scale = { path = "vendor/scale.cflib", link = "static" }
 Import `from scale import scale of c`. The filename stem identifies the
 module. `tea lock` records a SHA-256 digest. Builds, checks and the LSP
 receive a file-valued `-I`. Omit `link` for the same static choice.
-Version constraints, shared binding and `pack --deps` for these binary
-dependencies are unsupported. Publish a closed library without external
-dependencies. A consumer can still use other source packages.
+On Linux x86-64, AArch64 or RV64 with the full native toolchain, choose `link = "shared"`
+for a [startup dependency](../../coffee/tea/README.md#shared-portable-libraries).
+Run `tea lock` and `tea run --locked`. Deploy the executable alongside its
+`lib<module>-<sha256>.so` files. The linker writes a `$ORIGIN` runpath.
+Different libraries may use different modes. Conflicting modes for one
+library fail resolution. Shared builds need the host glibc loader.
+`check` and `lsp` read declarations without loading the library.
+`build --lib`, `jit` and `prof` reject shared inputs.
+
+Binary inputs do not support version constraints or `pack --deps`.
+Publish a closed library without external dependencies. A consumer can
+still use other source packages.
 
 ## Select dependencies and features
 

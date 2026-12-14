@@ -48,13 +48,42 @@ let ld_arch: int = 0
 def set_ld_arch(a: int) -> void:
     ld_arch = a
 
-# The ELF machine number of the architecture (x86-64 62, aarch64 183).
+# ELF e_machine for the selected Linux backend.
 def machine_of(arch: int) -> int:
     if arch == 1:
         return 183
     if arch == 2:
         return 243
     return 62
+
+# Keep the layout, program headers and table writer in agreement.
+def dyn_interp() -> str:
+    if ld_arch == 1:
+        return "/lib/ld-linux-aarch64.so.1"
+    if ld_arch == 2:
+        return "/lib/ld-linux-riscv64-lp64d.so.1"
+    return "/lib64/ld-linux-x86-64.so.2"
+
+def dyn_stub_size() -> int:
+    if ld_arch == 0:
+        return 8
+    return 12
+
+def elf_load_align(dynamic: bool) -> int:
+    # AArch64 glibc can run on 4, 16 or 64 KiB pages. ADRP always uses 4 KiB.
+    if dynamic and ld_arch == 1:
+        return 65536
+    return 4096
+
+# Identify a supported ELF64 DSO independently of the active link. RV64
+# accepts the RVC flag in system libraries but requires the LP64D ABI.
+def dyn_machine(data: &Txt) -> int:
+    if data.n < 64 or data.n > len(data.b) or rd32(data, 0) != 0x464c457f or data.b[4] != 2 or data.b[5] != 1 or data.b[6] != 1 or rd16(data, 16) != 3:
+        return 0
+    let machine = rd16(data, 18)
+    if machine == 62 or machine == 183 or (machine == 243 and (rd32(data, 48) & 6) == 4):
+        return machine
+    return 0
 
 # Only backend-emitted forms are eligible for replay. A full link also
 # accepts external objects. An RV call always covers both instructions.
@@ -181,7 +210,7 @@ class Linker:
     # how many section headers `add_symbols` wrote
     nshdr: int
     live: buf<int>
-    # ---- dynamic linking (x86-64): names the shared libraries define, and what the program imports
+    # ---- dynamic linking: names the shared libraries define, and what the program imports
     dyn_on: bool
     g_dyn: Col
     dyn_ix: Col
@@ -462,18 +491,29 @@ class Linker:
                     self.r_sym.push(sym0 + (info >> 32))
                     self.r_add.push(rd64(&self.blob, e + 16))
 
-    # Adds the shared library `data` (an x86-64 ELF `.so`): the global names it defines can satisfy
-    # what the objects leave undefined, which the executable then imports.
+    # Inspection without a dynamic link can collect exports for any backend.
+    # When linking, only definitions for the selected machine can satisfy imports.
     def add_shared(mut self, data: &Txt, who: &Txt) -> void:
-        if data.n < 64 or data.b[0] != 127 or data.b[1] != 69 or data.b[2] != 76 or data.b[3] != 70 or rd16(data, 16) != 3 or rd16(data, 18) != 62:
-            self.err("not a shared library for x86-64:", who)
+        let machine = dyn_machine(data)
+        if machine == 0 or (self.dyn_on and machine != machine_of(ld_arch)):
+            self.err("not a shared library for the target machine:", who)
             return
         let shoff = rd64(data, 40)
         let shnum = rd16(data, 60)
+        if rd16(data, 58) != 64 or not ld_span(shoff, 64 * shnum, data.n):
+            self.err("invalid shared library section table:", who)
+            return
         let dsym = 0 - 1
         let dyn = 0 - 1
         for i in 0..shnum:
-            let ty = rd32(data, shoff + 64 * i + 4)
+            let header = shoff + 64 * i
+            let ty = rd32(data, header + 4)
+            if ty == 11 or ty == 6:
+                let strings = rd32(data, header + 40)
+                let names = shoff + 64 * strings
+                if strings >= shnum or rd32(data, names + 4) != 3 or not ld_span(rd64(data, names + 24), rd64(data, names + 32), data.n) or not ld_span(rd64(data, header + 24), rd64(data, header + 32), data.n):
+                    self.err("invalid shared library tables:", who)
+                    return
             if ty == 11:
                 dsym = i
             if ty == 6:
@@ -486,10 +526,15 @@ class Linker:
         if dyn >= 0:
             let h = shoff + 64 * dyn
             let at = rd64(data, h + 24)
-            let strs = rd64(data, shoff + 64 * rd32(data, h + 40) + 24)
+            let names = shoff + 64 * rd32(data, h + 40)
+            let strs = rd64(data, names + 24)
             for k in 0..rd64(data, h + 32) // 16:
                 if rd64(data, at + 16 * k) == 14:
-                    soname = cstr_at(data, strs + rd64(data, at + 16 * k + 8))
+                    let pos = rd64(data, at + 16 * k + 8)
+                    if pos < 0 or pos >= rd64(data, names + 32):
+                        self.err("invalid shared library name:", who)
+                        return
+                    soname = cstr_at(data, strs + pos)
         if soname.n == 0:
             let lo = 0
             for k in 0..who.n:
@@ -502,13 +547,18 @@ class Linker:
         self.so_count = self.so_count + 1
         let sh = shoff + 64 * dsym
         let at = rd64(data, sh + 24)
-        let strs = rd64(data, shoff + 64 * rd32(data, sh + 40) + 24)
+        let names = shoff + 64 * rd32(data, sh + 40)
+        let strs = rd64(data, names + 24)
         for k in 1..rd64(data, sh + 32) // 24:
             let e = at + 24 * k
             let info = data.b[e + 4]
             let bind = info >> 4
             if rd16(data, e + 6) != 0 and (bind == 1 or bind == 2) and (info & 15) != 6:
-                let w = cstr_at(data, strs + rd32(data, e))
+                let pos = rd32(data, e)
+                if pos >= rd64(data, names + 32):
+                    self.err("invalid shared symbol name:", who)
+                    return
+                let w = cstr_at(data, strs + pos)
                 let id = self.intern(&w)
                 if self.g_dyn.b[id] < 0:
                     self.g_dyn.b[id] = lib
@@ -529,12 +579,21 @@ class Linker:
         let n0 = self.dyn_ids.n
         for d in 0..n0:
             let id = self.dyn_ids.b[d]
-            if self.g_dty.b[id] == 1:
+            if self.g_dty.b[id] == 1 and self.dyn_alias.b[d] < 0:
                 for q in 0..self.nm_off.n:
-                    if q != id and self.g_dyn.b[q] == self.g_dyn.b[id] and self.g_dty.b[q] == 1 and self.g_dval.b[q] == self.g_dval.b[id] and self.g_dsz.b[q] == self.g_dsz.b[id] and self.dyn_ix.b[q] < 0 and self.g_def.b[q] < 0:
+                    if q == id or self.g_dyn.b[q] != self.g_dyn.b[id] or self.g_dty.b[q] != 1 or self.g_def.b[q] >= 0:
+                        continue
+                    if self.g_dval.b[q] != self.g_dval.b[id] or self.g_dsz.b[q] != self.g_dsz.b[id]:
+                        continue
+                    let other = self.dyn_ix.b[q]
+                    if other < 0:
                         self.dyn_ix.b[q] = self.dyn_ids.n
                         self.dyn_ids.push(q)
                         self.dyn_alias.push(d)
+                    elif other > d:
+                        # Both names were referenced. Keep their GOT slots
+                        # but allocate and relocate the first copy only.
+                        self.dyn_alias.b[other] = d
 
     # The import number of the undefined symbol `f`, or -1.
     def dyn_of(self, f: int) -> int:
@@ -602,8 +661,15 @@ class Linker:
 
     # ---- the start-up code --------------------------------------------------------------------
 
-    # When no input defines `_start`, adds a small one that calls `main(argc, argv)` and exits
-    # with its result (system call `exit`), so a program needs no C runtime.
+    def start_reloc(mut self, sec: int, at: int, ty: int, sym: int, addend: int) -> void:
+        self.r_sec.push(sec)
+        self.r_off.push(at)
+        self.r_type.push(ty)
+        self.r_sym.push(sym)
+        self.r_add.push(addend)
+
+    # Static programs call main and exit directly. Dynamic programs pass
+    # main, argc, argv, NULL, NULL, rtld_fini and stack_end to glibc.
     def add_start(mut self) -> void:
         let sid = self.find_def("_start")
         if sid >= 0:
@@ -625,7 +691,28 @@ class Linker:
             for k in 0..29:
                 code[k] = ms[k]
             call_at = 16
-        if self.dyn_on:
+        if self.dyn_on and ld_arch == 1:
+            # Clear FP/LR, save the loader callback in x5, read argc/argv
+            # from the initial stack and pass its aligned top in x6.
+            # ADRP/ADD x0, main then BL __libc_start_main via its import stub.
+            let arm = [0xaa1f03fd, 0xaa1f03fe, 0xaa0003e5, 0xf94003e1, 0x910023e2, 0x910003e6, 0xaa1f03e3, 0xaa1f03e4, 0x90000000, 0x91000000, 0x94000000, 0xd4200000]
+            code = new_buf(int, 48)
+            for k in 0..48:
+                code[k] = (arm[k // 4] >> (8 * (k % 4))) & 255
+            call_at = 32
+            call_ty = 275
+            call_add = 0
+        elif self.dyn_on and ld_arch == 2:
+            # Save a0 in a5, load argc/argv into a1/a2, keep sp in a6.
+            # LUI/ADDI a0, main then AUIPC/JALR __libc_start_main.
+            let riscv = [0x413, 0x50793, 0x13583, 0x810613, 0x10813, 0x693, 0x713, 0x537, 0x50513, 0x97, 0x80e7, 0x100073]
+            code = new_buf(int, 48)
+            for k in 0..48:
+                code[k] = (riscv[k // 4] >> (8 * (k % 4))) & 255
+            call_at = 28
+            call_ty = 26
+            call_add = 0
+        elif self.dyn_on:
             # xor ebp,ebp; mov r9,rdx; pop rsi; mov rdx,rsp; and rsp,-16; push rax; push rsp; xor r8d,r8d; xor ecx,ecx;
             # mov rdi,main; call *__libc_start_main@GOT; hlt
             let dy = [49, 237, 73, 137, 209, 94, 72, 137, 226, 72, 131, 228, 240, 80, 84, 69, 49, 192, 49, 201, 72, 199, 199, 0, 0, 0, 0, 255, 21, 0, 0, 0, 0, 244]
@@ -635,7 +722,7 @@ class Linker:
             call_at = 23
             call_ty = 11
             call_add = 0
-        if ld_arch == 1:
+        elif ld_arch == 1:
             # mov x29,#0; ldr x0,[sp]; add x1,sp,#8; bl main; mov x8,#94 (exit_group); svc #0
             let a64 = [29, 0, 128, 210, 224, 3, 64, 249, 225, 35, 0, 145, 0, 0, 0, 148, 200, 11, 128, 210, 1, 0, 0, 212]
             for k in 0..24:
@@ -643,7 +730,7 @@ class Linker:
             code = buf_resize(code, 24)
             call_ty = 283
             call_add = 0
-        if ld_arch == 2:
+        elif ld_arch == 2:
             # mv s0,zero; ld a0,[sp]; addi a1,sp,8; auipc ra; jalr ra (call main); li a7,94 (exit_group); ecall
             let rv = [19, 4, 0, 0, 3, 53, 1, 0, 147, 5, 129, 0, 151, 0, 0, 0, 231, 128, 0, 0, 147, 8, 224, 5, 115, 0, 0, 0]
             code = new_buf(int, 28)
@@ -683,11 +770,7 @@ class Linker:
         self.y_nm.push(self.intern(&m))
         self.declare(sym0)
         self.declare(sym0 + 1)
-        self.r_sec.push(sec0)
-        self.r_off.push(call_at)
-        self.r_type.push(call_ty)
-        self.r_sym.push(sym0 + 1)
-        self.r_add.push(call_add)
+        self.start_reloc(sec0, call_at, call_ty, sym0 + 1, call_add)
         if self.dyn_on:
             # the C library starts the program: a second symbol, reached through the GOT
             let ls = txt_of("__libc_start_main")
@@ -700,11 +783,14 @@ class Linker:
             self.y_sec.push(no_sec())
             self.y_nm.push(self.intern(&ls))
             self.declare(sym0 + 2)
-            self.r_sec.push(sec0)
-            self.r_off.push(29)
-            self.r_type.push(9)
-            self.r_sym.push(sym0 + 2)
-            self.r_add.push(0 - 4)
+            if ld_arch == 1:
+                self.start_reloc(sec0, call_at + 4, 277, sym0 + 1, 0)
+                self.start_reloc(sec0, call_at + 8, 283, sym0 + 2, 0)
+            elif ld_arch == 2:
+                self.start_reloc(sec0, call_at + 4, 27, sym0 + 1, 0)
+                self.start_reloc(sec0, call_at + 8, 19, sym0 + 2, 0)
+            else:
+                self.start_reloc(sec0, 29, 9, sym0 + 2, -4)
 
     # When some input needs `cf_syscall(n, a, b, c, d, e, f)` and none defines it, adds the
     # function: the C calling convention moved into the registers of the `syscall` instruction.
@@ -965,12 +1051,13 @@ class Linker:
         if self.dyn_on:
             self.gsize[0] = align_to(self.gsize[0], 16)
             self.d_stub = self.gsize[0]
-            self.gsize[0] = self.gsize[0] + 8 * ndyn
+            self.gsize[0] = self.gsize[0] + dyn_stub_size() * ndyn
         # GOT slots, after the read-only sections
         self.ngot = ndyn
         for r in 0..self.r_type.n:
             let ty = self.r_type.b[r]
-            if (ty == 9 or ty == 41 or ty == 42) and self.sc_grp.b[self.r_sec.b[r]] >= 0:
+            let got = (ld_arch == 0 and (ty == 9 or ty == 41 or ty == 42)) or (ld_arch == 1 and (ty == 311 or ty == 312))
+            if got and self.sc_grp.b[self.r_sec.b[r]] >= 0:
                 let f = self.final_sym(self.r_sym.b[r])
                 if self.y_got.b[f] < 0 and self.dyn_of(f) < 0:
                     self.y_got.b[f] = self.ngot
@@ -1012,10 +1099,11 @@ class Linker:
                     self.galign[3] = 16
             else:
                 self.cp_off.push(0 - 1)
+        let page = elf_load_align(self.dyn_on)
         for g in 0..4:
-            if self.galign[g] > 4096:
+            if self.galign[g] > page:
                 self.msg("section alignment over a page")
-                self.galign[g] = 4096
+                self.galign[g] = page
         # the file: headers and text, rodata, data + bss; each piece starts at the same place
         # modulo the page size in the file and in memory
         let has_ro = self.gsize[1] > 0
@@ -1038,7 +1126,7 @@ class Linker:
         self.sg_flags.push(5)
         if has_ro:
             let off = align_to(end_f, self.galign[1])
-            let rva = align_to(end_r, 4096) + off % 4096
+            let rva = align_to(end_r, page) + off % page
             self.gbase[1] = rva
             if not self.dyn_on:
                 self.got_rva = rva + got_off
@@ -1051,7 +1139,7 @@ class Linker:
             self.sg_flags.push(4)
         if has_data:
             let off = align_to(end_f, self.galign[2])
-            let rva = align_to(end_r, 4096) + off % 4096
+            let rva = align_to(end_r, page) + off % page
             self.gbase[2] = rva
             if self.dyn_on:
                 self.got_rva = rva + self.d_got
@@ -1123,7 +1211,7 @@ class Linker:
             self.dyn_str.put_byte(0)
         let g = self.gsize[1]
         self.d_interp = g
-        g = align_to(g + 28, 8)
+        g = align_to(g + len(dyn_interp()) + 1, 8)
         self.d_hash = g
         g = align_to(g + 4 * (3 + nsym), 8)
         self.d_sym = g
@@ -1164,7 +1252,7 @@ class Linker:
             if d >= 0:
                 if self.cp_off.n > d and self.cp_off.b[d] >= 0:
                     return base + self.gbase[3] + self.cp_off.b[d]
-                return base + self.gbase[0] + self.d_stub + 8 * d
+                return base + self.gbase[0] + self.d_stub + dyn_stub_size() * d
             return 0
         if sec == abs_sec():
             return self.y_val.b[f]

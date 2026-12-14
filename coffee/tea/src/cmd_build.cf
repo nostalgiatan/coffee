@@ -12,6 +12,7 @@
 from std.process import Command
 from libc import fflush of c
 from build_args import *
+from shared_link import compile_shared
 from std.sha256 import sha256
 
 def compiler_selection(cmd: &mut Command, s: &Selection) -> void:
@@ -63,10 +64,15 @@ def run_build(a: &Args) -> int:
     let pr = selected_project(False, b.mode, &mut b.selection)
     if pr.bad:
         return 1
+    let shared = pr.portable.shared and not b.check
+    if shared and b.lib:
+        say("tea: build --lib cannot include shared .cflib dependencies\n")
+        return 1
     let cmd = Command.new(txt_str(&b.compiler))
     cmd.arg(txt_str(&pr.main))
-    compiler_includes(&mut cmd, &b.inc)
-    compiler_includes(&mut cmd, &pr.inc)
+    b.inc.put_all(&pr.inc)
+    if not shared:
+        compiler_includes(&mut cmd, &b.inc)
     compiler_selection(&mut cmd, &b.selection)
     if b.level.n > 0:
         cmd.arg(txt_str(&b.level))
@@ -95,24 +101,28 @@ def run_build(a: &Args) -> int:
             out += ".cflib"
         # Some targets (including PE) have no incremental linker. On the
         # host, never share parsed modules or objects across feature sets.
-        if not b.whole and b.selection.target.n == 0:
+        if not shared and not b.whole and b.selection.target.n == 0:
             if b.selection.enabled.n > 0:
                 cache += "-" + sha256(&txt_str(&b.selection.enabled))
             if not target_directory(&cache):
                 return 1
             cmd.arg("--incremental")
             cmd.arg(f"target/{cache}")
-    cmd.arg("-o")
+    if not shared:
+        cmd.arg("-o")
     let rc = 0
-    if not b.check and not b.lib and (b.selection.enabled.n > 0 or b.selection.target.n > 0 or not b.selection.defaults or not b.compiler.is("coffee2")):
+    if shared:
+        rc = compile_shared(&mut cmd, &b.compiler, &b.inc, &pr.portable, &out)?
+    elif not b.check and not b.lib and (b.selection.enabled.n > 0 or b.selection.target.n > 0 or not b.selection.defaults or not b.compiler.is("coffee2")):
         rc = compile_selected(&mut cmd, &out)?
     else:
         cmd.arg(out)
         rc = cmd.run()?
     if rc != 0:
-        say(f"tea: {txt_str(&b.compiler)} exited {rc}\n")
+        if not shared:
+            say(f"tea: {txt_str(&b.compiler)} exited {rc}\n")
         return 1
-    if not a.is(1, "run"):
+    if not a.get(1).is("run"):
         return 0
     let program = Command.new(out)
     for i in b.rest..a.n:

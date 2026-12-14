@@ -1,0 +1,108 @@
+from cflib_emit import *
+
+def generic_lib(src: str, opt: int) -> Txt:
+    return build_portable_ast(parse_flat(src), opt)
+
+def generic_exports(opt: int) -> int:
+    let src = "def identity<T>(take x: T) -> T:\n    return x\n"
+    src += "def relay<U>(take x: U) -> U:\n    return identity(take x)\n"
+    src += "def first<A, B>(take a: A, b: B) -> A:\n    return a\n"
+    src += "def unused<T>(x: T) -> int:\n    return 5\n"
+    src += "c def step(x: int) -> int:\n    return relay(x) + identity(2)\n"
+    src += "c def choose(flag: bool, x: int) -> bool:\n    return first(relay(flag), x)\n"
+    let data = generic_lib(src, opt)
+    let x = cfl_index(&data)
+    # Two concrete exports, two instances each of identity and relay, one
+    # of first. The repeated identity(int) and unused template add no rows.
+    if x.count != 7 or not x.declarations().is("c def step(p0: int) -> int:\nc def choose(p0: bool, p1: int) -> bool:\n"):
+        return 1
+    let ints = 0
+    let bools = 0
+    let mixed = 0
+    for i in 0..x.count:
+        if x.names[i].n == 0:
+            if x.arity[i] == 1 and x.bools[i] == 0:
+                ints += 1
+            elif x.arity[i] == 1 and x.bools[i] == 257:
+                bools += 1
+            elif x.arity[i] == 2 and x.bools[i] == 257:
+                mixed += 1
+    if ints != 2 or bools != 2 or mixed != 1:
+        return 2
+    let lw = new_lower()
+    if load_portable(&data, &mut lw, &txt_word("step")) != 0 or (opt == 0 and lw.lib.nf != 3):
+        return 3
+    lw.generate()
+    if lw.ver_err != 0 or lw.mc_err != 0 or lw.object().n == 0:
+        return 4
+    let private = new_lower()
+    if load_portable(&data, &mut private, &txt_word("identity")) == 0:
+        return 5
+    let all = new_lower()
+    if read_cflib(&data, &mut all) != 0 or (opt == 0 and all.lib.nf != 7):
+        return 6
+    return 0
+
+def generic_recursion(opt: int) -> int:
+    let src = "def repeat<T>(take x: T, n: int) -> T:\n    if n == 0:\n        return x\n    return repeat(take x, n - 1)\n"
+    src += "c def size(s: &str) -> int:\n    return repeat(len(s), 2)\n"
+    let data = generic_lib(src, opt)
+    let x = cfl_index(&data)
+    let lw = new_lower()
+    if x.count != 2 or not x.declarations().is("c def size(p0: &str) -> int:\n") or read_cflib(&data, &mut lw) != 0:
+        return 7
+    return 0
+
+# Both branches return a value. At -O0 the unreachable edge after the
+# first return used to carry an undefined i8 to the second return.
+def generic_branch(opt: int) -> int:
+    let src = "def pick<T>(flag: bool, take a: T, take b: T) -> T:\n    if flag:\n        return a\n    return b\n"
+    src += "c def either(a: bool, b: bool) -> bool:\n    return pick(a, True, b)\n"
+    let data = generic_lib(src, opt)
+    let x = cfl_index(&data)
+    let lw = new_lower()
+    if x.count != 2 or x.bools[1] != 263 or read_cflib(&data, &mut lw) != 0:
+        return 8
+    return 0
+
+def generic_rejections(opt: int) -> int:
+    # Keep a valid export, so dropping an invalid public template fails.
+    let ok = "c def entry() -> int:\n    return 42\n"
+    if generic_lib(ok + "c def exposed<T>(take x: T) -> T:\n    return x\n", opt).n != 0:
+        return 9
+    if generic_lib(ok + "c def phantom<T>(x: int) -> int:\n    return x\n", opt).n != 0:
+        return 10
+    if generic_lib("c def exposed<T>(take x: T) -> T:\n    return x\nc def entry() -> int:\n    return exposed(42)\n", opt).n != 0:
+        return 11
+    if generic_lib(ok + "def bad<T>(x: T, y: u8) -> int:\n    return 1\n", opt).n != 0:
+        return 12
+    if generic_lib(ok + "def bad<T>(x: &T) -> int:\n    return 1\n", opt).n != 0:
+        return 13
+    let ignore = "def ignore<T>(x: T) -> int:\n    return 42\n"
+    if generic_lib(ignore + "c def entry() -> int:\n    return ignore(u8(1))\n", opt).n != 0:
+        return 14
+    if generic_lib(ignore + "c def entry() -> int:\n    let word: u64 = 1\n    return ignore(word)\n", opt).n != 0:
+        return 15
+    if generic_lib(ignore + "c def entry(x: &int) -> int:\n    return ignore(x)\n", opt).n != 0:
+        return 16
+    if generic_lib(ignore + "c def entry(x: str) -> int:\n    return ignore(len(x))\n", opt).n != 0:
+        return 17
+    if generic_lib(ignore + "c def entry() -> int:\n    return ignore(1.5)\n", opt).n != 0:
+        return 18
+    if generic_lib("def grow<T>(x: T) -> int:\n    return grow(&x)\nc def entry() -> int:\n    return grow(1)\n", opt).n != 0:
+        return 19
+    return 0
+
+def main() -> int:
+    for opt in 0..2:
+        let rc = generic_exports(opt)
+        if rc == 0:
+            rc = generic_recursion(opt)
+        if rc == 0:
+            rc = generic_branch(opt)
+        if rc == 0:
+            rc = generic_rejections(opt)
+        if rc != 0:
+            say(f"portable generic check {rc} failed at -O{opt}\n")
+            return rc
+    return 0

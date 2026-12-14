@@ -1,0 +1,261 @@
+# Import the driver in this module so its main and the tool entry point
+# remain separate. Reuse its parser, object naming, item table and linker.
+from main import *
+from graph_core import *
+
+class GraphCache:
+    ld: Linker
+    sizes: buf<int>
+    refs: DependencyGraph
+    keys: DependencyGraph
+    evidence: Txt
+
+# The first 68 bytes hold context, output digest and unit/runtime count.
+# Match source rows in discovery order and compare every negative probe
+# with the fresh resolver. Never use manifest paths to open a file.
+def probe_end(fl: &Flat, data: &Txt) -> int:
+    let p = 68
+    let missing = new_txt()
+    # The last import can hit a previously loaded file after failed
+    # candidates. Such probes have no following positive source row.
+    for u in 0..fl.nunit + 1:
+        while p < data.n and data.b[p] == '-':
+            let end = find_in(data, p, data.n, "\n")
+            if end < 0:
+                return -1
+            binding_append(&mut missing, data, p, end + 1)
+            p = end + 1
+        if u == fl.nunit:
+            break
+        let path = fl.unit_name(u)
+        let end = p + 33 + path.n
+        if end >= data.n or data.b[p] != '+' or data.b[end] != 10 or not slice(data, p + 33, end).same(&path) or not slice(data, p + 1, p + 33).same(&file_digest(&path)):
+            say(f"error: source or resolution mismatch at {txt_str(&path)}\n")
+            return -1
+        p = end + 1
+    if not missing.same(&fl.modules.probes):
+        say("error: different search probes, check cwd and ordered -I paths\n")
+        return -1
+    return p
+
+# Check all linked objects, including the optional formatting runtime and
+# the final minrt. Only the source prefix has a corresponding Coffee unit.
+def read_objects(fl: &Flat, dir: &Txt, data: &Txt, start: int, modular: bool, ld: &mut Linker, sizes: &mut buf<int>) -> bool:
+    let count = get_offset(data, 64)
+    if count < fl.nunit or count > fl.nunit + 1:
+        return False
+    let tail = new_txt()
+    let state = cache_path(dir, &txt_of("state"), "")
+    if not record_artifact(&mut tail, &state, &file_digest(&state)):
+        return False
+    let units = new_txt()
+    if modular:
+        units = read_record(&unit_manifest_path(dir))
+        if units.n < 25 or not slice(&units, 0, 13).is("CFL2-units-1\n") or cfl_word(&units, 13) != ld_arch:
+            say("error: missing or incompatible modules.manifest\n")
+            return False
+    let at = 25
+    let keys = new_txt()
+    for u in 0..count + 1:
+        let name = txt_of("minrt")
+        if u < fl.nunit:
+            name = object_name(&fl.unit_name(u))
+        elif u < count:
+            name = txt_of("runtime")
+        let path = cache_path(dir, &name, ".o")
+        let key = cache_path(dir, &name, ".key")
+        let rt = cache_path(dir, &name, ".rt")
+        let obj = read_file(&path)
+        let receipt = read_sidecar(&key, 65)
+        let flag = read_sidecar(&rt, 1)
+        if obj.n <= 0 or receipt.n != 65 or flag.n != 1 or (flag.b[0] != '0' and flag.b[0] != '1') or receipt.b[64] != flag.b[0] or not binding_equal(&receipt, 32, &cache_digest(&obj), 0):
+            say(f"error: invalid object or receipt for {txt_str(&path)}\n")
+            return False
+        let src = slice(&receipt, 0, 32)
+        if modular:
+            # A module's object receipt binds the optimized IR receipt.
+            # Reconstruct the source key only after checking both layers.
+            let rec = read_record(&cache_path(dir, &name, ".cflib.key"))
+            if rec.n != 65 or not cache_digest(&rec).same(&src) or rec.b[64] != flag.b[0]:
+                return False
+            if units.n - at < name.n + 36 or cfl_word(&units, at) != name.n:
+                return False
+            at += 4
+            if not slice(&units, at, at + name.n).same(&name):
+                return False
+            at += name.n
+            let digest = slice(&rec, 32, 64)
+            if not slice(&units, at, at + 32).same(&digest) or not file_digest(&cache_path(dir, &name, ".cflib")).same(&digest):
+                return False
+            at += 32
+            src = slice(&rec, 0, 32)
+        if u < fl.nunit:
+            sizes[u] = obj.n
+            keys.put_all(&src)
+            keys.put_byte(10)
+        record_artifact(&mut tail, &path, &slice(&receipt, 32, 64))
+        record_artifact(&mut tail, &key, &cache_digest(&receipt))
+        record_artifact(&mut tail, &rt, &cache_digest(&flag))
+        let off = ld.blob.n
+        ld.blob.put_all(&obj)
+        ld.add_object(off, &path)
+        if ld.errs != 0 or ld.nin != u + 1:
+            return False
+    if modular and at != units.n:
+        return False
+    if not tail.same(&slice(data, start, data.n)) or not read_file(&state).same(&cache_digest(&keys)):
+        return False
+    ld.add_start()
+    ld.add_syscall()
+    ld.check_undefined()
+    let entry = ld.find_def("_start")
+    if ld.errs != 0 or entry < 0:
+        return False
+    ld.gc(entry)
+    return True
+
+# Decode the sealed ownership suffix against the current hoisted AST.
+# Item ordinals by themselves have no stable meaning across edits.
+def load_references(fl: &Flat, tree: &Ast, dir: &Txt, manifest: &Txt, end: int, cache: &mut GraphCache) -> bool:
+    let ch = slice(manifest, 0, 32)
+    if fl.cfg.debug:
+        ch.put_all(&cache_digest(&fl.units))
+        ch.put_all(&cache_digest(&fl.out))
+        ch.put_all(&cache_digest(&slice(manifest, 68, end)))
+    let plan = own_plan(&ch, &fl.units, &fl.cfc_str())
+    let it = build_items(fl, tree, fl.nunit, &mut plan)
+    let spans = unit_spans(fl, tree, fl.nunit)
+    let bodies = unit_bodies(tree, &spans)
+    let saved = read_record(&cache_path(dir, &txt_of("ownership"), ""))
+    let base = plan.prefix_size(&bodies)
+    let table = reference_table(&it, tree, &ch, &fl.units)
+    let rows = reference_rows(&saved, base, &table, &it, fl.nunit)
+    if len(rows) == 0 or not binding_equal(&saved, 0, &plan.shape.hex(), 0) or not slice(&saved, 32, 32 + bodies.n).same(&bodies):
+        return False
+    # Mirror unit_keys: follow item interfaces, never all declarations
+    # of a referenced file. main additionally initializes every global.
+    let entry = new_buf(int, fl.nunit)
+    let globals = new_col()
+    for x in 0..it.count:
+        let node = it.node[x]
+        if tree.kind[node] == int(Nk.Fn) and tok_is(tree, item_name(tree, node), "main"):
+            entry[it.unit[x]] = 1
+        if tree.kind[node] == int(Nk.Let):
+            globals.push(x)
+    let seen = new_buf(int, it.count)
+    let pending = new_col()
+    for u in 0..fl.nunit:
+        pending.n = 0
+        let p = rows[u] + 4
+        while p < rows[u + 1]:
+            let x = get_offset(&saved, p)
+            let v = it.unit[x]
+            cache.refs.add(u, v)
+            pending.push(x)
+            seen[x] = u + 1
+            let tok = item_name(tree, it.node[x])
+            cache.evidence.put(&f"item\t{u}\t{v}\t{fl.src_of_line(tree.toks.line[tok])}\t{json_word(tree, tok)}\n")
+            p += 4
+        if entry[u] != 0:
+            for k in 0..globals.n:
+                let x = globals.b[k]
+                if it.unit[x] != u and seen[x] != u + 1:
+                    pending.push(x)
+                    seen[x] = u + 1
+        while pending.n > 0:
+            pending.n -= 1
+            let x = pending.b[pending.n]
+            cache.keys.add(u, it.unit[x])
+            for k in it.m_at[x]..it.m_at[x + 1]:
+                let y = it.m_list[k]
+                if it.unit[y] != u and seen[y] != u + 1:
+                    pending.push(y)
+                    seen[y] = u + 1
+    return True
+
+def cache_graph(fl: &Flat, tree: &Ast, dir: &Txt, modular: bool, cache: &mut GraphCache) -> bool:
+    let manifest = read_record(&manifest_path(dir))
+    if manifest.n <= 68:
+        say("error: missing or corrupt build.manifest, use a self-contained static --incremental build\n")
+        return False
+    let end = probe_end(fl, &manifest)
+    if end < 0:
+        return False
+    if not read_objects(fl, dir, &manifest, end, modular, &mut cache.ld, &mut cache.sizes):
+        say("error: incompatible incremental objects, manifest or state\n")
+        return False
+    if not load_references(fl, tree, dir, &manifest, end, cache):
+        say("error: ownership table does not match this source graph and configuration\n")
+        return False
+    return True
+
+# The linker's input tables are contiguous. Retain both the edges in
+# emitted objects and those reached by section GC from the actual entry.
+def symbol_graph(ld: &Linker, fl: &Flat, tree: &Ast, objects: &mut DependencyGraph, live: &mut DependencyGraph, code: &mut DependencyGraph, detail: bool) -> void:
+    let n = fl.nunit
+    let owner = new_buf(int, ld.y_sec.n)
+    let counts = new_buf(int, ld.y_sec.n)
+    let kept = new_buf(int, ld.y_sec.n)
+    for u in 0..ld.nin:
+        let end = ld.y_sec.n
+        if u + 1 < ld.nin:
+            end = ld.in_sym0.b[u + 1]
+        for s in ld.in_sym0.b[u]..end:
+            owner[s] = u
+    # A relocation's original symbol index is local to the referring
+    # input. The final (possibly weak or common) definition can be remote.
+    for r in 0..ld.r_sym.n:
+        let s = ld.r_sym.b[r]
+        let u = owner[s]
+        let v = owner[ld.final_sym(s)]
+        if u == v or u >= n or v >= n:
+            continue
+        objects.add(u, v)
+        counts[s] += 1
+        if ld.live[ld.r_sec.b[r]] != 0:
+            live.add(u, v)
+            kept[s] += 1
+            let sec = ld.y_sec.b[ld.final_sym(s)]
+            if sec >= 0 and ld.group_of(sec) == g_text():
+                code.add(u, v)
+    if detail:
+        for s in 0..ld.y_sec.n:
+            if counts[s] > 0:
+                let name = ld.name_of(ld.y_nm.b[s])
+                let sec = ld.y_sec.b[ld.final_sym(s)]
+                let kind = "data"
+                if sec >= 0 and ld.group_of(sec) == g_text():
+                    kind = "code"
+                say(f"symbol\t{owner[s]}\t{owner[ld.final_sym(s)]}\t{counts[s]}\t{kept[s]}\t{kind}\t{txt_str(&name)}\n")
+        # Lower.global_sym names the storage, which can live outside the
+        # declaring file. Require a matching resolved definition.
+        let node = tree.child[tree.root]
+        while node >= 0:
+            if tree.kind[node] == int(Nk.Let) and tree.pa[node] >= 0:
+                let tok = tree.pa[node]
+                let name = f"coffee_g_{json_word(tree, tok)}"
+                let s = ld.find_def(&name)
+                let u = node_unit(fl, tree, node, n)
+                if u < n and s >= 0 and owner[s] < n:
+                    say(f"storage\t{u}\t{owner[s]}\t{fl.src_of_line(tree.toks.line[tok])}\t{name}\n")
+            node = tree.next[node]
+
+def import_graph(scope: &ModuleScope, n: int, detail: bool) -> DependencyGraph:
+    let edges = dependency_graph(n)
+    let rows = &scope.uses
+    for i in 0..rows.n:
+        let u = rows.owner[i]
+        let v = rows.target[i]
+        if v < 0:
+            continue
+        edges.add(u, v)
+        if detail:
+            let original = "*"
+            let local = "*"
+            if rows.local[i] >= 0:
+                local = scope.spelling(rows.local[i])
+                original = "@module"
+            if rows.remote[i] >= 0:
+                original = scope.spelling(rows.remote[i])
+            say(f"binding\t{u}\t{v}\t{rows.line[i]}\t{original}\t{local}\n")
+    return edges

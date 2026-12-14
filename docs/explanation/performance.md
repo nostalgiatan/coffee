@@ -2,6 +2,45 @@
 
 <a id="coffee-编译器性能实测"></a>
 
+<a id="modular-measurements"></a>
+
+## Modular bootstrap and edits · 2026-12-14
+
+The x86-64 Linux bootstrap produced a 1,789,024-byte compiler with SHA-256
+`69cfcb93538d95f57fcae201f0c9db79232e2c79ee1ecca6b57384ed077445af`.
+The native-only profile measured 1,510,664 bytes. Both reached a fixed point.
+
+Four pairs used the same checkout of `2c5113f` on CPU 7, alternating which
+compiler ran first. Both ran `--static -j 1 --time` from the same directory,
+with separate caches. Each pair included a whole build, a warm hit, a change
+to the usage exit code from 2 to 3 and its reversal. Each edit compiled one
+unit. The output's exit status was checked each time. Both whole builds
+matched the baseline seed. These are wall-clock medians in milliseconds.
+
+| Operation | `2c5113f` | Modular toolchain |
+|---|---:|---:|
+| Whole build | 1551.5 | 1561.9 |
+| No source changes | 26.2 | 26.1 |
+| One-file edit | 165.8 | 160.4 |
+| Revert edit | 165.0 | 162.0 |
+
+The edit remains above the 100 ms target. The full-build difference is
+small relative to the observed spread. The earlier
+[isolated frontend comparison](../../coffee/driver/tests/test_module_sparse.md)
+uses a different sample set.
+
+A separate [source-free test](../architecture/modular-bootstrap.md) used
+the current compiler sources. Distribution contained 147 libraries totaling
+9,847,379 bytes plus the manifest. Using `--link-modules DIR --incremental CACHE --time`
+took 771.2 ms to generate and cache all native units and 168.9 ms to relink
+after moving the executable out of the way. These two numbers are single
+runs. Five subsequent hits with the executable present had a median of
+38.9 ms. Every result matched the original modular compiler byte for byte.
+The measurement excludes producing the libraries and any source edits.
+
+The existing 256-export benchmark still measured 56,787 bytes. Five samples
+of 100 decodes and ten generations gave median per-pass times of 1.246 ms
+and 2.260 ms on the same CPU. See the harness below.
 <a id="cfl2"></a>
 
 ## Binary library cost · 2026-12-14

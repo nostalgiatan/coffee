@@ -50,12 +50,13 @@ def version_matches(actual: &Txt, requirement: &Txt) -> bool:
 
 class DependencySpec:
     path: Txt
+    shared: bool
     version: Txt
     lo: int
     hi: int
 
 def empty_spec() -> DependencySpec:
-    return DependencySpec(path=new_txt(), version=new_txt(), lo=0, hi=0)
+    return DependencySpec(path=new_txt(), shared=False, version=new_txt(), lo=0, hi=0)
 
 def dep_space(t: &Txt, start: int, end: int) -> int:
     let i = start
@@ -101,8 +102,8 @@ def dependency_spec(t: &Txt, start: int, end: int) -> DependencySpec:
         if path.n == 0:
             return empty_spec()
         let hi = i + 1 + path.n
-        return DependencySpec(path=path, version=new_txt(), lo=i + 1, hi=hi)
-    # A .cflib is already built. Its only optional field is link="static".
+        return DependencySpec(path=path, shared=False, version=new_txt(), lo=i + 1, hi=hi)
+    # A portable library defaults to static binding.
     # Source packages keep their required version in the inline form.
     let spec = empty_spec()
     let linked = False
@@ -127,7 +128,11 @@ def dependency_spec(t: &Txt, start: int, end: int) -> DependencySpec:
             spec.version = cut(t, quote + 1, hi)
             if version_number(&spec.version, version_prefix(&spec.version)).major < 0:
                 return empty_spec()
-        elif key.is("link") and not linked and cut(t, quote + 1, hi).is("static"):
+        elif key.is("link") and not linked:
+            let mode = cut(t, quote + 1, hi)
+            if not mode.is("static") and not mode.is("shared"):
+                return empty_spec()
+            spec.shared = mode.is("shared")
             linked = True
         else:
             return empty_spec()

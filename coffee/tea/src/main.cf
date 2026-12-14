@@ -18,7 +18,10 @@
 from txt import *
 from cstr import *
 from files import *
-from args import *
+# Linux reuses the linker's /proc Args and cut via dynlink. The editor
+# and Windows retain the independent parse_args API in args.cf.
+from dynlink import *
+from arg_text import *
 from toml import *
 from project import *
 from deps import *
@@ -39,6 +42,12 @@ from cmd_prof import *
 from std.io import write_all_fd
 from libc import fflush of c
 
+def command_text(t: &Txt) -> str:
+    return argument_bytes(t)
+
+def printable(w: &Txt) -> bool:
+    return printable_argument(w)
+
 def usage() -> int:
     say("usage: tea <command> [options]\n\ncommands:\n  init    [NAME] create a project here\n  lock    snapshot local dependencies (--check verifies coffee.lock)\n  pack    [--deps] --to FILE archive local sources\n  unpack  FILE --to DIR extract a source archive\n  update  NAME --path DIR [--test] change a local dependency and refresh coffee.lock\n  lsp     [--test] [--locked] [-I DIR]... [--server PATH] start cflsp\n  deps    list local package sources (--test includes test dependencies)\n  std     install --from PATH --to PATH/std (local files only)\n  test    run the tests of this directory (--cache reuses successful results)\n  fmt     [--check] FILE.cf... format Coffee sources\n  check   verify the entry without linking or writing project outputs\n  build   [--lib] compile the entry of coffee.toml to an executable or .cflib\n  run     build, then run the program\n  jit     run through cfjit [--jit PATH] [--runner CMD] [--target NAME] [--no-run]\n  prof    profile the program (hot functions and lines)\n\nUse [--features a,b] [--no-default-features] [--target=TARGET] with build, check, run, test, lsp, deps or lock.\nUse --locked with build, check, run, test or lsp to verify coffee.lock first.\n")
     fflush(0)
@@ -48,41 +57,42 @@ def main() -> int:
     let a = read_args()
     if a.n < 2:
         return usage()
+    let command = a.get(1)
     # coffee2 uses newline-separated words and printable ASCII paths.
     for i in 2..a.n:
-        if a.is(i, "--"):
+        if a.get(i).is("--"):
             break
         if not printable(&a.get(i)):
-            if a.is(1, "lsp"):
+            if command.is("lsp"):
                 write_all_fd(2, "tea lsp: expected printable ASCII arguments\n")
             else:
                 say("tea: expected printable ASCII before --\n")
             return 2
-    if a.is(1, "init"):
+    if command.is("init"):
         return run_init(&a)
-    if a.is(1, "fmt"):
+    if command.is("fmt"):
         return run_fmt(&a)
-    if a.is(1, "lock"):
+    if command.is("lock"):
         return run_lock(&a)
-    if a.is(1, "pack"):
+    if command.is("pack"):
         return run_pack(&a)
-    if a.is(1, "unpack"):
+    if command.is("unpack"):
         return run_unpack(&a)
-    if a.is(1, "update"):
+    if command.is("update"):
         return run_update(&a)
-    if a.is(1, "lsp"):
+    if command.is("lsp"):
         return run_lsp(&a)
-    if a.is(1, "deps"):
+    if command.is("deps"):
         return run_deps(&a)
-    if a.is(1, "std"):
+    if command.is("std"):
         return run_std(&a)
-    if a.is(1, "test"):
+    if command.is("test"):
         return run_test(&a)
-    if a.is(1, "build") or a.is(1, "check") or a.is(1, "run"):
+    if command.is("build") or command.is("check") or command.is("run"):
         return run_build(&a)
-    if a.is(1, "jit"):
+    if command.is("jit"):
         return run_jit(&a)
-    if a.is(1, "prof"):
+    if command.is("prof"):
         return run_prof(&a)
     say("tea: unknown command\n")
     return usage()

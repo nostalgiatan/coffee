@@ -175,7 +175,7 @@ extracted SDK in PowerShell. The tests write new projects under the SDK.
 ## Bundled runtime
 
 Keep bootstrap code within the bundled runtime. Use `say` in
-[say.cf](coffee/lexer/src/say.cf) and the [file helpers](coffee/driver/src/files.cf)
+[say.cf](coffee/lexer/src/say.cf) and the [file helpers](coffee/ir/src/files.cf)
 for output and file access. Avoid dependencies on host stdio such as `printf`
 or `fopen`. When adding runtime functions, check `keep_off_runtime` in
 [lower.cf](coffee/ir/src/lower.cf) for symbol collisions. After editing

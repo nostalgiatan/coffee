@@ -1,0 +1,222 @@
+# Link real Coffee objects without changing the caller's architecture.
+# The cross-target checks run even when a QEMU user emulator is absent.
+from shared_elf import *
+from libc import system of c
+
+# Resolve probe via PT_DYNAMIC, independent of the section table.
+def probe_entry(so: &Txt, machine: int, flags: int) -> int:
+    if so.n < 344 or rd16(so, 16) != 3 or rd16(so, 18) != machine or rd32(so, 48) != flags or rd64(so, 24) != 0:
+        return -1
+    let perms = [5, 4, 6]
+    let page = 4096
+    if machine == 183:
+        page = 65536
+    let end = 0
+    for i in 0..3:
+        let p = 64 + i * 56
+        let start = rd64(so, p + 8)
+        if rd32(so, p) != 1 or rd32(so, p + 4) != perms[i] or start != rd64(so, p + 16) or rd64(so, p + 48) != page:
+            return -1
+        if start % page != 0 or start < end or not ld_span(start, rd64(so, p + 32), so.n):
+            return -1
+        end = start + rd64(so, p + 32)
+    let ph = 64 + 3 * 56
+    let dyn = rd64(so, ph + 8)
+    let tags = [4, 5, 6, 10, 11, 0]
+    if rd32(so, ph) != 2 or rd64(so, ph + 32) != 96 or not ld_span(dyn, 96, so.n):
+        return -1
+    for i in 0..len(tags):
+        if rd64(so, dyn + 16 * i) != tags[i]:
+            return -1
+    let hash = rd64(so, dyn + 8)
+    let strs = rd64(so, dyn + 24)
+    let sym = rd64(so, dyn + 40)
+    # Only twice and probe are public. Helpers and the global are hidden.
+    if rd32(so, hash + 4) != 3 or rd64(so, dyn + 72) != 24:
+        return -1
+    let entry = -1
+    let twice = False
+    for i in 1..3:
+        let s = sym + i * 24
+        let name = cstr_at(so, strs + rd32(so, s))
+        if rd32(so, s + 4) != 0x10012:
+            return -1
+        if name.is("probe"):
+            entry = rd64(so, s + 8)
+        if name.is("twice"):
+            twice = True
+    if not twice:
+        return -1
+    return entry
+
+# Map the unmodified DSO privately twice in a static Coffee guest. The
+# three PT_LOADs have equal offsets and RVAs, so each copy needs one
+# file mapping plus mprotect. Each copy must have independent state.
+def run_guest(cpu: str, so: &Txt, entry: int) -> bool:
+    if system(f"command -v qemu-{cpu} > /dev/null 2>&1") != 0:
+        say(f"skip qemu-{cpu} (not installed)\n")
+        return True
+    let ro = rd64(so, 64 + 56 + 8)
+    let data = rd64(so, 64 + 112 + 8)
+    let src = "def load(fd: int) -> int:\n"
+    src += f"    let p = syscall(222, 0, {so.n}, 1, 2, fd, 0)\n"
+    src += f"    if p <= 0 or syscall(226, p, {ro}, 5) != 0 or syscall(226, p + {data}, {so.n - data}, 3) != 0:\n        return 0\n"
+    src += f"    return p + {entry}\n"
+    src += f"def main() -> int:\n    let fd = syscall(56, -100, int(\"lib{cpu}.so\" as object), 0, 0)\n"
+    src += "    let a = load(fd)\n    let b = load(fd)\n    if a == 0 or b == 0 or a == b:\n        return 1\n"
+    src += "    if call_addr(a, 18) != 42 or call_addr(b, 3) != 12 or call_addr(a, 1) != 50:\n        return 2\n    return 0\n"
+    if not write_complete(&txt_of("guest.cf"), &txt_of(&src)):
+        return False
+    if system(f"coffee2 guest.cf --target={cpu}-linux --static --verify -j 1 -o guest-{cpu}") != 0:
+        return False
+    let rc = system(f"qemu-{cpu} ./guest-{cpu}")
+    say(f"qemu-{cpu} two mappings: status {rc}\n")
+    return rc == 0
+
+def reject_word(obj: &mut Txt, pos: int, value: int) -> int:
+    let old = rd32(obj, pos)
+    wr32(obj, pos, value)
+    let bad = link_shared_elf(obj).n != 0
+    wr32(obj, pos, old)
+    if bad or old == value:
+        say(f"missed mutation at {pos} to {value}\n")
+        return 1
+    return 0
+
+# Sign-extend the immediate fields to reconstruct a target from the
+# patched instruction bytes, independently of the linker's encoders.
+def decode_target(so: &Txt, at: int, arm: bool, call: bool) -> int:
+    let w = rd32(so, at)
+    if arm and call:
+        return at + ((w << 38) >> 36)
+    let next = rd32(so, at + 4)
+    if arm:
+        let pages = (((w >> 5) & 0x7ffff) << 2) | ((w >> 29) & 3)
+        return (at & -4096) + ((pages << 43) >> 31) + ((next >> 10) & 4095)
+    if (w & 127) != 0x17:
+        return -1
+    return at + (((w & 0xfffff000) << 32) >> 32) + ((next << 32) >> 52)
+
+# Exercise both inclusive limits of signed AUIPC + signed ADDI without
+# allocating a multi-gigabyte image. Failure must leave both words intact.
+def rv_limits() -> bool:
+    let pair = new_txt()
+    put32(&mut pair, 0x537)
+    put32(&mut pair, 0x50513)
+    let deltas = [-2147485696, 2147481599, -2147485697, 2147481600]
+    for i in 0..4:
+        let t = copy_txt(&pair)
+        let ok = shared_rv_pair(&mut t, 0, deltas[i], False)
+        if i < 2:
+            if not ok or decode_target(&t, 0, False, False) != deltas[i]:
+                return False
+        elif ok or not t.same(&pair):
+            return False
+    return True
+
+# Require real calls, globals and a nonzero addend into the literal pool.
+def check_fields(obj: &mut Txt, so: &Txt, arm: bool) -> int:
+    let sh = rd64(obj, 40)
+    let tab = rd64(obj, sh + 5 * 64 + 24)
+    let code = rd64(so, rd64(so, 40) + 64 + 24)
+    let call = 0
+    let pair = 0
+    let literal = False
+    let global_ref = False
+    let bad = 0
+    for i in 10..rd16(obj, 60):
+        let h = sh + 64 * i
+        if rd32(obj, h + 4) != 4:
+            continue
+        let start = rd64(obj, h - 64 + 24)
+        let r = rd64(obj, h + 24)
+        let end = r + rd64(obj, h + 32)
+        while r < end:
+            let off = start + rd64(obj, r)
+            let at = code + off - 64
+            let ty = rd32(obj, r + 8)
+            let e = tab + 24 * rd32(obj, r + 12)
+            let sec = rd16(obj, e + 6)
+            let dest = rd64(obj, e + 8) + rd64(obj, r + 16)
+            if sec == 2:
+                literal = dest > 0
+                dest += rd64(so, 64 + 56 + 8)
+            elif sec == 8:
+                global_ref = True
+                dest += rd64(so, 64 + 112 + 8)
+            else:
+                dest += code + rd64(obj, sh + 64 * sec + 24) - 64
+            let is_call = ty == 283 or ty == 19
+            let got = decode_target(so, at, arm, is_call)
+            if got != dest:
+                say(f"bad target at {at}: {got}, expected {dest}\n")
+                return 1
+            if is_call and call == 0:
+                call = r
+                bad += reject_word(obj, r, rd32(obj, r) + 1)
+                bad += reject_word(obj, r + 8, 2)
+                bad += reject_word(obj, r + 12, 1)
+                bad += reject_word(obj, r + 16, 4)
+                bad += reject_word(obj, off, rd32(obj, off) | 0x1000)
+                if not arm:
+                    bad += reject_word(obj, off + 4, 0)
+                    bad += reject_word(obj, r, rd64(obj, h - 64 + 32) - 4)
+            if not is_call:
+                if pair == 0:
+                    pair = r
+                    bad += reject_word(obj, r + 8, rd32(obj, r + 32))
+                    bad += reject_word(obj, r + 24, rd32(obj, r))
+                    bad += reject_word(obj, r + 32, 1)
+                    bad += reject_word(obj, r + 36, 0)
+                    bad += reject_word(obj, r + 40, rd32(obj, r + 16) + 1)
+                    # Matching addends that both leave the definition.
+                    let old = rd64(obj, r + 16)
+                    wr64(obj, r + 16, 0x7fffffff)
+                    bad += reject_word(obj, r + 40, 0x7fffffff)
+                    wr64(obj, r + 16, old)
+                    bad += reject_word(obj, off, rd32(obj, off) | 0x1000)
+                    bad += reject_word(obj, off + 4, rd32(obj, off + 4) ^ 1)
+                r += 24
+            r += 24
+    if call == 0 or pair == 0 or not literal or not global_ref:
+        return 1
+    return bad
+
+def check_target(cpu: str, machine: int, flags: int) -> int:
+    let cc = f"coffee2 --target={cpu}-linux --emit-obj --pic -O0 --verify -j 1"
+    if system(f"{cc} probe.cf -o {cpu}.o") != 0:
+        return 1
+    let obj = read_file(&txt_of(&f"{cpu}.o"))
+    let so = link_shared_elf(&obj)
+    let entry = probe_entry(&so, machine, flags)
+    if entry < 4096 or not write_complete(&txt_of(&f"lib{cpu}.so"), &so):
+        return 1
+    let bad = check_fields(&mut obj, &so, machine == 183)
+    bad += reject_word(&mut obj, 48, flags ^ 4)
+    bad += reject_word(&mut obj, 16, 1 | (258 << 16))
+    let sh = rd64(&obj, 40)
+    bad += reject_word(&mut obj, sh + 9 * 64 + 48, 1)
+    if system(f"{cc} imported.cf -o imported.o") != 0:
+        return 1
+    let imp = read_file(&txt_of("imported.o"))
+    if imp.n <= 0 or link_shared_elf(&imp).n != 0 or ld_arch != 0 or not run_guest(cpu, &so, entry):
+        return 1
+    say(f"{cpu} shared ELF: {bad} errors\n")
+    return bad
+
+def main() -> int:
+    if not rv_limits():
+        say("RV64 AUIPC range check failed\n")
+        return 1
+    let src = txt_of("let n: int = 0\ndef length(s: &str) -> int: return len(s)\n")
+    src.put("c def twice(x: int) -> int:\n    let y = x + x\n")
+    # Put probe on the next 4 KiB page. This exercises ADRP's source
+    # page and a backwards AUIPC call with a negative high immediate.
+    for i in 0..512:
+        src.put("    y += 1\n    y -= 1\n")
+    src.put("    return y\nc def probe(x: int) -> int:\n    n += twice(x) + length(\"coffee\")\n    return n\n")
+    let imp = "from libc import getpid of c\nc def imported() -> int: return int(getpid())\n"
+    if not write_complete(&txt_of("probe.cf"), &src) or not write_complete(&txt_of("imported.cf"), &txt_of(&imp)):
+        return 1
+    set_ld_arch(0)
+    return check_target("aarch64", 183, 0) + check_target("riscv64", 243, 4)

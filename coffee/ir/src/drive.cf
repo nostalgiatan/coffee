@@ -255,7 +255,14 @@ def lower_prepared(p: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, only: int,
         # small functions of other files are lowered too (`ext[node]` is 1), for the optimizer to
         # inline; they are not generated here, their own file has them
         let other = only >= 0 and unit[it] != only
-        if p.a.kind[it] == int(Nk.Fn) and type_param_count(&p.a, it) == 0:
+        if only >= 0 and not other and p.a.kind[it] == int(Nk.Let) and p.a.pa[it] >= 0:
+            let vr = lw.rep(t, g, lw.nd(t, &p.ty, it))
+            if vr < 0 or vr == int(Rp.Void):
+                lw.unsupported(it)
+                return lw
+            let id = lw.global_sym(&p.a, p.a.pa[it])
+            lw.define_global(id, vr)
+        elif p.a.kind[it] == int(Nk.Fn) and type_param_count(&p.a, it) == 0:
             if not other or ext[it] == 1:
                 lw.ext_mode = other
                 lw.prepared_function(t, g, &mut p.ty, &p.a, it, -1, &p.addr)

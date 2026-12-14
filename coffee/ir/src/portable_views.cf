@@ -1,0 +1,139 @@
+# Portable views keep Coffee's pointer calling convention. Only length words
+# and checked fixed-array elements have portable field addresses.
+from lib import *
+from cflib_index import *
+
+# Mark real definitions, excluding detached rows left by optimization.
+def portable_live(f: &Fun) -> buf<bool>:
+    let live = new_buf(bool, f.ni)
+    for b in 0..f.nb:
+        let p = f.pfirst[b]
+        while p >= 0:
+            live[p] = True
+            p = f.nx[p]
+        let i = f.bfirst[b]
+        while i >= 0:
+            live[i] = True
+            i = f.nx[i]
+    return live
+
+# Producer only. The wire format admits no Index operation, even for
+# arrays. Resolve a constant index to an aligned byte offset only after
+# checking the stride, element number and extent of its actual base.
+def portable_field(f: &mut Fun, i: int) -> void:
+    let off = f.b[i]
+    if f.op[off] != int(Op.Const) or f.rep[off] != int(Rp.I64):
+        return
+    let index = f.aux[off]
+    let base = f.a[i]
+    if f.aux[i] == 8 and f.op[base] == int(Op.Param) and f.blk[base] == 0:
+        if index < 0 or index >= f.ty[base]:
+            return
+        f.aux[i] = index * 8
+    elif f.aux[i] == 1 and index == -8:
+        # The exact str_len_of address.
+        f.aux[i] = -8
+    else:
+        return
+    f.op[i] = int(Op.Field)
+    f.b[i] = -1
+
+# For &[int] the normal aggregate pass splits {ptr, i64} and removes the
+# unused data pointer. All views then use the same checked Field + Load.
+def prepare_portable_views(f: &mut Fun, rs: &Reps, refs: int, rt_exit: int) -> void:
+    # An early return can leave an unreachable predecessor passing an
+    # undefined pointer. Remove that edge before resolving parameters.
+    if drop_unreachable(f):
+        simplify_params(f)
+    if ((refs >> 24) & 255) != 0:
+        split_loads(f, rs)
+        dead_code(f)
+    let live = portable_live(f)
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            for k in 0..f.nval(i):
+                f.set_val_at(i, k, f.follow(f.val_at(i, k)))
+            if f.op[i] == int(Op.Index):
+                portable_field(f, i)
+            i = f.nx[i]
+        for k in 0..f.nsucc(b):
+            let e = f.succ_edge(b, k)
+            for j in 0..f.eargn[e]:
+                let at = f.eargs[e] + j
+                f.pool[at] = f.follow(f.pool[at])
+    # Operands now refer to the final definitions. Retire detached view
+    # rows instead of admitting arbitrary pointer loads or aggregates.
+    recount_uses(f)
+    for i in 0..f.ni:
+        if live[i] or f.uses[i] != 0:
+            continue
+        let op = f.op[i]
+        let ptr = f.rep[i] == int(Rp.Ptr) and (op == int(Op.Param) or op == int(Op.Undef))
+        # Constant array bounds leave detached exit calls even at -O0.
+        # A reachable trap still fails normal closed-module validation.
+        let trap = (refs >> 32) != 0 and op == int(Op.CCall) and f.aux[i] == rt_exit and f.rep[i] == int(Rp.Void)
+        if ptr or trap or op == int(Op.Extract) or op == int(Op.Load) or op == int(Op.Index) or op == int(Op.Field):
+            f.op[i] = int(Op.Undef)
+            f.rep[i] = int(Rp.I64)
+            f.ty[i] = -1
+            f.a[i] = -1
+            f.b[i] = -1
+            f.c[i] = -1
+            f.aux[i] = 0
+            f.blk[i] = -1
+            f.fwd[i] = -1
+
+# Shared by producer and reader. Only a real entry parameter can provide
+# a base. The type selects the offset, never the other way round.
+def portable_accesses(f: &Fun, refs: int) -> bool:
+    let bits = new_buf(int, f.ni)
+    let p = f.pfirst[0]
+    for k in 0..f.npar[0]:
+        if f.rep[p] == int(Rp.Ptr):
+            if f.blk[p] != 0 or f.aux[p] != k:
+                return False
+            if (refs & (cfl_array_ref() << k)) != 0:
+                if f.ty[p] < 1 or f.ty[p] > cfl_array_limit():
+                    return False
+            elif f.ty[p] != 0:
+                return False
+            bits[p] = 1 << k
+        p = f.nx[p]
+    let live = portable_live(f)
+    for i in 0..f.ni:
+        let op = f.op[i]
+        if f.fwd[i] >= 0 and (f.rep[i] == int(Rp.Ptr) or f.rep[f.fwd[i]] == int(Rp.Ptr)):
+            return False
+        if f.rep[i] == int(Rp.Ptr) and op == int(Op.Param) and bits[i] == 0:
+            return False
+        if op != int(Op.Field) and op != int(Op.Load) and op != int(Op.Store):
+            continue
+        let base = f.a[i]
+        if base < 0 or base >= f.ni:
+            return False
+        let bit = bits[base]
+        if op == int(Op.Field):
+            if not live[i] or bit == 0 or f.b[i] != -1 or f.c[i] != -1 or f.ty[i] != -1:
+                return False
+            if (refs & (bit * cfl_array_ref())) != 0:
+                let off = f.aux[i]
+                if off < 0 or (off & 7) != 0 or off >= f.ty[base] * 8:
+                    return False
+            elif (refs & (bit * cfl_str_ref())) != 0:
+                if f.aux[i] != -8:
+                    return False
+            elif (refs & (bit * cfl_slice_ref())) == 0 or f.aux[i] != 8:
+                return False
+        elif op == int(Op.Load):
+            if f.rep[i] != int(Rp.I64) or f.aux[i] != 0:
+                return False
+            if f.op[base] == int(Op.Field):
+                if not live[i] or f.ty[i] != -1 or f.b[i] != -1 or f.c[i] != -1:
+                    return False
+            elif (refs & (bit | (bit << 8))) == 0:
+                return False
+        else:
+            if (refs & (bit << 8)) == 0 or f.rep[i] != int(Rp.Void) or f.b[i] < 0 or f.b[i] >= f.ni or f.rep[f.follow(f.b[i])] != int(Rp.I64):
+                return False
+    return True

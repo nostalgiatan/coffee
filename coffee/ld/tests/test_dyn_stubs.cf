@@ -1,0 +1,29 @@
+# Host-only checks at displacement boundaries which small programs miss.
+from dynlink import *
+
+def main() -> int:
+    let image = new_txt()
+    put_zeros(&mut image, 4104)
+    set_ld_arch(1)
+    # The stub straddles a page. ADRP uses its own PC, and LDR takes
+    # the scaled low bits of the destination even at the last slot.
+    if dyn_stub_size() != 12 or not dyn_stub(&mut image, 4092, 12280):
+        return 1
+    if rd32(&image, 4092) != 0xd0000010 or rd32(&image, 4096) != 0xf947fe11 or rd32(&image, 4100) != 0xd61f0220:
+        return 2
+    if dyn_stub(&mut image, 0, 0x100000000):
+        return 3
+    set_ld_arch(2)
+    # The low 12 bits of 0x1800 encode -2048. AUIPC must round up.
+    if dyn_stub_size() != 12 or not dyn_stub(&mut image, 0, 0x1800):
+        return 4
+    if rd32(&image, 0) != 0x2e17 or rd32(&image, 4) != 0x800e3e03 or rd32(&image, 8) != 0xe0067:
+        return 5
+    if dyn_stub(&mut image, 0, 0x7ffff800):
+        return 6
+    set_ld_arch(0)
+    if dyn_stub_size() != 8 or not dyn_stub(&mut image, 0, 0x1000):
+        return 7
+    if rd16(&image, 0) != 0x25ff or rd32(&image, 2) != 0xffa or rd16(&image, 6) != 0xcccc:
+        return 8
+    return 0

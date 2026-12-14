@@ -4,6 +4,7 @@
 from cflib import *
 from cache_bytes import *
 from static_link import *
+from incr_hit import *
 
 def unit_object(data: &Txt) -> Txt:
     let lw = reader_lower()
@@ -115,14 +116,29 @@ def valid_unit_name(name: &Txt) -> bool:
             return False
     return True
 
-def link_unit_set(dir: &Txt, out: &Txt) -> int:
+def link_unit_set(dir: &Txt, out: &Txt, cache: &Txt, context: &Txt) -> int:
     let index = read_record(&unit_manifest_path(dir))
     let h = unit_header()
     if index.n <= h.n or not slice(&index, 0, h.n).same(&h):
         say("modules: missing, invalid or incompatible modules.manifest\n")
         return 1
+    # A source-free hit still validates every library and cached native
+    # object. The manifest binds their order. Probe rows are read-only.
+    let link_record = cache_path(cache, &txt_of("units"), ".link")
+    let probes = new_txt()
+    let replay = cache.n > 0 and find_in(dir, 0, dir.n, "\n") < 0
+    let stamp = copy_txt(context)
+    if replay:
+        stamp.put_all(&cache_digest(&index))
+        let saved = read_record(&link_record)
+        if saved.n > 100 and slice(&saved, 0, 64).same(&stamp) and access(txt_str(out), 1) == 0 and valid_probes(&saved, 100) and output_file_digest(out).same(&slice(&saved, 64, 96)):
+            if t_on:
+                say(f"modules: 0 generated, {get_offset(&saved, 96)} reused (image hit)\n")
+            return 0
     let l = new_linker()
     let seen = new_names()
+    let generated = 0
+    let reused = 0
     let at = h.n
     while at < index.n:
         if index.n - at < 37:
@@ -137,19 +153,59 @@ def link_unit_set(dir: &Txt, out: &Txt) -> int:
         seen.add_bytes(&name)
         at += n
         let path = cache_path(dir, &name, ".cflib")
-        let data = read_file(&path)
-        if data.n < 0 or not cache_digest(&data).same(&slice(&index, at, at + 32)):
-            say(f"modules: changed or missing library '{txt_str(&path)}'\n")
-            return 1
+        let digest = slice(&index, at, at + 32)
         at += 32
-        let obj = unit_object(&data)
+        let obj = new_txt()
+        let key = new_txt()
+        let slot = new_txt()
+        if cache.n > 0:
+            # One replaceable slot per logical unit. The key covers the
+            # actual input, compiler, codegen options and verification mode.
+            slot = cache_path(cache, &cache_digest(&name), ".native")
+            key = copy_txt(context)
+            key.put_all(&digest)
+            obj = read_record(&slot)
+            if obj.n > key.n and slice(&obj, obj.n - key.n, obj.n).same(&key):
+                if not file_digest(&path).same(&digest):
+                    say(f"modules: changed or missing library '{txt_str(&path)}'\n")
+                    return 1
+                obj.n -= key.n
+                reused += 1
+            else:
+                obj.clear()
         if obj.n == 0:
-            say(f"modules: invalid library '{txt_str(&path)}'\n")
-            return 1
+            let data = read_file(&path)
+            if data.n < 0 or not cache_digest(&data).same(&digest):
+                say(f"modules: changed or missing library '{txt_str(&path)}'\n")
+                return 1
+            obj = unit_object(&data)
+            if obj.n == 0:
+                say(f"modules: invalid library '{txt_str(&path)}'\n")
+                return 1
+            generated += 1
+            if cache.n > 0:
+                let end = obj.n
+                obj.put_all(&key)
+                seal_record(&mut obj)
+                if not write_complete(&slot, &obj):
+                    say(f"modules: cannot write native cache '{txt_str(&slot)}'\n")
+                    return 1
+                obj.n = end
+        if replay:
+            replay = record_artifact(&mut probes, &path, &digest) and record_artifact(&mut probes, &slot, &file_digest(&slot))
         l.add_file(&obj, &path)
         if l.errs > 0:
             return 1
+    if t_on:
+        say(f"modules: {generated} generated, {reused} reused\n")
     let exe = link_exe(&mut l)
     if exe.n == 0:
         return 1
-    return write_executable(out, &exe)
+    let rc = write_executable(out, &exe)
+    if rc == 0 and replay:
+        let image = linked_digest(&exe)
+        stamp.put_all(&image)
+        put_offset(&mut stamp, generated + reused)
+        stamp.put_all(&probes)
+        publish_link_record(&link_record, &mut stamp, &image)
+    return rc

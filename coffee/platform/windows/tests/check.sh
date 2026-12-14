@@ -19,16 +19,19 @@ wine host-test.exe
 # Mirror the driver build's module selection. Keep cross-build and Win64
 # input paths identical after translating the Z: drive.
 mkdir compiler "中文 目录"
-cp "$R/driver/src/"{main,incr,scalar}.cf "$P/driver_host.cf" compiler/
-inc=(-I "$P")
-win=(-I "Z:$P")
+source "$P/../host-sources.sh"
+stage_host_driver compiler "$R/driver/src" "$P"
+inc=(-I "$P" -I "$R/../library")
+win=(-I "Z:$P" -I "Z:$R/../library")
 for module in driver ir ld own types sema parser lexer; do
     inc+=(-I "$R/$module/src")
     win+=(-I "Z:$R/$module/src")
 done
 flags=(--verify -j 1 --emit-obj)
 coffee2 compiler/main.cf "${inc[@]}" "${flags[@]}" --target=x86_64-windows -o linux.obj
-wine "$kit/coffee2.exe" compiler/main.cf "${win[@]}" "${flags[@]}" -o win.obj
+wine "$kit/coffee2.exe" compiler/main.cf "${win[@]}" "${flags[@]}" --time -o win.obj > win-time.log || { cat win-time.log; exit 1; }
+# A full compiler build takes measurable time. Catch a clock stuck at zero.
+grep -Eq '^[[:space:]]+object[[:space:]]+[1-9][0-9]* ms[[:space:]]*$' win-time.log || { cat win-time.log; exit 1; }
 cmp linux.obj win.obj
 
 cp "$R/ir/tools/winembed/cf_embed.cf" "中文 目录/"

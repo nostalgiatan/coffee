@@ -1,0 +1,222 @@
+# Read-only compiler dependency report. See module_graph.md.
+from graph_inputs import *
+
+def graph_usage() -> int:
+    say("usage: module-graph ENTRY.cf [-I DIR]... [--features=a,b] [--target=NAME] [-g] [--test] [--incremental DIR|--modules DIR] [--owner NAME=PATH]... [--changed FILE | --changed-owner NAME]... [--owners]\n")
+    return 2
+
+# Machine-readable output uses the driver's printable path vocabulary.
+def graph_field(w: &Txt) -> bool:
+    if w.n == 0:
+        return False
+    for i in 0..w.n:
+        if w.b[i] < 32 or w.b[i] > 126:
+            return False
+    return True
+
+class GraphOptions:
+    entry: Txt
+    cache: Txt
+    modular: bool
+    roots: buf<Txt>
+    names: buf<Txt>
+    rules: int
+    files: Col
+    packages: Col
+    detail: bool
+
+    def read(mut self, fl: &mut Flat, args: &Args) -> bool:
+        let machine = host_machine()
+        if machine == 183:
+            fl.cfg.host(os_linux(), "aarch64")
+        elif machine == 243:
+            fl.cfg.host(os_linux(), "riscv64")
+        let target = False
+        let i = 1
+        while i < args.n:
+            let w = args.get(i)
+            i += 1
+            if w.is("-I") or w.is("--incremental") or w.is("--modules") or w.is("--changed") or w.is("--changed-owner") or w.is("--owner"):
+                if i >= args.n:
+                    return False
+                let val = args.get(i)
+                if not graph_field(&val) or val.b[0] == '-':
+                    return False
+                if w.is("-I"):
+                    if is_cflib_path(&val) or is_cfc_input(&val):
+                        return False
+                    fl.add_dir(&val)
+                elif w.is("--incremental") or w.is("--modules"):
+                    self.modular = w.is("--modules")
+                    if self.cache.n > 0:
+                        return False
+                    self.cache = val
+                elif w.is("--changed"):
+                    self.files.push(i)
+                elif w.is("--changed-owner"):
+                    self.packages.push(i)
+                else:
+                    let eq = find_in(&val, 0, val.n, "=")
+                    if eq < 1 or eq + 1 == val.n:
+                        return False
+                    let root = module_path(&slice(&val, eq + 1, val.n), &fl.cwd)
+                    for k in 0..self.rules:
+                        if self.roots[k].same(&root):
+                            return False
+                    self.roots[self.rules] = root
+                    self.names[self.rules] = slice(&val, 0, eq)
+                    self.rules += 1
+                i += 1
+            elif w.is("--owners"):
+                self.detail = False
+            elif w.is("--test"):
+                fl.cfg.test = True
+            elif w.is("-g"):
+                fl.cfg.debug = True
+            elif has_prefix(&w, "--features="):
+                if not fl.cfg.add_features(&slice(&w, 11, w.n)):
+                    return False
+            elif has_prefix(&w, "--target="):
+                if target or not fl.cfg.select(&slice(&w, 9, w.n)):
+                    return False
+                target = True
+            elif not graph_field(&w) or w.b[0] == '-' or self.entry.n > 0:
+                return False
+            else:
+                self.entry = w
+        fl.platform = fl.cfg.system
+        if self.cache.n > 0:
+            if fl.cfg.system != os_linux():
+                return False
+            if fl.cfg.cpu == "aarch64":
+                set_ld_arch(1)
+            elif fl.cfg.cpu == "riscv64":
+                set_ld_arch(2)
+            elif fl.cfg.cpu != "x86_64":
+                return False
+            set_ld_win64(fl.cfg.ms)
+            # Enable negative probes only. Leave dir empty and disk off:
+            # even a failed check must never change the examined cache.
+            fl.modules.context = txt_of("report")
+        return self.entry.n > 0
+
+    def label(self, path: &Txt, cwd: &Txt) -> Txt:
+        let key = module_path(path, cwd)
+        let best = -1
+        for k in 0..self.rules:
+            let size = self.roots[k].n
+            if size <= key.n and (size == key.n or size == 1 or key.b[size] == '/') and (best < 0 or size > self.roots[best].n) and slice(&key, 0, size).same(&self.roots[k]):
+                best = k
+        if best >= 0:
+            return copy_txt(&self.names[best])
+        let base = module_path(&txt_of("coffee"), cwd)
+        base.put_byte('/')
+        if key.n > base.n and slice(&key, 0, base.n).same(&base):
+            let slash = find_in(&key, base.n, key.n, "/")
+            if slash > base.n and slash + 5 <= key.n and slice(&key, slash, slash + 5).is("/src/"):
+                return slice(&key, base.n, slash)
+        return dir_of(&key)
+
+class Inventory:
+    paths: buf<Txt>
+    owners: buf<Txt>
+    index: Names
+    owner: buf<int>
+    changed: buf<int>
+    dirty: buf<int>
+    totals: buf<int>
+    counts: buf<int>
+
+    def collect(mut self, fl: &Flat, opts: &GraphOptions, args: &Args, sizes: &buf<int>) -> bool:
+        for u in 0..fl.nunit:
+            let path = fl.unit_name(u)
+            let name = opts.label(&path, &fl.cwd)
+            if not graph_field(&path) or not graph_field(&name):
+                say("error: unsupported path in TSV output\n")
+                return False
+            let id = self.index.intern(&name)
+            self.paths[u] = path
+            self.owners[id] = name
+            self.owner[u] = id
+            self.counts[id] += 1
+            self.totals[id] += sizes[u]
+        for i in 0..opts.packages.n:
+            let name = args.get(opts.packages.b[i])
+            let id = self.index.find(&name)
+            if id < 0:
+                say(f"error: unknown owner {txt_str(&name)}\n")
+                return False
+            self.dirty[id] = 1
+        for u in 0..fl.nunit:
+            self.changed[u] = self.dirty[self.owner[u]]
+        for i in 0..opts.files.n:
+            let path = args.get(opts.files.b[i])
+            let u = fl.paths.find(&module_path(&path, &fl.cwd))
+            if u < 0:
+                say(f"error: source not in graph: {txt_str(&path)}\n")
+                return False
+            self.changed[u] = 1
+            self.dirty[self.owner[u]] = 1
+        return True
+
+    def show(self, opts: &GraphOptions, sizes: &buf<int>) -> void:
+        for i in 0..self.index.cnt:
+            say(f"owner\t{txt_str(&self.owners[i])}\t{self.counts[i]}\t{self.totals[i]}\n")
+        if opts.detail:
+            for u in 0..len(self.paths):
+                let obj = txt_of("-")
+                if opts.cache.n > 0:
+                    obj = cache_path(&opts.cache, &object_name(&self.paths[u]), ".o")
+                say(f"unit\t{u}\t{txt_str(&self.paths[u])}\t{txt_str(&self.owners[self.owner[u]])}\t{txt_str(&obj)}\t{sizes[u]}\n")
+
+    def report(self, g: &DependencyGraph, layer: &str, detail: bool) -> void:
+        report_graph(g, &self.paths, &self.changed, "unit", layer, detail)
+        let grouped = g.project(&self.owner, self.index.cnt)
+        report_graph(&grouped, &self.owners, &self.dirty, "owner", layer, True)
+
+def main() -> int:
+    let args = read_args()
+    let fl = new_flat()
+    let opts = GraphOptions(entry=new_txt(), cache=new_txt(), modular=False, roots=new_buf(Txt, args.n), names=new_buf(Txt, args.n), rules=0, files=new_col(), packages=new_col(), detail=True)
+    if not opts.read(&mut fl, &args):
+        return graph_usage()
+    let src = read_file(&opts.entry)
+    if src.n <= 0:
+        say(f"error: empty or unreadable entry {txt_str(&opts.entry)}\n")
+        return 1
+    let scope = new_module_scope()
+    let tk = fl.flatten_with_scope(&src, &dir_of(&opts.entry), &opts.entry, &mut scope)
+    if fl.errs != 0:
+        return 1
+    let tree = parse_flattened(&fl.out, tk)
+    if tree.err_count != 0:
+        report_parse_errors(&tree)
+        return 1
+    specialize_calls(&mut tree, &mut fl, &mut scope, False)
+    if fl.errs != 0:
+        return 1
+    let n = fl.nunit
+    let cache = GraphCache(ld=new_linker(), sizes=new_buf(int, n), refs=dependency_graph(n), keys=dependency_graph(n), evidence=new_txt())
+    if opts.cache.n > 0:
+        hoist_classes(&mut tree)
+        if not cache_graph(&fl, &tree, &opts.cache, opts.modular, &mut cache):
+            return 1
+    let inv = Inventory(paths=new_buf(Txt, n), owners=new_buf(Txt, n), index=new_names(), owner=new_buf(int, n), changed=new_buf(int, n), dirty=new_buf(int, n), totals=new_buf(int, n), counts=new_buf(int, n))
+    if not inv.collect(&fl, &opts, &args, &cache.sizes):
+        return 1
+    inv.show(&opts, &cache.sizes)
+    let imports = import_graph(&scope, n, opts.detail)
+    inv.report(&imports, "import", opts.detail)
+    if opts.cache.n > 0:
+        if opts.detail:
+            say(txt_str(&cache.evidence))
+        inv.report(&cache.refs, "reference", opts.detail)
+        inv.report(&cache.keys, "key", opts.detail)
+        let objects = dependency_graph(n)
+        let live = dependency_graph(n)
+        let code = dependency_graph(n)
+        symbol_graph(&cache.ld, &fl, &tree, &mut objects, &mut live, &mut code, opts.detail)
+        inv.report(&objects, "object", opts.detail)
+        inv.report(&live, "live", opts.detail)
+        inv.report(&code, "code", opts.detail)
+    return 0

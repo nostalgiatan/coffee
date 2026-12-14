@@ -4,7 +4,9 @@
 
 ## 可移植库
 
-Linux 上运行 `tea build --lib` 可将自包含的标量函数（支持整数借用）写成 `target/build/<包名>.cflib`。使用方在 `[dependencies]` 下添加 `scale = { path = "vendor/scale.cflib", link = "static" }`，源码使用 `from scale import scale of c`。文件名决定模块名，`link` 可省略。`tea lock` 记录 SHA-256，构建、检查与 LSP 都收到文件级 `-I`。二进制依赖暂不支持版本约束、共享绑定和 `pack --deps`。详见[可移植库](../architecture/cflib.zh-CN.md)。
+Linux 上运行 `tea build --lib` 可将自包含的标量函数（支持整数借用、只读长度参数与定长数组）写成 `target/build/<包名>.cflib`。使用方在 `[dependencies]` 下添加 `scale = { path = "vendor/scale.cflib", link = "static" }`，源码使用 `from scale import scale of c`。文件名决定模块名，`link` 可省略。`tea lock` 记录 SHA-256，构建、检查与 LSP 都收到文件级 `-I`。二进制依赖暂不支持版本约束和 `pack --deps`。详见[可移植库](../architecture/cflib.zh-CN.md)。
+
+Linux x86-64、AArch64 或 RV64 的完整原生工具链下，可设 `link = "shared"`，执行 `tea lock` 和 `tea run --locked`。将可执行文件与 `lib<模块>-<sha256>.so` 放在同一目录，由 glibc 加载器按 `$ORIGIN` 查找。不同库可混合静态与共享方式，同一库的模式冲突会报错。`check`、`lsp` 只读声明。`build --lib`、`jit`、`prof` 拒绝共享依赖。
 
 ## 条件依赖与特性
 

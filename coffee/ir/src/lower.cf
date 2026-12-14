@@ -1187,7 +1187,17 @@ class Lower:
             w.put_byte(a.byte_at(q))
         return self.names.intern(&w)
 
-    # Makes the module-level `let`s exist and gives them their values; this opens `main`.
+    def define_global(mut self, id: int, vr: int) -> void:
+        if self.gl_n >= len(self.gl_name):
+            let cap = (self.gl_n + 1) * 2
+            self.gl_name = buf_resize(self.gl_name, cap)
+            self.gl_size = buf_resize(self.gl_size, cap)
+        self.gl_name[self.gl_n] = id
+        self.gl_size[self.gl_n] = rsize(&self.rs, vr)
+        self.gl_n += 1
+
+    # Keep initialization in source order in main or cf_init. A separately
+    # lowered unit owns only the storage of its own top-level declarations.
     def init_globals(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast) -> void:
         let it = a.child[a.root]
         while it >= 0:
@@ -1198,13 +1208,8 @@ class Lower:
                     self.unsupported(it)
                     return
                 let id = self.global_sym(a, a.pa[it])
-                if self.gl_n >= len(self.gl_name):
-                    let cap = (self.gl_n + 1) * 2
-                    self.gl_name = buf_resize(self.gl_name, cap)
-                    self.gl_size = buf_resize(self.gl_size, cap)
-                self.gl_name[self.gl_n] = id
-                self.gl_size[self.gl_n] = rsize(&self.rs, vr)
-                self.gl_n = self.gl_n + 1
+                if self.tag.n == 0:
+                    self.define_global(id, vr)
                 let val = self.sink(t, g, ty, a, a.pc[it], vt)
                 self.f.store(self.f.fnaddr(id), val)
             it = a.next[it]
@@ -1217,13 +1222,8 @@ class Lower:
             if a.kind[it] == int(Nk.Let) and a.pa[it] >= 0:
                 let vr = self.rep(t, g, self.nd(t, ty, it))
                 if vr > 0:
-                    if self.gl_n >= len(self.gl_name):
-                        let cap = (self.gl_n + 1) * 2
-                        self.gl_name = buf_resize(self.gl_name, cap)
-                        self.gl_size = buf_resize(self.gl_size, cap)
-                    self.gl_name[self.gl_n] = self.global_sym(a, a.pa[it])
-                    self.gl_size[self.gl_n] = rsize(&self.rs, vr)
-                    self.gl_n = self.gl_n + 1
+                    let id = self.global_sym(a, a.pa[it])
+                    self.define_global(id, vr)
             it = a.next[it]
 
     # The address of the anonymous function `n`; it is lowered as `outer__fnN`.

@@ -2,7 +2,7 @@
 
 [Portable libraries](../../docs/architecture/cflib.md) let the full driver
 produce an indexed `.cflib`, extract C declarations and generate native
-objects or a self-contained Linux x86-64 shared library. See
+objects or a self-contained Linux shared library for x86-64, AArch64 or RV64. See
 [the end-to-end check](tools/check-cflib.sh).
 
 [coffee2](src/main.cf) runs the self-hosted compiler on one entry file.
@@ -62,7 +62,7 @@ coffee2 -c header.h [-o output.cfc]
 - On x86-64, AArch64 and RV64 Linux the driver tries the [built-in static linker](../ld/README.md) when
   the bundled runtime and available objects or archives cover the imports.
   `--static` requires a static link. `--dynamic` skips automatic static linking.
-  Dynamic linking normally uses `cc`. On x86-64 Linux, `--no-cc` or a missing `cc`
+  Dynamic linking normally uses `cc`. On all three Linux targets, `--no-cc` or a missing `cc`
   selects the built-in dynamic linker when a dynamic link is needed.
 - libc and libm declarations are bundled. For `from mylib import f of c`, put
   `mylib.cfc` beside the entry file, in an `-I` directory or in either one's `lib/`

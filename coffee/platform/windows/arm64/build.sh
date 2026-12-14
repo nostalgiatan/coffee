@@ -11,30 +11,28 @@ stage=$(mktemp -d "$out/build.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 export TMPDIR="$stage" TMP="$stage" TEMP="$stage"
 
-# Replace only the tool I/O adapter. Sibling imports precede -I.
-cp -R "$root/ir/src" "$stage/ir"
-cp "$p/arm64/host_io.cf" "$stage/ir/"
+source "$root/platform/host-sources.sh"
+stage_host_ir "$stage/ir" "$root/ir/src" "$p/arm64"
 
 for tool in "$@"; do
     src=$(mktemp -d "$stage/src.XXXXXXXX")
     # Source-local modules take precedence over include paths.
     case "$tool" in
         tea)
-            cp "$root/tea/src/"{deps,cmd_fmt,cmd_pack,cmd_update,pack_deps}.cf \
-                "$root/tea/windows/"*.cf "$root/tea/windows/tea_win.cfc" "$src/"
+            stage_host_sources "$src" "$root/tea/src/"{deps,cmd_fmt,cmd_pack,cmd_update,pack_deps}.cf \
+                "$root/tea/windows/"*.cf "$root/tea/windows/tea_win.cfc"
             inc=(-I "$src" -I "$p")
             modules=(tea driver ir lexer)
             lib="$root/../library/std/src"
             ;;
         cflsp)
-            cp "$root/lsp/src/"{main,frontend}.cf "$src/"
+            stage_host_sources "$src" "$root/lsp/src/"{main,frontend}.cf
             inc=(-I "$root/lsp/windows" -I "$p")
             modules=(lsp tea driver ir ld own types sema parser lexer)
             lib="$root/../library"
             ;;
         coffee2)
-            cp "$root/driver/src/"{main,incr,scalar,wasm,wasm_module}.cf "$src/"
-            cp "$p/driver_host.cf" "$src/"
+            stage_host_driver "$src" "$root/driver/src" "$p"
             inc=(-I "$p")
             modules=(driver ir ld own types sema parser lexer)
             lib=

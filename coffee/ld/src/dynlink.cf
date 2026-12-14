@@ -1,14 +1,39 @@
-# The tables of a dynamically linked x86-64 executable, written into the image once its addresses
-# are known: a stub in the text for each import (`jmp *slot`), the interpreter name, the symbol
-# table with its hash and strings, one `R_X86_64_GLOB_DAT` for each import, and the dynamic section.
-# The loader binds everything at start (`DT_FLAGS` BIND_NOW), so there is no lazy PLT.
+# Eager ELF64 binding. Each import has a text stub and an eight-byte
+# slot. DT_FLAGS requests BIND_NOW, so there is no PLT resolver.
 from link import *
 from args import *
 
-def dyn_interp() -> str:
-    return "/lib64/ld-linux-x86-64.so.2"
+def dyn_stub(mem: &mut Txt, at: int, slot: int) -> bool:
+    if ld_arch == 1:
+        # ADRP x16, slot / LDR x17, [x16, #lo12] / BR x17.
+        let page = ld_adrp(0x90000010, (slot >> 12) - (at >> 12))
+        if page < 0:
+            return False
+        wr32(mem, at, page)
+        wr32(mem, at + 4, 0xf9400211 | (((slot & 4095) >> 3) << 10))
+        wr32(mem, at + 8, 0xd61f0220)
+    elif ld_arch == 2:
+        # AUIPC t3, hi / LD t3, lo(t3) / JR t3. LD sign extends lo.
+        let delta = slot - at
+        let hi = (delta + 2048) >> 12
+        if hi < -524288 or hi >= 524288:
+            return False
+        wr32(mem, at, 0xe17 | ((hi & 0xfffff) << 12))
+        wr32(mem, at + 4, 0xe3e03 | ((delta & 4095) << 20))
+        wr32(mem, at + 8, 0xe0067)
+    else:
+        # JMP *slot(%rip), padded with INT3.
+        let disp = slot - (at + 6)
+        if disp < -2147483648 or disp > 2147483647:
+            return False
+        mem.b[at] = 255
+        mem.b[at + 1] = 37
+        wr32(mem, at + 2, disp)
+        mem.b[at + 6] = 204
+        mem.b[at + 7] = 204
+    return True
 
-def dyn_fill(l: &Linker, mem: &mut Txt, base: int) -> void:
+def dyn_fill(l: &Linker, mem: &mut Txt, base: int) -> bool:
     let ndyn = l.dyn_ids.n
     let nsym = ndyn + 1
     let g0 = l.gbase[0]
@@ -16,12 +41,8 @@ def dyn_fill(l: &Linker, mem: &mut Txt, base: int) -> void:
     let g2 = l.gbase[2]
     let g3 = l.gbase[3]
     for d in 0..ndyn:
-        let at = g0 + l.d_stub + 8 * d
-        mem.b[at] = 255
-        mem.b[at + 1] = 37
-        wr32(mem, at + 2, (l.got_rva + 8 * d) - (at + 6))
-        mem.b[at + 6] = 204
-        mem.b[at + 7] = 204
+        if not dyn_stub(mem, g0 + l.d_stub + dyn_stub_size() * d, l.got_rva + 8 * d):
+            return False
     let ip = dyn_interp()
     for k in 0..len(ip):
         mem.b[g1 + l.d_interp + k] = int(ip[k])
@@ -50,18 +71,28 @@ def dyn_fill(l: &Linker, mem: &mut Txt, base: int) -> void:
             mem.b[e + 4] = 18
     for k in 0..l.dyn_str.n:
         mem.b[g1 + l.d_str + k] = l.dyn_str.b[k]
+    # R_*_COPY for data and GLOB_DAT for function pointers. RV64
+    # uses R_RISCV_64 with addend zero for eagerly bound GOT entries.
+    let copy_ty = 5
+    let slot_ty = 6
+    if ld_arch == 1:
+        copy_ty = 1024
+        slot_ty = 1025
+    elif ld_arch == 2:
+        copy_ty = 4
+        slot_ty = 2
     let ra = g1 + l.d_rela
     for d in 0..ndyn:
         let e = ra + 24 * d
         if l.cp_off.b[d] >= 0:
-            # a copy: R_X86_64_COPY, and the GOT slot holds the copy's address
+            # The GOT slot holds the address of the executable copy.
             wr64(mem, e, base + g3 + l.cp_off.b[d])
             if l.dyn_alias.b[d] < 0:
-                wr64(mem, e + 8, ((d + 1) << 32) + 5)
+                wr64(mem, e + 8, ((d + 1) << 32) + copy_ty)
             wr64(mem, l.got_rva + 8 * d, base + g3 + l.cp_off.b[d])
         else:
             wr64(mem, e, base + l.got_rva + 8 * d)
-            wr64(mem, e + 8, ((d + 1) << 32) + 6)
+            wr64(mem, e + 8, ((d + 1) << 32) + slot_ty)
     let dy = g2 + l.d_dynamic
     let n = 0
     for i in 0..l.nneed:
@@ -77,6 +108,7 @@ def dyn_fill(l: &Linker, mem: &mut Txt, base: int) -> void:
         wr64(mem, dy + 16 * n, tags[k])
         wr64(mem, dy + 16 * n + 8, vals[k])
         n = n + 1
+    return True
 
 # The file offset of image address `rva`.
 def file_off(l: &Linker, rva: int) -> int:
@@ -86,11 +118,17 @@ def file_off(l: &Linker, rva: int) -> int:
     return 0
 
 # The shared library `lib<name>.so` (or a versioned `.so.N`) in the directories and the usual places:
-# the first that is an ELF file; an empty text if none.
+# the first matching the target ABI; an empty text if none.
 def find_shared(dirs: &Txt, name: &Txt) -> Txt:
     let ds = new_txt()
     ds.put_all(dirs)
-    ds.put("/lib/x86_64-linux-gnu\n/usr/lib/x86_64-linux-gnu\n/usr/lib64\n/usr/lib\n/lib64\n/lib\n")
+    if ld_arch == 1:
+        ds.put("/lib/aarch64-linux-gnu\n/usr/lib/aarch64-linux-gnu\n/usr/aarch64-linux-gnu/lib\n")
+    elif ld_arch == 2:
+        ds.put("/lib/riscv64-linux-gnu\n/usr/lib/riscv64-linux-gnu\n/usr/riscv64-linux-gnu/lib\n")
+    else:
+        ds.put("/lib/x86_64-linux-gnu\n/usr/lib/x86_64-linux-gnu\n")
+    ds.put("/usr/lib64\n/usr/lib\n/lib64\n/lib\n")
     let lo = 0
     for i in 0..ds.n:
         if ds.b[i] == 10:
@@ -124,6 +162,6 @@ def find_shared(dirs: &Txt, name: &Txt) -> Txt:
                 elif v == 11:
                     p.put(".10")
                 let data = read_file(&p)
-                if data.n > 4 and data.b[0] == 127 and data.b[1] == 69:
+                if dyn_machine(&data) == machine_of(ld_arch):
                     return p
     return new_txt()

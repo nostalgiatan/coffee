@@ -11,6 +11,7 @@ work=$(mktemp -d "$out/build.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 export TMPDIR="$work" TMP="$work" TEMP="$work"
 "$R/driver/tools/build-win64.sh" "$work"
+"$P/tests/driver-cross.sh" "$work"
 "$J/tools/build-win64.sh" "$C" "$work"
 "$R/tea/tools/build-win64.sh" "$C" "$work"
 "$R/lsp/tools/build-win64.sh" "$C" "$work"

@@ -1,0 +1,154 @@
+# Run beside module-graph, with coffee2 first on PATH. Every invocation
+# gets a fresh fixture directory. Only the fixture cache is corrupted.
+from cstr import *
+from files import *
+from flat import *
+from libc import system, chdir, getpid, mkdir of c
+
+def build_case(compiled: int, value: int) -> bool:
+    let rc = system("coffee2 entry.cf --features=on -I first -I second -O0 --static --verify -j 1 --incremental cache -o app > build.log 2>&1")
+    let log = read_file(&txt_of("build.log"))
+    if rc == 0 and has_line(&log, &txt_of(&f"incremental: {compiled} compiled, {6 - compiled} reused")) and system("./app") == value * 256:
+        return True
+    say(txt_str(&log))
+    return False
+
+def fixture() -> bool:
+    let dir = f"module-graph-case-{getpid()}"
+    let suffix = 0
+    while access(dir, 0) == 0:
+        suffix += 1
+        dir = f"module-graph-case-{getpid()}-{suffix}"
+    if mkdir(dir, 493) != 0 or chdir(dir) != 0 or system("mkdir -p left right cycle first second lib/std/src") != 0:
+        return False
+    let src = txt_of("/*\nfrom missing import *\n*/\nfrom cycle.a import *\nimport left.value as l\nimport right.value as r\nfrom libc import write as send of c\n")
+    src.put("when build.feature(\"on\"):\n    from chosen import answer as pick, extra\nelse:\n    from missing import *\n")
+    # A repeat still misses ./chosen.cf after the last unit was loaded.
+    src.put("from chosen import extra\ndef dead() -> int: return r.get()\ndef main() -> int: return l.get() + ping(3) + pick()\n")
+    write_file(&txt_of("entry.cf"), &src)
+    write_file(&txt_of("cycle/a.cf"), &txt_of("from b import *\ndef ping(i: int) -> int:\n    if i == 0:\n        return 1\n    return pong(i - 1)\n"))
+    write_file(&txt_of("cycle/b.cf"), &txt_of("from a import *\ndef pong(i: int) -> int:\n    if i == 0:\n        return 2\n    return ping(i - 1)\n"))
+    write_file(&txt_of("left/value.cf"), &txt_of("let start = 3\ndef get() -> int: return start\n"))
+    write_file(&txt_of("right/value.cf"), &txt_of("def get() -> int: return 9\n"))
+    write_file(&txt_of("first/chosen.cf"), &txt_of("def answer() -> int: return 4\ndef extra() -> int: return 5\n"))
+    write_file(&txt_of("second/chosen.cf"), &txt_of("def answer() -> int: return 6\ndef extra() -> int: return 7\n"))
+    return build_case(6, 9)
+
+def check_row(out: &Txt, row: &str) -> bool:
+    if has_line(out, &txt_of(row)):
+        return True
+    say(f"missing row {row}\n")
+    return False
+
+def check_graph(out: &Txt) -> bool:
+    # Alias rows share a resolved edge, but the two value.cf paths differ.
+    if not check_row(out, "binding\t0\t5\t9\tanswer\tpick") or not check_row(out, "edge\tunit\timport\tentry.cf\tfirst/chosen.cf\t3"):
+        return False
+    if not check_row(out, "binding\t0\t3\t5\t@module\tl") or not check_row(out, "binding\t0\t4\t6\t@module\tr"):
+        return False
+    if not check_row(out, "summary\tunit\timport\t6\t6\t5\t1\t3") or not check_row(out, "summary\towner\timport\t5\t4\t5\t0\t2"):
+        return False
+    if not check_row(out, "group\tunit\timport\t1\t2\t1\t./cycle/b.cf") or not check_row(out, "impact\tunit\timport\tentry.cf\t2\t./cycle/a.cf"):
+        return False
+    # The entry does not mention pong, but its key sees ping's small body.
+    if not check_row(out, "item\t1\t2\t2\tpong") or not check_row(out, "edge\tunit\tkey\tentry.cf\t./cycle/b.cf\t1") or not check_row(out, "impact\tunit\tkey\tentry.cf\t1\t./cycle/b.cf"):
+        return False
+    if not check_row(out, "summary\tunit\treference\t6\t6\t5\t1\t3") or not check_row(out, "summary\tunit\tkey\t6\t7\t5\t1\t3"):
+        return False
+    # An unused function references right.get. Only the object retains it.
+    if not check_row(out, "edge\towner\tobject\tapp\tR\t1") or find_in(out, 0, out.n, "edge\towner\tlive\tapp\tR\t") >= 0:
+        return False
+    # Initialization stays in main, storage stays with the declaration.
+    # No data edge may pull the entry back into a provider's live group.
+    if not check_row(out, "storage\t3\t3\t1\tcoffee_g___cfm3_start") or find_in(out, 0, out.n, "edge\towner\tlive\tL\tapp\t") >= 0:
+        return False
+    return check_row(out, "summary\tunit\tlive\t6\t5\t5\t1\t3") and check_row(out, "summary\tunit\tcode\t6\t5\t5\t1\t3")
+
+def fails(command: &str, needle: &str) -> bool:
+    let rc = system(f"../module-graph {command} > failure.txt")
+    let log = read_file(&txt_of("failure.txt"))
+    if rc == 256 and find_in(&log, 0, log.n, needle) >= 0 and find_in(&log, 0, log.n, "summary\t") < 0:
+        return True
+    say(f"unexpected status {rc} for {command}\n{txt_str(&log)}")
+    return False
+
+def corrupt_and_check(path: &str, command: &str, needle: &str) -> bool:
+    let p = txt_of(path)
+    let original = read_file(&p)
+    if original.n <= 0:
+        return False
+    let broken = copy_txt(&original)
+    broken.b[0] = broken.b[0] ^ 1
+    write_file(&p, &broken)
+    let ok = fails(command, needle) and file_matches(&p, &broken)
+    write_file(&p, &original)
+    return ok
+
+def main() -> int:
+    if not fixture():
+        return 1
+    let common = "entry.cf --features=on -I first -I second --incremental cache"
+    let owners = "--owner app=. --owner pair=cycle --owner L=left --owner R=right --owner chosen=first"
+    let command = f"../module-graph {common} {owners} --changed cycle//./b.cf > out.tsv"
+    if system(command) != 0:
+        return 2
+    let report = read_file(&txt_of("out.tsv"))
+    if not check_graph(&report) or system(command) != 0 or not file_matches(&txt_of("out.tsv"), &report):
+        return 3
+    if system(f"../module-graph {common} {owners} --changed-owner pair --changed right/value.cf --owners > out.tsv") != 0:
+        return 4
+    let brief = read_file(&txt_of("out.tsv"))
+    if not check_row(&brief, "summary\tunit\timport\t6\t6\t5\t1\t4") or not check_row(&brief, "summary\towner\timport\t5\t4\t5\t0\t3") or find_in(&brief, 0, brief.n, "symbol\t") >= 0:
+        return 5
+    if system("../module-graph --changed > invalid.txt") != 512:
+        return 6
+    if not fails(&f"{common} --changed value.cf", "source not in graph") or not fails(&f"{common} --changed-owner absent", "unknown owner"):
+        return 7
+    if not fails("entry.cf -I first -I second", "not found") or not fails("entry.cf --features=on -I second -I first --incremental cache", "resolution mismatch"):
+        return 8
+    let leaf = txt_of("right/value.cf")
+    let original = read_file(&leaf)
+    let edit = copy_txt(&original)
+    edit.put("# same tokens, changed source bytes\n")
+    write_file(&leaf, &edit)
+    if not fails(&common, "source or resolution mismatch"):
+        return 9
+    write_file(&leaf, &original)
+    if not corrupt_and_check("cache/build.manifest", &common, "build.manifest") or not corrupt_and_check("cache/ownership", &common, "ownership"):
+        return 10
+    if not corrupt_and_check("cache/state", &common, "state") or not corrupt_and_check("cache/minrt.o", &common, "invalid object"):
+        return 11
+    # Compare the key walk with actual incremental edits. A change to
+    # pong's small body reaches both ping and main. A comment reaches none.
+    let changed = txt_of("cycle/b.cf")
+    let body = read_file(&changed)
+    let pos = find_in(&body, 0, body.n, "return 2")
+    if pos < 0:
+        return 12
+    body.b[pos + 7] = '7'
+    write_file(&changed, &body)
+    if not build_case(3, 14) or system(command) != 0 or not check_graph(&read_file(&txt_of("out.tsv"))):
+        return 13
+    body.put("# comment only\n")
+    write_file(&changed, &body)
+    if not build_case(0, 14) or system(command) != 0:
+        return 14
+    # Preserve the seal while invalidating the final counted row.
+    let path = txt_of("cache/ownership")
+    let saved = read_record(&path)
+    if saved.n <= 4:
+        return 15
+    saved.n -= 1
+    seal_record(&mut saved)
+    write_file(&path, &saved)
+    if not fails(&common, "ownership") or not file_matches(&path, &saved):
+        return 16
+    write_file(&txt_of("lib/std/src/std.cf"), &txt_of("def print(i: int) -> void: return\n"))
+    write_file(&txt_of("uses.cf"), &txt_of("from uses import *\ndef main() -> int:\n    print(3)\n    return 0\n"))
+    if system("../module-graph uses.cf -I lib > source.tsv") != 0:
+        return 17
+    let src = read_file(&txt_of("source.tsv"))
+    if not check_row(&src, "binding\t0\t1\t3\tprint\tprint") or not check_row(&src, "summary\tunit\timport\t2\t2\t2\t1\t0"):
+        return 18
+    say("PASS module graph: resolved imports, references, keys, ELF, SCCs, impact, cache rejection\n")
+    return 0

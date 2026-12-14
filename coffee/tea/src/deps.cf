@@ -16,6 +16,7 @@ class Dependencies:
     count: int
     libs: buf<NativeLibrary>
     nlib: int
+    portable: PortableInputs
     inc: Txt
     listing: Txt
     lock: Txt
@@ -54,7 +55,7 @@ def register_package(g: &mut Dependencies, name: &Txt, dir: &Txt, take version: 
     g.listing.put_byte(10)
     return index
 
-def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, requirement: &Txt, depth: int) -> bool:
+def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, requirement: &Txt, depth: int, shared: bool) -> bool:
     for i in 0..g.count:
         if g.packages[i].name.same(name):
             let first = txt_str(&g.packages[i].dir)
@@ -64,13 +65,32 @@ def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, requirement: &Txt
             if g.packages[i].active:
                 say(f"tea: dependency cycle at {txt_str(name)} ({txt_str(dir)})\n")
                 return False
+            if txt_ends_with(dir, ".cflib"):
+                let first_input = g.portable.find(&g.packages[i].dir)
+                if first_input < 0 or g.portable.files[first_input].shared != shared:
+                    say(f"tea: conflicting static and shared bindings for {txt_str(name)}\n")
+                    return False
             return check_package_version(name, dir, &g.packages[i].version, requirement)
     if depth > 64:
         say(f"tea: dependency depth exceeds 64 at {txt_str(dir)}\n")
         return False
     if txt_ends_with(dir, ".cflib"):
-        if not cflib_input(&mut g.lock, dir):
+        let path = txt_str(dir)
+        let i = g.portable.count
+        for j in 0..i:
+            if (shared or g.portable.files[j].shared) and basename(&txt_str(&g.portable.files[j].path)) == basename(&path):
+                say(f"tea: duplicate portable module {basename(&path)}\n")
+                return False
+        let input = PortableInput(path=copy_txt(dir), shared=shared, digest="")
+        if not cflib_input(&mut g.lock, &mut input):
             return False
+        if i == len(g.portable.files):
+            g.portable.files = buf_resize(g.portable.files, i * 2)
+        g.portable.files[i] = input
+        g.portable.count += 1
+        if shared:
+            g.portable.shared = True
+            g.listing.put("shared ")
         register_package(g, name, dir, new_txt(), dir, False)
         return True
     let file = dep_join(dir, &txt_of("coffee.toml"))
@@ -209,7 +229,7 @@ def resolve_section(g: &mut Dependencies, dir: &Txt, doc: &Txt, section: &str, d
                 return False
             if not visit_native(g, &name, &child, depth + 1, owner):
                 return False
-        elif not visit_package(g, &name, &child, &spec.version, depth + 1):
+        elif not visit_package(g, &name, &child, &spec.version, depth + 1, spec.shared):
             return False
     return True
 
@@ -220,8 +240,8 @@ def resolve_manifest(g: &mut Dependencies, dir: &Txt, doc: &Txt, depth: int) -> 
         return False
     return resolve_section(g, dir, doc, "dependencies", depth, -1)
 
-def resolve_dependencies(p: &mut Project, doc: &Txt, tests: bool, mode: LockMode, os: &str) -> bool:
-    let g = Dependencies(os=clone *os, packages=new_buf(LocalPackage, 8), count=1, libs=new_buf(NativeLibrary, 8), nlib=0, inc=new_txt(), listing=new_txt(), lock=new_txt())
+def resolve_dependencies(p: &mut Project, doc: &Txt, tests: bool, mode: LockMode, selection: &Selection) -> bool:
+    let g = Dependencies(os=clone selection.os, portable=portable_inputs(), packages=new_buf(LocalPackage, 8), count=1, libs=new_buf(NativeLibrary, 8), nlib=0, inc=new_txt(), listing=new_txt(), lock=new_txt())
     if mode != LockMode.Ignore:
         g.lock.put("coffee-lock 1 sha256\n")
         lock_record(&mut g.lock, "manifest", "coffee.toml", &command_text(doc))
@@ -234,9 +254,21 @@ def resolve_dependencies(p: &mut Project, doc: &Txt, tests: bool, mode: LockMode
     let inc = g.inc.n
     let listing = g.listing.n
     let libraries = g.nlib
+    let inputs = g.portable.count
+    let shared = g.portable.shared
     if (tests or mode != LockMode.Ignore) and not resolve_section(&mut g, &root, doc, "test-dependencies", 0, -1):
         return False
+    if g.portable.shared:
+        let supported = False
+        when target.os == "linux":
+            let cpu = tea_host_cpu()
+            supported = len(cpu) > 0 and (selection.target.n == 0 or selection.target.is(&cpu) or selection.target.is(&f"{cpu}-linux"))
+        if not supported:
+            say("tea: shared .cflib dependencies require the host Linux ABI (x86-64, AArch64 or RV64)\n")
+            return False
     if not tests:
+        g.portable.count = inputs
+        g.portable.shared = shared
         g.inc.n = inc
         g.listing.n = listing
         g.nlib = libraries
@@ -246,6 +278,7 @@ def resolve_dependencies(p: &mut Project, doc: &Txt, tests: bool, mode: LockMode
         p.lock_text.put_all(&g.lock)
     elif mode != LockMode.Ignore and not finish_lock(&g.lock, mode):
         return False
+    p.portable = clone g.portable
     p.inc.put_all(&g.inc)
     p.deps.put_all(&g.listing)
     return True
@@ -255,7 +288,7 @@ def run_deps(a: &Args) -> int:
     let tests = False
     let i = 2
     while i < a.n:
-        if a.is(i, "--test") and not tests:
+        if a.get(i).is("--test") and not tests:
             tests = True
         else:
             i = selection_option(&mut s, a, i)

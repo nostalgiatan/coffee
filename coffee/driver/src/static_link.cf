@@ -34,13 +34,13 @@ def cc_link_start() -> Txt:
 # `cc`, `flags` is what the program's `.cfc` files add to the `cc` line. With `static_link` the
 # built-in linker goes first; when `quiet` (the choice was automatic) and it cannot, `cc` is tried.
 # 0 on success.
-def link_objects(paths: &Txt, quoted: &Txt, flags: &Txt, out: &Txt, static_link: bool, quiet: bool) -> int:
+def link_objects(paths: &Txt, quoted: &Txt, flags: &Txt, search: &Txt, out: &Txt, static_link: bool, quiet: bool) -> int:
     if static_link:
         let rc = link_static(paths, out, quiet)
         if rc == 0 or not quiet:
             return rc
-    if target_arch == 0 and target_os == os_linux() and (use_builtin_dynamic or system("command -v cc > /dev/null 2>&1") != 0):
-        return link_dynamic(paths, flags, out)
+    if target_os == os_linux() and (use_builtin_dynamic or system("command -v cc > /dev/null 2>&1") != 0):
+        return link_dynamic(paths, flags, search, out)
     let cmd = cc_link_start()
     cmd.put_all(out)
     cmd.put("'")
@@ -51,7 +51,7 @@ def link_objects(paths: &Txt, quoted: &Txt, flags: &Txt, out: &Txt, static_link:
         return 1
     return 0
 
-# `--no-cc`: x86-64 programs are linked dynamically by the built-in linker even where `cc` exists.
+# `--no-cc`: Linux ELF programs are linked dynamically by the built-in linker even where `cc` exists.
 let use_builtin_dynamic = False
 
 def set_builtin_dynamic() -> void:
@@ -59,7 +59,7 @@ def set_builtin_dynamic() -> void:
 
 # Links dynamically without `cc`: the objects in `paths`, the shared libraries named by the `-l` and
 # `-L` words of `flags` (the `.cfc` files' libraries), and the C library and the math library.
-def link_dynamic(paths: &Txt, flags: &Txt, out: &Txt) -> int:
+def link_dynamic(paths: &Txt, flags: &Txt, search: &Txt, out: &Txt) -> int:
     let l = new_linker()
     l.dyn_on = True
     l.syms = False
@@ -108,6 +108,11 @@ def link_dynamic(paths: &Txt, flags: &Txt, out: &Txt) -> int:
                     l.rpath.put_byte(47)
                     l.rpath.put_all(&d)
             l.rpath.put_byte(10)
+    # The normal flags include only directories with a resolved .cfc.
+    # A cross libc directory passed via -I is a link-time search path
+    # only. Do not bake the host sysroot into the executable's RUNPATH.
+    if use_builtin_dynamic:
+        dirs.put_all(search)
     lo = 0
     for k in 0..names.n:
         if names.b[k] == 10:

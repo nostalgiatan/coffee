@@ -79,20 +79,28 @@ A consumer can use this dependency. The module name comes from the file stem.
 scale = { path = "vendor/scale.cflib", link = "static" }
 ```
 
-Tea accepts static binding, including an omitted `link`. It locks the
-binary's SHA-256. Shared output is an explicit compiler operation for now.
-The ELF linker handles a single self-contained x86-64 Linux PIC object,
+Tea defaults to static binding. Linux hosts on x86-64, AArch64 and RV64 also support
+[`link = "shared"`](../reference/tea.md#portable-libraries). The lock pins
+the manifest and the binary's SHA-256. Deploy the generated shared files
+next to the client. The compiler can also emit a shared library directly.
+The ELF linker handles one self-contained Linux PIC object for x86-64, AArch64 or RV64,
 binds internal calls locally and exports `c def` functions. An external
 import or unsupported relocation fails the build. A deployed shared
 dependency still needs the operating system loader.
 
 ## Smallest useful contract
 
-The portable profile accepts zero to eight `int`, `bool`, `&int` or
-`&mut int` parameters and one `int` or `bool` result. At least one
+The portable profile accepts zero to eight `int`, `bool`, `&int`,
+`&mut int`, `&str`, `&[int]` or `&[int; N]` parameters and one `int` or `bool` result. At least one
 function must be a `c def` export. Branches, loops, recursion and direct
 scalar calls are allowed. Target conditions, external imports, globals,
-strings, arbitrary memory operations and runtime services are excluded.
+owned strings, arbitrary memory operations and runtime services are excluded.
+String and integer slice borrows support only `len`. The producer and
+consumer check the [length field layout](../../coffee/ir/tests/portable_views.md).
+[Fixed arrays](../../coffee/ir/tests/portable-arrays.md) support reads at
+constant, in-range positions. Length travels with the signature.
+[Private generic functions](../../coffee/ir/tests/portable_generic.md)
+specialize to `int` or `bool` on the producer. Consumers see only the concrete exports.
 
 ```coffee
 c def update(x: &mut int, y: &int) -> int:
@@ -119,6 +127,13 @@ and the normal SSA verifier. Use trusted inputs. Checksums catch accidental
 damage. Anyone able to use the compiler can inspect the IR.
 
 ## Provider lifetime and failure
+
+Linux pthread hosts can use `cfjit_owner_new` for a context that exposes
+only checked calls. `cfjit_owner_replace` publishes a new generation
+while eligible calls finish on the old one. The last returning call
+releases its mapping. `cfjit_owner_drain` polls without waiting, including
+inside a callback. See the [concurrency contract](../../coffee/jit/include/cfjit.h)
+and [threaded test](../../coffee/jit/tests/embed_owner.c).
 
 An [interface requirement](../../SYNTAX.md#interface-constraints) with
 shared `self` can match a typed function field. Generic specialization

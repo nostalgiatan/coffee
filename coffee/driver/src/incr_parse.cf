@@ -59,6 +59,24 @@ def token_lane_a(x: int, value: int) -> int:
 def token_lane_b(y: int, value: int) -> int:
     return wrapping_mul(y ^ (value + 977), 6364136223846793005)
 
+# Suite receipts are private to the compiler digest in the context.
+# Include the byte length so a short tail cannot alias a full word.
+# Assemble four bytes at a time without relying on native alignment.
+def hash_suite_bytes(h: &mut Hash, data: &buf<u8>, lo: int, hi: int) -> void:
+    let x = token_lane_a(h.a, hi - lo)
+    let y = token_lane_b(h.b, hi - lo)
+    let p = lo
+    while p <= hi - 4:
+        let word = int(data[p]) | (int(data[p + 1]) << 8) | (int(data[p + 2]) << 16) | (int(data[p + 3]) << 24)
+        x = token_lane_a(x, word)
+        y = token_lane_b(y, word)
+        p += 4
+    for i in p..hi:
+        x = token_lane_a(x, data[i])
+        y = token_lane_b(y, data[i])
+    h.a = x
+    h.b = y
+
 # The current stream has already been rebound. Include the spelling and
 # relative layout as well as synthetic tokens. Keep interpolation streams,
 # nested definitions and calls subject to JSON specialization in the parser.
@@ -69,14 +87,19 @@ def suite_hash(a: &Ast, start: int, after: int) -> Hash:
     let lo = int(a.toks.start[start])
     for q in start..after:
         let k = int(a.toks.kind[q])
-        let begin = int(a.toks.start[q]) - lo
-        let end = int(a.toks.end[q]) - lo
-        if k == int(Tk.FStr) or k == int(Tk.KwClass) or k == int(Tk.KwEnum) or (k == int(Tk.KwDef) and q != start) or (k == int(Tk.Ident) and end - begin == 5 and a.is_word(q, "parse")):
+        let at = int(a.toks.start[q])
+        let begin = at - lo
+        let width = int(a.toks.end[q]) - at
+        if k == int(Tk.FStr) or k == int(Tk.KwClass) or k == int(Tk.KwEnum) or (k == int(Tk.KwDef) and q != start):
             return Hash(a=0, b=0)
-        x = token_lane_a(token_lane_a(token_lane_a(x, k), begin), end)
-        y = token_lane_b(token_lane_b(token_lane_b(y, k), begin), end)
+        if width == 5 and k == int(Tk.Ident) and a.bytes[at] == 'p' and a.is_word(q, "parse"):
+            return Hash(a=0, b=0)
+        # A u32 width and a u8 kind fit together without truncation.
+        let word = (width << 8) | k
+        x = token_lane_a(token_lane_a(x, begin), word)
+        y = token_lane_b(token_lane_b(y, begin), word)
     let h = Hash(a=x, b=y)
-    h.add_packed(&a.bytes, lo, int(a.toks.end[after - 1]))
+    hash_suite_bytes(&mut h, &a.bytes, lo, int(a.toks.end[after - 1]))
     return h
 
 def clean_cursor(a: &Ast) -> bool:

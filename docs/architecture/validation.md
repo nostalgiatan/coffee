@@ -8,6 +8,35 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Integrated modular compiler and libraries · 2026-12-14
+
+- The [bootstrap](modular-bootstrap.md) compared both modular generations,
+  the relocated source-free executable and every library. The ordinary
+  compiler reproduced the seed. Full and native-only builds reached their
+  respective fixed points. See [timings and sizes](../explanation/performance.md#modular-measurements).
+- The [graph](../../coffee/driver/tools/module_graph.md) found eight packages
+  and zero cyclic package groups for imports, object references, live
+  references and code. Every global had storage in its declaring unit.
+  The reference and invalidation graphs each still have a cyclic group.
+- Linux tests covered 25 driver files, 23 linker files, 11 IR files plus
+  sanitizer checks for async owners, three async parser files, 25 Tea files,
+  12 LSP files, 14 library files, four JIT files and both rule-service tests.
+  The final binding suite reported 15 Python and 13 Rust tests. The address
+  and async owner tests needed an environment where LeakSanitizer can start.
+  The loopback tests needed local socket access. A repeated process ID
+  initially collided with a previous headers fixture. The test now chooses
+  a fresh path and passed on retry.
+- The corpus checked 141 entries. Differential checks ran 32 cases twice
+  and eight diagnostic checks. Lexer fuzzing made 10,000 comparisons.
+- QEMU checked six sets of 191 native and sandbox cases and both AArch64
+  and RV64 compiler fixed points. The [dynamic ELF check](../../coffee/driver/tests/dynamic_elf/README.md)
+  ran both guest loaders against their glibc, libm and a Coffee shared
+  library. It checked startup arguments, output, function slots, globals
+  and copy relocations. The test uses guest libc packages only for validation.
+- Local cross-builds produced the Win64 SDK, the Windows ARM64 and macOS
+  tools and a FreeBSD file test object. Native execution is a separate CI
+  step. No power-loss, arbitrary cross-library owner transfer or multi-thread
+  coroutine scheduling guarantee follows from these checks.
 ## Modular bootstrap · 2026-12-14
 
 Starting from `2c5113f`, the [Linux bootstrap gate](../../coffee/driver/tools/modular-bootstrap.sh)

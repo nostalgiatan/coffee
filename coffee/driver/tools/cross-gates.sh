@@ -13,6 +13,16 @@ export TMPDIR="$T" TMP="$T" TEMP="$T"
 cd "$(dirname "$0")/../.."
 I="-I driver/src -I ir/src -I ld/src -I own/src -I types/src -I sema/src -I parser/src -I lexer/src -I rt/src"
 J="-I jit/src -I driver/src -I ir/src -I ld/src -I own/src -I types/src -I sema/src -I parser/src -I lexer/src"
+echo "== shared ELF under QEMU"
+"$W/coffee2" ld/tests/test_shared_cross.cf $I -I ld/kit -j 1 --verify -o "$T/test_shared_cross"
+(
+  cd "$T"
+  export PATH="$W:$PATH"
+  for q in qemu-aarch64 qemu-riscv64; do
+    command -v "$q" >/dev/null || { echo "missing required emulator: $q" >&2; exit 1; }
+  done
+  ./test_shared_cross
+)
 echo "== scalar targets under QEMU"
 "$W/coffee2" driver/tests/test_scalar_targets.cf $I -j 1 --verify --no-cc -o "$T/test_scalar_targets"
 "$W/coffee2" driver/tests/test_scalar_objects.cf $I -j 1 --verify --no-cc -o "$T/test_scalar_objects"

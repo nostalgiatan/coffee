@@ -14,7 +14,7 @@ coffee2 input.cf [-o output] [-I dir|path/name.cfc|name.cflib]... [-O0|-O1|-O2|-
                  [--lines file] [--stats] [--lint-perf] [--incremental dir|--modules dir] [-j n]
                  [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time]
                  [--pic] [--target=TARGET] [--sandbox] [--strength=N]
-coffee2 --link-modules dir -o output [--target=TARGET]
+coffee2 --link-modules dir -o output [--incremental cache] [--target=TARGET]
 coffee2 -c header.h [-o output.cfc]
 ```
 
@@ -37,9 +37,9 @@ builds, C header conversion and parallel compilation require a Linux host.
 | `-I path/name.cfc` | Bind the C declarations for `name` to `name.o` or `libname.a` in the same directory. The object takes precedence. Requires the built-in static linker on a standard Linux target. |
 | `--emit-obj` | Write a native object file and stop before linking. |
 | `--emit-flat` | Write one source file after expanding imports and rewriting the source. |
-| `--emit-lib` | Build a [portable library](../architecture/cflib.md) from self-contained functions with scalar results and optional integer borrows. `foo.cf` produces `foo.cflib`. |
+| `--emit-lib` | Build a [portable library](../architecture/cflib.md) from self-contained functions with scalar results, integer borrows, length views or read-only fixed arrays. `foo.cf` produces `foo.cflib`. |
 | `-I name.cflib` | Import `c def` signatures and link the required functions statically on Linux. `--incremental` caches generated objects. |
-| `--shared` | Emit a self-contained Linux x86-64 shared library from Coffee source or `.cflib` with the full compiler. Defaults to `<input>.so`. |
+| `--shared` | Emit a self-contained Linux shared library for x86-64, AArch64 or RV64 from Coffee source or `.cflib` with the full compiler. Defaults to `<input>.so`. |
 | `-c name.cflib` | Write `name.cfc` from the export index. Use `--emit-obj` separately on a portable library to materialize an object for the selected target. |
 | `--emit-lib=runtime` | Write a [CFL2 module](ir-object.md) for `cfjit`. Add `-g` to write a separate `.map` file. |
 | `--emit-ir` | Print the intermediate representation (IR) so you can inspect the generated instructions. |
@@ -60,14 +60,14 @@ builds, C header conversion and parallel compilation require a Linux host.
 | `--verify` | Check each function's IR before generating machine code. Standard backends skip this check by default. `tea test` enables it. Experimental scalar backends always verify every retained function. |
 | `--static` | Require a static executable. Standard Linux targets use the [built-in linker and runtime](#linking-on-linux) and support `--incremental`. Experimental scalar targets write a static executable directly and reject `--static` with `--emit-obj`. |
 | `--dynamic` | Skip automatic static linking. The driver normally invokes `cc`. For a Windows target on Linux, it invokes MinGW-w64. |
-| `--no-cc` | Use Coffee's dynamic linker on x86-64 Linux. For Windows targets, require the built-in PE linker, which reports an error if it can't resolve an import. |
+| `--no-cc` | Use Coffee's dynamic linker on Linux x86-64, AArch64 or RV64. For Windows targets, require the built-in PE linker, which reports an error if it can't resolve an import. |
 
 ### Build and inspection options
 
 | Option | Effect |
 |---|---|
 | `--modules dir` | Build a self-contained Linux program and export its [checked units](../architecture/modular-bootstrap.md). Reuse native objects on edits. |
-| `--link-modules dir -o output` | Read only `modules.manifest` and its runtime libraries. Match the build target and alignment. |
+| `--link-modules dir -o output` | Read only `modules.manifest` and its runtime libraries. Match the build target and alignment. Add `--incremental cache` to reuse verified native units and an unchanged executable. |
 | `--incremental dir` | Save the build manifest, import indexes, borrow summaries and per-file objects in a local [incremental cache](#incremental-cache). A manifest hit can reuse the entire static executable. |
 | `-j n` | Compile up to `n` files at a time in an incremental build. Worker processes share the front end's results. The default is the number of online processors, with a limit of 16 workers. Output is byte-for-byte identical to `-j 1`. |
 | `-g` | Keep symbols and generate [debug information](#debug-information). |
@@ -374,11 +374,13 @@ others. A forced static link also supports a limited `printf` for integer,
 character and string arguments. With `--static`, a missing definition
 such as `sqrt` from libm produces an `undefined symbol` error.
 
-On x86-64 Linux, `--no-cc` selects the built-in dynamic linker from
+On Linux x86-64, AArch64 and RV64, `--no-cc` selects the built-in dynamic linker from
 `cfld`. The driver also uses it when a dynamic link is needed and `cc`
 is unavailable. It supports glibc and shared libraries (`.so`) through
 `PT_INTERP`, `DT_NEEDED`, import stubs, the global offset table (GOT),
-`BIND_NOW` and copy relocations.
+`BIND_NOW` and copy relocations. For [cross builds](../../coffee/driver/tests/dynamic_elf/README.md),
+pass a target glibc directory with `-I`. This extra search path alone does
+not add a runtime path. The guest still needs its glibc loader.
 
 [Experimental scalar targets](#experimental-scalar-targets) bypass
 automatic linking and write executables or relocatable objects directly.

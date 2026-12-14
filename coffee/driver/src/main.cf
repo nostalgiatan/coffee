@@ -364,7 +364,7 @@ def usage() -> int:
         say(f"usage: coffee2.exe input.cf [--emit-obj|--emit-lib=runtime|--emit-lib|--emit-flat] [--no-cc] [-o output] [-I dir] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows]\n")
         fflush(0)
         return 2
-    say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc|library.cflib] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared] [--emit-flat] [--lines file] [--incremental dir|--modules dir] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --link-modules dir -o output [--target=<cpu>-linux]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h|library.cflib [-o output.cfc]\n")
+    say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc|library.cflib] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared] [--emit-flat] [--lines file] [--incremental dir|--modules dir] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --link-modules dir -o output [--incremental cache] [--target=<cpu>-linux]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h|library.cflib [-o output.cfc]\n")
     fflush(0)
     return 2
 
@@ -406,10 +406,18 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             say("error: module sets require a self-contained Linux static build\n")
             return 2
         if cli.link_modules:
-            if cli.modular or cli.cache.n > 0 or cli.output.n == 0 or fl.dirs.n > 0 or is_cflib_path(&cli.output) or cli.output.same(&unit_manifest_path(&cli.input)):
-                say("error: use --link-modules DIR -o OUTPUT\n")
+            if cli.modular or cli.output.n == 0 or fl.dirs.n > 0 or is_cflib_path(&cli.output) or cli.output.same(&unit_manifest_path(&cli.input)):
+                say("error: use --link-modules DIR -o OUTPUT [--incremental CACHE]\n")
                 return 2
-            return link_unit_set(&cli.input, &cli.output)
+            let context = new_txt()
+            if cli.cache.n > 0:
+                let compiler = file_digest(&txt_of("/proc/self/exe"))
+                let args = cmdline()
+                if compiler.n != 32 or args.n <= 0 or not ensure_cache_directory(&cli.cache):
+                    say("modules: cannot initialize native cache\n")
+                    return 1
+                context = build_context(&compiler, &unit_header(), &args)
+            return link_unit_set(&cli.input, &cli.output, &cli.cache, &context)
         if cli.cache.n == 0:
             return 2
         cli.static_link = True
@@ -421,8 +429,8 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             when build.feature("coffee.single"):
                 say("error: shared library linker unavailable in this profile\n")
                 return 1
-            if target_arch != arch_x86_64() or target_os != os_linux() or tg_win64():
-                say("error: --shared requires x86_64-linux\n")
+            if target_os != os_linux() or tg_win64():
+                say("error: --shared requires a Linux ELF target with the native ABI\n")
                 return 1
         cli.emit_only = True
     when not build.feature("coffee.single"):
@@ -586,7 +594,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         if fl.libs.n == 0 and not fl.conditional and not fl.needs_host:
             lib = build_portable_ast(tree, cli.level)
         if lib.n == 0:
-            say("error: --emit-lib requires self-contained functions, int or bool results, supported scalar or borrowed int parameters, a c def export and no target conditions\n")
+            say("error: --emit-lib requires self-contained functions, int or bool results, scalar parameters or supported borrows (&int, &mut int, &str, &[int], &[int; N]), a c def export and no target conditions\n")
             return 1
         return write_output(&cli.out_path(), &lib)
     if cli.runtime_lib:
@@ -731,7 +739,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     if fl.portable_keys.n > 0:
         rc = link_portable(&list, &out, &fl.portable_keys, &cli.cache, &new_txt())
     else:
-        rc = link_objects(&list, &quoted, &flags, &out, cli.static_link, cli.auto_static)
+        rc = link_objects(&list, &quoted, &flags, &fl.dirs, &out, cli.static_link, cli.auto_static)
     phase("link")
     if rc == 0 and cli.debug:
         # a program `cc` linked has no DWARF yet: build it from the symbols the link kept

@@ -186,7 +186,21 @@ printf 'c def size(x: str) -> int:\n    return len(x)\n' > unsupported.cf
 reject 1 strings.cflib "$bin/coffee2" unsupported.cf --emit-lib -o strings.cflib
 printf 'c def chosen() -> int:\n    when target.os == "linux":\n        return 1\n    else:\n        return 2\n' > conditional.cf
 reject 1 conditional.cflib "$bin/coffee2" conditional.cf --emit-lib -o conditional.cflib
-reject 1 unsupported.so "$bin/coffee2" lib/scale.cflib --shared --target=aarch64-linux -o unsupported.so
+for cpu in aarch64 riscv64; do
+    so="shared/libscale-$cpu.so"
+    "$bin/coffee2" lib/scale.cflib --shared --target="$cpu-linux" --verify -o "$so"
+    readelf -h "$so" > shared-header
+    grep -Eq 'Type: +DYN' shared-header
+    if [[ $cpu == aarch64 ]]; then
+        grep -Eq 'Machine: +AArch64' shared-header
+    else
+        grep -Eq 'Machine: +RISC-V' shared-header
+    fi
+    readelf -d "$so" > shared-needed
+    if grep -q NEEDED shared-needed; then exit 1; fi
+    echo "PASS $cpu shared ELF library with no external imports"
+done
+reject 1 unsupported.so "$bin/coffee2" lib/scale.cflib --shared --target=aarch64-macos -o unsupported.so
 
 # Compile against the binary alone. The descriptor must preserve exclusive
 # access even after the producer source is out of scope.
@@ -214,3 +228,27 @@ sed 's/, &y)/, \&x)/' consumer/borrow.cf > consumer/alias.cf
 reject 1 alias "$bin/coffee2" consumer/alias.cf -I lib/ops.cflib --static -o alias
 grep -q 'E401' alias.log
 echo 'PASS typed calls and exclusive borrow checking from a binary dependency'
+
+cat > producer/views.cf <<'SRC'
+c def score(text: &str, xs: &[int], base: int) -> int:
+    return base + len(text) + len(xs)
+SRC
+cat > consumer/views-client.cf <<'SRC'
+from views import score of c
+
+def visit(xs: [int]) -> int:
+    let text = "café"
+    return score(&text, &xs, 33)
+
+def main() -> int:
+    let a = [1, 2, 3, 4]
+    return visit(a)
+SRC
+for opt in -O0 -O1; do
+    "$bin/coffee2" producer/views.cf "$opt" --verify --emit-lib -o lib/views.cflib
+    "$bin/coffee2" -c lib/views.cflib -o views.cfc
+    printf 'c def score(p0: &str, p1: &[int], p2: int) -> int:\n' | cmp - views.cfc
+    "$bin/coffee2" consumer/views-client.cf -I lib/views.cflib --static "$opt" --verify -o view-client
+    check_client ./view-client
+done
+echo 'PASS read-only byte and element counts from binary views'

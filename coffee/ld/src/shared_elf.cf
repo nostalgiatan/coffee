@@ -1,24 +1,41 @@
-# A self-contained Linux x86-64 DSO from one Coffee --pic object.
+# A self-contained Linux ELF64 DSO from one Coffee --pic object.
 # Calls bind inside this image, including calls to exported functions.
 # No imports, runtime relocations, entry point or injected runtime.
 from exe import *
 
+# The caller's ld_arch may refer to a completely different link.
+def shared_arch(b: &Txt) -> int:
+    if b.n < 64 or b.n > len(b.b):
+        return -1
+    let machine = rd16(b, 18)
+    let flags = rd32(b, 48)
+    for arch in 0..3:
+        if machine == machine_of(arch) and flags == eflags_of(arch):
+            return arch
+    return -1
+
 # Match write_elf_sections: fixed sections 0..8, one text/RELA pair per
 # function, optional line information and the .cf_gc1 marker. Check links
 # before add_object_for: a general ELF reader may skip unrelated tables.
-def shared_sections(b: &Txt) -> bool:
-    if b.n < 64 or b.n > len(b.b) or rd32(b, 0) != 0x464c457f or rd32(b, 4) != 0x010102:
+def shared_sections(b: &Txt, arch: int) -> bool:
+    if rd32(b, 0) != 0x464c457f or rd32(b, 4) != 0x010102:
         return False
-    if rd64(b, 8) != 0 or rd16(b, 16) != 1 or rd16(b, 18) != 62 or rd32(b, 20) != 1 or rd64(b, 24) != 0 or rd64(b, 32) != 0:
+    if rd64(b, 8) != 0 or rd16(b, 16) != 1 or rd32(b, 20) != 1 or rd64(b, 24) != 0 or rd64(b, 32) != 0:
         return False
     let sh = rd64(b, 40)
     let n = rd16(b, 60)
-    if rd32(b, 48) != 0 or rd16(b, 52) != 64 or rd32(b, 54) != 0 or rd16(b, 58) != 64 or rd16(b, 62) != 7:
+    if rd16(b, 52) != 64 or rd32(b, 54) != 0 or rd16(b, 58) != 64 or rd16(b, 62) != 7:
         return False
     if n < 12 or n > 65000 or sh < 64 or sh != b.n - 64 * n:
         return False
     let types = [0, 1, 1, 4, 1, 2, 3, 3, 1]
     let flags = [0, 6, 2, 64, 0, 0, 0, 0, 3]
+    let unit = 1
+    if arch != 0:
+        unit = 4
+    let alignment = rd64(b, sh + 64 + 48)
+    if alignment != unit and alignment != 16:
+        return False
     # First non-allocated metadata section after the text/RELA pairs.
     let last = n - 1 - n % 2
     let text_end = 64
@@ -41,7 +58,7 @@ def shared_sections(b: &Txt) -> bool:
                 return False
         elif i % 2 == 1:
             let a = rd64(b, h + 48)
-            if ty != 1 or fl != 6 or (a != 1 and a != 16) or size == 0 or off != align_to(text_end, 16):
+            if ty != 1 or fl != 6 or a != alignment or size == 0 or size % unit != 0 or off != align_to(text_end, 16):
                 return False
             text_end = off + size
         elif ty != 4 or fl != 64:
@@ -130,7 +147,7 @@ def shared_exports(l: &mut Linker, ids: &mut Col) -> bool:
 # Only direct calls and RIP-relative references. Check the effective
 # target (addend + 4) within its definition before signed displacement
 # arithmetic. The local section symbol denotes all of .rodata.
-def shared_relocs(l: &mut Linker, out: &mut Txt) -> bool:
+def shared_x86_relocs(l: &mut Linker, out: &mut Txt) -> bool:
     let end = 0
     for r in 0..l.r_type.n:
         let ty = l.r_type.b[r]
@@ -157,6 +174,101 @@ def shared_relocs(l: &mut Linker, out: &mut Txt) -> bool:
         end = at + 4
     return True
 
+# CALL_PLT uses AUIPC ra / JALR ra. The ELF backend takes addresses
+# with absolute LUI / ADDI. Replace LUI with AUIPC, preserving rd, so
+# both pairs use the distance from the first word at any load bias.
+def shared_rv_pair(out: &mut Txt, at: int, delta: int, call: bool) -> bool:
+    let upper = rd32(out, at)
+    let lower = rd32(out, at + 4)
+    if call:
+        if upper != 0x97 or lower != 0x80e7:
+            return False
+    else:
+        let rd = (upper >> 7) & 31
+        if rd == 0 or upper != (0x37 | (rd << 7)) or lower != (0x13 | (rd << 7) | (rd << 15)):
+            return False
+        upper = 0x17 | (rd << 7)
+    # The low 12 bits are sign extended. Check the rounded high part
+    # before masking it to the signed 20-bit AUIPC immediate.
+    let hi = (delta + 2048) >> 12
+    if hi < -524288 or hi >= 524288:
+        return False
+    wr32(out, at, upper | ((hi & 0xfffff) << 12))
+    wr32(out, at + 4, lower | ((delta & 4095) << 20))
+    return True
+
+# Check the exact templates before the normal ELF patcher inserts bits.
+def shared_a64_reloc(l: &mut Linker, out: &mut Txt, at: int, r: int, call: bool) -> bool:
+    let word = rd32(out, at)
+    if call:
+        if word != 0x94000000:
+            return False
+    else:
+        # ADRP Xd, page / ADD Xd, Xd, #lo12, both fields empty.
+        let rd = word & 31
+        if rd == 31 or word != (0x90000000 | rd) or rd32(out, at + 4) != (0x91000000 | (rd << 5) | rd):
+            return False
+    let id = l.r_sym.b[r]
+    let a = l.r_add.b[r]
+    if l.apply_a64(out, at, at, l.r_type.b[r], id, a, 0, r) != 0:
+        return False
+    return call or l.apply_a64(out, at + 4, at + 4, l.r_type.b[r + 1], id, a, 0, r + 1) == 0
+
+# AArch64 and RV64 use fixed-width instructions. A call has one RELA
+# (even for the two RV instructions). Address pairs must have two
+# consecutive RELAs for the same symbol, addend and function.
+def shared_word_relocs(l: &mut Linker, out: &mut Txt, arch: int) -> bool:
+    let call_ty = 283
+    let hi_ty = 275
+    let lo_ty = 277
+    if arch == 2:
+        call_ty = 19
+        hi_ty = 26
+        lo_ty = 27
+    let end = 0
+    let r = 0
+    while r < l.r_type.n:
+        let ty = l.r_type.b[r]
+        let s = l.r_sec.b[r]
+        let id = l.r_sym.b[r]
+        let off = l.r_off.b[r]
+        let a = l.r_add.b[r]
+        let call = ty == call_ty
+        if not call and ty != hi_ty:
+            l.reloc_err("unsupported shared library relocation", r)
+            return False
+        let width = 8
+        if call and arch == 1:
+            width = 4
+        if id == 0 or off % 4 != 0 or not ld_span(off, width, l.sc_size.b[s]):
+            return False
+        let at = l.sc_rva.b[s] + off
+        if at < end:
+            return False
+        if call:
+            if l.y_type.b[id] != 2 or a != 0:
+                return False
+        else:
+            let size = l.y_size.b[id]
+            if id == 1:
+                size = l.sc_size.b[2]
+            if a < 0 or a >= size or r + 1 >= l.r_type.n:
+                return False
+            if l.r_type.b[r + 1] != lo_ty or l.r_sec.b[r + 1] != s or l.r_off.b[r + 1] != off + 4:
+                return False
+            if l.r_sym.b[r + 1] != id or l.r_add.b[r + 1] != a:
+                return False
+        if arch == 1:
+            if not shared_a64_reloc(l, out, at, r, call):
+                return False
+        elif not shared_rv_pair(out, at, l.sym_addr(id, 0) + a - at, call):
+            return False
+        end = at + width
+        r += 1
+        if not call:
+            r += 1
+    return True
+
 # Allocated sections have identical file offsets and RVAs. The output
 # table uses 1 text, 2 rodata, 3 dynsym, 4 dynstr, 5 hash, 6 data,
 # 7 dynamic and 8 shstrtab.
@@ -177,7 +289,7 @@ def shared_shdr(out: &mut Txt, names: &mut Txt, name: &str, ty: int, flags: int,
     put64(out, align)
     put64(out, ent)
 
-def shared_image(l: &mut Linker, ids: &Col) -> Txt:
+def shared_image(l: &mut Linker, ids: &Col, arch: int) -> Txt:
     let strings = new_txt()
     strings.put_byte(0)
     for i in 0..ids.n:
@@ -186,14 +298,18 @@ def shared_image(l: &mut Linker, ids: &Col) -> Txt:
         strings.put_all(&name)
         strings.put_byte(0)
     # Separate RX, R and RW pages. Keep the input function alignment.
+    let page = 4096
+    if arch == 1:
+        # Allow 4, 16 and 64 KiB Linux pages. ADRP still counts 4 KiB.
+        page = 65536
     let text = align_to(64 + 5 * 56, 16)
     let text_size = l.sc_off.b[2] - 64
-    let ro = align_to(text + text_size, 4096)
+    let ro = align_to(text + text_size, page)
     let sym = align_to(ro + l.sc_size.b[2], 8)
     let strtab = sym + (ids.n + 1) * 24
     let hash = align_to(strtab + strings.n, 4)
     let hash_size = 4 * (4 + ids.n)
-    let data = align_to(hash + hash_size, 4096)
+    let data = align_to(hash + hash_size, page)
     let dyn = align_to(data + l.sc_size.b[8], 8)
     let tags = [4, 5, 6, 10, 11, 0]
     let vals = [hash, strtab, sym, strings.n, 24, 0]
@@ -208,7 +324,12 @@ def shared_image(l: &mut Linker, ids: &Col) -> Txt:
     for id in 1..l.y_sec.n:
         l.y_rva.b[id] = l.sc_rva.b[l.y_sec.b[id]] + l.y_val.b[id]
     let out = l.build_image()
-    if not shared_relocs(l, &mut out):
+    let ok = False
+    if arch == 0:
+        ok = shared_x86_relocs(l, &mut out)
+    else:
+        ok = shared_word_relocs(l, &mut out, arch)
+    if not ok:
         if l.errs == 0:
             l.msg("invalid shared library relocation")
         return new_txt()
@@ -251,21 +372,21 @@ def shared_image(l: &mut Linker, ids: &Col) -> Txt:
 
     let h = cut(&l.blob, 0, 16)
     put16(&mut h, 3)
-    put16(&mut h, 62)
+    put16(&mut h, machine_of(arch))
     put32(&mut h, 1)
     put64(&mut h, 0)
     put64(&mut h, 64)
     put64(&mut h, shoff)
-    put32(&mut h, 0)
+    put32(&mut h, eflags_of(arch))
     put16(&mut h, 64)
     put16(&mut h, 56)
     put16(&mut h, 5)
     put16(&mut h, 64)
     put16(&mut h, 9)
     put16(&mut h, 8)
-    phdr(&mut h, 1, 5, 0, 0, text + text_size, text + text_size, 4096)
-    phdr(&mut h, 1, 4, ro, ro, hash + hash_size - ro, hash + hash_size - ro, 4096)
-    phdr(&mut h, 1, 6, data, data, l.image_size - data, l.image_size - data, 4096)
+    phdr(&mut h, 1, 5, 0, 0, text + text_size, text + text_size, page)
+    phdr(&mut h, 1, 4, ro, ro, hash + hash_size - ro, hash + hash_size - ro, page)
+    phdr(&mut h, 1, 6, data, data, l.image_size - data, l.image_size - data, page)
     phdr(&mut h, 2, 6, dyn, dyn, dyn_size, dyn_size, 8)
     phdr(&mut h, 0x6474e551, 6, 0, 0, 0, 0, 16)
     copy_section(&mut out.b, 0, &h.b, 0, h.n)
@@ -273,14 +394,15 @@ def shared_image(l: &mut Linker, ids: &Col) -> Txt:
 
 def link_shared_elf(obj: &Txt) -> Txt:
     let l = new_linker()
-    if not shared_sections(obj):
-        l.msg("expected one Coffee x86-64 ELF --pic object")
+    let arch = shared_arch(obj)
+    if arch < 0 or not shared_sections(obj, arch):
+        l.msg("expected one Coffee x86-64, AArch64 or RV64 ELF --pic object")
         return new_txt()
     l.blob.put_all(obj)
-    l.add_object_for(0, &txt_of("shared input"), 62)
+    l.add_object_for(0, &txt_of("shared input"), machine_of(arch))
     let ids = new_col()
     if l.errs != 0 or not shared_exports(&mut l, &mut ids):
         if l.errs == 0:
             l.msg("invalid or unsupported shared library symbols")
         return new_txt()
-    return shared_image(&mut l, &ids)
+    return shared_image(&mut l, &ids, arch)

@@ -1,0 +1,81 @@
+# Host-side fixture for object relocations absent from normal Coffee code.
+# Arguments are a target libc.so.6 and an output executable. The resulting
+# main returns 41 plus the result of testing glibc's environ for non-NULL.
+from kit import *
+
+def data_object(arch: int) -> Txt:
+    let m = new_mk()
+    let code = new_txt()
+    let env = m.undef("environ")
+    # A second reference must share the copy even when both are named.
+    let alias = m.undef("__environ")
+    let ptr = new_txt()
+    put64(&mut ptr, 0)
+    let address = m.data(&ptr)
+    if arch == 1:
+        m.rel(address, 0, 257, alias, 0)
+    else:
+        m.rel(address, 0, 2, alias, 0)
+    if arch == 1:
+        # Fetch &environ and &value using ADR_GOT_PAGE / LD64_GOT_LO12_NC.
+        # Dereference both to exercise an imported and a local GOT slot.
+        let data = new_txt()
+        put64(&mut data, 41)
+        let sec = m.data(&data)
+        let value = m.sym("value", 1, 1, sec, 0, 8)
+        hex(&mut code, "00000090 000040f9 000040f9 1f0000f1 e0079f1a")
+        hex(&mut code, "01000090 210040f9 210040f9 0000018b c0035fd6")
+        let text = m.text(&code)
+        m.func("main", text, 0)
+        m.rel(text, 0, 311, env, 0)
+        m.rel(text, 4, 312, env, 0)
+        m.rel(text, 20, 311, value, 0)
+        m.rel(text, 24, 312, value, 0)
+    else:
+        # LUI / ADDI, LD, SNEZ, ADDI 41, RET.
+        hex(&mut code, "37050000 13050500 03350500 3335a000 13059502 67800000")
+        let text = m.text(&code)
+        m.func("main", text, 0)
+        m.rel(text, 0, 26, env, 0)
+        m.rel(text, 4, 27, env, 0)
+    let obj = m.bytes()
+    obj.b[18] = machine_of(arch)
+    wr32(&mut obj, 48, eflags_of(arch))
+    return obj
+
+def main() -> int:
+    let a = read_args()
+    if a.n != 3:
+        return 1
+    let path = a.get(1)
+    let so = read_file(&path)
+    let arch = 1
+    if dyn_machine(&so) == 243:
+        arch = 2
+    elif dyn_machine(&so) != 183:
+        return 2
+    # Reject a foreign DSO even if it supplies every requested name.
+    set_ld_arch(3 - arch)
+    let wrong = new_linker()
+    wrong.dyn_on = True
+    wrong.quiet = True
+    wrong.add_shared(&so, &path)
+    if wrong.errs == 0 or wrong.so_count != 0:
+        return 3
+    set_ld_arch(arch)
+    let l = new_linker()
+    l.dyn_on = True
+    add_obj(&mut l, &data_object(arch), "data.o")
+    l.add_shared(&so, &path)
+    let out = txt_str(&a.get(2))
+    if not write_linked(&mut l, &out):
+        return 4
+    if arch == 1 and l.ngot != l.dyn_ids.n + 1:
+        return 5
+    let env = l.find(&txt_of("environ"))
+    let alias = l.find(&txt_of("__environ"))
+    let e = l.dyn_ix.b[env]
+    let other = l.dyn_ix.b[alias]
+    if e < 0 or other < 0 or l.cp_off.b[e] < 0 or l.cp_off.b[e] != l.cp_off.b[other]:
+        return 6
+    return 0

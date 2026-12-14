@@ -9,10 +9,10 @@
 - [条件编译](../../SYNTAX.zh-CN.md)支持按宿主、目标、特性、调试和测试模式选择分支。Tea 支持按目标系统选择依赖，LSP 跟随构建配置。Linux 有[四种构建预设](../reference/profiles.zh-CN.md)。
 - Mac 支持自包含程序直接链接，外部导入仍走系统 SDK。macOS 和 Windows ARM64 的可信嵌入接口可在子进程执行，尚无沙盒。
 
-- [可移植库](../architecture/cflib.zh-CN.md)支持整数、布尔值与整数借用签名、按需生成机器码、Tea 静态依赖和编辑器检查。原生共享库输出限自包含 Linux x86-64 程序。Linux 的 `cfjit_swap` 支持空闲时原子替换与回收。尚未实现跨库资源析构 ABI。
-- [协程](../reference/async.zh-CN.md)支持嵌套控制流、等待 I/O、取消和自动关闭。简单资源可由构造器或工厂函数推断并跨挂起点保存。调度器单线程协作运行。
+- [模块化自举](../architecture/modular-bootstrap.md)允许从已联合检查的编译器库和清单直接重建程序。独立发布的[可移植库](../architecture/cflib.zh-CN.md)支持整数、布尔值、整数借用、只读长度与定长数组，私有泛型在生产端特化。Linux x86-64、AArch64 和 RV64 的 Tea 支持混合静态和共享依赖。原生共享库输出支持自包含 Linux x86-64、AArch64、RV64 程序。Linux 线程库的 `cfjit_owner_replace` 可以让旧调用完成后再回收。跨库资源析构 ABI 尚未实现。
+- [协程](../reference/async.zh-CN.md)支持嵌套控制流、等待 I/O、取消和自动关闭。构造器或工厂函数产生的资源可包含嵌套资源和带类型的缓冲区，并跨挂起点保存。调度器单线程协作运行。父任务支持创建、等待和取消子任务组。
 - [标准库](../../library/std/README.zh-CN.md)提供 HTTP 客户端和 WebSocket 服务端。Linux 的 [TLS 与 HTTPS](../../library/tls/README.zh-CN.md) 需独立链接 OpenSSL 3。
-- [cflsp](../../coffee/lsp/README.zh-CN.md)支持 UTF-16 增量编辑、取消、引用和已打开文件的模块符号重命名。Windows 的 [tea recover](../reference/tea.zh-CN.md#tea-recover) 在中断后校验清单和锁，不能保证断电时的双文件原子性。
+- [cflsp](../../coffee/lsp/README.zh-CN.md)支持 UTF-16 增量编辑、取消、引用和模块符号重命名。Linux 可扫描工作区，其他平台限已打开文档。Windows 的 [tea recover](../reference/tea.zh-CN.md#tea-recover) 在中断后校验清单和锁，不能保证断电时的双文件原子性。
 - [cfrules](../../apps/cfrules/README.zh-CN.md)在 Linux 回环地址提供可热更新的规则服务，仅加载可信 CFL2。
 
 ## 1. 平台和目标

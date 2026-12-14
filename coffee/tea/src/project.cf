@@ -14,12 +14,34 @@
 from selection import *
 from tea_features import *
 
+# File-valued includes still describe types for check and LSP. Keep
+# the link decision and any locked digest alongside the selected path.
+class PortableInput:
+    path: Txt
+    shared: bool
+    digest: str
+
+class PortableInputs:
+    files: buf<PortableInput>
+    count: int
+    shared: bool
+
+    def find(self, path: &Txt) -> int:
+        for i in 0..self.count:
+            if self.files[i].path.same(path):
+                return i
+        return -1
+
+def portable_inputs() -> PortableInputs:
+    return PortableInputs(files=new_buf(PortableInput, 4), count=0, shared=False)
+
 class Project:
     name: Txt
     main: Txt
     # Directories and file-valued -I inputs in driver order, one per line.
     inc: Txt
     deps: Txt
+    portable: PortableInputs
     lock_text: Txt
     bad: bool
 
@@ -51,6 +73,9 @@ def load_project(tests: bool) -> Project:
 def project_with_lock(tests: bool, mode: LockMode) -> Project:
     let s = host_selection()
     let p = selected_project(tests, mode, &mut s)
+    if not p.bad and p.portable.shared:
+        say("tea: jit and prof cannot link shared .cflib dependencies\n")
+        p.bad = True
     if not p.bad and s.enabled.n > 0:
         say("tea: this host command cannot forward project features\n")
         p.bad = True
@@ -66,7 +91,7 @@ def project_from_text(t: &Txt, tests: bool, mode: LockMode) -> Project:
     return selected_text(t, tests, mode, &mut s)
 
 def selected_text(t: &Txt, tests: bool, mode: LockMode, s: &mut Selection) -> Project:
-    let p = Project(name=new_txt(), main=txt_of("src/main.cf"), inc=new_txt(), deps=new_txt(), lock_text=new_txt(), bad=False)
+    let p = Project(name=new_txt(), main=txt_of("src/main.cf"), inc=new_txt(), deps=new_txt(), portable=portable_inputs(), lock_text=new_txt(), bad=False)
     if mode != LockMode.Ignore and t.n <= 0:
         say("tea: lock requires a nonempty coffee.toml\n")
         p.bad = True
@@ -96,7 +121,7 @@ def selected_text(t: &Txt, tests: bool, mode: LockMode, s: &mut Selection) -> Pr
         if tests and ti.n >= 0:
             project_includes(&mut p, &ti)
     if t.n > 0 and not p.bad:
-        p.bad = not resolve_dependencies(&mut p, t, tests, mode, &s.os)
+        p.bad = not resolve_dependencies(&mut p, t, tests, mode, s)
     if p.name.n == 0:
         p.name = txt_of("a.out")
     return p

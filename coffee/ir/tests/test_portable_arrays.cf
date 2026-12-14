@@ -1,0 +1,168 @@
+from cflib_emit import *
+
+def array_lib(src: str, opt: int) -> Txt:
+    return build_portable_ast(parse_bytes_flat(bytes_of_str(&src), len(src)), opt)
+
+def array_read(t: &mut Txt) -> bool:
+    cfl_finish(t)
+    let lw = reader_lower()
+    return read_cflib(t, &mut lw) == 0
+
+# One record, including its portable Param.ty extent before decoding
+# restores the ordinary reference marker. Always reseal the changed bytes.
+def array_record(header: &Txt, lib: &Lib) -> bool:
+    let out = clone *header
+    put_fun_record(&mut out, lib, 0)
+    let size = out.n - header.n
+    cfl_patch(&mut out, 12, size)
+    return array_read(&mut out)
+
+def check_array_record(t: &Txt, x: &CflIndex) -> int:
+    let lw = reader_lower()
+    let r = Rd(at=x.start[0], end=x.start[1], bad=0)
+    if get_funs(&mut r, t, &mut lw, 1, 0, 1, False) != 0 or r.at != r.end:
+        return 10
+    let lib = &mut lw.lib
+    let hdr = new_txt()
+    for i in 0..x.start[0]:
+        hdr.put_byte(t.b[i])
+    if not array_record(&hdr, lib):
+        return 11
+    let field = -1
+    let load = -1
+    let cmp = -1
+    for i in 0..lib.ni:
+        if lib.op[i] == int(Op.Field):
+            field = i
+        if lib.op[i] == int(Op.Load):
+            load = i
+        if lib.op[i] == int(Op.Cmp):
+            cmp = i
+    if field < 0 or load < 0 or cmp < 0 or lib.aux[field] != 24 or lib.a[load] != field:
+        return 12
+    let base = lib.pfirst[0]
+    let small = lib.nx[base]
+    let scalar = lib.nx[small]
+    if lib.a[field] != base or lib.ty[base] != 4 or lib.ty[small] != 2:
+        return 13
+    let offsets: [int; 4] = [-8, 1, 32, 9223372036854775800]
+    for off in offsets:
+        lib.aux[field] = off
+        if array_record(&hdr, lib):
+            return 14
+    lib.aux[field] = 24
+    lib.a[field] = small
+    if array_record(&hdr, lib):
+        return 15
+    lib.a[field] = base
+    lib.ty[base] = 5
+    if array_record(&hdr, lib):
+        return 16
+    lib.ty[base] = 4
+    lib.op[field] = int(Op.Index)
+    lib.b[field] = scalar
+    lib.aux[field] = 8
+    if array_record(&hdr, lib):
+        return 17
+    lib.op[field] = int(Op.Field)
+    lib.b[field] = -1
+    lib.aux[field] = 24
+    lib.a[load] = base
+    if array_record(&hdr, lib):
+        return 18
+    lib.a[load] = field
+    lib.rep[load] = int(Rp.I32)
+    if array_record(&hdr, lib):
+        return 19
+    lib.rep[load] = int(Rp.I64)
+    # SSA accepts pointer comparisons. Portable code cannot observe
+    # addresses, forward a field pointer, or write through it.
+    let left = lib.a[cmp]
+    let right = lib.b[cmp]
+    lib.a[cmp] = field
+    lib.b[cmp] = small
+    if array_record(&hdr, lib):
+        return 20
+    lib.a[cmp] = left
+    lib.b[cmp] = right
+    lib.fwd[field] = small
+    if array_record(&hdr, lib):
+        return 21
+    lib.fwd[field] = -1
+    if not array_record(&hdr, lib):
+        return 22
+    lib.a[cmp] = scalar
+    lib.b[cmp] = scalar
+    lib.op[load] = int(Op.Store)
+    lib.rep[load] = int(Rp.Void)
+    lib.b[load] = scalar
+    if array_record(&hdr, lib):
+        return 23
+    return 0
+
+def array_api(opt: int) -> int:
+    let src = "c def edge(x: &[int; 4], y: &[int; 2], n: int) -> bool:\n    return x[3] > n\n"
+    let t = array_lib(src, opt)
+    let x = cfl_index(&t)
+    if x.count != 1 or not x.declarations().is("c def edge(p0: &[int; 4], p1: &[int; 2], p2: int) -> bool:\n"):
+        return 1
+    if t.b[18] != 67 or t.b[19] != 3 or not array_read(&mut t):
+        return 2
+    let short = clone t
+    short.n = 26
+    cfl_finish(&mut short)
+    if cfl_index(&short).count != 0:
+        return 9
+    let bad = clone t
+    let masks: [int; 3] = [0, 8, 255]
+    for mask in masks:
+        bad.b[19] = mask
+        cfl_finish(&mut bad)
+        if cfl_index(&bad).count != 0:
+            return 3
+    bad.b[19] = 5
+    if array_read(&mut bad):
+        return 4
+    bad.b[19] = 3
+    let invalid: [int; 3] = [0, 268435456, 4294967295]
+    for size in invalid:
+        cfl_patch(&mut bad, 20, size)
+        cfl_finish(&mut bad)
+        if cfl_index(&bad).count != 0:
+            return 5
+    # Both extents are valid individually, but the function was compiled
+    # for another length. Even changing the unused y must fail.
+    cfl_patch(&mut bad, 20, 4)
+    cfl_patch(&mut bad, 24, 3)
+    if array_read(&mut bad):
+        return 6
+    let other = array_lib("c def mix(a: int, b: &int, v: &mut int, d: &str, e: &[int], f: bool, g: &[int; 1], h: &[int; 257]) -> int:\n    if f:\n        *v = g[0] + *b\n    return h[len(h) - 1] + a + *v + len(d) + len(e)\n", opt)
+    if not cfl_index(&other).declarations().is("c def mix(p0: int, p1: &int, p2: &mut int, p3: &str, p4: &[int], p5: bool, p6: &[int; 1], p7: &[int; 257]) -> int:\n") or not array_read(&mut other):
+        return 7
+    # The array mask cannot also claim a slice parameter.
+    other.b[24] = other.b[24] | other.b[23]
+    cfl_finish(&mut other)
+    if cfl_index(&other).count != 0:
+        return 8
+    return check_array_record(&t, &x)
+
+def main() -> int:
+    for opt in 0..2:
+        let rc = array_api(opt)
+        if rc != 0:
+            say(f"portable array check {rc} failed at -O{opt}\n")
+            return rc
+        let head = "c def bad(x: &[int; 3], n: int) -> int:\n    return "
+        if array_lib(head + "x[-1]\n", opt).n != 0 or array_lib(head + "x[3]\n", opt).n != 0 or array_lib(head + "x[n]\n", opt).n != 0:
+            return 24
+    # The maximum layout requires no array allocation at library build time.
+    let large = array_lib("c def last(x: &[int; 268_435_455]) -> int: return x[len(x) - 1]\n", 0)
+    if not cfl_index(&large).declarations().is("c def last(p0: &[int; 268435455]) -> int:\n") or not array_read(&mut large):
+        return 27
+    let shapes: [str; 8] = ["&mut [int; 3]", "[int; 3]", "&[bool; 3]", "&[int(4); 3]", "&[int; 0]", "&[int; 268435456]", "&[int; 18446744073709551619]", "&[int; 0x10]"]
+    for k in 0..len(shapes):
+        if array_lib(f"c def bad(x: {shapes[k]}) -> int: return 0\n", 0).n != 0:
+            return 25
+    if array_lib("c def leak(x: &[int; 2]) -> &int: return &x[0]\n", 0).n != 0:
+        return 26
+    return 0

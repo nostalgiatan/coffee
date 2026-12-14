@@ -3,14 +3,32 @@
 The [driver](../driver/README.md) uses this linker in-process for static Linux
 executables on x86-64, AArch64 and RV64. It supplies the bundled runtime and
 sets the target architecture. The linker reads [ELF objects](../ir/src/elf.cf)
-and indexed `ar` archives. It can also produce dynamically linked x86-64 Linux
+and indexed `ar` archives. It can also produce dynamically linked Linux
 executables when `coffee2` needs a dynamic link and `--no-cc` is set or `cc` is missing.
 
-The [shared linker](src/shared_elf.cf) produces a self-contained x86-64
-Linux DSO from one Coffee PIC object with `coffee2 --shared`. It accepts
-internal PC-relative calls and references. External imports and runtime
-relocations are unsupported. [Portable libraries](../../docs/architecture/cflib.md)
+## Linux shared libraries
+
+The [shared linker](src/shared_elf.cf) behind `coffee2 --shared` takes one
+Coffee `--pic` object and writes a self-contained ELF64 DSO. Its
+`link_shared_elf` entry point selects the machine and ABI from the object
+without changing `ld_arch`. [Portable libraries](../../docs/architecture/cflib.md)
 use the same writer after code generation.
+
+| Target | Internal calls | Address references |
+|---|---|---|
+| x86-64 | Direct `PLT32` calls | RIP-relative `PC32` |
+| AArch64 | `CALL26` | Paired `ADR_PREL_PG_HI21` and `ADD_ABS_LO12_NC` |
+| RV64 double-float ABI | `CALL_PLT` | Paired `HI20` and `LO12_I` rewritten from LUI/ADDI to PC-relative AUIPC/ADDI |
+
+The writer checks both instructions and matching RELA records before
+patching an address pair. AArch64 load segments use 64 KiB alignment,
+while ADRP uses 4 KiB pages. Only public `c def` functions appear in
+`.dynsym`. Calls bind locally even for exports. Imports and runtime
+relocations are unsupported. The [dynamic client](src/dynlink.cf) supports all three
+Linux architectures. It supplies a glibc entry point, resolves imported
+functions at startup and supports copy relocations for imported variables.
+Cross builds need target libraries at link time and the matching loader at
+runtime. See the [QEMU checks](../driver/tests/dynamic_elf/README.md).
 
 ## Scalar Linux targets
 
@@ -72,7 +90,8 @@ a shared library instead. `-g` retains a symbol table for static executables.
 | `src/link.cf` | `Linker`: reading objects/archives, symbol resolution, layout, `build_image`, `apply_relocs` |
 | `src/exe.cf` | `link_exe`: the ELF64 executable around the image (headers, segments, entry) |
 | `src/relink.cf` | Static incremental links, recorded function positions and relocation-safe text replacement |
-| `src/dynlink.cf` | Dynamic loader tables, import stubs and eager binding on x86-64 Linux |
+| `src/dynlink.cf` | Dynamic loader tables, import stubs and eager binding on Linux x86-64, AArch64 and RV64 |
+| `src/shared_elf.cf` | Self-contained Linux ELF shared libraries for x86-64, AArch64 and RV64 |
 | `src/dwarf.cf`, `src/dwcore.cf`, `src/addwarf.cf` | DWARF generation and post-link debug information |
 | `src/main.cf`, `src/args.cf` | the `cfld` command |
 | `src/col.cf` | growable integer columns, little-endian reads/writes |
@@ -222,3 +241,12 @@ With the environment above, run from the repository root.
 The test include paths come from [coffee.toml](coffee.toml). Tests cover object
 and archive handling, relocation at different bases, section collection and
 the exit status of linked programs.
+
+[Cross-target shared library tests](tests/test_shared_cross.cf) build real
+AArch64 and RV64 PIC objects, decode the patched instructions and reject
+malformed relocations and imports. When the corresponding QEMU user emulator
+is installed, a static Coffee guest also maps the unchanged DSO at two
+addresses and calls the same export in each copy to check independent state.
+This exercises position independence without a guest C library. The
+[x86-64 test](tests/test_shared_elf.cf) also exercises `dlopen` and a
+`--no-cc` client on an x86-64 host.

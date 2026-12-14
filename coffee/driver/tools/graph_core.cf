@@ -1,0 +1,120 @@
+# Edges point from consumers to providers. Keep the reverse adjacency
+# alongside the distinct pairs for multi-source impact queries.
+from col import *
+
+class DependencyGraph:
+    out: buf<Col>
+    weight: buf<Col>
+    users: buf<Col>
+    edges: int
+
+    def add(mut self, u: int, v: int) -> void:
+        for k in 0..self.out[u].n:
+            if self.out[u].b[k] == v:
+                self.weight[u].b[k] += 1
+                return
+        self.out[u].push(v)
+        self.weight[u].push(1)
+        self.users[v].push(u)
+        self.edges += 1
+
+    def project(self, owner: &buf<int>, count: int) -> DependencyGraph:
+        let result = dependency_graph(count)
+        for u in 0..len(self.out):
+            for k in 0..self.out[u].n:
+                let v = self.out[u].b[k]
+                # Internal references cannot form a package-level cycle.
+                if owner[u] != owner[v]:
+                    result.add(owner[u], owner[v])
+        return result
+
+def dependency_graph(n: int) -> DependencyGraph:
+    let g = DependencyGraph(out=new_buf(Col, n), weight=new_buf(Col, n), users=new_buf(Col, n), edges=0)
+    for i in 0..n:
+        g.out[i] = new_col()
+        g.users[i] = new_col()
+        g.weight[i] = new_col()
+    return g
+
+# Tarjan emits providers first, so the group numbers also give a build
+# order for the condensation DAG. A self-import is a single-node cycle.
+class Components:
+    clock: int
+    start: buf<int>
+    low: buf<int>
+    stack: Col
+    group: buf<int>
+    size: buf<int>
+    cyclic: buf<int>
+    count: int
+    cycles: int
+
+    def visit(mut self, g: &DependencyGraph, u: int) -> void:
+        self.clock += 1
+        self.start[u] = self.clock
+        self.low[u] = self.clock
+        self.stack.push(u)
+        let loop = False
+        for k in 0..g.out[u].n:
+            let v = g.out[u].b[k]
+            if v == u:
+                loop = True
+            if self.start[v] == 0:
+                self.visit(g, v)
+                if self.low[v] < self.low[u]:
+                    self.low[u] = self.low[v]
+            elif self.group[v] == 0 and self.start[v] < self.low[u]:
+                self.low[u] = self.start[v]
+        if self.start[u] != self.low[u]:
+            return
+        self.count += 1
+        let id = self.count
+        while self.stack.n > 0:
+            self.stack.n -= 1
+            let v = self.stack.b[self.stack.n]
+            self.group[v] = id
+            self.size[id] += 1
+            if v == u:
+                break
+        if self.size[id] > 1 or loop:
+            self.cyclic[id] = 1
+            self.cycles += 1
+
+def components(g: &DependencyGraph) -> Components:
+    let n = len(g.out)
+    let c = Components(clock=0, start=new_buf(int, n), low=new_buf(int, n), stack=new_col(), group=new_buf(int, n), size=new_buf(int, n + 1), cyclic=new_buf(int, n + 1), count=0, cycles=0)
+    for u in 0..n:
+        if c.start[u] == 0:
+            c.visit(g, u)
+    return c
+
+# A shortest path to one seed is enough to explain each affected node.
+def report_graph(g: &DependencyGraph, labels: &buf<Txt>, changed: &buf<int>, level: &str, layer: &str, detail: bool) -> void:
+    let c = components(g)
+    let queue = new_col()
+    let via = new_buf(int, len(g.out))
+    let depth = new_buf(int, len(g.out))
+    for u in 0..len(g.out):
+        if changed[u] != 0:
+            queue.push(u)
+            via[u] = u + 1
+        if detail:
+            let name = txt_str(&labels[u])
+            let id = c.group[u]
+            say(f"group\t{level}\t{layer}\t{id}\t{c.size[id]}\t{c.cyclic[id]}\t{name}\n")
+            for k in 0..g.out[u].n:
+                let v = g.out[u].b[k]
+                say(f"edge\t{level}\t{layer}\t{name}\t{txt_str(&labels[v])}\t{g.weight[u].b[k]}\n")
+    let pos = 0
+    while pos < queue.n:
+        let v = queue.b[pos]
+        pos += 1
+        if detail:
+            say(f"impact\t{level}\t{layer}\t{txt_str(&labels[v])}\t{depth[v]}\t{txt_str(&labels[via[v] - 1])}\n")
+        for k in 0..g.users[v].n:
+            let u = g.users[v].b[k]
+            if via[u] == 0:
+                via[u] = v + 1
+                depth[u] = depth[v] + 1
+                queue.push(u)
+    say(f"summary\t{level}\t{layer}\t{len(g.out)}\t{g.edges}\t{c.count}\t{c.cycles}\t{queue.n}\n")

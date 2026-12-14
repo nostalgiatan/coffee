@@ -1,0 +1,59 @@
+# Feed the client only the generated interface and the portable bytes.
+from cstr import *
+from files import *
+from flat import *
+from cflib_emit import *
+from portable_link import *
+from libc import getpid, system of c
+
+def array_client(binding: &str) -> str:
+    return f"from weights import blend of c\ndef main() -> int:\n    let x: {binding}\n    let y: [int; 5] = [111, 31, 222, 333, 444]\n    let answer = blend(&x, &y)\n    if answer != 4294967338:\n        return 1\n    return answer - 4294967296\n"
+
+def wrong_array(cfc: &Txt, binding: &str) -> bool:
+    let t = new_tys()
+    let g = new_globals()
+    declare_user_cfc(&mut t, &mut g, txt_str(cfc), "weights.cfc")
+    let a = parse(array_client(binding))
+    let m = declare_module(&mut g, &a, "client")
+    let sc = check(&mut a, &mut g, m)
+    declare_types(&mut t, &mut g, &a, m)
+    let ty = check_types(&mut t, &mut g, &mut a, m)
+    return a.err_count == 0 and sc.diags.errors() == 0 and ty.diags.n == 1 and ty.diags.code[0] == int(Te.Mismatch)
+
+def run_array_client(lib: &Txt, rt: &Txt, opt: int) -> int:
+    let api = cfl_index(lib).declarations()
+    if not api.is("c def spare(p0: int) -> int:\nc def blend(p0: &[int; 3], p1: &[int; 5]) -> int:\n"):
+        return 1
+    if not wrong_array(&api, "[int; 2] = [10, 22]") or not wrong_array(&api, "[bool; 3] = [True, True, False]"):
+        return 2
+    let obj = build_obj(array_client("[int; 3] = [4294967306, 22, -4]"), opt, txt_str(&api))
+    if obj.n == 0:
+        return 3
+    let l = new_linker()
+    l.add_file(&obj, &txt_of("client.o"))
+    l.add_file(rt, &txt_of("rt.o"))
+    if not add_portable_object(&mut l, &txt_of("weights.cflib"), lib, &cache_digest(lib), &new_txt(), &new_txt()):
+        return 4
+    let exe = link_exe(&mut l)
+    let path = txt_of(&f"./array-client-{getpid()}")
+    if exe.n == 0 or write_executable(&path, &exe) != 0:
+        return 5
+    let status = system(txt_str(&path))
+    remove_file(&path)
+    if status != 42 * 256:
+        return 6
+    return 0
+
+def main() -> int:
+    let mrt = min_rt_text()
+    let rt = build_text(bytes_of_str(&mrt), len(mrt), 0, "")
+    if rt.n == 0:
+        return 7
+    let src = "c def spare(n: int) -> int: return n\nc def blend(x: &[int; 3], y: &[int; 5]) -> int:\n    return x[0] + x[len(x) - 1] + y[1] + len(y)\n"
+    for opt in 0..2:
+        let lib = build_portable_ast(parse_bytes_flat(bytes_of_str(&src), len(src)), opt)
+        let rc = run_array_client(&lib, &rt, opt)
+        if rc != 0:
+            say(f"portable array client check {rc} failed at -O{opt}\n")
+            return rc
+    return 0

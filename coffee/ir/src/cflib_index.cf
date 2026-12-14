@@ -14,8 +14,58 @@ def cfl_sum(t: &Txt) -> int:
         h = ((h ^ t.b[i]) * 16777619) & 4294967295
     return h
 
-# bools holds eight parameter bits and one result bit. refs packs
-# two disjoint masks for shared and exclusive integer borrows.
+# bools holds eight parameter bits and one result bit. refs packs disjoint
+# bytes for &int, &mut int, &str, &[int] and &[int; N], low byte first.
+def cfl_str_ref() -> int:
+    return 1 << 16
+
+def cfl_slice_ref() -> int:
+    return 1 << 24
+
+def cfl_array_ref() -> int:
+    return 1 << 32
+
+# Keep the entire contiguous i64 layout within signed 32-bit byte offsets.
+def cfl_array_limit() -> int:
+    return 2147483647 // 8
+
+def cfl_ref_mask(refs: int) -> int:
+    return (refs | (refs >> 8) | (refs >> 16) | (refs >> 24) | (refs >> 32)) & 255
+
+# Arity 15 is an escape that older readers reject. The extra byte holds
+# the actual arity and flags for the three read-only layouts. Bit 6 adds
+# an array mask. Its u32 counts follow all masks in parameter order.
+def cfl_signature(out: &mut Txt, argc: int, width: int, bools: int, refs: int) -> void:
+    let tag = argc
+    let ext = 0
+    if (refs >> 16) != 0:
+        tag = 15
+        ext = argc
+        if ((refs >> 16) & 255) != 0:
+            ext += 16
+        if ((refs >> 24) & 255) != 0:
+            ext += 32
+        if (refs >> 32) != 0:
+            ext += 64
+    if bools >= 256:
+        tag += 128
+    if (bools & 255) != 0:
+        tag += 64
+    if (refs & 255) != 0:
+        tag += 32
+    if ((refs >> 8) & 255) != 0:
+        tag += 16
+    out.put_byte(tag)
+    out.put_byte(width)
+    if ext != 0:
+        out.put_byte(ext)
+    if (bools & 255) != 0:
+        out.put_byte(bools & 255)
+    for j in 0..5:
+        let mask = (refs >> (j * 8)) & 255
+        if mask != 0:
+            out.put_byte(mask)
+
 def cfl_type(out: &mut Txt, mask: int, k: int) -> void:
     if (mask & (1 << k)) != 0:
         out.put("bool")
@@ -28,6 +78,8 @@ class CflIndex:
     arity: buf<int>
     bools: buf<int>
     refs: buf<int>
+    # Eight slots per function, allocated only for modules with arrays.
+    extents: buf<int>
     start: buf<int>
 
     def declarations(self) -> Txt:
@@ -44,6 +96,17 @@ class CflIndex:
                 out.put("p")
                 out.put_int(k)
                 out.put(": ")
+                if (self.refs[i] & (cfl_array_ref() << k)) != 0:
+                    out.put("&[int; ")
+                    out.put_int(self.extents[8 * i + k])
+                    out.put("]")
+                    continue
+                if (self.refs[i] & (cfl_str_ref() << k)) != 0:
+                    out.put("&str")
+                    continue
+                if (self.refs[i] & (cfl_slice_ref() << k)) != 0:
+                    out.put("&[int]")
+                    continue
                 if (self.refs[i] & (1 << k)) != 0:
                     out.put("&")
                 elif (self.refs[i] & (256 << k)) != 0:
@@ -55,7 +118,7 @@ class CflIndex:
         return out
 
 def cfl_index(t: &Txt) -> CflIndex:
-    let x = CflIndex(count=0, names=new_buf(Txt, 0), arity=new_buf(int, 0), bools=new_buf(int, 0), refs=new_buf(int, 0), start=new_buf(int, 0))
+    let x = CflIndex(count=0, names=new_buf(Txt, 0), arity=new_buf(int, 0), bools=new_buf(int, 0), refs=new_buf(int, 0), extents=new_buf(int, 0), start=new_buf(int, 0))
     if t.n < 12 or not is_cflib(t) or cfl_word(t, 4) != cfl_sum(t):
         return x
     let n = cfl_word(t, 8)
@@ -74,12 +137,18 @@ def cfl_index(t: &Txt) -> CflIndex:
         if t.n - at < 6:
             return x
         let size = cfl_word(t, at)
-        # Low nibble is arity. Optional masks follow in descending
-        # flag order, then the name. Integer-only entries need no masks.
+        # Optional extension, then bool and borrow masks, then the name.
         let tag = t.b[at + 4]
         let arity = tag & 15
         let width = t.b[at + 5]
         at += 6
+        let ext = 0
+        if arity == 15:
+            if at >= t.n or t.b[at] < 16 or t.b[at] >= 128:
+                return x
+            ext = t.b[at]
+            arity = ext & 15
+            at += 1
         if size < 8 or size > t.n - total or arity > 8:
             return x
         if (tag & 64) != 0:
@@ -88,13 +157,28 @@ def cfl_index(t: &Txt) -> CflIndex:
             x.bools[i] = t.b[at]
             at += 1
         let used = x.bools[i]
-        for j in 0..2:
-            if (tag & (32 >> j)) != 0:
+        for j in 0..5:
+            let present = (tag & (32 >> j)) != 0
+            if j >= 2:
+                present = (ext & (16 << (j - 2))) != 0
+            if present:
                 if at >= t.n or t.b[at] == 0 or t.b[at] >= (1 << arity) or (t.b[at] & used) != 0:
                     return x
                 used = used | t.b[at]
                 x.refs[i] += t.b[at] << (j * 8)
                 at += 1
+        if (ext & 64) != 0:
+            if len(x.extents) == 0:
+                x.extents = new_buf(int, 8 * n)
+            for k in 0..arity:
+                if (x.refs[i] & (cfl_array_ref() << k)) != 0:
+                    if t.n - at < 4:
+                        return x
+                    let count = cfl_word(t, at)
+                    if count < 1 or count > cfl_array_limit():
+                        return x
+                    x.extents[8 * i + k] = count
+                    at += 4
         if (tag & 128) != 0:
             x.bools[i] += 256
         if width > t.n - at:

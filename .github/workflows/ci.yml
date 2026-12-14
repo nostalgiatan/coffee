@@ -61,6 +61,7 @@ jobs:
             echo "== $d"
             (cd coffee/$d && tea test --compiler "$RUNNER_TEMP/w/coffee2" -j 4)
           done
+          coffee/jit/tools/test-bindings.sh
           (cd library/std && tea test --compiler "$RUNNER_TEMP/w/coffee2" -j 2)
           "$RUNNER_TEMP/w/coffee2" library/std/tools/http_client_loopback.cf -I library -j 1 --verify --static -o "$RUNNER_TEMP/w/http-client"
           timeout 30 "$RUNNER_TEMP/w/http-client"
@@ -95,11 +96,15 @@ jobs:
       # LLD independently checks the relocations of experimental targets.
       # The seed build and Coffee's own linker do not use it.
       - name: Install QEMU and the independent ELF linker for cross tests
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-user lld
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-user lld libc6-arm64-cross libc6-riscv64-cross
       - name: Build from the seed
         run: coffee/driver/tools/build-from-seed.sh "$RUNNER_TEMP/w"
       - name: Cross gates with required QEMU execution
         run: coffee/driver/tools/cross-gates.sh "$RUNNER_TEMP/w"
+      - name: Link and run Coffee DSOs with both guest loaders
+        run: |
+          COFFEE2="$RUNNER_TEMP/w/coffee2" GUEST_USR=/usr TMPDIR="$RUNNER_TEMP/elf-check" \
+            coffee/driver/tools/check-dynamic-elf.sh
 
   # the aarch64 seed on a real aarch64 machine: it builds the sources, the result builds them again to the same
   # bytes, the tools build, and a program compiled and run there is native aarch64
@@ -120,6 +125,13 @@ jobs:
           set +e; ./smoke; rc=$?; set -e
           [ "$rc" = 42 ] || { echo "::error::smoke test returned $rc"; exit 1; }
           file smoke | grep -q aarch64
+      - name: Bootstrap and load shared libraries on native AArch64
+        run: |
+          export TMPDIR="$RUNNER_TEMP/w" PATH="$RUNNER_TEMP/w:$PATH"
+          coffee/driver/tools/modular-bootstrap.sh "$TMPDIR/coffee2" "$RUNNER_TEMP/modular"
+          coffee2 coffee/ld/tests/test_shared_elf.cf -I coffee/ld/src -I coffee/ld/kit -I coffee/driver/src -I coffee/ir/src -I coffee/lexer/src -j 1 --verify -o "$TMPDIR/shared"
+          (cd "$TMPDIR" && ./shared)
+          (cd coffee/tea && tea test --compiler "$TMPDIR/coffee2" -j 1 tests/test_shared_cflib.cf)
       - name: Native network and JIT checks
         run: |
           export TMPDIR="$RUNNER_TEMP/w"
@@ -128,7 +140,7 @@ jobs:
           "$TMPDIR/net-test"
           "$TMPDIR/coffee2" library/std/tests/test_reactor.cf -I library -j 1 --verify --static -o "$TMPDIR/reactor-test"
           "$TMPDIR/reactor-test"
-          for test in tasks task_frame async_flow async_range async_match async_owner time_bounds http_client websocket; do
+          for test in tasks task_groups task_frame async_flow async_range async_match async_owner async_owner_fields time_bounds http_client websocket; do
             "$TMPDIR/coffee2" "library/std/tests/test_$test.cf" -I library -j 1 --verify --static -o "$TMPDIR/$test-test"
             timeout 30 "$TMPDIR/$test-test"
           done
@@ -183,6 +195,8 @@ jobs:
           test "$(uname -s)" = FreeBSD
           cc objects/check.c objects/*.x86_64-freebsd.o -o check
           ./check
+          cc objects/file-modes.o -o file-modes
+          ./file-modes
 
   macos:
     needs: portable
@@ -244,6 +258,8 @@ jobs:
         working-directory: objects
         run: |
           ../coffee/driver/tests/portable/check.ps1
+          & ./file-modes.exe
+          if ($LASTEXITCODE) { throw "ARM64 file modes failed ($LASTEXITCODE)" }
           $hello = & ./hello.exe
           if ($LASTEXITCODE -or "$hello" -cne 'Hello from Coffee on Windows! 42') { throw 'ARM64 PE failed' }
       - name: Build and run the compiler, Tea, LSP and embedded JIT

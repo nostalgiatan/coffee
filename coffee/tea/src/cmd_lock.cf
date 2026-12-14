@@ -18,20 +18,22 @@ def lock_record(out: &mut Txt, kind: &str, path: &str, data: &str) -> void:
 # An unlocked build only needs the file type. Use the host's regular-file
 # reader for locks so binary data never passes through printable text.
 @catch(lock_failure)
-def cflib_input(out: &mut Txt, file: &Txt) -> bool:
-    let path = txt_str(file)
+def cflib_input(out: &mut Txt, file: &mut PortableInput) -> bool:
+    let path = txt_str(&file.path)
     when target.os == "windows" or target.os == "macos":
         if tea_lock_kind(path) != 1:
             raise Error(1, f"expected a regular .cflib file: {path}")
         if out.n > 0:
-            lock_record(out, "cflib", &path, &lock_bytes(tea_lock_open(path), &path)?)
+            file.digest = sha256(&lock_bytes(tea_lock_open(path), &path)?)
     else:
         let fs = std_fs()?
         let info = fs.info(-100, &path)?
         if info.kind != 32768:
             raise Error(1, f"expected a regular .cflib file: {path}")
         if out.n > 0:
-            lock_record(out, "cflib", &path, &fs.load(-100, &path, &info)?)
+            file.digest = sha256(&fs.load(-100, &path, &info)?)
+    if out.n > 0:
+        out.put(&f"{file.digest} cflib {path}\n")
     return True
 
 def lock_input(leaf: &str, child: &str) -> bool raises Error:
@@ -67,7 +69,7 @@ def run_lock(a: &Args) -> int:
     let s = host_selection()
     let i = 2
     while i < a.n:
-        if a.is(i, "--check") and mode == LockMode.Write:
+        if a.get(i).is("--check") and mode == LockMode.Write:
             mode = LockMode.Check
         else:
             i = selection_option(&mut s, a, i)

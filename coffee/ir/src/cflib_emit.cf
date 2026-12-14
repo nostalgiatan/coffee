@@ -50,7 +50,13 @@ def portable_borrow(a: &Ast, t: int) -> int:
     if t < 0:
         return 0
     let i = a.tok[t]
-    if a.toks.kind[i] != int(Tk.Amp) or a.toks.kind[a.end[t] - 1] != int(Tk.KwInt):
+    if a.toks.kind[i] != int(Tk.Amp):
+        return 0
+    if a.end[t] == i + 2 and a.toks.kind[i + 1] == int(Tk.KwStr):
+        return cfl_str_ref()
+    if a.end[t] == i + 4 and a.toks.kind[i + 1] == int(Tk.LBracket) and a.toks.kind[i + 2] == int(Tk.KwInt) and a.toks.kind[i + 3] == int(Tk.RBracket):
+        return cfl_slice_ref()
+    if a.toks.kind[a.end[t] - 1] != int(Tk.KwInt):
         return 0
     if a.end[t] == i + 2:
         return 1
@@ -58,17 +64,118 @@ def portable_borrow(a: &Ast, t: int) -> int:
         return 256
     return 0
 
+# The type reader interprets array extents as decimal. Reject other bases
+# and overflow here, before a wrapped count could become a public layout.
+def portable_array_count(a: &Ast, t: int) -> int:
+    if t < 0:
+        return 0
+    let i = a.tok[t]
+    if a.end[t] != i + 6 or a.toks.kind[i] != int(Tk.Amp) or a.toks.kind[i + 1] != int(Tk.LBracket) or a.toks.kind[i + 2] != int(Tk.KwInt):
+        return 0
+    if a.toks.kind[i + 3] != int(Tk.Semi) or a.toks.kind[i + 4] != int(Tk.Int) or a.toks.kind[i + 5] != int(Tk.RBracket):
+        return 0
+    let count = 0
+    for q in a.toks.start[i + 4]..a.toks.end[i + 4]:
+        let c = a.byte_at(q)
+        if c == '_':
+            continue
+        if c < '0' or c > '9':
+            return 0
+        count = count * 10 + c - '0'
+        if count > cfl_array_limit():
+            return 0
+    return count
+
+# Only scalar calls travel between portable functions. A private template
+# may spell a scalar with one of its own type parameters, never a wrapper.
+def portable_template_scalar(a: &Ast, fn: int, ty: int) -> bool:
+    if portable_scalar(a, ty):
+        return True
+    if ty < 0 or a.end[ty] != a.tok[ty] + 1:
+        return False
+    let p = a.child[fn]
+    while p >= 0 and a.kind[p] == int(Nk.TypeParam):
+        if same_tok(a, a.tok[p], a.tok[ty]):
+            return True
+        p = a.next[p]
+    return False
+
+def portable_template(a: &Ast, fn: int) -> bool:
+    if a.pd[fn] == 1 or not portable_template_scalar(a, fn, a.pb[fn]):
+        return False
+    let argc = 0
+    let p = a.child[fn]
+    while p >= 0:
+        if a.kind[p] == int(Nk.TypeParam):
+            if a.pa[p] >= 0:
+                return False
+        else:
+            # take has no ABI effect for scalars. mut adds a pointer.
+            if a.kind[p] != int(Nk.Param) or a.pd[p] == 1 or argc >= 8 or not portable_template_scalar(a, fn, a.pa[p]):
+                return False
+            argc += 1
+        p = a.next[p]
+    return True
+
+# Inspect typed arguments before queuing instances. A parameter can only
+# forward another scalar parameter or bind to int or bool. This also rules
+# out growing recursive instances such as f<T> calling f(&x), and prevents
+# u8 from masquerading as bool once both have lowered to i8.
+def portable_generic_calls(a: &Ast, ty: &Typer, t: &mut Tys) -> bool:
+    if not ty.has_generic_fns:
+        return True
+    let integer = t.int_ty(8, True)
+    let boolean = t.simple(int(Ty.Bool))
+    for n in 0..a.count:
+        if a.kind[n] != int(Nk.Call) or a.pa[n] < 0:
+            continue
+        let sig = ty.node[a.pa[n]]
+        if sig < 0 or t.kind[sig] != int(Ty.Fn):
+            continue
+        let arg = a.child[n]
+        for i in 0..t.count_of(sig):
+            if arg < 0:
+                break
+            if t.kind[t.arg(sig, i)] == int(Ty.Param):
+                let actual = ty.node[arg]
+                if actual < 0 or (actual != integer and actual != boolean and t.kind[actual] != int(Ty.Param)):
+                    return False
+            arg = a.next[arg]
+    return True
+
+# At -O0 an early return can leave an unreachable edge carrying undef
+# into a bool parameter. Drop that edge in instances and their callers
+# before the normal portable validator checks all remaining bool values.
+def clean_generic_bools(lw: &mut Lower) -> void:
+    for i in 0..lw.lib.nf:
+        let start = lw.lib.f_i0[i]
+        for q in start..start + lw.lib.f_ni[i]:
+            if lw.lib.op[q] == int(Op.Undef) and lw.lib.rep[q] == int(Rp.I8):
+                lw.lib.restore(i, &mut lw.f)
+                if drop_unreachable(&mut lw.f):
+                    simplify_params(&mut lw.f)
+                    lw.lib.save(&lw.f, i, lw.lib.f_id[i])
+                break
+
 def build_portable_ast(take a: Ast, opt: int) -> Txt:
     if a.err_count > 0:
         return new_txt()
     let borrowed = new_names()
     let refs = new_buf(int, 8)
+    let extents = new_buf(int, 0)
     let it = a.child[a.root]
     while it >= 0:
-        if a.kind[it] != int(Nk.Fn) or a.pa[it] < 0 or not portable_scalar(&a, a.pb[it]):
+        if a.kind[it] != int(Nk.Fn) or a.pa[it] < 0:
             return new_txt()
         let name = a.pa[it]
         if tok_is(&a, name, "main") or tok_is(&a, name, "cf_init") or tok_is(&a, name, "cf_syscall"):
+            return new_txt()
+        if type_param_count(&a, it) > 0:
+            if not portable_template(&a, it):
+                return new_txt()
+            it = a.next[it]
+            continue
+        if not portable_scalar(&a, a.pb[it]):
             return new_txt()
         let mask = 0
         let argc = 0
@@ -79,7 +186,15 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
             if not portable_scalar(&a, a.pa[p]):
                 let mode = portable_borrow(&a, a.pa[p])
                 if mode == 0:
-                    return new_txt()
+                    let count = portable_array_count(&a, a.pa[p])
+                    if count == 0:
+                        return new_txt()
+                    mode = cfl_array_ref()
+                    # add_bytes assigns the current name count to this function.
+                    let at = borrowed.cnt * 8 + argc
+                    if at >= len(extents):
+                        extents = buf_resize(extents, (borrowed.cnt + 1) * 16)
+                    extents[at] = count
                 mask += mode << argc
             argc += 1
             p = a.next[p]
@@ -96,10 +211,18 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
     set_strength(0)
     let t = new_tys()
     let g = new_globals()
-    let lw = module_ast(a, opt, "", &mut t, &mut g)
+    let prep = prepare_ast(a, "", &mut t, &mut g)
+    if not prep.ok or not portable_generic_calls(&prep.a, &prep.ty, &mut t):
+        return new_txt()
+    # Only functions passed the source checks, so there are no globals to
+    # declare. Use the same instance queue and optimizer as module_ast.
+    let none = new_buf(int, 1)
+    let lw = lower_prepared(&mut prep, &mut t, &mut g, opt, -1, &none, "", &none)
     if lw.bad > 0:
         return new_txt()
-    return write_portable(&mut lw, &borrowed, &refs)
+    if opt == 0 and prep.ty.has_generic_fns and lw.iq_n > 0:
+        clean_generic_bools(&mut lw)
+    return write_portable(&mut lw, &borrowed, &refs, &extents)
 
 def build_runtime_lib(take bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
     let none = new_txt()

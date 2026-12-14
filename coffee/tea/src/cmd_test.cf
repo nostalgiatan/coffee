@@ -11,10 +11,12 @@
 from std_files import *
 from std.process import Command
 from test_runner import test_execute
+from shared_link import compile_shared
 from libc import fflush, fork, waitpid, _exit, access, read, write of c
 
 class Plan:
     selection: Selection
+    portable: PortableInputs
     compiler: Txt
     # Raw directories in search order, one per line, also used by the cache.
     inc: Txt
@@ -31,7 +33,7 @@ class Plan:
         self.files.put_byte(10)
 
 def parse_plan(a: &Args) -> Plan:
-    let p = Plan(selection=host_selection(), compiler=txt_of("coffee2"), inc=new_txt(), files=new_txt(), jobs=4, mode=LockMode.Ignore, cache=False, one=new_txt(), bad=0)
+    let p = Plan(selection=host_selection(), portable=portable_inputs(), compiler=txt_of("coffee2"), inc=new_txt(), files=new_txt(), jobs=4, mode=LockMode.Ignore, cache=False, one=new_txt(), bad=0)
     let i = 2
     while i < a.n:
         let w = a.get(i)
@@ -184,11 +186,15 @@ def compile_test(fs: &StdFs, dir: int, p: &Plan, path: &str) -> bool raises Erro
     compiler_selection(&mut cmd, &p.selection)
     cmd.arg("-j")
     cmd.arg("1")
-    compiler_includes(&mut cmd, &p.inc)
-    cmd.arg("-o")
     let bin = f"{path}/bin"
-    cmd.arg(bin)
-    let rc = cmd.run()?
+    let rc = 0
+    if p.portable.shared:
+        rc = compile_shared(&mut cmd, &p.compiler, &p.inc, &p.portable, &bin)?
+    else:
+        compiler_includes(&mut cmd, &p.inc)
+        cmd.arg("-o")
+        cmd.arg(bin)
+        rc = cmd.run()?
     if rc != 0 or access(bin, 1) != 0:
         say(f"tea: compiler exited {rc} or produced no executable\n")
         return False
@@ -349,6 +355,10 @@ def test_project(p: &mut Plan, me: &Txt, fs: &StdFs) -> int raises Error:
     if pr.bad:
         return 1
     p.inc.put_all(&pr.inc)
+    if pr.portable.shared:
+        p.portable = clone pr.portable
+        # The static test cache does not certify deployed shared objects.
+        p.cache = False
     remove_file(&txt_of("target/test/list"))
     if p.files.n == 0:
         discover_tests(fs, p)?

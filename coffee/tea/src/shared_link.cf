@@ -1,0 +1,221 @@
+# The client sees file-valued -I inputs only during object generation.
+# An executable invocation with -I library.cflib would bind it statically.
+# Use the same native ELF linker as coffee2 --no-cc, with explicit inputs
+# and a deployment-relative RUNPATH instead of a directory search.
+from exe import *
+from cflib_index import cfl_index
+from std.process import Command
+from std.sha256 import sha256
+from std.path import dirname, basename
+from std.io import write_all_fd
+from libc import chmod, close of c
+
+# Preserve module stems and use the very same bytes for declarations and
+# code generation. Recheck the lock before handing anything to the compiler.
+def shared_includes(fs: &StdFs, cmd: &mut Command, paths: &Txt, inputs: &PortableInputs, stage: &str) -> void raises Error:
+    let start = 0
+    for i in 0..paths.n:
+        if paths.b[i] != 10:
+            continue
+        let path = cut(paths, start, i)
+        start = i + 1
+        cmd.arg("-I")
+        if not txt_ends_with(&path, ".cflib"):
+            cmd.arg(txt_str(&path))
+            continue
+        let file = txt_str(&path)
+        let name = basename(&file)
+        let stem = cut(&txt_of(&name), 0, len(name) - 6)
+        if not static_c_name(&stem):
+            raise Error(1, f"invalid portable module {name}")
+        let data = fs.load(-100, &file, &fs.info(-100, &file)?)?
+        let index = inputs.find(&path)
+        if index >= 0 and len(inputs.files[index].digest) > 0 and sha256(&data) != inputs.files[index].digest:
+            raise Error(1, f"locked library changed: {file}")
+        let copy = f"{stage}/{name}"
+        let fd = syscall(fs.open_at, -100, int(copy as object), 193, 384)
+        if fd < 0:
+            raise Error(1, f"duplicate or unavailable portable module {name}")
+        let ok = write_all_fd(fd, &data)
+        if close(fd) != 0 or not ok:
+            raise Error(1, f"cannot stage {file}")
+        cmd.arg(copy)
+
+def compile_provider(compiler: &Txt, source: &str, shared: bool, output: &str) -> Txt raises Error:
+    let cmd = Command.new(txt_str(compiler))
+    cmd.arg(clone *source)
+    cmd.arg(f"--target={tea_host_cpu()}-linux")
+    cmd.arg("-j")
+    cmd.arg("1")
+    cmd.arg("--verify")
+    if shared:
+        cmd.arg("--shared")
+    else:
+        cmd.arg("--emit-obj")
+    cmd.arg("-o")
+    cmd.arg(clone *output)
+    if cmd.run()? != 0 or not jit_nonempty(&txt_of(output))?:
+        raise Error(1, f"cannot compile portable library {source}")
+    return read_file(&txt_of(output))
+
+# add_shared expects valid ELF section extents. Reject truncated outputs,
+# provider dependencies and SONAME overrides before reading its tables.
+def provider_tables(image: &Txt) -> bool:
+    if image.n < 64 or rd32(image, 0) != 0x464c457f or rd32(image, 4) != 0x010102 or rd16(image, 16) != 3 or rd16(image, 18) != machine_of(ld_arch) or rd16(image, 58) != 64:
+        return False
+    let table = rd64(image, 40)
+    let count = rd16(image, 60)
+    if not ld_span(table, 64 * count, image.n):
+        return False
+    let dyn = False
+    let sym = False
+    for i in 0..count:
+        let h = table + i * 64
+        let kind = rd32(image, h + 4)
+        if kind != 6 and kind != 11:
+            continue
+        let at = rd64(image, h + 24)
+        let size = rd64(image, h + 32)
+        let link = rd32(image, h + 40)
+        if not ld_span(at, size, image.n) or link >= count:
+            return False
+        let strtab = table + link * 64
+        let off = rd64(image, strtab + 24)
+        let n = rd64(image, strtab + 32)
+        if rd32(image, strtab + 4) != 3 or not ld_span(off, n, image.n) or n < 1 or image.b[off + n - 1] != 0:
+            return False
+        if kind == 6:
+            if dyn or size < 16 or size % 16 != 0:
+                return False
+            dyn = True
+            for k in 0..size // 16:
+                let tag = rd64(image, at + k * 16)
+                if tag == 1 or tag == 14:
+                    return False
+        else:
+            if sym or size < 48 or size % 24 != 0:
+                return False
+            sym = True
+            for k in 1..size // 24:
+                if rd32(image, at + k * 24) >= n:
+                    return False
+    return dyn and sym
+
+# The linker resolves global names in order. Require every declared export
+# to come from this DSO even when an object or the host also defines it.
+def bind_provider(l: &mut Linker, source: &str, image: &Txt, name: &str) -> void raises Error:
+    let idx = cfl_index(&read_file(&txt_of(source)))
+    let slot = l.so_count
+    if idx.count == 0 or not provider_tables(image):
+        raise Error(1, f"invalid shared output for {source}")
+    l.add_shared(image, &txt_of(name))
+    if l.errs != 0 or l.so_count != slot + 1:
+        raise Error(1, f"cannot bind {source}")
+    for k in 0..idx.count:
+        let symbol = &idx.names[k]
+        if symbol.n == 0:
+            continue
+        let id = l.find(symbol)
+        if id < 0 or l.g_dyn.b[id] != slot or l.g_def.b[id] >= 0 or l.g_dty.b[id] != 2:
+            raise Error(1, f"missing or conflicting shared export {txt_str(symbol)} in {source}")
+
+def shared_publish(fs: &StdFs, source: &str, out: &str) -> void raises Error:
+    if syscall(fs.rename_at2, -100, int(source as object), -100, int(out as object), 0) != 0:
+        raise Error(1, f"cannot publish {out}")
+
+def link_shared_client(fs: &StdFs, cmd: &mut Command, compiler: &Txt, paths: &Txt, inputs: &PortableInputs, stage: &str, out: &str) -> void raises Error:
+    shared_includes(fs, cmd, paths, inputs, stage)?
+    let obj = f"{stage}/client.o"
+    cmd.arg("--emit-obj")
+    cmd.arg("-o")
+    cmd.arg(obj)
+    if cmd.run()? != 0 or not jit_nonempty(&txt_of(&obj))?:
+        raise Error(1, "failed to compile shared client object")
+    let machine = host_machine()
+    if machine == 183:
+        set_ld_arch(1)
+    elif machine == 243:
+        set_ld_arch(2)
+    elif machine == 62:
+        set_ld_arch(0)
+    else:
+        raise Error(1, "unsupported shared client architecture")
+    let l = new_linker()
+    l.dyn_on = True
+    l.rpath.put("$ORIGIN\n")
+    l.add_file(&read_file(&txt_of(&obj)), &txt_of(&obj))
+    # Explicit static files retain their order. A raw -I foo.cflib is static.
+    let start = 0
+    for i in 0..paths.n:
+        if paths.b[i] != 10:
+            continue
+        let path = cut(paths, start, i)
+        start = i + 1
+        if txt_ends_with(&path, ".cflib"):
+            let index = inputs.find(&path)
+            if index < 0 or not inputs.files[index].shared:
+                let source = f"{stage}/{basename(&txt_str(&path))}"
+                l.add_file(&compile_provider(compiler, &source, False, &f"{stage}/{i}.o")?, &path)
+        elif is_cfc_input(&path):
+            let native = static_object_path(&path)
+            l.add_file(&read_file(&native), &native)
+    if l.errs != 0:
+        raise Error(1, "invalid objects for shared client")
+    # Reserve synthetic definitions before checking export collisions.
+    l.add_start()
+    l.add_syscall()
+    # Only used providers become DT_NEEDED entries. Resolve host symbols
+    # first so an overlapping portable export fails instead of interposing.
+    for i in 0..2:
+        let key = txt_of("c")
+        if i == 1:
+            key = txt_of("m")
+        let system_path = find_shared(&new_txt(), &key)
+        if system_path.n > 0:
+            l.add_shared(&read_file(&system_path), &system_path)
+    let first = l.so_count
+    let names = new_buf(Txt, inputs.count)
+    for i in 0..inputs.count:
+        if not inputs.files[i].shared:
+            continue
+        let file = basename(&txt_str(&inputs.files[i].path))
+        let module = cut(&txt_of(&file), 0, len(file) - 6)
+        let source = f"{stage}/{file}"
+        let image = compile_provider(compiler, &source, True, &f"{stage}/{i}.so")?
+        let name = f"lib{txt_str(&module)}-{sha256(&command_text(&image))}.so"
+        bind_provider(&mut l, &source, &image, &name)?
+        names[i] = txt_of(&name)
+    let exe = link_exe(&mut l)
+    let bin = f"{stage}/bin"
+    if exe.n <= 0 or not write_complete(&txt_of(&bin), &exe) or chmod(bin, 493) != 0 or not file_matches(&txt_of(&bin), &exe):
+        raise Error(1, "cannot link shared executable")
+    # Content-specific names keep a previous executable usable until the
+    # last rename, even if publication fails partway through.
+    let slot = first
+    for i in 0..inputs.count:
+        if inputs.files[i].shared:
+            if l.so_used.b[slot] != 0:
+                let lib = f"{dirname(out)}/{txt_str(&names[i])}"
+                if lib == *out:
+                    raise Error(1, "executable name conflicts with its shared library")
+                shared_publish(fs, &f"{stage}/{i}.so", &lib)?
+            slot += 1
+    shared_publish(fs, &bin, out)?
+
+def compile_shared(cmd: &mut Command, compiler: &Txt, paths: &Txt, inputs: &PortableInputs, out: &str) -> int raises Error:
+    let fs = std_fs()?
+    let stage = f"target/.tea-shared-{fs.pid}"
+    if syscall(fs.mkdir_at, -100, int(stage as object), 448) != 0:
+        raise Error(1, f"cannot stage {stage}")
+    let rc = 0
+    try:
+        link_shared_client(&fs, cmd, compiler, paths, inputs, &stage, out)
+    except Error as err:
+        rc = dispatch_failed(err)
+    let dir = StdFd(fd=syscall(fs.open_at, -100, int(stage as object), fs.directory | fs.nofollow, 0))
+    let files = directory_names(&fs, dir.fd, &stage)?
+    for i in 0..files.len:
+        let name = files.get(i)
+        syscall(fs.unlink_at, dir.fd, int(name as object), 0)
+    syscall(fs.unlink_at, -100, int(stage as object), 512)
+    return rc

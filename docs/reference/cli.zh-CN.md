@@ -4,7 +4,7 @@
 
 ```
 coffee2 input.cf [-o output] [-I dir] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-flat|--emit-lib=runtime|--emit-lib|--shared] [--emit-ir] [--have-c] [--lines file] [--stats] [--lint-perf] [--incremental dir|--modules dir] [-j n] [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time] [--pic] [--target=TARGET]
-coffee2 --link-modules dir -o output [--target=TARGET]
+coffee2 --link-modules dir -o output [--incremental cache] [--target=TARGET]
 coffee2 -c header.h [-o output.cfc]
 ```
 
@@ -31,18 +31,18 @@ coffee2 -c header.h [-o output.cfc]
 | `--have-c` | 编译前,为输入文件里带函数体的 `c def` 写 `<输入去掉.cf>.h`(没有就只给出警告)。`int` 写成 `long long`,`int(4)+` 是 `int`,`int(N)-` 是对应的 `unsigned`,`float` 是 `double`,`str` 是 `const char*`,`object` 是 `void*`,`type X: object` 声明的名字是 `X*`(头文件里有 `typedef struct X X;`)。只看输入文件本身,不看它导入的模块;类不导出。 |
 | `--lines file` | 把每个函数里"某段机器码从哪一行源码开始"的表写到 `file`：`F 函数名`，然后每行 `L 函数内偏移 文件:行`。只在单文件编译（不带 `--incremental`）时给出；无法映射到源码的指令（包括生成的运行时代码）会跳过。配合 `-g`（符号表）和 `coffee/driver/tools/cfline.sh exe file 地址` 把地址换成 `函数+偏移 文件:行`。 |
 | `--emit-flat` | 写出模块展开和源码改写后的单文件文本。 |
-| `--emit-lib` | 从自包含的标量函数（支持整数借用）生成[可移植库](../architecture/cflib.zh-CN.md)。`foo.cf` 默认生成 `foo.cflib`。 |
+| `--emit-lib` | 从自包含的标量函数（支持整数借用、只读长度和定长数组视图）生成[可移植库](../architecture/cflib.zh-CN.md)。`foo.cf` 默认生成 `foo.cflib`。 |
 | `-I name.cflib` | 读取导出签名，在 Linux 按需静态链接。`--incremental` 缓存原生对象。 |
-| `--shared` | 完整编译器从源码或 `.cflib` 生成自包含的 Linux x86-64 共享库。默认输出 `<输入>.so`。 |
+| `--shared` | 完整编译器从源码或 `.cflib` 生成自包含的 Linux 共享库（x86-64、AArch64 或 RV64）。默认输出 `<输入>.so`。 |
 | `-c name.cflib` | 从索引生成 `name.cfc`。使用 `--emit-obj` 单独生成目标对象。 |
 | `--emit-lib=runtime` | 输出可供 `cfjit` 加载的 [CFL2](ir-object.md)，加 `-g` 会另写 `.map`。 |
 | `--emit-ir` | 打印文本 IR，便于检查生成的指令。 |
 | `--modules dir` | 构建自包含的 Linux 静态程序并导出[模块集合](../architecture/modular-bootstrap.md)，后续编辑可复用对象。 |
-| `--link-modules dir -o output` | 仅读取 `modules.manifest` 和对应的运行时库生成程序。目标与函数对齐参数需要和导出时一致。 |
+| `--link-modules dir -o output` | 仅读取 `modules.manifest` 和对应的运行时库生成程序。目标与函数对齐参数需要和导出时一致。加 `--incremental cache` 可复用通过校验的机器码和未变更的可执行文件。 |
 | `--incremental dir` | 在本地目录保存构建清单、导入索引、借用摘要和逐文件对象。清单命中可直接复用静态可执行文件。见[增量缓存](#增量缓存)。 |
 | `-j n` | 增量构建里同时编译 `n` 个文件(进程,共享前端的结果);默认是在线的处理器数,最多 16。产物和 `-j 1` 逐字节相同。 |
 | `--dynamic` | 强制用 `cc` 链接。 |
-| `--no-cc` | Windows 目标强制使用内置 PE 链接器，无法解析的外部导入会报错。x86-64 Linux 上由 `cfld` 动态链接(`PT_INTERP`、`DT_NEEDED`、导入桩和 GOT、`BIND_NOW`、复制重定位),可用 glibc 和 `.so`。机器上没有 `cc` 时不加这个选项也自动如此。 |
+| `--no-cc` | Windows 目标强制使用内置 PE 链接器，无法解析的外部导入会报错。在 Linux x86-64、AArch64 和 RV64 上由 `cfld` 动态链接(`PT_INTERP`、`DT_NEEDED`、导入桩和 GOT、`BIND_NOW`、复制重定位),可用 glibc 和 `.so`。机器上没有 `cc` 时不加这个选项也自动如此。 |
 | `--stats` | 编译后在标准输出打印一张表:代码量最大的 30 个函数,每个函数的字节数、IR 指令数、基本块数、循环数、load/store/调用/分配数、陷阱数(越界和除零检查)、放进栈帧的值的个数、保存的寄存器数、栈帧大小,最后是合计。只统计程序本身,不含链接进来的运行库。`--incremental` 下不可用。 |
 | `--lint-perf` | 编译后在标准输出打印性能和无意义行为的发现,每条是 `文件:行: perf\|pointless: in '函数': 说明`:循环里分配或 memcpy(每次迭代复制字符串/聚合)、循环里除以循环不变量、同一地址紧接着 load 两次、只写不读的变量、分配后只释放没用过的块、与 0 相加或乘 1、值与自身比较、栈帧里的值超过 16 个(寄存器压力)。用法见 [如何找热点和无意义的代码](../how-to/find-hot-spots.zh-CN.md)。 |
 | `-g` | 输出文件保留符号表(函数和数据的名字、大小、地址)和节头,gdb、perf 能显示名字,并生成 DWARF(版本 4):每个函数一个子程序、一段行号序列、`.debug_frame` 调用帧信息(所以断在函数第一条指令也能 `bt`),gdb 能按源码行下断点、单步、`bt` 显示 `文件:行`,valgrind/callgrind 的报告里有 `文件:行`。文件名是各 `.cf` 源文件(相对路径加编译时的 `PWD`),不是展开后的文本。变量和类型:每个参数和局部变量放在栈帧里,`info args`、`info locals`、`print x`、`print *p`、`ptype` 可用(任何 `-O` 级别都一样,代价是变量不再进寄存器,所以 `-g` 的代码比不带 `-g` 的慢);类的变量显示为指向结构体的指针,`&类` 与类变量是同一个指针,`str` 显示为字符串,`buf`/切片/元组显示为结构体,带 payload 的 enum 显示为 `tag` 加各变体的字段(只有 `tag` 所指的变体有值)。`--static`:DWARF 由自带的链接器生成。`--dynamic`(`cc` 链接):链接后用可执行文件自己的符号表补 DWARF,有变量。`--incremental`:每个文件的目标文件带行号表,链接后补 DWARF,只有行号和回溯,没有变量(各文件分开编译,类型编号不一致)。JIT 见 `cfjit --gdb`。不给 `-g` 时输出没有符号表也没有节头(`--static`),用 `cc` 链接时加 `-s`。 |
@@ -142,7 +142,7 @@ libc 和 libm 的签名内置在编译器里。其他 C 库要有 `<库名>.cfc`
 - Linux 驱动从 `/proc/self/cmdline` 读取参数。Windows 驱动从宽字符命令行读取参数，转换为 UTF-8，拒绝 ASCII 控制字符。
 - 机器码目标与宿主支持不同,见[平台现状](../explanation/status.md)。
 - 前端诊断优先显示原文件与行号，例如 `lib/part.cf:2: scope error E200`。可定位时附源码、指示符和从 1 起算的字节列号，常见错误附修复提示。无法恢复原列时标记展开列号。详见[诊断示例](../../coffee/driver/DIAGNOSTICS.md)。
-- 常规 Linux 目标在内置 C 库和随 `.cfc` 提供的 `<库>.o` 或 `lib<库>.a` 能满足导入时，默认使用内置静态链接器。其余情况通常调用 `cc`。x86-64 上没有 `cc` 或加 `--no-cc` 时可由内置链接器动态链接。[实验标量目标](#实验标量目标)直接写出可执行文件或可重定位对象，不参与上述自动链接。
+- 常规 Linux 目标在内置 C 库和随 `.cfc` 提供的 `<库>.o` 或 `lib<库>.a` 能满足导入时，默认使用内置静态链接器。其余情况通常调用 `cc`。这三个平台没有 `cc` 或加 `--no-cc` 时可由内置链接器动态链接。交叉构建时可用 `-I` 补充目标 glibc 路径，运行时仍需对应的加载器。[实验标量目标](#实验标量目标)直接写出可执行文件或可重定位对象，不参与上述自动链接。
 
 ## 相关
 

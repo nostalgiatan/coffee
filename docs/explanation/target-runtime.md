@@ -16,7 +16,7 @@ aarch64 Linux 用的是通用的系统调用表,没有 `open`、`fork`、`unlink
 
 ## `cf_syscall`
 
-内置 `syscall(n, a, b, c, d, e, f)` 编成对 `cf_syscall` 的调用。[链接器](../../coffee/ld/src/link.cf)和 [IR 目标层](../../coffee/ir/src/target.cf)共用 [coffee/ld/src/stub.cf](../../coffee/ld/src/stub.cf) 的 `syscall_stub_for`，按架构把 C 调用参数搬进系统调用寄存器。x86-64 用 `syscall`，AArch64 用 `svc #0`，RV64 用 `ecall`。
+内置 `syscall(n, a, b, c, d, e, f)` 编成对 `cf_syscall` 的调用。[链接器](../../coffee/ld/src/link.cf)和 [IR 目标层](../../coffee/ir/src/target.cf)共用 [coffee/ir/src/stub.cf](../../coffee/ir/src/stub.cf) 的 `syscall_stub_for`，按架构把 C 调用参数搬进系统调用寄存器。x86-64 用 `syscall`，AArch64 用 `svc #0`，RV64 用 `ecall`。
 
 ## Linux 目标与沙盒
 

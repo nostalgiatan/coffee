@@ -1,0 +1,183 @@
+from cflib_emit import *
+
+def views_lib(src: str, opt: int) -> Txt:
+    return build_portable_ast(parse_bytes_flat(bytes_of_str(&src), len(src)), opt)
+
+def invalid_header(t: &Txt, at: int, byte: int) -> bool:
+    let bad = clone *t
+    bad.b[at] = byte
+    cfl_finish(&mut bad)
+    return cfl_index(&bad).count == 0
+
+def views_roundtrip(opt: int) -> int:
+    let src = "c def check(s: &str, xs: &[int], out: &mut int, n: &int, flag: bool) -> bool:\n    *out = len(s) + len(xs) + *n\n    return flag and *out > 0\nc def tail(a: int, b: int, d: int, e: int, f: int, g: int, h: &str, xs: &[int]) -> int:\n    return len(h) - len(xs)\n"
+    let t = views_lib(src, opt)
+    let x = cfl_index(&t)
+    if x.count != 2 or not x.declarations().is("c def check(p0: &str, p1: &[int], p2: &mut int, p3: &int, p4: bool) -> bool:\nc def tail(p0: int, p1: int, p2: int, p3: int, p4: int, p5: int, p6: &str, p7: &[int]) -> int:\n"):
+        return 1
+    if t.b[16] != 255 or t.b[18] != 53 or t.b[22] != 1 or t.b[23] != 2:
+        return 2
+    let lw = reader_lower()
+    if read_cflib(&t, &mut lw) != 0 or lw.lib.nf != 2:
+        return 3
+    lw.generate()
+    if lw.ver_err > 0 or lw.mc_err > 0 or lw.object().n == 0:
+        return 4
+    # An escape must carry a known layout, legal arity and disjoint masks.
+    if not invalid_header(&t, 18, 5) or not invalid_header(&t, 18, 69) or not invalid_header(&t, 18, 57):
+        return 5
+    for k in 22..24:
+        if not invalid_header(&t, k, 0) or not invalid_header(&t, k, 32) or not invalid_header(&t, k, 16) or not invalid_header(&t, k, 4) or not invalid_header(&t, k, 8):
+            return 6
+    if not invalid_header(&t, 23, 1):
+        return 7
+    # Changing types while retaining two pointer parameters must fail
+    # when validating the actual offsets, even with a fresh checksum.
+    let bad = clone t
+    bad.b[22] = 2
+    bad.b[23] = 1
+    cfl_finish(&mut bad)
+    let narrow = reader_lower()
+    if cfl_index(&bad).count != 2 or load_portable(&bad, &mut narrow, &txt_word("tail")) != 0 or narrow.lib.nf != 1:
+        return 8
+    let all = reader_lower()
+    if read_cflib(&bad, &mut all) == 0:
+        return 9
+    return 0
+
+# Serialize the edited first function under the real signature. Check the
+# envelope separately so a broken test encoder cannot satisfy a rejection.
+def view_read_code(t: &Txt, x: &CflIndex, lib: &Lib) -> int:
+    let out = new_txt()
+    for k in 0..x.start[0]:
+        out.put_byte(t.b[k])
+    put_fun_record(&mut out, lib, 0)
+    let size = out.n - x.start[0]
+    cfl_patch(&mut out, 12, size)
+    for k in x.start[1]..t.n:
+        out.put_byte(t.b[k])
+    cfl_finish(&mut out)
+    if cfl_index(&out).count != x.count:
+        return -1
+    let lw = reader_lower()
+    return read_cflib(&out, &mut lw)
+
+def view_body_checks() -> int:
+    let t = views_lib("c def total(s: &str, xs: &[int], out: &mut int) -> int:\n    *out = len(s) + len(xs)\n    return twice(*out)\ndef twice(x: int) -> int:\n    return x + x\n", 0)
+    let x = cfl_index(&t)
+    let lw = reader_lower()
+    if x.count != 2 or read_cflib(&t, &mut lw) != 0:
+        return 10
+    let lib = &mut lw.lib
+    lib.f_nn[0] = 0
+    if view_read_code(&t, &x, lib) != 0:
+        return 11
+    let field = -1
+    let other = -1
+    let store = -1
+    let call = -1
+    let ret = -1
+    for i in 0..lib.f_ni[0]:
+        if lib.op[i] == int(Op.Field):
+            if lib.aux[i] == -8:
+                field = i
+            elif lib.aux[i] == 8:
+                other = i
+        elif lib.op[i] == int(Op.Store):
+            store = i
+        elif lib.op[i] == int(Op.Call):
+            call = i
+        elif lib.op[i] == int(Op.Ret):
+            ret = i
+    if field < 0 or other < 0 or store < 0 or call < 0 or ret < 0:
+        return 12
+    let s = lib.a[field]
+    let load = lib.nx[field]
+    if load < 0 or lib.op[load] != int(Op.Load):
+        return 13
+    lib.aux[field] = -7
+    if view_read_code(&t, &x, lib) != cfl_bad_range():
+        return 14
+    lib.aux[field] = -8
+    lib.aux[other] = 0
+    if view_read_code(&t, &x, lib) != cfl_bad_range():
+        return 15
+    lib.aux[other] = 8
+    lib.a[field] = lib.a[store]
+    if view_read_code(&t, &x, lib) != cfl_bad_range():
+        return 16
+    lib.a[field] = s
+    lib.a[load] = s
+    if view_read_code(&t, &x, lib) != cfl_bad_range():
+        return 17
+    lib.a[load] = field
+    lib.fwd[field] = s
+    if view_read_code(&t, &x, lib) != cfl_bad_range():
+        return 18
+    lib.fwd[field] = -1
+    lib.rep[load] = int(Rp.I32)
+    if view_read_code(&t, &x, lib) != cfl_bad_range():
+        return 30
+    lib.rep[load] = int(Rp.I64)
+    lib.op[field] = int(Op.Index)
+    if view_read_code(&t, &x, lib) != cfl_bad_range():
+        return 31
+    lib.op[field] = int(Op.Field)
+    let dst = lib.a[store]
+    let val = lib.b[store]
+    let arg = lib.pool[lib.a[call]]
+    for k in 0..2:
+        let ptr = s
+        if k == 1:
+            ptr = field
+        lib.a[store] = ptr
+        if view_read_code(&t, &x, lib) != cfl_bad_range():
+            return 19
+        lib.a[store] = dst
+        lib.b[store] = ptr
+        if view_read_code(&t, &x, lib) != cfl_bad_range():
+            return 20
+        lib.b[store] = val
+        lib.pool[lib.a[call]] = ptr
+        if view_read_code(&t, &x, lib) != cfl_bad_range():
+            return 21
+        lib.pool[lib.a[call]] = arg
+        lib.a[ret] = ptr
+        if view_read_code(&t, &x, lib) != cfl_bad_range():
+            return 22
+        lib.a[ret] = call
+    lib.rep[s] = int(Rp.I64)
+    if view_read_code(&t, &x, lib) != cfl_bad_range():
+        return 23
+    lib.rep[s] = int(Rp.Ptr)
+    lib.f_ret[0] = int(Rp.Ptr)
+    if view_read_code(&t, &x, lib) != cfl_bad_range():
+        return 24
+    lib.f_ret[0] = int(Rp.I64)
+    if view_read_code(&t, &x, lib) != 0:
+        return 25
+    return 0
+
+def main() -> int:
+    for opt in 0..2:
+        let rc = views_roundtrip(opt)
+        if rc != 0:
+            say(f"portable views failed at -O{opt}, check {rc}\n")
+            return rc
+        # The implicit edge after the first return must not introduce a
+        # pointer parameter, or require accepting pointer-valued undef.
+        let t = views_lib("c def smaller(x: &str, y: &str) -> int:\n    if len(x) < len(y):\n        return len(x)\n    return len(y)\n", opt)
+        let lw = reader_lower()
+        if t.n <= 0 or read_cflib(&t, &mut lw) != 0 or lw.lib.nf != 1:
+            return 32
+    if views_lib("c def bad(s: str) -> int:\n    return len(s)\n", 0).n != 0 or views_lib("c def bad(s: &mut str) -> int:\n    return len(s)\n", 0).n != 0:
+        return 26
+    if views_lib("c def bad(xs: [int]) -> int:\n    return len(xs)\n", 0).n != 0 or views_lib("c def bad(xs: &[bool]) -> int:\n    return len(xs)\n", 0).n != 0:
+        return 27
+    if views_lib("c def bad(s: &str) -> &str:\n    return s\n", 0).n != 0 or views_lib("c def bad(s: &str) -> int:\n    return int(s[0])\n", 0).n != 0:
+        return 28
+    if views_lib("c def bad(s: &str) -> int:\n    return count(s)\ndef count(s: &str) -> int:\n    return len(s)\n", 0).n != 0:
+        return 29
+    if views_lib("c def bad(xs: &[int]) -> int:\n    return xs[0]\n", 0).n != 0 or views_lib("c def bad(xs: &mut [int]) -> int:\n    return len(xs)\n", 0).n != 0:
+        return 33
+    return view_body_checks()

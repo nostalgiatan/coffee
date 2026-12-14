@@ -67,14 +67,15 @@ def declaration_name(src: &Txt, tk: &Tokens, q: int) -> int:
         return d + 1
     return -1
 
-# Reserve room for typical source density, with a cap for comment-heavy
-# files. The normal lexer still grows the table and owns all layout rules.
+# Leave room for edits and interpolation tokens on compiler-sized inputs.
+# Bound each initial u32 column at 3 MiB even for comment-heavy files.
+# Denser inputs can still grow the table normally.
 def module_token_table(src: &Txt) -> Tokens:
     if src.n < 4096:
         return new_tokens()
     let cap = src.n // 3
-    if cap > 524288:
-        cap = 524288
+    if cap > 786432:
+        cap = 786432
     return new_tokens_with_capacity(cap)
 
 def lex_modules(fl: &Flat) -> Tokens:

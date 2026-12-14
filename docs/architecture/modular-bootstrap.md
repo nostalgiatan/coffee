@@ -33,18 +33,29 @@ For a self-contained application, build and relink with the same target.
 coffee2 main.cf -I src --modules target/units --verify -o target/app
 coffee2 --link-modules target/units --verify -o target/restored
 cmp target/app target/restored
+coffee2 --link-modules target/units --incremental target/native -o target/replay
+cmp target/app target/replay
 ```
 
 Use a fresh directory for a distribution. Copy `modules.manifest` and its
 `.cflib` files. A build directory may contain old, unreferenced units after a
 source is removed. Only manifest members participate in the link.
 
+With `--incremental`, each logical unit has one replaceable `.native` slot.
+It contains the native object, a key and a checksum. The key includes the
+compiler, target header, command line and library digest. Repeating the same
+command checks the manifest, every library, each slot and the executable.
+A missing executable needs another link. A damaged slot needs code generation
+only for that unit. A changed library without an updated manifest fails even
+on a warm cache. Use `--time` on both invocations to see which path ran.
+
 ## Where the boundary falls
 
 1. The [incremental driver](../../coffee/driver/src/incr.cf) resolves source
    imports, checks types and ownership and computes the interface and body
    keys. Generic instantiations and synthesized cleanup routines keep their
-   unit-specific names. An external body used for inlining stays in its
+   unit-specific names. A global has storage in its declaring unit. The entry
+   initializes globals in the original order. An external body used for inlining stays in its
    defining unit. Its contents still affect the caller's build key.
 2. [Each unit](../../coffee/driver/src/unit_library.cf) stores optimized
    functions, names, representation layouts, literals and globals with the
@@ -61,6 +72,12 @@ source is removed. Only manifest members participate in the link.
    followed by each unit's name and digest in link order. A second link
    validates the header, names, digests and CFL2 records before writing
    output. It never looks up source paths or executes commands from a file.
+
+Use the [module graph tool](../../coffee/driver/tools/module_graph.md) to
+inspect the actual import and relocation edges. The bootstrap checks that
+the eight compiler packages have no cycles in source imports, emitted object
+references or reachable code and data. This check allows cycles among files
+within a package and reports conservative cache dependencies separately.
 
 ## Scope
 

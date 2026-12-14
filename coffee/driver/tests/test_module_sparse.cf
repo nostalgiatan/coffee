@@ -1,0 +1,122 @@
+# Compare the sparse handoff with fresh lexing, including the layout
+# tokens at the next statement and the final synthetic newline.
+from files import *
+from cstr import *
+from flat import *
+from drive import *
+from incr_parse import *
+
+def sparse_case(gap: int, broken: bool) -> int:
+    let text = txt_of("def a() -> int:\r\n    if True:\r\n        return x() + xyz() # x\r\n")
+    let want = txt_of("def a() -> int:\r\n    if True:\r\n        return xy() + z() # x\r\n")
+    let edits = new_col()
+    let first = find_in(&text, 0, text.n, "x()")
+    let second = find_in(&text, 0, text.n, "xyz()")
+    binding_move(&mut edits, first, first + 1, 2)
+    binding_move(&mut edits, second, second + 3, 3)
+    let middle = txt_of("    /* x()\r\n       xyz() */\r\n")
+    for i in 0..gap:
+        middle.put("    let t = (2 +\r\n        3)\r\n")
+    if broken:
+        middle.put("\tbad = 1\n")
+    middle.put("    return 0\r\n")
+    text.put_all(&middle)
+    want.put_all(&middle)
+    # The third edit begins at the same byte as a zero-width Dedent.
+    # Its growth cancels the earlier shift, but not this line's column.
+    binding_move(&mut edits, text.n, text.n + 1, 5)
+    text.put("x(y)")
+    want.put("xy(y)")
+    let tk = lex_bytes(&text.b, text.n)
+    let fl = new_flat()
+    fl.out = text
+    apply_bindings(&mut fl, &txt_of("xyzxy"), &mut edits)
+    if not fl.out.same(&want) or not move_identifiers(&mut tk, &fl.out, &edits):
+        return 1
+    let full = lex_bytes(&want.b, want.n)
+    if tk.count != full.count or has_bad_token(&tk) != broken:
+        return 1
+    for q in 0..tk.count:
+        if tk.kind[q] != full.kind[q] or tk.start[q] != full.start[q] or tk.end[q] != full.end[q] or tk.line[q] != full.line[q] or tk.col[q] != full.col[q]:
+            say(f"sparse gap {gap}, token {q} differs\n")
+            return 1
+    return 0
+
+# A late mismatch must discard the handoff even after an earlier move.
+def stale_range() -> int:
+    let before = txt_of("x() + /* note */ xyz()")
+    let after = txt_of("xy() + /* note */ z()")
+    let at = find_in(&before, 0, before.n, "xyz")
+    let bad = [at - 1, at + 1, before.n, before.n + 1]
+    for i in 0..len(bad):
+        let tk = lex_bytes(&before.b, before.n)
+        let moves = new_col()
+        binding_move(&mut moves, 0, 1, 2)
+        binding_move(&mut moves, bad[i], bad[i] + 3, at + 2)
+        if move_identifiers(&mut tk, &after, &moves):
+            return 1
+    return 0
+
+# Every byte in the half-open interval must participate, including NULs
+# and high bytes. Prefixes and suffixes outside the interval must not.
+def suite_ranges() -> int:
+    let data = new_buf(u8, 24)
+    for i in 0..len(data):
+        data[i] = u8((i * 193) & 255)
+    for lo in 0..8:
+        for n in 0..17:
+            let expected = new_hash()
+            hash_suite_bytes(&mut expected, &data, lo, lo + n)
+            for i in 0..len(data):
+                let old = data[i]
+                data[i] = u8(int(old) ^ 255)
+                let h = new_hash()
+                hash_suite_bytes(&mut h, &data, lo, lo + n)
+                data[i] = old
+                let changed = h.a != expected.a or h.b != expected.b
+                if changed != (lo <= i and i < lo + n):
+                    say(f"suite range {lo} + {n}, byte {i}\n")
+                    return 1
+    return 0
+
+# Keep the bytes fixed. Both a synthetic token and the two boundaries
+# of an interior token must still affect the layout digest.
+def suite_layout() -> int:
+    let a = parse_flat("def f() -> int:\n    return 1234\n")
+    let after = a.toks.count - 1
+    let expected = suite_hash(&a, 0, after)
+    if a.err_count != 0 or (expected.a == 0 and expected.b == 0):
+        return 1
+    let checked = 0
+    for q in 0..after:
+        if a.toks.kind[q] == int(Tk.Int):
+            a.toks.start[q] += 1
+            let left = suite_hash(&a, 0, after)
+            a.toks.start[q] -= 1
+            a.toks.end[q] -= 1
+            let right = suite_hash(&a, 0, after)
+            a.toks.end[q] += 1
+            if (left.a == expected.a and left.b == expected.b) or (right.a == expected.a and right.b == expected.b):
+                return 1
+            # Same width, different relative start.
+            if left.a == right.a and left.b == right.b:
+                return 1
+            checked += 1
+        elif a.toks.kind[q] == int(Tk.Dedent):
+            a.toks.kind[q] = u8(int(Tk.Indent))
+            let kind = suite_hash(&a, 0, after)
+            if kind.a == expected.a and kind.b == expected.b:
+                return 1
+            checked += 1
+    if checked != 2:
+        return 1
+    return 0
+
+def main() -> int:
+    let failures = stale_range() + suite_ranges() + suite_layout()
+    let gaps = [0, 1, 2, 7, 63, 1025]
+    for i in 0..len(gaps):
+        failures += sparse_case(gaps[i], False)
+        failures += sparse_case(gaps[i], True)
+    say(f"sparse front end failures: {failures}\n")
+    return failures

@@ -12,6 +12,11 @@ def compile_units(count: int, code: int) -> bool:
     say(txt_str(&msg))
     return False
 
+def replay(generated: int, reused: int) -> bool:
+    let rc = system("coffee2 --link-modules dist --incremental 'native cache' --verify --time -o restored > replay.log 2>&1")
+    let log = read_file(&txt_of("replay.log"))
+    return rc == 0 and find_in(&log, 0, log.n, &f"modules: {generated} generated, {reused} reused") >= 0 and system("cmp restored dist/linked") == 0
+
 def main() -> int:
     let dir = f"modular-{getpid()}"
     if mkdir(dir, 493) != 0 or chdir(dir) != 0:
@@ -24,6 +29,16 @@ def main() -> int:
         return 2
     if system("mkdir dist && cp 'unit cache/sub/'*.cflib 'unit cache/sub/modules.manifest' dist && cd dist && coffee2 --link-modules . --verify -o linked && cmp linked ../compiled") != 0:
         return 3
+    if not replay(3, 0) or not replay(0, 3):
+        return 13
+    if system("grep -q 'image hit' replay.log && printf 'bad' > restored") != 0 or not replay(0, 3):
+        return 17
+    if system("grep -q 'image hit' replay.log") == 0:
+        return 18
+    if system("set -- 'native cache/'*.native && printf 'bad' > \"$1\"") != 0 or not replay(1, 2):
+        return 14
+    if system("set -- 'native cache/'*.native && cp \"$1\" \"$2\"") != 0 or not replay(1, 2):
+        return 15
     # Dropping the native cache must not force the front end to lower again.
     if system("rm -f 'unit cache/sub/'*.o") != 0 or not compile_units(0, 42):
         return 4
@@ -39,6 +54,9 @@ def main() -> int:
     # A stale unit may be internally valid. Reject it before publishing an image.
     if system("cp 'unit cache/sub/'calc_*.cflib dist/ && coffee2 --link-modules dist -o stale > reject.log 2>&1") != 256 or system("test ! -e stale && grep -q 'changed or missing library' reject.log") != 0:
         return 8
+    # A warm native cache must not mask the modified library.
+    if system("coffee2 --link-modules dist --incremental 'native cache' --verify --time -o restored > replay.log 2>&1") != 256 or system("cmp restored dist/linked") != 0:
+        return 16
     if system("printf 'bad' > 'unit cache/sub/minrt.cflib'") != 0 or not compile_units(0, 43):
         return 9
     if system("printf 'bad' > dist/modules.manifest && coffee2 --link-modules dist -o missing > reject.log 2>&1") != 256 or system("test ! -e missing") != 0:

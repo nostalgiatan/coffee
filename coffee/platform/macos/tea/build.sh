@@ -12,13 +12,12 @@ stage=$(mktemp -d "$out/build.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 export TMPDIR="$stage" TMP="$stage" TEMP="$stage"
 
-# Sibling imports precede -I. Select whole modules, including the host
-# adapters used by the shared dependency, formatter, lock and test code.
-cp "$p/"{main,cli,files,init,std_files,names,tea_platform,host_io}.cf "$p/tea_host.cfc" "$stage/"
-cp "$shared/"{say,dispatch,dep_host,fmt_host,win_lock,win_test}.cf "$stage/"
-cp "$src/"{deps,cmd_fmt}.cf "$root/ir/src/"{txt,build_config}.cf "$stage/"
-mkdir -p "$stage/std/src/platform/macos"
-cp "$p/platform_files.cf" "$stage/std/src/platform/macos/files.cf"
+source "$root/platform/host-sources.sh"
+stage_host_sources "$stage" \
+    "$p/"{main,cli,files,init,std_files,names,tea_platform,host_io}.cf "$p/tea_host.cfc" \
+    "$shared/"{say,dispatch,dep_host,fmt_host,win_lock,win_test}.cf \
+    "$src/"{deps,cmd_fmt}.cf "$root/ir/src/"{txt,build_config}.cf
+stage_macos_files "$stage" "$p"
 
 if grep -En 'syscall\(|/proc/self/|\bopen\(|--no-cc|\.exe"' "$stage/"*.cf; then exit 1; fi
 inc=(-I "$stage" -I "$src" -I "$root/driver/src" -I "$root/ir/src" -I "$root/lexer/src" -I "$root/../library")

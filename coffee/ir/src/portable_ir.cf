@@ -2,6 +2,7 @@
 # Directory offsets allow callers to select the roots before decoding.
 from cflib import *
 from cflib_index import *
+from portable_views import *
 
 def portable_scalar_rep(rep: int) -> bool:
     return rep == int(Rp.I64) or rep == int(Rp.I8)
@@ -11,7 +12,8 @@ def portable_arity(lib: &Lib, n: int, refs: int) -> int:
         return -1
     let b = lib.f_b0[n]
     let argc = lib.npar[b]
-    if argc < 0 or argc > 8 or ((refs & 255) | (refs >> 8)) >= (1 << argc):
+    let pointers = cfl_ref_mask(refs)
+    if argc < 0 or argc > 8 or pointers >= (1 << argc):
         return -1
     let p = lib.pfirst[b]
     for i in 0..argc:
@@ -20,7 +22,7 @@ def portable_arity(lib: &Lib, n: int, refs: int) -> int:
         let at = lib.f_i0[n] + p
         if lib.op[at] != int(Op.Param) or lib.fwd[at] != -1:
             return -1
-        if (refs & (257 << i)) != 0:
+        if (pointers & (1 << i)) != 0:
             if lib.rep[at] != int(Rp.Ptr):
                 return -1
         elif not portable_scalar_rep(lib.rep[at]):
@@ -43,11 +45,10 @@ def portable_bools(lib: &Lib, n: int, argc: int) -> int:
         p = lib.nx[at]
     return mask
 
-# The only pointer values are borrowed entry parameters. Backend-specific
-# address arithmetic, globals, allocations and foreign calls are excluded.
+# Only entry borrows and their checked fields may be pointers.
 def portable_op(op: int, rep: int, refs: int) -> bool:
     if rep == int(Rp.Ptr):
-        return refs != 0 and op == int(Op.Param)
+        return (refs != 0 and op == int(Op.Param)) or ((refs >> 16) != 0 and op == int(Op.Field))
     if rep < 0 or rep > int(Rp.I64):
         return False
     if op == int(Op.Load) or op == int(Op.Store):
@@ -64,7 +65,7 @@ def portable_op(op: int, rep: int, refs: int) -> bool:
 
 # Replace compiler-local name numbers by function ordinals. Source paths,
 # private spellings and line numbers are intentionally absent.
-def write_portable(lw: &mut Lower, borrowed: &Names, modes: &buf<int>) -> Txt:
+def write_portable(lw: &mut Lower, borrowed: &Names, modes: &buf<int>, extents: &buf<int>) -> Txt:
     let count = lw.lib.nf
     if count == 0 or lw.gl_n > 0 or lw.sbytes.n > 0:
         return new_txt()
@@ -83,10 +84,11 @@ def write_portable(lw: &mut Lower, borrowed: &Names, modes: &buf<int>) -> Txt:
         let name = new_txt()
         lw.names.put(&mut name, lw.lib.f_id[i])
         let slot = lw.mc.o.sym(&name)
+        let source = -1
         if borrowed.cnt != 0:
-            let at = borrowed.find(&name)
-            if at >= 0:
-                refs[i] = modes[at]
+            source = borrowed.find(&name)
+            if source >= 0:
+                refs[i] = modes[source]
         let argc = portable_arity(&lw.lib, i, refs[i])
         if argc < 0 or name.n > 255:
             return new_txt()
@@ -97,30 +99,31 @@ def write_portable(lw: &mut Lower, borrowed: &Names, modes: &buf<int>) -> Txt:
         sizes[i] = out.n
         put_u32(&mut out, 0)
         bools[i] = portable_bools(&lw.lib, i, argc)
-        let args = bools[i] & 255
-        let tag = argc
-        if args != 0:
-            tag += 64
-        if bools[i] >= 256:
-            tag += 128
-        if (refs[i] & 255) != 0:
-            tag += 32
-        if refs[i] >= 256:
-            tag += 16
-        out.put_byte(tag)
-        out.put_byte(name.n)
-        if args != 0:
-            out.put_byte(args)
-        if (refs[i] & 255) != 0:
-            out.put_byte(refs[i] & 255)
-        if refs[i] >= 256:
-            out.put_byte(refs[i] >> 8)
+        cfl_signature(&mut out, argc, name.n, bools[i], refs[i])
+        if (refs[i] >> 32) != 0:
+            # In the portable record, a positive Param.ty is the extent
+            # in elements. Keep the body bound to its directory entry even
+            # if optimization folded len() or removed the last access.
+            let p = lw.lib.pfirst[lw.lib.f_b0[i]]
+            for k in 0..argc:
+                let row = lw.lib.f_i0[i] + p
+                if (refs[i] & (cfl_array_ref() << k)) != 0:
+                    let extent = extents[8 * source + k]
+                    if lw.lib.ty[row] != 0 or extent < 1 or extent > cfl_array_limit():
+                        return new_txt()
+                    lw.lib.ty[row] = extent
+                    put_u32(&mut out, extent)
+                p = lw.lib.nx[row]
         out.put_all(&name)
     if exports == 0:
         return new_txt()
     for i in 0..count:
         lw.lib.f_id[i] = i
         lw.lib.f_nn[i] = 0
+        if (refs[i] >> 16) != 0:
+            lw.lib.restore(i, &mut lw.f)
+            prepare_portable_views(&mut lw.f, &lw.rs, refs[i], lw.rt_exit)
+            lw.lib.save(&lw.f, i, i)
         let from = lw.lib.f_i0[i]
         for q in from..from + lw.lib.f_ni[i]:
             let op = lw.lib.op[q]
@@ -197,27 +200,8 @@ def portable_shape(f: &Fun) -> bool:
     return verify(f).n == 0
 
 def portable_addresses(f: &Fun, refs: int) -> bool:
-    # An address may only be the first operand of a word access. No
-    # forwarding across blocks, calls, returns or stores of the pointer.
-    for i in 0..f.ni:
-        let op = f.op[i]
-        if f.rep[i] == int(Rp.Ptr) and (refs == 0 or f.blk[i] != 0):
-            return False
-        if op == int(Op.Load) or op == int(Op.Store):
-            if refs == 0 or f.a[i] < 0 or f.a[i] >= f.ni:
-                return False
-            let p = f.pfirst[0]
-            let bit = 1
-            while p >= 0 and p != f.a[i]:
-                p = f.nx[p]
-                bit = bit << 1
-            if p < 0 or f.rep[p] != int(Rp.Ptr):
-                return False
-            if op == int(Op.Load):
-                if f.rep[i] != int(Rp.I64):
-                    return False
-            elif (refs & (bit << 8)) == 0 or f.b[i] < 0 or f.b[i] >= f.ni or f.rep[f.b[i]] != int(Rp.I64):
-                return False
+    if not portable_accesses(f, refs):
+        return False
     for b in 0..f.nb:
         for k in 0..f.nsucc(b):
             let edge = f.succ_edge(b, k)
@@ -238,7 +222,7 @@ def portable_values(f: &Fun, bools: &buf<int>, id: int, refs: int) -> bool:
             if refs != 0:
                 for k in 0..f.nval(i):
                     let v = f.follow(f.val_at(i, k))
-                    if f.rep[v] == int(Rp.Ptr) and (k != 0 or (f.op[i] != int(Op.Load) and f.op[i] != int(Op.Store))):
+                    if f.rep[v] == int(Rp.Ptr) and (k != 0 or (f.op[i] != int(Op.Load) and f.op[i] != int(Op.Store) and f.op[i] != int(Op.Field))):
                         return False
             if f.op[i] == int(Op.Call) or f.op[i] == int(Op.CCall):
                 let mask = bools[f.aux[i]]
@@ -346,6 +330,16 @@ def portable_read(t: &Txt, lw: &mut Lower, x: &CflIndex, roots: &buf<int>) -> in
         lw.lib.restore(n, &mut lw.f)
         if not portable_shape(&lw.f) or not portable_values(&lw.f, &x.bools, id, x.refs[id]):
             return cfl_bad_range()
+        # Match the selected record to its directory entry, then restore
+        # the ordinary reference marker for code generation.
+        if (x.refs[id] >> 32) != 0:
+            let p = lw.f.pfirst[0]
+            for k in 0..x.arity[id]:
+                if (x.refs[id] & (cfl_array_ref() << k)) != 0:
+                    if lw.f.ty[p] != x.extents[8 * id + k]:
+                        return cfl_bad_range()
+                    lw.lib.ty[first + p] = 0
+                p = lw.f.nx[p]
     return 0
 
 # Empty entry selects all exports for a normal load or an object file.

@@ -18,7 +18,7 @@ export TMPDIR="$stage" TMP="$stage" TEMP="$stage"
 # Imports beside their importer win over -I. Stage the IR importers as well
 # as txt.cf and the three consumers of image_host. Leave the checkout intact.
 cp "$root/ir/src/"*.cf "$stage/"
-cp "$root/driver/src/files.cf" "$jit/src/"{embed_core,embed_config,embed_gate,loader}.cf "$stage/"
+cp "$jit/src/"{embed_core,embed_config,embed_gate,loader}.cf "$stage/"
 cp "$here/"{library.cf,portable_io.cfc,portable_worker.cf,portable_worker.cfc} "$stage/"
 cp "$here/host_io.cf" "$stage/"
 inc=(-I "$stage" -I "$jit/src" -I "$root/ld/src" -I "$root/driver/src"

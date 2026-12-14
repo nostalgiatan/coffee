@@ -49,6 +49,11 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
 done
 
 cp "$src/check.c" "$out/"
+# A standalone main, kept separate from the object interop harness.
+"$cc" library/std/tests/test_file_modes.cf -I library -j 1 --verify \
+    --target=x86_64-freebsd --emit-obj -o "$out/file-modes.o"
+"$cc" library/std/tests/test_file_modes.cf -I library -j 1 --verify \
+    --target=aarch64-windows --no-cc -o "$out/file-modes.exe"
 "$cc" coffee/platform/windows/tests/hello.cf --target=aarch64-windows --no-cc -o "$out/hello.exe"
 export PATH="$(dirname "$cc"):$PATH"
 coffee/platform/windows/arm64/build.sh "$out/windows"

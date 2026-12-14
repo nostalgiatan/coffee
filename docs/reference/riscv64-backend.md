@@ -12,7 +12,7 @@
 - **指令定长 4 字节,立即数窄。** 12 位立即数放得下就用 `addi`/`ld`/`sd`,否则 `lui`+`addi`(+`slli`)造常量;太大的帧偏移通过 t6(x31)组出来。
 - **分支够不着时重生成。** 条件分支只到 ±4 KiB,`jal` 到 ±1 MiB。`gr_gen_fun` 先用短形式;函数里有够不到的分支就用更长一级的形式(条件取反跳过一条 `jal`,再不够用 `auipc`+`jalr`)重新生成整个函数。`ir/tools/a64cases.py`/`a64diff.py` 里的 `gen_bigfunc`(约 1.6 MB 的单个函数)覆盖了这一点。
 - **调用与全局地址。** 调用用 `auipc`+`jalr`,重定位 `R_RISCV_CALL_PLT`(19);静态链接取地址用 `lui`+`addi`,重定位 `R_RISCV_HI20`(26)与 `R_RISCV_LO12_I`(27),所以程序必须链接在低 2 GiB 内(`cfld` 的基址满足)。
-- **链接器。** `ld/src/link.cf` 的 `apply_rv` 处理重定位 1、2(绝对 32/64 位)、18/19(调用)、26/27/28(HI20、LO12_I、LO12_S);`_start` 28 字节,`cf_syscall` 是 `ecall; ret`(`ld/src/stub.cf` 的 arch 2)。
+- **链接器。** `ld/src/link.cf` 的 `apply_rv` 处理重定位 1、2(绝对 32/64 位)、18/19(调用)、26/27/28(HI20、LO12_I、LO12_S);`_start` 28 字节,`cf_syscall` 是 `ecall; ret`(`ir/src/stub.cf` 的 arch 2)。
 
 ## 约定(LP64D)
 

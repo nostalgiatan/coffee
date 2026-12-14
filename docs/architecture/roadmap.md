@@ -57,10 +57,10 @@ The [validation record](validation.md) lists the coverage and remaining gaps.
 |---|---|---|
 | [Portable targets](../reference/portable-targets.md) | ARM64 PE, partial and self-contained Mach-O links, Mac and Windows ARM64 tool objects, x86-64 QEMU boot and Wasm strings, buffers and integer imports. | Extend Mac partial linking to writable data, test FreeBSD ARM64 and RV64 startup, and package native tools. |
 | Persistent HTTP | [cfserver](../../apps/cfserver/README.md) handles 32 peers and up to 100 ordered requests per connection. The stress client checks fragmented bodies, pipelining and explicit close. | Measure tail latency, throughput and memory with mixed client speeds. |
-| Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops and integer ranges. Frames retain integers, booleans, strings and simple owners from constructors or factories. Scheduler closure cancels unfinished frames in reverse order. | Check cleanup for arbitrary owners and exception paths before accepting waits inside `with` and `try`. |
+| Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops and integer ranges. Frames retain integers, booleans, strings and owners with nested resources or typed buffers from constructors or factories. [Task groups](../reference/async.md#parent-owned-task-groups) cancel descendants on parent exit. | Check cleanup for arbitrary owners and exception paths before accepting waits inside `with` and `try`. |
 | Networking | [HTTP clients and WebSocket server](../../library/std/README.md#tcp-and-http) have bounded framing. [TLS and HTTPS](../../library/tls/README.md) use an optional Linux dependency. | Exercise interoperability, measure slow-peer behavior and add a Windows TLS backend. |
 | Recovery | Windows [tea recover](../reference/tea.md#tea-recover) checks both files before it repairs an interrupted update. | Test storage failures separately from process interruption. |
-| LSP | [Incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) operate on open snapshots. | Index unopened files and measure the latency of large renames. |
+| LSP | [Incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) use open buffers and a bounded Linux workspace snapshot. | Extend disk indexing to other hosts and measure large renames. |
 | Rule service | [cfrules](../../apps/cfrules/README.md) stages a trusted replacement on Linux and keeps the working version on failure. | Measure concurrent evaluations and reload latency. |
 
 [Four paired builds at `55015cf`](../explanation/performance.md#cfl2)
@@ -77,11 +77,14 @@ cover AArch64 and RV64 with a shared project and no explicit guest target.
 [Profiles](../reference/profiles.md) use compile-time selection to remove
 unused imports. Extend them beyond Linux after testing the host adapters.
 [CFL2](cflib.md) unifies runtime modules and portable functions. The
-portable ABI carries booleans and integer borrows. Linux hosts can
-replace and reclaim a module at an exclusive safe point. A typed
-callback field can implement a shared interface requirement.
-Next, define aggregate layout and destructor ownership across modules,
-extend Tea shared binding and validate those contracts on compiler libraries. Keep deployment identity separate from the build lock. Test
+portable ABI covers booleans, integer borrows, read-only lengths and fixed
+arrays. Private generic helpers can specialize to integers and booleans.
+Linux pthread hosts can replace an owned module while its previous
+generation finishes running. Tea can deploy mixed static and shared
+dependencies on Linux x86-64, AArch64 and RV64. A typed callback field can implement a
+shared interface requirement.
+Next, define aggregate layout and destructor ownership across modules
+and validate those contracts on compiler libraries. Keep deployment identity separate from the build lock. Test
 writable data and imported calls in the Mac linker independently. Extend
 layout replay beyond ELF only after a per-format comparison with clean links.
 Worker resource limits and host permissions need their own acceptance tests.

@@ -1,0 +1,177 @@
+# Real Linux ELF link and deployment. Only tea and coffee2 on PATH.
+from txt import *
+from cstr import *
+from files import *
+from args import *
+from std_files import *
+from std.process import Command
+from std.strings import contains, starts_with, ends_with
+from std.sha256 import sha256
+from test_pack import check, put, setup, enter, absent
+from libc import chmod, access of c
+
+def portable(module: &str, body: &str) -> void raises Error:
+    put("provider.cf", body)?
+    let cmd = Command.new("coffee2")
+    cmd.arg("provider.cf")
+    cmd.arg("--emit-lib")
+    cmd.arg("-O0")
+    cmd.arg("-j")
+    cmd.arg("1")
+    cmd.arg("-o")
+    cmd.arg(f"vendor dir/{module}.cflib")
+    if cmd.run()? != 0:
+        raise Error(1, "cannot build portable input")
+    remove_file(&txt_of("provider.cf"))
+
+def only_dso(fs: &StdFs, path: &str) -> str raises Error:
+    let dir = StdFd(fd=syscall(fs.open_at, -100, int(path as object), fs.directory, 0))
+    let list = directory_names(fs, dir.fd, path)?
+    let lib = ""
+    for i in 0..list.len:
+        let leaf = list.get(i)
+        if ends_with(&leaf, ".so"):
+            if len(lib) > 0 or not starts_with(&leaf, "libscale-"):
+                raise Error(1, f"unexpected dependency {leaf}")
+            lib = leaf
+    if len(lib) == 0:
+        raise Error(1, "no shared library")
+    return lib
+
+def shared_case() -> void raises Error:
+    let fs = std_fs()?
+    let root = f"shared-{fs.pid}"
+    while access(root, 0) == 0:
+        root += "x"
+    setup(&fs, &root)?
+    enter(&root)?
+    setup(&fs, "vendor dir")?
+    setup(&fs, "src")?
+    setup(&fs, "child")?
+    setup(&fs, "child/src")?
+    setup(&fs, "tests")?
+    setup(&fs, "deploy")?
+    let manifest = "[package]\nname=\"client\"\n[dependencies]\n"
+    let dep = "alias = {link=\"shared\", path=\"vendor dir/scale.cflib\"}\n"
+    let plain = "bias = \"vendor dir/bias.cflib\"\n"
+    let static_dep = "alias = {path=\"vendor dir/scale.cflib\",link=\"static\"}\n"
+    let with_child = manifest + "child=\"child\"\n" + plain
+    let imports = "from scale import scale of c\nfrom bias import bias of c\n"
+    let main = imports + "def main() -> int:\n    return bias(scale(10))\n"
+    put("src/main.cf", &main)?
+    put("child/coffee.toml", "[package]\nname=\"child\"\n[dependencies]\nalias={path=\"../vendor dir/scale.cflib\",link=\"shared\"}\n")?
+    put("coffee.toml", &(with_child + dep))?
+    check("lock", 1)?
+    portable("scale", "c def scale(x: int) -> int:\n    return x * 4\n")?
+    portable("bias", "c def bias(x: int) -> int:\n    return x + 2\n")?
+    let cpu = "x86_64"
+    if host_machine() == 183:
+        cpu = "aarch64"
+    elif host_machine() == 243:
+        cpu = "riscv64"
+    elif host_machine() != 62:
+        check("lock", 1)?
+        check("build -j 1", 1)?
+        return
+    check("lock", 0)?
+    let lock = command_text(&read_file(&txt_of("coffee.lock")))
+    let data = command_text(&read_file(&txt_of("vendor dir/scale.cflib")))
+    if not contains(&lock, &f"{sha256(&data)} cflib child/../vendor dir/scale.cflib\n"):
+        raise Error(1, "missing shared input lock")
+    check("lock --check", 0)?
+    check("check --locked -j 1", 0)?
+    absent("target")?
+    check("run --locked -j 1", 42)?
+    let leaf = only_dso(&fs, "target/build")?
+    let bin = read_file(&txt_of("target/build/client"))
+    let so = read_file(&txt_of(&f"target/build/{leaf}"))
+    if leaf != f"libscale-{sha256(&command_text(&so))}.so":
+        raise Error(1, "unexpected shared object identity")
+    # Move just the executable and its DSO. A static fallback would still
+    # return 42 when the DSO is removed.
+    put("deploy/client", &command_text(&bin))?
+    put(&f"deploy/{leaf}", &command_text(&so))?
+    let app = Command.new("./deploy/client")
+    if chmod("deploy/client", 493) != 0 or app.run()? != 42:
+        raise Error(1, "relocated client failed")
+    remove_file(&txt_of(&f"deploy/{leaf}"))
+    if app.run()? != 127:
+        raise Error(1, "expected the loader to reject the missing library")
+    put("tests/value.cf", &(imports + "def main() -> int:\n    return bias(scale(10)) - 42\n"))?
+    check("test --locked --cache -j 1 tests/value.cf", 0)?
+    only_dso(&fs, "target/test/value")?
+    absent("target/test/value/result.cache")?
+    check("build --locked --lib -j 1", 1)?
+    check("build --target=x86_64-linux-ms -j 1", 1)?
+    if cpu == "aarch64":
+        check("build --target=x86_64-linux -j 1", 1)?
+    else:
+        check("build --target=aarch64-linux -j 1", 1)?
+    check("jit --no-run", 1)?
+    check("prof", 1)?
+    check(&f"build --compiler /proc/{fs.pid}/exe -j 1", 1)?
+    # A second object defining the same symbol would override a dynamic
+    # definition in a normal ELF link, even under another module name.
+    put("extra.cfc", "c def unrelated() -> int:\n")?
+    let obj = Command.new("coffee2")
+    obj.arg("vendor dir/scale.cflib")
+    obj.arg("--emit-obj")
+    obj.arg("-j")
+    obj.arg("1")
+    obj.arg("-o")
+    obj.arg("extra.o")
+    if obj.run()? != 0:
+        raise Error(1, "cannot prepare conflicting static object")
+    check("build --locked -j 1 -I extra.cfc", 1)?
+    # Leave a conflicting declaration next to the entry. Explicit input
+    # bindings must win even if a directory-based .cfc lookup would find it.
+    put("src/scale.cfc", "c def scale() -> bool:\n")?
+    check("run --whole --locked -j 1", 42)?
+    put("coffee.toml", &(manifest + dep + "bias={path=\"vendor dir/bias.cflib\",link=\"shared\"}\n"))?
+    check("run -j 1", 42)?
+    # A host definition cannot silently satisfy a shared export.
+    portable("other", "c def getpid() -> int:\n    return 77\n")?
+    put("coffee.toml", &(manifest + plain + dep + "other={path=\"vendor dir/other.cflib\",link=\"shared\"}\n"))?
+    check("build -j 1", 1)?
+    # A test-only provider must stay outside a locked ordinary build.
+    put("coffee.toml", &(manifest + plain + "[test-dependencies]\n" + dep))?
+    check("lock", 0)?
+    put("src/main.cf", "def main() -> int:\n    return 17\n")?
+    check("run --locked -j 1", 17)?
+    check("test --locked -j 1 tests/value.cf", 0)?
+    put("src/main.cf", &main)?
+    put("coffee.toml", &(with_child + dep))?
+    check("lock", 0)?
+    put("coffee.toml", &(with_child + static_dep))?
+    check("deps", 1)?
+    put("coffee.toml", &(manifest + dep + "other=\"vendor dir/scale.cflib\"\n"))?
+    check("deps", 1)?
+    put("coffee.toml", &(manifest + plain + dep))?
+    check("lock", 0)?
+    put("coffee.toml", &(manifest + plain + static_dep))?
+    check("lock --check", 1)?
+    check("run -j 1", 42)?
+    put("coffee.toml", &(with_child + dep))?
+    check("lock", 0)?
+    portable("scale", "c def scale(x: int) -> int:\n    return x * 5\n")?
+    check("lock --check", 1)?
+    check("run --locked -j 1", 1)?
+    check("lock", 0)?
+    check(&f"run --locked --debug --target={cpu}-linux -j 1", 52)?
+    put("vendor dir/scale.cflib", "broken")?
+    check("build --debug -j 1", 1)?
+    let previous = Command.new("./target/debug/client")
+    if previous.run()? != 52:
+        raise Error(1, "failed build replaced previous client")
+
+def main() -> int:
+    # A compiler reporting success without creating an output.
+    let args = read_args()
+    if args.n > 1 and args.is(1, "src/main.cf"):
+        return 0
+    try:
+        shared_case()
+    except Error as err:
+        say(f"FAIL: {err.note}\n")
+        return 1
+    return 0

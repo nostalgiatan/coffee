@@ -1,0 +1,55 @@
+# Link the real Windows clock adapter against deterministic Kernel32 calls.
+from driver_clock import clock_gettime
+from stage_time import now_ms
+from libc import memcpy of c
+
+let hz = 10
+let ticks = 15
+let fail_frequency = False
+let fail_counter = False
+
+c def QueryPerformanceFrequency(p: object) -> int(4)+:
+    if fail_frequency:
+        return 0
+    memcpy(p, &hz, 8)
+    return 1
+
+c def QueryPerformanceCounter(p: object) -> int(4)+:
+    if fail_counter:
+        return 0
+    memcpy(p, &ticks, 8)
+    return 1
+
+c def GetSystemTimeAsFileTime(p: object) -> void:
+    return
+
+# A failed call must leave both output words untouched.
+def rejects(id: int) -> bool:
+    let ts = [123, 456]
+    return clock_gettime(id, &mut ts[0]) == -1 and ts[0] == 123 and ts[1] == 456
+
+def main() -> int:
+    let ts = [-1, -1, 37]
+    if clock_gettime(1, &mut ts[0]) != 0 or ts[0] != 1 or ts[1] != 500000000 or ts[2] != 37:
+        return 1
+    if now_ms() != 1500:
+        return 2
+    # Beyond 32 bits, with a remainder that must be floored.
+    hz = 3
+    ticks = 12884901890
+    if now_ms() != 4294967296666:
+        return 3
+    if not rejects(0) or clock_gettime(1, 0 as object) != -1:
+        return 4
+    fail_frequency = True
+    if not rejects(1):
+        return 5
+    fail_frequency = False
+    fail_counter = True
+    if not rejects(1):
+        return 6
+    fail_counter = False
+    hz = 0
+    if not rejects(1):
+        return 7
+    return 0

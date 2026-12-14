@@ -45,5 +45,19 @@ done
 # The modular compiler must also reproduce the ordinary single-object seed.
 PATH=/nonexistent "$work/gen2" "$entry" "${inc[@]}" -j 1 --verify -o "$work/whole"
 cmp "$1" "$work/whole"
+
+# Compare reachable data dependencies too. Source imports alone cannot
+# catch a lower layer that refers back to storage in the entry object.
+"$1" coffee/driver/tools/module_graph.cf "${inc[@]}" -j 1 --static --verify -o "$work/module-graph"
+"$work/module-graph" "$entry" "${inc[@]}" --modules "$work/units1" > "$work/graph.tsv"
+awk -F '\t' '
+    $1 == "storage" { if ($2 != $3) exit 1; ++globals }
+    $1 == "summary" && $2 == "owner" && $3 ~ /^(import|object|live|code)$/ {
+        print
+        if ($4 != 8 || $6 != 8 || $7 != 0) exit 1
+        ++layers
+    }
+    END { if (!globals || layers != 4) exit 1 }
+' "$work/graph.tsv"
 sha256sum "$work/gen1" "$work/coffee2" "$work/gen2" "$work/whole"
 echo "PASS modular fixed point, source-free link and whole compiler in $work"
