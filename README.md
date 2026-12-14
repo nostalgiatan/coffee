@@ -1,3 +1,5 @@
+<a href="https://github.com/nostalgiatan/coffee/tree/master/assets/brand"><img align="right" src="assets/brand/coffee-icon.svg" width="104" height="104" alt="Coffee brand assets"></a>
+
 # Coffee
 
 **A statically typed language for native tools and embeddable plugins.**

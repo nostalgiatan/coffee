@@ -35,6 +35,8 @@ tar -C "$R" --exclude=target --exclude=.git -cf "$D/library.tar" library
 tar -C "$D" -xf "$D/library.tar"
 rm "$D/library.tar"
 cp "$R/LICENSE" "$R/NOTICE" "$R/README.md" "$R/README.zh-CN.md" "$R/GUIDE.md" "$R/GUIDE.zh-CN.md" "$R/SYNTAX.md" "$R/SYNTAX.zh-CN.md" "$D/"
+mkdir -p "$D/assets/brand"
+cp "$R/assets/brand/coffee-icon.svg" "$D/assets/brand/"
 tar -C "$O" -czf "$O/$P.tar.gz" "$P"
 (cd "$O" && sha256sum "$P.tar.gz" > "$P.tar.gz.sha256")
 echo "$O/$P.tar.gz"

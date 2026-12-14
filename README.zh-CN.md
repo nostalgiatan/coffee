@@ -1,3 +1,5 @@
+<a href="https://github.com/nostalgiatan/coffee/tree/master/assets/brand"><img align="right" src="assets/brand/coffee-icon.svg" width="104" height="104" alt="Coffee 图标与头像"></a>
+
 # Coffee
 
 **一门面向原生工具和嵌入式插件的静态类型语言。**

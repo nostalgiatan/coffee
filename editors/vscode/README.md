@@ -1,7 +1,12 @@
+<img align="right" src="images/coffee.png" width="80" height="80" alt="">
+
 # Coffee Language (VS Code / Cursor)
 
 [TextMate grammar](syntaxes/coffee.tmLanguage.json) for Coffee source (`.cf`)
 and C declaration files (`.cfc`). See the [language reference](../../SYNTAX.md).
+
+The extension bundles the [256 px Coffee icon](images/coffee.png) for both
+light and dark themes. File icon themes can override the language icon.
 
 For diagnostics and go-to-definition, configure an LSP client to launch
 [`tea lsp`](../../coffee/lsp/README.md) in the project directory on Linux.
