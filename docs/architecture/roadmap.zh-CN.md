@@ -17,11 +17,13 @@
 | 方向 | 已验证 | 后续验证 |
 |---|---|---|
 | HTTP 长连接 | [cfserver](../../apps/cfserver/README.zh-CN.md) 支持 32 个并发连接，每连接按序处理至多 100 条请求。压力测试覆盖分片、流水线和主动关闭。 | 测量快慢混合负载下的尾延迟、吞吐量和内存。 |
-| 异步 I/O | [Reactor](../../library/std/src/reactor.cf) 支持就绪等待、绝对期限和取消，复用原生轮询缓冲区。 | 在更大的事件集合上测量轮询成本。 |
-| 离线分发 | Linux 与 Windows Tea 共用[本地更新](../reference/tea.zh-CN.md#版本与离线更新)的依赖图校验，八处故障注入检验 Windows 回滚。 | 验证中断后的手动恢复。 |
-| LSP 增量分析 | [缓存测试](../../coffee/lsp/tests/test_analysis_cache.cf)覆盖诊断、跳转、补全、正文编辑、遮蔽与传递依赖变动。 | 测量大项目响应时间并支持请求取消。 |
+| 协程 | [无栈任务](../reference/async.zh-CN.md)等待套接字、定时器和其他任务，取消时释放任务帧。 | 扩展到嵌套语句，校验跨分支的生命周期。 |
+| 网络 | [HTTP 客户端与 WebSocket 服务端](../../library/std/README.zh-CN.md)限制消息大小。Linux 上可选 [TLS 和 HTTPS](../../library/tls/README.zh-CN.md)。 | 测试互操作性、慢速对端和 Windows TLS 后端。 |
+| 更新恢复 | Windows [tea recover](../reference/tea.zh-CN.md#tea-recover) 在恢复前校验两份文件。 | 分开验证存储故障和进程中断。 |
+| LSP | [增量同步、取消与重构](../../coffee/lsp/README.zh-CN.md)使用已打开文档的快照。 | 索引未打开文件，测量大型重命名耗时。 |
+| 规则服务 | Linux 上的 [cfrules](../../apps/cfrules/README.zh-CN.md) 先验证本地可信规则，失败时继续使用旧版。 | 测量并发调用和热更新延迟。 |
 
-[四对测量](../explanation/performance.md)中整编中位数从 1.465 降至 1.365 秒，入口单改仍为 190 毫秒，无改动内部校验为 22 毫秒。整编 1 秒和单改 100 毫秒仍是目标。
+[四对测量](../explanation/performance.md#incremental-imports--2026-12-14)中入口单改从 180 降至 170 毫秒，整编为 1.35 秒。下一步跟踪空增量缓存路径的 1.875 秒和单改展开的 48 毫秒，目标仍是单改 100 毫秒、整编 1 秒。
 
 **编译器优先级。** 以下测量均来自上一轮或更早的记录。基线 `dc27ead` 的[单进程测量](../explanation/performance.md)为完整自举 1.90 s、整程序峰值约 406 MiB、空增量缓存 4.83 s、无修改 430 ms、修改入口函数 500 ms。**先保证行为一致，分别观察时间、内存和产物体积。** 任何一项变快都不能替代正确性验收。
 
@@ -42,7 +44,7 @@
 
 ## 集成后的优先级
 
-1. **产品。** [Rust 和 Python](../../coffee/jit/bindings/README.md) 已复用 C 宿主的样本，覆盖热替换、资源回收与两种进程模式。下一步用 Coffee 编写可热替换的规则处理器，验证配置加载、替换失败后继续服务及并发请求的尾延迟。编辑器已复用 [Tea 的依赖图](../../coffee/tea/src/deps.cf)和编译器前端。测试和 JIT 共用原生目录扫描。LSP 可缓存分析结果并复用导入索引。Windows Tea 支持锁定、打包、解包和本地更新。后续验证见[当前工作](#当前工作)。
+1. **产品。** [Rust 和 Python](../../coffee/jit/bindings/README.md) 已复用 C 宿主的样本，覆盖热替换、资源回收与两种进程模式。[规则服务](../../apps/cfrules/README.zh-CN.md)已测试热替换和失败恢复，下一步测量并发请求的尾延迟。编辑器已复用 [Tea 的依赖图](../../coffee/tea/src/deps.cf)和编译器前端。测试和 JIT 共用原生目录扫描。LSP 可缓存分析结果并复用导入索引。Windows Tea 支持锁定、打包、解包和本地更新。后续验证见[当前工作](#当前工作)。
 2. **整编。** [支配分析](../../coffee/ir/src/opt_analysis.cf)和[块顺序](../../coffee/ir/src/opt_invert.cf)已减少重复遍历。[范围分析](../../coffee/ir/src/opt_range.cf)已在多轮求解中共用比较操作数。本轮共同输入的 IR 优化中位数为 414 ms、Lower 为 306.5 ms。下一轮重采样分析函数内分配与重复扫描，保留优化级别、回边和可达性对照。
 3. **单改。** [分段记号](../../coffee/driver/INCREMENTAL.md#分段记号)和静态重链接已接入。入口单改的展开、改名、前端、链接为 60、25、26、27.5 ms。继续验证能否复用作用域声明环境，保留声明顺序、同名遮蔽、泛型和返回借用变化的诊断。
 4. **生成程序。** x86-64 非沙盒短分支在 Collatz 上已受益。`acc` 的平方取余仍慢于 GCC 和 Clang，继续考察有符号常量除法，保留负数、极值、窄整数与零除行为。

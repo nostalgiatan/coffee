@@ -4,6 +4,13 @@
 
 本页列出当前能力、限制和未验证项。实现结构见[总体架构](architecture.md)。第 6 节按日期保留历史验证记录，其中的实现和测试结果以当时版本为准。
 
+## 当前主分支
+
+- [协程](../reference/async.zh-CN.md)支持在函数体顶层暂停、等待 I/O 和取消。调度器单线程协作运行。
+- [标准库](../../library/std/README.zh-CN.md)提供 HTTP 客户端和 WebSocket 服务端。Linux 的 [TLS 与 HTTPS](../../library/tls/README.zh-CN.md) 需独立链接 OpenSSL 3。
+- [cflsp](../../coffee/lsp/README.zh-CN.md)支持 UTF-16 增量编辑、取消、引用和已打开文件的模块符号重命名。Windows 的 [tea recover](../reference/tea.zh-CN.md#tea-recover) 在中断后校验清单和锁，不能保证断电时的双文件原子性。
+- [cfrules](../../apps/cfrules/README.zh-CN.md)在 Linux 回环地址提供可热更新的规则服务，仅加载可信 CIR。
+
 ## 1. 平台和目标
 
 | 项 | 现状 |

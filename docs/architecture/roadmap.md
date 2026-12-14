@@ -51,13 +51,16 @@ The [validation record](validation.md) lists the coverage and remaining gaps.
 | Area | Verified | Next check |
 |---|---|---|
 | Persistent HTTP | [cfserver](../../apps/cfserver/README.md) handles 32 peers and up to 100 ordered requests per connection. The stress client checks fragmented bodies, pipelining and explicit close. | Measure tail latency, throughput and memory with mixed client speeds. |
-| Asynchronous I/O | [Reactor](../../library/std/src/reactor.cf) combines socket readiness, absolute deadlines and cancellation with reusable native poll buffers. | Measure larger event sets before choosing another polling interface. |
-| Offline distribution | Linux and Windows Tea share graph validation for [local updates](../reference/tea.md#switch-local-dependencies-with-tea-update). Eight injected failures exercise Windows rollback. | Exercise interrupted updates and manual recovery. |
-| Incremental LSP analysis | [Cache tests](../../coffee/lsp/tests/test_analysis_cache.cf) cover repeated diagnostics, navigation and completion, body edits, shadowing and changed dependencies. | Measure large-project response times and support cancellation. |
+| Coroutines | [Stackless tasks](../reference/async.md) yield on sockets, timers and joins. Cancellation releases the frame. | Extend suspension points to nested statements and check lifetimes across branches. |
+| Networking | [HTTP clients and WebSocket server](../../library/std/README.md#tcp-and-http) have bounded framing. [TLS and HTTPS](../../library/tls/README.md) use an optional Linux dependency. | Exercise interoperability, measure slow-peer behavior and add a Windows TLS backend. |
+| Recovery | Windows [tea recover](../reference/tea.md#tea-recover) checks both files before it repairs an interrupted update. | Test storage failures separately from process interruption. |
+| LSP | [Incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) operate on open snapshots. | Index unopened files and measure the latency of large renames. |
+| Rule service | [cfrules](../../apps/cfrules/README.md) stages a trusted replacement on Linux and keeps the working version on failure. | Measure concurrent evaluations and reload latency. |
 
-[Four paired builds](../explanation/performance.md) cut the median full build
-from 1.465 to 1.365 s. The entry edit remained at 190 ms and internal cache
-validation at 22 ms. The 100 ms edit and 1 s full build goals remain open.
+[Four paired builds](../explanation/performance.md#incremental-imports--2026-12-14)
+put the entry edit at 170 ms, down from 180 ms. The full build took 1.35 s.
+Investigate the cold incremental path (1.875 s) as well as the remaining
+48 ms of expansion. The targets remain 100 ms for an edit and 1 s for a full build.
 
 **Compiler priorities.** The measurements below come from the previous round
 or earlier. The [single-process baseline](../explanation/performance.md) at
@@ -92,9 +95,8 @@ targets separate from observed results.
 
 1. **Products.** The [Rust and Python bindings](../../coffee/jit/bindings/README.md)
    reuse the C host examples to test hot replacement, resource cleanup and
-   both process modes. Next, write a hot-swappable rules engine in Coffee.
-   Check configuration loading, continuity of service after a failed
-   replacement and tail latency under concurrent requests. The editor
+   both process modes. The [rule service](../../apps/cfrules/README.md)
+   now tests hot replacement and recovery. Measure its tail latency under concurrent requests. The editor
    reuses [Tea’s dependency graph](../../coffee/tea/src/deps.cf) and the
    compiler front end. Tests and the JIT share native directory scanning.
    The language server now caches analysis results and import discovery.

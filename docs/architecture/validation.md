@@ -8,6 +8,25 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Tasks, protocols, recovery and live rules · 2026-12-14
+
+Linux x86-64 local checks used the refreshed, statically linked compiler.
+The two self-hosted generations matched. See the [four paired builds](../explanation/performance.md#incremental-imports--2026-12-14)
+for the fixed input and the cold-cache cost.
+
+| Area | Check | Scope |
+|---|---|---|
+| Compiler | [Parser rejection cases](../../coffee/parser/tests/test_async.cf) and 15 selected driver tests | Import aliases across suspension, edit and replay, hash boundaries, malformed and stale records, ownership and relinking |
+| Networking | [Task scheduling](../../library/std/tests/test_tasks.cf), reactor, sockets, HTTP parser and WebSocket tests, [eight HTTP exchanges](../../library/std/tools/http_client_loopback.cf) | Loopback, binary bodies, chunking, slow peers, deadlines, masking, UTF-8 and fragmented frames |
+| Optional OpenSSL 3 | [TLS and HTTPS](../../library/tls/tests/test_tls.cf) | Private CA, certificate and name rejection, truncation, timeout, SNI and binary chunked HTTPS |
+| Tools | Nine [LSP tests](../../coffee/lsp/tests) | Incremental UTF-16 edits, cancellation, unsaved imports, references, alias edits, collisions and analysis cache |
+| Application | Two [cfrules tests](../../apps/cfrules/tests) and an incremental Tea build | Rejected modules, invalid signatures, failed probes, 18 replacements and request limits |
+| Windows | [53 interruptions](../../coffee/tea/windows/tests/test_update_publish.cf) with Linux test adapters and a separate [Windows harness](../../coffee/tea/windows/tests/recover.ps1) in CI | Includes an interruption during recovery. Physical power loss remains untested. |
+
+The runtime is cooperative and single-threaded. Only direct function-body
+waits suspend. TLS currently targets Linux LP64. WebSocket support is
+server-side. Workspace edits cover open files. Rules are trusted local code.
+
 ## Reactor, editor cache and offline updates · 2026-12-14
 
 Local integration on Linux x86-64 used the compiler built from the refreshed

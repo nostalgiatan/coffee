@@ -71,7 +71,13 @@
 - [x] 补全局部变量、形参、顶层声明和模块别名成员，支持 UTF-16 替换范围
 - [x] 根据接收者类型补全实例字段和方法
 - [x] [LSP 增量分析缓存](lsp/src/analysis_cache.cf)验证内容及缺失路径，正文变更可复用导入索引
-- [ ] 支持语言服务器请求取消并测量大项目补全延迟
+- [x] [语言服务器](lsp/README.zh-CN.md)支持增量同步、请求取消、已打开文档中模块符号的引用查找和重命名
+- [ ] 测量大项目补全延迟，覆盖未打开的文件
+- [x] [协程和任务](../docs/reference/async.zh-CN.md)支持顶层暂停、整数槽、等待和取消
+- [x] HTTP/1.1 客户端、独立 [TLS 和 HTTPS](../library/tls/README.zh-CN.md) 包、WebSocket 服务端
+- [x] Windows Tea 用受保护的事务记录恢复被中断的更新
+- [x] Linux [规则服务](../apps/cfrules/README.zh-CN.md)试运行新模块，失败时保留旧版本
+- [ ] 继续缩短单改耗时并跟踪空增量缓存开销，见[对照测试](../docs/explanation/performance.md#incremental-imports--2026-12-14)
 - [x] Windows Tea 与 Linux 共用本地源码包依赖锁，支持 `--locked`
 - [x] Linux 与 Win64 共用阻塞式 IPv4 TCP、HTTP/1.1 消息和 [cfserver](../apps/cfserver/README.md)
 - [x] Windows Tea 原生打包、带传递依赖打包和解包

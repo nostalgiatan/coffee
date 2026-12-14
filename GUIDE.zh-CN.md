@@ -9,7 +9,7 @@ Coffee 是一门用缩进表示代码块的静态类型语言。源文件使用 
 | 平台 | 编译和运行 | 项目与编辑器 |
 | --- | --- | --- |
 | Linux x86-64、AArch64、RV64 | ELF、原生链接、JIT、独立 worker 和沙盒 | [Tea](docs/reference/tea.zh-CN.md)、[cflsp](coffee/lsp/README.zh-CN.md)、分析工具 |
-| [Windows x86-64 预览](coffee/platform/windows/README.zh-CN.md) | 内置 PE 链接、JIT、嵌入 DLL、带超时的独立 worker | 主分支支持 Tea 的十二个命令（含离线更新）和 cflsp |
+| [Windows x86-64 预览](coffee/platform/windows/README.zh-CN.md) | 内置 PE 链接、JIT、嵌入 DLL、带超时的独立 worker | 主分支支持 Tea 的十三个命令（含更新恢复）和 cflsp |
 
 另有三个[实验性 Linux 目标](docs/architecture/targets.md)（`loongarch64-linux`、`ppc64le-linux`、`mips64el-linux`）。它们支持整数运算、分支、循环、模块内直接调用和递归，可生成静态 ELF，可用外部 LLD 链接受限标量对象，尚无 Coffee 运行时、JIT 或自举。
 
@@ -138,7 +138,11 @@ Windows 工具包内含 `cfquery.exe`。Linux 和 Windows 上均可执行 [`tea 
 (cd apps/cfserver && tea build -j 1 && target/build/cfserver --port 8080)
 ```
 
-Windows 工具包中运行 `.\cfserver.exe --port 8080`。在浏览器打开 `http://127.0.0.1:8080/health` 会看到 `ok`。向 `/echo` 发送带 Content-Length 的 POST 请求可取回原始字节。服务只监听回环地址，通过非阻塞 TCP 同时处理至多 32 个连接。主分支每连接按序处理至多 100 个请求，可发送 `Connection: close` 提前结束。不提供 TLS。端口被占用时用 `--port 0`，从启动行读取地址。
+Windows 工具包中运行 `.\cfserver.exe --port 8080`。在浏览器打开 `http://127.0.0.1:8080/health` 会看到 `ok`。向 `/echo` 发送带 Content-Length 的 POST 请求可取回原始字节。服务只监听回环地址，通过非阻塞 TCP 同时处理至多 32 个连接。主分支每连接按序处理至多 100 个请求，可发送 `Connection: close` 提前结束。此示例使用明文 HTTP。端口被占用时用 `--port 0`，从启动行读取地址。
+
+### 调度任务和访问网络服务
+
+用[两个协程](docs/reference/async.zh-CN.md)观察 `await` 如何交还控制权。要保持事件循环响应，可以等待套接字就绪再执行非阻塞读写。[HTTP 客户端和 WebSocket 服务端](library/std/README.zh-CN.md)提供同步接口。Linux 还可安装[可选 TLS 包](library/tls/README.zh-CN.md)访问 HTTPS。[规则服务](apps/cfrules/README.zh-CN.md)演示如何热更新受信任的本地 JIT 代码，并在失败时保留可用版本。
 
 ## 类型化错误
 
@@ -221,7 +225,7 @@ Set-Location demo
 & "$tools\tea.exe" run --locked
 ```
 
-最后一条命令打印 `Hello, Coffee!`，程序保存在 `target/build/demo.exe`。Windows Tea 支持 `init`、`deps`、`fmt`、`lock`、`pack`、`unpack`、`check`、`build`、`run`、`test` 和 `lsp`。本地源码依赖的 `coffee.lock` 可与 Linux 共用。编辑器可在项目根目录启动 `tea.exe lsp --locked`，校验依赖后提供诊断、定义跳转和类型感知的实例成员补全。详细步骤见 [Windows 指南](docs/reference/windows-backend.zh-CN.md)。
+最后一条命令打印 `Hello, Coffee!`，程序保存在 `target/build/demo.exe`。Windows Tea 支持 `init`、`deps`、`fmt`、`lock`、`pack`、`unpack`、`update`、`recover`、`check`、`build`、`run`、`test` 和 `lsp`。更新中断后从原项目目录执行 [tea recover](docs/reference/tea.zh-CN.md#tea-recover)。本地源码依赖的 `coffee.lock` 可与 Linux 共用。编辑器可在项目根目录启动 `tea.exe lsp --locked`，校验依赖后支持诊断、增量编辑、查找引用、重命名和按类型补全实例成员。详细步骤见 [Windows 指南](docs/reference/windows-backend.zh-CN.md)。
 
 ### 嵌入 cfjit
 

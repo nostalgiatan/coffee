@@ -15,7 +15,7 @@ or use `c def` to export Coffee functions to C.
 | Platform | Compilation and execution | Project and editor tools |
 | --- | --- | --- |
 | Linux x86-64, AArch64 and RV64 | ELF, native linking, JIT, standalone worker and sandbox | [Tea](docs/reference/tea.md), [cflsp](coffee/lsp/README.md) and x86-64 profiling tools |
-| [Windows x86-64 preview](coffee/platform/windows/README.md) | Built-in PE linker, JIT, DLL for embedding and standalone worker with timeouts | Twelve Tea commands on master, including offline updates, plus cflsp |
+| [Windows x86-64 preview](coffee/platform/windows/README.md) | Built-in PE linker, JIT, DLL for embedding and standalone worker with timeouts | Thirteen Tea commands on master, including update recovery, plus cflsp |
 
 ## Download and verify
 
@@ -208,8 +208,17 @@ Open `http://127.0.0.1:8080/health` in a browser to see `ok`. A `POST` to
 `/echo` with a `Content-Length` header returns the original bytes. The server
 listens only on the loopback address, handles up to 32 concurrent connections
 using nonblocking TCP and serves up to 100 ordered requests per connection
-on master. Use `Connection: close` to stop after a reply. There is no TLS. If the port is busy, use `--port 0` and read the
+on master. Use `Connection: close` to stop after a reply. The example serves plain HTTP. If the port is busy, use `--port 0` and read the
 address printed at startup.
+
+### Schedule tasks and connect to services
+
+Start with [two tasks](docs/reference/async.md) to see how `await` yields
+to the scheduler. To keep that thread responsive, wait for readiness
+before nonblocking I/O. The [HTTP client and WebSocket server](library/std/README.md#tcp-and-http)
+are synchronous APIs. For HTTPS, install the [optional TLS package](library/tls/README.md)
+on Linux. The [rule service](apps/cfrules/README.md) shows how to hot-reload
+trusted local JIT code while keeping a working version available.
 
 <a id="类型化错误"></a>
 
@@ -319,10 +328,10 @@ Set-Location demo
 
 The last command prints `Hello, Coffee!` and leaves the executable at
 `target/build/demo.exe`. Windows Tea supports `init`, `deps`, `fmt`, `lock`,
-`pack`, `unpack`, `check`, `build`, `run`, `test` and `lsp`. Linux and Windows can share a
+`pack`, `unpack`, `update`, `recover`, `check`, `build`, `run`, `test` and `lsp`. Use [tea recover](docs/reference/tea.md#tea-recover) in the original directory after an interrupted update. Linux and Windows can share a
 `coffee.lock` for local source dependencies. Configure your editor to start
 `tea.exe lsp --locked` at the project root to verify dependencies before
-providing diagnostics, Go to Definition and [type-aware member completion](coffee/lsp/README.md#instance-members). See the
+providing diagnostics, incremental edits, references, rename and [type-aware member completion](coffee/lsp/README.md#instance-members). See the
 [Windows guide](docs/reference/windows-backend.md).
 
 <a id="嵌入-cfjit"></a>

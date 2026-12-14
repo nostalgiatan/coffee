@@ -46,7 +46,14 @@ try {
     if ($LASTEXITCODE) { throw 'Reactor test compilation failed' }
     .\reactor-test.exe
     if ($LASTEXITCODE) { throw "Reactor checks failed with $LASTEXITCODE" }
-    Write-Host 'Socket readiness, monotonic timers and cancellation verified'
+    foreach ($test in 'tasks', 'http_client', 'websocket') {
+        $source = Join-Path (Split-Path $net) "test_$test.cf"
+        .\coffee2.exe $source -I library -j 1 --verify --no-cc -o "$test-test.exe"
+        if ($LASTEXITCODE) { throw "$test compilation failed" }
+        & ".\$test-test.exe"
+        if ($LASTEXITCODE) { throw "$test failed with $LASTEXITCODE" }
+    }
+    Write-Host 'Socket readiness, tasks, timers, HTTP client and WebSocket verified'
 
     $project = New-Item -ItemType Directory -Path 'offline test'
     Push-Location $project.FullName
@@ -151,18 +158,28 @@ try {
                 textDocument = @{ uri = $uri; version = 1; languageId = 'coffee'; text = $src }
             } }
             foreach ($v in 2..4) {
-                $body = if ($v -eq 3) { $src.Replace('return result()', 'return missing') } else { $src }
+                $edit = @{ text = $src }
+                if ($v -gt 2) {
+                    $end = if ($v -eq 3) { 19 } else { 18 }
+                    $edit.text = if ($v -eq 3) { 'missing' } else { 'result()' }
+                    $edit.range = @{ start = @{line=2;character=11}; end = @{line=2;character=$end} }
+                }
                 Send-Frame @{ method = 'textDocument/didChange'; params = @{
                     textDocument = @{ uri = $uri; version = $v }
-                    contentChanges = @(@{ text = $body })
+                    contentChanges = @($edit)
                 } }
             }
+            Send-Frame @{ id = 3; method = 'textDocument/references'; params = @{
+                textDocument = @{ uri = $uri }
+                position = @{ line = 2; character = 12 }
+                context = @{ includeDeclaration = $false }
+            } }
             Send-Frame @{ id = 2; method = 'shutdown' }
             Send-Frame @{ method = 'exit' }
             $service.StandardInput.Close()
             if (!$service.WaitForExit(15000) -or $service.ExitCode) { throw 'Language server failed' }
             $frames = $outputTask.Result -csplit "Content-Length: [0-9]+`r`n`r`n"
-            if ($frames.Count -ne 7 -or $frames[0]) { throw 'Unexpected LSP frame count' }
+            if ($frames.Count -ne 8 -or $frames[0]) { throw 'Unexpected LSP frame count' }
             foreach ($v in 1..4) {
                 $reply = ConvertFrom-Json -InputObject $frames[$v + 1]
                 if ($reply.method -ne 'textDocument/publishDiagnostics' -or $reply.params.version -ne $v -or
@@ -170,7 +187,12 @@ try {
                     throw "Unexpected diagnostics for version $v"
                 }
             }
-            Write-Host 'LSP repeated diagnostics, body edit and restore verified'
+            $refs = ConvertFrom-Json -InputObject $frames[6]
+            if ($refs.id -ne 3 -or $refs.result.Count -ne 2 -or
+                $refs.result[0].range.start.character -ne 16 -or $refs.result[1].range.start.character -ne 11) {
+                throw "Unexpected references response $($frames[6])"
+            }
+            Write-Host 'LSP incremental edits, diagnostics and references verified'
         } finally {
             if (!$service.HasExited) { $service.Kill() }
             $service.Dispose()

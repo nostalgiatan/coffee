@@ -126,8 +126,13 @@ flowchart LR
 
 ### 应用与开发工具
 
+- [协程降级](../../coffee/parser/src/coroutine.cf)在名称解析前生成有独立作用域的分段、整数槽和恢复分支。[调度器](../../library/std/src/tasks.cf)将等待交给 Reactor，每轮每个就绪任务至多执行一段。退出和取消清空任务帧。
+- [客户端](../../library/std/src/http_client.cf)和[可选 HTTPS](../../library/tls/src/https.cf)共用请求生成和增量响应解析。WebSocket 服务端把握手后预读的字节交给帧解析器。
+- [规则服务](../../apps/cfrules/src/rules.cf)为候选 CIR 建立独立上下文，通过签名检查和试运行才替换活跃上下文。
+- [增量编辑](../../coffee/lsp/src/changes.cf)按 UTF-16 顺序校验整批变更，再发布版本。[跨文件引用和重命名](../../coffee/lsp/src/references.cf)直接使用打开的快照，绕过单文件缓存。
+
 - [cfserver](../../apps/cfserver/src/connections.cf) 用 [Reactor](../../library/std/src/reactor.cf) 注册套接字和绝对期限，在同一轮等待监听套接字和最多 32 个客户端。Linux 用 `ppoll`，Windows 用 `WSAPoll`。每个就绪客户端每轮只读或写一次，[HTTP 解析器](../../library/std/src/http.cf)校验请求长度，连接各自跟踪读写期限和偏移。回复写完后才从保留的 8 KiB 块继续解析，默认最多 100 次。
-- [Tea 锁](../../coffee/tea/src/cmd_lock.cf)复用同一依赖图和 SHA-256 记录格式，目录枚举、文件读取和原子替换交给[Linux](../../coffee/tea/src/lock_host.cf)或[Windows](../../coffee/tea/windows/win_lock.cf)。校验通过后才启动编译器、测试或 LSP。两端共用[归档编解码](../../coffee/tea/src/cmd_pack.cf)及依赖图，通过平台适配层读取源文件并在新目录发布解包结果。更新时先预检整个候选图，再由平台实现分别替换清单和锁。[Windows 发布器](../../coffee/tea/windows/update_publish.cf)在第二步失败时尝试回滚。
+- [Tea 锁](../../coffee/tea/src/cmd_lock.cf)复用同一依赖图和 SHA-256 记录格式，目录枚举、文件读取和原子替换交给[Linux](../../coffee/tea/src/lock_host.cf)或[Windows](../../coffee/tea/windows/win_lock.cf)。校验通过后才启动编译器、测试或 LSP。两端共用[归档编解码](../../coffee/tea/src/cmd_pack.cf)及依赖图，通过平台适配层读取源文件并在新目录发布解包结果。更新时先预检整个候选图，再由平台实现分别替换清单和锁。[Windows 发布器](../../coffee/tea/windows/update_publish.cf)在写入新旧文件的身份及摘要后执行替换。中断后由[恢复器](../../coffee/tea/windows/update_recover.cf)核对受保护的记录，完整更新保留，其余可确认的状态回滚。
 - [分析缓存](../../coffee/lsp/src/analysis_cache.cf)在启动前端前校验内容指纹和全部候选路径。正文变化时尝试重放显式导入关系，重新执行名称绑定和检查。
 - [名称补全](../../coffee/lsp/src/completion.cf)在当前缓冲区识别前缀和局部遮蔽，再从依赖快照收集顶层及导入名称。实例补全额外构建声明环境，按需检查接收者所在的函数或绑定，通过类型查询可见的字段和方法。各路径都返回 UTF-16 编辑区间，不进入后端。
 
