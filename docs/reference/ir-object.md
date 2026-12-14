@@ -8,7 +8,7 @@ variants of a source file. Either command replaces the final `.cf` with
 | Profile | Producer | Consumers |
 |---|---|---|
 | Portable | `coffee2 scale.cf --emit-lib` | `-I scale.cflib` on Linux, `-c`, `--emit-obj`, Linux x86-64 `--shared`, JIT |
-| Runtime | `coffee2 app.cf --emit-lib=runtime` | `cfjit app.cflib`, workers and embedding APIs for the matching OS |
+| Runtime | `coffee2 app.cf --emit-lib=runtime` | `cfjit app.cflib`, workers and embedding APIs for the matching OS and any recorded syscall CPU |
 
 For runtime debug information, add `-g` and keep `app.cflib.map` beside
 the library. See [JIT entry points and isolation](../../coffee/jit/README.md)

@@ -14,6 +14,7 @@ from sbxrules import *
 from imgfile import *
 from cstr import *
 from files import *
+from elf_target import linux_machine_target
 from linemap import *
 from gdbelf import *
 from varmap import *
@@ -239,9 +240,8 @@ def load_with(path: &Txt, syms: &mut Exports) -> int:
 
 # Standalone, embedded and worker calls share one host detector. An
 # explicit target is a compatibility check before reading any image.
-def host_target(cmd: &Txt) -> bool:
-    let machine = jit_host_machine()
-    if machine != 62 and machine != 183 and machine != 243:
+def host_target(cmd: &Txt, machine: int) -> bool:
+    if len(linux_machine_target(machine)) == 0:
         return False
     select_machine(embed_arch(machine), jit_host_os(), False, 0)
     let word = new_txt()
@@ -249,6 +249,8 @@ def host_target(cmd: &Txt) -> bool:
         if cmd.b[i] != 0:
             word.put_byte(cmd.b[i])
             continue
+        if word.is("--target"):
+            return False
         if has_prefix(&word, "--target="):
             if word.is("--target=aarch64") or word.is("--target=aarch64-linux"):
                 if target_arch != arch_aarch64():
@@ -264,10 +266,27 @@ def host_target(cmd: &Txt) -> bool:
         word.clear()
     return True
 
+def cli_usage() -> void:
+    say("usage: cfjit program.cflib [options]\n")
+    say("       cfjit --print-target\n")
+    say("       cfjit --worker [--sandbox [--mem=N]] [--timeout-ms=N] MODULE.cflib ENTRY i64|void RESULT [ARG ...]\n")
+    say("Build programs with --emit-lib=runtime. Use --worker for named exports.\n")
+    say("  --print-target     show the running Linux JIT target\n")
+    say("  --target=TARGET    require the detected architecture to match\n")
+    say("  --sandbox[=base]   use the sandbox (base mode on AArch64 and RV64)\n")
+    say("  --cache            reuse a compiled image when inputs match\n")
+    say("  --time             report startup timings\n")
+    say("  --no-run           build the image without calling main\n")
+
 def main() -> int:
     # Use one command line for the path, generation options and cache lookup.
     let cmd = read_file(&txt_of("/proc/self/cmdline"))
     let path = path_arg(&cmd)
+    if path.n == 0 or path.is("--help") or path.is("-h"):
+        cli_usage()
+        if path.n == 0:
+            return 2
+        return 0
     if path.is("--worker-fd"):
         return worker_fd(&cmd)
     if path.is("--worker"):
@@ -276,9 +295,13 @@ def main() -> int:
     set_verify(not flag_arg(&cmd, "--no-verify"))
     # `--sandbox=base` keeps the start of the linear memory in a register instead of `gs`: the form that other processors can have
     let bm = flag_arg(&cmd, "--sandbox=base")
-    if not host_target(&cmd):
-        say("cfjit: --target must match the running JIT architecture\n")
+    let machine = jit_host_machine()
+    if not host_target(&cmd, machine):
+        say("cfjit: --target must match the running JIT architecture (use --target=TARGET)\n")
         return 2
+    if path.is("--print-target"):
+        say(f"{linux_machine_target(machine)}\n")
+        return 0
     let a64 = target_arch == arch_aarch64()
     let rv64 = target_arch == arch_riscv64()
     let sbx = flag_arg(&cmd, "--sandbox") or bm
@@ -291,9 +314,6 @@ def main() -> int:
         return 2
     # unsandboxed riscv64 images sit at any address: symbol addresses are pc-relative
     rv_pcrel = rv64 and not sbx
-    if path.n == 0:
-        say("usage: cfjit program.cflib\n")
-        return 2
     let artifact = read_file(&path)
     if artifact.n < 0:
         say("cfjit: cannot read the file\n")

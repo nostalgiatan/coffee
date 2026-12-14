@@ -43,6 +43,11 @@ def main() -> int:
     m += expect(10, system("cd jproj && touch -r first.cflib src && tea jit"), 43 * 256)
     m += expect(11, system("cd jproj && tea jit --no-run --target aarch64"), 0)
     m += expect(12, system("cd jproj && tea jit"), 43 * 256)
+    # --no-run does not invoke a runner. A wrapper needs an explicit target.
+    m += expect(15, system("cd jproj && tea jit --runner missing --jit \"$(command -v cfjit)\" --no-run"), 0)
+    m += expect(16, system("cd jproj && tea jit --runner missing --jit coffee.toml --no-run > infer.log 2>&1"), 2 * 256)
+    m += expect(17, system("cd jproj && grep -q 'cannot infer' infer.log && tea jit --runner missing --jit coffee.toml --target aarch64 --no-run"), 0)
+    m += expect(18, system("cd jproj && tea jit --help > help.log && grep -q -- '--runner' help.log"), 0)
     write_file(&txt_of("jproj/src/main.cf"), &txt_of("def main() -> int:\n    return nope()\n"))
     st = system("cd jproj && tea jit > bad.log 2>&1")
     m = m + expect(6, (st >> 8) & 255, 1)

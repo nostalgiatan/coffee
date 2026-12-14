@@ -45,7 +45,7 @@ priority numbers below apply only to compiler work.
 
 ## Current work
 
-The latest compiler comparison uses `9de9011` as a common input.
+The latest compiler comparison uses `87b07fc` as a common input.
 The [validation record](validation.md) lists the coverage and remaining gaps.
 
 | Area | Verified | Next check |
@@ -58,10 +58,16 @@ The [validation record](validation.md) lists the coverage and remaining gaps.
 | LSP | [Incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) operate on open snapshots. | Index unopened files and measure the latency of large renames. |
 | Rule service | [cfrules](../../apps/cfrules/README.md) stages a trusted replacement on Linux and keeps the working version on failure. | Measure concurrent evaluations and reload latency. |
 
-[Four paired builds](../explanation/performance.md#profile-builds) measured
-144.7 ms per edit and 1.452 s per full build. Profile flattening (46.5 ms)
-before changing the cache format. Keep the cold build (1.981 s) separate.
-The targets remain 100 ms and 1 s.
+[Four paired builds at `55015cf`](../explanation/performance.md#cfl2)
+measured 162.5 ms per edit, 1.556 s per full build and 2.099 s with an
+empty incremental cache. The [earlier profile experiment](../explanation/performance.md#profile-builds)
+used different compiler sources. Recheck flattening on the same input before
+changing the cache format. The targets remain 100 ms and 1 s.
+
+On Linux, [Tea](../reference/tea.md#tea-jit) infers the compilation target
+from the guest JIT executable when using `--runner`. The JIT detects its
+own CPU at startup. [Cross gates](../../coffee/driver/tools/cross-gates.sh)
+cover AArch64 and RV64 with a shared project and no explicit guest target.
 
 [Profiles](../reference/profiles.md) use compile-time selection to remove
 unused imports. Extend them beyond Linux after testing the host adapters.

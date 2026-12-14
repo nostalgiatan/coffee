@@ -85,6 +85,18 @@ coffee2 calc.cf   --target=loongarch64-linux --emit-obj --verify -O0 -j 1 -o cal
 
 三个实验目标均拒绝 `--emit-lib=runtime`、`--incremental`、`--dynamic`、`--no-cc`、`--pic`、`--sandbox`、`-g`、`--lines`、`--stats`、`--lint-perf`、`-c`（`--gen-cfc`）、`--have-c` 和显式静态库绑定 `-I 路径/库名.cfc`。查找声明可用 `-I 目录`。`--emit-obj` 还拒绝 `--static`、`--emit-flat`、`--align` 和生效的非零 `--strength` 设置。
 
+### 在 Linux 上执行 JIT 模块
+
+用 `cfjit --print-target` 确认 JIT 架构。QEMU 下显示来宾架构。在当前目录准备好 AArch64 版 JIT 后，第一条命令应输出 `aarch64-linux`。
+
+```bash
+qemu-aarch64 ./cfjit.aarch64 --print-target
+coffee2 app.cf --target=aarch64-linux --emit-lib=runtime
+qemu-aarch64 ./cfjit.aarch64 app.cflib --sandbox
+```
+
+`coffee2 --target=TARGET` 选择产物架构。在 `cfjit` 的模块名后加 `--target=TARGET` 可核对当前架构，不匹配时返回 2。运行时库的系统或记录的系统调用架构不匹配时需重新生成。[Tea](tea.zh-CN.md#tea-jit) 配合 `--runner` 可自动选择编译目标。用 `cfjit --help` 查看程序及 worker 选项。
+
 ## 增量缓存
 
 `--incremental dir` 对可复用的内置静态链接在展开依赖前检查 `dir/build.manifest`。

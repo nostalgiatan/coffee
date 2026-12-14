@@ -1,6 +1,7 @@
 # Reuse the native differential tool's Linux process, clock and file helpers.
 from diff_process import *
 from cross_inputs import *
+from elf_target import linux_elf_machine
 from libc import execvp, strstr, getenv of c
 
 class Command:
@@ -84,10 +85,8 @@ def qemu_command(opt: &Settings, output: &str) -> Command:
     if len(opt.sandbox) > 0:
         cmd.add(clone opt.sandbox)
     cmd.add(clone *output)
-    if len(opt.sandbox) > 0:
-        cmd.add(f"--target={arch}")
-        if not opt.plain:
-            cmd.add("--sandbox=base")
+    if len(opt.sandbox) > 0 and not opt.plain:
+        cmd.add("--sandbox")
     return cmd
 
 # QEMU can return 1 silently on a missing image. Check the input before
@@ -101,9 +100,7 @@ def valid_image(path: &str, opt: &Settings, artifact: bool) -> bool:
     close(fd)
     if artifact:
         return n >= 8 and memcmp(buf_ptr(head), "CFL2" as object, 4) == 0
-    if n != 20 or memcmp(buf_ptr(head), "\x7fELF" as object, 4) != 0 or head[4] != 2 or head[5] != 1:
-        return False
-    let machine = int(head[18]) + 256 * int(head[19])
+    let machine = linux_elf_machine(&head, n)
     if opt.target == "aarch64-linux":
         return machine == 183
     return machine == 243

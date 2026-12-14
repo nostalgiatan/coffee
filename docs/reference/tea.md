@@ -275,7 +275,7 @@ disables reuse. Compilation and execution proceed as usual.
 
 ```
 tea build [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug]
-tea run   [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug] [-- 程序参数...]
+tea run   [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug] [-- program arguments...]
 ```
 
 Both commands compile the file named by `[build] main`, which defaults to
@@ -609,7 +609,7 @@ in one invocation, so run files with the same stem separately.
 ## tea prof
 
 ```
-tea prof [file.cf] [-I dir]... [-O0|-O1] [--jit] [--hz N] [--top N] [--seconds N] [--folded 文件] [--compiler path] [--prof path] [--cfjit path] [-- 程序参数...]
+tea prof [file.cf] [-I dir]... [-O0|-O1] [--jit] [--hz N] [--top N] [--seconds N] [--folded file] [--compiler path] [--prof path] [--cfjit path] [-- program arguments...]
 ```
 
 Omit the file to use `[build] main`. Tea recompiles on each invocation
@@ -632,7 +632,7 @@ and returns 124.
 ## tea jit
 
 ```
-tea jit [file.cf] [-I dir]... [--compiler path] [--jit path] [--target name] [--runner cmd] [--no-run] [-- 程序参数...]
+tea jit [file.cf] [-I dir]... [--compiler path] [--jit path] [--target name] [--runner cmd] [--no-run] [-- program arguments...]
 ```
 
 Omit the file to use `[build] main`. Tea writes the module to
@@ -651,11 +651,25 @@ and deletions all trigger a rebuild. Even an unused file can cause a
 rebuild. A failed scan disables reuse. Use only one writer per output
 directory.
 
-`--jit path` selects the `cfjit` executable. The default is `cfjit` on
-`PATH`. Tea passes `--target name` to both the compiler and the JIT.
-Changing targets triggers a rebuild. For another architecture, supply
-a target build of `cfjit` and use `--runner cmd` to name a single emulator
-executable.
+By default Tea runs `cfjit` from `PATH`. `--jit path` selects another
+executable. On Linux you can run an AArch64 or RV64 build under QEMU.
+
+```bash
+qemu-aarch64 ./cfjit.aarch64 --print-target
+tea jit --runner qemu-aarch64 --jit ./cfjit.aarch64
+tea jit --runner qemu-riscv64 --jit ./cfjit.riscv64
+```
+
+With `--runner cmd`, Tea reads the guest file at the given path before
+compiling. It recognizes little-endian 64-bit Linux ELF executables for
+x86-64, AArch64 and RV64. The inferred target enters the build record,
+so switching guests invalidates a library built for another CPU.
+`--no-run` reads the header without launching the runner or JIT.
+
+Supply `--target name` to override inference, for example when using a
+wrapper. Without an explicit target, an unreadable or unrecognized guest
+fails with exit code 2 before compilation. The JIT checks that a target
+passed to it matches its running architecture. See `tea jit --help`.
 
 `cfjit --cache` stores a `.cim` image beside the module. The
 [CIM3 key](../../coffee/jit/README.md) covers the tool, module contents,

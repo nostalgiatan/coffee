@@ -2,7 +2,7 @@
 
 > **现状**　下文保留最初设计与分阶段实现记录。指针模型和寄存器决策见[总体架构第 6.3 节](architecture.md#63-已定的决定和依据)，当前选项见 [cfjit 运行说明](../../coffee/jit/README.md#running-programs)，跨模块调用见[沙箱里的宿主调用](jit-design.md#沙箱里的宿主调用)。
 
-程序用 `coffee2 -j 1 prog.cf --emit-lib=runtime` 生成 `prog.cflib`，再用 `cfjit prog.cflib --sandbox` 调用 `main`。按名调用也接受 `--emit-lib` 生成的便携整数库。两种库由 [CFL2 通用头](jit-design.md#cfl2-模块)区分，沙盒策略由宿主选择。
+程序用 `coffee2 -j 1 prog.cf --emit-lib=runtime` 生成 `prog.cflib`，再用 `cfjit prog.cflib --sandbox` 调用 `main`。`cfjit --print-target` 显示来宾或本机架构。`--emit-lib` 生成的可移植库可声明布尔值和整数借用，但按名 worker 入口只传整数参数，结果为整数或 `void`。两种库由 [CFL2 通用头](jit-design.md#cfl2-模块)区分，沙盒策略由宿主选择。
 
 [按名沙盒调用](../../coffee/jit/src/named_call.cf)使用 `cfjit_run` 的 `CFJIT_SANDBOX` 模式，或从命令行运行 `cfjit --worker --sandbox`。它和程序入口共用机器码检查与沙盒执行逻辑。调用时不开放宿主导入和访客标准流。独立进程的超时覆盖加载与执行，访客堆限额不限制宿主编译阶段内存。
 

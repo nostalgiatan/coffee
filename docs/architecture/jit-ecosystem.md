@@ -6,6 +6,8 @@
 
 ## 第二阶段 · 统一调用契约
 
+Linux 上的命令行、worker 和嵌入库从当前进程识别架构。在 QEMU 中可用 `qemu-riscv64 ./cfjit.riscv64 --print-target` 确认来宾目标。运行项目时，[Tea](../reference/tea.zh-CN.md#tea-jit) 还会在编译前读取 `--runner` 后续要启动的 `--jit` 文件，避免误用宿主的运行时库。
+
 [嵌入库](../../coffee/jit/src/embed_core.cf)支持最多 16 个共存实例。[C 接口](../../coffee/jit/include/cfjit.h)使用 `int64_t` 和指针，上下文、模块和快照任务共享正整数句柄空间，库在本进程的一次生命周期内不复用句柄。Linux 的 `.a` 和 `.so` 允许不同实例同时调用可信导出。x86-64 还支持并行编译。Coffee 客户端用独立的 `cfjit.o` 管理实例，协调线程可以发起原生线程批处理或在单线程时提交快照任务。
 
 [Windows x86-64 预览版](../../coffee/platform/windows/README.md)提供独立的 `cfjit.exe` 和含 12 个导出的 `cfjit.dll`。其可信调用、模块管理和批处理与 Linux 共用实现。快照依赖 Linux 的 `fork` 语义，Windows 已有独立 worker，沙盒尚未移植。Win64 的 C 与 Coffee 宿主已在 Wine 验证。

@@ -17,6 +17,11 @@ included. For the same [two functions](examples/cflib/scale.cf), the
 runtime library takes 726 bytes at `-O0` and the portable one takes 155.
 Both commands default to `scale.cflib`. Choose separate `-o` paths to keep both.
 
+For a Linux guest, [Tea](../reference/tea.md#tea-jit) reads the JIT
+executable before emitting a runtime library. Check the guest with
+`qemu-aarch64 ./cfjit.aarch64 --print-target`. If the OS or syscall
+architecture differs, rebuild the runtime module for that target.
+
 ## Build once and choose a consumer
 
 Use the full Linux x86-64 tools on `PATH` from the repository root. All

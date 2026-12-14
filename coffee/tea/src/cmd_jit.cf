@@ -3,12 +3,14 @@
 #
 #     tea jit [file.cf] [-I dir]... [--compiler path] [--jit path] [--target name] [--runner cmd] [--no-run] [-- program arguments...]
 #
-# `--target name` selects the machine for compilation and loading by `cfjit`. `--runner cmd`
-# puts a command in front of `cfjit` (`qemu-aarch64`).
+# With a runner, infer the producer's target from the guest executable unless
+# an explicit target was supplied. The JIT checks its own architecture at load.
 #
 # Without a file the entry of coffee.toml is used. See jit_inputs for cache validation.
 from std.process import Command
 from std_files import *
+from cache_scan import cache_anchor, cache_reader, cache_miss
+from elf_target import linux_elf_machine, linux_machine_target
 from libc import read, fflush of c
 
 # Shared by the JIT command, its cache key and the profiler.
@@ -85,11 +87,35 @@ def jit_nonempty(path: &Txt) -> bool raises Error:
     let buf = new_buf(u8, 1)
     return fd.fd >= 0 and fs.info(fd.fd, "")?.kind == 32768 and read(fd.fd, buf_ptr(buf), 1) == 1
 
+# Inspect the file passed to the runner, without invoking either tool. This
+# works for --no-run too. Follow aliases but only read a pinned regular file.
+@catch(cache_miss)
+def jit_guest_target(path: &Txt) -> Txt:
+    let fs = std_fs()?
+    let tool = cache_anchor(&fs, -100, &txt_str(path), 0)
+    let file = cache_reader(&fs, tool.fd)?
+    let head = new_buf(u8, 20)
+    let n = read(file.fd, buf_ptr(head), len(head))
+    let name = linux_machine_target(linux_elf_machine(&head, n))
+    if len(name) == 0:
+        return new_txt()
+    return txt_of(&f"--target={name}")
+
 @catch(dispatch_failed)
 def run_jit(a: &Args) -> int:
+    if a.n == 3 and (a.is(2, "--help") or a.is(2, "-h")):
+        say("usage: tea jit [file.cf] [-I DIR]... [--compiler PATH] [--jit PATH] [--runner CMD] [--target NAME] [--no-run] [-- ARGS...]\n")
+        say("With --runner, Tea reads the guest architecture from --jit PATH before compiling.\n")
+        say("Use --target NAME for a wrapper. --no-run builds without launching the JIT or runner.\n")
+        return 0
     let j = parse_jit(a)
     if j.bad > 0:
         return 2
+    if j.runner.n > 0 and j.target.n == 0:
+        j.target = jit_guest_target(&j.jit)
+        if j.target.n == 0:
+            say("tea: cannot infer the guest target. Provide --jit PATH to a Linux ELF executable or specify --target NAME for a wrapper.\n")
+            return 2
     let pr = load_project(False)
     if pr.bad:
         return 1

@@ -17,6 +17,9 @@ work=$(mktemp -d "$out/cflib.XXXXXXXX")
 cd "$work"
 export TMPDIR="$work" TMP="$work" TEMP="$work" LC_ALL=C
 echo "cflib work: $work"
+[[ $("$bin/cfjit" --print-target) == "$(uname -m)-linux" ]]
+"$bin/cfjit" --help > usage.txt
+grep -q -- '--print-target' usage.txt
 flags=(-j 1 -O0 --verify)
 worker=("$bin/cfjit" --worker --timeout-ms=5000)
 

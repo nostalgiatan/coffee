@@ -12,7 +12,7 @@
 
 ## 当前工作
 
-本轮编译性能对照以 `9de9011` 为共同输入。平台和用例范围见[验收记录](validation.md)。
+本轮编译性能对照以 `87b07fc` 为共同输入。平台和用例范围见[验收记录](validation.md)。
 
 | 方向 | 已验证 | 后续验证 |
 |---|---|---|
@@ -24,7 +24,9 @@
 | LSP | [增量同步、取消与重构](../../coffee/lsp/README.zh-CN.md)使用已打开文档的快照。 | 索引未打开文件，测量大型重命名耗时。 |
 | 规则服务 | Linux 上的 [cfrules](../../apps/cfrules/README.zh-CN.md) 先验证本地可信规则，失败时继续使用旧版。 | 测量并发调用和热更新延迟。 |
 
-[同源交替测量](../explanation/performance.md#profile-builds)的单改中位数为 144.7 毫秒，整编 1.452 秒，空缓存 1.981 秒。先分析源码展开的 46.5 毫秒，目标仍为单改 100 毫秒、整编 1 秒。
+[`55015cf` 的四组同源交替测量](../explanation/performance.md#cfl2)中，单改中位数为 162.5 毫秒，整编 1.556 秒，空缓存 2.099 秒。[先前的裁剪实验](../explanation/performance.md#profile-builds)使用另一版输入。调整缓存前需要用同一份源码复测展开开销，目标仍为单改 100 毫秒、整编 1 秒。
+
+Linux 下，[Tea](../reference/tea.zh-CN.md#tea-jit) 配合 `--runner` 从来宾 JIT 可执行文件推断编译目标，JIT 启动时独立检测架构。[跨平台测试](../../coffee/driver/tools/cross-gates.sh)在同一项目上切换 AArch64 和 RV64，省略目标参数。
 
 [条件裁剪预设](../reference/profiles.zh-CN.md)先覆盖 Linux。[CFL2](cflib.zh-CN.md) 统一了运行时库和可移植库，后者支持布尔值和整数借用。只读接口可通过函数字段动态分派。Linux 宿主可以在独占时替换并回收旧模块。接下来定义聚合类型布局与跨模块析构约定，推进 Tea 共享绑定，并用编译器自身的库验证。macOS 可写数据和外部导入分开验证。PE 和 Mach-O 增量回放需对照完整链接。子进程资源限制与宿主访问权限单独验收。
 

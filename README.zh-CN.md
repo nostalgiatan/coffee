@@ -95,6 +95,8 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 
 用 [`when`](SYNTAX.zh-CN.md) 在类型检查前选择导入。[Tea](docs/reference/tea.zh-CN.md) 和编辑器共享目标与特性选择。
 
+Linux 上用 `cfjit --print-target` 查看 JIT 将生成哪种机器码。准备好 AArch64 版 `cfjit.aarch64` 和 QEMU 后，可直接运行 `tea jit --runner qemu-aarch64 --jit ./cfjit.aarch64`。[Tea](docs/reference/tea.zh-CN.md#tea-jit) 在编译前从来宾程序读取目标架构。
+
 **当前限制**包括仅支持本地依赖，增量构建和 JIT 沙盒限 Linux，Windows 预览版只支持部分系统导入。Windows ARM64 已可直接链接 EXE，macOS 可直接链接自包含的计算程序，使用外部导入时仍需系统 SDK。详见[平台说明](GUIDE.zh-CN.md#当前限制)。
 
 ## 可复现的验证结果

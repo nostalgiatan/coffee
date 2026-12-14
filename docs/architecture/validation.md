@@ -8,6 +8,36 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Tea guest selection and tool synchronization · 2026-12-14
+
+The [Linux detection follow-up at `00e1fae`](https://github.com/nostalgiatan/coffee/actions/runs/49299256615)
+passed all ten jobs. The remaining mismatch occurred before JIT startup.
+With a runner and no target, Tea could compile a host-specific branch
+and cache it for a guest. [Tea](../../coffee/tea/src/cmd_jit.cf) now
+[reads the guest ELF header](../../coffee/driver/src/elf_target.cf) before
+building its cache key. `--no-run` never needs to launch a target process.
+
+- The [cross gate](../../coffee/driver/tools/cross-gates.sh) guest section
+  passed locally on Linux x86-64. The same `when target.arch` project
+  returned 42 under RV64 and 41 under AArch64. Both QEMU guests ran 191
+  sandbox cases each without an explicit JIT target or base-mode flag.
+  Changing a symlink at the same path produced the same pair of results.
+- [Tea's JIT test](../../coffee/tea/tests/test_jit.cf), the RV64 JIT test,
+  both guest sandbox suites and the [binary library checks](../../coffee/driver/tools/check-cflib.sh)
+  passed. A short header, seven malformed or unsupported ELF fields and
+  a conflicting runtime target all returned 2. A wrapper requires an
+  explicit target if Tea cannot inspect the guest executable.
+- Both comparison harnesses returned failure on an empty selection.
+  The shell comparison also rejected a deliberately different result.
+  The seed build reproduced the compiler, LSP and profiler byte for byte.
+  The newly built Tea and JIT matched the tools used for the tests.
+
+Run `coffee/driver/tools/build-from-seed.sh target/bin` and
+`coffee/driver/tools/cross-gates.sh target/bin target/cross` with the
+[required emulators](../../coffee/ir/tools/cross_cases.md). This tests
+Linux guest executables. The Windows and macOS embedding APIs have
+separate platform checks.
+
 ## Linux runtime architecture detection · 2026-12-14
 
 The [initial CFL2 CI run](https://github.com/nostalgiatan/coffee/actions/runs/49297504429)

@@ -265,6 +265,24 @@ All three targets reject `--emit-lib=runtime`, `--incremental`, `--dynamic`,
 `--emit-obj` also rejects `--static`, `--emit-flat`, `--align` and any
 nonzero `--strength` mask still in effect.
 
+### Run a runtime library on Linux
+
+Use `cfjit --print-target` to identify the running JIT. A guest JIT
+reports its own architecture under QEMU. With an AArch64 build in the
+current directory, the first command below prints `aarch64-linux`.
+
+```bash
+qemu-aarch64 ./cfjit.aarch64 --print-target
+coffee2 app.cf --target=aarch64-linux --emit-lib=runtime
+qemu-aarch64 ./cfjit.aarch64 app.cflib --sandbox
+```
+
+`coffee2 --target=TARGET` chooses the output. An optional `--target=TARGET`
+after the module name checks the running JIT and exits with status 2 on
+a mismatch. Rebuild a runtime library if its OS or recorded syscall CPU
+differs. [Tea](tea.md#tea-jit) can infer the build target with `--runner`.
+Use `cfjit --help` for program and worker options.
+
 <a id="增量缓存"></a>
 
 ## Incremental cache

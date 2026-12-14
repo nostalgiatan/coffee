@@ -73,9 +73,10 @@ The lexer skips comments and preserves embedded strings as tokens.
 The outer source escapes for newlines, tabs, quotes and backslashes are
 decoded once. Status is a signed decimal literal compared modulo 256.
 
-Static runs use `--static`. Sandbox runs use `--emit-lib=runtime` and execute the
-target cfjit under QEMU with `--target=aarch64` or `--target=riscv64`
-and `--sandbox=base`. The optional `--plain` omits the last flag.
+Static runs use `--static`. Sandbox runs pass the selected `--target` to
+`coffee2 --emit-lib=runtime`. QEMU starts the guest `cfjit` with `--sandbox`
+and no target flag. The JIT detects the guest CPU and selects base-register
+mode. `--plain` omits the sandbox flag.
 
 A pass returns 0 and reports the mode, target and case count. Zero selected
 cases, a count mismatch, malformed input or a failed compile or run return

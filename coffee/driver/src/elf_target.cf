@@ -1,0 +1,20 @@
+# Linux tool boundaries use the ELF executable's architecture. A runner's
+# filename and the build machine need not describe the guest at all.
+def linux_elf_machine(head: &buf<u8>, n: int) -> int:
+    if n < 20 or len(*head) < 20 or head[0] != 127 or head[1] != 'E' or head[2] != 'L' or head[3] != 'F':
+        return 0
+    if head[4] != 2 or head[5] != 1 or head[6] != 1:
+        return 0
+    # Accept ELF64 little-endian executables and position-independent executables.
+    if head[17] != 0 or (head[16] != 2 and head[16] != 3):
+        return 0
+    return int(head[18]) + 256 * int(head[19])
+
+def linux_machine_target(machine: int) -> str:
+    if machine == 62:
+        return "x86_64-linux"
+    if machine == 183:
+        return "aarch64-linux"
+    if machine == 243:
+        return "riscv64-linux"
+    return ""

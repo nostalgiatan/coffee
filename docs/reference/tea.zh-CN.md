@@ -284,4 +284,16 @@ tea jit [file.cf] [-I dir]... [--compiler path] [--jit path] [--target name] [--
 
 `--emit-lib=runtime` 不走原生链接清单。Tea 用旁边的 `.cflib.inputs` 校验工作目录、完整编译命令（含入口、有序搜索路径和目标）、编译器内容、入口、入口目录与搜索目录及默认 `library/std/src` 下的 `.cf`、`.cfc` 路径与内容，以及 CFL2 内容。保留时间戳的修改、新增覆盖和删除都会触发重建。扫描失败时禁用复用，未引用文件变化也可能重建。同一输出目录按单写者使用。
 
-`--jit path` 指定 `cfjit`，默认从 `PATH` 查找。`--target name` 传给编译器和 JIT，切换目标自动重建。跨架构时需提供目标版 `cfjit`，用 `--runner cmd` 指定单个模拟器可执行文件。`cfjit --cache` 在模块旁缓存 `.cim`，按 [CIM3](../../coffee/jit/README.md) 校验工具、模块内容、验证设置、目标和运行模式。返回程序退出码，前端失败时返回 1。
+默认从 `PATH` 查找 `cfjit`，可用 `--jit path` 指定另一个可执行文件。在 Linux 上准备好对应架构的 JIT 后，可通过 QEMU 运行。
+
+```bash
+qemu-aarch64 ./cfjit.aarch64 --print-target
+tea jit --runner qemu-aarch64 --jit ./cfjit.aarch64
+tea jit --runner qemu-riscv64 --jit ./cfjit.riscv64
+```
+
+使用 `--runner cmd` 时，Tea 在编译前直接读取给定路径的来宾文件，识别 x86-64、AArch64 和 RV64 的 64 位小端 Linux ELF 可执行文件。检测结果进入构建记录，切换架构自动重建。`--no-run` 只读取文件头，不启动模拟器或 JIT。
+
+使用包装脚本时可显式传入 `--target name`，跳过推断。若目标未指定且文件不可读或无法识别，Tea 会在编译前以状态码 2 退出。JIT 运行时会核对传入目标与自身架构。用 `tea jit --help` 查看选项。
+
+`cfjit --cache` 在模块旁缓存 `.cim`，按 [CIM3](../../coffee/jit/README.md) 校验工具、模块内容、验证设置、目标和运行模式。返回程序退出码，前端失败时返回 1。

@@ -46,10 +46,34 @@ for t in riscv64-linux riscv64-linux-rva22 riscv64-linux-rva23 aarch64-linux; do
   echo "== cases $t"
   run_cases "$T/cases.$t" --target="$t"
 done
+# Keep one Tea project across both guests. The target in its input record
+# must change even though the source and output path are identical.
+if [ -x "$W/tea" ]; then
+  mkdir -p "$T/guest/src"
+  printf '[package]\nname = "guest"\n\n[build]\nmain = "src/main.cf"\n' > "$T/guest/coffee.toml"
+  cat > "$T/guest/src/main.cf" <<'CF'
+def main() -> int:
+    when target.arch == "riscv64":
+        return 42
+    elif target.arch == "aarch64":
+        return 41
+    else:
+        return 43
+CF
+fi
 for t in riscv64 aarch64; do
   echo "== sandbox $t"
   "$W/coffee2" jit/src/main.cf $J --target=$t-linux --static -j 1 -o "$T/cfjit.$t"
+  test "$(qemu-"$t" "$T/cfjit.$t" --print-target)" = "$t-linux"
   run_cases "$T/sbx.$t" --target="$t-linux" --sandbox="$T/cfjit.$t"
+  if [ -x "$W/tea" ]; then
+    want=42
+    if [ "$t" = aarch64 ]; then want=41; fi
+    got=0
+    (cd "$T/guest" && "$W/tea" jit --compiler "$W/coffee2" --runner "qemu-$t" --jit "$T/cfjit.$t") || got=$?
+    echo "tea jit $t auto-target returned $got (expected $want)"
+    test "$got" = "$want" || bad=1
+  fi
 done
 for t in riscv64:qemu-riscv64 aarch64:qemu-aarch64; do
   a=${t%%:*}; q=${t#*:}

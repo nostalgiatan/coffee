@@ -40,6 +40,8 @@
 
 **运行时库（`--emit-lib=runtime`）** 在通用头后写入 1 字节标志（优化、系统、可选的 Linux 系统调用 CPU 约束）和 4 个小端 `u32` 绝对偏移，偏移量从文件起点算起。随后依次写入 `NAME`、`REPS`、`STRS`、`GLOB` 和函数区。函数区先给出各项总数，读取器据此预先分配各列的空间，再读入函数记录。
 
+Linux 下，[Tea](../../coffee/tea/src/cmd_jit.cf) 指定 `--runner` 且未传目标时，先从来宾 [ELF 头](../../coffee/driver/src/elf_target.cf) 读取架构，随后将目标写入 `.cflib.inputs` 的摘要。`--no-run` 在运行时库就绪后结束。[cfjit](../../coffee/jit/src/main.cf) 在进程内独立选取架构并核对传入的目标，使用该架构选择 `.cim` 缓存。`--print-target` 只报告当前目标。
+
 ## 任务何时能开始
 
 以下示例中，入口依赖 `fs` 与 `json`，二者又依赖同一份公共声明。菱形依赖的底部只计算一次。

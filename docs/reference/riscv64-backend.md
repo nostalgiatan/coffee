@@ -73,7 +73,7 @@ IR 一层的三个优化(`opt_strength.cf`、`opt_thread.cf`),位集由 `set_str
 
 ## 沙盒
 
-`cfjit prog.cflib --target=riscv64 --sandbox[=base]` 生成、验证并在 4 GB 线性内存里运行 riscv64 代码(`cfjit` 要编成 riscv64:`coffee2 jit/src/main.cf ... --static --target=riscv64-linux`,在 qemu-riscv64 下运行)。只用基线 RV64GC,没有 `gs` 形式。和 aarch64 同一个模型,差别在寄存器和访存形式:
+`cfjit prog.cflib --sandbox` 生成、验证并在 4 GB 线性内存里运行 riscv64 代码(`cfjit` 要编成 riscv64:`coffee2 jit/src/main.cf ... --static --target=riscv64-linux`,在 qemu-riscv64 下运行)。只用基线 RV64GC,没有 `gs` 形式。和 aarch64 同一个模型,差别在寄存器和访存形式:
 
 - **寄存器。** s10(x26)放区域起点,s11(x27)是影子帧指针(向上走,函数入口加、出口减;聚合和取过地址的槽在影子帧里,在 s11 下方);这两个不在寄存器池里(池从 11 个减到 9 个)。t6(x31)是访存地址的暂存。宿主栈上只有返回地址、保存的寄存器、溢出的标量。
 - **访存。** 每个受限访存是五条指令之内的固定形式:`[addiw t6, base, disp]`、`slli t6, <t6 或 base>, 32`、`srli t6, t6, 32`、`add t6, t6, s10`,然后 `ld/sd/lw/.../fld/fsd rt, 0(t6)`。不管 `base` 里是什么,地址落在区域里。栈帧上的访问是 `imm(s0)`(帧不超过 2000 字节,位移是 12 位),保存的 s0/ra 在 `s0+0`、`s0+8`。
@@ -84,7 +84,7 @@ IR 一层的三个优化(`opt_strength.cf`、`opt_thread.cf`),位集由 `set_str
 
 ## JIT 加载(不带沙盒)
 
-`cfjit prog.cflib --target=riscv64`(riscv64 版的 `cfjit`,qemu-riscv64 下运行)把映像放在任意地址:符号地址用 `auipc`+`addi`(`rv_pcrel`,重定位种类 23、24,距离由 `make_image` 填),调用是 `auipc`+`jalr` 一对(种类 19);外部函数的桩是 `auipc t6; ld t6, 槽; jalr x0, 0(t6); ebreak`(16 字节),槽由加载器填;代码变成可执行后用 `riscv_flush_icache`(系统调用 259)刷指令缓存。`--with=` 模块照常工作。测试:`jit/tests/test_jit_rv.cf`;191 个 `exits` 用例用 `a64cases.py --sandbox=<cfjit> --plain` 跑:188 个退出码正确,其余 3 个是与 libc 同名函数的用例(前端就不收)。
+`qemu-riscv64 ./cfjit.riscv64 prog.cflib` 自动识别来宾架构。`--print-target` 应输出 `riscv64-linux`。保留 Linux 系统调用时，用 `coffee2 prog.cf --emit-lib=runtime --target=riscv64-linux` 生成运行时库，也可以用 `tea jit prog.cf --runner qemu-riscv64 --jit ./cfjit.riscv64` 一步完成。加载器把映像放在任意地址:符号地址用 `auipc`+`addi`(`rv_pcrel`,重定位种类 23、24,距离由 `make_image` 填),调用是 `auipc`+`jalr` 一对(种类 19);外部函数的桩是 `auipc t6; ld t6, 槽; jalr x0, 0(t6); ebreak`(16 字节),槽由加载器填;代码变成可执行后用 `riscv_flush_icache`(系统调用 259)刷指令缓存。`--with=` 模块照常工作。测试:`jit/tests/test_jit_rv.cf`;191 个 `exits` 用例用 `a64cases.py --sandbox=<cfjit> --plain` 跑:188 个退出码正确,其余 3 个是与 libc 同名函数的用例(前端就不收)。
 
 ## 目标差异
 

@@ -99,6 +99,11 @@ Use `[build] include` for module directories shared by builds and tests, and
 identifies the library as portable or runtime. See the
 [command reference](../../docs/reference/tea.md) for tool overrides and options.
 
+Run `tea jit --help` for the Linux runner options. With an AArch64 build of
+`cfjit`, use `tea jit --runner qemu-aarch64 --jit ./cfjit.aarch64`. Tea
+reads the executable header before looking up the cached library, including
+under `--no-run`. For a wrapper, supply `--target aarch64-linux` explicitly.
+
 ## Tests
 
 ```text

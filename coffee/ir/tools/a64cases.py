@@ -9,7 +9,7 @@ the object is run in the interpreter.
 Usage: a64cases.py <coffee2> [name-filter] [-j N] [--sim] [--target=aarch64-linux|riscv64-linux] [--sandbox=<cfjit>]
 (with --target=riscv64-linux the programs run under qemu-riscv64; there is no interpreter for them)
 With --sandbox=<cfjit> (a cfjit built for the target) each program is made with --emit-lib=runtime and run in the sandbox of that
-cfjit (`--sandbox=base`) under qemu: the exit code must be the same, except for the programs that reach outside the sandbox. With --plain the
+cfjit (`--sandbox`) under qemu: the exit code must be the same, except for the programs that reach outside the sandbox. With --plain the
 cfjit loads them without the sandbox (riscv64 and aarch64).
 """
 import concurrent.futures
@@ -66,8 +66,7 @@ def run_sandbox(coffee2, name, src, want):
         r = subprocess.run([coffee2, p, '--target=' + TARGET, '--emit-lib=runtime', '-o', out], capture_output=True, text=True)
         if r.returncode != 0 or not os.path.exists(out):
             return name, 'compile', (r.stdout + r.stderr)[:200]
-        tname = TARGET.split('-')[0]
-        r = subprocess.run(QEMU + [SANDBOX, out, '--target=' + tname] + ([] if '--plain' in sys.argv else ['--sandbox=base']), capture_output=True, text=True, timeout=120)
+        r = subprocess.run(QEMU + [SANDBOX, out] + ([] if '--plain' in sys.argv else ['--sandbox']), capture_output=True, text=True, timeout=120)
         if r.returncode == want:
             return name, 'ok', ''
         return name, 'wrong', 'got %d want %d %s' % (r.returncode, want, (r.stdout + r.stderr).strip().splitlines()[-1:])
@@ -101,7 +100,6 @@ def main():
     flt = sys.argv[2] if len(sys.argv) > 2 and not sys.argv[2].startswith('-') else ''
     jobs = int(sys.argv[sys.argv.index('-j') + 1]) if '-j' in sys.argv else 8
     todo = [(coffee2, n, s, w) for n, s, w in cases() if flt in n]
-    bad = 0
     stats = {}
     with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
         for name, st, msg in ex.map(run, todo):
@@ -109,7 +107,8 @@ def main():
             if st != 'ok':
                 print(name, st, msg)
     print(stats, 'of', len(todo))
+    return 0 if todo and stats.get('ok') == len(todo) else 1
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

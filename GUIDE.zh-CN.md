@@ -231,7 +231,13 @@ Set-Location demo
 
 Windows 可用 [C 宿主](coffee/jit/tests/win64/host.c)或 [Coffee 宿主](coffee/jit/tests/win64/coffee_host.cf)加载 `cfjit.dll`。需要限制运行时间、隔离插件退出或崩溃时，使用 `cfjit.exe --worker`。进程隔离不限制文件和网络权限，只运行可信模块。详见[示例](coffee/platform/windows/README.zh-CN.md)。
 
-Linux 上 `cfjit prog.cflib` 即时编译并执行模块，命令行可选 `--sandbox`。用[打包脚本](coffee/jit/tools/build-lib.sh)构建 Linux 嵌入库，C 宿主链接时加 `-pthread`。
+Linux 上 `cfjit prog.cflib` 即时编译并执行模块，命令行可选 `--sandbox`。用 `cfjit --print-target` 查看当前运行目标。准备好 RV64 版 JIT 后，`qemu-riscv64 ./cfjit.riscv64 --print-target` 应输出 `riscv64-linux`。在项目中用 [Tea](docs/reference/tea.zh-CN.md#tea-jit) 一次完成编译与运行。
+
+```bash
+tea jit --runner qemu-riscv64 --jit ./cfjit.riscv64
+```
+
+用[打包脚本](coffee/jit/tools/build-lib.sh)构建 Linux 嵌入库，C 宿主链接时加 `-pthread`。
 
 Linux 宿主可直接使用 [C 接口](coffee/jit/include/cfjit.h)、[Rust 绑定](coffee/jit/bindings/rust/README.md)或 [Python 绑定](coffee/jit/bindings/python/README.md)。两种高级语言绑定都提供独立进程调用、常驻实例、模块热替换与批处理。按[本地接入步骤](coffee/jit/bindings/README.md)使用，编译器自举不依赖 Rust 或 Python。
 

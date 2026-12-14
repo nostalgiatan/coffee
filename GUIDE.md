@@ -345,7 +345,16 @@ from terminating the host. Run only trusted modules. Process isolation leaves
 file and network permissions unchanged. See the [Windows examples](coffee/platform/windows/README.md).
 
 On Linux, `cfjit prog.cflib` compiles and runs a module in memory. The CLI
-accepts `--sandbox`. To embed the JIT, build the Linux library with the
+accepts `--sandbox`. Use `cfjit --print-target` to see the running target.
+With an RV64 build of the JIT, `qemu-riscv64 ./cfjit.riscv64 --print-target`
+prints `riscv64-linux`. From a project, [Tea](docs/reference/tea.md#tea-jit)
+can produce and run the matching runtime library in one command.
+
+```bash
+tea jit --runner qemu-riscv64 --jit ./cfjit.riscv64
+```
+
+To embed the JIT, build the Linux library with the
 [packaging script](coffee/jit/tools/build-lib.sh). Link C hosts with `-pthread`.
 
 Linux hosts can use the [C API](coffee/jit/include/cfjit.h),

@@ -12,14 +12,20 @@ image and calls `main`. From `coffee/`, with `prog.cf` in that directory, run
 ```bash
 coffee2 -j 1 prog.cf --emit-lib=runtime
 coffee2 -j 1 jit/src/main.cf -I jit/src -I ld/src -I driver/src -I ir/src -I own/src -I types/src -I sema/src -I parser/src -I lexer/src --static --no-cc -o cfjit
+./cfjit --print-target
 ./cfjit prog.cflib
 ```
 
 On Linux, the CLI, worker and embedding API detect the running executable's
 architecture via `/proc/self/exe`. Under QEMU this selects the guest.
 The build target supplies the fallback when process information is unavailable.
-An explicit CLI `--target` must agree. Runtime libraries with Linux syscalls
-also need matching CPU semantics. For example, build an ARM64 module
+`cfjit --print-target` reports `x86_64-linux`, `aarch64-linux` or `riscv64-linux`.
+An explicit `--target=TARGET` on a program run must agree. Use `cfjit --help`
+to inspect the program and worker entry points. With a cross-built executable,
+[Tea](../../docs/reference/tea.md#tea-jit) can infer the producer target from
+`--jit PATH` when using `--runner`.
+
+Runtime libraries with Linux syscalls also need matching CPU semantics. For example, build an ARM64 module
 with `coffee2 prog.cf --target=aarch64-linux --emit-lib=runtime` and run
 `cfjit prog.cflib` on ARM64. Rebuild the runtime library if the loader
 reports an incompatible OS or syscall architecture.

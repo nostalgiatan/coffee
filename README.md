@@ -109,6 +109,11 @@ Use [`when`](SYNTAX.md#compile-time-selection) to select imports before
 type checking. [Tea](docs/reference/tea.md#select-dependencies-and-features)
 and the editor share the selected target and features.
 
+On Linux, `cfjit --print-target` shows which CPU the JIT will generate code
+for. [Tea](docs/reference/tea.md#tea-jit) can build and run the same project
+under QEMU with `tea jit --runner qemu-aarch64 --jit ./cfjit.aarch64`.
+It reads the guest executable before compiling.
+
 **Current limits.** Package dependencies are local. Incremental builds and
 the JIT sandbox are Linux-only. The Windows preview supports selected
 system imports. Windows ARM64 can link EXEs directly. macOS supports direct links for self-contained code and SDK links for host imports. See the [platform details](GUIDE.md#current-limitations).

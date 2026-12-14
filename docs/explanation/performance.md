@@ -46,7 +46,10 @@ returned 40 for `scale(11)` through a worker.
 The full compiler grew from 1,738,960 to 1,750,240 bytes and the standalone
 JIT from 483,376 to 488,080 bytes. At `55015cf` the native-only compiler used
 1,475,160 bytes. The subsequent Linux CPU check brought the compiler
-to 1,750,688 bytes, native-only to 1,475,592 and JIT to 486,800.
+to 1,750,688 bytes, native-only to 1,475,592 and JIT to 486,800 at
+`00e1fae`. With guest detection in Tea and the new CLI help and target
+query, the standalone JIT measures 488,864 bytes and Tea 342,016 bytes
+on Linux x86-64. The compiler is unchanged.
 
 For the compiler comparison both tools built the `87b07fc` source on
 the same CPU with `--static -j 1 --time`. Four paired runs alternated

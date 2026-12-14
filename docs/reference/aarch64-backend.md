@@ -105,16 +105,19 @@ CI 在 [cross-gates.sh](../../coffee/driver/tools/cross-gates.sh) 中编译 [cro
 
 ## cfjit
 
-不带沙箱的 JIT 在 aarch64 上能用:`coffee2 x.cf --emit-lib=runtime --target=aarch64` 做 `.cflib`(目标不同,链进去的运行时的系统调用号就不同),用 `--target=aarch64` 编出来的 `cfjit`(`coffee2 jit/src/main.cf <jit/coffee.toml 的 include> --static --target=aarch64`)加载:
+准备好 AArch64 版 `cfjit.aarch64` 后，可以分两步编译、运行。也可以让 Tea 从来宾文件头选择编译目标。
 
+```bash
+qemu-aarch64 ./cfjit.aarch64 --print-target
+coffee2 x.cf --emit-lib=runtime --target=aarch64-linux
+qemu-aarch64 ./cfjit.aarch64 x.cflib
+
+tea jit x.cf --runner qemu-aarch64 --jit ./cfjit.aarch64
 ```
-qemu-aarch64 cfjit x.cflib --target=aarch64
-tea jit --target aarch64 --runner qemu-aarch64 --jit ./cfjit_a64 --compiler coffee2
-```
 
-`cfjit` 加载的是它自己生成的代码,所以它的目标就是它运行的机器;`--target=aarch64` 只告诉它不要用 x86 的默认(`mmap`、`mprotect`、`munmap`、`clock_gettime`、`getpid`、`kill` 的号码按目标选,`jit/src/loader.cf` 的 `sc_*`)。映像(`ir/src/image.cf` 的 `make_image`)按目标写:外部函数的桩是 16 字节(`adrp x16, 槽`、`ldr x16, [x16, #lo12]`、`br x16`、`nop`),`cf_syscall` 用 `ld/src/stub.cf` 的那张表,重定位按类型(283/282/275/277)填进指令。映像的基址是页对齐的,所以用映像内的偏移就够。没有刷指令缓存的调用:Linux 在页变成可执行(`mprotect`)时让指令缓存看到新代码。
+Linux 上 `cfjit` 从自身可执行文件识别架构。QEMU 下 `--print-target` 输出 `aarch64-linux`。显式传入 `--target=aarch64` 时会核对架构。保留 Linux 系统调用的运行时库也必须匹配，否则加载器要求重新编译。映像(`ir/src/image.cf` 的 `make_image`)按目标写:外部函数的桩是 16 字节(`adrp x16, 槽`、`ldr x16, [x16, #lo12]`、`br x16`、`nop`),`cf_syscall` 用 `ld/src/stub.cf` 的那张表,重定位按类型(283/282/275/277)填进指令。映像的基址是页对齐的,所以用映像内的偏移就够。没有刷指令缓存的调用:Linux 在页变成可执行(`mprotect`)时让指令缓存看到新代码。
 
-测试:`jit/tests/compare.sh` 加环境变量 `JITRUN=qemu-aarch64 CIRARGS=--target=aarch64 JITARGS=--target=aarch64`,把各阶段的 `tests/` 在原生和 aarch64 `cfjit` 下各跑一遍比较;lexer、parser、sema、types、own、ir 的用例全部一致。静态运行时多了 `fmod`(`FRem` 在 aarch64 上是对 `fmod` 的调用,x86 上是 `fprem`)。
+测试:`jit/tests/compare.sh` 加环境变量 `JITRUN=qemu-aarch64 CFLIBARGS=--target=aarch64-linux`,把各阶段的 `tests/` 在原生和 aarch64 `cfjit` 下各跑一遍比较;lexer、parser、sema、types、own、ir 的用例全部一致。静态运行时多了 `fmod`(`FRem` 在 aarch64 上是对 `fmod` 的调用,x86 上是 `fprem`)。
 
 ## 还没有的
 
@@ -124,10 +127,10 @@ tea jit --target aarch64 --runner qemu-aarch64 --jit ./cfjit_a64 --compiler coff
 - 动态链接(`cc`)和 TLS、IFUNC 等 glibc 的东西。
 - `cfjit` 的 `--gdb`、`--perf-map`、`--cache` 以外的调试功能只在 x86 上试过(`--gdb` 的 ELF 文件写的是 x86 机器号)。
 
-## 沙箱(`cfjit --target=aarch64 --sandbox`)
+## 沙箱（`cfjit x.cflib --sandbox`）
 
 加载器是 `jit/src/sandbox_a64.cf`(`sandbox_run_a64`),与 x86 的 `sandbox.cf` 并列,由 `jit/src/main.cf` 按目标选。布局:4 GB 线性区加 128 KB 保护,整块先映射为 `PROT_NONE`;代码区、数据、影子栈 `[ss_base, ss_top)`、堆 `[ss_top+65536, 上限)` 再按需 `mprotect`。x28 是区域基址,访问用 `[x28, w, uxtw]`;x27 是影子帧指针,**向上**长(入口 `add x27, x27, #sframe`,出口 `sub`),影子位置在 `[x27 - sframe, x27)` 内(`regalloc.cf` 的 `shadow_off`),影子栈底下留 64 KB 保护。x29 照旧是宿主栈的帧指针。
 
 陷阱:SIGSEGV、SIGBUS、SIGFPE、SIGILL 和 SIGALRM(`--cpu`)的处理程序是区域里的机器码桩(没有 `SA_RESTORER`),在备用栈上把 `pc`(ucontext+440)和出错地址(+176)记下,然后回到宿主。系统调用走 `cf_syscall` 的桩(x0 是号码,x1..x6 是参数,aarch64 的号码),只放行读、写、退出和 `mmap` 一类;读写的文件号按 `--read`/`--write` 的表检查。验证器是 `sbxcheck_a64.cf`。
 
-测试:`jit/tests/test_sandbox_a64.cf`(自己构建一个 aarch64 的 `cfjit`,用 `qemu-aarch64` 跑 `test_sandbox_base.cf` 的那些例子;没有 qemu 就通过),以及 `SANDBOX=base JITRUN=qemu-aarch64 CIRARGS=--target=aarch64 JITARGS=--target=aarch64 sh jit/tests/compare.sh <coffee2> <aarch64 的 cfjit> <阶段目录>`(lexer、parser、sema、types、own、ir 都过)。
+测试:`jit/tests/test_sandbox_a64.cf`(自己构建一个 aarch64 的 `cfjit`,用 `qemu-aarch64` 跑 `test_sandbox_base.cf` 的那些例子;没有 qemu 就通过),以及 `SANDBOX=1 JITRUN=qemu-aarch64 CFLIBARGS=--target=aarch64-linux sh jit/tests/compare.sh <coffee2> <aarch64 的 cfjit> <阶段目录>`(lexer、parser、sema、types、own、ir 都过)。
