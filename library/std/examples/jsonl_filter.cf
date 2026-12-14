@@ -1,11 +1,12 @@
+from std.args import read_args, parse_options
 from std.fs import LineReader
 from std.io import IoCode, write_line_fd
 from std.json import json_field_bool
 from std import eprintln
 
-def keep_line(number: int, text: str) -> bool:
+def keep_line(number: int, text: str, field: &str) -> bool:
     try:
-        return json_field_bool(&text, "keep")
+        return json_field_bool(&text, field)
     except Error as err:
         eprintln(f"line {number}: {err.note}")
         return False
@@ -16,6 +17,27 @@ def read_failed(err: Error) -> int:
 
 @catch(read_failed)
 def main() -> int:
+    let argv = read_args()
+    let usage = "usage: jsonl_filter [--field NAME] [--help]"
+    let field = ""
+    let help = False
+    try:
+        let options = parse_options(&argv, ["--help"], ["--field"])
+        field = options.get_or("--field", "keep")
+        help = options.contains("--help")
+    except Error as err:
+        eprintln(f"jsonl_filter: {err.note}\n{usage}")
+        return 64
+    if help:
+        try:
+            let summary = "Read JSONL from stdin and print numbered records whose selected field is true."
+            let selector = "  --field NAME  Select a boolean field (default: keep)."
+            write_line_fd(1, f"{usage}\n{summary}\n{selector}\n  --help        Show this help and exit.")
+        except Error as err:
+            eprintln(err.note)
+            return 3
+        return 0
+
     let lines = LineReader.from_fd(0, 65536)
     while True:
         try:
@@ -27,7 +49,7 @@ def main() -> int:
             eprintln(err.note)
             continue
         let text = lines.text()
-        if keep_line(lines.number, text):
+        if keep_line(lines.number, text, &field):
             try:
                 write_line_fd(1, f"{lines.number} {text}")
             except Error as err:

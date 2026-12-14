@@ -75,15 +75,17 @@ def read_log(path: str) -> void raises Error:
 - `next()` 读到一行返回 `True`，到达末尾返回 `False`。`number` 从 1 开始计数，`text()` 返回独立字符串。换行规则与 [split_lines](#按行读取与字符串映射) 一致，LF 和 CRLF 不计入字节上限。单独的 CR 属于内容。
 - `limit` 为 0 时只接受空行。负数上限和读失败报告 `IoCode.Read`，读失败后读取器停止。超过上限时，读取器跳过整行、递增行号并抛出 `IoCode.LineTooLong`，捕获后可以继续调用 `next()`。
 
-从仓库根目录运行 [JSONL 筛选示例](examples/jsonl_filter.cf)。示例只输出 `keep` 为布尔值 `true` 的行，下面的输出为 `2 {"keep":true,"id":7}`。
+从仓库根目录运行 [JSONL 筛选示例](examples/jsonl_filter.cf)。示例默认只输出 `keep` 为布尔值 `true` 的行，下面的输出为 `2 {"keep":true,"id":7}`。
 
 ```sh
 mkdir -p target
 coffee2 library/std/examples/jsonl_filter.cf -j 1 --static -o target/jsonl-filter
 printf '%s\n' '{"keep":false}' '{"keep":true,"id":7}' | target/jsonl-filter
+printf '%s\n' '{"有效":true,"id":3}' | target/jsonl-filter --field 有效
+target/jsonl-filter --help
 ```
 
-示例将缺字段、格式错误和超过 65,536 字节的行报告到标准错误，随后继续处理。仅有坏行时退出 0，读取失败退出 2。`write_line_fd` 报告输出失败时，示例打印行号并退出 3。
+`--field NAME` 选择顶层布尔字段，第二个例子输出 `1 {"有效":true,"id":3}`。参数错误返回 64。示例将缺字段、格式错误和超过 65,536 字节的行报告到标准错误，随后继续处理。仅有坏行时退出 0，读取失败退出 2。`write_line_fd` 报告输出失败时，示例打印行号并退出 3。
 
 ### 写入与追加
 
@@ -191,6 +193,7 @@ def main() -> int:
 - `std.numbers` 的 `parse_int(&s, &mut value)` 接受可选正负号和至少一位十进制数字。空白、非法字节和超出有符号 64 位范围均返回 False，保持 value 原值。读取 value 要另起一条语句。`format_int(n)` 和 `format_hex(n)` 分别输出十进制和小写十六进制，负数保留负号。
 - `std.path` 的 `path_join(base, child)` 遇到绝对子路径时采用子路径。`basename` 和 `dirname` 忽略尾部斜杠，无父目录时 dirname 返回点号。`extension` 返回最后一段扩展名，不带点，单个前导点不算扩展名。只处理斜杠路径，不解析符号链接或折叠 `..`。
 - `std.args` 的 `read_args() -> StrBuf raises Error` 从 Linux `/proc/self/cmdline` 读取参数，返回含程序名的 StrBuf，读取失败传播原错误。`parse_cmdline(&raw)` 按 NUL 分隔，保留空参数。
+- `parse_options(&argv, ["--help"], ["--field"]) -> StrMap raises Error` 跳过程序名。第二个参数列出开关，第三个参数列出必须跟一个值的选项。用 `options.contains("--help")` 区分开关是否存在，用 `options.get_or("--field", "keep")` 取值或默认值。开关映射到空串，普通值保留原文。选项和值必须分开，值不能以 `-` 开头或仅含空白。未知参数、重复项、缺值和空值对应 `ArgCode.Unknown`、`Duplicate`、`MissingValue`、`EmptyValue`。见[参数测试](tests/test_args.cf)。
 
 ## 定向测试
 

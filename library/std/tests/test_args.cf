@@ -1,9 +1,22 @@
-from std.args import read_args, parse_cmdline
+from std.args import read_args, parse_cmdline, parse_options, ArgCode
+from std.strings import contains
 from std import eprintln
 
 def unexpected_args(err: Error) -> int:
     eprintln(clone err.note)
     return 6
+
+def rejects_args(raw: &str, code: int, detail: &str) -> bool:
+    let argv = parse_cmdline(raw)
+    try:
+        let ignored = parse_options(&argv, ["--help"], ["--field"])
+    except Error as err:
+        if err.code == code and contains(&err.note, detail):
+            return True
+        eprintln(f"unexpected argument error {err.code}: {err.note}")
+        return False
+    eprintln(f"expected argument error for {detail}")
+    return False
 
 @catch(unexpected_args)
 def main() -> int:
@@ -21,4 +34,33 @@ def main() -> int:
     let actual = read_args()
     if actual.length() < 1 or actual.get(0) == "":
         return 5
+
+    let program = parse_cmdline("tool\0")
+    let defaults = parse_options(&program, ["--help"], ["--field"])
+    if defaults.length() != 0 or defaults.get_or("--field", "keep") != "keep":
+        return 7
+    let custom = parse_cmdline("tool\0--field\0保留\0--help\0")
+    let options = parse_options(&custom, ["--help"], ["--field"])
+    if options.get("--field") != "保留" or not options.contains("--help") or options.get("--help") != "":
+        return 8
+    let other = parse_cmdline("tool\0-v\0-o\0 a b \0")
+    let parsed = parse_options(&other, ["-q", "-v"], ["-i", "-o"])
+    if not parsed.contains("-v") or parsed.get("-o") != " a b " or parsed.length() != 2:
+        return 9
+    if not rejects_args("tool\0--field\0", int(ArgCode.MissingValue), "--field"):
+        return 10
+    if not rejects_args("tool\0--field\0--help\0", int(ArgCode.MissingValue), "--field"):
+        return 11
+    if not rejects_args("tool\0--field\0\0", int(ArgCode.EmptyValue), "--field"):
+        return 12
+    if not rejects_args("tool\0--field\0 \t\0", int(ArgCode.EmptyValue), "--field"):
+        return 13
+    if not rejects_args("tool\0--help\0--other\0", int(ArgCode.Unknown), "--other"):
+        return 14
+    if not rejects_args("tool\0--field\0ok\0extra\0", int(ArgCode.Unknown), "extra"):
+        return 15
+    if not rejects_args("tool\0--field\0a\0--field\0b\0", int(ArgCode.Duplicate), "--field"):
+        return 16
+    if not rejects_args("tool\0--help\0--help\0", int(ArgCode.Duplicate), "--help"):
+        return 17
     return 0
