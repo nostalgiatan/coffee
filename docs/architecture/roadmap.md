@@ -52,7 +52,7 @@ The [validation record](validation.md) lists the coverage and remaining gaps.
 |---|---|---|
 | Concurrent HTTP | [cfserver](../../apps/cfserver/README.md) completed 32 connections in reverse order. A paused POST allowed another client to reach `/health`. Timeouts freed slots. | Measure tail latency, throughput and memory with mixed client speeds. |
 | Asynchronous I/O | [std.net](../../library/std/src/net.cf) supports readiness polling and nonblocking IPv4 TCP. Tests covered backpressure, EOF, refusal and handle closure. | Measure larger event sets before choosing another polling interface. |
-| Offline distribution | Linux and Windows Tea [packed and unpacked](../reference/tea.md#连同依赖离线复建) matching archives. Locked builds reproduced the server executable. | Check junctions on native Windows and port local dependency updates. |
+| Offline distribution | Linux and Windows Tea [packed and unpacked](../reference/tea.md#连同依赖离线复建) matching archives. Locked builds reproduced the server executable. | Port local dependency updates. [Native Windows checks](https://github.com/nostalgiatan/coffee/actions/runs/49187287222/job/151314145102) rejected both archive operations through a junction. |
 | Type-aware LSP completion | [Session tests](../../coffee/lsp/tests/test_session.cf) cover inferred fields, methods, imported types, shadowing, unsaved changes and UTF-16 edits. | Measure large-project response times and support cancellation. |
 
 Sparse rewrites cut the median entry edit from 200 to 190 ms. The

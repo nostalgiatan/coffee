@@ -74,7 +74,8 @@
 - [x] Windows Tea 与 Linux 共用本地源码包依赖锁，支持 `--locked`
 - [x] Linux 与 Win64 共用阻塞式 IPv4 TCP、HTTP/1.1 消息和 [cfserver](../apps/cfserver/README.md)
 - [x] Windows Tea 原生打包、带传递依赖打包和解包
-- [ ] Windows Tea 更新本地依赖，在 Windows 真机验证目录联接
+- [x] [Windows 原生 CI](https://github.com/nostalgiatan/coffee/actions/runs/49187287222/job/151314145102) 拒绝向目录联接写入归档和解包目录
+- [ ] Windows Tea 更新本地依赖
 - [x] Linux 与 Win64 非阻塞 TCP、就绪轮询、32 个并发 HTTP 连接及独立截止时间
 - [ ] 测量快慢客户端混合时的 HTTP 吞吐量、尾延迟和峰值内存
 
@@ -105,7 +106,8 @@
 ## 后端
 
 - [x] [Win64 原生预览](platform/windows/README.md)支持 COFF、CIR、展开源码、独立 JIT 和可信嵌入，在 Wine 下对照自编译对象
-- [ ] 在 Windows x86-64 真机运行 `smoke.cmd`，验证 Unicode 路径和 DLL 回收
+- [x] 在 Windows x86-64 原生运行器执行 `smoke.cmd`
+- [ ] 在 Windows 原生运行器验证 Unicode 路径和 DLL 回收
 - [x] [内置 PE 链接](ld/src/pe.cf)、Tea 八个命令、LSP 和带超时的独立 worker 已在 Wine 验收
 - [ ] 实现 Windows 沙盒的权限限制，单独验证文件、网络与子进程边界
 

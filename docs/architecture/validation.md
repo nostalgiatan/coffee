@@ -20,8 +20,15 @@ The release published five packages and their five SHA-256 files.
 For the following [CI additions](../../DEVELOPMENT.md#platform-checks-and-stress-tests),
 local x86-64 Linux checks covered 4,096 loopback requests, 1,000,000 hot
 JIT calls and 1,000 cycles each of unload, replace, rollback and close.
-Native Windows offline packaging, junction rejection and network load
-are separate from the original v0.10.0 smoke test.
+The subsequent [native Windows job](https://github.com/nostalgiatan/coffee/actions/runs/49187287222/job/151314145102)
+passed 512 requests in waves of 32, async sockets, a locked offline rebuild
+and identical repacking. Both attempts to write through an NTFS directory
+junction were rejected and left the destination empty.
+
+The first native AArch64 network check exposed an incorrect Linux test flag.
+Dynamic linking via the system linker left `cf_syscall` unresolved. Use
+`--static` for the Linux client, server and socket test to include the Coffee
+runtime. The Windows SDK uses its PE linker with `--no-cc`.
 
 ## Concurrent I/O, offline builds and editor snapshots · 2026-12-14
 

@@ -18,7 +18,7 @@
 |---|---|---|
 | 并发 HTTP | [cfserver](../../apps/cfserver/README.zh-CN.md) 同时接入 32 个连接并反序完成。一个 POST 暂停时，另一客户端仍能访问 `/health`。超时后槽位可以复用。 | 测量快慢混合负载下的尾延迟、吞吐量和内存。 |
 | 异步 I/O | [std.net](../../library/std/src/net.cf) 支持就绪轮询和非阻塞 IPv4 TCP，覆盖背压、EOF、连接被拒及句柄关闭。 | 在更大的事件集合上测量轮询成本。 |
-| 离线分发 | Linux 与 Windows Tea [双向打包、解包](../reference/tea.zh-CN.md#连同依赖离线复建)，锁定复建得到相同的服务程序。 | 在 Windows 真机验证目录联接并移植本地依赖更新。 |
+| 离线分发 | Linux 与 Windows Tea [双向打包、解包](../reference/tea.zh-CN.md#连同依赖离线复建)，锁定复建得到相同的服务程序。 | 移植本地依赖更新。[Windows 原生测试](https://github.com/nostalgiatan/coffee/actions/runs/49187287222/job/151314145102)已验证打包和解包均拒绝写入目录联接。 |
 | 类型感知补全 | [会话测试](../../coffee/lsp/tests/test_session.cf)覆盖实例字段和方法、导入类型、局部遮蔽、未保存内容及 UTF-16 编辑范围。 | 测量大项目响应时间并支持请求取消。 |
 
 稀疏替换将修改入口后的中位耗时从 200 降至 190 毫秒。[整编差异](../explanation/performance.md)在样本波动范围内，仍需向单改 100 毫秒和整编 1 秒的目标推进。

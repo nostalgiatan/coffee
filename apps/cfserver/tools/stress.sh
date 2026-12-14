@@ -18,7 +18,7 @@ cleanup() {
 trap cleanup EXIT
 for file in "$dir/../src/main.cf" "$dir/stress.cf"; do
     name=$(basename "$file" .cf)
-    "$bin/coffee2" "$file" -I "$dir/../../../library" -j 1 --verify --no-cc -o "$work/$name"
+    "$bin/coffee2" "$file" -I "$dir/../../../library" -j 1 --verify --static -o "$work/$name"
 done
 "$work/main" --port 0 > "$work/listen" &
 server=$!
