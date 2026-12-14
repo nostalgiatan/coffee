@@ -121,6 +121,7 @@ def main() -> int:
     send(fd, &("\"method\":\"textDocument/didClose\",\"params\":" + other + "}}"))
     open_doc(fd, &other, 4, "def first() -> int: return 4\n")
     completion_requests(fd, &doc, &dep)
+    instance_requests(fd, &doc, &dep)
     send(fd, "\"id\":2,\"method\":\"shutdown\",\"params\":null")
     send(fd, "\"method\":\"exit\"")
     requests.close()
@@ -188,6 +189,7 @@ def main() -> int:
     diagnostics(stream, &other_uri, 4, "")
     diagnostics(stream, &peer_uri, 2, "")
     completion_responses(stream, &uri, &dep_uri)
+    instance_responses(stream, &uri, &dep_uri)
     let done = receive(stream)
     require(json_field_int(&done, "id") == 2 and json_field_scalar(&done, "result").kind == JsonScalarKind.Null, "shutdown")
     require(wire_read_fd(stream) == "", "unexpected trailing frame")
@@ -230,6 +232,12 @@ def completion_requests(fd: int, doc: &str, dep: &str) -> void raises Error:
 
 # Check exact membership, including duplicates, independently of ordering.
 def completions(fd: int, id: int, labels: &str) -> str raises Error:
+    return check_completions(fd, id, labels, False)?
+
+def members(fd: int, id: int, labels: &str) -> str raises Error:
+    return check_completions(fd, id, labels, True)?
+
+def check_completions(fd: int, id: int, labels: &str, typed: bool) -> str raises Error:
     let msg = receive(fd)?
     require(json_field_int(&msg, "id")? == id, &("wrong completion id: " + msg))?
     let items = json_array(&json_field_array(&msg, "result")?, -1)?
@@ -242,6 +250,9 @@ def completions(fd: int, id: int, labels: &str) -> str raises Error:
         let label = json_field_str(&item, "label")?
         let edit = json_field_object(&item, "textEdit")?
         require(json_field_str(&edit, "newText")? == label, "completion edit")?
+        if typed:
+            let kind = json_field_int(&item, "kind")?
+            label = label + f"#{kind}"
         seen.put(&label, "")
     for i in 0..expected.len:
         require(seen.contains(&expected.items[i]), &("missing completion: " + msg))?
@@ -286,3 +297,118 @@ def completion_responses(fd: int, uri: &str, dep: &str) -> void raises Error:
     completions(fd, 26, "value")?
     diagnostics(fd, uri, 12, "")?
     completions(fd, 27, "answer\nrun")?
+
+def instance_requests(fd: int, doc: &str, dep: &str) -> void raises Error:
+    let base = "class Base:\n    id: int\n    def read(self) -> int: return self.id\n"
+    let box = "class Box of Base:\n    value: int\n    def read(self) -> int: return self.value\n    def put(mut self, n: int) -> void: self.value = n\n    def new() -> Box: return Box(id=1, value=2)\n"
+    let run = "def run(p: &Box) -> int:\n    let typed: Base = Box.new()\n    let made = Box(id=3, value=4)\n    let text = f\"😀 {p.value}\"\n    if True:\n        let p = p.read()\n        return p.\n    return typed.id + made.read() + p.value\n"
+    change(fd, doc, 13, &(base + box + run))?
+    complete(fd, doc, 30, 5, 39)?
+    complete(fd, doc, 31, 6, 44)?
+    complete(fd, doc, 32, 9, 26)?
+    complete(fd, doc, 33, 11, 25)?
+    complete(fd, doc, 34, 13, 18)?
+    complete(fd, doc, 35, 14, 17)?
+    complete(fd, doc, 36, 15, 17)?
+    complete(fd, doc, 37, 15, 28)?
+    complete(fd, doc, 38, 15, 38)?
+
+    # The importing file also declares Box. Both aliases must name the
+    # dependency's class, even when a parameter shadows the module alias.
+    open_doc(fd, dep, 13, "class Box:\n    live: int\n    def get(self) -> int: return self.live\n")?
+    let imports = "import tools as t\nfrom tools import Box as Crate\nclass Box:\n    local: int\n"
+    let uses = "def run(t: Crate) -> int:\n    let b = Crate(live=1)\n    return t.live + b.get()\ndef other(p: t.Box) -> int:\n    let q = t.Box(live=2)\n    return p.live + q.live\n"
+    let shadow = "def shadow() -> int:\n    if True:\n        let t = t.Box(live=3)\n        return t.live\n    return t.Box(live=4).get()\n"
+    change(fd, doc, 14, &(imports + uses + shadow))?
+    complete(fd, doc, 39, 6, 13)?
+    complete(fd, doc, 40, 6, 22)?
+    complete(fd, doc, 41, 9, 13)?
+    complete(fd, doc, 42, 9, 22)?
+    complete(fd, doc, 43, 8, 14)?
+    complete(fd, doc, 44, 12, 18)?
+    complete(fd, doc, 45, 13, 17)?
+    complete(fd, doc, 46, 14, 13)?
+    change(fd, dep, 14, "class Box:\n    changed: int\n")?
+    complete(fd, doc, 47, 6, 13)?
+    send(fd, &("\"method\":\"textDocument/didClose\",\"params\":" + dep + "}}"))?
+    complete(fd, doc, 48, 6, 13)?
+
+    let types = "class T:\n    value: int\n    def value(self) -> int: return self.value\nclass Empty:\n    def size(self) -> int: return 0\n"
+    let cases = "def head<T>(x: T) -> int: return x.value\ndef run(x: T) -> int:\n    let obj = Empty()\n    let missing = unknown()\n    return obj.size() + missing.value + x.value()\n"
+    change(fd, doc, 15, &(types + cases))?
+    complete(fd, doc, 49, 5, 35)?
+    complete(fd, doc, 50, 9, 15)?
+    complete(fd, doc, 51, 9, 32)?
+    complete(fd, doc, 52, 9, 42)?
+
+    change(fd, doc, 16, &(types + "class T:\n    other: int\ndef run(x: T) -> int: return x."))?
+    complete(fd, doc, 53, 7, 31)?
+    change(fd, doc, 17, &(types + "def run(x: T) -> int:\n    let f = def() -> int:\n        return x.value\n    return f()\n"))?
+    complete(fd, doc, 54, 7, 17)?
+    change(fd, doc, 18, &(types + "def run() -> int:\n    let x: Missing = T(value=1)\n    return x."))?
+    complete(fd, doc, 55, 7, 13)?
+    change(fd, doc, 19, &(types + "def run() -> int:\n    let x: T.Bad = unknown()\n    return x."))?
+    complete(fd, doc, 56, 7, 13)?
+    change(fd, doc, 20, &(types + "def run(mut x: T) -> int:\n    let obj = Empty()\n    return x."))?
+    complete(fd, doc, 57, 7, 13)?
+    change(fd, doc, 21, &(types + "def run(x: int, x: T) -> int: return x."))?
+    complete(fd, doc, 58, 5, 39)?
+    let wrapper = "class Wrapper:\n    item: T\ndef run(w: Wrapper) -> int:\n    let f = def() -> int:\n        return w.item.value\n    return f()\n"
+    change(fd, doc, 22, &(types + wrapper))?
+    complete(fd, doc, 59, 9, 22)?
+
+def instance_responses(fd: int, uri: &str, dep: &str) -> void raises Error:
+    publication(fd, uri, 13)?
+    let box = "id#5\nvalue#5\nread#2\nput#2"
+    members(fd, 30, &box)?
+    members(fd, 31, &box)?
+    members(fd, 32, "")?
+    let field = members(fd, 33, "value#5")?
+    let edit = json_field_object(&field, "textEdit")?
+    let span = json_field_object(&edit, "range")?
+    let start = json_field_object(&span, "start")?
+    let end = json_field_object(&span, "end")?
+    require(json_field_int(&start, "line")? == 11 and json_field_int(&start, "character")? == 23, "instance UTF-16 start")?
+    require(json_field_int(&end, "character")? == 28, "instance whole name")?
+    # Shadowing starts after the initializer and ends on dedent.
+    members(fd, 34, &box)?
+    members(fd, 35, "")?
+    members(fd, 36, "id#5\nread#2")?
+    members(fd, 37, "read#2")?
+    members(fd, 38, &box)?
+    diagnostics(fd, dep, 13, "")?
+    diagnostics(fd, uri, 14, "")?
+    for id in 39..43:
+        members(fd, id, "live#5\nget#2")?
+    completions(fd, 43, "Box")?
+    # A let binding hides the module only inside its own block.
+    completions(fd, 44, "Box")?
+    members(fd, 45, "live#5\nget#2")?
+    completions(fd, 46, "Box")?
+    diagnostics(fd, dep, 14, "")?
+    publication(fd, uri, 14)?
+    members(fd, 47, "changed#5")?
+    diagnostics(fd, dep, 14, "")?
+    publication(fd, uri, 14)?
+    members(fd, 48, "")?
+    publication(fd, uri, 15)?
+    members(fd, 49, "")?
+    members(fd, 50, "size#2")?
+    members(fd, 51, "")?
+    members(fd, 52, "value#5\nvalue#2")?
+    # Ambiguous declarations, invalid capture and malformed or unknown
+    # explicit types must not fall back to a plausible class.
+    publication(fd, uri, 16)?
+    members(fd, 53, "")?
+    publication(fd, uri, 17)?
+    members(fd, 54, "")?
+    publication(fd, uri, 18)?
+    members(fd, 55, "")?
+    publication(fd, uri, 19)?
+    members(fd, 56, "")?
+    publication(fd, uri, 20)?
+    members(fd, 57, "value#5\nvalue#2")?
+    publication(fd, uri, 21)?
+    members(fd, 58, "")?
+    publication(fd, uri, 22)?
+    members(fd, 59, "")?

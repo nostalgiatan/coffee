@@ -387,3 +387,6 @@ int64_t tea_clear_result(const char *path) {
     free(w);
     return ok;
 }
+
+/* Use this translation unit's strict UTF-8 conversion and lock path checks. */
+#include "pack.c"

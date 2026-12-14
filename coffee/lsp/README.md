@@ -1,12 +1,19 @@
-# Coffee 语言服务器 cflsp
+# Coffee language server
 
-在 Linux 上按[自举指南](../../docs/how-to/build-the-compiler.md)构建，确保 `tea` 和 `cflsp` 在编辑器的 PATH 里。服务器用 Coffee 编写，直接链接编译器前端。分析时无需额外的解释器、外部编译进程或临时源文件。
+English · [简体中文](README.zh-CN.md)
 
-在 [Windows x86-64 工具包](../platform/windows/README.md)中，使用 `tea.exe lsp` 或 `cflsp.exe -I src`。支持盘符路径（例如 `file:///C:/demo/main.cf`），暂不支持 UNC 或以 `.cfc` 文件作为搜索根。[Windows 适配](windows/lsp_host.cf)在服务器进程内串行分析，前端进程崩溃需要重启服务。下文的进程隔离和测试命令适用于 Linux。
+`cflsp` links the Coffee compiler front end directly. It analyzes unsaved
+buffers and their dependencies without writing temporary source files.
 
-## 接入编辑器
+<a id="接入编辑器"></a>
 
-为 `.cf` 配置一个使用标准输入输出的 LSP 客户端。项目的工作目录取 `coffee.toml` 所在目录。以下为客户端配置示意，具体字段名由编辑器决定。
+## Connect an editor
+
+On Linux, [build the tools](../../docs/how-to/build-the-compiler.md) and put
+`tea` and `cflsp` on your editor's PATH. On Windows, use the
+[SDK](../platform/windows/README.md) and point your client at `tea.exe`.
+Configure a stdio language server for `.cf` files. Use the directory containing
+`coffee.toml` as its working directory. Exact config keys vary by editor.
 
 ```json
 {
@@ -16,29 +23,74 @@
 }
 ```
 
-- `tea lsp` 在启动时解析项目，依次传入额外的 `-I`、项目搜索目录和依赖。用 `--test` 加入测试目录及依赖，`--locked` 要求磁盘清单与锁一致，`--server PATH` 指定服务器。更改项目依赖后重启服务。
-- 对于没有项目清单的文件，可直接启动 `cflsp -I /path/to/library/std/src`。可重复使用 `-I`。Linux 工作目录和搜索参数沿用编译器的可打印 ASCII 限制。文档 URI 支持百分号编码的本地绝对路径，包括空格和中文。
-- 标准输出专供 JSON-RPC，启动错误写到标准错误。进程等待客户端发送带 `Content-Length` 的帧，在终端直接键入一行 JSON 不会触发请求。[VS Code 语法包](../../editors/vscode/README.md)仅提供高亮，需要另外配置 LSP 客户端。
+- `tea lsp` passes extra `-I` paths, project search directories and dependencies
+  in that order. Add `--test` for test dependencies and `--locked` to verify
+  the dependency lock before startup. Use `--server PATH` to select a binary.
+  Restart the server after changing the project manifest.
+- For individual files, start `cflsp -I /path/to/library/std/src` directly.
+  Repeat `-I` for more directories. On Linux, the working directory and search
+  paths follow the compiler's printable ASCII restriction. Document URIs can
+  contain percent-encoded spaces and Unicode. Windows supports drive URIs
+  such as `file:///C:/demo/main.cf`. UNC paths and `.cfc` search roots are unsupported.
+- Stdout is reserved for JSON-RPC with Content-Length framing. Startup errors
+  go to stderr. The [VS Code syntax extension](../../editors/vscode/README.md)
+  provides highlighting. Configure an LSP client separately.
 
-## 已支持
+<a id="已支持"></a>
 
-| 请求或通知 | 行为 |
+## Supported requests
+
+| Request or notification | Behavior |
 |---|---|
-| `initialize`、`shutdown`、`exit` | 声明 UTF-16 坐标、全文同步、定义跳转和补全。退出前应调用 shutdown。 |
-| `textDocument/didOpen`、`didChange` | 对当前文档发布带版本的诊断。忽略过期版本，批量全文变更采用最后一份文本。 |
-| `textDocument/didClose` | 清空诊断，删除内存副本。下次导入从磁盘读取。 |
-| `textDocument/definition` | 跳转到本文件或直接导入的顶层声明，支持选择导入、通配、别名和插值中的引用。无法确定目标时返回 null。 |
-| `textDocument/completion` | 按前缀补全局部变量、形参、顶层名称、选择导入、通配导入和别名。输入模块别名与 `.` 触发成员补全，返回 UTF-16 `textEdit` 覆盖整个当前名称。 |
+| `initialize`, `shutdown`, `exit` | Advertise UTF-16 positions, full synchronization, definitions and completion. Send shutdown before exit. |
+| `textDocument/didOpen`, `didChange` | Publish versioned diagnostics. Ignore stale versions and use the last full text in a batch. |
+| `textDocument/didClose` | Clear diagnostics and discard the snapshot. Future imports read from disk. |
+| `textDocument/definition` | Find local or directly imported top-level declarations, including aliases and interpolation references. Unresolved targets return null. |
+| `textDocument/completion` | Complete parameters, locals, top-level names, imports and members. A dot triggers completion. Each text edit replaces the whole identifier at the cursor. |
 
-[协议层](src/wire.cf)限制头部 8 KiB、正文 16 MiB，按 UTF-16 码元换算位置。[前端](src/frontend.cf)对每个请求派生一个短生命周期的 Linux 子进程，使用同一份已打开文档快照。驱动的 [Flat](../driver/src/flat.cf) 负责搜索模块，[声明索引](../driver/src/module_scope.cf)提供定义位置。诊断经过解析、作用域、类型和所有权检查，不运行用户代码。导入文件报错且无法映射时，在当前文件开头给出提示。
+## Instance members
 
-[补全](src/completion.cf)利用编辑器快照中的导入关系与声明索引，未保存的依赖也可参与。局部同名绑定会遮蔽模块。普通字符串和注释中不提供候选，插值表达式内仍可补全。复杂模式绑定的候选尚不完整。
+```coffee
+class Widget:
+    width: int
 
-当前串行处理请求。打开、修改或关闭文档会重检直接或间接导入它的其他已打开文档。每份文档只重检一次。分析时记录实际查找的路径，包括未找到的候选项，因此打开缺失模块或关闭遮蔽磁盘文件的缓冲区也能更新诊断。外部程序单独改写磁盘文件不会触发此流程。尚未实现增量范围编辑、全项目后台重检、取消请求、普通实例成员补全和导航。对残缺语法或复杂遮蔽的定位仍有局限。
+    def doubled(self) -> int:
+        return self.width * 2
 
-## 验证
+def measure(item: Widget) -> int:
+    return item.width
+```
 
-在仓库根目录执行，使用上面构建的工具目录。
+Place the cursor just after `item.` to see the field `width` and method
+`doubled`. [Completion](src/completion.cf) uses module bindings, declarations
+and receiver types from the editor snapshot. It follows annotations,
+constructors, imported aliases, `self` and inheritance. A local binding can
+shadow a module. Candidates distinguish fields (5) from methods (2) and omit
+static methods and `__drop__` on instances. Strings and comments are skipped,
+except for expressions inside interpolations.
+
+If a type is ambiguous, an import fails or syntax recovery would be unreliable,
+member completion may return no candidates. Some pattern bindings remain
+incomplete. Go to Definition currently targets top-level declarations.
+
+## Analysis and limits
+
+[Framing](src/wire.cf) limits headers to 8 KiB and bodies to 16 MiB.
+[Analysis](src/frontend.cf) runs serially. Linux forks a short-lived child per
+analysis. The [Windows adapter](windows/lsp_host.cf) runs in process, so a
+front-end crash requires restarting the server. Both use the compiler's
+[module search](../driver/src/flat.cf) and [declaration index](../driver/src/module_scope.cf).
+
+Opening, changing or closing a file rechecks its open direct and indirect
+importers once, including previously missing paths. External changes on disk
+alone do not trigger diagnostics. Range edits, background workspace scans and
+request cancellation remain unsupported.
+
+<a id="验证"></a>
+
+## Verify
+
+Run from the repository root after building the tools.
 
 ```bash
 W="$PWD/target/coffee-seed"
@@ -46,4 +98,7 @@ export PATH="$W:$PATH" TMPDIR="$W" TMP="$W" TEMP="$W"
 (cd coffee/lsp && tea test --compiler "$W/coffee2" -j 2)
 ```
 
-[会话测试](tests/test_session.cf)对照直接启动与按项目启动的响应，覆盖中文路径、表情字符、未保存的导入、关闭后回退磁盘以及锁失效。[诊断测试](tests/test_diagnostics.cf)检查协议错误恢复和三类编译错误。其他用例覆盖[帧与坐标](tests/test_wire.cf)和[定义与遮蔽](tests/test_definition.cf)。
+The [session test](tests/test_session.cf) compares direct and Tea-launched
+responses. Additional suites cover [diagnostics](tests/test_diagnostics.cf),
+[framing and coordinates](tests/test_wire.cf) and
+[definitions and shadowing](tests/test_definition.cf).

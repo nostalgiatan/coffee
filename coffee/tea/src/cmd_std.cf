@@ -2,28 +2,17 @@
 # Collect a standalone source package before making any destination writes.
 from std_files import *
 from std.io import write_all_fd
+from pack_snapshot import StdEntry, StdSnapshot
 
-class StdEntry:
-    path: str
-    data: str
-    directory: bool
-
-class StdSnapshot:
-    entries: buf<StdEntry>
-    count: int
+class StdInstaller:
+    pkg: StdSnapshot
     has_std: bool
-
-    def add(mut self, path: &str, take data: str, directory: bool) -> void:
-        if self.count == len(self.entries):
-            self.entries = buf_resize(self.entries, self.count * 2)
-        self.entries[self.count] = StdEntry(path=clone *path, data=data, directory=directory)
-        self.count += 1
 
     def collect(mut self, fs: &StdFs, parent: int, name: &str, path: &str, depth: int) -> void raises Error:
         let dir = StdFd(fd=syscall(fs.open_at, parent, int(name as object), fs.directory | fs.nofollow, 0))
         if dir.fd < 0 or depth > 64:
             raise Error(1, f"cannot descend into {path}")
-        self.add(path, "", True)
+        self.pkg.add(path, "", True)
         let names = directory_names(fs, dir.fd, path)?
         for i in 0..names.len:
             let leaf = names.get(i)
@@ -39,7 +28,7 @@ class StdSnapshot:
                 let data = fs.load(dir.fd, &leaf, &stat)?
                 if child == "src/std.cf" and len(data) > 0:
                     self.has_std = True
-                self.add(&child, data, False)
+                self.pkg.add(&child, data, False)
 
     # The staging directory is private and newly created. The list is in
     # parent-first order, so the same list in reverse suffices for rollback.
@@ -52,8 +41,8 @@ class StdSnapshot:
         try:
             if stage.fd < 0:
                 raise Error(1, f"cannot open {tmp}")
-            for i in 0..self.count:
-                let entry = &self.entries[i]
+            for i in 0..self.pkg.count:
+                let entry = &self.pkg.entries[i]
                 let path = int(entry.path as object)
                 if entry.directory:
                     if syscall(fs.mkdir_at, stage.fd, path, 493) != 0:
@@ -78,9 +67,9 @@ class StdSnapshot:
             while made > 0:
                 made -= 1
                 let flags = 0
-                if self.entries[made].directory:
+                if self.pkg.entries[made].directory:
                     flags = 512
-                syscall(fs.unlink_at, stage.fd, int(self.entries[made].path as object), flags)
+                syscall(fs.unlink_at, stage.fd, int(self.pkg.entries[made].path as object), flags)
             if syscall(fs.unlink_at, parent, int(tmp as object), 512) != 0:
                 say(f"tea: cannot clean up {tmp}\n")
             raise err
@@ -122,13 +111,13 @@ def std_install(src: &Txt, dst: &Txt) -> void raises Error:
     let root = fs.path(src, -1)?
     let manifest = fs.load(root.fd, "coffee.toml", &fs.info(root.fd, "coffee.toml")?)?
     std_manifest(&txt_of(&manifest))?
-    let pkg = StdSnapshot(entries=new_buf(StdEntry, 16), count=0, has_std=False)
-    pkg.add("coffee.toml", manifest, False)
-    pkg.collect(&fs, root.fd, "src", "src", 0)?
-    if not pkg.has_std:
+    let installer = StdInstaller(pkg=StdSnapshot(entries=new_buf(StdEntry, 16), count=0), has_std=False)
+    installer.pkg.add("coffee.toml", manifest, False)
+    installer.collect(&fs, root.fd, "src", "src", 0)?
+    if not installer.has_std:
         raise Error(1, "expected a nonempty src/std.cf")
     let parent = fs.path(&dir_part(dst), root.fd)?
-    pkg.publish(&fs, parent.fd)?
+    installer.publish(&fs, parent.fd)?
 
 def std_usage() -> int:
     say("usage: tea std install --from PATH --to PATH/std\n")

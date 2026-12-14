@@ -9,3 +9,12 @@ c def tea_lock_open(path: str) -> int:
 c def tea_test_path(path: str) -> int:
 c def tea_same_name(left: str, right: str) -> int:
 c def tea_clear_result(path: str) -> int:
+c def tea_pack_member(path: str) -> int:
+c def tea_pack_cwd() -> int:
+c def tea_pack_dir(path: str) -> int:
+c def tea_pack_path(dir: int) -> object:
+c def tea_pack_close(dir: int) -> void:
+c def tea_pack_outside(dir: int, src: int) -> int:
+c def tea_pack_kind(path: str) -> int:
+c def tea_pack_size(fd: int) -> int:
+c def tea_pack_publish(parent: int, leaf: str, entries: object, count: int) -> int:

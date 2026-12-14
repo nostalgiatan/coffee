@@ -1,0 +1,151 @@
+# Directory tokens pin checked ancestors for the lifetime of each traversal.
+# The shared codec uses -100 for the working directory and -1 for no token.
+from pack_snapshot import StdSnapshot
+from tea_win import tea_pack_member, tea_pack_cwd, tea_pack_dir, tea_pack_path, tea_pack_close, tea_pack_outside, tea_pack_kind, tea_pack_size, tea_pack_publish, tea_lock_open of c
+from std.path import dirname, basename, path_join
+from std.strings import starts_with
+from std.mem import StrBuf
+from std.maps import StrMap
+from libc import close of c
+
+class StdFd:
+    fd: int
+
+    def __drop__(self) -> void:
+        if self.fd >= 0:
+            tea_pack_close(self.fd)
+
+class StdStat:
+    kind: int
+
+def pack_child(parent: int, name: &str) -> str:
+    if parent == -100:
+        return clone *name
+    return path_join(&(tea_pack_path(parent) as str), name)
+
+class StdFs:
+    cwd: StdFd
+
+    def anchor(self, parent: int, name: &str) -> StdFd:
+        return StdFd(fd=tea_pack_dir(pack_child(parent, name)))
+
+    def path(self, path: &Txt, source: int) -> StdFd raises Error:
+        let dir = StdFd(fd=tea_pack_dir(txt_str(path)))
+        if dir.fd < 0:
+            raise Error(1, f"cannot open safe directory: {txt_str(path)}")
+        return dir
+
+    def outside(self, parent: int, source: int) -> void raises Error:
+        if source < 0 or tea_pack_outside(parent, source) == 0:
+            raise Error(1, "unsafe source or destination inside source")
+
+    def info(self, parent: int, name: &str) -> StdStat raises Error:
+        let kind = tea_pack_kind(pack_child(parent, name))
+        if kind == 2:
+            return StdStat(kind=16384)
+        if kind == 1:
+            return StdStat(kind=32768)
+        raise Error(1, f"unsafe package entry: {name}")
+
+def std_fs() -> StdFs raises Error:
+    let cwd = StdFd(fd=tea_pack_cwd())
+    if cwd.fd < 0:
+        raise Error(1, "unsafe working directory")
+    return StdFs(cwd=cwd)
+
+def pack_parent(fs: &StdFs, path: &str) -> StdFd raises Error:
+    if starts_with(path, "//") or tea_pack_member(basename(path)) == 0:
+        raise Error(1, f"invalid Windows path: {path}")
+    let dir = dirname(path)
+    if len(dir) == 2 and dir[1] == ':' and len(path) > 2 and path[2] == '/':
+        dir = dir + "/"
+    return fs.path(&txt_of(&dir), -1)?
+
+def pack_directory(fs: &StdFs, parent: int, name: &str) -> StdFd:
+    return fs.anchor(parent, name)
+
+def pack_member(path: &str) -> bool:
+    return tea_pack_member(*path) != 0
+
+def pack_alias(a: &Txt, b: &Txt) -> bool:
+    if a.n != b.n:
+        return False
+    for i in 0..a.n:
+        let x = a.b[i]
+        let y = b.b[i]
+        if x >= 'A' and x <= 'Z':
+            x += 32
+        if y >= 'A' and y <= 'Z':
+            y += 32
+        if x != y:
+            return False
+    return True
+
+# Archive components are printable ASCII. Fold before comparing, since
+# collisions are not necessarily adjacent in the bytewise sort order.
+def pack_unique(seen: &mut StrMap, path: &str) -> void raises Error:
+    let key = str_alloc(len(path))
+    for i in 0..len(path):
+        let c = int(path[i])
+        if c >= 'A' and c <= 'Z':
+            c += 32
+        str_put(key, i, c)
+    if not seen.put(&key, ""):
+        raise Error(1, f"case alias in package: {path}")
+
+def directory_names(fs: &StdFs, fd: int, name: &str) -> StrBuf raises Error:
+    let names = StrBuf.new()
+    if not sorted_names(&mut names, &(tea_pack_path(fd) as str), 0):
+        raise Error(1, f"cannot list safe directory: {name}")
+    let seen = StrMap.new()
+    for i in 0..names.len:
+        pack_unique(&mut seen, &names.items[i])?
+    return names
+
+# Read the exact size of the opened binary descriptor, never an unbounded
+# stream. The shared caller provides the remaining archive or manifest limit.
+def pack_read(fs: &StdFs, parent: int, name: &str, limit: int) -> str raises Error:
+    let path = pack_child(parent, name)
+    if tea_pack_kind(path) != 1:
+        raise Error(1, f"expected regular file: {path}")
+    let fd = tea_lock_open(path)
+    if fd < 0:
+        raise Error(1, f"cannot open {path}")
+    let size = tea_pack_size(fd)
+    if size < 0 or size > limit:
+        close(fd)
+        raise Error(1, f"invalid or excessive size: {path}")
+    let data = ""
+    try:
+        data = pack_read_exact(fd, size, &path)
+    except Error as err:
+        close(fd)
+        raise err
+    if close(fd) != 0:
+        raise Error(1, f"cannot close {path}")
+    return data
+
+# Each triple borrows a path, binary data and size (-1 for directories).
+# A single unnamed entry denotes the archive file itself.
+def pack_save(fs: &StdFs, parent: int, leaf: &str, deps: bool) -> void raises Error:
+    let data = pack_bytes(fs, deps, parent)?
+    let item = new_buf(int, 3)
+    item[0] = 0
+    item[1] = int(data as object)
+    item[2] = len(data)
+    if tea_pack_publish(parent, *leaf, buf_ptr(item), 1) == 0:
+        raise Error(1, f"cannot publish {leaf} without overwriting")
+
+def pack_install(fs: &StdFs, parent: int, dst: &str, pkg: &StdSnapshot) -> void raises Error:
+    let items = new_buf(int, 3 * pkg.count)
+    let seen = StrMap.new()
+    for i in 0..pkg.count:
+        let entry = &pkg.entries[i]
+        pack_unique(&mut seen, &entry.path)?
+        items[i * 3] = int(entry.path as object)
+        items[i * 3 + 1] = int(entry.data as object)
+        items[i * 3 + 2] = len(entry.data)
+        if entry.directory:
+            items[i * 3 + 2] = -1
+    if tea_pack_publish(parent, *dst, buf_ptr(items), pkg.count) == 0:
+        raise Error(1, f"cannot publish {dst} without overwriting")

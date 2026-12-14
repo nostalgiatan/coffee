@@ -100,6 +100,8 @@ mkdir app
         frame '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///C:/coffee/client.cf","version":1,"text":"from supplied import answer\ndef test() -> int:\n    return answer()\n"}}}'
         frame '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///C:/coffee/supplied.cf","version":1,"text":"def answer() -> int:\n    return 42\n"}}}'
         frame '{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///C:/coffee/supplied.cf"}}}'
+        frame '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///C:/coffee/member.cf","version":1,"text":"class Widget:\n    width: int\ndef measure(item: Widget) -> int:\n    return item.width\n"}}}'
+        frame '{"jsonrpc":"2.0","id":5,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///C:/coffee/member.cf"},"position":{"line":3,"character":18}}}'
         frame '{"jsonrpc":"2.0","id":3,"method":"shutdown"}'
         frame '{"jsonrpc":"2.0","method":"exit"}'
     } > requests
@@ -113,6 +115,7 @@ mkdir app
     client='"uri":"file:///C:/coffee/client.cf","version":1,"diagnostics":'
     test "$(grep -Fc "${client}[]" direct)" = 1
     test "$(grep -Fc "${client}[{" direct)" = 2
+    grep -qF '"id":5,"result":[{"label":"width","kind":5' direct
     grep -qF '"id":3,"result":null' direct
 )
 mkdir worker

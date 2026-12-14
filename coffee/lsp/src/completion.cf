@@ -1,12 +1,14 @@
 from definition import *
+from drive import parse_flattened
+from typer import *
 from module_binding import binding_append
 from std.maps import StrMap
 from std.path import dirname
 from std.strings import StringBuilder, starts_with, str_slice
 from wire import json_quote, wire_body_limit
 
-# LSP CompletionItemKind uses 6 for Variable and 9 for Module. The
-# declaration index records names and locations without a symbol kind.
+# LSP CompletionItemKind uses 2 for Method, 5 for Field, 6 for Variable
+# and 9 for Module. Untyped declaration-index entries omit the kind.
 class CompletionItems:
     prefix: str
     span: str
@@ -14,9 +16,11 @@ class CompletionItems:
     out: StringBuilder
 
     def add(mut self, name: &str, kind: int) -> void:
-        if not starts_with(name, &self.prefix) or self.seen.contains(name):
+        if not starts_with(name, &self.prefix) or not self.seen.put(name, ""):
             return
-        self.seen.put(name, "")
+        self.emit(name, kind)
+
+    def emit(mut self, name: &str, kind: int) -> void:
         let label = json_quote(name)
         # Reserve room for the JSON-RPC envelope and the closing bracket.
         if self.out.size + 2 * len(label) + len(self.span) + 256 >= wire_body_limit:
@@ -65,16 +69,132 @@ class CompletionItems:
             if direct[scope.defs.owner[i]] != 0:
                 self.add(&scope.spelling(scope.defs.local[i]), 0)
 
-    def members(mut self, scope: &ModuleScope, src: &Txt, tk: &Tokens, base: int) -> void:
+    # A module member may be incomplete or absent. Do not ask the driver
+    # to resolve the probe itself as an import in that case.
+    def module_members(mut self, fl: &mut Flat, scope: &mut ModuleScope, src: &Txt, tk: &Tokens, base: int) -> bool:
         if not module_ident(tk.kind_at(base)) or module_member(tk, base):
-            return
+            return False
         let word = slice(src, tk.start[base], tk.end[base])
-        let row = scope.bound.lookup(0, scope.names.find(&word))
-        if row < 0 or scope.bound.remote[row] >= 0 or lsp_hidden(src, tk, base, &txt_str(&word)):
+        let id = scope.names.find(&word)
+        let use = scope.uses.lookup(0, id)
+        if use < 0 or scope.uses.remote[use] >= 0 or lsp_hidden(src, tk, base, &txt_str(&word)):
+            return False
+        scope.collect(fl, &lex_modules(fl), 0)
+        scope.imports(fl)
+        let row = scope.bound.lookup(0, id)
+        if row >= 0 and scope.bound.remote[row] < 0:
+            for i in 0..scope.defs.n:
+                if scope.defs.owner[i] == scope.bound.target[row]:
+                    self.add(&scope.spelling(scope.defs.local[i]), 0)
+        return True
+
+    # Fields and methods have independent namespaces. A nearer static
+    # method also hides a base method, but cannot be called on an instance.
+    def class_members(mut self, g: &mut Syms, owner: int) -> void:
+        let methods = StrMap.new()
+        let cur = owner
+        # Match Checker.member_span's bound on malformed inheritance cycles.
+        for depth in 0..32:
+            if cur < 0 or g.kind[cur] != int(Sk.Class):
+                break
+            let parent = -1
+            let i = g.member_head(cur) - 1
+            while i >= 0:
+                if g.kind[i] == int(Sk.Parent):
+                    parent = g.find_class_row(i)
+                else:
+                    let word = new_txt()
+                    for j in 0..g.size[i]:
+                        word.put_byte(g.pool[g.off[i] + j])
+                    let name = txt_str(&word)
+                    if g.kind[i] == int(Sk.Field):
+                        self.add(&name, 5)
+                    elif g.kind[i] == int(Sk.Method) and starts_with(&name, &self.prefix) and methods.put(&name, ""):
+                        if g.has_self[i] and name != "__drop__":
+                            self.emit(&name, 2)
+                i = g.member_next(i) - 1
+            cur = parent
+
+    def instance_members(mut self, fl: &mut Flat, scope: &mut ModuleScope, marker: &str) -> void:
+        let tokens = scope.resolve(fl, False)
+        if fl.errs > 0:
             return
-        for i in 0..scope.defs.n:
-            if scope.defs.owner[i] == scope.bound.target[row]:
-                self.add(&scope.spelling(scope.defs.local[i]), 0)
+        let a = parse_flattened(&fl.out, tokens)
+        # Other unfinished member accesses are harmless. More general
+        # recovery can turn a partial type into a different, valid name.
+        for i in 0..a.err_count:
+            if a.err_code[i] != int(Ec.ExpectedName) or a.toks.kind_at(a.err_tok[i] - 1) != int(Tk.Dot):
+                return
+        # Rewriting aliases changes byte offsets. Locate the marked member
+        # in the entry unit, including tokens parsed inside interpolations.
+        let receiver = -1
+        let at = -1
+        for n in 0..a.count:
+            if a.kind[n] == int(Nk.Member) and a.word_is(a.tok[n], marker) and fl.unit_of_line(a.toks.line[a.tok[n]]) == 0:
+                if receiver >= 0:
+                    return
+                receiver = a.pa[n]
+                at = a.toks.start[a.tok[n]]
+        if receiver < 0:
+            return
+
+        let g = new_globals()
+        let t = new_tys()
+        let m = declare_module(&mut g, &a, "t")
+        let sc = scope_of(&a, &g, m)
+        sc.top_duplicates(&a)
+        if sc.diags.count(int(Sc.DuplicateName)) > 0:
+            return
+        declare_types(&mut t, &mut g, &a, m)
+        # Only globals and the enclosing item need body checking. Keep
+        # the full declaration environment for later and imported types.
+        let ty = new_typer(&a, &g, m)
+        let item = a.child[a.root]
+        while item >= 0:
+            if a.kind[item] == int(Nk.Let):
+                sc.stmt(&mut a, &mut g, item)
+                ty.let_stmt(&mut t, &mut g, &mut a, item)
+            item = a.next[item]
+        item = a.child[a.root]
+        while item >= 0:
+            if a.tok[item] < a.end[item] and a.toks.start[a.tok[item]] <= at and at < a.toks.end[a.end[item] - 1]:
+                if a.kind[item] == int(Nk.Fn):
+                    sc.function(&mut a, &mut g, item, False)
+                    ty.function(&mut t, &mut g, &mut a, item, -1)
+                elif a.kind[item] == int(Nk.Class) and a.pa[item] >= 0:
+                    sc.class_decl(&mut a, &mut g, item)
+                    ty.class_decl(&mut t, &mut g, &mut a, item)
+                elif a.kind[item] != int(Nk.Let):
+                    sc.stmt(&mut a, &mut g, item)
+                    ty.stmt(&mut t, &mut g, &mut a, item)
+                break
+            item = a.next[item]
+        # The unfinished member itself will usually fail to type check.
+        # Only its receiver needs a definite class.
+        if ty.node[receiver] >= 0 and lsp_bound_receiver(&a, &sc, receiver):
+            let target = ty.strip_refs(&t, ty.node[receiver])
+            if t.kind[target] == int(Ty.Named):
+                self.class_members(&mut g, t.a[target])
+
+# Recovery can retain a type for an illegal capture or pick the last
+# duplicate parameter. Check the root name even for a member chain.
+def lsp_bound_receiver(a: &Ast, sc: &Checker, receiver: int) -> bool:
+    let base = receiver
+    while base >= 0 and (a.kind[base] == int(Nk.Member) or a.kind[base] == int(Nk.Index) or a.kind[base] == int(Nk.Call)):
+        base = a.pa[base]
+    if base < 0 or a.kind[base] != int(Nk.Name):
+        return True
+    let name = a.tok[base]
+    for i in 0..sc.diags.n:
+        let code = sc.diags.code[i]
+        let tok = sc.diags.tok[i]
+        if tok == name and (code == int(Sc.CaptureViolation) or code == int(Sc.UndefinedName)):
+            return False
+        if code == int(Sc.DuplicateName) and tok >= 0 and same_tok(a, name, tok):
+            let prev = a.toks.kind_at(tok - 1)
+            if prev == int(Tk.Comma) or prev == int(Tk.KwMut) or prev == int(Tk.KwTake):
+                return False
+    return True
 
 def lsp_completion(fl: &mut Flat, path: &str, text: &str, src: &Txt, offset: int) -> str:
     let lo = offset
@@ -87,9 +207,10 @@ def lsp_completion(fl: &mut Flat, path: &str, text: &str, src: &Txt, offset: int
         return "[]"
     # Give even a bare dot or blank line a real identifier token. Comments
     # and string contents won't produce one, but interpolations still can.
+    let marker = f"__cflsp_member_{lo}"
     let probe = new_txt()
     binding_append(&mut probe, src, 0, lo)
-    probe.put_byte('_')
+    probe.put(&marker)
     binding_append(&mut probe, src, hi, src.n)
     let tk = lex_bytes(&probe.b, probe.n)
     for i in 0..tk.count:
@@ -102,19 +223,19 @@ def lsp_completion(fl: &mut Flat, path: &str, text: &str, src: &Txt, offset: int
     if q == tk.count:
         return "[]"
 
-    # Stop before rewriting references or parsing bodies. This also indexes
-    # import-free entries and retains good edges beside a broken import.
     let scope = new_module_scope()
     let dir = txt_of(&dirname(path))
     fl.root.put_all(&dir)
-    fl.include_unit(src, &dir, &txt_of(path), &mut scope)
-    scope.collect(fl, &lex_modules(fl), 0)
-    scope.imports(fl)
     let items = CompletionItems(prefix=str_slice(text, lo, offset), span=location_range(text, lo, hi), seen=StrMap.new(), out=StringBuilder.new())
     items.out.append("[")
     if module_member(&tk, q):
-        items.members(&scope, &probe, &tk, q - 2)
+        fl.include_unit(&probe, &dir, &txt_of(path), &mut scope)
+        if not items.module_members(fl, &mut scope, &probe, &tk, q - 2):
+            items.instance_members(fl, &mut scope, &marker)
     else:
+        fl.include_unit(src, &dir, &txt_of(path), &mut scope)
+        scope.collect(fl, &lex_modules(fl), 0)
+        scope.imports(fl)
         items.local_names(&probe, &tk, q)
         items.visible(&scope)
     items.out.append("]")
