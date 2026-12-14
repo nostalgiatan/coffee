@@ -1,0 +1,174 @@
+from std.http import HttpRequest, parse_request, expected_size, request_size, response
+from std.strings import bytes_equal, str_slice
+from std import eprintln
+
+def parse_rejects(data: &str, status: int) -> bool:
+    try:
+        let unexpected = parse_request(data)
+    except Error as err:
+        return err.code == status
+    return False
+
+def both_reject(data: &str, status: int) -> bool:
+    try:
+        let unexpected = request_size(data)
+    except Error as err:
+        return err.code == status and parse_rejects(data, status)
+    return False
+
+def check_fields(req: HttpRequest) -> bool:
+    return req.method == "POST" and req.target == "/a%2Fb?q=1&x=+" and bytes_equal(&req.body, "\0\xff\r\n\r\n")
+
+def check_frames() -> int raises Error:
+    let get = "GET / HTTP/1.1\r\nHost: localhost:8080\r\n\r\n"
+    let first = parse_request(&get)?
+    if first.method != "GET" or first.target != "/" or len(first.body) != 0:
+        return 1
+    let post = "POST /a%2Fb?q=1&x=+ HTTP/1.1\r\nhOsT:\t[::1]:80 \r\nX-Test: a\tb:c\r\ncOnTeNt-LeNgTh: 006\t\r\n\r\n\0\xff\r\n\r\n"
+    # Split at every byte, including the CRLFs and inside the binary body.
+    for i in 0..len(post):
+        let prefix = str_slice(&post, 0, i)
+        if request_size(&prefix)? != -1 or not parse_rejects(&prefix, 400):
+            return 2
+    let req = parse_request(&post)?
+    if not check_fields(req) or request_size(&post)? != len(post):
+        return 3
+    let pipeline = post + get
+    if request_size(&pipeline)? != len(post) or not parse_rejects(&pipeline, 400):
+        return 4
+    let extra = get + "\0"
+    if request_size(&extra)? != len(get) or not parse_rejects(&extra, 400):
+        return 5
+    let empty = parse_request("M-SEARCH /? HTTP/1.1\r\nHost:[::ffff:127.0.0.1]\r\nX_!:\r\nContent-Length:0\r\n\r\n")?
+    if empty.method != "M-SEARCH" or empty.target != "/?" or len(empty.body) != 0:
+        return 6
+    return 0
+
+def check_errors() -> int:
+    let lines = [
+        "", " / HTTP/1.1", "G(ET / HTTP/1.1", "GET  / HTTP/1.1", "GET /  HTTP/1.1",
+        "GET\t/ HTTP/1.1", "GET  HTTP/1.1", "GET / HTTP/1.0", "GET / HTTP/1.1 ",
+        "GET / HTTP/1.1 extra", "GET relative HTTP/1.1", "GET /a b HTTP/1.1",
+        "GET /#hash HTTP/1.1", "GET /%2x HTTP/1.1", "GET /\x80 HTTP/1.1"
+    ]
+    for i in 0..len(lines):
+        let data = lines[i] + "\r\nHost: x\r\n\r\n"
+        if not both_reject(&data, 400):
+            return 10 + i
+    let bad = [
+        "GET / HTTP/1.1\nHost: x\n\n", "GET / HTTP/1.1\rX", "GET / HTTP/1.1\r\nHost: x\n\n",
+        "GET / HTTP/1.1\r\nHost: x\r\n\n", "GET / HTTP/1.1\r\n\r\n"
+    ]
+    for i in 0..len(bad):
+        if not both_reject(&bad[i], 400):
+            return 30 + i
+    let hosts = [
+        "", " \t", "x\r\nhOSt:y", "a b", "x,y", "user@x", "x/", ":80", "x:", "x:65536",
+        "x:0x50", "::1", "[::1", "[1:2]", "[::1::2]", "[::1]x", "[::ffff:999.1.1.1]"
+    ]
+    for i in 0..len(hosts):
+        let data = "GET / HTTP/1.1\r\nHost: " + hosts[i] + "\r\n\r\n"
+        if not both_reject(&data, 400):
+            return 40 + i
+    let fields = [
+        ":value", "no-colon", "Bad Name: x", "Name : x", "\tcontinued", " Bad: x", "X: a\0b",
+        "X: \x0b", "X: a\x7f", "X: \x1f", "X: abc\rX: d", "X: abc\nX: d",
+        "Content-Length: 0\r\nCONTENT-Length: 0", "Content-length: 1\r\nContent-Length: 2",
+        "tRANSFER-eNCODING: chunked", "Transfer-Encoding:", "Content-Length: 0\r\nTransfer-Encoding: identity"
+    ]
+    let start = "POST / HTTP/1.1\r\nHost: x\r\n"
+    for i in 0..len(fields):
+        let data = start + fields[i] + "\r\n\r\n"
+        if not both_reject(&data, 400):
+            return 60 + i
+    let lengths = ["", " \t", "-1", "+1", "1.0", "0x10", "1 2", "1,1", "1a", "1048577x"]
+    for i in 0..len(lengths):
+        let data = start + "Content-Length: " + lengths[i] + "\r\n\r\n"
+        if not both_reject(&data, 400):
+            return 80 + i
+    return 0
+
+def check_limits() -> int raises Error:
+    let start = "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: "
+    if not both_reject(&(start + "1048577\r\n\r\n"), 413):
+        return 90
+    if not both_reject(&(start + "18446744073709551617\r\n\r\n"), 413):
+        return 91
+    let fields = start + "1048576\r\nX-Fill: "
+    let padding = str_alloc(16384 - len(fields) - 4)
+    for i in 0..len(padding):
+        str_put(padding, i, 'x')
+    let header = fields + padding + "\r\n\r\n"
+    if len(header) != 16384 or expected_size(&header)? != 16384 + 1048576 or request_size(&header)? != -1:
+        return 92
+    if not both_reject(&(fields + padding + "x\r\n\r\n"), 431):
+        return 93
+    if not both_reject(&(fields + padding + "xxxx"), 431):
+        return 94
+    let partial = str_slice(&header, 0, 16383)
+    if expected_size(&partial)? != -1 or request_size(&partial)? != -1:
+        return 97
+    let body = str_alloc(1048576)
+    for i in 0..len(body):
+        str_put(body, i, i & 255)
+    let full = header + body
+    if request_size(&full)? != len(full):
+        return 95
+    let req = parse_request(&full)?
+    if not bytes_equal(&req.body, &body):
+        return 96
+    let get = "GET / HTTP/1.1\r\nHost:x\r\n\r\n"
+    if request_size(&(get + full))? != len(get):
+        return 98
+    return 0
+
+def rejects_response(status: int, kind: str, body: &str, code: int) -> bool:
+    try:
+        let unexpected = response(status, kind, body)
+    except Error as err:
+        return err.code == code
+    return False
+
+def check_responses() -> int raises Error:
+    let statuses = [200, 400, 404, 405, 413, 431, 500]
+    let reasons = ["OK", "Bad Request", "Not Found", "Method Not Allowed", "Payload Too Large", "Request Header Fields Too Large", "Internal Server Error"]
+    for i in 0..len(statuses):
+        let reply = response(statuses[i], "text/plain; charset=utf-8", "")?
+        let expected = f"HTTP/1.1 {statuses[i]} {reasons[i]}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        if not bytes_equal(&reply, &expected):
+            return 100 + i
+    let binary = response(200, "application/octet-stream", "☕\0\xff")?
+    if not bytes_equal(&binary, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 5\r\nConnection: close\r\n\r\n☕\0\xff"):
+        return 107
+    if not rejects_response(201, "text/plain", "", 500):
+        return 108
+    let quoted = response(200, "text/plain; charset=\"utf-8\"", "ok")?
+    if not bytes_equal(&quoted, "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=\"utf-8\"\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"):
+        return 109
+    let types = [
+        "", " ", "text/plain\r\nX: injected", "text/\0plain", "text/plain\x7f", "plain", "text/", "/plain",
+        "text/plain; bad", "text/plain; x=", "text/plain; x=\"", "text/plain; x=\"\r\n\"", "text/plain; x=\"a\\"
+    ]
+    for i in 0..len(types):
+        if not rejects_response(200, types[i], "", 500):
+            return 110 + i
+    if not rejects_response(200, "text/plain", &str_alloc(1048577), 413):
+        return 123
+    return 0
+
+def unexpected_http(err: Error) -> int:
+    eprintln(f"unexpected HTTP error {err.code}: {err.note}")
+    return 125
+
+@catch(unexpected_http)
+def main() -> int:
+    let rc = check_frames()
+    if rc != 0:
+        return rc
+    rc = check_errors()
+    if rc != 0:
+        return rc
+    rc = check_limits()
+    if rc != 0:
+        return rc
+    return check_responses()

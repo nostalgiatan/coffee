@@ -15,7 +15,7 @@
 
 ### 已接入的复用边界
 
-- [记号](../../coffee/driver/INCREMENTAL.md#分段记号)来自展开后的原文。位置随本次拼接重算。复用记号不代表名字绑定、接口和所有权仍有效。
+- [记号](../../coffee/driver/INCREMENTAL.md#分段记号)来自展开后的原文。位置随本次拼接重算。单个标识符改名可修正后续偏移与同行列号，限定名和插值内改写需重新分词。复用记号不代表名字绑定、接口和所有权仍有效。
 - [SSA 降低](../../coffee/ir/src/lower.cf)在封块时过滤已删除的边并恢复创建顺序。清除平凡参数时沿用同一阶段的入边索引。这个索引记录边号，和优化器只记录可达前驱块的索引用途不同。
 - [DomInfo](../../coffee/ir/src/opt_analysis.cf)保存逆后序、直接支配者、可达入边对应的前驱和环标志。一次 DFS 同时统计每块入边数，平行边分别计数。无环图的逆后序已经是拓扑序，可以单轮求解并跳过循环外提与强度削减。
 - [graph_passes](../../coffee/ir/src/opt.cf)只在一轮中借出这份数据。替换分支条件后仍可复用。跳转穿透重定向边、循环外提新建前置块时立即重算，下一轮控制流清理后重新建表。后端用最终图的[同一次分析](../../coffee/ir/src/opt_invert.cf)得到寄存器分配顺序与机器码发射顺序，仅发射顺序旋转循环头。
@@ -123,6 +123,12 @@ flowchart LR
 3. [Win64 运行器](../../coffee/jit/windows/main.cf)只从[系统库](../../coffee/platform/windows/win_library.cf)解析指定的 CRT 接口。DLL 由宿主提供符号。注册表锁、编译锁和线程调度通过 [Win32 适配](../../coffee/jit/windows/gates.c)实现。
 4. [可信调用](../../coffee/jit/src/trusted.cf)与[进程隔离](../../coffee/jit/src/isolated.cf)分开构建。Windows DLL 只导出前者及其依赖的生命周期与批处理 API。Win64 命令行的 [worker](../../coffee/jit/windows/win_worker.cf) 通过共享映射传递一次调用，由子进程解析 CIR，父进程等候返回并在成功后创建结果文件。权限与调用者相同。
 5. [Win64 Tea](../../coffee/tea/windows/main.cf) 解析项目后，将目录交给同目录的编译器或语言服务器。构建时驱动把内存中的 COFF 交给 [PE 链接器](../../coffee/ld/src/pe.cf)，从 `main` 遍历可达函数、生成导入表和基址重定位，直接写出 EXE。[Windows LSP](../../coffee/lsp/windows/lsp_host.cf) 在进程内按请求捕获诊断。
+
+### 应用与开发工具
+
+- [cfserver](../../apps/cfserver/src/main.cf) 按连接接收字节，[HTTP 解析器](../../library/std/src/http.cf)校验长度，服务按需分配请求缓冲区，再把首个请求交给路由。[TCP 接口](../../library/std/src/net.cf)按目标选择 Linux 系统调用或 Winsock 2。退出连接作用域时自动释放套接字。
+- [Tea 锁](../../coffee/tea/src/cmd_lock.cf)复用同一依赖图和 SHA-256 记录格式，目录枚举、文件读取和原子替换交给[Linux](../../coffee/tea/src/lock_host.cf)或[Windows](../../coffee/tea/windows/win_lock.cf)。校验通过后才启动编译器、测试或 LSP。
+- [名称补全](../../coffee/lsp/src/completion.cf)在当前缓冲区识别前缀和局部遮蔽，再从依赖快照收集顶层及导入名称。返回 UTF-16 编辑区间，省去函数体类型检查和后端生成。
 
 ## 嵌入式 JIT 的并发边界
 

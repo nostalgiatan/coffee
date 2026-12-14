@@ -1,0 +1,89 @@
+from std.http import HttpRequest, parse_request, expected_size, response, http_header_limit
+from std.strings import StringBuilder
+
+def status_reply(code: int) -> str raises Error:
+    let text = "text/plain; charset=utf-8"
+    if code == 400:
+        return response(400, text, "Bad Request\n")?
+    if code == 404:
+        return response(404, text, "Not Found\n")?
+    if code == 405:
+        return response(405, text, "Method Not Allowed\n")?
+    if code == 413:
+        return response(413, text, "Content Too Large\n")?
+    if code == 431:
+        return response(431, text, "Request Header Fields Too Large\n")?
+    return response(500, text, "Internal Server Error\n")?
+
+def route(req: HttpRequest) -> str raises Error:
+    if req.target == "/echo":
+        if req.method == "POST":
+            return response(200, "application/octet-stream", &req.body)?
+        return status_reply(405)?
+    if req.target == "/" or req.target == "/health":
+        if req.method != "GET":
+            return status_reply(405)?
+        if req.target == "/health":
+            return response(200, "text/plain; charset=utf-8", "ok\n")?
+        return response(200, "text/plain; charset=utf-8", "cfserver\n")?
+    return status_reply(404)?
+
+class RequestBuffer:
+    header: StringBuilder
+    matched: int
+    data: str
+    used: int
+
+    def new() -> RequestBuffer:
+        return RequestBuffer(header=StringBuilder.new(), matched=0, data="", used=0)
+
+    # Only the header grows. Fill the final request in place, even if the
+    # peer sends the body one byte at a time. Ignore any pipelined request.
+    def feed(mut self, chunk: &str) -> bool raises Error:
+        if len(chunk) == 0:
+            raise Error(400, "unexpected EOF")
+        let i = 0
+        if self.used == 0:
+            let delimiter = "\r\n\r\n"
+            while i < len(chunk):
+                let b = int(chunk[i])
+                i += 1
+                self.header.append_byte(b)
+                if b == delimiter[self.matched]:
+                    self.matched += 1
+                    if self.matched == 4:
+                        break
+                elif b == 10 or self.matched == 1 or self.matched == 3:
+                    raise Error(400, "invalid line ending")
+                else:
+                    self.matched = 0
+                if self.header.length() >= http_header_limit:
+                    raise Error(431, "header too large")
+            if self.matched < 4:
+                return False
+            let head = self.header.build()
+            let size = expected_size(&head)?
+            if size < len(head):
+                raise Error(400, "incomplete HTTP header")
+            self.used = len(head)
+            if size == self.used:
+                self.data = take head
+                return True
+            self.data = str_alloc(size)
+            for j in 0..self.used:
+                str_put(self.data, j, int(head[j]))
+        while i < len(chunk) and self.used < len(self.data):
+            str_put(self.data, self.used, int(chunk[i]))
+            self.used += 1
+            i += 1
+        return self.used == len(self.data)
+
+    # An empty reply asks for another read. Every HTTP reply ends the session.
+    def receive(mut self, chunk: &str) -> str raises Error:
+        try:
+            if not self.feed(chunk):
+                return ""
+            let req = parse_request(&self.data)
+            return route(req)
+        except Error as err:
+            return status_reply(err.code)?

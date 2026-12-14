@@ -1,0 +1,116 @@
+from std.net import TcpListener, TcpStream
+from std.platform.net_host import net_send, net_port
+from std.strings import bytes_equal
+from std import eprintln
+
+def rejects_bind(host: str, port: int) -> bool:
+    try:
+        with TcpListener.bind(host, port) as listener:
+            return False
+    except Error as err:
+        return err.code == 1
+
+def rejects_connect(host: str, port: int) -> bool:
+    try:
+        with TcpStream.connect(host, port) as stream:
+            return False
+    except Error as err:
+        return err.code == 1
+
+def rejects_read(stream: TcpStream, limit: int) -> bool:
+    try:
+        let data = stream.read(limit)
+        return False
+    except Error as err:
+        return err.code == 1
+
+def rejects_timeout(stream: TcpStream, ms: int) -> bool:
+    try:
+        stream.set_timeout(ms)
+        return False
+    except Error as err:
+        return err.code == 1
+
+# TCP can split even a small write. Also check that read respects its limit.
+def receives(stream: TcpStream, expected: &str, limit: int) -> bool raises Error:
+    let pos = 0
+    while pos < len(expected):
+        let data = stream.read(limit)?
+        if len(data) == 0 or len(data) > limit or len(data) > len(expected) - pos:
+            return False
+        for i in 0..len(data):
+            if data[i] != expected[pos + i]:
+                return False
+        pos += len(data)
+    return True
+
+def check_net() -> int raises Error:
+    let host = "127.0.0.1"
+    if not rejects_bind(host, -1) or not rejects_bind(host, 65536):
+        return 1
+    if not rejects_connect(host, 0) or not rejects_connect(host, 65536):
+        return 2
+    if not rejects_bind("", 0) or not rejects_bind("127.0..1", 0) or not rejects_bind("127.0.0.256", 0):
+        return 3
+    if not rejects_bind("127.0.0.1\0", 0) or not rejects_bind("127.0.0.1.2", 0) or not rejects_bind("127.0.0.01", 0):
+        return 4
+    let fd = -1
+    with TcpListener.bind(host, 0)? as listener:
+        fd = listener.fd
+        let status = check_loopback(listener, host)?
+        if status != 0:
+            return status
+    # No intervening open can have reused the handle.
+    if net_send(fd, "X" as object, 1) != -1:
+        return 14
+    if net_port(fd) != -1:
+        return 15
+    return 0
+
+def check_loopback(listener: TcpListener, host: str) -> int raises Error:
+    let port = listener.port()?
+    if port < 1 or port > 65535 or listener.port()? != port:
+        return 5
+    if not rejects_connect("127.0.0", port) or not rejects_connect("127.0.0.a", port):
+        return 6
+    let client = TcpStream.connect(host, port)?
+    client.set_timeout(2000)?
+    with listener.accept()? as peer:
+        peer.set_timeout(0)?
+        peer.set_timeout(2000)?
+        if not rejects_read(peer, 0) or not rejects_read(peer, -1):
+            return 7
+        if not rejects_timeout(client, -1) or not rejects_timeout(client, 4294967296):
+            return 8
+        let payload = "A\0咖啡\0B"
+        client.write_all("")?
+        client.write_all(&payload)?
+        if not receives(peer, &payload, 2)?:
+            return 9
+        peer.write_all("X")?
+        let reply = client.read(1048577)?
+        if not bytes_equal(&reply, "X"):
+            return 10
+    # Dropping the accepted stream sends FIN. Only EOF may return "".
+    let eof = client.read(16)?
+    if len(eof) != 0:
+        return 11
+    # Keep both ends open and idle to distinguish a timeout from EOF.
+    let idle = TcpStream.connect(host, port)?
+    with listener.accept()? as sender:
+        idle.set_timeout(50)?
+        try:
+            let data = idle.read(1)
+            return 12
+        except Error as err:
+            if err.code != 4:
+                return 13
+    return 0
+
+def unexpected_net_error(err: Error) -> int:
+    eprintln(err.note)
+    return 20 + err.code
+
+@catch(unexpected_net_error)
+def main() -> int:
+    return check_net()

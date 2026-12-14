@@ -2,7 +2,7 @@
 
 `--target=x86_64-windows`（别名 `x86_64-windows-gnu`）复用 x86-64 指令选择，采用 Win64 调用约定和 COFF 目标文件。默认由 [Coffee PE 链接器](../../coffee/ld/src/pe.cf)把整编生成的单个 COFF 对象写为 PE32+ 控制台程序。默认对象名为 `prog.cf.o`，可执行文件名为 `a.exe`。加 `--no-cc` 强制内置链接。Linux 交叉构建可加 `--dynamic` 使用 MinGW-w64，其他外部库也需要外部链接器。Windows 目标拒绝 `--static`。
 
-内置链接从 `main` 追踪引用，只解析可达代码使用的导入。支持指定的 MSVCRT、Kernel32、Shell32 函数和 `cfjit.dll` 接口，写入导入表、IAT 和基址重定位。EXE 入口将标准输入输出和错误流设为二进制，保留 LF 与 Ctrl-Z 字节。暂不接收任意 COFF 文件、静态库或第三方 DLL，也不生成 SEH 展开信息。
+内置链接从 `main` 追踪引用，只解析可达代码使用的导入。支持指定的 MSVCRT、Kernel32、Shell32 及 [Winsock 2](../../library/std/src/platform/windows/ws2_32.cfc) 函数和 `cfjit.dll` 接口，写入导入表、IAT 和基址重定位。EXE 入口将标准输入输出和错误流设为二进制，保留 LF 与 Ctrl-Z 字节。暂不接收任意 COFF 文件、静态库或第三方 DLL，也不生成 SEH 展开信息。
 
 ```bash
 coffee2 prog.cf --target=x86_64-windows --emit-obj -o prog.obj
@@ -24,7 +24,8 @@ coffee/platform/windows/tests/portable.sh target/win64 target/win64-tests
 ```
 
 - **编译器**　`coffee2.exe` 使用 Windows 参数和文件适配层，默认输出 Win64 目标。默认生成 EXE，可选 `--emit-obj`、`--emit-flat` 或 `--emit-cir`。暂不支持增量编译和多进程编译。
-- **项目与编辑器**　[Tea](tea.md) 支持 `init`、`deps`、`fmt`、`check`、`build`、`run`、`test` 和 `lsp`。[cflsp](../../coffee/lsp/README.md) 可由 Tea 传入本地依赖路径，也可直接接收 `-I` 目录。
+- **项目与编辑器**　[Tea](tea.md) 支持 `init`、`deps`、`fmt`、`lock`、`check`、`build`、`run`、`test` 和 `lsp`。[cflsp](../../coffee/lsp/README.md) 可由 Tea 传入本地依赖路径，也可直接接收 `-I` 目录。`tea.exe lsp --locked` 在启动诊断、定义跳转和补全服务前校验本地依赖。
+- **网络**　[cfserver](../../apps/cfserver/README.md) 通过 `std.net` 调用 Winsock 2，默认在 IPv4 回环地址提供 HTTP 健康检查和回显。内置 PE 链接器按需导入 `ws2_32.dll`，CIR 运行器的宿主函数范围保持原样。
 - **独立执行**　`cfjit.exe hello.cir` 在当前进程运行无参 `main`。它从系统目录加载 MSVCRT，按允许列表注册函数，拒绝未知导入。Linux 和 Windows 使用不同的 [CIR 标志](ir-object.md)。
 - **子进程执行**　`cfjit.exe --worker --timeout-ms=5000 plugin.cir price i64 price.txt 3 250` 启动单次子进程，成功后创建结果文件。可以区分退出、崩溃和超时，仅用于可信模块，不限制文件和网络访问。
 - **嵌入执行**　`cfjit.dll` 只接受宿主显式注册的外部符号。通过 [C 接口](../../coffee/jit/include/cfjit.h)或随包生成的 `cfjit.cfc` 调用。仅支持可信代码，模块出错可终止宿主。不导出 Linux 进程快照、worker 或沙盒接口。

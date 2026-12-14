@@ -25,11 +25,11 @@ cp "$J/tests/win64/"{host.c,host.cfc,first.cf,second.cf,plugin.cf,coffee_host.cf
     done
     "${build[@]}" coffee_host.cf --no-cc -o coffee_host.exe
     "${build[@]}" "$R/../apps/cfquery/src/main.cf" -I "$R/../library" --no-cc -o cfquery.exe
+    "${build[@]}" "$R/../apps/cfserver/src/main.cf" -I "$R/../library" --no-cc -o cfserver.exe
     x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 host.c -Wl,--no-insert-timestamp -o host.exe
 )
 mkdir -p "$out/library/std/src"
-cp "$R/../library/std/src/"{std,sys,io,mem,strings,path,maps,numbers,json,json_decimal,sha256,encoding,time,fs,env,args,process}.cf "$out/library/std/src/"
-mkdir -p "$out/library/std/src/platform/windows"
-cp "$R/../library/std/src/platform/windows/"*.{cf,cfc} "$out/library/std/src/platform/windows/"
+# Tea locks all sources under src, including inactive platform modules.
+cp -R "$R/../library/std/src/." "$out/library/std/src/"
 cp "$R/../library/std/coffee.toml" "$out/library/std/"
 mv "$work/"{*.exe,cfjit.dll,cfjit.h,cfjit.cfc,libcfjit.dll.a,host.c,host.cfc,*.cf,*.cir,README.md,smoke.cmd} "$out/"
