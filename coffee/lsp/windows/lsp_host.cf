@@ -65,7 +65,10 @@ def lsp_read_disk(path: &str) -> Txt:
         return Txt(b=new_buf(int, 1), n=-1)
     return read_file(&txt_of(&str_slice(&key, 1, len(key))))
 
-def analyze(args: &Args, path: &str, text: &str, query: LspQuery, offset: int) -> Analysis raises Error:
+def lsp_disk_stamp(path: &str) -> str:
+    return source_stamp(&lsp_read_disk(path))
+
+def run_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset: int) -> Analysis raises Error:
     captured.clear()
     capture_failed = False
     capturing = True
@@ -73,9 +76,11 @@ def analyze(args: &Args, path: &str, text: &str, query: LspQuery, offset: int) -
     capturing = False
     # Unlike fork, this process retains the compiler's diagnostic globals.
     set_diag_source(False)
+    let probes = import_probes.build()
+    import_probes = StringBuilder.new()
     if capture_failed:
         raise Error(1, "compiler report exceeds LSP size limit")
     if status != 0 and status != 1:
         raise Error(1, "compiler front end failed")
     let reply = snapshot_result(path, text, query, status == 0, &captured.build())
-    return Analysis(reply=reply, probes=import_probes.build())
+    return Analysis(reply=reply, probes=probes)

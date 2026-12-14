@@ -76,10 +76,23 @@ incomplete. Go to Definition currently targets top-level declarations.
 ## Analysis and limits
 
 [Framing](src/wire.cf) limits headers to 8 KiB and bodies to 16 MiB.
-[Analysis](src/frontend.cf) runs serially. Linux forks a short-lived child per
-analysis. The [Windows adapter](windows/lsp_host.cf) runs in process, so a
+[Analysis](src/frontend.cf) runs serially. Linux forks a short-lived child on
+a cache miss. The [Windows adapter](windows/lsp_host.cf) runs in process, so a
 front-end crash requires restarting the server. Both use the compiler's
 [module search](../driver/src/flat.cf) and [declaration index](../driver/src/module_scope.cf).
+
+The [analysis cache](src/analysis_cache.cf) holds up to 32 replies across
+requests, including diagnostics with errors. Each slot allows 256 KiB for
+the reply, dependency probes and optional import index. It keys results by
+source content, path, search order, request kind and cursor offset. A hit
+rechecks unsaved and on-disk dependencies, including previously missing
+paths. Passing a `.cfc` file with `-I` disables caching.
+
+A body edit can reuse the [import index](src/import_index.cf) when the
+import prefix and dependencies still match. The server rebuilds bindings
+and checks the edited text. If discovery changed, it searches again.
+[Regression tests](tests/test_analysis_cache.cf) compare cold and reused
+results, including missing paths, cycles and edits to transitive imports.
 
 Opening, changing or closing a file rechecks its open direct and indirect
 importers once, including previously missing paths. External changes on disk

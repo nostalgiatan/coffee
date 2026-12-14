@@ -1,0 +1,128 @@
+# Run the real host adapter. These counters live on the server side of fork.
+from frontend import *
+from analysis_cache import *
+from args import Args, parse_args, command_text
+from files import write_file
+from std.maps import StrMap
+from std.strings import contains, find
+from libc import system, remove of c
+
+def expect_cache(ok: bool, label: &str) -> void raises Error:
+    if not ok:
+        raise Error(1, clone *label)
+
+def cache_failure(err: Error) -> int:
+    say(f"FAIL: {err.note}\n")
+    return 1
+
+def disk(path: &str, text: &str) -> void:
+    write_file(&txt_of(path), &txt_of(text))
+
+def check_doc(args: &Args, path: &str, text: &str, expected: &str) -> void raises Error:
+    let result = analyze(args, path, text, LspQuery.Diagnostics, -1)?
+    if len(*expected) == 0:
+        expect_cache(result.reply == "[]", &result.reply)?
+    else:
+        expect_cache(contains(&result.reply, expected), &result.reply)?
+
+@catch(cache_failure)
+def main() -> int:
+    let root = command_text(&workspace.cwd)
+    let path = root + "/entry.cf"
+    let dep = root + "/lib/leaf.cf"
+    let args = parse_args(&txt_of("cflsp\0-I\0lib\0"))
+    let plain = parse_args(&txt_of("cflsp\0"))
+    expect_cache(system("mkdir -p lib") == 0, "test directory")
+    remove("mid.cf")
+    remove("missing.cf")
+    let leaf = "def value() -> int: return 1\n"
+    let broken = "def other() -> int: return 1\n"
+    disk("lib/leaf.cf", &leaf)
+    disk("lib/mid.cf", "from leaf import value as v\ndef a() -> int: return v()\ndef b() -> int: return 2\n")
+    let prefix = "from mid import a, b as call\nimport mid as m\n"
+    let text = prefix + "def main() -> int: return a() + call() + m.b()\n"
+    let first = analyze(&args, &path, &text, LspQuery.Diagnostics, -1)
+    expect_cache(first.reply == "[]" and first.import_set().contains(&dep), &first.reply)
+    let again = analyze(&args, &path, &text, LspQuery.Diagnostics, -1)
+    expect_cache(again.reply == first.reply and again.probes == first.probes, "lost probes")
+    expect_cache(analysis_cache.runs == 1 and analysis_cache.hits == 1, "cold then warm diagnostics")
+    let edit = prefix + "def main() -> int: return a() + unknown\n"
+    check_doc(&args, &path, &edit, "E200")
+    expect_cache(analysis_cache.runs == 2 and analysis_cache.reused_units == 2, "edited entry must reuse the two imports")
+    check_doc(&args, &path, &edit, "E200")
+    expect_cache(analysis_cache.runs == 2 and analysis_cache.hits == 2, "completed negative diagnostic")
+    say(f"four diagnostics: {analysis_cache.runs} front-end runs, {analysis_cache.hits} hits, {analysis_cache.reused_units} imported units replayed\n")
+    let pos = find(&text, "a()")
+    let jump = analyze(&args, &path, &text, LspQuery.Definition, pos)
+    expect_cache(contains(&jump.reply, "mid.cf") and analysis_cache.reused_units == 4, "definition after diagnostics")
+    let jump2 = analyze(&args, &path, &text, LspQuery.Definition, pos)
+    expect_cache(jump2.reply == jump.reply and analysis_cache.hits == 3, "definition hit")
+    let other = analyze(&args, &path, &text, LspQuery.Definition, pos + 1)
+    expect_cache(other.reply == "null", "definition offset")
+    let completion = analyze(&args, &path, &text, LspQuery.Completion, pos)
+    expect_cache(contains(&completion.reply, "call"), "query kind")
+    let same = analyze(&args, &path, &text, LspQuery.Completion, pos)
+    expect_cache(same.reply == completion.reply and analysis_cache.hits == 4, "completion hit")
+
+    # Same-size, same-tick writes, overlays with recycled versions and close.
+    disk("lib/leaf.cf", &broken)
+    check_doc(&args, &path, &text, "has no declaration")
+    let stale = analyze(&args, &path, &text, LspQuery.Definition, pos)
+    expect_cache(stale.reply == "null", "definition after transitive edit")
+    workspace.documents[0] = Document(uri="", path=clone dep, text=leaf, version=1, imports=StrMap.new())
+    workspace.count = 1
+    check_doc(&args, &path, &text, "")
+    workspace.documents[0].text = clone broken
+    check_doc(&args, &path, &text, "has no declaration")
+    disk("lib/leaf.cf", "def value() -> int: return 4\n")
+    workspace.count = 0
+    check_doc(&args, &path, &text, "")
+    workspace.count = 1
+    check_doc(&args, &path, &text, "has no declaration")
+    workspace.count = 0
+    check_doc(&args, &path, &text, "")
+    # The nearer candidate used to be absent. Drop and restore the edge.
+    disk("mid.cf", "def renamed() -> int: return 0\n")
+    check_doc(&args, &path, &text, "has no declaration")
+    remove("mid.cf")
+    check_doc(&args, &path, &text, "")
+    check_doc(&plain, &path, &text, "not found")
+    let missing = "from missing import value\ndef main() -> int: return value()\n"
+    check_doc(&args, &path, &missing, "not found")
+    check_doc(&args, &path, &missing, "not found")
+    disk("missing.cf", "def value() -> int: return 0\n")
+    check_doc(&args, &path, &missing, "")
+    remove("missing.cf")
+    check_doc(&args, &path, &missing, "not found")
+    # A dependency edit can remove an edge without touching the root.
+    disk("lib/mid.cf", "def a() -> int: return 0\ndef b() -> int: return 1\n")
+    let changed = analyze(&args, &path, &text, LspQuery.Diagnostics, -1)
+    expect_cache(changed.reply == "[]" and not changed.import_set().contains(&dep), "removed edge")
+    let before = analysis_cache.runs
+    disk("lib/leaf.cf", &broken)
+    check_doc(&args, &path, &text, "")
+    expect_cache(analysis_cache.runs == before, "unrelated edit")
+    for i in 0..35:
+        check_doc(&args, &path, &f"def main() -> int: return {i}\n", "")
+    expect_cache(analysis_cache.count == 32, "bounded slots")
+    let full = analysis_cache.runs
+    check_doc(&args, &path, &text, "")
+    expect_cache(analysis_cache.runs == full + 1, "old slot evicted")
+    compare_replay(&args, &path)
+    return 0
+
+def compare_replay(args: &Args, path: &str) -> void raises Error:
+    disk("lib/left.cf", "from right import other\ndef value() -> int: return other()\n")
+    disk("lib/right.cf", "from left import value\ndef other() -> int: return 2\n")
+    let prefix = "# header\r\nfrom left import *\r\nlet x = 5\r\nimport right as r\r\n"
+    check_doc(args, path, &(prefix + "def main() -> int: return value() + r.other()\r\n"), "")?
+    let before = analysis_cache.reused_units
+    let edit = prefix + "def main() -> int: return value() + r.other() + missing\r\n"
+    let warm = analyze(args, path, &edit, LspQuery.Diagnostics, -1)?
+    expect_cache(analysis_cache.reused_units == before + 2, "replay cycle and wildcard")?
+    graph_slot = -1
+    let cold = run_snapshot(args, path, &edit, LspQuery.Diagnostics, -1)?
+    expect_cache(contains(&warm.reply, "E200") and cold.reply == warm.reply and cold.probes == warm.probes, "cold and warm reports differ")?
+    # Match a changed import prefix even when the final import is unchanged.
+    let changed = "from absent import x\r\nimport right as r\r\ndef main() -> int: return x\r\n"
+    check_doc(args, path, &changed, "not found")?

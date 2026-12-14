@@ -14,6 +14,8 @@ from std.strings import str_matches_at, starts_with, str_slice, split_lines, Str
 from wire import *
 from definition import *
 from completion import *
+from analysis_cache import *
+from import_index import *
 
 enum LspQuery:
     Diagnostics
@@ -27,17 +29,6 @@ class Document:
     version: int
     imports: StrMap
 
-class Analysis:
-    reply: str
-    probes: str
-
-    def import_set(self) -> StrMap:
-        let paths = split_lines(&self.probes)
-        let result = StrMap.new()
-        for i in 0..paths.len:
-            result.put(&paths.items[i], "")
-        return result
-
 class Workspace:
     documents: buf<Document>
     count: int
@@ -45,22 +36,6 @@ class Workspace:
 
 # The same reader serves import expansion, diagnostics and navigation.
 let workspace = Workspace(documents=new_buf(Document, 8), count=0, cwd=pwd_of())
-
-# Flat visits the entire import graph, including disk-only intermediates.
-# Keep failed probes too: opening a buffer can satisfy a missing import or
-# shadow a later -I match. Local paths cannot contain line breaks.
-let import_probes = StringBuilder.new()
-
-def editor_read(file: &Txt, track: bool) -> Txt:
-    let path = command_text(&module_path(file, &workspace.cwd))
-    let key = lsp_path(&path)
-    if track and len(key) > 0:
-        import_probes.append(&key)
-        import_probes.append_byte(10)
-    for i in 0..workspace.count:
-        if workspace.documents[i].path == key:
-            return txt_of(&workspace.documents[i].text)
-    return lsp_read_disk(&path)
 
 def location_range(text: &str, start: int, end: int) -> str:
     let a = lsp_position(text, start)
@@ -77,7 +52,7 @@ def definition_json(fl: &Flat, scope: &ModuleScope, src: &Txt, offset: int) -> s
     if target.unit == 0:
         text = command_text(src)
     else:
-        let data = editor_read(&file, False)
+        let data = editor_read(&file)
         if data.n < 0:
             return "null"
         text = command_text(&data)
@@ -98,17 +73,12 @@ def definition_json(fl: &Flat, scope: &ModuleScope, src: &Txt, offset: int) -> s
 # Follow compile_request through ownership checking. No object generation,
 # compiler invocation, temporary source file or execution of user code.
 def check_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset: int) -> int:
-    import_probes.clear()
+    import_probes = StringBuilder.new()
     let fl = new_flat()
     fl.windows = lsp_windows()
     let reader = def(file: &Txt) -> Txt:
-        return editor_read(file, False)
-    if query == LspQuery.Diagnostics:
-        let import_reader = def(file: &Txt) -> Txt:
-            return editor_read(file, True)
-        fl.source_reader = import_reader
-    else:
-        fl.source_reader = reader
+        return editor_read(file)
+    fl.source_reader = reader
     let i = 1
     while i < args.n:
         fl.add_dir(&lsp_include(&args.get(i + 1)))
@@ -117,28 +87,32 @@ def check_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset:
         return 1
     let src = txt_of(text)
     if query == LspQuery.Completion:
-        let items = lsp_completion(&mut fl, path, text, &src, offset)
+        let items = lsp_completion(fl, path, text, &src, offset)
         if not write_all_fd(1, &("\n" + items)):
             return 2
         return 0
-    let scope = new_module_scope()
-    let tokens = fl.flatten_with_scope(&src, &txt_of(&dirname(path)), &txt_of(path), &mut scope)
+    let snap = include_snapshot(fl, &src, &txt_of(&dirname(path)), &txt_of(path))
+    let tokens = new_tokens()
+    if snap.fl.errs == 0:
+        let prelude = may_call_print(&snap.fl.out)
+        if snap.scope.uses.n > 0 or prelude:
+            tokens = snap.scope.resolve(&mut snap.fl, prelude)
     if query == LspQuery.Definition:
-        let reply = definition_json(&fl, &scope, &src, offset)
+        let reply = definition_json(&snap.fl, &snap.scope, &src, offset)
         if not write_all_fd(1, &("\n" + reply)):
             return 2
         return 0
-    if fl.errs > 0:
+    if snap.fl.errs > 0:
         return 1
     set_diag_files(src, reader)
-    let tree = parse_flattened(&fl.out, tokens)
-    specialize_calls(&mut tree, &mut fl, &mut scope, False)
-    if fl.errs > 0:
+    let tree = parse_flattened(&snap.fl.out, tokens)
+    specialize_calls(&mut tree, &mut snap.fl, &mut snap.scope, False)
+    if snap.fl.errs > 0:
         return 1
-    set_line_map(&fl.seg_line, &fl.seg_src, &fl.seg_unit, fl.nseg, &fl.units, fl.lines, &new_txt())
+    set_line_map(&snap.fl.seg_line, &snap.fl.seg_src, &snap.fl.seg_unit, snap.fl.nseg, &snap.fl.units, snap.fl.lines, &new_txt())
     let types = new_tys()
     let globals = new_globals()
-    let prep = prepare_ast(tree, fl.cfc_str(), &mut types, &mut globals)
+    let prep = prepare_ast(tree, snap.fl.cfc_str(), &mut types, &mut globals)
     if not prep.ok:
         return 1
     return 0

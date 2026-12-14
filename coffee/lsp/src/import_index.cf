@@ -1,0 +1,188 @@
+# Save discovery before binding. A body edit can change collisions, implicit
+# print imports and every rewritten name, so always run resolve again.
+from flat import *
+from args import command_text
+from std.strings import StringBuilder, split_lines, split, str_slice
+from std.mem import StrBuf
+
+# Match import_prefix's conservative lexical boundary. Even an apparent
+# import inside a comment depends on the entire preceding lexical context.
+def import_signature(src: &Txt) -> str:
+    let end = src.n
+    let i = src.n
+    while i > 0:
+        i -= 1
+        if src.b[i] == 10:
+            if is_import_line(src, i + 1, end):
+                break
+            end = i + 1
+    let h = new_hash()
+    for j in 0..end:
+        h.add(src.b[j])
+    return command_text(&h.hex())
+
+# Store unit names and unbound use rows only. Each selected .cf was read
+# in discovery order. Negative probes may occur before or after any unit.
+# Native .cfc expansion has additional state, so leave it to Flat.
+def record_imports(fl: &Flat, scope: &ModuleScope, src: &Txt) -> str:
+    if fl.errs != 0 or fl.nunit < 2 or fl.libs.n > 0 or import_probes.size + fl.units.n > slot_limit:
+        return ""
+    let out = StringBuilder.new()
+    out.append(&import_signature(src))
+    out.append(&f"\n{fl.nunit}\n{import_probes.size}\n")
+    if fl.needs_host:
+        out.append("1\n")
+    else:
+        out.append("0\n")
+    out.append(&command_text(&fl.units))
+    let rows = &scope.uses
+    for i in 0..rows.n:
+        let dest = rows.target[i] + 1
+        out.append(&f"{rows.owner[i]} {rows.line[i]} {dest} ")
+        if rows.local[i] >= 0:
+            out.append(&scope.spelling(rows.local[i]))
+        out.append_byte(32)
+        if rows.remote[i] >= 0:
+            out.append(&scope.spelling(rows.remote[i]))
+        out.append_byte(10)
+        if out.size > slot_limit:
+            return ""
+    return out.build()
+
+def index_name(scope: &mut ModuleScope, name: &str) -> int:
+    if len(name) == 0:
+        return -1
+    return scope.names.intern(&txt_of(name))
+
+class ImportIndex:
+    lines: StrBuf
+    stamps: StrBuf
+    first: buf<int>
+    next: buf<int>
+
+    # Preserve the original postorder of uses, including multi-name aliases.
+    # Link just the first row per Coffee import for the expansion walk.
+    def restore(mut self, scope: &mut ModuleScope) -> bool:
+        let n = len(self.first)
+        let last = new_buf(int, n)
+        for i in 4 + n..self.lines.len:
+            let row = split(&self.lines.items[i], " ")
+            if row.len != 5:
+                return False
+            let u = decimal_at(&row.items[0], 0)
+            let line = decimal_at(&row.items[1], 0)
+            let dest = decimal_at(&row.items[2], 0) - 1
+            if u >= n or line < 1 or dest >= n:
+                return False
+            let local = index_name(scope, &row.items[3])
+            let remote = index_name(scope, &row.items[4])
+            scope.uses.add(u, line, local, dest, remote)
+            if dest < 0:
+                continue
+            if last[u] == 0:
+                self.first[u] = scope.uses.n
+            elif scope.uses.line[last[u] - 1] == line:
+                continue
+            else:
+                self.next[last[u] - 1] = scope.uses.n
+            last[u] = scope.uses.n
+        return True
+
+    # Flat copies original spans between imports. Reproduce its line map
+    # and blank lines on repeated edges, without caching any source bodies.
+    def expand(self, fl: &mut Flat, uses: &ModuleRows, src: &Txt) -> bool:
+        let name = txt_of(&self.lines.items[4 + fl.nunit])
+        let u = fl.begin_unit(&name)
+        fl.paths.add_bytes(&module_path(&name, &fl.cwd))
+        fl.src_line = 1
+        fl.enter(u)
+        let start = 0
+        let edge = self.first[u] - 1
+        while edge >= 0:
+            let line = uses.line[edge]
+            let pos = start
+            let ln = fl.src_line
+            while pos < src.n and ln < line:
+                if src.b[pos] == 10:
+                    ln += 1
+                pos += 1
+            if ln != line or not is_import_line(src, pos, src.n):
+                return False
+            fl.copy_lines(src, start, pos)
+            while pos < src.n and src.b[pos] != 10:
+                pos += 1
+            start = pos + 1
+            let dest = uses.target[edge]
+            if dest < fl.nunit:
+                fl.nl()
+            else:
+                if dest != fl.nunit:
+                    return False
+                let file = txt_of(&self.lines.items[4 + dest])
+                let data = read_source(&command_text(&module_path(&file, &fl.cwd)))
+                if data.n < 0 or source_stamp(&data) != self.stamps.items[dest - 1]:
+                    return False
+                if not self.expand(fl, uses, &data):
+                    return False
+                fl.src_line = line + 1
+                fl.enter(u)
+            fl.src_line = line + 1
+            edge = self.next[edge] - 1
+        if start <= src.n:
+            fl.copy_lines(src, start, src.n)
+            fl.nl()
+        return True
+
+def replay_imports(item: &CachedAnalysis, src: &Txt, fl: &mut Flat, scope: &mut ModuleScope) -> bool:
+    let lines = split_lines(&item.graph)
+    if lines.len < 6 or lines.items[0] != import_signature(src):
+        return False
+    let n = decimal_at(&lines.items[1], 0)
+    let size = decimal_at(&lines.items[2], 0)
+    if n < 2 or n + 4 > lines.len or size > len(item.result.probes):
+        return False
+    let probes = str_slice(&item.result.probes, 0, size)
+    let paths = split_lines(&probes)
+    let stamps = StrBuf.new()
+    for i in 0..paths.len:
+        let row = &paths.items[i]
+        if len(*row) == 0:
+            return False
+        if row[0] == '-':
+            if not probe_matches(row):
+                return False
+        else:
+            stamps.push(str_slice(row, 0, 32))
+    if stamps.len != n - 1:
+        return False
+    let links = new_buf(int, lines.len)
+    let index = ImportIndex(lines=lines, stamps=stamps, first=new_buf(int, n), next=links)
+    if not index.restore(scope):
+        return False
+    fl.needs_host = index.lines.items[3] == "1"
+    if not index.expand(fl, &scope.uses, src) or fl.nunit != n:
+        return False
+    import_probes.clear()
+    import_probes.append(&probes)
+    graph_report = f"+{n - 1}"
+    return True
+
+class Snapshot:
+    fl: Flat
+    scope: ModuleScope
+
+def include_snapshot(take fl: Flat, src: &Txt, dir: &Txt, name: &Txt) -> Snapshot:
+    if graph_slot >= 0:
+        let trial = new_flat()
+        let bindings = new_module_scope()
+        if replay_imports(&analysis_cache.slots[graph_slot], src, &mut trial, &mut bindings):
+            trial.windows = fl.windows
+            trial.source_reader = fl.source_reader
+            trial.dirs = copy_txt(&fl.dirs)
+            trial.root = copy_txt(dir)
+            return Snapshot(fl=trial, scope=bindings)
+    fl.root.put_all(dir)
+    let scope = new_module_scope()
+    fl.include_unit(src, dir, name, &mut scope)
+    graph_report = record_imports(&fl, &scope, src)
+    return Snapshot(fl=fl, scope=scope)

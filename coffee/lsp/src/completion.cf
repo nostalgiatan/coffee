@@ -196,7 +196,7 @@ def lsp_bound_receiver(a: &Ast, sc: &Checker, receiver: int) -> bool:
                 return False
     return True
 
-def lsp_completion(fl: &mut Flat, path: &str, text: &str, src: &Txt, offset: int) -> str:
+def lsp_completion(take fl: Flat, path: &str, text: &str, src: &Txt, offset: int) -> str:
     let lo = offset
     let hi = offset
     while lo > 0 and is_ident(src.b[lo - 1]):
@@ -223,20 +223,19 @@ def lsp_completion(fl: &mut Flat, path: &str, text: &str, src: &Txt, offset: int
     if q == tk.count:
         return "[]"
 
-    let scope = new_module_scope()
     let dir = txt_of(&dirname(path))
-    fl.root.put_all(&dir)
     let items = CompletionItems(prefix=str_slice(text, lo, offset), span=location_range(text, lo, hi), seen=StrMap.new(), out=StringBuilder.new())
     items.out.append("[")
     if module_member(&tk, q):
-        fl.include_unit(&probe, &dir, &txt_of(path), &mut scope)
-        if not items.module_members(fl, &mut scope, &probe, &tk, q - 2):
-            items.instance_members(fl, &mut scope, &marker)
+        let snap = include_snapshot(fl, &probe, &dir, &txt_of(path))
+        if not items.module_members(&mut snap.fl, &mut snap.scope, &probe, &tk, q - 2):
+            items.instance_members(&mut snap.fl, &mut snap.scope, &marker)
     else:
-        fl.include_unit(src, &dir, &txt_of(path), &mut scope)
-        scope.collect(fl, &lex_modules(fl), 0)
-        scope.imports(fl)
+        let snap = include_snapshot(fl, src, &dir, &txt_of(path))
+        let tokens = lex_modules(&snap.fl)
+        snap.scope.collect(&mut snap.fl, &tokens, 0)
+        snap.scope.imports(&mut snap.fl)
         items.local_names(&probe, &tk, q)
-        items.visible(&scope)
+        items.visible(&snap.scope)
     items.out.append("]")
     return items.out.build()

@@ -1,0 +1,145 @@
+# Keep only replies and the dependency evidence seen by the front end.
+# The server is serial. On Linux the worker inherits the selected slot
+# read-only and returns its observations with the report.
+from args import Args, command_text
+from cache_bytes import new_hash, cache_digest
+from std.strings import StringBuilder, split_lines, str_slice, ends_with, starts_with
+from std.maps import StrMap
+
+class Analysis:
+    reply: str
+    probes: str
+
+    def import_set(self) -> StrMap:
+        let paths = split_lines(&self.probes)
+        let result = StrMap.new()
+        for i in 0..paths.len:
+            let key = lsp_path(&probe_path(&paths.items[i]))
+            if len(key) > 0:
+                result.put(&key, "")
+        return result
+
+class CachedAnalysis:
+    context: str
+    source: str
+    query: LspQuery
+    offset: int
+    result: Analysis
+    graph: str
+
+class AnalysisCache:
+    slots: buf<CachedAnalysis>
+    count: int
+    next: int
+    runs: int
+    hits: int
+    reused_units: int
+
+    def new() -> AnalysisCache:
+        return AnalysisCache(slots=new_buf(CachedAnalysis, 32), count=0, next=0, runs=0, hits=0, reused_units=0)
+
+let analysis_cache = AnalysisCache.new()
+let slot_limit = 262144
+let graph_slot = -1
+let graph_report = ""
+let import_probes = StringBuilder.new()
+
+# Use the driver's two-lane content fingerprint on packed editor bytes.
+def source_digest(text: &str) -> str:
+    let h = new_hash()
+    for i in 0..len(text):
+        h.add(int(text[i]))
+    h.add(256)
+    return command_text(&h.hex())
+
+def analysis_context(args: &Args, path: &str) -> str:
+    let h = new_hash()
+    h.add_txt(&workspace.cwd)
+    for i in 1..args.n:
+        let arg = args.get(i)
+        # File-valued -I can consult native archives outside source_reader.
+        if ends_with(&command_text(&arg), ".cfc"):
+            return ""
+        h.add_txt(&arg)
+    h.add_txt(&txt_of(path))
+    return command_text(&h.hex())
+
+# Preserve the actual disk spelling (including symlink/..) independently
+# of the normalized editor key. Missing is distinct from an empty file.
+def probe_path(row: &str) -> str:
+    if len(row) > 0 and row[0] == '-':
+        return str_slice(row, 1, len(row))
+    return str_slice(row, 32, len(row))
+
+def source_stamp(data: &Txt) -> str:
+    if data.n < 0:
+        return "-"
+    return command_text(&cache_digest(data))
+
+def probe_matches(row: &str) -> bool:
+    let path = probe_path(row)
+    let key = lsp_path(&path)
+    let stamp = str_slice(row, 0, len(row) - len(path))
+    for i in 0..workspace.count:
+        if workspace.documents[i].path == key:
+            return source_digest(&workspace.documents[i].text) == stamp
+    return lsp_disk_stamp(&path) == stamp
+
+def valid_probes(probes: &str) -> bool:
+    let paths = split_lines(probes)
+    for i in 0..paths.len:
+        if not probe_matches(&paths.items[i]):
+            return False
+    return True
+
+def analyze(args: &Args, path: &str, text: &str, query: LspQuery, offset: int) -> Analysis raises Error:
+    let context = analysis_context(args, path)
+    let source = source_digest(text)
+    graph_slot = -1
+    graph_report = ""
+    # Try the newest entry first. Do not retry old disk snapshots on a miss.
+    for j in 0..analysis_cache.count:
+        let at = (analysis_cache.next + len(analysis_cache.slots) - 1 - j) % len(analysis_cache.slots)
+        let item = &analysis_cache.slots[at]
+        if item.context != context:
+            continue
+        if graph_slot < 0 and len(item.graph) > 0:
+            graph_slot = at
+        if item.query == query and item.offset == offset and item.source == source:
+            if valid_probes(&item.result.probes):
+                analysis_cache.hits += 1
+                return clone item.result
+            # The same dependency just failed validation. Avoid probing it
+            # a third time during graph replay on the cold path.
+            graph_slot = -1
+            break
+    analysis_cache.runs += 1
+    let result = run_snapshot(args, path, text, query, offset)?
+    # A completed diagnostic with findings is reusable. Exceptions and
+    # incomplete host reports never reach this publication point.
+    if starts_with(&graph_report, "+"):
+        analysis_cache.reused_units += decimal_at(&graph_report, 1)
+        graph_report = ""
+    if len(context) > 0 and len(result.reply) + len(result.probes) + len(graph_report) <= slot_limit:
+        let at = analysis_cache.next
+        analysis_cache.slots[at] = CachedAnalysis(context=context, source=source, query=query, offset=offset, result=clone result, graph=clone graph_report)
+        analysis_cache.next = (at + 1) % len(analysis_cache.slots)
+        if analysis_cache.count < len(analysis_cache.slots):
+            analysis_cache.count += 1
+    graph_report = ""
+    return result
+
+def read_source(path: &str) -> Txt:
+    let key = lsp_path(path)
+    for i in 0..workspace.count:
+        if workspace.documents[i].path == key:
+            return txt_of(&workspace.documents[i].text)
+    return lsp_read_disk(path)
+
+def editor_read(file: &Txt) -> Txt:
+    let path = command_text(&module_path(file, &workspace.cwd))
+    let data = read_source(&path)
+    import_probes.append(&source_stamp(&data))
+    import_probes.append(&path)
+    import_probes.append_byte(10)
+    return data

@@ -1,7 +1,8 @@
 # Linux keeps the front end in a forked child with a private stdout.
-from args import Args, read_args, printable
+from args import Args, read_args, printable, command_text
+from cache_bytes import new_hash
 from std.path import path_normalize
-from std.sys import sys_open
+from std.sys import sys_open, sys_read_into
 from std_files import StdFd, std_fs
 from std.io import read_all_fd, write_all_fd
 from std.strings import str_slice
@@ -25,19 +26,42 @@ def lsp_path(path: &str) -> str:
 def lsp_uri(path: &str) -> str:
     return path_uri(path)
 
+def open_source(path: &str) -> StdFd raises Error:
+    let fs = std_fs()?
+    let opened = StdFd(fd=sys_open(path, 2048))
+    if opened.fd < 0 or fs.info(opened.fd, "")?.kind != 32768:
+        raise Error(1, "not a regular source")
+    return opened
+
+# On a hit the parent needs only a digest, never a wide source buffer.
+def lsp_disk_stamp(path: &str) -> str:
+    try:
+        let opened = open_source(path)
+        let bytes = new_buf(u8, 16384)
+        let h = new_hash()
+        while True:
+            let n = sys_read_into(opened.fd, &mut bytes, 0)
+            if n < 0:
+                return "-"
+            if n == 0:
+                break
+            for i in 0..n:
+                h.add(int(bytes[i]))
+        h.add(256)
+        return command_text(&h.hex())
+    except Error as err:
+        return "-"
+
 def lsp_read_disk(path: &str) -> Txt:
     try:
-        let fs = std_fs()
-        let opened = StdFd(fd=sys_open(path, 2048))
-        if opened.fd < 0 or fs.info(opened.fd, "").kind != 32768:
-            raise Error(1, "not a regular source")
+        let opened = open_source(path)
         return txt_of(&read_all_fd(opened.fd))
     except Error as err:
         let missing = new_txt()
         missing.n = -1
         return missing
 
-def analyze(args: &Args, path: &str, text: &str, query: LspQuery, offset: int) -> Analysis raises Error:
+def run_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset: int) -> Analysis raises Error:
     let pipe2 = 59
     let dup3 = 24
     if host_machine() == 62:
@@ -55,9 +79,9 @@ def analyze(args: &Args, path: &str, text: &str, query: LspQuery, offset: int) -
             _exit(2)
         close(output)
         let rc = check_snapshot(args, path, text, query, offset)
-        # Send probes through the private pipe even for a failed check.
-        # Only paths follow the last NUL, so arbitrary excerpts stay intact.
-        if query == LspQuery.Diagnostics and not write_all_fd(1, &("\0" + import_probes.build())):
+        # Frame both metadata sections from the end. Source excerpts can
+        # contain NUL, but neither paths nor the import index can.
+        if not write_all_fd(1, &("\0" + import_probes.build() + "\0" + graph_report)):
             _exit(2)
         _exit(rc)
     close(output)
@@ -76,14 +100,16 @@ def analyze(args: &Args, path: &str, text: &str, query: LspQuery, offset: int) -
         result = waitpid(pid, buf_ptr(status), 0)
     if result != pid or failed or (status[0] != 0 and status[0] != 256):
         raise Error(1, "compiler front end failed")
-    let probes = ""
-    if query == LspQuery.Diagnostics:
-        let start = len(report)
-        while start > 0 and report[start - 1] != 0:
-            start -= 1
-        if start == 0:
-            raise Error(1, "missing compiler import report")
-        probes = str_slice(&report, start, len(report))
-        report = str_slice(&report, 0, start - 1)
+    let end = len(report)
+    while end > 0 and report[end - 1] != 0:
+        end -= 1
+    let start = end - 1
+    while start > 0 and report[start - 1] != 0:
+        start -= 1
+    if start <= 0:
+        raise Error(1, "missing compiler import report")
+    graph_report = str_slice(&report, end, len(report))
+    let probes = str_slice(&report, start, end - 1)
+    report = str_slice(&report, 0, start - 1)
     let reply = snapshot_result(path, text, query, status[0] == 0, &report)
     return Analysis(reply=reply, probes=probes)
