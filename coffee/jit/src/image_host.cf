@@ -1,0 +1,93 @@
+# Linux host operations. CLI, sandbox and process-isolation paths also
+# use the low-level helpers below. Win64 selects a different image_host.
+from files import *
+
+def jit_host_machine() -> int:
+    return host_machine()
+
+def jit_host_os() -> int:
+    return os_linux()
+
+def image_allocate(want: int, size: int) -> int:
+    let flags = load_flags()
+    if want != 0:
+        # MAP_FIXED_NOREPLACE
+        flags += 1048576
+    let base = syscall(sc_mmap(), want, size, load_prot(), flags, -1, 0)
+    if not mapped(base):
+        return 0
+    if want != 0 and base != want:
+        image_release(base, size)
+        return 0
+    return base
+
+def image_release(base: int, size: int) -> void:
+    syscall(sc_munmap(), base, size, 0, 0, 0, 0)
+
+def image_seal(base: int, code: int, ro: int, n: int) -> bool:
+    if code > 0 and sys_mprotect(base, code, 5) != 0:
+        return False
+    if n > 0 and sys_mprotect(base + ro, n, 1) != 0:
+        return False
+    if loader_arch() == arch_riscv64() and syscall(259, base, base + code, 0, 0, 0, 0) != 0:
+        return False
+    return True
+
+# `mmap` flags: private and anonymous; protections: read, write
+def load_flags() -> int:
+    return 34
+
+def load_prot() -> int:
+    return 3
+
+# Is `r` is an address the kernel gave
+def mapped(r: int) -> bool:
+    return r > 0 or r < -4095
+
+# Only the explicit Linux perf option uses its conventional filename.
+def write_perf_map(im: &Image, base: int) -> void:
+    let path = txt_of("/tmp/perf-")
+    path.put_int(syscall(sc_getpid(), 0, 0, 0, 0, 0, 0))
+    path.put(".map")
+    write_jit_map(im, base, &path)
+
+# riscv64 does not make the instruction cache see new code by itself: `riscv_flush_icache` (the system call 259) for the range.
+def flush_icache(addr: int, n: int) -> void:
+    if loader_arch() == arch_riscv64():
+        syscall(259, addr, addr + n, 0, 0, 0, 0)
+
+def sys_mmap(n: int, prot: int, flags: int) -> int:
+    return syscall(sc_mmap(), 0, n, prot, flags, 0 - 1, 0)
+
+def sys_mprotect(addr: int, n: int, prot: int) -> int:
+    return syscall(sc_mprotect(), addr, n, prot, 0, 0, 0)
+
+def sc_mmap() -> int:
+    if loader_arch() != arch_x86_64():
+        return 222
+    return 9
+
+def sc_munmap() -> int:
+    if loader_arch() != arch_x86_64():
+        return 215
+    return 11
+
+def sc_mprotect() -> int:
+    if loader_arch() != arch_x86_64():
+        return 226
+    return 10
+
+def sc_clock_gettime() -> int:
+    if loader_arch() != arch_x86_64():
+        return 113
+    return 228
+
+def sc_getpid() -> int:
+    if loader_arch() != arch_x86_64():
+        return 172
+    return 39
+
+def sc_kill() -> int:
+    if loader_arch() != arch_x86_64():
+        return 129
+    return 62

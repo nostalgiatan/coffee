@@ -6,6 +6,7 @@
 from image import *
 from names import Names, new_names
 from files import *
+from image_host import *
 
 # Embedders can change the compiler target between calls. The loader
 # still runs on the same host. Standalone CLI paths use their own target.
@@ -23,27 +24,8 @@ def loader_arch() -> int:
         return target_arch
     return embed_arch(embed_machine)
 
-
-# `mmap` flags: private and anonymous; protections: read, write
-def load_flags() -> int:
-    return 34
-
-def load_prot() -> int:
-    return 3
-
 def page_round(n: int) -> int:
     return (n + 4095) // 4096 * 4096
-
-# Is `r` is an address the kernel gave
-def mapped(r: int) -> bool:
-    return r > 0 or r < -4095
-
-# Only the explicit Linux perf option uses its conventional filename.
-def write_perf_map(im: &Image, base: int) -> void:
-    let path = txt_of("/tmp/perf-")
-    path.put_int(syscall(sc_getpid(), 0, 0, 0, 0, 0, 0))
-    path.put(".map")
-    write_jit_map(im, base, &path)
 
 # A function extends to the next text symbol.
 def write_jit_map(im: &Image, base: int, path: &Txt) -> bool:
@@ -171,13 +153,9 @@ def export_image(im: &Image, base: int, syms: &mut Exports) -> void:
 # the image calls something `syms` does not define, whose name is then in `missing`. `want` is
 # the address to load at, 0 for any (and a `want` that is taken is a failure).
 def link_image(im: &Image, syms: &Exports, want: int, missing: &mut Txt) -> int:
-    let flags = load_flags()
-    if want != 0:
-        # MAP_FIXED_NOREPLACE
-        flags = flags + 1048576
     let size = page_round(im.total + 1)
-    let base = syscall(sc_mmap(), want, size, load_prot(), flags, 0 - 1, 0)
-    if not mapped(base) or (want != 0 and base != want):
+    let base = image_allocate(want, size)
+    if base == 0:
         return 0
     copy_in(base, &im.b)
     for k in 0..im.nimp:
@@ -185,16 +163,13 @@ def link_image(im: &Image, syms: &Exports, want: int, missing: &mut Txt) -> int:
         let a = syms.find(&w)
         if a == 0:
             missing.put_all(&w)
-            syscall(sc_munmap(), base, size, 0, 0, 0, 0)
+            image_release(base, size)
             return 0
         poke64(base + im.imp_slot[k], a)
     # the code and the stubs: read and execute; the rodata: read; the data and the slots stay read and write
-    if sys_mprotect(base, im.rx_end, 5) != 0:
-        syscall(sc_munmap(), base, size, 0, 0, 0, 0)
+    if not image_seal(base, im.rx_end, im.ro_at, im.ro_end - im.ro_at):
+        image_release(base, size)
         return 0
-    flush_icache(base, im.rx_end)
-    if im.ro_end > im.ro_at:
-        sys_mprotect(base + im.ro_at, im.ro_end - im.ro_at, 1)
     return base
 
 # The image in memory: its address, or 0 when the system refused. It may not call anything outside.
@@ -221,44 +196,3 @@ def copy_in(base: int, t: &Txt) -> void:
     while k < t.n:
         poke8(base + k, t.b[k])
         k = k + 1
-
-# riscv64 does not make the instruction cache see new code by itself: `riscv_flush_icache` (the system call 259) for the range.
-def flush_icache(addr: int, n: int) -> void:
-    if loader_arch() == arch_riscv64():
-        syscall(259, addr, addr + n, 0, 0, 0, 0)
-
-def sys_mmap(n: int, prot: int, flags: int) -> int:
-    return syscall(sc_mmap(), 0, n, prot, flags, 0 - 1, 0)
-
-def sys_mprotect(addr: int, n: int, prot: int) -> int:
-    return syscall(sc_mprotect(), addr, n, prot, 0, 0, 0)
-
-def sc_mmap() -> int:
-    if loader_arch() != arch_x86_64():
-        return 222
-    return 9
-
-def sc_munmap() -> int:
-    if loader_arch() != arch_x86_64():
-        return 215
-    return 11
-
-def sc_mprotect() -> int:
-    if loader_arch() != arch_x86_64():
-        return 226
-    return 10
-
-def sc_clock_gettime() -> int:
-    if loader_arch() != arch_x86_64():
-        return 113
-    return 228
-
-def sc_getpid() -> int:
-    if loader_arch() != arch_x86_64():
-        return 172
-    return 39
-
-def sc_kill() -> int:
-    if loader_arch() != arch_x86_64():
-        return 129
-    return 62
