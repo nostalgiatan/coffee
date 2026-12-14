@@ -1,0 +1,132 @@
+# The host executes the tools. The target selects imports, ABI and output.
+# Keep this value local to each compile request and editor snapshot.
+from target_system import *
+from txt import *
+
+def config_name_byte(c: int) -> bool:
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_' or c == '-' or c == '.'
+
+class BuildConfig:
+    host_system: int
+    host_cpu: str
+    system: int
+    cpu: str
+    ms: bool
+    extensions: int
+    features: Txt
+    debug: bool
+    test: bool
+
+    def host(mut self, system_id: int, cpu: str) -> void:
+        self.host_system = system_id
+        self.host_cpu = clone cpu
+        self.system = system_id
+        self.cpu = clone cpu
+        self.ms = system_id == os_windows() and cpu == "x86_64"
+        self.extensions = 0
+
+    # Only commit a complete name. An invalid request cannot partially
+    # change the frontend or leave the previous backend in a new mode.
+    def select(mut self, name: &Txt) -> bool:
+        let arch = new_txt()
+        let tail = new_txt()
+        let suffix = False
+        for i in 0..name.n:
+            if suffix:
+                tail.put_byte(name.b[i])
+            elif name.b[i] == '-':
+                suffix = True
+            else:
+                arch.put_byte(name.b[i])
+        let system_id = os_linux()
+        let ext = 0
+        let cpu = "x86_64"
+        if arch.is("wasm32") and tail.is("none"):
+            cpu = "wasm32"
+            system_id = os_none()
+        elif tail.is("linux") and (arch.is("loongarch64") or arch.is("mips64el") or arch.is("ppc64le")):
+            cpu = "loongarch64"
+            if arch.is("mips64el"):
+                cpu = "mips64el"
+            if arch.is("ppc64le"):
+                cpu = "ppc64le"
+        else:
+            if arch.is("aarch64"):
+                cpu = "aarch64"
+            elif arch.is("riscv64"):
+                cpu = "riscv64"
+            elif not arch.is("x86_64"):
+                return False
+            if tail.is("freebsd"):
+                system_id = os_freebsd()
+            elif tail.is("none"):
+                system_id = os_none()
+            elif cpu != "riscv64" and tail.is("macos"):
+                system_id = os_macos()
+            elif (cpu != "riscv64" and tail.is("windows")) or name.is("x86_64-windows-gnu"):
+                system_id = os_windows()
+            elif name.is("riscv64-linux-rva22"):
+                ext = 3
+            elif name.is("riscv64-linux-rva23"):
+                ext = 7
+            elif suffix and not tail.is("linux") and not name.is("x86_64-linux-ms"):
+                return False
+        self.system = system_id
+        self.ms = name.is("x86_64-linux-ms") or (cpu == "x86_64" and system_id == os_windows())
+        self.cpu = take cpu
+        self.extensions = ext
+        return True
+
+    def format(self) -> str:
+        if self.cpu == "wasm32":
+            return "wasm"
+        if self.system == os_windows():
+            return "pe"
+        if self.system == os_macos():
+            return "macho"
+        return "elf"
+
+    def abi(self) -> str:
+        if self.cpu == "wasm32":
+            return "wasm"
+        if self.ms:
+            return "win64"
+        if self.cpu == "aarch64":
+            if self.system == os_windows():
+                return "winarm64"
+            if self.system == os_macos():
+                return "darwinpcs"
+            return "aapcs64"
+        if self.cpu == "riscv64":
+            return "lp64d"
+        return "sysv"
+
+    def add_features(mut self, names: &Txt) -> bool:
+        let start = 0
+        for i in 0..names.n + 1:
+            if i == names.n or names.b[i] == ',':
+                if i == start:
+                    return False
+                start = i + 1
+            elif not config_name_byte(names.b[i]):
+                return False
+        if self.features.n > 0:
+            self.features.put_byte(',')
+        self.features.put_all(names)
+        return True
+
+    def feature(self, name: &str) -> bool:
+        let start = 0
+        for i in 0..self.features.n + 1:
+            if i == self.features.n or self.features.b[i] == ',':
+                if i - start == len(name):
+                    let p = start
+                    while p < i and self.features.b[p] == int(name[p - start]):
+                        p += 1
+                    if p == i:
+                        return True
+                start = i + 1
+        return False
+
+def new_build_config() -> BuildConfig:
+    return BuildConfig(host_system=os_linux(), host_cpu="x86_64", system=os_linux(), cpu="x86_64", ms=False, extensions=0, features=new_txt(), debug=False, test=False)

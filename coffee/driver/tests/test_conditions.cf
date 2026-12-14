@@ -1,0 +1,41 @@
+# Exercise real module discovery and the incremental manifest with one cache.
+from cstr import *
+from files import *
+from flat import *
+from libc import system of c
+
+def run_choice(options: str, result: int) -> bool:
+    let rc = system(f"coffee2 entry.cf --static -j 1 --verify --incremental cache {options} -o app >build.log 2>&1")
+    if rc != 0 or system("./app") != result * 256:
+        say(txt_str(&read_file(&txt_of("build.log"))))
+        return False
+    return True
+
+def rejects(src: str, flags: str) -> bool:
+    write_file(&txt_of("bad.cf"), &txt_of(&src))
+    let status = system(f"coffee2 bad.cf {flags} --emit-flat -o bad.flat >build.log 2>&1")
+    return (status == 256 or status == 512) and read_file(&txt_of("bad.flat")).n < 0
+
+def main() -> int:
+    let code = "/*\nwhen nonsense:\n    from missing import *\n*/\nwhen target.os == \"windows\":\n    from missing import item\nelif host.os == \"linux\" and (not build.test or build.debug):\n    from selected import *\nelse:\n    def item() -> int: return 76\n\ndef main() -> int:\n    let s = \"when build.feature\"\n    when build.feature(\"fast\"):\n        when target.pointer_bits == 64:\n            return item() + 1\n        else:\n            return absent()\n    else:\n        return item()\n"
+    write_file(&txt_of("entry.cf"), &txt_of(&code))
+    let dep = "when build.feature(\"fast\"):\r\n    def item() -> int: return 41\r\nelse:\r\n    def item() -> int: return 22\r\n"
+    write_file(&txt_of("selected.cf"), &txt_of(&dep))
+    if not run_choice("", 22) or not run_choice("--features=fast,other", 42) or not run_choice("--features=fast,other", 42):
+        return 1
+    let log = read_file(&txt_of("build.log"))
+    if find_in(&log, 0, log.n, "manifest hit") < 0:
+        return 2
+    if not run_choice("--features=faster", 22) or not run_choice("--test --features=fast", 77):
+        return 3
+    let cross = "when target.arch == \"aarch64\" and target.format == \"pe\" and host.os != \"windows\":\n    def chosen() -> int: return 10\nelse:\n    from missing import item\n"
+    write_file(&txt_of("cross.cf"), &txt_of(&cross))
+    if system("coffee2 cross.cf --target=aarch64-windows --emit-obj -o check.obj") != 0:
+        return 4
+    if not rejects("when target.typo == \"win\":\n    let n = 0\n", "") or not rejects("when xarget.os == \"win\":\n    let n = 0\n", ""):
+        return 5
+    if not rejects("when True:\nlet n = 0\n", "") or not rejects("when False:\n", "") or not rejects("let n = 0\n", "--features=a,,b"):
+        return 6
+    if not rejects("when True:\n    let n = 0\nelif build.feature(3):\n    let n = 1\n", ""):
+        return 7
+    return 0

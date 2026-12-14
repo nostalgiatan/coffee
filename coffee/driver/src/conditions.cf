@@ -1,0 +1,216 @@
+# Select complete suites before resolving imports. The normal lexer owns
+# comments, literal boundaries and continuations. No identifier substitution.
+from build_config import *
+from lexer import *
+from cstr import *
+
+# The common path needs no second token stream.
+def may_have_when(src: &Txt) -> bool:
+    let p = 0
+    while p + 4 < src.n:
+        while p < src.n and src.b[p] == 32:
+            p += 1
+        if p + 4 < src.n and src.b[p] == 'w' and keyword_matches(&src.b, p, 4, "when") and (src.b[p + 4] == 32 or src.b[p + 4] == 9):
+            return True
+        while p < src.n and src.b[p] != 10:
+            p += 1
+        p += 1
+    return False
+
+def when_word(src: &Txt, t: &Tokens, at: int, text: &str) -> bool:
+    return at >= 0 and at < t.count and t.end[at] - t.start[at] == len(text) and src.b[t.start[at]] == int(text[0]) and keyword_matches(&src.b, t.start[at], len(text), text)
+
+def when_string(src: &Txt, t: &Tokens, at: int) -> str:
+    if t.kind_at(at) != int(Tk.Str) or t.end[at] - t.start[at] < 3:
+        return ""
+    for i in t.start[at] + 1..t.end[at] - 1:
+        if not config_name_byte(src.b[i]):
+            return ""
+    return span_str(src, t.start[at] + 1, t.end[at] - 1)
+
+def when_truth(flag: bool) -> int:
+    if flag:
+        return 1
+    return 0
+
+# A closed vocabulary avoids accidentally treating misspelled fields as false.
+# Return -1 for invalid conditions, even in an unselected branch.
+def when_atom(cfg: &BuildConfig, src: &Txt, t: &Tokens, lo: int, hi: int) -> int:
+    if hi == lo + 1:
+        if t.kind[lo] == int(Tk.KwTrue):
+            return 1
+        if t.kind[lo] == int(Tk.KwFalse):
+            return 0
+    if hi < lo + 3 or t.kind[lo + 1] != int(Tk.Dot):
+        return -1
+    let field = lo + 2
+    if when_word(src, t, lo, "build"):
+        if hi == lo + 3:
+            if when_word(src, t, field, "debug"):
+                return when_truth(cfg.debug)
+            if when_word(src, t, field, "test"):
+                return when_truth(cfg.test)
+        if hi == lo + 6 and when_word(src, t, field, "feature") and t.kind[lo + 3] == int(Tk.LParen) and t.kind[lo + 5] == int(Tk.RParen):
+            let key = when_string(src, t, lo + 4)
+            if len(key) > 0:
+                return when_truth(cfg.feature(&key))
+        return -1
+    if hi != lo + 5 or (t.kind[lo + 3] != int(Tk.EqEq) and t.kind[lo + 3] != int(Tk.NotEq)):
+        return -1
+    let value = when_string(src, t, lo + 4)
+    let actual = ""
+    if when_word(src, t, lo, "host"):
+        if when_word(src, t, field, "arch"):
+            actual = clone cfg.host_cpu
+        elif when_word(src, t, field, "os"):
+            actual = platform_directory(cfg.host_system)
+    elif when_word(src, t, lo, "target"):
+        if when_word(src, t, field, "arch"):
+            actual = clone cfg.cpu
+        elif when_word(src, t, field, "os"):
+            actual = platform_directory(cfg.system)
+        elif when_word(src, t, field, "format"):
+            actual = cfg.format()
+        elif when_word(src, t, field, "abi"):
+            actual = cfg.abi()
+        elif when_word(src, t, field, "endian"):
+            actual = "little"
+        elif when_word(src, t, field, "pointer_bits") and t.kind[lo + 4] == int(Tk.Int):
+            actual = "64"
+            if cfg.cpu == "wasm32":
+                actual = "32"
+            value = span_str(src, t.start[lo + 4], t.end[lo + 4])
+    if len(actual) == 0 or len(value) == 0:
+        return -1
+    return when_truth((actual == value) == (t.kind[lo + 3] == int(Tk.EqEq)))
+
+def when_eval(cfg: &BuildConfig, src: &Txt, t: &Tokens, lo: int, hi: int, depth: int) -> int:
+    if depth >= 64 or lo >= hi:
+        return -1
+    let parens = 0
+    let cut = -1
+    for q in lo..hi:
+        let k = int(t.kind[q])
+        if k == int(Tk.LParen):
+            parens += 1
+        elif k == int(Tk.RParen):
+            parens -= 1
+            if parens < 0:
+                return -1
+        elif parens == 0 and (k == int(Tk.Or) or (k == int(Tk.And) and cut < 0)):
+            cut = q
+    if parens != 0:
+        return -1
+    if cut >= 0:
+        let left = when_eval(cfg, src, t, lo, cut, depth + 1)
+        let right = when_eval(cfg, src, t, cut + 1, hi, depth + 1)
+        if left < 0 or right < 0:
+            return -1
+        if t.kind[cut] == int(Tk.And):
+            return left & right
+        return left | right
+    if t.kind[lo] == int(Tk.Not):
+        let v = when_eval(cfg, src, t, lo + 1, hi, depth + 1)
+        if v < 0:
+            return -1
+        return 1 - v
+    if t.kind[lo] == int(Tk.LParen) and t.kind[hi - 1] == int(Tk.RParen):
+        return when_eval(cfg, src, t, lo + 1, hi - 1, depth + 1)
+    return when_atom(cfg, src, t, lo, hi)
+
+# Remove the indentation introduced by selected suites. Keep physical line
+# starts and CRLF intact so source maps and diagnostics retain line numbers.
+def when_line(dst: &mut Txt, lo: int, hi: int, shift: int) -> void:
+    let end = hi
+    if end > lo and dst.b[end - 1] == 13:
+        end -= 1
+    let n = shift
+    if n < 0 or n > end - lo:
+        n = end - lo
+    if n > 0:
+        for i in lo..end - n:
+            dst.b[i] = dst.b[i + n]
+        for i in end - n..end:
+            dst.b[i] = 32
+
+def when_error(name: &Txt, line: int, why: str) -> Txt:
+    say(f"{txt_str(name)}:{line}: error: {why}\n")
+    return Txt(b=new_buf(int, 0), n=-1)
+
+def select_suites(cfg: &BuildConfig, src: &Txt, name: &Txt) -> Txt:
+    let t = lex_bytes(&src.b, src.n)
+    let out = copy_txt(src)
+    let columns = new_buf(int, 128)
+    let shifts = new_buf(int, 128)
+    let taken = new_buf(bool, 128)
+    let closed = new_buf(bool, 128)
+    let active = new_buf(bool, 128)
+    active[0] = True
+    let depth = 0
+    let pending = 0
+    let pos = 0
+    let q = 0
+    let line = 1
+    let logical = True
+    let wildcard = False
+    while pos < src.n:
+        let end = pos
+        while end < src.n and src.b[end] != 10:
+            end += 1
+        let first = q
+        while first < t.count and t.line[first] <= line and (t.kind[first] == int(Tk.Newline) or t.kind[first] == int(Tk.Indent) or t.kind[first] == int(Tk.Dedent) or t.kind[first] == int(Tk.Eof)):
+            first += 1
+        q = first
+        while q < t.count and t.line[q] == line and t.kind[q] != int(Tk.Newline) and t.kind[q] != int(Tk.Eof):
+            if t.kind[q] == int(Tk.Error):
+                return when_error(name, line, "invalid token or indentation in conditional source")
+            q += 1
+        let header = False
+        let shift = 0
+        if q > first and (logical or wildcard):
+            let indent = int(t.col[first]) - 1
+            let branch = t.kind[first] == int(Tk.KwElif) or t.kind[first] == int(Tk.KwElse)
+            if pending > 0:
+                if indent <= columns[depth]:
+                    return when_error(name, pending, "expected an indented conditional suite")
+                shifts[depth] = shifts[depth - 1] + indent - columns[depth]
+                pending = 0
+            while depth > 0 and (indent < columns[depth] or (indent == columns[depth] and not branch)):
+                depth -= 1
+            let start = when_word(src, &t, first, "when") and t.kind_at(first + 1) != int(Tk.Assign) and t.end[first] < end and src.b[t.end[first]] == 32
+            if start or (branch and depth > 0 and indent == columns[depth]):
+                if start:
+                    if depth >= 127:
+                        return when_error(name, line, "conditional nesting limit exceeded")
+                    depth += 1
+                    columns[depth] = indent
+                    taken[depth] = False
+                    closed[depth] = False
+                if closed[depth] or t.kind[q - 1] != int(Tk.Colon):
+                    return when_error(name, line, "invalid conditional branch")
+                let value = 1
+                if t.kind[first] == int(Tk.KwElse):
+                    closed[depth] = True
+                    if q != first + 2:
+                        value = -1
+                else:
+                    value = when_eval(cfg, src, &t, first + 1, q - 1, 0)
+                if value < 0:
+                    return when_error(name, line, "invalid when condition")
+                active[depth] = active[depth - 1] and not taken[depth] and value == 1
+                taken[depth] = taken[depth] or value == 1
+                pending = line
+                header = True
+            else:
+                shift = shifts[depth]
+        if header or not active[depth]:
+            shift = -1
+        when_line(&mut out, pos, end, shift)
+        if q > first:
+            logical = t.kind_at(q) == int(Tk.Newline)
+            wildcard = t.kind[q - 1] == int(Tk.Star) and when_word(src, &t, first, "from")
+        pos = end + 1
+        line += 1
+    if pending > 0:
+        return when_error(name, pending, "expected an indented conditional suite")
+    return out

@@ -8,6 +8,15 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Compile-time selection
+
+The [driver test](../../coffee/driver/tests/test_conditions.cf) builds the
+same entry with different feature sets, test mode and a shared cache. It
+checks results and a subsequent manifest hit, CRLF, nested suites, inactive
+missing imports, target and host separation, and invalid conditions. The
+first seed with this grammar reached a byte-identical fixed point before
+the compiler itself started using conditional imports.
+
 ## Linkers, native hosts and suspended owners · 2026-12-14
 
 On Linux x86-64 the two self-built generations were identical, with SHA-256

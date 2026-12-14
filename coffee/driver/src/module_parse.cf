@@ -1,6 +1,7 @@
 # Per-source parse cache. Store only the original import tokens. A resolved
 # path, an alias target or a symbol spelling depends on the rest of the graph.
 from cache_bytes import *
+from conditions import may_have_when
 from libc import read, close of c
 
 # Only the command-line driver opts into packed reads. An editor's source
@@ -61,13 +62,16 @@ class ModuleCache:
             self.probes.put_all(path)
             self.probes.put_byte(10)
 
-    def lookup_imports(mut self, path: &Txt, digest: &Txt, size: int, file: &mut Txt, key: &mut Txt) -> Tokens:
+    def record_source(mut self, path: &Txt, digest: &Txt) -> void:
         if self.context.n > 0:
             self.sources.put_all(digest)
             self.probes.put_byte('+')
             self.probes.put_all(digest)
             self.probes.put_all(path)
             self.probes.put_byte(10)
+
+    def lookup_imports(mut self, path: &Txt, digest: &Txt, size: int, file: &mut Txt, key: &mut Txt) -> Tokens:
+        self.record_source(path, digest)
         file.put_all(&cache_path(&self.dir, &cache_digest(path), ".imports"))
         key.put_all(&self.compiler)
         key.put_all(digest)
@@ -98,6 +102,10 @@ class ModuleCache:
         let hit = self.lookup_imports(path, &h.hex(), raw.n, &mut file, &mut key)
         if hit.count == 0:
             raw.widen(raw.n, prefix)
+            # Only cache unconditional prefixes. A zero count asks Flat
+            # to evaluate the original text under this request's config.
+            if may_have_when(prefix):
+                return new_tokens()
             return parse_module_imports(prefix, &file, &key)
         let end = 0
         # The synthetic EOF is relative to the whole file, not the prefix.

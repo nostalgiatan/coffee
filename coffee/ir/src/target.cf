@@ -1,6 +1,7 @@
 # The target CPU selects instruction generation. The target system selects
 # the platform modules, object format and available runtime independently.
 from target_system import *
+from build_config import *
 from macho import *
 from txt import *
 from gen import *
@@ -77,37 +78,17 @@ def select_machine(cpu: int, system_id: int, ms_abi: bool, extensions: int) -> i
 
 # Recognize complete triples. An unknown name leaves the current target intact.
 def set_target(name: &Txt) -> int:
-    if name.is("x86_64-linux-ms"):
-        return select_machine(arch_x86_64(), os_linux(), True, 0)
-    if name.is("riscv64-linux-rva22"):
-        return select_machine(arch_riscv64(), os_linux(), False, 3)
-    if name.is("riscv64-linux-rva23"):
-        return select_machine(arch_riscv64(), os_linux(), False, 7)
-    let cpu = arch_x86_64()
-    let suffix = 7
-    if has_prefix(name, "aarch64-") or name.is("aarch64"):
-        cpu = arch_aarch64()
-        suffix = 8
-    elif has_prefix(name, "riscv64-") or name.is("riscv64"):
-        cpu = arch_riscv64()
-        suffix = 8
-    elif not has_prefix(name, "x86_64-") and not name.is("x86_64"):
+    let cfg = new_build_config()
+    if not cfg.select(name):
         return 1
-    let system_name = new_txt()
-    for i in suffix..name.n:
-        system_name.put_byte(name.b[i])
-    if name.n < suffix or system_name.is("linux"):
-        return select_machine(cpu, os_linux(), False, 0)
-    if system_name.is("freebsd"):
-        return select_machine(cpu, os_freebsd(), False, 0)
-    if system_name.is("none"):
-        return select_machine(cpu, os_none(), False, 0)
-    if cpu != arch_riscv64():
-        if system_name.is("macos"):
-            return select_machine(cpu, os_macos(), False, 0)
-        if system_name.is("windows") or (cpu == arch_x86_64() and system_name.is("windows-gnu")):
-            return select_machine(cpu, os_windows(), cpu == arch_x86_64(), 0)
-    return 1
+    let cpu = arch_x86_64()
+    if cfg.cpu == "aarch64":
+        cpu = arch_aarch64()
+    elif cfg.cpu == "riscv64":
+        cpu = arch_riscv64()
+    elif cfg.cpu != "x86_64":
+        return 1
+    return select_machine(cpu, cfg.system, cfg.ms, cfg.extensions)
 
 # Apple and Windows have distinct conventions for unnamed arguments.
 # Restrict the public boundary to fixed signatures passed in registers.

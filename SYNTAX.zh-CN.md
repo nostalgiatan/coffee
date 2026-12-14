@@ -472,6 +472,25 @@ f"Hello {name}, you are {age} years old!"
 
 ## 控制流
 
+### 编译期选择
+
+```coffee
+when target.os == "windows":
+    from win_io import read
+elif target.os == "linux":
+    from posix_io import read
+
+def batch_size() -> int:
+    when build.test or build.feature("small"):
+        return 4
+    else:
+        return 256
+```
+
+`when` 条件写在一行，用缩进组织分支，可在模块或语句中嵌套。只解析首个匹配分支的依赖、声明和语句。所有分支都要满足词法与条件表达式规则，导入限模块作用域，选择后的函数体必须有效。
+
+支持布尔字面量、括号、`and`、`or`、`not`、`==` 和 `!=`。用双引号字符串比较 `target.os`、`target.arch`、`target.abi`、`target.format`、`target.endian`、`host.os` 和 `host.arch`，用整数比较 `target.pointer_bits`。host 是运行编译器的环境，target 是程序运行的环境。用 `-g`、`--test` 和 `--features=small,trace` 设置 `build.debug`、`build.test` 和 `build.feature("small")`。条件不执行任意函数，也不读取环境变量。
+
 ### if 语句
 
 ```coffee

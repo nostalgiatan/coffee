@@ -5,6 +5,7 @@ from module_parse import *
 from static_cfc import *
 from timing import *
 from target_system import *
+from conditions import *
 
 # A repeated .cf edge has an existing target and empty text. Otherwise
 # the winning file is in raw (command line) or text (source callback).
@@ -17,6 +18,8 @@ def new_module_search() -> ModuleSearch:
     return ModuleSearch(path=Txt(b=new_buf(int, 64), n=0), target=-1, raw=no_module_bytes())
 
 class Flat:
+    cfg: BuildConfig
+    conditional: bool
     modules: ModuleCache
     # Target OS of std.platform.*, independent of the build host.
     platform: int
@@ -341,12 +344,26 @@ class Flat:
         return new_tokens()
 
     def include_unit(mut self, src: &Txt, dir: &Txt, name: &Txt, scope: &mut ModuleScope) -> void:
+        if may_have_when(src):
+            if self.modules.dir.n > 0:
+                self.modules.record_source(name, &cache_digest(src))
+            self.include_selected(src, dir, name, scope)
+            return
         let tk = new_tokens()
         if self.modules.dir.n > 0:
             tk = self.modules.imports(name, src)
         else:
             tk = import_prefix(src)
         self.include_parsed(src, dir, name, scope, &tk, &no_module_bytes())
+
+    def include_selected(mut self, src: &Txt, dir: &Txt, name: &Txt, scope: &mut ModuleScope) -> void:
+        self.conditional = True
+        let selected = select_suites(&self.cfg, src, name)
+        if selected.n < 0:
+            self.count_error()
+            return
+        let tk = import_prefix(&selected)
+        self.include_parsed(&selected, dir, name, scope, &tk, &no_module_bytes())
 
     def include_parsed(mut self, src: &Txt, dir: &Txt, name: &Txt, scope: &mut ModuleScope, tk: &Tokens, raw: &ModuleBytes) -> void:
         let parent = self.cur_unit
@@ -378,7 +395,10 @@ class Flat:
         let target = self.nunit
         if result.raw.n >= 0:
             let tk = self.modules.packed_imports(&result.path, &result.raw, &mut text)
-            self.include_parsed(&text, &found, &result.path, scope, &tk, &result.raw)
+            if tk.count == 0:
+                self.include_selected(&text, &found, &result.path, scope)
+            else:
+                self.include_parsed(&text, &found, &result.path, scope, &tk, &result.raw)
         else:
             self.include_unit(&text, &found, &result.path, scope)
         return target
@@ -493,7 +513,7 @@ def count_lines(t: &Txt) -> int:
 def new_flat() -> Flat:
     let reader = def(path: &Txt) -> Txt:
         return read_file(path)
-    return Flat(platform=os_linux(), source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), seg_tail=new_buf(int, 0), src_line=1, nseg=0, lines=0, cur_unit=-1)
+    return Flat(cfg=new_build_config(), conditional=False, platform=os_linux(), source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), seg_tail=new_buf(int, 0), src_line=1, nseg=0, lines=0, cur_unit=-1)
 
 def module_path(path: &Txt, cwd: &Txt) -> Txt:
     # Use the same key for e.g. ./pkg/x.cf and pkg//x.cf. Preserve ".."

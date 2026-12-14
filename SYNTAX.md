@@ -631,6 +631,35 @@ numeric conversions from `coffee/rt/src/fmt.cf` as needed.
 
 ## Control flow
 
+### Compile-time selection
+
+```coffee
+when target.os == "windows":
+    from win_io import read
+elif target.os == "linux":
+    from posix_io import read
+
+def batch_size() -> int:
+    when build.test or build.feature("small"):
+        return 4
+    else:
+        return 256
+```
+
+Write a single-line `when` header and an indented suite. Nest suites at
+module or statement scope. Only the first matching branch contributes
+imports, declarations and executable statements. All branches need valid
+lexical structure and conditions. Keep imports at module scope. A selected
+suite inside a function must leave a valid function body.
+
+Use `True`, `False`, `and`, `or`, `not`, parentheses, `==` and `!=`.
+Compare `target.os`, `target.arch`, `target.format` (elf, pe, macho, wasm),
+`target.abi`, `target.endian`, `host.os` and `host.arch` with double-quoted
+names. Compare `target.pointer_bits` with an integer. The host runs the
+compiler. The target runs the result. Use `-g` for `build.debug`, `--test`
+for `build.test` and `--features=small,trace` for exact feature membership.
+Conditions cannot invoke arbitrary functions or read environment variables.
+
 <a id="if-语句"></a>
 
 ### `if` statements
