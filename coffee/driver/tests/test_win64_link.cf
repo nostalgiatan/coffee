@@ -43,16 +43,17 @@ class Image:
 
     # Walk each DLL's lookup table, allowing FirstThunk itself as the
     # lookup table. Unbound 64-bit IAT entries must agree including the NUL.
-    def imports(self, e: &Txt, start: int, size: int) -> bool:
+    def imports(self, e: &Txt, start: int, size: int, winsock: bool) -> bool:
         let base = self.offset(e, start, size, 0)
         if base < 0 or self.iat_size < 16 or self.iat_size % 8 != 0 or self.offset(e, self.iat, self.iat_size, 0) < 0:
             return False
+        let found_wsa = False
         let found_puts = False
         let found_strlen = False
         for i in 0..size // 20:
             let d = base + 20 * i
             if rd64(e, d) == 0 and rd64(e, d + 8) == 0 and rd32(e, d + 16) == 0:
-                return found_puts and found_strlen
+                return found_puts and found_strlen and found_wsa == winsock
             let dll = self.name(e, rd32(e, d + 12), True)
             let slot = rd32(e, d + 16)
             let lookup = rd32(e, d)
@@ -83,6 +84,10 @@ class Image:
                     let symbol = self.name(e, hint + 2, False)
                     if symbol.n == 0:
                         return False
+                    if dll.is("ws2_32.dll"):
+                        if not winsock:
+                            return False
+                        found_wsa = found_wsa or symbol.is("WSACleanup")
                     if dll.is("msvcrt.dll"):
                         found_puts = found_puts or symbol.is("puts")
                         found_strlen = found_strlen or symbol.is("strlen")
@@ -90,7 +95,7 @@ class Image:
                 slot += 8
         return False
 
-def inspect(e: &Txt) -> str:
+def inspect(e: &Txt, winsock: bool) -> str:
     if e.n < 64 or rd16(e, 0) != 0x5a4d:
         return "DOS header"
     let pe = rd32(e, 60)
@@ -144,12 +149,12 @@ def inspect(e: &Txt) -> str:
     let p = Image(table=table, count=count, iat=rd32(e, opt + 208), iat_size=rd32(e, opt + 212))
     if p.offset(e, rd32(e, opt + 16), 1, 0x20000000) < 0:
         return "entry point outside executable bytes"
-    if not p.imports(e, rd32(e, opt + 120), rd32(e, opt + 124)):
+    if not p.imports(e, rd32(e, opt + 120), rd32(e, opt + 124), winsock):
         return "import descriptors, MSVCRT puts/strlen or IAT"
     return ""
 
 def check(path: &Txt) -> int:
-    let reason = inspect(&read_file(path))
+    let reason = inspect(&read_file(path), False)
     if len(reason) != 0:
         say(f"MISS {txt_str(path)}: {reason}\n")
         return 1
@@ -209,6 +214,19 @@ def write_error() -> int:
         return 1
     return 0
 
+# Resolve a second DLL without an external tool and keep unknown names out.
+def winsock_import() -> int:
+    let declarations = "c def WSACleanup() -> int(4)+:\nc def unknown_wsa_call() -> int:\n"
+    let sample = "from ws2_32 import WSACleanup of c\nfrom libc import puts, strlen of c\ndef main() -> int:\n    return WSACleanup() + puts(\"ok\") + strlen(\"ok\")\n"
+    if not write_complete(&txt_of("win64_link/ws2_32.cfc"), &txt_of(&declarations)) or not write_complete(&txt_of("win64_link/wsa.cf"), &txt_of(&sample)):
+        return 1
+    let path = txt_of("win64_link/wsa.exe")
+    remove_file(&path)
+    if build("wsa", "--no-cc", "wsa.exe", "wsa") != 0 or len(inspect(&read_file(&path), True)) != 0:
+        say("MISS Winsock imports, see win64_link/wsa.log\n")
+        return 1
+    return rejected("bad_wsa", "from ws2_32 import unknown_wsa_call of c\ndef main() -> int:\n    return unknown_wsa_call()\n")
+
 def prepare() -> bool:
     if system("mkdir -p win64_link") != 0:
         return False
@@ -237,4 +255,4 @@ def main() -> int:
         return failed
     failed += rejected("no_main", "def helper() -> int:\n    return 4\n")
     failed += rejected("unresolved", "from unknown import coffee_unresolved_win64 of c\n\ndef main() -> int:\n    return coffee_unresolved_win64()\n")
-    return failed + write_error()
+    return failed + winsock_import() + write_error()

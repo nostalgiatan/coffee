@@ -91,6 +91,62 @@ def binding_equal(data: &Txt, p: int, want: &Txt, start: int) -> bool:
             return False
     return True
 
+# A fresh rewrite and a replay both produce (old start, old end, new end)
+# triples in source order. They are local to this expansion, never persisted.
+def binding_move(moves: &mut Col, lo: int, hi: int, after: int) -> void:
+    moves.push(lo)
+    moves.push(hi)
+    moves.push(after)
+
+# Preserve the original layout only for whole identifier-to-identifier
+# substitutions. A qualified name, interpolation, keyword or quote boundary
+# can change tokenization. On any mismatch the caller discards the table.
+def move_identifiers(tk: &mut Tokens, out: &Txt, moves: &Col) -> bool:
+    if moves.n == 0:
+        return True
+    if out.n >= 4294967295:
+        return False
+    let q = 0
+    let hi = tk.count
+    while q < hi:
+        let mid = (q + hi) // 2
+        if tk.end[mid] <= moves.b[0]:
+            q = mid + 1
+        else:
+            hi = mid
+    let i = 0
+    let shift = 0
+    let line = -1
+    let columns = 0
+    while q < tk.count:
+        let start = int(tk.start[q])
+        let end = int(tk.end[q])
+        let at = start + shift
+        let row = int(tk.line[q])
+        if row == line:
+            tk.col[q] = u32(int(tk.col[q]) + columns)
+        else:
+            columns = 0
+        if i < moves.n and end > moves.b[i]:
+            if tk.kind[q] != int(Tk.Ident) or start != moves.b[i] or end != moves.b[i + 1]:
+                return False
+            let stop = moves.b[i + 2]
+            if stop <= at or stop > out.n or not is_alpha(out.b[at]) or (at > 0 and is_ident(out.b[at - 1])):
+                return False
+            for j in at + 1..stop:
+                if not is_ident(out.b[j]):
+                    return False
+            if word_kind(&out.b, at, stop) != int(Tk.Ident) or (stop < out.n and out.b[stop] == '"'):
+                return False
+            columns += stop - end - shift
+            shift = stop - end
+            line = row
+            i += 3
+        tk.start[q] = u32(at)
+        tk.end[q] = u32(end + shift)
+        q += 1
+    return i == moves.n
+
 class BindingIndex:
     valid: bool
     path: Txt
@@ -103,6 +159,7 @@ class BindingIndex:
     patches: Txt
     prefix_len: int
     offsets: Col
+    moves: Col
 
     # Record all tokens outside ordinary top-level function bodies.
     # A column-one token in a continuation is still visible to collect.
@@ -244,6 +301,7 @@ class BindingIndex:
             let n = get_offset(&self.patches, p + 8)
             p += 12
             binding_append(out, &self.patches, p, p + n)
+            binding_move(&mut self.moves, lo, pos, out.n)
             p += n
         binding_append(&mut self.data, &self.patches, start, end)
 
@@ -264,7 +322,7 @@ class BindingIndex:
             write_file(&self.path, &self.data)
 
 def binding_index(fl: &Flat, scope: &ModuleScope, tk: &Tokens, prelude: bool) -> BindingIndex:
-    let idx = BindingIndex(valid=False, path=new_txt(), cuts=new_buf(int, 0), changed=new_buf(int, 0), reused=0, rows=new_col(), counts=new_col(), data=new_txt(), patches=new_txt(), prefix_len=-1, offsets=new_col())
+    let idx = BindingIndex(valid=False, path=new_txt(), cuts=new_buf(int, 0), changed=new_buf(int, 0), reused=0, rows=new_col(), counts=new_col(), data=new_txt(), patches=new_txt(), prefix_len=-1, offsets=new_col(), moves=new_col())
     if fl.modules.context.n != 32 or fl.modules.compiler.n != 32 or fl.modules.dir.n == 0 or fl.modules.sources.n != 32 * fl.nunit or fl.nunit < 2 or fl.out.n >= 4294967295 or scope.defs.n != 0 or scope.bound.n != 0:
         return idx
     idx.cuts = binding_cuts(fl, tk)

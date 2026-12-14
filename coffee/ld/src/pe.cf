@@ -61,6 +61,8 @@ def pe_libraries(libs: &Txt) -> int:
             mask = mask | 4
         elif lib.is("shell32"):
             mask = mask | 8
+        elif lib.is("ws2_32"):
+            mask = mask | 16
         elif not lib.is("msvcrt"):
             return -1
         lib.clear()
@@ -83,6 +85,9 @@ def pe_import(name: &Txt, libraries: int, spelling: &mut Txt) -> int:
     if (libraries & 8) != 0 and name.is("CommandLineToArgvW"):
         spelling.put_all(name)
         return 3
+    if (libraries & 16) != 0 and pe_member("WSAStartup WSACleanup socket bind listen accept connect getsockname recv send setsockopt closesocket", name):
+        spelling.put_all(name)
+        return 4
     if (libraries & 2) != 0 and pe_member("cfjit_new cfjit_close cfjit_free cfjit_register cfjit_register_parallel cfjit_load cfjit_unsafe_sym cfjit_call_i64v cfjit_call_void cfjit_map_i64 cfjit_unload cfjit_replace", name):
         spelling.put_all(name)
         return 1
@@ -168,7 +173,7 @@ class PeImports:
 
     def build(mut self, at: int, code: &mut Txt) -> Txt:
         let out = new_txt()
-        let present = new_buf(int, 4)
+        let present = new_buf(int, 5)
         let ndll = 0
         for i in 0..self.dll.n:
             let d = self.dll.b[i]
@@ -183,7 +188,7 @@ class PeImports:
         out.put_all(&self.names)
         let pos = first
         let desc = 0
-        for d in 0..4:
+        for d in 0..len(present):
             if present[d] == 0:
                 continue
             wr32(&mut out, desc, at + pos + self.iat_size)
@@ -197,8 +202,10 @@ class PeImports:
                 out.put("cfjit.dll")
             elif d == 2:
                 out.put("kernel32.dll")
-            else:
+            elif d == 3:
                 out.put("shell32.dll")
+            else:
+                out.put("ws2_32.dll")
             out.put_byte(0)
             for i in 0..self.dll.n:
                 if self.dll.b[i] == d:
