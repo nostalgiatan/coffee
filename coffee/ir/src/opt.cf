@@ -73,6 +73,8 @@ def optimize(f: &mut Fun) -> void:
 # The passes that only reshape the control flow, run until none of them has more to do: jumps
 # threaded, branches decided, traps shared, blocks that nothing reaches dropped, blocks joined.
 def cfg_cleanup(f: &mut Fun) -> bool:
+    if f.nb == 1 and f.ne == 0:
+        return False
     let any = False
     let again = True
     let n = 0
@@ -141,7 +143,8 @@ def fold_consts(f: &mut Fun) -> bool:
         while i >= 0:
             let nxt = f.nx[i]
             let o = f.op[i]
-            if f.fwd[i] < 0 and (o == int(Op.Add) or o == int(Op.Sub) or o == int(Op.Mul) or o == int(Op.And) or o == int(Op.Or) or o == int(Op.Xor) or o == int(Op.Shl) or o == int(Op.AShr) or o == int(Op.LShr) or o == int(Op.SDiv) or o == int(Op.SRem) or o == int(Op.UDiv) or o == int(Op.URem)) and rp_is_int(f.rep[i]):
+            # The binary integer operations form one run in Op.
+            if o >= int(Op.Add) and o <= int(Op.LShr) and f.fwd[i] < 0 and rp_is_int(f.rep[i]):
                 let x = f.follow(f.a[i])
                 let y = f.follow(f.b[i])
                 if f.is_const(x) and f.is_const(y) and f.can_fold(o, f.rep[i], f.cval(x), f.cval(y)):
@@ -151,23 +154,41 @@ def fold_consts(f: &mut Fun) -> bool:
     return changed
 
 def value_passes(f: &mut Fun, rs: &Reps, split: bool) -> bool:
+    # Scan the dense opcode column once before allocating pass scratch.
+    # Detached instructions can only cause an extra pass. The rewrites
+    # below never introduce an aggregate load, insert, extract or alloc.
+    let agg_load = False
+    let insert = False
+    let extract = False
+    let alloc = False
+    for i in 0..f.ni:
+        let o = f.op[i]
+        if o == int(Op.Load) and f.rep[i] >= rp_first_agg():
+            agg_load = True
+        elif o == int(Op.Insert):
+            insert = True
+        elif o == int(Op.Extract):
+            extract = True
+        elif o == int(Op.Alloc):
+            alloc = True
     let changed = False
     if fold_consts(f):
         changed = True
     if reassoc_adds(f):
         changed = True
-    if fold_extracts(f):
+    if extract and insert and fold_extracts(f):
         changed = True
-    if split and split_loads(f, rs):
+    if split and agg_load and split_loads(f, rs):
         changed = True
-    if split and split_stores(f, rs):
+    if split and insert and split_stores(f, rs):
         changed = True
     if f.nb >= 2 and graph_passes(f):
         changed = True
-    if own_opt(f):
-        changed = True
-    if stack_alloc(f):
-        changed = True
+    if alloc:
+        if own_opt(f):
+            changed = True
+        if stack_alloc(f):
+            changed = True
     if dead_code(f):
         changed = True
     if dead_params(f):
@@ -209,8 +230,9 @@ def optimize_rs(f: &mut Fun, rs: &Reps, split: bool) -> void:
         cfg_cleanup(f)
         changed = value_passes(f, rs, split)
         round = round + 1
+    # Both exits end with dead_code and dead_params. The former recounts
+    # uses first and both decrement them as they remove operands.
     if changed:
         cfg_cleanup(f)
         dead_code(f)
         dead_params(f)
-    recount_uses(f)

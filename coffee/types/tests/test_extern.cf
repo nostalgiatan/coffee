@@ -1,11 +1,24 @@
 from types_probe import *
 
+# Aa and BB share a hash. Keep their argument lists and results distinct,
+# and keep the bundled signature when a user declaration repeats it.
+def user_signatures() -> int:
+    let g = new_globals()
+    let t = new_tys()
+    declare_user_cfc(&mut t, &mut g, "c def Aa(s: str, args: object) -> bool:\nc def BB() -> str:\nc def strlen() -> bool:\n", "user.cfc")
+    let a = parse("from user import Aa, BB, strlen of c\ndef test() -> bool:\n    let n: int = strlen(BB())\n    return Aa(BB(), n, n)\n")
+    let m = declare_module(&mut g, &a, "app")
+    let sc = check(&mut a, &mut g, m)
+    declare_types(&mut t, &mut g, &a, m)
+    let ty = check_types(&mut t, &mut g, &mut a, m)
+    return a.err_count + sc.diags.errors() + ty.diags.n
+
 # a program that imports the C functions it calls, then `body` in `main`
 def prog(body: str) -> str:
     return "from libc import printf, puts, malloc, free, strlen, sqrt, memcpy, atoi, getenv of c\ndef main() -> int:\n" + body + "    return 0\n"
 
 def main() -> int:
-    let m = 0
+    let m = user_signatures()
     let mis = int(Te.Mismatch)
     let ar = int(Te.ArityMismatch)
     # Low-level indirect calls take an address and at most eight integers.

@@ -54,6 +54,26 @@ def error_message_field(g: &Syms, i: int, a: &Ast, s: int, e: int) -> bool:
             return False
     return True
 
+# Search one owner's declarations. Hash chains run backwards, so keep
+# the oldest match even when checking a class with duplicate members.
+def declared_member(g: &mut Syms, a: &Ast, owner: int, s: int, e: int, h: int, kind: int) -> int:
+    if owner < 0 or owner >= g.n:
+        return -1
+    let best = -1
+    let q = g.head[h % buckets] - 1
+    while q >= 0:
+        if g.info[q] == owner and g.kind[q] == kind and g.same_span(q, a, s, e, h):
+            best = q
+        q = g.link[q] - 1
+    # Error.message names the builtin note field, in a different bucket.
+    if kind == int(Sk.Field) and g.mod[owner] == -1:
+        q = g.member_head(owner) - 1
+        while q >= 0:
+            if (best < 0 or q < best) and error_message_field(g, q, a, s, e):
+                best = q
+            q = g.member_next(q) - 1
+    return best
+
 # The number of ordinary parameters of def node `f`.
 def param_count(a: &Ast, f: int) -> int:
     let c = 0
@@ -411,17 +431,17 @@ class Checker:
         let cur = ci
         let depth = 0
         while cur >= 0 and depth < 32:
-            let best = -1
+            let best = declared_member(g, a, cur, s, e, h, kind)
+            if best >= 0:
+                return best
             let parent = -1
             let q = g.member_head(cur) - 1
             while q >= 0:
-                if g.kind[q] == kind and (g.same_span(q, a, s, e, h) or error_message_field(g, q, a, s, e)):
-                    best = q
                 if g.kind[q] == int(Sk.Parent):
                     parent = q
                 q = g.member_next(q) - 1
-            if best >= 0 or parent < 0:
-                return best
+            if parent < 0:
+                return -1
             cur = g.find_class_row(parent)
             if cur < 0:
                 return -2
@@ -883,10 +903,14 @@ class Checker:
         let st = a.toks.start[tok]
         let en = a.toks.end[tok]
         let h = g.span_hash(a, st, en)
-        for i in 0..g.n:
+        # The newest matching declaration supplied the last assignment.
+        let i = g.head[h % buckets] - 1
+        while i >= 0:
             if g.kind[i] == int(Sk.Extern) and g.mod[i] == -1 and g.same_span(i, a, st, en, h):
                 self.loc.ty[r] = g.ty[i]
                 self.loc.info[r] = g.info[i]
+                return
+            i = g.link[i] - 1
 
     def import(mut self, a: &Ast, g: &Syms, u: int) -> void:
         if a.pa[u] < 0:

@@ -1,5 +1,27 @@
 from sema_probe import *
 
+# Aa and BB collide. A duplicate must still resolve to the first field,
+# even with a newer method and another owner in the same bucket.
+def first_field() -> int:
+    let a = parse("class A:\n    Aa: int\n    BB: str\n    Aa: bool\n    def Aa(self):\n        return\nclass B:\n    Aa: float\n")
+    let g = new_globals()
+    let m = declare_module(&mut g, &a, "t")
+    let sc = check(&mut a, &mut g, m)
+    let cls = a.child[a.root]
+    let owner = g.find_in_module(&a, a.pa[cls], m)
+    let first = a.child[cls]
+    let other = a.next[first]
+    let dup = a.next[other]
+    if a.err_count != 0 or sc.diags.n != 1 or sc.diags.code[0] != int(Sc.DuplicateName) or sc.diags.tok[0] != a.tok[dup]:
+        return 1
+    let r = sc.field_of(&a, &mut g, owner, a.tok[dup])
+    if r < 0 or g.tok[r] != a.tok[first]:
+        return 1
+    let b = sc.field_of(&a, &mut g, owner, a.tok[other])
+    if b < 0 or g.tok[b] != a.tok[other]:
+        return 1
+    return 0
+
 def main() -> int:
     let head = "class C:\n"
     let field = "    ret: int\n"
@@ -7,7 +29,7 @@ def main() -> int:
     let use = "def f(c: C) -> int:\n    return c.ret + c.ret()\n"
     let both = head + field + method
     let dup = int(Sc.DuplicateName)
-    let m = miss_clean(both + use)
+    let m = first_field() + miss_clean(both + use)
     m += miss_clean(head + method + field + use)
     m += miss_diag(both + field, dup, 1)
     m += miss_diag(both + "    def ret(self, n: int) -> int:\n        return n\n", dup, 1)
@@ -18,6 +40,8 @@ def main() -> int:
     m += miss_clean("class Base:\n" + field + "class C of Base:\n" + method + use)
     m += miss_diag("class Base:\n" + field + "class Mid of Base:\n" + method + "class C of Mid:\n    ret: str\n", dup, 1)
     # Error.message is an alias of note. It does not reserve a separate field.
+    m += miss_clean("class E of Error:\n    x: int\ndef f(err: E) -> str:\n    return err.message\n")
+    m += miss_diag("class E of Missing:\n    x: int\ndef f(err: E):\n    err.unknown()\n", int(Sc.UnknownMethod), 0)
     m += miss_clean("class E of Error:\n    message: str\n    def message(self) -> int:\n        return len(self.message)\n")
     m += miss_diag(base + "def f(mut b: Base):\n    b.ret = 1\n", int(Sc.UnknownField), 1)
     m += miss_diag(base + "def f(b: Base):\n    b.missing()\n", int(Sc.UnknownMethod), 1)

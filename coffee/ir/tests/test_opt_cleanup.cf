@@ -1,0 +1,162 @@
+from opt import *
+
+def counts_match(f: &mut Fun) -> bool:
+    let prior = new_buf(int, f.ni)
+    for i in 0..f.ni:
+        prior[i] = f.uses[i]
+    recount_uses(f)
+    for i in 0..f.ni:
+        if prior[i] != f.uses[i]:
+            return False
+    return True
+
+# Incoming edges must stay in pool order even with a hole, parallel
+# branches, a back edge and an unreachable predecessor. The second block
+# keeps a different parameter position when reusing the keep buffer.
+def cleanup_edges() -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("edges", r)
+    let entry = f.new_block()
+    let head = f.new_block()
+    let done = f.new_block()
+    let dead = f.new_block()
+    f.set_block(entry)
+    let gate = f.param(entry, int(Rp.I8), -1)
+    let x = f.param(entry, r, -1)
+    let y = f.param(entry, r, -1)
+    f.arg(x)
+    f.arg(y)
+    let left = f.mk_edge(head)
+    let hole = f.mk_edge(head)
+    f.kill_edge(hole)
+    f.arg(y)
+    f.arg(x)
+    let right = f.mk_edge(head)
+    f.condbr(gate, left, right)
+    f.set_block(head)
+    let unused = f.param(head, r, -1)
+    let live = f.param(head, r, -1)
+    f.arg(unused)
+    f.arg(live)
+    let back = f.mk_edge(head)
+    f.arg(live)
+    f.arg(x)
+    let exit_edge = f.mk_edge(done)
+    f.condbr(gate, back, exit_edge)
+    f.set_block(done)
+    let result = f.param(done, r, -1)
+    f.param(done, r, -1)
+    f.ret_v(result)
+    f.set_block(dead)
+    f.arg(y)
+    f.arg(y)
+    let other = f.ne
+    f.br(head)
+    let before = verify(&f)
+    let start = f.np
+    if before.n != 0 or not dead_params(&mut f):
+        return False
+    if f.npar[head] != 1 or f.pfirst[head] != live or f.aux[live] != 0 or f.npar[done] != 1 or f.pfirst[done] != result:
+        return False
+    if f.eto[hole] != -1 or f.eargn[hole] != 0 or f.np != start + 5:
+        return False
+    if f.eargs[left] != start or f.eargs[right] != start + 1 or f.eargs[back] != start + 2 or f.eargs[other] != start + 3 or f.eargs[exit_edge] != start + 4:
+        return False
+    if f.pool[start] != y or f.pool[start + 1] != x or f.pool[start + 2] != live or f.pool[start + 3] != y or f.pool[start + 4] != live:
+        return False
+    let after = verify(&f)
+    return after.n == 0 and f.uses[unused] == 0 and counts_match(&mut f) and not dead_params(&mut f)
+
+# Each round makes the preceding parameter dead. The fourth removal
+# happens during final cleanup after the three value rounds.
+def cleanup_limit() -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("limit", r)
+    let entry = f.new_block()
+    f.set_block(entry)
+    let x = f.param(entry, r, -1)
+    let v = x
+    for k in 0..4:
+        let gate = f.param(entry, int(Rp.I8), -1)
+        let next = f.new_block()
+        f.arg(v)
+        let first = f.mk_edge(next)
+        f.arg(f.cint(r, k))
+        f.condbr(gate, first, f.mk_edge(next))
+        f.set_block(next)
+        v = f.param(next, r, -1)
+    f.ret_v(f.cint(r, 9))
+    optimize(&mut f)
+    let d = verify(&f)
+    return d.n == 0 and f.nb == 5 and f.npar[1] == 0 and f.uses[x] == 0 and counts_match(&mut f)
+
+# A scalar load precedes the aggregate. Both halves must still split,
+# and the local allocation must still be promoted after the split.
+def cleanup_aggregate() -> bool:
+    let r = int(Rp.I64)
+    let rs = new_reps()
+    let items = new_buf(int, 2)
+    items[0] = r
+    items[1] = r
+    let pair = rs.agg(&items, 2)
+    let f = new_fun("pair", r)
+    f.set_block(f.new_block())
+    let src = f.param(0, int(Rp.Ptr), -1)
+    let dst = f.param(0, int(Rp.Ptr), -1)
+    f.load(r, -1, dst)
+    let value = f.load(pair, -1, src)
+    let a = f.extract(r, value, 0)
+    let b = f.extract(r, value, 1)
+    let first = f.insert(f.undef(pair), b, 0)
+    f.store(dst, f.insert(first, a, 1))
+    let slot = f.alloc(8)
+    f.store(slot, a)
+    let result = f.load(r, -1, slot)
+    f.free_n(slot, 8)
+    f.ret_v(result)
+    optimize_rs(&mut f, &rs, True)
+    let stores = 0
+    let i = f.bfirst[0]
+    while i >= 0:
+        if f.op[i] == int(Op.Store):
+            if f.rep[f.follow(f.b[i])] != r:
+                return False
+            stores += 1
+        i = f.nx[i]
+    let d = verify(&f)
+    return d.n == 0 and stores == 3 and f.op[slot] == int(Op.Slot) and f.op[f.follow(a)] == int(Op.Load) and f.op[f.follow(b)] == int(Op.Load) and counts_match(&mut f)
+
+# A backward edge by block number need not be a cycle. Such graphs
+# still qualify for the existing bounds-check optimization.
+def cleanup_range() -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("backward", r)
+    let entry = f.new_block()
+    let done = f.new_block()
+    let body = f.new_block()
+    f.set_block(entry)
+    let x = f.param(entry, r, -1)
+    f.br(body)
+    f.set_block(body)
+    let index = f.bin(int(Op.And), x, f.cint(r, 7))
+    let check = f.cmp(int(Pr.ULt), index, f.cint(r, 8))
+    let t = f.condbr(check, f.mk_edge(done), f.mk_edge(done))
+    f.set_block(done)
+    f.ret_v(x)
+    let dom = dominators(&f)
+    return not dom.cyclic and range_checks(&mut f, &dom) and f.is_const(f.a[t]) and f.cval(f.a[t]) == 1
+
+def main() -> int:
+    if not cleanup_edges():
+        say("incorrect parameter or argument compaction\n")
+        return 1
+    if not cleanup_limit():
+        say("stale uses after final parameter cleanup\n")
+        return 1
+    if not cleanup_aggregate():
+        say("missed aggregate or allocation optimization\n")
+        return 1
+    if not cleanup_range():
+        say("missed check on a backward edge in a DAG\n")
+        return 1
+    return 0

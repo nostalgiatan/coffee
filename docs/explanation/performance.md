@@ -29,6 +29,47 @@ One run took 1.52 s and 1.45 s for the two generations, 1.96 s cold,
 127 of 128 objects. This is a local sample. For comparisons, keep the CPU,
 inputs and compiler flags fixed, repeat runs and report the median and spread.
 
+### Front end and IR cleanup · 2026-12-14
+
+The [symbol checker](../../coffee/sema/src/sema.cf) and
+[type declarations](../../coffee/types/src/declare.cf) search the existing
+name hash buckets for members and imported C signatures. The lexer has a
+two-byte keyword path. The parser skips precedence lookup for delimiters.
+The [IR optimizer](../../coffee/ir/src/opt.cf) skips passes without candidate
+instructions. [Dead parameter cleanup](../../coffee/ir/src/opt_cfg.cf)
+indexes incoming edges once per pass and preserves argument order.
+Range narrowing stops when no bound changes.
+
+We held the compiler input at `b548a63` on Linux x86-64. Both tools ran on
+CPU 7 with `taskset`, `--static -j 1 --time`, alternating order across four
+pairs. Each sequence used a fresh cache and the same output path. The edit
+and restore follow the script above. All five outputs matched byte for byte
+between tools. Both rebuilt one object and reused 127 on each edit.
+
+| Median | b548a63 | Integrated |
+|---|---:|---:|
+| Full build | 1.465 s | 1.365 s |
+| Cold incremental build | 1.980 s | 1.875 s |
+| Entry edit | 190 ms | 190 ms |
+| Restore | 190 ms | 180 ms |
+| Unchanged input, internal validation | 22 ms | 22 ms |
+| Name resolution, full build | 42 ms | 25 ms |
+| Type checking, full build | 64 ms | 39 ms |
+| IR optimization, full build | 456.5 ms | 414 ms |
+
+The first four rows use GNU time at 10 ms resolution. The remaining rows
+use internal timers. Full builds ranged from 1.46 to 1.53 s before and
+1.36 to 1.39 s after. The median fell 6.8%. The restore saved only one
+timer tick. The entry edit still spent 60 ms flattening, 25 ms renaming,
+26 ms checking the front end and 27.5 ms linking. The 100 ms edit goal
+remains open.
+
+The new static compiler occupies **1,553,328 bytes** (+512). Its first two
+generations both produced SHA-256
+`9a91ee73b1f3b41234b10bb5cac3d0133c862ba088d8ee7a402d6cf3daec96e8`.
+Three builds of the updated sources took 1.37, 1.36 and 1.36 s with
+peak RSS up to 135,092 KiB (131.9 MiB).
+
 ### Comparing older snapshots
 
 The measurements below name commits from the original release history.

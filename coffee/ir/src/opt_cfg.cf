@@ -294,10 +294,31 @@ def dead_code(f: &mut Fun) -> bool:
 # Removes the parameters of the blocks (not the entry's) that nobody uses, and the
 # arguments the edges pass to them.
 def dead_params(f: &mut Fun) -> bool:
+    let width = 0
+    for b in 1..f.nb:
+        if f.npar[b] > width:
+            width = f.npar[b]
+    if width == 0:
+        return False
+    # Index all live edges, including parallel edges and edges from blocks
+    # not yet pruned after threading. Prepend in reverse to keep pool order.
+    let head = new_buf(int, f.nb)
+    let link = new_buf(int, f.ne)
+    for b in 0..f.nb:
+        head[b] = -1
+    let pos = f.ne
+    while pos > 0:
+        pos = pos - 1
+        let to = f.eto[pos]
+        if to > 0:
+            link[pos] = head[to]
+            head[to] = pos
+    let keep = new_buf(int, width)
     let changed = False
     for b in 1..f.nb:
         let n = f.npar[b]
-        let keep: buf<int> = new_buf(int, n + 1)
+        if n == 0:
+            continue
         let any = False
         let p = f.pfirst[b]
         let k = 0
@@ -305,34 +326,37 @@ def dead_params(f: &mut Fun) -> bool:
             keep[k] = 1
             # nobody uses it, or only the jump around the loop hands it back to itself
             let own = 0
-            for e in 0..f.ne:
-                if f.eto[e] == b and k < f.eargn[e]:
+            let e = head[b]
+            while e >= 0:
+                if k < f.eargn[e]:
                     let x = f.follow(f.pool[f.eargs[e] + k])
                     if x == p:
                         own = own + 1
                     elif (f.op[x] == int(Op.Add) or f.op[x] == int(Op.Sub)) and f.uses[x] == 1 and f.follow(f.a[x]) == p and f.follow(f.b[x]) != p and rp_is_int(f.rep[x]):
                         # or the step `p + c`, which only goes round the loop to p
                         own = own + 1
+                e = link[e]
             if f.uses[p] == own:
                 keep[k] = 0
                 any = True
             p = f.nx[p]
             k = k + 1
         if any:
-            for e in 0..f.ne:
-                if f.eto[e] == b:
-                    let m = f.eargn[e]
-                    let start = f.np
-                    let out = 0
-                    for j in 0..m:
-                        if j < n and keep[j] == 0:
-                            let x = f.follow(f.pool[f.eargs[e] + j])
-                            f.uses[x] = f.uses[x] - 1
-                        else:
-                            f.pool_put(f.pool[f.eargs[e] + j])
-                            out = out + 1
-                    f.eargs[e] = start
-                    f.eargn[e] = out
+            let e = head[b]
+            while e >= 0:
+                let m = f.eargn[e]
+                let start = f.np
+                let out = 0
+                for j in 0..m:
+                    if j < n and keep[j] == 0:
+                        let x = f.follow(f.pool[f.eargs[e] + j])
+                        f.uses[x] = f.uses[x] - 1
+                    else:
+                        f.pool_put(f.pool[f.eargs[e] + j])
+                        out = out + 1
+                f.eargs[e] = start
+                f.eargn[e] = out
+                e = link[e]
             let first = -1
             let last = -1
             let q = f.pfirst[b]
@@ -347,15 +371,9 @@ def dead_params(f: &mut Fun) -> bool:
                     else:
                         first = q
                     last = q
+                    f.aux[q] = cnt
                     cnt = cnt + 1
                 q = nxt
-            # parameter numbers are their position
-            let r = first
-            let pos = 0
-            while r >= 0:
-                f.aux[r] = pos
-                pos = pos + 1
-                r = f.nx[r]
             f.pfirst[b] = first
             f.plast[b] = last
             f.npar[b] = cnt

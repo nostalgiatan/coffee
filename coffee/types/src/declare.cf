@@ -10,13 +10,7 @@ def member_of(g: &mut Syms, a: &Ast, owner: int, tok: int, kind: int) -> int:
     let s = a.toks.start[tok]
     let e = a.toks.end[tok]
     let h = g.span_hash(a, s, e)
-    let best = -1
-    let q = g.member_head(owner) - 1
-    while q >= 0:
-        if g.kind[q] == kind and (best < 0 or q < best) and (g.same_span(q, a, s, e, h) or error_message_field(g, q, a, s, e)):
-            best = q
-        q = g.member_next(q) - 1
-    return best
+    return declared_member(g, a, owner, s, e, h, kind)
 
 # Declares the types of module `m`, whose tree is `a`. The modules it imports from must be
 # declared first.
@@ -89,17 +83,20 @@ def declare_c_lib(t: &mut Tys, g: &mut Syms, src: str, name: &str, bundled: bool
                 let tk = a.pa[it]
                 let h = g.span_hash(&a, a.toks.start[tk], a.toks.end[tk])
                 let known = False
-                for e in 0..g.n:
+                let e = g.head[h % buckets] - 1
+                while e >= 0:
                     if g.kind[e] == int(Sk.Extern) and g.mod[e] == -1 and g.same_span(e, &a, a.toks.start[tk], a.toks.end[tk], h):
                         known = True
-                if not known:
-                    g.add_tok(&a, tk, int(Sk.Extern), -1, -1)
-                for e in 0..g.n:
-                    if g.kind[e] == int(Sk.Extern) and g.mod[e] == -1 and g.same_span(e, &a, a.toks.start[tk], a.toks.end[tk], h):
                         if bundled or g.ty[e] < 0:
                             g.ty[e] = sig
                             if variadic:
                                 g.info[e] = 1
+                    e = g.link[e] - 1
+                if not known:
+                    e = g.add_tok(&a, tk, int(Sk.Extern), -1, -1)
+                    g.ty[e] = sig
+                    if variadic:
+                        g.info[e] = 1
         it = a.next[it]
 
 def declare_types(t: &mut Tys, g: &mut Syms, a: &Ast, m: int) -> void:

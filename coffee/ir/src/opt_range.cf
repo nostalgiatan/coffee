@@ -310,6 +310,15 @@ def rg_set(c: &mut RgCtx, v: int, nl: int, nh: int, mode: int) -> bool:
 def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
     if f.nb < 2 or f.ni > 6000:
         return False
+    # Keep the original edge-numbering test, including backward edges
+    # in acyclic graphs. Check it before building the upper-bound table.
+    let looped = False
+    for e in 0..f.ne:
+        if f.eto[e] >= 0 and f.eto[e] <= f.efrom[e]:
+            looped = True
+            break
+    if not looped:
+        return False
     # a check against a length that is not a constant can only be settled by a loop condition against the
     # same value
     let upper: buf<int> = new_buf(int, f.ni + 1)
@@ -319,7 +328,7 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
             if f.op[i] == int(Op.Cmp) and (f.aux[i] == int(Pr.SLt) or f.aux[i] == int(Pr.SLe)) and f.fwd[i] < 0:
                 upper[f.follow(f.b[i])] = 1
             i = f.nx[i]
-    let cands = 0
+    let candidate = False
     for b in 0..f.nb:
         let t = f.blast[b]
         if t >= 0 and f.op[t] == int(Op.CondBr):
@@ -327,15 +336,9 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
             if f.op[cm] == int(Op.Cmp) and f.aux[cm] == int(Pr.ULt) and not f.is_const(cm):
                 let lv0 = f.follow(f.b[cm])
                 if f.is_const(lv0) or upper[lv0] == 1:
-                    cands = cands + 1
-    if cands == 0:
-        return False
-    # without a back edge there is no counter whose range could settle a check
-    let looped = False
-    for e in 0..f.ne:
-        if f.efrom[e] >= 0 and f.eto[e] >= 0 and f.eto[e] <= f.efrom[e]:
-            looped = True
-    if not looped:
+                    candidate = True
+                    break
+    if not candidate:
         return False
     let nb = f.nb
     let inh: buf<int> = new_buf(int, nb + 1)
@@ -459,7 +462,8 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
     if wide >= 12:
         return False
     for q in 0..3:
-        rg_round(&mut c, f, dom, &inh, &innext, 2)
+        if not rg_round(&mut c, f, dom, &inh, &innext, 2):
+            break
     let changed = False
     for r in 0..dom.np:
         let b = dom.rpo[r]
