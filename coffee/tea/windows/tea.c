@@ -189,11 +189,12 @@ int64_t tea_same_dir(const char *left, const char *right) {
 
 /* Compare the current file with the input while excluding writers.
    Don't follow a link or split a hard-linked source or lock. */
-static BOOL unchanged(HANDLE file, const char *before, int64_t size) {
+static BOOL unchanged(HANDLE file, const char *before, int64_t size, BOOL replace) {
     BY_HANDLE_FILE_INFORMATION info;
     if (GetFileType(file) != FILE_TYPE_DISK || !GetFileInformationByHandle(file, &info) ||
-        info.nNumberOfLinks != 1 || info.nFileSizeHigh || info.nFileSizeLow != size ||
-        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_READONLY)))
+        info.nFileSizeHigh || info.nFileSizeLow != size ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        (replace && (info.nNumberOfLinks != 1 || (info.dwFileAttributes & FILE_ATTRIBUTE_READONLY))))
         return FALSE;
     char buf[8192];
     while (size > 0) {
@@ -225,7 +226,7 @@ int64_t tea_replace(const char *path, const char *before, int64_t size, const ch
         if (ok && size >= 0) {
             HANDLE file = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
                                       NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-            ok = file != INVALID_HANDLE_VALUE && unchanged(file, before, size);
+            ok = file != INVALID_HANDLE_VALUE && unchanged(file, before, size, TRUE);
             /* Some filesystems require a closed destination for replacement. */
             if (file != INVALID_HANDLE_VALUE && !CloseHandle(file)) ok = FALSE;
         }
@@ -390,3 +391,47 @@ int64_t tea_clear_result(const char *path) {
 
 /* Use this translation unit's strict UTF-8 conversion and lock path checks. */
 #include "pack.c"
+
+/* Update only uses ASCII leaves under the pinned working directory.
+   Hold the exact original through commit or rollback, denying writers
+   and deletes. Check delete access before moving either destination. */
+int64_t tea_update_pin(const char *path, const char *before, int64_t size, int64_t replace) {
+    DWORD access = GENERIC_READ | (replace ? DELETE : 0);
+    wchar_t *w = wide(path, 1);
+    HANDLE h = lock_kind(w) == 1 ? CreateFileW(w, access, FILE_SHARE_READ, NULL,
+                                               OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL)
+                                 : INVALID_HANDLE_VALUE;
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    if (unchanged(h, before, size, replace != 0)) return (intptr_t)h;
+    CloseHandle(h);
+    return -1;
+}
+
+int64_t tea_update_close(int64_t handle, int64_t discard) {
+    HANDLE h = (HANDLE)(intptr_t)handle;
+    FILE_DISPOSITION_INFO remove = {TRUE};
+    BOOL ok = !discard || SetFileInformationByHandle(h, FileDispositionInfo, &remove, sizeof(remove));
+    return CloseHandle(h) && ok;
+}
+
+int64_t tea_update_stage(const char *path, const char *data, int64_t size) {
+    wchar_t *w = wide(path, 1);
+    if (!w) return -1;
+    HANDLE h = CreateFileW(w, GENERIC_WRITE | DELETE, 0, NULL, CREATE_NEW,
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    PackItem item = {NULL, data, size};
+    if (pack_write(h, &item) && FlushFileBuffers(h)) return (intptr_t)h;
+    tea_update_close((intptr_t)h, 1);
+    return -1;
+}
+
+/* No replacement, even when restoring a backup. Never unlink by name. */
+int64_t tea_update_move(int64_t handle, const char *dst) {
+    wchar_t *w = pack_absolute(dst);
+    BOOL ok = w && pack_rename((HANDLE)(intptr_t)handle, w);
+    free(w);
+    return ok;
+}

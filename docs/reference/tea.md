@@ -14,7 +14,7 @@ tea <command> [options]
 
 This reference describes Linux unless it says otherwise. The
 [Windows x86-64 preview](../../coffee/platform/windows/README.md) supports
-`init`, `deps`, `fmt`, `lock`, `pack`, `pack --deps`, `unpack`, `check`, `build`,
+`init`, `deps`, `fmt`, `lock`, `update`, `pack`, `pack --deps`, `unpack`, `check`, `build`,
 `run`, `test` and `lsp`.
 
 - Windows Tea resolves local Coffee dependencies and checks their version
@@ -25,7 +25,7 @@ This reference describes Linux unless it says otherwise. The
   `tests/*.cf` or the relative paths you supply, one at a time. Only
   `-j 1` is supported. Each test process has a 600-second timeout.
   Test caching and parallel execution are unavailable.
-- `update`, `--debug` and native static dependencies are Linux-only.
+- `--debug` and native static dependencies are Linux-only.
 
 <a id="命令"></a>
 
@@ -37,7 +37,7 @@ This reference describes Linux unless it says otherwise. The
 | [`lock [--check]`](#tea-lock) | Write the local dependency lock or verify it without changing it. |
 | [`pack [--deps] --to FILE`](#transfer-a-source-package) | Archive one source package or include its local source dependencies. |
 | [`unpack FILE --to DIR`](#transfer-a-source-package) | Verify an archive and extract it into a new directory. |
-| [`update NAME --path DIR [--test]`](#switch-local-dependencies-with-tea-update-on-linux) | Switch to a local package, check version requirements and refresh the lock. |
+| [`update NAME --path DIR [--test]`](#switch-local-dependencies-with-tea-update) | Switch to a local package, check version requirements and refresh the lock. |
 | [`lsp [--test] [--locked]`](#tea-lsp) | Start the language server with the project's search paths. |
 | [`check [--locked]`](#tea-check-and-tea-fmt) | Compile and verify the project entry without linking or keeping build artifacts. |
 | [`fmt [--check] FILE.cf...`](#tea-check-and-tea-fmt) | Format the named sources or list files that need changes. |
@@ -418,7 +418,9 @@ sources for the build. It omits the original lock, test dependencies and
 other assets. Run `tea lock` in the extracted project before using
 `--locked`, as in the example.
 
-### Switch local dependencies with tea update on Linux
+<a id="switch-local-dependencies-with-tea-update-on-linux"></a>
+
+### Switch local dependencies with tea update
 
 [`tea update NAME --path DIR`](../../coffee/tea/src/cmd_update.cf) changes
 only the path of the named entry in the root manifest. It preserves version
@@ -435,6 +437,13 @@ the two files separately, so allow only one writer at a time. After
 a power failure or an interrupted update, run `tea lock --check` and
 inspect any remaining `.tea-update-*` files before deciding whether to
 restore the previous state or regenerate the lock.
+
+On Windows, [Tea](../../coffee/tea/windows/update_publish.cf) checks the
+original bytes through open handles before installing staged files. It
+rejects malformed lock records, files held against replacement and linked
+destinations. A missing lock can be created. If the existing lock has
+invalid syntax, inspect it before explicitly regenerating it with `tea lock`.
+An interruption can leave `.tea-update-*.old` backups.
 
 ## tea lsp
 

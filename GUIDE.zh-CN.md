@@ -9,7 +9,7 @@ Coffee 是一门用缩进表示代码块的静态类型语言。源文件使用 
 | 平台 | 编译和运行 | 项目与编辑器 |
 | --- | --- | --- |
 | Linux x86-64、AArch64、RV64 | ELF、原生链接、JIT、独立 worker 和沙盒 | [Tea](docs/reference/tea.zh-CN.md)、[cflsp](coffee/lsp/README.zh-CN.md)、分析工具 |
-| [Windows x86-64 预览](coffee/platform/windows/README.zh-CN.md) | 内置 PE 链接、JIT、嵌入 DLL、带超时的独立 worker | Tea 的十一个命令、cflsp，通过 Windows 原生自检和 Wine 测试 |
+| [Windows x86-64 预览](coffee/platform/windows/README.zh-CN.md) | 内置 PE 链接、JIT、嵌入 DLL、带超时的独立 worker | 主分支支持 Tea 的十二个命令（含离线更新）和 cflsp |
 
 另有三个[实验性 Linux 目标](docs/architecture/targets.md)（`loongarch64-linux`、`ppc64le-linux`、`mips64el-linux`）。它们支持整数运算、分支、循环、模块内直接调用和递归，可生成静态 ELF，可用外部 LLD 链接受限标量对象，尚无 Coffee 运行时、JIT 或自举。
 
@@ -138,7 +138,7 @@ Windows 工具包内含 `cfquery.exe`。Linux 和 Windows 上均可执行 [`tea 
 (cd apps/cfserver && tea build -j 1 && target/build/cfserver --port 8080)
 ```
 
-Windows 工具包中运行 `.\cfserver.exe --port 8080`。在浏览器打开 `http://127.0.0.1:8080/health` 会看到 `ok`。向 `/echo` 发送带 Content-Length 的 POST 请求可取回原始字节。服务只监听回环地址，通过非阻塞 TCP 同时处理至多 32 个连接，不提供 TLS。端口被占用时用 `--port 0`，从启动行读取地址。
+Windows 工具包中运行 `.\cfserver.exe --port 8080`。在浏览器打开 `http://127.0.0.1:8080/health` 会看到 `ok`。向 `/echo` 发送带 Content-Length 的 POST 请求可取回原始字节。服务只监听回环地址，通过非阻塞 TCP 同时处理至多 32 个连接。主分支每连接按序处理至多 100 个请求，可发送 `Connection: close` 提前结束。不提供 TLS。端口被占用时用 `--port 0`，从启动行读取地址。
 
 ## 类型化错误
 
@@ -183,7 +183,7 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 | `tea init hello` | 在当前目录创建可运行的项目和测试，拒绝覆盖 |
 | `tea lock`、`tea lock --check` | 生成或核验[本地依赖锁](docs/reference/tea.zh-CN.md#tea-lock)，覆盖普通包、测试包和选中的原生静态库 |
 | `tea pack --to FILE`、`tea unpack FILE --to DIR` | [离线分发一个源码包](docs/reference/tea.zh-CN.md#版本与离线更新)，校验 SHA-256 后解包 |
-| `tea update NAME --path DIR` | 校验版本约束，替换指定依赖路径并更新整份锁 |
+| `tea update NAME --path DIR [--test]` | 校验版本约束，替换指定依赖路径并更新整份锁 |
 | `tea lsp` | 从项目根目录启动[原生语言服务器](coffee/lsp/README.zh-CN.md)，提供未保存文档诊断、定义跳转和名称补全 |
 | `tea fmt --check src/main.cf` | 检查格式，去掉 `--check` 可写回 |
 | `tea check --locked` | 核验依赖、编译并验证入口，跳过链接 |
@@ -261,7 +261,7 @@ cfjit --worker --sandbox --mem=8 --timeout-ms=2000 sample.cir two i64 answer.txt
 ## 当前限制
 
 - [LoongArch64、PPC64LE、MIPS64EL](docs/architecture/targets.md) 可生成标量静态程序及受限的可重定位对象。跨对象只验收了 Coffee 函数之间的固定 64 位整数调用。
-- Windows 预览已通过 GitHub Actions [原生 Windows 工具包自检](https://github.com/nostalgiatan/coffee/actions/runs/49186196182)及 Wine 下的专项测试。当前支持单个 Coffee COFF 对象和指定的系统运行库、`cfjit.dll` 导入。增量编译、依赖更新、沙盒和静态运行时仍限 Linux。预编译函数也可用 MinGW-w64 封装成 [DLL 或静态库](coffee/ir/tools/winembed/README.md)。暂不支持 macOS。
+- Windows 预览已通过 GitHub Actions [原生 Windows 工具包自检](https://github.com/nostalgiatan/coffee/actions/runs/49186196182)及 Wine 下的专项测试。当前支持单个 Coffee COFF 对象和指定的系统运行库、`cfjit.dll` 导入。增量编译、沙盒和静态运行时仍限 Linux。预编译函数也可用 MinGW-w64 封装成 [DLL 或静态库](coffee/ir/tools/winembed/README.md)。暂不支持 macOS。
 - 依赖需放在本地，通过 `-I` 或 `coffee.toml` 配置查找路径。接口使用静态分派，匿名函数不能捕获局部变量。详见[项目现状](docs/explanation/status.md)。
 
 ## 许可证

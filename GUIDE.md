@@ -15,7 +15,7 @@ or use `c def` to export Coffee functions to C.
 | Platform | Compilation and execution | Project and editor tools |
 | --- | --- | --- |
 | Linux x86-64, AArch64 and RV64 | ELF, native linking, JIT, standalone worker and sandbox | [Tea](docs/reference/tea.md), [cflsp](coffee/lsp/README.md) and x86-64 profiling tools |
-| [Windows x86-64 preview](coffee/platform/windows/README.md) | Built-in PE linker, JIT, DLL for embedding and standalone worker with timeouts | Eleven Tea commands and cflsp, with native SDK and Wine checks |
+| [Windows x86-64 preview](coffee/platform/windows/README.md) | Built-in PE linker, JIT, DLL for embedding and standalone worker with timeouts | Twelve Tea commands on master, including offline updates, plus cflsp |
 
 ## Download and verify
 
@@ -207,8 +207,8 @@ On Windows, run `.\cfserver.exe --port 8080` in the toolkit directory.
 Open `http://127.0.0.1:8080/health` in a browser to see `ok`. A `POST` to
 `/echo` with a `Content-Length` header returns the original bytes. The server
 listens only on the loopback address, handles up to 32 concurrent connections
-using nonblocking TCP and
-does not provide TLS. If the port is busy, use `--port 0` and read the
+using nonblocking TCP and serves up to 100 ordered requests per connection
+on master. Use `Connection: close` to stop after a reply. There is no TLS. If the port is busy, use `--port 0` and read the
 address printed at startup.
 
 <a id="类型化错误"></a>
@@ -266,7 +266,7 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 | `tea init hello` | Create a runnable project and test in the current directory without overwriting files. |
 | `tea lock`, `tea lock --check` | Write or check the [local dependency lock](docs/reference/tea.md#tea-lock) for regular packages, test packages and selected native static libraries. |
 | `tea pack --to FILE`, `tea unpack FILE --to DIR` | [Distribute a source package offline](docs/reference/tea.md#版本与离线更新) and verify its SHA-256 digest before unpacking. |
-| `tea update NAME --path DIR` | Check version constraints, change one dependency path and refresh the entire lockfile. |
+| `tea update NAME --path DIR [--test]` | Check version constraints, change one dependency path and refresh the entire lockfile. |
 | `tea lsp` | Start the [native language server](coffee/lsp/README.md) at the project root for diagnostics on unsaved files, Go to Definition and type-aware completion. |
 | `tea fmt --check src/main.cf` | Check formatting. Omit `--check` to write changes. |
 | `tea check --locked` | Check dependencies, compile the entry point and verify it without linking. |
@@ -416,7 +416,7 @@ and developer tools.
 ## Current limitations
 
 - [LoongArch64, PPC64LE and MIPS64EL](docs/architecture/targets.md) support static scalar programs and a limited set of relocatable objects. Cross-object tests cover only calls between Coffee functions with fixed arity and 64-bit integer arguments and results.
-- The Windows preview passed [native Windows SDK smoke tests](https://github.com/nostalgiatan/coffee/actions/runs/49186196182) on GitHub Actions and additional tests under Wine. The built-in PE linker supports one Coffee COFF object and selected imports from system libraries and `cfjit.dll`. Incremental builds, dependency updates, sandboxing and the static runtime remain Linux-only. MinGW-w64 can also package precompiled functions as a [DLL or static library](coffee/ir/tools/winembed/README.md).
+- The Windows preview passed [native Windows SDK smoke tests](https://github.com/nostalgiatan/coffee/actions/runs/49186196182) on GitHub Actions and additional tests under Wine. The built-in PE linker supports one Coffee COFF object and selected imports from system libraries and `cfjit.dll`. Incremental builds, sandboxing and the static runtime remain Linux-only. MinGW-w64 can also package precompiled functions as a [DLL or static library](coffee/ir/tools/winembed/README.md).
 - macOS is unsupported.
 - Dependencies must be local. Configure search paths with `-I` or `coffee.toml`. Interfaces use static dispatch, and anonymous functions cannot capture local variables. See [Project status](docs/explanation/status.md).
 

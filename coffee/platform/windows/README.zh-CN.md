@@ -32,7 +32,7 @@
 
 在一个 PowerShell 窗口运行 `.\cfserver.exe --port 8080`，在另一个窗口运行 `Invoke-RestMethod http://127.0.0.1:8080/health`，应收到 `ok`。也可向 `/echo` 发送 POST 回显原始字节。用 `--port 0` 自动分配端口，按启动时打印的地址访问。用 `--once` 处理一个连接后退出。
 
-`cfserver.exe` 只监听 IPv4 回环地址。它通过 `std.net` 的非阻塞套接字和 `poll` 同时处理最多 32 个连接，满载时暂停接受新连接。每个连接只响应一次，接收请求和发送响应各限 5 秒。仅用于本地演示，未提供 TLS。
+`cfserver.exe` 只监听 IPv4 回环地址。它通过 `std.net` 的非阻塞套接字和 `std.reactor` 同时处理最多 32 个连接，满载时暂停接受新连接。每个连接按顺序处理最多 100 个请求，发送 `Connection: close` 可提前结束会话，接收请求和发送响应各限 5 秒。仅用于本地演示，未提供 TLS。
 
 自行编写服务时，先对监听器调用 `set_nonblocking(True)`，再用 `poll` 等待就绪。`try_accept()` 返回的流若为 `fd == -1`，应继续等待。`try_read` 报错码 11 表示稍后重试，空串表示对端已结束发送。`try_write` 可能只写出一部分，按返回的字节数推进偏移量。仍有数据但返回 0 时，等待可写再试。
 
@@ -55,6 +55,8 @@ Set-Location $tools
 ```
 
 预期输出 `Hello, Coffee!`，产物为 `demo/target/build/demo.exe`。Tea 在自身目录查找编译器和语言服务器，支持本地 Coffee 包及版本约束，单进程全量编译。去掉 `--check` 会写回格式化结果，避免同时编辑同一文件。`tea test` 按顺序运行 `tests/*.cf` 或指定的相对路径。`target/test/<名称>/` 保存编译日志、运行日志及退出状态。选中零项会报错。每个测试子进程限时 600 秒，仅管理直接子进程。暂不支持测试缓存、增量构建或原生静态依赖。
+
+切换已有依赖时，在项目根目录运行 `tea.exe update NAME --path DIR`。测试依赖加 `--test`。Tea 会先校验整张依赖图，再修改路径并刷新锁。请保持单写者。中断后先检查 `.tea-update-*.old` 备份及 `tea.exe lock --check` 结果。
 
 本地源码包与 Linux 共用 `coffee.lock`。清单、路径拼写、换行和依赖源码字节都要一致。`lock --check` 只检查，`check`、`build`、`run`、`test`、`lsp` 都可加 `--locked`。锁失效时先检查变化，再用 `tea.exe lock` 更新。
 

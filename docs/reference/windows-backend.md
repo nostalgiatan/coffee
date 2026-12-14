@@ -54,7 +54,7 @@ apps/cfserver/tools/concurrent.sh target/win64-tests wine target/win64/cfserver.
   defaults to a Win64 EXE. Select `--emit-obj`, `--emit-flat` or `--emit-cir`
   for other outputs. Incremental and multiprocess compilation are unavailable.
 - **Projects and editors.** [Tea](tea.md) supports `init`, `deps`, `fmt`,
-  `lock`, `pack`, `unpack`, `check`, `build`, `run`, `test` and `lsp`.
+  `lock`, `update`, `pack`, `unpack`, `check`, `build`, `run`, `test` and `lsp`.
   [cflsp](../../coffee/lsp/README.md) accepts local dependency paths from
   Tea or explicit `-I` directories. `tea.exe lsp --locked` checks dependencies
   before starting diagnostics, go to definition and completion.
@@ -84,9 +84,9 @@ apps/cfserver/tools/concurrent.sh target/win64-tests wine target/win64/cfserver.
 
 [cfserver](../../apps/cfserver/README.md) binds only to `127.0.0.1`, on port
 8080 by default. Use `--port 0` for a system-assigned port or `--once` for
-one connection. The default event loop handles
+one request. The default `std.reactor` event loop handles
 up to **32 concurrent connections**. It stops polling the listener while all slots are busy.
-Each connection gets at most one response. Receiving a request and sending
+Each connection handles up to 100 requests in order. Receiving a request and sending
 a response each have a five-second deadline. `GET /health` returns `ok`
 and `POST /echo` returns the request body. There is no TLS.
 
@@ -107,6 +107,9 @@ and waits for readiness with `WSAPoll`.
 <a id="tea-源码归档"></a>
 
 ### Tea source archives
+
+Use [`tea.exe update NAME --path DIR [--test]`](tea.md#switch-local-dependencies-with-tea-update)
+to validate a local dependency change and refresh the lock.
 
 Run `tea.exe pack [--deps] --to FILE` at the project root. Extract with
 `tea.exe unpack ARCHIVE --to DIR`. Both commands require an existing parent

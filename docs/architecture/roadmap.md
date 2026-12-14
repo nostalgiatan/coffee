@@ -45,19 +45,19 @@ priority numbers below apply only to compiler work.
 
 ## Current work
 
-We tested the changes below against `c6c7000` on Linux and under Wine.
+The latest compiler comparison uses `b548a63` as a common input.
 The [validation record](validation.md) lists the coverage and remaining gaps.
 
 | Area | Verified | Next check |
 |---|---|---|
-| Concurrent HTTP | [cfserver](../../apps/cfserver/README.md) completed 32 connections in reverse order. A paused POST allowed another client to reach `/health`. Timeouts freed slots. | Measure tail latency, throughput and memory with mixed client speeds. |
-| Asynchronous I/O | [std.net](../../library/std/src/net.cf) supports readiness polling and nonblocking IPv4 TCP. Tests covered backpressure, EOF, refusal and handle closure. | Measure larger event sets before choosing another polling interface. |
-| Offline distribution | Linux and Windows Tea [packed and unpacked](../reference/tea.md#连同依赖离线复建) matching archives. Locked builds reproduced the server executable. | Port local dependency updates. [Native Windows checks](https://github.com/nostalgiatan/coffee/actions/runs/49187287222/job/151314145102) rejected both archive operations through a junction. |
-| Type-aware LSP completion | [Session tests](../../coffee/lsp/tests/test_session.cf) cover inferred fields, methods, imported types, shadowing, unsaved changes and UTF-16 edits. | Measure large-project response times and support cancellation. |
+| Persistent HTTP | [cfserver](../../apps/cfserver/README.md) handles 32 peers and up to 100 ordered requests per connection. The stress client checks fragmented bodies, pipelining and explicit close. | Measure tail latency, throughput and memory with mixed client speeds. |
+| Asynchronous I/O | [Reactor](../../library/std/src/reactor.cf) combines socket readiness, absolute deadlines and cancellation with reusable native poll buffers. | Measure larger event sets before choosing another polling interface. |
+| Offline distribution | Linux and Windows Tea share graph validation for [local updates](../reference/tea.md#switch-local-dependencies-with-tea-update). Eight injected failures exercise Windows rollback. | Exercise interrupted updates and manual recovery. |
+| Incremental LSP analysis | [Cache tests](../../coffee/lsp/tests/test_analysis_cache.cf) cover repeated diagnostics, navigation and completion, body edits, shadowing and changed dependencies. | Measure large-project response times and support cancellation. |
 
-Sparse rewrites cut the median entry edit from 200 to 190 ms. The
-[full build comparison](../explanation/performance.md) was within run-to-run
-variation. The 100 ms edit and 1 s full build goals remain open.
+[Four paired builds](../explanation/performance.md) cut the median full build
+from 1.465 to 1.365 s. The entry edit remained at 190 ms and internal cache
+validation at 22 ms. The 100 ms edit and 1 s full build goals remain open.
 
 **Compiler priorities.** The measurements below come from the previous round
 or earlier. The [single-process baseline](../explanation/performance.md) at
@@ -90,13 +90,6 @@ targets separate from observed results.
 
 ## Priorities after integration
 
-In the previous round, [four paired runs](../explanation/performance.md)
-on the same `f5bc61d` sources showed shorter full builds (1.49 → 1.45 s)
-and faster rebuilds after a single edit (230 → 200 ms). Internal cache
-validation with no changes stayed at 22 ms. Measured separately, full builds
-of that round’s own sources took a median of 1.49 s. The targets remain
-1 s for a full build and 100 ms for a single edit.
-
 1. **Products.** The [Rust and Python bindings](../../coffee/jit/bindings/README.md)
    reuse the C host examples to test hot replacement, resource cleanup and
    both process modes. Next, write a hot-swappable rules engine in Coffee.
@@ -104,25 +97,20 @@ of that round’s own sources took a median of 1.49 s. The targets remain
    replacement and tail latency under concurrent requests. The editor
    reuses [Tea’s dependency graph](../../coffee/tea/src/deps.cf) and the
    compiler front end. Tests and the JIT share native directory scanning.
-   The language server uses import edges to recheck affected documents
-   and completes local names and module members. Windows Tea reads and
-   writes source dependency locks. Work on packing and unpacking is under
-   way. Porting the update command remains a separate task. See
-   [current work](#current-work) for HTTP concurrency, asynchronous I/O,
-   Windows archives and type-aware LSP completion.
+   The language server now caches analysis results and import discovery.
+   Windows Tea can lock, pack, unpack and update local dependencies. See
+   [current work](#current-work) for the next measurements.
 2. **Full builds.** [Dominance analysis](../../coffee/ir/src/opt_analysis.cf)
    and [block ordering](../../coffee/ir/src/opt_invert.cf) now require fewer
    traversals. [Range analysis](../../coffee/ir/src/opt_range.cf) reuses
-   comparison operands across solver iterations. On the previous round’s
-   common input, median times were 451.5 ms for IR optimization and
-   308.5 ms for Lower. Profile allocations and repeated scans within
+   comparison operands across solver iterations. On `b548a63`, median times
+   were 414 ms for IR optimization and 306.5 ms for lowering. Profile allocations and repeated scans within
    functions again. Keep comparisons across optimization levels and checks
    for back edges and reachability.
 3. **Single edits.** [Segmented token caching](../../coffee/driver/INCREMENTAL.md#分段记号)
-   and static relinking are integrated. The previous round reused tokens
-   after renaming ordinary identifiers. After an entry function edit,
-   flattening, renaming, front-end checks and linking took 68, 24.5, 30
-   and 27 ms, respectively. Investigate reusing the declarations in each
+   and static relinking are integrated. After an entry function edit,
+   flattening, renaming, front-end checks and linking took 60, 25, 26
+   and 27.5 ms, respectively. Investigate reusing the declarations in each
    scope while preserving diagnostics for declaration order, shadowing,
    generics and changes to returned borrows.
 4. **Generated code.** Short branches improved Collatz performance on

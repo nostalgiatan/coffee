@@ -70,13 +70,15 @@
 - [x] 按直接、传递及缺失导入路径重检受影响的打开文档
 - [x] 补全局部变量、形参、顶层声明和模块别名成员，支持 UTF-16 替换范围
 - [x] 根据接收者类型补全实例字段和方法
+- [x] [LSP 增量分析缓存](lsp/src/analysis_cache.cf)验证内容及缺失路径，正文变更可复用导入索引
 - [ ] 支持语言服务器请求取消并测量大项目补全延迟
 - [x] Windows Tea 与 Linux 共用本地源码包依赖锁，支持 `--locked`
 - [x] Linux 与 Win64 共用阻塞式 IPv4 TCP、HTTP/1.1 消息和 [cfserver](../apps/cfserver/README.md)
 - [x] Windows Tea 原生打包、带传递依赖打包和解包
 - [x] [Windows 原生 CI](https://github.com/nostalgiatan/coffee/actions/runs/49187287222/job/151314145102) 拒绝向目录联接写入归档和解包目录
-- [ ] Windows Tea 更新本地依赖
+- [x] Windows Tea 更新本地依赖，校验版本并在锁发布失败时尝试恢复清单
 - [x] Linux 与 Win64 非阻塞 TCP、就绪轮询、32 个并发 HTTP 连接及独立截止时间
+- [x] [Reactor](../library/std/src/reactor.cf) 复用轮询缓冲区，支持定时器与取消。HTTP 长连接按序处理流水线请求
 - [ ] 测量快慢客户端混合时的 HTTP 吞吐量、尾延迟和峰值内存
 
 - [x] `tea prof --jit` 使用项目盘映射，`--seconds`、`--hz`、`--top` 与采样器共用范围校验

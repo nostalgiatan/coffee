@@ -1,0 +1,24 @@
+from tea_win import tea_lock_open, tea_update_pin, tea_update_stage, tea_update_move, tea_update_close of c
+from update_publish import *
+
+class UpdateInput:
+    doc: Txt
+    lock: str
+    size: int
+
+# The caller keeps std_fs() alive to pin the working directory and its
+# ancestors. Snapshot both files before resolving any dependencies.
+def update_input(fs: &StdFs) -> UpdateInput raises Error:
+    let doc = lock_bytes(tea_lock_open("coffee.toml"), "coffee.toml")?
+    let fd = tea_lock_open("coffee.lock")
+    if fd == -2:
+        return UpdateInput(doc=txt_of(&doc), lock="", size=-1)
+    let lock = lock_bytes(fd, "coffee.lock")?
+    if not update_lock_format(&lock):
+        raise Error(1, "damaged coffee.lock. Inspect it before running tea lock")
+    let size = len(lock)
+    return UpdateInput(doc=txt_of(&doc), lock=lock, size=size)
+
+def publish_update(fs: &StdFs, input: &UpdateInput, out: &Txt, lock: &Txt) -> int raises Error:
+    update_pair(&command_text(&input.doc), &command_text(out), &input.lock, input.size, &command_text(lock))?
+    return 0

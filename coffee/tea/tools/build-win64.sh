@@ -14,7 +14,7 @@ export TMPDIR="$stage" TMP="$stage" TEMP="$stage"
 
 # Source-local imports take precedence over -I. Stage the consumers of
 # the host-specific file and directory operations with the Windows modules.
-cp "$tea/src/"{deps,cmd_fmt,cmd_pack,pack_deps}.cf "$tea/windows/"*.cf "$tea/windows/tea_win.cfc" "$stage/"
+cp "$tea/src/"{deps,cmd_fmt,cmd_pack,cmd_update,pack_deps}.cf "$tea/windows/"*.cf "$tea/windows/tea_win.cfc" "$stage/"
 "$1" "$stage/main.cf" -I "$stage" -I "$root/platform/windows" -I "$tea/src" \
     -I "$root/driver/src" -I "$root/ir/src" -I "$root/lexer/src" -I "$root/../library/std/src" \
     -j 1 --verify --target=x86_64-windows --emit-obj -o "$stage/tea.obj"

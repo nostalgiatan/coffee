@@ -7,6 +7,7 @@ $ErrorActionPreference = 'Stop'
 $kitPath = (Resolve-Path $Kit).Path
 $client = (Resolve-Path "$PSScriptRoot/../../../../apps/cfserver/tools/stress.cf").Path
 $net = (Resolve-Path "$PSScriptRoot/../../../../library/std/tests/test_net_async.cf").Path
+$reactor = Join-Path (Split-Path $net) 'test_reactor.cf'
 $tea = Join-Path $kitPath 'tea.exe'
 function Invoke-TeaCheck {
     param([int] $Expected, [string[]] $Arguments)
@@ -41,6 +42,12 @@ try {
     .\net-test.exe
     if ($LASTEXITCODE) { throw "Socket checks failed with $LASTEXITCODE" }
 
+    .\coffee2.exe $reactor -I library -j 1 --verify --no-cc -o reactor-test.exe
+    if ($LASTEXITCODE) { throw 'Reactor test compilation failed' }
+    .\reactor-test.exe
+    if ($LASTEXITCODE) { throw "Reactor checks failed with $LASTEXITCODE" }
+    Write-Host 'Socket readiness, monotonic timers and cancellation verified'
+
     $project = New-Item -ItemType Directory -Path 'offline test'
     Push-Location $project.FullName
     try {
@@ -61,6 +68,112 @@ try {
         Invoke-TeaCheck 0 @('pack', '--deps', '--to', 'again.pack')
         if ((Get-FileHash .\again.pack).Hash -ne (Get-FileHash ..\app.pack).Hash) {
             throw 'Repacked archive differs'
+        }
+    } finally {
+        Pop-Location
+    }
+    $updates = New-Item -ItemType Directory -Path 'dependency update'
+    Push-Location $updates.FullName
+    try {
+        function New-LocalPackage([string] $Dir, [string] $Name, [string] $Version, [int] $Value) {
+            $null = New-Item -ItemType Directory -Force -Path "$Dir/src"
+            Set-Content "$Dir/coffee.toml" -Encoding utf8NoBOM -Value @(
+                '[package]', ('name = "' + $Name + '"'), ('version = "' + $Version + '"')
+            )
+            Set-Content "$Dir/src/$Name.cf" -Encoding utf8NoBOM -Value @(
+                'def result() -> int:', "    return $Value"
+            )
+        }
+        New-LocalPackage 'first' lib '1.2.0' 42
+        New-LocalPackage 'next version' lib '1.3.0' 43
+        New-LocalPackage 'incompatible' lib '2.0.0' 44
+        New-LocalPackage 'old' extra '1.0.0' 45
+        New-LocalPackage 'new' extra '2.0.0' 46
+        $null = New-Item -ItemType Directory -Path src
+        Set-Content src/main.cf -Encoding utf8NoBOM -Value @(
+            'from lib import result', 'def main() -> int:', '    return result()'
+        )
+        Set-Content coffee.toml -Encoding utf8NoBOM -Value @(
+            '[package]', 'name = "app"', '[dependencies]',
+            'lib = { path = "first", version = "^1.2.0" } # keep',
+            '[test-dependencies]', 'extra = "old"'
+        )
+        Invoke-TeaCheck 0 @('lock')
+        Invoke-TeaCheck 42 @('run', '--locked')
+        $manifest = Get-Content -Raw coffee.toml
+        $before = (Get-FileHash coffee.lock).Hash
+        Invoke-TeaCheck 1 @('update', 'lib', '--path', 'incompatible')
+        Invoke-TeaCheck 1 @('update', 'extra', '--path', 'new')
+        $handle = [IO.File]::Open((Resolve-Path coffee.lock).Path, 'Open', 'Read', 'Read')
+        try {
+            Invoke-TeaCheck 1 @('update', 'lib', '--path', 'next version')
+        } finally {
+            $handle.Dispose()
+        }
+        if ($manifest -cne (Get-Content -Raw coffee.toml) -or $before -ne (Get-FileHash coffee.lock).Hash) {
+            throw 'Failed updates changed the project'
+        }
+        Invoke-TeaCheck 0 @('update', 'lib', '--path', 'next version')
+        Invoke-TeaCheck 0 @('update', 'extra', '--path', 'new', '--test')
+        Invoke-TeaCheck 0 @('lock', '--check')
+        Invoke-TeaCheck 43 @('run', '--locked')
+        $want = $manifest.Replace('"first"', '"next version"').Replace('"old"', '"new"')
+        if ($want -cne (Get-Content -Raw coffee.toml) -or $before -eq (Get-FileHash coffee.lock).Hash) {
+            throw 'Unexpected manifest or stale lock'
+        }
+        if (Get-ChildItem -Force -Filter '.tea-update-*') { throw 'Update files leaked' }
+        Write-Host 'Tea updates, constraints, sharing failure and locked execution verified'
+
+        # Send a whole session on stdio. The first two versions have the
+        # same contents. The third changes only the body, the fourth restores it.
+        $lsp = [Diagnostics.ProcessStartInfo]::new("$kitPath\cflsp.exe")
+        $lsp.WorkingDirectory = $updates.FullName
+        $lsp.ArgumentList.Add('-I')
+        $lsp.ArgumentList.Add('next version/src')
+        $lsp.UseShellExecute = $false
+        $lsp.RedirectStandardInput = $true
+        $lsp.RedirectStandardOutput = $true
+        $lsp.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+        $lsp.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+        $service = [Diagnostics.Process]::Start($lsp)
+        try {
+            function Send-Frame($Message) {
+                $Message.jsonrpc = '2.0'
+                $body = ConvertTo-Json -Compress -Depth 10 -InputObject $Message
+                $size = [Text.Encoding]::UTF8.GetByteCount($body)
+                $service.StandardInput.Write("Content-Length: $size`r`n`r`n$body")
+            }
+            $outputTask = $service.StandardOutput.ReadToEndAsync()
+            $uri = [uri]::new((Resolve-Path src/main.cf).Path).AbsoluteUri
+            $src = Get-Content -Raw src/main.cf
+            Send-Frame @{ id = 1; method = 'initialize'; params = @{} }
+            Send-Frame @{ method = 'textDocument/didOpen'; params = @{
+                textDocument = @{ uri = $uri; version = 1; languageId = 'coffee'; text = $src }
+            } }
+            foreach ($v in 2..4) {
+                $body = if ($v -eq 3) { $src.Replace('return result()', 'return missing') } else { $src }
+                Send-Frame @{ method = 'textDocument/didChange'; params = @{
+                    textDocument = @{ uri = $uri; version = $v }
+                    contentChanges = @(@{ text = $body })
+                } }
+            }
+            Send-Frame @{ id = 2; method = 'shutdown' }
+            Send-Frame @{ method = 'exit' }
+            $service.StandardInput.Close()
+            if (!$service.WaitForExit(15000) -or $service.ExitCode) { throw 'Language server failed' }
+            $frames = $outputTask.Result -csplit "Content-Length: [0-9]+`r`n`r`n"
+            if ($frames.Count -ne 7 -or $frames[0]) { throw 'Unexpected LSP frame count' }
+            foreach ($v in 1..4) {
+                $reply = ConvertFrom-Json -InputObject $frames[$v + 1]
+                if ($reply.method -ne 'textDocument/publishDiagnostics' -or $reply.params.version -ne $v -or
+                    ($reply.params.diagnostics.Count -gt 0) -ne ($v -eq 3)) {
+                    throw "Unexpected diagnostics for version $v"
+                }
+            }
+            Write-Host 'LSP repeated diagnostics, body edit and restore verified'
+        } finally {
+            if (!$service.HasExited) { $service.Kill() }
+            $service.Dispose()
         }
     } finally {
         Pop-Location

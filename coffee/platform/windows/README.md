@@ -58,13 +58,14 @@ bad lines on standard error and skips them. Use `--strict` to stop on an error.
 Run `.\cfserver.exe --port 8080` in one PowerShell window. In another, run
 `Invoke-RestMethod http://127.0.0.1:8080/health` to get `ok`. A POST to
 `/echo` returns the original body bytes. With `--port 0`, use the address
-printed at startup. Use `--once` to exit after one connection.
+printed at startup. Use `--once` to exit after one request.
 
 `cfserver.exe` listens only on IPv4 loopback. It uses nonblocking `std.net`
-sockets and `poll` to handle up to **32 concurrent connections**. It stops
-accepting new connections when all slots are busy. Each connection gets one response, with
-separate five-second deadlines for receiving the request and sending the
-response. This local demo has no TLS.
+sockets and `std.reactor` to handle up to **32 concurrent connections**. It stops
+accepting new connections when all slots are busy. Up to 100 requests share
+a connection. Pipelined responses stay in order. Receiving a request and
+sending a response each have a five-second deadline. Use `Connection: close`
+to end the session early. This local demo has no TLS.
 
 For your own server, call `set_nonblocking(True)` on the listener and wait for
 readiness with `poll`. If `try_accept()` returns a stream with `fd == -1`,
@@ -106,6 +107,12 @@ with version constraints and builds the entire program in one process.
   bytes, path spelling, line endings and dependency sources. `lock --check`
   verifies without writing. Use `--locked` with `check`, `build`, `run`, `test`
   or `lsp`. Review changes before refreshing a stale lock with `tea.exe lock`.
+
+To switch an existing local dependency, run
+`tea.exe update NAME --path DIR` at the project root. Add `--test` for a
+test dependency. Tea validates the whole graph before replacing the path
+and refreshing `coffee.lock`. Check both files with `tea.exe lock --check`.
+Use one writer. If interrupted, inspect any `.tea-update-*.old` backups.
 
 <a id="打包与解包"></a>
 

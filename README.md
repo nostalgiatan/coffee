@@ -87,10 +87,14 @@ directly. The Linux bootstrap needs neither Rust nor LLVM.
 
 ## Choose a starting point
 
+These capabilities describe `master`. Build from source for persistent HTTP,
+cached editor analysis and Windows dependency updates added after v0.10.0.
+
 | Goal | Example and tools |
 |---|---|
 | Build a command-line tool | [cfquery](apps/cfquery/README.md) filters JSONL one record at a time. [Tea](docs/reference/tea.md) builds, tests and bundles projects for offline use. |
-| Serve local HTTP requests | [cfserver](apps/cfserver/README.md) multiplexes 32 connections on one thread with nonblocking IPv4 TCP. It serves one request per connection on loopback, without TLS. |
+| Serve local HTTP requests | [cfserver](apps/cfserver/README.md) multiplexes 32 connections on one thread with nonblocking IPv4 TCP. It serves up to 100 ordered requests per connection on loopback, without TLS. |
+| Edit a multi-file project | [cflsp](coffee/lsp/README.md) checks unsaved imports, reuses diagnostics and completes typed members. [Tea](docs/reference/tea.md#switch-local-dependencies-with-tea-update) updates local dependencies on Linux and Windows. |
 | Add scripting to a host | [cfjit](GUIDE.md#embedding-cfjit) runs compiled modules in process or in a worker. Start with the [C API](coffee/jit/include/cfjit.h) or the [Windows SDK](coffee/platform/windows/README.md). |
 | Explore the compiler | Follow [the compilation pipeline](docs/reference/pipeline.md), inspect [machine code](docs/how-to/emit-machine-code.md) or [run a test](docs/how-to/run-the-tests.md). |
 
@@ -100,7 +104,9 @@ system imports. macOS is unsupported. See the [platform details](GUIDE.md#curren
 
 ## Evidence you can reproduce
 
-The static Linux x86-64 compiler in v0.10.0 is **1,552,816 bytes**.
+The current static Linux x86-64 compiler is **1,553,328 bytes**.
+[Four paired builds](docs/explanation/performance.md#front-end-and-ir-cleanup--2026-12-14) of the same sources took a median of 1.365 s, down from 1.465 s.
+A single edit remained at 190 ms.
 Two self-compilation generations matched the seed byte for byte.
 [Reproduce the measurements](docs/explanation/performance.md#reproduce-the-bootstrap)
 to compare full builds, cache hits and edits on your machine.

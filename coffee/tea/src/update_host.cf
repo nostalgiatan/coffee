@@ -1,0 +1,32 @@
+from replace import *
+
+class UpdateInput:
+    doc: Txt
+    stamp: FileStamp
+
+def update_input(fs: &StdFs) -> UpdateInput raises Error:
+    let file = "coffee.toml"
+    let before = file_stamp(fs, -100, &file)?
+    let doc = txt_of(&fs.load(-100, &file, &before.file)?)
+    return UpdateInput(doc=doc, stamp=before)
+
+def publish_update(fs: &StdFs, input: &UpdateInput, out: &Txt, lock: &Txt) -> int raises Error:
+    let file = "coffee.toml"
+    let before = &input.stamp
+    if input.doc.same(out):
+        if not finish_lock(lock, LockMode.Write):
+            return 1
+        return 0
+    # Keep the original inode until lock publication succeeds. A process
+    # interruption between the two renames is detectable with --locked.
+    let tmp = f".tea-update-{fs.pid}"
+    checked_replace(fs, -100, &file, before, out, &tmp, True)?
+    let ok = finish_lock(lock, LockMode.Write)
+    if not ok:
+        if not before.file.same(&fs.info(-100, &tmp)?) or not out.same(&read_manifest(&txt_of(&file), True)) or syscall(fs.rename_at2, -100, int(tmp as object), -100, int(file as object), 2) != 0:
+            raise Error(1, f"could not roll back coffee.toml, inspect {tmp}")
+    if syscall(fs.unlink_at, -100, int(tmp as object), 0) != 0:
+        raise Error(1, f"cannot clean up {tmp}")
+    if not ok:
+        return 1
+    return 0

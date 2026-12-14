@@ -28,7 +28,7 @@ apps/cfserver/tools/concurrent.sh target/win64-tests wine target/win64/cfserver.
 ```
 
 - **编译器**　`coffee2.exe` 使用 Windows 参数和文件适配层，默认输出 Win64 目标。默认生成 EXE，可选 `--emit-obj`、`--emit-flat` 或 `--emit-cir`。暂不支持增量编译和多进程编译。
-- **项目与编辑器**　[Tea](tea.zh-CN.md) 支持 `init`、`deps`、`fmt`、`lock`、`pack`、`unpack`、`check`、`build`、`run`、`test` 和 `lsp`。[cflsp](../../coffee/lsp/README.zh-CN.md) 可由 Tea 传入本地依赖路径，也可直接接收 `-I` 目录。`tea.exe lsp --locked` 在启动诊断、定义跳转和补全服务前校验本地依赖。
+- **项目与编辑器**　[Tea](tea.zh-CN.md) 支持 `init`、`deps`、`fmt`、`lock`、`update`、`pack`、`unpack`、`check`、`build`、`run`、`test` 和 `lsp`。[cflsp](../../coffee/lsp/README.zh-CN.md) 可由 Tea 传入本地依赖路径，也可直接接收 `-I` 目录。`tea.exe lsp --locked` 在启动诊断、定义跳转和补全服务前校验本地依赖。
 - **网络**　[cfserver](../../apps/cfserver/README.zh-CN.md) 通过 `std.net` 调用 Winsock 2，在 IPv4 回环地址提供 HTTP 健康检查和回显。内置 PE 链接器按需导入 `ws2_32.dll`，CIR 运行器的宿主函数范围保持原样。
 - **独立执行**　`cfjit.exe hello.cir` 在当前进程运行无参 `main`。它从系统目录加载 MSVCRT，按允许列表注册函数，拒绝未知导入。Linux 和 Windows 使用不同的 [CIR 标志](ir-object.md)。
 - **子进程执行**　`cfjit.exe --worker --timeout-ms=5000 plugin.cir price i64 price.txt 3 250` 启动单次子进程，成功后创建结果文件。可以区分退出、崩溃和超时，仅用于可信模块，不限制文件和网络访问。
@@ -37,7 +37,7 @@ apps/cfserver/tools/concurrent.sh target/win64-tests wine target/win64/cfserver.
 
 ### 非阻塞 TCP 与本地 HTTP 服务
 
-[cfserver](../../apps/cfserver/README.zh-CN.md) 只监听 `127.0.0.1`，默认端口为 8080。`--port 0` 由系统分配端口，`--once` 只处理一个连接。默认模式用一个事件循环同时处理最多 32 个连接，满载时暂停监听套接字的轮询，等有空位再接受新连接。接收请求与发送响应各限 5 秒，每个连接最多响应一次。`GET /health` 返回 `ok`，`POST /echo` 回显请求体。不提供 TLS。
+[cfserver](../../apps/cfserver/README.zh-CN.md) 只监听 `127.0.0.1`，默认端口为 8080。`--port 0` 由系统分配端口，`--once` 只处理一个请求。默认模式用 `std.reactor`同时处理最多 32 个连接，满载时暂停监听套接字的轮询，等有空位再接受新连接。接收请求与发送响应各限 5 秒，每个连接按顺序处理最多 100 个请求。`GET /health` 返回 `ok`，`POST /echo` 回显请求体。不提供 TLS。
 
 [`std.net`](../../library/std/src/net.cf) 的 [Windows 实现](../../library/std/src/platform/windows/net_host.cf) 用 `ioctlsocket` 切换非阻塞模式，用 `WSAPoll` 等待就绪。
 
@@ -47,6 +47,8 @@ apps/cfserver/tools/concurrent.sh target/win64-tests wine target/win64/cfserver.
 - 客户端调用 `TcpStream.connect_nonblocking` 后，即使立即连接成功，也要等到可写或出错，再调用一次 `finish_connect()` 检查连接结果。
 
 ### Tea 源码归档
+
+在项目根目录用 `tea.exe update NAME --path DIR [--test]` 校验本地依赖改动并刷新锁。
 
 在项目根目录运行 `tea.exe pack [--deps] --to FILE`，用 `tea.exe unpack ARCHIVE --to DIR` 解包。两者都要求目标尚不存在、父目录已存在。示例见[工具包说明](../../coffee/platform/windows/README.zh-CN.md#打包与解包)。
 

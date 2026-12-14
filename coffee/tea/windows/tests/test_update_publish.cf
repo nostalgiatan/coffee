@@ -1,0 +1,113 @@
+# Exercise the Windows publisher on Linux. Handles 1/2 are the original
+# manifest/lock and 3/4 are the stages. Fail one operation at a time.
+from say import *
+from libc import _exit of c
+from std.strings import ends_with, starts_with
+from update_publish import *
+
+let fail_at = 0
+let step = 0
+let handles = 0
+let live = 0
+let manifest_id = 0
+let lock_id = 0
+
+def require(ok: bool, note: &str) -> void:
+    if not ok:
+        say(f"failure at {fail_at}, step {step}: {note}\n")
+        _exit(1)
+
+def fault() -> bool:
+    step += 1
+    return step == fail_at
+
+def acquire(id: int) -> int:
+    if fault():
+        return -1
+    let bit = 1 << id
+    require((handles & bit) == 0, "handle opened twice")
+    handles = handles | bit
+    live = live | bit
+    return id
+
+def tea_update_pin(path: str, before: str, size: int, replace: int) -> int:
+    require(len(before) == size, "snapshot length")
+    if path == "coffee.toml":
+        return acquire(manifest_id)
+    require(path == "coffee.lock" and lock_id != 0, "pin existing lock")
+    return acquire(lock_id)
+
+def tea_update_stage(path: str, data: str, size: int) -> int:
+    require(starts_with(&path, ".tea-update-") and len(data) == size, "staging")
+    if ends_with(&path, "-coffee.toml"):
+        return acquire(3)
+    require(ends_with(&path, "-coffee.lock"), "lock stage name")
+    return acquire(4)
+
+def tea_update_move(id: int, path: str) -> int:
+    require((handles & (1 << id)) != 0, "move closed handle")
+    if fault():
+        return 0
+    if path == "coffee.toml":
+        require(manifest_id == 0, "manifest overwrite")
+        manifest_id = id
+    elif path == "coffee.lock":
+        require(lock_id == 0, "lock overwrite")
+        lock_id = id
+    elif id == 1:
+        require(ends_with(&path, "-coffee.toml.old"), "manifest backup")
+        manifest_id = 0
+    else:
+        require(id == 2 and ends_with(&path, "-coffee.lock.old"), "lock backup")
+        lock_id = 0
+    return 1
+
+def tea_update_close(id: int, discard: int) -> int:
+    let bit = 1 << id
+    require((handles & bit) != 0, "double close")
+    handles -= bit
+    if discard != 0:
+        live -= bit
+        if manifest_id == id:
+            manifest_id = 0
+        if lock_id == id:
+            lock_id = 0
+    return 1
+
+def exercise(fail: int, size: int, path: &str, lock: &str, want_doc: int, want_lock: int) -> void:
+    fail_at = fail
+    step = 0
+    manifest_id = 1
+    lock_id = 2
+    live = 6
+    if size < 0:
+        lock_id = 0
+        live = 2
+    let ok = True
+    try:
+        update_pair("a", path, "b", size, lock)
+    except Error as err:
+        ok = False
+    require(ok == (fail == 0), "unexpected result")
+    require(manifest_id == want_doc and lock_id == want_lock, "wrong published files")
+    let expected = 1 << want_doc
+    if want_lock != 0:
+        expected = expected | 1 << want_lock
+    require(handles == 0 and live == expected, "leaked handles, stages or backups")
+
+def main() -> int:
+    let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let root = "coffee-lock 1 sha256\n" + digest + " manifest coffee.toml\n"
+    require(update_lock_format(&(root + digest + " source lib v2/src/a.cf\n")), "valid inventory")
+    require(not update_lock_format("damaged"), "missing header")
+    require(not update_lock_format(&(root + digest + " source file")), "missing newline")
+    require(not update_lock_format(&(root + "bad hash source file\n")), "bad hash")
+    exercise(0, 1, "d", "c", 3, 4)
+    for i in 1..9:
+        exercise(i, 1, "d", "c", 1, 2)
+    exercise(0, -1, "d", "c", 3, 4)
+    exercise(6, -1, "d", "c", 1, 0)
+    exercise(0, 1, "a", "c", 1, 4)
+    exercise(5, 1, "a", "c", 1, 2)
+    exercise(0, 1, "a", "b", 1, 2)
+    return 0

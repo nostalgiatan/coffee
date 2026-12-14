@@ -1,0 +1,104 @@
+from libc import getpid of c
+from std.strings import bytes_equal, starts_with, str_matches_at
+
+# A stage and its original stay open and cannot be renamed by another
+# process. Before commit only the stage is disposable. Afterwards only
+# the original (under the backup name) is disposable.
+class UpdateFile:
+    name: str
+    backup: str
+    old: int
+    stage: int
+    committed: int
+
+    def __drop__(self) -> void:
+        if self.stage >= 0 and tea_update_close(self.stage, 1 - self.committed) == 0:
+            say(f"tea: cannot close staging file for {self.name}\n")
+        if self.old >= 0 and tea_update_close(self.old, self.committed) == 0:
+            say(f"tea: cannot clean up {self.backup}\n")
+
+    def restore(self) -> void:
+        if self.old >= 0 and tea_update_move(self.old, self.name) == 0:
+            say(f"tea: could not roll back {self.name}, inspect {self.backup}\n")
+
+    def install(self) -> bool:
+        if self.stage < 0:
+            return True
+        if self.old >= 0 and tea_update_move(self.old, self.backup) == 0:
+            return False
+        if tea_update_move(self.stage, self.name) != 0:
+            return True
+        self.restore()
+        return False
+
+    def undo(mut self) -> void:
+        if self.stage >= 0:
+            if tea_update_close(self.stage, 1) == 0:
+                say(f"tea: cannot remove new {self.name}\n")
+            self.stage = -1
+            self.restore()
+
+def prepare_update(name: &str, before: &str, size: int, data: &str) -> UpdateFile raises Error:
+    let tmp = f".tea-update-{getpid()}-{name}"
+    let file = UpdateFile(name=clone *name, backup=tmp + ".old", old=-1, stage=-1, committed=0)
+    if size >= 0:
+        # Even a no-op input must match the snapshot until the other
+        # file is published. It only needs read access in that case.
+        let replace = 1
+        if bytes_equal(before, data):
+            replace = 0
+        file.old = tea_update_pin(*name, *before, size, replace)
+        if file.old < 0:
+            raise Error(1, f"cannot replace {name} (changed, linked or not writable)")
+        if replace == 0:
+            return file
+    file.stage = tea_update_stage(tmp, *data, len(data))
+    if file.stage < 0:
+        raise Error(1, f"cannot stage {name}")
+    return file
+
+def update_pair(doc: &str, out: &str, before: &str, size: int, lock: &str) -> void raises Error:
+    let manifest = prepare_update("coffee.toml", doc, len(doc), out)?
+    let inventory = prepare_update("coffee.lock", before, size, lock)?
+    if not manifest.install():
+        raise Error(1, "cannot publish coffee.toml")
+    if not inventory.install():
+        manifest.undo()
+        raise Error(1, "cannot publish coffee.lock")
+    if manifest.stage >= 0:
+        manifest.committed = 1
+    if inventory.stage >= 0:
+        inventory.committed = 1
+
+# Permit stale digests but never overwrite a damaged inventory during
+# an update. Explicit tea lock remains the way to regenerate it.
+def update_lock_format(data: &str) -> bool:
+    let header = "coffee-lock 1 sha256\n"
+    let start = len(header)
+    if not starts_with(data, &header) or not str_matches_at(data, " manifest coffee.toml\n", start + 64):
+        return False
+    while start < len(data):
+        if len(data) - start < 65:
+            return False
+        for i in start..start + 64:
+            let c = data[i]
+            if not ((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f')):
+                return False
+        let pos = start + 64
+        if str_matches_at(data, " manifest ", pos):
+            pos += len(" manifest ")
+        elif str_matches_at(data, " source ", pos):
+            pos += len(" source ")
+        elif str_matches_at(data, " declarations ", pos):
+            pos += len(" declarations ")
+        elif str_matches_at(data, " object ", pos):
+            pos += len(" object ")
+        else:
+            return False
+        let end = pos
+        while end < len(data) and data[end] >= 32 and data[end] <= 126:
+            end += 1
+        if end == pos or end == len(data) or data[end] != 10:
+            return False
+        start = end + 1
+    return True

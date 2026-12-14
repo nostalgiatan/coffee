@@ -126,8 +126,9 @@ flowchart LR
 
 ### 应用与开发工具
 
-- [cfserver](../../apps/cfserver/src/connections.cf) 用 [std.net](../../library/std/src/net.cf) 的 `poll` 同时等待监听套接字和最多 32 个客户端。Linux 用 `ppoll`，Windows 用 `WSAPoll`。每个就绪客户端每轮只读或写一次，[HTTP 解析器](../../library/std/src/http.cf)校验请求长度，连接各自跟踪偏移和读写截止时间。
-- [Tea 锁](../../coffee/tea/src/cmd_lock.cf)复用同一依赖图和 SHA-256 记录格式，目录枚举、文件读取和原子替换交给[Linux](../../coffee/tea/src/lock_host.cf)或[Windows](../../coffee/tea/windows/win_lock.cf)。校验通过后才启动编译器、测试或 LSP。两端共用[归档编解码](../../coffee/tea/src/cmd_pack.cf)及依赖图，通过平台适配层读取源文件并在新目录发布解包结果。
+- [cfserver](../../apps/cfserver/src/connections.cf) 用 [Reactor](../../library/std/src/reactor.cf) 注册套接字和绝对期限，在同一轮等待监听套接字和最多 32 个客户端。Linux 用 `ppoll`，Windows 用 `WSAPoll`。每个就绪客户端每轮只读或写一次，[HTTP 解析器](../../library/std/src/http.cf)校验请求长度，连接各自跟踪读写期限和偏移。回复写完后才从保留的 8 KiB 块继续解析，默认最多 100 次。
+- [Tea 锁](../../coffee/tea/src/cmd_lock.cf)复用同一依赖图和 SHA-256 记录格式，目录枚举、文件读取和原子替换交给[Linux](../../coffee/tea/src/lock_host.cf)或[Windows](../../coffee/tea/windows/win_lock.cf)。校验通过后才启动编译器、测试或 LSP。两端共用[归档编解码](../../coffee/tea/src/cmd_pack.cf)及依赖图，通过平台适配层读取源文件并在新目录发布解包结果。更新时先预检整个候选图，再由平台实现分别替换清单和锁。[Windows 发布器](../../coffee/tea/windows/update_publish.cf)在第二步失败时尝试回滚。
+- [分析缓存](../../coffee/lsp/src/analysis_cache.cf)在启动前端前校验内容指纹和全部候选路径。正文变化时尝试重放显式导入关系，重新执行名称绑定和检查。
 - [名称补全](../../coffee/lsp/src/completion.cf)在当前缓冲区识别前缀和局部遮蔽，再从依赖快照收集顶层及导入名称。实例补全额外构建声明环境，按需检查接收者所在的函数或绑定，通过类型查询可见的字段和方法。各路径都返回 UTF-16 编辑区间，不进入后端。
 
 ## 嵌入式 JIT 的并发边界

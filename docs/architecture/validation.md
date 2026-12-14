@@ -8,6 +8,25 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Reactor, editor cache and offline updates · 2026-12-14
+
+Local integration on Linux x86-64 used the compiler built from the refreshed
+seeds. The [paired compiler measurements](../explanation/performance.md)
+use `b548a63` as input. The two new generations matched. All eleven selected
+lexer, parser, symbol, type and IR tests passed.
+
+| Component | Evidence and scope |
+|---|---|
+| Event loop and HTTP | Four standard library tests and three server tests passed. [The stress client](../../apps/cfserver/tools/stress.cf) verified sequential reuse, fragmented binary data, ordered replies and the 100-request cap. A further 128 waves of 32 connections completed in 487,254 µs. The slowest wave took 4,480 µs. |
+| Language server | All five Linux suites passed. [Four diagnostic calls](../../coffee/lsp/tests/test_analysis_cache.cf) ran the front end twice, with two hits. After a body edit the server replayed two imported units. Warm and cold reports agreed on a cycle with wildcard imports and CRLF. |
+| Offline updates | The Linux update and version tests passed. The [Windows publisher](../../coffee/tea/windows/tests/test_update_publish.cf) ran against simulated handles on Linux with eight injected failures, a missing lock and unchanged files. The SDK cross-built as Win64 PE. |
+
+The [native checks](../../coffee/platform/windows/tests/native.ps1) exercise
+real Windows sharing rules, locked execution before and after an update,
+diagnostic versions, timer cancellation and persistent HTTP. An interrupted
+two-file update still requires inspection. The server supports local IPv4
+without TLS. The editor uses full document synchronization.
+
 ## Extended CI · 2026-12-14
 
 The [manual workflow](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) passed all five jobs.

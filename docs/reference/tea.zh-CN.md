@@ -2,7 +2,7 @@
 
 [English](tea.md)
 
-[Windows x86-64 预览](../../coffee/platform/windows/README.zh-CN.md)支持 `init`、`deps`、`fmt`、`lock`、`pack`、`pack --deps`、`unpack`、`check`、`build`、`run`、`test`、`lsp`。它读取本地 Coffee 依赖及版本约束，在 `tea.exe` 旁查找 `coffee2.exe` 和 `cflsp.exe`，单进程整编为 `target/build/<项目名>.exe`。`fmt` 需要指定文件。`test` 按顺序编译和运行 `tests/*.cf` 或指定的相对路径，限 `-j 1`，每个测试进程限时 600 秒，不支持缓存和并行运行。`update`、`--debug` 和原生静态依赖暂限 Linux。下文未特别说明时以 Linux 为准。
+[Windows x86-64 预览](../../coffee/platform/windows/README.zh-CN.md)支持 `init`、`deps`、`fmt`、`lock`、`update`、`pack`、`pack --deps`、`unpack`、`check`、`build`、`run`、`test`、`lsp`。它读取本地 Coffee 依赖及版本约束，在 `tea.exe` 旁查找 `coffee2.exe` 和 `cflsp.exe`，单进程整编为 `target/build/<项目名>.exe`。`fmt` 需要指定文件。`test` 按顺序编译和运行 `tests/*.cf` 或指定的相对路径，限 `-j 1`，每个测试进程限时 600 秒，不支持缓存和并行运行。`--debug` 和原生静态依赖暂限 Linux。下文未特别说明时以 Linux 为准。
 
 `tea` 在当前目录管理 Coffee 项目。各命令的入口见 [main.cf](../../coffee/tea/src/main.cf)。
 
@@ -197,10 +197,11 @@ tea unpack "$archive" --to restored
 
 [`--deps`](../../coffee/tea/src/pack_deps.cf) 写入 `coffee-pack 2 sha256`，解包时自动识别。构建入口与搜索路径必须在 `src` 内。按首次深度优先访问顺序收集本地源码依赖，重写清单中的路径，传递依赖放在根目录的 `vendor/<名称>`。共享包只存一份，每条边都要满足版本约束。拒绝循环、包身份冲突和原生依赖。至多 1,024 个包、16,384 条边，正文上限 32 MiB。归档只保存构建所需的规范化清单和源码，不含原有锁、测试依赖及其他资源。
 
-### 用 tea update 切换本地依赖（Linux）
+### 用 tea update 切换本地依赖
 
 - [update](../../coffee/tea/src/cmd_update.cf) 只改根项目对应条目的路径，保留版本要求、注释与换行。默认操作 `[dependencies]`，加 `--test` 改 `[test-dependencies]`。指定本地目录即可，不会扫描候选版本或联网。原生库仍使用独立的 [C 依赖表](../../coffee/tea/NATIVE_DEPS.md)。
 - 先检查整个候选图，再发布清单并刷新**整份锁**，请一起审阅两个文件的差异。发布锁失败时尝试换回原清单。两个文件独立重命名，请保持单写者。中途断电或进程被终止后可用 `tea lock --check` 检查一致性，先检查遗留的 `.tea-update-*`，再决定恢复或更新锁。
+- [Windows 实现](../../coffee/tea/windows/update_publish.cf)在发布前通过打开的句柄核对原始内容，拒绝覆盖格式错误的锁、被占用而无法替换的文件和链接目标。缺锁时可创建新锁。格式损坏时先检查，再显式运行 `tea lock`。中断后可能留下 `.tea-update-*.old`。
 
 ## tea lsp
 
