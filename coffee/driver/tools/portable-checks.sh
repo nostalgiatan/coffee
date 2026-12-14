@@ -43,7 +43,10 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
             "$cc" "$src/owned.cf" -I "$out/formatter.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/owned.exe"
             ld.lld -flavor link /machine:arm64 /dll /noentry /export:score "/implib:$out/score.lib" "/out:$out/score.dll" "${pair[@]}"
             "$cc" "$src/check.cf" "${args[@]}" -o "$out/check.obj"
-            ld.lld -flavor link /machine:arm64 /nodefaultlib /subsystem:console /entry:check_score "/out:$out/check.exe" "$out/check.obj" "$out/score.lib"
+            # LLD can build the one-entry import library without a Windows SDK.
+            printf 'LIBRARY KERNEL32.dll\nEXPORTS\n  ExitProcess\n' > "$out/kernel32.def"
+            ld.lld -flavor link /lib /machine:arm64 "/def:$out/kernel32.def" "/out:$out/kernel32.lib"
+            ld.lld -flavor link /machine:arm64 /nodefaultlib /subsystem:console /entry:check_score "/out:$out/check.exe" "$out/check.obj" "$out/score.lib" "$out/kernel32.lib"
             ;;
         *)
             ld.lld -static -e score -o "$out/$target.elf" "${pair[@]}"

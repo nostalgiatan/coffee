@@ -8,6 +8,20 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Windows ARM64 DLL exit status · 2026-12-14
+
+The [Windows job](https://github.com/nostalgiatan/coffee/actions/runs/49323539385/job/151773954163)
+observed exit code 0 instead of 42 in the DLL caller. The three COFF inputs
+from `90e7990` and `208ede2` compared byte for byte locally. The old test
+returned directly from a raw PE entry without a CRT. The observed zero
+alone cannot identify why the runner reported that value.
+
+The [caller](../../coffee/driver/tests/portable/check.cf) now calls
+`ExitProcess` with the DLL result after the signed and wide integer checks.
+LLD builds a single-entry import library without an SDK. Local inspection
+confirmed imports of `score` and `ExitProcess`. The native job still requires
+42. Separate steps also run the built-in PE clients and native tools even
+when the DLL probe fails.
 ## Portable ownership and modular replay · 2026-12-14
 
 The [previous matrix](https://github.com/nostalgiatan/coffee/actions/runs/49315668218)

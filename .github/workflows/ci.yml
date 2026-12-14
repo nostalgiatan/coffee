@@ -254,11 +254,16 @@ jobs:
         with:
           name: portable-objects
           path: objects
-      - name: Run a native DLL caller and a Coffee-linked executable
+      - name: Run the native ARM64 DLL caller
         shell: pwsh
         working-directory: objects
         run: |
           ../coffee/driver/tests/portable/check.ps1
+      - name: Run Coffee-linked PE clients and string handoff
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        working-directory: objects
+        run: |
           foreach ($app in './binary.exe', './owned.exe') {
             & $app
             if ($LASTEXITCODE -ne 42) { throw "$app returned $LASTEXITCODE" }
@@ -268,6 +273,7 @@ jobs:
           $hello = & ./hello.exe
           if ($LASTEXITCODE -or "$hello" -cne 'Hello from Coffee on Windows! 42') { throw 'ARM64 PE failed' }
       - name: Build and run the compiler, Tea, LSP and embedded JIT
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           ./coffee/platform/windows/arm64/native.ps1 -Objects objects/windows -BuiltinPE
