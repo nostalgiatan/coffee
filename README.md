@@ -119,9 +119,9 @@ The [CFL2 benchmark](docs/explanation/performance.md#cfl2) packs 256
 exports into **56,787 bytes**. Median decoding took **1.228 ms** on the
 test machine. A static link can decode just the functions it needs.
 
-The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,750,240 bytes**.
-The native-only build is **1,475,160 bytes**. Both reproduced themselves byte
-for byte. In the [latest paired builds](docs/explanation/performance.md#cfl2)
+The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,750,688 bytes**.
+The native-only build is **1,475,592 bytes**. Both reproduced themselves byte
+for byte. In the [paired builds of 55015cf](docs/explanation/performance.md#cfl2)
 of the same source, median edit time was **162.5 ms** and a full build
 took **1.556 s**. The previous compiler took 162.6 ms and 1.542 s.
 [Reproduce the measurements](docs/explanation/performance.md#reproduce-the-bootstrap)

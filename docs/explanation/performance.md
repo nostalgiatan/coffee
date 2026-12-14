@@ -21,7 +21,7 @@ coffee2 coffee/ir/tools/bench_cflib.cf "${inc[@]}" -j 1 --verify --no-cc -o targ
 taskset -c 7 target/measure/bench 100 10
 ```
 
-The comparison used `87b07fc` as baseline and the same harness with
+The comparison used `55015cf` against baseline `87b07fc` and the same harness with
 its original reader, writer and lower constructor. Order was old, new,
 new, old on CPU 7. Medians cover ten samples per cell. Each series drops
 one warmup and averages 100 decodes or ten generations per sample.
@@ -44,8 +44,9 @@ fell from 74,578 to 726 bytes. Its portable and runtime variants both
 returned 40 for `scale(11)` through a worker.
 
 The full compiler grew from 1,738,960 to 1,750,240 bytes and the standalone
-JIT from 483,376 to 488,080 bytes. The current native-only compiler is
-1,475,160 bytes.
+JIT from 483,376 to 488,080 bytes. At `55015cf` the native-only compiler used
+1,475,160 bytes. The subsequent Linux CPU check brought the compiler
+to 1,750,688 bytes, native-only to 1,475,592 and JIT to 486,800.
 
 For the compiler comparison both tools built the `87b07fc` source on
 the same CPU with `--static -j 1 --time`. Four paired runs alternated

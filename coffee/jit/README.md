@@ -15,6 +15,15 @@ coffee2 -j 1 jit/src/main.cf -I jit/src -I ld/src -I driver/src -I ir/src -I own
 ./cfjit prog.cflib
 ```
 
+On Linux, the CLI, worker and embedding API detect the running executable's
+architecture via `/proc/self/exe`. Under QEMU this selects the guest.
+The build target supplies the fallback when process information is unavailable.
+An explicit CLI `--target` must agree. Runtime libraries with Linux syscalls
+also need matching CPU semantics. For example, build an ARM64 module
+with `coffee2 prog.cf --target=aarch64-linux --emit-lib=runtime` and run
+`cfjit prog.cflib` on ARM64. Rebuild the runtime library if the loader
+reports an incompatible OS or syscall architecture.
+
 Both library modes replace the final `.cf` with `.cflib` by default.
 Use `-o` to keep both outputs for the same source. The JIT accepts only
 [CFL2](../../docs/reference/ir-object.md). A positive function count in
@@ -173,9 +182,11 @@ Run `tea test -j 1 tests/test_worker.cf` from `coffee/jit` with `coffee2` on PAT
 
 `tests/compare.sh <coffee2> <cfjit> <stage dir>` runs each test file of a stage natively and through `cfjit` and compares exit code and output. The original comparison matched on 90 files across `compat`, `lexer`, `parser`, `sema`, `types` and `own`.
 
-`cfjit prog.cflib --target=riscv64 --sandbox=base` (and `--target=aarch64`) does the same for those targets from a `cfjit` built for them and run by `qemu-riscv64` / `qemu-aarch64` (docs/reference/riscv64-backend.md); without `--sandbox` the image is loaded unsandboxed (pc-relative addresses, stubs for external functions, `riscv_flush_icache`).
+With a JIT built for the guest architecture, run `qemu-riscv64 ./cfjit prog.cflib`
+or `qemu-aarch64 ./cfjit prog.cflib`. Add `--sandbox` for the corresponding
+sandbox. The CLI selects the register-based mode on both architectures.
 
-`cfjit prog.cflib --sandbox` runs the code confined to a 4 GB linear memory (every access goes through `gs` in 32 bits; `--sandbox=base` does the same with the start of the memory in a register, the form other processors can have); a bad access, a division by zero or a stack overflow ends the run with a trap (exit 139 and the signal on stdout). `exit`, `mmap`, and `read`/`write` on the allowed standard streams (`--allow=stdin,stdout,stderr`, a subset; default all three) work as system calls; the rest fail with -ENOSYS. Quotas: `--mem=MB` limits the heap, `--cpu=MS` ends the run (trap, signal 14) after that much wall time, also when it waits in a read.
+On x86-64, `cfjit prog.cflib --sandbox` runs the code confined to a 4 GB linear memory (every access goes through `gs` in 32 bits; `--sandbox=base` does the same with the start of the memory in a register, the form other processors can have); a bad access, a division by zero or a stack overflow ends the run with a trap (exit 139 and the signal on stdout). `exit`, `mmap`, and `read`/`write` on the allowed standard streams (`--allow=stdin,stdout,stderr`, a subset; default all three) work as system calls; the rest fail with -ENOSYS. Quotas: `--mem=MB` limits the heap, `--cpu=MS` ends the run (trap, signal 14) after that much wall time, also when it waits in a read.
 
 Before the sandbox code runs, `ir/src/sbxcheck.cf` checks its machine code (only what the generator emits, memory only through `gs` or the frame, direct jumps to instruction starts); a refusal exits with 2.
 

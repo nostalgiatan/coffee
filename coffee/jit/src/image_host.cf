@@ -2,8 +2,20 @@
 # use the low-level helpers below. Win64 selects a different image_host.
 from files import *
 
+# Read the running process's ELF machine, including the guest executable
+# under user-mode emulation. Embedders may run without a mounted procfs.
+def linux_jit_machine(detected: int) -> int:
+    if detected != 0:
+        return detected
+    when target.arch == "aarch64":
+        return 183
+    elif target.arch == "riscv64":
+        return 243
+    else:
+        return 62
+
 def jit_host_machine() -> int:
-    return host_machine()
+    return linux_jit_machine(host_machine())
 
 def jit_host_os() -> int:
     return os_linux()

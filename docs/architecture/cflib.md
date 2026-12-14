@@ -10,7 +10,8 @@ A linked executable runs without the compiler or JIT.
 
 Use `--emit-lib=runtime` for applications, OS services and JIT modules
 with strings, global data or aggregates. This profile stores a target OS,
-section offsets and exact column counts. The reader allocates the arrays
+a CPU constraint for retained Linux syscalls, section offsets and exact
+column counts. The reader allocates the arrays
 before decoding the first function. Only reachable implicit helpers are
 included. For the same [two functions](examples/cflib/scale.cf), the
 runtime library takes 726 bytes at `-O0` and the portable one takes 155.

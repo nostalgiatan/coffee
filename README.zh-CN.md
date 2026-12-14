@@ -101,7 +101,7 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 
 [CFL2 实测](docs/explanation/performance.md#cfl2)中，含 256 个导出函数的库为 **56,787 字节**，本机解码中位数为 **1.228 毫秒**。静态链接可以只解码所需函数。
 
-Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,750,240 字节**，仅支持宿主目标的版本为 **1,475,160 字节**。两者各自连续两代自举均逐字节一致。本轮[四组交替测试](docs/explanation/performance.md#cfl2)使用同一份源码，单改中位数从 162.6 变为 **162.5 毫秒**，整编从 1.542 变为 **1.556 秒**。可以[在自己的机器上复测](docs/explanation/performance.md#reproduce-the-bootstrap)整编、缓存命中和单文件修改。
+Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,750,688 字节**，仅支持宿主目标的版本为 **1,475,592 字节**。两者各自连续两代自举均逐字节一致。提交 `55015cf` 的[四组交替测试](docs/explanation/performance.md#cfl2)使用同一份源码，单改中位数从 162.6 变为 **162.5 毫秒**，整编从 1.542 变为 **1.556 秒**。可以[在自己的机器上复测](docs/explanation/performance.md#reproduce-the-bootstrap)整编、缓存命中和单文件修改。
 
 [增强版 CI](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) 在 **Linux x86-64、Linux ARM64 和 Windows x86-64 各验证了 4,096 次 HTTP 响应**。Linux x86-64 的嵌入测试还校验了 100 万次 JIT 调用。这些测试验证负载下的正确性，耗时会随机器和运行环境变化。
 

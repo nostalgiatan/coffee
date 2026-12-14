@@ -65,6 +65,13 @@ all exports. The checksum still reads the full file.
 
 At offset 12 a byte stores the optimization bit in bit 0 and the
 [target OS](../../coffee/ir/src/target_system.cf) in bits 1–3.
+Bits 4–5 encode the CPU required by lowered Linux syscall numbers.
+Zero allows any supported CPU on the same OS, 1 selects x86-64, 2
+selects AArch64 and 3 selects RV64. Bits 6–7 are reserved and must
+be zero. The writer considers only retained function bodies. A
+module that kept `cf_syscall` calls requires a matching CPU, including
+when they came from an allocator. Rebuild older runtime libraries
+with syscall calls from source.
 Four u32 absolute offsets at 13, 17, 21 and 25 locate the representations,
 string data, globals and functions respectively. The writer reserves
 the offsets and fills them as each span starts.

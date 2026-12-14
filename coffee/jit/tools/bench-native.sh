@@ -9,8 +9,7 @@ if (( $# > 1 || BASH_VERSINFO[0] < 5 )) || [[ ! -x /usr/bin/time ]]; then
     exit 2
 fi
 case $(uname -sm) in
-    "Linux x86_64")  target=() ;;
-    "Linux aarch64") target=(--target=aarch64) ;;
+    "Linux x86_64"|"Linux aarch64") ;;
     *) echo "Expected native Linux x86-64 or AArch64" >&2; exit 2 ;;
 esac
 
@@ -67,7 +66,7 @@ printf 'round\tcase\twall_us\tloop_ns\tpeak_kib\tsteps\tstate\n'
 for round in 1 2 3 4 5 rss; do
     # A fresh path per round, identical .cflib bytes and JIT flags within each triplet.
     cp "$work/bench.cflib" "$work/$round.cflib"
-    jit=("$bin/cfjit" "$work/$round.cflib" "${target[@]}" --cache --time)
+    jit=("$bin/cfjit" "$work/$round.cflib" --cache --time)
     sample cold short 10000 1043618065 "${jit[@]}"
     sample hit short 10000 1043618065 "${jit[@]}"
     sample compute long 10000000 1768507984 "${jit[@]}"

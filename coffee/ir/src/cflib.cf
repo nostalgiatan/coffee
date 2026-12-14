@@ -38,6 +38,23 @@ def cfl_os_flag() -> int:
 def cfl_forbidden_syscall(lw: &Lower) -> bool:
     return target_os != os_linux() and lw.names.find(&txt_word("cf_syscall")) >= 0
 
+# Linux syscall numbers are already constants in lowered functions. An
+# interned name alone may belong to an omitted helper, so inspect only
+# records the writer actually kept. Pure modules have no CPU requirement.
+def cfl_syscall_cpu(lw: &Lower) -> int:
+    let symbol = lw.names.find(&txt_word("cf_syscall"))
+    if symbol >= 0:
+        for n in 0..lw.lib.nf:
+            if lw.ext_slot[n] != 0:
+                continue
+            let start = lw.lib.f_i0[n]
+            for i in start..start + lw.lib.f_ni[n]:
+                if lw.lib.aux[i] == symbol:
+                    let op = lw.lib.op[i]
+                    if op == int(Op.CCall) or op == int(Op.Call) or op == int(Op.FnAddr):
+                        return target_arch + 1
+    return 0
+
 # ---- writing -------------------------------------------------------------
 
 # `v` as a zigzag number in 7-bit groups, low group first, the top bit set while more follow.
@@ -193,7 +210,7 @@ def write_runtime_lib(lw: &Lower, flags: int) -> Txt:
         return new_txt()
     # A zero export-directory count denotes a runtime-bound library.
     let out = cfl_start(0)
-    out.put_byte((flags & 1) | cfl_os_flag())
+    out.put_byte((flags & 1) | cfl_os_flag() | (cfl_syscall_cpu(lw) << 4))
     for k in 0..4:
         put_u32(&mut out, 0)
     put_names(&mut out, &lw.names)
@@ -408,10 +425,11 @@ def read_cflib(t: &Txt, lw: &mut Lower) -> int:
         return load_portable(t, lw, &new_txt())
     if cfl_sum(t) != cfl_word(t, 4):
         return cfl_bad_sum()
-    if t.n < 29 or t.b[12] > 15:
+    if t.n < 29 or t.b[12] > 63:
         return cfl_bad_section()
     let flags = t.b[12]
-    if (flags & cfl_os_mask()) != cfl_os_flag():
+    let cpu = flags >> 4
+    if (flags & cfl_os_mask()) != cfl_os_flag() or (cpu != 0 and cpu != target_arch + 1):
         return cfl_bad_target()
     let reps = cfl_word(t, 13)
     let strings = cfl_word(t, 17)
@@ -496,6 +514,8 @@ def read_cflib(t: &Txt, lw: &mut Lower) -> int:
         return fe
     if r.at != r.end or lw.lib.ni != ni or lw.lib.nb != nb or lw.lib.ne != ne or lw.lib.np != np or lw.lib.nmn != nn:
         return cfl_bad_section()
+    if cpu != cfl_syscall_cpu(lw):
+        return cfl_bad_target()
     lw.opt = flags & 1
     return 0
 

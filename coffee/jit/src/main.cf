@@ -211,6 +211,9 @@ def load_with(path: &Txt, syms: &mut Exports) -> int:
     rv_pcrel = target_arch == arch_riscv64()
     let lw = reader_lower()
     let e = read_cflib(&artifact, &mut lw)
+    if e == cfl_bad_target():
+        say(f"cfjit: {txt_str(path)} requires a different OS or syscall architecture. Rebuild for this host.\n")
+        return 2
     if e != 0:
         say(f"cfjit: {txt_str(path)} is not a usable .cflib (code {e})\n")
         return 2
@@ -234,6 +237,33 @@ def load_with(path: &Txt, syms: &mut Exports) -> int:
     export_image(&im, base, syms)
     return 0
 
+# Standalone, embedded and worker calls share one host detector. An
+# explicit target is a compatibility check before reading any image.
+def host_target(cmd: &Txt) -> bool:
+    let machine = jit_host_machine()
+    if machine != 62 and machine != 183 and machine != 243:
+        return False
+    select_machine(embed_arch(machine), jit_host_os(), False, 0)
+    let word = new_txt()
+    for i in 0..cmd.n:
+        if cmd.b[i] != 0:
+            word.put_byte(cmd.b[i])
+            continue
+        if has_prefix(&word, "--target="):
+            if word.is("--target=aarch64") or word.is("--target=aarch64-linux"):
+                if target_arch != arch_aarch64():
+                    return False
+            elif word.is("--target=riscv64") or word.is("--target=riscv64-linux"):
+                if target_arch != arch_riscv64():
+                    return False
+            elif word.is("--target=x86_64") or word.is("--target=x86_64-linux"):
+                if target_arch != arch_x86_64():
+                    return False
+            else:
+                return False
+        word.clear()
+    return True
+
 def main() -> int:
     # Use one command line for the path, generation options and cache lookup.
     let cmd = read_file(&txt_of("/proc/self/cmdline"))
@@ -246,15 +276,14 @@ def main() -> int:
     set_verify(not flag_arg(&cmd, "--no-verify"))
     # `--sandbox=base` keeps the start of the linear memory in a register instead of `gs`: the form that other processors can have
     let bm = flag_arg(&cmd, "--sandbox=base")
-    # `--target=aarch64`: generate (and load) aarch64 code, for a `cfjit` built for aarch64; the default is x86-64
-    let a64 = flag_arg(&cmd, "--target=aarch64") or flag_arg(&cmd, "--target=aarch64-linux")
-    if a64:
-        set_target(&txt_of("aarch64-linux"))
-    # `--target=riscv64`: the same for riscv64 (sandbox only, base instruction set)
-    let rv64 = flag_arg(&cmd, "--target=riscv64") or flag_arg(&cmd, "--target=riscv64-linux")
-    if rv64:
-        set_target(&txt_of("riscv64-linux"))
+    if not host_target(&cmd):
+        say("cfjit: --target must match the running JIT architecture\n")
+        return 2
+    let a64 = target_arch == arch_aarch64()
+    let rv64 = target_arch == arch_riscv64()
     let sbx = flag_arg(&cmd, "--sandbox") or bm
+    if sbx and (a64 or rv64):
+        bm = True
     let jit_map = new_txt()
     let perf_map = flag_arg(&cmd, "--perf-map")
     if not jit_map_arg(&cmd, &mut jit_map) or (jit_map.n > 0 and (perf_map or sbx)):
@@ -320,6 +349,9 @@ def main() -> int:
         lap(timing, "read file + key", t0)
         let e = read_cflib(&artifact, &mut lw)
         lap(timing, "read .cflib (done at)", t0)
+        if e == cfl_bad_target():
+            say("cfjit: incompatible OS or syscall architecture. Rebuild the runtime library for this host.\n")
+            return 2
         if e != 0:
             say(f"cfjit: not a usable .cflib (code {e})\n")
             return 2

@@ -8,6 +8,32 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Linux runtime architecture detection · 2026-12-14
+
+The [initial CFL2 CI run](https://github.com/nostalgiatan/coffee/actions/runs/49297504429)
+passed all ten jobs. A follow-up QEMU test exposed two gaps. The standalone
+JIT defaulted to x86-64 even when running as an AArch64 or RV64 executable.
+Linux runtime modules could also contain syscall numbers for another CPU.
+[The CLI](../../coffee/jit/src/main.cf) now shares the running executable
+detector with workers and embedded hosts. Runtime records retain a CPU
+constraint when their functions reference `cf_syscall`.
+
+On Linux x86-64 and under QEMU AArch64 and RV64, a callback-field switch
+with an exclusive integer borrow and an owned string returned 42 at `-O0`
+and `-O1`. All 18 runs across automatic selection, explicit matching target
+and sandbox passed. Six mismatched inputs failed before code generation.
+Four further guest tests exercised the automatic sandbox mode twice each
+with a cache. The [ARM64](../../coffee/jit/tests/test_sandbox_a64.cf) and
+[RV64](../../coffee/jit/tests/test_jit_rv.cf) suites omit the CPU flag.
+The console path still needs a readable command line. The fallback for a
+missing ELF header is tested independently.
+
+The updated x86-64 compiler reproduced its own bytes with SHA-256
+`19ba57a0455f2c24ad578e0cf2b07948464be8427cbad86c958bb5c4952f6d75`.
+Both guest compilers reproduced themselves. Native profile and library
+checks, seven affected JIT suites, the loopback service and both language
+bindings passed after the detector change.
+
 <a id="cfl2"></a>
 
 ## CFL2 libraries and module lifetime · 2026-12-14
