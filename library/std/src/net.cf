@@ -1,0 +1,117 @@
+from std.platform.net_host import net_socket, net_bind, net_listen, net_accept, net_connect, net_port
+from std.platform.net_host import net_recv, net_send, net_timeout, net_close
+from std.strings import str_slice
+
+# Only unambiguous dotted-decimal IPv4 literals. Parse before opening a
+# socket, including checking for embedded NULs and extra address parts.
+def tcp_ipv4(host: &str) -> int raises Error:
+    let ip = 0
+    let pos = 0
+    for part in 0..4:
+        if part > 0:
+            if pos == len(host) or host[pos] != '.':
+                raise Error(1, "invalid IPv4 address")
+            pos += 1
+        let start = pos
+        let octet = 0
+        while pos < len(host) and host[pos] >= '0' and host[pos] <= '9':
+            octet = octet * 10 + int(host[pos]) - '0'
+            pos += 1
+            if octet > 255 or (pos - start > 1 and host[start] == '0'):
+                raise Error(1, "invalid IPv4 octet")
+        if pos == start:
+            raise Error(1, "missing IPv4 octet")
+        ip = ip * 256 + octet
+    if pos != len(host):
+        raise Error(1, "invalid IPv4 address")
+    return ip
+
+def tcp_socket() -> int raises Error:
+    let fd = net_socket()
+    if fd == -1:
+        raise Error(2, "cannot create TCP socket")
+    return fd
+
+class TcpStream:
+    fd: int
+
+    def connect(host: str, port: int) -> TcpStream raises Error:
+        if port < 1 or port > 65535:
+            raise Error(1, "invalid TCP destination port")
+        let ip = tcp_ipv4(&host)?
+        let fd = tcp_socket()?
+        if net_connect(fd, ip, port) != 0:
+            net_close(fd)
+            raise Error(3, "TCP connect failed")
+        return TcpStream(fd=fd)
+
+    # Return after one receive, even when fewer than limit bytes arrive.
+    # Reserve the empty result for an orderly shutdown by the peer.
+    def read(self, limit: int) -> str raises Error:
+        if limit <= 0:
+            raise Error(1, "TCP read limit must be positive")
+        let count = limit
+        if count > 1048576:
+            count = 1048576
+        let data = str_alloc(count)
+        let n = net_recv(self.fd, data as object, count)
+        if n < 0 or n > count:
+            raise Error(4, "TCP read failed")
+        if n == count:
+            return data
+        return str_slice(&data, 0, n)
+
+    # A prefix may have reached the peer on error.
+    def write_all(self, data: &str) -> void raises Error:
+        let base = data as object
+        let done = 0
+        while done < len(data):
+            let count = len(data) - done
+            if count > 1048576:
+                count = 1048576
+            let n = net_send(self.fd, (int(base) + done) as object, count)
+            if n <= 0 or n > count:
+                raise Error(5, "TCP write failed")
+            done += n
+
+    # Per blocking send or receive. Zero restores an infinite timeout.
+    def set_timeout(self, ms: int) -> void raises Error:
+        if ms < 0 or ms > 0xffffffff:
+            raise Error(1, "invalid TCP timeout")
+        if net_timeout(self.fd, ms) != 0:
+            raise Error(6, "cannot set TCP timeout")
+
+    def __drop__(self) -> void:
+        net_close(self.fd)
+
+class TcpListener:
+    fd: int
+
+    # Port zero asks the OS to choose a free local port.
+    def bind(host: str, port: int) -> TcpListener raises Error:
+        if port < 0 or port > 65535:
+            raise Error(1, "invalid TCP listening port")
+        let ip = tcp_ipv4(&host)?
+        let fd = tcp_socket()?
+        if net_bind(fd, ip, port) != 0:
+            net_close(fd)
+            raise Error(7, "TCP bind failed")
+        if net_listen(fd, 128) != 0:
+            net_close(fd)
+            raise Error(8, "TCP listen failed")
+        return TcpListener(fd=fd)
+
+    def port(self) -> int raises Error:
+        let port = net_port(self.fd)
+        if port < 1 or port > 65535:
+            raise Error(9, "cannot query TCP listening port")
+        return port
+
+    def accept(self) -> TcpStream raises Error:
+        let fd = net_accept(self.fd)
+        if fd == -1:
+            raise Error(10, "TCP accept failed")
+        return TcpStream(fd=fd)
+
+    def __drop__(self) -> void:
+        net_close(self.fd)

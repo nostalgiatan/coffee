@@ -1,6 +1,36 @@
 # Coffee 标准库
 
-Linux 和 Windows x86-64 共用 `std.args`、`std.env`、`std.fs`、`std.io`、`std.process`、`std.time` 和 `std.encoding` 的公开接口。编译器依据输出目标把内部的 `std.platform.*` 定位到 [Linux](src/platform/linux/) 或 [Windows](src/platform/windows/) 目录。请保留标准库的子目录。Windows 说明适用于内置 PE 链接生成的程序，JIT 可用的宿主函数更少。
+Linux 和 Windows x86-64 共用 `std.args`、`std.env`、`std.fs`、`std.io`、`std.process`、`std.time`、`std.net`、`std.http` 和 `std.encoding` 的公开接口。编译器依据输出目标把内部的 `std.platform.*` 定位到 [Linux](src/platform/linux/) 或 [Windows](src/platform/windows/) 目录。请保留标准库的子目录。Windows 说明适用于内置 PE 链接生成的程序，JIT 可用的宿主函数更少。
+
+## TCP 和 HTTP
+
+[std.net](src/net.cf) 提供阻塞式 IPv4 TCP。传入点分十进制地址，域名、前导零和 IPv6 地址会被拒绝。Linux 通过 `/proc/self/exe` 识别 x86-64、AArch64 或 RV64 后发起系统调用。Windows 使用 Winsock 2。套接字在离开作用域时自动关闭，调用失败可用 `raises Error` 和 `?` 传播。
+
+```coffee
+from std.net import TcpListener
+
+def echo_once() raises Error:
+    listener = TcpListener.bind("127.0.0.1", 8080)?
+    with listener.accept()? as peer:
+        peer.set_timeout(5000)?
+        data = peer.read(4096)?
+        peer.write_all(&data)?
+```
+
+- `TcpListener.bind(host, 0)` 请求动态端口，`listener.port()?` 返回实际端口。客户端调用 `TcpStream.connect(host, port)?`。
+- `read(limit)?` 最多读取 1 MiB，可能少于请求长度。空串表示对端正常关闭，超时或其他读取错误会抛错。`write_all(&data)?` 循环写入，失败前可能已写出部分数据。
+- `set_timeout(ms)?` 控制单次收发，0 表示无限等待。它不限制连接和接受连接，也不保证整个消息在给定时间内完成。
+
+[std.http](src/http.cf) 解析 HTTP/1.1 请求并构造关闭连接的响应。请求行和头部共限 16 KiB，正文限 1 MiB。要求 CRLF、以 `/` 开头的请求目标和唯一有效的 Host。正文按字节计数。拒绝重复 Content-Length、Transfer-Encoding 及非法控制字符。未提供 TLS、分块传输或连接复用。
+
+| 调用 | 结果 |
+|---|---|
+| `expected_size(&bytes)?` | 头部未收齐返回 -1，否则给出整个请求所需的字节数 |
+| `request_size(&bytes)?` | 消息未收齐返回 -1，否则给出第一个完整请求的长度 |
+| `parse_request(&bytes)?` | 只接受一个完整请求，返回 `method`、`target` 和原始 `body` |
+| `response(status, content_type, &body)?` | 返回含长度和 `Connection: close` 的响应，支持 200、400、404、405、413、431、500 |
+
+[cfserver](../../apps/cfserver/README.md) 展示如何限制接收时间、拼接分片并处理二进制正文。[TCP 回环测试](tests/test_net.cf) 需要允许本机回环连接。[HTTP 测试](tests/test_http.cf) 无需联网。
 
 ## 时间、环境和编码
 

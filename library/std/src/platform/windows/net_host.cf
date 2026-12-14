@@ -1,0 +1,101 @@
+from ws2_32 import WSAStartup, WSACleanup, socket, bind, listen, accept, connect, getsockname, recv, send, setsockopt, closesocket of c
+
+# Each live SOCKET owns one startup reference, including accepted sockets
+# that can outlive their listener. Win64 WSADATA is 408 bytes, wVersion first.
+def winsock_start() -> bool:
+    let data = new_buf(u16, 204)
+    if WSAStartup(0x0202, buf_ptr(data)) != 0:
+        return False
+    if data[0] != 0x0202:
+        WSACleanup()
+        return False
+    return True
+
+# SOCKET is pointer-sized. Only INVALID_SOCKET (all bits set) is invalid.
+def net_socket() -> int:
+    if not winsock_start():
+        return -1
+    let fd = socket(2, 1, 6)  # AF_INET, SOCK_STREAM, IPPROTO_TCP
+    if fd == -1:
+        WSACleanup()
+    return fd
+
+# sockaddr_in has a native AF_INET family, then big-endian port and IPv4.
+def winsock_address(ip: int, port: int) -> buf<u8>:
+    if ip < 0 or ip > 0xffffffff or port < 0 or port > 65535:
+        return new_buf(u8, 0)
+    let address = new_buf(u8, 16)
+    address[0] = u8(2)
+    address[2] = u8(port >> 8)
+    address[3] = u8(port & 255)
+    address[4] = u8(ip >> 24)
+    address[5] = u8((ip >> 16) & 255)
+    address[6] = u8((ip >> 8) & 255)
+    address[7] = u8(ip & 255)
+    return address
+
+def net_bind(fd: int, ip: int, port: int) -> int:
+    let address = winsock_address(ip, port)
+    if len(address) == 0:
+        return -1
+    return bind(fd, buf_ptr(address), len(address))
+
+def net_listen(fd: int, backlog: int) -> int:
+    if backlog < 0 or backlog > 2147483647:
+        return -1
+    return listen(fd, backlog)
+
+def net_accept(fd: int) -> int:
+    if not winsock_start():
+        return -1
+    let peer = accept(fd, 0 as object, 0 as object)
+    if peer == -1:
+        WSACleanup()
+    return peer
+
+def net_connect(fd: int, ip: int, port: int) -> int:
+    let address = winsock_address(ip, port)
+    if len(address) == 0:
+        return -1
+    return connect(fd, buf_ptr(address), len(address))
+
+def net_port(fd: int) -> int:
+    let address = new_buf(u8, 16)
+    let size: i32 = 16
+    if getsockname(fd, buf_ptr(address), &mut size) != 0 or size < 16:
+        return -1
+    return (int(address[2]) << 8) | int(address[3])
+
+# Limit the request before narrowing it to Winsock's signed 32-bit length.
+def winsock_count(fd: int, data: object, n: int) -> int:
+    if fd == -1 or n < 0 or (n > 0 and int(data) == 0):
+        return -1
+    if n > 1048576:
+        return 1048576
+    return n
+
+def net_recv(fd: int, data: object, n: int) -> int:
+    let count = winsock_count(fd, data, n)
+    if count <= 0:
+        return count
+    return recv(fd, data, count, 0)
+
+def net_send(fd: int, data: object, n: int) -> int:
+    let count = winsock_count(fd, data, n)
+    if count <= 0:
+        return count
+    return send(fd, data, count, 0)
+
+def net_timeout(fd: int, ms: int) -> int:
+    if ms < 0 or ms > 0xffffffff:
+        return -1
+    # SOL_SOCKET takes a DWORD in milliseconds, zero for infinite waits.
+    let value = u32(ms)
+    if setsockopt(fd, 0xffff, 0x1006, &value, 4) != 0:  # SO_RCVTIMEO
+        return -1
+    return setsockopt(fd, 0xffff, 0x1005, &value, 4)  # SO_SNDTIMEO
+
+def net_close(fd: int) -> void:
+    if fd != -1:
+        closesocket(fd)
+        WSACleanup()

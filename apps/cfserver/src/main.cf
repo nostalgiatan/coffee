@@ -1,0 +1,86 @@
+from std.args import read_args, parse_options
+from std.io import write_line_fd
+from std.mem import StrBuf
+from std.net import TcpListener, TcpStream
+from std.numbers import parse_int
+from std.time import monotonic_ns
+from std import eprintln
+from server import RequestBuffer
+
+def usage() -> str:
+    return "usage: cfserver [--port PORT] [--once] [--help]"
+
+def help_text() -> str:
+    let port = "  --port PORT  Listen on 127.0.0.1 (default: 8080, 0 selects a free port)."
+    let once = "  --once       Exit after one connection."
+    return f"{usage()}\n{port}\n{once}\n  --help       Show this help and exit."
+
+class Options:
+    port: int
+    once: bool
+    help: bool
+
+def parse_cli(argv: &StrBuf) -> Options raises Error:
+    let opts = parse_options(argv, ["--once", "--help"], ["--port"])?
+    let value = opts.get_or("--port", "8080")
+    let port = 0
+    if not parse_int(&value, &mut port) or value[0] == '+' or port < 0 or port > 65535:
+        raise Error(64, "--port expects a decimal integer from 0 to 65535")
+    return Options(port=port, once=opts.contains("--once"), help=opts.contains("--help"))
+
+def serve_client(stream: TcpStream) -> void raises Error:
+    let input = RequestBuffer.new()
+    let start = monotonic_ns()?
+    let timeout = 0
+    while True:
+        let elapsed = monotonic_ns()? - start
+        let remaining = 5000 - elapsed // 1000000
+        if remaining <= 0:
+            raise Error(1, "request timed out")
+        if remaining != timeout:
+            stream.set_timeout(remaining)?
+            timeout = remaining
+        let chunk = stream.read(8192)?
+        let reply = input.receive(&chunk)?
+        if len(reply) > 0:
+            stream.set_timeout(5000)?
+            stream.write_all(&reply)?
+            return
+
+def serve(options: Options) -> int raises Error:
+    if options.help:
+        write_line_fd(1, help_text())?
+        return 0
+    let listener = TcpListener.bind("127.0.0.1", options.port)?
+    let port = listener.port()?
+    write_line_fd(1, f"Listening on http://127.0.0.1:{port}")?
+    while True:
+        with listener.accept()? as stream:
+            try:
+                serve_client(stream)
+            except Error as err:
+                eprintln(f"cfserver: {err.note}")
+                if options.once:
+                    return 1
+        if options.once:
+            return 0
+
+def run_cli(argv: &StrBuf) -> int:
+    try:
+        let options = parse_cli(argv)
+        try:
+            return serve(options)
+        except Error as err:
+            eprintln(f"cfserver: {err.note}")
+            return 1
+    except Error as err:
+        eprintln(f"cfserver: {err.note}\n{usage()}")
+        return 64
+
+def main() -> int:
+    try:
+        let argv = read_args()
+        return run_cli(&argv)
+    except Error as err:
+        eprintln(f"cfserver: {err.note}")
+        return 1

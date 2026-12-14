@@ -1,0 +1,115 @@
+from std.sys import sys_open, sys_read_into, sys_close
+
+# Cache the ELF machine after the first successful probe. Linux AArch64
+# and RV64 share the generic syscall numbers. All three targets are LE64.
+let net_machine = 0
+
+def net_probe_machine() -> int:
+    let fd = sys_open("/proc/self/exe", 0)
+    if fd < 0:
+        return 0
+    let header = new_buf(u8, 20)
+    let n = sys_read_into(fd, &mut header, 0)
+    sys_close(fd)
+    if n != 20 or header[0] != 127 or header[1] != 'E' or header[2] != 'L' or header[3] != 'F':
+        return 0
+    if header[4] != 2 or header[5] != 1:
+        return 0
+    return int(header[18]) + 256 * int(header[19])
+
+# sendto and recvfrom use a null peer address and a zero sixth argument.
+def net_call(x86: int, generic: int, a: int, b: int, c: int, d: int, e: int) -> int:
+    if net_machine == 0:
+        net_machine = net_probe_machine()
+    let number = generic
+    if net_machine == 62:
+        number = x86
+    elif net_machine != 183 and net_machine != 243:
+        return -1
+    let result = syscall(number, a, b, c, d, e, 0)
+    # Retry EINTR except for connect, which may already be in progress.
+    while result == -4 and x86 != 42:
+        result = syscall(number, a, b, c, d, e, 0)
+    if result < 0:
+        return -1
+    return result
+
+# Do not let a truncated fd refer to an unrelated open file.
+def net_valid_fd(fd: int) -> bool:
+    return fd >= 0 and fd <= 2147483647
+
+def net_socket() -> int:
+    # AF_INET, SOCK_STREAM | SOCK_CLOEXEC
+    return net_call(41, 198, 2, 0x80001, 0, 0, 0)
+
+def net_address(fd: int, ip: int, port: int, connect: bool) -> int:
+    if not net_valid_fd(fd) or ip < 0 or ip > 0xffffffff or port < 0 or port > 65535:
+        return -1
+    # sockaddr_in has a native family, then network-order port and address.
+    let addr = new_buf(u8, 16)
+    addr[0] = 2
+    addr[1] = 0
+    addr[2] = u8(port >> 8)
+    addr[3] = u8(port & 255)
+    for i in 0..4:
+        addr[4 + i] = u8((ip >> (24 - 8 * i)) & 255)
+    if connect:
+        return net_call(42, 203, fd, int(buf_ptr(addr)), 16, 0, 0)
+    return net_call(49, 200, fd, int(buf_ptr(addr)), 16, 0, 0)
+
+def net_bind(fd: int, ip: int, port: int) -> int:
+    return net_address(fd, ip, port, False)
+
+def net_listen(fd: int, backlog: int) -> int:
+    if not net_valid_fd(fd) or backlog < 0 or backlog > 2147483647:
+        return -1
+    return net_call(50, 201, fd, backlog, 0, 0, 0)
+
+def net_accept(fd: int) -> int:
+    if not net_valid_fd(fd):
+        return -1
+    # accept4 with SOCK_CLOEXEC, retaining blocking mode.
+    return net_call(288, 242, fd, 0, 0, 0x80000, 0)
+
+def net_connect(fd: int, ip: int, port: int) -> int:
+    if port == 0:
+        return -1
+    return net_address(fd, ip, port, True)
+
+def net_port(fd: int) -> int:
+    if not net_valid_fd(fd):
+        return -1
+    let addr = new_buf(u8, 16)
+    let size = new_buf(i32, 1)
+    size[0] = 16
+    if net_call(51, 204, fd, int(buf_ptr(addr)), int(buf_ptr(size)), 0, 0) != 0:
+        return -1
+    if size[0] != 16 or addr[0] != 2 or addr[1] != 0:
+        return -1
+    return int(addr[2]) * 256 + int(addr[3])
+
+def net_recv(fd: int, data: object, n: int) -> int:
+    if not net_valid_fd(fd) or n <= 0 or n > 1048576 or int(data) == 0:
+        return -1
+    return net_call(45, 207, fd, int(data), n, 0, 0)
+
+def net_send(fd: int, data: object, n: int) -> int:
+    if not net_valid_fd(fd) or n <= 0 or n > 1048576 or int(data) == 0:
+        return -1
+    # MSG_NOSIGNAL turns a broken pipe into a normal write error.
+    return net_call(44, 206, fd, int(data), n, 0x4000, 0)
+
+def net_timeout(fd: int, ms: int) -> int:
+    if not net_valid_fd(fd) or ms < 0 or ms > 0xffffffff:
+        return -1
+    # SOL_SOCKET, SO_RCVTIMEO and SO_SNDTIMEO use two LP64 timeval fields.
+    let tv = new_buf(int, 2)
+    tv[0] = ms // 1000
+    tv[1] = (ms % 1000) * 1000
+    if net_call(54, 208, fd, 1, 20, int(buf_ptr(tv)), 16) != 0:
+        return -1
+    return net_call(54, 208, fd, 1, 21, int(buf_ptr(tv)), 16)
+
+def net_close(fd: int) -> void:
+    if net_valid_fd(fd):
+        sys_close(fd)

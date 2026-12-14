@@ -4,6 +4,17 @@
 
 **先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
 
+## TCP、HTTP 和离线服务（2026-12-14）
+
+| 范围 | 实测结果 |
+|---|---|
+| [TCP 回环](../../library/std/tests/test_net.cf) | Linux x86-64 原生、QEMU AArch64 和 RV64、Wine Win64 通过。仅监听 `127.0.0.1` 动态端口，覆盖无效地址、分片、二进制、EOF、超时和析构。Wine 向监听套接字直接发送时曾阻塞，跨平台负例改为对已关闭的句柄发送。 |
+| [HTTP](../../library/std/tests/test_http.cf) 和 [服务](../../apps/cfserver/tests/test_server.cf) | Linux 各 1 项通过，覆盖逐字节截断、头部和正文上限、路由、错误及二进制回显。[回环脚本](../../apps/cfserver/tools/loopback.sh)分别在 Linux 和 Wine 启动真实服务，逐字节核对健康响应、含 NUL 和 Ctrl-Z 的回显、重复 Content-Length 的 400 响应。 |
+| [便携库](../../coffee/platform/windows/tests/portable.sh) | Win64 Tea 用 Linux 锁执行 8 项通过，含 TCP 和 HTTP。cfquery 仍能读取带 Ctrl-Z 的二进制输入。 |
+| 工具包与离线复建 | ZIP 校验、解压对照和 Wine `smoke.cmd` 通过。Linux 使用 `tea pack --deps` 归档 cfserver，解包、锁定、重建并重新打包，程序和两份源码包各自一致。Windows Tea 从同一解包目录校验锁并重新生成 EXE，与 Linux 交叉编译版逐字节一致。 |
+
+以上是受影响组件的定向验收。尚未验证 Windows 真机、外部网络或多客户端并发。Windows 主机尚需验证目录联接行为。
+
 ## 项目补全与 Windows 依赖锁（2026-12-14）
 
 - Linux 运行 [LSP 会话](../../coffee/lsp/tests/test_session.cf)在内的全部 4 个测试文件。18 个补全请求覆盖未保存的导入、局部遮蔽、点号触发、UTF-16 范围和残缺源码。Wine 下直接启动与经 Tea 启动的响应逐字节一致，核对补全、诊断与定义跳转。

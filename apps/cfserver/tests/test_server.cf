@@ -1,0 +1,125 @@
+from main import parse_cli
+from server import RequestBuffer, status_reply
+from std import eprintln
+from std.http import response
+from std.mem import StrBuf
+from std.strings import bytes_equal, starts_with, str_slice, StringBuilder
+
+def arguments(words: [str]) -> StrBuf:
+    let argv = StrBuf.new()
+    argv.push("cfserver")
+    for i in 0..len(words):
+        argv.push(clone words[i])
+    return argv
+
+def rejected(words: [str]) -> bool:
+    let argv = arguments(words)
+    try:
+        let opts = parse_cli(&argv)
+        return False
+    except Error as err:
+        return True
+
+def status(raw: &str, code: int) -> bool raises Error:
+    let input = RequestBuffer.new()
+    let reply = input.receive(raw)?
+    return starts_with(&reply, &f"HTTP/1.1 {code} ")
+
+def fragmented(raw: &str, step: int, expected: &str) -> bool raises Error:
+    let input = RequestBuffer.new()
+    let start = 0
+    while start < len(raw):
+        let end = start + step
+        if end > len(raw):
+            end = len(raw)
+        let chunk = str_slice(raw, start, end)
+        let reply = input.receive(&chunk)?
+        if end == len(raw):
+            return bytes_equal(&reply, expected)
+        if len(reply) != 0:
+            return False
+        start = end
+    return False
+
+def echo(size: int, step: int) -> bool raises Error:
+    let head = f"POST /echo HTTP/1.1\r\nHost: localhost\r\ncOnTeNt-LeNgTh: {size}\r\n\r\n"
+    let body = str_alloc(size)
+    for i in 0..size:
+        str_put(body, i, i % 256)
+    let expected = response(200, "application/octet-stream", &body)?
+    let raw = head + body
+    return fragmented(&raw, step, &expected)?
+
+def failed(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(failed)
+def main() -> int:
+    let defaults = parse_cli(&arguments([]))
+    if defaults.port != 8080 or defaults.once or defaults.help:
+        return 1
+    let ephemeral = parse_cli(&arguments(["--port", "0", "--once"]))
+    if ephemeral.port != 0 or not ephemeral.once or ephemeral.help:
+        return 2
+    let help = parse_cli(&arguments(["--help", "--port", "65535"]))
+    if not help.help or help.port != 65535:
+        return 3
+    if not rejected(["--port"]) or not rejected(["--port", "-1"]) or not rejected(["--port", "65536"]):
+        return 4
+    if not rejected(["--port", "80x"]) or not rejected(["--once", "--once"]) or not rejected(["--host", "0.0.0.0"]):
+        return 5
+
+    let tail = " HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    let health = "GET /health" + tail
+    let ok = response(200, "text/plain; charset=utf-8", "ok\n")
+    if not fragmented(&health, 1, &ok):
+        return 6
+    let root = "GET /" + tail
+    let banner = response(200, "text/plain; charset=utf-8", "cfserver\n")
+    if not fragmented(&root, 7, &banner):
+        return 7
+    if not status(&("GET /missing" + tail), 404) or not status(&("GET /echo" + tail), 405):
+        return 8
+    let empty_post = " HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n"
+    if not status(&("POST /health" + empty_post), 405) or not status(&("POST /" + empty_post), 405):
+        return 9
+    if not status("broken\r\nHost: localhost\r\n\r\n", 400) or not status("GET / HTTP/1.1\n\n", 400):
+        return 10
+    let partial = RequestBuffer.new()
+    if partial.receive("POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\nx") != "":
+        return 11
+    if not starts_with(&partial.receive(""), "HTTP/1.1 400 "):
+        return 12
+    let pipeline = RequestBuffer.new()
+    if not bytes_equal(&pipeline.receive(&(health + root)), &ok):
+        return 13
+    if not echo(0, 1) or not echo(4096, 1) or not echo(16385, 8192):
+        return 14
+    if not echo(1048576, 4093):
+        return 15
+    if not status("POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1048577\r\n\r\n", 413):
+        return 16
+
+    let prefix = "GET / HTTP/1.1\r\nHost: localhost\r\nX-Pad: "
+    let pad = StringBuilder.new()
+    for i in 0..(16384 - len(prefix) - 4):
+        pad.append_byte('a')
+    let full = prefix + pad.build()
+    if not fragmented(&(full + "\r\n\r\n"), 37, &banner):
+        return 17
+    if not status(&(full + "a\r\n\r\n"), 431):
+        return 18
+    if not starts_with(&status_reply(500), "HTTP/1.1 500 "):
+        return 19
+    if not status("POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: bad\r\n\r\n", 400):
+        return 20
+    let short = RequestBuffer.new()
+    if short.receive("GET / HTTP/1.1\r") != "" or not starts_with(&short.receive(""), "HTTP/1.1 400 "):
+        return 21
+    let first = "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\nab"
+    let echoed = response(200, "application/octet-stream", "ab")
+    let pair = RequestBuffer.new()
+    if not bytes_equal(&pair.receive(&(first + health)), &echoed):
+        return 22
+    return 0

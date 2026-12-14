@@ -18,6 +18,7 @@ Coffee 是带 Python 式缩进语法的静态类型语言,有双向的 C 互操�
 - [使用本地版本约束和离线归档](reference/tea.md#版本与离线更新)
 - [配置 Coffee 语言服务器](../coffee/lsp/README.md)
 - [cfquery 流式 JSONL 查询工具](../apps/cfquery/README.md)
+- [cfserver 本地 HTTP 服务](../apps/cfserver/README.md)
 - [Windows x86-64 编译器、Tea、LSP、JIT 与嵌入示例](../coffee/platform/windows/README.md)
 - [在 Windows 宿主链接 Coffee DLL 或静态库](../coffee/ir/tools/winembed/README.md)
 - [链接 C 库](how-to/link-a-c-library.md)
