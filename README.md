@@ -1,6 +1,8 @@
 # Coffee
 
-English · [简体中文](README.zh-CN.md)
+English · [简体中文](README.zh-CN.md) · [Download Coffee](https://github.com/nostalgiatan/coffee/releases/latest) · [Apache-2.0](LICENSE)
+
+[![Continuous integration](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
 
 Coffee is a statically typed language that uses indentation to delimit blocks.
 Source files use the `.cf` extension. Project settings go in `coffee.toml`.
@@ -8,12 +10,30 @@ The self-hosted compiler generates machine code directly for x86-64, AArch64
 and 64-bit RISC-V. Declare C functions in `.cfc` files to call them from Coffee,
 or use `c def` to export Coffee functions to C.
 
-[Syntax](SYNTAX.md) · [Documentation](docs/README.md) · [Standard library](library/std/README.md) · [Compiler source](coffee/) · [Contributing](CLAUDE.md)
+[Syntax](SYNTAX.md) · [Documentation](docs/README.md) · [Standard library](library/std/README.md) · [Compiler source](coffee/) · [Contributing](CONTRIBUTING.md)
 
 | Platform | Compilation and execution | Project and editor tools |
 | --- | --- | --- |
 | Linux x86-64, AArch64 and RV64 | ELF, native linking, JIT, standalone worker and sandbox | [Tea](docs/reference/tea.md), [cflsp](coffee/lsp/README.md) and x86-64 profiling tools |
 | [Windows x86-64 preview](coffee/platform/windows/README.md) | Built-in PE linker, JIT, DLL for embedding and standalone worker with timeouts | Eleven Tea commands and cflsp, tested under Wine |
+
+## Download and verify
+
+Choose a Linux archive for your CPU or the Windows x86-64 SDK from
+[Releases](https://github.com/nostalgiatan/coffee/releases). Download the
+matching `.sha256` file alongside it. For example, on Linux x86-64 use
+
+```bash
+sha256sum -c coffee-v0.10.0-linux-x86_64.tar.gz.sha256
+tar -xzf coffee-v0.10.0-linux-x86_64.tar.gz
+cd coffee-v0.10.0-linux-x86_64
+export PATH="$PWD/bin:$PATH"
+```
+
+On Windows, compare `Get-FileHash .\coffee-v0.10.0-windows-x86_64.zip`
+with the digest, extract the entire ZIP and run `.\smoke.cmd` in the SDK
+directory. See [how to reproduce the bootstrap and timings](docs/explanation/performance.md#reproduce-the-bootstrap)
+or [report a result](https://github.com/nostalgiatan/coffee/issues/new/choose).
 
 The [experimental Linux targets](docs/architecture/targets.md) are
 `loongarch64-linux`, `ppc64le-linux` and `mips64el-linux`. They support
@@ -37,8 +57,8 @@ def main() -> int:
     return 0
 ```
 
-On Linux, run these commands from the repository root with a current
-[build of `coffee2`](#linux). The driver loads the standard library on demand
+On Linux, start at the extracted archive root or the repository root with a
+current [build of `coffee2`](#linux). The driver loads the standard library on demand
 when it sees a direct call to `print(...)` with no binding in scope.
 
 ```bash
@@ -420,3 +440,8 @@ and the [validation record](docs/architecture/validation.md).
 - The Windows preview has been tested under Wine. Native Windows testing is still pending. The built-in PE linker supports one Coffee COFF object and selected imports from system libraries and `cfjit.dll`. Incremental builds, dependency updates, sandboxing and the static runtime remain Linux-only. MinGW-w64 can also package precompiled functions as a [DLL or static library](coffee/ir/tools/winembed/README.md).
 - macOS is unsupported.
 - Dependencies must be local. Configure search paths with `-I` or `coffee.toml`. Interfaces use static dispatch, and anonymous functions cannot capture local variables. See [Project status](docs/explanation/status.md).
+
+## License
+
+Coffee is distributed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE)
+for attribution. Third-party components retain their own licenses.

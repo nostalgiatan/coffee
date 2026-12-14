@@ -1,6 +1,6 @@
 # Coffee
 
-[English](README.md) · 简体中文
+[English](README.md) · 简体中文 · [下载 Coffee](https://github.com/nostalgiatan/coffee/releases/latest) · [Apache-2.0](LICENSE)
 
 Coffee 是一门用缩进表示代码块的静态类型语言。源文件使用 `.cf`，项目配置写在 `coffee.toml`。编译器用 Coffee 自举，直接生成 x86-64、AArch64 和 RISC-V 64 位机器码。通过 `.cfc` 声明可以调用 C 函数，通过 `c def` 可以向 C 导出函数。
 
@@ -11,7 +11,20 @@ Coffee 是一门用缩进表示代码块的静态类型语言。源文件使用 
 
 另有三个[实验性 Linux 目标](docs/architecture/targets.md)（`loongarch64-linux`、`ppc64le-linux`、`mips64el-linux`）。它们支持整数运算、分支、循环、模块内直接调用和递归，可生成静态 ELF，可用外部 LLD 链接受限标量对象，尚无 Coffee 运行时、JIT 或自举。
 
-[语法参考](SYNTAX.zh-CN.md) · [中文文档](docs/README.zh-CN.md) · [标准库](library/std/README.zh-CN.md) · [编译器源码](coffee/) · [贡献指南](CLAUDE.md)
+[语法参考](SYNTAX.zh-CN.md) · [中文文档](docs/README.zh-CN.md) · [标准库](library/std/README.zh-CN.md) · [编译器源码](coffee/) · [贡献指南](CONTRIBUTING.zh-CN.md)
+
+## 下载与验证
+
+从[发行页](https://github.com/nostalgiatan/coffee/releases)下载对应架构的 Linux 压缩包或 Windows x86-64 SDK，以及同名的 `.sha256` 文件。以 Linux x86-64 为例。
+
+```bash
+sha256sum -c coffee-v0.10.0-linux-x86_64.tar.gz.sha256
+tar -xzf coffee-v0.10.0-linux-x86_64.tar.gz
+cd coffee-v0.10.0-linux-x86_64
+export PATH="$PWD/bin:$PATH"
+```
+
+在 Windows 上用 `Get-FileHash .\coffee-v0.10.0-windows-x86_64.zip` 核对摘要，完整解压后在工具包内执行 `.\smoke.cmd`。也可以[复现自举和编译计时](docs/explanation/performance.md#reproduce-the-bootstrap)，或[反馈实际体验](https://github.com/nostalgiatan/coffee/issues/new/choose)。
 
 ## 第一个程序
 
@@ -254,3 +267,7 @@ cfjit --worker --sandbox --mem=8 --timeout-ms=2000 sample.cir two i64 answer.txt
 - [LoongArch64、PPC64LE、MIPS64EL](docs/architecture/targets.md) 可生成标量静态程序及受限的可重定位对象。跨对象只验收了 Coffee 函数之间的固定 64 位整数调用。
 - Windows 预览版尚未在真机验证。当前支持单个 Coffee COFF 对象和指定的系统运行库、`cfjit.dll` 导入。增量编译、依赖更新、沙盒和静态运行时仍限 Linux。预编译函数也可用 MinGW-w64 封装成 [DLL 或静态库](coffee/ir/tools/winembed/README.md)。暂不支持 macOS。
 - 依赖需放在本地，通过 `-I` 或 `coffee.toml` 配置查找路径。接口使用静态分派，匿名函数不能捕获局部变量。详见[项目现状](docs/explanation/status.md)。
+
+## 许可证
+
+Coffee 采用 [Apache License 2.0](LICENSE)，署名见 [NOTICE](NOTICE)。第三方组件沿用各自的许可。

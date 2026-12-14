@@ -32,4 +32,5 @@ mkdir -p "$out/library/std/src"
 # Tea locks all sources under src, including inactive platform modules.
 cp -R "$R/../library/std/src/." "$out/library/std/src/"
 cp "$R/../library/std/coffee.toml" "$out/library/std/"
+cp "$R/../LICENSE" "$R/../NOTICE" "$out/"
 mv "$work/"{*.exe,cfjit.dll,cfjit.h,cfjit.cfc,libcfjit.dll.a,host.c,host.cfc,*.cf,*.cir,README.md,README.zh-CN.md,smoke.cmd} "$out/"

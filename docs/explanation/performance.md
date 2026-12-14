@@ -2,6 +2,33 @@
 
 <a id="coffee-编译器性能实测"></a>
 
+## Reproduce the bootstrap
+
+Start in a clean checkout of the version under test on Linux x86-64 or
+AArch64. The [measurement script](../../coffee/driver/tools/measure-bootstrap.sh)
+uses Bash, GNU time (`/usr/bin/time`), gzip, tar, sed and coreutils.
+It copies the source to a fresh directory under `target/` and works there.
+
+```bash
+git rev-parse HEAD
+uname -m
+coffee/driver/tools/measure-bootstrap.sh
+```
+
+The script compares the committed seed with two compiler generations and
+prints their SHA-256 digests. It measures a cold incremental build, an
+unchanged build, an edit to the exit code of `usage()` and a restore.
+It checks the output's exit code at each step, the cache hit, the single
+rebuild and byte equality after restoration. Each run keeps `measurements.txt`
+and stage logs in the printed directory. Remove that directory when done.
+
+On the v0.10.0 Linux x86-64 candidate, all three binaries had SHA-256
+`4a53ca51b1f88493dced7c71ef7871b5a3a850fb896c25d47d9a1dc014354dac`.
+One run took 1.52 s and 1.45 s for the two generations, 1.96 s cold,
+0.02 s unchanged and 0.19 s for both the edit and restore. The edit reused
+127 of 128 objects. This is a local sample. For comparisons, keep the CPU,
+inputs and compiler flags fixed, repeat runs and report the median and spread.
+
 ## Sparse module rewrites · 2026-12-14
 
 The [driver](../../coffee/driver/src/module_binding.cf) stores just the replacement
