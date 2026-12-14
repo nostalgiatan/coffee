@@ -16,9 +16,9 @@
 | 项 | 现状 |
 |---|---|
 | Linux x86-64、aarch64、riscv64(含 rva22、rva23) | 编译器、链接器、JIT、沙盒都有。aarch64 和 riscv64 **只在 qemu-user 下测过**,没有在真机上跑过;riscv64 的向量扩展(RVV)在真硬件上的行为未验证 |
-| [实验性 Linux 目标](../architecture/targets.md) | `loongarch64-linux`、`ppc64le-linux`、`mips64el-linux` 支持整数运算、分支、循环、模块内直接调用与递归。默认直接生成静态 `ET_EXEC`，`--emit-obj` 可生成[受限标量对象](../architecture/scalar-objects.md)（`ET_REL`）。未接入 Coffee 链接器、运行时、JIT 或沙盒，未验证真机与自举 |
+| [实验性 Linux 目标](../architecture/targets.md) | `loongarch64-linux`、`ppc64le-linux`、`mips64el-linux` 支持整数运算、分支、循环、模块内直接调用与递归。默认直接生成静态 `ET_EXEC`，`--emit-obj` 可生成[受限标量对象](../architecture/scalar-objects.md)（`ET_REL`）。内置 `--link-objects` 仅链接 Coffee 标量对象，未接入运行时、JIT 或沙盒，未验证真机与自举 |
 | [Windows x86-64](../reference/windows-backend.md) | [原生预览](../../coffee/platform/windows/README.md)提供内置 PE 链接、Tea、LSP、独立 JIT、worker 和可信嵌入 DLL。Wine 下验证 COFF 自编译、Tea 离线打包、解包、锁定与测试、LSP 实例补全、[cfserver](../../apps/cfserver/README.md) 32 连接并发回环服务、[cfquery](../../apps/cfquery/README.md) 和 C、Coffee 宿主。MinGW-w64 可链接[预编译库](../../coffee/ir/tools/winembed/README.md)。[原生 Windows 自检](https://github.com/nostalgiatan/coffee/actions/runs/49186196182)已通过，无异常展开、静态运行时、增量构建或沙盒 |
-| macOS、iOS、32 位 | 没有。iOS 因系统不允许 JIT 明确不做 |
+| [可移植目标](../reference/portable-targets.zh-CN.md) | 独立整数 WebAssembly 模块。macOS、Windows ARM64、FreeBSD 和无操作系统目标可输出对象，需要宿主链接器。暂无 iOS 和 32 位原生目标 |
 | 发布的包 | 只有 Linux:x86-64 原生,riscv64、riscv64-rva23、aarch64 由 x86-64 交叉编译。正式发布暂未包含 Windows 和 macOS。`v0.9.0` 的包在 `.gitattributes`、`editors/` 之前的提交上构建 |
 | riscv64 的种子 | 没有。riscv64 的编译器能交叉编出并在 qemu 下自举到同样的字节,但从干净机器自举 riscv64 要先有别的机器上的编译器 |
 | aarch64 种子 | 有,由 x86-64 交叉编出。在 qemu 下验证了自举不动点;CI 的 `seed-aarch64` 任务已在原生 AArch64 运行器完成自举和执行检查 |

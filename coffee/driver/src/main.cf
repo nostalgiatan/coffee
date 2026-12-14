@@ -4,6 +4,8 @@
 # The flattener records each resolved source once, retaining every import binding.
 from drive import *
 from scalar import *
+from scalar_link import link_scalar_files
+from wasm import wasm_program
 from cirgen import *
 from minrt import *
 from cstr import *
@@ -24,6 +26,9 @@ from libc import fflush, system, exit of c
 
 class Cli:
     scalar: int
+    wasm: bool
+    link_only: bool
+    objects: Txt
     input: Txt
     output: Txt
     emit_only: bool
@@ -88,6 +93,8 @@ class Cli:
             elif self.emit_only:
                 out.put_all(&self.input)
                 out.put(".o")
+            elif self.wasm:
+                out.put("a.wasm")
             elif target_os == os_windows():
                 out.put("a.exe")
             else:
@@ -95,7 +102,7 @@ class Cli:
         return out
 
 def parse_cli(fl: &mut Flat) -> Cli:
-    let cli = Cli(scalar=0, input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), jobs=0, static_link=False, dynamic=False, auto_static=False, emit_cir=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
+    let cli = Cli(scalar=0, wasm=False, link_only=False, objects=new_txt(), input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), jobs=0, static_link=False, dynamic=False, auto_static=False, emit_cir=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
     let raw = cmdline()
     let words = new_txt()
     # one word per line
@@ -112,6 +119,7 @@ def parse_cli(fl: &mut Flat) -> Cli:
     let want_cache = False
     let want_lines = False
     let want_jobs = False
+    let have_target = False
     for i in 0..words.n:
         if words.b[i] == 10:
             let w = slice(&words, s, i)
@@ -200,6 +208,11 @@ def parse_cli(fl: &mut Flat) -> Cli:
                 time_start()
             elif w.is("--pic"):
                 set_elf_hide()
+            elif w.is("--link-objects"):
+                if cli.input.n != 0 or cli.link_only:
+                    say("error: put --link-objects before the object paths\n")
+                    cli.set_bad()
+                cli.link_only = True
             elif w.is("--emit-obj"):
                 cli.set_emit_only()
             elif w.is("--emit-cir"):
@@ -207,18 +220,24 @@ def parse_cli(fl: &mut Flat) -> Cli:
             elif w.is("--emit-flat"):
                 cli.set_flat_only()
             elif has_prefix(&w, "--target="):
+                if have_target:
+                    say("error: select one target per build\n")
+                    cli.set_bad()
+                    return cli
+                have_target = True
                 let tn = slice(&w, 9, w.n)
                 cli.scalar = scalar_machine(&tn)
-                if cli.scalar != 0:
+                cli.wasm = tn.is("wasm32-none")
+                if cli.scalar != 0 or cli.wasm:
                     set_vector_loops(False)
                     set_strength(0)
                     continue
                 let st = set_target(&tn)
                 if st == 1:
-                    say(f"error: unknown target '{txt_str(&tn)}' (known: {target_names()}, loongarch64-linux, ppc64le-linux, mips64el-linux)\n")
+                    say(f"error: unknown target '{txt_str(&tn)}' (known: {target_names()}, loongarch64-linux, ppc64le-linux, mips64el-linux, wasm32-none)\n")
                     cli.set_bad()
                 elif st == 2:
-                    say(f"error: the target '{txt_str(&tn)}' has no code generator yet (known: {target_names()}, loongarch64-linux, ppc64le-linux, mips64el-linux)\n")
+                    say(f"error: the target '{txt_str(&tn)}' has no code generator yet (known: {target_names()}, loongarch64-linux, ppc64le-linux, mips64el-linux, wasm32-none)\n")
                     cli.set_bad()
                 else:
                     set_ld_arch(target_arch)
@@ -237,6 +256,9 @@ def parse_cli(fl: &mut Flat) -> Cli:
             elif w.n > 0 and w.b[0] == int('-'):
                 say(f"error: unknown option '{txt_str(&w)}'\n")
                 cli.set_bad()
+            elif cli.link_only:
+                cli.objects.put_all(&w)
+                cli.objects.put_byte(10)
             elif cli.input.n == 0:
                 cli.set_input(&w)
             else:
@@ -264,7 +286,7 @@ def usage() -> int:
         say("usage: coffee2.exe input.cf [--emit-obj|--emit-cir|--emit-flat] [--no-cc] [-o output] [-I dir] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target=x86_64-windows]\n")
         fflush(0)
         return 2
-    say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc] [-O0|-O1|-O2|-O3] [--emit-obj] [--emit-cir] [--emit-flat] [--lines file] [--incremental dir] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 -c header.h [-o output.cfc]\n")
+    say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc] [-O0|-O1|-O2|-O3] [--emit-obj] [--emit-cir] [--emit-flat] [--lines file] [--incremental dir] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 -c header.h [-o output.cfc]\n")
     fflush(0)
     return 2
 
@@ -285,13 +307,37 @@ def main() -> int:
 def compile_request(allow_reuse: bool, short: bool) -> int:
     let fl = new_flat()
     let cli = parse_cli(&mut fl)
-    fl.windows = target_os == os_windows()
-    if cli.bad > 0 or cli.input.n == 0:
+    fl.platform = target_os
+    if cli.scalar != 0:
+        fl.platform = os_linux()
+    if cli.wasm:
+        fl.platform = os_none()
+    if cli.bad > 0 or (cli.input.n == 0 and not cli.link_only):
         return usage()
     if fl.errs > 0:
         return 1
+    if cli.link_only:
+        if not scalar_object_machine(cli.scalar) or cli.objects.n == 0 or windows_driver() or cli.emit_only or cli.flat_only or cli.dynamic or cli.cache.n > 0 or cli.gen_cfc or cli.have_c or cli.emit_cir or cli.debug or cli.stats or cli.lint or target_sandbox or elf_hide or cli.lines_path.n > 0 or fl.static_inputs.n > 0 or fl.dirs.n > 0:
+            say("error: --link-objects requires a scalar Linux target and object paths only\n")
+            return 1
+        let image = link_scalar_files(&cli.objects, cli.scalar)
+        if image.n == 0:
+            return 1
+        phase("link")
+        return write_executable(&cli.out_path(), &image)
+    if cli.wasm or (cli.scalar == 0 and object_only_target()):
+        if cli.dynamic or cli.static_link or cli.emit_cir or cli.gen_cfc or cli.cache.n > 0 or cli.debug or target_sandbox or fl.static_inputs.n > 0:
+            say("error: selected target has no hosted runtime, debug image or incremental linker\n")
+            return 1
+        if cli.wasm:
+            if cli.emit_only or cli.have_c or cli.stats or cli.lint or cli.lines_path.n > 0 or elf_hide or fn_align > 4 or strength_mode != 0:
+                say("error: wasm32-none generates a standalone module or --emit-flat only\n")
+                return 1
+        elif cli.emit_only == cli.flat_only:
+            say("error: selected target requires --emit-obj or --emit-flat\n")
+            return 1
     if windows_driver():
-        if not (cli.emit_only or cli.flat_only or cli.emit_cir) and (target_os != os_windows() or cli.scalar != 0):
+        if not (cli.emit_only or cli.flat_only or cli.emit_cir or cli.wasm) and (target_os != os_windows() or cli.scalar != 0):
             say("error: the Windows host only links Win64 executables\n")
             return 1
         if cli.gen_cfc or cli.have_c:
@@ -352,6 +398,11 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     if cli.debug or cli.lines_path.n > 0 or cli.lint:
         pwd = pwd_of()
     set_line_map(&fl.seg_line, &fl.seg_src, &fl.seg_unit, fl.nseg, &fl.units, fl.lines, &pwd)
+    if cli.wasm:
+        let module = wasm_program(tree, cli.level, fl.cfc_str())
+        if module.n == 0:
+            return 1
+        return write_output(&cli.out_path(), &module)
     if cli.scalar != 0:
         let image = scalar_program(tree, cli.level, cli.scalar, fl.cfc_str(), cli.emit_only)
         if image.n == 0:

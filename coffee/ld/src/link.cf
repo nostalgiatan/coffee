@@ -290,11 +290,15 @@ class Linker:
 
     # Adds the object that starts at `off` in the blob (`who` names it in messages).
     def add_object(mut self, off: int, who: &Txt) -> void:
+        self.add_object_for(off, who, machine_of(ld_arch))
+
+    # A restricted frontend can select its ELF machine without changing ld_arch.
+    def add_object_for(mut self, off: int, who: &Txt, machine: int) -> void:
         let b = &self.blob
         if b.n < off + 64 or b.b[off] != 127 or b.b[off + 1] != 69 or b.b[off + 2] != 76 or b.b[off + 3] != 70:
             self.err("not an ELF file:", who)
             return
-        if b.b[off + 4] != 2 or b.b[off + 5] != 1 or rd16(b, off + 16) != 1 or rd16(b, off + 18) != machine_of(ld_arch):
+        if b.b[off + 4] != 2 or b.b[off + 5] != 1 or rd16(b, off + 16) != 1 or rd16(b, off + 18) != machine:
             self.err("not a relocatable object of the target machine:", who)
             return
         let shoff = off + rd64(b, off + 40)
@@ -382,6 +386,10 @@ class Linker:
                 for k in 0..n:
                     let e = self.sc_off.b[s] + 24 * k
                     let info = rd64(&self.blob, e + 8)
+                    if machine == 8:
+                        # MIPS n64 LE: symbol first, then ssym/type3/type2/type.
+                        # The scalar reader has ruled out compound relocations.
+                        info = (rd32(&self.blob, e + 8) << 32) | self.blob.b[e + 15]
                     self.r_sec.push(target)
                     self.r_off.push(rd64(&self.blob, e))
                     self.r_type.push(info & 4294967295)

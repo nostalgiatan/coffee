@@ -94,7 +94,11 @@ on entry and exclude the upper bound.
   when the branch is skipped. Keep borrows and other resource owners within
   one segment. A local destructor can run at the end of that segment.
   The compiler rejects unsupported locals used across the boundary.
-- Keep waits out of expressions, collection loops, `match`, `with`,
+- A [`match` arm](../../library/std/tests/test_async_match.cf) may suspend.
+  The task resumes in the selected arm without evaluating the subject or
+  guards again. Use literals, wildcards or patterns that bind no names in
+  any arm of a suspending match. A match without waits can still bind names.
+- Keep waits out of expressions, collection loops, `with`,
   `try/except` and nested functions.
 
 For a custom step driver, the [compiler](../../coffee/parser/src/coroutine.cf)

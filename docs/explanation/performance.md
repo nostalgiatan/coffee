@@ -29,6 +29,37 @@ One run took 1.52 s and 1.45 s for the two generations, 1.96 s cold,
 127 of 128 objects. This is a local sample. For comparisons, keep the CPU,
 inputs and compiler flags fixed, repeat runs and report the median and spread.
 
+<a id="portable-builds"></a>
+
+### Reusing source digests and verified output blocks · 2026-12-14
+
+Both Linux x86-64 compilers built the same `3de0197` sources with
+`--static -j 1 --time` on logical CPU 7 of a Ryzen 9 8945HX. Four pairs
+alternated order. Bash `EPOCHREALTIME` measured each process from invocation
+to exit. Values are medians and ranges in milliseconds.
+
+| Workload | Compiler at `3de0197` | With the portable targets |
+|---|---:|---:|
+| Full build | 1,366.8 (1,360.1–1,372.8) | 1,363.8 (1,357.9–1,365.5) |
+| Empty incremental cache | 1,847.4 (1,837.9–1,876.1) | 1,850.5 (1,823.2–1,881.9) |
+| Unchanged | 22.6 (22.5–22.6) | 22.6 (22.4–22.7) |
+| Entry edit | 148.5 (148.0–148.6) | 140.1 (139.6–141.1) |
+| Restore | 147.6 (146.5–151.7) | 139.5 (139.1–139.6) |
+
+The edit changed the return code of `usage()` from 2 to 3. Each edit
+and restore compiled one object and reused 128. All incremental programs
+returned the expected code. Outputs for each input matched byte for byte
+across compilers and repetitions. Full builds also matched one another.
+Full, cold and unchanged ranges overlap. The edit improved by 5.7% and
+remains above the 100 ms goal. Median flattening fell from 44.5 to 41 ms,
+renaming from 18 to 17 ms and linking from 23 to 20 ms. Front-end checks
+took 19 ms for both. See [the reuse checks](../../coffee/driver/INCREMENTAL.md).
+
+With the new sources the static compiler grew by 47,824 bytes to
+**1,624,784 bytes**. Both generations and the refreshed x86-64 seed have SHA-256
+`7458b9874103181f8e5a7d4109bd8351e16c47df8654ab739d45ddf1656b6562`.
+See [validation](../architecture/validation.md#portable-targets) for platform coverage.
+
 <a id="method-reuse"></a>
 
 ### Reusing method bodies and declarations · 2026-12-14

@@ -1,0 +1,131 @@
+from std.tasks import Task, Scheduler, yield_now
+
+let selections = 0
+let guards = 0
+let drops = 0
+let resumed = 0
+
+class Subject:
+    value: int
+
+    def __drop__(self):
+        drops += 1
+
+def subject(n: int) -> Subject:
+    selections += 1
+    return Subject(value=n)
+
+def checked(value: bool) -> bool:
+    guards += 1
+    return value
+
+# Mutating the input must not change the selected arm on re-entry.
+async def choose(mut task: Task) -> int:
+    let n: int = task.value
+    match subject(n):
+        Subject(value=1) if checked(False) -> return -1
+        Subject(value=1) if checked(True) ->
+            let label = f"arm {n}"
+            n = 20
+            await yield_now()
+            resumed += 1
+            if label != "arm 1":
+                return -2
+            await yield_now()
+            return n + len(label)
+        Subject(value=2) -> return 12
+        Subject(value=3) ->
+            n += 30
+            await yield_now()
+            return n
+        _ ->
+            await yield_now()
+            return n + 40
+
+let probes = 0
+
+def probe(i: int) -> int:
+    probes = probes * 10 + i
+    return i
+
+async def walk(mut task: Task) -> int:
+    let total: int = 0
+    for i in 1..6:
+        match probe(i):
+            1 | 3 ->
+                match i == 1:
+                    True -> await yield_now()
+                    False ->
+                        await yield_now()
+                        total += i
+                        continue
+            2 -> total += 10
+            _ ->
+                await yield_now()
+                break
+        total += i
+    await yield_now()
+    return total
+
+enum Choice:
+    Text(str)
+    Empty
+
+# An earlier suspension and a tail match with implicit returns.
+async def tail_value(mut task: Task) -> int:
+    await yield_now()
+    match Choice.Text(f"{task.value}"):
+        Choice.Empty -> 0
+        Choice.Text(_) ->
+            await yield_now()
+            task.value + 1
+
+def fail(err: Error) -> int:
+    return 99
+
+@catch(fail)
+def main() -> int:
+    let s = Scheduler.new(5)?
+    let first = s.spawn(choose, 1)?
+    let stopped = s.spawn(choose, 1)?
+    let fast = s.spawn(choose, 2)?
+    let middle = s.spawn(choose, 3)?
+    let other = s.spawn(choose, 4)?
+    if s.tick(0)? != 5 or s.active != 4 or s.result(fast)? != 12:
+        return 1
+    if selections != 5 or drops != 5 or guards != 4 or resumed != 0:
+        return 2
+    if len(s.entries[stopped].frame.saved_str) == 0:
+        return 3
+    s.cancel(stopped)?
+    s.cancel(stopped)?
+    if len(s.entries[stopped].frame.saved_str) != 0 or not s.entries[stopped].cancelled:
+        return 4
+    if s.tick(0)? != 3 or s.active != 1 or resumed != 1:
+        return 5
+    if s.result(middle)? != 33 or s.result(other)? != 44:
+        return 6
+    if s.tick(0)? != 1 or s.result(first)? != 25 or s.active != 0:
+        return 7
+    if selections != 5 or drops != 5 or guards != 4 or resumed != 1:
+        return 8
+    s.reset()?
+    let loop = s.spawn(walk, 0)?
+    let again = s.spawn(choose, 1)?
+    if again != stopped or s.tick(0)? != 2 or probes != 1:
+        return 9
+    if s.tick(0)? != 2 or probes != 123 or resumed != 2:
+        return 10
+    if s.tick(0)? != 2 or probes != 1234 or s.result(again)? != 25:
+        return 11
+    if s.tick(0)? != 1 or s.tick(0)? != 1 or s.result(loop)? != 16:
+        return 12
+    if selections != 6 or drops != 6 or guards != 6 or probes != 1234:
+        return 13
+    s.reset()?
+    let tail = s.spawn(tail_value, 41)?
+    if s.tick(0)? != 1 or s.tick(0)? != 1 or s.active != 1:
+        return 14
+    if s.tick(0)? != 1 or s.result(tail)? != 42 or s.active != 0:
+        return 15
+    return 0

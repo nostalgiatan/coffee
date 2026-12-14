@@ -1,9 +1,9 @@
 # "from" and "import" are contextual. Consult the file's tokens only when a
 # physical line looks like an import, so block comments stay untouched.
 def is_import_line(src: &Txt, lo: int, hi: int) -> bool:
-    if hi - lo >= 5 and src.b[lo] == 'f' and slice(src, lo, lo + 4).is("from"):
+    if hi - lo >= 5 and src.b[lo] == 'f' and keyword_matches(&src.b, lo, 4, "from"):
         return src.b[lo + 4] == 32 or src.b[lo + 4] == 9
-    return hi - lo >= 7 and src.b[lo] == 'i' and slice(src, lo, lo + 6).is("import") and (src.b[lo + 6] == 32 or src.b[lo + 6] == 9)
+    return hi - lo >= 7 and src.b[lo] == 'i' and keyword_matches(&src.b, lo, 6, "import") and (src.b[lo + 6] == 32 or src.b[lo + 6] == 9)
 
 # Accumulate only identifier components. Return the first name, '*' or 'as',
 # or -1 for malformed paths, lists, aliases or multi-line imports.
@@ -24,7 +24,10 @@ def import_members(src: &Txt, tk: &Tokens, start: int, module: &mut Txt, mut nat
         if tk.kind_at(q) == int(Tk.KwAs) and module_ident(tk.kind_at(q + 1)) and tk.kind_at(q + 2) == int(Tk.Newline) and tk.line[q + 2] == tk.line[start]:
             return q
         return -1
-    if tk.kind_at(q) != int(Tk.Ident) or not slice(src, tk.start[q], tk.end[q]).is("import"):
+    if tk.kind_at(q) != int(Tk.Ident) or tk.end[q] - tk.start[q] != 6:
+        return -1
+    let at = tk.start[q]
+    if src.b[at] != 'i' or not keyword_matches(&src.b, at, 6, "import"):
         return -1
     q += 1
     let first = q
@@ -60,20 +63,18 @@ def import_members(src: &Txt, tk: &Tokens, start: int, module: &mut Txt, mut nat
 
 # Only std and std.* use the standard library layout. An unrelated fs.cf
 # beside the entry must never satisfy "from std.fs import ...".
-def from_dirs(module: &Txt, dir: &Txt, root: &Txt, dirs: &Txt, windows: bool, leaf: &mut Txt) -> Txt:
+def from_dirs(module: &Txt, dir: &Txt, root: &Txt, dirs: &Txt, platform: int, leaf: &mut Txt) -> Txt:
     let stdlib = module.is("std") or find_in(module, 0, module.n, "std.") == 0
     let begin = 0
     if stdlib and module.n > 3:
         begin = 4
-    let sub = new_txt()
+    let sub = Txt(b=new_buf(int, 0), n=0)
     # std.platform.<module> always belongs to the selected target. Do
     # not probe the other OS, even when its source happens to be installed.
     if stdlib and module.n > 13 and find_in(module, 0, 13, "std.platform.") == 0:
         begin = 13
-        if windows:
-            sub.put("/platform/windows")
-        else:
-            sub.put("/platform/linux")
+        sub.put("/platform/")
+        sub.put(&platform_directory(platform))
     for i in begin..module.n:
         if module.b[i] == '.':
             sub.put_byte('/')
@@ -82,7 +83,7 @@ def from_dirs(module: &Txt, dir: &Txt, root: &Txt, dirs: &Txt, windows: bool, le
         else:
             leaf.put_byte(module.b[i])
 
-    let roots = new_txt()
+    let roots = Txt(b=new_buf(int, dir.n + dirs.n + root.n + 18), n=0)
     if not stdlib:
         roots.put_all(dir)
         roots.put_byte(10)

@@ -79,6 +79,12 @@ def replay_matches(image: &ReplayImage, pos: int, chunk: &buf<u8>, n: int) -> bo
             return False
     return True
 
+# Empty until the first live section. Destinations are checked in
+# ascending order, so no write can fall outside this half-open span.
+class ReplaySpan:
+    lo: int
+    hi: int
+
 def swap_text(obj: &mut Txt, exe: &mut ReplayImage, src: int, dst: int, lo: int, hi: int) -> void:
     for k in lo..hi:
         let old = exe.b[dst + k]
@@ -90,7 +96,7 @@ def swap_text(obj: &mut Txt, exe: &mut ReplayImage, src: int, dst: int, lo: int,
 # in the old input's certified code interval can be touched. The caller
 # then checks the reconstructed *entire* old object, including all headers,
 # symbols, RELAs, relocation sites, data, padding and even discarded code.
-def replay_object(plan: &Txt, at: int, count: int, limit: int, dst_end: int, text_end: int, obj: &mut Txt, exe: &mut ReplayImage) -> bool:
+def replay_object(plan: &Txt, at: int, count: int, limit: int, dst_end: int, text_end: int, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
     if obj.n < limit or obj.b[0] != 127 or rd16(obj, 60) != 10 + count * 2 or rd64(obj, 40) != obj.n - 64 * (10 + count * 2):
         return False
     let l = new_linker()
@@ -113,6 +119,9 @@ def replay_object(plan: &Txt, at: int, count: int, limit: int, dst_end: int, tex
         if dst < dst_end or dst + size > text_end:
             return False
         dst_end = dst + size
+        if span.hi == 0:
+            span.lo = dst
+        span.hi = dst_end
         let lo = 0
         while r < l.r_sec.n and l.r_sec.b[r] < s:
             r += 1
@@ -129,7 +138,9 @@ def replay_object(plan: &Txt, at: int, count: int, limit: int, dst_end: int, tex
 
 # With changed == -1 the output is already current. Still validate the
 # complete record before the driver refreshes the build manifest.
-def replay_layout(plan: &Txt, start: int, n: int, changed: int, obj: &mut Txt, exe: &mut ReplayImage) -> bool:
+def replay_layout_span(plan: &Txt, start: int, n: int, changed: int, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
+    span.lo = 0
+    span.hi = 0
     if changed < -1 or changed >= n or exe.n < 120 or exe.n > len(exe.b):
         return False
     let head = new_txt()
@@ -159,7 +170,11 @@ def replay_layout(plan: &Txt, start: int, n: int, changed: int, obj: &mut Txt, e
                     return False
                 prev = dst
         if i == changed:
-            if size != obj.n or not replay_object(plan, at, count, limit, first, last, obj, exe):
+            if size != obj.n or not replay_object(plan, at, count, limit, first, last, obj, exe, span):
                 return False
         at += 4 * count
     return at == plan.n
+
+def replay_layout(plan: &Txt, start: int, n: int, changed: int, obj: &mut Txt, exe: &mut ReplayImage) -> bool:
+    let span = ReplaySpan(lo=0, hi=0)
+    return replay_layout_span(plan, start, n, changed, obj, exe, &mut span)

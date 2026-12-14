@@ -1,8 +1,7 @@
-# Which machine the code is made for. `--target=<arch>-<os>` names it; the default is the machine the
-# compiler runs on, x86-64 Linux, the only one there is so far. Everything that depends on the
-# target asks here: `gen_function` picks the code generator, and the pieces still to be made per
-# target (the runtime's system calls in `rt/src/min.cf`, the object and executable format in `elf.cf`
-# and `ld/`) are listed in docs/explanation/ir-lowering-design.md.
+# The target CPU selects instruction generation. The target system selects
+# the platform modules, object format and available runtime independently.
+from target_system import *
+from macho import *
 from txt import *
 from gen import *
 from fun import *
@@ -18,7 +17,6 @@ from minrt import *
 from sbxcheck_a64 import *
 from sbxcheck_rv import *
 from sbxrules import *
-from txt import *
 from elf import *
 from coff import *
 from stub import *
@@ -39,12 +37,6 @@ def arch_aarch64() -> int:
 def arch_riscv64() -> int:
     return 2
 
-def os_linux() -> int:
-    return 0
-
-def os_windows() -> int:
-    return 1
-
 let target_arch = 0
 let target_os = 0
 
@@ -57,75 +49,95 @@ def has_prefix(t: &Txt, p: &str) -> bool:
             return False
     return True
 
-# The names accepted by `--target=`, for the error message.
-def target_names() -> str:
-    return "x86_64-linux, aarch64-linux, riscv64-linux, riscv64-linux-rva22, riscv64-linux-rva23, x86_64-windows, x86_64-linux-ms"
+# A host that can build an object need not have a linker or runtime for it.
+def object_only_target() -> bool:
+    return target_os != os_linux() and (target_os != os_windows() or target_arch != arch_x86_64())
 
-# Chooses the target by its name; 0 when it was set, 1 when the name is unknown, 2 when it is known
-# but there is no code generator for it yet (none now: both known ones have one).
-def set_target(name: &Txt) -> int:
-    # products stepped along loops, constants threaded into flag tests; riscv64 also steps addresses (it has no scaled index)
+def target_names() -> str:
+    return "x86_64-linux, aarch64-linux, riscv64-linux, riscv64-linux-rva22, riscv64-linux-rva23, x86_64-linux-ms, x86_64-windows, aarch64-windows, x86_64-macos, aarch64-macos, x86_64-freebsd, aarch64-freebsd, riscv64-freebsd, x86_64-none, aarch64-none, riscv64-none"
+
+# Apply machine defaults in one place so selecting a new target also
+# clears any vector profile and calling convention from a previous one.
+def select_machine(cpu: int, system_id: int, ms_abi: bool, extensions: int) -> int:
+    target_arch = cpu
+    target_os = system_id
+    set_win64(ms_abi)
+    rv_ext = extensions
+    set_vector_wide(extensions == 7)
+    set_vector_loops(cpu != arch_riscv64() or extensions == 7)
     set_strength(5)
-    if name.is("x86_64-linux") or name.is("x86_64"):
-        target_arch = arch_x86_64()
-        target_os = os_linux()
-        set_win64(False)
-        set_vector_loops(True)
-        return 0
-    if name.is("x86_64-windows") or name.is("x86_64-windows-gnu"):
-        target_arch = arch_x86_64()
-        target_os = os_windows()
-        set_win64(True)
-        set_vector_loops(True)
-        return 0
-    # the Win64 convention in an ELF object: what the tests link against gcc's `__attribute__((ms_abi))` functions
+    if cpu != arch_x86_64():
+        fn_align_at_least(4)
+    if cpu == arch_riscv64():
+        set_strength(7)
+    return 0
+
+# Recognize complete triples. An unknown name leaves the current target intact.
+def set_target(name: &Txt) -> int:
     if name.is("x86_64-linux-ms"):
-        target_arch = arch_x86_64()
-        target_os = os_linux()
-        set_win64(True)
-        set_vector_loops(True)
-        return 0
-    if name.is("aarch64-linux") or name.is("aarch64"):
-        target_arch = arch_aarch64()
-        target_os = os_linux()
-        set_win64(False)
-        # fixed 4-byte instructions: every function starts on one
-        fn_align_at_least(4)
-        set_vector_loops(True)
-        return 0
-    if name.is("riscv64-linux") or name.is("riscv64"):
-        target_arch = arch_riscv64()
-        target_os = os_linux()
-        set_win64(False)
-        # fixed 4-byte instructions (no compressed ones): every function starts on one
-        fn_align_at_least(4)
-        set_vector_loops(False)
-        rv_ext = 0
-        # no scaled index in an address: step pointers and products along the loops
-        set_strength(7)
-        return 0
-    # RISC-V with extensions: rva22 is the profile with Zba and Zbb (the 64-bit Linux application processors of 2022 have them),
-    # rva23 adds the vector extension
-    if name.is("riscv64-linux-rva22") or name.is("riscv64-linux-rva23"):
-        target_arch = arch_riscv64()
-        target_os = os_linux()
-        set_win64(False)
-        fn_align_at_least(4)
-        rv_ext = 3
-        set_vector_loops(False)
-        if name.is("riscv64-linux-rva23"):
-            rv_ext = 7
-            set_vector_loops(True)
-            set_vector_wide(True)
-        set_strength(7)
-        return 0
+        return select_machine(arch_x86_64(), os_linux(), True, 0)
+    if name.is("riscv64-linux-rva22"):
+        return select_machine(arch_riscv64(), os_linux(), False, 3)
+    if name.is("riscv64-linux-rva23"):
+        return select_machine(arch_riscv64(), os_linux(), False, 7)
+    let cpu = arch_x86_64()
+    let suffix = 7
+    if has_prefix(name, "aarch64-") or name.is("aarch64"):
+        cpu = arch_aarch64()
+        suffix = 8
+    elif has_prefix(name, "riscv64-") or name.is("riscv64"):
+        cpu = arch_riscv64()
+        suffix = 8
+    elif not has_prefix(name, "x86_64-") and not name.is("x86_64"):
+        return 1
+    let system_name = new_txt()
+    for i in suffix..name.n:
+        system_name.put_byte(name.b[i])
+    if name.n < suffix or system_name.is("linux"):
+        return select_machine(cpu, os_linux(), False, 0)
+    if system_name.is("freebsd"):
+        return select_machine(cpu, os_freebsd(), False, 0)
+    if system_name.is("none"):
+        return select_machine(cpu, os_none(), False, 0)
+    if cpu != arch_riscv64():
+        if system_name.is("macos"):
+            return select_machine(cpu, os_macos(), False, 0)
+        if system_name.is("windows") or (cpu == arch_x86_64() and system_name.is("windows-gnu")):
+            return select_machine(cpu, os_windows(), cpu == arch_x86_64(), 0)
     return 1
+
+# Apple and Windows have distinct conventions for unnamed arguments.
+# Restrict the public boundary to fixed signatures passed in registers.
+def portable_arm_calls(g: &mut Gen, f: &Fun) -> bool:
+    if f.npar[0] > 8:
+        let name = new_txt()
+        for i in 0..len(f.nm):
+            name.put_byte(f.nm[i])
+        let sym = g.o.sym(&name)
+        if g.o.s_pub[sym - 2] != 0 or name.is("main"):
+            return False
+    for i in 0..f.ni:
+        if f.op[i] == int(Op.CCall) and (f.c[i] != 0 or f.b[i] > 8):
+            return False
+        if f.op[i] == int(Op.CallI) and f.b[i] > 8:
+            return False
+    return True
 
 # The code of function `f` for the target; false when it could not be made.
 def gen_function(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
     if target_arch == arch_x86_64():
         return g_gen_fun(g, f, rs, sy)
     if target_arch == arch_aarch64():
+        if target_os == os_macos() or target_os == os_windows():
+            if not portable_arm_calls(g, f):
+                say("error: ARM64 macOS and Windows objects require fixed C signatures with at most eight arguments\n")
+                return False
+            if not ga_gen_fun(g, f, rs, sy):
+                return False
+            if target_os == os_windows() and g.frame >= 4096:
+                say("error: ARM64 Windows objects do not support large stack frames\n")
+                return False
+            return True
         return ga_gen_fun(g, f, rs, sy)
     if target_arch == arch_riscv64():
         return gr_gen_fun(g, f, rs, sy)
@@ -133,6 +145,20 @@ def gen_function(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names) -> bool:
 
 # The object file for the target.
 def target_object(g: &Gen) -> Txt:
+    if object_only_target():
+        if target_sandbox or undef_syscall(&g.o) >= 0:
+            say("error: no syscall or sandbox runtime for this object target\n")
+            return new_txt()
+        if target_os == os_macos():
+            return write_macho(&g.o, &g.a, target_arch == arch_aarch64())
+        if target_os == os_windows():
+            return write_coff_arm64(&g.o, &g.a)
+    let obj = target_native_object(g)
+    if target_os == os_freebsd() and obj.n >= 64:
+        obj.b[7] = 9  # ELFOSABI_FREEBSD
+    return obj
+
+def target_native_object(g: &Gen) -> Txt:
     if target_arch == arch_aarch64():
         if g.a.acc.sbx:
             let bad = sbx_verify_a64(&g.a.c, g.a.c.n, -1)
@@ -154,7 +180,9 @@ def target_object(g: &Gen) -> Txt:
 # The C library a `--static` program gets for the target: `rt/src/min.cf`, which every system shares,
 # with the system's part (`rt/src/os_*.cf`) in two places: after min.cf's state variables and at the end.
 def min_rt_text() -> str:
-    if target_arch == arch_x86_64() and target_os == os_linux():
+    if target_os != os_linux():
+        return ""
+    if target_arch == arch_x86_64():
         return min_rt_common_a() + min_rt_os_linux_x86_64_a() + min_rt_common_b() + min_rt_os_linux_x86_64_b()
     return min_rt_common_a() + min_rt_os_linux_aarch64_a() + min_rt_common_b() + min_rt_os_linux_aarch64_b()
 
@@ -181,7 +209,7 @@ def undef_syscall(o: &Obj) -> int:
 # With `--pic`: when the object calls `cf_syscall` and does not define it, defines it (hidden) from the
 # target's stub.
 def g_add_syscall_stub(g: &mut Gen) -> void:
-    if not elf_hide:
+    if not elf_hide or object_only_target():
         return
     let found = undef_syscall(&g.o)
     if found < 0:

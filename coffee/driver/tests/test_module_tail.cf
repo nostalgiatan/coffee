@@ -1,0 +1,57 @@
+# A disk suffix may follow retained text and a repeated import. Its cached
+# tokens must match a fresh lex even after an equal-width operator edit.
+from cstr import *
+from files import *
+from flat import *
+from libc import system, chdir of c
+
+def tail_case(entry: &Txt, parsed: int) -> int:
+    let fl = new_flat()
+    fl.modules.disk = True
+    fl.modules.compiler = cache_digest(&txt_of("tail-test"))
+    fl.modules.context = cache_digest(&txt_of("context"))
+    fl.modules.dir = txt_of("cache")
+    let scope = new_module_scope()
+    let tk = fl.flatten_with_scope(entry, &txt_of("."), &txt_of("entry.cf"), &mut scope)
+    if fl.errs != 0 or fl.nunit != 3 or fl.modules.parsed != parsed or fl.modules.reused != 3 - parsed:
+        say("wrong disk import counts\n")
+        return 1
+    let plain = new_flat()
+    plain.flatten(entry, &txt_of("."), &txt_of("entry.cf"))
+    if plain.errs != 0 or not plain.out.same(&fl.out) or plain.lines != fl.lines or plain.nseg != fl.nseg:
+        say("wrong expansion\n")
+        return 1
+    let full = lex_bytes(&plain.out.b, plain.out.n)
+    if tk.count == 0 or tk.count != full.count:
+        return 1
+    for q in 0..tk.count:
+        if tk.kind[q] != full.kind[q] or tk.start[q] != full.start[q] or tk.end[q] != full.end[q] or tk.line[q] != full.line[q] or tk.col[q] != full.col[q]:
+            say(f"wrong token at {q}\n")
+            return 1
+    # The final segment of middle.cf follows the leaf's first expansion.
+    if read_file(&txt_of("cache/tokens-3")).n < 32:
+        say("missing segment record\n")
+        return 1
+    return 0
+
+def main() -> int:
+    if system("mkdir -p tail-case/cache") != 0 or chdir("tail-case") != 0:
+        return 1
+    let names = ["entry.cf", "./middle.cf", "./leaf.cf"]
+    for i in 0..3:
+        remove_file(&cache_path(&txt_of("cache"), &cache_digest(&txt_of(&names[i])), ".imports"))
+    remove_file(&txt_of("cache/tokens-3"))
+    let entry = txt_of("from middle import *\ndef main() -> int: return result()\n")
+    write_file(&txt_of("leaf.cf"), &txt_of("def value() -> int: return 5\n"))
+    let mid = txt_of("from leaf import *\r\n/*\r\nfrom nonexistent import *\r\n*/\r\nfrom leaf import * # repeated\r\nfrom libc import write of c\r\n")
+    for i in 0..900:
+        mid.put("# padding for the token cache\r\n")
+    mid.put("def text() -> str: return f\"{value()}\"\r\ndef result() -> int: return value() + 2")
+    write_file(&txt_of("middle.cf"), &mid)
+    let m = tail_case(&entry, 3)
+    m += tail_case(&entry, 0)
+    mid.b[mid.n - 3] = '-'
+    write_file(&txt_of("middle.cf"), &mid)
+    m += tail_case(&entry, 1)
+    m += tail_case(&entry, 0)
+    return m

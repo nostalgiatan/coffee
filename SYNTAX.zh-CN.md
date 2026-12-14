@@ -595,7 +595,7 @@ async def later(mut task: Task) -> int:
     return value + 1
 ```
 
-顶层 `async def` 接收一个可修改的任务参数，返回整数。`await` 必须单独写在缩进函数体的最外层。编译器生成可恢复函数，交给 `Scheduler.spawn` 调度，直接调用只运行一段。最外层的 `let` 绑定必须显式标注 `int` 并初始化，或以整数字面量初始化，才会自动保存。其他持久数据放在任务上。参见[等待与取消](docs/reference/async.zh-CN.md)。
+顶层 `async def` 接收一个可修改的任务参数，返回整数。`await` 是独立语句，可用于嵌套条件、`while`、整数范围循环和不绑定名字的 `match` 分支。编译器生成可恢复函数，交给 `Scheduler.spawn` 调度，直接调用只运行一段。任务帧可保存已初始化的 `int`、`bool` 和拥有所有权的 `str` 局部变量。计算得到的初始值须标注类型。其他资源与借用只在同一段内使用。参见[等待与取消](docs/reference/async.zh-CN.md)。
 
 ### 安全缓冲区 `buf<T>`
 

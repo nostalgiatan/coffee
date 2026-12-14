@@ -2,7 +2,7 @@
 
 [实验目标路线](targets.md#后续路线)的第一步已在三个架构上通过 Coffee 对 Coffee 的静态链接试验。给 `--target=loongarch64-linux`、`--target=ppc64le-linux` 或 `--target=mips64el-linux` 加 `--emit-obj`，驱动写出小端 ELF64 `ET_REL`，默认文件名为 `<输入路径>.o`。不加该选项仍走原有的直接执行路径。
 
-本次验收把调用方、库分别编译，再用系统已有的 LLD 21.1.8 独立链接，最后用 QEMU 用户态 10.2.1 运行。**12 次跨对象运行均退出 60**。编译器只负责输出对象，未接入 Coffee 通用链接器，也不调用外部链接器。
+调用方和库分别编译后，在 Linux 上可直接使用[内置标量链接器](../../coffee/ld/src/scalar_link.cf)。独立验收另用 LLD 链接相同对象。两种链接器各完成 12 次 QEMU 运行，全部退出 60。编译和内置链接均无需 LLVM。
 
 ## 如何分开编译
 
@@ -35,8 +35,7 @@ def main() -> int:
 ```bash
 coffee2 client.cf --target=loongarch64-linux --emit-obj --verify -O0 -j 1 -o client.o
 coffee2 calc.cf   --target=loongarch64-linux --emit-obj --verify -O0 -j 1 -o calc.o
-llvm-readelf -h -S -s -r client.o calc.o
-ld.lld --threads=1 --fatal-warnings -static -e _start client.o calc.o -o linked
+coffee2 --target=loongarch64-linux --link-objects client.o calc.o -o linked
 timeout 10 qemu-loongarch64 ./linked
 echo "$?"
 ```
@@ -79,9 +78,9 @@ cat "$T/test_scalar_targets/run.log"
 | 核对项 | 本次结果 |
 |---|---|
 | ELF 结构、符号、调用指令和重定位 | 15 个对象通过，含每目标 1 个无调用的叶函数对象 |
-| 仅链接 `client.o` | 6 次均因 `scale` 和 `combine` 未定义而失败，无输出文件 |
-| 两个对象实链、QEMU 验证 | 3 目标 × 2 优化级别 × 2 布局，12 次均退出 60 |
+| 仅链接 `client.o` | 两种链接器各 6 次均因 `scale` 和 `combine` 未定义而失败，无输出文件 |
+| 两个对象实链、QEMU 验证 | 3 目标 × 2 优化级别 × 2 输入顺序 × 2 链接器，24 次均退出 60 |
 | 对象专项的驱动拒绝 | 45 次，均检查错误码、诊断和没有产物 |
 | [直接执行回归](../../coffee/driver/tests/test_scalar_targets.cf) | 60 次运行、54 次拒绝通过，原单独拒绝对象的用例改为拒绝 `--emit-obj --static` |
 
-默认布局先放 `client.o`。第二种布局反转输入顺序，将 `.text` 放在 `0x12000000`，让 `_start` 位于库代码之后。两个布局运行相同的对象。缺少 LLD 或模拟器时专项打印 `SKIP`，须按日志扣除相应的链接和运行次数。本次没有跳过项。
+默认布局先放 `client.o`。第二种布局反转输入顺序。LLD 还将 `.text` 放在 `0x12000000`，让 `_start` 位于库代码之后。两个布局运行相同的对象。缺少 LLD 或模拟器时专项打印 `SKIP`，须按日志扣除相应的链接和运行次数。本次没有跳过项。

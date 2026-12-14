@@ -195,6 +195,11 @@ to inspect them.
 | `x86_64-linux-ms` | Test the Win64 calling convention in an ELF object. |
 | `loongarch64-linux`, `ppc64le-linux`, `mips64el-linux` | These [experimental scalar targets](../architecture/targets.md) require the full name. They produce static ELF64 executables by default. Use `--emit-obj` for [restricted ELF64 objects](../architecture/scalar-objects.md). |
 
+[Portable targets](portable-targets.md) add `wasm32-none` for standalone
+WebAssembly and nine native object targets. Use `--emit-obj` with
+`x86_64-macos`, `aarch64-macos`, `aarch64-windows` or any of `x86_64`,
+`aarch64`, `riscv64` followed by `-freebsd` or `-none`.
+
 <a id="实验标量目标"></a>
 
 ### Experimental scalar targets
@@ -233,9 +238,9 @@ coffee2 calc.cf   --target=loongarch64-linux --emit-obj --verify -O0 -j 1 -o cal
   `cf_syscall` and variadic functions are unsupported.
 - A library may omit `main`. An object with a zero-argument `main` also
   defines the reserved symbol `_start`. Link exactly one such object.
-- Use a separate linker for these objects. The example uses LLD to
-  verify the static link independently. Coffee itself has no LLVM
-  dependency. The linker resolves symbols by name alone, so make sure
+- On Linux, run `coffee2 --target=loongarch64-linux --link-objects client.o calc.o -o app`.
+  The built-in linker accepts the restricted Coffee layout. The tests also
+  use LLD for comparison. The linker resolves symbols by name alone, so make sure
   each declaration matches its definition in the other object.
 
 All three targets reject `--emit-cir`, `--incremental`, `--dynamic`,

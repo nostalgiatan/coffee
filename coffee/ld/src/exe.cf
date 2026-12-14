@@ -236,13 +236,19 @@ def link_exe(l: &mut Linker) -> Txt:
         return none
     if l.dyn_on:
         dyn_fill(l, &mut out, base)
+    finish_exe(l, &mut out, entry, machine_of(ld_arch), eflags_of(ld_arch), 4096)
+    return out
+
+# Pack an already relocated image and install the ELF and program headers.
+def finish_exe(l: &mut Linker, out: &mut Txt, entry: int, machine: int, flags: int, page: int) -> void:
+    let base = exe_base()
     let nseg = l.sg_off.n
-    pack_segments(l, &mut out)
+    pack_segments(l, out)
     let shoff = 0
     let shnum = 0
     let shstr = 0
     if l.syms and not l.dyn_on:
-        shoff = add_symbols(l, &mut out, base)
+        shoff = add_symbols(l, out, base)
         shnum = l.nshdr
         shstr = nseg + 3
     # the headers, over the start of the first piece
@@ -257,12 +263,12 @@ def link_exe(l: &mut Linker) -> Txt:
     h.put_byte(1)
     put_zeros(&mut h, 9)
     put16(&mut h, 2)
-    put16(&mut h, machine_of(ld_arch))
+    put16(&mut h, machine)
     put32(&mut h, 1)
     put64(&mut h, l.sym_addr(entry, base))
     put64(&mut h, 64)
     put64(&mut h, shoff)
-    put32(&mut h, eflags_of(ld_arch))
+    put32(&mut h, flags)
     put16(&mut h, 64)
     put16(&mut h, 56)
     put16(&mut h, nseg + 1 + dn)
@@ -270,7 +276,7 @@ def link_exe(l: &mut Linker) -> Txt:
     put16(&mut h, shnum)
     put16(&mut h, shstr)
     for k in 0..nseg:
-        phdr(&mut h, 1, l.sg_flags.b[k], l.sg_off.b[k], base + l.sg_rva.b[k], l.sg_fsz.b[k], l.sg_msz.b[k], 4096)
+        phdr(&mut h, 1, l.sg_flags.b[k], l.sg_off.b[k], base + l.sg_rva.b[k], l.sg_fsz.b[k], l.sg_msz.b[k], page)
     if l.dyn_on:
         let ig = l.gbase[1] + l.d_interp
         phdr(&mut h, 3, 4, file_off(l, ig), base + ig, 28, 28, 1)
@@ -281,7 +287,6 @@ def link_exe(l: &mut Linker) -> Txt:
     phdr(&mut h, 1685382481, 6, 0, 0, 0, 0, 16)
     for k in 0..h.n:
         out.b[k] = h.b[k]
-    return out
 
 # After relocation the virtual image is no longer needed. Layout orders
 # segments by increasing address and never places a file offset above its

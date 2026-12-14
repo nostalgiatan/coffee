@@ -13,10 +13,22 @@ class SpanRows:
     replace: bool
     b: buf<int>
 
-def span_key(fl: &Flat, lo: int, hi: int) -> Hash:
+def span_key(fl: &Flat, s: int, lo: int, hi: int) -> Hash:
     let h = new_hash()
     h.add_txt(&fl.modules.compiler)
     h.add(hi - lo)
+    # The current file digest and suffix length identify the bytes
+    # copied verbatim before the final synthetic LF. Hash the expanded
+    # prefix separately, since it depends on this traversal's imports.
+    if s < len(fl.seg_tail) and fl.seg_tail[s] > 0:
+        let at = fl.seg_tail[s] - 1
+        let p = fl.seg_unit[s] * 32
+        if at >= lo and at < hi and p + 32 <= fl.modules.sources.n:
+            h.add(257)
+            h.add(hi - at - 1)
+            h.add_words(&fl.modules.sources.b, p, p + 32)
+            h.add_words(&fl.out.b, lo, at)
+            return h
     h.add_words(&fl.out.b, lo, hi)
     return h
 
@@ -120,7 +132,7 @@ def lex_spans(fl: &Flat, tk: &mut Tokens) -> int:
         if cache:
             path = cache_path(&fl.modules.dir, &txt_of("tokens-"), "")
             path.put_int(s)
-            key = span_key(fl, lo, hi)
+            key = span_key(fl, s, lo, hi)
             if len(rows.b) < size:
                 rows.b = new_buf(int, size)
             hit = load_span(&path, key, &mut rows, tk, lo, hi, line, after)

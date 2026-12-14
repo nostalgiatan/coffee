@@ -1,0 +1,111 @@
+# Exercise the library API directly. Use the compiler's real objects and
+# inspect both directions of a call without requiring a cross linker or QEMU.
+from scalar_link import *
+from libc import system of c
+
+def reject_change(b: &mut Txt, machine: int, pos: int, bits: int) -> int:
+    b.b[pos] = b.b[pos] ^ bits
+    let accepted = scalar_input(b, machine)
+    b.b[pos] = b.b[pos] ^ bits
+    if accepted:
+        say(f"accepted invalid scalar object {machine} at byte {pos}\n")
+        return 1
+    return 0
+
+def corruptions(b: &mut Txt, machine: int) -> int:
+    let sh = rd64(b, 40)
+    let rel = rd64(b, sh + 128 + 24)
+    let sym = rd64(b, sh + 192 + 24)
+    let call = 64 + rd64(b, rel)
+    let bad = 0
+    # ELF class, byte order, ET_REL, machine, section offset, flags, count.
+    bad += reject_change(b, machine, 4, 1)
+    bad += reject_change(b, machine, 5, 1)
+    bad += reject_change(b, machine, 16, 3)
+    bad += reject_change(b, machine, 18, 1)
+    bad += reject_change(b, machine, 47, 128)
+    bad += reject_change(b, machine, 48, 1)
+    bad += reject_change(b, machine, 60, 1)
+    # Writable .text, oversized extent, wrong RELA target, partial entries.
+    bad += reject_change(b, machine, sh + 64 + 8, 1)
+    bad += reject_change(b, machine, sh + 64 + 39, 128)
+    bad += reject_change(b, machine, sh + 128 + 44, 1)
+    bad += reject_change(b, machine, sh + 128 + 32, 1)
+    # Invalid names, symbol binding, entry offset, size, import section.
+    bad += reject_change(b, machine, sym + 27, 128)
+    bad += reject_change(b, machine, sym + 28, 48)
+    bad += reject_change(b, machine, sym + 32, 4)
+    bad += reject_change(b, machine, sym + 40, 1)
+    bad += reject_change(b, machine, sym + 78, 2)
+    # Offset, symbol, type (including MIPS ssym), addend and placeholder.
+    bad += reject_change(b, machine, rel, 1)
+    bad += reject_change(b, machine, rel + 7, 128)
+    bad += reject_change(b, machine, rel + 8, 128)
+    bad += reject_change(b, machine, rel + 12, 128)
+    bad += reject_change(b, machine, rel + 16, 1)
+    bad += reject_change(b, machine, call, 4)
+    if machine != 258:
+        bad += reject_change(b, machine, call + 4, 1)
+    if machine == 8:
+        bad += reject_change(b, machine, rel + 15, 1)
+        bad += reject_change(b, machine, rel - 64 + 7, 1)
+        bad += reject_change(b, machine, rel - 40, 1)
+    return bad
+
+def pair(target: str, machine: int) -> int:
+    let cc = f"coffee2 --target={target} --emit-obj -O0 --verify -j 1"
+    if system(f"{cc} client.cf -o a.o") != 0 or system(f"{cc} twice.cf -o b.o") != 0:
+        return 1
+    let a = read_file(&txt_of("a.o"))
+    let b = read_file(&txt_of("b.o"))
+    if not scalar_input(&a, machine) or not scalar_input(&b, machine):
+        return 1
+    let bad = corruptions(&mut a, machine)
+    let sh = rd64(&a, 40)
+    let na = rd64(&a, sh + 96)
+    let nb = rd64(&b, rd64(&b, 40) + 96)
+    let call = rd64(&a, rd64(&a, sh + 152) + 24)
+    for order in 0..2:
+        let paths = txt_of("a.o\nb.o\n")
+        let entry = 176
+        let dest = entry + na
+        if order == 1:
+            paths = txt_of("b.o\na.o\n")
+            dest = entry
+            entry += nb
+        let exe = link_scalar_files(&paths, machine)
+        if exe.n != 176 + na + nb or rd16(&exe, 16) != 2 or rd16(&exe, 18) != machine or rd32(&exe, 48) != rd32(&a, 48):
+            return 1
+        if rd64(&exe, 24) != 0x400000 + entry or rd16(&exe, 56) != 2 or rd32(&exe, 68) != 5 or rd32(&exe, 124) != 6:
+            return 1
+        let delta = dest - (entry + call)
+        let want = 0x54000000 | (((delta >> 2) & 0xffff) << 10) | ((delta >> 18) & 1023)
+        if machine == 21:
+            want = 0x48000001 | (delta & 0x03fffffc)
+        elif machine == 8:
+            want = 0x0c000000 | ((0x400000 + dest) >> 2)
+        if rd32(&exe, entry + call) != want:
+            return 1
+    if link_scalar_files(&txt_of("a.o\n"), machine).n != 0 or link_scalar_files(&txt_of("b.o\n"), machine).n != 0:
+        return 1
+    if link_scalar_files(&txt_of("a.o\nb.o\nb.o\n"), machine).n != 0:
+        return 1
+    if link_scalar_files(&txt_of("a.o\nb.o"), machine).n != 0 or link_scalar_files(&txt_of("a.o\nb.o\n"), 62).n != 0:
+        return 1
+    # A malformed last input must fail even if the first two suffice.
+    a.n -= 1
+    if not write_complete(&txt_of("short.o"), &a) or link_scalar_files(&txt_of("a.o\nb.o\nshort.o\n"), machine).n != 0:
+        return 1
+    return bad
+
+def main() -> int:
+    write_file(&txt_of("client.cf"), &txt_of("from lib import twice of c\ndef main() -> int:\n    return twice(21)\n"))
+    write_file(&txt_of("lib.cfc"), &txt_of("c def twice(x: int) -> int:\n"))
+    write_file(&txt_of("twice.cf"), &txt_of("c def twice(x: int) -> int:\n    return x + x\n"))
+    set_ld_arch(2)
+    let bad = pair("loongarch64-linux", 258)
+    bad += pair("ppc64le-linux", 21)
+    bad += pair("mips64el-linux", 8)
+    if ld_arch != 2:
+        return 1
+    return bad

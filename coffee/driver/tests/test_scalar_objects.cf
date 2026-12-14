@@ -1,4 +1,4 @@
-# Both sides of this link are Coffee. LLD and QEMU only check the outputs.
+# Exercise the built-in linker for both object orders. LLD is a second consumer.
 from say import *
 from files import *
 from cstr import *
@@ -198,8 +198,12 @@ def reject(target: str, name: str, flags: str, reason: &str) -> int:
     say(f"REJECT {target} {name} {flags}\n")
     return 0
 
-def link_pair(dir: str, runner: str, machine: int) -> int:
-    let ld = "ld.lld --threads=1 --fatal-warnings -static -e _start"
+def link_pair(dir: str, runner: str, machine: int, target: str, external: bool) -> int:
+    let ld = f"coffee2 --target={target} --link-objects"
+    let prefix = "coffee"
+    if external:
+        ld = "ld.lld --threads=1 --fatal-warnings -static -e _start"
+        prefix = "lld"
     let missing = txt_of(&f"{dir}/missing")
     remove_file(&missing)
     let rc = system(f"cd {dir} && {ld} client.o -o missing > missing.log 2>&1")
@@ -211,10 +215,12 @@ def link_pair(dir: str, runner: str, machine: int) -> int:
     let inputs = "client.o calc.o"
     for k in 0..2:
         if k == 1:
-            inputs = "-Ttext=0x12000000 calc.o client.o"
-        let out = f"{dir}/linked{k}"
+            inputs = "calc.o client.o"
+            if external:
+                inputs = "-Ttext=0x12000000 calc.o client.o"
+        let out = f"{dir}/{prefix}{k}"
         remove_file(&txt_of(&out))
-        if system(f"cd {dir} && {ld} {inputs} -o linked{k} > link{k}.log 2>&1") != 0:
+        if system(f"cd {dir} && {ld} {inputs} -o {prefix}{k} > link{k}.log 2>&1") != 0:
             let errors = read_file(&txt_of(&f"{dir}/link{k}.log"))
             say(f"MISS: {out} failed to link\n{txt_str(&errors)}")
             return 1
@@ -222,7 +228,7 @@ def link_pair(dir: str, runner: str, machine: int) -> int:
         if exe.n < 64 or rd16(&exe, 16) != 2 or rd16(&exe, 18) != machine or rd64(&exe, 24) == 0 or rd16(&exe, 56) == 0:
             say(f"MISS: {out} expected linked ET_EXEC\n")
             return 1
-        if k == 1 and rd64(&exe, 24) <= 0x12000000:
+        if external and k == 1 and rd64(&exe, 24) <= 0x12000000:
             say(f"MISS: {out} expected _start after relocated calc.o\n")
             return 1
         if len(runner) == 0:
@@ -243,8 +249,9 @@ def run(target: str, machine: int, take runner: str, link: bool) -> int:
         let dir = f"scalar_objects/{target}-O{level}"
         if system(f"mkdir -p {dir}") != 0 or not compile_pair(target, machine, level, dir):
             return 1
+        m += link_pair(dir, runner, machine, target, False)
         if link:
-            m += link_pair(dir, runner, machine)
+            m += link_pair(dir, runner, machine, target, True)
     m += reject(target, "client", "", "ccall")
     m += reject(target, "client", "--emit-obj --emit-flat", "unsupported scalar --emit-obj")
     m += reject(target, "client", "--emit-obj --align", "unsupported scalar --emit-obj")
@@ -268,7 +275,7 @@ def main() -> int:
     sources()
     let link = system("command -v ld.lld > /dev/null 2>&1") == 0
     if not link:
-        say("SKIP: ld.lld unavailable, no linking or execution\n")
+        say("SKIP: ld.lld unavailable, only Coffee links these inputs\n")
     let m = run("loongarch64-linux", 258, "qemu-loongarch64", link)
     m += run("ppc64le-linux", 21, "qemu-ppc64le", link)
     m += run("mips64el-linux", 8, "qemu-mips64el", link)

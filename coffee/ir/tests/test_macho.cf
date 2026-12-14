@@ -1,0 +1,211 @@
+# Inspect Mach-O records without a macOS host or external tools.
+from macho import *
+from asm import *
+from asm_a64 import *
+from elf import *
+from txt import *
+from say import *
+
+def expect(what: int, got: int, want: int) -> int:
+    if got != want:
+        say(f"MISS #{what}: got {got}, want {want}\n")
+        return 1
+    return 0
+
+def rd32(t: &Txt, at: int) -> int:
+    if at < 0 or at > t.n - 4:
+        return -1
+    let v = 0
+    for i in 0..4:
+        v = v | (t.b[at + i] << (i * 8))
+    return v
+
+def symbol(o: &mut Obj, name: &str) -> int:
+    let w = new_txt()
+    w.put(name)
+    return o.sym(&w)
+
+# Make the undefined symbol first, so every relocation needs remapping.
+def calls(arm: bool) -> int:
+    let o = new_obj()
+    let a = new_asm()
+    let ext = symbol(&mut o, "ext")
+    let api = symbol(&mut o, "api")
+    let local = symbol(&mut o, "fun")
+    o.s_pub[api - 2] = 1
+    if arm:
+        a64_bl_sym(&mut a, local)
+        a64_bl_sym(&mut a, ext)
+        a64_ret(&mut a)
+    else:
+        a.call_sym(local)
+        a.call_sym(ext)
+        a.ret()
+    let start = a.pos()
+    o.define(api, 0, start)
+    if arm:
+        a64_ret(&mut a)
+    else:
+        a.ret()
+    o.define(local, start, a.pos() - start)
+    let t = write_macho(&o, &a, arm)
+    let m = expect(1, rd32(&t, 0), 0xfeedfacf)
+    if arm:
+        m += expect(2, rd32(&t, 4), 0x0100000c)
+        m += expect(3, rd32(&t, 8), 0)
+    else:
+        m += expect(2, rd32(&t, 4), 0x01000007)
+        m += expect(3, rd32(&t, 8), 3)
+    m += expect(4, rd32(&t, 12), 1)
+    m += expect(5, rd32(&t, 16), 4)
+    m += expect(6, rd32(&t, 32), 0x19)
+    m += expect(7, rd32(&t, 96), 1)
+    m += expect(8, rd32(&t, 144), a.pos())
+    m += expect(9, rd32(&t, 164), 2)
+    m += expect(10, rd32(&t, 184), 0x32)
+    m += expect(11, rd32(&t, 192), 1)
+    m += expect(12, rd32(&t, 196), 11 << 16)
+    m += expect(13, rd32(&t, 208), 2)
+    m += expect(14, rd32(&t, 220), 3)
+    m += expect(15, rd32(&t, 232), 11)
+    m += expect(16, rd32(&t, 252), 2)
+    m += expect(17, rd32(&t, 260), 1)
+    let code = rd32(&t, 152)
+    let rel = rd32(&t, 160)
+    let sy = rd32(&t, 216)
+    let st = rd32(&t, 224)
+    m += expect(18, st + rd32(&t, 228), t.n)
+    m += expect(19, rd32(&t, sy + 4), 0x010f)
+    m += expect(20, rd32(&t, sy + 24), start)
+    m += expect(21, rd32(&t, sy + 36), 1)
+    m += expect(22, rd32(&t, st + rd32(&t, sy)), 0x6970615f)  # _api
+    m += expect(23, rd32(&t, st + rd32(&t, sy + 32)), 0x7478655f)  # _ext
+    m += expect(24, rd32(&t, rel), a.rl_at[1])
+    m += expect(25, rd32(&t, rel + 4), 0x2d000002)
+    m += expect(26, rd32(&t, rel + 8), a.rl_at[0])
+    m += expect(27, rd32(&t, rel + 12), 0x2d000001)
+    let word = 0
+    if arm:
+        word = 0x94000000
+    m += expect(28, rd32(&t, code + a.rl_at[0]), word)
+    a.rl_add[0] += 1
+    let bad = write_macho(&o, &a, arm)
+    m += expect(29, bad.n, 0)
+    a.rl_add[0] -= 1
+    a.rl_sym[0] = 1
+    bad = write_macho(&o, &a, arm)
+    m += expect(30, bad.n, 0)
+    return m
+
+# A pool offset larger than one page must survive in both relocations.
+def literals(arm: bool) -> int:
+    let o = new_obj()
+    let a = new_asm()
+    let api = symbol(&mut o, "api")
+    while o.ro.n < 4104:
+        o.ro.put_byte(0)
+    o.ro.put("test")
+    if arm:
+        a64_adr_sym(&mut a, 9, 1, 4104)
+        a64_ret(&mut a)
+    else:
+        a.lea_rip(9, 1, 4104)
+        a.ret()
+    o.define(api, 0, a.pos())
+    let t = write_macho(&o, &a, arm)
+    let m = expect(31, rd32(&t, 96), 2)
+    let rel = rd32(&t, 160)
+    let ro = rd32(&t, 232)
+    let sy = rd32(&t, 296)
+    m += expect(32, rd32(&t, ro + 4104), 0x74736574)
+    m += expect(33, rd32(&t, sy + 4), 0x020e)
+    m += expect(34, rd32(&t, sy + 8), ro - rd32(&t, 152))
+    if arm:
+        m += expect(35, rd32(&t, 164), 4)
+        m += expect(36, rd32(&t, rel + 4), 0xa4001008)
+        m += expect(37, rd32(&t, rel + 12), 0x4c000000)
+        m += expect(38, rd32(&t, rel + 20), 0xa4001008)
+        m += expect(39, rd32(&t, rel + 28), 0x3d000000)
+        a.rl_add[0] -= 1  # mismatched pair
+    else:
+        m += expect(40, rd32(&t, 164), 1)
+        m += expect(41, rd32(&t, rel + 4), 0x1d000000)
+        m += expect(42, rd32(&t, rd32(&t, 152) + a.rl_at[0]), 4104)
+        m += expect(43, a64_get(&a, a.rl_at[0]), 0)
+        a.rl_add[0] = o.ro.n - 4  # past the pool
+    let bad = write_macho(&o, &a, arm)
+    m += expect(44, bad.n, 0)
+    return m
+
+# The PC-relative load and the constant stay in one function. Check a
+# non-zero function base and both encodings of the XMM register number.
+def floats() -> int:
+    let o = new_obj()
+    let a = new_asm()
+    let first = symbol(&mut o, "first")
+    let f = symbol(&mut o, "f")
+    a.ret()
+    o.define(first, 0, 1)
+    a.load_x_sym(0, False, f)
+    a.load_x_sym(12, True, f)
+    a.ret()
+    let target = a.pos()
+    a.le64(0x4000000000000000)
+    o.define(f, 1, a.pos() - 1)
+    for i in 0..2:
+        a.rl_add[i] = target - 1 - 4
+    let t = write_macho(&o, &a, False)
+    let m = expect(48, rd32(&t, 164), 0)
+    m += expect(49, rd32(&t, 168), 0x400)
+    for i in 0..2:
+        let at = a.rl_at[i]
+        m += expect(50, rd32(&t, rd32(&t, 152) + at), target - at - 4)
+    a.rl_add[0] += 1
+    let bad = write_macho(&o, &a, False)
+    m += expect(51, bad.n, 0)
+    return m
+
+# A function address is not a branch or a read-only pool reference.
+def addresses(arm: bool) -> int:
+    let o = new_obj()
+    let a = new_asm()
+    let f = symbol(&mut o, "f")
+    if arm:
+        a64_adr_sym(&mut a, 0, f, 0)
+    else:
+        a.lea_rip(0, f, 0)
+    o.define(f, 0, a.pos())
+    let bad = write_macho(&o, &a, arm)
+    return expect(52, bad.n, 0)
+
+def tail_branch() -> int:
+    let o = new_obj()
+    let a = new_asm()
+    let f = symbol(&mut o, "f")
+    let callee = symbol(&mut o, "callee")
+    a.reloc(callee, r_a64_jump26(), 0)
+    a64_set(&mut a, 0, 0x14000000)
+    o.define(f, 0, 4)
+    let t = write_macho(&o, &a, True)
+    let m = expect(53, rd32(&t, rd32(&t, 160) + 4), 0x2d000001)
+    a64_set(&mut a, 0, 0x94000000)
+    let bad = write_macho(&o, &a, True)
+    m += expect(54, bad.n, 0)
+    return m
+
+def main() -> int:
+    let m = calls(False) + calls(True)
+    m += literals(False) + literals(True)
+    m += floats() + addresses(False) + addresses(True) + tail_branch()
+    let a = new_asm()
+    let o = new_obj()
+    let api = symbol(&mut o, "api")
+    a.ret()
+    o.define(api, 0, 1)
+    let t = write_macho(&o, &a, False)
+    m += expect(45, rd32(&t, 160), 0)
+    m += expect(46, rd32(&t, 164), 0)
+    o.define_data(symbol(&mut o, "data"), 8)
+    t = write_macho(&o, &a, False)
+    m += expect(47, t.n, 0)
+    return m

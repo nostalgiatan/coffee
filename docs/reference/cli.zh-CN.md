@@ -54,6 +54,8 @@ coffee2 -c header.h [-o output.cfc]
 | `x86_64-linux-ms` | 在 ELF 中测试 Win64 调用约定。 |
 | `loongarch64-linux`、`ppc64le-linux`、`mips64el-linux` | [实验标量目标](../architecture/targets.md) 须写全名。默认生成静态 ELF64 可执行文件，`--emit-obj` 生成[受限的 ELF64 对象](../architecture/scalar-objects.md)。 |
 
+[可移植目标](portable-targets.zh-CN.md)包含独立模块 `wasm32-none` 和九个原生对象目标。`--emit-obj` 可选择 `x86_64-macos`、`aarch64-macos`、`aarch64-windows`，或将 `x86_64`、`aarch64`、`riscv64` 之一与 `-freebsd` 或 `-none` 组合。
+
 ### 实验标量目标
 
 默认直接生成 `ET_EXEC`，`--static` 可省略。程序需要无参 `main`，支持循环、模块内直接调用和递归，拒绝跨对象调用。可用 `--emit-ir` 查看 SSA，
@@ -73,7 +75,7 @@ coffee2 calc.cf   --target=loongarch64-linux --emit-obj --verify -O0 -j 1 -o cal
 
 - 调用方用 `from calc import twice of c` 读取用户 `calc.cfc` 中的 `c def` 声明。参数个数须固定，每个参数和返回值都须为 64 位整数。普通 Coffee 导入会把实现展开到同一模块。
 - 对象至少定义一个函数，所有函数的 IR 参数和返回值都须为 `I64`。若定义 `main`，它必须无参。不接受全局数据、内置库调用、`cf_syscall` 或可变参数。库可省略 `main`。有 `main` 的对象会定义保留符号 `_start`，链接时只放入一份。
-- 驱动不链接这些对象。示例另用 LLD 静态链接两个 Coffee 对象以独立核对结果，编译器不依赖 LLVM。链接器只按符号名解析，声明须与另一对象的定义匹配。
+- 在 Linux 上运行 `coffee2 --target=loongarch64-linux --link-objects client.o calc.o -o app`，内置链接器接受受限的 Coffee 标量对象布局。测试另用 LLD 独立核对结果。链接器只按符号名解析，声明须与另一对象的定义匹配。
 
 三个实验目标均拒绝 `--emit-cir`、`--incremental`、`--dynamic`、`--no-cc`、`--pic`、`--sandbox`、`-g`、`--lines`、`--stats`、`--lint-perf`、`-c`（`--gen-cfc`）、`--have-c` 和显式静态库绑定 `-I 路径/库名.cfc`。查找声明可用 `-I 目录`。`--emit-obj` 还拒绝 `--static`、`--emit-flat`、`--align` 和生效的非零 `--strength` 设置。
 

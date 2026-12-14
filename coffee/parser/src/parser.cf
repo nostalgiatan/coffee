@@ -771,6 +771,11 @@ class Ast:
 
     # `:` then an indented block, or a single statement on the same line.
     def parse_block(mut self) -> int:
+        return self.parse_suite(False)
+
+    # A match arm has already consumed its arrow. Its block needs the same
+    # nesting limit and original node interval as a colon-introduced block.
+    def parse_suite(mut self, after_arrow: bool) -> int:
         let n = self.add(int(Nk.Block), self.pos)
         self.depth = self.depth + 1
         if self.depth > max_depth():
@@ -778,7 +783,7 @@ class Ast:
             self.depth = self.depth - 1
             self.sync()
             return self.fin(n)
-        if not self.eat(int(Tk.Colon)):
+        if not after_arrow and not self.eat(int(Tk.Colon)):
             self.record(self.pos, int(Ec.ExpectedColon))
         let first = -1
         let last = -1
@@ -1058,29 +1063,7 @@ class Ast:
             self.record(self.pos, int(Ec.ExpectedArrow))
             self.sync()
             return self.fin(n)
-        let body = self.add(int(Nk.Block), self.pos)
-        if self.at(int(Tk.Newline)):
-            self.bump()
-            if not self.eat(int(Tk.Indent)):
-                self.record(self.pos, int(Ec.ExpectedIndent))
-            else:
-                let first = -1
-                let last = -1
-                while self.peek() != int(Tk.Dedent) and self.peek() != int(Tk.Eof):
-                    let before = self.pos
-                    let st = self.parse_stmt()
-                    if first < 0:
-                        first = st
-                    else:
-                        self.next[last] = st
-                    last = st
-                    if self.pos == before:
-                        self.bump()
-                self.eat(int(Tk.Dedent))
-                self.child[body] = first
-        else:
-            self.child[body] = self.parse_stmt()
-        self.pb[n] = self.fin(body)
+        self.pb[n] = self.parse_suite(True)
         return self.fin(n)
 
     # ---- items ---------------------------------------------------------

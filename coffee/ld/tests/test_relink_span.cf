@@ -1,0 +1,65 @@
+# Place the edited object after a whole block of live code, and change
+# instructions in two different blocks of that object.
+from elf import *
+from kit import *
+
+def large_object(entry: bool, value: int) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let name = txt_of("helper")
+    if entry:
+        name = txt_of("main")
+    let sym = o.sym(&name)
+    a.begin_fun()
+    let start = a.pos()
+    a.mov_ri(0, value)
+    for i in 0..65536:
+        a.byte(144)
+    if entry:
+        a.call_sym(o.sym(&txt_of("helper")))
+    else:
+        a.mov_ri(0, value)
+    a.ret()
+    a.end_fun()
+    o.define(sym, start, a.pos() - start)
+    return write_elf_sections(&o, &a, True)
+
+def main() -> int:
+    let entry = large_object(True, 1)
+    let old = large_object(False, 2)
+    let next = large_object(False, 3)
+    let l = new_linker()
+    let ends = new_col()
+    add_obj(&mut l, &entry, "entry.o")
+    ends.push(l.blob.n)
+    add_obj(&mut l, &old, "helper.o")
+    ends.push(l.blob.n)
+    let before = link_exe(&mut l)
+    let plan = new_txt()
+    if before.n <= 131072 or not record_layout(&l, &ends, &mut plan):
+        return 1
+    let full = new_linker()
+    add_obj(&mut full, &entry, "entry.o")
+    add_obj(&mut full, &next, "helper.o")
+    let after = link_exe(&mut full)
+    let exe = ReplayImage(b=new_buf(u8, before.n), n=before.n)
+    for i in 0..before.n:
+        exe.b[i] = u8(before.b[i])
+    let span = ReplaySpan(lo=0, hi=0)
+    if not replay_layout_span(&plan, 0, 2, 1, &mut next, &mut exe, &mut span):
+        return 2
+    if not next.same(&old) or after.n != before.n or span.lo < 65536 or span.hi > exe.n:
+        return 3
+    let changed = 0
+    for i in 0..exe.n:
+        if int(exe.b[i]) != after.b[i]:
+            return 4
+        if before.b[i] != after.b[i]:
+            if i < span.lo or i >= span.hi:
+                return 5
+            changed = changed | (1 << (i // 65536))
+    if changed != 6:
+        return 6
+    if not replay_layout_span(&plan, 0, 2, -1, &mut next, &mut exe, &mut span) or span.lo != 0 or span.hi != 0:
+        return 7
+    return 0

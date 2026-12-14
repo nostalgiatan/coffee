@@ -185,16 +185,30 @@ def platform_cases() -> int:
     let source = txt_of("from std.platform.probe import marker\n")
     write_file(&txt_of("library/std/src/platform/linux/probe.cf"), &txt_of("def marker() -> int:\n    return 1\n"))
     let missing = new_flat()
-    missing.windows = True
+    missing.platform = os_windows()
     missing.flatten(&source, &txt_of("."), &txt_of("entry.cf"))
     let m = check_from(missing.errs == 1, "no fallback to another platform")
     write_file(&txt_of("library/std/src/platform/windows/probe.cf"), &txt_of("def marker() -> int:\n    return 2\n"))
     let win = new_flat()
-    win.windows = True
+    win.platform = os_windows()
     win.flatten(&source, &txt_of("."), &txt_of("entry.cf"))
     let native = expand_from(&txt_str(&source), "library/std/src")
     m += check_from(win.errs == 0 and win.unit_name(1).is("library/std/src/platform/windows/probe.cf"), "Windows module on Linux host")
     m += check_from(native.errs == 0 and native.unit_name(1).is("library/std/src/platform/linux/probe.cf"), "default Linux module")
+    for port in os_macos()..os_none() + 1:
+        let other = new_flat()
+        other.platform = port
+        let folder = f"library/std/src/platform/{platform_directory(port)}"
+        mkdir(folder, 493)
+        let fixture = f"{folder}/probe.cf"
+        remove_file(&txt_of(&fixture))
+        other.flatten(&source, &txt_of("."), &txt_of("entry.cf"))
+        m += check_from(other.errs == 1, "unavailable platform module")
+        write_file(&txt_of(&fixture), &txt_of("def marker() -> int: return 3\n"))
+        let target = new_flat()
+        target.platform = port
+        target.flatten(&source, &txt_of("."), &txt_of("entry.cf"))
+        m += check_from(target.errs == 0 and target.unit_name(1).is(&fixture), "selected platform module")
     return m
 
 def main() -> int:

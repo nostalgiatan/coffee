@@ -1,0 +1,18 @@
+from tree_shape import *
+
+def main() -> int:
+    let head = "async def job(mut task: Task) -> int:\n    match task.value:\n"
+    let end = "        _ -> return 0\n"
+    let m = miss_error(head + "        0 | 1 if ready() -> await wait()\n        _ ->\n            let x = 3\n            await wait()\n            return x\n    return 1\n", 0, 0)
+    m += miss_error(head + "        Some.Value(_) -> await wait()\n" + end, 0, 0)
+    # Ordinary matches still bind names, including inside async functions.
+    m += miss_error(head + "        Some.Value(n) -> return n\n" + end, 0, 0)
+    # A binding must never silently resolve to a global after resumption.
+    m += miss_error("let n = 42\n" + head + "        n ->\n            await wait()\n            return n\n", int(Ec.AsyncLocal), 1)
+    m += miss_error(head + "        E.A(n) | E.B(n) ->\n            await wait()\n            return n\n" + end, int(Ec.AsyncLocal), 1)
+    m += miss_error(head + "        (_, n) ->\n            await wait()\n            return n\n", int(Ec.AsyncLocal), 1)
+    m += miss_error(head + "        Point(x=n) ->\n            await wait()\n            return n\n" + end, int(Ec.AsyncLocal), 1)
+    m += miss_error(head + "        1 ->\n            let p = &task.value\n            await wait()\n            return *p\n" + end, int(Ec.AsyncLocal), 1)
+    m += miss_error(head + "        1 ->\n            let resource = acquire()\n            await wait()\n            return resource.id\n" + end, int(Ec.AsyncLocal), 1)
+    m += miss_error(head + "        1 ->\n            with acquire() as r:\n                await wait()\n" + end, int(Ec.AwaitPosition), 1)
+    return m

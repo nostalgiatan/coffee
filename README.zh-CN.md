@@ -89,13 +89,14 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 | 在线更换规则 | Linux 上的 [cfrules](apps/cfrules/README.zh-CN.md) 先试运行新的 JIT 模块，加载失败继续沿用旧规则。 |
 | 编辑多文件项目 | [cflsp](coffee/lsp/README.zh-CN.md) 支持增量编辑、按类型补全、在已打开文件中查找模块符号引用及重命名。[Tea](docs/reference/tea.zh-CN.md#版本与离线更新) 可更新本地依赖。Windows 还支持[中断恢复](docs/reference/tea.zh-CN.md#tea-recover)。 |
 | 给宿主增加脚本能力 | [cfjit](GUIDE.zh-CN.md#嵌入-cfjit) 支持进程内调用和独立工作进程。可以从 [C API](coffee/jit/include/cfjit.h) 或 [Windows 工具包](coffee/platform/windows/README.zh-CN.md)开始。 |
+| 嵌入计算逻辑 | [导出 WebAssembly 函数或原生对象](docs/reference/portable-targets.zh-CN.md)，供 macOS、Windows ARM64、FreeBSD 或无操作系统的宿主使用。 |
 | 了解编译器 | 阅读[编译流水线](docs/reference/pipeline.zh-CN.md)，[检查机器码](docs/how-to/emit-machine-code.zh-CN.md)，或[运行测试](docs/how-to/run-the-tests.zh-CN.md)。 |
 
-**当前限制**包括仅支持本地依赖，增量构建和 JIT 沙盒限 Linux，Windows 预览版只支持部分系统导入。暂不支持 macOS。详见[平台说明](GUIDE.zh-CN.md#当前限制)。
+**当前限制**包括仅支持本地依赖，增量构建和 JIT 沙盒限 Linux，Windows 预览版只支持部分系统导入。新增原生对象目标需要宿主链接器。详见[平台说明](GUIDE.zh-CN.md#当前限制)。
 
 ## 可复现的验证结果
 
-Linux x86-64 静态编译器为 **1,576,960 字节**，连续两代自编译结果逐字节一致。同一份源码的[四组交替测试](docs/explanation/performance.md#method-reuse)中，单改中位数从 **188 降至 151 毫秒**。整编耗时 1.37 秒，空增量缓存构建从 1.92 增至 1.94 秒。可以[在自己的机器上复测](docs/explanation/performance.md#reproduce-the-bootstrap)整编、缓存命中和单文件修改。
+Linux x86-64 静态编译器为 **1,624,784 字节**，连续两代自编译结果逐字节一致。同一份源码的[四组交替测试](docs/explanation/performance.md#portable-builds)中，单改中位数从 **148.5 降至 140.1 毫秒**。整编耗时 1.36 秒，两版的空增量缓存构建均约 1.85 秒。可以[在自己的机器上复测](docs/explanation/performance.md#reproduce-the-bootstrap)整编、缓存命中和单文件修改。
 
 [增强版 CI](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) 在 **Linux x86-64、Linux ARM64 和 Windows x86-64 各验证了 4,096 次 HTTP 响应**。Linux x86-64 的嵌入测试还校验了 100 万次 JIT 调用。这些测试验证负载下的正确性，耗时会随机器和运行环境变化。
 

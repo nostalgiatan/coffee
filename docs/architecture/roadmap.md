@@ -45,22 +45,23 @@ priority numbers below apply only to compiler work.
 
 ## Current work
 
-The latest compiler comparison uses `8be9c5d` as a common input.
+The latest compiler comparison uses `3de0197` as a common input.
 The [validation record](validation.md) lists the coverage and remaining gaps.
 
 | Area | Verified | Next check |
 |---|---|---|
+| [Portable targets](../reference/portable-targets.md) | Nine new object targets and standalone integer Wasm. The compiler selects OS imports independently of the host. | Test the FreeBSD adapters on FreeBSD. Extend the native ABI checks before porting more of the library. |
 | Persistent HTTP | [cfserver](../../apps/cfserver/README.md) handles 32 peers and up to 100 ordered requests per connection. The stress client checks fragmented bodies, pipelining and explicit close. | Measure tail latency, throughput and memory with mixed client speeds. |
-| Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, while loops and integer ranges. Frames retain integers, booleans and owned strings. | Check cleanup for arbitrary owners and exception paths before accepting waits inside `with` and `try`. |
+| Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops and integer ranges. Frames retain integers, booleans and owned strings. | Check cleanup for arbitrary owners and exception paths before accepting waits inside `with` and `try`. |
 | Networking | [HTTP clients and WebSocket server](../../library/std/README.md#tcp-and-http) have bounded framing. [TLS and HTTPS](../../library/tls/README.md) use an optional Linux dependency. | Exercise interoperability, measure slow-peer behavior and add a Windows TLS backend. |
 | Recovery | Windows [tea recover](../reference/tea.md#tea-recover) checks both files before it repairs an interrupted update. | Test storage failures separately from process interruption. |
 | LSP | [Incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) operate on open snapshots. | Index unopened files and measure the latency of large renames. |
 | Rule service | [cfrules](../../apps/cfrules/README.md) stages a trusted replacement on Linux and keeps the working version on failure. | Measure concurrent evaluations and reload latency. |
 
-[Four paired builds](../explanation/performance.md#method-reuse) put the entry
-edit at 151 ms, down from 188 ms. The full build took 1.37 s. Profile source
-expansion (45 ms) and static linking (23 ms) next. Track the empty cache
-separately (1.94 s). The targets remain 100 ms for an edit and 1 s for a full build.
+[Four paired builds](../explanation/performance.md#portable-builds) put the entry
+edit at 140.1 ms, down from 148.5 ms. The full build took 1.36 s. Profile
+source expansion (41 ms), front-end checks (19 ms) and static linking (20 ms)
+next. Track the empty cache separately (1.85 s). The targets remain 100 ms for an edit and 1 s for a full build.
 
 **Compiler priorities.** The measurements below come from the previous round
 or earlier. The [single-process baseline](../explanation/performance.md) at
@@ -76,7 +77,7 @@ alone cannot establish correctness.
 | 1 | Combine private object elimination and loop transformations | Integrated and retested | Keep both passes in the schedule. Check counterexamples, destructors, debug builds and different optimization levels. |
 | 1 | Win64 entry ABI, Tea dependencies and the standard library | Integrated and retested | Retest COFF and project dependencies with the same compiler. Record Wine and physical Windows results separately. |
 | 2 | Check the combined compiler for a bootstrap fixed point and repeatable measurements | Measured. Full builds still miss the time target. | The [validation record](validation.md) lists coverage, gaps and regressions. Near-term goals are under 100 ms for unchanged builds, under 200 MiB peak memory for full builds and a bootstrap close to 1 s. |
-| 2 | Shared scalar backend for [LoongArch64, PPC64LE and MIPS64EL](targets.md) | Supports calls within a module and [restricted ELF objects](scalar-objects.md) | LLD independently verified call relocations on all three targets. Next, handle those relocations in Coffee’s static linker. |
+| 2 | Shared scalar backend for [LoongArch64, PPC64LE and MIPS64EL](targets.md) | Supports calls within a module and [restricted ELF objects](scalar-objects.md) | Coffee and LLD each linked 12 working examples. Test larger code layouts and call ranges before widening the object format. |
 | 3 | Hot spots in full builds and individual components | [Integrated and retested](validation.md) | Dominance analysis, predecessor tables and instruction emission order now reuse upstream data. Profile repeated traversals within functions and the cost of remainders with constant divisors. |
 | 3 | Module interfaces, stable symbols across files and dependencies | Reuses declaration locations, alias substitutions and return origins | Provide runnable positive and negative cases for every edit in the [invalidation matrix](dataflow.md). Editing a private function should avoid rebinding the entire graph. |
 | 4 | Short-lived per-function ASTs, ownership results and parallel scheduling | Incremental builds can skip long function bodies. Lower receives address-taking information. | Compare control flow and cleanup with the existing implementation. Match single-process and multiprocess results and bound peak memory. |

@@ -1,0 +1,87 @@
+# Exercise the block fingerprint with live text followed by a large,
+# unchanged literal. Run with the candidate driver first on PATH.
+from cstr import *
+from files import *
+from flat import *
+from libc import getpid, mkdir, chdir, system of c
+
+def build(mode: &str, code: int) -> bool:
+    if system("coffee2 entry.cf --static -j 1 --time --incremental obj -o app > build.log 2>&1") != 0:
+        return False
+    let log = read_file(&txt_of("build.log"))
+    if txt_of(mode).is("full"):
+        if find_in(&log, 0, log.n, "replayed static link") >= 0 or find_in(&log, 0, log.n, "manifest hit") >= 0 or find_in(&log, 0, log.n, "reused static output") >= 0:
+            return False
+    elif find_in(&log, 0, log.n, mode) < 0:
+        return False
+    return system("./app") == code * 256
+
+# Compute the expected root from independent slices of the actual output.
+def recorded(exe: &Txt) -> bool:
+    let blocks = new_txt()
+    let start = 0
+    while start < exe.n:
+        let end = start + 65536
+        if end > exe.n:
+            end = exe.n
+        blocks.put_all(&cache_digest(&slice(exe, start, end)))
+        start = end
+    let root = cache_digest(&blocks)
+    let manifest = read_record(&txt_of("obj/build.manifest"))
+    let plan = read_record(&txt_of("obj/build.relink"))
+    return manifest.n >= 64 and plan.n >= 64 and root.same(&slice(&manifest, 32, 64)) and root.same(&slice(&plan, 32, 64))
+
+def main() -> int:
+    let dir = f"blocks-{getpid()}"
+    if mkdir(dir, 493) != 0 or chdir(dir) != 0:
+        return 1
+    let src = txt_of("def main() -> int:\n    let s = \"")
+    for i in 0..131073:
+        src.put_byte('a')
+    src.put("\"\n    return int(s[131072]) + 2\n")
+    let entry = txt_of("entry.cf")
+    let app = txt_of("app")
+    if not write_complete(&entry, &src) or not build("full", 99):
+        return 2
+    let first = read_file(&app)
+    if first.n <= 131072 or not recorded(&first) or system("ln app alias") != 0:
+        return 3
+    # A hit cannot rely on the output fingerprint when an input changed
+    # through another name. Rebuild that object and check its entire ELF.
+    let alias = txt_of("input-alias")
+    if system("ln obj/entry_*.o input-alias") != 0:
+        return 11
+    let original = read_file(&alias)
+    if original.n <= 65536:
+        return 12
+    let damaged = copy_txt(&original)
+    damaged.b[damaged.n - 1] = damaged.b[damaged.n - 1] ^ 1
+    if not write_complete(&alias, &damaged) or not build("1 compiled", 99):
+        return 13
+    if not file_matches(&alias, &original) or not file_matches(&app, &first) or not build("manifest hit", 99):
+        return 14
+    src.b[src.n - 2] = '3'
+    if not write_complete(&entry, &src) or not build("replayed static link", 100):
+        return 4
+    let second = read_file(&app)
+    if not recorded(&second) or not file_matches(&txt_of("alias"), &second) or not build("manifest hit", 100):
+        return 5
+    # Even on a source miss the old suffix must be authenticated before
+    # the short write. Damage the last partial block through another name.
+    let bad = copy_txt(&second)
+    bad.b[bad.n - 1] = bad.b[bad.n - 1] ^ 1
+    src.b[src.n - 2] = '2'
+    if not write_complete(&txt_of("alias"), &bad) or not write_complete(&entry, &src):
+        return 6
+    if not build("full", 99) or not file_matches(&app, &first) or not recorded(&first):
+        return 7
+    # Publishing the new manifest must not overwrite its hard-linked output.
+    remove_file(&txt_of("obj/build.manifest"))
+    if system("ln app obj/build.manifest") != 0:
+        return 8
+    src.b[src.n - 2] = '3'
+    if not write_complete(&entry, &src) or not build("replayed static link", 100):
+        return 9
+    if not file_matches(&txt_of("obj/build.manifest"), &second):
+        return 10
+    return 0

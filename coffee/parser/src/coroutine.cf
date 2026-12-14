@@ -109,7 +109,38 @@ class SegmentNames:
         self.names[at] = tok
         self.states[at] = state
 
-# Suspension ids are one-based in source order. Each if arm and loop
+# The selector and the resumable body have separate scopes. Reject names
+# that could bind in a pattern before resolution, including nested payloads.
+def coroutine_binding(a: &Ast, p: int) -> int:
+    let k = a.kind[p]
+    if k == int(Nk.Name) and not a.is_word(a.tok[p], "_"):
+        return a.tok[p]
+    if k == int(Nk.Binary) and a.pc[p] == int(Tk.Pipe):
+        let left = coroutine_binding(a, a.pa[p])
+        if left >= 0:
+            return left
+        return coroutine_binding(a, a.pb[p])
+    if k == int(Nk.Call) or k == int(Nk.Tuple) or k == int(Nk.StructLit):
+        let c = a.child[p]
+        while c >= 0:
+            let value = c
+            if k == int(Nk.StructLit):
+                value = a.pa[c]
+            let name = coroutine_binding(a, value)
+            if name >= 0:
+                return name
+            c = a.next[c]
+    return -1
+
+# Match lowering borrows these temporary values. Give them a local in
+# the selection scope so cleanup is independent of which arm wins.
+def coroutine_temporary(a: &Ast, expr: int) -> bool:
+    let k = a.kind[expr]
+    if k == int(Nk.Unary):
+        return a.pc[expr] == int(Tk.KwTake) or a.pc[expr] == int(Tk.KwClone)
+    return k == int(Nk.Call) or k == int(Nk.StructLit) or k == int(Nk.Array) or k == int(Nk.Binary) or k == int(Nk.FStr)
+
+# Suspension ids are one-based in source order. Each branch and loop
 # contains a contiguous interval of them. On re-entry, skip completed
 # statements and short-circuit conditions along the path to the saved id.
 # After reaching it the private cursor becomes zero, including on backedges.
@@ -285,6 +316,81 @@ class Coroutine:
         self.count = base
         return a.fin(outer)
 
+    # On entry the source match selects a tag above all its suspension ids.
+    # On resume the cursor itself selects the arm: ordered upper bounds
+    # partition the ids, so neither the scrutinee nor a guard runs again.
+    # Keep the dispatch match in tail position for implicit arm returns.
+    def match_arms(mut self, a: &mut Ast, n: int, block: int, tail: int) -> int:
+        # Validate before detaching any body so diagnostics still see the
+        # original pattern scopes if the match cannot be lowered.
+        let arm = a.child[n]
+        while arm >= 0:
+            let name = coroutine_binding(a, a.pa[arm])
+            if name >= 0:
+                a.record(name, int(Ec.AsyncLocal))
+                return coroutine_append(a, block, tail, n)
+            arm = a.next[arm]
+        let route = coroutine_token(a, a.pos, int(Tk.Ident), &f"$arm{n}")
+        let init = a.add(int(Nk.Let), a.pos)
+        a.pa[init] = route
+        a.pc[init] = a.fin(a.add(int(Nk.Name), self.cursor))
+        coroutine_append(a, block, tail, a.fin(init))
+        let setup = a.add(int(Nk.Block), a.pos)
+        a.child[setup] = n
+        let expr = a.pa[n]
+        if coroutine_temporary(a, expr):
+            let tmp = coroutine_token(a, a.pos, int(Tk.Ident), &f"$subject{n}")
+            let decl = a.add(int(Nk.Let), a.pos)
+            a.pa[decl] = tmp
+            a.pc[decl] = expr
+            a.child[setup] = a.fin(decl)
+            a.next[decl] = n
+            a.pa[n] = a.fin(a.add(int(Nk.Name), tmp))
+        let select = self.guard(a, int(Tk.EqEq), 0, a.fin(setup))
+        a.next[init] = select
+        let dispatch = a.add(int(Nk.Match), a.pos)
+        a.pa[dispatch] = a.fin(a.add(int(Nk.Name), route))
+        let wildcard = coroutine_token(a, a.pos, int(Tk.Ident), "_")
+        let last = -1
+        arm = a.child[n]
+        let tag = self.bound(a, n)
+        while arm >= 0:
+            self.work += 1
+            if self.work > 65536:
+                a.record(a.tok[arm], int(Ec.TooDeep))
+                return -1
+            a.pos = a.tok[arm]
+            tag += 1
+            let body = a.pb[arm]
+            let assign = a.add(int(Nk.Assign), a.pos)
+            a.pa[assign] = a.fin(a.add(int(Nk.Name), route))
+            a.pb[assign] = coroutine_index(a, tag)
+            let chosen = a.add(int(Nk.Block), a.pos)
+            a.child[chosen] = a.fin(assign)
+            a.pb[arm] = a.fin(chosen)
+            let branch = a.add(int(Nk.Arm), a.pos)
+            a.pb[branch] = body
+            let pauses = self.pauses(a, body)
+            if a.next[arm] < 0:
+                a.pa[branch] = a.fin(a.add(int(Nk.Name), wildcard))
+            elif pauses:
+                a.pa[branch] = a.fin(a.add(int(Nk.Name), wildcard))
+                let key = a.fin(a.add(int(Nk.Name), route))
+                let fresh = coroutine_binary(a, key, int(Tk.EqEq), coroutine_index(a, tag))
+                let id = a.fin(a.add(int(Nk.Name), route))
+                let resumed = coroutine_binary(a, id, int(Tk.Le), coroutine_index(a, self.bound(a, body)))
+                a.pc[branch] = coroutine_binary(a, fresh, int(Tk.Or), resumed)
+            else:
+                a.pa[branch] = coroutine_index(a, tag)
+            last = coroutine_append(a, dispatch, last, a.fin(branch))
+            if pauses:
+                self.suite(a, body)
+                if self.work > 65536:
+                    return -1
+            arm = a.next[arm]
+        a.pos = a.tok[n]
+        return coroutine_append(a, block, select, a.fin(dispatch))
+
     def suite(mut self, a: &mut Ast, block: int) -> void:
         self.index(a, block)
         let base = self.count
@@ -301,7 +407,7 @@ class Coroutine:
                 coroutine_append(a, block, tail, head)
                 break
             let direct = a.kind[n] == int(Nk.Await)
-            if not direct and a.kind[n] != int(Nk.If) and a.kind[n] != int(Nk.While) and a.kind[n] != int(Nk.For):
+            if not direct and a.kind[n] != int(Nk.If) and a.kind[n] != int(Nk.While) and a.kind[n] != int(Nk.For) and a.kind[n] != int(Nk.Match):
                 a.record(a.tok[n], int(Ec.AwaitPosition))
                 break
             let after = a.next[n]
@@ -361,21 +467,28 @@ class Coroutine:
                 a.child[done] = a.fin(reset)
                 tail = coroutine_append(a, block, tail, self.guard(a, int(Tk.EqEq), state, a.fin(done)))
             else:
-                let node = n
+                let dest = block
+                let prev = tail
+                if state != self.bound(a, block):
+                    dest = a.add(int(Nk.Block), a.pos)
+                    prev = -1
                 a.next[n] = -1
-                if a.kind[n] == int(Nk.For):
-                    node = self.range_loop(a, n)
+                if a.kind[n] == int(Nk.Match):
+                    prev = self.match_arms(a, n, dest, prev)
                 else:
-                    self.control(a, n)
+                    let node = n
+                    if a.kind[n] == int(Nk.For):
+                        node = self.range_loop(a, n)
+                    else:
+                        self.control(a, n)
+                    prev = coroutine_append(a, dest, prev, node)
                 if self.work > 65536:
                     return
                 a.pos = a.tok[n]
-                if state == self.bound(a, block):
-                    tail = coroutine_append(a, block, tail, node)
+                if dest == block:
+                    tail = prev
                 else:
-                    let inner = a.add(int(Nk.Block), a.pos)
-                    a.child[inner] = node
-                    tail = coroutine_append(a, block, tail, self.guard(a, int(Tk.Le), state, a.fin(inner)))
+                    tail = coroutine_append(a, block, tail, self.guard(a, int(Tk.Le), state, a.fin(dest)))
             n = after
         self.count = base
 

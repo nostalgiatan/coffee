@@ -4,6 +4,7 @@ from module_import import *
 from module_parse import *
 from static_cfc import *
 from timing import *
+from target_system import *
 
 # A repeated .cf edge has an existing target and empty text. Otherwise
 # the winning file is in raw (command line) or text (source callback).
@@ -13,12 +14,12 @@ class ModuleSearch:
     raw: ModuleBytes
 
 def new_module_search() -> ModuleSearch:
-    return ModuleSearch(path=new_txt(), target=-1, raw=no_module_bytes())
+    return ModuleSearch(path=Txt(b=new_buf(int, 64), n=0), target=-1, raw=no_module_bytes())
 
 class Flat:
     modules: ModuleCache
     # Target OS of std.platform.*, independent of the build host.
-    windows: bool
+    platform: int
     # Editors can supply unsaved sources without changing import precedence.
     source_reader: def(&Txt) -> Txt
     out: Txt
@@ -46,6 +47,9 @@ class Flat:
     seg_unit: buf<int>
     # the line of its file (1-based) that each stretch starts at
     seg_src: buf<int>
+    # One plus the output offset of a verbatim file suffix, by segment.
+    # Only populated during fresh disk expansion, before binding edits.
+    seg_tail: buf<int>
     # the line of the file being read that the next `enter` stands at
     src_line: int
     nseg: int
@@ -276,6 +280,7 @@ class Flat:
     def search_dirs(mut self, all: &Txt, module: &Txt, ext: &Txt, found: &mut Txt, disk: bool, result: &mut ModuleSearch) -> Txt:
         let text = Txt(b=new_buf(int, 0), n=0)
         let source = ext.is(".cf")
+        let key = Txt(b=new_buf(int, self.cwd.n + module.n + ext.n + 32), n=0)
         let s = 0
         for i in 0..all.n + 1:
             if i < all.n and all.b[i] != 10:
@@ -290,7 +295,10 @@ class Flat:
             result.path.put_all(module)
             result.path.put_all(ext)
             if source:
-                result.target = self.paths.find(&module_path(&result.path, &self.cwd))
+                # The lookup does not retain the normalized key. Reuse its
+                # storage without skipping probes or changing their spelling.
+                module_path_into(&result.path, &self.cwd, &mut key)
+                result.target = self.paths.find(&key)
             text.n = 0
             if result.target < 0:
                 if disk:
@@ -316,14 +324,20 @@ class Flat:
     # Clients synthesizing calls can retain the resolved bindings.
     def flatten_with_scope(mut self, src: &Txt, dir: &Txt, name: &Txt, scope: &mut ModuleScope) -> Tokens:
         self.root.put_all(dir)
+        if self.modules.disk and self.modules.context.n == 32 and self.nunit == 0 and self.modules.sources.n == 0:
+            self.seg_tail = new_buf(int, 16)
         self.include_unit(src, dir, name, scope)
         if self.errs == 0:
             let prelude = may_call_print(&self.out)
             if scope.uses.n > 0 or prelude:
                 let tk = scope.resolve(&mut self, prelude)
+                if len(self.seg_tail) > 0:
+                    self.seg_tail = new_buf(int, 0)
                 if t_on and self.modules.context.n > 0:
                     say(f"bindings: {self.nunit - self.modules.declarations_reused} scanned, {self.modules.declarations_reused} reused, {self.modules.rewrites_reused} rewrites reused\n")
                 return tk
+        if len(self.seg_tail) > 0:
+            self.seg_tail = new_buf(int, 0)
         return new_tokens()
 
     def include_unit(mut self, src: &Txt, dir: &Txt, name: &Txt, scope: &mut ModuleScope) -> void:
@@ -349,9 +363,9 @@ class Flat:
     # The importing line is replaced by the first expansion, or a blank
     # line for a repeated edge. Implicit imports have no line to replace.
     def import_unit(mut self, dir: &Txt, module: &Txt, scope: &mut ModuleScope, u: int, ln: int) -> int:
-        let found = new_txt()
-        let leaf = new_txt()
-        let all = from_dirs(module, dir, &self.root, &self.dirs, self.windows, &mut leaf)
+        let found = Txt(b=new_buf(int, dir.n + 1), n=0)
+        let leaf = Txt(b=new_buf(int, module.n), n=0)
+        let all = from_dirs(module, dir, &self.root, &self.dirs, self.platform, &mut leaf)
         let result = new_module_search()
         let disk = self.modules.disk
         let text = self.search_dirs(&all, &leaf, &txt_of(".cf"), &mut found, disk, &mut result)
@@ -393,11 +407,32 @@ class Flat:
         if size > len(self.out.b):
             self.out.b = buf_resize(self.out.b, size * 2)
         let lines = 0
-        for i in lo..raw.n:
+        # Widen four packed bytes per iteration, counting physical LFs.
+        let i = lo
+        while i <= raw.n - 4:
+            let a = raw.b[i]
+            let b = raw.b[i + 1]
+            let c = raw.b[i + 2]
+            let d = raw.b[i + 3]
+            self.out.b[base + i] = a
+            self.out.b[base + i + 1] = b
+            self.out.b[base + i + 2] = c
+            self.out.b[base + i + 3] = d
+            if a == 10:
+                lines += 1
+            if b == 10:
+                lines += 1
+            if c == 10:
+                lines += 1
+            if d == 10:
+                lines += 1
+            i += 4
+        while i < raw.n:
             let b = raw.b[i]
             self.out.b[base + i] = b
             if b == 10:
                 lines += 1
+            i += 1
         self.out.n = size
         self.lines += lines
         self.src_line += lines
@@ -409,7 +444,7 @@ class Flat:
                 continue
             self.copy_lines(src, start, tk.start[q])
             start = tk.start[q]
-            let module = new_txt()
+            let module = Txt(b=new_buf(int, 32), n=0)
             let end = -1
             let line = self.src_line
             let at = start
@@ -453,6 +488,12 @@ class Flat:
                 self.src_line = line + 1
         # The original loop also emits an empty last line after a final LF.
         if start <= src.n:
+            # The remainder is identical on a cold read and a prefix hit.
+            # All preceding expansions and repeated edges stay outside it.
+            if raw.n >= 0 and len(self.seg_tail) > 0:
+                if self.nseg > len(self.seg_tail):
+                    self.seg_tail = buf_resize(self.seg_tail, self.nseg * 2)
+                self.seg_tail[self.nseg - 1] = self.out.n + 1
             self.copy_lines(src, start, src.n)
             if raw.n > src.n:
                 self.copy_tail(raw, src.n)
@@ -468,12 +509,17 @@ def count_lines(t: &Txt) -> int:
 def new_flat() -> Flat:
     let reader = def(path: &Txt) -> Txt:
         return read_file(path)
-    return Flat(windows=False, source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), src_line=1, nseg=0, lines=0, cur_unit=-1)
+    return Flat(platform=os_linux(), source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), seg_tail=new_buf(int, 0), src_line=1, nseg=0, lines=0, cur_unit=-1)
 
 def module_path(path: &Txt, cwd: &Txt) -> Txt:
     # Use the same key for e.g. ./pkg/x.cf and pkg//x.cf. Preserve ".."
     # because a preceding directory may be a symbolic link.
     let key = Txt(b=new_buf(int, cwd.n + path.n + 1), n=0)
+    module_path_into(path, cwd, &mut key)
+    return key
+
+def module_path_into(path: &Txt, cwd: &Txt, key: &mut Txt) -> void:
+    key.clear()
     if path.n > 0 and path.b[0] == '/':
         key.put_byte('/')
     else:
@@ -484,9 +530,8 @@ def module_path(path: &Txt, cwd: &Txt) -> Txt:
             if i > lo and not (i == lo + 1 and path.b[lo] == '.'):
                 if key.n > 0 and key.b[key.n - 1] != '/':
                     key.put_byte('/')
-                binding_append(&mut key, path, lo, i)
+                binding_append(key, path, lo, i)
             lo = i + 1
-    return key
 
 # Is `w` in the lines of `t` (a line equal to it)?
 def has_line(t: &Txt, w: &Txt) -> bool:

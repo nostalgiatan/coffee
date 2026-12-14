@@ -77,6 +77,8 @@ Use the full name `loongarch64-linux`, `ppc64le-linux` or `mips64el-linux`.
 After expansion and specialization, [scalar.cf](src/scalar.cf) checks the SSA.
 Use `--emit-ir` to inspect it or `--emit-flat` alone to stop before lowering.
 
+For Wasm modules and macOS, Windows ARM64, FreeBSD or freestanding objects, see [portable targets](../../docs/reference/portable-targets.md).
+
 By default, `coffee2 input.cf --target=ppc64le-linux -O1 -j 1 -o app` writes a
 static ELF64 executable (`ET_EXEC`) for `qemu-ppc64le ./app`. A parameterless
 `main` can call other scalar functions in the module, including recursive
@@ -101,9 +103,10 @@ ELF64 object (`ET_REL`) and stops. The default output for `input.cf` is
 
 The [direct executable regression](tests/test_scalar_targets.cf) passed 60
 QEMU runs and 54 rejection checks. The [object tests](tests/test_scalar_objects.cf)
-used LLD independently to link Coffee objects for 12 QEMU runs across two
-optimization levels and two layouts. All exited with status 60. The driver
-invokes no linker on these targets and needs no LLVM installation. Put the
+link both input orders with the built-in linker and independently with LLD.
+All 24 QEMU runs exited with status 60. On Linux, run
+`coffee2 --target=ppc64le-linux --link-objects client.o calc.o -o app`
+with objects for that CPU. Coffee requires no LLVM installation. Put the
 compiler under test on `PATH` as `coffee2` and check the logs for `SKIP`
 when LLD or an emulator is missing. See the [acceptance notes](../../docs/architecture/targets.md).
 

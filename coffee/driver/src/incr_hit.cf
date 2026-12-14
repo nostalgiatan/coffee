@@ -14,6 +14,62 @@ def build_context(compiler: &Txt, cwd: &Txt, args: &Txt) -> Txt:
 def manifest_path(dir: &Txt) -> Txt:
     return cache_path(dir, &txt_of("build"), ".manifest")
 
+# The output fingerprint covers the ordered list of fixed-size block
+# digests. Only this invocation retains the list. A hit always starts
+# from disk, and the compiler digest separates older cache formats.
+def output_block_size() -> int:
+    return 65536
+
+def output_block(bytes: &buf<u8>, lo: int, hi: int) -> Txt:
+    let h = new_hash()
+    h.add_packed(bytes, lo, hi)
+    h.add(256)
+    return h.hex()
+
+def linked_digest(exe: &Txt) -> Txt:
+    let blocks = new_txt()
+    let pos = 0
+    while pos < exe.n:
+        let end = pos + output_block_size()
+        if end > exe.n:
+            end = exe.n
+        let h = new_hash()
+        h.add_words(&exe.b, pos, end)
+        h.add(256)
+        blocks.put_all(&h.hex())
+        pos = end
+    return cache_digest(&blocks)
+
+# Short reads must not move a block boundary. A partial block is only
+# returned on EOF, never on an error.
+def read_output_block(fd: int, bytes: &mut buf<u8>, pos: int) -> int:
+    if pos < 0 or pos > len(*bytes) - output_block_size():
+        return -1
+    let n = 0
+    while n < output_block_size():
+        let got = read(fd, (int(buf_ptr(*bytes)) + pos + n) as object, output_block_size() - n)
+        if got < 0:
+            return -1
+        if got == 0:
+            break
+        n += got
+    return n
+
+def output_file_digest(path: &Txt) -> Txt:
+    let fd = open(txt_str(path), 0, 0 as object)
+    if fd < 0:
+        return new_txt()
+    let bytes = new_buf(u8, output_block_size())
+    let blocks = new_txt()
+    while True:
+        let got = read_output_block(fd, &mut bytes, 0)
+        if got > 0:
+            blocks.put_all(&output_block(&bytes, 0, got))
+        if got < output_block_size():
+            if close(fd) != 0 or got < 0:
+                return new_txt()
+            return cache_digest(&blocks)
+
 def valid_probes(data: &Txt, start: int) -> bool:
     let lo = start
     let sources = 0
@@ -59,7 +115,7 @@ def incremental_hit(fl: &mut Flat, cli: &Cli) -> bool:
     let reused = get_offset(&data, 64)
     if reused < 1 or access(txt_str(&out), 1) != 0 or not valid_probes(&data, 68):
         return False
-    if not file_digest(&out).same(&slice(&data, 32, 64)):
+    if not output_file_digest(&out).same(&slice(&data, 32, 64)):
         return False
     say(f"incremental: 0 compiled, {reused} reused (manifest hit)\n")
     phase("cache hit")
@@ -98,7 +154,7 @@ def record_sidecar(data: &mut Txt, path: &Txt, size: int) -> bool:
 # hard link, leave it alone. Never depend on textual path equivalence.
 def publish_link_record(path: &Txt, data: &mut Txt, output_digest: &Txt) -> void:
     if access(txt_str(path), 0) == 0:
-        let old = file_digest(path)
+        let old = output_file_digest(path)
         if old.n != 32 or old.same(output_digest):
             return
     seal_record(data)
@@ -108,7 +164,10 @@ def publish_link_record(path: &Txt, data: &mut Txt, output_digest: &Txt) -> void
 # input. Publish the digests of the bytes that actually went into the
 # result. A subsequent manifest hit always re-reads every file.
 def publish_manifest(fl: &Flat, output_digest: &Txt, plain: &Txt, reused: int, layout: &Txt) -> void:
-    let data = copy_txt(&fl.modules.context)
+    # Reserve the three path records per object plus probes and fixed fields.
+    let capacity = fl.modules.probes.n + 3 * plain.n + 104 * (reused + 1) + fl.modules.dir.n + 140
+    let data = Txt(b=new_buf(int, capacity), n=0)
+    data.put_all(&fl.modules.context)
     data.put_all(output_digest)
     put_offset(&mut data, reused)
     data.put_all(&fl.modules.probes)
@@ -139,45 +198,45 @@ def publish_manifest(fl: &Flat, output_digest: &Txt, plain: &Txt, reused: int, l
 
 # Keep the previous executable packed from read through replay and write.
 # Hash exactly the bytes read, including the tail outside PT_LOAD.
-def read_replay(out: &Txt, expected: &Txt) -> ReplayImage:
-    let image = ReplayImage(b=new_buf(u8, 65536), n=0)
+def read_replay(out: &Txt, expected: &Txt, blocks: &mut Txt) -> ReplayImage:
+    let image = ReplayImage(b=new_buf(u8, output_block_size()), n=0)
     let fd = open_readable(out)
     if fd < 0:
         return image
-    let h = new_hash()
     while True:
         let pos = image.n
         if pos == len(image.b):
             # The first PT_LOAD file size is only an allocation hint.
             # Bound it even for corrupt headers and always read through EOF.
             let capacity = pos * 2
-            if pos == 65536:
+            if pos == output_block_size():
                 let text_end = peek64((int(buf_ptr(image.b)) + 96) as object)
                 while capacity <= text_end and capacity < 4194304:
                     capacity *= 2
             image.b = buf_resize(image.b, capacity)
-        let room = len(image.b) - pos
-        if room > 65536:
-            room = 65536
-        let got = read(fd, (int(buf_ptr(image.b)) + pos) as object, room)
-        if got <= 0:
-            h.add(256)
-            if close(fd) != 0 or got < 0 or not expected.same(&h.hex()):
+        let got = read_output_block(fd, &mut image.b, pos)
+        if got > 0:
+            blocks.put_all(&output_block(&image.b, pos, pos + got))
+            image.n += got
+        if got < output_block_size():
+            if close(fd) != 0 or got < 0 or not expected.same(&cache_digest(blocks)):
                 image.n = 0
             return image
-        h.add_packed(&image.b, pos, pos + got)
-        image.n += got
 
-# Same contract as write_executable. Fold the new digest into the exact
-# read-back comparison. Neither a prefix nor a matching hash is enough.
-def write_replay(out: &Txt, image: &ReplayImage) -> Txt:
+# A replay never changes length. Keep the verified suffix on disk and
+# compare the entire file through EOF, including every byte left in place.
+def write_replay(out: &Txt, image: &ReplayImage, span: &ReplaySpan, blocks: &mut Txt) -> Txt:
+    if span.lo < 0 or span.hi < span.lo or span.hi > image.n or image.n > len(image.b):
+        return new_txt()
+    if blocks.n != (image.n + output_block_size() - 1) // output_block_size() * 32:
+        return new_txt()
     let path = txt_str(out)
-    let fd = open(path, 577, 420 as object)
+    let fd = open(path, 1, 0 as object)
     if fd < 0:
         return new_txt()
     let pos = 0
-    while pos < image.n:
-        let size = image.n - pos
+    while pos < span.hi:
+        let size = span.hi - pos
         if size > 65536:
             size = 65536
         let done = write(fd, (int(buf_ptr(image.b)) + pos) as object, size)
@@ -187,26 +246,34 @@ def write_replay(out: &Txt, image: &ReplayImage) -> Txt:
         pos += done
     if close(fd) != 0 or chmod(path, 493) != 0:
         return new_txt()
-    return verify_replay(out, image)
+    if not verify_replay(out, image):
+        return new_txt()
+    # Blocks outside the changed object still match the verified image.
+    pos = span.lo - span.lo % output_block_size()
+    while pos < span.hi:
+        let hi = pos + output_block_size()
+        if hi > image.n:
+            hi = image.n
+        let digest = output_block(&image.b, pos, hi)
+        let at = pos // output_block_size() * 32
+        for k in 0..32:
+            blocks.b[at + k] = digest.b[k]
+        pos = hi
+    return cache_digest(blocks)
 
-def verify_replay(out: &Txt, image: &ReplayImage) -> Txt:
+def verify_replay(out: &Txt, image: &ReplayImage) -> bool:
     let fd = open_readable(out)
     if fd < 0:
-        return new_txt()
+        return False
     let chunk = new_buf(u8, 65536)
-    let h = new_hash()
     let pos = 0
     while True:
         let got = read(fd, buf_ptr(chunk), len(chunk))
         if got <= 0:
-            if close(fd) != 0 or got < 0 or pos != image.n:
-                return new_txt()
-            h.add(256)
-            return h.hex()
+            return close(fd) == 0 and got == 0 and pos == image.n
         if not replay_matches(image, pos, &chunk, got):
             close(fd)
-            return new_txt()
-        h.add_packed(&chunk, 0, got)
+            return False
         pos += got
 
 # Like link_static, but retain the exact bytes produced by the built-in
@@ -259,15 +326,17 @@ def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, 
             start = i + 1
         if start == plain.n:
             let previous_digest = slice(&plan, 32, 64)
-            let prev = read_replay(out, &previous_digest)
-            if prev.n > 0 and replay_layout(&plan, at, (at - 64) // 32, changed, &mut obj, &mut prev):
+            let blocks = new_txt()
+            let prev = read_replay(out, &previous_digest, &mut blocks)
+            let span = ReplaySpan(lo=0, hi=0)
+            if prev.n > 0 and replay_layout_span(&plan, at, (at - 64) // 32, changed, &mut obj, &mut prev, &mut span):
                 if changed < 0:
                     if t_on:
                         say("incremental: reused static output (identical objects)\n")
                     publish_manifest(fl, &previous_digest, plain, reused, &plan)
                     return 0
                 if old.same(&cache_digest(&obj)):
-                    digest = write_replay(out, &prev)
+                    digest = write_replay(out, &prev, &span, &mut blocks)
                     if digest.n != 32:
                         say(f"error: cannot write '{txt_str(out)}'\n")
                         return 1
@@ -302,7 +371,7 @@ def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, 
             plan.clear()
         if write_executable(out, &exe) != 0:
             return 1
-        digest = cache_digest(&exe)
+        digest = linked_digest(&exe)
     if plan.n > 0:
         for k in 0..32:
             plan.b[32 + k] = digest.b[k]

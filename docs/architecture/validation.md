@@ -8,6 +8,29 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+<a id="portable-targets"></a>
+
+## Portable targets and suspended match arms · 2026-12-14
+
+The local Linux x86-64 run passed **245 test files** across parser (15),
+linker (15), driver (54), LSP (9), IR (79), std (37), Tea (22) and JIT (14).
+The README checks covered both languages. Valgrind reported no leaks or
+errors for the new clock and async tests. Both ran in static AArch64 and
+RV64 programs under QEMU and compiled to Windows x86-64 executables.
+
+| Check | Scope |
+|---|---|
+| [Portable objects](../../coffee/driver/tools/portable-checks.sh) | Nine pairs linked independently on Linux with LLD. These checks cover x86-64 and ARM64 Mach-O, Windows ARM64 COFF, and x86-64, AArch64 and RV64 ELF for FreeBSD and freestanding hosts. |
+| Native fixtures | The Linux x86-64 C host called the freestanding pair and exercised the POSIX clock and environment code with Linux libc. CI separately runs the C fixture on both Mac architectures and invokes a Coffee DLL from a Coffee executable on Windows ARM64. |
+| [WebAssembly](../../coffee/driver/tests/test_wasm.mjs) | Node loaded and ran standalone modules at `-O0` through `-O3` and a 131-function module. Four unsupported programs failed compilation. |
+| [Scalar ELF](scalar-objects.md) | Coffee and LLD each linked 12 combinations of CPU, input order and optimization level. All 24 QEMU runs returned 60. |
+| Linux cross gates | Four static and two sandbox groups each passed 191 cases. Both RV64 and AArch64 reached byte-identical self-compilation under QEMU. |
+| [Suspending matches](../../library/std/tests/test_async_match.cf) | Repeated waits, side effects of subjects and guards, nested loops, cleanup and cancellation. [Parser tests](../../coffee/parser/tests/test_async_match.cf) reject pattern bindings and unsupported owners across suspension. |
+
+The [compiler comparison](../explanation/performance.md#portable-builds)
+holds the input fixed at `3de0197`. Native FreeBSD, board startup, full
+macOS and ARM64 Windows toolchains and arbitrary C ABIs remain unverified.
+
 <a id="nested-resume"></a>
 
 ## Nested suspension and incremental parsing · 2026-12-14

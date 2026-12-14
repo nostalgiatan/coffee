@@ -101,19 +101,20 @@ the new network clients, editor refactoring and Windows update recovery.
 | Change a rule while serving requests | [cfrules](apps/cfrules/README.md) tests a replacement JIT module on Linux and keeps the previous rule if loading fails. |
 | Edit a multi-file project | [cflsp](coffee/lsp/README.md) checks incremental edits, completes typed members and finds or renames module symbols in open files. [Tea](docs/reference/tea.md#switch-local-dependencies-with-tea-update) updates local dependencies. Windows also supports [interrupted update recovery](docs/reference/tea.md#tea-recover). |
 | Add scripting to a host | [cfjit](GUIDE.md#embedding-cfjit) runs compiled modules in process or in a worker. Start with the [C API](coffee/jit/include/cfjit.h) or the [Windows SDK](coffee/platform/windows/README.md). |
+| Embed a computation | [Export a WebAssembly function or a native object](docs/reference/portable-targets.md) for macOS, Windows ARM64, FreeBSD or a host without an OS. |
 | Explore the compiler | Follow [the compilation pipeline](docs/reference/pipeline.md), inspect [machine code](docs/how-to/emit-machine-code.md) or [run a test](docs/how-to/run-the-tests.md). |
 
 **Current limits.** Package dependencies are local. Incremental builds and
 the JIT sandbox are Linux-only. The Windows preview supports selected
-system imports. macOS is unsupported. See the [platform details](GUIDE.md#current-limitations).
+system imports. The new native targets require a host linker. See the [platform details](GUIDE.md#current-limitations).
 
 ## Evidence you can reproduce
 
-The static Linux x86-64 compiler is **1,576,960 bytes**. Two self-compilation
-generations matched byte for byte. In [four paired builds](docs/explanation/performance.md#method-reuse)
-of the same source, the median single-file edit fell from **188 to 151 ms**.
-The full build took 1.37 s. Starting with an empty incremental cache took
-1.94 s, up from 1.92 s.
+The static Linux x86-64 compiler is **1,624,784 bytes**. Two self-compilation
+generations matched byte for byte. In [four paired builds](docs/explanation/performance.md#portable-builds)
+of the same source, the median single-file edit fell from **148.5 to 140.1 ms**.
+The full build took 1.36 s. With an empty incremental cache both compilers
+took about 1.85 s.
 [Reproduce the measurements](docs/explanation/performance.md#reproduce-the-bootstrap)
 to compare full builds, cache hits and edits on your machine.
 

@@ -779,11 +779,12 @@ async def later(mut task: Task) -> int:
 ```
 
 A top-level `async def` takes one mutable task and returns an integer.
-Each `await` must be a direct statement of its indented body. The compiler
-emits a resumable function. Register it with `Scheduler.spawn`. A direct
-call executes one segment. Only outermost `let` bindings with an explicit
-`int` type and initializer or an integer literal initializer get saved slots.
-Keep other persistent data on the task. See [waits and cancellation](docs/reference/async.md).
+Write `await` as a statement. It can appear in nested conditionals,
+`while` loops, integer ranges and `match` arms whose patterns bind no names.
+Register the function with `Scheduler.spawn`. A direct call executes one
+segment. The task frame can save initialized `int`, `bool` and owned `str`
+locals. Annotate computed initializers. Keep other owners and borrows
+within a segment. See [waits and cancellation](docs/reference/async.md).
 
 <a id="安全缓冲区-buft"></a>
 

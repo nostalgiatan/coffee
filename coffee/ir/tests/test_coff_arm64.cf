@@ -1,0 +1,81 @@
+# Read the ARM64 COFF records directly, independent of the CLI target list.
+from coff import *
+from elf import *
+from asm_a64 import *
+from asm import *
+from txt import *
+from say import *
+
+def rd16(t: &Txt, p: int) -> int:
+    return int(t.b[p]) + int(t.b[p + 1]) * 256
+
+def rd32(t: &Txt, p: int) -> int:
+    return rd16(t, p) + rd16(t, p + 2) * 65536
+
+def expect(id: int, got: int, want: int) -> int:
+    if got != want:
+        say(f"MISS #{id}: got {got}, want {want}\n")
+        return 1
+    return 0
+
+def main() -> int:
+    let o = new_obj()
+    let a = new_asm()
+    let name = new_txt()
+    name.put("exported_integer")
+    let api = o.sym(&name)
+    name.clear()
+    name.put("callee")
+    let callee = o.sym(&name)
+    o.s_pub[api - 2] = 1
+    set_elf_hide()
+    while o.ro.n < 4662:
+        o.ro.put_byte(0)
+    # A nonzero start tests section-relative offsets. The address crosses a
+    # page and uses both parts of ADRP's immediate and a nonzero register.
+    a.le32(0)
+    a64_bl_sym(&mut a, callee)
+    a64_adr_sym(&mut a, 5, 1, 4661)
+    o.define(api, 4, 12)
+    let t = write_coff_arm64(&o, &a)
+    if t.n < 140:
+        return 1
+    let m = expect(1, rd16(&t, 0), 43620)
+    m += expect(2, rd16(&t, 2), 3)
+    m += expect(3, rd32(&t, 12), 4)
+    m += expect(4, rd32(&t, 36), 12)
+    m += expect(5, rd16(&t, 52), 3)
+    m += expect(6, rd32(&t, 56), 1613758496)
+    let code = rd32(&t, 40)
+    let rel = rd32(&t, 44)
+    m += expect(7, rd32(&t, code), 2483027968)
+    m += expect(8, rd32(&t, code + 4), 2952827301)
+    m += expect(9, rd32(&t, code + 8), 2433275045)
+    m += expect(10, rd32(&t, rel), 0)
+    m += expect(11, rd32(&t, rel + 4), callee)
+    m += expect(12, rd16(&t, rel + 8), 3)
+    m += expect(13, rd32(&t, rel + 10), 4)
+    m += expect(14, rd32(&t, rel + 14), 0)
+    m += expect(15, rd16(&t, rel + 18), 4)
+    m += expect(16, rd32(&t, rel + 20), 8)
+    m += expect(17, rd32(&t, rel + 24), 0)
+    m += expect(18, rd16(&t, rel + 28), 6)
+    let sy = rd32(&t, 8)
+    m += expect(19, rd16(&t, sy + 48), 1)
+    m += expect(20, rd16(&t, sy + 66), 0)
+    m += expect(21, sy + 72 + rd32(&t, sy + 72), t.n)
+    let directive = new_txt()
+    directive.put("/EXPORT:exported_integer ")
+    let pos = rd32(&t, 120)
+    m += expect(22, rd32(&t, 116), directive.n)
+    for i in 0..directive.n:
+        m += expect(23, t.b[pos + i], directive.b[i])
+    # Unsupported relocations and addends must never produce a partial object.
+    a.rl_add[1] = 1048576
+    let large = write_coff_arm64(&o, &a)
+    m += expect(24, large.n, 0)
+    a.rl_add[1] = 4661
+    a.rl_ty[0] = r_a64_movw_g0_nc()
+    let bad = write_coff_arm64(&o, &a)
+    m += expect(25, bad.n, 0)
+    return m

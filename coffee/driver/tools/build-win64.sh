@@ -15,7 +15,7 @@ export TMPDIR="$out" TMP="$out" TEMP="$out"
 # importers of driver_host and cstr together with their Windows variants.
 stage=$(mktemp -d "$out/build.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-cp "$root/driver/src/"{main,incr,scalar}.cf "$stage/"
+cp "$root/driver/src/"{main,incr,scalar,wasm}.cf "$stage/"
 cp "$windows/driver_host.cf" "$stage/"
 includes=(-I "$windows")
 for module in driver ir ld own types sema parser lexer; do

@@ -14,6 +14,8 @@ See [node capacity](NODE_CAPACITY.md) for allocation costs and limits.
 [Coroutine lowering](src/coroutine.cf) assigns a state to each standalone
 `await` and expands the function before name resolution. A resume cursor
 skips completed branches and re-enters loops at the suspended statement.
+A suspending `match` records its chosen arm. Re-entry skips evaluation of
+the subject and guards. Pattern bindings are rejected in that match.
 See [supported control flow and frame types](../../docs/reference/async.md).
 
 ## API

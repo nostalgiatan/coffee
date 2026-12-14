@@ -1,0 +1,270 @@
+# Standalone WebAssembly. Function, type and Lib indices coincide.
+from drive import *
+from dwcore import *
+from cstr import *
+from files import *
+
+def wasm_blob(t: &mut Txt, data: &Txt) -> void:
+    dw_uleb(t, data.n)
+    t.put_all(data)
+
+def wasm_section(t: &mut Txt, tag: int, data: &Txt) -> void:
+    t.put_byte(tag)
+    wasm_blob(t, data)
+
+def wasm_cmp(pred: int) -> int:
+    if pred == int(Pr.Eq):
+        return 0x51
+    if pred == int(Pr.Ne):
+        return 0x52
+    if pred == int(Pr.SLt):
+        return 0x53
+    if pred == int(Pr.ULt):
+        return 0x54
+    if pred == int(Pr.SGt):
+        return 0x55
+    if pred == int(Pr.UGt):
+        return 0x56
+    if pred == int(Pr.SLe):
+        return 0x57
+    if pred == int(Pr.ULe):
+        return 0x58
+    if pred == int(Pr.SGe):
+        return 0x59
+    if pred == int(Pr.UGe):
+        return 0x5a
+    return 0
+
+def wasm_binary(op: int) -> int:
+    if op == int(Op.Add):
+        return 0x7c
+    if op == int(Op.Sub):
+        return 0x7d
+    if op == int(Op.Mul):
+        return 0x7e
+    if op == int(Op.SDiv):
+        return 0x7f
+    if op == int(Op.UDiv):
+        return 0x80
+    if op == int(Op.SRem):
+        return 0x81
+    if op == int(Op.URem):
+        return 0x82
+    if op == int(Op.And):
+        return 0x83
+    if op == int(Op.Or):
+        return 0x84
+    if op == int(Op.Xor):
+        return 0x85
+    if op == int(Op.Shl):
+        return 0x86
+    if op == int(Op.AShr):
+        return 0x87
+    if op == int(Op.LShr):
+        return 0x88
+    return 0
+
+class WasmBody:
+    code: Txt
+    pc: int
+
+    def indexed(mut self, opcode: int, index: int) -> void:
+        self.code.put_byte(opcode)
+        dw_uleb(&mut self.code, index)
+
+    def constant(mut self, v: int) -> void:
+        self.code.put_byte(0x42)
+        dw_sleb(&mut self.code, v)
+
+    def operand(mut self, f: &Fun, value: int) -> bool:
+        let v = f.follow(value)
+        if v < 0 or (f.rep[v] != int(Rp.I64) and f.rep[v] != int(Rp.I8)):
+            return False
+        if f.op[v] == int(Op.Const):
+            self.constant(f.aux[v])
+        elif f.blk[v] >= 0:
+            self.indexed(0x20, self.pc + 1 + v)
+        else:
+            return False
+        return True
+
+    def edge(mut self, f: &Fun, e: int, depth: int) -> bool:
+        # Parallel assignment through the operand stack, including cyclic copies.
+        let b = f.eto[e]
+        for k in 0..f.eargn[e]:
+            if not self.operand(f, f.pool[f.eargs[e] + k]):
+                return False
+        let p = f.plast[b]
+        for k in 0..f.eargn[e]:
+            self.indexed(0x21, self.pc + 1 + p)
+            p = f.pv[p]
+        self.constant(b)
+        self.indexed(0x21, self.pc)
+        self.indexed(0x0c, depth)
+        return True
+
+    def instruction(mut self, f: &Fun, i: int, lib: &mut Lib) -> bool:
+        let op = f.op[i]
+        if op == int(Op.Br):
+            return self.edge(f, f.aux[i], 1)
+        if op == int(Op.CondBr):
+            if not self.operand(f, f.a[i]):
+                return False
+            self.code.put_byte(0x50)  # i64.eqz
+            self.code.put_byte(0x04)
+            self.code.put_byte(0x40)
+            if not self.edge(f, f.c[i], 2):
+                return False
+            self.code.put_byte(0x0b)
+            return self.edge(f, f.b[i], 1)
+        if op == int(Op.Ret):
+            if not self.operand(f, f.a[i]):
+                return False
+            self.code.put_byte(0x0f)
+            return True
+        let rep = f.rep[i]
+        if rep != int(Rp.I64) and rep != int(Rp.I8):
+            return False
+        if op == int(Op.Call):
+            let n = lib.find(f.aux[i])
+            if n < 0 or lib.f_nb[n] == 0 or rep != int(Rp.I64) or f.b[i] != lib.npar[lib.f_b0[n]]:
+                return False
+            for k in 0..f.b[i]:
+                let v = f.follow(f.val_at(i, k))
+                if v < 0 or f.rep[v] != int(Rp.I64) or not self.operand(f, v):
+                    return False
+            self.indexed(0x10, n)
+        elif op == int(Op.Neg) and rep == int(Rp.I64):
+            self.constant(0)
+            if not self.operand(f, f.a[i]):
+                return False
+            self.code.put_byte(0x7d)
+        elif op == int(Op.Not):
+            if not self.operand(f, f.a[i]):
+                return False
+            self.constant(-1)
+            self.code.put_byte(0x85)
+        elif op == int(Op.Trunc) and rep == int(Rp.I8):
+            if not self.operand(f, f.a[i]):
+                return False
+            self.constant(56)
+            self.code.put_byte(0x86)
+            self.constant(56)
+            self.code.put_byte(0x87)
+        elif (op == int(Op.ZExt) or op == int(Op.SExt)) and rep == int(Rp.I64):
+            if not self.operand(f, f.a[i]):
+                return False
+            if op == int(Op.ZExt):
+                self.constant(255)
+                self.code.put_byte(0x83)
+        else:
+            let opcode = wasm_binary(op)
+            if op == int(Op.Cmp):
+                opcode = wasm_cmp(f.aux[i])
+            elif rep == int(Rp.I8) and (op < int(Op.And) or op > int(Op.Xor)):
+                return False
+            if opcode == 0 or not self.operand(f, f.a[i]) or not self.operand(f, f.b[i]):
+                return False
+            self.code.put_byte(opcode)
+            if op == int(Op.Cmp):
+                self.code.put_byte(0xad)  # i64.extend_i32_u
+        self.indexed(0x21, self.pc + 1 + i)
+        return True
+
+    def emit(mut self, f: &Fun, lib: &mut Lib) -> bool:
+        # Parameters, zero-initialized dispatch local, then one i64 per SSA row.
+        self.pc = f.npar[0]
+        self.code.put_byte(1)
+        dw_uleb(&mut self.code, f.ni + 1)
+        self.code.put_byte(0x7e)
+        let p = f.pfirst[0]
+        for k in 0..self.pc:
+            if f.rep[p] != int(Rp.I64):
+                say("error: wasm requires int parameters\n")
+                return False
+            self.indexed(0x20, k)
+            self.indexed(0x21, self.pc + 1 + p)
+            p = f.nx[p]
+        self.code.put_byte(0x03)  # loop
+        self.code.put_byte(0x40)
+        let dom = dominators(f)
+        for k in 0..dom.np:
+            let b = dom.rpo[k]
+            self.indexed(0x20, self.pc)
+            self.constant(b)
+            self.code.put_byte(0x51)
+            self.code.put_byte(0x04)  # if pc == b
+            self.code.put_byte(0x40)
+            let i = f.bfirst[b]
+            while i >= 0:
+                if not self.instruction(f, i, lib):
+                    let op = f.op[i]
+                    let name = new_txt()
+                    for j in 0..f.tab.size[op]:
+                        name.put_byte(f.tab.pool[f.tab.off[op] + j])
+                    say(f"error: unsupported wasm operation or operands at bb{b}: {txt_str(&name)}\n")
+                    return False
+                i = f.nx[i]
+            self.code.put_byte(0x0b)
+        self.code.put_byte(0x0b)
+        self.code.put_byte(0x00)  # unreachable: no matching dispatch case
+        self.code.put_byte(0x0b)
+        return True
+
+def wasm_program(take tree: Ast, opt: int, cfc: str) -> Txt:
+    hoist_classes(&mut tree)
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_ast(tree, opt, cfc, &mut t, &mut g)
+    if lw.bad > 0:
+        return new_txt()
+    let nf = lw.lib.nf
+    if nf == 0 or lw.gl_n != 0:
+        say("error: wasm requires functions and no global data\n")
+        return new_txt()
+    let types = new_txt()
+    let funcs = new_txt()
+    let exports = new_txt()
+    let bodies = new_txt()
+    dw_uleb(&mut types, nf)
+    dw_uleb(&mut funcs, nf)
+    dw_uleb(&mut exports, nf)
+    dw_uleb(&mut bodies, nf)
+    let f = new_fun("", 0)
+    for n in 0..nf:
+        let id = lw.lib.f_id[n]
+        let name = new_txt()
+        lw.names.put(&mut name, id)
+        if lw.lib.find(id) != n or lw.lib.f_nb[n] == 0 or lw.lib.f_ret[n] != int(Rp.I64):
+            say(f"error: wasm requires unique defined functions returning int: {txt_str(&name)}\n")
+            return new_txt()
+        lw.lib.restore(n, &mut f)
+        if verify(&f).n != 0:
+            say(f"error: invalid wasm input IR in {txt_str(&name)}\n")
+            return new_txt()
+        if ir_dump:
+            let dump = ir_text(&f, &lw.rs)
+            say(txt_str(&dump))
+        let body = WasmBody(code=new_txt(), pc=0)
+        if not body.emit(&f, &mut lw.lib):
+            say(f"  in wasm function {txt_str(&name)}\n")
+            return new_txt()
+        types.put_byte(0x60)
+        dw_uleb(&mut types, f.npar[0])
+        for k in 0..f.npar[0]:
+            types.put_byte(0x7e)
+        types.put_byte(1)
+        types.put_byte(0x7e)
+        dw_uleb(&mut funcs, n)
+        wasm_blob(&mut exports, &name)
+        exports.put_byte(0)
+        dw_uleb(&mut exports, n)
+        wasm_blob(&mut bodies, &body.code)
+    let image = new_txt()
+    dw_w32(&mut image, 0x6d736100)
+    dw_w32(&mut image, 1)
+    wasm_section(&mut image, 1, &types)
+    wasm_section(&mut image, 3, &funcs)
+    wasm_section(&mut image, 7, &exports)
+    wasm_section(&mut image, 10, &bodies)
+    return image

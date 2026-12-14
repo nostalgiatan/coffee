@@ -154,7 +154,10 @@ references to an import share one undefined symbol under its original name.
 
 The [cross-object tests](../driver/tests/test_scalar_objects.cf) use LLD
 independently to link pairs of Coffee objects. The compiler generates both
-ELF formats directly. These targets have no integrated linker, runtime or JIT.
+ELF formats directly. The [scalar linker](../ld/src/scalar_link.cf)
+can also link the objects directly. There is no bundled runtime or JIT for
+these targets. See [portable targets](../../docs/reference/portable-targets.md)
+for [Mach-O](src/macho.cf), [ARM64 COFF](src/coff.cf) and freestanding ELF.
 See [object and ABI limits](../../docs/architecture/scalar-objects.md) and
 [direct execution tests](../../docs/architecture/targets.md).
 

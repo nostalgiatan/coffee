@@ -1,0 +1,66 @@
+# Test the actual driver, including the negative cases that must never
+# fall through to host cc, a Linux runtime stub or an incremental link.
+from cstr import *
+from files import *
+from flat import *
+from col import rd16, rd32
+from libc import system of c
+
+def compile(source: str, args: str, reject: bool) -> Txt:
+    let dst = txt_of("output.bin")
+    remove_file(&dst)
+    let status = system(f"coffee2 {source}.cf {args} -j 1 --verify -o output.bin > build.log 2>&1")
+    let bytes = read_file(&dst)
+    if reject:
+        if status != 0 and status < 32768 and (status & 255) == 0 and bytes.n < 0:
+            return txt_of("rejected")
+    elif status == 0 and bytes.n > 0:
+        return bytes
+    let log = read_file(&txt_of("build.log"))
+    say(f"unexpected result for {args}, status {status}\n{txt_str(&log)}")
+    return new_txt()
+
+def rejected(args: str) -> int:
+    if compile("api", args, True).is("rejected"):
+        return 0
+    return 1
+
+def elf(cpu: str, machine: int) -> int:
+    let bare = compile("api", f"--target={cpu}-none --emit-obj", False)
+    let bsd = compile("api", f"--target={cpu}-freebsd --emit-obj", False)
+    if bare.n < 64 or bsd.n < 64 or rd32(&bare, 0) != 0x464c457f or rd16(&bare, 18) != machine or bare.b[7] != 0 or bsd.b[7] != 9:
+        return 1
+    bsd.b[7] = 0
+    if not bare.same(&bsd):
+        return 1
+    return 0
+
+def main() -> int:
+    let api = txt_of("c def twice(x: int) -> int: return x + x\n")
+    write_file(&txt_of("api.cf"), &api)
+    let bad = elf("x86_64", 62) + elf("aarch64", 183) + elf("riscv64", 243)
+    let arm = compile("api", "--target=aarch64-macos --emit-obj", False)
+    let x86 = compile("api", "--target=x86_64-macos --emit-obj", False)
+    let win = compile("api", "--target=aarch64-windows --emit-obj", False)
+    let wasm = compile("api", "--target=wasm32-none", False)
+    if arm.n < 32 or x86.n < 32 or rd32(&arm, 0) != 0xfeedfacf or rd32(&x86, 0) != 0xfeedfacf or rd32(&arm, 4) != 0x100000c or rd32(&x86, 4) != 0x1000007:
+        bad += 1
+    if win.n < 20 or rd16(&win, 0) != 0xaa64 or wasm.n < 8 or rd32(&wasm, 0) != 0x6d736100:
+        bad += 1
+    bad += rejected("--target=aarch64-windows")
+    bad += rejected("--target=x86_64-macos --emit-cir")
+    bad += rejected("--target=riscv64-macos --emit-obj")
+    bad += rejected("--target=aarch64-macos --emit-obj --static")
+    bad += rejected("--target=x86_64-freebsd --emit-obj --sandbox")
+    bad += rejected("--target=x86_64-none --incremental cache")
+    bad += rejected("--target=wasm32-none --emit-obj")
+    bad += rejected("--target=x86_64-windows --target=aarch64-freebsd --emit-obj")
+    bad += rejected("--target=wasm32-none --link-objects")
+    write_file(&txt_of("api.cf"), &txt_of("def main() -> int: return syscall(1)\n"))
+    bad += rejected("--target=x86_64-freebsd --pic --emit-obj")
+    bad += rejected("--target=aarch64-macos --emit-obj")
+    bad += rejected("--target=riscv64-none --emit-obj")
+    write_file(&txt_of("api.cf"), &txt_of("c def wide(a: int,b: int,c: int,d: int,e: int,f: int,g: int,h: int,i: int) -> int: return i\n"))
+    bad += rejected("--target=aarch64-macos --emit-obj")
+    bad += rejected("--target=aarch64-windows --emit-obj")
+    return bad

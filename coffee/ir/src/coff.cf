@@ -1,4 +1,4 @@
-# An x86-64 COFF object (what Windows linkers read): one `.text$<name>` section per function with its own relocations (so a
+# An x86-64 or ARM64 COFF object (what Windows linkers read): one `.text$<name>` section per function with its own relocations (so a
 # linker can drop the functions nothing reaches), `.rdata`, `.data`, the symbols and the string table. With `--pic` a `.drectve`
 # section lists the `c def`s as exports.
 #
@@ -9,6 +9,7 @@
 # line table (`.cf_lines`).
 from asm import *
 from elf import *
+from asm_a64 import *
 
 # The COFF section flags of alignment `n` (a power of two up to 8192): the field is the exponent plus one, in bits 20 to 23.
 def coff_align(n: int) -> int:
@@ -72,11 +73,45 @@ def coff_sym(t: &mut Txt, name: &Txt, inline: bool, soff: int, value: int, sec: 
 
 # The object file.
 def write_coff(o: &Obj, a: &Asm) -> Txt:
+    return coff_object(o, a, False)
+
+def write_coff_arm64(o: &Obj, a: &Asm) -> Txt:
+    if a.acc.sbx:
+        say("coff: ARM64 sandbox offsets are unsupported\n")
+        return new_txt()
+    return coff_object(o, a, True)
+
+# COFF stores the addend in the instruction. Accept only the empty immediate
+# fields emitted by asm_a64. A negative result means no supported encoding.
+def coff_arm64_word(a: &Asm, k: int) -> int:
+    let rt = a.rl_ty[k]
+    let v = a.rl_add[k]
+    let w = a64_get(a, a.rl_at[k])
+    if rt == r_a64_call26() or rt == r_a64_jump26():
+        if (rt == r_a64_call26() and w != 2483027968) or (rt == r_a64_jump26() and w != 335544320):
+            return -1
+        if v % 4 != 0 or v < -134217728 or v >= 134217728:
+            return -1
+        return w | ((v >> 2) & 67108863)
+    # PAGEBASE_REL21 takes a signed byte addend in ADRP's split imm21.
+    # The linker adds it to the symbol before rounding down to a page.
+    if rt == r_a64_adr_page() and (w >> 5) == (2415919104 >> 5):
+        if v < -1048576 or v >= 1048576:
+            return -1
+        return w | ((v & 3) << 29) | (((v >> 2) & 524287) << 5)
+    if rt == r_a64_add_lo12() and (w >> 10) == (2432696320 >> 10):
+        return w | ((v & 4095) << 10)
+    return -1
+
+def coff_object(o: &Obj, a: &Asm, arm64: bool) -> Txt:
     # the functions: the defined `.text` symbols, in the order they were assembled
     let fn_sym: buf<int> = new_buf(int, o.ns + 1)
     let nf = 0
     for k in 0..o.ns:
         if o.s_def[k] >= 0 and o.s_sec[k] == 1:
+            if arm64 and (o.s_def[k] % 4 != 0 or o.s_size[k] % 4 != 0 or o.s_size[k] < 0 or o.s_size[k] > a.c.n - o.s_def[k]):
+                say("coff: invalid ARM64 function extent\n")
+                return new_txt()
             fn_sym[nf] = k
             nf = nf + 1
     let gap = nf // 2
@@ -121,6 +156,9 @@ def write_coff(o: &Obj, a: &Asm) -> Txt:
         if cur >= nf or at < o.s_def[fn_sym[cur]]:
             say(f"coff: a relocation at {at} is in no function\n")
             return new_txt()
+        if arm64 and (at % 4 != 0 or a.rl_sym[k] < 1 or a.rl_sym[k] > o.ns + 1 or (k > 0 and at <= a.rl_at[k - 1])):
+            say(f"coff: invalid ARM64 relocation at {at}\n")
+            return new_txt()
         fn_at[k] = cur
         fn_rn[cur] = fn_rn[cur] + 1
     let ty = 0
@@ -141,7 +179,17 @@ def write_coff(o: &Obj, a: &Asm) -> Txt:
             let rt = a.rl_ty[k]
             w32(&mut rel, a.rl_at[k] - o.s_def[fn_sym[j]])
             w32(&mut rel, sy)
-            if rt == r_pc32() or rt == r_plt32():
+            if arm64:
+                if rt == r_a64_call26() or rt == r_a64_jump26():
+                    w16(&mut rel, 3)  # BRANCH26
+                elif rt == r_a64_adr_page():
+                    w16(&mut rel, 4)  # PAGEBASE_REL21
+                elif rt == r_a64_add_lo12():
+                    w16(&mut rel, 6)  # PAGEOFFSET_12A
+                else:
+                    say(f"coff: unsupported ARM64 relocation type {rt}\n")
+                    return new_txt()
+            elif rt == r_pc32() or rt == r_plt32():
                 w16(&mut rel, 4)
             elif rt == r_abs32():
                 w16(&mut rel, 2)
@@ -158,6 +206,8 @@ def write_coff(o: &Obj, a: &Asm) -> Txt:
     let sh = new_txt()
     let nm = new_txt()
     let fl_text = 1610612768 | coff_align(fn_align)
+    if arm64 and fn_align < 4:
+        fl_text = 1610612768 | coff_align(4)
     let off = 20 + 40 * nsec
     let fn_off: buf<int> = new_buf(int, nf + 1)
     let code_end = off
@@ -237,7 +287,10 @@ def write_coff(o: &Obj, a: &Asm) -> Txt:
     let sym_off = rel_off + rel.n
     # the file
     let out = new_txt()
-    w16(&mut out, 34404)
+    if arm64:
+        w16(&mut out, 43620)  # IMAGE_FILE_MACHINE_ARM64
+    else:
+        w16(&mut out, 34404)
     w16(&mut out, nsec)
     w32(&mut out, 0)
     w32(&mut out, sym_off)
@@ -249,12 +302,17 @@ def write_coff(o: &Obj, a: &Asm) -> Txt:
         for q in 0..o.s_size[fn_sym[j]]:
             out.put_byte(a.c.b[o.s_def[fn_sym[j]] + q])
         pad_to(&mut out, 4)
-    # the displacement of a call or a reference is kept in the code, as the addend plus 4 (COFF's relative form is to the byte after it)
+    # On x86-64 the displacement of a call or a reference is kept in the code, as the addend plus 4 (COFF's relative form is to the byte after it)
     for k in 0..a.nrl:
         let j = fn_at[k]
         let rt = a.rl_ty[k]
         let v = a.rl_add[k]
-        if rt == r_pc32() or rt == r_plt32():
+        if arm64:
+            v = coff_arm64_word(a, k)
+            if v < 0:
+                say(f"coff: unsupported ARM64 instruction or addend at {a.rl_at[k]}\n")
+                return new_txt()
+        elif rt == r_pc32() or rt == r_plt32():
             v = v + 4
         let p = fn_off[j] + a.rl_at[k] - o.s_def[fn_sym[j]]
         if rt == 1:

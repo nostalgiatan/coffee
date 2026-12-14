@@ -1,0 +1,241 @@
+# Static links of the ELF64 LE subset written by driver/src/scalar_object.cf.
+# Check each file in isolation before handing its offsets to the shared reader.
+from exe import *
+from emit_loongarch64 import la_patch
+from emit_ppc64le import pp_patch
+from emit_mips64el import mi_patch
+
+# Shared by both ELF writers and the object reader. Zero means unsupported.
+def scalar_flags(machine: int) -> int:
+    if machine == 258:
+        return 0x43
+    if machine == 21:
+        return 2
+    if machine == 8:
+        return 0x60000001
+    return 0
+
+# All section extents, including the section name table, have been bounded.
+def scalar_section(b: &Txt, sh: int, i: int, name: &str, ty: int, flags: int, off: int,
+                   link: int, info: int, align: int, ent: int) -> bool:
+    let h = sh + 64 * i
+    let tab = sh + 5 * 64
+    let pos = rd32(b, h)
+    if pos < 1 or pos + len(name) >= rd64(b, tab + 32):
+        return False
+    let at = rd64(b, tab + 24) + pos
+    for k in 0..len(name):
+        if b.b[at + k] != ch(name, k):
+            return False
+    if b.b[at + len(name)] != 0 or rd32(b, h + 4) != ty or rd64(b, h + 8) != flags:
+        return False
+    if rd64(b, h + 16) != 0 or rd64(b, h + 24) != off or rd32(b, h + 40) != link or rd32(b, h + 44) != info:
+        return False
+    return rd64(b, h + 48) == align and rd64(b, h + 56) == ent
+
+def scalar_mips_sections(b: &Txt, sh: int, off: int) -> bool:
+    if not scalar_section(b, sh, 7, ".MIPS.abiflags", 0x7000002a, 2, off, 0, 0, 8, 24) or rd64(b, sh + 7 * 64 + 32) != 24:
+        return False
+    if not scalar_section(b, sh, 8, ".MIPS.options", 0x7000000d, 0x08000002, off + 24, 0, 0, 8, 1) or rd64(b, sh + 8 * 64 + 32) != 40:
+        return False
+    # MIPS64 r1 soft float, ODK_REGINFO without coprocessors or a GP.
+    if rd64(b, off) != 0x0300000201400000 or rd64(b, off + 8) != 0 or rd64(b, off + 16) != 0:
+        return False
+    if rd64(b, off + 24) != 0x2801 or rd64(b, off + 32) != 0xa0000ff5:
+        return False
+    return rd64(b, off + 40) == 0 and rd64(b, off + 48) == 0 and rd64(b, off + 56) == 0
+
+# Definitions partition .text in order, followed by imports. The entry stub
+# and the main it calls are always defined together.
+def scalar_tables(b: &Txt, machine: int, size: int, rel: int, sym: int, strings: int, end: int) -> bool:
+    if sym - rel < 0 or (sym - rel) % 24 != 0 or strings - sym < 48 or (strings - sym) % 24 != 0:
+        return False
+    if end <= strings or b.b[strings] != 0 or b.b[end - 1] != 0:
+        return False
+    if rd64(b, sym) != 0 or rd64(b, sym + 8) != 0 or rd64(b, sym + 16) != 0:
+        return False
+    let count = (strings - sym) // 24
+    let next = 0
+    let pos = 1
+    let entry = False
+    let main_sym = 0
+    let first_import = count
+    for k in 1..count:
+        let s = sym + k * 24
+        if rd16(b, s + 4) != 0x12 or rd32(b, s) != pos or pos >= end - strings or b.b[strings + pos] == 0:
+            return False
+        let name = cstr_at(b, strings + pos)
+        pos += name.n + 1
+        let sec = rd16(b, s + 6)
+        let val = rd64(b, s + 8)
+        let n = rd64(b, s + 16)
+        if name.is("_start"):
+            if k != 1 or sec != 1:
+                return False
+            entry = True
+        if name.is("main"):
+            if sec != 1:
+                return False
+            main_sym = k
+        if sec == 1:
+            if val != next or n <= 0 or (n & 3) != 0 or n > size - next:
+                return False
+            next += n
+        elif sec != 0 or val != 0 or n != 0 or next != size or name.is("cf_syscall"):
+            return False
+        elif first_import == count:
+            first_import = k
+    if next != size or pos != end - strings or entry != (main_sym != 0) or (entry and rel == sym):
+        return False
+    return scalar_calls(b, machine, size, rel, sym, count, first_import, main_sym)
+
+# Each direct call has exactly one RELA, in instruction order. Walking the
+# words also catches a missing relocation that would leave an unpatched call.
+def scalar_calls(b: &Txt, machine: int, size: int, rel: int, end: int, count: int, first_import: int, main_sym: int) -> bool:
+    let opcode = 0x54000000  # LoongArch bl
+    let mask = 0xfc000000
+    let ty = 66
+    let start_call = 0
+    if machine == 21:
+        opcode = 0x48000001  # PPC64 bl
+        mask = 0xfc000003
+        ty = 10
+        start_call = 8
+    elif machine == 8:
+        opcode = 0x0c000000  # MIPS jal
+        ty = 4
+    let r = rel
+    let next_import = first_import
+    for i in 0..size // 4:
+        let at = i * 4
+        let word = rd32(b, 64 + at)
+        if (word & mask) != opcode:
+            continue
+        if word != opcode or r >= end or rd64(b, r) != at or rd64(b, r + 16) != 0:
+            return False
+        let id = rd32(b, r + 12)
+        if machine == 8:
+            # Validate ssym and both extra types as well as R_MIPS_26.
+            if id != (ty << 24) or at > size - 8 or rd32(b, 68 + at) != 0:
+                return False
+            id = rd32(b, r + 8)
+        elif rd32(b, r + 8) != ty:
+            return False
+        elif machine == 21 and (at > size - 8 or rd32(b, 68 + at) != 0x60000000):
+            return False
+        if id <= 0 or id >= count or id > next_import:
+            return False
+        if id == next_import:
+            next_import += 1
+        if main_sym != 0:
+            if id == 1 or (r == rel and (at != start_call or id != main_sym)):
+                return False
+        r += 24
+    return r == end and next_import == count
+
+def scalar_input(b: &Txt, machine: int) -> bool:
+    let flags = scalar_flags(machine)
+    if flags == 0 or b.n < 64 or rd32(b, 0) != 0x464c457f or rd32(b, 4) != 0x010102 or rd64(b, 8) != 0:
+        return False
+    if rd16(b, 16) != 1 or rd16(b, 18) != machine or rd32(b, 20) != 1 or rd64(b, 24) != 0 or rd64(b, 32) != 0:
+        return False
+    if rd32(b, 48) != flags or rd16(b, 52) != 64 or rd32(b, 54) != 0 or rd16(b, 58) != 64 or rd16(b, 62) != 5:
+        return False
+    let count = 7
+    if machine == 8:
+        count = 9
+    let sh = rd64(b, 40)
+    if rd16(b, 60) != count or sh < 64 or (sh & 7) != 0 or sh != b.n - count * 64:
+        return False
+    for k in 0..8:
+        if rd64(b, sh + 8 * k) != 0:
+            return False
+    for i in 1..count:
+        let h = sh + 64 * i
+        let off = rd64(b, h + 24)
+        let n = rd64(b, h + 32)
+        if off < 64 or off > sh or n < 0 or n > sh - off:
+            return False
+    let size = rd64(b, sh + 64 + 32)
+    if size == 0 or (size & 3) != 0 or not scalar_section(b, sh, 1, ".text", 1, 6, 64, 0, 0, 4, 0):
+        return False
+    let rel = align_to(64 + size, 8)
+    if machine == 8:
+        if not scalar_mips_sections(b, sh, rel):
+            return False
+        rel += 64
+    let sym = rel + rd64(b, sh + 2 * 64 + 32)
+    let strings = sym + rd64(b, sh + 3 * 64 + 32)
+    let names = strings + rd64(b, sh + 4 * 64 + 32)
+    if not scalar_section(b, sh, 2, ".rela.text", 4, 64, rel, 3, 1, 8, 24) or not scalar_section(b, sh, 3, ".symtab", 2, 0, sym, 4, 1, 8, 24):
+        return False
+    if not scalar_section(b, sh, 4, ".strtab", 3, 0, strings, 0, 0, 1, 0) or not scalar_section(b, sh, 5, ".shstrtab", 3, 0, names, 0, 0, 1, 0):
+        return False
+    if not scalar_section(b, sh, 6, ".note.GNU-stack", 1, 0, names, 0, 0, 1, 0) or rd64(b, sh + 6 * 64 + 32) != 0:
+        return False
+    if b.b[names] != 0 or align_to(names + rd64(b, sh + 5 * 64 + 32), 8) != sh:
+        return False
+    return scalar_tables(b, machine, size, rel, sym, strings, names)
+
+# Use the same range checks and instruction encodings as direct emission.
+def scalar_patch_call(out: &mut Txt, machine: int, at: int, dest: int) -> bool:
+    if machine == 258:
+        return la_patch(out, at, dest, False, True)
+    if machine == 21:
+        return pp_patch(out, at, dest, False, True)
+    return mi_patch(out, at, dest, False, True, exe_base())
+
+def link_scalar_files(paths: &Txt, machine: int) -> Txt:
+    let l = new_linker()
+    let flags = scalar_flags(machine)
+    if flags == 0 or paths.n <= 0 or paths.b[paths.n - 1] != 10:
+        l.msg("expected a scalar target and newline-terminated object paths")
+        return new_txt()
+    let path = new_txt()
+    for i in 0..paths.n:
+        if paths.b[i] == 0:
+            l.msg("invalid object path")
+            return new_txt()
+        if paths.b[i] != 10:
+            path.put_byte(paths.b[i])
+            continue
+        if path.n == 0:
+            l.msg("empty object path")
+            return new_txt()
+        let data = read_file(&path)
+        if data.n < 0:
+            l.err("cannot read", &path)
+            return new_txt()
+        if not scalar_input(&data, machine):
+            l.err("invalid or unsupported scalar object for target:", &path)
+            return new_txt()
+        let off = l.blob.n
+        l.blob.put_all(&data)
+        l.add_object_for(off, &path, machine)
+        if l.errs != 0:
+            return new_txt()
+        if machine == 8:
+            # ABI declarations have been checked. Only .text is mapped.
+            let sec = l.in_sec0.b[l.nin - 1]
+            l.sc_flags.b[sec + 7] = 0
+            l.sc_flags.b[sec + 8] = 0
+        path.clear()
+    l.check_undefined()
+    if l.errs != 0:
+        return new_txt()
+    let entry = l.find_def("_start")
+    if entry < 0:
+        l.msg("no scalar entry point: expected _start and main")
+        return new_txt()
+    l.layout()
+    if l.errs != 0:
+        return new_txt()
+    let out = l.build_image()
+    for r in 0..l.r_type.n:
+        let at = l.sc_rva.b[l.r_sec.b[r]] + l.r_off.b[r]
+        let dest = l.sym_addr(l.r_sym.b[r], 0)
+        if not scalar_patch_call(&mut out, machine, at, dest):
+            l.reloc_err("scalar call out of range", r)
+            return new_txt()
+    finish_exe(&mut l, &mut out, entry, machine, flags, 65536)
+    return out

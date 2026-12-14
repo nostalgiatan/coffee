@@ -125,9 +125,12 @@ def get_offset(data: &Txt, pos: int) -> int:
 # Fixed-size rows, followed in memory by an EOF even for import-free files.
 def cached_imports(path: &Txt, key: &Txt, size: int) -> Tokens:
     let data = read_record(path)
-    let tk = new_tokens()
-    if data.n < key.n or (data.n - key.n) % 13 != 0 or not slice(&data, 0, key.n).same(key):
-        return tk
+    if data.n < key.n or (data.n - key.n) % 13 != 0:
+        return new_tokens()
+    for i in 0..key.n:
+        if data.b[i] != key.b[i]:
+            return new_tokens()
+    let tk = new_tokens_with_capacity((data.n - key.n) // 13 + 1)
     let p = key.n
     while p < data.n:
         let k = data.b[p]

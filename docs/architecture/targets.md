@@ -2,7 +2,7 @@
 
 `loongarch64-linux`、`ppc64le-linux` 和 `mips64el-linux` 默认直接生成静态 ELF64 可执行文件，支持模块内标量调用、自递归和互递归。加 `--emit-obj` 可分别编译调用方和库，生成[可重定位标量对象](scalar-objects.md)。
 
-直接执行回归通过 60 次 QEMU 运行和 54 次预期拒绝。跨对象验收限于 Coffee 调用 Coffee，验收时另用 LLD 静态链接后，12 次 QEMU 运行均退出 60。编译器直接生成这两种产物，无需链接器或 LLVM。
+直接执行回归通过 60 次 QEMU 运行和 54 次预期拒绝。跨对象验收限于 Coffee 调用 Coffee，内置链接器与 LLD 各链接并运行 12 次，均退出 60。使用 `--link-objects` 无需外部链接器。
 
 ## 按产物区分支持层次
 
@@ -10,7 +10,8 @@
 |---|---|---|
 | Linux x86-64、AArch64、RV64 | 可重定位 ELF 对象、内置静态链接、运行时、JIT 和沙盒 | 内置动态链接仅支持 x86-64。宿主、种子和真机覆盖见[平台现状](../explanation/status.md) |
 | [Windows x86-64](../reference/windows-backend.md) | COFF、PE、Windows CIR、[编译器、Tea、LSP 与可信 JIT](../../coffee/platform/windows/README.md)、[预编译库](../../coffee/ir/tools/winembed/README.md) | Wine 下验证。内置链接限单个 Coffee 对象，工具包构建仍需 MinGW-w64，宿主无增量构建、Coffee 静态运行时或沙盒 |
-| 本页三个 Linux 实验目标 | 直接写出 `ET_EXEC`，或用 `--emit-obj` 写出带调用重定位的 `ET_REL` | 仅对象路径接受受限的外部函数声明。未接入 Coffee 链接器、运行时、JIT 或沙盒，未验证真机和自举 |
+| [可移植目标](../reference/portable-targets.zh-CN.md) | 独立整数 Wasm 模块，macOS、Windows ARM64、FreeBSD 及无操作系统目标的对象 | 原生对象需要宿主链接器 |
+| 本页三个 Linux 实验目标 | 直接写出 `ET_EXEC`，或用 `--emit-obj` 写出带调用重定位的 `ET_REL` | 仅对象路径接受受限的外部函数声明。内置链接仅接受 Coffee 标量对象，未接入运行时、JIT 或沙盒，未验证真机和自举 |
 
 三个实验目标使用相同的 SSA 子集。下表中的 ABI 标记用于生成 ELF 头，不能据此调用系统库。
 
@@ -55,7 +56,7 @@
 
 ## 复现与验收
 
-[跨对象专项](scalar-objects.md#如何判定通过)单独检查了 15 个对象、45 次驱动拒绝，以及 6 次缺少库对象时的链接失败。每个目标分别用 `-O0` 和 `-O1` 编译调用方和库，再由 LLD 对每对对象按两种布局独立链接。缺少 LLD 或 QEMU 时，日志中的 `SKIP` 项不计为通过。第三方 C 对象、系统库、动态链接和远调用跳板均未验收。
+[跨对象专项](scalar-objects.md#如何判定通过)单独检查了 15 个对象、45 次驱动拒绝，以及 两种链接器各 6 次缺少库对象时的链接失败。每个目标分别用 `-O0` 和 `-O1` 编译调用方和库，再由 Coffee 和 LLD 按两种输入顺序独立链接。缺少 LLD 或 QEMU 时，日志中的 `SKIP` 项不计为通过。第三方 C 对象、系统库、动态链接和远调用跳板均未验收。
 
 以下只复验**直接执行路径**。从仓库根目录运行。先按[自举说明](../../coffee/driver/README.md#bootstrap-on-linux)准备当前版本的 `coffee2` 和 `tea`。测试编译自身时使用 `--compiler`，编译样例时从 `PATH` 查找 `coffee2`。完整验收还需要上表三个模拟器和 `timeout`。
 
@@ -99,5 +100,5 @@ qemu-mips64el "$D/mi"
 
 ## 后续路线
 
-1. **接入 Coffee 静态链接器**。三个目标已能输出带调用重定位的对象，现有静态链接试验由独立的 LLD 完成。后续需逐平台验证内置链接器的符号解析、重定位和调用距离限制。
+1. **扩大链接验证范围**。内置链接器已支持三个目标的调用重定位。下一步检查大型代码布局和远调用边界。
 2. **验证运行时和宿主能力**。补齐内存操作、系统调用和最小运行时后，扩大兼容性语料，分别验证 QEMU、真机和自举固定点。JIT、沙盒及发布包各自验收，独立记录支持状态。
