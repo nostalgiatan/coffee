@@ -17,6 +17,23 @@ limits below apply to the current release.
 
 For trusted modules with persistent state or host callbacks, use the [threaded library](#instance-lifetime). Its checked entry points run on the calling thread. If a plugin must be able to exit or fault without ending the host, use a separate process.
 
+### Isolate failures from the C API
+
+Link the Linux POSIX library with `-pthread`. Pass a native `cfjit` executable from the same build and the CIR bytes directly. For the [test module](tests/isolated/plugin.cf), this call writes 42 to `out` on success.
+
+```c
+int64_t x = 42, out;
+char err[256];
+int64_t rc = cfjit_run_i64v_worker("./cfjit", cir, size, "bump",
+                                  &x, 1, &out, 5000, err, sizeof err);
+```
+
+Use `cfjit_run_void_worker` without the result pointer for void entries. Calls can overlap. Each starts a fresh process with `posix_spawn`, verifies and loads a single module there, and waits for that exact child. No context, registrations or raw entry addresses cross this boundary. A private anonymous file carries the request and reply on descriptor 3 in the child. Leave it to the library. No result path is required. [The C test](tests/embed_worker.c) checks concurrent callers, cleanup and recovery after plugin failure.
+
+The return codes match [isolated calls](#returning-plugin-failures-to-the-host), with -7 for timeout. Failure leaves the result untouched. Give an explicit executable path. A launch error returns -6. Keep `SIGCHLD` waitable and leave child reaping to this call. The timer starts before copying the request. A blocking copy or spawn can delay the first deadline check. Use 0 for unlimited time or 1–2147483647 milliseconds. Timeout terminates and reaps the direct child only. The plugin inherits the worker's privileges and open descriptors. Process isolation alone provides no permission sandbox.
+
+### Run a worker without linking the library
+
 Launch a fresh Linux executable for each request using the host's process API, for example `posix_spawn` with an argument vector. The host needs no JIT library, raw address or in-process call to `fork`. The new single-threaded `cfjit` process shares the library's fork-based implementation to load and call one export in its child.
 
 ```text
@@ -90,7 +107,7 @@ Each module has its own copy of the runtime (its own heap): memory one module al
 
 ## As a library, for other languages
 
-On Linux, the [packaging script](tools/build-lib.sh) builds `libcfjit.a` and `libcfjit.so` for C hosts and puts `cfjit.o` beside `cfjit.cfc` for Coffee hosts. See [cfjit.h](include/cfjit.h) for the C ABI, status codes and lifetime rules. The ABI uses `int64_t` and pointers. Build C hosts with `-pthread`. The standalone `cfjit.o` uses the Coffee host's single-threaded allocator and requires single-threaded use.
+On Linux, the [packaging script](tools/build-lib.sh) builds `libcfjit.a` and `libcfjit.so` for C hosts and puts `cfjit.o` beside `cfjit.cfc` for Coffee hosts. See [cfjit.h](include/cfjit.h) for the C ABI, status codes and lifetime rules. The ABI uses `int64_t` and pointers. Build C hosts with `-pthread`. The standalone `cfjit.o` uses one coordinating API thread. It supports both [native parallel batches](#native-parallel-batches) and [process jobs](#process-jobs) without linking pthreads. The two `*_worker` calls require the POSIX library.
 
 From the repository root, build the library and link the [Coffee test host](tests/isolated/format_host.cf). Running this host returns 73 on success.
 
@@ -108,6 +125,11 @@ Only the archive and shared library include the [POSIX mutexes](posix/jit_posix.
 | `cfjit_call_i64v(ctx, name, args, argc, out, err, errn)` | Call a trusted module in process with 0–8 i64 arguments and an i64 result |
 | `cfjit_call_void(ctx, name, args, argc, err, errn)` | Same checks with a void return |
 | `cfjit_register(ctx, "name", fn)` | offers a C function of the host to modules loaded later |
+| `cfjit_register_parallel(ctx, name, fn)` | register a thread-safe, reentrant host function for concurrent checked calls |
+| `cfjit_map_i64(ctx, name, inputs, n, outputs, workers, err, errn)` | map a pure integer export over an array on up to 16 threads |
+| `cfjit_submit_i64v` / `cfjit_submit_void` | fork a snapshot of a loaded entry and return a positive job handle |
+| `cfjit_wait` / `cfjit_cancel` | collect a job or terminate and reap it |
+| `cfjit_run_i64v_worker` / `cfjit_run_void_worker` | [load and call in a separate process](#isolate-failures-from-the-c-api) from a multithreaded host |
 | `cfjit_load(ctx, bytes, n, err, errn)` | loads a `.cir` from memory and returns a positive module handle or a negative code and the reason |
 | `cfjit_call_i64v_isolated(ctx, name, args, argc, out, err, errn)` | calls a loaded entry with 0–8 i64 arguments and an i64 result in a fresh Linux child |
 | `cfjit_run_i64v_isolated(ctx, bytes, n, name, args, argc, out, err, errn)` | loads and calls in the child, leaving the host context unchanged |
@@ -127,7 +149,9 @@ Both handles are opaque positive integers. Keep the exact values returned by the
 
 With `libcfjit.a` or `libcfjit.so`, different contexts can load and execute concurrently. Use a thread-safe host allocator. A registry mutex protects initialization, handle allocation, mapping changes and publication. Compilation and plugin execution happen outside it. The library configures native code generation once. x86-64 compilations have independent working state. Other targets serialize code generation. [Coffee source hosts](src/embed_config.cf) still save and restore their compiler options on each load.
 
-A checked call, load or replacement reserves its context until it finishes. Concurrent and reentrant attempts to call, register, load, replace or close that context return -6 while reserved. Unload returns -2 and free has no effect. Retry after the operation returns. A successful close invalidates the handle. See [the multithreaded host](tests/embed_threads.c).
+Two checked calls can overlap in one context when [the loader](src/parallel.cf) can establish that neither touches module state. It checks reachable integer operations and direct calls through the local call graph. Register a callback with `cfjit_register_parallel` only if the host guarantees thread safety and reentrancy for its entire lifetime. The guarantee is transitive through local functions. Module addresses cannot serve as parallel callbacks. Ordinary callbacks, memory accesses, unresolved dependencies, cross-module calls and recursive call chains keep exclusive access.
+
+Loading, replacement and exclusive execution require an idle context. While any call is active, a conflicting call, registration, load, replacement or close returns -6. Unload returns -2 and free has no effect. Once the **last** caller returns, the host can retry. See the [shared-context test](tests/embed_shared.c) and [multiple-context test](tests/embed_threads.c).
 
 Trusted calls check the same IR signatures as isolated calls. On failure, the integer output is untouched. On success, the output is written and the optional diagnostic is cleared. For example, a C host with a loaded module can use
 
@@ -150,6 +174,26 @@ Direct calls through `cfjit_unsafe_sym` run on the caller's thread and stack. Th
 Data symbols are visible to the host (`cfjit_unsafe_sym`), not shared between modules: the language has no way to say a name is data from elsewhere, so modules share through `c def` accessors. The sandbox still refuses calls outside the module; `docs/explanation/sandbox-design.md` has the design for host calls from it.
 
 Unloading a module's data separately and loaders for systems other than Linux remain open.
+
+### Native parallel batches
+
+A Coffee host linked with the packaged `cfjit.o` can use this call on the loaded [test module](tests/isolated/plugin.cf).
+
+```coffee
+let inputs = [1, 2, 3, 4]
+let outputs = new_buf(int, 4)
+let rc = cfjit_map_i64(h, "transform", buf_ptr(inputs), 4, buf_ptr(outputs), 4, buf_ptr(err), len(err))
+```
+
+The result is `[36, 44, 52, 60]` on success. Use a positive length and 1–16 threads including the coordinator. The actual count is capped at the number of items. Input and output may overlap. The call joins all started threads before publishing results. Thread creation failure returns -6 with the output unchanged. Only trusted, pure `int -> int` entries qualify. Even explicitly reentrant host callbacks are forbidden here. Unsupported entries return -2. A pure function can still trap or loop forever. Run fallible work in a separate process when the host must survive a fault.
+
+Only the coordinator uses the static Coffee allocator. The freestanding [Linux entry](native/thread.S) runs each additional range on a private guarded stack. POSIX libraries use pthreads. See the [Coffee host](tests/isolated/map.cf), [partial-start test](tests/embed_map.c) and [benchmark](tools/bench_map.cf).
+
+### Process jobs
+
+Use a single-threaded Linux parent for `cfjit_submit_i64v` or `cfjit_submit_void`. Each successful submit returns a distinct handle to a forked snapshot. Up to 16 jobs per context can remain outstanding, including finished children awaiting collection. The parent may replace or unload a module independently. The child sees the bindings and private data from submission time. Keep child processes waitable.
+
+Collect in any order using `cfjit_wait(ctx, job, out, timeout_ms, err, errn)`. Pass a writable integer pointer or NULL for void. The deadline starts at **wait**, with the same millisecond range as the worker. Timeout returns -7 after killing and reaping the child. Invalid arguments or failure to read the initial clock leave the job pending. Use `cfjit_cancel(ctx, job)` to terminate and reap a job without taking its result. A reaped or foreign handle returns -1. Close returns -6 while a job remains. See the [Coffee host](tests/isolated/jobs.cf).
 
 ### Returning plugin failures to the host
 
@@ -188,7 +232,7 @@ Integer forms require a writable, aligned 64-bit `out`. Void forms omit it and i
 **Process requirements and limits**
 
 - This fork boundary provides no security sandbox.
-- In-process isolated calls require a single-threaded Linux host with normal child reaping. Multithreaded hosts can [launch a worker](#calling-an-export-from-a-multithreaded-host). Keep `SIGCHLD` waitable and leave this child to the API. Child code can allocate and invoke registered functions, so those callbacks must work after fork. The API waits synchronously with no deadline.
+- The synchronous `*_isolated` calls require a single-threaded Linux host with normal child reaping. Multithreaded hosts can [launch a worker](#calling-an-export-from-a-multithreaded-host). Keep `SIGCHLD` waitable and leave this child to the API. Child code can allocate and invoke registered functions, so those callbacks must work after fork. The API waits synchronously with no deadline.
 - The loader selects x86-64, AArch64 or RV64 from `/proc/self/exe`. Use a native Linux runtime in the input `.cir` and the loader's 4 KiB page layout. See [validation and platform limits](ISOLATION.md).
 - Each call forks a fresh snapshot. Updates to private module globals, heap data and host callback state disappear with the child. Only the reply uses a dedicated shared page. Inherited open files, sockets, shared mappings and external effects can persist. The child inherits host privileges and can issue system calls. Use separate security controls for hostile code.
 

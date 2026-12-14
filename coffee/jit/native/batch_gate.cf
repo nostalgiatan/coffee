@@ -1,0 +1,26 @@
+# Freestanding Linux. Only the calling thread uses Coffee's allocator.
+# Each worker gets 2 MiB of private stack and a guard at its low end.
+from native_threads import cfjit_start_thread, cfjit_thread_id of c
+
+def range_start(record: int, task: int) -> bool:
+    let size = 2097152 + 65536
+    let base = sys_mmap(size, load_prot(), load_flags())
+    if not mapped(base):
+        return False
+    poke64(record + 8, base)
+    if sys_mprotect(base, 65536, 0) != 0 or cfjit_start_thread(base + size, record, task) < 0:
+        syscall(sc_munmap(), base, size, 0, 0, 0, 0)
+        return False
+    return True
+
+def range_join(record: int) -> void:
+    let nr = 98
+    if loader_arch() == arch_x86_64():
+        nr = 202
+    # CLONE_CHILD_CLEARTID clears the word and wakes its non-private futex.
+    # An early exit, signal or spurious wakeup all return to the acquire load.
+    let tid = cfjit_thread_id(record)
+    while tid != 0:
+        syscall(nr, record, 0, tid, 0, 0, 0)
+        tid = cfjit_thread_id(record)
+    syscall(sc_munmap(), peek64(record + 8), 2097152 + 65536, 0, 0, 0, 0)

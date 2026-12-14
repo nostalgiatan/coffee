@@ -10,18 +10,25 @@ compile() {
     "$C" "$1/embed.cf" -I "$1" -I "$D/src" -I "$R/ld/src" -I "$R/driver/src" -I "$R/ir/src" -I "$R/own/src" -I "$R/types/src" -I "$R/sema/src" -I "$R/parser/src" -I "$R/lexer/src" -j 1 --emit-obj --pic -o "$2"
 }
 
-# Keep the standalone .cfc + .o pair usable with --static --no-cc.
-compile "$D/src" "$O/cfjit.o"
-"${OBJCOPY:-objcopy}" --localize-hidden "$O/cfjit.o"
+# The packaged entry includes the batch API, with a platform-specific
+# thread entry beside it. The standalone .o needs no libc or pthreads.
+printf 'from batch import *\n' > "$work/embed.cf"
+cat "$D/src/embed.cf" >> "$work/embed.cf"
+cp "$D/src/batch.cf" "$D/src/embed_gate.cf" "$D/native/batch_gate.cf" "$D/native/native_threads.cfc" "$work/"
+compile "$work" "$work/static.o"
+cc -c "$D/native/thread.S" -o "$work/thread.o"
+cc -nostdlib -r "$work/static.o" "$work/thread.o" -o "$work/cfjit.o"
+"${OBJCOPY:-objcopy}" --localize-hidden "$work/cfjit.o"
 
 # Select the POSIX gate beside the entry file. Localize the combined
 # object so even static hosts see only the public c def functions.
-cp "$D/src/embed.cf" "$D/posix/embed_gate.cf" "$D/posix/jit_posix.cfc" "$work/"
+cp "$D/posix/batch_gate.cf" "$D/posix/embed_gate.cf" "$D/posix/jit_posix.cfc" "$D/posix/worker_client.cf" "$work/"
 compile "$work" "$work/core.o"
 cc -fPIC -fvisibility=hidden -pthread -c "$D/posix/jit_posix.c" -o "$work/gate.o"
-cc -nostdlib -r "$work/core.o" "$work/gate.o" -o "$work/threaded.o"
+cc -fPIC -fvisibility=hidden -pthread -c "$D/posix/spawn.c" -o "$work/spawn.o"
+cc -nostdlib -r "$work/core.o" "$work/gate.o" "$work/spawn.o" -o "$work/threaded.o"
 "${OBJCOPY:-objcopy}" --localize-hidden "$work/threaded.o"
 ar rcs "$work/libcfjit.a" "$work/threaded.o"
 cc -pthread -shared -Wl,-z,defs -o "$work/libcfjit.so" "$work/threaded.o"
-mv "$work/libcfjit.a" "$work/libcfjit.so" "$O/"
+mv "$work/cfjit.o" "$work/libcfjit.a" "$work/libcfjit.so" "$O/"
 cp "$D/include/cfjit.h" "$D/include/cfjit.cfc" "$O/"

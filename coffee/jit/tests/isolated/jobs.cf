@@ -1,0 +1,205 @@
+# Single-threaded static host. Run beside plugin.cir, as for host.cf.
+from cfjit import cfjit_new, cfjit_close, cfjit_free, cfjit_load, cfjit_replace, cfjit_unload of c
+from cfjit import cfjit_call_i64v, cfjit_submit_i64v, cfjit_submit_void, cfjit_wait, cfjit_cancel of c
+from libc import open, read, close, waitpid, clock_gettime of c
+
+def read_bytes(path: &str, dst: object, size: int) -> int:
+    let fd = open(path, 0, 0 as object)
+    if fd < 0:
+        return -1
+    let n = int(read(int(fd), dst, size))
+    close(int(fd))
+    return n
+
+def no_children() -> bool:
+    # The static Linux runtime returns raw -ECHILD. WNOHANG returning
+    # zero would mean a live child, a positive PID would reap a zombie.
+    let status = new_buf(i32, 1)
+    return waitpid(-1, buf_ptr(status), 1) == -10
+
+def wait_value(h: int, job: int, ms: int, code: int, value: int) -> bool:
+    let out = new_buf(int, 1)
+    let err = new_buf(i8, 128)
+    out[0] = 987
+    if code == 0:
+        err[0] = i8(88)
+    let rc = cfjit_wait(h, job, buf_ptr(out), ms, buf_ptr(err), len(err))
+    return rc == code and out[0] == value and (err[0] == 0) == (code == 0)
+
+def stale(h: int, job: int) -> bool:
+    return wait_value(h, job, 0, -1, 987) and cfjit_cancel(h, job) == -1
+
+def submit_one(h: int, name: &str, x: int) -> int:
+    let args = new_buf(int, 1)
+    args[0] = x
+    return cfjit_submit_i64v(h, name, buf_ptr(args), 1, 0 as object, 0)
+
+def parent_bump(h: int, x: int, want: int) -> bool:
+    let args = new_buf(int, 1)
+    let out = new_buf(int, 1)
+    args[0] = x
+    return cfjit_call_i64v(h, "bump", buf_ptr(args), 1, buf_ptr(out), 0 as object, 0) == 0 and out[0] == want
+
+def batch(h: int, other: int, module_id: int, data: object, n: int, machine: int) -> int:
+    let nilp = 0 as object
+    let err = new_buf(i8, 128)
+    let e = buf_ptr(err)
+    let args = new_buf(int, 8)
+    for i in 0..8:
+        args[i] = i + 1
+    let av = buf_ptr(args)
+    if cfjit_submit_i64v(0, "zero", nilp, 0, e, 128) != -1 or not stale(h, 0):
+        return 10
+    if cfjit_submit_i64v(h, "bump", nilp, 1, e, 128) != -1 or cfjit_submit_void(h, "check_six", av, 9, e, 128) != -1:
+        return 11
+    if cfjit_submit_i64v(h, "clear", nilp, 0, e, 128) != -2 or cfjit_submit_void(h, "zero", nilp, 0, e, 128) != -2:
+        return 12
+    if cfjit_submit_i64v(h, "mixed", av, 3, e, 128) != -2 or cfjit_submit_void(h, "check_six", av, 5, e, 128) != -2:
+        return 13
+    if not no_children() or not parent_bump(h, 10, 10):
+        return 14
+
+    # Six different outcomes and ten private counters fill exactly one
+    # context. Reuse the argument buffer before either void result is read.
+    err[0] = i8(88)
+    let ok = cfjit_submit_void(h, "check_six", av, 6, e, 128)
+    if ok <= 0 or err[0] != 0:
+        return 15
+    args[5] = 0
+    let bad = cfjit_submit_void(h, "check_six", av, 6, e, 128)
+    let clean_exit = submit_one(h, "quit", 0)
+    let failed_exit = submit_one(h, "quit", 42)
+    let panicked = submit_one(h, "may_panic", -1)
+    let killed = submit_one(h, "stop_child", machine)
+    if bad <= 0 or clean_exit <= 0 or failed_exit <= 0 or panicked <= 0 or killed <= 0:
+        return 16
+    let jobs = new_buf(int, 10)
+    for i in 0..10:
+        if i == 5 and not parent_bump(h, 30, 40):
+            return 17
+        jobs[i] = submit_one(h, "bump", i + 1)
+        if jobs[i] <= 0:
+            return 18
+    if cfjit_submit_i64v(h, "zero", nilp, 0, e, 128) != -6 or cfjit_submit_void(h, "clear", nilp, 0, e, 128) != -6:
+        return 19
+    let peer = cfjit_submit_i64v(other, "zero", nilp, 0, e, 128)
+    if peer <= 0 or not stale(h, peer) or not stale(other, jobs[0]):
+        return 20
+    cfjit_free(other)
+    if cfjit_close(other) != -6 or not wait_value(other, peer, 2147483647, 0, -9000000001):
+        return 21
+    cfjit_free(other)
+    if cfjit_close(other) != -1 or not stale(other, peer):
+        return 22
+
+    # Bad output pointers and deadlines must leave the job waitable.
+    if cfjit_wait(h, jobs[9], nilp, 0, e, 128) != -1 or not wait_value(h, ok, 0, -1, 987):
+        return 23
+    if not wait_value(h, jobs[9], -1, -1, 987) or not wait_value(h, jobs[9], 2147483648, -1, 987):
+        return 24
+    if not wait_value(h, jobs[9], 0, 0, 50) or not parent_bump(h, 0, 40):
+        return 25
+    # Reuse the only vacant slot. The old handle must not select its successor.
+    let fresh = cfjit_replace(h, module_id, data, n, e, 128)
+    if fresh <= 0 or cfjit_unload(h, module_id) != 0:
+        return 26
+    let newer = submit_one(h, "bump", 3)
+    if newer <= 0 or not stale(h, jobs[9]) or cfjit_unload(h, fresh) != 0:
+        return 27
+    if submit_one(h, "bump", 1) != -2 or not wait_value(h, newer, 0, 0, 3):
+        return 28
+    if not wait_value(h, killed, 0, -5, 987) or not stale(h, killed):
+        return 29
+    if not wait_value(h, clean_exit, 0, -4, 987) or not wait_value(h, failed_exit, 0, -4, 987):
+        return 30
+    if not wait_value(h, panicked, 0, -4, 987):
+        return 31
+    if cfjit_wait(h, bad, nilp, 0, e, 128) != -4 or err[0] == 0:
+        return 32
+    if cfjit_wait(h, ok, nilp, 0, e, 128) != 0 or err[0] != 0 or cfjit_cancel(h, ok) != -1:
+        return 33
+    for i in 0..9:
+        let k = 8 - i
+        let base = 10
+        if k >= 5:
+            base = 40
+        if not wait_value(h, jobs[k], 0, 0, base + k + 1):
+            return 34
+    if not no_children():
+        return 35
+    return 0
+
+def now_ns(ts: object) -> int:
+    if clock_gettime(1, ts) != 0:
+        return -1
+    return peek64(int(ts)) * 1000000000 + peek64(int(ts) + 8)
+
+def supervise(h: int, machine: int) -> int:
+    let nilp = 0 as object
+    let err = new_buf(i8, 128)
+    let e = buf_ptr(err)
+    let ts = new_buf(int, 2)
+    let p = buf_ptr(ts)
+    let sleep_nr = 101
+    if machine == 62:
+        sleep_nr = 35
+    let slow = cfjit_submit_void(h, "spin", nilp, 0, e, 128)
+    if slow <= 0:
+        return 40
+    # Age the job past the requested interval before starting its wait.
+    # Check only a lower bound so a loaded builder cannot fail for jitter.
+    ts[0] = 0
+    ts[1] = 8000000
+    let slept = syscall(sleep_nr, int(p), 0, 0, 0, 0, 0)
+    let start = now_ns(p)
+    let rc = cfjit_wait(h, slow, nilp, 5, e, 128)
+    let end = now_ns(p)
+    if rc != -7:
+        cfjit_cancel(h, slow)
+        return 41
+    if slept != 0 or start < 0 or end - start < 4000000 or err[0] == 0:
+        return 42
+    if not no_children() or cfjit_wait(h, slow, nilp, 1, e, 128) != -1 or cfjit_cancel(h, slow) != -1:
+        return 43
+    let running = cfjit_submit_void(h, "spin", nilp, 0, nilp, 0)
+    if running <= 0:
+        return 44
+    # A later result can be collected while the earlier child is spinning.
+    let fast = submit_one(h, "bump", 2)
+    let done = fast > 0 and wait_value(h, fast, 5000, 0, 2)
+    let cancelled = cfjit_cancel(h, running)
+    if cancelled != 0:
+        cfjit_wait(h, running, nilp, 1, e, 128)
+        return 45
+    if not done or not no_children():
+        return 45
+    if cfjit_cancel(h, running) != -1 or cfjit_wait(h, running, nilp, 1, e, 128) != -1:
+        return 46
+    if not parent_bump(h, 0, 0):
+        return 47
+    return 0
+
+def main() -> int:
+    let data = new_buf(i8, 1048576)
+    let p = buf_ptr(data)
+    if read_bytes("/proc/self/exe", p, 20) != 20:
+        return 1
+    let machine = int(data[18]) & 255
+    let n = read_bytes("plugin.cir", p, len(data))
+    if n <= 0 or n == len(data):
+        return 2
+    let h = cfjit_new()
+    let other = cfjit_new()
+    let nilp = 0 as object
+    let first = cfjit_load(h, p, n, nilp, 0)
+    if first <= 0 or cfjit_load(other, p, n, nilp, 0) <= 0:
+        return 3
+    let rc = supervise(h, machine)
+    if rc != 0:
+        return rc
+    rc = batch(h, other, first, p, n, machine)
+    if rc != 0:
+        return rc
+    if cfjit_close(h) != 0 or cfjit_close(h) != -1 or not no_children():
+        return 4
+    return 73

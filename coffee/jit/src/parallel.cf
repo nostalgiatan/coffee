@@ -1,0 +1,192 @@
+# A sufficient condition for sharing an image between concurrent callers.
+# The caller supplies only host registrations, never other modules' exports.
+from cir import *
+
+# Keep reverse call edges. A caller is proved only when every local callee
+# has been proved. Recursive components and their callers stay unmarked.
+class ParallelCalls:
+    waiting: buf<int>
+    host: buf<bool>
+    head: buf<int>
+    caller: buf<int>
+    prev: buf<int>
+    count: int
+
+    def depend(mut self, fn: int, callee: int) -> void:
+        if self.count == len(self.caller):
+            self.caller = buf_resize(self.caller, self.count * 2)
+            self.prev = buf_resize(self.prev, self.count * 2)
+        self.waiting[fn] += 1
+        self.caller[self.count] = fn
+        self.prev[self.count] = self.head[callee]
+        self.count += 1
+        self.head[callee] = self.count
+
+# Image symbols are resolved by spelling. Reserve definitions before looking
+# at host names, including pruned bodies and data. Zero means external,
+# positive means function number + 1, negative means unavailable or ambiguous.
+def parallel_symbols(lw: &Lower) -> buf<int>:
+    let defs = new_buf(int, lw.names.cnt)
+    let w = new_txt()
+    for k in 0..lw.gl_n:
+        let id = lw.gl_name[k]
+        if id < 0 or id >= len(defs):
+            return new_buf(int, 0)
+        w.clear()
+        lw.names.put(&mut w, id)
+        let key = lw.names.find(&w)
+        if key < 0:
+            return new_buf(int, 0)
+        defs[key] = -1
+    for fn in 0..lw.lib.nf:
+        w.clear()
+        for k in 0..lw.lib.f_nn[fn]:
+            w.put_byte(lw.lib.nm[lw.lib.f_n0[fn] + k])
+        let id = lw.names.find(&w)
+        if id >= 0:
+            if id != lw.lib.f_id[fn] or defs[id] != 0 or lw.ext_slot[fn] != 0:
+                defs[id] = -1
+            else:
+                defs[id] = fn + 1
+    return defs
+
+def parallel_integer(op: int) -> bool:
+    return (op >= int(Op.Add) and op <= int(Op.Not)) or op == int(Op.Cmp) or op == int(Op.Trunc) or op == int(Op.SExt) or op == int(Op.ZExt) or op == int(Op.SMulHi) or op == int(Op.UMulHi)
+
+# Constants have no block. Check the values actually used, including call
+# and edge arguments, instead of scanning detached rows left by optimization.
+def parallel_value(f: &Fun, v: int) -> bool:
+    if v < 0 or v >= f.ni:
+        return False
+    let x = v
+    let steps = 0
+    while f.fwd[x] >= 0:
+        x = f.fwd[x]
+        steps += 1
+        if x >= f.ni or steps >= f.ni:
+            return False
+    return rp_is_int(f.rep[x]) and (f.blk[x] >= 0 or f.op[x] == int(Op.Const))
+
+def parallel_body(f: &Fun, fn: int, names: &Names, defs: &buf<int>, safe: &Names, calls: &mut ParallelCalls) -> bool:
+    if f.nb == 0 or (f.ret != int(Rp.Void) and not rp_is_int(f.ret)):
+        return False
+    # At -O0 even a plain return may leave an unreachable continuation.
+    let work = new_buf(int, f.nb)
+    let seen = new_buf(bool, f.nb)
+    seen[0] = True
+    let end = 1
+    let pos = 0
+    let steps = 0
+    while pos < end:
+        let b = work[pos]
+        pos += 1
+        let p = f.pfirst[b]
+        if f.npar[b] < 0 or f.npar[b] > f.ni:
+            return False
+        for k in 0..f.npar[b]:
+            if p < 0 or p >= f.ni or f.op[p] != int(Op.Param) or not rp_is_int(f.rep[p]):
+                return False
+            p = f.nx[p]
+        if p != -1 or f.blast[b] < 0:
+            return False
+        let i = f.bfirst[b]
+        if i < 0:
+            return False
+        while i >= 0:
+            steps += 1
+            if i >= f.ni or steps > f.ni or f.nx[i] < -1:
+                return False
+            let op = f.op[i]
+            let term = op == int(Op.Br) or op == int(Op.CondBr) or op == int(Op.Switch) or op == int(Op.Ret)
+            if f.blk[i] != b or term != (i == f.blast[b]) or term != (f.nx[i] == -1):
+                return False
+            if op == int(Op.Switch) and (f.aux[i] < 0 or f.aux[i] > f.np or f.b[i] < 0 or f.b[i] > (f.np - f.aux[i]) // 2):
+                return False
+            if op == int(Op.Call) or op == int(Op.CCall):
+                if f.rep[i] != int(Rp.Void) and not rp_is_int(f.rep[i]):
+                    return False
+                let id = f.aux[i]
+                if id < 0 or id >= names.cnt or f.a[i] < 0 or f.b[i] < 0 or f.a[i] > f.np - f.b[i]:
+                    return False
+                let w = new_txt()
+                names.put(&mut w, id)
+                if w.n == 0 or w.is("cf_syscall"):
+                    return False
+                let key = names.find(&w)
+                if key < 0 or key >= len(defs):
+                    return False
+                let target = defs[key]
+                if target > 0:
+                    calls.depend(fn, target - 1)
+                elif target < 0 or op != int(Op.CCall) or safe.find(&w) < 0:
+                    return False
+                else:
+                    calls.host[fn] = True
+            elif parallel_integer(op):
+                if not rp_is_int(f.rep[i]):
+                    return False
+            elif not term:
+                return False
+            for k in 0..f.nval(i):
+                if not parallel_value(f, f.val_at(i, k)):
+                    return False
+            i = f.nx[i]
+        for k in 0..f.nsucc(b):
+            let e = f.succ_edge(b, k)
+            if e < 0 or e >= f.ne:
+                return False
+            let to = f.eto[e]
+            if to < 0 or to >= f.nb or f.eargn[e] != f.npar[to] or f.eargs[e] < 0 or f.eargs[e] > f.np - f.eargn[e]:
+                return False
+            for j in 0..f.eargn[e]:
+                if not parallel_value(f, f.pool[f.eargs[e] + j]):
+                    return False
+            if not seen[to]:
+                work[end] = to
+                end += 1
+                seen[to] = True
+    return True
+
+# Map workers cannot touch a host allocator or host TLS, including via
+# a transitive callback. Record this separately from ordinary readers.
+enum AccessMode:
+    Exclusive
+    Pure
+    Reentrant
+
+def parallel_entries(lw: &mut Lower, safe: &Names) -> buf<int>:
+    let nf = lw.lib.nf
+    let flags = new_buf(int, nf)
+    let defs = parallel_symbols(lw)
+    let calls = ParallelCalls(host=new_buf(bool, nf), waiting=new_buf(int, nf), head=new_buf(int, nf), caller=new_buf(int, 16), prev=new_buf(int, 16), count=0)
+    let work = new_buf(int, nf)
+    let end = 0
+    let f = new_fun("", 0)
+    for fn in 0..nf:
+        let id = lw.lib.f_id[fn]
+        if id < 0 or id >= len(defs) or defs[id] != fn + 1:
+            continue
+        lw.lib.restore(fn, &mut f)
+        if not parallel_body(&f, fn, &lw.names, &defs, safe, &mut calls):
+            # An unsatisfied prerequisite, even if all earlier calls pass.
+            calls.waiting[fn] += 1
+        elif calls.waiting[fn] == 0:
+            work[end] = fn
+            end += 1
+    while end > 0:
+        end -= 1
+        let fn = work[end]
+        flags[fn] = int(AccessMode.Pure)
+        if calls.host[fn]:
+            flags[fn] = int(AccessMode.Reentrant)
+        let edge = calls.head[fn]
+        while edge > 0:
+            let caller = calls.caller[edge - 1]
+            if calls.host[fn]:
+                calls.host[caller] = True
+            calls.waiting[caller] -= 1
+            if calls.waiting[caller] == 0:
+                work[end] = caller
+                end += 1
+            edge = calls.prev[edge - 1]
+    return flags

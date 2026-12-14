@@ -1,0 +1,93 @@
+# Exercise the same CIR -> Lib -> image path used during publication.
+from parallel import *
+from cstr import *
+from files import *
+from image import *
+from libc import system of c
+
+def check_entry(lw: &mut Lower, flags: &buf<int>, name: &str, want: bool) -> int:
+    let fn = lw.lib.find(lw.names.find(&txt_of(name)))
+    let mode = int(AccessMode.Exclusive)
+    if want:
+        mode = int(AccessMode.Pure)
+        if *name == "compute" or *name == "caller":
+            mode = int(AccessMode.Reentrant)
+    if fn < 0 or fn >= len(flags) or flags[fn] != mode:
+        say(f"MISS {name} fn={fn} expected parallel={want}\n")
+        return 1
+    return 0
+
+def check_module(level: &str) -> int:
+    if system(f"coffee2 -j 1 {level} plugin.cf -I . --emit-cir -o plugin.cir") != 0:
+        return 1
+    let lw = new_lower()
+    if read_cir(&read_file(&txt_of("plugin.cir")), &mut lw) != 0:
+        return 1
+    prune_unreached(&mut lw)
+    lw.generate_code(False)
+    let im = image_of(&mut lw)
+    if lw.mc_err != 0 or lw.ver_err != 0 or im.err != 0 or im.find(&txt_of("compute")) < 0 or im.import_of(&txt_of("host_scale")) < 0:
+        say("MISS plugin image\n")
+        return 1
+    let safe = new_names()
+    let flags = parallel_entries(&mut lw, &safe)
+    if len(flags) != lw.lib.nf:
+        return 1
+    let m = check_entry(&mut lw, &flags, "compute", False)
+    m += check_entry(&mut lw, &flags, "caller", False)
+    m += check_entry(&mut lw, &flags, "sum_odd", True)
+    m += check_entry(&mut lw, &flags, "pure_chain", True)
+    m += check_entry(&mut lw, &flags, "dead_call", True)
+    m += check_entry(&mut lw, &flags, "branch_call", False)
+    # Matching host at index zero. Neither the internal definition nor the
+    # image's special syscall stub can be authorized by host registration.
+    safe.add("host_scale")
+    safe.add("bump")
+    safe.add("cf_syscall")
+    flags = parallel_entries(&mut lw, &safe)
+    m += check_entry(&mut lw, &flags, "compute", True)
+    m += check_entry(&mut lw, &flags, "caller", True)
+    m += check_entry(&mut lw, &flags, "ordinary", False)
+    m += check_entry(&mut lw, &flags, "cross_module", False)
+    m += check_entry(&mut lw, &flags, "bump", False)
+    m += check_entry(&mut lw, &flags, "via_bump", False)
+    m += check_entry(&mut lw, &flags, "mixed", False)
+    m += check_entry(&mut lw, &flags, "indirect", False)
+    m += check_entry(&mut lw, &flags, "kernel", False)
+    m += check_entry(&mut lw, &flags, "heap", False)
+    m += check_entry(&mut lw, &flags, "recur", False)
+    # The backend resolves C calls by spelling, even when CIR contains
+    # a second name number for an internal symbol.
+    let fn = lw.lib.find(lw.names.find(&txt_of("compute")))
+    if fn < 0:
+        return 1
+    let at = lw.lib.f_i0[fn] + lw.lib.bfirst[lw.lib.f_b0[fn]]
+    if lw.lib.op[at] != int(Op.CCall):
+        return 1
+    lw.lib.aux[at] = lw.names.add("bump")
+    flags = parallel_entries(&mut lw, &safe)
+    m += check_entry(&mut lw, &flags, "compute", False)
+    say(f"{level} functions={lw.lib.nf} misses={m}\n")
+    return m
+
+def main() -> int:
+    let api = txt_of("c def host_scale(x: int) -> int:\nc def host_plain(x: int) -> int:\nc def sibling(x: int) -> int:\n")
+    let src = txt_of("from api import host_scale, host_plain, sibling of c\nlet counter = 0\n")
+    src.put("c def compute(x: int) -> int:\n    return host_scale(x) + 1\n")
+    src.put("c def caller(x: int) -> int:\n    return compute(x) + compute(x + 1)\n")
+    src.put("c def sum_odd(x: int) -> int:\n    let s = 0\n    for i in 0..x:\n        if (i & 1) == 1:\n            s += i\n    return s\n")
+    src.put("c def pure_chain(x: int) -> int:\n    return sum_odd(x) * 3\n")
+    src.put("c def dead_call(x: int) -> int:\n    if False:\n        return host_plain(x)\n    return x + 1\n")
+    src.put("c def branch_call(x: int) -> int:\n    if x < 0:\n        return host_plain(x)\n    return x + 1\n")
+    src.put("c def ordinary(x: int) -> int:\n    return host_plain(x)\n")
+    src.put("c def cross_module(x: int) -> int:\n    return sibling(x)\n")
+    src.put("c def bump(x: int) -> int:\n    counter += x\n    return counter\n")
+    src.put("c def via_bump(x: int) -> int:\n    return bump(x)\n")
+    src.put("c def mixed(x: int) -> int:\n    return compute(x) + host_plain(x)\n")
+    src.put("c def indirect(x: int) -> int:\n    return call_addr(x, 7)\n")
+    src.put("c def kernel(x: int) -> int:\n    return syscall(x)\n")
+    src.put("c def heap(x: int) -> int:\n    let items = new_buf(int, x)\n    return items[0]\n")
+    src.put("c def recur(x: int) -> int:\n    if x <= 0:\n        return 1\n    return x * recur(x - 1)\n")
+    if not write_complete(&txt_of("api.cfc"), &api) or not write_complete(&txt_of("plugin.cf"), &src):
+        return 1
+    return check_module("-O0") + check_module("-O1")

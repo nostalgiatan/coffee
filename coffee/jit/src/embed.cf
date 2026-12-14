@@ -10,6 +10,8 @@ from loader import *
 from cstr import *
 from files import *
 from isolated import *
+from jobs import *
+from parallel import *
 from embed_config import *
 from embed_gate import *
 
@@ -43,6 +45,7 @@ class LoadedModule:
     exp_addr: buf<int>
     exp_arity: buf<int>
     exp_ret: buf<int>
+    exp_mode: buf<int>
 
     def keep(mut self, w: &Txt) -> int:
         let at = self.arena.n
@@ -53,14 +56,23 @@ class LoadedModule:
 type ModuleSlot: buf<LoadedModule>
 
 class Ctx:
-    busy: bool
+    # Loading and stateful calls are exclusive. Independent entries share
+    # a read reservation that protects the entire import chain.
+    exclusive: bool
+    readers: int
+    safe_hosts: Names
+    jobs: buf<JobSlot>
+    pending: int
     handle: int
     ex: Exports
     mods: buf<ModuleSlot>
     nm: int
 
-    def publish(mut self, im: &Image, lw: &mut Lower, why: &mut Txt) -> int:
-        return publish_image(self, im, lw, why)
+    def busy(self) -> bool:
+        return self.exclusive or self.readers != 0
+
+    def publish(mut self, im: &Image, lw: &mut Lower, flags: &buf<int>, why: &mut Txt) -> int:
+        return publish_image(self, im, lw, flags, why)
 
     def bind_imports(mut self, old: int, lo: int, hi: int, apply: bool, err: object, errn: int) -> bool:
         return rebind(self, old, lo, hi, apply, err, errn)
@@ -189,7 +201,7 @@ def prepare_image(data: object, n: int, lw: &mut Lower, images: &mut buf<Image>,
 
 # Publish under the registry lock. The caller turns this private slot
 # into an opaque handle only after checking all imports.
-def publish_image(c: &mut Ctx, im: &Image, lw: &mut Lower, why: &mut Txt) -> int:
+def publish_image(c: &mut Ctx, im: &Image, lw: &mut Lower, flags: &buf<int>, why: &mut Txt) -> int:
     let missing = new_txt()
     let base = link_image(im, &c.ex, 0, &mut missing)
     if base == 0:
@@ -207,7 +219,7 @@ def publish_image(c: &mut Ctx, im: &Image, lw: &mut Lower, why: &mut Txt) -> int
         return -3
     let m = LoadedModule(handle=handle, retired=False, base=base, size=page_round(im.total + 1), arena=new_txt(),
         imp_name=new_buf(int, im.nimp), imp_slot=new_buf(int, im.nimp), imp_addr=new_buf(int, im.nimp), ne=0,
-        exp_name=new_buf(int, im.nsym), exp_addr=new_buf(int, im.nsym), exp_arity=new_buf(int, im.nsym), exp_ret=new_buf(int, im.nsym))
+        exp_name=new_buf(int, im.nsym), exp_addr=new_buf(int, im.nsym), exp_arity=new_buf(int, im.nsym), exp_ret=new_buf(int, im.nsym), exp_mode=new_buf(int, im.nsym))
     for k in 0..im.nimp:
         let w = name_txt(&im.names, im.imp_name[k])
         m.imp_name[k] = m.keep(&w)
@@ -227,6 +239,7 @@ def publish_image(c: &mut Ctx, im: &Image, lw: &mut Lower, why: &mut Txt) -> int
             if fn >= 0:
                 m.exp_arity[m.ne] = isolated_arity(&lw.lib, fn)
                 m.exp_ret[m.ne] = lw.lib.f_ret[fn]
+                m.exp_mode[m.ne] = flags[fn]
         m.ne += 1
     return c.install(m)
 
@@ -247,7 +260,7 @@ c def cfjit_new() -> int:
             if key == 0:
                 return 0
             ctxs[s] = new_buf(Ctx, 1)
-            ctxs[s][0] = Ctx(busy=False, handle=key, ex=new_exports(), mods=new_buf(ModuleSlot, 8), nm=0)
+            ctxs[s][0] = Ctx(exclusive=False, readers=0, safe_hosts=new_names(), jobs=new_buf(JobSlot, 16), pending=0, handle=key, ex=new_exports(), mods=new_buf(ModuleSlot, 8), nm=0)
             return key
     return 0
 
@@ -259,7 +272,7 @@ c def cfjit_close(h: int) -> int:
     let s = ctx_slot(h)
     if s < 0:
         return -1
-    if ctxs[s][0].busy:
+    if ctxs[s][0].busy() or ctxs[s][0].pending != 0:
         return -6
     let c = &ctxs[s][0]
     for id in 0..len(c.mods):
@@ -270,9 +283,9 @@ c def cfjit_close(h: int) -> int:
     return 0
 
 # An alias into another context would become dangling when its owner closes.
-def foreign_module(s: int, addr: int) -> bool:
+def module_address(skip: int, addr: int) -> bool:
     for i in 0..len(ctxs):
-        if i == s or len(ctxs[i]) == 0:
+        if i == skip or len(ctxs[i]) == 0:
             continue
         let c = &ctxs[i][0]
         for j in 0..len(c.mods):
@@ -283,18 +296,30 @@ def foreign_module(s: int, addr: int) -> bool:
     return False
 
 c def cfjit_register(h: int, name: object, fn_addr: object) -> int:
+    return register_host(h, name, fn_addr, False)
+
+c def cfjit_register_parallel(h: int, name: object, fn_addr: object) -> int:
+    return register_host(h, name, fn_addr, True)
+
+def register_host(h: int, name: object, fn_addr: object, parallel: bool) -> int:
     let guard = lock_registry()
     let s = ctx_slot(h)
     if s < 0:
         return -1
-    if ctxs[s][0].busy:
+    if ctxs[s][0].busy():
         return -6
-    if int(fn_addr) == 0 or foreign_module(s, int(fn_addr)):
+    # Aliases of local modules cannot be promoted to reentrant host code.
+    let skip = s
+    if parallel:
+        skip = -1
+    if int(fn_addr) == 0 or module_address(skip, int(fn_addr)):
         return -1
     let w = c_txt(name)
     if w.n == 0 or ctxs[s][0].ex.find(&w) != 0:
         return -1
     ctxs[s][0].ex.add(&w, int(fn_addr))
+    if parallel:
+        ctxs[s][0].safe_hosts.add_bytes(&w)
     return 0
 
 c def cfjit_load(h: int, data: object, n: int, err: object, errn: int) -> int:
@@ -329,7 +354,7 @@ c def cfjit_unload(h: int, n: int) -> int:
     let id = ctxs[s][0].index_of(n)
     if id < 0:
         return -1
-    if ctxs[s][0].busy or depended_on(&ctxs[s][0], id):
+    if ctxs[s][0].busy() or depended_on(&ctxs[s][0], id):
         return -2
     ctxs[s][0].remove(id)
     return 0
@@ -362,7 +387,7 @@ def reserve_edit(h: int, replace: bool, n: int, data: object, len_: int, err: ob
         put_err_lit(err, errn, "no such context")
         return -1
     let c = &ctxs[s][0]
-    if c.busy:
+    if c.busy():
         put_err_lit(err, errn, "context is busy")
         return -6
     if replace:
@@ -373,7 +398,7 @@ def reserve_edit(h: int, replace: bool, n: int, data: object, len_: int, err: ob
     if int(data) == 0 or len_ <= 0:
         put_err_lit(err, errn, "not a usable .cir")
         return -1
-    ctxs[s][0].busy = True
+    ctxs[s][0].exclusive = True
     return s
 
 def edit_module(h: int, replace: bool, n: int, data: object, len_: int, err: object, errn: int) -> int:
@@ -397,15 +422,19 @@ def finish_edit(s: int, replace: bool, n: int, data: object, len_: int, err: obj
     let status = prepare_image(data, len_, &mut lw, &mut images, &mut why)
     if serialize:
         codegen_unlock()
+    # This reservation keeps host registrations immutable during analysis.
+    let flags = new_buf(int, 0)
+    if status == 0:
+        flags = parallel_entries(&mut lw, &ctxs[s][0].safe_hosts)
     let guard = lock_registry()
     # Reservation kept the context and its modules alive. From here on,
     # the guard covers every failure path, including rebind rollback.
-    ctxs[s][0].busy = False
+    ctxs[s][0].exclusive = False
     if status < 0:
         put_err(err, errn, &why)
         return status
     if not replace:
-        let added = ctxs[s][0].publish(&images[0], &mut lw, &mut why)
+        let added = ctxs[s][0].publish(&images[0], &mut lw, &flags, &mut why)
         if added < 0:
             put_err(err, errn, &why)
             return added
@@ -418,7 +447,7 @@ def finish_edit(s: int, replace: bool, n: int, data: object, len_: int, err: obj
     # link without depending on the definitions it is replacing.
     let original = clone c.ex
     ctxs[s][0].ex.drop_range(lo, hi)
-    let id = ctxs[s][0].publish(&images[0], &mut lw, &mut why)
+    let id = ctxs[s][0].publish(&images[0], &mut lw, &flags, &mut why)
     if id < 0:
         ctxs[s][0].ex = original
         put_err(err, errn, &why)

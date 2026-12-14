@@ -57,6 +57,16 @@ def main() -> int:
     let inputs = "ema1.cir emb.cir ema2.cir embad.cir emz.cir"
     m += expect(14, sh(f"{build} lib/libcfjit.a -o threads_static && ./threads_static {inputs}"), 0)
     m += expect(15, sh(f"{build} -Llib -lcfjit -o threads_shared && LD_LIBRARY_PATH=lib ./threads_shared {inputs}"), 0)
+    let cc = "cc -std=c11 -pthread -Wall -Wextra -Werror -I lib"
+    m += expect(16, sh(f"{cc} ../../../tests/embed_shared.c lib/libcfjit.a -o shared_calls && ./shared_calls {inputs}"), 0)
+    m += expect(17, sh(f"{cc} ../../../tests/embed_shared.c -Llib -lcfjit -o shared_dyn && LD_LIBRARY_PATH=lib ./shared_dyn {inputs}"), 0)
+    let dirs = "-I ../../../src -I ../../../../ld/src -I ../../../../driver/src -I ../../../../ir/src -I ../../../../own/src -I ../../../../types/src -I ../../../../sema/src -I ../../../../parser/src -I ../../../../lexer/src"
+    m += expect(18, sh(f"coffee2 ../../../src/main.cf {dirs} -j 1 --static --no-cc --verify -o cfjit"), 0)
+    m += expect(19, sh("coffee2 ../../../tests/isolated/plugin.cf -j 1 --emit-cir -o plugin.cir"), 0)
+    m += expect(20, sh(f"{cc} ../../../tests/embed_worker.c -Llib -lcfjit -o worker && LD_LIBRARY_PATH=lib ./worker ./cfjit plugin.cir"), 0)
+    m += expect(21, sh("coffee2 ../../../tests/isolated/map.cf -I lib -j 1 --verify --static --no-cc -o map && timeout 30 ./map"), 73)
+    let wrap = "-Wl,--wrap=pthread_create,--wrap=pthread_join"
+    m += expect(22, sh(f"{cc} ../../../tests/embed_map.c lib/libcfjit.a {wrap} -o embed_map && ./embed_map emz.cir ema1.cir"), 0)
     # the shared library from Python (ctypes), the host function a Python callback; skipped without python3
     if sh("command -v python3 > /dev/null") == 0:
         m = m + expect(10, sh("python3 ../../../tests/embed_test.py lib/libcfjit.so ema1.cir emb.cir > em.out 2>&1"), 0)

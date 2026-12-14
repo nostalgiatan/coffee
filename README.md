@@ -141,7 +141,9 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 
 `cfjit prog.cir` 即时编译并执行模块，命令行可选 `--sandbox`。用[打包脚本](coffee/jit/tools/build-lib.sh)构建 Linux 嵌入库，C 宿主链接时加 `-pthread`。
 
-**可信插件**可用 [`cfjit_call_i64v` 和 `cfjit_call_void`](coffee/jit/include/cfjit.h) 在当前线程按名调用，传入 0 至 8 个 i64。不同实例可以同时执行，模块状态保留。执行或加载期间，同一实例的再次调用、注册、加载、替换和关闭返回 -6，卸载返回 -2。用 `cfjit_close` 确认关闭成功。插件退出或崩溃仍可能终止宿主。独立的 `cfjit.o` 供单线程 Coffee 宿主使用。
+**可信插件**可用 [`cfjit_call_i64v` 和 `cfjit_call_void`](coffee/jit/include/cfjit.h) 在当前线程按名调用，传入 0 至 8 个 i64。不同实例可以同时执行。同一实例中，经过静态检查的无状态入口可并发执行。宿主通过 `cfjit_register_parallel` 承诺回调可重入且线程安全。读写模块状态、普通回调和加载替换仍独占实例。调用尚未全部结束时，冲突的操作返回 -6，卸载返回 -2。
+
+**纯 Coffee 静态宿主**可以用 [`cfjit_map_i64`](coffee/jit/tests/isolated/map.cf) 在同一进程内启动 1 至 16 个线程，批量调用无回调的纯整数函数。由一个线程管理实例和堆。需要隔离故障时，单线程宿主可以用 [`cfjit_submit_i64v` 和 `cfjit_submit_void`](coffee/jit/tests/isolated/jobs.cf) 并行提交最多 16 个快照任务，逐个等待或取消后关闭实例。
 
 **需要隔离退出和崩溃**时，单线程 Linux 宿主可用下表两组接口，在子进程执行入口。`run` 还将加载放在子进程内，父进程的模块表保持不变。
 
@@ -151,7 +153,7 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 | 0 至 8 个 i64，返回 i64 | `cfjit_call_i64v_isolated` | `cfjit_run_i64v_isolated` |
 | 0 至 8 个 i64，无返回值 | `cfjit_call_void_isolated` | `cfjit_run_void_isolated` |
 
-状态码 0 表示正常返回，整数结果仅在成功时写入 `out`。库接口没有超时。多线程宿主可启动 `cfjit --worker --timeout-ms=500 plugin.cir entry i64 result.txt`。超时会终止并回收直接子进程，退出码为 124。进程隔离不限制插件权限。`cfjit_unsafe_sym` 只返回原始地址，不检查签名。直接调用可能终止宿主。卸载模块或释放上下文后不得继续使用模块地址。详见 [Coffee 声明](coffee/jit/include/cfjit.cfc)和[调用约束](coffee/jit/README.md#returning-plugin-failures-to-the-host)。
+状态码 0 表示正常返回，整数结果仅在成功时写入 `out`。表中六个同步接口没有超时。多线程 Linux 宿主可直接用 [`cfjit_run_i64v_worker` 和 `cfjit_run_void_worker`](coffee/jit/README.md#isolate-failures-from-the-c-api)，传入同版 `cfjit` 路径、模块字节和超时毫秒数。每次创建新进程，不共享宿主回调或私有状态。插件退出、信号终止、超时分别返回 -4、-5、-7。也可启动 `cfjit --worker --timeout-ms=500 plugin.cir entry i64 result.txt`。超时会终止并回收直接子进程，退出码为 124。进程隔离不限制插件权限。`cfjit_unsafe_sym` 只返回原始地址，不检查签名。进程内直接调用和批处理仍可能因插件故障终止宿主。卸载模块或释放上下文后不得继续使用模块地址。详见 [Coffee 声明](coffee/jit/include/cfjit.cfc)和[调用约束](coffee/jit/README.md#returning-plugin-failures-to-the-host)。
 
 嵌入库支持最多 16 个共存实例，同名模块分别绑定。请保存库返回的句柄，跨实例模块号和已释放的句柄会被拒绝。替换后，宿主确认旧代码没有直接调用时再卸载。关闭实例会清理所有剩余模块。详见[实例生命周期与压力测试](coffee/jit/ISOLATION.md)。
 

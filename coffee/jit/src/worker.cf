@@ -134,3 +134,59 @@ def worker_main() -> int:
         if not worker_integer(&words[i], &mut args[i - 6]):
             return worker_error(64, "cfjit worker: expected a signed 64-bit decimal argument")
     return worker_run(&words[2], &words[3], words[4] == "void", &words[5], buf_ptr(args), count - 6, timeout_ms)
+
+# Internal transport for cfjit_run_*_worker. A private process already
+# surrounds this call, so there is no second fork or orphaned grandchild.
+def worker_read(ptr: object, size: int) -> bool:
+    let offset = 0
+    while offset < size:
+        let got = int(read(3, (int(ptr) + offset) as object, size - offset))
+        if got <= 0:
+            return False
+        offset += got
+    return True
+
+def worker_fd(cmd: &Txt) -> int:
+    let name = new_txt()
+    let words = 0
+    for i in 0..cmd.n:
+        if cmd.b[i] == 0:
+            words += 1
+        elif words == 2:
+            name.put_byte(cmd.b[i])
+    if words != 3 or name.n == 0:
+        return 64
+    let header = new_buf(int, worker_words())
+    if not worker_read(buf_ptr(header), len(header) * 8) or header[0] != worker_tag():
+        return 64
+    let n = header[1]
+    let argc = header[2]
+    if n <= 0 or argc < 0 or argc > isolated_arg_limit() or (header[3] != 0 and header[3] != 1):
+        return 64
+    # The descriptor must contain exactly one header and the claimed
+    # payload. Reject truncated frames before reserving memory for them.
+    boot_native()
+    let seek = 62
+    if embed_machine == 62:
+        seek = 8
+    let size = syscall(seek, 3, 0, 2, 0, 0, 0)
+    let bytes = len(header) * 8
+    if size < bytes or size - bytes != n or syscall(seek, 3, bytes, 0, 0, 0, 0) != bytes:
+        return 66
+    let data = new_buf(i8, n)
+    if not worker_read(buf_ptr(data), n):
+        return 66
+    set_verify(True)
+    let h = cfjit_new()
+    if h <= 0:
+        return 16
+    let reply = new_buf(int, 512)
+    let ret = int(Rp.I64)
+    if header[3] == 1:
+        ret = int(Rp.Void)
+    let args = (int(buf_ptr(header)) + 32) as object
+    isolated_child(ctx_slot(h), buf_ptr(data), n, &name, args, argc, ret, int(buf_ptr(reply)))
+    cfjit_free(h)
+    if write(3, buf_ptr(reply), 4096) != 4096:
+        return 73
+    return 0
