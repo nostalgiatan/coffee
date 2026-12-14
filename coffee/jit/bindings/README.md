@@ -1,0 +1,58 @@
+# Embedding Coffee on Linux
+
+Use the [C header](../include/cfjit.h), [Rust crate](rust/README.md) or
+[Python module](python/README.md) from this repository. All three use the
+Linux POSIX library. The compiler bootstrap does not depend on the bindings.
+
+## Prepare a local application
+
+Start at the repository root with `coffee2` and `cfjit` built from the same
+checkout. The packaging script needs a C compiler, `ar` and `objcopy`.
+
+```sh
+bin="$PWD/target/coffee-seed"
+export CFJIT_LIB_DIR="$bin/jit" CFJIT_BIN="$bin/cfjit"
+coffee/jit/tools/build-lib.sh "$bin/coffee2" "$CFJIT_LIB_DIR"
+"$bin/coffee2" coffee/jit/tests/isolated/sample.cf -j 1 --emit-cir -o sample.cir
+```
+
+Rust links the static archive at build time. Python loads the shared library
+at import time. Keep the matching executable available for process calls.
+The command above produces the module used in the examples.
+
+| Operation | C | Rust | Python |
+|---|---|---|---|
+| Fresh process | `cfjit_run` | `run_i64`, `run_void` | `run_i64`, `run_void` |
+| Native mode | `CFJIT_WORKER` | `Mode::Worker` | `mode="worker"` |
+| Checked sandbox | `CFJIT_SANDBOX` | `Mode::Sandbox { heap_mb: 8 }` | `mode="sandbox", heap_mb=8` |
+| Persistent context | `cfjit_new`, `cfjit_close` | `Context::new()`, `close`, `Drop` | `with Context() as ctx` |
+| Trusted calls | `cfjit_call_i64v`, `cfjit_call_void` | `call_i64`, `call_void` | `call_i64`, `call_void` |
+| Pure integer batch | `cfjit_map_i64` | `map_i64` | `map_i64` |
+
+Use a fresh process when a plugin failure must leave the host alive. The
+sandbox also restricts guest memory and denies guest standard I/O and host
+imports. Its heap setting does not bound the memory used for compilation.
+Set a timeout and apply external OS isolation for hostile inputs.
+
+Use a persistent context only with trusted code. Load a CIR module, replace
+it by handle, then unload the old handle. Calls can overlap for eligible
+entries. Retry busy operations after the conflicting call finishes. Plugins
+executing in the host can terminate it. The Rust and Python APIs omit raw
+addresses, callbacks and fork-based calls. See [execution modes and limits](../README.md#choose-an-execution-mode).
+
+## Run the integration tests
+
+With a current `coffee2` and `tea` on PATH, run these commands from the
+repository root. The first command builds and checks the C host. The second
+uses that exact test directory for both higher-level bindings.
+
+```sh
+(cd coffee/jit && tea test -j 1 tests/test_embed.cf)
+coffee/jit/tools/test-bindings.sh
+```
+
+The optional second step needs Python 3 and a Rust 2024 toolchain. Cargo
+runs offline with a temporary debug target under the JIT project. The
+fixtures include the [sample](../tests/isolated/sample.cf), the
+[stateful plugin](../tests/isolated/plugin.cf) and an import that the
+sandbox must reject. Rebuild the C fixture after changing the JIT.

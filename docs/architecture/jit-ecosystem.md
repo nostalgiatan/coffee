@@ -39,7 +39,7 @@
 1. **共同测试。** 两种进程模式已共用 [C 宿主用例](../../coffee/jit/tests/embed_modes.c)。[跨目标验证](../../coffee/jit/tests/test_worker.cf)覆盖独立导出与 `main` 共存、被拒绝的宿主导入、堆限额和显式退出。后续对照不同大小的模块和调用粒度。
 2. **实例生命周期。** [注册表](../../coffee/jit/src/embed.cf)保护初始化、句柄分配、发布和回滚。同一实例允许多个经过检查的读者，其他调用和编译独占。回调期间不持有注册表锁，执行中的模块和它依赖的模块一起保留。`cfjit_close` 忙时返回 -6，待调用结束并回收所有快照任务后再试。替换验证全部受影响的名称，失败保留原绑定。旧模块保留映射，直到宿主明确卸载或关闭实例。
 3. **并发与回收。** [并发宿主](../../coffee/jit/tests/embed_threads.c)已验证同进程多实例和同名回调重叠执行。x86-64 的寄存器分配策略随单次分配传入。打包库的本机选项只初始化一次，其他后端仍串行生成机器码。[同实例测试](../../coffee/jit/tests/embed_shared.c)覆盖同一个回调重叠和最后一个读者退出。已测静态批处理的并行耗时，下一步测不同调用粒度下的锁等待与尾延迟。
-4. **以 C 为绑定基准。** POSIX 库 25 个函数的[固定宽度签名](../../coffee/jit/tests/embed_abi.c)已用 C11 检查。独立 `cfjit.o` 提供其中 22 个，`cfjit_run` 和两个 `*_worker` 仅供 POSIX 宿主使用。Rust 和 Python 的封装独立于编译器自举。
+4. **以 C 为绑定基准。** POSIX 库 25 个函数的[固定宽度签名](../../coffee/jit/tests/embed_abi.c)已用 C11 检查。独立 `cfjit.o` 提供其中 22 个，`cfjit_run` 和两个 `*_worker` 仅供 POSIX 宿主使用。[Rust](../../coffee/jit/bindings/rust/README.md) 和 [Python](../../coffee/jit/bindings/python/README.md) 已在同一批 CIR 上验证。Rust 用 `Drop` 回收实例，进程内载入和执行要求 `unsafe`。Python 用 `with` 管理实例，使用标准库 ctypes。两者都要求显式选择子进程模式，均不开放裸地址、宿主回调或直接 fork。独立于编译器自举。
 
 ### 可以立即复测的指标
 

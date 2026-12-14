@@ -10,8 +10,9 @@ cfjit prog.cir
 
 Use the [native benchmark](tools/bench-native.md) to measure startup with an
 empty image cache, cache hits, loop time and peak RSS. The [product roadmap](../../docs/architecture/jit-ecosystem.md)
-tracks proposed bindings and instance isolation. The threading and sandbox
-limits below apply to the current release.
+tracks instance isolation and future work. Use the [C API](include/cfjit.h)
+or the official [Rust](bindings/rust/README.md) and [Python](bindings/python/README.md)
+bindings. See [build and test instructions](bindings/README.md) for Linux hosts.
 
 ## Calling an export from a multithreaded host
 

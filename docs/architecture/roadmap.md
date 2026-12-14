@@ -31,7 +31,7 @@
 
 以 `11624f0` 为共同输入的[四对测量](../explanation/performance.md)中，整编 1.405 → 1.410 秒，单改 185 → 180 ms，无修改内部校验 21.5 → 21 ms。整编 1 秒和单改 100 ms 仍是目标。
 
-1. **产品。** 用[同实例宿主](../../coffee/jit/tests/embed_shared.c)、[进程隔离宿主](../../coffee/jit/tests/embed_worker.c)和固定宽度 C 接口验收高级语言绑定。复用[双模式用例](../../coffee/jit/tests/embed_modes.c)检查超时、沙盒拒绝和结果回收。为 [JSONL 筛选示例](../../library/std/examples/jsonl_filter.cf)增加字段值比较。
+1. **产品。** [Rust 和 Python](../../coffee/jit/bindings/README.md) 已复用 C 宿主的样本，覆盖热替换、资源回收与两种进程模式。下一步用 Coffee 编写可热替换的规则处理器，验证配置加载、替换失败后继续服务及并发请求的尾延迟。为 [JSONL 筛选示例](../../library/std/examples/jsonl_filter.cf)增加字段值比较。
 2. **整编。** [支配分析](../../coffee/ir/src/opt_analysis.cf)和[块顺序](../../coffee/ir/src/opt_invert.cf)已减少重复遍历。[范围分析](../../coffee/ir/src/opt_range.cf)已在多轮求解中共用比较操作数。共同输入的 IR 优化中位数为 450 ms、Lower 为 301 ms。下一轮重采样分析函数内分配与重复扫描，保留优化级别、回边和可达性对照。
 3. **单改。** [分段记号](../../coffee/driver/INCREMENTAL.md#分段记号)和静态重链接已接入。本轮将已核对的对象摘要交给静态布局回放，入口单改的展开、改名、前端、链接为 55.5、24.5、30、27 ms。继续验证能否复用作用域声明环境，保留声明顺序、同名遮蔽、泛型和返回借用变化的诊断。
 4. **生成程序。** x86-64 非沙盒短分支在 Collatz 上已受益。`acc` 的平方取余仍慢于 GCC 和 Clang，继续考察有符号常量除法，保留负数、极值、窄整数与零除行为。

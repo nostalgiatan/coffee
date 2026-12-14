@@ -141,6 +141,8 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 
 `cfjit prog.cir` 即时编译并执行模块，命令行可选 `--sandbox`。用[打包脚本](coffee/jit/tools/build-lib.sh)构建 Linux 嵌入库，C 宿主链接时加 `-pthread`。
 
+Linux 宿主可直接使用 [C 接口](coffee/jit/include/cfjit.h)、[Rust 绑定](coffee/jit/bindings/rust/README.md)或 [Python 绑定](coffee/jit/bindings/python/README.md)。两种高级语言绑定都提供独立进程调用、常驻实例、模块热替换与批处理。按[本地接入步骤](coffee/jit/bindings/README.md)使用，编译器自举不依赖 Rust 或 Python。
+
 **可信插件**可用 [`cfjit_call_i64v` 和 `cfjit_call_void`](coffee/jit/include/cfjit.h) 在当前线程按名调用，传入 0 至 8 个 i64。不同实例可以同时执行。同一实例中，经过静态检查的无状态入口可并发执行。宿主通过 `cfjit_register_parallel` 承诺回调可重入且线程安全。读写模块状态、普通回调和加载替换仍独占实例。调用尚未全部结束时，冲突的操作返回 -6，卸载返回 -2。
 
 **纯 Coffee 静态宿主**可以用 [`cfjit_map_i64`](coffee/jit/tests/isolated/map.cf) 在同一进程内启动 1 至 16 个线程，批量调用无回调的纯整数函数。由一个线程管理实例和堆。需要隔离故障时，单线程宿主可以用 [`cfjit_submit_i64v` 和 `cfjit_submit_void`](coffee/jit/tests/isolated/jobs.cf) 并行提交最多 16 个快照任务，逐个等待或取消后关闭实例。
