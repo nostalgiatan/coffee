@@ -1,0 +1,112 @@
+/* Linux C ABI stress host for tools/bench-embed.sh. Each mode gets a fresh
+ * process. Sample at fixed live module counts, outside the timed loop. */
+#include "cfjit.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+typedef long (*unary)(long);
+
+static char *read_module(const char *path, long *size) {
+    FILE *f = fopen(path, "rb");
+    if (!f || fseek(f, 0, SEEK_END) || (*size = ftell(f)) <= 0) exit(90);
+    rewind(f);
+    char *data = malloc(*size);
+    if (!data || fread(data, 1, *size, f) != (size_t)*size || fclose(f)) exit(91);
+    return data;
+}
+
+static double now(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t)) exit(92);
+    return t.tv_sec + t.tv_nsec * 1e-9;
+}
+
+static void sample(const char *mode, long count, double us) {
+    char line[1024];
+    long maps = 0, rss = -1, vm = -1;
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (!f) exit(93);
+    while (fgets(line, sizeof line, f)) maps += strchr(line, '\n') != NULL;
+    fclose(f);
+    f = fopen("/proc/self/status", "r");
+    if (!f) exit(94);
+    while (fgets(line, sizeof line, f)) sscanf(line, "VmSize: %ld", &vm);
+    fclose(f);
+    f = fopen("/proc/self/smaps_rollup", "r");
+    if (!f) exit(95);
+    while (fgets(line, sizeof line, f)) sscanf(line, "Rss: %ld", &rss);
+    fclose(f);
+    if (!maps || vm < 0 || rss < 0) exit(96);
+    printf("%s %ld %.3f %ld %ld %ld\n", mode, count, us, maps, vm, rss);
+    fflush(stdout);
+}
+
+#define CHECK(x) do { if (!(x)) { \
+    fprintf(stderr, "%s cycle %ld failed: %s (%s)\n", mode, i, #x, err); return 1; \
+} } while (0)
+#define LOAD(k) cfjit_load(c, data[k], n[k], err, sizeof err)
+
+int main(int argc, char **argv) {
+    if (argc != 3) return 2;
+    const char *mode = argv[1];
+    long size = atol(argv[2]), i = 0;
+    int close_each = !strcmp(mode, "close"), fail = !strcmp(mode, "rollback");
+    int swap = fail || !strcmp(mode, "replace");
+    char err[256] = {0};
+    CHECK(size > 0 && size <= 1000000 && (close_each || swap || !strcmp(mode, "unload")));
+    const char *files[] = {"v1.cir", "v2.cir", "caller.cir", "other.cir"};
+    long n[4], a = 0, b = 0;
+    char *data[4];
+    for (int j = 0; j < 4; j++) data[j] = read_module(files[j], &n[j]);
+    cfjit_ctx c = 0;
+    unary run = NULL;
+    if (!close_each) {
+        c = cfjit_new();
+        CHECK(c);
+    }
+    if (swap) {
+        a = LOAD(0);
+        b = LOAD(2);
+        CHECK(a > 0 && b > 0);
+        run = (unary)cfjit_unsafe_sym(c, "run");
+        CHECK(run && run(3) == 8);
+    }
+    sample(mode, 0, 0);
+    for (int block = 0; block < 10; block++) {
+        double start = now();
+        for (long j = 0; j < size; j++) {
+            i++;
+            if (swap) {
+                int k = fail ? 3 : (i & 1);
+                long r = cfjit_replace(c, a, data[k], n[k], err, sizeof err);
+                if (fail) {
+                    CHECK(r == -5 && strstr(err, "compute"));
+                    CHECK(!cfjit_unsafe_sym(c, "other"));
+                } else {
+                    CHECK(r > 0 && cfjit_unload(c, a) == 0);
+                    a = r;
+                }
+                long want = fail ? 4 : 4 + k;
+                CHECK(run(3) == 2 * want);
+                unary compute = (unary)cfjit_unsafe_sym(c, "compute");
+                CHECK(compute && compute(3) == want);
+            } else {
+                if (close_each) c = cfjit_new();
+                CHECK(c && !cfjit_unsafe_sym(c, "compute"));
+                a = LOAD(0);
+                CHECK(a > 0);
+                unary compute = (unary)cfjit_unsafe_sym(c, "compute");
+                CHECK(compute && compute(3) == 4);
+                if (close_each) cfjit_free(c);
+                else CHECK(cfjit_unload(c, a) == 0 && !cfjit_unsafe_sym(c, "compute"));
+            }
+        }
+        sample(mode, i, (now() - start) * 1e6 / size);
+    }
+    if (swap) CHECK(cfjit_unload(c, b) == 0 && cfjit_unload(c, a) == 0);
+    if (!close_each) cfjit_free(c);
+    for (int j = 0; j < 4; j++) free(data[j]);
+    return 0;
+}

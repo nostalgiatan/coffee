@@ -14,18 +14,25 @@
 #define CFJIT_H
 #include <stddef.h>
 
+/* Treat both context and module handles as opaque positive longs. This
+ * library never recycles them during its lifetime in a process. A module
+ * handle is valid only in the context which loaded that module. */
 typedef long cfjit_ctx;   /* 0 is no context */
 
-/* A new context; 0 when there are too many (16). */
+/* At most 16 live contexts. Returns 0 on capacity or handle exhaustion. */
 cfjit_ctx cfjit_new(void);
-/* Unmaps every module of the context. Nothing of it may run any more. */
+/* Unmaps live and retired modules and drops their metadata. Stop all direct
+ * calls first. Stale handles and a close from the context's own isolated
+ * callback have no effect. */
 void cfjit_free(cfjit_ctx);
 
-/* Offers the C function at `fn` to modules loaded later, under `name`. 0, or -1 (name taken, bad context). */
+/* Offers a host function to modules loaded later. Returns 0 or -1. Names
+ * are local to the context. Addresses inside another context's JIT mappings
+ * are rejected. The host must keep its functions alive. */
 long cfjit_register(cfjit_ctx, const char *name, void *fn);
 
-/* Loads the module in data[0..n). Its number (> 0), or a negative code with the reason in err[0..errn):
- * -1 not a usable .cir, -2 the code could not be made, -3 out of memory, -4 a call nothing offers (the
+/* Loads the module in data[0..n). Its handle (> 0), or a negative code with the reason in err[0..errn):
+ * -1 bad context or CIR, -2 code generation failed, -3 memory or handles exhausted, -4 unresolved import (the
  * reason names it). */
 long cfjit_load(cfjit_ctx, const void *data, long n, char *err, long errn);
 
@@ -59,14 +66,18 @@ long cfjit_call_void_isolated(cfjit_ctx, const char *name, const long *args, lon
 long cfjit_run_void_isolated(cfjit_ctx, const void *data, long n, const char *name,
                              const long *args, long argc, char *err, long errn);
 
-/* Takes module `n` out and unmaps it. 0; -1 no such module; -2 another module calls into it. */
+/* Unmap module n and drop its metadata. 0 on success, -1 invalid context
+ * or module, -2 the context is executing an isolated callback or another
+ * live or retired module still imports it. */
 long cfjit_unload(cfjit_ctx, long n);
 
 /* Replaces module `n` by the .cir in data[0..len): the new one is linked first, then the other modules'
  * calls into the old one are rebound to the functions of the same names in the new one. The old module
  * stays mapped (code running in it finishes); free it with cfjit_unload when nothing runs there. The
- * number of the new module, or a negative code: -1 as for cfjit_load, -5 the new module lacks a function
- * the others call (nothing changed). */
+ * handle of the new module, or a negative code. In addition to load failures,
+ * -1 covers a stale or retired module, -5 a missing dependency (bindings
+ * unchanged), -6 a replacement from the context's own isolated callback.
+ * Imported names must keep their ABI. */
 long cfjit_replace(cfjit_ctx, long n, const void *data, long len, char *err, long errn);
 
 #endif

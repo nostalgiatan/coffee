@@ -80,7 +80,7 @@ The image is laid out in pages with their own rights: the code and the stubs of 
 
 `Exports` uses the IR [name table](../ir/src/names.cf) to look up symbols by hash and compare the full name on a match. The first live definition wins. Unloading scans only live bindings and clears addresses in the unloaded range. Rebinding a retained name reuses its ID.
 
-After removing bindings, the loader rebuilds the index from live names when the number of distinct names reaches twice the peak live count since the last rebuild plus 256. This leaves room for two alternating modules. Rebuilding can renumber private index entries. Module numbers and resolved addresses stay unchanged. The embedding context keeps separate module records and name copies.
+After removing bindings, the loader rebuilds the index from live names when the number of distinct names reaches twice the peak live count since the last rebuild plus 256. It also rebuilds when allocated buffers exceed 512 KiB plus four times the estimated live data. This bounds retained space after a short peak or a very long name. Rebuilding can renumber private index entries. Module handles and resolved addresses stay unchanged.
 
 `cfjit main.cir --with=lib.cir --with=more.cir` loads the modules of `--with=` first, in order, each able to call what the ones before it define, and then `main.cir`. A module is a `.cir` made by `coffee2 --emit-cir`; it needs no `main`. What it exports are its functions (`c def` keep their exact names); the program that calls one declares it in a `.cfc` (`c def twice(x: int) -> int:`) and imports it with `from lib import twice of c`. A call nothing offers stops the load with the name (`cfjit: the module calls 'twice', which nothing offers`). `--cache` keeps the symbols and imports, so a cached image links against the modules supplied on this run.
 
@@ -103,7 +103,7 @@ Packaging uses `ar`, `cc` and `objcopy` (set `OBJCOPY` to choose a compatible ex
 |---|---|
 | `cfjit_new()` / `cfjit_free(ctx)` | a context (up to 16); free unmaps its modules |
 | `cfjit_register(ctx, "name", fn)` | offers a C function of the host to modules loaded later |
-| `cfjit_load(ctx, bytes, n, err, errn)` | loads a `.cir` (from memory, so it can come from a file, a network or a database); a module's number or a negative code and the reason |
+| `cfjit_load(ctx, bytes, n, err, errn)` | loads a `.cir` from memory and returns a positive module handle or a negative code and the reason |
 | `cfjit_call_i64v_isolated(ctx, name, args, argc, out, err, errn)` | calls a loaded entry with 0–8 i64 arguments and an i64 result in a fresh Linux child |
 | `cfjit_run_i64v_isolated(ctx, bytes, n, name, args, argc, out, err, errn)` | loads and calls in the child, leaving the host context unchanged |
 | `cfjit_call_void_isolated(ctx, name, args, argc, err, errn)` | calls a loaded entry with 0–8 i64 arguments and a void return |
@@ -112,11 +112,21 @@ Packaging uses `ar`, `cc` and `objcopy` (set `OBJCOPY` to choose a compatible ex
 | `cfjit_run_i64_isolated(ctx, bytes, n, name, arg, out, err, errn)` | same unary form with child-side loading |
 | `cfjit_unsafe_sym(ctx, "name")` | unchecked address of module code, a datum (`coffee_g_<name>` for a module-level `let`) or a registered host function, or NULL if missing |
 | `cfjit_replace(ctx, n, bytes, len, err, errn)` | the new module is linked first; the other modules' calls into the old one are rebound to the same names in the new one; the old one stays mapped |
-| `cfjit_unload(ctx, n)` | unmaps a module; refused (-2) while another module calls into it |
+| `cfjit_unload(ctx, n)` | unmaps a module and drops its records. Returns -2 for a live dependency or a busy context |
 
 Prefer the [Coffee host](tests/isolated/host.cf) for calls by name. The existing `tests/embed_test.c` and `tests/embed_test.py` examples exercise the unsafe direct ABI. A module declares host imports in a `.cfc` (`c def host_scale(x: int) -> int:`) and imports them with `from host import host_scale of c`.
 
-Use one thread in the library at a time because the compiler's switches are global. Direct calls through `cfjit_unsafe_sym` run on the caller's thread and stack. A plugin that exits or faults there can terminate the host. The caller must check the ABI and stop using module addresses before unload or context free. The old raw lookup name has no compatibility alias. The isolated calls below have stricter process requirements.
+### Instance lifetime
+
+Both handles are opaque positive integers. Keep the exact values returned by the library. Each context has its own registrations, imports, exports and module table. Two contexts can offer different implementations of the same name. Passing a module handle to another context fails. Registration also rejects addresses inside another context's JIT mappings. Handles are never reused during the lifetime of this library in one process, even when a slot is reused. A stale free is harmless.
+
+Keep library calls serialized. [The backend scope](src/embed_config.cf) saves the host's flags, selects verified native Linux code generation for each load and restores the flags on return, including errors. The loader uses the host architecture for system calls. The backend still has process globals. For parallel requests from a multithreaded host use the [worker](#calling-an-export-from-a-multithreaded-host).
+
+The loader checks affected imports by name before publishing a replacement. A failed replacement restores the previous bindings, including registered aliases. Keep imported signatures stable. A retired module remains callable by a previously obtained address and keeps its imports until unloaded. Replacing one of its providers also rebinds its imports. When a callback re-enters its own context during an isolated call, unload returns -2, replace returns -6 and free has no effect.
+
+Direct calls through `cfjit_unsafe_sym` run on the caller's thread and stack. The library cannot track them. A plugin that exits or faults there can terminate the host. The caller must check the ABI and stop using module addresses before unload or context free. The isolated calls below have stricter process requirements.
+
+[bench-embed.sh](tools/bench-embed.sh) runs a Linux C host through repeated unload, replacement, rollback and close. See the [sampling protocol](ISOLATION.md) and [results](../../docs/architecture/validation.md).
 
 `cfjit_replace` leaves the old module mapped, so the host frees it with `cfjit_unload` when nothing runs in it. Replacement works per module. Calls inside a module are direct, and calls between modules go through slots. Each module has its own heap, so memory allocated in one can be freed in another but the allocators do not share state. A program without `main` that is built as a library gets its module-level initializers from a function named `cf_init` (`embed.cf` calls it on first use).
 

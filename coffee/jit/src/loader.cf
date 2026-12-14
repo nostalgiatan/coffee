@@ -7,6 +7,23 @@ from image import *
 from names import Names, new_names
 from files import *
 
+# Embedders can change the compiler target between calls. The loader
+# still runs on the same host. Standalone CLI paths use their own target.
+let embed_machine = 0
+
+def embed_arch(machine: int) -> int:
+    if machine == 183:
+        return arch_aarch64()
+    if machine == 243:
+        return arch_riscv64()
+    return arch_x86_64()
+
+def loader_arch() -> int:
+    if embed_machine == 0:
+        return target_arch
+    return embed_arch(embed_machine)
+
+
 # `mmap` flags: private and anonymous; protections: read, write
 def load_flags() -> int:
     return 34
@@ -67,33 +84,41 @@ class Exports:
             return 0
         return self.addr[id]
 
+    # Count allocated slots, including slack. Each spelling byte occupies an int.
+    def capacity_bytes(self) -> int:
+        let slots = len(self.names.b) + len(self.names.off) + len(self.names.nh)
+        slots += len(self.names.nn) + len(self.names.hs) + len(self.addr) + len(self.live)
+        return slots * sizeof(int)
+
     # Only Exports uses these IDs. Modules keep their own names and
     # resolved addresses. A rebind can put live IDs out of order, so
     # write addresses into a separate buffer while renumbering.
     def compact(mut self) -> void:
         let names = new_names()
         let addr = new_buf(int, self.n + 16)
+        let live = new_buf(int, self.n + 16)
         let w = new_txt()
         for k in 0..self.n:
             let id = self.live[k]
             w.clear()
             self.names.put(&mut w, id)
             let next = names.add_bytes(&w)
-            self.live[k] = next
+            live[k] = next
             addr[next] = self.addr[id]
         self.names = names
         self.addr = addr
+        self.live = live
         self.peak = self.n
 
-    # Count the peak before unloading. Cycling the same module, however
-    # large, should keep its IDs available for the next load.
     def drop_range(mut self, lo: int, hi: int) -> void:
         let j = 0
+        let chars = 0
         for k in 0..self.n:
             let id = self.live[k]
             if self.addr[id] >= lo and self.addr[id] < hi:
                 self.addr[id] = 0
             else:
+                chars += self.names.off[id + 1] - self.names.off[id]
                 self.live[j] = id
                 j = j + 1
         if j == self.n:
@@ -101,8 +126,11 @@ class Exports:
         if self.n > self.peak:
             self.peak = self.n
         self.n = j
-        # Keep room for two alternating sets and a margin for small loads.
-        if self.names.cnt >= 2 * self.peak + 256:
+        # Preserve IDs for alternating small modules, but bound a past peak
+        # by current live data. Each ID needs off, nn, hs, addr, live and
+        # two hash buckets. Allow for doubling and room between rebuilds.
+        let live_bytes = (chars + 7 * self.n) * sizeof(int)
+        if self.names.cnt >= 2 * self.peak + 256 or self.capacity_bytes() > 512 * 1024 + 4 * live_bytes:
             self.compact()
 
     # The first live definition wins.
@@ -196,7 +224,7 @@ def copy_in(base: int, t: &Txt) -> void:
 
 # riscv64 does not make the instruction cache see new code by itself: `riscv_flush_icache` (the system call 259) for the range.
 def flush_icache(addr: int, n: int) -> void:
-    if target_arch == arch_riscv64():
+    if loader_arch() == arch_riscv64():
         syscall(259, addr, addr + n, 0, 0, 0, 0)
 
 def sys_mmap(n: int, prot: int, flags: int) -> int:
@@ -205,35 +233,32 @@ def sys_mmap(n: int, prot: int, flags: int) -> int:
 def sys_mprotect(addr: int, n: int, prot: int) -> int:
     return syscall(sc_mprotect(), addr, n, prot, 0, 0, 0)
 
-# The numbers of the system calls the loader makes, by the machine the code is made for (which is the
-# machine `cfjit` runs on: it loads what it generates). The kernel makes the instruction cache see
-# the new code when a page becomes executable, so there is no flush.
 def sc_mmap() -> int:
-    if target_arch != arch_x86_64():
+    if loader_arch() != arch_x86_64():
         return 222
     return 9
 
 def sc_munmap() -> int:
-    if target_arch != arch_x86_64():
+    if loader_arch() != arch_x86_64():
         return 215
     return 11
 
 def sc_mprotect() -> int:
-    if target_arch != arch_x86_64():
+    if loader_arch() != arch_x86_64():
         return 226
     return 10
 
 def sc_clock_gettime() -> int:
-    if target_arch != arch_x86_64():
+    if loader_arch() != arch_x86_64():
         return 113
     return 228
 
 def sc_getpid() -> int:
-    if target_arch != arch_x86_64():
+    if loader_arch() != arch_x86_64():
         return 172
     return 39
 
 def sc_kill() -> int:
-    if target_arch != arch_x86_64():
+    if loader_arch() != arch_x86_64():
         return 129
     return 62

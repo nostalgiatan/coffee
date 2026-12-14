@@ -10,46 +10,94 @@ from loader import *
 from cstr import *
 from files import *
 from isolated import *
+from embed_config import *
 
-# A context: the table of names, and for each module where it is, the addresses its stubs were
-# given (to find who depends on whom) and the names it defines. Names are kept in `arena`.
-class Ctx:
-    ex: Exports
+# The registry and each module table reuse storage, never external handles.
+# A zero-length slot owns no record. Dropping a populated slot releases all
+# its buffers, including the names of imports and exports.
+class LoadedModule:
+    handle: int
+    retired: bool
+    base: int
+    size: int
     arena: Txt
-    nm: int
-    # per module: 0 unused, 1 loaded, 2 replaced (its exports are gone; free it when nothing runs in it)
-    m_state: buf<int>
-    m_base: buf<int>
-    m_size: buf<int>
-    m_imp0: buf<int>
-    m_nimp: buf<int>
-    m_exp0: buf<int>
-    m_nexp: buf<int>
-    # per import: name (in `arena`), the address of its slot, the address it was bound to
-    ni: int
     imp_name: buf<int>
     imp_slot: buf<int>
     imp_addr: buf<int>
-    # per export: name, address
     ne: int
     exp_name: buf<int>
     exp_addr: buf<int>
-    exp_arity: buf<int>  # -1 for data and unsupported signatures
+    exp_arity: buf<int>
     exp_ret: buf<int>
 
-    # The handles index a global buffer. Mutate its elements via a receiver.
+    def keep(mut self, w: &Txt) -> int:
+        let at = self.arena.n
+        self.arena.put_all(w)
+        self.arena.put_byte(0)
+        return at
+
+type ModuleSlot: buf<LoadedModule>
+
+class Ctx:
+    in_call: bool
+    handle: int
+    ex: Exports
+    mods: buf<ModuleSlot>
+    nm: int
+
     def load(mut self, cir: &Txt, why: &mut Txt) -> int:
         return ctx_load(self, cir, why)
 
-def new_ctx() -> Ctx:
-    return Ctx(ex=new_exports(), arena=new_txt(), nm=0, m_state=new_buf(int, 8), m_base=new_buf(int, 8), m_size=new_buf(int, 8), m_imp0=new_buf(int, 8), m_nimp=new_buf(int, 8), m_exp0=new_buf(int, 8), m_nexp=new_buf(int, 8), ni=0, imp_name=new_buf(int, 16), imp_slot=new_buf(int, 16), imp_addr=new_buf(int, 16), ne=0, exp_name=new_buf(int, 16), exp_addr=new_buf(int, 16), exp_arity=new_buf(int, 16), exp_ret=new_buf(int, 16))
+    def bind_imports(mut self, old: int, lo: int, hi: int, apply: bool, err: object, errn: int) -> bool:
+        return rebind(self, old, lo, hi, apply, err, errn)
 
-# The contexts, by handle (1 to 16). A library has no `main` to run the initializers of module-level
-# values; `cf_init` is the function that does (every entry point calls `boot` first).
-let ctxs: buf<Ctx> = new_buf(Ctx, 16)
-let ctx_used: buf<int> = new_buf(int, 16)
+    def index_of(self, key: int) -> int:
+        for i in 0..len(self.mods):
+            if len(self.mods[i]) > 0 and self.mods[i][0].handle == key:
+                return i
+        return -1
+
+    def install(mut self, take m: LoadedModule) -> int:
+        let i = 0
+        while i < len(self.mods) and len(self.mods[i]) != 0:
+            i += 1
+        if i == len(self.mods):
+            self.mods = buf_resize(self.mods, i * 2)
+        self.mods[i] = new_buf(LoadedModule, 1)
+        self.mods[i][0] = m
+        self.nm += 1
+        return i
+
+    def remove(mut self, id: int) -> void:
+        let base = self.mods[id][0].base
+        let size = self.mods[id][0].size
+        self.ex.drop_range(base, base + size)
+        syscall(sc_munmap(), base, size, 0, 0, 0, 0)
+        self.mods[id] = new_buf(LoadedModule, 0)
+        self.nm -= 1
+        # Only occasionally copy the surviving records when the table
+        # becomes sparse. Code mappings and public handles never move.
+        if len(self.mods) > 8 and self.nm <= len(self.mods) // 4:
+            let kept = new_buf(ModuleSlot, len(self.mods) // 2)
+            let j = 0
+            for k in 0..len(self.mods):
+                if len(self.mods[k]) > 0:
+                    kept[j] = buf_resize(self.mods[k], 1)
+                    j += 1
+            self.mods = kept
+
+type ContextSlot: buf<Ctx>
+let ctxs: buf<ContextSlot> = new_buf(ContextSlot, 16)
+let last_handle = 0
 let booted = 0
-let embed_machine = 0
+
+# Positive keys belong to this library in this process. Fail closed on
+# exhaustion instead of allowing a stale context or module to alias a new one.
+def fresh_handle() -> int:
+    if last_handle == 9223372036854775807:
+        return 0
+    last_handle += 1
+    return last_handle
 
 def cf_init() -> void:
     return
@@ -59,20 +107,17 @@ def boot() -> void:
         cf_init()
         boot_native()
 
-# The CLI has already run global initializers in main. Only library users
-# need cf_init before selecting the native backend and Linux syscall ABI.
+# A standalone CLI has already run the global initializers.
 def boot_native() -> void:
     embed_machine = host_machine()
-    if embed_machine == 183:
-        set_target(&txt_of("aarch64-linux"))
-    elif embed_machine == 243:
-        set_target(&txt_of("riscv64-linux"))
-        rv_pcrel = True
     booted = 1
 
-def ctx_ok(h: int) -> bool:
+def ctx_slot(h: int) -> int:
     boot()
-    return h >= 1 and h <= 16 and ctx_used[h - 1] == 1
+    for s in 0..len(ctxs):
+        if len(ctxs[s]) > 0 and ctxs[s][0].handle == h:
+            return s
+    return -1
 
 # The text of the C string at `p`.
 def c_txt(p: object) -> Txt:
@@ -109,43 +154,10 @@ def put_err_name(err: object, n: int, before: &str, name: &Txt, after: &str) -> 
     m.put(after)
     put_err(err, n, &m)
 
-# The name `w` stored in the arena of `c`: where.
-def keep_name(c: &mut Ctx, w: &Txt) -> int:
-    let at = c.arena.n
-    c.arena.put_all(w)
-    c.arena.put_byte(0)
-    return at
-
-def ensure_mod(c: &mut Ctx) -> void:
-    if c.nm >= len(c.m_state):
-        let cap = (c.nm + 1) * 2
-        c.m_state = buf_resize(c.m_state, cap)
-        c.m_base = buf_resize(c.m_base, cap)
-        c.m_size = buf_resize(c.m_size, cap)
-        c.m_imp0 = buf_resize(c.m_imp0, cap)
-        c.m_nimp = buf_resize(c.m_nimp, cap)
-        c.m_exp0 = buf_resize(c.m_exp0, cap)
-        c.m_nexp = buf_resize(c.m_nexp, cap)
-
-def ensure_imp(c: &mut Ctx) -> void:
-    if c.ni >= len(c.imp_name):
-        let cap = (c.ni + 1) * 2
-        c.imp_name = buf_resize(c.imp_name, cap)
-        c.imp_slot = buf_resize(c.imp_slot, cap)
-        c.imp_addr = buf_resize(c.imp_addr, cap)
-
-def ensure_exp(c: &mut Ctx) -> void:
-    if c.ne >= len(c.exp_name):
-        let cap = (c.ne + 1) * 2
-        c.exp_name = buf_resize(c.exp_name, cap)
-        c.exp_addr = buf_resize(c.exp_addr, cap)
-        c.exp_arity = buf_resize(c.exp_arity, cap)
-        c.exp_ret = buf_resize(c.exp_ret, cap)
-
-# Reads, generates, links and records the module in `cir`. The number of the module (from 1), or a
-# negative code with the reason in `why`: -1 the file is no usable .cir, -2 the code could not be
-# made, -3 the system has no memory, -4 the module calls a name nothing offers.
+# Return a private slot index or a negative status. Only the owning
+# context can resolve a module handle back to its current slot.
 def ctx_load(c: &mut Ctx, cir: &Txt, why: &mut Txt) -> int:
+    let settings = enter_embed_compile(embed_machine)
     let lw = new_lower()
     let e = read_cir(cir, &mut lw)
     if e != 0:
@@ -170,46 +182,35 @@ def ctx_load(c: &mut Ctx, cir: &Txt, why: &mut Txt) -> int:
             return 0 - 4
         why.put("out of memory")
         return 0 - 3
-    ensure_mod(c)
-    let id = c.nm
-    c.nm = c.nm + 1
-    c.m_state[id] = 1
-    c.m_base[id] = base
-    c.m_size[id] = page_round(im.total + 1)
-    c.m_imp0[id] = c.ni
-    c.m_nimp[id] = im.nimp
+    let handle = fresh_handle()
+    if handle == 0:
+        syscall(sc_munmap(), base, page_round(im.total + 1), 0, 0, 0, 0)
+        why.put("module handle space exhausted")
+        return -3
+    let m = LoadedModule(handle=handle, retired=False, base=base, size=page_round(im.total + 1), arena=new_txt(),
+        imp_name=new_buf(int, im.nimp), imp_slot=new_buf(int, im.nimp), imp_addr=new_buf(int, im.nimp), ne=0,
+        exp_name=new_buf(int, im.nsym), exp_addr=new_buf(int, im.nsym), exp_arity=new_buf(int, im.nsym), exp_ret=new_buf(int, im.nsym))
     for k in 0..im.nimp:
-        ensure_imp(c)
         let w = name_txt(&im.names, im.imp_name[k])
-        c.imp_name[c.ni] = keep_name(c, &w)
-        c.imp_slot[c.ni] = base + im.imp_slot[k]
-        c.imp_addr[c.ni] = c.ex.find(&w)
-        c.ni = c.ni + 1
-    c.m_exp0[id] = c.ne
-    let n0 = c.ne
+        m.imp_name[k] = m.keep(&w)
+        m.imp_slot[k] = base + im.imp_slot[k]
+        m.imp_addr[k] = c.ex.find(&w)
     for k in 0..im.nsym:
         let w = name_txt(&im.names, im.sym_name[k])
-        if w.is("main"):
+        if w.is("main") or c.ex.find(&w) != 0:
             continue
         let a = base + im.sym_at[k]
-        if c.ex.find(&w) == 0:
-            c.ex.add(&w, a)
-            ensure_exp(c)
-            c.exp_name[c.ne] = keep_name(c, &w)
-            c.exp_addr[c.ne] = a
-            c.exp_arity[c.ne] = -1
-            if im.sym_at[k] >= 0 and im.sym_at[k] < im.text_n:
-                let fn = lw.lib.find(lw.names.find(&w))
-                if fn >= 0:
-                    c.exp_arity[c.ne] = isolated_arity(&lw.lib, fn)
-                    c.exp_ret[c.ne] = lw.lib.f_ret[fn]
-            c.ne = c.ne + 1
-    c.m_nexp[id] = c.ne - n0
-    return id
-
-# The module `id` of `c` is loaded (not replaced, not freed).
-def mod_live(c: &Ctx, id: int) -> bool:
-    return id >= 0 and id < c.nm and c.m_state[id] == 1
+        c.ex.add(&w, a)
+        m.exp_name[m.ne] = m.keep(&w)
+        m.exp_addr[m.ne] = a
+        m.exp_arity[m.ne] = -1
+        if im.sym_at[k] >= 0 and im.sym_at[k] < im.text_n:
+            let fn = lw.lib.find(lw.names.find(&w))
+            if fn >= 0:
+                m.exp_arity[m.ne] = isolated_arity(&lw.lib, fn)
+                m.exp_ret[m.ne] = lw.lib.f_ret[fn]
+        m.ne += 1
+    return c.install(m)
 
 # The bytes at `p`, `n` of them.
 def bytes_txt(p: object, n: int) -> Txt:
@@ -219,145 +220,151 @@ def bytes_txt(p: object, n: int) -> Txt:
         t.put_byte(peek8((a + i) as object))
     return t
 
-# A new context: its handle (1 to 16), 0 when there are too many.
 c def cfjit_new() -> int:
     boot()
-    for h in 0..16:
-        if ctx_used[h] == 0:
-            ctxs[h] = new_ctx()
-            ctx_used[h] = 1
-            return h + 1
+    for s in 0..len(ctxs):
+        if len(ctxs[s]) == 0:
+            let key = fresh_handle()
+            if key == 0:
+                return 0
+            ctxs[s] = new_buf(Ctx, 1)
+            ctxs[s][0] = Ctx(in_call=False, handle=key, ex=new_exports(), mods=new_buf(ModuleSlot, 8), nm=0)
+            return key
     return 0
 
-# Unmaps every module of the context and forgets it.
 c def cfjit_free(h: int) -> void:
-    if not ctx_ok(h):
+    let s = ctx_slot(h)
+    if s < 0 or ctxs[s][0].in_call:
         return
-    let c = &ctxs[h - 1]
-    for id in 0..c.nm:
-        if c.m_state[id] != 0:
-            syscall(sc_munmap(), c.m_base[id], c.m_size[id], 0, 0, 0, 0)
-    ctx_used[h - 1] = 0
+    let c = &ctxs[s][0]
+    for id in 0..len(c.mods):
+        if len(c.mods[id]) > 0:
+            let m = &c.mods[id][0]
+            syscall(sc_munmap(), m.base, m.size, 0, 0, 0, 0)
+    ctxs[s] = new_buf(Ctx, 0)
 
-# Offers the C function at `def` to the modules under `name`. 0 on success.
-c def cfjit_register(h: int, name: object, fn_addr: object) -> int:
-    if not ctx_ok(h) or int(fn_addr) == 0:
-        return 0 - 1
-    let c = &ctxs[h - 1]
-    let w = c_txt(name)
-    if w.n == 0 or c.ex.find(&w) != 0:
-        return 0 - 1
-    ctxs[h - 1].ex.add(&w, int(fn_addr))
-    return 0
-
-# Loads the module in the `n` bytes at `data`. Its number (from 1), or a negative code and the reason
-# in the `errn` bytes at `err`.
-c def cfjit_load(h: int, data: object, n: int, err: object, errn: int) -> int:
-    if not ctx_ok(h):
-        put_err_lit(err, errn, "no such context")
-        return 0 - 1
-    if int(data) == 0 or n <= 0:
-        put_err_lit(err, errn, "not a usable .cir")
-        return 0 - 1
-    let cir = bytes_txt(data, n)
-    let why = new_txt()
-    let id = ctxs[h - 1].load(&cir, &mut why)
-    if id < 0:
-        put_err(err, errn, &why)
-        return id
-    return id + 1
-
-# Unchecked address, or null. The caller owns ABI and lifetime checks.
-c def cfjit_unsafe_sym(h: int, name: object) -> object:
-    if not ctx_ok(h):
-        return 0 as object
-    let c = &ctxs[h - 1]
-    let w = c_txt(name)
-    return c.ex.find(&w) as object
-
-# Does a loaded module other than `id` have a stub bound into the module `id`?
-def depended_on(c: &Ctx, id: int) -> bool:
-    let lo = c.m_base[id]
-    let hi = lo + c.m_size[id]
-    for j in 0..c.nm:
-        if j != id and c.m_state[j] == 1:
-            for k in c.m_imp0[j]..c.m_imp0[j] + c.m_nimp[j]:
-                if c.imp_addr[k] >= lo and c.imp_addr[k] < hi:
+# An alias into another context would become dangling when its owner closes.
+def foreign_module(s: int, addr: int) -> bool:
+    for i in 0..len(ctxs):
+        if i == s or len(ctxs[i]) == 0:
+            continue
+        let c = &ctxs[i][0]
+        for j in 0..len(c.mods):
+            if len(c.mods[j]) > 0:
+                let m = &c.mods[j][0]
+                if addr >= m.base and addr < m.base + m.size:
                     return True
     return False
 
-# Takes the module `n` out: its names, its memory. -1 when there is no such module, -2 when another
-# module calls into it.
-c def cfjit_unload(h: int, n: int) -> int:
-    if not ctx_ok(h):
-        return 0 - 1
-    let c = &ctxs[h - 1]
-    let id = n - 1
-    if id < 0 or id >= c.nm or c.m_state[id] == 0:
-        return 0 - 1
-    if c.m_state[id] == 1 and depended_on(c, id):
-        return 0 - 2
-    ctxs[h - 1].ex.drop_range(c.m_base[id], c.m_base[id] + c.m_size[id])
-    syscall(sc_munmap(), c.m_base[id], c.m_size[id], 0, 0, 0, 0)
-    ctxs[h - 1].m_state[id] = 0
+c def cfjit_register(h: int, name: object, fn_addr: object) -> int:
+    let s = ctx_slot(h)
+    if s < 0 or int(fn_addr) == 0 or foreign_module(s, int(fn_addr)):
+        return -1
+    let w = c_txt(name)
+    if w.n == 0 or ctxs[s][0].ex.find(&w) != 0:
+        return -1
+    ctxs[s][0].ex.add(&w, int(fn_addr))
     return 0
 
-# Replaces the module `n` by the one in the `len` bytes at `data`: the new one is linked first, then the
-# stubs of the other modules that were bound into the old one are bound to the new one's functions of
-# the same names. The old module stays mapped, so code still running in it finishes; free it with
-# `cfjit_unload` once nothing does. The number of the new module, or a negative code: -1 as in
-# `cfjit_load`, -5 the new module lacks a function the others call (nothing changed).
-c def cfjit_replace(h: int, n: int, data: object, len_: int, err: object, errn: int) -> int:
-    if not ctx_ok(h):
+c def cfjit_load(h: int, data: object, n: int, err: object, errn: int) -> int:
+    let s = ctx_slot(h)
+    if s < 0:
         put_err_lit(err, errn, "no such context")
-        return 0 - 1
-    let c = &ctxs[h - 1]
-    let old = n - 1
-    if not mod_live(c, old):
-        put_err_lit(err, errn, "no such module")
-        return 0 - 1
-    if int(data) == 0 or len_ <= 0:
+        return -1
+    if int(data) == 0 or n <= 0:
         put_err_lit(err, errn, "not a usable .cir")
-        return 0 - 1
-    let lo = c.m_base[old]
-    let hi = lo + c.m_size[old]
-    # the new module must not be linked to the old one's functions
-    ctxs[h - 1].ex.drop_range(lo, hi)
-    let cir = bytes_txt(data, len_)
+        return -1
+    let cir = bytes_txt(data, n)
     let why = new_txt()
-    let id = ctxs[h - 1].load(&cir, &mut why)
+    let id = ctxs[s][0].load(&cir, &mut why)
     if id < 0:
-        for k in c.m_exp0[old]..c.m_exp0[old] + c.m_nexp[old]:
-            let nm = name_txt(&c.arena, c.exp_name[k])
-            ctxs[h - 1].ex.add(&nm, c.exp_addr[k])
         put_err(err, errn, &why)
         return id
-    # every stub bound into the old module needs a function of the same name in the new one
-    let ok = True
-    for j in 0..c.nm:
-        if j != id and j != old and c.m_state[j] == 1:
-            for k in c.m_imp0[j]..c.m_imp0[j] + c.m_nimp[j]:
-                if c.imp_addr[k] >= lo and c.imp_addr[k] < hi:
-                    let w = name_txt(&c.arena, c.imp_name[k])
-                    let a = c.ex.find(&w)
-                    if a == 0 or (a >= lo and a < hi):
-                        ok = False
-                        put_err_name(err, errn, "the new module lacks '", &w, "', which another module calls")
-    if not ok:
-        ctxs[h - 1].ex.drop_range(c.m_base[id], c.m_base[id] + c.m_size[id])
-        syscall(sc_munmap(), c.m_base[id], c.m_size[id], 0, 0, 0, 0)
-        ctxs[h - 1].m_state[id] = 0
-        for k in c.m_exp0[old]..c.m_exp0[old] + c.m_nexp[old]:
-            let nm = name_txt(&c.arena, c.exp_name[k])
-            ctxs[h - 1].ex.add(&nm, c.exp_addr[k])
-        return 0 - 5
-    for j in 0..c.nm:
-        if j != id and j != old and c.m_state[j] == 1:
-            for k in c.m_imp0[j]..c.m_imp0[j] + c.m_nimp[j]:
-                if c.imp_addr[k] >= lo and c.imp_addr[k] < hi:
-                    let w = name_txt(&c.arena, c.imp_name[k])
-                    let a = c.ex.find(&w)
-                    poke64(c.imp_slot[k], a)
-                    ctxs[h - 1].imp_addr[k] = a
-    ctxs[h - 1].m_state[old] = 2
-    return id + 1
+    return ctxs[s][0].mods[id][0].handle
+
+c def cfjit_unsafe_sym(h: int, name: object) -> object:
+    let s = ctx_slot(h)
+    if s < 0:
+        return 0 as object
+    let w = c_txt(name)
+    return ctxs[s][0].ex.find(&w) as object
+
+# Retired modules are still callable by their old addresses. They retain
+# their own import slots until explicitly unloaded.
+def depended_on(c: &Ctx, id: int) -> bool:
+    let lo = c.mods[id][0].base
+    let hi = lo + c.mods[id][0].size
+    for j in 0..len(c.mods):
+        if j != id and len(c.mods[j]) > 0:
+            let m = &c.mods[j][0]
+            for k in 0..len(m.imp_addr):
+                if m.imp_addr[k] >= lo and m.imp_addr[k] < hi:
+                    return True
+    return False
+
+c def cfjit_unload(h: int, n: int) -> int:
+    let s = ctx_slot(h)
+    if s < 0:
+        return -1
+    let id = ctxs[s][0].index_of(n)
+    if id < 0:
+        return -1
+    if ctxs[s][0].in_call or depended_on(&ctxs[s][0], id):
+        return -2
+    ctxs[s][0].remove(id)
+    return 0
+
+# Check every affected import before writing any slot. Retired callers
+# also keep their dependencies until they themselves are unloaded.
+def rebind(c: &mut Ctx, old: int, lo: int, hi: int, apply: bool, err: object, errn: int) -> bool:
+    for j in 0..len(c.mods):
+        if j == old or len(c.mods[j]) == 0:
+            continue
+        for k in 0..len(c.mods[j][0].imp_addr):
+            if c.mods[j][0].imp_addr[k] >= lo and c.mods[j][0].imp_addr[k] < hi:
+                let w = name_txt(&c.mods[j][0].arena, c.mods[j][0].imp_name[k])
+                let a = c.ex.find(&w)
+                if a == 0 or (a >= lo and a < hi):
+                    put_err_name(err, errn, "the new module lacks '", &w, "', which another module calls")
+                    return False
+                if apply:
+                    poke64(c.mods[j][0].imp_slot[k], a)
+                    c.mods[j][0].imp_addr[k] = a
+    return True
+
+c def cfjit_replace(h: int, n: int, data: object, len_: int, err: object, errn: int) -> int:
+    let s = ctx_slot(h)
+    if s < 0:
+        put_err_lit(err, errn, "no such context")
+        return -1
+    let c = &ctxs[s][0]
+    if c.in_call:
+        put_err_lit(err, errn, "context is executing a module")
+        return -6
+    let old = c.index_of(n)
+    if old < 0 or c.mods[old][0].retired:
+        put_err_lit(err, errn, "no such module")
+        return -1
+    if int(data) == 0 or len_ <= 0:
+        put_err_lit(err, errn, "not a usable .cir")
+        return -1
+    let lo = c.mods[old][0].base
+    let hi = lo + c.mods[old][0].size
+    # Include host aliases in the rollback snapshot. The candidate must
+    # link without depending on the definitions it is replacing.
+    let original = clone c.ex
+    ctxs[s][0].ex.drop_range(lo, hi)
+    let cir = bytes_txt(data, len_)
+    let why = new_txt()
+    let id = ctxs[s][0].load(&cir, &mut why)
+    if id < 0:
+        ctxs[s][0].ex = original
+        put_err(err, errn, &why)
+        return id
+    if not ctxs[s][0].bind_imports(old, lo, hi, False, err, errn):
+        ctxs[s][0].remove(id)
+        ctxs[s][0].ex = original
+        return -5
+    ctxs[s][0].bind_imports(old, lo, hi, True, err, errn)
+    ctxs[s][0].mods[old][0].retired = True
+    return c.mods[id][0].handle

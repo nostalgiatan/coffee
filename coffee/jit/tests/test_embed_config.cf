@@ -1,0 +1,116 @@
+# A Coffee host sharing one compiler with the JIT. A separate libcfjit.so
+# has its own hidden globals and cannot exercise this case.
+from embed import *
+from drive import *
+
+def expect(what: int, got: int, want: int) -> int:
+    if got != want:
+        say(f"MISS #{what}: got {got}, want {want}\n")
+        return 1
+    return 0
+
+def load_bytes(h: int, cir: &Txt) -> int:
+    let data = new_buf(i8, cir.n)
+    for k in 0..cir.n:
+        data[k] = i8(cir.b[k])
+    return cfjit_load(h, buf_ptr(data), cir.n, 0 as object, 0)
+
+# A valid image with an unresolved import reaches link_image.
+def unbound_cir() -> Txt:
+    let t = new_tys()
+    let g = new_globals()
+    let src = "from libc import puts of c\n\nc def greet() -> int:\n    puts(\"hi\")\n    return 1\n"
+    let lw = module_of(bytes_of_str(&src), len(src), 0, "", &mut t, &mut g)
+    return write_cir(&lw, 0)
+
+def unchanged(what: int, rows: int) -> int:
+    let ok = target_arch == arch_x86_64() and target_os == os_windows() and tg_win64()
+    ok = ok and target_sandbox and fn_align == 16 and not verify_on and dbg_vars
+    ok = ok and stats_on and lint_on and ra_loop_calls and fstats.n == rows
+    if not ok:
+        say(f"MISS: host settings after #{what}, stats rows {fstats.n}, want {rows}\n")
+        return 1
+    return 0
+
+def main() -> int:
+    boot_native()
+    let t = new_tys()
+    let g = new_globals()
+    let src = "c def step(x: int) -> int:\n    return x + 1\n"
+    let lw = module_of(bytes_of_str(&src), len(src), 0, "", &mut t, &mut g)
+    if lw.bad != 0 or lw.lib.nf != 1:
+        return 10
+    let good = write_cir(&lw, 0)
+    # In range for the reader, but the add's operands are i64.
+    for i in 0..lw.lib.ni:
+        if lw.lib.op[i] == int(Op.Add):
+            lw.lib.rep[i] = int(Rp.I32)
+    let bad = write_cir(&lw, 0)
+    let unbound = unbound_cir()
+    let a = cfjit_new()
+    let b = cfjit_new()
+    let first = load_bytes(a, &good)
+    if first <= 0:
+        return 11
+    let m = 0
+    let rows = fstats.n
+    set_stats()
+    set_lint_perf()
+    set_verify(False)
+    set_target(&txt_of("x86_64-windows"))
+    set_sandbox(True)
+    set_fn_align()
+    set_debug_vars()
+    ra_loop_calls = True
+    let second = load_bytes(b, &good)
+    if second <= 0 or first == second:
+        return 12
+    m += unchanged(2, rows)
+    m += expect(3, load_bytes(b, &unbound), -4)
+    m += unchanged(3, rows)
+    m += expect(4, load_bytes(a, &bad), -2)
+    m += unchanged(4, rows)
+    m += expect(5, lint_txt.n, 0)
+    m += expect(6, load_bytes(b, &txt_of("bad")), -1)
+    m += unchanged(6, rows)
+    # Foreign backend selection must not reach the mapping syscalls.
+    set_target(&txt_of("riscv64-linux-rva23"))
+    let c = cfjit_new()
+    let third = load_bytes(c, &good)
+    if third <= 0:
+        return 13
+    m += expect(8, target_arch, arch_riscv64())
+    m += expect(9, rv_ext, 7)
+    m += expect(10, fstats.n, rows)
+    # Compare native code without calling a possibly foreign ABI.
+    let x = int(cfjit_unsafe_sym(a, "step" as object))
+    let y = int(cfjit_unsafe_sym(b, "step" as object))
+    if x == 0 or y == 0:
+        m += 1
+    else:
+        for k in 0..16:
+            let p = peek8((x + k) as object)
+            let q = peek8((y + k) as object)
+            if p != q:
+                say(f"MISS: code byte {k}: {p} vs {q}\n")
+                m += 1
+                break
+    let out = new_buf(int, 1)
+    m += expect(11, cfjit_call_i64_isolated(c, "step" as object, 41, buf_ptr(out), 0 as object, 0), 0)
+    m += expect(12, out[0], 42)
+    m += expect(13, cfjit_unload(c, third), 0)
+    let slot = ctx_slot(c)
+    cfjit_free(c)
+    m += expect(15, len(ctxs[slot]), 0)
+    cfjit_free(a)
+    cfjit_free(b)
+    m += expect(14, target_arch, arch_riscv64())
+    # Handle exhaustion must fail closed even after a slot is freed.
+    last_handle = 9223372036854775806
+    let last = cfjit_new()
+    m += expect(16, last, 9223372036854775807)
+    m += expect(17, load_bytes(last, &good), -3)
+    cfjit_free(last)
+    m += expect(18, cfjit_new(), 0)
+    m += expect(19, ctx_slot(last), -1)
+    return m

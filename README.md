@@ -149,6 +149,8 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 
 状态码 0 表示正常返回，整数结果仅在成功时写入 `out`。上表的进程内接口没有超时。多线程宿主可启动 `cfjit --worker --timeout-ms=500 plugin.cir entry i64 result.txt`。超时会终止并回收直接子进程，退出码为 124。进程隔离不限制插件权限。`cfjit_unsafe_sym` 只返回原始地址，不检查签名。直接调用可能终止宿主。卸载模块或释放上下文后不得继续使用模块地址。详见 [Coffee 声明](coffee/jit/include/cfjit.cfc)和[调用约束](coffee/jit/README.md#returning-plugin-failures-to-the-host)。
 
+嵌入库支持最多 16 个共存实例，同名模块分别绑定。请保存库返回的句柄，跨实例模块号和已释放的句柄会被拒绝。替换后，宿主确认旧代码没有直接调用时再卸载。关闭实例会清理所有剩余模块。详见[实例生命周期与压力测试](coffee/jit/ISOLATION.md)。
+
 [JIT 基准](coffee/jit/tools/bench-native.md)可分别测量冷启动、缓存命中、计算耗时和峰值内存。[产品路线](docs/architecture/jit-ecosystem.md)列出统一调用接口、多实例并发、各语言绑定与开发工具的交付顺序。
 
 ## 编译器性能与架构
