@@ -189,6 +189,33 @@ native poll buffer. One thread drives the loop. The caller owns each socket.
 See [the server loop](../../apps/cfserver/src/connections.cf) and
 [the timer and TCP tests](tests/test_reactor.cf).
 
+<a id="异步任务"></a>
+
+### Async tasks
+
+[std.tasks](src/tasks.cf) schedules tasks cooperatively on one thread using
+`Reactor`. A blocking call stalls every task. See the
+[async reference](../../docs/reference/async.md) for `async def` and `await`.
+
+1. Create `Scheduler.new(capacity)?` with a positive capacity. Call
+   `scheduler.spawn(step, value)?` to get a task ID. The step has type
+   `def(&mut Task) -> int` and starts with `task.value` set to `value`.
+2. Use `scheduler.tick(max_ms)?` to run at most one segment per ready task.
+   It returns the number of segments executed. `max_ms` bounds the wait for events.
+   `scheduler.run()?` drives the loop until no tasks remain active.
+3. Read the integer result with `scheduler.result(id)?` or cancel an active
+   task with `scheduler.cancel(id)?`. Finished and cancelled tasks keep their
+   slots until `scheduler.reset()?`, which requires an idle scheduler and
+   invalidates all IDs.
+
+Await `yield_now()` to give other tasks a turn or `delay(ms)` to sleep.
+`readable(fd, ms)` and `writable(fd, ms)` borrow the socket until resumption
+or cancellation. Keep it open and use nonblocking I/O. Timeouts start at
+suspension. Check `task.events` for the reactor flags, including timeout (8).
+After awaiting `join_task(id)`, check `task.events` for cancellation (4)
+before reading the result in `task.joined`. If a cycle leaves every active
+task waiting for another task, the scheduler raises error 4.
+
 ### HTTP
 
 [std.http](src/http.cf) parses HTTP/1.1 requests and builds length-delimited
@@ -199,7 +226,7 @@ The parser rejects duplicate `Content-Length` headers, `Transfer-Encoding`
 and illegal control characters. HTTP/1.1 defaults to reuse. The parser checks
 all comma-separated `Connection` tokens case-insensitively. Empty or invalid
 tokens yield 400. A `close` or `upgrade` token, or an `Upgrade` header,
-disables reuse. TLS and chunked transfer are unsupported.
+disables reuse. This request parser rejects chunked request bodies.
 
 | Call | Result |
 |---|---|
@@ -209,12 +236,91 @@ disables reuse. TLS and chunked transfer are unsupported.
 | `response_for(status, content_type, &body, keep_alive)?` | Selects `Connection: keep-alive` or `close`. Only reuse if both the request and the server allow it. |
 | `response(status, content_type, &body)?` | Builds a response with a content length and `Connection: close`. Supported statuses are 200, 400, 404, 405, 413, 431 and 500. |
 
-[cfserver](../../apps/cfserver/README.md) shows how to limit receive time,
-assemble fragments and handle binary bodies. The [blocking TCP tests](tests/test_net.cf)
+[cfserver](../../apps/cfserver/README.md) is a loopback HTTP example that limits
+receive time, assembles fragments and handles binary bodies. It serves plain
+HTTP only and has no WebSocket endpoint. The [blocking TCP tests](tests/test_net.cf)
 and `tests/test_net_async.cf` require local loopback access. The latter covers
 backpressure, connection refusal and draining a stream after the sender closes.
 The [HTTP tests](tests/test_http.cf) run offline. See [Targeted tests](#targeted-tests)
 for the commands.
+
+<a id="http-客户端"></a>
+
+### HTTP client
+
+[std.http_client](src/http_client.cf) makes one synchronous HTTP/1.1 request
+per connection. Supply a dotted IPv4 address and a target starting with `/`.
+The client derives `Host` from the address and port. It does no DNS lookup or
+redirect handling. One positive `timeout_ms` covers connect, writes and reads.
+
+| Call | Request |
+|---|---|
+| `http_get(ip, port, target, timeout_ms)?` | GET without a body |
+| `http_post(ip, port, target, content_type, &body, timeout_ms)?` | POST with a media type and a byte count |
+| `http_request(method, ip, port, target, headers, &body, timeout_ms)?` | GET or POST with custom fields from `HttpHeaders.new()` and `headers.add(name, value)?`. The client controls `Host`, framing and connection fields. |
+
+Inspect `HttpResponse.status` even for 4xx and 5xx replies. `headers.get(name)`
+returns the first case-insensitive match. `body` holds the decoded bytes.
+The client accepts `Content-Length`, chunked transfer or a body ending at
+clean EOF. It rejects conflicting lengths and protocol switches (101).
+Each body is limited to 1 MiB. The request head and response head each have
+a 16 KiB limit. Interim responses and trailers count toward the response
+limit. Chunk framing has a separate 64 KiB limit.
+
+For other transports, use `build_request(method, host, target, headers, &body)?`
+and `parse_response(&bytes)?`. For fragments, call `HttpResponseParser.new()`
+and feed each fragment with `parser.feed(&bytes)?`. Call `parser.finish()?`
+only after `True` or clean EOF.
+
+<a id="可选的-tls-和-https"></a>
+
+### Optional TLS and HTTPS
+
+The separate [TLS package](../tls/README.md) requires Linux LP64 and system
+OpenSSL 3. Import `TlsStream` from [tls](../tls/src/tls.cf). Set the timeout
+on a connected blocking `TcpStream` before handing it to
+`TlsStream.client(take tcp, server_name, ca_file)?` or
+`TlsStream.server(take tcp, chain_file, key_file)?`. It applies per send or
+receive. Both require TLS 1.2 or later. The server takes a PEM chain and a
+matching unencrypted PEM key and does not authenticate clients.
+Use `read(limit)?`, `write_all(&data)?` and `close()` on the stream.
+Reads return up to 16 KiB. An empty read means TLS `close_notify`.
+A TCP EOF without that alert raises error 24.
+
+Import `https_get(ip, port, name, ca_file, target, timeout_ms)` or
+`https_request(method, ip, port, name, ca_file, target, headers, &body, timeout_ms)`
+from [https](../tls/src/https.cf). Both return the same `HttpResponse` as the
+HTTP client. HTTPS sets the socket timeout to the remaining budget before
+the blocking handshake, the write and each read. The IPv4 address selects
+the destination. `name` supplies `Host` and the certificate identity.
+Both the TLS and HTTPS clients verify the chain and
+match an ASCII DNS name against the DNS SAN with SNI, or an IPv4 address
+against the IP SAN without SNI. An empty `ca_file` uses OpenSSL's default
+trust paths. A PEM file replaces them.
+
+<a id="websocket-服务端"></a>
+
+### WebSocket server
+
+[std.websocket](src/websocket.cf) handles WebSocket version 13 over blocking
+TCP. Set timeouts before `WebSocket.accept(take stream)?`. If an HTTP handler
+has read ahead, use `WebSocket.upgrade(take stream, take buffered)?` with all
+bytes starting at `GET`, including any following frames. Check the path,
+`Origin` and credentials in the application before upgrading. The module
+negotiates no subprotocols or extensions and provides no WSS or client handshake.
+
+- `socket.receive()?` returns a `WsFrame` with `opcode`, `fin` and `payload`.
+  It reassembles text and binary messages, validates UTF-8 across text
+  fragments and reports control frames separately. It answers Ping and
+  handles the peer's Close before returning the event.
+- Use `send_text(&text)?`, `send_binary(&data)?` or `send(opcode, fin, &payload)?`.
+  Messages are limited to 1 MiB. Control frames such as `ping(&data)?` must
+  be final and fit in 125 bytes. After `close(code, &reason)?`, keep receiving
+  until the peer's Close arrives.
+- For manual framing, `upgrade_response(&request)?` accepts exactly one
+  bodyless GET. `frame_size(&bytes, True)?` returns -1 for an incomplete
+  client frame. Pass exactly one masked frame to `decode_frame(&frame, True)?`
+  and use an empty mask in `encode_frame(opcode, fin, &payload, "")?` for replies.
 
 <a id="时间环境和编码"></a>
 

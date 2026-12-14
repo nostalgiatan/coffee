@@ -1,0 +1,41 @@
+from std.http import HttpFrame, parse_request, response
+from std.numbers import parse_int
+
+let request_limit = 4096
+let text_type = "text/plain; charset=utf-8"
+
+# Validate framing as soon as headers arrive, before waiting for a body.
+def complete(data: &str) -> bool raises Error:
+    let frame = HttpFrame.new()
+    let size = frame.scan(data)?
+    if size < 0:
+        if len(data) >= request_limit:
+            raise Error(431, "headers too large")
+        return False
+    if size > request_limit or size - frame.body_start > 20:
+        raise Error(413, "request too large")
+    return len(data) >= size
+
+class Query:
+    health: bool
+    value: int
+
+    def parse(data: &str) -> Query raises Error:
+        let req = parse_request(data)?
+        if req.target == "/health":
+            if req.method != "GET":
+                raise Error(405, "expected GET")
+            if len(req.body) != 0:
+                raise Error(400, "unexpected body")
+            return Query(health=True, value=0)
+        if req.target != "/eval":
+            raise Error(404, "unknown route")
+        if req.method != "POST":
+            raise Error(405, "expected POST")
+        let value = 0
+        if not parse_int(&req.body, &mut value):
+            raise Error(400, "expected a decimal integer")
+        return Query(health=False, value=value)
+
+def ok(body: &str) -> str raises Error:
+    return response(200, text_type, body)?

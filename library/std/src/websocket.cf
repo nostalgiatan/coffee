@@ -1,0 +1,493 @@
+from std.http import HttpFrame, http_header_limit, http_line_end, http_name, http_token_end, http_ows, http_skip_ows
+from std.strings import StringBuilder, str_matches_at, str_slice
+from std.net import TcpStream
+from std.ws_accept import ws_accept_key
+
+# Parse the entire list even after a match. Upgrade allows other protocols
+# with a version suffix. Only a bare websocket token selects this protocol.
+def ws_has_token(data: &str, lo: int, hi: int, wanted: &str, protocols: bool) -> bool raises Error:
+    let found = False
+    let pos = lo
+    while True:
+        let end = http_token_end(data, pos, hi)
+        if end == pos:
+            raise Error(400, "missing upgrade token")
+        if protocols and end < hi and data[end] == '/':
+            let version = end + 1
+            end = http_token_end(data, version, hi)
+            if version == end:
+                raise Error(400, "empty protocol version")
+        elif http_name(data, pos, end, wanted):
+            found = True
+        elif not protocols and http_name(data, pos, end, "close"):
+            raise Error(400, "conflicting Connection options")
+        pos = http_skip_ows(data, end, hi)
+        if pos == hi:
+            return found
+        if data[pos] != ',':
+            raise Error(400, "invalid upgrade token list")
+        pos = http_skip_ows(data, pos + 1, hi)
+
+# Exactly one complete HTTP/1.1 request, without a body. The application
+# decides which paths, origins and credentials to allow before upgrading.
+def upgrade_response(request: &str) -> str raises Error:
+    let http = HttpFrame.new()
+    let size = http.scan(request)?
+    if size != len(request) or size != http.body_start or not str_matches_at(request, "GET ", 0):
+        raise Error(400, "expected a single bodyless WebSocket GET")
+    let connection = False
+    let upgrade = False
+    let version = False
+    let key = ""
+    let start = http_line_end(request, 0)? + 2
+    while start < size - 2:
+        let end = http_line_end(request, start)?
+        let colon = http_token_end(request, start, end)
+        let lo = http_skip_ows(request, colon + 1, end)
+        let hi = end
+        while hi > lo and http_ows(int(request[hi - 1])):
+            hi -= 1
+        if http_name(request, start, colon, "connection"):
+            if ws_has_token(request, lo, hi, "upgrade", False)?:
+                connection = True
+        elif http_name(request, start, colon, "upgrade"):
+            if ws_has_token(request, lo, hi, "websocket", True)?:
+                upgrade = True
+        elif http_name(request, start, colon, "sec-websocket-version"):
+            if version:
+                raise Error(400, "duplicate Sec-WebSocket-Version")
+            if not http_name(request, lo, hi, "13"):
+                raise Error(426, "expected WebSocket version 13")
+            version = True
+        elif http_name(request, start, colon, "sec-websocket-key"):
+            if len(key) != 0 or hi - lo != 24:
+                raise Error(400, "duplicate or invalid Sec-WebSocket-Key")
+            key = str_slice(request, lo, hi)
+        start = end + 2
+    if not connection or not upgrade or not version:
+        raise Error(400, "missing WebSocket upgrade headers")
+    let accept = ws_accept_key(&key)?
+    return f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+
+let ws_message_limit = 1048576
+let ws_continuation = 0
+let ws_text = 1
+let ws_binary = 2
+let ws_close = 8
+let ws_ping = 9
+let ws_pong = 10
+
+# Carry the valid interval for the next continuation byte across fragments.
+# Special first-byte ranges reject overlong encodings, surrogates and scalars
+# above U+10FFFF. Commit only after the entire fragment passes validation.
+class WsUtf8:
+    remaining: int
+    low: int
+    high: int
+
+    def new() -> WsUtf8:
+        return WsUtf8(remaining=0, low=0x80, high=0xbf)
+
+    def scan(mut self, data: &str, start: int, fin: bool) -> void raises Error:
+        let left = self.remaining
+        let lo = self.low
+        let hi = self.high
+        for i in start..len(data):
+            let b = int(data[i])
+            if left > 0:
+                if b < lo or b > hi:
+                    raise Error(1007, "invalid UTF-8 continuation")
+                left -= 1
+                lo = 0x80
+                hi = 0xbf
+            elif b < 0x80:
+                continue
+            elif b < 0xc2 or b > 0xf4:
+                raise Error(1007, "invalid UTF-8 prefix")
+            elif b < 0xe0:
+                left = 1
+            elif b < 0xf0:
+                left = 2
+                if b == 0xe0:
+                    lo = 0xa0
+                elif b == 0xed:
+                    hi = 0x9f
+            else:
+                left = 3
+                if b == 0xf0:
+                    lo = 0x90
+                elif b == 0xf4:
+                    hi = 0x8f
+        if fin and left != 0:
+            raise Error(1007, "truncated UTF-8 sequence")
+        self.remaining = left
+        self.low = lo
+        self.high = hi
+
+def ws_valid_code(code: int) -> bool:
+    return (code >= 1000 and code <= 1003) or (code >= 1007 and code <= 1014) or
+           (code >= 3000 and code <= 4999)
+
+def ws_status(payload: &str) -> int:
+    if len(payload) < 2:
+        return 1005
+    return (int(payload[0]) << 8) | int(payload[1])
+
+class WsFrame:
+    opcode: int
+    fin: bool
+    payload: str
+
+    # 1005 represents an empty Close locally and is never sent on the wire.
+    def close_code(self) -> int:
+        return ws_status(&self.payload)
+
+    def close_reason(self) -> str:
+        return str_slice(&self.payload, 2, len(self.payload))
+
+def ws_check_frame(opcode: int, fin: bool, size: int) -> void raises Error:
+    if (opcode < 0 or opcode > 2) and (opcode < 8 or opcode > 10):
+        raise Error(1002, "reserved WebSocket opcode")
+    if opcode >= ws_close and (not fin or size > 125):
+        raise Error(1002, "fragmented or oversized control frame")
+    if opcode == ws_close and size == 1:
+        raise Error(1002, "incomplete Close status")
+    if size > ws_message_limit:
+        raise Error(1009, "WebSocket frame too large")
+
+def ws_check_content(opcode: int, fin: bool, payload: &str) -> void raises Error:
+    if opcode == ws_close and len(payload) != 0:
+        if not ws_valid_code(ws_status(payload)):
+            raise Error(1002, "invalid WebSocket close status")
+        let reason = WsUtf8.new()
+        reason.scan(payload, 2, True)?
+    elif opcode == ws_text:
+        let text = WsUtf8.new()
+        text.scan(payload, 0, fin)?
+
+def ws_prefix(tag: int) -> int:
+    if tag == 127:
+        return 10
+    if tag == 126:
+        return 4
+    return 2
+
+# Only the length prefix is needed. Reject oversized frames before waiting
+# for a mask or payload, and never shift a set sign bit into an int.
+def ws_length(data: &str, masked: bool) -> int raises Error:
+    if len(data) < 2:
+        return -1
+    let first = int(data[0])
+    let second = int(data[1])
+    if (first & 0x70) != 0 or ((second & 0x80) != 0) != masked:
+        raise Error(1002, "unexpected WebSocket flags or mask")
+    let tag = second & 127
+    ws_check_frame(first & 15, (first & 128) != 0, tag)?
+    if tag < 126:
+        return tag
+    let end = ws_prefix(tag)
+    if len(data) < end:
+        return -1
+    if tag == 127 and data[2] >= 128:
+        raise Error(1002, "invalid 63-bit WebSocket length")
+    let size = 0
+    for i in 2..end:
+        size = (size << 8) | int(data[i])
+    if size < 126 or (tag == 127 and size < 65536):
+        raise Error(1002, "nonminimal WebSocket length")
+    if size > ws_message_limit:
+        raise Error(1009, "WebSocket frame too large")
+    return size
+
+# Probe the first frame of a byte stream. A partial frame returns -1.
+def frame_size(data: &str, masked: bool) -> int raises Error:
+    let size = ws_length(data, masked)?
+    if size < 0:
+        return -1
+    let total = ws_prefix(int(data[1]) & 127) + size
+    if masked:
+        total += 4
+    if total > len(data):
+        return -1
+    return total
+
+# The stream reader transfers the payload here so unmasking never requires
+# a second message-sized allocation. A borrowed wire image stays immutable.
+def ws_unpack(first: int, take payload: str, mask: &str) -> WsFrame raises Error:
+    let opcode = first & 15
+    let fin = (first & 128) != 0
+    if len(mask) != 0:
+        if len(mask) != 4:
+            raise Error(1002, "invalid WebSocket mask length")
+        for i in 0..len(payload):
+            str_put(payload, i, int(payload[i]) ^ int(mask[i & 3]))
+    ws_check_content(opcode, fin, &payload)?
+    return WsFrame(opcode=opcode, fin=fin, payload=take payload)
+
+# Decode exactly one frame. Pass True for a frame from a client.
+def decode_frame(data: &str, masked: bool) -> WsFrame raises Error:
+    if frame_size(data, masked)? != len(data):
+        raise Error(1002, "incomplete WebSocket frame or trailing bytes")
+    let start = ws_prefix(int(data[1]) & 127)
+    let mask = ""
+    if masked:
+        mask = str_slice(data, start, start + 4)
+        start += 4
+    let payload = str_slice(data, start, len(data))
+    return ws_unpack(int(data[0]), take payload, &mask)?
+
+# Servers pass an empty mask. A client must supply four fresh unpredictable
+# bytes per frame. This codec never generates or reuses a masking key.
+def encode_frame(opcode: int, fin: bool, payload: &str, mask: &str) -> str raises Error:
+    let size = len(payload)
+    ws_check_frame(opcode, fin, size)?
+    ws_check_content(opcode, fin, payload)?
+    if len(mask) != 0 and len(mask) != 4:
+        raise Error(1002, "expected a four-byte WebSocket mask")
+    let first = opcode
+    if fin:
+        first = first | 128
+    let tag = size
+    if size >= 65536:
+        tag = 127
+    elif size >= 126:
+        tag = 126
+    let prefix = ws_prefix(tag)
+    let start = prefix + len(mask)
+    let data = str_alloc(start + size)
+    str_put(data, 0, first)
+    if len(mask) != 0:
+        tag = tag | 128
+    str_put(data, 1, tag)
+    for i in 2..prefix:
+        str_put(data, i, (size >> ((prefix - i - 1) * 8)) & 255)
+    for i in 0..len(mask):
+        str_put(data, prefix + i, int(mask[i]))
+    for i in 0..size:
+        let b = int(payload[i])
+        if len(mask) != 0:
+            b = b ^ int(mask[i & 3])
+        str_put(data, start + i, b)
+    return data
+
+# Independent state per direction. Control frames never advance this state.
+class WsSequence:
+    opcode: int
+    size: int
+    text: WsUtf8
+
+    def new() -> WsSequence:
+        return WsSequence(opcode=0, size=0, text=WsUtf8.new())
+
+    def check(self, opcode: int, size: int) -> void raises Error:
+        if opcode >= ws_close:
+            return
+        if (opcode == ws_continuation) != (self.opcode != 0):
+            raise Error(1002, "unexpected WebSocket data or continuation frame")
+        if size > ws_message_limit - self.size:
+            raise Error(1009, "fragmented WebSocket message too large")
+
+    # Called after frame validation. Return the original message opcode.
+    def advance(mut self, opcode: int, fin: bool, payload: &str) -> int raises Error:
+        let kind = opcode
+        if opcode == ws_continuation:
+            kind = self.opcode
+        if kind == ws_text and (not fin or opcode == ws_continuation):
+            self.text.scan(payload, 0, fin)?
+        if fin:
+            self.opcode = 0
+            self.size = 0
+        else:
+            self.opcode = kind
+            self.size += len(payload)
+        return kind
+
+enum WsState:
+    Open
+    Closing
+    Closed
+    Failed
+
+def ws_close_payload(code: int, reason: &str) -> str raises Error:
+    if not ws_valid_code(code) or len(reason) > 123:
+        raise Error(1002, "invalid WebSocket close code or reason length")
+    let status = str_alloc(2)
+    str_put(status, 0, code >> 8)
+    str_put(status, 1, code & 255)
+    return status + reason
+
+# Preserve the original protocol error if even the error reply fails.
+def ws_best_effort(stream: TcpStream, reply: &str) -> void:
+    try:
+        stream.write_all(reply)
+    except Error as err:
+        return
+
+def ws_reject(stream: TcpStream, code: int) -> void:
+    if code == 426:
+        ws_best_effort(stream, "HTTP/1.1 426 Upgrade Required\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+    elif code == 431:
+        ws_best_effort(stream, "HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+    elif code == 413:
+        ws_best_effort(stream, "HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+    elif code == 400:
+        ws_best_effort(stream, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+
+# A blocking server connection owns its TcpStream. Configure timeouts on
+# the stream before transferring it. No subprotocol or extension is selected.
+class WebSocket:
+    stream: TcpStream
+    state: WsState
+    pending: str
+    cursor: int
+    incoming: WsSequence
+    outgoing: WsSequence
+    fragments: StringBuilder
+
+    def accept(take stream: TcpStream) -> WebSocket raises Error:
+        return WebSocket.upgrade(take stream, "")?
+
+    # Pass any bytes already read by an HTTP dispatcher, starting at GET.
+    # The buffer may end inside the headers or contain subsequent frames.
+    def upgrade(take stream: TcpStream, take buffered: str) -> WebSocket raises Error:
+        let socket = WebSocket(stream=take stream, state=WsState.Open, pending=take buffered, cursor=0,
+                               incoming=WsSequence.new(), outgoing=WsSequence.new(), fragments=StringBuilder.new())
+        try:
+            let request = socket.read_header()
+            let reply = upgrade_response(&request)
+            socket.stream.write_all(&reply)
+        except Error as err:
+            ws_reject(socket.stream, err.code)
+            raise err
+        return socket
+
+    def read_header(mut self) -> str raises Error:
+        let header = StringBuilder.new()
+        let delimiter = "\r\n\r\n"
+        let matched = 0
+        while header.length() < http_header_limit:
+            if self.cursor == len(self.pending):
+                self.pending = self.stream.read(8192)?
+                self.cursor = 0
+                if len(self.pending) == 0:
+                    raise Error(400, "EOF during WebSocket upgrade")
+            let b = int(self.pending[self.cursor])
+            self.cursor += 1
+            header.append_byte(b)
+            if b == delimiter[matched]:
+                matched += 1
+                if matched == 4:
+                    return header.build()
+            elif b == 10 or matched == 1 or matched == 3:
+                raise Error(400, "invalid upgrade line ending")
+            else:
+                matched = 0
+        raise Error(431, "WebSocket headers too large")
+
+    def read_exact(mut self, count: int) -> str raises Error:
+        let data = str_alloc(count)
+        let pos = 0
+        while pos < count:
+            if self.cursor == len(self.pending):
+                self.pending = self.stream.read(8192)?
+                self.cursor = 0
+                if len(self.pending) == 0:
+                    raise Error(1006, "EOF before WebSocket Close")
+            let n = len(self.pending) - self.cursor
+            if n > count - pos:
+                n = count - pos
+            for i in 0..n:
+                str_put(data, pos + i, int(self.pending[self.cursor + i]))
+            pos += n
+            self.cursor += n
+        return data
+
+    def read_frame(mut self) -> WsFrame raises Error:
+        let head = self.read_exact(2)?
+        let size = ws_length(&head, True)?
+        if size < 0:
+            let extra = self.read_exact(ws_prefix(int(head[1]) & 127) - 2)?
+            head = head + extra
+            size = ws_length(&head, True)?
+        let first = int(head[0])
+        self.incoming.check(first & 15, size)?
+        let mask = self.read_exact(4)?
+        let payload = self.read_exact(size)?
+        return ws_unpack(first, take payload, &mask)?
+
+    # A failed write may have sent a prefix. Never retry it as a new frame.
+    def write_wire(mut self, data: &str) -> void raises Error:
+        try:
+            self.stream.write_all(data)
+        except Error as err:
+            self.state = WsState.Failed
+            self.stream.close()
+            raise err
+
+    def send(mut self, opcode: int, fin: bool, payload: &str) -> void raises Error:
+        if self.state != WsState.Open:
+            raise Error(1002, "WebSocket is closing or closed")
+        let wire = encode_frame(opcode, fin, payload, "")?
+        if opcode < ws_close:
+            self.outgoing.check(opcode, len(payload))?
+            self.outgoing.advance(opcode, fin, payload)?
+        elif opcode == ws_close and ws_status(payload) == 1010:
+            raise Error(1002, "1010 is a client-only close code")
+        self.write_wire(&wire)?
+        if opcode == ws_close:
+            self.state = WsState.Closing
+
+    def send_text(mut self, text: &str) -> void raises Error:
+        self.send(ws_text, True, text)?
+
+    def send_binary(mut self, data: &str) -> void raises Error:
+        self.send(ws_binary, True, data)?
+
+    def ping(mut self, data: &str) -> void raises Error:
+        self.send(ws_ping, True, data)?
+
+    # Initiate the closing handshake. Continue receiving until peer Close.
+    def close(mut self, code: int, reason: &str) -> void raises Error:
+        let payload = ws_close_payload(code, reason)?
+        self.send(ws_close, True, &payload)?
+
+    def next_event(mut self) -> WsFrame raises Error:
+        while True:
+            let frame = self.read_frame()?
+            if frame.opcode == ws_ping:
+                let pong = encode_frame(ws_pong, True, &frame.payload, "")?
+                self.write_wire(&pong)?
+            elif frame.opcode == ws_close:
+                if self.state == WsState.Open:
+                    if frame.close_code() == 1010:
+                        self.close(1000, "")?
+                    else:
+                        self.send(ws_close, True, &frame.payload)?
+                self.state = WsState.Closed
+                self.stream.close()
+            elif frame.opcode != ws_pong:
+                let kind = self.incoming.advance(frame.opcode, frame.fin, &frame.payload)?
+                if frame.opcode == ws_continuation or not frame.fin:
+                    self.fragments.append(&frame.payload)
+                    if not frame.fin:
+                        continue
+                    frame.opcode = kind
+                    frame.payload = self.fragments.build()
+                    self.fragments.clear()
+            return frame
+
+    # Return a complete text/binary message or one control event. Ping and
+    # Close have already been answered. Errors after consuming bytes are fatal.
+    def receive(mut self) -> WsFrame raises Error:
+        if self.state == WsState.Closed or self.state == WsState.Failed:
+            raise Error(1006, "WebSocket is closed")
+        try:
+            return self.next_event()
+        except Error as err:
+            if self.state == WsState.Open and (err.code == 1002 or err.code == 1007 or err.code == 1009):
+                let payload = ws_close_payload(err.code, "")?
+                let wire = encode_frame(ws_close, True, &payload, "")?
+                ws_best_effort(self.stream, &wire)
+            self.state = WsState.Failed
+            self.stream.close()
+            raise err

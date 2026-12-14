@@ -1,0 +1,136 @@
+from std import eprintln
+from std.args import read_args, parse_options
+from std.http import http_reason, response
+from std.io import write_line_fd
+from std.mem import StrBuf
+from std.net import TcpListener, TcpStream, poll
+from std.numbers import parse_int
+from std.time import monotonic_ns
+from control import control_file, should_stop
+from protocol import Query, complete, request_limit, text_type, ok
+from rules import Rule, cf_init as init_jit
+
+def usage() -> str:
+    return "usage: cfrules --rule FILE.cir [--port PORT] [--max-requests N] [--help]"
+
+class Options:
+    path: str
+    port: int
+    limit: int
+    help: bool
+
+def parse_cli(argv: &StrBuf) -> Options raises Error:
+    let opts = parse_options(argv, ["--help"], ["--rule", "--port", "--max-requests"])?
+    let path = opts.get_or("--rule", "")
+    let help = opts.contains("--help")
+    if not help and len(path) == 0:
+        raise Error(64, "--rule requires a trusted local CIR file")
+    let port_text = opts.get_or("--port", "0")
+    let port = 0
+    if not parse_int(&port_text, &mut port) or port_text[0] == '+' or port < 0 or port > 65535:
+        raise Error(64, "--port expects 0 to 65535")
+    let count = opts.get_or("--max-requests", "10000")
+    let limit = 0
+    if not parse_int(&count, &mut limit) or count[0] == '+' or limit < 1 or limit > 1000000:
+        raise Error(64, "--max-requests expects 1 to 1000000")
+    return Options(path=path, port=port, limit=limit, help=help)
+
+def handle(peer: TcpStream, active: Rule) -> str raises Error:
+    let deadline = monotonic_ns()? + 2000000000
+    let data = ""
+    while True:
+        let remaining = deadline - monotonic_ns()?
+        if remaining <= 0:
+            raise Error(1, "request timed out")
+        peer.set_timeout((remaining + 999999) // 1000000)?
+        let chunk = peer.read(request_limit - len(data))?
+        if len(chunk) == 0:
+            raise Error(400, "incomplete request")
+        data += chunk
+        if complete(&data)?:
+            break
+    let query = Query.parse(&data)?
+    if query.health:
+        return ok(&f"ok generation={active.generation}\n")?
+    let result = active.evaluate(query.value)?
+    return ok(&f"{result}\n")?
+
+def exchange(peer: TcpStream, active: Rule) -> void raises Error:
+    let reply = ""
+    try:
+        reply = handle(peer, active)
+    except Error as err:
+        if err.code < 400:
+            raise err
+        if err.code == 500:
+            eprintln(f"cfrules: rule failed: {err.note}")
+        let reason = http_reason(err.code)?
+        reply = response(err.code, text_type, &f"{reason}\n")?
+    peer.set_timeout(1000)?
+    peer.write_all(&reply)?
+
+def serve(opts: Options) -> int raises Error:
+    let signals = control_file()?
+    init_jit()
+    let active = Rule.load(&opts.path, 1)?
+    let listener = TcpListener.bind("127.0.0.1", opts.port)?
+    listener.set_nonblocking(True)?
+    let port = listener.port()?
+    let fds = new_buf(int, 2)
+    let interests = new_buf(int, 2)
+    let events = new_buf(int, 2)
+    fds[0] = signals.fd
+    fds[1] = listener.fd
+    interests[0] = 1
+    interests[1] = 1
+    write_line_fd(1, f"Listening on http://127.0.0.1:{port}")?
+    let served = 0
+    while served < opts.limit:
+        poll(&fds, &interests, &mut events, 2, 60000)?
+        if events[0] != 0:
+            if should_stop(signals.fd)?:
+                break
+            try:
+                let next = Rule.load(&opts.path, active.generation + 1)
+                active = take next
+                eprintln(f"cfrules: loaded generation={active.generation}")
+            except Error as err:
+                eprintln(f"cfrules: reload rejected, keeping generation={active.generation}: {err.note}")
+            continue
+        if (events[1] & 4) != 0:
+            raise Error(1, "listener failed")
+        if events[1] == 0:
+            continue
+        let peer = listener.try_accept()?
+        if peer.fd == -1:
+            continue
+        # Count even malformed and timed-out requests. Finish this exchange
+        # before processing a queued reload or shutdown signal.
+        served += 1
+        try:
+            peer.set_nonblocking(False)
+            exchange(peer, active)
+        except Error as err:
+            eprintln(f"cfrules: {err.note}")
+    eprintln(f"cfrules: stopped after {served} connections")
+    return 0
+
+def main() -> int:
+    try:
+        let argv = read_args()
+        let opts = parse_cli(&argv)
+        try:
+            if opts.help:
+                write_line_fd(1, usage())
+                write_line_fd(1, "Trusted Linux CIR up to 1 MiB exporting c def rule(x: int) -> int. Probe input: 0.")
+                write_line_fd(1, "127.0.0.1 only. Default port 0 selects a free port. Default limit 10000 connections.")
+                write_line_fd(1, "GET /health or POST /eval with one signed decimal i64. One request per connection.")
+                write_line_fd(1, "SIGHUP reloads the same path. SIGINT or SIGTERM stops after the current request.")
+                return 0
+            return serve(opts)
+        except Error as err:
+            eprintln(f"cfrules: {err.note}")
+            return 1
+    except Error as err:
+        eprintln(f"cfrules: {err.note}\n{usage()}")
+        return 64

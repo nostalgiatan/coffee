@@ -1,0 +1,147 @@
+# Linux-only self-contained peer. Bind before fork so no port is guessed
+# or shared with another test. Each case uses a fresh listener.
+from libc import fork, waitpid, _exit of c
+from std import eprintln, println
+from std.http_client import HttpHeaders, http_get, http_post, http_request
+from std.net import TcpListener, TcpStream
+from std.reactor import Reactor
+from std.strings import bytes_equal, str_matches_at
+from std.time import monotonic_ns
+
+def check_wire(peer: TcpStream, expected: &str) -> void raises Error:
+    let pos = 0
+    while pos < len(expected):
+        let data = peer.read(8192)?
+        if len(data) == 0 or not str_matches_at(expected, &data, pos):
+            raise Error(20, "wrong HTTP request bytes")
+        pos += len(data)
+
+def serve(listener: TcpListener, port: int, scenario: str, body: &str) -> void raises Error:
+    let reactor = Reactor.new(1)?
+    reactor.arm(0, listener.fd, 1, 0)?
+    if reactor.wait(5000)? != 1:
+        raise Error(21, "no loopback connection")
+    let peer = listener.accept()?
+    peer.set_timeout(5000)?
+    let fields = f" HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n"
+    if scenario == "binary POST":
+        let post = "POST /echo" + fields + "Content-Length: 1048576\r\nContent-Type: application/octet-stream\r\n\r\n" + body
+        check_wire(peer, &post)?
+        peer.write_all("HTTP/1.1 201 Created\r\nContent-Length: 1048576\r\n\r\n")?
+        peer.write_all(body)?
+    elif scenario == "chunked":
+        check_wire(peer, &("GET /custom" + fields + "X-Test: hello\r\n\r\n"))?
+        peer.write_all("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r")?
+        peer.write_all("\n\xff\0\r\n1\r\nz\r\n0\r\n\r\n")?
+    else:
+        check_wire(peer, &("GET /test?q=1" + fields + "\r\n"))?
+        if scenario == "EOF":
+            peer.write_all("HTTP/1.1 200 OK\r\n\r\nabc\0")?
+            return
+        if scenario == "truncation":
+            peer.write_all("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nxy")?
+            return
+        if scenario == "slow body":
+            # New bytes arrive more often than the timeout. Only a shared
+            # deadline closes this connection before all eight bytes arrive.
+            peer.write_all("HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n")?
+            reactor.arm(0, peer.fd, 1, 0)?
+            for i in 0..8:
+                if reactor.wait(60)? != 0:
+                    return
+                peer.write_all("x")?
+            return
+        if scenario == "oversize":
+            peer.write_all("HTTP/1.1 200 OK\r\nContent-Length: 18446744073709551617\r\n\r\n")?
+        else:
+            peer.write_all("HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno")?
+    # Framed responses must finish without waiting for the peer to close.
+    if len(peer.read(1)?) != 0:
+        raise Error(22, "trailing HTTP request bytes")
+
+def child(listener: TcpListener, port: int, scenario: str, body: &str) -> int:
+    try:
+        serve(listener, port, scenario, body)
+        return 0
+    except Error as err:
+        eprintln(err.note)
+        return 1
+
+def client(port: int, scenario: str, body: &str) -> bool raises Error:
+    if scenario == "binary POST":
+        let post = http_post("127.0.0.1", port, "/echo", "application/octet-stream", body, 5000)?
+        return post.status == 201 and bytes_equal(&post.body, body)
+    if scenario == "chunked":
+        let h = HttpHeaders.new()
+        h.add("X-Test", "hello")?
+        let custom = http_request("GET", "127.0.0.1", port, "/custom", h, "", 5000)?
+        return custom.status == 200 and bytes_equal(&custom.body, "\xff\0z")
+    if scenario == "truncation" or scenario == "slow body" or scenario == "oversize":
+        let code = 400
+        let timeout_ms = 5000
+        if scenario == "slow body":
+            code = 408
+            timeout_ms = 260
+        elif scenario == "oversize":
+            code = 413
+        try:
+            let bad = http_get("127.0.0.1", port, "/test?q=1", timeout_ms)
+            return False
+        except Error as err:
+            return err.code == code
+    let response = http_get("127.0.0.1", port, "/test?q=1", 5000)?
+    if scenario == "EOF":
+        return response.status == 200 and bytes_equal(&response.body, "abc\0")
+    return response.status == 404 and bytes_equal(&response.body, "no")
+
+def exchange(scenario: str, body: &str) -> bool raises Error:
+    let listener = TcpListener.bind("127.0.0.1", 0)?
+    listener.set_nonblocking(True)?
+    let port = listener.port()?
+    let pid = fork()
+    if pid < 0:
+        raise Error(23, "cannot fork loopback peer")
+    if pid == 0:
+        _exit(child(listener, port, scenario, body))
+    listener.close()
+    let ok = False
+    try:
+        ok = client(port, scenario, body)
+    except Error as err:
+        eprintln(err.note)
+    let status = new_buf(int, 1)
+    let result = waitpid(pid, buf_ptr(status), 0)
+    while result == -4:
+        result = waitpid(pid, buf_ptr(status), 0)
+    return result == pid and status[0] == 0 and ok
+
+def check_timeout() -> bool raises Error:
+    # The kernel can queue the connection but nobody will send a response.
+    let listener = TcpListener.bind("127.0.0.1", 0)?
+    let port = listener.port()?
+    let start = monotonic_ns()?
+    try:
+        let bad = http_get("127.0.0.1", port, "/", 40)
+        return False
+    except Error as err:
+        let elapsed = monotonic_ns()? - start
+        return err.code == 408 and elapsed >= 40000000 and elapsed < 5000000000
+
+def unexpected(err: Error) -> int:
+    eprintln(err.note)
+    return 10
+
+@catch(unexpected)
+def main() -> int:
+    let body = str_alloc(1048576)
+    for i in 0..len(body):
+        str_put(body, i, i & 255)
+    let cases = ["GET", "binary POST", "chunked", "EOF", "truncation", "oversize", "slow body"]
+    for i in 0..len(cases):
+        if not exchange(cases[i], &body):
+            eprintln(f"HTTP loopback failed for {cases[i]}")
+            return i + 1
+    if not check_timeout():
+        return 8
+    println("HTTP loopback passed: GET, binary POST, chunked, EOF, truncation, oversize, slow body, idle timeout")
+    return 0

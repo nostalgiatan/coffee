@@ -1,0 +1,279 @@
+from std.http_client import HttpHeaders, HttpResponseParser, build_request, parse_response
+from std.http_client import http_get, http_post
+from std.http import parse_request
+from std.strings import bytes_equal, str_slice
+from std import eprintln
+
+def reject_build(method: str, host: str, target: str, headers: HttpHeaders, body: &str, code: int) -> bool:
+    try:
+        let unexpected = build_request(method, host, target, headers, body)
+        return False
+    except Error as err:
+        return err.code == code
+
+def reject_field(name: str, value: str, code: int) -> bool:
+    let h = HttpHeaders.new()
+    try:
+        h.add(name, value)
+        return False
+    except Error as err:
+        return err.code == code and h.names.length() == 0 and h.values.length() == 0
+
+def check_build() -> int raises Error:
+    let h = HttpHeaders.new()
+    let get = build_request("GET", "example.test:443", "/q?a=%20", h, "")?
+    if not bytes_equal(&get, "GET /q?a=%20 HTTP/1.1\r\nHost: example.test:443\r\nConnection: close\r\n\r\n"):
+        return 1
+    let bad_methods = ["", "PUT", "get", "GET\0", "POST\r\nX:"]
+    for i in 0..len(bad_methods):
+        if not reject_build(bad_methods[i], "x", "/", h, "", 400):
+            return 2
+    if not reject_build("GET", "x", "/", h, "\0", 400):
+        return 3
+    let bad_hosts = ["", "a b", "x\0", "x:65536", "user@x", "x\r\nX: bad"]
+    for i in 0..len(bad_hosts):
+        if not reject_build("GET", bad_hosts[i], "/", h, "", 400):
+            return 4
+    let bad_targets = ["", "a", "/a b", "/%0", "/#f", "/\0", "/\r\nHost:x"]
+    for i in 0..len(bad_targets):
+        if not reject_build("GET", "x", bad_targets[i], h, "", 400):
+            return 5
+    let names = ["", "a:b", "a b", "a\tb", "Name\n", "Name\0", "Name\xff"]
+    for i in 0..len(names):
+        if not reject_field(names[i], "x", 400):
+            return 6
+    let values = ["x\r\ny: 0", "x\ry", "x\n", "x\0", "\x1f", "a\x7f"]
+    for i in 0..len(values):
+        if not reject_field("X", values[i], 400):
+            return 7
+    let controls = ["hoST", "CONTENT-Length", "Transfer-Encoding", "connection", "Upgrade", "trailer", "TE", "Expect", "Keep-Alive", "Proxy-Connection"]
+    for i in 0..len(controls):
+        let bad = HttpHeaders.new()
+        bad.add(controls[i], "0")?
+        if not reject_build("POST", "x", "/", bad, "a", 400):
+            return 8
+    h.add("Content-Type", "application/octet-stream")?
+    h.add("X-Test", "a\tb")?
+    let data = "a\0\xff\r\n\r\n"
+    let post = build_request("POST", "x", "/echo", h, &data)?
+    let req = parse_request(&post)?
+    if req.method != "POST" or req.target != "/echo" or req.keep_alive or not bytes_equal(&req.body, &data):
+        return 9
+    let empty = build_request("POST", "x", "/", HttpHeaders.new(), "")?
+    if not bytes_equal(&empty, "POST / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"):
+        return 10
+    # The builder rechecks values even if public storage was modified.
+    h.values.items[1] = "ok\r\nHost: injected"
+    if not reject_build("GET", "x", "/", h, "", 400):
+        return 11
+    return 0
+
+def check_arguments() -> int:
+    let timeouts = [-1, 0, 2147483648]
+    for i in 0..len(timeouts):
+        try:
+            let unexpected = http_get("127.0.0.1", 80, "/", timeouts[i])
+            return 12
+        except Error as err:
+            if err.code != 1:
+                return 13
+    try:
+        let unexpected = http_get("127.0.0.1", 0, "/", 100)
+        return 14
+    except Error as err:
+        if err.code != 1:
+            return 15
+    try:
+        let unexpected = http_get("127.0.0.01", 80, "/", 100)
+        return 16
+    except Error as err:
+        if err.code != 1:
+            return 17
+    try:
+        let unexpected = http_post("127.0.0.1", 80, "/", "bad\r\nX: y", "abc", 100)
+        return 18
+    except Error as err:
+        if err.code != 400:
+            return 19
+    return 0
+
+def reject_response(data: &str, code: int) -> bool:
+    try:
+        let unexpected = parse_response(data)
+        return False
+    except Error as err:
+        return err.code == code
+
+def check_fragments(wire: &str, status: int, body: &str) -> bool raises Error:
+    let p = HttpResponseParser.new()
+    if p.feed("")?:
+        return False
+    # Every strict prefix must still be incomplete on EOF.
+    for i in 0..len(wire):
+        let prefix = str_slice(wire, 0, i)
+        if not reject_response(&prefix, 400):
+            return False
+        let part = str_slice(wire, i, i + 1)
+        if p.feed(&part)? != (i + 1 == len(wire)):
+            return False
+    let result = p.finish()?
+    if result.status != status or not bytes_equal(&result.body, body):
+        return False
+    try:
+        p.feed("\0")
+        return False
+    except Error as err:
+        if err.code != 400:
+            return False
+    try:
+        let unexpected = p.finish()
+        return False
+    except Error as err:
+        return err.code == 400
+
+def check_responses() -> int raises Error:
+    let fixed = "HTTP/1.1 404 Not Found\r\ncOnTeNT-LeNgTh:\t005 \r\nX-Test: one\t \r\nx-test: two\r\n\r\n\0\xff\r\nz"
+    if not check_fragments(&fixed, 404, "\0\xff\r\nz")?:
+        return 20
+    let r = parse_response(&fixed)?
+    if r.headers.get("X-TEST") != "one" or r.headers.get("missing") != "" or r.headers.get("Content-Length") != "005":
+        return 21
+    if r.headers.names.length() != 3 or r.headers.values.get(2) != "two":
+        return 22
+    let interim = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nX-Hint: x\r\n\r\n"
+    let chunked = interim + "HTTP/1.1 201 \r\nTransfer-Encoding:\tChUnKeD\r\n\r\n02;foo;bar=\"a\\\"b\"\r\nx\0\r\nA ; x = tok\r\n123456789\xff\r\n0\r\nX-Trailer: ignored\r\n\r\n"
+    if not check_fragments(&chunked, 201, "x\0123456789\xff")?:
+        return 23
+    let chunks = parse_response(&chunked)?
+    if chunks.headers.names.length() != 1 or chunks.headers.get("transfer-encoding") != "ChUnKeD":
+        return 24
+    if not check_fragments("HTTP/1.1 204 No Content\r\n\r\n", 204, "")?:
+        return 25
+    if not check_fragments("HTTP/1.1 304 Not Modified\r\nContent-Length: 99\r\n\r\n", 304, "")?:
+        return 26
+    if not check_fragments("HTTP/1.1 500 Failed\r\nContent-Length: 0\r\n\r\n", 500, "")?:
+        return 27
+    if not check_fragments("HTTP/1.1 205 Reset\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 205, "")?:
+        return 95
+    let p = HttpResponseParser.new()
+    if p.feed("HTTP/1.1 503 Busy\r\nConnection: close\r\n\r\nabc")? or p.feed("\0\xff")?:
+        return 28
+    let closed = p.finish()?
+    if closed.status != 503 or not bytes_equal(&closed.body, "abc\0\xff"):
+        return 29
+    return 0
+
+# Invalid framing must fail during feed, without waiting for EOF.
+def reject_feed(data: &str, code: int) -> bool:
+    let parser = HttpResponseParser.new()
+    try:
+        parser.feed(data)
+        return False
+    except Error as err:
+        return err.code == code
+
+def check_malformed() -> int:
+    let status = [
+        "HTTP/1.0 200 OK", "HTTP/2 200 OK", "HTTP/1.1 099 OK", "HTTP/1.1 600 OK",
+        "HTTP/1.1 -10 OK", "HTTP/1.1 200", "HTTP/1.1 2000 OK", "HTTP/1.1 200\tOK",
+        "HTTP/1.1 20X OK", "HTTP/1.1 200 \0", "HTTP/1.1 101 Switching Protocols"
+    ]
+    for i in 0..len(status):
+        if not reject_feed(&(status[i] + "\r\n\r\n"), 400):
+            return 30 + i
+    let start = "HTTP/1.1 200 OK\r\n"
+    let fields = [
+        " folded", ": y", "a : y", "x:\0", "x:\x7f", "x:\nx: y", "x:\rX: y",
+        "Content-Length:", "Content-Length: -1", "Content-Length: +3", "Content-Length: 1,1",
+        "Content-Length: 0\r\nCONTENT-LENGTH: 0", "Content-Length: 1\r\nContent-Length: 0",
+        "Content-Length: 0\r\nTransfer-Encoding: chunked", "TRANSFER-ENCODING: chunked\r\ncontent-length: 0",
+        "Transfer-Encoding: gzip, chunked", "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked",
+        "Connection:", "Connection: keep-alive, close x"
+    ]
+    for i in 0..len(fields):
+        if not reject_feed(&(start + fields[i] + "\r\n\r\n"), 400):
+            return 45 + i
+    let framed = [
+        "HTTP/1.1 200 OK\n\n", "HTTP/1.1 200 OK\rX", "HTTP/1.1 204 OK\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 204 OK\r\n\r\nx", "HTTP/1.1 100 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nxy", "HTTP/1.1 304 OK\r\n\r\nx",
+        "HTTP/1.1 205 Reset\r\nContent-Length: 2\r\n\r\n", "HTTP/1.1 205 Reset\r\n\r\nx",
+        "HTTP/1.1 205 Reset\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n"
+    ]
+    for i in 0..len(framed):
+        if not reject_feed(&framed[i], 400):
+            return 65 + i
+    let chunked = start + "Transfer-Encoding: chunked\r\n\r\n"
+    let bad_chunks = [
+        "", "-1", "g", " 1", "0x1", "1;", "1;=a", "1;foo=", "1;x=\"abc", "1;x=\"a\"b",
+        "1;foo=\"abc\\", "1\r\nx!", "1\r\nx\n", "1\r\nx\rX", "0\r\nbad", "0\r\nContent-Length: 0",
+        "0\r\nTransfer-Encoding: chunked", "0\r\n\r\njunk"
+    ]
+    for i in 0..len(bad_chunks):
+        if not reject_feed(&(chunked + bad_chunks[i] + "\r\n\r\n"), 400):
+            return 75 + i
+    return 0
+
+def check_limits() -> int raises Error:
+    let start = "HTTP/1.1 200 OK\r\nContent-Length: "
+    if not reject_feed(&(start + "18446744073709551617\r\n"), 413):
+        return 100
+    if not reject_feed(&(start + "1048577\r\n"), 413):
+        return 101
+    let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+    if not reject_feed(&(chunked + "FFFFFFFFFFFFFFFFF\r\n"), 413):
+        return 102
+    if not reject_feed(&(chunked + "1\r\nx\r\n100000\r\n"), 413):
+        return 103
+    let fields = start + "1048576\r\nX: "
+    let padding = str_alloc(16384 - len(fields) - 4)
+    for i in 0..len(padding):
+        str_put(padding, i, 'x')
+    let body = str_alloc(1048576)
+    for i in 0..len(body):
+        str_put(body, i, i & 255)
+    let full = fields + padding + "\r\n\r\n" + body
+    let result = parse_response(&full)?
+    if not bytes_equal(&result.body, &body):
+        return 104
+    if not reject_feed(&(fields + padding + "x\r\n\r\n"), 431):
+        return 105
+    if not reject_feed(&("HTTP/1.1 100 OK\r\n\r\n" + full), 431):
+        return 106
+    if not reject_feed(&(chunked + "0\r\nX: " + padding + "xxxxxxxxxxxxxxxx\r\n\r\n"), 431):
+        return 107
+    if not reject_feed(&(fields + padding + "abcd"), 431):
+        return 112
+    let ext = chunked + "1;x=" + padding + padding + padding + padding + padding
+    if not reject_feed(&ext, 431):
+        return 108
+    let over = body + "x"
+    if not reject_feed(&("HTTP/1.1 200 OK\r\n\r\n" + over), 413):
+        return 109
+    let h = HttpHeaders.new()
+    if not reject_build("POST", "x", "/", h, &over, 413) or not reject_field("X", full, 431):
+        return 110
+    h.add("X", padding)?
+    if not reject_build("GET", "x", "/", h, "", 431):
+        return 111
+    return 0
+
+def unexpected(err: Error) -> int:
+    eprintln(f"unexpected HTTP client error {err.code}: {err.note}")
+    return 120
+
+@catch(unexpected)
+def main() -> int:
+    let status = check_build()
+    if status != 0:
+        return status
+    status = check_arguments()
+    if status != 0:
+        return status
+    status = check_responses()
+    if status != 0:
+        return status
+    status = check_malformed()
+    if status != 0:
+        return status
+    return check_limits()

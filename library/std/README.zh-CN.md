@@ -121,9 +121,19 @@ target/loopback
 
 见[服务端事件循环](../../apps/cfserver/src/connections.cf)与[定时器和回环测试](tests/test_reactor.cf)。
 
+### 异步任务
+
+[std.tasks](src/tasks.cf) 基于 `Reactor` 在单线程上协作调度任务。阻塞调用会让所有任务停顿。`async def` 和 `await` 的用法见[异步任务参考](../../docs/reference/async.zh-CN.md)。
+
+1. 用正容量调用 `Scheduler.new(capacity)?`，再用 `scheduler.spawn(step, value)?` 获取任务 ID。`step` 的类型为 `def(&mut Task) -> int`，`task.value` 的初值为 `value`。
+2. 每次 `scheduler.tick(max_ms)?` 对每个就绪任务最多执行一段，返回实际执行的段数。`max_ms` 限制等待事件的时间。`scheduler.run()?` 持续调度，直到没有活动任务。
+3. 用 `scheduler.result(id)?` 获取整数结果，或用 `scheduler.cancel(id)?` 取消活动任务。已完成和已取消的任务仍占用槽位。没有活动任务时可用 `scheduler.reset()?` 释放槽位，所有旧 ID 随之失效。
+
+用 `await yield_now()` 让出本轮执行机会，用 `await delay(ms)` 休眠。`readable(fd, ms)` 和 `writable(fd, ms)` 借用套接字直到任务恢复或取消，期间应保持套接字打开并使用非阻塞 I/O。超时从挂起时算起。用 `task.events` 检查事件循环的各标志位，包括超时（8）。执行 `await join_task(id)` 后，先检查 `task.events` 是否为 4（目标任务已取消），再读取 `task.joined` 中的结果。如果循环等待导致所有活动任务都在等待其他任务结束，调度器报告错误码 4。
+
 ### HTTP
 
-[std.http](src/http.cf) 解析 HTTP/1.1 请求并构造带长度的响应。请求行和头部共限 16 KiB，正文限 1 MiB。要求 CRLF、以 `/` 开头的请求目标和唯一有效的 Host。正文按字节计数。拒绝重复 Content-Length、Transfer-Encoding 及非法控制字符。HTTP/1.1 默认允许复用。所有 `Connection` 字段按逗号分隔，忽略大小写，空项或非法项返回 400。`close` 或 `upgrade` 选项、独立的 `Upgrade` 头均禁止复用。不支持 TLS 和分块传输。
+[std.http](src/http.cf) 解析 HTTP/1.1 请求并构造带长度的响应。请求行和头部共限 16 KiB，正文限 1 MiB。要求 CRLF、以 `/` 开头的请求目标和唯一有效的 Host。正文按字节计数。拒绝重复 Content-Length、Transfer-Encoding 及非法控制字符。HTTP/1.1 默认允许复用。所有 `Connection` 字段按逗号分隔，忽略大小写，空项或非法项返回 400。`close` 或 `upgrade` 选项、独立的 `Upgrade` 头均禁止复用。该解析器拒绝分块请求正文。
 
 | 调用 | 结果 |
 |---|---|
@@ -133,7 +143,35 @@ target/loopback
 | `response_for(status, content_type, &body, keep_alive)?` | 仅在请求与服务端都允许复用时选 `keep-alive`，否则选 `close` |
 | `response(status, content_type, &body)?` | 返回含长度和 `Connection: close` 的响应，支持 200、400、404、405、413、431、500 |
 
-[cfserver](../../apps/cfserver/README.zh-CN.md) 展示如何限制接收时间、拼接分片并处理二进制正文。[阻塞 TCP 测试](tests/test_net.cf)和 `tests/test_net_async.cf` 需要允许本机回环连接。后者覆盖写入背压、连接被拒和发送端关闭后读完缓冲数据等情况。[HTTP 测试](tests/test_http.cf) 无需联网。运行命令见[定向测试](#定向测试)。
+[cfserver](../../apps/cfserver/README.zh-CN.md) 是本机回环 HTTP 示例，展示如何限制接收时间、拼接分片并处理二进制正文。它只提供明文 HTTP，不提供 WebSocket 端点。[阻塞 TCP 测试](tests/test_net.cf)和 `tests/test_net_async.cf` 需要允许本机回环连接。后者覆盖写入背压、连接被拒和发送端关闭后读完缓冲数据等情况。[HTTP 测试](tests/test_http.cf) 无需联网。运行命令见[定向测试](#定向测试)。
+
+### HTTP 客户端
+
+[std.http_client](src/http_client.cf) 每条连接同步发送一个 HTTP/1.1 请求。传入点分十进制 IPv4 地址和以 `/` 开头的请求目标。客户端根据地址和端口生成 `Host`，不解析域名，也不跟随重定向。连接、写入和读取共用一个正数 `timeout_ms`。
+
+| 调用 | 请求 |
+|---|---|
+| `http_get(ip, port, target, timeout_ms)?` | 无正文的 GET |
+| `http_post(ip, port, target, content_type, &body, timeout_ms)?` | 带媒体类型和正文字节数的 POST |
+| `http_request(method, ip, port, target, headers, &body, timeout_ms)?` | 用 `HttpHeaders.new()` 和 `headers.add(name, value)?` 为 GET 或 POST 添加自定义字段。`Host`、消息定界和连接字段由客户端控制。 |
+
+4xx 和 5xx 响应也通过 `HttpResponse.status` 判断。`headers.get(name)` 忽略大小写，返回首个匹配值。`body` 保存解码后的字节。客户端支持按 `Content-Length`、分块传输或正常 EOF 确定响应正文边界，拒绝长度冲突和协议切换（101）。请求和响应的正文各限 1 MiB，头部各限 16 KiB。临时响应和尾部字段计入响应头部上限。分块格式开销另限 64 KiB。
+
+使用其他传输方式时，可调用 `build_request(method, host, target, headers, &body)?` 和 `parse_response(&bytes)?`。分段接收时，用 `HttpResponseParser.new()` 创建解析器，逐段调用 `parser.feed(&bytes)?`。仅在返回 `True` 或收到正常 EOF 后调用 `parser.finish()?`。
+
+### 可选的 TLS 和 HTTPS
+
+独立的 [TLS 包](../tls/README.zh-CN.md) 需要 Linux LP64 和系统 OpenSSL 3。从 [tls](../tls/src/tls.cf) 导入 `TlsStream`。先为已连接的阻塞式 `TcpStream` 设置单次收发超时，再交给 `TlsStream.client(take tcp, server_name, ca_file)?` 或 `TlsStream.server(take tcp, chain_file, key_file)?`。两端都要求 TLS 1.2 或更高版本。服务端使用 PEM 证书链和匹配的未加密 PEM 私钥，不认证客户端。用 `read(limit)?`、`write_all(&data)?` 和 `close()` 操作流。单次最多读取 16 KiB，空串表示收到 TLS `close_notify`。未收到该通知就遇到 TCP EOF 时报告错误码 24。
+
+从 [https](../tls/src/https.cf) 导入 `https_get(ip, port, name, ca_file, target, timeout_ms)` 或 `https_request(method, ip, port, name, ca_file, target, headers, &body, timeout_ms)`。两者都返回 HTTP 客户端的 `HttpResponse`。HTTPS 在阻塞握手、写入和每次读取前，用剩余时间设置套接字超时。IPv4 地址用于连接，`name` 用于生成 `Host` 和校验证书身份。TLS 和 HTTPS 客户端都验证证书链。传入 ASCII 域名时发送 SNI 并校验 DNS SAN，传入 IPv4 地址时校验 IP SAN，不发送 SNI。`ca_file` 为空串时使用 OpenSSL 默认信任路径，指定 PEM 文件时只信任该文件中的证书。
+
+### WebSocket 服务端
+
+[std.websocket](src/websocket.cf) 在阻塞式 TCP 上处理 WebSocket 版本 13。先设置超时，再调用 `WebSocket.accept(take stream)?`。如果 HTTP 处理程序已预读数据，调用 `WebSocket.upgrade(take stream, take buffered)?`，传入从 `GET` 开始的全部字节，包括后续帧。应用应在升级前检查路径、`Origin` 和凭据。模块不协商子协议或扩展，也不提供 WSS 或客户端握手。
+
+- `socket.receive()?` 返回含 `opcode`、`fin` 和 `payload` 的 `WsFrame`。它重组文本和二进制消息，跨文本分片校验 UTF-8，单独返回控制帧。返回事件前已应答 Ping 并处理对端的 Close。
+- 用 `send_text(&text)?`、`send_binary(&data)?` 或 `send(opcode, fin, &payload)?` 发送数据。每条消息限 1 MiB。`ping(&data)?` 等控制帧不可分片，载荷限 125 字节。调用 `close(code, &reason)?` 后继续接收，直到收到对端的 Close。
+- 手动处理时，`upgrade_response(&request)?` 只接受一个完整的无正文 GET。客户端帧未收齐时 `frame_size(&bytes, True)?` 返回 -1。给 `decode_frame(&frame, True)?` 传入恰好一个带掩码的帧，回复时用 `encode_frame(opcode, fin, &payload, "")?` 传入空掩码。
 
 ## 时间、环境和编码
 

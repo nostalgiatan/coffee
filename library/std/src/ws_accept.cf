@@ -1,0 +1,64 @@
+from std.encoding import base64_decode, base64_encode
+
+def ws_rol(x: int, bits: int) -> int:
+    return ((x << bits) & 0xffffffff) | (x >> (32 - bits))
+
+# RFC 6455 section 4.2.2 only. SHA-1 here proves receipt of the challenge,
+# provides no authentication and is restricted to the fixed 60-byte input.
+def ws_accept_key(key: &str) -> str raises Error:
+    if len(key) != 24:
+        raise Error(400, "invalid Sec-WebSocket-Key length")
+    try:
+        let nonce = base64_decode(key)
+        if len(nonce) != 16:
+            raise Error(400, "invalid nonce length")
+    except Error as err:
+        raise Error(400, "invalid Sec-WebSocket-Key")
+
+    # Hash the encoded key, including its padding. The marker starts word
+    # 15 of block zero and the 480-bit length ends block one.
+    let challenge = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    let h = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]
+    let w = new_buf(int, 80)
+    for block in 0..2:
+        for i in 0..15:
+            w[i] = 0
+            if block == 0:
+                for j in 0..4:
+                    w[i] = (w[i] << 8) | int(challenge[4 * i + j])
+        w[15] = 0x80000000
+        if block == 1:
+            w[15] = 480
+        for i in 16..80:
+            w[i] = ws_rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1)
+        let a = h[0]
+        let b = h[1]
+        let c = h[2]
+        let d = h[3]
+        let e = h[4]
+        for i in 0..80:
+            let f = b ^ c ^ d
+            let k = 0xca62c1d6
+            if i < 20:
+                f = (b & c) | ((~b) & d)
+                k = 0x5a827999
+            elif i < 40:
+                k = 0x6ed9eba1
+            elif i < 60:
+                f = (b & c) | (b & d) | (c & d)
+                k = 0x8f1bbcdc
+            let next = (ws_rol(a, 5) + f + e + k + w[i]) & 0xffffffff
+            e = d
+            d = c
+            c = ws_rol(b, 30)
+            b = a
+            a = next
+        h[0] = (h[0] + a) & 0xffffffff
+        h[1] = (h[1] + b) & 0xffffffff
+        h[2] = (h[2] + c) & 0xffffffff
+        h[3] = (h[3] + d) & 0xffffffff
+        h[4] = (h[4] + e) & 0xffffffff
+    let digest = str_alloc(20)
+    for i in 0..20:
+        str_put(digest, i, (h[i // 4] >> (24 - (i % 4) * 8)) & 255)
+    return base64_encode(&digest)

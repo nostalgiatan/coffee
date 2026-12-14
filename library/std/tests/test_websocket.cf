@@ -1,0 +1,398 @@
+from std import eprintln
+from std.net import TcpListener, TcpStream
+from std.strings import bytes_equal, str_slice, replace
+from std.websocket import WebSocket, WsState, WsFrame, ws_message_limit
+from std.websocket import upgrade_response, encode_frame, decode_frame, frame_size
+from std.websocket import ws_text, ws_binary, ws_close, ws_ping, ws_pong, ws_continuation
+
+def ws_request() -> str:
+    return "GET /chat HTTP/1.1\r\nHost: server.example.com\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: http://example.com\r\nSec-WebSocket-Protocol: chat, superchat\r\nSec-WebSocket-Version: 13\r\n\r\n"
+
+def ws_reply() -> str:
+    return "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+
+def check_handshake() -> int raises Error:
+    let request = ws_request()
+    let response = upgrade_response(&request)?
+    if not bytes_equal(&response, &ws_reply()):
+        return 1
+    let alternate = replace(&request, "dGhlIHNhbXBsZSBub25jZQ==", "x3JJHMbDL1EzLkh9GBhXDw==")
+    let expected = replace(&ws_reply(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "HSmrc0sMlYUkAGmm5OPpG2HaGWk=")
+    let second = upgrade_response(&alternate)?
+    if not bytes_equal(&second, &expected):
+        return 14
+    return 0
+
+def check_vectors() -> int raises Error:
+    let hello = "\x81\x05Hello"
+    let masked = "\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58"
+    let wire = encode_frame(ws_text, True, "Hello", "\x37\xfa\x21\x3d")?
+    if not bytes_equal(&wire, &masked):
+        return 10
+    let frame = decode_frame(&masked, True)?
+    if not frame.fin or frame.opcode != ws_text or frame.payload != "Hello":
+        return 11
+    let reply = encode_frame(frame.opcode, frame.fin, &frame.payload, "")?
+    if not bytes_equal(&reply, &hello):
+        return 12
+    let pong = encode_frame(ws_pong, True, "Hello", "\x37\xfa\x21\x3d")?
+    if not bytes_equal(&pong, "\x8a\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58"):
+        return 13
+    return 0
+
+def receives(stream: TcpStream, expected: &str) -> bool raises Error:
+    let pos = 0
+    while pos < len(expected):
+        let chunk = stream.read(len(expected) - pos)?
+        if len(chunk) == 0:
+            return False
+        for i in 0..len(chunk):
+            if chunk[i] != expected[pos + i]:
+                return False
+        pos += len(chunk)
+    return True
+
+def event_is(event: WsFrame, opcode: int, data: &str) -> bool:
+    return event.fin and event.opcode == opcode and bytes_equal(&event.payload, data)
+
+def rejects_send(mut socket: WebSocket, opcode: int, fin: bool, data: &str, code: int) -> bool:
+    try:
+        socket.send(opcode, fin, data)
+    except Error as err:
+        return err.code == code
+    return False
+
+def rejects_receive(mut socket: WebSocket, code: int) -> bool:
+    try:
+        let unexpected = socket.receive()
+    except Error as err:
+        return err.code == code
+    return False
+
+# Fixed keys in tests only. Split a scalar across three fragments with
+# intervening controls, and pipeline the first frames behind the upgrade.
+def check_loopback(listener: TcpListener) -> int raises Error:
+    let client = TcpStream.connect("127.0.0.1", listener.port()?)?
+    let peer = listener.accept()?
+    client.set_timeout(2000)?
+    peer.set_timeout(2000)?
+    let first = encode_frame(ws_text, False, "a\xe2", "abcd")?
+    let ping = encode_frame(ws_ping, True, "P\0", "1234")?
+    let middle = encode_frame(ws_continuation, False, "\x98", "wxyz")?
+    let pong = encode_frame(ws_pong, True, "Q", "4567")?
+    let last = encode_frame(ws_continuation, True, "\x95b", "4321")?
+    let close = encode_frame(ws_close, True, "\x03\xe8bye", "mask")?
+    let batch = ws_request() + first + ping + middle + pong + last + close
+    client.write_all(&batch)?
+    let socket = WebSocket.accept(take peer)?
+    if socket.state != WsState.Open or not receives(client, &ws_reply())?:
+        return 100
+    let one = socket.receive()?
+    if not event_is(one, ws_ping, "P\0") or not receives(client, "\x8a\x02P\0")?:
+        return 101
+    let two = socket.receive()?
+    if not event_is(two, ws_pong, "Q"):
+        return 102
+    let three = socket.receive()?
+    if not event_is(three, ws_text, "a☕b"):
+        return 103
+    socket.send_text(&three.payload)?
+    socket.send_binary("\0\xff")?
+    if not receives(client, "\x81\x05a☕b\x82\x02\0\xff")?:
+        return 104
+    let end = socket.receive()?
+    if end.opcode != ws_close or end.close_code() != 1000 or end.close_reason() != "bye":
+        return 105
+    if socket.state != WsState.Closed or not receives(client, "\x88\x05\x03\xe8bye")?:
+        return 106
+    if not rejects_send(socket, ws_text, True, "late", 1002) or not rejects_receive(socket, 1006):
+        return 107
+    if len(client.read(1)?) != 0:
+        return 108
+    return 0
+
+def handshake_rejects(data: &str, code: int) -> bool:
+    try:
+        let reply = upgrade_response(data)
+    except Error as err:
+        return err.code == code
+    return False
+
+def check_headers() -> int raises Error:
+    let raw = ws_request()
+    let options = replace(&raw, "Connection: Upgrade", "Connection: foo\r\nconnection:\tkeep-alive, UPgrade ")
+    let mixed = replace(&options, "Upgrade: websocket", "UPgrade: h2c/1, WebSocket\t")
+    let response = upgrade_response(&mixed)?
+    if not bytes_equal(&response, &ws_reply()):
+        return 2
+    if not handshake_rejects(&replace(&raw, "13\r\n", "12\r\n"), 426):
+        return 3
+    let remove = [
+        "GET ", "Host: server.example.com\r\n", "Upgrade: websocket\r\n", "Connection: Upgrade\r\n",
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n", "Sec-WebSocket-Version: 13\r\n"
+    ]
+    for i in 0..len(remove):
+        if not handshake_rejects(&replace(&raw, &remove[i], ""), 400):
+            return 4
+    let keys = ["", "AAAA", "dGhlIHNhbXBsZSBub25jZQ=A", "dGhlIHNhbXBsZSBub25jZR==",
+                "dGhlIHNhbXBsZSBub25jZQAA", "!GhlIHNhbXBsZSBub25jZQ=="]
+    for i in 0..len(keys):
+        if not handshake_rejects(&replace(&raw, "dGhlIHNhbXBsZSBub25jZQ==", &keys[i]), 400):
+            return 5
+    let extra = [
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "SEC-WEBSOCKET-Version: 13",
+        "Connection: close", "Content-Length: 1", "Transfer-Encoding: chunked", "Host: x"
+    ]
+    for i in 0..len(extra):
+        let malformed = replace(&raw, "\r\n\r\n", &("\r\n" + extra[i] + "\r\n\r\n"))
+        if not handshake_rejects(&malformed, 400):
+            return 6
+    let invalid = ["websocket2", "websocket/1", "websocket, ", "websocket x", "fake,websocket,foo/"]
+    for i in 0..len(invalid):
+        if not handshake_rejects(&replace(&raw, "websocket", &invalid[i]), 400):
+            return 7
+    if not handshake_rejects(&replace(&raw, "Connection: Upgrade", "Connection: X-Upgrade"), 400):
+        return 8
+    if not handshake_rejects(&(raw + "X"), 400) or not handshake_rejects(&replace(&raw, "GET ", "POST "), 400):
+        return 9
+    return 0
+
+def rejects_frame(data: &str, masked: bool, code: int) -> bool:
+    try:
+        let frame = decode_frame(data, masked)
+    except Error as err:
+        return err.code == code
+    return False
+
+def rejects_encode(opcode: int, fin: bool, data: &str, mask: &str, code: int) -> bool:
+    try:
+        let wire = encode_frame(opcode, fin, data, mask)
+    except Error as err:
+        return err.code == code
+    return False
+
+def check_lengths() -> int raises Error:
+    let sizes = [0, 1, 125, 126, 256, 65535, 65536, ws_message_limit]
+    let heads = ["\x82\x00", "\x82\x01", "\x82\x7d", "\x82\x7e\x00\x7e", "\x82\x7e\x01\x00",
+                 "\x82\x7e\xff\xff", "\x82\x7f\0\0\0\0\0\x01\0\0", "\x82\x7f\0\0\0\0\0\x10\0\0"]
+    for i in 0..len(sizes):
+        let data = str_alloc(sizes[i])
+        for j in 0..len(data):
+            str_put(data, j, j & 255)
+        let wire = encode_frame(ws_binary, True, &data, "")?
+        let prefix = str_slice(&wire, 0, len(heads[i]))
+        if not bytes_equal(&prefix, &heads[i]) or len(wire) != len(prefix) + len(data):
+            return 20 + i
+        let masked = encode_frame(ws_binary, True, &data, "\0\xff\x01X")?
+        let frame = decode_frame(&masked, True)?
+        if not event_is(frame, ws_binary, &data):
+            return 30 + i
+        for j in 0..len(prefix) + 4:
+            let part = str_slice(&masked, 0, j)
+            if frame_size(&part, True)? != -1 or not rejects_frame(&part, True, 1002):
+                return 40 + i
+        if frame_size(&str_slice(&masked, 0, len(masked) - 1), True)? != -1:
+            return 50 + i
+    let pipeline = "\x01\x03Hel\x80\x02lo"
+    if frame_size(&pipeline, False)? != 5 or not rejects_frame(&pipeline, False, 1002):
+        return 58
+    if not rejects_encode(ws_binary, True, &str_alloc(ws_message_limit + 1), "", 1009):
+        return 59
+    return 0
+
+def check_invalid() -> int raises Error:
+    let invalid = [
+        "\x81", "\xc1\0", "\xa1\0", "\x91\0", "\x83\0", "\x8f\0", "\x09\0", "\x08\0",
+        "\x89\x7e\0\x7e", "\x8a\x7f", "\x82\x7e\0\x7d", "\x82\x7f\0\0\0\0\0\0\xff\xff",
+        "\x82\x7f\x80\0\0\0\0\0\0\0", "\x88\x01a", "\x88\x02\x03\xe7", "\x88\x02\x03\xec",
+        "\x88\x02\x03\xed", "\x88\x02\x03\xee", "\x88\x02\x03\xf7", "\x88\x02\x07\xd0",
+        "\x88\x02\x13\x88", "\x81\x80mask"
+    ]
+    for i in 0..len(invalid):
+        if not rejects_frame(&invalid[i], False, 1002):
+            return 60 + i
+    if not rejects_frame("\x82\x7f\x7f\xff\xff\xff\xff\xff\xff\xff", False, 1009):
+        return 82
+    if not rejects_frame("\x81\0", True, 1002) or not rejects_encode(ws_text, True, "x", "abc", 1002):
+        return 83
+    if not rejects_encode(ws_ping, True, &str_alloc(126), "", 1002) or not rejects_encode(ws_close, False, "", "", 1002):
+        return 84
+    let invalid_text = [
+        "\x80", "\xc0\x80", "\xc1\xbf", "\xc2", "\xe0\x9f\xbf", "\xed\xa0\x80", "\xe2\x98",
+        "\xf0\x8f\xbf\xbf", "\xf4\x90\x80\x80", "\xf5\x80\x80\x80", "\xff", "\xe2x\x95"
+    ]
+    for i in 0..len(invalid_text):
+        if not rejects_encode(ws_text, True, &invalid_text[i], "", 1007):
+            return 85
+        let binary = encode_frame(ws_binary, True, &invalid_text[i], "")?
+        let text = "\x81" + str_slice(&binary, 1, len(binary))
+        if not rejects_frame(&text, False, 1007):
+            return 86
+    if not rejects_frame("\x88\x03\x03\xe8\xff", False, 1007):
+        return 87
+    let empty = decode_frame("\x88\0", False)?
+    if empty.close_code() != 1005 or empty.close_reason() != "":
+        return 88
+    let valid = "\0\xc2\x80\xe0\xa0\x80\xed\x9f\xbf\xf0\x90\x80\x80\xf4\x8f\xbf\xbf"
+    let encoded = encode_frame(ws_text, True, &valid, "")?
+    let decoded = decode_frame(&encoded, False)?
+    if not event_is(decoded, ws_text, &valid):
+        return 89
+    return 0
+
+# The dispatcher stops inside the extended length. The payload spans several
+# TCP reads with a non-aligned mask offset, followed by another frame.
+def check_large_binary(listener: TcpListener) -> int raises Error:
+    let client = TcpStream.connect("127.0.0.1", listener.port()?)?
+    let peer = listener.accept()?
+    client.set_timeout(2000)?
+    peer.set_timeout(2000)?
+    let data = str_alloc(65536)
+    for i in 0..len(data):
+        str_put(data, i, (i * 17) & 255)
+    let wire = encode_frame(ws_binary, True, &data, "abcd")?
+    let buffered = ws_request() + str_slice(&wire, 0, 5)
+    let socket = WebSocket.upgrade(take peer, take buffered)?
+    if not receives(client, &ws_reply())?:
+        return 140
+    let rest = str_slice(&wire, 5, len(wire)) + "\x88\x80mask"
+    client.write_all(&rest)?
+    let frame = socket.receive()?
+    if not event_is(frame, ws_binary, &data):
+        return 141
+    let end = socket.receive()?
+    if not event_is(end, ws_close, "") or not receives(client, "\x88\0")?:
+        return 142
+    return 0
+
+def check_local_close(listener: TcpListener) -> int raises Error:
+    let client = TcpStream.connect("127.0.0.1", listener.port()?)?
+    let peer = listener.accept()?
+    client.set_timeout(2000)?
+    peer.set_timeout(2000)?
+    let header = ws_request()
+    let buffered = str_slice(&header, 0, len(header) - 1)
+    client.write_all("\n")?
+    let socket = WebSocket.upgrade(take peer, take buffered)?
+    if not receives(client, &ws_reply())?:
+        return 110
+    if not rejects_send(socket, ws_continuation, True, "", 1002):
+        return 111
+    socket.send(ws_text, False, "\xf0")?
+    if not rejects_send(socket, ws_binary, True, "x", 1002):
+        return 112
+    if not rejects_send(socket, ws_continuation, True, "\x8f\xbf\xbf", 1007):
+        return 113
+    socket.ping("Hi")?
+    socket.send(ws_continuation, True, "\x90\x80\x80")?
+    if not receives(client, "\x01\x01\xf0\x89\x02Hi\x80\x03\x90\x80\x80")?:
+        return 114
+    if not rejects_send(socket, ws_close, True, "\x03\xf2", 1002):
+        return 115
+    socket.close(1000, "ok")?
+    if socket.state != WsState.Closing or not receives(client, "\x88\x04\x03\xe8ok")?:
+        return 116
+    if not rejects_send(socket, ws_text, True, "", 1002) or not rejects_send(socket, ws_close, True, "", 1002):
+        return 117
+    client.write_all("\x88\x80mask")?
+    let end = socket.receive()?
+    if socket.state != WsState.Closed or not event_is(end, ws_close, "") or len(client.read(1)?) != 0:
+        return 118
+    return 0
+
+def failed_connection(listener: TcpListener, data: &str, code: int, expected: &str) -> bool raises Error:
+    let client = TcpStream.connect("127.0.0.1", listener.port()?)?
+    let peer = listener.accept()?
+    client.set_timeout(2000)?
+    peer.set_timeout(2000)?
+    let socket = WebSocket.upgrade(take peer, ws_request() + data)?
+    if not receives(client, &ws_reply())?:
+        return False
+    if code == 1006:
+        client.close()
+    if not rejects_receive(socket, code) or socket.state != WsState.Failed:
+        return False
+    if not rejects_send(socket, ws_binary, True, "", 1002) or not rejects_receive(socket, 1006):
+        return False
+    if code == 1006:
+        return True
+    return receives(client, expected)? and len(client.read(1)?) == 0
+
+def check_failures(listener: TcpListener) -> int raises Error:
+    let first = encode_frame(ws_text, False, "\xed", "mask")?
+    let bad = encode_frame(ws_continuation, True, "\xa0\x80", "1234")?
+    let protocol = "\x88\x02\x03\xea"
+    let invalid = "\x88\x02\x03\xef"
+    let too_big = "\x88\x02\x03\xf1"
+    if not failed_connection(listener, "\x81\0", 1002, &protocol)?:
+        return 120
+    if not failed_connection(listener, "\x80\x80", 1002, &protocol)?:
+        return 121
+    if not failed_connection(listener, &(first + "\x82\x80"), 1002, &protocol)?:
+        return 122
+    if not failed_connection(listener, &(first + bad), 1007, &invalid)?:
+        return 123
+    if not failed_connection(listener, &(first + "\x80\x80mask"), 1007, &invalid)?:
+        return 124
+    # The length alone exceeds the remaining budget. No body need arrive.
+    if not failed_connection(listener, &(first + "\x80\xff\0\0\0\0\0\x10\0\0"), 1009, &too_big)?:
+        return 125
+    if not failed_connection(listener, "\x82\xff\0\0\0\0\0\x10\0\x01", 1009, &too_big)?:
+        return 126
+    if not failed_connection(listener, "\x82\xfe\0\xfefoo", 1006, "")?:
+        return 127
+    return 0
+
+def check_rejection(listener: TcpListener) -> int raises Error:
+    let client = TcpStream.connect("127.0.0.1", listener.port()?)?
+    let peer = listener.accept()?
+    client.set_timeout(2000)?
+    peer.set_timeout(2000)?
+    let request = replace(&ws_request(), "Version: 13", "Version: 12")
+    client.write_all(&request)?
+    try:
+        let unexpected = WebSocket.accept(take peer)
+        return 130
+    except Error as err:
+        if err.code != 426:
+            return 131
+    let expected = "HTTP/1.1 426 Upgrade Required\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    if not receives(client, &expected)? or len(client.read(1)?) != 0:
+        return 132
+    return 0
+
+def unexpected_ws(err: Error) -> int:
+    eprintln(f"unexpected WebSocket error {err.code}: {err.note}")
+    return 250
+
+@catch(unexpected_ws)
+def main() -> int:
+    let result = check_handshake()
+    if result != 0:
+        return result
+    result = check_headers()
+    if result != 0:
+        return result
+    result = check_vectors()
+    if result != 0:
+        return result
+    result = check_lengths()
+    if result != 0:
+        return result
+    result = check_invalid()
+    if result != 0:
+        return result
+    let listener = TcpListener.bind("127.0.0.1", 0)
+    result = check_loopback(listener)
+    if result != 0:
+        return result
+    result = check_large_binary(listener)
+    if result != 0:
+        return result
+    result = check_local_close(listener)
+    if result != 0:
+        return result
+    result = check_failures(listener)
+    if result != 0:
+        return result
+    return check_rejection(listener)

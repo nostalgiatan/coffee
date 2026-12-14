@@ -1,0 +1,270 @@
+from std.net import TcpStream, tcp_ipv4
+from std.strings import str_slice
+from std.sys import sys_path_has_nul
+from ssl import TLS_client_method, TLS_server_method, SSL_CTX_new, SSL_CTX_free, SSL_CTX_ctrl of c
+from ssl import SSL_CTX_set_options, SSL_CTX_clear_options, SSL_CTX_set_verify of c
+from ssl import SSL_CTX_set_default_verify_paths, SSL_CTX_load_verify_file of c
+from ssl import SSL_CTX_use_certificate_chain_file, SSL_CTX_set_default_passwd_cb_userdata of c
+from ssl import SSL_CTX_use_PrivateKey_file, SSL_CTX_check_private_key of c
+from ssl import SSL_new, SSL_free, SSL_set0_rbio, SSL_set0_wbio, SSL_get_rbio, SSL_get_wbio of c
+from ssl import SSL_ctrl, SSL_set1_host, SSL_set_hostflags, SSL_get0_param of c
+from ssl import SSL_get0_peer_certificate, SSL_get_verify_result, SSL_get_servername of c
+from ssl import SSL_connect, SSL_accept, SSL_read, SSL_write, SSL_get_error, SSL_shutdown of c
+from crypto import ERR_clear_error, X509_VERIFY_PARAM_set1_ip_asc of c
+from crypto import BIO_s_mem, BIO_new, BIO_ctrl_pending, BIO_read, BIO_write of c
+
+# Keep the context owned across all setup errors. SSL_new retains a reference.
+class TlsContext:
+    ptr: object
+
+    def new(method: object) -> TlsContext raises Error:
+        ERR_clear_error()
+        let ctx = SSL_CTX_new(method)
+        if int(ctx) == 0:
+            raise Error(20, "cannot create TLS context")
+        let owner = TlsContext(ptr=ctx)
+        # SSL_CTRL_GET/SET_MIN_PROTO_VERSION. Preserve a stricter system policy.
+        if SSL_CTX_ctrl(owner.ptr, 130, 0, 0 as object) < 0x303:
+            if SSL_CTX_ctrl(owner.ptr, 123, 0x303, 0 as object) != 1:
+                raise Error(20, "cannot require TLS 1.2")
+        SSL_CTX_set_options(owner.ptr, 1 << 30)  # SSL_OP_NO_RENEGOTIATION
+        SSL_CTX_clear_options(owner.ptr, 1 << 7)  # SSL_OP_IGNORE_UNEXPECTED_EOF
+        return owner
+
+    def __drop__(self) -> void:
+        SSL_CTX_free(self.ptr)
+
+    def session(self) -> object raises Error:
+        let ssl = SSL_new(self.ptr)
+        if int(ssl) == 0:
+            raise Error(20, "cannot create TLS session")
+        # SSL owns both memory BIOs. The socket stays with TcpStream, including
+        # its timeouts, MSG_NOSIGNAL writes and single descriptor owner.
+        let input = BIO_new(BIO_s_mem())
+        if int(input) == 0:
+            SSL_free(ssl)
+            raise Error(20, "cannot create TLS input buffer")
+        SSL_set0_rbio(ssl, input)
+        let output = BIO_new(BIO_s_mem())
+        if int(output) == 0:
+            SSL_free(ssl)
+            raise Error(20, "cannot create TLS output buffer")
+        SSL_set0_wbio(ssl, output)
+        return ssl
+
+# Accept ASCII DNS labels or strict dotted IPv4. In particular, a leading
+# dot must never turn into an OpenSSL parent-domain match.
+def tls_is_ip(name: &str) -> bool raises Error:
+    if len(name) == 0 or len(name) > 253:
+        raise Error(1, "invalid TLS server name length")
+    let size = 0
+    let numeric = True
+    for i in 0..len(name):
+        let b = name[i]
+        if b == '.':
+            if size == 0 or name[i - 1] == '-':
+                raise Error(1, "invalid TLS DNS label")
+            size = 0
+            continue
+        if (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or (b == '-' and size > 0):
+            numeric = False
+        elif b < '0' or b > '9':
+            raise Error(1, "invalid TLS server name")
+        size += 1
+        if size > 63:
+            raise Error(1, "TLS DNS label too long")
+    if size == 0 or name[len(name) - 1] == '-':
+        raise Error(1, "invalid TLS DNS label")
+    if numeric:
+        tcp_ipv4(name)?
+    return numeric
+
+def tls_identity(ssl: object, name: &str, ip: bool) -> void raises Error:
+    # X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS | X509_CHECK_FLAG_NEVER_CHECK_SUBJECT
+    SSL_set_hostflags(ssl, 0x24)
+    if ip:
+        if X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), name as object) != 1:
+            raise Error(20, "cannot set TLS IP identity")
+    else:
+        if SSL_set1_host(ssl, name as object) != 1:
+            raise Error(20, "cannot set TLS DNS identity")
+        # SSL_set_tlsext_host_name, TLSEXT_NAMETYPE_host_name.
+        if SSL_ctrl(ssl, 55, 0, name as object) != 1:
+            raise Error(20, "cannot set TLS SNI")
+
+def tls_flush(ssl: object, tcp: TcpStream) -> void raises Error:
+    let output = SSL_get_wbio(ssl)
+    let count = BIO_ctrl_pending(output)
+    while count > 0:
+        if count > 16384:
+            count = 16384
+        let data = str_alloc(count)
+        if BIO_read(output, data as object, count) != count:
+            raise Error(23, "TLS output buffer failed")
+        tcp.write_all(&data)?
+        count = BIO_ctrl_pending(output)
+
+# Alerts are best effort. Keep the original verification or protocol error.
+def tls_send_alert(ssl: object, tcp: TcpStream) -> void:
+    try:
+        tls_flush(ssl, tcp)
+    except Error as err:
+        return
+
+# Call immediately after SSL_connect/accept/read/write, with no intervening
+# OpenSSL call. Positive is success, zero is close_notify, -1 means retry
+# the same operation with the same arguments after supplying more input.
+def tls_step(ssl: object, tcp: TcpStream, result: int) -> int raises Error:
+    if result > 0:
+        tls_flush(ssl, tcp)?
+        return result
+    let reason = SSL_get_error(ssl, result)
+    if reason == 6:  # SSL_ERROR_ZERO_RETURN
+        return 0
+    if reason != 2:  # Only SSL_ERROR_WANT_READ is expected with memory BIOs.
+        let verify = SSL_get_verify_result(ssl)
+        tls_send_alert(ssl, tcp)
+        if verify != 0:
+            raise Error(22, f"TLS peer certificate verification failed ({verify})")
+        raise Error(23, f"TLS protocol error ({reason})")
+    tls_flush(ssl, tcp)?
+    let data = tcp.read(16384)?
+    if len(data) == 0:
+        raise Error(24, "TCP closed without TLS close_notify")
+    if BIO_write(SSL_get_rbio(ssl), data as object, len(data)) != len(data):
+        raise Error(23, "TLS input buffer failed")
+    return -1
+
+def tls_handshake(ssl: object, tcp: TcpStream, client: bool) -> void raises Error:
+    let status = -1
+    while status == -1:
+        ERR_clear_error()
+        if client:
+            status = tls_step(ssl, tcp, SSL_connect(ssl))?
+        else:
+            status = tls_step(ssl, tcp, SSL_accept(ssl))?
+    if status != 1:
+        raise Error(23, "peer closed during TLS handshake")
+    if client and (int(SSL_get0_peer_certificate(ssl)) == 0 or SSL_get_verify_result(ssl) != 0):
+        raise Error(22, "TLS peer certificate not verified")
+
+# Send one best-effort close_notify without waiting for the peer. Never
+# attempt to resume or shut down a failed handshake or fatal SSL operation.
+def tls_release(ssl: object, tcp: TcpStream, ready: bool) -> void:
+    if int(ssl) == 0:
+        return
+    if ready:
+        ERR_clear_error()
+        SSL_shutdown(ssl)
+        tls_send_alert(ssl, tcp)
+    SSL_free(ssl)
+
+class TlsStream:
+    tcp: TcpStream
+    ssl: object
+    ready: bool
+    eof: bool
+
+    def client(take tcp: TcpStream, server_name: str, ca_file: str) -> TlsStream raises Error:
+        let ip = tls_is_ip(&server_name)?
+        if sys_path_has_nul(&ca_file):
+            raise Error(1, "invalid TLS CA path")
+        let ctx = TlsContext.new(TLS_client_method())?
+        SSL_CTX_set_verify(ctx.ptr, 1, 0 as object)  # SSL_VERIFY_PEER
+        if len(ca_file) == 0:
+            if SSL_CTX_set_default_verify_paths(ctx.ptr) != 1:
+                raise Error(21, "cannot load system TLS trust paths")
+        elif SSL_CTX_load_verify_file(ctx.ptr, ca_file as object) != 1:
+            raise Error(21, "cannot load TLS CA file")
+        let ssl = ctx.session()?
+        let stream = TlsStream(tcp=take tcp, ssl=ssl, ready=False, eof=False)
+        tls_identity(stream.ssl, &server_name, ip)?
+        tls_handshake(stream.ssl, stream.tcp, True)?
+        stream.ready = True
+        return stream
+
+    def server(take tcp: TcpStream, chain_file: str, key_file: str) -> TlsStream raises Error:
+        if len(chain_file) == 0 or sys_path_has_nul(&chain_file) or len(key_file) == 0 or sys_path_has_nul(&key_file):
+            raise Error(1, "invalid TLS certificate or key path")
+        let ctx = TlsContext.new(TLS_server_method())?
+        if SSL_CTX_use_certificate_chain_file(ctx.ptr, chain_file as object) != 1:
+            raise Error(21, "cannot load TLS server certificate chain")
+        # Supply an empty password to prevent interactive terminal prompts.
+        let password = ""
+        SSL_CTX_set_default_passwd_cb_userdata(ctx.ptr, password as object)
+        let loaded = SSL_CTX_use_PrivateKey_file(ctx.ptr, key_file as object, 1)
+        SSL_CTX_set_default_passwd_cb_userdata(ctx.ptr, 0 as object)
+        if loaded != 1 or SSL_CTX_check_private_key(ctx.ptr) != 1:
+            raise Error(21, "invalid TLS server key or certificate mismatch")
+        let ssl = ctx.session()?
+        let stream = TlsStream(tcp=take tcp, ssl=ssl, ready=False, eof=False)
+        tls_handshake(stream.ssl, stream.tcp, False)?
+        stream.ready = True
+        return stream
+
+    def server_name(self) -> str:
+        if not self.ready:
+            return ""
+        let name = SSL_get_servername(self.ssl, 0)
+        if int(name) == 0:
+            return ""
+        return name as str
+
+    def set_timeout(self, ms: int) -> void raises Error:
+        self.tcp.set_timeout(ms)?
+
+    def read(mut self, limit: int) -> str raises Error:
+        if limit <= 0:
+            raise Error(1, "TLS read limit must be positive")
+        if not self.ready:
+            raise Error(4, "TLS stream is closed")
+        if self.eof:
+            return ""
+        let count = limit
+        if count > 16384:
+            count = 16384
+        let data = str_alloc(count)
+        let n = -1
+        try:
+            while n == -1:
+                ERR_clear_error()
+                n = tls_step(self.ssl, self.tcp, SSL_read(self.ssl, data as object, count))
+        except Error as err:
+            self.ready = False
+            self.close()
+            raise err
+        if n == 0:
+            self.eof = True
+        if n == count:
+            return data
+        return str_slice(&data, 0, n)
+
+    def write_all(mut self, data: &str) -> void raises Error:
+        if not self.ready or self.eof:
+            raise Error(5, "TLS stream is closed")
+        let offset = 0
+        try:
+            while offset < len(data):
+                let count = len(data) - offset
+                if count > 16384:
+                    count = 16384
+                let ptr = (int(data as object) + offset) as object
+                ERR_clear_error()
+                let n = tls_step(self.ssl, self.tcp, SSL_write(self.ssl, ptr, count))
+                if n == 0:
+                    raise Error(5, "peer closed during TLS write")
+                if n > 0:
+                    offset += n
+        except Error as err:
+            self.ready = False
+            self.close()
+            raise err
+
+    def close(mut self) -> void:
+        tls_release(self.ssl, self.tcp, self.ready)
+        self.ssl = 0 as object
+        self.ready = False
+        self.tcp.close()
+
+    def __drop__(self) -> void:
+        tls_release(self.ssl, self.tcp, self.ready)

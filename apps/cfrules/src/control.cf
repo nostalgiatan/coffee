@@ -1,0 +1,36 @@
+from files import host_machine
+from std.fs import File
+from std.sys import sys_read_into
+
+# Linux signalfd delivers process control in the same poll as the listener.
+# Keep the signals blocked for the life of this single-threaded executable.
+def control_file() -> File raises Error:
+    let machine = host_machine()
+    let mask_nr = 135
+    let fd_nr = 74
+    if machine == 62:
+        mask_nr = 14
+        fd_nr = 289
+    elif machine != 183 and machine != 243:
+        raise Error(1, "unsupported Linux architecture")
+    let mask = new_buf(int, 1)
+    mask[0] = 1 | 2 | (1 << 14)  # SIGHUP, SIGINT, SIGTERM
+    let ptr = int(buf_ptr(mask))
+    if syscall(mask_nr, 0, ptr, 0, 8) != 0:
+        raise Error(1, "cannot block control signals")
+    let fd = syscall(fd_nr, -1, ptr, 8, 0x80800)  # CLOEXEC | NONBLOCK
+    if fd < 0:
+        raise Error(1, "cannot open signal descriptor")
+    return File(fd=fd)
+
+def should_stop(fd: int) -> bool raises Error:
+    # Read up to three 128-byte signalfd_siginfo records. A pending
+    # termination takes priority over reloading a new image.
+    let events = new_buf(u8, 384)
+    let count = sys_read_into(fd, &mut events, 0)
+    if count <= 0 or count % 128 != 0:
+        raise Error(1, "cannot read control signals")
+    for i in 0..count // 128:
+        if events[i * 128] != 1:
+            return True
+    return False

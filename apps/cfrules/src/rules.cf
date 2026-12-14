@@ -1,0 +1,69 @@
+from embed import *
+from std.fs import File, file_open_mode
+from std.sys import sys_read_into
+
+let module_limit = 1048576
+let rule_timeout_ms = 1000
+
+# Both the application and embed_core have a startup hook. Keeping cf_init
+# module-local prevents the incremental driver from treating the library
+# hook as a second owner of the executable globals.
+def cf_init() -> void:
+    boot_native()
+
+# Keep the compiled image in the server. Each invocation gets a snapshot
+# with a deadline. This contains accidental faults, not malicious code.
+class Rule:
+    context: int
+    generation: int
+
+    def __drop__(self) -> void:
+        if self.context > 0:
+            cfjit_close(self.context)
+
+    def evaluate(self, value: int) -> int raises Error:
+        let args = new_buf(int, 1)
+        args[0] = value
+        let result = new_buf(int, 1)
+        let why = new_buf(u8, 256)
+        let job = cfjit_submit_i64v(self.context, "rule" as object, buf_ptr(args), 1, buf_ptr(why), len(why))
+        if job <= 0:
+            raise Error(500, buf_ptr(why) as str)
+        let status = cfjit_wait(self.context, job, buf_ptr(result), rule_timeout_ms, buf_ptr(why), len(why))
+        if status != 0:
+            # A clock failure before supervision leaves the job pending.
+            cfjit_cancel(self.context, job)
+            raise Error(500, buf_ptr(why) as str)
+        return result[0]
+
+    # Stage in a separate context. A successful link alone cannot guarantee
+    # the entry exists, has the expected ABI or returns for the probe.
+    def load(path: &str, generation: int) -> Rule raises Error:
+        # O_NONBLOCK keeps an accidental FIFO from stalling reload.
+        let file = File(fd=file_open_mode(path, 2048, "read rule")?)
+        let bytes = new_buf(u8, 4096)
+        let used = 0
+        while True:
+            if used == len(bytes):
+                let size = used * 2
+                if size > module_limit:
+                    size = module_limit + 1
+                bytes = buf_resize(bytes, size)
+            let n = sys_read_into(file.fd, &mut bytes, used)
+            if n < 0:
+                raise Error(1, "cannot read rule file")
+            if n == 0:
+                break
+            used += n
+            if used > module_limit:
+                raise Error(1, "rule file exceeds 1 MiB")
+        if used == 0:
+            raise Error(1, "empty rule file")
+        let next = Rule(context=cfjit_new(), generation=generation)
+        if next.context <= 0:
+            raise Error(1, "cannot allocate JIT context")
+        let why = new_buf(u8, 256)
+        if cfjit_load(next.context, buf_ptr(bytes), used, buf_ptr(why), len(why)) <= 0:
+            raise Error(1, buf_ptr(why) as str)
+        next.evaluate(0)?
+        return next

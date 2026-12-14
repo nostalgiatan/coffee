@@ -1,0 +1,192 @@
+# Tea runs this test from target/test/test_loopback. Build real CIR files
+# with the same coffee2 on PATH. Only the server child blocks signals.
+from main import parse_cli, serve
+from files import host_machine
+from libc import fork, _exit, waitpid of c
+from std import eprintln
+from std.fs import FileWriter, read_file as read_bytes, write_file as save_bytes
+from std.http import response
+from std.mem import StrBuf
+from std.net import TcpStream, poll
+from std.numbers import parse_int
+from std.process import Command
+from std.strings import bytes_equal, find, starts_with, str_slice
+
+def tick() -> void raises Error:
+    let empty = new_buf(int, 0)
+    let events = new_buf(int, 0)
+    poll(&empty, &empty, &mut events, 0, 10)?
+
+def compile_rule(source: str, output: str) -> void raises Error:
+    let cmd = Command.new("coffee2")
+    cmd.arg(source)
+    cmd.arg("--emit-cir")
+    cmd.arg("--verify")
+    cmd.arg("-j")
+    cmd.arg("1")
+    cmd.arg("-o")
+    cmd.arg(output)
+    if cmd.run()? != 0:
+        raise Error(1, f"could not compile {source}")
+
+def child_status(argv: &StrBuf) -> int:
+    try:
+        let opts = parse_cli(argv)
+        return serve(opts)
+    except Error as err:
+        eprintln(err.note)
+        return 1
+
+class Server:
+    pid: int
+    signal_nr: int
+    port: int
+
+    def __drop__(self) -> void:
+        if self.pid > 0:
+            syscall(self.signal_nr, self.pid, 9)
+            let status = new_buf(int, 1)
+            waitpid(self.pid, buf_ptr(status), 0)
+
+    def start(limit: int) -> Server raises Error:
+        let argv = StrBuf.new()
+        argv.push("cfrules")
+        argv.push("--rule")
+        argv.push("current.cir")
+        argv.push("--port")
+        argv.push("0")
+        argv.push("--max-requests")
+        argv.push(f"{limit}")
+        let nr = 129
+        let dup3 = 24
+        if host_machine() == 62:
+            nr = 62
+            dup3 = 292
+        let log = FileWriter.create("server.log")?
+        let pid = int(fork())
+        if pid < 0:
+            raise Error(1, "fork failed")
+        if pid == 0:
+            if syscall(dup3, log.fd, 1, 0) != 1 or syscall(dup3, log.fd, 2, 0) != 2:
+                _exit(125)
+            _exit(child_status(&argv))
+        return Server(pid=pid, signal_nr=nr, port=0)
+
+    def send_signal(self, sig: int) -> void raises Error:
+        if self.pid <= 0 or syscall(self.signal_nr, self.pid, sig) != 0:
+            raise Error(1, f"could not send signal {sig}")
+
+    def finish(mut self, expected: int) -> void raises Error:
+        let status = new_buf(int, 1)
+        for i in 0..500:
+            let got = waitpid(self.pid, buf_ptr(status), 1)
+            if got == self.pid:
+                self.pid = 0
+                if status[0] != expected * 256:
+                    raise Error(1, f"unexpected wait status {status[0]}")
+                return
+            tick()?
+        raise Error(1, "server exit timed out")
+
+    def ready(mut self) -> void raises Error:
+        let prefix = "Listening on http://127.0.0.1:"
+        for i in 0..500:
+            let log = read_bytes("server.log")?
+            let end = find(&log, "\n")
+            if end >= 0:
+                let number = str_slice(&log, len(prefix), end)
+                let port = 0
+                if not starts_with(&log, &prefix) or not parse_int(&number, &mut port) or port < 1 or port > 65535:
+                    raise Error(1, f"invalid startup: {log}")
+                self.port = port
+                return
+            tick()?
+        raise Error(1, "server startup timed out")
+
+    # Wait for a fresh acknowledgement so a failed reload cannot pass
+    # simply by racing a request against a still-pending SIGHUP.
+    def reload(self, bytes: &str, expected: &str) -> void raises Error:
+        let before = read_bytes("server.log")?
+        save_bytes("current.cir", bytes)?
+        self.send_signal(1)?
+        for i in 0..500:
+            let log = read_bytes("server.log")?
+            let line = str_slice(&log, len(before), len(log))
+            if find(&line, "\n") >= 0:
+                if not starts_with(&line, expected):
+                    raise Error(1, f"unexpected reload: {line}")
+                return
+            tick()?
+        raise Error(1, "reload timed out")
+
+    def request(self, request: &str, status: int, body: &str) -> void raises Error:
+        let stream = TcpStream.connect("127.0.0.1", self.port)?
+        stream.set_timeout(4000)?
+        stream.write_all(request)?
+        let expected = response(status, "text/plain; charset=utf-8", body)?
+        let reply = ""
+        while len(reply) <= len(expected):
+            let part = stream.read(1024)?
+            if len(part) == 0:
+                break
+            reply += part
+        if not bytes_equal(&reply, &expected):
+            raise Error(1, f"unexpected reply for {request}: {reply}")
+
+    def evaluate(self, value: str, expected: &str) -> void raises Error:
+        let head = f"POST /eval HTTP/1.1\r\nHost: localhost\r\nContent-Length: {len(value)}\r\n\r\n"
+        self.request(&(head + value), 200, expected)?
+
+def failed(err: Error) -> int:
+    eprintln(err.note)
+    return 1
+
+@catch(failed)
+def main() -> int:
+    compile_rule("../../../examples/standard.cf", "standard.cir")
+    compile_rule("../../../examples/holiday.cf", "holiday.cir")
+    save_bytes("wrong.cf", "c def rule(x: int, y: int) -> int:\n    return x + y\n")
+    compile_rule("wrong.cf", "wrong.cir")
+    save_bytes("exit.cf", "from libc import _exit of c\n\nc def rule(x: int) -> int:\n    _exit(x)\n    return 0\n")
+    compile_rule("exit.cf", "exit.cir")
+    let standard = read_bytes("standard.cir")
+    let holiday = read_bytes("holiday.cir")
+    save_bytes("current.cir", "broken")
+    let bad = Server.start(1)
+    bad.finish(1)
+    save_bytes("current.cir", &standard)
+    let server = Server.start(40)
+    server.ready()
+    let health = "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    let post = "POST /eval HTTP/1.1\r\nHost: localhost\r\nContent-Length: "
+    server.request(&health, 200, "ok generation=1\n")
+    server.evaluate("3000", "500\n")
+    server.evaluate("-1", "-1\n")
+    server.request(&(post + "3\r\n\r\n1x2"), 400, "Bad Request\n")
+    server.request(&(post + "21\r\n\r\n"), 413, "Payload Too Large\n")
+    server.request("POST /reload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\ncode", 404, "Not Found\n")
+    let rejected = "cfrules: reload rejected, keeping generation=1: "
+    server.reload("broken", &(rejected + "not a usable .cir"))
+    server.evaluate("3000", "500\n")
+    server.reload(&read_bytes("wrong.cir"), &(rejected + "no matching module entry"))
+    server.evaluate("3000", "500\n")
+    server.reload(&read_bytes("exit.cir"), &(rejected + "plugin exited"))
+    server.request(&health, 200, "ok generation=1\n")
+    server.evaluate("3000", "500\n")
+    # Exceed the JIT's 16 context slots to catch leaks on replacement.
+    for i in 0..18:
+        let loaded = f"cfrules: loaded generation={i + 2}\n"
+        if i % 2 == 0:
+            server.reload(&holiday, &loaded)
+            server.evaluate("3000", "0\n")
+        else:
+            server.reload(&standard, &loaded)
+            server.evaluate("3000", "500\n")
+    server.request(&health, 200, "ok generation=19\n")
+    server.send_signal(15)
+    server.finish(0)
+    let limited = Server.start(1)
+    limited.ready()
+    limited.request(&(post + "0\r\n\r\n"), 400, "Bad Request\n")
+    limited.finish(0)
+    return 0

@@ -1,0 +1,41 @@
+# Verified HTTP/1.1 over TLS. The routing address is independent of the
+# certificate identity. The same identity supplies SNI and the Host field.
+from tls import TlsStream, tls_is_ip
+from std.net import TcpStream
+from std.reactor import Reactor
+from std.time import monotonic_ns
+from std.http_client import HttpHeaders, HttpResponse, HttpResponseParser, build_request, http_wait
+
+def https_remaining(deadline: int) -> int raises Error:
+    let left = deadline - monotonic_ns()?
+    if left <= 0:
+        raise Error(408, "HTTPS request timed out")
+    return (left + 999999) // 1000000
+
+def https_request(method: str, ip: str, port: int, name: str, ca_file: str, target: str, headers: HttpHeaders, body: &str, timeout_ms: int) -> HttpResponse raises Error:
+    if timeout_ms <= 0 or timeout_ms > 2147483647 or port < 1 or port > 65535:
+        raise Error(1, "invalid HTTPS timeout or port")
+    tls_is_ip(&name)?
+    let host = clone name
+    if port != 443:
+        host = f"{name}:{port}"
+    let wire = build_request(method, host, target, headers, body)?
+    let deadline = monotonic_ns()? + timeout_ms * 1000000
+    let reactor = Reactor.new(1)?
+    let tcp = TcpStream.connect_nonblocking(ip, port)?
+    http_wait(reactor, tcp.fd, 2, deadline)?
+    tcp.finish_connect()?
+    tcp.set_nonblocking(False)?
+    tcp.set_timeout(https_remaining(deadline)?)?
+    let stream = TlsStream.client(take tcp, name, ca_file)?
+    stream.set_timeout(https_remaining(deadline)?)?
+    stream.write_all(&wire)?
+    let parser = HttpResponseParser.new()
+    while True:
+        stream.set_timeout(https_remaining(deadline)?)?
+        let bytes = stream.read(16384)?
+        if len(bytes) == 0 or parser.feed(&bytes)?:
+            return parser.finish()?
+
+def https_get(ip: str, port: int, name: str, ca_file: str, target: str, timeout_ms: int) -> HttpResponse raises Error:
+    return https_request("GET", ip, port, name, ca_file, target, HttpHeaders.new(), "", timeout_ms)?

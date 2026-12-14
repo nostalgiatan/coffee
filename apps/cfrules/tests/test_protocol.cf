@@ -1,0 +1,45 @@
+from protocol import Query, complete, request_limit
+from std import eprintln
+from std.strings import str_slice
+
+def rejected(data: &str, status: int) -> bool:
+    try:
+        if complete(data):
+            let query = Query.parse(data)
+        return False
+    except Error as err:
+        return err.code == status
+
+def failure(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(failure)
+def main() -> int:
+    let head = "POST /eval HTTP/1.1\r\nHost: localhost\r\nContent-Length: "
+    let raw = head + "20\r\n\r\n-9223372036854775808"
+    for i in 0..len(raw):
+        if complete(&str_slice(&raw, 0, i)):
+            return 1
+    if not complete(&raw):
+        return 2
+    let number = Query.parse(&raw)
+    if number.health or number.value != -9223372036854775808:
+        return 3
+    if not rejected(&(raw + "X"), 400) or not rejected(&(head + "21\r\n\r\n"), 413):
+        return 4
+    if not rejected(&(head + "19\r\n\r\n9223372036854775808"), 400):
+        return 5
+    if not rejected(&(head + "1\r\nContent-Length: 1\r\n\r\n0"), 400):
+        return 6
+    let large = str_alloc(request_limit)
+    for i in 0..len(large):
+        str_put(large, i, 'A')
+    if not rejected(&large, 431):
+        return 7
+    let tail = " HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    if not rejected(&("POST /reload" + tail), 404) or not rejected(&("GET /eval" + tail), 405):
+        return 8
+    if not rejected(&("POST /eval" + tail), 400) or not rejected(&("GET /health?path=X" + tail), 404):
+        return 9
+    return 0

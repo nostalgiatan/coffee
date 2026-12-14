@@ -1,0 +1,194 @@
+from tls import TlsStream
+from https import https_get
+from std.net import TcpListener, TcpStream
+from std.platform.net_host import net_port
+from std.process import Command
+from std.args import read_args
+from std import eprintln, println
+from libc import fork, waitpid, _exit of c
+
+def request() -> str:
+    return "GET / HTTP/1.1\r\nHost: coffee.test\r\nConnection: close\r\n\r\n"
+
+def response() -> str:
+    let body = str_alloc(33000)
+    for i in 0..len(body):
+        str_put(body, i, i % 256)
+    return "HTTP/1.1 200 OK\r\nContent-Length: 33000\r\n\r\n" + body
+
+def receive(mut stream: TlsStream, expected: &str, limit: int) -> void raises Error:
+    let offset = 0
+    while offset < len(expected):
+        let data = stream.read(limit)?
+        if len(data) == 0 or len(data) > limit or len(data) > len(expected) - offset:
+            raise Error(30, "unexpected TLS read length")
+        for i in 0..len(data):
+            if data[i] != expected[offset + i]:
+                raise Error(31, "TLS payload mismatch")
+        offset += len(data)
+
+def serve(take tcp: TcpStream, sni: str, rejected: bool, truncate: bool) -> int:
+    let fd = tcp.fd
+    try:
+        let stream = TlsStream.server(take tcp, "server.pem", "server.key")
+        if rejected or stream.server_name() != sni:
+            return 32
+        let message = request()
+        receive(stream, &message, 3)
+        if truncate:
+            # Deliberately simulate transport failure without close_notify.
+            stream.tcp.close()
+        else:
+            let reply = response()
+            stream.write_all(&reply)
+    except Error as err:
+        if rejected and err.code == 23 and net_port(fd) == -1:
+            return 0
+        eprintln(f"server error {err.code} {err.note}")
+        return 33
+    if net_port(fd) != -1:
+        return 34
+    return 0
+
+def exchange(take tcp: TcpStream, name: str, roots: str, rejected: bool, truncate: bool) -> int:
+    let fd = tcp.fd
+    try:
+        let stream = TlsStream.client(take tcp, name, roots)
+        if rejected:
+            return 35
+        stream.set_timeout(3000)
+        stream.write_all("")
+        let message = request()
+        stream.write_all(&message)
+        if truncate:
+            let ignored = stream.read(1)
+            return 36
+        let reply = response()
+        receive(stream, &reply, 20000)
+        if stream.read(1) != "" or stream.read(1) != "":
+            return 37
+        stream.close()
+        stream.close()
+        if net_port(fd) != -1:
+            return 38
+        stream.write_all("")
+        return 39
+    except Error as err:
+        if net_port(fd) != -1:
+            return 40
+        if rejected and err.code == 22:
+            return 0
+        if truncate and err.code == 24:
+            return 0
+        if not rejected and not truncate and err.code == 5 and err.note == "TLS stream is closed":
+            return 0
+        eprintln(f"client error {err.code} {err.note}")
+        return 41
+
+# Establish both endpoints before forking. Each process closes the other
+# endpoint immediately so a missing cleanup cannot be masked by a duplicate.
+def loopback(listener: TcpListener, name: str, roots: str, sni: str, rejected: bool, truncate: bool) -> void raises Error:
+    let client = TcpStream.connect("127.0.0.1", listener.port()?)?
+    let server = listener.accept()?
+    client.set_timeout(3000)?
+    server.set_timeout(3000)?
+    let pid = fork()
+    if pid < 0:
+        raise Error(42, "cannot fork TLS test server")
+    if pid == 0:
+        del client
+        _exit(serve(take server, sni, rejected, truncate))
+        return
+    del server
+    let result = exchange(take client, name, roots, rejected, truncate)
+    let status = new_buf(i32, 1)
+    if waitpid(pid, buf_ptr(status), 0) != pid or status[0] != 0 or result != 0:
+        raise Error(43, f"TLS case {name} CA '{roots}' client {result} server wait status {status[0]}")
+
+def invalid(listener: TcpListener, name: str, path: str, server: bool, code: int) -> void raises Error:
+    let tcp = TcpStream.connect("127.0.0.1", listener.port()?)?
+    let other = listener.accept()?
+    tcp.set_timeout(150)?
+    if code == 23:
+        other.write_all("HTTP/1.1 200 OK\r\n\r\n")?
+    let fd = tcp.fd
+    try:
+        if server:
+            let ignored = TlsStream.server(take tcp, name, path)
+        else:
+            let ignored = TlsStream.client(take tcp, name, path)
+    except Error as err:
+        if err.code == code and net_port(fd) == -1:
+            return
+        raise Error(44, f"setup failure or leaked fd for {name} ({err.note})")
+    raise Error(45, "invalid TLS settings accepted")
+
+def serve_https(listener: TcpListener, port: int) -> int:
+    try:
+        let tcp = listener.accept()
+        tcp.set_timeout(3000)
+        let stream = TlsStream.server(take tcp, "server.pem", "server.key")
+        let expected = f"GET /items HTTP/1.1\r\nHost: coffee.test:{port}\r\nConnection: close\r\n\r\n"
+        receive(stream, &expected, 32)
+        if stream.server_name() != "coffee.test":
+            return 51
+        stream.write_all("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nA\0\r\n")
+        stream.write_all("1\r\nB\r\n0\r\n\r\n")
+    except Error as err:
+        eprintln(clone err.note)
+        return 52
+    return 0
+
+def check_https(listener: TcpListener) -> void raises Error:
+    let port = listener.port()?
+    let pid = fork()
+    if pid < 0:
+        raise Error(50, "cannot fork HTTPS test server")
+    if pid == 0:
+        _exit(serve_https(listener, port))
+        return
+    let ok = False
+    try:
+        let result = https_get("127.0.0.1", port, "coffee.test", "ca.pem", "/items", 3000)
+        ok = result.status == 200 and len(result.body) == 3 and result.body[0] == 'A' and result.body[1] == 0 and result.body[2] == 'B'
+    except Error as err:
+        eprintln(clone err.note)
+    let status = new_buf(i32, 1)
+    if waitpid(pid, buf_ptr(status), 0) != pid or status[0] != 0 or not ok:
+        raise Error(53, f"HTTPS exchange failed, server status {status[0]}")
+
+def run_tls() -> int raises Error:
+    let listener = TcpListener.bind("127.0.0.1", 0)?
+    invalid(listener, "", "ca.pem", False, 1)?
+    invalid(listener, "coffee.test\0.bad", "ca.pem", False, 1)?
+    invalid(listener, ".test", "ca.pem", False, 1)?
+    invalid(listener, "127.0.0.01", "ca.pem", False, 1)?
+    invalid(listener, "coffee.test", "ca.pem\0extra", False, 1)?
+    invalid(listener, "coffee.test", "missing.pem", False, 21)?
+    invalid(listener, "server.pem", "other.key", True, 21)?
+    invalid(listener, "coffee.test", "ca.pem", False, 4)?  # Stalled handshake
+    invalid(listener, "coffee.test", "ca.pem", False, 23)?  # Plain HTTP
+    loopback(listener, "coffee.test", "ca.pem", "coffee.test", False, False)?
+    loopback(listener, "wrong.test", "ca.pem", "", True, False)?
+    loopback(listener, "coffee.test", "other.pem", "", True, False)?
+    loopback(listener, "127.0.0.1", "ca.pem", "", False, False)?
+    loopback(listener, "127.0.0.2", "ca.pem", "", True, False)?
+    loopback(listener, "coffee.test", "ca.pem", "coffee.test", False, True)?
+    loopback(listener, "coffee.test", "", "coffee.test", False, False)?
+    check_https(listener)?
+    println("TLS and HTTPS loopback passed")
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(f"TLS test error {err.code} {err.note}")
+    return 1
+
+@catch(fail)
+def main() -> int:
+    let args = read_args()
+    if args.length() == 2 and args.get(1) == "--loopback":
+        return run_tls()
+    # Tea runs the binary in target/test/test_tls.
+    let command = Command.new("bash")
+    command.arg("../../../tests/loopback.sh")
+    return command.run()

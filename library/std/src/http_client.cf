@@ -1,0 +1,399 @@
+from std.http import HttpFrame, http_header_limit, http_body_limit, http_host, http_target, http_media_type
+from std.http import http_digit, http_hex, http_token_end, http_name, http_ows, http_skip_ows, http_length
+from std.mem import StrBuf
+from std.strings import StringBuilder, bytes_equal, str_slice, starts_with
+from std.net import TcpStream, tcp_ipv4
+from std.reactor import Reactor
+from std.time import monotonic_ns
+
+# Count size lines, extensions and data delimiters independently of payload.
+let http_chunk_framing_limit = 65536
+
+def field_byte(b: int) -> bool:
+    return b == '\t' or (b >= 32 and b != 127)
+
+def check_field(name: &str, value: &str) -> void raises Error:
+    if len(name) == 0 or http_token_end(name, 0, len(name)) != len(name):
+        raise Error(400, "invalid HTTP field name")
+    for i in 0..len(value):
+        if not field_byte(int(value[i])):
+            raise Error(400, "invalid HTTP field value")
+
+def field_lower(name: &str) -> str:
+    let lower = str_alloc(len(name))
+    for i in 0..len(name):
+        let b = int(name[i])
+        if b >= 'A' and b <= 'Z':
+            b += 32
+        str_put(lower, i, b)
+    return lower
+
+# Keep repeated fields in wire order. Do not comma-join Set-Cookie.
+class HttpHeaders:
+    names: StrBuf
+    values: StrBuf
+    size: int
+
+    def new() -> HttpHeaders:
+        return HttpHeaders(names=StrBuf.new(), values=StrBuf.new(), size=0)
+
+    def add(mut self, name: str, value: str) -> void raises Error:
+        # Minimum wire cost, including colon and CRLF.
+        let size = self.size + len(name) + len(value) + 3
+        if size > http_header_limit:
+            raise Error(431, "HTTP headers too large")
+        check_field(&name, &value)?
+        self.names.push(clone name)
+        self.values.push(clone value)
+        self.size = size
+
+    def get(self, name: str) -> str:
+        if len(name) > http_header_limit:
+            return ""
+        let key = field_lower(&name)
+        for i in 0..self.names.len:
+            if http_name(&self.names.items[i], 0, len(self.names.items[i]), &key):
+                return self.values.get(i)
+        return ""
+
+def reserved_field(name: &str) -> bool:
+    let key = field_lower(name)
+    if key == "host" or key == "content-length" or key == "transfer-encoding":
+        return True
+    if key == "connection" or key == "upgrade" or key == "keep-alive" or key == "proxy-connection":
+        return True
+    return key == "te" or key == "trailer" or key == "expect"
+
+# host is the complete Host field, independent of the transport address.
+# This client sends one request per connection and owns its framing.
+def build_request(method: str, host: str, target: str, headers: HttpHeaders, body: &str) -> str raises Error:
+    let post = bytes_equal(&method, "POST")
+    if not post and (not bytes_equal(&method, "GET") or len(body) != 0):
+        raise Error(400, "expected GET without a body or POST")
+    if len(body) > http_body_limit:
+        raise Error(413, "HTTP body too large")
+    if len(host) + len(target) > http_header_limit:
+        raise Error(431, "HTTP headers too large")
+    if not http_host(&host, 0, len(host)) or not http_target(&target, 0, len(target)):
+        raise Error(400, "invalid HTTP host or target")
+    let head = StringBuilder.new()
+    head.append(&method)
+    head.append(" ")
+    head.append(&target)
+    head.append(" HTTP/1.1\r\nHost: ")
+    head.append(&host)
+    head.append("\r\nConnection: close\r\n")
+    if post:
+        head.append("Content-Length: ")
+        head.append_int(len(body))
+        head.append("\r\n")
+    let count = headers.names.len
+    if count < 0 or count != headers.values.len or count > len(headers.names.items) or count > len(headers.values.items):
+        raise Error(400, "inconsistent HTTP headers")
+    for i in 0..count:
+        let name = &headers.names.items[i]
+        let value = &headers.values.items[i]
+        if head.length() + len(name) + len(value) + 4 > http_header_limit:
+            raise Error(431, "HTTP headers too large")
+        check_field(name, value)?
+        if reserved_field(name):
+            raise Error(400, "client controls HTTP framing and connection fields")
+        head.append(name)
+        head.append(": ")
+        head.append(value)
+        head.append("\r\n")
+    head.append("\r\n")
+    if head.length() > http_header_limit:
+        raise Error(431, "HTTP headers too large")
+    return head.build() + body
+
+class HttpResponse:
+    status: int
+    headers: HttpHeaders
+    body: str
+
+def response_status(line: &str) -> int raises Error:
+    if len(line) < 13 or not starts_with(line, "HTTP/1.1 ") or line[12] != ' ':
+        raise Error(400, "invalid HTTP status line")
+    let status = 0
+    for i in 9..12:
+        if not http_digit(int(line[i])):
+            raise Error(400, "invalid HTTP status digits")
+        status = status * 10 + int(line[i]) - '0'
+    if status < 100 or status > 599 or status == 101:
+        raise Error(400, "unsupported HTTP status or protocol switch")
+    return status
+
+# Ignore extensions only after validating token and quoted-string syntax.
+def chunk_extensions(line: &str, start: int) -> void raises Error:
+    let n = len(line)
+    let i = start
+    while i < n:
+        i = http_skip_ows(line, i, n)
+        if i == n or line[i] != ';':
+            raise Error(400, "invalid HTTP chunk extension")
+        i = http_skip_ows(line, i + 1, n)
+        let end = http_token_end(line, i, n)
+        if end == i:
+            raise Error(400, "missing HTTP chunk extension name")
+        i = http_skip_ows(line, end, n)
+        if i == n or line[i] != '=':
+            i = end
+            continue
+        i = http_skip_ows(line, i + 1, n)
+        if i < n and line[i] == '"':
+            i += 1
+            while i < n and line[i] != '"':
+                if line[i] == '\\':
+                    i += 1
+                i += 1
+            if i >= n:
+                raise Error(400, "unterminated HTTP chunk extension")
+            i += 1
+        else:
+            end = http_token_end(line, i, n)
+            if i == end:
+                raise Error(400, "missing HTTP chunk extension value")
+            i = end
+
+def chunk_size(line: &str, available: int) -> int raises Error:
+    let i = 0
+    let size = 0
+    while i < len(line) and http_hex(int(line[i])):
+        let b = int(line[i])
+        size *= 16
+        if http_digit(b):
+            size += b - '0'
+        else:
+            size += (b | 32) - 'a' + 10
+        # Reject before the next multiply, including cumulative overflow.
+        if size > available:
+            raise Error(413, "HTTP body too large")
+        i += 1
+    if i == 0:
+        raise Error(400, "missing HTTP chunk size")
+    chunk_extensions(line, i)?
+    return size
+
+enum ResponsePhase:
+    Status
+    Headers
+    Fixed
+    UntilClose
+    ChunkSize
+    ChunkData
+    ChunkEnd
+    Trailers
+    Done
+
+# One pass over fragments. Retain the final headers, decoded body and
+# unfinished line. Validate and discard interim fields and trailers.
+# All three field sections share a single header budget.
+class HttpResponseParser:
+    phase: ResponsePhase
+    line: StringBuilder
+    cr: bool
+    header_bytes: int
+    chunk_bytes: int
+    status: int
+    headers: HttpHeaders
+    remaining: int
+    chunked: bool
+    body: StringBuilder
+    failed: bool
+
+    def new() -> HttpResponseParser:
+        return HttpResponseParser(phase=ResponsePhase.Status, line=StringBuilder.new(), cr=False, header_bytes=0, chunk_bytes=0, status=0, headers=HttpHeaders.new(), remaining=-1, chunked=False, body=StringBuilder.new(), failed=False)
+
+    def field(mut self, line: &str) -> void raises Error:
+        let colon = http_token_end(line, 0, len(line))
+        if colon == 0 or colon == len(line) or line[colon] != ':':
+            raise Error(400, "invalid HTTP response field")
+        let name = str_slice(line, 0, colon)
+        if self.phase == ResponsePhase.Trailers:
+            if reserved_field(&name):
+                raise Error(400, "invalid HTTP trailer")
+            return
+        let lo = http_skip_ows(line, colon + 1, len(line))
+        let hi = len(line)
+        while hi > lo and http_ows(int(line[hi - 1])):
+            hi -= 1
+        if http_name(line, 0, colon, "content-length"):
+            if self.remaining >= 0 or self.chunked:
+                raise Error(400, "ambiguous HTTP response length")
+            self.remaining = http_length(line, lo, hi)?
+        elif http_name(line, 0, colon, "transfer-encoding"):
+            if self.remaining >= 0 or self.chunked or not http_name(line, lo, hi, "chunked"):
+                raise Error(400, "ambiguous or unsupported HTTP transfer coding")
+            self.chunked = True
+        elif http_name(line, 0, colon, "connection"):
+            let frame = HttpFrame.new()
+            frame.scan_connection(line, lo, hi)?
+        if self.status >= 200:
+            self.headers.add(name, str_slice(line, lo, hi))?
+
+    # A 205 still needs framing (zero length, zero chunk or clean EOF).
+    def check_content(self) -> void raises Error:
+        if self.status == 205:
+            raise Error(400, "unexpected content on Reset Content response")
+
+    def end_headers(mut self) -> void raises Error:
+        if self.status < 200 or self.status == 204:
+            if self.remaining >= 0 or self.chunked:
+                raise Error(400, "unexpected framing on bodyless response")
+            self.phase = ResponsePhase.Done
+            if self.status < 200:
+                self.phase = ResponsePhase.Status
+        elif self.status == 304 or self.remaining == 0:
+            self.phase = ResponsePhase.Done
+        elif self.chunked:
+            self.phase = ResponsePhase.ChunkSize
+        elif self.remaining > 0:
+            self.check_content()?
+            self.phase = ResponsePhase.Fixed
+        else:
+            self.phase = ResponsePhase.UntilClose
+
+    def end_line(mut self, line: &str) -> void raises Error:
+        if self.phase == ResponsePhase.Status:
+            self.status = response_status(line)?
+            self.phase = ResponsePhase.Headers
+        elif self.phase == ResponsePhase.ChunkSize:
+            self.remaining = chunk_size(line, http_body_limit - self.body.length())?
+            if self.remaining == 0:
+                self.phase = ResponsePhase.Trailers
+            else:
+                self.check_content()?
+                self.phase = ResponsePhase.ChunkData
+        elif self.phase == ResponsePhase.ChunkEnd:
+            self.phase = ResponsePhase.ChunkSize
+        elif len(line) != 0:
+            self.field(line)?
+        elif self.phase == ResponsePhase.Trailers:
+            self.phase = ResponsePhase.Done
+        else:
+            self.end_headers()?
+
+    def line_byte(mut self, b: int) -> void raises Error:
+        if self.phase == ResponsePhase.ChunkSize or self.phase == ResponsePhase.ChunkEnd:
+            self.chunk_bytes += 1
+            if self.chunk_bytes > http_chunk_framing_limit:
+                raise Error(431, "HTTP chunk framing too large")
+        else:
+            self.header_bytes += 1
+            if self.header_bytes > http_header_limit or (self.header_bytes == http_header_limit and not self.cr):
+                raise Error(431, "HTTP headers too large")
+        if self.cr:
+            if b != '\n':
+                raise Error(400, "expected HTTP line feed")
+            self.cr = False
+            let line = self.line.build()
+            self.line.clear()
+            self.end_line(&line)?
+        elif b == '\r':
+            self.cr = True
+        elif self.phase == ResponsePhase.ChunkEnd or not field_byte(b):
+            raise Error(400, "invalid HTTP line byte")
+        else:
+            self.line.append_byte(b)
+
+    # True means complete without EOF. Errors are terminal, including
+    # extra bytes in the same fragment as the end of a framed response.
+    def feed(mut self, data: &str) -> bool raises Error:
+        if self.failed:
+            raise Error(400, "HTTP parser already failed")
+        self.failed = True
+        let i = 0
+        while i < len(data):
+            if self.phase == ResponsePhase.Done:
+                raise Error(400, "trailing bytes after HTTP response")
+            if self.phase == ResponsePhase.Fixed or self.phase == ResponsePhase.ChunkData or self.phase == ResponsePhase.UntilClose:
+                if self.phase == ResponsePhase.UntilClose:
+                    self.check_content()?
+                let n = len(data) - i
+                if self.remaining >= 0 and n > self.remaining:
+                    n = self.remaining
+                if n > http_body_limit - self.body.length():
+                    raise Error(413, "HTTP body too large")
+                for j in i..i + n:
+                    self.body.append_byte(int(data[j]))
+                i += n
+                if self.remaining >= 0:
+                    self.remaining -= n
+                    if self.remaining == 0:
+                        self.phase = ResponsePhase.Done
+                        if self.chunked:
+                            self.phase = ResponsePhase.ChunkEnd
+            else:
+                self.line_byte(int(data[i]))?
+                i += 1
+        self.failed = False
+        return self.phase == ResponsePhase.Done
+
+    # Call after feed returns True or on clean transport EOF only.
+    def finish(mut self) -> HttpResponse raises Error:
+        if self.failed or (self.phase != ResponsePhase.Done and self.phase != ResponsePhase.UntilClose):
+            self.failed = True
+            raise Error(400, "incomplete HTTP response")
+        self.phase = ResponsePhase.Done
+        return HttpResponse(status=self.status, headers=clone self.headers, body=self.body.build())
+
+def parse_response(data: &str) -> HttpResponse raises Error:
+    let parser = HttpResponseParser.new()
+    parser.feed(data)?
+    return parser.finish()?
+
+# One absolute deadline covers connect, partial writes and all reads.
+# Readiness and timeout can coincide, in which case the timeout wins.
+def http_wait(mut reactor: Reactor, fd: int, interest: int, deadline: int) -> int raises Error:
+    reactor.arm(0, fd, interest, deadline)?
+    reactor.wait(2147483647)?
+    let events = reactor.events(0)?
+    if (events & 8) != 0 or events == 0:
+        raise Error(408, "HTTP request timed out")
+    return events
+
+def http_request(method: str, ip: str, port: int, target: str, headers: HttpHeaders, body: &str, timeout_ms: int) -> HttpResponse raises Error:
+    if timeout_ms <= 0 or timeout_ms > 2147483647:
+        raise Error(1, "invalid HTTP timeout")
+    if port < 1 or port > 65535:
+        raise Error(1, "invalid HTTP port")
+    tcp_ipv4(&ip)?
+    let host = clone ip
+    if port != 80:
+        host = f"{ip}:{port}"
+    let request = build_request(method, host, target, headers, body)?
+    let reactor = Reactor.new(1)?
+    let deadline = monotonic_ns()? + timeout_ms * 1000000
+    let stream = TcpStream.connect_nonblocking(ip, port)?
+    let writable = http_wait(reactor, stream.fd, 2, deadline)?
+    stream.finish_connect()?
+    let offset = 0
+    while True:
+        let n = stream.try_write(&request, offset)?
+        if n == 0 and (writable & 4) != 0:
+            raise Error(5, "connection closed during HTTP write")
+        offset += n
+        if offset == len(request):
+            break
+        writable = http_wait(reactor, stream.fd, 2, deadline)?
+    let parser = HttpResponseParser.new()
+    while True:
+        let events = http_wait(reactor, stream.fd, 1, deadline)?
+        try:
+            let data = stream.try_read(8192)
+            if len(data) == 0 or parser.feed(&data):
+                return parser.finish()
+        except Error as err:
+            if err.code != 11 or (events & 4) != 0:
+                raise err
+
+def http_get(ip: str, port: int, target: str, timeout_ms: int) -> HttpResponse raises Error:
+    return http_request("GET", ip, port, target, HttpHeaders.new(), "", timeout_ms)?
+
+def http_post(ip: str, port: int, target: str, content_type: str, body: &str, timeout_ms: int) -> HttpResponse raises Error:
+    if len(content_type) > http_header_limit or not http_media_type(&content_type):
+        raise Error(400, "invalid HTTP Content-Type")
+    let headers = HttpHeaders.new()
+    headers.add("Content-Type", content_type)?
+    return http_request("POST", ip, port, target, headers, body, timeout_ms)?
