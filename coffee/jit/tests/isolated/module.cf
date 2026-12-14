@@ -1,6 +1,6 @@
 # A standalone Coffee host. Only the test inspects internal handles to
 # prove that retired modules and contexts have already been released.
-from jit_module import JitModule, JitRetirement
+from jit_module import JitModule
 from cfjit import cfjit_close, cfjit_unload of c
 from std.fs import read_file
 
@@ -29,8 +29,7 @@ def exercise(m: &mut JitModule, unbound: str, next: str) -> int raises Error:
     m.call_void("clear", empty)?
     if m.call_i64("bump", args)? != 21:
         return 7
-    if m.replace(next)? != JitRetirement.Unloaded:
-        return 8
+    m.replace(next)?
     if m._module == old or cfjit_unload(m._ctx, old) != -1:
         return 9
     if m.call_i64("twice", args)? != 42:
@@ -58,13 +57,12 @@ def main() -> int:
             if err.code != -1:
                 return 14
     try:
-        let data = read_file("plugin.cir")
+        let data = read_file("plugin.cflib")
         let ctx = 0
         with JitModule.load(data) as owner:
             ctx = owner._ctx
-            let rc = exercise(&mut owner, read_file("unbound.cir"), read_file("next.cir"))
-            if owner.replace(read_file("scale.cflib")) != JitRetirement.Unloaded:
-                return 17
+            let rc = exercise(&mut owner, read_file("unbound.cflib"), read_file("next.cflib"))
+            owner.replace(read_file("scale.cflib"))
             let input = new_buf(int, 1)
             input[0] = 11
             if owner.call_i64("scale", input) != 40:

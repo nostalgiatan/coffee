@@ -105,10 +105,10 @@ CI 在 [cross-gates.sh](../../coffee/driver/tools/cross-gates.sh) 中编译 [cro
 
 ## cfjit
 
-不带沙箱的 JIT 在 aarch64 上能用:`coffee2 x.cf --emit-cir --target=aarch64` 做 `.cir`(目标不同,链进去的运行时的系统调用号就不同),用 `--target=aarch64` 编出来的 `cfjit`(`coffee2 jit/src/main.cf <jit/coffee.toml 的 include> --static --target=aarch64`)加载:
+不带沙箱的 JIT 在 aarch64 上能用:`coffee2 x.cf --emit-lib=runtime --target=aarch64` 做 `.cflib`(目标不同,链进去的运行时的系统调用号就不同),用 `--target=aarch64` 编出来的 `cfjit`(`coffee2 jit/src/main.cf <jit/coffee.toml 的 include> --static --target=aarch64`)加载:
 
 ```
-qemu-aarch64 cfjit x.cir --target=aarch64
+qemu-aarch64 cfjit x.cflib --target=aarch64
 tea jit --target aarch64 --runner qemu-aarch64 --jit ./cfjit_a64 --compiler coffee2
 ```
 

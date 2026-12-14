@@ -13,6 +13,14 @@ unsafe extern "C" {
         err: *mut c_char,
         errn: i64,
     ) -> i64;
+    pub fn cfjit_swap(
+        ctx: i64,
+        module: i64,
+        data: *const c_void,
+        n: i64,
+        err: *mut c_char,
+        errn: i64,
+    ) -> i64;
     pub fn cfjit_unload(ctx: i64, module: i64) -> i64;
     pub fn cfjit_call_i64v(
         ctx: i64,

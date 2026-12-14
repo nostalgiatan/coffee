@@ -29,11 +29,11 @@ def run(expr: &str, mode: &str, sigs: &str) -> int:
     src.put(expr)
     src.put("\n")
     write_file(&txt_of("hcp.cf"), &src)
-    if sh("coffee2 hcp.cf -I . --emit-cir -o hcp.cir > hc.log 2>&1") != 0:
+    if sh("coffee2 -j 1 hcp.cf -I . --emit-lib=runtime -o hcp.cflib > hc.log 2>&1") != 0:
         return -1
-    let c = txt_of("cfjit hcp.cir ")
+    let c = txt_of("cfjit hcp.cflib ")
     c.put(mode)
-    c.put(" --with=hclib.cir ")
+    c.put(" --with=hclib.cflib ")
     c.put(sigs)
     c.put(" > hc.out 2>&1")
     return sh(txt_str(&c))
@@ -42,7 +42,7 @@ def main() -> int:
     let m = 0
     put("hl.cfc", "c def host_add(a: int, b: int) -> int:\nc def host_upper(p: int, n: int) -> int:\nc def host_echo(p: int) -> int:\n")
     put("hclib.cf", "c def host_add(a: int, b: int) -> int:\n    return a + b\n\nc def host_upper(p: int, n: int) -> int:\n    let t = 0\n    for i in 0..n:\n        let c = peek8((p + i) as object)\n        if c >= 97 and c <= 122:\n            poke8((p + i) as object, c - 32)\n        t = t + c\n    return t\n\nc def host_echo(p: int) -> int:\n    return p\n")
-    if sh("coffee2 hclib.cf -I . --emit-cir -o hclib.cir > hc.log 2>&1") != 0:
+    if sh("coffee2 -j 1 hclib.cf -I . --emit-lib=runtime -o hclib.cflib > hc.log 2>&1") != 0:
         say("MISS: the library did not build\n")
         return 1
     let all = "--host=host_add=ii:i --host=host_upper=pl:i --host=host_echo=i:i"
@@ -70,5 +70,5 @@ def main() -> int:
         m = m + expect(base + 13, run("host_add(1, 2)", &mode, "--host=host_nothing=i:i --host=host_add=ii:i"), 2)
         m = m + expect(base + 14, run("host_upper(pp, 2)", &mode, "--host=host_upper=p:i"), 2)
         m = m + expect(base + 15, run("host_upper(pp, 2)", &mode, "--host=host_upper=pl:x"), 2)
-    system("rm -f hl.cfc hclib.cf hclib.cir hcp.cf hcp.cir hc.log hc.out")
+    system("rm -f hl.cfc hclib.cf hclib.cflib hcp.cf hcp.cflib hc.log hc.out")
     return m

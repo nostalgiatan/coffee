@@ -10,13 +10,13 @@ Python uses only the standard library and stays outside the compiler bootstrap.
 Choose the mode explicitly. Use `mode="sandbox"` for restricted execution and set
 a timeout. Apply OS permission and resource limits to hostile inputs. The sandbox verifies generated code, rejects imports and disables
 standard streams. A native `"worker"` inherits host permissions and can use
-standard streams. Neither mode falls back to the other or runs CIR in Python.
+standard streams. Neither mode falls back to the other or executes the module in Python.
 
 ```python
 from pathlib import Path
 import cfjit
 
-data = Path("sample.cir").read_bytes()
+data = Path("sample.cflib").read_bytes()
 result = cfjit.run_i64(data, "two", 40, 2, mode="sandbox",
                        timeout_ms=2000, heap_mb=64)
 cfjit.run_void(data, "clear", mode="worker", timeout_ms=2000)
@@ -30,7 +30,7 @@ lowers the allocator ceiling in MiB up to the image limit. Process RSS can be hi
 
 ## Trusted in-process calls
 
-Only load trusted CIR into a `Context`. Signature checks cannot prevent
+Only load trusted libraries into a `Context`. Signature checks cannot prevent
 plugin crashes or exits from terminating Python.
 
 ```python
@@ -44,8 +44,10 @@ with cfjit.Context() as ctx:
     ctx.unload(new)
 ```
 
-Module handles belong to their context. Successful replacement retires the
-old handle until unload or close. Failure leaves the old module usable.
+Module handles belong to their context. `replace` retires the old handle until unload or close.
+`ctx.swap(old, data)` reclaims the old mapping before returning a new handle.
+Stop using addresses from the module first. An active context reports −6.
+Failure leaves the old module usable.
 `map_i64` requires a pure unary export, nonempty input and 1–16 workers.
 
 Threads may share a context. The library admits concurrent stateless calls
@@ -55,7 +57,7 @@ Garbage collection provides best-effort cleanup during normal execution only.
 
 ## Results and errors
 
-Pass CIR as `bytes`, a nonempty UTF-8 name as `str` without NUL, and 0–8 signed
+Pass the `.cflib` contents as `bytes`, a nonempty UTF-8 name as `str` without NUL, and 0–8 signed
 64-bit integers. Void calls return `None`. Negative integer results are data.
 Python rejects invalid types and ranges with `TypeError` or `ValueError`.
 
@@ -69,13 +71,13 @@ and -8 for sandbox rejection.
 ## Standalone integration tests
 
 Run the [shared host tests](../README.md#run-the-integration-tests) first to prepare
-the library, worker and CIR fixtures. For Python only, start at the repository root.
+the library, worker and `.cflib` fixtures. For Python only, start at the repository root.
 
 ```sh
 fixture="$PWD/coffee/jit/target/test/test_embed"
 export CFJIT_LIB_DIR="$fixture/lib" CFJIT_BIN="$fixture/cfjit"
-export CFJIT_PLUGIN="$fixture/plugin.cir" CFJIT_SAMPLE="$fixture/sample.cir"
-export CFJIT_IMPORT="$fixture/ema1.cir"
+export CFJIT_PLUGIN="$fixture/plugin.cflib" CFJIT_SAMPLE="$fixture/sample.cflib"
+export CFJIT_IMPORT="$fixture/ema1.cflib"
 python3 -B coffee/jit/bindings/python/test_cfjit.py -v
 ```
 

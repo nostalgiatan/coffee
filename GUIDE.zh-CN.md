@@ -231,7 +231,7 @@ Set-Location demo
 
 Windows 可用 [C 宿主](coffee/jit/tests/win64/host.c)或 [Coffee 宿主](coffee/jit/tests/win64/coffee_host.cf)加载 `cfjit.dll`。需要限制运行时间、隔离插件退出或崩溃时，使用 `cfjit.exe --worker`。进程隔离不限制文件和网络权限，只运行可信模块。详见[示例](coffee/platform/windows/README.zh-CN.md)。
 
-Linux 上 `cfjit prog.cir` 即时编译并执行模块，命令行可选 `--sandbox`。用[打包脚本](coffee/jit/tools/build-lib.sh)构建 Linux 嵌入库，C 宿主链接时加 `-pthread`。
+Linux 上 `cfjit prog.cflib` 即时编译并执行模块，命令行可选 `--sandbox`。用[打包脚本](coffee/jit/tools/build-lib.sh)构建 Linux 嵌入库，C 宿主链接时加 `-pthread`。
 
 Linux 宿主可直接使用 [C 接口](coffee/jit/include/cfjit.h)、[Rust 绑定](coffee/jit/bindings/rust/README.md)或 [Python 绑定](coffee/jit/bindings/python/README.md)。两种高级语言绑定都提供独立进程调用、常驻实例、模块热替换与批处理。按[本地接入步骤](coffee/jit/bindings/README.md)使用，编译器自举不依赖 Rust 或 Python。
 
@@ -241,7 +241,7 @@ Linux 宿主可直接使用 [C 接口](coffee/jit/include/cfjit.h)、[Rust 绑�
 
 **需要隔离退出和崩溃**时，单线程 Linux 宿主可用下表两组接口，在子进程执行入口。`run` 还将加载放在子进程内，父进程的模块表保持不变。
 
-| 参数和结果 | 调用已加载模块 | 加载并调用传入的 `.cir` |
+| 参数和结果 | 调用已加载模块 | 加载并调用传入的 `.cflib` |
 | --- | --- | --- |
 | 1 个 i64，返回 i64 | `cfjit_call_i64_isolated` | `cfjit_run_i64_isolated` |
 | 0 至 8 个 i64，返回 i64 | `cfjit_call_i64v_isolated` | `cfjit_run_i64v_isolated` |
@@ -252,8 +252,8 @@ Linux 宿主可直接使用 [C 接口](coffee/jit/include/cfjit.h)、[Rust 绑�
 命令行也能按名调用沙盒入口。下例用[示例模块](coffee/jit/tests/isolated/sample.cf)计算 40 + 2，在新建的结果文件中写入 `i64 42`。请使用尚不存在的结果路径。
 
 ```sh
-coffee2 coffee/jit/tests/isolated/sample.cf -j 1 --emit-cir -o sample.cir
-cfjit --worker --sandbox --mem=8 --timeout-ms=2000 sample.cir two i64 answer.txt 40 2
+coffee2 coffee/jit/tests/isolated/sample.cf -j 1 --emit-lib=runtime -o sample.cflib
+cfjit --worker --sandbox --mem=8 --timeout-ms=2000 sample.cflib two i64 answer.txt 40 2
 ```
 
 超时只回收直接子进程。沙盒堆限额不限制整个进程的内存。处理不可信输入还需操作系统权限与资源隔离。`cfjit_unsafe_sym` 只返回原始地址，不检查签名。进程内直接调用和批处理仍可能因插件故障终止宿主。详见 [Coffee 声明](coffee/jit/include/cfjit.cfc)和[调用约束](coffee/jit/README.md#returning-plugin-failures-to-the-host)。

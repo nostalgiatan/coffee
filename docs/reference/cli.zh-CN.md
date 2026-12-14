@@ -3,13 +3,13 @@
 [English](cli.md)
 
 ```
-coffee2 input.cf [-o output] [-I dir] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-flat|--emit-cir|--emit-lib|--shared] [--emit-ir] [--have-c] [--lines file] [--stats] [--lint-perf] [--incremental dir] [-j n] [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time] [--pic] [--target=TARGET]
+coffee2 input.cf [-o output] [-I dir] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-flat|--emit-lib=runtime|--emit-lib|--shared] [--emit-ir] [--have-c] [--lines file] [--stats] [--lint-perf] [--incremental dir] [-j n] [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time] [--pic] [--target=TARGET]
 coffee2 -c header.h [-o output.cfc]
 ```
 
 `coffee2` 从一个入口编译程序。[tea](tea.zh-CN.md) 读取 `coffee.toml` 管理本地项目。外部模块通过 `-I` 或项目中的 include 目录查找。目前没有远程包管理。
 
-下表以 Linux 宿主为准。[Windows 预览版](../../coffee/platform/windows/README.zh-CN.md)默认生成 Win64 EXE，可选 `--emit-obj`、`--emit-cir` 或 `--emit-flat`。支持 `-I 目录`、`--verify` 和 `-j 1`，暂不提供增量构建、头文件转换和多进程并行。
+下表以 Linux 宿主为准。[Windows 预览版](../../coffee/platform/windows/README.zh-CN.md)默认生成 Win64 EXE，可选 `--emit-obj`、`--emit-lib=runtime` 或 `--emit-flat`。支持 `-I 目录`、`--verify` 和 `-j 1`，暂不提供增量构建、头文件转换和多进程并行。
 
 ## 选项
 
@@ -30,11 +30,11 @@ coffee2 -c header.h [-o output.cfc]
 | `--have-c` | 编译前,为输入文件里带函数体的 `c def` 写 `<输入去掉.cf>.h`(没有就只给出警告)。`int` 写成 `long long`,`int(4)+` 是 `int`,`int(N)-` 是对应的 `unsigned`,`float` 是 `double`,`str` 是 `const char*`,`object` 是 `void*`,`type X: object` 声明的名字是 `X*`(头文件里有 `typedef struct X X;`)。只看输入文件本身,不看它导入的模块;类不导出。 |
 | `--lines file` | 把每个函数里"某段机器码从哪一行源码开始"的表写到 `file`：`F 函数名`，然后每行 `L 函数内偏移 文件:行`。只在单文件编译（不带 `--incremental`）时给出；无法映射到源码的指令（包括生成的运行时代码）会跳过。配合 `-g`（符号表）和 `coffee/driver/tools/cfline.sh exe file 地址` 把地址换成 `函数+偏移 文件:行`。 |
 | `--emit-flat` | 写出模块展开和源码改写后的单文件文本。 |
-| `--emit-lib` | 从自包含的整数函数生成[可移植库](../architecture/cflib.zh-CN.md)。`foo.cf` 默认生成 `foo.cflib`。 |
+| `--emit-lib` | 从自包含的标量函数（支持整数借用）生成[可移植库](../architecture/cflib.zh-CN.md)。`foo.cf` 默认生成 `foo.cflib`。 |
 | `-I name.cflib` | 读取导出签名，在 Linux 按需静态链接。`--incremental` 缓存原生对象。 |
 | `--shared` | 完整编译器从源码或 `.cflib` 生成自包含的 Linux x86-64 共享库。默认输出 `<输入>.so`。 |
 | `-c name.cflib` | 从索引生成 `name.cfc`。使用 `--emit-obj` 单独生成目标对象。 |
-| `--emit-cir` | 输出可供 `cfjit` 加载的 [CIR](ir-object.md)，加 `-g` 会另写 `.map`。 |
+| `--emit-lib=runtime` | 输出可供 `cfjit` 加载的 [CFL2](ir-object.md)，加 `-g` 会另写 `.map`。 |
 | `--emit-ir` | 打印文本 IR，便于检查生成的指令。 |
 | `--incremental dir` | 在本地目录保存构建清单、导入索引、借用摘要和逐文件对象。清单命中可直接复用静态可执行文件。见[增量缓存](#增量缓存)。 |
 | `-j n` | 增量构建里同时编译 `n` 个文件(进程,共享前端的结果);默认是在线的处理器数,最多 16。产物和 `-j 1` 逐字节相同。 |
@@ -83,7 +83,7 @@ coffee2 calc.cf   --target=loongarch64-linux --emit-obj --verify -O0 -j 1 -o cal
 - 对象至少定义一个函数，所有函数的 IR 参数和返回值都须为 `I64`。若定义 `main`，它必须无参。不接受全局数据、内置库调用、`cf_syscall` 或可变参数。库可省略 `main`。有 `main` 的对象会定义保留符号 `_start`，链接时只放入一份。
 - 在 Linux 上运行 `coffee2 --target=loongarch64-linux --link-objects client.o calc.o -o app`，内置链接器接受受限的 Coffee 标量对象布局。测试另用 LLD 独立核对结果。链接器只按符号名解析，声明须与另一对象的定义匹配。
 
-三个实验目标均拒绝 `--emit-cir`、`--incremental`、`--dynamic`、`--no-cc`、`--pic`、`--sandbox`、`-g`、`--lines`、`--stats`、`--lint-perf`、`-c`（`--gen-cfc`）、`--have-c` 和显式静态库绑定 `-I 路径/库名.cfc`。查找声明可用 `-I 目录`。`--emit-obj` 还拒绝 `--static`、`--emit-flat`、`--align` 和生效的非零 `--strength` 设置。
+三个实验目标均拒绝 `--emit-lib=runtime`、`--incremental`、`--dynamic`、`--no-cc`、`--pic`、`--sandbox`、`-g`、`--lines`、`--stats`、`--lint-perf`、`-c`（`--gen-cfc`）、`--have-c` 和显式静态库绑定 `-I 路径/库名.cfc`。查找声明可用 `-I 目录`。`--emit-obj` 还拒绝 `--static`、`--emit-flat`、`--align` 和生效的非零 `--strength` 设置。
 
 ## 增量缓存
 
@@ -104,7 +104,7 @@ coffee2 calc.cf   --target=loongarch64-linux --emit-obj --verify -O0 -j 1 -o cal
 | 无 | Windows 目标用 `a.exe`，其他目标用 `a.out` |
 | `--emit-obj` | `<input>.o` |
 | `--emit-flat` | `<input>.flat` |
-| `--emit-cir` | `<input>.cir` |
+| `--emit-lib` 或 `--emit-lib=runtime` | `input.cf` 生成 `input.cflib` |
 
 ## 模块与 C 库
 

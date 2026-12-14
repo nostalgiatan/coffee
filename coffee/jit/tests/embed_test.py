@@ -1,5 +1,5 @@
 """The JIT as a shared library, used from Python with ctypes: the host function is a Python callback.
-usage: embed_test.py libcfjit.so ema1.cir emb.cir"""
+usage: embed_test.py libcfjit.so ema1.cflib emb.cflib"""
 import ctypes, sys
 
 lib = ctypes.CDLL(sys.argv[1])

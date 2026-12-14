@@ -1,13 +1,20 @@
-# Portable Coffee libraries
+# Coffee binary libraries
 
-[简体中文](cflib.zh-CN.md) · [Architecture](README.md) · [Validation](validation.md#portable-ir)
+[简体中文](cflib.zh-CN.md) · [Architecture](README.md) · [Validation](validation.md#cfl2)
 
-One `.cflib` carries a public signature index and a closed set of Coffee IR
-functions. The consumer chooses the machine and calling convention. The
-[producer](../../coffee/ir/src/cirgen.cf) runs semantic, type and ownership
-checks once. The [reader](../../coffee/ir/src/portable_ir.cf) restores the
-same function representation used by CIR and passes it to the existing
-backends. A linked executable runs without the compiler or JIT.
+One [CFL2 format](../reference/ir-object.md) carries two profiles.
+The [producer](../../coffee/ir/src/cflib_emit.cf) lowers source after
+semantic, type and ownership checks. Both profiles use the same function
+records. A portable consumer chooses the machine and calling convention.
+A linked executable runs without the compiler or JIT.
+
+Use `--emit-lib=runtime` for applications, OS services and JIT modules
+with strings, global data or aggregates. This profile stores a target OS,
+section offsets and exact column counts. The reader allocates the arrays
+before decoding the first function. Only reachable implicit helpers are
+included. For the same [two functions](examples/cflib/scale.cf), the
+runtime library takes 726 bytes at `-O0` and the portable one takes 155.
+Both commands default to `scale.cflib`. Choose separate `-o` paths to keep both.
 
 ## Build once and choose a consumer
 
@@ -50,7 +57,7 @@ acquire a plugin handle.
 | Shared | Build graph, system loader resolves a recorded dependency | Imported symbol | Optional table pinned for process lifetime |
 | Load on demand | Host opens an approved library at runtime | No permanent import | Versioned query, table and module lifetime |
 | Host | Embedding application supplies callbacks | As declared by the host | Instance owned by the host |
-| JIT | Host explicitly selects compatible CIR | Named JIT entry | Adapter holding a live context and module |
+| JIT | Host explicitly selects a compatible library | Named JIT entry | Adapter holding a live context and module |
 
 The first two are per-dependency link choices. The last three need a
 runtime API. A program may statically link its parser and dynamically
@@ -75,19 +82,26 @@ dependency still needs the operating system loader.
 
 ## Smallest useful contract
 
-`CFL1` accepts integer-only functions with zero to eight `int` arguments and
-one `int` result. At least one function must be a `c def` export. Local calls,
-branches, loops and recursion are allowed. Target-selected source, external
-imports, globals, string storage, memory operations and runtime services
-are excluded. The producer disables target-specific loop transformations.
-Keep using [CIR1](../reference/ir-object.md) for modules with a bound OS
-runtime. Neither encoding promises compatibility across compiler revisions.
+The portable profile accepts zero to eight `int`, `bool`, `&int` or
+`&mut int` parameters and one `int` or `bool` result. At least one
+function must be a `c def` export. Branches, loops, recursion and direct
+scalar calls are allowed. Target conditions, external imports, globals,
+strings, arbitrary memory operations and runtime services are excluded.
 
-| Field | Encoding |
-|---|---|
-| Header | ASCII `CFL1`, little-endian u32 FNV-1a of bytes from offset 8, little-endian u32 function count |
-| Index in ordinal order | Per function, u32 little-endian body length, u8 arity, u8 name length, ASCII export name. Length zero denotes a private helper |
-| Bodies | Concatenated one-function CIR `FUNS` records. Calls refer to ordinals. Private spellings, stored function names and source lines are omitted |
+```coffee
+c def update(x: &mut int, y: &int) -> int:
+    *x = *x + *y
+    return *x
+```
+
+A consumer can call `update(&mut x, &y)`. The generated declaration
+preserves both modes. Passing `&x` as the second argument conflicts with
+the first and produces E401. A borrow may only access its integer during
+the call. Passing it onward, storing the pointer or returning it is
+unsupported. Owned aggregate transfer needs a separate layout and drop
+contract. The [directory](../reference/ir-object.md#portable-directory)
+uses optional masks so existing all-integer signatures cost six bytes
+plus the export name.
 
 The [index](../../coffee/ir/src/cflib_index.cf) checks lengths, names,
 duplicates and checksum. The reader still reads and checks the whole file.
@@ -99,6 +113,21 @@ and the normal SSA verifier. Use trusted inputs. Checksums catch accidental
 damage. Anyone able to use the compiler can inspect the IR.
 
 ## Provider lifetime and failure
+
+An [interface requirement](../../SYNTAX.md#interface-constraints) with
+shared `self` can match a typed function field. Generic specialization
+checks the signature. Each call reads the current field, so changing the
+callback changes behavior without compiling another specialization.
+
+On Linux, [`JitModule.replace`](../../coffee/jit/src/jit_module.cf) uses
+`cfjit_swap`. The registry must have no active calls, concurrent edits or
+unreaped jobs for that context. A busy context returns −6. A successful
+swap rebinds importers and unmaps the previous module before returning.
+Failure keeps the previous module callable. Hosts retaining raw addresses
+must stop using them first or use `cfjit_replace` and unload later.
+See the [threaded regression](../../coffee/jit/tests/embed_swap.c).
+
+### Designing an external provider
 
 For a small fixed API the direct entry maps to a C function. An optional
 versioned query returns a read-only table with ABI major, byte length and
@@ -175,7 +204,7 @@ an archive and a startup dependency. All three return 42. Coffee's
 `--no-cc` links the dynamic client. This independent ABI experiment uses the system compiler for the shared library and C table adapter. A [C host](examples/cflib/host.c)
 uses the linked and loaded providers together, rejects a mismatched ABI
 and an oversized table request, closes the loaded handle and calls the
-built-in implementation again. A separate CIR worker returns 40 for
+built-in implementation again. A separate runtime library worker returns 40 for
 `scale(11)`. The native clients add 2. This probe predates the portable encoding.
 
 ## Removing build dependencies
@@ -195,8 +224,8 @@ An earlier, separate native-archive experiment packed the declaration and four L
 The x86-64 SysV and Microsoft conventions, AArch64 and RV64 clients all
 returned 42. The latter two ran under QEMU. A separate JIT call returned
 40. Fifteen negative cases covered invalid members, declarations, digests,
-target selection and CIR. The sample grew from 5,600 to 80,107 bytes with
-a full CIR runtime. The same two functions use 209 bytes in CFL1 at `-O0`.
+target selection and legacy IR. The sample grew from 5,600 to 80,107 bytes with
+a full runtime. The earlier portable encoding used 209 bytes at `-O0`.
 
 In a control run a SysV caller linked the Microsoft-convention object
 because both had the same ELF machine number. It returned **1** instead of

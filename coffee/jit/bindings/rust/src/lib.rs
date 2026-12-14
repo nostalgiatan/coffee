@@ -86,7 +86,7 @@ impl Context {
     /// Load a trusted module into this process.
     ///
     /// # Safety
-    /// Trust the CIR and any initializers as native code. Imports must match
+    /// Trust the `.cflib` and any initializers as native code. Imports must match
     /// their providers' ABIs. Code must respect module and host lifetimes.
     pub unsafe fn load(&self, data: &[u8]) -> Result<Module> {
         checked(|err, n| unsafe {
@@ -108,6 +108,25 @@ impl Context {
     pub unsafe fn replace(&self, old: Module, data: &[u8]) -> Result<Module> {
         checked(|err, n| unsafe {
             ffi::cfjit_replace(
+                self.handle(),
+                old.0,
+                data.as_ptr().cast(),
+                data.len() as i64,
+                err,
+                n,
+            )
+        })
+        .map(Module)
+    }
+
+    /// Rebind and release the old module in one operation at an idle point.
+    ///
+    /// # Safety
+    /// Meet [`Self::replace`]'s requirements. No address into the old module
+    /// may remain in use after the swap.
+    pub unsafe fn swap(&self, old: Module, data: &[u8]) -> Result<Module> {
+        checked(|err, n| unsafe {
+            ffi::cfjit_swap(
                 self.handle(),
                 old.0,
                 data.as_ptr().cast(),
@@ -246,7 +265,7 @@ fn run(
     Ok(())
 }
 
-/// Load CIR and return an integer in a new process. Use a trusted matching
+/// Load a `.cflib` and return an integer in a new process. Use a trusted matching
 /// executable. Timeout is 0 (unlimited) or 1..=2147483647 milliseconds.
 pub fn run_i64(
     exe: impl AsRef<Path>,

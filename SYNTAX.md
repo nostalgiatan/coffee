@@ -1439,8 +1439,14 @@ methods can take `self` or `mut self`. Implementations must match the receiver
 mode exactly. A shared reference cannot satisfy a mutable receiver. Check
 the same contract across imports, including parameter ownership,
 return type and error declaration. Put constraints on the function's type parameters. You can
-constrain several parameters at once. Interfaces cannot serve as runtime value types and use
-neither vtables nor dynamic dispatch.
+constrain several parameters at once. An interface remains a generic constraint.
+
+A requirement with read-only `self` can also be satisfied by a function
+field of the same name. The field takes just the explicit arguments.
+Parameter ownership, types, return type and error declaration must match.
+The compiler generates an indirect call that reads the field each time.
+Changing the field changes the next call. A field cannot implement a
+`mut self` requirement. See the [callback examples](coffee/ir/tests/test_callback_dispatch.cf).
 
 ---
 

@@ -45,6 +45,16 @@ class Trusted(Case):
             self.failure(-2, ctx.map_i64, "bump", [1])
             self.assertEqual(ctx.map_i64("transform", [-10, 0, 4], workers=2), [-52, 28, 60])
 
+    def test_swap_reclaims_only_on_success(self):
+        with Context() as ctx:
+            old = ctx.load(PLUGIN)
+            self.failure(-1, ctx.swap, old, b"bad")
+            self.assertEqual(ctx.call_i64("bump", 3), 3)
+            new = ctx.swap(old, SAMPLE)
+            self.failure(-1, ctx.unload, old)
+            self.assertEqual(ctx.call_i64("two", 40, 2), 42)
+            ctx.unload(new)
+
     def test_modules(self):
         with Context() as ctx, Context() as other:
             self.failure(-1, ctx.load, b"bad")

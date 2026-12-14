@@ -65,14 +65,12 @@ The targets remain 100 ms and 1 s.
 
 [Profiles](../reference/profiles.md) use compile-time selection to remove
 unused imports. Extend them beyond Linux after testing the host adapters.
-[Portable libraries](cflib.md) share CIR function records with the
-compiler, static linker and JIT. The integer subset includes indexed
-decoding, native cache reuse, Tea locks, editor signatures and self-contained
-Linux x86-64 shared output. Next, specify layout and ownership for richer
-arguments, extend `interface` to typed dynamic tables and integrate Tea
-shared binding. Extend [single-owner replacement](../../coffee/jit/src/jit_module.cf)
-to a proven quiescent boundary for concurrent work before compiler
-library distribution. Keep deployment identity separate from the build lock. Test
+[CFL2](cflib.md) unifies runtime modules and portable functions. The
+portable ABI carries booleans and integer borrows. Linux hosts can
+replace and reclaim a module at an exclusive safe point. A typed
+callback field can implement a shared interface requirement.
+Next, define aggregate layout and destructor ownership across modules,
+extend Tea shared binding and validate those contracts on compiler libraries. Keep deployment identity separate from the build lock. Test
 writable data and imported calls in the Mac linker independently. Extend
 layout replay beyond ELF only after a per-format comparison with clean links.
 Worker resource limits and host permissions need their own acceptance tests.
@@ -87,7 +85,7 @@ alone cannot establish correctness.
 
 | Priority | Scope | Status | Criteria and next steps |
 |---|---|---|---|
-| 1 | Integrate file indexing, parser reuse and memory layout | Integrated and retested | Use one driver entry point and consistent rules for native builds, CIR, objects, incremental builds and corpus checks. Preserve diagnostic locations. |
+| 1 | Integrate file indexing, parser reuse and memory layout | Integrated and retested | Use one driver entry point and consistent rules for native builds, CFL2, objects, incremental builds and corpus checks. Preserve diagnostic locations. |
 | 1 | Combine private object elimination and loop transformations | Integrated and retested | Keep both passes in the schedule. Check counterexamples, destructors, debug builds and different optimization levels. |
 | 1 | Win64 entry ABI, Tea dependencies and the standard library | Integrated and retested | Retest COFF and project dependencies with the same compiler. Record Wine and physical Windows results separately. |
 | 2 | Check the combined compiler for a bootstrap fixed point and repeatable measurements | Measured. Full builds still miss the time target. | The [validation record](validation.md) lists coverage, gaps and regressions. Near-term goals are under 100 ms for unchanged builds, under 200 MiB peak memory for full builds and a bootstrap close to 1 s. |

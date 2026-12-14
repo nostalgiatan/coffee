@@ -1,5 +1,5 @@
 /* Two libcfjit contexts offer different host_scale functions to the same modules.
- * argv: a1.cir b.cir a2.cir bad.cir other.cir */
+ * argv: a1.cflib b.cflib a2.cflib bad.cflib other.cflib */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

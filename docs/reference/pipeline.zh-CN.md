@@ -20,7 +20,7 @@
 | 机器码与目标文件 | `ir/src/target.cf`、`gen*.cf`、`asm*.cf`、`elf.cf`、`coff.cf` | 生成机器码和重定位信息。Linux 的 x86-64、AArch64 和 RV64 输出 ELF64 对象，x86-64 Windows 输出 COFF。 |
 | 运行时与链接 | `driver/src/static_link.cf`、`ld/`、`rt/` | 内置静态链接器可对标记了 `.cf_gc1` 的对象压实可达数据。其他对象保守保留数据。外部链接器遵循其自身规则。 |
 
-常规后端的整程序和对象输出走 `build_ast`，CIR 走 `build_cir_ast`，增量构建走 `build_incremental`。三条路径都接收驱动处理过的 `Ast`。前两条按需追加数字格式化代码，Linux 目标的 CIR 还追加最小运行时，均只扫描新增段。增量构建单独编译和缓存运行时对象。
+驱动准备 `Ast` 后，整程序和对象输出走 `build_ast`，运行时库走 `build_runtime_lib_ast`。两者按需追加数字格式化代码，Linux 运行时库只保留可达的隐式辅助函数。可移植库走 `build_portable_ast`，不合入操作系统运行时。增量构建通过 `build_incremental` 单独编译和缓存运行时对象。
 
 ## 实验目标的两种 ELF 输出
 
@@ -50,13 +50,13 @@
 
 增量构建中，`cache hit` 对应整次构建复用，`modules`、`bindings`、`parser`、`ownership` 和 `incremental` 分别报告各自的复用量。静态输出复用和布局回放单列。动态链接、外部库链接及 `--emit-ir` 等额外输出不走清单捷径。详见[增量编译](../../coffee/driver/INCREMENTAL.md)。
 
-[Tea](tea.zh-CN.md#本地依赖与-tea-deps) 将本地依赖展开成有序的 `-I` 参数。在 Linux 上，[tea build 和 tea run](tea.zh-CN.md#tea-build-和-tea-run) 每次都调用驱动，默认传 `--incremental`，加 `--whole` 改为整程序编译。`tea jit` 用 `.cir.inputs` 单独校验编译命令、工作目录、编译器、候选源码和 CIR 内容。`cfjit --cache` 另行复用机器码映像 `.cim`。
+[Tea](tea.zh-CN.md#本地依赖与-tea-deps) 将本地依赖展开成有序的 `-I` 参数。在 Linux 上，[tea build 和 tea run](tea.zh-CN.md#tea-build-和-tea-run) 每次都调用驱动，默认传 `--incremental`，加 `--whole` 改为整程序编译。`tea jit` 用 `.cflib.inputs` 单独校验编译命令、工作目录、编译器、候选源码和 CFL2 内容。`cfjit --cache` 另行复用机器码映像 `.cim`。
 
 ## 从哪里观察各阶段
 
 - `--emit-flat` 写出驱动改写后的源码，适合排查导入和名字冲突。普通 Coffee 导入如 `from math_util import twice`，C 导入如 `from libc import write of c`。后续诊断能映射时使用原文件位置。批量检查到 parser、sema、types 或 own 可用 [corpus](../../coffee/driver/tools/corpus.md)。
 - `--verify` 打开 IR 验证，`tea test` 编译测试文件时会加它。`--emit-ir` 用于查看文本 IR。详见 [IR 参考](ir.md)。
-- `--emit-cir` 输出 [CIR 模块](ir-object.md)，加 `-g` 同时写出旁边的 `.map`。它交给 `cfjit` 生成和运行机器码，跳过常规目标文件链接。除运行 `main` 外，`cfjit --worker` 支持指定入口、0–8 个 i64 参数、i64 或 void 返回值和可选超时。Linux 上的 `cfjit --worker --sandbox` 也能按名调用，关闭访客标准流、拒绝宿主导入，可用 `--mem=N` 限制堆。
+- `--emit-lib=runtime` 输出 [CFL2 模块](ir-object.md)，加 `-g` 同时写出旁边的 `.map`。它交给 `cfjit` 生成和运行机器码，跳过常规目标文件链接。除运行 `main` 外，`cfjit --worker` 支持指定入口、0–8 个 i64 参数、i64 或 void 返回值和可选超时。Linux 上的 `cfjit --worker --sandbox` 也能按名调用，关闭访客标准流、拒绝宿主导入，可用 `--mem=N` 限制堆。
 - `--emit-obj` 停在目标文件。Win64 的普通 `main` 和导出的 `c def` 都保存非易失寄存器。导入的库受支持时，驱动默认用内置链接器将 COFF 链接成 PE。在 Linux 上交叉编译时，可用 `--dynamic` 选择 MinGW-w64。Windows 目标拒绝 `--static`。
 - 在支持运行时的 Linux 目标上，若导入只需要内置运行时且外部库有相应对象或归档，驱动自动尝试静态链接。显式 `--static` 要求静态链接成功。动态链接与跨目标条件见[链接 C 库](../how-to/link-a-c-library.zh-CN.md)。
 

@@ -36,8 +36,8 @@ fi
 for name in first second; do
     source="$jit/tests/win64/$name.cf"
     if [[ $name == first ]]; then source="$here/probe.cf"; fi
-    "$compiler" "$source" -I "$jit/tests/win64" --emit-cir -j 1 --verify -o "$out/$name.cir"
+    "$compiler" "$source" -I "$jit/tests/win64" --emit-lib=runtime -j 1 --verify -o "$out/$name.cflib"
 done
 cc -std=c11 -Wall -Wextra -Werror -I "$jit/include" "$here/host.c" "$here/io.c" \
     "$out/core.o" -o "$out/host"
-"$out/host" "$out/first.cir" "$out/second.cir"
+"$out/host" "$out/first.cflib" "$out/second.cflib"

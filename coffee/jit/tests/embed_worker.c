@@ -1,5 +1,5 @@
 /* Link with -pthread and libcfjit.a or libcfjit.so.
- * Usage: ./embed_worker ./cfjit plugin.cir (from tests/isolated/plugin.cf). */
+ * Usage: ./embed_worker ./cfjit plugin.cflib (from tests/isolated/plugin.cf). */
 #define _POSIX_C_SOURCE 200809L
 #include "cfjit.h"
 #include <dirent.h>
@@ -31,7 +31,7 @@ enum { MACHINE = 243 };
 #endif
 
 static const char *exe;
-static void *cir;
+static void *artifact;
 static int64_t size;
 static const int64_t digits[] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
 static const int64_t untouched = INT64_C(0x123456789abcdef);
@@ -41,8 +41,8 @@ static void read_plugin(const char *path) {
     CHECK(f && fseek(f, 0, SEEK_END) == 0);
     size = ftell(f);
     CHECK(size > 0 && fseek(f, 0, SEEK_SET) == 0);
-    cir = malloc((size_t)size);
-    CHECK(cir && fread(cir, 1, (size_t)size, f) == (size_t)size);
+    artifact = malloc((size_t)size);
+    CHECK(artifact && fread(artifact, 1, (size_t)size, f) == (size_t)size);
     CHECK(fclose(f) == 0);
 }
 
@@ -89,34 +89,34 @@ static void check_reply(int line, int64_t rc, int64_t expected, const char *err,
 
 #define VOID(name, args, argc, ms, status) do { \
     char err_[ERR_SIZE]; memset(err_, '?', sizeof err_); \
-    int64_t rc_ = cfjit_run_void_worker(exe, cir, size, name, args, argc, ms, \
+    int64_t rc_ = cfjit_run_void_worker(exe, artifact, size, name, args, argc, ms, \
                                         err_, sizeof err_); \
     check_reply(__LINE__, rc_, status, err_, 0, 0); \
 } while (0)
 
 static void bad_inputs(void) {
-    I64(NULL, cir, size, "zero", NULL, 0, 0, -1, untouched);
-    I64("", cir, size, "zero", NULL, 0, 0, -1, untouched);
+    I64(NULL, artifact, size, "zero", NULL, 0, 0, -1, untouched);
+    I64("", artifact, size, "zero", NULL, 0, 0, -1, untouched);
     I64(exe, NULL, size, "zero", NULL, 0, 0, -1, untouched);
-    I64(exe, cir, 0, "zero", NULL, 0, 0, -1, untouched);
-    I64(exe, cir, -1, "zero", NULL, 0, 0, -1, untouched);
-    I64(exe, cir, size, NULL, NULL, 0, 0, -1, untouched);
-    I64(exe, cir, size, "", NULL, 0, 0, -1, untouched);
-    I64(exe, cir, size, "bump", NULL, 1, 0, -1, untouched);
-    I64(exe, cir, size, "zero", digits, -1, 0, -1, untouched);
-    I64(exe, cir, size, "eight", digits, 9, 0, -1, untouched);
+    I64(exe, artifact, 0, "zero", NULL, 0, 0, -1, untouched);
+    I64(exe, artifact, -1, "zero", NULL, 0, 0, -1, untouched);
+    I64(exe, artifact, size, NULL, NULL, 0, 0, -1, untouched);
+    I64(exe, artifact, size, "", NULL, 0, 0, -1, untouched);
+    I64(exe, artifact, size, "bump", NULL, 1, 0, -1, untouched);
+    I64(exe, artifact, size, "zero", digits, -1, 0, -1, untouched);
+    I64(exe, artifact, size, "eight", digits, 9, 0, -1, untouched);
     char tiny[2] = {'?', '!'};
-    CHECK(cfjit_run_i64v_worker(exe, cir, size, "zero", NULL, 0, NULL, 0, tiny, 1) == -1);
+    CHECK(cfjit_run_i64v_worker(exe, artifact, size, "zero", NULL, 0, NULL, 0, tiny, 1) == -1);
     CHECK(tiny[0] == 0 && tiny[1] == '!');
-    I64(exe, cir, size, "zero", NULL, 0, -1, -1, untouched);
-    I64(exe, cir, size, "zero", NULL, 0, INT64_C(2147483648), -1, untouched);
+    I64(exe, artifact, size, "zero", NULL, 0, -1, -1, untouched);
+    I64(exe, artifact, size, "zero", NULL, 0, INT64_C(2147483648), -1, untouched);
     VOID("clear", NULL, 0, -1, -1);
     VOID("clear", NULL, 0, INT64_C(2147483648), -1);
-    I64(exe, cir, size, "absent", NULL, 0, 0, -2, untouched);
-    I64(exe, cir, size, "clear", NULL, 0, 0, -2, untouched);
+    I64(exe, artifact, size, "absent", NULL, 0, 0, -2, untouched);
+    I64(exe, artifact, size, "clear", NULL, 0, 0, -2, untouched);
     VOID("zero", NULL, 0, 0, -2);
     I64(exe, "bad", 3, "zero", NULL, 0, 0, -3, untouched);
-    I64("/dev/null/cfjit", cir, size, "zero", NULL, 0, 0, -6, untouched);
+    I64("/dev/null/cfjit", artifact, size, "zero", NULL, 0, 0, -6, untouched);
 }
 
 static int64_t now_ms(void) {
@@ -128,9 +128,9 @@ static int64_t now_ms(void) {
 static void failures_and_recovery(int before) {
     const int64_t zero = 0, machine = MACHINE;
     int64_t negative = -1;
-    I64(exe, cir, size, "may_panic", &negative, 1, 5000, -4, untouched);
-    I64(exe, cir, size, "quit", &zero, 1, 5000, -4, untouched);
-    I64(exe, cir, size, "stop_child", &machine, 1, 5000, -5, untouched);
+    I64(exe, artifact, size, "may_panic", &negative, 1, 5000, -4, untouched);
+    I64(exe, artifact, size, "quit", &zero, 1, 5000, -4, untouched);
+    I64(exe, artifact, size, "stop_child", &machine, 1, 5000, -5, untouched);
     const int64_t wrong[] = {1, 2, 3, 4, 5, 0};
     VOID("check_six", wrong, 6, 5000, -4);
     check_cleanup(before);
@@ -140,9 +140,9 @@ static void failures_and_recovery(int before) {
     int64_t elapsed = now_ms() - start;
     CHECK(elapsed >= 500 && elapsed < 10000);
     check_cleanup(before);
-    I64(exe, cir, size, "zero", NULL, 0, 0, 0, -INT64_C(9000000001));
+    I64(exe, artifact, size, "zero", NULL, 0, 0, 0, -INT64_C(9000000001));
     VOID("clear", NULL, 0, INT32_MAX, 0);
-    CHECK(cfjit_run_void_worker(exe, cir, size, "clear", NULL, 0, 0, NULL, 0) == 0);
+    CHECK(cfjit_run_void_worker(exe, artifact, size, "clear", NULL, 0, 0, NULL, 0) == 0);
 }
 
 enum { THREADS = 4 };
@@ -155,20 +155,20 @@ static void together(void) {
 static void *caller(void *arg) {
     int64_t id = *(const int64_t *)arg;
     together();
-    I64(exe, cir, size, "bump", &id, 1, 0, 0, id);
+    I64(exe, artifact, size, "bump", &id, 1, 0, 0, id);
     together();
     if (id == 1) {
         VOID("spin", NULL, 0, 250, -7);
     } else if (id == 2) {
-        I64(exe, cir, size, "quit", &id, 1, 5000, -4, untouched);
+        I64(exe, artifact, size, "quit", &id, 1, 5000, -4, untouched);
     } else if (id == 3) {
         VOID("check_eight", digits, 8, 5000, 0);
     } else {
-        I64(exe, cir, size, "eight", digits, 8, 5000, 0, 12345678);
+        I64(exe, artifact, size, "eight", digits, 8, 5000, 0, 12345678);
     }
     together();
     int64_t x = INT64_MIN + id;
-    I64(exe, cir, size, "bump", &x, 1, 5000, 0, x);
+    I64(exe, artifact, size, "bump", &x, 1, 5000, 0, x);
     return NULL;
 }
 
@@ -197,8 +197,8 @@ int main(int argc, char **argv) {
     int before = fd_count();
     const int64_t min = INT64_MIN, max = INT64_MAX;
     /* noisy prints a fake result to stdout. Only the worker reply counts. */
-    I64(exe, cir, size, "noisy", &min, 1, 0, 0, INT64_MIN);
-    I64(exe, cir, size, "bump", &max, 1, 5000, 0, INT64_MAX);
+    I64(exe, artifact, size, "noisy", &min, 1, 0, 0, INT64_MIN);
+    I64(exe, artifact, size, "bump", &max, 1, 5000, 0, INT64_MAX);
     VOID("check_eight", digits, 8, 0, 0);
     check_cleanup(before);
     bad_inputs();
@@ -206,9 +206,9 @@ int main(int argc, char **argv) {
     failures_and_recovery(before);
     concurrent_calls();
     check_cleanup(before);
-    I64(exe, cir, size, "eight", digits, 8, 0, 0, 12345678);
+    I64(exe, artifact, size, "eight", digits, 8, 0, 0, 12345678);
     check_cleanup(before);
-    free(cir);
+    free(artifact);
     alarm(0);
     puts("ok");
     return 0;

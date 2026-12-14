@@ -1,6 +1,6 @@
 # A cached image (`.cim`) is the flat image made by `image_of` or `image_sbx_of`.
-# A hit still hashes the `.cir` bytes but skips IR decoding and code generation. The
-# file holds the key it was made for (generator, options and `.cir`), the places a loader needs, the
+# A hit still hashes the `.cflib` bytes but skips IR decoding and code generation. The
+# file holds the key it was made for (generator, options and `.cflib`), the places a loader needs, the
 # code and the linear memory, and a hash of all of that. A file that does not match its key or
 # itself is not used; a file that does match is still only as safe as the disk it came from, so the
 # sandbox checks the code of an image again whatever its source.
@@ -19,16 +19,16 @@ def fnv64(t: &Txt, n: int, h0: int) -> int:
 def fnv64_start() -> int:
     return 0 - 3750763034362895579
 
-# Fixed-width generator inputs followed by the entire CIR, including its optimization flags.
+# Fixed-width generator inputs followed by the entire CFL2, including its optimization flags.
 # Mode is 0 native, 1 sandbox, 2 base-register sandbox. All current CLI targets are Linux.
-def cim_key(cir: &Txt, tool: int, arch: int, mode: int, verify: bool) -> int:
+def cim_key(artifact: &Txt, tool: int, arch: int, mode: int, verify: bool) -> int:
     let ctx = new_txt()
     w64(&mut ctx, tool)
     w64(&mut ctx, arch)
     if verify:
         mode = mode | 4
     ctx.put_byte(mode)
-    return fnv64(cir, cir.n, fnv64(&ctx, ctx.n, fnv64_start()))
+    return fnv64(artifact, artifact.n, fnv64(&ctx, ctx.n, fnv64_start()))
 
 # CIM2 had the same layout but did not identify the producer or verifier setting.
 def cim_magic() -> str:

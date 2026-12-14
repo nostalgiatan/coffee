@@ -184,3 +184,30 @@ reject 1 strings.cflib "$bin/coffee2" unsupported.cf --emit-lib -o strings.cflib
 printf 'c def chosen() -> int:\n    when target.os == "linux":\n        return 1\n    else:\n        return 2\n' > conditional.cf
 reject 1 conditional.cflib "$bin/coffee2" conditional.cf --emit-lib -o conditional.cflib
 reject 1 unsupported.so "$bin/coffee2" lib/scale.cflib --shared --target=aarch64-linux -o unsupported.so
+
+# Compile against the binary alone. The descriptor must preserve exclusive
+# access even after the producer source is out of scope.
+cat > producer/ops.cf <<'SRC'
+c def update(x: &mut int, y: &int) -> int:
+    *x = *x + *y
+    return *x
+
+c def allowed(b: bool, n: int) -> bool:
+    return b and n > 0
+SRC
+"$bin/coffee2" producer/ops.cf --emit-lib --verify -o lib/ops.cflib
+cat > consumer/borrow.cf <<'SRC'
+from ops import update, allowed of c
+def main() -> int:
+    let x = 20
+    let y = 22
+    if allowed(True, y):
+        update(&mut x, &y)
+    return x
+SRC
+"$bin/coffee2" consumer/borrow.cf -I lib/ops.cflib --static -o borrow
+check_client ./borrow
+sed 's/, &y)/, \&x)/' consumer/borrow.cf > consumer/alias.cf
+reject 1 alias "$bin/coffee2" consumer/alias.cf -I lib/ops.cflib --static -o alias
+grep -q 'E401' alias.log
+echo 'PASS typed calls and exclusive borrow checking from a binary dependency'

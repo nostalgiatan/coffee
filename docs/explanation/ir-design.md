@@ -26,9 +26,20 @@
 
 这里的模块是一次交给 IR 优化器的编译单元。源码中的[导入](../../SYNTAX.md#模块导入)按文件生效。驱动先[解析导入](../../coffee/driver/src/module_import.cf)，再按[各文件的名字绑定](../../coffee/driver/src/module_scope.cf)解析别名和同名声明。即使多个文件被[合并为一份前端输入](../../coffee/driver/src/flat.cf)，一个文件的导入也不会自动开放给其他文件。
 
-例如，`from std import println as line` 只在当前文件绑定 `line`，`import std.strings as strings` 通过 `strings` 限定访问。C 符号用 `from libc import write of c` 显式导入。`coffee2 --emit-cir` 将合并后的程序和所需运行时一起写成[一个 IR 对象](../../coffee/ir/src/cirgen.cf)。
+例如，`from std import println as line` 只在当前文件绑定 `line`，`import std.strings as strings` 通过 `strings` 限定访问。C 符号用 `from libc import write of c` 显式导入。
 
 单函数的遍之外,`Lib` 把一个模块的函数并排存成列,`modopt` 先处理被调用者:内联小的、已经处理完的函数,给每个函数算效应摘要(读、写、分配、未知、不返回、可能不终止),没有副作用又一定返回的函数,结果没人用的调用就不生成。这些是 Coffee 的所有权规则才能给出的事实。
+
+## 把 IR 写入二进制库
+
+[编译器](../../coffee/ir/src/cflib_emit.cf)在 `legalize` 前写出 `.cflib`。将[整数函数示例](../architecture/examples/cflib/scale.cf)保存为 `foo.cf`，两种模式默认都生成 `foo.cflib`。下面用 `-o` 为运行时库另取文件名，便于同时保留两份产物。
+
+| 命令 | 适用范围 |
+|---|---|
+| `coffee2 foo.cf -j 1 --emit-lib` | [可移植库](../architecture/cflib.zh-CN.md)。限自包含的标量函数（支持整数借用），至少有一个 `c def` 导出。由使用方选择目标。 |
+| `coffee2 foo.cf -j 1 --emit-lib=runtime -o foo.runtime.cflib` | 运行时库。保留合并后的程序和目标系统所需的运行时函数，供兼容的 JIT 加载。 |
+
+两种库共用 [CFL2 文件头和稀疏列记录](../architecture/dataflow.md#二进制库的数据流)。读取器根据文件头识别库类型，只接受 CFL2。
 
 ## 取舍
 

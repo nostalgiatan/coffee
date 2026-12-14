@@ -9,14 +9,14 @@
 ```powershell
 .\coffee2.exe hello.cf --no-cc --verify -o hello.exe
 .\hello.exe
-.\coffee2.exe hello.cf --emit-cir --verify -o hello.cir
-.\cfjit.exe hello.cir
+.\coffee2.exe hello.cf --emit-lib=runtime --verify -o hello.cflib
+.\cfjit.exe hello.cflib
 .\smoke.cmd
 ```
 
-前两组命令分别执行 EXE 和 Windows CIR，均打印 `Hello from Coffee on Windows! 42`。脚本会重建示例的两个 EXE 和四个 CIR，测试两种嵌入宿主，最后打印 `Win64 smoke passed`。请另存改过的示例。
+前两组命令分别执行 EXE 和 Windows CFL2，均打印 `Hello from Coffee on Windows! 42`。脚本会重建示例的两个 EXE 和四个 CFL2，测试两种嵌入宿主，最后打印 `Win64 smoke passed`。请另存改过的示例。
 
-`coffee2.exe` 默认将程序链接为 `a.exe`。内置 PE 链接器处理单个 Coffee COFF 对象，按需导入 MSVCRT、Kernel32、Shell32、Winsock 2 和 `cfjit.dll`。无需安装 MinGW-w64。另可选 `--emit-obj`、`--emit-flat` 或 `--emit-cir`。支持 Unicode 路径、`-I 目录`、`--verify`、`-j 1` 和 `-O0` 至 `-O3`。使用内置 `print` 时加 `-I library/std/src`。标准库提供参数、环境变量、文件、子进程、时钟、编码、JSON、IPv4 TCP、HTTP 消息和 `std.tasks`。保留完整的 `library/std/src`，依赖锁涵盖全部平台源码。内置链接生成的程序按二进制读写标准流，输出 LF 时不会自动追加 CR。
+`coffee2.exe` 默认将程序链接为 `a.exe`。内置 PE 链接器处理单个 Coffee COFF 对象，按需导入 MSVCRT、Kernel32、Shell32、Winsock 2 和 `cfjit.dll`。无需安装 MinGW-w64。另可选 `--emit-obj`、`--emit-flat` 或 `--emit-lib=runtime`。支持 Unicode 路径、`-I 目录`、`--verify`、`-j 1` 和 `-O0` 至 `-O3`。使用内置 `print` 时加 `-I library/std/src`。标准库提供参数、环境变量、文件、子进程、时钟、编码、JSON、IPv4 TCP、HTTP 消息和 `std.tasks`。保留完整的 `library/std/src`，依赖锁涵盖全部平台源码。内置链接生成的程序按二进制读写标准流，输出 LF 时不会自动追加 CR。
 
 ### 查询日志
 
@@ -93,16 +93,16 @@ Windows 版支持增量同步，在服务器进程内依次分析文档。服务
 
 ## 运行可信插件
 
-`cfjit.exe hello.cir` 在当前进程执行无参 `main`。如果需要在插件退出、崩溃或超时时保留调用方，可在工具包目录启动独立子进程。
+`cfjit.exe hello.cflib` 在当前进程执行无参 `main`。如果需要在插件退出、崩溃或超时时保留调用方，可在工具包目录启动独立子进程。
 
 ```powershell
-.\cfjit.exe --worker --timeout-ms=5000 plugin.cir price i64 price.txt 3 250
+.\cfjit.exe --worker --timeout-ms=5000 plugin.cflib price i64 price.txt 3 250
 Get-Content price.txt
 ```
 
 结果为 `i64 750`。输出路径必须不存在，重复执行请换文件名。入口需为非 `main` 的命名函数，可传 0 到 8 个有符号 64 位十进制整数，返回类型为 `i64` 或 `void`。插件主动退出、崩溃、超时分别返回 14、15、124。父进程只管理直接子进程，默认无超时。**仅运行可信模块**，子进程仍有当前账号的文件和网络权限。Windows 版没有沙盒。
 
-运行器只解析系统 MSVCRT 的 `malloc calloc realloc free memcpy memmove memset memcmp strlen printf puts fflush` 和 `read write`（对应下划线版本）。需要额外函数时使用 DLL，由宿主注册。Linux 和 Windows 的 CIR 不能互换。从 Linux 生成 Windows CIR 时加 `--target=x86_64-windows`。Windows 不注入 Linux 最小运行时，不支持 `syscall`。
+运行器只解析系统 MSVCRT 的 `malloc calloc realloc free memcpy memmove memset memcmp strlen printf puts fflush` 和 `read write`（对应下划线版本）。需要额外函数时使用 DLL，由宿主注册。Linux 和 Windows 的 CFL2 不能互换。从 Linux 生成 Windows CFL2 时加 `--target=x86_64-windows`。Windows 不注入 Linux 最小运行时，不支持 `syscall`。
 
 ## 嵌入应用
 
@@ -110,8 +110,8 @@ Get-Content price.txt
 
 | 示例 | 入口 | 验证内容 |
 |---|---|---|
-| C 动态加载 | `.\host.exe cfjit.dll first.cir second.cir` | 通过 `LoadLibrary` 和 `GetProcAddress` 调用 12 个导出。检查独立实例、回调、并发、批处理、替换和卸载。成功打印 `ok`。 |
-| Coffee 宿主链接 DLL | `.\coffee_host.exe` | 加载 `plugin.cir`，调用 `price(3, 250)` 后关闭实例。成功打印 `Coffee host: 750 cents`。 |
+| C 动态加载 | `.\host.exe cfjit.dll first.cflib second.cflib` | 通过 `LoadLibrary` 和 `GetProcAddress` 调用 12 个导出。检查独立实例、回调、并发、批处理、替换和卸载。成功打印 `ok`。 |
+| Coffee 宿主链接 DLL | `.\coffee_host.exe` | 加载 `plugin.cflib`，调用 `price(3, 250)` 后关闭实例。成功打印 `Coffee host: 750 cents`。 |
 
 C 或 C++ 宿主包含 `cfjit.h`。Coffee 宿主使用 `cfjit.cfc`。Coffee 可以直接链接 DLL，MinGW 宿主也可用导入库 `libcfjit.dll.a`，运行时将 `cfjit.dll` 放在程序旁。先创建实例，按需注册回调，再加载模块并按名调用。替换后保留旧模块，调用者确认不再使用旧代码后再卸载。关闭实例会释放所有剩余模块。入口签名、线程限制、错误码与句柄生命周期见头文件。示例源码为 `host.c` 和 `coffee_host.cf`。
 

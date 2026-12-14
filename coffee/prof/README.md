@@ -64,9 +64,17 @@ prints the report and returns 124. The time check runs between samples.
 
 ## JIT symbols
 
-`tea prof --jit` passes the same fresh path under `target/prof` to both tools.
-To do this directly, run `cfprof --jit-map run.map -- cfjit app.cir --jit-map=run.map`
-in a private project directory. The profiler refuses an existing path and reads
+`tea prof --jit` passes the same fresh map path under `target/prof` to both tools.
+To profile a runtime library directly, run these commands in a private project
+directory with tracing enabled.
+
+```bash
+coffee2 app.cf -j 1 -g --emit-lib=runtime
+cfjit app.cflib --lines --no-run
+cfprof --lines app.cflib.lines --jit-map run.map -- cfjit app.cflib --cache --jit-map=run.map
+```
+
+The profiler refuses an existing map path and reads
 the map from the descriptor it reserved. It removes the path after sampling.
 An interrupted run can leave a file behind. The [map tests](tests/test_jit_map.cf)
 exercise replacement, incomplete writes and symbol lookup without tracing.

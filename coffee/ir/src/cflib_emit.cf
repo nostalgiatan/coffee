@@ -1,5 +1,5 @@
 # Lower a single module. Windows images import libc functions from the host.
-from cir import *
+from cflib import *
 from varmap import *
 from drive import *
 from minrt import *
@@ -39,23 +39,58 @@ def rename_runtime_clashes(a: &mut Ast, first_rt: int) -> void:
 def portable_int(a: &Ast, t: int) -> bool:
     return t >= 0 and a.end[t] == a.tok[t] + 1 and a.toks.kind[a.tok[t]] == int(Tk.KwInt)
 
+# An i8 in lowered IR is only a bool if the source said bool. In
+# particular, int(1), u8 and handles must not acquire a bool signature.
+def portable_scalar(a: &Ast, t: int) -> bool:
+    return portable_int(a, t) or (t >= 0 and a.end[t] == a.tok[t] + 1 and a.toks.kind[a.tok[t]] == int(Tk.KwBool))
+
 # No target runtime is appended. Check source signatures before lowering
 # erases the difference between integers, handles and other machine words.
+def portable_borrow(a: &Ast, t: int) -> int:
+    if t < 0:
+        return 0
+    let i = a.tok[t]
+    if a.toks.kind[i] != int(Tk.Amp) or a.toks.kind[a.end[t] - 1] != int(Tk.KwInt):
+        return 0
+    if a.end[t] == i + 2:
+        return 1
+    if a.end[t] == i + 3 and a.toks.kind[i + 1] == int(Tk.KwMut):
+        return 256
+    return 0
+
 def build_portable_ast(take a: Ast, opt: int) -> Txt:
     if a.err_count > 0:
         return new_txt()
+    let borrowed = new_names()
+    let refs = new_buf(int, 8)
     let it = a.child[a.root]
     while it >= 0:
-        if a.kind[it] != int(Nk.Fn) or a.pa[it] < 0 or not portable_int(&a, a.pb[it]):
+        if a.kind[it] != int(Nk.Fn) or a.pa[it] < 0 or not portable_scalar(&a, a.pb[it]):
             return new_txt()
         let name = a.pa[it]
         if tok_is(&a, name, "main") or tok_is(&a, name, "cf_init") or tok_is(&a, name, "cf_syscall"):
             return new_txt()
+        let mask = 0
+        let argc = 0
         let p = a.child[it]
         while p >= 0:
-            if a.kind[p] != int(Nk.Param) or a.pd[p] > 0 or not portable_int(&a, a.pa[p]):
+            if a.kind[p] != int(Nk.Param) or a.pd[p] > 0 or argc >= 8:
                 return new_txt()
+            if not portable_scalar(&a, a.pa[p]):
+                let mode = portable_borrow(&a, a.pa[p])
+                if mode == 0:
+                    return new_txt()
+                mask += mode << argc
+            argc += 1
             p = a.next[p]
+        if mask != 0:
+            let word = new_txt()
+            for q in a.toks.start[name]..a.toks.end[name]:
+                word.put_byte(a.byte_at(q))
+            let id = borrowed.add_bytes(&word)
+            if id >= len(refs):
+                refs = buf_resize(refs, (id + 1) * 2)
+            refs[id] = mask
         it = a.next[it]
     set_vector_loops(False)
     set_strength(0)
@@ -64,17 +99,17 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
     let lw = module_ast(a, opt, "", &mut t, &mut g)
     if lw.bad > 0:
         return new_txt()
-    return write_portable(&mut lw)
+    return write_portable(&mut lw, &borrowed, &refs)
 
-def build_cir(take bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
+def build_runtime_lib(take bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
     let none = new_txt()
-    return build_cir_map(bytes, size, opt, cfc, &mut none)
+    return build_runtime_lib_map(bytes, size, opt, cfc, &mut none)
 
-def build_cir_map(take bytes: buf<int>, size: int, opt: int, cfc: str, map: &mut Txt) -> Txt:
-    return build_cir_ast(parse_bytes_flat(bytes, size), opt, cfc, map)
+def build_runtime_lib_map(take bytes: buf<int>, size: int, opt: int, cfc: str, map: &mut Txt) -> Txt:
+    return build_runtime_lib_ast(parse_bytes_flat(bytes, size), opt, cfc, map)
 
 # An embedded module need not have main. Keep every user function as a root
-# so unused format helpers do not impose extra libc imports on the host.
+# so only reachable implicit helper bodies travel with each library.
 def prune_format_helpers(lw: &mut Lower, helpers: &Names) -> void:
     let seen = new_buf(int, lw.lib.nf)
     let name = new_txt()
@@ -90,7 +125,7 @@ def prune_format_helpers(lw: &mut Lower, helpers: &Names) -> void:
             lw.ext_slot[n] = 1
 
 # The variables and types of a module lowered with set_debug_vars are added to map.
-def build_cir_ast(take a: Ast, opt: int, cfc: str, map: &mut Txt) -> Txt:
+def build_runtime_lib_ast(take a: Ast, opt: int, cfc: str, map: &mut Txt) -> Txt:
     let first_fmt = a.count
     add_format_runtime(&mut a)
     let helpers = new_names()
@@ -101,8 +136,9 @@ def build_cir_ast(take a: Ast, opt: int, cfc: str, map: &mut Txt) -> Txt:
         append_items(&mut a, &code)
         if a.err_count == 0:
             rename_runtime_clashes(&mut a, first)
-    elif a.err_count == 0:
-        # Only definitions appended by add_format_runtime are candidates.
+    if a.err_count == 0:
+        # Include compiler-supplied formatting and OS functions. Never
+        # remove a source entry merely because main does not call it.
         for n in first_fmt..a.count:
             if a.kind[n] == int(Nk.Fn) and a.pa[n] >= 0:
                 let name = new_txt()
@@ -118,4 +154,4 @@ def build_cir_ast(take a: Ast, opt: int, cfc: str, map: &mut Txt) -> Txt:
     if helpers.cnt > 0:
         prune_format_helpers(&mut lw, &helpers)
     put_var_map(&lw, map)
-    return write_cir(&lw, opt)
+    return write_runtime_lib(&lw, opt)

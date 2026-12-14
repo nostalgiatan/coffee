@@ -9,11 +9,11 @@
 - [条件编译](../../SYNTAX.zh-CN.md)支持按宿主、目标、特性、调试和测试模式选择分支。Tea 支持按目标系统选择依赖，LSP 跟随构建配置。Linux 有[四种构建预设](../reference/profiles.zh-CN.md)。
 - Mac 支持自包含程序直接链接，外部导入仍走系统 SDK。macOS 和 Windows ARM64 的可信嵌入接口可在子进程执行，尚无沙盒。
 
-- [可移植库](../architecture/cflib.zh-CN.md)支持整数函数索引、按需生成机器码、Tea 静态依赖和编辑器检查。原生共享库输出限自包含 Linux x86-64 程序。资源 ABI 和运行时接口分派尚未实现。
+- [可移植库](../architecture/cflib.zh-CN.md)支持整数、布尔值与整数借用签名、按需生成机器码、Tea 静态依赖和编辑器检查。原生共享库输出限自包含 Linux x86-64 程序。Linux 的 `cfjit_swap` 支持空闲时原子替换与回收。尚未实现跨库资源析构 ABI。
 - [协程](../reference/async.zh-CN.md)支持嵌套控制流、等待 I/O、取消和自动关闭。简单资源可由构造器或工厂函数推断并跨挂起点保存。调度器单线程协作运行。
 - [标准库](../../library/std/README.zh-CN.md)提供 HTTP 客户端和 WebSocket 服务端。Linux 的 [TLS 与 HTTPS](../../library/tls/README.zh-CN.md) 需独立链接 OpenSSL 3。
 - [cflsp](../../coffee/lsp/README.zh-CN.md)支持 UTF-16 增量编辑、取消、引用和已打开文件的模块符号重命名。Windows 的 [tea recover](../reference/tea.zh-CN.md#tea-recover) 在中断后校验清单和锁，不能保证断电时的双文件原子性。
-- [cfrules](../../apps/cfrules/README.zh-CN.md)在 Linux 回环地址提供可热更新的规则服务，仅加载可信 CIR。
+- [cfrules](../../apps/cfrules/README.zh-CN.md)在 Linux 回环地址提供可热更新的规则服务，仅加载可信 CFL2。
 
 ## 1. 平台和目标
 
@@ -44,7 +44,7 @@
 ## 3. 沙盒和 JIT
 
 - **函数值靠 IR 改写实现**(`sbxfn.cf`):取函数地址变成编号,间接调用变成与同形状函数的比较链。代价:调用开销随这种形状的函数数线性增长;编号对不上时落到 `unreachable`(陷阱)。验证器本身仍然拒绝任何间接转移。
-- **生成 CIR 时**，`cirgen.cf` 追加最小运行时，找出与其 `c def` 重名的用户顶层函数，给用户声明和直接调用的名字记号加 `__cf`。这也覆盖[插值中的调用](../../coffee/driver/tests/test_parse_reuse.cf)。匹配要求后接 `(` 且前面没有 `.`，因此不能覆盖所有函数值引用。
+- **生成 Linux 运行时库时**，`cflib_emit.cf` 追加最小运行时，找出与其 `c def` 重名的用户顶层函数，给用户声明和直接调用的名字记号加 `__cf`。这也覆盖[插值中的调用](../../coffee/driver/tests/test_parse_reuse.cf)。匹配要求后接 `(` 且前面没有 `.`，因此不能覆盖所有函数值引用。
 - **沙盒地址模式:** x86 仍保留 `gs` 模式,删除条件(基址模式不高于 `gs` 的两倍开销)没达到(2.09 倍),所以暂缓。
 - **沙盒加载器不支持:** 超过 32 KB 的帧、栈上传参的调用(最多 8 个整数、8 个浮点参数)被拒绝。向量循环在 aarch64 的沙盒里不生成(标量循环做全部)。
 - **riscv64 沙盒只有基础指令集的验证器**,rva22/rva23 的扩展指令在沙盒里没有对应的验证规则(向量循环在沙盒外使用)。
@@ -68,13 +68,13 @@
 ## 5. 语言和编译器
 
 - **错误处理**支持 [`raises E`、`?`、`try/except` 和 `@catch`](../../SYNTAX.md#异常处理)。每个函数可声明一个 `Error` 或子类，按静态类型匹配最近的处理器。处理器不能覆盖该类型时会报 E113。入口函数和 C 导出函数不能声明传播。入口直接抛出未捕获的错误仍会退出进程。
-- **接口与模块**支持[泛型函数的静态接口约束](../../SYNTAX.md#泛型)及[模块别名隔离](../../coffee/driver/MODULES.md)。没有动态分派。开放导入仍按词法展开，部分传递名称仍可能可见。
+- **接口与模块**支持[泛型函数的静态接口约束](../../SYNTAX.md#泛型)及[模块别名隔离](../../coffee/driver/MODULES.md)。只读接收者可由同名函数字段实现，调用时通过该字段动态分派。开放导入仍按词法展开，部分传递名称仍可能可见。
 - **借用检查**能推导已知函数和方法的返回引用来源。普通资源参数只读，修改用 `mut`，转移用 `take`。`mut x: str` 可重绑调用者的字符串，不能直接修改字节。共享引用 `&T` 禁止写聚合字段或调用可变方法。能追踪类字段、元组、数组以及经 `object` 转回的局部引用。间接调用和复杂下标保守处理，指针算术、整数转换、外部存储和复杂别名仍可能丢失来源。详见[所有权规则](../../coffee/own/RULES.md)。
 - **算术不陷阱:** 溢出回绕,除零不检查;越界下标会陷阱。
 - **没有三目表达式、元组下标不支持。**
 - **没有线程和原子操作** 的语言支持(运行时只有 `fork`/`waitpid`),我没有在树里找到对应的设计。
 - **资源模型**中 `object` 只保存 C 句柄，需要包装类的析构方法管理寿命。切片 `b[i..j]` 不能存进 `let`，裸 `buf` 不能直接 `clone`。克隆类的缓冲区字段及 `buf_resize` 都会独立复制保留的资源元素，禁止复制持有析构资源的值。
-- **第一代编译器**的 `--emit-ast`、`--jit`、C 依赖图生成器和部分运行时崩溃行为尚未移植。当前可通过 `tea jit` 或 `coffee2 --emit-cir` 配合 `cfjit` 运行程序。历史背景见 [stage0.md](stage0.md) 和 [compat](../../coffee/compat/README.md)。
+- **第一代编译器**的 `--emit-ast`、`--jit`、C 依赖图生成器和部分运行时崩溃行为尚未移植。当前可通过 `tea jit` 或 `coffee2 --emit-lib=runtime` 配合 `cfjit` 运行程序。历史背景见 [stage0.md](stage0.md) 和 [compat](../../coffee/compat/README.md)。
 - [标准库](../../library/std/README.md)的 `std.maps.StrMap` 写入时复制键和值，读取时返回独立字符串。`std.strings.split_lines` 和 `std.fs.read_lines` 返回独立的行。`read_lines` 先读完整个文件，内存需同时容纳原文和拆出的行。[LineReader](../../library/std/README.md#流式逐行读取)支持按字节限制单行长度和跳过超长行，调用方保留描述符。
 - **诊断**按源映射显示文件、行、源码及列指示，常见错误附修复提示。无法映射时回退到展开文本。详见[驱动诊断](../../coffee/driver/DIAGNOSTICS.md)。
 
@@ -83,9 +83,9 @@
 - [Tea 只支持本地依赖](../reference/tea.md#本地依赖与-tea-deps)。`tea deps` 按声明顺序深度优先列出 `[dependencies]`，共享包只列一次。`tea deps --test` 和测试还包含根项目的 `[test-dependencies]`。包名不隔离模块。源码依赖导出 `src` 搜索路径，原生依赖单独按链接顺序传递。[`tea std install`](../reference/tea-std-install.md)复制显式指定的本地标准库，拒绝覆盖。用 `tea init` 创建项目，[`tea lock`](../reference/tea.md#tea-lock) 固定声明的本地包和原生输入。支持[本地版本约束、离线归档和更新路径](../reference/tea.md#版本与离线更新)。尚无远端下载和版本求解。
 - [`tea check` 和 `tea fmt`](../reference/tea.md#tea-check-与-tea-fmt) 分别提供无链接编译检查和基于词法记号的空白整理。检查仍会生成目标代码。格式化只处理明确指定的文件。测试发现、并发和运行时限由 Tea 直接处理。测试与 JIT 缓存共用 Linux 原生目录扫描。
 - [`tea lsp`](../../coffee/lsp/README.md) 使用项目依赖和编译器前端，支持未保存文件、全文更新、诊断、顶层定义跳转和类型感知的实例补全。目前串行处理，按当前文档发布结果。
-- `tea build` 和 `tea run` 在项目校验通过后调用驱动，默认使用[原生增量缓存](../../coffee/driver/INCREMENTAL.md)。`tea jit` 另用 `.cir.inputs` 校验编译条件、源码候选和 CIR。未引用文件的变化也可能触发重建，扫描失败则禁用复用。缓存与输出目录应位于可信的本地环境，同一时间只由一个构建进程写入。
+- `tea build` 和 `tea run` 在项目校验通过后调用驱动，默认使用[原生增量缓存](../../coffee/driver/INCREMENTAL.md)。`tea jit` 另用 `.cflib.inputs` 校验编译条件、源码候选和 CFL2。未引用文件的变化也可能触发重建，扫描失败则禁用复用。缓存与输出目录应位于可信的本地环境，同一时间只由一个构建进程写入。
 - **远端运行状态未核实。** `cross`(安装 qemu-user、跑三个目标的门槛)和 `seed-aarch64`(`ubuntu-24.04-arm` 真机)是新写的,在 GitHub 上第一次运行之前未验证;本地只验证了它们调用的脚本。
-- [验收记录](../architecture/validation.md)列出本地工具链、标准库、三目标自举及此前全包与 Wine 的分轮验证结果。`CIM3` 校验 JIT 工具、目标、验证设置、运行模式和 CIR 内容。`tea prof --jit` 将映射保存在项目下并在采样后清理。
+- [验收记录](../architecture/validation.md)列出本地工具链、标准库、三目标自举及此前全包与 Wine 的分轮验证结果。`CIM3` 校验 JIT 工具、目标、验证设置、运行模式和 CFL2 内容。`tea prof --jit` 将映射保存在项目下并在采样后清理。
 - **测试规模:** 各阶段 `tea test` 加 compat 的 63 个文件(1023 个用例),以及 [Coffee 跨目标检查器](../../coffee/ir/tools/cross_cases.md)的 191 个 `exits` 用例(在 riscv64、rva22、rva23、aarch64、两个沙盒上)。新增[固定种子的随机差分测试](../../coffee/driver/tools/differential.md)和资源缓冲区释放回归。尚未做覆盖率引导的模糊测试或全面的内存压力测试。
 - **覆盖的缺口:** 兼容性测试在 aarch64 和 riscv64 上重点覆盖 `exits` 组，`rejected`、`balanced` 型在这两个目标上不适用或没跑。C 互操作在非 x86 目标上只有 `driver/tests/test_static_lib.cf` 一个测试。
 - **种子是二进制。** 每次改编译器输出都要刷新,忘了刷新会让 CI 的"seed is current"失败。
@@ -143,7 +143,7 @@
 
 ### 2026-12-12 第四至第八阶段集成
 
-- 错误路径用独立的控制流分支清理已构造的值。新增[传播测试](../../coffee/ir/tests/test_propagation.cf)覆盖嵌套处理、重新抛出、赋值失败、循环、泛型、函数引用、方法和部分构造的对象。普通、增量、对象和 CIR 模式都拒绝未处理的调用并定位 E113。
+- 错误路径用独立的控制流分支清理已构造的值。新增[传播测试](../../coffee/ir/tests/test_propagation.cf)覆盖嵌套处理、重新抛出、赋值失败、循环、泛型、函数引用、方法和部分构造的对象。普通、增量、对象和 CFL2 模式都拒绝未处理的调用并定位 E113。
 - [借用来源](../../coffee/own/tests/test_origins.cf)和[错误分支](../../coffee/own/tests/test_error_flow.cf)覆盖跨函数转发、引用越界、移动、可变别名与清理。循环比较格式化字符串暴露的 130 次临时值泄漏已修复，标准库回归通过。
 - [接口测试](../../coffee/ir/tests/test_constraints.cf)检查按值、借用和嵌套泛型调用、方法签名与错误声明。模块测试覆盖同名导入、限定访问、遮蔽和依赖冲突。带约束的错误传播示例在 JIT 中返回 42，增量编译首次编译 1 个对象，第二次复用 1 个。
 - [等值分支优化](../../coffee/ir/OPT_EDGE.md)在 `guarded` 对照样例中把原优化器生成的 9 条块内指令降到 4 条。这里只统计特定样例的指令，未测整体编译速度或运行加速比。

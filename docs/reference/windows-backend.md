@@ -51,7 +51,7 @@ apps/cfserver/tools/concurrent.sh target/win64-tests wine target/win64/cfserver.
 ```
 
 - **Compiler.** `coffee2.exe` uses Windows argument and file adapters and
-  defaults to a Win64 EXE. Select `--emit-obj`, `--emit-flat` or `--emit-cir`
+  defaults to a Win64 EXE. Select `--emit-obj`, `--emit-flat` or `--emit-lib=runtime`
   for other outputs. Incremental and multiprocess compilation are unavailable.
 - **Projects and editors.** [Tea](tea.md) supports `init`, `deps`, `fmt`,
   `lock`, `update`, `pack`, `unpack`, `check`, `build`, `run`, `test` and `lsp`.
@@ -59,12 +59,12 @@ apps/cfserver/tools/concurrent.sh target/win64-tests wine target/win64/cfserver.
   Tea or explicit `-I` directories. `tea.exe lsp --locked` checks dependencies
   before starting diagnostics, go to definition and completion.
 - **Networking.** The PE linker imports `ws2_32.dll` on demand for `std.net`.
-  This leaves the CIR runner's host function list unchanged.
-- **Standalone execution.** `cfjit.exe hello.cir` calls zero-argument `main`
+  This leaves the CFL2 runner's host function list unchanged.
+- **Standalone execution.** `cfjit.exe hello.cflib` calls zero-argument `main`
   in process. It loads MSVCRT from the system directory, registers allowed
   functions and rejects unknown imports. Linux and Windows use different
-  [CIR flags](ir-object.md).
-- **Worker.** `cfjit.exe --worker --timeout-ms=5000 plugin.cir price i64 price.txt 3 250`
+  [CFL2 flags](ir-object.md).
+- **Worker.** `cfjit.exe --worker --timeout-ms=5000 plugin.cflib price i64 price.txt 3 250`
   runs one call in a child and creates the result file on success. The caller
   can distinguish exit, crash and timeout. Run trusted modules only. File and
   network access remain unrestricted.
@@ -144,7 +144,7 @@ bash coffee/ir/tools/winembed/build.sh windows target/win64
 implementation and `libcf_embed.dll.a` is the DLL import library. MinGW-w64
 `ar` creates the static archive independently of the driver's `--static`
 option. Include [cf_embed.h](../../coffee/ir/tools/winembed/cf_embed.h) and
-link either library. For hot replacement or loading CIR in an application,
+link either library. For hot replacement or loading CFL2 in an application,
 use `cfjit.dll` instead.
 
 On 2026-12-13, all three PEs exited with code 0 under Wine on x86-64 Linux.

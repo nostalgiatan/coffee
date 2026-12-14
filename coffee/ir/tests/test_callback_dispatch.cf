@@ -1,0 +1,56 @@
+from drive import *
+
+def reject(src: str, want: int) -> int:
+    let got = first_error(src)
+    if got == want:
+        return 0
+    say(f"FAIL: expected E{want}, got {got}\n{src}\n")
+    return 1
+
+# The same specialization must read the current callback on each invocation.
+# The slot has a nonzero offset and the receiver is never passed to the callback.
+def switched() -> str:
+    let src = "interface Job:\n    def run(self, mut total: int, take key: str) -> int\n"
+    src += "class Handlers:\n    tag: int\n    run: def(&mut int, take str) -> int\n"
+    src += "def add(mut total: int, take key: str) -> int:\n    total += len(key)\n    return total\n"
+    src += "def scale(mut total: int, take key: str) -> int:\n    total = total * len(key)\n    return total\n"
+    src += "def submit<T: Job>(job: &T, mut total: int, take key: str) -> int:\n    return job.run(total, take key)\n"
+    src += "def main() -> int:\n    let h = Handlers(tag=9, run=add)\n    let total = 17\n"
+    src += "    if h.run(total, \"a\") != 18:\n        return 1\n"
+    src += "    let a = \"a\" + \"bc\"\n    if submit(&h, total, take a) != 21:\n        return 2\n"
+    src += "    h.run = scale\n    let b = \"x\" + \"y\"\n    if submit(&h, total, take b) != 42:\n        return 3\n"
+    return src + "    return total\n"
+
+def main() -> int:
+    let m = expect_exit(switched(), 42)
+    # A real method always wins, even when the field would match the bound.
+    let get = "interface Get:\n    def run(self) -> int\ndef read<T: Get>(x: T) -> int: return x.run()\n"
+    let base = "class Box:\n    run: def() -> int\n"
+    let main = "def other() -> int: return 9\ndef main() -> int: return read(Box(run=other))\n"
+    m += expect_exit(get + base + "    def run(self) -> int: return 42\n" + main, 42)
+    m += reject(get + base + "    def run(mut self) -> int: return 42\n" + main, 100)
+    m += reject("interface Get:\n    def run(mut self) -> int\ndef read<T: Get>(x: T) -> int: return 0\n" + base + main, 100)
+    let need = "interface Job:\n    def run(self, mut x: int, take s: str) -> int\ndef check<T: Job>(x: T) -> int: return 0\n"
+    let use = "def probe(b: Box) -> int: return check(b)\n"
+    m += reject(need + "class Box:\n    run: def(&int, take str) -> int\n" + use, 100)
+    m += reject(need + "class Box:\n    run: def(&mut int, str) -> int\n" + use, 100)
+    m += reject(need + "class Box:\n    run: def(&mut int, take str) -> i32\n" + use, 100)
+    # Direct callback calls use the first explicit argument at position zero.
+    let consume = "class Box:\n    run: def(take str) -> int\ndef bad(b: &Box) -> int:\n    s = \"a\" + \"b\"\n"
+    m += reject(consume + "    b.run(take s)\n    return len(s)\n", 300)
+    m += reject(consume + "    r = &s\n    b.run(take s)\n    return len(r)\n", 303)
+    m += reject("class Box:\n    run: def(str) -> int\ndef bad(b: &Box) -> int:\n    s = \"x\"\n    return b.run(take s)\n", 302)
+    m += reject("class Box:\n    run: def(&mut int, &int) -> int\ndef bad(b: &Box) -> int:\n    x = 1\n    return b.run(&mut x, &x)\n", 401)
+    let view = "class Box:\n    run: def(&int) -> &int\n"
+    m += expect_exit(view + "def same(x: &int) -> &int: return x\ndef main() -> int:\n    b = Box(run=same)\n    n = 42\n    return *b.run(&n)\n", 42)
+    m += reject(view + "def bad(b: &Box) -> &int:\n    n = 1\n    return b.run(&n)\n", 400)
+    let relay = "interface View:\n    def run(self, x: &int) -> &int\ndef read<T: View>(b: &T, x: &int) -> &int: return b.run(x)\n"
+    m += reject(view + relay + "def bad(b: &Box) -> &int:\n    n = 1\n    return read(b, &n)\n", 400)
+    # No implicit conversion between callback signatures, even after inference.
+    let generic = "class Box<T>:\n    run: def(&T) -> int\n"
+    m += expect_exit(generic + "def load(x: &int) -> int: return *x\ndef main() -> int:\n    b = Box(run=load)\n    n = 42\n    return b.run(&n)\n", 42)
+    m += reject(generic + "def write(x: &mut int) -> int: return *x\ndef bad() -> int:\n    b = Box(run=write)\n    return 0\n", 100)
+    m += reject(generic + "def bad<T>(b: &Box<T>, x: &int) -> int: return b.run(x)\n", 104)
+    let mixed = "class Box<T>:\n    run: def(T) -> int\n    data: T\ndef size(x: str) -> int: return len(x)\ndef id<T>(take x: T) -> T: return x\n"
+    m += reject(mixed + "def bad() -> int:\n    b = Box(run=size, data=id(42))\n    return b.run(b.data)\n", 100)
+    return m

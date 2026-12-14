@@ -22,14 +22,14 @@ fn release_resources() -> Result<()> {
     drop(pool);
 
     let exe = env::var_os("CFJIT_BIN").expect("set CFJIT_BIN");
-    let cir = fixture("CFJIT_SAMPLE");
+    let artifact = fixture("CFJIT_SAMPLE");
     let fd_count = || fs::read_dir("/proc/self/fd").unwrap().count();
     let before = fd_count();
     for mode in [Mode::Worker, Mode::Sandbox { heap_mb: 64 }] {
-        fails(run_void(&exe, &cir, "spin", &[], mode, 150), -7);
+        fails(run_void(&exe, &artifact, "spin", &[], mode, 150), -7);
         assert_eq!(fd_count(), before);
         assert_eq!(
-            run_i64(&exe, &cir, "eight", &DIGITS, mode, 5000)?,
+            run_i64(&exe, &artifact, "eight", &DIGITS, mode, 5000)?,
             12_345_678
         );
         assert_eq!(fd_count(), before);

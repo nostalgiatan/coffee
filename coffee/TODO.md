@@ -113,7 +113,7 @@
 
 ## 后端
 
-- [x] [Win64 原生预览](platform/windows/README.md)支持 COFF、CIR、展开源码、独立 JIT 和可信嵌入，在 Wine 下对照自编译对象
+- [x] [Win64 原生预览](platform/windows/README.md)支持 COFF、CFL2、展开源码、独立 JIT 和可信嵌入，在 Wine 下对照自编译对象
 - [x] 在 Windows x86-64 原生运行器执行 `smoke.cmd`
 - [ ] 在 Windows 原生运行器验证 Unicode 路径和 DLL 回收
 - [x] [内置 PE 链接](ld/src/pe.cf)、Tea 八个命令、LSP 和带超时的独立 worker 已在 Wine 验收

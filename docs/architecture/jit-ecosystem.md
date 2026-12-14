@@ -16,14 +16,14 @@
 | [批量整数计算](../../coffee/jit/tests/isolated/map.cf) | 1 至 16 个线程，包括协调线程。POSIX 库、Win64 DLL 和 Linux 静态 Coffee 宿主均支持 | 仅 `int -> int` 纯函数，拒绝宿主回调。进程内故障可能影响宿主 |
 | [异步快照](../../coffee/jit/tests/isolated/jobs.cf) | 每个实例可有 16 个未回收任务。等待时可以超时，也可主动取消 | 仅单线程 Linux 父进程，提交时复制当前绑定，结果之外的私有写入不回传 |
 | 嵌入库的同步隔离调用 | 在单线程 Linux 进程中检查签名后在子进程调用 | 直接取地址只留给显式的底层接口。隔离调用的私有写入不会回传，库调用没有超时 |
-| [独立 worker](../../coffee/jit/ISOLATION.md) | 多线程宿主可从 C 接口传 CIR 字节和超时，或用命令行传文件 | 每次加载一个本机模块。只回收直接子进程。进程仍拥有宿主授予的系统权限 |
+| [独立 worker](../../coffee/jit/ISOLATION.md) | 多线程宿主可通过 C 接口传入 `.cflib` 字节和超时，或用命令行传文件 | 每次加载一个本机模块。只回收直接子进程。进程仍拥有宿主授予的系统权限 |
 | [按名沙盒调用](../../coffee/jit/src/named_call.cf) | `cfjit_run` 选择 `CFJIT_SANDBOX` 或命令行 `--worker --sandbox`，验证机器码并限制堆与运行时间 | 访客不能使用标准流和宿主导入。堆限额不限制编译进程 RSS |
 
 [统一调用接口](../../coffee/jit/include/cfjit.h)显式携带执行模式、模块、入口、参数、返回类型和限制。支持 0–8 个 i64 参数和 i64 或 void 返回。把状态码、返回值和诊断分开，返回 -1 也可以代表成功。调用前检查能力，模式不支持的要求返回明确错误，禁止静默切换到权限更宽的模式。
 
 ### 同一模块的三种按名调用
 
-下表为早期两种同步隔离库接口与命令行 worker 的对照。新加入的 `*_worker` 和 `cfjit_wait` 超时返回 -7。可信进程内调用另见[并发验收](validation.md)。在 Linux x86-64 上用一份 [plugin.cf](../../coffee/jit/tests/isolated/plugin.cf) 的 CIR 比对了 18 组请求。库的 `run` 使用空上下文，`call` 使用另一个已加载该模块的上下文。worker 每次启动一个新进程。下表列出实测的库状态和进程退出码，方便绑定层区分调用失败和业务返回值。
+下表为早期两种同步隔离库接口与命令行 worker 的对照。新加入的 `*_worker` 和 `cfjit_wait` 超时返回 -7。可信进程内调用另见[并发验收](validation.md)。当时在 Linux x86-64 上用 [plugin.cf](../../coffee/jit/tests/isolated/plugin.cf) 生成的同一份 IR 模块比对了 18 组请求。库的 `run` 使用空上下文，`call` 使用另一个已加载该模块的上下文。worker 每次启动一个新进程。下表列出实测的库状态和进程退出码，方便绑定层区分调用失败和业务返回值。
 
 | 请求或事件 | 库 run / call | worker |
 |---|---:|---:|
@@ -41,7 +41,7 @@
 1. **共同测试。** 两种进程模式已共用 [C 宿主用例](../../coffee/jit/tests/embed_modes.c)。[跨目标验证](../../coffee/jit/tests/test_worker.cf)覆盖独立导出与 `main` 共存、被拒绝的宿主导入、堆限额和显式退出。后续对照不同大小的模块和调用粒度。
 2. **实例生命周期。** [注册表](../../coffee/jit/src/embed_core.cf)保护初始化、句柄分配、发布和回滚。同一实例允许多个经过检查的读者，其他调用和编译独占。回调期间不持有注册表锁，执行中的模块和它依赖的模块一起保留。`cfjit_close` 忙时返回 -6，待调用结束并回收所有快照任务后再试。替换验证全部受影响的名称，失败保留原绑定。旧模块保留映射，直到宿主明确卸载或关闭实例。
 3. **并发与回收。** [并发宿主](../../coffee/jit/tests/embed_threads.c)已验证同进程多实例和同名回调重叠执行。x86-64 的寄存器分配策略随单次分配传入。打包库的本机选项只初始化一次，其他后端仍串行生成机器码。[同实例测试](../../coffee/jit/tests/embed_shared.c)覆盖同一个回调重叠和最后一个读者退出。已测静态批处理的并行耗时，下一步测不同调用粒度下的锁等待与尾延迟。
-4. **以 C 为绑定基准。** POSIX 库 25 个函数的[固定宽度签名](../../coffee/jit/tests/embed_abi.c)已用 C11 检查。独立 `cfjit.o` 提供其中 22 个，`cfjit_run` 和两个 `*_worker` 仅供 POSIX 宿主使用。[Rust](../../coffee/jit/bindings/rust/README.md) 和 [Python](../../coffee/jit/bindings/python/README.md) 已在同一批 CIR 上验证。Rust 用 `Drop` 回收实例，进程内载入和执行要求 `unsafe`。Python 用 `with` 管理实例，使用标准库 ctypes。两者都要求显式选择子进程模式，均不开放裸地址、宿主回调或直接 fork。独立于编译器自举。
+4. **以 C 为绑定基准。** POSIX 库 25 个函数的[固定宽度签名](../../coffee/jit/tests/embed_abi.c)已用 C11 检查。独立 `cfjit.o` 提供其中 22 个，`cfjit_run` 和两个 `*_worker` 仅供 POSIX 宿主使用。[Rust](../../coffee/jit/bindings/rust/README.md) 和 [Python](../../coffee/jit/bindings/python/README.md) 当时使用同一批 IR 模块完成了验证。Rust 用 `Drop` 回收实例，进程内载入和执行要求 `unsafe`。Python 用 `with` 管理实例，使用标准库 ctypes。两者都要求显式选择子进程模式，均不开放裸地址、宿主回调或直接 fork。独立于编译器自举。
 
 ### 可以立即复测的指标
 

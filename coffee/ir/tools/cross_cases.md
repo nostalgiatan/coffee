@@ -73,7 +73,7 @@ The lexer skips comments and preserves embedded strings as tokens.
 The outer source escapes for newlines, tabs, quotes and backslashes are
 decoded once. Status is a signed decimal literal compared modulo 256.
 
-Static runs use `--static`. Sandbox runs use `--emit-cir` and execute the
+Static runs use `--static`. Sandbox runs use `--emit-lib=runtime` and execute the
 target cfjit under QEMU with `--target=aarch64` or `--target=riscv64`
 and `--sandbox=base`. The optional `--plain` omits the last flag.
 

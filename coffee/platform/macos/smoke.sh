@@ -20,8 +20,9 @@ rc=0
 ./direct || rc=$?
 test "$rc" = 42
 ./coffee2 'first build.cf' --emit-obj -o first.o
-./coffee2 'first build.cf' --emit-cir -o first.cir
-test -s first.o && test -s first.cir
+./coffee2 'first build.cf' -j 1 --emit-lib=runtime
+test -s first.o
+test -s 'first build.cflib'
 echo 'coffee2 native compile and run passed'
 set +x
 frame() {

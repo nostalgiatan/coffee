@@ -1,7 +1,8 @@
 /* cfjit: the Coffee JIT as a library. Link libcfjit.a with -pthread; see jit/README.md.
  *
- * A context holds the functions the host offers and the modules loaded. A module is a .cir file
- * (coffee2 prog.cf --emit-cir) linked in memory. Its `c def` functions keep their names and the C calling
+ * A context holds the functions the host offers and the modules loaded. A module is a .cflib file
+ * linked in memory. Use coffee2 prog.cf --emit-lib=runtime for a target-specific module
+ * or --emit-lib for a portable library. Its `c def` functions keep their names and the C calling
  * convention (System V on Linux x86-64, Microsoft x64 on Windows). The module calls the host's functions by the names given to
  * cfjit_register (declared in the module's source by a .cfc file, `c def log_line(msg: str) -> void:`,
  * and `from host import log_line of c`).
@@ -11,7 +12,7 @@
  * coordinator and can start native threads inside cfjit_map_i64.
  * The *_isolated and submit/wait/cancel APIs require a single-threaded Linux parent.
  * Multithreaded Linux hosts can use the *_worker functions for process isolation.
- * Win64 supports trusted in-process calls only. Use Windows-target CIR. */
+ * Win64 supports trusted in-process calls only. Build runtime libraries for Windows. */
 #ifndef CFJIT_H
 #define CFJIT_H
 #include <stddef.h>
@@ -46,13 +47,13 @@ int64_t cfjit_register(cfjit_ctx, const char *name, void *fn);
 int64_t cfjit_register_parallel(cfjit_ctx, const char *name, void *fn);
 
 /* Loads the module in data[0..n). Its handle (> 0), or a negative code with the reason in err[0..errn):
- * -1 bad context or CIR, -2 code generation failed, -3 memory or handles exhausted, -4 unresolved import
+ * -1 bad context or invalid .cflib, -2 code generation failed, -3 memory or handles exhausted, -4 unresolved import
  * (the reason names it), -6 busy context. */
 int64_t cfjit_load(cfjit_ctx, const void *data, int64_t n, char *err, int64_t errn);
 
 /* Unsafe raw address of module code, data or a host registration, or NULL if missing.
  * Direct use is untracked. The caller must check the ABI and keep the address valid
- * throughout use, including preventing concurrent unload or context close/free. */
+ * throughout use, including preventing concurrent swap, unload or context close/free. */
 void *cfjit_unsafe_sym(cfjit_ctx, const char *name);
 
 /* Calls by name. Vector forms borrow argc (0..8) consecutive int64_t values.
@@ -92,7 +93,7 @@ int64_t cfjit_map_i64(cfjit_ctx, const char *name, const int64_t *inputs, int64_
 int64_t cfjit_call_i64_isolated(cfjit_ctx, const char *name, int64_t arg, int64_t *out,
                                 char *err, int64_t errn);
 
-/* Also isolates loading the .cir. The entry must be a new export of this module. Nothing is
+/* Also isolates loading the .cflib. The entry must be a new export of this module. Nothing is
  * installed in the parent context. */
 int64_t cfjit_run_i64_isolated(cfjit_ctx, const void *data, int64_t n, const char *name,
                                int64_t arg, int64_t *out, char *err, int64_t errn);
@@ -112,7 +113,7 @@ int64_t cfjit_run_void_isolated(cfjit_ctx, const void *data, int64_t n, const ch
  * with a positive job handle, -1 for invalid input, -2 for a name or signature
  * mismatch, or -6 for a busy context, full job table or system failure.
  * Up to 16 jobs per context may await reaping. Earlier jobs do not block
- * further submissions, replacement or unload. Each child keeps its snapshot.
+ * further submissions, cfjit_replace or unload. Each child keeps its snapshot.
  * Until all jobs are reaped, cfjit_close returns -6 and cfjit_free does nothing. */
 int64_t cfjit_submit_i64v(cfjit_ctx ctx, const char *name, const int64_t *args, int64_t argc,
                           char *err, int64_t errn);
@@ -147,7 +148,7 @@ int64_t cfjit_run(const char *exe, const void *data, int64_t n, const char *name
 /* POSIX libcfjit.a and libcfjit.so only. Multithreaded hosts may call these
  * concurrently. Pass the explicit path to a native cfjit executable in exe.
  * Each call uses posix_spawn to start a fresh process that loads the supplied
- * CIR without inheriting any context, modules or host registrations.
+ * .cflib without inheriting any context, modules or host registrations.
  * timeout_ms accepts 0 (unlimited) or 1..2147483647. Status codes match
  * cfjit_run_*_isolated (0, -1 through -6), plus -7 for timeout. Keep SIGCHLD
  * waitable and let this call reap its child. No permission sandbox. */
@@ -165,12 +166,21 @@ int64_t cfjit_run_void_worker(const char *exe, const void *data, int64_t n, cons
  * still imports it. */
 int64_t cfjit_unload(cfjit_ctx, int64_t n);
 
-/* Replaces module `n` by the .cir in data[0..len): the new one is linked first, then the other modules'
+/* Replaces module `n` by the .cflib in data[0..len): the new one is linked first, then the other modules'
  * calls into the old one are rebound to the functions of the same names in the new one. The old module
  * stays mapped; free it with cfjit_unload when nothing runs there. The handle of the new module, or a
  * negative code. In addition to load failures, -1 covers a stale or retired module, -5 a missing
  * dependency (bindings unchanged), -6 a busy context. Imported names must keep their ABI. */
 int64_t cfjit_replace(cfjit_ctx, int64_t n, const void *data, int64_t len, char *err, int64_t errn);
+
+#ifndef _WIN32
+/* Like cfjit_replace, but atomically rebinds all importers (including retired
+ * ones) and unmaps n before returning the new handle. Stop all direct uses of
+ * raw addresses in the affected modules first. Imported names must keep their
+ * ABI. Returns -6 while any call, edit or unreaped job occupies this context.
+ * On any failure the old module and its bindings remain unchanged. */
+int64_t cfjit_swap(cfjit_ctx, int64_t n, const void *data, int64_t len, char *err, int64_t errn);
+#endif
 
 #ifdef __cplusplus
 }

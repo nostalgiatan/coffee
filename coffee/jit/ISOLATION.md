@@ -8,6 +8,8 @@
 
 每个实例独立保存注册、模块和导出。从 [C 宿主](tests/embed_test.c)可看到同名函数在两个上下文内分别绑定。上下文和模块句柄都是不透明正整数，宿主应保存返回值。库在进程内复用存储槽，句柄在库的本次生命周期中单调分配，耗尽后拒绝创建。卸载会释放该模块的名称、导入导出和映射，关闭实例同时处理已替换但未卸载的旧模块。旧模块即使没有公开入口，也保留对其他模块的依赖。
 
+Linux 宿主可在两种[模块替换方式](README.md#replacing-a-module)中选择。`cfjit_replace` 保留旧映射，宿主可在最后一次使用结束后调用 `cfjit_unload`。`cfjit_swap` 要求宿主先停用所有受影响模块的裸地址。它原子地重绑定所有导入方（含已替换但尚未卸载的模块），在返回新句柄前解除旧映射。成功后旧句柄立即失效，失败则保留旧模块及原绑定。两种方式都要求导入名称的 ABI 保持一致。
+
 在单线程 Linux 宿主中运行[压力测试](tools/bench-embed.sh)。从仓库根目录执行下面的命令。需要本机工具、C 编译器、`ar`、`objcopy` 和可读的 `/proc/self/smaps_rollup`。
 
 ```sh
@@ -20,7 +22,7 @@ coffee/jit/tools/bench-embed.sh target/coffee-seed 100
 - `replace` 保留调用方，交替加载两个提供方并卸载旧版本。`rollback` 每次尝试缺少所需函数的候选，要求返回 -5，并核对调用链和导出未变。
 - 比较预热后的第 100 次和第 1,000 次，查看中间各批是否持续增长。[验收记录](../../docs/architecture/validation.md)另用映射和分配跟踪检查实际回收。操作系统与分配器会保留部分物理页，RSS 单项不能证明泄漏。
 
-另起一个动态链接的宿主测量 `hot`。读取 CIR 后分别计时首次创建、加载和可信按名调用，单位为微秒。随后用同一个实例执行十批，每批 100,000 次 `compute(i)`，每次校验结果等于 `i + 1`。每行耗时为该批次每次调用的平均微秒数，包含签名检查和实例保护。该测量不含进程启动、动态库装载及文件读取。
+另起一个动态链接的宿主测量 `hot`。读取 `.cflib` 后分别计时首次创建、加载和可信按名调用，单位为微秒。随后用同一个实例执行十批，每批 100,000 次 `compute(i)`，每次校验结果等于 `i + 1`。每行耗时为该批次每次调用的平均微秒数，包含签名检查和实例保护。该测量不含进程启动、动态库装载及文件读取。
 
 最后用[静态 Coffee 客户端](tools/bench_map.cf)测量批处理。每组 4,096 项，每项执行 [20,000 次整数递推](tools/map_work.cf)。1、2、4、8 线程轮换顺序，各五次。单调时钟覆盖分配结果缓冲区、启动、计算、等待、复制和回收，不含加载及逐项 AOT 校验。实测见[验收记录](../../docs/architecture/validation.md)。
 
@@ -28,25 +30,25 @@ coffee/jit/tools/bench-embed.sh target/coffee-seed 100
 
 Linux 多线程宿主用 `-pthread` 链接 `libcfjit.a` 或 `libcfjit.so`。只对可信模块使用 `cfjit_call_i64v` 和 `cfjit_call_void`。插件在当前线程执行，保留私有写入，也可能终止宿主。禁止取消线程或跨调用跳转。每次重叠调用都要使用独立的可写结果与诊断缓冲区。
 
-[并发测试](tests/embed_threads.c)让两个实例通过同名导出进入不同回调，两个回调都到达后才允许返回。[同实例测试](tests/embed_shared.c)让两个线程同时进入同一个回调。加载时按[整数操作和调用图](src/parallel.cf)给入口分类。无状态入口和经过 `cfjit_register_parallel` 声明的线程安全、可重入回调允许并发。普通回调、跨模块调用、递归和内存操作保留独占。执行时不持有注册表锁。最后一个调用结束前，冲突的调用、注册、加载、替换或关闭返回 -6，卸载返回 -2，`cfjit_free` 不执行关闭。使用 `cfjit_close` 确认关闭成功。裸地址不受跟踪，宿主负责先停用再卸载。
+[并发测试](tests/embed_threads.c)让两个实例通过同名导出进入不同回调，两个回调都到达后才允许返回。[同实例测试](tests/embed_shared.c)让两个线程同时进入同一个回调。加载时按[整数操作和调用图](src/parallel.cf)给入口分类。无状态入口和经过 `cfjit_register_parallel` 声明的线程安全、可重入回调允许并发。普通回调、跨模块调用、递归和内存操作保留独占。执行时不持有注册表锁。最后一个调用结束前，冲突的调用、注册、加载、替换或关闭返回 -6，卸载返回 -2，`cfjit_free` 不执行关闭。使用 `cfjit_close` 确认关闭成功。裸地址不受跟踪，宿主负责在解除映射前停止使用。
 
 [静态 Coffee 宿主](tests/isolated/map.cf)通过 `cfjit_map_i64` 对一元纯整数函数做批处理，同进程最多 16 个线程，包含协调线程。其他线程不分配内存、不接触注册表或宿主回调。独立的 `cfjit.o` 使用 Linux 线程入口和带保护页的私有栈，只有协调线程能调用管理接口。POSIX 库使用 pthread。[测试](tests/embed_map.c)覆盖同实例与跨实例重叠、原位计算、非法入口，以及创建第二个线程失败后等待第一个线程并保留原输出。
 
 从仓库根目录复验，确保 `coffee2` 和 `tea` 已在 PATH。下列 Valgrind 检查可按需运行。关闭 glibc 线程栈缓存的原因见[验收记录](../../docs/architecture/validation.md)。
 
 ```sh
-(cd coffee/jit && tea test -j 2 tests/test_embed.cf tests/test_parallel.cf tests/test_isolated.cf tests/test_worker.cf)
+(cd coffee/jit && tea test -j 1 tests/test_embed.cf tests/test_parallel.cf tests/test_isolated.cf tests/test_worker.cf)
 cd coffee/jit/target/test/test_embed
-valgrind --tool=helgrind --error-exitcode=97 ./shared_calls ema1.cir emb.cir ema2.cir embad.cir emz.cir
-GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0 valgrind --tool=helgrind --error-exitcode=97 ./embed_map emz.cir ema1.cir
-valgrind --leak-check=full --error-exitcode=97 ./embed_map emz.cir ema1.cir
+valgrind --tool=helgrind --error-exitcode=97 ./shared_calls ema1.cflib emb.cflib ema2.cflib embad.cflib emz.cflib
+GLIBC_TUNABLES=glibc.pthread.stack_cache_size=0 valgrind --tool=helgrind --error-exitcode=97 ./embed_map emz.cflib ema1.cflib
+valgrind --leak-check=full --error-exitcode=97 ./embed_map emz.cflib ema1.cflib
 ```
 
 下文的 `target/v*` 是早期临时验证路径，最终工具放在 `target/coffee-seed`。
 
 ## 已加载模块的异步任务
 
-单线程 Linux 父进程可以用 [`cfjit_submit_i64v` 与 `cfjit_submit_void`](src/jobs.cf) 提交已加载入口。每个任务持有提交时的独立进程快照和一页回复。父进程可以继续提交、替换和卸载。每实例最多 16 个未回收任务，关闭前需全部等待或取消。[测试](tests/isolated/jobs.cf)覆盖容量、乱序收取、跨实例拒绝、过期句柄、快照状态和子进程回收。
+单线程 Linux 父进程可以用 [`cfjit_submit_i64v` 与 `cfjit_submit_void`](src/jobs.cf) 提交已加载入口。每个任务持有提交时的独立进程快照和一页回复。父进程可以继续提交、调用 `cfjit_replace` 和卸载。每实例最多 16 个未回收任务。只要还有任务未回收，即使子进程已经结束，`cfjit_swap` 和 `cfjit_close` 都返回 -6。先用 `cfjit_wait` 或 `cfjit_cancel` 逐一回收。[测试](tests/isolated/jobs.cf)覆盖容量、乱序收取、跨实例拒绝、过期句柄、快照状态和子进程回收。
 
 `cfjit_wait` 从调用时开始计时。0 表示不限时，1 到 2147483647 表示毫秒。超时返回 -7 并回收直接子进程。参数错误和第一次读取时钟失败时任务仍在，可再次等待或用 `cfjit_cancel` 取消。整数任务要求结果指针，void 任务传空指针。插件退出和信号终止分别返回 -4 和 -5。私有写入不会带回父进程。
 
@@ -58,9 +60,9 @@ Linux 的 [`cfjit_run`](include/cfjit.h) 和命令行 [worker](src/worker.cf) �
 
 ## 多线程宿主使用独立 worker
 
-Linux POSIX 库提供 [`cfjit_run_i64v_worker` 与 `cfjit_run_void_worker`](posix/worker_client.cf)。传入同版可执行文件路径和 CIR 字节，[启动层](posix/spawn.c)为每次请求创建匿名文件，再用 `posix_spawn` 运行新进程。内部协议使用子进程文件描述符 3，模块应保留该描述符。父进程只收取该 PID 的结果。超时从准备请求开始计算，写入和启动期间可能延后检查。超时返回 -7，库回收直接子进程。保持 `SIGCHLD` 可等待，避免其他线程代为回收。[四线程宿主](tests/embed_worker.c)检查异常退出、描述符计数和残留子进程。
+Linux POSIX 库提供 [`cfjit_run_i64v_worker` 与 `cfjit_run_void_worker`](posix/worker_client.cf)。传入同版可执行文件路径和 `.cflib` 字节，[启动层](posix/spawn.c)为每次请求创建匿名文件，再用 `posix_spawn` 运行新进程。内部协议使用子进程文件描述符 3，模块应保留该描述符。父进程只收取该 PID 的结果。超时从准备请求开始计算，写入和启动期间可能延后检查。超时返回 -7，库回收直接子进程。保持 `SIGCHLD` 可等待，避免其他线程代为回收。[四线程宿主](tests/embed_worker.c)检查异常退出、描述符计数和残留子进程。
 
-多线程宿主可通过进程启动接口（如 `posix_spawn`）传入独立的参数数组，每个请求启动一次 `cfjit --worker [--sandbox [--mem=N]] [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]`。宿主无需在本进程调用 fork 或获取裸地址。[worker](src/worker.cf) 在新的单线程 Linux 进程内通过子进程完成加载与调用。只接受单个本机模块，不能引用宿主回调、已加载模块或普通 CLI 的其他选项。
+多线程宿主可通过进程启动接口（如 `posix_spawn`）传入独立的参数数组，每个请求启动一次 `cfjit --worker [--sandbox [--mem=N]] [--timeout-ms=N] MODULE.cflib ENTRY i64|void RESULT [ARG ...]`。宿主无需在本进程调用 fork 或获取裸地址。[worker](src/worker.cf) 在新的单线程 Linux 进程内通过子进程完成加载与调用。只接受单个本机模块，不能引用宿主回调、已加载模块或普通 CLI 的其他选项。
 
 ### 执行超时与回收（2026-12-13）
 
@@ -114,7 +116,7 @@ Linux POSIX 库提供 [`cfjit_run_i64v_worker` 与 `cfjit_run_void_worker`](posi
 
 [测试驱动](tests/test_isolated.cf) 用内置链接器把 PIC 对象与独立 [Coffee 宿主](tests/isolated/host.cf) 链接。宿主对 [插件](tests/isolated/plugin.cf) 分别执行一次性加载调用和已加载调用，两条路径都触发真实 panic。随后验证同一宿主和上下文还能调用成功、替换、加载 [第二个模块](tests/isolated/next.cf) 并卸载。宿主完成回收检查并释放上下文后才返回约定值 73，提前退出 0 也会让测试失败。
 
-其他覆盖包括损坏的 CIR、错误签名、宿主注册别名、数据符号、无效参数、错误缓冲区边界、越界、退出 0 和 42、信号 9、负数和零返回、私有全局变量写入隔离，以及捕获 `NegativeInput` 后按应用约定返回 -27。后者的 API 调用状态为成功。
+其他覆盖包括损坏的 IR 模块、错误签名、宿主注册别名、数据符号、无效参数、错误缓冲区边界、越界、退出 0 和 42、信号 9、负数和零返回、私有全局变量写入隔离，以及捕获 `NegativeInput` 后按应用约定返回 -27。后者的 API 调用状态为成功。
 
 ## 适用边界
 

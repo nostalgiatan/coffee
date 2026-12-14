@@ -13,12 +13,14 @@ checkout. The packaging script needs a C compiler, `ar` and `objcopy`.
 bin="$PWD/target/coffee-seed"
 export CFJIT_LIB_DIR="$bin/jit" CFJIT_BIN="$bin/cfjit"
 coffee/jit/tools/build-lib.sh "$bin/coffee2" "$CFJIT_LIB_DIR"
-"$bin/coffee2" coffee/jit/tests/isolated/sample.cf -j 1 --emit-cir -o sample.cir
+"$bin/coffee2" coffee/jit/tests/isolated/sample.cf -j 1 --emit-lib=runtime -o sample.cflib
 ```
 
 Rust links the static archive at build time. Python loads the shared library
 at import time. Keep the matching executable available for process calls.
-The command above produces the module used in the examples.
+The examples use `sample.cflib`. Its global state and void exports require
+`--emit-lib=runtime`. The loader also accepts portable libraries
+built with `--emit-lib` and selects the kind from the CFL2 header.
 
 | Operation | C | Rust | Python |
 |---|---|---|---|
@@ -34,7 +36,7 @@ sandbox also restricts guest memory and denies guest standard I/O and host
 imports. Its heap setting does not bound the memory used for compilation.
 Set a timeout and apply external OS isolation for hostile inputs.
 
-Use a persistent context only with trusted code. Load a CIR module, replace
+Use a persistent context only with trusted code. Load a module, replace
 it by handle, then unload the old handle. Calls can overlap for eligible
 entries. Retry busy operations after the conflicting call finishes. Plugins
 executing in the host can terminate it. The Rust and Python APIs omit raw

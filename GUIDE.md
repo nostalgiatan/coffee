@@ -344,7 +344,7 @@ Use `cfjit.exe --worker` to impose a timeout or keep a plugin exit or crash
 from terminating the host. Run only trusted modules. Process isolation leaves
 file and network permissions unchanged. See the [Windows examples](coffee/platform/windows/README.md).
 
-On Linux, `cfjit prog.cir` compiles and runs a module in memory. The CLI
+On Linux, `cfjit prog.cflib` compiles and runs a module in memory. The CLI
 accepts `--sandbox`. To embed the JIT, build the Linux library with the
 [packaging script](coffee/jit/tools/build-lib.sh). Link C hosts with `-pthread`.
 
@@ -377,7 +377,7 @@ synchronous calls to execute an export in a child process. The `run` variants
 also load the supplied module in the child, leaving the parent's module table
 unchanged.
 
-| Signature | Call a loaded module | Load and call a supplied `.cir` module |
+| Signature | Call a loaded module | Load and call a supplied `.cflib` module |
 | --- | --- | --- |
 | One i64 argument, returns i64 | `cfjit_call_i64_isolated` | `cfjit_run_i64_isolated` |
 | 0–8 i64 arguments, returns i64 | `cfjit_call_i64v_isolated` | `cfjit_run_i64v_isolated` |
@@ -398,8 +398,8 @@ result path in a private directory. This [sample module](coffee/jit/tests/isolat
 adds 40 and 2. The worker writes `i64 42` to the new file `answer.txt`.
 
 ```sh
-coffee2 coffee/jit/tests/isolated/sample.cf -j 1 --emit-cir -o sample.cir
-cfjit --worker --sandbox --mem=8 --timeout-ms=2000 sample.cir two i64 answer.txt 40 2
+coffee2 coffee/jit/tests/isolated/sample.cf -j 1 --emit-lib=runtime -o sample.cflib
+cfjit --worker --sandbox --mem=8 --timeout-ms=2000 sample.cflib two i64 answer.txt 40 2
 ```
 
 A timeout terminates and reaps only the direct child. The sandbox heap limit

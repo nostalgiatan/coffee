@@ -3,16 +3,31 @@
 For Intel and ARM64 Macs and Windows ARM64, see the [trusted C embedding
 preview](../../docs/reference/portable-targets.md#build-the-host-previews).
 The [native probe](portable/host.c) exercises callbacks, replacement, unload
-and close from one thread. These ports require a matching CIR runtime.
+and close from one thread. Build runtime modules for the host OS.
 [Child calls](#portable-child-calls) support crash and timeout recovery.
 
-On Linux, `cfjit prog.cir` runs a `.cir` module: it reads the IR object, generates machine code in memory, loads the flat image and calls `main`. No front end, no linker, no C library.
+On Linux, `cfjit prog.cflib` generates machine code in memory, loads the
+image and calls `main`. From `coffee/`, with `prog.cf` in that directory, run
 
 ```bash
-coffee2 prog.cf --emit-cir -o prog.cir      # program + runtime lowered as one module
+coffee2 -j 1 prog.cf --emit-lib=runtime
 coffee2 -j 1 jit/src/main.cf -I jit/src -I ld/src -I driver/src -I ir/src -I own/src -I types/src -I sema/src -I parser/src -I lexer/src --static --no-cc -o cfjit
-cfjit prog.cir
+./cfjit prog.cflib
 ```
+
+Both library modes replace the final `.cf` with `.cflib` by default.
+Use `-o` to keep both outputs for the same source. The JIT accepts only
+[CFL2](../../docs/reference/ir-object.md). A positive function count in
+the common header selects a portable library. Zero selects a runtime
+module. Rebuild older libraries from source.
+
+- `--emit-lib=runtime` builds a program or plugin for the target OS.
+  It includes the runtime helpers the module needs. Only program execution
+  requires `main`.
+- `--emit-lib` builds a [portable library](../../docs/architecture/cflib.md)
+  with scalar results and optional integer borrows. It needs at least
+  one `c def` export. Use `--worker` for matching integer signatures.
+  Borrowed arguments require a caller that can supply typed references.
 
 Use the [native benchmark](tools/bench-native.md) to measure startup with an
 empty image cache, cache hits, loop time and peak RSS. The [product roadmap](../../docs/architecture/jit-ecosystem.md)
@@ -25,11 +40,11 @@ bindings. See [build and test instructions](bindings/README.md) for Linux hosts.
 [`JitModule`](src/jit_module.cf) wraps the Linux static host for trusted
 modules. Add `coffee/jit/src` to the include paths and supply `cfjit.cfc`
 and `cfjit.o`. `JitModule.load(bytes)?` creates a context and loads a
-`.cir` or [`.cflib`](../../docs/architecture/cflib.md) binary.
+portable or runtime `.cflib` from memory.
 `call_i64`, `call_void` and `replace` require exclusive access. A failed
-replacement leaves the old module callable. A successful one returns
-`JitRetirement.Unloaded` or `JitRetirement.OnClose`. The latter leaves
-the old mapping with the context until its destructor closes it.
+replacement leaves the old module callable. A successful call to `replace(data)?` uses
+`cfjit_swap` and returns after reclaiming the old mapping. The unique
+owner keeps the new handle.
 
 [Two cooperative tasks](tests/isolated/task_module.cf) each own a context
 across suspension. Cancellation releases one while the other can replace
@@ -44,7 +59,7 @@ hosts keep their own synchronization rules.
 For trusted single-threaded hosts on Linux, macOS and Windows ARM64, link
 the [portable object](portable/build.sh) with [host I/O](portable/io.c)
 and implement `cfjit_worker_setup`. The [example](portable/host.c) calls
-`cfjit_portable_run` with CIR bytes, an entry name, integer arguments,
+`cfjit_portable_run` with `.cflib` bytes, an entry name, integer arguments,
 a result pointer (NULL for void) and a timeout in milliseconds (0 waits).
 A failure leaves the result unchanged. See [status codes](portable/worker.h).
 
@@ -57,8 +72,9 @@ sandbox restrictions. For multithreaded Linux embedders use the POSIX API below.
 ## Windows x86-64 preview
 
 The [Windows SDK](../platform/windows/README.md) includes `cfjit.exe` and
-`cfjit.dll`. Build Windows CIR using `coffee2.exe` or the Linux compiler with
-`--target=x86_64-windows --emit-cir`. The loader rejects a mismatched OS.
+`cfjit.dll`. Build the [sample](tests/win64/plugin.cf) with
+`coffee2.exe -j 1 plugin.cf --emit-lib=runtime` or cross-compile on Linux
+with `--target=x86_64-windows --emit-lib=runtime`. The loader rejects a mismatched OS.
 The [C host](tests/win64/host.c) loads the DLL dynamically. The
 [Coffee host](tests/win64/coffee_host.cf) links the DLL with the built-in PE linker.
 The DLL exports [12 trusted in-process functions](windows/cfjit.def).
@@ -67,7 +83,7 @@ execution and module replacement with Linux. Host callbacks must be
 registered explicitly. A fault can terminate the host.
 
 To supervise a trusted export in a fresh process, run
-`cfjit.exe --worker --timeout-ms=5000 plugin.cir price i64 price.txt 3 250`.
+`cfjit.exe --worker --timeout-ms=5000 plugin.cflib price i64 price.txt 3 250`.
 The CLI creates a new file containing `i64 750` on success. An early exit,
 fault or timeout returns 14, 15 or 124. This only supervises the direct
 child and leaves its OS permissions unchanged. The DLL isolation APIs
@@ -85,7 +101,7 @@ Use `cfjit_run` with a matching Linux POSIX library and executable. Both modes s
 ```c
 int64_t args[] = {40, 2}, out;
 char err[256];
-int64_t rc = cfjit_run("./cfjit", cir, size, "two", args, 2, &out,
+int64_t rc = cfjit_run("./cfjit", data, size, "two", args, 2, &out,
                        CFJIT_SANDBOX, 2000, 8, err, sizeof err);
 ```
 
@@ -96,16 +112,16 @@ int64_t rc = cfjit_run("./cfjit", cir, size, "two", args, 2, &out,
 
 Only a successful call writes the returned integer. Negative values, including -1 and -2, are valid data. Failures include -4 for exiting without returning, -5 for a fatal signal or trap, -7 for a timeout and -8 for a sandbox policy rejection. See [the C test](tests/embed_modes.c). A sandbox refusal never retries as a native call.
 
-[Named execution](src/named_call.cf) compiles the requested export and its dependencies, including when a separate `main` is present. `main` itself is reserved for program execution. The sandbox heap setting covers guest allocation only. CIR decoding and compilation occur in the child before guest execution. Apply external OS resource and permission limits when handling hostile inputs.
+[Named execution](src/named_call.cf) compiles the requested export and its dependencies, including when a separate `main` is present. `main` itself is reserved for program execution. The sandbox heap setting covers guest allocation only. Module decoding and compilation occur in the child before guest execution. Apply external OS resource and permission limits when handling hostile inputs.
 
 ### Isolate failures from the C API
 
-Link the Linux POSIX library with `-pthread`. Pass a native `cfjit` executable from the same build and the CIR bytes directly. For the [test module](tests/isolated/plugin.cf), this call writes 42 to `out` on success.
+Link the Linux POSIX library with `-pthread`. Pass a native `cfjit` executable from the same build and the `.cflib` bytes directly. For the [test module](tests/isolated/plugin.cf), this call writes 42 to `out` on success.
 
 ```c
 int64_t x = 42, out;
 char err[256];
-int64_t rc = cfjit_run_i64v_worker("./cfjit", cir, size, "bump",
+int64_t rc = cfjit_run_i64v_worker("./cfjit", data, size, "bump",
                                   &x, 1, &out, 5000, err, sizeof err);
 ```
 
@@ -118,20 +134,20 @@ The return codes match [isolated calls](#returning-plugin-failures-to-the-host),
 Launch a fresh Linux executable for each request using the host's process API, for example `posix_spawn` with an argument vector. The host needs no JIT library, raw address or in-process call to `fork`. The new single-threaded `cfjit` process forks once and runs the same named entry logic as the C API in its child.
 
 ```text
-cfjit --worker [--sandbox [--mem=N]] [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]
+cfjit --worker [--sandbox [--mem=N]] [--timeout-ms=N] MODULE.cflib ENTRY i64|void RESULT [ARG ...]
 ```
 
-Put `--worker` first. Supply the exact export name and return kind, then a **fresh result path** in a private directory and 0–8 signed decimal i64 arguments. An optional leading `+` or `-` is accepted. The worker checks the [IR signature](#returning-plugin-failures-to-the-host) and enables verification. It runs a single native module in an empty context with no host registrations, other modules, persistent state or ordinary CLI flags. It never calls the module's `main`.
+Put `--worker` first. Supply the exact export name and return kind, then a **fresh result path** in a private directory and 0–8 signed decimal i64 arguments. An optional leading `+` or `-` is accepted. The worker checks the [IR signature](#returning-plugin-failures-to-the-host) and enables verification. It runs one module in an empty context with no host registrations, other modules, persistent state or ordinary CLI flags. It never calls the module's `main`.
 
 Put each option at most once before the module path. `--sandbox` selects the restricted mode. Only that mode accepts `--mem=N` (1–4096 MiB). The optional `--timeout-ms=N` controls the deadline. Use decimal digits only, 1–2147483647 milliseconds. Omission keeps the blocking wait. Prefix module names beginning with `--` with `./`.
 
 The monotonic timer starts immediately before fork and covers child loading, verification, code generation, linking and execution. Input file reads and result publication are outside the timer. The worker checks the exact child PID at intervals of up to 1 ms plus scheduling delay. A completion already observed by `wait4` wins. On expiry the worker sends SIGKILL to that child, waits for it and discards the reply. Scheduling and reaping (especially uninterruptible I/O) can delay exit.
 
-For example, with the [test plugin](tests/isolated/plugin.cf) compiled as `plugin.cir`, these commands create separate results.
+For example, with the [test plugin](tests/isolated/plugin.cf) built with `--emit-lib=runtime -o plugin.cflib`, these commands create separate results.
 
 ```text
-cfjit --worker plugin.cir noisy i64 first.result -9223372036854775808
-cfjit --worker --sandbox --mem=8 --timeout-ms=5000 plugin.cir clear void second.result
+cfjit --worker plugin.cflib noisy i64 first.result -9223372036854775808
+cfjit --worker --sandbox --mem=8 --timeout-ms=5000 plugin.cflib clear void second.result
 ```
 
 The first plugin prints `i64 999` to stdout. Its result file contains `i64 -9223372036854775808\n`. The second file contains `void\n`. The final byte in each file is LF. Only the native mode allows the plugin to use the inherited standard streams. Worker diagnostics go to stderr. Drain any redirected pipes while waiting.
@@ -155,23 +171,23 @@ Run `tea test -j 1 tests/test_worker.cf` from `coffee/jit` with `coffee2` on PAT
 
 ## Running programs
 
-`tests/compare.sh <coffee2> <cfjit> <stage dir>` runs each test file of a stage natively and through `cfjit` and compares exit code and output. All of `compat`, `lexer`, `parser`, `sema`, `types` and `own` agree (90 files).
+`tests/compare.sh <coffee2> <cfjit> <stage dir>` runs each test file of a stage natively and through `cfjit` and compares exit code and output. The original comparison matched on 90 files across `compat`, `lexer`, `parser`, `sema`, `types` and `own`.
 
-`cfjit prog.cir --target=riscv64 --sandbox=base` (and `--target=aarch64`) does the same for those targets from a `cfjit` built for them and run by `qemu-riscv64` / `qemu-aarch64` (docs/reference/riscv64-backend.md); without `--sandbox` the image is loaded unsandboxed (pc-relative addresses, stubs for external functions, `riscv_flush_icache`).
+`cfjit prog.cflib --target=riscv64 --sandbox=base` (and `--target=aarch64`) does the same for those targets from a `cfjit` built for them and run by `qemu-riscv64` / `qemu-aarch64` (docs/reference/riscv64-backend.md); without `--sandbox` the image is loaded unsandboxed (pc-relative addresses, stubs for external functions, `riscv_flush_icache`).
 
-`cfjit prog.cir --sandbox` runs the code confined to a 4 GB linear memory (every access goes through `gs` in 32 bits; `--sandbox=base` does the same with the start of the memory in a register, the form other processors can have); a bad access, a division by zero or a stack overflow ends the run with a trap (exit 139 and the signal on stdout). `exit`, `mmap`, and `read`/`write` on the allowed standard streams (`--allow=stdin,stdout,stderr`, a subset; default all three) work as system calls; the rest fail with -ENOSYS. Quotas: `--mem=MB` limits the heap, `--cpu=MS` ends the run (trap, signal 14) after that much wall time, also when it waits in a read.
+`cfjit prog.cflib --sandbox` runs the code confined to a 4 GB linear memory (every access goes through `gs` in 32 bits; `--sandbox=base` does the same with the start of the memory in a register, the form other processors can have); a bad access, a division by zero or a stack overflow ends the run with a trap (exit 139 and the signal on stdout). `exit`, `mmap`, and `read`/`write` on the allowed standard streams (`--allow=stdin,stdout,stderr`, a subset; default all three) work as system calls; the rest fail with -ENOSYS. Quotas: `--mem=MB` limits the heap, `--cpu=MS` ends the run (trap, signal 14) after that much wall time, also when it waits in a read.
 
 Before the sandbox code runs, `ir/src/sbxcheck.cf` checks its machine code (only what the generator emits, memory only through `gs` or the frame, direct jumps to instruction starts); a refusal exits with 2.
 
 `SANDBOX=1 tests/compare.sh ...` compares exit codes and output.
 
-`cfjit prog.cir --cache` keeps the generated image next to the module. `tea jit` passes this flag. The native, sandbox and base-register variants use `prog.cir.cim`, `prog.cir.sbx.cim` and `prog.cir.sbxb.cim`. AArch64 and RV64 add `.a64` or `.rv64` before `.cim`.
+`cfjit prog.cflib --cache` keeps the generated image next to the module. `tea jit` passes this flag. The native, sandbox and base-register variants use `prog.cflib.cim`, `prog.cflib.sbx.cim` and `prog.cflib.sbxb.cim`. AArch64 and RV64 add `.a64` or `.rv64` before `.cim`.
 
-The [CIM3 key](../ir/src/imgfile.cf) covers the running `cfjit` executable, the entire `.cir` including optimization flags, the target architecture, the sandbox variant and the IR verification setting. Changing only a timestamp keeps the entry valid. An old format, a different key or a failed checksum causes regeneration. The hashes detect stale data and accidental damage. Keep native images in a trusted directory.
+The [CIM3 key](../ir/src/imgfile.cf) covers the running `cfjit` executable, the entire `.cflib` including optimization flags, the target architecture, the sandbox variant and the IR verification setting. Changing only a timestamp keeps the entry valid. A cache version, key or checksum mismatch causes regeneration. The hashes detect stale data and accidental damage. Keep native images in a trusted directory.
 
 The [CLI](src/main.cf) streams `/proc/self/exe` once per cache lookup. If it cannot read the executable, it generates normally without reading or writing the cache. `--lines` and `--gdb` also bypass the cache because their output needs fresh line marks. Runtime arguments, imports, stream permissions and quotas are applied at run time. The sandbox checks machine code before every execution, including cache hits.
 
-By default `cfjit` checks the IR of every function it generates and refuses a module that fails. `--no-verify` skips that check. Switching it on or off replaces the entry at the same path on successful generation. `--no-run` stops after the image is ready. With `--time`, a hit prints the final timing without the `read_cir` or `generate` phases. `coffee2 -O0 --emit-cir` makes the unoptimized module.
+By default `cfjit` checks the IR of every function it generates and refuses a module that fails. `--no-verify` skips that check. Switching it on or off replaces the entry at the same path on successful generation. `--no-run` stops after the image is ready. With `--time`, a hit prints the final timing without the `read_cflib` or `generate` phases. `coffee2 -j 1 prog.cf -O0 --emit-lib=runtime` makes the unoptimized module.
 
 Run `tea test -j 1 tests/test_cim.cf` from `coffee/jit` with `coffee2` on PATH. The [test](tests/test_cim.cf) builds the CLI locally. Set `CFJIT` to the absolute path of an existing build to test that binary instead. Only a private copy is modified.
 
@@ -183,9 +199,15 @@ The image is laid out in pages with their own rights: the code and the stubs of 
 
 After removing bindings, the loader rebuilds the index from live names when the number of distinct names reaches twice the peak live count since the last rebuild plus 256. It also rebuilds when allocated buffers exceed 512 KiB plus four times the estimated live data. This bounds retained space after a short peak or a very long name. Rebuilding can renumber private index entries. Module handles and resolved addresses stay unchanged.
 
-`cfjit main.cir --with=lib.cir --with=more.cir` loads the modules of `--with=` first, in order, each able to call what the ones before it define, and then `main.cir`. A module is a `.cir` made by `coffee2 --emit-cir`; it needs no `main`. What it exports are its functions (`c def` keep their exact names); the program that calls one declares it in a `.cfc` (`c def twice(x: int) -> int:`) and imports it with `from lib import twice of c`. A call nothing offers stops the load with the name (`cfjit: the module calls 'twice', which nothing offers`). `--cache` keeps the symbols and imports, so a cached image links against the modules supplied on this run.
+`cfjit main.cflib --with=lib.cflib --with=more.cflib` loads `lib`, then `more`,
+then the program. Each module can call exports from earlier ones. The
+`--with` modules need no `main`. A `c def` export keeps its exact name.
+For example, declare `c def twice(x: int) -> int:` in `lib.cfc` and use
+`from lib import twice of c` in the caller. An unresolved call stops the
+load and identifies the missing name. Cached images keep their symbols
+and imports, so they link against the modules supplied on this run.
 
-Each module has its own copy of the runtime (its own heap): memory one module allocates can be freed in another, but a pointer into a module's data is that module's business. The named sandbox refuses host imports. Program mode supports explicit host registrations.
+A runtime module has its own allocator state. Keep pointers into module data within the lifetime of the owning mapping. The named sandbox refuses host imports. Program mode supports explicit host registrations.
 
 ## As a library, for other languages
 
@@ -195,7 +217,7 @@ From the repository root, build the library and link the [Coffee test host](test
 
 ```sh
 coffee/jit/tools/build-lib.sh "$(command -v coffee2)" target/jit-lib
-coffee2 coffee/jit/tests/isolated/format_host.cf -I target/jit-lib --static --no-cc -o target/jit-host
+coffee2 -j 1 coffee/jit/tests/isolated/format_host.cf -I target/jit-lib --static --no-cc -o target/jit-host
 ```
 
 Only the archive and shared library include the [POSIX mutexes](posix/jit_posix.c). Packaging uses `ar`, `cc` and `objcopy` (set `OBJCOPY` to choose a compatible executable). The compiler includes the target's system call stub with `--pic`. Hidden symbols in a raw PIC object still have global binding and can clash with the host's own helpers, including the f-string formatter. The script runs `objcopy --localize-hidden` before linking or archiving, leaving only the public `cfjit_*` definitions global. Compiler bootstrap does not require this packaging step.
@@ -213,7 +235,7 @@ Only the archive and shared library include the [POSIX mutexes](posix/jit_posix.
 | `cfjit_wait` / `cfjit_cancel` | collect a job or terminate and reap it |
 | `cfjit_run` | [choose a fresh native worker or sandbox](#choose-an-execution-mode) with an explicit mode and limits |
 | `cfjit_run_i64v_worker` / `cfjit_run_void_worker` | [load and call in a separate process](#isolate-failures-from-the-c-api) from a multithreaded host |
-| `cfjit_load(ctx, bytes, n, err, errn)` | loads a `.cir` from memory and returns a positive module handle or a negative code and the reason |
+| `cfjit_load(ctx, bytes, n, err, errn)` | loads either kind of `.cflib` from memory and returns a positive module handle or a negative code and the reason |
 | `cfjit_call_i64v_isolated(ctx, name, args, argc, out, err, errn)` | calls a loaded entry with 0–8 i64 arguments and an i64 result in a fresh Linux child |
 | `cfjit_run_i64v_isolated(ctx, bytes, n, name, args, argc, out, err, errn)` | loads and calls in the child, leaving the host context unchanged |
 | `cfjit_call_void_isolated(ctx, name, args, argc, err, errn)` | calls a loaded entry with 0–8 i64 arguments and a void return |
@@ -221,8 +243,9 @@ Only the archive and shared library include the [POSIX mutexes](posix/jit_posix.
 | `cfjit_call_i64_isolated(ctx, name, arg, out, err, errn)` | convenience form for one i64 argument and an i64 result |
 | `cfjit_run_i64_isolated(ctx, bytes, n, name, arg, out, err, errn)` | same unary form with child-side loading |
 | `cfjit_unsafe_sym(ctx, "name")` | unchecked address of module code, a datum (`coffee_g_<name>` for a module-level `let`) or a registered host function, or NULL if missing |
-| `cfjit_replace(ctx, n, bytes, len, err, errn)` | the new module is linked first; the other modules' calls into the old one are rebound to the same names in the new one; the old one stays mapped |
-| `cfjit_unload(ctx, n)` | unmaps a module and drops its records. Returns -2 for a live dependency or a busy context |
+| `cfjit_replace(ctx, n, bytes, len, err, errn)` | Rebind imports and return a new handle. The old module stays mapped until unload or close |
+| `cfjit_swap(ctx, n, bytes, len, err, errn)` | [Replace and unmap](#replacing-a-module) in one operation on Linux. Returns the new handle on success |
+| `cfjit_unload(ctx, n)` | Unmap a module and drop its records. Returns -2 for a busy context or an import from a live or retired module |
 
 Prefer the [Coffee host](tests/isolated/host.cf) for calls by name. The existing `tests/embed_test.c` and `tests/embed_test.py` examples exercise the unsafe direct ABI. A module declares host imports in a `.cfc` (`c def host_scale(x: int) -> int:`) and imports them with `from host import host_scale of c`.
 
@@ -246,17 +269,18 @@ int64_t status = cfjit_call_i64v(ctx, "compute", &x, 1, &out, err, sizeof err);
 
 Private writes persist. A trusted plugin can exit or crash the host. It and its callbacks must return normally. Do not cancel the executing thread, jump across the call or let a foreign exception escape. Keep arguments, output, diagnostics and registered callbacks valid for their use. Use separate writable buffers for overlapping calls. The `*_isolated` functions still require a single-threaded process.
 
-The loader checks affected imports by name before publishing a replacement. A failed replacement restores the previous bindings, including registered aliases. Keep imported signatures stable. A retired module remains callable by a previously obtained address and keeps its imports until unloaded. Replacing one of its providers also rebinds its imports. When a callback re-enters its own context during an isolated call, unload returns -2, replace returns -6 and free has no effect.
-
-Direct calls through `cfjit_unsafe_sym` run on the caller's thread and stack. The library cannot track them. A plugin that exits or faults there can terminate the host. The caller must check the ABI and stop using module addresses before unload or context free. The isolated calls below have stricter process requirements.
+Direct calls through `cfjit_unsafe_sym` run on the caller's thread and stack. The library cannot track them. A plugin that exits or faults there can terminate the host. Check the ABI and stop all direct use of affected addresses before swap, unload or context close.
 
 [bench-embed.sh](tools/bench-embed.sh) runs a Linux C host through repeated unload, replacement, rollback and close. See the [sampling protocol](ISOLATION.md) and [results](../../docs/architecture/validation.md).
 
-`cfjit_replace` leaves the old module mapped, so the host frees it with `cfjit_unload` when nothing runs in it. Replacement works per module. Calls inside a module are direct, and calls between modules go through slots. Each module has its own heap, so memory allocated in one can be freed in another but the allocators do not share state. A program without `main` that is built as a library gets its module-level initializers from a function named `cf_init` (`embed.cf` calls it on first use).
+### Replacing a module
 
-Data symbols are visible to the host (`cfjit_unsafe_sym`), not shared between modules: the language has no way to say a name is data from elsewhere, so modules share through `c def` accessors. See the [host call design](../../docs/explanation/jit-design.md#沙箱里的宿主调用) for sandboxed programs.
+Calls inside a module are direct. Calls between modules go through import slots. Keep the ABI of every imported name stable. Both operations link the candidate and rebind calls from other modules, including retired ones. If another module still needs an export missing from the candidate, replacement returns -5. On any failure the old module and its bindings remain unchanged. A stale or retired handle returns -1. Update the current handle only on success. Keep the old handle if you need to unload it separately.
 
-Unloading a module's data separately and loaders for systems other than Linux remain open.
+- `cfjit_replace` keeps the old mapping and its imports alive. Previously obtained addresses can still call the old code. Use `cfjit_unload` on the old handle once those uses have stopped, or let context close reclaim it.
+- `cfjit_swap` (excluded on Windows) atomically rebinds imports and unmaps the old module before returning. Stop using raw addresses in all affected modules first. The old handle is then invalid and needs no unload. Swap returns -6 while any call, edit or **unreaped job** occupies the context. Even a finished job must be collected with `cfjit_wait` or `cfjit_cancel` before retrying.
+
+The host can look up data with `cfjit_unsafe_sym`. Modules share data through `c def` accessors. Unloading a module also unmaps its data. See the [host call design](../../docs/explanation/jit-design.md#沙箱里的宿主调用) for sandboxed programs.
 
 ### Native parallel batches
 
@@ -274,7 +298,7 @@ Only the coordinator uses the static Coffee allocator. The freestanding [Linux e
 
 ### Process jobs
 
-Use a single-threaded Linux parent for `cfjit_submit_i64v` or `cfjit_submit_void`. Each successful submit returns a distinct handle to a forked snapshot. Up to 16 jobs per context can remain outstanding, including finished children awaiting collection. The parent may replace or unload a module independently. The child sees the bindings and private data from submission time. Keep child processes waitable.
+Use a single-threaded Linux parent for `cfjit_submit_i64v` or `cfjit_submit_void`. Each successful submit returns a distinct handle to a forked snapshot. Up to 16 jobs per context can remain outstanding, including finished children awaiting collection. Outstanding jobs allow `cfjit_replace` and `cfjit_unload` but block `cfjit_swap` and `cfjit_close`. The child sees the bindings and private data from submission time. Keep child processes waitable.
 
 Collect in any order using `cfjit_wait(ctx, job, out, timeout_ms, err, errn)`. Pass a writable integer pointer or NULL for void. The deadline starts at **wait**, with the same millisecond range as the worker. Timeout returns -7 after killing and reaping the child. Invalid arguments or failure to read the initial clock leave the job pending. Use `cfjit_cancel(ctx, job)` to terminate and reap a job without taking its result. A reaped or foreign handle returns -1. Close returns -6 while a job remains. See the [Coffee host](tests/isolated/jobs.cf).
 
@@ -316,25 +340,25 @@ Integer forms require a writable, aligned 64-bit `out`. Void forms omit it and i
 
 - This fork boundary provides no security sandbox.
 - The synchronous `*_isolated` calls require a single-threaded Linux host with normal child reaping. Multithreaded hosts can [launch a worker](#calling-an-export-from-a-multithreaded-host). Keep `SIGCHLD` waitable and leave this child to the API. Child code can allocate and invoke registered functions, so those callbacks must work after fork. The API waits synchronously with no deadline.
-- The loader selects x86-64, AArch64 or RV64 from `/proc/self/exe`. Use a native Linux runtime in the input `.cir` and the loader's 4 KiB page layout. See [validation and platform limits](ISOLATION.md).
+- The loader selects x86-64, AArch64 or RV64 from `/proc/self/exe`. For a runtime `.cflib`, target Linux. The Linux loader assumes 4 KiB pages. See [validation and platform limits](ISOLATION.md).
 - Each call forks a fresh snapshot. Updates to private module globals, heap data and host callback state disappear with the child. Only the reply uses a dedicated shared page. Inherited open files, sockets, shared mappings and external effects can persist. The child inherits host privileges and can issue system calls. Use separate security controls for hostile code.
 
 [Coffee declarations](include/cfjit.cfc) and a [standalone Coffee host](tests/isolated/host.cf) show the calling convention. With `coffee2` on PATH, run `tea test -j 1 tests/test_isolated.cf` in this directory.
 
 ## Debugging aids
 
-- `cfjit prog.cir --lines` writes `prog.cir.lines` (`F name`, `L offset line`; the line is a line of
+- `cfjit prog.cflib --lines` writes `prog.cflib.lines` (`F name`, `L offset line`; the line is a line of
   `coffee2 --emit-flat` output, the offset is from the start of the function).
-- `cfjit prog.cir --jit-map=FILE` writes addresses, sizes and function names for the current load. Use a private path reserved by [cfprof](../prof/README.md) or let `tea prof --jit` manage it. This option cannot be combined with sandbox execution or `--perf-map`.
-- `cfjit prog.cir --perf-map` writes `/tmp/perf-PID.map` once the image is loaded, so `perf` names JIT addresses.
+- `cfjit prog.cflib --jit-map=FILE` writes addresses, sizes and function names for the current load. Use a private path reserved by [cfprof](../prof/README.md) or let `tea prof --jit` manage it. This option cannot be combined with sandbox execution or `--perf-map`.
+- `cfjit prog.cflib --perf-map` writes `/tmp/perf-PID.map` once the image is loaded, so `perf` names JIT addresses.
 - `coffee2 prog.cf --lines file -g` does the same for AOT code, with `file:line` instead of flat lines;
   `coffee/driver/tools/cfline.sh exe file addr` looks an address up.
 - `coffee2 prog.cf -g` also makes DWARF (lines, call frame information, and with `--static`/`--dynamic` parameters, locals and types), see `docs/reference/cli.md`.
-- JIT code under gdb: `coffee2 prog.cf -g --emit-cir -o prog.cir` writes `prog.cir.map` (the line map, the variables and the types) beside the module. `cfjit prog.cir --gdb` generates the code (not from the cache), maps it at the fixed address `0x40000000`, writes `prog.cir.dbg` (an ELF file with the DWARF of the generated code) and `prog.cir.gdb` (`add-symbol-file prog.cir.dbg 0x40000000`). Then:
+- JIT code under gdb: `coffee2 -j 1 prog.cf -g --emit-lib=runtime` writes `prog.cflib.map` (the line map, the variables and the types) beside the module. `cfjit prog.cflib --gdb` generates the code (not from the cache), maps it at the fixed address `0x40000000`, writes `prog.cflib.dbg` (an ELF file with the DWARF of the generated code) and `prog.cflib.gdb` (`add-symbol-file prog.cflib.dbg 1073741824`). Then:
 
-      gdb -x prog.cir.gdb -ex run --args cfjit prog.cir --gdb
+      gdb -x prog.cflib.gdb -ex run --args cfjit prog.cflib --gdb
       (gdb) break sum
       (gdb) continue
 
-  With a debugger attached `cfjit --gdb` raises SIGTRAP once the code is in memory, so `run` stops there and the breakpoints can be set before `continue`. Run it from the directory of the `.cir` (the script names `prog.cir.dbg` as given).
+  With a debugger attached `cfjit --gdb` raises SIGTRAP once the code is in memory, so `run` stops there and the breakpoints can be set before `continue`. Run it from the directory of the `.cflib` (the script names `prog.cflib.dbg` as given).
 - Not yet: line marks in `--sandbox` code maps, variables in `--incremental` builds (lines work), a JIT that registers its code through the GDB JIT interface, variables in registers (`-g` keeps them in the frame).

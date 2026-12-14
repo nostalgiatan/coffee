@@ -12,14 +12,15 @@ with Bash 5+, GNU time at `/usr/bin/time` and readable `/proc/self/exe`. Choose
 a trusted, executable directory on disk for `TMPDIR` (default `target/`).
 The script removes its private directory on exit.
 
-The script builds [one Coffee source](bench_native.cf) as CIR and a static
-executable with `-j 1 -O1 --verify` before sampling. Each round uses a fresh
-CIR path and a new process per row. All three JIT invocations use the same
-CIR bytes and `--cache --time` with default verification.
+The script compiles [one Coffee source](bench_native.cf) with
+`-j 1 -O1 --verify` into a runtime `.cflib` (`--emit-lib=runtime`) and a
+static executable. Each round uses a fresh module path and a new process
+per row. All three JIT invocations use identical module bytes and
+`--cache --time` with default verification.
 
 | Case | Work and required evidence |
 | --- | --- |
-| `cold` | 10,000 steps. Empty image cache, including generation and cache write. Requires both `read_cir` and `generate`. |
+| `cold` | 10,000 steps. Empty image cache, including generation and cache write. Requires both `read_cflib` and `generate`. |
 | `hit` | Same short run. Requires only the final JIT timing before the result. |
 | `compute` | Same hit check, 10,000,000 dependent integer steps. |
 | `aot` | Same long run in the static executable for comparison. |

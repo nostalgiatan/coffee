@@ -1,0 +1,31 @@
+from cflib_emit import *
+
+def borrowed_lib(src: str, opt: int) -> Txt:
+    return build_portable_ast(parse_bytes_flat(bytes_of_str(&src), len(src)), opt)
+
+def read_ok(t: &mut Txt) -> bool:
+    cfl_finish(t)
+    let lw = reader_lower()
+    return read_cflib(t, &mut lw) == 0
+
+def main() -> int:
+    let src = "c def update(x: &mut int, y: &int) -> int:\n    *x = *x + *y\n    return *x\n"
+    for opt in 0..2:
+        let t = borrowed_lib(src, opt)
+        let x = cfl_index(&t)
+        if x.count != 1 or not x.declarations().is("c def update(p0: &mut int, p1: &int) -> int:\n") or not read_ok(&mut t):
+            return 1
+        # The same body must not be allowed to write through a shared borrow.
+        t.b[18] = 1
+        t.b[19] = 2
+        if read_ok(&mut t):
+            return 2
+        t.b[19] = 1
+        cfl_finish(&mut t)
+        if cfl_index(&t).count != 0:
+            return 3
+    if borrowed_lib("c def leak(x: &int) -> &int:\n    return x\n", 0).n != 0:
+        return 4
+    if borrowed_lib("c def erase(x: &int) -> int:\n    return x as int\n", 0).n != 0:
+        return 5
+    return 0

@@ -583,9 +583,9 @@ class Typer:
     # A token indexes its declaring module only. For imported requirements
     # compare symbol names, following member_span's nearest-class and
     # first-declaration rules even when a field has the same spelling.
-    def bound_method(self, g: &mut Syms, a: &Ast, row: int, req: int) -> int:
+    def bound_member(self, g: &mut Syms, a: &Ast, row: int, req: int, kind: int) -> int:
         if g.mod[req] == self.cur:
-            return self.find_member(g, a, row, g.tok[req], int(Sk.Method))
+            return self.find_member(g, a, row, g.tok[req], kind)
         for depth in 0..32:
             let best = -1
             let parent = -1
@@ -593,7 +593,7 @@ class Typer:
             while p >= 0:
                 if g.kind[p] == int(Sk.Parent):
                     parent = p
-                elif g.kind[p] == int(Sk.Method) and g.hash[p] == g.hash[req] and g.size[p] == g.size[req]:
+                elif g.kind[p] == kind and g.hash[p] == g.hash[req] and g.size[p] == g.size[req]:
                     let same = True
                     for i in 0..g.size[req]:
                         if g.pool[g.off[p] + i] != g.pool[g.off[req] + i]:
@@ -611,13 +611,20 @@ class Typer:
 
     # Receiver types differ by construction. All modes (including mut self),
     # explicit parameter types, result and raises must agree after substitution.
-    def same_method_signature(self, t: &Tys, want: int, sig: int) -> bool:
-        if t.count_of(sig) != t.count_of(want) or t.c[sig] != t.c[want] or t.effect[sig] != t.effect[want]:
+    # A function field is read through shared self. The callback gets only
+    # the explicit arguments, never an implicit pointer to its owner.
+    def same_method_signature(self, t: &Tys, want: int, sig: int, field: bool) -> bool:
+        let shift = 0
+        if field:
+            if t.marked(want, 0):
+                return False
+            shift = 1
+        elif t.marked(sig, 0) != t.marked(want, 0):
             return False
-        if t.marked(sig, 0) != t.marked(want, 0):
+        if t.count_of(sig) + shift != t.count_of(want) or t.c[sig] != t.c[want] or t.effect[sig] != t.effect[want]:
             return False
-        for i in 1..t.count_of(sig):
-            if t.arg(want, i) != t.arg(sig, i) or t.marked(want, i) != t.marked(sig, i):
+        for i in 1..t.count_of(want):
+            if t.arg(want, i) != t.arg(sig, i - shift) or t.marked(want, i) != t.marked(sig, i - shift):
                 return False
         return True
 
@@ -643,11 +650,14 @@ class Typer:
                 let want = g.ty[req]
                 if want < 0 or (shared and t.marked(want, 0)):
                     return False
-                let actual = self.bound_method(g, a, row, req)
-                if actual < 0 or not g.has_self[actual] or g.ty[actual] < 0:
+                let actual = self.bound_member(g, a, row, req, int(Sk.Method))
+                let field = actual == -1
+                if field:
+                    actual = self.bound_member(g, a, row, req, int(Sk.Field))
+                if actual < 0 or (not field and not g.has_self[actual]) or g.ty[actual] < 0 or t.kind[g.ty[actual]] != int(Ty.Fn):
                     return False
                 let sig = subst_env(t, g.ty[actual], target)
-                if not self.same_method_signature(t, want, sig):
+                if not self.same_method_signature(t, want, sig, field):
                     return False
             req = g.member_next(req) - 1
         return True
@@ -690,7 +700,9 @@ class Typer:
                 if t.marked(p, i) != t.marked(x, i) or not self.bind(t, g, a, t.arg(p, i), t.arg(x, i)):
                     return False
             if pk == int(Ty.Fn):
-                return self.bind(t, g, a, t.c[p], t.c[x])
+                # Argument conversions are not function pointer conversions.
+                # In particular def(&mut int) cannot implement def(&T).
+                return self.bind(t, g, a, t.c[p], t.c[x]) and self.subst(t, p) == x
             return True
         return False
 
@@ -1136,8 +1148,17 @@ class Typer:
                 return self.assign_field(t, g, a, n, ot)
             let f = self.find_member(g, a, t.a[ot], tok, int(Sk.Field))
             if f >= 0 and g.ty[f] >= 0 and t.kind[g.ty[f]] == int(Ty.Fn):
+                let sig = subst_env(t, g.ty[f], ot)
+                # A field has a fixed ABI. Never infer an unresolved class
+                # parameter from the arguments supplied at this call site.
+                if self.has_param(t, sig):
+                    self.err(tok, int(Te.InvalidOperation), 0, sig)
+                    self.args_untyped(t, g, a, n)
+                    return 0
+                a.pd[callee] = 2
+                self.set(callee, sig)
                 self.reset_binds()
-                return self.check_args(t, g, a, n, g.ty[f], 0, tok)
+                return self.check_args(t, g, a, n, sig, 0, tok)
         if m < 0 or not g.has_self[m]:
             self.err(tok, int(Te.MethodNotFound), 0, ot)
             self.args_untyped(t, g, a, n)
@@ -1344,9 +1365,17 @@ class Typer:
             elif g.ty[fr] < 0:
                 self.value(t, g, a, a.pa[f], -1)
             elif self.has_param(t, g.ty[fr]):
+                # Nested calls must not replace bindings already fixed by
+                # earlier fields, including the signature of a callback.
+                let saved = self.save_binds()
                 let x = self.value(t, g, a, a.pa[f], -1)
+                self.binds = saved
                 if not self.bind(t, g, a, g.ty[fr], x):
                     self.err(a.tok[f], int(Te.Mismatch), self.subst(t, g.ty[fr]), x)
+            elif g.ty[ci] > 0:
+                let saved = self.save_binds()
+                self.expect(t, g, a, a.pa[f], g.ty[fr])
+                self.binds = saved
             else:
                 self.expect(t, g, a, a.pa[f], g.ty[fr])
             f = a.next[f]

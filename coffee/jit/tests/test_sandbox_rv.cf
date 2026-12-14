@@ -20,9 +20,9 @@ def expect(what: int, got: int, want: int) -> int:
 # Writes `src` as a program and runs it in the sandbox: its exit code. The stderr is left in `sbb.err`.
 def run_sbx_with(src: str, opts: str) -> int:
     write_file(&txt_of("sbb.cf"), &txt_of(&src))
-    if system("coffee2 sbb.cf --emit-cir --target=riscv64 -o sbb.cir > sbb.log 2>&1") != 0:
+    if system("coffee2 -j 1 sbb.cf --emit-lib=runtime --target=riscv64 -o sbb.cflib > sbb.log 2>&1") != 0:
         return -1
-    let c = txt_of("qemu-riscv64 ./sbb_cfjit sbb.cir --target=riscv64 --sandbox=base ")
+    let c = txt_of("qemu-riscv64 ./sbb_cfjit sbb.cflib --target=riscv64 --sandbox=base ")
     c.put(&opts)
     c.put(" > sbb.out 2>&1")
     let st = system(txt_str(&c))
@@ -48,7 +48,7 @@ def main() -> int:
     if system("which qemu-riscv64 > /dev/null 2>&1") != 0:
         return 0
     let inc = "-I ../../../src -I ../../../../driver/src -I ../../../../ir/src -I ../../../../ld/src -I ../../../../own/src -I ../../../../types/src -I ../../../../sema/src -I ../../../../parser/src -I ../../../../lexer/src"
-    let build = txt_of("coffee2 ../../../src/main.cf ")
+    let build = txt_of("coffee2 -j 1 ../../../src/main.cf ")
     build.put(&inc)
     build.put(" --static --target=riscv64 -o sbb_cfjit > sbb.build 2>&1")
     if system(txt_str(&build)) != 0:
@@ -94,11 +94,11 @@ def main() -> int:
     m = m + expect(27, trapped("11"), 0)
     # the image cache: the second run uses the file, a damaged file is not used
     let fib = "def fib(n: int) -> int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\ndef main() -> int:\n    return fib(12)\n"
-    system("rm -f sbb.cir.sbxb.rv64.cim")
+    system("rm -f sbb.cflib.sbxb.rv64.cim")
     m = m + expect(29, run_sbx_with(clone fib, "--cache"), 144)
-    m = m + expect(30, system("test -s sbb.cir.sbxb.rv64.cim"), 0)
+    m = m + expect(30, system("test -s sbb.cflib.sbxb.rv64.cim"), 0)
     m = m + expect(31, run_sbx_with(clone fib, "--cache"), 144)
-    system("printf X | dd of=sbb.cir.sbxb.rv64.cim bs=1 seek=200 conv=notrunc 2>/dev/null")
+    system("printf X | dd of=sbb.cflib.sbxb.rv64.cim bs=1 seek=200 conv=notrunc 2>/dev/null")
     m = m + expect(32, run_sbx_with(clone fib, "--cache"), 144)
     # a cache made for other code is not used
     # an aggregate parameter is copied while the 3rd and 4th arguments are still in rdx and rcx
@@ -107,10 +107,10 @@ def main() -> int:
     # host functions: integers through, a buffer changed in place, a pointer returned as an offset, a range outside the memory a trap
     write_file(&txt_of("sbl.cfc"), &txt_of("c def host_add(a: int, b: int) -> int:\nc def host_upper(p: int, n: int) -> int:\nc def host_echo(p: int) -> int:\n"))
     write_file(&txt_of("sbl.cf"), &txt_of("c def host_add(a: int, b: int) -> int:\n    return a + b\n\nc def host_upper(p: int, n: int) -> int:\n    let t = 0\n    for i in 0..n:\n        let c = peek8((p + i) as object)\n        if c >= 97 and c <= 122:\n            poke8((p + i) as object, c - 32)\n        t = t + c\n    return t\n\nc def host_echo(p: int) -> int:\n    return p\n"))
-    if system("coffee2 sbl.cf -I . --emit-cir --target=riscv64 -o sbl.cir > sbb.log 2>&1") != 0:
+    if system("coffee2 -j 1 sbl.cf -I . --emit-lib=runtime --target=riscv64 -o sbl.cflib > sbb.log 2>&1") != 0:
         say("MISS: the host library did not build\n")
         return m + 1
-    let hs = "--with=sbl.cir --host=host_add=ii:i --host=host_upper=pl:i --host=host_echo=i:i"
+    let hs = "--with=sbl.cflib --host=host_add=ii:i --host=host_upper=pl:i --host=host_echo=i:i"
     let hp = "from sbl import host_add, host_upper, host_echo of c\n\ndef main() -> int:\n    let b = new_buf(int, 2)\n    let pp = int(buf_ptr(b))\n    poke8(pp as object, 104)\n    poke8((pp + 1) as object, 105)\n    return "
     m = m + expect(63, run_sbx_with(hp + "host_add(20, 22)\n", clone hs), 42)
     m = m + expect(64, run_sbx_with(hp + "host_upper(pp, 2) - 209 + peek8(pp as object) - 72 + peek8((pp + 1) as object) - 73\n", clone hs), 0)
@@ -118,7 +118,7 @@ def main() -> int:
     m = m + expect(66, run_sbx_with(hp + "host_upper(16, 2)\n", clone hs), 139)
     m = m + expect(67, trapped("11"), 0)
     m = m + expect(68, run_sbx_with(hp + "host_upper(pp, 99999999999)\n", clone hs), 139)
-    m = m + expect(69, run_sbx_with(hp + "host_add(1, 2) + host_echo(0)\n", "--with=sbl.cir --host=host_add=ii:i"), 2)
-    system("rm -f sbl.cf sbl.cfc sbl.cir")
-    system("rm -f sbb_cfjit sbb.build sbb.cf sbb.cir sbb.cir.sbxb.rv64.cim sbb.log sbb.out")
+    m = m + expect(69, run_sbx_with(hp + "host_add(1, 2) + host_echo(0)\n", "--with=sbl.cflib --host=host_add=ii:i"), 2)
+    system("rm -f sbl.cf sbl.cfc sbl.cflib")
+    system("rm -f sbb_cfjit sbb.build sbb.cf sbb.cflib sbb.cflib.sbxb.rv64.cim sbb.log sbb.out")
     return m

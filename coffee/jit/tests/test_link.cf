@@ -23,14 +23,9 @@ def sh(cmd: str) -> int:
     let st = system(txt_str(&c))
     return (st >> 8) & 255
 
-# Makes `name.cir` from `name.cf`; 0 when it worked.
-def cir(name: str) -> int:
-    let c = txt_of("coffee2 ")
-    c.put(&name)
-    c.put(".cf -I . --emit-cir -o ")
-    c.put(&name)
-    c.put(".cir > lk.log 2>&1")
-    return sh(txt_str(&c))
+# Makes `name.cflib` from `name.cf`; 0 when it worked.
+def artifact(name: str) -> int:
+    return sh(f"coffee2 -j 1 {name}.cf -I . --emit-lib=runtime > lk.log 2>&1")
 
 def main() -> int:
     let m = 0
@@ -41,26 +36,26 @@ def main() -> int:
     put("lkq.cfc", "c def quad(x: int) -> int:\n")
     put("lkmain.cf", "from lkq import quad of c\n\ndef main() -> int:\n    return quad(5)\n")
     put("lkone.cf", "def fib(n: int) -> int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n\ndef main() -> int:\n    return fib(10)\n")
-    m = m + expect(1, cir("lklib"), 0)
-    m = m + expect(2, cir("lkuse"), 0)
+    m = m + expect(1, artifact("lklib"), 0)
+    m = m + expect(2, artifact("lkuse"), 0)
     # the library alone does not satisfy the call without `--with`, and names what is missing
-    m = m + expect(3, sh("cfjit lkuse.cir > lk.out 2>&1"), 2)
+    m = m + expect(3, sh("cfjit lkuse.cflib > lk.out 2>&1"), 2)
     m = m + expect(4, sh("grep -q \"calls 'twice'\" lk.out"), 0)
-    m = m + expect(5, sh("cfjit lkuse.cir --with=lklib.cir"), 49)
+    m = m + expect(5, sh("cfjit lkuse.cflib --with=lklib.cflib"), 49)
     # a module that calls the one before it, and is called by main
-    m = m + expect(6, cir("lktop"), 0)
-    m = m + expect(7, cir("lkmain"), 0)
-    m = m + expect(8, sh("cfjit lkmain.cir --with=lklib.cir --with=lktop.cir"), 20)
+    m = m + expect(6, artifact("lktop"), 0)
+    m = m + expect(7, artifact("lkmain"), 0)
+    m = m + expect(8, sh("cfjit lkmain.cflib --with=lklib.cflib --with=lktop.cflib"), 20)
     # the order matters: lktop needs lklib first
-    m = m + expect(9, sh("cfjit lkmain.cir --with=lktop.cir --with=lklib.cir > lk.out 2>&1"), 2)
+    m = m + expect(9, sh("cfjit lkmain.cflib --with=lktop.cflib --with=lklib.cflib > lk.out 2>&1"), 2)
     # the kept image: second run reads it
-    m = m + expect(10, sh("cfjit lkuse.cir --cache --with=lklib.cir"), 49)
-    m = m + expect(11, sh("cfjit lkuse.cir --cache --with=lklib.cir"), 49)
-    m = m + expect(12, sh("cfjit lkuse.cir --cache > lk.out 2>&1"), 2)
+    m = m + expect(10, sh("cfjit lkuse.cflib --cache --with=lklib.cflib"), 49)
+    m = m + expect(11, sh("cfjit lkuse.cflib --cache --with=lklib.cflib"), 49)
+    m = m + expect(12, sh("cfjit lkuse.cflib --cache > lk.out 2>&1"), 2)
     # no part of the image is writable and executable
     put("lkwx.cf", "from libc import open, read, malloc of c\n\ndef main() -> int:\n    let fd = open(\"/proc/self/maps\", 0, 0)\n    let p = malloc(131072)\n    let n = read(int(fd), p, 131000)\n    let a = int(p)\n    let rwx = 0\n    for i in 0..n - 4:\n        if peek8((a + i) as object) == 114 and peek8((a + i + 1) as object) == 119 and peek8((a + i + 2) as object) == 120 and peek8((a + i + 3) as object) == 112:\n            rwx = rwx + 1\n    return rwx\n")
-    m = m + expect(13, cir("lkwx"), 0)
-    m = m + expect(14, sh("cfjit lkwx.cir"), 0)
-    m = m + expect(15, cir("lkone"), 0)
-    m = m + expect(16, sh("cfjit lkone.cir"), 55)
+    m = m + expect(13, artifact("lkwx"), 0)
+    m = m + expect(14, sh("cfjit lkwx.cflib"), 0)
+    m = m + expect(15, artifact("lkone"), 0)
+    m = m + expect(16, sh("cfjit lkone.cflib"), 55)
     return m

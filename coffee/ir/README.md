@@ -1,11 +1,11 @@
 # coffee/ir
 
-The [CFL1 reader](src/portable_ir.cf) and [CIR1 reader](src/cir.cf) use
+The [portable library reader](src/portable_ir.cf) and [runtime library reader](src/cflib.cf) use
 the same function records. [The index](src/cflib_index.cf) exposes the
-integer ABI without decoding any function. See [format and limits](../../docs/architecture/cflib.md).
+scalar types and integer borrow modes without decoding any function. See [format and limits](../../docs/architecture/cflib.md).
 
 [Mach-O output](src/macho.cf) includes writable globals and function
-addresses on both Mac architectures. [CIR](src/cir.cf) records the runtime
+addresses on both Mac architectures. [CFL2](src/cflib.cf) records the runtime
 OS separately from the host CPU. Mac JIT images use 16 KiB boundaries.
 
 Coffee lowers the typed syntax tree to SSA. Values and instructions live in
@@ -23,7 +23,7 @@ See the [IR reference](../../docs/reference/ir.md) and [design notes](DESIGN.md)
 | `lib.cf`, `modopt.cf` | Store functions together, compute effects and parameter escape summaries, inline calls and remove unused calls when safe |
 | `opt.cf`, `opt_*.cf` | Schedule function passes including control-flow simplification, ownership optimizations, range analysis and loop transforms |
 | [`opt_jam.cf`](src/opt_jam.cf) | Unroll and fuse four independent integer dot products with a scalar tail and an overlap check. See [eligibility and measurements](OPT_JAM.md) |
-| `cir.cf`, `cirgen.cf` | Assemble the program and runtime into a module, write and read [`.cir` objects](../../docs/reference/ir-object.md) |
+| `cflib.cf`, `cflib_emit.cf` | Assemble the program and runtime into a module, write and read [`.cflib` objects](../../docs/reference/ir-object.md) |
 | `image.cf`, `imgfile.cf` | Lay out a native image for the JIT and cache it on disk as `.cim` |
 | `legalize.cf`, `gen.cf`, `regalloc.cf`, `gen_dbg.cf` | Shared rewrites before instruction selection, generator state, register allocation and debug information |
 
@@ -39,7 +39,7 @@ See [address reuse](tests/test_addr_handoff.cf) and [selection](tests/test_selec
 
 `append_items` starts a separate token stream after the existing tokens,
 including the expressions inside f-strings. It attaches the generated items to
-the original root. Native and CIR builds add the numeric formatter when an
+the original root. Native and CFL2 builds add the numeric formatter when an
 f-string is present unless the program supplies a top-level `__cf_fmt_int`.
 `build_text` compiles standalone runtime objects without injecting helpers.
 
@@ -79,7 +79,7 @@ When optimization replaces a function, [Lib.save](src/lib.cf) can reuse
 its instruction, block, edge and pool ranges independently. Each table
 keeps up to 64 unused ranges and chooses the smallest one that fits.
 The table counts are high-water marks. Read each function through its
-own offsets and lengths, as the [CIR writer](src/cir.cf) does.
+own offsets and lengths, as the [CFL2 writer](src/cflib.cf) does.
 [Storage tests](tests/test_table_memory.cf) check growth, reuse and eviction.
 
 When [Lower](src/lower.cf) seals a block it filters dead incoming edges and
@@ -114,7 +114,7 @@ when their buffers are dropped.
 
 ## Backends
 
-`--emit-cir` saves the module before legalization so multiple targets can use it.
+`--emit-lib=runtime` saves the module before legalization so multiple targets can use it.
 [cfjit](../jit/README.md) can generate and run native code from that module.
 For the backends below, `target.cf` selects the target and calling convention.
 

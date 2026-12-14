@@ -22,7 +22,7 @@
 
 计数包含终结指令，不含块参数和块外常量。手工 IR 在优化前后均调用 `verify`。测试覆盖 i8 回绕后按无符号比较、i16 位运算链、常量在左侧的 `Ne`、嵌套条件和两个变量相乘。反例检查另一侧的动态值、汇合点、同目标双边、循环回边、外部调用和除零指令。除零用例只检查 IR 结构。
 
-共享工作区的 `test_opt_edge.cf` 与 `test_cir.cf` 最后一次定向运行通过 2/2。并行编辑期间 `own.cf` 和 `diag_source.cf` 曾导致编译失败，依赖更新后复测通过。复现时在仓库根目录记下绝对路径，工作目录及 `TMPDIR`、`TMP`、`TEMP` 均设为仓库下的 `target/parallel/opt`。用 `target/v3/tea test -j 1 --compiler <仓库>/target/v3/coffee2` 指定这两个测试的绝对路径，按 [coffee.toml](coffee.toml) 的顺序用 `-I` 逐项传入绝对目录。测试日志在工作目录的 `target/test/<测试名>/`。
+共享工作区的 `test_opt_edge.cf` 与 `test_cflib.cf` 最后一次定向运行通过 2/2。并行编辑期间 `own.cf` 和 `diag_source.cf` 曾导致编译失败，依赖更新后复测通过。复现时在仓库根目录记下绝对路径，工作目录及 `TMPDIR`、`TMP`、`TEMP` 均设为仓库下的 `target/parallel/opt`。用 `target/v3/tea test -j 1 --compiler <仓库>/target/v3/coffee2` 指定这两个测试的绝对路径，按 [coffee.toml](coffee.toml) 的顺序用 `-I` 逐项传入绝对目录。测试日志在工作目录的 `target/test/<测试名>/`。
 
 这些数据只衡量样例 IR 和本机行为。未测运行时间、编译开销、其他架构或全量回归，未构建编译器或刷新种子。
 

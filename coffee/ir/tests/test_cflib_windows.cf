@@ -1,5 +1,5 @@
 # Cross-generate images on the build host without executing foreign code.
-from cirgen import *
+from cflib_emit import *
 from image import *
 
 def expect_win(what: &str, ok: bool) -> int:
@@ -8,17 +8,17 @@ def expect_win(what: &str, ok: bool) -> int:
     say(f"MISS: {what}\n")
     return 1
 
-def compile_cir(src: str, opt: int) -> Txt:
-    return build_cir(bytes_of_str(&src), len(src), opt, "")
+def compile_lib(src: str, opt: int) -> Txt:
+    return build_runtime_lib(bytes_of_str(&src), len(src), opt, "")
 
 def plain(opt: int) -> int:
     set_target(&txt_word("x86_64-windows"))
-    let cir = compile_cir("c def twice(x: int) -> int:\n    return x * 2\n", opt)
+    let artifact = compile_lib("c def twice(x: int) -> int:\n    return x * 2\n", opt)
     let lw = new_lower()
-    if read_cir(&cir, &mut lw) != 0:
-        return expect_win("read Windows CIR", False)
-    # CIR1 uses zigzag varints. Flags 2 and 3 occupy one byte, 4 and 6.
-    let m = expect_win("Windows flags", cir.b[4] == 4 + 2 * opt and lw.opt == opt)
+    if read_cflib(&artifact, &mut lw) != 0:
+        return expect_win("read Windows CFL2", False)
+    # The runtime profile stores its flags directly after the common header.
+    let m = expect_win("Windows flags", artifact.b[12] == 2 + opt and lw.opt == opt)
     m += expect_win("no runtime for arithmetic", lw.lib.nf == 1 and lw.gl_n == 0)
     lw.generate()
     let im = image_of(&mut lw)
@@ -26,14 +26,14 @@ def plain(opt: int) -> int:
     # Win64 calling convention alone does not select Windows.
     set_target(&txt_word("x86_64-linux-ms"))
     let other = new_lower()
-    m += expect_win("Windows on Linux", read_cir(&cir, &mut other) == cir_bad_target())
+    m += expect_win("Windows on Linux", read_cflib(&artifact, &mut other) == cfl_bad_target())
     return m
 
 def formatted() -> int:
     set_target(&txt_word("x86_64-windows"))
-    let cir = compile_cir("c def digits(x: int) -> int:\n    return len(f\"{x}\")\n", 1)
+    let artifact = compile_lib("c def digits(x: int) -> int:\n    return len(f\"{x}\")\n", 1)
     let lw = new_lower()
-    if read_cir(&cir, &mut lw) != 0:
+    if read_cflib(&artifact, &mut lw) != 0:
         return expect_win("read formatted export", False)
     lw.generate()
     let im = image_of(&mut lw)
@@ -46,9 +46,9 @@ def formatted() -> int:
 def formatted_exports() -> int:
     set_target(&txt_word("x86_64-windows"))
     let src = "c def fixed(x: float) -> int:\n    return len(f\"{x:.2f}\")\n\nc def separate() -> int:\n    return 42\n"
-    let cir = compile_cir(src, 0)
+    let artifact = compile_lib(src, 0)
     let lw = new_lower()
-    if read_cir(&cir, &mut lw) != 0:
+    if read_cflib(&artifact, &mut lw) != 0:
         return expect_win("read fixed export", False)
     lw.generate()
     let im = image_of(&mut lw)
@@ -59,57 +59,60 @@ def formatted_exports() -> int:
 def syscalls() -> int:
     let src = "def main() -> int:\n    return syscall(39)\n"
     set_target(&txt_word("x86_64-linux-ms"))
-    let cir = compile_cir(src, 1)
+    let artifact = compile_lib(src, 1)
     let linux = new_lower()
-    if read_cir(&cir, &mut linux) != 0:
-        return expect_win("read Linux CIR", False)
-    let m = expect_win("Linux flags and runtime", cir.b[4] == 2 and linux.opt == 1 and linux.names.find(&txt_word("cf_mmap")) >= 0)
-    m += expect_win("prune from main", prune_unreached(&mut linux) > 0)
+    if read_cflib(&artifact, &mut linux) != 0:
+        return expect_win("read Linux CFL2", False)
+    let m = expect_win("Linux flags and runtime", artifact.b[12] == 1 and linux.opt == 1 and linux.names.find(&txt_word("cf_mmap")) >= 0)
+    m += expect_win("runtime helpers pruned on write", linux.lib.find(linux.names.find(&txt_word("cf_mmap"))) < 0 and prune_unreached(&mut linux) == 0)
     linux.generate()
     let im = image_of(&mut linux)
     m += expect_win("Linux syscall stub", im.err == 0 and im.nimp == 0 and undef_syscall(&linux.mc.o) >= 0)
     set_target(&txt_word("x86_64-windows"))
     let other = new_lower()
-    m += expect_win("Linux on Windows", read_cir(&cir, &mut other) == cir_bad_target())
-    # The checksum covers the body only. A relabeled Linux module still has cf_syscall.
-    cir.b[4] = 6
+    m += expect_win("Linux on Windows", read_cflib(&artifact, &mut other) == cfl_bad_target())
+    # Relabeling also requires a fresh checksum. The syscall check remains.
+    artifact.b[12] = 3
+    let damaged = new_lower()
+    m += expect_win("corrupt flags", read_cflib(&artifact, &mut damaged) == cfl_bad_sum())
+    cfl_finish(&mut artifact)
     let fake = new_lower()
-    m += expect_win("relabeled syscall", read_cir(&cir, &mut fake) == cir_bad_syscall())
-    m += expect_win("Windows syscall generation", compile_cir(src, 0).n == 0)
-    # Bypass both CIR checks to exercise the last guard before writing a stub.
+    m += expect_win("relabeled syscall", read_cflib(&artifact, &mut fake) == cfl_bad_syscall())
+    m += expect_win("Windows syscall generation", compile_lib(src, 0).n == 0)
+    # Bypass both CFL2 checks to exercise the last guard before writing a stub.
     let bad = make_image(&linux.mc.o, &linux.mc.a)
     m += expect_win("Windows syscall image", bad.err == image_bad_syscall() and bad.b.n == 0)
     let sbx = make_image_sbx(&linux.mc.o, &linux.mc.a)
     m += expect_win("Windows syscall sandbox", sbx.err == image_bad_syscall() and sbx.b.n == 0)
     return m
 
-def portable_cir() -> int:
+def portable_lib() -> int:
     set_target(&txt_word("aarch64-macos"))
-    let cir = compile_cir("c def twice(x: int) -> int: return x + x\n", 1)
+    let artifact = compile_lib("c def twice(x: int) -> int: return x + x\n", 1)
     let mac = new_lower()
-    if read_cir(&cir, &mut mac) != 0:
+    if read_cflib(&artifact, &mut mac) != 0:
         return expect_win("read Mac module", False)
     mac.generate()
     let image = image_of(&mut mac)
     let m = expect_win("Mac page layout", image.err == 0 and image.rx_end == 16384 and image.ro_end == 32768)
     set_target(&txt_word("x86_64-macos"))
     let intel = new_lower()
-    m += expect_win("same system, different CPU", read_cir(&cir, &mut intel) == 0)
+    m += expect_win("same system, different CPU", read_cflib(&artifact, &mut intel) == 0)
     set_target(&txt_word("aarch64-windows"))
     let win = new_lower()
-    m += expect_win("Mac on Windows", read_cir(&cir, &mut win) == cir_bad_target())
-    let os = compile_cir("c def value() -> int: return 123\n", 0)
+    m += expect_win("Mac on Windows", read_cflib(&artifact, &mut win) == cfl_bad_target())
+    let os = compile_lib("c def value() -> int: return 123\n", 0)
     set_target(&txt_word("x86_64-windows"))
     let other = new_lower()
-    m += expect_win("Windows across CPUs", read_cir(&os, &mut other) == 0)
+    m += expect_win("Windows across CPUs", read_cflib(&os, &mut other) == 0)
     set_target(&txt_word("x86_64-freebsd"))
     let bsd = new_lower()
-    m += expect_win("Mac on FreeBSD", read_cir(&cir, &mut bsd) == cir_bad_target())
-    m += expect_win("FreeBSD syscall", compile_cir("def main() -> int: return syscall(39)\n", 0).n == 0)
+    m += expect_win("Mac on FreeBSD", read_cflib(&artifact, &mut bsd) == cfl_bad_target())
+    m += expect_win("FreeBSD syscall", compile_lib("def main() -> int: return syscall(39)\n", 0).n == 0)
     return m
 
 def main() -> int:
-    let m = portable_cir()
+    let m = portable_lib()
     m += plain(0)
     m += plain(1)
     m += formatted()

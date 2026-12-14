@@ -53,7 +53,7 @@ def check(hit: bool, saved: bool) -> void:
 def incomplete() -> void:
     check(False, False)
     run("jit")
-    require(access("scan/target/jit/probe.cir.inputs", 0) != 0, "partial JIT snapshot")
+    require(access("scan/target/jit/probe.cflib.inputs", 0) != 0, "partial JIT snapshot")
 
 def main() -> int:
     require(system("rm -rf scan && mkdir -p 'scan/only tools' scan/src scan/pkg") == 0, "fixtures")
@@ -68,22 +68,27 @@ def main() -> int:
     put("scan/src/probe.cf", "def main() -> int:\n    return 0\n")
     check(False, True)
     run("jit")
-    require(access("scan/target/jit/probe.cir.inputs", 0) == 0, "JIT record")
-    require(system("cd scan && ln target/jit/probe.cir original") == 0, "pin CIR")
+    require(access("scan/target/jit/probe.cflib.inputs", 0) == 0, "JIT record")
+    require(system("cd scan && ln target/jit/probe.cflib original") == 0, "pin runtime library")
     # These old scratch names must be left untouched.
-    put("scan/target/jit/probe.cir.scan", "keep")
+    put("scan/target/jit/probe.cflib.scan", "keep")
     put("scan/target/test/probe/inputs.scan", "keep")
     check(True, True)
     run("jit")
-    require(system("cd scan && test original -ef target/jit/probe.cir") == 0, "CIR reuse")
-    require(read_file(&txt_of("scan/target/jit/probe.cir.scan")).is("keep"), "JIT scratch")
+    require(system("cd scan && test original -ef target/jit/probe.cflib") == 0, "runtime library reuse")
+    require(read_file(&txt_of("scan/target/jit/probe.cflib.scan")).is("keep"), "JIT scratch")
     require(read_file(&txt_of("scan/target/test/probe/inputs.scan")).is("keep"), "test scratch")
+
+    # An unversioned record must miss even when both digests still match.
+    require(system("cd scan && tail -n 2 target/jit/probe.cflib.inputs > old && mv old target/jit/probe.cflib.inputs") == 0, "old JIT record")
+    run("jit")
+    require(system("cd scan && test ! original -ef target/jit/probe.cflib && ln -f target/jit/probe.cflib original") == 0, "old JIT record reused")
 
     # Same command, different canonical compiler path, identical bytes.
     require(system("cd scan && cp 'only tools/coffee2' other && ln -sf ../other 'only tools/coffee2'") == 0, "compiler alias")
     check(False, True)
     run("jit")
-    require(system("cd scan && test ! original -ef target/jit/probe.cir") == 0, "compiler invalidation")
+    require(system("cd scan && test ! original -ef target/jit/probe.cflib") == 0, "compiler invalidation")
     put("scan/pkg/lib's.so", "one")
     check(False, True)
     put("scan/pkg/lib's.so.1.2", "two")
@@ -102,7 +107,7 @@ def main() -> int:
     incomplete()
     remove_file(&txt_of("scan/pkg/pipe.cfc"))
     run("jit -I missing")
-    require(access("scan/target/jit/probe.cir.inputs", 0) != 0, "missing JIT root")
+    require(access("scan/target/jit/probe.cflib.inputs", 0) != 0, "missing JIT root")
     check(False, True)
     check(True, True)
     return 0

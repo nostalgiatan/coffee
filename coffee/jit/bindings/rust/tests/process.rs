@@ -14,40 +14,40 @@ fn executable() -> PathBuf {
 #[test]
 fn invalid_requests() {
     let exe = executable();
-    let cir = fixture("CFJIT_SAMPLE");
+    let artifact = fixture("CFJIT_SAMPLE");
     for mode in [WORKER, SANDBOX] {
-        let call = |name, args: &[i64], ms| run_i64(&exe, &cir, name, args, mode, ms);
+        let call = |name, args: &[i64], ms| run_i64(&exe, &artifact, name, args, mode, ms);
         fails(call("zero\0junk", &[], 0), -1);
         fails(call("zero", &[], -1), -1);
         fails(call("zero", &[], 2_147_483_648), -1);
         fails(call("eight", &[1; 9], 0), -1);
-        fails(run_void(&exe, &cir, "clear\0", &[], mode, 0), -1);
-        fails(run_void("bad\0path", &cir, "clear", &[], mode, 0), -1);
+        fails(run_void(&exe, &artifact, "clear\0", &[], mode, 0), -1);
+        fails(run_void("bad\0path", &artifact, "clear", &[], mode, 0), -1);
     }
     for heap_mb in [-1, 4097] {
         let mode = Mode::Sandbox { heap_mb };
-        fails(run_void(&exe, &cir, "clear", &[], mode, 0), -1);
+        fails(run_void(&exe, &artifact, "clear", &[], mode, 0), -1);
     }
 }
 
 #[test]
 fn both_modes_and_limits() -> Result<()> {
     let exe = executable();
-    let cir = fixture("CFJIT_SAMPLE");
+    let artifact = fixture("CFJIT_SAMPLE");
     for mode in [WORKER, SANDBOX] {
-        let call = |name, args: &[i64]| run_i64(&exe, &cir, name, args, mode, 5000);
+        let call = |name, args: &[i64]| run_i64(&exe, &artifact, name, args, mode, 5000);
         assert_eq!(call("zero", &[])?, -9_000_000_001);
         assert_eq!(call("two", &[i64::MIN, 1])?, i64::MIN + 1);
         assert_eq!(call("eight", &DIGITS)?, 12_345_678);
-        run_void(&exe, &cir, "clear", &[], mode, 0)?;
+        run_void(&exe, &artifact, "clear", &[], mode, 0)?;
         fails(call("two", &[1]), -2);
         fails(call("clear", &[]), -2);
-        fails(run_void(&exe, &cir, "zero", &[], mode, 5000), -2);
+        fails(run_void(&exe, &artifact, "zero", &[], mode, 5000), -2);
         assert_eq!(call("transform", &[-9])?, -44);
     }
     for heap_mb in [0, 4096] {
         let mode = Mode::Sandbox { heap_mb };
-        run_void(&exe, &cir, "clear", &[], mode, 2_147_483_647)?;
+        run_void(&exe, &artifact, "clear", &[], mode, 2_147_483_647)?;
     }
     Ok(())
 }
@@ -106,10 +106,10 @@ fn worker_failures_and_isolation() -> Result<()> {
 #[test]
 fn concurrent_processes() -> Result<()> {
     let exe = executable();
-    let cir = fixture("CFJIT_SAMPLE");
+    let artifact = fixture("CFJIT_SAMPLE");
     thread::scope(|s| {
-        let first = s.spawn(|| run_i64(&exe, &cir, "two", &[40, 2], WORKER, 5000));
-        let second = s.spawn(|| run_i64(&exe, &cir, "two", &[3, -4], SANDBOX, 5000));
+        let first = s.spawn(|| run_i64(&exe, &artifact, "two", &[40, 2], WORKER, 5000));
+        let second = s.spawn(|| run_i64(&exe, &artifact, "two", &[3, -4], SANDBOX, 5000));
         assert_eq!(first.join().unwrap()?, 42);
         assert_eq!(second.join().unwrap()?, -1);
         Ok(())

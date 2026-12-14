@@ -1,6 +1,6 @@
-# cfjit: runs a `.cir` module. It reads the file, generates the machine code in memory and calls
-# `main`. It needs no front end, no linker and no C library: `cfjit prog.cir`.
-from cir import *
+# cfjit: runs a `.cflib` module. It reads the file, generates the machine code in memory and calls
+# `main`. It needs no front end, no linker and no C library: `cfjit prog.cflib`.
+from cflib import *
 from image import *
 from loader import *
 from sandbox import *
@@ -200,19 +200,19 @@ def host_args() -> Txt:
             w.put_byte(raw.b[i])
     return out
 
-# The module in the file `path` (made with `coffee2 --emit-cir`; it may have no `main`) loaded and linked
+# The module in the file `path` (made with `coffee2 --emit-lib=runtime`; it may have no `main`) loaded and linked
 # against `syms`, and what it defines added to them. 0 when it worked; else a message was said.
 def load_with(path: &Txt, syms: &mut Exports) -> int:
-    let cir = read_file(path)
-    if cir.n < 0:
+    let artifact = read_file(path)
+    if artifact.n < 0:
         say(f"cfjit: cannot read {txt_str(path)}\n")
         return 2
     # a module of `--with=` is loaded unsandboxed, whatever the main module is
     rv_pcrel = target_arch == arch_riscv64()
-    let lw = new_lower()
-    let e = read_cir(&cir, &mut lw)
+    let lw = reader_lower()
+    let e = read_cflib(&artifact, &mut lw)
     if e != 0:
-        say(f"cfjit: {txt_str(path)} is not a usable .cir (code {e})\n")
+        say(f"cfjit: {txt_str(path)} is not a usable .cflib (code {e})\n")
         return 2
     prune_unreached(&mut lw)
     lw.generate()
@@ -263,10 +263,10 @@ def main() -> int:
     # unsandboxed riscv64 images sit at any address: symbol addresses are pc-relative
     rv_pcrel = rv64 and not sbx
     if path.n == 0:
-        say("usage: cfjit program.cir\n")
+        say("usage: cfjit program.cflib\n")
         return 2
-    let cir = read_file(&path)
-    if cir.n < 0:
+    let artifact = read_file(&path)
+    if artifact.n < 0:
         say("cfjit: cannot read the file\n")
         return 2
     # Both side outputs need line marks which are absent from a cached image.
@@ -296,14 +296,14 @@ def main() -> int:
         if rv64:
             cache_path.put(".rv64")
         cache_path.put(".cim")
-        key = cim_key(&cir, tool, target_arch, mode, verify_on)
+        key = cim_key(&artifact, tool, target_arch, mode, verify_on)
         let ct = read_file(&cache_path)
         if ct.n > 0:
             at = read_cim(&ct, key, &mut im)
             if at == 0 - 2:
                 im = blank_image()
     if at == 0 - 2:
-        let lw = new_lower()
+        let lw = reader_lower()
         lw.mc.a.acc.sbx = sbx
         lw.mc.a.acc.bm = bm
         let gdb_map = new_txt()
@@ -318,10 +318,10 @@ def main() -> int:
                     set_debug_vars()
                     gdb_map = mt
         lap(timing, "read file + key", t0)
-        let e = read_cir(&cir, &mut lw)
-        lap(timing, "read_cir (done at)", t0)
+        let e = read_cflib(&artifact, &mut lw)
+        lap(timing, "read .cflib (done at)", t0)
         if e != 0:
-            say(f"cfjit: not a usable .cir (code {e})\n")
+            say(f"cfjit: not a usable .cflib (code {e})\n")
             return 2
         if gdb_map.n > 0:
             read_var_map(&gdb_map, &mut lw)
@@ -332,7 +332,7 @@ def main() -> int:
         lw.generate()
         lap(timing, "generate (done at)", t0)
         if want_lines:
-            # `F name` and `L offset line` (a line of the flattened text, `coffee2 --emit-flat`) beside the .cir
+            # `F name` and `L offset line` (a line of the flattened text, `coffee2 --emit-flat`) beside the .cflib
             let lp = copy_txt(&path)
             lp.put(".lines")
             let raw = new_txt()
@@ -359,7 +359,7 @@ def main() -> int:
             # the DWARF of the code beside the module, and a gdb script that loads it where the image will be
             let ge = gdb_elf(&im, &dbg_raw)
             if ge.n == 0:
-                say("cfjit: no line table (was the .cir made with -g?)\n")
+                say("cfjit: no line table (was the .cflib made with -g?)\n")
             else:
                 let gp = copy_txt(&path)
                 gp.put(".dbg")

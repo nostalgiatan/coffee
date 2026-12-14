@@ -1,4 +1,4 @@
-/* MinGW-w64, no import library. Run host.exe cfjit.dll first.cir second.cir. */
+/* MinGW-w64, no import library. Run host.exe cfjit.dll first.cflib second.cflib. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <inttypes.h>
@@ -41,9 +41,9 @@ static HMODULE open_jit(const char *path) {
     return dll;
 }
 
-struct cir { void *data; int64_t size; };
+struct artifact { void *data; int64_t size; };
 
-static struct cir read_cir(const char *path) {
+static struct artifact read_cflib(const char *path) {
     FILE *file = fopen(path, "rb");
     CHECK(file && fseek(file, 0, SEEK_END) == 0);
     long n = ftell(file);
@@ -51,10 +51,10 @@ static struct cir read_cir(const char *path) {
     void *data = malloc(n);
     CHECK(data && fread(data, 1, n, file) == (size_t)n);
     CHECK(fclose(file) == 0);
-    return (struct cir){data, n};
+    return (struct artifact){data, n};
 }
 
-static int64_t load_module(cfjit_ctx ctx, struct cir image) {
+static int64_t load_module(cfjit_ctx ctx, struct artifact image) {
     char err[200] = {0};
     int64_t id = jit_load(ctx, image.data, image.size, err, sizeof err);
     if (id <= 0) fprintf(stderr, "load: %.200s\n", err);
@@ -184,7 +184,7 @@ static void finish(struct parked *p) {
     CHECK(CloseHandle(p->resume));
 }
 
-static void check_overlap(cfjit_ctx a, cfjit_ctx b, int64_t module, struct cir next) {
+static void check_overlap(cfjit_ctx a, cfjit_ctx b, int64_t module, struct artifact next) {
     char err[200];
     int64_t x = 5;
     struct parked plain = {.ctx = b, .arg = 7};
@@ -208,7 +208,7 @@ static void check_overlap(cfjit_ctx a, cfjit_ctx b, int64_t module, struct cir n
     EXPECT(jit_call_void(a, "clear", NULL, 0, err, sizeof err), 0);
 }
 
-static void check_replace(cfjit_ctx a, cfjit_ctx b, int64_t old, struct cir next) {
+static void check_replace(cfjit_ctx a, cfjit_ctx b, int64_t old, struct artifact next) {
     char err[200] = {0};
     int64_t x = -INT64_C(5000000000);
     int64_t (*original)(int64_t) = jit_unsafe_sym(a, "compute");
@@ -246,7 +246,7 @@ static DWORD WINAPI run_tests(void *arg) {
     HMODULE dll = open_jit(argv[1]);
     CHECK(!GetProcAddress(dll, "cfjit_run_i64v_isolated"));
     CHECK(!GetProcAddress(dll, "cfjit_run"));
-    struct cir first = read_cir(argv[2]), second = read_cir(argv[3]);
+    struct artifact first = read_cflib(argv[2]), second = read_cflib(argv[3]);
     char err[200] = {0};
     cfjit_ctx a = jit_new(), b = jit_new();
     CHECK(a > 0 && b > 0 && a != b);
@@ -288,7 +288,7 @@ static DWORD WINAPI run_tests(void *arg) {
 
 int main(int argc, char **argv) {
     if (argc != 4) {
-        fprintf(stderr, "usage: host.exe cfjit.dll first.cir second.cir\n");
+        fprintf(stderr, "usage: host.exe cfjit.dll first.cflib second.cflib\n");
         return 2;
     }
     /* Bound even a deadlock inside the DLL, including load, map and close. */

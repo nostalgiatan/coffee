@@ -1,14 +1,8 @@
 # Coffee host for cfjit.cfc + cfjit.o. One trusted module per context,
 # on one thread. Use load(), never construct from or share the internal
 # handles. Raw addresses, host callbacks and background jobs are excluded.
-from cfjit import cfjit_new, cfjit_close, cfjit_load, cfjit_replace, cfjit_unload of c
+from cfjit import cfjit_new, cfjit_close, cfjit_load, cfjit_swap of c
 from cfjit import cfjit_call_i64v, cfjit_call_void of c
-
-# Both outcomes mean publication succeeded. Only a raised error means
-# the previous version is still current.
-enum JitRetirement:
-    Unloaded
-    OnClose
 
 def check_jit_name(name: str) -> void raises Error:
     for i in 0..len(name):
@@ -51,15 +45,10 @@ class JitModule:
         if rc != 0:
             raise Error(rc, buf_ptr(err) as str)
 
-    def replace(mut self, data: str) -> JitRetirement raises Error:
+    def replace(mut self, data: str) -> void raises Error:
         let old = self._module
         let err = new_buf(i8, 256)
-        let id = cfjit_replace(self._ctx, old, data as object, len(data), buf_ptr(err), len(err))
+        let id = cfjit_swap(self._ctx, old, data as object, len(data), buf_ptr(err), len(err))
         if id <= 0:
             raise Error(id, buf_ptr(err) as str)
         self._module = id
-        # Exclusive borrow and synchronous calls make this a safe point.
-        # If unload refuses, the context still owns the retired mapping.
-        if cfjit_unload(self._ctx, old) != 0:
-            return JitRetirement.OnClose
-        return JitRetirement.Unloaded

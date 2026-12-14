@@ -1,10 +1,10 @@
 # The JIT as a library for programs written in other languages: the C functions of
 # `jit/include/cfjit.h`. A context holds the functions the host offers and the modules loaded; a
-# module is a `.cir` (made by `coffee2 --emit-cir`) that is linked in memory against both. The
+# module is a `.cflib` (made by `coffee2 --emit-lib=runtime`) that is linked in memory against both. The
 # functions of a module that are `c def` keep their names and the C calling convention, so the host
 # can call them by name (trusted.cf) and the module calls the host's through the names
 # `cfjit_register` was given. Build: `jit/tools/build-lib.sh`.
-from cir import *
+from cflib import *
 from image import *
 from loader import *
 from image_host import jit_host_machine, image_release
@@ -185,9 +185,9 @@ def put_err_name(err: object, n: int, before: &str, name: &Txt, after: &str) -> 
 
 # Compile into private buffers. No registry references or user callbacks.
 def prepare_image(data: object, n: int, lw: &mut Lower, images: &mut buf<Image>, why: &mut Txt) -> int:
-    let cir = bytes_txt(data, n)
-    if read_cir(&cir, lw) != 0:
-        why.put("not a usable .cir")
+    let artifact = bytes_txt(data, n)
+    if read_cflib(&artifact, lw) != 0:
+        why.put("not a usable .cflib")
         return -1
     prune_unreached(lw)
     lw.generate_code(False)
@@ -228,7 +228,7 @@ def publish_image(c: &mut Ctx, im: &Image, lw: &mut Lower, flags: &buf<int>, why
         m.imp_addr[k] = c.ex.find(&w)
     for k in 0..im.nsym:
         let w = name_txt(&im.names, im.sym_name[k])
-        # Synthetic names for private CFL1 helpers stay local to this image.
+        # Synthetic names for private CFL2 helpers stay local to this image.
         if w.is("main") or (w.n >= 5 and w.b[0] == '.' and w.b[1] == 'c' and w.b[2] == 'f' and w.b[3] == 'l' and w.b[4] == '.') or c.ex.find(&w) != 0:
             continue
         let a = base + im.sym_at[k]
@@ -324,8 +324,13 @@ def register_host(h: int, name: object, fn_addr: object, parallel: bool) -> int:
         ctxs[s][0].safe_hosts.add_bytes(&w)
     return 0
 
+enum ModuleEdit:
+    Load
+    Replace
+    Swap
+
 c def cfjit_load(h: int, data: object, n: int, err: object, errn: int) -> int:
-    return edit_module(h, False, 0, data, n, err, errn)
+    return edit_module(h, ModuleEdit.Load, 0, data, n, err, errn)
 
 c def cfjit_unsafe_sym(h: int, name: object) -> object:
     let guard = lock_registry()
@@ -380,9 +385,12 @@ def rebind(c: &mut Ctx, old: int, lo: int, hi: int, apply: bool, err: object, er
     return True
 
 c def cfjit_replace(h: int, n: int, data: object, len_: int, err: object, errn: int) -> int:
-    return edit_module(h, True, n, data, len_, err, errn)
+    return edit_module(h, ModuleEdit.Replace, n, data, len_, err, errn)
 
-def reserve_edit(h: int, replace: bool, n: int, data: object, len_: int, err: object, errn: int) -> int:
+c def cfjit_swap(h: int, n: int, data: object, len_: int, err: object, errn: int) -> int:
+    return edit_module(h, ModuleEdit.Swap, n, data, len_, err, errn)
+
+def reserve_edit(h: int, edit: ModuleEdit, n: int, data: object, len_: int, err: object, errn: int) -> int:
     let guard = lock_registry()
     let s = ctx_slot(h)
     if s < 0:
@@ -392,33 +400,37 @@ def reserve_edit(h: int, replace: bool, n: int, data: object, len_: int, err: ob
     if c.busy():
         put_err_lit(err, errn, "context is busy")
         return -6
-    if replace:
+    # Only swap requires a safe point across all outstanding job snapshots.
+    if edit == ModuleEdit.Swap and c.pending != 0:
+        put_err_lit(err, errn, "context is busy: unreaped jobs")
+        return -6
+    if edit != ModuleEdit.Load:
         let old = c.index_of(n)
         if old < 0 or c.mods[old][0].retired:
             put_err_lit(err, errn, "no such module")
             return -1
     if int(data) == 0 or len_ <= 0:
-        put_err_lit(err, errn, "not a usable .cir")
+        put_err_lit(err, errn, "not a usable .cflib")
         return -1
     ctxs[s][0].exclusive = True
     return s
 
-def edit_module(h: int, replace: bool, n: int, data: object, len_: int, err: object, errn: int) -> int:
-    let s = reserve_edit(h, replace, n, data, len_, err, errn)
+def edit_module(h: int, edit: ModuleEdit, n: int, data: object, len_: int, err: object, errn: int) -> int:
+    let s = reserve_edit(h, edit, n, data, len_, err, errn)
     if s < 0:
         return s
     if not threaded_embed():
         let settings = enter_embed_compile(embed_machine)
-        return finish_edit(s, replace, n, data, len_, err, errn)
-    return finish_edit(s, replace, n, data, len_, err, errn)
+        return finish_edit(s, edit, n, data, len_, err, errn)
+    return finish_edit(s, edit, n, data, len_, err, errn)
 
-def finish_edit(s: int, replace: bool, n: int, data: object, len_: int, err: object, errn: int) -> int:
+def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: object, errn: int) -> int:
     # x86-64 keeps its working state per compilation. Serialize only the
     # remaining backends, independently of registry and execution.
     let serialize = threaded_embed() and embed_machine != 62
     if serialize:
         codegen_lock()
-    let lw = new_lower()
+    let lw = reader_lower()
     let images = new_buf(Image, 1)
     let why = new_txt()
     let status = prepare_image(data, len_, &mut lw, &mut images, &mut why)
@@ -435,7 +447,7 @@ def finish_edit(s: int, replace: bool, n: int, data: object, len_: int, err: obj
     if status < 0:
         put_err(err, errn, &why)
         return status
-    if not replace:
+    if edit == ModuleEdit.Load:
         let added = ctxs[s][0].publish(&images[0], &mut lw, &flags, &mut why)
         if added < 0:
             put_err(err, errn, &why)
@@ -459,5 +471,11 @@ def finish_edit(s: int, replace: bool, n: int, data: object, len_: int, err: obj
         ctxs[s][0].ex = original
         return -5
     ctxs[s][0].bind_imports(old, lo, hi, True, err, errn)
-    ctxs[s][0].mods[old][0].retired = True
-    return c.mods[id][0].handle
+    # Keep publication and reclamation under the same guard. Removal may
+    # compact the table, so save the public handle before dropping the owner.
+    let handle = c.mods[id][0].handle
+    if edit == ModuleEdit.Swap:
+        ctxs[s][0].remove(old)
+    else:
+        ctxs[s][0].mods[old][0].retired = True
+    return handle

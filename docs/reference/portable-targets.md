@@ -128,7 +128,7 @@ ARM64 with MSVC and PowerShell 7, run
 `./coffee/platform/windows/arm64/native.ps1 -Objects objects/windows -BuiltinPE`.
 Both previews include a compiler and stdio language server. The
 [embedding probes](../../coffee/jit/portable/) link a trusted, single-threaded
-C host against `cfjit.TARGET.o`. Supply matching first and second CIR files.
+C host against `cfjit.TARGET.o`. Supply matching first and second CFL2 files.
 The Mac probe uses ordinary local executables without hardened runtime.
 Use [portable child calls](../../coffee/jit/README.md#portable-child-calls)
 to handle a crash or timeout in a trusted plugin. Only the direct child is

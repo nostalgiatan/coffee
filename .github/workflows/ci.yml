@@ -37,6 +37,14 @@ jobs:
         run: coffee/driver/tools/readme-example.sh "$RUNNER_TEMP/w/coffee2"
       - name: Compile and consume a source-free Coffee library
         run: coffee/driver/tools/check-cflib.sh "$RUNNER_TEMP/w" "$RUNNER_TEMP/cflib"
+      - name: Sample CFL2 decode and machine code generation
+        run: |
+          inc=()
+          for pkg in driver ir ld own types sema parser lexer; do
+            inc+=(-I "coffee/$pkg/src")
+          done
+          "$RUNNER_TEMP/w/coffee2" coffee/ir/tools/bench_cflib.cf "${inc[@]}" -j 1 --verify --no-cc -o "$RUNNER_TEMP/w/bench_cflib"
+          "$RUNNER_TEMP/w/bench_cflib" 20 3
       - name: Differential compiler smoke test
         run: |
           export TMPDIR="$RUNNER_TEMP/w"
@@ -217,7 +225,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           target=${{ matrix.cpu }}-macos
-          coffee/jit/portable/test-macos.sh objects/cfjit.$target.o objects/first.$target.cir objects/second.$target.cir
+          coffee/jit/portable/test-macos.sh objects/cfjit.$target.o objects/first.$target.cflib objects/second.$target.cflib
 
   windows-arm64:
     needs: portable
@@ -240,7 +248,7 @@ jobs:
         shell: pwsh
         run: |
           ./coffee/platform/windows/arm64/native.ps1 -Objects objects/windows -BuiltinPE
-          ./coffee/jit/portable/test-windows.cmd objects/cfjit.aarch64-windows.o objects/first.aarch64-windows.cir objects/second.aarch64-windows.cir
+          ./coffee/jit/portable/test-windows.cmd objects/cfjit.aarch64-windows.o objects/first.aarch64-windows.cflib objects/second.aarch64-windows.cflib
           if ($LASTEXITCODE) { throw 'ARM64 JIT failed' }
 
   # The release workflow exercises its own final ZIP for tags.

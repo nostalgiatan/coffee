@@ -1,5 +1,5 @@
-# One trusted Win64 CIR file. The DLL instead takes explicit host registrations.
-from cir import *
+# One trusted Win64 .cflib file. The DLL instead takes explicit host registrations.
+from cflib import *
 from image import *
 from loader import *
 from image_host import image_release
@@ -52,15 +52,15 @@ def run_main(im: &Image, crt: &WinLibrary, is_void: bool) -> int:
     return result
 
 def run_file(path: &Txt) -> int:
-    let cir = read_file(path)
-    if cir.n < 0:
+    let artifact = read_file(path)
+    if artifact.n < 0:
         say(f"cfjit: cannot read {txt_str(path)}\n")
         return 2
     configure_embed(62)
-    let lw = new_lower()
-    let rc = read_cir(&cir, &mut lw)
+    let lw = reader_lower()
+    let rc = read_cflib(&artifact, &mut lw)
     if rc != 0:
-        say(f"cfjit: expected Windows CIR (code {rc})\n")
+        say(f"cfjit: expected a .cflib usable on Windows (code {rc})\n")
         return 2
     let fn = lw.lib.find(lw.names.find(&txt_of("main")))
     if fn < 0 or lw.lib.f_nb[fn] <= 0 or lw.lib.npar[lw.lib.f_b0[fn]] != 0 or (lw.lib.f_ret[fn] != int(Rp.I64) and lw.lib.f_ret[fn] != int(Rp.Void)):
@@ -92,6 +92,6 @@ def main() -> int:
     if path.is("--worker") or path.is("--worker-child"):
         return win_worker(&raw, path.is("--worker-child"))
     if argc != 2 or path.n == 0:
-        say("usage: cfjit.exe program.cir\n")
+        say("usage: cfjit.exe program.cflib\n")
         return 2
     return run_file(&path)

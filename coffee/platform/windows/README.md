@@ -13,13 +13,13 @@ system libraries.
 ```powershell
 .\coffee2.exe hello.cf --no-cc --verify -o hello.exe
 .\hello.exe
-.\coffee2.exe hello.cf --emit-cir --verify -o hello.cir
-.\cfjit.exe hello.cir
+.\coffee2.exe hello.cf --emit-lib=runtime --verify -o hello.cflib
+.\cfjit.exe hello.cflib
 .\smoke.cmd
 ```
 
-Both the EXE and the Windows CIR module print `Hello from Coffee on Windows! 42`.
-The smoke test rebuilds two example executables and four CIR modules, exercises
+Both the EXE and the Windows CFL2 module print `Hello from Coffee on Windows! 42`.
+The smoke test rebuilds two example executables and four CFL2 modules, exercises
 both embedding hosts and prints `Win64 smoke passed` on success. Save your
 changes to the examples separately before running it.
 
@@ -28,7 +28,7 @@ COFF object and imports functions from MSVCRT, Kernel32, Shell32, Winsock 2
 and `cfjit.dll` as needed. You can build these programs without MinGW-w64.
 The linked programs use binary standard streams, so writing LF does not add CR.
 
-- Select `--emit-obj`, `--emit-flat` or `--emit-cir` for other output formats.
+- Select `--emit-obj`, `--emit-flat` or `--emit-lib=runtime` for other output formats.
   The compiler accepts Unicode paths, `-I DIR`, `--verify`, `-j 1` and `-O0`
   through `-O3`.
 - Add `-I library/std/src` for the built-in `print` function. Keep the entire
@@ -188,12 +188,12 @@ inherited members and changes in unsaved dependencies.
 
 ## Run trusted plugins
 
-`cfjit.exe hello.cir` runs a zero-argument `main` in the current process.
+`cfjit.exe hello.cflib` runs a zero-argument `main` in the current process.
 To keep the caller alive if a plugin exits, crashes or times out, run a
 separate worker from the SDK folder.
 
 ```powershell
-.\cfjit.exe --worker --timeout-ms=5000 plugin.cir price i64 price.txt 3 250
+.\cfjit.exe --worker --timeout-ms=5000 plugin.cflib price i64 price.txt 3 250
 Get-Content price.txt
 ```
 
@@ -209,8 +209,8 @@ network permissions. Windows has no sandbox.
 The runner resolves only `malloc calloc realloc free memcpy memmove memset
 memcmp strlen printf puts fflush` and `read write` (the underscored variants)
 from the system MSVCRT. For other functions, use the DLL and register them in
-the host. Linux and Windows CIR modules are incompatible. When cross-compiling
-CIR on Linux, select `--target=x86_64-windows`. Windows omits the Linux
+the host. Linux and Windows CFL2 modules are incompatible. When cross-compiling
+CFL2 on Linux, select `--target=x86_64-windows`. Windows omits the Linux
 minimal runtime and does not support `syscall`.
 
 <a id="嵌入应用"></a>
@@ -223,8 +223,8 @@ snapshot, asynchronous job or sandbox API.
 
 | Example | Command | What to expect |
 |---|---|---|
-| C host with dynamic loading | `.\host.exe cfjit.dll first.cir second.cir` | Uses `LoadLibrary` and `GetProcAddress` to call 12 exports. Checks independent instances, callbacks, concurrency, batches, replacement and unloading. Prints `ok` on success. |
-| Coffee host linked to the DLL | `.\coffee_host.exe` | Loads `plugin.cir`, calls `price(3, 250)` and closes the instance. Prints `Coffee host: 750 cents` on success. |
+| C host with dynamic loading | `.\host.exe cfjit.dll first.cflib second.cflib` | Uses `LoadLibrary` and `GetProcAddress` to call 12 exports. Checks independent instances, callbacks, concurrency, batches, replacement and unloading. Prints `ok` on success. |
+| Coffee host linked to the DLL | `.\coffee_host.exe` | Loads `plugin.cflib`, calls `price(3, 250)` and closes the instance. Prints `Coffee host: 750 cents` on success. |
 
 Include `cfjit.h` in C or C++ and use `cfjit.cfc` in Coffee. Coffee can link
 the DLL directly. MinGW hosts can use `libcfjit.dll.a`. Keep `cfjit.dll`

@@ -1,4 +1,4 @@
-/* Single-threaded embedding probe. Use the target CIR pair from build.sh. */
+/* Single-threaded embedding probe. Use the target .cflib pair from build.sh. */
 #include "worker.h"
 #include <inttypes.h>
 #include <stdio.h>
@@ -20,17 +20,17 @@
     fprintf(stderr, "line %d: %s\n", __LINE__, #expr); exit(1); \
 } } while (0)
 
-struct cir {
+struct artifact {
     void *data;
     int64_t size;
 };
 
-static struct cir read_cir(const char *path) {
+static struct artifact read_cflib(const char *path) {
     FILE *f = fopen(path, "rb");
     CHECK(f && fseek(f, 0, SEEK_END) == 0);
     long n = ftell(f);
     CHECK(n > 3 && fseek(f, 0, SEEK_SET) == 0);
-    struct cir image = {malloc((size_t)n), n};
+    struct artifact image = {malloc((size_t)n), n};
     CHECK(image.data && fread(image.data, 1, (size_t)n, f) == (size_t)n);
     CHECK(fclose(f) == 0);
     return image;
@@ -50,7 +50,7 @@ int64_t cfjit_worker_setup(cfjit_ctx ctx) {
     return cfjit_register(ctx, "host_scale", callback);
 }
 
-static void check_workers(struct cir first, const int64_t *args, int64_t weighted) {
+static void check_workers(struct artifact first, const int64_t *args, int64_t weighted) {
     const int64_t zero = 0;
     int64_t out = INT64_MIN;
     CHECK(cfjit_portable_run(first.data, first.size, "eight", args, 8, &out, 10000) == 0);
@@ -119,10 +119,10 @@ int main(int argc, char **argv) {
         return (int)cfjit_worker_child(strtoll(argv[2], NULL, 10), strtoll(argv[3], NULL, 10));
 #endif
     if (argc != 3) {
-        fprintf(stderr, "usage: host first.cir second.cir\n");
+        fprintf(stderr, "usage: host first.cflib second.cflib\n");
         return 2;
     }
-    struct cir first = read_cir(argv[1]), second = read_cir(argv[2]);
+    struct artifact first = read_cflib(argv[1]), second = read_cflib(argv[2]);
     cfjit_ctx ctx = cfjit_new();
     CHECK(ctx > 0);
     char err[200] = {0};

@@ -40,7 +40,7 @@ if grep -Fq 'NEEDED' archive.txt; then exit 1; fi
 
 cc -std=c11 -Wall -Wextra -Werror "$src/host.c" adapter.o archive/libscale.a -ldl -o host
 ./host
-"$compiler" "$src/scale.cf" "${flags[@]}" --emit-cir -o scale.cir
-"$jit" --worker --timeout-ms=2000 scale.cir scale i64 result.txt 11
+"$compiler" "$src/scale.cf" "${flags[@]}" --emit-lib=runtime -o scale.cflib
+"$jit" --worker --timeout-ms=2000 scale.cflib scale i64 result.txt 11
 grep -Fxq 'i64 40' result.txt
-echo 'PASS explicit CIR worker returned 40 for scale(11)'
+echo 'PASS explicit CFL2 worker returned 40 for scale(11)'

@@ -71,5 +71,5 @@ repository root on Linux with procfs mounted.
 - [Buffer checks](tests/test_heap.cf) exercise partial pages, growth and a live neighbor.
 - [Block checks](tests/test_heap_blocks.cf) cover alignment, zero and overflow requests, dirty reuse at every boundary and 65,536 deterministic replacements with live canaries.
 - [Reclamation](tests/test_heap_reclaim.cf) checks mapped size during execution, a pinned survivor and three sweeps of 8 MiB per class. The warm footprint must stay bounded. RSS is reported separately.
-- [Reuse](tests/test_heap_reuse.cf) also runs as CIR with `cfjit --sandbox --mem=2` to exercise rejected unmaps.
+- [Reuse](tests/test_heap_reuse.cf) also runs as CFL2 with `cfjit --sandbox --mem=2` to exercise rejected unmaps.
 - [Timing](tools/bench_heap.cf) measures 8 million small pairs and 4 million replacements with 256 slots on the monotonic clock. Compare identical inputs and report reclamation time separately.

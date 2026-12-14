@@ -54,7 +54,7 @@ static int latency(void) {
     char err[256] = {0};
     long n, i = 0;
     const char *mode = "hot";
-    char *data = read_module("v1.cir", &n);
+    char *data = read_module("v1.cflib", &n);
     int64_t x = 3, result = 0;
     double start = now();
     cfjit_ctx c = cfjit_new();
@@ -91,7 +91,7 @@ int main(int argc, char **argv) {
     int swap = fail || !strcmp(mode, "replace");
     char err[256] = {0};
     CHECK(size > 0 && size <= 1000000 && (close_each || swap || !strcmp(mode, "unload")));
-    const char *files[] = {"v1.cir", "v2.cir", "caller.cir", "other.cir"};
+    const char *files[] = {"v1.cflib", "v2.cflib", "caller.cflib", "other.cflib"};
     long n[4], a = 0, b = 0;
     char *data[4];
     for (int j = 0; j < 4; j++) data[j] = read_module(files[j], &n[j]);

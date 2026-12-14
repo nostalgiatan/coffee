@@ -3,7 +3,7 @@
 from txt import *
 from cstr import *
 from files import *
-from cir import *
+from cflib import *
 from imgfile import *
 from libc import system, chmod, access, strstr, getenv of c
 
@@ -20,7 +20,7 @@ def test_tool() -> Txt:
     return read_file(&txt_of("cfjit"))
 
 def check(label: &str, options: &str, status: int, hit: bool) -> int:
-    let rc = system(f"./local-jit app.cir --cache --time {options} > phases 2>&1")
+    let rc = system(f"./local-jit app.cflib --cache --time {options} > phases 2>&1")
     let log = read_file(&txt_of("phases"))
     let phases = txt_str(&log)
     let done = int(strstr(phases, "after the drop of the IR")) != 0
@@ -35,7 +35,11 @@ def emit(value: int, level: &str) -> bool:
     let src = txt_of(&f"def main() -> int:\n    return {value}\n")
     if not write_complete(&txt_of("app.cf"), &src):
         return False
-    return system(f"coffee2 -j 1 {level} -g app.cf --emit-cir -o app.cir") == 0
+    # Check the default basename and the map beside the complete library path.
+    remove_file(&txt_of("app.cflib.map"))
+    if system(f"coffee2 -j 1 {level} -g app.cf --emit-lib=runtime") != 0:
+        return False
+    return read_file(&txt_of("app.cflib.map")).n > 0
 
 # Place a valid but incompatible image at the precise path being probed.
 def displaced(src: &str, dest: &str, options: &str) -> int:
@@ -48,11 +52,11 @@ def displaced(src: &str, dest: &str, options: &str) -> int:
 # Keep every other input fixed. A foreign key and an old version each
 # have a valid checksum, so a rejection cannot be due to file damage.
 def incompatible(tool: &Txt, cache: &Txt) -> int:
-    let cir = read_file(&txt_of("app.cir"))
+    let artifact = read_file(&txt_of("app.cflib"))
     let digest = fnv64(tool, tool.n, fnv64_start())
-    let native = cim_key(&cir, digest, arch_x86_64(), 0, True)
-    let arm = cim_key(&cir, digest, arch_aarch64(), 0, True)
-    let rv = cim_key(&cir, digest, arch_riscv64(), 0, True)
+    let native = cim_key(&artifact, digest, arch_x86_64(), 0, True)
+    let arm = cim_key(&artifact, digest, arch_aarch64(), 0, True)
+    let rv = cim_key(&artifact, digest, arch_riscv64(), 0, True)
     let data = read_file(cache)
     let im = blank_image()
     let at = read_cim(&data, native, &mut im)
@@ -70,22 +74,22 @@ def incompatible(tool: &Txt, cache: &Txt) -> int:
         return m + 1
     return m + check("CIM2 with current key", "--no-run", 0, False)
 
-# A return type mismatch survives CIR decoding but fails IR verification.
+# A return type mismatch survives .cflib decoding but fails IR verification.
 # Only generate the image. Never run this fixture.
 def require_verify() -> int:
-    let path = txt_of("app.cir")
+    let path = txt_of("app.cflib")
     let lw = new_lower()
-    if read_cir(&read_file(&path), &mut lw) != 0:
+    if read_cflib(&read_file(&path), &mut lw) != 0:
         return 1
     let id = lw.names.find(&txt_of("main"))
     for i in 0..lw.lib.nf:
         if lw.lib.f_id[i] == id:
             lw.lib.f_ret[i] = int(Rp.I32)
-    if not write_complete(&path, &write_cir(&lw, lw.opt)):
+    if not write_complete(&path, &write_runtime_lib(&lw, lw.opt)):
         return 1
     let m = check("unchecked return type", "--no-verify --no-run", 0, False)
     m += check("unchecked return type hit", "--no-verify --no-run", 0, True)
-    let rc = system("./local-jit app.cir --cache --no-run > verify.log 2>&1")
+    let rc = system("./local-jit app.cflib --cache --no-run > verify.log 2>&1")
     let log = read_file(&txt_of("verify.log"))
     if rc != 2 * 256 or int(strstr(txt_str(&log), "did not pass the check")) == 0:
         say("MISS default verifier accepted unchecked image\n")
@@ -95,7 +99,7 @@ def require_verify() -> int:
 def main() -> int:
     let tool = test_tool()
     let local = txt_of("local-jit")
-    let cache = txt_of("app.cir.cim")
+    let cache = txt_of("app.cflib.cim")
     remove_file(&local)
     remove_file(&cache)
     # An inert trailer lets us change only the last byte of the private copy.
@@ -104,13 +108,13 @@ def main() -> int:
     tool.put_byte(1)
     if not write_complete(&local, &tool) or chmod("local-jit", 493) != 0 or not emit(17, "-O0"):
         return 1
-    if system("touch -t 200001010000 local-jit app.cir") != 0:
+    if system("touch -t 200001010000 local-jit app.cflib") != 0:
         return 1
     let m = check("cold", "--no-run", 0, False)
     m += check("hit", "", 17, True)
     m += incompatible(&tool, &cache)
     tool.b[tool.n - 1] = 2
-    if not write_complete(&local, &tool) or system("touch -r app.cir local-jit") != 0:
+    if not write_complete(&local, &tool) or system("touch -r app.cflib local-jit") != 0:
         return m + 1
     m += check("same path, size and mtime, new JIT", "", 17, False)
     m += check("new JIT hit", "", 17, True)
@@ -121,31 +125,32 @@ def main() -> int:
     m += check("unchecked hit", "--no-verify", 17, True)
     m += check("require verifier", "", 17, False)
 
-    let lines = txt_of("app.cir.lines")
+    let lines = txt_of("app.cflib.lines")
     remove_file(&lines)
     m += check("line table", "--lines --no-run", 0, False)
-    if read_file(&lines).n <= 0:
-        say("MISS line table\n")
+    let table = read_file(&lines)
+    if table.n <= 0 or int(strstr(txt_str(&table), "app.cf:2")) == 0:
+        say("MISS line table for app.cf:2\n")
         m += 1
     m += check("debug info", "--gdb --no-run", 0, False)
     m += check("ordinary entry kept", "", 17, True)
 
-    m += displaced("app.cir.cim", "app.cir.sbx.cim", "--sandbox")
-    m += displaced("app.cir.sbx.cim", "app.cir.sbxb.cim", "--sandbox=base")
+    m += displaced("app.cflib.cim", "app.cflib.sbx.cim", "--sandbox")
+    m += displaced("app.cflib.sbx.cim", "app.cflib.sbxb.cim", "--sandbox=base")
     m += check("sandbox hit", "--sandbox --allow=", 17, True)
 
-    let first = read_file(&txt_of("app.cir"))
-    if not emit(18, "-O0") or system("touch -t 200001010000 app.cir") != 0:
+    let first = read_file(&txt_of("app.cflib"))
+    if not emit(18, "-O0") or system("touch -t 200001010000 app.cflib") != 0:
         return m + 1
-    let second = read_file(&txt_of("app.cir"))
+    let second = read_file(&txt_of("app.cflib"))
     if first.n != second.n or first.same(&second):
-        say("bad same-size CIR fixture\n")
+        say("bad same-size .cflib fixture\n")
         return m + 1
-    m += check("same size and mtime, new CIR", "", 18, False)
-    m += check("new CIR hit", "", 18, True)
+    m += check("same size and mtime, new .cflib", "", 18, False)
+    m += check("new .cflib hit", "", 18, True)
     if not emit(18, "-O1"):
         return m + 1
-    m += check("optimized CIR", "", 18, False)
+    m += check("optimized .cflib", "", 18, False)
     let damaged = read_file(&cache)
     if damaged.n <= 0:
         return m + 1

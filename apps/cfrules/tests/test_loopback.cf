@@ -1,4 +1,4 @@
-# Tea runs this test from target/test/test_loopback. Build real CIR files
+# Tea runs this test from target/test/test_loopback. Build real .cflib files
 # with the same coffee2 on PATH. Only the server child blocks signals.
 from main import parse_cli, serve
 from files import host_machine
@@ -17,10 +17,10 @@ def tick() -> void raises Error:
     let events = new_buf(int, 0)
     poll(&empty, &empty, &mut events, 0, 10)?
 
-def compile_rule(source: str, output: str) -> void raises Error:
+def compile_rule(source: str, output: str, mode: str) -> void raises Error:
     let cmd = Command.new("coffee2")
     cmd.arg(source)
-    cmd.arg("--emit-cir")
+    cmd.arg(mode)
     cmd.arg("--verify")
     cmd.arg("-j")
     cmd.arg("1")
@@ -52,7 +52,7 @@ class Server:
         let argv = StrBuf.new()
         argv.push("cfrules")
         argv.push("--rule")
-        argv.push("current.cir")
+        argv.push("current.cflib")
         argv.push("--port")
         argv.push("0")
         argv.push("--max-requests")
@@ -107,7 +107,7 @@ class Server:
     # simply by racing a request against a still-pending SIGHUP.
     def reload(self, bytes: &str, expected: &str) -> void raises Error:
         let before = read_bytes("server.log")?
-        save_bytes("current.cir", bytes)?
+        save_bytes("current.cflib", bytes)?
         self.send_signal(1)?
         for i in 0..500:
             let log = read_bytes("server.log")?
@@ -143,18 +143,19 @@ def failed(err: Error) -> int:
 
 @catch(failed)
 def main() -> int:
-    compile_rule("../../../examples/standard.cf", "standard.cir")
-    compile_rule("../../../examples/holiday.cf", "holiday.cir")
+    # Reload both kinds at the same path so the header must select the reader.
+    compile_rule("../../../examples/standard.cf", "standard.cflib", "--emit-lib=runtime")
+    compile_rule("../../../examples/holiday.cf", "holiday.cflib", "--emit-lib")
     save_bytes("wrong.cf", "c def rule(x: int, y: int) -> int:\n    return x + y\n")
-    compile_rule("wrong.cf", "wrong.cir")
+    compile_rule("wrong.cf", "wrong.cflib", "--emit-lib=runtime")
     save_bytes("exit.cf", "from libc import _exit of c\n\nc def rule(x: int) -> int:\n    _exit(x)\n    return 0\n")
-    compile_rule("exit.cf", "exit.cir")
-    let standard = read_bytes("standard.cir")
-    let holiday = read_bytes("holiday.cir")
-    save_bytes("current.cir", "broken")
+    compile_rule("exit.cf", "exit.cflib", "--emit-lib=runtime")
+    let standard = read_bytes("standard.cflib")
+    let holiday = read_bytes("holiday.cflib")
+    save_bytes("current.cflib", "broken")
     let bad = Server.start(1)
     bad.finish(1)
-    save_bytes("current.cir", &standard)
+    save_bytes("current.cflib", &standard)
     let server = Server.start(40)
     server.ready()
     let health = "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"
@@ -166,11 +167,11 @@ def main() -> int:
     server.request(&(post + "21\r\n\r\n"), 413, "Payload Too Large\n")
     server.request("POST /reload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\ncode", 404, "Not Found\n")
     let rejected = "cfrules: reload rejected, keeping generation=1: "
-    server.reload("broken", &(rejected + "not a usable .cir"))
+    server.reload("broken", &(rejected + "not a usable .cflib"))
     server.evaluate("3000", "500\n")
-    server.reload(&read_bytes("wrong.cir"), &(rejected + "no matching module entry"))
+    server.reload(&read_bytes("wrong.cflib"), &(rejected + "no matching module entry"))
     server.evaluate("3000", "500\n")
-    server.reload(&read_bytes("exit.cir"), &(rejected + "plugin exited"))
+    server.reload(&read_bytes("exit.cflib"), &(rejected + "plugin exited"))
     server.request(&health, 200, "ok generation=1\n")
     server.evaluate("3000", "500\n")
     # Exceed the JIT's 16 context slots to catch leaks on replacement.

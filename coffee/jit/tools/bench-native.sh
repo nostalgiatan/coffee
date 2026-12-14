@@ -20,7 +20,7 @@ work=$(mktemp -d "$base/jitbench.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 export TMPDIR="$work" TMP="$work" TEMP="$work"
 args=("$root/coffee/jit/tools/bench_native.cf" -I "$root/coffee/lexer/src" -j 1 -O1 --verify)
-"$bin/coffee2" "${args[@]}" --emit-cir -o "$work/bench.cir"
+"$bin/coffee2" "${args[@]}" --emit-lib=runtime -o "$work/bench.cflib"
 "$bin/coffee2" "${args[@]}" --static --no-cc -o "$work/aot"
 printf s > "$work/short"
 printf l > "$work/long"
@@ -53,9 +53,9 @@ sample() {
         # Only the final timing and the workload result appear on a cache hit.
         result="cfjit: after the drop of the IR [0-9]+ ms"$'\n'"$result"
         if [[ $kind == cold ]]; then
-            [[ $log == *"cfjit: read_cir "*"cfjit: generate "* ]] || fail "expected generation"
+            [[ $log == *"cfjit: read .cflib "*"cfjit: generate "* ]] || fail "expected generation"
             result=".*"$'\n'"$result"
-        elif [[ $log == *"cfjit: read_cir "* || $log == *"cfjit: generate "* ]]; then
+        elif [[ $log == *"cfjit: read .cflib "* || $log == *"cfjit: generate "* ]]; then
             fail "expected a cache hit"
         fi
     fi
@@ -65,9 +65,9 @@ sample() {
 
 printf 'round\tcase\twall_us\tloop_ns\tpeak_kib\tsteps\tstate\n'
 for round in 1 2 3 4 5 rss; do
-    # A fresh path per round, identical CIR bytes and JIT flags within each triplet.
-    cp "$work/bench.cir" "$work/$round.cir"
-    jit=("$bin/cfjit" "$work/$round.cir" "${target[@]}" --cache --time)
+    # A fresh path per round, identical .cflib bytes and JIT flags within each triplet.
+    cp "$work/bench.cflib" "$work/$round.cflib"
+    jit=("$bin/cfjit" "$work/$round.cflib" "${target[@]}" --cache --time)
     sample cold short 10000 1043618065 "${jit[@]}"
     sample hit short 10000 1043618065 "${jit[@]}"
     sample compute long 10000000 1768507984 "${jit[@]}"

@@ -1,10 +1,10 @@
-# Exercise the real snapshot worker. Only the CFL1 index is consumed here,
+# Exercise the real snapshot worker. Only the CFL2 index is consumed here,
 # so this fixture needs neither a host linker nor a compiler on PATH.
 from frontend import *
 from analysis_cache import analyze, analysis_cache
 from args import parse_args, command_text
 from cflib_index import cfl_sum
-from cir import put_u32
+from cflib import put_u32
 from files import write_complete, remove_file
 from std.maps import StrMap
 from std.strings import contains
@@ -17,13 +17,19 @@ def failed(err: Error) -> int:
     say(f"FAIL: {err.note}\n")
     return 1
 
-def scale_index(arity: int) -> Txt:
-    let data = txt_of("CFL1")
+def scale_index(tag: int) -> Txt:
+    let data = txt_of("CFL2")
     put_u32(&mut data, 0)
     put_u32(&mut data, 1)
     put_u32(&mut data, 8)
-    data.put_byte(arity)
+    data.put_byte(tag)
     data.put_byte(5)
+    if (tag & 64) != 0:
+        data.put_byte(1)
+    if (tag & 32) != 0:
+        data.put_byte(2)
+    if (tag & 16) != 0:
+        data.put_byte(1)
     data.put("scale")
     put_u32(&mut data, 0)
     put_u32(&mut data, 0)
@@ -62,8 +68,17 @@ def main() -> int:
     let alias = "from scale import scale as scaled of c\ndef main() -> int: return sc"
     let names = analyze(&args, &path, &alias, LspQuery.Completion, len(alias))
     require(contains(&names.reply, "\"label\":\"scaled\"") and not contains(&names.reply, "\"label\":\"scale\""), &names.reply)
+    require(write_complete(&lib, &scale_index(65)), "write bool parameter")
+    let wrong = analyze(&args, &path, &text, LspQuery.Diagnostics, -1)
+    require(contains(&wrong.reply, "E100"), &wrong.reply)
+    let right = analyze(&args, &path, &(prefix + "scale(True)\n"), LspQuery.Diagnostics, -1)
+    require(right.reply == "[]", &right.reply)
+    require(write_complete(&lib, &scale_index(50)), "write exclusive and shared parameters")
+    let conflict = "from scale import scale of c\ndef main() -> int:\n    let x = 21\n    return scale(&mut x, &x)\n"
+    let overlap = analyze(&args, &path, &conflict, LspQuery.Diagnostics, -1)
+    require(contains(&overlap.reply, "E401"), &overlap.reply)
     let slots = analysis_cache.count
-    require(write_complete(&lib, &txt_of("CFL1")), "truncate library")
+    require(write_complete(&lib, &txt_of("CFL2")), "truncate library")
     let invalid = analyze(&args, &path, &text, LspQuery.Completion, len(prefix) + 2)
     require(invalid.reply == "[]", "stale completion after truncation")
     remove_file(&lib)

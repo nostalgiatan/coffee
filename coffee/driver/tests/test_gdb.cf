@@ -65,10 +65,10 @@ def main() -> int:
         m = m + 1
     # the same program through the JIT: `cfjit --gdb` leaves the debug file and a gdb script
     if system("command -v cfjit > /dev/null 2>&1") == 0:
-        if system("cd gdbt && coffee2 t.cf -g -O0 --emit-cir -o t.cir > build4.log 2>&1 && cfjit t.cir --gdb > jit.log 2>&1") != 0:
+        if system("cd gdbt && coffee2 t.cf -j 1 -g -O0 --emit-lib=runtime -o jit.cflib > build4.log 2>&1 && cfjit jit.cflib --gdb > jit.log 2>&1") != 0:
             say("MISS: cfjit --gdb\n")
             return m + 1
-        system("cd gdbt && gdb -batch -x t.cir.gdb -ex run -ex 'break 11' -ex continue -ex bt -ex 'info args' -ex 'info locals' -ex 'print *p' --args cfjit t.cir --gdb > gdb4.log 2>&1")
+        system("cd gdbt && gdb -batch -x jit.cflib.gdb -ex run -ex 'break 11' -ex continue -ex bt -ex 'info args' -ex 'info locals' -ex 'print *p' --args cfjit jit.cflib --gdb > gdb4.log 2>&1")
         let lp4 = txt_of("gdbt/gdb4.log")
         let log4 = read_file(&lp4)
         if not has(&log4, "n = 4") or not has(&log4, "acc = 0") or not has(&log4, "x = 2") or not has(&log4, "in main () at t.cf:16"):

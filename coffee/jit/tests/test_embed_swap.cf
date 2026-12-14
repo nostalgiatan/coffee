@@ -1,0 +1,27 @@
+# From coffee/jit: tea test -j 1 tests/test_embed_swap.cf
+from files import *
+from txt import *
+from cstr import *
+from libc import system of c
+
+def emit(dir: str, name: str) -> bool:
+    return system(f"coffee2 -j 1 --verify {dir}/{name}.cf -I {dir} --emit-lib=runtime -o {name}.cflib") == 0
+
+def main() -> int:
+    let api = txt_of("c def compute(x: int) -> int:\n")
+    let src = txt_of("from api import compute of c\n\nc def run(x: int) -> int:\n    return compute(x) * 2\n")
+    if not write_complete(&txt_of("api.cfc"), &api) or not write_complete(&txt_of("caller.cf"), &src):
+        return 1
+    # Reuse the existing host callback fixtures, compiled for this host.
+    let dir = "../../../tests/win64"
+    if not emit(dir, "first") or not emit(dir, "second") or not emit(dir, "plugin") or not emit(".", "caller"):
+        return 2
+    if system("sh ../../../tools/build-lib.sh \"$(command -v coffee2)\" lib") != 0:
+        return 3
+    let cc = "cc -std=c11 -Wall -Wextra -Werror -pthread -I lib ../../../tests/embed_swap.c"
+    let inputs = "first.cflib second.cflib caller.cflib plugin.cflib"
+    if system(f"{cc} lib/libcfjit.a -o swap && timeout 30 ./swap {inputs}") != 0:
+        return 4
+    if system(f"{cc} -Llib -lcfjit -o swap_dyn && LD_LIBRARY_PATH=lib timeout 30 ./swap_dyn {inputs}") != 0:
+        return 5
+    return 0

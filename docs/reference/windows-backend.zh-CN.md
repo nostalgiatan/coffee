@@ -27,11 +27,11 @@ coffee/platform/windows/tests/portable.sh target/win64 target/win64-tests
 apps/cfserver/tools/concurrent.sh target/win64-tests wine target/win64/cfserver.exe
 ```
 
-- **编译器**　`coffee2.exe` 使用 Windows 参数和文件适配层，默认输出 Win64 目标。默认生成 EXE，可选 `--emit-obj`、`--emit-flat` 或 `--emit-cir`。暂不支持增量编译和多进程编译。
+- **编译器**　`coffee2.exe` 使用 Windows 参数和文件适配层，默认输出 Win64 目标。默认生成 EXE，可选 `--emit-obj`、`--emit-flat` 或 `--emit-lib=runtime`。暂不支持增量编译和多进程编译。
 - **项目与编辑器**　[Tea](tea.zh-CN.md) 支持 `init`、`deps`、`fmt`、`lock`、`update`、`pack`、`unpack`、`check`、`build`、`run`、`test` 和 `lsp`。[cflsp](../../coffee/lsp/README.zh-CN.md) 可由 Tea 传入本地依赖路径，也可直接接收 `-I` 目录。`tea.exe lsp --locked` 在启动诊断、定义跳转和补全服务前校验本地依赖。
-- **网络**　[cfserver](../../apps/cfserver/README.zh-CN.md) 通过 `std.net` 调用 Winsock 2，在 IPv4 回环地址提供 HTTP 健康检查和回显。内置 PE 链接器按需导入 `ws2_32.dll`，CIR 运行器的宿主函数范围保持原样。
-- **独立执行**　`cfjit.exe hello.cir` 在当前进程运行无参 `main`。它从系统目录加载 MSVCRT，按允许列表注册函数，拒绝未知导入。Linux 和 Windows 使用不同的 [CIR 标志](ir-object.md)。
-- **子进程执行**　`cfjit.exe --worker --timeout-ms=5000 plugin.cir price i64 price.txt 3 250` 启动单次子进程，成功后创建结果文件。可以区分退出、崩溃和超时，仅用于可信模块，不限制文件和网络访问。
+- **网络**　[cfserver](../../apps/cfserver/README.zh-CN.md) 通过 `std.net` 调用 Winsock 2，在 IPv4 回环地址提供 HTTP 健康检查和回显。内置 PE 链接器按需导入 `ws2_32.dll`，CFL2 运行器的宿主函数范围保持原样。
+- **独立执行**　`cfjit.exe hello.cflib` 在当前进程运行无参 `main`。它从系统目录加载 MSVCRT，按允许列表注册函数，拒绝未知导入。Linux 和 Windows 使用不同的 [CFL2 标志](ir-object.md)。
+- **子进程执行**　`cfjit.exe --worker --timeout-ms=5000 plugin.cflib price i64 price.txt 3 250` 启动单次子进程，成功后创建结果文件。可以区分退出、崩溃和超时，仅用于可信模块，不限制文件和网络访问。
 - **嵌入执行**　`cfjit.dll` 只接受宿主显式注册的外部符号。通过 [C 接口](../../coffee/jit/include/cfjit.h)或随包生成的 `cfjit.cfc` 调用。仅支持可信代码，模块出错可终止宿主。不导出 Linux 进程快照、worker 或沙盒接口。
 - **验收范围**　[实测记录](../architecture/validation.md)覆盖 Wine 下从源码到运行、两种宿主、中文路径和编译器自编译的 COFF 对照。[v0.10.0 发布流程](https://github.com/nostalgiatan/coffee/actions/runs/49186196182)在 Windows 原生运行器解压 SDK 并通过了 `smoke.cmd`。
 
@@ -68,7 +68,7 @@ bash coffee/ir/tools/winembed/build.sh windows target/win64
 
 2026-12-13，在 Linux x86-64 下用 Wine 执行三个 PE。独立程序输出 `Coffee on Win64: -17.25`，动态宿主和静态宿主各验证 1,024 组输入，三者退出码均为 0。检查导出表只有 `cf_dot3`、`cf_clamp_i64`，静态宿主不导入 Coffee DLL。对应 Linux ELF 共享库也通过同一 C 宿主。未验证 Windows 真机、MSVC 或 Windows ARM64。
 
-此示例将预编译的函数放入库中。需要热替换或在应用内加载 CIR 时使用上文的 `cfjit.dll`。
+此示例将预编译的函数放入库中。需要热替换或在应用内加载 CFL2 时使用上文的 `cfjit.dll`。
 
 ## 条件选择验证
 

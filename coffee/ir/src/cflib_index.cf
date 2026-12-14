@@ -1,9 +1,9 @@
-# CFL1 has no machine or runtime tag. Its only public ABI is (i64...) -> i64.
+# The nonzero CFL2 directory count selects portable functions.
 # The frontend can read the index without constructing a Lower or decoding IR.
 from txt import *
 
 def is_cflib(t: &Txt) -> bool:
-    return t.n >= 4 and t.b[0] == 'C' and t.b[1] == 'F' and t.b[2] == 'L' and t.b[3] == '1'
+    return t.n >= 4 and t.b[0] == 'C' and t.b[1] == 'F' and t.b[2] == 'L' and t.b[3] == '2'
 
 def cfl_word(t: &Txt, at: int) -> int:
     return t.b[at] | (t.b[at + 1] << 8) | (t.b[at + 2] << 16) | (t.b[at + 3] << 24)
@@ -14,10 +14,20 @@ def cfl_sum(t: &Txt) -> int:
         h = ((h ^ t.b[i]) * 16777619) & 4294967295
     return h
 
+# bools holds eight parameter bits and one result bit. refs packs
+# two disjoint masks for shared and exclusive integer borrows.
+def cfl_type(out: &mut Txt, mask: int, k: int) -> void:
+    if (mask & (1 << k)) != 0:
+        out.put("bool")
+    else:
+        out.put("int")
+
 class CflIndex:
     count: int
     names: buf<Txt>
     arity: buf<int>
+    bools: buf<int>
+    refs: buf<int>
     start: buf<int>
 
     def declarations(self) -> Txt:
@@ -33,12 +43,19 @@ class CflIndex:
                     out.put(", ")
                 out.put("p")
                 out.put_int(k)
-                out.put(": int")
-            out.put(") -> int:\n")
+                out.put(": ")
+                if (self.refs[i] & (1 << k)) != 0:
+                    out.put("&")
+                elif (self.refs[i] & (256 << k)) != 0:
+                    out.put("&mut ")
+                cfl_type(&mut out, self.bools[i], k)
+            out.put(") -> ")
+            cfl_type(&mut out, self.bools[i], 8)
+            out.put(":\n")
         return out
 
 def cfl_index(t: &Txt) -> CflIndex:
-    let x = CflIndex(count=0, names=new_buf(Txt, 0), arity=new_buf(int, 0), start=new_buf(int, 0))
+    let x = CflIndex(count=0, names=new_buf(Txt, 0), arity=new_buf(int, 0), bools=new_buf(int, 0), refs=new_buf(int, 0), start=new_buf(int, 0))
     if t.n < 12 or not is_cflib(t) or cfl_word(t, 4) != cfl_sum(t):
         return x
     let n = cfl_word(t, 8)
@@ -46,6 +63,8 @@ def cfl_index(t: &Txt) -> CflIndex:
         return x
     x.names = new_buf(Txt, n)
     x.arity = new_buf(int, n)
+    x.bools = new_buf(int, n)
+    x.refs = new_buf(int, n)
     x.start = new_buf(int, n + 1)
     let at = 12
     let total = 0
@@ -55,10 +74,30 @@ def cfl_index(t: &Txt) -> CflIndex:
         if t.n - at < 6:
             return x
         let size = cfl_word(t, at)
-        let arity = t.b[at + 4]
+        # Low nibble is arity. Optional masks follow in descending
+        # flag order, then the name. Integer-only entries need no masks.
+        let tag = t.b[at + 4]
+        let arity = tag & 15
         let width = t.b[at + 5]
         at += 6
-        if size < 8 or size > t.n - total or width > t.n - at or arity > 8:
+        if size < 8 or size > t.n - total or arity > 8:
+            return x
+        if (tag & 64) != 0:
+            if at >= t.n or t.b[at] == 0 or t.b[at] >= (1 << arity):
+                return x
+            x.bools[i] = t.b[at]
+            at += 1
+        let used = x.bools[i]
+        for j in 0..2:
+            if (tag & (32 >> j)) != 0:
+                if at >= t.n or t.b[at] == 0 or t.b[at] >= (1 << arity) or (t.b[at] & used) != 0:
+                    return x
+                used = used | t.b[at]
+                x.refs[i] += t.b[at] << (j * 8)
+                at += 1
+        if (tag & 128) != 0:
+            x.bools[i] += 256
+        if width > t.n - at:
             return x
         x.start[i] = total
         x.arity[i] = arity

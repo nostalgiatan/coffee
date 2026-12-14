@@ -1,6 +1,7 @@
 # coffee/tea
 
-On Linux, `tea build --lib` writes an indexed library of integer functions.
+On Linux, `tea build --lib` uses `coffee2 --emit-lib` to write a portable
+`.cflib` library with scalar results and optional integer borrows.
 [Use a local `.cflib` dependency](../../docs/reference/tea.md#portable-libraries)
 to build and check a client without the library's source.
 
@@ -87,11 +88,15 @@ Use `[build] include` for module directories shared by builds and tests, and
 | [`tea deps [--test]`](src/deps.cf) | List local package sources in search order and [native libraries](NATIVE_DEPS.md) in static link order. |
 | [`tea build`](src/cmd_build.cf) | Use `-j N` with `build` or `run` to set the compiler worker count. Incremental compilation to `target/build/<name>` with objects in `target/obj`. `--whole` compiles the whole program together. `--debug` selects `target/debug`, `-g` and, unless overridden, `-O0`. |
 | `tea run` | Builds and runs the entry. Use `--` before program arguments. |
-| [`tea jit`](src/cmd_jit.cf) | Writes `.cir` under `target/jit` and runs `cfjit --cache`. Use `--no-run` to stop after producing IR. |
+| [`tea jit`](src/cmd_jit.cf) | Writes a runtime library under `target/jit` and runs `cfjit --cache`. Use `--no-run` to stop after producing the library. |
 | [`tea prof`](src/cmd_prof.cf) | Builds with debug information under `target/prof` and runs `cfprof`. `--jit` profiles generated code using a fresh map under `target/prof`. `--seconds N` bounds the sampling time. |
 | [`tea test`](src/cmd_test.cf) | Compiles and runs individual test programs. |
 
-`tea jit` and `tea prof` also accept an explicit `file.cf`. See the
+`tea jit` and `tea prof` also accept an explicit `file.cf`. For `src/foo.cf`,
+`tea jit` uses `coffee2 --emit-lib=runtime` to produce `target/jit/foo.cflib`.
+`tea prof --jit` uses the same option with `-g` and asks `cfjit` to write
+`target/prof/foo.cflib.lines` beside `target/prof/foo.cflib`. The CFL2 header
+identifies the library as portable or runtime. See the
 [command reference](../../docs/reference/tea.md) for tool overrides and options.
 
 ## Tests
@@ -171,8 +176,9 @@ manifest that declares them. Absolute local paths also work.
   name, a cycle, a missing manifest or source directory, or a dependency
   deeper than 64 edges fails resolution with exit status 1. Tea never fetches
   packages or selects versions. The project reader supports a TOML subset.
-- JIT verifies the command, working directory, compiler, source and CIR
-  contents using `target/jit/<stem>.cir.inputs`. It scans source trees
+- JIT verifies the command, working directory, compiler, source and library
+  contents using `target/jit/<stem>.cflib.inputs`. A missing or unversioned
+  record forces a rebuild. Tea scans source trees
   conservatively, including the default standard library. A failed scan
   disables reuse. See the [JIT reference](../../docs/reference/tea.md#tea-jit).
 

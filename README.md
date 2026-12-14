@@ -96,7 +96,7 @@ the new network clients, editor refactoring and Windows update recovery.
 |---|---|
 | Build a command-line tool | [cfquery](apps/cfquery/README.md) filters JSONL one record at a time. [Tea](docs/reference/tea.md) builds, tests and bundles projects for offline use. |
 | Serve local HTTP requests | [cfserver](apps/cfserver/README.md) multiplexes 32 connections on one thread with nonblocking IPv4 TCP. It serves up to 100 ordered requests per connection on loopback, without TLS. |
-| Distribute a library | Ship [one `.cflib`](docs/architecture/cflib.md) for integer functions. The consumer can link selected code statically on Linux, emit an ELF, COFF or Mach-O object, build a Linux x86-64 shared library or call an export through the JIT. |
+| Distribute a library | Ship [one `.cflib`](docs/architecture/cflib.md) for functions with `int` or `bool` results and optional integer borrows. The consumer can link selected code statically on Linux, emit an ELF, COFF or Mach-O object, build a Linux x86-64 shared library or call an export through the JIT. |
 | Schedule work | [Suspend inside a loop](docs/reference/async.md#suspend-inside-a-loop) and retain strings or [simple resource owners](library/std/tests/test_async_owner.cf). Wait on timers, sockets and other tasks on a single thread. |
 | Connect to a service | Use the [HTTP client and WebSocket server](library/std/README.md#tcp-and-http). [HTTPS](library/tls/README.md) is an optional Linux package using OpenSSL 3. |
 | Change a rule while serving requests | [cfrules](apps/cfrules/README.md) tests a replacement JIT module on Linux and keeps the previous rule if loading fails. |
@@ -115,11 +115,15 @@ system imports. Windows ARM64 can link EXEs directly. macOS supports direct link
 
 ## Evidence you can reproduce
 
-The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,738,960 bytes**.
-The native-only build is **1,464,520 bytes**. Both reproduced themselves byte
-for byte. In [four earlier paired builds](docs/explanation/performance.md#profile-builds)
-of the same input, the median edit took **144.7 ms**, previously 145.5 ms.
-Full builds took 1.448 and 1.452 s. The empty cache took 1.966 and 1.981 s.
+The [CFL2 benchmark](docs/explanation/performance.md#cfl2) packs 256
+exports into **56,787 bytes**. Median decoding took **1.228 ms** on the
+test machine. A static link can decode just the functions it needs.
+
+The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,750,240 bytes**.
+The native-only build is **1,475,160 bytes**. Both reproduced themselves byte
+for byte. In the [latest paired builds](docs/explanation/performance.md#cfl2)
+of the same source, median edit time was **162.5 ms** and a full build
+took **1.556 s**. The previous compiler took 162.6 ms and 1.542 s.
 [Reproduce the measurements](docs/explanation/performance.md#reproduce-the-bootstrap)
 to compare full builds, cache hits and edits on your machine.
 

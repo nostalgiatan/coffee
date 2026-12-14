@@ -14,7 +14,7 @@
 
 ## 哪些构建能跳过链接
 
-驱动在读取入口并处理 C 头文件选项后、展开依赖前检查 `DIR/build.manifest`。清单只记录本次实际成功的内置静态链接。自动静态链接也适用。带外部库、需要主机库、动态链接或回退到系统链接器的构建继续走正常链接流程。`--emit-obj`、`--emit-flat`、`--emit-cir`、`--have-c`、`--lines`、`--stats`、`--lint-perf` 和 `--emit-ir` 等额外输出不能由该清单代替。
+驱动在读取入口并处理 C 头文件选项后、展开依赖前检查 `DIR/build.manifest`。清单只记录本次实际成功的内置静态链接。自动静态链接也适用。带外部库、需要主机库、动态链接或回退到系统链接器的构建继续走正常链接流程。`--emit-obj`、`--emit-flat`、`--emit-lib=runtime`、`--have-c`、`--lines`、`--stats`、`--lint-perf` 和 `--emit-ir` 等额外输出不能由该清单代替。
 
 `--time` 显示 `cache hit` 时，本次构建只检查了输入与产物，没有展开、解析、计算对象键或链接。日志保留 `incremental: 0 compiled, N reused`，N 沿用原有统计口径，包含按需使用的数字格式化运行时，不含 minrt。
 

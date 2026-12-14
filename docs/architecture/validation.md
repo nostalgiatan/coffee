@@ -8,6 +8,35 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+<a id="cfl2"></a>
+
+## CFL2 libraries and module lifetime · 2026-12-14
+
+- [Format](../reference/ir-object.md) and [measurements](../explanation/performance.md#cfl2).
+  The x86-64 compiler reproduced itself in generations 1 and 2 with SHA-256
+  `939c9d693ccd004c606772255d78c700f45deb432ddc924d64e011c4151f790c`.
+  The AArch64 and RV64 compilers reached fixed points under QEMU. The six
+  static and sandbox target runs each passed 191 cases.
+- The [binary consumer test](../../coffee/driver/tools/check-cflib.sh)
+  checked identical portable bytes and matching native objects for five
+  targets, selective linking, cache repair, shared output and a JIT call.
+  A client using `bool` and integer borrows returned 42. Overlapping
+  borrows produced E401 in both the compiler and the LSP.
+- Ten affected packages passed 234 test files on Linux x86-64. This total
+  includes the JIT host rerun. Its first run depended on an unused runtime
+  helper. The fixture now references the helper explicitly. The [swap
+  test](../../coffee/jit/tests/embed_swap.c) ran against static and shared
+  hosts. Python passed 13 tests and Rust passed 11, including reclamation
+  on success and preservation after failure. Both native JIT benchmark
+  scripts also completed.
+- Compiler and standard library corpora passed 137 and 39 entries.
+  Differential testing passed 32 cases, 64 executions and eight diagnostics.
+  Wasm, target object checks, profile checks, the README example, Coffee
+  formatting and Windows x86-64 cross-builds of the compiler, Tea and LSP
+  passed. Cross-built binaries alone do not demonstrate native execution.
+
+Measurements below use the formats and tool revisions named in each entry.
+
 <a id="portable-ir"></a>
 
 ## Indexed libraries and task ownership · 2026-12-14
@@ -332,7 +361,7 @@ Windows 真机、SEH 和系统权限隔离未验证。生成受支持的 EXE 无
 | [编译器](../../coffee/platform/windows/tests/check.sh) | `coffee2.exe` 在 Wine 下编译自身的驱动源码，COFF 与 Linux 交叉编译逐字节一致，SHA-256 为 `54e2b06d5087776d21bf519c37f0bec3bce35809890699034bf07d25872f1b79`。从 COFF 链接 PE 仍使用 MinGW-w64。多文件程序经中文和带空格路径编译，JIT 输出 `Coffee on Win64: -17.25`，与独立程序一致。 |
 | [嵌入库](../../coffee/jit/tests/win64/host.c) | DLL 的 12 个导出都能按名加载。两个实例分别注册回调，覆盖八参数、共享调用和忙状态、四线程批处理、替换失败回滚、卸载及关闭。VirtualQuery 检查代码页为 RX，卸载后原地址为 MEM_FREE。 |
 | [解压运行](../../coffee/platform/windows/smoke.cmd) | ZIP 校验通过。解压后从四份源码重建 CIR，与交叉生成结果逐字节一致。独立程序输出 42，动态加载的 C 宿主输出 `ok`，链接导入库的 [Coffee 宿主](../../coffee/jit/tests/win64/coffee_host.cf)输出 `Coffee host: 750 cents`。两个命令行程序仅导入 KERNEL32、MSVCRT 和 SHELL32，DLL 只导入前两者。 |
-| [拒绝路径](../../coffee/ir/tests/test_cir_windows.cf) | 跨系统 CIR、伪造运行时标志后仍带有 Linux 系统调用的模块、缺失入口、未知导入、写入失败、直接链接、增量和多进程请求均被拒绝。单独验证无参入口返回 73。 |
+| [拒绝路径](../../coffee/ir/tests/test_cflib_windows.cf) | 跨系统 CIR、伪造运行时标志后仍带有 Linux 系统调用的模块、缺失入口、未知导入、写入失败、直接链接、增量和多进程请求均被拒绝。单独验证无参入口返回 73。 |
 | Linux 回归 | `gen1` 与 `gen2` 相同，刷新 x86-64 和 AArch64 种子。JIT 全包 14 个测试文件、驱动定向 14 个（含[输出失败测试](../../coffee/driver/tests/test_cli_outputs.cf)）、IR 定向 4 个全部通过。QEMU 通过三个实验性标量目标、四组静态和两组沙盒各 191 个用例，以及 AArch64 和 RV64 自编译对照。 |
 
 本轮未验证 MSVC、SEH、Windows ARM64 或 Windows 原生调试。Windows 的进程启动接口仅测试子进程传参和退出，未提供故障隔离、超时回收和沙盒。未重复执行历史的 191 个 Windows 兼容程序。
@@ -713,7 +742,7 @@ sha256sum "$C"
 | 导入、改写与诊断 | driver 的 [test_modules.cf](../../coffee/driver/tests/test_modules.cf)、[test_json_decode.cf](../../coffee/driver/tests/test_json_decode.cf)、[test_diagnostics.cf](../../coffee/driver/tests/test_diagnostics.cf) | 同名遮蔽、重复导入、生成代码绑定正确。错误仍拒绝，核对错误码、原文件、行列和顺序。解析复用另记每份源码的扫描、解析次数及新增声明 |
 | 移动、借用与错误出口 | own 的 [test_origins.cf](../../coffee/own/tests/test_origins.cf)、[test_error_flow.cf](../../coffee/own/tests/test_error_flow.cf)，ir 的 [test_propagation.cf](../../coffee/ir/tests/test_propagation.cf)、[test_catch.cf](../../coffee/ir/tests/test_catch.cf) | 对照 [load_config 四条路径](baseline.md) 的资源取得、转移、逆序清理和错误传播。[test_config.cf](../../coffee/driver/tests/test_config.cf) 检查成功、缺文件和字段类型错，读失败另查 IR 或注入故障。每份已取得且未转移的资源只释放一次 |
 | 降低与优化 | ir 的 [test_verify.cf](../../coffee/ir/tests/test_verify.cf)、[test_opt_ownership.cf](../../coffee/ir/tests/test_opt_ownership.cf)、[test_opt_edge.cf](../../coffee/ir/tests/test_opt_edge.cf) | `--verify` 无错，`-O0` 与默认优化的输出、退出码、陷阱和副作用一致。对象消除要测逃逸和别名，循环要测尾部、重叠和越界。另记分配点、代码大小与程序运行时间 |
-| CIR、JIT 与位置 | ir 的 [test_cir.cf](../../coffee/ir/tests/test_cir.cf)、[test_lines.cf](../../coffee/ir/tests/test_lines.cf)，tea 的 [test_jit.cf](../../coffee/tea/tests/test_jit.cf) | 同目标原生与 JIT 行为一致，`-g --emit-cir` 的 `.map` 随源码更新。记录实际使用的 cfjit 版本，跨目标重新选择运行时 |
+| CIR、JIT 与位置 | ir 的 [test_cflib.cf](../../coffee/ir/tests/test_cflib.cf)、[test_lines.cf](../../coffee/ir/tests/test_lines.cf)，tea 的 [test_jit.cf](../../coffee/tea/tests/test_jit.cf) | 同目标原生与 JIT 行为一致，`-g --emit-cir` 的 `.map` 随源码更新。记录实际使用的 cfjit 版本，跨目标重新选择运行时 |
 | 项目与标准库 | tea 的 [test_build.cf](../../coffee/tea/tests/test_build.cf)，library/std 的 [test_fs.cf](../../library/std/tests/test_fs.cf)、[test_strings.cf](../../library/std/tests/test_strings.cf) | 项目依赖接入后再测相对路径、菱形、重名、环和仅测试依赖。核对实际搜索顺序及 build、test、JIT 的选包结果 |
 
 集成版新增的 `test_parse_reuse.cf`、`test_incremental_cache.cf`、`test_incremental_semantics.cf`、`test_private_objects.cf`、`test_opt_jam.cf`、`test_deps.cf` 和 `test_maps.cf` 等已计入各包，均不计入 `dc27ead` 的测试数。解析入口变更还要核对 `--emit-flat`、`--emit-obj`、`--emit-cir` 和用候选源码重建的 [corpus](../../coffee/driver/tools/corpus.md)。

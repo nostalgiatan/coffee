@@ -45,7 +45,7 @@ option, `cfprof` checks every occurrence and uses the last value.
 
 For a native build, generate the line table with
 `coffee2 prog.cf -j 1 -g --lines prog.lines -o prog`. For a JIT build,
-run `cfjit prog.cir --lines --no-run` to write `prog.cir.lines`.
+run `cfjit prog.cflib --lines --no-run` to write `prog.cflib.lines`.
 
 Folded stacks use the format `a;b;c 1`, where `a` is the outermost frame
 and `c` is the function executing at the time of the sample. You can read
@@ -110,7 +110,7 @@ keep their symbol table order. For equal counts, `[unknown]` comes last.
   When running the tools directly, give them the same unused path.
 
   ```bash
-  cfprof --jit-map run.map -- cfjit app.cir --jit-map=run.map
+  cfprof --jit-map run.map -- cfjit app.cflib --jit-map=run.map
   ```
 
   After sampling, `cfprof` removes the path and reads the map through the

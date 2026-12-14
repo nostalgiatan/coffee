@@ -10,7 +10,7 @@ directories from `coffee.toml`. Coffee doesn't fetch remote packages.
 
 ```text
 coffee2 input.cf [-o output] [-I dir|path/name.cfc|name.cflib]... [-O0|-O1|-O2|-O3]
-                 [--emit-obj|--emit-flat|--emit-cir|--emit-lib|--shared] [--emit-ir] [--have-c]
+                 [--emit-obj|--emit-flat|--emit-lib=runtime|--emit-lib|--shared] [--emit-ir] [--have-c]
                  [--lines file] [--stats] [--lint-perf] [--incremental dir] [-j n]
                  [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time]
                  [--pic] [--target=TARGET] [--sandbox] [--strength=N]
@@ -19,7 +19,7 @@ coffee2 -c header.h [-o output.cfc]
 
 This reference assumes a Linux host. The [Windows preview](../../coffee/platform/windows/README.md)
 produces a Win64 executable by default. It also supports `--emit-obj`,
-`--emit-cir`, `--emit-flat`, `-I dir`, `--verify` and `-j 1`. Incremental
+`--emit-lib=runtime`, `--emit-flat`, `-I dir`, `--verify` and `-j 1`. Incremental
 builds, C header conversion and parallel compilation require a Linux host.
 
 <a id="选项"></a>
@@ -36,11 +36,11 @@ builds, C header conversion and parallel compilation require a Linux host.
 | `-I path/name.cfc` | Bind the C declarations for `name` to `name.o` or `libname.a` in the same directory. The object takes precedence. Requires the built-in static linker on a standard Linux target. |
 | `--emit-obj` | Write a native object file and stop before linking. |
 | `--emit-flat` | Write one source file after expanding imports and rewriting the source. |
-| `--emit-lib` | Build a [portable library](../architecture/cflib.md) from self-contained integer functions. `foo.cf` produces `foo.cflib`. |
+| `--emit-lib` | Build a [portable library](../architecture/cflib.md) from self-contained functions with scalar results and optional integer borrows. `foo.cf` produces `foo.cflib`. |
 | `-I name.cflib` | Import `c def` signatures and link the required functions statically on Linux. `--incremental` caches generated objects. |
 | `--shared` | Emit a self-contained Linux x86-64 shared library from Coffee source or `.cflib` with the full compiler. Defaults to `<input>.so`. |
-| `-c name.cflib` | Write `name.cfc` from the export index. Use `--emit-obj` separately to materialize an object for the selected target. |
-| `--emit-cir` | Write a [CIR module](ir-object.md) for `cfjit`. Add `-g` to write a separate `.map` file. |
+| `-c name.cflib` | Write `name.cfc` from the export index. Use `--emit-obj` separately on a portable library to materialize an object for the selected target. |
+| `--emit-lib=runtime` | Write a [CFL2 module](ir-object.md) for `cfjit`. Add `-g` to write a separate `.map` file. |
 | `--emit-ir` | Print the intermediate representation (IR) so you can inspect the generated instructions. |
 | `-c`, `--gen-cfc` | [Convert a C header to Coffee declarations](#import-a-c-header) and stop. |
 | `--have-c` | [Export C declarations](#export-a-c-header) for functions defined in the entry file before compiling it. |
@@ -258,7 +258,7 @@ coffee2 calc.cf   --target=loongarch64-linux --emit-obj --verify -O0 -j 1 -o cal
   use LLD for comparison. The linker resolves symbols by name alone, so make sure
   each declaration matches its definition in the other object.
 
-All three targets reject `--emit-cir`, `--incremental`, `--dynamic`,
+All three targets reject `--emit-lib=runtime`, `--incremental`, `--dynamic`,
 `--no-cc`, `--pic`, `--sandbox`, `-g`, `--lines`, `--stats`, `--lint-perf`,
 `-c` (`--gen-cfc`), `--have-c` and explicit static bindings such as
 `-I path/name.cfc`. You can use `-I dir` to find declarations.
@@ -310,11 +310,10 @@ for restrictions on dynamic linking, external libraries and extra outputs.
 | Executable | `a.exe` for Windows targets, `a.out` otherwise |
 | `--emit-obj` | `<input>.o` |
 | `--emit-flat` | `<input>.flat` |
-| `--emit-cir` | `<input>.cir` |
+| `--emit-lib` or `--emit-lib=runtime` | `input.cf` becomes `input.cflib` |
 | `-c`, `--gen-cfc` | `header.h` becomes `header.cfc` |
 
-The three `--emit-*` modes in the table append a suffix to the full input
-path. For example, `--emit-obj` turns `input.cf` into `input.cf.o`.
+Object and flat output append a suffix to the full input path. For example, `--emit-obj` turns `input.cf` into `input.cf.o`.
 
 <a id="模块与-c-库"></a>
 

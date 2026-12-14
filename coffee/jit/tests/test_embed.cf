@@ -24,13 +24,8 @@ def sh(cmd: str) -> int:
         return 255
     return (st >> 8) & 255
 
-def cir(name: str) -> int:
-    let c = txt_of("coffee2 ")
-    c.put(&name)
-    c.put(".cf -I . --emit-cir -o ")
-    c.put(&name)
-    c.put(".cir > em.log 2>&1")
-    return sh(txt_str(&c))
+def artifact(name: str) -> int:
+    return sh(f"coffee2 -j 1 {name}.cf -I . --emit-lib=runtime > em.log 2>&1")
 
 def main() -> int:
     let m = 0
@@ -41,20 +36,20 @@ def main() -> int:
     put("ema2.cf", "from emhost import host_scale of c\n\nc def compute(x: int) -> int:\n    return host_scale(x) + 100\n")
     put("emb.cf", "from emcomp import compute of c\n\nc def run(x: int) -> int:\n    return compute(x) * 2\n")
     put("embad.cf", "from emnone import nothing_here of c\n\nc def broken(x: int) -> int:\n    return nothing_here(x)\n")
-    put("emz.cf", "c def other(x: int) -> int:\n    return x\n")
-    m = m + expect(9, cir("emz"), 0)
-    m = m + expect(1, cir("ema1"), 0)
-    m = m + expect(2, cir("emb"), 0)
-    m = m + expect(3, cir("ema2"), 0)
-    m = m + expect(4, cir("embad"), 0)
+    put("emz.cf", "c def other(x: int) -> int:\n    return x\n\ndef runtime_entries(n: int) -> int:\n    let p = malloc(n)\n    free(p)\n    return cf_pick(1, n, 2, 3, 4, 5) + int(cf_pw2(n)) + strlen(\"abc\" as object) + cf_mmap(n) + cf_dshift(n)\n")
+    m = m + expect(9, sh("coffee2 -j 1 emz.cf -O0 --emit-lib=runtime > em.log 2>&1"), 0)
+    m = m + expect(1, artifact("ema1"), 0)
+    m = m + expect(2, artifact("emb"), 0)
+    m = m + expect(3, artifact("ema2"), 0)
+    m = m + expect(4, artifact("embad"), 0)
     m = m + expect(5, sh("sh ../../../tools/build-lib.sh \"$(command -v coffee2)\" lib > em.log 2>&1"), 0)
     m += expect(12, sh("coffee2 ../../../tests/isolated/format_host.cf -I lib -j 1 --verify --static --no-cc -o client > client.log 2>&1 && ./client"), 73)
     m = m + expect(6, sh("cc -pthread -I lib ../../../tests/embed_test.c lib/libcfjit.a -o embed_test > em.log 2>&1"), 0)
-    m = m + expect(7, sh("./embed_test ema1.cir emb.cir ema2.cir embad.cir emz.cir > em.out 2>&1"), 0)
+    m = m + expect(7, sh("./embed_test ema1.cflib emb.cflib ema2.cflib embad.cflib emz.cflib > em.out 2>&1"), 0)
     m = m + expect(8, sh("grep -q '^ok$' em.out"), 0)
     m += expect(13, sh("cc -std=c11 -Wall -Wextra -Werror -I lib -fsyntax-only ../../../tests/embed_abi.c"), 0)
     let build = "cc -std=c11 -pthread -Wall -Wextra -Werror -I lib ../../../tests/embed_threads.c"
-    let inputs = "ema1.cir emb.cir ema2.cir embad.cir emz.cir"
+    let inputs = "ema1.cflib emb.cflib ema2.cflib embad.cflib emz.cflib"
     m += expect(14, sh(f"{build} lib/libcfjit.a -o threads_static && ./threads_static {inputs}"), 0)
     m += expect(15, sh(f"{build} -Llib -lcfjit -o threads_shared && LD_LIBRARY_PATH=lib ./threads_shared {inputs}"), 0)
     let cc = "cc -std=c11 -pthread -Wall -Wextra -Werror -I lib"
@@ -62,17 +57,17 @@ def main() -> int:
     m += expect(17, sh(f"{cc} ../../../tests/embed_shared.c -Llib -lcfjit -o shared_dyn && LD_LIBRARY_PATH=lib ./shared_dyn {inputs}"), 0)
     let dirs = "-I ../../../src -I ../../../../ld/src -I ../../../../driver/src -I ../../../../ir/src -I ../../../../own/src -I ../../../../types/src -I ../../../../sema/src -I ../../../../parser/src -I ../../../../lexer/src"
     m += expect(18, sh(f"coffee2 ../../../src/main.cf {dirs} -j 1 --static --no-cc --verify -o cfjit"), 0)
-    m += expect(19, sh("coffee2 ../../../tests/isolated/plugin.cf -j 1 --emit-cir -o plugin.cir"), 0)
-    m += expect(20, sh(f"{cc} ../../../tests/embed_worker.c -Llib -lcfjit -o worker && LD_LIBRARY_PATH=lib ./worker ./cfjit plugin.cir"), 0)
+    m += expect(19, sh("coffee2 ../../../tests/isolated/plugin.cf -j 1 --emit-lib=runtime -o plugin.cflib"), 0)
+    m += expect(20, sh(f"{cc} ../../../tests/embed_worker.c -Llib -lcfjit -o worker && LD_LIBRARY_PATH=lib ./worker ./cfjit plugin.cflib"), 0)
     m += expect(21, sh("coffee2 ../../../tests/isolated/map.cf -I lib -j 1 --verify --static --no-cc -o map && timeout 30 ./map"), 73)
     let wrap = "-Wl,--wrap=pthread_create,--wrap=pthread_join"
-    m += expect(22, sh(f"{cc} ../../../tests/embed_map.c lib/libcfjit.a {wrap} -o embed_map && ./embed_map emz.cir ema1.cir"), 0)
-    m += expect(23, sh("coffee2 ../../../tests/isolated/sample.cf -j 1 --emit-cir -o sample.cir"), 0)
-    let modes = "./cfjit sample.cir plugin.cir ema1.cir"
+    m += expect(22, sh(f"{cc} ../../../tests/embed_map.c lib/libcfjit.a {wrap} -o embed_map && ./embed_map emz.cflib ema1.cflib"), 0)
+    m += expect(23, sh("coffee2 ../../../tests/isolated/sample.cf -j 1 --emit-lib=runtime -o sample.cflib"), 0)
+    let modes = "./cfjit sample.cflib plugin.cflib ema1.cflib"
     m += expect(24, sh(f"{cc} ../../../tests/embed_modes.c lib/libcfjit.a -o modes && ./modes {modes}"), 0)
     m += expect(25, sh(f"{cc} ../../../tests/embed_modes.c -Llib -lcfjit -o modes_dyn && LD_LIBRARY_PATH=lib ./modes_dyn {modes}"), 0)
     # the shared library from Python (ctypes), the host function a Python callback; skipped without python3
     if sh("command -v python3 > /dev/null") == 0:
-        m = m + expect(10, sh("python3 ../../../tests/embed_test.py lib/libcfjit.so ema1.cir emb.cir > em.out 2>&1"), 0)
+        m = m + expect(10, sh("python3 ../../../tests/embed_test.py lib/libcfjit.so ema1.cflib emb.cflib > em.out 2>&1"), 0)
         m = m + expect(11, sh("grep -q '^ok$' em.out"), 0)
     return m

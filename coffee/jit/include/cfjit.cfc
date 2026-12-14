@@ -8,6 +8,8 @@ c def cfjit_load(h: int, data: object, n: int, err: object, errn: int) -> int:
 c def cfjit_unsafe_sym(h: int, name: str) -> object:
 c def cfjit_unload(h: int, n: int) -> int:
 c def cfjit_replace(h: int, n: int, data: object, size: int, err: object, errn: int) -> int:
+# Reclaim n on success. Stop direct calls first and reap all pending jobs.
+c def cfjit_swap(h: int, n: int, data: object, size: int, err: object, errn: int) -> int:
 c def cfjit_call_i64v(h: int, name: str, args: object, argc: int, out: object, err: object, errn: int) -> int:
 c def cfjit_call_void(h: int, name: str, args: object, argc: int, err: object, errn: int) -> int:
 c def cfjit_call_i64_isolated(h: int, name: str, arg: int, out: object, err: object, errn: int) -> int:

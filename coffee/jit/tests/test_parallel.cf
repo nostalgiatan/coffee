@@ -1,4 +1,4 @@
-# Exercise the same CIR -> Lib -> image path used during publication.
+# Exercise the same .cflib -> Lib -> image path used during publication.
 from parallel import *
 from cstr import *
 from files import *
@@ -18,10 +18,10 @@ def check_entry(lw: &mut Lower, flags: &buf<int>, name: &str, want: bool) -> int
     return 0
 
 def check_module(level: &str) -> int:
-    if system(f"coffee2 -j 1 {level} plugin.cf -I . --emit-cir -o plugin.cir") != 0:
+    if system(f"coffee2 -j 1 {level} plugin.cf -I . --emit-lib=runtime -o plugin.cflib") != 0:
         return 1
     let lw = new_lower()
-    if read_cir(&read_file(&txt_of("plugin.cir")), &mut lw) != 0:
+    if read_cflib(&read_file(&txt_of("plugin.cflib")), &mut lw) != 0:
         return 1
     prune_unreached(&mut lw)
     lw.generate_code(False)
@@ -56,7 +56,7 @@ def check_module(level: &str) -> int:
     m += check_entry(&mut lw, &flags, "kernel", False)
     m += check_entry(&mut lw, &flags, "heap", False)
     m += check_entry(&mut lw, &flags, "recur", False)
-    # The backend resolves C calls by spelling, even when CIR contains
+    # The backend resolves C calls by spelling, even when the IR contains
     # a second name number for an internal symbol.
     let fn = lw.lib.find(lw.names.find(&txt_of("compute")))
     if fn < 0:

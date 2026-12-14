@@ -33,8 +33,8 @@ cmp linux.obj win.obj
 
 cp "$R/ir/tools/winembed/cf_embed.cf" "中文 目录/"
 cp "$R/ir/tools/winembed/standalone.cf" "中文 目录/入口 文件.cf"
-wine "$kit/coffee2.exe" '中文 目录\入口 文件.cf' --emit-cir -o '中文 目录\结果.cir'
-wine "$kit/cfjit.exe" '中文 目录\结果.cir' > out
+wine "$kit/coffee2.exe" '中文 目录\入口 文件.cf' -j 1 --emit-lib=runtime -o '中文 目录\结果.cflib'
+wine "$kit/cfjit.exe" '中文 目录\结果.cflib' > out
 grep -Fx 'Coffee on Win64: -17.25' out
 
 expect_error() {
@@ -49,14 +49,14 @@ expect_error() {
 }
 cp "$kit/hello.cf" hello.cf
 printf 'def main() -> int:\n    return syscall(39)\n' > syscall.cf
-coffee2 hello.cf --emit-cir -o linux.cir
-expect_error 2 'code 5' "$kit/cfjit.exe" linux.cir
-expect_error 1 'cf_syscall' "$kit/coffee2.exe" syscall.cf --emit-cir -o reject.cir
+coffee2 hello.cf -j 1 --emit-lib=runtime -o linux.cflib
+expect_error 2 'code 5' "$kit/cfjit.exe" linux.cflib
+expect_error 1 'cf_syscall' "$kit/coffee2.exe" syscall.cf -j 1 --emit-lib=runtime -o reject.cflib
 expect_error 1 'cannot write' "$kit/coffee2.exe" hello.cf --emit-obj -o missing/file.obj
 expect_error 1 'only links Win64' "$kit/coffee2.exe" hello.cf --target=x86_64-linux -o reject.exe
 expect_error 2 'incremental' "$kit/coffee2.exe" hello.cf --incremental cache --emit-obj -o reject.obj
 expect_error 2 'only -j 1' "$kit/coffee2.exe" hello.cf --emit-obj -j 2 -o reject.obj
-test ! -e reject.cir && test ! -e reject.exe && test ! -e reject.obj || exit 1
+test ! -e reject.cflib && test ! -e reject.exe && test ! -e reject.obj || exit 1
 
 # Compare the linked bytes, including imports, with no external linker.
 cp "$P/tests/win64_link.cf" linked.cf
@@ -122,7 +122,7 @@ mkdir worker
 (
     cd worker
     cp "$kit/cfjit.exe" "$kit/host.cfc" "$R/jit/tests/win64/"worker_{test,plugin}.cf .
-    wine "$kit/coffee2.exe" worker_plugin.cf --emit-cir -o 'worker plugin.cir'
+    wine "$kit/coffee2.exe" worker_plugin.cf -j 1 --emit-lib=runtime -o 'worker plugin.cflib'
     wine "$kit/coffee2.exe" worker_test.cf --no-cc -o worker_test.exe
     wine worker_test.exe
 )

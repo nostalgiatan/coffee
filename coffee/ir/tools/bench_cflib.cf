@@ -1,0 +1,123 @@
+# Linux x86-64. Five samples per phase, one warmup before each series.
+# bench_cflib [decode_passes codegen_passes [file...]] (0 skips a phase).
+# Without files, build three -O0 inputs in memory once. With files, let
+# the normal reader select the library kind from the header.
+from cflib_emit import *
+from cstr import *
+from args import *
+from libc import clock_gettime of c
+
+def bench_ns(ts: &mut buf<int>) -> int:
+    if clock_gettime(1, buf_ptr(*ts)) != 0:
+        return -1
+    return ts[0] * 1000000000 + ts[1]
+
+# Fingerprint decoded instructions or actual machine bytes, outside timing.
+def bench_check(lw: &Lower, codegen: bool) -> int:
+    let h = 2166136261
+    if codegen:
+        for i in 0..lw.mc.a.c.n:
+            h = ((h ^ lw.mc.a.c.b[i]) * 16777619) & 4294967295
+    else:
+        h = h ^ lw.lib.nf ^ (lw.lib.nb << 16) ^ lw.lib.ni
+        for i in 0..lw.lib.ni:
+            h = ((h ^ lw.lib.op[i] ^ (lw.lib.rep[i] << 8) ^ lw.lib.aux[i]) * 16777619) & 4294967295
+            h = ((h ^ lw.lib.a[i] ^ (lw.lib.b[i] << 16) ^ lw.lib.c[i]) * 16777619) & 4294967295
+    return h
+
+def series(name: &str, data: &Txt, expected: int, passes: int, codegen: bool) -> bool:
+    if passes == 0:
+        return True
+    let phase = "decode"
+    if codegen:
+        phase = "codegen"
+    let ts = new_buf(int, 2)
+    let elapsed = 0
+    let check = 0
+    for i in 0..5 * passes + 1:
+        # A fresh destination per pass. Generation mutates the module, so
+        # decode again before starting its clock. Never time setup or drop.
+        let lw = reader_lower()
+        let start = 0
+        let stop = 0
+        let rc = 0
+        if codegen:
+            rc = read_cflib(data, &mut lw)
+            if rc == 0:
+                start = bench_ns(&mut ts)
+                lw.generate_code(False)
+                stop = bench_ns(&mut ts)
+        else:
+            start = bench_ns(&mut ts)
+            rc = read_cflib(data, &mut lw)
+            stop = bench_ns(&mut ts)
+        if rc != 0 or lw.lib.nf == 0 or (expected > 0 and lw.lib.nf != expected):
+            say(f"{name} decode failed rc={rc} functions={lw.lib.nf}\n")
+            return False
+        if codegen and (lw.mc_err != 0 or lw.ver_err != 0 or lw.mc.a.c.n == 0):
+            say(f"{name} codegen failed mc={lw.mc_err} verify={lw.ver_err}\n")
+            return False
+        if start < 0 or stop <= start:
+            say("invalid monotonic clock reading\n")
+            return False
+        let actual = bench_check(&lw, codegen)
+        if i == 0:
+            check = actual
+            continue
+        if actual != check:
+            say(f"{name} {phase} pass={i} check={actual} expected={check}\n")
+            return False
+        elapsed += stop - start
+        if i % passes == 0:
+            say(f"case={name} bytes={data.n} functions={lw.lib.nf} insts={lw.lib.ni} phase={phase} code_bytes={lw.mc.a.c.n} sample={i // passes} passes={passes} total_ns={elapsed} ns_per_pass={elapsed // passes} check={check}\n")
+            elapsed = 0
+    return True
+
+def bench(name: &str, data: &Txt, expected: int, decodes: int, generations: int) -> bool:
+    if data.n <= 0:
+        say(f"{name} missing or empty input\n")
+        return False
+    return series(name, data, expected, decodes, False) and series(name, data, expected, generations, True)
+
+def examples(decodes: int, generations: int) -> bool:
+    let small = "def triple(v: int) -> int:\n    return v * 3\n\nc def scale(v: int) -> int:\n    return triple(v) + 7\n"
+    if not bench("portable2", &build_portable_ast(parse_flat(small), 0), 2, decodes, generations):
+        return False
+    let big = new_txt()
+    for i in 0..256:
+        big.put(&f"c def mix{i}(v: int) -> int:\n    let x = v * {i + 3} + {i}\n    if x < v:\n        return x ^ v\n    return x + v\n\n")
+    if not bench("portable256", &build_portable_ast(parse_flat(txt_str(&big)), 0), 256, decodes, generations):
+        return False
+    let src = "let calls = 0\n\nc def record(v: int) -> int:\n    calls += 1\n    let s = f\"value={v}\"\n    return len(s) + calls\n"
+    return bench("runtime", &build_runtime_lib(bytes_of_str(&src), len(src), 0, ""), 0, decodes, generations)
+
+def pass_count(w: &Txt) -> int:
+    if w.n == 0:
+        return -1
+    let n = 0
+    for i in 0..w.n:
+        if w.b[i] < '0' or w.b[i] > '9':
+            return -1
+        n = n * 10 + w.b[i] - '0'
+        if n > 1000000:
+            return -1
+    return n
+
+def main() -> int:
+    let args = read_args()
+    let decodes = 100
+    let generations = 10
+    if args.n >= 3:
+        decodes = pass_count(&args.get(1))
+        generations = pass_count(&args.get(2))
+    if args.n < 1 or args.n == 2 or decodes < 0 or generations < 0 or decodes + generations == 0:
+        say("usage: bench_cflib [decode_passes codegen_passes [file...]] (0 skips a phase)\n")
+        return 2
+    if args.n <= 3:
+        if not examples(decodes, generations):
+            return 1
+    for i in 3..args.n:
+        let path = args.get(i)
+        if not bench(&txt_str(&path), &read_file(&path), 0, decodes, generations):
+            return 1
+    return 0

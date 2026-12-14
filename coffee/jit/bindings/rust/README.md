@@ -39,7 +39,8 @@ fn example(exe: &Path, sample: &[u8]) -> Result<()> {
 
 ## Trusted code in the host
 
-Use `Context::new()?` and `unsafe { ctx.load(cir)? }` only with trusted CIR.
+Use `Context::new()?` and `unsafe { ctx.load(data)? }` only with trusted
+`.cflib` bytes.
 The unsafe methods `call_i64` and `call_void` check signatures before execution.
 The caller must ensure the resolved code is memory-safe for the inputs,
 supports concurrent use and returns normally. A plugin can crash or exit
@@ -48,7 +49,9 @@ slice and 1 to 16 workers.
 
 Share a context by reference or via `Arc`. A successful `replace` returns a new
 module and retires the old one. Keep imported ABIs stable. Call `unload` on
-the old handle to release it. A failed replacement leaves the old bindings
+the old handle to release it. `ctx.swap(old, &data)?` reclaims the old mapping
+before returning a new handle. End all uses of its addresses before swapping.
+A failed replacement leaves the old bindings
 intact. Busy operations return -6, except `unload` returns -2 for contention
 or remaining imports. Retry after the conflict clears. `close` releases all
 modules and `Drop` closes an open context. Stale and foreign handles fail
@@ -62,13 +65,13 @@ status and diagnostic. For process calls, -5 indicates a signal or trap,
 ## Offline integration tests
 
 Run the [shared host tests](../README.md#run-the-integration-tests) first to prepare
-the archive, worker and CIR fixtures. For Rust only, start at the repository root.
+the archive, worker and `.cflib` fixtures. For Rust only, start at the repository root.
 
 ```sh
 fixture="$PWD/coffee/jit/target/test/test_embed"
 export CFJIT_LIB_DIR="$fixture/lib" CFJIT_BIN="$fixture/cfjit"
-export CFJIT_PLUGIN="$fixture/plugin.cir" CFJIT_SAMPLE="$fixture/sample.cir"
-export CFJIT_IMPORT="$fixture/ema1.cir"
+export CFJIT_PLUGIN="$fixture/plugin.cflib" CFJIT_SAMPLE="$fixture/sample.cflib"
+export CFJIT_IMPORT="$fixture/ema1.cflib"
 export CARGO_TARGET_DIR="$PWD/target/cfjit-rust"
 export TMPDIR="$CARGO_TARGET_DIR/work" TMP="$CARGO_TARGET_DIR/work" TEMP="$CARGO_TARGET_DIR/work"
 mkdir -p "$TMPDIR"

@@ -1,4 +1,4 @@
-/* Linux POSIX library. Usage: ./modes ./cfjit sample.cir plugin.cir ema1.cir */
+/* Linux POSIX library. Usage: ./modes ./cfjit sample.cflib plugin.cflib ema1.cflib */
 #define _POSIX_C_SOURCE 200809L
 #include "cfjit.h"
 #include <dirent.h>

@@ -56,6 +56,20 @@ fn checked_entries_and_map() -> Result<()> {
 }
 
 #[test]
+fn swap_reclaims_only_on_success() -> Result<()> {
+    let ctx = Context::new()?;
+    unsafe {
+        let old = ctx.load(&fixture("CFJIT_PLUGIN"))?;
+        fails(ctx.swap(old, b"bad"), -1);
+        assert_eq!(ctx.call_i64("bump", &[3])?, 3);
+        let new = ctx.swap(old, &fixture("CFJIT_SAMPLE"))?;
+        fails(ctx.unload(old), -1);
+        assert_eq!(ctx.call_i64("two", &[40, 2])?, 42);
+        ctx.unload(new)
+    }
+}
+
+#[test]
 fn replace_unload_close_and_reuse() -> Result<()> {
     let ctx = Context::new()?;
     let other = Context::new()?;

@@ -84,8 +84,12 @@ options for each workflow.
   [Module imports](../../SYNTAX.md#module-imports).
 - **Compiler options.** The current compiler omits `--static-lib`, `--jit`,
   `--emit-llvm`, `--emit-bc`, `--emit-ast` and `--show-memory`. For
-  just-in-time execution, [`tea jit`](../reference/tea.md#tea-jit) runs
-  `coffee2 --emit-cir` and then passes the resulting module to `cfjit`.
+  just-in-time execution, [`tea jit`](../reference/tea.md#tea-jit) uses
+  `coffee2 --emit-lib=runtime` to build a `.cflib` for the target OS and
+  passes it to `cfjit`. Use `--emit-lib` to package self-contained integer
+  functions in a [portable library](../architecture/cflib.md). Both compiler
+  modes write `foo.cflib` for `foo.cf` by default. The CFL2 header identifies
+  the library type.
 - **Runtime checks.** The compiler emits no checks for arithmetic overflow
   or division by zero. Out-of-bounds indexing still traps.
 - **Project commands.** Tea now handles the project workflows formerly

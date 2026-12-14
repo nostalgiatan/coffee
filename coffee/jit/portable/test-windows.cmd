@@ -2,7 +2,7 @@
 setlocal
 rem Run in an ARM64 MSVC developer prompt. Build beside the input object.
 if "%~3"=="" (
-    echo usage: test-windows.cmd cfjit.aarch64-windows.o first.cir second.cir 1>&2
+    echo usage: test-windows.cmd cfjit.aarch64-windows.o first.cflib second.cflib 1>&2
     exit /b 2
 )
 set "out=%~dp1"

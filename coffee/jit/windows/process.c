@@ -11,7 +11,7 @@ enum { REQUEST = 0x43464a57, RETURNED = 1, SYSTEM_ERROR = 16 };
 typedef struct {
     int64_t tag, status, value;
     int64_t argc, is_void, args[8], n;
-    char bytes[]; /* packed CIR followed by the NUL-terminated export */
+    char bytes[]; /* packed .cflib bytes followed by the NUL-terminated export */
 } Request;
 
 extern int64_t cfjit_worker_invoke(const void *, int64_t, const char *,

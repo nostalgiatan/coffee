@@ -9,8 +9,8 @@ if [[ ! -f "$fixture/status" || $(<"$fixture/status") != 0 ]]; then
     exit 1
 fi
 export CFJIT_LIB_DIR="$fixture/lib" CFJIT_BIN="$fixture/cfjit"
-export CFJIT_SAMPLE="$fixture/sample.cir" CFJIT_PLUGIN="$fixture/plugin.cir"
-export CFJIT_IMPORT="$fixture/ema1.cir"
+export CFJIT_SAMPLE="$fixture/sample.cflib" CFJIT_PLUGIN="$fixture/plugin.cflib"
+export CFJIT_IMPORT="$fixture/ema1.cflib"
 work=$(mktemp -d "$jit/target/bindings.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 export TMPDIR="$work" TMP="$work" TEMP="$work"

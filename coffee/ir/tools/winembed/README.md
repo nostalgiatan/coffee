@@ -23,7 +23,7 @@ gcc host.c libcf_embed.a -o host_static.exe
 
 - `cf_dot3` 接收交错的三个 `int64_t` 与三个 `double`。Win64 上请勿把 64 位整数声明为 `long`。
 - `cf_clamp_i64` 只在返回 `CF_OK` 时写入结果。调用方提供有效的、可写的 `int64_t` 地址，并持有这块内存。空指针返回 `CF_NULL_RESULT`，上下限倒置返回 `CF_INVALID_RANGE`。
-- 示例不跨语言传递 Coffee 的字符串、容器或所有权。它不提供插件隔离，也不能在 Windows 中动态编译 CIR。
+- 示例不跨语言传递 Coffee 的字符串、容器或所有权。它不提供插件隔离，也不能在 Windows 中动态编译 CFL2。
 
 ## 在 Linux 上从源码重建
 

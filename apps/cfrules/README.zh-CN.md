@@ -13,9 +13,9 @@
 
 ```bash
 tea build -j 1
-coffee2 examples/standard.cf --emit-cir --verify -j 1 -o target/current.cir
-coffee2 examples/holiday.cf --emit-cir --verify -j 1 -o target/holiday.cir
-target/build/cfrules --rule target/current.cir --port 18080 &
+coffee2 examples/standard.cf --emit-lib=runtime --verify -j 1 -o target/current.cflib
+coffee2 examples/holiday.cf --emit-lib=runtime --verify -j 1 -o target/holiday.cflib
+target/build/cfrules --rule target/current.cflib --port 18080 &
 pid=$!
 ```
 
@@ -32,7 +32,7 @@ curl -q --noproxy '*' -fsS --data-binary 3000 "$base/eval"
 替换原路径下的文件，再向服务发送信号。
 
 ```bash
-mv target/holiday.cir target/current.cir
+mv target/holiday.cflib target/current.cflib
 kill -HUP "$pid"
 ```
 
@@ -49,7 +49,7 @@ wait "$pid"
 
 ## 规则加载与服务生命周期
 
-在非空且不超过 1 MiB 的 Linux CIR 文件中导出 `c def rule(x: int) -> int`。
+在非空且不超过 1 MiB 的 Linux CFL2 文件中导出 `c def rule(x: int) -> int`。
 [加载器](src/rules.cf)创建独立的 JIT 上下文，调用 `rule(0)` 探测规则。
 正常返回任意整数即可通过。启动时必须有有效规则。收到 `SIGHUP` 后，
 如果加载或探测失败，服务会记录原因并沿用当前代的规则。修复文件后

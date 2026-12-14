@@ -7,7 +7,7 @@
 ## Portable libraries
 
 On Linux, `tea build --lib` emits `target/build/<package>.cflib` for
-[self-contained integer functions](../architecture/cflib.md). To use a
+[self-contained functions with scalar results and optional integer borrows](../architecture/cflib.md). To use a
 file without its source, declare it under `[dependencies]`.
 
 ```toml
@@ -105,7 +105,7 @@ This reference describes Linux unless it says otherwise. The
 | [`test`](#tea-test) | Run the tests in `tests/` or select individual files. |
 | [`build`](#tea-build-and-tea-run) | Compile the entry from `coffee.toml` to `target/build/<package>`. |
 | [`run`](#tea-build-and-tea-run) | Build and run the program, passing it the arguments after `--`. |
-| [`jit`](#tea-jit) | Produce a `.cir` module with `coffee2 --emit-cir`, then generate and run machine code in memory with `cfjit`. |
+| [`jit`](#tea-jit) | Produce a `.cflib` module with `coffee2 --emit-lib=runtime`, then generate and run machine code in memory with `cfjit`. |
 | [`prof`](#tea-prof) | Sample a native program or JIT-generated code with `cfprof`. |
 
 <a id="新项目"></a>
@@ -619,7 +619,7 @@ stacks and put program arguments after `--`.
 
 - **Native mode** adds `--static` and writes the line table to
   `target/prof/<stem>.lines`.
-- **JIT mode** uses `cfjit --lines` to produce the `.cir.lines` file.
+- **JIT mode** uses `cfjit --lines` to produce the `.cflib.lines` file.
   The profiler creates a fresh `target/prof/jit-<pid>.map` for each
   run. It stops if the path already exists and removes the map it
   created after sampling.
@@ -636,13 +636,13 @@ tea jit [file.cf] [-I dir]... [--compiler path] [--jit path] [--target name] [--
 ```
 
 Omit the file to use `[build] main`. Tea writes the module to
-`target/jit/<stem>.cir`. Use `--no-run` to stop after preparing the
+`target/jit/<stem>.cflib`. Use `--no-run` to stop after preparing the
 module. Pass program arguments after `--`.
 
-`--emit-cir` bypasses the native link manifest. Tea uses the adjacent
-`.cir.inputs` file to check the working directory, the full compiler
+`--emit-lib=runtime` bypasses the native link manifest. Tea uses the adjacent
+`.cflib.inputs` file to check the working directory, the full compiler
 command (including the entry, ordered search paths and target), the
-compiler contents, the entry file and the CIR contents. It also checks
+compiler contents, the entry file and the CFL2 contents. It also checks
 the paths and contents of `.cf` and `.cfc` files under the entry directory,
 search directories and default `library/std/src`.
 

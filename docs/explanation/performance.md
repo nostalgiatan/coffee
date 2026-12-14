@@ -2,6 +2,68 @@
 
 <a id="coffee-编译器性能实测"></a>
 
+<a id="cfl2"></a>
+
+## Binary library cost · 2026-12-14
+
+The [benchmark](../../coffee/ir/tools/bench_cflib.cf) builds three `-O0`
+inputs in memory and measures decoding separately from machine code
+generation. Run from the repository root on Linux x86-64 with matching
+tools on `PATH` and a writable directory on the project disk.
+
+```bash
+mkdir -p target/measure
+inc=()
+for pkg in driver ir ld own types sema parser lexer; do
+    inc+=(-I "coffee/$pkg/src")
+done
+coffee2 coffee/ir/tools/bench_cflib.cf "${inc[@]}" -j 1 --verify --no-cc -o target/measure/bench
+taskset -c 7 target/measure/bench 100 10
+```
+
+The comparison used `87b07fc` as baseline and the same harness with
+its original reader, writer and lower constructor. Order was old, new,
+new, old on CPU 7. Medians cover ten samples per cell. Each series drops
+one warmup and averages 100 decodes or ten generations per sample.
+A fresh destination is created outside the timer. The generation timer
+starts after decoding. Output fingerprints are checked after timing.
+
+| Input | File bytes, old → CFL2 | Decode µs | Generate µs |
+|---|---:|---:|---:|
+| 2 portable functions | 209 → 155 | 8.87 → 6.52 | 11.39 → 8.40 |
+| 256 portable exports | 75,989 → 56,787 | 1,429.74 → 1,227.66 | 2,357.63 → 2,281.24 |
+| Global counter with string interpolation | 150,628 → 11,574 | 1,124.81 → 93.10 | 4,877.71 → 343.79 |
+
+Both portable cases retained their instruction and machine code
+fingerprints. Generated code stayed at 47 and 16,660 bytes respectively.
+The runtime example retained ten of 80 functions after helper pruning.
+Its reduction includes doing less work. The measurements combine codec,
+storage and reachability changes. They exclude disk I/O, linking and
+execution. A second runtime example, [scale](../architecture/examples/cflib/scale.cf),
+fell from 74,578 to 726 bytes. Its portable and runtime variants both
+returned 40 for `scale(11)` through a worker.
+
+The full compiler grew from 1,738,960 to 1,750,240 bytes and the standalone
+JIT from 483,376 to 488,080 bytes. The current native-only compiler is
+1,475,160 bytes.
+
+For the compiler comparison both tools built the `87b07fc` source on
+the same CPU with `--static -j 1 --time`. Four paired runs alternated
+the first tool. The edit changed the usage exit code from 2 to 3 and
+the restore reverted it. Each rebuilt exactly one unit. Outputs for
+the same input matched byte for byte across tools.
+
+| Median wall time | Previous | Current |
+|---|---:|---:|
+| Full | 1,542.0 ms | 1,556.4 ms |
+| Empty incremental cache | 2,100.3 ms | 2,099.3 ms |
+| Unchanged | 24.8 ms | 24.9 ms |
+| Edit | 162.6 ms | 162.5 ms |
+| Restore | 161.7 ms | 162.2 ms |
+
+The full-build median rose about 0.9%. This sample shows no material
+improvement to incremental builds. Earlier runs below use other inputs.
+
 ## Reproduce the bootstrap
 
 Start in a clean checkout of the version under test on Linux x86-64 or

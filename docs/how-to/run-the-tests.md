@@ -29,7 +29,7 @@ this guide. The parentheses keep each `cd` local to its command.
 
 ```bash
 # Select several files in one run.
-(cd coffee/ir && tea test --compiler "$W/coffee2" -j 1 tests/test_opt.cf tests/test_cir.cf)
+(cd coffee/ir && tea test --compiler "$W/coffee2" -j 1 tests/test_opt.cf tests/test_cflib.cf)
 # Omit the filenames to run the package's tests/*.cf files.
 (cd coffee/compat && tea test --compiler "$W/coffee2" -j 1)
 (cd coffee/lsp && tea test --compiler "$W/coffee2" -j 1)

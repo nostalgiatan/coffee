@@ -54,6 +54,13 @@ def exercise_cflib() -> void raises Error:
     if not read_file(&txt_of("target/build/sample.cflib")).is("output"):
         raise Error(1, "missing library output")
     absent("target/obj")?
+    # The runtime output uses the entry stem. File includes still key reuse by content.
+    let jit = f"jit --no-run --target aarch64 --compiler {tool}"
+    let runtime_args = f"src/entry.cf\n-I\n{lib}\n--target=aarch64\n-j\n1\n--emit-lib=runtime\n-o\ntarget/jit/entry.cflib\n"
+    check(&jit, 0)?
+    expect_args(&runtime_args)?
+    check(&jit, 0)?
+    absent("argv")?
     check(&f"lsp --locked -I src --server {tool}", 0)?
     expect_args(&f"-I\nsrc\n-I\n{lib}\n")?
     check(&f"build --locked -j 1 --compiler {tool}", 0)?
@@ -64,6 +71,8 @@ def exercise_cflib() -> void raises Error:
     check("pack --deps --to bundle", 1)?
     absent("bundle")?
     put(&lib, "IR\0咖啡!")?
+    check(&jit, 0)?
+    expect_args(&runtime_args)?
     check("lock --check", 1)?
     check(&f"build --locked -j 1 --compiler {tool}", 1)?
     absent("argv")?

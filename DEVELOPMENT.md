@@ -119,7 +119,7 @@ extracted SDK in PowerShell. The tests write new projects under the SDK.
   original file when possible.
 - `lexer → parser → sema → types → own` produces tokens, an AST, resolved
   names, types and ownership checks. [IR](coffee/ir/README.md) lowers to SSA,
-  optimizes functions and modules, and can serialize a [`.cir` object](docs/reference/ir-object.md)
+  optimizes functions and modules, and can serialize a [`.cflib` object](docs/reference/ir-object.md)
   before machine-code generation.
 - x86-64, AArch64 and RV64 backends emit ELF on Linux. The [linker](coffee/ld/README.md)
   handles static links when the bundled runtime and supplied objects suffice.
@@ -133,7 +133,7 @@ extracted SDK in PowerShell. The tests write new projects under the SDK.
   unreachable functions at link time and compacts reachable data in objects
   marked with `.cf_gc1`.
 - [cfjit](coffee/jit/README.md) loads IR and generates native code.
-  `cfjit --worker [--sandbox [--mem=N]] [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]`
+  `cfjit --worker [--sandbox [--mem=N]] [--timeout-ms=N] MODULE.cflib ENTRY i64|void RESULT [ARG ...]`
   invokes a named export with 0–8 signed decimal i64 arguments. Use a fresh
   result path in a private directory. Put options before the module. A named sandbox
   entry cannot use host callbacks or standard streams. On expiry the worker kills and reaps the direct child and exits

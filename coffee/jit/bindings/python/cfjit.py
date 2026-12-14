@@ -1,4 +1,4 @@
-"""Linux POSIX binding for libcfjit. Only use Context with trusted CIR."""
+"""Linux POSIX binding for libcfjit. Only use Context with trusted .cflib modules."""
 
 import ctypes as C
 import os
@@ -24,6 +24,7 @@ _new = _bind("new")
 _close = _bind("close", _i64)
 _load = _bind("load", _i64, C.c_void_p, _i64, *_err)
 _replace = _bind("replace", _i64, _i64, C.c_void_p, _i64, *_err)
+_swap = _bind("swap", _i64, _i64, C.c_void_p, _i64, *_err)
 _unload = _bind("unload", _i64, _i64)
 _call_i64 = _bind("call_i64v", _i64, C.c_char_p, _vec, _i64, _vec, *_err)
 _call_void = _bind("call_void", _i64, C.c_char_p, _vec, _i64, *_err)
@@ -66,10 +67,10 @@ def _name(name):
     return name.encode("utf-8")
 
 
-def _cir(data):
+def _library(data):
     # c_void_p borrows the byte string. Always pass the full binary length.
     if type(data) is not bytes:
-        raise TypeError("CIR must be bytes")
+        raise TypeError(".cflib data must be bytes")
     return data, len(data)
 
 
@@ -116,12 +117,16 @@ class Context:
             self._cleanup.detach()
 
     def load(self, data):
-        """Load trusted CIR and return its module handle."""
-        return _checked(_load, self._open(), *_cir(data))
+        """Load a trusted .cflib and return its module handle."""
+        return _checked(_load, self._open(), *_library(data))
 
     def replace(self, module, data):
         """Return a new handle. The retired module still needs unloading."""
-        return _checked(_replace, self._open(), _integer(module, "module"), *_cir(data))
+        return _checked(_replace, self._open(), _integer(module, "module"), *_library(data))
+
+    def swap(self, module, data):
+        """Replace and reclaim at an idle point. Busy contexts report -6."""
+        return _checked(_swap, self._open(), _integer(module, "module"), *_library(data))
 
     def unload(self, module):
         rc = _unload(self._open(), _integer(module, "module"))
@@ -159,7 +164,7 @@ def _invoke(data, name, args, out, mode, timeout_ms, heap_mb, exe):
     path = os.fsencode(os.environ["CFJIT_BIN"] if exe is None else exe)
     if not path or b"\0" in path:
         raise ValueError("expected a nonempty executable path without NUL")
-    _checked(_run, path, *_cir(data), _name(name), _arguments(args), len(args),
+    _checked(_run, path, *_library(data), _name(name), _arguments(args), len(args),
              out, int(sandbox), timeout_ms, heap_mb)
 
 

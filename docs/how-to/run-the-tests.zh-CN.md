@@ -16,7 +16,7 @@ export PATH="$W:$PATH" TMPDIR="$W" TMP="$W" TEMP="$W"
 
 ```bash
 # 一次选多个文件
-(cd coffee/ir && tea test --compiler "$W/coffee2" -j 1 tests/test_opt.cf tests/test_cir.cf)
+(cd coffee/ir && tea test --compiler "$W/coffee2" -j 1 tests/test_opt.cf tests/test_cflib.cf)
 # 省略文件名，运行该包 tests/*.cf
 (cd coffee/compat && tea test --compiler "$W/coffee2" -j 1)
 (cd coffee/lsp && tea test --compiler "$W/coffee2" -j 1)

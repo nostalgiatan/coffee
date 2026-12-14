@@ -44,8 +44,8 @@ for target in "$@"; do
     for fixture in first second; do
         source="$jit/tests/win64/$fixture.cf"
         if [[ $fixture == first ]]; then source="$here/probe.cf"; fi
-        "$cc" "$source" -I "$jit/tests/win64" --target="$target" -j 1 --verify --emit-cir \
-            -o "$out/$fixture.$target.cir"
+        "$cc" "$source" -I "$jit/tests/win64" --target="$target" -j 1 --verify --emit-lib=runtime \
+            -o "$out/$fixture.$target.cflib"
     done
     echo "Built $out/cfjit.$target.o"
 done

@@ -25,7 +25,7 @@ def load_config(path: str) -> Config raises Error:
 | [ModuleScope.resolve](../../coffee/driver/src/module_scope.cf) | 对展开文本做词法分析，隐式加入标准库后可能再扫描，按绑定重写名字 | 保留绑定到声明的对应关系。内容改变后禁止继续沿用旧字节偏移 |
 | [驱动 main](../../coffee/driver/src/main.cf) | 调用 [parse_bytes_flat](../../coffee/parser/src/parser.cf)，[嵌套类重命名](../../coffee/driver/src/nested.cf)或 [expand_json_calls](../../coffee/driver/src/json_decode.cf) 改写后分别重解析 | 保留原始位置，局部更新调用与名字，只解析新增声明 |
 | [build_txt、build_bytes、prepare](../../coffee/ir/src/drive.cf) | 再复制文本，`prints_numbers` 扫描格式化需求，必要时追加运行时，`prepare` 再从字节解析 | 驱动把已解析的树交给已有的 `prepare_ast`，补齐类提升和运行时注入 |
-| [build_cir_map](../../coffee/ir/src/cirgen.cf) | 另行处理用户函数与运行时重名、数值格式化、最小运行时和变量映射 | 共享源程序的解析结果，单独处理 CIR 所需运行时和映射 |
+| IR 模块输出（[现行运行时库入口](../../coffee/ir/src/cflib_emit.cf)） | 另行处理用户函数与运行时重名、数值格式化、最小运行时和变量映射 | 共享源程序的解析结果，单独处理模块所需的运行时和映射 |
 
 `--emit-flat` 的实际片段展示了重写。原调用的实参和 `?` 保留下来，生成的函数按字段读取。
 

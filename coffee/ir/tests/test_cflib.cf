@@ -1,6 +1,6 @@
 from say import *
 from drive import *
-from cir import *
+from cflib import *
 from libc import fflush of c
 
 def expect(what: int, got: int, want: int) -> int:
@@ -10,7 +10,7 @@ def expect(what: int, got: int, want: int) -> int:
         return 1
     return 0
 
-# The object file made straight from the front end's module, and the one made from its `.cir`:
+# The object file made straight from the front end's module, and the one made from its `.cflib`:
 # 0 when they are the same bytes, 1 when not, 2 when the module did not lower, 3 when the file did not read
 def round_trip(src: str, opt: int) -> int:
     let t = new_tys()
@@ -18,11 +18,11 @@ def round_trip(src: str, opt: int) -> int:
     let lw = module_of(bytes_of_str(&src), len(src), opt, "", &mut t, &mut g)
     if lw.bad > 0:
         return 2
-    let cir = write_cir(&lw, opt)
+    let artifact = write_runtime_lib(&lw, opt)
     lw.generate()
     let direct = lw.object()
     let lw2 = new_lower()
-    if read_cir(&cir, &mut lw2) != 0:
+    if read_cflib(&artifact, &mut lw2) != 0:
         return 3
     lw2.generate()
     let again = lw2.object()
@@ -78,11 +78,11 @@ def main() -> int:
     let g2 = new_globals()
     let src = fib()
     let lw = module_of(bytes_of_str(&src), len(src), 1, "", &mut t2, &mut g2)
-    let cir = write_cir(&lw, 1)
+    let artifact = write_runtime_lib(&lw, 1)
     let lw3 = new_lower()
-    cir.b[cir.n - 3] = cir.b[cir.n - 3] ^ 1
-    m = m + expect(20, read_cir(&cir, &mut lw3), cir_bad_sum())
+    artifact.b[artifact.n - 3] = artifact.b[artifact.n - 3] ^ 1
+    m = m + expect(20, read_cflib(&artifact, &mut lw3), cfl_bad_sum())
     let lw4 = new_lower()
-    cir.b[0] = 0
-    m = m + expect(21, read_cir(&cir, &mut lw4), cir_bad_magic())
+    artifact.b[0] = 0
+    m = m + expect(21, read_cflib(&artifact, &mut lw4), cfl_bad_magic())
     return m

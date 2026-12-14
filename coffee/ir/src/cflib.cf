@@ -1,41 +1,41 @@
-# The IR object (`.cir`): a lowered module written as bytes and read back, so a backend that
+# The IR object (`.cflib`): a lowered module written as bytes and read back, so a backend that
 # has no front end can generate code from it. The format is in docs/reference/ir-object.md.
 #
-# `write_cir` takes the functions of a `Lower` as they are in its `Lib` (those of other files,
-# kept only for inlining, are left out); `read_cir` fills a fresh `Lower` with them, after which
+# `write_runtime_lib` takes the functions of a `Lower` as they are in its `Lib` (those of other files,
+# kept only for inlining, are left out); `read_cflib` fills a fresh `Lower` with them, after which
 # `generate` and `object` work as if the front end had run.
 from lower import *
 from portable_ir import *
 
-# error codes of `read_cir`
-def cir_bad_magic() -> int:
+# error codes of `read_cflib`
+def cfl_bad_magic() -> int:
     return 1
 
-def cir_bad_sum() -> int:
+def cfl_bad_sum() -> int:
     return 2
 
-def cir_bad_section() -> int:
+def cfl_bad_section() -> int:
     return 3
 
-def cir_bad_range() -> int:
+def cfl_bad_range() -> int:
     return 4
 
-def cir_bad_target() -> int:
+def cfl_bad_target() -> int:
     return 5
 
-def cir_bad_syscall() -> int:
+def cfl_bad_syscall() -> int:
     return 6
 
 # Bit 0 is optimization. Bits 1..3 select the host runtime. The target
 # CPU is chosen by the host when it lowers portable IR to machine code.
-def cir_os_mask() -> int:
+def cfl_os_mask() -> int:
     return 14
 
-def cir_os_flag() -> int:
+def cfl_os_flag() -> int:
     return target_os << 1
 
 # The lowering of syscall() interns this reserved linker symbol in NAME.
-def cir_forbidden_syscall(lw: &Lower) -> bool:
+def cfl_forbidden_syscall(lw: &Lower) -> bool:
     return target_os != os_linux() and lw.names.find(&txt_word("cf_syscall")) >= 0
 
 # ---- writing -------------------------------------------------------------
@@ -55,28 +55,55 @@ def put_u32(t: &mut Txt, v: int) -> void:
     for k in 0..4:
         t.put_byte((v >> (8 * k)) & 255)
 
-def put_tag(t: &mut Txt, s: &str) -> void:
-    for k in 0..4:
-        t.put_byte(ch(s, k))
-
-# `n` values of `c` from `from`: mode 0 as they are, 1 minus their own index, 2 minus the one before.
+# Dense values use zigzag varints, absolute (0) or index-relative (1).
+# For sparse columns a mask per eight rows skips the standard value,
+# either the previous row (2), -1 (3) or zero (4).
 def put_col(t: &mut Txt, c: &buf<int>, from: int, n: int, mode: int) -> void:
-    let prev = 0
-    for k in 0..n:
-        let v = c[from + k]
-        if mode == 1:
-            put_var(t, v - k)
-        elif mode == 2:
-            put_var(t, v - prev)
-            prev = v
-        else:
+    if mode < 2:
+        for k in 0..n:
+            let v = c[from + k]
+            if mode == 1:
+                v -= k
             put_var(t, v)
+        return
+    let base = 0
+    if mode == 3:
+        base = -1
+    let i = 0
+    while i < n:
+        let at = t.n
+        t.put_byte(0)
+        let mask = 0
+        let end = i + 8
+        if end > n:
+            end = n
+        while i < end:
+            let v = c[from + i]
+            if v != base:
+                mask = mask | (1 << (i & 7))
+                if mode == 2:
+                    put_var(t, v - base)
+                    base = v
+                else:
+                    put_var(t, v)
+            i += 1
+        t.b[at] = mask
 
-def fnv(t: &Txt, from: int) -> int:
-    let h = 2166136261
-    for k in from..t.n:
-        h = ((h ^ t.b[k]) * 16777619) & 4294967295
-    return h
+# All offsets are relative to the start of this file. Fix them up only
+# after their target has been written. No temporary section buffers.
+def cfl_patch(t: &mut Txt, at: int, value: int) -> void:
+    for k in 0..4:
+        t.b[at + k] = (value >> (8 * k)) & 255
+
+def cfl_start(count: int) -> Txt:
+    let out = txt_word("CFL2")
+    put_u32(&mut out, 0)
+    put_u32(&mut out, count)
+    return out
+
+def cfl_finish(t: &mut Txt) -> void:
+    let sum = cfl_sum(t)
+    cfl_patch(t, 4, sum)
 
 def put_names(t: &mut Txt, nm: &Names) -> void:
     put_var(t, nm.cnt)
@@ -95,10 +122,25 @@ def put_reps(t: &mut Txt, rs: &Reps) -> void:
 def put_funs(t: &mut Txt, lw: &Lower) -> void:
     let lib = &lw.lib
     let count = 0
+    let ni = 0
+    let nb = 0
+    let ne = 0
+    let np = 0
+    let nn = 0
     for n in 0..lib.nf:
         if lw.ext_slot[n] == 0:
-            count = count + 1
+            count += 1
+            ni += lib.f_ni[n]
+            nb += lib.f_nb[n]
+            ne += lib.f_ne[n]
+            np += lib.f_np[n]
+            nn += lib.f_nn[n]
     put_var(t, count)
+    put_var(t, ni)
+    put_var(t, nb)
+    put_var(t, ne)
+    put_var(t, np)
+    put_var(t, nn)
     for n in 0..lib.nf:
         if lw.ext_slot[n] != 0:
             continue
@@ -118,16 +160,16 @@ def put_fun_record(t: &mut Txt, lib: &Lib, n: int) -> void:
     let ni = lib.f_ni[n]
     put_col(t, &lib.op, i0, ni, 0)
     put_col(t, &lib.rep, i0, ni, 0)
-    put_col(t, &lib.ty, i0, ni, 0)
+    put_col(t, &lib.ty, i0, ni, 3)
     put_col(t, &lib.a, i0, ni, 0)
-    put_col(t, &lib.b, i0, ni, 0)
-    put_col(t, &lib.c, i0, ni, 0)
-    put_col(t, &lib.aux, i0, ni, 0)
+    put_col(t, &lib.b, i0, ni, 3)
+    put_col(t, &lib.c, i0, ni, 3)
+    put_col(t, &lib.aux, i0, ni, 4)
     put_col(t, &lib.nx, i0, ni, 1)
     put_col(t, &lib.pv, i0, ni, 1)
     put_col(t, &lib.uses, i0, ni, 0)
     put_col(t, &lib.ln, i0, ni, 2)
-    put_col(t, &lib.fwd, i0, ni, 0)
+    put_col(t, &lib.fwd, i0, ni, 3)
     put_col(t, &lib.blk, i0, ni, 2)
     let b0 = lib.f_b0[n]
     let nb = lib.f_nb[n]
@@ -144,47 +186,33 @@ def put_fun_record(t: &mut Txt, lib: &Lib, n: int) -> void:
     put_col(t, &lib.eargn, e0, ne, 0)
     put_col(t, &lib.pool, lib.f_p0[n], lib.f_np[n], 0)
 
-# The module of `lw` as a `.cir` file. The target owns the OS bit.
-def write_cir(lw: &Lower, flags: int) -> Txt:
-    if cir_forbidden_syscall(lw):
-        say("error: non-Linux CIR does not support syscall() (cf_syscall)\n")
+# The module of `lw` as a `.cflib` file. The target owns the OS bit.
+def write_runtime_lib(lw: &Lower, flags: int) -> Txt:
+    if cfl_forbidden_syscall(lw):
+        say("error: non-Linux CFL2 does not support syscall() (cf_syscall)\n")
         return new_txt()
-    let s_nm = new_txt()
-    put_names(&mut s_nm, &lw.names)
-    let s_rp = new_txt()
-    put_reps(&mut s_rp, &lw.rs)
-    let s_st = new_txt()
-    put_var(&mut s_st, lw.sbytes.n)
-    s_st.put_all(&lw.sbytes)
-    let s_gl = new_txt()
-    put_var(&mut s_gl, lw.gl_n)
+    # A zero export-directory count denotes a runtime-bound library.
+    let out = cfl_start(0)
+    out.put_byte((flags & 1) | cfl_os_flag())
+    for k in 0..4:
+        put_u32(&mut out, 0)
+    put_names(&mut out, &lw.names)
+    let reps = out.n
+    cfl_patch(&mut out, 13, reps)
+    put_reps(&mut out, &lw.rs)
+    let strings = out.n
+    cfl_patch(&mut out, 17, strings)
+    out.put_all(&lw.sbytes)
+    let globals = out.n
+    cfl_patch(&mut out, 21, globals)
+    put_var(&mut out, lw.gl_n)
     for k in 0..lw.gl_n:
-        put_var(&mut s_gl, lw.gl_name[k])
-        put_var(&mut s_gl, lw.gl_size[k])
-    let s_fu = new_txt()
-    put_funs(&mut s_fu, lw)
-    let body = new_txt()
-    body.put_all(&s_nm)
-    body.put_all(&s_rp)
-    body.put_all(&s_st)
-    body.put_all(&s_gl)
-    body.put_all(&s_fu)
-    let out = new_txt()
-    put_tag(&mut out, "CIR1")
-    put_var(&mut out, (flags & ~cir_os_mask()) | cir_os_flag())
-    put_var(&mut out, 5)
-    put_tag(&mut out, "NAME")
-    put_var(&mut out, s_nm.n)
-    put_tag(&mut out, "REPS")
-    put_var(&mut out, s_rp.n)
-    put_tag(&mut out, "STRS")
-    put_var(&mut out, s_st.n)
-    put_tag(&mut out, "GLOB")
-    put_var(&mut out, s_gl.n)
-    put_tag(&mut out, "FUNS")
-    put_var(&mut out, s_fu.n)
-    put_u32(&mut out, fnv(&body, 0))
-    out.put_all(&body)
+        put_var(&mut out, lw.gl_name[k])
+        put_var(&mut out, lw.gl_size[k])
+    let functions = out.n
+    cfl_patch(&mut out, 25, functions)
+    put_funs(&mut out, lw)
+    cfl_finish(&mut out)
     return out
 
 # ---- reading -------------------------------------------------------------
@@ -216,14 +244,13 @@ class Rd:
             let b = self.byte(t)
             if self.bad != 0:
                 return 0
-            if sh < 64:
-                u = u | ((b & 127) << sh)
+            if sh > 63 or (sh == 63 and b > 1) or (sh > 0 and b == 0):
+                self.bad = 1
+                return 0
+            u = u | ((b & 127) << sh)
             if b < 128:
                 break
             sh = sh + 7
-            if sh > 70:
-                self.bad = 1
-                return 0
         return ((u >> 1) & 9223372036854775807) ^ (0 - (u & 1))
 
     def left(self) -> int:
@@ -237,41 +264,43 @@ class Rd:
             return 0
         return n
 
-def get_u32(t: &Txt, at: int) -> int:
-    let v = 0
-    for k in 0..4:
-        v = v | (t.b[at + k] << (8 * k))
-    return v
-
-def tag_of(t: &Txt, at: int) -> int:
-    return get_u32(t, at)
-
-def tag_val(s: &str) -> int:
-    let v = 0
-    for k in 0..4:
-        v = v | (ch(s, k) << (8 * k))
-    return v
-
-# Reads `n` values into `c` from `to`; the inverse of `put_col`.
 def get_col(r: &mut Rd, t: &Txt, c: &mut buf<int>, to: int, n: int, mode: int) -> void:
-    let prev = 0
-    for k in 0..n:
-        let v = 0
-        if r.at < r.end and t.b[r.at] < 128:
-            # one byte, the usual case, without the call
-            let b0 = t.b[r.at]
-            r.at = r.at + 1
-            v = (b0 >> 1) ^ (0 - (b0 & 1))
-        else:
-            v = r.var(t)
-        if mode == 1:
-            v = v + k
-        elif mode == 2:
-            v = v + prev
-            prev = v
-        c[to + k] = v
+    if mode < 2:
+        for k in 0..n:
+            let v = 0
+            if r.at < r.end and t.b[r.at] < 128:
+                let b = t.b[r.at]
+                r.at += 1
+                v = (b >> 1) ^ (0 - (b & 1))
+            else:
+                v = r.var(t)
+            if mode == 1:
+                v += k
+            c[to + k] = v
+        return
+    let base = 0
+    if mode == 3:
+        base = -1
+    let i = 0
+    while i < n:
+        let mask = r.byte(t)
+        let end = i + 8
+        if end > n:
+            end = n
+            if mask >> (n - i) != 0:
+                r.bad = 1
+                return
+        while i < end:
+            let value = base
+            if (mask & 1) != 0:
+                value = r.var(t)
+                if mode == 2:
+                    value += base
+                    base = value
+            c[to + i] = value
+            mask = mask >> 1
+            i += 1
 
-# Are the `n` values of `c` from `from` each in `lo..hi`?
 def in_range(c: &buf<int>, from: int, n: int, lo: int, hi: int) -> bool:
     for k in 0..n:
         let v = c[from + k]
@@ -292,24 +321,25 @@ def chains_ok(lib: &Lib, i0: int, ni: int, b0: int, nb: int) -> bool:
             i = lib.nx[i0 + i]
     return True
 
-def get_funs(r: &mut Rd, t: &Txt, lw: &mut Lower, nnames: int, nreps: int) -> int:
-    let count = r.count(t, 7)
-    if r.bad != 0:
-        return cir_bad_section()
+def get_funs(r: &mut Rd, t: &Txt, lw: &mut Lower, nnames: int, nreps: int, count: int, fixed: bool) -> int:
     for q in 0..count:
         let id = r.var(t) - 1
         let ret = r.var(t)
-        let ni = r.count(t, 12)
+        let ni = r.count(t, 6)
         let nb = r.count(t, 5)
         let ne = r.count(t, 4)
         let np = r.count(t, 1)
         let nn = r.count(t, 1)
         if r.bad != 0:
-            return cir_bad_section()
+            return cfl_bad_section()
         if id < -1 or id >= nnames or ret < 0 or ret >= 8 + nreps:
-            return cir_bad_range()
-        lw.lib.grow_cols(ni, nb, ne, np, nn)
-        lw.lib.grow_table()
+            return cfl_bad_range()
+        if fixed:
+            if ni > len(lw.lib.op) - lw.lib.ni or nb > len(lw.lib.bfirst) - lw.lib.nb or ne > len(lw.lib.eto) - lw.lib.ne or np > len(lw.lib.pool) - lw.lib.np or nn > len(lw.lib.nm) - lw.lib.nmn:
+                return cfl_bad_section()
+        else:
+            lw.lib.grow_cols(ni, nb, ne, np, nn)
+            lw.lib.grow_table()
         let n = lw.lib.nf
         lw.lib.nf = lw.lib.nf + 1
         lw.lib.f_fx[n] = 0
@@ -331,16 +361,16 @@ def get_funs(r: &mut Rd, t: &Txt, lw: &mut Lower, nnames: int, nreps: int) -> in
         let i0 = lw.lib.ni
         get_col(r, t, &mut lw.lib.op, i0, ni, 0)
         get_col(r, t, &mut lw.lib.rep, i0, ni, 0)
-        get_col(r, t, &mut lw.lib.ty, i0, ni, 0)
+        get_col(r, t, &mut lw.lib.ty, i0, ni, 3)
         get_col(r, t, &mut lw.lib.a, i0, ni, 0)
-        get_col(r, t, &mut lw.lib.b, i0, ni, 0)
-        get_col(r, t, &mut lw.lib.c, i0, ni, 0)
-        get_col(r, t, &mut lw.lib.aux, i0, ni, 0)
+        get_col(r, t, &mut lw.lib.b, i0, ni, 3)
+        get_col(r, t, &mut lw.lib.c, i0, ni, 3)
+        get_col(r, t, &mut lw.lib.aux, i0, ni, 4)
         get_col(r, t, &mut lw.lib.nx, i0, ni, 1)
         get_col(r, t, &mut lw.lib.pv, i0, ni, 1)
         get_col(r, t, &mut lw.lib.uses, i0, ni, 0)
         get_col(r, t, &mut lw.lib.ln, i0, ni, 2)
-        get_col(r, t, &mut lw.lib.fwd, i0, ni, 0)
+        get_col(r, t, &mut lw.lib.fwd, i0, ni, 3)
         get_col(r, t, &mut lw.lib.blk, i0, ni, 2)
         let b0 = lw.lib.nb
         get_col(r, t, &mut lw.lib.bfirst, b0, nb, 0)
@@ -355,11 +385,11 @@ def get_funs(r: &mut Rd, t: &Txt, lw: &mut Lower, nnames: int, nreps: int) -> in
         get_col(r, t, &mut lw.lib.eargn, e0, ne, 0)
         get_col(r, t, &mut lw.lib.pool, lw.lib.np, np, 0)
         if r.bad != 0:
-            return cir_bad_section()
+            return cfl_bad_section()
         # links and blocks stay inside the function; the rest is the verifier's to check
         let ok = in_range(&lw.lib.nx, i0, ni, -1, ni) and in_range(&lw.lib.pv, i0, ni, -1, ni) and in_range(&lw.lib.bfirst, b0, nb, -1, ni) and chains_ok(&lw.lib, i0, ni, b0, nb) and in_range(&lw.lib.blast, b0, nb, -1, ni) and in_range(&lw.lib.efrom, e0, ne, -1, nb) and in_range(&lw.lib.eto, e0, ne, -1, nb)
         if not ok:
-            return cir_bad_range()
+            return cfl_bad_range()
         lw.lib.ni = lw.lib.ni + ni
         lw.lib.nb = lw.lib.nb + nb
         lw.lib.ne = lw.lib.ne + ne
@@ -371,49 +401,25 @@ def get_funs(r: &mut Rd, t: &Txt, lw: &mut Lower, nnames: int, nreps: int) -> in
     return 0
 
 # Puts the module in `t` into `lw`, a fresh `Lower`. 0 when it read, else an error code.
-def read_cir(t: &Txt, lw: &mut Lower) -> int:
-    if is_cflib(t):
+def read_cflib(t: &Txt, lw: &mut Lower) -> int:
+    if t.n < 12 or not is_cflib(t):
+        return cfl_bad_magic()
+    if cfl_word(t, 8) > 0:
         return load_portable(t, lw, &new_txt())
-    if t.n < 8 or tag_of(t, 0) != tag_val("CIR1"):
-        return cir_bad_magic()
-    let h = Rd(at=4, end=t.n, bad=0)
-    let flags = h.var(t)
-    let nsec = h.count(t, 5)
-    if h.bad != 0 or nsec != 5:
-        return cir_bad_section()
-    if (flags & cir_os_mask()) != cir_os_flag():
-        return cir_bad_target()
-    let tags: buf<int> = new_buf(int, 5)
-    let lens: buf<int> = new_buf(int, 5)
-    let total = 0
-    for k in 0..5:
-        if h.left() < 5:
-            return cir_bad_section()
-        tags[k] = tag_of(t, h.at)
-        h.at = h.at + 4
-        lens[k] = h.var(t)
-        if h.bad != 0 or lens[k] < 0:
-            return cir_bad_section()
-        total = total + lens[k]
-    if h.left() != total + 4:
-        return cir_bad_section()
-    if get_u32(t, h.at) != fnv(t, h.at + 4):
-        return cir_bad_sum()
-    let at = h.at + 4
-    let want = new_buf(int, 5)
-    want[0] = tag_val("NAME")
-    want[1] = tag_val("REPS")
-    want[2] = tag_val("STRS")
-    want[3] = tag_val("GLOB")
-    want[4] = tag_val("FUNS")
-    let from: buf<int> = new_buf(int, 5)
-    for k in 0..5:
-        if tags[k] != want[k]:
-            return cir_bad_section()
-        from[k] = at
-        at = at + lens[k]
-    # names
-    let r = Rd(at=from[0], end=from[0] + lens[0], bad=0)
+    if cfl_sum(t) != cfl_word(t, 4):
+        return cfl_bad_sum()
+    if t.n < 29 or t.b[12] > 15:
+        return cfl_bad_section()
+    let flags = t.b[12]
+    if (flags & cfl_os_mask()) != cfl_os_flag():
+        return cfl_bad_target()
+    let reps = cfl_word(t, 13)
+    let strings = cfl_word(t, 17)
+    let globals = cfl_word(t, 21)
+    let functions = cfl_word(t, 25)
+    if reps <= 29 or strings <= reps or globals < strings or functions <= globals or functions >= t.n:
+        return cfl_bad_section()
+    let r = Rd(at=29, end=reps, bad=0)
     let nnames = r.count(t, 1)
     lw.names = new_names()
     for q in 0..nnames:
@@ -422,14 +428,14 @@ def read_cir(t: &Txt, lw: &mut Lower) -> int:
         for k in 0..nl:
             w.put_byte(r.byte(t))
         if r.bad != 0:
-            return cir_bad_section()
+            return cfl_bad_section()
         lw.names.add_bytes(&w)
-    if r.at != r.end:
-        return cir_bad_section()
-    if cir_forbidden_syscall(lw):
-        return cir_bad_syscall()
+    if r.bad != 0 or r.at != r.end:
+        return cfl_bad_section()
+    if cfl_forbidden_syscall(lw):
+        return cfl_bad_syscall()
     # aggregate representations
-    r = Rd(at=from[1], end=from[1] + lens[1], bad=0)
+    r = Rd(at=reps, end=strings, bad=0)
     let nreps = r.count(t, 1)
     lw.rs = new_reps()
     for q in 0..nreps:
@@ -438,34 +444,30 @@ def read_cir(t: &Txt, lw: &mut Lower) -> int:
         for ie in 0..ik:
             items[ie] = r.var(t)
             if items[ie] < 0 or items[ie] >= 8 + q:
-                return cir_bad_range()
+                return cfl_bad_range()
         if r.bad != 0:
-            return cir_bad_section()
+            return cfl_bad_section()
         if lw.rs.agg(&items, ik) != 8 + q:
-            return cir_bad_range()
-    if r.at != r.end:
-        return cir_bad_section()
-    # strings: each is an 8-byte length, the text and a NUL
-    r = Rd(at=from[2], end=from[2] + lens[2], bad=0)
-    let slen = r.count(t, 1)
-    if r.bad != 0:
-        return cir_bad_section()
-    lw.sbytes = new_txt()
-    for q in 0..slen:
-        lw.sbytes.put_byte(r.byte(t))
+            return cfl_bad_range()
+    if r.bad != 0 or r.at != r.end:
+        return cfl_bad_section()
+    # Length-prefixed literal data can be copied as a single span.
+    let slen = globals - strings
+    lw.sbytes = Txt(b=new_buf(int, slen), n=slen)
+    cp_ints(int(buf_ptr(lw.sbytes.b)), 0, int(buf_ptr(t.b)), strings, slen)
     let off = 0
     while off < slen:
         if off + 9 > slen:
-            return cir_bad_range()
+            return cfl_bad_range()
         let sl = 0
         for sb in 0..8:
             sl = sl | (lw.sbytes.b[off + sb] << (8 * sb))
-        if sl < 0 or off + 9 + sl > slen:
-            return cir_bad_range()
+        if sl < 0 or sl > slen - off - 9 or lw.sbytes.b[off + 8 + sl] != 0:
+            return cfl_bad_range()
         g_add_str(&mut lw.mc, off + 8)
         off = off + 9 + sl
     # globals
-    r = Rd(at=from[3], end=from[3] + lens[3], bad=0)
+    r = Rd(at=globals, end=functions, bad=0)
     let ng = r.count(t, 2)
     lw.gl_name = new_buf(int, ng + 1)
     lw.gl_size = new_buf(int, ng + 1)
@@ -473,17 +475,27 @@ def read_cir(t: &Txt, lw: &mut Lower) -> int:
         lw.gl_name[k] = r.var(t)
         lw.gl_size[k] = r.var(t)
         if r.bad != 0 or lw.gl_name[k] < 0 or lw.gl_name[k] >= nnames or lw.gl_size[k] < 0:
-            return cir_bad_range()
+            return cfl_bad_range()
     lw.gl_n = ng
-    if r.at != r.end:
-        return cir_bad_section()
-    # functions
-    r = Rd(at=from[4], end=from[4] + lens[4], bad=0)
-    let fe = get_funs(&mut r, t, lw, nnames, nreps)
+    if r.bad != 0 or r.at != r.end:
+        return cfl_bad_section()
+    # Pre-size each column from live row counts, never producer capacities.
+    r = Rd(at=functions, end=t.n, bad=0)
+    let count = r.count(t, 7)
+    let ni = r.count(t, 6)
+    let nb = r.count(t, 5)
+    let ne = r.count(t, 4)
+    let np = r.count(t, 1)
+    let nn = r.count(t, 1)
+    if r.bad != 0 or count * 7 + ni * 6 + nb * 5 + ne * 4 + np + nn > r.left():
+        return cfl_bad_section()
+    lw.lib = layout_lib(ni, nb, ne, np, nn, count)
+    lw.ext_slot = new_buf(int, count)
+    let fe = get_funs(&mut r, t, lw, nnames, nreps, count, True)
     if fe != 0:
         return fe
-    if r.at != r.end:
-        return cir_bad_section()
+    if r.at != r.end or lw.lib.ni != ni or lw.lib.nb != nb or lw.lib.ne != ne or lw.lib.np != np or lw.lib.nmn != nn:
+        return cfl_bad_section()
     lw.opt = flags & 1
     return 0
 

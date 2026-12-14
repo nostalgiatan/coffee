@@ -1236,19 +1236,20 @@ class Lower:
         self.want_named(n, id)
         return self.f.fnaddr(id)
 
-    # A call through the variable `lv` that holds a function.
     def argument(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, c: int, sig: int, i: int) -> int:
         if t.marked(sig, i):
             return self.ex(t, g, ty, a, c)
         return self.exb(t, g, ty, a, c)
 
     def call_indirect(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, n: int, lv: int) -> int:
-        let sig = self.v_ty[lv]
+        return self.call_pointer(t, g, ty, a, n, self.v_ty[lv], self.var_read(lv))
+
+    # A typed function pointer loaded once, before evaluating the arguments.
+    def call_pointer(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, n: int, sig: int, fv: int) -> int:
         let rr = self.rep(t, g, t.c[sig])
         if rr < 0:
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
-        let fv = self.var_read(lv)
         let pending = self.pending_n
         let vals: buf<int> = new_buf(int, 8)
         let i = 0
@@ -3377,6 +3378,16 @@ class Lower:
         # Resolve on the concrete receiver, including specialized interface calls.
         # Keep the receiver value, but name the method after its declaring class.
         let method = ty.find_member(g, a, row, a.tok[callee], int(Sk.Method))
+        if method == -1 and first == 1:
+            # A concrete field call already has its callback signature. For a
+            # specialized interface call the signature still includes self.
+            let ot = self.strip_refs(t, self.nd(t, ty, o))
+            let off = self.find_field(t, g, a, ot, a.tok[callee])
+            let cb = self.fty
+            if off >= 0 and t.kind[cb] == int(Ty.Fn):
+                if (a.pd[callee] == 2 and sig == cb) or (a.pd[callee] != 2 and ty.same_method_signature(t, sig, cb, True)):
+                    let fv = self.f.load(int(Rp.Ptr), -1, self.f.field(recv, off))
+                    return self.call_pointer(t, g, ty, a, n, cb, fv)
         if method < 0:
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
@@ -4091,7 +4102,7 @@ def same_text(a: &Ast, x: int, y: int) -> bool:
     return True
 
 def new_lower() -> Lower:
-    let lw = make_lower()
+    let lw = make_lower(new_lib())
     lw.mc.a.acc.sbx = target_sandbox
     lw.rt_exit = lw.names.add("exit")
     lw.rt_calloc = lw.names.add("calloc")
@@ -4104,5 +4115,10 @@ def new_lower() -> Lower:
     lw.rt_write = lw.names.add("write")
     return lw
 
-def make_lower() -> Lower:
-    return Lower(f=new_fun("", 0), rs=new_reps(), names=new_names(), nstr=0, cd_name=new_buf(int, 8), cd_sig=new_buf(int, 8), cd_var=new_buf(int, 8), cd_n=0, sc=new_syms(), v_rep=new_buf(int, 16), v_ty=new_buf(int, 16), v_slot=new_buf(int, 16), dv_fn=new_buf(int, 16), dv_tid=new_buf(int, 16), dv_slot=new_buf(int, 16), dv_par=new_buf(int, 16), dv_nm=new_buf(int, 16), dv_names=new_txt(), dv_n=0, in_params=False, v_flag=new_buf(int, 16), tmp_v=new_buf(int, 8), tmp_ty=new_buf(int, 8), tmp_n=0, no_own=0, own_st=new_buf(int, 16), own_n=0, ld=new_buf(int, 8), glue_ty=new_buf(int, 8), glue_kind=new_buf(int, 8), glue_n=0, glue_done=0, lay_ty=new_buf(int, 8), lay_off=new_buf(int, 8), lay_n=0, addr=new_names(), scanned=0, fty=0, rt_exit=0, rt_calloc=0, rt_strlen=0, rt_malloc=0, main_fn=False, rt_free=0, rt_strdup=0, rt_memcpy=0, rt_strcmp=0, rt_write=0, or_mark=-1, opt=1, mc=new_gen(), sbytes=new_txt(), mc_err=0, ver_err=0, lib=new_lib(), cur_id=-1, fc_gn=-1, fc_gen=-1, ch_len=new_buf(int, 8), ch_at=new_buf(int, 64), fl_len=new_buf(int, 8), fl_from=new_buf(int, 8), fl_pool=new_buf(int, 16), fl_n=0, penv=-1, ue=new_buf(int, 16), iq_node=new_buf(int, 8), iq_env=new_buf(int, 8), iq_cls=new_buf(int, 8), iq_nm=new_buf(int, 8), nf_tok=new_buf(int, 8), nf_node=new_buf(int, 8), nf_id=new_buf(int, 8), nf_n=0, pnm=-1, tag=new_txt(), uses_rt=False, ext_mode=False, ext_slot=new_buf(int, 16), gl_name=new_buf(int, 8), gl_size=new_buf(int, 8), gl_n=0, tailb=-1, tailm=-1, retx=-1, iq_n=0, iq_done=0, lis=-1, error_ty=-1, error_out=-1, rescue=-1, rescue_var=-1, rescue_mark=0, pending_v=new_buf(int, 8), pending_ty=new_buf(int, 8), pending_n=0, nv=0, dk=new_buf(int, 64), dv=new_buf(int, 64), dn=0, sealed=new_buf(int, 16), inc_head=new_buf(int, 16), inc_var=new_buf(int, 16), inc_par=new_buf(int, 16), inc_next=new_buf(int, 16), inc_n=0, pe_head=new_buf(int, 16), pe_next=new_buf(int, 16), pe_cap=new_buf(int, 16), lc=new_buf(int, 8), lb=new_buf(int, 8), nloops=0, ret_ty=0, bad=0, bad_node=-1, bad_copy=False)
+def reader_lower() -> Lower:
+    let lw = make_lower(layout_lib(32, 8, 8, 32, 64, 8))
+    lw.mc.a.acc.sbx = target_sandbox
+    return lw
+
+def make_lower(take storage: Lib) -> Lower:
+    return Lower(f=new_fun("", 0), rs=new_reps(), names=new_names(), nstr=0, cd_name=new_buf(int, 8), cd_sig=new_buf(int, 8), cd_var=new_buf(int, 8), cd_n=0, sc=new_syms(), v_rep=new_buf(int, 16), v_ty=new_buf(int, 16), v_slot=new_buf(int, 16), dv_fn=new_buf(int, 16), dv_tid=new_buf(int, 16), dv_slot=new_buf(int, 16), dv_par=new_buf(int, 16), dv_nm=new_buf(int, 16), dv_names=new_txt(), dv_n=0, in_params=False, v_flag=new_buf(int, 16), tmp_v=new_buf(int, 8), tmp_ty=new_buf(int, 8), tmp_n=0, no_own=0, own_st=new_buf(int, 16), own_n=0, ld=new_buf(int, 8), glue_ty=new_buf(int, 8), glue_kind=new_buf(int, 8), glue_n=0, glue_done=0, lay_ty=new_buf(int, 8), lay_off=new_buf(int, 8), lay_n=0, addr=new_names(), scanned=0, fty=0, rt_exit=0, rt_calloc=0, rt_strlen=0, rt_malloc=0, main_fn=False, rt_free=0, rt_strdup=0, rt_memcpy=0, rt_strcmp=0, rt_write=0, or_mark=-1, opt=1, mc=new_gen(), sbytes=new_txt(), mc_err=0, ver_err=0, lib=storage, cur_id=-1, fc_gn=-1, fc_gen=-1, ch_len=new_buf(int, 8), ch_at=new_buf(int, 64), fl_len=new_buf(int, 8), fl_from=new_buf(int, 8), fl_pool=new_buf(int, 16), fl_n=0, penv=-1, ue=new_buf(int, 16), iq_node=new_buf(int, 8), iq_env=new_buf(int, 8), iq_cls=new_buf(int, 8), iq_nm=new_buf(int, 8), nf_tok=new_buf(int, 8), nf_node=new_buf(int, 8), nf_id=new_buf(int, 8), nf_n=0, pnm=-1, tag=new_txt(), uses_rt=False, ext_mode=False, ext_slot=new_buf(int, 16), gl_name=new_buf(int, 8), gl_size=new_buf(int, 8), gl_n=0, tailb=-1, tailm=-1, retx=-1, iq_n=0, iq_done=0, lis=-1, error_ty=-1, error_out=-1, rescue=-1, rescue_var=-1, rescue_mark=0, pending_v=new_buf(int, 8), pending_ty=new_buf(int, 8), pending_n=0, nv=0, dk=new_buf(int, 64), dv=new_buf(int, 64), dn=0, sealed=new_buf(int, 16), inc_head=new_buf(int, 16), inc_var=new_buf(int, 16), inc_par=new_buf(int, 16), inc_next=new_buf(int, 16), inc_n=0, pe_head=new_buf(int, 16), pe_next=new_buf(int, 16), pe_cap=new_buf(int, 16), lc=new_buf(int, 8), lb=new_buf(int, 8), nloops=0, ret_ty=0, bad=0, bad_node=-1, bad_copy=False)

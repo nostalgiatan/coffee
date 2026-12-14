@@ -1,5 +1,5 @@
 # `tea jit` on a small project written to a scratch directory: it runs the program through
-# `cfjit`, keeps the `.cir` while nothing changed and makes it again when a source did. `tea`,
+# `cfjit`, keeps the `.cflib` while nothing changed and makes it again when a source did. `tea`,
 # `coffee2` and `cfjit` are found through PATH.
 from say import *
 from txt import *
@@ -22,27 +22,29 @@ def main() -> int:
     write_file(&txt_of("jproj/src/main.cf"), &txt_of("from two import *\n\ndef main() -> int:\n    return two() + 40\n"))
     let st = system("cd jproj && tea jit > jit.log 2>&1")
     m = m + expect(1, (st >> 8) & 255, 42)
-    m = m + expect(2, system("test -f jproj/target/jit/main.cir"), 0)
+    m = m + expect(2, system("test -f jproj/target/jit/main.cflib"), 0)
+    # Generate the actual JIT line table without starting a traced child.
+    m += expect(14, system("cd jproj && tea prof --jit --prof true && test -s target/prof/main.cflib.lines"), 0)
     # nothing changed: the same file stays
-    m += expect(3, system("cd jproj && touch -t 200001010000 target/jit/main.cir && cp -p target/jit/main.cir first.cir && tea jit --no-run && test ! target/jit/main.cir -nt first.cir"), 0)
+    m += expect(3, system("cd jproj && touch -t 200001010000 target/jit/main.cflib && cp -p target/jit/main.cflib first.cflib && tea jit --no-run && test ! target/jit/main.cflib -nt first.cflib"), 0)
     # Same length, older mtime, different content.
     write_file(&txt_of("jproj/lib/two.cf"), &txt_of("def two() -> int:\n    return 3\n"))
-    m += expect(7, system("cd jproj && touch -r first.cir lib/two.cf"), 0)
+    m += expect(7, system("cd jproj && touch -r first.cflib lib/two.cf"), 0)
     st = system("cd jproj && tea jit > jit.log 2>&1")
     m = m + expect(4, (st >> 8) & 255, 43)
     # arguments after -- are not options of tea
     st = system("cd jproj && tea jit --no-run -- x > jit.log 2>&1")
     m = m + expect(5, (st >> 8) & 255, 0)
-    write_file(&txt_of("jproj/target/jit/main.cir"), &txt_of("broken"))
+    write_file(&txt_of("jproj/target/jit/main.cflib"), &txt_of("broken"))
     m += expect(8, system("cd jproj && tea jit"), 43 * 256)
     write_file(&txt_of("jproj/src/two.cf"), &txt_of("def two() -> int:\n    return 5\n"))
-    m += expect(9, system("cd jproj && touch -r first.cir src/two.cf src && tea jit"), 45 * 256)
+    m += expect(9, system("cd jproj && touch -r first.cflib src/two.cf src && tea jit"), 45 * 256)
     remove_file(&txt_of("jproj/src/two.cf"))
-    m += expect(10, system("cd jproj && touch -r first.cir src && tea jit"), 43 * 256)
+    m += expect(10, system("cd jproj && touch -r first.cflib src && tea jit"), 43 * 256)
     m += expect(11, system("cd jproj && tea jit --no-run --target aarch64"), 0)
     m += expect(12, system("cd jproj && tea jit"), 43 * 256)
     write_file(&txt_of("jproj/src/main.cf"), &txt_of("def main() -> int:\n    return nope()\n"))
     st = system("cd jproj && tea jit > bad.log 2>&1")
     m = m + expect(6, (st >> 8) & 255, 1)
-    m += expect(13, system("test ! -e jproj/target/jit/main.cir.inputs"), 0)
+    m += expect(13, system("test ! -e jproj/target/jit/main.cflib.inputs"), 0)
     return m

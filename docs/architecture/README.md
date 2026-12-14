@@ -65,13 +65,13 @@ flowchart TD
     E --> K
     K --> L["Optimize and freeze portable IR"]
     L --> M["Target-specific transformations and machine code"]
-    L --> N["CIR and debug maps"]
+    L --> N["CFL2 and debug maps"]
     G --> O["Link in deterministic order"]
     M --> O
     N --> P["Load into the JIT"]
 ```
 
-A normal build can skip CIR generation. The compiler tracks the origins of
+A normal build can skip CFL2 generation. The compiler tracks the origins of
 returned borrows per function or method and caches object files per source
 file. It can reuse an object only if all functions in that object and all
 other dependencies are still valid.

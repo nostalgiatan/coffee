@@ -46,7 +46,9 @@ coffee2 -c header.h [-o output.cfc]
   `--emit-flat` shows the resulting source, including C imports such as
   `from libc import write of c`. See [module lookup](MODULES.md) and
   [source locations in diagnostics](DIAGNOSTICS.md).
-- `--emit-cir` writes an [IR object for the selected runtime](../../docs/reference/ir-object.md).
+- `--emit-lib` publishes a [portable library](../../docs/architecture/cflib.md).
+  `--emit-lib=runtime` writes a [CFL2 module for the selected runtime](../../docs/reference/ir-object.md).
+  Both replace the final `.cf` with `.cflib`. Use separate paths to keep both.
   `--emit-obj` stops at a native object. Linux targets emit ELF, including the
   [restricted scalar objects](../../docs/architecture/scalar-objects.md) described below.
   `--target=x86_64-windows` emits COFF and links supported console programs internally.
@@ -69,7 +71,7 @@ information, verification and output names. The Linux driver reads arguments fro
 The [Win64 build](tools/build-win64.sh) uses the same compiler entry point and
 a [Windows host adapter](../platform/windows/driver_host.cf). `coffee2.exe`
 defaults to a Win64 console executable (`a.exe`). Use `--emit-obj`,
-`--emit-cir` or `--emit-flat` to stop earlier. The [PE linker](../ld/src/pe.cf)
+`--emit-lib=runtime` or `--emit-flat` to stop earlier. The [PE linker](../ld/src/pe.cf)
 supports a single whole-program object with selected CRT, Kernel32 and
 Shell32 imports and the `cfjit.dll` API. Use `-I` for directories. Incremental builds, header
 generation and parallel workers remain Linux features. The
@@ -103,7 +105,7 @@ ELF64 object (`ET_REL`) and stops. The default output for `input.cf` is
   Only an object with `main` defines the reserved `_start` stub. Link exactly
   one such object. Library objects can omit `main`.
 - Do not combine `--emit-obj` with `--static`, `--emit-flat` or `--align`.
-  Neither path supports CIR, incremental builds, dynamic linking, the
+  Neither path supports CFL2, incremental builds, dynamic linking, the
   Coffee runtime, JIT or sandboxing. See the [CLI limits](../../docs/reference/cli.md#实验标量目标).
 
 The [direct executable regression](tests/test_scalar_targets.cf) passed 60
@@ -133,7 +135,7 @@ tokens when their offsets still match the text. The driver renames colliding
 local classes and specializes [JSON calls](JSON_DECODE.md) on that tree.
 Only `--emit-flat` renders those edits back into text.
 
-Native and CIR builds append generated declarations before hoisting local
+Native and CFL2 builds append generated declarations before hoisting local
 classes. Incremental builds keep their separate runtime objects. With
 `--time`, `rename` includes the initial parse and specialization. In ordinary
 native builds the indented rows `sema`, `types`, `own`, `lower`, `optimize`,
@@ -144,5 +146,5 @@ the separate static C runtime when needed.
 
 [test_parse_reuse.cf](tests/test_parse_reuse.cf) checks the original argument
 nodes, line mapping, runtime selection, native execution, flat output, cold
-and warm incremental builds and CIR execution. Put the driver under test and
+and warm incremental builds and CFL2 execution. Put the driver under test and
 `cfjit` on PATH.

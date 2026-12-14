@@ -1,10 +1,10 @@
-# --emit-cir does not participate in the driver's native build manifest.
+# Runtime libraries do not participate in the driver's native build manifest.
 # A failed scan disables reuse, never compilation.
 from cache_scan import *
 from std.platform.environment import process_environment
 
 @catch(cache_miss)
-def jit_inputs(compiler: &Txt, file: &Txt, dirs: &Txt, target: &Txt, cir: &Txt) -> Txt:
+def jit_inputs(compiler: &Txt, file: &Txt, dirs: &Txt, target: &Txt, artifact: &Txt) -> Txt:
     let h = cache_digest()
     let cwd = pwd_of()
     if cwd.n == 0:
@@ -14,20 +14,23 @@ def jit_inputs(compiler: &Txt, file: &Txt, dirs: &Txt, target: &Txt, cir: &Txt) 
     h.text(file)
     h.text(dirs)
     h.text(target)
-    h.text(cir)
+    h.text(&txt_of(&jit_emit_flag()))
+    h.text(artifact)
     let fs = std_fs()?
     h.tool(&fs, compiler, &process_environment()?)?
     cache_sources(&fs, &mut h, file, dirs, False)?
     return h.result()
 
 @catch(cache_miss)
-def jit_record(inputs: &Txt, cir: &Txt) -> Txt:
+def jit_record(inputs: &Txt, artifact: &Txt) -> Txt:
     if inputs.n == 0:
         return new_txt()
     let h = cache_digest()
     let fs = std_fs()?
-    if h.output(&fs, cir)? == 0:
+    if h.output(&fs, artifact)? == 0:
         return new_txt()
-    let record = copy_txt(inputs)
+    # Reject unversioned records even if copied beside a new output.
+    let record = txt_of("tea jit CFL2\n")
+    record.put_all(inputs)
     record.put_all(&h.result())
     return record

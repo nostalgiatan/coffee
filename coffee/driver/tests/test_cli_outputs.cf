@@ -1,5 +1,5 @@
-# The compiler must not report success for a failed write or a partial
-# flattening. Run under tea with the compiler under test first on PATH.
+# Check default library outputs, failed writes and partial flattening.
+# Run under tea with the compiler under test first on PATH.
 from say import *
 from txt import *
 from cstr import *
@@ -15,15 +15,33 @@ def rejected(options: &str, code: int, reason: &str) -> int:
     say(f"MISS {options}, status {status}\n{txt_str(&log)}")
     return 1
 
+def default_library(options: &str, debug: bool) -> int:
+    let path = txt_of("entry.cflib")
+    let map = txt_of("entry.cflib.map")
+    remove_file(&path)
+    remove_file(&map)
+    let status = system(f"coffee2 entry.cf -j 1 {options} > cli.log 2>&1")
+    let lib = read_file(&path)
+    if status == 0 and lib.n > 4 and slice(&lib, 0, 4).is("CFL2") and (not debug or read_file(&map).n > 0):
+        return 0
+    let log = read_file(&txt_of("cli.log"))
+    say(f"MISS {options}, status {status}, expected CFL2 in entry.cflib and a map with -g\n{txt_str(&log)}")
+    return 1
+
 def main() -> int:
     let entry = txt_of("entry.cf")
     if not write_complete(&entry, &txt_of("def main() -> int:\n    return 0\n")):
         return 1
     let m = rejected("--emit-obj -o", 2, "missing option argument")
-    m += rejected("--emit-cir -I", 2, "missing option argument")
+    m += rejected("--emit-cir", 2, "unknown option '--emit-cir'")
+    m += rejected("--emit-lib=runtime -I", 2, "missing option argument")
     m += rejected("--emit-obj -o missing/out.o", 1, "cannot write")
     m += rejected("--emit-flat -o missing/out.cf", 1, "cannot write")
-    m += rejected("--emit-cir -o missing/out.cir", 1, "cannot write")
+    m += rejected("--emit-lib=runtime -o missing/out.cflib", 1, "cannot write")
+    if not write_complete(&entry, &txt_of("c def twice(x: int) -> int: return x + x\n")):
+        return 1
+    m += default_library("--emit-lib", False)
+    m += default_library("--emit-lib=runtime -g", True)
     let output = txt_of("before.cf")
     let sentinel = txt_of("untouched")
     if not write_complete(&output, &sentinel) or not write_complete(&entry, &txt_of("def main( -> int:\n    return 0\n")):

@@ -4,14 +4,14 @@ from entry_call import *
 from worker_io import *
 from process import cfjit_worker_spawn, cfjit_worker_child of c
 
-# Only the fresh process decodes the CIR from the shared request.
+# Only the fresh process decodes the .cflib from the shared request.
 c def cfjit_worker_invoke(data: object, n: int, symbol: object, args: object, argc: int, is_void: int, out: object) -> int:
-    let cir = Txt(b=new_buf(int, n + 1), n=n)
+    let artifact = Txt(b=new_buf(int, n + 1), n=n)
     for i in 0..n:
-        cir.b[i] = peek8((int(data) + i) as object)
+        artifact.b[i] = peek8((int(data) + i) as object)
     configure_embed(62)
-    let lw = new_lower()
-    if read_cir(&cir, &mut lw) != 0:
+    let lw = reader_lower()
+    if read_cflib(&artifact, &mut lw) != 0:
         return 13
     let name = new_txt()
     while peek8((int(symbol) + name.n) as object) != 0:
@@ -52,7 +52,7 @@ c def cfjit_worker_invoke(data: object, n: int, symbol: object, args: object, ar
     return 0
 
 def win_worker(raw: &Txt, child: bool) -> int:
-    let usage = "usage: cfjit.exe --worker [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]"
+    let usage = "usage: cfjit.exe --worker [--timeout-ms=N] MODULE.cflib ENTRY i64|void RESULT [ARG ...]"
     let words = new_buf(str, 6 + isolated_arg_limit())
     let count = 0
     let timeout_ms = 0
@@ -95,7 +95,7 @@ def win_worker(raw: &Txt, child: bool) -> int:
     if rc == 12:
         return worker_error(rc, "cfjit worker: no matching module entry")
     if rc == 13:
-        return worker_error(rc, "cfjit worker: cannot load Windows CIR or resolve imports")
+        return worker_error(rc, "cfjit worker: cannot load .cflib on Windows or resolve imports")
     if rc == 14:
         return worker_error(rc, "cfjit worker: plugin exited without returning")
     if rc == 15:

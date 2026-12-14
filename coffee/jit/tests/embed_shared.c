@@ -1,4 +1,4 @@
-/* Same five arguments as test_embed.cf: ema1.cir emb.cir ema2.cir embad.cir emz.cir.
+/* Same five arguments as test_embed.cf: ema1.cflib emb.cflib ema2.cflib embad.cflib emz.cflib.
  * Link with -pthread and libcfjit.a or libcfjit.so. */
 #define _POSIX_C_SOURCE 200809L
 #include "cfjit.h"
@@ -22,9 +22,9 @@
     } \
 } while (0)
 
-struct cir { char *data; int64_t size; };
+struct artifact { char *data; int64_t size; };
 
-static struct cir read_cir(const char *path) {
+static struct artifact read_cflib(const char *path) {
     FILE *f = fopen(path, "rb");
     CHECK(f && fseek(f, 0, SEEK_END) == 0);
     long size = ftell(f);
@@ -32,7 +32,7 @@ static struct cir read_cir(const char *path) {
     char *data = malloc(size);
     CHECK(data && fread(data, 1, size, f) == (size_t)size);
     CHECK(fclose(f) == 0);
-    return (struct cir){data, size};
+    return (struct artifact){data, size};
 }
 
 static void wait_for(sem_t *event) {
@@ -101,7 +101,7 @@ static void finish(struct call *call) {
     CHECK(sem_destroy(&call->resume) == 0);
 }
 
-static void check_readers(cfjit_ctx h, int64_t provider, struct cir caller, struct cir next) {
+static void check_readers(cfjit_ctx h, int64_t provider, struct artifact caller, struct artifact next) {
     char err[200];
     check_call(h, "broken", BUSY_PROBE, -6, -1);
     EXPECT(cfjit_register(h, "extra", (void *)ordinary_scale), -6);
@@ -120,8 +120,8 @@ int main(int argc, char **argv) {
     CHECK(sigemptyset(&alarms) == 0 && sigaddset(&alarms, SIGALRM) == 0);
     CHECK(pthread_sigmask(SIG_UNBLOCK, &alarms, NULL) == 0);
     alarm(60); /* Also bound a deadlock inside a library call or join. */
-    struct cir a1 = read_cir(argv[1]), b = read_cir(argv[2]), a2 = read_cir(argv[3]);
-    struct cir bad = read_cir(argv[4]), z = read_cir(argv[5]);
+    struct artifact a1 = read_cflib(argv[1]), b = read_cflib(argv[2]), a2 = read_cflib(argv[3]);
+    struct artifact bad = read_cflib(argv[4]), z = read_cflib(argv[5]);
     char err[200];
     cfjit_ctx h = cfjit_new();
     CHECK(h > 0);

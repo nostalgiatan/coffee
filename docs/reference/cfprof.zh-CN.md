@@ -15,7 +15,7 @@ cfprof [--hz N] [--top N] [--seconds N] [--lines 文件] [--folded 文件] [--sy
 | `--hz N` | 每秒目标采样次数，范围 1–1000000000，默认 997。最小睡眠间隔为 1 纳秒。 |
 | `--top N` | 每张函数表和行号表最多展示的行数，范围 1–10000，默认 25。 |
 | `--seconds N` | 时限为 1–9223372036 秒，省略时不限时。上限确保换算成纳秒后能存入有符号 64 位整数。 |
-| `--lines 文件` | 加载同一次构建的行号表。原生程序用 `coffee2 prog.cf -g --lines prog.lines -o prog` 生成。JIT 用 `cfjit prog.cir --lines --no-run` 生成 `prog.cir.lines`。 |
+| `--lines 文件` | 加载同一次构建的行号表。原生程序用 `coffee2 prog.cf -g --lines prog.lines -o prog` 生成。JIT 用 `cfjit prog.cflib --lines --no-run` 生成 `prog.cflib.lines`。 |
 | `--folded 文件` | 按采样顺序写入折叠栈，每个样本一行，格式为 `a;b;c 1`，最外层在前。可交给 flamegraph.pl 或 speedscope，行数不受 `--top` 限制。 |
 | `--jit-map 文件` | 独占创建一个新文件供本次 `cfjit` 写入映射，已有同名文件时报错。采样后通过原文件描述符读取，清理路径。 |
 | `--syms elf` | 从指定 ELF 读取函数符号，默认读取被运行的程序。 |
@@ -45,4 +45,4 @@ cfprof [--hz N] [--top N] [--seconds N] [--lines 文件] [--folded 文件] [--sy
 - 只采样初始子进程的主线程。每次暂停及调度都有开销，实际频率通常低于请求值。几毫秒的程序可能收集不到样本。样本保留在内存中直至生成报告。
 - 原生函数名来自 ELF 符号表，编译时用 `-g` 保留。位置无关可执行文件的加载地址从 `/proc/PID/maps` 获取。`--dynamic` 选择动态链接，不保证生成位置无关可执行文件。
 - 回溯依赖帧指针。采样器对函数序言单独处理，遇到缺失帧指针的库函数时可能提前结束，在 `pop rbp` 与 `ret` 之间可能少记直接调用者。
-- `tea prof --jit` 自动在项目的 `target/prof/` 下管理临时映射。直接使用时应指定同一条新路径，如 `cfprof --jit-map run.map -- cfjit app.cir --jit-map=run.map`。强制结束可能留下文件，空或不完整的映射会提示错误。仅供 Linux perf 读取的 `cfjit --perf-map` 仍使用固定系统路径。
+- `tea prof --jit` 自动在项目的 `target/prof/` 下管理临时映射。直接使用时应指定同一条新路径，如 `cfprof --jit-map run.map -- cfjit app.cflib --jit-map=run.map`。强制结束可能留下文件，空或不完整的映射会提示错误。仅供 Linux perf 读取的 `cfjit --perf-map` 仍使用固定系统路径。

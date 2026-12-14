@@ -27,12 +27,12 @@ see the [architecture roadmap](../architecture/README.md).
 | Machine code and object files | `ir/src/target.cf`, `gen*.cf`, `asm*.cf`, `elf.cf`, `coff.cf` | The backend emits machine code and relocations in ELF64 objects for x86-64, AArch64 and RV64 Linux, or COFF objects for x86-64 Windows. |
 | Runtime and linking | `driver/src/static_link.cf`, `ld/`, `rt/` | For objects marked with `.cf_gc1`, the built-in static linker can discard unreachable data and compact the rest. It keeps all data from unmarked objects. External linkers apply their own rules. |
 
-Three build paths take the abstract syntax tree (`Ast`) prepared by the
-driver. Whole-program native builds and object output use `build_ast`.
-CIR output uses `build_cir_ast`. Both append number formatting helpers as
-needed and scan only the added text. For Linux targets, CIR also includes
-the minimal runtime. Incremental builds use `build_incremental`, which
-compiles and caches runtime objects separately.
+The driver prepares the abstract syntax tree (`Ast`). Whole-program native
+builds and object output use `build_ast`. A runtime library uses
+`build_runtime_lib_ast`. Both add number formatting helpers as needed.
+The Linux runtime profile retains only reachable implicit helper bodies.
+`build_portable_ast` produces the portable profile without an OS runtime.
+Incremental builds use `build_incremental` and cache runtime objects separately.
 
 <a id="实验目标的两种-elf-输出"></a>
 
@@ -112,9 +112,9 @@ bypass the manifest check. See
 local dependencies into an ordered list of `-I` arguments. On Linux,
 [`tea build` and `tea run`](tea.md#tea-build-and-tea-run) invoke the driver
 every time and pass `--incremental` by default. Use `--whole` for a
-whole-program build. Separately, `tea jit` uses `.cir.inputs` to check
+whole-program build. Separately, `tea jit` uses `.cflib.inputs` to check
 the compiler command, working directory, compiler binary, candidate
-source files and CIR contents. `cfjit --cache` reuses a machine code
+source files and CFL2 contents. `cfjit --cache` reuses a machine code
 image stored in a `.cim` file.
 
 <a id="从哪里观察各阶段"></a>
@@ -132,7 +132,7 @@ image stored in a `.cim` file.
 - **Intermediate representation.** Use `--verify` to check the IR before
   native code generation. `tea test` enables this check when compiling
   test files. Use `--emit-ir` to print the [textual IR](ir.md).
-- **JIT execution.** Use `--emit-cir` to write a [CIR module](ir-object.md).
+- **JIT execution.** Use `--emit-lib=runtime` to write a [CFL2 module](ir-object.md).
   Add `-g` to write a `.map` file alongside it. `cfjit` generates and
   runs machine code without the native object link step. It runs `main`
   by default. With `cfjit --worker` you can name an entry point, pass

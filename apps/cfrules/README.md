@@ -14,9 +14,9 @@ Run these commands in `apps/cfrules` in one Bash session with `tea`,
 
 ```bash
 tea build -j 1
-coffee2 examples/standard.cf --emit-cir --verify -j 1 -o target/current.cir
-coffee2 examples/holiday.cf --emit-cir --verify -j 1 -o target/holiday.cir
-target/build/cfrules --rule target/current.cir --port 18080 &
+coffee2 examples/standard.cf --emit-lib=runtime --verify -j 1 -o target/current.cflib
+coffee2 examples/holiday.cf --emit-lib=runtime --verify -j 1 -o target/holiday.cflib
+target/build/cfrules --rule target/current.cflib --port 18080 &
 pid=$!
 ```
 
@@ -33,7 +33,7 @@ curl -q --noproxy '*' -fsS --data-binary 3000 "$base/eval"
 Replace the file at the original path and signal the server.
 
 ```bash
-mv target/holiday.cir target/current.cir
+mv target/holiday.cflib target/current.cflib
 kill -HUP "$pid"
 ```
 
@@ -50,7 +50,7 @@ wait "$pid"
 
 ## Rule and server lifecycle
 
-Export `c def rule(x: int) -> int` in a nonempty Linux CIR file of at most
+Export `c def rule(x: int) -> int` in a nonempty Linux CFL2 file of at most
 1 MiB. The [loader](src/rules.cf) builds a separate JIT context and calls
 `rule(0)` before accepting it. Any returned integer passes the probe.
 Startup requires a valid rule. On `SIGHUP`, a failed load or probe logs

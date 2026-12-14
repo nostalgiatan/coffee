@@ -9,7 +9,7 @@
 | 编译目标 | 可用路径 | 边界 |
 |---|---|---|
 | Linux x86-64、AArch64、RV64 | 可重定位 ELF 对象、内置静态链接、运行时、JIT 和沙盒 | 内置动态链接仅支持 x86-64。宿主、种子和真机覆盖见[平台现状](../explanation/status.md) |
-| [Windows x86-64](../reference/windows-backend.md) | COFF、PE、Windows CIR、[编译器、Tea、LSP 与可信 JIT](../../coffee/platform/windows/README.md)、[预编译库](../../coffee/ir/tools/winembed/README.md) | Wine 下验证。内置链接限单个 Coffee 对象，工具包构建仍需 MinGW-w64，宿主无增量构建、Coffee 静态运行时或沙盒 |
+| [Windows x86-64](../reference/windows-backend.md) | COFF、PE、面向 Windows 的 `.cflib` 运行时库、[编译器、Tea、LSP 与可信 JIT](../../coffee/platform/windows/README.md)、[预编译库](../../coffee/ir/tools/winembed/README.md) | 既有验收环境为 Wine。内置链接限单个 Coffee 对象，工具包构建仍需 MinGW-w64，宿主无增量构建、Coffee 静态运行时或沙盒 |
 | [可移植目标](../reference/portable-targets.zh-CN.md) | 独立整数 Wasm 模块，macOS、Windows ARM64、FreeBSD 及无操作系统目标的对象 | 原生对象需要宿主链接器 |
 | 本页三个 Linux 实验目标 | 直接写出 `ET_EXEC`，或用 `--emit-obj` 写出带调用重定位的 `ET_REL` | 仅对象路径接受受限的外部函数声明。内置链接仅接受 Coffee 标量对象，未接入运行时、JIT 或沙盒，未验证真机和自举 |
 

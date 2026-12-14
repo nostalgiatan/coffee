@@ -1,0 +1,83 @@
+from cflib_emit import *
+
+def columns() -> int:
+    let src = new_buf(int, 20)
+    src[2] = -1
+    src[3] = 127
+    src[8] = -2147483648
+    src[9] = 9223372036854775807
+    src[10] = -9223372036854775807 - 1
+    src[17] = 64
+    for mode in 0..5:
+        for n in 0..18:
+            let t = new_txt()
+            put_col(&mut t, &src, 1, n, mode)
+            let r = Rd(at=0, end=t.n, bad=0)
+            let dst = new_buf(int, 20)
+            dst[1] = 456
+            dst[n + 2] = 789
+            get_col(&mut r, &t, &mut dst, 2, n, mode)
+            if r.bad != 0 or r.at != t.n or dst[1] != 456 or dst[n + 2] != 789:
+                return 1
+            for k in 0..n:
+                if dst[k + 2] != src[k + 1]:
+                    return 2
+            if n > 0:
+                r = Rd(at=0, end=t.n - 1, bad=0)
+                get_col(&mut r, &t, &mut dst, 2, n, mode)
+                if r.bad == 0:
+                    return 3
+    let bad = new_txt()
+    bad.put_byte(128)
+    bad.put_byte(0)
+    for mode in 0..5:
+        let r = Rd(at=0, end=bad.n, bad=0)
+        get_col(&mut r, &bad, &mut src, 0, 1, mode)
+        if r.bad == 0:
+            return 4
+    let sparse = new_txt()
+    let zeros = new_buf(int, 17)
+    put_col(&mut sparse, &zeros, 0, 17, 4)
+    if sparse.n != 3:
+        return 5
+    return 0
+
+def layout() -> int:
+    let src = "c def twice(x: int) -> int:\n    return x * 2\n"
+    let t = build_runtime_lib(bytes_of_str(&src), len(src), 0, "")
+    let lw = reader_lower()
+    if read_cflib(&t, &mut lw) != 0 or lw.lib.nf != 1 or cfl_word(&t, 8) != 0:
+        return 6
+    if len(lw.lib.op) != lw.lib.ni or len(lw.lib.bfirst) != lw.lib.nb or len(lw.lib.f_id) != 1:
+        return 7
+    let at = cfl_word(&t, 25)
+    for i in 0..6:
+        let bad = clone t
+        bad.b[at + i] = bad.b[at + i] ^ 2
+        cfl_finish(&mut bad)
+        let target = reader_lower()
+        if read_cflib(&bad, &mut target) == 0:
+            return 8
+    for i in 0..4:
+        let bad = clone t
+        cfl_patch(&mut bad, 13 + 4 * i, t.n + 1)
+        cfl_finish(&mut bad)
+        let target = reader_lower()
+        if read_cflib(&bad, &mut target) == 0:
+            return 9
+    for i in 0..2:
+        let old = "CIR1"
+        if i == 1:
+            old = "CFL1"
+        for j in 0..4:
+            t.b[j] = old[j]
+        let target = reader_lower()
+        if read_cflib(&t, &mut target) != cfl_bad_magic() or cfl_index(&t).count != 0:
+            return 10
+    return 0
+
+def main() -> int:
+    let rc = columns()
+    if rc != 0:
+        return rc
+    return layout()

@@ -92,15 +92,15 @@ def qemu_command(opt: &Settings, output: &str) -> Command:
 
 # QEMU can return 1 silently on a missing image. Check the input before
 # interpreting any exit status as a result from the guest.
-def valid_image(path: &str, opt: &Settings, cir: bool) -> bool:
+def valid_image(path: &str, opt: &Settings, artifact: bool) -> bool:
     let fd = open(path, 0, 0 as object)
     if fd < 0:
         return False
     let head = new_buf(u8, 20)
     let n = read(fd, buf_ptr(head), 20)
     close(fd)
-    if cir:
-        return n >= 8 and memcmp(buf_ptr(head), "CIR1" as object, 4) == 0
+    if artifact:
+        return n >= 8 and memcmp(buf_ptr(head), "CFL2" as object, 4) == 0
     if n != 20 or memcmp(buf_ptr(head), "\x7fELF" as object, 4) != 0 or head[4] != 2 or head[5] != 1:
         return False
     let machine = int(head[18]) + 256 * int(head[19])
@@ -121,8 +121,8 @@ def run_case(os: &Linux, opt: &Settings, dir: &str, item: &ExitCase) -> bool:
     let out = f"{dir}/case"
     let mode = "--static"
     if len(opt.sandbox) > 0:
-        mode = "--emit-cir"
-        out = f"{dir}/case.cir"
+        mode = "--emit-lib=runtime"
+        out = f"{dir}/case.cflib"
     let build = f"{dir}/compile.log"
     let log = f"{dir}/qemu.log"
     if not save(&src, &item.source):

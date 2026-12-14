@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# test-macos.sh cfjit.TARGET.o first.cir second.cir
+# test-macos.sh cfjit.TARGET.o first.cflib second.cflib
 # Link an ordinary local executable without hardened runtime or entitlements.
 set -euo pipefail
 # The worker deliberately faults in a disposable process.
 ulimit -c 0
 if (( $# != 3 )); then
-    echo "usage: $0 cfjit.TARGET.o first.cir second.cir" >&2
+    echo "usage: $0 cfjit.TARGET.o first.cflib second.cflib" >&2
     exit 2
 fi
 here=$(cd -- "$(dirname -- "$0")" && pwd)
