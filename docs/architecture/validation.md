@@ -14,6 +14,9 @@ results separate. Each experiment applies only to its entry point and dependenci
 
 The local Linux x86-64 run passed **245 test files** across parser (15),
 linker (15), driver (54), LSP (9), IR (79), std (37), Tea (22) and JIT (14).
+The [corpus checker](../../coffee/driver/tools/corpus.md) checked the driver
+and 129 compiler test entries plus all 37 std entries through ownership.
+Include `library/std/examples` so the filter test resolves `jsonl_filter`.
 The README checks covered both languages. Valgrind reported no leaks or
 errors for the new clock and async tests. Both ran in static AArch64 and
 RV64 programs under QEMU and compiled to Windows x86-64 executables.

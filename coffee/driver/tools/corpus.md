@@ -26,7 +26,7 @@ done
 "$out/corpus" --stage types "${includes[@]}" coffee/types/tests/test_*.cf
 "$out/corpus" "${includes[@]}" coffee/driver/src/main.cf \
     coffee/{lexer,parser,sema,types,own,ir}/tests/test_*.cf
-"$out/corpus" -I library/std/src library/std/tests/test_*.cf
+"$out/corpus" -I library -I library/std/src -I library/std/examples library/std/tests/test_*.cf
 ```
 
 ## Choosing entries and stages
