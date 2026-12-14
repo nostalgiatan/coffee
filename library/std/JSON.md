@@ -2,7 +2,7 @@
 
 `src/json.cf` 提供空类 `Json`、字段读取函数和数组索引。`Json.parse<Config>(text)?`、`Json.parse<buf<int>>(text)?` 等静态类型构造由[驱动生成](../../coffee/driver/JSON_DECODE.md)。这里实现字段与元素读取、格式校验和数值转换。
 
-六个字段函数的参数均为 `(text: &str, key: &str)`，均声明 `raises Error`。调用方保留输入和键的所有权。返回的字符串有独立存储，输入释放后仍可使用。
+字段函数的参数均为 `(text: &str, key: &str)`，均声明 `raises Error`。调用方保留输入和键的所有权。返回的字符串有独立存储，输入释放后仍可使用。
 
 | 函数 | 返回类型 | 接受的 JSON 值 |
 | --- | --- | --- |
@@ -12,6 +12,22 @@
 | `json_field_bool` | `bool` | `true` 或 `false` |
 | `json_field_object` | `str` | 从左花括号到配对右花括号的原文，保留内部空白及转义，可递归读取 |
 | `json_field_array` | `str` | 从左方括号到配对右方括号的原文，保留内部空白及转义 |
+| `json_field_scalar` | `JsonScalar` | 字符串、布尔值、数字或 `null` |
+
+## 标量比较
+
+`json_scalar(&text)?` 读取一个完整的 JSON 标量。`json_field_scalar(&text, &key)?` 在验证根对象后读取一个顶层标量。两者返回独立的 `JsonScalar`。用 `equals` 比较类型和值，可把筛选条件解析一次，用于多行记录。
+
+```coffee
+from std.json import json_scalar, json_field_scalar
+
+def matches(line: &str) -> bool raises Error:
+    let want = json_scalar("-1.5")?
+    let actual = json_field_scalar(line, "price")?
+    return want.equals(&actual)
+```
+
+数字按十进制有效位与指数比较，`-150e-2` 等于 `-1.50`，`-0` 等于 `0`，无需先舍入到浮点。字符串按解码后的字节比较。数字 `1`、字符串 `"1"` 和布尔值 `true` 互不相等。数组和对象触发 `JsonCode.Type`。需要原始数字文本时请保留输入，`JsonScalar.value` 存储的是用于比较的内部表示。
 
 ## 数组
 
@@ -55,7 +71,7 @@ def read_tree(text: str) -> Tree<str> raises Error:
 
 每次查询扫描完整的根对象，只匹配第一层解码后与键逐字节相等的名称。区分大小写，不做 Unicode 规范化。支持 JSON 的所有标准转义、UTF-16 代理对和原始 UTF-8。拒绝非法码点、过长编码、未转义控制字符及孤立代理项。只接受空格、制表、回车和换行作为空白。
 
-数组、对象及 `null` 均参与语法校验。`null` 不能作为上述字段或元素类型的值。未请求字段只检查语法，不检查该字段的数值范围或同名冲突。每次字段调用独立扫描，读取同一个长度为 N 的对象的 K 个字段需要 O(K × N) 时间。递归读取时错误位置相对于当次传入的容器。
+数组、对象及 `null` 均参与语法校验。`json_scalar` 和 `json_field_scalar` 接受 `null`，其他强类型读取器不接受。未请求字段只检查语法，不检查该字段的数值范围或同名冲突。每次字段调用独立扫描，读取同一个长度为 N 的对象的 K 个字段需要 O(K × N) 时间。递归读取时错误位置相对于当次传入的容器。
 
 捕获 `Error` 后可用 `err.code` 与 `int(JsonCode.Missing)` 等比较。`err.note` 提供字段名或从 0 开始的字节偏移。
 
@@ -77,6 +93,7 @@ def read_tree(text: str) -> Tree<str> raises Error:
 | `tests/test_json.cf` | 标量和子对象、输入释放、转义、Unicode、含 NUL 的键和值 |
 | `tests/test_json_arrays.cf` | 数组字段、空数组、乱序读取、索引扩容、元素类型、范围和嵌套深度 |
 | `tests/test_json_errors.cf` | 缺键、类型、重复键、畸形数字、非法编码、逐字节截断、128 与 129 层边界 |
+| `tests/test_json_scalars.cf` | 类型区分、解码后的字符串、任意长度十进制指数、缺失与重复字段 |
 | `tests/test_json_numbers.cf` | 整数上下界、浮点极值、舍入中点、超长尾数及指数 |
 
 以上用例直接调用标准库函数。`Json.parse<T>` 生成代码的用例见[驱动测试](../../coffee/driver/JSON_DECODE.md#相关测试)。

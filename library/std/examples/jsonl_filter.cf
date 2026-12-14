@@ -1,15 +1,31 @@
-from std.args import read_args, parse_options
+from std.args import read_args, parse_options_signed
 from std.fs import LineReader
 from std.io import IoCode, write_line_fd
-from std.json import json_field_bool
+from std.json import JsonScalar, json_scalar, json_field_bool, json_field_scalar
+from std.mem import StrBuf
 from std import eprintln
 
-def keep_line(number: int, text: str, field: &str) -> bool:
+class Filter:
+    field: str
+    compare: bool
+    expected: JsonScalar
+    help: bool
+
+    def matches(self, text: &str) -> bool raises Error:
+        if not self.compare:
+            return json_field_bool(text, &self.field)?
+        let actual = json_field_scalar(text, &self.field)?
+        return self.expected.equals(&actual)
+
+def parse_filter(argv: &StrBuf) -> Filter raises Error:
+    let options = parse_options_signed(argv, ["--help"], ["--field", "--equals"], ["--equals"])?
+    let value = options.get_or("--equals", "true")
     try:
-        return json_field_bool(&text, field)
+        let expected = json_scalar(&value)
+        return Filter(field=options.get_or("--field", "keep"), compare=options.contains("--equals"),
+                      expected=take expected, help=options.contains("--help"))
     except Error as err:
-        eprintln(f"line {number}: {err.note}")
-        return False
+        raise Error(err.code, f"--equals: {err.note}")
 
 def read_failed(err: Error) -> int:
     eprintln(err.note)
@@ -18,26 +34,26 @@ def read_failed(err: Error) -> int:
 @catch(read_failed)
 def main() -> int:
     let argv = read_args()
-    let usage = "usage: jsonl_filter [--field NAME] [--help]"
-    let field = ""
-    let help = False
+    let usage = "usage: jsonl_filter [--field NAME] [--equals JSON] [--help]"
     try:
-        let options = parse_options(&argv, ["--help"], ["--field"])
-        field = options.get_or("--field", "keep")
-        help = options.contains("--help")
+        let filter = parse_filter(&argv)
+        if not filter.help:
+            return filter_lines(&filter)
     except Error as err:
         eprintln(f"jsonl_filter: {err.note}\n{usage}")
         return 64
-    if help:
-        try:
-            let summary = "Read JSONL from stdin and print numbered records whose selected field is true."
-            let selector = "  --field NAME  Select a boolean field (default: keep)."
-            write_line_fd(1, f"{usage}\n{summary}\n{selector}\n  --help        Show this help and exit.")
-        except Error as err:
-            eprintln(err.note)
-            return 3
-        return 0
+    try:
+        let summary = "Read JSONL from stdin and print numbered records. By default the field must be boolean true."
+        let selector = "  --field NAME   Select a top-level field (default: keep)."
+        let equals = "  --equals JSON  Match a JSON scalar by type and value (e.g. '\"ok\"', -1.5, true, false, null). Numbers compare exactly."
+        write_line_fd(1, f"{usage}\n{summary}\n{selector}\n{equals}\n  --help         Show this help and exit.")
+    except Error as err:
+        eprintln(err.note)
+        return 3
+    return 0
 
+@catch(read_failed)
+def filter_lines(filter: &Filter) -> int:
     let lines = LineReader.from_fd(0, 65536)
     while True:
         try:
@@ -49,10 +65,15 @@ def main() -> int:
             eprintln(err.note)
             continue
         let text = lines.text()
-        if keep_line(lines.number, text, &field):
-            try:
-                write_line_fd(1, f"{lines.number} {text}")
-            except Error as err:
-                eprintln(f"line {lines.number}: {err.note}")
-                return 3
+        try:
+            if not filter.matches(&text):
+                continue
+        except Error as err:
+            eprintln(f"line {lines.number}: {err.note}")
+            continue
+        try:
+            write_line_fd(1, f"{lines.number} {text}")
+        except Error as err:
+            eprintln(f"line {lines.number}: {err.note}")
+            return 3
     return 0

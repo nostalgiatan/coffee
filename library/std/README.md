@@ -82,10 +82,12 @@ mkdir -p target
 coffee2 library/std/examples/jsonl_filter.cf -j 1 --static -o target/jsonl-filter
 printf '%s\n' '{"keep":false}' '{"keep":true,"id":7}' | target/jsonl-filter
 printf '%s\n' '{"有效":true,"id":3}' | target/jsonl-filter --field 有效
+printf '%s\n' '{"价":-150e-2}' '{"价":"-1.5"}' | target/jsonl-filter --field 价 --equals -1.5
+printf '%s\n' '{"state":"ok"}' | target/jsonl-filter --field state --equals '"ok"'
 target/jsonl-filter --help
 ```
 
-`--field NAME` 选择顶层布尔字段，第二个例子输出 `1 {"有效":true,"id":3}`。参数错误返回 64。示例将缺字段、格式错误和超过 65,536 字节的行报告到标准错误，随后继续处理。仅有坏行时退出 0，读取失败退出 2。`write_line_fd` 报告输出失败时，示例打印行号并退出 3。
+`--field NAME` 选择顶层字段，`--equals JSON` 按[标量类型和值](JSON.md#标量比较)比较。第三条管道仅输出数字所在的第一行。字符串值需保留 JSON 双引号。省略 `--equals` 时，所选字段必须是布尔值。参数错误返回 64。示例将缺字段、格式错误和超过 65,536 字节的行报告到标准错误，随后继续处理。仅有坏行时退出 0，读取失败退出 2。`write_line_fd` 报告输出失败时，示例打印行号并退出 3。
 
 ### 写入与追加
 
@@ -191,9 +193,25 @@ def main() -> int:
 ## 工具开发
 
 - `std.numbers` 的 `parse_int(&s, &mut value)` 接受可选正负号和至少一位十进制数字。空白、非法字节和超出有符号 64 位范围均返回 False，保持 value 原值。读取 value 要另起一条语句。`format_int(n)` 和 `format_hex(n)` 分别输出十进制和小写十六进制，负数保留负号。
-- `std.path` 的 `path_join(base, child)` 遇到绝对子路径时采用子路径。`basename` 和 `dirname` 忽略尾部斜杠，无父目录时 dirname 返回点号。`extension` 返回最后一段扩展名，不带点，单个前导点不算扩展名。只处理斜杠路径，不解析符号链接或折叠 `..`。
+- `std.path` 的 `path_join(base, child)` 遇到绝对子路径时采用子路径。`basename` 和 `dirname` 忽略尾部斜杠，无父目录时 dirname 返回点号。`extension` 返回最后一段扩展名，不带点，单个前导点不算扩展名。用 `is_absolute` 判断是否以斜杠开头。`path_normalize` 合并斜杠并折叠 `.` 和 `..`，绝对路径止于根，相对路径保留无法消解的前导 `..`。空结果返回 `.` 或 `/`。这些操作都只分析字节，不解析符号链接。
+- `relative_path(base, target)` 把 base 当目录，如 `relative_path("/a/b", "/a/c")` 得到 `../c`。两者根类型不同或 base 有更多无法消解的前导 `..` 时，返回规范化的 target，此时不能保证拼回 base 得到原目标。见[路径测试](tests/test_path.cf)。
+- [`std.sha256`](src/sha256.cf) 的 `sha256(&data)` 返回 64 位小写十六进制字符串，计算全部输入字节，包括内嵌 NUL。见[边界和标准向量](tests/test_sha256.cf)。
 - `std.args` 的 `read_args() -> StrBuf raises Error` 从 Linux `/proc/self/cmdline` 读取参数，返回含程序名的 StrBuf，读取失败传播原错误。`parse_cmdline(&raw)` 按 NUL 分隔，保留空参数。
 - `parse_options(&argv, ["--help"], ["--field"]) -> StrMap raises Error` 跳过程序名。第二个参数列出开关，第三个参数列出必须跟一个值的选项。用 `options.contains("--help")` 区分开关是否存在，用 `options.get_or("--field", "keep")` 取值或默认值。开关映射到空串，普通值保留原文。选项和值必须分开，值不能以 `-` 开头或仅含空白。未知参数、重复项、缺值和空值对应 `ArgCode.Unknown`、`Duplicate`、`MissingValue`、`EmptyValue`。见[参数测试](tests/test_args.cf)。
+- `parse_options_signed(&argv, ["--help"], ["--field", "--equals"], ["--equals"])` 允许第四个列表中的选项接收以负号和数字开头的值。数值合法性仍由调用方判断。
+
+### 执行子进程
+
+```coffee
+from std.process import Command
+
+def check_project() -> int raises Error:
+    let cmd = Command.new("tea")
+    cmd.arg("check")
+    return cmd.run()?
+```
+
+[Command](src/process.cf) 通过 Linux `fork` 和 `execve` 同步执行程序，继承标准描述符和 `/proc/self/environ` 中的启动环境。名称含斜杠时直接使用该路径，否则按 `PATH` 搜索。每次 `arg` 添加一个完整参数，空串、空格、引号和中文原样传递，没有 shell 展开。程序名为空、参数含 NUL 或无法启动、等待子进程等情况会抛出 `Error`。子进程找不到可执行程序或执行失败时返回 127，被信号终止时返回 128 加信号编号。见[参数与退出码测试](tests/test_process.cf)。
 
 ## 定向测试
 
@@ -201,7 +219,8 @@ def main() -> int:
 
 ```sh
 tea test -j 1 -I src tests/test_file.cf tests/test_fs.cf tests/test_file_writer*.cf tests/test_io.cf
-tea test -j 1 -I src tests/test_json*.cf
+tea test -j 1 -I src tests/test_json*.cf tests/test_filter.cf
+tea test -j 1 tests/test_path.cf tests/test_process.cf tests/test_sha256.cf
 ```
 
 写入测试在 Linux 上通过 `/dev/full` 触发写入错误。短写测试读取 `/proc/self/exe` 选择 x86-64、AArch64 或 RV64 的系统调用号，向非阻塞管道写入超过容量的数据，核对错误码和实际写入的前缀。

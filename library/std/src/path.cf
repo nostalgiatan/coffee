@@ -1,4 +1,8 @@
 from strings import str_slice
+from mem import IntBuf
+
+def is_absolute(path: &str) -> bool:
+    return len(path) > 0 and path[0] == '/'
 
 # Lexical slash paths. Keep the leading slash even when the whole path is slashes.
 def path_end(path: &str) -> int:
@@ -8,7 +12,7 @@ def path_end(path: &str) -> int:
     return end
 
 def path_join(base: &str, child: &str) -> str:
-    if len(base) == 0 or (len(child) > 0 and child[0] == '/'):
+    if len(base) == 0 or is_absolute(child):
         return clone *child
     if len(child) == 0:
         return clone *base
@@ -44,3 +48,109 @@ def extension(path: &str) -> str:
             return str_slice(&name, i + 1, len(name))
         i -= 1
     return ""
+
+# Keep [start, end) byte offsets into the input, not copies of component names.
+# Unmatched leading ".." are counted separately and cannot be popped by "..".
+class PathParts:
+    absolute: bool
+    parents: int
+    bounds: IntBuf
+
+    def parse(path: &str) -> PathParts:
+        let absolute = is_absolute(path)
+        let parents = 0
+        let bounds = IntBuf.new()
+        let i = 0
+        while i < len(path):
+            if path[i] == '/':
+                i += 1
+                continue
+            let start = i
+            while i < len(path) and path[i] != '/':
+                i += 1
+            if i - start == 1 and path[start] == '.':
+                continue
+            if i - start == 2 and path[start] == '.' and path[start + 1] == '.':
+                if bounds.length() > 0:
+                    bounds.pop()
+                    bounds.pop()
+                elif not absolute:
+                    parents += 1
+                continue
+            bounds.push(start)
+            bounds.push(i)
+        return PathParts(absolute=absolute, parents=parents, bounds=bounds)
+
+    def count(self) -> int:
+        return self.bounds.length() // 2
+
+    def start(self, index: int) -> int:
+        return self.bounds.items[2 * index]
+
+    def end(self, index: int) -> int:
+        return self.bounds.items[2 * index + 1]
+
+    def same_name(self, path: &str, other: &PathParts, target: &str, index: int) -> bool:
+        let a = self.start(index)
+        let b = other.start(index)
+        let size = self.end(index) - a
+        if size != other.end(index) - b:
+            return False
+        for j in 0..size:
+            if path[a + j] != target[b + j]:
+                return False
+        return True
+
+    # Count one slash per component, omitting the first for a relative path.
+    def render(self, path: &str, first: int) -> str:
+        let size = self.parents * 3
+        for i in first..self.count():
+            size += self.end(i) - self.start(i) + 1
+        if size == 0:
+            if self.absolute:
+                return "/"
+            return "."
+        if not self.absolute:
+            size -= 1
+        let result = str_alloc(size)
+        let pos = 0
+        for i in 0..self.parents:
+            if i > 0:
+                str_put(result, pos, '/')
+                pos += 1
+            str_put(result, pos, '.')
+            str_put(result, pos + 1, '.')
+            pos += 2
+        for i in first..self.count():
+            if self.absolute or pos > 0:
+                str_put(result, pos, '/')
+                pos += 1
+            for j in self.start(i)..self.end(i):
+                str_put(result, pos, int(path[j]))
+                pos += 1
+        return result
+
+# All leading slash runs denote the same root. Never consult the filesystem.
+def path_normalize(path: &str) -> str:
+    let parts = PathParts.parse(path)
+    return parts.render(path, 0)
+
+# Treat base as a directory. Return the normalized target for different roots
+# or when climbing back down from the base's extra ".." needs unknown names.
+def relative_path(base: &str, target: &str) -> str:
+    let dest = PathParts.parse(target)
+    if is_absolute(base) != dest.absolute:
+        return dest.render(target, 0)
+    let origin = PathParts.parse(base)
+    if origin.parents > dest.parents:
+        return dest.render(target, 0)
+    # Names can share a prefix only when they start at the same ancestor.
+    let common = 0
+    if origin.parents == dest.parents:
+        while common < origin.count() and common < dest.count():
+            if not origin.same_name(base, &dest, target, common):
+                break
+            common += 1
+    dest.absolute = False
+    dest.parents = dest.parents - origin.parents + origin.count() - common
+    return dest.render(target, common)

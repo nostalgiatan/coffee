@@ -1,3 +1,75 @@
+from strings import StringBuilder
+
+# Adjust a validated decimal exponent by the change in decimal places.
+# Once the prefix exceeds the token length, the adjustment cannot change
+# its sign. Propagate carry or borrow through the remaining digits in place.
+def json_adjust_exponent(text: &str, start: int, hi: int, shift: int) -> str:
+    let pos = start
+    let negative = pos < hi and text[pos] == '-'
+    if negative or (pos < hi and text[pos] == '+'):
+        pos += 1
+    let prefix = 0
+    while pos < hi and prefix <= len(text):
+        prefix = prefix * 10 + int(text[pos]) - '0'
+        pos += 1
+    if pos == hi:
+        if negative:
+            prefix = 0 - prefix
+        return f"{prefix + shift}"
+
+    let carry = shift
+    if negative:
+        carry = 0 - carry
+    let rest = str_alloc(hi - pos)
+    let i = hi
+    while i > pos:
+        i -= 1
+        let n = int(text[i]) - '0' + carry
+        let digit = (n % 10 + 10) % 10
+        str_put(rest, i - pos, '0' + digit)
+        carry = (n - digit) // 10
+    prefix += carry
+    if negative:
+        return f"-{prefix}" + rest
+    return f"{prefix}" + rest
+
+# Exact equality key for a validated number. Keep the signed significant
+# digits and their power of ten, without expanding exponents or rounding.
+def json_number_key(text: &str, lo: int, hi: int) -> str:
+    let digits = StringBuilder.new()
+    let pos = lo
+    let fraction = False
+    let scale = 0
+    let zeros = 0
+    if text[lo] == '-':
+        pos += 1
+    while pos < hi:
+        let b = int(text[pos])
+        pos += 1
+        if b == 'e' or b == 'E':
+            break
+        if b == '.':
+            fraction = True
+            continue
+        if fraction:
+            scale -= 1
+        if b == '0':
+            if digits.length() > 0:
+                zeros += 1
+            continue
+        if digits.length() == 0 and text[lo] == '-':
+            digits.append_byte('-')
+        for i in 0..zeros:
+            digits.append_byte('0')
+        zeros = 0
+        digits.append_byte(b)
+    if digits.length() == 0:
+        return "0"
+    let power = json_adjust_exponent(text, pos, hi, scale + zeros)
+    digits.append_byte('e')
+    digits.append(&power)
+    return digits.build()
+
 # Convert a validated JSON number to binary64 without libc or locale state.
 # Use an exact ratio until the final rounding. Each limb holds 30 bits.
 class JsonNatural:

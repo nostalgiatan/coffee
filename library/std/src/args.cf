@@ -35,6 +35,11 @@ def option_listed(names: [str], name: &str) -> bool:
 # Skip argv[0]. Flags map to "", valued options to the next word verbatim.
 # Options may occur once. Reject blank values and words starting with a dash.
 def parse_options(argv: &StrBuf, flags: [str], valued: [str]) -> StrMap raises Error:
+    return parse_options_signed(argv, flags, valued, [])?
+
+# Select which valued options may start with a minus and a decimal digit.
+# The consumer still validates the entire value (JSON, integer, etc.).
+def parse_options_signed(argv: &StrBuf, flags: [str], valued: [str], signed: [str]) -> StrMap raises Error:
     let options = StrMap.new()
     let i = 1
     while i < argv.length():
@@ -48,7 +53,8 @@ def parse_options(argv: &StrBuf, flags: [str], valued: [str]) -> StrMap raises E
             if i == argv.length():
                 raise Error(int(ArgCode.MissingValue), f"missing value for '{name}'")
             let value = argv.get(i)
-            if starts_with(&value, "-"):
+            let number = len(value) > 1 and value[1] >= '0' and value[1] <= '9' and option_listed(signed, &name)
+            if starts_with(&value, "-") and not number:
                 raise Error(int(ArgCode.MissingValue), f"missing value for '{name}' before '{value}'")
             if trim(&value) == "":
                 raise Error(int(ArgCode.EmptyValue), f"empty value for '{name}'")

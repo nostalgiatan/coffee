@@ -87,7 +87,7 @@ def main() -> int:
 
 `Json.parse<T>` 可以解码普通类、具体泛型类、变长数组 `buf<T>` 和定长数组 `[T; N]`。字段和元素还支持 `str`、`int`、`float`、`bool`。例如 `Json.parse<buf<Config>>(text)?` 读取配置列表。递归模型的每个环都要经过能用空数组终止的 `buf<T>`。详见 [JSON 解码范围](coffee/driver/JSON_DECODE.md)。
 
-处理大文件或管道时，可以用 [LineReader](library/std/README.md#流式逐行读取) 设置单行字节上限，逐行筛选。[JSONL 示例](library/std/examples/jsonl_filter.cf)读取标准输入，默认筛选 `keep` 为真的记录，也可以用 `--field 有效` 指定字段。输出保留原始行号，遇到坏行会报告并继续读取。
+处理大文件或管道时，可以用 [LineReader](library/std/README.md#流式逐行读取) 设置单行字节上限，逐行筛选。[JSONL 示例](library/std/examples/jsonl_filter.cf)读取标准输入，默认筛选 `keep` 为真的记录，也可以用 `--field 有效` 指定字段，或用 `--field 价 --equals -1.5` [精确比较 JSON 标量](library/std/JSON.md#标量比较)。输出保留原始行号，遇到坏行会报告并继续读取。
 
 ## 类型化错误
 

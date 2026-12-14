@@ -1,6 +1,6 @@
 from strings import StringBuilder, bytes_equal, str_matches_at, str_slice
 from numbers import parse_int
-from json_decimal import json_decimal
+from json_decimal import json_decimal, json_number_key
 
 # The compiler supplies the specialization of Json.parse<T>.
 class Json:
@@ -28,6 +28,14 @@ class JsonReader:
     # still participate in the same depth and syntax checks.
     bounds: buf<int>
     count: int
+
+    def new() -> JsonReader:
+        return JsonReader(pos=0, lo=-1, hi=0, scratch=StringBuilder.new(), bounds=new_buf(int, 0), count=0)
+
+    def finish(mut self, text: &str) -> void raises Error:
+        self.spaces(text)
+        if self.pos != len(text):
+            raise Error(int(JsonCode.Syntax), f"JSON byte {self.pos}: trailing input")
 
     def peek(self, text: &str) -> int:
         if self.pos >= len(text):
@@ -254,22 +262,24 @@ class JsonReader:
             self.spaces(text)
 
 def json_root(text: &str, key: &str, array: bool) -> JsonReader raises Error:
-    let reader = JsonReader(pos=0, lo=-1, hi=0, scratch=StringBuilder.new(), bounds=new_buf(int, 0), count=0)
+    let reader = JsonReader.new()
     reader.spaces(text)
     if array and reader.peek(text) != '[':
         raise Error(int(JsonCode.Type), f"JSON byte {reader.pos}: expected array")
     if not array and reader.peek(text) != '{':
         raise Error(int(JsonCode.Syntax), f"JSON byte {reader.pos}: expected root object")
     reader.container(text, 1, key)?
-    reader.spaces(text)
-    if reader.pos != len(text):
-        raise Error(int(JsonCode.Syntax), f"JSON byte {reader.pos}: trailing input")
+    reader.finish(text)?
     return reader
 
-def json_lookup(text: &str, key: &str, expected: &str) -> str raises Error:
+def json_field_reader(text: &str, key: &str) -> JsonReader raises Error:
     let reader = json_root(text, key, False)?
     if reader.lo < 0:
         raise Error(int(JsonCode.Missing), f"JSON missing field '{key}'")
+    return reader
+
+def json_lookup(text: &str, key: &str, expected: &str) -> str raises Error:
+    let reader = json_field_reader(text, key)?
     return json_token(&mut reader, text, key, expected)?
 
 def json_token(reader: &mut JsonReader, text: &str, key: &str, expected: &str) -> str raises Error:
@@ -292,6 +302,53 @@ def json_token(reader: &mut JsonReader, text: &str, key: &str, expected: &str) -
                     raise Error(int(JsonCode.Type), f"JSON field '{key}': expected int")
         return str_slice(text, reader.lo, reader.hi)
     raise Error(int(JsonCode.Type), f"JSON field '{key}': expected {expected}")
+
+enum JsonScalarKind:
+    Null
+    Bool
+    Number
+    String
+
+# Own the decoded bytes so one scalar can be compared with many records.
+class JsonScalar:
+    kind: JsonScalarKind
+    value: str
+
+    def equals(self, other: &JsonScalar) -> bool:
+        return self.kind == other.kind and bytes_equal(&self.value, &other.value)
+
+def json_scalar_token(reader: &mut JsonReader, text: &str, key: &str) -> JsonScalar raises Error:
+    let b = int(text[reader.lo])
+    if b == 'n':
+        return JsonScalar(kind=JsonScalarKind.Null, value="null")
+    if b == 't' or b == 'f':
+        return JsonScalar(kind=JsonScalarKind.Bool, value=str_slice(text, reader.lo, reader.hi))
+    if b == '"':
+        let decoded = json_token(reader, text, key, "str")?
+        return JsonScalar(kind=JsonScalarKind.String, value=take decoded)
+    if b == '{' or b == '[':
+        raise Error(int(JsonCode.Type), f"JSON field '{key}': expected scalar")
+    return JsonScalar(kind=JsonScalarKind.Number, value=json_number_key(text, reader.lo, reader.hi))
+
+def json_scalar(text: &str) -> JsonScalar raises Error:
+    let reader = JsonReader.new()
+    reader.spaces(text)
+    reader.lo = reader.pos
+    let b = reader.peek(text)
+    if b == '{' or b == '[':
+        raise Error(int(JsonCode.Type), f"JSON byte {reader.pos}: expected scalar")
+    # json_token scans a quoted string while decoding it. Other scalar
+    # kinds need a validated span before they can be compared.
+    if b != '"':
+        reader.value(text, 0, "")?
+        reader.hi = reader.pos
+    let scalar = json_scalar_token(&mut reader, text, "")?
+    reader.finish(text)?
+    return scalar
+
+def json_field_scalar(text: &str, key: &str) -> JsonScalar raises Error:
+    let reader = json_field_reader(text, key)?
+    return json_scalar_token(&mut reader, text, key)?
 
 def json_field_str(text: &str, key: &str) -> str raises Error:
     return json_lookup(text, key, "str")?
