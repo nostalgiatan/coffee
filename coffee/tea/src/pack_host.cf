@@ -1,0 +1,86 @@
+# Linux package I/O. Windows supplies the same operations in windows/pack_host.cf.
+from std_files import *
+from cmd_init import init_target
+from pack_snapshot import StdSnapshot
+from std.io import write_all_fd
+from std.path import dirname
+from libc import close of c
+
+def pack_directory(fs: &StdFs, parent: int, name: &str) -> StdFd:
+    return StdFd(fd=syscall(fs.open_at, parent, int(name as object), fs.directory | fs.nofollow, 0))
+
+# Bound reads even for sparse files and growing inputs. STATX_SIZE is at
+# offset 40. Check the opened inode and require EOF at exactly that size.
+def pack_read(fs: &StdFs, parent: int, name: &str, limit: int) -> str raises Error:
+    let before = fs.info(parent, name)?
+    if before.kind != 32768:
+        raise Error(1, f"expected regular file: {name}")
+    let file = StdFd(fd=syscall(fs.open_at, parent, int(name as object), fs.nofollow | 2048, 0))
+    if file.fd < 0 or not before.same(&fs.info(file.fd, "")?):
+        raise Error(1, f"cannot open unchanged file: {name}")
+    let stat = new_buf(int, 32)
+    if syscall(fs.stat_x, file.fd, int("" as object), 4096, 512, int(buf_ptr(stat))) != 0 or (stat[0] & 512) == 0 or stat[5] < 0 or stat[5] > limit:
+        raise Error(1, f"invalid or excessive size: {name}")
+    return pack_read_exact(file.fd, stat[5], name)?
+
+# Only validated parent-first entries reach this private, empty directory.
+# Publish the entire tree in one rename. Roll back in reverse creation order.
+def pack_install(fs: &StdFs, parent: int, dst: &str, pkg: &StdSnapshot) -> void raises Error:
+    let tmp = f".tea-unpack-{fs.pid}"
+    if *dst == tmp or syscall(fs.mkdir_at, parent, int(tmp as object), 448) != 0:
+        raise Error(1, "cannot stage package")
+    let stage = fs.anchor(parent, &tmp)
+    let made = 0
+    try:
+        if stage.fd < 0:
+            raise Error(1, "cannot open staging directory")
+        for i in 0..pkg.count:
+            let entry = &pkg.entries[i]
+            let path = int(entry.path as object)
+            if entry.directory:
+                if syscall(fs.mkdir_at, stage.fd, path, 493) != 0:
+                    raise Error(1, f"cannot create {entry.path}")
+                made += 1
+            else:
+                let fd = syscall(fs.open_at, stage.fd, path, fs.nofollow | 193, 420)
+                if fd < 0:
+                    raise Error(1, f"cannot create {entry.path}")
+                made += 1
+                let ok = write_all_fd(fd, &entry.data)
+                if close(fd) != 0 or not ok:
+                    raise Error(1, f"cannot write {entry.path}")
+        let opened = fs.info(stage.fd, "")?
+        if not opened.same(&fs.info(parent, &tmp)?) or syscall(fs.rename_at2, parent, int(tmp as object), parent, int(dst as object), 1) != 0:
+            raise Error(1, f"cannot publish {dst} without overwriting")
+    except Error as err:
+        while made > 0:
+            made -= 1
+            let flags = 0
+            if pkg.entries[made].directory:
+                flags = 512
+            syscall(fs.unlink_at, stage.fd, int(pkg.entries[made].path as object), flags)
+        if syscall(fs.unlink_at, parent, int(tmp as object), 512) != 0:
+            say(f"tea: cannot clean up {tmp}\n")
+        raise err
+
+def pack_save(fs: &StdFs, parent: int, leaf: &str, deps: bool) -> void raises Error:
+    if *leaf == f".tea-init-{fs.pid}":
+        raise Error(1, "destination conflicts with staging file")
+    let file = init_target(fs, parent, ".", leaf)?
+    let data = pack_bytes(fs, deps, parent)?
+    try:
+        file.stage(fs, parent, &data)
+        file.publish(fs, parent)
+    except Error as err:
+        file.rollback(fs, parent)
+        raise err
+
+def pack_parent(fs: &StdFs, path: &str) -> StdFd raises Error:
+    return fs.path(&txt_of(&dirname(path)), -1)?
+
+# Linux has no extra device names or folded aliases beyond the format checks.
+def pack_member(path: &str) -> bool:
+    return True
+
+def pack_alias(a: &Txt, b: &Txt) -> bool:
+    return False

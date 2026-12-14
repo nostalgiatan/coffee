@@ -3,15 +3,13 @@
 # directory ending in E. Each F is followed by decimal size LF and raw bytes.
 # The final 64 lowercase hex digits cover every preceding byte, headers too.
 from pack_deps import *
-from std_files import *
-from cmd_std import StdEntry, StdSnapshot
-from cmd_init import init_target
+from pack_host import *
+from pack_snapshot import StdEntry, StdSnapshot
 from init_cli import init_name
 from std.sha256 import sha256
-from std.strings import StringBuilder, str_slice, ends_with, starts_with, bytes_equal
-from std.path import basename, dirname
-from std.io import write_all_fd
-from libc import read, close, strcmp of c
+from std.strings import StringBuilder, str_slice, ends_with, starts_with, bytes_equal, contains
+from std.path import basename
+from libc import read, strcmp of c
 
 def pack_magic() -> str:
     return "coffee-pack 1 sha256\nF coffee.toml\n"
@@ -28,35 +26,25 @@ def pack_name(name: &str) -> bool:
     for i in 0..len(name):
         if name[i] < 32 or name[i] > 126 or name[i] == '/' or name[i] == 92:
             return False
-    return True
+    return pack_member(name)
 
-# Bound reads even for sparse files and growing inputs. STATX_SIZE is at
-# offset 40. Check the opened inode and require EOF at exactly that size.
-def pack_read(fs: &StdFs, parent: int, name: &str, limit: int) -> str raises Error:
-    let before = fs.info(parent, name)?
-    if before.kind != 32768:
-        raise Error(1, f"expected regular file: {name}")
-    let file = StdFd(fd=syscall(fs.open_at, parent, int(name as object), fs.nofollow | 2048, 0))
-    if file.fd < 0 or not before.same(&fs.info(file.fd, "")?):
-        raise Error(1, f"cannot open unchanged file: {name}")
-    let stat = new_buf(int, 32)
-    if syscall(fs.stat_x, file.fd, int("" as object), 4096, 512, int(buf_ptr(stat))) != 0 or (stat[0] & 512) == 0 or stat[5] < 0 or stat[5] > limit:
-        raise Error(1, f"invalid or excessive size: {name}")
-    let size = stat[5]
+def pack_read_exact(fd: int, size: int, name: &str) -> str raises Error:
     let data = str_alloc(size)
     let pos = 0
     while pos < size:
-        let got = read(file.fd, (int(data as object) + pos) as object, size - pos)
+        let got = read(fd, (int(data as object) + pos) as object, size - pos)
         if got <= 0:
             raise Error(1, f"short read: {name}")
         pos += got
-    if read(file.fd, buf_ptr(stat), 1) != 0:
+    let extra = new_buf(u8, 1)
+    if read(fd, buf_ptr(extra), 1) != 0:
         raise Error(1, f"expected EOF: {name}")
     return data
 
 def pack_manifest(data: &str) -> void raises Error:
     let raw = toml_value(&txt_of(data), "package", "name")
-    if raw.n < 0 or not init_name(&dep_string(&raw, 0, raw.n)):
+    let name = dep_string(&raw, 0, raw.n)
+    if raw.n < 0 or not init_name(&name) or not pack_member(&txt_str(&name)):
         raise Error(1, "expected a library [package] name in coffee.toml")
 
 class PackWriter:
@@ -70,7 +58,7 @@ class PackWriter:
         self.out.append(data)
 
     def tree(mut self, fs: &StdFs, parent: int, name: &str, depth: int, path_len: int) -> void raises Error:
-        let dir = StdFd(fd=syscall(fs.open_at, parent, int(name as object), fs.directory | fs.nofollow, 0))
+        let dir = pack_directory(fs, parent, name)
         if dir.fd < 0 or depth > 64:
             raise Error(1, f"cannot descend into {name}")
         self.append(&f"D {name}\n")?
@@ -140,48 +128,8 @@ class PackReader:
                 raise Error(1, "invalid package entry type")
             last = name
 
-# Only validated parent-first entries reach this private, empty directory.
-# Publish the entire tree in one rename. Roll back in reverse creation order.
-def pack_install(fs: &StdFs, parent: int, dst: &str, pkg: &StdSnapshot) -> void raises Error:
-    let tmp = f".tea-unpack-{fs.pid}"
-    if *dst == tmp or syscall(fs.mkdir_at, parent, int(tmp as object), 448) != 0:
-        raise Error(1, "cannot stage package")
-    let stage = fs.anchor(parent, &tmp)
-    let made = 0
-    try:
-        if stage.fd < 0:
-            raise Error(1, "cannot open staging directory")
-        for i in 0..pkg.count:
-            let entry = &pkg.entries[i]
-            let path = int(entry.path as object)
-            if entry.directory:
-                if syscall(fs.mkdir_at, stage.fd, path, 493) != 0:
-                    raise Error(1, f"cannot create {entry.path}")
-                made += 1
-            else:
-                let fd = syscall(fs.open_at, stage.fd, path, fs.nofollow | 193, 420)
-                if fd < 0:
-                    raise Error(1, f"cannot create {entry.path}")
-                made += 1
-                let ok = write_all_fd(fd, &entry.data)
-                if close(fd) != 0 or not ok:
-                    raise Error(1, f"cannot write {entry.path}")
-        let opened = fs.info(stage.fd, "")?
-        if not opened.same(&fs.info(parent, &tmp)?) or syscall(fs.rename_at2, parent, int(tmp as object), parent, int(dst as object), 1) != 0:
-            raise Error(1, f"cannot publish {dst} without overwriting")
-    except Error as err:
-        while made > 0:
-            made -= 1
-            let flags = 0
-            if pkg.entries[made].directory:
-                flags = 512
-            syscall(fs.unlink_at, stage.fd, int(pkg.entries[made].path as object), flags)
-        if syscall(fs.unlink_at, parent, int(tmp as object), 512) != 0:
-            say(f"tea: cannot clean up {tmp}\n")
-        raise err
-
 def pack_arg(path: &Txt, directory: bool) -> bool:
-    return path.n > 0 and path.b[0] != '-' and printable(path) and (directory or path.b[path.n - 1] != '/') and not std_contains(&txt_str(path), "://")
+    return path.n > 0 and path.b[0] != '-' and printable(path) and (directory or path.b[path.n - 1] != '/') and not contains(&txt_str(path), "://")
 
 def pack_failure(err: Error) -> int:
     say(f"tea: {err.note}\n")
@@ -204,6 +152,10 @@ def pack_body(fs: &StdFs, deps: bool, parent: int) -> str raises Error:
         raise Error(1, "expected .cf or .cfc files under src")
     return writer.out.build()
 
+def pack_bytes(fs: &StdFs, deps: bool, parent: int) -> str raises Error:
+    let body = pack_body(fs, deps, parent)?
+    return body + sha256(&body)
+
 def pack_contents(deps: bool) -> str:
     if deps:
         return "source with local dependencies, no native libraries"
@@ -217,18 +169,9 @@ def run_pack(a: &Args) -> int:
         return 2
     let fs = std_fs()?
     let dst = txt_str(&a.get(a.n - 1))
-    let parent = fs.path(&txt_of(&dirname(&dst)), -1)?
+    let parent = pack_parent(&fs, &dst)?
     let leaf = basename(&dst)
-    if leaf == f".tea-init-{fs.pid}":
-        raise Error(1, "destination conflicts with staging file")
-    let file = init_target(&fs, parent.fd, ".", &leaf)?
-    let body = pack_body(&fs, deps, parent.fd)?
-    try:
-        file.stage(&fs, parent.fd, &(body + sha256(&body)))
-        file.publish(&fs, parent.fd)
-    except Error as err:
-        file.rollback(&fs, parent.fd)
-        raise err
+    pack_save(&fs, parent.fd, &leaf, deps)?
     say(f"packed {dst} ({pack_contents(deps)})\n")
     return 0
 
@@ -246,7 +189,7 @@ def unpack_body(fs: &StdFs, take body: str, deps: bool, parent: int, dst: &str) 
     pack_manifest(&manifest)?
     if not bytes_equal(&reader.line()?, "D src"):
         raise Error(1, "expected src directory")
-    let pkg = StdSnapshot(entries=new_buf(StdEntry, 16), count=0, has_std=False)
+    let pkg = StdSnapshot(entries=new_buf(StdEntry, 16), count=0)
     pkg.add("coffee.toml", manifest, False)
     reader.tree(&mut pkg, "src", 0)?
     if reader.pos != end or reader.files == 0:
@@ -260,7 +203,7 @@ def run_unpack(a: &Args) -> int:
         return 2
     let fs = std_fs()?
     let src = txt_str(&a.get(2))
-    let dir = fs.path(&txt_of(&dirname(&src)), -1)?
+    let dir = pack_parent(&fs, &src)?
     let data = pack_read(&fs, dir.fd, &basename(&src), pack_limit() + 64)?
     let deps = starts_with(&data, &bundle_magic())
     let end = len(data) - 64
@@ -273,7 +216,7 @@ def run_unpack(a: &Args) -> int:
     if not bytes_equal(&sha256(&body), &str_slice(&data, end, len(data))):
         raise Error(1, "package SHA-256 mismatch")
     let dst = txt_str(&a.get(4))
-    let parent = fs.path(&txt_of(&dirname(&dst)), -1)?
+    let parent = pack_parent(&fs, &dst)?
     unpack_body(&fs, body, deps, parent.fd, &basename(&dst))?
     say(f"unpacked {dst} ({pack_contents(deps)})\n")
     return 0

@@ -1,0 +1,252 @@
+# tea 参考
+
+[English](tea.md)
+
+[Windows x86-64 预览](../../coffee/platform/windows/README.zh-CN.md)支持 `init`、`deps`、`fmt`、`lock`、`pack`、`pack --deps`、`unpack`、`check`、`build`、`run`、`test`、`lsp`。它读取本地 Coffee 依赖及版本约束，在 `tea.exe` 旁查找 `coffee2.exe` 和 `cflsp.exe`，单进程整编为 `target/build/<项目名>.exe`。`fmt` 需要指定文件。`test` 按顺序编译和运行 `tests/*.cf` 或指定的相对路径，限 `-j 1`，每个测试进程限时 600 秒，不支持缓存和并行运行。`update`、`--debug` 和原生静态依赖暂限 Linux。下文未特别说明时以 Linux 为准。
+
+`tea` 在当前目录管理 Coffee 项目。各命令的入口见 [main.cf](../../coffee/tea/src/main.cf)。
+
+```
+tea <command> [options]
+```
+
+## 命令
+
+| 命令 | 作用 |
+|---|---|
+| `init [NAME]` | 在当前目录创建清单、程序和测试。 |
+| `lock [--check]` | 生成本地依赖锁或只读核验。 |
+| `pack [--deps] --to FILE`、`unpack FILE --to DIR` | [离线分发源码包](#版本与离线更新)。 |
+| `update NAME --path DIR [--test]` | 改用指定的本地包，验证版本并刷新锁。 |
+| `lsp [--test] [--locked]` | 使用项目搜索目录[启动语言服务器](#tea-lsp)。 |
+| `check [--locked]` | 编译并验证项目入口，不链接，不生成项目产物。 |
+| `fmt [--check] FILE.cf...` | 格式化指定源码或列出需要修改的文件。 |
+| `std install --from DIR --to DIR/std` | [离线安装标准库](tea-std-install.md)，拒绝覆盖，输出可加入 `[dependencies]` 的本地路径。 |
+| `deps [--test]` | 校验本地项目依赖，按搜索顺序列出包名与源目录，再按静态链接顺序列出原生库。 |
+| `test` | 运行当前目录 `tests/` 里的测试。 |
+| `build` | 编译 `coffee.toml` 的入口,得到 `target/build/<包名>`。 |
+| `run` | 先 `build`,再运行程序;`--` 后面的词交给程序。 |
+| `jit` | 用 JIT 运行程序:`coffee2 --emit-cir` 做 `.cir`,`cfjit` 在内存里生成代码并运行。 |
+| `prof` | 通过 `cfprof` 采样原生程序或 JIT 代码。 |
+
+## 新项目
+
+从一个空目录开始，Linux 上的纯 Coffee 示例只需在 `PATH` 里提供 `tea` 和 `coffee2`。
+
+```sh
+tea init hello
+tea lock
+tea fmt --check src/main.cf tests/test_main.cf
+tea check --locked
+tea test --locked -j 2
+tea run --locked -j 1
+```
+
+[`tea init`](../../coffee/tea/src/cmd_init.cf) 使用当前目录名作为默认包名，不合规则时回退到 `app`。显式名称为 1 到 255 个 ASCII 字母、数字、下划线或连字符，首字符不能是连字符。它在现有目录中创建 `coffee.toml`、`src/main.cf` 和 `tests/test_main.cf`，保留其他文件。任何一个目标已存在时拒绝覆盖。普通创建失败时尝试回滚，强制终止可能留下部分文件。
+
+## tea lock
+
+Windows 与 Linux 共用本地 Coffee 源码包的锁格式及校验规则。可在两端执行 `tea lock`、`tea lock --check`，或给 `check`、`build`、`run`、`test`、`lsp` 加上 `--locked`。移动项目时保留路径拼写、换行和所有平台源码。源码记录要求可打印 ASCII 路径，项目根目录可含中文。Windows 拒绝原生库依赖及检测到的重解析点，写入前比对旧文件，在同目录替换。跨平台验收见[锁文件测试](../../coffee/tea/windows/tests/check-lock.sh)。
+
+[`tea lock`](../../coffee/tea/src/cmd_lock.cf) 从非空 `coffee.toml` 解析全部本地依赖，将确定性的 SHA-256 清单写入 `coffee.lock`。应把锁和清单一起提交。只有明确接受依赖改动时才重新生成锁。相同的锁保持原样，新锁在当前目录写完后一次重命名发布。
+
+- `tea lock --check` 只核验。`tea build`、`run`、`check`、`test`、`lsp` 加 `--locked` 会在启动前核验同一份锁。缺失、损坏或内容变化返回 1，不自动更新。省略选项时仍按本地清单解析。
+- 第一行是 `coffee-lock 1 sha256`。之后每行依次为十六进制摘要、种类和路径，路径可包含空格。清单按原始字节计算，注释修改也会使锁失效。相对路径不会展开成机器上的绝对路径。使用相对依赖并保持目录布局可整体移动项目。
+- 包括根和依赖清单、依赖包 `src/` 下的 `.cf`、`.cfc`、`.o`、`.a`，以及声明的本地 C 库所选的声明文件和对象或归档。目录内按文件名字节排序，拒绝源码树内的链接和特殊文件。测试专用依赖纳入锁，但仅传给测试和 `tea lsp --test`。
+- 根项目源码可自由编辑。额外的 `-I`、`include` 目录内容、系统库和工具链本身不纳入此锁。锁用于检测稳定的本地输入发生变化，不能恢复缺失包或验证来源。请勿在构建期间修改依赖。离线携带标准库可用 [tea std install](tea-std-install.md)。
+
+## tea check 与 tea fmt
+
+`tea check [--locked] [-I dir]... [--compiler path] [-j N]` 使用构建入口和包搜索路径，把 `-O0 --verify --emit-obj -o /dev/null` 交给编译器。它会检查语法、类型、所有权和 IR，也会生成目标代码。未解析的链接符号等问题仍要用 `tea build` 检查。
+
+[`tea fmt`](../../coffee/tea/src/cmd_fmt.cf) 接受一个或多个明确的 `.cf` 路径。它处理行尾空白、末尾换行、分隔符、括号、赋值和返回箭头间距，保留缩进、续行、注释及字符串与插值内容。算术运算符、构造器命名参数和换行布局不作统一重排。重写前重新分词，核对记号、首列和泛型及 `?` 的紧邻关系。词法错误或无法确认等价时拒绝写入，不替代完整语法检查。
+
+`tea fmt --check` 逐行打印有差异的路径，不写文件。全部符合返回 0，有差异或处理失败返回 1，参数错误返回 2。写回时每个文件单独原子替换并保留普通权限，拒绝链接和特殊模式。多文件操作中已完成的文件不会因后续错误而回滚。
+
+## tea test
+
+```
+tea test [--locked] [--cache] [-I dir]... [--compiler path] [-j N] [file.cf]...
+```
+
+| 选项 | 含义 |
+|---|---|
+| `--cache` | 显式复用校验通过的成功结果。省略时每个选中的测试都会重新编译、运行，并清除其旧记录。 |
+| `-I dir` | 增加一个模块搜索目录,可重复,传给 `coffee2`。 |
+| `--compiler path` | 用哪个 `coffee2`。默认 `PATH` 里的 `coffee2`。 |
+| `-j N` | 同时运行几个测试。默认 4。 |
+| `file.cf` | 只运行这些文件。省略时运行 `tests/*.cf`。 |
+| `--locked` | 在调度任何测试前验证 [coffee.lock](#tea-lock)。 |
+
+### 测试结果缓存
+
+对输入固定、可以跳过整次执行的测试，连续运行 `tea test --cache -j 1 tests/test_settings.cf`（在 `coffee/tea/examples/local/app` 下）。首次成功后保存记录。再次命中显示 `ok (cached)`，计入通过，跳过编译和运行，保留原有日志。去掉 `--cache` 可强制复验。
+
+每个工作进程独立校验下列内容。
+
+- 项目与运行目录、测试路径、Tea 和编译器的路径与文件内容、有序 `-I`、`-j`。
+- 根项目及解析出的本地依赖清单、入口和入口目录、搜索目录及默认 `library/std/src` 下的 `.cf`、`.cfc`、`coffee.toml` 与本地链接文件（`.o`、`.a`、`.so` 和 `.so.*`）。对文件形式的 `-I name.cfc`，额外检查同目录实际选中的 `name.o` 或 `libname.a`。按路径和内容扫描，新增覆盖、删除和保留时间戳的修改都会失效。未引用的文件或同目录其他测试变化也可能触发重跑。
+- 成功记录、值恰为 `0` 的 `status`、非空可执行的 `bin` 及两份日志的内容。记录损坏、缺件或扫描不完整时重新执行。仅在编译和运行均成功、输入和编译产物复核一致后才原子替换记录。编译失败、运行失败和超时都不会缓存，下次重新尝试。
+
+缓存仅适用于可信的本地目录，要求测试期间输入稳定。它不会跟踪任意环境变量、编译器包装器调用的其他程序、系统库、外部数据、时间、网络或服务状态，也不会重放文件写入等副作用。依赖这些条件或需要每次产生副作用时，省略 `--cache`。[测试与 JIT 共用扫描逻辑](../../coffee/tea/src/cache_scan.cf)，通过 Linux 目录描述符、`statx` 和 `/proc/self/fd` 检查输入。无需 `find`、`realpath` 或临时列表。遇到循环、不可读输入或超过 64 层的目录时，放弃缓存，照常编译运行。
+
+## tea build 和 tea run
+
+```
+tea build [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug]
+tea run   [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug] [-- 程序参数...]
+```
+
+编译 `[build] main`（默认 `src/main.cf`）。`-j N` 将正整数并发数传给编译器。Tea 用 `std.process.Command` 直接传递参数，`--` 后保留空参数和非 ASCII 字节。`run` 返回程序退出码，编译失败返回 1。Tea 每次都将有序搜索路径交给 driver，由 driver 校验原生缓存。带内容清单的 driver 会核对编译器、工作目录、完整参数、源码、搜索中缺失的候选和产物。调整 `-I` 顺序或 `-j` 可能触发重建。
+
+默认增量构建，按源文件缓存对象。加 `--whole` 关闭增量构建，一次编译整个程序。未指定包名时使用 `a.out`。
+
+| 模式 | 输出目录 | 对象缓存 | 编译选项 |
+|---|---|---|---|
+| 默认 | `target/build/` | `target/obj/` | `--align`，默认 `-O1` |
+| `--debug` | `target/debug/` | `target/obj-debug/` | `-g`，默认 `-O0` |
+
+## coffee.toml
+
+`tea` 读当前目录的 `coffee.toml`:
+
+```toml
+[package]
+name = "ir"
+
+[build]
+main = "src/main.cf"
+include = ["../ir/src", "src"]
+
+[test]
+include = ["kit"]
+```
+
+`[build] include` 同时用于构建和测试;`[test] include` 只加给测试。列表可以写成一行或分成多行,注释以 `#` 开头。`coffee2` 不读 toml,只认命令行参数,`tea` 拼好 `-I` 再交给它。
+
+
+## 本地依赖与 tea deps
+
+```toml
+[dependencies]
+settings = "../settings"
+
+[test-dependencies]
+kit = "../dev's kit"
+```
+
+`tea deps` 按声明顺序深度优先输出 `包名 -> 目录/src`，先列父包，共享包只列一次。加 `--test` 还会追加根项目测试依赖及其普通依赖。依赖只导出 `src`，其 include 和测试依赖保持私有。测试父进程解析一次，将结果传给各测试进程。参见[三包示例](../../coffee/tea/examples/local/app/coffee.toml)。
+
+- 键由 ASCII 字母、数字、下划线和连字符组成，须匹配被引用项目的 `[package] name`。路径写成非空双引号字符串，可用[带版本的行内表](#版本与离线更新)，可用绝对路径或相对**声明该项的目录**的路径。支持空格、单引号和井号，路径限可打印 ASCII，不支持反斜杠或内嵌双引号。根包输出名须为单个文件名，不含单引号，不能是点或双点。
+- 搜索参数依次为命令行 `-I`、根 build include、测试时的根 test include、解析出的依赖目录。普通导入优先查导入文件所在目录。包名不隔离模块，`std.*` 遵循 driver 的 `std/src` 布局。
+- 重复键或依赖段、同名异址、循环、超过 64 条边、缺少清单或源码目录均返回 1。仅支持本地项目，不下载包。
+
+### 本地 C 静态库
+
+在项目或其本地包清单的 `[dependencies.c_libraries]` 下添加 `greet = "../greet"`。对应目录放 `greet.cfc` 和 `greet.o` 或 `libgreet.a`。原生库可在自己的清单中声明下一层依赖。Tea 在所有使用者之后传入共享归档，同一库只链接一次。测试依赖只在测试时带入。仅适用于内置静态链接器。示例、查找顺序和错误处理见[原生依赖](../../coffee/tea/NATIVE_DEPS.md)。
+
+## 版本与离线更新
+
+在已有的本地路径旁声明需要的版本。下例中，Tea 读取 `vendor/std/coffee.toml` 的 `[package] version` 并逐条检查约束。共享包从另一条路径再次被引用时也要满足那条边的要求。
+
+```toml
+[dependencies]
+std = { path = "vendor/std", version = "^0.1.0" }
+```
+
+版本必须有三个十进制分量，每项在 0 至 2147483647 之间，不得有前导零。暂不支持预发布标记、构建后缀或组合条件。只写路径时不要求声明版本。
+
+| 要求 | 接受范围 |
+|---|---|
+| `1.2.3` 或 `=1.2.3` | 恰好 1.2.3 |
+| `^1.2.3` | 从 1.2.3 起，低于 2.0.0 |
+| `^0.2.3`、`^0.0.3` | 前者从 0.2.3 起，低于 0.3.0。后者仅 0.0.3 |
+| `~1.2.3` | 从 1.2.3 起，低于 1.3.0 |
+| `>=1.2.3` | 至少 1.2.3 |
+
+### 离线分发单个源码包
+
+Windows 和 Linux 都可用 `tea pack --to FILE` 打包单个源码包，用 [`tea pack --deps --to FILE`](#连同依赖离线复建) 连同本地源码依赖一起打包。`tea unpack FILE --to DIR` 自动识别两种格式。打包、解包都要求目标的父目录已存在，且不会覆盖已有目标。
+
+Windows 打包时拒绝同一目录中仅 ASCII 字母大小写不同的名称。解包时，若忽略 ASCII 字母大小写后有归档路径重名，Windows 也会拒绝解包。
+
+以下 Linux 示例在仓库根目录打包标准库，再在应用目录解包。请将 `APP` 设为已声明 `std` 的应用目录，并确保仓库的 `target/` 和应用的 `next/` 已存在。示例使用绝对路径传递归档，依赖本身保留相对路径。
+
+```bash
+archive="$PWD/target/std.cfp"
+(cd library/std && tea pack --to "$archive")
+cd "$APP"
+tea unpack "$archive" --to next/std
+tea update std --path next/std
+tea check --locked
+```
+
+- [pack 与 unpack](../../coffee/tea/src/cmd_pack.cf) 使用确定性的 `coffee-pack 1 sha256` 格式。包含一份 `coffee.toml` 和 `src/` 下的 `.cf`、`.cfc`，排除 `.git`、`target`、原生对象和测试。清单限制 1 MiB，正文 32 MiB，源码目录下至多 16,384 项，递归深度上限 64。拒绝链接、特殊文件、越界路径和重复项。Linux 上，`unpack` 校验整个正文后，在目标父目录暂存并一次发布。
+- SHA-256 用来发现损坏。归档没有签名，使用前仍需确认来源。默认只携带单个包，移动时保持清单中相对路径有效。
+
+### 连同依赖离线复建
+
+以下 Bash 示例从仓库根目录开始，要求 `cfquery.cfp` 和 `restored/` 均不存在。只需已安装的工具链，不下载依赖。
+
+```bash
+archive="$PWD/cfquery.cfp"
+(cd apps/cfquery && tea pack --deps --to "$archive")
+tea unpack "$archive" --to restored
+(cd restored && tea lock && tea build --locked -j 1)
+```
+
+[`--deps`](../../coffee/tea/src/pack_deps.cf) 写入 `coffee-pack 2 sha256`，解包时自动识别。构建入口与搜索路径必须在 `src` 内。按首次深度优先访问顺序收集本地源码依赖，重写清单中的路径，传递依赖放在根目录的 `vendor/<名称>`。共享包只存一份，每条边都要满足版本约束。拒绝循环、包身份冲突和原生依赖。至多 1,024 个包、16,384 条边，正文上限 32 MiB。归档只保存构建所需的规范化清单和源码，不含原有锁、测试依赖及其他资源。
+
+### 用 tea update 切换本地依赖（Linux）
+
+- [update](../../coffee/tea/src/cmd_update.cf) 只改根项目对应条目的路径，保留版本要求、注释与换行。默认操作 `[dependencies]`，加 `--test` 改 `[test-dependencies]`。指定本地目录即可，不会扫描候选版本或联网。原生库仍使用独立的 [C 依赖表](../../coffee/tea/NATIVE_DEPS.md)。
+- 先检查整个候选图，再发布清单并刷新**整份锁**，请一起审阅两个文件的差异。发布锁失败时尝试换回原清单。两个文件独立重命名，请保持单写者。中途断电或进程被终止后可用 `tea lock --check` 检查一致性，先检查遗留的 `.tea-update-*`，再决定恢复或更新锁。
+
+## tea lsp
+
+从项目根目录启动 `tea lsp [--test] [--locked] [-I DIR]... [--server PATH]`。编辑器通过标准输入输出收发 JSON-RPC。启动时解析与构建相同的搜索目录，`--test` 加入测试专用目录，`--locked` 在启动前校验依赖。默认从 PATH 寻找 `cflsp`。项目清单变更后请重启服务。支持范围及编辑器配置见[语言服务器](../../coffee/lsp/README.zh-CN.md)。
+
+## 测试结果
+
+每个测试文件一行，结果为 `ok`、`ok (cached)`、`FAILED (compile)`、`FAILED (exit N)` 或 `FAILED (no result)`。失败时显示相应日志最后 16 KiB 中的至多 30 行。汇总按文件计数。
+
+全部通过返回 0，有测试失败或默认目录找不到测试文件返回 1，命令行错误返回 2。
+
+## 目录
+
+每个测试一个目录 `target/test/<名字>/`:
+
+| 文件 | 内容 |
+|---|---|
+| `bin` | 编译出的程序。 |
+| `compile.log` | 编译器的输出。 |
+| `run.log` | 程序的标准输出和标准错误。 |
+| `status` | `compile`,或程序的退出码。 |
+| `result.cache` | 显式启用缓存后写入的成功记录。删除它可使该测试下次重新执行。 |
+| `result.cache.hit` | 本次命中时供父进程汇总的标记，不作为成功依据。 |
+
+Tea 按字节序发现普通测试文件，显式文件按给定顺序。父进程直接派生至多 `-j` 个工作进程，编译时加 `--verify -j 1`。[运行器](../../coffee/tea/src/test_runner.cf) 在测试目录执行 `./bin`，超过 600 秒终止其进程组并回收直接子进程，返回 124。自行脱离进程组的后代不在此范围内。编译阶段没有这个时限。`target/test/list` 是本次运行的测试清单。共享 `target/test` 的多次调用通过 Linux `flock` 排队，单次调用仍按 `-j` 并行。输出名 `list` 保留给清单，同一批中去掉目录和 `.cf` 后重名的文件会被拒绝，需分开运行。
+
+## 相关
+
+- 操作:[如何运行测试](../how-to/run-the-tests.md)
+
+## tea prof
+
+```
+tea prof [file.cf] [-I dir]... [-O0|-O1] [--jit] [--hz N] [--top N] [--seconds N] [--folded 文件] [--compiler path] [--prof path] [--cfjit path] [-- 程序参数...]
+```
+
+省略文件时用 `[build] main`。每次重新编译，默认 `-O1`，加 `-g`，返回采样程序的退出码。原生模式加 `--static`，行号表在 `target/prof/<主文件名>.lines`。JIT 模式经 `cfjit --lines` 生成 `.cir.lines`，再由采样器在 `target/prof/` 新建一次性的 `jit-<进程号>.map`。已有同名文件时停止，采样结束后删除映射。`--seconds N` 到时终止被测程序，输出报告并返回 124。`--hz`、`--top`、`--seconds` 在编译前按 [cfprof 的取值范围](cfprof.md)校验。
+
+## tea jit
+
+```
+tea jit [file.cf] [-I dir]... [--compiler path] [--jit path] [--target name] [--runner cmd] [--no-run] [-- 程序参数...]
+```
+
+省略文件时用 `[build] main`。模块放在 `target/jit/<主文件名>.cir`。`--no-run` 只准备模块。
+
+`--emit-cir` 不走原生链接清单。Tea 用旁边的 `.cir.inputs` 校验工作目录、完整编译命令（含入口、有序搜索路径和目标）、编译器内容、入口、入口目录与搜索目录及默认 `library/std/src` 下的 `.cf`、`.cfc` 路径与内容，以及 CIR 内容。保留时间戳的修改、新增覆盖和删除都会触发重建。扫描失败时禁用复用，未引用文件变化也可能重建。同一输出目录按单写者使用。
+
+`--jit path` 指定 `cfjit`，默认从 `PATH` 查找。`--target name` 传给编译器和 JIT，切换目标自动重建。跨架构时需提供目标版 `cfjit`，用 `--runner cmd` 指定单个模拟器可执行文件。`cfjit --cache` 在模块旁缓存 `.cim`，按 [CIM3](../../coffee/jit/README.md) 校验工具、模块内容、验证设置、目标和运行模式。返回程序退出码，前端失败时返回 1。

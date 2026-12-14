@@ -1,12 +1,16 @@
 # coffee/tea
 
 The [Windows x86-64 preview](../platform/windows/README.md) supports `init`,
-`deps`, `fmt`, `lock`, `check`, `build`, `run`, `test` and `lsp`. Keep `coffee2.exe` and
+`deps`, `fmt`, `lock`, `check`, `build`, `run`, `test`, `lsp`, `pack` and `unpack`. Keep `coffee2.exe` and
 `cflsp.exe` beside `tea.exe`. Builds use a single process and the built-in PE
 linker. `lock --check` and `--locked` on check, build, run, test and lsp verify
 the same local Coffee sources and test dependencies as on Linux. Preserve
 both platform trees and line endings when moving a locked package.
 The [Wine lock checks](windows/tests/check-lock.sh) compare both writers.
+Both systems can create and extract single packages and `--deps` bundles
+using the [same codec](src/cmd_pack.cf). The [archive tests](windows/tests/check-pack.sh)
+compare the resulting bytes and exercise invalid paths and existing destinations.
+Choose a new destination and keep package paths portable across both filesystems.
 The remaining commands and the test instructions below target Linux.
 
 [tea](src/main.cf) reads the current project's configuration and invokes
