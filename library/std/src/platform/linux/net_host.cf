@@ -28,8 +28,15 @@ def net_call(x86: int, generic: int, a: int, b: int, c: int, d: int, e: int) -> 
         return -1
     let result = syscall(number, a, b, c, d, e, 0)
     # Retry EINTR except for connect, which may already be in progress.
+    # Raw ppoll updates its timespec with the remaining wait on EINTR.
     while result == -4 and x86 != 42:
         result = syscall(number, a, b, c, d, e, 0)
+    # EINPROGRESS, EALREADY or an interrupted connect. Never issue it twice.
+    if x86 == 42 and (result == -115 or result == -114 or result == -4):
+        return -2
+    # EAGAIN/EWOULDBLOCK on connect, sendto, recvfrom or accept4.
+    if result == -11 and (x86 == 42 or x86 == 44 or x86 == 45 or x86 == 288):
+        return -2
     if result < 0:
         return -1
     return result
@@ -75,6 +82,64 @@ def net_connect(fd: int, ip: int, port: int) -> int:
     if port == 0:
         return -1
     return net_address(fd, ip, port, True)
+
+def net_nonblock(fd: int, enabled: bool) -> int:
+    if not net_valid_fd(fd):
+        return -1
+    # fcntl(F_GETFL/F_SETFL). Preserve flags other than O_NONBLOCK.
+    let flags = net_call(72, 25, fd, 3, 0, 0, 0)
+    if flags < 0:
+        return -1
+    if enabled:
+        flags = flags | 0x800
+    else:
+        flags = flags & (~0x800)
+    return net_call(72, 25, fd, 4, flags, 0, 0)
+
+def net_error(fd: int) -> int:
+    if not net_valid_fd(fd):
+        return -1
+    # getsockopt(SOL_SOCKET, SO_ERROR) reads and clears the pending error.
+    let value = new_buf(i32, 1)
+    let size = new_buf(i32, 1)
+    size[0] = 4
+    if net_call(55, 209, fd, 1, 4, int(buf_ptr(value)), int(buf_ptr(size))) != 0:
+        return -1
+    if size[0] != 4 or value[0] != 0:
+        return -1
+    return 0
+
+# LE64 pollfd layout: signed fd (32 bits), events (16), revents (16).
+def net_poll(fds: &buf<int>, interests: &buf<int>, events: &mut buf<int>, count: int, timeout_ms: int) -> int:
+    if count < 0 or count > 2147483647 or timeout_ms < 0:
+        return -1
+    if count > len(fds) or count > len(interests) or count > len(events):
+        return -1
+    let rows = new_buf(int, count)
+    for i in 0..count:
+        let fd = fds[i]
+        if fd == -1:
+            rows[i] = 0xffffffff
+            continue
+        let interest = interests[i]
+        if not net_valid_fd(fd) or interest < 1 or interest > 3:
+            return -1
+        # POLLIN = 1, POLLOUT = 4
+        let mask = (interest & 1) | ((interest & 2) << 1)
+        rows[i] = fd | (mask << 32)
+    let ts = new_buf(int, 2)
+    ts[0] = timeout_ms // 1000
+    ts[1] = (timeout_ms % 1000) * 1000000
+    let ready = net_call(271, 73, int(buf_ptr(rows)), count, int(buf_ptr(ts)), 0, 0)
+    if ready < 0:
+        return -1
+    for i in 0..count:
+        let bits = rows[i] >> 48
+        let mask = (bits & 1) | ((bits & 4) >> 1)
+        if (bits & 0x38) != 0:  # POLLERR | POLLHUP | POLLNVAL
+            mask = mask | 4
+        events[i] = mask
+    return ready
 
 def net_port(fd: int) -> int:
     if not net_valid_fd(fd):

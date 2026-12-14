@@ -1,8 +1,30 @@
-# 验收矩阵与结果记录
+# Validation matrix and results
 
-[目录](README.md) · [源码现状](baseline.md) · [目标数据流](dataflow.md) · [短 AST 实验](short-ast.md)
+<a id="验收矩阵与结果记录"></a>
 
-**先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
+[Architecture](README.md) · [Baseline](baseline.md) · [Data flow](dataflow.md) · [Short AST experiment](short-ast.md)
+
+Verify the outputs on identical inputs before comparing costs. Keep the
+`dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
+results separate. Each experiment applies only to its entry point and dependencies.
+
+## Concurrent I/O, offline builds and editor snapshots · 2026-12-14
+
+This round started at `c6c7000`. Windows results below use the x86-64 SDK under
+Wine. Native Windows, macOS and a full run of remote CI remain unverified.
+
+| Area | Checks and outcomes |
+|---|---|
+| TCP | Blocking and [nonblocking tests](../../library/std/tests/test_net_async.cf) passed on Linux x86-64, QEMU AArch64 and RV64, and Win64 under Wine. Checks included partial I/O, backpressure, would-block, EOF, refused connections and handle cleanup. |
+| HTTP | Both server test files and the [loopback](../../apps/cfserver/tools/loopback.sh) and [concurrency](../../apps/cfserver/tools/concurrent.sh) scripts passed. Linux and Win64 served a GET while a fragmented POST was paused, handled 40 disconnects, completed 32 clients in reverse order, echoed 1 MiB and accepted new traffic after a timeout. These tests establish correctness under overlap. Throughput and latency percentiles remain unmeasured. |
+| Tea | Seven Linux test files covered packing, vendoring, standard library installation, locks, versions and updates. The [Windows archive checks](../../coffee/tea/windows/tests/check-pack.sh) round-tripped both formats against Linux and rejected corrupt data, invalid paths, device names, case collisions, duplicates and existing destinations. Wine did not expose the junction as a reparse point, so that check was skipped. |
+| Offline rebuild | Both editions of Tea unpacked the same `cfserver` sources, regenerated the lock and ran a locked build. Repacking with `--deps` reproduced the input archive. Locks matched, as did each executable against the corresponding Linux or cross-built Windows binary. |
+| Editor | All four Linux LSP test files passed. The [stdio session](../../coffee/lsp/tests/test_session.cf) exercised 48 completion requests, including 30 new ones. Win64 checks included field completion through the SDK. |
+| Windows SDK | [Nine portable tests](../../coffee/platform/windows/tests/portable.sh), the [host checks](../../coffee/platform/windows/tests/check.sh), ZIP integrity and the extracted `smoke.cmd` passed. Coverage includes COFF self-compilation, embedding, worker, Tea and LSP. |
+| Compiler | 17 driver test files and the IR lowering and member-name tests passed. The [move tests](../../coffee/driver/tests/test_binding_moves.cf) checked 128 edit and capacity combinations. Successive x86-64 and emulated AArch64 generations matched byte for byte. [Four paired runs](../explanation/performance.md) compared identical inputs and verified output bytes at each step. |
+
+The static x86-64 compiler has SHA-256
+`4a53ca51b1f88493dced7c71ef7871b5a3a850fb896c25d47d9a1dc014354dac`.
 
 ## TCP、HTTP 和离线服务（2026-12-14）
 

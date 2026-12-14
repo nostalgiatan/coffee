@@ -1,0 +1,64 @@
+from connections import Slot
+from std import eprintln
+from std.http import response
+from std.net import TcpStream
+from std.strings import bytes_equal
+
+# Drive the two phases with a synthetic monotonic clock and no sockets.
+def expired(mut client: Slot, now: int, note: &str) -> bool:
+    try:
+        client.step(0, now)
+        return False
+    except Error as err:
+        return bytes_equal(&err.note, note)
+
+def stalled(mut client: Slot) -> bool:
+    try:
+        client.wrote(0, True)
+        return False
+    except Error as err:
+        return True
+
+def failed(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(failed)
+def main() -> int:
+    let peers = new_buf(Slot, 2)
+    for i in 0..2:
+        peers[i] = Slot.empty()
+        peers[i].start(TcpStream(fd=-1), 123)
+    let end = 5000000123
+    if peers[0].wait_ms(123) != 5000 or peers[0].wait_ms(end - 1) != 1 or peers[0].wait_ms(end) != 0:
+        return 1
+    peers[0].receive("POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\na", end - 2)
+    if peers[0].interest() != 1 or peers[0].deadline != end or peers[0].step(2, end - 1):
+        return 2
+    peers[1].receive("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n", 1000)
+    let ok = response(200, "text/plain; charset=utf-8", "ok\n")
+    if peers[1].interest() != 2 or not bytes_equal(&peers[1].reply, &ok) or peers[1].step(1, end):
+        return 3
+    if not expired(peers[0], end, "request timed out") or peers[1].deadline != 5000001000:
+        return 4
+
+    # Partial writes and would-block must not renew the write budget.
+    if peers[1].wrote(7, False) or peers[1].wrote(0, False) or peers[1].offset != 7:
+        return 5
+    if not stalled(peers[1]) or not expired(peers[1], 5000001000, "response timed out"):
+        return 6
+    peers[1].close()
+    peers[0].close()
+    if peers[1].offset != 0 or peers[1].interest() != 1 or peers[0].input.used != 0:
+        return 7
+
+    # Reuse a slot that timed out with a partially received body.
+    peers[0].start(TcpStream(fd=-1), end)
+    peers[0].receive("POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n", end)
+    peers[0].receive("\0Z", end + 1)
+    let echo = response(200, "application/octet-stream", "\0Z")
+    if len(peers[0].input.data) != 0 or not bytes_equal(&peers[0].reply, &echo):
+        return 8
+    if peers[0].wrote(1, True) or not peers[0].wrote(len(echo) - 1, False):
+        return 9
+    return 0

@@ -1,6 +1,22 @@
 from std.platform.net_host import net_socket, net_bind, net_listen, net_accept, net_connect, net_port
 from std.platform.net_host import net_recv, net_send, net_timeout, net_close
+from std.platform.net_host import net_nonblock, net_error, net_poll
 from std.strings import str_slice
+
+# Wait up to timeout_ms for rows [0, count). A -1 fd is ignored. Interests
+# are read (1), write (2) or both (3). The result counts rows, not bits.
+# Error/hangup (4) can coexist with readiness. Still attempt the requested
+# I/O to drain buffered bytes or discover EOF and the actual socket error.
+def poll(fds: &buf<int>, interests: &buf<int>, events: &mut buf<int>, count: int, timeout_ms: int) -> int raises Error:
+    if count < 0 or count > len(fds) or count > len(interests) or count > len(events) or timeout_ms < 0:
+        raise Error(1, "invalid poll count or timeout")
+    for i in 0..count:
+        if fds[i] != -1 and (interests[i] < 1 or interests[i] > 3):
+            raise Error(1, "invalid poll interest")
+    let ready = net_poll(fds, interests, events, count, timeout_ms)
+    if ready < 0:
+        raise Error(13, "socket poll failed")
+    return ready
 
 # Only unambiguous dotted-decimal IPv4 literals. Parse before opening a
 # socket, including checking for embedded NULs and extra address parts.
@@ -32,45 +48,96 @@ def tcp_socket() -> int raises Error:
         raise Error(2, "cannot create TCP socket")
     return fd
 
+def tcp_connect(host: &str, port: int, nonblocking: bool) -> int raises Error:
+    if port < 1 or port > 65535:
+        raise Error(1, "invalid TCP destination port")
+    let ip = tcp_ipv4(host)?
+    let fd = tcp_socket()?
+    if nonblocking and net_nonblock(fd, True) != 0:
+        net_close(fd)
+        raise Error(12, "cannot set nonblocking TCP mode")
+    let status = net_connect(fd, ip, port)
+    if status != 0 and not (nonblocking and status == -2):
+        net_close(fd)
+        raise Error(3, "TCP connect failed")
+    return fd
+
+def tcp_receive(fd: int, limit: int, retryable: bool) -> str raises Error:
+    if limit <= 0:
+        raise Error(1, "TCP read limit must be positive")
+    let count = limit
+    if count > 1048576:
+        count = 1048576
+    let data = str_alloc(count)
+    let n = net_recv(fd, data as object, count)
+    if retryable and n == -2:
+        raise Error(11, "TCP read would block")
+    if n < 0 or n > count:
+        raise Error(4, "TCP read failed")
+    if n == count:
+        return data
+    return str_slice(&data, 0, n)
+
 class TcpStream:
     fd: int
 
     def connect(host: str, port: int) -> TcpStream raises Error:
-        if port < 1 or port > 65535:
-            raise Error(1, "invalid TCP destination port")
-        let ip = tcp_ipv4(&host)?
-        let fd = tcp_socket()?
-        if net_connect(fd, ip, port) != 0:
-            net_close(fd)
-            raise Error(3, "TCP connect failed")
+        let fd = tcp_connect(&host, port, False)?
         return TcpStream(fd=fd)
+
+    # Even for immediate success, poll for write or error (events & 6)
+    # and call finish_connect once before using the nonblocking stream.
+    def connect_nonblocking(host: str, port: int) -> TcpStream raises Error:
+        let fd = tcp_connect(&host, port, True)?
+        return TcpStream(fd=fd)
+
+    def finish_connect(mut self) -> void raises Error:
+        if net_error(self.fd) != 0:
+            # Querying SO_ERROR consumes it. A failed stream cannot be retried.
+            self.close()
+            raise Error(3, "TCP connect failed")
+
+    def set_nonblocking(self, enabled: bool) -> void raises Error:
+        if net_nonblock(self.fd, enabled) != 0:
+            raise Error(12, "cannot change TCP stream mode")
 
     # Return after one receive, even when fewer than limit bytes arrive.
     # Reserve the empty result for an orderly shutdown by the peer.
     def read(self, limit: int) -> str raises Error:
-        if limit <= 0:
-            raise Error(1, "TCP read limit must be positive")
-        let count = limit
+        return tcp_receive(self.fd, limit, False)?
+
+    # On a nonblocking stream, code 11 means retry later. Only EOF is empty.
+    def try_read(self, limit: int) -> str raises Error:
+        return tcp_receive(self.fd, limit, True)?
+
+    # Make one send starting at the byte offset. Zero means the data is
+    # exhausted or a nonblocking stream needs to wait for writability.
+    def try_write(self, data: &str, offset: int) -> int raises Error:
+        if offset < 0 or offset > len(data):
+            raise Error(1, "invalid TCP write offset")
+        if self.fd == -1:
+            raise Error(5, "TCP stream is closed")
+        let count = len(data) - offset
+        if count == 0:
+            return 0
         if count > 1048576:
             count = 1048576
-        let data = str_alloc(count)
-        let n = net_recv(self.fd, data as object, count)
-        if n < 0 or n > count:
-            raise Error(4, "TCP read failed")
-        if n == count:
-            return data
-        return str_slice(&data, 0, n)
+        let base = data as object
+        let n = net_send(self.fd, (int(base) + offset) as object, count)
+        if n == -2:
+            return 0
+        if n <= 0 or n > count:
+            raise Error(5, "TCP write failed")
+        return n
 
     # A prefix may have reached the peer on error.
     def write_all(self, data: &str) -> void raises Error:
-        let base = data as object
+        if self.fd == -1:
+            raise Error(5, "TCP stream is closed")
         let done = 0
         while done < len(data):
-            let count = len(data) - done
-            if count > 1048576:
-                count = 1048576
-            let n = net_send(self.fd, (int(base) + done) as object, count)
-            if n <= 0 or n > count:
+            let n = self.try_write(data, done)?
+            if n == 0:
                 raise Error(5, "TCP write failed")
             done += n
 
@@ -81,8 +148,15 @@ class TcpStream:
         if net_timeout(self.fd, ms) != 0:
             raise Error(6, "cannot set TCP timeout")
 
+    def close(mut self) -> void:
+        let fd = self.fd
+        if fd != -1:
+            self.fd = -1
+            net_close(fd)
+
     def __drop__(self) -> void:
-        net_close(self.fd)
+        if self.fd != -1:
+            net_close(self.fd)
 
 class TcpListener:
     fd: int
@@ -109,9 +183,33 @@ class TcpListener:
 
     def accept(self) -> TcpStream raises Error:
         let fd = net_accept(self.fd)
-        if fd == -1:
+        if fd == -1 or fd == -2:
             raise Error(10, "TCP accept failed")
         return TcpStream(fd=fd)
 
+    def set_nonblocking(self, enabled: bool) -> void raises Error:
+        if net_nonblock(self.fd, enabled) != 0:
+            raise Error(12, "cannot change TCP listener mode")
+
+    # Call set_nonblocking(True) on the listener first. A readiness event
+    # can be stale, in which case the empty stream owns no descriptor.
+    def try_accept(self) -> TcpStream raises Error:
+        let fd = net_accept(self.fd)
+        if fd == -2:
+            return TcpStream(fd=-1)
+        if fd == -1:
+            raise Error(10, "TCP accept failed")
+        if net_nonblock(fd, True) != 0:
+            net_close(fd)
+            raise Error(12, "cannot set nonblocking TCP mode")
+        return TcpStream(fd=fd)
+
+    def close(mut self) -> void:
+        let fd = self.fd
+        if fd != -1:
+            self.fd = -1
+            net_close(fd)
+
     def __drop__(self) -> void:
-        net_close(self.fd)
+        if self.fd != -1:
+            net_close(self.fd)

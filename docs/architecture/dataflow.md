@@ -126,9 +126,9 @@ flowchart LR
 
 ### 应用与开发工具
 
-- [cfserver](../../apps/cfserver/src/main.cf) 按连接接收字节，[HTTP 解析器](../../library/std/src/http.cf)校验长度，服务按需分配请求缓冲区，再把首个请求交给路由。[TCP 接口](../../library/std/src/net.cf)按目标选择 Linux 系统调用或 Winsock 2。退出连接作用域时自动释放套接字。
-- [Tea 锁](../../coffee/tea/src/cmd_lock.cf)复用同一依赖图和 SHA-256 记录格式，目录枚举、文件读取和原子替换交给[Linux](../../coffee/tea/src/lock_host.cf)或[Windows](../../coffee/tea/windows/win_lock.cf)。校验通过后才启动编译器、测试或 LSP。
-- [名称补全](../../coffee/lsp/src/completion.cf)在当前缓冲区识别前缀和局部遮蔽，再从依赖快照收集顶层及导入名称。返回 UTF-16 编辑区间，省去函数体类型检查和后端生成。
+- [cfserver](../../apps/cfserver/src/connections.cf) 用 [std.net](../../library/std/src/net.cf) 的 `poll` 同时等待监听套接字和最多 32 个客户端。Linux 用 `ppoll`，Windows 用 `WSAPoll`。每个就绪客户端每轮只读或写一次，[HTTP 解析器](../../library/std/src/http.cf)校验请求长度，连接各自跟踪偏移和读写截止时间。
+- [Tea 锁](../../coffee/tea/src/cmd_lock.cf)复用同一依赖图和 SHA-256 记录格式，目录枚举、文件读取和原子替换交给[Linux](../../coffee/tea/src/lock_host.cf)或[Windows](../../coffee/tea/windows/win_lock.cf)。校验通过后才启动编译器、测试或 LSP。两端共用[归档编解码](../../coffee/tea/src/cmd_pack.cf)及依赖图，通过平台适配层读取源文件并在新目录发布解包结果。
+- [名称补全](../../coffee/lsp/src/completion.cf)在当前缓冲区识别前缀和局部遮蔽，再从依赖快照收集顶层及导入名称。实例补全额外构建声明环境，按需检查接收者所在的函数或绑定，通过类型查询可见的字段和方法。各路径都返回 UTF-16 编辑区间，不进入后端。
 
 ## 嵌入式 JIT 的并发边界
 

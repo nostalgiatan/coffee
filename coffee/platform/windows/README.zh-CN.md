@@ -1,0 +1,109 @@
+# Coffee for Windows x86-64
+
+[English](README.md)
+
+开发预览版。将整个工具包解压到可写目录，在该目录打开 PowerShell。编译和运行下面的示例只需要包内程序和 Windows 系统库。
+
+## 编译和运行
+
+```powershell
+.\coffee2.exe hello.cf --no-cc --verify -o hello.exe
+.\hello.exe
+.\coffee2.exe hello.cf --emit-cir --verify -o hello.cir
+.\cfjit.exe hello.cir
+.\smoke.cmd
+```
+
+前两组命令分别执行 EXE 和 Windows CIR，均打印 `Hello from Coffee on Windows! 42`。脚本会重建示例的两个 EXE 和四个 CIR，测试两种嵌入宿主，最后打印 `Win64 smoke passed`。请另存改过的示例。
+
+`coffee2.exe` 默认将程序链接为 `a.exe`。内置 PE 链接器处理单个 Coffee COFF 对象，按需导入 MSVCRT、Kernel32、Shell32、Winsock 2 和 `cfjit.dll`。无需安装 MinGW-w64。另可选 `--emit-obj`、`--emit-flat` 或 `--emit-cir`。支持 Unicode 路径、`-I 目录`、`--verify`、`-j 1` 和 `-O0` 至 `-O3`。使用内置 `print` 时加 `-I library/std/src`。标准库提供参数、环境变量、文件、子进程、时钟、编码、JSON、IPv4 TCP 和 HTTP 消息模块。保留完整的 `library/std/src`，依赖锁涵盖全部平台源码。内置链接生成的程序按二进制读写标准流，输出 LF 时不会自动追加 CR。
+
+### 查询日志
+
+包内的 `cfquery.exe` 逐行读取 JSONL。以下命令输出 `2`，字符串 `"2"` 不参与数值匹配。
+
+```powershell
+'{"level":2}', '{"level":"2"}', '{"level":20e-1}' | .\cfquery.exe --field level --equals 2 --count
+```
+
+使用 `--input 文件名` 读取 UTF-8 文件，支持中文和空格。每行最多 65,536 字节，默认跳过坏行并向标准错误报告，`--strict` 遇到坏行退出。
+
+### 本地 HTTP 服务
+
+在一个 PowerShell 窗口运行 `.\cfserver.exe --port 8080`，在另一个窗口运行 `Invoke-RestMethod http://127.0.0.1:8080/health`，应收到 `ok`。也可向 `/echo` 发送 POST 回显原始字节。用 `--port 0` 自动分配端口，按启动时打印的地址访问。用 `--once` 处理一个连接后退出。
+
+`cfserver.exe` 只监听 IPv4 回环地址。它通过 `std.net` 的非阻塞套接字和 `poll` 同时处理最多 32 个连接，满载时暂停接受新连接。每个连接只响应一次，接收请求和发送响应各限 5 秒。仅用于本地演示，未提供 TLS。
+
+自行编写服务时，先对监听器调用 `set_nonblocking(True)`，再用 `poll` 等待就绪。`try_accept()` 返回的流若为 `fd == -1`，应继续等待。`try_read` 报错码 11 表示稍后重试，空串表示对端已结束发送。`try_write` 可能只写出一部分，按返回的字节数推进偏移量。仍有数据但返回 0 时，等待可写再试。
+
+## 建立项目
+
+```powershell
+$tools = (Get-Location).Path
+New-Item -ItemType Directory -Path demo
+Set-Location demo
+& "$tools\tea.exe" init demo
+& "$tools\tea.exe" deps
+& "$tools\tea.exe" fmt --check src/main.cf
+& "$tools\tea.exe" lock
+& "$tools\tea.exe" lock --check
+& "$tools\tea.exe" check --locked
+& "$tools\tea.exe" test --locked -j 1
+& "$tools\tea.exe" build --locked
+& "$tools\tea.exe" run
+Set-Location $tools
+```
+
+预期输出 `Hello, Coffee!`，产物为 `demo/target/build/demo.exe`。Tea 在自身目录查找编译器和语言服务器，支持本地 Coffee 包及版本约束，单进程全量编译。去掉 `--check` 会写回格式化结果，避免同时编辑同一文件。`tea test` 按顺序运行 `tests/*.cf` 或指定的相对路径。`target/test/<名称>/` 保存编译日志、运行日志及退出状态。选中零项会报错。每个测试子进程限时 600 秒，仅管理直接子进程。暂不支持测试缓存、增量构建或原生静态依赖。
+
+本地源码包与 Linux 共用 `coffee.lock`。清单、路径拼写、换行和依赖源码字节都要一致。`lock --check` 只检查，`check`、`build`、`run`、`test`、`lsp` 都可加 `--locked`。锁失效时先检查变化，再用 `tea.exe lock` 更新。
+
+### 打包与解包
+
+在项目目录使用 `tea.exe pack [--deps] --to FILE` 打包，用 `tea.exe unpack ARCHIVE --to DIR` 解包。接着上例，从工具包目录运行以下命令。请为归档和解包目录选择尚不存在的名称，父目录须已存在。
+
+```powershell
+Push-Location demo
+& "$tools\tea.exe" pack --to demo.pack
+& "$tools\tea.exe" pack --deps --to bundle.pack
+& "$tools\tea.exe" unpack bundle.pack --to restored
+Pop-Location
+```
+
+`demo.pack` 保存原始 `coffee.toml` 和 `src/` 下的 `.cf`、`.cfc` 源码。`--deps` 会重写清单，将本地构建依赖及其传递依赖放在 `vendor/<包名>/`，构建入口和搜索目录须位于 `src/` 内。上例的项目没有依赖，解包后可在 `demo/restored/src/main.cf` 查看源码。两种格式均不包含根目录下的 `tests/`、`coffee.lock` 或原生库。解包时自动识别格式并核对 SHA-256。摘要可检测损坏，不能证明来源。
+
+### 编辑器设置
+
+在编辑器中把语言服务器命令设置为 `tea.exe` 的完整路径，参数为 `lsp`，工作目录选项目根目录。也可直接启动 `cflsp.exe -I src`。两者用标准输入输出通信。支持本地盘符 URI 与 UTF-16 位置，暂不支持 UNC 路径。Windows 版在服务器进程内依次分析文档。打开、修改或关闭导入文件时，编辑器会收到受影响文档的最新诊断。支持定义跳转和名称补全，输入模块别名与 `.` 会列出其顶层声明。 输入 `item.` 时，服务器按实例类型提示字段和方法，包含继承成员和未保存依赖的变化。
+
+## 运行可信插件
+
+`cfjit.exe hello.cir` 在当前进程执行无参 `main`。如果需要在插件退出、崩溃或超时时保留调用方，可在工具包目录启动独立子进程。
+
+```powershell
+.\cfjit.exe --worker --timeout-ms=5000 plugin.cir price i64 price.txt 3 250
+Get-Content price.txt
+```
+
+结果为 `i64 750`。输出路径必须不存在，重复执行请换文件名。入口需为非 `main` 的命名函数，可传 0 到 8 个有符号 64 位十进制整数，返回类型为 `i64` 或 `void`。插件主动退出、崩溃、超时分别返回 14、15、124。父进程只管理直接子进程，默认无超时。**仅运行可信模块**，子进程仍有当前账号的文件和网络权限。Windows 版没有沙盒。
+
+运行器只解析系统 MSVCRT 的 `malloc calloc realloc free memcpy memmove memset memcmp strlen printf puts fflush` 和 `read write`（对应下划线版本）。需要额外函数时使用 DLL，由宿主注册。Linux 和 Windows 的 CIR 不能互换。从 Linux 生成 Windows CIR 时加 `--target=x86_64-windows`。Windows 不注入 Linux 最小运行时，不支持 `syscall`。
+
+## 嵌入应用
+
+`cfjit.dll` 只提供进程内调用。模块崩溃或主动退出可能终止宿主。独立 worker 通过命令行启动。DLL 没有进程快照、异步任务或沙盒接口。
+
+| 示例 | 入口 | 验证内容 |
+|---|---|---|
+| C 动态加载 | `.\host.exe cfjit.dll first.cir second.cir` | 通过 `LoadLibrary` 和 `GetProcAddress` 调用 12 个导出。检查独立实例、回调、并发、批处理、替换和卸载。成功打印 `ok`。 |
+| Coffee 宿主链接 DLL | `.\coffee_host.exe` | 加载 `plugin.cir`，调用 `price(3, 250)` 后关闭实例。成功打印 `Coffee host: 750 cents`。 |
+
+C 或 C++ 宿主包含 `cfjit.h`。Coffee 宿主使用 `cfjit.cfc`。Coffee 可以直接链接 DLL，MinGW 宿主也可用导入库 `libcfjit.dll.a`，运行时将 `cfjit.dll` 放在程序旁。先创建实例，按需注册回调，再加载模块并按名调用。替换后保留旧模块，调用者确认不再使用旧代码后再卸载。关闭实例会释放所有剩余模块。入口签名、线程限制、错误码与句柄生命周期见头文件。示例源码为 `host.c` 和 `coffee_host.cf`。
+
+重建 Coffee 宿主可执行 `.\coffee2.exe coffee_host.cf --no-cc --verify -o coffee_host.exe`。若要修改并重建 C 宿主，可用 MinGW-w64 执行 `gcc -std=c11 host.c -o host.exe`。
+
+<a id="从仓库构建"></a>
+
+## 验证范围
+
+以往在 Linux 的 Wine 环境验证过 Windows x86-64 的编译器、Tea、语言服务器、独立运行器和嵌入库。尚未验证 Windows 真机、MSVC、SEH 或调试器回溯。

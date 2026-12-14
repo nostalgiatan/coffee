@@ -12,12 +12,12 @@ echo "Portable library checks in $PWD"
 mkdir -p apps/cfquery library
 cp -R "$kit/library/std" library/
 cp -R "$root/apps/cfquery/"{coffee.toml,src,tests} apps/cfquery/
-cp "$root/library/std/tests/"{test_process,test_env,test_encoding,test_time,test_args,test_net,test_http}.cf apps/cfquery/tests/
+cp "$root/library/std/tests/"{test_process,test_env,test_encoding,test_time,test_args,test_net,test_net_async,test_http}.cf apps/cfquery/tests/
 cd apps/cfquery
 tea lock
 wine "$kit/tea.exe" lock --check
 wine "$kit/tea.exe" test --locked -j 1 > report || { cat report; exit 1; }
-grep -Fx 'test result: ok. 8 passed; 0 failed' report
+grep -Fx 'test result: ok. 9 passed; 0 failed' report
 export COFFEE_FIXTURE="咖啡 $(printf '%0300d' 1)"
 wine target/test/test_env/bin.exe COFFEE_FIXTURE "$COFFEE_FIXTURE"
 wine "$kit/tea.exe" build --locked
