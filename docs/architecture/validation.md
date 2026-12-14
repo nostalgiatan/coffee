@@ -8,6 +8,21 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Modular bootstrap · 2026-12-14
+
+Starting from `2c5113f`, the [Linux bootstrap gate](../../coffee/driver/tools/modular-bootstrap.sh)
+compared the first modular compiler, a link from a relocated directory
+containing only the manifest and 146 CFL2 libraries, and the next modular
+generation. All three were identical. The modular compiler reproduced the
+ordinary seed. This count is specific to the initial compiler graph.
+
+Changing the driver's usage exit from 2 to 3 rebuilt one unit and reused
+144. The incremental linker replayed one object and its output matched a
+fresh link from the updated libraries. The two-source test with a borrowed
+class argument returned 42 on QEMU AArch64 and RV64. Both refused an
+x86-64 link request using the same manifest. See the [scope and
+reproduction commands](modular-bootstrap.md).
+
 ## Tea guest selection and tool synchronization · 2026-12-14
 
 The [Linux detection follow-up at `00e1fae`](https://github.com/nostalgiatan/coffee/actions/runs/49299256615)

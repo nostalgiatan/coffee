@@ -1,0 +1,81 @@
+# Modular bootstrap
+
+[Architecture](README.md) · [CFL2](cflib.md) · [Compiler options](../reference/cli.md)
+
+A Linux compiler can now rebuild itself from a directory containing
+`modules.manifest` and one runtime `.cflib` per compilation unit. The
+link step reads the libraries and generates the native objects in memory.
+It needs no Coffee sources, cache receipts, C compiler or external linker.
+
+## Reproduce it
+
+Run in the repository root with a full Linux toolchain built from the same
+revision. Keep all work files on disk.
+
+```bash
+tools="$PWD/target/bin"
+mkdir -p "$tools"
+export TMPDIR="$tools" TMP="$tools" TEMP="$tools"
+coffee/driver/tools/build-from-seed.sh "$tools"
+coffee/driver/tools/modular-bootstrap.sh "$tools/coffee2" target/self
+```
+
+The [gate](../../coffee/driver/tools/modular-bootstrap.sh) uses an empty
+command search path for every compiler invocation. It copies only the
+libraries and manifest to a new directory. It compares the direct build,
+the relocated link and the next generation of the modular compiler byte for
+byte. It also compares the two manifests and each library. Finally, the
+modular compiler must reproduce the ordinary whole-program compiler.
+
+For a self-contained application, build and relink with the same target.
+
+```bash
+coffee2 main.cf -I src --modules target/units --verify -o target/app
+coffee2 --link-modules target/units --verify -o target/restored
+cmp target/app target/restored
+```
+
+Use a fresh directory for a distribution. Copy `modules.manifest` and its
+`.cflib` files. A build directory may contain old, unreferenced units after a
+source is removed. Only manifest members participate in the link.
+
+## Where the boundary falls
+
+1. The [incremental driver](../../coffee/driver/src/incr.cf) resolves source
+   imports, checks types and ownership and computes the interface and body
+   keys. Generic instantiations and synthesized cleanup routines keep their
+   unit-specific names. An external body used for inlining stays in its
+   defining unit. Its contents still affect the caller's build key.
+2. [Each unit](../../coffee/driver/src/unit_library.cf) stores optimized
+   functions, names, representation layouts, literals and globals with the
+   existing [runtime codec](../../coffee/ir/src/cflib.cf). Generation reads
+   those bytes back. The formatting and minimal system runtimes are units
+   too. Native objects can be removed and re-created without lowering.
+3. The local `.cflib.key` receipt binds the source key to the library digest
+   and the formatting-runtime flag. The native receipt uses a digest of this
+   record. Damage to a library forces a rebuild from source. Damage to an
+   object only requires another machine-code pass. The existing static
+   layout cache can replay an edit to a single object.
+4. After a successful link the driver publishes a sealed `modules.manifest`.
+   It records the target CPU, RISC-V extensions and function alignment,
+   followed by each unit's name and digest in link order. A second link
+   validates the header, names, digests and CFL2 records before writing
+   output. It never looks up source paths or executes commands from a file.
+
+## Scope
+
+This is a closed, trusted set for a single program. The public
+[portable ABI](cflib.md#smallest-useful-contract) governs standalone
+libraries imported by other source programs. A unit can use rich internal
+types because every caller and callee was checked together. A single
+unit does not give an unrelated program a source-level interface.
+The build still resolves sources on edits. The source-free operation is
+`--link-modules`. Digests detect accidental changes and do not authenticate
+the publisher.
+
+Use the same compiler revision and target settings for both commands.
+The first implementation covers self-contained Linux static executables.
+Debug maps, external libraries, the sandbox and other output formats are
+excluded. One writer owns a build directory. Tests cover missing objects,
+stale libraries, malformed manifests and changes to inlined bodies in
+[the driver suite](../../coffee/driver/tests/test_unit_library.cf).

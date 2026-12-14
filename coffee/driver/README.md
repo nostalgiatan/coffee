@@ -34,6 +34,13 @@ Build the [corpus checker](tools/corpus.md), [C declaration generator](../sema/R
 and [cross-target runner](../ir/tools/cross_cases.md) separately. The
 [repository workflow](../../DEVELOPMENT.md) places all three in the same work directory.
 
+## Bootstrap from binary modules
+
+Run `coffee/driver/tools/modular-bootstrap.sh "$W/coffee2" target/self`
+from the repository root. It checks a relocated link with only the
+`.cflib` files and `modules.manifest`, then reproduces both compiler builds.
+See the [module boundary and invalidation rules](../../docs/architecture/modular-bootstrap.md).
+
 ## Compile a program
 
 ```text

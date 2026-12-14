@@ -45,6 +45,11 @@ priority numbers below apply only to compiler work.
 
 ## Current work
 
+[Modular bootstrap](modular-bootstrap.md) now reproduces the compiler from
+a closed set of runtime libraries on Linux. The next boundary is independent
+type checking against a library's public interface, including ownership of
+returned values and their destructors.
+
 The latest compiler comparison uses `87b07fc` as a common input.
 The [validation record](validation.md) lists the coverage and remaining gaps.
 

@@ -1,0 +1,155 @@
+# A checked compilation unit carries the optimized Coffee IR, including
+# its own specialized glue. External bodies used only for inlining stay
+# in the defining unit. Objects are disposable, even for the two runtimes.
+from cflib import *
+from cache_bytes import *
+from static_link import *
+
+def unit_object(data: &Txt) -> Txt:
+    let lw = reader_lower()
+    if data.n < 29 or cfl_word(data, 8) != 0 or read_cflib(data, &mut lw) != 0:
+        return new_txt()
+    lw.generate()
+    if lw.ver_err != 0 or lw.mc_err != 0:
+        return new_txt()
+    return lw.object()
+
+# This receipt is local to the build directory. The source-independent
+# manifest never contains build keys, paths to the sources or native code.
+def unit_receipt(dir: &Txt, name: &Txt, key: &Txt) -> Txt:
+    let rec = read_record(&cache_path(dir, name, ".cflib.key"))
+    if rec.n != 65 or not slice(&rec, 0, 32).same(key) or (rec.b[64] != '0' and rec.b[64] != '1'):
+        return new_txt()
+    return rec
+
+def unit_library_current(dir: &Txt, name: &Txt, key: &Txt) -> bool:
+    let rec = unit_receipt(dir, name, key)
+    if rec.n == 0:
+        return False
+    let path = cache_path(dir, name, ".cflib")
+    let digest = slice(&rec, 32, 64)
+    if not file_digest(&path).same(&digest):
+        return False
+    let native_key = cache_digest(&rec)
+    if key_current(dir, name, &native_key):
+        return True
+    let data = read_file(&path)
+    if data.n <= 0 or not cache_digest(&data).same(&digest):
+        return False
+    let obj = unit_object(&data)
+    if obj.n == 0:
+        return False
+    if t_on:
+        say(f"modules: regenerated {txt_str(name)}.o from CFL2\n")
+    return store_object(dir, name, &native_key, &obj, rec.b[64] == '1')
+
+def store_unit_library(dir: &Txt, name: &Txt, key: &Txt, lw: &Lower) -> bool:
+    let data = write_runtime_lib(lw, lw.opt)
+    if data.n == 0:
+        return False
+    let obj = unit_object(&data)
+    if obj.n == 0:
+        say(f"modules: cannot generate {txt_str(name)} from CFL2\n")
+        return False
+    let path = cache_path(dir, name, ".cflib")
+    let rec = copy_txt(key)
+    rec.put_all(&cache_digest(&data))
+    if lw.uses_rt:
+        rec.put_byte(49)
+    else:
+        rec.put_byte(48)
+    if not write_complete(&path, &data) or not file_matches(&path, &data):
+        return False
+    if not store_object(dir, name, &cache_digest(&rec), &obj, lw.uses_rt):
+        return False
+    seal_record(&mut rec)
+    return write_complete(&cache_path(dir, name, ".cflib.key"), &rec)
+
+def ensure_runtime_unit(dir: &Txt, name: &Txt, key: &Txt, src: &str, opt: int, modular: bool) -> int:
+    if modular:
+        if unit_library_current(dir, name, key):
+            return 0
+        let t = new_tys()
+        let g = new_globals()
+        let lw = module_of(bytes_of_str(src), len(*src), opt, "", &mut t, &mut g)
+        if lw.bad > 0 or not store_unit_library(dir, name, key, &lw):
+            return -1
+    elif key_current(dir, name, key):
+        return 0
+    else:
+        let obj = build_text(bytes_of_str(src), len(*src), opt, "")
+        if obj.n == 0 or not store_object(dir, name, key, &obj, False):
+            return -1
+    return 1
+
+# Exact target and code generation settings. The IR already carries the
+# optimization result. An application may contain target-specific branches
+# even if none of its units has a syscall.
+def unit_header() -> Txt:
+    let h = txt_of("CFL2-units-1\n")
+    put_u32(&mut h, target_arch)
+    put_u32(&mut h, rv_ext)
+    put_u32(&mut h, fn_align)
+    return h
+
+def unit_manifest_path(dir: &Txt) -> Txt:
+    return cache_path(dir, &txt_of("modules"), ".manifest")
+
+def append_unit_manifest(index: &mut Txt, dir: &Txt, name: &Txt, key: &Txt) -> bool:
+    let rec = unit_receipt(dir, name, key)
+    if rec.n == 0:
+        return False
+    put_u32(index, name.n)
+    index.put_all(name)
+    index.put_all(&slice(&rec, 32, 64))
+    return True
+
+# Restrict manifest entries to the same single component produced by
+# object_name. A moved directory needs only this index and its .cflib files.
+def valid_unit_name(name: &Txt) -> bool:
+    if name.n == 0:
+        return False
+    for i in 0..name.n:
+        let c = name.b[i]
+        if c != 95 and (c < 48 or c > 57) and (c < 65 or c > 90) and (c < 97 or c > 122):
+            return False
+    return True
+
+def link_unit_set(dir: &Txt, out: &Txt) -> int:
+    let index = read_record(&unit_manifest_path(dir))
+    let h = unit_header()
+    if index.n <= h.n or not slice(&index, 0, h.n).same(&h):
+        say("modules: missing, invalid or incompatible modules.manifest\n")
+        return 1
+    let l = new_linker()
+    let seen = new_names()
+    let at = h.n
+    while at < index.n:
+        if index.n - at < 37:
+            return 1
+        let n = cfl_word(&index, at)
+        at += 4
+        if n < 1 or n > index.n - at - 32:
+            return 1
+        let name = slice(&index, at, at + n)
+        if not valid_unit_name(&name) or seen.find(&name) >= 0:
+            return 1
+        seen.add_bytes(&name)
+        at += n
+        let path = cache_path(dir, &name, ".cflib")
+        let data = read_file(&path)
+        if data.n < 0 or not cache_digest(&data).same(&slice(&index, at, at + 32)):
+            say(f"modules: changed or missing library '{txt_str(&path)}'\n")
+            return 1
+        at += 32
+        let obj = unit_object(&data)
+        if obj.n == 0:
+            say(f"modules: invalid library '{txt_str(&path)}'\n")
+            return 1
+        l.add_file(&obj, &path)
+        if l.errs > 0:
+            return 1
+    let exe = link_exe(&mut l)
+    if exe.n == 0:
+        return 1
+    return write_executable(out, &exe)

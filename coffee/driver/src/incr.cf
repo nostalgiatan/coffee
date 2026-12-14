@@ -14,12 +14,13 @@
 # different times never define the same symbol. The optimizer works inside one file, but the small
 # functions and methods (`small_fn`) of the files a file can see are lowered into it as well, for
 # inlining only: their bodies are part of their interface, and their code stays in their own file.
-from libc import system, fflush, _exit, read, close of c
+from libc import fflush, _exit, read, close of c
 from host_io import tool_open
 from driver_host import *
 
 from incr_hit import *
 from portable_link import *
+from unit_library import *
 from incr_own import *
 from incr_parse import *
 
@@ -618,7 +619,7 @@ def mark_inline(a: &Ast, kk: &Keys, u: int, ext: &mut buf<int>) -> void:
                 c = a.next[c]
 
 # Builds the object of unit `u` into `dir`. False when the unit has findings.
-def compile_unit(prep: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, u: int, unit: &buf<int>, dir: &Txt, kk: &Keys) -> bool:
+def compile_unit(prep: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, u: int, unit: &buf<int>, dir: &Txt, kk: &Keys, modular: bool) -> bool:
     # the names the compiler makes end in the object's own name, so objects built at different
     # times (and numbers of files) never define the same symbol
     let tag = txt_of("_u_")
@@ -631,6 +632,9 @@ def compile_unit(prep: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, u: int, u
     if lw.bad > 0:
         return False
     let t1 = unit_clock()
+    if modular:
+        let key = slice(&kk.text, u * 33, u * 33 + 32)
+        return store_unit_library(dir, &kk.names[u], &key, &lw)
     lw.generate()
     lw.emit_glue(t, g)
     let t2 = unit_clock()
@@ -674,8 +678,9 @@ def online_cpus() -> int:
     return total
 
 # Builds the program in `fl` into `dir`, linking `out`. Returns 0 when it worked.
-def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: int, static_link: bool, auto_static: bool, debug: bool, allow_reuse: bool, suites: &mut SuiteCache) -> int:
-    if access(txt_str(dir), 0) != 0 and system(txt_str(&mkdir_cmd(dir))) != 0:
+def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: int, static_link: bool, auto_static: bool, debug: bool, allow_reuse: bool, suites: &mut SuiteCache, modular: bool) -> int:
+    if not ensure_cache_directory(dir):
+        say(f"incremental: cannot create directory '{txt_str(dir)}'\n")
         return 1
     if a0.err_count > 0:
         say(f"front end: {a0.err_count} parse errors\n")
@@ -725,14 +730,16 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     # Unit names are sanitized, but a newline in the directory would break
     # the one-to-one mapping to the first n lines of plain.
     let verified = new_buf(Txt, 0)
-    if cached_link and allow_reuse and not debug and find_in(dir, 0, dir.n, "\n") < 0:
+    if not modular and cached_link and allow_reuse and not debug and find_in(dir, 0, dir.n, "\n") < 0:
         let layout = cache_path(dir, &txt_of("build"), ".relink")
         if not out.same(&layout) and access(txt_str(out), 1) == 0 and access(txt_str(&layout), 4) == 0:
             verified = new_buf(Txt, n)
     for u in 0..n:
         let want = slice(&kk.text, u * 33, u * 33 + 32)
         let current = False
-        if u < len(verified):
+        if modular:
+            current = unit_library_current(dir, &kk.names[u], &want)
+        elif u < len(verified):
             # Missing objects need their complete function bodies now.
             if access(txt_str(&cache_path(dir, &kk.names[u], ".o")), 4) == 0:
                 verified[u] = receipt_digest(dir, &kk.names[u], &want)
@@ -776,9 +783,12 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         if workers <= 1:
             for i in 0..ntodo:
                 let u = todo[i]
-                if not compile_unit(&mut prep, &mut t, &mut g, opt, u, &unit, dir, &kk):
+                if not compile_unit(&mut prep, &mut t, &mut g, opt, u, &unit, dir, &kk, modular):
                     return 1
-            unit_phases()
+            if modular:
+                phase("units")
+            else:
+                unit_phases()
         else:
             # each worker is a copy of this process (the front end's result is shared, not redone)
             # that builds every `workers`-th stale unit
@@ -809,7 +819,7 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
                     while i < ntodo and ok:
                         if owner[i] == w:
                             let u = todo[i]
-                            ok = compile_unit(&mut prep, &mut t, &mut g, opt, u, &unit, dir, &kk)
+                            ok = compile_unit(&mut prep, &mut t, &mut g, opt, u, &unit, dir, &kk, modular)
                         i = i + 1
                     fflush(0)
                     if ok:
@@ -831,8 +841,13 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     set_diag_source(False)
     no_lines()
     # the objects, and the number-printing runtime when some file calls it and none defines it
+    let index = new_txt()
+    if modular:
+        index = unit_header()
     let uses = False
     for u in 0..n:
+        if modular and not append_unit_manifest(&mut index, dir, &kk.names[u], &slice(&kk.text, u * 33, u * 33 + 32)):
+            return 1
         let path = cache_path(dir, &kk.names[u], ".o")
         objs.put(" '")
         objs.put_all(&path)
@@ -853,16 +868,11 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         rk.add_txt(&txt_of(&rts))
         let kt = rk.hex()
         let rn = txt_of("runtime")
-        if not key_current(dir, &rn, &kt):
-            let rb = bytes_of_str(&rts)
-            let obj = build_text(rb, len(rts), opt, "")
-            if obj.n == 0:
-                return 1
-            if not store_object(dir, &rn, &kt, &obj, False):
-                return 1
-            compiled = compiled + 1
-        else:
-            reused = reused + 1
+        let built = ensure_runtime_unit(dir, &rn, &kt, &rts, opt, modular)
+        if built < 0 or (modular and not append_unit_manifest(&mut index, dir, &rn, &kt)):
+            return 1
+        compiled += built
+        reused += 1 - built
         objs.put(" '")
         objs.put_all(&cache_path(dir, &rn, ".o"))
         objs.put("'")
@@ -877,13 +887,8 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         mk.add_txt(&txt_of(&ms))
         let mkt = mk.hex()
         let mn = txt_of("minrt")
-        if not key_current(dir, &mn, &mkt):
-            let mb = bytes_of_str(&ms)
-            let mobj = build_text(mb, len(ms), opt, "")
-            if mobj.n == 0:
-                return 1
-            if not store_object(dir, &mn, &mkt, &mobj, False):
-                return 1
+        if ensure_runtime_unit(dir, &mn, &mkt, &ms, opt, modular) < 0 or (modular and not append_unit_manifest(&mut index, dir, &mn, &mkt)):
+            return 1
         plain.put_all(&cache_path(dir, &mn, ".o"))
         plain.put_byte(10)
     # the objects and archives of the C libraries the program imports
@@ -901,7 +906,17 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     let flags = new_txt()
     fl.link_flags(&mut flags)
     let rc = -1
-    if fl.portable_keys.n > 0:
+    if modular:
+        if cached_link:
+            rc = link_for_cache(fl, &plain, out, False, compiled + reused, &verified)
+        else:
+            rc = link_static(&plain, out, False)
+        if rc == 0:
+            seal_record(&mut index)
+            let path = unit_manifest_path(dir)
+            if not write_complete(&path, &index) or not file_matches(&path, &index):
+                return 1
+    elif fl.portable_keys.n > 0:
         rc = link_portable(&plain, out, &fl.portable_keys, dir, &ch)
     elif cached_link:
         rc = link_for_cache(fl, &plain, out, auto_static, compiled + reused, &verified)
@@ -921,13 +936,3 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
             write_file(out, &more)
     phase("link")
     return rc
-
-def mkdir_cmd(dir: &Txt) -> Txt:
-    let c = txt_of("mkdir -p '")
-    for i in 0..dir.n:
-        if dir.b[i] == 39:
-            c.put("'\\''")
-        else:
-            c.put_byte(dir.b[i])
-    c.put("'")
-    return c

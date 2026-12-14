@@ -1,0 +1,50 @@
+# Run from Tea's isolated test directory with the tested compiler on PATH.
+from cstr import *
+from files import *
+from flat import *
+from libc import system, chdir, mkdir, getpid of c
+
+def compile_units(count: int, code: int) -> bool:
+    let rc = system("coffee2 app.cf --modules 'unit cache/sub' --verify --time -j 1 -o compiled > build.log 2>&1")
+    let msg = read_file(&txt_of("build.log"))
+    if rc == 0 and find_in(&msg, 0, msg.n, &f"incremental: {count} compiled,") >= 0 and system("./compiled") == code * 256:
+        return True
+    say(txt_str(&msg))
+    return False
+
+def main() -> int:
+    let dir = f"modular-{getpid()}"
+    if mkdir(dir, 493) != 0 or chdir(dir) != 0:
+        return 1
+    let src = "from calc import *\ndef main() -> int:\n    let a = Item(value=40)\n    return plus(a)\n"
+    let provider = "class Item:\n    value: int\n\ndef plus(a: Item) -> int:\n    return a.value + "
+    write_file(&txt_of("app.cf"), &txt_of(&src))
+    write_file(&txt_of("calc.cf"), &txt_of(&(provider + "2\n")))
+    if not compile_units(2, 42) or not compile_units(0, 42):
+        return 2
+    if system("mkdir dist && cp 'unit cache/sub/'*.cflib 'unit cache/sub/modules.manifest' dist && cd dist && coffee2 --link-modules . --verify -o linked && cmp linked ../compiled") != 0:
+        return 3
+    # Dropping the native cache must not force the front end to lower again.
+    if system("rm -f 'unit cache/sub/'*.o") != 0 or not compile_units(0, 42):
+        return 4
+    if system("grep -q 'regenerated .* from CFL2' build.log && cmp compiled dist/linked") != 0:
+        return 5
+    # The saved set remains runnable after the source has changed.
+    write_file(&txt_of("app.cf"), &txt_of(&(src + "\n")))
+    if not compile_units(0, 42):
+        return 6
+    write_file(&txt_of("calc.cf"), &txt_of(&(provider + "3\n")))
+    if not compile_units(2, 43) or system("cd dist && coffee2 --link-modules . -o old && cmp linked old") != 0:
+        return 7
+    # A stale unit may be internally valid. Reject it before publishing an image.
+    if system("cp 'unit cache/sub/'calc_*.cflib dist/ && coffee2 --link-modules dist -o stale > reject.log 2>&1") != 256 or system("test ! -e stale && grep -q 'changed or missing library' reject.log") != 0:
+        return 8
+    if system("printf 'bad' > 'unit cache/sub/minrt.cflib'") != 0 or not compile_units(0, 43):
+        return 9
+    if system("printf 'bad' > dist/modules.manifest && coffee2 --link-modules dist -o missing > reject.log 2>&1") != 256 or system("test ! -e missing") != 0:
+        return 10
+    if system("coffee2 app.cf --emit-obj --modules bad -o bad.o > reject.log 2>&1") != 512:
+        return 11
+    if system("coffee2 app.cf --incremental one --modules two -o bad > reject.log 2>&1") != 512:
+        return 12
+    return 0

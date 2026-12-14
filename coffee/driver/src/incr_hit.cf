@@ -90,6 +90,27 @@ def valid_probes(data: &Txt, start: int) -> bool:
         lo = i + 1
     return lo == data.n and sources > 0
 
+# Do not require a shell or mkdir executable in an otherwise native build.
+# The directory belongs to the compiler host, including during a cross build.
+def ensure_cache_directory(dir: &Txt) -> bool:
+    if dir.n == 0 or find_in(dir, 0, dir.n, "\n") >= 0:
+        return False
+    when target.os == "linux":
+        if access(txt_str(dir), 0) == 0:
+            return True
+        let mkdir_at = 34
+        when target.arch == "x86_64":
+            mkdir_at = 258
+        for i in 1..dir.n + 1:
+            if (i == dir.n or dir.b[i] == 47) and dir.b[i - 1] != 47:
+                let component = txt_str(&slice(dir, 0, i))
+                let rc = syscall(mkdir_at, -100, int(component as object), 511)
+                if rc != 0 and rc != -17:
+                    return False
+        return True
+    else:
+        return False
+
 # Called before expansion. On a miss, enable per-file import caching and
 # collect the actual resolver observations for this invocation.
 def incremental_hit(fl: &mut Flat, cli: &Cli) -> bool:
@@ -99,7 +120,7 @@ def incremental_hit(fl: &mut Flat, cli: &Cli) -> bool:
     let args = cmdline()
     if compiler.n != 32 or args.n <= 0 or fl.cwd.n == 0:
         return False
-    if access(txt_str(&cli.cache), 0) != 0 and system(txt_str(&mkdir_cmd(&cli.cache))) != 0:
+    if not ensure_cache_directory(&cli.cache):
         return False
     fl.modules.compiler = copy_txt(&compiler)
     fl.modules.dir = copy_txt(&cli.cache)
@@ -108,6 +129,9 @@ def incremental_hit(fl: &mut Flat, cli: &Cli) -> bool:
         return False
     let ctx = build_context(&compiler, &fl.cwd, &args)
     fl.modules.context = copy_txt(&ctx)
+    # The executable receipt alone cannot certify the exported set of units.
+    if cli.modular:
+        return False
     let data = read_record(&manifest_path(&cli.cache))
     # context, output digest, reuse count, then the file and miss records
     if data.n <= 68 or not slice(&data, 0, 32).same(&ctx):

@@ -27,6 +27,7 @@ tracks subsequent changes.
 
 | Question | Suggested reading |
 | --- | --- |
+| Can the compiler rebuild itself from binary modules? | [Modular bootstrap and source-free linking](modular-bootstrap.md) |
 | How do I distribute a binary library? | [`.cflib` format, consumers and ABI experiment](cflib.md) |
 | Can I ship just one backend? | [Linux compiler profiles](../reference/profiles.md) |
 | Why did the compiler parse a configuration example more than once? | [Follow `load_config` from source to error exits](baseline.md) |

@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Bootstrap from an installed compiler. Only .cflib files and the ordered
+# manifest cross the boundary into the source-free link directory.
+set -euo pipefail
+if [[ $# != 2 || $1 != /* || ! -x $1 || -z $2 ]]; then
+    echo 'usage: modular-bootstrap.sh /absolute/path/to/coffee2 WORK' >&2
+    exit 2
+fi
+unset CDPATH
+compiler=$1
+mkdir -p -- "$2"
+root=$(cd "$2" && pwd -P)
+work=$(mktemp -d "$root/bootstrap.XXXXXXXX")
+export TMPDIR="$work" TMP="$work" TEMP="$work"
+cd "$(dirname "$0")/../../.."
+inc=()
+for stage in driver ir ld own types sema parser lexer; do
+    inc+=(-I "coffee/$stage/src")
+done
+entry=coffee/driver/src/main.cf
+for gen in 1 2; do
+    cache="$work/units$gen"
+    image="$work/gen$gen"
+    PATH=/nonexistent "$compiler" "$entry" "${inc[@]}" --modules "$cache" -j 2 --verify -o "$image"
+    if [[ $gen = 1 ]]; then
+        mkdir "$work/dist"
+        cp "$cache"/*.cflib "$cache/modules.manifest" "$work/dist/"
+        (
+            cd "$work/dist"
+            PATH=/nonexistent "$compiler" --link-modules . --verify -o "$work/coffee2"
+        )
+        cmp "$image" "$work/coffee2"
+        compiler="$work/coffee2"
+    fi
+done
+cmp "$work/gen1" "$work/gen2"
+cmp "$work/units1/modules.manifest" "$work/units2/modules.manifest"
+for file in "$work/dist"/*.cflib; do
+    cmp "$file" "$work/units2/${file##*/}"
+done
+for part in lexer parser typer lower link main; do
+    files=("$work/dist/${part}_"*.cflib)
+    test -s "${files[0]}"
+done
+# The modular compiler must also reproduce the ordinary single-object seed.
+PATH=/nonexistent "$work/gen2" "$entry" "${inc[@]}" -j 1 --verify -o "$work/whole"
+cmp "$1" "$work/whole"
+sha256sum "$work/gen1" "$work/coffee2" "$work/gen2" "$work/whole"
+echo "PASS modular fixed point, source-free link and whole compiler in $work"

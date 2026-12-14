@@ -11,9 +11,10 @@ directories from `coffee.toml`. Coffee doesn't fetch remote packages.
 ```text
 coffee2 input.cf [-o output] [-I dir|path/name.cfc|name.cflib]... [-O0|-O1|-O2|-O3]
                  [--emit-obj|--emit-flat|--emit-lib=runtime|--emit-lib|--shared] [--emit-ir] [--have-c]
-                 [--lines file] [--stats] [--lint-perf] [--incremental dir] [-j n]
+                 [--lines file] [--stats] [--lint-perf] [--incremental dir|--modules dir] [-j n]
                  [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time]
                  [--pic] [--target=TARGET] [--sandbox] [--strength=N]
+coffee2 --link-modules dir -o output [--target=TARGET]
 coffee2 -c header.h [-o output.cfc]
 ```
 
@@ -65,6 +66,8 @@ builds, C header conversion and parallel compilation require a Linux host.
 
 | Option | Effect |
 |---|---|
+| `--modules dir` | Build a self-contained Linux program and export its [checked units](../architecture/modular-bootstrap.md). Reuse native objects on edits. |
+| `--link-modules dir -o output` | Read only `modules.manifest` and its runtime libraries. Match the build target and alignment. |
 | `--incremental dir` | Save the build manifest, import indexes, borrow summaries and per-file objects in a local [incremental cache](#incremental-cache). A manifest hit can reuse the entire static executable. |
 | `-j n` | Compile up to `n` files at a time in an incremental build. Worker processes share the front end's results. The default is the number of online processors, with a limit of 16 workers. Output is byte-for-byte identical to `-j 1`. |
 | `-g` | Keep symbols and generate [debug information](#debug-information). |
