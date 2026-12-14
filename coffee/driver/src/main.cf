@@ -1,6 +1,6 @@
 # The self-hosted compiler: `coffee2 input.cf [-o out] [-I dir|library.cfc] [-O0..-O3] [--emit-obj]`.
 # Select a native backend and link internally when the target and imports allow it.
-# The standard C library gives a program no arguments, so they are read from /proc/self/cmdline.
+# The host supplies the default target and NUL-separated arguments.
 # The flattener records each resolved source once, retaining every import binding.
 from drive import *
 from scalar import *
@@ -8,6 +8,7 @@ from cirgen import *
 from minrt import *
 from cstr import *
 from files import *
+from driver_host import *
 from flat import *
 from linemap import *
 from addwarf import *
@@ -90,22 +91,8 @@ class Cli:
                 out.put("a.out")
         return out
 
-# The arguments, split at the NUL bytes.
-def cmdline() -> Txt:
-    let p = txt_of("/proc/self/cmdline")
-    return read_file(&p)
-
 def parse_cli(fl: &mut Flat) -> Cli:
     let cli = Cli(scalar=0, input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), jobs=0, static_link=False, dynamic=False, auto_static=False, emit_cir=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
-    # the default target is the machine the compiler runs on (a compiler cross compiled for aarch64 or
-    # riscv64 writes code for it); `--target=` below overrides
-    let hm = host_machine()
-    if hm == 183:
-        set_target(&txt_of("aarch64-linux"))
-        set_ld_arch(target_arch)
-    elif hm == 243:
-        set_target(&txt_of("riscv64-linux"))
-        set_ld_arch(target_arch)
     let raw = cmdline()
     let words = new_txt()
     # one word per line
@@ -129,10 +116,19 @@ def parse_cli(fl: &mut Flat) -> Cli:
             n = n + 1
             if n == 1:
                 continue
+            if windows_driver() and w.n == 0:
+                say("error: empty argument\n")
+                cli.set_bad()
+                return cli
             if want_out:
                 cli.set_output(&w)
                 want_out = False
             elif want_inc:
+                # A file binding would invoke the Linux static library probe.
+                if windows_driver() and is_cfc_input(&w):
+                    say("error: -I library.cfc is unsupported on Windows, use a directory\n")
+                    cli.set_bad()
+                    return cli
                 fl.add_dir(&w)
                 want_inc = False
             elif want_jobs:
@@ -147,6 +143,9 @@ def parse_cli(fl: &mut Flat) -> Cli:
                     v = v * 10 + w.b[k] - 48
                 if v >= 0:
                     cli.jobs = v
+                    if windows_driver() and v != 1:
+                        say("error: Windows supports only -j 1\n")
+                        cli.set_bad()
             elif want_cache:
                 cli.cache.put_all(&w)
                 want_cache = False
@@ -165,6 +164,10 @@ def parse_cli(fl: &mut Flat) -> Cli:
             elif w.is("-I"):
                 want_inc = True
             elif w.is("--incremental"):
+                if windows_driver():
+                    say("error: --incremental is unsupported on Windows\n")
+                    cli.set_bad()
+                    return cli
                 want_cache = True
             elif w.is("-j"):
                 want_jobs = True
@@ -236,6 +239,9 @@ def parse_cli(fl: &mut Flat) -> Cli:
             else:
                 say("error: more than one input file\n")
                 cli.set_bad()
+    if want_out or want_inc or want_jobs or want_cache or want_lines:
+        say("error: missing option argument\n")
+        cli.set_bad()
     return cli
 
 # The directory part of a path ("." when there is none).
@@ -251,11 +257,17 @@ def dir_of(path: &Txt) -> Txt:
     return slice(path, 0, cut)
 
 def usage() -> int:
+    if windows_driver():
+        say("usage: coffee2.exe input.cf (--emit-obj|--emit-cir|--emit-flat) [-o output] [-I dir] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target=x86_64-windows]\n")
+        fflush(0)
+        return 2
     say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc] [-O0|-O1|-O2|-O3] [--emit-obj] [--emit-cir] [--emit-flat] [--lines file] [--incremental dir] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 -c header.h [-o output.cfc]\n")
     fflush(0)
     return 2
 
 def main() -> int:
+    if not driver_setup():
+        return 1
     let result = compile_request(True, True)
     if result == -3:
         # An omitted body is needed after all. Restore the full parse
@@ -274,6 +286,16 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         return usage()
     if fl.errs > 0:
         return 1
+    if windows_driver():
+        if cli.static_link or cli.dynamic or not (cli.emit_only or cli.flat_only or cli.emit_cir):
+            say("error: linking is unsupported on Windows, use --emit-obj, --emit-cir or --emit-flat\n")
+            return 1
+        if cli.gen_cfc or cli.have_c:
+            say("error: C header generation is unsupported on Windows\n")
+            return 1
+        if (cli.emit_only and (cli.flat_only or cli.emit_cir)) or (cli.flat_only and cli.emit_cir):
+            say("error: select only one output mode\n")
+            return 1
     if fl.static_inputs.n > 0:
         if cli.dynamic or cli.scalar != 0 or cli.emit_cir:
             say("error: -I library.cfc requires the native static linker\n")
@@ -311,14 +333,17 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         set_diag_files(src, diag_reader)
     let suites = new_suite_cache()
     let tree = parse_suites(&fl, tokens, &mut suites, &prior, not cli.debug)
+    # Flat output stops before the normal front end reports parse failures.
+    if cli.flat_only and tree.err_count > 0:
+        report_parse_errors(&tree)
+        return 1
     specialize_calls(&mut tree, &mut fl, &mut scope, cli.flat_only)
     if fl.errs > 0:
         return 1
     phase("rename")
     if cli.flat_only:
         let flat_path = cli.out_path()
-        fl.write_to(&flat_path)
-        return 0
+        return write_output(&flat_path, &fl.out)
     let pwd = new_txt()
     if cli.debug or cli.lines_path.n > 0 or cli.lint:
         pwd = pwd_of()
@@ -348,7 +373,8 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         if cir.n == 0:
             return 1
         let cir_path = cli.out_path()
-        write_file(&cir_path, &cir)
+        if write_output(&cir_path, &cir) != 0:
+            return 1
         if cli.debug:
             # the map of the lines, beside the module, for `cfjit --gdb`
             let map = new_txt()
@@ -356,7 +382,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             map.put_all(&vmap)
             let map_path = copy_txt(&cir_path)
             map_path.put(".map")
-            write_file(&map_path, &map)
+            return write_output(&map_path, &map)
         return 0
     if target_os == os_windows() and cli.static_link:
         say("error: --static has no meaning for Windows: the program is linked with the C runtime of MinGW-w64\n")
@@ -404,13 +430,15 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         say(txt_str(&lint_txt))
         say(f"lint-perf: {count_lines(&lint_txt)} findings\n")
     if cli.lines_path.n > 0:
-        write_file(&cli.lines_path, &lines_txt)
+        if write_output(&cli.lines_path, &lines_txt) != 0:
+            return 1
     no_lines()
     let out = cli.out_path()
     let obj_path = copy_txt(&out)
     if not cli.emit_only:
         obj_path.put(".o")
-    write_file(&obj_path, &obj)
+    if write_output(&obj_path, &obj) != 0:
+        return 1
     if cli.emit_only:
         return 0
     let list = copy_txt(&obj_path)

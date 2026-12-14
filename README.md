@@ -190,5 +190,5 @@ cfjit --worker --sandbox --mem=8 --timeout-ms=2000 sample.cir two i64 answer.txt
 ## 当前限制
 
 - [LoongArch64、PPC64LE、MIPS64EL](docs/architecture/targets.md) 可生成标量静态程序及受限的可重定位对象。跨对象只验收了 Coffee 函数之间的固定 64 位整数调用。
-- [Windows x86-64](docs/reference/windows-backend.md) 支持在 Linux 上交叉生成 EXE、COFF 对象，并可用 MinGW-w64 把预编译函数封装成 [DLL 或静态库](coffee/ir/tools/winembed/README.md)。原生工具链、Coffee 静态运行时和 JIT 尚未移植。暂不支持 macOS。
+- [Windows x86-64](docs/reference/windows-backend.md) 有[原生工具预览版](coffee/platform/windows/README.md)。`coffee2.exe` 生成 COFF、Windows CIR 或展开源码，`cfjit.exe` 运行可信程序，`cfjit.dll` 可嵌入 C 和 Coffee 宿主。已在 Wine 验证，尚未验证 Windows 真机。预编译函数仍可封装成 [DLL 或静态库](coffee/ir/tools/winembed/README.md)。Tea、LSP、沙盒和 Coffee 静态运行时仍限 Linux，暂不支持 macOS。
 - 依赖需放在本地，通过 `-I` 或 `coffee.toml` 配置查找路径。接口使用静态分派，匿名函数不能捕获局部变量。详见[项目现状](docs/explanation/status.md)。

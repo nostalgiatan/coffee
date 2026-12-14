@@ -4,6 +4,21 @@
 
 **先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
 
+## Windows x86-64 宿主预览（2026-12-13）
+
+以 `d3d3f20` 为基线，在 Linux x86-64 用自举编译器和 MinGW-w64 构建 [Win64 工具包](../../coffee/platform/windows/README.md)。[复现步骤](../reference/windows-backend.md#windows-宿主预览)使用 Wine。未在 Windows 真机运行。
+
+| 范围 | 结果 |
+|---|---|
+| [宿主适配](../../coffee/platform/windows/tests/host.c) | 验证二进制 I/O、排他创建、追加、截断、当前目录、参数边界、空参数、反斜杠、双引号、UTF-8、子进程退出码及启动失败。 |
+| [编译器](../../coffee/platform/windows/tests/check.sh) | `coffee2.exe` 在 Wine 下编译自身的驱动源码，COFF 与 Linux 交叉编译逐字节一致，SHA-256 为 `54e2b06d5087776d21bf519c37f0bec3bce35809890699034bf07d25872f1b79`。从 COFF 链接 PE 仍使用 MinGW-w64。多文件程序经中文和带空格路径编译，JIT 输出 `Coffee on Win64: -17.25`，与独立程序一致。 |
+| [嵌入库](../../coffee/jit/tests/win64/host.c) | DLL 的 12 个导出都能按名加载。两个实例分别注册回调，覆盖八参数、共享调用和忙状态、四线程批处理、替换失败回滚、卸载及关闭。VirtualQuery 检查代码页为 RX，卸载后原地址为 MEM_FREE。 |
+| [解压运行](../../coffee/platform/windows/smoke.cmd) | ZIP 校验通过。解压后从四份源码重建 CIR，与交叉生成结果逐字节一致。独立程序输出 42，动态加载的 C 宿主输出 `ok`，链接导入库的 [Coffee 宿主](../../coffee/jit/tests/win64/coffee_host.cf)输出 `Coffee host: 750 cents`。两个命令行程序仅导入 KERNEL32、MSVCRT 和 SHELL32，DLL 只导入前两者。 |
+| [拒绝路径](../../coffee/ir/tests/test_cir_windows.cf) | 跨系统 CIR、伪造运行时标志后仍带有 Linux 系统调用的模块、缺失入口、未知导入、写入失败、直接链接、增量和多进程请求均被拒绝。单独验证无参入口返回 73。 |
+| Linux 回归 | `gen1` 与 `gen2` 相同，刷新 x86-64 和 AArch64 种子。JIT 全包 14 个测试文件、驱动定向 14 个（含[输出失败测试](../../coffee/driver/tests/test_cli_outputs.cf)）、IR 定向 4 个全部通过。QEMU 通过三个实验性标量目标、四组静态和两组沙盒各 191 个用例，以及 AArch64 和 RV64 自编译对照。 |
+
+本轮未验证 MSVC、SEH、Windows ARM64 或 Windows 原生调试。Windows 的进程启动接口仅测试子进程传参和退出，未提供故障隔离、超时回收和沙盒。未重复执行历史的 191 个 Windows 兼容程序。
+
 ## 原生语言服务器与离线包（2026-12-13）
 
 以 `1448095` 为基线。在 Linux x86-64 上从种子构建，`gen1` 与 `gen2` 逐字节一致。新增 [Flat.source_reader](../../coffee/driver/src/flat.cf) 让编辑器提供未保存的模块内容，命令行仍读磁盘。两份压缩种子均已刷新，解压核对一致。静态 `coffee2` 从 1,527,104 增至 1,527,136 字节，`tea` 从 223,872 增至 271,936 字节，`cflsp` 为 468,616 字节。

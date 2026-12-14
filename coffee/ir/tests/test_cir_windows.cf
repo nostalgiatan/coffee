@@ -1,0 +1,92 @@
+# Cross-generate images on the build host without executing foreign code.
+from cirgen import *
+from image import *
+
+def expect_win(what: &str, ok: bool) -> int:
+    if ok:
+        return 0
+    say(f"MISS: {what}\n")
+    return 1
+
+def compile_cir(src: str, opt: int) -> Txt:
+    return build_cir(bytes_of_str(&src), len(src), opt, "")
+
+def plain(opt: int) -> int:
+    set_target(&txt_word("x86_64-windows"))
+    let cir = compile_cir("c def twice(x: int) -> int:\n    return x * 2\n", opt)
+    let lw = new_lower()
+    if read_cir(&cir, &mut lw) != 0:
+        return expect_win("read Windows CIR", False)
+    # CIR1 uses zigzag varints. Flags 2 and 3 occupy one byte, 4 and 6.
+    let m = expect_win("Windows flags", cir.b[4] == 4 + 2 * opt and lw.opt == opt)
+    m += expect_win("no runtime for arithmetic", lw.lib.nf == 1 and lw.gl_n == 0)
+    lw.generate()
+    let im = image_of(&mut lw)
+    m += expect_win("standalone Win64 export", lw.mc_err == 0 and lw.ver_err == 0 and im.err == 0 and im.nimp == 0 and im.find(&txt_word("twice")) >= 0)
+    # Win64 calling convention alone does not select Windows.
+    set_target(&txt_word("x86_64-linux-ms"))
+    let other = new_lower()
+    m += expect_win("Windows on Linux", read_cir(&cir, &mut other) == cir_bad_target())
+    return m
+
+def formatted() -> int:
+    set_target(&txt_word("x86_64-windows"))
+    let cir = compile_cir("c def digits(x: int) -> int:\n    return len(f\"{x}\")\n", 1)
+    let lw = new_lower()
+    if read_cir(&cir, &mut lw) != 0:
+        return expect_win("read formatted export", False)
+    lw.generate()
+    let im = image_of(&mut lw)
+    let m = expect_win("format runtime", lw.mc_err == 0 and lw.ver_err == 0 and im.err == 0 and im.find(&txt_word("__cf_fmt_int")) >= 0)
+    m += expect_win("host allocator", im.import_of(&txt_word("malloc")) >= 0 and im.find(&txt_word("malloc")) < 0)
+    m += expect_win("integer imports only", im.nimp == 3 and im.import_of(&txt_word("memcpy")) >= 0 and im.import_of(&txt_word("free")) >= 0)
+    m += expect_win("no Linux runtime", im.find(&txt_word("cf_mmap")) < 0 and lw.names.find(&txt_word("cf_syscall")) < 0)
+    return m
+
+def formatted_exports() -> int:
+    set_target(&txt_word("x86_64-windows"))
+    let src = "c def fixed(x: float) -> int:\n    return len(f\"{x:.2f}\")\n\nc def separate() -> int:\n    return 42\n"
+    let cir = compile_cir(src, 0)
+    let lw = new_lower()
+    if read_cir(&cir, &mut lw) != 0:
+        return expect_win("read fixed export", False)
+    lw.generate()
+    let im = image_of(&mut lw)
+    let m = expect_win("both exports", im.err == 0 and im.find(&txt_word("fixed")) >= 0 and im.find(&txt_word("separate")) >= 0)
+    m += expect_win("transitive format helper", im.find(&txt_word("__cf_bn_mul")) >= 0 and im.find(&txt_word("__cf_fmt_float")) < 0)
+    return m
+
+def syscalls() -> int:
+    let src = "def main() -> int:\n    return syscall(39)\n"
+    set_target(&txt_word("x86_64-linux-ms"))
+    let cir = compile_cir(src, 1)
+    let linux = new_lower()
+    if read_cir(&cir, &mut linux) != 0:
+        return expect_win("read Linux CIR", False)
+    let m = expect_win("Linux flags and runtime", cir.b[4] == 2 and linux.opt == 1 and linux.names.find(&txt_word("cf_mmap")) >= 0)
+    m += expect_win("prune from main", prune_unreached(&mut linux) > 0)
+    linux.generate()
+    let im = image_of(&mut linux)
+    m += expect_win("Linux syscall stub", im.err == 0 and im.nimp == 0 and undef_syscall(&linux.mc.o) >= 0)
+    set_target(&txt_word("x86_64-windows"))
+    let other = new_lower()
+    m += expect_win("Linux on Windows", read_cir(&cir, &mut other) == cir_bad_target())
+    # The checksum covers the body only. A relabeled Linux module still has cf_syscall.
+    cir.b[4] = 6
+    let fake = new_lower()
+    m += expect_win("relabeled syscall", read_cir(&cir, &mut fake) == cir_bad_syscall())
+    m += expect_win("Windows syscall generation", compile_cir(src, 0).n == 0)
+    # Bypass both CIR checks to exercise the last guard before writing a stub.
+    let bad = make_image(&linux.mc.o, &linux.mc.a)
+    m += expect_win("Windows syscall image", bad.err == image_bad_syscall() and bad.b.n == 0)
+    let sbx = make_image_sbx(&linux.mc.o, &linux.mc.a)
+    m += expect_win("Windows syscall sandbox", sbx.err == image_bad_syscall() and sbx.b.n == 0)
+    return m
+
+def main() -> int:
+    let m = plain(0)
+    m += plain(1)
+    m += formatted()
+    m += formatted_exports()
+    m += syscalls()
+    return m

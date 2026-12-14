@@ -58,6 +58,13 @@ def file_matches(path: &Txt, expected: &Txt) -> bool:
 def write_file(path: &Txt, t: &Txt) -> void:
     write_complete(path, t)
 
+# A requested compiler output must propagate open, write and close errors.
+def write_output(path: &Txt, t: &Txt) -> int:
+    if not write_complete(path, t):
+        say(f"error: cannot write '{txt_str(path)}'\n")
+        return 1
+    return 0
+
 def write_complete(path: &Txt, t: &Txt) -> bool:
     if t.n < 0:
         return False
@@ -115,9 +122,13 @@ def host_machine() -> int:
 def pwd_of() -> Txt:
     let out = new_txt()
     let bytes = new_buf(u8, 4096)
-    if int(getcwd(buf_ptr(bytes), len(bytes))) != 0 and bytes[0] == '/':
+    if int(getcwd(buf_ptr(bytes), len(bytes))) != 0:
         for i in 0..len(bytes):
             if bytes[i] == 0:
                 break
-            out.put_byte(int(bytes[i]))
+            # A Unix cwd starts with '/'; a backslash there is a literal.
+            if bytes[0] != '/' and bytes[i] == 92:
+                out.put_byte('/')
+            else:
+                out.put_byte(int(bytes[i]))
     return out

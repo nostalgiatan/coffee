@@ -1,6 +1,6 @@
 # jit
 
-`cfjit prog.cir` runs a `.cir` module: it reads the IR object, generates machine code in memory, loads the flat image and calls `main`. No front end, no linker, no C library.
+On Linux, `cfjit prog.cir` runs a `.cir` module: it reads the IR object, generates machine code in memory, loads the flat image and calls `main`. No front end, no linker, no C library.
 
 ```bash
 coffee2 prog.cf --emit-cir -o prog.cir      # program + runtime lowered as one module
@@ -13,8 +13,20 @@ empty image cache, cache hits, loop time and peak RSS. The [product roadmap](../
 tracks instance isolation and future work. Use the [C API](include/cfjit.h)
 or the official [Rust](bindings/rust/README.md) and [Python](bindings/python/README.md)
 bindings. See [build and test instructions](bindings/README.md) for Linux hosts.
-Windows x86-64 hosts can link [ahead-of-time Coffee functions](../ir/tools/winembed/README.md)
-through the C ABI. The DLL in that example does not expose the JIT API.
+
+## Windows x86-64 preview
+
+The [Windows SDK](../platform/windows/README.md) includes `cfjit.exe` and
+`cfjit.dll`. Build Windows CIR using `coffee2.exe` or the Linux compiler with
+`--target=x86_64-windows --emit-cir`. The loader rejects a mismatched OS.
+The [C host](tests/win64/host.c) loads the DLL dynamically. The
+[Coffee host](tests/win64/coffee_host.cf) uses the import library.
+The DLL exports [12 trusted in-process functions](windows/cfjit.def).
+It shares instance management, signature checks, concurrent calls, batch
+execution and module replacement with Linux. Host callbacks must be
+registered explicitly. A fault can terminate the host. The process, worker
+and sandbox APIs below require Linux. For a precompiled library see the
+[Win64 AOT example](../ir/tools/winembed/README.md).
 
 ## Calling an export from a multithreaded host
 

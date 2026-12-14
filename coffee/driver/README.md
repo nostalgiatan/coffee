@@ -41,7 +41,7 @@ coffee2 -c header.h [-o output.cfc]
   `--emit-flat` shows the resulting source, including C imports such as
   `from libc import write of c`. See [module lookup](MODULES.md) and
   [source locations in diagnostics](DIAGNOSTICS.md).
-- `--emit-cir` writes a [portable IR object](../../docs/reference/ir-object.md).
+- `--emit-cir` writes an [IR object for the selected runtime](../../docs/reference/ir-object.md).
   `--emit-obj` stops at a native object. Linux targets emit ELF, including the
   [restricted scalar objects](../../docs/architecture/scalar-objects.md) described below.
   `--target=x86_64-windows` emits COFF and uses MinGW-w64 to link.
@@ -56,8 +56,17 @@ coffee2 -c header.h [-o output.cfc]
   `--have-c` exports C declarations for `c def` functions.
 
 See the [CLI reference](../../docs/reference/cli.md) for incremental builds, debug
-information, verification and output names. The driver reads arguments from
+information, verification and output names. The Linux driver reads arguments from
 `/proc/self/cmdline`.
+
+## Windows x86-64 preview
+
+The [Win64 build](tools/build-win64.sh) uses the same compiler entry point and
+a [Windows host adapter](../platform/windows/driver_host.cf). `coffee2.exe`
+defaults to Win64 and accepts one of `--emit-obj`, `--emit-cir` or `--emit-flat`.
+Use `-I` for directories. Incremental builds, direct linking, header generation
+and parallel workers remain Linux features. The [SDK](../platform/windows/README.md)
+includes the JIT executable, DLL and two host examples.
 
 ## Experimental Linux executables and objects
 

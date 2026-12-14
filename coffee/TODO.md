@@ -94,6 +94,10 @@
 
 ## 后端
 
+- [x] [Win64 原生预览](platform/windows/README.md)支持 COFF、CIR、展开源码、独立 JIT 和可信嵌入，在 Wine 下对照自编译对象
+- [ ] 在 Windows x86-64 真机运行 `smoke.cmd`，验证 Unicode 路径和 DLL 回收
+- [ ] 复用 Windows 进程与文件适配迁移 Tea 和 LSP，单独实现并验收可终止的 worker 与沙盒
+
 - [x] [Win64 独立程序和 C 宿主](ir/tools/winembed/README.md)在 Wine 下验证 DLL 与静态库两种链接方式
 
 - [x] 内置链接器支持三个 Linux 目标的静态链接，x86-64 还支持动态链接

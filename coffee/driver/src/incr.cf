@@ -14,7 +14,8 @@
 # different times never define the same symbol. The optimizer works inside one file, but the small
 # functions and methods (`small_fn`) of the files a file can see are lowered into it as well, for
 # inlining only: their bodies are part of their interface, and their code stays in their own file.
-from libc import system, fflush, fork, waitpid, _exit of c
+from libc import system, fflush, _exit of c
+from driver_host import *
 
 from incr_hit import *
 from incr_own import *
@@ -662,7 +663,7 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
                 load[best] = load[best] + cost[todo[i]] + 1
             let pids: buf<int> = new_buf(int, workers)
             for w in 0..workers:
-                let pid = fork()
+                let pid = start_worker()
                 if pid == 0:
                     let ok = True
                     let i = 0
@@ -678,9 +679,7 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
                 pids[w] = pid
             let failed = False
             for w in 0..workers:
-                let sb: buf<int> = new_buf(int, 2)
-                sb[0] = 0
-                if pids[w] < 0 or waitpid(pids[w], buf_ptr(sb), 0) < 0 or sb[0] != 0:
+                if not wait_worker(pids[w]):
                     failed = True
             if failed:
                 return 1

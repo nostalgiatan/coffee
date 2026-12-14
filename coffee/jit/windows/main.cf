@@ -1,0 +1,86 @@
+# One trusted Win64 CIR file. The DLL instead takes explicit host registrations.
+from cir import *
+from image import *
+from loader import *
+from image_host import image_release
+from cstr import *
+from files import *
+from embed_config import configure_embed
+from host import cf_host_setup of c
+from host_args import windows_args
+from win_library import *
+
+def crt_symbol(lib: &WinLibrary, name: &Txt) -> int:
+    if name.is("write"):
+        return lib.symbol("_write")
+    if name.is("read"):
+        return lib.symbol("_read")
+    if name.is("malloc") or name.is("calloc") or name.is("realloc") or name.is("free") or name.is("memcpy") or name.is("memmove") or name.is("memset") or name.is("memcmp") or name.is("strlen") or name.is("printf") or name.is("puts") or name.is("fflush"):
+        let symbol = txt_str(name)
+        return lib.symbol(&symbol)
+    return 0
+
+def run_main(im: &Image, crt: &WinLibrary, is_void: bool) -> int:
+    let at = im.find(&txt_of("main"))
+    if im.err != 0 or at < 0 or at >= im.text_n:
+        say("cfjit: cannot build main\n")
+        return 2
+    let syms = new_exports()
+    for i in 0..im.nimp:
+        let name = name_txt(&im.names, im.imp_name[i])
+        let addr = crt_symbol(crt, &name)
+        if addr == 0:
+            say(f"cfjit: unresolved import {txt_str(&name)}\n")
+            return 2
+        syms.add(&name, addr)
+    let missing = new_txt()
+    let base = link_image(im, &syms, 0, &mut missing)
+    if base == 0:
+        say("cfjit: cannot load executable image\n")
+        return 2
+    let result = call_addr(base + at)
+    image_release(base, page_round(im.total + 1))
+    if is_void:
+        return 0
+    return result
+
+def run_file(path: &Txt) -> int:
+    let cir = read_file(path)
+    if cir.n < 0:
+        say(f"cfjit: cannot read {txt_str(path)}\n")
+        return 2
+    configure_embed(62)
+    let lw = new_lower()
+    let rc = read_cir(&cir, &mut lw)
+    if rc != 0:
+        say(f"cfjit: expected Windows CIR (code {rc})\n")
+        return 2
+    let fn = lw.lib.find(lw.names.find(&txt_of("main")))
+    if fn < 0 or lw.lib.f_nb[fn] <= 0 or lw.lib.npar[lw.lib.f_b0[fn]] != 0 or (lw.lib.f_ret[fn] != int(Rp.I64) and lw.lib.f_ret[fn] != int(Rp.Void)):
+        say("cfjit: expected main() returning int or void\n")
+        return 2
+    let is_void = lw.lib.f_ret[fn] == int(Rp.Void)
+    prune_unreached(&mut lw)
+    lw.generate_code(False)
+    if lw.ver_err > 0 or lw.mc_err > 0:
+        say("cfjit: code generation failed\n")
+        return 2
+    let im = image_of(&mut lw)
+    let crt = system_library("msvcrt.dll")
+    return run_main(&im, &crt, is_void)
+
+def main() -> int:
+    if cf_host_setup() != 0:
+        return 2
+    let raw = windows_args()
+    let path = new_txt()
+    let argc = 0
+    for i in 0..raw.n:
+        if raw.b[i] == 0:
+            argc += 1
+        elif argc == 1:
+            path.put_byte(raw.b[i])
+    if argc != 2 or path.n == 0:
+        say("usage: cfjit.exe program.cir\n")
+        return 2
+    return run_file(&path)

@@ -1,0 +1,31 @@
+# Win64 x86-64 host. The shared image layout separates pages for code,
+# constants and mutable slots. No writable page is executable.
+from kernel32 import VirtualAlloc, VirtualProtect, VirtualFree, FlushInstructionCache, GetCurrentProcess of c
+
+def jit_host_machine() -> int:
+    return 62
+
+def jit_host_os() -> int:
+    return os_windows()
+
+def image_allocate(want: int, size: int) -> int:
+    # MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE
+    let base = VirtualAlloc(want, size, 12288, 4)
+    if base != 0 and want != 0 and base != want:
+        image_release(base, size)
+        return 0
+    return base
+
+def image_release(base: int, size: int) -> void:
+    # MEM_RELEASE requires a zero size and the original reservation base.
+    VirtualFree(base, 0, 32768)
+
+def image_seal(base: int, code: int, ro: int, n: int) -> bool:
+    let before = new_buf(int, 1)
+    if n > 0 and VirtualProtect(base + ro, n, 2, buf_ptr(before)) == 0:
+        return False
+    if code == 0:
+        return True
+    if VirtualProtect(base, code, 32, buf_ptr(before)) == 0:
+        return False
+    return FlushInstructionCache(GetCurrentProcess(), base, code) != 0
