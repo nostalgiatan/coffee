@@ -1,26 +1,13 @@
+from std.core.files import translate_open_flags
 from wide import wide_text
 from msvcrt import _wopen of c
 
-# Translate the portable subset of sys_open flags. In particular, a Linux
-# create flag must never be forwarded as a CRT flag of a different meaning.
 def platform_open(path: &str, flags: int) -> int:
-    let access = flags & 3
-    if flags < 0 or (flags & 1731) != flags or access == 3:
+    # CRT _O_CREAT, _O_EXCL, _O_TRUNC, _O_APPEND.
+    let mode = translate_open_flags(flags, 0x100, 0x400, 0x200, 8)
+    if mode < 0:
         return -1
-    if access == 0 and (flags & 1536) != 0:
-        return -1
-    let mode = 0x8080 | access  # _O_BINARY | _O_NOINHERIT
-    if (flags & 64) != 0:
-        mode = mode | 0x100
-    if (flags & 128) != 0:
-        if (flags & 64) == 0:
-            return -1
-        mode = mode | 0x400
-    if (flags & 512) != 0:
-        mode = mode | 0x200
-    if (flags & 1024) != 0:
-        mode = mode | 8
     let wide = wide_text(path)
     if len(wide) == 0:
         return -1
-    return _wopen(buf_ptr(wide), mode, 384)
+    return _wopen(buf_ptr(wide), mode | 0x8080, 384)  # _O_BINARY | _O_NOINHERIT

@@ -1,0 +1,120 @@
+from std import eprintln
+from std.tasks import Task, Scheduler, delay, join_task, yield_now
+
+let drops = 0
+let made = 0
+
+class Ticket:
+    id: int
+
+    def __drop__(self):
+        drops = drops * 10 + self.id
+
+class Payload:
+    first: Ticket
+    bytes: buf<u8>
+
+class Batch:
+    id: int
+    data: Payload
+    rest: buf<Ticket>
+
+    def __drop__(self):
+        drops = drops * 10 + self.id
+
+# One frame slot owns all four hooks. A hole in the buffer has no hook.
+def acquire(id: int) -> Batch:
+    made += 1
+    let rest = new_buf(Ticket, 3)
+    rest[0] = Ticket(id=id + 2)
+    rest[2] = Ticket(id=id + 3)
+    let data = Payload(first=Ticket(id=id + 1), bytes=new_buf(u8, 1))
+    return Batch(id=id, data=take data, rest=take rest)
+
+async def child(mut task: Task) -> int:
+    let batch = acquire(1)
+    await yield_now()
+    batch.data.first.id = 5
+    batch.data.bytes[0] = u8(7)
+    if task.value == 1:
+        return batch.data.first.id
+    if task.value == 4:
+        await delay(-1)
+    await yield_now()
+    return int(batch.data.bytes[0]) + batch.rest[2].id
+
+# The container has no hook of its own. The buffer elements do.
+class Pending:
+    batches: buf<Batch>
+
+async def parent(mut task: Task) -> int:
+    let group: Pending = Pending(batches=new_buf(Batch, 1))
+    group.batches[0] = acquire(6)
+    let last = Ticket(id=5)
+    await join_task(task.value)
+    if task.events == 4:
+        return -last.id
+    return task.joined + group.batches[0].data.first.id + last.id
+
+def check(mode: int) -> int raises Error:
+    drops = 0
+    made = 0
+    let s = Scheduler.new(2)?
+    let first = s.spawn(child, mode)?
+    let second = s.spawn(parent, first)?
+    if s.tick(0)? != 2 or made != 2 or drops != 0:
+        return 1
+    if mode == 3:
+        # Reverse spawn order, then reverse slot order in each frame.
+        s.cancel_all()?
+        s.close()?
+        if drops != 567891234 or s.active != 0 or made != 2:
+            return 2
+        return 0
+    let want = 23
+    if mode == 4:
+        # A failed wait registration cancels the child on the same tick.
+        try:
+            s.tick(0)
+            return 8
+        except Error as err:
+            if err.code != 1:
+                return 9
+        want = -5
+    elif s.tick(0)? != 1:
+        return 3
+    elif mode == 1:
+        # Early return after the first restore.
+        want = 17
+    else:
+        if drops != 0:
+            return 4
+        if mode == 2:
+            # Cancellation after a second spill must see the mutation.
+            s.cancel(first)?
+            s.cancel(first)?
+            want = -5
+        elif s.tick(0)? != 1:
+            return 5
+    # The child is gone before its joiner resumes. The class hook runs
+    # before its fields, with buffer elements in increasing index order.
+    if drops != 1534 or s.active != 1:
+        return 6
+    s.run()?
+    s.close()?
+    if s.result(second)? != want or made != 2 or drops != 153456789:
+        return 7
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    for mode in 0..5:
+        let code = check(mode)?
+        if code != 0:
+            eprintln(f"mode {mode}, case {code}, made {made}, drops {drops}")
+            return code
+    return 0

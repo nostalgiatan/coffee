@@ -41,9 +41,10 @@ class Workspace:
     documents: buf<Document>
     count: int
     cwd: Txt
+    root: str
 
 # The same reader serves import expansion, diagnostics and navigation.
-let workspace = Workspace(documents=new_buf(Document, 8), count=0, cwd=pwd_of())
+let workspace = Workspace(documents=new_buf(Document, 8), count=0, cwd=pwd_of(), root="")
 
 def location_range(text: &str, start: int, end: int) -> str:
     let a = lsp_position(text, start)
@@ -95,6 +96,8 @@ def reference_query(args: &Args, path: &str, query: LspQuery, offset: int, name:
         raise Error(-32603, clone err.note)
     if reply == "conflict":
         raise Error(-32803, "Rename would conflict with another binding or cannot be verified")
+    if reply == "incomplete":
+        raise Error(-32803, "Workspace scan incomplete or exceeds indexing limits")
     if reply == "overflow":
         raise Error(-32803, "Reference result exceeds LSP size limit")
     return reply
@@ -333,7 +336,7 @@ def snapshot_result(path: &str, text: &str, query: LspQuery, ok: bool, report: &
                 start -= 1
             let reply = str_slice(report, start, len(report))
             if is_reference_query(query):
-                if reply == "conflict" or reply == "overflow" or reply == "null" or starts_with(&reply, "[") or starts_with(&reply, "{\"changes\":") or starts_with(&reply, "{\"start\":"):
+                if reply == "conflict" or reply == "incomplete" or reply == "overflow" or reply == "null" or starts_with(&reply, "[") or starts_with(&reply, "{\"changes\":") or starts_with(&reply, "{\"start\":"):
                     return reply
             elif query == LspQuery.Completion:
                 if starts_with(&reply, "["):

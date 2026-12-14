@@ -1,0 +1,29 @@
+# The portable subset of sys_open keeps its original numeric values.
+# The low two bits select read-only (0), write-only (1) or read/write (2).
+def truncate_open_flags() -> int:
+    return 1 | 64 | 512
+
+def append_open_flags() -> int:
+    return 1 | 64 | 1024
+
+# Convert only known bits. For example, passing 512 directly to FreeBSD
+# would create a file instead of truncating it. Native access bits match.
+def translate_open_flags(flags: int, create: int, exclusive: int, truncate: int, append: int) -> int:
+    let access = flags & 3
+    let mask = 3 | 64 | 128 | 512 | 1024
+    if flags < 0 or (flags & mask) != flags or access == 3:
+        return -1
+    if access == 0 and (flags & (512 | 1024)) != 0:
+        return -1
+    let mode = access
+    if (flags & 64) != 0:
+        mode = mode | create
+    if (flags & 128) != 0:
+        if (flags & 64) == 0:
+            return -1
+        mode = mode | exclusive
+    if (flags & 512) != 0:
+        mode = mode | truncate
+    if (flags & 1024) != 0:
+        mode = mode | append
+    return mode

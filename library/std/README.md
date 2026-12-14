@@ -12,9 +12,13 @@ The compiler resolves internal `std.platform.*` imports for the **output target*
 environment adapters for object builds. They share POSIX calls to `clock_gettime`
 and `getenv` and copy the current environment value into an owned string.
 Each OS selects its own clock IDs. [Time conversion](src/time.cf) checks the
-nanosecond range and integer overflow on every platform. Missing adapters
-fail at import time. Keep the subdirectories intact when copying the library. The Windows notes apply to
-executables built with the built-in PE linker. The JIT exposes fewer host functions.
+nanosecond range and integer overflow on every platform.
+
+The [FreeBSD file adapter](src/platform/freebsd/files.cf) also lets you compile
+`std.fs` and `std.io` into objects for linking against libc on the target host.
+Missing adapters fail at import time. Keep the subdirectories intact when
+copying the library. The Windows notes apply to executables built with
+the built-in PE linker. The JIT exposes fewer host functions.
 
 <a id="tcp-和-http"></a>
 
@@ -458,6 +462,25 @@ def read_log(path: str) -> void raises Error:
   the reader skips the entire line, increments the line number and raises
   `IoCode.LineTooLong`. You can catch it and call `next()` again.
 
+For input supplied by a host, [`std.core.lines`](src/core/lines.cf) scans
+borrowed `buf<u8>` chunks without importing file or descriptor APIs. It uses
+`std.strings.StringBuilder` and needs the usual memory allocation support.
+The same scanner handles line boundaries and byte limits in `LineReader`.
+
+1. Start with an empty builder, `LineState.More` and a fixed nonnegative limit.
+   Call `scan_line(&chunk, &mut pos, end, &mut line, limit, state)` with
+   `0 <= pos <= end <= len(chunk)`. Save the returned state. Invalid bounds
+   or a negative limit return `LineState.Invalid` without consuming input.
+2. When `line_pending(state)` is true, refill the chunk and reset `pos` to
+   zero. Keep the builder and state. A CR at the end of a chunk might still
+   be part of a CRLF pair.
+3. On `LineState.Ready`, take `line.build()` before scanning again. On
+   `LineState.TooLong`, the scanner has discarded that line. Continue at
+   the updated `pos` if there are bytes left in the chunk.
+4. At clean EOF, call `finish_line(&mut line, limit, state)` to deliver a
+   final unterminated line or report overflow. `LineState.End` means no
+   lines remain. See the [chunked input tests](tests/test_core_lines.cf).
+
 Run the [JSONL filter](examples/jsonl_filter.cf) from the repository root.
 By default it selects rows where `keep` is the boolean `true`. The first
 pipeline prints `2 {"keep":true,"id":7}`.
@@ -510,9 +533,8 @@ def write_parts(path: str, first: &str, second: &str) -> void raises Error:
   `FileWriter.append(path: str)` preserves its contents and places each
   underlying write at the current end of the file. Both create a missing file,
   return `FileWriter` and declare `raises Error`. File APIs reject NUL in paths.
-  On Linux, new files start with mode 0666 subject to the umask. Windows uses
-  UTF-16 paths, binary mode and non-inheritable descriptors, with distinct
-  handling for append, truncate and exclusive creation.
+  Linux and FreeBSD create files with mode 0666 subject to the umask.
+  Windows uses UTF-16 paths, binary mode and non-inheritable descriptors.
 - `writer.write(data: &str) -> void raises Error` borrows the string and
   writes its full byte length, including NULs. Empty strings are valid.
   It retries short writes with the remaining bytes. A failure or a write
@@ -533,6 +555,13 @@ def write_parts(path: str, first: &str, second: &str) -> void raises Error:
 
 ### Descriptors and errors
 
+- `std.sys.sys_open` keeps the existing flag numbers. The portable subset
+  combines access (0 for read, 1 for write, 2 for both) with create (64),
+  exclusive create (128 with 64), truncate (512) and append (1024).
+  Truncate and append require write access. [FreeBSD](src/platform/freebsd/files.cf)
+  and [Windows](src/platform/windows/files.cf) use the
+  [same validation and translation](src/core/files.cf) with different
+  native flag values. Linux still accepts native flags outside this subset.
 - `std.io` provides `write_all_fd(fd, &text)`. It handles short writes and
   returns whether it wrote all the bytes. The caller closes the descriptor.
   Reads and writes fail on underlying errors without distinguishing `errno`
@@ -785,9 +814,15 @@ for generated model decoders.
 ```sh
 tea test -j 1 tests/test_net.cf tests/test_net_async.cf tests/test_reactor.cf tests/test_http.cf
 tea test -j 1 -I src tests/test_file.cf tests/test_fs.cf tests/test_file_writer*.cf tests/test_io.cf
+tea test -j 1 tests/test_core_files.cf tests/test_core_lines.cf tests/test_file_modes.cf tests/test_lines.cf tests/test_line_reader.cf
 tea test -j 1 -I src tests/test_json*.cf tests/test_filter.cf
 tea test -j 1 tests/test_path.cf tests/test_process.cf tests/test_sha256.cf
 ```
+
+The [file mode test](tests/test_file_modes.cf) checks exclusive creation,
+truncation, append and line reads without special devices. For a FreeBSD
+object build, run `coffee2 tests/test_file_modes.cf -I .. -j 1 --target=x86_64-freebsd --emit-obj -o modes.o`
+from `library/std`. Link and run it on a matching host in a scratch directory.
 
 On Linux, the write tests use `/dev/full` to trigger a write failure. The
 short-write test reads `/proc/self/exe` to select the x86-64, AArch64 or RV64

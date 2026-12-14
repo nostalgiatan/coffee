@@ -71,6 +71,19 @@ def main() -> int:
     let make = "def acquire() -> Guard:\n    made += 1\n    return Guard(n=made)\n"
     let step = head + call + wait + "    g.n += 1\n" + wait + end
     let run = "def empty(h: object):\n    return\ndef main() -> int:\n    let a = Task(pc=0, handle=0, release=empty)\n    let b = Task(pc=0, handle=0, release=empty)\n"
+    let finish = clone run
     run += "    f(a)\n    f(b)\n    f(a)\n    f(b)\n    if drops != 0 or made != 2:\n        return 1\n    del b\n    if drops != 3 or f(a) != 2:\n        return 2\n    del a\n    if made != 2:\n        return 3\n    return drops\n"
     m += expect_exit(frame + log + make + step + run, 32)
+
+    # The same one-slot frame owns a whole tree. Its callback must reach
+    # both the direct field and the buffer elements on cancellation.
+    let outer = "class Batch:\n    first: Guard\n    rest: buf<Guard>\n    names: buf<str>\n    def __drop__(self):\n        drops = drops * 10 + 4\n"
+    let build = "    let b = Batch(first=acquire(), rest=new_buf(Guard, 1), names=new_buf(str, 1))\n    b.rest[0] = Guard(n=6)\n    b.names[0] = f\"item {b.first.n}\"\n"
+    let prefix = frame + log + make + outer + head + build + wait
+    let result = "    return b.first.n + len(b.names[0])\n"
+    m += expect_owner_error(prefix + "    let moved = take b\n" + wait + result, 300)
+    m += expect_owner_error(prefix + "    del b\n" + wait + result, 301)
+    m += miss_error(prefix + "    let p = &b.rest[0]\n" + wait + "    return p.n\n", bad, 1)
+    finish += "    f(a)\n    f(b)\n    if made != 2 or drops != 0:\n        return 1\n    del b\n    if drops != 426 or f(a) != 7:\n        return 2\n    del a\n    if drops != 426416 or made != 2:\n        return 3\n    return 0\n"
+    m += expect_exit(prefix + result + finish, 0)
     return m

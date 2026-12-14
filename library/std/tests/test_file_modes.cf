@@ -1,0 +1,45 @@
+# Hosted round trip with no special devices, procfs or descriptor reuse rules.
+from std.fs import File, FileWriter, LineReader, read_file, write_file, append_file
+from std.strings import bytes_equal
+from std.sys import sys_open, sys_close
+
+def refused(path: &str, flags: int) -> bool:
+    let fd = sys_open(path, flags)
+    if fd < 0:
+        return True
+    sys_close(fd)
+    return False
+
+def check_modes() -> int raises Error:
+    let path = "file-modes.bin"
+    write_file(&path, "original contents")?
+    # Exclusive creation of an existing file must fail without truncation.
+    if not refused(&path, 1 | 64 | 128 | 512) or not refused("file-modes.bin\0ignored", 577):
+        return 1
+    when target.os == "freebsd" or target.os == "windows":
+        # Reject unknown bits, exclusive without create and read-only truncation.
+        if not refused(&path, 9) or not refused(&path, 129) or not refused(&path, 512):
+            return 2
+    if read_file(&path)? != "original contents":
+        return 3
+    with FileWriter.create(path)? as writer:
+        writer.write("A\0B\r")?
+        writer.close()?
+    with FileWriter.append(path)? as writer:
+        append_file(&path, "\n")?
+        writer.write("last")?
+        writer.close()?
+    with File.open(path)? as file:
+        let lines = LineReader.from_fd(file.fd, 4)?
+        if not lines.next()? or not bytes_equal(&lines.text(), "A\0B"):
+            return 4
+        if not lines.next()? or lines.text() != "last" or lines.next()?:
+            return 5
+    return 0
+
+def mode_error(err: Error) -> int:
+    return 10 + err.code
+
+@catch(mode_error)
+def main() -> int:
+    return check_modes()

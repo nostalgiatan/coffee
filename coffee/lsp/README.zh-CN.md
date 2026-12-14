@@ -6,7 +6,7 @@
 
 ## 使用可移植库
 
-传入 `-I vendor/scale.cflib`，或在 [Tea 静态依赖](../../docs/architecture/cflib.zh-CN.md)项目中运行 `tea lsp`。服务器读取导出索引，支持类型检查、显式导入名称和别名补全。下一次分析会校验库内容摘要，损坏时返回诊断，修复后自动重试。没有后台文件监听。
+传入 `-I vendor/scale.cflib`，或在 [Tea 二进制依赖](../../docs/architecture/cflib.zh-CN.md)项目中运行 `tea lsp`。服务器读取导出索引，支持类型检查、显式导入名称和别名补全。下一次分析会校验库内容摘要，损坏时返回诊断，修复后自动重试。没有后台文件监听。
 
 ## 选择构建配置
 
@@ -37,7 +37,7 @@
 | `textDocument/didClose` | 清空诊断，删除内存副本。下次导入从磁盘读取。 |
 | `textDocument/definition` | 跳转到本文件或直接导入的顶层声明，支持别名和插值表达式中的引用。无法确定目标时返回 `null`。 |
 | `textDocument/completion` | 补全形参、局部变量、顶层名称、导入和成员。输入 `.` 触发补全，每个候选的文本编辑覆盖光标处的整个标识符。 |
-| `textDocument/references` | 返回已打开文档中的引用位置。`context.includeDeclaration` 为 `true` 且声明文件已打开时，结果包含声明位置。无法确定目标时返回 `[]`。 |
+| `textDocument/references` | 返回搜索范围内的引用位置。`context.includeDeclaration` 为 `true` 且声明文件在范围内时，结果包含声明位置。无法确定目标时返回 `[]`。 |
 | `textDocument/prepareRename` | 返回标识符的 UTF-16 范围。目标不支持重命名时返回 `null`。 |
 | `textDocument/rename` | 返回 `WorkspaceEdit`，其中 `changes` 按 URI 分组，由客户端应用。目标不支持重命名时返回 `null`。 |
 | `$/cancelRequest` | 发送通知，在 `params.id` 中传入原请求 ID。取消成功时，原请求收到错误 `-32800`。 |
@@ -52,7 +52,13 @@
 
 ## 引用与重命名
 
-请先打开要搜索或修改的文件。[引用查找](src/references.cf)可以解析磁盘上的声明，但只返回已打开文档中的位置。预检查和重命名还要求声明文件已打开。服务器不会在后台扫描整个工作区。
+从已打开文档发起请求。Linux 的[引用查找](src/references.cf)、重命名预检查和重命名还会搜索同一工作区内未打开的 `.cf`。编辑器的未保存内容优先，关闭后下次请求读取磁盘。客户端负责应用编辑，服务器不写源码。
+
+初始化时可指定一个本地 `workspaceFolders` 条目或 `rootUri`，都省略时使用工作目录。显式空根且没有文件夹、多根、非本地 URI、文件系统根目录或请求在根外时只检查打开的文档。Windows 和 macOS 也只检查打开的文档。外部 `-I` 只影响导入解析。重命名要求声明已打开或被索引。
+
+Linux 每次请求建立[有界快照](src/workspace_index.cf)，复用当前构建配置的声明索引。返回工作区重命名结果前再次核对文件列表和内容。客户端应用无版本 `changes` 前仍需确认内容未变。
+
+跳过符号链接、隐藏项、`target`、`build`、`dist` 和 `node_modules`。深度上限为 12，最多检查 16,384 条目录记录、1,024 个未打开的源文件。路径最长 4,096 字节，单文件最多 1 MiB，总计 16 MiB。遍历失败、无效 UTF-8、NUL 或超限均返回 `-32803`。排除的文件和未启用的 `when` 分支不产生磁盘编辑。
 
 假设 `lib.cf` 定义了顶层函数 `value`，另一个已打开的文件中有以下代码。
 

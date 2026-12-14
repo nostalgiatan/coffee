@@ -1,0 +1,51 @@
+from tree_shape import *
+
+# Type checking happens later. Isolate the storage decision by varying
+# only the declaration of the field reachable from the saved owner.
+def check_field(prior: str, field: str, allowed: bool) -> int:
+    let src = prior + "class Batch:\n    data: " + field + "\n    def __drop__(self):\n        return\n"
+    src += "async def job(mut task: Task) -> int:\n    let b = Batch(data=make())\n    await wait()\n    return size(b.data)\n"
+    if allowed:
+        return miss_error(src, 0, 0)
+    return miss_error(src, int(Ec.AsyncLocal), 1)
+
+def main() -> int:
+    let item = "class Item:\n    label: str\n    def __drop__(self):\n        return\n"
+    let wrapper = "class Payload:\n    item: Item\n    flags: buf<bool>\n"
+    let m = check_field(item + wrapper, "Payload", True)
+    m += check_field(item + wrapper, "buf<Payload>", True)
+    m += check_field("", "buf<int>", True)
+    m += check_field("", "buf<u8>", True)
+    m += check_field("", "buf<str>", True)
+
+    # A class with no hook of its own needs a reachable hook. An unsafe
+    # sibling must still disqualify it after a valid owner was found.
+    let job = "async def job(mut task: Task) -> int:\n    let p = Payload(item=make(), flags=flags())\n    await wait()\n    return len(p.flags)\n"
+    m += miss_error(item + wrapper + job, 0, 0)
+    m += miss_error("class Item:\n    label: str\n" + wrapper + job, int(Ec.AsyncLocal), 1)
+    m += miss_error(item + "class Payload:\n    item: Item\n    flags: buf<object>\n" + job, int(Ec.AsyncLocal), 1)
+
+    # Repeated types must reuse the earlier check as the table grows.
+    let chain = clone item
+    let prev = "Item"
+    for i in 0..32:
+        chain += f"class Pair{i}:\n    left: {prev}\n    right: {prev}\n"
+        prev = f"Pair{i}"
+    m += check_field(chain, "Pair31", True)
+
+    # Reject the entire enclosing owner, including paths through buffers.
+    m += check_field("class Item:\n    p: &int\n" + wrapper, "Payload", False)
+    m += check_field("class Item:\n    p: &mut int\n" + wrapper, "buf<Payload>", False)
+    m += check_field("class Item:\n    p: object\n", "buf<Item>", False)
+    m += check_field(item, "buf<&Item>", False)
+    m += check_field(item, "[Item]", False)
+    m += check_field(item, "buf", False)
+    m += check_field(item, "buf<object>", False)
+    m += check_field(item, "buf<buf<Item>>", False)
+    m += check_field(item + "type Alias: Item\n", "Alias", False)
+    m += check_field(item + "class Derived of Item:\n    ok: bool\n", "Derived", False)
+    m += check_field("class Box<T>:\n    data: T\n", "Box<int>", False)
+    m += check_field(wrapper + item, "Payload", False)
+    m += check_field("", "buf<Batch>", False)
+    m += check_field("class Left:\n    right: Right\nclass Right:\n    left: Left\n", "Right", False)
+    return m

@@ -2,7 +2,8 @@
 from frontend import *
 from changes import apply_changes
 from cancel import inbox, rpc_id, check_cancelled
-from args import Args
+from args import Args, command_text
+from workspace_index import index_root
 from lsp_host import lsp_args, lsp_path
 from wire import *
 from std.json import JsonReader, json_field_str, json_field_object, json_field_array, json_field_int, json_field_bool, json_array
@@ -161,6 +162,7 @@ class Server:
                     write_all_fd(2, &f"cflsp: {err.note}\n")
             return -1
         if method == "initialize" and not self.ready:
+            workspace.root = index_root(body, &command_text(&workspace.cwd))
             self.ready = True
             rpc_result(&id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"definitionProvider\":true,\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"cflsp\"}}")?
         elif not self.ready:

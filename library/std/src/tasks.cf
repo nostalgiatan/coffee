@@ -26,6 +26,23 @@ def join_task(id: int) -> Wait:
         return delay(-1)
     return Wait(fd=-1, interest=0, timeout_ms=0, target=id)
 
+# Negative targets below -1 are scheduler requests, never reactor slots.
+# -2 starts a child, -3 waits for the current group, -4 cancels then waits.
+def join_children() -> Wait:
+    return Wait(fd=-1, interest=0, timeout_ms=0, target=-3)
+
+def cancel_children() -> Wait:
+    return Wait(fd=-1, interest=0, timeout_ms=0, target=-4)
+
+enum TaskRequest:
+    Idle
+    Start
+    Invalid
+    Failure
+
+def unused_step(mut task: Task) -> int:
+    return 0
+
 # A class owner is one handle. The compiler supplies a noncapturing
 # cleanup function for its exact type. Zero means ownership left the slot.
 class TaskOwner:
@@ -55,9 +72,42 @@ class Task:
     saved: buf<int>
     saved_str: buf<str>
     saved_owner: buf<TaskOwner>
+    request: TaskRequest
+    child_step: def(&mut Task) -> int
+    child_value: int
 
     def new(value: int) -> Task:
-        return Task(pc=0, value=value, text="", events=0, joined=0, waiter=yield_now(), suspended=False, saved=new_buf(int, 0), saved_str=new_buf(str, 0), saved_owner=new_buf(TaskOwner, 0))
+        return Task(pc=0, value=value, text="", events=0, joined=0, waiter=yield_now(), suspended=False, saved=new_buf(int, 0), saved_str=new_buf(str, 0), saved_owner=new_buf(TaskOwner, 0), request=TaskRequest.Idle, child_step=unused_step, child_value=0)
+
+    # Use directly as "await task.start_child(step, value)". The scheduler
+    # consumes the typed request after the step returns, without a borrowed
+    # scheduler pointer in the coroutine. Resume with the ID in task.joined.
+    def start_child(mut self, step: def(&mut Task) -> int, value: int) -> Wait:
+        self.child_step = step
+        self.child_value = value
+        if self.request == TaskRequest.Idle:
+            self.request = TaskRequest.Start
+        else:
+            self.request = TaskRequest.Invalid
+        return Wait(fd=-1, interest=0, timeout_ms=0, target=-2)
+
+    # "return task.fail(code, note)" signals failure without reserving any
+    # integer result. This terminal frame no longer needs its input or text.
+    def fail(mut self, code: int, take note: str) -> int:
+        self.request = TaskRequest.Failure
+        self.value = code
+        self.text = take note
+        return 0
+
+    # The request and its wait must come from the same segment. Never
+    # silently discard a start or use the callback from a second request.
+    def check_request(self) -> void raises Error:
+        if self.request == TaskRequest.Idle:
+            return
+        if self.request == TaskRequest.Failure:
+            raise Error(self.value, clone(self.text))
+        if self.request != TaskRequest.Start or not self.suspended or self.waiter.target != -2:
+            raise Error(1, "expected one awaited child request")
 
     def resume_at(self, state: int) -> bool:
         return self.pc == state
@@ -140,6 +190,14 @@ class Entry:
     done: bool
     cancelled: bool
     result: int
+    # Scheduler-local IDs form a tree. Only the scheduler attaches a fresh
+    # (higher) ID. Completed entries retain their ordinary result slots.
+    parent: int
+    previous: int
+    last_child: int
+    children: int
+    group_size: int
+    child_cancelled: bool
 
 # IDs are stable until reset. Finish at most one segment per ready task
 # per turn. Never block in the reactor while some other task can run.
@@ -174,7 +232,7 @@ class Scheduler:
         if self.count == len(self.entries):
             raise Error(1, "scheduler is full")
         let id = self.count
-        self.entries[id] = Entry(step=step, frame=Task.new(value), ready=True, waiting_for=-1, done=False, cancelled=False, result=0)
+        self.entries[id] = Entry(step=step, frame=Task.new(value), ready=True, waiting_for=-1, done=False, cancelled=False, result=0, parent=-1, previous=-1, last_child=-1, children=0, group_size=0, child_cancelled=False)
         self.count += 1
         self.active += 1
         return id
@@ -197,7 +255,15 @@ class Scheduler:
             return
         if self.running == id or self.releasing:
             raise Error(6, "task frame is busy")
+        # Returning without a barrier closes the scope just like cancellation.
+        if self.entries[id].children > 0:
+            self.cancel_children(id)?
         self.reactor.cancel(id)?
+        let parent = self.entries[id].parent
+        if parent >= 0:
+            self.entries[parent].children -= 1
+            if cancelled:
+                self.entries[parent].child_cancelled = True
         self.entries[id].done = True
         self.entries[id].cancelled = cancelled
         self.entries[id].ready = False
@@ -210,6 +276,25 @@ class Scheduler:
 
     def cancel(mut self, id: int) -> void raises Error:
         self.finish(id, 0, True)?
+
+    # Postorder, newest sibling first. Pop links before descent, so even
+    # deep cancellation uses constant call depth. Only finish leaves here.
+    def cancel_children(mut self, id: int) -> void raises Error:
+        self.check(id)?
+        self.check_boundary()?
+        let node = id
+        while True:
+            let child = self.entries[node].last_child
+            if child >= 0:
+                self.entries[node].last_child = self.entries[child].previous
+                if not self.entries[child].done:
+                    node = child
+            elif node == id:
+                return
+            else:
+                let parent = self.entries[node].parent
+                self.cancel(node)?
+                node = parent
 
     # Between segments, unwind in reverse spawn order without running a
     # continuation. Each cancellation disarms the slot before dropping its
@@ -243,9 +328,41 @@ class Scheduler:
 
     def park(mut self, id: int) -> void raises Error:
         self.check_open()?
+        self.check_boundary()?
+        self.check(id)?
         let wait = &self.entries[id].frame.waiter
+        if wait.target == -2:
+            if self.entries[id].frame.request != TaskRequest.Start:
+                raise Error(1, "missing child request")
+            let step = self.entries[id].frame.child_step
+            let value = self.entries[id].frame.child_value
+            self.entries[id].frame.request = TaskRequest.Idle
+            self.entries[id].frame.child_step = unused_step
+            let child = self.spawn(step, value)?
+            self.entries[child].parent = id
+            self.entries[child].previous = self.entries[id].last_child
+            self.entries[id].last_child = child
+            self.entries[id].children += 1
+            self.entries[id].group_size += 1
+            self.entries[id].frame.joined = child
+            self.entries[id].ready = True
+            return
+        if wait.target == -3 or wait.target == -4:
+            if wait.target == -4:
+                self.cancel_children(id)?
+            self.entries[id].waiting_for = -3
+            return
         if wait.target != -1:
             self.check(wait.target)?
+            # An ancestor can only finish after closing this child's scope.
+            # Reject the impossible join even if siblings have long timers.
+            let ancestor = self.entries[id].parent
+            if wait.target == id and (ancestor >= 0 or self.entries[id].group_size > 0):
+                raise Error(4, "cyclic task wait")
+            while ancestor >= 0:
+                if ancestor == wait.target:
+                    raise Error(4, "cyclic task wait")
+                ancestor = self.entries[ancestor].parent
             self.entries[id].waiting_for = wait.target
             return
         if wait.timeout_ms < 0 or wait.timeout_ms > 2147483647:
@@ -256,6 +373,14 @@ class Scheduler:
         let now = monotonic_ns()?
         let deadline = now + wait.timeout_ms * 1000000
         self.reactor.arm(id, wait.fd, wait.interest, deadline)?
+
+    # A poll error or a scheduler-wide deadlock has no single culprit.
+    # Unwind outstanding groups, leaving ordinary flat tasks host-managed.
+    def abort_groups(mut self) -> void raises Error:
+        self.check_boundary()?
+        for id in 0..self.count:
+            if self.entries[id].parent == -1 and self.entries[id].group_size > 0:
+                self.cancel(id)?
 
     def tick(mut self, max_ms: int) -> int raises Error:
         self.check_open()?
@@ -271,7 +396,18 @@ class Scheduler:
             if self.entries[i].done:
                 continue
             let target = self.entries[i].waiting_for
-            if target >= 0 and self.entries[target].done:
+            if target == -3:
+                if self.entries[i].children > 0:
+                    continue
+                self.entries[i].waiting_for = -1
+                self.entries[i].frame.joined = self.entries[i].group_size
+                if self.entries[i].child_cancelled:
+                    self.entries[i].frame.events = 4
+                self.entries[i].group_size = 0
+                self.entries[i].child_cancelled = False
+                self.entries[i].last_child = -1
+                self.entries[i].ready = True
+            elif target >= 0 and self.entries[target].done:
                 self.entries[i].waiting_for = -1
                 self.entries[i].frame.joined = self.entries[target].result
                 if self.entries[target].cancelled:
@@ -283,12 +419,17 @@ class Scheduler:
             elif target < 0:
                 polling = True
         if polling:
-            self.reactor.wait(budget)?
+            try:
+                self.reactor.wait(budget)
+            except Error as err:
+                self.abort_groups()?
+                raise err
         elif not runnable:
+            self.abort_groups()?
             raise Error(4, "cyclic task wait")
         let ran = 0
         for i in 0..self.count:
-            if self.entries[i].done or self.entries[i].waiting_for >= 0:
+            if self.entries[i].done or self.entries[i].waiting_for != -1:
                 continue
             if not self.entries[i].ready:
                 let mask = self.reactor.events(i)?
@@ -303,15 +444,20 @@ class Scheduler:
             let result = call(&mut self.entries[i].frame)
             self.running = -1
             ran += 1
-            if not self.entries[i].frame.suspended:
-                self.finish(i, result, False)?
-            else:
-                self.entries[i].frame.events = 0
-                try:
+            try:
+                self.entries[i].frame.check_request()
+                if self.entries[i].frame.suspended:
+                    self.entries[i].frame.events = 0
                     self.park(i)
-                except Error as err:
-                    self.cancel(i)?
-                    raise err
+                else:
+                    self.finish(i, result, False)
+            except Error as err:
+                # A step or suspension failure aborts only its ownership tree.
+                let root = i
+                while self.entries[root].parent >= 0:
+                    root = self.entries[root].parent
+                self.cancel(root)?
+                raise err
         return ran
 
     def run(mut self) -> void raises Error:

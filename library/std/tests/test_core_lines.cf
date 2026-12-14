@@ -1,0 +1,68 @@
+from std.core.lines import LineState, line_pending, scan_line, finish_line
+from std.strings import StringBuilder, split_lines, bytes_equal
+
+def matches_line(state: LineState, line: &StringBuilder, expected: &str, limit: int) -> bool:
+    if len(expected) > limit:
+        return state == LineState.TooLong and line.length() == 0
+    return state == LineState.Ready and bytes_equal(&line.build(), expected)
+
+# Refill the same buffer, including across CRLF, UTF-8 and discarded lines.
+# Compare each result with splitting the complete input before applying limits.
+def check_chunks(text: &str, width: int, limit: int) -> bool:
+    let expected = split_lines(text)
+    let chunk = new_buf(u8, width)
+    let line = StringBuilder.new()
+    let state = LineState.More
+    let count = 0
+    let at = 0
+    while at < len(text):
+        let end = 0
+        while end < width and at < len(text):
+            chunk[end] = u8(text[at])
+            end += 1
+            at += 1
+        let pos = 0
+        while pos < end:
+            let before = pos
+            state = scan_line(&chunk, &mut pos, end, &mut line, limit, state)
+            if pos <= before or pos > end or line.length() > limit:
+                return False
+            if line_pending(state):
+                if pos != end or scan_line(&chunk, &mut pos, end, &mut line, limit, state) != state:
+                    return False
+            else:
+                if count == expected.length() or not matches_line(state, &line, &expected.get(count), limit):
+                    return False
+                count += 1
+    state = finish_line(&mut line, limit, state)
+    if state != LineState.End:
+        if count == expected.length() or not matches_line(state, &line, &expected.get(count), limit):
+            return False
+        count += 1
+    return count == expected.length() and finish_line(&mut line, limit, state) == LineState.End and line.length() == 0
+
+def check_splits(text: &str) -> bool:
+    for width in 1..len(text) + 2:
+        for limit in 0..6:
+            if not check_chunks(text, width, limit):
+                return False
+    return True
+
+def invalid_range(pos: int, end: int, limit: int) -> bool:
+    let chunk = new_buf(u8, 2)
+    let line = StringBuilder.new()
+    line.append("x")
+    let before = pos
+    let state = scan_line(&chunk, &mut pos, end, &mut line, limit, LineState.More)
+    return state == LineState.Invalid and pos == before and line.build() == "x"
+
+def main() -> int:
+    if not check_splits("") or not check_splits("\n\r\n\n") or not check_splits("\r"):
+        return 1
+    if not check_splits("a\rb\r\n\nA\0B\n茶\n\r\r\nxy\r"):
+        return 2
+    if not check_splits("1234567\r\nOK\n\r\rZ\n12345678"):
+        return 3
+    if not invalid_range(-1, 1, 1) or not invalid_range(2, 1, 1) or not invalid_range(0, 3, 1) or not invalid_range(0, 1, -1):
+        return 4
+    return 0

@@ -65,7 +65,7 @@ Configure a stdio language server for `.cf` files. Use the directory containing
 | `textDocument/didClose` | Clear diagnostics and discard the snapshot. Future imports read from disk. |
 | `textDocument/definition` | Find top-level declarations in the current file or a direct import, including through aliases and interpolation expressions. Unresolved targets return `null`. |
 | `textDocument/completion` | Complete parameters, locals, top-level names, imports and members. A dot triggers completion. Each text edit replaces the whole identifier at the cursor. |
-| `textDocument/references` | Return locations in open documents. Set `context.includeDeclaration` to `true` to include the defining declaration if open. An unresolved target returns `[]`. |
+| `textDocument/references` | Return locations in open documents and indexed workspace sources. Set `context.includeDeclaration` to `true` to include the defining declaration when available. An unresolved target returns `[]`. |
 | `textDocument/prepareRename` | Return the identifier's UTF-16 range or `null` if the target is ineligible. |
 | `textDocument/rename` | Return a `WorkspaceEdit` with `changes` grouped by URI, or `null` for an ineligible target. The client applies the edits. |
 | `$/cancelRequest` | Send a notification with the original request ID in `params.id`. A cancelled request receives error `-32800`. |
@@ -91,10 +91,34 @@ External changes on disk alone do not trigger diagnostics.
 
 ## References and rename
 
-Open the files you want to search or edit. [Reference search](src/references.cf)
-can resolve a declaration on disk, but only reports occurrences in open
-documents. Both rename requests require the defining file to be open too.
-There is no background workspace scan.
+Start a request in an open document. On Linux, [reference search](src/references.cf)
+and both rename requests also consider unopened `.cf` files under the same
+workspace root. Open buffers override disk contents, including unsaved imports.
+Closing a buffer restores its disk version on the next request. The client
+applies edits. The server never writes a source file.
+
+At initialization, specify one local `workspaceFolders` entry or a local
+`rootUri`. If both are omitted, the server uses its working directory.
+An explicit null root without a folder, multiple folders, a nonlocal URI,
+the filesystem root, or a request outside the root leaves only open documents
+in scope. Windows and macOS also search open documents only. An external
+`-I` directory participates in import resolution but does not extend the
+search area. To rename a declaration it must be open or indexed.
+
+The Linux worker builds a [bounded source snapshot](src/workspace_index.cf)
+for each request, then uses the driver's declaration index for the selected
+build and potential direct importers. It checks the resolved module, original
+spelling and declaration line. Before returning a project rename, it checks
+the disk file list and contents again. The next request sees creations,
+deletions and same-size changes without a watcher. Edits use unversioned
+`changes`, so clients should still check for changes before applying them.
+
+Discovery skips symlinks, hidden entries, `target`, `build`, `dist` and
+`node_modules`. It allows 12 levels below the root, 16,384 directory
+records, 1,024 unopened regular sources, paths up to 4,096 bytes, 1 MiB
+per source and 16 MiB of source text in total. A failed walk, invalid
+UTF-8 or NUL in a disk source, or a limit violation returns `-32803`.
+Excluded files and inactive `when` suites receive no disk edits.
 
 For example, suppose `lib.cf` defines a top-level function `value` and an
 open file contains the following code.
@@ -195,13 +219,16 @@ W="$PWD/target/coffee-seed"
 export PATH="$W:$PATH" TMPDIR="$PWD/target" TMP="$PWD/target" TEMP="$PWD/target"
 (cd coffee/lsp && tea test --compiler "$W/coffee2" -j 1 \
   tests/test_changes.cf tests/test_cancel.cf tests/test_cancel_worker.cf \
-  tests/test_references.cf)
+  tests/test_references.cf tests/test_workspace_index.cf)
 ```
 
-These four tests cover [edit batches](tests/test_changes.cf),
+These five tests cover [edit batches](tests/test_changes.cf),
 [cancellation and version handling](tests/test_cancel.cf),
-[Linux worker cleanup](tests/test_cancel_worker.cf) and
-[references and rename](tests/test_references.cf).
+[Linux worker cleanup](tests/test_cancel_worker.cf),
+[references and rename](tests/test_references.cf) and
+[workspace discovery](tests/test_workspace_index.cf). The workspace test
+checks unopened declarations, near and distant namesakes, overlays,
+conditional imports, disk changes, conflicts and size limits.
 The [session test](tests/test_session.cf) compares direct and Tea-launched
 responses. Additional suites cover [diagnostics](tests/test_diagnostics.cf),
 [framing and coordinates](tests/test_wire.cf) and

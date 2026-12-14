@@ -1,0 +1,188 @@
+# Exercise the Linux request worker, including the private error protocol.
+# Tea runs each test in its own directory. No compiler subprocess or watcher.
+from frontend import *
+from workspace_index import index_root, WorkspaceIndex
+from args import Args, parse_args, command_text
+from std.maps import StrMap
+from std.json import json_field_object, json_field_array, json_array
+from std.strings import contains, find
+from std.sys import sys_open, sys_close
+from std.io import write_all_fd
+from wire import path_uri, json_quote
+from std_files import std_fs, ensure_child
+from files import host_machine
+from libc import remove of c
+
+def link_source(src: &str, dst: &str) -> int:
+    let symlink_at = 36
+    if host_machine() == 62:
+        symlink_at = 266
+    return syscall(symlink_at, int(src as object), -100, int(dst as object))
+
+def require(ok: bool, note: &str) -> void raises Error:
+    if not ok:
+        raise Error(1, clone *note)
+
+def save(path: &str, text: &str) -> void raises Error:
+    let fd = sys_open(path, 577)
+    let ok = write_all_fd(fd, text)
+    require(sys_close(fd) and ok, path)?
+
+def failure(err: Error) -> int:
+    say(f"FAIL: {err.note}\n")
+    return 1
+
+def buffer(path: &str, text: &str) -> Document:
+    return Document(uri=path_uri(path), path=clone *path, text=clone *text, version=1, imports=StrMap.new())
+
+def locations(args: &Args, query: LspQuery, n: int) -> str raises Error:
+    let doc = &workspace.documents[0]
+    let result = reference_query(args, &doc.path, query, find(&doc.text, "value"), "")?
+    require(json_array(&result, -1)?.count == n, &("unexpected locations: " + result))?
+    return result
+
+def reject(args: &Args, name: &str) -> void raises Error:
+    let doc = &workspace.documents[0]
+    try:
+        let result = reference_query(args, &doc.path, LspQuery.Rename, find(&doc.text, "value"), name)
+        raise Error(1, "unexpected edit: " + result)
+    except Error as err:
+        if err.code != -32803:
+            raise err
+
+@catch(failure)
+def main() -> int:
+    let cwd = command_text(&workspace.cwd)
+    let root = cwd + "/project one"
+    let init = "{\"params\":{\"rootUri\":" + json_quote(&path_uri(&(root + "/."))) + "}}"
+    require(index_root("{\"params\":{}}", &cwd) == cwd, "missing rootUri")
+    require(index_root("{\"params\":{\"rootUri\":null}}", &cwd) == "", "explicit single-file mode")
+    require(index_root("{\"params\":{\"rootUri\":\"file:///\"}}", &cwd) == "", "filesystem root")
+    require(index_root("{\"params\":{\"rootUri\":\"file://remote/share\"}}", &cwd) == "", "remote root")
+    require(index_root("{\"params\":{\"workspaceFolders\":[{\"uri\":\"file:///demo\"}],\"rootUri\":null}}", &cwd) == "/demo", "single folder")
+    require(index_root("{\"params\":{\"workspaceFolders\":[{},{}]}}", &cwd) == "", "multiple folders")
+    require(index_root("{\"params\":{\"workspaceFolders\":[{}]}}", &cwd) == "", "missing folder URI")
+    workspace.root = index_root(&init, &cwd)
+    require(workspace.root == root, "decoded workspace path")
+    let fs = std_fs()
+    ensure_child(&fs, -100, "project one")
+    ensure_child(&fs, -100, "project one/other")
+    ensure_child(&fs, -100, "project one/sub")
+    ensure_child(&fs, -100, "project one/other/inner")
+    remove("project one/via")
+    require(link_source("other/inner", "project one/via") == 0, "search path link")
+    ensure_child(&fs, -100, "project one/target")
+    ensure_child(&fs, -100, "project one/.hidden")
+    remove("project one/sub/leaf.cf")
+    remove("project one/large.cf")
+    remove("project one/wild.cf")
+    let lib = "def value() -> int: return 1\n"
+    let client = "from leaf import value\ndef use() -> int: return value()\n"
+    let aliased = "from leaf import value as pick\ndef run() -> int: return pick()\n"
+    save("project one/leaf.cf", &lib)
+    save("project one/app.cf", &aliased)
+    save("project one/reader.cf", &aliased)
+    save("project one/sub/使用.cf", "import leaf as m\r\ndef read() -> str:\r\n    return f\"😀{m.value()}\"\r\n")
+    save("project one/other/leaf.cf", &lib)
+    save("project one/other/use.cf", &client)
+    save("project one/target/use.cf", &client)
+    save("project one/.hidden/use.cf", &client)
+    save("outside.cf", &client)
+    remove("project one/loop")
+    remove("project one/link.cf")
+    require(link_source(".", "project one/loop") == 0 and link_source("../outside.cf", "project one/link.cf") == 0, "links")
+    let args = parse_args(&txt_of("cflsp\0-I\0project one\0"))
+    let path = root + "/app.cf"
+    let owner = root + "/leaf.cf"
+    let reader = root + "/reader.cf"
+    let member = path_uri(&(root + "/sub/使用.cf"))
+    workspace.documents[0] = buffer(&path, &client)
+    workspace.count = 1
+    let all = locations(&args, LspQuery.ReferencesWithDeclaration, 7)
+    require(contains(&all, &member) and contains(&all, "\"line\":2,\"character\":18") and not contains(&all, "/other/"), &all)
+    let uses = locations(&args, LspQuery.References, 6)
+    require(not contains(&uses, &path_uri(&owner)), &uses)
+    # A literal ".." in a search root can cross a link. The OS resolves
+    # via/.. to other, even though lexical normalization points to our root.
+    let via = parse_args(&txt_of("cflsp\0-I\0project one/via/..\0"))
+    locations(&via, LspQuery.References, 5)
+    let parent = parse_args(&txt_of("cflsp\0-I\0project one/sub/..\0"))
+    locations(&parent, LspQuery.References, 6)
+    workspace.documents[0] = buffer(&(root + "/sub/check.cf"), &client)
+    let physical = locations(&via, LspQuery.ReferencesWithDeclaration, 6)
+    require(contains(&physical, "/other/leaf.cf") and not contains(&physical, "/reader.cf"), &physical)
+    workspace.documents[0] = buffer(&path, &client)
+    # A comment mentioning the module does not make this a direct importer.
+    save("project one/irrelevant.cf", "from missing import *\n# leaf value\n")
+    let point = find(&client, "value")
+    let span = reference_query(&args, &path, LspQuery.PrepareRename, point, "")
+    require(contains(&span, "\"line\":0,\"character\":17"), &span)
+    let edit = reference_query(&args, &path, LspQuery.Rename, point, "fresh")
+    let changes = json_field_object(&edit, "changes")
+    let renamed = json_field_array(&changes, &path_uri(&reader))
+    require(json_array(&renamed, -1).count == 1 and contains(&renamed, "\"character\":17"), &edit)
+    require(contains(&changes, &path_uri(&owner)) and contains(&changes, &member) and not contains(&changes, "/other/"), &edit)
+    require(workspace.count == 1, "disk documents leaked into the editor")
+
+    # Detect changes during a rename, even with the same length and mtime tick.
+    let before = WorkspaceIndex.new()
+    let opened = StrMap.new()
+    opened.put(&path, "")
+    before.populate(&root, &path, &opened)
+    require(before.unchanged(&root, &path, &opened), "unstable snapshot")
+    save("project one/leaf.cf", "def value() -> int: return 2\n")
+    require(not before.unchanged(&root, &path, &opened), "same-size edit")
+    # A previously absent higher-priority module changes the selected edge.
+    save("project one/sub/leaf.cf", &lib)
+    locations(&args, LspQuery.References, 5)
+    require(remove("project one/sub/leaf.cf") == 0, "remove shadow")
+    locations(&args, LspQuery.References, 6)
+    workspace.documents[1] = buffer(&reader, "# unsaved\n")
+    workspace.count = 2
+    locations(&args, LspQuery.References, 3)
+    workspace.documents[1] = buffer(&owner, "# unsaved\ndef value() -> int: return 5\n")
+    let overlay = locations(&args, LspQuery.ReferencesWithDeclaration, 7)
+    require(contains(&overlay, "\"line\":1,\"character\":4"), &overlay)
+    save("project one/leaf.cf", "def other() -> int: return 1\n")
+    locations(&args, LspQuery.References, 6)
+    workspace.count = 1
+    locations(&args, LspQuery.References, 0)
+    save("project one/leaf.cf", &lib)
+    require(remove("project one/reader.cf") == 0, "delete reader")
+    locations(&args, LspQuery.References, 3)
+    save("project one/wild.cf", "from leaf import *\nlet reserved = 0\n")
+    reject(&args, "reserved")
+    save("project one/wild.cf", "from leaf import *\ndef run(fresh: int) -> int: return value()\n")
+    reject(&args, "fresh")
+    save("project one/wild.cf", "from leaf import value\nfrom missing import bad\n")
+    reject(&args, "fresh")
+    save("project one/wild.cf", "when build.typo:\n    from leaf import value\n")
+    reject(&args, "fresh")
+    save("project one/wild.cf", "when build.test:\n    from leaf import value\n    let k = value()\n")
+    locations(&args, LspQuery.References, 3)
+    let tests = parse_args(&txt_of("cflsp\0-I\0project one\0--test\0"))
+    let active = locations(&tests, LspQuery.References, 5)
+    require(contains(&active, "\"line\":2,\"character\":12"), &active)
+
+    save("project one/leaf.cf", "c def value() -> int: return 1\n")
+    require(reference_query(&args, &path, LspQuery.PrepareRename, point, "") == "null", "closed C export")
+    save("project one/leaf.cf", "def value() -> int: return 1\ndef value() -> int: return 2\n")
+    require(reference_query(&args, &path, LspQuery.Rename, point, "fresh") == "null", "ambiguous declaration")
+    save("project one/leaf.cf", &lib)
+
+    # A closed definition from an external -I is readable but not editable.
+    workspace.root = cwd + "/project"
+    locations(&args, LspQuery.ReferencesWithDeclaration, 2)
+    require(reference_query(&args, &path, LspQuery.Rename, point, "fresh") == "null", "root prefix or external edit")
+    workspace.root = clone root
+    let large = str_alloc(1048577)
+    for i in 0..len(large):
+        str_put(large, i, 32)
+    save("project one/large.cf", &large)
+    reject(&args, "fresh")
+    workspace.documents[1] = buffer(&(root + "/large.cf"), "# small overlay\n")
+    workspace.count = 2
+    locations(&args, LspQuery.References, 3)
+    require(remove("project one/large.cf") == 0, "remove large file")
+    say("workspace indexing and rename checks passed\n")
+    return 0

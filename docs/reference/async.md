@@ -92,8 +92,12 @@ on entry and exclude the upper bound.
   Completion and cancellation release the frame.
 - A [resource owner](../../library/std/tests/test_async_owner.cf) such as
   `let g: Guard = Guard(id=4, name="xy")` may cross an `await`. Declare an
-  ordinary class with `__drop__` before the task. Its fields must be `int`,
-  `bool` or `str`. Both `let g = Guard(id=4, name="xy")` and `let g = acquire()`
+  ordinary class before the task. It must define `__drop__` or own a field
+  with a destructor, including a typed buffer of such elements. Supported
+  fields include `int`, `bool`, `str`, `u8`, an earlier eligible class and
+  `buf<T>` of those types. The [nested owner test](../../library/std/tests/test_async_owner_fields.cf)
+  covers reverse cleanup, cancellation and failed wait registration. A
+  standalone buffer local cannot cross a suspension. Both `let g = Guard(id=4, name="xy")` and `let g = acquire()`
   work. Declare `def acquire() -> Guard` first. A factory must be a direct,
   non-generic, non-throwing function. The compiler rejects rebinding,
   inheritance, borrowed fields and factories returning references.
@@ -118,6 +122,23 @@ the types used. Classes also require `save_owner` and `load_owner` with
 per-slot cleanup as in [Task](../../library/std/src/tasks.cf). Integer ranges also need integer slots. The standard
 implementation moves a 64-bit string handle and clears the source slot.
 Application code should leave the cursor and storage to the scheduler.
+
+## Parent-owned task groups
+
+Use `await task.start_child(step, value)` to start a child on this scheduler.
+The parent resumes with the new task ID in `task.joined`. Save it before the
+next wait. `await join_children()` waits for the current group and
+`await cancel_children()` cancels it. An individual `join_task(id)` can still
+read a finished result. [See the running example](../../library/std/tests/task_groups.md).
+
+Returning or cancelling the parent cancels unfinished descendants. The
+scheduler releases suspended frames after their children, newest sibling
+first. Locals in a returning step may already have been destroyed.
+Use `return task.fail(code, note)` to report an error. That cancels the
+owning tree and passes the error to `tick` or `run`. Other roots can resume
+on the next call. A scheduler-wide deadlock or poll failure aborts all
+roots with pending groups. Completed slots remain allocated until `reset()`.
+This is cooperative scheduling on one thread.
 
 ## Closing a scheduler
 

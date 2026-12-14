@@ -1,0 +1,29 @@
+from std.core.files import translate_open_flags, append_open_flags, truncate_open_flags
+
+def bsd_mode(flags: int) -> int:
+    return translate_open_flags(flags, 0x0200, 0x0800, 0x0400, 0x0008)
+
+def crt_mode(flags: int) -> int:
+    return translate_open_flags(flags, 0x100, 0x400, 0x200, 8)
+
+def main() -> int:
+    for access in 0..3:
+        if bsd_mode(access) != access or crt_mode(access) != access:
+            return 1
+    let create = truncate_open_flags()
+    let append = append_open_flags()
+    if create != 577 or append != 1089:
+        return 2
+    if bsd_mode(create) != 0x0601 or bsd_mode(append) != 0x0209 or bsd_mode(193) != 0x0a01:
+        return 3
+    if crt_mode(create) != 0x0301 or crt_mode(append) != 0x0109 or crt_mode(193) != 0x0501:
+        return 4
+    if bsd_mode(514) != 0x0402 or crt_mode(514) != 0x0202:
+        return 5
+    # Invalid access, exclusive without create, and read-only mutation.
+    if bsd_mode(3) != -1 or bsd_mode(129) != -1 or bsd_mode(512) != -1 or bsd_mode(1024) != -1:
+        return 6
+    # Reject native-only bits and out-of-range words before narrowing to int32.
+    if crt_mode(-1) != -1 or crt_mode(8) != -1 or crt_mode(2049) != -1 or crt_mode(4294967873) != -1:
+        return 7
+    return 0

@@ -1,0 +1,66 @@
+from std.strings import StringBuilder
+
+# Keep the builder and state between chunks. A pending CR might belong
+# to a CRLF terminator, so it must not count against the limit yet.
+enum LineState:
+    More
+    AfterCR
+    Skipping
+    Ready
+    TooLong
+    End
+    Invalid
+
+def line_pending(state: LineState) -> bool:
+    return state == LineState.More or state == LineState.AfterCR or state == LineState.Skipping
+
+# Consume [pos, end) up to and including the first LF. Pass the returned
+# state back on the next call. A completed line stays available until then.
+def scan_line(data: &buf<u8>, mut pos: int, end: int, mut line: StringBuilder, limit: int, state: LineState) -> LineState:
+    if pos < 0 or pos > end or end > len(data) or limit < 0:
+        return LineState.Invalid
+    if state == LineState.Invalid or state == LineState.End:
+        return state
+    if not line_pending(state):
+        line.clear()
+        state = LineState.More
+    while pos < end:
+        let b = int(data[pos])
+        pos += 1
+        if b == 10:
+            if state == LineState.Skipping:
+                return LineState.TooLong
+            return LineState.Ready
+        if state == LineState.Skipping:
+            continue
+        if state == LineState.AfterCR:
+            if line.length() >= limit:
+                line.clear()
+                state = LineState.Skipping
+                continue
+            line.append_byte(13)
+        if b == 13:
+            state = LineState.AfterCR
+        elif line.length() >= limit:
+            line.clear()
+            state = LineState.Skipping
+        else:
+            line.append_byte(b)
+            state = LineState.More
+    return state
+
+# Only a clean EOF resolves a pending CR as data. An empty chunk is not EOF.
+def finish_line(mut line: StringBuilder, limit: int, state: LineState) -> LineState:
+    if limit < 0 or state == LineState.Invalid:
+        return LineState.Invalid
+    if not line_pending(state):
+        line.clear()
+        return LineState.End
+    if state == LineState.Skipping or (state == LineState.AfterCR and line.length() >= limit):
+        line.clear()
+        return LineState.TooLong
+    if state == LineState.AfterCR:
+        line.append_byte(13)
+    if line.length() == 0:
+        return LineState.End
+    return LineState.Ready

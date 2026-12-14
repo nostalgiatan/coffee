@@ -1,12 +1,14 @@
-# Workspace navigation uses the original tokens of each open file. Unit and
+# Workspace navigation uses the original tokens of each source file. Unit and
 # name numbers are local to one expansion, so compare paths and spellings.
 from definition import *
 from selection import suite_shifts
 from conditions import may_have_when, select_suites
 from col import Col, new_col
 from args import Args, command_text
-from std.path import dirname
-from std.strings import StringBuilder, bytes_equal, contains
+from std.path import dirname, basename
+from std.maps import StrMap
+from workspace_index import WorkspaceIndex
+from std.strings import StringBuilder, bytes_equal, contains, ends_with, str_slice
 from wire import WireCursor, json_quote, wire_body_limit
 
 def lsp_valid_name(name: &str) -> bool:
@@ -27,8 +29,24 @@ def reference_document(path: &str) -> int:
             at = i
     return at
 
+# Only the worker owns these sources. Open paths are excluded at discovery,
+# so the same editor text wins for entries, importers and their dependencies.
+let disk_index = WorkspaceIndex.new()
+
+def reference_key(raw: &str) -> str:
+    let key = lsp_path(raw)
+    when target.os == "linux":
+        if disk_index.paths.len > 0 and *raw != key and reference_document(&key) < 0:
+            let disk = disk_index.physical(raw)
+            if len(disk) > 0:
+                return disk
+            # Preserve the driver's spelling for external or ambiguous
+            # inputs. A lexical alias must never authorize a disk edit.
+            return clone *raw
+    return key
+
 def reference_path(fl: &Flat, unit: int) -> str:
-    return lsp_path(&command_text(&module_path(&fl.unit_name(unit), &fl.cwd)))
+    return reference_key(&command_text(&module_path(&fl.unit_name(unit), &fl.cwd)))
 
 class ReferenceFile:
     fl: Flat
@@ -40,7 +58,10 @@ class ReferenceFile:
     def load(args: &Args, doc: &Document, replacement: &str) -> ReferenceFile:
         # No cache publication, so avoid collecting dependency digests.
         let reader = def(file: &Txt) -> Txt:
-            return read_source(&command_text(&module_path(file, &workspace.cwd)))
+            let path = command_text(&module_path(file, &workspace.cwd))
+            if disk_index.sources.contains(&path):
+                return txt_of(&disk_index.sources.get(&path))
+            return read_source(&path)
         let fl = snapshot_flat(args, reader)
         let src = txt_of(&doc.text)
         let dir = txt_of(&dirname(&doc.path))
@@ -77,15 +98,20 @@ class ReferenceFile:
     def unit(self, path: &str) -> int:
         let paths = &self.fl.paths
         let exact = paths.find(&txt_of(path))
-        if exact >= 0:
+        if exact >= 0 and find_in(&self.fl.units, 0, self.fl.units.n, "../") < 0:
             return exact
-        # Driver keys can retain ".." in a search directory.
+        # Two driver units can refer to one editor path through different
+        # search directories. Do not choose just one set of bindings.
         for u in 0..paths.cnt:
+            if u == exact:
+                continue
             let key = new_txt()
             paths.put(&mut key, u)
-            if lsp_path(&command_text(&key)) == *path:
-                return u
-        return -1
+            if reference_key(&command_text(&key)) == *path:
+                if exact >= 0:
+                    return -2
+                exact = u
+        return exact
 
     def unique(self, unit: int, id: int) -> bool:
         let rows = &self.scope.defs
@@ -151,6 +177,7 @@ def reference_range(cursor: &mut WireCursor, text: &str, start: int, end: int) -
 class ReferenceSearch:
     path: str
     name: str
+    line: int
     alias: str
     replacement: str
     query: LspQuery
@@ -199,9 +226,11 @@ class ReferenceSearch:
     # new unqualified name when their remote declaration changes.
     def scan(mut self, file: &ReferenceFile, doc: &Document) -> bool:
         let unit = file.unit(&self.path)
-        if unit < 0:
-            return True
         let rename = self.query == LspQuery.Rename
+        if unit < 0:
+            # A failed conditional or malformed import can prevent Flat
+            # from recording any edge. Never issue a partial rename.
+            return not rename or (unit == -1 and file.fl.errs == 0)
         let scoped_alias = len(self.alias) > 0
         let uses = &file.scope.uses
         let direct = unit == 0
@@ -211,7 +240,13 @@ class ReferenceSearch:
         if not direct:
             return True
         let orig = file.scope.names.find(&txt_of(&self.name))
-        if file.fl.errs > 0 or not file.unique(unit, orig) or reference_document(&doc.path) < 0:
+        if file.fl.errs > 0 or not file.unique(unit, orig):
+            return not rename
+        # The driver's declaration index is per expansion. Verify the
+        # original source line as well as the owner and spelling.
+        if file.scope.defs.line[file.scope.defs.lookup(unit, orig)] != self.line + 1:
+            return not rename
+        if not disk_index.sources.contains(&doc.path) and reference_document(&doc.path) < 0:
             return not rename
         let next = file.scope.names.find(&txt_of(&self.replacement))
         # 1 selects the token itself, 2 selects the member of a module.
@@ -259,6 +294,8 @@ class ReferenceSearch:
         for q in 0..tk.count:
             if self.out.size >= wire_body_limit - 256:
                 return False
+            if rename and tk.kind[q] == int(Tk.Error):
+                return False
             visible.step(tk, q)
             if import_start(src, tk, q):
                 first = q
@@ -294,6 +331,44 @@ class ReferenceSearch:
             self.out.append("]")
         return True
 
+    # An explicit Coffee import contains the module leaf, and a selected
+    # import contains the remote spelling. A wildcard can collide without
+    # spelling the target. Implicit print edges have no import token.
+    def candidate(self, path: &str, text: &str, stem: &str) -> bool:
+        if *path == self.path:
+            return True
+        if not contains(text, &self.name) and (self.query != LspQuery.Rename or not contains(text, "*")):
+            return False
+        if self.name == "print":
+            return True
+        if not contains(text, "import") or not contains(text, stem):
+            return False
+        # For common stems, avoid resolving a whole unrelated graph for a
+        # match in a comment, string, or longer module name. Leave suite
+        # selection and any ambiguous prefix to the full resolver.
+        let src = txt_of(text)
+        if may_have_when(&src):
+            return True
+        let tk = import_prefix(&src)
+        for q in 0..tk.count:
+            if not import_start(&src, &tk, q):
+                continue
+            let module = new_txt()
+            let end = -1
+            if import_members(&src, &tk, q, &mut module, &mut end) < 0:
+                return True
+            if end < 0 and (module.is(stem) or ends_with(&command_text(&module), &("." + stem))):
+                return True
+        return False
+
+    def visit(mut self, file: &ReferenceFile, doc: &Document) -> str:
+        let ok = self.scan(file, doc)
+        if self.out.size >= wire_body_limit - 256:
+            return "overflow"
+        if not ok:
+            return "conflict"
+        return ""
+
 def workspace_references(args: &Args, path: &str, query: LspQuery, offset: int, replacement: &str) -> str:
     let rename = query == LspQuery.Rename or query == LspQuery.PrepareRename
     let empty = "[]"
@@ -302,6 +377,15 @@ def workspace_references(args: &Args, path: &str, query: LspQuery, offset: int, 
     let index = reference_document(path)
     if index < 0:
         return empty
+    when target.os == "linux":
+        disk_index = WorkspaceIndex.new()
+        let opened = StrMap.new()
+        for i in 0..workspace.count:
+            opened.put(&workspace.documents[i].path, "")
+        try:
+            disk_index.populate(&workspace.root, path, &opened)
+        except Error as err:
+            return "incomplete"
     let doc = &workspace.documents[index]
     let entry = ReferenceFile.load(args, doc, replacement)
     let q = entry.token(offset)
@@ -318,10 +402,14 @@ def workspace_references(args: &Args, path: &str, query: LspQuery, offset: int, 
     if target.unit < 0 or not entry.unique(target.unit, id):
         return empty
     let owner = reference_path(&entry.fl, target.unit)
+    if len(owner) == 0 or entry.unit(&owner) != target.unit:
+        return empty
     let alias = ""
     let original = command_text(&target.name)
     if rename:
-        if reference_document(&owner) < 0 or (id < len(entry.scope.abi) and entry.scope.abi[id] == target.unit + 1):
+        if reference_document(&owner) < 0 and not disk_index.sources.contains(&owner):
+            return empty
+        if id < len(entry.scope.abi) and entry.scope.abi[id] == target.unit + 1:
             return empty
         let word = slice(&entry.src, tk.start[q], tk.end[q])
         if not word.same(&target.name) or (entry.selected(id, True) and not module_member(tk, q) and tk.kind_at(q + 1) != int(Tk.KwAs)):
@@ -332,27 +420,35 @@ def workspace_references(args: &Args, path: &str, query: LspQuery, offset: int, 
             return empty
         if word.is(replacement):
             return "{\"changes\":{}}"
-    let search = ReferenceSearch(path=owner, name=original, alias=alias, replacement=clone *replacement, query=query, out=StringBuilder.new(), count=0, declaration=False, cursor=WireCursor(offset=0, line=0, character=0), uri="")
+    let search = ReferenceSearch(path=owner, name=original, line=target.line, alias=alias, replacement=clone *replacement, query=query, out=StringBuilder.new(), count=0, declaration=False, cursor=WireCursor(offset=0, line=0, character=0), uri="")
+    let leaf = basename(&search.path)
+    let stem = str_slice(&leaf, 0, len(leaf) - 3)
     for i in 0..workspace.count:
         let other = &workspace.documents[i]
-        if i != index and len(search.alias) > 0:
-            continue
-        let ok = True
+        let error = ""
         if i == index:
-            ok = search.scan(&entry, other)
-        else:
-            # Named imports contain the remote spelling. Wildcards can
-            # still introduce a collision without mentioning the name.
-            if not contains(&other.text, &search.name) and (not rename or not contains(&other.text, "*")):
-                continue
+            error = search.visit(&entry, other)
+        elif len(search.alias) == 0 and search.candidate(&other.path, &other.text, &stem):
             let file = ReferenceFile.load(args, other, replacement)
-            ok = search.scan(&file, other)
-        if search.out.size >= wire_body_limit - 256:
-            return "overflow"
-        if not ok:
-            return "conflict"
+            error = search.visit(&file, other)
+        if len(error) > 0:
+            return error
+    if len(search.alias) == 0:
+        for i in 0..disk_index.paths.len:
+            let key = &disk_index.paths.items[i]
+            let source = disk_index.sources.get(key)
+            if not search.candidate(key, &source, &stem):
+                continue
+            let other = Document(uri=lsp_uri(key), path=clone *key, text=source, version=0, imports=StrMap.new())
+            let file = ReferenceFile.load(args, &other, replacement)
+            let error = search.visit(&file, &other)
+            if len(error) > 0:
+                return error
     if rename:
         if not search.declaration:
             return "conflict"
+        when target.os == "linux":
+            if len(search.alias) == 0 and not disk_index.unchanged(&workspace.root, path, &opened):
+                return "incomplete"
         return "{\"changes\":{" + search.out.build() + "}}"
     return "[" + search.out.build() + "]"

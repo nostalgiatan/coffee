@@ -18,6 +18,31 @@ A suspending `match` records its chosen arm. Re-entry skips evaluation of
 the subject and guards. Pattern bindings are rejected in that match.
 See [supported control flow and frame types](../../docs/reference/async.md).
 
+### Owned classes across `await`
+
+A local can cross a suspension when its class defines `__drop__` or owns
+a field or buffer element whose class does, including through other classes.
+Use a direct constructor or an earlier non-generic, non-throwing factory
+with an explicit class result. Declare each field's class before the
+containing class and all of them before the task.
+
+Fields may be `int`, `bool`, `str`, `u8`, an earlier eligible class or
+`buf<T>` of one of those types. The parser checks each class once per
+task in declaration order. It rejects references, slices, bare `buf`,
+`object`, aliases, nested buffer types, generic classes, inheritance and
+cycles anywhere in the fields. A typed buffer on its own still cannot
+cross an `await`.
+
+The entire object occupies one frame slot. Resuming clears the slot.
+Completion, early return and cancellation use ordinary class cleanup.
+The class hook runs before its fields, which drop in declaration order.
+Buffer elements drop in index order. The scheduler releases occupied
+slots in reverse order.
+
+See the [field checks](tests/test_async_owner_fields.cf),
+[one-slot cleanup test](../ir/tests/test_async_owner.cf) and
+[parent and child tasks](../../library/std/tests/test_async_owner_fields.cf).
+
 ## API
 
 ```coffee

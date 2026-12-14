@@ -93,36 +93,6 @@ def coroutine_call_type(a: &Ast, call: int, name: int) -> int:
         f = a.next[f]
     return -1
 
-# Require a previously declared class with a destructor and no possible
-# borrowed fields. Do not guess through aliases, inheritance or generics.
-def coroutine_owner_class(a: &Ast, name: int) -> bool:
-    if a.root < 0 or a.is_word(name, "object") or a.is_word(name, "buf"):
-        return False
-    let c = a.child[a.root]
-    while c >= 0:
-        if a.kind[c] == int(Nk.Class) and a.pa[c] >= 0 and coroutine_same(a, a.pa[c], name):
-            if a.pb[c] >= 0 or a.pc[c] == 1 or a.pd[c] == 1:
-                return False
-            let drop = False
-            let m = a.child[c]
-            while m >= 0:
-                if a.kind[m] == int(Nk.Field):
-                    let ty = a.pa[m]
-                    if ty < 0 or a.end[ty] != a.tok[ty] + 1:
-                        return False
-                    let k = a.toks.kind[a.tok[ty]]
-                    if k != int(Tk.KwInt) and k != int(Tk.KwBool) and k != int(Tk.KwStr):
-                        return False
-                elif a.kind[m] == int(Nk.Fn):
-                    if a.pa[m] >= 0 and a.is_word(a.pa[m], "__drop__"):
-                        drop = True
-                else:
-                    return False
-                m = a.next[m]
-            return drop
-        c = a.next[c]
-    return False
-
 # Each load and cancellation callback gets its own copy of the original
 # type reference. Nothing outside the frame needs an erased handle.
 def coroutine_owner_cast(a: &mut Ast, ty: int, value: int) -> int:
@@ -172,7 +142,7 @@ def coroutine_same(a: &Ast, x: int, y: int) -> bool:
             return False
     return True
 
-# Direct declarations of one suite, indexed by original token spelling.
+# Map original token spellings to declaration nodes or class storage kinds.
 class SegmentNames:
     names: buf<int>
     states: buf<int>
@@ -189,7 +159,7 @@ class SegmentNames:
 
     def grown(self, a: &Ast) -> SegmentNames:
         let size = len(self.names) * 2
-        let larger = SegmentNames(names=new_buf(int, size), states=new_buf(int, size), count=0)
+        let larger = segment_names(size)
         for i in 0..len(self.names):
             if self.names[i] != 0:
                 larger.bind(a, self.names[i], self.states[i])
@@ -201,6 +171,69 @@ class SegmentNames:
             self.count += 1
         self.names[at] = tok
         self.states[at] = state
+
+def segment_names(size: int) -> SegmentNames:
+    return SegmentNames(names=new_buf(int, size), states=new_buf(int, size), count=0)
+
+# Zero also covers names absent from the table. A plain class is safe as
+# a field. An owner has a drop hook on itself or in its owned fields.
+enum CoroutineClass:
+    Unsupported
+    Plain
+    Owner
+
+# Check the entire field type. A typed buffer inherits the cleanup
+# requirements of its element, but only the outer class enters the frame.
+def coroutine_field_storage(a: &Ast, known: &SegmentNames, ty: int) -> int:
+    if ty < 0:
+        return int(CoroutineClass.Unsupported)
+    let q = a.tok[ty]
+    if a.end[ty] == q + 4 and a.is_word(q, "buf") and a.toks.kind[q + 1] == int(Tk.Lt) and a.toks.kind[q + 3] == int(Tk.Gt):
+        q += 2
+    elif a.end[ty] != q + 1:
+        return int(CoroutineClass.Unsupported)
+    let k = a.toks.kind[q]
+    if k == int(Tk.KwInt) or k == int(Tk.KwBool) or k == int(Tk.KwStr) or a.is_word(q, "u8"):
+        return int(CoroutineClass.Plain)
+    if k == int(Tk.Ident):
+        return known.states[known.slot(a, q)]
+    return int(CoroutineClass.Unsupported)
+
+def coroutine_class_storage(a: &Ast, known: &SegmentNames, c: int) -> int:
+    if a.pb[c] >= 0 or a.pc[c] == 1 or a.pd[c] == 1 or a.is_word(a.pa[c], "object") or a.is_word(a.pa[c], "buf"):
+        return int(CoroutineClass.Unsupported)
+    let storage = int(CoroutineClass.Plain)
+    let m = a.child[c]
+    while m >= 0:
+        if a.kind[m] == int(Nk.Field):
+            let field = coroutine_field_storage(a, known, a.pa[m])
+            if field == int(CoroutineClass.Unsupported):
+                return field
+            if field == int(CoroutineClass.Owner):
+                storage = field
+        elif a.kind[m] == int(Nk.Fn):
+            if a.pa[m] >= 0 and a.is_word(a.pa[m], "__drop__"):
+                storage = int(CoroutineClass.Owner)
+        else:
+            return int(CoroutineClass.Unsupported)
+        m = a.next[m]
+    return storage
+
+# Prove each class once in declaration order. A field can only refer to
+# an earlier proven class. This rules out cycles without recursive walks.
+def coroutine_owner_classes(a: &Ast) -> SegmentNames:
+    let known = segment_names(16)
+    if a.root < 0:
+        return known
+    let c = a.child[a.root]
+    while c >= 0:
+        if a.kind[c] == int(Nk.Class) and a.pa[c] >= 0:
+            let storage = coroutine_class_storage(a, &known, c)
+            if known.count * 2 >= len(known.names):
+                known = known.grown(a)
+            known.bind(a, a.pa[c], storage)
+        c = a.next[c]
+    return known
 
 # The selector and the resumable body have separate scopes. Reject names
 # that could bind in a pattern before resolution, including nested payloads.
@@ -245,6 +278,7 @@ class Coroutine:
     waits: buf<int>
     uses: buf<int>
     saved: buf<int>
+    owners: SegmentNames
     count: int
     work: int
 
@@ -256,7 +290,7 @@ class Coroutine:
 
     # A spill refers to a source binding by spelling, before resolution.
     # Never erase a shadowing value or a replacement of a different class.
-    def owner(self, a: &mut Ast, decl: int) -> bool:
+    def owner(mut self, a: &mut Ast, decl: int) -> bool:
         let init = a.pc[decl]
         let target = a.pa[init]
         if a.kind[target] != int(Nk.Name):
@@ -266,7 +300,11 @@ class Coroutine:
         if a.kind[init] == int(Nk.Call):
             cls = coroutine_call_type(a, init, source)
         let ty = a.pb[decl]
-        if cls < 0 or (ty >= 0 and not coroutine_same(a, a.tok[ty], cls)) or not coroutine_owner_class(a, cls):
+        if cls < 0 or (ty >= 0 and not coroutine_same(a, a.tok[ty], cls)):
+            return False
+        if len(self.owners.names) == 0:
+            self.owners = coroutine_owner_classes(a)
+        if self.owners.states[self.owners.slot(a, cls)] != int(CoroutineClass.Owner):
             return False
         if coroutine_same(a, source, self.frame):
             return False
@@ -293,7 +331,7 @@ class Coroutine:
     # Compute a conservative last reference in the original, contiguous
     # node range. This includes interpolations, whose tokens live past EOF.
     def index(mut self, a: &mut Ast, block: int) -> void:
-        let names = SegmentNames(names=new_buf(int, 16), states=new_buf(int, 16), count=0)
+        let names = segment_names(16)
         let decl = a.child[block]
         let pending = -1
         for i in block + 1..a.pd[block]:
@@ -679,7 +717,7 @@ def parse_async(a: &mut Ast) -> int:
     for i in 1..len(waits):
         waits[i] += waits[i - 1]
     let cursor = coroutine_token(a, start, int(Tk.Ident), "$resume")
-    let plan = Coroutine(frame=frame, cursor=cursor, first=start, offset=body, waits=take waits, uses=new_buf(int, count), saved=new_buf(int, count), count=0, work=0)
+    let plan = Coroutine(frame=frame, cursor=cursor, first=start, offset=body, waits=take waits, uses=new_buf(int, count), saved=new_buf(int, count), owners=segment_names(0), count=0, work=0)
     if plan.bound(a, body) == 0:
         plan.index(a, body)
     else:

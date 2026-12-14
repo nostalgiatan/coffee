@@ -6,6 +6,12 @@
 [调度器](../../library/std/src/tasks.cf)依次运行就绪任务。
 每一步都应尽快结束。阻塞调用会让同一调度器上的其他任务一起等待。
 
+## 父任务管理子任务组
+
+用 `await task.start_child(step, value)` 启动子任务，恢复后从 `task.joined` 取出子任务 ID，在下次等待前保存。`await join_children()` 等待当前组，`await cancel_children()` 取消当前组。单个任务的结果仍可用 `join_task(id)` 读取。见[可运行示例](../../library/std/tests/task_groups.md)。
+
+父任务提前返回或取消时，调度器取消未完成的后代。挂起帧先释放子任务，再释放父任务，同级按创建逆序处理。正在返回的步骤可能已经析构了局部变量。`return task.fail(code, note)` 取消所属任务树，由 `tick` 或 `run` 传出错误，其他根任务可在下次调用时继续。全局死锁或轮询失败会取消所有带未处理子任务组的根任务。完成的任务占用槽位直到 `reset()`。调度仍在单线程上协作进行。
+
 ## 运行两个任务
 
 在仓库根目录创建 `work/`，将下面的程序保存为 `work/answer.cf`。
@@ -84,7 +90,7 @@ async def sum_even(mut task: Task) -> int:
 
 - 在顶层定义函数，使用一个可变参数并返回 `int`。`Scheduler.spawn` 接受的函数类型为 `def(&mut Task) -> int`。
 - 任务帧可以保存已初始化的 `let` 局部变量，支持 `int`、`bool` 和拥有所有权的 `str`。计算结果要标明类型，例如 `let n: int = task.value`。整数、布尔、字符串和插值字符串字面量可以省略类型。字符串通过所有权转移进出任务帧，无需复制内容。任务完成或取消时释放任务帧。
-- [资源所有者](../../library/std/tests/test_async_owner.cf)可用 `let g: Guard = Guard(id=4, name="xy")` 跨 `await` 存活。普通类须先声明，定义 `__drop__`，字段限 `int`、`bool`、`str`。可以省略类型标注。`let g = acquire()` 也可以跨挂起点，要求普通工厂函数在任务前声明、显式返回资源类且不抛错。暂不支持重绑定、继承、借用字段、泛型或间接调用。挂起时资源移动到任务帧，恢复时清空槽位。取消时按逆序各析构一次。自定义驱动应实现 [Task](../../library/std/src/tasks.cf) 的 `save_owner` 和 `load_owner` 契约。
+- [资源所有者](../../library/std/tests/test_async_owner.cf)可用 `let g: Guard = Guard(id=4, name="xy")` 跨 `await` 存活。普通类须先声明，可自身定义 `__drop__`，也可通过[嵌套字段或缓冲区元素](../../library/std/tests/test_async_owner_fields.cf)拥有析构资源。字段可用 `int`、`bool`、`str`、`u8`、先声明的合格类及这些类型的 `buf<T>`。独立缓冲区局部变量还不能跨挂起点。可以省略类型标注。`let g = acquire()` 也可以跨挂起点，要求普通工厂函数在任务前声明、显式返回资源类且不抛错。暂不支持重绑定、继承、借用字段、泛型或间接调用。挂起时资源移动到任务帧，恢复时清空槽位。取消时按逆序各析构一次。自定义驱动应实现 [Task](../../library/std/src/tasks.cf) 的 `save_owner` 和 `load_owner` 契约。
 - 含有挂起点的控制语句会开启新执行段，即使运行时跳过该分支也一样。借用和其他资源应在同一段内使用，局部析构函数可能在段末执行。编译器会拒绝跨段使用不支持的局部变量。
 - [`match` 分支](../../library/std/tests/test_async_match.cf)可挂起。恢复时直接进入已选分支，不再计算匹配表达式或守卫。只要有分支挂起，所有分支都只能用字面量、通配符或不绑定名字的模式。不挂起的匹配仍可绑定名字。
 - 表达式、集合循环、`with`、`try/except` 和嵌套函数内暂不支持挂起。

@@ -1,0 +1,257 @@
+from std import eprintln
+from std.tasks import Task, Scheduler, yield_now, delay, join_task, join_children, cancel_children
+
+let drops = 0
+let resumed = 0
+
+class Guard:
+    id: int
+
+    def __drop__(self):
+        drops = drops * 10 + self.id
+
+async def add(mut task: Task) -> int:
+    await yield_now()
+    return task.value + 1
+
+async def collect(mut task: Task) -> int:
+    await task.start_child(add, task.value)
+    let first: int = task.joined
+    await task.start_child(add, task.value + 10)
+    let second: int = task.joined
+    await join_children()
+    if task.events != 0 or task.joined != 2:
+        return -1
+    await join_task(first)
+    let a: int = task.joined
+    await join_task(second)
+    let b: int = task.joined
+    await join_children()
+    if task.events != 0 or task.joined != 0:
+        return -2
+    return a + b
+
+async def hold(mut task: Task) -> int:
+    let guard: Guard = Guard(id=task.value)
+    await delay(60000)
+    resumed += 1
+    return guard.id
+
+async def branch(mut task: Task) -> int:
+    let guard: Guard = Guard(id=2)
+    await task.start_child(hold, 3)
+    await join_children()
+    resumed += 1
+    return guard.id
+
+async def tree(mut task: Task) -> int:
+    let guard: Guard = Guard(id=1)
+    await task.start_child(branch, 0)
+    await task.start_child(hold, 4)
+    await join_children()
+    resumed += 1
+    return guard.id
+
+async def stop(mut task: Task) -> int:
+    await task.start_child(hold, 5)
+    await yield_now()
+    if task.value == 0:
+        return -7
+    await cancel_children()
+    if task.events != 4 or task.joined != 1:
+        return -1
+    await task.start_child(add, 20)
+    await join_children()
+    if task.events != 0 or task.joined != 1:
+        return -2
+    return 7
+
+async def faulty(mut task: Task) -> int:
+    let guard: Guard = Guard(id=3)
+    await yield_now()
+    if task.value == 1:
+        return task.fail(71, f"child {guard.id}")
+    if task.value == 2:
+        await delay(-1)
+    else:
+        await join_task(0)
+    resumed += 1
+    return guard.id
+
+async def family(mut task: Task) -> int:
+    let guard: Guard = Guard(id=1)
+    await task.start_child(hold, 2)
+    await yield_now()
+    await task.start_child(faulty, task.value)
+    await join_children()
+    resumed += 1
+    return guard.id
+
+async def observer(mut task: Task) -> int:
+    await join_task(task.value)
+    return task.events
+
+def cancelled(s: Scheduler, id: int) -> bool:
+    try:
+        let value = s.result(id)
+    except Error as err:
+        return err.code == 2 and s.reactor.deadlines[id] == 0 and s.entries[id].waiting_for == -1
+    return False
+
+def fails(mut s: Scheduler, code: int, note: str) -> bool:
+    try:
+        s.run()
+    except Error as err:
+        return err.code == code and err.note == note
+    return False
+
+def check_failure(mode: int, capacity: int, code: int, note: str, order: int) -> bool raises Error:
+    drops = 0
+    let s = Scheduler.new(capacity)?
+    let root = s.spawn(family, mode)?
+    let other = s.spawn(observer, root)?
+    if not fails(s, code, note) or drops != order or s.active != 1:
+        return False
+    for id in 0..capacity:
+        if id != other and not cancelled(s, id):
+            return False
+    s.run()?
+    return s.result(other)? == 4 and s.active == 0 and drops == order
+
+async def independent(mut task: Task) -> int:
+    await task.start_child(hold, 6)
+    await task.start_child(add, 20)
+    await join_children()
+    return task.events * 10 + task.joined
+
+def check_isolation() -> bool raises Error:
+    drops = 0
+    let s = Scheduler.new(6)?
+    let root = s.spawn(family, 1)?
+    let other = s.spawn(independent, 0)?
+    if not fails(s, 71, "child 3") or drops != 321 or s.active != 2:
+        return False
+    if not cancelled(s, root) or s.reactor.deadlines[3] == 0 or s.result(4)? != 21:
+        return False
+    # Host cancellation keeps the parent and its completed child alive.
+    s.cancel_children(other)?
+    s.cancel_children(other)?
+    s.run()?
+    return drops == 3216 and cancelled(s, 3) and s.result(other)? == 42 and s.result(4)? == 21
+
+async def cycle(mut task: Task) -> int:
+    await task.start_child(observer, 2)
+    await task.start_child(observer, 1)
+    await join_children()
+    resumed += 1
+    return -1
+
+# Cancel an already suspended group from inside its running child.
+# The scheduler must reject it before unlinking anything.
+let shared = new_buf(Scheduler, 1)
+
+def reenter(mut task: Task) -> int:
+    try:
+        shared[0].cancel(0)
+    except Error as err:
+        return err.code
+    return -1
+
+async def protected_parent(mut task: Task) -> int:
+    await task.start_child(reenter, 0)
+    await join_children()
+    return task.joined
+
+def discarded(mut task: Task) -> int:
+    task.start_child(hold, 7)
+    return 0
+
+async def chain(mut task: Task) -> int:
+    if task.value == 0:
+        await delay(60000)
+    else:
+        await task.start_child(chain, task.value - 1)
+        await join_children()
+    resumed += 1
+    return -1
+
+def check() -> int raises Error:
+    let s = Scheduler.new(4)?
+    let root = s.spawn(collect, 15)?
+    if s.tick(0)? != 1 or s.active != 2:
+        return 1
+    s.run()?
+    if s.result(root)? != 42 or s.result(1)? != 16 or s.result(2)? != 26:
+        return 2
+    # The youngest sibling was created before its older sibling's child.
+    # Unwind the tree by ownership and disarm both timers.
+    s.reset()?
+    let parent = s.spawn(tree, 0)?
+    for turn in 0..3:
+        s.tick(0)?
+    if s.active != 4 or s.reactor.deadlines[2] == 0 or s.reactor.deadlines[3] == 0:
+        return 3
+    s.cancel(parent)?
+    s.cancel(parent)?
+    if drops != 4321 or s.active != 0:
+        return 4
+    for id in 0..4:
+        if not cancelled(s, id):
+            return 5
+
+    s.reset()?
+    drops = 0
+    let owner = s.spawn(stop, 1)?
+    s.run()?
+    if drops != 5 or s.result(owner)? != 7 or not cancelled(s, 1) or s.result(2)? != 21:
+        return 6
+    s.reset()?
+    let early = s.spawn(stop, 0)?
+    s.run()?
+    if drops != 55 or s.result(early)? != -7 or not cancelled(s, 1):
+        return 7
+
+    if not check_failure(1, 4, 71, "child 3", 321)?:
+        return 8
+    if not check_failure(2, 4, 1, "invalid task timeout", 321)?:
+        return 9
+    if not check_failure(3, 4, 4, "cyclic task wait", 321)?:
+        return 10
+    if not check_failure(0, 3, 1, "scheduler is full", 21)?:
+        return 11
+    if not check_isolation()?:
+        return 12
+    s.reset()?
+    s.spawn(cycle, 0)?
+    if not fails(s, 4, "cyclic task wait") or s.active != 0 or resumed != 0:
+        return 13
+    shared[0] = Scheduler.new(2)?
+    shared[0].spawn(protected_parent, 0)?
+    shared[0].run()?
+    if shared[0].result(0)? != 1 or shared[0].result(1)? != 6:
+        return 14
+    s.reset()?
+    s.spawn(discarded, 0)?
+    if not fails(s, 1, "expected one awaited child request") or s.count != 1 or s.active != 0:
+        return 15
+    let deep = Scheduler.new(256)?
+    deep.spawn(chain, 255)?
+    for i in 0..256:
+        deep.tick(0)?
+    if deep.active != 256 or deep.reactor.deadlines[255] == 0:
+        return 16
+    deep.cancel(0)?
+    if deep.active != 0 or resumed != 0 or not cancelled(deep, 255):
+        return 17
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    let code = check()?
+    if code != 0:
+        eprintln(f"case {code}, drops {drops}, resumed {resumed}")
+    return code
