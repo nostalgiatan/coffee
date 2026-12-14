@@ -37,9 +37,9 @@ builds, C header conversion and parallel compilation require a Linux host.
 | `-I path/name.cfc` | Bind the C declarations for `name` to `name.o` or `libname.a` in the same directory. The object takes precedence. Requires the built-in static linker on a standard Linux target. |
 | `--emit-obj` | Write a native object file and stop before linking. |
 | `--emit-flat` | Write one source file after expanding imports and rewriting the source. |
-| `--emit-lib` | Build a [portable library](../architecture/cflib.md) from self-contained functions with scalar results, integer borrows, length views or read-only fixed arrays. `foo.cf` produces `foo.cflib`. |
-| `-I name.cflib` | Import `c def` signatures and link the required functions statically on Linux. `--incremental` caches generated objects. |
-| `--shared` | Emit a self-contained Linux shared library for x86-64, AArch64 or RV64 from Coffee source or `.cflib` with the full compiler. Defaults to `<input>.so`. |
+| `--emit-lib` | Build a [portable library](../architecture/cflib.md) from self-contained functions with scalar values, integer borrows, length views, read-only fixed arrays or `take str` transfers. `foo.cf` produces `foo.cflib`. |
+| `-I name.cflib` | Import `c def` signatures and link selected functions. Use `--static` on Linux or `--no-cc` on Windows and macOS. Use the native Mac SDK for external imports. Linux `--incremental` caches generated objects. |
+| `--shared` | Emit a Linux shared library with optional libc memory imports for x86-64, AArch64 or RV64 from Coffee source or `.cflib` with the full compiler. Defaults to `<input>.so`. |
 | `-c name.cflib` | Write `name.cfc` from the export index. Use `--emit-obj` separately on a portable library to materialize an object for the selected target. |
 | `--emit-lib=runtime` | Write a [CFL2 module](ir-object.md) for `cfjit`. Add `-g` to write a separate `.map` file. |
 | `--emit-ir` | Print the intermediate representation (IR) so you can inspect the generated instructions. |
@@ -67,7 +67,7 @@ builds, C header conversion and parallel compilation require a Linux host.
 | Option | Effect |
 |---|---|
 | `--modules dir` | Build a self-contained Linux program and export its [checked units](../architecture/modular-bootstrap.md). Reuse native objects on edits. |
-| `--link-modules dir -o output` | Read only `modules.manifest` and its runtime libraries. Match the build target and alignment. Add `--incremental cache` to reuse verified native units and an unchanged executable. |
+| `--link-modules dir -o output` | Read only `modules.manifest` and its runtime libraries. Match the build target and alignment. Add `--incremental cache` to reuse verified native units, restore a missing executable or replay a compatible one-object change. |
 | `--incremental dir` | Save the build manifest, import indexes, borrow summaries and per-file objects in a local [incremental cache](#incremental-cache). A manifest hit can reuse the entire static executable. |
 | `-j n` | Compile up to `n` files at a time in an incremental build. Worker processes share the front end's results. The default is the number of online processors, with a limit of 16 workers. Output is byte-for-byte identical to `-j 1`. |
 | `-g` | Keep symbols and generate [debug information](#debug-information). |
@@ -208,7 +208,7 @@ WebAssembly and nine native object targets. Use `--emit-obj` with
 `aarch64`, `riscv64` followed by `-freebsd` or `-none`.
 Use `--target=aarch64-windows --no-cc` to produce an EXE directly.
 Use `--target=aarch64-macos --no-cc` to link self-contained functions
-and literals directly, including `--link-objects` input. See [Mac limits](portable-targets.md#choose-the-linker).
+with literals and writable globals directly, including `--link-objects` input. See [Mac limits](portable-targets.md#choose-the-linker).
 For a partial Mach-O link, use `--target=aarch64-macos --link-objects a.o b.o --emit-obj -o combined.o` or select Intel macOS.
 
 <a id="实验标量目标"></a>

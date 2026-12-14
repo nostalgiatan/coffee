@@ -31,14 +31,14 @@ coffee2 -c header.h [-o output.cfc]
 | `--have-c` | 编译前,为输入文件里带函数体的 `c def` 写 `<输入去掉.cf>.h`(没有就只给出警告)。`int` 写成 `long long`,`int(4)+` 是 `int`,`int(N)-` 是对应的 `unsigned`,`float` 是 `double`,`str` 是 `const char*`,`object` 是 `void*`,`type X: object` 声明的名字是 `X*`(头文件里有 `typedef struct X X;`)。只看输入文件本身,不看它导入的模块;类不导出。 |
 | `--lines file` | 把每个函数里"某段机器码从哪一行源码开始"的表写到 `file`：`F 函数名`，然后每行 `L 函数内偏移 文件:行`。只在单文件编译（不带 `--incremental`）时给出；无法映射到源码的指令（包括生成的运行时代码）会跳过。配合 `-g`（符号表）和 `coffee/driver/tools/cfline.sh exe file 地址` 把地址换成 `函数+偏移 文件:行`。 |
 | `--emit-flat` | 写出模块展开和源码改写后的单文件文本。 |
-| `--emit-lib` | 从自包含的标量函数（支持整数借用、只读长度和定长数组视图）生成[可移植库](../architecture/cflib.zh-CN.md)。`foo.cf` 默认生成 `foo.cflib`。 |
-| `-I name.cflib` | 读取导出签名，在 Linux 按需静态链接。`--incremental` 缓存原生对象。 |
-| `--shared` | 完整编译器从源码或 `.cflib` 生成自包含的 Linux 共享库（x86-64、AArch64 或 RV64）。默认输出 `<输入>.so`。 |
+| `--emit-lib` | 从支持标量、整数借用、只读长度、定长数组及 `take str` 转移的函数生成[可移植库](../architecture/cflib.zh-CN.md)。`foo.cf` 默认生成 `foo.cflib`。 |
+| `-I name.cflib` | 读取导出签名，按需链接。Linux 使用 `--static`，Windows 和 macOS 使用 `--no-cc`。macOS 上有外部导入时用原生 SDK。Linux 的 `--incremental` 缓存原生对象。 |
+| `--shared` | 完整编译器从源码或 `.cflib` 生成允许部分 libc 内存操作的 Linux 共享库（x86-64、AArch64 或 RV64）。默认输出 `<输入>.so`。 |
 | `-c name.cflib` | 从索引生成 `name.cfc`。使用 `--emit-obj` 单独生成目标对象。 |
 | `--emit-lib=runtime` | 输出可供 `cfjit` 加载的 [CFL2](ir-object.md)，加 `-g` 会另写 `.map`。 |
 | `--emit-ir` | 打印文本 IR，便于检查生成的指令。 |
 | `--modules dir` | 构建自包含的 Linux 静态程序并导出[模块集合](../architecture/modular-bootstrap.md)，后续编辑可复用对象。 |
-| `--link-modules dir -o output` | 仅读取 `modules.manifest` 和对应的运行时库生成程序。目标与函数对齐参数需要和导出时一致。加 `--incremental cache` 可复用通过校验的机器码和未变更的可执行文件。 |
+| `--link-modules dir -o output` | 仅读取 `modules.manifest` 和对应的运行时库生成程序。目标与函数对齐参数需要和导出时一致。加 `--incremental cache` 可复用经过校验的机器码，恢复缺失的可执行文件，或回放布局兼容的单对象修改。 |
 | `--incremental dir` | 在本地目录保存构建清单、导入索引、借用摘要和逐文件对象。清单命中可直接复用静态可执行文件。见[增量缓存](#增量缓存)。 |
 | `-j n` | 增量构建里同时编译 `n` 个文件(进程,共享前端的结果);默认是在线的处理器数,最多 16。产物和 `-j 1` 逐字节相同。 |
 | `--dynamic` | 强制用 `cc` 链接。 |

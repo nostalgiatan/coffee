@@ -83,18 +83,26 @@ Tea defaults to static binding. Linux hosts on x86-64, AArch64 and RV64 also sup
 [`link = "shared"`](../reference/tea.md#portable-libraries). The lock pins
 the manifest and the binary's SHA-256. Deploy the generated shared files
 next to the client. The compiler can also emit a shared library directly.
-The ELF linker handles one self-contained Linux PIC object for x86-64, AArch64 or RV64,
-binds internal calls locally and exports `c def` functions. An external
-import or unsupported relocation fails the build. A deployed shared
+The ELF linker handles one Linux PIC object for x86-64, AArch64 or RV64,
+binds internal calls locally and exports `c def` functions. It can resolve
+a [limited set of memory operations](../../coffee/ld/src/shared_elf.cf)
+through libc. Other external imports and unsupported relocations fail. A deployed shared
 dependency still needs the operating system loader.
+
+The full compiler also accepts `-I host.cflib --no-cc` for PE and Mach-O
+on x86-64 and ARM64. Both paths recheck each library digest and decode the
+functions referenced by the client. [This client](../../coffee/driver/tests/portable/binary.cf)
+combines a writable global with a call into the same portable library on
+all four targets. PE can import cleanup from the CRT. Use the native Mac
+SDK link for imports such as `free`.
 
 ## Smallest useful contract
 
 The portable profile accepts zero to eight `int`, `bool`, `&int`,
-`&mut int`, `&str`, `&[int]` or `&[int; N]` parameters and one `int` or `bool` result. At least one
+`&mut int`, `&str`, `&[int]`, `&[int; N]` or `take str` parameters. Results are `int`, `bool` or one transferred string. At least one
 function must be a `c def` export. Branches, loops, recursion and direct
 scalar calls are allowed. Target conditions, external imports, globals,
-owned strings, arbitrary memory operations and runtime services are excluded.
+arbitrary memory operations and general runtime services are excluded.
 String and integer slice borrows support only `len`. The producer and
 consumer check the [length field layout](../../coffee/ir/tests/portable_views.md).
 [Fixed arrays](../../coffee/ir/tests/portable-arrays.md) support reads at
@@ -107,6 +115,14 @@ c def update(x: &mut int, y: &int) -> int:
     *x = *x + *y
     return *x
 ```
+
+The [string example](../../coffee/driver/tests/portable/formatter.cf)
+exports `longer(take x: str, take y: str) -> str`. Each exit returns one
+original input and frees the other. A scalar result releases all transferred
+strings. The consumer cannot use a moved argument again (E302) or substitute
+a borrowed pointer (E100). The current profile disallows storing, forwarding
+or constructing new owners. The caller and library must share the allocator
+and Coffee string layout.
 
 A consumer can call `update(&mut x, &y)`. The generated declaration
 preserves both modes. Passing `&x` as the second argument conflicts with
@@ -147,6 +163,12 @@ swap rebinds importers and unmaps the previous module before returning.
 Failure keeps the previous module callable. Hosts retaining raw addresses
 must stop using them first or use `cfjit_replace` and unload later.
 See the [threaded regression](../../coffee/jit/tests/embed_swap.c).
+
+The Linux [managed owner](../../coffee/jit/README.md) also offers
+`cfjit_owner_replace`. An overlapping exclusive call keeps its original
+transitive imports until return, even through repeated replacements.
+Surviving import slots then switch to the latest published providers
+before retired images are unmapped. Raw addresses have no such guarantee.
 
 ### Designing an external provider
 

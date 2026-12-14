@@ -1,6 +1,6 @@
-# A self-contained Linux ELF64 DSO from one Coffee --pic object.
+# A Linux ELF64 DSO from one Coffee --pic object.
 # Calls bind inside this image, including calls to exported functions.
-# No imports, runtime relocations, entry point or injected runtime.
+# Memory calls bind eagerly to the host. No injected allocator.
 from exe import *
 
 # The caller's ld_arch may refer to a completely different link.
@@ -99,6 +99,9 @@ def shared_sections(b: &Txt, arch: int) -> bool:
     let names = rd64(b, sh + 7 * 64 + 32)
     return align_to(cursor, 8) == sh and rd32(b, sh + (n - 1) * 64) + len(".cf_gc1") + 1 == names
 
+def shared_memory_fn(name: &Txt) -> bool:
+    return name.is("free") or name.is("malloc") or name.is("calloc") or name.is("realloc") or name.is("memcpy") or name.is("memset") or name.is("memmove")
+
 # Linker retains symbol binding and type. Read st_other from the original
 # table so a hidden helper is available to relocations but never to dlsym.
 def shared_exports(l: &mut Linker, ids: &mut Col) -> bool:
@@ -120,8 +123,13 @@ def shared_exports(l: &mut Linker, ids: &mut Col) -> bool:
             return False
         if sec == no_sec():
             let name = l.name_of(l.y_nm.b[id])
-            l.err("shared library cannot import", &name)
-            return False
+            if not shared_memory_fn(&name):
+                l.err("shared library cannot import", &name)
+                return False
+            if rd32(&l.blob, pos + 4) != 16 or l.y_val.b[id] != 0 or l.y_size.b[id] != 0 or l.g_def.b[l.y_nm.b[id]] >= 0:
+                return False
+            l.dyn_ids.push(id)
+            continue
         if sec < 0 or (l.blob.b[pos + 4] >> 4) != 1 or (vis != 0 and vis != 2):
             return False
         let size = l.y_size.b[id]
@@ -164,6 +172,10 @@ def shared_x86_relocs(l: &mut Linker, out: &mut Txt) -> bool:
         let size = l.y_size.b[id]
         if id == 1:
             size = l.sc_size.b[2]
+        if l.y_sec.b[id] == 1:
+            if ty != 4:
+                return False
+            size = 1
         if at < end or a < -4 or a >= size - 4 or rd32(out, at) != 0:
             return False
         if ty == 4 and (l.y_type.b[id] != 2 or a != -4 or off == 0 or out.b[at - 1] != 0xe8):
@@ -297,23 +309,37 @@ def shared_image(l: &mut Linker, ids: &Col, arch: int) -> Txt:
         l.str_sym.push(strings.n)
         strings.put_all(&name)
         strings.put_byte(0)
+    let imports = l.dyn_ids.n
+    for i in 0..imports:
+        let name = l.name_of(l.y_nm.b[l.dyn_ids.b[i]])
+        l.str_sym.push(strings.n)
+        strings.put_all(&name)
+        strings.put_byte(0)
     # Separate RX, R and RW pages. Keep the input function alignment.
     let page = 4096
     if arch == 1:
         # Allow 4, 16 and 64 KiB Linux pages. ADRP still counts 4 KiB.
         page = 65536
     let text = align_to(64 + 5 * 56, 16)
-    let text_size = l.sc_off.b[2] - 64
+    let stubs = text + l.sc_off.b[2] - 64
+    let text_size = stubs - text + imports * dyn_stub_width(arch)
     let ro = align_to(text + text_size, page)
     let sym = align_to(ro + l.sc_size.b[2], 8)
-    let strtab = sym + (ids.n + 1) * 24
+    let strtab = sym + (ids.n + imports + 1) * 24
     let hash = align_to(strtab + strings.n, 4)
-    let hash_size = 4 * (4 + ids.n)
-    let data = align_to(hash + hash_size, page)
-    let dyn = align_to(data + l.sc_size.b[8], 8)
+    let hash_size = 4 * (4 + ids.n + imports)
+    let ro_end = hash + hash_size
+    let rela = align_to(ro_end, 8)
+    if imports > 0:
+        ro_end = rela + imports * 24
+    let data = align_to(ro_end, page)
+    let got = align_to(data + l.sc_size.b[8], 8)
+    let dyn = got + imports * 8
     let tags = [4, 5, 6, 10, 11, 0]
     let vals = [hash, strtab, sym, strings.n, 24, 0]
     let dyn_size = 16 * len(tags)
+    if imports > 0:
+        dyn_size += 48
     l.image_size = dyn + dyn_size
     for s in 0..l.sc_type.n:
         l.sc_grp.b[s] = l.group_of(s)
@@ -322,8 +348,24 @@ def shared_image(l: &mut Linker, ids: &Col, arch: int) -> Txt:
     l.sc_rva.b[2] = ro
     l.sc_rva.b[8] = data
     for id in 1..l.y_sec.n:
-        l.y_rva.b[id] = l.sc_rva.b[l.y_sec.b[id]] + l.y_val.b[id]
+        if l.y_sec.b[id] != no_sec():
+            l.y_rva.b[id] = l.sc_rva.b[l.y_sec.b[id]] + l.y_val.b[id]
     let out = l.build_image()
+    # Section 1 is the empty input .text. Use it for local call
+    # destinations only. The dynamic symbols themselves stay undefined.
+    for i in 0..imports:
+        let id = l.dyn_ids.b[i]
+        let stub = stubs + i * dyn_stub_width(arch)
+        l.y_rva.b[id] = stub
+        l.y_sec.b[id] = 1
+        l.y_type.b[id] = 2
+        if not dyn_stub_for(&mut out, stub, got + 8 * i, arch):
+            return new_txt()
+        let index = ids.n + 1 + i
+        wr32(&mut out, sym + index * 24, l.str_sym.b[index - 1])
+        out.b[sym + index * 24 + 4] = 0x12
+        wr64(&mut out, rela + i * 24, got + 8 * i)
+        wr64(&mut out, rela + i * 24 + 8, (index << 32) + dyn_function_reloc(arch))
     let ok = False
     if arch == 0:
         ok = shared_x86_relocs(l, &mut out)
@@ -335,7 +377,7 @@ def shared_image(l: &mut Linker, ids: &Col, arch: int) -> Txt:
         return new_txt()
     # SysV hash: one bucket, with every exported definition in its chain.
     wr32(&mut out, hash, 1)
-    wr32(&mut out, hash + 4, ids.n + 1)
+    wr32(&mut out, hash + 4, ids.n + imports + 1)
     wr32(&mut out, hash + 8, 1)
     for i in 0..ids.n:
         let id = ids.b[i]
@@ -351,6 +393,11 @@ def shared_image(l: &mut Linker, ids: &Col, arch: int) -> Txt:
     for i in 0..len(tags):
         wr64(&mut out, dyn + i * 16, tags[i])
         wr64(&mut out, dyn + i * 16 + 8, vals[i])
+    if imports > 0:
+        let extra = dyn + (len(tags) - 1) * 16
+        let reloc = [7, rela, 8, imports * 24, 9, 24]
+        for i in 0..len(reloc):
+            wr64(&mut out, extra + 8 * i, reloc[i])
     let names = new_txt()
     names.put_byte(0)
     let sh = new_txt()
@@ -362,6 +409,11 @@ def shared_image(l: &mut Linker, ids: &Col, arch: int) -> Txt:
     shared_shdr(&mut sh, &mut names, ".hash", 5, 2, hash, hash_size, 3, 0, 4, 4)
     shared_shdr(&mut sh, &mut names, ".data", 1, 3, data, l.sc_size.b[8], 0, 0, 8, 0)
     shared_shdr(&mut sh, &mut names, ".dynamic", 6, 3, dyn, dyn_size, 4, 0, 8, 16)
+    let shstr = 8
+    if imports > 0:
+        shared_shdr(&mut sh, &mut names, ".rela.dyn", 4, 2, rela, imports * 24, 3, 0, 8, 24)
+        shared_shdr(&mut sh, &mut names, ".got", 1, 3, got, imports * 8, 0, 0, 8, 8)
+        shstr += 2
     let names_size = names.n + len(".shstrtab") + 1
     shared_shdr(&mut sh, &mut names, ".shstrtab", 3, 0, out.n, names_size, 0, 0, 1, 0)
     out.put_all(&names)
@@ -382,10 +434,10 @@ def shared_image(l: &mut Linker, ids: &Col, arch: int) -> Txt:
     put16(&mut h, 56)
     put16(&mut h, 5)
     put16(&mut h, 64)
-    put16(&mut h, 9)
-    put16(&mut h, 8)
+    put16(&mut h, shstr + 1)
+    put16(&mut h, shstr)
     phdr(&mut h, 1, 5, 0, 0, text + text_size, text + text_size, page)
-    phdr(&mut h, 1, 4, ro, ro, hash + hash_size - ro, hash + hash_size - ro, page)
+    phdr(&mut h, 1, 4, ro, ro, ro_end - ro, ro_end - ro, page)
     phdr(&mut h, 1, 6, data, data, l.image_size - data, l.image_size - data, page)
     phdr(&mut h, 2, 6, dyn, dyn, dyn_size, dyn_size, 8)
     phdr(&mut h, 0x6474e551, 6, 0, 0, 0, 0, 16)

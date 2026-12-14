@@ -361,7 +361,7 @@ def usage() -> int:
         let win_cpu = "x86_64"
         when target.arch == "aarch64":
             win_cpu = "aarch64"
-        say(f"usage: coffee2.exe input.cf [--emit-obj|--emit-lib=runtime|--emit-lib|--emit-flat] [--no-cc] [-o output] [-I dir] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows]\n")
+        say(f"usage: coffee2.exe input.cf [--emit-obj|--emit-lib=runtime|--emit-lib|--emit-flat] [--no-cc] [-o output] [-I dir|library.cflib] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows]\n")
         fflush(0)
         return 2
     say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc|library.cflib] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared] [--emit-flat] [--lines file] [--incremental dir|--modules dir] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --link-modules dir -o output [--incremental cache] [--target=<cpu>-linux]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h|library.cflib [-o output.cfc]\n")
@@ -465,14 +465,16 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         if cli.link_only:
             say("error: --link-objects is unavailable in this compiler profile\n")
             return 1
+    let win_portable = target_os == os_windows() and fl.portable_keys.n > 0
     if cli.scalar == 0 and not cli.wasm and windows_arm64():
-        if (cli.dynamic and not use_builtin_dynamic) or cli.cache.n > 0 or cli.static_link or cli.debug or target_sandbox or fl.static_inputs.n > 0 or cli.gen_cfc:
+        if (cli.dynamic and not use_builtin_dynamic) or cli.cache.n > 0 or cli.static_link or cli.debug or target_sandbox or (fl.static_inputs.n > 0 and not win_portable) or cli.gen_cfc:
             say("error: ARM64 Windows requires the built-in PE linker or an object, CFL2 or flat output\n")
             return 1
+    let mac_portable = target_os == os_macos() and fl.portable_keys.n > 0
     if cli.wasm or (cli.scalar == 0 and object_only_target()):
         let allow_runtime = not cli.wasm and (target_os == os_macos() or target_os == os_freebsd())
         let local_mach = target_os == os_macos() and use_builtin_dynamic and not cli.wasm and not (cli.emit_only or cli.flat_only or cli.runtime_lib)
-        if (cli.dynamic and not local_mach) or cli.static_link or (cli.runtime_lib and not allow_runtime) or cli.gen_cfc or cli.cache.n > 0 or cli.debug or target_sandbox or fl.static_inputs.n > 0:
+        if (cli.dynamic and not local_mach) or cli.static_link or (cli.runtime_lib and not allow_runtime) or cli.gen_cfc or cli.cache.n > 0 or cli.debug or target_sandbox or (fl.static_inputs.n > 0 and not mac_portable):
             say("error: selected target has no hosted runtime, debug image or incremental linker\n")
             return 1
         if cli.wasm:
@@ -496,7 +498,15 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         if cli.gen_cfc or cli.have_c:
             say("error: C header generation is unsupported on Windows\n")
             return 1
-    if fl.static_inputs.n > 0:
+    if mac_portable:
+        if cli.emit_only or cli.flat_only or cli.runtime_lib or cli.wasm or cli.scalar != 0 or not (use_builtin_dynamic or native_host_link()):
+            say("error: macOS -I library.cflib requires an executable link (--no-cc or a native host)\n")
+            return 1
+    elif win_portable:
+        if (cli.dynamic and not use_builtin_dynamic) or cli.static_link or cli.emit_only or cli.flat_only or cli.runtime_lib or cli.gen_cfc or cli.cache.n > 0 or target_sandbox or cli.scalar != 0 or cli.wasm:
+            say("error: Windows -I library.cflib requires a built-in PE executable link (--no-cc)\n")
+            return 1
+    elif fl.static_inputs.n > 0:
         if fl.portable_keys.n > 0 and (target_os != os_linux() or target_sandbox or cli.dynamic or cli.scalar != 0 or cli.runtime_lib):
             say("error: -I library.cflib requires a Linux static target\n")
             return 1
@@ -594,7 +604,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         if fl.libs.n == 0 and not fl.conditional and not fl.needs_host:
             lib = build_portable_ast(tree, cli.level)
         if lib.n == 0:
-            say("error: --emit-lib requires self-contained functions, int or bool results, scalar parameters or supported borrows (&int, &mut int, &str, &[int], &[int; N]), a c def export and no target conditions\n")
+            say("error: --emit-lib requires self-contained functions, int, bool or transferred str results, scalar parameters, take str or supported borrows (&int, &mut int, &str, &[int], &[int; N]), a c def export and no target conditions\n")
             return 1
         return write_output(&cli.out_path(), &lib)
     if cli.runtime_lib:
@@ -679,6 +689,10 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     no_lines()
     let out = cli.out_path()
     when not build.feature("coffee.single"):
+        if mac_portable:
+            obj = join_mach_portable(&obj, &fl, target_arch == arch_aarch64())
+            if obj.n == 0:
+                return 1
         if not cli.emit_only and target_os == os_macos() and use_builtin_dynamic:
             let mach = link_mach_executable(&obj, target_arch == arch_aarch64())
             if mach.n == 0:
@@ -690,6 +704,12 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             phase("link")
             return status
         if target_os == os_windows() and not cli.emit_only:
+            if win_portable:
+                let image = link_pe_portable(&obj, &fl)
+                phase("link")
+                if image.n == 0:
+                    return 1
+                return write_output(&out, &image)
             let libraries = pe_libraries(&fl.libs)
             let native = libraries >= 0
             if windows_driver() or windows_arm64() or use_builtin_dynamic or (native and not cli.dynamic):

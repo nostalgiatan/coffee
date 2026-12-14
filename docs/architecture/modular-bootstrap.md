@@ -45,8 +45,13 @@ With `--incremental`, each logical unit has one replaceable `.native` slot.
 It contains the native object, a key and a checksum. The key includes the
 compiler, target header, command line and library digest. Repeating the same
 command checks the manifest, every library, each slot and the executable.
-A missing executable needs another link. A damaged slot needs code generation
-only for that unit. A changed library without an updated manifest fails even
+A sealed `units.link` receipt records the input digests, native object
+digests, output digest and optional ELF layout. One replaceable `units.image`
+allows a missing executable to be restored after checking its bytes. A
+[compatible one-object change](../../coffee/driver/tests/test_unit_relink.md)
+can replay against either the output or this image. Multiple changes,
+an incompatible layout or a damaged output trigger a full link.
+A damaged slot needs code generation only for that unit. A changed library without an updated manifest fails even
 on a warm cache. Use `--time` on both invocations to see which path ran.
 
 ## Where the boundary falls

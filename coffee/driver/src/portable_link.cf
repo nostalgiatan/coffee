@@ -1,5 +1,5 @@
 # A portable input is a closed set of functions. Resolve its roots using
-# the same pending symbols as an archive. Its calls cannot pull in C code.
+# the same pending symbols as an archive. Target cleanup may call free.
 from static_link import *
 from cflib import *
 from cache_bytes import *
@@ -82,3 +82,117 @@ def link_portable(paths: &Txt, out: &Txt, pins: &Txt, dir: &Txt, context: &Txt) 
     if exe.n == 0:
         return 1
     return write_executable(out, &exe)
+
+when not build.feature("coffee.single"):
+    from pe import pe_program, pe_start, pe_finish, pe_libraries
+    from mach_link import mach_add, mach_finish
+
+    # Flat puts explicit file bindings first. Only the remaining names can
+    # enable DLL imports. A portable module must not impersonate a DLL.
+    def pe_portable_libraries(fl: &Flat) -> int:
+        let start = 0
+        for i in 0..fl.static_inputs.n:
+            if fl.static_inputs.b[i] != 10:
+                continue
+            let end = find_in(&fl.libs, start, fl.libs.n, "\n")
+            if end < 0 or pe_libraries(&slice(&fl.libs, start, end + 1)) >= 0:
+                return -1
+            start = end + 1
+        return pe_libraries(&slice(&fl.libs, start, fl.libs.n))
+
+    def bound_portable_object(data: &Txt, exports: &Names, binding: &buf<int>) -> Txt:
+        let x = cfl_index(data)
+        let roots = new_buf(int, x.count)
+        let needed = False
+        for i in 0..x.count:
+            if x.names[i].n > 0:
+                let slot = exports.find(&x.names[i])
+                if slot >= 0 and binding[slot] != 0:
+                    roots[i] = 1
+                    needed = True
+        if not needed and x.count > 0:
+            return new_txt()
+        let lw = reader_lower()
+        if portable_read(data, &mut lw, &x, &roots) == 0:
+            if t_on:
+                say(f"cflib: {lw.lib.nf}/{x.count} functions decoded\n")
+            lw.generate()
+            if lw.ver_err == 0 and lw.mc_err == 0:
+                let obj = lw.object()
+                if obj.n > 0:
+                    return obj
+        return Txt(b=new_buf(int, 0), n=-1)
+
+    def link_pe_portable(obj: &Txt, fl: &Flat) -> Txt:
+        let machine = 0x8664
+        if windows_arm64():
+            machine = 0xaa64
+        let prog = pe_program(machine, pe_portable_libraries(fl), count_lines(&fl.static_inputs), fl.portable_exports.cnt)
+        if not pe_start(obj, &mut prog, &fl.portable_exports):
+            return new_txt()
+        if not fill_portable_objects(fl, &prog.binding, &mut prog.objects):
+            return new_txt()
+        return pe_finish(obj, &mut prog, &fl.portable_exports)
+
+    # PE and Mach-O select roots from the client before decoding bodies.
+    # Recheck every descriptor, including unused libraries, against Flat.
+    def fill_portable_objects(fl: &Flat, binding: &buf<int>, objects: &mut buf<Txt>) -> bool:
+        let start = 0
+        let pin = 0
+        let k = 0
+        for i in 0..fl.static_inputs.n:
+            if fl.static_inputs.b[i] != 10:
+                continue
+            let path = slice(&fl.static_inputs, start, i)
+            start = i + 1
+            if not is_cflib_path(&path):
+                say("error: expected only portable library inputs\n")
+                return False
+            let data = read_file(&path)
+            if data.n <= 0:
+                say(f"error: cannot read '{txt_str(&path)}'\n")
+                return False
+            let digest = cache_digest(&data)
+            if pin + digest.n > fl.portable_keys.n or not digest.same(&slice(&fl.portable_keys, pin, pin + digest.n)):
+                say(f"error: portable library changed during compilation: {txt_str(&path)}\n")
+                return False
+            pin += digest.n
+            objects[k] = bound_portable_object(&data, &fl.portable_exports, binding)
+            if objects[k].n < 0:
+                say(f"error: cannot materialize '{txt_str(&path)}'\n")
+                return False
+            k += 1
+        if pin != fl.portable_keys.n:
+            say("error: missing portable input\n")
+            return False
+        return True
+
+    def join_mach_portable(obj: &Txt, fl: &Flat, arm: bool) -> Txt:
+        let o = new_obj()
+        o.ro.clear()
+        let a = new_asm()
+        let seen = new_col()
+        if not mach_add(obj, arm, &mut o, &mut a, &mut seen):
+            say("macho: invalid client object\n")
+            return new_txt()
+        let flags = rd32(obj, 168)
+        let binding = new_buf(int, fl.portable_exports.cnt)
+        for k in 0..o.ns:
+            let symbol = cstr_at(&o.names, o.s_name[k])
+            let slot = fl.portable_exports.find(&symbol)
+            if slot >= 0:
+                if o.s_def[k] >= 0:
+                    say(f"macho: duplicate definition _{txt_str(&symbol)}\n")
+                    return new_txt()
+                binding[slot] = 1
+        let objects = new_buf(Txt, count_lines(&fl.static_inputs))
+        if not fill_portable_objects(fl, &binding, &mut objects):
+            return new_txt()
+        for i in 0..len(objects):
+            if objects[i].n == 0:
+                continue
+            if not mach_add(&objects[i], arm, &mut o, &mut a, &mut seen):
+                say("macho: invalid portable object\n")
+                return new_txt()
+            flags = flags & rd32(&objects[i], 168)
+        return mach_finish(&o, &a, arm, flags)

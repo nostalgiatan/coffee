@@ -24,6 +24,7 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
     esac
     case "$target" in
         *-macos)
+            "$cc" "$src/binary.cf" -I "$out/host.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/binary.$target"
             "$cc" --target="$target" --link-objects "${pair[@]}" --emit-obj -o "$out/combined.$target.o"
             "$cc" "$src/entry.cf" "${args[@]}" -o "$out/entry.$target.o"
             "$cc" --target="$target" --link-objects "$out/entry.$target.o" "${pair[@]}" --no-cc -o "$out/direct.$target"
@@ -37,6 +38,9 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
                 -o "$out/$target.dylib" "$out/combined.$target.o"
             ;;
         aarch64-windows)
+            "$cc" "$src/binary.cf" -I "$out/host.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/binary.exe"
+            "$cc" "$src/formatter.cf" --emit-lib --verify -o "$out/formatter.cflib"
+            "$cc" "$src/owned.cf" -I "$out/formatter.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/owned.exe"
             ld.lld -flavor link /machine:arm64 /dll /noentry /export:score "/implib:$out/score.lib" "/out:$out/score.dll" "${pair[@]}"
             "$cc" "$src/check.cf" "${args[@]}" -o "$out/check.obj"
             ld.lld -flavor link /machine:arm64 /nodefaultlib /subsystem:console /entry:check_score "/out:$out/check.exe" "$out/check.obj" "$out/score.lib"

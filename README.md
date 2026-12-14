@@ -96,7 +96,7 @@ the new network clients, editor refactoring and Windows update recovery.
 |---|---|
 | Build a command-line tool | [cfquery](apps/cfquery/README.md) filters JSONL one record at a time. [Tea](docs/reference/tea.md) builds, tests and bundles projects for offline use. |
 | Serve local HTTP requests | [cfserver](apps/cfserver/README.md) multiplexes 32 connections on one thread with nonblocking IPv4 TCP. It serves up to 100 ordered requests per connection on loopback, without TLS. |
-| Distribute a library | Ship [one `.cflib`](docs/architecture/cflib.md) for functions returning `int` or `bool`. Inputs can include integer borrows, fixed arrays and string or slice lengths. The consumer can link selected code statically on Linux, emit an ELF, COFF or Mach-O object, build a Linux shared library for x86-64, AArch64 or RV64 or call an export through the JIT. |
+| Distribute a library | Publish [one `.cflib`](docs/architecture/cflib.md). The compiler links selected functions into Linux, Windows and macOS programs and checks borrows and string ownership without the producer source. Linux also supports shared libraries. |
 | Schedule work | [Suspend inside a loop](docs/reference/async.md#suspend-inside-a-loop) and retain strings or [nested resources](library/std/tests/test_async_owner_fields.cf). [Task groups](docs/reference/async.md#parent-owned-task-groups) wait for or cancel a subtree on one thread. |
 | Connect to a service | Use the [HTTP client and WebSocket server](library/std/README.md#tcp-and-http). [HTTPS](library/tls/README.md) is an optional Linux package using OpenSSL 3. |
 | Change a rule while serving requests | [cfrules](apps/cfrules/README.md) tests a replacement JIT module on Linux and keeps the previous rule if loading fails. |
@@ -128,12 +128,12 @@ The [CFL2 benchmark](docs/explanation/performance.md#cfl2) packs 256
 exports into **56,787 bytes**. Median decoding took **1.228 ms** on the
 test machine. A static link can decode just the functions it needs.
 
-The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,789,040 bytes**.
-The native-only build is **1,510,696 bytes**. Both reproduced themselves byte
-for byte. In [four alternating pairs at `846a308`](docs/explanation/performance.md#modular-measurements)
-on the same input, a one-file edit went from 165.8 to **160.4 ms**.
-Full builds went from 1.552 to **1.562 s**. The separate source-free
-path rebuilt the compiler from 147 libraries in 771 ms on its first run.
+The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,821,184 bytes**.
+The native-only build is **1,523,608 bytes**. Both reproduced themselves byte
+for byte. In [seven paired tests](docs/explanation/performance.md#transfer-measurements)
+on the same compiler sources, a one-file edit went from 168.8 to **156.6 ms**.
+In a separate test, linking the current 147 libraries from scratch took 803 ms.
+With a verified cache, restoring the deleted executable took **41 ms**.
 [Reproduce the measurements](docs/explanation/performance.md#reproduce-the-bootstrap)
 to compare full builds, cache hits and edits on your machine.
 

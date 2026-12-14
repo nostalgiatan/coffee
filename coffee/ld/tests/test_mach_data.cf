@@ -1,0 +1,269 @@
+# Cross-link real Coffee globals. Decode the Mach-O image and the patched
+# instructions without an SDK, system linker or native execution.
+from mach_exe import *
+from libc import system of c
+
+def reads_object(obj: &Txt, arm: bool) -> bool:
+    let o = new_obj()
+    o.ro.clear()
+    let a = new_asm()
+    let seen = new_col()
+    return mach_add(obj, arm, &mut o, &mut a, &mut seen)
+
+def rejects_word(obj: &mut Txt, arm: bool, at: int, value: int) -> bool:
+    let old = rd32(obj, at)
+    wr32(obj, at, value)
+    let ok = not reads_object(obj, arm)
+    wr32(obj, at, old)
+    if not ok:
+        say(f"accepted malformed word at {at}\n")
+    return ok
+
+def destination(b: &Txt, at: int, arm: bool, call: bool) -> int:
+    let word = rd32(b, at)
+    if not arm:
+        return at + 4 + ((word << 32) >> 32)
+    if call:
+        return at + ((word << 38) >> 36)
+    let pages = ((word >> 29) & 3) | (((word >> 5) & 0x7ffff) << 2)
+    return (at & -4096) + ((pages << 43) >> 31) + ((rd32(b, at + 4) >> 10) & 4095)
+
+# Check protection, page boundaries, section and symbol offsets, and that
+# the CodeDirectory hashes writable pages outside the executable range.
+def check_layout(b: &Txt, obj: &Txt, arm: bool) -> bool:
+    if b.n < 4096 or rd32(b, 12) != 2 or rd32(b, 16) != 13 or rd64(b, 4) != rd64(obj, 4):
+        return False
+    let base = 0x100000000
+    let page = 4096
+    if arm:
+        page = 16384
+    let ns = rd32(obj, 96)
+    let rw = 176 + 80 * (ns - 1)
+    let le = rw + 152
+    let tab = le + 72 + 48
+    let data = rd64(b, rw + 40)
+    let end = rd64(b, le + 40)
+    let size = rd64(obj, 144 + (ns - 1) * 80)
+    if data < page or data % page != 0 or end != data + align_to(size, page) or end >= b.n:
+        return False
+    if rd64(b, 152) != data or rd64(b, 160) != 0x500000005 or rd32(b, 168) != ns - 1:
+        return False
+    if not cstr_at(b, rw + 8).is("__DATA") or rd64(b, rw + 24) != base + data or rd64(b, rw + 32) != end - data:
+        return False
+    if rd64(b, rw + 48) != end - data or rd64(b, rw + 56) != 0x300000003 or rd32(b, rw + 64) != 1:
+        return False
+    if not cstr_at(b, rw + 72).is("__data") or not cstr_at(b, rw + 88).is("__DATA"):
+        return False
+    if rd64(b, rw + 104) != base + data or rd64(b, rw + 112) != size or rd32(b, rw + 120) != data or rd64(b, rw + 128) != 0:
+        return False
+    if not cstr_at(b, le + 8).is("__LINKEDIT") or rd64(b, le + 24) != base + end or rd64(b, le + 48) != b.n - end:
+        return False
+    if rd64(b, le + 56) != 0x100000001 or rd32(b, tab) != 2 or rd32(b, tab + 8) != end:
+        return False
+    let src = rd32(obj, 152 + (ns - 1) * 80)
+    for i in 0..size:
+        if b.b[data + i] != obj.b[src + i]:
+            return False
+    let cmd = 32 + rd32(b, 20) - 16
+    let sig = rd32(b, cmd + 8)
+    if rd32(b, cmd) != 0x1d or sig < end or sig + rd32(b, cmd + 12) != b.n:
+        return False
+    let cd = sig + 24
+    if rd32be(b, cd + 32) != sig or rd32be(b, cd + 76) != data:
+        return False
+    for slot in data // 4096..end // 4096:
+        let hash = mach_exe_hash(b, slot * 4096, 4096)
+        for j in 0..32:
+            if b.b[cd + 104 + 32 * slot + j] != hash.b[j]:
+                return False
+    return True
+
+# The input with no pool uses section 2 for data. The other input adds
+# a pool, so both data symbols move to section 3 in the partial object.
+def check_pair(obj: &mut Txt, arm: bool, reverse: bool, target: &str) -> bool:
+    if not reads_object(obj, arm) or rd32(obj, 96) != 3 or rd64(obj, 304) != 24:
+        return False
+    let b = link_mach_executable(obj, arm)
+    if not check_layout(&b, obj, arm):
+        return False
+    let code = rd32(&b, 224)
+    let data = rd64(&b, 376)
+    let sym = rd32(obj, 376)
+    let strings = rd32(obj, 384)
+    let nlist = rd64(&b, 528)
+    let ticks = 0
+    if reverse:
+        ticks = 16
+    if rd64(&b, data + ticks) != 3 or rd64(&b, data + 8) != 0 or rd64(&b, data + 16 - ticks) != 0:
+        return False
+    let seen = 0
+    let data_id = -1
+    for i in 0..rd32(obj, 380):
+        let s = sym + 16 * i
+        let name = cstr_at(obj, strings + rd32(obj, s))
+        if name.is("_coffee_g_ticks") or name.is("_coffee_g_total"):
+            data_id = i
+            let off = 16 - ticks
+            let kind = 0x030f
+            if name.is("_coffee_g_ticks"):
+                off = ticks
+                kind = 0x031f
+            if rd32(obj, s + 4) != kind or rd64(obj, s + 8) != rd64(obj, 296) + off:
+                return False
+            let dst = nlist + 16 * i
+            if rd32(&b, dst + 4) != 0x030e or rd64(&b, dst + 8) != 0x100000000 + data + off:
+                return False
+            seen += 1
+    let refs = 0
+    let calls = 0
+    let literal = False
+    for i in 0..rd32(obj, 164):
+        let r = rd32(obj, 160) + i * 8
+        let info = rd32(obj, r + 4)
+        let kind = info >> 24
+        if kind == 0xa4 or kind == 0x4c:
+            continue
+        let at = code + rd32(obj, r)
+        let addr = destination(&b, at, arm, kind == 0x2d)
+        let s = sym + 16 * (info & 0xffffff)
+        if kind == 0x2d:
+            if addr != code + rd64(obj, s + 8):
+                return False
+            calls += 1
+            if calls == 1 and not rejects_word(obj, arm, r + 4, 0x2d000000 + data_id):
+                return False
+        elif (info & 0xffffff) == 0:
+            literal = addr >= rd32(&b, 304) and addr < data and cstr_at(&b, addr).is("mac")
+        else:
+            let off = rd64(obj, s + 8) - rd64(obj, 296)
+            if addr != data + off:
+                return False
+            if off == 0:
+                refs = refs | 1
+            elif off == 16:
+                refs = refs | 2
+    if seen != 2 or refs != 3 or calls != 2 or not literal:
+        return False
+    if not reverse:
+        return write_complete(&txt_of(&f"{target}-globals.exe"), &b)
+    return True
+
+# A function address and an interior pointer on the second 4 KiB page of
+# a global. Neither symbol uses the local pool's relocation convention.
+def interior(arm: bool) -> bool:
+    let o = new_obj()
+    let a = new_asm()
+    let f = o.sym(&txt_of("main"))
+    let g = o.sym(&txt_of("bytes"))
+    o.define_data(g, 4112)
+    o.define_data(o.sym(&txt_of("next")), 8)
+    o.data.b[4104] = 42
+    if arm:
+        a64_adr_sym(&mut a, 9, f, 0)
+        a64_adr_sym(&mut a, 0, g, 4104)
+        a64_ret(&mut a)
+    else:
+        a.lea_rip(9, f, 0)
+        a.lea_rip(0, g, 4104)
+        a.ret()
+    o.define(f, 0, a.pos())
+    let obj = write_macho(&o, &a, arm)
+    let b = link_mach_executable(&obj, arm)
+    if not check_layout(&b, &obj, arm):
+        return False
+    let code = rd32(&b, 224)
+    let data = rd64(&b, 296)
+    let at = code + a.rl_at[1]
+    if arm:
+        at = code + a.rl_at[2]
+    if destination(&b, code + a.rl_at[0], arm, False) != code or destination(&b, at, arm, False) != data + 4104 or b.b[data + 4104] != 42:
+        return False
+    let sym = rd32(&obj, 296)
+    let start = rd64(&obj, 216)
+    if not rejects_word(&mut obj, arm, sym + 40, start + 4120):
+        return False
+    if not rejects_word(&mut obj, arm, sym + 40, start):
+        return False
+    if arm:
+        let r = rd32(&obj, 160)
+        if not rejects_word(&mut obj, True, r + 12, 0x4c000002):
+            return False
+        wr32(&mut obj, r + 4, 0xa4001010)
+        return rejects_word(&mut obj, True, r + 20, 0xa4001010)
+    let field = rd32(&obj, 152) + a.rl_at[1]
+    return rejects_word(&mut obj, False, field, 4112)
+
+# A direct address cannot name an import, even when both ARM64 halves
+# agree. In total.o the first instruction with a relocation loads total.
+def bad_import(arm: bool) -> bool:
+    let obj = read_file(&txt_of("total.o"))
+    if not reads_object(&obj, arm) or rd32(&obj, 96) != 3 or rd32(&obj, 164) < 2:
+        return False
+    let r = rd32(&obj, 160) + 8 * (rd32(&obj, 164) - 1)
+    let undef = rd32(&obj, 416)
+    if arm:
+        wr32(&mut obj, r - 4, 0x4c000000 + undef)
+        return rejects_word(&mut obj, True, r + 4, 0x3d000000 + undef)
+    return rejects_word(&mut obj, False, r + 4, 0x1d000000 + undef)
+
+def bad_entry(arm: bool) -> bool:
+    let o = new_obj()
+    let a = new_asm()
+    if arm:
+        a64_ret(&mut a)
+    else:
+        a.ret()
+    o.define(o.sym(&txt_of("helper")), 0, a.pos())
+    o.define_data(o.sym(&txt_of("main")), 8)
+    let obj = write_macho(&o, &a, arm)
+    return reads_object(&obj, arm) and link_mach_executable(&obj, arm).n == 0
+
+def check_target(target: str, arm: bool) -> int:
+    let cc = f"coffee2 --target={target} --emit-obj -O0 --verify -j 1"
+    if system(f"{cc} --pic ticks.cf -o ticks.o") != 0 or system(f"{cc} total.cf -o total.o") != 0:
+        return 1
+    let one = read_file(&txt_of("ticks.o"))
+    if not reads_object(&one, arm) or rd32(&one, 96) != 2 or rd64(&one, 224) != 8:
+        return 1
+    # Supply initialized bytes as well as the usual zero-filled globals.
+    let start = rd32(&one, 232)
+    wr64(&mut one, start, 3)
+    if not write_complete(&txt_of("ticks.o"), &one) or not link_macho_files(&txt_of("ticks.o\n"), arm).same(&one):
+        return 1
+    if not rejects_word(&mut one, arm, 232, start + 1) or not rejects_word(&mut one, arm, 244, 1):
+        return 1
+    if not rejects_word(&mut one, arm, 200, 0) or not rejects_word(&mut one, arm, 224, 0):
+        return 1
+    let both = link_macho_files(&txt_of("ticks.o\ntotal.o\n"), arm)
+    let rev = link_macho_files(&txt_of("total.o\nticks.o\n"), arm)
+    if not check_pair(&mut both, arm, False, &target) or not check_pair(&mut rev, arm, True, &target):
+        say(f"bad merged data or relocation for {target}\n")
+        return 1
+    let path = f"{target}-globals.o"
+    if not write_complete(&txt_of(&path), &both) or not link_macho_files(&txt_of(&f"{path}\n"), arm).same(&both):
+        return 1
+    if not interior(arm):
+        say(f"bad address or addend for {target}\n")
+        return 1
+    if not bad_import(arm) or not bad_entry(arm):
+        return 1
+    # x86 float initializers have inline constants. Their PC-relative
+    # references move with the function and need no new relocations.
+    if system(f"{cc} rate.cf -o rate.o") != 0:
+        return 1
+    let rate = read_file(&txt_of("rate.o"))
+    let mixed = link_macho_files(&txt_of("ticks.o\nrate.o\n"), arm)
+    let app = link_mach_executable(&mixed, arm)
+    if not check_layout(&app, &mixed, arm) or rd32(&app, 240) != rd32(&rate, 168):
+        return 1
+    if not write_complete(&txt_of(&f"{target}-rate.exe"), &app):
+        return 1
+    say(f"PASS {target} writable globals, mixed sections and symbol addresses\n")
+    return 0
+
+def main() -> int:
+    write_file(&txt_of("rate.cf"), &txt_of("let rate = 1.5\ndef main() -> int:\n    rate += 40.5\n    return int(rate)\n"))
+    write_file(&txt_of("ticks.cf"), &txt_of("let ticks = 0\nc def bump() -> int:\n    ticks += 1\n    return ticks\n"))
+    write_file(&txt_of("api.cfc"), &txt_of("c def bump() -> int:\n"))
+    write_file(&txt_of("total.cf"), &txt_of("from api import bump of c\nlet total = 35\ndef count(s: &str) -> int: return len(s)\ndef main() -> int:\n    total += bump()\n    return total + count(\"mac\")\n"))
+    return check_target("x86_64-macos", False) + check_target("aarch64-macos", True)

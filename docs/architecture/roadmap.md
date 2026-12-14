@@ -55,13 +55,18 @@ The [validation record](validation.md) lists the coverage and remaining gaps.
 
 | Area | Verified | Next check |
 |---|---|---|
-| [Portable targets](../reference/portable-targets.md) | ARM64 PE, partial and self-contained Mach-O links, Mac and Windows ARM64 tool objects, x86-64 QEMU boot and Wasm strings, buffers and integer imports. | Extend Mac partial linking to writable data, test FreeBSD ARM64 and RV64 startup, and package native tools. |
+| [Portable targets](../reference/portable-targets.md) | ARM64 PE, partial and self-contained Mach-O links, Mac and Windows ARM64 tool objects, x86-64 QEMU boot and Wasm strings, buffers and integer imports. | Test Mac external imports without the SDK, test FreeBSD ARM64 and RV64 startup, and package native tools. |
 | Persistent HTTP | [cfserver](../../apps/cfserver/README.md) handles 32 peers and up to 100 ordered requests per connection. The stress client checks fragmented bodies, pipelining and explicit close. | Measure tail latency, throughput and memory with mixed client speeds. |
 | Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops and integer ranges. Frames retain integers, booleans, strings and owners with nested resources or typed buffers from constructors or factories. [Task groups](../reference/async.md#parent-owned-task-groups) cancel descendants on parent exit. | Check cleanup for arbitrary owners and exception paths before accepting waits inside `with` and `try`. |
 | Networking | [HTTP clients and WebSocket server](../../library/std/README.md#tcp-and-http) have bounded framing. [TLS and HTTPS](../../library/tls/README.md) use an optional Linux dependency. | Exercise interoperability, measure slow-peer behavior and add a Windows TLS backend. |
 | Recovery | Windows [tea recover](../reference/tea.md#tea-recover) checks both files before it repairs an interrupted update. | Test storage failures separately from process interruption. |
-| LSP | [Incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) use open buffers and a bounded Linux workspace snapshot. | Extend disk indexing to other hosts and measure large renames. |
+| LSP | [Incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) use open buffers and bounded workspace snapshots on Linux, macOS and Windows. | Measure large renames and handle more than one workspace root. |
 | Rule service | [cfrules](../../apps/cfrules/README.md) stages a trusted replacement on Linux and keeps the working version on failure. | Measure concurrent evaluations and reload latency. |
+
+[Seven paired edits](../explanation/performance.md#transfer-measurements)
+on `90e7990` input measured 156.6 ms. Source-free restoration of the current
+147-unit compiler took 41 ms with a verified cached image. Keep measuring
+both paths separately.
 
 [Four paired builds at `55015cf`](../explanation/performance.md#cfl2)
 measured 162.5 ms per edit, 1.556 s per full build and 2.099 s with an
@@ -77,15 +82,14 @@ cover AArch64 and RV64 with a shared project and no explicit guest target.
 [Profiles](../reference/profiles.md) use compile-time selection to remove
 unused imports. Extend them beyond Linux after testing the host adapters.
 [CFL2](cflib.md) unifies runtime modules and portable functions. The
-portable ABI covers booleans, integer borrows, read-only lengths and fixed
-arrays. Private generic helpers can specialize to integers and booleans.
+portable ABI covers booleans, integer borrows, read-only lengths, fixed
+arrays and string ownership transfers. Private generic helpers can specialize to integers and booleans.
 Linux pthread hosts can replace an owned module while its previous
-generation finishes running. Tea can deploy mixed static and shared
+generation and its transitive providers finish running. Tea can deploy mixed static and shared
 dependencies on Linux x86-64, AArch64 and RV64. A typed callback field can implement a
 shared interface requirement.
 Next, define aggregate layout and destructor ownership across modules
-and validate those contracts on compiler libraries. Keep deployment identity separate from the build lock. Test
-writable data and imported calls in the Mac linker independently. Extend
+and validate those contracts on compiler libraries. Keep deployment identity separate from the build lock. The Mac linker handles writable data. Add direct support for imported calls. Extend
 layout replay beyond ELF only after a per-format comparison with clean links.
 Worker resource limits and host permissions need their own acceptance tests.
 

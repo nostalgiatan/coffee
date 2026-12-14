@@ -1,0 +1,116 @@
+# Linux cross-driver regression. Resolve coffee2 before hiding all external
+# tools. The client has only the two portable files, no .cfc or native code.
+from cstr import *
+from files import *
+from flat import *
+from col import rd16, rd32, rd64
+from libc import system of c
+
+def build(args: str, output: str, error: str) -> bool:
+    let path = txt_of(&f"pe_portable/{output}")
+    remove_file(&path)
+    let cc = "cc=$(command -v coffee2) && PATH=/nonexistent \"$cc\""
+    let status = system(f"{cc} {args} --verify -j 1 -o pe_portable/{output} > pe_portable/log 2>&1")
+    let log = read_file(&txt_of("pe_portable/log"))
+    if len(error) == 0:
+        if status == 0 and read_file(&path).n > 0:
+            return True
+    elif status == 256 and read_file(&path).n < 0 and find_in(&log, 0, log.n, &error) >= 0:
+        return True
+    say(f"unexpected status {status} for {args}\n{txt_str(&log)}")
+    return False
+
+def fixture(name: str, body: str) -> bool:
+    return write_complete(&txt_of(&f"pe_portable/{name}.cf"), &txt_of(&body))
+
+# From main onward this fixture has two forward calls to different exports.
+# Each export in turn calls its own earlier helper. Decode the displacements
+# in the final image, independently of the PE linker's symbol tables.
+def calls(e: &Txt, machine: int) -> bool:
+    if e.n < 1024 or rd16(e, 0) != 0x5a4d:
+        return False
+    let pe = rd32(e, 60)
+    let text = pe + 24 + 240
+    let ro = text + 40
+    if ro + 40 > e.n or rd32(e, pe) != 0x4550 or rd16(e, pe + 4) != machine or rd16(e, pe + 24) != 0x20b:
+        return False
+    let raw = rd32(e, text + 20)
+    let end = raw + rd32(e, text + 8)
+    let slot = rd32(e, ro + 20) + rd32(e, ro + 8) - 8
+    if slot < end or slot + 8 > e.n:
+        return False
+    let start = raw + rd64(e, slot) - rd64(e, pe + 48) - rd32(e, text + 12)
+    if start < raw or start >= end or find_in(e, 0, e.n, "msvcrt.dll") < 0:
+        return False
+    let dest = new_buf(int, 4)
+    let n = 0
+    let pc = start
+    while pc + 4 <= end:
+        let target = -1
+        if machine == 0xaa64:
+            let w = rd32(e, pc)
+            if (w & 0xfc000000) == 0x94000000:
+                target = pc + (((w & 0x3ffffff) << 38) >> 36)
+            pc += 4
+        else:
+            if e.b[pc] == 0xe8 and pc + 5 <= end:
+                target = pc + 5 + ((rd32(e, pc + 1) << 32) >> 32)
+            pc += 1
+        if target > start and target < end and target % 16 == 0:
+            if n == 4:
+                return False
+            dest[n] = target
+            n += 1
+    return n == 4 and dest[2] < dest[0] and dest[0] < dest[3] and dest[3] < dest[1]
+
+def target(cpu: str, machine: int) -> int:
+    let flags = f"--target={cpu}-windows -I pe_portable/quant.cflib -I pe_portable/score.cflib"
+    let client = f"pe_portable/client.cf {flags}"
+    let dst = f"{cpu}.exe"
+    if not build(f"{client} --no-cc --time", dst, ""):
+        return 1
+    let log = read_file(&txt_of("pe_portable/log"))
+    let first = find_in(&log, 0, log.n, "cflib: 2/3 functions decoded")
+    if first < 0 or find_in(&log, first + 1, log.n, "cflib: 2/3 functions decoded") < 0:
+        return 2
+    if not calls(&read_file(&txt_of(&f"pe_portable/{dst}")), machine):
+        return 3
+    if not build(f"pe_portable/clash.cf {flags} --no-cc", "bad.exe", "duplicate definition 'twice'"):
+        return 4
+    if not build(f"{client} --no-cc -I pe_portable/twin.cflib", "bad.exe", "duplicate portable export 'twice'"):
+        return 5
+    if not build(f"pe_portable/shadow.cf --target={cpu}-windows -I pe_portable/arith.cflib --no-cc", "bad.exe", "conflicts with import 'abs'"):
+        return 6
+    if not build(f"{client} --dynamic", "bad.exe", "built-in PE"):
+        return 7
+    # Keep a real system DLL while dropping a whole unused portable object.
+    if not build(f"pe_portable/dll.cf {flags} --no-cc", "with_extra.exe", "") or not build(f"pe_portable/dll.cf --target={cpu}-windows -I pe_portable/quant.cflib --no-cc", "only.exe", ""):
+        return 8
+    let only = read_file(&txt_of("pe_portable/only.exe"))
+    if not only.same(&read_file(&txt_of("pe_portable/with_extra.exe"))) or find_in(&only, 0, only.n, "kernel32.dll") < 0 or find_in(&only, 0, only.n, "GetLastError") < 0:
+        return 9
+    say(f"PASS {cpu} portable PE calls, selective decoding and conflicts\n")
+    return 0
+
+def main() -> int:
+    if system("mkdir -p pe_portable") != 0:
+        return 1
+    if not fixture("quant", "def scale(x: int) -> int: return x * 2\nc def twice(x: int) -> int: return scale(x)\nc def spare(x: int) -> int: return x\n"):
+        return 2
+    if not fixture("score", "def scale(x: int) -> int: return x + 10\nc def finish_score(x: int) -> int: return scale(x)\nc def unused(x: int) -> int: return x\n"):
+        return 3
+    if not fixture("client", "from score import finish_score of c\nfrom quant import twice of c\ndef main() -> int: return finish_score(twice(16))\n"):
+        return 4
+    if not fixture("clash", "c def twice(x: int) -> int: return 1\ndef main() -> int: return twice(2)\n"):
+        return 5
+    if not fixture("arith", "c def abs(n: int) -> int: return n\n") or not fixture("shadow", "from arith import abs of c\ndef main() -> int: return abs(-42)\n"):
+        return 6
+    if not build("pe_portable/quant.cf --emit-lib -O0", "quant.cflib", "") or not build("pe_portable/score.cf --emit-lib -O0", "score.cflib", "") or not build("pe_portable/arith.cf --emit-lib -O0", "arith.cflib", ""):
+        return 7
+    if not write_complete(&txt_of("pe_portable/twin.cflib"), &read_file(&txt_of("pe_portable/quant.cflib"))):
+        return 8
+    if not write_complete(&txt_of("pe_portable/kernel32.cfc"), &txt_of("c def GetLastError() -> int:\n")):
+        return 9
+    if not fixture("dll", "from kernel32 import GetLastError of c\nfrom quant import twice of c\ndef main() -> int: return twice(GetLastError())\n"):
+        return 10
+    return target("x86_64", 0x8664) + target("aarch64", 0xaa64)

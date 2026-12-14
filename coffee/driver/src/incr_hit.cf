@@ -174,14 +174,18 @@ def record_sidecar(data: &mut Txt, path: &Txt, size: int) -> bool:
     h.add(256)
     return record_artifact(data, path, &h.hex())
 
-# Both optional records are published AFTER successful output. If the
+# Optional cache files are published AFTER successful output. If the
 # destination already contains that output, even through a symlink or a
 # hard link, leave it alone. Never depend on textual path equivalence.
+def can_publish_link(path: &Txt, output_digest: &Txt) -> bool:
+    if access(txt_str(path), 0) != 0:
+        return True
+    let old = output_file_digest(path)
+    return old.n == 32 and not old.same(output_digest)
+
 def publish_link_record(path: &Txt, data: &mut Txt, output_digest: &Txt) -> void:
-    if access(txt_str(path), 0) == 0:
-        let old = output_file_digest(path)
-        if old.n != 32 or old.same(output_digest):
-            return
+    if not can_publish_link(path, output_digest):
+        return
     seal_record(data)
     write_file(path, data)
 
@@ -248,33 +252,46 @@ def read_replay(out: &Txt, expected: &Txt, blocks: &mut Txt) -> ReplayImage:
                 image.n = 0
             return image
 
-# A replay never changes length. Keep the verified suffix on disk and
-# compare the entire file through EOF, including every byte left in place.
-def write_replay(out: &Txt, image: &ReplayImage, span: &ReplaySpan, blocks: &mut Txt) -> Txt:
-    if span.lo < 0 or span.hi < span.lo or span.hi > image.n or image.n > len(image.b):
-        return new_txt()
-    if blocks.n != (image.n + output_block_size() - 1) // output_block_size() * 32:
-        return new_txt()
-    let path = txt_str(out)
-    let fd = tool_open(path, 1, 0 as object)
+# A new image must replace the entire file. Only an in-place replay
+# may preserve a suffix, and its caller verifies that suffix through EOF.
+def write_packed_image(out: &Txt, image: &ReplayImage, end: int, replace: bool) -> bool:
+    if end < 0 or end > image.n or image.n > len(image.b) or (replace and end != image.n):
+        return False
+    let flags = 1
+    if replace:
+        flags = 577
+    let fd = tool_open(txt_str(out), flags, 420 as object)
     if fd < 0:
-        return new_txt()
+        return False
     let pos = 0
-    while pos < span.hi:
-        let size = span.hi - pos
+    while pos < end:
+        let size = end - pos
         if size > 65536:
             size = 65536
         let done = write(fd, (int(buf_ptr(image.b)) + pos) as object, size)
         if done <= 0:
             close(fd)
-            return new_txt()
+            return False
         pos += done
-    if close(fd) != 0 or chmod(path, 493) != 0:
+    return close(fd) == 0
+
+def write_verified_image(out: &Txt, image: &ReplayImage, end: int, replace: bool) -> bool:
+    return write_packed_image(out, image, end, replace) and chmod(txt_str(out), 493) == 0 and verify_replay(out, image)
+
+# In-place replay keeps the verified suffix on disk. When the previous
+# image came from a backup, write it all. Both paths compare through EOF.
+def write_replay(out: &Txt, image: &ReplayImage, span: &ReplaySpan, blocks: &mut Txt, restore: bool) -> Txt:
+    if span.lo < 0 or span.hi < span.lo or span.hi > image.n or image.n > len(image.b):
         return new_txt()
-    if not verify_replay(out, image):
+    if blocks.n != (image.n + output_block_size() - 1) // output_block_size() * 32:
+        return new_txt()
+    let end = span.hi
+    if restore:
+        end = image.n
+    if not write_verified_image(out, image, end, restore):
         return new_txt()
     # Blocks outside the changed object still match the verified image.
-    pos = span.lo - span.lo % output_block_size()
+    let pos = span.lo - span.lo % output_block_size()
     while pos < span.hi:
         let hi = pos + output_block_size()
         if hi > image.n:
@@ -361,7 +378,7 @@ def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, 
                     publish_manifest(fl, &previous_digest, plain, reused, &plan)
                     return 0
                 if old.same(&cache_digest(&obj)):
-                    digest = write_replay(out, &prev, &span, &mut blocks)
+                    digest = write_replay(out, &prev, &span, &mut blocks, False)
                     if digest.n != 32:
                         say(f"error: cannot write '{txt_str(out)}'\n")
                         return 1

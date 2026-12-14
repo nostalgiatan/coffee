@@ -28,7 +28,7 @@ console.log(new WebAssembly.Instance(mod).exports.twice(21n))'
 
 | 目标 | 产物与边界 |
 |---|---|
-| `x86_64-macos`、`aarch64-macos` | 输出 Mach-O 对象，支持可写全局变量和函数地址。原生驱动默认使用 SDK。纯函数与只读常量可用 `--no-cc` 直接生成带临时签名的可执行文件，也可先用 `--link-objects` 组合。仍需 dyld 和 libSystem 启动。[三对象示例](portable-targets.md#choose-the-linker)。 |
+| `x86_64-macos`、`aarch64-macos` | 输出 Mach-O 对象，支持可写全局变量和函数地址。原生驱动默认使用 SDK。自包含函数、只读常量与可写全局量可用 `--no-cc` 直接生成带临时签名的可执行文件，也可先用 `--link-objects` 组合。仍需 dyld 和 libSystem 启动。[三对象示例](portable-targets.md#choose-the-linker)。 |
 | `aarch64-windows` | 输出 COFF 或用内置链接器将单个整程序对象生成控制台 EXE。DLL 仍需宿主链接器。 |
 | `x86_64-freebsd`、`aarch64-freebsd`、`riscv64-freebsd` | 输出 ELF64 对象。CI 在 FreeBSD x86-64 虚拟机中链接运行，另外两种架构只做交叉验证。 |
 | `x86_64-none`、`aarch64-none`、`riscv64-none` | 输出 ELF64 对象。宿主提供启动代码和内存布局。 |
@@ -48,7 +48,7 @@ cc coffee/driver/tests/portable/check.c host.o score.o check.o -o check
 ./check
 ```
 
-Coffee 可合并自身生成的 Mach-O 代码、直接调用与只读字面量，保留外部符号。上方命令中的 `host.o score.o` 可换成以下生成的 `combined.o`。含可写数据或函数地址的对象请直接交给系统链接器。
+Coffee 可合并自身生成的 Mach-O 代码、直接调用、只读字面量和可写全局量，保留外部符号。上方命令中的 `host.o score.o` 可换成以下生成的 `combined.o`。需解析外部导入或函数地址的对象请交给系统链接器。Windows 和 macOS 均可用 `-I host.cflib --no-cc` 按需链接[二进制依赖](portable-targets.md#choose-the-linker)。
 
 ```bash
 coffee2 --target=aarch64-macos --link-objects host.o score.o --emit-obj -o combined.o

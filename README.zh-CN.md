@@ -84,7 +84,7 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 |---|---|
 | 开发命令行工具 | [cfquery](apps/cfquery/README.md) 逐行筛选 JSONL。[Tea](docs/reference/tea.zh-CN.md) 负责编译、测试和离线打包。 |
 | 提供本机 HTTP 服务 | [cfserver](apps/cfserver/README.zh-CN.md) 用非阻塞 IPv4 TCP 在一个线程上管理 32 个连接。只监听回环地址，每个连接按顺序处理至多 100 个请求，不提供 TLS。 |
-| 分发二进制库 | 返回整数或布尔值的函数支持整数借用、只读定长数组及字符串和切片长度，发布为[一份 `.cflib`](docs/architecture/cflib.zh-CN.md)。使用方可在 Linux 按需静态链接、生成 ELF、COFF 或 Mach-O 对象、为 Linux x86-64、AArch64 或 RV64 生成共享库，或通过 JIT 调用。 |
+| 分发二进制库 | 发布[一份 `.cflib`](docs/architecture/cflib.zh-CN.md)，Linux、Windows 和 macOS 上的编译器可按需链接函数，无需库源码即可检查借用与字符串所有权。Linux 还支持生成共享库。 |
 | 调度任务 | [在循环中挂起](docs/reference/async.zh-CN.md#在循环中挂起)，恢复后直接使用原来的局部字符串。在单线程上等待定时器、套接字，或[等待和取消子任务组](docs/reference/async.zh-CN.md#父任务管理子任务组)。 |
 | 连接网络服务 | 使用 [HTTP 客户端和 WebSocket 服务端](library/std/README.zh-CN.md)。Linux 的可选 [HTTPS 包](library/tls/README.zh-CN.md) 使用 OpenSSL 3。 |
 | 在线更换规则 | Linux 上的 [cfrules](apps/cfrules/README.zh-CN.md) 先试运行新的 JIT 模块，加载失败继续沿用旧规则。 |
@@ -105,7 +105,7 @@ Linux 上用 `cfjit --print-target` 查看 JIT 将生成哪种机器码。准备
 
 [CFL2 实测](docs/explanation/performance.md#cfl2)中，含 256 个导出函数的库为 **56,787 字节**，本机解码中位数为 **1.228 毫秒**。静态链接可以只解码所需函数。
 
-Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,789,040 字节**，仅支持宿主目标的版本为 **1,510,696 字节**。两者各自连续两代自举均逐字节一致。`846a308` 在同一输入的[四组交替测试](docs/explanation/performance.md#modular-measurements)显示，单改中位数从 165.8 降到 **160.4 毫秒**，整编从 1.552 变为 **1.562 秒**。另测无源码重建，首次从 147 份库生成编译器用时 771 毫秒。可以[在自己的机器上复测](docs/explanation/performance.md#reproduce-the-bootstrap)整编、缓存命中和单文件修改。
+Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,821,184 字节**，仅支持宿主目标的版本为 **1,523,608 字节**。两者各自连续两代自举均逐字节一致。[七组同源交替测试](docs/explanation/performance.md#transfer-measurements)中，单改中位数从 168.8 降到 **156.6 毫秒**。另测无源码重建，首次从当前 147 份库生成编译器用时 803 毫秒，保留有效缓存恢复缺失的可执行文件中位数为 **41 毫秒**。可以[在自己的机器上复测](docs/explanation/performance.md#reproduce-the-bootstrap)整编、缓存命中和单文件修改。
 
 [增强版 CI](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) 在 **Linux x86-64、Linux ARM64 和 Windows x86-64 各验证了 4,096 次 HTTP 响应**。Linux x86-64 的嵌入测试还校验了 100 万次 JIT 调用。这些测试验证负载下的正确性，耗时会随机器和运行环境变化。
 

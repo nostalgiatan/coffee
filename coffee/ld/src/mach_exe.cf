@@ -6,14 +6,16 @@ from ldcore import ld_adrp, ld_branch26
 
 # mach_add already checked each opcode, addend, symbol and relocation pair.
 # Use file offsets as RVAs: __TEXT starts at file offset zero.
-def mach_exe_relocate(o: &Obj, a: &mut Asm, code: int, pool: int, arm: bool) -> bool:
+def mach_exe_relocate(o: &Obj, a: &mut Asm, code: int, pool: int, data: int, arm: bool) -> bool:
     for k in 0..a.nrl:
         let at = a.rl_at[k]
         let pc = code + at
         let ty = a.rl_ty[k]
         let id = a.rl_sym[k]
         let target = pool
-        if id != 1:
+        if id != 1 and o.s_sec[id - 2] == 8:
+            target = data + o.s_def[id - 2]
+        elif id != 1:
             target = code + o.s_def[id - 2]
         target += a.rl_add[k]
         if not arm:
@@ -205,8 +207,8 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
             return new_txt()
     let main_id = o.sym(&txt_of("main"))
     let entry = o.s_def[main_id - 2]
-    if entry < 0:
-        say("macho: missing entry point _main\n")
+    if entry < 0 or o.s_sec[main_id - 2] != 1:
+        say("macho: missing entry point _main in __text\n")
         return new_txt()
 
     let page = 4096
@@ -215,10 +217,19 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     let base = 0x100000000
     let ns = rd32(obj, 96)
     let commands = 3 * 72 + ns * 80 + 48 + 24 + 80 + 32 + 24 + 24 + 24 + 56 + 16
+    let ncmds = 12
+    let ntext = ns
+    if o.data.n > 0:
+        # Keep the object's section ordinals but put __data on RW pages.
+        commands += 72
+        ncmds += 1
+        ntext -= 1
     let code = align_to(32 + commands, 16)
     let pool = align_to(code + a.c.n, 16)
     let text = align_to(pool + o.ro.n, page)
-    if not mach_exe_relocate(&o, &mut a, code, pool, arm):
+    let data = text
+    let linkedit = data + align_to(o.data.n, page)
+    if not mach_exe_relocate(&o, &mut a, code, pool, data, arm):
         say("macho: relocation out of range\n")
         return new_txt()
 
@@ -228,7 +239,7 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     let sym = rd32(obj, tab + 8)
     let count = rd32(obj, tab + 12)
     let names = rd32(obj, tab + 20)
-    let sig = align_to(text + 16 * count + names, 16)
+    let sig = align_to(linkedit + 16 * count + names, 16)
     let slots = (sig + 4095) // 4096
     let sig_size = 128 + slots * 32
     let end = sig + sig_size
@@ -238,24 +249,27 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     let out = new_txt()
     mach_copy(&mut out, obj, 0, 12)  # magic, CPU and subtype
     w32(&mut out, 2)  # MH_EXECUTE
-    w32(&mut out, 12)
+    w32(&mut out, ncmds)
     w32(&mut out, commands)
     w32(&mut out, 0x200085)  # NOUNDEFS | DYLDLINK | TWOLEVEL | PIE
     w32(&mut out, 0)
     mach_exe_segment(&mut out, "__PAGEZERO", 0, base, 0, 0, 0, 0)
-    mach_exe_segment(&mut out, "__TEXT", base, text, 0, text, 5, ns)
-    macho_section(&mut out, "__text", base + code, a.c.n, code, 0, 0, 0x80000400)
-    if ns == 2:
+    mach_exe_segment(&mut out, "__TEXT", base, text, 0, text, 5, ntext)
+    macho_section(&mut out, "__text", base + code, a.c.n, code, 0, 0, rd32(obj, 168))
+    if ntext == 2:
         macho_section(&mut out, "__const", base + pool, o.ro.n, pool, 0, 0, 0)
-    mach_exe_segment(&mut out, "__LINKEDIT", base + text, end - text, text, end - text, 1, 0)
+    if o.data.n > 0:
+        mach_exe_segment(&mut out, "__DATA", base + data, linkedit - data, data, linkedit - data, 3, 1)
+        macho_section(&mut out, "__data", base + data, o.data.n, data, 0, 0, 0)
+    mach_exe_segment(&mut out, "__LINKEDIT", base + linkedit, end - linkedit, linkedit, end - linkedit, 1, 0)
     w32(&mut out, 0x80000022)  # LC_DYLD_INFO_ONLY
     w32(&mut out, 48)
     put_zeros(&mut out, 40)
     w32(&mut out, 2)  # LC_SYMTAB
     w32(&mut out, 24)
-    w32(&mut out, text)
+    w32(&mut out, linkedit)
     w32(&mut out, count)
-    w32(&mut out, text + 16 * count)
+    w32(&mut out, linkedit + 16 * count)
     w32(&mut out, names)
     w32(&mut out, 11)  # LC_DYSYMTAB
     w32(&mut out, 80)
@@ -303,12 +317,22 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     pad_to(&mut out, 16)
     out.put_all(&o.ro)
     pad_to(&mut out, page)
+    out.put_all(&o.data)
+    pad_to(&mut out, page)
+    if out.n != linkedit:
+        return new_txt()
     mach_copy(&mut out, obj, sym, obj.n)
     for k in 0..count:
-        let pos = text + 16 * k
+        let pos = linkedit + 16 * k
         out.b[pos + 4] = 0x0e  # N_SECT, local
         let addr = rd64(&out, pos + 8)
-        wr64(&mut out, pos + 8, base + code + addr)
+        # __text and __const retain their relative positions. The object
+        # aligned __data to 16 bytes, whereas the image uses a full page.
+        if o.data.n > 0 and out.b[pos + 5] == ns:
+            addr = data + addr - rd64(obj, 136 + (ns - 1) * 80)
+        else:
+            addr += code
+        wr64(&mut out, pos + 8, base + addr)
     pad_to(&mut out, 16)
     if out.n != sig:
         return new_txt()

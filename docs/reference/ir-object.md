@@ -7,7 +7,7 @@ variants of a source file. Either command replaces the final `.cf` with
 
 | Profile | Producer | Consumers |
 |---|---|---|
-| Portable | `coffee2 scale.cf --emit-lib` | `-I scale.cflib` on Linux, `-c`, `--emit-obj`, Linux `--shared` (x86-64, AArch64, RV64), JIT |
+| Portable | `coffee2 scale.cf --emit-lib` | `-I scale.cflib` on Linux, macOS and Windows, `-c`, `--emit-obj`, Linux `--shared` (x86-64, AArch64, RV64), JIT |
 | Runtime | `coffee2 app.cf --emit-lib=runtime` | `cfjit app.cflib`, workers and embedding APIs for the matching OS and any recorded syscall CPU |
 
 For runtime debug information, add `-g` and keep `app.cflib.map` beside
@@ -43,8 +43,9 @@ at byte 12. Each function, including each private helper, has one entry.
 | Body length | u32, excluding the directory entry |
 | Signature | u8 with arity 0–8 or escape 15 in bits 0–3 and a boolean result in bit 7 |
 | Export length | u8, zero for a private function |
-| Extended signature | Only for escape 15. One u8 with arity 0–8 in bits 0–3, `&str` flag in bit 4, `&[int]` flag in bit 5 and `&[int; N]` flag in bit 6. At least one flag is required and bit 7 must be zero. |
-| Parameter masks | One u8 per present mask. Start with signature flags 6, 5 and 4 for `bool`, `&int` and `&mut int`, then extended flags 4, 5 and 6 for `&str`, `&[int]` and fixed arrays. |
+| Extended signature | Only for escape 15. One u8 with arity 0–8 in bits 0–3, `&str` flag in bit 4, `&[int]` flag in bit 5, `&[int; N]` flag in bit 6 and `take str` flag in bit 7. At least one flag is required. |
+| Parameter masks | One u8 per present mask. Start with signature flags 6, 5 and 4 for `bool`, `&int` and `&mut int`, then extended flags 4 through 7 for `&str`, `&[int]`, fixed arrays and `take str`. |
+| Owner result | Only for extended bit 7. One u8, 0 for a scalar or 1 to return one transferred string. A string result excludes a boolean result. |
 | Array lengths | One little-endian u32 for each fixed-array bit in parameter order. Counts range from 1 to 268435455. The reader checks the selected body's parameter lengths and constant element offsets. |
 | Export | Identifier bytes without terminator |
 
@@ -60,6 +61,13 @@ text pointer. An integer slice stores its element count eight bytes after
 the descriptor address. Neither parameter grants element access.
 [Fixed arrays](../../coffee/ir/tests/portable-arrays.md) allow aligned, in-range
 constant element reads. Returning or forwarding a borrow is outside this profile.
+
+An [owned string](../../coffee/ir/tests/test_portable_owners.cf) carries
+the entry parameter marker `ty = -2`. It permits a length read and a
+direct return of that same owner. At each return the target inserts
+null-checked releases in reverse parameter order, omitting the returned
+owner. Cleanup uses the target's `free`, a reserved export name. The
+portable body cannot request arbitrary frees or forward the owner.
 
 Bodies follow in ordinal order. Prefix sums of their lengths give direct
 offsets. Calls use the callee ordinal. Private names, stored function

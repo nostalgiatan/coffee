@@ -938,7 +938,11 @@ class Typer:
                 if t.kind[p] == int(Ty.Int) or t.kind[p] == int(Ty.Float) or t.kind[p] == int(Ty.Bool):
                     want = p
                 let x = self.value(t, g, a, c, want)
-                if not self.extern_fits(t, g, a, c, p, x):
+                # A transfer must preserve the exact owner and its drop
+                # convention. C pointer conversions apply only to borrows.
+                if t.marked(sig, i) and p != x and not t.is_error(x):
+                    self.err(a.tok[c], int(Te.Mismatch), p, x)
+                elif not self.extern_fits(t, g, a, c, p, x):
                     self.err(a.tok[c], int(Te.Mismatch), p, x)
             else:
                 let x = self.value(t, g, a, c, -1)

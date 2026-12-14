@@ -608,7 +608,12 @@ class Flow:
                 self.ex(t, g, ty, a, callee, False)
             else:
                 let r = ty.lookup(a, a.tok[callee])
-                if r >= 0 and (ty.rd.sc.loc.kind[r] == int(Sk.Builtin) or ty.rd.sc.loc.kind[r] == int(Sk.Extern)):
+                if r >= 0 and ty.rd.sc.loc.kind[r] == int(Sk.Builtin):
+                    by_value = False
+                elif r >= 0 and ty.rd.sc.loc.kind[r] == int(Sk.Extern):
+                    # Extern calls bypass value typing of the callee. Read
+                    # its declared signature, including explicit take bits.
+                    sig = ty.rd.sc.loc.ty[r]
                     by_value = False
                 elif r >= 0 and ty.rd.sc.loc.kind[r] == int(Sk.Fn):
                     sig = ty.rd.sc.loc.ty[r]
@@ -651,8 +656,7 @@ class Flow:
             # a `buf` given to an `object` parameter is only a pointer to look through
             if sig >= 0 and t.kind[sig] == int(Ty.Fn) and i < t.count_of(sig):
                 let pk = t.kind[t.arg(sig, i)]
-                if not t.marked(sig, i) or pk == int(Ty.Ref):
-                    v = False
+                v = t.marked(sig, i) and pk != int(Ty.Ref)
                 if not v and self.own_of(t, g, ty.node[c]) == int(Own.Move) and self.place(a, c):
                     self.borrow_place(c, 0, self.through(t, a, self.pvar, c))
             self.ex(t, g, ty, a, c, v)

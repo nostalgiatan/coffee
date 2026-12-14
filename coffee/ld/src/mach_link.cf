@@ -16,7 +16,7 @@ def mach_zeros(b: &Txt, lo: int, hi: int) -> bool:
             return False
     return True
 
-# One unnamed segment, __text and optionally __const, LC_BUILD_VERSION,
+# One unnamed segment, __text, optional __const and __data, LC_BUILD_VERSION,
 # LC_SYMTAB and LC_DYSYMTAB. Bound all tables before allocating from counts.
 def mach_layout(b: &Txt, arm: bool) -> bool:
     if b.n < 320 or b.n > len(b.b) or b.n > 0xffffffff or rd32(b, 0) != 0xfeedfacf:
@@ -27,7 +27,7 @@ def mach_layout(b: &Txt, arm: bool) -> bool:
     elif rd32(b, 4) != 0x01000007 or rd32(b, 8) != 3:
         return False
     let ns = rd32(b, 96)
-    if ns != 1 and ns != 2:
+    if ns < 1 or ns > 3:
         return False
     let segment = 72 + ns * 80
     let build = 32 + segment
@@ -43,13 +43,26 @@ def mach_layout(b: &Txt, arm: bool) -> bool:
     let size = rd64(b, 144)
     if size <= 0 or size > b.n - code or (arm and size % 4 != 0):
         return False
+    # The only local is l_cf_ro. A two-section object may have either
+    # __const or __data. Check the actual records against this choice below.
+    let local = rd32(b, dyn + 12)
+    if local > 1 or ns < 1 + local or ns > 2 + local:
+        return False
     let span = size
     let ro = align_to(size, 16)
-    if ns == 2:
-        let pool = rd64(b, 224)
+    let pool = 0
+    if local == 1:
+        pool = rd64(b, 224)
         if pool <= 0 or pool > b.n - code - ro or not mach_zeros(b, code + size, code + ro):
             return False
         span = ro + pool
+    let data = align_to(span, 16)
+    let writable = 0
+    if ns == 2 + local:
+        writable = rd64(b, 224 + local * 80)
+        if writable <= 0 or writable > b.n - code - data or not mach_zeros(b, code + span, code + data):
+            return False
+        span = data + writable
     if span > 0x7fffffff or rd64(b, 64) != span or rd64(b, 80) != span:
         return False
     let rel = align_to(code + span, 8)
@@ -62,9 +75,16 @@ def mach_layout(b: &Txt, arm: bool) -> bool:
         return False
     # Compare canonical section records including names, flags and alignment.
     let sections = new_txt()
-    macho_section(&mut sections, "__text", 0, size, code, rel, nr, 0x80000400)
-    if ns == 2:
-        macho_section(&mut sections, "__const", ro, span - ro, code + ro, 0, 0, 0)
+    let flags = 0x80000400
+    # x86 float constants live inside their function. write_macho has
+    # already fixed their displacements and cleared PURE_INSTRUCTIONS.
+    if not arm and rd32(b, 168) == 0x400:
+        flags = 0x400
+    macho_section(&mut sections, "__text", 0, size, code, rel, nr, flags)
+    if pool > 0:
+        macho_section(&mut sections, "__const", ro, pool, code + ro, 0, 0, 0)
+    if writable > 0:
+        macho_section(&mut sections, "__data", data, writable, code + data, 0, 0, 0)
     for i in 0..sections.n:
         if b.b[104 + i] != sections.b[i]:
             return False
@@ -72,25 +92,37 @@ def mach_layout(b: &Txt, arm: bool) -> bool:
         return False
     if rd32(b, tab) != 2 or rd32(b, tab + 4) != 24 or rd32(b, tab + 8) != sym or rd32(b, tab + 16) != strings:
         return False
-    let local = ns - 1
     let defs = rd32(b, dyn + 20)
     if rd32(b, dyn) != 11 or rd32(b, dyn + 4) != 80 or rd32(b, dyn + 8) != 0:
         return False
-    if rd32(b, dyn + 12) != local or rd32(b, dyn + 16) != local or defs == 0 or defs > size:
+    if rd32(b, dyn + 16) != local or defs == 0 or defs > size + writable:
         return False
     if rd32(b, dyn + 24) != local + defs or rd32(b, dyn + 28) != count - local - defs:
         return False
     return mach_zeros(b, dyn + 32, code) and mach_zeros(b, code + span, rel) and b.b[strings] == 0
 
+# MH_SUBSECTIONS_VIA_SYMBOLS provides no sizes. Bound each address addend
+# by the next definition in its section, even for unordered nlists. Since
+# starts are unique these scans together visit each byte at most once.
+def mach_extent(starts: &buf<u8>, at: int) -> int:
+    let end = at + 1
+    while end < len(starts) and starts[end] == 0:
+        end += 1
+    return end - at
+
 # Intern the external names without Mach-O's leading underscore. The text
 # base is distinct for every input, so it also identifies repeated names
 # within one symbol table, even when both occurrences are imports.
 def mach_symbols(b: &Txt, arm: bool, base: int, o: &mut Obj, seen: &mut Col,
-                 index: &mut buf<int>, starts: &mut buf<u8>) -> bool:
+                 index: &mut buf<int>, starts: &mut buf<u8>, writable: int) -> bool:
     let tab = 32 + rd32(b, 36) + 24
     let sym = rd32(b, tab + 8)
     let strings = rd32(b, tab + 16)
-    let local = rd32(b, 96) - 1
+    let local = rd32(b, tab + 36)
+    let globals = new_buf(u8, writable)
+    let data = 0
+    if writable > 0:
+        data = rd64(b, 216 + local * 80)
     let undef = rd32(b, tab + 48)  # iundefsym
     let pos = strings + 1
     for k in 0..len(index):
@@ -123,21 +155,37 @@ def mach_symbols(b: &Txt, arm: bool, base: int, o: &mut Obj, seen: &mut Col,
             if kind != 1 or addr != 0:
                 return False
             continue
-        let value = ld_symbol_rva(base, addr, len(starts))
-        if (kind != 0x010f and kind != 0x011f) or value < 0 or addr == len(starts) or (arm and addr % 4 != 0):
-            return False
         if o.s_def[id - 2] >= 0:
             say(f"macho: duplicate definition _{txt_str(&name)}\n")
             return False
-        if starts[addr] != 0:
+        if (kind & ~0x10) == 0x010f:
+            let value = ld_symbol_rva(base, addr, len(starts))
+            if value < 0 or addr == len(starts) or (arm and addr % 4 != 0) or starts[addr] != 0:
+                return False
+            starts[addr] = 1
+            o.define(id, value, 0)
+        elif writable > 0 and (kind & ~0x10) == (((2 + local) << 8) | 0x0f):
+            if addr < data or addr >= data + writable:
+                return False
+            let off = addr - data
+            if off % 8 != 0 or globals[off] != 0:
+                return False
+            globals[off] = 1
+            o.s_sec[id - 2] = 8
+            o.define(id, o.data.n + off, 0)
+        else:
             return False
-        starts[addr] = 1
-        # nlist has no function size. The writer only needs a checked
-        # upper bound for direct calls and references to the constant pool.
-        o.define(id, value, len(starts) - addr)
-        if kind == 0x010f:
+        if (kind & 0x10) == 0:
             o.s_pub[id - 2] = 1
-    return starts[0] != 0 and align_to(pos, 8) == b.n and mach_zeros(b, pos, b.n)
+    if starts[0] == 0 or (writable > 0 and globals[0] == 0):
+        return False
+    for k in local..undef:
+        let i = index[k] - 2
+        if o.s_sec[i] == 8:
+            o.s_size[i] = mach_extent(&globals, o.s_def[i] - o.data.n)
+        else:
+            o.s_size[i] = mach_extent(starts, o.s_def[i] - base)
+    return align_to(pos, 8) == b.n and mach_zeros(b, pos, b.n)
 
 def mach_copy(out: &mut Txt, b: &Txt, lo: int, hi: int) -> void:
     for i in lo..hi:
@@ -145,8 +193,9 @@ def mach_copy(out: &mut Txt, b: &Txt, lo: int, hi: int) -> void:
 
 # Walk records backwards, in code order. A relocation may not overlap a
 # preceding instruction or straddle a symbol boundary (subsections).
-def mach_code(b: &Txt, arm: bool, a: &mut Asm, index: &buf<int>, starts: &buf<u8>, pool: int, ro: int) -> bool:
+def mach_code(b: &Txt, arm: bool, o: &Obj, a: &mut Asm, index: &buf<int>, starts: &buf<u8>, pool: int, ro: int) -> bool:
     let code = rd32(b, 152)
+    let undef = rd32(b, 32 + rd32(b, 36) + 24 + 48)
     let rel = rd32(b, 160)
     let r = rel + rd32(b, 164) * 8
     let next = 0
@@ -160,15 +209,30 @@ def mach_code(b: &Txt, arm: bool, a: &mut Asm, index: &buf<int>, starts: &buf<u8
             return False
         let begin = at
         let width = 4
-        if kind == 0x2d and index[id] >= 2:
+        let target = index[id]
+        let bias = 0
+        let size = 0
+        if kind == 0x2d:
+            if target < 2 or o.s_sec[target - 2] != 1:
+                return False
             if not arm:
                 begin -= 1
-        elif pool > 0 and id == 0 and not arm and kind == 0x1d:
-            begin -= 3
-        elif pool > 0 and id == 0 and arm and kind == 0x3d:
-            width = 8
         else:
-            return False
+            # Only the local pool needs a shifted addend. Other address
+            # loads name a definition in this input, never an import.
+            if id >= undef:
+                return False
+            if target == 1:
+                bias = ro
+                size = pool
+            else:
+                size = o.s_size[target - 2]
+            if not arm and kind == 0x1d:
+                begin -= 3
+            elif arm and kind == 0x3d:
+                width = 8
+            else:
+                return False
         # Include any x86 opcode bytes in the overlap check.
         let end = ld_field_end(next, begin, at - begin + width, len(starts))
         if end < 0:
@@ -185,39 +249,39 @@ def mach_code(b: &Txt, arm: bool, a: &mut Asm, index: &buf<int>, starts: &buf<u8
                 let ty = r_a64_call26()
                 if word == 0x14000000:
                     ty = r_a64_jump26()
-                a.reloc(index[id], ty, 0)
+                a.reloc(target, ty, 0)
                 a64_set(a, a.c.n - 4, word)
             else:
                 if word != 0:
                     return False
-                a.reloc(index[id], r_plt32(), -4)
+                a.reloc(target, r_plt32(), -4)
             if not macho_branch(a, a.nrl - 1, arm):
                 return False
         elif not arm:
-            # SIGNED stores the pool offset in the displacement itself.
-            if word >= pool:
+            # SIGNED stores the symbol offset in the displacement itself.
+            if word >= size:
                 return False
-            a.reloc(1, r_pc32(), ro + word - 4)
+            a.reloc(target, r_pc32(), bias + word - 4)
         else:
             # In file order: [ADDEND] PAGEOFF12 [ADDEND] PAGE21.
             let off = 0
             if r >= rel + 8 and rd32(b, r - 4) >> 24 == 0xa4:
                 r -= 8
                 off = rd32(b, r + 4) & 0xffffff
-                if rd32(b, r) != at or off == 0 or off >= pool or ro + off > 0x7fffff:
+                if rd32(b, r) != at or off == 0 or off >= size or bias + off > 0x7fffff:
                     return False
-            if r < rel + 8 or rd32(b, r - 8) != at + 4 or rd32(b, r - 4) != 0x4c000000:
+            if r < rel + 8 or rd32(b, r - 8) != at + 4 or rd32(b, r - 4) != 0x4c000000 + id:
                 return False
             r -= 8
             if off != 0:
                 if r < rel + 8 or rd32(b, r - 8) != at + 4 or rd32(b, r - 4) != 0xa4000000 + off:
                     return False
                 r -= 8
-            a.reloc(1, r_a64_adr_page(), ro + off)
+            a.reloc(target, r_a64_adr_page(), bias + off)
             a64_set(a, a.c.n - 4, word)
-            a.reloc(1, r_a64_add_lo12(), ro + off)
+            a.reloc(target, r_a64_add_lo12(), bias + off)
             a64_set(a, a.c.n - 4, rd32(b, code + at + 4))
-        if kind != 0x2d and not macho_literal(a, a.nrl - 1, arm, ro + pool):
+        if kind != 0x2d and not macho_literal(a, a.nrl - 1, arm, bias + size):
             return False
         next = end
     mach_copy(&mut a.c, b, code + next, code + len(starts))
@@ -230,25 +294,40 @@ def mach_add(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Col) -> bo
     let base = ld_place(a.c.n, 16, size, 0x7fffffff)
     if base < 0:
         return False
-    let pool = 0
-    let alignment = 1
-    if rd32(b, 96) == 2:
-        pool = rd64(b, 224)
-        alignment = 16
-    let ro = ld_place(o.ro.n, alignment, pool, 0x7fffffff - base - size)
-    if ro < 0:
-        return False
     let tab = 32 + rd32(b, 36) + 24
+    let local = rd32(b, tab + 36)
+    let pool = 0
+    let ro = o.ro.n
+    if local == 1:
+        pool = rd64(b, 224)
+        ro = align_to(ro, 16)
+    let writable = 0
+    let data = o.data.n
+    if rd32(b, 96) == 2 + local:
+        writable = rd64(b, 224 + local * 80)
+        data = align_to(data, 16)
+    let span = base + size
+    if ro + pool > 0:
+        span = align_to(span, 16) + ro + pool
+    if data + writable > 0:
+        span = align_to(span, 16) + data + writable
+    if span > 0x7fffffff:
+        return False
     let index = new_buf(int, rd32(b, tab + 12))
     let starts = new_buf(u8, size)
-    if not mach_symbols(b, arm, base, o, seen, &mut index, &mut starts):
+    if writable > 0:
+        pad_to(&mut o.data, 16)
+    if not mach_symbols(b, arm, base, o, seen, &mut index, &mut starts, writable):
         return False
+    if writable > 0:
+        let start = rd32(b, 232 + local * 80)
+        mach_copy(&mut o.data, b, start, start + writable)
     if pool > 0:
         pad_to(&mut o.ro, 16)
         let start = rd32(b, 232)
         mach_copy(&mut o.ro, b, start, start + pool)
     pad_to(&mut a.c, 16)
-    return mach_code(b, arm, a, &index, &starts, pool, ro)
+    return mach_code(b, arm, o, a, &index, &starts, pool, ro)
 
 def link_macho_files(paths: &Txt, arm: bool) -> Txt:
     if paths.n <= 0 or paths.n > len(paths.b) or paths.b[paths.n - 1] != 10:
@@ -259,6 +338,7 @@ def link_macho_files(paths: &Txt, arm: bool) -> Txt:
     let a = new_asm()
     let seen = new_col()
     let path = new_txt()
+    let flags = 0x80000400
     for i in 0..paths.n:
         let c = paths.b[i]
         if c != 10:
@@ -277,9 +357,20 @@ def link_macho_files(paths: &Txt, arm: bool) -> Txt:
         if not mach_add(&b, arm, &mut o, &mut a, &mut seen):
             say(f"macho: invalid or unsupported object for target: {txt_str(&path)}\n")
             return new_txt()
+        flags = flags & rd32(&b, 168)
         path.clear()
-    let out = write_macho(&o, &a, arm)
-    if out.n == 0 or elf_hide:
+    return mach_finish(&o, &a, arm, flags)
+
+# A source client can supply in-memory library objects without writing
+# temporary files. Use exactly the same final section and visibility rules.
+def mach_finish(o: &Obj, a: &Asm, arm: bool, flags: int) -> Txt:
+    let out = write_macho(o, a, arm)
+    if out.n == 0:
+        return out
+    # Embedded floats have no remaining relocations to tell the writer
+    # they are present. Keep the less restrictive flags across merges.
+    wr32(&mut out, 168, flags)
+    if elf_hide:
         return out
     # Preserve input N_PEXT independently of the driver's global --pic.
     # The writer puts all definitions in Obj order after the pool symbol.
@@ -290,7 +381,10 @@ def link_macho_files(paths: &Txt, arm: bool) -> Txt:
     let s = rd32(&out, tab + 8) + 16 * rd32(&out, tab + 36)
     for k in 0..o.ns:
         if o.s_def[k] >= 0:
-            if s > out.n - 16 or rd32(&out, s + 4) != 0x010f:
+            let section = 1
+            if o.s_sec[k] == 8:
+                section = rd32(&out, 96)
+            if s > out.n - 16 or rd32(&out, s + 4) != (section << 8) + 0x0f:
                 say("macho: unexpected output symbol\n")
                 return new_txt()
             if o.s_pub[k] == 0:

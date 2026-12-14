@@ -1,0 +1,90 @@
+from cflib_emit import *
+
+def owner_lib(src: str, opt: int) -> Txt:
+    return build_portable_ast(parse_bytes_flat(bytes_of_str(&src), len(src)), opt)
+
+def check_transfer(opt: int) -> int:
+    let src = "c def longer(take x: str, take y: str) -> str:\n    if len(x) > len(y):\n        return x\n    return y\n"
+    src += "c def used(take text: str) -> bool: return len(text) > 0\n"
+    src += "c def same(text: &str, take chosen: str, out: &mut int) -> str:\n    *out = len(text)\n    return chosen\n"
+    let data = owner_lib(src, opt)
+    let x = cfl_index(&data)
+    let api = "c def longer(take p0: str, take p1: str) -> str:\nc def used(take p0: str) -> bool:\nc def same(p0: &str, take p1: str, p2: &mut int) -> str:\n"
+    if x.count != 3 or not x.declarations().is(&api):
+        return 1
+    let lw = reader_lower()
+    if read_cflib(&data, &mut lw) != 0 or lw.lib.nf != 3:
+        return 2
+    for i in 0..3:
+        let drops = 0
+        let first = lw.lib.f_i0[i]
+        for j in first..first + lw.lib.f_ni[i]:
+            if lw.lib.op[j] == int(Op.Free):
+                drops += 1
+        if drops != 2 - i:
+            return 3
+    # A structurally valid mask cannot silently drop an owner's obligation.
+    let changed = clone data
+    changed.b[19] = 1
+    cfl_finish(&mut changed)
+    let all = reader_lower()
+    if cfl_index(&changed).count != 3 or read_cflib(&changed, &mut all) == 0:
+        return 4
+    let narrow = reader_lower()
+    if load_portable(&changed, &mut narrow, &txt_word("used")) != 0 or narrow.lib.nf != 1:
+        return 5
+    changed.b[19] = 3
+    changed.b[20] = 2
+    cfl_finish(&mut changed)
+    if cfl_index(&changed).count > 0:
+        return 6
+    changed.b[20] = 1
+    changed.b[16] = changed.b[16] | 128
+    cfl_finish(&mut changed)
+    if cfl_index(&changed).count > 0:
+        return 7
+    return 0
+
+# Change only the return operand to a valid, identically represented
+# borrowed string. The directory and SSA types still match.
+def forged_result() -> int:
+    let data = owner_lib("c def pick(take x: str, y: &str) -> str: return x\n", 0)
+    let x = cfl_index(&data)
+    if x.count != 1:
+        return 8
+    let lw = reader_lower()
+    let r = Rd(at=x.start[0], end=x.start[1], bad=0)
+    if get_funs(&mut r, &data, &mut lw, 1, 0, 1, False) != 0 or r.at != r.end:
+        return 9
+    lw.lib.restore(0, &mut lw.f)
+    let ret = lw.f.blast[0]
+    if lw.f.op[ret] != int(Op.Ret):
+        return 10
+    lw.f.a[ret] = lw.f.param_at(0, 1)
+    recount_uses(&mut lw.f)
+    if not portable_shape(&lw.f):
+        return 11
+    lw.lib.save(&lw.f, 0, 0)
+    data.n = x.start[0]
+    put_fun_record(&mut data, &lw.lib, 0)
+    let size = data.n - x.start[0]
+    cfl_patch(&mut data, 12, size)
+    cfl_finish(&mut data)
+    let read = reader_lower()
+    if cfl_index(&data).count != 1 or read_cflib(&data, &mut read) == 0:
+        return 12
+    return 0
+
+def main() -> int:
+    for opt in 0..2:
+        let rc = check_transfer(opt)
+        if rc != 0:
+            say(f"ownership signature check {rc} at -O{opt}\n")
+            return rc
+        if owner_lib("c def copy(take x: str) -> str: return clone x\n", opt).n != 0:
+            return 13
+        if owner_lib("c def get(x: &str) -> str: return *x\n", opt).n != 0:
+            return 14
+        if owner_lib("c def consume(take x: str) -> int: return len(x)\nc def call(take x: str) -> int: return consume(x)\n", opt).n != 0:
+            return 15
+    return forged_result()

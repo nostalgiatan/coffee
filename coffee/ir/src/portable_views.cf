@@ -93,7 +93,10 @@ def portable_accesses(f: &Fun, refs: int) -> bool:
         if f.rep[p] == int(Rp.Ptr):
             if f.blk[p] != 0 or f.aux[p] != k:
                 return False
-            if (refs & (cfl_array_ref() << k)) != 0:
+            if (cfl_takes(refs) & (1 << k)) != 0:
+                if f.ty[p] != -2:
+                    return False
+            elif (refs & (cfl_array_ref() << k)) != 0:
                 if f.ty[p] < 1 or f.ty[p] > cfl_array_limit():
                     return False
             elif f.ty[p] != 0:
@@ -120,7 +123,7 @@ def portable_accesses(f: &Fun, refs: int) -> bool:
                 let off = f.aux[i]
                 if off < 0 or (off & 7) != 0 or off >= f.ty[base] * 8:
                     return False
-            elif (refs & (bit * cfl_str_ref())) != 0:
+            elif (refs & (bit * (cfl_str_ref() | cfl_take_str()))) != 0:
                 if f.aux[i] != -8:
                     return False
             elif (refs & (bit * cfl_slice_ref())) == 0 or f.aux[i] != 8:

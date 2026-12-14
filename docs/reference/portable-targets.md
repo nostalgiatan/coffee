@@ -42,7 +42,7 @@ See the [executable examples](../../coffee/driver/tests/test_wasm.mjs).
 
 | Target | Artifact | Who finishes the build |
 |---|---|---|
-| `x86_64-macos`, `aarch64-macos` | Mach-O object or executable, minimum macOS 11 | Use the SDK for external imports or writable data. |
+| `x86_64-macos`, `aarch64-macos` | Mach-O object or executable, minimum macOS 11 | Use the SDK for external imports. The direct linker supports writable globals. |
 | `aarch64-windows` | ARM64 COFF or PE32+ | Coffee links one whole program with selected imports. Use a host linker for DLLs. |
 | `x86_64-freebsd`, `aarch64-freebsd`, `riscv64-freebsd` | FreeBSD ELF64 object | Supply the host libraries and entry point. CI runs the x86-64 test in a FreeBSD guest. |
 | `x86_64-none`, `aarch64-none`, `riscv64-none` | ELF64 object | Supply startup, layout and any referenced functions. No board support is implied. |
@@ -72,14 +72,13 @@ coffee2 --target=aarch64-macos --link-objects host.o score.o --emit-obj -o combi
 coffee2 coffee/platform/windows/tests/hello.cf --target=aarch64-windows --no-cc -o hello.exe
 ```
 
-Coffee can combine its own Mach-O text, direct calls and literal sections.
-Unresolved imports stay available for the final SDK link. Substitute
-`combined.o` for `host.o score.o` in the C command above. The full object
-writer also supports writable globals and function addresses. Send objects
-using those features directly to the system linker. The native Mac driver
+Coffee can combine its own Mach-O text, direct calls, literals and
+[writable globals](../../coffee/ld/tests/mach-data.md). Unresolved imports
+stay available for the final SDK link. Substitute `combined.o` for
+`host.o score.o` in the C command above. Use the SDK for function addresses. The native Mac driver
 invokes `/usr/bin/cc` by default for same-architecture executables.
 
-For pure functions and read-only literals, supply a single `main` and
+For a direct link, supply a single `main` and
 resolve all calls. Coffee writes the executable and ad hoc signature.
 The program still uses dyld and libSystem at startup. The following
 example exits with 42 on ARM64 macOS.
@@ -91,6 +90,17 @@ codesign --verify --verbose ./direct
 ```
 
 A single source can also use `coffee2 app.cf --target=x86_64-macos --no-cc -o app`.
+
+To use a binary dependency on Windows or macOS, select a matching target.
+Both x86-64 and ARM64 support this example. The client increments a global
+and calls a library function. Its expected exit status is 42.
+
+```bash
+src=coffee/driver/tests/portable
+coffee2 "$src/host.cf" --emit-lib -o host.cflib
+coffee2 "$src/binary.cf" -I host.cflib --target=aarch64-macos --no-cc -o app
+coffee2 "$src/binary.cf" -I host.cflib --target=x86_64-windows --no-cc -o app.exe
+```
 
 On Windows ARM64 the built-in linker emits a console executable. Use
 `--emit-obj` for a COFF object instead. ARM64 macOS and Windows limit

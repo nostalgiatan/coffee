@@ -74,16 +74,36 @@ def rewrite_case(body: &str, keep: bool) -> int:
             return 1
     return 0
 
+# Exercise both sides of the cache threshold, a moved source span,
+# a same-size edit and a lexical error after a successful hit.
+def small_span_case() -> int:
+    let text = txt_of("def small() -> int:\n    return 1 + 2\n#")
+    while text.n < 1022:
+        text.put_byte('x')
+    text.put_byte(10)
+    let m = token_case(&text, "", "", "", 0)
+    m += token_case(&text, "", "", "", 0)
+    text.put_byte(10)
+    m += token_case(&text, "", "", "", 0)
+    m += token_case(&text, "# moved\n", "", "let x = 2\n", 1024)
+    text.b[find_in(&text, 0, text.n, "+")] = '-'
+    m += token_case(&text, "", "", "", 0)
+    m += token_case(&text, "", "", "", 1024)
+    text.b[find_in(&text, 0, text.n, "    return")] = 9
+    return m + token_case(&text, "", "", "", -1)
+
 def main() -> int:
     if system("mkdir -p token-test") != 0 or chdir("token-test") != 0:
         return 1
     let path = txt_of("tokens-1")
     remove_file(&path)
+    let m = small_span_case()
+    remove_file(&path)
     let body = txt_of("# leading\r\ndef calc(a: int) -> int:\r\n    if a > 0:\r\n")
     for i in 0..800:
         body.put("        a = a + (1 +\r\n            2)\r\n")
     body.put("        return len(f\"{a}\")\r\n")
-    let m = token_case(&body, "", "", "", 0)
+    m += token_case(&body, "", "", "", 0)
     m += token_case(&body, "# moved\n\n", "/* gap */\n", "\r\nlet z = 3\n", body.n)
     m += token_case(&body, "", "# end\n", "", body.n)
     m += token_case(&body, "", "/* open\n", "*/ let x = 1\n", -1)

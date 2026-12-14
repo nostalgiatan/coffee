@@ -8,6 +8,35 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Portable ownership and modular replay · 2026-12-14
+
+The [previous matrix](https://github.com/nostalgiatan/coffee/actions/runs/49315668218)
+finished with ten successful jobs. The following checks cover the subsequent
+changes locally. Native CI results are attached to the matching commit.
+
+- The [modular gate](../../coffee/driver/tools/modular-bootstrap.sh) compared
+  two generations, a link from the relocated manifest and 147 CFL2 units,
+  then the whole-program compiler. The modular executables share SHA-256
+  `e9937b5ab5a129f776a1832e3366af93cb8b611c166e8899af4c0d73e9db6aa6`.
+  All four graph views have eight components with no cross-layer cycle.
+  [Measurements](../explanation/performance.md#transfer-measurements)
+  distinguish editing, restoring an output and building from scratch.
+- All 63 driver tests passed, including GDB and sampling on a host allowing
+  process tracing. The differential runner checked 32 cases in two modes
+  and eight diagnostics. The cross gate ran six sets of 191 cases,
+  two guest self-builds and the three scalar targets.
+- [String transfer](../../coffee/driver/tests/portable/owned.cf) returned
+  42 with static and shared linking on x86-64 and under AArch64 and RV64
+  QEMU. Valgrind saw three allocations and three releases in the x86-64
+  shared client. Borrowed transfers and use after transfer reported E302.
+  A pointer in place of an owner reported E100.
+- The Linux suites passed 26 Tea, 13 LSP and 16 JIT tests. Python passed
+  15 binding tests and Rust passed 13. The [scheduler](../../library/std/tests/task_subtrees.md)
+  covers 1,024 nested tasks. Its socket-dependent companion ran separately.
+- The [portable gate](../../coffee/driver/tools/portable-checks.sh) built
+  PE and Mach-O clients that update a global before calling a CFL2 export.
+  The native jobs run those images and exercise string cleanup and LSP
+  requests on their respective hosts.
 ## Target alignment after cross compilation · 2026-12-14
 
 The [first native AArch64 job](https://github.com/nostalgiatan/coffee/actions/runs/49314983387/job/151742417644)

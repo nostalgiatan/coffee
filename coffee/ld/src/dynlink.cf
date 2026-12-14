@@ -4,7 +4,10 @@ from link import *
 from args import *
 
 def dyn_stub(mem: &mut Txt, at: int, slot: int) -> bool:
-    if ld_arch == 1:
+    return dyn_stub_for(mem, at, slot, ld_arch)
+
+def dyn_stub_for(mem: &mut Txt, at: int, slot: int, arch: int) -> bool:
+    if arch == 1:
         # ADRP x16, slot / LDR x17, [x16, #lo12] / BR x17.
         let page = ld_adrp(0x90000010, (slot >> 12) - (at >> 12))
         if page < 0:
@@ -12,7 +15,7 @@ def dyn_stub(mem: &mut Txt, at: int, slot: int) -> bool:
         wr32(mem, at, page)
         wr32(mem, at + 4, 0xf9400211 | (((slot & 4095) >> 3) << 10))
         wr32(mem, at + 8, 0xd61f0220)
-    elif ld_arch == 2:
+    elif arch == 2:
         # AUIPC t3, hi / LD t3, lo(t3) / JR t3. LD sign extends lo.
         let delta = slot - at
         let hi = (delta + 2048) >> 12
@@ -32,6 +35,13 @@ def dyn_stub(mem: &mut Txt, at: int, slot: int) -> bool:
         mem.b[at + 6] = 204
         mem.b[at + 7] = 204
     return True
+
+def dyn_function_reloc(arch: int) -> int:
+    if arch == 1:
+        return 1025
+    if arch == 2:
+        return 2
+    return 6
 
 def dyn_fill(l: &Linker, mem: &mut Txt, base: int) -> bool:
     let ndyn = l.dyn_ids.n
@@ -74,13 +84,11 @@ def dyn_fill(l: &Linker, mem: &mut Txt, base: int) -> bool:
     # R_*_COPY for data and GLOB_DAT for function pointers. RV64
     # uses R_RISCV_64 with addend zero for eagerly bound GOT entries.
     let copy_ty = 5
-    let slot_ty = 6
+    let slot_ty = dyn_function_reloc(ld_arch)
     if ld_arch == 1:
         copy_ty = 1024
-        slot_ty = 1025
     elif ld_arch == 2:
         copy_ty = 4
-        slot_ty = 2
     let ra = g1 + l.d_rela
     for d in 0..ndyn:
         let e = ra + 24 * d

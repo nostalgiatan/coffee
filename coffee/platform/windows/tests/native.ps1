@@ -37,6 +37,13 @@ try {
         throw 'Unexpected README output'
     }
     Write-Host 'README output verified'
+    $portable = "$PSScriptRoot/../../../driver/tests/portable"
+    .\coffee2.exe "$portable/formatter.cf" --emit-lib --verify -o formatter.cflib
+    if ($LASTEXITCODE) { throw 'Portable library creation failed' }
+    .\coffee2.exe "$portable/owned.cf" -I formatter.cflib --no-cc --verify -o owned.exe
+    if ($LASTEXITCODE) { throw 'Portable library link failed' }
+    .\owned.exe
+    if ($LASTEXITCODE -ne 42) { throw "Ownership test returned $LASTEXITCODE" }
     .\coffee2.exe $net -I library -j 1 --verify --no-cc -o net-test.exe
     if ($LASTEXITCODE) { throw 'Network test compilation failed' }
     .\net-test.exe
@@ -46,7 +53,7 @@ try {
     if ($LASTEXITCODE) { throw 'Reactor test compilation failed' }
     .\reactor-test.exe
     if ($LASTEXITCODE) { throw "Reactor checks failed with $LASTEXITCODE" }
-    foreach ($test in 'tasks', 'task_frame', 'async_flow', 'async_range', 'async_match', 'async_owner', 'time_bounds', 'http_client', 'websocket') {
+    foreach ($test in 'tasks', 'task_subtrees', 'task_frame', 'async_flow', 'async_range', 'async_match', 'async_owner', 'time_bounds', 'http_client', 'websocket') {
         $source = Join-Path (Split-Path $net) "test_$test.cf"
         .\coffee2.exe $source -I library -j 1 --verify --no-cc -o "$test-test.exe"
         if ($LASTEXITCODE) { throw "$test compilation failed" }
@@ -172,7 +179,7 @@ try {
             Send-Frame @{ id = 3; method = 'textDocument/references'; params = @{
                 textDocument = @{ uri = $uri }
                 position = @{ line = 2; character = 12 }
-                context = @{ includeDeclaration = $false }
+                context = @{ includeDeclaration = $true }
             } }
             Send-Frame @{ id = 2; method = 'shutdown' }
             Send-Frame @{ method = 'exit' }
@@ -188,8 +195,12 @@ try {
                 }
             }
             $refs = ConvertFrom-Json -InputObject $frames[6]
-            if ($refs.id -ne 3 -or $refs.result.Count -ne 2 -or
-                $refs.result[0].range.start.character -ne 16 -or $refs.result[1].range.start.character -ne 11) {
+            $leaf = [uri]::new((Resolve-Path 'next version/src/lib.cf').Path).AbsoluteUri
+            $uses = @($refs.result | Where-Object { $_.uri -eq $uri })
+            $decl = @($refs.result | Where-Object { $_.uri -eq $leaf })
+            if ($refs.id -ne 3 -or $refs.result.Count -ne 3 -or $uses.Count -ne 2 -or $decl.Count -ne 1 -or
+                $uses[0].range.start.character -ne 16 -or $uses[1].range.start.character -ne 11 -or
+                $decl[0].range.start.line -ne 0 -or $decl[0].range.start.character -ne 4) {
                 throw "Unexpected references response $($frames[6])"
             }
             Write-Host 'LSP incremental edits, diagnostics and references verified'

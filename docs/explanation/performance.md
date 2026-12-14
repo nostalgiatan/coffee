@@ -2,6 +2,42 @@
 
 <a id="coffee-编译器性能实测"></a>
 
+<a id="transfer-measurements"></a>
+
+## Verified library replay and single-file edits · 2026-12-14
+
+The full Linux x86-64 compiler grew from 1,789,040 to 1,821,184 bytes.
+The new native-only build is 1,523,608 bytes. Both reproduced their own
+bytes. The full compiler SHA-256 is
+`44d4d9e20ad6ee32369ff32fec72101b5d17ed8a855d3d8dd412e8433d52c603`.
+
+For the comparison, both compilers built the same `90e7990` source tree
+on logical CPU 7 with `--static -j 1 --time`. Alternate the first tool in
+each pair. Use independent warm caches, change the usage exit code from
+2 to 3, then restore it. Each edit compiled one unit, reused 145, skipped
+1,523 bodies and matched the reference executable for that input. Whole
+builds used no cache and reproduced the old seed.
+
+| Median wall time in ms | Pairs | `90e7990` | New compiler |
+|---|---:|---:|---:|
+| Whole build | 4 | 1,587.5 | 1,576.5 |
+| One-file edit | 7 | 168.8 | 156.6 |
+| Revert edit | 7 | 166.2 | 156.2 |
+
+The edit median improved by 7.2%. Whole-build ranges overlap. The
+[frontend checks](../../coffee/driver/tests/test_module_hot_path.md)
+cover cached spans starting at 1 KiB and paired integer loads on x86-64.
+Linux x86-64 also gets an optional huge-page hint for large expansions.
+These are combined measurements. The 100 ms edit target remains open.
+
+For a different operation, use the current [modular bootstrap](../architecture/modular-bootstrap.md)
+distribution containing 147 libraries totaling 10,024,938 bytes plus
+the manifest. With `--link-modules dist --incremental slots --verify --time -j 1`,
+the first source-free build took 803 ms. Five unchanged runs had a median
+of 39 ms. Moving only the executable aside before each of five runs gave
+a median of 41 ms to restore the output from the cached image. Every
+executable matched generation one byte for byte. The cache keeps an extra
+copy of the output. See the separate [22-unit replay measurement](../../coffee/driver/tests/test_unit_relink.md).
 <a id="modular-measurements"></a>
 
 ## Modular bootstrap and edits · 2026-12-14

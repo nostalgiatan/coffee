@@ -9,8 +9,8 @@
 在 Linux x86-64 用完整工具链执行[英文页的命令](cflib.md#build-once-and-choose-a-consumer)，或运行 `coffee/driver/tools/check-cflib.sh "$PWD/target/bin" target/check`，其中 `target/bin` 是已构建工具的目录。
 
 - `coffee2 scale.cf --emit-lib` 生成 `scale.cflib`。Linux 上的 `tea build --lib` 写入 `target/build/<包名>.cflib`。
-- `coffee2 client.cf -I scale.cflib --static` 从未解析符号出发，只解码实际引用的函数和它们调用的函数。源文件使用 `from scale import scale of c`。
-- `--emit-obj` 从全部导出出发，按目标生成 ELF、COFF 或 Mach-O 对象。`--shared` 可生成自包含的 Linux 共享库（x86-64、AArch64 或 RV64）。`-c scale.cflib` 导出配套的 `.cfc`。
+- `coffee2 client.cf -I scale.cflib --static` 从未解析符号出发，只解码实际引用的函数和它们调用的函数。源文件使用 `from scale import scale of c`。Windows 和 macOS 的 x86-64 与 ARM64 可用 `-I host.cflib --no-cc` 生成[带可写全局变量的程序](../../coffee/driver/tests/portable/binary.cf)。Windows 可从 CRT 导入清理函数，macOS 上有外部导入时使用原生 SDK。
+- `--emit-obj` 从全部导出出发，按目标生成 ELF、COFF 或 Mach-O 对象。`--shared` 可生成允许部分 libc 内存操作的 Linux 共享库（x86-64、AArch64 或 RV64）。`-c scale.cflib` 导出配套的 `.cfc`。
 - `cfjit --worker` 可直接调用指定导出。常驻 JIT 加载所有导出。示例中 `scale(11)` 为 40，原生客户端另加 2。
 
 `coffee.toml` 的库依赖默认静态链接。Linux x86-64、AArch64 和 RV64 宿主可选 [`link = "shared"`](../reference/tea.zh-CN.md#可移植库)。Tea 锁定清单和库文件的 SHA-256。部署时把生成的共享库和程序放在同一目录。
@@ -22,7 +22,11 @@ scale = { path = "vendor/scale.cflib", link = "static" }
 
 ## 包内放什么
 
-[CFL2](../reference/ir-object.md) 统一了两种库的头部和函数编码。用 `--emit-lib` 生成可移植库，允许零到八个 `int`、`bool`、`&int`、`&mut int`、`&str`、`&[int]` 或 `&[int; N]` 参数，返回 `int` 或 `bool`。至少需要一个 `c def` 导出。索引用可选掩码记录类型及借用方式。字符串和整数切片借用仅支持 `len`，分别读取字节数和元素数。整数借用仅供当前调用直接读写，写入要求独占借用，不能保存、转发或返回指针。无源码调用 `update(&mut x, &x)` 仍会报告 E401。定长数组支持界内的常量下标读取，签名保留长度。私有泛型在生产端特化为整数或布尔实例，使用方只看到具体导出。尚未支持自定义资源跨库转移。
+[CFL2](../reference/ir-object.md) 统一了两种库的头部和函数编码。用 `--emit-lib` 生成可移植库，允许零到八个 `int`、`bool`、`&int`、`&mut int`、`&str`、`&[int]`、`&[int; N]` 或 `take str` 参数，返回 `int`、`bool` 或接管的字符串之一。至少需要一个 `c def` 导出。索引用可选掩码记录类型及借用方式。字符串和整数切片借用仅支持 `len`，分别读取字节数和元素数。整数借用仅供当前调用直接读写，写入要求独占借用，不能保存、转发或返回指针。无源码调用 `update(&mut x, &x)` 仍会报告 E401。定长数组支持界内的常量下标读取，签名保留长度。私有泛型在生产端特化为整数或布尔实例，使用方只看到具体导出。尚未支持自定义资源跨库转移。
+
+[字符串示例](../../coffee/driver/tests/portable/formatter.cf)中的 `longer` 接管两个字符串，返回其中一个，释放另一个。返回标量时释放全部接管的字符串。链接目标决定清理代码。调用双方需要使用相同的分配器和字符串布局。继续使用已转移的值触发 E302，传入借用指针触发 E100。可移植函数暂不能保存、转发或新建所有者。
+
+Linux 的 `cfjit_owner_replace` 在独占调用执行期间保留原有的传递依赖。调用结束后，存活调用方改用最新提供方，旧映像随后回收。裸地址不享受该保证。
 
 在 Linux 上用 [Tea](../reference/tea.zh-CN.md#tea-jit) 配合 `--runner` 时，编译前会读取来宾 JIT 的文件头。可用 `qemu-aarch64 ./cfjit.aarch64 --print-target` 确认架构。操作系统或系统调用架构不匹配时，需为该目标重新生成运行时库。
 
@@ -60,7 +64,7 @@ LSP 从索引提取声明，下次分析核对文件摘要。编译器在链接�
 
 `core` 提供基础数据与分配契约，`platform` 提供宿主调用，`std` 在两者之上实现通用 API。嵌入方可以直接提供平台实现。JIT、编译器和沙盒按需加入。先发布单目标包，离线分发时再组合多个目标。
 
-下一步扩展 ABI 和类型描述，生成版本化函数表，接入 Tea 共享绑定。macOS 分别验证可写数据和外部导入，保留系统加载器与运行库。PE 和 Mach-O 的增量回放要逐格式对照整链结果。跨平台沙盒需要独立约束资源和宿主访问，子进程崩溃恢复只能覆盖部分需求。
+下一步扩展 ABI 和类型描述，生成版本化函数表。macOS 继续扩展内置链接器的外部导入，保留系统加载器与运行库。PE 和 Mach-O 的增量回放要逐格式对照整链结果。跨平台沙盒需要独立约束资源和宿主访问，子进程崩溃恢复只能覆盖部分需求。
 
 ## 可复现的实验
 

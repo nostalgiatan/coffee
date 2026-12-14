@@ -1,0 +1,90 @@
+# Run with the candidate compiler first on PATH. The source-free commands
+# see only the relocated distribution. Compare every result to a fresh link.
+from cstr import *
+from files import *
+from flat import *
+from libc import system, chdir, mkdir, getpid of c
+
+def distribute(base: int, delta: int, letter: int) -> bool:
+    let src = txt_of("from base import base\ndef main() -> int:\n    let s = \"")
+    for i in 0..65536:
+        src.put_byte('x')
+    src.put_byte(letter)
+    src.put(&f"\"\n    return int(s[65536]) + base() + {delta}\n")
+    if not write_complete(&txt_of("entry.cf"), &src) or not write_complete(&txt_of("base.cf"), &txt_of(&f"def base() -> int: return {base}\n")):
+        return False
+    if system("coffee2 entry.cf -O0 --modules build --verify -j 1 -o direct && cp build/*.cflib build/modules.manifest dist/") != 0:
+        return False
+    return system("cd dist && coffee2 --link-modules . --verify -j 1 -o ../fresh && cmp ../direct ../fresh") == 0
+
+def relink() -> int:
+    return system("cd dist && coffee2 --link-modules . --incremental ../cache --verify --time -j 1 -o ../app > ../link.log 2>&1")
+
+def check(mode: &str, generated: int, code: int) -> bool:
+    let rc = relink()
+    let log = read_file(&txt_of("link.log"))
+    let counts = f"modules: {generated} generated, {3 - generated} reused"
+    if rc == 0 and find_in(&log, 0, log.n, &counts) >= 0 and find_in(&log, 0, log.n, mode) >= 0 and system("cmp app fresh") == 0 and system("./app") == code * 256:
+        return True
+    say(f"expected {mode}, {counts}, exit {code}\n{txt_str(&log)}")
+    return False
+
+def main() -> int:
+    let dir = f"unit-relink-{getpid()}"
+    if mkdir(dir, 493) != 0 or chdir(dir) != 0 or mkdir("dist", 493) != 0:
+        return 1
+    let full = "full static link"
+    let one = "replayed static link (one object)"
+    let app = txt_of("app")
+    let plan = txt_of("cache/units.link")
+    if not distribute(1, 2, 'a') or not check(&full, 3, 100) or not check("image hit", 0, 100):
+        return 2
+    if read_file(&app).n <= 65536:
+        return 3
+    remove_file(&app)
+    if not check("image restored", 0, 100) or not check("image hit", 0, 100):
+        return 4
+    if not distribute(1, 3, 'a') or not check(&one, 1, 101) or not check("image hit", 0, 101):
+        return 5
+    # A second edit can use the updated backup even without the output.
+    remove_file(&app)
+    if not distribute(1, 4, 'a') or not check(&one, 1, 102):
+        return 6
+    remove_file(&app)
+    if not check("image restored", 0, 102):
+        return 7
+    # The image digest includes the tail outside executable code.
+    remove_file(&app)
+    if system("printf x >> cache/units.image") != 0 or not check(&full, 0, 102):
+        return 8
+    if system("printf x >> app") != 0 or not distribute(1, 5, 'a') or not check(&full, 1, 103):
+        return 9
+    # Equal-length data changes cannot be replayed as code. A fallback
+    # must use the current object even after attempting reconstruction.
+    if not distribute(1, 6, 'b') or not check(&full, 1, 105):
+        return 10
+    if not distribute(2, 7, 'b') or not check(&full, 2, 107):
+        return 11
+    # Damage the first function count but reseal the layout. The driver
+    # must still check all of it, then recover on the next edit.
+    let record = read_record(&plan)
+    let at = 68 + 3 * 96 + 8
+    if record.n < at + 4:
+        return 12
+    record.b[at + 3] = 255
+    seal_record(&mut record)
+    if not write_complete(&plan, &record) or not distribute(2, 8, 'b') or not check(&full, 1, 108):
+        return 13
+    if not distribute(2, 9, 'b') or not check(&one, 1, 109):
+        return 14
+    # Missing output never excuses a bad slot, receipt or library.
+    remove_file(&app)
+    if system("set -- cache/*.native && printf x >> \"$1\"") != 0 or not check(&full, 1, 109):
+        return 15
+    remove_file(&app)
+    if not write_complete(&plan, &txt_of("torn")) or not check(&full, 0, 109):
+        return 16
+    remove_file(&app)
+    if system("printf x >> dist/minrt.cflib") != 0 or relink() != 256 or system("test ! -e app && grep -q 'changed or missing library' link.log") != 0:
+        return 17
+    return 0

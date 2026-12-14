@@ -15,7 +15,7 @@ def cfl_sum(t: &Txt) -> int:
     return h
 
 # bools holds eight parameter bits and one result bit. refs packs disjoint
-# bytes for &int, &mut int, &str, &[int] and &[int; N], low byte first.
+# bytes for &int, &mut int, &str, &[int], &[int; N] and take str.
 def cfl_str_ref() -> int:
     return 1 << 16
 
@@ -25,16 +25,25 @@ def cfl_slice_ref() -> int:
 def cfl_array_ref() -> int:
     return 1 << 32
 
+def cfl_take_str() -> int:
+    return 1 << 40
+
+def cfl_result_str() -> int:
+    return 1 << 48
+
+def cfl_takes(refs: int) -> int:
+    return (refs >> 40) & 255
+
 # Keep the entire contiguous i64 layout within signed 32-bit byte offsets.
 def cfl_array_limit() -> int:
     return 2147483647 // 8
 
 def cfl_ref_mask(refs: int) -> int:
-    return (refs | (refs >> 8) | (refs >> 16) | (refs >> 24) | (refs >> 32)) & 255
+    return (refs | (refs >> 8) | (refs >> 16) | (refs >> 24) | (refs >> 32) | (refs >> 40)) & 255
 
 # Arity 15 is an escape that older readers reject. The extra byte holds
-# the actual arity and flags for the three read-only layouts. Bit 6 adds
-# an array mask. Its u32 counts follow all masks in parameter order.
+# the actual arity and layout flags. Bit 7 adds an owner mask and one
+# result byte. Array extents follow those bytes in parameter order.
 def cfl_signature(out: &mut Txt, argc: int, width: int, bools: int, refs: int) -> void:
     let tag = argc
     let ext = 0
@@ -45,8 +54,10 @@ def cfl_signature(out: &mut Txt, argc: int, width: int, bools: int, refs: int) -
             ext += 16
         if ((refs >> 24) & 255) != 0:
             ext += 32
-        if (refs >> 32) != 0:
+        if ((refs >> 32) & 255) != 0:
             ext += 64
+        if cfl_takes(refs) != 0:
+            ext += 128
     if bools >= 256:
         tag += 128
     if (bools & 255) != 0:
@@ -61,10 +72,12 @@ def cfl_signature(out: &mut Txt, argc: int, width: int, bools: int, refs: int) -
         out.put_byte(ext)
     if (bools & 255) != 0:
         out.put_byte(bools & 255)
-    for j in 0..5:
+    for j in 0..6:
         let mask = (refs >> (j * 8)) & 255
         if mask != 0:
             out.put_byte(mask)
+    if cfl_takes(refs) != 0:
+        out.put_byte(refs >> 48)
 
 def cfl_type(out: &mut Txt, mask: int, k: int) -> void:
     if (mask & (1 << k)) != 0:
@@ -93,6 +106,11 @@ class CflIndex:
             for k in 0..self.arity[i]:
                 if k > 0:
                     out.put(", ")
+                if (cfl_takes(self.refs[i]) & (1 << k)) != 0:
+                    out.put("take p")
+                    out.put_int(k)
+                    out.put(": str")
+                    continue
                 out.put("p")
                 out.put_int(k)
                 out.put(": ")
@@ -113,7 +131,10 @@ class CflIndex:
                     out.put("&mut ")
                 cfl_type(&mut out, self.bools[i], k)
             out.put(") -> ")
-            cfl_type(&mut out, self.bools[i], 8)
+            if (self.refs[i] & cfl_result_str()) != 0:
+                out.put("str")
+            else:
+                cfl_type(&mut out, self.bools[i], 8)
             out.put(":\n")
         return out
 
@@ -144,7 +165,7 @@ def cfl_index(t: &Txt) -> CflIndex:
         at += 6
         let ext = 0
         if arity == 15:
-            if at >= t.n or t.b[at] < 16 or t.b[at] >= 128:
+            if at >= t.n or t.b[at] < 16:
                 return x
             ext = t.b[at]
             arity = ext & 15
@@ -157,7 +178,7 @@ def cfl_index(t: &Txt) -> CflIndex:
             x.bools[i] = t.b[at]
             at += 1
         let used = x.bools[i]
-        for j in 0..5:
+        for j in 0..6:
             let present = (tag & (32 >> j)) != 0
             if j >= 2:
                 present = (ext & (16 << (j - 2))) != 0
@@ -167,6 +188,11 @@ def cfl_index(t: &Txt) -> CflIndex:
                 used = used | t.b[at]
                 x.refs[i] += t.b[at] << (j * 8)
                 at += 1
+        if (ext & 128) != 0:
+            if at >= t.n or t.b[at] > 1 or (t.b[at] == 1 and (tag & 128) != 0):
+                return x
+            x.refs[i] += t.b[at] << 48
+            at += 1
         if (ext & 64) != 0:
             if len(x.extents) == 0:
                 x.extents = new_buf(int, 8 * n)
@@ -195,7 +221,7 @@ def cfl_index(t: &Txt) -> CflIndex:
                     return x
                 h = (h * 131 + c) % len(slots)
                 name.put_byte(c)
-            if name.is("main") or name.is("cf_init") or name.is("cf_syscall"):
+            if name.is("main") or name.is("cf_init") or name.is("cf_syscall") or name.is("free"):
                 return x
             while slots[h] > 0:
                 if x.names[slots[h] - 1].same(&name):

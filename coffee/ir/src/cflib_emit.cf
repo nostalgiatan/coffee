@@ -39,6 +39,9 @@ def rename_runtime_clashes(a: &mut Ast, first_rt: int) -> void:
 def portable_int(a: &Ast, t: int) -> bool:
     return t >= 0 and a.end[t] == a.tok[t] + 1 and a.toks.kind[a.tok[t]] == int(Tk.KwInt)
 
+def portable_str(a: &Ast, t: int) -> bool:
+    return t >= 0 and a.end[t] == a.tok[t] + 1 and a.toks.kind[a.tok[t]] == int(Tk.KwStr)
+
 # An i8 in lowered IR is only a bool if the source said bool. In
 # particular, int(1), u8 and handles must not acquire a bool signature.
 def portable_scalar(a: &Ast, t: int) -> bool:
@@ -157,33 +160,56 @@ def clean_generic_bools(lw: &mut Lower) -> void:
                     lw.lib.save(&lw.f, i, lw.lib.f_id[i])
                 break
 
+# Ownership was already checked on the original tree. The portable wire
+# body only computes the result. Materialize release on the consuming
+# target, never serialize a call to a producer's allocator. A transfer
+# boundary must not disappear during inlining inside this same library.
+def defer_portable_drops(a: &mut Ast, ty: &Typer, t: &Tys) -> bool:
+    for n in 0..a.count:
+        if a.kind[n] == int(Nk.Call) and a.pa[n] >= 0:
+            let sig = ty.node[a.pa[n]]
+            if sig >= 0 and t.kind[sig] == int(Ty.Fn):
+                for j in 0..t.count_of(sig):
+                    if t.marked(sig, j) and t.kind[t.arg(sig, j)] == int(Ty.Str):
+                        return False
+        elif a.kind[n] == int(Nk.Param) and a.pd[n] == 2 and portable_str(a, a.pa[n]):
+            a.pd[n] = 0
+    return True
+
 def build_portable_ast(take a: Ast, opt: int) -> Txt:
     if a.err_count > 0:
         return new_txt()
     let borrowed = new_names()
     let refs = new_buf(int, 8)
     let extents = new_buf(int, 0)
+    let owners = False
     let it = a.child[a.root]
     while it >= 0:
         if a.kind[it] != int(Nk.Fn) or a.pa[it] < 0:
             return new_txt()
         let name = a.pa[it]
-        if tok_is(&a, name, "main") or tok_is(&a, name, "cf_init") or tok_is(&a, name, "cf_syscall"):
+        if tok_is(&a, name, "main") or tok_is(&a, name, "cf_init") or tok_is(&a, name, "cf_syscall") or tok_is(&a, name, "free"):
             return new_txt()
         if type_param_count(&a, it) > 0:
             if not portable_template(&a, it):
                 return new_txt()
             it = a.next[it]
             continue
-        if not portable_scalar(&a, a.pb[it]):
+        let returns_text = portable_str(&a, a.pb[it])
+        if not returns_text and not portable_scalar(&a, a.pb[it]):
             return new_txt()
         let mask = 0
         let argc = 0
         let p = a.child[it]
         while p >= 0:
-            if a.kind[p] != int(Nk.Param) or a.pd[p] > 0 or argc >= 8:
+            if a.kind[p] != int(Nk.Param) or argc >= 8:
                 return new_txt()
-            if not portable_scalar(&a, a.pa[p]):
+            if a.pd[p] == 2 and portable_str(&a, a.pa[p]) and a.pd[it] == 1:
+                mask += cfl_take_str() << argc
+                owners = True
+            elif a.pd[p] > 0:
+                return new_txt()
+            elif not portable_scalar(&a, a.pa[p]):
                 let mode = portable_borrow(&a, a.pa[p])
                 if mode == 0:
                     let count = portable_array_count(&a, a.pa[p])
@@ -198,6 +224,10 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
                 mask += mode << argc
             argc += 1
             p = a.next[p]
+        if returns_text:
+            if cfl_takes(mask) == 0:
+                return new_txt()
+            mask += cfl_result_str()
         if mask != 0:
             let word = new_txt()
             for q in a.toks.start[name]..a.toks.end[name]:
@@ -213,6 +243,8 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
     let g = new_globals()
     let prep = prepare_ast(a, "", &mut t, &mut g)
     if not prep.ok or not portable_generic_calls(&prep.a, &prep.ty, &mut t):
+        return new_txt()
+    if owners and not defer_portable_drops(&mut prep.a, &prep.ty, &t):
         return new_txt()
     # Only functions passed the source checks, so there are no globals to
     # declare. Use the same instance queue and optimizer as module_ast.

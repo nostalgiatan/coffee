@@ -116,29 +116,138 @@ def valid_unit_name(name: &Txt) -> bool:
             return False
     return True
 
+# Paths are always derived from the current manifest and invocation.
+# A saved row binds the library, the complete sealed native slot and the
+# bare object before pool GC. Only the last digest is used by ELF replay.
+class LinkUnit:
+    path: Txt
+    slot: Txt
+    digest: Txt
+    generated: bool
+    row: Txt
+
+    def native(mut self, context: &Txt) -> Txt:
+        let key = copy_txt(context)
+        key.put_all(&self.digest)
+        let obj = new_txt()
+        if self.slot.n > 0:
+            obj = read_record(&self.slot)
+            if obj.n > key.n and slice(&obj, obj.n - key.n, obj.n).same(&key):
+                if not file_digest(&self.path).same(&self.digest):
+                    say(f"modules: changed or missing library '{txt_str(&self.path)}'\n")
+                    return new_txt()
+                # Include the checksum just verified and trimmed by read_record.
+                obj.n += 32
+            else:
+                obj.clear()
+        if obj.n == 0:
+            let data = read_file(&self.path)
+            if data.n < 0 or not cache_digest(&data).same(&self.digest):
+                say(f"modules: changed or missing library '{txt_str(&self.path)}'\n")
+                return new_txt()
+            obj = unit_object(&data)
+            if obj.n == 0:
+                say(f"modules: invalid library '{txt_str(&self.path)}'\n")
+                return new_txt()
+            self.generated = True
+            if self.slot.n == 0:
+                return obj
+            obj.put_all(&key)
+            seal_record(&mut obj)
+            if not write_complete(&self.slot, &obj):
+                say(f"modules: cannot write native cache '{txt_str(&self.slot)}'\n")
+                return new_txt()
+        self.row.put_all(&self.digest)
+        self.row.put_all(&cache_digest(&obj))
+        obj.n -= key.n + 32
+        self.row.put_all(&cache_digest(&obj))
+        return obj
+
+# units.link: context + ordered names (one hash), image digest, count,
+# 96 bytes per unit, then the optional static layout. A miss is -2, an
+# exact match is -1. Never unpack the unchanged native objects on a hit.
+def unit_change(plan: &Txt, key: &Txt, units: &buf<LinkUnit>, count: int) -> int:
+    if plan.n < 68 + 96 * count or not slice(plan, 0, 32).same(key) or get_offset(plan, 64) != count:
+        return -2
+    let changed = -1
+    for i in 0..count:
+        let at = 68 + 96 * i
+        if not slice(plan, at, at + 32).same(&units[i].digest):
+            if changed >= 0 or plan.n == 68 + 96 * count:
+                return -2
+            changed = i
+        elif not file_digest(&units[i].path).same(&units[i].digest) or not file_digest(&units[i].slot).same(&slice(plan, at + 32, at + 64)):
+            return -2
+    return changed
+
+# Keep just one replaceable packed image. Its digest lives in the sealed
+# receipt. Neither an ordinary hit nor a restore writes any cache file.
+def reuse_unit_image(out: &Txt, backup: &Txt, expected: &Txt, count: int) -> int:
+    if access(txt_str(out), 0) == 0:
+        if access(txt_str(out), 1) != 0 or not output_file_digest(out).same(expected):
+            return -1
+        if t_on:
+            say(f"modules: 0 generated, {count} reused (image hit)\n")
+        return 0
+    let blocks = new_txt()
+    let image = read_replay(backup, expected, &mut blocks)
+    if image.n == 0:
+        return -1
+    if not write_verified_image(out, &image, image.n, True):
+        say(f"error: cannot write '{txt_str(out)}'\n")
+        return 1
+    if t_on:
+        say(f"modules: 0 generated, {count} reused (image restored)\n")
+    return 0
+
+# A failed reconstruction must leave the current object intact for a
+# full link. Only publish the new row after verifying the complete output.
+def replay_unit(out: &Txt, backup: &Txt, receipt: &Txt, plan: &mut Txt, count: int, changed: int, unit: &LinkUnit, obj: &Txt) -> int:
+    let blocks = new_txt()
+    let restore = access(txt_str(out), 0) != 0
+    let source = copy_txt(out)
+    if restore:
+        source = copy_txt(backup)
+    elif access(txt_str(out), 1) != 0:
+        return -1
+    let image = read_replay(&source, &slice(plan, 32, 64), &mut blocks)
+    if image.n == 0:
+        return -1
+    let prev = copy_txt(obj)
+    let span = ReplaySpan(lo=0, hi=0)
+    let at = 68 + changed * 96
+    if not replay_layout_span(plan, 68 + count * 96, count, changed, &mut prev, &mut image, &mut span):
+        return -1
+    if not cache_digest(&prev).same(&slice(plan, at + 64, at + 96)):
+        return -1
+    let digest = write_replay(out, &image, &span, &mut blocks, restore)
+    if digest.n != 32:
+        say(f"error: cannot write '{txt_str(out)}'\n")
+        return 1
+    for i in 0..32:
+        plan.b[32 + i] = digest.b[i]
+    for i in 0..96:
+        plan.b[at + i] = unit.row.b[i]
+    if can_publish_link(backup, &digest):
+        write_packed_image(backup, &image, image.n, True)
+    publish_link_record(receipt, plan, &digest)
+    if t_on:
+        let generated = 0
+        if unit.generated:
+            generated = 1
+        say(f"modules: {generated} generated, {count - generated} reused, replayed static link (one object)\n")
+    return 0
+
 def link_unit_set(dir: &Txt, out: &Txt, cache: &Txt, context: &Txt) -> int:
     let index = read_record(&unit_manifest_path(dir))
     let h = unit_header()
     if index.n <= h.n or not slice(&index, 0, h.n).same(&h):
         say("modules: missing, invalid or incompatible modules.manifest\n")
         return 1
-    # A source-free hit still validates every library and cached native
-    # object. The manifest binds their order. Probe rows are read-only.
-    let link_record = cache_path(cache, &txt_of("units"), ".link")
-    let probes = new_txt()
-    let replay = cache.n > 0 and find_in(dir, 0, dir.n, "\n") < 0
-    let stamp = copy_txt(context)
-    if replay:
-        stamp.put_all(&cache_digest(&index))
-        let saved = read_record(&link_record)
-        if saved.n > 100 and slice(&saved, 0, 64).same(&stamp) and access(txt_str(out), 1) == 0 and valid_probes(&saved, 100) and output_file_digest(out).same(&slice(&saved, 64, 96)):
-            if t_on:
-                say(f"modules: 0 generated, {get_offset(&saved, 96)} reused (image hit)\n")
-            return 0
-    let l = new_linker()
     let seen = new_names()
-    let generated = 0
-    let reused = 0
+    let units = new_buf(LinkUnit, (index.n - h.n) // 37)
+    let order = new_hash()
+    order.add_txt(context)
     let at = h.n
     while at < index.n:
         if index.n - at < 37:
@@ -150,62 +259,75 @@ def link_unit_set(dir: &Txt, out: &Txt, cache: &Txt, context: &Txt) -> int:
         let name = slice(&index, at, at + n)
         if not valid_unit_name(&name) or seen.find(&name) >= 0:
             return 1
-        seen.add_bytes(&name)
+        let i = seen.add_bytes(&name)
+        order.add_txt(&name)
         at += n
-        let path = cache_path(dir, &name, ".cflib")
-        let digest = slice(&index, at, at + 32)
-        at += 32
-        let obj = new_txt()
-        let key = new_txt()
         let slot = new_txt()
         if cache.n > 0:
-            # One replaceable slot per logical unit. The key covers the
-            # actual input, compiler, codegen options and verification mode.
             slot = cache_path(cache, &cache_digest(&name), ".native")
-            key = copy_txt(context)
-            key.put_all(&digest)
-            obj = read_record(&slot)
-            if obj.n > key.n and slice(&obj, obj.n - key.n, obj.n).same(&key):
-                if not file_digest(&path).same(&digest):
-                    say(f"modules: changed or missing library '{txt_str(&path)}'\n")
-                    return 1
-                obj.n -= key.n
-                reused += 1
-            else:
-                obj.clear()
-        if obj.n == 0:
-            let data = read_file(&path)
-            if data.n < 0 or not cache_digest(&data).same(&digest):
-                say(f"modules: changed or missing library '{txt_str(&path)}'\n")
+        units[i] = LinkUnit(path=cache_path(dir, &name, ".cflib"), slot=slot, digest=slice(&index, at, at + 32), generated=False, row=new_txt())
+        at += 32
+
+    let count = seen.cnt
+    let receipt = cache_path(cache, &txt_of("units"), ".link")
+    let backup = cache_path(cache, &txt_of("units"), ".image")
+    let key = order.hex()
+    let candidate = new_txt()
+    let changed = -2
+    let saved = new_txt()
+    let eligible = cache.n > 0 and not out.same(&receipt) and not out.same(&backup)
+    if eligible:
+        saved = read_record(&receipt)
+        changed = unit_change(&saved, &key, &units, count)
+        if changed == -1:
+            let rc = reuse_unit_image(out, &backup, &slice(&saved, 32, 64), count)
+            if rc >= 0:
+                return rc
+        elif changed >= 0:
+            candidate = units[changed].native(context)
+            if candidate.n == 0:
                 return 1
-            obj = unit_object(&data)
+            let rc = replay_unit(out, &backup, &receipt, &mut saved, count, changed, &units[changed], &candidate)
+            if rc >= 0:
+                return rc
+
+    let l = new_linker()
+    let ends = new_col()
+    let plan = copy_txt(&key)
+    put_zeros(&mut plan, 32)
+    put_offset(&mut plan, count)
+    let generated = 0
+    for i in 0..count:
+        if i == changed:
+            l.add_file(&candidate, &units[i].path)
+        else:
+            let obj = units[i].native(context)
             if obj.n == 0:
-                say(f"modules: invalid library '{txt_str(&path)}'\n")
                 return 1
+            l.add_file(&obj, &units[i].path)
+        if units[i].generated:
             generated += 1
-            if cache.n > 0:
-                let end = obj.n
-                obj.put_all(&key)
-                seal_record(&mut obj)
-                if not write_complete(&slot, &obj):
-                    say(f"modules: cannot write native cache '{txt_str(&slot)}'\n")
-                    return 1
-                obj.n = end
-        if replay:
-            replay = record_artifact(&mut probes, &path, &digest) and record_artifact(&mut probes, &slot, &file_digest(&slot))
-        l.add_file(&obj, &path)
         if l.errs > 0:
             return 1
-    if t_on:
-        say(f"modules: {generated} generated, {reused} reused\n")
+        if eligible:
+            ends.push(l.blob.n)
+            plan.put_all(&units[i].row)
     let exe = link_exe(&mut l)
-    if exe.n == 0:
+    if exe.n == 0 or write_executable(out, &exe) != 0:
         return 1
-    let rc = write_executable(out, &exe)
-    if rc == 0 and replay:
-        let image = linked_digest(&exe)
-        stamp.put_all(&image)
-        put_offset(&mut stamp, generated + reused)
-        stamp.put_all(&probes)
-        publish_link_record(&link_record, &mut stamp, &image)
-    return rc
+    if eligible:
+        let start = plan.n
+        if not record_layout(&l, &ends, &mut plan):
+            plan.n = start
+        let digest = linked_digest(&exe)
+        for i in 0..32:
+            plan.b[32 + i] = digest.b[i]
+        if can_publish_link(&backup, &digest):
+            write_file(&backup, &exe)
+        # Repairing a damaged output or slot can reproduce exactly the
+        # same plan. Leave the valid receipt untouched in that case.
+        if not saved.same(&plan):
+            publish_link_record(&receipt, &mut plan, &digest)
+    if t_on:
+        say(f"modules: {generated} generated, {count - generated} reused (full static link)\n")
+    return 0

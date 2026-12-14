@@ -11,6 +11,7 @@ for tool in coffee2 tea cfjit; do
 done
 unset CDPATH
 src=$(cd -- "$(dirname -- "$0")/../../../docs/architecture/examples/cflib" && pwd -P)
+portable=$(cd -- "$(dirname -- "$0")/../tests/portable" && pwd -P)
 mkdir -p -- "$2"
 out=$(cd -- "$2" && pwd -P)
 work=$(mktemp -d "$out/cflib.XXXXXXXX")
@@ -252,3 +253,49 @@ for opt in -O0 -O1; do
     check_client ./view-client
 done
 echo 'PASS read-only byte and element counts from binary views'
+
+# Test both the direct descriptor and the sidecar used with a shared object.
+# Each path transfers one result and releases the unselected input.
+cp "$portable/owned.cf" consumer/owned.cf
+cat > consumer/moved.cf <<'SRC'
+from formatter import count of c
+def main() -> int:
+    let x = "co" + "ffee"
+    count(x)
+    return len(x)
+SRC
+cat > consumer/borrowed.cf <<'SRC'
+from formatter import count of c
+def f(x: str) -> int:
+    return count(take x)
+def main() -> int: return f("x")
+SRC
+for opt in -O0 -O1; do
+    "$bin/coffee2" "$portable/formatter.cf" "$opt" --verify --emit-lib -o lib/formatter.cflib
+    "$bin/coffee2" consumer/owned.cf -I lib/formatter.cflib --static "$opt" --verify -o owned
+    check_client ./owned
+done
+"$bin/coffee2" -c lib/formatter.cflib -o shared/formatter.cfc
+grep -Fx 'c def measured(take p0: str, p1: &mut int) -> str:' shared/formatter.cfc
+"$bin/coffee2" lib/formatter.cflib --shared --verify -o shared/libformatter.so
+"$bin/coffee2" consumer/owned.cf -I "$work/shared" --no-cc --verify -o owned-shared
+rc=0
+env -u LD_LIBRARY_PATH ./owned-shared || rc=$?
+[[ $rc == 42 ]]
+for kind in moved borrowed; do
+    reject 1 "$kind" "$bin/coffee2" "consumer/$kind.cf" -I lib/formatter.cflib --static -o "$kind"
+    grep -q E302 "$kind.log"
+    reject 1 "$kind-shared" "$bin/coffee2" "consumer/$kind.cf" -I "$work/shared" --no-cc -o "$kind-shared"
+    grep -q E302 "$kind-shared.log"
+done
+cat > consumer/pointer.cf <<'SRC'
+from formatter import count of c
+def main() -> int:
+    let x = "co" + "ffee"
+    return count(&x)
+SRC
+reject 1 pointer "$bin/coffee2" consumer/pointer.cf -I lib/formatter.cflib --static -o pointer
+grep -q E100 pointer.log
+printf 'c def free(n: int) -> int: return n\n' > producer/reserved.cf
+reject 1 reserved.cflib "$bin/coffee2" producer/reserved.cf --emit-lib -o reserved.cflib
+echo 'PASS string handoff, selective destruction and transfer diagnostics in static and shared clients'

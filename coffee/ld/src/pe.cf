@@ -1,6 +1,7 @@
-# Link one AMD64 or ARM64 object produced by coff_object. Only the CLI feeds this
-# linker. Follow references from main before resolving external functions.
+# Link a Coffee client and closed portable COFF objects for AMD64 or ARM64.
+# Follow references from main before resolving external functions.
 from exe import *
+from names import Names, new_names
 from col import *
 from ldcore import *
 from cstr import *
@@ -12,7 +13,7 @@ def pe_align(t: &mut Txt, n: int) -> void:
     put_zeros(t, align_to(t.n, n) - t.n)
 
 def pe_error(msg: &str) -> Txt:
-    say(f"PE: {msg}\n")
+    pe_fail(msg)
     return new_txt()
 
 def pe_copy(out: &mut Txt, obj: &Txt, pos: int, size: int) -> void:
@@ -97,6 +98,10 @@ def pe_import(name: &Txt, libraries: int, spelling: &mut Txt) -> int:
 # A symbol refers to a section and offset or to an import thunk. A zero
 # target means undefined. COFF symbol 1 is the .rdata auxiliary record.
 class PeSections:
+    release: int
+    rs: int
+    ds: int
+    used: buf<int>
     size: buf<int>
     raw: buf<int>
     rel: buf<int>
@@ -128,7 +133,9 @@ def pe_sections(obj: &Txt, n: int, tab: int, sec: &mut PeSections) -> bool:
 
 # Scan relocation records once per reachable function. Do not import
 # unused functions from the bundled formatting runtime.
-def pe_mark(obj: &Txt, sec: &mut PeSections, root: int, tab: int, ns: int, used: &mut buf<int>) -> bool:
+def pe_mark(obj: &Txt, sec: &mut PeSections, root: int) -> bool:
+    let tab = rd32(obj, 8)
+    let ns = rd32(obj, 12)
     let pending = new_col()
     pending.push(root)
     sec.live[root] = 1
@@ -145,7 +152,7 @@ def pe_mark(obj: &Txt, sec: &mut PeSections, root: int, tab: int, ns: int, used:
             if dst >= len(sec.live):
                 return False
             if dst == 0:
-                used[id] = 1
+                sec.used[id] = 1
             elif sec.live[dst] == 0:
                 sec.live[dst] = 1
                 pending.push(dst)
@@ -419,93 +426,148 @@ def pe_link(obj: &Txt, libraries: int) -> Txt:
     return pe_link_machine(obj, libraries, 0x8664)
 
 def link_pe_arm64(obj: &Txt, libraries: int) -> Txt:
-    # pe_libraries returns -1 for an unsupported library. Its bits would
-    # otherwise enable every optional group in pe_import.
-    if libraries < 0:
-        return pe_error("unsupported import library")
     return pe_link_machine(obj, libraries, 0xaa64)
 
-def pe_link_machine(obj: &Txt, libraries: int, machine: int) -> Txt:
-    let arm64 = machine == 0xaa64
+def pe_fail(msg: &str) -> bool:
+    say(f"PE: {msg}\n")
+    return False
+
+# Each input keeps its own COFF numbering, including symbol 0 (.rdata).
+# Portable inputs have no entry point. Only generated cleanup may import free.
+def pe_read(obj: &Txt, machine: int, units: &mut buf<PeSections>, index: int) -> bool:
     if obj.n < 20 or obj.n > len(obj.b) or rd16(obj, 0) != machine or rd16(obj, 16) != 0:
-        if arm64:
-            return pe_error("expected ARM64 COFF")
-        return pe_error("expected AMD64 COFF")
+        if machine == 0xaa64:
+            return pe_fail("expected ARM64 COFF")
+        return pe_fail("expected AMD64 COFF")
     let n = rd16(obj, 2)
     let tab = rd32(obj, 8)
     let ns = rd32(obj, 12)
     let strings = tab + 18 * ns
     if n == 0 or tab < 20 + n * 40 or ns < 3 or strings + 4 > obj.n or strings + rd32(obj, strings) != obj.n:
-        return pe_error("invalid COFF tables")
-    let sec = PeSections(size=new_buf(int, n + 1), raw=new_buf(int, n + 1), rel=new_buf(int, n + 1), count=new_buf(int, n + 1), rva=new_buf(int, n + 1), live=new_buf(int, n + 1))
-    if not pe_sections(obj, n, tab, &mut sec):
-        return pe_error("invalid section bounds")
+        return pe_fail("invalid COFF tables")
     let rs = rd16(obj, tab + 12)
     if rs < 1 or rs > n:
-        return pe_error("missing .rdata")
+        return pe_fail("missing .rdata")
+    let ds = 0
+    if rs < n and (rd32(obj, 20 + rs * 40 + 36) & 0x80000000) != 0:
+        ds = rs + 1
+    let sec = PeSections(release=0, rs=rs, ds=ds, used=new_buf(int, ns), size=new_buf(int, n + 1), raw=new_buf(int, n + 1), rel=new_buf(int, n + 1), count=new_buf(int, n + 1), rva=new_buf(int, n + 1), live=new_buf(int, n + 1))
+    if not pe_sections(obj, n, tab, &mut sec):
+        return pe_fail("invalid section bounds")
+    units[index] = sec
+    return True
+
+class PeProgram:
+    machine: int
+    libraries: int
+    root: int
+    # Indexed by portable export. Zero means no live reference, otherwise
+    # the value is a client COFF symbol number (always >= 2).
+    binding: buf<int>
+    # The client is borrowed separately. Object i owns section table i + 1.
+    objects: buf<Txt>
+    sections: buf<PeSections>
+
+def pe_program(machine: int, libraries: int, count: int, exports: int) -> PeProgram:
+    return PeProgram(machine=machine, libraries=libraries, root=0, binding=new_buf(int, exports), objects=new_buf(Txt, count), sections=new_buf(PeSections, count + 1))
+
+# Mark the client first, so the driver can decode just the referenced roots.
+# Leave only DLL imports in used[] until the static targets have RVAs.
+def pe_start(obj: &Txt, prog: &mut PeProgram, exports: &Names) -> bool:
+    # A negative DLL mask would otherwise enable every optional group.
+    if prog.libraries < 0:
+        return pe_fail("unsupported import library")
+    if not pe_read(obj, prog.machine, &mut prog.sections, 0):
+        return False
+    let tab = rd32(obj, 8)
+    let ns = rd32(obj, 12)
+    let strings = tab + 18 * ns
     let root = 0
-    # main is an inline, NUL-padded COFF name.
     for id in 2..ns:
         let p = tab + id * 18
         if obj.b[p] == 'm' and pe_symbol(obj, p, strings).is("main"):
             if root != 0 or rd32(obj, p + 8) != 0:
-                return pe_error("invalid main definition")
+                return pe_fail("invalid main definition")
             root = rd16(obj, p + 12)
-    if root <= 0 or root >= rs:
-        return pe_error("no main function")
-    let used = new_buf(int, ns)
-    if not pe_mark(obj, &mut sec, root, tab, ns, &mut used):
-        return pe_error("invalid COFF reference")
-    let imp = PeImports(machine=machine, names=new_txt(), off=new_col(), dll=new_col(), stub=new_col(), dirs=0, iat_size=0)
-    let code = new_txt()
-    let main_fixup = 0
-    if arm64:
-        main_fixup = pe_arm64_entry(&mut code, &mut imp)
-    else:
-        main_fixup = pe_amd64_entry(&mut code, &mut imp)
+    if root <= 0 or root >= prog.sections[0].rs:
+        return pe_fail("no main function")
+    prog.root = root
+    if not pe_mark(obj, &mut prog.sections[0], root):
+        return pe_fail("invalid COFF reference")
+    if exports.cnt == 0:
+        return True
     for id in 2..ns:
-        if used[id] == 0:
+        let p = tab + id * 18
+        let name = pe_symbol(obj, p, strings)
+        let slot = exports.find(&name)
+        if slot < 0:
             continue
-        let name = pe_symbol(obj, tab + id * 18, strings)
-        if name.is("exit"):
-            used[id] = 4096 + imp.stub.b[0]
-            continue
-        let spelling = new_txt()
-        let library = pe_import(&name, libraries, &mut spelling)
-        if library < 0:
-            return pe_error(&f"unsupported import '{txt_str(&name)}'")
-        used[id] = 4096 + code.n
-        imp.add(library, &spelling, &mut code)
+        if rd16(obj, p + 12) != 0 or prog.binding[slot] != 0:
+            return pe_fail(&f"duplicate definition '{txt_str(&name)}'")
+        if prog.sections[0].used[id] != 0:
+            let spelling = new_txt()
+            if pe_import(&name, prog.libraries, &mut spelling) >= 0:
+                return pe_fail(&f"portable export conflicts with import '{txt_str(&name)}'")
+            prog.binding[slot] = id
+            prog.sections[0].used[id] = 0
+    return True
+
+# Text RVAs are final immediately. Constant and writable offsets are relative
+# to their combined sections until all text and constant pools are placed.
+def pe_place(obj: &Txt, sec: &mut PeSections, arm64: bool, code: &mut Txt, ro: &mut Txt, data: &mut Txt) -> bool:
+    let rs = sec.rs
     for s in 1..rs:
         if sec.live[s] != 0:
             if arm64 and (sec.size[s] == 0 or sec.size[s] % 4 != 0):
-                return pe_error("invalid ARM64 function size")
+                return pe_fail("invalid ARM64 function size")
             let start = ld_place(code.n, 16, sec.size[s], 0xffffffff - 4096)
             if start < 0:
-                return pe_error("code exceeds RVA range")
+                return pe_fail("code exceeds RVA range")
             let padding = start - code.n
-            put_zeros(&mut code, padding)
+            put_zeros(code, padding)
             sec.rva[s] = 4096 + start
-            pe_copy(&mut code, obj, sec.raw[s], sec.size[s])
-    let ro = new_txt()
-    sec.rva[rs] = align_to(4096 + code.n, 4096)
-    pe_copy(&mut ro, obj, sec.raw[rs], sec.size[rs])
-    pe_align(&mut ro, 8)
-    let main_ptr = sec.rva[rs] + ro.n
-    put64(&mut ro, pe_base() + sec.rva[root])
-    if arm64:
-        pe_arm64_load(&mut code, main_fixup, main_ptr)
-    else:
-        wr32(&mut code, main_fixup, main_ptr - (4096 + main_fixup + 4))
-    let data = new_txt()
-    let data_at = align_to(sec.rva[rs] + ro.n, 4096)
-    if rs < n and (rd32(obj, 20 + rs * 40 + 36) & 0x80000000) != 0:
-        sec.rva[rs + 1] = data_at
-        pe_copy(&mut data, obj, sec.raw[rs + 1], sec.size[rs + 1])
-    if data.n == 0:
-        data.put_byte(0)
-    let imports = imp.build(align_to(data_at + data.n, 4096), &mut code)
-    let sites = new_col()
+            pe_copy(code, obj, sec.raw[s], sec.size[s])
+    pe_align(ro, 16)
+    sec.rva[rs] = ro.n
+    pe_copy(ro, obj, sec.raw[rs], sec.size[rs])
+    if sec.ds != 0:
+        pe_align(data, 8)
+        sec.rva[sec.ds] = data.n
+        pe_copy(data, obj, sec.raw[sec.ds], sec.size[sec.ds])
+    return True
+
+# Only the selected exports bind across objects. Helpers (including recursive
+# ones) resolve in their own symbol table even if their spellings coincide.
+def pe_bind(obj: &Txt, sec: &mut PeSections, exports: &Names, binding: &buf<int>, refs: &mut Col, defs: &mut Col) -> bool:
+    let tab = rd32(obj, 8)
+    let ns = rd32(obj, 12)
+    let strings = tab + 18 * ns
+    for id in 2..ns:
+        let p = tab + id * 18
+        let name = pe_symbol(obj, p, strings)
+        let slot = exports.find(&name)
+        if slot < 0 or binding[slot] == 0:
+            continue
+        let s = rd16(obj, p + 12)
+        if s == 0 or s >= sec.rs or rd32(obj, p + 8) != 0:
+            return pe_fail(&f"invalid portable definition '{txt_str(&name)}'")
+        if sec.live[s] == 0 and not pe_mark(obj, sec, s):
+            return pe_fail("invalid portable COFF reference")
+        refs.push(binding[slot])
+        defs.push(s)
+    for id in 2..ns:
+        if sec.used[id] != 0:
+            if sec.release != 0 or not pe_symbol(obj, tab + 18 * id, strings).is("free"):
+                return pe_fail("unresolved reference in closed portable object")
+            sec.release = id
+    return True
+
+def pe_patch(obj: &Txt, sec: &mut PeSections, arm64: bool, code: &mut Txt, sites: &mut Col, ro_at: int, data_at: int) -> bool:
+    let tab = rd32(obj, 8)
+    let rs = sec.rs
+    sec.rva[rs] += ro_at
+    if sec.ds != 0:
+        sec.rva[sec.ds] += data_at
     for s in 1..rs:
         if sec.live[s] == 0:
             continue
@@ -516,32 +578,117 @@ def pe_link_machine(obj: &Txt, libraries: int, machine: int) -> Txt:
             let id = rd32(obj, p + 4)
             let ty = rd16(obj, p + 8)
             let dst = rd16(obj, tab + 18 * id + 12)
-            let target = used[id]
+            let target = sec.used[id]
             if dst != 0:
                 target = ld_symbol_rva(sec.rva[dst], rd32(obj, tab + 18 * id + 8), sec.size[dst])
                 if sec.rva[dst] == 0 or target < 0 or (dst < rs and target == sec.rva[dst] + sec.size[dst]):
-                    return pe_error("invalid COFF relocation target")
+                    return pe_fail("invalid COFF relocation target")
             let width = 4
             if not arm64 and ty == 1:
                 width = 8
             next = ld_field_end(next, offset, width, sec.size[s])
             if next < 0:
-                return pe_error("invalid COFF relocation extent")
+                return pe_fail("invalid COFF relocation extent")
             let at = sec.rva[s] + offset - 4096
             if arm64:
                 if ty == 3 and dst >= rs:
-                    return pe_error("invalid ARM64 COFF relocation target")
-                if offset % 4 != 0 or not pe_arm64_reloc(&mut code, at, ty, target):
-                    return pe_error("unsupported or invalid ARM64 COFF relocation")
+                    return pe_fail("invalid ARM64 COFF relocation target")
+                if offset % 4 != 0 or not pe_arm64_reloc(code, at, ty, target):
+                    return pe_fail("unsupported or invalid ARM64 COFF relocation")
             elif ty == 4:
-                let rel = target + rd32(&code, at) - (4096 + at + 4)
-                wr32(&mut code, at, rel)
+                let rel = target + rd32(code, at) - (4096 + at + 4)
+                wr32(code, at, rel)
             elif ty == 1:
-                let address = pe_base() + target + rd64(&code, at)
-                wr64(&mut code, at, address)
+                let address = pe_base() + target + rd64(code, at)
+                wr64(code, at, address)
                 sites.push(4096 + at)
             else:
-                return pe_error("unsupported or invalid COFF relocation")
+                return pe_fail("unsupported or invalid COFF relocation")
+    return True
+
+def pe_finish(obj: &Txt, prog: &mut PeProgram, exports: &Names) -> Txt:
+    let arm64 = prog.machine == 0xaa64
+    let imp = PeImports(machine=prog.machine, names=new_txt(), off=new_col(), dll=new_col(), stub=new_col(), dirs=0, iat_size=0)
+    let code = new_txt()
+    let main_fixup = 0
+    if arm64:
+        main_fixup = pe_arm64_entry(&mut code, &mut imp)
+    else:
+        main_fixup = pe_amd64_entry(&mut code, &mut imp)
+    let release = 0
+    let tab = rd32(obj, 8)
+    let ns = rd32(obj, 12)
+    let strings = tab + 18 * ns
+    for id in 2..ns:
+        if prog.sections[0].used[id] == 0:
+            continue
+        let name = pe_symbol(obj, tab + id * 18, strings)
+        if name.is("exit"):
+            prog.sections[0].used[id] = 4096 + imp.stub.b[0]
+            continue
+        let spelling = new_txt()
+        let library = pe_import(&name, prog.libraries, &mut spelling)
+        if library < 0:
+            return pe_error(&f"unsupported import '{txt_str(&name)}'")
+        prog.sections[0].used[id] = 4096 + code.n
+        if name.is("free"):
+            release = 4096 + code.n
+        imp.add(library, &spelling, &mut code)
+    let ro = new_txt()
+    let data = new_txt()
+    if not pe_place(obj, &mut prog.sections[0], arm64, &mut code, &mut ro, &mut data):
+        return new_txt()
+    for i in 0..len(prog.objects):
+        if prog.objects[i].n == 0:
+            continue
+        if not pe_read(&prog.objects[i], prog.machine, &mut prog.sections, i + 1):
+            return new_txt()
+        let refs = new_col()
+        let defs = new_col()
+        if not pe_bind(&prog.objects[i], &mut prog.sections[i + 1], exports, &prog.binding, &mut refs, &mut defs):
+            return new_txt()
+        let cleanup = prog.sections[i + 1].release
+        if cleanup != 0:
+            if release == 0:
+                release = 4096 + code.n
+                imp.add(0, &txt_of("free"), &mut code)
+            prog.sections[i + 1].used[cleanup] = release
+        if not pe_place(&prog.objects[i], &mut prog.sections[i + 1], arm64, &mut code, &mut ro, &mut data):
+            return new_txt()
+        for j in 0..refs.n:
+            let id = refs.b[j]
+            if prog.sections[0].used[id] != 0:
+                return pe_error("duplicate portable definition")
+            prog.sections[0].used[id] = prog.sections[i + 1].rva[defs.b[j]]
+    for slot in 0..len(prog.binding):
+        let id = prog.binding[slot]
+        if id != 0 and prog.sections[0].used[id] == 0:
+            return pe_error("missing portable definition")
+    let ro_at = align_to(4096 + code.n, 4096)
+    pe_align(&mut ro, 8)
+    let main_ptr = ro_at + ro.n
+    put64(&mut ro, pe_base() + prog.sections[0].rva[prog.root])
+    if arm64:
+        pe_arm64_load(&mut code, main_fixup, main_ptr)
+    else:
+        wr32(&mut code, main_fixup, main_ptr - (4096 + main_fixup + 4))
+    let data_at = align_to(ro_at + ro.n, 4096)
+    if data.n == 0:
+        data.put_byte(0)
+    let imports = imp.build(align_to(data_at + data.n, 4096), &mut code)
+    let sites = new_col()
+    if not pe_patch(obj, &mut prog.sections[0], arm64, &mut code, &mut sites, ro_at, data_at):
+        return new_txt()
+    for i in 0..len(prog.objects):
+        if prog.objects[i].n != 0 and not pe_patch(&prog.objects[i], &mut prog.sections[i + 1], arm64, &mut code, &mut sites, ro_at, data_at):
+            return new_txt()
     sites.push(main_ptr)
     let fix = pe_relocs(&sites)
     return pe_image(&code, &ro, &data, &imports, &fix, &imp)
+
+def pe_link_machine(obj: &Txt, libraries: int, machine: int) -> Txt:
+    let prog = pe_program(machine, libraries, 0, 0)
+    let exports = new_names()
+    if not pe_start(obj, &mut prog, &exports):
+        return new_txt()
+    return pe_finish(obj, &mut prog, &exports)
