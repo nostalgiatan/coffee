@@ -1,21 +1,33 @@
-# 教程:写、编译并运行第一个 Coffee 程序
+<a id="教程写编译并运行第一个-coffee-程序"></a>
 
-这篇教程带你从一个空目录开始,写一个会打印斐波那契数的程序,把它编译成可执行文件并运行,最后换一种方式生成机器码再运行一次。大约需要十分钟。
+# Write and run your first Coffee program
 
-在 Linux 上先按[构建编译器](../how-to/build-the-compiler.md) 准备 `coffee2`。查看指令和手动链接是可选步骤，需要 `objdump` 和系统的 `cc`。
+[简体中文](first-program.zh-CN.md)
 
-## 1. 写程序
+In about ten minutes, you'll write a program that prints the first ten
+Fibonacci numbers, compile it and run it. The last two steps show how to
+inspect the machine code and link the program yourself.
 
-从仓库根目录进入项目磁盘上的示例目录。
+On x86-64 or AArch64 Linux, [build the compiler](../how-to/build-the-compiler.md)
+if you don't already have `target/coffee-seed/coffee2`. Only the optional
+steps use `objdump` and a system C compiler (`cc`).
+
+<a id="1-写程序"></a>
+
+## 1. Write the program
+
+Start in the repository root. Run these commands in Bash and stay in the
+example directory for the rest of the tutorial.
 
 ```bash
 W="$PWD/target/coffee-seed"
-export PATH="$W:$PATH" TMPDIR="$W" TMP="$W" TEMP="$W"
+export TMPDIR="$W" TMP="$W" TEMP="$W" PATH="$W:$PATH"
 mkdir -p "$W/first-program"
 cd "$W/first-program"
 ```
 
-在这里创建 `hello.cf`。
+Save the following code as `hello.cf`. Keep the indentation, which tells
+Coffee where each block begins and ends.
 
 ```coffee
 from libc import write of c
@@ -33,54 +45,90 @@ def main() -> int:
     return 0
 ```
 
-第一行从 libc 导入 `write`，内置运行时也提供这个函数。`def` 定义函数，`-> int` 指定返回类型。Coffee 用缩进表示块。`0..10` 包含 0，不含 10。每轮循环用格式化字符串生成一行，再用 `write` 把 `len(line)` 个字节写入标准输出（文件描述符 1）。`main` 的返回值就是进程的退出码。
+- `def fib(n: int) -> int` defines a function that takes an integer and
+  returns an integer. For 0 and 1, `fib` returns its argument. For larger
+  inputs, it adds the two preceding Fibonacci numbers.
+- Execution starts in `main`. The range `0..10` includes 0 and stops before
+  10. On each iteration, the formatted string (`f"..."`) inserts `i` and
+  `value` into a line ending in a newline (`\n`).
+- The first line imports the C declaration of `write`. Coffee's bundled
+  runtime provides the implementation for this build. `write` sends
+  `len(line)` bytes to standard output (file descriptor 1).
 
-## 2. 编译
+<a id="2-编译"></a>
+
+## 2. Compile
 
 ```bash
-coffee2 hello.cf -o hello
+coffee2 hello.cf -j 1 -o hello
 ```
 
-没有任何输出就是成功了。目录里多了一个可执行文件 `hello`。
+The compiler generates native machine code. `-o hello` names the resulting
+executable. This command normally succeeds without printing anything.
 
-## 3. 运行
+<a id="3-运行"></a>
+
+## 3. Run
 
 ```bash
 ./hello
 ```
 
-你会看到从 `fib(0) = 0` 到 `fib(9) = 34` 的十行输出。
+You should see these ten lines.
 
-## 4. 看一眼编译器生成了什么
-
-编译器直接生成目标平台的机器码。加上 `--emit-obj`,它停在目标文件这一步:
-
-```bash
-coffee2 hello.cf --emit-obj -o hello.o
-objdump -d hello.o | head -30
+```text
+fib(0) = 0
+fib(1) = 1
+fib(2) = 1
+fib(3) = 2
+fib(4) = 3
+fib(5) = 5
+fib(6) = 8
+fib(7) = 13
+fib(8) = 21
+fib(9) = 34
 ```
 
-这里显示反汇编的开头。去掉 `| head -30` 可以查看全部指令。
+After the loop, `return 0` in `main` tells the shell the program succeeded.
 
-> 历史说明：第一代 Rust/LLVM 编译器用 `--emit-llvm` 输出以 `declare` 和函数定义为主的 `.ll` 文件。现行 `coffee2` 已移除该选项，可用 `coffee2 hello.cf --emit-ir --emit-obj -o hello.o` 查看 Coffee 自己的 IR。
+<a id="4-看一眼编译器生成了什么"></a>
 
-## 5. 自己链接
+## 4. Inspect the machine code (optional)
 
-`--emit-obj` 写出的目标文件可以自己链接:
+With `--emit-obj`, the compiler stops before linking and leaves a native
+object file, `hello.o`. Use `objdump` to see the first 30 lines of its
+disassembly.
+
+```bash
+coffee2 hello.cf -j 1 --emit-obj -o hello.o
+objdump -d hello.o | sed -n '1,30p'
+```
+
+Omit the pipe and `sed` to see all the instructions. To see Coffee's
+intermediate representation, add `--emit-ir` to the `coffee2` command
+above. The old Rust compiler's `--emit-llvm` option is no longer available.
+
+<a id="5-自己链接"></a>
+
+## 5. Link the object yourself (optional)
+
+Use the system C compiler to link `hello.o` from step 4 into a second
+executable. You can skip the `objdump` command if you only want to link it.
 
 ```bash
 cc hello.o -o hello_again -lm
 ./hello_again
 ```
 
-输出和刚才一样。`coffee2` 也可以使用自带的链接器。
+You should see the same ten lines as in step 3.
 
-## 你完成了什么
+<a id="你完成了什么"></a>
 
-你写了一个 Coffee 程序,用 `coffee2` 编译并运行了它,也看过它生成的目标文件和机器指令。
+## Next steps
 
-接下来可以:
+You've compiled and run your first Coffee program. To explore further,
+try one of these guides.
 
-- 让程序调用你自己的 C 库,见 [链接 C 库](../how-to/link-a-c-library.md)。
-- 查看 `coffee2` 的全部选项,见 [命令行参考](../reference/cli.md)。
-- 想知道语言的全部语法,见仓库根目录的 [SYNTAX.md](../../SYNTAX.md)。
+- [Call a function from your own C library](../how-to/link-a-c-library.md).
+- [Explore the compiler options](../reference/cli.md).
+- [Read the Coffee syntax reference](../../SYNTAX.md).
