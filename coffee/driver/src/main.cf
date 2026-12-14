@@ -18,6 +18,7 @@ from alias import *
 from incr import *
 from timing import *
 from static_link import *
+from pe import pe_link
 from cheader import *
 from libc import fflush, system, exit of c
 
@@ -74,7 +75,7 @@ class Cli:
     def input_dir(self) -> Txt:
         return dir_of(&self.input)
 
-    # The output path: the one given, else `<input>.o` or `a.out`.
+    # Default output follows the selected target, independently of the host.
     def out_path(self) -> Txt:
         let out = copy_txt(&self.output)
         if out.n == 0:
@@ -87,6 +88,8 @@ class Cli:
             elif self.emit_only:
                 out.put_all(&self.input)
                 out.put(".o")
+            elif target_os == os_windows():
+                out.put("a.exe")
             else:
                 out.put("a.out")
         return out
@@ -258,7 +261,7 @@ def dir_of(path: &Txt) -> Txt:
 
 def usage() -> int:
     if windows_driver():
-        say("usage: coffee2.exe input.cf (--emit-obj|--emit-cir|--emit-flat) [-o output] [-I dir] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target=x86_64-windows]\n")
+        say("usage: coffee2.exe input.cf [--emit-obj|--emit-cir|--emit-flat] [--no-cc] [-o output] [-I dir] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target=x86_64-windows]\n")
         fflush(0)
         return 2
     say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc] [-O0|-O1|-O2|-O3] [--emit-obj] [--emit-cir] [--emit-flat] [--lines file] [--incremental dir] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 -c header.h [-o output.cfc]\n")
@@ -287,8 +290,8 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     if fl.errs > 0:
         return 1
     if windows_driver():
-        if cli.static_link or cli.dynamic or not (cli.emit_only or cli.flat_only or cli.emit_cir):
-            say("error: linking is unsupported on Windows, use --emit-obj, --emit-cir or --emit-flat\n")
+        if not (cli.emit_only or cli.flat_only or cli.emit_cir) and (target_os != os_windows() or cli.scalar != 0):
+            say("error: the Windows host only links Win64 executables\n")
             return 1
         if cli.gen_cfc or cli.have_c:
             say("error: C header generation is unsupported on Windows\n")
@@ -385,7 +388,10 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             return write_output(&map_path, &map)
         return 0
     if target_os == os_windows() and cli.static_link:
-        say("error: --static has no meaning for Windows: the program is linked with the C runtime of MinGW-w64\n")
+        say("error: --static has no meaning for Windows: the program imports the Windows C runtime\n")
+        return 1
+    if target_os == os_windows() and not cli.emit_only and (cli.cache.n != 0 or target_sandbox):
+        say("error: Windows executables do not support incremental builds or sandbox mode\n")
         return 1
     if fl.static_inputs.n == 0 and not cli.emit_only and not cli.dynamic and target_os != os_windows() and not fl.needs_host and fl.static_objs_complete():
         # nothing the built-in C library lacks is imported: no `cc` needed
@@ -434,6 +440,18 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             return 1
     no_lines()
     let out = cli.out_path()
+    if target_os == os_windows() and not cli.emit_only:
+        let jit = fl.libs.is("cfjit\n")
+        let native = fl.libs.n == 0 or jit
+        if windows_driver() or use_builtin_dynamic or (native and not cli.dynamic):
+            if not native:
+                say("error: the PE linker supports libc, libm and cfjit.dll imports only\n")
+                return 1
+            let pe = pe_link(&obj, jit)
+            phase("link")
+            if pe.n == 0:
+                return 1
+            return write_output(&out, &pe)
     let obj_path = copy_txt(&out)
     if not cli.emit_only:
         obj_path.put(".o")
