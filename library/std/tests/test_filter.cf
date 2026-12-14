@@ -1,0 +1,50 @@
+from jsonl_filter import parse_filter
+from std.args import parse_cmdline
+from std.strings import contains
+from std import eprintln
+
+def rejects_filter(raw: &str, detail: &str) -> bool:
+    try:
+        let ignored = parse_filter(&parse_cmdline(raw))
+    except Error as err:
+        return contains(&err.note, detail)
+    return False
+
+def unexpected_filter(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(unexpected_filter)
+def main() -> int:
+    let default_filter = parse_filter(&parse_cmdline("filter\0"))
+    if not default_filter.matches("{\"keep\":true}") or default_filter.matches("{\"keep\":false}"):
+        return 1
+    try:
+        let ignored = default_filter.matches("{\"keep\":1}")
+        return 2
+    except Error as err:
+        if not contains(&err.note, "expected bool"):
+            return 3
+    let empty = parse_filter(&parse_cmdline("filter\0--equals\0null\0"))
+    if not empty.matches("{\"keep\":null}") or empty.matches("{\"keep\":false}"):
+        return 4
+    let negative = parse_filter(&parse_cmdline("filter\0--equals\0-1.50\0--field\0价\0"))
+    if not negative.matches("{\"价\":-15e-1}") or negative.matches("{\"价\":\"-1.5\"}"):
+        return 5
+    let s = parse_filter(&parse_cmdline("filter\0--field\0k\0--equals\0\"a\\u0062\"\0"))
+    if not s.matches("{\"k\":\"ab\"}") or s.matches("{\"k\":\"a\"}"):
+        return 6
+    let help = parse_filter(&parse_cmdline("filter\0--help\0"))
+    if not help.help or default_filter.help:
+        return 7
+    if not rejects_filter("filter\0--equals\0--help\0", "missing value for '--equals'"):
+        return 8
+    if not rejects_filter("filter\0--equals\0-1\0--equals\0-2\0", "duplicate option '--equals'"):
+        return 9
+    if not rejects_filter("filter\0--equals\0-01\0", "--equals: JSON byte 2: leading zero"):
+        return 10
+    if not rejects_filter("filter\0--equals\0{}\0", "expected scalar") or not rejects_filter("filter\0--equals\0[]\0", "expected scalar"):
+        return 11
+    if not rejects_filter("filter\0--field\0-1\0", "missing value for '--field'"):
+        return 12
+    return 0

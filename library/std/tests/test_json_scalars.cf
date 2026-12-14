@@ -1,0 +1,99 @@
+from std.json import JsonCode, JsonScalar, json_scalar, json_field_scalar
+from std.strings import contains, StringBuilder
+from std import eprintln
+
+def matches_value(expected: &JsonScalar, text: &str) -> bool raises Error:
+    let actual = json_field_scalar(text, "v")?
+    return expected.equals(&actual)
+
+def same_number(a: &str, b: &str) -> bool raises Error:
+    let x = json_scalar(a)?
+    let y = json_scalar(b)?
+    return x.equals(&y)
+
+def rejects_scalar(text: &str, code: int, detail: &str) -> bool:
+    try:
+        let ignored = json_scalar(text)
+    except Error as err:
+        return err.code == code and contains(&err.note, detail)
+    return False
+
+def rejects_field(text: &str, code: int, detail: &str) -> bool:
+    try:
+        let ignored = json_field_scalar(text, "v")
+    except Error as err:
+        return err.code == code and contains(&err.note, detail)
+    return False
+
+def unexpected_scalar(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(unexpected_scalar)
+def main() -> int:
+    let yes = json_scalar(" \ttrue\n")
+    let no = json_scalar("false")
+    let none = json_scalar("null")
+    if not matches_value(&yes, "{\"v\":true}") or matches_value(&yes, "{\"v\":\"true\"}"):
+        return 1
+    if not matches_value(&no, "{\"v\":false}") or matches_value(&no, "{\"v\":0}") or no.equals(&yes):
+        return 2
+    if not matches_value(&none, "{\"v\":null}") or matches_value(&none, "{\"v\":\"null\"}"):
+        return 3
+    let raw = "\"\\u2615\\ud83d\\ude00\\n\\\"\\u0000x\""
+    let escaped = json_scalar(&raw)
+    del raw
+    if not matches_value(&escaped, "{\"\\u0076\":\"☕😀\\n\\\"\\u0000x\",\"\\u006b\":1}"):
+        return 4
+    if matches_value(&escaped, "{\"v\":\"☕😀\\n\\\"\\u0000y\"}"):
+        return 5
+    let empty = json_scalar("\"\"")
+    if not matches_value(&empty, "{\"v\":\"\"}") or empty.equals(&none):
+        return 6
+
+    let big = json_scalar("9007199254740993")
+    if not matches_value(&big, "{\"v\":90071992547409930.0e-1}") or matches_value(&big, "{\"v\":9007199254740992}"):
+        return 7
+    if matches_value(&big, "{\"v\":\"9007199254740993\"}") or matches_value(&big, "{\"v\":9007199254740993.00000000001}"):
+        return 8
+    if not same_number("-0.00e+9999999999999999999999", "0") or same_number("-1", "1"):
+        return 9
+    if not same_number(" -0.0010200E+00004 ", "-10.2") or same_number("1.01", "1.1"):
+        return 10
+    # Carry and borrow across an exponent too large for a machine integer.
+    if not same_number("10e99999999999999999999", "1e100000000000000000000"):
+        return 11
+    if not same_number("0.1e100000000000000000000", "1e99999999999999999999"):
+        return 12
+    if not same_number("10e-100000000000000000000", "1e-99999999999999999999"):
+        return 13
+    if same_number("1e-99999999999999999999", "1e-99999999999999999998"):
+        return 14
+    let b = StringBuilder.new()
+    for i in 0..1200:
+        b.append_byte('0')
+    let zeros = b.build()
+    if not same_number(&("123" + zeros + "e-1202"), "1.23") or same_number(&("1." + zeros + "1"), "1"):
+        return 15
+
+    let syntax = int(JsonCode.Syntax)
+    let wrong = int(JsonCode.Type)
+    if not rejects_scalar("{}", wrong, "expected scalar") or not rejects_scalar(" []", wrong, "byte 1"):
+        return 16
+    if not rejects_scalar("", syntax, "expected value") or not rejects_scalar("true false", syntax, "trailing input"):
+        return 17
+    if not rejects_scalar("-01", syntax, "byte 2") or not rejects_scalar("1e+", syntax, "expected digit"):
+        return 18
+    if not rejects_scalar("\"\\ud800\"", syntax, "surrogate") or not rejects_scalar("NaN", syntax, "byte 0"):
+        return 19
+    if not rejects_field("{\"a\":{\"v\":null}}", int(JsonCode.Missing), "'v'"):
+        return 20
+    if not rejects_field("{\"v\":[]}", wrong, "'v': expected scalar") or not rejects_field("{\"v\":{}}", wrong, "'v'"):
+        return 21
+    if not rejects_field("{\"v\":1,\"\\u0076\":1}", int(JsonCode.Duplicate), "'v'"):
+        return 22
+    if not rejects_field("{\"v\":true,\"a\":[1,]}", syntax, "byte ") or not rejects_field("{\"v\":true}x", syntax, "trailing"):
+        return 23
+    if not matches_value(&yes, "{\"a\":[{},null],\"v\":true}"):
+        return 24
+    return 0

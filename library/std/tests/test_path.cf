@@ -1,4 +1,38 @@
 from std.path import path_join, basename, dirname, extension
+from std.path import is_absolute, path_normalize, relative_path
+from std.strings import StringBuilder
+
+def resolves_to_target(base: &str, target: &str) -> bool:
+    let rel = relative_path(base, target)
+    let joined = path_join(base, &rel)
+    return not is_absolute(&rel) and path_normalize(&joined) == path_normalize(target)
+
+def long_paths() -> int:
+    let raw = StringBuilder.new()
+    let clean = StringBuilder.new()
+    let parents = StringBuilder.new()
+    for i in 0..4096:
+        raw.append("//目录/./x/..")
+        clean.append("/目录")
+        if i > 0:
+            parents.append("/")
+        parents.append("..")
+    let path = raw.build()
+    let expected = clean.build()
+    if path_normalize(&path) != expected:
+        return 30
+    if relative_path(&path, "/") != parents.build():
+        return 31
+    clean.append("/.file")
+    let child = clean.build()
+    if relative_path(&path, &child) != ".file":
+        return 32
+    for i in 0..4096:
+        raw.append("/..")
+    let cancelled = raw.build()
+    if path_normalize(&cancelled) != "/":
+        return 33
+    return 0
 
 def main() -> int:
     if path_join("src///", "main.cf") != "src/main.cf" or path_join("/", "x") != "/x":
@@ -15,4 +49,42 @@ def main() -> int:
         return 6
     if extension("a.b.tar.gz") != "gz" or extension("a.") != "" or extension("") != "":
         return 7
-    return 0
+    if not is_absolute("/") or not is_absolute("//目录") or is_absolute("") or is_absolute("../x"):
+        return 8
+    if is_absolute("C:/x") or is_absolute("\\x") or path_normalize("a\\b") != "a\\b":
+        return 9
+    if path_normalize("") != "." or path_normalize("././") != "." or path_normalize("a/..") != ".":
+        return 10
+    if path_normalize("///") != "/" or path_normalize("//a/../.././..") != "/":
+        return 11
+    if path_normalize("/../../a//./b/../c///") != "/a/c":
+        return 12
+    if path_normalize("a/../../b/../../c") != "../../c" or path_normalize("../..") != "../..":
+        return 13
+    if path_normalize(".hidden///..file/./.../文件.名/") != ".hidden/..file/.../文件.名":
+        return 14
+
+    if relative_path("", ".") != "." or relative_path("/a/./b/..", "//a/") != ".":
+        return 15
+    if relative_path("/", "/a/b") != "a/b" or relative_path("/a/b", "/") != "../..":
+        return 16
+    if relative_path("a/b/c", "a/b") != ".." or relative_path("a/b", "a/b/c") != "c":
+        return 17
+    if relative_path("/a/b", "/a/bc") != "../bc" or relative_path("foo/bar", "foo/baz") != "../baz":
+        return 18
+    if relative_path("/目录//甲/./旧/..", "/目录/乙/.hidden") != "../乙/.hidden":
+        return 19
+    if relative_path("../a/b", "../a/c") != "../c" or relative_path("a", "../../a") != "../../../a":
+        return 20
+    # A different root or an unknown name below the base's leading "..".
+    if relative_path("/a", "b//./c") != "b/c" or relative_path("a", "//b/../c") != "/c":
+        return 21
+    if relative_path("../../a", "../b/./c") != "../b/c":
+        return 22
+    if not resolves_to_target("../a/b/../c", "../../a//c/./d"):
+        return 23
+    if not resolves_to_target("/../a/目录/..", "//b/.test/../文件"):
+        return 24
+    if not resolves_to_target("", "x/../a/.") or not resolves_to_target("a/b", ""):
+        return 25
+    return long_paths()

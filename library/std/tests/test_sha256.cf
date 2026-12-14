@@ -1,0 +1,46 @@
+from std.sha256 import sha256
+
+def check_a(count: int, expected: str) -> bool:
+    let data = str_alloc(count)
+    for i in 0..count:
+        str_put(data, i, 97)
+    return sha256(&data) == expected
+
+def main() -> int:
+    let empty = sha256("")
+    if len(empty) != 64 or empty != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855":
+        return 1
+    if sha256("abc") != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad":
+        return 2
+    let text = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+    if sha256(&text) != "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1":
+        return 3
+
+    # The length field needs a second block at 56 bytes.
+    if not check_a(55, "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"):
+        return 4
+    if not check_a(56, "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"):
+        return 5
+    if not check_a(63, "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34"):
+        return 6
+    if not check_a(64, "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"):
+        return 7
+    if not check_a(65, "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0"):
+        return 8
+
+    # Repeat the padding boundary after a complete block.
+    if not check_a(119, "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb"):
+        return 9
+    if not check_a(120, "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c"):
+        return 10
+
+    if sha256("a\0b\xff\x80\0") != "378fd01c34ab3d80c183bb6677e1e48202cf3d6181227edbe3324dfe745ff037":
+        return 11
+    let bytes = str_alloc(256)
+    for i in 0..256:
+        str_put(bytes, i, i)
+    if sha256(&bytes) != "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880":
+        return 12
+    if not check_a(1000000, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"):
+        return 13
+    return 0
