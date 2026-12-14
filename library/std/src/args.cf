@@ -1,5 +1,6 @@
 from mem import StrBuf
-from strings import str_slice
+from strings import str_slice, bytes_equal, starts_with, trim
+from maps import StrMap
 from fs import read_file
 
 # Linux /proc/self/cmdline has a NUL terminator for each argument, even an empty one.
@@ -17,3 +18,42 @@ def parse_cmdline(raw: &str) -> StrBuf:
 def read_args() -> StrBuf raises Error:
     let raw = read_file("/proc/self/cmdline")?
     return parse_cmdline(&raw)
+
+enum ArgCode:
+    Ok
+    Unknown
+    Duplicate
+    MissingValue
+    EmptyValue
+
+def option_listed(names: [str], name: &str) -> bool:
+    for i in 0..len(names):
+        if bytes_equal(&names[i], name):
+            return True
+    return False
+
+# Skip argv[0]. Flags map to "", valued options to the next word verbatim.
+# Options may occur once. Reject blank values and words starting with a dash.
+def parse_options(argv: &StrBuf, flags: [str], valued: [str]) -> StrMap raises Error:
+    let options = StrMap.new()
+    let i = 1
+    while i < argv.length():
+        let name = argv.get(i)
+        i += 1
+        if options.contains(&name):
+            raise Error(int(ArgCode.Duplicate), f"duplicate option '{name}'")
+        if option_listed(flags, &name):
+            options.put(&name, "")
+        elif option_listed(valued, &name):
+            if i == argv.length():
+                raise Error(int(ArgCode.MissingValue), f"missing value for '{name}'")
+            let value = argv.get(i)
+            if starts_with(&value, "-"):
+                raise Error(int(ArgCode.MissingValue), f"missing value for '{name}' before '{value}'")
+            if trim(&value) == "":
+                raise Error(int(ArgCode.EmptyValue), f"empty value for '{name}'")
+            options.put(&name, &value)
+            i += 1
+        else:
+            raise Error(int(ArgCode.Unknown), f"unknown argument '{name}'")
+    return options
