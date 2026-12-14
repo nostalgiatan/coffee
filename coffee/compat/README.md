@@ -1,7 +1,6 @@
 # coffee/compat
 
-These integration tests port cases from the Rust compiler archived at
-`rust-stage0-final`. The current tests are Coffee programs. They keep historical
+These integration tests port cases from [the last Rust compiler](https://github.com/nostalgiatan/coffee/tree/d131e6e68b458fccc5b2edc815e11f6d8ccdac38). The current tests are Coffee programs. They keep historical
 case IDs (including `::`) so failures can be traced back to the originals.
 
 ## Running the suite

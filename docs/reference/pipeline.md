@@ -1,67 +1,173 @@
-# 编译流水线参考
+<a id="编译流水线参考"></a>
 
-这里说明当前实现。并行任务的依赖、设计与验证进度见[架构演进](../architecture/README.md)。
+# Compiler pipeline reference
 
-[驱动入口](../../coffee/driver/src/main.cf) 解析参数、选择目标并组织各阶段。下表的路径相对 `coffee/`，描述从 `.cf` 到可执行文件的常规流程。`coffee2 -c header.h` 单独走 `driver/src/cheader.cf` 生成 `.cfc`。
+[简体中文](pipeline.zh-CN.md)
 
-| 阶段 | 实现 | 主要工作 |
+The [compiler driver](../../coffee/driver/src/main.cf) parses the command
+line, selects a target and coordinates the build. The table follows a
+`.cf` file through a typical native build. Paths are relative to
+`coffee/`. Header conversion takes a separate path through
+`driver/src/cheader.cf`. Run `coffee2 -c header.h` to generate a `.cfc` file.
+
+For the design, dependencies and validation of work on parallel compilation,
+see the [architecture roadmap](../architecture/README.md).
+
+| Stage | Implementation | What happens |
 |---|---|---|
-| 增量入口 | `driver/src/incr_hit.cf` | 读入入口并处理 C 选项后，`incremental_hit` 在展开前检查构建清单。命中即返回。 |
-| 导入和展开 | `driver/src/flat.cf`、`module_parse.cf`、`module_import.cf`、`module_scope.cf` | 按规范化路径收集依赖、C 声明和链接信息，保留源文件与行号映射。图完整后绑定导入名和别名。 |
-| 词法和语法 | `lexer/`、`parser/`、`ir/src/drive.cf` | `parse_flattened` 复用与展开文本一致的记号。绑定改写了文本或没有可用记号时，先分词再解析。 |
-| 改名与生成声明 | `driver/src/nested.cf`、`json_decode.cf`、`ir/src/drive.cf` | `specialize_calls` 直接修改嵌套类的名字记号和 JSON 调用节点。编译时用 `append_items` 只解析新增的解码器，`--emit-flat` 则按源码顺序写出替换后的文本。 |
-| 名字解析 | `sema/` | 登记模块和用户 C 声明，检查作用域、名字和未使用变量等。 |
-| 类型 | `types/` | 声明和检查类型，生成表达式类型及存储信息。建立当前模块的顶层函数索引，与降低阶段共用。 |
-| 所有权 | `own/` | 结合语法树和类型信息检查移动、借用、作用域出口和引用寿命。在同一趟遍历中记录直接取址，供 IR 生成复用。 |
-| IR 生成 | `ir/src/drive.cf`、`lower.cf` | `prepare_ast` 在同一棵树上完成名字、类型和所有权检查，汇总诊断。`lower_prepared` 将整程序或指定单元转换为带块参数的 SSA，处理泛型实例以及释放、克隆函数。 |
-| 优化 | `ir/src/opt.cf`、`opt_*.cf`、`modopt.cf` | 逐单元优化从本地函数出发，沿调用、析构和克隆边选择外部候选。按调用关系做内联、逃逸分析和私有存储消除，在向量化前尝试整数矩阵乘的四列融合。默认 `-O1`，可用 `-O0` 对照。 |
-| 机器码与目标文件 | `ir/src/target.cf`、`gen*.cf`、`asm*.cf`、`elf.cf`、`coff.cf` | 生成机器码和重定位信息。Linux 的 x86-64、AArch64 和 RV64 输出 ELF64 对象，x86-64 Windows 输出 COFF。 |
-| 运行时与链接 | `driver/src/static_link.cf`、`ld/`、`rt/` | 内置静态链接器可对标记了 `.cf_gc1` 的对象压实可达数据。其他对象保守保留数据。外部链接器遵循其自身规则。 |
+| Incremental build check | `driver/src/incr_hit.cf` | After reading the entry file and processing C options, `incremental_hit` checks the build manifest. A hit ends the build before import expansion. |
+| Import expansion | `driver/src/flat.cf`, `module_parse.cf`, `module_import.cf`, `module_scope.cf` | The driver collects dependencies by normalized path, gathers C declarations and linker inputs, and maps lines back to their source files. Once the graph is complete, it binds imported names and aliases. |
+| Lexing and parsing | `lexer/`, `parser/`, `ir/src/drive.cf` | `parse_flattened` reuses tokens that match the expanded text, including tokens whose positions the driver could adjust after renaming. If the token stream is missing or stale, it lexes the text before parsing. |
+| Renaming and generated declarations | `driver/src/nested.cf`, `json_decode.cf`, `ir/src/drive.cf` | `specialize_calls` updates name tokens for nested classes and rewrites JSON calls in the syntax tree. During compilation, `append_items` parses just the new decoders. For `--emit-flat`, the driver applies edits in source order and writes the resulting text. |
+| Name resolution | `sema/` | The front end registers the module and user-supplied C declarations, checks scopes and names, and reports unused variables. |
+| Type checking | `types/` | The type checker declares and checks types, records expression types and storage requirements, and indexes the module's top-level functions for use during lowering. |
+| Ownership | `own/` | Using the tree and type information, the ownership checker tracks moves, borrows, scope exits and reference lifetimes. In the same pass it records which values have their addresses taken directly. |
+| IR generation | `ir/src/drive.cf`, `lower.cf` | `prepare_ast` runs name, type and ownership checks on the same tree and collects diagnostics. `lower_prepared` uses the address information to lower the program or a selected unit into SSA form with block parameters. It also handles generic instances and generates drop and clone functions. |
+| Optimization | `ir/src/opt.cf`, `opt_*.cf`, `modopt.cf` | For each unit, the optimizer starts at local functions and follows calls, drops and clones to find candidates in other units. It uses the call graph for inlining, escape analysis and private storage elimination. Before vectorization it tries to fuse four columns of an integer matrix product. The default is `-O1`. Use `-O0` for comparison. |
+| Machine code and object files | `ir/src/target.cf`, `gen*.cf`, `asm*.cf`, `elf.cf`, `coff.cf` | The backend emits machine code and relocations in ELF64 objects for x86-64, AArch64 and RV64 Linux, or COFF objects for x86-64 Windows. |
+| Runtime and linking | `driver/src/static_link.cf`, `ld/`, `rt/` | For objects marked with `.cf_gc1`, the built-in static linker can discard unreachable data and compact the rest. It keeps all data from unmarked objects. External linkers apply their own rules. |
 
-常规后端的整程序和对象输出走 `build_ast`，CIR 走 `build_cir_ast`，增量构建走 `build_incremental`。三条路径都接收驱动处理过的 `Ast`。前两条按需追加数字格式化代码，CIR 还追加最小运行时，均只扫描新增段。增量构建单独编译和缓存运行时对象。
+Three build paths take the abstract syntax tree (`Ast`) prepared by the
+driver. Whole-program native builds and object output use `build_ast`.
+CIR output uses `build_cir_ast`. Both append number formatting helpers as
+needed and scan only the added text. For Linux targets, CIR also includes
+the minimal runtime. Incremental builds use `build_incremental`, which
+compiles and caches runtime objects separately.
 
-## 实验目标的两种 ELF 输出
+<a id="实验目标的两种-elf-输出"></a>
 
-[实验目标](../architecture/targets.md) `loongarch64-linux`、`ppc64le-linux` 和 `mips64el-linux` 在导入展开和调用特化后进入 [`scalar_program`](../../coffee/driver/src/scalar.cf)。它通过 `module_ast` 完成检查、降低和优化，验证每个保留函数的 SSA。两条路径共用栈帧布局和参数搬运，均在函数内回填分支。
+## ELF executables and objects for experimental targets
 
-- 默认直接生成静态 `ET_EXEC`。入口桩调用无参 `main`，再以其结果退出。驱动在模块内解析并回填所有直接调用，支持递归，拒绝外部调用。
-- `--emit-obj` 改由 [`scalar_object.cf`](../../coffee/driver/src/scalar_object.cf) 写出 `ET_REL`。每个保留的直接调用都有一条重定位，包括同一对象内的调用。有 `main` 才生成 `_start`。库可省略入口。对象中所有函数的参数和结果限于 `I64`，外部调用只接受用户 `.cfc` 中的定参声明，参数和返回值均须为 64 位整数。驱动写入并回读对象后返回。
+After import expansion and call specialization, the
+[experimental targets](../architecture/targets.md) `loongarch64-linux`,
+`ppc64le-linux` and `mips64el-linux` use
+[`scalar_program`](../../coffee/driver/src/scalar.cf). It calls `module_ast`
+to check, lower and optimize the program, then verifies the SSA form of
+each retained function. Both output modes share the stack frame layout
+and argument handling. Each resolves branches within individual functions.
 
-[跨对象验收](../architecture/scalar-objects.md)另用 LLD 静态链接两个 Coffee 对象，再由 QEMU 运行。驱动不调用 LLD，也未接入 Coffee 链接器、运行时、JIT 或沙盒。
+- **Static executable (`ET_EXEC`).** This is the default. The entry
+  stub calls `def main() -> int` and uses the return value as the exit
+  status. The driver patches all direct calls within the module, including
+  recursive calls. External calls fail compilation.
+- **Relocatable object (`ET_REL`).** With `--emit-obj`,
+  [`scalar_object.cf`](../../coffee/driver/src/scalar_object.cf) emits a
+  relocation for every remaining direct call, including calls within the
+  same object. The driver emits `_start` only when the module defines
+  `main`. A library can omit both. All function parameters and results
+  must use `I64`. External calls require a fixed-arity declaration in a
+  user-supplied `.cfc` file with 64-bit integer arguments and a 64-bit
+  integer result. The driver writes the object and reads it back to check
+  its contents before returning.
 
-## 增量构建复用了什么
+The [cross-object tests](../architecture/scalar-objects.md) use LLD to
+link two Coffee objects statically and QEMU to run the executable. The
+driver leaves linking and execution to the caller. These targets have
+no integration with Coffee's linker, runtime, JIT or sandbox.
 
-用 `--incremental 目录` 构建可执行文件时，驱动分别检查以下记录。
+<a id="增量构建复用了什么"></a>
 
-| 记录 | 命中条件与作用 |
+## What incremental builds reuse
+
+When you build an executable with `--incremental DIR`, the driver checks
+the records in `DIR`. A manifest hit skips the rest of the pipeline.
+On a miss, the driver can still reuse individual results.
+
+| Record | What the driver checks and reuses |
 |---|---|
-| `build.manifest` | 仅适用于不依赖外部库、由内置链接器完成的静态构建。核对编译器内容、工作目录、完整参数、源文件、此前搜索失败的候选路径、对象及配套记录和可执行输出。命中时跳过展开、解析、对象键计算和链接。 |
-| `.imports` | 按文件路径查找，以编译器和源码摘要校验。只复用顶层导入记号，重新搜索路径并绑定名字。只需对最后一个候选导入行之前及该行分词，前缀异常时回退到整文件扫描。 |
-| `tokens-N` | [完整展开段](../../coffee/driver/INCREMENTAL.md#分段记号)按编译器和段内原文校验相对记号位置。跨段词法状态不明确时回退到整文扫描。 |
-| `bindings` | [模块绑定](../../coffee/driver/src/module_binding.cf)核对导入与声明，复用未变段的声明位置和可重放的别名替换。 |
-| `suites` | [增量解析](../../coffee/driver/src/incr_parse.cf)保留完整主记号流和函数头，在非调试构建中尝试省略未变的长正文。 |
-| `ownership` | [增量前端](../../coffee/driver/src/incr_own.cf)核对声明、正文和传递调用关系，恢复未变函数的返回借用来源。不能证明可复用时重新检查，按需重建整树。 |
-| `.o`、`.key`、`.rt` | `driver/src/incr.cf` 按单元核对对象键、对象内容和运行时标志。只有需要重编的单元进入后端，`-j` 可并行处理这些单元。 |
-| `build.relink` | 所有对象相同时复用已验证的静态输出。一个对象的存活代码变化时尝试[回放布局](../../coffee/ld/src/relink.cf)，无法验证就完整链接。 |
+| `build.manifest` | Only a built-in static link with no external libraries qualifies. The compiler binary, working directory, full argument list, source files, objects, associated records and executable must match. Previously unreadable search candidates must still be unreadable. A hit skips expansion, parsing, object key computation and linking. |
+| `.imports` | The driver looks up each source path and checks compiler and source digests. It reuses top-level import tokens, repeats the path search and binds names again. To rebuild the index, it lexes through the last possible import line. If that fails, it scans the whole file. |
+| `tokens-N` | For each [complete segment of expanded source](../../coffee/driver/INCREMENTAL.md#分段记号), the driver checks the compiler, segment bytes and relative token positions. If lexical state might cross a boundary, it scans the entire expanded source. |
+| `bindings` | After checking imports and declarations, the [module binder](../../coffee/driver/src/module_binding.cf) reuses declaration positions in unchanged segments and replays valid alias substitutions. |
+| `suites` | The [incremental parser](../../coffee/driver/src/incr_parse.cf) retains the full primary token stream and function headers. In non-debug builds it can skip parsing long function bodies in unchanged files. |
+| `ownership` | The [incremental front end](../../coffee/driver/src/incr_own.cf) checks declarations, bodies and transitive calls to recover the origins of borrows returned by unchanged functions. If it cannot establish that reuse is safe, it repeats the checks and rebuilds the full tree as needed. |
+| `.o`, `.key`, `.rt` | `driver/src/incr.cf` checks each unit's object key, object contents and runtime flag. Only units that need recompiling reach the backend. Use `-j` to compile those units in parallel. |
+| `build.relink` | If all objects are identical, the driver reuses the verified static executable. If only live code in one object changed, it tries to [reuse the previous layout](../../coffee/ld/src/relink.cf). If verification fails, it performs a full link. |
 
-原生整编加 `--time` 时，`rename` 包含首次解析与特化。缩进的 `sema`、`types`、`own`、`lower`、`optimize`、`codegen`、`encode` 分别计量作用域检查、类型检查、所有权求解、降低、模块优化、生成机器码及编码对象。它们均计入 `object`，不要重复相加。`sema` 还包含准备格式化函数和提升局部类，`link` 包含写盘和静态运行时编译。单独生成对象时没有链接阶段。
+**Reading `--time`.** In a whole-program native build, `rename` includes
+the initial parse and call specialization. The indented timings break
+down `object`. Adding them to `object` would count that time twice.
 
-增量构建中，`cache hit` 对应整次构建复用，`modules`、`bindings`、`parser`、`ownership` 和 `incremental` 分别报告各自的复用量。静态输出复用和布局回放单列。动态链接、外部库链接及 `--emit-ir` 等额外输出不走清单捷径。详见[增量编译](../../coffee/driver/INCREMENTAL.md)。
+| Timing | Work included |
+|---|---|
+| `sema` | Prepare formatting helpers, hoist local classes and check scopes. |
+| `types`, `own` | Check types and solve ownership constraints, respectively. |
+| `lower`, `optimize` | Lower the program to IR and optimize the module. |
+| `codegen`, `encode` | Generate machine code and encode the object file. |
 
-[Tea](tea.md#本地依赖与-tea-deps) 将本地依赖展开成有序的 `-I` 参数。[tea build 和 tea run](tea.md#tea-build-和-tea-run) 每次都调用驱动，默认传 `--incremental`，加 `--whole` 改为整程序编译。`tea jit` 用 `.cir.inputs` 单独校验编译命令、工作目录、编译器、候选源码和 CIR 内容。`cfjit --cache` 另行复用机器码映像 `.cim`。
+On Linux, `link` includes writing files to disk. For static builds it
+also includes compiling the runtime. With `--emit-obj` the build stops
+before linking.
 
-## 从哪里观察各阶段
+In an incremental build, `cache hit` means the entire build was reused.
+The `modules` and `bindings` lines count reused import indexes and
+bindings. Look for skipped function bodies under `parser`, reused borrow
+information under `ownership` and reused objects under `incremental`.
+Separate messages report reuse of a static executable or its layout.
+Dynamic linking, external libraries and extra output such as `--emit-ir`
+bypass the manifest check. See
+[incremental compilation](../../coffee/driver/INCREMENTAL.md) for details.
 
-- `--emit-flat` 写出驱动改写后的源码，适合排查导入和名字冲突。普通 Coffee 导入如 `from math_util import twice`，C 导入如 `from libc import write of c`。后续诊断能映射时使用原文件位置。批量检查到 parser、sema、types 或 own 可用 [corpus](../../coffee/driver/tools/corpus.md)。
-- `--verify` 打开 IR 验证，`tea test` 编译测试文件时会加它。`--emit-ir` 用于查看文本 IR。详见 [IR 参考](ir.md)。
-- `--emit-cir` 输出 [CIR 模块](ir-object.md)，加 `-g` 同时写出旁边的 `.map`。它交给 `cfjit` 生成和运行机器码，跳过常规目标文件链接。除运行 `main` 外，`cfjit --worker` 支持指定入口、0–8 个 i64 参数、i64 或 void 返回值和可选超时。`cfjit --worker --sandbox` 也能按名调用，关闭访客标准流、拒绝宿主导入，可用 `--mem=N` 限制堆。
-- `--emit-obj` 停在目标文件。Win64 的普通 `main` 和导出的 `c def` 都保存非易失寄存器。由 MinGW-w64 将 COFF 链接成 PE，Windows 目标拒绝 `--static`。
-- 在支持运行时的 Linux 目标上，若导入只需要内置运行时且外部库有相应对象或归档，驱动自动尝试静态链接。显式 `--static` 要求静态链接成功。动态链接与跨目标条件见[链接 C 库](../how-to/link-a-c-library.md)。
+**Tea and the JIT.** [Tea](tea.md#local-dependencies-and-tea-deps) turns
+local dependencies into an ordered list of `-I` arguments. On Linux,
+[`tea build` and `tea run`](tea.md#tea-build-and-tea-run) invoke the driver
+every time and pass `--incremental` by default. Use `--whole` for a
+whole-program build. Separately, `tea jit` uses `.cir.inputs` to check
+the compiler command, working directory, compiler binary, candidate
+source files and CIR contents. `cfjit --cache` reuses a machine code
+image stored in a `.cim` file.
 
-## 规则与目标
+<a id="从哪里观察各阶段"></a>
 
-- [类型规则](../../coffee/types/RULES.md)、[存储表](../../coffee/types/STORAGE.md)、[所有权与借用](../../coffee/own/RULES.md)
-- [x86-64](x86-backend.md)、[aarch64](aarch64-backend.md)、[riscv64](riscv64-backend.md)、[Windows](windows-backend.md)
-- [命令行](cli.md)、[构建编译器](../how-to/build-the-compiler.md)、[运行测试](../how-to/run-the-tests.md)
+## Inspect the pipeline
 
-第一代 Rust/LLVM 编译器要求导入关系为树，驱动和 tea 曾按顺序显式列出共享模块。现行自举编译器在驱动中处理模块依赖，已移除 LLVM 文本后端。历史背景见[自举说明](../explanation/stage0.md)。
+- **Expanded source.** Use `--emit-flat` to investigate imports and name
+  conflicts. For example, after `from math_util import twice`, look for
+  the renamed definition of `twice` and its call sites. A C import such
+  as `from libc import write of c` remains visible in the expanded text.
+  Later diagnostics point back to the original source where possible.
+  To check multiple files through
+  `parser`, `sema`, `types` or `own`, use
+  [`corpus`](../../coffee/driver/tools/corpus.md).
+- **Intermediate representation.** Use `--verify` to check the IR before
+  native code generation. `tea test` enables this check when compiling
+  test files. Use `--emit-ir` to print the [textual IR](ir.md).
+- **JIT execution.** Use `--emit-cir` to write a [CIR module](ir-object.md).
+  Add `-g` to write a `.map` file alongside it. `cfjit` generates and
+  runs machine code without the native object link step. It runs `main`
+  by default. With `cfjit --worker` you can name an entry point, pass
+  zero to eight `i64` arguments, specify an `i64` or `void` result and
+  set an optional timeout. On Linux, `cfjit --worker --sandbox` supports
+  named calls, closes the guest's standard streams and rejects host
+  imports. Use `--mem=N` to limit the heap.
+- **Object files and Windows linking.** Use `--emit-obj` to stop at the
+  object file. On Win64, both ordinary `main` functions and exported
+  `c def` functions preserve nonvolatile registers. For supported imports,
+  Coffee's built-in linker turns COFF into PE by default. When targeting
+  Windows from Linux, `--dynamic` selects MinGW-w64. Windows targets
+  reject `--static`.
+- **Linux linking.** On targets with runtime support, the driver tries a
+  static link automatically when the built-in runtime covers the required
+  C functions and object files or archives are available for any external
+  libraries. Use `--static` to require a successful static link. See
+  [Link a C library](../how-to/link-a-c-library.md) for dynamic linking
+  and cross-compilation requirements.
+
+<a id="规则与目标"></a>
+
+## Rules and targets
+
+- [Type rules](../../coffee/types/RULES.md),
+  [storage table](../../coffee/types/STORAGE.md) and
+  [ownership and borrowing](../../coffee/own/RULES.md)
+- [x86-64](x86-backend.md), [AArch64](aarch64-backend.md),
+  [RISC-V 64](riscv64-backend.md) and [Windows](windows-backend.md)
+- [Command-line options](cli.md),
+  [build the compiler](../how-to/build-the-compiler.md) and
+  [run the tests](../how-to/run-the-tests.md)
+
+The original Rust/LLVM compiler required a tree of imports. The driver
+and Tea listed shared modules explicitly in order. The self-hosting
+driver now resolves module dependencies, and Coffee has retired the
+textual LLVM backend. See the [bootstrapping notes](../explanation/stage0.md)
+for the history.

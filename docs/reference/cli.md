@@ -1,124 +1,379 @@
-# 命令行参考:`coffee2`
+<a id="命令行参考coffee2"></a>
 
-```
-coffee2 input.cf [-o output] [-I dir] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-flat|--emit-cir] [--emit-ir] [--have-c] [--lines file] [--stats] [--lint-perf] [--incremental dir] [-j n] [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time] [--pic] [--target=TARGET]
+# `coffee2` command-line reference
+
+[简体中文](cli.zh-CN.md)
+
+`coffee2` compiles a program from one entry file. Use `-I` to add module
+search paths. For a local project, [Tea](tea.md) reads the include
+directories from `coffee.toml`. Coffee doesn't fetch remote packages.
+
+```text
+coffee2 input.cf [-o output] [-I dir|path/name.cfc]... [-O0|-O1|-O2|-O3]
+                 [--emit-obj|--emit-flat|--emit-cir] [--emit-ir] [--have-c]
+                 [--lines file] [--stats] [--lint-perf] [--incremental dir] [-j n]
+                 [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time]
+                 [--pic] [--target=TARGET] [--sandbox] [--strength=N]
 coffee2 -c header.h [-o output.cfc]
 ```
 
-`coffee2` 从一个入口编译程序。[tea](tea.md) 读取 `coffee.toml` 管理本地项目。外部模块通过 `-I` 或项目中的 include 目录查找。目前没有远程包管理。
+This reference assumes a Linux host. The [Windows preview](../../coffee/platform/windows/README.md)
+produces a Win64 executable by default. It also supports `--emit-obj`,
+`--emit-cir`, `--emit-flat`, `-I dir`, `--verify` and `-j 1`. Incremental
+builds, C header conversion and parallel compilation require a Linux host.
 
-下表以 Linux 宿主为准。[Windows 预览版](../../coffee/platform/windows/README.md)默认生成 Win64 EXE，可选 `--emit-obj`、`--emit-cir` 或 `--emit-flat`。支持 `-I 目录`、`--verify` 和 `-j 1`，暂不提供增量构建、头文件转换和多进程并行。
+<a id="选项"></a>
 
-## 选项
+## Options
 
-| 选项 | 含义 |
+### Input and output
+
+| Option | Effect |
 |---|---|
-| `input.cf` | 源文件。必须有且只有一个。 |
-| `-o output` | 输出路径。省略时见下表。 |
-| `-I path/name.cfc` | 绑定指定模块的 C 声明及同目录的 `name.o` 或 `libname.a`，对象优先。只适用于常规 Linux 内置静态链接。 |
-| `-I dir` | 增加一个模块搜索目录和 `.cfc` 搜索目录,可重复。 |
-| `--pic` | 目标文件给共享库用:不是 `c def` 的符号都是隐藏可见性,链接器因此可以在共享对象里解析对它们的引用。默认不开,开了才改目标文件。 |
-| `--target=名字` | 选择[代码生成目标](#代码生成目标)。默认读取编译器自身的 ELF 头，识别 Linux x86-64、AArch64 或 RV64。 |
-| `--sandbox` | 启用沙盒代码生成。执行沙盒模块见 [cfjit](../../coffee/jit/README.md)。 |
-| `-O0` | 关闭 IR 优化器。 |
-| `-O1` `-O2` `-O3` | 打开 IR 优化器。默认 `-O1`。 |
-| `--strength=N` | (调试用)N 是 0 到 7 的一位数,按位选循环优化:1 乘积强度削弱,2 地址强度削弱,4 常量线程化;覆盖目标的默认值。 |
-| `--emit-obj` | 写出 `.o` 后停止,不链接。 |
-| `-c` (`--gen-cfc`) | 输入是 C 头文件(`.h`),写出 `.cfc`:每个函数声明一行 `c def`。输出默认是 `<头文件去掉扩展名>.cfc`,`-o` 指定别的。不编译。类型对应:`char`/`short`/`int` 是 `int(1)+`/`int(2)+`/`int(4)+`,`unsigned` 加上写成 `-`,`long`/`long long`/`size_t`/`ssize_t` 是 `int`(`unsigned long` 是 `int(8)-`),`float` 是 `float(4)`,`double` 是 `float`,`_Bool` 是 `bool`,`const char *` 参数是 `str`、结果是 `object`(和 `library/cfc/libc.cfc` 一样),`void *`、别的指针、函数指针、数组参数是 `object`,`...` 是 `args: object`,`enum` 是 `int(4)+`,`struct`/`union`(含 `typedef` 出来的名字)是 `type 名: object`,指向它的指针写成这个名字。写不出的(按值的结构体、`long double`)变成 `# skipped` 注释,`static` 函数不输出。头文件是当文本读的:不预处理、不跟 `#include`、不展开宏。 |
-| `--have-c` | 编译前,为输入文件里带函数体的 `c def` 写 `<输入去掉.cf>.h`(没有就只给出警告)。`int` 写成 `long long`,`int(4)+` 是 `int`,`int(N)-` 是对应的 `unsigned`,`float` 是 `double`,`str` 是 `const char*`,`object` 是 `void*`,`type X: object` 声明的名字是 `X*`(头文件里有 `typedef struct X X;`)。只看输入文件本身,不看它导入的模块;类不导出。 |
-| `--lines file` | 把每个函数里"某段机器码从哪一行源码开始"的表写到 `file`：`F 函数名`，然后每行 `L 函数内偏移 文件:行`。只在单文件编译（不带 `--incremental`）时给出；运行时库里的代码标 `(runtime)`。配合 `-g`（符号表）和 `driver/tools/cfline.sh exe file 地址` 把地址换成 `函数+偏移 文件:行`。 |
-| `--emit-flat` | 写出模块展开和源码改写后的单文件文本。 |
-| `--emit-cir` | 输出可供 `cfjit` 加载的 [CIR](ir-object.md)，加 `-g` 会另写 `.map`。 |
-| `--emit-ir` | 打印文本 IR，便于检查生成的指令。 |
-| `--incremental dir` | 在本地目录保存构建清单、导入索引、借用摘要和逐文件对象。清单命中可直接复用静态可执行文件。见[增量缓存](#增量缓存)。 |
-| `-j n` | 增量构建里同时编译 `n` 个文件(进程,共享前端的结果);默认是在线的处理器数,最多 16。产物和 `-j 1` 逐字节相同。 |
-| `--dynamic` | 强制用 `cc` 链接。 |
-| `--no-cc` | Windows 目标强制使用内置 PE 链接器，无法解析的外部导入会报错。x86-64 Linux 上由 `cfld` 动态链接(`PT_INTERP`、`DT_NEEDED`、导入桩和 GOT、`BIND_NOW`、复制重定位),可用 glibc 和 `.so`。机器上没有 `cc` 时不加这个选项也自动如此。 |
-| `--stats` | 编译后在标准输出打印一张表:代码量最大的 30 个函数,每个函数的字节数、IR 指令数、基本块数、循环数、load/store/调用/分配数、陷阱数(越界和除零检查)、放进栈帧的值的个数、保存的寄存器数、栈帧大小,最后是合计。只统计程序本身,不含链接进来的运行库。`--incremental` 下不可用。 |
-| `--lint-perf` | 编译后在标准输出打印性能和无意义行为的发现,每条是 `文件:行: perf\|pointless: in '函数': 说明`:循环里分配或 memcpy(每次迭代复制字符串/聚合)、循环里除以循环不变量、同一地址紧接着 load 两次、只写不读的变量、分配后只释放没用过的块、与 0 相加或乘 1、值与自身比较、栈帧里的值超过 16 个(寄存器压力)。用法见 [如何找热点和无意义的代码](../how-to/find-hot-spots.md)。 |
-| `-g` | 输出文件保留符号表(函数和数据的名字、大小、地址)和节头,gdb、perf 能显示名字,并生成 DWARF(版本 4):每个函数一个子程序、一段行号序列、`.debug_frame` 调用帧信息(所以断在函数第一条指令也能 `bt`),gdb 能按源码行下断点、单步、`bt` 显示 `文件:行`,valgrind/callgrind 的报告里有 `文件:行`。文件名是各 `.cf` 源文件(相对路径加编译时的 `PWD`),不是展开后的文本。变量和类型:每个参数和局部变量放在栈帧里,`info args`、`info locals`、`print x`、`print *p`、`ptype` 可用(任何 `-O` 级别都一样,代价是变量不再进寄存器,所以 `-g` 的代码比不带 `-g` 的慢);类的变量显示为指向结构体的指针,`&类` 与类变量是同一个指针,`str` 显示为字符串,`buf`/切片/元组显示为结构体,带 payload 的 enum 显示为 `tag` 加各变体的字段(只有 `tag` 所指的变体有值)。`--static`:DWARF 由自带的链接器生成。`--dynamic`(`cc` 链接):链接后用可执行文件自己的符号表补 DWARF,有变量。`--incremental`:每个文件的目标文件带行号表,链接后补 DWARF,只有行号和回溯,没有变量(各文件分开编译,类型编号不一致)。JIT 见 `cfjit --gdb`。不给 `-g` 时输出没有符号表也没有节头(`--static`),用 `cc` 链接时加 `-s`。 |
-| `--verify` | 常规后端在翻译每个函数前运行 IR 验证器，默认关闭，`tea test` 会开启。实验标量目标始终验证保留的每个函数。 |
-| `--align` | 每个函数从 16 字节边界开始(`tea` 的发布构建加这个)。不给时函数紧挨着放,文件更小。 |
-| `--static` | 实验标量目标默认直接写静态 ELF，`--static` 不能与 `--emit-obj` 同用。常规 Linux 目标把程序与 `rt/src/min.cf` 里用 Coffee 写的 C 库（`malloc`、`calloc`、`free`、`memcpy`、`strlen`、`strdup`、`strcmp`、`open`、`read`、`write`、`close`、`remove`、`access`、`getcwd`、`chmod`、`fork`、`waitpid`、`system`、`clock_gettime`、`exit` 等）通过内置链接器静态链接，可与 `--incremental` 一起使用。没有可用静态定义的符号（如 `printf`）会报 `undefined symbol`。 |
-| `--time` | 按阶段报告墙钟毫秒。原生整编中缩进的七行细分 `object`，统计总耗时只加外层。增量构建报告复用量和逐文件耗时，多进程时合计为 `units`。 |
+| `input.cf` | Compile exactly one entry file and its imports. |
+| `-o output` | Set the output path. See [default output names](#default-output-names). |
+| `-I dir` | Search this directory for Coffee modules and `.cfc` files. Repeat to add more directories. |
+| `-I path/name.cfc` | Bind the C declarations for `name` to `name.o` or `libname.a` in the same directory. The object takes precedence. Requires the built-in static linker on a standard Linux target. |
+| `--emit-obj` | Write a native object file and stop before linking. |
+| `--emit-flat` | Write one source file after expanding imports and rewriting the source. |
+| `--emit-cir` | Write a [CIR module](ir-object.md) for `cfjit`. Add `-g` to write a separate `.map` file. |
+| `--emit-ir` | Print the intermediate representation (IR) so you can inspect the generated instructions. |
+| `-c`, `--gen-cfc` | [Convert a C header to Coffee declarations](#import-a-c-header) and stop. |
+| `--have-c` | [Export C declarations](#export-a-c-header) for functions defined in the entry file before compiling it. |
 
-## 代码生成目标
+### Code generation and linking
 
-| `--target=` 名称 | 产物与用法 |
+| Option | Effect |
 |---|---|
-| `x86_64-linux`、`aarch64-linux`、`riscv64-linux` | 可省略 `-linux`。`--emit-obj` 生成 ELF 对象，`--static` 链接可执行文件。交叉运行见 [AArch64](aarch64-backend.md) 和 [RV64](riscv64-backend.md)。 |
-| `riscv64-linux-rva22`、`riscv64-linux-rva23` | RVA22 启用 Zba、Zbb，RVA23 另启用向量扩展。 |
-| `x86_64-windows`（也可写 `x86_64-windows-gnu`） | [Windows 目标](windows-backend.md) 使用 Win64 调用约定，默认内置链接单个 Coffee COFF 对象。Linux 交叉构建可加 `--dynamic` 使用 MinGW-w64。 |
-| `x86_64-linux-ms` | 在 ELF 中测试 Win64 调用约定。 |
-| `loongarch64-linux`、`ppc64le-linux`、`mips64el-linux` | [实验标量目标](../architecture/targets.md) 须写全名。默认生成静态 ELF64 可执行文件，`--emit-obj` 生成[受限的 ELF64 对象](../architecture/scalar-objects.md)。 |
+| `--target=TARGET` | Select a [code generation target](#code-generation-targets). By default, the Linux driver reads its own ELF header to identify x86-64, AArch64 or RV64. |
+| `-O0` | Disable the IR optimizer. |
+| `-O1`, `-O2`, `-O3` | Enable the same IR optimizations. The default is `-O1`. |
+| `--strength=N` | Override loop optimizations for debugging. Use a single digit from 0 to 7. Add 1 for product strength reduction, 2 for address strength reduction and 4 for constant threading. Put this option after `--target`, which resets the mask. |
+| `--align` | Align each function to a 16-byte boundary. Tea enables this for release builds. Omitting it lets the compiler pack functions more tightly. |
+| `--pic` | Prepare an object for a shared library. On ELF, hide symbols other than `c def` exports so the linker can resolve references within the shared object. Off by default. |
+| `--sandbox` | Generate sandboxed code. See [cfjit](../../coffee/jit/README.md) for how to run a sandboxed module. |
+| `--verify` | Check each function's IR before generating machine code. Standard backends skip this check by default. `tea test` enables it. Experimental scalar backends always verify every retained function. |
+| `--static` | Require a static executable. Standard Linux targets use the [built-in linker and runtime](#linking-on-linux) and support `--incremental`. Experimental scalar targets write a static executable directly and reject `--static` with `--emit-obj`. |
+| `--dynamic` | Skip automatic static linking. The driver normally invokes `cc`. For a Windows target on Linux, it invokes MinGW-w64. |
+| `--no-cc` | Use Coffee's dynamic linker on x86-64 Linux. For Windows targets, require the built-in PE linker, which reports an error if it can't resolve an import. |
 
-### 实验标量目标
+### Build and inspection options
 
-默认直接生成 `ET_EXEC`，`--static` 可省略。程序需要无参 `main`，支持循环、模块内直接调用和递归，拒绝跨对象调用。可用 `--emit-ir` 查看 SSA，
-或用 `--emit-flat` 只输出展开源码。以下命令适用于满足[指令和栈槽限制](../architecture/targets.md#从-ssa-生成-elf)的程序。
+| Option | Effect |
+|---|---|
+| `--incremental dir` | Save the build manifest, import indexes, borrow summaries and per-file objects in a local [incremental cache](#incremental-cache). A manifest hit can reuse the entire static executable. |
+| `-j n` | Compile up to `n` files at a time in an incremental build. Worker processes share the front end's results. The default is the number of online processors, with a limit of 16 workers. Output is byte-for-byte identical to `-j 1`. |
+| `-g` | Keep symbols and generate [debug information](#debug-information). |
+| `--lines file` | Write a [source line table](#map-addresses-to-source-lines) for a non-incremental native build. |
+| `--stats` | Print [code size and instruction counts](#compiler-reports) for the 30 largest functions and totals for the whole program. |
+| `--lint-perf` | Report [potential performance problems and redundant operations](#compiler-reports). |
+| `--time` | Report elapsed wall time in milliseconds for each build phase. |
+
+### Import a C header
+
+`coffee2 -c header.h` writes `header.cfc` beside the input. Use `-o` to
+choose another path. The driver reads the header as plain text. It skips
+preprocessing, including macro expansion and `#include` files.
+
+Each supported function declaration becomes one `c def` line. The driver
+omits `static` functions and marks unsupported declarations with a
+`# skipped` comment. Examples include functions that pass a structure by
+value or use `long double`.
+
+| C declaration | Coffee equivalent |
+|---|---|
+| `char`, `short`, `int` | `int(1)+`, `int(2)+`, `int(4)+`, respectively. Unsigned versions use the `-` suffix. |
+| `long`, `long long`, `size_t`, `ssize_t` | `int` |
+| `unsigned long`, `unsigned long long` | `int(8)-` |
+| `float`, `double` | `float(4)`, `float`, respectively |
+| `_Bool` | `bool` |
+| `char *` or `const char *` | `str` for a parameter (including `char[]`) and `object` for a return value, as in [libc.cfc](../../library/cfc/libc.cfc) |
+| `struct` or `union`, including a `typedef` name | `type Name: object`. A pointer to the type becomes `Name`. |
+| `void *`, other pointers and function pointers | `object`. Array parameters follow the corresponding pointer rules. |
+| `...` | `args: object` |
+| `enum` | `int(4)+` |
+
+### Export a C header
+
+`coffee2 input.cf --have-c` writes `input.h` before compilation. Only
+`c def` functions with bodies in `input.cf` qualify. The driver skips
+classes and imported modules. If it finds no qualifying functions, it
+prints a warning and continues without writing a header.
+
+| Coffee type | C type |
+|---|---|
+| `int` | `long long` |
+| `int(4)+` | `int` |
+| `int(N)-` | The unsigned integer type of the same width |
+| `float` | `double` |
+| `str` | `const char*` |
+| `object` | `void*` |
+| `X` declared with `type X: object` | `X*`. The header also declares `typedef struct X X;` |
+
+### Map addresses to source lines
+
+Build with `-g --lines file` to keep the symbol table and write a line
+table. Each `F function` record starts a function. Its `L offset file:line`
+records give the byte offset from the start of the function where each
+source line's machine code begins. The driver skips instructions it can't
+map to a source file, including generated runtime code.
+
+From the repository root, run
+`coffee/driver/tools/cfline.sh exe file address` with a hexadecimal code
+address such as `0x401008`. The script prints `function+offset file:line`
+or `?` for an unknown source location.
+
+### Compiler reports
+
+For a native build without `--incremental`, both `--stats` and
+`--lint-perf` write to standard output after code generation.
+
+- `--stats` ranks functions by machine code size in bytes. Each row counts
+  IR instructions, basic blocks, loops, loads, stores, calls, allocations,
+  traps (bounds and division-by-zero checks), values in the stack frame
+  (`spills`) and saved registers. The last numeric column gives the frame
+  size in bytes. Totals cover all program functions and exclude the
+  runtime linked in later.
+- `--lint-perf` prints findings in the form
+  `file:line: perf: in 'function': message` or
+  `file:line: pointless: in 'function': message`. It flags allocations,
+  `memcpy` calls that copy strings or aggregates, and division by a
+  loop-invariant value inside loops. It also detects consecutive loads
+  from the same address, variables written but never read, allocations
+  freed without use, adding zero, multiplying by one and comparing a value
+  with itself. More than 16 values in the stack frame can signal register
+  pressure. See [Find hot spots and redundant code](../how-to/find-hot-spots.md).
+
+In a whole-program native build, the seven indented rows in `--time`
+break down the `object` phase. Sum only the outer rows for the total.
+Incremental builds report how many files the compiler reused. With one
+worker, the driver sums the per-file times by phase. With multiple
+workers, `units` gives the elapsed time for their combined work.
+
+### Debug information
+
+For Linux executables, `-g` keeps the section headers and a symbol table
+with names, sizes and addresses for functions and data. GDB and `perf`
+can then show symbol names. Without `-g`, the built-in static linker
+omits both tables and the driver passes `-s` when linking with `cc`.
+
+DWARF 4 records each function as a subprogram with a line number sequence
+and call frame information in `.debug_frame`. GDB can set breakpoints by
+source line, step through the source and show `file:line` in a backtrace
+(`bt`), even at the first instruction of a function. Valgrind and
+Callgrind can also report source locations. Paths refer to the original
+`.cf` files. Relative paths use the build's working directory.
+
+| Build | How the driver generates debug information |
+|---|---|
+| `--static` | The built-in linker generates DWARF, including variables for whole-program builds. |
+| `--dynamic` with `cc` | The driver uses the executable's symbol table to add DWARF after linking, including variables for whole-program builds. |
+| `--incremental` | Each object carries a line table. The linked program supports line numbers and backtraces. Variable information is unavailable because type IDs are local to each file. |
+| JIT | Use `cfjit --gdb`. |
+
+In a whole-program debug build, parameters and local variables occupy
+stack slots at every optimization level. This can slow down the program.
+In GDB, use `info args`, `info locals`, `print x`, `print *p` and `ptype`
+to inspect them.
+
+- A class variable appears as a pointer to a structure. A reference to
+  the class (`&Class`) uses the same pointer.
+- A `str` appears as a string. Buffers (`buf`), slices and tuples appear
+  as structures.
+- An enum with a payload shows a `tag` and the fields of each variant.
+  Only the fields of the variant selected by `tag` are valid.
+
+<a id="代码生成目标"></a>
+
+## Code generation targets
+
+| `--target=` value | Output and usage |
+|---|---|
+| `x86_64-linux`, `aarch64-linux`, `riscv64-linux` | The `-linux` suffix is optional. Use `--emit-obj` for ELF objects and `--static` for static executables. See the cross-compilation guides for [AArch64](aarch64-backend.md) and [RV64](riscv64-backend.md). |
+| `riscv64-linux-rva22`, `riscv64-linux-rva23` | RVA22 enables Zba and Zbb. RVA23 also enables the vector extension. |
+| `x86_64-windows`, `x86_64-windows-gnu` | The [Windows target](windows-backend.md) uses the Win64 calling convention. The built-in PE linker links a single Coffee COFF object by default. On Linux, use `--dynamic` to cross-link with MinGW-w64. |
+| `x86_64-linux-ms` | Test the Win64 calling convention in an ELF object. |
+| `loongarch64-linux`, `ppc64le-linux`, `mips64el-linux` | These [experimental scalar targets](../architecture/targets.md) require the full name. They produce static ELF64 executables by default. Use `--emit-obj` for [restricted ELF64 objects](../architecture/scalar-objects.md). |
+
+<a id="实验标量目标"></a>
+
+### Experimental scalar targets
+
+By default, the driver writes a static executable (`ET_EXEC`) directly.
+`--static` is optional. Define a `main` function with no arguments. You can
+use loops, direct calls within the module and recursion. Calls across
+object files require separate compilation.
+
+Use `--emit-ir` to inspect the static single assignment (SSA) form or
+`--emit-flat` to stop after expanding the source. For a program within the
+[instruction and stack slot limits](../architecture/targets.md#从-ssa-生成-elf),
+compile and run it under QEMU as follows.
 
 ```bash
 coffee2 input.cf --target=loongarch64-linux -O1 --emit-ir -j 1 -o app
 qemu-loongarch64 ./app
 ```
 
-用 `--emit-obj` 分别编译[示例中的调用方和库](../architecture/scalar-objects.md#如何分开编译)。驱动写出小端 ELF64 `ET_REL` 后停止，省略 `-o` 时输出名保留输入扩展名，如 `client.cf.o`。
+To compile the [example client and library](../architecture/scalar-objects.md#如何分开编译)
+separately, use `--emit-obj`. The driver stops after writing a little-endian
+ELF64 relocatable object (`ET_REL`). Without `-o`, it keeps the input
+extension in the output name, as in `client.cf.o`.
 
 ```bash
 coffee2 client.cf --target=loongarch64-linux --emit-obj --verify -O0 -j 1 -o client.o
 coffee2 calc.cf   --target=loongarch64-linux --emit-obj --verify -O0 -j 1 -o calc.o
 ```
 
-- 调用方用 `from calc import twice of c` 读取用户 `calc.cfc` 中的 `c def` 声明。参数个数须固定，每个参数和返回值都须为 64 位整数。普通 Coffee 导入会把实现展开到同一模块。
-- 对象至少定义一个函数，所有函数的 IR 参数和返回值都须为 `I64`。若定义 `main`，它必须无参。不接受全局数据、内置库调用、`cf_syscall` 或可变参数。库可省略 `main`。有 `main` 的对象会定义保留符号 `_start`，链接时只放入一份。
-- 驱动不链接这些对象。示例另用 LLD 静态链接两个 Coffee 对象以独立核对结果，编译器不依赖 LLVM。链接器只按符号名解析，声明须与另一对象的定义匹配。
+- The client uses `from calc import twice of c` to read the `c def`
+  declaration in your `calc.cfc`. Each external function must take a fixed
+  number of 64-bit integers and return a 64-bit integer. An ordinary
+  Coffee import expands the implementation into the same module.
+- Each object must define at least one function. All parameters and
+  results must have IR type `I64`. Global data, built-in library calls,
+  `cf_syscall` and variadic functions are unsupported.
+- A library may omit `main`. An object with a zero-argument `main` also
+  defines the reserved symbol `_start`. Link exactly one such object.
+- Use a separate linker for these objects. The example uses LLD to
+  verify the static link independently. Coffee itself has no LLVM
+  dependency. The linker resolves symbols by name alone, so make sure
+  each declaration matches its definition in the other object.
 
-三个实验目标均拒绝 `--emit-cir`、`--incremental`、`--dynamic`、`--no-cc`、`--pic`、`--sandbox`、`-g`、`--lines`、`--stats`、`--lint-perf`、`-c`（`--gen-cfc`）、`--have-c` 和显式静态库绑定 `-I 路径/库名.cfc`。查找声明可用 `-I 目录`。`--emit-obj` 还拒绝 `--static`、`--emit-flat`、`--align` 和生效的非零 `--strength` 设置。
+All three targets reject `--emit-cir`, `--incremental`, `--dynamic`,
+`--no-cc`, `--pic`, `--sandbox`, `-g`, `--lines`, `--stats`, `--lint-perf`,
+`-c` (`--gen-cfc`), `--have-c` and explicit static bindings such as
+`-I path/name.cfc`. You can use `-I dir` to find declarations.
+`--emit-obj` also rejects `--static`, `--emit-flat`, `--align` and any
+nonzero `--strength` mask still in effect.
 
-## 增量缓存
+<a id="增量缓存"></a>
 
-`--incremental dir` 对可复用的内置静态链接在展开依赖前检查 `dir/build.manifest`。
-自动选择静态链接也适用。编译器内容、工作目录、原始命令行、全部源码、曾经查找失败的路径、
-缓存对象及记录和可执行文件都通过校验时，驱动直接返回，跳过展开、解析、对象键计算和链接。
-`--time` 会显示 `cache hit`。比较两次构建时应保持参数及顺序一致，包括 `-j`、`-o` 和 `--time`。
+## Incremental cache
 
-清单未命中时，驱动重查模块搜索路径，按需复用 `.imports` 导入索引、`bindings` 声明位置和改名记录。非调试构建还可通过 `suites` 省略未变的长函数正文。
-声明环境稳定时，驱动可以从 `ownership` 恢复未变函数的返回借用来源。可能携带引用的正文改变时，沿调用关系重查。摘要缺失或损坏时检查全部正文。`--time` 单列检查、复用和来源求解的函数数。
-对象键决定哪些文件需要重新生成机器码。内置静态链接可在对象字节相同时沿用输出，也可在只有一个对象的代码变化且布局验证通过时局部更新。动态链接、外部库和额外输出等限制见
-[增量编译与模块导入缓存](../../coffee/driver/INCREMENTAL.md)。
+For eligible builds, `--incremental dir` checks `dir/build.manifest`
+before expanding dependencies. This applies to both explicit and automatic
+static links with the built-in linker.
 
-## 默认输出
+To reproduce a cache hit, run the same command in the same directory.
+Keep all arguments in the same order, including `-j`, `-o` and `--time`.
+The driver checks the compiler binary, working directory, command line,
+all source files, cached objects and records, and the executable. Every
+path that failed an earlier lookup must still be unreadable. If all
+checks pass, the driver skips expansion, parsing, object key computation
+and linking. With `--time`, you'll see `cache hit`.
 
-| 选项 | 没有 `-o` 时 |
+On a miss, the driver can still reuse earlier work.
+
+1. It searches for modules again and reuses `.imports` indexes and
+   `bindings` records for declaration locations and renames. In builds
+   without `-g`, the `suites` cache can also skip parsing long, unchanged
+   function bodies.
+2. If declarations are stable, the `ownership` cache can restore the
+   sources of borrows returned by unchanged functions. When a changed
+   body may carry references, the driver follows the call graph to
+   recheck affected functions. Missing or corrupt summaries trigger a
+   full check. With `--time`, the driver counts functions checked, reused
+   and analyzed to infer borrow sources.
+3. Object keys determine which files need new machine code. The built-in
+   static linker can reuse the executable if the object bytes match.
+   If only one object's code changes and the layout checks pass, the
+   linker can update just that part of the executable.
+
+See [Incremental compilation and module import caching](../../coffee/driver/INCREMENTAL.md)
+for restrictions on dynamic linking, external libraries and extra outputs.
+
+<a id="默认输出"></a>
+
+## Default output names
+
+| Mode | Output without `-o` |
 |---|---|
-| 无 | Windows 目标用 `a.exe`，其他目标用 `a.out` |
+| Executable | `a.exe` for Windows targets, `a.out` otherwise |
 | `--emit-obj` | `<input>.o` |
 | `--emit-flat` | `<input>.flat` |
 | `--emit-cir` | `<input>.cir` |
+| `-c`, `--gen-cfc` | `header.h` becomes `header.cfc` |
 
-## 模块与 C 库
+The three `--emit-*` modes in the table append a suffix to the full input
+path. For example, `--emit-obj` turns `input.cf` into `input.cf.o`.
 
-导入的 Coffee 模块先在源文件所在目录找,再依次在各 `-I` 目录找。模块文本放在导入它的文件前面,每个模块只放一次,移除 `from … import …` 和 `import … as …` 行，保留 C 导入 `from … import … of c`。
+<a id="模块与-c-库"></a>
 
-显式传入 `-I 路径/库名.cfc` 时，声明优先于目录查找。声明的静态输入都参与链接，依赖方要排在被依赖方之前。[Tea](../../coffee/tea/NATIVE_DEPS.md) 可以按原生依赖图生成这一组参数。
+## Modules and C libraries
 
-libc 和 libm 的签名内置在编译器里。其他 C 库要有 `<库名>.cfc`,在源文件目录、其 `lib/`、`-I` 目录或其 `lib/` 里。链接命令带上找到它的目录的 `-L` 和 rpath,以及 `-l<库名>`。
+For a Coffee import, the driver searches the importing file's directory
+first, then the `-I` directories in command-line order. It inserts each
+module once, before the file that imports it. It removes
+`from … import …` and `import … as …` lines and keeps C imports such as
+`from … import … of c`.
 
-## 退出码
+The compiler includes signatures for libc and libm. For other C libraries,
+it looks for `<name>.cfc` in the source directory, then the `-I`
+directories, then the `lib/` subdirectories of those locations. When
+linking with `cc`, the driver adds the directory containing the declaration
+file to the library search path (`-L`) and runtime search path (rpath).
+It requests the library with `-l<name>`.
 
-| 值 | 含义 |
+An explicit `-I path/name.cfc` binding takes precedence over directory
+searches. The driver links all explicitly bound static inputs in the
+order given. List each library before the libraries it depends on.
+[Tea](../../coffee/tea/NATIVE_DEPS.md) can generate these arguments from
+the native dependency graph.
+
+### Linking on Linux
+
+On x86-64, AArch64 and RV64 Linux, the driver tries the built-in static
+linker when the bundled runtime and any `<name>.o` or `lib<name>.a` files
+alongside the `.cfc` files cover the imports. Otherwise, it normally
+invokes `cc`.
+
+The [bundled C library](../../coffee/rt/src/min.cf) is written in Coffee.
+It provides `malloc`, `calloc`, `free`, `memcpy`, `strlen`, `strdup`,
+`strcmp`, `open`, `read`, `write`, `close`, `remove`, `access`, `getcwd`,
+`chmod`, `fork`, `waitpid`, `system`, `clock_gettime` and `exit`, among
+others. A forced static link also supports a limited `printf` for integer,
+character and string arguments. With `--static`, a missing definition
+such as `sqrt` from libm produces an `undefined symbol` error.
+
+On x86-64 Linux, `--no-cc` selects the built-in dynamic linker from
+`cfld`. The driver also uses it when a dynamic link is needed and `cc`
+is unavailable. It supports glibc and shared libraries (`.so`) through
+`PT_INTERP`, `DT_NEEDED`, import stubs, the global offset table (GOT),
+`BIND_NOW` and copy relocations.
+
+[Experimental scalar targets](#experimental-scalar-targets) bypass
+automatic linking and write executables or relocatable objects directly.
+
+<a id="退出码"></a>
+
+## Exit codes
+
+| Code | Meaning |
 |---|---|
-| 0 | 成功 |
-| 1 | 前端报错、不能翻译的函数、链接失败 |
-| 2 | 命令行用法错误 |
+| 0 | Success |
+| 1 | Compilation failed, a function couldn't be translated, or the driver couldn't read, write or link a file. |
+| 2 | Invalid command-line usage |
 
-## 限制
+<a id="限制"></a>
 
-- Linux 驱动从 `/proc/self/cmdline` 读取参数。Windows 驱动从宽字符命令行读取参数，转换为 UTF-8，拒绝 ASCII 控制字符。
-- 机器码目标与宿主支持不同,见[平台现状](../explanation/status.md)。
-- 前端诊断优先显示原文件与行号，例如 `lib/part.cf:2: scope error E200`。可定位时附源码、指示符和从 1 起算的字节列号，常见错误附修复提示。无法恢复原列时标记展开列号。详见[诊断示例](../../coffee/driver/DIAGNOSTICS.md)。
-- 常规 Linux 目标在内置 C 库和随 `.cfc` 提供的 `<库>.o` 或 `lib<库>.a` 能满足导入时，默认使用内置静态链接器。其余情况通常调用 `cc`。x86-64 上没有 `cc` 或加 `--no-cc` 时可由内置链接器动态链接。[实验标量目标](#实验标量目标)直接写出可执行文件或可重定位对象，不参与上述自动链接。
+## Limitations
 
-## 相关
+- The Linux driver reads arguments from `/proc/self/cmdline`. The Windows
+  driver converts the wide-character command line to UTF-8 and rejects
+  ASCII control characters.
+- Host support and code generation support differ. See
+  [platform support](../explanation/status.md) for the combinations you
+  can build and run.
+- Front-end diagnostics use the original file and line whenever possible,
+  as in `lib/part.cf:2: scope error E200`. When the driver can locate the
+  error, it shows the source, a marker and a one-based byte column.
+  Common errors include a suggested fix. If the driver can't recover the
+  original column, it labels the column in the expanded source. See
+  [diagnostic examples](../../coffee/driver/DIAGNOSTICS.md).
 
-- 操作步骤:[构建编译器](../how-to/build-the-compiler.md)、[链接 C 库](../how-to/link-a-c-library.md)、[生成机器码](../how-to/emit-machine-code.md)
+<a id="相关"></a>
+
+## Related guides
+
+- [Build the compiler](../how-to/build-the-compiler.md)
+- [Link a C library](../how-to/link-a-c-library.md)
+- [Generate machine code](../how-to/emit-machine-code.md)

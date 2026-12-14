@@ -8,6 +8,28 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Extended CI · 2026-12-14
+
+The [manual workflow](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) passed all five jobs.
+Each native platform completed 128 waves of 32 local connections, with
+full response bodies checked in reverse order. The Linux x86-64 JIT
+also passed one million hot calls and 1,000 cycles each of unload,
+replacement, failed replacement with rollback, and close. The native
+AArch64 run confirmed the static runtime fix described below.
+
+| Platform | Responses verified | Elapsed time for all waves |
+|---|---:|---:|
+| Linux x86-64 | 4,096 | 407,884 µs |
+| Linux ARM64 | 4,096 | 251,448 µs |
+| Windows x86-64 | 4,096 | 682,468 µs |
+
+Runner hardware and system load differ. Use these figures as a record of
+one successful run. They do not establish a performance ranking.
+The x86-64 Linux job also measured 0.98 s and 0.96 s for the bootstrap
+generations, 1.28 s for a cold incremental build and 0.12 s each for
+the edit and restore. Keep these hosted results separate from the
+[local baseline](../explanation/performance.md).
+
 ## Release and stress coverage · 2026-12-14
 
 The [v0.10.0 release](https://github.com/nostalgiatan/coffee/actions/runs/49186196182)

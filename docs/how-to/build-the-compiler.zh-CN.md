@@ -45,9 +45,9 @@ coffee/driver/tools/build-from-seed.sh "$W"
 
 ## 第一代(Rust)
 
-第一代 Rust 编译器的最后一个版本保存在标签 `rust-stage0-final`。当时的构建命令是 `cargo build --release`，需要 LLVM 21.1。最初的种子由它引导出来，日常构建直接使用仓库里的种子。
+第一代 Rust 编译器的最后一个版本见[存档源码](https://github.com/nostalgiatan/coffee/tree/d131e6e68b458fccc5b2edc815e11f6d8ccdac38)。当时的构建命令是 `cargo build --release`，需要 LLVM 21.1。最初的种子由它引导出来，日常构建直接使用仓库里的种子。
 
 ## 相关
 
-- [编译器命令行选项](../reference/cli.md)
-- [为什么用固定点检查自举](../explanation/stage0.md)
+- [编译器命令行选项](../reference/cli.zh-CN.md)
+- [为什么用固定点检查自举](../explanation/stage0.zh-CN.md)

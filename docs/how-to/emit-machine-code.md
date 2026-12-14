@@ -1,52 +1,95 @@
-# 如何生成目标文件和检查机器码
+<a id="如何生成目标文件和检查机器码"></a>
 
-先按[构建指南](build-the-compiler.md) 将 `target/coffee-seed` 加入 `PATH`。下面以 Linux 本机的 `prog.cf` 为例，默认目标由运行中的编译器决定。
+# Generate object files and inspect machine code
 
-## 直接生成可执行文件
+[简体中文](emit-machine-code.zh-CN.md)
+
+Follow the [build guide](build-the-compiler.md) to add `target/coffee-seed`
+to your `PATH`. Run the commands below on Linux in the directory containing
+`prog.cf`. You can use the [first program](../tutorials/first-program.md)
+saved as `prog.cf`. By default, `coffee2` reads its own ELF header to
+select the target architecture.
+
+<a id="直接生成可执行文件"></a>
+
+## Build and run an executable
 
 ```bash
-coffee2 prog.cf -o prog
+coffee2 prog.cf -j 1 -o prog
 ./prog
 ```
 
-## 只生成目标文件
+When Coffee's bundled runtime and any static libraries cover the program's
+imports, the driver tries the built-in linker, `cfld`. You can request
+static linking with `--static`. If the program also qualifies for automatic
+static linking, the driver can still fall back to dynamic linking on failure.
+See [Call a function from a C library](link-a-c-library.md) for details.
+
+<a id="只生成目标文件"></a>
+
+## Stop after generating an object file
 
 ```bash
-coffee2 prog.cf --emit-obj -o prog.o
+coffee2 prog.cf -j 1 --emit-obj -o prog.o
 ```
 
-不给 `-o` 时,输出文件叫 `prog.cf.o`。
+`--emit-obj` skips linking. If you omit `-o prog.o`, the compiler appends
+`.o` to the full source filename, giving you `prog.cf.o`.
 
-Linux 本机也可用系统工具链自行链接普通目标文件。
+On Linux, you can link the native object yourself with the system C
+compiler. This command links the math library and writes the executable
+to `prog`.
 
 ```bash
 cc prog.o -o prog -lm
 ```
 
-直接构建时，满足内置运行时条件的程序会自动尝试内置链接器 `cfld`。显式 `--static` 可避免回退到系统工具链。调用其他 C 库时见[链接 C 库](link-a-c-library.md)。
+<a id="交叉生成"></a>
 
-## 交叉生成
+## Cross-compile for another target
 
-以下三个命令分别生成 aarch64 Linux 对象、riscv64 Linux 静态程序和 Windows COFF 对象。运行跨架构程序需要对应机器或模拟器，链接 Windows 程序需要 MinGW-w64。
+These commands produce an AArch64 Linux object file, a static RISC-V
+Linux executable and a Windows x86-64 COFF object file, in that order.
 
 ```bash
-coffee2 prog.cf --target=aarch64-linux --emit-obj -o prog.a64.o
-coffee2 prog.cf --target=riscv64-linux --static -o prog.rv64
-coffee2 prog.cf --target=x86_64-windows --emit-obj -o prog.obj
+coffee2 prog.cf -j 1 --target=aarch64-linux --emit-obj -o prog.a64.o
+coffee2 prog.cf -j 1 --target=riscv64-linux --static -o prog.rv64
+coffee2 prog.cf -j 1 --target=x86_64-windows --emit-obj -o prog.obj
 ```
 
-## 检查生成的指令
+Run `prog.rv64` on a 64-bit RISC-V Linux system or under an emulator.
+To build a Windows executable directly, replace `--emit-obj -o prog.obj`
+in the last command with `-o prog.exe`. Coffee uses its built-in PE linker
+for supported imports. Add `--dynamic` to use MinGW-w64 on Linux.
+
+<a id="检查生成的指令"></a>
+
+## Inspect the instructions
 
 ```bash
 objdump -dr prog.o
 ```
 
-## 调试
+`-d` disassembles the code. `-r` shows relocations alongside the
+instructions so you can see which symbols the linker needs to resolve.
 
-- 出现 `machine code: N functions could not be translated` 时，先看前面的 `no machine code for function` 定位函数，再用 `--emit-ir --verify --emit-obj` 检查进入后端的 IR。
-- 想知道某个问题是不是后端造成的,把同一个程序用 `-O0` 编译,对比有没有优化器时的结果。
+<a id="调试"></a>
 
-## 相关
+## Troubleshoot code generation
 
-- 后端约定与限制见 [x86-64](../reference/x86-backend.md)、[aarch64](../reference/aarch64-backend.md)、[riscv64](../reference/riscv64-backend.md) 和 [Windows](../reference/windows-backend.md)。
-- 设计取舍:[后端的取舍](../explanation/backend-choices.md)
+- If you see `machine code: N functions could not be translated`, look
+  for the earlier `no machine code for function` message to identify the
+  function. Recompile with `--emit-ir --verify --emit-obj` to print and
+  check the intermediate representation (IR) that reaches the backend.
+- To see whether optimization affects the problem, compile the same
+  source with `-O0` to disable IR optimization. Compare the result with
+  the default build.
+
+<a id="相关"></a>
+
+## Related reading
+
+- Check target conventions and limits for [x86-64](../reference/x86-backend.md),
+  [AArch64](../reference/aarch64-backend.md), [RISC-V](../reference/riscv64-backend.md)
+  and [Windows](../reference/windows-backend.md).
+- Read about the [backend design trade-offs](../explanation/backend-choices.md).

@@ -84,7 +84,7 @@
 
 ## 第一代(Rust)有而现在没有的
 
-第一代已归档(标签 `rust-stage0-final`,说明在 `docs/explanation/stage0.md`)。要不要补回来,各自决定:
+第一代已归档([存档源码](https://github.com/nostalgiatan/coffee/tree/d131e6e68b458fccc5b2edc815e11f6d8ccdac38),说明在 `docs/explanation/stage0.md`)。要不要补回来,各自决定:
 
 - [x] 从 `.h` 生成 `.cfc`(`coffee2 -c header.h`):`coffee/driver/src/cheader.cf`,自己读头文件的文本,不用 libclang;结构体当不透明的 `type X: object`,按值的结构体、`long double` 写成注释跳过,不读 `.c`,不展开宏、不跟 `#include`
 - [x] [本地 C 静态库依赖图](tea/NATIVE_DEPS.md)按使用者在前的顺序链接，测试缓存检查实际对象或归档

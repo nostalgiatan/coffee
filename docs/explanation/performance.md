@@ -29,6 +29,14 @@ One run took 1.52 s and 1.45 s for the two generations, 1.96 s cold,
 127 of 128 objects. This is a local sample. For comparisons, keep the CPU,
 inputs and compiler flags fixed, repeat runs and report the median and spread.
 
+### Comparing older snapshots
+
+The measurements below name commits from the original release history.
+Fetch the preserved [v0.10.0 release](https://github.com/nostalgiatan/coffee/releases/tag/v0.10.0)
+with `git fetch origin tag v0.10.0` if a historical revision is missing.
+For example, `c6c7000` in the release and `e7b5f04` on master have identical
+source trees. Use a full clone for historical comparisons.
+
 ## Sparse module rewrites · 2026-12-14
 
 The [driver](../../coffee/driver/src/module_binding.cf) stores just the replacement

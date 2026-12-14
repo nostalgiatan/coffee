@@ -79,7 +79,7 @@ itself.
 
 ## First-generation compiler (Rust)
 
-The first seeds came from the Rust compiler, archived at `rust-stage0-final`.
+The first seeds came from [the last Rust compiler](https://github.com/nostalgiatan/coffee/tree/d131e6e68b458fccc5b2edc815e11f6d8ccdac38).
 Its historical build command was `cargo build --release` with LLVM 21.1.
 Current builds start from the committed seeds.
 

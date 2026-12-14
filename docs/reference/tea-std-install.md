@@ -1,10 +1,23 @@
-# 本地安装 Coffee 标准库
+<a id="本地安装-coffee-标准库"></a>
 
-`tea std install --from PATH --to PATH/std` 将一份本地标准库复制到指定的新包目录。两个参数都必填，顺序可交换。命令只打印建议的依赖配置，保留源包和项目的 `coffee.toml`，不访问网络或写入全局目录。
+# Install the Coffee standard library locally
 
-## 在独立项目中使用
+[简体中文](tea-std-install.zh-CN.md)
 
-先将支持此命令的 `tea` 和配套的 `coffee2` 放入 `PATH`。从 Coffee 源码根目录开始，以下示例使用新的 `work/hello` 目录。
+Use `tea std install --from PATH --to PATH/std` to copy a local standard
+library into a new package directory. Supply both options in either order.
+Tea prints the dependency entry to add to your project and leaves both
+the source package and your project's `coffee.toml` unchanged. Tea runs
+offline and writes no files to a global package directory.
+
+<a id="在独立项目中使用"></a>
+
+## Use the library in a standalone project
+
+Put `tea` and the matching `coffee2` on your `PATH`. Make sure your
+version of Tea supports `std install`. Start in the Coffee repository
+root. The commands below create `work/hello`, which must be a new
+directory. Stay there for the rest of the example.
 
 ```sh
 STD="$PWD/library/std"
@@ -15,7 +28,8 @@ mkdir src tests
 tea std install --from "$STD" --to vendor/std
 ```
 
-在新项目的 `coffee.toml` 中声明依赖。对于已有项目，只需将 `std` 一行加进已有的 `[dependencies]`，避免重复声明。
+Create `coffee.toml` in the new project. If your project already has a
+`[dependencies]` section, add just the `std` entry to that section.
 
 ```toml
 [package]
@@ -25,7 +39,7 @@ name = "hello"
 std = "vendor/std"
 ```
 
-将入口保存为 `src/main.cf`。
+Save the program as `src/main.cf`.
 
 ```coffee
 from std import println
@@ -36,7 +50,7 @@ def main() -> int:
     return 0
 ```
 
-将测试保存为 `tests/number.cf`。
+Save the test as `tests/number.cf`.
 
 ```coffee
 from std.numbers import format_int
@@ -47,6 +61,9 @@ def main() -> int:
     return 1
 ```
 
+Check the dependency path, lock the dependency, then build and test the
+project.
+
 ```sh
 tea deps
 tea lock
@@ -56,21 +73,86 @@ tea build --locked -O1 -j 1
 tea test --locked -j 1 tests/number.cf
 ```
 
-预期 `tea deps` 列出 `std -> vendor/std/src`，程序打印 `42`，测试通过。此时编译和测试只需要项目内的副本。[锁文件](tea.md#tea-lock)记录标准库清单和源码的内容摘要。无需设置额外的 `-I`。如项目本身配置了其他搜索目录，仍按 [Tea 本地依赖规则](tea.md#本地依赖与-tea-deps) 处理优先级和同名包冲突。
+`tea deps` should list `std -> vendor/std/src`. The program should print
+`42` and the test should pass. The [lockfile](tea.md#tea-lock) records
+content digests for the library's manifest and source files.
 
-## 路径和内容
+Builds and tests now use the copy in your project. You can omit `-I`.
+If you have other search directories, see the
+[local dependency rules](tea.md#local-dependencies-and-tea-deps) for
+search order and package name conflicts.
 
-- `--from` 指向包含 `coffee.toml` 和 `src/` 的包根目录。清单须声明 `[package]` 下的 `name = "std"`，且 `src/std.cf` 须为非空普通文件。命令拒绝其他普通包依赖，以免搬移后相对路径指向不同的包。标准库自己的测试依赖和 include 配置保留在清单中，不作为项目依赖展开。
-- `--to` 是最终包目录，可用 `std` 或 `vendor/std`。Tea 向依赖目录追加 `/src`，编译器按 `std/src` 识别标准库，因此末级目录须叫 `std`。缺失的父目录会自动创建。目标不能在源包内，也不能通过缺失目录再用 `..` 返回。
-- 安装参数支持绝对路径和相对当前工作目录的路径。命令行使用可打印 ASCII，以短横线开头的相对路径前加 `./`。目标路径需能写入 Tea 的双引号字符串，可含空格、单引号和井号，不可含双引号或反斜杠。依赖路径相对声明它的清单解析。从其他目录安装时，应据此调整清单中的相对路径。
-- 按原始字节复制包根的 `coffee.toml` 及 `src/` 下的 `.cf` 和 `.cfc` 文件，保留目录结构，跳过每一层的 `target` 和 `.git`。源码目录最多向下 64 层。拒绝路径组件、清单和所遍历源码树中的符号链接，拒绝 FIFO 等特殊文件。包根下的示例、测试、文档和构建产物不参与安装。
+<a id="路径和内容"></a>
 
-## 防覆盖和失败处理
+## Paths and package contents
 
-安装先在内存中读取并检查源文件，再在目标父目录中新建私有暂存目录，通过 Linux `renameat2(RENAME_NOREPLACE)` 发布。已存在的文件、空目录、非空目录和悬空链接都会阻止发布。更新时请选择另一个新路径，例如 `vendor/v2/std`，验证后再切换项目中的依赖声明。
+**Source.** Point `--from` at the package root containing `coffee.toml`
+and `src/`. The manifest must declare `name = "std"` under `[package]`,
+and `src/std.cf` must be a nonempty regular file. Leave `[dependencies]`
+empty or omit it. Tea rejects regular dependencies because a relative path
+could resolve to a different package after the copy. The library's test
+dependencies and include paths stay in its manifest and apply only to the
+library's own project.
 
-返回码 `0` 表示安装成功，`2` 表示参数或目标路径格式错误，`1` 表示包校验或文件操作失败。普通失败会尝试清理本次暂存内容，新建的父目录可能保留。强制终止可能留下 `.tea-std-<进程号>`。使用稳定的本地目录，安装期间避免并发修改源文件或替换目录。安装只检查包结构，实际可编译性由项目构建和测试验证。
+**Destination.** Give `--to` the full package path, such as `std` or
+`vendor/std`. The last component must be `std`. Tea appends `/src` to
+dependency paths, and the compiler recognizes the library by the `std/src`
+suffix. Choose a destination outside the source package. Tea creates
+missing parent directories and rejects a path that uses `..` after a
+missing directory.
 
-需要支持 `statx` 和上述禁止覆盖重命名操作的 Linux 环境及文件系统。可复现范围为同一份稳定输入的文件路径和内容，不保留时间戳、权限或所有权，不记录版本或下载来源。
+**Path syntax.** Both options accept absolute paths and paths relative to
+the current working directory. Use printable ASCII. If a relative path
+starts with a hyphen, prefix it with `./`. Tea rejects paths containing
+`://`. The destination must fit in a double-quoted Tea string. Spaces,
+apostrophes and `#` are valid. Double quotes and backslashes are invalid.
 
-[命令实现](../../coffee/tea/src/cmd_std.cf) · [文件操作](../../coffee/tea/src/std_files.cf) · [独立项目测试](../../coffee/tea/tests/test_std_install.cf) · [边界测试](../../coffee/tea/tests/test_std_install_edges.cf)
+Tea resolves a relative dependency path from the directory containing
+the manifest that declares it. If you run the installer from another
+directory, adjust the printed path before adding it to `coffee.toml`.
+
+**Files copied.** Tea copies the root `coffee.toml` and all `.cf` and
+`.cfc` files under `src/` byte for byte. It preserves the directory
+structure down to 64 levels below `src/` and rejects deeper trees.
+It skips `target` and `.git` at every level. Examples, tests,
+documentation and build artifacts at the package root stay behind.
+
+Tea rejects symbolic links in path components, in place of the manifest
+or anywhere it traverses under `src/`. It also rejects special files such
+as FIFOs.
+
+<a id="防覆盖和失败处理"></a>
+
+## Overwrite protection and failures
+
+The installer requires Linux and a filesystem that supports `statx` and
+`renameat2(RENAME_NOREPLACE)`. Tea reads and validates the source files
+in memory, writes them to a new private staging directory under the
+destination's parent, then renames that directory to `std`. The rename
+fails if the destination already exists, even if it's an empty directory
+or a dangling symbolic link.
+
+To upgrade, install into a fresh path such as `vendor/v2/std`. Verify the
+copy before switching the dependency in your project.
+
+| Exit status | Meaning |
+|---|---|
+| `0` | Installation succeeded. |
+| `1` | Package validation or a filesystem operation failed. |
+| `2` | The arguments or the destination path format were invalid. |
+
+On failure, Tea tries to remove the files it staged. It may leave newly
+created parent directories in place. If the process is killed, you may
+also find a `.tea-std-<pid>` directory. Use stable local directories and
+avoid editing source files or replacing directories during installation.
+
+The installer checks the package structure. Build and test your project
+to verify that the library compiles and works as expected. For unchanged
+input, repeated installations reproduce the same paths and file contents.
+Tea does not preserve timestamps, permissions or ownership, and it records
+no separate version or download source.
+
+See the [command](../../coffee/tea/src/cmd_std.cf),
+[filesystem operations](../../coffee/tea/src/std_files.cf),
+[standalone project test](../../coffee/tea/tests/test_std_install.cf)
+and [edge case tests](../../coffee/tea/tests/test_std_install_edges.cf).

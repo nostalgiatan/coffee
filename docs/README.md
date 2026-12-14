@@ -10,11 +10,11 @@ programs can call C functions and export functions to C.
 The [self-hosted compiler](../coffee/) targets x86-64, AArch64 and RV64.
 It also supports [three experimental Linux targets](architecture/targets.md).
 The toolchain includes a linker and a JIT with an optional sandbox. The driver
-can also use `cc` for linking. The original Rust compiler is archived under the
-`rust-stage0-final` tag.
+can also use `cc` for linking. See [the last Rust compiler](https://github.com/nostalgiatan/coffee/tree/d131e6e68b458fccc5b2edc815e11f6d8ccdac38) for the original implementation.
 
-The documentation follows [Diátaxis](https://diataxis.fr). Many of the linked
-guides and references are in Chinese.
+The documentation follows [Diátaxis](https://diataxis.fr). All six how-to guides
+have English and Simplified Chinese editions. Some backend references and
+historical reports remain in Chinese.
 
 <a id="教程"></a>
 
@@ -23,6 +23,7 @@ guides and references are in Chinese.
 Start here to learn the language by running a small program.
 
 - [Write, compile and run your first program](tutorials/first-program.md)
+- [Explore ownership, JSON, typed errors and the embeddable JIT](../GUIDE.md)
 
 <a id="操作指南"></a>
 

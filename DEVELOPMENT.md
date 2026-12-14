@@ -2,7 +2,7 @@
 
 Coffee is an indentation-based, statically typed language. The compiler in
 [coffee/](coffee/) is self-hosted. The first-generation Rust/LLVM compiler is
-archived at `rust-stage0-final`. Use [SYNTAX.md](SYNTAX.md) for current syntax
+[archived here](https://github.com/nostalgiatan/coffee/tree/d131e6e68b458fccc5b2edc815e11f6d8ccdac38). Use [SYNTAX.md](SYNTAX.md) for current syntax
 and the [pipeline](docs/reference/pipeline.md) for the compiler stages.
 
 For compiler architecture work, start with the [data flow and roadmap](docs/architecture/README.md).
@@ -82,7 +82,7 @@ the stage list, standard library tests, differential checks and seed checks.
 ## Platform checks and stress tests
 
 [CI](.github/workflows/ci.yml) runs on master and pull requests. The Linux
-x86-64 and AArch64 runners check the native bootstrap and JIT, then send
+x86-64 and AArch64 runners [check both README examples and E302](coffee/driver/tools/readme-example.sh), exercise the native bootstrap and JIT, then send
 16 waves of 32 requests to a private loopback server. Windows builds the
 same [Coffee client](apps/cfserver/tools/stress.cf) with the SDK under test.
 Each wave keeps all requests open and checks the complete responses in

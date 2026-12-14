@@ -1,14 +1,36 @@
-# 如何添加测试
+<a id="如何添加测试"></a>
 
-目标:给某个阶段加一条能抓住回归的测试。
+# Add a regression test
 
-## 放在哪里
+[简体中文](add-a-test.zh-CN.md)
 
-在相应包的 `tests/` 下新建 `test_<主题>.cf`，或者在现有文件的 `main` 里追加。每个文件是独立程序，约定 `main` 返回失败数。子进程的工作目录是包内的 `target/test/test_<主题>/`，同一次运行的文件名应互不重复。
+Choose the compiler stage where the bug occurs. Write the smallest test
+that reproduces it, then use the same test to check your fix.
 
-## 写一条运行类测试(coffee/ir)
+<a id="放在哪里"></a>
 
-[drive.cf](../../coffee/ir/src/drive.cf) 的 `expect_exit(源码, 期望退出码)` 把源码编译、链接、运行，比较退出码，返回 0 或 1。
+## Choose a test file
+
+Create `tests/test_<topic>.cf` in the package for that stage, or add a
+case to `main` in an existing test file. Each file is a standalone program.
+By convention, `main` returns the number of failed checks.
+
+Tea runs `test_<topic>.cf` in the package's `target/test/test_<topic>/`
+directory. Give each file in a single run a unique name, even if the files
+live in different directories.
+
+For bugs involving imports across files, command-line options or linker
+selection, write a test in `coffee/driver/tests/` that calls `coffee2`
+directly.
+
+<a id="写一条运行类测试coffeeir"></a>
+
+## Check a program's exit code in `coffee/ir`
+
+Save this example as `coffee/ir/tests/test_exit.cf`. The `expect_exit`
+helper in [drive.cf](../../coffee/ir/src/drive.cf) compiles, links and
+runs the program in the string. It returns `0` if the program exits with
+the expected code and `1` if the check fails.
 
 ```coffee
 from drive import *
@@ -19,13 +41,27 @@ def main() -> int:
     return m
 ```
 
-`expect_exit` 和 `expect_mc` 都调用 `build_src(src, 1)` 生成机器码，再用 `run_object` 链接运行。后者单独报告没有生成目标文件的情况。仅在预期程序中途退出（如越界检查失败）时，用 `expect_exit_early` 或 `expect_mc_early` 关闭泄漏检测。涉及跨文件导入、命令行或链接选择的回归，放到 `coffee/driver/tests/` 直接调用 `coffee2`。
+Here the program in the string returns `3`, so the test itself returns
+`0`. Only the low eight bits of the program's return value reach the
+caller. If the program returns `318`, pass `62` as the expected exit code.
 
-退出码只有低 8 位。期望值写 `318` 时实际得到 `62`。
+Both `expect_exit` and `expect_mc` call `build_src(src, 1)` to generate
+machine code and `run_object` to link and run it. Use `expect_mc` if you
+want a separate diagnostic when the compiler produces no object file.
 
-## 写一条优化器测试
+These helpers require Clang and AddressSanitizer. Use `expect_exit_early`
+or `expect_mc_early` only when the program should exit early, as it does
+when a bounds check fails. These variants disable leak detection and
+leave the other sanitizer checks enabled.
 
-在 [test_opt.cf](../../coffee/ir/tests/test_opt.cf) 的 `main` 内复用已有的失败计数 `m` 和文件内的 `count_op`、`expect`、`sound`。下面检查仅分配后立即释放的对象已被消除，并验证优化后的 IR。
+<a id="写一条优化器测试"></a>
+
+## Test an optimization
+
+In [test_opt.cf](../../coffee/ir/tests/test_opt.cf), insert this block
+just before the final `return m` in `main`. Indent it to match the
+surrounding code. It uses the existing failure count `m` and the helpers
+defined in that file.
 
 ```coffee
 let f = new_fun("name", int(Rp.I64))
@@ -39,10 +75,22 @@ m = m + sound(101, &f)
 m = m + expect(102, count_op(&f, int(Op.Alloc)), 0)
 ```
 
-## 确认测试真的有用
+The function allocates 16 bytes and immediately frees them. After
+optimization, `sound` checks that the intermediate representation (IR)
+is valid. `count_op` counts the remaining `Alloc` instructions and
+`expect` checks that the count is zero. The numbers `101` and `102`
+identify the checks in failure messages.
 
-先在修复前复现失败，核对报错与预期一致，再用同一条命令检查修复。确认汇总中有目标文件且通过数大于零。
+<a id="确认测试真的有用"></a>
 
-## 相关
+## Confirm the test catches the bug
 
-- 运行方式:[如何运行测试](run-the-tests.md)
+Run the test before applying the fix. Check that it fails for the reason
+you expected. Apply the fix and repeat the same command. Look for your
+file marked `ok` and a nonzero pass count in the summary.
+
+<a id="相关"></a>
+
+## Related reading
+
+- [Run the tests](run-the-tests.md)

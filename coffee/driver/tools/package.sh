@@ -2,7 +2,7 @@
 # Builds the release archive of one target from a work dir that has the native `coffee2` (see build-from-seed.sh).
 # usage: package.sh <work dir> <version> <target> <out dir>
 #   target: x86_64-linux (the native tools), riscv64-linux, riscv64-linux-rva23, aarch64-linux (cross compiled, static)
-# The archive holds bin/{coffee2,tea,cflsp,cfjit,cfprof,cfld}, library/ and bilingual README and SYNTAX guides.
+# The archive holds bin/{coffee2,tea,cflsp,cfjit,cfprof,cfld}, library/ and bilingual README, GUIDE and SYNTAX files.
 set -eu
 W=$(cd "$1" && pwd)
 V=$2
@@ -34,7 +34,7 @@ fi
 tar -C "$R" --exclude=target --exclude=.git -cf "$D/library.tar" library
 tar -C "$D" -xf "$D/library.tar"
 rm "$D/library.tar"
-cp "$R/LICENSE" "$R/NOTICE" "$R/README.md" "$R/README.zh-CN.md" "$R/SYNTAX.md" "$R/SYNTAX.zh-CN.md" "$D/"
+cp "$R/LICENSE" "$R/NOTICE" "$R/README.md" "$R/README.zh-CN.md" "$R/GUIDE.md" "$R/GUIDE.zh-CN.md" "$R/SYNTAX.md" "$R/SYNTAX.zh-CN.md" "$D/"
 tar -C "$O" -czf "$O/$P.tar.gz" "$P"
 (cd "$O" && sha256sum "$P.tar.gz" > "$P.tar.gz.sha256")
 echo "$O/$P.tar.gz"

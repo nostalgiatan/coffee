@@ -1,447 +1,113 @@
 # Coffee
 
-English · [简体中文](README.zh-CN.md) · [Download Coffee](https://github.com/nostalgiatan/coffee/releases/latest) · [Apache-2.0](LICENSE)
+**A statically typed language for native tools and embeddable plugins.**
 
-[![Continuous integration](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
+[Download v0.10.0](https://github.com/nostalgiatan/coffee/releases/tag/v0.10.0) · [Language guide](GUIDE.md) · [Documentation](docs/README.md) · [简体中文](README.zh-CN.md) · [Apache-2.0](LICENSE) · [![CI](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
 
-Coffee is a statically typed language that uses indentation to delimit blocks.
-Source files use the `.cf` extension. Project settings go in `coffee.toml`.
-The self-hosted compiler generates machine code directly for x86-64, AArch64
-and 64-bit RISC-V. Declare C functions in `.cfc` files to call them from Coffee,
-or use `c def` to export Coffee functions to C.
-
-[Syntax](SYNTAX.md) · [Documentation](docs/README.md) · [Standard library](library/std/README.md) · [Compiler source](coffee/) · [Contributing](CONTRIBUTING.md)
-
-| Platform | Compilation and execution | Project and editor tools |
-| --- | --- | --- |
-| Linux x86-64, AArch64 and RV64 | ELF, native linking, JIT, standalone worker and sandbox | [Tea](docs/reference/tea.md), [cflsp](coffee/lsp/README.md) and x86-64 profiling tools |
-| [Windows x86-64 preview](coffee/platform/windows/README.md) | Built-in PE linker, JIT, DLL for embedding and standalone worker with timeouts | Eleven Tea commands and cflsp, tested under Wine |
-
-## Download and verify
-
-Choose a Linux archive for your CPU or the Windows x86-64 SDK from
-[Releases](https://github.com/nostalgiatan/coffee/releases). Download the
-matching `.sha256` file alongside it. For example, on Linux x86-64 use
-
-```bash
-sha256sum -c coffee-v0.10.0-linux-x86_64.tar.gz.sha256
-tar -xzf coffee-v0.10.0-linux-x86_64.tar.gz
-cd coffee-v0.10.0-linux-x86_64
-export PATH="$PWD/bin:$PATH"
-```
-
-On Windows, compare `Get-FileHash .\coffee-v0.10.0-windows-x86_64.zip`
-with the digest, extract the entire ZIP and run `.\smoke.cmd` in the SDK
-directory. See [how to reproduce the bootstrap and timings](docs/explanation/performance.md#reproduce-the-bootstrap)
-or [report a result](https://github.com/nostalgiatan/coffee/issues/new/choose).
-
-The [experimental Linux targets](docs/architecture/targets.md) are
-`loongarch64-linux`, `ppc64le-linux` and `mips64el-linux`. They support
-integer arithmetic, branches, loops, direct calls within a module and recursion.
-They can emit static ELF executables and a limited set of scalar objects for
-linking with LLD. They lack the Coffee runtime, JIT and bootstrap support.
+Coffee pairs indentation-based syntax with compile-time ownership checks.
+A function signature tells you whether a call reads, modifies or takes a
+resource. The compiler inserts cleanup on return and on recoverable errors.
+You can ship a native executable or compile a module at runtime inside a host.
 
 <a id="第一个程序"></a>
 
-## Your first program
+## One job, three ways to pass it
 
-Save this as `hello.cf`. It prints `count = 2`.
-
-```coffee
-def main() -> int:
-    count = 0
-    for i in 0..4:
-        if i != 0 and not i == 2:
-            count += 1
-    print(f"count = {count}\n")
-    return 0
-```
-
-On Linux, start at the extracted archive root or the repository root with a
-current [build of `coffee2`](#linux). The driver loads the standard library on demand
-when it sees a direct call to `print(...)` with no binding in scope.
-
-```bash
-coffee2 hello.cf -I library/std/src -j 1 -o hello
-./hello
-```
-
-On Windows, run these commands in PowerShell from the toolkit directory with
-the `hello.cf` above. The built-in linker creates the executable without
-MinGW-w64. The toolkit comes with a different `hello.cf` you can also run.
-
-```powershell
-.\coffee2.exe hello.cf -I library/std/src --no-cc -o hello.exe
-.\hello.exe
-```
-
-- The first assignment to an unbound name inside a function creates a local variable. To give it an explicit type, write `let count: int = 0`. Later assignments use `count = 1`.
-- The range `0..4` excludes 4. Use `if`, `elif` and `else` for branches.
-- From highest to lowest precedence, the operators here are comparisons, `not`, `and` and `or`. Boolean literals are `True` and `False`.
-- Use `#` for line comments and `/* ... */` for block comments.
-
-Import selected names with `from std import println, eprintln as warn` or
-use a wildcard with `from std.numbers import *`. To bind a module alias,
-write `import std.strings as strings` and call `strings.trim(&text)`.
-The `of c` suffix in `from libc import printf of c` is specific to C imports.
-
-<a id="读取修改和转移资源"></a>
-
-## Borrowing, modifying and moving resources
+Save this as `job.cf`. The same job passes through three functions.
 
 ```coffee
-class User:
+class Job:
     name: str
 
     def rename(mut self, name: str):
         self.name = clone name
 
-def size(user: User) -> int:
-    return len(user.name)
+def show(job: Job):
+    print(f"queued {job.name}\n")
 
-def save(take user: User) -> int:
-    return size(user)
-
-def main() -> int:
-    user = User(name="Ada")
-    before = size(user)
-    user.rename("Coffee")
-    return before + save(user)
-```
-
-This program returns 9. The first call to `size(user)` borrows `user` for
-reading, so the caller can still rename it afterward. The method declares `mut self`
-to write a field and uses `clone` to store an independent copy of the borrowed
-string. The `take user` parameter gives `save` ownership of `user`.
-The caller can no longer read `user` after `save(user)`.
-
-Construct an instance with parentheses and name each field, as in
-`User(name="Ada")`. A class without fields uses `Marker()`. Both static
-and instance methods use dot notation.
-
-A shared reference (`&T`) disallows field writes, buffer element updates
-and calls to `mut self` methods. Use `mut x: T` to change the caller's value.
-For example, a `mut name: str` parameter lets you rebind the string with
-`name = "Coffee"`. For an explicit mutable reference, write `&mut T` as the
-type and `&mut value` as the expression. See [Parameters and borrowing](SYNTAX.md#参数与借用).
-
-<a id="文件与-json"></a>
-
-## Files and JSON
-
-```coffee
-from std.fs import File
-from std.json import Json
-
-class Config:
-    port: int
-
-def load(path: str) -> Config raises Error:
-    with File.open(path)? as file:
-        text = file.read()?
-        return Json.parse<Config>(text)?
+def run(take job: Job):
+    print(f"running {job.name}\n")
 
 def main() -> int:
-    try:
-        config = load("config.json")
-        print(f"{config.port}\n")
-        return 0
-    except Error as err:
-        print(f"{err.message}\n")
-        return 1
+    job = Job(name="draft")
+    show(job)
+    job.rename("index")
+    run(job)
+    return 0
 ```
 
-Put `{"port":8080}` in `config.json` in the working directory. The program
-prints `8080`. The `with` block closes the file on normal completion, early
-return or error propagation. You cannot move the file out of its binding.
-The compiler calls the `File` destructor, `__drop__(self) -> void`,
-automatically. Calling it manually is an error. Files and objects that own
-files cannot be cloned.
+| Call | What the signature allows | Can the caller reuse `job`? |
+|---|---|---|
+| `show(job)` | `job: Job` borrows the resource for reading. | Yes |
+| `job.rename("index")` | `mut self` permits changes. `clone name` gives the job its own string. | Yes |
+| `run(job)` | `take job: Job` transfers ownership to `run`. | No |
 
-`Json.parse<T>` decodes ordinary classes, concrete instances of generic classes,
-variable-length buffers (`buf<T>`) and fixed-length arrays (`[T; N]`). Fields
-and elements can also be `str`, `int`, `float` or `bool`. For example,
-`Json.parse<buf<Config>>(text)?` reads a list of configurations. Every cycle
-in a recursive model must pass through a `buf<T>` that can end the recursion
-with an empty array. See [JSON decoding support](coffee/driver/JSON_DECODE.md).
+Try adding `show(job)` after `run(job)`. The compiler flags the transfer
+with **E302** because a later read still needs the value.
 
-For large files and pipes, use [LineReader](library/std/README.md#流式逐行读取)
-to limit bytes per line and filter as you read. The [JSONL example](library/std/examples/jsonl_filter.cf)
-reads standard input and selects records where `keep` is true. Choose another
-field with `--field 有效` or use `--field 价 --equals -1.5` for an
-[exact JSON scalar comparison](library/std/JSON.md#标量比较). It preserves
-source line numbers in the output and reports malformed lines before continuing.
+## Run it
 
-<a id="使用完整的命令行工具"></a>
+Download the archive and its matching `.sha256` file from
+[Releases](https://github.com/nostalgiatan/coffee/releases/latest). Check the
+[digest](GUIDE.md#download-and-verify) and extract the whole archive.
+Place `job.cf` in the extracted directory and run the commands there.
 
-### Filter JSONL with cfquery
-
-[cfquery](apps/cfquery/README.md) is a complete Tea project written in Coffee.
-It filters JSONL from files and pipes. This Linux example prints `2` because
-the numbers `2` and `20e-1` match, while the string `"2"` does not.
+**Linux** · x86-64, AArch64 or RV64
 
 ```bash
-(cd apps/cfquery && tea test -j 1 && tea build -j 1)
-printf '%s\n' '{"level":2}' '{"level":"2"}' '{"level":20e-1}' |
-  apps/cfquery/target/build/cfquery --field level --equals 2 --count
+./bin/coffee2 job.cf -I library/std/src -o job
+./job
 ```
 
-The Windows toolkit includes `cfquery.exe`. On Linux or Windows, use
-[`tea pack --deps`](docs/reference/tea.md#连同依赖离线复建) to bundle an
-application and its transitive source dependencies. Linux and Windows can
-build from the same unpacked project directory.
-
-<a id="在本机运行-http-服务"></a>
-
-### Run a local HTTP server
-
-[cfserver](apps/cfserver/README.md) uses [`std.net` and `std.http`](library/std/README.md#tcp-和-http)
-for a health check and a binary echo endpoint. On Linux, run this from the
-repository root.
-
-```bash
-(cd apps/cfserver && tea build -j 1 && target/build/cfserver --port 8080)
-```
-
-On Windows, run `.\cfserver.exe --port 8080` in the toolkit directory.
-Open `http://127.0.0.1:8080/health` in a browser to see `ok`. A `POST` to
-`/echo` with a `Content-Length` header returns the original bytes. The server
-listens only on the loopback address, handles up to 32 concurrent connections
-using nonblocking TCP and
-does not provide TLS. If the port is busy, use `--port 0` and read the
-address printed at startup.
-
-<a id="类型化错误"></a>
-
-## Typed errors
-
-```coffee
-class InputError of Error:
-class ZeroDivisor of InputError:
-
-def divide(a: int, b: int) -> int raises ZeroDivisor:
-    if b == 0:
-        raise ZeroDivisor(42, "division by zero")
-    return a // b
-
-def calculate(n: int) -> int raises InputError:
-    return divide(84, n)?
-
-def main() -> int:
-    try:
-        return calculate(0)
-    except InputError as err:
-        return err.code
-```
-
-This program returns 42. The `?` operator propagates a failure to the caller.
-`raises InputError` allows `InputError` and its subclasses. A caller must
-handle the full range declared by `calculate`, so catching only `ZeroDivisor`
-is a compile-time error. Each `try` has one `except`, and the compiler checks
-the nearest handler. Use `@catch(handler)` to supply a recovery value for
-the whole function. See [Error handling](SYNTAX.md#异常处理).
-
-<a id="构建与工具"></a>
-
-## Building and using the toolchain
-
-### Linux
-
-The repository includes a static seed compiler for x86-64 and AArch64 Linux.
-Run these commands from the repository root to build the toolchain. If a
-development branch uses syntax the seed cannot parse, start with a matching
-version of `coffee2`.
-
-```bash
-coffee/driver/tools/build-from-seed.sh target/coffee-seed
-export PATH="$PWD/target/coffee-seed:$PATH"
-```
-
-| Command | Purpose |
-| --- | --- |
-| `coffee2 input.cf -o prog` | Compile and link a program. |
-| `coffee2 input.cf --emit-obj` | Emit an object file without linking. |
-| `coffee2 input.cf --incremental target/obj -j 1` | Build incrementally, reusing valid objects per source file. |
-| `coffee2 -c header.h` | Generate `.cfc` declarations from a C header. |
-| `tea init hello` | Create a runnable project and test in the current directory without overwriting files. |
-| `tea lock`, `tea lock --check` | Write or check the [local dependency lock](docs/reference/tea.md#tea-lock) for regular packages, test packages and selected native static libraries. |
-| `tea pack --to FILE`, `tea unpack FILE --to DIR` | [Distribute a source package offline](docs/reference/tea.md#版本与离线更新) and verify its SHA-256 digest before unpacking. |
-| `tea update NAME --path DIR` | Check version constraints, change one dependency path and refresh the entire lockfile. |
-| `tea lsp` | Start the [native language server](coffee/lsp/README.md) at the project root for diagnostics on unsaved files, Go to Definition and name completion. |
-| `tea fmt --check src/main.cf` | Check formatting. Omit `--check` to write changes. |
-| `tea check --locked` | Check dependencies, compile the entry point and verify it without linking. |
-| `tea std install --from library/std --to vendor/std` | [Install a standard library snapshot](docs/reference/tea-std-install.md) without changing the project manifest or overwriting an existing installation. |
-| `tea deps --test` | List local source paths and the [link order for static C libraries](coffee/tea/NATIVE_DEPS.md). |
-| `tea build`, `tea run` | Build or run the entry point in `coffee.toml`. |
-| `tea test -j 1` | Run the package's tests one at a time. Add `--cache` for reproducible tests. |
-| `tea prof --jit --seconds 5` | [Sample JIT code](docs/how-to/find-hot-spots.md) for up to five seconds on x86-64 Linux. Tea stores temporary maps in `target/prof/`. |
-
-To try a complete project, start in an empty directory and run `tea init hello`,
-`tea lock`, `tea test --locked -j 1` and `tea run --locked -j 1` in order.
-The last command prints `Hello, Coffee!`. On Linux this example needs only
-`tea` and `coffee2` on `PATH`. Tea scans directories for both the optional
-test cache and the JIT cache. See the [Tea guide](docs/reference/tea.md).
-
-The compiler includes an SSA optimizer, ELF and COFF emitters, the `cfld` ELF
-linker and a built-in PE linker. Bootstrapping requires neither Rust nor LLVM.
-In `int(N)+` and `float(N)`, `N` counts bytes. `int(4)+` corresponds to C `int`.
-
-Run tests from the relevant package directory. This applies to both the
-[compatibility suite](coffee/compat/) and [standard library tests](library/std/tests/).
-Coffee also ships with [differential testing tools](coffee/driver/tools/differential.md)
-and [lexer checks](coffee/lexer/tools/README.md) written in Coffee.
-
-### Windows x86-64
-
-A current Linux build of `coffee2` can cross-compile individual programs.
-Building the full Windows toolkit also requires MinGW-w64 to link the Win32
-adapters for the tools themselves.
-
-```bash
-coffee2 hello.cf -I library/std/src --target=x86_64-windows --no-cc -o hello.exe
-coffee/platform/windows/build.sh target/win64
-```
-
-Copy the entire `target/win64` directory to Windows, open PowerShell in that
-directory and run `.\smoke.cmd`. Then create and run a project in a new
-directory.
+**Windows** · x86-64 preview, PowerShell
 
 ```powershell
-$tools = (Get-Location).Path
-New-Item -ItemType Directory -Path demo
-Set-Location demo
-& "$tools\tea.exe" init demo
-& "$tools\tea.exe" lock
-& "$tools\tea.exe" check --locked
-& "$tools\tea.exe" test --locked -j 1
-& "$tools\tea.exe" run --locked
+.\coffee2.exe job.cf -I library/std/src --no-cc -o job.exe
+.\job.exe
 ```
 
-The last command prints `Hello, Coffee!` and leaves the executable at
-`target/build/demo.exe`. Windows Tea supports `init`, `deps`, `fmt`, `lock`,
-`pack`, `unpack`, `check`, `build`, `run`, `test` and `lsp`. Linux and Windows can share a
-`coffee.lock` for local source dependencies. Configure your editor to start
-`tea.exe lsp --locked` at the project root to verify dependencies before
-providing diagnostics, Go to Definition and [type-aware member completion](coffee/lsp/README.md#instance-members). See the
-[Windows guide](docs/reference/windows-backend.md).
+Both programs print
 
-<a id="嵌入-cfjit"></a>
-
-### Embedding cfjit
-
-On Windows, a [C host](coffee/jit/tests/win64/host.c) or a
-[Coffee host](coffee/jit/tests/win64/coffee_host.cf) can load `cfjit.dll`.
-Use `cfjit.exe --worker` to impose a timeout or keep a plugin exit or crash
-from terminating the host. Run only trusted modules. Process isolation leaves
-file and network permissions unchanged. See the [Windows examples](coffee/platform/windows/README.md).
-
-On Linux, `cfjit prog.cir` compiles and runs a module in memory. The CLI
-accepts `--sandbox`. To embed the JIT, build the Linux library with the
-[packaging script](coffee/jit/tools/build-lib.sh). Link C hosts with `-pthread`.
-
-Linux hosts can use the [C API](coffee/jit/include/cfjit.h),
-[Rust bindings](coffee/jit/bindings/rust/README.md) or
-[Python bindings](coffee/jit/bindings/python/README.md). Both sets of bindings
-support separate processes, persistent instances, hot replacement of modules
-and batch execution. See [local setup](coffee/jit/bindings/README.md).
-Bootstrapping the compiler requires neither Rust nor Python.
-
-**Trusted plugins.** Use [`cfjit_call_i64v` or `cfjit_call_void`](coffee/jit/include/cfjit.h)
-to call a named export on the current thread with zero to eight i64 arguments.
-Different instances can execute concurrently. Within one instance, calls may
-overlap when static analysis proves the exports stateless. Register a callback
-with `cfjit_register_parallel` only if it is reentrant and thread-safe.
-Access to module state, ordinary callbacks, loading and replacement require
-exclusive access. While calls are active, conflicting operations return `-6`
-and unload returns `-2`.
-
-**Statically linked Coffee hosts.** Use [`cfjit_map_i64`](coffee/jit/tests/isolated/map.cf)
-to apply a trusted, pure `i64(i64)` function to a batch on 1–16 threads in the
-same process. The function cannot call back into the host. One thread manages
-the instance and heap. For fault isolation, a single-threaded Linux host can
-use [`cfjit_submit_i64v` and `cfjit_submit_void`](coffee/jit/tests/isolated/jobs.cf)
-to run up to 16 snapshot jobs per instance in parallel. Wait for or cancel each
-job before closing the instance.
-
-**Isolating exits and crashes.** A single-threaded Linux host can use these
-synchronous calls to execute an export in a child process. The `run` variants
-also load the supplied module in the child, leaving the parent's module table
-unchanged.
-
-| Signature | Call a loaded module | Load and call a supplied `.cir` module |
-| --- | --- | --- |
-| One i64 argument, returns i64 | `cfjit_call_i64_isolated` | `cfjit_run_i64_isolated` |
-| 0–8 i64 arguments, returns i64 | `cfjit_call_i64v_isolated` | `cfjit_run_i64v_isolated` |
-| 0–8 i64 arguments, returns void | `cfjit_call_void_isolated` | `cfjit_run_void_isolated` |
-
-Status `0` means the call returned normally. Only a successful call writes
-an integer result to `out`. None of these six calls has a timeout.
-
-Multithreaded Linux hosts can use [`cfjit_run`](coffee/jit/README.md#choose-an-execution-mode).
-Pass the path to a matching `cfjit` executable, the module bytes, export name
-and limits. Each call starts a new process. Choose `CFJIT_WORKER` for trusted
-native code or `CFJIT_SANDBOX` to verify machine code, reject host imports
-and deny the guest access to standard streams. An early plugin exit returns
-`-4`, a fatal signal or trap `-5`, a timeout `-7` and a sandbox rejection `-8`.
-
-To call a named export in the sandbox from the command line, use a fresh
-result path in a private directory. This [sample module](coffee/jit/tests/isolated/sample.cf)
-adds 40 and 2. The worker writes `i64 42` to the new file `answer.txt`.
-
-```sh
-coffee2 coffee/jit/tests/isolated/sample.cf -j 1 --emit-cir -o sample.cir
-cfjit --worker --sandbox --mem=8 --timeout-ms=2000 sample.cir two i64 answer.txt 40 2
+```text
+queued draft
+running index
 ```
 
-A timeout terminates and reaps only the direct child. The sandbox heap limit
-covers guest allocations only. For untrusted inputs, also enforce OS permissions
-and resource limits. `cfjit_unsafe_sym` returns a raw address without checking
-the signature. A plugin fault during an in-process call or batch can terminate
-the host. See the [Coffee declarations](coffee/jit/include/cfjit.cfc) and
-[calling constraints](coffee/jit/README.md#returning-plugin-failures-to-the-host).
+## How Coffee differs
 
-The library supports up to 16 live instances. Each instance resolves names
-independently. Keep the handles the library returns. Stale handles and module
-handles from another instance are rejected. After replacement, unload the old
-module only when no direct calls to its code remain. Closing an instance
-releases all remaining modules. See [Instance lifetime and stress tests](coffee/jit/ISOLATION.md).
+| If you use… | What changes in Coffee |
+|---|---|
+| [Python](https://docs.python.org/3/library/typing.html) | Keep indentation, `def` and simple assignments. Coffee checks types before execution and emits native code. A standalone program needs no Python installation. |
+| [Rust](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html) | Passing a Rust `String` by value moves it. An ordinary Coffee resource parameter borrows by default. Declare `take` to receive ownership. Explicit `&T` and `&mut T` remain available. |
+| C | Keep a [C interface](docs/how-to/link-a-c-library.md) for existing libraries. In Coffee, `with` and `__drop__` release owned resources on early returns. The compiler checks [typed errors](GUIDE.md#typed-errors) propagated with `?`. |
 
-The [JIT benchmarks](coffee/jit/tools/bench-native.md) measure cold starts,
-cache hits, computation time and peak memory separately. The [product roadmap](docs/architecture/jit-ecosystem.md)
-covers the unified call API, concurrency across instances, language bindings
-and developer tools.
+Coffee uses deterministic cleanup without a tracing garbage collector.
+Its [self-hosted compiler](coffee/driver/README.md) generates machine code
+directly. The Linux bootstrap needs neither Rust nor LLVM.
 
-<a id="编译器性能与架构"></a>
+## Choose a starting point
 
-## Compiler performance and architecture
+| Goal | Example and tools |
+|---|---|
+| Build a command-line tool | [cfquery](apps/cfquery/README.md) filters JSONL one record at a time. [Tea](docs/reference/tea.md) builds, tests and bundles projects for offline use. |
+| Serve local HTTP requests | [cfserver](apps/cfserver/README.md) multiplexes 32 connections on one thread with nonblocking IPv4 TCP. It serves one request per connection on loopback, without TLS. |
+| Add scripting to a host | [cfjit](GUIDE.md#embedding-cfjit) runs compiled modules in process or in a worker. Start with the [C API](coffee/jit/include/cfjit.h) or the [Windows SDK](coffee/platform/windows/README.md). |
+| Explore the compiler | Follow [the compilation pipeline](docs/reference/pipeline.md), inspect [machine code](docs/how-to/emit-machine-code.md) or [run a test](docs/how-to/run-the-tests.md). |
 
-The [compiler architecture roadmap](docs/architecture/README.md) follows a
-configuration reader from source through type and ownership checks to machine
-code. It documents dependencies between parallel tasks, experiments with
-shorter AST lifetimes and validation results for each stage.
+**Current limits.** Package dependencies are local. Incremental builds and
+the JIT sandbox are Linux-only. The Windows preview supports selected
+system imports. macOS is unsupported. See the [platform details](GUIDE.md#current-limitations).
 
-On 2026-12-14 the static Linux x86-64 `coffee2` binary was **1,552,816 bytes**.
-Two successive bootstrap generations were byte-for-byte identical. Three
-single-process builds of the current compiler took a median of **1.45 s**,
-with peak RSS of **131.6 MiB**.
+## Evidence you can reproduce
 
-Four alternating build pairs used the same `c6c7000` source. The median after
-an entry point edit fell from **200 ms to 190 ms**. Internal validation with
-no changes stayed at 22 ms. Full builds showed a smaller difference, about
-1.47 s to 1.46 s, within the spread of the samples.
-See [Measurements and runtime comparisons with GCC and Clang](docs/explanation/performance.md)
-and the [validation record](docs/architecture/validation.md).
+The static Linux x86-64 compiler in v0.10.0 is **1,552,816 bytes**.
+Two self-compilation generations matched the seed byte for byte.
+[Reproduce the measurements](docs/explanation/performance.md#reproduce-the-bootstrap)
+to compare full builds, cache hits and edits on your machine.
 
-<a id="当前限制"></a>
+An [extended CI run](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) verified 4,096
+HTTP responses on **each** of Linux x86-64, Linux ARM64 and Windows x86-64.
+The Linux x86-64 embedding test also checked one million JIT calls.
+These are correctness checks under load. Timings depend on the runner.
 
-## Current limitations
-
-- [LoongArch64, PPC64LE and MIPS64EL](docs/architecture/targets.md) support static scalar programs and a limited set of relocatable objects. Cross-object tests cover only calls between Coffee functions with fixed arity and 64-bit integer arguments and results.
-- The Windows preview passed [native Windows SDK smoke tests](https://github.com/nostalgiatan/coffee/actions/runs/49186196182) on GitHub Actions and additional tests under Wine. The built-in PE linker supports one Coffee COFF object and selected imports from system libraries and `cfjit.dll`. Incremental builds, dependency updates, sandboxing and the static runtime remain Linux-only. MinGW-w64 can also package precompiled functions as a [DLL or static library](coffee/ir/tools/winembed/README.md).
-- macOS is unsupported.
-- Dependencies must be local. Configure search paths with `-I` or `coffee.toml`. Interfaces use static dispatch, and anonymous functions cannot capture local variables. See [Project status](docs/explanation/status.md).
-
-## License
-
-Coffee is distributed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE)
-for attribution. Third-party components retain their own licenses.
+[Syntax](SYNTAX.md) · [Standard library](library/std/README.md) · [Editor setup](coffee/lsp/README.md) · [Contributing](CONTRIBUTING.md) · [Send feedback](https://github.com/nostalgiatan/coffee/issues/new/choose) · [Notices](NOTICE)

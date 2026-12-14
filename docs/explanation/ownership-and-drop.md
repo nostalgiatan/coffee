@@ -1,75 +1,251 @@
-# 所有权与释放是怎么落到代码上的
+<a id="所有权与释放是怎么落到代码上的"></a>
 
-Coffee 的内存规则很短:每个资源(类实例、`str`、`buf`、带 payload 的枚举)有一个所有者,所有者离开作用域时释放它,移动转让所有者,`clone` 复制一份新的。规则本身写在 [own/RULES.md](../../coffee/own/RULES.md) 和 [types/STORAGE.md](../../coffee/types/STORAGE.md)。这篇文章讲编译器怎么把这些规则变成指令,以及每个选择的理由。
+# How Coffee turns ownership into cleanup code
 
-对字符串 `a`，`let b = clone a` 会保留原值，`let b = take a` 会把原值移给 `b`。如果所有后续路径都不再使用 `a`，写 `let b = a` 就能隐式移动。标量通常会复制，但显式 `take` 也会使标量变量失效。重新赋值前再读它会报 E300。
+[简体中文](ownership-and-drop.zh-CN.md)
 
-## 调用时谁拥有资源
+Every resource has one owner. This includes class instances, strings
+(`str`), buffers (`buf`) and enums with payloads. When the owner leaves
+scope, Coffee releases the resource. A move transfers that responsibility
+to a new owner. A clone creates an independent value with its own owner.
 
-调用后由谁释放资源，取决于[形参的声明](../../SYNTAX.md#参数与借用)。即使一次调用是变量的最后一次使用，普通资源形参也只借用它。
+For a string `a`, the initializer determines what happens to the original.
 
-| 形参 | 调用 | 所有权与权限 |
+- `let b = clone a` makes a copy. You can keep using `a`.
+- `let b = take a` moves the string into `b`. You must assign a new value
+  to `a` before reading it again.
+- `let b = a` moves the string implicitly if no subsequent path uses `a`
+  again. If a later use is possible, the compiler rejects the move.
+
+Scalars normally copy. An explicit `take` makes even a scalar variable
+unavailable. Reading it before reassignment gives E300.
+
+The [ownership rules](../../coffee/own/RULES.md) define when a value can
+move. The [storage table](../../coffee/types/STORAGE.md) describes how to
+represent, drop and clone each type. The compiler uses both to decide
+where to emit cleanup code and what that code must do.
+
+<a id="调用时谁拥有资源"></a>
+
+## Who owns an argument after a call?
+
+The [parameter declaration](../../SYNTAX.md#parameters-and-borrowing)
+determines who owns the resource after the call. A plain resource
+parameter borrows its argument even on the caller's last use of it.
+
+| Parameter | Call | Effect |
 | --- | --- | --- |
-| `u: User` | `show(u)` | 只读借用，调用方保留所有权 |
-| `mut u: User` | `rename(u, name)` | 可写借用，调用方保留修改后的对象 |
-| `take u: User` | `save(u)` | 被调用方接管对象，原变量失效 |
+| `u: User` | `show(u)` | The callee borrows `u` for reading. The caller keeps ownership. |
+| `mut u: User` | `rename(u, name)` | The callee can modify `u`. The caller owns the updated object. |
+| `take u: User` | `save(u)` | The callee takes ownership. The caller's binding becomes unavailable. |
 
-方法的 `self` 默认只读，修改字段或调用可变方法要声明 `mut self`。借来的资源不能移入字段、按值返回、交给 `take` 形参或用 `del` 释放。需要独立副本时，对支持克隆的类型使用 `clone`。
+A method borrows `self` for reading by default. Declare `mut self` to
+write fields or call another mutating method. You cannot move a borrowed
+resource into a field, return it by value, pass it to a `take` parameter
+or release it with `del`. Use `clone` if you need an independent copy
+and the type supports cloning.
 
-对声明为 `def inc(mut x: int):` 的函数，可以传入可写位置，如 `inc(n)` 或 `inc(v.n)`，也可以写 `inc(&mut n)` 或传入已有可变引用。显式引用形参写作 `x: &mut int`，函数体通过 `*x` 读写。共享引用 `&T` 始终只读，嵌套字段和缓冲区元素也遵守这条规则。
+For a function declared as `def inc(mut x: int):`, pass a writable
+location such as `inc(n)` or `inc(v.n)`. You can also write `inc(&mut n)`
+or pass an existing mutable reference. With an explicit reference
+parameter such as `x: &mut int`, the function reads and writes through
+`*x`. A shared reference `&T` permits only reads, including access to
+nested fields and buffer elements.
 
-对[允许省略 `&` 的共享引用实参](../../SYNTAX.md#字符串借用)，类型检查器会先补入借用。所有权检查器在控制流图上跟踪借用及其活跃范围，每个字存放 60 个借用标记，超过 60 个时使用多个字。同一次调用对同一对象既只读借用又可写借用会报 E401。
+Where [the rules allow you to omit `&`](../../SYNTAX.md#borrowing-strings),
+the type checker inserts the shared borrow first. The ownership checker
+then tracks which borrows are live along each path through the control-flow
+graph. It packs 60 borrow flags into each word and adds words as needed.
+Borrowing the same object for both reading and writing in one call gives
+E401.
 
-## 释放点在编译期就确定
+<a id="释放点在编译期就确定"></a>
 
-编译器根据所有权和控制流插入释放操作，无需垃圾回收、引用计数或块头里的类型标签。对布局已知的对象，IR 的 `Free` 带有大小信息。[生成机器码前](../../coffee/ir/src/legalize.cf)，剩余的 `Alloc` 和 `Free` 转为对 `malloc` 和 `free` 的调用。`free` 只接收地址，静态链接时由[内置运行时](target-runtime.md)提供。
+## How the compiler places releases
 
-## drop 标志
+The compiler uses ownership and control flow to place releases at compile
+time. This requires no garbage collector, reference counts or type tags in
+allocation headers. When the compiler knows the object's layout, it can
+record the allocation size on a `Free` instruction in the intermediate
+representation (IR).
 
-一个变量可能在某些路径上被移走、在另一些路径上还拥有值。降级时给每个拥有资源的变量配一个标志变量。创建时置 1,移动时置 0,作用域结束、`return`、`break`、`del` 和重新赋值时检查标志,为 1 才释放。标志是普通的 SSA 变量,优化器按一般规则处理它们。
+[Before machine code generation](../../coffee/ir/src/legalize.cf), the
+compiler turns the remaining `Alloc` and `Free` instructions into calls to
+`malloc` and `free`. Only the address goes to `free`. In a static build,
+the [bundled runtime](target-runtime.md) supplies that function.
 
-## 错误路径
+<a id="drop-标志"></a>
 
-编译器为声明 `raises E` 的函数追加一个内部指针参数，`E` 可以是 `Error` 或其子类。调用者准备一个置空的栈槽，接收失败时移交的错误对象。成功时使用普通返回值。检查槽位后，失败分支跳入相应的处理块或把错误交给上一层。普通函数的调用约定不变，也不依赖运行时栈展开。
+## Drop flags
 
-构造对象或计算多个实参时，后面的调用可能失败。降级器记录已求值、尚未移交的资源，失败分支负责释放这些资源以及尚未填完的分配块。局部捕获只清理离开的作用域，处理块接管捕获的错误对象。检查器同时跟踪成功和失败路径上的移动状态，防止在处理块中再次释放已转移的值。
+A variable can still own a resource on one path and have given it up on
+another. Consider a function that calls the `save` function above.
 
-## 胶水函数
+```coffee
+def finish(take u: User, persist: bool):
+    if persist:
+        save(u)
+```
 
-编译器按类型生成 `drop.N` 和 `clone.N`，其中 N 是类型编号。释放类实例时，先从派生类到基类依次调用已定义的 `__drop__`，再释放拥有的字段和实例本身。枚举按标签分发，每个变体只处理自己的字段。数组和元组逐个元素处理。
+If `persist` is true, `save` takes ownership of `u`. If it's false,
+`finish` must drop `u` on return. A *drop flag* records whether `u` still owns the value.
 
-离开作用域时，仍由当前作用域拥有的资源按声明的逆序释放。[`with` 绑定](../../SYNTAX.md#自动清理与-with)在正常退出、提前返回和错误路径上都要清理，因此不能移走、重新绑定或提前 `del`。带析构方法的值和包含这类资源的聚合值[不能克隆](../../coffee/types/RULES.md#destructors)，`buf_resize` 也拒绝需要复制这类元素的缓冲区。
+When lowering the function to IR, the compiler gives each owning variable
+a flag. Binding a value sets the flag to 1. Moving or dropping the value
+clears it to 0. At scope exit, on `return`, `break` or `del`, and before
+reassignment, cleanup releases the old value only if its flag is set.
+Flags are ordinary variables in static single assignment (SSA) form.
+The compiler can eliminate the test when it knows the flag's value.
 
-类里有 `buf<T>` 字段时,克隆会新分配缓冲区。`buf_resize` 也分配新块,保留两种长度中较短的那一段。普通数值按块复制;字符串和类等资源逐个克隆,未写入的空指针槽跳过。释放先处理元素,再释放缓冲区。直接对裸缓冲区写 `clone` 仍然是类型错误。
+<a id="错误路径"></a>
 
-把资源变量放进类、元组或数组字面量会转移所有权。再次读取或 `del` 原变量都会报错，需要两份就显式克隆。克隆或缩放的源如果是临时对象，语句结束后清理。经引用解引用得到的源仍归原所有者。
+## Cleanup on error paths
 
-类及其基类均无析构方法、字段也不拥有资源时，释放只剩下 `free`。降级时可以直接写一条带大小的 `Free`，为下面的栈分配优化创造条件。
+A function that declares `raises E` gets a hidden final pointer parameter.
+`E` can be `Error` or a subclass. The caller initializes a stack slot to
+null and passes its address. After the call, the caller checks the slot.
 
-## 长链不会占满栈
+- If the slot is still null, the caller uses the ordinary return value.
+- If it holds an error object, the caller branches to the handler or
+  passes the error to its own caller.
 
-链表这类结构的递归 drop 会随长度消耗栈。降级时有两处改成循环:
+Other functions keep their usual calling convention. The generated
+branches handle cleanup without runtime stack unwinding.
 
-- 枚举的某个变体里,最后一个类型是枚举自己的字段,drop 在循环里处理它,不调用自己。
-- 类的最后一个拥有字段是枚举,而枚举的某个变体又持有这个类(`next: Option`,`Some(L)`),drop 在循环里处理整条链。
+A call can fail partway through constructing an object or evaluating
+an argument list. The compiler tracks each resource from the time an
+expression produces it until ownership transfers. The failure branch drops those
+resources and frees any partially initialized allocation.
 
-测试里建了 100 万个节点的链表并释放。仍然会递归的有:一棵退化成左斜的树、三种以上类型组成的环、对长链做 `clone`。
+A local handler takes ownership of the caught error. Cleanup runs only
+for the scopes that control leaves on the way to the handler. The
+ownership checker tracks moves on both success and failure paths so the
+handler cannot release a value that has already changed hands.
 
-## 栈分配
+<a id="胶水函数"></a>
 
-`stack_alloc` 优化把一块 `alloc` 改成栈上的 `slot`,条件很窄:它在同一个块里被释放,中间只经过 `Load`、`Store`、`Field`、`Index`。作为参数传出去、存进别处、返回、或者在别的块里使用,都留在堆上。条件窄是因为逃逸分析一旦判断错,后果是悬空指针,宁可漏掉。
+## Generated drop and clone functions
 
-跨块的情形由 `escape_alloc`(`modopt.cf`,按被调用者在先的顺序逐个函数运行)处理。它的判断是:指针及由它算出的地址(`Field`、`Index`)只被 `Load`、`Store` 的地址位、比较、以及传给"不保留该参数"的被调用者使用;作为块参数传递、被存、被返回、参与其他运算,都算逃逸。一个函数是否保留某个指针参数,由 `param_summary` 在函数完成时算好,存在 `Lib.f_nc` 里(第 q 位:参数 q 不逃逸;第 40 位:参数 0 只被自己释放,即 drop glue 的形状)。对象被 `drop`(类带有需要释放的字段)时,若 glue 只释放它自己,就把 `drop` 改成调用并内联 glue,里面的 `free` 随 `slot` 化一起去掉。上限:单个对象 512 字节,每个函数合计 4096 字节;内联不了的 `drop` 让对象留在堆上。
+The compiler generates helper functions called *glue* as needed.
+In `drop.N` and `clone.N`, `N` identifies the type.
 
-## 被放弃的做法
+- For a class instance, cleanup calls each defined `__drop__` method,
+  starting with the most derived class and working up to the base class.
+  It then drops the owned fields and frees the instance.
+- For an enum, the tag selects the active variant. Only that variant's
+  fields participate in cleanup or cloning.
+- For arrays and tuples, the compiler handles owned elements individually.
 
-最初的设计里,分配走一个带 LLVM 分配属性的运行时函数,这样 LLVM 才认得出可以消掉不逃逸的分配。后来改成在我们自己的 IR 里做。理由是分配和释放在 IR 里本来就有专门的操作,优化器看得见,两个后端都受益,而且不依赖 LLVM 是否认识某个属性。
+At scope exit, Coffee drops the remaining owners in reverse declaration
+order. A [`with` binding](../../SYNTAX.md#automatic-cleanup-and-with)
+must stay available for cleanup on normal exit, early return and error.
+You cannot move it, rebind it or use `del` to drop it early.
 
-## 还没做的
+The compiler [rejects `clone`](../../coffee/types/RULES.md#destructors)
+for a value with a destructor or an aggregate that owns such a value.
+The same restriction applies to `buf_resize` because it copies the
+elements it retains.
 
-- 通用的显式工作栈,一次解决所有递归 drop。
+Cloning a class with a `buf<T>` field allocates a new buffer.
+`buf_resize` also allocates a new block and keeps the first
+`min(old_length, new_length)` elements. Both operations copy numbers in
+bulk and clone resources such as strings and class instances one at a time.
+They skip unwritten slots that contain null pointers. Dropping a buffer
+releases its owned elements before freeing the block. Applying `clone`
+directly to a buffer is a type error.
 
-## 相关
+Putting a resource variable into a class, tuple or array literal moves
+it. Reading or deleting the original variable afterward is an error.
+Clone it explicitly if you need two copies. If the source of a clone or
+resize is a temporary, Coffee drops it at the end of the statement.
+If you access the source by dereferencing a reference, its original
+owner keeps it.
 
-- IR 里的操作:[IR 参考](../reference/ir.md)
-- 历史设计：[内存系统与字节码](../superpowers/specs/2026-11-04-memory-system-and-bytecode.md)
+For a class with no owned fields and no destructor anywhere in its
+inheritance chain, cleanup needs only `free`. The compiler can emit a
+single sized `Free` instruction, which makes it easier to move the
+allocation onto the stack.
+
+<a id="长链不会占满栈"></a>
+
+## Dropping long lists in a loop
+
+Recursive cleanup can use one stack frame per node. The
+[IR lowering code](../../coffee/ir/src/lower.cf) generates a loop for
+two common list shapes.
+
+- **An enum refers to itself.** For each variant, the loop follows the
+  last field whose type is the enum itself. It saves the next pointer,
+  drops the other owned fields and frees the current node before
+  continuing.
+- **A class links to another instance through an enum.** For example,
+  class `L` has a final owned field `next: Option`, and `Option` has a
+  variant `Some(L)`. The loop follows each `Some(L)` to the next node.
+
+The [deep structure tests](../../coffee/ir/tests/test_deep.cf) include
+building and dropping a list of one million nodes. Dropping a left-skewed
+tree or following a cycle of three or more types can still use recursion.
+Cloning a long list is also recursive.
+
+<a id="栈分配"></a>
+
+## When an allocation can live on the stack
+
+A pointer into a stack frame becomes invalid when the function returns.
+Coffee keeps an allocation on the heap whenever it cannot prove that
+the pointer stays within the frame. Two passes look for opportunities to
+replace a heap allocation (`alloc`) with a stack slot (`slot`).
+
+**Within one basic block**, [`stack_alloc`](../../coffee/ir/src/opt_own.cf)
+looks for an allocation of up to 4,096 bytes and a matching `free` in the
+same block. Between them, `Field` and `Index` may derive addresses, and
+`Load` and `Store` may access memory through those addresses. Passing the
+pointer to a function, storing the pointer itself, returning it or using
+it in another block rules out this optimization. On success, the pass
+removes the `free`.
+
+**Across basic blocks**, [`escape_alloc`](../../coffee/ir/src/modopt.cf)
+tracks the pointer and all addresses derived through `Field` and `Index`.
+It also permits comparisons and calls when the compiler can prove
+that the callee never retains the pointer. Passing a pointer as a block
+argument, storing it, returning it or using it in an unrecognized
+operation counts as an escape.
+
+The optimizer processes callees before callers. As it finishes each
+function, `param_summary` records the result in `Lib.f_nc`. For parameter
+positions 0 through 39, a set bit `q` means pointer parameter `q` does
+not escape. Bit 40 marks a special case for drop glue. The function may
+release parameter 0 without otherwise letting the pointer escape.
+
+This lets the optimizer turn a qualifying `drop` into a call and inline
+the glue. The glue can still release owned fields. Once the object lives
+in a stack slot, the optimizer removes the `free` for the object itself.
+If the optimizer cannot inline the drop, the object stays on the heap.
+This pass considers up to 512 bytes per object and 4,096 bytes of
+candidates per function.
+
+<a id="被放弃的做法"></a>
+
+## Why Coffee optimizes allocations in its own IR
+
+The original design routed allocations through a runtime function with
+LLVM allocation attributes. LLVM needed to recognize those attributes
+to eliminate allocations that did not escape. Coffee's IR already has
+dedicated instructions for allocation and release. Optimizing them here
+lets both backends benefit and removes the dependency on LLVM's handling
+of those attributes.
+
+<a id="还没做的"></a>
+
+## Remaining work
+
+A general solution for recursive drops would use an explicit work stack
+to keep track of values awaiting cleanup. Coffee currently handles only
+the list shapes described above with loops.
+
+<a id="相关"></a>
+
+## See also
+
+- [IR instruction reference](../reference/ir.md)
+- [Original design for the memory system and bytecode](../superpowers/specs/2026-11-04-memory-system-and-bytecode.md)

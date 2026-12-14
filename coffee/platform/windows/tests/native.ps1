@@ -20,6 +20,22 @@ Push-Location $kitPath
 try {
     .\smoke.cmd
     if ($LASTEXITCODE) { throw 'SDK smoke failed' }
+    $readme = Get-Content -Raw -LiteralPath "$PSScriptRoot/../../../../README.md"
+    function Get-ExampleBlock([string] $Kind) {
+        $fence = '```'
+        $pattern = "(?ms)^$fence$Kind\r?\n(.+?)^$fence\r?$"
+        $part = [regex]::Match($readme, $pattern)
+        if (!$part.Success) { throw "Missing README block for $Kind" }
+        return $part.Groups[1].Value
+    }
+    Set-Content -Path job.cf -Encoding utf8NoBOM -NoNewline -Value (Get-ExampleBlock coffee)
+    .\coffee2.exe job.cf -I library/std/src --no-cc -o job.exe
+    if ($LASTEXITCODE) { throw 'README compilation failed' }
+    $output = .\job.exe
+    if ($LASTEXITCODE -or ($output -join "`n") -cne (Get-ExampleBlock text).TrimEnd().Replace("`r","")) {
+        throw 'Unexpected README output'
+    }
+    Write-Host 'README output verified'
     .\coffee2.exe $net -I library -j 1 --verify --no-cc -o net-test.exe
     if ($LASTEXITCODE) { throw 'Network test compilation failed' }
     .\net-test.exe

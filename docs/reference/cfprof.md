@@ -1,46 +1,119 @@
+<a id="cfprof"></a>
+
 # cfprof
 
-[cfprof](../../coffee/prof/src/main.cf) 在 x86-64 Linux 上启动一个程序，定期暂停它、读取寄存器并沿 `rbp` 链回溯调用栈。需要 procfs 和跟踪子进程的 `ptrace` 权限，无需安装 `perf` 或 `valgrind`。[模块说明](../../coffee/prof/README.md) 包含本地构建、无跟踪单测和原生采样示例。
+[简体中文](cfprof.zh-CN.md)
+
+[`cfprof`](../../coffee/prof/src/main.cf) starts a program on x86-64 Linux
+and samples its call stack. At each stop, it reads the registers and
+walks the frame pointer chain starting at `rbp`. It needs procfs and
+permission to trace the child with `ptrace`. You can use it without
+installing `perf` or Valgrind.
+
+See the [profiling guide](../how-to/find-hot-spots.md) for a walkthrough.
+The [module README](../../coffee/prof/README.md) covers local builds,
+unit tests that run without tracing and a native profiling example.
 
 ```text
-cfprof [--hz N] [--top N] [--seconds N] [--lines 文件] [--folded 文件] [--syms elf] [--jit-map 文件] [--] 程序 [参数...]
+cfprof [--hz N] [--top N] [--seconds N] [--lines file] [--folded file] [--syms elf] [--jit-map file] [--] program [args...]
 ```
 
-## 参数与退出码
+<a id="参数与退出码"></a>
 
-| 选项 | 取值和用途 |
-|---|---|
-| `--hz N` | 每秒目标采样次数，范围 1–1000000000，默认 997。最小睡眠间隔为 1 纳秒。 |
-| `--top N` | 每张函数表和行号表最多展示的行数，范围 1–10000，默认 25。 |
-| `--seconds N` | 时限为 1–9223372036 秒，省略时不限时。上限确保换算成纳秒后能存入有符号 64 位整数。 |
-| `--lines 文件` | 加载同一次构建的行号表。原生程序用 `coffee2 prog.cf -g --lines prog.lines -o prog` 生成。JIT 用 `cfjit prog.cir --lines --no-run` 生成 `prog.cir.lines`。 |
-| `--folded 文件` | 按采样顺序写入折叠栈，每个样本一行，格式为 `a;b;c 1`，最外层在前。可交给 flamegraph.pl 或 speedscope，行数不受 `--top` 限制。 |
-| `--jit-map 文件` | 独占创建一个新文件供本次 `cfjit` 写入映射，已有同名文件时报错。采样后通过原文件描述符读取，清理路径。 |
-| `--syms elf` | 从指定 ELF 读取函数符号，默认读取被运行的程序。 |
+## Options and exit status
 
-选项和值必须是两个独立参数。数值只接受 ASCII 十进制数字，允许前导零，拒绝零、符号、空白、小数及越界值。重复选项逐次校验，取最后一个值。文件参数不能为空，以 `-` 开头的相对文件名需写成 `./-name`。
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--hz N` | Request 1–1,000,000,000 samples per second. The minimum sleep interval is one nanosecond. | 997 |
+| `--top N` | Show up to N rows in each function and source line table. Valid values range from 1 to 10,000. | 25 |
+| `--seconds N` | Limit the run to 1–9,223,372,036 seconds. The upper bound keeps the duration in nanoseconds within a signed 64-bit integer. | No limit |
+| `--lines file` | Read the source line table from the same build as the program. | No line table |
+| `--folded file` | Write one folded stack per sample in collection order, outermost frame first. | No folded output |
+| `--syms elf` | Read function symbols from the specified ELF file. | Program executable |
+| `--jit-map file` | Reserve a new file for `cfjit` to record function addresses. An existing path causes an error. | No JIT map |
 
-`--` 结束选项解析，适用于程序名以 `-` 开头的情况。遇到程序名后，余下参数原样传给程序。未知选项、缺值、数值错误或缺少程序名都会在启动前向标准错误输出原因和用法，返回 2。
+Pass each option and its value as separate arguments. If you repeat an
+option, `cfprof` checks every occurrence and uses the last value.
 
-正常完成时返回程序退出码。`--seconds` 在采样循环中检查时限，实际运行时间可能稍长。超时会杀掉子进程、输出报告并返回 124。
+- Use only ASCII decimal digits for numbers. Leading zeros are allowed.
+  Zero, signs, whitespace, fractions and out-of-range values are invalid.
+- File arguments must be nonempty. If a filename starts with a dash,
+  write it as `./-name`.
+- Use `--` to end option parsing before a program name that starts with a
+  dash. Once `cfprof` reaches the program name, it passes all remaining
+  arguments to the program unchanged.
 
-## 报告
+For a native build, generate the line table with
+`coffee2 prog.cf -j 1 -g --lines prog.lines -o prog`. For a JIT build,
+run `cfjit prog.cir --lines --no-run` to write `prog.cir.lines`.
 
-报告开头给出样本总数、请求频率和经过的毫秒数。零样本时只显示摘要和提示，折叠栈文件为空。所有百分比均以样本总数为分母，截断至一位小数。
+Folded stacks use the format `a;b;c 1`, where `a` is the outermost frame
+and `c` is the function executing at the time of the sample. You can read
+the file with `flamegraph.pl` or Speedscope. `--top` limits only the
+text report.
 
-| 表 | 计数口径 |
-|---|---|
-| `self%` | 每个样本只计最内层函数一次。`samples` 列是该函数自身的样本数。 |
-| `incl%` | 栈中出现过该函数的样本数。同一栈内递归出现多次只计一次。 |
-| `called from` | 取自身样本数排名靠前的至多 6 个已展示函数。跳过连续属于该函数的栈帧，取首个不同符号作为调用者。每个函数列出至多 3 个调用者，括号中给出样本数及占总样本的百分比。 |
-| `line` | 只统计能匹配行号的最内层地址。无法解析的地址统一计入函数表的 `[unknown]`，不归到任何源码行。 |
+On normal completion, `cfprof` returns the program's exit status.
 
-各表按样本数降序，同数时按函数名或完整行号标签的字节序升序排列。同名符号保持符号表顺序。`[unknown]` 在同数时排在已知符号之后。
+- **2** — An unknown option, missing value, invalid number or missing
+  program name makes `cfprof` print a diagnostic and usage to standard
+  error before it starts the program. Failure to reserve a JIT map or
+  start the child also returns 2.
+- **124** — When the time limit expires, `cfprof` kills the child and
+  prints the report. It checks the time between samples, so the run
+  can take slightly longer than requested.
 
-## 限制
+<a id="报告"></a>
 
-- 每次统计或生成折叠栈时用 16 KiB 缓存最近解析的地址。重复栈能省去多次符号查找，低重复样本的报告时间可能增加。见[对照数据](../architecture/validation.md)。
-- 只采样初始子进程的主线程。每次暂停及调度都有开销，实际频率通常低于请求值。几毫秒的程序可能收集不到样本。样本保留在内存中直至生成报告。
-- 原生函数名来自 ELF 符号表，编译时用 `-g` 保留。位置无关可执行文件的加载地址从 `/proc/PID/maps` 获取。`--dynamic` 选择动态链接，不保证生成位置无关可执行文件。
-- 回溯依赖帧指针。采样器对函数序言单独处理，遇到缺失帧指针的库函数时可能提前结束，在 `pop rbp` 与 `ret` 之间可能少记直接调用者。
-- `tea prof --jit` 自动在项目的 `target/prof/` 下管理临时映射。直接使用时应指定同一条新路径，如 `cfprof --jit-map run.map -- cfjit app.cir --jit-map=run.map`。强制结束可能留下文件，空或不完整的映射会提示错误。仅供 Linux perf 读取的 `cfjit --perf-map` 仍使用固定系统路径。
+## Report
+
+The first line gives the sample count, requested frequency and elapsed
+time in milliseconds. With zero samples, the report contains only this
+summary and a suggestion to run longer or raise `--hz`. The folded stack
+file, if requested, is empty.
+
+All percentages use the total sample count as the denominator. `cfprof`
+truncates them to one decimal place.
+
+| Column or table | What counts |
+| --- | --- |
+| `self%` | Each sample counts once for the innermost function. The first table's `samples` column gives this count. |
+| `incl%` | Each sample counts once for every distinct function on the stack, even in recursive calls. The second table ranks functions by this count. |
+| `called from` | `cfprof` takes up to six functions from the top of the `self%` table. For each one, it skips consecutive frames of that function and counts the first different symbol as the caller. It lists up to three callers per function, with sample counts and percentages in parentheses. |
+| `line` | Each sample counts toward the source line of the innermost address, if known. Addresses with no matching symbol appear as `[unknown]` in the function tables and have no source line. |
+
+Rows sort by decreasing sample count. Ties sort by function name or full
+source line label in ascending byte order. Symbols with identical names
+keep their symbol table order. For equal counts, `[unknown]` comes last.
+
+<a id="限制"></a>
+
+## Limitations
+
+- **Sampling scope.** `cfprof` samples only the main thread of the initial
+  child. Scheduling and the cost of stopping the thread usually lower
+  the actual sampling rate. A program that runs for only a few milliseconds
+  may finish before the first sample.
+- **Memory and report time.** Samples stay in memory until `cfprof`
+  generates the report. Each pass that counts samples or writes folded
+  stacks uses a 16 KiB cache of recently resolved addresses. Repeated
+  stacks need fewer symbol lookups. With little repetition, the cache can
+  slow down reporting. See the [benchmark results](../architecture/validation.md).
+- **Native symbols.** Compile with `-g` to keep function names in the ELF
+  symbol table. For a position-independent executable, `cfprof` reads
+  the load address from `/proc/PID/maps`. With `--dynamic`, the compiler
+  links through `cc`. Whether the executable is position-independent
+  depends on the system toolchain.
+- **Stack unwinding.** `cfprof` handles function prologues separately.
+  A library function that omits the frame pointer can cut the stack
+  short. A sample between `pop rbp` and `ret` can miss the immediate caller.
+- **JIT maps.** `tea prof --jit` manages a fresh map under `target/prof/`.
+  When running the tools directly, give them the same unused path.
+
+  ```bash
+  cfprof --jit-map run.map -- cfjit app.cir --jit-map=run.map
+  ```
+
+  After sampling, `cfprof` removes the path and reads the map through the
+  original file descriptor. It warns if the map is empty or incomplete.
+  An interrupted run can leave the file behind. The separate
+  `cfjit --perf-map` option uses a fixed system path for Linux perf.

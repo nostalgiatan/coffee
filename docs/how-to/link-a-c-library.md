@@ -1,42 +1,75 @@
-# 如何让 Coffee 程序调用自己的 C 库
+<a id="如何让-coffee-程序调用自己的-c-库"></a>
 
-下面在 Linux 上调用自己的 C 函数。先按[构建指南](build-the-compiler.md) 设置 `PATH` 和临时目录。在项目磁盘的空目录里创建 `greet.c`。
+# Call a function from a C library
+
+[简体中文](link-a-c-library.zh-CN.md)
+
+On Linux, you'll build a small C library, call `twice(21)` from Coffee
+and print `42`. Follow the [build guide](build-the-compiler.md) to set
+`PATH` and the temporary directory. Start in an empty directory on the
+project disk and save this function as `greet.c`.
 
 ```c
 int twice(int x) { return x * 2; }
 ```
 
-若已有 `.cfc` 及其配套的 `.o` 或 `.a`，可直接按 [Tea 的本地静态库说明](../../coffee/tea/NATIVE_DEPS.md)设置依赖。命令行可用 `-I 路径/greet.cfc` 指定一对文件。
+If you already have a `.cfc` file and a matching object or archive, see
+[Tea's guide to local static libraries](../../coffee/tea/NATIVE_DEPS.md).
+You can also pass `-I path/to/greet.cfc` directly to `coffee2` to select
+the declaration file and its static library.
 
-## 写 `.cfc` 文件
+<a id="写-cfc-文件"></a>
 
-Coffee 导入时读取 `.cfc` 声明。每个函数一行，类型用 Coffee 的写法。在 `greet.c` 旁边创建 `greet.cfc`。
+## Declare the function in a `.cfc` file
+
+Coffee reads the function signature from `greet.cfc` when you import
+`twice`. Create this file next to `greet.c`. Write one declaration per
+line using Coffee types.
 
 ```coffee
 c def twice(x: int(4)+) -> int(4)+:
 ```
 
-`int(4)+` 是 4 字节有符号整数,对应 C 的 `int`。
+`int(4)+` is a signed four-byte integer. It matches C's `int` on these
+targets.
 
-如果已有声明 `int twice(int x);` 的 `greet.h`，也可以用下面的命令代替手写。
+If you have a header named `greet.h` that declares `int twice(int x);`,
+you can generate `greet.cfc` from it.
 
 ```bash
-coffee2 -c greet.h
+coffee2 -c greet.h -j 1
 ```
 
-写出 `greet.cfc`。生成器把头文件当文本读(不预处理,不跟 `#include`),结构体变成不透明的 `type 名: object`,写不出的函数留成 `# skipped` 注释,生成后看一眼再用。没有头文件就手写(格式见 `library/cfc/libc.cfc`)。
+Review the generated file before using it. The generator reads plain text,
+skipping preprocessing, macro expansion and `#include` files. It represents
+structs as opaque types such as `type Name: object` and marks functions it
+can't express with `# skipped` comments. For more examples of handwritten
+declarations, see [`libc.cfc`](../../library/cfc/libc.cfc).
 
-反过来,Coffee 写的库要给 C 调用:`coffee2 --have-c lib.cf --emit-obj` 写出 `lib.h`(只含带函数体的 `c def`),再 `cc main.c lib.cf.o`。
+To call Coffee from C, run `coffee2 --have-c lib.cf -j 1 --emit-obj`.
+This writes `lib.cf.o` and a header, `lib.h`, for the `c def` functions
+with bodies in `lib.cf`. Include `lib.h` in your C program and link it
+with `cc main.c lib.cf.o`.
 
-## 放在编译器找得到的位置
+<a id="放在编译器找得到的位置"></a>
 
-驱动依次查找导入文件所在目录、各个 `-I` 目录，再按同一顺序查找这些目录的 `lib/` 子目录。
+## Put the library where Coffee can find it
 
-把库文件和 `greet.cfc` 放在同一目录。用系统工具链链接时，驱动会加上该目录对应的 `-L`、rpath 和 `-lgreet`。
+Keep the library next to `greet.cfc`. The driver looks for `greet.cfc`
+in the directory of the file that imports it, then in each `-I` directory
+in command-line order. It then checks the `lib/` subdirectory of each
+of those directories in the same order.
 
-## 在程序里使用
+When linking with the system toolchain, the driver passes the directory
+to `cc` as both a library search path (`-L`) and a runtime search path
+(rpath). It also passes `-lgreet` to select the library.
 
-在同一目录创建 `use_c.cf`。
+<a id="在程序里使用"></a>
+
+## Call the function from Coffee
+
+Save this program as `use_c.cf` in the same directory. The second import
+tells Coffee to look up `twice` in `greet.cfc`.
 
 ```coffee
 from libc import write of c
@@ -49,43 +82,110 @@ def main() -> int:
     return 0
 ```
 
-## 编译并运行
+<a id="编译并运行"></a>
+
+## Build and run with a shared library
 
 ```bash
 cc -shared -fPIC -o libgreet.so greet.c
-coffee2 use_c.cf -o use_c
+coffee2 use_c.cf -j 1 -o use_c
 ./use_c
 ```
 
-输出 `42`。
+You should see `42`.
 
-## 用内置链接器静态链接
+<a id="用内置链接器静态链接"></a>
 
-将 `greet.o` 或 `libgreet.a` 放在 `.cfc` 同一目录。下面只用 C 编译器生成对象，链接交给 `cfld`。
+## Link statically with the built-in linker
+
+Put `greet.o` or `libgreet.a` next to `greet.cfc`. Here `cc` compiles
+the C function and Coffee's built-in linker, `cfld`, links the program.
 
 ```bash
 cc -c greet.c -o greet.o
-coffee2 use_c.cf --static -o use_static
+coffee2 use_c.cf -j 1 --static -o use_static
 ./use_static
 ```
 
-三个 Linux 目标都能自动尝试静态链接，前提是所有外部库都有目标文件或归档，导入也不要求宿主 C 库。显式 `--static` 禁止链接失败后回退。交叉编译时，C 对象也要匹配目标，例如 `clang --target=riscv64-linux-gnu -ffreestanding -O1 -c greet.c -o greet.o` 配合 `coffee2 use_c.cf --target=riscv64-linux --static -o use.rv64`。回调等示例见 [test_static_lib.cf](../../coffee/driver/tests/test_static_lib.cf)。
+You should see `42` again. On x86-64, AArch64 and RISC-V Linux, Coffee
+tries static linking automatically when every external library has an
+object or archive and the imports require no functions from the host C
+library.
 
-## 选择动态链接
+`--static` requests static linking. If the program also qualifies for
+automatic static linking, the driver can still fall back to dynamic
+linking on failure. To require a static link for this example, add
+`-I greet.cfc`. This selects `greet.o` first, then `libgreet.a` if
+the object is absent, and disables fallback.
 
-只有共享库或需要 `printf` 等内置运行时以外的函数时，通常由系统 `cc` 链接。可用 `--dynamic` 跳过自动静态链接。交叉构建时驱动不会自动选择 Linux 交叉版 `cc`，可先 `--emit-obj` 再用目标工具链链接。
+When cross-compiling, build the C object for the same target as the
+Coffee program. Run these commands in a separate copy of the example
+directory to keep the native `greet.o`.
 
-库只有 `.so`,或要用 glibc 的其余部分(`printf`、`sqrt`)时,内置链接器也能做动态链接(仅 x86-64 Linux):机器上没有 `cc` 时自动用,有 `cc` 时加 `--no-cc` 强制。它写出带 `PT_INTERP`、`DT_NEEDED` 的可执行文件,每个导入函数有一个跳转桩和一个 GOT 槽,加载时全部绑定(`BIND_NOW`);入口调用 `__libc_start_main`。`.so` 按 `.cfc` 所在目录、再按系统库目录找(`libz.so`、`libz.so.1` 等),只有真正用到的库才进 `DT_NEEDED`;`.cfc` 所在目录写进 `DT_RUNPATH`(绝对路径),运行时不用设 `LD_LIBRARY_PATH`。
+```bash
+clang --target=riscv64-linux-gnu -ffreestanding -O1 -c greet.c -o greet.o
+coffee2 use_c.cf -j 1 --target=riscv64-linux --static -o use.rv64
+```
 
-C 对象里直接读库里的变量(`stdout`、`environ`,非 PIC 代码的 `R_X86_64_PC32`)用复制重定位:变量拷到程序的 .bss,同一位置的别名(`environ` 和 `__environ`)共用一份,并在动态符号表里导出,库内部也绑到这份拷贝。`--incremental` 同样走这两条路径。
+For an example that passes a callback to a library, see
+[`test_static_lib.cf`](../../coffee/driver/tests/test_static_lib.cf).
 
-内置动态链接只支持 x86-64 Linux，不支持 TLS 符号（`R_X86_64_GOTTPOFF`）和显式符号版本，按默认版本绑定。C 里的 `errno` 经 `__errno_location()`，不受影响。回归用例见 [test_dynamic_nocc.cf](../../coffee/driver/tests/test_dynamic_nocc.cf)。历史验证中，用 `--no-cc` 链接的编译器也能编出相同的字节。
+<a id="选择动态链接"></a>
 
-## 注意
+## Choose a dynamic linker
 
-- 同名函数在 libc 或 libm 的内置表里已经有时,保留内置表的签名。
-- 找不到库文件时,错误出现在链接阶段。
+If you have only a shared library or need a function such as `printf`
+that the bundled runtime lacks, the driver normally links with the system
+`cc`. Add `--dynamic` to skip the automatic static link. For Linux cross-compilation,
+the driver has no automatic way to select a cross-compiler. Use
+`--emit-obj` and link the object with the target toolchain yourself.
 
-## 相关
+On x86-64 Linux, `cfld` can also link against shared libraries, including
+glibc and libm. The driver uses it for dynamic linking when `cc` is
+unavailable. To select it explicitly, run
+`coffee2 use_c.cf -j 1 --no-cc -o use_c` with just `libgreet.so` and
+`greet.cfc` for the library.
 
-- 所有选项:[命令行参考](../reference/cli.md)
+- **Library lookup.** `cfld` searches the `.cfc` directories first, then
+  system library directories. It accepts names such as `libz.so` and
+  `libz.so.1`. It records only the libraries the program uses in
+  `DT_NEEDED` and writes the absolute paths of the `.cfc` directories
+  to `DT_RUNPATH`. You can run the example without setting `LD_LIBRARY_PATH`.
+- **Startup.** `PT_INTERP` names the dynamic loader. Each imported
+  function gets a jump stub and a global offset table (GOT) slot.
+  `BIND_NOW` tells the loader to resolve them all at startup. The entry
+  point calls `__libc_start_main`.
+- **Library variables.** C objects built without position-independent
+  code can refer directly to `stdout` or `environ` through
+  `R_X86_64_PC32` relocations. A copy relocation places the variable
+  in the executable's `.bss`. Aliases at the same address, such as
+  `environ` and `__environ`, share one copy. The executable exports
+  those names in its dynamic symbol table so the library uses the same
+  copy.
+
+Incremental builds (`--incremental`) support both linking paths. The
+built-in Linux dynamic linker supports only x86-64. It binds the default
+symbol version and doesn't support explicit versions or thread-local
+symbols (`R_X86_64_GOTTPOFF`). C code can still use `errno` through
+`__errno_location()`.
+
+See [`test_dynamic_nocc.cf`](../../coffee/driver/tests/test_dynamic_nocc.cf)
+for examples using `printf`, `sqrt` and a local shared library. In an
+earlier bootstrap check, a compiler linked with `--no-cc` also produced
+byte-for-byte identical output.
+
+<a id="注意"></a>
+
+## Troubleshoot imports and linking
+
+- If a function name already appears in Coffee's built-in libc or libm
+  tables, Coffee keeps the built-in signature.
+- If Coffee finds the declaration but the library is missing, the build
+  normally fails at link time. An explicit `-I greet.cfc` binding checks
+  for the matching object or archive up front.
+
+<a id="相关"></a>
+
+## Related reading
+
+- [Compiler command-line options](../reference/cli.md)
