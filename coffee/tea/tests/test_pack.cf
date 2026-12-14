@@ -1,0 +1,139 @@
+# Run with the rebuilt tea first on PATH. No shell, archiver or checksum tool.
+from txt import *
+from cstr import *
+from files import *
+from args import *
+from std_files import *
+from std.process import Command
+from std.strings import split, str_slice
+from std.sha256 import sha256
+from libc import access of c
+
+def put(path: &str, data: &str) -> void raises Error:
+    if not write_complete(&txt_of(path), &txt_of(data)):
+        raise Error(1, f"cannot write fixture {path}")
+
+def check(words: &str, want: int) -> void raises Error:
+    let args = split(words, " ")
+    let cmd = Command.new("tea")
+    for i in 0..args.len:
+        cmd.arg(args.get(i))
+    let rc = cmd.run()?
+    if rc != want:
+        raise Error(1, f"tea {words}: expected {want}, got {rc}")
+
+def absent(path: &str) -> void raises Error:
+    if access(*path, 0) == 0:
+        raise Error(1, f"unexpected output: {path}")
+
+def reject(data: &str) -> void raises Error:
+    put("bad.pack", data)?
+    check("unpack bad.pack --to bad", 1)?
+    absent("bad")?
+    absent("escape.cf")?
+
+def forged(prefix: &str, tail: &str) -> void raises Error:
+    let body = *prefix + *tail
+    reject(&(body + sha256(&body)))?
+
+def enter(dir: &str) -> void raises Error:
+    let chdir = 49
+    if host_machine() == 62:
+        chdir = 80
+    if syscall(chdir, int(dir as object)) != 0:
+        raise Error(1, f"cannot enter {dir}")
+
+def setup(fs: &StdFs, path: &str) -> void raises Error:
+    if syscall(fs.mkdir_at, -100, int(path as object), 493) != 0:
+        raise Error(1, f"cannot create {path}")
+
+def exercise() -> void raises Error:
+    let fs = std_fs()?
+    let base = f"pack-{fs.pid}"
+    let attempt = 0
+    while access(base, 0) == 0:
+        attempt += 1
+        base = f"pack-{fs.pid}-{attempt}"
+    setup(&fs, &base)?
+    enter(&base)?
+    setup(&fs, "src")?
+    setup(&fs, "src/sub")?
+    setup(&fs, "moved")?
+    let manifest = "[package]\nname = \"answer\"\n"
+    let source = "def answer() -> int:\n    return 42\n"
+    let header = "# 咖啡\r\n\0tail"
+    put("coffee.toml", &manifest)?
+    put("src/sub/api.cfc", &header)?
+    put("src/answer.cf", &source)?
+    put("src/native.a", "ignored")?
+    put("other.cf", "ignored")?
+    check("pack", 2)?
+    check("unpack file --to", 2)?
+    check("pack --to one.pack", 0)?
+    check("pack --to two.pack", 0)?
+    let original = read_file(&txt_of("one.pack"))
+    if original.n < 64 or not file_matches(&txt_of("two.pack"), &original):
+        raise Error(1, "non-reproducible package")
+    let data = command_text(&original)
+    reject(&str_slice(&data, 0, len(data) - 1))?
+    str_put(data, len(data) - 65, 88)
+    reject(&data)?
+    forged("coffee-pack 2 sha256\n", "F coffee.toml\n0\nD src\nE\n")?
+    let prefix = f"coffee-pack 1 sha256\nF coffee.toml\n{len(manifest)}\n{manifest}D src\nF a.cf\n1\nx"
+    forged(&prefix, "F ../../escape.cf\n1\nyE\n")?
+    forged(&prefix, "F z/../../escape.cf\n1\nyE\n")?
+    forged(&prefix, "F a.cf\n1\nyE\n")?
+    forged(&prefix, "D a.cf\nE\nE\n")?
+    forged(&prefix, "F z.cf\n99999999999999999999\nE\n")?
+    forged(&prefix, "F z.cf\n9\nxE\n")?
+    forged(&prefix, "F z.o\n1\nyE\n")?
+    forged(&prefix, "E\ntrailing")?
+    forged(&prefix, "F z\0.cf\n0\nE\n")?
+
+    let symlink_at = 36
+    let mknod_at = 33
+    if host_machine() == 62:
+        symlink_at = 266
+        mknod_at = 259
+    if syscall(symlink_at, int("moved" as object), -100, int("alias" as object)) != 0 or syscall(symlink_at, int("answer.cf" as object), -100, int("src/link.cf" as object)) != 0:
+        raise Error(1, "cannot create test links")
+    check("pack --to fail", 1)?
+    absent("fail")?
+    remove_file(&txt_of("src/link.cf"))
+    if syscall(mknod_at, -100, int("src/pipe" as object), 4480, 0) != 0:
+        raise Error(1, "cannot create FIFO")
+    check("pack --to fail", 1)?
+    check("unpack src/pipe --to fail", 1)?
+    check("unpack one.pack --to alias/pkg", 1)?
+    absent("moved/pkg")?
+    absent("fail")?
+    remove_file(&txt_of("src/pipe"))
+    put("src/answer.cf", "changed")?
+    check("pack --to one.pack", 1)?
+    if not file_matches(&txt_of("one.pack"), &original):
+        raise Error(1, "overwrote existing package")
+    if syscall(fs.rename_at2, -100, int("one.pack" as object), -100, int("moved/lib.pack" as object), 1) != 0:
+        raise Error(1, "cannot move archive")
+    enter("moved")?
+    check("unpack lib.pack --to pkg", 0)?
+    check("unpack lib.pack --to pkg", 1)?
+    let dir = StdFd(fd=syscall(fs.open_at, -100, int("." as object), fs.directory, 0))
+    let names = directory_names(&fs, dir.fd, ".")?
+    if names.len != 2 or names.get(0) != "lib.pack" or names.get(1) != "pkg":
+        raise Error(1, "unpack left staging files")
+    absent("pkg/src/native.a")?
+    absent("pkg/other.cf")?
+    if not file_matches(&txt_of("pkg/src/sub/api.cfc"), &txt_of(&header)) or not file_matches(&txt_of("pkg/coffee.toml"), &txt_of(&manifest)):
+        raise Error(1, "lost file bytes")
+    put("coffee.toml", "[package]\nname = \"app\"\n[dependencies]\nanswer = \"pkg\"\n")?
+    setup(&fs, "src")?
+    put("src/main.cf", "from answer import answer\ndef main() -> int:\n    return answer()\n")?
+    check("run --debug -j 1", 42)?
+
+def main() -> int:
+    try:
+        exercise()
+    except Error as err:
+        say(f"FAIL: {err.note}\n")
+        return 1
+    return 0

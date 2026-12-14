@@ -1,8 +1,8 @@
 # coffee/tea
 
 [tea](src/main.cf) reads the current project's configuration and invokes
-`coffee2`, `cfjit` and `cfprof`. [Bootstrap](../driver/README.md#bootstrap-on-linux)
-builds all four tools. From the repository root, put them on `PATH` before
+`coffee2`, `cflsp`, `cfjit` and `cfprof`. [Bootstrap](../driver/README.md#bootstrap-on-linux)
+builds all five tools. From the repository root, put them on `PATH` before
 changing directories. Some tests invoke the tools by name.
 
 ```bash
@@ -43,7 +43,10 @@ Use `[build] include` for module directories shared by builds and tests, and
 | Command | What it runs |
 | --- | --- |
 | [`tea init [NAME]`](src/cmd_init.cf) | Create a manifest, program and test in this directory without overwriting existing files. |
-| [`tea lock [--check]`](src/cmd_lock.cf) | Write a deterministic SHA-256 inventory or verify it read-only. Pass `--locked` to build, run, test or check. |
+| [`tea lock [--check]`](src/cmd_lock.cf) | Write a deterministic SHA-256 inventory or verify it read-only. Pass `--locked` to build, run, test, check or lsp. |
+| [`tea pack --to FILE` and `tea unpack FILE --to DIR`](src/cmd_pack.cf) | Transfer a single source package offline. SHA-256 covers the manifest and source tree. Neither command overwrites its destination. |
+| [`tea update NAME --path DIR [--test]`](src/cmd_update.cf) | Check the proposed graph, edit one path and refresh the entire lock. |
+| [`tea lsp [--test] [--locked]`](../lsp/README.md) | Start cflsp with this project's import search order. |
 | [`tea fmt [--check] FILE.cf...`](src/cmd_fmt.cf) | Format explicit files or list differences. Re-lex before replacing each file. |
 | [`tea check`](src/cmd_build.cf) | Compile the project entry with IR verification and discard the object. No link or project outputs. |
 | [`tea std install --from DIR --to DIR/std`](../../docs/reference/tea-std-install.md) | Copy an offline standard library snapshot to a new package directory and print the dependency entry. |
@@ -71,7 +74,7 @@ by default. Tea enumerates files in byte order and forks workers directly.
 Use `--cache` for deterministic tests whose inputs are covered by the
 [cache checks](../../docs/reference/tea.md). An `ok (cached)` result skips
 both compilation and execution. Each worker resolves the test directory,
-Tea and the compiler together from the project directory. The optional input scan uses GNU `find` and `realpath`. An unavailable scan forces a fresh run.
+Tea and the compiler together from the project directory. The [native scanner](src/cache_scan.cf) uses Linux directory descriptors, statx and /proc/self/fd. An incomplete scan forces a fresh run.
 Changing a tool's resolved path invalidates the result even if its bytes
 are unchanged. Tests that depend on external data, environment variables
 or side effects should use the default full run.
@@ -100,6 +103,13 @@ settings = "../settings"
 [test-dependencies]
 fixtures = "../test helpers"
 ```
+
+A versioned dependency uses a one-line table, for example
+`std = { path = "vendor/std", version = "^0.1.0" }`. Every incoming edge checks
+the selected package. See the [version and archive reference](../../docs/reference/tea.md#版本与离线更新)
+for exact, caret, tilde and minimum versions, size limits and lock recovery.
+Archives exclude transitive packages, native objects, tests and other assets.
+A checksum detects corruption. Verify package provenance separately.
 
 Each key must match the referenced project's `[package] name`. Use ASCII
 letters, digits, underscores and hyphens for keys. Write each path as a single

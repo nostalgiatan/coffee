@@ -1,0 +1,85 @@
+# A malformed request must not poison the next analysis or leak compiler
+# output onto the protocol stream.
+from wire import wire_write_fd, wire_read_fd, json_quote
+from std.fs import File, FileWriter
+from std.json import json_field_object, json_field_int, json_field_array, json_array, json_field_str
+from std.strings import contains
+from std import eprintln
+from libc import system of c
+
+def failed(err: Error) -> int:
+    eprintln(clone err.note)
+    return 1
+
+def request(fd: int, id: int, method: &str) -> void raises Error:
+    let msg = "{\"jsonrpc\":\"2.0\",\"id\":" + f"{id}" + ",\"method\":" + json_quote(method) + ",\"params\":{}}"
+    wire_write_fd(fd, &msg)?
+
+def change(fd: int, version: int, source: &str) -> void raises Error:
+    let ref = "{\"uri\":\"file:///diagnostics.cf\",\"version\":" + f"{version}"
+    let body = "\"textDocument\":" + ref + "},\"contentChanges\":[{\"text\":" + json_quote(source) + "}]"
+    wire_write_fd(fd, &("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{" + body + "}}"))?
+
+def expect_error(fd: int, code: int) -> void raises Error:
+    let msg = wire_read_fd(fd)?
+    let err = json_field_object(&msg, "error")?
+    if json_field_int(&err, "code")? != code:
+        raise Error(1, f"expected {code}, got {msg}")
+
+def expect_id(fd: int, id: int) -> str raises Error:
+    let msg = wire_read_fd(fd)?
+    if json_field_int(&msg, "id")? != id:
+        raise Error(1, f"wrong request id: {msg}")
+    return msg
+
+def expect_issue(fd: int, version: int, code: &str, row: int, col: int) -> void raises Error:
+    let msg = wire_read_fd(fd)?
+    let params = json_field_object(&msg, "params")?
+    if json_field_int(&params, "version")? != version:
+        raise Error(1, f"stale document: {msg}")
+    let issues = json_array(&json_field_array(&params, "diagnostics")?, -1)?
+    if len(code) == 0 and issues.count == 0:
+        return
+    let issue = issues.item_object(0)?
+    let span = json_field_object(&issue, "range")?
+    let start = json_field_object(&span, "start")?
+    if not contains(&json_field_str(&issue, "message")?, code) or json_field_int(&start, "line")? != row or json_field_int(&start, "character")? != col:
+        raise Error(1, f"unexpected finding: {msg}")
+
+@catch(failed)
+def main() -> int:
+    let input = FileWriter.create("in")
+    let fd = input.fd
+    wire_write_fd(fd, "{")
+    wire_write_fd(fd, "null")
+    request(fd, 1, "textDocument/definition")
+    request(fd, 2, "initialize")
+    request(fd, 3, "unknown")
+    request(fd, 4, "textDocument/definition")
+    wire_write_fd(fd, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///diagnostics.cf\",\"version\":1,\"text\":\"def main() -> int:\\n    return True\\n\"}}}")
+    change(fd, 2, "def main() -> int:\r\n    return len(\"😀\") + missing\r\n")
+    change(fd, 3, "def main() -> int:\n    let a = \"item\"\n    del a\n    return len(a)\n")
+    change(fd, 4, "def main() -> int:\n    return 0\n")
+    request(fd, 5, "shutdown")
+    request(fd, 6, "textDocument/definition")
+    wire_write_fd(fd, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}")
+    input.close()
+    if system("cflsp < in > out") != 0:
+        return 1
+    let output = File.open("out")
+    let stream = output.fd
+    expect_error(stream, -32700)
+    expect_error(stream, -32600)
+    expect_error(stream, -32002)
+    expect_id(stream, 2)
+    expect_error(stream, -32601)
+    expect_error(stream, -32602)
+    expect_issue(stream, 1, "E100", 1, 11)
+    expect_issue(stream, 2, "E200", 1, 23)
+    expect_issue(stream, 3, "E301", 3, 15)
+    expect_issue(stream, 4, "", 0, 0)
+    expect_id(stream, 5)
+    expect_error(stream, -32600)
+    if wire_read_fd(stream) != "":
+        return 1
+    return 0

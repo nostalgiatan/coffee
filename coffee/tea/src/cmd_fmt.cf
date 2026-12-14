@@ -2,7 +2,7 @@
 # Only edit gaps between lexer spans. No expression parsing or reflow.
 from lexer import *
 from std_files import *
-from std.io import write_all_fd
+from replace import *
 
 def fmt_open(k: int) -> bool:
     return k == int(Tk.LParen) or k == int(Tk.LBracket) or k == int(Tk.LBrace)
@@ -138,50 +138,6 @@ def fmt_source(src: &Txt) -> Txt raises Error:
         raise Error(1, "refusing a change to the token stream")
     return out
 
-# StdFs pins the parent directory and checks the opened file's identity.
-# Also retain statx mode, link count and change time for replacement.
-class FmtStat:
-    file: StdStat
-    mode: int
-    links: int
-    sec: int
-    nsec: int
-
-def fmt_stat(fs: &StdFs, dir: int, name: &str) -> FmtStat raises Error:
-    # AT_SYMLINK_NOFOLLOW, STATX_TYPE | MODE | NLINK | CTIME | INO.
-    let data = new_buf(int, 32)
-    if syscall(fs.stat_x, dir, int(name as object), 256, 391, int(buf_ptr(data))) != 0 or (data[0] & 391) != 391:
-        raise Error(1, "cannot inspect file")
-    let mode = (data[3] >> 32) & 65535
-    let file = StdStat(kind=mode & 61440, dev=data[17], ino=data[4])
-    return FmtStat(file=file, mode=mode & 4095, links=data[2] & 4294967295, sec=data[12], nsec=data[13])
-
-def fmt_replace(fs: &StdFs, dir: int, name: &str, before: &FmtStat, out: &Txt) -> void raises Error:
-    if before.links != 1 or before.mode > 511:
-        raise Error(1, "refusing to replace a hard link or special mode file")
-    let tmp = f".tea-fmt-{fs.pid}"
-    # O_WRONLY | O_CREAT | O_EXCL with private permissions until complete.
-    let fd = syscall(fs.open_at, dir, int(tmp as object), 193, 384)
-    if fd < 0:
-        raise Error(1, "cannot create staging file")
-    let data = command_text(out)
-    let fchmod = 52
-    if host_machine() == 62:
-        fchmod = 91
-    let ok = write_all_fd(fd, &data) and syscall(fchmod, fd, before.mode) == 0
-    try:
-        if close(fd) != 0 or not ok:
-            raise Error(1, "cannot finish staging file")
-        let now = fmt_stat(fs, dir, name)?
-        if not now.file.same(&before.file) or now.sec != before.sec or now.nsec != before.nsec or now.links != before.links or now.mode != before.mode:
-            raise Error(1, "file changed during formatting")
-        if syscall(fs.rename_at2, dir, int(tmp as object), dir, int(name as object), 0) != 0:
-            raise Error(1, "cannot replace file")
-    except Error as err:
-        if syscall(fs.unlink_at, dir, int(tmp as object), 0) != 0:
-            say(f"tea fmt: cannot clean up {tmp}\n")
-        raise err
-
 def fmt_file(path: &Txt, check: bool) -> bool raises Error:
     let fs = std_fs()?
     let start = 0
@@ -193,7 +149,7 @@ def fmt_file(path: &Txt, check: bool) -> bool raises Error:
     if parent.n == 0:
         parent.put(".")
     let dir = fs.path(&parent, -1)?
-    let before = fmt_stat(&fs, dir.fd, &name)?
+    let before = file_stamp(&fs, dir.fd, &name)?
     let src = txt_of(&fs.load(dir.fd, &name, &before.file)?)
     let out = fmt_source(&src)?
     if src.same(&out):
@@ -201,7 +157,7 @@ def fmt_file(path: &Txt, check: bool) -> bool raises Error:
     if check:
         say(f"{txt_str(path)}\n")
         return False
-    fmt_replace(&fs, dir.fd, &name, &before, &out)?
+    checked_replace(&fs, dir.fd, &name, &before, &out, &f".tea-fmt-{fs.pid}", False)?
     return True
 
 def fmt_usage() -> int:

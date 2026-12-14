@@ -2,12 +2,14 @@
 # Builds the release archive of one target from a work dir that has the native `coffee2` (see build-from-seed.sh).
 # usage: package.sh <work dir> <version> <target> <out dir>
 #   target: x86_64-linux (the native tools), riscv64-linux, riscv64-linux-rva23, aarch64-linux (cross compiled, static)
-# The archive holds bin/{coffee2,tea,cfjit,cfprof,cfld}, library/, README.md and SYNTAX.md.
+# The archive holds bin/{coffee2,tea,cflsp,cfjit,cfprof,cfld}, library/, README.md and SYNTAX.md.
 set -eu
 W=$(cd "$1" && pwd)
 V=$2
 T=$3
-O=$4
+# release.yml passes a path relative to the caller, before cd into coffee/.
+O=${4:?output directory required}
+case "$O" in /*) ;; *) O="$PWD/$O" ;; esac
 cd "$(dirname "$0")/../.."
 R=$(cd .. && pwd)
 INC="-I driver/src -I ir/src -I ld/src -I own/src -I types/src -I sema/src -I parser/src -I lexer/src"
@@ -17,11 +19,12 @@ D="$O/$P"
 rm -rf "$D"
 mkdir -p "$D/bin"
 if [ "$T" = x86_64-linux ]; then
-  for t in coffee2 tea cfjit cfprof; do cp "$W/$t" "$D/bin/"; done
+  for t in coffee2 tea cflsp cfjit cfprof; do cp "$W/$t" "$D/bin/"; done
   "$W/coffee2" ld/src/main.cf -I ld/src $INC -I rt/src --static -o "$D/bin/cfld"
 else
   "$W/coffee2" driver/src/main.cf $INC -I rt/src --target=$T --static -o "$D/bin/coffee2"
   "$W/coffee2" tea/src/main.cf -I tea/src -I ../library $INC -I rt/src --target=$T --static -o "$D/bin/tea"
+  "$W/coffee2" lsp/src/main.cf -I lsp/src -I tea/src -I ../library $INC -I rt/src --target=$T --static -o "$D/bin/cflsp"
   "$W/coffee2" jit/src/main.cf -I jit/src $INC --target=$T --static -o "$D/bin/cfjit"
   "$W/coffee2" prof/src/main.cf -I prof/src $INC --target=$T --static -o "$D/bin/cfprof"
   "$W/coffee2" ld/src/main.cf -I ld/src $INC -I rt/src --target=$T --static -o "$D/bin/cfld"

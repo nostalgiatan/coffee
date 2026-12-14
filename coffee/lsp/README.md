@@ -1,0 +1,44 @@
+# Coffee 语言服务器 cflsp
+
+在 Linux 上按[自举指南](../../docs/how-to/build-the-compiler.md)构建，确保 `tea` 和 `cflsp` 在编辑器的 PATH 里。服务器用 Coffee 编写，直接链接编译器前端。分析时无需额外的解释器、外部编译进程或临时源文件。
+
+## 接入编辑器
+
+为 `.cf` 配置一个使用标准输入输出的 LSP 客户端。项目的工作目录取 `coffee.toml` 所在目录。以下为客户端配置示意，具体字段名由编辑器决定。
+
+```json
+{
+  "command": "tea",
+  "args": ["lsp"],
+  "transport": "stdio"
+}
+```
+
+- `tea lsp` 在启动时解析项目，依次传入额外的 `-I`、项目搜索目录和依赖。用 `--test` 加入测试目录及依赖，`--locked` 要求磁盘清单与锁一致，`--server PATH` 指定服务器。更改项目依赖后重启服务。
+- 对于没有项目清单的文件，可直接启动 `cflsp -I /path/to/library/std/src`。可重复使用 `-I`。工作目录和搜索参数沿用编译器的可打印 ASCII 限制。文档 URI 支持百分号编码的本地绝对路径，包括空格和中文。
+- 标准输出专供 JSON-RPC，启动错误写到标准错误。进程等待客户端发送带 `Content-Length` 的帧，在终端直接键入一行 JSON 不会触发请求。[VS Code 语法包](../../editors/vscode/README.md)仅提供高亮，需要另外配置 LSP 客户端。
+
+## 已支持
+
+| 请求或通知 | 行为 |
+|---|---|
+| `initialize`、`shutdown`、`exit` | 声明 UTF-16 坐标、全文同步和定义跳转。退出前应调用 shutdown。 |
+| `textDocument/didOpen`、`didChange` | 对当前文档发布带版本的诊断。忽略过期版本，批量全文变更采用最后一份文本。 |
+| `textDocument/didClose` | 清空诊断，删除内存副本。下次导入从磁盘读取。 |
+| `textDocument/definition` | 跳转到本文件或直接导入的顶层声明，支持选择导入、通配、别名和插值中的引用。无法确定目标时返回 null。 |
+
+[协议层](src/wire.cf)限制头部 8 KiB、正文 16 MiB，按 UTF-16 码元换算位置。[前端](src/frontend.cf)对每个请求派生一个短生命周期的 Linux 子进程，使用同一份已打开文档快照。驱动的 [Flat](../driver/src/flat.cf) 负责搜索模块，[声明索引](../driver/src/module_scope.cf)提供定义位置。诊断经过解析、作用域、类型和所有权检查，不运行用户代码。导入文件报错且无法映射时，在当前文件开头给出提示。
+
+当前串行处理请求。变更只触发当前文档的诊断，其他已打开文件在下一次分析时看到新内容。尚未实现增量范围编辑、全项目后台重检、取消请求、自动补全和普通实例成员导航。对残缺语法或复杂遮蔽的定位仍有局限。
+
+## 验证
+
+在仓库根目录执行，使用上面构建的工具目录。
+
+```bash
+W="$PWD/target/coffee-seed"
+export PATH="$W:$PATH" TMPDIR="$W" TMP="$W" TEMP="$W"
+(cd coffee/lsp && tea test --compiler "$W/coffee2" -j 2)
+```
+
+[会话测试](tests/test_session.cf)对照直接启动与按项目启动的响应，覆盖中文路径、表情字符、未保存的导入、关闭后回退磁盘以及锁失效。[诊断测试](tests/test_diagnostics.cf)检查协议错误恢复和三类编译错误。其他用例覆盖[帧与坐标](tests/test_wire.cf)和[定义与遮蔽](tests/test_definition.cf)。

@@ -1,0 +1,80 @@
+# Re-enter this test as each tool to check argv and dispatch order without ptrace.
+from std import eprintln
+from std.args import read_args
+from std.fs import read_file, write_file, append_file
+from std.mem import StrBuf
+from std.process import Command
+from libc import chdir, getppid, mkdir, symlink, unlink of c
+
+def expect_args(a: &StrBuf, want: [str]) -> void raises Error:
+    if a.length() != len(want) + 1:
+        raise Error(1, f"{a.get(0)}: got {a.length() - 1} arguments, expected {len(want)}")
+    for i in 0..len(want):
+        if a.get(i + 1) != want[i]:
+            raise Error(1, f"{a.get(0)} argument {i + 1}: got [{a.get(i + 1)}], expected [{want[i]}]")
+
+def tool(a: &StrBuf) -> int raises Error:
+    if a.get(0) == "./tool's cc":
+        if a.get(1) == "src/main file.cf":
+            expect_args(a, ["src/main file.cf", "-I", "cli's lib", "-I", "a; *", "-I", "project lib", "-O1", "-g", "-j", "1", "--static", "--lines", "target/prof/main file.lines", "-o", "target/prof/main file"])?
+        else:
+            expect_args(a, ["src/jit's file.cf", "-I", "project lib", "-O0", "-g", "-j", "1", "--emit-cir", "-o", "target/prof/jit's file.cir"])?
+        append_file("calls", "build ")?
+        return 0
+    if a.get(0) == "./tool's jit":
+        expect_args(a, ["target/prof/jit's file.cir", "--lines", "--no-run"])?
+        append_file("calls", "jit ")?
+        return 0
+    if a.get(0) != "./tool's prof":
+        raise Error(1, f"unexpected tool {a.get(0)}")
+    append_file("calls", "prof")?
+    if a.get(2) == "target/prof/main file.lines":
+        expect_args(a, ["--lines", "target/prof/main file.lines", "--hz", "99", "--top", "3", "--seconds", "5", "--folded", "it's $HOME; *", "--", "./target/prof/main file", "", "two words", "咖啡\nnext", "--top", "7"])?
+        return 37
+    let map_path = f"target/prof/jit-{int(getppid())}.map"
+    expect_args(a, ["--lines", "target/prof/jit's file.cir.lines", "--folded", "--", "--jit-map", clone map_path, "--", "./tool's jit", "target/prof/jit's file.cir", "--cache", f"--jit-map={map_path}", "a'b; $HOME *", "--", ""])?
+    return 124
+
+def check(words: [str], code: int, calls: str) -> void raises Error:
+    write_file("calls", "")?
+    let cmd = Command.new("tea")
+    cmd.arg("prof")
+    cmd.arg("--compiler")
+    cmd.arg("./tool's cc")
+    cmd.arg("--prof")
+    cmd.arg("./tool's prof")
+    for i in 0..len(words):
+        cmd.arg(words[i])
+    let rc = cmd.run()?
+    let actual = read_file("calls")?
+    if rc != code or actual != calls:
+        raise Error(1, f"tea prof: exit {rc} [{actual}], expected {code} [{calls}]")
+
+def failed(err: Error) -> int:
+    eprintln(err.note)
+    return 1
+
+@catch(failed)
+def main() -> int:
+    let a = read_args()?
+    let tools = ["./tool's cc", "./tool's jit", "./tool's prof"]
+    for i in 0..len(tools):
+        if a.get(0) == tools[i]:
+            return tool(&a)?
+    mkdir("prof-case", 493)
+    if chdir("prof-case") != 0:
+        raise Error(1, "cannot enter prof-case")
+    for i in 0..len(tools):
+        unlink(tools[i])
+        if symlink("../bin", tools[i]) != 0:
+            raise Error(1, f"cannot create {tools[i]}")
+    write_file("coffee.toml", "[build]\nmain = \"src/main file.cf\"\ninclude = [\"project lib\"]\n")?
+    check(["-I", "cli's lib", "-I", "a; *", "--hz", "99", "--top", "3", "--seconds", "5", "--folded", "it's $HOME; *", "--", "", "two words", "咖啡\nnext", "--top", "7"], 37, "build prof")?
+    # A literal -- consumed by --folded does not start the program arguments.
+    check(["src/jit's file.cf", "--jit", "-O0", "--cfjit", "./tool's jit", "--folded", "--", "--", "a'b; $HOME *", "--", ""], 124, "build jit prof")?
+    check(["--compiler", "./missing"], 1, "")?
+    check(["src/jit's file.cf", "--jit", "-O0", "--cfjit", "./missing"], 1, "build ")?
+    check(["src/jit's file.cf", "--jit", "-O0", "--cfjit", "./tool's jit", "--prof", "./missing"], 127, "build jit ")?
+    check(["--compiler", ""], 1, "")?
+    check(["--seconds", "0"], 2, "")?
+    return 0

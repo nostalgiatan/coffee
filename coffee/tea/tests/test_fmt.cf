@@ -67,14 +67,14 @@ def refused(data: &str) -> void raises Error:
 # A stale result must leave the replacement input and no staging file.
 def stale(fs: &StdFs, tmp: &str) -> void raises Error:
     put("stale.cf", "x=1")?
-    let before = fmt_stat(fs, -100, "stale.cf")?
+    let before = file_stamp(fs, -100, "stale.cf")?
     put("stale.cf", "x=2")?
     if chmod("stale.cf", before.mode ^ 64) != 0:
         raise Error(1, "cannot change fixture mode")
     try:
-        fmt_replace(fs, -100, "stale.cf", &before, &txt_of("x = 1\n"))
+        checked_replace(fs, -100, "stale.cf", &before, &txt_of("x = 1\n"), &f".tea-fmt-{fs.pid}", False)
     except Error as err:
-        if err.note != "file changed during formatting" or access(*tmp, 0) == 0:
+        if err.note != "file changed during replacement" or access(*tmp, 0) == 0:
             raise err
         expect_file("stale.cf", "x=2")?
         return
@@ -91,7 +91,7 @@ def commands() -> void raises Error:
     put("two.cf", "let b=2")?
     if chmod(name, 488) != 0:
         raise Error(1, "cannot set mode")
-    let before = fmt_stat(&fs, -100, &name)?
+    let before = file_stamp(&fs, -100, &name)?
     invoke("", 2)?
     invoke("--check\n", 2)?
     invoke("--bad\n", 2)?
@@ -111,7 +111,7 @@ def commands() -> void raises Error:
     invoke(&files, 0)?
     expect_file(&name, "let a = 1\n")?
     expect_file("two.cf", "let b = 2\n")?
-    let after = fmt_stat(&fs, -100, &name)?
+    let after = file_stamp(&fs, -100, &name)?
     if before.file.same(&after.file) or after.mode != 488 or access(tmp, 0) == 0:
         raise Error(1, "expected atomic replacement with preserved mode")
     invoke(&check, 0)?

@@ -7,6 +7,8 @@ from timing import *
 
 class Flat:
     modules: ModuleCache
+    # Editors can supply unsaved sources without changing import precedence.
+    source_reader: def(&Txt) -> Txt
     out: Txt
     # Resolved file paths, indexed by source unit (including the entry file).
     paths: Names
@@ -267,7 +269,8 @@ class Flat:
                     p.put_all(ext)
                     let got = new_txt()
                     if not ext.is(".cf") or self.paths.find(&module_path(&p, &self.cwd)) < 0:
-                        got = read_file(&p)
+                        let reader = self.source_reader
+                        got = reader(&p)
                         if got.n < 0:
                             self.modules.missing(&p)
                     if got.n >= 0:
@@ -411,7 +414,9 @@ def count_lines(t: &Txt) -> int:
     return n
 
 def new_flat() -> Flat:
-    return Flat(modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), src_line=1, nseg=0, lines=0, cur_unit=-1)
+    let reader = def(path: &Txt) -> Txt:
+        return read_file(path)
+    return Flat(source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), src_line=1, nseg=0, lines=0, cur_unit=-1)
 
 def module_path(path: &Txt, cwd: &Txt) -> Txt:
     # Use the same key for e.g. ./pkg/x.cf and pkg//x.cf. Preserve ".."

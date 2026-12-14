@@ -1,100 +1,67 @@
 # Per-worker cache for deterministic tests. Reconstruct the entire record
 # from known paths. The previous record supplies no paths or commands.
-from libc import system, access, open, read, close of c
+from cache_scan import *
+from std.process import process_environment
+from libc import access, read of c
 
-# Resolve Tea and the compiler from the project directory.
-def test_tool(cmd: &mut Txt, tool: &Txt) -> void:
-    cmd.put("tool=$(command -v ")
-    quoted(cmd, tool)
-    cmd.put(") && test -f \"$tool\" && test -x \"$tool\"")
-
+@catch(cache_miss)
 def test_inputs(p: &Plan, me: &Txt, d: &Txt) -> Txt:
     let cwd = pwd_of()
     if cwd.n == 0:
         return new_txt()
-    let h = jit_digest()
+    let h = cache_digest()
     h.text(&cwd)
     h.text(me)
     h.text(&p.compiler)
     h.text(&p.one)
     h.text(&p.inc)
     h.text(&txt_of(&f"-j {p.jobs}"))
-    if not h.file(&txt_of("/proc/self/exe")):
-        return new_txt()
-    let dir = txt_str(d)
-    let scan = txt_of(&f"{dir}/inputs.scan")
-    remove_file(&scan)
-    let cmd = txt_of("( ")
-    test_tool(&mut cmd, me)
-    cmd.put(" && tea_tool=\"$tool\" && ")
-    test_tool(&mut cmd, &p.compiler)
-    cmd.put(&f" && realpath -ez -- '{dir}' \"$tea_tool\" \"$tool\"")
-    cmd.put(" && ")
-    find_sources(&mut cmd, &p.one, &p.inc, True)
-    # A final empty field distinguishes a complete scan from a short read.
-    cmd.put(&f" && printf '\\0' ) > '{dir}/inputs.scan' 2>/dev/null")
-    if system(command_text(&cmd)) != 0:
-        remove_file(&scan)
-        return new_txt()
-    let paths = read_file(&scan)
-    remove_file(&scan)
-    if paths.n < 2 or paths.b[paths.n - 1] != 0:
-        return new_txt()
-    let start = 0
-    let entry = False
-    for i in 0..paths.n - 1:
-        if paths.b[i] == 0:
-            let path = cut(&paths, start, i)
-            if path.n == 0:
-                return new_txt()
-            if start == 0:
-                h.text(&path)
-            elif not h.file(&path):
-                return new_txt()
-            if path.same(&p.one):
-                entry = True
-            start = i + 1
-    if start != paths.n - 1 or (not entry and not h.file(&p.one)):
-        return new_txt()
+    let fs = std_fs()?
+    h.input(&fs, &txt_of("/proc/self/exe"))?
+    let dir = package_dir(&fs, d)
+    h.text(&cache_resolved(dir.fd)?)
+    let env = process_environment()?
+    h.tool(&fs, me, &env)?
+    h.tool(&fs, &p.compiler, &env)?
+    cache_sources(&fs, &mut h, &p.one, &p.inc, True)?
     return h.result()
 
 # Do not trust the length or file type of a damaged record.
 def matches_record(path: &Txt, expected: &Txt) -> bool:
-    # O_NOFOLLOW | O_NONBLOCK
-    let nofollow = 131072
-    if host_machine() == 183:
-        nofollow = 32768
-    let fd = open(txt_str(path), nofollow | 2048, 0 as object)
-    if fd < 0:
-        return False
-    let data = new_buf(u8, expected.n + 1)
-    let n = read(fd, buf_ptr(data), len(data))
-    close(fd)
-    if n != expected.n:
-        return False
-    for i in 0..n:
-        if int(data[i]) != expected.b[i]:
+    try:
+        let fs = std_fs()
+        let pin = cache_anchor(&fs, -100, &command_text(path), fs.nofollow)
+        let file = cache_reader(&fs, pin.fd)
+        let data = new_buf(u8, expected.n + 1)
+        let n = read(file.fd, buf_ptr(data), len(data))
+        if n != expected.n:
             return False
-    return True
+        for i in 0..n:
+            if int(data[i]) != expected.b[i]:
+                return False
+        return True
+    except Error as err:
+        return False
 
+@catch(cache_miss)
 def compiled_digest(d: &Txt) -> Txt:
-    let dir = txt_str(d)
-    if system(f"cd './{dir}' && test -f bin && test ! -L bin && test -s bin && test -x bin && test -f compile.log && test ! -L compile.log") != 0:
+    let fs = std_fs()?
+    let bin = dep_join(d, &txt_of("bin"))
+    let h = cache_digest()
+    if access(txt_str(&bin), 1) != 0 or h.output(&fs, &bin)? == 0:
         return new_txt()
-    let h = jit_digest()
-    if not h.file(&txt_of(&f"{dir}/bin")) or not h.file(&txt_of(&f"{dir}/compile.log")):
-        return new_txt()
+    h.output(&fs, &dep_join(d, &txt_of("compile.log")))?
     return h.result()
 
+@catch(cache_miss)
 def test_record(inputs: &Txt, compiled: &Txt, d: &Txt) -> Txt:
-    let dir = txt_str(d)
-    if compiled.n == 0 or not matches_record(&txt_of(&f"{dir}/status"), &txt_of("0")):
+    if compiled.n == 0 or not matches_record(&dep_join(d, &txt_of("status")), &txt_of("0")):
         return new_txt()
-    let h = jit_digest()
+    let fs = std_fs()?
+    let h = cache_digest()
     h.text(inputs)
     h.text(compiled)
-    if system(f"cd './{dir}' && test -f run.log && test ! -L run.log") != 0 or not h.file(&txt_of(&f"{dir}/run.log")):
-        return new_txt()
+    h.output(&fs, &dep_join(d, &txt_of("run.log")))?
     let record = txt_of("tea test v1\n")
     record.put_all(&h.result())
     return record

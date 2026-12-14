@@ -13,7 +13,7 @@ export TMPDIR="$W" TMP="$W" TEMP="$W" PATH="$W:$PATH"
 coffee/driver/tools/build-from-seed.sh "$W"
 ```
 
-脚本在 `$W` 下生成 `coffee2`、`tea`、`cfjit` 和 `cfprof`。同目录的辅助工具各有构建入口，按需另编，输出路径用 `-o "$W/工具名"` 指定。
+脚本在 `$W` 下生成 `coffee2`、`tea`、[`cflsp`](../../coffee/lsp/README.md)、`cfjit` 和 `cfprof`。同目录的辅助工具各有构建入口，按需另编，输出路径用 `-o "$W/工具名"` 指定。
 
 | 工具 | 用途与构建说明 |
 |---|---|

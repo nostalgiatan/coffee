@@ -1,0 +1,49 @@
+from std_files import *
+from std.io import write_all_fd
+
+# StdFs pins the parent directory and checks the opened file's identity.
+# Also retain statx mode, link count and change time for replacement.
+class FileStamp:
+    file: StdStat
+    mode: int
+    links: int
+    sec: int
+    nsec: int
+
+def file_stamp(fs: &StdFs, dir: int, name: &str) -> FileStamp raises Error:
+    # AT_SYMLINK_NOFOLLOW, STATX_TYPE | MODE | NLINK | CTIME | INO.
+    let data = new_buf(int, 32)
+    if syscall(fs.stat_x, dir, int(name as object), 256, 391, int(buf_ptr(data))) != 0 or (data[0] & 391) != 391:
+        raise Error(1, "cannot inspect file")
+    let mode = (data[3] >> 32) & 65535
+    let file = StdStat(kind=mode & 61440, dev=data[17], ino=data[4])
+    return FileStamp(file=file, mode=mode & 4095, links=data[2] & 4294967295, sec=data[12], nsec=data[13])
+
+def checked_replace(fs: &StdFs, dir: int, name: &str, before: &FileStamp, out: &Txt, tmp: &str, exchange: bool) -> void raises Error:
+    if before.links != 1 or before.mode > 511:
+        raise Error(1, "refusing to replace a hard link or special mode file")
+    # RENAME_EXCHANGE keeps the old file under tmp for a subsequent rollback.
+    let flags = 0
+    if exchange:
+        flags = 2
+    # O_WRONLY | O_CREAT | O_EXCL with private permissions until complete.
+    let fd = syscall(fs.open_at, dir, int(tmp as object), 193, 384)
+    if fd < 0:
+        raise Error(1, "cannot create staging file")
+    let data = command_text(out)
+    let fchmod = 52
+    if host_machine() == 62:
+        fchmod = 91
+    let ok = write_all_fd(fd, &data) and syscall(fchmod, fd, before.mode) == 0
+    try:
+        if close(fd) != 0 or not ok:
+            raise Error(1, "cannot finish staging file")
+        let now = file_stamp(fs, dir, name)?
+        if not now.file.same(&before.file) or now.sec != before.sec or now.nsec != before.nsec or now.links != before.links or now.mode != before.mode:
+            raise Error(1, "file changed during replacement")
+        if syscall(fs.rename_at2, dir, int(tmp as object), dir, int(name as object), flags) != 0:
+            raise Error(1, "cannot replace file")
+    except Error as err:
+        if syscall(fs.unlink_at, dir, int(tmp as object), 0) != 0:
+            say(f"tea: cannot clean up {tmp}\n")
+        raise err

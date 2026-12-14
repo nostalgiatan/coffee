@@ -1,0 +1,198 @@
+from wire import rpc_read, rpc_write, wire_read_fd, wire_write_fd, json_quote, uri_path, path_uri, lsp_offset, lsp_position
+from std import eprintln
+from std.args import read_args
+from std.fs import File, FileWriter, read_file, write_file
+from std.json import json_field_str
+from std.strings import bytes_equal, StringBuilder
+
+def wire_test_error(err: Error) -> int:
+    eprintln(clone err.note)
+    return 99
+
+def rejects_wire_read(data: &str, reason: &str) -> bool raises Error:
+    write_file("wire.bin", data)?
+    with File.open("wire.bin")? as input:
+        try:
+            let unexpected = wire_read_fd(input.fd)
+        except Error as err:
+            return err.code == 1 and (len(reason) == 0 or bytes_equal(&err.note, reason))
+    return False
+
+def rejects_wire_write(payload: &str, code: int) -> bool:
+    try:
+        wire_write_fd(-1, payload)
+    except Error as err:
+        return err.code == code
+    return False
+
+def check_wire_frames() -> int raises Error:
+    let payload = "{\"中\":\"😀\"}"
+    with FileWriter.create("wire.bin")? as output:
+        wire_write_fd(output.fd, &payload)?
+        wire_write_fd(output.fd, "{}")?
+        output.close()?
+    let raw = read_file("wire.bin")?
+    if raw != "Content-Length: 14\r\n\r\n" + payload + "Content-Length: 2\r\n\r\n{}":
+        return 1
+    with File.open("wire.bin")? as input:
+        let first = wire_read_fd(input.fd)?
+        let second = wire_read_fd(input.fd)?
+        let eof = wire_read_fd(input.fd)?
+        if first != payload or second != "{}" or eof != "":
+            return 2
+
+    # Cross the per-read and per-write 1 MiB limits in std.sys.
+    let large = str_alloc(1048579)
+    for i in 0..len(large):
+        str_put(large, i, i % 251)
+    with FileWriter.create("wire.bin")? as output:
+        output.write("Content-Type: application/vscode-jsonrpc; charset=utf-8\r\ncOnTeNt-LeNgTh:\t2 \r\n\r\n[]")?
+        wire_write_fd(output.fd, &large)?
+        wire_write_fd(output.fd, "1")?
+        output.close()?
+    with File.open("wire.bin")? as input:
+        let first = wire_read_fd(input.fd)?
+        let second = wire_read_fd(input.fd)?
+        let third = wire_read_fd(input.fd)?
+        if first != "[]" or not bytes_equal(&large, &second) or third != "1":
+            return 3
+    if not rejects_wire_write("", 1) or not rejects_wire_write(&str_alloc(16777217), 1) or not rejects_wire_write("{}", 3):
+        return 4
+    return 0
+
+def check_wire_errors() -> int raises Error:
+    let bad = [
+        "\r\n", "C", "Content-Length: 1\r", "Content-Length: 1\r\n",
+        "Content-Length: 1\n\nx", "Content-Length: 1\rX\r\n\r\nx",
+        "Content-Length: 1\r\ncontent-length: 1\r\n\r\nx",
+        "X: 1\r\n\r\nx", "Bad\r\nContent-Length: 1\r\n\r\nx", "Content-Length: 1\0\r\n\r\nx"
+    ]
+    for i in 0..len(bad):
+        if not rejects_wire_read(&bad[i], "")?:
+            return 10 + i
+    if not rejects_wire_read("Content-Length: 2\r\n\r\nx", "truncated LSP body")?:
+        return 20
+    let lengths = ["", "0", "00", "-1", "+1", "1.0", "1 1", "1a"]
+    for i in 0..len(lengths):
+        let data = "Content-Length: " + lengths[i] + "\r\n\r\nx"
+        if not rejects_wire_read(&data, "")?:
+            return 21 + i
+    # Reject the length itself, before allocating or attempting a body read.
+    if not rejects_wire_read("Content-Length: 16777217\r\n\r\n", "LSP body too large")?:
+        return 29
+    if not rejects_wire_read("Content-Length: 18446744073709551617\r\n\r\n", "LSP body too large")?:
+        return 30
+    let huge = StringBuilder.new()
+    for i in 0..1020:
+        huge.append("X: 123\r\n")
+    let exact = huge.build() + "X: 123456\r\nContent-Length: 1\r\n\r\nx"
+    write_file("wire.bin", &exact)?
+    with File.open("wire.bin")? as input:
+        let last = wire_read_fd(input.fd)?
+        if len(exact) != 8193 or last != "x":
+            return 31
+    let over = "X" + exact
+    if not rejects_wire_read(&over, "LSP headers too large")?:
+        return 32
+    try:
+        let unexpected = wire_read_fd(-1)
+    except Error as err:
+        if err.code == 2:
+            return 0
+    return 33
+
+def check_wire_json() -> int raises Error:
+    if json_quote("") != "\"\"" or json_quote("中😀\"\\\r\n\t\x08\x0c\0") != "\"中😀\\\"\\\\\\r\\n\\t\\b\\f\\u0000\"":
+        return 40
+    let bytes = StringBuilder.new()
+    for i in 0..128:
+        bytes.append_byte(i)
+    bytes.append("é中😀\xf4\x8f\xbf\xbf")
+    let text = bytes.build()
+    let object_text = "{\"v\":" + json_quote(&text) + "}"
+    let decoded = json_field_str(&object_text, "v")?
+    if not bytes_equal(&text, &decoded):
+        return 41
+    let invalid = "{\"v\":" + json_quote("a\xff\xed\xa0\x80\xf0\x80\x80\x80\xe4") + "}"
+    let safe = json_field_str(&invalid, "v")?
+    let expected = "a"
+    for i in 0..9:
+        expected = expected + "\xef\xbf\xbd"
+    if safe != expected:
+        return 42
+    return 0
+
+def check_wire_uris() -> int raises Error:
+    let path = "/目录/😀 a#?+%~.cf"
+    let uri = path_uri(&path)
+    if uri != "file:///%E7%9B%AE%E5%BD%95/%F0%9F%98%80%20a%23%3F%2B%25~.cf":
+        return 50
+    let decoded = uri_path(&uri)?
+    let local = uri_path("FILE://LocalHost/a+%2b%2520")?
+    let root = uri_path("file:///")?
+    if decoded != path or local != "/a++%20" or root != "/":
+        return 51
+    if path_uri("") != "" or path_uri("a") != "" or path_uri("/x\0y") != "":
+        return 52
+    let bad = [
+        "", "https:///a", "file:/a", "file://", "file://relative", "file://host/a",
+        "file://localhost:80/a", "file://localhost.evil/a", "file:///a#b", "file:///a?b",
+        "file:///a%", "file:///%0", "file:///%gg", "file:///%00", "file:///x\0y"
+    ]
+    for i in 0..len(bad):
+        try:
+            let unexpected = uri_path(&bad[i])
+            return 53 + i
+        except Error as err:
+            if err.code != 4:
+                return 68
+    return 0
+
+def check_wire_positions() -> int:
+    let src = "a中😀é\r\n文\n\rZ"
+    let offsets = [0, 1, 4, 8, 10, 12, 15, 16, 17, 18]
+    let lines = [0, 0, 0, 0, 0, 1, 1, 2, 3, 3]
+    let chars = [0, 1, 2, 4, 5, 0, 1, 0, 0, 1]
+    for i in 0..len(offsets):
+        if lsp_offset(&src, lines[i], chars[i]) != offsets[i]:
+            return 70 + i
+        let expected = "{\"line\":" + f"{lines[i]}" + ",\"character\":" + f"{chars[i]}" + "}"
+        if lsp_position(&src, offsets[i]) != expected:
+            return 80 + i
+    if lsp_offset(&src, -1, 0) >= 0 or lsp_offset(&src, 0, -1) >= 0 or lsp_offset(&src, 0, 3) >= 0:
+        return 90
+    if lsp_offset(&src, 0, 6) >= 0 or lsp_offset(&src, 2, 1) >= 0 or lsp_offset(&src, 4, 0) >= 0:
+        return 91
+    if lsp_position(&src, 6) != lsp_position(&src, 4) or lsp_position(&src, 11) != lsp_position(&src, 10):
+        return 92
+    if lsp_offset("", 0, 0) != 0 or lsp_offset("x\r\n", 1, 0) != 3 or lsp_offset("\xed\xa0\x80", 0, 1) >= 0:
+        return 93
+    return 0
+
+# Optional redirected mode for testing the actual stdin/stdout entry points.
+def wire_echo() -> int raises Error:
+    while True:
+        let payload = rpc_read()?
+        if len(payload) == 0:
+            return 0
+        rpc_write(&payload)?
+    return 0
+
+@catch(wire_test_error)
+def main() -> int:
+    let args = read_args()
+    if args.get(1) == "--echo":
+        return wire_echo()
+    let rc = check_wire_frames()
+    if rc != 0:
+        return rc
+    rc = check_wire_errors()
+    if rc != 0:
+        return rc
+    rc = check_wire_json()
+    if rc != 0:
+        return rc
+    rc = check_wire_uris()
+    if rc != 0:
+        return rc
+    return check_wire_positions()

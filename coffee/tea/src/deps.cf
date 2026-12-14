@@ -2,10 +2,12 @@
 # Resolve names in declaration order, marking the active DFS path for cycles.
 from std_files import *
 from native_deps import *
+from versions import *
 
 class LocalPackage:
     name: Txt
     dir: Txt
+    version: Txt
     active: bool
 
 class Dependencies:
@@ -54,35 +56,7 @@ def source_exists(path: &Txt) -> bool:
     except Error as err:
         return False
 
-def dep_space(t: &Txt, start: int, end: int) -> int:
-    let i = start
-    while i < end and (t.b[i] == 32 or t.b[i] == 9 or t.b[i] == 13):
-        i += 1
-    return i
-
-def dep_key(c: int) -> bool:
-    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '-' or c == '_'
-
-# One double-quoted, nonempty, printable path. The driver's Txt -> str
-# conversion would silently replace non-ASCII bytes with question marks.
-def dep_string(t: &Txt, start: int, end: int) -> Txt:
-    let lo = dep_space(t, start, end)
-    if lo == end or t.b[lo] != '"':
-        return new_txt()
-    lo += 1
-    let i = lo
-    while i < end and t.b[i] != '"':
-        if t.b[i] < 32 or t.b[i] > 126 or t.b[i] == 92:
-            return new_txt()
-        i += 1
-    if i == end:
-        return new_txt()
-    let after = dep_space(t, i + 1, end)
-    if after < end and t.b[after] != '#':
-        return new_txt()
-    return cut(t, lo, i)
-
-def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, depth: int) -> bool:
+def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, requirement: &Txt, depth: int) -> bool:
     for i in 0..g.count:
         if g.packages[i].name.same(name):
             let first = txt_str(&g.packages[i].dir)
@@ -92,7 +66,7 @@ def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, depth: int) -> bo
             if g.packages[i].active:
                 say(f"tea: dependency cycle at {txt_str(name)} ({txt_str(dir)})\n")
                 return False
-            return True
+            return check_package_version(name, dir, &g.packages[i].version, requirement)
     if depth > 64:
         say(f"tea: dependency depth exceeds 64 at {txt_str(dir)}\n")
         return False
@@ -105,6 +79,9 @@ def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, depth: int) -> bo
     if raw.n < 0 or not dep_string(&raw, 0, raw.n).same(name):
         say(f"tea: expected [package] name = \"{txt_str(name)}\" in {txt_str(&file)}\n")
         return False
+    let version = package_version(&doc)
+    if not check_package_version(name, dir, &version, requirement):
+        return False
     let src = dep_join(dir, &txt_of("src"))
     if not source_exists(&src):
         say(f"tea: missing source directory {txt_str(&src)} for {txt_str(name)}\n")
@@ -114,7 +91,7 @@ def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, depth: int) -> bo
     let index = g.count
     if index == len(g.packages):
         g.packages = buf_resize(g.packages, index * 2)
-    g.packages[index] = LocalPackage(name=copy_txt(name), dir=copy_txt(dir), active=True)
+    g.packages[index] = LocalPackage(name=copy_txt(name), dir=copy_txt(dir), version=version, active=True)
     g.count += 1
     g.inc.put_all(&src)
     g.inc.put_byte(10)
@@ -127,8 +104,8 @@ def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, depth: int) -> bo
     g.packages[index].active = False
     return True
 
-# All three tables use bare-name = "directory". Only the precise dotted
-# header below is a separate table; other [dependencies.*] remain errors.
+# Only Coffee packages accept inline tables. Native libraries still take
+# a single directory string under the precise dotted header below.
 def resolve_section(g: &mut Dependencies, dir: &Txt, doc: &Txt, section: &str, depth: int, owner: int) -> bool:
     let native = txt_of(section).is("dependencies.c_libraries")
     let active = False
@@ -181,10 +158,17 @@ def resolve_section(g: &mut Dependencies, dir: &Txt, doc: &Txt, section: &str, d
             hi += 1
         let name = cut(doc, lo, hi)
         let eq = dep_space(doc, hi, end)
-        let path = new_txt()
+        let spec = empty_spec()
         if eq < end and doc.b[eq] == '=':
-            path = dep_string(doc, eq + 1, end)
-        if name.n == 0 or path.n == 0:
+            if native:
+                spec.path = dep_string(doc, eq + 1, end)
+            else:
+                spec = dependency_spec(doc, eq + 1, end)
+        if name.n == 0 or spec.path.n == 0:
+            let value = dep_space(doc, eq + 1, end)
+            if not native and value < end and doc.b[value] == '{':
+                say(f"tea: {txt_str(dir)}/coffee.toml:{line}: invalid path or version for {txt_str(&name)} in [{section}]\n")
+                return False
             say(f"tea: {txt_str(dir)}/coffee.toml:{line}: expected name = \"local path\" in [{section}]\n")
             return False
         for i in 0..count:
@@ -195,17 +179,17 @@ def resolve_section(g: &mut Dependencies, dir: &Txt, doc: &Txt, section: &str, d
             seen = buf_resize(seen, count * 2)
         seen[count] = copy_txt(&name)
         count += 1
-        let child = dep_join(dir, &path)
+        let child = dep_join(dir, &spec.path)
         if native:
             if not static_c_name(&name):
                 say(f"tea: {txt_str(dir)}/coffee.toml:{line}: invalid or reserved C library name: {txt_str(&name)}\n")
                 return False
-            if not native_path(&path):
+            if not native_path(&spec.path):
                 say(f"tea: {txt_str(dir)}/coffee.toml:{line}: expected a local directory for C library {txt_str(&name)}\n")
                 return False
             if not visit_native(g, &name, &child, depth + 1, owner):
                 return False
-        elif not visit_package(g, &name, &child, depth + 1):
+        elif not visit_package(g, &name, &child, &spec.version, depth + 1):
             return False
     return True
 
@@ -222,7 +206,7 @@ def resolve_dependencies(p: &mut Project, doc: &Txt, tests: bool, mode: LockMode
         g.lock.put("coffee-lock 1 sha256\n")
         lock_record(&mut g.lock, "manifest", "coffee.toml", &command_text(doc))
     let root = txt_of(".")
-    g.packages[0] = LocalPackage(name=copy_txt(&p.name), dir=copy_txt(&root), active=True)
+    g.packages[0] = LocalPackage(name=copy_txt(&p.name), dir=copy_txt(&root), version=new_txt(), active=True)
     if not resolve_manifest(&mut g, &root, doc, 0):
         return False
     # The ordinary graph is a closed prefix. Keep its exact search paths
@@ -238,7 +222,9 @@ def resolve_dependencies(p: &mut Project, doc: &Txt, tests: bool, mode: LockMode
         g.nlib = libraries
     if not order_native(&mut g):
         return False
-    if mode != LockMode.Ignore and not finish_lock(&g.lock, mode):
+    if mode == LockMode.Preview:
+        p.lock_text.put_all(&g.lock)
+    elif mode != LockMode.Ignore and not finish_lock(&g.lock, mode):
         return False
     p.inc.put_all(&g.inc)
     p.deps.put_all(&g.listing)

@@ -1,0 +1,63 @@
+# Offline upgrade, graph validation and rollback of both project files.
+from txt import *
+from files import *
+from cstr import *
+from say import *
+from libc import system, chdir, _exit of c
+
+def require(ok: bool, what: &str) -> void:
+    if not ok:
+        say(f"failed: {what}\n")
+        _exit(1)
+
+def run(command: &str, expected: int) -> void:
+    let status = system(f"({command}) > update.log 2>&1")
+    if status != expected * 256:
+        let log = read_file(&txt_of("update.log"))
+        say(f"{command}: {status}, expected {expected}\n{txt_str(&log)}")
+        _exit(1)
+
+def put(path: &str, text: str) -> void:
+    require(write_complete(&txt_of(path), &txt_of(&text)), path)
+
+def pkg(dir: &str, name: &str, version: &str, answer: int) -> void:
+    put(&f"{dir}/coffee.toml", f"[package]\nname = \"{name}\"\nversion = \"{version}\"\n")
+    put(&f"{dir}/src/{name}.cf", f"def result() -> int:\n    return {answer}\n")
+
+def manifest(path: &str, tests: &str) -> str:
+    return "[package]\r\nname = \"app\"\r\n[ dependencies ]\r\n" + "lib = { version=\"^1.2.0\", path = \"" + path + "\" } # preserve this\r\n[test-dependencies]\r\nextra = \"" + tests + "\"\r\n"
+
+def main() -> int:
+    run("rm -rf update-case && mkdir update-case", 0)
+    require(chdir("update-case") == 0, "private update directory")
+    run("mkdir -p src first/src second/src bad/src old/src fresh/src", 0)
+    pkg("first", "lib", "1.2.0", 42)
+    pkg("second", "lib", "1.3.0", 43)
+    pkg("bad", "lib", "2.0.0", 44)
+    pkg("old", "extra", "1.0.0", 45)
+    pkg("fresh", "extra", "2.0.0", 46)
+    put("src/main.cf", "from lib import result\ndef main() -> int:\n    return result()\n")
+    put("coffee.toml", manifest("first", "old"))
+    run("tea lock && tea run --locked -j 1", 42)
+    let lock = read_file(&txt_of("coffee.lock"))
+    run("tea update lib --path bad", 1)
+    run("tea update lib --path missing", 1)
+    run("tea update extra --path fresh", 1)
+    run("tea update lib --path fresh", 1)
+    run("tea update lib --path second --test", 1)
+    require(file_matches(&txt_of("coffee.lock"), &lock), "lock after rejection")
+    require(file_matches(&txt_of("coffee.toml"), &txt_of(&manifest("first", "old"))), "manifest after rejection")
+    run("cd second && tea pack --to ../lib.cfp", 0)
+    run("tea unpack lib.cfp --to 'lib v2'", 0)
+    run("mv coffee.lock saved && ln -s saved coffee.lock && ln coffee.toml backup", 0)
+    run("tea update lib --path 'lib v2'", 1)
+    run("rm backup && stat -c %i coffee.toml > inode", 0)
+    run("tea update lib --path 'lib v2'", 1)
+    run("test -L coffee.lock && test \"$(stat -c %i coffee.toml)\" = \"$(cat inode)\" && rm coffee.lock && mv saved coffee.lock", 0)
+    run("tea lock --check", 0)
+    run("tea update lib --path 'lib v2' && tea run --locked -j 1", 43)
+    run("tea update extra --path fresh --test && tea lock --check", 0)
+    require(file_matches(&txt_of("coffee.toml"), &txt_of(&manifest("lib v2", "fresh"))), "only selected path changed")
+    require(not file_matches(&txt_of("coffee.lock"), &lock), "lock refreshed")
+    run("set -- .tea-*; test ! -e \"$1\"", 0)
+    return 0

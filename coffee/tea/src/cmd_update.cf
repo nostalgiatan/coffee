@@ -1,0 +1,75 @@
+# Only the selected root path changes. Resolve the entire proposed graph
+# (including tests) in memory before publishing either file.
+from replace import *
+
+def update_spec(doc: &Txt, section: &str, name: &Txt) -> DependencySpec:
+    let active = False
+    let start = 0
+    for end in 0..doc.n + 1:
+        if end < doc.n and doc.b[end] != 10:
+            continue
+        let lo = dep_space(doc, start, end)
+        start = end + 1
+        if lo == end or doc.b[lo] == '#':
+            continue
+        if doc.b[lo] == '[':
+            let key = dep_space(doc, lo + 1, end)
+            let hi = key
+            while hi < end and dep_key(doc.b[hi]):
+                hi += 1
+            let bracket = dep_space(doc, hi, end)
+            active = bracket < end and doc.b[bracket] == ']' and cut(doc, key, hi).is(section)
+        elif active:
+            let hi = lo
+            while hi < end and dep_key(doc.b[hi]):
+                hi += 1
+            let eq = dep_space(doc, hi, end)
+            if eq < end and doc.b[eq] == '=' and name.same(&cut(doc, lo, hi)):
+                return dependency_spec(doc, eq + 1, end)
+    return empty_spec()
+
+@catch(dispatch_failed)
+def run_update(a: &Args) -> int:
+    if (a.n != 5 and (a.n != 6 or not a.is(5, "--test"))) or not a.is(3, "--path"):
+        say("usage: tea update NAME --path DIR [--test]\n")
+        return 2
+    let name = a.get(2)
+    let path = a.get(4)
+    let section = "dependencies"
+    if a.n == 6:
+        section = "test-dependencies"
+    if path.n == 0 or path.b[0] == '-' or std_contains(&txt_str(&path), "://"):
+        raise Error(1, "expected a local package directory")
+    for i in 0..path.n:
+        if path.b[i] == '"' or path.b[i] == 92:
+            raise Error(1, "unsupported character in package directory")
+    let fs = std_fs()?
+    let file = "coffee.toml"
+    let before = file_stamp(&fs, -100, &file)?
+    let doc = txt_of(&fs.load(-100, &file, &before.file)?)
+    let spec = update_spec(&doc, &section, &name)
+    if spec.path.n == 0:
+        raise Error(1, f"expected a local dependency {txt_str(&name)} in [{section}]")
+    let out = cut(&doc, 0, spec.lo)
+    out.put_all(&path)
+    out.put_all(&cut(&doc, spec.hi, doc.n))
+    let pr = project_from_text(&out, True, LockMode.Preview)
+    if pr.bad:
+        return 1
+    if doc.same(&out):
+        if not finish_lock(&pr.lock_text, LockMode.Write):
+            return 1
+        return 0
+    # Keep the original inode until lock publication succeeds. A process
+    # interruption between the two renames is detectable with --locked.
+    let tmp = f".tea-update-{fs.pid}"
+    checked_replace(&fs, -100, &file, &before, &out, &tmp, True)?
+    let ok = finish_lock(&pr.lock_text, LockMode.Write)
+    if not ok:
+        if not before.file.same(&fs.info(-100, &tmp)?) or not out.same(&read_manifest(&txt_of(&file), True)) or syscall(fs.rename_at2, -100, int(tmp as object), -100, int(file as object), 2) != 0:
+            raise Error(1, f"could not roll back coffee.toml, inspect {tmp}")
+    if syscall(fs.unlink_at, -100, int(tmp as object), 0) != 0:
+        raise Error(1, f"cannot clean up {tmp}")
+    if not ok:
+        return 1
+    return 0

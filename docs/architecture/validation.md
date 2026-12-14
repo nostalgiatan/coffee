@@ -4,6 +4,21 @@
 
 **先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
 
+## 原生语言服务器与离线包（2026-12-13）
+
+以 `1448095` 为基线。在 Linux x86-64 上从种子构建，`gen1` 与 `gen2` 逐字节一致。新增 [Flat.source_reader](../../coffee/driver/src/flat.cf) 让编辑器提供未保存的模块内容，命令行仍读磁盘。两份压缩种子均已刷新，解压核对一致。静态 `coffee2` 从 1,527,104 增至 1,527,136 字节，`tea` 从 223,872 增至 271,936 字节，`cflsp` 为 468,616 字节。
+
+| 范围 | 实测结果 |
+|---|---|
+| [Tea](../../coffee/tea/tests/) | 20 个测试文件分轮通过。全包首轮 19 个通过，更新用例因前一次留下同名归档失败，隔离目录后单独复验通过。确认拒绝不兼容版本、同名异址和非法归档，写锁失败恢复清单原 inode，离线更新后程序从 42 变为 43。 |
+| [语言服务器](../../coffee/lsp/tests/) | 4 个测试文件分轮通过。独立启动与 `tea lsp --locked` 响应一致。覆盖 CRLF、UTF-16、中文文件名、批量全文同步、别名、遮蔽和未保存的依赖。关闭依赖后恢复磁盘定义。锁失效和非法启动参数只写标准错误。 |
+| [驱动](../../coffee/driver/tests/) | `test_modules`、`test_modules_from`、`test_modules_bootstrap`、`test_module_tokens`、`test_incremental_edits`、`test_incremental_cache`、`test_incremental_origins` 共 7 项通过。[corpus](../../coffee/driver/tools/corpus.md) 对 Tea、cflsp 和 Win64 独立示例的入口通过所有权检查。 |
+| 最小 PATH | 仅含 `coffee2`、`tea`、`cflsp` 和 `cfjit`。从两份交叉生成的标准库归档完成解包、锁定、测试缓存命中、更新、检查、原生运行、两次 JIT 运行和 LSP 启动。原生程序最后一行及两次 JIT 输出均为 `coffee`。原生增量构建还打印编译计数。 |
+| 交叉验证 | [打包脚本](../../coffee/driver/tools/package.sh)生成 x86-64、AArch64 和 RV64 Linux 包，三份归档校验通过。后两者用 QEMU 执行，均能逐字节重建各自的编译器。三端独立生成的标准库源码包完全相同，均可解包。LSP 对 E100、E200、E301 和修复后清空诊断的响应逐字节一致。打包检查后单独复验相对输出目录，并在三端核对最后新增的 LSP 参数错误分流。 |
+| [Win64 预编译嵌入](../reference/windows-backend.md#交付独立程序与宿主库) | Wine 下独立 EXE 以及 DLL、静态库两种 C 宿主均返回 0。Linux x86-64 共享库通过同一宿主。新编译器重新生成的 COFF 与实际链接的对象一致。 |
+
+未在 Windows、AArch64 或 RV64 真机复验。未运行远端发布流程、完整兼容语料或编辑器图形界面。语言服务通过真实的标准输入输出协议测试。此次未引入网络下载、版本求解器或 Windows JIT。
+
 ## 离线开发工具链（2026-12-13）
 
 以 `71c1a74` 为基线，Linux x86-64 本机使用同一份 `coffee2`。更新 [Tea 构建入口](../../coffee/driver/tools/build-from-seed.sh) 的标准库搜索目录，从独立工作目录编译 Tea，与仓库根目录启用 `--verify --static` 的产物逐字节一致。静态 Tea 从 165,312 增至 223,872 字节，增加 58,560 字节。编译器和种子未改动。

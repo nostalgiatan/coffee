@@ -2,7 +2,7 @@
 # Builds the self-hosted compiler with no C compiler, no Rust and no LLVM: the committed seed is a
 # static executable of the compiler (x86-64 or aarch64, by the machine); it compiles the sources, and the
 # result compiles them again.
-# Usage: tools/build-from-seed.sh <work dir>      (leaves <work dir>/coffee2, <work dir>/tea, <work dir>/cfjit and <work dir>/cfprof)
+# Usage: tools/build-from-seed.sh <work dir>      (leaves <work dir>/coffee2, <work dir>/tea, <work dir>/cflsp, <work dir>/cfjit and <work dir>/cfprof)
 # Refresh the seeds after a compiler change: tools/build-from-seed.sh <work dir> --refresh
 # On x86-64 the aarch64 seed is the compiler cross compiled for aarch64 (--target=aarch64-linux --static); it is
 # compared with the committed one and refreshed with it. On aarch64 only the aarch64 seed is built and refreshed.
@@ -26,6 +26,7 @@ if ! cmp -s gen1 gen2; then
 fi
 cp $FIN coffee2
 ./coffee2 "$H/../tea/src/main.cf" -I "$H/../tea/src" -I "$H/src" -I "$H/../ir/src" -I "$H/../ld/src" -I "$H/../parser/src" -I "$H/../lexer/src" -I "$H/../../library" -o tea
+./coffee2 "$H/../lsp/src/main.cf" -I "$H/../lsp/src" -I "$H/../tea/src" $INC -I "$H/../../library" --static -o cflsp
 ./coffee2 "$H/../jit/src/main.cf" -I "$H/../jit/src" $INC --static -o cfjit
 ./coffee2 "$H/../prof/src/main.cf" -I "$H/../prof/src" $INC --static -o cfprof
 STATE=current

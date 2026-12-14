@@ -1,0 +1,107 @@
+# Run the public commands with a relative PATH containing just three tools.
+# The normal environment is used only for fixture setup.
+from txt import *
+from files import *
+from cstr import *
+from say import *
+from std.process import command_paths, process_environment
+from libc import system, access, _exit of c
+
+def require(ok: bool, note: &str) -> void:
+    if not ok:
+        say(f"cache scan failed: {note}\n")
+        _exit(1)
+
+def put(path: &str, data: &str) -> void:
+    require(write_complete(&txt_of(path), &txt_of(data)), path)
+
+def alias(src: &str, dst: &str) -> void:
+    let symlink_at = 36
+    if host_machine() == 62:
+        symlink_at = 266
+    require(syscall(symlink_at, int(src as object), -100, int(dst as object)) == 0, dst)
+
+def tool(name: &str, env: &str) -> void:
+    let paths = command_paths(name, env)
+    for i in 0..paths.len:
+        let src = paths.get(i)
+        if access(src, 1) != 0:
+            continue
+        if src[0] != '/':
+            src = txt_str(&pwd_of()) + "/" + src
+        let dst = f"scan/only tools/{name}"
+        alias(&src, &dst)
+        return
+    require(False, name)
+
+def run(args: &str) -> void:
+    let rc = system(f"cd scan && PATH='only tools' tea {args} -I \"lib's dir\" src/probe.cf > report 2>&1")
+    if rc != 0:
+        say(txt_str(&read_file(&txt_of("scan/report"))))
+        require(False, args)
+
+def check(hit: bool, saved: bool) -> void:
+    run("test --cache -j 1")
+    let report = read_file(&txt_of("scan/report"))
+    let line = "    src/probe.cf ... ok"
+    if hit:
+        line += " (cached)"
+    require(report.is(&f"{line}\n\ntest result: ok. 1 passed; 0 failed\n"), &txt_str(&report))
+    require((access("scan/target/test/probe/result.cache", 0) == 0) == saved, "test record")
+
+def incomplete() -> void:
+    check(False, False)
+    run("jit")
+    require(access("scan/target/jit/probe.cir.inputs", 0) != 0, "partial JIT snapshot")
+
+def main() -> int:
+    require(system("rm -rf scan && mkdir -p 'scan/only tools' scan/src scan/pkg") == 0, "fixtures")
+    alias("pkg", "scan/lib's dir")
+    try:
+        let env = process_environment()
+        tool("tea", &env)
+        tool("coffee2", &env)
+        tool("cfjit", &env)
+    except Error as err:
+        require(False, &err.note)
+    put("scan/src/probe.cf", "def main() -> int:\n    return 0\n")
+    check(False, True)
+    run("jit")
+    require(access("scan/target/jit/probe.cir.inputs", 0) == 0, "JIT record")
+    require(system("cd scan && ln target/jit/probe.cir original") == 0, "pin CIR")
+    # These old scratch names must be left untouched.
+    put("scan/target/jit/probe.cir.scan", "keep")
+    put("scan/target/test/probe/inputs.scan", "keep")
+    check(True, True)
+    run("jit")
+    require(system("cd scan && test original -ef target/jit/probe.cir") == 0, "CIR reuse")
+    require(read_file(&txt_of("scan/target/jit/probe.cir.scan")).is("keep"), "JIT scratch")
+    require(read_file(&txt_of("scan/target/test/probe/inputs.scan")).is("keep"), "test scratch")
+
+    # Same command, different canonical compiler path, identical bytes.
+    require(system("cd scan && cp 'only tools/coffee2' other && ln -sf ../other 'only tools/coffee2'") == 0, "compiler alias")
+    check(False, True)
+    run("jit")
+    require(system("cd scan && test ! original -ef target/jit/probe.cir") == 0, "compiler invalidation")
+    put("scan/pkg/lib's.so", "one")
+    check(False, True)
+    put("scan/pkg/lib's.so.1.2", "two")
+    check(False, True)
+    check(True, True)
+    remove_file(&txt_of("scan/pkg/lib's.so"))
+    check(False, True)
+
+    alias(".", "scan/pkg/loop")
+    incomplete()
+    remove_file(&txt_of("scan/pkg/loop"))
+    alias("absent", "scan/pkg/bad.cf")
+    incomplete()
+    remove_file(&txt_of("scan/pkg/bad.cf"))
+    require(system("mkfifo scan/pkg/pipe.cfc") == 0, "special file")
+    incomplete()
+    remove_file(&txt_of("scan/pkg/pipe.cfc"))
+    run("jit -I missing")
+    require(access("scan/target/jit/probe.cir.inputs", 0) != 0, "missing JIT root")
+    check(False, True)
+    check(True, True)
+    return 0

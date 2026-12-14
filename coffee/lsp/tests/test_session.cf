@@ -1,0 +1,120 @@
+# Run in Tea's private test directory with tea and cflsp on PATH.
+from wire import wire_write_fd, wire_read_fd, json_quote, path_uri
+from std.fs import File, FileWriter, write_file
+from std.json import json_field_str, json_field_object, json_field_int, json_field_array, json_array, json_field_scalar, JsonScalarKind
+from std.strings import StringBuilder, contains
+from std import eprintln
+from libc import getcwd, mkdir, system of c
+
+def fail(err: Error) -> int:
+    eprintln(clone err.note)
+    return 1
+
+def require(ok: bool, label: &str) -> void raises Error:
+    if not ok:
+        raise Error(1, clone *label)
+
+def send(fd: int, fields: &str) -> void raises Error:
+    let body = "{\"jsonrpc\":\"2.0\"," + fields + "}"
+    wire_write_fd(fd, &body)?
+
+def change(fd: int, doc: &str, version: int, text: &str) -> void raises Error:
+    let params = doc + ",\"version\":" + f"{version}" + "},\"contentChanges\":[{\"text\":" + json_quote(text) + "}]}"
+    send(fd, &("\"method\":\"textDocument/didChange\",\"params\":" + params))?
+
+def receive(fd: int) -> str raises Error:
+    let body = wire_read_fd(fd)?
+    require(json_field_str(&body, "jsonrpc")? == "2.0", "expected JSON-RPC 2.0")?
+    return body
+
+def diagnostics(fd: int, uri: &str, broken: bool) -> void raises Error:
+    let msg = receive(fd)?
+    require(json_field_str(&msg, "method")? == "textDocument/publishDiagnostics", "expected diagnostics")?
+    let params = json_field_object(&msg, "params")?
+    require(json_field_str(&params, "uri")? == *uri, "wrong diagnostics URI")?
+    let raw = json_field_array(&params, "diagnostics")?
+    let items = json_array(&raw, -1)?
+    if not broken:
+        require(items.count == 0, "expected diagnostics to clear")?
+        return
+    for i in 0..items.count:
+        let item = items.item_object(i)?
+        let message = json_field_str(&item, "message")?
+        if contains(&message, "E200"):
+            return
+    raise Error(1, "missing E200 for unsaved text")
+
+@catch(fail)
+def main() -> int:
+    let buf = new_buf(u8, 4096)
+    require(int(getcwd(buf_ptr(buf), len(buf))) != 0, "getcwd failed")
+    let cwd = StringBuilder.new()
+    for i in 0..len(buf):
+        if buf[i] == 0:
+            break
+        cwd.append_byte(int(buf[i]))
+    let root = cwd.build()
+    mkdir("lib", 493)
+    mkdir("lib/src", 493)
+    write_file("coffee.toml", "[package]\nname = \"app\"\n[dependencies]\ntools = {path = \"lib\", version = \"^1.0.0\"}\n")
+    write_file("lib/coffee.toml", "[package]\nname = \"tools\"\nversion = \"1.1.0\"\n")
+    write_file("lib/src/tools.cf", "# disk module\ndef answer() -> int:\n    return 42\n")
+    let uri = path_uri(&(root + "/未保存 file.cf"))
+    let dep_uri = path_uri(&(root + "/lib/src/tools.cf"))
+    let dep = "{\"textDocument\":{\"uri\":" + json_quote(&dep_uri)
+    let doc = "{\"textDocument\":{\"uri\":" + json_quote(&uri)
+    let bad = "def main() -> int:\n    return missing\n"
+    let good = "from tools import answer as go\ndef main() -> int:\n    return len(\"😀😀\") + go()\n"
+    let requests = FileWriter.create("requests")
+    let fd = requests.fd
+    send(fd, "\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}")
+    send(fd, "\"method\":\"initialized\",\"params\":{}")
+    send(fd, &("\"method\":\"textDocument/didOpen\",\"params\":" + doc + ",\"languageId\":\"coffee\",\"version\":1,\"text\":" + json_quote(&bad) + "}}"))
+    let overlay = "# unsaved\n# moved\ndef answer() -> int:\n    return 43\n"
+    send(fd, &("\"method\":\"textDocument/didOpen\",\"params\":" + dep + ",\"languageId\":\"coffee\",\"version\":1,\"text\":" + json_quote(&overlay) + "}}"))
+    let batch = doc + ",\"version\":3},\"contentChanges\":[{\"text\":\"\"},{\"text\":" + json_quote(&good) + "}]}"
+    send(fd, &("\"method\":\"textDocument/didChange\",\"params\":" + batch))
+    change(fd, &doc, 2, &bad)
+    # The 'o' in go is at UTF-16 column 26, byte offset 30 on this line.
+    send(fd, &("\"id\":\"jump\",\"method\":\"textDocument/definition\",\"params\":" + doc + "},\"position\":{\"line\":2,\"character\":26}}"))
+    send(fd, &("\"method\":\"textDocument/didClose\",\"params\":" + dep + "}}"))
+    send(fd, &("\"id\":3,\"method\":\"textDocument/definition\",\"params\":" + doc + "},\"position\":{\"line\":2,\"character\":26}}"))
+    change(fd, &doc, 4, &bad)
+    send(fd, &("\"method\":\"textDocument/didClose\",\"params\":" + doc + "}}"))
+    send(fd, "\"id\":2,\"method\":\"shutdown\",\"params\":null")
+    send(fd, "\"method\":\"exit\"")
+    requests.close()
+    require(system("tea lock && tea lsp --locked < requests > responses") == 0, "tea lsp failed")
+    require(system("cflsp -I lib/src < requests > direct && cmp direct responses") == 0, "cflsp and Tea differ")
+    require(system("echo '# stale' >> lib/src/tools.cf && ! tea lsp --locked < requests > stale 2> errors && test ! -s stale && test -s errors") == 0, "startup errors must use stderr")
+
+    require(system("! tea lsp -I 项目 < requests > rejected 2> errors && test ! -s rejected && test -s errors") == 0, "argument errors must use stderr")
+    let responses = File.open("responses")
+    let stream = responses.fd
+    let init = receive(stream)
+    require(json_field_int(&init, "id") == 1, "initialize id")
+    let result = json_field_object(&init, "result")
+    json_field_object(&result, "capabilities")
+    diagnostics(stream, &uri, True)
+    diagnostics(stream, &dep_uri, False)
+    diagnostics(stream, &uri, False)
+    # Version 2 must neither publish nor replace the version 3 snapshot.
+    let jump = receive(stream)
+    require(json_field_str(&jump, "id") == "jump", "definition id")
+    let target = json_field_object(&jump, "result")
+    require(json_field_str(&target, "uri") == dep_uri, "definition URI")
+    let span = json_field_object(&target, "range")
+    let start = json_field_object(&span, "start")
+    require(json_field_int(&start, "line") == 2 and json_field_int(&start, "character") == 4, "unsaved answer location")
+    diagnostics(stream, &dep_uri, False)
+    let disk = receive(stream)
+    let disk_target = json_field_object(&disk, "result")
+    let disk_span = json_field_object(&disk_target, "range")
+    let disk_start = json_field_object(&disk_span, "start")
+    require(json_field_int(&disk_start, "line") == 1, "disk after didClose")
+    diagnostics(stream, &uri, True)
+    diagnostics(stream, &uri, False)
+    let done = receive(stream)
+    require(json_field_int(&done, "id") == 2 and json_field_scalar(&done, "result").kind == JsonScalarKind.Null, "shutdown")
+    require(wire_read_fd(stream) == "", "unexpected trailing frame")
+    return 0

@@ -2,6 +2,10 @@
 #
 #     tea init    create a project here
 #     tea lock    pin the declared local dependencies
+#     tea pack    archive one local library
+#     tea unpack  install a local source archive
+#     tea update  change a local dependency and refresh the lock
+#     tea lsp     start the project language server
 #     tea deps    list the local package sources (src/deps.cf)
 #     tea std     install a local standard library (src/cmd_std.cf)
 #     tea test    run the tests of this directory (src/cmd_test.cf)
@@ -22,16 +26,20 @@ from cmd_std import *
 from cmd_init import *
 from cmd_fmt import *
 from cmd_lock import *
+from cmd_pack import *
+from cmd_update import *
+from cmd_lsp import *
 from cmd_test import *
 from test_cache import *
 from cmd_build import *
 from cmd_jit import *
 from jit_inputs import *
 from cmd_prof import *
+from std.io import write_all_fd
 from libc import fflush of c
 
 def usage() -> int:
-    say("usage: tea <command> [options]\n\ncommands:\n  init    [NAME] create a project here\n  lock    snapshot local dependencies (--check verifies coffee.lock)\n  deps    list local package sources (--test includes test dependencies)\n  std     install --from PATH --to PATH/std (local files only)\n  test    run the tests of this directory (--cache reuses successful results)\n  fmt     [--check] FILE.cf... format Coffee sources\n  check   verify the entry without linking or writing project outputs\n  build   compile the entry of coffee.toml\n  run     build, then run the program\n  jit     run the program through the JIT\n  prof    profile the program (hot functions and lines)\n\nUse --locked with build, check, run or test to verify coffee.lock first.\n")
+    say("usage: tea <command> [options]\n\ncommands:\n  init    [NAME] create a project here\n  lock    snapshot local dependencies (--check verifies coffee.lock)\n  pack    --to FILE archive local sources\n  unpack  FILE --to DIR extract a source archive\n  update  NAME --path DIR [--test] change a local dependency and refresh coffee.lock\n  lsp     [--test] [--locked] [-I DIR]... [--server PATH] start cflsp\n  deps    list local package sources (--test includes test dependencies)\n  std     install --from PATH --to PATH/std (local files only)\n  test    run the tests of this directory (--cache reuses successful results)\n  fmt     [--check] FILE.cf... format Coffee sources\n  check   verify the entry without linking or writing project outputs\n  build   compile the entry of coffee.toml\n  run     build, then run the program\n  jit     run the program through the JIT\n  prof    profile the program (hot functions and lines)\n\nUse --locked with build, check, run, test or lsp to verify coffee.lock first.\n")
     fflush(0)
     return 2
 
@@ -44,7 +52,10 @@ def main() -> int:
         if a.is(i, "--"):
             break
         if not printable(&a.get(i)):
-            say("tea: expected printable ASCII before --\n")
+            if a.is(1, "lsp"):
+                write_all_fd(2, "tea lsp: expected printable ASCII arguments\n")
+            else:
+                say("tea: expected printable ASCII before --\n")
             return 2
     if a.is(1, "init"):
         return run_init(&a)
@@ -52,6 +63,14 @@ def main() -> int:
         return run_fmt(&a)
     if a.is(1, "lock"):
         return run_lock(&a)
+    if a.is(1, "pack"):
+        return run_pack(&a)
+    if a.is(1, "unpack"):
+        return run_unpack(&a)
+    if a.is(1, "update"):
+        return run_update(&a)
+    if a.is(1, "lsp"):
+        return run_lsp(&a)
     if a.is(1, "deps"):
         return run_deps(&a)
     if a.is(1, "std"):

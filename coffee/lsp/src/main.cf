@@ -1,0 +1,194 @@
+# Native stdio server. Full-document synchronization keeps the source
+# used for a diagnostic or definition tied to a specific editor version.
+from frontend import *
+from args import read_args, Args, printable
+from wire import *
+from std.json import JsonCode, JsonReader, json_field_reader, json_field_str, json_field_object, json_field_array, json_field_int, json_array
+from std.strings import str_slice, bytes_equal
+from std.io import write_all_fd
+from std.path import path_normalize
+
+def rpc_result(id: &str, value: &str) -> void raises Error:
+    rpc_write(&("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":" + value + "}"))?
+
+def rpc_error(id: &str, code: int, message: &str) -> void raises Error:
+    let body = "{\"code\":" + f"{code}" + ",\"message\":" + json_quote(message) + "}"
+    rpc_write(&("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"error\":" + body + "}"))?
+
+def rpc_id(body: &str) -> str raises Error:
+    try:
+        let reader = json_field_reader(body, "id")
+        let token = str_slice(body, reader.lo, reader.hi)
+        if token[0] == '"':
+            return token
+        let number = json_field_int(body, "id")
+        return f"{number}"
+    except Error as err:
+        if err.code == int(JsonCode.Missing):
+            return ""
+        raise err
+
+def publish(document: &Document, diagnostics: &str) -> void raises Error:
+    let params = "{\"uri\":" + json_quote(&document.uri) + ",\"version\":" + f"{document.version}" + ",\"diagnostics\":" + diagnostics + "}"
+    rpc_write(&("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":" + params + "}"))?
+
+class Server:
+    ready: bool
+    stopped: bool
+
+    def lookup(self, uri: &str) -> int:
+        for i in 0..workspace.count:
+            if bytes_equal(&workspace.documents[i].uri, uri):
+                return i
+        return -1
+
+    def sync(mut self, args: &Args, method: &str, params: &str) -> void raises Error:
+        let item = json_field_object(params, "textDocument")?
+        let uri = json_field_str(&item, "uri")?
+        let index = self.lookup(&uri)
+        if bytes_equal(method, "textDocument/didClose"):
+            if index >= 0:
+                publish(&workspace.documents[index], "[]")?
+                workspace.count -= 1
+                if index != workspace.count:
+                    workspace.documents[index] = clone workspace.documents[workspace.count]
+                workspace.documents[workspace.count] = Document(uri="", path="", text="", version=0)
+            return
+        let version = json_field_int(&item, "version")?
+        if index >= 0 and version <= workspace.documents[index].version:
+            return
+        if bytes_equal(method, "textDocument/didOpen"):
+            let path = path_normalize(&uri_path(&uri)?)
+            for i in 0..len(path):
+                if path[i] < 32 or path[i] == 127:
+                    raise Error(1, "control character in file path")
+            let text = json_field_str(&item, "text")?
+            if index < 0:
+                if workspace.count == len(workspace.documents):
+                    workspace.documents = buf_resize(workspace.documents, workspace.count * 2)
+                index = workspace.count
+                workspace.count += 1
+            workspace.documents[index] = Document(uri=uri, path=path, text=text, version=version)
+        else:
+            if index < 0:
+                return
+            let changes = json_array(&json_field_array(params, "contentChanges")?, -1)?
+            if changes.count == 0:
+                return
+            # Apply the last full replacement in this notification.
+            let change = changes.item_object(changes.count - 1)?
+            # Only full sync was advertised. Never treat a range as a replacement.
+            try:
+                let range_field = json_field_reader(&change, "range")
+                return
+            except Error as err:
+                if err.code != int(JsonCode.Missing):
+                    raise err
+            let text = json_field_str(&change, "text")?
+            workspace.documents[index].text = text
+            workspace.documents[index].version = version
+        let doc = &workspace.documents[index]
+        let findings = ""
+        try:
+            findings = analyze(args, &doc.path, &doc.text, -1)
+        except Error as err:
+            findings = "[" + finding(&doc.text, 0, 0, &err.note) + "]"
+        publish(doc, &findings)?
+
+    def definition(self, args: &Args, params: &str) -> str raises Error:
+        let item = json_field_object(params, "textDocument")?
+        let uri = json_field_str(&item, "uri")?
+        let index = self.lookup(&uri)
+        if index < 0:
+            return "null"
+        let point = json_field_object(params, "position")?
+        let row = json_field_int(&point, "line")?
+        let col = json_field_int(&point, "character")?
+        let doc = &workspace.documents[index]
+        let pos = lsp_offset(&doc.text, row, col)
+        if pos < 0:
+            return "null"
+        try:
+            return analyze(args, &doc.path, &doc.text, pos)
+        except Error as err:
+            raise Error(-32603, clone err.note)
+
+    # -1 continues reading. Only an exit notification ends a session.
+    def dispatch(mut self, args: &Args, body: &str) -> int raises Error:
+        let id = "null"
+        let method = ""
+        try:
+            let root = JsonReader.new()
+            root.spaces(body)
+            root.value(body, 0, "")
+            root.finish(body)
+        except Error as err:
+            rpc_error("null", -32700, "Parse error")?
+            return -1
+        try:
+            id = rpc_id(body)
+            let protocol = json_field_str(body, "jsonrpc")
+            if protocol != "2.0":
+                raise Error(1, "expected JSON-RPC 2.0")
+            method = json_field_str(body, "method")
+        except Error as err:
+            rpc_error("null", -32600, "Invalid Request")?
+            return -1
+        if len(id) == 0:
+            if method == "exit":
+                if self.stopped:
+                    return 0
+                return 1
+            if self.ready and not self.stopped and (method == "textDocument/didOpen" or method == "textDocument/didChange" or method == "textDocument/didClose"):
+                try:
+                    let params = json_field_object(body, "params")
+                    self.sync(args, &method, &params)
+                except Error as err:
+                    write_all_fd(2, &f"cflsp: {err.note}\n")
+            return -1
+        if method == "initialize" and not self.ready:
+            self.ready = True
+            rpc_result(&id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1},\"definitionProvider\":true},\"serverInfo\":{\"name\":\"cflsp\"}}")?
+        elif not self.ready:
+            rpc_error(&id, -32002, "Server not initialized")?
+        elif self.stopped or method == "initialize":
+            rpc_error(&id, -32600, "Invalid Request")?
+        elif method == "shutdown":
+            self.stopped = True
+            rpc_result(&id, "null")?
+        elif method == "textDocument/definition":
+            try:
+                let params = json_field_object(body, "params")
+                let location = self.definition(args, &params)
+                rpc_result(&id, &location)
+            except Error as err:
+                if err.code == -32603:
+                    rpc_error(&id, -32603, &err.note)?
+                else:
+                    rpc_error(&id, -32602, &err.note)?
+        else:
+            rpc_error(&id, -32601, "Method not found")?
+        return -1
+
+def lsp_failure(err: Error) -> int:
+    write_all_fd(2, &f"cflsp: {err.note}\n")
+    return 1
+
+@catch(lsp_failure)
+def main() -> int:
+    let args = read_args()
+    let i = 1
+    while i < args.n:
+        if not args.is(i, "-I") or i + 1 >= args.n or not printable(&args.get(i + 1)):
+            write_all_fd(2, "usage: cflsp [-I dir]...\n")
+            return 2
+        i += 2
+    let server = Server(ready=False, stopped=False)
+    while True:
+        let body = rpc_read()
+        if len(body) == 0:
+            return 0
+        let rc = server.dispatch(&args, &body)
+        if rc >= 0:
+            return rc
+    return 0

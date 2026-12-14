@@ -1,0 +1,183 @@
+from say import *
+from txt import *
+from cstr import *
+from files import *
+from args import *
+from toml import *
+from versions import *
+from libc import system, _exit of c
+
+def require(ok: bool, note: &str) -> void:
+    if not ok:
+        say(f"FAIL: {note}\n")
+        _exit(1)
+
+def match_case(actual: &str, requirement: &str, want: bool) -> void:
+    require(version_matches(&txt_of(actual), &txt_of(requirement)) == want, &f"{actual} against {requirement}")
+
+def reject_version(bad: &str) -> void:
+    match_case(bad, ">=0.0.0", False)
+    let value = txt_of("{path=\"a\",version=\"")
+    value.put(bad)
+    value.put("\"}")
+    require(dependency_spec(&value, 0, value.n).path.n == 0, bad)
+
+def reject_value(value: &str) -> void:
+    let t = txt_of(value)
+    require(dependency_spec(&t, 0, t.n).path.n == 0, value)
+
+def test_values() -> void:
+    let prefix = "[dependencies]\nfoo = "
+    let left = " { version = \"^1.2.3\", path=\""
+    let path = "../foo #1,}='"
+    let suffix = "\" } # keep this\r"
+    let t = txt_of(&(prefix + left + path + suffix + "\nbar = \"other\""))
+    let spec = dependency_spec(&t, len(prefix), len(prefix) + len(left) + len(path) + len(suffix))
+    require(spec.path.is(&path) and spec.version.is("^1.2.3"), "version first")
+    require(spec.lo == len(prefix) + len(left) and spec.hi == spec.lo + len(path), "absolute path range")
+    require(cut(&t, spec.lo, spec.hi).same(&spec.path), "slice")
+    let pair = txt_of("{path=\"1.2.3\",version=\"1.2.3\"}")
+    let first = dependency_spec(&pair, 0, pair.n)
+    require(first.lo == 7 and first.hi == 12 and first.path.is("1.2.3"), "path first")
+    for end in 0..pair.n:
+        require(dependency_spec(&pair, 0, end).path.n == 0, "truncated table")
+    let plain = txt_of(&(prefix + " \"../foo\" # ok"))
+    let old = dependency_spec(&plain, len(prefix), plain.n)
+    require(old.path.is("../foo") and old.version.n == 0 and cut(&plain, old.lo, old.hi).is("../foo"), "plain range")
+    require(dependency_spec(&t, -1, t.n).path.n == 0 and dependency_spec(&t, 3, t.n + 1).path.n == 0, "bad range")
+    require(dependency_spec(&t, 3, 2).path.n == 0, "inverted range")
+    reject_value("{ path = \"a\" }")
+    reject_value("{ version = \"1.0.0\" }")
+    reject_value("{ path=\"a\", path=\"b\" }")
+    reject_value("{ version=\"1.2.3\", version=\"1.2.3\" }")
+    reject_value("{ path=\"a\", ver=\"1.2.3\" }")
+    reject_value("{ path=\"a\", version=\"1.2.3\", other=\"x\" }")
+    reject_value("{ path=\"a\" version=\"1.2.3\" }")
+    reject_value("{ path=\"a\", version=\"1.2.3\", }")
+    reject_value("{ path=\"a\", version=\"1.2.3\" } extra")
+    reject_value("{ path=\"a\", version=\"1.2.3\" # }")
+    reject_value("{ path=\"\", version=\"1.2.3\" }")
+    reject_value("{ path=\"a\\b\", version=\"1.2.3\" }")
+    reject_value("{ path=\"a\", version=1.2.3 }")
+    reject_value("{ path=\"a\", version=\"1.2.3 }")
+    reject_value("\"a\" + \"b\"")
+    reject_version("")
+    reject_version("1.2")
+    reject_version("1.2.")
+    reject_version("1..3")
+    reject_version("1.2.3.4")
+    reject_version("-1.2.3")
+    reject_version("1.+2.3")
+    reject_version("1.2.03")
+    reject_version("1.2.3-beta")
+    reject_version("1.2.3+build")
+    reject_version("1.2.3 ")
+    reject_version(">1.2.3")
+    reject_version(">= 1.2.3")
+    reject_version("^")
+    reject_version(">=")
+    reject_version("^^1.2.3")
+    reject_version("==1.2.3")
+    reject_version("2147483648.0.0")
+    reject_version("0.999999999999999999999999999.0")
+    reject_version("0.0.2147483648")
+
+def test_ranges() -> void:
+    match_case("1.2.3", "1.2.3", True)
+    match_case("1.2.3", "=1.2.3", True)
+    match_case("1.2.4", "1.2.3", False)
+    match_case("1.2.2", "^1.2.3", False)
+    match_case("1.10.0", "^1.2.3", True)
+    match_case("2.0.0", "^1.2.3", False)
+    match_case("0.2.8", "^0.2.3", True)
+    match_case("0.3.0", "^0.2.3", False)
+    match_case("0.0.4", "^0.0.3", False)
+    match_case("0.0.0", "^0.0.0", True)
+    match_case("0.0.1", "~0.0.0", True)
+    match_case("1.3.0", "~1.2.3", False)
+    match_case("1.2.2", "~1.2.3", False)
+    match_case("1.2.3", ">=1.2.3", True)
+    match_case("1.9.9", ">=1.10.0", False)
+    match_case("2.0.0", ">=1.10.0", True)
+    match_case("^1.2.3", ">=1.0.0", False)
+    match_case("2147483647.2147483647.2147483647", "^2147483647.0.0", True)
+    match_case("0.2147483647.2147483647", "~0.2147483647.0", True)
+
+def put(path: &str, data: str) -> void:
+    require(write_complete(&txt_of(path), &txt_of(&data)), path)
+
+def run(cmd: &str, want: int) -> void:
+    let status = system(f"cd app && tea {cmd} > report 2>&1")
+    if status != want * 256:
+        let report = read_file(&txt_of("app/report"))
+        say(f"tea {cmd}: status {status}, expected {want}\n{txt_str(&report)}\n")
+        _exit(1)
+
+def test_graph() -> void:
+    require(system("mkdir -p app/src app/tests left/src core/src") == 0, "fixtures")
+    put("app/src/main.cf", "from core import answer\ndef main() -> int:\n    return answer()\n")
+    put("app/tests/test_main.cf", "from core import answer\ndef main() -> int:\n    return answer() - 42\n")
+    put("core/src/core.cf", "def answer() -> int:\n    return 42\n")
+    let core = "[package]\nname = \"core\"\n"
+    let good = core + "version = \"1.2.4\" # installed\r\n"
+    let left = "[package]\nname = \"left\"\n[dependencies]\n"
+    let root = "[dependencies]\nleft = \"../left\"\n"
+    let direct = "core = {path=\".././core\", version=\"^1.2.3\"}\n"
+    let dev = "[test-dependencies]\ncore = {version=\"~1.2.3\", path=\"../core\"} # tests\n"
+    put("core/coffee.toml", core)
+    put("left/coffee.toml", left + "core = \"../core\"\n")
+    put("app/coffee.toml", root)
+    run("deps", 0)
+    put("app/coffee.toml", root + direct)
+    run("deps", 1)
+    put("core/coffee.toml", core + "[build]\nversion=\"1.2.4\"\n")
+    run("deps", 1)
+    put("core/coffee.toml", good + "version=\"1.2.5\"\n")
+    run("deps", 1)
+    put("core/coffee.toml", core + "[package]\nversion=\"1.2.4\"\n")
+    run("deps", 1)
+    put("core/coffee.toml", core + "version=\"1.2.2147483648\"\n")
+    run("deps", 1)
+    put("core/coffee.toml", good)
+    put("left/coffee.toml", left + "core = { path = \"../core\", version = \">=1.2.3\" }\n")
+    put("app/coffee.toml", root + direct + dev)
+    run("deps --test", 0)
+    require(read_file(&txt_of("app/report")).is("left -> ../left/src\ncore -> ../left/../core/src\n"), "shared source listed once")
+    run("lock", 0)
+    let lock = read_file(&txt_of("app/coffee.lock"))
+    require(lock.n > 0, "lock created")
+    run("lock --check", 0)
+    run("check --locked -j 1", 0)
+    run("test --locked -j 1", 0)
+    # Changing only the requirement invalidates the lock as well.
+    put("app/coffee.toml", root + "core={path=\".././core\",version=\"=1.2.4\"}\n" + dev)
+    run("deps --test", 0)
+    run("lock --check", 1)
+    put("app/coffee.toml", root + direct + dev)
+    # A compatible version change still invalidates the lock.
+    put("core/coffee.toml", core + "version=\"1.2.5\"\n")
+    run("deps --test", 0)
+    run("check --locked -j 1", 1)
+    # The last edge is test-only. Locked build checks the entire graph.
+    put("core/coffee.toml", core + "version=\"1.3.0\"\n")
+    run("deps", 0)
+    run("deps --test", 1)
+    run("check --locked -j 1", 1)
+    require(read_file(&txt_of("app/report")).is("tea: core requires ~1.2.3, found version 1.3.0 in ../core/coffee.toml\n"), "test constraint before lock comparison")
+    run("lock", 1)
+    require(read_file(&txt_of("app/coffee.lock")).same(&lock), "failed lock preserved")
+    put("core/coffee.toml", core + "version=\"2.0.0\"\n")
+    run("deps", 1)
+    put("core/coffee.toml", good)
+    run("lock --check", 0)
+    put("app/coffee.toml", "[dependencies]\ncore={path=\"../core\",version=\"1.2.3\"}\n")
+    run("deps", 1)
+    put("app/coffee.toml", "[dependencies.c_libraries]\n" + direct)
+    run("deps", 1)
+    require(read_file(&txt_of("app/report")).is("tea: ./coffee.toml:2: expected name = \"local path\" in [dependencies.c_libraries]\n"), "native table stays string-only")
+
+def main() -> int:
+    test_values()
+    test_ranges()
+    test_graph()
+    return 0
