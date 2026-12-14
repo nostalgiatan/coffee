@@ -117,7 +117,7 @@ For the backends below, `target.cf` selects the target and calling convention.
 | [RV64](../../docs/reference/riscv64-backend.md) | `target_rv.cf` | `asm_rv.cf` | `gen_rv_*.cf` |
 
 `elf.cf` writes relocatable Linux ELF objects for these three backends. The [Windows target](../../docs/reference/windows-backend.md)
-uses the Win64 calling convention and `coff.cf` for x86-64 COFF.
+uses the Win64 calling convention and `coff.cf` for x86-64 COFF. See the [C host example](tools/winembed/README.md) for DLL and static archive builds.
 The [driver](../driver/README.md) selects the linker.
 
 ### ELF executables and objects for experimental Linux targets

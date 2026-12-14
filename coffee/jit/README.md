@@ -13,6 +13,8 @@ empty image cache, cache hits, loop time and peak RSS. The [product roadmap](../
 tracks instance isolation and future work. Use the [C API](include/cfjit.h)
 or the official [Rust](bindings/rust/README.md) and [Python](bindings/python/README.md)
 bindings. See [build and test instructions](bindings/README.md) for Linux hosts.
+Windows x86-64 hosts can link [ahead-of-time Coffee functions](../ir/tools/winembed/README.md)
+through the C ABI. The DLL in that example does not expose the JIT API.
 
 ## Calling an export from a multithreaded host
 
