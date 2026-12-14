@@ -53,6 +53,27 @@ def shadow_case(body: &Txt, value: &str) -> int:
         return 1
     return 0
 
+# Compare the parser handoff against a fresh lex, including EOF, layout
+# tokens and all following columns. Repeat through the binding cache.
+def rewrite_case(body: &str, keep: bool) -> int:
+    let source = txt_of("from leaf import value as v, longer as deliberately_long_alias\r\n")
+    source.put(body)
+    for pass in 0..3:
+        let fl = new_flat()
+        if pass > 0:
+            fl = token_flat()
+        let scope = new_module_scope()
+        let tokens = fl.flatten_with_scope(&source, &txt_of("."), &txt_of("entry.cf"), &mut scope)
+        if fl.errs != 0 or (tokens.count > 0) != keep:
+            say(f"bad rewrite handoff {pass}: {body}\n")
+            return 1
+        if keep and not same_tokens(&tokens, &lex_bytes(&fl.out.b, fl.out.n)):
+            return 1
+        if keep and pass == 2 and fl.modules.rewrites_reused != 2:
+            say("unchanged rewrite was not replayed\n")
+            return 1
+    return 0
+
 def main() -> int:
     if system("mkdir -p token-test") != 0 or chdir("token-test") != 0:
         return 1
@@ -94,4 +115,9 @@ def main() -> int:
     m += token_case(&body, "", "", "", 0)
     m += token_case(&body, "", "", "", body.n)
     m += shadow_case(&body, "def get() -> int: return 1")
-    return m + shadow_case(&body, "def get() -> int:\n    return 23\n")
+    m += shadow_case(&body, "def get() -> int:\n    return 23\n")
+    write_file(&txt_of("leaf.cf"), &txt_of("def value() -> int:\r\n    return 3\r\ndef longer() -> int: return 4\r\n"))
+    m += rewrite_case("def caller() -> int:\r\n    if True:\r\n        return v() + deliberately_long_alias() + v()\r\n    return v()\r\n", True)
+    m += rewrite_case("def caller() -> int: return v() # last", True)
+    m += rewrite_case("def caller() -> str: return f\"{v()}\"\n", False)
+    return m + rewrite_case("def caller() -> str: return v\"literal\"\n", False)

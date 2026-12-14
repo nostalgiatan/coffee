@@ -328,13 +328,16 @@ class ModuleScope:
         if fl.errs == 0:
             index.publish(fl)
         fl.out = out
+        if fl.errs == 0 and move_identifiers(&mut tk, &fl.out, &index.moves):
+            lexed_len = fl.out.n
+            return tk
         return new_tokens()
 
     def rewrite(self, fl: &mut Flat, tk: &Tokens, out: &mut Txt, index: &mut BindingIndex) -> void:
         let pos = 0
         let locals = module_locals(self.names.cnt + 1)
         if not index.valid:
-            self.rewrite_range(fl, tk, out, &mut locals, &mut pos, -1, &mut index.data)
+            self.rewrite_range(fl, tk, out, &mut locals, &mut pos, -1, &mut index.data, &mut index.moves)
         else:
             let replay = index.offsets.n == fl.nseg and index.prefix_len == self.prefix.n
             put_offset(&mut index.data, self.prefix.n)
@@ -351,7 +354,7 @@ class ModuleScope:
                     parts.push(tk.kind[q], tk.start[q], tk.end[q], tk.line[q], tk.col[q])
                     if tk.kind[q] == int(Tk.FStr):
                         module_parts(&fl.out, tk, q, &mut parts)
-                self.rewrite_range(fl, &parts, out, &mut locals, &mut pos, fl.seg_byte[s], &mut index.data)
+                self.rewrite_range(fl, &parts, out, &mut locals, &mut pos, fl.seg_byte[s], &mut index.data, &mut index.moves)
                 let bytes = index.data.n - start - 4
                 wr32(&mut index.data, start, bytes)
                 # Never skip over live local state. On a non-neutral
@@ -362,7 +365,7 @@ class ModuleScope:
                 fl.modules.rewrites_reused = index.reused
         binding_append(out, &fl.out, pos, fl.out.n)
 
-    def rewrite_range(self, fl: &mut Flat, tk: &Tokens, out: &mut Txt, locals: &mut ModuleLocals, mut pos: int, base: int, edits: &mut Txt) -> void:
+    def rewrite_range(self, fl: &mut Flat, tk: &Tokens, out: &mut Txt, locals: &mut ModuleLocals, mut pos: int, base: int, edits: &mut Txt, moves: &mut Col) -> void:
         let word = new_txt()
         let import_line = -1
         let q = -1
@@ -415,6 +418,7 @@ class ModuleScope:
             else:
                 self.put_symbol(out, dest, orig)
             pos = tk.end[q]
+            binding_move(moves, tk.start[first], pos, out.n)
             if base >= 0:
                 put_offset(edits, tk.start[first] - base)
                 put_offset(edits, pos - base)
