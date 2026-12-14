@@ -127,11 +127,17 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 | `coffee2 input.cf --emit-obj` | 只生成目标文件 |
 | `coffee2 input.cf --incremental target/obj -j 1` | 按源文件增量编译，复用未变化的目标文件 |
 | `coffee2 -c header.h` | 从 C 头文件生成 `.cfc` 声明 |
+| `tea init hello` | 在当前目录创建可运行的项目和测试，拒绝覆盖 |
+| `tea lock`、`tea lock --check` | 生成或核验[本地依赖锁](docs/reference/tea.md#tea-lock)，覆盖普通包、测试包和选中的原生静态库 |
+| `tea fmt --check src/main.cf` | 检查格式，去掉 `--check` 可写回 |
+| `tea check --locked` | 核验依赖、编译并验证入口，跳过链接 |
 | `tea std install --from library/std --to vendor/std` | [安装标准库快照](docs/reference/tea-std-install.md)，保留项目清单，拒绝覆盖 |
 | `tea deps --test` | 查看本地源码路径与 [C 静态库的链接顺序](coffee/tea/NATIVE_DEPS.md) |
 | `tea build`、`tea run` | 构建、运行 `coffee.toml` 中配置的入口 |
-| `tea test -j 1` | 单线程运行当前包的测试。可复现测试可选 `--cache` |
+| `tea test -j 1` | 每次只运行当前包的一个测试。可复现测试可选 `--cache` |
 | `tea prof --jit --seconds 5` | 在项目盘[采样 JIT 代码](docs/how-to/find-hot-spots.md)，时限 5 秒 |
+
+在空目录依次运行 `tea init hello`、`tea lock`、`tea test --locked` 和 `tea run --locked`，最后会看到 `Hello, Coffee!`。这个 Linux 示例在 `PATH` 中只需 `tea` 和 `coffee2`。可选测试缓存扫描还使用 GNU `find` 和 `realpath`。见 [Tea 指南](docs/reference/tea.md)。
 
 编译器包含 SSA 优化器、ELF 目标文件生成器和链接器 `cfld`，自举无需 Rust 或 LLVM。`int(N)+`、`float(N)` 中的 `N` 按字节计，`int(4)+` 对应 C 的 `int`。
 

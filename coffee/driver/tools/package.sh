@@ -21,7 +21,7 @@ if [ "$T" = x86_64-linux ]; then
   "$W/coffee2" ld/src/main.cf -I ld/src $INC -I rt/src --static -o "$D/bin/cfld"
 else
   "$W/coffee2" driver/src/main.cf $INC -I rt/src --target=$T --static -o "$D/bin/coffee2"
-  "$W/coffee2" tea/src/main.cf -I tea/src $INC -I rt/src --target=$T --static -o "$D/bin/tea"
+  "$W/coffee2" tea/src/main.cf -I tea/src -I ../library $INC -I rt/src --target=$T --static -o "$D/bin/tea"
   "$W/coffee2" jit/src/main.cf -I jit/src $INC --target=$T --static -o "$D/bin/cfjit"
   "$W/coffee2" prof/src/main.cf -I prof/src $INC --target=$T --static -o "$D/bin/cfprof"
   "$W/coffee2" ld/src/main.cf -I ld/src $INC -I rt/src --target=$T --static -o "$D/bin/cfld"

@@ -51,9 +51,16 @@ def add_inc_line(inc: &mut Txt, items: &Txt) -> void:
             s = i + 1
 
 def load_project(tests: bool) -> Project:
+    return project_with_lock(tests, LockMode.Ignore)
+
+def project_with_lock(tests: bool, mode: LockMode) -> Project:
     let p = Project(name=new_txt(), main=txt_of("src/main.cf"), inc=new_txt(), deps=new_txt(), bad=False)
     let path = txt_of("coffee.toml")
-    let t = read_file(&path)
+    let t = read_manifest(&path, mode != LockMode.Ignore)
+    if mode != LockMode.Ignore and t.n <= 0:
+        say("tea: lock requires a nonempty coffee.toml\n")
+        p.bad = True
+        return p
     if t.n > 0:
         let nm = toml_value(&t, "package", "name")
         if nm.n >= 0:
@@ -76,7 +83,7 @@ def load_project(tests: bool) -> Project:
         if tests and ti.n >= 0:
             project_includes(&mut p, &ti)
     if t.n > 0 and not p.bad:
-        p.bad = not resolve_dependencies(&mut p, &t, tests)
+        p.bad = not resolve_dependencies(&mut p, &t, tests, mode)
     if p.name.n == 0:
         p.name = txt_of("a.out")
     return p

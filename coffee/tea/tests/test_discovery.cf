@@ -1,0 +1,82 @@
+# Run with the rebuilt Tea on PATH. Disable both external tools for the
+# parent and its workers, including when target/ does not exist yet.
+from say import *
+from txt import *
+from files import *
+from cstr import *
+from libc import system, mkdir, symlink, rename, access, _exit of c
+
+def require(ok: bool, what: &str) -> void:
+    if not ok:
+        say(f"discovery: {what}\n")
+        _exit(1)
+
+def put(name: &str) -> void:
+    require(write_complete(&txt_of(&f"app/tests/{name}"), &txt_of("def main() -> int:\n    return 0\n")), name)
+
+def check(args: &str, code: int, selection: &str) -> void:
+    let rc = system(f"cd app && PATH=\"$PWD/blocked:$PATH\" tea test -j 1 {args} > report 2>&1")
+    let list = read_file(&txt_of("app/target/test/list"))
+    if rc != code * 256 or (code == 0 and not list.is(selection)):
+        let log = read_file(&txt_of("app/report"))
+        say(f"tea test {args}: status {rc}, list {txt_str(&list)}\n{txt_str(&log)}\n")
+        _exit(1)
+
+def main() -> int:
+    require(system("rm -rf app") == 0 and mkdir("app", 493) == 0, "clean app")
+    require(mkdir("app/blocked", 493) == 0, "blocked tools")
+    require(symlink("/bin/false", "app/blocked/ls") == 0 and symlink("/bin/false", "app/blocked/mkdir") == 0, "block ls and mkdir")
+    check("", 1, "")
+    require(mkdir("app/tests", 493) == 0 and mkdir("app/tests/sub", 493) == 0, "tests")
+    put(".hidden.cf")
+    put("sub/nested.cf")
+    put("ignore.cfc")
+    require(mkdir("app/tests/folder.cf", 493) == 0, "directory with test suffix")
+    check("", 1, "")
+    require(read_file(&txt_of("app/report")).is("tea: no tests in tests/\n"), "empty selection")
+
+    put("a.cf")
+    # Force getdents64 to return more than one buffer of entries.
+    let pad = "0123456789012345678901234567890123456789012345678901234567890123"
+    for i in 0..48:
+        put(&f"{pad}{pad}{pad}{i}.cfc")
+    put("Z space $(touch surprise).cf")
+    put("a-1.cf")
+    put("-first.cf")
+    require(symlink("a.cf", "app/tests/alias.cf") == 0, "input alias")
+    check("", 0, "tests/-first.cf\ntests/Z space $(touch surprise).cf\ntests/a-1.cf\ntests/a.cf\ntests/alias.cf\n")
+    require(access("app/surprise", 0) != 0, "literal name")
+    check("tests/a.cf tests/-first.cf", 0, "tests/a.cf\ntests/-first.cf\n")
+
+    # Never split a single filename into two worker arguments.
+    put("line.cf\nbreak.cf")
+    check("", 1, "")
+    require(access("app/target/test/list", 0) != 0, "invalid name was dispatched")
+    remove_file(&txt_of("app/tests/line.cf\nbreak.cf"))
+    put("can't.cf")
+    check("", 1, "")
+    remove_file(&txt_of("app/tests/can't.cf"))
+    put("list.cf")
+    check("", 1, "")
+    remove_file(&txt_of("app/tests/list.cf"))
+
+    require(mkdir("app/outside", 493) == 0, "outside")
+    require(symlink("../../outside/list", "app/target/test/list") == 0, "list link")
+    check("tests/a.cf", 1, "")
+    require(access("app/outside/list", 0) != 0, "selection followed link")
+    remove_file(&txt_of("app/target/test/list"))
+    require(symlink("../../../outside/status", "app/target/test/a/status.new") == 0, "status link")
+    require(rename("app/target/test/a/status.new", "app/target/test/a/status") == 0, "replace status")
+    check("tests/a.cf", 1, "")
+    require(access("app/outside/status", 0) != 0, "status followed link")
+    require(symlink("../../outside", "app/target/test/linked") == 0, "worker link")
+    put("linked.cf")
+    check("tests/linked.cf", 1, "")
+    require(access("app/outside/status", 0) != 0, "worker wrote through link")
+    require(rename("app/target/test", "app/saved") == 0 and symlink("../outside", "app/target/test") == 0, "test link")
+    check("tests/a.cf", 1, "")
+    require(access("app/outside/list", 0) != 0, "parent wrote through link")
+    require(rename("app/target", "app/old") == 0 and symlink("outside", "app/target") == 0, "target link")
+    check("tests/a.cf", 1, "")
+    require(access("app/outside/test", 0) != 0, "worker followed target link")
+    return 0

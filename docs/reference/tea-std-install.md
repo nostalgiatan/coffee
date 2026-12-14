@@ -49,12 +49,14 @@ def main() -> int:
 
 ```sh
 tea deps
-tea build -O1 -j 1
+tea lock
+tea check --locked
+tea build --locked -O1 -j 1
 ./target/build/hello
-tea test -j 1 tests/number.cf
+tea test --locked -j 1 tests/number.cf
 ```
 
-预期 `tea deps` 列出 `std -> vendor/std/src`，程序打印 `42`，测试通过。此时编译和测试只需要项目内的副本。无需设置额外的 `-I`。如项目本身配置了其他搜索目录，仍按 [Tea 本地依赖规则](tea.md#本地依赖与-tea-deps) 处理优先级和同名包冲突。
+预期 `tea deps` 列出 `std -> vendor/std/src`，程序打印 `42`，测试通过。此时编译和测试只需要项目内的副本。[锁文件](tea.md#tea-lock)记录标准库清单和源码的内容摘要。无需设置额外的 `-I`。如项目本身配置了其他搜索目录，仍按 [Tea 本地依赖规则](tea.md#本地依赖与-tea-deps) 处理优先级和同名包冲突。
 
 ## 路径和内容
 

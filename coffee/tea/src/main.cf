@@ -1,8 +1,12 @@
 # tea, the tool around the compiler. Each command is a module of its own; `main` only picks one.
 #
+#     tea init    create a project here
+#     tea lock    pin the declared local dependencies
 #     tea deps    list the local package sources (src/deps.cf)
 #     tea std     install a local standard library (src/cmd_std.cf)
 #     tea test    run the tests of this directory (src/cmd_test.cf)
+#     tea fmt     format one or more source files
+#     tea check   compile and verify without linking
 #     tea build   compile the entry of coffee.toml (src/cmd_build.cf)
 #     tea run     build, then run the program
 #     tea jit     run the program through the JIT (src/cmd_jit.cf)
@@ -15,6 +19,9 @@ from toml import *
 from project import *
 from deps import *
 from cmd_std import *
+from cmd_init import *
+from cmd_fmt import *
+from cmd_lock import *
 from cmd_test import *
 from test_cache import *
 from cmd_build import *
@@ -24,7 +31,7 @@ from cmd_prof import *
 from libc import fflush of c
 
 def usage() -> int:
-    say("usage: tea <command> [options]\n\ncommands:\n  deps    list local package sources (--test includes test dependencies)\n  std     install --from PATH --to PATH/std (local files only)\n  test    run the tests of this directory (--cache reuses successful results)\n  build   compile the entry of coffee.toml\n  run     build, then run the program\n  jit     run the program through the JIT\n  prof    profile the program (hot functions and lines)\n")
+    say("usage: tea <command> [options]\n\ncommands:\n  init    [NAME] create a project here\n  lock    snapshot local dependencies (--check verifies coffee.lock)\n  deps    list local package sources (--test includes test dependencies)\n  std     install --from PATH --to PATH/std (local files only)\n  test    run the tests of this directory (--cache reuses successful results)\n  fmt     [--check] FILE.cf... format Coffee sources\n  check   verify the entry without linking or writing project outputs\n  build   compile the entry of coffee.toml\n  run     build, then run the program\n  jit     run the program through the JIT\n  prof    profile the program (hot functions and lines)\n\nUse --locked with build, check, run or test to verify coffee.lock first.\n")
     fflush(0)
     return 2
 
@@ -39,16 +46,20 @@ def main() -> int:
         if not printable(&a.get(i)):
             say("tea: expected printable ASCII before --\n")
             return 2
+    if a.is(1, "init"):
+        return run_init(&a)
+    if a.is(1, "fmt"):
+        return run_fmt(&a)
+    if a.is(1, "lock"):
+        return run_lock(&a)
     if a.is(1, "deps"):
         return run_deps(&a)
     if a.is(1, "std"):
         return run_std(&a)
     if a.is(1, "test"):
         return run_test(&a)
-    if a.is(1, "build"):
+    if a.is(1, "build") or a.is(1, "check") or a.is(1, "run"):
         return run_build(&a)
-    if a.is(1, "run"):
-        return run_run(&a)
     if a.is(1, "jit"):
         return run_jit(&a)
     if a.is(1, "prof"):

@@ -1,6 +1,6 @@
 # A dependency exports its src directory, never its private build/test flags.
 # Resolve names in declaration order, marking the active DFS path for cycles.
-from libc import system of c
+from std_files import *
 from native_deps import *
 
 class LocalPackage:
@@ -15,6 +15,7 @@ class Dependencies:
     nlib: int
     inc: Txt
     listing: Txt
+    lock: Txt
 
 def dep_join(base: &Txt, path: &Txt) -> Txt:
     if base.is(".") or (path.n > 0 and path.b[0] == '/'):
@@ -30,12 +31,28 @@ def dep_join(base: &Txt, path: &Txt) -> Txt:
 def same_dir(a: &Txt, b: &Txt) -> bool:
     if a.same(b):
         return True
-    let cmd = txt_of("test '")
-    quote_into(&mut cmd, a)
-    cmd.put("' -ef '")
-    quote_into(&mut cmd, b)
-    cmd.put("'")
-    return system(txt_str(&cmd)) == 0
+    try:
+        let fs = std_fs()
+        let x = package_dir(&fs, a)
+        let y = package_dir(&fs, b)
+        let left = fs.info(x.fd, "")
+        let right = fs.info(y.fd, "")
+        return left.same(&right)
+    except Error as err:
+        return False
+
+# Follow directory aliases as the compiler does, including a final symlink.
+def package_dir(fs: &StdFs, path: &Txt) -> StdFd:
+    let name = txt_str(path)
+    return StdFd(fd=syscall(fs.open_at, -100, int(name as object), fs.directory | 2097152, 0))
+
+def source_exists(path: &Txt) -> bool:
+    try:
+        let fs = std_fs()
+        let dir = package_dir(&fs, path)
+        return dir.fd >= 0
+    except Error as err:
+        return False
 
 def dep_space(t: &Txt, start: int, end: int) -> int:
     let i = start
@@ -80,7 +97,7 @@ def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, depth: int) -> bo
         say(f"tea: dependency depth exceeds 64 at {txt_str(dir)}\n")
         return False
     let file = dep_join(dir, &txt_of("coffee.toml"))
-    let doc = read_file(&file)
+    let doc = read_manifest(&file, g.lock.n > 0)
     if doc.n < 0:
         say(f"tea: cannot read {txt_str(&file)} for {txt_str(name)}\n")
         return False
@@ -89,11 +106,10 @@ def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, depth: int) -> bo
         say(f"tea: expected [package] name = \"{txt_str(name)}\" in {txt_str(&file)}\n")
         return False
     let src = dep_join(dir, &txt_of("src"))
-    let check = txt_of("test -d '")
-    quote_into(&mut check, &src)
-    check.put("'")
-    if system(txt_str(&check)) != 0:
+    if not source_exists(&src):
         say(f"tea: missing source directory {txt_str(&src)} for {txt_str(name)}\n")
+        return False
+    if g.lock.n > 0 and not lock_package(&mut g.lock, &doc, &file, &src):
         return False
     let index = g.count
     if index == len(g.packages):
@@ -200,15 +216,29 @@ def resolve_manifest(g: &mut Dependencies, dir: &Txt, doc: &Txt, depth: int) -> 
         return False
     return resolve_section(g, dir, doc, "dependencies", depth, -1)
 
-def resolve_dependencies(p: &mut Project, doc: &Txt, tests: bool) -> bool:
-    let g = Dependencies(packages=new_buf(LocalPackage, 8), count=1, libs=new_buf(NativeLibrary, 8), nlib=0, inc=new_txt(), listing=new_txt())
+def resolve_dependencies(p: &mut Project, doc: &Txt, tests: bool, mode: LockMode) -> bool:
+    let g = Dependencies(packages=new_buf(LocalPackage, 8), count=1, libs=new_buf(NativeLibrary, 8), nlib=0, inc=new_txt(), listing=new_txt(), lock=new_txt())
+    if mode != LockMode.Ignore:
+        g.lock.put("coffee-lock 1 sha256\n")
+        lock_record(&mut g.lock, "manifest", "coffee.toml", &command_text(doc))
     let root = txt_of(".")
     g.packages[0] = LocalPackage(name=copy_txt(&p.name), dir=copy_txt(&root), active=True)
     if not resolve_manifest(&mut g, &root, doc, 0):
         return False
-    if tests and not resolve_section(&mut g, &root, doc, "test-dependencies", 0, -1):
+    # The ordinary graph is a closed prefix. Keep its exact search paths
+    # and compute link order from its edges only, without reopening inputs.
+    let inc = g.inc.n
+    let listing = g.listing.n
+    let libraries = g.nlib
+    if (tests or mode != LockMode.Ignore) and not resolve_section(&mut g, &root, doc, "test-dependencies", 0, -1):
         return False
+    if not tests:
+        g.inc.n = inc
+        g.listing.n = listing
+        g.nlib = libraries
     if not order_native(&mut g):
+        return False
+    if mode != LockMode.Ignore and not finish_lock(&g.lock, mode):
         return False
     p.inc.put_all(&g.inc)
     p.deps.put_all(&g.listing)

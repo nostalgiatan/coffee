@@ -1,0 +1,153 @@
+# Native formatter and command tests. Run in Tea's per-test directory.
+from txt import *
+from cstr import *
+from files import *
+from args import *
+from cmd_fmt import *
+from libc import chmod, access of c
+
+def formatted(src: &str, want: &str) -> void raises Error:
+    let out = fmt_source(&txt_of(src))?
+    if not out.is(want):
+        raise Error(1, f"expected [{want}], got [{command_text(&out)}]")
+    if not out.same(&fmt_source(&out)?):
+        raise Error(1, f"not idempotent: {src}")
+
+def changed(src: &str, other: &str) -> void raises Error:
+    if fmt_equivalent(&txt_of(src), &lex(src), &txt_of(other)):
+        raise Error(1, f"accepted token change: {src} -> {other}")
+
+def examples() -> void raises Error:
+    formatted("", "")?
+    formatted("  \n  ", "")?
+    formatted("def f( x :int,y:  int )->int : \t\n    let n=x+y  \n    return n\n\n", "def f(x: int, y: int) -> int:\n    let n = x+y\n    return n\n")?
+    formatted("let a=[ 1 ,2, 3, ]\nlet b :[int;4]=a", "let a = [1, 2, 3,]\nlet b: [int; 4] = a\n")?
+    formatted("let n=foo<int>( 1,2 )? +   \n        bar(\n    1,  \n      2\n  )", "let n = foo<int>(1, 2)? +\n        bar(\n    1,\n      2\n  )\n")?
+    formatted("let v :buf<buf<int>>\nlet x=Point(a=1,b=-2)\nx+=1", "let v: buf<buf<int>>\nlet x = Point(a=1, b=-2)\nx += 1\n")?
+    formatted("let s=\"咖啡  #, /* : \\\"  \"\nlet ch=','", "let s = \"咖啡  #, /* : \\\"  \"\nlet ch = ','\n")?
+    formatted("let s=f\"{fn(\"a,b\",2)} # {{ , : }}\"   ", "let s = f\"{fn(\"a,b\",2)} # {{ , : }}\"\n")?
+    formatted("# /*   \nlet n=1  /* ,  \n : # */ + 2   # a,b:  \n", "# /*\nlet n = 1  /* ,  \n : # */ + 2   # a,b:\n")?
+    formatted("f(a,/* keep, */b,  # hi\n   c)  \n", "f(a,/* keep, */b,  # hi\n   c)\n")?
+    formatted("# keep  \r\nlet x=2  \r\nlet y=3  ", "# keep\r\nlet x = 2\r\nlet y = 3\r\n")?
+    changed("f<int>(x)", "f <int>(x)")?
+    changed("f<buf<int>>(x)", "f<buf<int>> (x)")?
+    changed("f()?", "f() ?")?
+    changed("if a:\n    b()", "if a:\nb()")?
+    changed("x +\n    y", "x +\n  y")?
+    changed("x=1", "x=2")?
+    changed("x=\"a  b\"", "x=\"a b\"")?
+
+# Split on newlines so that spaces in paths are not special.
+def invoke(words: &str, want: int) -> void raises Error:
+    let text = txt_of(&f"tea\nfmt\n{words}")
+    let a = Args(text=new_txt(), at=new_buf(int, 16), n=0)
+    for i in 0..text.n:
+        if text.b[i] == '\n':
+            a.n += 1
+            a.at[a.n] = a.text.n
+        else:
+            a.text.put_byte(text.b[i])
+    let rc = run_fmt(&a)
+    if rc != want:
+        raise Error(1, f"tea fmt [{words}] returned {rc}, expected {want}")
+
+def put(path: &str, data: &str) -> void raises Error:
+    if not write_complete(&txt_of(path), &txt_of(data)):
+        raise Error(1, f"cannot create {path}")
+
+def expect_file(path: &str, data: &str) -> void raises Error:
+    if not file_matches(&txt_of(path), &txt_of(data)):
+        raise Error(1, f"unexpected contents: {path}")
+
+def refused(data: &str) -> void raises Error:
+    put("bad.cf", data)?
+    invoke("bad.cf\n", 1)?
+    expect_file("bad.cf", data)?
+
+# A stale result must leave the replacement input and no staging file.
+def stale(fs: &StdFs, tmp: &str) -> void raises Error:
+    put("stale.cf", "x=1")?
+    let before = fmt_stat(fs, -100, "stale.cf")?
+    put("stale.cf", "x=2")?
+    if chmod("stale.cf", before.mode ^ 64) != 0:
+        raise Error(1, "cannot change fixture mode")
+    try:
+        fmt_replace(fs, -100, "stale.cf", &before, &txt_of("x = 1\n"))
+    except Error as err:
+        if err.note != "file changed during formatting" or access(*tmp, 0) == 0:
+            raise err
+        expect_file("stale.cf", "x=2")?
+        return
+    raise Error(1, "replaced changed input")
+
+def commands() -> void raises Error:
+    let fs = std_fs()?
+    let tmp = f".tea-fmt-{fs.pid}"
+    let name = "one file.cf"
+    let files = "one file.cf\n./two.cf\n"
+    let check = f"--check\n{files}"
+    let src = "let a=1  "
+    put(&name, &src)?
+    put("two.cf", "let b=2")?
+    if chmod(name, 488) != 0:
+        raise Error(1, "cannot set mode")
+    let before = fmt_stat(&fs, -100, &name)?
+    invoke("", 2)?
+    invoke("--check\n", 2)?
+    invoke("--bad\n", 2)?
+    invoke("one file.cf\nlater.txt\n", 2)?
+    invoke("missing.cf\n", 1)?
+    invoke(&check, 1)?
+    expect_file(&name, &src)?
+    expect_file("two.cf", "let b=2")?
+    if not before.file.same(&fs.info(-100, &name)?):
+        raise Error(1, "check replaced input")
+    put(&tmp, "occupied")?
+    invoke(&files, 1)?
+    expect_file(&tmp, "occupied")?
+    expect_file(&name, &src)?
+    remove_file(&txt_of(&tmp))
+    stale(&fs, &tmp)?
+    invoke(&files, 0)?
+    expect_file(&name, "let a = 1\n")?
+    expect_file("two.cf", "let b = 2\n")?
+    let after = fmt_stat(&fs, -100, &name)?
+    if before.file.same(&after.file) or after.mode != 488 or access(tmp, 0) == 0:
+        raise Error(1, "expected atomic replacement with preserved mode")
+    invoke(&check, 0)?
+    invoke(&files, 0)?
+    if not after.file.same(&fs.info(-100, &name)?):
+        raise Error(1, "rewrote clean file")
+    refused("let s=\"line  \ntwo\"")?
+    refused("let f=f\"{x}  \nmore\"")?
+    refused("x=1 /* unclosed  ")?
+    refused("let x=(1]")?
+    refused("let x=1\n\tbad")?
+    refused("let x=1\rlet y=2")?
+    refused("let x=1 # \0")?
+    remove_file(&txt_of("sym.cf"))
+    remove_file(&txt_of("hard.cf"))
+    put("bad.cf", &src)?
+    # Use linkat and symlinkat directly, like StdFs, to keep static linking.
+    let link_at = 37
+    let symlink_at = 36
+    if host_machine() == 62:
+        link_at = 265
+        symlink_at = 266
+    let original = int("bad.cf" as object)
+    if syscall(symlink_at, original, -100, int("sym.cf" as object)) != 0 or syscall(link_at, -100, original, -100, int("hard.cf" as object), 0) != 0:
+        raise Error(1, "cannot create test links")
+    invoke("sym.cf\n", 1)?
+    invoke("hard.cf\n", 1)?
+    expect_file("bad.cf", &src)?
+    remove_file(&txt_of("sym.cf"))
+    remove_file(&txt_of("hard.cf"))
+
+def main() -> int:
+    try:
+        examples()
+        commands()
+    except Error as err:
+        say(f"FAIL: {err.note}\n")
+        return 1
+    return 0
