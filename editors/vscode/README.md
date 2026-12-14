@@ -3,6 +3,10 @@
 [TextMate grammar](syntaxes/coffee.tmLanguage.json) for Coffee source (`.cf`)
 and C declaration files (`.cfc`). See the [language reference](../../SYNTAX.md).
 
+For diagnostics and go-to-definition, configure an LSP client to launch
+[`tea lsp`](../../coffee/lsp/README.md) in the project directory on Linux.
+This grammar does not launch the server.
+
 This is **not** CoffeeScript (`*.coffee`). Scope name is `source.coffee-lang` so the two do not clash.
 
 `.cf` / `.cfc` may already be claimed by ColdFusion extensions. If highlighting looks wrong, disable that extension or in the status bar set the language mode to **Coffee**.

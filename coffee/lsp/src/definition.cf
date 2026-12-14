@@ -1,0 +1,215 @@
+from flat import *
+from cstr import *
+from alias import *
+from module_scope import *
+from module_import import *
+from module_parse import *
+from parser import *
+
+class LspTarget:
+    unit: int
+    line: int
+    name: Txt
+
+def lsp_no_target() -> LspTarget:
+    return LspTarget(unit=-1, line=-1, name=new_txt())
+
+# The driver stores original spellings and one-based source lines, even
+# when it rewrites both the importer's reference and the declaration.
+def lsp_declaration(scope: &ModuleScope, unit: int, id: int) -> LspTarget:
+    if unit >= 0 and id >= 0:
+        let row = scope.defs.lookup(unit, id)
+        if row >= 0:
+            let name = new_txt()
+            scope.names.put(&mut name, id)
+            return LspTarget(unit=unit, line=scope.defs.line[row] - 1, name=name)
+    return lsp_no_target()
+
+# flatten_with_scope skips resolution for an entry without imports or
+# prelude. Use the driver's declaration rules on the same in-memory text.
+def lsp_entry_declaration(src: &Txt, tk: &Tokens, word: &Txt) -> LspTarget:
+    for i in 0..tk.count:
+        if tk.col[i] == 1:
+            let q = declaration_name(src, tk, i)
+            if q >= 0 and slice(src, tk.start[q], tk.end[q]).same(word):
+                return LspTarget(unit=0, line=tk.line[i] - 1, name=copy_txt(word))
+    return lsp_no_target()
+
+# On "from lib import original as local" both spellings refer to lib's
+# declaration. A path component, module alias alone or C symbol does not.
+def lsp_import_target(scope: &ModuleScope, src: &Txt, tk: &Tokens, start: int, q: int) -> LspTarget:
+    let module = new_txt()
+    let end = -1
+    let first = import_members(src, tk, start, &mut module, &mut end)
+    if first < 0 or q < first or end >= 0 or tk.kind[first] == int(Tk.KwAs):
+        return lsp_no_target()
+    let orig = q
+    if tk.kind_at(q - 1) == int(Tk.KwAs):
+        orig -= 2
+    let id = scope.names.find(&slice(src, tk.start[orig], tk.end[orig]))
+    for i in 0..scope.uses.n:
+        if scope.uses.owner[i] == 0 and scope.uses.line[i] == tk.line[q] and scope.uses.remote[i] == id:
+            return lsp_declaration(scope, scope.uses.target[i], id)
+    return lsp_no_target()
+
+# Follow the binding positions of a pattern, excluding the callee, field
+# labels and ordinary expressions. In the pattern itself hide only the
+# binding token. In the guard and body the binding covers the whole arm.
+def lsp_pattern_binds(a: &Ast, p: int, word: &str, at: int) -> bool:
+    if p < 0:
+        return False
+    let k = a.kind[p]
+    if k == int(Nk.Name):
+        return (at < 0 or at == a.tok[p]) and a.word_is(a.tok[p], word) and not a.word_is(a.tok[p], "_")
+    if k == int(Nk.Binary) and a.pc[p] == int(Tk.Pipe):
+        return lsp_pattern_binds(a, a.pa[p], word, at) or lsp_pattern_binds(a, a.pb[p], word, at)
+    if k == int(Nk.Call) or k == int(Nk.Tuple) or k == int(Nk.StructLit):
+        let child = a.child[p]
+        while child >= 0:
+            let part = child
+            if k == int(Nk.StructLit):
+                part = a.pa[child]
+            if lsp_pattern_binds(a, part, word, at):
+                return True
+            child = a.next[child]
+    return False
+
+# Parse only the containing top-level item. Use the original byte offset
+# so an interpolation maps to its enclosing FStr in the parser's stream.
+def lsp_scoped_binding(src: &Txt, tk: &Tokens, first: int, index: int, word: &str) -> bool:
+    let end = src.n
+    for i in index + 1..tk.count:
+        if lsp_item_start(tk, i):
+            end = tk.start[i]
+            break
+    let start = tk.start[first]
+    let bytes = new_buf(int, end - start + 1)
+    for i in start..end:
+        bytes[i - start] = src.b[i]
+    let a = parse_bytes_flat(bytes, end - start)
+    let q = 0
+    while q < a.toks.count and a.toks.end[q] <= tk.start[index] - start:
+        q += 1
+    # Half-open ranges cover inline and indented bodies alike.
+    for n in 0..a.count:
+        if q < a.tok[n] or q >= a.end[n]:
+            continue
+        let k = a.kind[n]
+        if k == int(Nk.Arm):
+            let p = a.pa[n]
+            let at = -1
+            if p >= 0 and q < a.end[p]:
+                at = q
+            if lsp_pattern_binds(&a, p, word, at):
+                return True
+        elif k == int(Nk.Fn) or k == int(Nk.Class):
+            let param = a.child[n]
+            while param >= 0 and a.kind[param] == int(Nk.TypeParam):
+                if a.tok[param] <= q and a.word_is(a.tok[param], word):
+                    return True
+                param = a.next[param]
+    return False
+
+def lsp_item_start(tk: &Tokens, i: int) -> bool:
+    if tk.col[i] != 1 or tk.kind[i] == int(Tk.Dedent):
+        return False
+    let prev = tk.kind_at(i - 1)
+    return i == 0 or prev == int(Tk.Newline) or prev == int(Tk.Dedent)
+
+# Replay only the spelling under consideration, as in print_calls. For a
+# qualified use it is the receiver, not the member, that can be shadowed.
+def lsp_hidden(src: &Txt, tk: &Tokens, q: int, word: &str) -> bool:
+    let locals = module_locals(1)
+    let in_enum = False
+    let first = 0
+    let scoped = False
+    for i in 0..q + 1:
+        locals.step(tk, i)
+        let k = tk.kind[i]
+        if tk.col[i] == 1 and k != int(Tk.Dedent):
+            in_enum = k == int(Tk.KwEnum)
+        if lsp_item_start(tk, i):
+            first = i
+            scoped = False
+        if k == int(Tk.KwMatch):
+            scoped = True
+        elif (k == int(Tk.KwDef) or k == int(Tk.KwClass)) and tk.kind_at(i + 2) == int(Tk.Lt):
+            scoped = True
+        if not module_ident(k) or module_member(tk, i):
+            continue
+        if src.b[tk.start[i]] != word[0] or not keyword_matches(&src.b, tk.start[i], tk.end[i] - tk.start[i], word):
+            continue
+        let prev = tk.kind_at(i - 1)
+        let next = tk.kind_at(i + 1)
+        # The receiver has no type colon. A with binding can follow a
+        # call or other expression outside the driver's except pattern.
+        let receiver = locals.params and (prev == int(Tk.LParen) or prev == int(Tk.KwMut)) and slice(src, tk.start[i], tk.end[i]).is("self")
+        let resource = prev == int(Tk.KwAs) and next == int(Tk.Colon)
+        if receiver or resource:
+            if resource:
+                locals.header = 1
+            if locals.hidden[0] == 0:
+                locals.hide(0, locals.depth + 1)
+            if i == q:
+                return True
+        elif locals.skip(tk, i, 0) and i == q:
+            return True
+        if i == q and in_enum:
+            return prev == int(Tk.Indent) or prev == int(Tk.Newline) or next == int(Tk.Colon)
+    return scoped and lsp_scoped_binding(src, tk, first, q, word)
+
+def lsp_reference(fl: &Flat, scope: &ModuleScope, src: &Txt, tk: &Tokens, q: int) -> LspTarget:
+    let start = q
+    while start > 0 and tk.line[start - 1] == tk.line[q] and tk.kind[start - 1] != int(Tk.Dedent):
+        start -= 1
+    if import_start(src, tk, start):
+        return lsp_import_target(scope, src, tk, start, q)
+
+    let base = q
+    if module_member(tk, q):
+        base -= 2
+        if not module_ident(tk.kind_at(base)) or module_member(tk, base):
+            return lsp_no_target()
+    let word = slice(src, tk.start[base], tk.end[base])
+    let local = txt_str(&word)
+    if lsp_hidden(src, tk, base, &local):
+        return lsp_no_target()
+    # Conflicting imports can leave a partial binding table. In that case
+    # keep local navigation but don't guess at an external reference.
+    if scope.defs.n == 0 or fl.errs > 0:
+        if base == q:
+            return lsp_entry_declaration(src, tk, &word)
+        return lsp_no_target()
+
+    # target_for also covers direct wildcard edges omitted from bound.
+    let unit = scope.target_for(0, &local)
+    if unit < 0:
+        return lsp_no_target()
+    let id = scope.names.find(&word)
+    let binding = scope.bound.lookup(0, id)
+    if binding >= 0:
+        id = scope.bound.remote[binding]
+    if id < 0:
+        if tk.kind_at(base + 1) != int(Tk.Dot) or not module_ident(tk.kind_at(base + 2)):
+            return lsp_no_target()
+        id = scope.names.find(&slice(src, tk.start[base + 2], tk.end[base + 2]))
+    elif base != q:
+        return lsp_no_target()
+    return lsp_declaration(scope, unit, id)
+
+# Byte offsets are half-open in the original entry, never in fl.out.
+def lsp_definition(fl: &Flat, scope: &ModuleScope, src: &Txt, offset: int) -> LspTarget:
+    if offset < 0 or offset >= src.n or fl.nunit == 0:
+        return lsp_no_target()
+    let tk = lex_bytes(&src.b, src.n)
+    for q in 0..tk.count:
+        if tk.start[q] <= offset and offset < tk.end[q]:
+            if module_ident(tk.kind[q]):
+                return lsp_reference(fl, scope, src, &tk, q)
+            if tk.kind[q] == int(Tk.FStr):
+                let parts = module_tokens(src, &tk)
+                for i in 0..parts.count:
+                    if module_ident(parts.kind[i]) and parts.start[i] <= offset and offset < parts.end[i]:
+                        return lsp_reference(fl, scope, src, &parts, i)
+            break
+    return lsp_no_target()

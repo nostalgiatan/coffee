@@ -14,9 +14,10 @@
 class Project:
     name: Txt
     main: Txt
-    # Raw directories in driver order, one per line. Quote only on dispatch.
+    # Directories in driver order, one per line.
     inc: Txt
     deps: Txt
+    lock_text: Txt
     bad: bool
 
 # Output paths also reach the driver's system linker. Keep the name a
@@ -41,49 +42,43 @@ def project_includes(p: &mut Project, raw: &Txt) -> void:
             s = i + 1
     p.inc.put_all(&items)
 
-def add_inc_line(inc: &mut Txt, items: &Txt) -> void:
-    let s = 0
-    for i in 0..items.n:
-        if items.b[i] == 10:
-            inc.put(" -I '")
-            quote_into(inc, &cut(items, s, i))
-            inc.put("'")
-            s = i + 1
-
 def load_project(tests: bool) -> Project:
     return project_with_lock(tests, LockMode.Ignore)
 
 def project_with_lock(tests: bool, mode: LockMode) -> Project:
-    let p = Project(name=new_txt(), main=txt_of("src/main.cf"), inc=new_txt(), deps=new_txt(), bad=False)
     let path = txt_of("coffee.toml")
     let t = read_manifest(&path, mode != LockMode.Ignore)
+    return project_from_text(&t, tests, mode)
+
+def project_from_text(t: &Txt, tests: bool, mode: LockMode) -> Project:
+    let p = Project(name=new_txt(), main=txt_of("src/main.cf"), inc=new_txt(), deps=new_txt(), lock_text=new_txt(), bad=False)
     if mode != LockMode.Ignore and t.n <= 0:
         say("tea: lock requires a nonempty coffee.toml\n")
         p.bad = True
         return p
     if t.n > 0:
-        let nm = toml_value(&t, "package", "name")
+        let nm = toml_value(t, "package", "name")
         if nm.n >= 0:
             p.name = dep_string(&nm, 0, nm.n)
             if not output_name(&p.name):
                 say("tea: coffee.toml: invalid [package] name\n")
                 p.bad = True
                 return p
-        let mn = toml_value(&t, "build", "main")
+        let mn = toml_value(t, "build", "main")
         if mn.n >= 0:
             p.main = dep_string(&mn, 0, mn.n)
             if p.main.n == 0 or p.main.b[0] == '-':
                 say("tea: coffee.toml: invalid [build] main\n")
                 p.bad = True
                 return p
-        let bi = toml_value(&t, "build", "include")
+        let bi = toml_value(t, "build", "include")
         if bi.n >= 0:
             project_includes(&mut p, &bi)
-        let ti = toml_value(&t, "test", "include")
+        let ti = toml_value(t, "test", "include")
         if tests and ti.n >= 0:
             project_includes(&mut p, &ti)
     if t.n > 0 and not p.bad:
-        p.bad = not resolve_dependencies(&mut p, &t, tests, mode)
+        p.bad = not resolve_dependencies(&mut p, t, tests, mode)
     if p.name.n == 0:
         p.name = txt_of("a.out")
     return p

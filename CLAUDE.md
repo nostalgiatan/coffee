@@ -24,7 +24,7 @@ coffee/driver/tools/build-from-seed.sh "$W"
 ```
 
 The [bootstrap](coffee/driver/README.md#bootstrap-on-linux) produces `coffee2`,
-`tea`, `cfjit` and `cfprof` without a host C compiler. The committed seed must
+`tea`, `cflsp`, `cfjit` and `cfprof` without a host C compiler. The committed seed must
 be able to compile the sources. Introduce a language feature before relying on
 it in the compiler itself. If `gen1` and `gen2` differ, the script requires
 `gen2` and `gen3` to match. Use `--refresh` only for an intentional seed update.

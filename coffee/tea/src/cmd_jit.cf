@@ -7,7 +7,9 @@
 # puts a command in front of `cfjit` (`qemu-aarch64`).
 #
 # Without a file the entry of coffee.toml is used. See jit_inputs for cache validation.
-from libc import system, fflush of c
+from std.process import Command
+from std_files import *
+from libc import read, fflush of c
 
 class Jit:
     compiler: Txt
@@ -16,17 +18,19 @@ class Jit:
     # One path per line, in command-line order
     inc: Txt
     run: bool
-    # ` --target=name` for the compiler and the JIT, and the command that runs the JIT
+    # `--target=name` for the compiler and the JIT, and the command that runs the JIT
     target: Txt
     runner: Txt
+    rest: int
     bad: int
 
 def parse_jit(a: &Args) -> Jit:
-    let j = Jit(compiler=txt_of("coffee2"), jit=txt_of("cfjit"), file=new_txt(), inc=new_txt(), run=True, target=new_txt(), runner=new_txt(), bad=0)
+    let j = Jit(compiler=txt_of("coffee2"), jit=txt_of("cfjit"), file=new_txt(), inc=new_txt(), run=True, target=new_txt(), runner=new_txt(), rest=a.n, bad=0)
     let i = 2
     while i < a.n:
         let w = a.get(i)
         if w.is("--"):
+            j.rest = i + 1
             break
         elif w.is("-I") and i + 1 < a.n:
             let d = a.get(i + 1)
@@ -41,9 +45,8 @@ def parse_jit(a: &Args) -> Jit:
             i = i + 1
         elif w.is("--target") and i + 1 < a.n:
             let t = a.get(i + 1)
-            j.target.put(" --target='")
-            quote_into(&mut j.target, &t)
-            j.target.put("'")
+            j.target = txt_of("--target=")
+            j.target.put_all(&t)
             i = i + 1
         elif w.is("--runner") and i + 1 < a.n:
             j.runner = a.get(i + 1)
@@ -70,6 +73,15 @@ def dir_part(f: &Txt) -> Txt:
         return txt_of("/")
     return cut(f, 0, hi)
 
+# A successful compiler exit alone is not evidence of a complete output.
+def jit_nonempty(path: &Txt) -> bool raises Error:
+    let fs = std_fs()?
+    let name = txt_str(path)
+    let fd = StdFd(fd=syscall(fs.open_at, -100, int(name as object), fs.nofollow | 2048, 0))
+    let buf = new_buf(u8, 1)
+    return fd.fd >= 0 and fs.info(fd.fd, "")?.kind == 32768 and read(fd.fd, buf_ptr(buf), 1) == 1
+
+@catch(dispatch_failed)
 def run_jit(a: &Args) -> int:
     let j = parse_jit(a)
     if j.bad > 0:
@@ -86,51 +98,42 @@ def run_jit(a: &Args) -> int:
     inc.put_all(&pr.inc)
     if not target_directory("jit"):
         return 1
-    let c = new_txt()
-    quoted(&mut c, &j.compiler)
-    c.put(" ")
-    quoted(&mut c, &j.file)
-    add_inc_line(&mut c, &inc)
-    c.put_all(&j.target)
-    c.put(" -j 1 --emit-cir -o ")
-    quoted(&mut c, &cir)
     let stamp = copy_txt(&cir)
     stamp.put(".inputs")
-    let inputs = jit_inputs(&j.compiler, &j.file, &inc, &c, &cir)
-    let previous = read_file(&stamp)
-    if inputs.n == 0 or previous.n <= 0 or not previous.same(&jit_record(&inputs, &cir)):
+    let inputs = jit_inputs(&j.compiler, &j.file, &inc, &j.target, &cir)
+    let cached = jit_record(&inputs, &cir)
+    if cached.n == 0 or not matches_record(&stamp, &cached):
         remove_file(&stamp)
         remove_file(&cir)
-        let check = txt_of("test -s ")
-        quoted(&mut check, &cir)
-        if system(command_text(&c)) != 0 or system(command_text(&check)) != 0:
+        let cmd = Command.new(txt_str(&j.compiler))
+        cmd.arg(txt_str(&j.file))
+        compiler_includes(&mut cmd, &inc)
+        if j.target.n > 0:
+            cmd.arg(txt_str(&j.target))
+        cmd.arg("-j")
+        cmd.arg("1")
+        cmd.arg("--emit-cir")
+        cmd.arg("-o")
+        cmd.arg(txt_str(&cir))
+        if cmd.run()? != 0 or not jit_nonempty(&cir)?:
             say("tea: build failed\n")
-            fflush(0)
             return 1
         let record = jit_record(&inputs, &cir)
-        if record.n > 0:
+        if record.n > 0 and inputs.same(&jit_inputs(&j.compiler, &j.file, &inc, &j.target, &cir)):
             write_file(&stamp, &record)
     if not j.run:
         return 0
-    let r = new_txt()
+    let tool = txt_str(&j.jit)
     if j.runner.n > 0:
-        quoted(&mut r, &j.runner)
-        r.put(" ")
-    r.put("'")
-    quote_into(&mut r, &j.jit)
-    r.put("' '")
-    quote_into(&mut r, &cir)
-    r.put("' --cache")
-    r.put_all(&j.target)
-    let rest = False
-    for i in 2..a.n:
-        let w = a.get(i)
-        if rest:
-            r.put(" '")
-            quote_into(&mut r, &w)
-            r.put("'")
-        elif w.is("--"):
-            rest = True
+        tool = txt_str(&j.runner)
+    let program = Command.new(tool)
+    if j.runner.n > 0:
+        program.arg(txt_str(&j.jit))
+    program.arg(txt_str(&cir))
+    program.arg("--cache")
+    if j.target.n > 0:
+        program.arg(txt_str(&j.target))
+    for i in j.rest..a.n:
+        program.arg(command_text(&a.get(i)))
     fflush(0)
-    let st = system(command_text(&r))
-    return (st >> 8) & 255
+    return program.run()?

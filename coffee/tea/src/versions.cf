@@ -1,0 +1,175 @@
+# A constraint checks the version of a single local package. It never
+# changes which directory is selected.
+class LocalVersion:
+    major: int
+    minor: int
+    patch: int
+
+# Three canonical decimal components. Use Tea's checked 32-bit parser for
+# each component separately, so comparing versions needs no packed integer.
+def version_number(t: &Txt, start: int) -> LocalVersion:
+    let invalid = LocalVersion(major=-1, minor=0, patch=0)
+    if start < 0 or start >= t.n or t.n - start > 32:
+        return invalid
+    let parts: [int; 3] = [0, 0, 0]
+    let i = start
+    for part in 0..3:
+        let lo = i
+        while i < t.n and t.b[i] >= '0' and t.b[i] <= '9':
+            i += 1
+        if lo == i or (i > lo + 1 and t.b[lo] == '0'):
+            return invalid
+        parts[part] = parse_int(&cut(t, lo, i))
+        if parts[part] < 0 or (part < 2 and (i == t.n or t.b[i] != '.')) or (part == 2 and i != t.n):
+            return invalid
+        i += 1
+    return LocalVersion(major=parts[0], minor=parts[1], patch=parts[2])
+
+def version_prefix(t: &Txt) -> int:
+    if t.n >= 2 and t.b[0] == '>' and t.b[1] == '=':
+        return 2
+    if t.n > 0 and (t.b[0] == '=' or t.b[0] == '^' or t.b[0] == '~'):
+        return 1
+    return 0
+
+def version_matches(actual: &Txt, requirement: &Txt) -> bool:
+    let a = version_number(actual, 0)
+    let b = version_number(requirement, version_prefix(requirement))
+    if a.major < 0 or b.major < 0:
+        return False
+    let op = requirement.b[0]
+    if a.major != b.major:
+        return a.major > b.major and op == '>'
+    if a.minor != b.minor:
+        return a.minor > b.minor and (op == '>' or (op == '^' and b.major > 0))
+    if a.patch == b.patch:
+        return True
+    # ^0.0.x fixes all three components. Comparing the fixed prefix also
+    # avoids computing an exclusive upper bound at the integer limit.
+    return a.patch > b.patch and (op == '>' or op == '~' or (op == '^' and (b.major > 0 or b.minor > 0)))
+
+class DependencySpec:
+    path: Txt
+    version: Txt
+    lo: int
+    hi: int
+
+def empty_spec() -> DependencySpec:
+    return DependencySpec(path=new_txt(), version=new_txt(), lo=0, hi=0)
+
+def dep_space(t: &Txt, start: int, end: int) -> int:
+    let i = start
+    while i < end and (t.b[i] == 32 or t.b[i] == 9 or t.b[i] == 13):
+        i += 1
+    return i
+
+def dep_key(c: int) -> bool:
+    return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '-' or c == '_'
+
+# Return the closing quote of one nonempty printable ASCII string.
+# The driver's Txt -> str conversion would replace other bytes with '?'.
+def dep_quote(t: &Txt, start: int, end: int) -> int:
+    if start >= end or t.b[start] != '"':
+        return -1
+    let i = start + 1
+    while i < end and t.b[i] != '"':
+        if t.b[i] < 32 or t.b[i] > 126 or t.b[i] == 92:
+            return -1
+        i += 1
+    if i == end or i == start + 1:
+        return -1
+    return i
+
+def dep_string(t: &Txt, start: int, end: int) -> Txt:
+    let quote = dep_space(t, start, end)
+    let hi = dep_quote(t, quote, end)
+    if hi < 0:
+        return new_txt()
+    let after = dep_space(t, hi + 1, end)
+    if after < end and t.b[after] != '#':
+        return new_txt()
+    return cut(t, quote + 1, hi)
+
+# Parse the value after '=' on one line. Offsets are absolute in the
+# original manifest and exclude the quotes, even for a version-first table.
+def dependency_spec(t: &Txt, start: int, end: int) -> DependencySpec:
+    if start < 0 or start >= end or end > t.n:
+        return empty_spec()
+    let i = dep_space(t, start, end)
+    if i == end or t.b[i] != '{':
+        let path = dep_string(t, i, end)
+        if path.n == 0:
+            return empty_spec()
+        let hi = i + 1 + path.n
+        return DependencySpec(path=path, version=new_txt(), lo=i + 1, hi=hi)
+    let spec = empty_spec()
+    for field in 0..2:
+        let lo = dep_space(t, i + 1, end)
+        i = lo
+        while i < end and dep_key(t.b[i]):
+            i += 1
+        let key = cut(t, lo, i)
+        i = dep_space(t, i, end)
+        if i == end or t.b[i] != '=':
+            return empty_spec()
+        let quote = dep_space(t, i + 1, end)
+        let hi = dep_quote(t, quote, end)
+        if hi < 0:
+            return empty_spec()
+        if key.is("path") and spec.path.n == 0:
+            spec.lo = quote + 1
+            spec.hi = hi
+            spec.path = cut(t, spec.lo, hi)
+        elif key.is("version") and spec.version.n == 0:
+            spec.version = cut(t, quote + 1, hi)
+            if version_number(&spec.version, version_prefix(&spec.version)).major < 0:
+                return empty_spec()
+        else:
+            return empty_spec()
+        i = dep_space(t, hi + 1, end)
+        if i == end or (field == 0 and t.b[i] != ',') or (field == 1 and t.b[i] != '}'):
+            return empty_spec()
+    i = dep_space(t, i + 1, end)
+    if i < end and t.b[i] != '#':
+        return empty_spec()
+    return spec
+
+# Unlike a first-key lookup, reject ambiguous version declarations. Cache
+# the result even for an unconstrained edge, as a later edge may need it.
+def package_version(doc: &Txt) -> Txt:
+    let active = False
+    let seen = False
+    let version = new_txt()
+    let start = 0
+    for end in 0..doc.n + 1:
+        if end < doc.n and doc.b[end] != 10:
+            continue
+        let lo = dep_space(doc, start, end)
+        start = end + 1
+        if lo == end or doc.b[lo] == '#':
+            continue
+        if doc.b[lo] == '[':
+            let stop = lo + len("[package]")
+            active = stop <= end and cut(doc, lo, stop).is("[package]")
+            if active:
+                let after = dep_space(doc, stop, end)
+                if seen or (after < end and doc.b[after] != '#'):
+                    return new_txt()
+                seen = True
+        elif active and toml_key_at(doc, lo, end, "version"):
+            if version.n > 0:
+                return new_txt()
+            let eq = dep_space(doc, lo + len("version"), end)
+            version = dep_string(doc, eq + 1, end)
+            if version.n == 0:
+                return new_txt()
+    return version
+
+def check_package_version(name: &Txt, dir: &Txt, actual: &Txt, requirement: &Txt) -> bool:
+    if requirement.n == 0 or version_matches(actual, requirement):
+        return True
+    if actual.n == 0:
+        say(f"tea: {txt_str(name)} requires {txt_str(requirement)}, expected one [package] version in {txt_str(dir)}/coffee.toml\n")
+    else:
+        say(f"tea: {txt_str(name)} requires {txt_str(requirement)}, found version {txt_str(actual)} in {txt_str(dir)}/coffee.toml\n")
+    return False

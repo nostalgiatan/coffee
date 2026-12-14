@@ -18,7 +18,7 @@ coffee/driver/tools/build-from-seed.sh "$W"
 [The bootstrap](tools/build-from-seed.sh) unpacks the x86-64 or AArch64 seed from
 `coffee/driver/seed/`. It compares `gen1` with `gen2` byte for byte. If they differ,
 `gen2` must reproduce itself as `gen3`. This needs no C compiler, Rust or LLVM.
-The script installs `coffee2`, `tea`, `cfjit` and `cfprof` in `$W`.
+The script installs `coffee2`, `tea`, [`cflsp`](../lsp/README.md), `cfjit` and `cfprof` in `$W`.
 [Packaging](tools/package.sh) copies the library without `target` or `.git`
 directories. A [local standard library snapshot](../../docs/reference/tea-std-install.md)
 can be installed from the extracted `library/std` directory.

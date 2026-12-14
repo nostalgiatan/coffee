@@ -1,0 +1,50 @@
+# Resolve once at launch. Project errors belong on stderr, never on the
+# editor's framed stdout. cflsp inherits the original stdin and stdout.
+from std.process import Command
+from std.io import write_all_fd
+from libc import fflush of c
+
+def server_error(err: Error) -> int:
+    write_all_fd(2, &f"tea lsp: {err.note}\n")
+    return 1
+
+@catch(server_error)
+def run_lsp(a: &Args) -> int:
+    let server = "cflsp"
+    let tests = False
+    let mode = LockMode.Ignore
+    let inc = new_txt()
+    let i = 2
+    while i < a.n:
+        if a.is(i, "--test"):
+            tests = True
+        elif a.is(i, "--locked"):
+            mode = LockMode.Check
+        elif a.is(i, "--server") and i + 1 < a.n:
+            i += 1
+            server = txt_str(&a.get(i))
+        elif a.is(i, "-I") and i + 1 < a.n and a.get(i + 1).n > 0:
+            i += 1
+            inc.put_all(&a.get(i))
+            inc.put_byte(10)
+        else:
+            write_all_fd(2, "usage: tea lsp [--test] [--locked] [-I DIR]... [--server PATH]\n")
+            return 2
+        i += 1
+    let fcntl_nr = 25
+    let dup3 = 24
+    if host_machine() == 62:
+        fcntl_nr = 72
+        dup3 = 292
+    # F_DUPFD_CLOEXEC
+    let saved = StdFd(fd=syscall(fcntl_nr, 1, 1030, 3))
+    if saved.fd < 0 or syscall(dup3, 2, 1, 0) != 1:
+        raise Error(1, "cannot reserve stdout for JSON-RPC")
+    let pr = project_with_lock(tests, mode)
+    fflush(0)
+    if syscall(dup3, saved.fd, 1, 0) != 1 or pr.bad:
+        return 1
+    let cmd = Command.new(server)
+    compiler_includes(&mut cmd, &inc)
+    compiler_includes(&mut cmd, &pr.inc)
+    return cmd.run()?

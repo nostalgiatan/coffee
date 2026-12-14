@@ -1,0 +1,180 @@
+# Both caches hash a conservative superset of the compiler's search paths.
+# Any error discards the whole snapshot. No paths come from an old record.
+from libc import read, access of c
+from std.process import command_paths
+from std.strings import ends_with
+from std_files import *
+from static_cfc import static_object_path
+
+def cache_miss(err: Error) -> Txt:
+    return new_txt()
+
+# O_PATH follows input aliases without opening devices or waiting on FIFOs.
+# Output files additionally use O_NOFOLLOW. Read through the pinned descriptor.
+def cache_anchor(fs: &StdFs, parent: int, name: &str, flags: int) -> StdFd:
+    return StdFd(fd=syscall(fs.open_at, parent, int(name as object), 2097152 | flags, 0))
+
+def cache_reader(fs: &StdFs, fd: int) -> StdFd raises Error:
+    let info = fs.info(fd, "")?
+    if info.kind != 32768:
+        raise Error(1, "expected a regular cache input")
+    let path = f"/proc/self/fd/{fd}"
+    let file = StdFd(fd=syscall(fs.open_at, -100, int(path as object), 2048, 0))
+    if file.fd < 0:
+        raise Error(1, "cannot read cache input")
+    return file
+
+def cache_resolved(fd: int) -> Txt raises Error:
+    let data = new_buf(u8, 4096)
+    let readlink_at = 78
+    if host_machine() == 62:
+        readlink_at = 267
+    let link = f"/proc/self/fd/{fd}"
+    let n = syscall(readlink_at, -100, int(link as object), int(buf_ptr(data)), len(data))
+    if n <= 0 or n == len(data) or data[0] != '/':
+        raise Error(1, "cannot resolve cache path")
+    let path = new_txt()
+    for i in 0..n:
+        path.put_byte(int(data[i]))
+    return path
+
+class CacheDigest:
+    a: int
+    b: int
+
+    def add(mut self, c: int) -> void:
+        self.a = wrapping_mul(self.a ^ c, 1099511628211)
+        self.b = wrapping_mul(self.b ^ (c + 977), 6364136223846793005)
+
+    def text(mut self, t: &Txt) -> void:
+        for i in 0..t.n:
+            self.add(t.b[i])
+        self.add(256)
+
+    # Return the number of bytes so a truncated executable cannot be certified.
+    def file(mut self, fs: &StdFs, path: &Txt, fd: int) -> int raises Error:
+        let file = cache_reader(fs, fd)?
+        self.text(path)
+        let chunk = new_buf(u8, 16384)
+        let size = 0
+        while True:
+            let got = read(file.fd, buf_ptr(chunk), len(chunk))
+            if got < 0:
+                raise Error(1, "incomplete cache input")
+            if got == 0:
+                break
+            size += got
+            for i in 0..got:
+                self.add(int(chunk[i]))
+        self.add(257)
+        return size
+
+    def input(mut self, fs: &StdFs, path: &Txt) -> void raises Error:
+        let file = cache_anchor(fs, -100, &command_text(path), 0)
+        self.file(fs, path, file.fd)?
+
+    def output(mut self, fs: &StdFs, path: &Txt) -> int raises Error:
+        let file = cache_anchor(fs, -100, &command_text(path), fs.nofollow)
+        return self.file(fs, path, file.fd)?
+
+    def tool(mut self, fs: &StdFs, name: &Txt, env: &str) -> void raises Error:
+        let paths = command_paths(&command_text(name), env)
+        for i in 0..paths.len:
+            let path = paths.get(i)
+            if access(path, 1) != 0:
+                continue
+            let tool = cache_anchor(fs, -100, &path, 0)
+            let info = fs.info(tool.fd, "")?
+            if info.kind == 32768:
+                self.file(fs, &cache_resolved(tool.fd)?, tool.fd)?
+                return
+        raise Error(1, "cannot resolve tool")
+
+    def result(self) -> Txt:
+        let result = f"{self.a} {self.b}\n"
+        return txt_of(&result)
+
+def cache_digest() -> CacheDigest:
+    return CacheDigest(a=1469598103934665603, b=7046029254386353131)
+
+def cache_source(name: &str, native: bool) -> bool:
+    if ends_with(name, ".cf") or ends_with(name, ".cfc"):
+        return True
+    return native and (*name == "coffee.toml" or ends_with(name, ".o") or ends_with(name, ".a") or ends_with(name, ".so") or std_contains(name, ".so."))
+
+class CacheScan:
+    native: bool
+    parents: buf<StdStat>
+    entry: Txt
+    seen: bool
+
+    # Check active ancestors only. Two aliases of one directory must both
+    # contribute their logical paths. A cycle disables the entire snapshot.
+    def walk(mut self, fs: &StdFs, h: &mut CacheDigest, fd: int, path: &Txt, depth: int) -> void raises Error:
+        if fd < 0 or depth >= len(self.parents):
+            raise Error(1, "cannot descend into cache input")
+        let dir = StdFd(fd=syscall(fs.open_at, fd, int("." as object), fs.directory, 0))
+        let info = fs.info(dir.fd, "")?
+        for i in 0..depth:
+            if info.same(&self.parents[i]):
+                raise Error(1, "cache source cycle")
+        self.parents[depth] = info
+        let names = directory_names(fs, dir.fd, &command_text(path))?
+        for i in 0..names.len:
+            let leaf = names.get(i)
+            let child = cache_anchor(fs, dir.fd, &leaf, 0)
+            if cache_source(&leaf, self.native):
+                let source = dep_join(path, &txt_of(&leaf))
+                h.file(fs, &source, child.fd)?
+                if source.same(&self.entry):
+                    self.seen = True
+            else:
+                let stat = fs.info(child.fd, "")?
+                if stat.kind == 16384:
+                    self.walk(fs, h, child.fd, &dep_join(path, &txt_of(&leaf)), depth + 1)?
+
+    def include(mut self, fs: &StdFs, h: &mut CacheDigest, path: &Txt) -> void raises Error:
+        let pin = cache_anchor(fs, -100, &command_text(path), 0)
+        let info = fs.info(pin.fd, "")?
+        if info.kind == 16384:
+            self.walk(fs, h, pin.fd, path, 0)?
+        else:
+            h.file(fs, path, pin.fd)?
+            if self.native and txt_ends_with(path, ".cfc"):
+                h.input(fs, &static_object_path(path))?
+
+# Only an absent optional root can be skipped. A dangling link, a denied
+# lookup or a missing explicit -I makes the snapshot incomplete.
+def cache_optional(fs: &StdFs, path: &Txt) -> bool raises Error:
+    let file = cache_anchor(fs, -100, &command_text(path), fs.nofollow)
+    if file.fd == -2:
+        return False
+    if file.fd < 0:
+        raise Error(1, "cannot check optional cache input")
+    return True
+
+def cache_sources(fs: &StdFs, h: &mut CacheDigest, file: &Txt, dirs: &Txt, native: bool) -> void raises Error:
+    let scan = CacheScan(native=native, parents=new_buf(StdStat, 65), entry=copy_txt(file), seen=False)
+    let root = dir_part(file)
+    let dir = package_dir(fs, &root)
+    scan.walk(fs, h, dir.fd, &root, 0)?
+    if not scan.seen:
+        h.input(fs, file)?
+    let manifest = txt_of("coffee.toml")
+    if native and cache_optional(fs, &manifest)?:
+        h.input(fs, &manifest)?
+    let start = 0
+    for i in 0..dirs.n:
+        if dirs.b[i] != 10:
+            continue
+        let path = cut(dirs, start, i)
+        start = i + 1
+        scan.include(fs, h, &path)?
+        if native and txt_ends_with(&path, "/src"):
+            let doc = dep_join(&dir_part(&path), &manifest)
+            if cache_optional(fs, &doc)?:
+                h.input(fs, &doc)?
+    let std = txt_of("library/std/src")
+    if cache_optional(fs, &std)?:
+        let lib = package_dir(fs, &std)
+        scan.walk(fs, h, lib.fd, &std, 0)?

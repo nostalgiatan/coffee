@@ -1,0 +1,237 @@
+# Run the compiler front end on an editor snapshot. The child shares the
+# immutable request by fork. Its stdout never reaches the JSON-RPC stream.
+from drive import *
+from cstr import *
+from files import *
+from flat import *
+from nested import *
+from json_decode import *
+from args import *
+from std.path import dirname, path_normalize
+from std.sys import sys_open
+from std_files import StdFd, std_fs
+from std.io import read_all_fd, write_all_fd
+from std.strings import str_matches_at, starts_with, str_slice, split_lines, StringBuilder
+from libc import fork, waitpid, close, _exit of c
+from wire import *
+from definition import *
+
+class Document:
+    uri: str
+    path: str
+    text: str
+    version: int
+
+class Workspace:
+    documents: buf<Document>
+    count: int
+    cwd: Txt
+
+# Each analysis runs against the child process's copy of all open documents.
+# The same reader serves import expansion, diagnostics and navigation.
+let workspace = Workspace(documents=new_buf(Document, 8), count=0, cwd=pwd_of())
+
+def editor_read(file: &Txt) -> Txt:
+    let path = command_text(&module_path(file, &workspace.cwd))
+    let key = path_normalize(&path)
+    for i in 0..workspace.count:
+        if workspace.documents[i].path == key:
+            return txt_of(&workspace.documents[i].text)
+    try:
+        let fs = std_fs()
+        let opened = StdFd(fd=sys_open(&path, 2048))
+        if opened.fd < 0 or fs.info(opened.fd, "").kind != 32768:
+            raise Error(1, "not a regular source")
+        return txt_of(&read_all_fd(opened.fd))
+    except Error as err:
+        let missing = new_txt()
+        missing.n = -1
+        return missing
+
+def location_range(text: &str, start: int, end: int) -> str:
+    let a = lsp_position(text, start)
+    let b = lsp_position(text, end)
+    return "{\"start\":" + a + ",\"end\":" + b + "}"
+
+def definition_json(fl: &Flat, scope: &ModuleScope, src: &Txt, offset: int) -> str:
+    let target = lsp_definition(fl, scope, src, offset)
+    if target.unit < 0 or target.unit >= fl.nunit:
+        return "null"
+    let file = fl.unit_name(target.unit)
+    let path = path_normalize(&command_text(&module_path(&file, &fl.cwd)))
+    let text = ""
+    if target.unit == 0:
+        text = command_text(src)
+    else:
+        let data = editor_read(&file)
+        if data.n < 0:
+            return "null"
+        text = command_text(&data)
+    let first = lsp_offset(&text, target.line, 0)
+    if first < 0:
+        return "null"
+    let name = command_text(&target.name)
+    let pos = first
+    while pos < len(text) and text[pos] != 10:
+        if (pos == first or not is_ident(text[pos - 1])) and str_matches_at(&text, &name, pos):
+            let end = pos + len(name)
+            if end == len(text) or not is_ident(text[end]):
+                let span = location_range(&text, pos, end)
+                return "{\"uri\":" + json_quote(&path_uri(&path)) + ",\"range\":" + span + "}"
+        pos += 1
+    return "null"
+
+# Follow compile_request through ownership checking. No object generation,
+# compiler invocation, temporary source file or execution of user code.
+def check_snapshot(args: &Args, path: &str, text: &str, offset: int) -> int:
+    let fl = new_flat()
+    let reader = def(file: &Txt) -> Txt:
+        return editor_read(file)
+    fl.source_reader = reader
+    let i = 1
+    while i < args.n:
+        fl.add_dir(&args.get(i + 1))
+        i += 2
+    if fl.errs > 0:
+        return 1
+    let src = txt_of(text)
+    let scope = new_module_scope()
+    let tokens = fl.flatten_with_scope(&src, &txt_of(&dirname(path)), &txt_of(path), &mut scope)
+    if offset >= 0:
+        let reply = definition_json(&fl, &scope, &src, offset)
+        if not write_all_fd(1, &("\n" + reply)):
+            return 2
+        return 0
+    if fl.errs > 0:
+        return 1
+    set_diag_files(src, reader)
+    let tree = parse_flattened(&fl.out, tokens)
+    specialize_calls(&mut tree, &mut fl, &mut scope, False)
+    if fl.errs > 0:
+        return 1
+    set_line_map(&fl.seg_line, &fl.seg_src, &fl.seg_unit, fl.nseg, &fl.units, fl.lines, &new_txt())
+    let types = new_tys()
+    let globals = new_globals()
+    let prep = prepare_ast(tree, fl.cfc_str(), &mut types, &mut globals)
+    if not prep.ok:
+        return 1
+    return 0
+
+def decimal_at(line: &str, start: int) -> int:
+    let n = 0
+    for i in start..len(line):
+        if line[i] < '0' or line[i] > '9':
+            break
+        if n > 214748363:
+            return 0
+        n = n * 10 + int(line[i]) - '0'
+    return n
+
+def finding(text: &str, row: int, column: int, message: &str) -> str:
+    let first = lsp_offset(text, row, 0)
+    if first < 0:
+        first = 0
+    let at = first
+    while at < len(text) and at < first + column and text[at] != 10:
+        at += 1
+    let end = at
+    if end < len(text) and text[end] != 10 and text[end] != 13:
+        end += 1
+        while end < len(text) and (text[end] & 192) == 128:
+            end += 1
+    let span = location_range(text, at, end)
+    return "{\"severity\":1,\"source\":\"coffee\",\"range\":" + span + ",\"message\":" + json_quote(message) + "}"
+
+# diagnostic_report maps expanded source locations back to the original
+# file. A flattened-only column is deliberately anchored at line start.
+def diagnostic_json(path: &str, text: &str, report: &str) -> str:
+    let lines = split_lines(report)
+    let prefix = path + ":"
+    let out = StringBuilder.new()
+    out.append("[")
+    let count = 0
+    for i in 0..lines.len:
+        let line = lines.get(i)
+        if not starts_with(&line, &prefix):
+            continue
+        let row = decimal_at(&line, len(prefix))
+        let j = len(prefix)
+        while j < len(line) and line[j] != ':':
+            j += 1
+        if row <= 0 or j + 2 >= len(line):
+            continue
+        let message = str_slice(&line, j + 2, len(line))
+        let column = 0
+        if i + 2 < lines.len and starts_with(&lines.items[i + 1], "  | ") and starts_with(&lines.items[i + 2], "  | "):
+            let mark = lines.get(i + 2)
+            for k in 4..len(mark):
+                if str_matches_at(&mark, "^ column ", k):
+                    column = decimal_at(&mark, k + 9)
+                    if column > 0:
+                        column -= 1
+                    break
+            if i + 3 < lines.len and starts_with(&lines.items[i + 3], "  help: "):
+                message = message + " " + str_slice(&lines.items[i + 3], 8, len(lines.items[i + 3]))
+        if count > 0:
+            out.append(",")
+        out.append(&finding(text, row - 1, column, &message))
+        count += 1
+    if count == 0:
+        # Dependency diagnostics must never be reported at a foreign offset.
+        let note = "Could not check this document"
+        if lines.len > 0:
+            note = lines.get(0)
+            if starts_with(&note, "front end:") and lines.len > 1:
+                note = lines.get(1)
+        out.append(&finding(text, 0, 0, &note))
+    out.append("]")
+    return out.build()
+
+def analyze(args: &Args, path: &str, text: &str, offset: int) -> str raises Error:
+    let pipe2 = 59
+    let dup3 = 24
+    if host_machine() == 62:
+        pipe2 = 293
+        dup3 = 292
+    let fds = new_buf(int, 1)
+    if syscall(pipe2, int(buf_ptr(fds)), 524288) != 0:
+        raise Error(1, "cannot open diagnostic pipe")
+    let input = fds[0] & 0xffffffff
+    let output = fds[0] >> 32
+    let pid = fork()
+    if pid == 0:
+        close(input)
+        if syscall(dup3, output, 1, 0) != 1:
+            _exit(2)
+        close(output)
+        _exit(check_snapshot(args, path, text, offset))
+    close(output)
+    let report = ""
+    let failed = False
+    try:
+        report = read_all_fd(input)
+    except Error as err:
+        failed = True
+    close(input)
+    let status = new_buf(int, 1)
+    if pid < 0:
+        raise Error(1, "cannot start compiler front end")
+    let result = waitpid(pid, buf_ptr(status), 0)
+    while result == -4:
+        result = waitpid(pid, buf_ptr(status), 0)
+    if result != pid or failed or (status[0] != 0 and status[0] != 256):
+        raise Error(1, "compiler front end failed")
+    if offset >= 0:
+        # The compiler may already have reported a missing import. Its
+        # diagnostics precede the final, single-line JSON result.
+        if status[0] == 0:
+            let start = len(report)
+            while start > 0 and report[start - 1] != 10:
+                start -= 1
+            let location = str_slice(&report, start, len(report))
+            if location == "null" or starts_with(&location, "{\"uri\":"):
+                return location
+        return "null"
+    if status[0] == 0:
+        return "[]"
+    return diagnostic_json(path, text, &report)

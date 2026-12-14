@@ -1,0 +1,249 @@
+# One local library. Keep dependency declarations verbatim, never resolve them.
+# v1: magic, F coffee.toml, D src, sorted children, E. Each D opens a
+# directory ending in E. Each F is followed by decimal size LF and raw bytes.
+# The final 64 lowercase hex digits cover every preceding byte, headers too.
+from std_files import *
+from cmd_std import StdEntry, StdSnapshot
+from cmd_init import init_name, init_target
+from std.sha256 import sha256
+from std.strings import StringBuilder, str_slice, ends_with, starts_with, bytes_equal
+from std.path import basename, dirname
+from std.io import write_all_fd
+from libc import read, close, strcmp of c
+
+def pack_magic() -> str:
+    return "coffee-pack 1 sha256\nF coffee.toml\n"
+
+def pack_limit() -> int:
+    return 32 * 1024 * 1024
+
+def pack_source(name: &str) -> bool:
+    return ends_with(name, ".cf") or ends_with(name, ".cfc")
+
+def pack_name(name: &str) -> bool:
+    if len(name) == 0 or len(name) > 255 or *name == "." or *name == ".." or *name == ".git" or *name == "target":
+        return False
+    for i in 0..len(name):
+        if name[i] < 32 or name[i] > 126 or name[i] == '/' or name[i] == 92:
+            return False
+    return True
+
+# Bound reads even for sparse files and growing inputs. STATX_SIZE is at
+# offset 40. Check the opened inode and require EOF at exactly that size.
+def pack_read(fs: &StdFs, parent: int, name: &str, limit: int) -> str raises Error:
+    let before = fs.info(parent, name)?
+    if before.kind != 32768:
+        raise Error(1, f"expected regular file: {name}")
+    let file = StdFd(fd=syscall(fs.open_at, parent, int(name as object), fs.nofollow | 2048, 0))
+    if file.fd < 0 or not before.same(&fs.info(file.fd, "")?):
+        raise Error(1, f"cannot open unchanged file: {name}")
+    let stat = new_buf(int, 32)
+    if syscall(fs.stat_x, file.fd, int("" as object), 4096, 512, int(buf_ptr(stat))) != 0 or (stat[0] & 512) == 0 or stat[5] < 0 or stat[5] > limit:
+        raise Error(1, f"invalid or excessive size: {name}")
+    let size = stat[5]
+    let data = str_alloc(size)
+    let pos = 0
+    while pos < size:
+        let got = read(file.fd, (int(data as object) + pos) as object, size - pos)
+        if got <= 0:
+            raise Error(1, f"short read: {name}")
+        pos += got
+    if read(file.fd, buf_ptr(stat), 1) != 0:
+        raise Error(1, f"expected EOF: {name}")
+    return data
+
+def pack_manifest(data: &str) -> void raises Error:
+    let raw = toml_value(&txt_of(data), "package", "name")
+    if raw.n < 0 or not init_name(&dep_string(&raw, 0, raw.n)):
+        raise Error(1, "expected a library [package] name in coffee.toml")
+
+class PackWriter:
+    out: StringBuilder
+    count: int
+    files: int
+
+    def append(mut self, data: &str) -> void raises Error:
+        if len(data) > pack_limit() - self.out.size:
+            raise Error(1, "package exceeds 32 MiB")
+        self.out.append(data)
+
+    def tree(mut self, fs: &StdFs, parent: int, name: &str, depth: int, path_len: int) -> void raises Error:
+        let dir = StdFd(fd=syscall(fs.open_at, parent, int(name as object), fs.directory | fs.nofollow, 0))
+        if dir.fd < 0 or depth > 64:
+            raise Error(1, f"cannot descend into {name}")
+        self.append(&f"D {name}\n")?
+        let names = directory_names(fs, dir.fd, name)?
+        for i in 0..names.len:
+            let leaf = names.get(i)
+            let info = fs.info(dir.fd, &leaf)?
+            if info.kind != 16384 and info.kind != 32768:
+                raise Error(1, f"link or special file: {leaf}")
+            if leaf == ".git" or leaf == "target" or (info.kind == 32768 and not pack_source(&leaf)):
+                continue
+            self.count += 1
+            let size = path_len + 1 + len(leaf)
+            if not pack_name(&leaf) or size >= 4096 or self.count > 16384:
+                raise Error(1, "invalid source path or too many entries")
+            if info.kind == 16384:
+                self.tree(fs, dir.fd, &leaf, depth + 1, size)?
+            else:
+                let data = pack_read(fs, dir.fd, &leaf, pack_limit() - self.out.size)?
+                self.append(&f"F {leaf}\n{len(data)}\n")?
+                self.append(&data)?
+                self.files += 1
+        self.append("E\n")?
+
+class PackReader:
+    body: str
+    pos: int
+    files: int
+
+    def line(mut self) -> str raises Error:
+        let start = self.pos
+        while self.pos < len(self.body) and self.pos - start <= 257:
+            self.pos += 1
+            if self.body[self.pos - 1] == '\n':
+                return str_slice(&self.body, start, self.pos - 1)
+        raise Error(1, "invalid or truncated package header")
+
+    def payload(mut self, limit: int) -> str raises Error:
+        let digits = self.line()?
+        let n = parse_int(&txt_of(&digits))
+        if n < 0 or n > limit or n > len(self.body) - self.pos or not bytes_equal(&digits, &f"{n}"):
+            raise Error(1, "invalid package entry size")
+        self.pos += n
+        return str_slice(&self.body, self.pos - n, self.pos)
+
+    def tree(mut self, pkg: &mut StdSnapshot, path: &str, depth: int) -> void raises Error:
+        if depth > 64:
+            raise Error(1, "package nesting exceeds 64")
+        pkg.add(path, "", True)
+        let last = ""
+        while True:
+            let line = self.line()?
+            if bytes_equal(&line, "E"):
+                return
+            let name = str_slice(&line, 2, len(line))
+            if not pack_name(&name) or strcmp(last, name) >= 0 or pkg.count >= 16386:
+                raise Error(1, "invalid, repeated or unordered package entry")
+            let child = f"{path}/{name}"
+            if len(child) >= 4096:
+                raise Error(1, "package path too long")
+            if starts_with(&line, "D "):
+                self.tree(pkg, &child, depth + 1)?
+            elif starts_with(&line, "F ") and pack_source(&name):
+                pkg.add(&child, self.payload(pack_limit())?, False)
+                self.files += 1
+            else:
+                raise Error(1, "invalid package entry type")
+            last = name
+
+# Only validated parent-first entries reach this private, empty directory.
+# Publish the entire tree in one rename. Roll back in reverse creation order.
+def pack_install(fs: &StdFs, parent: int, dst: &str, pkg: &StdSnapshot) -> void raises Error:
+    let tmp = f".tea-unpack-{fs.pid}"
+    if *dst == tmp or syscall(fs.mkdir_at, parent, int(tmp as object), 448) != 0:
+        raise Error(1, "cannot stage package")
+    let stage = fs.anchor(parent, &tmp)
+    let made = 0
+    try:
+        if stage.fd < 0:
+            raise Error(1, "cannot open staging directory")
+        for i in 0..pkg.count:
+            let entry = &pkg.entries[i]
+            let path = int(entry.path as object)
+            if entry.directory:
+                if syscall(fs.mkdir_at, stage.fd, path, 493) != 0:
+                    raise Error(1, f"cannot create {entry.path}")
+                made += 1
+            else:
+                let fd = syscall(fs.open_at, stage.fd, path, fs.nofollow | 193, 420)
+                if fd < 0:
+                    raise Error(1, f"cannot create {entry.path}")
+                made += 1
+                let ok = write_all_fd(fd, &entry.data)
+                if close(fd) != 0 or not ok:
+                    raise Error(1, f"cannot write {entry.path}")
+        let opened = fs.info(stage.fd, "")?
+        if not opened.same(&fs.info(parent, &tmp)?) or syscall(fs.rename_at2, parent, int(tmp as object), parent, int(dst as object), 1) != 0:
+            raise Error(1, f"cannot publish {dst} without overwriting")
+    except Error as err:
+        while made > 0:
+            made -= 1
+            let flags = 0
+            if pkg.entries[made].directory:
+                flags = 512
+            syscall(fs.unlink_at, stage.fd, int(pkg.entries[made].path as object), flags)
+        if syscall(fs.unlink_at, parent, int(tmp as object), 512) != 0:
+            say(f"tea: cannot clean up {tmp}\n")
+        raise err
+
+def pack_arg(path: &Txt, directory: bool) -> bool:
+    return path.n > 0 and path.b[0] != '-' and printable(path) and (directory or path.b[path.n - 1] != '/') and not std_contains(&txt_str(path), "://")
+
+def pack_failure(err: Error) -> int:
+    say(f"tea: {err.note}\n")
+    return 1
+
+@catch(pack_failure)
+def run_pack(a: &Args) -> int:
+    if a.n != 4 or not a.is(2, "--to") or not pack_arg(&a.get(3), False):
+        say("usage: tea pack --to FILE\n")
+        return 2
+    let fs = std_fs()?
+    let dst = txt_str(&a.get(3))
+    let parent = fs.path(&txt_of(&dirname(&dst)), -1)?
+    let leaf = basename(&dst)
+    if leaf == f".tea-init-{fs.pid}":
+        raise Error(1, "destination conflicts with staging file")
+    let file = init_target(&fs, parent.fd, ".", &leaf)?
+    let manifest = pack_read(&fs, -100, "coffee.toml", 1048576)?
+    pack_manifest(&manifest)?
+    let writer = PackWriter(out=StringBuilder.new(), count=0, files=0)
+    writer.append(&pack_magic())?
+    writer.append(&f"{len(manifest)}\n")?
+    writer.append(&manifest)?
+    writer.tree(&fs, -100, "src", 0, 3)?
+    if writer.files == 0:
+        raise Error(1, "expected .cf or .cfc files under src")
+    let body = writer.out.build()
+    try:
+        file.stage(&fs, parent.fd, &(body + sha256(&body)))
+        file.publish(&fs, parent.fd)
+    except Error as err:
+        file.rollback(&fs, parent.fd)
+        raise err
+    say(f"packed {dst} (source only, no transitive dependencies or native libraries)\n")
+    return 0
+
+@catch(pack_failure)
+def run_unpack(a: &Args) -> int:
+    if a.n != 5 or not a.is(3, "--to") or not pack_arg(&a.get(2), False) or not pack_arg(&a.get(4), True):
+        say("usage: tea unpack FILE --to DIR\n")
+        return 2
+    let fs = std_fs()?
+    let src = txt_str(&a.get(2))
+    let dir = fs.path(&txt_of(&dirname(&src)), -1)?
+    let data = pack_read(&fs, dir.fd, &basename(&src), pack_limit() + 64)?
+    let magic = pack_magic()
+    let end = len(data) - 64
+    if end < len(magic) or not starts_with(&data, &magic):
+        raise Error(1, "invalid or unsupported coffee-pack version")
+    let body = str_slice(&data, 0, end)
+    if not bytes_equal(&sha256(&body), &str_slice(&data, end, len(data))):
+        raise Error(1, "package SHA-256 mismatch")
+    let reader = PackReader(body=body, pos=len(magic), files=0)
+    let manifest = reader.payload(1048576)?
+    pack_manifest(&manifest)?
+    if not bytes_equal(&reader.line()?, "D src"):
+        raise Error(1, "expected src directory")
+    let pkg = StdSnapshot(entries=new_buf(StdEntry, 16), count=0, has_std=False)
+    pkg.add("coffee.toml", manifest, False)
+    reader.tree(&mut pkg, "src", 0)?
+    if reader.pos != end or reader.files == 0:
+        raise Error(1, "trailing bytes or missing Coffee sources")
+    let dst = txt_str(&a.get(4))
+    let parent = fs.path(&txt_of(&dirname(&dst)), -1)?
+    pack_install(&fs, parent.fd, &basename(&dst), &pkg)?
+    say(f"unpacked {dst} (source only, no transitive dependencies or native libraries)\n")
+    return 0

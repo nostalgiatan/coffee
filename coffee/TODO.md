@@ -10,7 +10,7 @@
 - [x] [配置示例](../library/std/examples/config.cf)使用标准库 `File` 和 `Json.parse<T>`，详见[集成记录](../docs/explanation/status.md)
 
 - [x] 机器码后端是默认,LLVM 已移除
-- [x] 静态种子构建 `coffee2`、`tea`、`cfjit`、`cfprof`，无需系统 C 编译器
+- [x] 静态种子构建 `coffee2`、`tea`、`cflsp`、`cfjit`、`cfprof`，无需系统 C 编译器
 - [x] `tea test`:每个测试独立目录,并行,600 秒超时
 - [x] 兼容测试:1023 个用例全部通过(Rust 集成测试中适用于编译器的部分都已移植)
 - [x] stage0(Rust 编译器)自举得到不动点
@@ -64,6 +64,11 @@
 
 ## tea
 
+- [x] [本地版本检查、源码归档和依赖更新](../docs/reference/tea.md#版本与离线更新)
+- [x] 测试与 JIT 直接遍历输入目录，JIT 与采样器使用原生参数数组
+- [x] [原生语言服务器](lsp/README.md)接入项目搜索路径，支持未保存文档诊断及跨模块顶层定义跳转
+- [ ] 按受影响的导入关系重检其他已打开文档，支持请求取消
+
 - [x] `tea prof --jit` 使用项目盘映射，`--seconds`、`--hz`、`--top` 与采样器共用范围校验
 - [x] `tea test --cache` 对可复现的本地测试校验成功记录，默认仍执行测试
 
@@ -88,6 +93,8 @@
 - [x] [字段和方法同名](ir/tests/test_member_names.cf)，`v.ret` 读写字段，`v.ret()` 调用方法
 
 ## 后端
+
+- [x] [Win64 独立程序和 C 宿主](ir/tools/winembed/README.md)在 Wine 下验证 DLL 与静态库两种链接方式
 
 - [x] 内置链接器支持三个 Linux 目标的静态链接，x86-64 还支持动态链接
 - [x] AArch64、RISC-V 64 后端与 QEMU 自举

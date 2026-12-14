@@ -1,0 +1,283 @@
+from std.io import write_all_fd
+from std.sys import sys_read_into, sys_path_has_nul
+from std.strings import StringBuilder, find
+
+let wire_header_limit = 8192
+let wire_body_limit = 16777216
+
+# The expected token is lowercase ASCII.
+def wire_matches(text: &str, start: int, token: &str) -> bool:
+    if start + len(token) > len(text):
+        return False
+    for i in 0..len(token):
+        let b = int(text[start + i])
+        if b >= 'A' and b <= 'Z':
+            b += 32
+        if b != int(token[i]):
+            return False
+    return True
+
+def wire_alnum(b: int) -> bool:
+    return (b >= 'a' and b <= 'z') or (b >= 'A' and b <= 'Z') or (b >= '0' and b <= '9')
+
+# Unknown well-formed fields are allowed. Never accept conflicting lengths.
+def wire_header(line: &str, length: int) -> int raises Error:
+    let colon = find(line, ":")
+    if colon <= 0:
+        raise Error(1, "malformed LSP header")
+    for i in 0..colon:
+        let b = int(line[i])
+        if not wire_alnum(b) and b != '-' and b != '_':
+            raise Error(1, "invalid LSP header name")
+    if colon != 14 or not wire_matches(line, 0, "content-length"):
+        return length
+    if length != 0:
+        raise Error(1, "duplicate Content-Length")
+    let lo = colon + 1
+    let hi = len(line)
+    while lo < hi and (line[lo] == ' ' or line[lo] == '\t'):
+        lo += 1
+    while hi > lo and (line[hi - 1] == ' ' or line[hi - 1] == '\t'):
+        hi -= 1
+    let size = 0
+    for i in lo..hi:
+        if line[i] < '0' or line[i] > '9':
+            raise Error(1, "invalid Content-Length")
+        size = size * 10 + int(line[i]) - '0'
+        if size > wire_body_limit:
+            raise Error(1, "LSP body too large")
+    if size == 0:
+        raise Error(1, "empty LSP body")
+    return size
+
+# Read just through CRLF CRLF. No read-ahead state survives between requests.
+# Only EOF before the first header byte is clean. Frame errors are terminal.
+def wire_read_fd(fd: int) -> str raises Error:
+    let byte = new_buf(u8, 1)
+    let line = StringBuilder.new()
+    let length = 0
+    let used = 0
+    let cr = False
+    while True:
+        if used == wire_header_limit:
+            raise Error(1, "LSP headers too large")
+        let n = sys_read_into(fd, &mut byte, 0)
+        if n < 0:
+            raise Error(2, "LSP header read failed")
+        if n == 0:
+            if used == 0:
+                return ""
+            raise Error(1, "truncated LSP header")
+        used += 1
+        let b = int(byte[0])
+        if cr:
+            if b != '\n':
+                raise Error(1, "expected LF after CR in LSP header")
+            if line.length() == 0:
+                break
+            let field = line.build()
+            length = wire_header(&field, length)?
+            line.clear()
+            cr = False
+        elif b == '\r':
+            cr = True
+        elif b == '\t' or (b >= 32 and b < 127):
+            line.append_byte(b)
+        else:
+            raise Error(1, "invalid LSP header byte")
+    if length == 0:
+        raise Error(1, "missing Content-Length")
+    let body = new_buf(u8, length)
+    let done = 0
+    while done < length:
+        let count = sys_read_into(fd, &mut body, done)
+        if count < 0:
+            raise Error(2, "LSP body read failed")
+        if count == 0:
+            raise Error(1, "truncated LSP body")
+        done += count
+    let payload = str_alloc(length)
+    for i in 0..length:
+        str_put(payload, i, int(body[i]))
+    return payload
+
+def rpc_read() -> str raises Error:
+    return wire_read_fd(0)?
+
+def wire_write_fd(fd: int, payload: &str) -> void raises Error:
+    let size = len(payload)
+    if size == 0 or size > wire_body_limit:
+        raise Error(1, "invalid LSP body size")
+    let header = f"Content-Length: {size}\r\n\r\n"
+    if not write_all_fd(fd, &header) or not write_all_fd(fd, payload):
+        raise Error(3, "LSP write failed")
+
+def rpc_write(payload: &str) -> void raises Error:
+    wire_write_fd(1, payload)?
+
+def wire_hex(out: &mut StringBuilder, b: int) -> void:
+    let digits = "0123456789ABCDEF"
+    out.append_byte(int(digits[b >> 4]))
+    out.append_byte(int(digits[b & 15]))
+
+# A complete UTF-8 scalar occupies 1..4 bytes. Reject overlong encodings,
+# surrogate code points, truncated sequences and values above U+10FFFF.
+def wire_width(src: &str, at: int) -> int:
+    let b = int(src[at])
+    if b < 0x80:
+        return 1
+    if b < 0xc2 or b > 0xf4:
+        return 0
+    let width = 2
+    if b >= 0xf0:
+        width = 4
+    elif b >= 0xe0:
+        width = 3
+    if at + width > len(src):
+        return 0
+    for i in 1..width:
+        let c = int(src[at + i])
+        if c < 0x80 or c > 0xbf:
+            return 0
+    let second = int(src[at + 1])
+    if (b == 0xe0 and second < 0xa0) or (b == 0xed and second >= 0xa0):
+        return 0
+    if (b == 0xf0 and second < 0x90) or (b == 0xf4 and second >= 0x90):
+        return 0
+    return width
+
+def json_quote(value: &str) -> str:
+    let out = StringBuilder.new()
+    out.append_byte('"')
+    let i = 0
+    while i < len(value):
+        let b = int(value[i])
+        if b == '"' or b == '\\':
+            out.append_byte('\\')
+            out.append_byte(b)
+        elif b == '\n':
+            out.append("\\n")
+        elif b == '\r':
+            out.append("\\r")
+        elif b == '\t':
+            out.append("\\t")
+        elif b == 8:
+            out.append("\\b")
+        elif b == 12:
+            out.append("\\f")
+        elif b < 32:
+            out.append("\\u00")
+            wire_hex(&mut out, b)
+        elif b < 128:
+            out.append_byte(b)
+        else:
+            let width = wire_width(value, i)
+            if width == 0:
+                out.append("\\uFFFD")
+            else:
+                for j in 0..width:
+                    out.append_byte(int(value[i + j]))
+                i += width - 1
+        i += 1
+    out.append_byte('"')
+    return out.build()
+
+def wire_nibble(b: int) -> int raises Error:
+    if b >= '0' and b <= '9':
+        return b - '0'
+    if b >= 'a' and b <= 'f':
+        return b - 'a' + 10
+    if b >= 'A' and b <= 'F':
+        return b - 'A' + 10
+    raise Error(4, "invalid file URI escape")
+
+# Linux filenames are byte strings. Decode exactly once, preserving literal +.
+def uri_path(uri: &str) -> str raises Error:
+    if not wire_matches(uri, 0, "file://"):
+        raise Error(4, "expected file:// URI")
+    let i = 7
+    if wire_matches(uri, i, "localhost/"):
+        i += 9
+    if i >= len(uri) or uri[i] != '/':
+        raise Error(4, "expected local absolute file URI")
+    let out = StringBuilder.new()
+    while i < len(uri):
+        let b = int(uri[i])
+        if b == '%':
+            if i + 2 >= len(uri):
+                raise Error(4, "incomplete file URI escape")
+            let high = wire_nibble(int(uri[i + 1]))?
+            let low = wire_nibble(int(uri[i + 2]))?
+            b = high * 16 + low
+            i += 2
+        elif b == '?' or b == '#' or b < 32 or b == 127:
+            raise Error(4, "unexpected character in file URI")
+        if b == 0:
+            raise Error(4, "NUL in file path")
+        out.append_byte(b)
+        i += 1
+    return out.build()
+
+# An empty result indicates a path that cannot name an absolute Linux file.
+def path_uri(path: &str) -> str:
+    if len(path) == 0 or path[0] != '/' or sys_path_has_nul(path):
+        return ""
+    let out = StringBuilder.new()
+    out.append("file://")
+    for i in 0..len(path):
+        let b = int(path[i])
+        if wire_alnum(b) or b == '/' or b == '-' or b == '_' or b == '.' or b == '~':
+            out.append_byte(b)
+        else:
+            out.append_byte('%')
+            wire_hex(&mut out, b)
+    return out.build()
+
+# Advance only to complete positions. CRLF is a single line break and a
+# supplementary scalar is a single step of two UTF-16 code units.
+class WireCursor:
+    offset: int
+    line: int
+    character: int
+
+    def advance(mut self, src: &str, limit: int) -> bool:
+        let at = self.offset
+        if at >= len(src) or at >= limit:
+            return False
+        let b = src[at]
+        if b == '\r' or b == '\n':
+            let end = at + 1
+            if b == '\r' and end < len(src) and src[end] == '\n':
+                end += 1
+            if end > limit:
+                return False
+            self.offset = end
+            self.line += 1
+            self.character = 0
+        else:
+            let width = wire_width(src, at)
+            if width == 0 or at + width > limit:
+                return False
+            self.offset += width
+            self.character += 1
+            if width == 4:
+                self.character += 1
+        return True
+
+def lsp_offset(src: &str, line: int, character: int) -> int:
+    if line < 0 or character < 0:
+        return -1
+    let cursor = WireCursor(offset=0, line=0, character=0)
+    while cursor.line < line or (cursor.line == line and cursor.character < character):
+        if not cursor.advance(src, len(src)):
+            return -1
+    if cursor.line != line or cursor.character != character:
+        return -1
+    return cursor.offset
+
+# Clamp byte offsets to the preceding complete position (including at EOF).
+def lsp_position(src: &str, offset: int) -> str:
+    let cursor = WireCursor(offset=0, line=0, character=0)
+    while cursor.advance(src, offset):
+        continue
+    return "{\"line\":" + f"{cursor.line}" + ",\"character\":" + f"{cursor.character}" + "}"

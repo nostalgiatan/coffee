@@ -2,7 +2,7 @@
 
 ## 先跑一个文件
 
-从仓库根目录开始。缺少工具时先[从种子构建](build-the-compiler.md)。`--compiler` 指定编译测试程序的编译器，测试程序自己也可能通过 `PATH` 调用 `coffee2`、`tea` 或 `cfjit`。
+从仓库根目录开始。缺少工具时先[从种子构建](build-the-compiler.md)。`--compiler` 指定编译测试程序的编译器，测试程序自己也可能通过 `PATH` 调用 `coffee2`、`tea`、`cflsp` 或 `cfjit`。
 
 ```bash
 W="$PWD/target/coffee-seed"
@@ -17,6 +17,7 @@ export PATH="$W:$PATH" TMPDIR="$W" TMP="$W" TEMP="$W"
 (cd coffee/ir && tea test --compiler "$W/coffee2" -j 1 tests/test_opt.cf tests/test_cir.cf)
 # 省略文件名，运行该包 tests/*.cf
 (cd coffee/compat && tea test --compiler "$W/coffee2" -j 1)
+(cd coffee/lsp && tea test --compiler "$W/coffee2" -j 1)
 (cd library/std && tea test --compiler "$W/coffee2" -j 1)
 ```
 

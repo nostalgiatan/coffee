@@ -5,7 +5,9 @@
 #
 # Without a file the entry of `coffee.toml` is used. The program and its line table are made in
 # `target/prof`. With `--jit` the program goes through `cfjit` (the profile is of the generated code).
-from libc import system, fflush of c
+from std.process import Command
+from std_files import std_fs
+from libc import fflush of c
 from prof_flags import *
 
 class Prof:
@@ -20,20 +22,20 @@ class Prof:
     top: Txt
     seconds: Txt
     folded: Txt
+    rest: int
     bad: int
 
 def parse_prof(a: &Args) -> Prof:
-    let p = Prof(compiler=txt_of("coffee2"), prof=txt_of("cfprof"), jit=txt_of("cfjit"), file=new_txt(), inc=new_txt(), opt=txt_of("-O1"), use_jit=False, hz=new_txt(), top=new_txt(), seconds=new_txt(), folded=new_txt(), bad=0)
+    let p = Prof(compiler=txt_of("coffee2"), prof=txt_of("cfprof"), jit=txt_of("cfjit"), file=new_txt(), inc=new_txt(), opt=txt_of("-O1"), use_jit=False, hz=new_txt(), top=new_txt(), seconds=new_txt(), folded=new_txt(), rest=a.n, bad=0)
     let i = 2
     while i < a.n:
         let w = a.get(i)
         if w.is("--"):
+            p.rest = i + 1
             break
         elif w.is("-I") and i + 1 < a.n:
-            let d = a.get(i + 1)
-            p.inc.put(" -I '")
-            quote_into(&mut p.inc, &d)
-            p.inc.put("'")
+            p.inc.put_all(&a.get(i + 1))
+            p.inc.put_byte(10)
             i = i + 1
         elif w.is("--compiler") and i + 1 < a.n:
             p.compiler = a.get(i + 1)
@@ -72,6 +74,7 @@ def parse_prof(a: &Args) -> Prof:
         i = i + 1
     return p
 
+@catch(dispatch_failed)
 def run_prof(a: &Args) -> int:
     let p = parse_prof(a)
     if p.bad > 0:
@@ -81,91 +84,71 @@ def run_prof(a: &Args) -> int:
         return 1
     if p.file.n == 0:
         p.file = clone pr.main
-    let stem = stem_of(&p.file)
-    let base = txt_of("target/prof/")
-    base.put_all(&stem)
-    let inc = copy_txt(&p.inc)
-    add_inc_line(&mut inc, &pr.inc)
     if not target_directory("prof"):
         return 1
-    let c = txt_of("'")
-    quote_into(&mut c, &p.compiler)
-    c.put("' '")
-    quote_into(&mut c, &p.file)
-    c.put("'")
-    c.put_all(&inc)
-    c.put_byte(32)
-    c.put_all(&p.opt)
-    c.put(" -g -j 1")
-    let lines = copy_txt(&base)
+    let stem = stem_of(&p.file)
+    let out = f"target/prof/{txt_str(&stem)}"
     if p.use_jit:
-        c.put(" --emit-cir -o '")
-        quote_into(&mut c, &base)
-        c.put(".cir'")
-        lines.put(".cir.lines")
+        out += ".cir"
+    let lines = f"{out}.lines"
+    let build = Command.new(txt_str(&p.compiler))
+    build.arg(txt_str(&p.file))
+    compiler_includes(&mut build, &p.inc)
+    compiler_includes(&mut build, &pr.inc)
+    build.arg(txt_str(&p.opt))
+    build.arg("-g")
+    build.arg("-j")
+    build.arg("1")
+    if p.use_jit:
+        build.arg("--emit-cir")
     else:
-        c.put(" --static --lines '")
-        quote_into(&mut c, &base)
-        c.put(".lines' -o '")
-        quote_into(&mut c, &base)
-        c.put("'")
-        lines.put(".lines")
-    if system(txt_str(&c)) != 0:
+        build.arg("--static")
+        build.arg("--lines")
+        build.arg(lines)
+    build.arg("-o")
+    build.arg(out)
+    if build.run()? != 0:
         say("tea: build failed\n")
         fflush(0)
         return 1
     if p.use_jit:
-        let l = txt_of("'")
-        quote_into(&mut l, &p.jit)
-        l.put("' '")
-        quote_into(&mut l, &base)
-        l.put(".cir' --lines --no-run")
-        if system(txt_str(&l)) != 0:
+        let jit = Command.new(txt_str(&p.jit))
+        jit.arg(out)
+        jit.arg("--lines")
+        jit.arg("--no-run")
+        if jit.run()? != 0:
             say("tea: cfjit failed\n")
             return 1
-    let r = txt_of("'")
-    quote_into(&mut r, &p.prof)
-    r.put("' --lines '")
-    quote_into(&mut r, &lines)
-    r.put("'")
+    let prof = Command.new(txt_str(&p.prof))
+    prof.arg("--lines")
+    prof.arg(lines)
     if p.hz.n > 0:
-        r.put(" --hz ")
-        quoted(&mut r, &p.hz)
+        prof.arg("--hz")
+        prof.arg(txt_str(&p.hz))
     if p.top.n > 0:
-        r.put(" --top ")
-        quoted(&mut r, &p.top)
+        prof.arg("--top")
+        prof.arg(txt_str(&p.top))
     if p.seconds.n > 0:
-        r.put(" --seconds ")
-        quoted(&mut r, &p.seconds)
+        prof.arg("--seconds")
+        prof.arg(txt_str(&p.seconds))
     if p.folded.n > 0:
-        r.put(" --folded '")
-        quote_into(&mut r, &p.folded)
-        r.put("'")
-    # Both occurrences of $$ expand in this one shell. cfprof reserves the file exclusively.
-    let map_path = "target/prof/jit-$$.map"
+        prof.arg("--folded")
+        prof.arg(txt_str(&p.folded))
     if p.use_jit:
-        r.put(" --jit-map ")
-        r.put(map_path)
-    r.put(" -- '")
-    if p.use_jit:
-        quote_into(&mut r, &p.jit)
-        r.put("' '")
-        quote_into(&mut r, &base)
-        r.put(".cir' --cache --jit-map=")
-        r.put(map_path)
+        # cfprof reserves this path exclusively before launching cfjit.
+        let fs = std_fs()?
+        let map_path = f"target/prof/jit-{fs.pid}.map"
+        prof.arg("--jit-map")
+        prof.arg(map_path)
+        prof.arg("--")
+        prof.arg(txt_str(&p.jit))
+        prof.arg(out)
+        prof.arg("--cache")
+        prof.arg(f"--jit-map={map_path}")
     else:
-        r.put("./")
-        quote_into(&mut r, &base)
-        r.put_byte(39)
-    let rest = False
-    for i in 2..a.n:
-        let w = a.get(i)
-        if rest:
-            r.put(" '")
-            quote_into(&mut r, &w)
-            r.put("'")
-        elif w.is("--"):
-            rest = True
+        prof.arg("--")
+        prof.arg(f"./{out}")
+    for i in p.rest..a.n:
+        prof.arg(command_text(&a.get(i)))
     fflush(0)
-    let st = system(command_text(&r))
-    return (st >> 8) & 255
+    return prof.run()?
