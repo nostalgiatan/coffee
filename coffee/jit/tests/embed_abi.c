@@ -40,6 +40,9 @@ CHECK_ABI(cfjit_run_i64v_isolated, int64_t (*)(cfjit_ctx, const void *, int64_t,
 CHECK_ABI(cfjit_run_void_isolated, int64_t (*)(cfjit_ctx, const void *, int64_t, const char *,
                                                const int64_t *, int64_t, char *, int64_t));
 
+CHECK_ABI(cfjit_run, int64_t (*)(const char *, const void *, int64_t, const char *,
+                                 const int64_t *, int64_t, int64_t *, int64_t,
+                                 int64_t, int64_t, char *, int64_t));
 CHECK_ABI(cfjit_run_i64v_worker, int64_t (*)(const char *, const void *, int64_t, const char *,
                                              const int64_t *, int64_t, int64_t *, int64_t, char *, int64_t));
 CHECK_ABI(cfjit_run_void_worker, int64_t (*)(const char *, const void *, int64_t, const char *,

@@ -430,42 +430,14 @@ def main() -> int:
             sbx_set_imports(imp_lo, imp_lo + sbx_entry_stride() * im.nimp)
         # the code of the sandbox is mapped by `sandbox_run`, which writes the map once it knows where
         sbx_want_perf_map(perf_map)
-        if rv64:
-            let badrv = sbx_verify_rv(&im.b, im.text_n, im.sys_at)
-            if badrv >= 0:
-                say(f"cfjit: the code is not safe to run in the sandbox (offset {badrv}, rule {sbr_name(sbx_rule)}, reason {sbx_rv_why})\n")
-                return 2
-            let rrv = sandbox_run_a64(&im, at, allow_arg(), num_arg("mem"), num_arg("cpu"), &hosts, True)
-            if rrv == 0 - 1:
-                say("cfjit: the sandbox could not be made\n")
-                return 2
-            if rrv == 0 - 2:
+        let result = sandbox_result()
+        let status = checked_sandbox(&im, at, allow_arg(), num_arg("mem"), num_arg("cpu"), bm, &hosts, &mut result)
+        if status != 0:
+            say(f"cfjit: {txt_str(&result.why)}\n")
+            if status == 0 - int(JitCall.Signal):
                 return 139
-            return rrv
-        if a64:
-            let bad64 = sbx_verify_a64(&im.b, im.text_n, im.sys_at)
-            if bad64 >= 0:
-                say(f"cfjit: the code is not safe to run in the sandbox (offset {bad64}, rule {sbr_name(sbx_rule)}, reason {sbx_a64_why})\n")
-                return 2
-            let r64 = sandbox_run_a64(&im, at, allow_arg(), num_arg("mem"), num_arg("cpu"), &hosts, False)
-            if r64 == 0 - 1:
-                say("cfjit: the sandbox could not be made\n")
-                return 2
-            if r64 == 0 - 2:
-                return 139
-            return r64
-        sbx_set_base(bm)
-        let bad = sbx_verify(&im.b, im.text_n, im.sys_at)
-        if bad >= 0:
-            say(f"cfjit: the code is not safe to run in the sandbox (offset {bad}, rule {sbr_name(sbx_rule)}, reason {sbx_why}, bytes {int(im.b.b[bad])} {int(im.b.b[bad + 1])} {int(im.b.b[bad + 2])} {int(im.b.b[bad + 3])} {int(im.b.b[bad + 4])})\n")
             return 2
-        let rs = sandbox_run(&im, at, allow_arg(), num_arg("mem"), num_arg("cpu"), bm, &hosts)
-        if rs == 0 - 1:
-            say("cfjit: the sandbox could not be made\n")
-            return 2
-        if rs == 0 - 2:
-            return 139
-        return rs
+        return result.value
     let want_at = 0
     if want_gdb:
         want_at = gdb_base()

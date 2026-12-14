@@ -70,6 +70,8 @@ def stub_enter_a64(ss_base: int, entry: int, region: int, ctrl: int) -> Txt:
     put_mov(&mut a, 27, ss_base)
     put_mov(&mut a, 9, entry)
     a64_blr(&mut a, 9)
+    put_mov(&mut a, 9, ctrl)
+    a64_st(&mut a, 9, 40, 9, 8)
     leave_host(&mut a, ctrl)
     return clone a.c
 
@@ -190,7 +192,7 @@ def catch_signal_a64(sig: int, handler: int, act: int) -> int:
 # Runs `main` (at `main_at` in the code of `im`) in the sandbox; the same contract as `sandbox_run`.
 # With `rv` the stubs are the riscv64 ones (sandbox_rv.cf): the loader is the same, the generic Linux system calls being
 # the same on both.
-def sandbox_run_a64(im: &Image, main_at: int, allow: int, mem_mb: int, cpu_ms: int, hosts: &Hosts, rv: bool) -> int:
+def sandbox_run_a64(im: &Image, main_at: int, allow: int, mem_mb: int, cpu_ms: int, hosts: &Hosts, rv: bool, result: &mut SandboxResult) -> int:
     let region = sys_mmap(4294967296 + 131072, 0, 16418)
     if not mapped(region):
         return 0 - 1
@@ -311,8 +313,10 @@ def sandbox_run_a64(im: &Image, main_at: int, allow: int, mem_mb: int, cpu_ms: i
     let t = peek64(ctrl + 16)
     if t != 0:
         if peek64(ctrl + 24) >= code:
-            say(f"cfjit: the sandbox trapped (signal {t}) at code offset {peek64(ctrl + 24) - code}, address {peek64(ctrl + 32)}\n")
+            result.why.put(&f"the sandbox trapped (signal {t}) at code offset {peek64(ctrl + 24) - code}, address {peek64(ctrl + 32)}")
         else:
-            say(f"cfjit: the sandbox trapped (signal {t})\n")
-        return 0 - 2
-    return rc
+            result.why.put(&f"the sandbox trapped (signal {t})")
+        return -2
+    result.value = rc
+    result.returned = peek64(ctrl + 40) != 0
+    return 0

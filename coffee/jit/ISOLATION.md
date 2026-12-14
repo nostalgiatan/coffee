@@ -46,15 +46,21 @@ valgrind --leak-check=full --error-exitcode=97 ./embed_map emz.cir ema1.cir
 
 `cfjit_wait` 从调用时开始计时。0 表示不限时，1 到 2147483647 表示毫秒。超时返回 -7 并回收直接子进程。参数错误和第一次读取时钟失败时任务仍在，可再次等待或用 `cfjit_cancel` 取消。整数任务要求结果指针，void 任务传空指针。插件退出和信号终止分别返回 -4 和 -5。私有写入不会带回父进程。
 
+## 按名调用的两种执行模式
+
+Linux 的 [`cfjit_run`](include/cfjit.h) 和命令行 [worker](src/worker.cf) 共用[入口生成和检查](src/named_call.cf)。选择普通模式可以执行可信的原生代码。沙盒模式检查生成的机器码，拒绝入口依赖的宿主导入，禁止访客读写标准流。两者都从所选入口追踪依赖，模块另有 `main` 时也不执行它。沙盒拒绝返回 -8，命令行状态为 18，均不降级。
+
+`cfjit_run` 的 `out` 为空时要求 void。堆限额参数在普通模式下必须是 0。沙盒模式下 0 表示使用镜像上限，1 到 4096 MiB 只能收紧访客分配器的限额。[C 测试](tests/embed_modes.c)和[跨目标测试](tests/test_worker.cf)均验证了同一数组在 1 MiB 时触发陷阱、8 MiB 时返回 7。访客的堆限额不覆盖解码、编译和整个子进程的 RSS。
+
 ## 多线程宿主使用独立 worker
 
 Linux POSIX 库提供 [`cfjit_run_i64v_worker` 与 `cfjit_run_void_worker`](posix/worker_client.cf)。传入同版可执行文件路径和 CIR 字节，[启动层](posix/spawn.c)为每次请求创建匿名文件，再用 `posix_spawn` 运行新进程。内部协议使用子进程文件描述符 3，模块应保留该描述符。父进程只收取该 PID 的结果。超时从准备请求开始计算，写入和启动期间可能延后检查。超时返回 -7，库回收直接子进程。保持 `SIGCHLD` 可等待，避免其他线程代为回收。[四线程宿主](tests/embed_worker.c)检查异常退出、描述符计数和残留子进程。
 
-多线程宿主可通过进程启动接口（如 `posix_spawn`）传入独立的参数数组，每个请求启动一次 `cfjit --worker [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]`。宿主无需在本进程调用 fork 或获取裸地址。[worker](src/worker.cf) 在新的单线程 Linux 进程内复用一次性隔离实现，仍由其子进程完成加载与调用。只接受单个本机模块，不能引用宿主回调、已加载模块或普通 CLI 的其他选项。
+多线程宿主可通过进程启动接口（如 `posix_spawn`）传入独立的参数数组，每个请求启动一次 `cfjit --worker [--sandbox [--mem=N]] [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]`。宿主无需在本进程调用 fork 或获取裸地址。[worker](src/worker.cf) 在新的单线程 Linux 进程内通过子进程完成加载与调用。只接受单个本机模块，不能引用宿主回调、已加载模块或普通 CLI 的其他选项。
 
 ### 执行超时与回收（2026-12-13）
 
-`--timeout-ms=N` 只能紧跟 `--worker` 出现一次，N 为 1–2147483647 的无符号十进制数字，非法值返回 64。省略时仍阻塞等待。使用 CLOCK_MONOTONIC 在 fork 前计时，覆盖子进程加载、验证、生成、链接与调用，不含父进程读取模块和发布文件。父进程按指定 PID 轮询 wait4，每次最多休眠 1 ms。已观察到的退出优先，否则到期后向该 PID 发送 SIGKILL，阻塞回收并丢弃回复，返回 124。调度和不可中断的 I/O 可能推迟返回。
+`--timeout-ms=N` 在模块路径前最多出现一次，N 为 1–2147483647 的无符号十进制数字，非法值返回 64。省略时仍阻塞等待。使用 CLOCK_MONOTONIC 在 fork 前计时，覆盖子进程加载、验证、生成、链接与调用，不含父进程读取模块和发布文件。父进程按指定 PID 轮询 wait4，每次最多休眠 1 ms。已观察到的退出优先，否则到期后向该 PID 发送 SIGKILL，阻塞回收并丢弃回复，返回 124。调度和不可中断的 I/O 可能推迟返回。
 
 在 `8b28ea9b` 归档副本 `target/coffee-seed/work/jit` 使用 `target/coffee-seed` 的 coffee2 和 tea，`-j 1`。定向验证最终 **2/2 通过**，两个文件在 x86-64 原生、QEMU AArch64 和 QEMU RV64 均通过。日志见副本 `coffee/jit/target/test/test_{worker,isolated}/run.log`。
 
@@ -109,7 +115,7 @@ Linux POSIX 库提供 [`cfjit_run_i64v_worker` 与 `cfjit_run_void_worker`](posi
 ## 适用边界
 
 - 同步 `*_isolated` 仅限单线程 Linux 宿主且没有超时。需要可读的 `/proc/self/exe`、可等待的子进程、适合 fork 后运行的回调。worker 还需要可读的 `/proc/self/cmdline`。超时只管理直接子进程。外部取消时应监督整个进程树，仅结束命令行 `--worker` 可能留下插件子进程。
-- 上述进程隔离路径都不降权。插件继承凭据、环境和打开的描述符，能按继承权限调用系统调用、读写结果目录、联网、发送信号或另起进程。私有目录与独占创建无法防止同权限插件伪造结果。运行不可信代码需由外部实施权限隔离、限制描述符和资源。
+- 普通进程隔离路径不降权。原生插件继承凭据、环境和打开的描述符，能按继承权限调用系统调用、读写结果目录、联网、发送信号或另起进程。私有目录与独占创建无法防止同权限插件伪造结果。运行不可信代码需由外部实施权限隔离、限制描述符和资源。
 - 私有堆、全局变量和回调状态的更改不会写回宿主。继承的描述符、显式共享映射和外部副作用可能持续。进程隔离不提供共享内存调用语义。
 - panic 文本留在 stderr。返回码 -4 和退出状态 1 无法区分 panic、越界和显式退出 1。应用的类型化错误需在插件入口内处理。
 - ARM64 和 RV64 仅验证 Linux 用户态 QEMU，未验证真机和非 4 KiB 页。未注入 fork、mmap、wait4 失败或 EINTR，多线程 POSIX 库只在原生 Linux x86-64 验证。未测非 Linux 或跨进程资源耗尽。

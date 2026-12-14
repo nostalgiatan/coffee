@@ -5,12 +5,12 @@
 `coffee2 prog.cf --emit-cir -o prog.cir` 写出模块，`cfjit prog.cir` 运行入口 `main`。生成时会合入目标的最小运行时，按需加入格式化代码。加 `-g` 时另写 `prog.cir.map`。模块也可不定义 `main`，供其他模块加载或按入口调用。
 
 ```text
-cfjit --worker [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]
+cfjit --worker [--sandbox [--mem=N]] [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]
 ```
 
 [worker](../../coffee/jit/src/worker.cf) 按导出名调用入口，接收 0–8 个有符号 64 位十进制整数参数。返回类型须与入口一致，结果路径必须尚不存在。仅在正常退出且状态为 0 后读取结果文件，内容为一行 `i64 数值` 或 `void`。
 
-`--timeout-ms=N` 紧跟 `--worker`，取值为 1–2147483647 毫秒，省略时不设时限。计时从创建子进程前开始，覆盖子进程的加载、验证、代码生成、链接和执行，读入文件与写出结果不计入。超时只终止直接子进程，退出码为 124。使用条件见 [JIT 说明](../../coffee/jit/README.md)。
+把选项放在模块路径前，各出现一次。`--sandbox` 拒绝所选入口的宿主导入，关闭访客标准流并检查生成的机器码。只有沙盒模式接受 `--mem=N`，1–4096 MiB，用于收紧镜像的堆上限。`--timeout-ms=N` 取值为 1–2147483647 毫秒，省略时不设时限。计时从创建子进程前开始，覆盖子进程的加载、验证、代码生成、链接和执行，读入文件与写出结果不计入。超时只终止直接子进程，退出码为 124。使用条件见 [JIT 说明](../../coffee/jit/README.md)。
 
 ## 约定
 

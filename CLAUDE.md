@@ -96,13 +96,13 @@ the stage list, standard library tests, differential checks and seed checks.
   unreachable functions at link time and compacts reachable data in objects
   marked with `.cf_gc1`.
 - [cfjit](coffee/jit/README.md) loads IR and generates native code.
-  `cfjit --worker [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]`
+  `cfjit --worker [--sandbox [--mem=N]] [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]`
   invokes a named export with 0–8 signed decimal i64 arguments. Use a fresh
-  result path in a private directory. The optional timeout immediately follows
-  `--worker`. On expiry the worker kills and reaps the direct child and exits
+  result path in a private directory. Put options before the module. A named sandbox
+  entry cannot use host callbacks or standard streams. On expiry the worker kills and reaps the direct child and exits
   124. Without it the wait is blocking. The synchronous `*_isolated` calls have no
-  deadline. Multithreaded hosts can use `cfjit_run_i64v_worker` or
-  `cfjit_run_void_worker` with the matching executable. Their timeouts and
+  deadline. Multithreaded hosts choose `CFJIT_WORKER` or `CFJIT_SANDBOX`
+  in `cfjit_run` with the matching executable. Its timeouts and
   those of `cfjit_wait` return -7. Use `cfjit_map_i64` only for trusted,
   pure integer exports. See [host tests](coffee/jit/ISOLATION.md).
   [cfprof](docs/reference/cfprof.md) samples native and JIT programs.

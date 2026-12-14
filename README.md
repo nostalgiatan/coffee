@@ -153,7 +153,16 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 | 0 至 8 个 i64，返回 i64 | `cfjit_call_i64v_isolated` | `cfjit_run_i64v_isolated` |
 | 0 至 8 个 i64，无返回值 | `cfjit_call_void_isolated` | `cfjit_run_void_isolated` |
 
-状态码 0 表示正常返回，整数结果仅在成功时写入 `out`。表中六个同步接口没有超时。多线程 Linux 宿主可直接用 [`cfjit_run_i64v_worker` 和 `cfjit_run_void_worker`](coffee/jit/README.md#isolate-failures-from-the-c-api)，传入同版 `cfjit` 路径、模块字节和超时毫秒数。每次创建新进程，不共享宿主回调或私有状态。插件退出、信号终止、超时分别返回 -4、-5、-7。也可启动 `cfjit --worker --timeout-ms=500 plugin.cir entry i64 result.txt`。超时会终止并回收直接子进程，退出码为 124。进程隔离不限制插件权限。`cfjit_unsafe_sym` 只返回原始地址，不检查签名。进程内直接调用和批处理仍可能因插件故障终止宿主。卸载模块或释放上下文后不得继续使用模块地址。详见 [Coffee 声明](coffee/jit/include/cfjit.cfc)和[调用约束](coffee/jit/README.md#returning-plugin-failures-to-the-host)。
+状态码 0 表示正常返回，整数结果仅在成功时写入 `out`。表中六个同步接口没有超时。多线程 Linux 宿主可用 [`cfjit_run`](coffee/jit/README.md#choose-an-execution-mode)，传入同版 `cfjit` 路径、模块字节、导出名和限制。选择 `CFJIT_WORKER` 执行可信原生代码，或 `CFJIT_SANDBOX` 验证机器码、拒绝宿主导入并关闭标准流。每次调用都创建新进程。插件退出、信号或陷阱、超时、沙盒拒绝分别返回 -4、-5、-7、-8。
+
+命令行也能按名调用沙盒入口。下例用[示例模块](coffee/jit/tests/isolated/sample.cf)计算 40 + 2，在新建的结果文件中写入 `i64 42`。请使用尚不存在的结果路径。
+
+```sh
+coffee2 coffee/jit/tests/isolated/sample.cf -j 1 --emit-cir -o sample.cir
+cfjit --worker --sandbox --mem=8 --timeout-ms=2000 sample.cir two i64 answer.txt 40 2
+```
+
+超时只回收直接子进程。沙盒堆限额不限制整个进程的内存。处理不可信输入还需操作系统权限与资源隔离。`cfjit_unsafe_sym` 只返回原始地址，不检查签名。进程内直接调用和批处理仍可能因插件故障终止宿主。详见 [Coffee 声明](coffee/jit/include/cfjit.cfc)和[调用约束](coffee/jit/README.md#returning-plugin-failures-to-the-host)。
 
 嵌入库支持最多 16 个共存实例，同名模块分别绑定。请保存库返回的句柄，跨实例模块号和已释放的句柄会被拒绝。替换后，宿主确认旧代码没有直接调用时再卸载。关闭实例会清理所有剩余模块。详见[实例生命周期与压力测试](coffee/jit/ISOLATION.md)。
 

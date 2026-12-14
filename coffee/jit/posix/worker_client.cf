@@ -6,7 +6,7 @@ def worker_boot() -> void:
     let guard = lock_registry()
     boot()
 
-def invoke_worker(exe: object, data: object, n: int, name: object, args: object, argc: int, out: object, is_void: bool, timeout_ms: int, err: object, errn: int) -> int:
+def invoke_worker(exe: object, data: object, n: int, name: object, args: object, argc: int, out: object, is_void: bool, mode: int, timeout_ms: int, heap_mb: int, err: object, errn: int) -> int:
     worker_boot()
     if int(exe) == 0 or peek8(exe) == 0 or int(data) == 0 or n <= 0 or n > 9223372036854771615:
         return isolated_failure(JitCall.Invalid, err, errn, "missing worker executable or module")
@@ -16,6 +16,8 @@ def invoke_worker(exe: object, data: object, n: int, name: object, args: object,
         return isolated_failure(JitCall.Invalid, err, errn, "expected 0 to 8 integer arguments")
     if timeout_ms < 0 or timeout_ms > 2147483647:
         return isolated_failure(JitCall.Invalid, err, errn, "invalid timeout")
+    if not valid_worker_mode(mode, heap_mb):
+        return isolated_failure(JitCall.Invalid, err, errn, "invalid execution mode or heap limit")
     let header = new_buf(int, worker_words())
     header[0] = worker_tag()
     header[1] = n
@@ -24,6 +26,8 @@ def invoke_worker(exe: object, data: object, n: int, name: object, args: object,
         header[3] = 1
     for i in 0..argc:
         header[4 + i] = peek64(int(args) + i * 8)
+    header[12] = mode
+    header[13] = heap_mb
     let pid = new_buf(int, 1)
     let status = new_buf(i32, 1)
     let reply = new_buf(int, 512)
@@ -49,8 +53,11 @@ def invoke_worker(exe: object, data: object, n: int, name: object, args: object,
         poke64(page, 0)
     return isolated_reply(int(status[0]), page, argc, out, err, errn)
 
+c def cfjit_run(exe: object, data: object, n: int, name: object, args: object, argc: int, out: object, mode: int, timeout_ms: int, heap_mb: int, err: object, errn: int) -> int:
+    return invoke_worker(exe, data, n, name, args, argc, out, int(out) == 0, mode, timeout_ms, heap_mb, err, errn)
+
 c def cfjit_run_i64v_worker(exe: object, data: object, n: int, name: object, args: object, argc: int, out: object, timeout_ms: int, err: object, errn: int) -> int:
-    return invoke_worker(exe, data, n, name, args, argc, out, False, timeout_ms, err, errn)
+    return invoke_worker(exe, data, n, name, args, argc, out, False, int(WorkerMode.Native), timeout_ms, 0, err, errn)
 
 c def cfjit_run_void_worker(exe: object, data: object, n: int, name: object, args: object, argc: int, timeout_ms: int, err: object, errn: int) -> int:
-    return invoke_worker(exe, data, n, name, args, argc, 0 as object, True, timeout_ms, err, errn)
+    return invoke_worker(exe, data, n, name, args, argc, 0 as object, True, int(WorkerMode.Native), timeout_ms, 0, err, errn)

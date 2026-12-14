@@ -1,0 +1,143 @@
+# Both the CLI and a one-shot named call must verify the exact image
+# that is executed. Only the CLI can supply a host table or standard I/O.
+from embed import *
+from sandbox import *
+from sandbox_a64 import *
+from sbxcheck import *
+from sbxcheck_a64 import *
+from sbxcheck_rv import *
+from sbxrules import *
+from sbxfn import *
+
+def checked_sandbox(im: &Image, at: int, allow: int, heap_mb: int, cpu_ms: int, bm: bool, hosts: &Hosts, result: &mut SandboxResult) -> int:
+    let rv = target_arch == arch_riscv64()
+    let arm = target_arch == arch_aarch64()
+    let bad = -1
+    if rv:
+        bad = sbx_verify_rv(&im.b, im.text_n, im.sys_at)
+    elif arm:
+        bad = sbx_verify_a64(&im.b, im.text_n, im.sys_at)
+    else:
+        sbx_set_base(bm)
+        bad = sbx_verify(&im.b, im.text_n, im.sys_at)
+    if bad >= 0:
+        result.why.put(&f"the code is not safe to run in the sandbox (offset {bad}, rule {sbr_name(sbx_rule)}")
+        if rv:
+            result.why.put(&f", reason {sbx_rv_why}")
+        elif arm:
+            result.why.put(&f", reason {sbx_a64_why}")
+        else:
+            result.why.put(&f", reason {sbx_why}, bytes")
+            for i in 0..4:
+                if bad + i < im.b.n:
+                    result.why.put(&f" {im.b.b[bad + i]}")
+        result.why.put(")")
+        return 0 - int(JitCall.Rejected)
+    let rc = 0
+    if arm or rv:
+        rc = sandbox_run_a64(im, at, allow, heap_mb, cpu_ms, hosts, rv, result)
+    else:
+        rc = sandbox_run(im, at, allow, heap_mb, cpu_ms, bm, hosts, result)
+    if rc == -2:
+        return 0 - int(JitCall.Signal)
+    if rc != 0:
+        result.why.put("the sandbox could not be made")
+        return 0 - int(JitCall.System)
+    return 0
+
+# Generate an ordinary zero-argument IR entry. Constants and the call go
+# through the target ABI, including stack arguments, and the same verifier
+# as the rest of the module. No host pointers are passed to the guest.
+def make_named_entry(lw: &mut Lower, id: int, args: object, argc: int, ret: int, entry: &Txt) -> void:
+    lw.cur_id = lw.names.add_bytes(entry)
+    lw.f.reset(entry, int(Rp.I64))
+    let b = lw.f.new_block()
+    lw.f.set_block(b)
+    for k in 0..argc:
+        let v = lw.f.cint(int(Rp.I64), peek64(int(args) + 8 * k))
+        lw.f.arg(v)
+    let value = lw.f.ccall(ret, -1, id, 0)
+    if ret == int(Rp.Void):
+        value = lw.f.cint(int(Rp.I64), 0)
+    lw.f.ret_v(value)
+    lw.keep_current()
+    let seen = new_buf(int, lw.lib.nf + 1)
+    reach_from(lw, lw.cur_id, &mut seen)
+    for fn in 0..lw.lib.nf:
+        if seen[fn] == 0:
+            lw.ext_slot[fn] = 1
+
+def execute_named(data: object, n: int, name: &Txt, args: object, argc: int, ret: int, mode: int, heap_mb: int, result: &mut SandboxResult) -> int:
+    if embed_machine != 62 and embed_machine != 183 and embed_machine != 243:
+        result.why.put("unknown Linux host architecture")
+        return 0 - int(JitCall.System)
+    let sandboxed = mode == int(WorkerMode.Sandbox)
+    configure_embed(embed_machine)
+    if sandboxed:
+        rv_pcrel = False
+        set_sandbox(True)
+    let lw = new_lower()
+    if read_cir(&bytes_txt(data, n), &mut lw) != 0:
+        result.why.put("not a usable .cir")
+        return 0 - int(JitCall.Load)
+    let id = lw.names.find(name)
+    let fn = lw.lib.find(id)
+    if fn < 0 or name.is("main") or isolated_arity(&lw.lib, fn) != argc or lw.lib.f_ret[fn] != ret:
+        return 0 - int(JitCall.Entry)
+    # Check the spelling on both the name table and the actual definition.
+    if lw.lib.f_nn[fn] != name.n:
+        return 0 - int(JitCall.Entry)
+    for i in 0..name.n:
+        if lw.lib.nm[lw.lib.f_n0[fn] + i] != name.b[i]:
+            return 0 - int(JitCall.Entry)
+    let entry = txt_of(".cfjit.entry")
+    if lw.names.find(&entry) >= 0:
+        result.why.put("reserved worker entry name")
+        return 0 - int(JitCall.Rejected)
+    make_named_entry(&mut lw, id, args, argc, ret, &entry)
+    if sandboxed:
+        sbx_indirect(&mut lw)
+    lw.generate_code(False)
+    if lw.ver_err > 0 or lw.mc_err > 0:
+        result.why.put("cannot generate entry code")
+        return 0 - int(JitCall.Load)
+    if not sandboxed:
+        let native = image_of(&mut lw)
+        let pos = native.find(&entry)
+        if native.err != 0 or pos < 0 or pos >= native.text_n:
+            result.why.put("cannot emit native entry")
+            return 0 - int(JitCall.Load)
+        let base = load_image(&native)
+        if base == 0:
+            result.why.put("cannot load image or resolve host import in worker")
+            return 0 - int(JitCall.Load)
+        result.value = call_addr(base + pos)
+        syscall(sc_munmap(), base, page_round(native.total + 1), 0, 0, 0, 0)
+        result.returned = True
+        return 0
+    let im = image_sbx_of(&mut lw)
+    if im.err != 0 or im.nimp != 0:
+        result.why.put("unsupported relocation or host import in sandbox")
+        return 0 - int(JitCall.Rejected)
+    let at = im.find(&entry)
+    if at < 0 or at >= im.text_n:
+        result.why.put("missing generated sandbox entry")
+        return 0 - int(JitCall.Load)
+    let hosts = new_hosts()
+    # The parent supervises the entire request including code generation.
+    let rc = checked_sandbox(&im, at, 0, heap_mb, 0, False, &hosts, result)
+    if rc == 0 and not result.returned:
+        result.why.put(&f"sandbox exited with status {result.value} without returning")
+        return 0 - int(JitCall.Exit)
+    return rc
+
+def named_child(data: object, n: int, name: &Txt, args: object, argc: int, ret: int, mode: int, heap_mb: int, page: int) -> void:
+    let result = sandbox_result()
+    let rc = execute_named(data, n, name, args, argc, ret, mode, heap_mb, &mut result)
+    if rc != 0:
+        put_err((page + 16) as object, 4080, &result.why)
+        poke64(page, rc)
+        return
+    if ret == int(Rp.I64):
+        poke64(page + 8, result.value)
+    poke64(page, 1)

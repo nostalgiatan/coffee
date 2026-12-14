@@ -15,6 +15,16 @@ from hostcall import *
 # Set by `--perf-map`: `sandbox_run` writes the map of the code once it is mapped.
 let sbx_perf_map = False
 
+# The register value is independent of setup failure, trap and explicit exit.
+# A normal return alone sets the word at offset 40 in the host control block.
+class SandboxResult:
+    value: int
+    returned: bool
+    why: Txt
+
+def sandbox_result() -> SandboxResult:
+    return SandboxResult(value=0, returned=False, why=new_txt())
+
 def sbx_want_perf_map(on: bool) -> void:
     sbx_perf_map = on
 
@@ -44,6 +54,7 @@ def stub_enter(ss_top: int, entry: int, region: int, bm: bool) -> Txt:
     a.call_reg(0)
     a.add_ri(4, 8)
     a.pop(7)
+    a.store(7, 40, 7, 8)
     a.load(4, 7, 0, 8)
     a.pop(15)
     a.pop(14)
@@ -227,9 +238,8 @@ def catch_signal(sig: int, handler: int, restorer: int, act: int) -> int:
     poke64(act + 24, 0)
     return syscall(13, sig, act, 0, 8, 0, 0)
 
-# Runs `main` (at `main_at` in the code of `im`) in the sandbox. `allow` says which standard streams it may use (see below). Returns its result, or -1 when
-# the sandbox could not be made, or -2 when it trapped (the signal is in `trap_signal()`).
-def sandbox_run(im: &Image, main_at: int, allow: int, mem_mb: int, cpu_ms: int, bm: bool, hosts: &Hosts) -> int:
+# Returns 0 on completion, -1 on setup failure, -2 on trap.
+def sandbox_run(im: &Image, main_at: int, allow: int, mem_mb: int, cpu_ms: int, bm: bool, hosts: &Hosts, result: &mut SandboxResult) -> int:
     let region = sys_mmap(4294967296 + 131072, 0, 16418)
     if not mapped(region):
         return 0 - 1
@@ -332,6 +342,8 @@ def sandbox_run(im: &Image, main_at: int, allow: int, mem_mb: int, cpu_ms: int, 
         syscall(38, 0, ctrl + 384, 0, 0, 0, 0)
     let t = peek64(ctrl + 16)
     if t != 0:
-        say(f"cfjit: the sandbox trapped (signal {t})\n")
-        return 0 - 2
-    return rc
+        result.why.put(&f"the sandbox trapped (signal {t})")
+        return -2
+    result.value = rc
+    result.returned = peek64(ctrl + 40) != 0
+    return 0
