@@ -32,8 +32,18 @@ remain shared. Explicit CPU optimization defaults apply to these builds.
 
 For `embedded` link the object with [io.c](../../coffee/jit/portable/io.c)
 and implement the callbacks in [worker.h](../../coffee/jit/portable/worker.h).
-See the [sample host](../../coffee/jit/portable/host.c). The object contains
-relocations and symbols. Its file size is not the deployed application size.
+See the [sample host](../../coffee/jit/portable/host.c). PIC means *position-independent code*. The code can run at different
+load addresses. The `.o` suffix describes a relocatable input. It still
+has symbols and relocations for a linker to resolve. On ELF, Coffee's
+`--pic` also hides internal definitions while keeping `c def` exports
+visible. A compatible object can go into an executable, an indexed archive
+or a shared library. It cannot be opened as a finished shared library.
+
+On Linux x86-64 the embedded object was 2,021,856 bytes. The linked
+[test host](../../coffee/jit/portable/host.c) was 336,752 bytes when
+`--gc-sections` dropped unused sections. This includes the host and
+excludes separate shared dependencies. See [the experiment](../architecture/validation.md#library-bindings)
+and the [proposed library interface](../architecture/cflib.md).
 
 These presets configure the tool being built. User program features are
 selected independently on each invocation. The [CI checks](../../coffee/driver/tools/profile-checks.sh)

@@ -9,4 +9,8 @@
 - `target aarch64-linux` 生成在当前宿主运行、只为 Linux ARM64 输出程序的 `coffee2`。也可选 `x86_64-linux` 或 `riscv64-linux`。
 - `embedded` 生成可链接进可信单线程 C 宿主的 `cfjit.o`。还需链接 [io.c](../../coffee/jit/portable/io.c) 并实现 [worker.h](../../coffee/jit/portable/worker.h) 的初始化接口。
 
+PIC 是位置无关代码（Position-Independent Code），允许代码在不同加载地址运行。`.o` 是可重定位的链接输入，仍有符号和重定位记录。Coffee 在 ELF 上使用 `--pic` 时还会隐藏内部定义，保留 `c def` 导出。适合的对象既能链接进程序，也能放入静态归档或构成共享库。加载器不能把这个 `.o` 当成成品共享库打开。
+
+Linux x86-64 的 `cfjit.o` 实测为 2,021,856 字节。链接时用 `--gc-sections` 剔除未使用的节后，[示例宿主](../../coffee/jit/portable/host.c)为 336,752 字节。该数字包含宿主程序，不含外部共享库。见[验收记录](../architecture/validation.md#library-bindings)与[原生库设计](../architecture/cflib.zh-CN.md)。
+
 精简驱动裁掉其他平台链接器、标量和 Wasm 路径及无用的 ARM 或 RV 生成器，仍共用部分 x86 和汇编辅助代码。用户程序的特性独立选择。CI 对照完整与精简版程序字节、原生自举、禁用目标拒绝和子进程恢复，并记录构建耗时与体积。

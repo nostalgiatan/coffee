@@ -65,10 +65,14 @@ The targets remain 100 ms and 1 s.
 
 [Profiles](../reference/profiles.md) use compile-time selection to remove
 unused imports. Extend them beyond Linux after testing the host adapters.
-The next [native library experiment](cflib.md) needs a producer that binds
-an object's calling convention to its declaration. Keep the shared linker
-checks independent of file format. Validate layout replay separately on
-each format before extending it beyond Linux ELF.
+The [native library probe](cflib.md#run-the-binding-experiment) exercises
+direct linking and runtime selection independently. The next implementation
+should bind a declaration and ABI to each member at production time. Land
+one Linux static resolver before integrating Tea, LSP and native shared
+output. Keep deployment identity separate from the build lock. Test
+writable data and imported calls in the Mac linker independently. Extend
+layout replay beyond ELF only after a per-format comparison with clean links.
+Worker resource limits and host permissions need their own acceptance tests.
 
 **Compiler priorities.** The measurements below come from the previous round
 or earlier. The [single-process baseline](../explanation/performance.md) at

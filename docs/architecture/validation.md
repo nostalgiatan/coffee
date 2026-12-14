@@ -8,6 +8,29 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+<a id="library-bindings"></a>
+
+## Library binding experiment · 2026-12-14
+
+The [isolated probe](examples/cflib/check.sh) ran on Linux x86-64 using
+the `480c274` tools. A single PIC object exposed `scale` and hid `triple`.
+The same Coffee client returned 42 for a direct object, an indexed static
+archive and a startup-loaded `libscale.so`. `readelf` confirmed a dynamic
+dependency on that library. A separate C host called two distinct function
+addresses through the same ABI prefix, rejected an incompatible major and
+an oversized request and reused the built-in implementation after closing
+the loaded handle. The CIR worker returned 40 for `scale(11)`. These checks
+exercise existing primitives, without a `.cflib` reader or LSP integration.
+
+In a separate size check the [embedded profile](../reference/profiles.md)
+produced a 2,021,856-byte ELF relocatable file. GNU `size` counted 1,116,919
+bytes of text and read-only content, 432 of data and zero BSS. Linking the
+portable `host.c` and `io.c` with that object and `cc -Wl,--gc-sections`
+produced a 336,752-byte executable. Its two CIR fixtures passed the native
+host checks, including crash, timeout and recovery. This is the size of
+one complete test executable, excluding shared dependencies. Measuring the
+incremental cost for another host requires its own before and after builds.
+
 ## Integrated target selection and native links · 2026-12-14
 
 The full Linux x86-64 seed and two generations matched SHA-256
