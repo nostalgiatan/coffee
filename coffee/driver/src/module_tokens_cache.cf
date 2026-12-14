@@ -17,8 +17,7 @@ def span_key(fl: &Flat, lo: int, hi: int) -> Hash:
     let h = new_hash()
     h.add_txt(&fl.modules.compiler)
     h.add(hi - lo)
-    for i in lo..hi:
-        h.add(fl.out.b[i])
+    h.add_words(&fl.out.b, lo, hi)
     return h
 
 # Low to high: kind (7), column (11), width (13), line relative to the
@@ -62,10 +61,14 @@ def load_span(path: &Txt, key: Hash, rows: &mut SpanRows, tk: &mut Tokens, lo: i
         return False
     let n = got // 8 - 2
     let h = Hash(a=key.a, b=key.b)
-    for i in 1..n:
-        h.add(rows.b[i])
+    h.add_words(&rows.b, 1, n)
     if rows.b[n] != h.a or rows.b[n + 1] != h.b:
         return False
+    # Reserve the whole checked batch. Publish the count only if every
+    # row is valid, so a failed decode can simply lex at the old cursor.
+    let first = tk.count
+    while first + n - 1 > len(tk.kind):
+        tk.grow()
     let prev = lo
     let ln = line
     for i in 1..n:
@@ -77,9 +80,15 @@ def load_span(path: &Txt, key: Hash, rows: &mut SpanRows, tk: &mut Tokens, lo: i
         let at = line + ((w >> 31) & 8191)
         if w < 0 or k <= int(Tk.Error) or k > int(Tk.Question) or col == 0 or start < prev or end > hi or at < ln or at > after:
             return False
-        tk.push(k, start, end, at, col)
+        let q = first + i - 1
+        tk.kind[q] = u8(k)
+        tk.start[q] = u32(start)
+        tk.end[q] = u32(end)
+        tk.line[q] = u32(at)
+        tk.col[q] = u32(col)
         prev = end
         ln = at
+    tk.count = first + n - 1
     return True
 
 # An isolated scan must begin at top level and end with a real logical

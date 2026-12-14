@@ -1,0 +1,206 @@
+# Lower a stackless coroutine before name resolution. Every segment is
+# a normal lexical scope ending in a return to the scheduler. The final
+# segment remains subject to the usual missing-return check.
+from ast import *
+from lexer import *
+
+# Virtual tokens follow the primary EOF, like interpolation tokens. They
+# inherit the line and column of the statement that caused their creation.
+def coroutine_token(a: &mut Ast, origin: int, kind: int, spelling: &str) -> int:
+    let start = a.size + 1
+    if start + len(spelling) >= 4294967294:
+        a.record(origin, int(Ec.TooDeep))
+        return origin
+    a.size = start + len(spelling)
+    if a.size >= len(a.bytes):
+        a.bytes = buf_resize(a.bytes, a.size + 4096)
+    a.bytes[start - 1] = 10
+    for i in 0..len(spelling):
+        a.bytes[start + i] = u8(byte(spelling, i))
+    let q = a.toks.count
+    a.toks.push(kind, start, a.size, a.toks.line[origin], a.toks.col[origin])
+    return q
+
+def task_call(a: &mut Ast, frame: int, method: &str, argument: int) -> int:
+    let q = coroutine_token(a, a.pos, int(Tk.Ident), method)
+    let member = a.add(int(Nk.Member), q)
+    a.pa[member] = a.fin(a.add(int(Nk.Name), frame))
+    a.fin(member)
+    let call = a.add(int(Nk.Call), a.pos)
+    a.pa[call] = member
+    a.child[call] = argument
+    return a.fin(call)
+
+def coroutine_index(a: &mut Ast, i: int) -> int:
+    let q = coroutine_token(a, a.pos, int(Tk.Int), &f"{i}")
+    return a.fin(a.add(int(Nk.Int), q))
+
+# Only plain integers have an implicit spill slot. Resource lifetimes
+# stay within their lexical segment. The Task owns explicit persistent data.
+def coroutine_integer(a: &Ast, n: int) -> bool:
+    if a.kind[n] != int(Nk.Let) or a.pc[n] < 0 or a.pa[n] < 0:
+        return False
+    let ty = a.pb[n]
+    if ty < 0:
+        return a.kind[a.pc[n]] == int(Nk.Int)
+    return a.end[ty] == a.tok[ty] + 1 and a.toks.kind[a.tok[ty]] == int(Tk.KwInt)
+
+def coroutine_append(a: &mut Ast, block: int, last: int, n: int) -> int:
+    if last < 0:
+        a.child[block] = n
+    else:
+        a.next[last] = n
+    return n
+
+def coroutine_same(a: &Ast, x: int, y: int) -> bool:
+    let i = int(a.toks.start[x])
+    let j = int(a.toks.start[y])
+    let size = int(a.toks.end[x]) - i
+    if size != int(a.toks.end[y]) - j:
+        return False
+    for k in 0..size:
+        if a.bytes[i + k] != a.bytes[j + k]:
+            return False
+    return True
+
+# An expired local must not silently resolve to a global after resumption.
+# Index only top-level declarations, including those shadowing a module
+# name. Rebinding a name with a fresh let starts a new lifetime.
+class SegmentNames:
+    names: buf<int>
+    states: buf<int>
+    count: int
+
+    def slot(self, a: &Ast, tok: int) -> int:
+        let hash = 0
+        for i in int(a.toks.start[tok])..int(a.toks.end[tok]):
+            hash = wrapping_mul(hash ^ int(a.bytes[i]), 16777619)
+        let i = hash & (len(self.names) - 1)
+        while self.names[i] != 0 and not coroutine_same(a, self.names[i], tok):
+            i = (i + 1) & (len(self.names) - 1)
+        return i
+
+    def grown(self, a: &Ast) -> SegmentNames:
+        let size = len(self.names) * 2
+        let larger = SegmentNames(names=new_buf(int, size), states=new_buf(int, size), count=0)
+        for i in 0..len(self.names):
+            if self.names[i] != 0:
+                larger.bind(a, self.names[i], self.states[i])
+        return larger
+
+    def bind(mut self, a: &Ast, tok: int, state: int) -> void:
+        let at = self.slot(a, tok)
+        if self.names[at] == 0:
+            self.count += 1
+        self.names[at] = tok
+        self.states[at] = state
+
+    def check(self, a: &mut Ast, first: int, state: int) -> void:
+        if state > 0 and self.count > 0:
+            for n in first..a.count:
+                if a.kind[n] == int(Nk.Name):
+                    let at = self.slot(a, a.tok[n])
+                    if self.names[at] != 0 and self.states[at] >= 0 and self.states[at] < state:
+                        a.record(a.tok[n], int(Ec.AsyncLocal))
+
+def parse_async(a: &mut Ast) -> int:
+    let start = a.pos
+    a.bump()
+    let fn = a.parse_fn_head(0, -1, False)
+    a.tok[fn] = start
+    let p = a.child[fn]
+    let rt = a.pb[fn]
+    if a.pa[fn] < 0 or p < 0 or a.kind[p] != int(Nk.Param) or a.pd[p] != 1 or a.next[p] >= 0 or rt < 0 or a.end[rt] != a.tok[rt] + 1 or a.toks.kind[a.tok[rt]] != int(Tk.KwInt) or a.peek_at(1) != int(Tk.Newline):
+        a.record(start, int(Ec.AsyncSignature))
+        a.pc[fn] = a.parse_block()
+        return a.fin(fn)
+    let frame = a.tok[p]
+    let body = a.add(int(Nk.Block), a.pos)
+    a.pc[fn] = body
+    if not a.eat(int(Tk.Colon)):
+        a.record(a.pos, int(Ec.ExpectedColon))
+    if not a.eat(int(Tk.Newline)) or not a.eat(int(Tk.Indent)):
+        a.record(a.pos, int(Ec.ExpectedIndent))
+        a.fin(body)
+        return a.fin(fn)
+    let tail = -1
+    let state = 0
+    let saved = new_buf(int, 8)
+    let locals = SegmentNames(names=new_buf(int, 16), states=new_buf(int, 16), count=0)
+    let count = 0
+    let spills = 0
+    while True:
+        # Bound synthetic work independently of the number of declarations
+        # and suspension points in an untrusted source file.
+        spills += count
+        if spills > 65536:
+            a.record(a.pos, int(Ec.TooDeep))
+            break
+        let seg = a.add(int(Nk.Block), a.pos)
+        let last = -1
+        for i in 0..count:
+            let n = a.add(int(Nk.Let), a.pos)
+            a.pa[n] = saved[i]
+            let index = coroutine_index(a, i)
+            a.pc[n] = task_call(a, frame, "load_int", index)
+            last = coroutine_append(a, seg, last, a.fin(n))
+        while not a.at(int(Tk.Eof)) and not a.at(int(Tk.Dedent)) and not (a.is_word(a.pos, "await") and a.peek_at(1) != int(Tk.Assign)):
+            let before = a.pos
+            let first = a.count
+            let n = a.parse_stmt()
+            locals.check(a, first, state)
+            let integer = coroutine_integer(a, n)
+            if a.kind[n] == int(Nk.Let) and a.pa[n] >= 0:
+                if coroutine_same(a, a.pa[n], frame):
+                    a.record(a.pa[n], int(Ec.AsyncLocal))
+                let expires = state
+                if integer:
+                    expires = -1
+                if locals.count * 2 >= len(locals.names):
+                    locals = locals.grown(a)
+                locals.bind(a, a.pa[n], expires)
+            if integer:
+                if count >= len(saved):
+                    saved = buf_resize(saved, count * 2)
+                saved[count] = a.pa[n]
+                count += 1
+            last = coroutine_append(a, seg, last, n)
+            if a.pos == before:
+                a.bump()
+        if not a.is_word(a.pos, "await"):
+            a.fin(seg)
+            if a.child[seg] >= 0:
+                coroutine_append(a, body, tail, a.child[seg])
+                a.child[seg] = -1
+            break
+        let origin = a.pos
+        let branch = a.add(int(Nk.If), a.tok[seg])
+        let step = coroutine_index(a, state)
+        a.pa[branch] = task_call(a, frame, "resume_at", step)
+        a.pb[branch] = seg
+        tail = coroutine_append(a, body, tail, branch)
+        a.bump()
+        let first = a.count
+        let request = a.parse_expr()
+        locals.check(a, first, state)
+        a.end_stmt()
+        # Evaluate the wait expression before saving locals. It may mutate
+        # a scalar through a temporary borrow.
+        let park = a.add(int(Nk.ExprStmt), origin)
+        a.pa[park] = task_call(a, frame, "suspend", request)
+        last = coroutine_append(a, seg, last, a.fin(park))
+        for i in 0..count:
+            let arg = coroutine_index(a, i)
+            a.next[arg] = a.fin(a.add(int(Nk.Name), saved[i]))
+            let spill = a.add(int(Nk.ExprStmt), origin)
+            a.pa[spill] = task_call(a, frame, "save_int", arg)
+            last = coroutine_append(a, seg, last, a.fin(spill))
+        let ret = a.add(int(Nk.Return), origin)
+        a.pa[ret] = coroutine_index(a, 0)
+        coroutine_append(a, seg, last, a.fin(ret))
+        a.fin(seg)
+        a.fin(branch)
+        state += 1
+    a.eat(int(Tk.Dedent))
+    a.fin(body)
+    return a.fin(fn)

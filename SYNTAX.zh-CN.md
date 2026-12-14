@@ -584,6 +584,19 @@ match e:
 
 ## 函数
 
+### 异步函数
+
+```coffee
+from std.tasks import Task, delay
+
+async def later(mut task: Task) -> int:
+    let value: int = task.value
+    await delay(10)
+    return value + 1
+```
+
+顶层 `async def` 接收一个可修改的任务参数，返回整数。`await` 必须单独写在缩进函数体的最外层。编译器生成可恢复函数，交给 `Scheduler.spawn` 调度，直接调用只运行一段。最外层的 `let` 绑定必须显式标注 `int` 并初始化，或以整数字面量初始化，才会自动保存。其他持久数据放在任务上。参见[等待与取消](docs/reference/async.zh-CN.md)。
+
 ### 安全缓冲区 `buf<T>`
 
 `buf<T>` 是带长度、自动清零、作用域结束自动释放的缓冲区，语言层面不是裸指针；编译后只剩 `{ptr, len}` 一对值和指针算术，检查是内联的比较。元素 `T` 可以是 `int`、`float`、`bool` 等值类型，也可以是 `str` 或类。资源元素会在释放缓冲区前逐个释放。

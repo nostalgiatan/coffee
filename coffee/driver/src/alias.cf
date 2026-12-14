@@ -152,8 +152,13 @@ class ModuleLocals:
 
     def skip(mut self, tk: &Tokens, q: int, id: int) -> bool:
         let prev = tk.kind_at(q - 1)
-        if prev == int(Tk.KwDef) and tk.col[q - 1] > 1 and tk.kind_at(q - 2) != int(Tk.KwC):
+        # A top-level async def has its prefix at column one, just like
+        # a C export. Only nested method names stay out of module binding.
+        if tk.kind_at(q + 1) == int(Tk.KwDef) and tk.col[q] == 1:
             return True
+        if prev == int(Tk.KwDef) and tk.col[q - 1] > 1 and tk.kind_at(q - 2) != int(Tk.KwC):
+            if tk.kind_at(q - 2) != int(Tk.Ident) or tk.col[q - 2] != 1:
+                return True
         if self.depth > 0 and prev == int(Tk.KwLet):
             if self.hidden[id] == 0:
                 self.pending = id

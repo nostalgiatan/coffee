@@ -1,0 +1,22 @@
+# Exercise the real std.tasks callback ABI in a separate module, including
+# rebinding and replay of a previously compiled program after a body edit.
+from cstr import *
+from files import *
+from flat import *
+from libc import system of c
+
+def compile_run(code: int) -> bool:
+    if system("coffee2 app.cf -I ../../../../../library -j 1 --static --verify --incremental cache -o app") != 0:
+        return False
+    return system("./app") == code * 256
+
+def main() -> int:
+    let start = "from std.tasks import Task, yield_now\nasync def work(mut t: Task) -> int:\n    let n: int = t.value\n    await yield_now()\n    return n + "
+    let app = "from job import work as run_job\nfrom std.tasks import Scheduler\ndef fail(err: Error) -> int:\n    return 99\n@catch(fail)\ndef main() -> int:\n    let s = Scheduler.new(1)\n    let id = s.spawn(run_job, 30)\n    s.run()\n    return s.result(id)\n"
+    if not write_complete(&txt_of("app.cf"), &txt_of(&app)):
+        return 1
+    if not write_complete(&txt_of("job.cf"), &txt_of(&(start + "12\n"))) or not compile_run(42) or not compile_run(42):
+        return 2
+    if not write_complete(&txt_of("job.cf"), &txt_of(&(start + "13\n"))) or not compile_run(43):
+        return 3
+    return 0

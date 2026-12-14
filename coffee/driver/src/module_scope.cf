@@ -59,7 +59,7 @@ def module_decl(k: int) -> bool:
 
 def declaration_name(src: &Txt, tk: &Tokens, q: int) -> int:
     let d = q
-    if tk.kind[q] == int(Tk.KwPacked) or tk.kind[q] == int(Tk.KwC):
+    if tk.kind[q] == int(Tk.KwPacked) or tk.kind[q] == int(Tk.KwC) or (tk.kind_at(q + 1) == int(Tk.KwDef) and tk.kind[q] == int(Tk.Ident) and slice(src, tk.start[q], tk.end[q]).is("async")):
         d += 1
     if not module_ident(tk.kind_at(d + 1)):
         return -1
@@ -309,9 +309,13 @@ class ModuleScope:
             return tk
         # The prefix cannot occur anywhere in the input, even as a local.
         let pattern = txt_str(&self.prefix)
-        while find_in(&fl.out, 0, fl.out.n, &pattern) >= 0:
+        # Every longer candidate contains the previous one. No occurrence
+        # of it can start before the first match we just found.
+        let at = find_in(&fl.out, 0, fl.out.n, &pattern)
+        while at >= 0:
             self.prefix.put_byte('_')
             pattern = txt_str(&self.prefix)
+            at = find_in(&fl.out, at, fl.out.n, &pattern)
         let out = new_txt()
         # Without interpolations the complete token table is already usable.
         # Indexed rewrites expand only the individual spans they visit.

@@ -1,0 +1,18 @@
+from tree_shape import *
+
+def main() -> int:
+    let m = miss_error("await delay(1)\n", int(Ec.AwaitPosition), 1)
+    m += miss_error("async def job() -> int:\n    return 0\n", int(Ec.AsyncSignature), 1)
+    m += miss_error("async def job(task: Task) -> int:\n    return 0\n", int(Ec.AsyncSignature), 1)
+    m += miss_error("async def job(mut task: Task) -> int:\n    if task.ready:\n        await wait()\n    return 0\n", int(Ec.AwaitPosition), 1)
+    m += miss_error("async def job(mut task: Task) -> int:\n    let task = 3\n    return task\n", int(Ec.AsyncLocal), 1)
+    m += miss_error("let name = 42\nasync def job(mut task: Task) -> int:\n    let name = read()\n    await wait()\n    return name\n", int(Ec.AsyncLocal), 1)
+    m += miss_error("async def job(mut task: Task) -> int:\n    let n = read()\n    await wait()\n    await read(n)\n    return 0\n", int(Ec.AsyncLocal), 1)
+    let a = parse("async def job(mut task: Task) -> int:\n    let n = read()\n    await wait()\n    let n: int = 3\n    await wait()\n    return n\n")
+    if a.err_count != 0:
+        return m + 1
+    let fn = a.child[a.root]
+    let branch = a.child[a.pc[fn]]
+    if a.kind[fn] != int(Nk.Fn) or a.kind[branch] != int(Nk.If) or a.kind[a.next[branch]] != int(Nk.If):
+        return m + 1
+    return m

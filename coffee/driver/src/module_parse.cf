@@ -1,8 +1,46 @@
 # Per-source parse cache. Store only the original import tokens. A resolved
 # path, an alias target or a symbol spelling depends on the rest of the graph.
 from cache_bytes import *
+from libc import read, close of c
+
+# Only the command-line driver opts into packed reads. An editor's source
+# callback (and the entry text already read by the caller) stays authoritative.
+class ModuleBytes:
+    b: buf<u8>
+    n: int
+
+    def load(mut self, path: &Txt) -> bool:
+        self.n = -1
+        let fd = open_readable(path)
+        if fd < 0:
+            return False
+        self.b = new_buf(u8, 16384)
+        let pos = 0
+        while True:
+            if pos == len(self.b):
+                self.b = buf_resize(self.b, pos * 2)
+            let room = len(self.b) - pos
+            if room > 65536:
+                room = 65536
+            let got = read(fd, (int(buf_ptr(self.b)) + pos) as object, room)
+            if got <= 0:
+                if close(fd) != 0 or got < 0:
+                    return False
+                self.n = pos
+                return True
+            pos += got
+
+    def widen(self, end: int, text: &mut Txt) -> void:
+        text.b = new_buf(int, end + 1)
+        text.n = end
+        for i in 0..end:
+            text.b[i] = self.b[i]
+
+def no_module_bytes() -> ModuleBytes:
+    return ModuleBytes(b=new_buf(u8, 0), n=-1)
 
 class ModuleCache:
+    disk: bool
     dir: Txt
     compiler: Txt
     context: Txt
@@ -23,26 +61,56 @@ class ModuleCache:
             self.probes.put_all(path)
             self.probes.put_byte(10)
 
-    def imports(mut self, path: &Txt, src: &Txt) -> Tokens:
-        let digest = cache_digest(src)
+    def lookup_imports(mut self, path: &Txt, digest: &Txt, size: int, file: &mut Txt, key: &mut Txt) -> Tokens:
         if self.context.n > 0:
-            self.sources.put_all(&digest)
+            self.sources.put_all(digest)
             self.probes.put_byte('+')
-            self.probes.put_all(&digest)
+            self.probes.put_all(digest)
             self.probes.put_all(path)
             self.probes.put_byte(10)
-        let file = cache_path(&self.dir, &cache_digest(path), ".imports")
-        let key = copy_txt(&self.compiler)
-        key.put_all(&digest)
-        let hit = cached_imports(&file, &key, src.n)
+        file.put_all(&cache_path(&self.dir, &cache_digest(path), ".imports"))
+        key.put_all(&self.compiler)
+        key.put_all(digest)
+        let hit = cached_imports(file, key, size)
         if hit.count > 0:
             self.reused += 1
+        else:
+            self.parsed += 1
+        return hit
+
+    def imports(mut self, path: &Txt, src: &Txt) -> Tokens:
+        let file = new_txt()
+        let key = new_txt()
+        let hit = self.lookup_imports(path, &cache_digest(src), src.n, &mut file, &mut key)
+        if hit.count > 0:
             return hit
-        self.parsed += 1
         return parse_module_imports(src, &file, &key)
 
+    # The cached tokens refer only to physical import lines. Widen through
+    # the last such line (including any trailing comment on a wildcard).
+    # The rest goes straight from the current read into the expansion.
+    def packed_imports(mut self, path: &Txt, raw: &ModuleBytes, prefix: &mut Txt) -> Tokens:
+        let h = new_hash()
+        h.add_packed(&raw.b, 0, raw.n)
+        h.add(256)
+        let file = new_txt()
+        let key = new_txt()
+        let hit = self.lookup_imports(path, &h.hex(), raw.n, &mut file, &mut key)
+        if hit.count == 0:
+            raw.widen(raw.n, prefix)
+            return parse_module_imports(prefix, &file, &key)
+        let end = 0
+        # The synthetic EOF is relative to the whole file, not the prefix.
+        for q in 0..hit.count - 1:
+            if hit.end[q] > end:
+                end = hit.end[q]
+        while end > 0 and end < raw.n and raw.b[end - 1] != 10:
+            end += 1
+        raw.widen(end, prefix)
+        return hit
+
 def new_module_cache() -> ModuleCache:
-    return ModuleCache(dir=new_txt(), compiler=new_txt(), context=new_txt(), probes=new_txt(), sources=new_txt(), edges=new_hash(), declarations_reused=0, rewrites_reused=0, parsed=0, reused=0)
+    return ModuleCache(disk=False, dir=new_txt(), compiler=new_txt(), context=new_txt(), probes=new_txt(), sources=new_txt(), edges=new_hash(), declarations_reused=0, rewrites_reused=0, parsed=0, reused=0)
 
 def put_offset(data: &mut Txt, value: int) -> void:
     for i in 0..4:

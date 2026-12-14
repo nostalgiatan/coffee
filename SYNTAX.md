@@ -767,6 +767,24 @@ return a final expression. A direct call to `panic("消息")` or a `while True:`
 
 ## Functions
 
+### Async functions
+
+```coffee
+from std.tasks import Task, delay
+
+async def later(mut task: Task) -> int:
+    let value: int = task.value
+    await delay(10)
+    return value + 1
+```
+
+A top-level `async def` takes one mutable task and returns an integer.
+Each `await` must be a direct statement of its indented body. The compiler
+emits a resumable function. Register it with `Scheduler.spawn`. A direct
+call executes one segment. Only outermost `let` bindings with an explicit
+`int` type and initializer or an integer literal initializer get saved slots.
+Keep other persistent data on the task. See [waits and cancellation](docs/reference/async.md).
+
 <a id="安全缓冲区-buft"></a>
 
 ### Safe buffers with `buf<T>`

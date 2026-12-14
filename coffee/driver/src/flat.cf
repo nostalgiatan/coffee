@@ -258,6 +258,12 @@ class Flat:
         return self.find_in_dirs(&all, module, &txt_of(extension), found)
 
     def find_in_dirs(mut self, all: &Txt, module: &Txt, ext: &Txt, found: &mut Txt) -> Txt:
+        let raw = no_module_bytes()
+        return self.search_dirs(all, module, ext, found, &mut raw, False)
+
+    # A newly loaded disk module returns its bytes in raw. A repeated
+    # edge succeeds with empty text and raw.n == -1, just like a wide read.
+    def search_dirs(mut self, all: &Txt, module: &Txt, ext: &Txt, found: &mut Txt, raw: &mut ModuleBytes, disk: bool) -> Txt:
         let src = new_txt()
         src.n = 0 - 1
         let s = 0
@@ -271,8 +277,12 @@ class Flat:
                     p.put_all(ext)
                     let got = new_txt()
                     if not ext.is(".cf") or self.paths.find(&module_path(&p, &self.cwd)) < 0:
-                        let reader = self.source_reader
-                        got = reader(&p)
+                        if disk:
+                            if not raw.load(&p):
+                                got.n = -1
+                        else:
+                            let reader = self.source_reader
+                            got = reader(&p)
                         if got.n < 0:
                             self.modules.missing(&p)
                     if got.n >= 0:
@@ -301,13 +311,21 @@ class Flat:
         return new_tokens()
 
     def include_unit(mut self, src: &Txt, dir: &Txt, name: &Txt, scope: &mut ModuleScope) -> void:
+        let tk = new_tokens()
+        if self.modules.dir.n > 0:
+            tk = self.modules.imports(name, src)
+        else:
+            tk = import_prefix(src)
+        self.include_parsed(src, dir, name, scope, &tk, &no_module_bytes())
+
+    def include_parsed(mut self, src: &Txt, dir: &Txt, name: &Txt, scope: &mut ModuleScope, tk: &Tokens, raw: &ModuleBytes) -> void:
         let parent = self.cur_unit
         let back = self.src_line
         let u = self.begin_unit(name)
         self.paths.add_bytes(&module_path(name, &self.cwd))
         self.src_line = 1
         self.enter(u)
-        self.flatten_text(src, dir, name, scope)
+        self.flatten_text(src, dir, scope, tk, raw)
         if parent >= 0:
             self.src_line = back + 1
             self.enter(parent)
@@ -318,7 +336,9 @@ class Flat:
         let found = new_txt()
         let leaf = new_txt()
         let all = from_dirs(module, dir, &self.root, &self.dirs, self.windows, &mut leaf)
-        let text = self.find_in_dirs(&all, &leaf, &txt_of(".cf"), &mut found)
+        let raw = no_module_bytes()
+        let disk = self.modules.disk
+        let text = self.search_dirs(&all, &leaf, &txt_of(".cf"), &mut found, &mut raw, disk)
         if text.n < 0:
             self.count_error()
             say(f"{self.source_prefix(u, ln)}error: module '{txt_str(module)}' not found\n")
@@ -330,7 +350,11 @@ class Flat:
         let target = self.paths.find(&module_path(&path, &self.cwd))
         if target < 0:
             target = self.nunit
-            self.include_unit(&text, &found, &path, scope)
+            if raw.n >= 0:
+                let tk = self.modules.packed_imports(&path, &raw, &mut text)
+                self.include_parsed(&text, &found, &path, scope, &tk, &raw)
+            else:
+                self.include_unit(&text, &found, &path, scope)
         return target
 
     # Copy one uninterrupted span, counting physical lines as before. A
@@ -350,15 +374,26 @@ class Flat:
         self.lines += lines
         self.src_line += lines
 
-    def flatten_text(mut self, src: &Txt, dir: &Txt, name: &Txt, scope: &mut ModuleScope) -> void:
-        let tk = new_tokens()
-        if self.modules.dir.n > 0:
-            tk = self.modules.imports(name, src)
-        else:
-            tk = import_prefix(src)
+    # The prefix ended on a physical newline (or was empty).
+    def copy_tail(mut self, raw: &ModuleBytes, lo: int) -> void:
+        let base = self.out.n - lo
+        let size = base + raw.n
+        if size > len(self.out.b):
+            self.out.b = buf_resize(self.out.b, size * 2)
+        let lines = 0
+        for i in lo..raw.n:
+            let b = raw.b[i]
+            self.out.b[base + i] = b
+            if b == 10:
+                lines += 1
+        self.out.n = size
+        self.lines += lines
+        self.src_line += lines
+
+    def flatten_text(mut self, src: &Txt, dir: &Txt, scope: &mut ModuleScope, tk: &Tokens, raw: &ModuleBytes) -> void:
         let start = 0
         for q in 0..tk.count:
-            if not import_start(src, &tk, q) or tk.start[q] < start:
+            if not import_start(src, tk, q) or tk.start[q] < start:
                 continue
             self.copy_lines(src, start, tk.start[q])
             start = tk.start[q]
@@ -375,18 +410,18 @@ class Flat:
                     self.modules.edges.add(src.b[at])
                     at += 1
                 self.modules.edges.add(256)
-            let first = import_members(src, &tk, q, &mut module, &mut end)
+            let first = import_members(src, tk, q, &mut module, &mut end)
             if first < 0:
                 self.count_error()
                 say(f"{self.source_prefix(self.cur_unit, self.src_line)}error: expected 'from module import name [as alias], ...', 'from module import *', 'import module as alias' or 'from library import name of c'\n")
                 self.nl()
             elif end >= 0:
                 self.note_c_lib(&module, dir)
-                if module.is("libm") or (module.is("libc") and not min_imports(src, &tk, first, end)):
+                if module.is("libm") or (module.is("libc") and not min_imports(src, tk, first, end)):
                     self.needs_host = True
                 for p in first..end:
                     if tk.kind[p] == int(Tk.KwAs):
-                        scope.record_members(src, &tk, first, end, self.cur_unit, self.src_line, -1)
+                        scope.record_members(src, tk, first, end, self.cur_unit, self.src_line, -1)
                         break
                 # Include this native declaration in the next copied span.
                 continue
@@ -397,7 +432,7 @@ class Flat:
                 if self.nunit == before:
                     self.nl()
                 if target >= 0:
-                    scope.record_members(src, &tk, first, tk.count, u, line, target)
+                    scope.record_members(src, tk, first, tk.count, u, line, target)
             while start < src.n and src.b[start] != 10:
                 start += 1
             start += 1
@@ -406,6 +441,8 @@ class Flat:
         # The original loop also emits an empty last line after a final LF.
         if start <= src.n:
             self.copy_lines(src, start, src.n)
+            if raw.n > src.n:
+                self.copy_tail(raw, src.n)
             self.nl()
 
 def count_lines(t: &Txt) -> int:
@@ -456,9 +493,11 @@ def has_line(t: &Txt, w: &Txt) -> bool:
 
 # The bytes of `t` from `lo` up to `hi`.
 def slice(t: &Txt, lo: int, hi: int) -> Txt:
-    let r = new_txt()
+    if hi <= lo:
+        return new_txt()
+    let r = Txt(b=new_buf(int, hi - lo), n=hi - lo)
     for i in lo..hi:
-        r.put_byte(t.b[i])
+        r.b[i - lo] = t.b[i]
     return r
 
 # Does the line of `t` that starts at `lo` and ends at `hi` have `w` in it, at `at` or after?

@@ -3,6 +3,7 @@
 # node, is recorded in the error table and parsing resumes at the next statement.
 from lexer import *
 from ast import *
+from coroutine import *
 
 # The format spec of an f-string part, `{x:spec}`: `[[fill]align][0][width][.precision][type]`.
 # `fill` is a space or one of `0 - * _ . # = + | ~ x`; `align` is `<`, `>` or `^`; `type` is
@@ -233,7 +234,10 @@ class Ast:
         if i > 0 and self.err_code[i - 1] == int(Ec.TooDeep):
             return
         if code == int(Ec.TooDeep):
+            # Virtual tokens can follow the last EOF.
             self.pos = self.toks.count - 1
+            while self.pos > 0 and self.toks.kind[self.pos] != int(Tk.Eof):
+                self.pos -= 1
         if i >= len(self.err_tok):
             self.err_tok = buf_resize(self.err_tok, (i + 1) * 2)
             self.err_code = buf_resize(self.err_code, (i + 1) * 2)
@@ -837,6 +841,9 @@ class Ast:
             return self.fin(n)
         if k == int(Tk.KwIf):
             return self.parse_if()
+        if k == int(Tk.Ident) and self.is_word(start, "await") and self.peek_at(1) != int(Tk.Assign):
+            self.record(start, int(Ec.AwaitPosition))
+            self.bump()
         if self.is_word(start, "with"):
             let alias = self.with_alias()
             if alias >= 0:
@@ -1072,6 +1079,8 @@ class Ast:
             return self.parse_import()
         if k == int(Tk.At):
             return self.parse_catch(True)
+        if k == int(Tk.Ident) and self.peek_at(1) == int(Tk.KwDef) and self.is_word(self.pos, "async"):
+            return parse_async(&mut self)
         if k == int(Tk.KwDef):
             return self.parse_fn(0, -1, False)
         if k == int(Tk.KwC) and self.peek_at(1) == int(Tk.KwDef):

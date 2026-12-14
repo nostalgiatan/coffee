@@ -1,0 +1,123 @@
+from std.tasks import Task, Wait, Scheduler, join_task, delay, yield_now, readable, writable
+from std.net import TcpListener, TcpStream
+from std import eprintln
+
+let trace = 0
+
+def change(mut number: int) -> Wait:
+    number += 2
+    return yield_now()
+
+async def calculate(mut task: Task) -> int:
+    let n: int = task.value
+    let extra = 10
+    trace = trace * 10 + 1
+    task.text = f"state {n}"
+    await change(n)
+    if task.events != 0 or task.text != "state 30":
+        return -1
+    trace = trace * 10 + 3
+    await delay(2)
+    if task.events != 8:
+        return -2
+    return n + extra
+
+async def observe(mut task: Task) -> int:
+    trace = trace * 10 + 2
+    await join_task(task.value)
+    if task.events != 0:
+        return -3
+    return task.joined
+
+async def sleeper(mut task: Task) -> int:
+    await delay(60000)
+    return -4
+
+async def read_task(mut task: Task) -> int:
+    await readable(task.value, 3000)
+    return task.events
+
+async def write_task(mut task: Task) -> int:
+    await writable(task.value, 3000)
+    return task.events
+
+async def bad(mut task: Task) -> int:
+    await delay(-1)
+    return -5
+
+def result_error(s: Scheduler, id: int, code: int) -> bool:
+    try:
+        let value = s.result(id)
+    except Error as err:
+        return err.code == code
+    return False
+
+def tick_error(mut s: Scheduler, code: int) -> bool:
+    try:
+        s.tick(0)
+    except Error as err:
+        return err.code == code
+    return False
+
+def check_tasks() -> int raises Error:
+    let s = Scheduler.new(2)?
+    let a = s.spawn(calculate, 30)?
+    let b = s.spawn(observe, a)?
+    if s.tick(0)? != 2 or trace != 12 or not result_error(s, a, 3):
+        return 1
+    if s.tick(0)? != 1 or trace != 123:
+        return 2
+    s.run()?
+    if s.result(a)? != 42 or s.result(b)? != 42 or s.active != 0:
+        return 3
+    s.reset()?
+    let slow = s.spawn(sleeper, 0)?
+    let waiter = s.spawn(observe, slow)?
+    s.tick(0)?
+    s.cancel(slow)?
+    s.cancel(slow)?
+    s.run()?
+    if not result_error(s, slow, 2) or s.result(waiter)? != -3:
+        return 4
+    s.reset()?
+    let left = s.spawn(observe, 1)?
+    let right = s.spawn(observe, 0)?
+    s.tick(0)?
+    if not tick_error(s, 4):
+        return 5
+    s.cancel(left)?
+    s.run()?
+    if s.result(right)? != -3:
+        return 6
+    s.reset()?
+    s.spawn(bad, 0)?
+    if not tick_error(s, 1) or s.active != 0:
+        return 7
+    return 0
+
+def check_io() -> int raises Error:
+    let listener = TcpListener.bind("127.0.0.1", 0)?
+    let client = TcpStream.connect("127.0.0.1", listener.port()?)?
+    let peer = listener.accept()?
+    let s = Scheduler.new(2)?
+    let reader = s.spawn(read_task, peer.fd)?
+    let writer = s.spawn(write_task, client.fd)?
+    s.tick(0)?
+    if s.tick(3000)? != 1 or s.result(writer)? != 2:
+        return 8
+    client.write_all("x")?
+    s.run()?
+    if s.result(reader)? != 1 or peer.read(1)? != "x":
+        return 9
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    let code = check_tasks()
+    if code != 0:
+        return code
+    return check_io()

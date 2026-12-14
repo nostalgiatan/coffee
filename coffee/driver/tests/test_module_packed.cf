@@ -1,0 +1,99 @@
+# Compare CLI-style packed imports with the ordinary source reader. Use
+# separate caches so neither expansion can repair the other's records.
+from cstr import *
+from files import *
+from flat import *
+from libc import system, chdir of c
+
+def packed_flat(disk: bool) -> Flat:
+    let fl = new_flat()
+    fl.modules.disk = disk
+    fl.modules.dir = txt_of("wide")
+    if disk:
+        fl.modules.dir = txt_of("packed")
+    fl.modules.compiler = cache_digest(&txt_of("tool"))
+    fl.modules.context = cache_digest(&txt_of("args"))
+    fl.dirs.put("early\nlate\n")
+    return fl
+
+def compare_expansions(entry: &Txt, parsed: int) -> int:
+    let wide = packed_flat(False)
+    let fast = packed_flat(True)
+    let a = new_module_scope()
+    let b = new_module_scope()
+    let x = wide.flatten_with_scope(entry, &txt_of("."), &txt_of("entry.cf"), &mut a)
+    let y = fast.flatten_with_scope(entry, &txt_of("."), &txt_of("entry.cf"), &mut b)
+    if wide.errs != 0 or fast.errs != 0 or fast.modules.parsed != parsed or fast.modules.reused != fast.nunit - parsed:
+        say(f"wrong imports {fast.modules.parsed} parsed {fast.modules.reused} reused\n")
+        return 1
+    if not wide.out.same(&fast.out) or not wide.units.same(&fast.units) or not wide.modules.probes.same(&fast.modules.probes) or not wide.modules.sources.same(&fast.modules.sources) or not wide.modules.edges.hex().same(&fast.modules.edges.hex()):
+        say("different expansion or search history\n")
+        return 1
+    if wide.lines != fast.lines or wide.nseg != fast.nseg or x.count != y.count or x.count == 0 or not a.prefix.same(&b.prefix) or not b.prefix.is("__cfm___"):
+        say("different map, prefix or token count\n")
+        return 1
+    for i in 0..fast.nseg:
+        if wide.seg_unit[i] != fast.seg_unit[i] or wide.seg_line[i] != fast.seg_line[i] or wide.seg_byte[i] != fast.seg_byte[i] or wide.seg_src[i] != fast.seg_src[i]:
+            say(f"different segment {i}\n")
+            return 1
+    for q in 0..x.count:
+        if x.kind[q] != y.kind[q] or x.start[q] != y.start[q] or x.end[q] != y.end[q] or x.col[q] != y.col[q] or x.line[q] != y.line[q]:
+            say(f"different token {q}\n")
+            return 1
+    return 0
+
+# A matching checksum must not admit a malformed last row or expose any
+# earlier rows. Start with a full token table to exercise batch growth.
+def reject_partial_span() -> int:
+    let file = txt_of("bad-span")
+    remove_file(&file)
+    let rows = SpanRows(replace=False, b=new_buf(int, 16))
+    let data = new_tokens()
+    data.push(int(Tk.Ident), 0, 1, 1, 1)
+    data.push(int(Tk.Newline), 1, 2, 1, 0)
+    save_span(&file, new_hash(), &mut rows, &data, 0, 0, 1)
+    let tk = new_tokens_with_capacity(1)
+    tk.push(int(Tk.Newline), 0, 1, 1, 1)
+    if load_span(&file, new_hash(), &mut rows, &mut tk, 1, 3, 2, 3) or not rows.replace or tk.count != 1 or tk.kind[0] != int(Tk.Newline):
+        say("partially published span\n")
+        return 1
+    return 0
+
+def forget_imports(path: &str) -> void:
+    remove_file(&cache_path(&txt_of("packed"), &cache_digest(&txt_of(path)), ".imports"))
+
+def main() -> int:
+    if system("mkdir -p packed-case/packed packed-case/wide packed-case/early packed-case/late") != 0 or chdir("packed-case") != 0:
+        return 1
+    let entry = txt_of("from bridge import result as run\nfrom empty import *\ndef main() -> int: return run()\n")
+    let bridge = txt_of("from libc import write of c\r\nfrom leaf import * # wildcard\r\n# __cfm\r\ndef result() -> int: return value()")
+    let leaf = txt_of("# __cfm__\n")
+    for i in 0..4500:
+        leaf.put("# long packed input\r\n")
+    leaf.put("def value() -> int:\n    return 7")
+    forget_imports("entry.cf")
+    forget_imports("late/bridge.cf")
+    forget_imports("late/leaf.cf")
+    forget_imports("late/empty.cf")
+    forget_imports("early/bridge.cf")
+    remove_file(&txt_of("early/bridge.cf"))
+    write_file(&txt_of("late/bridge.cf"), &bridge)
+    write_file(&txt_of("late/leaf.cf"), &leaf)
+    write_file(&txt_of("late/empty.cf"), &new_txt())
+    let m = reject_partial_span()
+    m += compare_expansions(&entry, 4)
+    m += compare_expansions(&entry, 0)
+    entry.put("# edited entry\n")
+    m += compare_expansions(&entry, 1)
+    let path = cache_path(&txt_of("packed"), &cache_digest(&txt_of("late/bridge.cf")), ".imports")
+    write_file(&path, &txt_of("torn"))
+    m += compare_expansions(&entry, 1)
+    leaf.b[leaf.n - 1] = '8'
+    write_file(&txt_of("late/leaf.cf"), &leaf)
+    m += compare_expansions(&entry, 1)
+    m += compare_expansions(&entry, 0)
+    write_file(&txt_of("early/bridge.cf"), &txt_of("def result() -> int: return 9 # __cfm__\nfrom libc import write of c"))
+    m += compare_expansions(&entry, 1)
+    m += compare_expansions(&entry, 0)
+    say(f"packed expansion failures: {m}\n")
+    return m

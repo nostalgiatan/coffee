@@ -1,0 +1,193 @@
+from std.reactor import Reactor
+from std.time import monotonic_ns
+
+# An awaitable describes the next wakeup. Timeouts start when the task
+# suspends. A pending socket is borrowed until resumption or cancellation.
+class Wait:
+    fd: int
+    interest: int
+    timeout_ms: int
+    target: int
+
+def delay(ms: int) -> Wait:
+    return Wait(fd=-1, interest=0, timeout_ms=ms, target=-1)
+
+def yield_now() -> Wait:
+    return delay(0)
+
+def readable(fd: int, timeout_ms: int) -> Wait:
+    return Wait(fd=fd, interest=1, timeout_ms=timeout_ms, target=-1)
+
+def writable(fd: int, timeout_ms: int) -> Wait:
+    return Wait(fd=fd, interest=2, timeout_ms=timeout_ms, target=-1)
+
+def join_task(id: int) -> Wait:
+    if id < 0:
+        return delay(-1)
+    return Wait(fd=-1, interest=0, timeout_ms=0, target=id)
+
+# The compiler emits resume_at and suspend calls for async definitions.
+# No borrowed stack addresses survive suspension.
+class Task:
+    pc: int
+    value: int
+    text: str
+    events: int
+    joined: int
+    waiter: Wait
+    suspended: bool
+    saved: buf<int>
+
+    def new(value: int) -> Task:
+        return Task(pc=0, value=value, text="", events=0, joined=0, waiter=yield_now(), suspended=False, saved=new_buf(int, 0))
+
+    def resume_at(self, state: int) -> bool:
+        return self.pc == state
+
+    def suspend(mut self, take request: Wait) -> void:
+        self.waiter = take request
+        self.suspended = True
+        self.pc += 1
+
+    def save_int(mut self, index: int, value: int) -> void:
+        if index >= len(self.saved):
+            self.saved = buf_resize(self.saved, 2 * index + 1)
+        self.saved[index] = value
+
+    def load_int(self, index: int) -> int:
+        return self.saved[index]
+
+class Entry:
+    step: def(&mut Task) -> int
+    frame: Task
+    ready: bool
+    waiting_for: int
+    done: bool
+    cancelled: bool
+    result: int
+
+# IDs are stable until reset. Finish at most one segment per ready task
+# per turn. Never block in the reactor while some other task can run.
+class Scheduler:
+    reactor: Reactor
+    entries: buf<Entry>
+    count: int
+    active: int
+
+    def new(capacity: int) -> Scheduler raises Error:
+        let r = Reactor.new(capacity)?
+        return Scheduler(reactor=take r, entries=new_buf(Entry, capacity), count=0, active=0)
+
+    def spawn(mut self, step: def(&mut Task) -> int, value: int) -> int raises Error:
+        if self.count == len(self.entries):
+            raise Error(1, "scheduler is full")
+        let id = self.count
+        self.entries[id] = Entry(step=step, frame=Task.new(value), ready=True, waiting_for=-1, done=False, cancelled=False, result=0)
+        self.count += 1
+        self.active += 1
+        return id
+
+    def check(self, id: int) -> void raises Error:
+        if id < 0 or id >= self.count:
+            raise Error(1, "unknown task")
+
+    def result(self, id: int) -> int raises Error:
+        self.check(id)?
+        if self.entries[id].cancelled:
+            raise Error(2, "task cancelled")
+        if not self.entries[id].done:
+            raise Error(3, "task unfinished")
+        return self.entries[id].result
+
+    def finish(mut self, id: int, result: int, cancelled: bool) -> void raises Error:
+        self.check(id)?
+        if self.entries[id].done:
+            return
+        self.reactor.cancel(id)?
+        self.entries[id].done = True
+        self.entries[id].cancelled = cancelled
+        self.entries[id].ready = False
+        self.entries[id].waiting_for = -1
+        self.entries[id].result = result
+        self.entries[id].frame = Task.new(0)
+        self.active -= 1
+
+    def cancel(mut self, id: int) -> void raises Error:
+        self.finish(id, 0, True)?
+
+    def reset(mut self) -> void raises Error:
+        if self.active != 0:
+            raise Error(1, "tasks are still active")
+        self.count = 0
+
+    def park(mut self, id: int) -> void raises Error:
+        let wait = &self.entries[id].frame.waiter
+        if wait.target != -1:
+            self.check(wait.target)?
+            self.entries[id].waiting_for = wait.target
+            return
+        if wait.timeout_ms < 0 or wait.timeout_ms > 2147483647:
+            raise Error(1, "invalid task timeout")
+        if wait.interest == 0 and wait.fd == -1 and wait.timeout_ms == 0:
+            self.entries[id].ready = True
+            return
+        let now = monotonic_ns()?
+        let deadline = now + wait.timeout_ms * 1000000
+        self.reactor.arm(id, wait.fd, wait.interest, deadline)?
+
+    def tick(mut self, max_ms: int) -> int raises Error:
+        if max_ms < 0:
+            raise Error(1, "negative scheduler wait")
+        if self.active == 0:
+            return 0
+        let budget = max_ms
+        let runnable = False
+        let polling = False
+        for i in 0..self.count:
+            if self.entries[i].done:
+                continue
+            let target = self.entries[i].waiting_for
+            if target >= 0 and self.entries[target].done:
+                self.entries[i].waiting_for = -1
+                self.entries[i].frame.joined = self.entries[target].result
+                if self.entries[target].cancelled:
+                    self.entries[i].frame.events = 4
+                self.entries[i].ready = True
+            if self.entries[i].ready:
+                runnable = True
+                budget = 0
+            elif target < 0:
+                polling = True
+        if polling:
+            self.reactor.wait(budget)?
+        elif not runnable:
+            raise Error(4, "cyclic task wait")
+        let ran = 0
+        for i in 0..self.count:
+            if self.entries[i].done or self.entries[i].waiting_for >= 0:
+                continue
+            if not self.entries[i].ready:
+                let mask = self.reactor.events(i)?
+                if mask == 0:
+                    continue
+                self.reactor.cancel(i)?
+                self.entries[i].frame.events = mask
+            self.entries[i].ready = False
+            self.entries[i].frame.suspended = False
+            let call = self.entries[i].step
+            let result = call(&mut self.entries[i].frame)
+            ran += 1
+            if not self.entries[i].frame.suspended:
+                self.finish(i, result, False)?
+            else:
+                self.entries[i].frame.events = 0
+                try:
+                    self.park(i)
+                except Error as err:
+                    self.cancel(i)?
+                    raise err
+        return ran
+
+    def run(mut self) -> void raises Error:
+        while self.active > 0:
+            self.tick(60000)?

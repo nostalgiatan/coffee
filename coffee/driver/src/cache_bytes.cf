@@ -11,9 +11,47 @@ class Hash:
         self.b = wrapping_mul(self.b ^ (c + 977), 6364136223846793005)
 
     def add_txt(mut self, t: &Txt) -> void:
-        for i in 0..t.n:
-            self.add(t.b[i])
+        self.add_words(&t.b, 0, t.n)
         self.add(256)
+
+    def add_words(mut self, data: &buf<int>, lo: int, hi: int) -> void:
+        let x = self.a
+        let y = self.b
+        for i in lo..hi:
+            let c = data[i]
+            x = wrapping_mul(x ^ c, 1099511628211)
+            y = wrapping_mul(y ^ (c + 977), 6364136223846793005)
+        self.a = x
+        self.b = y
+
+    # Keep both lanes in registers across a chunk. Only callers know
+    # where to append the end-of-input marker, which is outside u8.
+    def add_packed(mut self, data: &buf<u8>, lo: int, hi: int) -> void:
+        let x = self.a
+        let y = self.b
+        # Four independent loads per branch, preserving byte order and
+        # both per-byte recurrences even for an unaligned slice.
+        let p = lo
+        while p <= hi - 4:
+            let a0 = int(data[p])
+            let a1 = int(data[p + 1])
+            let a2 = int(data[p + 2])
+            let a3 = int(data[p + 3])
+            x = wrapping_mul(x ^ a0, 1099511628211)
+            y = wrapping_mul(y ^ (a0 + 977), 6364136223846793005)
+            x = wrapping_mul(x ^ a1, 1099511628211)
+            y = wrapping_mul(y ^ (a1 + 977), 6364136223846793005)
+            x = wrapping_mul(x ^ a2, 1099511628211)
+            y = wrapping_mul(y ^ (a2 + 977), 6364136223846793005)
+            x = wrapping_mul(x ^ a3, 1099511628211)
+            y = wrapping_mul(y ^ (a3 + 977), 6364136223846793005)
+            p += 4
+        for i in p..hi:
+            let c = int(data[i])
+            x = wrapping_mul(x ^ c, 1099511628211)
+            y = wrapping_mul(y ^ (c + 977), 6364136223846793005)
+        self.a = x
+        self.b = y
 
     # The 32 hex digits.
     def hex(self) -> Txt:
@@ -60,8 +98,7 @@ def digest_filename(path: &str) -> Txt:
     let chunk = new_buf(u8, 16384)
     let got = read(fd, buf_ptr(chunk), len(chunk))
     while got > 0:
-        for i in 0..got:
-            h.add(int(chunk[i]))
+        h.add_packed(&chunk, 0, got)
         got = read(fd, buf_ptr(chunk), len(chunk))
     if close(fd) != 0 or got < 0:
         return new_txt()

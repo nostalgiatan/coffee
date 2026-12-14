@@ -68,7 +68,31 @@ def path_bytes() -> int:
         return 1
     return 0
 
+# Splitting the same byte sequence must preserve both lanes, including
+# every split around a four-byte boundary and nonzero input offsets.
+def digest_slices() -> int:
+    let packed_data = new_buf(u8, 33)
+    let text = new_txt()
+    for i in 0..33:
+        packed_data[i] = u8((i * 193) & 255)
+        text.put_byte(packed_data[i])
+    let expected = reference_digest(&text)
+    for i in 0..34:
+        let h = new_hash()
+        h.add_packed(&packed_data, 0, i)
+        h.add_packed(&packed_data, i, 33)
+        h.add(256)
+        if not h.hex().same(&expected):
+            return 1
+        let words = new_hash()
+        words.add_words(&text.b, 0, i)
+        words.add_words(&text.b, i, 33)
+        words.add(256)
+        if not words.hex().same(&expected):
+            return 1
+    return 0
+
 def main() -> int:
-    let failures = digest_sizes() + path_bytes()
+    let failures = digest_sizes() + path_bytes() + digest_slices()
     say(f"cache digest failures: {failures}\n")
     return failures

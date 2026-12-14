@@ -29,6 +29,41 @@ One run took 1.52 s and 1.45 s for the two generations, 1.96 s cold,
 127 of 128 objects. This is a local sample. For comparisons, keep the CPU,
 inputs and compiler flags fixed, repeat runs and report the median and spread.
 
+### Incremental imports · 2026-12-14
+
+The driver now reads imported source as packed bytes on the incremental
+disk path. A validated [import record](../../coffee/driver/src/module_parse.cf)
+lets it widen just the imported prefix and copy the rest directly into the
+expanded buffer. Editor callbacks still supply unsaved text. Packed digest
+loops retain both lanes and check every byte. Replay still compares the
+complete output after writing it.
+
+Four pairs on Linux x86-64, Ryzen 9 8945HX, logical CPU 7, alternating
+order, used the same `290455e` source snapshot with `--static -j 1 --time`.
+Each compiler got a new cache per pair. The edit changes the exit status of
+`usage()` from 2 to 3. Edit and restore each compiled one object and reused
+127, with byte-identical outputs between compilers for all five workloads.
+The first four rows use GNU time at 10 ms resolution. Parentheses give
+observed ranges. The remaining rows use the compiler's timer.
+
+| Median | 290455e | Updated |
+|---|---:|---:|
+| Full build | 1.37 s (1.34–1.66) | 1.35 s (1.34–1.40) |
+| Empty incremental cache | 1.84 s (1.82–1.90) | 1.875 s (1.84–1.90) |
+| Entry edit | 180 ms (180–190) | 170 ms (170–170) |
+| Restore | 180 ms (180–230) | 170 ms (170–170) |
+| Unchanged input, cache validation | 22 ms | 23 ms |
+| Expansion, entry edit | 60 ms | 48 ms |
+| Rename, entry edit | 24.5 ms | 25 ms |
+| Front end, entry edit | 26 ms | 25 ms |
+| Static link, entry edit | 27.5 ms | 27 ms |
+
+The full build and empty cache ranges overlap. The edit saves one wall
+timer tick. More work is needed to reach 100 ms. The refreshed x86-64
+static compiler occupies **1,565,616 bytes** (+12,288). Its first two
+self-hosted generations matched. For the next comparison, keep using the
+same input across binaries rather than comparing self-builds of different trees.
+
 ### Front end and IR cleanup · 2026-12-14
 
 The [symbol checker](../../coffee/sema/src/sema.cf) and

@@ -46,6 +46,7 @@ def incremental_hit(fl: &mut Flat, cli: &Cli) -> bool:
         return False
     fl.modules.compiler = copy_txt(&compiler)
     fl.modules.dir = copy_txt(&cli.cache)
+    fl.modules.disk = True
     if cli.dynamic or cli.have_c or cli.stats or cli.lint or cli.lines_path.n > 0 or find_in(&args, 0, args.n, "--emit-ir") >= 0:
         return False
     let ctx = build_context(&compiler, &fl.cwd, &args)
@@ -138,8 +139,7 @@ def read_replay(out: &Txt, expected: &Txt) -> ReplayImage:
             if close(fd) != 0 or got < 0 or not expected.same(&h.hex()):
                 image.n = 0
             return image
-        for i in pos..pos + got:
-            h.add(int(image.b[i]))
+        h.add_packed(&image.b, pos, pos + got)
         image.n += got
 
 # Same contract as write_executable. Fold the new digest into the exact
