@@ -83,7 +83,7 @@ coffee2 library/std/examples/jsonl_filter.cf -j 1 --static -o target/jsonl-filte
 printf '%s\n' '{"keep":false}' '{"keep":true,"id":7}' | target/jsonl-filter
 ```
 
-示例将缺字段、格式错误和超过 65,536 字节的行报告到标准错误，随后继续处理。仅有坏行时退出 0，读取失败退出 2。`write_all_fd` 报告输出失败时，示例打印行号并退出 3。
+示例将缺字段、格式错误和超过 65,536 字节的行报告到标准错误，随后继续处理。仅有坏行时退出 0，读取失败退出 2。`write_line_fd` 报告输出失败时，示例打印行号并退出 3。
 
 ### 写入与追加
 
@@ -110,6 +110,7 @@ def write_parts(path: str, first: &str, second: &str) -> void raises Error:
 ### 描述符与错误
 
 - `std.io` 的 `write_all_fd(fd, &text)` 处理短写并返回是否写完。描述符由调用方关闭。读写遇到底层错误即失败，不区分 errno，不保证原子替换或落盘。
+- `std.io` 的 `write_line_fd(fd: int, text: str) -> void raises Error` 借用字符串，先写原文，再写一个 LF，无需为换行复制全文。保留 NUL 和原有换行，空串也输出一个 LF。任一步写失败都会抛出 `IoCode.Write`，描述符仍由调用方持有。出错时可能已写入前缀，多方同时写同一描述符时不保证行完整。
 - `std` 的 `print`、`println` 写标准输出，`eprint`、`eprintln` 写标准错误。`std.io` 的 `write_fd(fd, text)` 写指定描述符。这些函数按完整字节长度输出，忽略写错误。可用 `from std import exit` 导入 `exit(code)` 退出程序。
 
 用 `from std.io import IoCode` 引入错误分类。`err.code` 对应 `int(IoCode.Open)`（1）、`int(IoCode.Read)`（2）、`int(IoCode.Write)`（3）、`int(IoCode.Close)`（4）或 `int(IoCode.LineTooLong)`（5）。`err.note` 给出操作和路径或描述符。路径含 NUL 或写入资源已关闭时只报告原因。
