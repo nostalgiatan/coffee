@@ -10,7 +10,7 @@
 |---|---|
 | Linux x86-64、aarch64、riscv64(含 rva22、rva23) | 编译器、链接器、JIT、沙盒都有。aarch64 和 riscv64 **只在 qemu-user 下测过**,没有在真机上跑过;riscv64 的向量扩展(RVV)在真硬件上的行为未验证 |
 | [实验性 Linux 目标](../architecture/targets.md) | `loongarch64-linux`、`ppc64le-linux`、`mips64el-linux` 支持整数运算、分支、循环、模块内直接调用与递归。默认直接生成静态 `ET_EXEC`，`--emit-obj` 可生成[受限标量对象](../architecture/scalar-objects.md)（`ET_REL`）。未接入 Coffee 链接器、运行时、JIT 或沙盒，未验证真机与自举 |
-| [Windows x86-64](../reference/windows-backend.md) | [原生预览](../../coffee/platform/windows/README.md)提供内置 PE 链接、Tea、LSP、独立 JIT、worker 和可信嵌入 DLL。Wine 下验证 COFF 自编译、Tea 锁定与测试、LSP 补全、[cfserver](../../apps/cfserver/README.md) 回环服务、[cfquery](../../apps/cfquery/README.md) 和 C、Coffee 宿主。MinGW-w64 可链接[预编译库](../../coffee/ir/tools/winembed/README.md)。未验证真机，无异常展开、静态运行时、增量构建或沙盒 |
+| [Windows x86-64](../reference/windows-backend.md) | [原生预览](../../coffee/platform/windows/README.md)提供内置 PE 链接、Tea、LSP、独立 JIT、worker 和可信嵌入 DLL。Wine 下验证 COFF 自编译、Tea 离线打包、解包、锁定与测试、LSP 实例补全、[cfserver](../../apps/cfserver/README.md) 32 连接并发回环服务、[cfquery](../../apps/cfquery/README.md) 和 C、Coffee 宿主。MinGW-w64 可链接[预编译库](../../coffee/ir/tools/winembed/README.md)。未验证真机，无异常展开、静态运行时、增量构建或沙盒 |
 | macOS、iOS、32 位 | 没有。iOS 因系统不允许 JIT 明确不做 |
 | 发布的包 | 只有 Linux:x86-64 原生,riscv64、riscv64-rva23、aarch64 由 x86-64 交叉编译。正式发布暂未包含 Windows 和 macOS。`v0.9.0` 的包在 `.gitattributes`、`editors/` 之前的提交上构建 |
 | riscv64 的种子 | 没有。riscv64 的编译器能交叉编出并在 qemu 下自举到同样的字节,但从干净机器自举 riscv64 要先有别的机器上的编译器 |
@@ -71,7 +71,7 @@
 
 - [Tea 只支持本地依赖](../reference/tea.md#本地依赖与-tea-deps)。`tea deps` 按声明顺序深度优先列出 `[dependencies]`，共享包只列一次。`tea deps --test` 和测试还包含根项目的 `[test-dependencies]`。包名不隔离模块。源码依赖导出 `src` 搜索路径，原生依赖单独按链接顺序传递。[`tea std install`](../reference/tea-std-install.md)复制显式指定的本地标准库，拒绝覆盖。用 `tea init` 创建项目，[`tea lock`](../reference/tea.md#tea-lock) 固定声明的本地包和原生输入。支持[本地版本约束、离线归档和更新路径](../reference/tea.md#版本与离线更新)。尚无远端下载和版本求解。
 - [`tea check` 和 `tea fmt`](../reference/tea.md#tea-check-与-tea-fmt) 分别提供无链接编译检查和基于词法记号的空白整理。检查仍会生成目标代码。格式化只处理明确指定的文件。测试发现、并发和运行时限由 Tea 直接处理。测试与 JIT 缓存共用 Linux 原生目录扫描。
-- [`tea lsp`](../../coffee/lsp/README.md) 使用项目依赖和编译器前端，支持未保存文件、全文更新、诊断和顶层定义跳转。目前串行处理，按当前文档发布结果。
+- [`tea lsp`](../../coffee/lsp/README.md) 使用项目依赖和编译器前端，支持未保存文件、全文更新、诊断、顶层定义跳转和类型感知的实例补全。目前串行处理，按当前文档发布结果。
 - `tea build` 和 `tea run` 在项目校验通过后调用驱动，默认使用[原生增量缓存](../../coffee/driver/INCREMENTAL.md)。`tea jit` 另用 `.cir.inputs` 校验编译条件、源码候选和 CIR。未引用文件的变化也可能触发重建，扫描失败则禁用复用。缓存与输出目录应位于可信的本地环境，同一时间只由一个构建进程写入。
 - **远端运行状态未核实。** `cross`(安装 qemu-user、跑三个目标的门槛)和 `seed-aarch64`(`ubuntu-24.04-arm` 真机)是新写的,在 GitHub 上第一次运行之前未验证;本地只验证了它们调用的脚本。
 - [验收记录](../architecture/validation.md)列出本地工具链、标准库、三目标自举及此前全包与 Wine 的分轮验证结果。`CIM3` 校验 JIT 工具、目标、验证设置、运行模式和 CIR 内容。`tea prof --jit` 将映射保存在项目下并在采样后清理。

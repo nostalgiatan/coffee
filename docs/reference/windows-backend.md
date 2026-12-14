@@ -1,17 +1,42 @@
-# Windows 目标参考
+<a id="windows-目标参考"></a>
 
-`--target=x86_64-windows`（别名 `x86_64-windows-gnu`）复用 x86-64 指令选择，采用 Win64 调用约定和 COFF 目标文件。默认由 [Coffee PE 链接器](../../coffee/ld/src/pe.cf)把整编生成的单个 COFF 对象写为 PE32+ 控制台程序。默认对象名为 `prog.cf.o`，可执行文件名为 `a.exe`。加 `--no-cc` 强制内置链接。Linux 交叉构建可加 `--dynamic` 使用 MinGW-w64，其他外部库也需要外部链接器。Windows 目标拒绝 `--static`。
+# Windows target reference
 
-内置链接从 `main` 追踪引用，只解析可达代码使用的导入。支持指定的 MSVCRT、Kernel32、Shell32 及 [Winsock 2](../../library/std/src/platform/windows/ws2_32.cfc) 函数和 `cfjit.dll` 接口，写入导入表、IAT 和基址重定位。EXE 入口将标准输入输出和错误流设为二进制，保留 LF 与 Ctrl-Z 字节。暂不接收任意 COFF 文件、静态库或第三方 DLL，也不生成 SEH 展开信息。
+[简体中文](windows-backend.zh-CN.md)
+
+`--target=x86_64-windows` (alias `x86_64-windows-gnu`) reuses x86-64
+instruction selection with the Win64 calling convention and COFF objects.
+By default the [Coffee PE linker](../../coffee/ld/src/pe.cf) turns a single
+whole-program Coffee object into a PE32+ console executable. For `prog.cf`
+the default object name is `prog.cf.o`. The default executable is `a.exe`.
 
 ```bash
 coffee2 prog.cf --target=x86_64-windows --emit-obj -o prog.obj
 coffee2 prog.cf --target=x86_64-windows --no-cc -o prog.exe
 ```
 
-## Windows 宿主预览
+Use `--no-cc` to require the built-in linker. When cross-compiling on Linux,
+`--dynamic` selects MinGW-w64. Other external libraries require an external
+linker. The Windows target rejects `--static`.
 
-[工具包说明](../../coffee/platform/windows/README.md)包含 PowerShell 命令、导入列表和 C、Coffee 两个嵌入示例。Linux 上准备当前版本的 `coffee2` 和 MinGW-w64，在仓库根目录执行以下命令。构建无需 Wine，后两项验收需要 Wine 的默认 Z 盘映射和磁盘上的专用前缀。
+The built-in linker follows references from `main` and resolves imports only
+for reachable code. It writes the import table, import address table and base
+relocations for supported MSVCRT, Kernel32, Shell32, [Winsock 2](../../library/std/src/platform/windows/ws2_32.cfc)
+and `cfjit.dll` functions. The EXE entry sets all three standard streams to
+binary mode, preserving LF and Ctrl-Z bytes. The linker does not accept
+arbitrary COFF objects, static archives or third-party DLLs. It emits no
+structured exception handling (SEH) unwind data.
+
+<a id="windows-宿主预览"></a>
+
+## Windows host preview
+
+The [SDK guide](../../coffee/platform/windows/README.md) includes PowerShell
+examples, the runner's import list and both C and Coffee hosts. To assemble
+the SDK on Linux, start at the repository root with current `coffee2` and
+`tea` binaries and the MinGW-w64 cross tools. Use a fresh output directory.
+Only the checks after the build require Wine. Use its default Z: drive mapping
+and a dedicated prefix on disk.
 
 ```bash
 export PATH="$PWD/target/coffee-seed:$PATH"
@@ -20,61 +45,174 @@ coffee/platform/windows/build.sh target/win64
 (cd target/win64 && wine cmd /c smoke.cmd)
 coffee/platform/windows/tests/check.sh target/win64 target/win64-tests
 coffee/tea/windows/tests/check.sh target/win64 target/win64-tests
+coffee/tea/windows/tests/check-pack.sh target/win64 target/win64-tests
 coffee/platform/windows/tests/portable.sh target/win64 target/win64-tests
+apps/cfserver/tools/concurrent.sh target/win64-tests wine target/win64/cfserver.exe
 ```
 
-- **编译器**　`coffee2.exe` 使用 Windows 参数和文件适配层，默认输出 Win64 目标。默认生成 EXE，可选 `--emit-obj`、`--emit-flat` 或 `--emit-cir`。暂不支持增量编译和多进程编译。
-- **项目与编辑器**　[Tea](tea.md) 支持 `init`、`deps`、`fmt`、`lock`、`check`、`build`、`run`、`test` 和 `lsp`。[cflsp](../../coffee/lsp/README.md) 可由 Tea 传入本地依赖路径，也可直接接收 `-I` 目录。`tea.exe lsp --locked` 在启动诊断、定义跳转和补全服务前校验本地依赖。
-- **网络**　[cfserver](../../apps/cfserver/README.md) 通过 `std.net` 调用 Winsock 2，默认在 IPv4 回环地址提供 HTTP 健康检查和回显。内置 PE 链接器按需导入 `ws2_32.dll`，CIR 运行器的宿主函数范围保持原样。
-- **独立执行**　`cfjit.exe hello.cir` 在当前进程运行无参 `main`。它从系统目录加载 MSVCRT，按允许列表注册函数，拒绝未知导入。Linux 和 Windows 使用不同的 [CIR 标志](ir-object.md)。
-- **子进程执行**　`cfjit.exe --worker --timeout-ms=5000 plugin.cir price i64 price.txt 3 250` 启动单次子进程，成功后创建结果文件。可以区分退出、崩溃和超时，仅用于可信模块，不限制文件和网络访问。
-- **嵌入执行**　`cfjit.dll` 只接受宿主显式注册的外部符号。通过 [C 接口](../../coffee/jit/include/cfjit.h)或随包生成的 `cfjit.cfc` 调用。仅支持可信代码，模块出错可终止宿主。不导出 Linux 进程快照、worker 或沙盒接口。
-- **验收范围**　[实测记录](../architecture/validation.md)覆盖 Wine 下从源码到运行、两种宿主、中文路径和编译器自编译的 COFF 对照。尚未在 Windows 真机验证。
+- **Compiler.** `coffee2.exe` uses Windows argument and file adapters and
+  defaults to a Win64 EXE. Select `--emit-obj`, `--emit-flat` or `--emit-cir`
+  for other outputs. Incremental and multiprocess compilation are unavailable.
+- **Projects and editors.** [Tea](tea.md) supports `init`, `deps`, `fmt`,
+  `lock`, `pack`, `unpack`, `check`, `build`, `run`, `test` and `lsp`.
+  [cflsp](../../coffee/lsp/README.md) accepts local dependency paths from
+  Tea or explicit `-I` directories. `tea.exe lsp --locked` checks dependencies
+  before starting diagnostics, go to definition and completion.
+- **Networking.** The PE linker imports `ws2_32.dll` on demand for `std.net`.
+  This leaves the CIR runner's host function list unchanged.
+- **Standalone execution.** `cfjit.exe hello.cir` calls zero-argument `main`
+  in process. It loads MSVCRT from the system directory, registers allowed
+  functions and rejects unknown imports. Linux and Windows use different
+  [CIR flags](ir-object.md).
+- **Worker.** `cfjit.exe --worker --timeout-ms=5000 plugin.cir price i64 price.txt 3 250`
+  runs one call in a child and creates the result file on success. The caller
+  can distinguish exit, crash and timeout. Run trusted modules only. File and
+  network access remain unrestricted.
+- **Embedding.** `cfjit.dll` resolves only external symbols registered by the
+  host. Use the [C API](../../coffee/jit/include/cfjit.h) or the generated
+  `cfjit.cfc` in the SDK. A faulty module can terminate the host. The DLL
+  exports no Linux process snapshot, worker or sandbox API.
+- **Validation.** The [validation record](../architecture/validation.md)
+  covers earlier Wine runs from source to execution, both hosts, Chinese
+  paths and a comparison of self-compiled COFF objects. Native Windows
+  remains unverified.
 
-## 交付独立程序与宿主库
+<a id="非阻塞-tcp-与本地-http-服务"></a>
 
-[可构建的 C 宿主示例](../../coffee/ir/tools/winembed/README.md)使用相同的 Coffee 源码生成独立程序、DLL 和静态库。在仓库根目录执行以下命令，`coffee2` 和 MinGW-w64 交叉工具需要在 PATH 中。
+### Nonblocking TCP and local HTTP
+
+[cfserver](../../apps/cfserver/README.md) binds only to `127.0.0.1`, on port
+8080 by default. Use `--port 0` for a system-assigned port or `--once` for
+one connection. The default event loop handles
+up to **32 concurrent connections**. It stops polling the listener while all slots are busy.
+Each connection gets at most one response. Receiving a request and sending
+a response each have a five-second deadline. `GET /health` returns `ok`
+and `POST /echo` returns the request body. There is no TLS.
+
+The [Windows implementation](../../library/std/src/platform/windows/net_host.cf)
+of [`std.net`](../../library/std/src/net.cf) switches modes with `ioctlsocket`
+and waits for readiness with `WSAPoll`.
+
+- Call `set_nonblocking(True)` on the listener. `try_accept()` returns a
+  nonblocking stream or an empty stream with `fd == -1` if no peer is ready.
+- `poll` skips entries with `fd == -1`. Read (1), write (2) and error or
+  hangup (4) bits can coexist. A hung-up peer may have left data to read.
+- `try_read` raises error 11 when it would block. An empty string means EOF.
+  Advance the offset by the byte count from `try_write`. If it returns zero
+  with data left, wait for write readiness.
+- After `TcpStream.connect_nonblocking`, wait for write readiness or an error
+  and call `finish_connect()` once, even if the connection succeeded immediately.
+
+<a id="tea-源码归档"></a>
+
+### Tea source archives
+
+Run `tea.exe pack [--deps] --to FILE` at the project root. Extract with
+`tea.exe unpack ARCHIVE --to DIR`. Both commands require an existing parent
+and a new destination. See the [PowerShell example](../../coffee/platform/windows/README.md#pack-and-unpack-source).
+
+- [Default packing](../../coffee/tea/src/cmd_pack.cf) uses `coffee-pack 1 sha256`.
+  It preserves the original `coffee.toml` and `.cf` and `.cfc` files under
+  `src/`. Supply external dependencies separately.
+- [`--deps`](../../coffee/tea/src/pack_deps.cf) writes `coffee-pack 2 sha256`.
+  It bundles local build dependencies transitively under `vendor/<name>/`
+  and rewrites manifest paths. The build entry and include directories must
+  be under `src/`. Test dependencies are omitted.
+- Both formats omit top-level `tests/`, `coffee.lock` and native libraries.
+  Tea detects the format and checks SHA-256 and directory structure on unpack.
+  Windows rejects reserved device names and case collisions. The digest
+  detects corruption but cannot authenticate the publisher.
+
+<a id="交付独立程序与宿主库"></a>
+
+## Ship standalone programs and host libraries
+
+The [C host example](../../coffee/ir/tools/winembed/README.md) uses the same
+Coffee source for a standalone executable, a DLL and a static library.
+From the repository root with `coffee2` and MinGW-w64 cross tools on `PATH`,
+run the following command.
 
 ```bash
 bash coffee/ir/tools/winembed/build.sh windows target/win64
 ```
 
-`cf_embed.obj` 是 Win64 COFF 对象。`libcf_embed.a` 包含实现，`libcf_embed.dll.a` 是 DLL 的导入库。静态归档由 MinGW-w64 的 ar 创建，和驱动的 `--static` 选项用途不同。宿主可包含 [cf_embed.h](../../coffee/ir/tools/winembed/cf_embed.h)，链接其中一个库。
+`cf_embed.obj` is a Win64 COFF object. `libcf_embed.a` contains the
+implementation and `libcf_embed.dll.a` is the DLL import library. MinGW-w64
+`ar` creates the static archive independently of the driver's `--static`
+option. Include [cf_embed.h](../../coffee/ir/tools/winembed/cf_embed.h) and
+link either library. For hot replacement or loading CIR in an application,
+use `cfjit.dll` instead.
 
-2026-12-13，在 Linux x86-64 下用 Wine 执行三个 PE。独立程序输出 `Coffee on Win64: -17.25`，动态宿主和静态宿主各验证 1,024 组输入，三者退出码均为 0。检查导出表只有 `cf_dot3`、`cf_clamp_i64`，静态宿主不导入 Coffee DLL。对应 Linux ELF 共享库也通过同一 C 宿主。未验证 Windows 真机、MSVC 或 Windows ARM64。
+On 2026-12-13, all three PEs exited with code 0 under Wine on x86-64 Linux.
+The standalone program printed `Coffee on Win64: -17.25`. Each host checked
+1,024 inputs. The export table contained only `cf_dot3` and `cf_clamp_i64`.
+The static host imported no Coffee DLL. The same C host passed with the
+Linux ELF shared library. Native Windows, MSVC and Windows ARM64 were untested.
 
-此示例将预编译的函数放入库中。需要热替换或在应用内加载 CIR 时使用上文的 `cfjit.dll`。
+<a id="条件选择验证"></a>
 
-## 条件选择验证
+## Conditional selection checks
 
-2026-12-13，`70cf7e496d95` 对 [i64 条件分支样例](../../coffee/ir/tests/test_x86_mask_select_run.cf)移除仅供 Linux 使用的失败打印后生成 Win64 对象。反汇编含 `cmove` 和 `cmovne`。MinGW-w64 链接的 PE 在 Wine 中对 4,096 组输入返回成功。Linux 上使用 Win64 调用约定也通过。191 个兼容样例和两档 ABI 专项的 COFF 分别与 `059bace` 一致，这轮没有重跑这些 PE 或 Windows 真机。
+On 2026-12-13, `70cf7e496d95` compiled the [i64 conditional branch example](../../coffee/ir/tests/test_x86_mask_select_run.cf)
+to Win64 after removing Linux-only failure printing. Disassembly showed
+`cmove` and `cmovne`. The MinGW-w64 PE passed 4,096 inputs under Wine. The
+Win64 calling convention also passed on Linux. COFF objects for 191
+compatibility cases and both ABI optimization levels matched `059bace`.
+That comparison did not rerun the PEs or test native Windows.
 
-## 不依赖 Wine 的组合检查
+<a id="不依赖-wine-的组合检查"></a>
 
-2026-12-13，基于 `dc27ead` 合入私有对象消除、四列融合和 Win64 入口修复。组合编译器通过 [test_coff.cf](../../coffee/ir/tests/test_coff.cf) 的 25 项检查。对 [pe.cf](../../coffee/ir/tools/winabi/pe.cf) 的 `-O2` COFF 反汇编确认，普通 `main` 保存并恢复了 rsi、rdi 和 xmm6 到 xmm15。仅检查退出码无法发现遗漏保存寄存器的问题。
+## Combined checks without Wine
 
-[calls.cf](../../coffee/ir/tools/a64progs/calls.cf) 在 `x86_64-linux-ms` 上输出 `476651289955841` 并返回 11。Windows 目标经 MinGW 交叉链接得到 x86-64 PE32+。本轮没有执行 PE。
+On 2026-12-13, a build based on `dc27ead` combined private object elimination,
+four-column fusion and the Win64 entry fix. It passed all 25 checks in
+[test_coff.cf](../../coffee/ir/tests/test_coff.cf). Disassembly of the `-O2`
+COFF object for [pe.cf](../../coffee/ir/tools/winabi/pe.cf) showed ordinary
+`main` saving and restoring rsi, rdi and xmm6 through xmm15. Checking the
+exit code alone would miss failures to preserve those registers.
 
-## 在 Linux 上跑 Win64 PE
+[calls.cf](../../coffee/ir/tools/a64progs/calls.cf) printed `476651289955841`
+and returned 11 on `x86_64-linux-ms`. MinGW cross-linking produced an
+x86-64 PE32+ for Windows. This check did not run the PE.
 
-2026-12-13，编译器 `875505394d1d` 的两档 PE 专项在 Wine 10.0 下均返回 73，输出与下表一致。两档专项与 191 个兼容程序的 COFF 对象分别与 `97624085ac5c` 逐字节相同。本轮未执行 191 个兼容 PE。
+<a id="在-linux-上跑-win64-pe"></a>
 
-2026-12-13，用自举编译器 `97624085ac5c` 复验。Wine 10.0 与 MinGW-w64 GCC 13-win32 下，`-O0`、`-O2` 两项专项均返回 73，另有 191 个程序通过退出码和输出检查。尚未在 Windows 真机验证。
+## Run Win64 PE files on Linux
 
-2026-12-13，在合入两项优化之前，Win64 独立副本用 `dc27ead` 的种子编译器和仅修复入口的编译器分别运行了下表测试。两轮结果相同。主机使用 Wine 10.0 和 MinGW-w64 GCC 13-win32。
+The following runs on 2026-12-13 used Wine 10.0.
 
-| 层次 | 验证结果 |
+- With `875505394d1d`, both focused cases returned 73 with the output below.
+  Their COFF objects and all 191 compatibility objects matched `97624085ac5c`
+  byte for byte. The 191 compatibility PEs were not rerun.
+- With bootstrapped compiler `97624085ac5c` and MinGW-w64 GCC 13-win32, both
+  focused cases returned 73 and all 191 programs passed output and exit checks.
+- Before the two optimizations landed, an isolated Win64 checkout ran the
+  following checks with the `dc27ead` seed and again with only the entry fix.
+  Both runs used MinGW-w64 GCC 13-win32 and gave identical results.
+
+| Check | Result |
 |---|---|
-| COFF 与交叉链接 | MinGW 成功链接。运行器在启动 Wine 前检查 MZ、PE 签名、AMD64 机器号和 PE32+ 魔数。 |
-| Wine 专项 | `ir/tools/winabi/pe.cf` 在 `-O0` 和 `-O2` 下均返回 73，输出严格等于 `win64 1.25 -7 3.50 9.75 12345678901`，无换行。 |
-| Wine 兼容性 | `compat/tests` 的 191 个字面量 `exits` 全部通过。逐个检查退出码低 8 位和合并的标准输出、错误输出。两例未捕获错误均返回 1 并写出 `[E1]: Error` 和 CRLF。 |
-| Windows 真机 | 未验证。Wine 结果不能说明原生 Windows 的栈保护、异常展开或调试器行为。 |
+| COFF and cross-linking | MinGW linked successfully. The runner checked MZ, the PE signature, AMD64 machine type and PE32+ magic before starting Wine. |
+| Focused Wine cases | `ir/tools/winabi/pe.cf` returned 73 at `-O0` and `-O2` and printed exactly `win64 1.25 -7 3.50 9.75 12345678901` without a newline. |
+| Compatibility under Wine | All 191 literal `exits` cases in `compat/tests` passed checks of the low eight exit bits and combined standard output and error. Two uncaught errors returned 1 and wrote `[E1]: Error` followed by CRLF. |
+| Native Windows | Untested. Wine does not establish native stack protection, unwinding or debugger behavior. |
 
-专项覆盖七个混合参数、两种浮点宽度、奇数个栈参数、隐藏返回指针、栈上传入元组、递归大帧、MSVCRT 变参和 64 位整数。它还检查了字符串拼接、正常返回和抛错时的析构次序（21、2143）、错误码和动态错误消息。析构次序只能证明这些回调按预期执行，未做堆泄漏检测。`-O0` 的 `big` 反汇编中每帧有 27 次逐页探测，`-O2` 优化掉了大元组。
+The focused test covers seven mixed arguments, both floating-point widths,
+an odd stack argument count, a hidden result pointer, a tuple on the stack,
+large recursive frames, MSVCRT variadic calls and 64-bit integers. It also
+checks string concatenation, destructor order on return and throw (21 and
+2143), error codes and dynamic messages. These callbacks do not establish
+leak freedom. Disassembly of `big` showed 27 page probes per frame at `-O0`.
+At `-O2` the optimizer removed the large tuple.
 
-### 复现
+<a id="复现"></a>
 
-从副本根目录运行，先让 `PATH` 指向种子工具，在磁盘上使用专属的空 `work`。只跑 `test_coff` 无需 Wine 或 MinGW。下列命令另行构建待测编译器，避免直接用种子验证后端改动。
+### Reproduce the checks
+
+Start at the checkout root with the seed tools on `PATH` and a dedicated
+empty `work` directory on disk. The commands build a separate compiler so
+the checks exercise the backend under test. Stop after `test_coff` for a
+local check requiring neither Wine nor MinGW.
 
 ```bash
 set -e
@@ -87,13 +225,17 @@ C="$TMPDIR/coffee2-winfix"
 "$C" ir/tests/test_coff.cf $I -j 1 --verify --no-cc -o "$TMPDIR/test_coff"
 "$TMPDIR/test_coff"
 "$C" ir/tools/winabi/pe.cf --target=x86_64-windows --emit-obj -O2 --verify -j 1 -o "$TMPDIR/pe.obj"
-# 可选，使用 MinGW 的 objdump 核对入口寄存器
+# Optional entry register check with MinGW objdump
 x86_64-w64-mingw32-objdump -d -j '.text$main' "$TMPDIR/pe.obj"
 "$C" ir/tools/wine_cases.cf -I driver/tools -I driver/src -I ld/src -I ir/src -I lexer/src \
     -j 1 --verify --no-cc -o "$TMPDIR/wine_cases"
 ```
 
-接着在同一个 shell 的 `coffee/` 中运行。需要 Linux procfs、`wine` 和 `x86_64-w64-mingw32-gcc`。先初始化专属前缀，让首次配置的诊断留在测试输出之外。禁用 Mono 和 Gecko 安装提示。
+Continue in `coffee/` in the same shell with Linux procfs and Wine. The
+current runner uses the compiler's default linker. Selecting MinGW-w64 for
+an individual cross-build requires `--dynamic`. Initialize a dedicated prefix
+first so setup messages stay out of test output. Disable prompts to install
+Mono and Gecko.
 
 ```bash
 export HOME="$TMPDIR/home" WINEPREFIX="$TMPDIR/wine"
@@ -103,49 +245,98 @@ wine cmd /c exit 0
 "$TMPDIR/wine_cases" "$TMPDIR/coffee2-winfix" --compat
 ```
 
-省略 `--compat` 只跑专项。工具复用 `cross_run.cf` 和 `cross_inputs.cf`，串行编译并逐个执行，每个子进程限时 120 秒。失败会返回非零并保留打印出的工作目录。兼容用例数量或输出变化时，同步更新 `wine_cases.cf` 中的计数和 `compat_output`。默认测试和 QEMU 工具均不调用 Wine。受限环境中 Wine 还可能需要独立映射系统运行目录。
+Omit `--compat` for just the focused cases. The runner reuses `cross_run.cf`
+and `cross_inputs.cf`, builds and runs cases serially and limits each child
+to 120 seconds. On failure it exits nonzero and keeps the printed working
+directory. Update the count and `compat_output` in `wine_cases.cf` when
+compatibility cases or expected output change. Default tests and QEMU tools
+do not invoke Wine. Restricted environments may need a separate mapping
+for system runtime directories.
 
-## 历史验证
+<a id="历史验证"></a>
 
-以下路径相对 `coffee/`。这些记录覆盖 Linux 上的 ABI 对照和交叉链接，未在 Windows 真机运行。
+## Earlier validation
 
-- 调用约定:`--target=x86_64-linux-ms` 是同一套 Win64 约定放进 ELF 对象,`--static` 链接时起始代码和 `cf_syscall` 也按 Win64。191 个 `compat` 的 `exits` 用例和 `a64progs/` 里的 11 个程序在 Linux 上直接运行(`ir/tools/winabi.py`),输出与 System V 版本逐字相同;和 gcc 的 `__attribute__((ms_abi))` 函数互相调用(`ir/tools/winabi/run.sh`)。
-- 对象格式:`ir/tests/test_coff.cf` 从字节读回头、节、符号、字符串表和重定位;`llvm-objdump`、`lld-link`、MinGW 的 `ld` 都接受生成的对象;编译器自己的 1583 个函数编成一个 COFF 对象,除了 `fork`、`clock_gettime` 这类 POSIX 函数,所有引用都能解析;191 个用例用 `winabi.py link` 全部链接成功。
+Paths here are relative to `coffee/`. These checks covered Linux ABI comparisons
+and cross-linking. They did not run on native Windows.
 
-## 调用约定(Win64)
+- **Calling convention.** `--target=x86_64-linux-ms` uses the Win64 convention
+  in ELF, including startup and `cf_syscall` for `--static`. Under Linux,
+  `ir/tools/winabi.py` ran 191 `compat` cases and 11 `a64progs/` examples
+  with output identical to System V. `ir/tools/winabi/run.sh` tested calls
+  in both directions with GCC `__attribute__((ms_abi))` functions.
+- **Objects.** `ir/tests/test_coff.cf` reads headers, sections, symbols,
+  strings and relocations from the bytes. `llvm-objdump`, `lld-link` and
+  MinGW `ld` accepted the objects. The compiler's 1,583 functions fit in one
+  COFF object. All references resolved except POSIX functions such as `fork`
+  and `clock_gettime`. `winabi.py link` linked all 191 cases.
 
-| | x86-64 System V | Win64 |
+<a id="调用约定win64"></a>
+
+## Win64 calling convention
+
+| Feature | x86-64 System V | Win64 |
 |---|---|---|
-| 整数、指针参数 | rdi, rsi, rdx, rcx, r8, r9 | rcx, rdx, r8, r9 |
-| 浮点参数 | xmm0 到 xmm7,与整数分开数 | xmm0 到 xmm3,**按位置**:第三个参数是 r8 或 xmm2,不管前两个是什么 |
-| 其余参数 | 栈,8 字节一个 | 栈,但调用者在栈参数**下面**留 32 字节影子空间 |
-| 返回聚合的隐藏指针 | rdi | rcx(占第一个位置) |
-| 变参调用 | `al` = 用到的 xmm 个数 | 前四个位置的浮点同时放进对应的整数寄存器 |
-| 被调用者保存 | rbx, rbp, r12 到 r15 | 另有 rsi, rdi, xmm6 到 xmm15 |
+| Integers and pointers | rdi, rsi, rdx, rcx, r8, r9 | rcx, rdx, r8, r9 |
+| Floating point | xmm0 through xmm7, counted separately | xmm0 through xmm3 **by position**. Argument three uses r8 or xmm2 regardless of earlier types. |
+| Remaining arguments | Eight-byte stack slots | Stack slots with 32 bytes of caller-reserved shadow space below them |
+| Hidden aggregate result pointer | rdi | rcx, consuming the first position |
+| Variadic calls | `al` holds the number of xmm registers used | Also copy floating-point values in the first four positions to the corresponding integer registers |
+| Callee saves | rbx, rbp, r12 through r15 | Additionally rsi, rdi and xmm6 through xmm15 |
 
-所有函数都用 Win64 参数位置。`gen_x86_fun.cf` 的 `g_win_entry` 让 **`main` 和导出的 `c def`** 额外保存 rsi、rdi 和 xmm6 到 xmm15。MinGW 的 C 运行库会调用普通 `main`，即使它没有 DLL 导出标记也得遵守这项约定。这些入口的序言多压两个寄存器，在帧底留 160 字节用 `movups` 存 xmm，尾声先还原再弹栈。内部函数沿用 Coffee 的调用者保存约定。`x86_64-linux-ms` 也使用这套 Win64 规则。
+All functions use Win64 argument positions. In `gen_x86_fun.cf`, `g_win_entry`
+makes **`main` and exported `c def` functions** preserve rsi, rdi and xmm6
+through xmm15. The MinGW C runtime calls ordinary `main` even without a DLL
+export. These prologues push two extra registers and reserve 160 bytes at the
+bottom of the frame for `movups` saves. The epilogue restores the vectors
+before popping registers. Internal functions use Coffee's caller-save
+convention. The same rules apply to `x86_64-linux-ms`.
 
-`target_x86.cf` 提供 `tg_win64()`、`tg_int_args()`、`tg_xmm_args()` 和 `tg_shadow()`。`gen.cf` 的 `int_reg(k)` 给出第 k 个位置的寄存器。`gen_x86_call.cf` 中的 `g_do_call` 先算每个参数的位置，再按 `g.al` 放置。
+`target_x86.cf` supplies `tg_win64()`, `tg_int_args()`, `tg_xmm_args()` and
+`tg_shadow()`. In `gen.cf`, `int_reg(k)` selects the register for position
+`k`. In `gen_x86_call.cf`, `g_do_call` computes positions before placing
+arguments according to `g.al`.
 
-每次调用后调用者栈上多出的 32 字节影子空间在调用后一起弹掉;栈参数个数为奇数时仍先垫 8 字节,调用点的 rsp 保持 16 对齐。写寄存器的掩码(`g_site_mask`)里 r8、r9 现在是第三、第四个参数。
+The caller reclaims shadow space with the stack arguments. An odd stack
+argument count needs eight bytes of padding to keep rsp 16-byte aligned at
+the call. The register write mask `g_site_mask` uses r8 and r9 for positions
+three and four. For allocations larger than a page, the prologue repeatedly
+executes `sub rsp, 4096` and reads `[rsp]`. The final allocation is at most
+4,096 bytes to avoid skipping a guard page.
 
-当剩余分配量超过一页时，序言逐页执行 `sub rsp, 4096` 并读 `[rsp]`，最后一次分配至多 4096 字节，避免跳过保护页。
+<a id="coff-对象irsrccoffcf"></a>
 
-## COFF 对象(`ir/src/coff.cf`)
+## COFF objects
 
-`write_coff(o, a)` 与 `write_elf` 吃同一份 `Obj` 和 `Asm`,每个函数一个节 `.text$<名字>`(名字超过 8 字节的节名放进字符串表,头里写 `/偏移`),所以 `--gc-sections` / `/opt:ref` 能丢掉没人引用的函数;`.rdata`(含全零的 256 字节块和字符串)、`.data`;符号表头两项是 `.rdata` 的节符号加辅助记录,之后是 `Obj` 里的符号,编号和 ELF 写法一致(`2 + k`),代码生成器的重定位里 `.rodata`(1)换成 0。加 `--pic` 时多一个 `.drectve`,列出 `c def` 的 `/EXPORT:`。
+In [coff.cf](../../coffee/ir/src/coff.cf), `write_coff(o, a)` takes the same
+`Obj` and `Asm` as `write_elf`. Each function gets a `.text$<name>` section
+so `--gc-sections` or `/opt:ref` can discard unused functions. Section names
+longer than eight bytes go in the string table with `/offset` in the header.
 
-| 代码生成器 | COFF |
+`.rdata` includes a 256-byte zero block and strings. Writable data goes in
+`.data`. The first two symbol records are the `.rdata` section symbol and
+its auxiliary record. Symbols from `Obj` follow in order at `2 + k`, as for
+ELF. Relocations map the generator's `.rodata` symbol 1 to 0. With `--pic`,
+`.drectve` lists `/EXPORT:` directives for exported `c def` functions.
+
+| Code generator | COFF |
 |---|---|
-| `R_X86_64_PLT32`、`R_X86_64_PC32` | `IMAGE_REL_AMD64_REL32`(4):COFF 把加数放在指令里,值是 ELF 加数加 4 |
-| `R_X86_64_32` | `IMAGE_REL_AMD64_ADDR32`(2) |
-| `R_X86_64_64` | `IMAGE_REL_AMD64_ADDR64`(1) |
+| `R_X86_64_PLT32`, `R_X86_64_PC32` | `IMAGE_REL_AMD64_REL32` (4). The instruction stores the ELF addend plus four. |
+| `R_X86_64_32` | `IMAGE_REL_AMD64_ADDR32` (2) |
+| `R_X86_64_64` | `IMAGE_REL_AMD64_ADDR64` (1) |
 
-一个函数的重定位超过 65534 个时用 `IMAGE_SCN_LNK_NRELOC_OVFL`。节数上限 65279。
+More than 65,534 relocations in one function require
+`IMAGE_SCN_LNK_NRELOC_OVFL`. The section limit is 65,279.
 
-## 还没有的
+<a id="还没有的"></a>
 
-- **展开信息**(`.pdata`、`.xdata`):没有它,异常(结构化异常、调试器的栈回溯)不能穿过生成的函数;普通运行不需要。xmm 保存区的展开码(`UWOP_SAVE_XMM128`)与帧指针一起用时的偏移基准需要在真的 Windows 上核对,所以没有凭记忆写。
-- 行表(`.cf_lines`)、DWARF。
-- **运行时**　尚无进程隔离、Windows 异常陷阱处理或可供 `--static` 使用的 Coffee 运行时。Tea 和 LSP 仍以 Linux 为宿主。
-- 沙盒模式(`--sandbox`)只有 Linux 的加载器。
+## Limitations
+
+- **Unwinding.** Without `.pdata` and `.xdata`, SEH and debugger stack walks
+  cannot reliably cross generated frames. Ordinary execution needs neither.
+  The offset base for `UWOP_SAVE_XMM128` with a frame pointer still needs
+  verification on native Windows.
+- **Debug information.** COFF output lacks `.cf_lines` and DWARF.
+- **Runtime.** The standalone worker can contain plugin exits and crashes.
+  Windows lacks exception traps and a Coffee runtime for `--static`.
+- **Sandbox.** Only the Linux loader supports `--sandbox`.

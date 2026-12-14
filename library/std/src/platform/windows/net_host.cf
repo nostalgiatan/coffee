@@ -1,4 +1,6 @@
-from ws2_32 import WSAStartup, WSACleanup, socket, bind, listen, accept, connect, getsockname, recv, send, setsockopt, closesocket of c
+from ws2_32 import WSAStartup, WSACleanup, WSAGetLastError, WSAPoll, socket, ioctlsocket of c
+from ws2_32 import bind, listen, accept, connect, getsockname, recv, send, getsockopt, setsockopt, closesocket of c
+from kernel32 import WaitForSingleObject of c
 
 # Each live SOCKET owns one startup reference, including accepted sockets
 # that can outlive their listener. Win64 WSADATA is 408 bytes, wVersion first.
@@ -45,19 +47,33 @@ def net_listen(fd: int, backlog: int) -> int:
         return -1
     return listen(fd, backlog)
 
+# Read the thread error before any cleanup or other Winsock call.
+def winsock_failure(connecting: bool) -> int:
+    let code = WSAGetLastError()
+    # WSAEWOULDBLOCK, or WSAEINPROGRESS / WSAEALREADY during connect.
+    if code == 10035 or (connecting and (code == 10036 or code == 10037)):
+        return -2
+    return -1
+
 def net_accept(fd: int) -> int:
-    if not winsock_start():
-        return -1
     let peer = accept(fd, 0 as object, 0 as object)
     if peer == -1:
-        WSACleanup()
+        return winsock_failure(False)
+    # The listener holds Winsock open until the peer has its own reference.
+    if not winsock_start():
+        closesocket(peer)
+        return -1
     return peer
 
 def net_connect(fd: int, ip: int, port: int) -> int:
+    if port == 0:
+        return -1
     let address = winsock_address(ip, port)
     if len(address) == 0:
         return -1
-    return connect(fd, buf_ptr(address), len(address))
+    if connect(fd, buf_ptr(address), len(address)) != 0:
+        return winsock_failure(True)
+    return 0
 
 def net_port(fd: int) -> int:
     let address = new_buf(u8, 16)
@@ -68,7 +84,7 @@ def net_port(fd: int) -> int:
 
 # Limit the request before narrowing it to Winsock's signed 32-bit length.
 def winsock_count(fd: int, data: object, n: int) -> int:
-    if fd == -1 or n < 0 or (n > 0 and int(data) == 0):
+    if fd == -1 or fd == -2 or n < 0 or (n > 0 and int(data) == 0):
         return -1
     if n > 1048576:
         return 1048576
@@ -78,13 +94,19 @@ def net_recv(fd: int, data: object, n: int) -> int:
     let count = winsock_count(fd, data, n)
     if count <= 0:
         return count
-    return recv(fd, data, count, 0)
+    let result = recv(fd, data, count, 0)
+    if result < 0:
+        return winsock_failure(False)
+    return result
 
 def net_send(fd: int, data: object, n: int) -> int:
     let count = winsock_count(fd, data, n)
     if count <= 0:
         return count
-    return send(fd, data, count, 0)
+    let result = send(fd, data, count, 0)
+    if result < 0:
+        return winsock_failure(False)
+    return result
 
 def net_timeout(fd: int, ms: int) -> int:
     if ms < 0 or ms > 0xffffffff:
@@ -96,6 +118,110 @@ def net_timeout(fd: int, ms: int) -> int:
     return setsockopt(fd, 0xffff, 0x1005, &value, 4)  # SO_SNDTIMEO
 
 def net_close(fd: int) -> void:
-    if fd != -1:
-        closesocket(fd)
+    if fd != -1 and fd != -2 and closesocket(fd) == 0:
         WSACleanup()
+
+def net_nonblock(fd: int, enabled: bool) -> int:
+    let mode: u32 = 0
+    if enabled:
+        mode = 1
+    return ioctlsocket(fd, i32(0x8004667e), &mut mode)  # FIONBIO
+
+def net_error(fd: int) -> int:
+    let error: i32 = -1
+    let size: i32 = 4
+    if getsockopt(fd, 0xffff, 0x1007, &mut error, &mut size) != 0 or size != 4 or error != 0:  # SO_ERROR
+        return -1
+    return 0
+
+# WSAPoll requires at least one valid socket. For an empty set, wait on
+# the current process pseudo-handle, which cannot signal while we run.
+def winsock_wait(rows: object, active: int, timeout_ms: int) -> int:
+    let left = timeout_ms
+    while True:
+        # WSAPoll takes a signed int. Never turn a long wait into INFINITE.
+        let ms = left
+        if ms > 2147483647:
+            ms = 2147483647
+        if active == 0:
+            if ms > 0 and WaitForSingleObject(-1, ms) != 258:  # WAIT_TIMEOUT
+                return -1
+        else:
+            let result = WSAPoll(rows, active, ms)
+            if result != 0:
+                return result
+        left -= ms
+        if left == 0:
+            return 0
+
+def net_poll(fds: &buf<int>, interests: &buf<int>, events: &mut buf<int>, count: int, timeout_ms: int) -> int:
+    if count < 0 or count > len(events) or count > 0xffffffff:
+        return -1
+    for i in 0..count:
+        events[i] = 0
+    if count > len(fds) or count > len(interests) or timeout_ms < 0:
+        return -1
+
+    # Win64 WSAPOLLFD is a SOCKET followed by two 16-bit fields and
+    # padding. Pack only live rows and scatter results in the same order.
+    let rows = new_buf(int, 2 * count)
+    let active = 0
+    let ready = 0
+    for i in 0..count:
+        let fd = fds[i]
+        if fd == -1:
+            continue
+        let interest = interests[i]
+        if interest < 1 or interest > 3:
+            return -1
+        # SO_TYPE detects stale sockets without consuming SO_ERROR. An
+        # invalid row must wake the caller even if all other rows are idle.
+        let kind: i32 = 0
+        let size: i32 = 4
+        let invalid = fd < 0
+        if not invalid and getsockopt(fd, 0xffff, 0x1008, &mut kind, &mut size) != 0:
+            let code = WSAGetLastError()
+            # Invalid handle, WSAENOTSOCK or no remaining startup reference.
+            if code != 6 and code != 10038 and code != 10093:
+                return -1
+            invalid = True
+        if invalid:
+            events[i] = 4
+            ready += 1
+            continue
+        let mask = 0
+        if (interest & 1) != 0:
+            mask = mask | 0x0100  # POLLRDNORM
+        if (interest & 2) != 0:
+            mask = mask | 0x0010  # POLLWRNORM
+        rows[active * 2] = fd
+        rows[active * 2 + 1] = mask
+        active += 1
+
+    let ms = timeout_ms
+    if ready > 0:
+        ms = 0
+    let result = winsock_wait(buf_ptr(rows), active, ms)
+    if result < 0:
+        return -1
+    if result == 0:
+        return ready
+    let row = 0
+    for i in 0..count:
+        if fds[i] == -1 or events[i] != 0:
+            continue
+        let flags = rows[row * 2 + 1] >> 16
+        row += 1
+        let mask = 0
+        if (flags & 0x0100) != 0:
+            mask = mask | 1
+        if (flags & 0x0010) != 0:
+            mask = mask | 2
+        # Keep readiness alongside POLLERR, POLLHUP or POLLNVAL. A peer
+        # may have sent data just before closing the connection.
+        if (flags & 7) != 0:
+            mask = mask | 4
+        events[i] = mask
+        if mask != 0:
+            ready += 1
+    return ready

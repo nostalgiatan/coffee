@@ -1,0 +1,129 @@
+from std import eprintln
+from std.net import TcpListener, TcpStream, poll
+from std.time import monotonic_ns
+from server import RequestBuffer
+
+# Bound the number of in-flight 1 MiB bodies. Stop polling the listener
+# while all slots are busy, leaving new connections in its backlog.
+let client_limit = 32
+let budget_ns = 5000000000
+
+class Slot:
+    stream: TcpStream
+    input: RequestBuffer
+    reply: str
+    offset: int
+    deadline: int
+
+    def empty() -> Slot:
+        return Slot(stream=TcpStream(fd=-1), input=RequestBuffer.new(), reply="", offset=0, deadline=0)
+
+    def start(mut self, take peer: TcpStream, now: int) -> void:
+        self.stream = take peer
+        self.deadline = now + budget_ns
+
+    def close(mut self) -> void:
+        self.stream.close()
+        self.input = RequestBuffer.new()
+        self.reply = ""
+        self.offset = 0
+        self.deadline = 0
+
+    def interest(self) -> int:
+        if len(self.reply) > 0:
+            return 2
+        return 1
+
+    def wait_ms(self, now: int) -> int:
+        if now >= self.deadline:
+            return 0
+        return (self.deadline - now + 999999) // 1000000
+
+    def receive(mut self, chunk: &str, now: int) -> void raises Error:
+        self.reply = self.input.receive(chunk)?
+        if len(self.reply) > 0:
+            # Release the request while a slow reader holds the response.
+            self.input = RequestBuffer.new()
+            self.deadline = now + budget_ns
+
+    def wrote(mut self, count: int, has_error: bool) -> bool raises Error:
+        if count == 0 and has_error:
+            raise Error(1, "connection closed during write")
+        self.offset += count
+        return self.offset == len(self.reply)
+
+    # Do at most one I/O operation per ready client per round. HUP can
+    # accompany queued bytes or EOF. Only a stalled error event is terminal.
+    def step(mut self, events: int, now: int) -> bool raises Error:
+        if now >= self.deadline:
+            if len(self.reply) == 0:
+                raise Error(1, "request timed out")
+            raise Error(1, "response timed out")
+        let has_error = (events & 4) != 0
+        if not has_error and (events & self.interest()) == 0:
+            return False
+        if len(self.reply) > 0:
+            let n = self.stream.try_write(&self.reply, self.offset)?
+            return self.wrote(n, has_error)?
+        try:
+            let chunk = self.stream.try_read(8192)
+            self.receive(&chunk, now)?
+        except Error as err:
+            if err.code != 11 or has_error:
+                raise err
+        return False
+
+def serve_connections(listener: TcpListener, once: bool) -> int raises Error:
+    let limit = client_limit
+    if once:
+        limit = 1
+    let slots = new_buf(Slot, limit)
+    let fds = new_buf(int, limit + 1)
+    let interests = new_buf(int, limit + 1)
+    let events = new_buf(int, limit + 1)
+    for i in 0..limit:
+        slots[i] = Slot.empty()
+    interests[limit] = 1
+    while True:
+        let now = monotonic_ns()?
+        let timeout = budget_ns // 1000000
+        let vacant = -1
+        for i in 0..limit:
+            fds[i] = slots[i].stream.fd
+            interests[i] = slots[i].interest()
+            if fds[i] == -1:
+                vacant = i
+            else:
+                let wait = slots[i].wait_ms(now)
+                if wait < timeout:
+                    timeout = wait
+        fds[limit] = -1
+        if vacant != -1:
+            fds[limit] = listener.fd
+        poll(&fds, &interests, &mut events, limit + 1, timeout)?
+
+        # Check deadlines even if poll timed out or only another peer woke it.
+        for i in 0..limit:
+            if fds[i] == -1:
+                continue
+            let tick = monotonic_ns()?
+            let status = 0
+            try:
+                if not slots[i].step(events[i], tick):
+                    continue
+            except Error as err:
+                eprintln(f"cfserver: {err.note}")
+                status = 1
+            slots[i].close()
+            if once:
+                return status
+
+        # Accept only into a previously empty slot, after consuming this
+        # poll snapshot. Never deliver stale events to a reused descriptor.
+        if vacant != -1 and events[limit] != 0:
+            let peer = listener.try_accept()?
+            if peer.fd != -1:
+                let accepted = monotonic_ns()?
+                slots[vacant].start(take peer, accepted)
+            elif (events[limit] & 4) != 0:
+                raise Error(1, "TCP listener failed")

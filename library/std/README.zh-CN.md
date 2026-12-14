@@ -1,0 +1,395 @@
+# Coffee 标准库
+
+[English](README.md) | 简体中文
+
+Linux 和 Windows x86-64 共用 `std.args`、`std.env`、`std.fs`、`std.io`、`std.process`、`std.time`、`std.net`、`std.http` 和 `std.encoding` 的公开接口。编译器依据输出目标把内部的 `std.platform.*` 定位到 [Linux](src/platform/linux/) 或 [Windows](src/platform/windows/) 目录。请保留标准库的子目录。Windows 说明适用于内置 PE 链接生成的程序，JIT 可用的宿主函数更少。
+
+## TCP 和 HTTP
+
+[std.net](src/net.cf) 提供阻塞和非阻塞两种 IPv4 TCP 接口。传入点分十进制地址，域名、前导零和 IPv6 地址会被拒绝。Linux 通过 `/proc/self/exe` 识别 x86-64、AArch64 或 RV64 后发起系统调用。Windows 使用 Winsock 2。套接字在离开作用域时自动关闭，调用失败可用 `raises Error` 和 `?` 传播。
+
+### 阻塞 TCP
+
+下面的函数接受一个连接，只回显第一次读取的字节。
+
+```coffee
+from std.net import TcpListener
+
+def echo_once() -> void raises Error:
+    listener = TcpListener.bind("127.0.0.1", 8080)?
+    with listener.accept()? as peer:
+        peer.set_timeout(5000)?
+        data = peer.read(4096)?
+        peer.write_all(&data)?
+```
+
+- `TcpListener.bind(host, 0)` 请求动态端口，`listener.port()?` 返回实际端口。客户端调用 `TcpStream.connect(host, port)?`。
+- `read(limit)?` 要求正数上限，最多读取 1 MiB，可能少于请求长度。空串表示对端正常关闭，超时或其他读取错误会抛错。`write_all(&data)?` 循环写入，失败前可能已写出部分数据。
+- `set_timeout(ms)?` 控制单次阻塞收发，0 表示无限等待。它不限制连接和接受连接，也不保证整个消息在给定时间内完成。
+
+### 非阻塞 TCP
+
+监听器和已连接的流都可用 `set_nonblocking(True)?` 切换到非阻塞模式，传 `False` 恢复阻塞。`try_*` 方法本身不切换调用方的模式，在阻塞套接字上仍可能等待。使用 `poll` 等待就绪，避免反复空转。捕获 `Error` 后查看 `err.code`。切换模式失败的错误码为 12。
+
+`poll(&fds, &interests, &mut events, count, timeout_ms)?` 接收三个 `buf<int>`。只处理前 `count` 行，`count` 须非负且不超过任一缓冲区的长度。超时按毫秒计，0 表示立即检查，负值无效。参数无效抛出错误码 1，底层轮询失败抛出 13。
+
+| 每行的值 | 含义 |
+|---|---|
+| `fds[i]` | 填入套接字的 `fd`，所有权仍归套接字。填 `-1` 跳过该行，忽略其关注位并将结果置零。 |
+| `interests[i]` | 1 等待可读或可接受连接，2 等待可写，3 同时关注两者。 |
+| `events[i]` | 成功时覆盖为位掩码。1 可读，2 可写，4 出错或挂断。4 可以单独出现，也可以与其他位并存。无事件时为 0，`count` 以外的元素保持原值。 |
+
+返回值是有事件的行数，同一行有多个事件也只计一次。超时无事件返回 0。除 `-1` 外，无效描述符可能触发标志 4。就绪状态可能在操作前失效。即使只有标志 4，也要尝试相应操作，才能读完缓冲数据、识别 EOF 或发现实际错误。
+
+- **连接。** `TcpStream.connect_nonblocking(host, port)?` 返回后，即使连接立即成功，也要先等待可写或异常（`(events[i] & 6) != 0`），再调用一次 `client.finish_connect()?`。超时不能当作连接成功。连接失败可在发起时或完成时报告错误码 3。完成检查会取走套接字上待处理的错误。检查失败会关闭流，重试需新建连接。
+- **接受。** 先把监听器设为非阻塞。`listener.try_accept()?` 成功时返回非阻塞流，暂无连接时返回 `fd == -1` 的空流，稍后再等。接受失败的错误码为 10。
+- **读取。** `peer.try_read(limit)` 只接收一次，每次最多 1 MiB。`limit` 小于等于 0 时报错，错误码为 1。暂时无数据抛出错误码 11，等待可读后重试。空串只表示 EOF，其他读取失败为 4。
+- **写入。** `client.try_write(&data, offset)?` 从字节偏移量开始尝试发送一次，最多 1 MiB，返回实际发送的字节数。用返回值推进偏移量。流打开且偏移量等于 `len(data)` 时返回 0，仍有数据却返回 0 时等待可写后重试。偏移量越界报 1，流已关闭或写入失败报 5。`write_all` 无法继续写入时也报 5。
+- **关闭。** 监听器和流的 `close()` 将 `fd` 置为 `-1`，重复关闭或随后析构都不会再次关闭旧描述符。若保存了 `fd` 的副本，请在系统复用描述符前将其从轮询表移除。
+
+### 回环示例
+
+把下面的程序保存为仓库根目录的 `loopback.cf`，在允许本机回环的 Linux 上运行。它请求动态端口，发送 `OK` 和一个换行符，关闭发送端，再逐字节读到 EOF。预期输出一行 `OK`，退出码为 0。每次轮询最多等待 5 秒，整个程序可以经历多次轮询。
+
+```coffee
+from std.net import TcpListener, TcpStream, poll
+from std import eprintln
+
+def wait_for(fd: int, interest: int) -> void raises Error:
+    let fds = new_buf(int, 1)
+    let interests = new_buf(int, 1)
+    let events = new_buf(int, 1)
+    fds[0] = fd
+    interests[0] = interest
+    let n = poll(&fds, &interests, &mut events, 1, 5000)?
+    if n == 0 or (events[0] & (interest | 4)) == 0:
+        raise Error(20, "socket not ready")
+
+def loopback() -> void raises Error:
+    let listener = TcpListener.bind("127.0.0.1", 0)?
+    listener.set_nonblocking(True)?
+    let client = TcpStream.connect_nonblocking("127.0.0.1", listener.port()?)?
+    wait_for(client.fd, 2)?
+    client.finish_connect()?
+
+    while True:
+        wait_for(listener.fd, 1)?
+        let peer = listener.try_accept()?
+        if peer.fd == -1:
+            continue
+        let data = "OK\n"
+        let offset = 0
+        while offset < len(data):
+            wait_for(client.fd, 2)?
+            offset += client.try_write(&data, offset)?
+        client.close()
+
+        while True:
+            wait_for(peer.fd, 1)?
+            try:
+                let chunk = peer.try_read(1)
+                if len(chunk) == 0:
+                    return
+                print(chunk)
+            except Error as err:
+                if err.code != 11:
+                    raise err
+
+def main() -> int:
+    try:
+        loopback()
+        return 0
+    except Error as err:
+        eprintln(clone err.note)
+        return 1
+```
+
+```sh
+mkdir -p target
+coffee2 loopback.cf -j 1 --verify --static -o target/loopback
+target/loopback
+```
+
+### HTTP
+
+[std.http](src/http.cf) 解析 HTTP/1.1 请求并构造关闭连接的响应。请求行和头部共限 16 KiB，正文限 1 MiB。要求 CRLF、以 `/` 开头的请求目标和唯一有效的 Host。正文按字节计数。拒绝重复 Content-Length、Transfer-Encoding 及非法控制字符。未提供 TLS、分块传输或连接复用。
+
+| 调用 | 结果 |
+|---|---|
+| `expected_size(&bytes)?` | 头部未收齐返回 -1，否则给出整个请求所需的字节数 |
+| `request_size(&bytes)?` | 消息未收齐返回 -1，否则给出第一个完整请求的长度 |
+| `parse_request(&bytes)?` | 只接受一个完整请求，返回 `method`、`target` 和原始 `body` |
+| `response(status, content_type, &body)?` | 返回含长度和 `Connection: close` 的响应，支持 200、400、404、405、413、431、500 |
+
+[cfserver](../../apps/cfserver/README.zh-CN.md) 展示如何限制接收时间、拼接分片并处理二进制正文。[阻塞 TCP 测试](tests/test_net.cf)和 `tests/test_net_async.cf` 需要允许本机回环连接。后者覆盖写入背压、连接被拒和发送端关闭后读完缓冲数据等情况。[HTTP 测试](tests/test_http.cf) 无需联网。运行命令见[定向测试](#定向测试)。
+
+## 时间、环境和编码
+
+| 模块 | 用法 |
+|---|---|
+| [std.time](src/time.cf) | `monotonic_ns()?` 读单调时钟，用两次读数的差计时。`unix_ms()?` 读自 1970 年 UTC 起的毫秒，系统对时可改变它。 |
+| [std.env](src/env.cf) | `env_or("MODE", "dev")?` 在变量缺失时返回默认值，保留空值。名称不能为空或含 NUL、等号。Linux 读取进程启动环境，Windows 读取当前宽字符环境。 |
+| [std.encoding](src/encoding.cf) | `hex_encode(&data)`、`base64_encode(&data)` 处理任意字节，包括 NUL。`hex_decode(&text)?`、`base64_decode(&text)?` 按长度、字符和填充检查输入。十六进制输出小写，Base64 使用标准字母表和规范填充。 |
+
+## 导入与运行
+
+从仓库根目录运行 `coffee2` 时，`from std import ...` 查找 `library/std/src/std.cf`，`from std.fs import ...` 查找同目录的 `fs.cf`，其他子模块同理。在别处运行时加 `-I <仓库>/library` 或 `-I <仓库>/library/std/src`。编译器按顺序优先查找各个 `-I`，最后尝试当前工作目录下的 `library/std/src`。入口旁的普通 `fs.cf` 不会替代 `std.fs`。
+
+- 在文件顶层用一行导入所需名字，例如 `from std import println as line, eprintln`。绑定只在当前文件生效。使用 `from std.numbers import *` 可直接调用 `format_int(42)`。使用 `import std.strings as strings` 则通过 `strings.trim(&text)` 访问函数。
+- 未绑定的直接调用 `print("hello")` 会自动引入标准库的 `print`。同名声明和显式绑定优先。单独引用函数值、调用 `println` 等都需要显式导入。
+- `from ... import ... of c` 专用于 C 导入，如 `from libc import exit of c`。在 tea 项目中用 `[build]` 或 `[test]` 的 `include` 配置查找目录。详见[模块导入规则](../../SYNTAX.zh-CN.md#模块导入)。
+
+可直接编译[配置示例](examples/config.cf)，它读取当前目录的 `config.json`，接受 `{"host":"coffee","port":4096}`，失败时打印错误并使用 `localhost:8080`。
+
+下面的变体读取嵌套对象。输入 `{"server":{"host":"localhost","port":8080}}` 时输出 `localhost:8080`。文件在离开 `with` 时关闭，返回的字符串可继续用于解码。
+
+```coffee
+from std.fs import File
+from std.json import Json
+from std import eprintln
+
+class Endpoint:
+    host: str
+    port: int
+
+class Config:
+    server: Endpoint
+
+def read_text(path: str) -> str raises Error:
+    with File.open(path)? as file:
+        return file.read()?
+
+def load(path: str) -> Config raises Error:
+    let text = read_text(path)?
+    return Json.parse<Config>(text)?
+
+def main() -> int:
+    try:
+        let config = load("config.json")
+        print(f"{config.server.host}:{config.server.port}\n")
+        return 0
+    except Error as err:
+        eprintln(clone err.note)
+        return 1
+```
+
+## 文件和输入输出
+
+### 读取
+
+`from std.fs import File` 提供只读文件。以下接口按描述符的所有权选择。
+
+| 接口 | 读取和关闭行为 |
+| --- | --- |
+| `File.open(path: str) -> File raises Error`、`file.read() -> str raises Error` | 文件对象独占描述符。`read(self)` 从当前位置读到 EOF，偏移随读取推进，文件未变化时再次读取返回空串。析构只尝试关闭一次，忽略关闭错误，保留原读取错误。不要手动关闭 `file.fd`。 |
+| `std.fs` 的 `read_file(&path) -> str raises Error` | 一次打开、读取并关闭。读取失败时将路径补入原错误的 `note` 并重新抛出。读取成功但关闭失败时报告 `IoCode.Close`。 |
+| `std.io` 的 `read_all_fd(fd)`、`read_stdin()` | 均为 `-> str raises Error`。从给定描述符或标准输入读到 EOF，无论成功失败都由调用方保留描述符。 |
+
+以上读取都返回独立字符串，空文件返回空串，失败时丢弃部分结果。输入需要能完整放入内存。
+
+### 流式逐行读取
+
+大文件和管道可用 `std.fs.LineReader`。下面的函数每次读取一行，保留空行，遇到超长行时向调用方传播错误。
+
+```coffee
+from std.fs import File, LineReader
+from std import println
+
+def read_log(path: str) -> void raises Error:
+    with File.open(path)? as file:
+        let lines = LineReader.from_fd(file.fd, 65536)?
+        while lines.next()?:
+            println(f"{lines.number} {lines.text()}")
+```
+
+- `LineReader.from_fd(fd, limit)` 用 8 KiB 缓冲区预读。描述符仍归调用方所有，读取期间应保持打开并避免交错读取。提前丢弃读取器会丢失已预读但尚未处理的字节。标准输入用 `fd = 0`。
+- `next()` 读到一行返回 `True`，到达末尾返回 `False`。`number` 从 1 开始计数，`text()` 返回独立字符串。换行规则与 [split_lines](#按行读取与字符串映射) 一致，LF 和 CRLF 不计入字节上限。单独的 CR 属于内容。
+- `limit` 为 0 时只接受空行。负数上限和读失败报告 `IoCode.Read`，读失败后读取器停止。超过上限时，读取器跳过整行、递增行号并抛出 `IoCode.LineTooLong`，捕获后可以继续调用 `next()`。
+
+从仓库根目录运行 [JSONL 筛选示例](examples/jsonl_filter.cf)。示例默认只输出 `keep` 为布尔值 `true` 的行，下面的输出为 `2 {"keep":true,"id":7}`。
+
+```sh
+mkdir -p target
+coffee2 library/std/examples/jsonl_filter.cf -j 1 --static -o target/jsonl-filter
+printf '%s\n' '{"keep":false}' '{"keep":true,"id":7}' | target/jsonl-filter
+printf '%s\n' '{"有效":true,"id":3}' | target/jsonl-filter --field 有效
+printf '%s\n' '{"价":-150e-2}' '{"价":"-1.5"}' | target/jsonl-filter --field 价 --equals -1.5
+printf '%s\n' '{"state":"ok"}' | target/jsonl-filter --field state --equals '"ok"'
+target/jsonl-filter --help
+```
+
+`--field NAME` 选择顶层字段，`--equals JSON` 按[标量类型和值](JSON.md#标量比较)比较。第三条管道仅输出数字所在的第一行。字符串值需保留 JSON 双引号。省略 `--equals` 时，所选字段必须是布尔值。参数错误返回 64。示例将缺字段、格式错误和超过 65,536 字节的行报告到标准错误，随后继续处理。仅有坏行时退出 0，读取失败退出 2。`write_line_fd` 报告输出失败时，示例打印行号并退出 3。
+
+### 写入与追加
+
+一次写完时用 `std.fs` 的 `write_file(&path, &data)`（截断或创建）或 `append_file(&path, &data)`（追加或创建）。两者均为 `-> void raises Error`，只关闭一次。写入和关闭同时失败时保留写入错误。
+
+分次写入时用 `FileWriter` 独占一个只写描述符。下面的函数把两段数据用一个零字节隔开，在返回前检查关闭结果。
+
+```coffee
+from std.fs import FileWriter
+
+def write_parts(path: str, first: &str, second: &str) -> void raises Error:
+    with FileWriter.create(path)? as writer:
+        writer.write(first)?
+        writer.write("\0")?
+        writer.write(second)?
+        writer.close()?
+```
+
+- `FileWriter.create(path: str)` 在打开时截断已有文件。改用 `FileWriter.append(path: str)` 可保留原内容，每次底层写入都追加到当时的文件末尾。两者均为 `-> FileWriter raises Error`，文件不存在时创建。文件接口拒绝含 NUL 的路径，Linux 新文件权限为 0666 再应用 umask。Windows 使用 UTF-16 路径、二进制模式和不可继承的文件描述符，区分追加、截断和独占创建。
+- `writer.write(data: &str) -> void raises Error` 借用数据，按字节长度写入，保留 NUL。空串可写。遇到短写会继续写剩余字节，出错或无进展时报告 `IoCode.Write`。文件可能已写入部分数据，重试整个参数可能产生重复内容。
+- `writer.close() -> void raises Error` 需要可写借用。首次调用即使报告 `IoCode.Close` 也会将资源标为已关闭。再次关闭无操作，之后写入任何数据（包括空串）都报告 `IoCode.Write`。不要手动关闭或改写 `writer.fd`。
+- 正常离开 `with`、提前返回或传播错误时，析构只关闭仍打开的描述符，忽略关闭错误，保留正在传播的错误。需要检查关闭结果时，在成功路径上显式调用 `writer.close()?`。关闭成功不保证数据已落盘，分次写入也不保证整体原子性。
+
+### 描述符与错误
+
+- `std.io` 的 `write_all_fd(fd, &text)` 处理短写并返回是否写完。描述符由调用方关闭。读写遇到底层错误即失败，不区分 errno，不保证原子替换或落盘。
+- `std.io` 的 `write_line_fd(fd: int, text: str) -> void raises Error` 借用字符串，先写原文，再写一个 LF，无需为换行复制全文。保留 NUL 和原有换行，空串也输出一个 LF。任一步写失败都会抛出 `IoCode.Write`，描述符仍由调用方持有。出错时可能已写入前缀，多方同时写同一描述符时不保证行完整。
+- `std` 的 `print`、`println` 写标准输出，`eprint`、`eprintln` 写标准错误。`std.io` 的 `write_fd(fd, text)` 写指定描述符。这些函数按完整字节长度输出，忽略写错误。可用 `from std import exit` 导入 `exit(code)` 退出程序。
+
+用 `from std.io import IoCode` 引入错误分类。`err.code` 对应 `int(IoCode.Open)`（1）、`int(IoCode.Read)`（2）、`int(IoCode.Write)`（3）、`int(IoCode.Close)`（4）或 `int(IoCode.LineTooLong)`（5）。`err.note` 给出操作和路径或描述符。路径含 NUL 或写入资源已关闭时只报告原因。
+
+## JSON 对象与数组
+
+`Json.parse<Config>(text)` 由 `coffee2` 驱动生成解码函数。只需导入 `Json`，也可用 `from std.json import Json as Codec` 后调用 `Codec.parse<Config>(text)`。指定一个显式目标类型和一个文本实参。实参只求值一次，字段按声明顺序读取，失败时抛出读取器的原始 `Error`。
+
+- 支持有字段的顶层普通类、具体泛型类和数组作为根、字段或数组元素。字段和元素还可为 `str`、`int`、`float` 或 `bool`。例如 `Json.parse<buf<Endpoint>>(text)?` 读取端点列表，`Json.parse<[int; 2]>(text)?` 要求恰好两个整数。定长数组长度须为正十进制整数字面量，长度和存储字节数须能用有符号 64 位整数表示。借用切片 `[T]` 不能持有结果。
+- 递归模型的每个环都须经过变长数组。例如 `Tree<T>` 的 `children: buf<Tree<T>>` 用 `[]` 表示叶子。必填对象或定长数组单独形成的环、无限增长的泛型实例化均被拒绝。不能解码空类、带析构方法的类、继承、接口、紧凑类、引用、枚举、用户类型别名或定宽数值。
+- 读取单个字段可从 `std.json` 导入 `json_field_str`、`json_field_int`、`json_field_float`、`json_field_bool`、`json_field_object` 或 `json_field_array`。它们借用文本和键，只查询直接成员。容器读取器返回独立的 JSON 原文。用 `let items = json_array(&text, -1)?` 建立数组索引，再用 `items.item_str(0)?` 等方法按下标读取。
+- 每次查询都校验整个对象，读取长度为 N 的对象的 K 个字段需 O(K × N) 时间。所需字段必须存在且唯一，不能为 `null`。额外字段只校验语法，允许数组和 `null`。容器深度上限为 128，根对象计为第 1 层。
+- 无转义的键通过 UTF-8 校验后直接按原文字节比较，无需为每个键创建临时字符串。含转义的键按解码后的字节比较。返回的字符串始终拥有独立存储。
+- 从 `std.json` 导入 `JsonCode` 后可用 `err.code == int(JsonCode.Missing)` 判断缺键。其他分类为 `Syntax`、`Type`、`Range`、`Depth`、`Duplicate`。嵌套错误的字节偏移相对于当前对象。详见[字段读取与数值限制](JSON.md)和[编译器生成规则](../../coffee/driver/JSON_DECODE.md)。
+
+## 借用、转移与清理
+
+- 普通类参数 `x: T`、方法的 `self` 和共享引用 `&T` 都只读。通过它们不能写字段、修改缓冲区元素或调用 `mut self` 方法。修改接收者要声明 `mut self`，修改参数用 `mut x: T`。同一次调用不能同时共享和可写借用同一对象。
+- 对 `mut x: T` 形参可直接传可写位置，或显式传 `&mut value`，如 `parse_int(&text, value)` 和 `parse_int(&text, &mut value)`。显式可变引用类型写为 `&mut T`。`mut s: str` 可用 `s = "new"` 或 `s += "!"` 重绑字符串，`r: &mut str` 则用 `*r = "new"`。字符串字节不能按下标改写。
+- 借用保留调用方的所有权。不能对借入的对象执行 `del`、将它交给 `take` 参数或直接返回它的所有权。`take x: T` 接收所有权，调用后原值不可再用。需要保留可复制的原值时传入 `clone x`。
+- 非泛型类可定义 `def __drop__(self) -> void`。该方法不能带泛型参数，除接收者外无参数，不能抛错或手动调用。有析构方法的资源及包含它的聚合都不能 `clone`。普通局部资源可用 `del` 提前释放。正常离开作用域、提前返回或传播错误时，仍持有的资源按逆序清理。
+- `with ... as file` 将资源的生命周期限定在块内。可以借用它、返回 `file.read()?` 得到的独立字符串，但不能返回 `file` 或把它传给 `take` 参数。参见[资源契约测试](../../coffee/ir/tests/test_resource_contract.cf)。
+
+## 错误处理
+
+`raises E`、`except E as err` 和 `@catch` 处理函数的错误参数都只接受声明类型及其子类。调用按被调用函数声明的错误类型检查。例如 `File.open` 和 `Json.parse` 都声明 `raises Error`，需要用 `Error` 接收，不能只接收某个子类。不同模块的错误码可能重合，需区分来源时分开处理。
+
+每次只检查最近的一处处理器。类型不匹配会编译失败，不会继续寻找外层处理器。`try` 内可直接调用，写了 `?` 也不会跳过最近的处理器。`@catch(handler)` 的处理函数接收一个错误，不能抛错，返回类型须与被装饰函数相同。没有本地处理器时，在函数上声明兼容的 `raises E` 并在调用后写 `?` 向上传播。`main` 可以直接 `raise`，不能声明 `raises` 或用 `?` 向外传播。
+
+下面的 `number.cf` 读取文件中的十进制整数。`load_number` 传播文件错误，解析失败时主动抛错。`main` 在同一处处理参数、文件和解析错误。
+
+```coffee
+from std.args import read_args
+from std.fs import read_file
+from std.strings import trim
+from std.numbers import parse_int
+from std import println, eprintln
+
+def load_number(path: &str) -> int raises Error:
+    let input = read_file(path)?
+    let text = trim(&input)
+    let value = 0
+    if not parse_int(&text, value):
+        raise Error(10, "invalid integer")
+    return value
+
+def main() -> int:
+    try:
+        let argv = read_args()
+        if argv.length() != 2:
+            eprintln("usage: number FILE")
+            return 2
+        let path = argv.get(1)
+        let value = load_number(&path)
+        println(f"{value}")
+        return 0
+    except Error as err:
+        eprintln(clone err.note)
+        return 1
+```
+
+## 字符串与集合
+
+字符串按字节处理，保留内嵌 NUL。下标和区间端点都按字节计数，切片可能截断 UTF-8 字符。使用 `bytes_equal` 比较二进制内容。向返回类实例的函数传递局部字符串时，显式写 `&name`，例如 `split(&text, ",")`。
+
+| 模块 | API | 约定 |
+| --- | --- | --- |
+| `std.strings` | `str_slice(s, lo, hi)`、`trim(s)` | 切片复制半开区间，范围无效返回空串。trim 去掉两端的空格和字节 9–13。 |
+| `std.strings` | `find(s, part)`、`find_from(s, part, start)`、`contains`、`starts_with`、`ends_with`、`bytes_equal` | `find` 和 `find_from` 未找到或起点无效时返回 -1，其余函数返回布尔值。空串匹配任意有效起点，包括末尾。 |
+| `std.strings` | `split(s, sep)`、`join(&fields, sep)`、`replace(s, old, replacement)` | 从左到右匹配，保留首尾和连续分隔符产生的空字段。空分隔符返回单元素集合，空 old 保持原文。 |
+| `std.strings` | `StringBuilder.new()`、`append`、`append_byte`、`append_int`、`build`、`length`、`clear` | append 借用字符串，字节超出 0–255 返回 False。build 生成独立字符串，clear 保留容量。 |
+| `std.mem` | `IntBuf.new()`、`StrBuf.new()`、`push`、`get`、`pop`、`length`、`clear` | 越界读取或空集合弹出分别返回 0、空串。需要区分时先检查长度。IntBuf 另有 `set(i, x)`，越界返回 False。 |
+
+`StrBuf.push` 通过 `take s: str` 接收字符串所有权，要保留原值用 `words.push(clone text)`。get 和 pop 返回独立字符串。集合和构建器用 `clone` 深复制，`take` 转移。通过方法操作，勿单独改写内部缓冲区和长度。
+
+## 工具开发
+
+- `std.numbers` 的 `parse_int(&s, &mut value)` 接受可选正负号和至少一位十进制数字。空白、非法字节和超出有符号 64 位范围均返回 False，保持 value 原值。读取 value 要另起一条语句。`format_int(n)` 和 `format_hex(n)` 分别输出十进制和小写十六进制，负数保留负号。
+- `std.path` 的 `path_join(base, child)` 遇到绝对子路径时采用子路径。`basename` 和 `dirname` 忽略尾部斜杠，无父目录时 dirname 返回点号。`extension` 返回最后一段扩展名，不带点，单个前导点不算扩展名。用 `is_absolute` 判断是否以斜杠开头。`path_normalize` 合并斜杠并折叠 `.` 和 `..`，绝对路径止于根，相对路径保留无法消解的前导 `..`。空结果返回 `.` 或 `/`。这些操作都只分析字节，不解析符号链接。
+- `relative_path(base, target)` 把 base 当目录，如 `relative_path("/a/b", "/a/c")` 得到 `../c`。两者根类型不同或 base 有更多无法消解的前导 `..` 时，返回规范化的 target，此时不能保证拼回 base 得到原目标。见[路径测试](tests/test_path.cf)。
+- [`std.sha256`](src/sha256.cf) 的 `sha256(&data)` 返回 64 位小写十六进制字符串，计算全部输入字节，包括内嵌 NUL。见[边界和标准向量](tests/test_sha256.cf)。
+- `std.args` 的 `read_args() -> StrBuf raises Error` 通过 Linux `/proc/self/cmdline` 或 Windows `CommandLineToArgvW` 读取参数，返回含程序名的 StrBuf，读取失败传播原错误。`parse_cmdline(&raw)` 按 NUL 分隔，保留空参数。
+- `parse_options(&argv, ["--help"], ["--field"]) -> StrMap raises Error` 跳过程序名。第二个参数列出开关，第三个参数列出必须跟一个值的选项。用 `options.contains("--help")` 区分开关是否存在，用 `options.get_or("--field", "keep")` 取值或默认值。开关映射到空串，普通值保留原文。选项和值必须分开，值不能以 `-` 开头或仅含空白。未知参数、重复项、缺值和空值对应 `ArgCode.Unknown`、`Duplicate`、`MissingValue`、`EmptyValue`。见[参数测试](tests/test_args.cf)。
+- `parse_options_signed(&argv, ["--help"], ["--field", "--equals"], ["--equals"])` 允许第四个列表中的选项接收以负号和数字开头的值。数值合法性仍由调用方判断。
+
+### 执行子进程
+
+```coffee
+from std.process import Command
+
+def check_project() -> int raises Error:
+    let cmd = Command.new("tea")
+    cmd.arg("check")
+    return cmd.run()?
+```
+
+[Command](src/process.cf) 在 Windows 上使用 `CreateProcessW`，直接启动可执行程序，保留空参数和引号，关闭线程与进程句柄。启动失败返回 127。Linux 通过 `fork` 和 `execve` 同步执行程序，继承标准描述符和 `/proc/self/environ` 中的启动环境。名称含斜杠时直接使用该路径，否则按 `PATH` 搜索。每次 `arg` 添加一个完整参数，空串、空格、引号和中文原样传递，没有 shell 展开。程序名为空、参数含 NUL 或无法启动、等待子进程等情况会抛出 `Error`。子进程找不到可执行程序或执行失败时返回 127，被信号终止时返回 128 加信号编号。见[参数与退出码测试](tests/test_process.cf)。
+
+## 定向测试
+
+在 `library/std` 目录使用与源码匹配的 `coffee2` 和 `tea`。第一条命令运行 TCP 回环与 HTTP 测试，其余按需选择。自动生成的模型解码用例见[驱动测试](../../coffee/driver/JSON_DECODE.md#相关测试)。
+
+```sh
+tea test -j 1 tests/test_net.cf tests/test_net_async.cf tests/test_http.cf
+tea test -j 1 -I src tests/test_file.cf tests/test_fs.cf tests/test_file_writer*.cf tests/test_io.cf
+tea test -j 1 -I src tests/test_json*.cf tests/test_filter.cf
+tea test -j 1 tests/test_path.cf tests/test_process.cf tests/test_sha256.cf
+```
+
+写入测试在 Linux 上通过 `/dev/full` 触发写入错误。短写测试读取 `/proc/self/exe` 选择 x86-64、AArch64 或 RV64 的系统调用号，向非阻塞管道写入超过容量的数据，核对错误码和实际写入的前缀。
+
+## 按行读取与字符串映射
+
+`from std.strings import split_lines` 可将 `&str` 拆成独立的 `StrBuf`。
+`from std.fs import read_lines` 提供 `read_lines(path: &str) -> StrBuf raises Error`，
+先用 `read_file` 读取整个文件，保留原始打开、读取或关闭错误，再按同一规则拆分。
+
+- LF 和 CRLF 结束一行，单独的 CR 属于内容。保留行内空白、空行和 NUL。
+- 空输入得到 0 行，`"\n"` 得到 1 个空行，`"a\n\n"` 得到 `"a"` 和 `""`。
+  末行可以没有换行符。内存需同时容纳原文和拆出的行。
+
+`from std.maps import StrMap` 提供按字节比较的字符串哈希表。
+键和值均允许空串、中文及内嵌 NUL。写入时复制键和值，读取时返回独立字符串。
+下例可放在函数体内。
+
+```coffee
+let options = StrMap.new()
+options.put("port", "8080")
+let previous = options.get("port")
+let inserted = options.put("port", "4096")
+let host = options.get_or("host", "localhost")
+```
+
+此时 `previous` 为 `"8080"`，`inserted` 为 `False`，`host` 为 `"localhost"`。
+
+| 方法 | 行为 |
+| --- | --- |
+| `StrMap.new()`、`length()`、`clear()` | 创建空表、返回有效键数、清空并释放旧表。 |
+| `put(key: &str, value: &str) -> bool` | 插入新键返回 True，覆盖已有值返回 False。 |
+| `contains(key: &str) -> bool`、`remove(key: &str) -> bool` | 检查键是否存在，或删除键并返回删除前是否存在。 |
+| `get(key: &str) -> str`、`get_or(key: &str, fallback: &str) -> str` | 缺键时分别返回空串或指定默认值。已存空串不会触发默认值。 |
+| `keys() -> StrBuf` | 返回独立键列表，遍历顺序未指定。 |
+
+实现使用 32 位 FNV-1a 和线性探测，冲突集中时查找可能退化为线性扫描。
+请通过方法操作，勿改写内部字段。见[配置读取示例](../../coffee/tea/examples/local/settings/src/settings.cf)
+与[本地项目运行说明](../../coffee/tea/README.md#run-the-example)。
+在 `library/std` 运行 `tea test -j 1 tests/test_maps.cf tests/test_lines.cf` 可验收新增接口。

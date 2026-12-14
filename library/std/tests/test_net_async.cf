@@ -1,0 +1,235 @@
+from std.net import TcpListener, TcpStream, poll
+from std.platform.net_host import net_socket, net_bind, net_port, net_send
+from std.strings import str_matches_at
+from std import eprintln
+
+def rejects_poll(fds: &buf<int>, interests: &buf<int>, events: &mut buf<int>, count: int, ms: int) -> bool:
+    try:
+        let n = poll(fds, interests, events, count, ms)
+        return False
+    except Error as err:
+        return err.code == 1
+
+def check_poll(listener: TcpListener) -> bool raises Error:
+    let fds = new_buf(int, 2)
+    let interests = new_buf(int, 2)
+    let events = new_buf(int, 3)
+    fds[0] = listener.fd
+    fds[1] = -1
+    interests[0] = 1
+    for i in 0..3:
+        events[i] = 99
+    if not rejects_poll(&fds, &interests, &mut events, -1, 0):
+        return False
+    let short = new_buf(int, 1)
+    if not rejects_poll(&short, &interests, &mut events, 2, 0):
+        return False
+    if not rejects_poll(&fds, &short, &mut events, 2, 0):
+        return False
+    if not rejects_poll(&fds, &interests, &mut short, 2, 0):
+        return False
+    if not rejects_poll(&fds, &interests, &mut events, 1, -1):
+        return False
+    interests[0] = 4
+    if not rejects_poll(&fds, &interests, &mut events, 1, 0):
+        return False
+    if poll(&fds, &interests, &mut events, 0, 0)? != 0 or events[0] != 99:
+        return False
+    fds[0] = -1
+    if poll(&fds, &interests, &mut events, 2, 0)? != 0 or events[0] != 0 or events[1] != 0:
+        return False
+    fds[0] = listener.fd
+    interests[0] = 1
+    events[0] = 99
+    if poll(&fds, &interests, &mut events, 2, 5)? != 0:
+        return False
+    if events[0] != 0 or events[1] != 0 or events[2] != 99:
+        return False
+    # No intervening open can reuse this descriptor. Invalid is an event,
+    # unlike the explicitly ignored -1.
+    let other = TcpListener.bind("127.0.0.1", 0)?
+    fds[1] = other.fd
+    interests[1] = 3
+    other.close()
+    if poll(&fds, &interests, &mut events, 2, 0)? != 1:
+        return False
+    return events[0] == 0 and events[1] == 4 and events[2] == 99
+
+# A hangup may be the only notification for the last read or a failed connect.
+def wait_for(fd: int, interest: int) -> void raises Error:
+    let fds = new_buf(int, 1)
+    let interests = new_buf(int, 1)
+    let events = new_buf(int, 1)
+    fds[0] = fd
+    interests[0] = interest
+    let n = poll(&fds, &interests, &mut events, 1, 5000)?
+    if n != 1 or (events[0] & (interest | 4)) == 0:
+        raise Error(20, "missing socket readiness")
+
+def check_idle(listener: TcpListener) -> bool raises Error:
+    let empty = listener.try_accept()?
+    if empty.fd != -1:
+        return False
+    empty.close()
+    try:
+        let peer = listener.accept()
+        return False
+    except Error as err:
+        return err.code == 10
+
+def check_read(stream: TcpStream, limit: int, code: int) -> bool:
+    try:
+        let data = stream.try_read(limit)
+        return False
+    except Error as err:
+        return err.code == code
+
+def rejects_offset(stream: TcpStream, offset: int) -> bool:
+    try:
+        let n = stream.try_write("A", offset)
+        return False
+    except Error as err:
+        return err.code == 1
+
+# Count ready rows, including one requesting both directions. Ignore the
+# invalid interest outside the requested prefix and preserve its output.
+def check_ready_rows(client: TcpStream, peer: TcpStream, expected: int) -> bool raises Error:
+    let fds = new_buf(int, 4)
+    let interests = new_buf(int, 4)
+    let events = new_buf(int, 4)
+    fds[0] = client.fd
+    fds[1] = -1
+    fds[2] = peer.fd
+    fds[3] = peer.fd
+    interests[0] = 2
+    interests[2] = 3
+    events[1] = 99
+    events[3] = 99
+    let n = poll(&fds, &interests, &mut events, 3, 0)?
+    return n == 2 and events[0] == 2 and events[1] == 0 and events[2] == expected and events[3] == 99
+
+def check_exchange(listener: TcpListener) -> int raises Error:
+    let client = TcpStream.connect_nonblocking("127.0.0.1", listener.port()?)?
+    wait_for(client.fd, 2)?
+    client.finish_connect()?
+    wait_for(listener.fd, 1)?
+    let peer = listener.try_accept()?
+    if peer.fd == -1 or not check_idle(listener)?:
+        return 4
+    if not check_ready_rows(client, peer, 2)?:
+        return 5
+    if not check_read(peer, 1, 11) or not check_read(client, 1, 11):
+        return 6
+    if not check_read(peer, 0, 1) or not rejects_offset(client, -1) or not rejects_offset(client, 2):
+        return 7
+    peer.set_nonblocking(False)?
+    peer.set_nonblocking(True)?
+    let payload = "skipA\0咖啡B"
+    let offset = 4
+    while offset < len(payload):
+        wait_for(client.fd, 2)?
+        let n = client.try_write(&payload, offset)?
+        if n <= 0 or n > len(payload) - offset:
+            return 8
+        offset += n
+    if client.try_write(&payload, offset)? != 0:
+        return 9
+    wait_for(peer.fd, 1)?
+    if not check_ready_rows(client, peer, 3)?:
+        return 10
+    client.close()
+    let replacement = TcpListener.bind("127.0.0.1", 0)?
+    client.close()
+    if client.fd != -1 or not check_read(client, 1, 4):
+        return 11
+    del client
+    if replacement.port()? <= 0:
+        return 12
+    # Drain data after the sender closed, including split UTF-8 and a NUL.
+    let pos = 4
+    while pos < len(payload):
+        wait_for(peer.fd, 1)?
+        let data = peer.try_read(2)?
+        if len(data) == 0 or len(data) > 2 or not str_matches_at(&payload, &data, pos):
+            return 13
+        pos += len(data)
+    wait_for(peer.fd, 1)?
+    let eof = peer.try_read(1)?
+    if len(eof) != 0:
+        return 14
+    return 0
+
+# Keep the peer open without reading. Bound the number of sends without
+# depending on the exact size of either socket's queue or the first short send.
+def check_backpressure(listener: TcpListener) -> bool raises Error:
+    let client = TcpStream.connect("127.0.0.1", listener.port()?)?
+    client.set_nonblocking(True)?
+    wait_for(listener.fd, 1)?
+    with listener.try_accept()? as peer:
+        if peer.fd == -1:
+            return False
+        let block = str_alloc(1048577)
+        for i in 0..len(block):
+            str_put(block, i, 'A')
+        for attempt in 0..64:
+            let n = client.try_write(&block, 0)?
+            if n == 0:
+                return attempt > 0
+            if n < 0 or n > 1048576:
+                return False
+    return False
+
+# Hold a loopback port without listening, avoiding a race with other binders.
+# The refusal may be immediate or reported by SO_ERROR after polling.
+def check_refusal() -> bool raises Error:
+    let guard = TcpStream(fd=net_socket())
+    if guard.fd == -1 or net_bind(guard.fd, 0x7f000001, 0) != 0:
+        return False
+    # An unconnected send must report failure without delivering SIGPIPE.
+    if net_send(guard.fd, "X" as object, 1) != -1:
+        return False
+    let port = net_port(guard.fd)
+    try:
+        let client = TcpStream.connect_nonblocking("127.0.0.1", port)
+        wait_for(client.fd, 2)
+        try:
+            client.finish_connect()
+            return False
+        except Error as err:
+            return err.code == 3 and client.fd == -1
+    except Error as err:
+        return err.code == 3
+
+def check_async() -> int raises Error:
+    let listener = TcpListener.bind("127.0.0.1", 0)?
+    listener.set_nonblocking(True)?
+    if not check_poll(listener)?:
+        return 1
+    if not check_idle(listener)?:
+        return 2
+    let status = check_exchange(listener)?
+    if status != 0:
+        return status
+    if not check_backpressure(listener)?:
+        return 3
+    listener.set_nonblocking(False)?
+    listener.close()
+    # A new listener can take the old slot before repeated close and drop.
+    let replacement = TcpListener.bind("127.0.0.1", 0)?
+    listener.close()
+    if listener.fd != -1:
+        return 15
+    del listener
+    if replacement.port()? <= 0:
+        return 16
+    if not check_refusal()?:
+        return 17
+    return 0
+
+def unexpected_async(err: Error) -> int:
+    eprintln(err.note)
+    return 30 + err.code
+
+@catch(unexpected_async)
+def main() -> int:
+    return check_async()

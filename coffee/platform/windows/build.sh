@@ -15,7 +15,7 @@ export TMPDIR="$work" TMP="$work" TEMP="$work"
 "$R/tea/tools/build-win64.sh" "$C" "$work"
 "$R/lsp/tools/build-win64.sh" "$C" "$work"
 
-cp "$P/"{README.md,smoke.cmd,tests/hello.cf} "$work/"
+cp "$P/"{README.md,README.zh-CN.md,smoke.cmd,tests/hello.cf} "$work/"
 cp "$J/tests/win64/"{host.c,host.cfc,first.cf,second.cf,plugin.cf,coffee_host.cf} "$work/"
 (
     cd "$work"
@@ -32,4 +32,4 @@ mkdir -p "$out/library/std/src"
 # Tea locks all sources under src, including inactive platform modules.
 cp -R "$R/../library/std/src/." "$out/library/std/src/"
 cp "$R/../library/std/coffee.toml" "$out/library/std/"
-mv "$work/"{*.exe,cfjit.dll,cfjit.h,cfjit.cfc,libcfjit.dll.a,host.c,host.cfc,*.cf,*.cir,README.md,smoke.cmd} "$out/"
+mv "$work/"{*.exe,cfjit.dll,cfjit.h,cfjit.cfc,libcfjit.dll.a,host.c,host.cfc,*.cf,*.cir,README.md,README.zh-CN.md,smoke.cmd} "$out/"
