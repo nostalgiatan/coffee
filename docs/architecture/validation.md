@@ -23,7 +23,7 @@ RV64 programs under QEMU and compiled to Windows x86-64 executables.
 
 | Check | Scope |
 |---|---|
-| [Portable objects](../../coffee/driver/tools/portable-checks.sh) | Nine pairs linked independently on Linux with LLD. These checks cover x86-64 and ARM64 Mach-O, Windows ARM64 COFF, and x86-64, AArch64 and RV64 ELF for FreeBSD and freestanding hosts. |
+| [Portable objects](../../coffee/driver/tools/portable-checks.sh) | Nine pairs linked independently on Linux with LLD. The test selects Darwin and Windows via `ld.lld -flavor` so it also works without separate command aliases. These checks cover x86-64 and ARM64 Mach-O, Windows ARM64 COFF, and x86-64, AArch64 and RV64 ELF for FreeBSD and freestanding hosts. |
 | Native fixtures | The Linux x86-64 C host called the freestanding pair and exercised the POSIX clock and environment code with Linux libc. CI separately runs the C fixture on both Mac architectures and invokes a Coffee DLL from a Coffee executable on Windows ARM64. |
 | [WebAssembly](../../coffee/driver/tests/test_wasm.mjs) | Node loaded and ran standalone modules at `-O0` through `-O3` and a 131-function module. Four unsupported programs failed compilation. |
 | [Scalar ELF](scalar-objects.md) | Coffee and LLD each linked 12 combinations of CPU, input order and optimization level. All 24 QEMU runs returned 60. |

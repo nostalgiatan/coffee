@@ -25,13 +25,13 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
         *-macos)
             cpu=x86_64
             if [[ $target == aarch64-* ]]; then cpu=arm64; fi
-            ld64.lld -arch "$cpu" -dylib -platform_version macos 11 11 \
+            ld.lld -flavor darwin -arch "$cpu" -dylib -platform_version macos 11 11 \
                 -o "$out/$target.dylib" "${pair[@]}"
             ;;
         aarch64-windows)
-            lld-link /machine:arm64 /dll /noentry /export:score "/implib:$out/score.lib" "/out:$out/score.dll" "${pair[@]}"
+            ld.lld -flavor link /machine:arm64 /dll /noentry /export:score "/implib:$out/score.lib" "/out:$out/score.dll" "${pair[@]}"
             "$cc" "$src/check.cf" "${args[@]}" -o "$out/check.obj"
-            lld-link /machine:arm64 /nodefaultlib /subsystem:console /entry:check_score "/out:$out/check.exe" "$out/check.obj" "$out/score.lib"
+            ld.lld -flavor link /machine:arm64 /nodefaultlib /subsystem:console /entry:check_score "/out:$out/check.exe" "$out/check.obj" "$out/score.lib"
             ;;
         *)
             ld.lld -static -e score -o "$out/$target.elf" "${pair[@]}"
