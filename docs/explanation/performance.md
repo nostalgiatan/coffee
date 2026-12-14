@@ -1,5 +1,41 @@
 # Coffee 编译器性能实测
 
+## Sparse module rewrites · 2026-12-14
+
+The [driver](../../coffee/driver/src/module_binding.cf) stores just the replacement
+text. When the source buffer has room and no prefix moves left, it expands the
+source in place, starting at the end. Other inputs take one forward copy.
+Name lookup hashes source spans directly. Token windows reuse the existing
+tokens and include interpolation spans in the same pass.
+
+The static Linux x86-64 compiler is **1,552,816 bytes** (+720 bytes).
+Three single-process builds of the current source took 1.45, 1.44 and 1.45 s
+with peak RSS of 134,764 KiB (131.6 MiB). Successive generations matched.
+
+For the comparison below, both compilers built the same `c6c7000` checkout.
+We pinned both to CPU 7 with `taskset` and used `--static -j 1 --time`.
+Four pairs alternated order, each run using an independent cache and the
+same output path. We changed the return value of `usage()` from 2 to 3 and
+then restored it. Both versions rebuilt one object and reused 127. The
+output binaries matched byte for byte across compilers at all five steps.
+
+| Median | c6c7000 | New |
+|---|---:|---:|
+| Full build | 1.47 s | 1.455 s |
+| Cold incremental build | 2.025 s | 1.94 s |
+| Entry edit | 200 ms | 190 ms |
+| Restore | 200 ms | 195 ms |
+| Unchanged input, internal validation | 22 ms | 22 ms |
+| Flatten, full build | 105 ms | 91.5 ms |
+| Flatten, entry edit | 69.5 ms | 59 ms |
+| Rename, entry edit | 25 ms | 25 ms |
+
+The first four rows use GNU time with 10 ms resolution. The other rows use
+compiler timings, with flatten and rename included in wall time. The entry
+edit saved one clock tick per run. Full builds ranged from 1.46 to 1.53 s
+before and 1.45 to 1.59 s after, so the small median change is inconclusive.
+The 1 s full build and 100 ms single-edit goals remain open.
+
 ## 模块改名后复用记号 · 2026-12-14
 
 在同一份 `f5bc61d` 源码上交替运行旧种子与新版，Linux x86-64，`taskset -c 7`，默认优化，`--static -j 1 --time`。按旧新、新旧、旧新、新旧的顺序测 4 对。每轮独立缓存，所有阶段固定同一输出路径。用 `/usr/bin/time` 记录墙钟和峰值 RSS，墙钟分辨率 10 ms。表中取中位数，只有最后两项取编译器计时。

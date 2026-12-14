@@ -312,8 +312,7 @@ class ModuleScope:
         while find_in(&fl.out, 0, fl.out.n, &pattern) >= 0:
             self.prefix.put_byte('_')
             pattern = txt_str(&self.prefix)
-        # Leave space for prefixes when most input bytes are copied unchanged.
-        let out = Txt(b=new_buf(int, fl.out.n + fl.out.n // 4), n=0)
+        let out = new_txt()
         # Without interpolations the complete token table is already usable.
         # Indexed rewrites expand only the individual spans they visit.
         if not index.valid and parts.count == 0:
@@ -327,34 +326,29 @@ class ModuleScope:
             self.rewrite(fl, &parts, &mut out, &mut index)
         if fl.errs == 0:
             index.publish(fl)
-        fl.out = out
+        apply_bindings(fl, &out, &mut index.moves)
         if fl.errs == 0 and move_identifiers(&mut tk, &fl.out, &index.moves):
             lexed_len = fl.out.n
             return tk
         return new_tokens()
 
     def rewrite(self, fl: &mut Flat, tk: &Tokens, out: &mut Txt, index: &mut BindingIndex) -> void:
-        let pos = 0
         let locals = module_locals(self.names.cnt + 1)
         if not index.valid:
-            self.rewrite_range(fl, tk, out, &mut locals, &mut pos, -1, &mut index.data, &mut index.moves)
+            self.rewrite_range(fl, tk, out, &mut locals, -1, &mut index.data, &mut index.moves)
         else:
             let replay = index.offsets.n == fl.nseg and index.prefix_len == self.prefix.n
             put_offset(&mut index.data, self.prefix.n)
             for s in 0..fl.nseg:
                 if index.valid and replay and index.changed[fl.seg_unit[s]] == 0:
-                    index.replay(fl, s, out, &mut pos)
+                    index.replay(fl, s, out)
                     continue
                 let start = index.data.n
                 put_offset(&mut index.data, 0)
                 # The cuts include closing Dedents in the preceding span.
                 # Expand interpolations only in the spans we actually walk.
-                let parts = new_tokens_with_capacity(index.cuts[s + 1] - index.cuts[s])
-                for q in index.cuts[s]..index.cuts[s + 1]:
-                    parts.push(tk.kind[q], tk.start[q], tk.end[q], tk.line[q], tk.col[q])
-                    if tk.kind[q] == int(Tk.FStr):
-                        module_parts(&fl.out, tk, q, &mut parts)
-                self.rewrite_range(fl, &parts, out, &mut locals, &mut pos, fl.seg_byte[s], &mut index.data, &mut index.moves)
+                let parts = module_window(&fl.out, tk, index.cuts[s], index.cuts[s + 1])
+                self.rewrite_range(fl, &parts, out, &mut locals, fl.seg_byte[s], &mut index.data, &mut index.moves)
                 let bytes = index.data.n - start - 4
                 wr32(&mut index.data, start, bytes)
                 # Never skip over live local state. On a non-neutral
@@ -363,10 +357,8 @@ class ModuleScope:
                     index.valid = False
             if replay and index.valid:
                 fl.modules.rewrites_reused = index.reused
-        binding_append(out, &fl.out, pos, fl.out.n)
 
-    def rewrite_range(self, fl: &mut Flat, tk: &Tokens, out: &mut Txt, locals: &mut ModuleLocals, mut pos: int, base: int, edits: &mut Txt, moves: &mut Col) -> void:
-        let word = new_txt()
+    def rewrite_range(self, fl: &mut Flat, tk: &Tokens, out: &mut Txt, locals: &mut ModuleLocals, base: int, edits: &mut Txt, moves: &mut Col) -> void:
         let import_line = -1
         let q = -1
         while q + 1 < tk.count:
@@ -377,10 +369,7 @@ class ModuleScope:
                 import_line = tk.line[q]
             if tk.line[q] == import_line or not module_ident(k) or module_member(tk, q):
                 continue
-            word.clear()
-            for z in tk.start[q]..tk.end[q]:
-                word.put_byte(fl.out.b[z])
-            let id = self.names.find(&word)
+            let id = self.names.find_span(&fl.out, tk.start[q], tk.end[q])
             if id < 0:
                 continue
             let u = fl.unit_of_line(tk.line[q])
@@ -399,14 +388,12 @@ class ModuleScope:
                 if tk.kind_at(q + 1) != int(Tk.Dot) or not module_ident(tk.kind_at(q + 2)):
                     continue
                 q = q + 2
-                let member = slice(&fl.out, tk.start[q], tk.end[q])
-                orig = self.names.find(&member)
+                orig = self.names.find_span(&fl.out, tk.start[q], tk.end[q])
                 if dest >= 0 and self.defs.lookup(dest, orig) < 0:
-                    self.missing(fl, u, fl.src_of_line(tk.line[q]), dest, txt_str(&member))
+                    self.missing(fl, u, fl.src_of_line(tk.line[q]), dest, span_str(&fl.out, tk.start[q], tk.end[q]))
                     continue
             elif orig == id and not self.private_name(dest, orig):
                 continue
-            binding_append(out, &fl.out, pos, tk.start[first])
             let before = out.n
             # Keep source line counts for a qualified name split inside brackets.
             for z in tk.start[first]..tk.start[q]:
@@ -417,7 +404,7 @@ class ModuleScope:
                     out.put_byte(fl.out.b[z])
             else:
                 self.put_symbol(out, dest, orig)
-            pos = tk.end[q]
+            let pos = tk.end[q]
             binding_move(moves, tk.start[first], pos, out.n)
             if base >= 0:
                 put_offset(edits, tk.start[first] - base)
