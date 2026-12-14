@@ -2,18 +2,6 @@
 # by this protocol. All normal context and module mappings remain private.
 from libc import fork, _exit of c
 
-# The ABI returns the negated tag. Keep the order stable.
-enum JitCall:
-    Ok
-    Invalid
-    Entry
-    Load
-    Exit
-    Signal
-    System
-    Timeout
-    Rejected
-
 enum WorkerMode:
     Native
     Sandbox
@@ -29,82 +17,6 @@ def worker_tag() -> int:
 
 def worker_words() -> int:
     return 14
-
-def isolated_arg_limit() -> int:
-    return 8
-
-# call_addr lowers at most eight integer arguments. Walk the entire entry
-# parameter list, including any hidden error pointer, before discarding IR.
-def isolated_arity(lib: &Lib, n: int) -> int:
-    if lib.f_nb[n] <= 0 or (lib.f_ret[n] != int(Rp.I64) and lib.f_ret[n] != int(Rp.Void)):
-        return -1
-    let b = lib.f_b0[n]
-    let argc = lib.npar[b]
-    if argc < 0 or argc > isolated_arg_limit():
-        return -1
-    let p = lib.pfirst[b]
-    for i in 0..argc:
-        if p < 0 or p >= lib.f_ni[n]:
-            return -1
-        let at = lib.f_i0[n] + p
-        if lib.op[at] != int(Op.Param) or lib.rep[at] != int(Rp.I64):
-            return -1
-        p = lib.nx[at]
-    if p != -1:
-        return -1
-    return argc
-
-class EntryPin:
-    addr: int
-    mode: int
-
-# For a one-shot load, only accept a new export of that exact module.
-def find_entry(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int, pin: &mut EntryPin) -> bool:
-    let addr = c.ex.find(name)
-    if addr == 0:
-        return False
-    for id in 0..len(c.mods):
-        if len(c.mods[id]) == 0 or (module_id >= 0 and id != module_id):
-            continue
-        let m = &c.mods[id][0]
-        if m.retired:
-            continue
-        for k in 0..m.ne:
-            if m.exp_addr[k] == addr and m.exp_arity[k] == argc and m.exp_ret[k] == ret:
-                let w = name_txt(&m.arena, m.exp_name[k])
-                if w.same(name):
-                    pin.addr = addr
-                    pin.mode = m.exp_mode[k]
-                    return True
-    return False
-
-# Read only the arguments of the verified signature. The return register
-# has no defined value for a void entry and is discarded by the caller.
-def isolated_dispatch(addr: int, args: int, argc: int) -> int:
-    if argc == 0:
-        return call_addr(addr)
-    let a = peek64(args)
-    if argc == 1:
-        return call_addr(addr, a)
-    let b = peek64(args + 8)
-    if argc == 2:
-        return call_addr(addr, a, b)
-    let c = peek64(args + 16)
-    if argc == 3:
-        return call_addr(addr, a, b, c)
-    let d = peek64(args + 24)
-    if argc == 4:
-        return call_addr(addr, a, b, c, d)
-    let e = peek64(args + 32)
-    if argc == 5:
-        return call_addr(addr, a, b, c, d, e)
-    let f = peek64(args + 40)
-    if argc == 6:
-        return call_addr(addr, a, b, c, d, e, f)
-    let g = peek64(args + 48)
-    if argc == 7:
-        return call_addr(addr, a, b, c, d, e, f, g)
-    return call_addr(addr, a, b, c, d, e, f, g, peek64(args + 56))
 
 # The anonymous page starts zeroed. Offset 0 holds the completion marker,
 # offset 8 the full signed result and offset 16 a bounded load diagnostic.
@@ -132,78 +44,6 @@ def child_dispatch(slot: int, addr: int, args: object, argc: int, ret: int, page
     if ret == int(Rp.I64):
         poke64(page + 8, value)
     poke64(page, 1)
-
-def isolated_failure(kind: JitCall, err: object, errn: int, reason: &str) -> int:
-    put_err_lit(err, errn, reason)
-    return 0 - int(kind)
-
-def entry_mismatch(argc: int, is_void: bool, err: object, errn: int) -> int:
-    let reason = "no matching module entry ("
-    for i in 0..argc:
-        if i > 0:
-            reason += ", "
-        reason += "int"
-    if is_void:
-        reason += ") -> void"
-    else:
-        reason += ") -> int"
-    return isolated_failure(JitCall.Entry, err, errn, &reason)
-
-def check_call(slot: int, name: object, args: object, argc: int, missing_result: bool, err: object, errn: int) -> int:
-    if slot < 0 or missing_result or int(name) == 0 or peek8(name) == 0:
-        return isolated_failure(JitCall.Invalid, err, errn, "invalid context, name or result pointer")
-    if argc < 0 or argc > isolated_arg_limit() or (argc > 0 and int(args) == 0):
-        return isolated_failure(JitCall.Invalid, err, errn, "expected 0 to 8 integer arguments")
-    if ctxs[slot][0].exclusive:
-        return isolated_failure(JitCall.System, err, errn, "context is busy")
-    return 0
-
-# Trusted calls and isolated calls share signature checks and dispatch.
-# Hold the reservation across callbacks, never the registry mutex.
-def pin_entry(h: int, name: object, args: object, argc: int, ret: int, out: object, err: object, errn: int, pin: &mut EntryPin, pure: bool) -> int:
-    let guard = lock_registry()
-    let slot = ctx_slot(h)
-    let invalid = check_call(slot, name, args, argc, ret == int(Rp.I64) and int(out) == 0, err, errn)
-    if invalid != 0:
-        return invalid
-    let w = c_txt(name)
-    if not find_entry(&ctxs[slot][0], -1, &w, argc, ret, pin):
-        return entry_mismatch(argc, int(out) == 0, err, errn)
-    if pure and pin.mode != int(AccessMode.Pure):
-        return isolated_failure(JitCall.Entry, err, errn, "map requires a pure integer entry without callbacks")
-    if pin.mode != int(AccessMode.Exclusive):
-        ctxs[slot][0].readers += 1
-    elif ctxs[slot][0].readers > 0:
-        return isolated_failure(JitCall.System, err, errn, "context is busy")
-    else:
-        ctxs[slot][0].exclusive = True
-    return slot
-
-def invoke_trusted(h: int, name: object, args: object, argc: int, ret: int, out: object, err: object, errn: int) -> int:
-    let pin = EntryPin(addr=0, mode=0)
-    let slot = pin_entry(h, name, args, argc, ret, out, err, errn, &mut pin, False)
-    if slot < 0:
-        return slot
-    let value = isolated_dispatch(pin.addr, int(args), argc)
-    if ret == int(Rp.I64):
-        poke64(int(out), value)
-    if int(err) != 0 and errn > 0:
-        poke8(int(err), 0)
-    unpin_entry(slot, &pin)
-    return 0
-
-def unpin_entry(slot: int, pin: &EntryPin) -> void:
-    let guard = lock_registry()
-    if pin.mode != int(AccessMode.Exclusive):
-        ctxs[slot][0].readers -= 1
-    else:
-        ctxs[slot][0].exclusive = False
-
-c def cfjit_call_i64v(h: int, name: object, args: object, argc: int, out: object, err: object, errn: int) -> int:
-    return invoke_trusted(h, name, args, argc, int(Rp.I64), out, err, errn)
-
-c def cfjit_call_void(h: int, name: object, args: object, argc: int, err: object, errn: int) -> int:
-    return invoke_trusted(h, name, args, argc, int(Rp.Void), 0 as object, err, errn)
 
 def isolated_now_ns(ts: int) -> int:
     if syscall(sc_clock_gettime(), 1, ts, 0, 0, 0, 0) != 0:

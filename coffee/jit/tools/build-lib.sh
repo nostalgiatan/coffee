@@ -14,7 +14,7 @@ compile() {
 # thread entry beside it. The standalone .o needs no libc or pthreads.
 printf 'from batch import *\n' > "$work/embed.cf"
 cat "$D/src/embed.cf" >> "$work/embed.cf"
-cp "$D/src/batch.cf" "$D/src/embed_gate.cf" "$D/native/batch_gate.cf" "$D/native/native_threads.cfc" "$work/"
+cp "$D/src/embed_core.cf" "$D/src/batch.cf" "$D/src/embed_gate.cf" "$D/native/batch_gate.cf" "$D/native/native_threads.cfc" "$work/"
 compile "$work" "$work/static.o"
 cc -c "$D/native/thread.S" -o "$work/thread.o"
 cc -nostdlib -r "$work/static.o" "$work/thread.o" -o "$work/cfjit.o"
