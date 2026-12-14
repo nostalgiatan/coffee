@@ -6,7 +6,7 @@
 
 ## Modular bootstrap and edits · 2026-12-14
 
-The x86-64 Linux bootstrap produced a 1,789,024-byte compiler with SHA-256
+The x86-64 Linux bootstrap at `846a308` produced a 1,789,024-byte compiler with SHA-256
 `69cfcb93538d95f57fcae201f0c9db79232e2c79ee1ecca6b57384ed077445af`.
 The native-only profile measured 1,510,664 bytes. Both reached a fixed point.
 
@@ -30,7 +30,7 @@ small relative to the observed spread. The earlier
 uses a different sample set.
 
 A separate [source-free test](../architecture/modular-bootstrap.md) used
-the current compiler sources. Distribution contained 147 libraries totaling
+the same `846a308` compiler sources. Distribution contained 147 libraries totaling
 9,847,379 bytes plus the manifest. Using `--link-modules DIR --incremental CACHE --time`
 took 771.2 ms to generate and cache all native units and 168.9 ms to relink
 after moving the executable out of the way. These two numbers are single

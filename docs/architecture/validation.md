@@ -8,6 +8,24 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Target alignment after cross compilation · 2026-12-14
+
+The [first native AArch64 job](https://github.com/nostalgiatan/coffee/actions/runs/49314983387/job/151742417644)
+passed the modular bootstrap, then rejected the x86-64 PIC object in
+the shared-library test. The host's four-byte minimum survived a target
+change. QEMU reproduced the failure. The x86-64 section header specified
+four bytes instead of one. The target selector now recomputes the default
+and preserves explicit `--align`.
+
+The [cross gate](../../coffee/driver/tools/cross-gates.sh) compares x86-64
+objects and DSOs from both guest compilers against native output with
+default and explicit alignment. All eight comparisons passed locally.
+An AArch64 guest also built and ran the native shared-library client.
+Target selection and JIT configuration tests passed. The full compiler
+(1,789,040 bytes) and native-only build (1,510,696 bytes) reached fixed
+points. The 147-library bootstrap reproduced the full compiler, SHA-256
+`c460d5895c2506bf386eca8ac583ef18594b42b544f84493d1b5e2f44e646977`.
+Performance measurements below refer to the earlier `846a308` build.
 ## Integrated modular compiler and libraries · 2026-12-14
 
 - The [bootstrap](modular-bootstrap.md) compared both modular generations,

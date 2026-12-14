@@ -374,6 +374,10 @@ others. A forced static link also supports a limited `printf` for integer,
 character and string arguments. With `--static`, a missing definition
 such as `sqrt` from libm produces an `undefined symbol` error.
 
+Switching targets resets default function alignment to one byte for x86-64
+or four for AArch64 and RV64. An explicit `--align` keeps 16-byte alignment
+with either order of the flags.
+
 On Linux x86-64, AArch64 and RV64, `--no-cc` selects the built-in dynamic linker from
 `cfld`. The driver also uses it when a dynamic link is needed and `cc`
 is unavailable. It supports glibc and shared libraries (`.so`) through

@@ -91,5 +91,19 @@ for t in riscv64:qemu-riscv64 aarch64:qemu-aarch64; do
   "$W/coffee2" driver/src/main.cf $I --target=$a-linux --static -j 1 -o "$T/c2.$a"
   "$q" "$T/c2.$a" driver/src/main.cf $I --target=$a-linux --static -j 1 -o "$T/c2b.$a"
   cmp "$T/c2.$a" "$T/c2b.$a" || bad=1
+  # Switching from a fixed-width guest to x86 must restore the x86
+  # default unless --align explicitly requested a larger alignment.
+  for alignment in default --align; do
+    extra=""
+    if [ "$alignment" = --align ]; then extra=--align; fi
+    for format in --emit-obj --shared; do
+      "$W/coffee2" $extra --target=x86_64-linux "$format" --pic --verify -j 1 \
+        driver/tests/dynamic_elf/provider.cf -o "$T/ref-x86"
+      "$q" "$T/c2.$a" $extra --target=x86_64-linux "$format" --pic --verify -j 1 \
+        driver/tests/dynamic_elf/provider.cf -o "$T/guest-x86"
+      cmp "$T/ref-x86" "$T/guest-x86"
+    done
+  done
+  echo "PASS $a to x86-64 object and shared library alignment"
 done
 exit $bad
