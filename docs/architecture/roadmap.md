@@ -6,7 +6,7 @@
 
 ## 产品阶段与编译器的关系
 
-[Win64 宿主预览](../../coffee/platform/windows/README.md)已接通参数、文件、进程、线程、页面权限和动态库接口。Wine 下可自编译到相同的 COFF，并能在 C 和 Coffee 两种宿主内运行 JIT。下一步在 Windows 真机跑 `smoke.cmd`，用目录遍历、管道和子进程管理接入 Tea 与 LSP。隔离执行单独验收退出、崩溃、超时和资源回收。
+[Win64 宿主预览](../../coffee/platform/windows/README.md)已接通内置 PE 链接、Tea 项目构建、LSP 和独立 worker。Wine 下验证了自编译 COFF、C 与 Coffee 宿主、插件退出、崩溃和超时。下一步在 Windows 真机运行 `smoke.cmd`，验证路径、文件替换和进程回收，独立评估沙盒权限。
 
 [第二阶段 JIT 与第三阶段生态](jit-ecosystem.md)描述应用场景、API 边界和交付条件。下表的顺序仅用于安排编译器内部工作。产品线已验证同实例共享调用、静态宿主的原生线程批处理、进程快照任务和多线程宿主的隔离入口。普通进程和沙盒已共用按名调用、入口依赖分析和结果协议。第三阶段已跑通从 `tea init` 到锁定本地依赖、编译检查、格式化、并发测试和离线复建。现在也能用 [Tea](../reference/tea.md#版本与离线更新) 分发源码包、校验本地版本和更新依赖，用 [cflsp](../../coffee/lsp/README.md) 检查未保存的入口和导入模块。JSONL 示例用标准库按类型精确比较字段值。
 

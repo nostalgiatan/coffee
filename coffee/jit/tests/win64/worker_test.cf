@@ -1,0 +1,71 @@
+# Run beside cfjit.exe and "worker plugin.cir" in a private test directory.
+# All shell words below are fixed fixtures. Read records in binary mode.
+from libc import system, open, read, close, remove, access, puts of c
+
+def record(path: &str, expected: &str) -> bool:
+    let fd = open(path, 32768, 0 as object)
+    if fd < 0:
+        return len(expected) == 0
+    let b = new_buf(u8, 64)
+    let n = read(int(fd), buf_ptr(b), len(b))
+    if close(int(fd)) != 0 or n != len(expected) or n == 0:
+        return False
+    for i in 0..len(expected):
+        if int(b[i]) != int(expected[i]):
+            return False
+    return True
+
+def check(request: &str, status: int, expected: &str) -> int:
+    let rc = system(f"cfjit.exe --worker {request} >worker.out 2>worker.err")
+    if rc != status or not record("worker reply", expected):
+        puts(f"FAIL {request} got {rc}, expected {status} and '{expected}'")
+        return 1
+    return 0
+
+def main() -> int:
+    if access("worker reply", 0) == 0 or access("worker.out", 0) == 0 or access("worker.err", 0) == 0:
+        puts("Run in a fresh test directory")
+        return 1
+    let p = "\"worker plugin.cir\""
+    let r = "\"worker reply\""
+    let low = "i64 -9223372036854775808\n"
+    let errors = check(&f"{p} noisy i64 {r} -9223372036854775808", 0, &low)
+    if not record("worker.out", "i64 999\n"):
+        errors += 1
+    errors += check(&f"{p} clear void {r}", 73, &low)
+    remove("worker reply")
+    errors += check(&f"--timeout-ms=2147483647 {p} eight i64 {r} 1 2 3 4 5 6 7 +8", 0, "i64 204\n")
+    remove("worker reply")
+    errors += check(&f"{p} clear void {r}", 0, "void\n")
+    remove("worker reply")
+    errors += check(&f"{p} wrong i64 {r} 1", 12, "")
+    errors += check(&f"{p} main i64 {r}", 12, "")
+    errors += check(&f"{p} missing i64 {r}", 12, "")
+    errors += check(&f"{p} clear i64 {r}", 12, "")
+    errors += check(&f"{p} noisy i64 {r}", 12, "")
+    errors += check(&f"{p} unresolved i64 {r} 1", 13, "")
+    errors += check(&f"cfjit.exe clear void {r}", 13, "")
+    errors += check(&f"{p} quit i64 {r} 0", 14, "")
+    errors += check(&f"{p} quit i64 {r} 12", 14, "")
+    errors += check(&f"{p} quit i64 {r} -1", 14, "")
+    errors += check(&f"--timeout-ms=5000 {p} fault i64 {r} 0", 15, "")
+    errors += check(&f"--timeout-ms=1000 {p} spin void {r}", 124, "")
+    if not record("worker.out", "started\n") or not record("worker.err", "cfjit worker: execution timed out\n"):
+        errors += 1
+    errors += check(&f"missing.cir clear void {r}", 66, "")
+    errors += check(&f"--sandbox {p} clear void {r}", 64, "")
+    errors += check(&f"--mem=5 {p} clear void {r}", 64, "")
+    errors += check(&f"--timeout-ms=0 {p} clear void {r}", 64, "")
+    errors += check(&f"--timeout-ms=2147483648 {p} clear void {r}", 64, "")
+    errors += check(&f"--timeout-ms=1 --timeout-ms=2 {p} clear void {r}", 64, "")
+    errors += check(&f"{p} noisy i64 {r} 9223372036854775808", 64, "")
+    errors += check(&f"{p} noisy i64 {r} -9223372036854775809", 64, "")
+    errors += check(&f"{p} noisy i64 {r} +", 64, "")
+    errors += check(&f"{p} eight i64 {r} 1 2 3 4 5 6 7 8 9", 64, "")
+    errors += check(&f"{p} noisy int {r} 1", 64, "")
+    errors += check(&f"{p} noisy i64 {r} +9223372036854775807", 0, "i64 9223372036854775807\n")
+    remove("worker reply")
+    remove("worker.out")
+    remove("worker.err")
+    puts(f"Win64 worker failures: {errors}")
+    return errors

@@ -1,0 +1,163 @@
+from txt import *
+from cstr import *
+from files import *
+from args import *
+from toml import *
+from project import *
+from deps import *
+from init_cli import *
+from init import *
+from build_args import *
+from cmd_fmt import *
+from std.mem import StrBuf
+from host_args import windows_args
+from host import cf_host_args, cf_host_setup of c
+from tea_win import tea_spawn, tea_dir of c
+
+def usage() -> int:
+    say("usage: tea init [NAME]\n       tea fmt [--check] FILE.cf...\n       tea check [-I DIR]... [-j 1] [--compiler PATH]\n       tea build|run [-O0..-O3] [-I DIR]... [-j 1] [--compiler PATH] [--whole] [run only: -- ARGS...]\n       tea lsp [--test] [-I DIR]... [--server PATH]\n       tea deps [--test]\n")
+    return 2
+
+def includes(words: &mut StrBuf, paths: &Txt) -> void:
+    let start = 0
+    for i in 0..paths.n:
+        if paths.b[i] == 10:
+            words.push("-I")
+            words.push(span_str(paths, start, i))
+            start = i + 1
+
+def launch(words: &StrBuf, sibling: bool) -> int:
+    let argv = new_buf(int, words.len + 1)
+    for i in 0..words.len:
+        argv[i] = int(words.items[i] as object)
+    argv[words.len] = 0
+    let adjacent = 0
+    if sibling:
+        adjacent = 1
+    let status = tea_spawn(buf_ptr(argv), adjacent)
+    if status < 0:
+        say(f"tea: cannot launch or wait for {words.items[0]}\n")
+        return 1
+    return status
+
+def run_lsp(a: &Args) -> int:
+    let server = "cflsp.exe"
+    let sibling = True
+    let tests = False
+    let inc = new_txt()
+    let i = 2
+    while i < a.n:
+        if a.is(i, "--test"):
+            tests = True
+        elif a.is(i, "--server") and i + 1 < a.n and a.get(i + 1).n > 0:
+            i += 1
+            server = txt_str(&a.get(i))
+            sibling = False
+        elif a.is(i, "-I") and i + 1 < a.n and a.get(i + 1).n > 0:
+            i += 1
+            inc.put_all(&a.get(i))
+            inc.put_byte(10)
+        else:
+            return usage()
+        i += 1
+    let pr = load_project(tests)
+    if pr.bad:
+        return 1
+    let words = StrBuf.new()
+    words.push(server)
+    includes(&mut words, &inc)
+    includes(&mut words, &pr.inc)
+    return launch(&words, sibling)
+
+# The manifest already excludes both separators. Exclude Windows devices,
+# alternate streams and invalid filename characters as well.
+def win_name(name: &Txt) -> bool:
+    let stem = new_txt()
+    for i in 0..name.n:
+        let c = name.b[i]
+        if c == ':' or c == '<' or c == '>' or c == '|' or c == '?' or c == '*' or c == 92 or c == '/':
+            return False
+        if stem.n == i and c != '.' and c != ' ':
+            if c >= 'a' and c <= 'z':
+                c -= 32
+            stem.put_byte(c)
+    if stem.is("CON") or stem.is("PRN") or stem.is("AUX") or stem.is("NUL"):
+        return False
+    if stem.n == 4 and stem.b[3] >= '0' and stem.b[3] <= '9':
+        stem.n = 3
+        if stem.is("COM") or stem.is("LPT"):
+            return False
+    return name.n > 0 and name.n <= 251
+
+def run_build(a: &Args) -> int:
+    let b = parse_build(a)
+    if b.bad != 0 or b.compiler.n == 0:
+        return usage()
+    if b.mode != LockMode.Ignore or b.jobs > 1 or b.debug:
+        say("tea: Windows supports whole builds with -j 1, without --debug or --locked\n")
+        return 2
+    let pr = load_project(False)
+    if pr.bad:
+        return 1
+    let words = StrBuf.new()
+    let sibling = b.compiler.is("coffee2")
+    if sibling:
+        words.push("coffee2.exe")
+    else:
+        words.push(txt_str(&b.compiler))
+    words.push(txt_str(&pr.main))
+    includes(&mut words, &b.inc)
+    includes(&mut words, &pr.inc)
+    if b.level.n > 0:
+        words.push(txt_str(&b.level))
+    words.push("-j")
+    words.push("1")
+    let out = "NUL"
+    if b.check:
+        words.push("--verify")
+        words.push("--emit-obj")
+    else:
+        if not win_name(&pr.name):
+            say("tea: invalid Windows output name\n")
+            return 1
+        if tea_dir("target", 1) == 0 or tea_dir("target/build", 1) == 0:
+            say("tea: cannot create target/build\n")
+            return 1
+        out = f"target/build/{txt_str(&pr.name)}.exe"
+        words.push("--no-cc")
+    words.push("-o")
+    words.push(clone out)
+    let rc = launch(&words, sibling)
+    if rc != 0:
+        say(f"tea: compiler exited {rc}\n")
+        return 1
+    if not a.is(1, "run"):
+        return 0
+    let program = StrBuf.new()
+    program.push(out)
+    # windows_args normalizes separators one byte for one byte. Recover
+    # original words (including empty ones) for the program after --.
+    let raw = int(cf_host_args())
+    for i in b.rest..a.n:
+        let word = ((raw + a.at[i] + i) as object) as str
+        program.push(clone word)
+    return launch(&program, False)
+
+def main() -> int:
+    if cf_host_setup() != 0:
+        return 1
+    let a = parse_args(&windows_args())
+    if a.n < 2:
+        return usage()
+    if a.is(1, "lsp"):
+        return run_lsp(&a)
+    tea_output = 1
+    if a.is(1, "init"):
+        return run_init(&a)
+    if a.is(1, "fmt"):
+        return run_fmt(&a)
+    if a.is(1, "build") or a.is(1, "run") or a.is(1, "check"):
+        return run_build(&a)
+    if a.is(1, "deps"):
+        return run_deps(&a)
+    return usage()

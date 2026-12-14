@@ -20,12 +20,18 @@ The [Windows SDK](../platform/windows/README.md) includes `cfjit.exe` and
 `cfjit.dll`. Build Windows CIR using `coffee2.exe` or the Linux compiler with
 `--target=x86_64-windows --emit-cir`. The loader rejects a mismatched OS.
 The [C host](tests/win64/host.c) loads the DLL dynamically. The
-[Coffee host](tests/win64/coffee_host.cf) uses the import library.
+[Coffee host](tests/win64/coffee_host.cf) links the DLL with the built-in PE linker.
 The DLL exports [12 trusted in-process functions](windows/cfjit.def).
 It shares instance management, signature checks, concurrent calls, batch
 execution and module replacement with Linux. Host callbacks must be
-registered explicitly. A fault can terminate the host. The process, worker
-and sandbox APIs below require Linux. For a precompiled library see the
+registered explicitly. A fault can terminate the host.
+
+To supervise a trusted export in a fresh process, run
+`cfjit.exe --worker --timeout-ms=5000 plugin.cir price i64 price.txt 3 250`.
+The CLI creates a new file containing `i64 750` on success. An early exit,
+fault or timeout returns 14, 15 or 124. This only supervises the direct
+child and leaves its OS permissions unchanged. The DLL isolation APIs
+and sandbox require Linux. For a precompiled library see the
 [Win64 AOT example](../ir/tools/winembed/README.md).
 
 ## Calling an export from a multithreaded host

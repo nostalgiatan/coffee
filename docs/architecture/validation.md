@@ -4,6 +4,21 @@
 
 **先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
 
+## Win64 EXE、Tea、LSP 与独立 worker（2026-12-14）
+
+Linux x86-64 从种子重建的 `coffee2` 为 1,547,744 字节，第一、二代逐字节一致，SHA-256 为 `89fe1bef7ec27579635e4018b59d092692ab5b262244db8e57b1536602463ccd`。更新 x86-64 和 AArch64 种子。Linux 通过驱动的两个定向测试文件、Tea 21 个、LSP 4 个、JIT 14 个。未重跑全仓测试。
+
+按 [Win64 指南](../reference/windows-backend.md)构建工具包，在 Linux 上用 Wine 运行[集成检查](../../coffee/platform/windows/tests/check.sh)，另在全新解压目录运行 `smoke.cmd` 及 README 命令。
+
+| 环节 | 结果 |
+|---|---|
+| 编译与链接 | 两个宿主生成的编译器 COFF 一致。内置链接器的 [PE 结构](../../coffee/driver/tests/test_win64_link.cf)和[运行测试](../../coffee/platform/windows/tests/win64_link.cf)通过。Win64 ABI 专项两档优化均返回 73。README 程序输出 `count = 2`。 |
+| Tea | 新项目经 deps、fmt、check、build、run 输出 `Hello, Coffee!`。检查重复初始化、中文与空格路径、格式化写回及本地依赖。 |
+| LSP | 同一组请求经 `tea.exe lsp` 与 `cflsp.exe` 的响应逐字节相同，覆盖定义跳转、修改后诊断和关闭。 |
+| 嵌入和进程 | C 宿主输出 `ok`，内置链接的 Coffee 宿主输出 `Coffee host: 750 cents`。[worker 用例](../../coffee/jit/tests/win64/worker_test.cf)零失败，独立调用结果为 `i64 750`，主动退出、崩溃、超时分别返回 14、15、124。 |
+
+Windows 真机、SEH 和系统权限隔离未验证。生成受支持的 EXE 无需外部链接器，构建整套工具包仍需 MinGW-w64。
+
 ## Windows x86-64 宿主预览（2026-12-13）
 
 以 `d3d3f20` 为基线，在 Linux x86-64 用自举编译器和 MinGW-w64 构建 [Win64 工具包](../../coffee/platform/windows/README.md)。[复现步骤](../reference/windows-backend.md#windows-宿主预览)使用 Wine。未在 Windows 真机运行。

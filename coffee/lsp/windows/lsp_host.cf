@@ -1,0 +1,77 @@
+from args import Args, parse_args, command_text
+from host import cf_host_setup of c
+from host_args import windows_args
+from lsp_io import cf_lsp_write of c
+from libc import memcpy of c
+from std.strings import StringBuilder, str_slice, ends_with
+from wire import wire_body_limit
+from win_path import win_path, win_uri
+
+# The server is serial. Route every front-end write (including raw source
+# excerpts) to memory until the snapshot finishes. Never buffer RPC frames.
+let capturing = False
+let capture_failed = False
+let captured = StringBuilder.new()
+
+c def __wrap_write(fd: int(4)+, data: object, n: int) -> int(4)+:
+    if fd != 1 or not capturing:
+        return cf_lsp_write(fd, data, n)
+    # A bad source line can be repeated in many diagnostic excerpts.
+    if capture_failed or n < 0 or n > wire_body_limit - captured.size:
+        capture_failed = True
+        return -1
+    let end = captured.size + n
+    if end > len(captured.bytes):
+        captured.bytes = buf_resize(captured.bytes, end * 2)
+    memcpy((int(buf_ptr(captured.bytes)) + captured.size) as object, data, n)
+    captured.size = end
+    return i32(n)
+
+def lsp_args() -> Args raises Error:
+    if cf_host_setup() != 0:
+        raise Error(1, "cannot set up binary stdio")
+    # windows_args reports invalid command lines with the driver's say().
+    capturing = True
+    let args = parse_args(&windows_args())
+    capturing = False
+    if args.n == 0:
+        raise Error(1, "invalid Windows command line")
+    return args
+
+def lsp_path(path: &str) -> str:
+    return win_path(path)
+
+def lsp_uri(path: &str) -> str:
+    return win_uri(path)
+
+def lsp_include(dir: &Txt) -> Txt:
+    let name = command_text(dir)
+    let path = ""
+    if len(name) >= 2 and name[1] == ':':
+        path = win_path(&name)
+    elif len(name) > 0 and name[0] != '/':
+        path = win_path(&command_text(&module_path(dir, &workspace.cwd)))
+    # Flat's file-valued -I expects a native ELF archive and a Unix shell.
+    if len(path) == 0 or ends_with(&path, ".cfc"):
+        return Txt(b=new_buf(int, 1), n=-1)
+    return txt_of(&path)
+
+def lsp_read_disk(path: &str) -> Txt:
+    let key = lsp_path(path)
+    if len(key) == 0:
+        return Txt(b=new_buf(int, 1), n=-1)
+    return read_file(&txt_of(&str_slice(&key, 1, len(key))))
+
+def analyze(args: &Args, path: &str, text: &str, offset: int) -> str raises Error:
+    captured.clear()
+    capture_failed = False
+    capturing = True
+    let status = check_snapshot(args, path, text, offset)
+    capturing = False
+    # Unlike fork, this process retains the compiler's diagnostic globals.
+    set_diag_source(False)
+    if capture_failed:
+        raise Error(1, "compiler report exceeds LSP size limit")
+    if status != 0 and status != 1:
+        raise Error(1, "compiler front end failed")
+    return snapshot_result(path, text, offset, status == 0, &captured.build())

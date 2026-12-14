@@ -4,7 +4,7 @@
 
 `coffee2 prog.cf --emit-cir -o prog.cir` 写出模块，`cfjit prog.cir` 运行入口 `main`。Linux 合入最小运行时。Windows 只保留可达的格式化辅助函数，由宿主解析外部符号。加 `-g` 时另写 `prog.cir.map`。模块也可不定义 `main`，供其他模块加载或按入口调用。
 
-以下 worker 仅适用于 Linux。Windows 使用[可信运行器或 DLL](../../coffee/platform/windows/README.md)。
+Linux 和 [Windows](../../coffee/platform/windows/README.md) 的独立 worker 均支持按名调用与超时。Windows 使用 `cfjit.exe`，拒绝 `--sandbox` 和 `--mem`。
 
 ```text
 cfjit --worker [--sandbox [--mem=N]] [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]

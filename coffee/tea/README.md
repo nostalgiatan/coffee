@@ -1,5 +1,10 @@
 # coffee/tea
 
+The [Windows x86-64 preview](../platform/windows/README.md) supports `init`,
+`deps`, `fmt`, `check`, `build`, `run` and `lsp`. Keep `coffee2.exe` and
+`cflsp.exe` beside `tea.exe`. Builds use a single process and the built-in PE
+linker. The remaining commands and the test instructions below target Linux.
+
 [tea](src/main.cf) reads the current project's configuration and invokes
 `coffee2`, `cflsp`, `cfjit` and `cfprof`. [Bootstrap](../driver/README.md#bootstrap-on-linux)
 builds all five tools. From the repository root, put them on `PATH` before

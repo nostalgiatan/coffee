@@ -1,12 +1,12 @@
 # Native stdio server. Full-document synchronization keeps the source
 # used for a diagnostic or definition tied to a specific editor version.
 from frontend import *
-from args import read_args, Args, printable
+from args import Args
+from lsp_host import lsp_args, lsp_include, lsp_path, analyze
 from wire import *
 from std.json import JsonCode, JsonReader, json_field_reader, json_field_str, json_field_object, json_field_array, json_field_int, json_array
 from std.strings import str_slice, bytes_equal
 from std.io import write_all_fd
-from std.path import path_normalize
 
 def rpc_result(id: &str, value: &str) -> void raises Error:
     rpc_write(&("{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":" + value + "}"))?
@@ -58,7 +58,9 @@ class Server:
         if index >= 0 and version <= workspace.documents[index].version:
             return
         if bytes_equal(method, "textDocument/didOpen"):
-            let path = path_normalize(&uri_path(&uri)?)
+            let path = lsp_path(&uri_path(&uri)?)
+            if len(path) == 0:
+                raise Error(1, "invalid local file path")
             for i in 0..len(path):
                 if path[i] < 32 or path[i] == 127:
                     raise Error(1, "control character in file path")
@@ -176,10 +178,10 @@ def lsp_failure(err: Error) -> int:
 
 @catch(lsp_failure)
 def main() -> int:
-    let args = read_args()
+    let args = lsp_args()
     let i = 1
     while i < args.n:
-        if not args.is(i, "-I") or i + 1 >= args.n or not printable(&args.get(i + 1)):
+        if not args.is(i, "-I") or i + 1 >= args.n or lsp_include(&args.get(i + 1)).n < 0:
             write_all_fd(2, "usage: cflsp [-I dir]...\n")
             return 2
         i += 2

@@ -1,0 +1,33 @@
+from std.path import path_normalize
+from std.strings import str_slice, replace
+from wire import path_uri, wire_width
+
+# URI paths start with /C:/, but the host working directory starts with C:/.
+# Give Flat an absolute slash path in either case. Only the disk reader strips
+# the leading slash. Keep ".." inside the drive, even at the root.
+def win_path(path: &str) -> str:
+    let start = 0
+    if len(path) > 0 and path[0] == '/':
+        start = 1
+    if len(path) < start + 3 or path[start + 1] != ':' or path[start + 2] != '/':
+        return ""
+    let drive = int(path[start])
+    if drive >= 'a' and drive <= 'z':
+        drive -= 32
+    if drive < 'A' or drive > 'Z':
+        return ""
+    let i = start + 2
+    while i < len(path):
+        let width = wire_width(path, i)
+        if width == 0 or path[i] == ':' or path[i] == '\\' or path[i] < 32 or path[i] == 127:
+            return ""
+        i += width
+    let prefix = str_alloc(3)
+    str_put(prefix, 0, '/')
+    str_put(prefix, 1, drive)
+    str_put(prefix, 2, ':')
+    return prefix + path_normalize(&str_slice(path, start + 2, len(path)))
+
+def win_uri(path: &str) -> str:
+    # Only the drive separator can be a colon in a validated local path.
+    return replace(&path_uri(path), "%3A", ":")

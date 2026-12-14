@@ -53,8 +53,63 @@ coffee2 hello.cf --emit-cir -o linux.cir
 expect_error 2 'code 5' "$kit/cfjit.exe" linux.cir
 expect_error 1 'cf_syscall' "$kit/coffee2.exe" syscall.cf --emit-cir -o reject.cir
 expect_error 1 'cannot write' "$kit/coffee2.exe" hello.cf --emit-obj -o missing/file.obj
-expect_error 1 'linking is unsupported' "$kit/coffee2.exe" hello.cf -o reject.exe
+expect_error 1 'only links Win64' "$kit/coffee2.exe" hello.cf --target=x86_64-linux -o reject.exe
 expect_error 2 'incremental' "$kit/coffee2.exe" hello.cf --incremental cache --emit-obj -o reject.obj
 expect_error 2 'only -j 1' "$kit/coffee2.exe" hello.cf --emit-obj -j 2 -o reject.obj
 test ! -e reject.cir && test ! -e reject.exe && test ! -e reject.obj || exit 1
+
+# Compare the linked bytes, including imports, with no external linker.
+cp "$P/tests/win64_link.cf" linked.cf
+coffee2 linked.cf --target=x86_64-windows --no-cc -o cross.exe
+wine "$kit/coffee2.exe" linked.cf -o native.exe
+cmp cross.exe native.exe
+rc=0
+wine native.exe > linked.out || rc=$?
+test "$rc" = 73
+grep -Fx 'win64 4294967338 -4294967338 2' < <(tr -d '\r' < linked.out)
+
+# Exercise project commands and both ways an editor starts the server.
+mkdir app
+(
+    cd app
+    wine "$kit/tea.exe" init demo
+    expect_error 1 'cannot create' "$kit/tea.exe" init demo
+    printf 'def f()->int:  \r\n    return 42  \r\n' > 'src/格式 文件.cf'
+    wine "$kit/tea.exe" fmt 'src/格式 文件.cf'
+    wine "$kit/tea.exe" fmt --check 'src/格式 文件.cf'
+    printf 'def f() -> int:\r\n    return 42\r\n' > expected
+    cmp expected 'src/格式 文件.cf'
+    wine "$kit/tea.exe" check
+    wine "$kit/tea.exe" run > run.log
+    grep -Fx 'Hello, Coffee!' < <(tr -d '\r' < run.log)
+    frame() {
+        printf 'Content-Length: %d\r\n\r\n%s' "$(printf %s "$1" | wc -c)" "$1"
+    }
+    # Keep the request URI independent of the absolute work directory.
+    doc='{"uri":"file:///C:/coffee/%E6%B5%8B%20a.cf"}'
+    {
+        frame '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+        frame '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+        frame '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///C:/coffee/%E6%B5%8B%20a.cf","version":1,"text":"from main import greeting\r\n\r\ndef test() -> str:\r\n    return greeting()\r\n"}}}'
+        frame '{"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{"textDocument":'"$doc"',"position":{"line":3,"character":13}}}'
+        frame '{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///C:/coffee/%E6%B5%8B%20a.cf","version":2},"contentChanges":[{"text":"def test() -> int:\n    return missing()\n"}]}}'
+        frame '{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":'"$doc"'}}'
+        frame '{"jsonrpc":"2.0","id":3,"method":"shutdown"}'
+        frame '{"jsonrpc":"2.0","method":"exit"}'
+    } > requests
+    wine "$kit/cflsp.exe" -I src < requests > direct
+    wine "$kit/tea.exe" lsp < requests > project
+    cmp direct project
+    grep -qF 'src/main.cf' direct
+    grep -qF '"version":2,"diagnostics":[{"severity":1' direct
+    grep -qF '"id":3,"result":null' direct
+)
+mkdir worker
+(
+    cd worker
+    cp "$kit/cfjit.exe" "$kit/host.cfc" "$R/jit/tests/win64/"worker_{test,plugin}.cf .
+    wine "$kit/coffee2.exe" worker_plugin.cf --emit-cir -o 'worker plugin.cir'
+    wine "$kit/coffee2.exe" worker_test.cf --no-cc -o worker_test.exe
+    wine worker_test.exe
+)
 echo 'Win64 host and compiler checks passed'

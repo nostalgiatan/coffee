@@ -11,55 +11,7 @@
 # a level is given, `-O0`; the default is a release build: `target/build`, no symbols, functions start on 16-byte boundaries (`--align`).
 from std.process import Command
 from libc import fflush of c
-
-class Build:
-    compiler: Txt
-    inc: Txt
-    level: Txt
-    jobs: int
-    rest: int
-    whole: bool
-    debug: bool
-    mode: LockMode
-    check: bool
-    bad: int
-
-def parse_build(a: &Args) -> Build:
-    let b = Build(compiler=txt_of("coffee2"), inc=new_txt(), level=new_txt(), jobs=0, rest=a.n, whole=False, debug=False, mode=LockMode.Ignore, check=a.is(1, "check"), bad=0)
-    let i = 2
-    while i < a.n:
-        let w = a.get(i)
-        if w.is("--") and a.is(1, "run"):
-            b.rest = i + 1
-            break
-        elif w.is("-I") and i + 1 < a.n:
-            b.inc.put_all(&a.get(i + 1))
-            b.inc.put_byte(10)
-            i += 1
-        elif w.is("-j") and i + 1 < a.n:
-            b.jobs = parse_int(&a.get(i + 1))
-            if b.jobs < 1:
-                say("tea: -j wants a positive number\n")
-                b.bad = 1
-            i += 1
-        elif w.is("--locked"):
-            b.mode = LockMode.Check
-        elif w.is("--debug") and not b.check:
-            b.debug = True
-        elif w.is("--whole") and not b.check:
-            b.whole = True
-        elif w.is("--compiler") and i + 1 < a.n:
-            b.compiler = a.get(i + 1)
-            i += 1
-        elif not b.check and w.n == 3 and w.b[0] == '-' and w.b[1] == 'O' and w.b[2] >= '0' and w.b[2] <= '3':
-            b.level = w
-        else:
-            say(f"tea: unknown option '{txt_str(&w)}'\n")
-            b.bad = 1
-        i += 1
-    if b.check or (b.debug and b.level.n == 0):
-        b.level = txt_of("-O0")
-    return b
+from build_args import *
 
 def compiler_includes(cmd: &mut Command, paths: &Txt) -> void:
     let start = 0

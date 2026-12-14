@@ -1,68 +1,14 @@
 # One request per exec. Only this single-threaded process calls the fork API.
 from embed import *
 from named_call import *
-from libc import access, open, read, write, close, remove, _exit of c
-
-def worker_error(status: int, message: &str) -> int:
-    write(2, message as object, len(message))
-    write(2, "\n" as object, 1)
-    return status
-
-# Accumulate below zero so the most negative i64 is representable throughout.
-def worker_integer(word: &str, out: &mut int) -> bool:
-    let negative = len(word) > 0 and word[0] == 45
-    let start = 0
-    if negative or (len(word) > 0 and word[0] == 43):
-        start = 1
-    if start == len(word):
-        return False
-    let value = 0
-    for i in start..len(word):
-        let digit = int(word[i]) - 48
-        if digit < 0 or digit > 9 or value < -922337203685477580:
-            return False
-        if value == -922337203685477580 and (digit > 8 or (digit == 8 and not negative)):
-            return False
-        value = value * 10 - digit
-    if negative:
-        *out = value
-    else:
-        *out = 0 - value
-    return True
-
-# Publish only after the child is reaped. No result descriptor is inherited.
-def worker_publish(path: &str, record: &str) -> int:
-    # O_WRONLY | O_CREAT | O_EXCL, mode 0600. Never truncate an old result.
-    let fd = open(path, 193, 384 as object)
-    if fd < 0:
-        return worker_error(73, "cfjit worker: cannot create result file")
-    let wrote = write(fd, record as object, len(record))
-    let closed = close(fd)
-    if wrote != len(record) or closed != 0:
-        remove(path)
-        return worker_error(73, "cfjit worker: cannot write result file")
-    return 0
+from worker_io import *
+from libc import read, write, _exit of c
 
 def worker_run(path: &str, name: &str, is_void: bool, result: &str, args: object, argc: int, mode: int, heap_mb: int, timeout_ms: int) -> int:
-    # Fast rejection of accidental reuse. O_EXCL at publication is authoritative.
-    if access(result, 0) == 0:
-        return worker_error(73, "cfjit worker: result path already exists")
-    let fd = open(path, 0, 0 as object)
-    if fd < 0:
-        return worker_error(66, "cfjit worker: cannot open module")
-    let data = new_buf(i8, 65536)
-    let n = 0
-    let got = 0
-    while True:
-        if n == len(data):
-            data = buf_resize(data, n * 2)
-        got = int(read(fd, (int(buf_ptr(data)) + n) as object, len(data) - n))
-        if got <= 0:
-            break
-        n += got
-    close(fd)
-    if got < 0 or n == 0:
-        return worker_error(66, "cfjit worker: unreadable or empty module")
+    let input = WorkerInput(data=new_buf(i8, 65536), n=0)
+    let input_rc = input.load(path, result)
+    if input_rc != 0:
+        return input_rc
     boot_native()
     set_verify(True)
     let err = new_buf(i8, 4096)
@@ -75,7 +21,7 @@ def worker_run(path: &str, name: &str, is_void: bool, result: &str, args: object
     let reply = ChildReply(page=-1, deadline=0)
     let pid = reply.start(timeout_ms, buf_ptr(err), len(err))
     if pid == 0:
-        named_child(buf_ptr(data), n, &txt_of(name), args, argc, ret, mode, heap_mb, reply.page)
+        named_child(buf_ptr(input.data), input.n, &txt_of(name), args, argc, ret, mode, heap_mb, reply.page)
         _exit(0)
     let rc = reply.collect(pid, argc, dst, buf_ptr(err), len(err))
     if rc != 0:
@@ -86,18 +32,6 @@ def worker_run(path: &str, name: &str, is_void: bool, result: &str, args: object
     if is_void:
         return worker_publish(result, "void\n")
     return worker_publish(result, &f"i64 {out[0]}\n")
-
-# Zero is reserved for omission. Cap each step before the next multiply.
-def worker_limit(word: &str, prefix: &str, limit: int) -> int:
-    let ms = 0
-    for i in len(prefix)..len(word):
-        let digit = int(word[i]) - 48
-        if digit < 0 or digit > 9:
-            return 0
-        ms = ms * 10 + digit
-        if ms > limit:
-            return 0
-    return ms
 
 def worker_main() -> int:
     let usage = "usage: cfjit --worker [--sandbox [--mem=N]] [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]"

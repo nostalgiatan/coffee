@@ -1,25 +1,7 @@
 # tea init [NAME] creates a project in the current directory.
+from init_cli import *
 from std_files import *
 from std.io import write_all_fd
-
-# A package name must also work as a bare dependency key and an output file.
-def init_name(name: &Txt) -> bool:
-    if name.n == 0 or name.n > 255 or name.b[0] == '-':
-        return False
-    for i in 0..name.n:
-        if not dep_key(name.b[i]):
-            return False
-    return True
-
-def init_default() -> Txt:
-    let cwd = pwd_of()
-    let start = cwd.n
-    while start > 0 and cwd.b[start - 1] != '/':
-        start -= 1
-    let name = cut(&cwd, start, cwd.n)
-    if init_name(&name):
-        return name
-    return txt_of("app")
 
 # Each file has a different parent. Stage in that same directory, including
 # when src or tests already exists, and keep its descriptor until rollback.
@@ -119,20 +101,3 @@ def init_project(name: &str) -> void raises Error:
         test.rollback(&fs, root.fd)
         src.rollback(&fs, root.fd)
         raise err
-
-def run_init(a: &Args) -> int:
-    let name = new_txt()
-    if a.n == 2:
-        name = init_default()
-    elif a.n == 3:
-        name = a.get(2)
-    if not init_name(&name):
-        say("usage: tea init [NAME]\nNAME accepts 1 to 255 ASCII letters, digits, '_' and '-' (no leading '-')\n")
-        return 2
-    try:
-        init_project(&txt_str(&name))
-    except Error as err:
-        say(f"tea: init: {err.note}\n")
-        return 1
-    say(f"initialized {txt_str(&name)} in the current directory\n")
-    return 0

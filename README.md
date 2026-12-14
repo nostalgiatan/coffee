@@ -2,7 +2,12 @@
 
 Coffee 是一门用缩进表示代码块的静态类型语言。源文件使用 `.cf`，项目配置写在 `coffee.toml`。编译器用 Coffee 自举，直接生成 x86-64、AArch64 和 RISC-V 64 位机器码。通过 `.cfc` 声明可以调用 C 函数，通过 `c def` 可以向 C 导出函数。
 
-另有三个[实验性 Linux 目标](docs/architecture/targets.md)（`loongarch64-linux`、`ppc64le-linux`、`mips64el-linux`）。它们支持整数运算、分支、循环、模块内直接调用和递归，可生成静态 ELF，尚不支持跨对象链接、运行时、JIT 或自举。
+| 平台 | 编译和运行 | 项目与编辑器 |
+| --- | --- | --- |
+| Linux x86-64、AArch64、RV64 | ELF、原生链接、JIT、独立 worker 和沙盒 | [Tea](docs/reference/tea.md)、[cflsp](coffee/lsp/README.md)、分析工具 |
+| [Windows x86-64 预览](coffee/platform/windows/README.md) | 内置 PE 链接、JIT、嵌入 DLL、带超时的独立 worker | Tea 的七个命令、cflsp，已用 Wine 验证 |
+
+另有三个[实验性 Linux 目标](docs/architecture/targets.md)（`loongarch64-linux`、`ppc64le-linux`、`mips64el-linux`）。它们支持整数运算、分支、循环、模块内直接调用和递归，可生成静态 ELF，可用外部 LLD 链接受限标量对象，尚无 Coffee 运行时、JIT 或自举。
 
 [语法参考](SYNTAX.md) · [中文文档](docs/README.md) · [标准库](library/std/README.md) · [编译器源码](coffee/) · [贡献指南](CLAUDE.md)
 
@@ -20,11 +25,18 @@ def main() -> int:
     return 0
 ```
 
-在仓库根目录用当前版本的 `coffee2` 编译运行。驱动会为未绑定的直接调用 `print(...)` 按需载入标准库。
+在 Linux 仓库根目录用当前版本的 `coffee2` 编译运行。驱动会为未绑定的直接调用 `print(...)` 按需载入标准库。
 
 ```bash
 coffee2 hello.cf -I library/std/src -j 1 -o hello
 ./hello
+```
+
+在 Windows 工具包目录内用 PowerShell 编译上面的 `hello.cf`。内置链接器直接生成 EXE，无需安装 MinGW-w64。包内自带的 `hello.cf` 是另一个可直接运行的示例。
+
+```powershell
+.\coffee2.exe hello.cf -I library/std/src --no-cc -o hello.exe
+.\hello.exe
 ```
 
 函数内首次给未绑定的名字赋值会创建局部变量。用 `let count: int = 0` 显式声明，后续赋值直接写 `count = 1`。`0..4` 不含 4。多分支条件写作 `if`、`elif`、`else`。比较先于 `not` 求值，再依次是 `and`、`or`。布尔值写作 `True` 和 `False`。行注释用 `#`，块注释用 `/* ... */`。
@@ -114,6 +126,8 @@ def main() -> int:
 
 ## 构建与工具
 
+### Linux
+
 在 x86-64 或 AArch64 Linux 上，仓库提供静态种子编译器。种子支持当前源码语法时，可用以下命令构建工具链。开发中的新语法可能需要先用同版本的 `coffee2`。
 
 ```bash
@@ -142,13 +156,37 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 
 在空目录依次运行 `tea init hello`、`tea lock`、`tea test --locked` 和 `tea run --locked`，最后会看到 `Hello, Coffee!`。这个 Linux 示例在 `PATH` 中只需 `tea` 和 `coffee2`。可选测试缓存和 JIT 缓存都由 Tea 扫描目录。见 [Tea 指南](docs/reference/tea.md)。
 
-编译器包含 SSA 优化器、ELF 目标文件生成器和链接器 `cfld`，自举无需 Rust 或 LLVM。`int(N)+`、`float(N)` 中的 `N` 按字节计，`int(4)+` 对应 C 的 `int`。
+编译器包含 SSA 优化器、ELF 和 COFF 生成器、ELF 链接器 `cfld` 和内置 PE 链接器，自举无需 Rust 或 LLVM。`int(N)+`、`float(N)` 中的 `N` 按字节计，`int(4)+` 对应 C 的 `int`。
 
 各阶段的测试可在对应包目录运行，包括 [兼容性测试](coffee/compat/)和[标准库测试](library/std/tests/)。另有用 Coffee 编写的[差分测试工具](coffee/driver/tools/differential.md)和[词法检查工具](coffee/lexer/tools/README.md)。
 
+### Windows x86-64
+
+Linux 上已有当前版 `coffee2` 时，可以直接交叉编译一个程序。构建整套 Windows 工具包另需 MinGW-w64，它负责链接工具本身的 Win32 适配代码。
+
+```bash
+coffee2 hello.cf -I library/std/src --target=x86_64-windows --no-cc -o hello.exe
+coffee/platform/windows/build.sh target/win64
+```
+
+把整个 `target/win64` 目录复制到 Windows，进入该目录运行 `.\smoke.cmd`。接着可用 PowerShell 在空目录中创建并运行项目。
+
+```powershell
+$tools = (Get-Location).Path
+New-Item -ItemType Directory -Path demo
+Set-Location demo
+& "$tools\tea.exe" init demo
+& "$tools\tea.exe" check
+& "$tools\tea.exe" run
+```
+
+最后一条命令打印 `Hello, Coffee!`，程序保存在 `target/build/demo.exe`。Windows Tea 支持 `init`、`deps`、`fmt`、`check`、`build`、`run` 和 `lsp`。编辑器可在项目根目录启动 `tea.exe lsp`，复用项目搜索路径。详细步骤见 [Windows 指南](docs/reference/windows-backend.md)。
+
 ### 嵌入 cfjit
 
-`cfjit prog.cir` 即时编译并执行模块，命令行可选 `--sandbox`。用[打包脚本](coffee/jit/tools/build-lib.sh)构建 Linux 嵌入库，C 宿主链接时加 `-pthread`。
+Windows 可用 [C 宿主](coffee/jit/tests/win64/host.c)或 [Coffee 宿主](coffee/jit/tests/win64/coffee_host.cf)加载 `cfjit.dll`。需要限制运行时间、隔离插件退出或崩溃时，使用 `cfjit.exe --worker`。进程隔离不限制文件和网络权限，只运行可信模块。详见[示例](coffee/platform/windows/README.md)。
+
+Linux 上 `cfjit prog.cir` 即时编译并执行模块，命令行可选 `--sandbox`。用[打包脚本](coffee/jit/tools/build-lib.sh)构建 Linux 嵌入库，C 宿主链接时加 `-pthread`。
 
 Linux 宿主可直接使用 [C 接口](coffee/jit/include/cfjit.h)、[Rust 绑定](coffee/jit/bindings/rust/README.md)或 [Python 绑定](coffee/jit/bindings/python/README.md)。两种高级语言绑定都提供独立进程调用、常驻实例、模块热替换与批处理。按[本地接入步骤](coffee/jit/bindings/README.md)使用，编译器自举不依赖 Rust 或 Python。
 
@@ -183,12 +221,12 @@ cfjit --worker --sandbox --mem=8 --timeout-ms=2000 sample.cir two i64 answer.txt
 
 [编译器架构演进](docs/architecture/README.md)用配置读取示例追踪源码、类型、所有权和机器码之间的数据流，记录并行任务的依赖、短生命周期 AST 实验和每阶段的验收结果。
 
-2026-12-13 在 Linux x86-64（Ryzen 9 8945HX）上，静态 `coffee2` 为 **1,527,104 字节**。用当前源码单进程自编译三轮，三份产物都与种子一致，墙钟中位数 **1.40 秒**，峰值 RSS 中位数 **129.7 MiB**。
+2026-12-14 从种子生成的 Linux x86-64 静态 `coffee2` 为 **1,547,744 字节**，前两代自编译结果逐字节相同。上一轮在 Ryzen 9 8945HX 上测得单进程自编译中位数 1.40 秒，峰值 RSS 中位数 129.7 MiB。该计时早于 Windows 链接器集成。
 
 固定使用 `11624f0` 源码，同一核上交替跑四对。整编中位数为 1.405 → 1.410 秒，单改入口为 185 → 180 毫秒，无修改内部校验为 21.5 → 21 毫秒。单改打开对象文件读取的次数从 255 降至 131。详见[性能实测与 GCC、Clang 运行对照](docs/explanation/performance.md)和[验收结果](docs/architecture/validation.md)。
 
 ## 当前限制
 
 - [LoongArch64、PPC64LE、MIPS64EL](docs/architecture/targets.md) 可生成标量静态程序及受限的可重定位对象。跨对象只验收了 Coffee 函数之间的固定 64 位整数调用。
-- [Windows x86-64](docs/reference/windows-backend.md) 有[原生工具预览版](coffee/platform/windows/README.md)。`coffee2.exe` 生成 COFF、Windows CIR 或展开源码，`cfjit.exe` 运行可信程序，`cfjit.dll` 可嵌入 C 和 Coffee 宿主。已在 Wine 验证，尚未验证 Windows 真机。预编译函数仍可封装成 [DLL 或静态库](coffee/ir/tools/winembed/README.md)。Tea、LSP、沙盒和 Coffee 静态运行时仍限 Linux，暂不支持 macOS。
+- Windows 预览版尚未在真机验证。当前支持单个 Coffee COFF 对象和指定的系统运行库、`cfjit.dll` 导入。增量编译、锁文件、沙盒和静态运行时仍限 Linux。预编译函数也可用 MinGW-w64 封装成 [DLL 或静态库](coffee/ir/tools/winembed/README.md)。暂不支持 macOS。
 - 依赖需放在本地，通过 `-I` 或 `coffee.toml` 配置查找路径。接口使用静态分派，匿名函数不能捕获局部变量。详见[项目现状](docs/explanation/status.md)。

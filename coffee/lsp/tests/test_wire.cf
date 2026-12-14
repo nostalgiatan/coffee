@@ -1,3 +1,4 @@
+from win_path import win_path, win_uri
 from wire import rpc_read, rpc_write, wire_read_fd, wire_write_fd, json_quote, uri_path, path_uri, lsp_offset, lsp_position
 from std import eprintln
 from std.args import read_args
@@ -148,6 +149,22 @@ def check_wire_uris() -> int raises Error:
                 return 68
     return 0
 
+# Exercise the Windows spelling on Linux too, with no Win32 dependencies.
+def check_win_uris() -> int raises Error:
+    let uri = "file:///C:/%E4%B8%AD%20%F0%9F%98%80/a%23%253A.cf"
+    let key = win_path(&uri_path(&uri)?)
+    if key != "/C:/中 😀/a#%3A.cf" or win_uri(&key) != uri:
+        return 100
+    if win_path(&uri_path("file:///c%3a/../中%20😀/./a%23%253A.cf")?) != key:
+        return 101
+    if win_path("d:/dir/../../src") != "/D:/src" or win_path("/Z:/") != "/Z:/":
+        return 102
+    let bad = ["/home/a", "/C:relative", "/1:/a", "//host/share", "/C:/a:b", "/C:/a\\b", "/C:/\xff", "/C:/a\nb"]
+    for i in 0..len(bad):
+        if win_path(&bad[i]) != "":
+            return 103 + i
+    return 0
+
 def check_wire_positions() -> int:
     let src = "a中😀é\r\n文\n\rZ"
     let offsets = [0, 1, 4, 8, 10, 12, 15, 16, 17, 18]
@@ -193,6 +210,9 @@ def main() -> int:
     if rc != 0:
         return rc
     rc = check_wire_uris()
+    if rc != 0:
+        return rc
+    rc = check_win_uris()
     if rc != 0:
         return rc
     return check_wire_positions()

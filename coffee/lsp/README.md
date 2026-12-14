@@ -2,6 +2,8 @@
 
 在 Linux 上按[自举指南](../../docs/how-to/build-the-compiler.md)构建，确保 `tea` 和 `cflsp` 在编辑器的 PATH 里。服务器用 Coffee 编写，直接链接编译器前端。分析时无需额外的解释器、外部编译进程或临时源文件。
 
+在 [Windows x86-64 工具包](../platform/windows/README.md)中，使用 `tea.exe lsp` 或 `cflsp.exe -I src`。支持盘符路径（例如 `file:///C:/demo/main.cf`），暂不支持 UNC、`--locked` 或以 `.cfc` 文件作为搜索根。[Windows 适配](windows/lsp_host.cf)在服务器进程内串行分析，前端进程崩溃需要重启服务。下文的进程隔离和测试命令适用于 Linux。
+
 ## 接入编辑器
 
 为 `.cf` 配置一个使用标准输入输出的 LSP 客户端。项目的工作目录取 `coffee.toml` 所在目录。以下为客户端配置示意，具体字段名由编辑器决定。
@@ -14,8 +16,8 @@
 }
 ```
 
-- `tea lsp` 在启动时解析项目，依次传入额外的 `-I`、项目搜索目录和依赖。用 `--test` 加入测试目录及依赖，`--locked` 要求磁盘清单与锁一致，`--server PATH` 指定服务器。更改项目依赖后重启服务。
-- 对于没有项目清单的文件，可直接启动 `cflsp -I /path/to/library/std/src`。可重复使用 `-I`。工作目录和搜索参数沿用编译器的可打印 ASCII 限制。文档 URI 支持百分号编码的本地绝对路径，包括空格和中文。
+- `tea lsp` 在启动时解析项目，依次传入额外的 `-I`、项目搜索目录和依赖。用 `--test` 加入测试目录及依赖，Linux 的 `--locked` 要求磁盘清单与锁一致，`--server PATH` 指定服务器。更改项目依赖后重启服务。
+- 对于没有项目清单的文件，可直接启动 `cflsp -I /path/to/library/std/src`。可重复使用 `-I`。Linux 工作目录和搜索参数沿用编译器的可打印 ASCII 限制。文档 URI 支持百分号编码的本地绝对路径，包括空格和中文。
 - 标准输出专供 JSON-RPC，启动错误写到标准错误。进程等待客户端发送带 `Content-Length` 的帧，在终端直接键入一行 JSON 不会触发请求。[VS Code 语法包](../../editors/vscode/README.md)仅提供高亮，需要另外配置 LSP 客户端。
 
 ## 已支持

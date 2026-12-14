@@ -1,7 +1,6 @@
 # A dependency exports its src directory, never its private build/test flags.
 # Resolve names in declaration order, marking the active DFS path for cycles.
-from std_files import *
-from native_deps import *
+from dep_host import *
 from versions import *
 
 class LocalPackage:
@@ -20,41 +19,13 @@ class Dependencies:
     lock: Txt
 
 def dep_join(base: &Txt, path: &Txt) -> Txt:
-    if base.is(".") or (path.n > 0 and path.b[0] == '/'):
+    if base.is(".") or dep_absolute(path):
         return copy_txt(path)
     let out = copy_txt(base)
     if out.n > 0 and out.b[out.n - 1] != '/':
         out.put("/")
     out.put_all(path)
     return out
-
-# Repeated paths can include .. or symlinks. Compare the actual directories
-# without rewriting any components that affect filesystem lookup.
-def same_dir(a: &Txt, b: &Txt) -> bool:
-    if a.same(b):
-        return True
-    try:
-        let fs = std_fs()
-        let x = package_dir(&fs, a)
-        let y = package_dir(&fs, b)
-        let left = fs.info(x.fd, "")
-        let right = fs.info(y.fd, "")
-        return left.same(&right)
-    except Error as err:
-        return False
-
-# Follow directory aliases as the compiler does, including a final symlink.
-def package_dir(fs: &StdFs, path: &Txt) -> StdFd:
-    let name = txt_str(path)
-    return StdFd(fd=syscall(fs.open_at, -100, int(name as object), fs.directory | 2097152, 0))
-
-def source_exists(path: &Txt) -> bool:
-    try:
-        let fs = std_fs()
-        let dir = package_dir(&fs, path)
-        return dir.fd >= 0
-    except Error as err:
-        return False
 
 def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, requirement: &Txt, depth: int) -> bool:
     for i in 0..g.count:

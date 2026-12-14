@@ -1,0 +1,70 @@
+# Linux keeps the front end in a forked child with a private stdout.
+from args import Args, read_args, printable
+from std.path import path_normalize
+from std.sys import sys_open
+from std_files import StdFd, std_fs
+from std.io import read_all_fd
+from libc import fork, waitpid, close, _exit of c
+from wire import path_uri
+
+def lsp_args() -> Args raises Error:
+    return read_args()
+
+def lsp_include(dir: &Txt) -> Txt:
+    if not printable(dir):
+        return Txt(b=new_buf(int, 1), n=-1)
+    return copy_txt(dir)
+
+def lsp_path(path: &str) -> str:
+    return path_normalize(path)
+
+def lsp_uri(path: &str) -> str:
+    return path_uri(path)
+
+def lsp_read_disk(path: &str) -> Txt:
+    try:
+        let fs = std_fs()
+        let opened = StdFd(fd=sys_open(path, 2048))
+        if opened.fd < 0 or fs.info(opened.fd, "").kind != 32768:
+            raise Error(1, "not a regular source")
+        return txt_of(&read_all_fd(opened.fd))
+    except Error as err:
+        let missing = new_txt()
+        missing.n = -1
+        return missing
+
+def analyze(args: &Args, path: &str, text: &str, offset: int) -> str raises Error:
+    let pipe2 = 59
+    let dup3 = 24
+    if host_machine() == 62:
+        pipe2 = 293
+        dup3 = 292
+    let fds = new_buf(int, 1)
+    if syscall(pipe2, int(buf_ptr(fds)), 524288) != 0:
+        raise Error(1, "cannot open diagnostic pipe")
+    let input = fds[0] & 0xffffffff
+    let output = fds[0] >> 32
+    let pid = fork()
+    if pid == 0:
+        close(input)
+        if syscall(dup3, output, 1, 0) != 1:
+            _exit(2)
+        close(output)
+        _exit(check_snapshot(args, path, text, offset))
+    close(output)
+    let report = ""
+    let failed = False
+    try:
+        report = read_all_fd(input)
+    except Error as err:
+        failed = True
+    close(input)
+    let status = new_buf(int, 1)
+    if pid < 0:
+        raise Error(1, "cannot start compiler front end")
+    let result = waitpid(pid, buf_ptr(status), 0)
+    while result == -4:
+        result = waitpid(pid, buf_ptr(status), 0)
+    if result != pid or failed or (status[0] != 0 and status[0] != 256):
+        raise Error(1, "compiler front end failed")
+    return snapshot_result(path, text, offset, status[0] == 0, &report)

@@ -1,0 +1,109 @@
+from embed_config import configure_embed
+from image_host import image_release
+from entry_call import *
+from worker_io import *
+from process import cfjit_worker_spawn, cfjit_worker_child of c
+
+# Only the fresh process decodes the CIR from the shared request.
+c def cfjit_worker_invoke(data: object, n: int, symbol: object, args: object, argc: int, is_void: int, out: object) -> int:
+    let cir = Txt(b=new_buf(int, n + 1), n=n)
+    for i in 0..n:
+        cir.b[i] = peek8((int(data) + i) as object)
+    configure_embed(62)
+    let lw = new_lower()
+    if read_cir(&cir, &mut lw) != 0:
+        return 13
+    let name = new_txt()
+    while peek8((int(symbol) + name.n) as object) != 0:
+        name.put_byte(peek8((int(symbol) + name.n) as object))
+    let id = lw.names.find(&name)
+    let fn = lw.lib.find(id)
+    let ret = int(Rp.I64)
+    if is_void != 0:
+        ret = int(Rp.Void)
+    if fn < 0 or name.is("main") or isolated_arity(&lw.lib, fn) != argc or lw.lib.f_ret[fn] != ret:
+        return 12
+    if lw.lib.f_nn[fn] != name.n:
+        return 12
+    for i in 0..name.n:
+        if lw.lib.nm[lw.lib.f_n0[fn] + i] != name.b[i]:
+            return 12
+    # Neither main nor imports used solely by other exports are required.
+    let seen = new_buf(int, lw.lib.nf + 1)
+    reach_from(&lw, id, &mut seen)
+    for i in 0..lw.lib.nf:
+        if seen[i] == 0:
+            lw.ext_slot[i] = 1
+    lw.generate_code(False)
+    if lw.ver_err > 0 or lw.mc_err > 0:
+        return 13
+    let im = image_of(&mut lw)
+    let at = im.find(&name)
+    if im.err != 0 or at < 0 or at >= im.text_n:
+        return 13
+    let crt = system_library("msvcrt.dll")
+    let base = cli_link(&im, &crt, True)
+    if base == 0:
+        return 13
+    let value = isolated_dispatch(base + at, int(args), argc)
+    image_release(base, page_round(im.total + 1))
+    if is_void == 0:
+        poke64(int(out), value)
+    return 0
+
+def win_worker(raw: &Txt, child: bool) -> int:
+    let usage = "usage: cfjit.exe --worker [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]"
+    let words = new_buf(str, 6 + isolated_arg_limit())
+    let count = 0
+    let timeout_ms = 0
+    let start = 0
+    for i in 0..raw.n:
+        if raw.b[i] != 0:
+            continue
+        if count == len(words):
+            return worker_error(64, &usage)
+        let word = span_str(raw, start, i)
+        start = i + 1
+        if count == 2 and has_prefix(&txt_of(&word), "--"):
+            if child or timeout_ms != 0 or not has_prefix(&txt_of(&word), "--timeout-ms="):
+                return worker_error(64, &usage)
+            timeout_ms = worker_limit(&word, "--timeout-ms=", 2147483647)
+            if timeout_ms == 0:
+                return worker_error(64, &usage)
+        else:
+            words[count] = word
+            count += 1
+    if child:
+        if count != 4:
+            return worker_error(64, &usage)
+        return cfjit_worker_child(worker_limit(&words[2], "", 4294967295), worker_limit(&words[3], "", 2147483647))
+    if count < 6 or len(words[2]) == 0 or len(words[3]) == 0 or len(words[5]) == 0 or (words[4] != "i64" and words[4] != "void"):
+        return worker_error(64, &usage)
+    let args = new_buf(int, isolated_arg_limit())
+    for i in 6..count:
+        if not worker_integer(&words[i], &mut args[i - 6]):
+            return worker_error(64, "cfjit worker: expected a signed 64-bit decimal argument")
+    let input = WorkerInput(data=new_buf(i8, 65536), n=0)
+    let rc = input.load(&words[2], &words[5])
+    if rc != 0:
+        return rc
+    let out = new_buf(int, 1)
+    let is_void = 0
+    if words[4] == "void":
+        is_void = 1
+    rc = cfjit_worker_spawn(buf_ptr(input.data), input.n, words[3], buf_ptr(args), count - 6, is_void, timeout_ms, buf_ptr(out))
+    if rc == 12:
+        return worker_error(rc, "cfjit worker: no matching module entry")
+    if rc == 13:
+        return worker_error(rc, "cfjit worker: cannot load Windows CIR or resolve imports")
+    if rc == 14:
+        return worker_error(rc, "cfjit worker: plugin exited without returning")
+    if rc == 15:
+        return worker_error(rc, "cfjit worker: plugin crashed")
+    if rc == 124:
+        return worker_error(rc, "cfjit worker: execution timed out")
+    if rc != 0:
+        return worker_error(16, "cfjit worker: cannot supervise child process")
+    if is_void != 0:
+        return worker_publish(&words[5], "void\n")
+    return worker_publish(&words[5], &f"i64 {out[0]}\n")
