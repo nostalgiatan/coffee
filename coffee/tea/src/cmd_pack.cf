@@ -1,7 +1,8 @@
-# One local library. Keep dependency declarations verbatim, never resolve them.
+# v1 preserves one local package. See pack_deps.cf for v2 bundles.
 # v1: magic, F coffee.toml, D src, sorted children, E. Each D opens a
 # directory ending in E. Each F is followed by decimal size LF and raw bytes.
 # The final 64 lowercase hex digits cover every preceding byte, headers too.
+from pack_deps import *
 from std_files import *
 from cmd_std import StdEntry, StdSnapshot
 from cmd_init import init_target
@@ -186,36 +187,71 @@ def pack_failure(err: Error) -> int:
     say(f"tea: {err.note}\n")
     return 1
 
-@catch(pack_failure)
-def run_pack(a: &Args) -> int:
-    if a.n != 4 or not a.is(2, "--to") or not pack_arg(&a.get(3), False):
-        say("usage: tea pack --to FILE\n")
-        return 2
-    let fs = std_fs()?
-    let dst = txt_str(&a.get(3))
-    let parent = fs.path(&txt_of(&dirname(&dst)), -1)?
-    let leaf = basename(&dst)
-    if leaf == f".tea-init-{fs.pid}":
-        raise Error(1, "destination conflicts with staging file")
-    let file = init_target(&fs, parent.fd, ".", &leaf)?
-    let manifest = pack_read(&fs, -100, "coffee.toml", 1048576)?
+def pack_body(fs: &StdFs, deps: bool, parent: int) -> str raises Error:
+    if deps:
+        let bundle = new_bundle("", parent)
+        bundle.writer.append(&bundle_magic())?
+        bundle.visit(fs, &new_txt(), &txt_of("."), &new_txt(), 0)?
+        return bundle.writer.out.build()
+    let manifest = pack_read(fs, -100, "coffee.toml", 1048576)?
     pack_manifest(&manifest)?
     let writer = PackWriter(out=StringBuilder.new(), count=0, files=0)
     writer.append(&pack_magic())?
     writer.append(&f"{len(manifest)}\n")?
     writer.append(&manifest)?
-    writer.tree(&fs, -100, "src", 0, 3)?
+    writer.tree(fs, -100, "src", 0, 3)?
     if writer.files == 0:
         raise Error(1, "expected .cf or .cfc files under src")
-    let body = writer.out.build()
+    return writer.out.build()
+
+def pack_contents(deps: bool) -> str:
+    if deps:
+        return "source with local dependencies, no native libraries"
+    return "source only, no transitive dependencies or native libraries"
+
+@catch(pack_failure)
+def run_pack(a: &Args) -> int:
+    let deps = a.n == 5 and a.is(2, "--deps")
+    if (a.n != 4 and not deps) or not a.is(a.n - 2, "--to") or not pack_arg(&a.get(a.n - 1), False):
+        say("usage: tea pack [--deps] --to FILE\n")
+        return 2
+    let fs = std_fs()?
+    let dst = txt_str(&a.get(a.n - 1))
+    let parent = fs.path(&txt_of(&dirname(&dst)), -1)?
+    let leaf = basename(&dst)
+    if leaf == f".tea-init-{fs.pid}":
+        raise Error(1, "destination conflicts with staging file")
+    let file = init_target(&fs, parent.fd, ".", &leaf)?
+    let body = pack_body(&fs, deps, parent.fd)?
     try:
         file.stage(&fs, parent.fd, &(body + sha256(&body)))
         file.publish(&fs, parent.fd)
     except Error as err:
         file.rollback(&fs, parent.fd)
         raise err
-    say(f"packed {dst} (source only, no transitive dependencies or native libraries)\n")
+    say(f"packed {dst} ({pack_contents(deps)})\n")
     return 0
+
+def unpack_body(fs: &StdFs, take body: str, deps: bool, parent: int, dst: &str) -> void raises Error:
+    let end = len(body)
+    if deps:
+        let bundle = new_bundle(body, -1)
+        bundle.visit(fs, &new_txt(), &txt_of("."), &new_txt(), 0)?
+        if bundle.reader.pos != end:
+            raise Error(1, "trailing bundle data")
+        pack_install(fs, parent, dst, &bundle.pkg)?
+        return
+    let reader = PackReader(body=body, pos=len(pack_magic()), files=0)
+    let manifest = reader.payload(1048576)?
+    pack_manifest(&manifest)?
+    if not bytes_equal(&reader.line()?, "D src"):
+        raise Error(1, "expected src directory")
+    let pkg = StdSnapshot(entries=new_buf(StdEntry, 16), count=0, has_std=False)
+    pkg.add("coffee.toml", manifest, False)
+    reader.tree(&mut pkg, "src", 0)?
+    if reader.pos != end or reader.files == 0:
+        raise Error(1, "trailing bytes or missing Coffee sources")
+    pack_install(fs, parent, dst, &pkg)?
 
 @catch(pack_failure)
 def run_unpack(a: &Args) -> int:
@@ -226,25 +262,18 @@ def run_unpack(a: &Args) -> int:
     let src = txt_str(&a.get(2))
     let dir = fs.path(&txt_of(&dirname(&src)), -1)?
     let data = pack_read(&fs, dir.fd, &basename(&src), pack_limit() + 64)?
-    let magic = pack_magic()
+    let deps = starts_with(&data, &bundle_magic())
     let end = len(data) - 64
+    let magic = pack_magic()
+    if deps:
+        magic = bundle_magic()
     if end < len(magic) or not starts_with(&data, &magic):
         raise Error(1, "invalid or unsupported coffee-pack version")
     let body = str_slice(&data, 0, end)
     if not bytes_equal(&sha256(&body), &str_slice(&data, end, len(data))):
         raise Error(1, "package SHA-256 mismatch")
-    let reader = PackReader(body=body, pos=len(magic), files=0)
-    let manifest = reader.payload(1048576)?
-    pack_manifest(&manifest)?
-    if not bytes_equal(&reader.line()?, "D src"):
-        raise Error(1, "expected src directory")
-    let pkg = StdSnapshot(entries=new_buf(StdEntry, 16), count=0, has_std=False)
-    pkg.add("coffee.toml", manifest, False)
-    reader.tree(&mut pkg, "src", 0)?
-    if reader.pos != end or reader.files == 0:
-        raise Error(1, "trailing bytes or missing Coffee sources")
     let dst = txt_str(&a.get(4))
     let parent = fs.path(&txt_of(&dirname(&dst)), -1)?
-    pack_install(&fs, parent.fd, &basename(&dst), &pkg)?
-    say(f"unpacked {dst} (source only, no transitive dependencies or native libraries)\n")
+    unpack_body(&fs, body, deps, parent.fd, &basename(&dst))?
+    say(f"unpacked {dst} ({pack_contents(deps)})\n")
     return 0

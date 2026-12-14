@@ -9,13 +9,14 @@ from init_cli import *
 from init import *
 from build_args import *
 from cmd_fmt import *
+from win_test import run_test
 from std.mem import StrBuf
 from host_args import windows_args
 from host import cf_host_args, cf_host_setup of c
 from tea_win import tea_spawn, tea_dir of c
 
 def usage() -> int:
-    say("usage: tea init [NAME]\n       tea fmt [--check] FILE.cf...\n       tea check [-I DIR]... [-j 1] [--compiler PATH]\n       tea build|run [-O0..-O3] [-I DIR]... [-j 1] [--compiler PATH] [--whole] [run only: -- ARGS...]\n       tea lsp [--test] [-I DIR]... [--server PATH]\n       tea deps [--test]\n")
+    say("usage: tea init [NAME]\n       tea fmt [--check] FILE.cf...\n       tea check [-I DIR]... [-j 1] [--compiler PATH]\n       tea build|run [-O0..-O3] [-I DIR]... [-j 1] [--compiler PATH] [--whole] [run only: -- ARGS...]\n       tea test [-I DIR]... [-j 1] [--compiler PATH] [FILE.cf]...\n       tea lsp [--test] [-I DIR]... [--server PATH]\n       tea deps [--test]\n")
     return 2
 
 def includes(words: &mut StrBuf, paths: &Txt) -> void:
@@ -27,6 +28,9 @@ def includes(words: &mut StrBuf, paths: &Txt) -> void:
             start = i + 1
 
 def launch(words: &StrBuf, sibling: bool) -> int:
+    return launch_to(words, sibling, "", "")
+
+def launch_to(words: &StrBuf, sibling: bool, cwd: &str, log: &str) -> int:
     let argv = new_buf(int, words.len + 1)
     for i in 0..words.len:
         argv[i] = int(words.items[i] as object)
@@ -34,9 +38,11 @@ def launch(words: &StrBuf, sibling: bool) -> int:
     let adjacent = 0
     if sibling:
         adjacent = 1
-    let status = tea_spawn(buf_ptr(argv), adjacent)
+    let status = tea_spawn(buf_ptr(argv), adjacent, *cwd, *log)
     if status < 0:
         say(f"tea: cannot launch or wait for {words.items[0]}\n")
+        if len(cwd) > 0:
+            return 125
         return 1
     return status
 
@@ -158,6 +164,8 @@ def main() -> int:
         return run_fmt(&a)
     if a.is(1, "build") or a.is(1, "run") or a.is(1, "check"):
         return run_build(&a)
+    if a.is(1, "test"):
+        return run_test(&a)
     if a.is(1, "deps"):
         return run_deps(&a)
     return usage()

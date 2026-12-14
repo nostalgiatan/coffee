@@ -1,0 +1,145 @@
+# Exercise the rebuilt tea on PATH. Both arms import the same leaf.
+from txt import *
+from cstr import *
+from files import *
+from args import *
+from std_files import *
+from std.strings import str_slice, starts_with, replace, bytes_equal
+from libc import access of c
+from test_pack import put, check, absent, reject, forged, enter, setup
+
+def make_pkg(fs: &StdFs, dir: &str, manifest: &str, leaf: &str, source: &str) -> void raises Error:
+    setup(fs, dir)?
+    setup(fs, &f"{dir}/src")?
+    put(&f"{dir}/coffee.toml", manifest)?
+    put(&f"{dir}/src/{leaf}.cf", source)?
+
+def mode(path: &str, bits: int) -> void raises Error:
+    let chmod_at = 53
+    if host_machine() == 62:
+        chmod_at = 268
+    if syscall(chmod_at, -100, int(path as object), bits) != 0:
+        raise Error(1, f"cannot chmod {path}")
+
+def bad_manifest(text: &str) -> void raises Error:
+    put("coffee.toml", text)?
+    check("pack --deps --to ../fail", 1)?
+    absent("../fail")?
+
+def mutate(body: &str, old: &str, replacement: &str) -> void raises Error:
+    let changed = replace(body, old, replacement)
+    if len(changed) != len(body) or bytes_equal(body, &changed):
+        raise Error(1, "invalid bundle mutation")
+    forged(&changed, "")?
+
+def offline() -> void raises Error:
+    let fs = std_fs()?
+    let base = f"bundle-{fs.pid}"
+    let attempt = 0
+    while access(base, 0) == 0:
+        attempt += 1
+        base = f"bundle-{fs.pid}-{attempt}"
+    setup(&fs, &base)?
+    enter(&base)?
+    let app = "[package]\nname = \"demo\"\n[build]\nmain = \"src/start.cf\"\ninclude = [\"src\"]\n"
+    let root = app + "[ dependencies ]\nleft = \"../left\"\nright = \"../right\"\n[test-dependencies]\nprivate = \"../missing\"\n"
+    let left = "[package]\nname = \"left\"\n[dependencies]\nshared = { version = \"^1.0.0\", path = \"../base dir\" } # local\n"
+    let right = "[package]\nname = \"right\"\n[dependencies]\nshared = \".././base dir\"\n"
+    let leaf = "[package]\nname = \"shared\"\nversion = \"1.2.3\"\n"
+    setup(&fs, "original")?
+    enter("original")?
+    make_pkg(&fs, "app", &root, "start", "from left import first\nfrom right import second\ndef main() -> int:\n    return first() + second()\n")?
+    make_pkg(&fs, "left", &left, "left", "from shared import value\ndef first() -> int:\n    return value()\n")?
+    make_pkg(&fs, "right", &right, "right", "from shared import value\ndef second() -> int:\n    return value()\n")?
+    make_pkg(&fs, "base dir", &leaf, "shared", "def value() -> int:\n    return 21\n")?
+    enter("app")?
+    check("pack --deps", 2)?
+    # Only the opt-in format resolves the dependency declarations.
+    let missing = app + "[dependencies]\nlost = \"../missing\"\n"
+    bad_manifest(&missing)?
+    check("pack --to ../../single.pack", 0)?
+    check("unpack ../../single.pack --to ../../single", 0)?
+    if not file_matches(&txt_of("../../single/coffee.toml"), &txt_of(&missing)):
+        raise Error(1, "single package changed the original manifest")
+    absent("../../single/vendor")?
+    bad_manifest(&(app + "[dependencies.c_libraries]\nfoo = \"../foo\"\n"))?
+    bad_manifest(&(app + "[dependencies]\nleft = \"https://example.invalid\"\n"))?
+    bad_manifest(&(app + "[dependencies]\nleft = \"../left\"\nleft = \"../left\"\n"))?
+    bad_manifest(&(app + "[dependencies]\ndemo = \".\"\n"))?
+    bad_manifest(&(app + "[dependencies]\nshared = {path=\"../base dir\", version=\"^2.0.0\"}\n"))?
+    let symlink_at = 36
+    if host_machine() == 62:
+        symlink_at = 266
+    if syscall(symlink_at, int("../left" as object), -100, int("alias" as object)) != 0:
+        raise Error(1, "cannot create alias")
+    bad_manifest(&(app + "[dependencies]\nleft = \"alias\"\n"))?
+    put("coffee.toml", &root)?
+    check("pack --deps --to ../left/src/fail.cf", 1)?
+    absent("../left/src/fail.cf")?
+    put("../right/coffee.toml", "[package]\nname = \"right\"\n[dependencies]\nshared = { path = \"../base dir\", version = \"^2.0.0\" }\n")?
+    check("pack --deps --to ../fail", 1)?
+    absent("../fail")?
+    put("../right/coffee.toml", &right)?
+    make_pkg(&fs, "../other", &leaf, "shared", "def value() -> int:\n    return 0\n")?
+    put("../right/coffee.toml", &replace(&right, ".././base dir", "../other"))?
+    check("pack --deps --to ../fail", 1)?
+    absent("../fail")?
+    put("../right/coffee.toml", &right)?
+    mode(".", 365)?
+    mode("coffee.toml", 292)?
+    mode("../left", 365)?
+    mode("../left/coffee.toml", 292)?
+    check("pack --deps --to ../../one.pack", 0)?
+    check("pack --deps --to ../../two.pack", 0)?
+    check("pack --deps --to ../../one.pack", 1)?
+    if not file_matches(&txt_of("coffee.toml"), &txt_of(&root)) or not file_matches(&txt_of("../left/coffee.toml"), &txt_of(&left)):
+        raise Error(1, "source manifest changed")
+    absent("coffee.lock")?
+    absent("vendor")?
+    mode(".", 493)?
+    mode("../left", 493)?
+    enter("../..")?
+    if syscall(fs.rename_at2, -100, int("original" as object), -100, int("hidden" as object), 1) != 0:
+        raise Error(1, "cannot move input packages away")
+    let original = read_file(&txt_of("one.pack"))
+    let data = command_text(&original)
+    if not starts_with(&data, "coffee-pack 2 sha256\n") or not file_matches(&txt_of("two.pack"), &original):
+        raise Error(1, "bundle format or reproducibility")
+    let body = str_slice(&data, 0, len(data) - 64)
+    forged(&body, "extra")?
+    forged(&str_slice(&body, 0, len(body) - 2), "")?
+    str_put(data, len(data) - 65, 88)
+    reject(&data)?
+    # Keep record sizes intact and recompute SHA-256 to reach graph checks.
+    mutate(&body, "vendor/left", "../../other")?
+    mutate(&body, "../shared", "../../bad")?
+    mutate(&body, "src/start.cf", "../escape.cf")?
+    mutate(&body, "^1.0.0", "^9.0.0")?
+    let prefix = f"coffee-pack 2 sha256\nF coffee.toml\n{len(leaf)}\n{leaf}D src\n"
+    forged(&prefix, "F ../../escape.cf\n1\nxE\n")?
+    check("unpack one.pack --to moved", 0)?
+    put("moved/sentinel", "untouched")?
+    check("unpack one.pack --to moved", 1)?
+    enter("moved")?
+    if not file_matches(&txt_of("sentinel"), &txt_of("untouched")):
+        raise Error(1, "existing destination changed")
+    let dir = StdFd(fd=syscall(fs.open_at, -100, int("vendor" as object), fs.directory, 0))
+    let names = directory_names(&fs, dir.fd, "vendor")?
+    if names.len != 3 or names.get(0) != "left" or names.get(1) != "right" or names.get(2) != "shared":
+        raise Error(1, "diamond layout")
+    let edge = "[package]\nname = \"left\"\n[dependencies]\nshared = { path = \"../shared\", version = \"^1.0.0\" }\n"
+    if not file_matches(&txt_of("vendor/left/coffee.toml"), &txt_of(&edge)):
+        raise Error(1, "lost version constraint")
+    check("lock", 0)?
+    check("run --debug --locked -j 1", 42)?
+    check("pack --deps --to ../again.pack", 0)?
+    if not file_matches(&txt_of("../again.pack"), &original):
+        raise Error(1, "relocated bundle changed bytes")
+
+def main() -> int:
+    try:
+        offline()
+    except Error as err:
+        say(f"FAIL: {err.note}\n")
+        return 1
+    return 0

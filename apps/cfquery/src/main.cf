@@ -1,0 +1,100 @@
+from std.args import read_args, parse_options_signed
+from std.fs import File, LineReader
+from std.io import IoCode, write_fd, write_line_fd
+from std.json import JsonScalar, json_scalar, json_field_scalar
+from std.mem import StrBuf
+from std import eprintln
+
+def usage() -> str:
+    return "usage: cfquery [--input FILE] [--field NAME] [--equals JSON] [--count] [--strict] [--help]"
+
+def help_text() -> str:
+    let source = "  --input FILE   Read JSONL from FILE instead of stdin (65536 bytes per line)."
+    let field = "  --field NAME   Select a top-level field (default: keep)."
+    let value = "  --equals JSON  Match a JSON scalar by type and exact value (default: true)."
+    let count = "  --count        Print only the number of matches."
+    let strict = "  --strict       Stop at the first bad line instead of reporting and skipping it."
+    return f"{usage()}\nPrint matching JSONL records.\n{source}\n{field}\n{value}\n{count}\n{strict}\n  --help         Show this help and exit."
+
+class Query:
+    path: str
+    help: bool
+    field: str
+    expected: JsonScalar
+    count: bool
+    strict: bool
+
+    def scan(self, input_fd: int, output_fd: int, error_fd: int) -> int raises Error:
+        let lines = LineReader.from_fd(input_fd, 65536)?
+        let matches = 0
+        while True:
+            try:
+                if not lines.next():
+                    break
+            except Error as err:
+                if err.code != int(IoCode.LineTooLong):
+                    raise err
+                # LineReader has consumed the whole line and included its number.
+                write_line_fd(error_fd, err.note)?
+                if self.strict:
+                    return 1
+                continue
+            let record = lines.text()
+            try:
+                let value = json_field_scalar(&record, &self.field)
+                if not self.expected.equals(&value):
+                    continue
+            except Error as err:
+                write_line_fd(error_fd, f"line {lines.number}: {err.note}")?
+                if self.strict:
+                    return 1
+                continue
+            if self.count:
+                matches += 1
+            else:
+                write_line_fd(output_fd, record)?
+        if self.count:
+            write_line_fd(output_fd, f"{matches}")?
+        return 0
+
+    def run(self, input_fd: int, output_fd: int, error_fd: int) -> int:
+        try:
+            if self.help:
+                write_line_fd(output_fd, help_text())
+                return 0
+            if self.path == "":
+                return self.scan(input_fd, output_fd, error_fd)
+            with File.open(self.path) as file:
+                return self.scan(file.fd, output_fd, error_fd)
+        except Error as err:
+            write_fd(error_fd, f"cfquery: {err.note}\n")
+            if err.code == int(IoCode.Write):
+                return 3
+            return 2
+
+def parse_expected(literal: &str) -> JsonScalar raises Error:
+    try:
+        return json_scalar(literal)
+    except Error as err:
+        raise Error(err.code, f"--equals: {err.note}")
+
+def run_cli(argv: &StrBuf, input_fd: int, output_fd: int, error_fd: int) -> int:
+    try:
+        let opts = parse_options_signed(argv, ["--count", "--strict", "--help"],
+                                        ["--input", "--field", "--equals"], ["--equals"])
+        let expected = parse_expected(&opts.get_or("--equals", "true"))
+        let query = Query(path=opts.get("--input"), help=opts.contains("--help"),
+                          field=opts.get_or("--field", "keep"), expected=take expected,
+                          count=opts.contains("--count"), strict=opts.contains("--strict"))
+        return query.run(input_fd, output_fd, error_fd)
+    except Error as err:
+        write_fd(error_fd, f"cfquery: {err.note}\n{usage()}\n")
+        return 64
+
+def main() -> int:
+    try:
+        let argv = read_args()
+        return run_cli(&argv, 0, 1, 2)
+    except Error as err:
+        eprintln(f"cfquery: {err.note}")
+        return 2

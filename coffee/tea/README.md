@@ -1,7 +1,7 @@
 # coffee/tea
 
 The [Windows x86-64 preview](../platform/windows/README.md) supports `init`,
-`deps`, `fmt`, `check`, `build`, `run` and `lsp`. Keep `coffee2.exe` and
+`deps`, `fmt`, `check`, `build`, `run`, `test` and `lsp`. Keep `coffee2.exe` and
 `cflsp.exe` beside `tea.exe`. Builds use a single process and the built-in PE
 linker. The remaining commands and the test instructions below target Linux.
 
@@ -49,7 +49,7 @@ Use `[build] include` for module directories shared by builds and tests, and
 | --- | --- |
 | [`tea init [NAME]`](src/cmd_init.cf) | Create a manifest, program and test in this directory without overwriting existing files. |
 | [`tea lock [--check]`](src/cmd_lock.cf) | Write a deterministic SHA-256 inventory or verify it read-only. Pass `--locked` to build, run, test, check or lsp. |
-| [`tea pack --to FILE` and `tea unpack FILE --to DIR`](src/cmd_pack.cf) | Transfer a single source package offline. SHA-256 covers the manifest and source tree. Neither command overwrites its destination. |
+| [`tea pack --to FILE` and `tea unpack FILE --to DIR`](src/cmd_pack.cf) | Transfer a single source package offline. Add [`--deps`](src/pack_deps.cf) to bundle the transitive local sources for an offline build. SHA-256 covers the manifest and source tree. Neither command overwrites its destination. |
 | [`tea update NAME --path DIR [--test]`](src/cmd_update.cf) | Check the proposed graph, edit one path and refresh the entire lock. |
 | [`tea lsp [--test] [--locked]`](../lsp/README.md) | Start cflsp with this project's import search order. |
 | [`tea fmt [--check] FILE.cf...`](src/cmd_fmt.cf) | Format explicit files or list differences. Re-lex before replacing each file. |
