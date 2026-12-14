@@ -3,6 +3,16 @@ use std::ffi::{c_char, c_void};
 
 unsafe extern "C" {
     pub fn cfjit_new() -> i64;
+    pub fn cfjit_owner_new() -> i64;
+    pub fn cfjit_owner_replace(
+        ctx: i64,
+        module: i64,
+        data: *const c_void,
+        n: i64,
+        err: *mut c_char,
+        errn: i64,
+    ) -> i64;
+    pub fn cfjit_owner_drain(ctx: i64) -> i64;
     pub fn cfjit_close(ctx: i64) -> i64;
     pub fn cfjit_load(ctx: i64, data: *const c_void, n: i64, err: *mut c_char, errn: i64) -> i64;
     pub fn cfjit_replace(

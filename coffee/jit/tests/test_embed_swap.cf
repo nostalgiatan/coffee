@@ -24,4 +24,15 @@ def main() -> int:
         return 4
     if system(f"{cc} -Llib -lcfjit -o swap_dyn && LD_LIBRARY_PATH=lib timeout 30 ./swap_dyn {inputs}") != 0:
         return 5
+    let owner = "cc -std=c11 -Wall -Wextra -Werror -pthread -I lib ../../../tests/embed_owner.c"
+    if system(f"{owner} -DWRAP_CREATE -Wl,--wrap=pthread_create lib/libcfjit.a -o owner && timeout 30 ./owner {inputs}") != 0:
+        return 6
+    if system(f"{owner} -Llib -lcfjit -o owner_dyn && LD_LIBRARY_PATH=lib timeout 30 ./owner_dyn {inputs}") != 0:
+        return 7
+    # The standalone object has no registry mutex and must refuse an owner.
+    let probe = txt_of("from cfjit import cfjit_owner_new of c\n\ndef main() -> int:\n    if cfjit_owner_new() != 0:\n        return 1\n    return 0\n")
+    if not write_complete(&txt_of("standalone.cf"), &probe):
+        return 8
+    if system("coffee2 -j 1 --verify --static --no-cc standalone.cf -I lib -o standalone && ./standalone") != 0:
+        return 9
     return 0

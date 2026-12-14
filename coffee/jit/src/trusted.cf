@@ -15,6 +15,10 @@ enum JitCall:
 class EntryPin:
     addr: int
     mode: int
+    generation: int
+
+def entry_pin() -> EntryPin:
+    return EntryPin(addr=0, mode=0, generation=0)
 
 # For a one-shot load, only accept a new export of that exact module.
 def find_entry(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int, pin: &mut EntryPin) -> bool:
@@ -25,12 +29,13 @@ def find_entry(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int, pin: &m
         if len(c.mods[id]) == 0 or (module_id >= 0 and id != module_id):
             continue
         let m = &c.mods[id][0]
-        if m.retired:
+        if m.state != ModuleState.Live:
             continue
         for k in 0..m.ne:
             if m.exp_addr[k] == addr and m.exp_arity[k] == argc and m.exp_ret[k] == ret:
                 let w = name_txt(&m.arena, m.exp_name[k])
                 if w.same(name):
+                    pin.generation = m.handle
                     pin.addr = addr
                     pin.mode = m.exp_mode[k]
                     return True
@@ -76,14 +81,17 @@ def pin_entry(h: int, name: object, args: object, argc: int, ret: int, out: obje
         return isolated_failure(JitCall.Entry, err, errn, "map requires a pure integer entry without callbacks")
     if pin.mode != int(AccessMode.Exclusive):
         ctxs[slot][0].readers += 1
-    elif ctxs[slot][0].readers > 0:
+    elif ctxs[slot][0].readers > 0 or ctxs[slot][0].publishing:
         return isolated_failure(JitCall.System, err, errn, "context is busy")
     else:
         ctxs[slot][0].exclusive = True
+    if ctxs[slot][0].managed:
+        let id = ctxs[slot][0].index_of(pin.generation)
+        ctxs[slot][0].mods[id][0].pins += 1
     return slot
 
 def invoke_trusted(h: int, name: object, args: object, argc: int, ret: int, out: object, err: object, errn: int) -> int:
-    let pin = EntryPin(addr=0, mode=0)
+    let pin = entry_pin()
     let slot = pin_entry(h, name, args, argc, ret, out, err, errn, &mut pin, False)
     if slot < 0:
         return slot
@@ -101,6 +109,13 @@ def unpin_entry(slot: int, pin: &EntryPin) -> void:
         ctxs[slot][0].readers -= 1
     else:
         ctxs[slot][0].exclusive = False
+    if ctxs[slot][0].managed:
+        # The table can grow or compact across a callback. A slot index or
+        # a reference into the table would not identify this generation.
+        let id = ctxs[slot][0].index_of(pin.generation)
+        ctxs[slot][0].mods[id][0].pins -= 1
+        if ctxs[slot][0].mods[id][0].pins == 0 and ctxs[slot][0].mods[id][0].state == ModuleState.Draining:
+            ctxs[slot][0].remove(id)
 
 c def cfjit_call_i64v(h: int, name: object, args: object, argc: int, out: object, err: object, errn: int) -> int:
     return invoke_trusted(h, name, args, argc, int(Rp.I64), out, err, errn)

@@ -28,6 +28,30 @@ typedef int64_t cfjit_ctx;   /* 0 is no context */
 
 /* At most 16 live contexts. Returns 0 on capacity or handle exhaustion. */
 cfjit_ctx cfjit_new(void);
+#ifndef _WIN32
+/* Linux pthread libraries only. Creates a managed context with the same
+ * capacity and handle rules. Use register/load, checked calls and close as
+ * usual. unsafe_sym always returns NULL and registrations reject all JIT
+ * addresses. The single-coordinator cfjit.o returns 0 (unsupported). */
+cfjit_ctx cfjit_owner_new(void);
+
+/* Managed contexts only. Publish the replacement and reclaim n on the
+ * last checked return, immediately if unpinned. Never waits for a caller.
+ * Same handle, dependency, rollback and error rules as cfjit_replace,
+ * except shared calls can overlap publication. An exclusive invocation
+ * permits replacing only its own entry module with no importers. Other
+ * edits and unreaped jobs return -6. Ordinary contexts return -1.
+ * No module address may escape a call, even through an integer or callback. */
+int64_t cfjit_owner_replace(cfjit_ctx, int64_t n, const void *data, int64_t len,
+                            char *err, int64_t errn);
+
+/* Nonblocking snapshot. 0 when all deferred generations have drained,
+ * -6 during deferred publication or while retired pins remain, -1 for
+ * invalid or ordinary contexts. Excludes live calls and mappings kept
+ * explicitly by cfjit_replace. Never spin on this from a callback. */
+int64_t cfjit_owner_drain(cfjit_ctx);
+#endif
+
 /* Unmaps live and retired modules and drops their metadata. Stop all direct
  * uses of module addresses first. Returns 0 on success, -1 for an invalid
  * context or -6 if busy, including while any job remains unreaped. */
@@ -53,7 +77,8 @@ int64_t cfjit_load(cfjit_ctx, const void *data, int64_t n, char *err, int64_t er
 
 /* Unsafe raw address of module code, data or a host registration, or NULL if missing.
  * Direct use is untracked. The caller must check the ABI and keep the address valid
- * throughout use, including preventing concurrent swap, unload or context close/free. */
+ * throughout use, including preventing concurrent swap, unload or context close/free.
+ * Always returns NULL for a managed context. */
 void *cfjit_unsafe_sym(cfjit_ctx, const char *name);
 
 /* Calls by name. Vector forms borrow argc (0..8) consecutive int64_t values.

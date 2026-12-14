@@ -21,6 +21,9 @@ def _bind(name, *types):
 
 
 _new = _bind("new")
+_owner_new = _bind("owner_new")
+_owner_replace = _bind("owner_replace", _i64, _i64, C.c_void_p, _i64, *_err)
+_owner_drain = _bind("owner_drain", _i64)
 _close = _bind("close", _i64)
 _load = _bind("load", _i64, C.c_void_p, _i64, *_err)
 _replace = _bind("replace", _i64, _i64, C.c_void_p, _i64, *_err)
@@ -84,10 +87,20 @@ class Context:
     """A persistent in-process JIT for trusted code. Prefer 'with Context()'."""
 
     def __init__(self):
+        self._initialize(_new)
+
+    @classmethod
+    def owner_new(cls):
+        """Create a managed context. No module address may escape a checked call."""
+        ctx = cls.__new__(cls)
+        ctx._initialize(_owner_new)
+        return ctx
+
+    def _initialize(self, create):
         self._close_lock = threading.Lock()
-        self._handle = _new()
+        self._handle = create()
         if not self._handle:
-            raise JitError("cfjit_new", 0, "context capacity or handles exhausted")
+            raise JitError(create.__name__, 0, "context capacity or handles exhausted")
         self._cleanup = weakref.finalize(self, _close, self._handle)
         self._cleanup.atexit = False  # Never rely on calling C during shutdown.
 
@@ -123,6 +136,17 @@ class Context:
     def replace(self, module, data):
         """Return a new handle. The retired module still needs unloading."""
         return _checked(_replace, self._open(), _integer(module, "module"), *_library(data))
+
+    def owner_replace(self, module, data):
+        """Publish in a managed context. The last checked return frees the old module."""
+        return _checked(_owner_replace, self._open(), _integer(module, "module"), *_library(data))
+
+    def owner_drain(self):
+        """Poll once. Pending publication or deferred reclamation reports -6."""
+        rc = _owner_drain(self._open())
+        if rc:
+            why = "publication or reclamation pending" if rc == -6 else "expected a managed context"
+            raise JitError("cfjit_owner_drain", rc, why)
 
     def swap(self, module, data):
         """Replace and reclaim at an idle point. Busy contexts report -6."""

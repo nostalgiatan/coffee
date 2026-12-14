@@ -28,6 +28,8 @@ built with `--emit-lib` and selects the kind from the CFL2 header.
 | Native mode | `CFJIT_WORKER` | `Mode::Worker` | `mode="worker"` |
 | Checked sandbox | `CFJIT_SANDBOX` | `Mode::Sandbox { heap_mb: 8 }` | `mode="sandbox", heap_mb=8` |
 | Persistent context | `cfjit_new`, `cfjit_close` | `Context::new()`, `close`, `Drop` | `with Context() as ctx` |
+| Managed context | `cfjit_owner_new` | `Context::owner_new()` | `with Context.owner_new() as ctx` |
+| Publish and poll for reclamation | `cfjit_owner_replace`, `cfjit_owner_drain` | `owner_replace`, `owner_drain` | `owner_replace`, `owner_drain` |
 | Trusted calls | `cfjit_call_i64v`, `cfjit_call_void` | `call_i64`, `call_void` | `call_i64`, `call_void` |
 | Pure integer batch | `cfjit_map_i64` | `map_i64` | `map_i64` |
 
@@ -36,9 +38,11 @@ sandbox also restricts guest memory and denies guest standard I/O and host
 imports. Its heap setting does not bound the memory used for compilation.
 Set a timeout and apply external OS isolation for hostile inputs.
 
-Use a persistent context only with trusted code. Load a module, replace
-it by handle, then unload the old handle. Calls can overlap for eligible
-entries. Retry busy operations after the conflicting call finishes. Plugins
+Use a persistent context only with trusted code. After `replace`, unload
+the old handle yourself. For automatic reclamation, start with
+`owner_new` and use `owner_replace`. The library frees the old mapping
+when its last checked call returns, or immediately if idle. No module
+address may escape a managed call, even as an integer. Plugins
 executing in the host can terminate it. The Rust and Python APIs omit raw
 addresses, callbacks and fork-based calls. See [execution modes and limits](../README.md#choose-an-execution-mode).
 
@@ -53,7 +57,10 @@ uses that exact test directory for both higher-level bindings.
 coffee/jit/tools/test-bindings.sh
 ```
 
-The optional second step needs Python 3 and a Rust 2024 toolchain. Cargo
+The optional second step needs Python 3 and a Rust 2024 toolchain with
+`std::io::pipe`. Keep `coffee2` on PATH. Both suites compile the
+[managed call fixture](tests/owner.cf) with `-j 1` and use anonymous pipes
+to hold an old call across publication. Cargo
 runs offline with a temporary debug target under the JIT project. The
 fixtures include the [sample](../tests/isolated/sample.cf), the
 [stateful plugin](../tests/isolated/plugin.cf) and an import that the

@@ -1,4 +1,9 @@
 c def cfjit_new() -> int:
+# Managed contexts require the Linux pthread library. Standalone cfjit.o returns 0.
+c def cfjit_owner_new() -> int:
+c def cfjit_owner_replace(h: int, n: int, data: object, size: int, err: object, errn: int) -> int:
+# Nonblocking. -6 while publishing or draining older checked invocations.
+c def cfjit_owner_drain(h: int) -> int:
 c def cfjit_close(h: int) -> int:
 c def cfjit_free(h: int) -> void:
 c def cfjit_register(h: int, name: str, fn_addr: object) -> int:

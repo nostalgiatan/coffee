@@ -66,8 +66,9 @@ across suspension. Cancellation releases one while the other can replace
 its module on resumption. The [host tests](tests/test_jit_module.cf)
 also reject copies, use after move and replacement during a borrow.
 Treat the underscored fields as internal. This wrapper excludes raw
-addresses, callbacks, parallel calls and background work. Existing C
-hosts keep their own synchronization rules.
+addresses, callbacks, parallel calls and background work. Linux pthread
+hosts can use a [managed context](#managed-contexts-on-linux) to replace
+a module while checked calls are running.
 
 ## Portable child calls
 
@@ -243,6 +244,9 @@ Only the archive and shared library include the [POSIX mutexes](posix/jit_posix.
 |---|---|
 | `cfjit_new()` / `cfjit_close(ctx)` | Create a context (up to 16) or close it and unmap its modules. Close returns 0, -1 for stale handles or -6 when busy |
 | `cfjit_free(ctx)` | Attempt to close, discarding the status |
+| `cfjit_owner_new()` | Create a [managed context](#managed-contexts-on-linux) in the Linux pthread library. Raw lookup is disabled |
+| `cfjit_owner_replace(ctx, n, bytes, len, err, errn)` | Publish a new handle and reclaim the old mapping after its last checked call |
+| `cfjit_owner_drain(ctx)` | Poll for completion of deferred replacement and reclamation |
 | `cfjit_call_i64v(ctx, name, args, argc, out, err, errn)` | Call a trusted module in process with 0–8 i64 arguments and an i64 result |
 | `cfjit_call_void(ctx, name, args, argc, err, errn)` | Same checks with a void return |
 | `cfjit_register(ctx, "name", fn)` | offers a C function of the host to modules loaded later |
@@ -274,7 +278,7 @@ With `libcfjit.a` or `libcfjit.so`, different contexts can load and execute conc
 
 Two checked calls can overlap in one context when [the loader](src/parallel.cf) can establish that neither touches module state. It checks reachable integer operations and direct calls through the local call graph. Register a callback with `cfjit_register_parallel` only if the host guarantees thread safety and reentrancy for its entire lifetime. The guarantee is transitive through local functions. Module addresses cannot serve as parallel callbacks. Ordinary callbacks, memory accesses, unresolved dependencies, cross-module calls and recursive call chains keep exclusive access.
 
-Loading, replacement and exclusive execution require an idle context. While any call is active, a conflicting call, registration, load, replacement or close returns -6. Unload returns -2 and free has no effect. Once the **last** caller returns, the host can retry. See the [shared-context test](tests/embed_shared.c) and [multiple-context test](tests/embed_threads.c).
+Loading, `cfjit_replace`, `cfjit_swap` and exclusive execution require an idle context. While any call is active, a conflicting call, registration, load, either of these replacements or close returns -6. Unload returns -2 and free has no effect. Once the **last** caller returns, the host can retry. See the [shared-context test](tests/embed_shared.c) and [multiple-context test](tests/embed_threads.c).
 
 Trusted calls check the same IR signatures as isolated calls. On failure, the integer output is untouched. On success, the output is written and the optional diagnostic is cleared. For example, a C host with a loaded module can use
 
@@ -292,12 +296,69 @@ Direct calls through `cfjit_unsafe_sym` run on the caller's thread and stack. Th
 
 ### Replacing a module
 
-Calls inside a module are direct. Calls between modules go through import slots. Keep the ABI of every imported name stable. Both operations link the candidate and rebind calls from other modules, including retired ones. If another module still needs an export missing from the candidate, replacement returns -5. On any failure the old module and its bindings remain unchanged. A stale or retired handle returns -1. Update the current handle only on success. Keep the old handle if you need to unload it separately.
+Calls inside a module are direct. Calls between modules go through import slots. Keep the ABI of every imported name stable. All replacement operations link the candidate and rebind calls from other modules, including retired ones. If another module still needs an export missing from the candidate, replacement returns -5. On any failure the old module and its bindings remain unchanged. A stale or retired handle returns -1. Update the current handle only on success. Keep the old handle for a later unload only when using `cfjit_replace`.
 
 - `cfjit_replace` keeps the old mapping and its imports alive. Previously obtained addresses can still call the old code. Use `cfjit_unload` on the old handle once those uses have stopped, or let context close reclaim it.
 - `cfjit_swap` (excluded on Windows) atomically rebinds imports and unmaps the old module before returning. Stop using raw addresses in all affected modules first. The old handle is then invalid and needs no unload. Swap returns -6 while any call, edit or **unreaped job** occupies the context. Even a finished job must be collected with `cfjit_wait` or `cfjit_cancel` before retrying.
 
-The host can look up data with `cfjit_unsafe_sym`. Modules share data through `c def` accessors. Unloading a module also unmaps its data. See the [host call design](../../docs/explanation/jit-design.md#沙箱里的宿主调用) for sandboxed programs.
+In an ordinary context the host can look up data with `cfjit_unsafe_sym`. Modules share data through `c def` accessors. Unloading a module also unmaps its data. See the [host call design](../../docs/explanation/jit-design.md#沙箱里的宿主调用) for sandboxed programs.
+
+### Managed contexts on Linux
+
+Start with `cfjit_owner_new()` in `libcfjit.a` or `libcfjit.so`. Use the
+usual registration, load, checked call, map and close functions. The owner
+uses one of the same 16 context slots. An ordinary context cannot be
+converted because it may have handed out addresses. In a managed context
+`cfjit_unsafe_sym` always returns NULL and both registration functions
+reject addresses inside JIT images. Trusted plugins and callbacks must
+never let a module pointer outlive a call, including pointers passed as
+integers. Keep host callbacks valid through context close.
+
+One writer can replace a module by its current handle. The host must
+synchronize access to its own copy of that handle. Readers need only the
+context and export name.
+
+```c
+int64_t next = cfjit_owner_replace(ctx, current, bytes, size, err, sizeof err);
+if (next > 0) {
+    current = next;
+    /* Earlier calls may still be executing their original code. */
+}
+```
+
+- Compilation runs outside the registry lock. Shared calls may continue
+  entering the old version until publication. Each checked call pins its
+  selected generation under the same lock that publishes the new bindings.
+  A batch retains one pin until all its workers have joined. The last
+  return unmaps a draining generation even when newer calls are active.
+  An unpinned version is reclaimed at publication.
+- Shared entries cannot call other modules. An exclusive call may use
+  import slots, so its own entry module can be replaced only if it has
+  no importers. Other targets return -6 during that call. Exclusive
+  calls stay exclusive through their return and cannot start during
+  publication. A competing edit or unreaped job also gives -6. A stale
+  handle or an ordinary context gives -1. Compile, link and dependency
+  errors leave the active version in place.
+- `cfjit_owner_drain(ctx)` takes a snapshot and never waits for a call.
+  It returns -6 during deferred publication or while any deferred version
+  remains pinned, 0 once those versions are gone and -1 for an invalid
+  or ordinary context. A callback can publish or poll and then return.
+  Waiting in a loop inside that callback could prevent its own version
+  from draining. A call that never returns keeps its version mapped.
+- Drain excludes current calls and versions the host explicitly kept with
+  `cfjit_replace`. The existing busy rules still apply to that API,
+  `cfjit_swap`, unload and close. Stop admitting calls before final close.
+  Retry a busy close after all calls have returned and jobs are reaped.
+
+The standalone Coffee object has one coordinator and returns 0 from
+`cfjit_owner_new()`. The Windows DLL and portable hosts omit these entry
+points. Run `tea test -j 1 tests/test_embed_swap.cf` from `coffee/jit` for the
+[Linux pthread test](tests/embed_owner.c). It checks the archive and shared
+library with parked calls, competing writers, rollback, callback reentry,
+module table compaction and executable mapping sizes from `/proc/self/maps`.
+Four readers also race 32 replacements and check the new result after
+each publication. The archive test delays batch worker creation across
+replacement.
 
 ### Native parallel batches
 

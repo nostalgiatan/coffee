@@ -9,6 +9,9 @@ _Static_assert(_Generic((int64_t)0, long: 1, default: 0), "legacy LP64 long ABI"
 #define CHECK_ABI(fn, type) _Static_assert(_Generic(&(fn), type: 1, default: 0), #fn " signature")
 
 CHECK_ABI(cfjit_new, cfjit_ctx (*)(void));
+CHECK_ABI(cfjit_owner_new, cfjit_ctx (*)(void));
+CHECK_ABI(cfjit_owner_replace, int64_t (*)(cfjit_ctx, int64_t, const void *, int64_t, char *, int64_t));
+CHECK_ABI(cfjit_owner_drain, int64_t (*)(cfjit_ctx));
 CHECK_ABI(cfjit_free, void (*)(cfjit_ctx));
 CHECK_ABI(cfjit_close, int64_t (*)(cfjit_ctx));
 CHECK_ABI(cfjit_register, int64_t (*)(cfjit_ctx, const char *, void *));

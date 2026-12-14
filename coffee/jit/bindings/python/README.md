@@ -55,6 +55,33 @@ and reports conflicting access as busy. Join callers before leaving `with`.
 `close()` is idempotent after success. Retry a busy close after calls finish.
 Garbage collection provides best-effort cleanup during normal execution only.
 
+## Managed replacement
+
+Use a managed context when a checked call may still be running at replacement
+time. Trust both generations, preserve imported ABIs and allow for overlapping
+execution. No module address may escape the call, even as an integer.
+
+```python
+with cfjit.Context.owner_new() as ctx:
+    old = ctx.load(data)
+    current = ctx.owner_replace(old, data)
+    ctx.owner_drain()
+    assert ctx.call_i64("two", 40, 2) == 42
+    ctx.unload(current)
+```
+
+Successful `owner_replace` publishes a fresh handle. Leave the old handle
+to the library. The mapping is released immediately if idle or on the last
+checked return. Failure preserves the original bindings. Shared calls can
+overlap publication. An exclusive call permits replacing only its own entry
+module with no importers.
+
+`owner_drain()` polls once and raises `JitError` with code -6 during
+publication or while retired calls remain. Retry later. A return of `None`
+can coexist with live calls and modules retained by ordinary `replace`.
+Join callers before leaving the context manager. Both owner operations
+report -1 for an ordinary or closed context.
+
 ## Results and errors
 
 Pass the `.cflib` contents as `bytes`, a nonempty UTF-8 name as `str` without NUL, and 0–8 signed
@@ -83,4 +110,6 @@ python3 -B coffee/jit/bindings/python/test_cfjit.py -v
 
 Run in a dedicated process. The suite checks context capacity, file
 descriptors and child cleanup. Append `Trusted Validation` to run without
-launching the CLI.
+launching the CLI. The managed tests use `coffee2` on PATH to compile a
+fixture that waits on an anonymous pipe across replacement. Select them
+with `Trusted.test_owner_replace Trusted.test_owner_drain_across_publication`.

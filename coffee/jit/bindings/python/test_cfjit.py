@@ -4,6 +4,8 @@
 import gc
 import os
 import platform
+import subprocess
+import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -26,6 +28,7 @@ class Case(unittest.TestCase):
         error = caught.exception
         self.assertEqual(error.code, code, str(error))
         self.assertTrue(error.diagnostic)
+        return error
 
 
 class Trusted(Case):
@@ -51,6 +54,71 @@ class Trusted(Case):
             self.failure(-1, ctx.swap, old, b"bad")
             self.assertEqual(ctx.call_i64("bump", 3), 3)
             new = ctx.swap(old, SAMPLE)
+            self.failure(-1, ctx.unload, old)
+            self.assertEqual(ctx.call_i64("two", 40, 2), 42)
+            ctx.unload(new)
+
+    def test_owner_replace(self):
+        with Context() as ordinary, Context.owner_new() as ctx, Context.owner_new() as other:
+            plain = ordinary.load(SAMPLE)
+            self.failure(-1, ordinary.owner_drain)
+            self.failure(-1, ordinary.owner_replace, plain, SAMPLE)
+            old = ctx.load(PLUGIN)
+            self.failure(-1, other.owner_replace, old, SAMPLE)
+            self.assertRaises(TypeError, ctx.owner_replace, True, SAMPLE)
+            self.assertRaises(ValueError, ctx.owner_replace, MAX + 1, SAMPLE)
+            self.assertRaises(TypeError, ctx.owner_replace, old, bytearray(SAMPLE))
+            self.assertEqual(ctx.call_i64("bump", 40), 40)
+            error = self.failure(-1, ctx.owner_replace, old, b"bad")
+            self.assertEqual(error.operation, "cfjit_owner_replace")
+            self.assertIsNone(ctx.owner_drain())
+            self.assertEqual(ctx.call_i64("bump", 2), 42)
+
+            new = ctx.owner_replace(old, SAMPLE)
+            self.assertNotEqual(old, new)
+            self.assertIsNone(ctx.owner_drain())
+            self.failure(-1, ctx.owner_replace, old, SAMPLE)
+            self.failure(-1, ctx.unload, old)
+            self.failure(-2, ctx.call_i64, "bump", 1)
+            self.assertEqual(ctx.map_i64("transform", [0, 1]), [28, 36])
+            live = ctx.replace(new, SAMPLE)
+            self.assertIsNone(ctx.owner_drain())
+            ctx.unload(new)  # Conventional replace still requires manual cleanup.
+        ctx.close()
+        self.failure(-1, ctx.owner_drain)
+        self.failure(-1, ctx.owner_replace, live, SAMPLE)
+
+    def test_owner_drain_across_publication(self):
+        source = Path(__file__).resolve().parents[1] / "tests" / "owner.cf"
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", ".")) as work:
+            image = Path(work) / "owner.cflib"
+            subprocess.run(["coffee2", source, "-j", "1", "--emit-lib=runtime", "-o", image],
+                           check=True)
+            data = image.read_bytes()
+
+        with Context.owner_new() as ctx, ThreadPoolExecutor(1) as pool:
+            old = ctx.load(data)
+            ready, notify = os.pipe()
+            wait, release = os.pipe()
+
+            def hold():
+                with os.fdopen(notify, "wb"), os.fdopen(wait, "rb"):
+                    return ctx.call_i64("hold", notify, wait)
+
+            # Close the release writer before joining, even if an assertion fails.
+            with os.fdopen(ready, "rb") as started, os.fdopen(release, "wb") as resume:
+                call = pool.submit(hold)
+                self.assertEqual(started.read(1), b"!")
+                self.assertIsNone(ctx.owner_drain())  # Only a live call.
+                new = ctx.owner_replace(old, SAMPLE)
+                error = self.failure(-6, ctx.owner_drain)
+                self.assertEqual(error.operation, "cfjit_owner_drain")
+                self.failure(-6, ctx.owner_replace, new, SAMPLE)
+                self.failure(-6, ctx.close)
+                self.failure(-2, ctx.unload, old)
+                resume.write(bytes([41]))
+            self.assertEqual(call.result(timeout=5), 42)
+            self.assertIsNone(ctx.owner_drain())
             self.failure(-1, ctx.unload, old)
             self.assertEqual(ctx.call_i64("two", 40, 2), 42)
             ctx.unload(new)
@@ -87,7 +155,13 @@ class Trusted(Case):
                 stack.enter_context(Context())
             last = Context()
             self.failure(0, Context)
+            error = self.failure(0, Context.owner_new)
+            self.assertEqual(error.operation, "cfjit_owner_new")
             del last
+            gc.collect()
+            managed = Context.owner_new()
+            self.failure(0, Context)
+            del managed
             gc.collect()
             with self.assertRaisesRegex(RuntimeError, "intentional"):
                 with Context():

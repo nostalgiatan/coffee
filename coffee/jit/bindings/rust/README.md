@@ -62,6 +62,41 @@ NULs. Negative plugin results are ordinary `Ok` values. `Error` carries the
 status and diagnostic. For process calls, -5 indicates a signal or trap,
 -7 a timeout and -8 sandbox policy rejection. See the header for all codes.
 
+## Managed replacement
+
+Create a managed context from the start. Both images must be trusted,
+preserve imported ABIs and permit overlapping execution. A module address
+must never escape a checked call, even through an integer result.
+
+```rust
+use cfjit::{Context, Result};
+
+/// # Safety
+/// Supply the trusted sample compiled from this checkout.
+unsafe fn example(sample: &[u8]) -> Result<()> {
+    let ctx = Context::owner_new()?;
+    // The trusted sample has no escaping addresses or external imports.
+    let old = unsafe { ctx.load(sample)? };
+    let current = unsafe { ctx.owner_replace(old, sample)? };
+    ctx.owner_drain()?;
+    ctx.unload(current)
+}
+```
+
+Share `&Context` in scoped threads or clone an `Arc<Context>`. Each method
+borrows its inputs for the synchronous call. The native library pins the
+executing generation. Copying a `Module` never keeps a mapping alive.
+After successful `owner_replace`, use the returned handle and leave the old
+one to the library. Its last checked caller releases it. An idle mapping is
+freed immediately. Failure preserves the original bindings.
+
+Shared calls can overlap publication. During an exclusive call, only its
+own entry module can be replaced and only if it has no importers.
+`owner_drain()` polls once. Error -6 means publication or reclamation is
+pending. Retry later. `Ok(())` can coexist with active calls and mappings
+retained by ordinary `replace`. Join callers before closing. Both owner
+operations return -1 for an ordinary or closed context.
+
 ## Offline integration tests
 
 Run the [shared host tests](../README.md#run-the-integration-tests) first to prepare
@@ -79,4 +114,7 @@ cargo test --locked --offline -j 1 --manifest-path coffee/jit/bindings/rust/Carg
 ```
 
 Select a suite with `--test contexts`, `--test process` or `--test resources`.
-The resource test checks descriptor counts via `/proc/self/fd`.
+Append `--test contexts owner_` to run only the managed replacement tests.
+They use `coffee2` on PATH and `std::io::pipe` to exercise a pinned call.
+The resource test checks the shared context limit, managed `Drop` and
+descriptor counts via `/proc/self/fd`.

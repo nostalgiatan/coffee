@@ -29,7 +29,7 @@ def isolated_child(slot: int, data: object, n: int, name: &Txt, args: object, ar
             poke64(page, 0 - int(JitCall.Load))
             return
         id = ctxs[slot][0].index_of(module_key)
-    let pin = EntryPin(addr=0, mode=0)
+    let pin = entry_pin()
     if not find_entry(&ctxs[slot][0], id, name, argc, ret, &mut pin):
         poke64(page, 0 - int(JitCall.Entry))
         return
@@ -167,7 +167,7 @@ def invoke_isolated(h: int, data: object, n: int, name: object, args: object, ar
     let invalid = check_call(slot, name, args, argc, ret == int(Rp.I64) and int(out) == 0, err, errn)
     if invalid != 0:
         return invalid
-    if ctxs[slot][0].readers > 0:
+    if ctxs[slot][0].readers > 0 or ctxs[slot][0].publishing:
         return isolated_failure(JitCall.System, err, errn, "context is busy")
     if embed_machine != 62 and embed_machine != 183 and embed_machine != 243:
         return isolated_failure(JitCall.System, err, errn, "unknown Linux host architecture")

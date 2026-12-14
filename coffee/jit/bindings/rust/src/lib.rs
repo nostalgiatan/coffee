@@ -61,7 +61,17 @@ pub struct Context(AtomicI64);
 
 impl Context {
     pub fn new() -> Result<Self> {
-        match unsafe { ffi::cfjit_new() } {
+        Self::created(unsafe { ffi::cfjit_new() })
+    }
+
+    /// Create a managed context for [`Self::owner_replace`]. Checked calls pin
+    /// their generation until return. Ordinary contexts cannot be converted.
+    pub fn owner_new() -> Result<Self> {
+        Self::created(unsafe { ffi::cfjit_owner_new() })
+    }
+
+    fn created(handle: i64) -> Result<Self> {
+        match handle {
             0 => Err(Error::new(0, "context capacity or handles exhausted")),
             h => Ok(Self(AtomicI64::new(h))),
         }
@@ -88,6 +98,8 @@ impl Context {
     /// # Safety
     /// Trust the `.cflib` and any initializers as native code. Imports must match
     /// their providers' ABIs. Code must respect module and host lifetimes.
+    /// In a managed context no module address may escape a checked call,
+    /// including through an integer result.
     pub unsafe fn load(&self, data: &[u8]) -> Result<Module> {
         checked(|err, n| unsafe {
             ffi::cfjit_load(
@@ -117,6 +129,39 @@ impl Context {
             )
         })
         .map(Module)
+    }
+
+    /// Publish a replacement in a managed context without waiting for readers.
+    /// The library frees the old mapping immediately if idle, or when its
+    /// last checked call returns.
+    /// Do not unload `old` on success. Failure leaves it unchanged.
+    ///
+    /// # Safety
+    /// Meet [`Self::replace`]'s requirements. Both generations must tolerate
+    /// overlapping execution. No module address may escape a checked call.
+    pub unsafe fn owner_replace(&self, old: Module, data: &[u8]) -> Result<Module> {
+        checked(|err, n| unsafe {
+            ffi::cfjit_owner_replace(
+                self.handle(),
+                old.0,
+                data.as_ptr().cast(),
+                data.len() as i64,
+                err,
+                n,
+            )
+        })
+        .map(Module)
+    }
+
+    /// Poll once for deferred reclamation. Reports -6 during publication or
+    /// while retired calls remain, and -1 for ordinary or closed contexts.
+    /// Live calls and modules retained by [`Self::replace`] do not affect the poll.
+    pub fn owner_drain(&self) -> Result<()> {
+        match unsafe { ffi::cfjit_owner_drain(self.handle()) } {
+            0 => Ok(()),
+            -6 => Err(Error::new(-6, "publication or reclamation pending")),
+            rc => Err(Error::new(rc, "expected an open managed context")),
+        }
     }
 
     /// Rebind and release the old module in one operation at an idle point.
@@ -151,7 +196,8 @@ impl Context {
     /// # Safety
     /// The resolved code must be trusted, memory-safe for these arguments
     /// and concurrent uses, and return normally without retaining pointers.
-    /// Account for any concurrent replacement of the named entry.
+    /// Account for any concurrent replacement of the named entry. In a managed
+    /// context, even an integer result must not carry a module address.
     pub unsafe fn call_i64(&self, name: &str, args: &[i64]) -> Result<i64> {
         let name = entry(name)?;
         let mut out = 0;

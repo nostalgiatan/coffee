@@ -29,12 +29,20 @@ def lock_registry() -> RegistryGuard:
     registry_lock()
     return RegistryGuard(held=True)
 
+# Retained generations belong to the host (cfjit_replace). Draining ones
+# belong to checked invocations and disappear on the last return.
+enum ModuleState:
+    Live
+    Retained
+    Draining
+
 # The registry and each module table reuse storage, never external handles.
 # A zero-length slot owns no record. Dropping a populated slot releases all
 # its buffers, including the names of imports and exports.
 class LoadedModule:
     handle: int
-    retired: bool
+    state: ModuleState
+    pins: int
     base: int
     size: int
     arena: Txt
@@ -57,8 +65,10 @@ class LoadedModule:
 type ModuleSlot: buf<LoadedModule>
 
 class Ctx:
-    # Loading and stateful calls are exclusive. Independent entries share
-    # a read reservation that protects the entire import chain.
+    # Managed contexts never expose raw addresses. A deferred writer keeps
+    # registrations fixed while checked readers can still enter and leave.
+    managed: bool
+    publishing: bool
     exclusive: bool
     readers: int
     safe_hosts: Names
@@ -70,7 +80,7 @@ class Ctx:
     nm: int
 
     def busy(self) -> bool:
-        return self.exclusive or self.readers != 0
+        return self.publishing or self.exclusive or self.readers != 0
 
     def publish(mut self, im: &Image, lw: &mut Lower, flags: &buf<int>, why: &mut Txt) -> int:
         return publish_image(self, im, lw, flags, why)
@@ -218,7 +228,7 @@ def publish_image(c: &mut Ctx, im: &Image, lw: &mut Lower, flags: &buf<int>, why
         image_release(base, page_round(im.total + 1))
         why.put("module handle space exhausted")
         return -3
-    let m = LoadedModule(handle=handle, retired=False, base=base, size=page_round(im.total + 1), arena=new_txt(),
+    let m = LoadedModule(handle=handle, state=ModuleState.Live, pins=0, base=base, size=page_round(im.total + 1), arena=new_txt(),
         imp_name=new_buf(int, im.nimp), imp_slot=new_buf(int, im.nimp), imp_addr=new_buf(int, im.nimp), ne=0,
         exp_name=new_buf(int, im.nsym), exp_addr=new_buf(int, im.nsym), exp_arity=new_buf(int, im.nsym), exp_ret=new_buf(int, im.nsym), exp_mode=new_buf(int, im.nsym))
     for k in 0..im.nimp:
@@ -254,6 +264,9 @@ def bytes_txt(p: object, n: int) -> Txt:
     return t
 
 c def cfjit_new() -> int:
+    return new_context(False)
+
+def new_context(managed: bool) -> int:
     let guard = lock_registry()
     boot()
     for s in 0..len(ctxs):
@@ -262,7 +275,7 @@ c def cfjit_new() -> int:
             if key == 0:
                 return 0
             ctxs[s] = new_buf(Ctx, 1)
-            ctxs[s][0] = Ctx(exclusive=False, readers=0, safe_hosts=new_names(), jobs=new_buf(JobSlot, 16), pending=0, handle=key, ex=new_exports(), mods=new_buf(ModuleSlot, 8), nm=0)
+            ctxs[s][0] = Ctx(managed=managed, publishing=False, exclusive=False, readers=0, safe_hosts=new_names(), jobs=new_buf(JobSlot, 16), pending=0, handle=key, ex=new_exports(), mods=new_buf(ModuleSlot, 8), nm=0)
             return key
     return 0
 
@@ -312,7 +325,7 @@ def register_host(h: int, name: object, fn_addr: object, parallel: bool) -> int:
         return -6
     # Aliases of local modules cannot be promoted to reentrant host code.
     let skip = s
-    if parallel:
+    if parallel or ctxs[s][0].managed:
         skip = -1
     if int(fn_addr) == 0 or module_address(skip, int(fn_addr)):
         return -1
@@ -328,6 +341,7 @@ enum ModuleEdit:
     Load
     Replace
     Swap
+    Deferred
 
 c def cfjit_load(h: int, data: object, n: int, err: object, errn: int) -> int:
     return edit_module(h, ModuleEdit.Load, 0, data, n, err, errn)
@@ -335,13 +349,13 @@ c def cfjit_load(h: int, data: object, n: int, err: object, errn: int) -> int:
 c def cfjit_unsafe_sym(h: int, name: object) -> object:
     let guard = lock_registry()
     let s = ctx_slot(h)
-    if s < 0:
+    if s < 0 or ctxs[s][0].managed:
         return 0 as object
     let w = c_txt(name)
     return ctxs[s][0].ex.find(&w) as object
 
-# Retired modules are still callable by their old addresses. They retain
-# their own import slots until explicitly unloaded.
+# Retained modules can still be called by address in ordinary contexts.
+# Keep every import dependency until its mapping actually goes away.
 def depended_on(c: &Ctx, id: int) -> bool:
     let lo = c.mods[id][0].base
     let hi = lo + c.mods[id][0].size
@@ -397,22 +411,35 @@ def reserve_edit(h: int, edit: ModuleEdit, n: int, data: object, len_: int, err:
         put_err_lit(err, errn, "no such context")
         return -1
     let c = &ctxs[s][0]
-    if c.busy():
+    let deferred = edit == ModuleEdit.Deferred
+    if deferred and not c.managed:
+        put_err_lit(err, errn, "deferred replacement requires a managed context")
+        return -1
+    if c.publishing or (not deferred and c.busy()):
         put_err_lit(err, errn, "context is busy")
         return -6
-    # Only swap requires a safe point across all outstanding job snapshots.
-    if edit == ModuleEdit.Swap and c.pending != 0:
+    if (deferred or edit == ModuleEdit.Swap) and c.pending != 0:
         put_err_lit(err, errn, "context is busy: unreaped jobs")
         return -6
     if edit != ModuleEdit.Load:
         let old = c.index_of(n)
-        if old < 0 or c.mods[old][0].retired:
+        if old < 0 or c.mods[old][0].state != ModuleState.Live:
             put_err_lit(err, errn, "no such module")
             return -1
+        # Shared entries cannot traverse inter-module import slots. An
+        # exclusive invocation may do so. Only publish over its own pinned
+        # entry if no other module's slots would have to change. A legacy
+        # edit also holds exclusive, but has no entry pin.
+        if deferred and c.exclusive and (c.mods[old][0].pins == 0 or depended_on(c, old)):
+            put_err_lit(err, errn, "context is busy")
+            return -6
     if int(data) == 0 or len_ <= 0:
         put_err_lit(err, errn, "not a usable .cflib")
         return -1
-    ctxs[s][0].exclusive = True
+    if deferred:
+        ctxs[s][0].publishing = True
+    else:
+        ctxs[s][0].exclusive = True
     return s
 
 def edit_module(h: int, edit: ModuleEdit, n: int, data: object, len_: int, err: object, errn: int) -> int:
@@ -441,9 +468,12 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
     if status == 0:
         flags = parallel_entries(&mut lw, &ctxs[s][0].safe_hosts)
     let guard = lock_registry()
-    # Reservation kept the context and its modules alive. From here on,
-    # the guard covers every failure path, including rebind rollback.
-    ctxs[s][0].exclusive = False
+    # The target stayed live, but older generations could have drained and
+    # compacted the table. Resolve the handle again under this guard.
+    if edit == ModuleEdit.Deferred:
+        ctxs[s][0].publishing = False
+    else:
+        ctxs[s][0].exclusive = False
     if status < 0:
         put_err(err, errn, &why)
         return status
@@ -474,8 +504,10 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
     # Keep publication and reclamation under the same guard. Removal may
     # compact the table, so save the public handle before dropping the owner.
     let handle = c.mods[id][0].handle
-    if edit == ModuleEdit.Swap:
-        ctxs[s][0].remove(old)
+    if edit == ModuleEdit.Replace:
+        ctxs[s][0].mods[old][0].state = ModuleState.Retained
+    elif c.mods[old][0].pins > 0:
+        ctxs[s][0].mods[old][0].state = ModuleState.Draining
     else:
-        ctxs[s][0].mods[old][0].retired = True
+        ctxs[s][0].remove(old)
     return handle

@@ -2,7 +2,11 @@ mod common;
 
 use cfjit::{Context, Result};
 use common::{DIGITS, fails, fixture};
-use std::sync::Barrier;
+use std::io::{Read, Write, pipe};
+use std::os::fd::AsRawFd;
+use std::path::Path;
+use std::process::Command;
+use std::sync::{Arc, Barrier};
 use std::thread;
 
 // Only use the trusted test modules and known invalid test vectors in this host.
@@ -67,6 +71,85 @@ fn swap_reclaims_only_on_success() -> Result<()> {
         assert_eq!(ctx.call_i64("two", &[40, 2])?, 42);
         ctx.unload(new)
     }
+}
+
+#[test]
+fn owner_replace_rolls_back_and_reclaims_when_idle() -> Result<()> {
+    let ordinary = Context::new()?;
+    let ctx = Context::owner_new()?;
+    let other = Context::owner_new()?;
+    let sample = fixture("CFJIT_SAMPLE");
+    unsafe {
+        let plain = ordinary.load(&sample)?;
+        fails(ordinary.owner_replace(plain, &sample), -1);
+        fails(ordinary.owner_drain(), -1);
+        let old = ctx.load(&fixture("CFJIT_PLUGIN"))?;
+        fails(other.owner_replace(old, &sample), -1);
+        assert_eq!(ctx.call_i64("bump", &[40])?, 40);
+        fails(ctx.owner_replace(old, b"bad"), -1);
+        ctx.owner_drain()?;
+        assert_eq!(ctx.call_i64("bump", &[2])?, 42);
+
+        let new = ctx.owner_replace(old, &sample)?;
+        assert_ne!(new, old);
+        ctx.owner_drain()?;
+        fails(ctx.owner_replace(old, &sample), -1);
+        fails(ctx.unload(old), -1);
+        fails(ctx.call_i64("bump", &[1]), -2);
+        assert_eq!(ctx.map_i64("transform", &[0, 1], 1)?, [28, 36]);
+
+        // Ordinary replace still retains the old mapping, even on an owner.
+        let live = ctx.replace(new, &sample)?;
+        ctx.owner_drain()?;
+        ctx.unload(new)?;
+        ctx.close()?;
+        fails(ctx.owner_drain(), -1);
+        fails(ctx.owner_replace(live, &sample), -1);
+    }
+    Ok(())
+}
+
+#[test]
+fn owner_drain_tracks_a_checked_call_across_publication() -> Result<()> {
+    let image = Path::new(env!("CARGO_TARGET_TMPDIR")).join("owner.cflib");
+    let status = Command::new("coffee2")
+        .args(["../tests/owner.cf", "-j", "1", "--emit-lib=runtime", "-o"])
+        .arg(&image)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let ctx = Arc::new(Context::owner_new()?);
+    let old = unsafe { ctx.load(&std::fs::read(image).unwrap())? };
+    let sample = fixture("CFJIT_SAMPLE");
+    thread::scope(|scope| -> Result<()> {
+        // Dropping the release writer also wakes the guest on an early exit.
+        let (mut ready, notify) = pipe().unwrap();
+        let (wait, mut release) = pipe().unwrap();
+        let caller = Arc::clone(&ctx);
+        let call = scope.spawn(move || unsafe {
+            caller.call_i64(
+                "hold",
+                &[notify.as_raw_fd().into(), wait.as_raw_fd().into()],
+            )
+        });
+        let mut signal = [0];
+        ready.read_exact(&mut signal).unwrap();
+        assert_eq!(&signal, b"!");
+        ctx.owner_drain()?; // A live call alone does not count.
+        let new = unsafe { ctx.owner_replace(old, &sample)? };
+        fails(ctx.owner_drain(), -6);
+        // The exclusive caller only permits replacing its own entry module.
+        fails(unsafe { ctx.owner_replace(new, &sample) }, -6);
+        fails(ctx.close(), -6);
+        fails(ctx.unload(old), -2);
+        release.write_all(&[41]).unwrap();
+        assert_eq!(call.join().unwrap()?, 42);
+        ctx.owner_drain()?;
+        fails(ctx.unload(old), -1);
+        assert_eq!(unsafe { ctx.call_i64("two", &[40, 2])? }, 42);
+        ctx.unload(new)
+    })?;
+    ctx.close()
 }
 
 #[test]

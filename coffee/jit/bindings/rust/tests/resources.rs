@@ -13,7 +13,10 @@ fn release_resources() -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     let err = Context::new().err().expect("expected context exhaustion");
     assert_eq!(err.code, 0);
+    let err = Context::owner_new().err().expect("owners share the pool");
+    assert_eq!(err.code, 0);
     contexts[0].close()?;
+    drop(Context::owner_new()?); // Drop must return the only free slot.
     contexts[0] = Context::new()?;
     drop(contexts);
     let pool = (0..16)
