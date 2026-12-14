@@ -9,6 +9,20 @@ coffee2 prog.cf --target=x86_64-windows --emit-obj -o prog.obj
 coffee2 prog.cf --target=x86_64-windows -o prog.exe
 ```
 
+## 交付独立程序与宿主库
+
+[可构建的 C 宿主示例](../../coffee/ir/tools/winembed/README.md)使用相同的 Coffee 源码生成独立程序、DLL 和静态库。在仓库根目录执行以下命令，`coffee2` 和 MinGW-w64 交叉工具需要在 PATH 中。
+
+```bash
+bash coffee/ir/tools/winembed/build.sh windows target/win64
+```
+
+`cf_embed.obj` 是 Win64 COFF 对象。`libcf_embed.a` 包含实现，`libcf_embed.dll.a` 是 DLL 的导入库。静态归档由 MinGW-w64 的 ar 创建，和驱动的 `--static` 选项用途不同。宿主可包含 [cf_embed.h](../../coffee/ir/tools/winembed/cf_embed.h)，链接其中一个库。
+
+2026-12-13，在 Linux x86-64 下用 Wine 执行三个 PE。独立程序输出 `Coffee on Win64: -17.25`，动态宿主和静态宿主各验证 1,024 组输入，三者退出码均为 0。检查导出表只有 `cf_dot3`、`cf_clamp_i64`，静态宿主不导入 Coffee DLL。对应 Linux ELF 共享库也通过同一 C 宿主。未验证 Windows 真机、MSVC 或 Windows ARM64。
+
+以上为预编译代码的 C ABI。编译器、Tea、语言服务器及 [cfjit 嵌入库](../../coffee/jit/README.md)目前仍以 Linux 为宿主。Windows 进程不具备 Coffee JIT、沙盒和静态运行时支持。
+
 ## 条件选择验证
 
 2026-12-13，`70cf7e496d95` 对 [i64 条件分支样例](../../coffee/ir/tests/test_x86_mask_select_run.cf)移除仅供 Linux 使用的失败打印后生成 Win64 对象。反汇编含 `cmove` 和 `cmovne`。MinGW-w64 链接的 PE 在 Wine 中对 4,096 组输入返回成功。Linux 上使用 Win64 调用约定也通过。191 个兼容样例和两档 ABI 专项的 COFF 分别与 `059bace` 一致，这轮没有重跑这些 PE 或 Windows 真机。

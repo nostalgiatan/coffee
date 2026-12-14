@@ -9,7 +9,7 @@
 | 编译目标 | 可用路径 | 边界 |
 |---|---|---|
 | Linux x86-64、AArch64、RV64 | 可重定位 ELF 对象、内置静态链接、运行时、JIT 和沙盒 | 内置动态链接仅支持 x86-64。宿主、种子和真机覆盖见[平台现状](../explanation/status.md) |
-| [Windows x86-64](../reference/windows-backend.md) | Win64 调用约定、COFF 对象、MinGW-w64 链接 PE | 依赖外部链接器和 C 运行库，未接入 Coffee 静态运行时、JIT 或沙盒 |
+| [Windows x86-64](../reference/windows-backend.md) | Win64 调用约定、COFF 对象、MinGW-w64 链接 PE、[DLL 与静态库](../../coffee/ir/tools/winembed/README.md) | 依赖外部链接器和 C 运行库，未接入 Coffee 静态运行时、JIT 或沙盒 |
 | 本页三个 Linux 实验目标 | 直接写出 `ET_EXEC`，或用 `--emit-obj` 写出带调用重定位的 `ET_REL` | 仅对象路径接受受限的外部函数声明。未接入 Coffee 链接器、运行时、JIT 或沙盒，未验证真机和自举 |
 
 三个实验目标使用相同的 SSA 子集。下表中的 ABI 标记用于生成 ELF 头，不能据此调用系统库。
