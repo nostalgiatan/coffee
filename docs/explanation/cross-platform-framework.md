@@ -11,7 +11,7 @@
 | | x86-64 | aarch64 | riscv64 |
 |---|---|---|---|
 | Linux | 有 | 有(里程碑 3) | 有(编译器一侧,见 [riscv64 后端](../reference/riscv64-backend.md)) |
-| Windows | 将来 | 将来 | |
+| Windows | [x86-64 预览](../reference/windows-backend.md) | 将来 | |
 | macOS | 将来(无 W^X 直通) | 将来 | |
 
 不在范围内:iOS 的 JIT(系统不允许);32 位目标;不是 ELF/PE/Mach-O 的格式。编译器自己(`coffee2`)仍是 x86-64,但能交叉编译。

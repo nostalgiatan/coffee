@@ -1,6 +1,8 @@
 # 嵌入式 JIT 隔离执行验证
 
-本文的进程隔离、快照、worker 与沙盒仅适用于 Linux。[进程内调用](src/trusted.cf)与这些接口共用签名检查和调度，模块崩溃可能终止宿主。[Linux 加载器](src/image_host.cf)单独处理页面权限与映射回收。
+[Windows 预览版](../platform/windows/README.md)的 `cfjit.exe --worker` 通过[进程适配](windows/process.c)启动一次性子进程，检查返回状态，超时后终止并等待直接子进程。成功才创建结果文件。该模式只支持可信模块，不限制系统权限，也不在 DLL 中导出。见 [Win64 用例](tests/win64/worker_test.cf)。
+
+以下嵌入式进程隔离、快照与沙盒适用于 Linux。[进程内调用](src/trusted.cf)与这些接口共用签名检查和调度，模块崩溃可能终止宿主。[Linux 加载器](src/image_host.cf)单独处理页面权限与映射回收。
 
 ## 多实例与资源回收
 

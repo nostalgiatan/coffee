@@ -1,0 +1,27 @@
+from std_files import *
+from replace import *
+
+def fmt_file(path: &Txt, check: bool) -> bool raises Error:
+    let fs = std_fs()?
+    let start = 0
+    for i in 0..path.n:
+        if path.b[i] == '/':
+            start = i + 1
+    let name = txt_str(&cut(path, start, path.n))
+    let parent = cut(path, 0, start)
+    if parent.n == 0:
+        parent.put(".")
+    let dir = fs.path(&parent, -1)?
+    let before = file_stamp(&fs, dir.fd, &name)?
+    let src = txt_of(&fs.load(dir.fd, &name, &before.file)?)
+    let out = fmt_source(&src)?
+    if src.same(&out):
+        return True
+    if check:
+        say(f"{txt_str(path)}\n")
+        return False
+    checked_replace(&fs, dir.fd, &name, &before, &out, &f".tea-fmt-{fs.pid}", False)?
+    return True
+
+def fmt_path(path: &Txt) -> bool:
+    return printable(path)

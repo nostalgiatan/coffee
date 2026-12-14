@@ -1,5 +1,4 @@
-# Run the compiler front end on an editor snapshot. The child shares the
-# immutable request by fork. Its stdout never reaches the JSON-RPC stream.
+# Run the compiler front end against a stable snapshot of all open files.
 from drive import *
 from cstr import *
 from files import *
@@ -7,12 +6,10 @@ from flat import *
 from nested import *
 from json_decode import *
 from args import *
-from std.path import dirname, path_normalize
-from std.sys import sys_open
-from std_files import StdFd, std_fs
-from std.io import read_all_fd, write_all_fd
+from lsp_host import *
+from std.path import dirname
+from std.io import write_all_fd
 from std.strings import str_matches_at, starts_with, str_slice, split_lines, StringBuilder
-from libc import fork, waitpid, close, _exit of c
 from wire import *
 from definition import *
 
@@ -27,26 +24,16 @@ class Workspace:
     count: int
     cwd: Txt
 
-# Each analysis runs against the child process's copy of all open documents.
 # The same reader serves import expansion, diagnostics and navigation.
 let workspace = Workspace(documents=new_buf(Document, 8), count=0, cwd=pwd_of())
 
 def editor_read(file: &Txt) -> Txt:
     let path = command_text(&module_path(file, &workspace.cwd))
-    let key = path_normalize(&path)
+    let key = lsp_path(&path)
     for i in 0..workspace.count:
         if workspace.documents[i].path == key:
             return txt_of(&workspace.documents[i].text)
-    try:
-        let fs = std_fs()
-        let opened = StdFd(fd=sys_open(&path, 2048))
-        if opened.fd < 0 or fs.info(opened.fd, "").kind != 32768:
-            raise Error(1, "not a regular source")
-        return txt_of(&read_all_fd(opened.fd))
-    except Error as err:
-        let missing = new_txt()
-        missing.n = -1
-        return missing
+    return lsp_read_disk(&path)
 
 def location_range(text: &str, start: int, end: int) -> str:
     let a = lsp_position(text, start)
@@ -58,7 +45,7 @@ def definition_json(fl: &Flat, scope: &ModuleScope, src: &Txt, offset: int) -> s
     if target.unit < 0 or target.unit >= fl.nunit:
         return "null"
     let file = fl.unit_name(target.unit)
-    let path = path_normalize(&command_text(&module_path(&file, &fl.cwd)))
+    let path = lsp_path(&command_text(&module_path(&file, &fl.cwd)))
     let text = ""
     if target.unit == 0:
         text = command_text(src)
@@ -77,7 +64,7 @@ def definition_json(fl: &Flat, scope: &ModuleScope, src: &Txt, offset: int) -> s
             let end = pos + len(name)
             if end == len(text) or not is_ident(text[end]):
                 let span = location_range(&text, pos, end)
-                return "{\"uri\":" + json_quote(&path_uri(&path)) + ",\"range\":" + span + "}"
+                return "{\"uri\":" + json_quote(&lsp_uri(&path)) + ",\"range\":" + span + "}"
         pos += 1
     return "null"
 
@@ -90,7 +77,7 @@ def check_snapshot(args: &Args, path: &str, text: &str, offset: int) -> int:
     fl.source_reader = reader
     let i = 1
     while i < args.n:
-        fl.add_dir(&args.get(i + 1))
+        fl.add_dir(&lsp_include(&args.get(i + 1)))
         i += 2
     if fl.errs > 0:
         return 1
@@ -187,51 +174,18 @@ def diagnostic_json(path: &str, text: &str, report: &str) -> str:
     out.append("]")
     return out.build()
 
-def analyze(args: &Args, path: &str, text: &str, offset: int) -> str raises Error:
-    let pipe2 = 59
-    let dup3 = 24
-    if host_machine() == 62:
-        pipe2 = 293
-        dup3 = 292
-    let fds = new_buf(int, 1)
-    if syscall(pipe2, int(buf_ptr(fds)), 524288) != 0:
-        raise Error(1, "cannot open diagnostic pipe")
-    let input = fds[0] & 0xffffffff
-    let output = fds[0] >> 32
-    let pid = fork()
-    if pid == 0:
-        close(input)
-        if syscall(dup3, output, 1, 0) != 1:
-            _exit(2)
-        close(output)
-        _exit(check_snapshot(args, path, text, offset))
-    close(output)
-    let report = ""
-    let failed = False
-    try:
-        report = read_all_fd(input)
-    except Error as err:
-        failed = True
-    close(input)
-    let status = new_buf(int, 1)
-    if pid < 0:
-        raise Error(1, "cannot start compiler front end")
-    let result = waitpid(pid, buf_ptr(status), 0)
-    while result == -4:
-        result = waitpid(pid, buf_ptr(status), 0)
-    if result != pid or failed or (status[0] != 0 and status[0] != 256):
-        raise Error(1, "compiler front end failed")
+def snapshot_result(path: &str, text: &str, offset: int, ok: bool, report: &str) -> str:
     if offset >= 0:
         # The compiler may already have reported a missing import. Its
         # diagnostics precede the final, single-line JSON result.
-        if status[0] == 0:
+        if ok:
             let start = len(report)
             while start > 0 and report[start - 1] != 10:
                 start -= 1
-            let location = str_slice(&report, start, len(report))
+            let location = str_slice(report, start, len(report))
             if location == "null" or starts_with(&location, "{\"uri\":"):
                 return location
         return "null"
-    if status[0] == 0:
+    if ok:
         return "[]"
-    return diagnostic_json(path, text, &report)
+    return diagnostic_json(path, text, report)

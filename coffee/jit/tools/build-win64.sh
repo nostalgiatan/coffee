@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux host. Build the x86-64 Windows trusted in-process JIT.
+# Linux host. Build the x86-64 Windows trusted JIT library and worker CLI.
 set -euo pipefail
 C=$(realpath "${1:?path to coffee2}")
 O=${2:?output directory}
@@ -24,8 +24,9 @@ x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 -shared \
     "$work/core.obj" "$D/windows/gates.c" "$D/windows/cfjit.def" \
     -Wl,--no-insert-timestamp,--out-implib,"$work/libcfjit.dll.a" -o "$work/cfjit.dll"
 "$C" "$D/windows/main.cf" "${inc[@]}" -o "$work/main.obj"
-x86_64-w64-mingw32-gcc "$work/main.obj" "$P/host.c" \
-    -Wl,--wrap,open,--wrap,read,--wrap,write,--wrap,access,--wrap,getcwd \
+x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -O2 \
+    "$work/main.obj" "$P/host.c" "$D/windows/process.c" \
+    -Wl,--wrap,open,--wrap,read,--wrap,write,--wrap,access,--wrap,getcwd,--wrap,remove \
     -Wl,--stack,33554432,--no-insert-timestamp -lshell32 -o "$work/cfjit.exe"
 # Select only declarations actually available in this DLL.
 awk 'NR == FNR { if ($1 ~ /^cfjit_/) exports[$1] = 1; next }

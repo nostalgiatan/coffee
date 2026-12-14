@@ -1,3 +1,5 @@
+from entry_call import *
+
 # The ABI returns the negated tag. Keep the order stable.
 enum JitCall:
     Ok
@@ -9,30 +11,6 @@ enum JitCall:
     System
     Timeout
     Rejected
-
-def isolated_arg_limit() -> int:
-    return 8
-
-# call_addr lowers at most eight integer arguments. Walk the entire entry
-# parameter list, including any hidden error pointer, before discarding IR.
-def isolated_arity(lib: &Lib, n: int) -> int:
-    if lib.f_nb[n] <= 0 or (lib.f_ret[n] != int(Rp.I64) and lib.f_ret[n] != int(Rp.Void)):
-        return -1
-    let b = lib.f_b0[n]
-    let argc = lib.npar[b]
-    if argc < 0 or argc > isolated_arg_limit():
-        return -1
-    let p = lib.pfirst[b]
-    for i in 0..argc:
-        if p < 0 or p >= lib.f_ni[n]:
-            return -1
-        let at = lib.f_i0[n] + p
-        if lib.op[at] != int(Op.Param) or lib.rep[at] != int(Rp.I64):
-            return -1
-        p = lib.nx[at]
-    if p != -1:
-        return -1
-    return argc
 
 class EntryPin:
     addr: int
@@ -57,34 +35,6 @@ def find_entry(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int, pin: &m
                     pin.mode = m.exp_mode[k]
                     return True
     return False
-
-# Read only the arguments of the verified signature. The return register
-# has no defined value for a void entry and is discarded by the caller.
-def isolated_dispatch(addr: int, args: int, argc: int) -> int:
-    if argc == 0:
-        return call_addr(addr)
-    let a = peek64(args)
-    if argc == 1:
-        return call_addr(addr, a)
-    let b = peek64(args + 8)
-    if argc == 2:
-        return call_addr(addr, a, b)
-    let c = peek64(args + 16)
-    if argc == 3:
-        return call_addr(addr, a, b, c)
-    let d = peek64(args + 24)
-    if argc == 4:
-        return call_addr(addr, a, b, c, d)
-    let e = peek64(args + 32)
-    if argc == 5:
-        return call_addr(addr, a, b, c, d, e)
-    let f = peek64(args + 40)
-    if argc == 6:
-        return call_addr(addr, a, b, c, d, e, f)
-    let g = peek64(args + 48)
-    if argc == 7:
-        return call_addr(addr, a, b, c, d, e, f, g)
-    return call_addr(addr, a, b, c, d, e, f, g, peek64(args + 56))
 
 def isolated_failure(kind: JitCall, err: object, errn: int, reason: &str) -> int:
     put_err_lit(err, errn, reason)

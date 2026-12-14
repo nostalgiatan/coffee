@@ -1,5 +1,7 @@
 # tea 参考
 
+[Windows x86-64 预览](../../coffee/platform/windows/README.md)支持 `init`、`deps`、`fmt`、`check`、`build`、`run`、`lsp`。它读取本地 Coffee 依赖及版本约束，在 `tea.exe` 旁查找 `coffee2.exe` 和 `cflsp.exe`，单进程整编为 `target/build/<项目名>.exe`。`fmt` 需要指定文件。锁文件、测试、归档、更新、`--debug` 和原生静态依赖暂限 Linux。下文以 Linux 为准。
+
 `tea` 在当前目录管理 Coffee 项目。各命令的入口见 [main.cf](../../coffee/tea/src/main.cf)。
 
 ```

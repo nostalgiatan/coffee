@@ -117,7 +117,8 @@ flowchart LR
 1. [CIR 生成](../../coffee/ir/src/cirgen.cf)根据目标选择运行时，Windows 只保留可达的格式化函数。OS 标志随模块写入，读取时在生成机器码前核对。
 2. [加载器](../../coffee/jit/src/loader.cf)共享符号绑定、槽位填充与发布。页面分配、封装和释放分别由 [Linux](../../coffee/jit/src/image_host.cf) 与 [Win64](../../coffee/platform/windows/image_host.cf) 实现。Windows 先以 RW 分配，代码改为 RX、常量改为只读，并刷新指令缓存。链接失败或卸载时释放映射。
 3. [Win64 运行器](../../coffee/jit/windows/main.cf)只从[系统库](../../coffee/platform/windows/win_library.cf)解析指定的 CRT 接口。DLL 由宿主提供符号。注册表锁、编译锁和线程调度通过 [Win32 适配](../../coffee/jit/windows/gates.c)实现。
-4. [可信调用](../../coffee/jit/src/trusted.cf)与[进程隔离](../../coffee/jit/src/isolated.cf)分开构建。Windows DLL 只导出前者及其依赖的生命周期与批处理 API。缺失隔离时，调用者不能请求隔离执行。
+4. [可信调用](../../coffee/jit/src/trusted.cf)与[进程隔离](../../coffee/jit/src/isolated.cf)分开构建。Windows DLL 只导出前者及其依赖的生命周期与批处理 API。Win64 命令行的 [worker](../../coffee/jit/windows/win_worker.cf) 通过共享映射传递一次调用，由子进程解析 CIR，父进程等候返回并在成功后创建结果文件。权限与调用者相同。
+5. [Win64 Tea](../../coffee/tea/windows/main.cf) 解析项目后，将目录交给同目录的编译器或语言服务器。构建时驱动把内存中的 COFF 交给 [PE 链接器](../../coffee/ld/src/pe.cf)，从 `main` 遍历可达函数、生成导入表和基址重定位，直接写出 EXE。[Windows LSP](../../coffee/lsp/windows/lsp_host.cf) 在进程内按请求捕获诊断。
 
 ## 嵌入式 JIT 的并发边界
 

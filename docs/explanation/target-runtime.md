@@ -26,7 +26,7 @@ aarch64 Linux 用的是通用的系统调用表,没有 `open`、`fork`、`unlink
 
 ## Windows
 
-> **现状**　[Windows 目标](../reference/windows-backend.md)已有 Win64 编译器、COFF 输出和[进程内 JIT 加载器](../../coffee/platform/windows/image_host.cf)。PE 链接依赖 MinGW-w64，驱动拒绝 `--static`。以下保留最初的移植计划。
+> **现状**　[Windows 目标](../reference/windows-backend.md)已有 Win64 编译器、COFF 输出和[进程内 JIT 加载器](../../coffee/platform/windows/image_host.cf)。[PE 链接器](../../coffee/ld/src/pe.cf)可直接生成控制台程序，完整开发工具包构建仍需 MinGW-w64。驱动拒绝 `--static`。以下保留最初的移植计划。
 
 Windows 没有稳定的系统调用号,程序必须通过 `kernel32.dll` 的导出函数(`VirtualAlloc`、`WriteFile`、`ReadFile`、`CreateFileW`、`ExitProcess` 等)和系统打交道。所以一个 Windows 目标要的东西比加一个 Linux 架构多:
 

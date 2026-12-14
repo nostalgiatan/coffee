@@ -9,6 +9,7 @@ from embed_config import configure_embed
 from host import cf_host_setup of c
 from host_args import windows_args
 from win_library import *
+from win_worker import *
 
 def crt_symbol(lib: &WinLibrary, name: &Txt) -> int:
     if name.is("write"):
@@ -20,21 +21,27 @@ def crt_symbol(lib: &WinLibrary, name: &Txt) -> int:
         return lib.symbol(&symbol)
     return 0
 
+def cli_link(im: &Image, crt: &WinLibrary, worker: bool) -> int:
+    let syms = new_exports()
+    for i in 0..im.nimp:
+        let name = name_txt(&im.names, im.imp_name[i])
+        let addr = crt_symbol(crt, &name)
+        if worker and (name.is("_exit") or name.is("exit")):
+            addr = crt.symbol(&txt_str(&name))
+        if addr == 0:
+            if not worker:
+                say(f"cfjit: unresolved import {txt_str(&name)}\n")
+            return 0
+        syms.add(&name, addr)
+    let missing = new_txt()
+    return link_image(im, &syms, 0, &mut missing)
+
 def run_main(im: &Image, crt: &WinLibrary, is_void: bool) -> int:
     let at = im.find(&txt_of("main"))
     if im.err != 0 or at < 0 or at >= im.text_n:
         say("cfjit: cannot build main\n")
         return 2
-    let syms = new_exports()
-    for i in 0..im.nimp:
-        let name = name_txt(&im.names, im.imp_name[i])
-        let addr = crt_symbol(crt, &name)
-        if addr == 0:
-            say(f"cfjit: unresolved import {txt_str(&name)}\n")
-            return 2
-        syms.add(&name, addr)
-    let missing = new_txt()
-    let base = link_image(im, &syms, 0, &mut missing)
+    let base = cli_link(im, crt, False)
     if base == 0:
         say("cfjit: cannot load executable image\n")
         return 2
@@ -73,6 +80,8 @@ def main() -> int:
     if cf_host_setup() != 0:
         return 2
     let raw = windows_args()
+    if raw.n == 0:
+        return 64
     let path = new_txt()
     let argc = 0
     for i in 0..raw.n:
@@ -80,6 +89,8 @@ def main() -> int:
             argc += 1
         elif argc == 1:
             path.put_byte(raw.b[i])
+    if path.is("--worker") or path.is("--worker-child"):
+        return win_worker(&raw, path.is("--worker-child"))
     if argc != 2 or path.n == 0:
         say("usage: cfjit.exe program.cir\n")
         return 2

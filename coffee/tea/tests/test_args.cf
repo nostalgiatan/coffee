@@ -1,0 +1,36 @@
+# Both /proc and the Windows host deliver every word terminated by NUL.
+from txt import *
+from cstr import *
+from files import *
+from args import *
+
+def main() -> int:
+    let raw = new_txt()
+    if parse_args(&raw).n != 0:
+        return 1
+    for i in 0..36:
+        if i == 0:
+            raw.put("tea")
+        elif i == 1:
+            raw.put("run")
+        elif i == 2:
+            raw.put("--")
+        elif i == 3:
+            raw.put("中文 path\\tail\\")
+        elif i > 4 and i < 35:
+            raw.put(&f"word {i}")
+        raw.put_byte(0)
+    let a = parse_args(&raw)
+    if a.n != 36 or not a.is(0, "tea") or not a.is(1, "run") or not a.is(2, "--"):
+        return 2
+    if not a.is(3, "中文 path\\tail\\") or not a.is(4, "") or not a.is(35, ""):
+        return 3
+    for i in 5..35:
+        if not a.is(i, &f"word {i}"):
+            return 4
+    # tea run uses these byte offsets to address the original Windows
+    # argument bytes before path separators were normalized.
+    for i in 0..a.n:
+        if not a.get(i).same(&cut(&raw, a.at[i] + i, a.at[i + 1] + i)):
+            return 5
+    return 0
