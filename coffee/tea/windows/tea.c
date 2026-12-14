@@ -93,6 +93,65 @@ int64_t tea_spawn(const char *const *argv, int64_t sibling, const char *cwd, con
     return ok ? (int64_t)status : -1;
 }
 
+/* Preserve the spelling of ../ dependencies for the lock, but inspect
+   every prefix before descending. Reject UNC, device and stream syntax.
+   1 = file, 2 = directory, -2 = absent leaf, 0 = unsafe or unavailable. */
+static int lock_kind(wchar_t *w) {
+    if (!w || !*w) return 0;
+    wchar_t *part = w;
+    if (*part == L'\\') {
+        if (part[1] == L'\\') return 0;
+        ++part;
+    } else if (part[1] == L':' && part[2] == L'\\' &&
+               ((*part >= L'A' && *part <= L'Z') || (*part >= L'a' && *part <= L'z'))) {
+        part += 3;
+    }
+    for (;;) {
+        wchar_t *end = wcschr(part, L'\\');
+        if (end) *end = 0;
+        size_t n = wcslen(part);
+        BOOL valid = n && !wcspbrk(part, L":<>|?*\"") && part[n - 1] != L' ' &&
+                     (part[n - 1] != L'.' || !wcscmp(part, L".") || !wcscmp(part, L".."));
+        DWORD attr = valid ? GetFileAttributesW(w) : INVALID_FILE_ATTRIBUTES;
+        if (end) *end = L'\\';
+        if (attr == INVALID_FILE_ATTRIBUTES)
+            return valid && !end && GetLastError() == ERROR_FILE_NOT_FOUND ? -2 : 0;
+        if (attr & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) return 0;
+        if (!end) return (attr & FILE_ATTRIBUTE_DIRECTORY) ? 2 : 1;
+        if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+        part = end + 1;
+        while (*part == L'\\') ++part;
+        if (!*part) return 2;
+    }
+}
+
+int64_t tea_lock_kind(const char *path) {
+    wchar_t *w = wide(path, 1);
+    int kind = lock_kind(w);
+    free(w);
+    return kind;
+}
+
+/* Check the opened handle as well. Use a binary CRT descriptor so Coffee
+   can consume arbitrary bytes including NUL, Ctrl-Z and CRLF. */
+int64_t tea_lock_open(const char *path) {
+    wchar_t *w = wide(path, 1);
+    int kind = lock_kind(w);
+    HANDLE h = kind == 1 ? CreateFileW(w, GENERIC_READ, FILE_SHARE_READ, NULL,
+                                       OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL)
+                         : INVALID_HANDLE_VALUE;
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) return kind == -2 ? -2 : -1;
+    BY_HANDLE_FILE_INFORMATION info;
+    int fd = -1;
+    if (GetFileType(h) == FILE_TYPE_DISK && GetFileInformationByHandle(h, &info) &&
+        !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY |
+                                   FILE_ATTRIBUTE_DEVICE)))
+        fd = _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY | _O_NOINHERIT);
+    if (fd < 0) CloseHandle(h);
+    return fd;
+}
+
 int64_t tea_dir(const char *path, int64_t create) {
     wchar_t *w = wide(path, 1);
     if (!w) return 0;
@@ -100,20 +159,23 @@ int64_t tea_dir(const char *path, int64_t create) {
         free(w);
         return 0;
     }
-    DWORD attr = GetFileAttributesW(w);
+    int kind = lock_kind(w);
     free(w);
-    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) &&
-           (!create || !(attr & FILE_ATTRIBUTE_REPARSE_POINT));
+    return kind == 2;
 }
 
 static BOOL directory_info(const char *path, BY_HANDLE_FILE_INFORMATION *info) {
     wchar_t *w = wide(path, 1);
-    if (!w) return FALSE;
+    if (lock_kind(w) != 2) {
+        free(w);
+        return FALSE;
+    }
     HANDLE h = CreateFileW(w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     free(w);
     if (h == INVALID_HANDLE_VALUE) return FALSE;
-    BOOL ok = GetFileInformationByHandle(h, info) && (info->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+    BOOL ok = GetFileInformationByHandle(h, info) && (info->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+              !(info->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT);
     CloseHandle(h);
     return ok;
 }
@@ -125,8 +187,8 @@ int64_t tea_same_dir(const char *left, const char *right) {
            a.nFileIndexHigh == b.nFileIndexHigh && a.nFileIndexLow == b.nFileIndexLow;
 }
 
-/* Compare the current file with the formatter input while excluding
-   writers. Don't follow a link or split a hard-linked source. */
+/* Compare the current file with the input while excluding writers.
+   Don't follow a link or split a hard-linked source or lock. */
 static BOOL unchanged(HANDLE file, const char *before, int64_t size) {
     BY_HANDLE_FILE_INFORMATION info;
     if (GetFileType(file) != FILE_TYPE_DISK || !GetFileInformationByHandle(file, &info) ||
@@ -152,20 +214,22 @@ int64_t tea_replace(const char *path, const char *before, int64_t size, const ch
         free(w);
         return 0;
     }
-    swprintf(tmp, wcslen(w) + 32, L"%ls.tea-fmt-%lu", w, GetCurrentProcessId());
+    swprintf(tmp, wcslen(w) + 32, L"%ls.tea-tmp-%lu", w, GetCurrentProcessId());
     HANDLE stage = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     BOOL ok = FALSE;
     if (stage != INVALID_HANDLE_VALUE) {
         DWORD wrote;
         ok = n >= 0 && n <= INT_MAX && WriteFile(stage, data, (DWORD)n, &wrote, NULL) && wrote == n;
         if (!CloseHandle(stage)) ok = FALSE;
-        HANDLE file = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
-                                  NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-        ok = ok && file != INVALID_HANDLE_VALUE && unchanged(file, before, size);
-        /* Replacing an open destination fails on some Windows filesystems
-           even with FILE_SHARE_DELETE. Close it immediately before rename. */
-        if (file != INVALID_HANDLE_VALUE && !CloseHandle(file)) ok = FALSE;
-        if (ok) ok = MoveFileExW(tmp, w, MOVEFILE_REPLACE_EXISTING);
+        /* A missing lock (-1) must still be absent at publication. */
+        if (ok && size >= 0) {
+            HANDLE file = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                      NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+            ok = file != INVALID_HANDLE_VALUE && unchanged(file, before, size);
+            /* Some filesystems require a closed destination for replacement. */
+            if (file != INVALID_HANDLE_VALUE && !CloseHandle(file)) ok = FALSE;
+        }
+        if (ok) ok = MoveFileExW(tmp, w, size < 0 ? 0 : MOVEFILE_REPLACE_EXISTING);
         if (!ok) DeleteFileW(tmp);
     }
     free(tmp);
@@ -220,26 +284,34 @@ done:
 /* One UTF-8 leaf per line. Never run a partial selection on enumeration
    or conversion failure. FindFirstFileW wildcards can match short aliases,
    so filter the actual long names. */
-char *tea_test_names(void) {
-    DWORD attr = GetFileAttributesW(L"tests");
-    if (attr == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND)
-        return calloc(1, 1);
-    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY) ||
-        (attr & FILE_ATTRIBUTE_REPARSE_POINT))
-        return NULL;
+char *tea_names(const char *path, int64_t tests) {
+    wchar_t *w = wide(path, 1);
+    int kind = lock_kind(w);
+    if (kind != 2) {
+        free(w);
+        return tests && kind == -2 ? calloc(1, 1) : NULL;
+    }
+    size_t size = wcslen(w) + 3;
+    wchar_t *pattern = malloc(size * sizeof(*pattern));
+    if (pattern) swprintf(pattern, size, L"%ls\\*", w);
+    free(w);
+    if (!pattern) return NULL;
     WIN32_FIND_DATAW entry;
-    HANDLE it = FindFirstFileW(L"tests\\*", &entry);
+    HANDLE it = FindFirstFileW(pattern, &entry);
+    DWORD error = GetLastError();
+    free(pattern);
     if (it == INVALID_HANDLE_VALUE)
-        return GetLastError() == ERROR_FILE_NOT_FOUND ? calloc(1, 1) : NULL;
+        return error == ERROR_FILE_NOT_FOUND ? calloc(1, 1) : NULL;
     size_t used = 0, cap = 1024;
     char *names = malloc(cap);
     if (!names) goto fail;
     do {
         const wchar_t *name = entry.cFileName;
         const wchar_t *suffix = wcsrchr(name, L'.');
-        if (*name == L'.' || !suffix || wcscmp(suffix, L".cf")) continue;
-        if (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) goto fail;
-        if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (!wcscmp(name, L".") || !wcscmp(name, L"..")) continue;
+        if (tests && (*name == L'.' || !suffix || wcscmp(suffix, L".cf"))) continue;
+        if (entry.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) goto fail;
+        if (tests && (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
         for (const wchar_t *p = name; *p; ++p)
             if (*p < 32 || *p == 127) goto fail;
         char leaf[3 * MAX_PATH];

@@ -1,5 +1,5 @@
 # Native stdio server. Full-document synchronization keeps the source
-# used for a diagnostic or definition tied to a specific editor version.
+# used for each request tied to a specific editor version.
 from frontend import *
 from args import Args
 from lsp_host import lsp_args, lsp_include, lsp_path, analyze
@@ -37,7 +37,7 @@ def diagnose(args: &Args, index: int) -> void raises Error:
     let doc = &workspace.documents[index]
     let result = Analysis(reply="", probes="")
     try:
-        result = analyze(args, &doc.path, &doc.text, -1)
+        result = analyze(args, &doc.path, &doc.text, LspQuery.Diagnostics, -1)
         workspace.documents[index].imports = result.import_set()
     except Error as err:
         result.reply = "[" + finding(&doc.text, 0, 0, &err.note) + "]"
@@ -112,21 +112,24 @@ class Server:
         diagnose(args, index)?
         refresh_importers(args, &workspace.documents[index].path, index)?
 
-    def definition(self, args: &Args, params: &str) -> str raises Error:
+    def at_position(self, args: &Args, params: &str, query: LspQuery) -> str raises Error:
         let item = json_field_object(params, "textDocument")?
         let uri = json_field_str(&item, "uri")?
         let index = self.lookup(&uri)
+        let empty = "null"
+        if query == LspQuery.Completion:
+            empty = "[]"
         if index < 0:
-            return "null"
+            return empty
         let point = json_field_object(params, "position")?
         let row = json_field_int(&point, "line")?
         let col = json_field_int(&point, "character")?
         let doc = &workspace.documents[index]
         let pos = lsp_offset(&doc.text, row, col)
         if pos < 0:
-            return "null"
+            return empty
         try:
-            let result = analyze(args, &doc.path, &doc.text, pos)
+            let result = analyze(args, &doc.path, &doc.text, query, pos)
             return clone result.reply
         except Error as err:
             raise Error(-32603, clone err.note)
@@ -166,7 +169,7 @@ class Server:
             return -1
         if method == "initialize" and not self.ready:
             self.ready = True
-            rpc_result(&id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1},\"definitionProvider\":true},\"serverInfo\":{\"name\":\"cflsp\"}}")?
+            rpc_result(&id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":1},\"definitionProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"cflsp\"}}")?
         elif not self.ready:
             rpc_error(&id, -32002, "Server not initialized")?
         elif self.stopped or method == "initialize":
@@ -174,11 +177,14 @@ class Server:
         elif method == "shutdown":
             self.stopped = True
             rpc_result(&id, "null")?
-        elif method == "textDocument/definition":
+        elif method == "textDocument/definition" or method == "textDocument/completion":
             try:
                 let params = json_field_object(body, "params")
-                let location = self.definition(args, &params)
-                rpc_result(&id, &location)
+                let query = LspQuery.Definition
+                if method == "textDocument/completion":
+                    query = LspQuery.Completion
+                let reply = self.at_position(args, &params, query)
+                rpc_result(&id, &reply)
             except Error as err:
                 if err.code == -32603:
                     rpc_error(&id, -32603, &err.note)?

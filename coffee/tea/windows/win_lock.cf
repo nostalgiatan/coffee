@@ -1,0 +1,110 @@
+from tea_win import tea_names, tea_lock_kind, tea_lock_open, tea_replace of c
+from libc import free, strcmp, close of c
+from std.mem import StrBuf
+from std.io import read_all_fd
+
+# Match Linux byte order regardless of the Windows filesystem locale.
+# Test discovery requests complete paths, the lock walker needs leaves.
+def sorted_names(files: &mut StrBuf, dir: &str, tests: int) -> bool:
+    let raw = tea_names(*dir, tests)
+    if int(raw) == 0:
+        return False
+    let names = txt_of(&(raw as str))
+    free(raw)
+    let leaves = StrBuf.new()
+    let start = 0
+    for i in 0..names.n:
+        if names.b[i] != 10:
+            continue
+        leaves.push(span_str(&names, start, i))
+        start = i + 1
+    # Sort indices, as in std_files.directory_names. Avoid repeatedly
+    # cloning long paths in large source directories.
+    let order = new_buf(int, leaves.len)
+    for i in 0..leaves.len:
+        order[i] = i
+    let gap = 1
+    while gap < leaves.len // 3:
+        gap = gap * 3 + 1
+    while gap > 0:
+        for i in gap..leaves.len:
+            let next = order[i]
+            let j = i
+            while j >= gap and strcmp(leaves.items[order[j - gap]], leaves.items[next]) > 0:
+                order[j] = order[j - gap]
+                j -= gap
+            order[j] = next
+        gap = gap // 3
+    for i in 0..leaves.len:
+        let leaf = leaves.get(order[i])
+        if tests != 0:
+            files.push(f"{dir}/{leaf}")
+        else:
+            files.push(leaf)
+    return True
+
+# Consume the checked descriptor without reopening by name. Hash packed
+# bytes directly, including embedded NULs in object files.
+def lock_bytes(fd: int, path: &str) -> str raises Error:
+    if fd < 0:
+        raise Error(1, f"cannot read regular file {path}")
+    let data = ""
+    try:
+        data = read_all_fd(fd)
+    except Error as err:
+        close(fd)
+        raise Error(1, f"read failed: {path}")
+    if close(fd) != 0:
+        raise Error(1, f"close failed: {path}")
+    return data
+
+def read_manifest(path: &Txt, locked: bool) -> Txt:
+    if not locked:
+        return read_file(path)
+    let file = txt_str(path)
+    try:
+        let data = lock_bytes(tea_lock_open(file), &file)
+        return txt_of(&data)
+    except Error as err:
+        say(f"tea: {err.note}\n")
+        return Txt(b=new_buf(int, 1), n=-1)
+
+def lock_sources(out: &mut Txt, path: &str, depth: int) -> void raises Error:
+    let names = StrBuf.new()
+    if depth > 64 or not sorted_names(&mut names, path, 0):
+        raise Error(1, f"cannot lock source directory {path}")
+    for i in 0..names.len:
+        let leaf = names.get(i)
+        let child = f"{path}/{leaf}"
+        let kind = tea_lock_kind(child)
+        if kind == 2:
+            lock_sources(out, &child, depth + 1)?
+        elif kind != 1:
+            raise Error(1, f"link or special file in {child}")
+        elif lock_input(&leaf, &child)?:
+            lock_record(out, "source", &child, &lock_bytes(tea_lock_open(child), &child)?)
+
+@catch(lock_failure)
+def lock_package(out: &mut Txt, doc: &Txt, file: &Txt, src: &Txt) -> bool:
+    lock_record(out, "manifest", &txt_str(file), &command_text(doc))
+    lock_sources(out, &txt_str(src), 0)?
+    return True
+
+@catch(lock_failure)
+def finish_lock(out: &Txt, mode: LockMode) -> bool:
+    let file = "coffee.lock"
+    let fd = tea_lock_open(file)
+    let before = ""
+    let size = -1
+    if fd >= 0:
+        before = lock_bytes(fd, &file)?
+        size = len(before)
+        if lock_matches(out, &txt_of(&before), mode)?:
+            return True
+    elif fd != -2:
+        raise Error(1, "cannot inspect coffee.lock")
+    elif mode == LockMode.Check:
+        raise Error(1, "missing coffee.lock. Run tea lock")
+    if tea_replace(file, before, size, command_text(out), out.n) == 0:
+        raise Error(1, "cannot publish coffee.lock")
+    return True

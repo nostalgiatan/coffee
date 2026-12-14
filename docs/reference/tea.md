@@ -1,6 +1,6 @@
 # tea 参考
 
-[Windows x86-64 预览](../../coffee/platform/windows/README.md)支持 `init`、`deps`、`fmt`、`check`、`build`、`run`、`test`、`lsp`。它读取本地 Coffee 依赖及版本约束，在 `tea.exe` 旁查找 `coffee2.exe` 和 `cflsp.exe`，单进程整编为 `target/build/<项目名>.exe`。`fmt` 需要指定文件。`test` 按顺序编译和运行 `tests/*.cf` 或指定的相对路径，限 `-j 1`，每个测试进程限时 600 秒，不支持缓存和并行运行。锁文件、归档、更新、`--debug` 和原生静态依赖暂限 Linux。下文以 Linux 为准。
+[Windows x86-64 预览](../../coffee/platform/windows/README.md)支持 `init`、`deps`、`fmt`、`lock`、`check`、`build`、`run`、`test`、`lsp`。它读取本地 Coffee 依赖及版本约束，在 `tea.exe` 旁查找 `coffee2.exe` 和 `cflsp.exe`，单进程整编为 `target/build/<项目名>.exe`。`fmt` 需要指定文件。`test` 按顺序编译和运行 `tests/*.cf` 或指定的相对路径，限 `-j 1`，每个测试进程限时 600 秒，不支持缓存和并行运行。归档、更新、`--debug` 和原生静态依赖暂限 Linux。下文以 Linux 为准。
 
 `tea` 在当前目录管理 Coffee 项目。各命令的入口见 [main.cf](../../coffee/tea/src/main.cf)。
 
@@ -43,6 +43,8 @@ tea run --locked -j 1
 [`tea init`](../../coffee/tea/src/cmd_init.cf) 使用当前目录名作为默认包名，不合规则时回退到 `app`。显式名称为 1 到 255 个 ASCII 字母、数字、下划线或连字符，首字符不能是连字符。它在现有目录中创建 `coffee.toml`、`src/main.cf` 和 `tests/test_main.cf`，保留其他文件。任何一个目标已存在时拒绝覆盖。普通创建失败时尝试回滚，强制终止可能留下部分文件。
 
 ## tea lock
+
+Windows 与 Linux 共用本地 Coffee 源码包的锁格式及校验规则。可在两端执行 `tea lock`、`tea lock --check`，或给 `check`、`build`、`run`、`test`、`lsp` 加上 `--locked`。移动项目时保留路径拼写、换行和所有平台源码。源码记录要求可打印 ASCII 路径，项目根目录可含中文。Windows 拒绝原生库依赖及检测到的重解析点，写入前比对旧文件，在同目录替换。跨平台验收见[锁文件测试](../../coffee/tea/windows/tests/check-lock.sh)。
 
 [`tea lock`](../../coffee/tea/src/cmd_lock.cf) 从非空 `coffee.toml` 解析全部本地依赖，将确定性的 SHA-256 清单写入 `coffee.lock`。应把锁和清单一起提交。只有明确接受依赖改动时才重新生成锁。相同的锁保持原样，新锁在当前目录写完后一次重命名发布。
 

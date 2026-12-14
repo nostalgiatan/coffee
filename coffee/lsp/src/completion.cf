@@ -1,0 +1,121 @@
+from definition import *
+from module_binding import binding_append
+from std.maps import StrMap
+from std.path import dirname
+from std.strings import StringBuilder, starts_with, str_slice
+from wire import json_quote, wire_body_limit
+
+# LSP CompletionItemKind uses 6 for Variable and 9 for Module. The
+# declaration index records names and locations without a symbol kind.
+class CompletionItems:
+    prefix: str
+    span: str
+    seen: StrMap
+    out: StringBuilder
+
+    def add(mut self, name: &str, kind: int) -> void:
+        if not starts_with(name, &self.prefix) or self.seen.contains(name):
+            return
+        self.seen.put(name, "")
+        let label = json_quote(name)
+        # Reserve room for the JSON-RPC envelope and the closing bracket.
+        if self.out.size + 2 * len(label) + len(self.span) + 256 >= wire_body_limit:
+            return
+        if self.out.size > 1:
+            self.out.append(",")
+        self.out.append(&("{\"label\":" + label))
+        if kind > 0:
+            self.out.append(&(",\"kind\":" + f"{kind}"))
+        self.out.append(&(",\"textEdit\":{\"range\":" + self.span + ",\"newText\":" + label + "}}"))
+
+    # Replay the enclosing item once. Offer active locals before imports so
+    # a parameter or let hiding a module also replaces its unqualified item.
+    def local_names(mut self, src: &Txt, tk: &Tokens, q: int) -> void:
+        let first = q
+        while first > 0 and not lsp_item_start(tk, first):
+            first -= 1
+        let names = new_names()
+        let locals = module_locals(q - first + 1)
+        for i in first..q:
+            locals.step(tk, i)
+            if module_ident(tk.kind[i]) and not module_member(tk, i):
+                let name = slice(src, tk.start[i], tk.end[i])
+                let id = names.intern(&name)
+                lsp_local(&mut locals, src, tk, i, id)
+        for i in 0..locals.active.n:
+            let id = locals.active.b[i]
+            if locals.hidden[id] > 0 and locals.hidden[id] <= locals.depth:
+                let word = new_txt()
+                names.put(&mut word, id)
+                self.add(&txt_str(&word), 6)
+
+    def visible(mut self, scope: &ModuleScope) -> void:
+        for i in 0..scope.bound.n:
+            if scope.bound.owner[i] == 0:
+                let kind = 0
+                if scope.bound.remote[i] < 0:
+                    kind = 9
+                self.add(&scope.spelling(scope.bound.local[i]), kind)
+        # Simple wildcard imports may be represented by just an edge.
+        let direct = new_buf(int, len(scope.opened))
+        for i in 0..scope.uses.n:
+            if scope.uses.owner[i] == 0 and scope.uses.local[i] < 0 and scope.uses.target[i] >= 0:
+                direct[scope.uses.target[i]] = 1
+        for i in 0..scope.defs.n:
+            if direct[scope.defs.owner[i]] != 0:
+                self.add(&scope.spelling(scope.defs.local[i]), 0)
+
+    def members(mut self, scope: &ModuleScope, src: &Txt, tk: &Tokens, base: int) -> void:
+        if not module_ident(tk.kind_at(base)) or module_member(tk, base):
+            return
+        let word = slice(src, tk.start[base], tk.end[base])
+        let row = scope.bound.lookup(0, scope.names.find(&word))
+        if row < 0 or scope.bound.remote[row] >= 0 or lsp_hidden(src, tk, base, &txt_str(&word)):
+            return
+        for i in 0..scope.defs.n:
+            if scope.defs.owner[i] == scope.bound.target[row]:
+                self.add(&scope.spelling(scope.defs.local[i]), 0)
+
+def lsp_completion(fl: &mut Flat, path: &str, text: &str, src: &Txt, offset: int) -> str:
+    let lo = offset
+    let hi = offset
+    while lo > 0 and is_ident(src.b[lo - 1]):
+        lo -= 1
+    while hi < src.n and is_ident(src.b[hi]):
+        hi += 1
+    if lo < hi and not is_alpha(src.b[lo]):
+        return "[]"
+    # Give even a bare dot or blank line a real identifier token. Comments
+    # and string contents won't produce one, but interpolations still can.
+    let probe = new_txt()
+    binding_append(&mut probe, src, 0, lo)
+    probe.put_byte('_')
+    binding_append(&mut probe, src, hi, src.n)
+    let tk = lex_bytes(&probe.b, probe.n)
+    for i in 0..tk.count:
+        if tk.kind[i] == int(Tk.FStr) and tk.start[i] < lo and lo < tk.end[i]:
+            tk = module_tokens(&probe, &tk)
+            break
+    let q = 0
+    while q < tk.count and (tk.start[q] != lo or not module_ident(tk.kind[q])):
+        q += 1
+    if q == tk.count:
+        return "[]"
+
+    # Stop before rewriting references or parsing bodies. This also indexes
+    # import-free entries and retains good edges beside a broken import.
+    let scope = new_module_scope()
+    let dir = txt_of(&dirname(path))
+    fl.root.put_all(&dir)
+    fl.include_unit(src, &dir, &txt_of(path), &mut scope)
+    scope.collect(fl, &lex_modules(fl), 0)
+    scope.imports(fl)
+    let items = CompletionItems(prefix=str_slice(text, lo, offset), span=location_range(text, lo, hi), seen=StrMap.new(), out=StringBuilder.new())
+    items.out.append("[")
+    if module_member(&tk, q):
+        items.members(&scope, &probe, &tk, q - 2)
+    else:
+        items.local_names(&probe, &tk, q)
+        items.visible(&scope)
+    items.out.append("]")
+    return items.out.build()
