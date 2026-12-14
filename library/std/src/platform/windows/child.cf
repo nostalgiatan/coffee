@@ -1,0 +1,53 @@
+from kernel32 import CreateProcessW, CloseHandle, WaitForSingleObject, GetExitCodeProcess of c
+from std.mem import StrBuf
+from std.strings import StringBuilder, contains
+from wide import wide_text
+
+# Quote every word, preserving empty arguments. Only backslashes before
+# a quote or the closing delimiter have to be doubled.
+def append_argument(line: &mut StringBuilder, word: &str) -> void:
+    if line.size > 0:
+        line.append_byte(32)
+    line.append_byte(34)
+    let slashes = 0
+    for i in 0..len(word) + 1:
+        if i < len(word) and word[i] == 92:
+            slashes += 1
+            continue
+        if i == len(word) or word[i] == 34:
+            slashes *= 2
+            if i < len(word):
+                slashes += 1
+        for j in 0..slashes:
+            line.append_byte(92)
+        slashes = 0
+        if i < len(word):
+            line.append_byte(int(word[i]))
+    line.append_byte(34)
+
+def platform_run(words: &StrBuf) -> int raises Error:
+    if contains(&words.items[0], "\""):
+        raise Error(1, "invalid program name")
+    let line = StringBuilder.new()
+    for i in 0..words.len:
+        if len(words.items[i]) > 98301 - line.size:
+            raise Error(1, "command line too long")
+        append_argument(&mut line, &words.items[i])
+    let text = line.build()
+    let wide = wide_text(&text)
+    if len(wide) == 0:
+        raise Error(1, "invalid Unicode or command line too long")
+    # Win64 STARTUPINFOW.cb and PROCESS_INFORMATION (two handles, two IDs).
+    let start = new_buf(int, 13)
+    start[0] = 104
+    let child = new_buf(int, 3)
+    let null = 0 as object
+    if CreateProcessW(null, buf_ptr(wide), null, null, 0, 0, null, null, buf_ptr(start), buf_ptr(child)) == 0:
+        return 127
+    CloseHandle(child[1])
+    let status = new_buf(u32, 1)
+    let ok = WaitForSingleObject(child[0], 4294967295) == 0 and GetExitCodeProcess(child[0], buf_ptr(status)) != 0
+    CloseHandle(child[0])
+    if not ok:
+        raise Error(3, "could not wait for child process")
+    return int(status[0])

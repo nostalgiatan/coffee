@@ -114,6 +114,10 @@ flowchart LR
 
 `driver_host` 选择命令行、默认目标和编译进程接口。[Linux](../../coffee/driver/src/driver_host.cf)读取 procfs 并用 fork 分派增量编译。[Windows](../../coffee/platform/windows/driver_host.cf)读取 UTF-16 参数并转换为 UTF-8，复用驱动和前端。[文件和进程接口](../../coffee/platform/windows/host.c)转换二进制读写标志、宽字符路径并提供直接的 CreateProcessW 参数传递。Win64 增量编译尚未接入该接口。
 
+驱动在解析目标后将系统选择写入 `Flat.windows`，语言服务器使用各自的宿主选择。[模块解析](../../coffee/driver/src/module_import.cf)把内部的 `std.platform.<名称>` 定位到 `std/src/platform/linux` 或 `std/src/platform/windows`。沿用原来的搜索根和依赖记录，找不到实现时直接诊断。这样 Linux 交叉编译和 Windows 本机编译会读取同一份平台源码。
+
+[语言服务器](../../coffee/lsp/src/frontend.cf)在每次诊断时记录完整展开过程中访问的候选路径，包括未命中项。Linux 子进程将路径随诊断传回，Windows 在进程内交接。文档打开、有效修改或关闭时，按路径查找依赖它的打开文档，每份至多重检一次。
+
 1. [CIR 生成](../../coffee/ir/src/cirgen.cf)根据目标选择运行时，Windows 只保留可达的格式化函数。OS 标志随模块写入，读取时在生成机器码前核对。
 2. [加载器](../../coffee/jit/src/loader.cf)共享符号绑定、槽位填充与发布。页面分配、封装和释放分别由 [Linux](../../coffee/jit/src/image_host.cf) 与 [Win64](../../coffee/platform/windows/image_host.cf) 实现。Windows 先以 RW 分配，代码改为 RX、常量改为只读，并刷新指令缓存。链接失败或卸载时释放映射。
 3. [Win64 运行器](../../coffee/jit/windows/main.cf)只从[系统库](../../coffee/platform/windows/win_library.cf)解析指定的 CRT 接口。DLL 由宿主提供符号。注册表锁、编译锁和线程调度通过 [Win32 适配](../../coffee/jit/windows/gates.c)实现。

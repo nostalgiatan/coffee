@@ -65,8 +65,8 @@ The [Win64 build](tools/build-win64.sh) uses the same compiler entry point and
 a [Windows host adapter](../platform/windows/driver_host.cf). `coffee2.exe`
 defaults to a Win64 console executable (`a.exe`). Use `--emit-obj`,
 `--emit-cir` or `--emit-flat` to stop earlier. The [PE linker](../ld/src/pe.cf)
-supports a single whole-program object with selected CRT imports and the
-`cfjit.dll` API. Use `-I` for directories. Incremental builds, header
+supports a single whole-program object with selected CRT, Kernel32 and
+Shell32 imports and the `cfjit.dll` API. Use `-I` for directories. Incremental builds, header
 generation and parallel workers remain Linux features. The
 [SDK](../platform/windows/README.md) includes Tea, cflsp, the JIT executable,
 DLL and two host examples.

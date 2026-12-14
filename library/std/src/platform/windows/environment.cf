@@ -1,0 +1,31 @@
+from kernel32 import GetEnvironmentVariableW, SetLastError, GetLastError, WideCharToMultiByte of c
+from wide import wide_text
+
+def platform_env(name: &str, fallback: &str) -> str raises Error:
+    let key = wide_text(name)
+    if len(key) == 0:
+        raise Error(1, "invalid environment variable name")
+    let data = new_buf(u16, 256)
+    # A key may grow between the size query and the read.
+    for i in 0..4:
+        SetLastError(0)
+        let n = GetEnvironmentVariableW(buf_ptr(key), buf_ptr(data), len(data))
+        if n == 0:
+            let error = GetLastError()
+            if error == 203:
+                return clone *fallback
+            if error == 0:
+                return ""
+            raise Error(2, "cannot read environment variable")
+        if n >= len(data):
+            if n > 32767:
+                raise Error(2, "environment variable too large")
+            data = new_buf(u16, n)
+            continue
+        let size = WideCharToMultiByte(65001, 128, buf_ptr(data), n, 0 as object, 0, 0 as object, 0 as object)
+        if size > 0:
+            let text = str_alloc(size)
+            if WideCharToMultiByte(65001, 128, buf_ptr(data), n, text as object, size, 0 as object, 0 as object) == size:
+                return text
+        raise Error(2, "invalid Unicode in environment variable")
+    raise Error(2, "environment variable kept changing")

@@ -4,6 +4,21 @@
 
 **先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
 
+## 平台标准库、离线项目和 cfquery（2026-12-14）
+
+从上一版种子构建后，两代 x86-64 编译器和正式工具逐字节相同。静态 `coffee2` 为 1,549,776 字节，SHA-256 为 `15653ae83b570416a1ce12b81c14dfe95db72ec3db79e5a63dc7f1be48ced4fd`。x86-64 和 AArch64 种子均已更新。[性能记录](../explanation/performance.md)包含同输入对照和本轮自编译数据。
+
+| 验收 | 结果 |
+|---|---|
+| Linux x86-64 | 标准库 25、Tea 22、LSP 4、cfquery 1、驱动定向 5 个测试文件通过。驱动覆盖平台选择及缺失实现、CLI 输出、PE 链接、模块自举和增量修改。 |
+| 离线构建 | [cfquery](../../apps/cfquery/README.md) 用 `tea pack --deps` 在 Linux 打包，解包后重新锁定、离线编译并再次打包，两份归档相同。Win64 Tea 从同一解包目录生成的 EXE 与 Linux 交叉编译结果相同。 |
+| Win64 预览 | [标准库测试](../../coffee/platform/windows/tests/portable.sh)在 Wine 中由 Windows Tea 运行 6 项。另一组 [Tea 用例](../../coffee/tea/windows/tests/check.sh)覆盖零选中、自动发现、显式文件、编译失败、运行失败和旧产物。进程参数保留空串、中文、引号和尾随反斜杠。长 Unicode 值和空环境变量在 Linux 与 Wine 下均通过。 |
+| 标准流 | 修复前 Win64 计数输出带 CR。入口设为二进制后，包含 Ctrl-Z 的输入继续读取，两个系统的标准输出和错误报告逐字节相同。 |
+| 语言服务器 | [Linux 会话](../../coffee/lsp/tests/test_session.cf)覆盖传递、循环、遮蔽、过期版本和无关缓冲区。[Win64 集成](../../coffee/platform/windows/tests/check.sh)验证导入缺失、打开提供者后清除错误、关闭后恢复诊断。解压后的 SDK 通过 smoke 和既有 worker 用例。 |
+| AArch64 与 RV64 | QEMU 用户态运行时钟、环境变量、编码测试及 cfquery 计数样例。 |
+
+未跑全仓测试或 Windows、ARM、RISC-V 真机。Windows 仍需从 Linux 版 Tea 获取解包后的源码。两种系统均未新增远程包下载或签名验证。
+
 ## Win64 EXE、Tea、LSP 与独立 worker（2026-12-14）
 
 Linux x86-64 从种子重建的 `coffee2` 为 1,547,744 字节，第一、二代逐字节一致，SHA-256 为 `89fe1bef7ec27579635e4018b59d092692ab5b262244db8e57b1536602463ccd`。更新 x86-64 和 AArch64 种子。Linux 通过驱动的两个定向测试文件、Tea 21 个、LSP 4 个、JIT 14 个。未重跑全仓测试。

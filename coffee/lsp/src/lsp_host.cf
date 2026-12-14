@@ -3,9 +3,13 @@ from args import Args, read_args, printable
 from std.path import path_normalize
 from std.sys import sys_open
 from std_files import StdFd, std_fs
-from std.io import read_all_fd
+from std.io import read_all_fd, write_all_fd
+from std.strings import str_slice
 from libc import fork, waitpid, close, _exit of c
 from wire import path_uri
+
+def lsp_windows() -> bool:
+    return False
 
 def lsp_args() -> Args raises Error:
     return read_args()
@@ -33,7 +37,7 @@ def lsp_read_disk(path: &str) -> Txt:
         missing.n = -1
         return missing
 
-def analyze(args: &Args, path: &str, text: &str, offset: int) -> str raises Error:
+def analyze(args: &Args, path: &str, text: &str, offset: int) -> Analysis raises Error:
     let pipe2 = 59
     let dup3 = 24
     if host_machine() == 62:
@@ -50,7 +54,12 @@ def analyze(args: &Args, path: &str, text: &str, offset: int) -> str raises Erro
         if syscall(dup3, output, 1, 0) != 1:
             _exit(2)
         close(output)
-        _exit(check_snapshot(args, path, text, offset))
+        let rc = check_snapshot(args, path, text, offset)
+        # Send probes through the private pipe even for a failed check.
+        # Only paths follow the last NUL, so arbitrary excerpts stay intact.
+        if offset < 0 and not write_all_fd(1, &("\0" + import_probes.build())):
+            _exit(2)
+        _exit(rc)
     close(output)
     let report = ""
     let failed = False
@@ -67,4 +76,14 @@ def analyze(args: &Args, path: &str, text: &str, offset: int) -> str raises Erro
         result = waitpid(pid, buf_ptr(status), 0)
     if result != pid or failed or (status[0] != 0 and status[0] != 256):
         raise Error(1, "compiler front end failed")
-    return snapshot_result(path, text, offset, status[0] == 0, &report)
+    let probes = ""
+    if offset < 0:
+        let start = len(report)
+        while start > 0 and report[start - 1] != 0:
+            start -= 1
+        if start == 0:
+            raise Error(1, "missing compiler import report")
+        probes = str_slice(&report, start, len(report))
+        report = str_slice(&report, 0, start - 1)
+    let reply = snapshot_result(path, text, offset, status[0] == 0, &report)
+    return Analysis(reply=reply, probes=probes)

@@ -18,7 +18,7 @@ from alias import *
 from incr import *
 from timing import *
 from static_link import *
-from pe import pe_link
+from pe import pe_link, pe_libraries
 from cheader import *
 from libc import fflush, system, exit of c
 
@@ -285,6 +285,7 @@ def main() -> int:
 def compile_request(allow_reuse: bool, short: bool) -> int:
     let fl = new_flat()
     let cli = parse_cli(&mut fl)
+    fl.windows = target_os == os_windows()
     if cli.bad > 0 or cli.input.n == 0:
         return usage()
     if fl.errs > 0:
@@ -441,13 +442,13 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     no_lines()
     let out = cli.out_path()
     if target_os == os_windows() and not cli.emit_only:
-        let jit = fl.libs.is("cfjit\n")
-        let native = fl.libs.n == 0 or jit
+        let libraries = pe_libraries(&fl.libs)
+        let native = libraries >= 0
         if windows_driver() or use_builtin_dynamic or (native and not cli.dynamic):
             if not native:
-                say("error: the PE linker supports libc, libm and cfjit.dll imports only\n")
+                say("error: the PE linker does not support this library\n")
                 return 1
-            let pe = pe_link(&obj, jit)
+            let pe = pe_link(&obj, libraries)
             phase("link")
             if pe.n == 0:
                 return 1

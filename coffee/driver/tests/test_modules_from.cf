@@ -176,6 +176,25 @@ def real_std_cases() -> int:
         return m + real_classes(&root)
     return check_from(False, "cannot locate the repository standard library")
 
+def platform_cases() -> int:
+    mkdir("library/std/src/platform", 493)
+    mkdir("library/std/src/platform/linux", 493)
+    mkdir("library/std/src/platform/windows", 493)
+    let source = txt_of("from std.platform.probe import marker\n")
+    write_file(&txt_of("library/std/src/platform/linux/probe.cf"), &txt_of("def marker() -> int:\n    return 1\n"))
+    let missing = new_flat()
+    missing.windows = True
+    missing.flatten(&source, &txt_of("."), &txt_of("entry.cf"))
+    let m = check_from(missing.errs == 1, "no fallback to another platform")
+    write_file(&txt_of("library/std/src/platform/windows/probe.cf"), &txt_of("def marker() -> int:\n    return 2\n"))
+    let win = new_flat()
+    win.windows = True
+    win.flatten(&source, &txt_of("."), &txt_of("entry.cf"))
+    let native = expand_from(&txt_str(&source), "library/std/src")
+    m += check_from(win.errs == 0 and win.unit_name(1).is("library/std/src/platform/windows/probe.cf"), "Windows module on Linux host")
+    m += check_from(native.errs == 0 and native.unit_name(1).is("library/std/src/platform/linux/probe.cf"), "default Linux module")
+    return m
+
 def main() -> int:
     mkdir("module-fixtures", 493)
     if chdir("module-fixtures") != 0:
@@ -183,6 +202,7 @@ def main() -> int:
     let m = dotted_cases()
     m += native_cases()
     m += local_std_cases()
+    m += platform_cases()
     m += no_prelude_cases()
     m += real_std_cases()
     return m

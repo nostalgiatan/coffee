@@ -1,0 +1,27 @@
+from std.env import env_or
+from std.args import read_args
+
+def rejected(name: str) -> bool:
+    try:
+        let value = env_or(name, "fallback")
+    except Error as err:
+        return err.code == 1
+    return False
+
+def fail(err: Error) -> int:
+    return 10 + err.code
+
+@catch(fail)
+def main() -> int:
+    if not rejected("") or not rejected("ABC=1") or not rejected("PATH\0OTHER"):
+        return 1
+    if env_or("COFFEE_ABSENT_631C30FD", "咖啡")? != "咖啡":
+        return 2
+    # Optional arguments let integration tests supply a controlled environment.
+    let args = read_args()?
+    if args.length() == 3:
+        if env_or(args.get(1), "missing")? != args.get(2):
+            return 3
+    elif args.length() != 1:
+        return 4
+    return 0

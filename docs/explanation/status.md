@@ -10,7 +10,7 @@
 |---|---|
 | Linux x86-64、aarch64、riscv64(含 rva22、rva23) | 编译器、链接器、JIT、沙盒都有。aarch64 和 riscv64 **只在 qemu-user 下测过**,没有在真机上跑过;riscv64 的向量扩展(RVV)在真硬件上的行为未验证 |
 | [实验性 Linux 目标](../architecture/targets.md) | `loongarch64-linux`、`ppc64le-linux`、`mips64el-linux` 支持整数运算、分支、循环、模块内直接调用与递归。默认直接生成静态 `ET_EXEC`，`--emit-obj` 可生成[受限标量对象](../architecture/scalar-objects.md)（`ET_REL`）。未接入 Coffee 链接器、运行时、JIT 或沙盒，未验证真机与自举 |
-| [Windows x86-64](../reference/windows-backend.md) | [原生预览](../../coffee/platform/windows/README.md)提供内置 PE 链接、Tea、LSP、独立 JIT、worker 和可信嵌入 DLL。Wine 下验证 COFF 自编译、工具链和 C、Coffee 宿主。MinGW-w64 可链接[预编译库](../../coffee/ir/tools/winembed/README.md)。未验证真机，无异常展开、静态运行时、增量构建或沙盒 |
+| [Windows x86-64](../reference/windows-backend.md) | [原生预览](../../coffee/platform/windows/README.md)提供内置 PE 链接、Tea、LSP、独立 JIT、worker 和可信嵌入 DLL。Wine 下验证 COFF 自编译、Tea 测试、[cfquery](../../apps/cfquery/README.md) 和 C、Coffee 宿主。MinGW-w64 可链接[预编译库](../../coffee/ir/tools/winembed/README.md)。未验证真机，无异常展开、静态运行时、增量构建或沙盒 |
 | macOS、iOS、32 位 | 没有。iOS 因系统不允许 JIT 明确不做 |
 | 发布的包 | 只有 Linux:x86-64 原生,riscv64、riscv64-rva23、aarch64 由 x86-64 交叉编译。正式发布暂未包含 Windows 和 macOS。`v0.9.0` 的包在 `.gitattributes`、`editors/` 之前的提交上构建 |
 | riscv64 的种子 | 没有。riscv64 的编译器能交叉编出并在 qemu 下自举到同样的字节,但从干净机器自举 riscv64 要先有别的机器上的编译器 |
@@ -38,7 +38,7 @@
 - **沙盒加载器不支持:** 超过 32 KB 的帧、栈上传参的调用(最多 8 个整数、8 个浮点参数)被拒绝。向量循环在 aarch64 的沙盒里不生成(标量循环做全部)。
 - **riscv64 沙盒只有基础指令集的验证器**,rva22/rva23 的扩展指令在沙盒里没有对应的验证规则(向量循环在沙盒外使用)。
 - [JIT 产品路线](../architecture/jit-ecosystem.md)记录并发和回收边界。Linux x86-64 的 [Rust 与 Python 绑定](../../coffee/jit/bindings/README.md)已通过集成测试。当前嵌入库最多同时保留 16 个上下文。Linux 的 `.a` 和 `.so` 可并发调用不同实例的可信导出，x86-64 已验证并发加载。同一实例支持无状态入口和显式可重入回调并发，状态访问或编译期间独占。独立 `cfjit.o` 由单个协调线程调用，可将纯整数批处理分给最多 16 个线程。单线程 Linux 父进程可使用同步 `*_isolated` 和最多 16 个未回收快照任务。多线程 Linux 宿主通过 `cfjit_run` 选择原生子进程或按名沙盒执行。后者验证机器码并拒绝访客标准流与宿主导入。实例忙或仍有任务时关闭返回 -6。模块的导入导出和名称随卸载释放。关闭时回收该实例的全部映射和记录，过期句柄和跨实例模块号都会被拒绝。详见[压力测试](../../coffee/jit/ISOLATION.md)。
-- **JIT** 直接生成并在内存中链接机器码。Windows 只支持可信进程内执行，Linux 另有独立进程与沙盒模式。
+- **JIT** 直接生成并在内存中链接机器码。Windows 支持可信进程内执行和带超时的命令行 worker。Linux 另有沙盒模式。
 
 ## 4. 优化和性能
 

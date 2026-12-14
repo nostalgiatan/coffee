@@ -1,5 +1,15 @@
 # Coffee 标准库
 
+Linux 和 Windows x86-64 共用 `std.args`、`std.env`、`std.fs`、`std.io`、`std.process`、`std.time` 和 `std.encoding` 的公开接口。编译器依据输出目标把内部的 `std.platform.*` 定位到 [Linux](src/platform/linux/) 或 [Windows](src/platform/windows/) 目录。请保留标准库的子目录。Windows 说明适用于内置 PE 链接生成的程序，JIT 可用的宿主函数更少。
+
+## 时间、环境和编码
+
+| 模块 | 用法 |
+|---|---|
+| [std.time](src/time.cf) | `monotonic_ns()?` 读单调时钟，用两次读数的差计时。`unix_ms()?` 读自 1970 年 UTC 起的毫秒，系统对时可改变它。 |
+| [std.env](src/env.cf) | `env_or("MODE", "dev")?` 在变量缺失时返回默认值，保留空值。名称不能为空或含 NUL、等号。Linux 读取进程启动环境，Windows 读取当前宽字符环境。 |
+| [std.encoding](src/encoding.cf) | `hex_encode(&data)`、`base64_encode(&data)` 处理任意字节，包括 NUL。`hex_decode(&text)?`、`base64_decode(&text)?` 按长度、字符和填充检查输入。十六进制输出小写，Base64 使用标准字母表和规范填充。 |
+
 ## 导入与运行
 
 从仓库根目录运行 `coffee2` 时，`from std import ...` 查找 `library/std/src/std.cf`，`from std.fs import ...` 查找同目录的 `fs.cf`，其他子模块同理。在别处运行时加 `-I <仓库>/library` 或 `-I <仓库>/library/std/src`。编译器按顺序优先查找各个 `-I`，最后尝试当前工作目录下的 `library/std/src`。入口旁的普通 `fs.cf` 不会替代 `std.fs`。
@@ -106,7 +116,7 @@ def write_parts(path: str, first: &str, second: &str) -> void raises Error:
         writer.close()?
 ```
 
-- `FileWriter.create(path: str)` 在打开时截断已有文件。改用 `FileWriter.append(path: str)` 可保留原内容，每次底层写入都追加到当时的文件末尾。两者均为 `-> FileWriter raises Error`，文件不存在时创建。文件接口拒绝含 NUL 的路径，采用 Linux 打开标志，新文件权限为 0666 再应用 umask。
+- `FileWriter.create(path: str)` 在打开时截断已有文件。改用 `FileWriter.append(path: str)` 可保留原内容，每次底层写入都追加到当时的文件末尾。两者均为 `-> FileWriter raises Error`，文件不存在时创建。文件接口拒绝含 NUL 的路径，Linux 新文件权限为 0666 再应用 umask。Windows 使用 UTF-16 路径、二进制模式和不可继承的文件描述符，区分追加、截断和独占创建。
 - `writer.write(data: &str) -> void raises Error` 借用数据，按字节长度写入，保留 NUL。空串可写。遇到短写会继续写剩余字节，出错或无进展时报告 `IoCode.Write`。文件可能已写入部分数据，重试整个参数可能产生重复内容。
 - `writer.close() -> void raises Error` 需要可写借用。首次调用即使报告 `IoCode.Close` 也会将资源标为已关闭。再次关闭无操作，之后写入任何数据（包括空串）都报告 `IoCode.Write`。不要手动关闭或改写 `writer.fd`。
 - 正常离开 `with`、提前返回或传播错误时，析构只关闭仍打开的描述符，忽略关闭错误，保留正在传播的错误。需要检查关闭结果时，在成功路径上显式调用 `writer.close()?`。关闭成功不保证数据已落盘，分次写入也不保证整体原子性。
@@ -196,7 +206,7 @@ def main() -> int:
 - `std.path` 的 `path_join(base, child)` 遇到绝对子路径时采用子路径。`basename` 和 `dirname` 忽略尾部斜杠，无父目录时 dirname 返回点号。`extension` 返回最后一段扩展名，不带点，单个前导点不算扩展名。用 `is_absolute` 判断是否以斜杠开头。`path_normalize` 合并斜杠并折叠 `.` 和 `..`，绝对路径止于根，相对路径保留无法消解的前导 `..`。空结果返回 `.` 或 `/`。这些操作都只分析字节，不解析符号链接。
 - `relative_path(base, target)` 把 base 当目录，如 `relative_path("/a/b", "/a/c")` 得到 `../c`。两者根类型不同或 base 有更多无法消解的前导 `..` 时，返回规范化的 target，此时不能保证拼回 base 得到原目标。见[路径测试](tests/test_path.cf)。
 - [`std.sha256`](src/sha256.cf) 的 `sha256(&data)` 返回 64 位小写十六进制字符串，计算全部输入字节，包括内嵌 NUL。见[边界和标准向量](tests/test_sha256.cf)。
-- `std.args` 的 `read_args() -> StrBuf raises Error` 从 Linux `/proc/self/cmdline` 读取参数，返回含程序名的 StrBuf，读取失败传播原错误。`parse_cmdline(&raw)` 按 NUL 分隔，保留空参数。
+- `std.args` 的 `read_args() -> StrBuf raises Error` 通过 Linux `/proc/self/cmdline` 或 Windows `CommandLineToArgvW` 读取参数，返回含程序名的 StrBuf，读取失败传播原错误。`parse_cmdline(&raw)` 按 NUL 分隔，保留空参数。
 - `parse_options(&argv, ["--help"], ["--field"]) -> StrMap raises Error` 跳过程序名。第二个参数列出开关，第三个参数列出必须跟一个值的选项。用 `options.contains("--help")` 区分开关是否存在，用 `options.get_or("--field", "keep")` 取值或默认值。开关映射到空串，普通值保留原文。选项和值必须分开，值不能以 `-` 开头或仅含空白。未知参数、重复项、缺值和空值对应 `ArgCode.Unknown`、`Duplicate`、`MissingValue`、`EmptyValue`。见[参数测试](tests/test_args.cf)。
 - `parse_options_signed(&argv, ["--help"], ["--field", "--equals"], ["--equals"])` 允许第四个列表中的选项接收以负号和数字开头的值。数值合法性仍由调用方判断。
 
@@ -211,7 +221,7 @@ def check_project() -> int raises Error:
     return cmd.run()?
 ```
 
-[Command](src/process.cf) 通过 Linux `fork` 和 `execve` 同步执行程序，继承标准描述符和 `/proc/self/environ` 中的启动环境。名称含斜杠时直接使用该路径，否则按 `PATH` 搜索。每次 `arg` 添加一个完整参数，空串、空格、引号和中文原样传递，没有 shell 展开。程序名为空、参数含 NUL 或无法启动、等待子进程等情况会抛出 `Error`。子进程找不到可执行程序或执行失败时返回 127，被信号终止时返回 128 加信号编号。见[参数与退出码测试](tests/test_process.cf)。
+[Command](src/process.cf) 在 Windows 上使用 `CreateProcessW`，直接启动可执行程序，保留空参数和引号，关闭线程与进程句柄。启动失败返回 127。Linux 通过 `fork` 和 `execve` 同步执行程序，继承标准描述符和 `/proc/self/environ` 中的启动环境。名称含斜杠时直接使用该路径，否则按 `PATH` 搜索。每次 `arg` 添加一个完整参数，空串、空格、引号和中文原样传递，没有 shell 展开。程序名为空、参数含 NUL 或无法启动、等待子进程等情况会抛出 `Error`。子进程找不到可执行程序或执行失败时返回 127，被信号终止时返回 128 加信号编号。见[参数与退出码测试](tests/test_process.cf)。
 
 ## 定向测试
 

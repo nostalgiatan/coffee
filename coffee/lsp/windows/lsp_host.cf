@@ -27,6 +27,9 @@ c def __wrap_write(fd: int(4)+, data: object, n: int) -> int(4)+:
     captured.size = end
     return i32(n)
 
+def lsp_windows() -> bool:
+    return True
+
 def lsp_args() -> Args raises Error:
     if cf_host_setup() != 0:
         raise Error(1, "cannot set up binary stdio")
@@ -62,7 +65,7 @@ def lsp_read_disk(path: &str) -> Txt:
         return Txt(b=new_buf(int, 1), n=-1)
     return read_file(&txt_of(&str_slice(&key, 1, len(key))))
 
-def analyze(args: &Args, path: &str, text: &str, offset: int) -> str raises Error:
+def analyze(args: &Args, path: &str, text: &str, offset: int) -> Analysis raises Error:
     captured.clear()
     capture_failed = False
     capturing = True
@@ -74,4 +77,5 @@ def analyze(args: &Args, path: &str, text: &str, offset: int) -> str raises Erro
         raise Error(1, "compiler report exceeds LSP size limit")
     if status != 0 and status != 1:
         raise Error(1, "compiler front end failed")
-    return snapshot_result(path, text, offset, status == 0, &captured.build())
+    let reply = snapshot_result(path, text, offset, status == 0, &captured.build())
+    return Analysis(reply=reply, probes=import_probes.build())
