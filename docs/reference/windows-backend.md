@@ -1,6 +1,6 @@
 # Windows 目标参考
 
-`--target=x86_64-windows`（别名 `x86_64-windows-gnu`）复用 x86-64 指令选择，采用 Win64 调用约定和 COFF 目标文件。仅生成对象无需 MinGW-w64。链接程序时驱动调用 `x86_64-w64-mingw32-gcc`，由它提供 C 运行库。Windows 目标拒绝 `--static`。
+`--target=x86_64-windows`（别名 `x86_64-windows-gnu`）复用 x86-64 指令选择，采用 Win64 调用约定和 COFF 目标文件。仅生成对象无需 MinGW-w64。在 Linux 宿主链接程序时驱动调用 `x86_64-w64-mingw32-gcc`，由它提供 C 运行库。Windows 目标拒绝 `--static`。
 
 驱动默认把目标文件命名为 `prog.cf.o`，默认可执行输出名传给链接器的是 `a.out`。需要惯用的扩展名时，显式指定输出路径。
 
@@ -8,6 +8,23 @@
 coffee2 prog.cf --target=x86_64-windows --emit-obj -o prog.obj
 coffee2 prog.cf --target=x86_64-windows -o prog.exe
 ```
+
+## Windows 宿主预览
+
+[工具包说明](../../coffee/platform/windows/README.md)包含 PowerShell 命令、导入列表和 C、Coffee 两个嵌入示例。Linux 上准备当前版本的 `coffee2` 和 MinGW-w64，在仓库根目录执行以下命令。构建无需 Wine，后两项验收需要 Wine 的默认 Z 盘映射和磁盘上的专用前缀。
+
+```bash
+export PATH="$PWD/target/coffee-seed:$PATH"
+export WINEPREFIX="$PWD/target/win64-wine" WINEDEBUG=-all
+coffee/platform/windows/build.sh target/win64
+(cd target/win64 && wine cmd /c smoke.cmd)
+coffee/platform/windows/tests/check.sh target/win64 target/win64-tests
+```
+
+- **编译器**　`coffee2.exe` 使用 Windows 参数和文件适配层，默认输出 Win64 目标。选择 `--emit-obj`、`--emit-flat` 或 `--emit-cir`。内置 PE 链接、增量编译和多进程编译尚未接入。Linux 版仍能调用交叉链接器。
+- **独立执行**　`cfjit.exe hello.cir` 在当前进程运行无参 `main`。它从系统目录加载 MSVCRT，按允许列表注册函数，拒绝未知导入。Linux 和 Windows 使用不同的 [CIR 标志](ir-object.md)。
+- **嵌入执行**　`cfjit.dll` 只接受宿主显式注册的外部符号。通过 [C 接口](../../coffee/jit/include/cfjit.h)或随包生成的 `cfjit.cfc` 调用。仅支持可信代码，模块出错可终止宿主。不导出 Linux 进程快照、worker 或沙盒接口。
+- **验收范围**　[实测记录](../architecture/validation.md)覆盖 Wine 下从源码到运行、两种宿主、中文路径和编译器自编译的 COFF 对照。尚未在 Windows 真机验证。
 
 ## 交付独立程序与宿主库
 
@@ -21,7 +38,7 @@ bash coffee/ir/tools/winembed/build.sh windows target/win64
 
 2026-12-13，在 Linux x86-64 下用 Wine 执行三个 PE。独立程序输出 `Coffee on Win64: -17.25`，动态宿主和静态宿主各验证 1,024 组输入，三者退出码均为 0。检查导出表只有 `cf_dot3`、`cf_clamp_i64`，静态宿主不导入 Coffee DLL。对应 Linux ELF 共享库也通过同一 C 宿主。未验证 Windows 真机、MSVC 或 Windows ARM64。
 
-以上为预编译代码的 C ABI。编译器、Tea、语言服务器及 [cfjit 嵌入库](../../coffee/jit/README.md)目前仍以 Linux 为宿主。Windows 进程不具备 Coffee JIT、沙盒和静态运行时支持。
+此示例将预编译的函数放入库中。需要热替换或在应用内加载 CIR 时使用上文的 `cfjit.dll`。
 
 ## 条件选择验证
 
@@ -125,5 +142,5 @@ wine cmd /c exit 0
 
 - **展开信息**(`.pdata`、`.xdata`):没有它,异常(结构化异常、调试器的栈回溯)不能穿过生成的函数;普通运行不需要。xmm 保存区的展开码(`UWOP_SAVE_XMM128`)与帧指针一起用时的偏移基准需要在真的 Windows 上核对,所以没有凭记忆写。
 - 行表(`.cf_lines`)、DWARF。
-- **加载器和运行时**:`cfjit` 的 `VirtualAlloc`/`VirtualProtect`、陷阱用向量异常处理、`os_windows_x86_64.cf`(走 `kernel32` 导入)。`--static` 的纯 Coffee 运行时因此不能用于 Windows。
+- **运行时**　尚无进程隔离、Windows 异常陷阱处理或可供 `--static` 使用的 Coffee 运行时。Tea 和 LSP 仍以 Linux 为宿主。
 - 沙盒模式(`--sandbox`)只有 Linux 的加载器。

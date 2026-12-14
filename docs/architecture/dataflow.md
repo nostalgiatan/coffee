@@ -110,6 +110,15 @@ flowchart LR
 ```
 
 
+## 宿主接口和运行目标
+
+`driver_host` 选择命令行、默认目标和编译进程接口。[Linux](../../coffee/driver/src/driver_host.cf)读取 procfs 并用 fork 分派增量编译。[Windows](../../coffee/platform/windows/driver_host.cf)读取 UTF-16 参数并转换为 UTF-8，复用驱动和前端。[文件和进程接口](../../coffee/platform/windows/host.c)转换二进制读写标志、宽字符路径并提供直接的 CreateProcessW 参数传递。Win64 增量编译尚未接入该接口。
+
+1. [CIR 生成](../../coffee/ir/src/cirgen.cf)根据目标选择运行时，Windows 只保留可达的格式化函数。OS 标志随模块写入，读取时在生成机器码前核对。
+2. [加载器](../../coffee/jit/src/loader.cf)共享符号绑定、槽位填充与发布。页面分配、封装和释放分别由 [Linux](../../coffee/jit/src/image_host.cf) 与 [Win64](../../coffee/platform/windows/image_host.cf) 实现。Windows 先以 RW 分配，代码改为 RX、常量改为只读，并刷新指令缓存。链接失败或卸载时释放映射。
+3. [Win64 运行器](../../coffee/jit/windows/main.cf)只从[系统库](../../coffee/platform/windows/win_library.cf)解析指定的 CRT 接口。DLL 由宿主提供符号。注册表锁、编译锁和线程调度通过 [Win32 适配](../../coffee/jit/windows/gates.c)实现。
+4. [可信调用](../../coffee/jit/src/trusted.cf)与[进程隔离](../../coffee/jit/src/isolated.cf)分开构建。Windows DLL 只导出前者及其依赖的生命周期与批处理 API。缺失隔离时，调用者不能请求隔离执行。
+
 ## 嵌入式 JIT 的并发边界
 
 ```mermaid
@@ -127,7 +136,7 @@ flowchart LR
     F --> G["全部快照任务回收后可关闭"]
 ```
 
-[加载与替换](../../coffee/jit/src/embed.cf)在发布前保留旧绑定。[入口分析](../../coffee/jit/src/parallel.cf)沿模块内直接调用的反向边传递依赖。先确定无副作用的叶子，再处理调用者。有内存访问、跨模块引用、普通回调或未能消解的递归环时保持独占。显式可重入的宿主调用也沿反向边传播，因此包含这类依赖的入口可以共享实例，但不能进入纯整数批处理。最后一名读者退出前，依赖链上的映射都保留。注册表只在进入和返回时保护[可信调用](../../coffee/jit/src/isolated.cf)。不同实例可同时运行插件。每次编译持有独立的 `Lower`、寄存器分配数据和镜像。打包库的本机配置只初始化一次，x86-64 以外的后端另用一把代码生成锁。静态 Coffee 宿主在加载结束后恢复原编译设置。
+[加载与替换](../../coffee/jit/src/embed_core.cf)在发布前保留旧绑定。[入口分析](../../coffee/jit/src/parallel.cf)沿模块内直接调用的反向边传递依赖。先确定无副作用的叶子，再处理调用者。有内存访问、跨模块引用、普通回调或未能消解的递归环时保持独占。显式可重入的宿主调用也沿反向边传播，因此包含这类依赖的入口可以共享实例，但不能进入纯整数批处理。最后一名读者退出前，依赖链上的映射都保留。注册表只在进入和返回时保护[可信调用](../../coffee/jit/src/isolated.cf)。不同实例可同时运行插件。每次编译持有独立的 `Lower`、寄存器分配数据和镜像。打包库的本机配置只初始化一次，x86-64 以外的后端另用一把代码生成锁。静态 Coffee 宿主在加载结束后恢复原编译设置。
 
 [批处理](../../coffee/jit/src/batch.cf)由协调线程准备参数、临时结果和线程记录。新线程只执行各自范围内的整数函数。所有已启动线程退出后才发布结果或报告启动失败。独立 `cfjit.o` 使用 [Linux 线程入口](../../coffee/jit/native/thread.S)，POSIX 库使用 pthread。
 

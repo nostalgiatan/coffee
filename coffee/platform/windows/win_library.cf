@@ -1,0 +1,18 @@
+# Only the host selects a system library. The module never supplies a DLL path.
+from kernel32 import LoadLibraryExA, GetProcAddress, FreeLibrary of c
+
+class WinLibrary:
+    handle: int
+
+    def symbol(self, name: &str) -> int:
+        if self.handle == 0:
+            return 0
+        return GetProcAddress(self.handle, name)
+
+    def __drop__(self) -> void:
+        if self.handle != 0:
+            FreeLibrary(self.handle)
+
+def system_library(name: &str) -> WinLibrary:
+    # LOAD_LIBRARY_SEARCH_SYSTEM32
+    return WinLibrary(handle=LoadLibraryExA(name, 0, 2048))

@@ -1,0 +1,35 @@
+# The compiler must not report success for a failed write or a partial
+# flattening. Run under tea with the compiler under test first on PATH.
+from say import *
+from txt import *
+from cstr import *
+from files import *
+from flat import *
+from libc import system of c
+
+def rejected(options: &str, code: int, reason: &str) -> int:
+    let status = system(f"coffee2 entry.cf -j 1 {options} > cli.log 2>&1")
+    let log = read_file(&txt_of("cli.log"))
+    if status == code * 256 and log.n > 0 and (len(reason) == 0 or find_in(&log, 0, log.n, reason) >= 0):
+        return 0
+    say(f"MISS {options}, status {status}\n{txt_str(&log)}")
+    return 1
+
+def main() -> int:
+    let entry = txt_of("entry.cf")
+    if not write_complete(&entry, &txt_of("def main() -> int:\n    return 0\n")):
+        return 1
+    let m = rejected("--emit-obj -o", 2, "missing option argument")
+    m += rejected("--emit-cir -I", 2, "missing option argument")
+    m += rejected("--emit-obj -o missing/out.o", 1, "cannot write")
+    m += rejected("--emit-flat -o missing/out.cf", 1, "cannot write")
+    m += rejected("--emit-cir -o missing/out.cir", 1, "cannot write")
+    let output = txt_of("before.cf")
+    let sentinel = txt_of("untouched")
+    if not write_complete(&output, &sentinel) or not write_complete(&entry, &txt_of("def main( -> int:\n    return 0\n")):
+        return 1
+    m += rejected("--emit-flat -o before.cf", 1, "")
+    if not file_matches(&output, &sentinel):
+        say("MISS failed flatten overwrote output\n")
+        return 1
+    return m

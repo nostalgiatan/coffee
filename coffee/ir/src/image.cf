@@ -25,7 +25,7 @@ class Image:
     imp_name: buf<int>
     imp_slot: buf<int>
     nimp: int
-    # 0 when the image is whole, else a relocation that could not be applied
+    # 0 on success, 1 for a bad relocation, 2/3 for sandbox restrictions, 4 for a Windows syscall
     err: int
     # sandbox image: `b` is the code alone and `lin` the start of the linear memory, from `lin_at`
     # (rodata, then data); the guard, the shadow stack and the heap follow, up to `limit`
@@ -73,6 +73,9 @@ def name_is(names: &Txt, at: int, w: &str) -> bool:
 def image_round(v: int, a: int) -> int:
     return (v + a - 1) // a * a
 
+def image_bad_syscall() -> int:
+    return 4
+
 # The image of the code in `a` and the objects of `o`.
 def make_image(o: &Obj, a: &Asm) -> Image:
     let im = Image(b=new_txt(), text_n=a.c.n, ro_at=0, data_at=0, stub_at=0, rx_end=0, ro_end=0, slot_at=0, total=0, names=new_txt(), sym_name=new_buf(int, o.ns + 1), sym_at=new_buf(int, o.ns + 1), nsym=0, imp_name=new_buf(int, o.ns + 1), imp_slot=new_buf(int, o.ns + 1), nimp=0, err=0, lin=new_txt(), lin_at=0, data_lin=0, ss_base=0, ss_top=0, limit=0, exit_at=0, hc_at=0, sys_at=-1)
@@ -84,6 +87,9 @@ def make_image(o: &Obj, a: &Asm) -> Image:
     let nimp = 0
     for k in 0..o.ns:
         if o.s_def[k] < 0 and name_is(&o.names, o.s_name[k], "cf_syscall"):
+            if target_os == os_windows():
+                im.err = image_bad_syscall()
+                return im
             sys_sym = k
         elif o.s_def[k] < 0:
             nimp = nimp + 1
@@ -92,12 +98,13 @@ def make_image(o: &Obj, a: &Asm) -> Image:
     let ssz = 8
     if target_arch != arch_x86_64():
         ssz = 16
-    let sysn = len(tg_syscall_stub())
+    let code = new_buf(int, 0)
     let stubs_end = im.stub_at + ssz * nimp
     let sys_at = image_round(stubs_end, 16)
     let code_end = stubs_end
     if sys_sym >= 0:
-        code_end = sys_at + sysn
+        code = tg_syscall_stub()
+        code_end = sys_at + len(code)
     im.rx_end = image_round(code_end, 4096)
     im.ro_at = im.rx_end
     im.ro_end = im.ro_at + image_round(o.ro.n, 4096)
@@ -152,8 +159,7 @@ def make_image(o: &Obj, a: &Asm) -> Image:
     if sys_sym >= 0:
         while im.b.n < sys_at:
             im.b.put_byte(0)
-        let code = tg_syscall_stub()
-        for q in 0..sysn:
+        for q in 0..len(code):
             im.b.put_byte(code[q])
     while im.b.n < im.ro_at:
         im.b.put_byte(0)
@@ -292,6 +298,9 @@ def make_image_sbx(o: &Obj, a: &Asm) -> Image:
     let sys_sym = -1
     for k in 0..o.ns:
         if o.s_def[k] < 0 and name_is(&o.names, o.s_name[k], "cf_syscall"):
+            if target_os == os_windows():
+                im.err = image_bad_syscall()
+                return im
             sys_sym = k
         elif o.s_def[k] < 0:
             im.imp_name[im.nimp] = o.s_name[k]

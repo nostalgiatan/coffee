@@ -19,6 +19,26 @@ def cir_bad_section() -> int:
 def cir_bad_range() -> int:
     return 4
 
+def cir_bad_target() -> int:
+    return 5
+
+def cir_bad_syscall() -> int:
+    return 6
+
+# CIR1 bit 0 is optimization. Bit 1 selects the Windows runtime contract.
+# Linux (including x86_64-linux-ms) keeps the original zero OS bit.
+def cir_flag_windows() -> int:
+    return 2
+
+def cir_os_flag() -> int:
+    if target_os == os_windows():
+        return cir_flag_windows()
+    return 0
+
+# The lowering of syscall() interns this reserved linker symbol in NAME.
+def cir_forbidden_syscall(lw: &Lower) -> bool:
+    return target_os == os_windows() and lw.names.find(&txt_word("cf_syscall")) >= 0
+
 # ---- writing -------------------------------------------------------------
 
 # `v` as a zigzag number in 7-bit groups, low group first, the top bit set while more follow.
@@ -121,8 +141,11 @@ def put_funs(t: &mut Txt, lw: &Lower) -> void:
         put_col(t, &lib.eargn, e0, ne, 0)
         put_col(t, &lib.pool, lib.f_p0[n], lib.f_np[n], 0)
 
-# The module of `lw` as a `.cir` file; `flags` bit 0 says the IR was optimized.
+# The module of `lw` as a `.cir` file. The target owns the OS bit.
 def write_cir(lw: &Lower, flags: int) -> Txt:
+    if cir_forbidden_syscall(lw):
+        say("error: Windows CIR does not support syscall() (cf_syscall)\n")
+        return new_txt()
     let s_nm = new_txt()
     put_names(&mut s_nm, &lw.names)
     let s_rp = new_txt()
@@ -145,7 +168,7 @@ def write_cir(lw: &Lower, flags: int) -> Txt:
     body.put_all(&s_fu)
     let out = new_txt()
     put_tag(&mut out, "CIR1")
-    put_var(&mut out, flags)
+    put_var(&mut out, (flags & ~cir_flag_windows()) | cir_os_flag())
     put_var(&mut out, 5)
     put_tag(&mut out, "NAME")
     put_var(&mut out, s_nm.n)
@@ -353,6 +376,8 @@ def read_cir(t: &Txt, lw: &mut Lower) -> int:
     let nsec = h.count(t, 5)
     if h.bad != 0 or nsec != 5:
         return cir_bad_section()
+    if (flags & cir_flag_windows()) != cir_os_flag():
+        return cir_bad_target()
     let tags: buf<int> = new_buf(int, 5)
     let lens: buf<int> = new_buf(int, 5)
     let total = 0
@@ -396,6 +421,8 @@ def read_cir(t: &Txt, lw: &mut Lower) -> int:
         lw.names.add_bytes(&w)
     if r.at != r.end:
         return cir_bad_section()
+    if cir_forbidden_syscall(lw):
+        return cir_bad_syscall()
     # aggregate representations
     r = Rd(at=from[1], end=from[1] + lens[1], bad=0)
     let nreps = r.count(t, 1)
@@ -459,11 +486,19 @@ def read_cir(t: &Txt, lw: &mut Lower) -> int:
 
 # Marks the function with name number `id` and everything it can reach as wanted in `seen`.
 def reach_from(lw: &Lower, id: int, seen: &mut buf<int>) -> void:
+    for n in 0..lw.lib.nf:
+        if lw.lib.f_id[n] == id:
+            seen[n] = 1
+            reach_marked(lw, seen)
+            return
+
+# Follow calls from every function already marked in seen.
+def reach_marked(lw: &Lower, seen: &mut buf<int>) -> void:
     let lib = &lw.lib
     let work: buf<int> = new_buf(int, lib.nf + 1)
     let nw = 0
     # the function of each name number (`Lib.find` looks through all of them)
-    let top = id
+    let top = 0
     for n in 0..lib.nf:
         if lib.f_id[n] > top:
             top = lib.f_id[n]
@@ -473,12 +508,9 @@ def reach_from(lw: &Lower, id: int, seen: &mut buf<int>) -> void:
     for n in 0..lib.nf:
         if lib.f_id[n] >= 0 and where_[lib.f_id[n]] < 0:
             where_[lib.f_id[n]] = n
-    let first = where_[id]
-    if first < 0:
-        return
-    seen[first] = 1
-    work[0] = first
-    nw = 1
+        if seen[n] != 0:
+            work[nw] = n
+            nw += 1
     let mal = lw.names.find(&txt_word("malloc"))
     let fre = lw.names.find(&txt_word("free"))
     let fmo = lw.names.find(&txt_word("fmod"))

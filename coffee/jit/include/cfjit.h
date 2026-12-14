@@ -2,19 +2,23 @@
  *
  * A context holds the functions the host offers and the modules loaded. A module is a .cir file
  * (coffee2 prog.cf --emit-cir) linked in memory. Its `c def` functions keep their names and the C calling
- * convention (System V on x86-64). The module calls the host's functions by the names given to
+ * convention (System V on Linux x86-64, Microsoft x64 on Windows). The module calls the host's functions by the names given to
  * cfjit_register (declared in the module's source by a .cfc file, `c def log_line(msg: str) -> void:`,
  * and `from host import log_line of c`).
  *
- * The POSIX libraries allow concurrent calls across contexts and, for eligible
+ * The POSIX libraries and Win64 DLL allow concurrent calls across contexts and, for eligible
  * exports, within a context. The standalone cfjit.o has one API
  * coordinator and can start native threads inside cfjit_map_i64.
  * The *_isolated and submit/wait/cancel APIs require a single-threaded Linux parent.
- * Multithreaded hosts can use the *_worker functions for process isolation. */
+ * Multithreaded Linux hosts can use the *_worker functions for process isolation.
+ * Win64 supports trusted in-process calls only. Use Windows-target CIR. */
 #ifndef CFJIT_H
 #define CFJIT_H
 #include <stddef.h>
 #include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* Context and module handles are opaque positive integers. This library
  * never recycles them during its lifetime in a process. A module handle
@@ -78,6 +82,7 @@ int64_t cfjit_call_void(cfjit_ctx ctx, const char *name, const int64_t *args, in
 int64_t cfjit_map_i64(cfjit_ctx, const char *name, const int64_t *inputs, int64_t n,
                        int64_t *outputs, int64_t workers, char *err, int64_t errn);
 
+#ifndef _WIN32
 /* Synchronous child process. The two unary forms take int64_t(int64_t). All forms return 0 on
  * normal return. Optional err[0..errn) gets a NUL-terminated diagnostic on failure or an empty
  * string on success. -1 invalid argument/context, -2 no matching module entry, -3 module load failed,
@@ -153,6 +158,8 @@ int64_t cfjit_run_void_worker(const char *exe, const void *data, int64_t n, cons
                               const int64_t *args, int64_t argc, int64_t timeout_ms,
                               char *err, int64_t errn);
 
+#endif /* !_WIN32 */
+
 /* Unmap module n and drop its metadata. 0 on success, -1 invalid context
  * or module, -2 the context is busy or another live or retired module
  * still imports it. */
@@ -165,4 +172,7 @@ int64_t cfjit_unload(cfjit_ctx, int64_t n);
  * dependency (bindings unchanged), -6 a busy context. Imported names must keep their ABI. */
 int64_t cfjit_replace(cfjit_ctx, int64_t n, const void *data, int64_t len, char *err, int64_t errn);
 
+#ifdef __cplusplus
+}
+#endif
 #endif

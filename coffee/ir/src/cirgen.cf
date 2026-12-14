@@ -1,4 +1,4 @@
-# Lower a single module with both runtimes so the image needs only system calls.
+# Lower a single module. Windows images import libc functions from the host.
 from cir import *
 from varmap import *
 from drive import *
@@ -43,20 +43,49 @@ def build_cir(take bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
 def build_cir_map(take bytes: buf<int>, size: int, opt: int, cfc: str, map: &mut Txt) -> Txt:
     return build_cir_ast(parse_bytes_flat(bytes, size), opt, cfc, map)
 
+# An embedded module need not have main. Keep every user function as a root
+# so unused format helpers do not impose extra libc imports on the host.
+def prune_format_helpers(lw: &mut Lower, helpers: &Names) -> void:
+    let seen = new_buf(int, lw.lib.nf)
+    let name = new_txt()
+    for n in 0..lw.lib.nf:
+        name.clear()
+        if lw.lib.f_id[n] >= 0:
+            lw.names.put(&mut name, lw.lib.f_id[n])
+        if helpers.find(&name) < 0:
+            seen[n] = 1
+    reach_marked(lw, &mut seen)
+    for n in 0..lw.lib.nf:
+        if seen[n] == 0:
+            lw.ext_slot[n] = 1
+
 # The variables and types of a module lowered with set_debug_vars are added to map.
 def build_cir_ast(take a: Ast, opt: int, cfc: str, map: &mut Txt) -> Txt:
+    let first_fmt = a.count
     add_format_runtime(&mut a)
-    let first = a.count
-    let code = new_txt()
-    code.put(&min_rt_text())
-    append_items(&mut a, &code)
-    if a.err_count == 0:
-        rename_runtime_clashes(&mut a, first)
+    let helpers = new_names()
+    if target_os == os_linux():
+        let first = a.count
+        let code = new_txt()
+        code.put(&min_rt_text())
+        append_items(&mut a, &code)
+        if a.err_count == 0:
+            rename_runtime_clashes(&mut a, first)
+    elif a.err_count == 0:
+        # Only definitions appended by add_format_runtime are candidates.
+        for n in first_fmt..a.count:
+            if a.kind[n] == int(Nk.Fn) and a.pa[n] >= 0:
+                let name = new_txt()
+                for q in a.toks.start[a.pa[n]]..a.toks.end[a.pa[n]]:
+                    name.put_byte(a.byte_at(q))
+                helpers.add_bytes(&name)
     hoist_classes(&mut a)
     let t = new_tys()
     let g = new_globals()
     let lw = module_ast(a, opt, cfc, &mut t, &mut g)
     if lw.bad > 0:
         return new_txt()
+    if helpers.cnt > 0:
+        prune_format_helpers(&mut lw, &helpers)
     put_var_map(&lw, map)
     return write_cir(&lw, opt)

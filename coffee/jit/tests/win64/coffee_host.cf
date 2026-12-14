@@ -1,0 +1,37 @@
+# Win64 host linked against libcfjit.dll.a. The tiny demo plugin must
+# fit in the buffer. Use _O_BINARY so the CRT never translates the CIR.
+from cfjit import cfjit_new, cfjit_load, cfjit_call_i64v, cfjit_close of c
+from libc import open, read, close, puts of c
+
+def quote(h: int) -> int:
+    let fd = open("plugin.cir", 32768, 0 as object)
+    if fd < 0:
+        return 1
+    let bytes = new_buf(u8, 65536)
+    let size = read(int(fd), buf_ptr(bytes), len(bytes))
+    if close(int(fd)) != 0 or size <= 0 or size == len(bytes):
+        return 2
+    let err = new_buf(u8, 256)
+    if cfjit_load(h, buf_ptr(bytes), int(size), buf_ptr(err), len(err)) <= 0:
+        puts(buf_ptr(err) as str)
+        return 3
+    let args = new_buf(int, 2)
+    args[0] = 3
+    args[1] = 250
+    let value = new_buf(int, 1)
+    if cfjit_call_i64v(h, "price", buf_ptr(args), 2, buf_ptr(value), buf_ptr(err), len(err)) != 0:
+        puts(buf_ptr(err) as str)
+        return 4
+    puts(f"Coffee host: {value[0]} cents")
+    if value[0] != 750:
+        return 5
+    return 0
+
+def main() -> int:
+    let h = cfjit_new()
+    if h <= 0:
+        return 6
+    let result = quote(h)
+    if cfjit_close(h) != 0:
+        return 7
+    return result

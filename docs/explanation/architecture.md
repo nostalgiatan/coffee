@@ -8,7 +8,7 @@
 
 | | |
 |---|---|
-| 要做的 | 一个静态类型、自举的编译器,带自己的后端、链接器和 JIT;JIT 是**最小占用的、可内嵌的、可沙盒的**;可以跨平台(x86-64、aarch64、riscv64 的 Linux 现在有,Windows 的编译器一侧有) |
+| 要做的 | 一个静态类型、自举的编译器,带自己的后端、链接器和 JIT;JIT 是**最小占用的、可内嵌的、可沙盒的**;可以跨平台(x86-64、aarch64、riscv64 的 Linux 现在有,Windows x86-64 有编译器与可信 JIT 预览版) |
 | 内嵌的主要使用者 | **别的语言**(Python、Rust、Go、Lua 等),所以接口是 C ABI;Coffee 自己用它的机会小,但要留 |
 | 不做的 | 解释器(JIT 是唯一的执行方式);iOS 的 JIT(系统不允许);32 位目标 |
 | `coffee2` 自己 | x86-64 和 aarch64 都有种子(aarch64 的由 x86-64 交叉编出),能互相交叉编译;riscv64 的编译器能交叉编出并在 qemu 下自举,还没有种子 |
@@ -172,7 +172,7 @@ Windows 由 MinGW-w64 提供 C 运行库。移植自带运行时还需对接系�
 | G | aarch64 沙盒加载器(x28、陷阱;`sandbox_a64.cf`,在 `qemu-aarch64` 下过各阶段测试) | 完成 |
 | H | 宿主调用跳板(`--host=名字=签名`,`hostcall.cf`;两个后端) | 完成 |
 | I | 删除 `gs`(满足第 6.3 节的条件之后) | 复测:基址是 `gs` 开销的 2.09 倍(+9.2% 对 +4.4%),略超 2 倍,暂缓(验证器数据流去 `lea` 试过,无效,已撤回) |
-| J | PE 对象写入器、Win64 调用约定、`os_windows_*.cf`、Windows 加载器 | 编译器一侧完成:COFF 写入器(`coff.cf`)、Win64 约定(`x86_64-linux-ms` 在 Linux 上对 gcc 的 `ms_abi` 测过)、`--target=x86_64-windows` 经 MinGW 链接;展开信息、加载器、运行时待做([Windows 目标](../reference/windows-backend.md)) |
+| J | COFF、Win64 调用约定、运行时与加载器 | [Windows 目标](../reference/windows-backend.md)已在 Wine 下验证原生编译器与可信 JIT，MinGW-w64 链接 PE。异常展开、进程隔离和静态运行时待做 |
 | K | riscv64 | 编译器一侧完成:`asm_rv.cf` 与 `gen_rv_*.cf`、`cfld` 的 riscv64 重定位,`--target=riscv64-linux`,在 qemu-riscv64 下与 x86-64 版本逐字相同,编译器自己编成 riscv64 能复现自身([riscv64 后端](../reference/riscv64-backend.md));向量循环(rva23)、沙盒加载器和非沙盒的 JIT 加载也已做:`sbxcheck_rv.cf`、`sandbox_rv.cf`,`cfjit --target=riscv64 --sandbox` 在 qemu-riscv64 下过沙盒测试和 191 个 `exits` 用例(与 aarch64 的结果逐项相同) |
 | L | 沙盒函数值(`sbxfn.cf`)、`cfld` 的 x86-64 动态链接、静态 C 库(`.o`/`.a`)免 `cc`、aarch64 种子、CI 在 qemu 下跑三个目标的门槛并发布交叉编译的包 | 完成 |
 | 可选 | pkeys 加速模式;静态叠放影子帧 | 不排期 |

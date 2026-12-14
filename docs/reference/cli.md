@@ -7,6 +7,8 @@ coffee2 -c header.h [-o output.cfc]
 
 `coffee2` 从一个入口编译程序。[tea](tea.md) 读取 `coffee.toml` 管理本地项目。外部模块通过 `-I` 或项目中的 include 目录查找。目前没有远程包管理。
 
+下表以 Linux 宿主为准。[Windows 预览版](../../coffee/platform/windows/README.md)默认生成 Win64 代码，须选择一种输出模式 `--emit-obj`、`--emit-cir` 或 `--emit-flat`。支持 `-I 目录`、`--verify` 和 `-j 1`，尚无直接链接、增量构建、头文件转换和多进程并行。
+
 ## 选项
 
 | 选项 | 含义 |
@@ -112,7 +114,7 @@ libc 和 libm 的签名内置在编译器里。其他 C 库要有 `<库名>.cfc`
 
 ## 限制
 
-- 只在 Linux 和 Android 上能用:参数从 `/proc/self/cmdline` 读取。
+- Linux 驱动从 `/proc/self/cmdline` 读取参数。Windows 驱动从宽字符命令行读取参数，转换为 UTF-8，拒绝 ASCII 控制字符。
 - 机器码目标与宿主支持不同,见[平台现状](../explanation/status.md)。
 - 前端诊断优先显示原文件与行号，例如 `lib/part.cf:2: scope error E200`。可定位时附源码、指示符和从 1 起算的字节列号，常见错误附修复提示。无法恢复原列时标记展开列号。详见[诊断示例](../../coffee/driver/DIAGNOSTICS.md)。
 - 常规 Linux 目标在内置 C 库和随 `.cfc` 提供的 `<库>.o` 或 `lib<库>.a` 能满足导入时，默认使用内置静态链接器。其余情况通常调用 `cc`。x86-64 上没有 `cc` 或加 `--no-cc` 时可由内置链接器动态链接。[实验标量目标](#实验标量目标)直接写出可执行文件或可重定位对象，不参与上述自动链接。

@@ -1,0 +1,20 @@
+from host import cf_host_args, cf_host_args_size of c
+from libc import memcpy of c
+
+# Keep every argument terminator, excluding the extra sentinel. The shared
+# path resolver uses forward slashes, also accepted by the Windows CRT.
+def windows_args() -> Txt:
+    let raw = cf_host_args()
+    let n = cf_host_args_size()
+    if int(raw) == 0 or n <= 0:
+        say("error: cannot read Windows arguments (invalid Unicode or control character)\n")
+        return new_txt()
+    let bytes = new_buf(u8, n)
+    memcpy(buf_ptr(bytes), raw, n)
+    let args = new_txt()
+    for i in 0..n:
+        if bytes[i] == 92:
+            args.put_byte('/')
+        else:
+            args.put_byte(int(bytes[i]))
+    return args
