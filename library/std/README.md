@@ -5,7 +5,7 @@
 English | [简体中文](README.zh-CN.md)
 
 Linux and Windows x86-64 share the public APIs of `std.args`, `std.env`, `std.fs`,
-`std.io`, `std.process`, `std.time`, `std.net`, `std.http` and `std.encoding`.
+`std.io`, `std.process`, `std.time`, `std.net`, `std.reactor`, `std.http` and `std.encoding`.
 The compiler resolves internal `std.platform.*` imports to the [Linux](src/platform/linux/)
 or [Windows](src/platform/windows/) directory for the **output target**. Keep the
 subdirectories intact when copying the library. The Windows notes apply to
@@ -170,21 +170,43 @@ coffee2 loopback.cf -j 1 --verify --static -o target/loopback
 target/loopback
 ```
 
+### Socket readiness and timers
+
+[Reactor](src/reactor.cf) keeps a fixed set of registrations and reuses the
+native poll buffer. One thread drives the loop. The caller owns each socket.
+
+1. Create `let loop = Reactor.new(capacity)?` with a positive slot count.
+2. Call `loop.arm(slot, fd, interest, deadline_ns)?` with read (1), write (2)
+   or both (3). Use an absolute `monotonic_ns()` deadline or zero for none.
+   A timer alone uses `fd = -1`, interest zero and a positive deadline.
+3. Call `loop.wait(max_ms)?` with a nonnegative timeout. It returns the
+   number of ready slots. Test `loop.events(slot)?` as a bit mask. Read (1),
+   write (2), error or hangup (4) and timeout (8) can occur together.
+4. Rearm to change interest or renew a deadline. Cancel with
+   `loop.cancel(slot)?` before closing a socket. Both operations clear that
+   slot's snapshot. An expired deadline stays due until rearmed or cancelled.
+
+See [the server loop](../../apps/cfserver/src/connections.cf) and
+[the timer and TCP tests](tests/test_reactor.cf).
+
 ### HTTP
 
-[std.http](src/http.cf) parses HTTP/1.1 requests and builds responses that
-close the connection. The request line and headers together may occupy up
+[std.http](src/http.cf) parses HTTP/1.1 requests and builds length-delimited
+responses. The request line and headers together may occupy up
 to 16 KiB. The body limit is 1 MiB. Requests must use CRLF, a target starting
 with `/` and exactly one valid `Host` header. Body lengths count bytes.
 The parser rejects duplicate `Content-Length` headers, `Transfer-Encoding`
-and illegal control characters. The module has no support for TLS, chunked
-transfer or connection reuse.
+and illegal control characters. HTTP/1.1 defaults to reuse. The parser checks
+all comma-separated `Connection` tokens case-insensitively. Empty or invalid
+tokens yield 400. A `close` or `upgrade` token, or an `Upgrade` header,
+disables reuse. TLS and chunked transfer are unsupported.
 
 | Call | Result |
 |---|---|
 | `expected_size(&bytes)?` | Returns -1 until the headers are complete, then the total byte count needed for the request. |
 | `request_size(&bytes)?` | Returns -1 until the first request is complete, then its length in bytes. |
-| `parse_request(&bytes)?` | Accepts exactly one complete request and returns its `method`, `target` and raw `body`. |
+| `parse_request(&bytes)?` | Accepts exactly one complete request and returns its `method`, `target`, raw `body` and `keep_alive`. |
+| `response_for(status, content_type, &body, keep_alive)?` | Selects `Connection: keep-alive` or `close`. Only reuse if both the request and the server allow it. |
 | `response(status, content_type, &body)?` | Builds a response with a content length and `Connection: close`. Supported statuses are 200, 400, 404, 405, 413, 431 and 500. |
 
 [cfserver](../../apps/cfserver/README.md) shows how to limit receive time,
@@ -641,7 +663,7 @@ Choose the other groups as needed. See the [driver tests](../../coffee/driver/JS
 for generated model decoders.
 
 ```sh
-tea test -j 1 tests/test_net.cf tests/test_net_async.cf tests/test_http.cf
+tea test -j 1 tests/test_net.cf tests/test_net_async.cf tests/test_reactor.cf tests/test_http.cf
 tea test -j 1 -I src tests/test_file.cf tests/test_fs.cf tests/test_file_writer*.cf tests/test_io.cf
 tea test -j 1 -I src tests/test_json*.cf tests/test_filter.cf
 tea test -j 1 tests/test_path.cf tests/test_process.cf tests/test_sha256.cf

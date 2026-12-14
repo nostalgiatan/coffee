@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-Linux 和 Windows x86-64 共用 `std.args`、`std.env`、`std.fs`、`std.io`、`std.process`、`std.time`、`std.net`、`std.http` 和 `std.encoding` 的公开接口。编译器依据输出目标把内部的 `std.platform.*` 定位到 [Linux](src/platform/linux/) 或 [Windows](src/platform/windows/) 目录。请保留标准库的子目录。Windows 说明适用于内置 PE 链接生成的程序，JIT 可用的宿主函数更少。
+Linux 和 Windows x86-64 共用 `std.args`、`std.env`、`std.fs`、`std.io`、`std.process`、`std.time`、`std.net`、`std.reactor`、`std.http` 和 `std.encoding` 的公开接口。编译器依据输出目标把内部的 `std.platform.*` 定位到 [Linux](src/platform/linux/) 或 [Windows](src/platform/windows/) 目录。请保留标准库的子目录。Windows 说明适用于内置 PE 链接生成的程序，JIT 可用的宿主函数更少。
 
 ## TCP 和 HTTP
 
@@ -110,15 +110,27 @@ coffee2 loopback.cf -j 1 --verify --static -o target/loopback
 target/loopback
 ```
 
+### 套接字就绪和定时器
+
+[Reactor](src/reactor.cf) 用一个线程维护固定数量的槽位，复用原生轮询缓冲区。调用方持有套接字。
+
+1. 用 `Reactor.new(capacity)?` 建立事件循环，容量为正数。
+2. 用 `loop.arm(slot, fd, interest, deadline_ns)?` 注册读（1）、写（2）或读写（3）事件。截止时间是 `monotonic_ns()` 的绝对纳秒值，0 表示不设期限。纯定时器使用 -1、0 和正截止时间。
+3. 用 `loop.wait(max_ms)?` 等待非负毫秒数，返回就绪槽位数。`loop.events(slot)?` 的读（1）、写（2）、异常或挂断（4）、超时（8）可同时出现。
+4. 重新注册可改变关注项和期限。关闭套接字前先 `loop.cancel(slot)?`。两种操作都会清除此槽旧事件，过期的定时器会一直就绪直到重新注册或取消。
+
+见[服务端事件循环](../../apps/cfserver/src/connections.cf)与[定时器和回环测试](tests/test_reactor.cf)。
+
 ### HTTP
 
-[std.http](src/http.cf) 解析 HTTP/1.1 请求并构造关闭连接的响应。请求行和头部共限 16 KiB，正文限 1 MiB。要求 CRLF、以 `/` 开头的请求目标和唯一有效的 Host。正文按字节计数。拒绝重复 Content-Length、Transfer-Encoding 及非法控制字符。未提供 TLS、分块传输或连接复用。
+[std.http](src/http.cf) 解析 HTTP/1.1 请求并构造带长度的响应。请求行和头部共限 16 KiB，正文限 1 MiB。要求 CRLF、以 `/` 开头的请求目标和唯一有效的 Host。正文按字节计数。拒绝重复 Content-Length、Transfer-Encoding 及非法控制字符。HTTP/1.1 默认允许复用。所有 `Connection` 字段按逗号分隔，忽略大小写，空项或非法项返回 400。`close` 或 `upgrade` 选项、独立的 `Upgrade` 头均禁止复用。不支持 TLS 和分块传输。
 
 | 调用 | 结果 |
 |---|---|
 | `expected_size(&bytes)?` | 头部未收齐返回 -1，否则给出整个请求所需的字节数 |
 | `request_size(&bytes)?` | 消息未收齐返回 -1，否则给出第一个完整请求的长度 |
-| `parse_request(&bytes)?` | 只接受一个完整请求，返回 `method`、`target` 和原始 `body` |
+| `parse_request(&bytes)?` | 只接受一个完整请求，返回 `method`、`target`、原始 `body` 和 `keep_alive` |
+| `response_for(status, content_type, &body, keep_alive)?` | 仅在请求与服务端都允许复用时选 `keep-alive`，否则选 `close` |
 | `response(status, content_type, &body)?` | 返回含长度和 `Connection: close` 的响应，支持 200、400、404、405、413、431、500 |
 
 [cfserver](../../apps/cfserver/README.zh-CN.md) 展示如何限制接收时间、拼接分片并处理二进制正文。[阻塞 TCP 测试](tests/test_net.cf)和 `tests/test_net_async.cf` 需要允许本机回环连接。后者覆盖写入背压、连接被拒和发送端关闭后读完缓冲数据等情况。[HTTP 测试](tests/test_http.cf) 无需联网。运行命令见[定向测试](#定向测试)。
@@ -349,7 +361,7 @@ def check_project() -> int raises Error:
 在 `library/std` 目录使用与源码匹配的 `coffee2` 和 `tea`。第一条命令运行 TCP 回环与 HTTP 测试，其余按需选择。自动生成的模型解码用例见[驱动测试](../../coffee/driver/JSON_DECODE.md#相关测试)。
 
 ```sh
-tea test -j 1 tests/test_net.cf tests/test_net_async.cf tests/test_http.cf
+tea test -j 1 tests/test_net.cf tests/test_net_async.cf tests/test_reactor.cf tests/test_http.cf
 tea test -j 1 -I src tests/test_file.cf tests/test_fs.cf tests/test_file_writer*.cf tests/test_io.cf
 tea test -j 1 -I src tests/test_json*.cf tests/test_filter.cf
 tea test -j 1 tests/test_path.cf tests/test_process.cf tests/test_sha256.cf

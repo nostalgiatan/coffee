@@ -154,7 +154,10 @@ def winsock_wait(rows: object, active: int, timeout_ms: int) -> int:
         if left == 0:
             return 0
 
-def net_poll(fds: &buf<int>, interests: &buf<int>, events: &mut buf<int>, count: int, timeout_ms: int) -> int:
+def net_poll_words(count: int) -> int:
+    return count * 2
+
+def net_poll(rows: &mut buf<int>, fds: &buf<int>, interests: &buf<int>, events: &mut buf<int>, count: int, timeout_ms: int) -> int:
     if count < 0 or count > len(events) or count > 0xffffffff:
         return -1
     for i in 0..count:
@@ -164,7 +167,8 @@ def net_poll(fds: &buf<int>, interests: &buf<int>, events: &mut buf<int>, count:
 
     # Win64 WSAPOLLFD is a SOCKET followed by two 16-bit fields and
     # padding. Pack only live rows and scatter results in the same order.
-    let rows = new_buf(int, 2 * count)
+    if len(rows) < net_poll_words(count):
+        return -1
     let active = 0
     let ready = 0
     for i in 0..count:
@@ -201,7 +205,7 @@ def net_poll(fds: &buf<int>, interests: &buf<int>, events: &mut buf<int>, count:
     let ms = timeout_ms
     if ready > 0:
         ms = 0
-    let result = winsock_wait(buf_ptr(rows), active, ms)
+    let result = winsock_wait(buf_ptr(*rows), active, ms)
     if result < 0:
         return -1
     if result == 0:

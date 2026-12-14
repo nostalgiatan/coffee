@@ -26,7 +26,7 @@ addr=/dev/tcp/127.0.0.1/$port
 printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 3\r\nConnection: close\r\n\r\nok\n' >"$work/ok"
 health() {
     exec 4<>"$addr"
-    printf 'GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n' >&4
+    printf 'GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&4
     timeout 2 cat <&4 >"$work/health"
     exec 4>&-
     cmp "$work/ok" "$work/health"
@@ -34,7 +34,7 @@ health() {
 
 # Hold back the last bytes until the later GET has finished.
 exec 3<>"$addr"
-printf 'POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\nA' >&3
+printf 'POST /echo HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 5\r\n\r\nA' >&3
 health
 printf '\0\032\nB' >&3
 timeout 2 cat <&3 >"$work/echo"
@@ -59,7 +59,7 @@ clients=()
 for ((i=0; i<32; ++i)); do
     exec {fd}<>"$addr"
     clients+=("$fd")
-    printf 'POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\n%02d' "$i" >&"$fd"
+    printf 'POST /echo HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 3\r\n\r\n%02d' "$i" >&"$fd"
 done
 for ((i=31; i>=0; --i)); do
     fd=${clients[i]}
@@ -74,7 +74,7 @@ echo 'all 32 slots and reverse completion ok'
 
 # Check a response larger than the 1 MiB body, including its last byte.
 exec 3<>"$addr"
-printf 'POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1048576\r\n\r\n' >&3
+printf 'POST /echo HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 1048576\r\n\r\n' >&3
 head -c 1048575 /dev/zero >"$work/body"
 printf 'Z' >>"$work/body"
 cat "$work/body" >&3

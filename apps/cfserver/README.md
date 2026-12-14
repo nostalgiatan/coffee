@@ -3,8 +3,9 @@
 English · [简体中文](README.zh-CN.md)
 
 This local HTTP/1.1 server binds only to `127.0.0.1`. One thread handles up to
-32 connections using [nonblocking TCP](../../library/std/src/net.cf). It serves
-one request per connection without TLS or keep-alive.
+32 connections using [nonblocking TCP](../../library/std/src/net.cf) and
+[Reactor](../../library/std/src/reactor.cf). HTTP/1.1 connections stay open for
+up to 100 requests by default. Use this server locally. It has no TLS.
 
 <a id="用法"></a>
 
@@ -28,7 +29,7 @@ Visit `http://127.0.0.1:8080/health` in a browser or use an HTTP client.
 | `POST /echo` | The exact request bytes as `application/octet-stream` |
 
 The default port is 8080. Pass `--port 0` to select a free port and read it
-from the first output line. `--once` exits after the first connection.
+from the first output line. `--once` closes after one request and exits.
 `--help` prints usage. The exit code is 64 for invalid arguments and 1 for
 startup or listener failure, or a client I/O failure in one-shot mode.
 
@@ -39,15 +40,20 @@ write offset and deadline for each client. Each ready client makes at most one
 read or write per iteration. When all slots are occupied the loop stops
 polling the listener until a slot opens. Pending connections remain in the OS
 backlog. Both the request and response have independent five-second deadlines.
-A fragment never resets the request deadline. Timeouts and I/O errors close
-the affected client and log to stderr.
+The next read budget starts once the previous reply drains. A fragment
+never resets it. Idle connections close quietly. Mid-message timeouts and
+I/O errors close the affected client and log to stderr.
 
 [Routing](src/server.cf) compares the exact target. Unknown targets return 404
 and unsupported methods on known targets return 405. Include a Content-Length
 in bytes for request bodies. The [parser](../../library/std/src/http.cf)
 limits headers to 16 KiB and bodies to 1 MiB (431 and 413 respectively).
-Malformed messages and premature EOF yield 400. The server ignores any bytes
-already received after the first complete request.
+Malformed messages and partial requests ending in EOF yield 400 and close.
+A client can send several requests together. The server keeps an offset
+into one 8 KiB read, then parses the next frame only after sending the
+previous reply. This bounds memory and preserves response order.
+`Connection: close`, an upgrade request or the request limit ends reuse.
+Send `Connection: close` if your client reads until EOF.
 
 <a id="构建与测试"></a>
 
@@ -66,6 +72,9 @@ The Tea tests exercise the parser, routing and connection state without sockets.
 The Bash scripts use real loopback connections on ephemeral ports. They check
 binary data, duplicate lengths, a stalled POST alongside a later GET, all
 32 slots completing in reverse order, disconnects, large replies and timeouts.
+[The stress client](tools/stress.cf) first checks a fragmented POST, ordered
+pipelining and the 100-request limit, then times waves of 32 connections.
+Run `tools/stress.sh /path/to/compiler-directory 16` on Linux.
 
 To test the Windows SDK from Linux, use a project-local Wine prefix.
 

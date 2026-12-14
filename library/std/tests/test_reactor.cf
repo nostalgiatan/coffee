@@ -1,0 +1,173 @@
+from std import eprintln
+from std.net import TcpListener, TcpStream
+from std.reactor import Reactor
+from std.time import monotonic_ns
+
+def rejects_capacity(capacity: int) -> bool:
+    try:
+        let reactor = Reactor.new(capacity)
+        return False
+    except Error as err:
+        return err.code == 1
+
+def rejects_arm(mut reactor: Reactor, slot: int, fd: int, interest: int, deadline: int) -> bool:
+    try:
+        reactor.arm(slot, fd, interest, deadline)
+        return False
+    except Error as err:
+        return err.code == 1
+
+def check_arguments() -> bool raises Error:
+    if not rejects_capacity(0) or not rejects_capacity(-1) or not rejects_capacity(2147483648):
+        return False
+    let reactor = Reactor.new(1)?
+    reactor.arm(0, -1, 0, 1)?
+    if reactor.wait(0)? != 1:
+        return False
+    if not rejects_arm(reactor, -1, -1, 0, 1) or not rejects_arm(reactor, 1, -1, 0, 1):
+        return False
+    if not rejects_arm(reactor, 0, -2, 1, 0) or not rejects_arm(reactor, 0, -1, 1, 1):
+        return False
+    if not rejects_arm(reactor, 0, -1, 0, 0) or not rejects_arm(reactor, 0, -1, 0, -1):
+        return False
+    if not rejects_arm(reactor, 0, 0, 0, 1) or not rejects_arm(reactor, 0, 0, 4, 0):
+        return False
+    try:
+        reactor.cancel(1)
+        return False
+    except Error as err:
+        if err.code != 1:
+            return False
+    try:
+        let mask = reactor.events(-1)
+        return False
+    except Error as err:
+        if err.code != 1:
+            return False
+    try:
+        let ready = reactor.wait(-1)
+        return False
+    except Error as err:
+        if err.code != 1:
+            return False
+    # Rejected updates leave the previous registration and snapshot intact.
+    return reactor.events(0)? == 8 and reactor.wait(0)? == 1 and reactor.events(0)? == 8
+
+def check_timers() -> bool raises Error:
+    let reactor = Reactor.new(4)?
+    if reactor.events(3)? != 0 or reactor.wait(0)? != 0:
+        return False
+    # An empty set still waits. Allow for coarse host timer resolution.
+    let start = monotonic_ns()?
+    if reactor.wait(32)? != 0 or monotonic_ns()? - start < 1000000:
+        return False
+    reactor.arm(0, -1, 0, 9223372036854775807)?
+    if reactor.wait(0)? != 0 or reactor.wait(2)? != 0 or reactor.events(0)? != 0:
+        return False
+
+    # The earliest deadline must wake both timers before slot zero is due,
+    # even though the caller's wait budget includes all three deadlines.
+    reactor.arm(0, -1, 0, monotonic_ns()? + 2000000000)?
+    let due = monotonic_ns()? + 3500000
+    reactor.arm(1, -1, 0, due)?
+    reactor.arm(3, -1, 0, due)?
+    if reactor.wait(3000)? != 2 or monotonic_ns()? < due:
+        return False
+    if reactor.events(0)? != 0 or reactor.events(1)? != 8 or reactor.events(3)? != 8 or reactor.events(2)? != 0:
+        return False
+    reactor.cancel(0)?
+    reactor.cancel(1)?
+    reactor.cancel(1)?
+    if reactor.events(1)? != 0 or reactor.events(3)? != 8 or reactor.wait(0)? != 1:
+        return False
+    reactor.arm(3, -1, 0, 9223372036854775807)?
+    return reactor.events(3)? == 0 and reactor.wait(0)? == 0
+
+def check_tcp() -> int raises Error:
+    let listener = TcpListener.bind("127.0.0.1", 0)?
+    listener.set_nonblocking(True)?
+    let reactor = Reactor.new(4)?
+    reactor.arm(2, listener.fd, 1, 0)?
+    if reactor.wait(2)? != 0 or reactor.events(2)? != 0:
+        return 3
+
+    # Wait for connect and accept separately. Either can become ready first.
+    let client = TcpStream.connect_nonblocking("127.0.0.1", listener.port()?)?
+    reactor.cancel(2)?
+    reactor.arm(1, client.fd, 2, 0)?
+    if reactor.wait(5000)? != 1 or (reactor.events(1)? & 6) == 0:
+        return 4
+    reactor.cancel(1)?
+    client.finish_connect()?
+    reactor.arm(2, listener.fd, 1, 0)?
+    if reactor.wait(5000)? != 1 or reactor.events(2)? != 1:
+        return 5
+    let peer = listener.try_accept()?
+    if peer.fd == -1:
+        return 6
+
+    # An idle socket has its own deadline. A new wait also replaces the
+    # previous listener snapshot even without rearming that slot.
+    let due = monotonic_ns()? + 2500000
+    reactor.arm(0, peer.fd, 1, due)?
+    if reactor.wait(500)? != 1 or reactor.events(0)? != 8 or monotonic_ns()? < due:
+        return 7
+    if reactor.events(2)? != 0:
+        return 8
+    reactor.arm(0, peer.fd, 1, 9223372036854775807)?
+    if reactor.events(0)? != 0 or reactor.wait(0)? != 0:
+        return 9
+    if client.try_write("X", 0)? != 1:
+        return 10
+    if reactor.wait(5000)? != 1 or reactor.events(0)? != 1:
+        return 11
+    # Even an identical registration must invalidate the old mask.
+    reactor.arm(0, peer.fd, 1, 9223372036854775807)?
+    if reactor.events(0)? != 0:
+        return 12
+
+    # Leave the byte queued. Count slots once even with three flags set.
+    reactor.arm(0, peer.fd, 3, due)?
+    reactor.arm(1, client.fd, 2, due)?
+    reactor.arm(3, -1, 0, due)?
+    if reactor.wait(500)? != 3 or reactor.events(0)? != 11 or reactor.events(1)? != 10 or reactor.events(3)? != 8:
+        return 13
+    reactor.cancel(0)?
+    if reactor.events(0)? != 0 or reactor.events(1)? != 10 or reactor.wait(0)? != 2:
+        return 14
+    # Neither cancellation nor dropping the reactor closes a borrowed fd.
+    del reactor
+    if peer.try_read(1)? != "X" or client.try_write("Y", 0)? != 1 or listener.port()? <= 0:
+        return 15
+    return 0
+
+def check_reuse() -> bool raises Error:
+    let reactor = Reactor.new(1)?
+    let first = TcpListener.bind("127.0.0.1", 0)?
+    let fd = first.fd
+    first.close()
+    # No intervening open. Poll must report the invalid fd and the timeout.
+    reactor.arm(0, fd, 1, 1)?
+    if reactor.wait(0)? != 1 or reactor.events(0)? != 12:
+        return False
+    # The OS may return the very same fd. Replace the registration in place.
+    let second = TcpListener.bind("127.0.0.1", 0)?
+    reactor.arm(0, second.fd, 1, 0)?
+    return reactor.events(0)? == 0 and reactor.wait(0)? == 0 and reactor.events(0)? == 0
+
+def unexpected_reactor(err: Error) -> int:
+    eprintln(err.note)
+    return 30 + err.code
+
+@catch(unexpected_reactor)
+def main() -> int:
+    if not check_arguments()?:
+        return 1
+    if not check_timers()?:
+        return 2
+    let status = check_tcp()?
+    if status != 0:
+        return status
+    if not check_reuse()?:
+        return 16
+    return 0

@@ -1,6 +1,6 @@
 from std.platform.net_host import net_socket, net_bind, net_listen, net_accept, net_connect, net_port
 from std.platform.net_host import net_recv, net_send, net_timeout, net_close
-from std.platform.net_host import net_nonblock, net_error, net_poll
+from std.platform.net_host import net_nonblock, net_error, net_poll, net_poll_words
 from std.strings import str_slice
 
 # Wait up to timeout_ms for rows [0, count). A -1 fd is ignored. Interests
@@ -13,7 +13,8 @@ def poll(fds: &buf<int>, interests: &buf<int>, events: &mut buf<int>, count: int
     for i in 0..count:
         if fds[i] != -1 and (interests[i] < 1 or interests[i] > 3):
             raise Error(1, "invalid poll interest")
-    let ready = net_poll(fds, interests, events, count, timeout_ms)
+    let rows = new_buf(int, net_poll_words(count))
+    let ready = net_poll(&mut rows, fds, interests, events, count, timeout_ms)
     if ready < 0:
         raise Error(13, "socket poll failed")
     return ready

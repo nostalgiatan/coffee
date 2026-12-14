@@ -1,48 +1,50 @@
-from std.http import HttpRequest, parse_request, expected_size, response, http_header_limit
+from std.http import HttpRequest, parse_request, expected_size, response_for, http_header_limit
 from std.strings import StringBuilder
 
-def status_reply(code: int) -> str raises Error:
+def status_reply(code: int, reuse: bool) -> str raises Error:
     let text = "text/plain; charset=utf-8"
     if code == 400:
-        return response(400, text, "Bad Request\n")?
+        return response_for(400, text, "Bad Request\n", reuse)?
     if code == 404:
-        return response(404, text, "Not Found\n")?
+        return response_for(404, text, "Not Found\n", reuse)?
     if code == 405:
-        return response(405, text, "Method Not Allowed\n")?
+        return response_for(405, text, "Method Not Allowed\n", reuse)?
     if code == 413:
-        return response(413, text, "Content Too Large\n")?
+        return response_for(413, text, "Content Too Large\n", reuse)?
     if code == 431:
-        return response(431, text, "Request Header Fields Too Large\n")?
-    return response(500, text, "Internal Server Error\n")?
+        return response_for(431, text, "Request Header Fields Too Large\n", reuse)?
+    return response_for(500, text, "Internal Server Error\n", reuse)?
 
-def route(req: HttpRequest) -> str raises Error:
+def route(req: HttpRequest, reuse: bool) -> str raises Error:
     if req.target == "/echo":
         if req.method == "POST":
-            return response(200, "application/octet-stream", &req.body)?
-        return status_reply(405)?
+            return response_for(200, "application/octet-stream", &req.body, reuse)?
+        return status_reply(405, reuse)?
     if req.target == "/" or req.target == "/health":
         if req.method != "GET":
-            return status_reply(405)?
+            return status_reply(405, reuse)?
         if req.target == "/health":
-            return response(200, "text/plain; charset=utf-8", "ok\n")?
-        return response(200, "text/plain; charset=utf-8", "cfserver\n")?
-    return status_reply(404)?
+            return response_for(200, "text/plain; charset=utf-8", "ok\n", reuse)?
+        return response_for(200, "text/plain; charset=utf-8", "cfserver\n", reuse)?
+    return status_reply(404, reuse)?
 
 class RequestBuffer:
     header: StringBuilder
     matched: int
     data: str
     used: int
+    cursor: int
+    keep_alive: bool
 
     def new() -> RequestBuffer:
-        return RequestBuffer(header=StringBuilder.new(), matched=0, data="", used=0)
+        return RequestBuffer(header=StringBuilder.new(), matched=0, data="", used=0, cursor=0, keep_alive=False)
 
     # Only the header grows. Fill the final request in place, even if the
-    # peer sends the body one byte at a time. Ignore any pipelined request.
-    def feed(mut self, chunk: &str) -> bool raises Error:
+    # peer sends the body one byte at a time. Stop at the first complete frame.
+    def feed(mut self, chunk: &str, start: int) -> bool raises Error:
         if len(chunk) == 0:
             raise Error(400, "unexpected EOF")
-        let i = 0
+        let i = start
         if self.used == 0:
             let delimiter = "\r\n\r\n"
             while i < len(chunk):
@@ -68,22 +70,25 @@ class RequestBuffer:
             self.used = len(head)
             if size == self.used:
                 self.data = take head
-                return True
-            self.data = str_alloc(size)
-            for j in 0..self.used:
-                str_put(self.data, j, int(head[j]))
+            else:
+                self.data = str_alloc(size)
+                for j in 0..self.used:
+                    str_put(self.data, j, int(head[j]))
         while i < len(chunk) and self.used < len(self.data):
             str_put(self.data, self.used, int(chunk[i]))
             self.used += 1
             i += 1
+        self.cursor = i
         return self.used == len(self.data)
 
-    # An empty reply asks for another read. Every HTTP reply ends the session.
-    def receive(mut self, chunk: &str) -> str raises Error:
+    # An empty reply asks for another read. Framing errors always end the session.
+    def receive(mut self, chunk: &str, start: int, reuse: bool) -> str raises Error:
         try:
-            if not self.feed(chunk):
+            if not self.feed(chunk, start):
                 return ""
             let req = parse_request(&self.data)
-            return route(req)
+            let reply = route(req, reuse and req.keep_alive)
+            self.keep_alive = reuse and req.keep_alive
+            return reply
         except Error as err:
-            return status_reply(err.code)?
+            return status_reply(err.code, False)?

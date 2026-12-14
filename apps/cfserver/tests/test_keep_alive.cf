@@ -1,0 +1,59 @@
+from connections import Slot
+from std import eprintln
+from std.http import response_for
+from std.net import TcpStream
+from std.strings import bytes_equal, starts_with
+
+def failed(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(failed)
+def main() -> int:
+    let slot = Slot.empty()
+    let first = "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    let post = "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\na"
+    let last = "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    let ok = response_for(200, "text/plain; charset=utf-8", "ok\n", True)
+    let echo = response_for(200, "application/octet-stream", "a\0b", True)
+    let banner = response_for(200, "text/plain; charset=utf-8", "cfserver\n", False)
+    slot.start(TcpStream(fd=-1), 0, 100)
+    slot.receive(first + post, 1)
+    if not bytes_equal(&slot.reply, &ok) or slot.cursor != len(first):
+        return 1
+    if slot.wrote(3, False, 2) or slot.cursor != len(first) or slot.remaining != 99:
+        return 2
+    if slot.wrote(len(ok) - 3, False, 3) or slot.interest() != 1 or slot.deadline != 5000000003:
+        return 3
+    if slot.idle() or slot.cursor != 0 or slot.offset != 0 or len(slot.pending) != 0:
+        return 4
+    slot.receive("\0b" + last + first, 4)
+    if not bytes_equal(&slot.reply, &echo) or slot.wrote(len(echo), False, 5):
+        return 5
+    if not bytes_equal(&slot.reply, &banner) or len(slot.pending) != 0 or not slot.wrote(len(banner), False, 6):
+        return 6
+    slot.close()
+
+    # The last allowed request always closes, even with more bytes queued.
+    slot.start(TcpStream(fd=-1), 0, 2)
+    slot.receive(first + first + first, 1)
+    if slot.wrote(len(ok), False, 2) or slot.remaining != 0:
+        return 7
+    let final = response_for(200, "text/plain; charset=utf-8", "ok\n", False)
+    if not bytes_equal(&slot.reply, &final) or not slot.wrote(len(final), False, 3):
+        return 8
+    slot.close()
+
+    slot.start(TcpStream(fd=-1), 0, 100)
+    slot.receive(first + "broken\r\n\r\n" + first, 1)
+    if slot.wrote(len(ok), False, 2) or not starts_with(&slot.reply, "HTTP/1.1 400 "):
+        return 9
+    if slot.remaining != 0 or len(slot.pending) != 0 or not slot.wrote(len(slot.reply), False, 3):
+        return 10
+    slot.close()
+
+    slot.start(TcpStream(fd=-1), 0, 100)
+    slot.receive(clone first, 1)
+    if slot.wrote(len(ok), False, 2) or not slot.idle() or not slot.step(8, 5000000002):
+        return 11
+    return 0

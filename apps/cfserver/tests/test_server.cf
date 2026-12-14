@@ -22,7 +22,7 @@ def rejected(words: [str]) -> bool:
 
 def status(raw: &str, code: int) -> bool raises Error:
     let input = RequestBuffer.new()
-    let reply = input.receive(raw)?
+    let reply = input.receive(raw, 0, False)?
     return starts_with(&reply, &f"HTTP/1.1 {code} ")
 
 def fragmented(raw: &str, step: int, expected: &str) -> bool raises Error:
@@ -33,7 +33,7 @@ def fragmented(raw: &str, step: int, expected: &str) -> bool raises Error:
         if end > len(raw):
             end = len(raw)
         let chunk = str_slice(raw, start, end)
-        let reply = input.receive(&chunk)?
+        let reply = input.receive(&chunk, 0, False)?
         if end == len(raw):
             return bytes_equal(&reply, expected)
         if len(reply) != 0:
@@ -87,12 +87,12 @@ def main() -> int:
     if not status("broken\r\nHost: localhost\r\n\r\n", 400) or not status("GET / HTTP/1.1\n\n", 400):
         return 10
     let partial = RequestBuffer.new()
-    if partial.receive("POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\nx") != "":
+    if partial.receive("POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\nx", 0, False) != "":
         return 11
-    if not starts_with(&partial.receive(""), "HTTP/1.1 400 "):
+    if not starts_with(&partial.receive("", 0, False), "HTTP/1.1 400 "):
         return 12
     let pipeline = RequestBuffer.new()
-    if not bytes_equal(&pipeline.receive(&(health + root)), &ok):
+    if not bytes_equal(&pipeline.receive(&(health + root), 0, False), &ok):
         return 13
     if not echo(0, 1) or not echo(4096, 1) or not echo(16385, 8192):
         return 14
@@ -110,16 +110,16 @@ def main() -> int:
         return 17
     if not status(&(full + "a\r\n\r\n"), 431):
         return 18
-    if not starts_with(&status_reply(500), "HTTP/1.1 500 "):
+    if not starts_with(&status_reply(500, False), "HTTP/1.1 500 "):
         return 19
     if not status("POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: bad\r\n\r\n", 400):
         return 20
     let short = RequestBuffer.new()
-    if short.receive("GET / HTTP/1.1\r") != "" or not starts_with(&short.receive(""), "HTTP/1.1 400 "):
+    if short.receive("GET / HTTP/1.1\r", 0, False) != "" or not starts_with(&short.receive("", 0, False), "HTTP/1.1 400 "):
         return 21
     let first = "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\nab"
     let echoed = response(200, "application/octet-stream", "ab")
     let pair = RequestBuffer.new()
-    if not bytes_equal(&pair.receive(&(first + health)), &echoed):
+    if not bytes_equal(&pair.receive(&(first + health), 0, False), &echoed):
         return 22
     return 0

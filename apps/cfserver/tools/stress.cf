@@ -9,6 +9,47 @@ from std.time import monotonic_ns
 
 let width = 32
 
+def expect(peer: TcpStream, want: &str) -> void raises Error:
+    let got = StringBuilder.new()
+    while got.length() < len(want):
+        let part = peer.read(len(want) - got.length())?
+        if len(part) == 0:
+            break
+        got.append(&part)
+    if not bytes_equal(want, &got.build()):
+        raise Error(2, "bad persistent HTTP response")
+
+def persistent(port: int) -> void raises Error:
+    let first = "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    let last = "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 3\r\nConnection: "
+    let ok = head + "keep-alive\r\n\r\nok\n"
+    let final = head + "close\r\n\r\nok\n"
+    let peer = TcpStream.connect("127.0.0.1", port)?
+    peer.set_timeout(5000)?
+    peer.write_all(&first)?
+    expect(peer, &ok)?
+    peer.write_all("POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\nA")?
+    peer.write_all(&("\0B" + last))?
+    expect(peer, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 3\r\nConnection: keep-alive\r\n\r\nA\0B")?
+    expect(peer, &final)?
+    if len(peer.read(1)?) != 0:
+        raise Error(2, "server did not close on request")
+    peer.close()
+
+    let pipeline = TcpStream.connect("127.0.0.1", port)?
+    pipeline.set_timeout(5000)?
+    let batch = StringBuilder.new()
+    for i in 0..100:
+        batch.append(&first)
+    pipeline.write_all(&batch.build())?
+    for i in 0..99:
+        expect(pipeline, &ok)?
+    expect(pipeline, &final)?
+    if len(pipeline.read(1)?) != 0:
+        raise Error(2, "connection request limit failed")
+    println("keep-alive, ordered pipeline and 100-request limit ok")
+
 def wave(port: int, batch: int) -> void raises Error:
     let peers = new_buf(TcpStream, width)
     for i in 0..width:
@@ -17,7 +58,7 @@ def wave(port: int, batch: int) -> void raises Error:
         peers[i] = TcpStream.connect("127.0.0.1", port)?
         peers[i].set_timeout(5000)?
         let body = f"wave-{batch}-client-{i}"
-        let prefix = f"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: {len(body) + 1}\r\n\r\n{body}"
+        let prefix = f"POST /echo HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {len(body) + 1}\r\n\r\n{body}"
         peers[i].write_all(&prefix)?
     for j in 0..width:
         let i = width - 1 - j
@@ -46,6 +87,7 @@ def main() -> int:
     if args.length() != 3 or not parse_int(&args.get(1), &mut port) or not parse_int(&args.get(2), &mut waves) or waves < 1 or waves > 128:
         eprintln("usage: stress PORT WAVES (1 to 128)")
         return 64
+    persistent(port)
     let start = monotonic_ns()
     let slowest = 0
     for i in 0..waves:

@@ -1,4 +1,4 @@
-from std.http import HttpRequest, parse_request, expected_size, request_size, response
+from std.http import HttpRequest, parse_request, expected_size, request_size, response, response_for
 from std.strings import bytes_equal, str_slice
 from std import eprintln
 
@@ -9,11 +9,18 @@ def parse_rejects(data: &str, status: int) -> bool:
         return err.code == status
     return False
 
-def both_reject(data: &str, status: int) -> bool:
+def header_rejects(data: &str, status: int) -> bool:
+    try:
+        let unexpected = expected_size(data)
+    except Error as err:
+        return err.code == status
+    return False
+
+def rejects_request(data: &str, status: int) -> bool:
     try:
         let unexpected = request_size(data)
     except Error as err:
-        return err.code == status and parse_rejects(data, status)
+        return err.code == status and header_rejects(data, status) and parse_rejects(data, status)
     return False
 
 def check_fields(req: HttpRequest) -> bool:
@@ -22,19 +29,25 @@ def check_fields(req: HttpRequest) -> bool:
 def check_frames() -> int raises Error:
     let get = "GET / HTTP/1.1\r\nHost: localhost:8080\r\n\r\n"
     let first = parse_request(&get)?
-    if first.method != "GET" or first.target != "/" or len(first.body) != 0:
+    if first.method != "GET" or first.target != "/" or len(first.body) != 0 or not first.keep_alive:
         return 1
-    let post = "POST /a%2Fb?q=1&x=+ HTTP/1.1\r\nhOsT:\t[::1]:80 \r\nX-Test: a\tb:c\r\ncOnTeNt-LeNgTh: 006\t\r\n\r\n\0\xff\r\n\r\n"
+    let head = "POST /a%2Fb?q=1&x=+ HTTP/1.1\r\nhOsT:\t[::1]:80 \r\nX-Test: a\tb:c\r\nConnection: keep-alive, close\r\ncOnTeNt-LeNgTh: 006\t\r\n\r\n"
+    let post = head + "\0\xff\r\n\r\n"
     # Split at every byte, including the CRLFs and inside the binary body.
     for i in 0..len(post):
         let prefix = str_slice(&post, 0, i)
+        let expected = -1
+        if i >= len(head):
+            expected = len(post)
+        if expected_size(&prefix)? != expected:
+            return 7
         if request_size(&prefix)? != -1 or not parse_rejects(&prefix, 400):
             return 2
     let req = parse_request(&post)?
-    if not check_fields(req) or request_size(&post)? != len(post):
+    if not check_fields(req) or req.keep_alive or request_size(&post)? != len(post):
         return 3
     let pipeline = post + get
-    if request_size(&pipeline)? != len(post) or not parse_rejects(&pipeline, 400):
+    if expected_size(&pipeline)? != len(post) or request_size(&pipeline)? != len(post) or not parse_rejects(&pipeline, 400):
         return 4
     let extra = get + "\0"
     if request_size(&extra)? != len(get) or not parse_rejects(&extra, 400):
@@ -42,6 +55,50 @@ def check_frames() -> int raises Error:
     let empty = parse_request("M-SEARCH /? HTTP/1.1\r\nHost:[::ffff:127.0.0.1]\r\nX_!:\r\nContent-Length:0\r\n\r\n")?
     if empty.method != "M-SEARCH" or empty.target != "/?" or len(empty.body) != 0:
         return 6
+    # Only the header section can affect connection reuse.
+    let body = "Connection: close\r\n\r\n"
+    let raw = f"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: {len(body)}\r\n\r\n{body}"
+    let echo = parse_request(&raw)?
+    if not echo.keep_alive or not bytes_equal(&echo.body, &body):
+        return 8
+    return 0
+
+def check_connections() -> int raises Error:
+    let start = "GET / HTTP/1.1\r\nHost: x\r\n"
+    let persistent = [
+        "Connection: keep-alive", "Connection: X-Close, closed, upgrade2, preupgrade",
+        "Connection:\tfoo \t,\t!#$%&'*+-.^_`|~ \r\nConnection: KEEP-ALIVE",
+        "Proxy-Connection: close\r\nX-Upgrade: websocket"
+    ]
+    for i in 0..len(persistent):
+        let data = start + persistent[i] + "\r\n\r\n"
+        let req = parse_request(&data)?
+        if not req.keep_alive or expected_size(&data)? != len(data):
+            return 130 + i
+    let closing = [
+        "Connection:close", "cOnNeCtIoN:\tfoo \t,\tClOsE \t, keep-alive\t",
+        "Connection: close\r\nX: y\r\nCONNECTION: keep-alive",
+        "Connection: keep-alive\r\nConnection: foo, CLOSE",
+        "Connection: UpGrAdE, keep-alive", "uPgRaDe: websocket\r\nConnection: keep-alive",
+        "Connection: keep-alive, Upgrade\r\nUpgrade: websocket"
+    ]
+    for i in 0..len(closing):
+        let data = start + closing[i] + "\r\n\r\n"
+        let req = parse_request(&data)?
+        if req.keep_alive or expected_size(&data)? != len(data):
+            return 140 + i
+    let invalid = [
+        "", " \t", ",close", "keep-alive,\t", "foo,,close", "foo, \t, bar",
+        "keep-alive close", "cl\tose", "\"close\"", "close;foo", "foo=bar", "foo\xff",
+        "close, bad/token", "close\r\nConnection: bad value", "upgrade\r\nConnection: ,",
+        "close\r\nTransfer-Encoding: chunked", "close\r\nContent-Length: 0\r\nContent-Length: 0"
+    ]
+    for i in 0..len(invalid):
+        let data = start + "Connection:" + invalid[i] + "\r\n\r\n"
+        if not rejects_request(&data, 400):
+            return 150 + i
+    if not rejects_request(&(start + "Connection: close\r\nContent-Length: 1048577\r\n\r\n"), 413):
+        return 167
     return 0
 
 def check_errors() -> int:
@@ -53,14 +110,14 @@ def check_errors() -> int:
     ]
     for i in 0..len(lines):
         let data = lines[i] + "\r\nHost: x\r\n\r\n"
-        if not both_reject(&data, 400):
+        if not rejects_request(&data, 400):
             return 10 + i
     let bad = [
         "GET / HTTP/1.1\nHost: x\n\n", "GET / HTTP/1.1\rX", "GET / HTTP/1.1\r\nHost: x\n\n",
         "GET / HTTP/1.1\r\nHost: x\r\n\n", "GET / HTTP/1.1\r\n\r\n"
     ]
     for i in 0..len(bad):
-        if not both_reject(&bad[i], 400):
+        if not rejects_request(&bad[i], 400):
             return 30 + i
     let hosts = [
         "", " \t", "x\r\nhOSt:y", "a b", "x,y", "user@x", "x/", ":80", "x:", "x:65536",
@@ -68,7 +125,7 @@ def check_errors() -> int:
     ]
     for i in 0..len(hosts):
         let data = "GET / HTTP/1.1\r\nHost: " + hosts[i] + "\r\n\r\n"
-        if not both_reject(&data, 400):
+        if not rejects_request(&data, 400):
             return 40 + i
     let fields = [
         ":value", "no-colon", "Bad Name: x", "Name : x", "\tcontinued", " Bad: x", "X: a\0b",
@@ -79,31 +136,31 @@ def check_errors() -> int:
     let start = "POST / HTTP/1.1\r\nHost: x\r\n"
     for i in 0..len(fields):
         let data = start + fields[i] + "\r\n\r\n"
-        if not both_reject(&data, 400):
+        if not rejects_request(&data, 400):
             return 60 + i
     let lengths = ["", " \t", "-1", "+1", "1.0", "0x10", "1 2", "1,1", "1a", "1048577x"]
     for i in 0..len(lengths):
         let data = start + "Content-Length: " + lengths[i] + "\r\n\r\n"
-        if not both_reject(&data, 400):
+        if not rejects_request(&data, 400):
             return 80 + i
     return 0
 
 def check_limits() -> int raises Error:
     let start = "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: "
-    if not both_reject(&(start + "1048577\r\n\r\n"), 413):
+    if not rejects_request(&(start + "1048577\r\n\r\n"), 413):
         return 90
-    if not both_reject(&(start + "18446744073709551617\r\n\r\n"), 413):
+    if not rejects_request(&(start + "18446744073709551617\r\n\r\n"), 413):
         return 91
-    let fields = start + "1048576\r\nX-Fill: "
+    let fields = start + "1048576\r\nConnection: close, "
     let padding = str_alloc(16384 - len(fields) - 4)
     for i in 0..len(padding):
         str_put(padding, i, 'x')
     let header = fields + padding + "\r\n\r\n"
     if len(header) != 16384 or expected_size(&header)? != 16384 + 1048576 or request_size(&header)? != -1:
         return 92
-    if not both_reject(&(fields + padding + "x\r\n\r\n"), 431):
+    if not rejects_request(&(fields + padding + "x\r\n\r\n"), 431):
         return 93
-    if not both_reject(&(fields + padding + "xxxx"), 431):
+    if not rejects_request(&(fields + padding + "xxxx"), 431):
         return 94
     let partial = str_slice(&header, 0, 16383)
     if expected_size(&partial)? != -1 or request_size(&partial)? != -1:
@@ -115,7 +172,7 @@ def check_limits() -> int raises Error:
     if request_size(&full)? != len(full):
         return 95
     let req = parse_request(&full)?
-    if not bytes_equal(&req.body, &body):
+    if req.keep_alive or not bytes_equal(&req.body, &body):
         return 96
     let get = "GET / HTTP/1.1\r\nHost:x\r\n\r\n"
     if request_size(&(get + full))? != len(get):
@@ -125,8 +182,14 @@ def check_limits() -> int raises Error:
 def rejects_response(status: int, kind: str, body: &str, code: int) -> bool:
     try:
         let unexpected = response(status, kind, body)
+        return False
     except Error as err:
-        return err.code == code
+        if err.code != code:
+            return False
+    try:
+        let reply = response_for(status, kind, body, True)
+    except Error as persistent_err:
+        return persistent_err.code == code
     return False
 
 def check_responses() -> int raises Error:
@@ -140,6 +203,12 @@ def check_responses() -> int raises Error:
     let binary = response(200, "application/octet-stream", "☕\0\xff")?
     if not bytes_equal(&binary, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 5\r\nConnection: close\r\n\r\n☕\0\xff"):
         return 107
+    let closed = response_for(200, "application/octet-stream", "☕\0\xff", False)?
+    if not bytes_equal(&closed, &binary):
+        return 124
+    let persistent = response_for(200, "application/octet-stream", "☕\0\xff", True)?
+    if not bytes_equal(&persistent, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\n☕\0\xff"):
+        return 126
     if not rejects_response(201, "text/plain", "", 500):
         return 108
     let quoted = response(200, "text/plain; charset=\"utf-8\"", "ok")?
@@ -163,6 +232,9 @@ def unexpected_http(err: Error) -> int:
 @catch(unexpected_http)
 def main() -> int:
     let rc = check_frames()
+    if rc != 0:
+        return rc
+    rc = check_connections()
     if rc != 0:
         return rc
     rc = check_errors()

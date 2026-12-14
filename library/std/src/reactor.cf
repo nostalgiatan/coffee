@@ -1,0 +1,118 @@
+from std.platform.net_host import net_poll, net_poll_words
+from std.time import monotonic_ns
+
+# Single-threaded, level-triggered registrations. Each wait samples the
+# current readiness. Expired deadlines stay due until rearmed or cancelled.
+# Descriptors are borrowed. Cancel before closing or replacing their owner.
+class Reactor:
+    fds: buf<int>
+    interests: buf<int>
+    deadlines: buf<int>
+    snapshot: buf<int>
+    rows: buf<int>
+    valid: bool
+
+    def new(capacity: int) -> Reactor raises Error:
+        # Keep the row count representable on both poll backends.
+        if capacity <= 0 or capacity > 2147483647:
+            raise Error(1, "invalid reactor capacity")
+        let fds = new_buf(int, capacity)
+        for i in 0..capacity:
+            fds[i] = -1
+        return Reactor(fds=take fds, interests=new_buf(int, capacity), deadlines=new_buf(int, capacity), snapshot=new_buf(int, capacity), rows=new_buf(int, net_poll_words(capacity)), valid=False)
+
+    def check_slot(self, slot: int) -> void raises Error:
+        if slot < 0 or slot >= len(self.fds):
+            raise Error(1, "reactor slot out of range")
+
+    # Use read (1), write (2) or both (3). Deadlines are absolute
+    # monotonic nanoseconds. Only sockets can omit a deadline (zero).
+    def arm(mut self, slot: int, fd: int, interest: int, deadline_ns: int) -> void raises Error:
+        self.check_slot(slot)?
+        if deadline_ns < 0:
+            raise Error(1, "negative reactor deadline")
+        if fd == -1:
+            if interest != 0 or deadline_ns == 0:
+                raise Error(1, "invalid reactor timer")
+        elif fd < 0 or interest < 1 or interest > 3:
+            raise Error(1, "invalid reactor socket or interest")
+
+        # Even the same integer can now refer to a different socket.
+        self.snapshot[slot] = 0
+        self.fds[slot] = fd
+        self.interests[slot] = interest
+        self.deadlines[slot] = deadline_ns
+
+    def cancel(mut self, slot: int) -> void raises Error:
+        self.check_slot(slot)?
+        self.snapshot[slot] = 0
+        self.fds[slot] = -1
+        self.interests[slot] = 0
+        self.deadlines[slot] = 0
+
+    # arm validates each registration. Reuse native poll rows on every wait.
+    def sample(mut self, count: int, ms: int) -> int raises Error:
+        let n = net_poll(&mut self.rows, &self.fds, &self.interests, &mut self.snapshot, count, ms)
+        if n < 0:
+            raise Error(13, "socket poll failed")
+        return n
+
+    # Refresh the whole snapshot. Even an expired deadline must poll once
+    # so that socket readiness and timeout can coexist in the same slot.
+    def wait(mut self, max_ms: int) -> int raises Error:
+        if max_ms < 0:
+            raise Error(1, "negative reactor wait")
+        self.valid = False
+        # Poll only through the last socket. A pure timer or idle wait
+        # needs no native socket rows, even for a large reactor.
+        let count = 0
+        let earliest = 0
+        for i in 0..len(self.fds):
+            if self.fds[i] == -1:
+                self.snapshot[i] = 0
+            else:
+                count = i + 1
+            let deadline = self.deadlines[i]
+            if deadline != 0 and (earliest == 0 or deadline < earliest):
+                earliest = deadline
+        if earliest == 0:
+            let ready = self.sample(count, max_ms)?
+            self.valid = True
+            return ready
+
+        let start = monotonic_ns()?
+        let now = start
+        let left = max_ms
+        while True:
+            let ms = 0
+            if earliest > now:
+                # Round up without adding to a potentially maximal deadline.
+                ms = (earliest - now - 1) // 1000000 + 1
+                if ms > left:
+                    ms = left
+            let hits = self.sample(count, ms)?
+            now = monotonic_ns()?
+            if hits != 0 or now >= earliest:
+                break
+            # A coarse platform timer can wake early. Keep the original budget.
+            left = max_ms - (now - start) // 1000000
+            if left <= 0:
+                break
+
+        let ready = 0
+        for i in 0..len(self.fds):
+            let deadline = self.deadlines[i]
+            if deadline != 0 and deadline <= now:
+                self.snapshot[i] = self.snapshot[i] | 8
+            if self.snapshot[i] != 0:
+                ready += 1
+        self.valid = True
+        return ready
+
+    # Read (1), write (2), error/hangup (4), timeout (8). Reading a mask
+    # does not consume it. Never expose a partial snapshot after a failure.
+    def events(self, slot: int) -> int raises Error:
+        self.check_slot(slot)?
+        if not self.valid:
+            return 0
+        return self.snapshot[slot]
