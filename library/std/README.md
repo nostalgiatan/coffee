@@ -6,9 +6,14 @@ English | [简体中文](README.zh-CN.md)
 
 Linux and Windows x86-64 share the public APIs of `std.args`, `std.env`, `std.fs`,
 `std.io`, `std.process`, `std.time`, `std.net`, `std.reactor`, `std.http` and `std.encoding`.
-The compiler resolves internal `std.platform.*` imports to the [Linux](src/platform/linux/)
-or [Windows](src/platform/windows/) directory for the **output target**. Keep the
-subdirectories intact when copying the library. The Windows notes apply to
+The compiler resolves internal `std.platform.*` imports for the **output target**.
+[Linux](src/platform/linux/) and [Windows](src/platform/windows/) supply the full set.
+[macOS](src/platform/macos/) and [FreeBSD](src/platform/freebsd/) supply the clock and
+environment adapters for object builds. They share POSIX calls to `clock_gettime`
+and `getenv` and copy the current environment value into an owned string.
+Each OS selects its own clock IDs. [Time conversion](src/time.cf) checks the
+nanosecond range and integer overflow on every platform. Missing adapters
+fail at import time. Keep the subdirectories intact when copying the library. The Windows notes apply to
 executables built with the built-in PE linker. The JIT exposes fewer host functions.
 
 <a id="tcp-和-http"></a>

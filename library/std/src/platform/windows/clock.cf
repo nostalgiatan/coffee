@@ -19,7 +19,13 @@ def fraction_ns(ticks: int, frequency: int) -> int:
             high = mid
     return low
 
-def clock_monotonic_ns() -> int raises Error:
+def clock_parts(monotonic: bool) -> [int; 2] raises Error:
+    if not monotonic:
+        # On little-endian Win64 the low and high DWORDs form an unsigned
+        # count of 100 ns intervals since 1601. Divide before shifting epochs.
+        let filetime: u64 = 0
+        GetSystemTimeAsFileTime(&mut filetime)
+        return [int(filetime // u64(10000000)) - 11644473600, int(filetime % u64(10000000)) * 100]
     # LARGE_INTEGER is signed and 64 bits wide on Win64.
     let frequency = 0
     let ticks = 0
@@ -27,15 +33,4 @@ def clock_monotonic_ns() -> int raises Error:
         raise Error(1, "invalid performance counter frequency")
     if QueryPerformanceCounter(&mut ticks) == 0 or ticks < 0:
         raise Error(1, "invalid performance counter reading")
-    let seconds = ticks // frequency
-    let nanos = fraction_ns(ticks % frequency, frequency)
-    if seconds > (9223372036854775807 - nanos) // 1000000000:
-        raise Error(2, "performance counter out of range")
-    return seconds * 1000000000 + nanos
-
-def clock_unix_ms() -> int raises Error:
-    # On little-endian Win64 the low and high DWORDs form an unsigned
-    # count of 100 ns intervals since 1601. Divide before shifting epochs.
-    let filetime: u64 = 0
-    GetSystemTimeAsFileTime(&mut filetime)
-    return int(filetime // u64(10000)) - 11644473600000
+    return [ticks // frequency, fraction_ns(ticks % frequency, frequency)]

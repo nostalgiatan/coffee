@@ -1,32 +1,4 @@
-from libc import clock_gettime of c
+from std.posix.clock import posix_clock_parts
 
-# Linux LP64 timespec holds two consecutive signed 64-bit words.
-def read_clock(id: int, units: int) -> int raises Error:
-    let ts: [int; 2] = [0, 0]
-    if clock_gettime(id, &mut ts[0]) != 0:
-        raise Error(1, "clock_gettime failed")
-    if ts[1] < 0 or ts[1] >= 1000000000:
-        raise Error(2, "invalid clock_gettime nanoseconds")
-    let seconds = ts[0]
-    let fraction = ts[1] // (1000000000 // units)
-    if seconds < 0:
-        # Rebase pre-epoch timestamps so the intermediate product fits
-        # even for the earliest representable millisecond.
-        seconds += 1
-        fraction -= units
-        if seconds < (-9223372036854775808 - fraction) // units:
-            raise Error(2, "clock reading out of range")
-    elif seconds > (9223372036854775807 - fraction) // units:
-        raise Error(2, "clock reading out of range")
-    return seconds * units + fraction
-
-def clock_monotonic_ns() -> int raises Error:
-    # CLOCK_MONOTONIC
-    let value = read_clock(1, 1000000000)?
-    if value < 0:
-        raise Error(2, "negative monotonic clock reading")
-    return value
-
-def clock_unix_ms() -> int raises Error:
-    # CLOCK_REALTIME
-    return read_clock(0, 1000)?
+def clock_parts(monotonic: bool) -> [int; 2] raises Error:
+    return posix_clock_parts(monotonic, 1)?

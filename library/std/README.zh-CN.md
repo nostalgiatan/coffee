@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-Linux 和 Windows x86-64 共用 `std.args`、`std.env`、`std.fs`、`std.io`、`std.process`、`std.time`、`std.net`、`std.reactor`、`std.http` 和 `std.encoding` 的公开接口。编译器依据输出目标把内部的 `std.platform.*` 定位到 [Linux](src/platform/linux/) 或 [Windows](src/platform/windows/) 目录。请保留标准库的子目录。Windows 说明适用于内置 PE 链接生成的程序，JIT 可用的宿主函数更少。
+Linux 和 Windows x86-64 共用 `std.args`、`std.env`、`std.fs`、`std.io`、`std.process`、`std.time`、`std.net`、`std.reactor`、`std.http` 和 `std.encoding` 的公开接口。编译器依据输出目标把内部的 `std.platform.*` 定位到对应的系统目录，缺少实现时会报导入错误。[Linux](src/platform/linux/) 和 [Windows](src/platform/windows/) 提供上述接口。[macOS](src/platform/macos/) 和 [FreeBSD](src/platform/freebsd/) 对象编译可使用时钟和环境变量适配器。它们共用 POSIX 的 `clock_gettime` 和 `getenv` 调用，各自选择时钟编号，环境变量会复制为独立字符串。所有平台共用[时间换算与溢出检查](src/time.cf)。请保留标准库的子目录。Windows 说明适用于内置 PE 链接生成的程序，JIT 可用的宿主函数更少。
 
 ## TCP 和 HTTP
 

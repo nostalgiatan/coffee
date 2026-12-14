@@ -1,11 +1,34 @@
-from std.platform.clock import clock_monotonic_ns, clock_unix_ms
+from std.platform.clock import clock_parts
+
+# Each adapter returns whole seconds and a nonnegative nanosecond remainder.
+def clock_value(seconds: int, nanos: int, monotonic: bool) -> int raises Error:
+    if nanos < 0 or nanos >= 1000000000:
+        raise Error(2, "invalid clock nanoseconds")
+    let units = 1000
+    if monotonic:
+        if seconds < 0:
+            raise Error(2, "negative monotonic clock reading")
+        units = 1000000000
+    let fraction = nanos // (1000000000 // units)
+    if seconds < 0:
+        # Rebase pre-epoch timestamps so the intermediate product fits
+        # even for the earliest representable millisecond.
+        seconds += 1
+        fraction -= units
+        if seconds < (-9223372036854775808 - fraction) // units:
+            raise Error(2, "clock reading out of range")
+    elif seconds > (9223372036854775807 - fraction) // units:
+        raise Error(2, "clock reading out of range")
+    return seconds * units + fraction
 
 # Nanoseconds from an unspecified origin. Use differences to measure elapsed
 # time. Consecutive readings can be equal at the native clock's resolution.
 def monotonic_ns() -> int raises Error:
-    return clock_monotonic_ns()?
+    let ts = clock_parts(True)?
+    return clock_value(ts[0], ts[1], True)?
 
 # Whole milliseconds since 1970-01-01 UTC. System clock updates can move
 # this value backwards.
 def unix_ms() -> int raises Error:
-    return clock_unix_ms()?
+    let ts = clock_parts(False)?
+    return clock_value(ts[0], ts[1], False)?

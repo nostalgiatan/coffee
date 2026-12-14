@@ -1,0 +1,38 @@
+# Link this object with a POSIX host and call coffee_clock_env() once.
+# The host must provide libc getenv and setenv for the current environment.
+from std.time import monotonic_ns, unix_ms
+from std.env import env_or
+from libc import setenv of c
+
+def rejected(name: str) -> bool:
+    try:
+        let ignored = env_or(name, "fallback")
+    except Error as err:
+        return err.code == 1
+    return False
+
+def check_host() -> int raises Error:
+    let before = monotonic_ns()?
+    if before < 0 or unix_ms()? <= 0:
+        return 1
+    if not rejected("") or not rejected("KEY=1") or not rejected("PATH\0MORE"):
+        return 2
+    if env_or("COFFEE_ABSENT_631C30FD", "a\0b")? != "a\0b":
+        return 3
+    let key = "COFFEE_HOST_CHECK_631C30FD"
+    if setenv(key, "咖啡=a=b", 1) != 0:
+        return 4
+    let first = env_or(key, "missing")?
+    if setenv(key, "", 1) != 0:
+        return 5
+    if env_or(key, "missing")? != "" or first != "咖啡=a=b":
+        return 6
+    if monotonic_ns()? < before:
+        return 7
+    return 0
+
+c def coffee_clock_env() -> int:
+    try:
+        return check_host()
+    except Error as err:
+        return 10 + err.code

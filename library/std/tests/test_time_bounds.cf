@@ -1,0 +1,34 @@
+from std.time import clock_value
+
+def invalid(seconds: int, nanos: int, monotonic: bool) -> bool:
+    try:
+        let ignored = clock_value(seconds, nanos, monotonic)
+    except Error as err:
+        return err.code == 2
+    return False
+
+def fail(err: Error) -> int:
+    return 20 + err.code
+
+@catch(fail)
+def main() -> int:
+    if not invalid(0, -1, False) or not invalid(0, 1000000000, True):
+        return 1
+    if not invalid(-1, 999999999, True) or clock_value(0, 0, True)? != 0:
+        return 2
+    if clock_value(9223372036, 854775807, True)? != 9223372036854775807:
+        return 3
+    if not invalid(9223372036, 854775808, True):
+        return 4
+    # A single nanosecond before the epoch is in millisecond -1.
+    if clock_value(-1, 999999999, False)? != -1 or clock_value(0, 999999, False)? != 0:
+        return 5
+    if clock_value(-9223372036854776, 192000000, False)? != -9223372036854775808:
+        return 6
+    if not invalid(-9223372036854776, 191999999, False):
+        return 7
+    if clock_value(9223372036854775, 807999999, False)? != 9223372036854775807:
+        return 8
+    if not invalid(9223372036854775, 808000000, False):
+        return 9
+    return 0
