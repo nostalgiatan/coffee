@@ -1,9 +1,41 @@
 from std import print, eprint, println, eprintln
-from std.io import IoCode, write_fd, write_all_fd, read_all_fd, read_stdin
+from std.io import IoCode, write_fd, write_all_fd, write_line_fd, read_all_fd, read_stdin
 from std.sys import sys_open, sys_close, sys_write, sys_read_into
-from std.strings import bytes_equal
-from std.fs import read_file
+from std.strings import bytes_equal, starts_with, ends_with
+from std.fs import FileWriter, read_file
 from std.args import read_args
+
+def rejects_line(fd: int, text: str) -> bool:
+    try:
+        write_line_fd(fd, text)
+        return False
+    except Error as err:
+        return err.code == int(IoCode.Write) and err.note == f"write failed on fd {fd}"
+
+def check_lines() -> int raises Error:
+    # Cross sys_write_all's chunk boundary and reuse the descriptor.
+    let large = str_alloc(1048579)
+    for i in 0..len(large):
+        str_put(large, i, i % 251)
+    with FileWriter.create("lines.bin")? as writer:
+        write_line_fd(writer.fd, large)?
+        write_line_fd(writer.fd, "")?
+        write_line_fd(writer.fd, "A\0B")?
+        write_line_fd(writer.fd, f"{42}\n")?
+        writer.close()?
+    let saved = read_file("lines.bin")?
+    let tail = "\n\nA\0B\n42\n\n"
+    if len(saved) != len(large) + len(tail) or not starts_with(&saved, &large) or not ends_with(&saved, &tail):
+        return 10
+
+    # An empty body issues no write, so only the LF can fail.
+    let fd = sys_open("/dev/full", 1)
+    if fd < 0:
+        return 11
+    let rejected = rejects_line(fd, "bad") and rejects_line(fd, "")
+    if not sys_close(fd) or not rejected:
+        return 12
+    return 0
 
 # Optional redirected run. Check both descriptors separately in a second invocation.
 def check_streams() -> int raises Error:
@@ -66,4 +98,4 @@ def main() -> int:
         return 4
     if not bytes_equal(&data, "A\0B") or len(eof) != 0:
         return 5
-    return 0
+    return check_lines()

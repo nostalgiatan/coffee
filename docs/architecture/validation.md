@@ -4,6 +4,10 @@
 
 **先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
 
+## 逐行写入与短写处理（2026-12-13）
+
+Linux x86-64。[write_line_fd](../../library/std/src/io.cf) 通过标准库 18 项和 Tea 10 项回归。[输入输出测试](../../library/std/tests/test_io.cf)核对 1,048,579 字节正文、空行、NUL、原有换行，以及向 `/dev/full` 写正文或只写 LF 的失败。独立副本另用文件大小限制触发 4,096 字节短写和正文恰好成功、LF 失败，已写前缀一致。更新后的 [JSONL 示例](../../library/std/examples/jsonl_filter.cf)能继续处理坏行，关闭标准输入返回 2，写入 `/dev/full` 报告行号并返回 3。
+
 ## 流式逐行读取与 JSONL 筛选（2026-12-13）
 
 Linux x86-64。新增 [LineReader 测试](../../library/std/tests/test_line_reader.cf)后复跑标准库 18 个文件和 Tea 的标准库安装测试，全部通过。所有权检查通过 18 个测试入口和一个示例入口。下方整编回归的 282 个文件加上新增的逐行读取测试，分轮共覆盖 283 个文件。
