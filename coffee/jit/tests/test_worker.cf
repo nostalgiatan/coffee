@@ -40,43 +40,88 @@ def append_word(t: &mut Txt, x: int) -> void:
     for i in 0..8:
         t.put_byte((x >> (8 * i)) & 255)
 
-# Replay the binary transport directly on each target, including a short
-# payload that must fail before allocating the size declared in the header.
-def worker_frame(cli: &str) -> int:
+# Exercise the exact frame used by the POSIX client on each target. Use
+# named entries with no main, and compare the full i64 result on success.
+def frame_case(cli: &str, data: &Txt, name: &str, mode: int, heap: int, kind: int, argc: int, first: int, want: int, value: int) -> int:
+    let t = new_txt()
+    append_word(&mut t, 1128683314)
+    append_word(&mut t, data.n)
+    append_word(&mut t, argc)
+    append_word(&mut t, kind)
+    for i in 0..8:
+        let v = 0
+        if i < argc:
+            v = i + 1
+            if i == 0:
+                v = first
+        append_word(&mut t, v)
+    append_word(&mut t, mode)
+    append_word(&mut t, heap)
+    t.put_all(data)
+    let path = txt_of("frame")
+    if not write_complete(&path, &t):
+        return 1
+    let st = system(f"timeout 15 {cli} --worker-fd {name} 3<>frame >frame.out")
+    let got = read_file(&path)
+    let expected = new_txt()
+    append_word(&mut expected, want)
+    append_word(&mut expected, value)
+    let ok = st == 0 and got.n == t.n + 4096
+    if ok:
+        for i in 0..expected.n:
+            if got.b[t.n + i] != expected.b[i]:
+                ok = False
+        if want == 1:
+            for i in expected.n..4096:
+                if got.b[t.n + i] != 0:
+                    ok = False
+    if mode == 1 and read_file(&txt_of("frame.out")).n != 0:
+        ok = False
+    if not ok:
+        say(f"frame {cli} {name} mode={mode} heap={heap} status={st} expected marker={want} result={value}\n")
+        return 1
+    return 0
+
+def worker_frame(cli: &str, compiler: &str, target: &str) -> int:
     let path = txt_of("frame")
     let t = new_txt()
-    append_word(&mut t, 1128683313)
+    append_word(&mut t, 1128683314)
     append_word(&mut t, 9223372036854775807)
-    for i in 0..10:
+    for i in 0..12:
         append_word(&mut t, 0)
     write_file(&path, &t)
     if system(f"{cli} --worker-fd zero 3<>frame") != (66 << 8):
         return 1
-    t.clear()
-    let plugin = read_file(&txt_of("plugin.cir"))
-    append_word(&mut t, 1128683313)
-    append_word(&mut t, plugin.n)
-    append_word(&mut t, 1)
-    append_word(&mut t, 0)
-    append_word(&mut t, 37)
-    for i in 0..7:
-        append_word(&mut t, 0)
-    t.put_all(&plugin)
+    # Invalid mode must be rejected by the child as well as by the client.
+    t.b[96] = 2
     write_file(&path, &t)
-    if system(f"{cli} --worker-fd bump 3<>frame") != 0:
+    if system(f"{cli} --worker-fd zero 3<>frame") != (64 << 8):
         return 1
-    let got = read_file(&path)
-    if got.n != t.n + 4096:
+    let plugin = read_file(&txt_of("plugin.cir"))
+    let miss = frame_case(cli, &plugin, "bump", 0, 0, 0, 1, 37, 1, 37)
+    miss += frame_case(cli, &plugin, "bump", 1, 0, 0, 1, -1, 1, -1)
+    miss += frame_case(cli, &plugin, "bump", 1, 0, 0, 1, -2, 1, -2)
+    miss += frame_case(cli, &plugin, "noisy", 1, 0, 0, 1, 37, 1, 37)
+    miss += frame_case(cli, &plugin, "zero", 1, 0, 0, 0, 0, 1, -9000000001)
+    miss += frame_case(cli, &plugin, "eight", 1, 0, 0, 8, 1, 1, 12345678)
+    miss += frame_case(cli, &plugin, "clear", 1, 0, 1, 0, 0, 1, 0)
+    miss += frame_case(cli, &plugin, "quit", 1, 0, 0, 1, 0, -4, 0)
+    miss += frame_case(cli, &plugin, "mixed", 1, 0, 0, 3, 1, -2, 0)
+    let src = txt_of("from custom import external of c\n\nc def denied(x: int) -> int:\n    return external(x)\n\nc def big() -> int:\n    a = new_buf(int, 400000)\n    a[399999] = 7\n    return a[399999]\n")
+    # A named entry can be independent of main and of an unused import.
+    src.put("\nc def add(x: int, y: int) -> int:\n    return x + y\n\ndef main() -> int:\n    return 6\n")
+    write_file(&txt_of("guest.cf"), &src)
+    write_file(&txt_of("custom.cfc"), &txt_of("c def external(x: int) -> int:\n"))
+    if system(f"{compiler} -j 1 guest.cf -I . {target} --emit-cir -o guest.cir") != 0:
         return 1
-    for i in 0..4096:
-        let want = 0
-        if i == 0:
-            want = 1
-        if i == 8:
-            want = 37
-        if got.b[t.n + i] != want:
-            return 1
-    return 0
+    let guest = read_file(&txt_of("guest.cir"))
+    for mode in 0..2:
+        miss += frame_case(cli, &guest, "add", mode, 0, 0, 2, 40, 1, 42)
+        miss += frame_case(cli, &guest, "main", mode, 0, 0, 0, 0, -2, 0)
+    miss += frame_case(cli, &guest, "denied", 1, 0, 0, 1, 2, -8, 0)
+    miss += frame_case(cli, &guest, "big", 1, 8, 0, 0, 0, 1, 7)
+    miss += frame_case(cli, &guest, "big", 1, 1, 0, 0, 0, -5, 0)
+    return miss
 
 def worker_suite(target: &str, cli: &str, machine: int) -> int:
     let dirs = "-I ../../../src -I ../../../../ld/src -I ../../../../driver/src -I ../../../../ir/src -I ../../../../own/src -I ../../../../types/src -I ../../../../sema/src -I ../../../../parser/src -I ../../../../lexer/src"
@@ -86,7 +131,7 @@ def worker_suite(target: &str, cli: &str, machine: int) -> int:
     if system(compiler + f" -j 1 ../../../tests/isolated/plugin.cf {target} --emit-cir -o plugin.cir") != 0:
         return 1
     let miss = worker_case(cli, "plugin.cir noisy i64 reply -9223372036854775808", 0, "i64 -9223372036854775808\n")
-    miss += worker_frame(cli)
+    miss += worker_frame(cli, &compiler, target)
     let printed = read_file(&txt_of("plugin.out"))
     if not printed.is("i64 999\n"):
         say("plugin stdout missing or contaminated\n")
@@ -97,6 +142,17 @@ def worker_suite(target: &str, cli: &str, machine: int) -> int:
     if st != (73 << 8) or not stale.is("i64 -9223372036854775808\n"):
         say("worker accepted an existing path or changed its contents\n")
         miss += 1
+    miss += worker_case(cli, "guest.cir add i64 reply 40 2", 0, "i64 42\n")
+    miss += worker_case(cli, "--sandbox --timeout-ms=5000 guest.cir add i64 reply 40 2", 0, "i64 42\n")
+    miss += worker_case(cli, "--sandbox guest.cir denied i64 reply 2", 18, "")
+    miss += worker_case(cli, "--sandbox --mem=1 guest.cir big i64 reply", 15, "")
+    miss += worker_case(cli, "--sandbox --mem=8 guest.cir big i64 reply", 0, "i64 7\n")
+    miss += worker_case(cli, "--sandbox plugin.cir quit i64 reply 0", 14, "")
+    miss += worker_case(cli, "--timeout-ms=100 --sandbox plugin.cir spin void reply", 124, "")
+    miss += worker_case(cli, "--mem=1 plugin.cir zero i64 reply", 64, "")
+    miss += worker_case(cli, "--sandbox --mem=4097 plugin.cir zero i64 reply", 64, "")
+    miss += worker_case(cli, "--sandbox --mem=1 --mem=2 plugin.cir zero i64 reply", 64, "")
+    miss += worker_case(cli, "--sandbox --sandbox plugin.cir zero i64 reply", 64, "")
     miss += worker_case(cli, "plugin.cir zero i64 reply", 0, "i64 -9000000001\n")
     miss += worker_case(cli, "plugin.cir bump i64 reply +9223372036854775807", 0, "i64 9223372036854775807\n")
     miss += worker_case(cli, "plugin.cir six i64 reply 1 2 3 4 5 6", 0, "i64 123456\n")

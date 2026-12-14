@@ -126,6 +126,19 @@ int64_t cfjit_wait(cfjit_ctx ctx, int64_t job, int64_t *out, int64_t timeout_ms,
 /* Terminate and reap the job. Returns 0 on success. */
 int64_t cfjit_cancel(cfjit_ctx ctx, int64_t job);
 
+/* One named call in a fresh Linux process. Link the POSIX library and
+ * supply the matching cfjit executable. NULL out requests a void entry.
+ * CFJIT_WORKER runs native code and requires heap_mb == 0. CFJIT_SANDBOX
+ * requires machine-code verification, no imports and no standard streams.
+ * heap_mb is a sandbox allocator ceiling in MiB (0 = default, 1..4096
+ * capped at the image limit). It does not constrain process RSS.
+ * Status codes match the workers below, plus -8 for sandbox rejection.
+ * No request falls back to a less restrictive execution mode. */
+enum { CFJIT_WORKER = 0, CFJIT_SANDBOX = 1 };
+int64_t cfjit_run(const char *exe, const void *data, int64_t n, const char *name,
+                  const int64_t *args, int64_t argc, int64_t *out, int64_t mode,
+                  int64_t timeout_ms, int64_t heap_mb, char *err, int64_t errn);
+
 /* POSIX libcfjit.a and libcfjit.so only. Multithreaded hosts may call these
  * concurrently. Pass the explicit path to a native cfjit executable in exe.
  * Each call uses posix_spawn to start a fresh process that loads the supplied

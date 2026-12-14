@@ -17,6 +17,26 @@ limits below apply to the current release.
 
 For trusted modules with persistent state or host callbacks, use the [threaded library](#instance-lifetime). Its checked entry points run on the calling thread. If a plugin must be able to exit or fault without ending the host, use a separate process.
 
+### Choose an execution mode
+
+Use `cfjit_run` with a matching Linux POSIX library and executable. Both modes start a fresh child and accept a named export with 0–8 signed i64 arguments. Pass a writable i64 result pointer or NULL to request a void return. This [sample](tests/isolated/sample.cf) returns 42.
+
+```c
+int64_t args[] = {40, 2}, out;
+char err[256];
+int64_t rc = cfjit_run("./cfjit", cir, size, "two", args, 2, &out,
+                       CFJIT_SANDBOX, 2000, 8, err, sizeof err);
+```
+
+| Mode | Execution | Heap argument |
+|---|---|---|
+| `CFJIT_WORKER` | Native code in a process with inherited permissions and descriptors | Must be zero |
+| `CFJIT_SANDBOX` | Verify generated code, reject host imports, deny guest standard I/O | Zero selects the image limit. 1–4096 MiB can lower the allocator ceiling, capped at the image limit |
+
+Only a successful call writes the returned integer. Negative values, including -1 and -2, are valid data. Failures include -4 for exiting without returning, -5 for a fatal signal or trap, -7 for a timeout and -8 for a sandbox policy rejection. See [the C test](tests/embed_modes.c). A sandbox refusal never retries as a native call.
+
+[Named execution](src/named_call.cf) compiles the requested export and its dependencies, including when a separate `main` is present. `main` itself is reserved for program execution. The sandbox heap setting covers guest allocation only. CIR decoding and compilation occur in the child before guest execution. Apply external OS resource and permission limits when handling hostile inputs.
+
 ### Isolate failures from the C API
 
 Link the Linux POSIX library with `-pthread`. Pass a native `cfjit` executable from the same build and the CIR bytes directly. For the [test module](tests/isolated/plugin.cf), this call writes 42 to `out` on success.
@@ -34,15 +54,15 @@ The return codes match [isolated calls](#returning-plugin-failures-to-the-host),
 
 ### Run a worker without linking the library
 
-Launch a fresh Linux executable for each request using the host's process API, for example `posix_spawn` with an argument vector. The host needs no JIT library, raw address or in-process call to `fork`. The new single-threaded `cfjit` process shares the library's fork-based implementation to load and call one export in its child.
+Launch a fresh Linux executable for each request using the host's process API, for example `posix_spawn` with an argument vector. The host needs no JIT library, raw address or in-process call to `fork`. The new single-threaded `cfjit` process forks once and runs the same named entry logic as the C API in its child.
 
 ```text
-cfjit --worker [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]
+cfjit --worker [--sandbox [--mem=N]] [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]
 ```
 
 Put `--worker` first. Supply the exact export name and return kind, then a **fresh result path** in a private directory and 0–8 signed decimal i64 arguments. An optional leading `+` or `-` is accepted. The worker checks the [IR signature](#returning-plugin-failures-to-the-host) and enables verification. It runs a single native module in an empty context with no host registrations, other modules, persistent state or ordinary CLI flags. It never calls the module's `main`.
 
-Optionally put `--timeout-ms=N` once immediately after `--worker`. Use decimal digits only, 1–2147483647 milliseconds. Omission keeps the blocking wait. Prefix module names beginning with `--` with `./`.
+Put each option at most once before the module path. `--sandbox` selects the restricted mode. Only that mode accepts `--mem=N` (1–4096 MiB). The optional `--timeout-ms=N` controls the deadline. Use decimal digits only, 1–2147483647 milliseconds. Omission keeps the blocking wait. Prefix module names beginning with `--` with `./`.
 
 The monotonic timer starts immediately before fork and covers child loading, verification, code generation, linking and execution. Input file reads and result publication are outside the timer. The worker checks the exact child PID at intervals of up to 1 ms plus scheduling delay. A completion already observed by `wait4` wins. On expiry the worker sends SIGKILL to that child, waits for it and discards the reply. Scheduling and reaping (especially uninterruptible I/O) can delay exit.
 
@@ -50,10 +70,10 @@ For example, with the [test plugin](tests/isolated/plugin.cf) compiled as `plugi
 
 ```text
 cfjit --worker plugin.cir noisy i64 first.result -9223372036854775808
-cfjit --worker --timeout-ms=5000 plugin.cir clear void second.result
+cfjit --worker --sandbox --mem=8 --timeout-ms=5000 plugin.cir clear void second.result
 ```
 
-The first plugin prints `i64 999` to stdout. Its result file contains `i64 -9223372036854775808\n`. The second file contains `void\n`. The final byte in each file is LF. Plugin stdout and stderr remain inherited. Worker diagnostics go to stderr. Drain any redirected pipes while waiting.
+The first plugin prints `i64 999` to stdout. Its result file contains `i64 -9223372036854775808\n`. The second file contains `void\n`. The final byte in each file is LF. Only the native mode allows the plugin to use the inherited standard streams. Worker diagnostics go to stderr. Drain any redirected pipes while waiting.
 
 **Wait for normal exit with status 0 before reading the exact one-line record.** Discard any file on launch failure, signal, timeout, nonzero status or malformed record. Use a unique path per attempt and remove it after use. The worker creates the file exclusively (mode 0600 subject to umask) only after the child returns successfully. An existing path is never overwritten. A late publication failure can occur after plugin side effects, so retrying may repeat them.
 
@@ -62,12 +82,13 @@ The first plugin prints `i64 999` to stdout. Its result file contains `i64 -9223
 | 0 | Result written and closed. The plugin's integer value is in the file. |
 | 11, 12, 13 | Invalid API argument, missing entry or signature mismatch, module load failure, respectively |
 | 14, 15, 16 | Plugin exited without returning (including panic and exit 0), plugin signal, isolation or context failure, respectively |
-| 64 | Invalid command, timeout, return kind, argument count or integer |
+| 18 | Sandbox policy rejected an import or generated code |
+| 64 | Invalid command, mode, limit, return kind, argument count or integer |
 | 66 | Missing, empty or unreadable input |
 | 73 | Result path exists or publication failed |
 | 124 | Execution timed out. The direct child was reaped and the worker published no result. |
 
-The [Linux fork requirements](#returning-plugin-failures-to-the-host) apply inside the worker. Ensure `/proc/self/cmdline` and `/proc/self/exe` are readable and `SIGCHLD` is waitable. **Use trusted plugins.** Fork isolates private memory and crashes. The plugin inherits credentials, environment and open descriptors. It can issue syscalls, access files (including the result directory), use the network, signal the worker or create descendants. Neither verification nor the deadline restricts these powers. Close unnecessary descriptors and use external OS isolation and resource limits for untrusted code. Supervise the entire process tree for cancellation. Killing the worker alone can leave the plugin running, and the worker timeout targets only its direct child.
+The [Linux fork requirements](#returning-plugin-failures-to-the-host) apply inside the worker. Ensure `/proc/self/cmdline` and `/proc/self/exe` are readable and `SIGCHLD` is waitable. **Use trusted plugins.** Fork isolates private memory and crashes. A native plugin inherits credentials, environment and open descriptors. It can issue syscalls, access files (including the result directory), use the network, signal the worker or create descendants. Neither verification nor the deadline restricts these powers. Close unnecessary descriptors and use external OS isolation and resource limits for untrusted code. Supervise the entire process tree for cancellation. Killing the worker alone can leave the plugin running, and the worker timeout targets only its direct child.
 
 Run `tea test -j 1 tests/test_worker.cf` from `coffee/jit` with `coffee2` on PATH. The [test](tests/test_worker.cf) builds the CLI from source and also runs the cross builds when QEMU is available.
 
@@ -103,11 +124,11 @@ After removing bindings, the loader rebuilds the index from live names when the 
 
 `cfjit main.cir --with=lib.cir --with=more.cir` loads the modules of `--with=` first, in order, each able to call what the ones before it define, and then `main.cir`. A module is a `.cir` made by `coffee2 --emit-cir`; it needs no `main`. What it exports are its functions (`c def` keep their exact names); the program that calls one declares it in a `.cfc` (`c def twice(x: int) -> int:`) and imports it with `from lib import twice of c`. A call nothing offers stops the load with the name (`cfjit: the module calls 'twice', which nothing offers`). `--cache` keeps the symbols and imports, so a cached image links against the modules supplied on this run.
 
-Each module has its own copy of the runtime (its own heap): memory one module allocates can be freed in another, but a pointer into a module's data is that module's business. The sandbox (`--sandbox`) still refuses any call outside the module.
+Each module has its own copy of the runtime (its own heap): memory one module allocates can be freed in another, but a pointer into a module's data is that module's business. The named sandbox refuses host imports. Program mode supports explicit host registrations.
 
 ## As a library, for other languages
 
-On Linux, the [packaging script](tools/build-lib.sh) builds `libcfjit.a` and `libcfjit.so` for C hosts and puts `cfjit.o` beside `cfjit.cfc` for Coffee hosts. See [cfjit.h](include/cfjit.h) for the C ABI, status codes and lifetime rules. The ABI uses `int64_t` and pointers. Build C hosts with `-pthread`. The standalone `cfjit.o` uses one coordinating API thread. It supports both [native parallel batches](#native-parallel-batches) and [process jobs](#process-jobs) without linking pthreads. The two `*_worker` calls require the POSIX library.
+On Linux, the [packaging script](tools/build-lib.sh) builds `libcfjit.a` and `libcfjit.so` for C hosts and puts `cfjit.o` beside `cfjit.cfc` for Coffee hosts. See [cfjit.h](include/cfjit.h) for the C ABI, status codes and lifetime rules. The ABI uses `int64_t` and pointers. Build C hosts with `-pthread`. The standalone `cfjit.o` uses one coordinating API thread. It supports both [native parallel batches](#native-parallel-batches) and [process jobs](#process-jobs) without linking pthreads. The two `*_worker` calls and `cfjit_run` require the POSIX library.
 
 From the repository root, build the library and link the [Coffee test host](tests/isolated/format_host.cf). Running this host returns 73 on success.
 
@@ -129,6 +150,7 @@ Only the archive and shared library include the [POSIX mutexes](posix/jit_posix.
 | `cfjit_map_i64(ctx, name, inputs, n, outputs, workers, err, errn)` | map a pure integer export over an array on up to 16 threads |
 | `cfjit_submit_i64v` / `cfjit_submit_void` | fork a snapshot of a loaded entry and return a positive job handle |
 | `cfjit_wait` / `cfjit_cancel` | collect a job or terminate and reap it |
+| `cfjit_run` | [choose a fresh native worker or sandbox](#choose-an-execution-mode) with an explicit mode and limits |
 | `cfjit_run_i64v_worker` / `cfjit_run_void_worker` | [load and call in a separate process](#isolate-failures-from-the-c-api) from a multithreaded host |
 | `cfjit_load(ctx, bytes, n, err, errn)` | loads a `.cir` from memory and returns a positive module handle or a negative code and the reason |
 | `cfjit_call_i64v_isolated(ctx, name, args, argc, out, err, errn)` | calls a loaded entry with 0–8 i64 arguments and an i64 result in a fresh Linux child |
@@ -171,7 +193,7 @@ Direct calls through `cfjit_unsafe_sym` run on the caller's thread and stack. Th
 
 `cfjit_replace` leaves the old module mapped, so the host frees it with `cfjit_unload` when nothing runs in it. Replacement works per module. Calls inside a module are direct, and calls between modules go through slots. Each module has its own heap, so memory allocated in one can be freed in another but the allocators do not share state. A program without `main` that is built as a library gets its module-level initializers from a function named `cf_init` (`embed.cf` calls it on first use).
 
-Data symbols are visible to the host (`cfjit_unsafe_sym`), not shared between modules: the language has no way to say a name is data from elsewhere, so modules share through `c def` accessors. The sandbox still refuses calls outside the module; `docs/explanation/sandbox-design.md` has the design for host calls from it.
+Data symbols are visible to the host (`cfjit_unsafe_sym`), not shared between modules: the language has no way to say a name is data from elsewhere, so modules share through `c def` accessors. See the [host call design](../../docs/explanation/jit-design.md#沙箱里的宿主调用) for sandboxed programs.
 
 Unloading a module's data separately and loaders for systems other than Linux remain open.
 

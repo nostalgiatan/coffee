@@ -142,13 +142,13 @@ Linux 单线程宿主可按名[隔离调用](../../coffee/jit/ISOLATION.md)。�
 | 调用已加载的导出 | `cfjit_call_i64v_isolated` | `cfjit_call_void_isolated` |
 | 在子进程加载并调用新导出 | `cfjit_run_i64v_isolated` | `cfjit_run_void_isolated` |
 
-单线程父进程还可以通过 [submit、wait 和 cancel](../../coffee/jit/src/jobs.cf) 管理已加载入口的快照任务。父进程替换和卸载不影响子进程，等待时可以指定超时。多线程宿主可通过 `cfjit_run_i64v_worker`、`cfjit_run_void_worker` 或命令行启动[独立 worker](../../coffee/jit/README.md#calling-an-export-from-a-multithreaded-host)，一次调用一个模块的指定入口。
+单线程父进程还可以通过 [submit、wait 和 cancel](../../coffee/jit/src/jobs.cf) 管理已加载入口的快照任务。父进程替换和卸载不影响子进程，等待时可以指定超时。多线程宿主可以用 `cfjit_run` 选择 `CFJIT_WORKER` 或 `CFJIT_SANDBOX`。也可以从命令行启动[独立 worker](../../coffee/jit/README.md#calling-an-export-from-a-multithreaded-host)，一次调用一个模块的指定入口。
 
 ```text
-cfjit --worker [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]
+cfjit --worker [--sandbox [--mem=N]] [--timeout-ms=N] MODULE.cir ENTRY i64|void RESULT [ARG ...]
 ```
 
-传入 0–8 个十进制有符号 i64 参数。`RESULT` 必须是私有目录中尚不存在的路径，只在正常退出且状态为 0 时读取结果文件。可选超时为 1–2147483647 毫秒，省略时持续等待。超时返回 124，worker 只终止并回收直接子进程，不发布结果。两种隔离调用都继承宿主权限。
+传入 0–8 个十进制有符号 i64 参数。`RESULT` 必须是私有目录中尚不存在的路径，只在正常退出且状态为 0 时读取结果文件。可选超时为 1–2147483647 毫秒，省略时持续等待。超时返回 124，worker 只终止并回收直接子进程，不发布结果。普通进程继承宿主权限。沙盒按名调用禁用访客标准流，拒绝宿主导入。该模式将策略拒绝报告为 -8，命令行退出码为 18。沙盒调用的 `--mem=N` 只限制访客堆。
 
 底层 FFI 可用 `cfjit_unsafe_sym` 取裸地址。宿主需自行核对签名，且必须在卸载模块或释放上下文前停止使用模块地址。直接调用可能终止宿主进程。
 

@@ -67,6 +67,10 @@ def main() -> int:
     m += expect(21, sh("coffee2 ../../../tests/isolated/map.cf -I lib -j 1 --verify --static --no-cc -o map && timeout 30 ./map"), 73)
     let wrap = "-Wl,--wrap=pthread_create,--wrap=pthread_join"
     m += expect(22, sh(f"{cc} ../../../tests/embed_map.c lib/libcfjit.a {wrap} -o embed_map && ./embed_map emz.cir ema1.cir"), 0)
+    m += expect(23, sh("coffee2 ../../../tests/isolated/sample.cf -j 1 --emit-cir -o sample.cir"), 0)
+    let modes = "./cfjit sample.cir plugin.cir ema1.cir"
+    m += expect(24, sh(f"{cc} ../../../tests/embed_modes.c lib/libcfjit.a -o modes && ./modes {modes}"), 0)
+    m += expect(25, sh(f"{cc} ../../../tests/embed_modes.c -Llib -lcfjit -o modes_dyn && LD_LIBRARY_PATH=lib ./modes_dyn {modes}"), 0)
     # the shared library from Python (ctypes), the host function a Python callback; skipped without python3
     if sh("command -v python3 > /dev/null") == 0:
         m = m + expect(10, sh("python3 ../../../tests/embed_test.py lib/libcfjit.so ema1.cir emb.cir > em.out 2>&1"), 0)
