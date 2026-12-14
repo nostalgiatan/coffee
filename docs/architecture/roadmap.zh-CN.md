@@ -6,7 +6,7 @@
 
 ## 产品阶段与编译器的关系
 
-[Win64 宿主预览](../../coffee/platform/windows/README.zh-CN.md)已接通内置 PE 链接、Tea 锁文件、构建与串行测试、LSP 补全、Winsock 2 和独立 worker。Wine 下验证了自编译 COFF、C 与 Coffee 宿主、插件退出、崩溃和超时。下一步在 Windows 真机运行 `smoke.cmd`，验证路径、文件替换和进程回收，独立评估沙盒权限。
+[Win64 宿主预览](../../coffee/platform/windows/README.zh-CN.md)已接通内置 PE 链接、Tea 锁文件、构建与串行测试、LSP 补全、Winsock 2 和独立 worker。Wine 下验证了自编译 COFF、C 与 Coffee 宿主、插件退出、崩溃和超时。[v0.10.0](https://github.com/nostalgiatan/coffee/actions/runs/49186196182) 已在 Windows 原生运行器通过 `smoke.cmd`。后续继续验证路径、文件替换和进程回收，独立评估沙盒权限。
 
 [第二阶段 JIT 与第三阶段生态](jit-ecosystem.md)描述应用场景、API 边界和交付条件。下文的优先级表仅用于安排编译器内部工作。产品线已验证同实例共享调用、静态宿主的原生线程批处理、进程快照任务和多线程宿主的隔离入口。普通进程和沙盒已共用按名调用、入口依赖分析和结果协议。第三阶段已跑通从 `tea init` 到锁定本地依赖、编译检查、格式化、并发测试和离线复建。现在也能用 [Tea](../reference/tea.zh-CN.md#版本与离线更新) 分发源码包、校验本地版本和更新依赖，用 [cflsp](../../coffee/lsp/README.zh-CN.md) 检查未保存的入口和导入模块。[cfquery](../../apps/cfquery/README.md) 支持流式 JSONL 查询。[cfserver](../../apps/cfserver/README.zh-CN.md) 提供本机 HTTP 服务。Linux 和 Windows Tea 均可用 `tea pack --deps` 打包本地源码依赖并在 `tea unpack` 后复建。
 

@@ -168,7 +168,7 @@ EOF
 - Modify: `src/compiler/pipeline.rs` (replace dead extra `CompilationResult` fields with a **move** of the live `CompilerFrontend::compile` body)
 - Modify: `src/compiler/session.rs` if frontend state must live on `Session`
 - Delete: `src/compiler/statistics.rs` if still unused (duplicate of `CompilationStatistics` in `compiler.rs`)
-- Modify: `CLAUDE.md` — one pipeline, two drivers
+- Modify: `DEVELOPMENT.md` — one pipeline, two drivers
 
 **Interfaces:**
 - Produces:
@@ -449,10 +449,10 @@ EOF
 
 ---
 
-### Task 9: Full regression + CLAUDE.md
+### Task 9: Full regression + DEVELOPMENT.md
 
 **Files:**
-- Modify: `CLAUDE.md` (one pipeline; codegen from AST; string path gone)
+- Modify: `DEVELOPMENT.md` (one pipeline; codegen from AST; string path gone)
 - Test: entire `cargo test`
 
 - [ ] **Step 1:**
@@ -463,7 +463,7 @@ flock .superpowers/sdd/cargo.lock cargo test
 
 Expected: all non-ignored tests PASS. Record any new ignore with a one-line reason in the test file.
 
-- [ ] **Step 2: Update `CLAUDE.md` architecture bullets** so they match the tree.
+- [ ] **Step 2: Update `DEVELOPMENT.md` architecture bullets** so they match the tree.
 
 - [ ] **Step 3: Stop.** Do not start memory-keyword work. Next spec: memory contract (assignment error, no user malloc, auto-rm values).
 

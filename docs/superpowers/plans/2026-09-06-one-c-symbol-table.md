@@ -27,7 +27,7 @@
 | Delete | `src/semantic/c_builtins.rs`, `src/semantic/mod.rs` mod line |
 | Codegen | `src/backend/functions/declare.rs`, `mod.rs`, `expr/literal.rs`, `expr/binary.rs` |
 | Tests | `tests/cfc_table_tests.rs` (or extend imports tests) |
-| Docs | CLAUDE.md one line: libc/libm signatures are bundled `.cfc` |
+| Docs | DEVELOPMENT.md one line: libc/libm signatures are bundled `.cfc` |
 
 ---
 
@@ -68,7 +68,7 @@ fn main() => int:
 
 - [ ] **Step 8:** `flock … cargo test --offline --test cfc_table_tests --test imports_tests -- --test-threads=1` and a broader `cargo test --offline -- --test-threads=1` if time (must not skip if C tests fail).
 
-- [ ] **Step 9:** CLAUDE.md: libc/libm from `library/cfc/*.cfc`, one session table.
+- [ ] **Step 9:** DEVELOPMENT.md: libc/libm from `library/cfc/*.cfc`, one session table.
 
 ---
 

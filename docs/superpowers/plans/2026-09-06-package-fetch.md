@@ -27,7 +27,7 @@
 | Wire | `src/compiler.rs` (`pub mod pkg`), `src/compiler/builder.rs`, `src/main.rs` |
 | Crates | `Cargo.toml` / `Cargo.lock`: `ureq`, `tar`, `flate2` |
 | Tests | `tests/pkg_fetch_tests.rs`, `tests/common/mod.rs` if helpers help |
-| Docs | `docs/en/README.md`, `docs/zh/README.md`, `docs/en/compiler.md`, `docs/zh/compiler.md`, `coffee init` template, `CLAUDE.md` one bullet, `print_usage` |
+| Docs | `docs/en/README.md`, `docs/zh/README.md`, `docs/en/compiler.md`, `docs/zh/compiler.md`, `coffee init` template, `DEVELOPMENT.md` one bullet, `print_usage` |
 
 ---
 
@@ -210,7 +210,7 @@ Helper sources must typecheck (libc printf ok). Prefer `--emit-llvm` or object c
 
 ### Task 8: Docs
 
-Update package sections in `docs/en/README.md`, `docs/zh/README.md`, `docs/en/compiler.md`, `docs/zh/compiler.md` (and `IFLOW.md` if it shows `packages = "1.0"`). One CLAUDE.md bullet: packages are path XOR url+hash; `coffee fetch`; cache `COFFEE_CACHE`.
+Update package sections in `docs/en/README.md`, `docs/zh/README.md`, `docs/en/compiler.md`, `docs/zh/compiler.md` (and `IFLOW.md` if it shows `packages = "1.0"`). One DEVELOPMENT.md bullet: packages are path XOR url+hash; `coffee fetch`; cache `COFFEE_CACHE`.
 
 Do not claim 1.0 or that std is a package.
 

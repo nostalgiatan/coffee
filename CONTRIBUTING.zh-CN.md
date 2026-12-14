@@ -18,7 +18,7 @@ coffee/driver/tools/build-from-seed.sh "$W"
 
 根据改动选择对应的包和测试。省略测试文件名可以运行该包的全部测试。核对选中的用例数量，为新增行为提供最小回归用例和预期结果。用 `tea fmt --check path/to/file.cf` 检查改过的 Coffee 文件。
 
-- [编译器结构和测试依赖](CLAUDE.md)介绍各阶段的入口。
+- [编译器结构和测试依赖](DEVELOPMENT.md)介绍各阶段的入口。
 - [自举说明](docs/how-to/build-the-compiler.zh-CN.md)介绍种子更新流程。保持上一版种子仍可编译新源码。
 - [性能复现](docs/explanation/performance.md#reproduce-the-bootstrap)说明如何测量编译时间和对比生成的二进制。
 - [Windows 指南](docs/reference/windows-backend.zh-CN.md)说明工具包构建与 Wine 验证方式。请注明实际测试环境。

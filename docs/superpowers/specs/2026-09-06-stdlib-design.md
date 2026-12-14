@@ -149,7 +149,7 @@ Single-file mode (`no coffee.toml`): still prepend the same std import root so `
 
 ## Docs
 
-Short: `SYNTAX.md` (std section), `docs/en|zh/README.md`, `CLAUDE.md` one bullet, `print_usage`. Do not claim Rust `core`/`alloc` crates.
+Short: `SYNTAX.md` (std section), `docs/en|zh/README.md`, `DEVELOPMENT.md` one bullet, `print_usage`. Do not claim Rust `core`/`alloc` crates.
 
 ## Constraints
 

@@ -33,7 +33,7 @@
 | **codegen-fn** | `src/backend/functions.rs`, `classes.rs` | 调用、类 |
 | **tests-parity** | `tests/frontend_parity_tests.rs`, `tests/common/mod.rs` | 单文件 vs 工程 |
 | **tests-lang** | `tests/*_tests.rs` 其余 | 语言行为 |
-| **docs** | `docs/**`, `CLAUDE.md`, `SYNTAX.md`, `IFLOW.md` | 文档 |
+| **docs** | `docs/**`, `DEVELOPMENT.md`, `SYNTAX.md`, `IFLOW.md` | 文档 |
 
 互斥：`codegen-coord` 与 `codegen-match` 在 **match 未拆出之前不能并行**（都写 `codegen.rs`）。Task 7 结束前不要再派任何 `codegen-*`。
 

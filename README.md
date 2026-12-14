@@ -437,7 +437,7 @@ and the [validation record](docs/architecture/validation.md).
 ## Current limitations
 
 - [LoongArch64, PPC64LE and MIPS64EL](docs/architecture/targets.md) support static scalar programs and a limited set of relocatable objects. Cross-object tests cover only calls between Coffee functions with fixed arity and 64-bit integer arguments and results.
-- The Windows preview has been tested under Wine. Native Windows testing is still pending. The built-in PE linker supports one Coffee COFF object and selected imports from system libraries and `cfjit.dll`. Incremental builds, dependency updates, sandboxing and the static runtime remain Linux-only. MinGW-w64 can also package precompiled functions as a [DLL or static library](coffee/ir/tools/winembed/README.md).
+- The Windows preview passed [native Windows SDK smoke tests](https://github.com/nostalgiatan/coffee/actions/runs/49186196182) on GitHub Actions and additional tests under Wine. The built-in PE linker supports one Coffee COFF object and selected imports from system libraries and `cfjit.dll`. Incremental builds, dependency updates, sandboxing and the static runtime remain Linux-only. MinGW-w64 can also package precompiled functions as a [DLL or static library](coffee/ir/tools/winembed/README.md).
 - macOS is unsupported.
 - Dependencies must be local. Configure search paths with `-I` or `coffee.toml`. Interfaces use static dispatch, and anonymous functions cannot capture local variables. See [Project status](docs/explanation/status.md).
 

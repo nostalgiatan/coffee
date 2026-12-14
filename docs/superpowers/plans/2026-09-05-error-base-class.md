@@ -23,7 +23,7 @@
 | --- | --- |
 | Types | `src/types/registry.rs`, `src/types/checker/stmt.rs`, `src/types/checker/tests.rs`, `tests/type_check_tests.rs` |
 | Language tests | `tests/error_handling_tests.rs`, `tests/functions_tests.rs` (only if it defines error classes), `tests/mir_cfg_tests.rs`, `tests/memory_tests.rs` |
-| Docs | `SYNTAX.md`, `docs/en/parser.md`, `docs/zh/parser.md`, `docs/superpowers/specs/2026-09-05-error-listener.md`, `CLAUDE.md` if it mentions suffix |
+| Docs | `SYNTAX.md`, `docs/en/parser.md`, `docs/zh/parser.md`, `docs/superpowers/specs/2026-09-05-error-listener.md`, `DEVELOPMENT.md` if it mentions suffix |
 
 ---
 
@@ -52,4 +52,4 @@
 - [ ] SYNTAX raise / Error: inherit `of Error`, extra fields allowed, no suffix rule. Example `class DivisionByZero of Error`.
 - [ ] Parser docs en/zh if they mention `*Error` suffix or `#error_handler` dummy.
 - [ ] Append a line to error-listener spec pointing at the base-class spec.
-- [ ] CLAUDE.md borrow/memory bullets: raiseable = subtype of `Error`, not name suffix.
+- [ ] DEVELOPMENT.md borrow/memory bullets: raiseable = subtype of `Error`, not name suffix.

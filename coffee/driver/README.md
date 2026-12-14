@@ -27,7 +27,7 @@ seed on AArch64. Add `--refresh` only to replace outdated committed seeds.
 
 Build the [corpus checker](tools/corpus.md), [C declaration generator](../sema/README.md)
 and [cross-target runner](../ir/tools/cross_cases.md) separately. The
-[repository workflow](../../CLAUDE.md) places all three in the same work directory.
+[repository workflow](../../DEVELOPMENT.md) places all three in the same work directory.
 
 ## Compile a program
 

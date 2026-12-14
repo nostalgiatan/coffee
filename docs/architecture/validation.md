@@ -8,6 +8,21 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Release and stress coverage · 2026-12-14
+
+The [v0.10.0 release](https://github.com/nostalgiatan/coffee/actions/runs/49186196182)
+passed the Linux suite, cross checks and native AArch64 bootstrap. The
+packaging job verified all five archive digests and ran the extracted
+Linux x86-64, AArch64 and RV64 compilers. A Windows runner extracted the
+same SDK ZIP and ran `smoke.cmd`, including AOT, JIT and two embedding hosts.
+The release published five packages and their five SHA-256 files.
+
+For the following [CI additions](../../DEVELOPMENT.md#platform-checks-and-stress-tests),
+local x86-64 Linux checks covered 4,096 loopback requests, 1,000,000 hot
+JIT calls and 1,000 cycles each of unload, replace, rollback and close.
+Native Windows offline packaging, junction rejection and network load
+are separate from the original v0.10.0 smoke test.
+
 ## Concurrent I/O, offline builds and editor snapshots · 2026-12-14
 
 This round started at `c6c7000`. Windows results below use the x86-64 SDK under

@@ -1,6 +1,6 @@
 # MIR without leftover Match/ForIn — 2026-09-06
 
-Architecture docs (`CLAUDE.md`, `IFLOW.md`, `docs/{en,zh}/compiler.md`) state this contract. Enum variants `MirStmt::Match` / `ForIn` may still exist in Rust until nothing constructs them (other agents).
+Architecture docs (`DEVELOPMENT.md`, `IFLOW.md`, `docs/{en,zh}/compiler.md`) state this contract. Enum variants `MirStmt::Match` / `ForIn` may still exist in Rust until nothing constructs them (other agents).
 
 ## Locked
 

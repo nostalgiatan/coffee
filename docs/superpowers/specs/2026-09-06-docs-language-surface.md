@@ -52,7 +52,7 @@ Keep bilingual parity. Root [README.md](../../README.md): **0.3.6**, experimenta
 
 `SYNTAX.md`: packages, std (`use print in std`, `sys` `of c`, `IntBuf`), last-use, `buf`, Coffee `[T]` fat pointer vs `c fn`.
 
-`CLAUDE.md`: fetch, std, PackageDep, `last_use.rs`, `ty.rs`, mono, composite drop, deep clone, `buf`. Version **0.3.6**.
+`DEVELOPMENT.md`: fetch, std, PackageDep, `last_use.rs`, `ty.rs`, mono, composite drop, deep clone, `buf`. Version **0.3.6**.
 
 `docs/en` + `docs/zh`: README, compiler (toml + std), types (`last_use.rs`, `buf`, slice ABI), parser, runtime (official std is Coffee, not a Rust crate), backend drop/clone.
 

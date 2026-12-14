@@ -66,6 +66,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: packages
@@ -76,10 +77,8 @@ jobs:
           $want = (Get-Content "$name.zip.sha256").Split(' ')[0]
           if ((Get-FileHash "$name.zip").Hash -ne $want) { throw "SHA-256 mismatch" }
           Expand-Archive "$name.zip" -DestinationPath .
-          Set-Location $name
-          if (!(Test-Path LICENSE) -or !(Test-Path NOTICE)) { throw "Missing notices" }
-          .\smoke.cmd
-          if ($LASTEXITCODE) { throw "SDK smoke failed" }
+          if (!(Test-Path "$name/LICENSE") -or !(Test-Path "$name/NOTICE")) { throw "Missing notices" }
+          ./coffee/platform/windows/tests/native.ps1 -Kit $name -Waves 128
 
   publish:
     needs: windows

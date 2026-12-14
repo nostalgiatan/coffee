@@ -1,0 +1,59 @@
+# Exercise a local cfserver in bounded waves. Keep all requests incomplete
+# until every socket is open, then finish and verify them in reverse order.
+from std import println, eprintln
+from std.args import read_args
+from std.net import TcpStream
+from std.numbers import parse_int
+from std.strings import bytes_equal, StringBuilder
+from std.time import monotonic_ns
+
+let width = 32
+
+def wave(port: int, batch: int) -> void raises Error:
+    let peers = new_buf(TcpStream, width)
+    for i in 0..width:
+        peers[i] = TcpStream(fd=-1)
+    for i in 0..width:
+        peers[i] = TcpStream.connect("127.0.0.1", port)?
+        peers[i].set_timeout(5000)?
+        let body = f"wave-{batch}-client-{i}"
+        let prefix = f"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: {len(body) + 1}\r\n\r\n{body}"
+        peers[i].write_all(&prefix)?
+    for j in 0..width:
+        let i = width - 1 - j
+        peers[i].write_all("!")?
+        let body = f"wave-{batch}-client-{i}!"
+        let want = f"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n{body}"
+        let got = StringBuilder.new()
+        while got.length() <= len(want):
+            let part = peers[i].read(512)?
+            if len(part) == 0:
+                break
+            got.append(&part)
+        peers[i].close()
+        if not bytes_equal(&want, &got.build()):
+            raise Error(2, f"unexpected HTTP response in wave {batch} for client {i}")
+
+def failed(err: Error) -> int:
+    eprintln(err.note)
+    return 1
+
+@catch(failed)
+def main() -> int:
+    let args = read_args()
+    let port = 0
+    let waves = 0
+    if args.length() != 3 or not parse_int(&args.get(1), &mut port) or not parse_int(&args.get(2), &mut waves) or waves < 1 or waves > 128:
+        eprintln("usage: stress PORT WAVES (1 to 128)")
+        return 64
+    let start = monotonic_ns()
+    let slowest = 0
+    for i in 0..waves:
+        let before = monotonic_ns()
+        wave(port, i)
+        let elapsed = monotonic_ns() - before
+        if elapsed > slowest:
+            slowest = elapsed
+    let total = monotonic_ns() - start
+    println(f"requests={waves * width} concurrency={width} total_us={total // 1000} slowest_wave_us={slowest // 1000}")
+    return 0

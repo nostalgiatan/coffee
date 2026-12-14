@@ -213,5 +213,7 @@ To modify and rebuild the C example with MinGW-w64, run
 ## Validation scope
 
 Earlier runs under Wine on Linux exercised the Windows x86-64 compiler, Tea,
-language server, standalone runner and embedding library. Native Windows,
-MSVC, structured exception handling and debugger stack traces remain unverified.
+language server, standalone runner and embedding library. The v0.10.0 ZIP passed
+[smoke.cmd on a native Windows runner](https://github.com/nostalgiatan/coffee/actions/runs/49186196182),
+including both embedding hosts. MSVC, structured exception handling and
+debugger stack traces remain unverified.

@@ -33,7 +33,7 @@ apps/cfserver/tools/concurrent.sh target/win64-tests wine target/win64/cfserver.
 - **独立执行**　`cfjit.exe hello.cir` 在当前进程运行无参 `main`。它从系统目录加载 MSVCRT，按允许列表注册函数，拒绝未知导入。Linux 和 Windows 使用不同的 [CIR 标志](ir-object.md)。
 - **子进程执行**　`cfjit.exe --worker --timeout-ms=5000 plugin.cir price i64 price.txt 3 250` 启动单次子进程，成功后创建结果文件。可以区分退出、崩溃和超时，仅用于可信模块，不限制文件和网络访问。
 - **嵌入执行**　`cfjit.dll` 只接受宿主显式注册的外部符号。通过 [C 接口](../../coffee/jit/include/cfjit.h)或随包生成的 `cfjit.cfc` 调用。仅支持可信代码，模块出错可终止宿主。不导出 Linux 进程快照、worker 或沙盒接口。
-- **验收范围**　[实测记录](../architecture/validation.md)覆盖 Wine 下从源码到运行、两种宿主、中文路径和编译器自编译的 COFF 对照。尚未在 Windows 真机验证。
+- **验收范围**　[实测记录](../architecture/validation.md)覆盖 Wine 下从源码到运行、两种宿主、中文路径和编译器自编译的 COFF 对照。[v0.10.0 发布流程](https://github.com/nostalgiatan/coffee/actions/runs/49186196182)在 Windows 原生运行器解压 SDK 并通过了 `smoke.cmd`。
 
 ### 非阻塞 TCP 与本地 HTTP 服务
 
@@ -91,7 +91,7 @@ bash coffee/ir/tools/winembed/build.sh windows target/win64
 | COFF 与交叉链接 | MinGW 成功链接。运行器在启动 Wine 前检查 MZ、PE 签名、AMD64 机器号和 PE32+ 魔数。 |
 | Wine 专项 | `ir/tools/winabi/pe.cf` 在 `-O0` 和 `-O2` 下均返回 73，输出严格等于 `win64 1.25 -7 3.50 9.75 12345678901`，无换行。 |
 | Wine 兼容性 | `compat/tests` 的 191 个字面量 `exits` 全部通过。逐个检查退出码低 8 位和合并的标准输出、错误输出。两例未捕获错误均返回 1 并写出 `[E1]: Error` 和 CRLF。 |
-| Windows 真机 | 未验证。Wine 结果不能说明原生 Windows 的栈保护、异常展开或调试器行为。 |
+| Windows 真机 | 工具包自检通过，栈保护、异常展开和调试器行为尚未核实。 |
 
 专项覆盖七个混合参数、两种浮点宽度、奇数个栈参数、隐藏返回指针、栈上传入元组、递归大帧、MSVCRT 变参和 64 位整数。它还检查了字符串拼接、正常返回和抛错时的析构次序（21、2143）、错误码和动态错误消息。析构次序只能证明这些回调按预期执行，未做堆泄漏检测。`-O0` 的 `big` 反汇编中每帧有 27 次逐页探测，`-O2` 优化掉了大元组。
 

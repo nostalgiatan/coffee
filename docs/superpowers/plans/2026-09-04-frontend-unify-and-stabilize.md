@@ -43,7 +43,7 @@ Locked language decisions for the **next** plan, recorded so they are not lost:
 | `src/parser/expr.rs.backup` | Delete. |
 | `tests/frontend_parity_tests.rs` | New: single-file vs project mode both compile the same program. |
 | `tests/pattern_matching_tests.rs` | Existing failing match cases become the match-terminator regression suite. |
-| `CLAUDE.md` | Correct the “two live frontends” description. |
+| `DEVELOPMENT.md` | Correct the “two live frontends” description. |
 
 ---
 
@@ -186,7 +186,7 @@ EOF
 - Modify: `src/compiler/session.rs` (Frontend should construct `Session` and pass it in)
 - Modify: `src/compiler/builder.rs` (keep `CompilerFrontend::new()` per thread; comments only if needed)
 - Delete usage of duplicate `CompilationStatistics` in `src/compiler/statistics.rs` — **delete the file** and do not `mod` it
-- Modify: `CLAUDE.md` architecture paragraph (two frontends → one pipeline, two *callers*)
+- Modify: `DEVELOPMENT.md` architecture paragraph (two frontends → one pipeline, two *callers*)
 
 **Interfaces:**
 - Consumes: existing `CompilerFrontend` fields (`analyzer`, `type_checker`, `emitter`, `config`, import cache, `c_imports`, `cfc_symbols`)
@@ -256,7 +256,7 @@ Search `src/compiler.rs` for `eprintln!("DEBUG: compile_source` — those loops 
 
 Confirm nothing `mod statistics`. Then `rm src/compiler/statistics.rs`.
 
-- [ ] **Step 5: Update `CLAUDE.md`**
+- [ ] **Step 5: Update `DEVELOPMENT.md`**
 
 Replace the “two parallel frontend implementations” paragraph with: single-file and project both call `CompilerFrontend`, which delegates to `CompilationPipeline`; project mode additionally scans `src/`, graphs deps, and rayon-compiles modules.
 
@@ -273,7 +273,7 @@ Expected: same pass/fail as before this task except compile errors you introduce
 - [ ] **Step 7: Commit (only if user asked)**
 
 ```bash
-git add src/compiler.rs src/compiler/pipeline.rs src/compiler/session.rs src/compiler/builder.rs CLAUDE.md
+git add src/compiler.rs src/compiler/pipeline.rs src/compiler/session.rs src/compiler/builder.rs DEVELOPMENT.md
 git add -u src/compiler/statistics.rs
 git commit -m "$(cat <<'EOF'
 refactor: run single-file and project compiles through one pipeline
@@ -545,7 +545,7 @@ EOF
 
 **Files:**
 - Modify: `docs/zh/README.md`, `docs/en/README.md`, `IFLOW.md` (version `0.2.0` → `0.2.1` to match `Cargo.toml`)
-- Modify: `CLAUDE.md` if Task 2 missed any dual-frontend sentence
+- Modify: `DEVELOPMENT.md` if Task 2 missed any dual-frontend sentence
 
 - [ ] **Step 1: Replace stale version strings**
 

@@ -27,7 +27,7 @@ to run that package's tests. Check the number of selected tests. For new
 behavior, include a small regression case and show what should happen.
 Run `tea fmt --check path/to/file.cf` on changed Coffee sources.
 
-- [Compiler map and test dependencies](CLAUDE.md) explains where to start.
+- [Compiler map and test dependencies](DEVELOPMENT.md) explains where to start.
 - [Bootstrap instructions](docs/how-to/build-the-compiler.md) cover intentional
   seed updates. Keep the previous seed able to compile the new source.
 - [Measurements](docs/explanation/performance.md#reproduce-the-bootstrap)

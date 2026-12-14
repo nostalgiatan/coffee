@@ -79,6 +79,37 @@ Some [IR](coffee/ir/README.md) and [compatibility](coffee/compat/README.md)
 tests use Clang and AddressSanitizer. See [CI](.github/workflows/ci.yml) for
 the stage list, standard library tests, differential checks and seed checks.
 
+## Platform checks and stress tests
+
+[CI](.github/workflows/ci.yml) runs on master and pull requests. The Linux
+x86-64 and AArch64 runners check the native bootstrap and JIT, then send
+16 waves of 32 requests to a private loopback server. Windows builds the
+same [Coffee client](apps/cfserver/tools/stress.cf) with the SDK under test.
+Each wave keeps all requests open and checks the complete responses in
+reverse order. Tests fail on wrong bytes, timeouts and unexpected exits.
+Timings are diagnostic because runner load varies.
+
+Use **Run workflow** on the [CI page](https://github.com/nostalgiatan/coffee/actions/workflows/ci.yml)
+for 128 waves per platform, ten times the Linux x86-64 embedding cycles and
+a separate compiler timing run. To reproduce the extended checks on Linux
+x86-64, start from the bootstrap environment above.
+
+```bash
+apps/cfserver/tools/stress.sh "$W" 128
+coffee/jit/tools/bench-native.sh "$W"
+coffee/jit/tools/bench-embed.sh "$W" 100
+coffee/driver/tools/measure-bootstrap.sh
+```
+
+The [Windows tests](coffee/platform/windows/tests/native.ps1) also exercise
+both embedding examples, offline packaging, directory junctions, a locked
+build and nonblocking sockets. Run them from a checkout with an unused
+extracted SDK in PowerShell. The tests write new projects under the SDK.
+
+```powershell
+./coffee/platform/windows/tests/native.ps1 -Kit ./coffee-v0.10.0-windows-x86_64 -Waves 128
+```
+
 ## Compiler map
 
 - [driver](coffee/driver/README.md) expands and binds modules before parsing.

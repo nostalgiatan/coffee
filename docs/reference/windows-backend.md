@@ -74,8 +74,9 @@ apps/cfserver/tools/concurrent.sh target/win64-tests wine target/win64/cfserver.
   exports no Linux process snapshot, worker or sandbox API.
 - **Validation.** The [validation record](../architecture/validation.md)
   covers earlier Wine runs from source to execution, both hosts, Chinese
-  paths and a comparison of self-compiled COFF objects. Native Windows
-  remains unverified.
+  paths and a comparison of self-compiled COFF objects. The v0.10.0
+  [release run](https://github.com/nostalgiatan/coffee/actions/runs/49186196182) also ran
+  the extracted SDK's `smoke.cmd` on native Windows.
 
 <a id="非阻塞-tcp-与本地-http-服务"></a>
 
@@ -195,7 +196,7 @@ The following runs on 2026-12-13 used Wine 10.0.
 | COFF and cross-linking | MinGW linked successfully. The runner checked MZ, the PE signature, AMD64 machine type and PE32+ magic before starting Wine. |
 | Focused Wine cases | `ir/tools/winabi/pe.cf` returned 73 at `-O0` and `-O2` and printed exactly `win64 1.25 -7 3.50 9.75 12345678901` without a newline. |
 | Compatibility under Wine | All 191 literal `exits` cases in `compat/tests` passed checks of the low eight exit bits and combined standard output and error. Two uncaught errors returned 1 and wrote `[E1]: Error` followed by CRLF. |
-| Native Windows | Untested. Wine does not establish native stack protection, unwinding or debugger behavior. |
+| Native Windows | SDK smoke passed. Native stack protection, unwinding and debugger behavior remain unverified. |
 
 The focused test covers seven mixed arguments, both floating-point widths,
 an odd stack argument count, a hidden result pointer, a tuple on the stack,

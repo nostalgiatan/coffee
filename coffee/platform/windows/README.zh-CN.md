@@ -106,4 +106,4 @@ C 或 C++ 宿主包含 `cfjit.h`。Coffee 宿主使用 `cfjit.cfc`。Coffee 可�
 
 ## 验证范围
 
-以往在 Linux 的 Wine 环境验证过 Windows x86-64 的编译器、Tea、语言服务器、独立运行器和嵌入库。尚未验证 Windows 真机、MSVC、SEH 或调试器回溯。
+以往在 Linux 的 Wine 环境验证过 Windows x86-64 的编译器、Tea、语言服务器、独立运行器和嵌入库。v0.10.0 的 ZIP 已在 [Windows 原生运行器](https://github.com/nostalgiatan/coffee/actions/runs/49186196182)通过 `smoke.cmd`，覆盖两种嵌入宿主。MSVC、SEH 和调试器回溯仍未验证。

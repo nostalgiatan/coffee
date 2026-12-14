@@ -17,9 +17,9 @@ baseline and measurement method with the results.
 The [Win64 host preview](../../coffee/platform/windows/README.md) includes
 built-in PE linking, Tea lockfiles, builds and serial tests, LSP completion,
 Winsock 2 and a standalone worker. Tests under Wine covered self-compilation
-to COFF, C and Coffee hosts, and plugins that exit, crash or time out. Next,
-run `smoke.cmd` on a physical Windows machine to check paths, file replacement
-and process cleanup. Evaluate sandbox permissions separately.
+to COFF, C and Coffee hosts, and plugins that exit, crash or time out. The [v0.10.0 release](https://github.com/nostalgiatan/coffee/actions/runs/49186196182) ran
+`smoke.cmd` on a Windows runner. Extend native coverage to paths, file
+replacement and process cleanup. Evaluate sandbox permissions separately.
 
 The [JIT and ecosystem roadmap](jit-ecosystem.md) describes use cases, API
 boundaries and delivery criteria for the second and third phases. The

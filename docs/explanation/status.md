@@ -10,11 +10,11 @@
 |---|---|
 | Linux x86-64、aarch64、riscv64(含 rva22、rva23) | 编译器、链接器、JIT、沙盒都有。aarch64 和 riscv64 **只在 qemu-user 下测过**,没有在真机上跑过;riscv64 的向量扩展(RVV)在真硬件上的行为未验证 |
 | [实验性 Linux 目标](../architecture/targets.md) | `loongarch64-linux`、`ppc64le-linux`、`mips64el-linux` 支持整数运算、分支、循环、模块内直接调用与递归。默认直接生成静态 `ET_EXEC`，`--emit-obj` 可生成[受限标量对象](../architecture/scalar-objects.md)（`ET_REL`）。未接入 Coffee 链接器、运行时、JIT 或沙盒，未验证真机与自举 |
-| [Windows x86-64](../reference/windows-backend.md) | [原生预览](../../coffee/platform/windows/README.md)提供内置 PE 链接、Tea、LSP、独立 JIT、worker 和可信嵌入 DLL。Wine 下验证 COFF 自编译、Tea 离线打包、解包、锁定与测试、LSP 实例补全、[cfserver](../../apps/cfserver/README.md) 32 连接并发回环服务、[cfquery](../../apps/cfquery/README.md) 和 C、Coffee 宿主。MinGW-w64 可链接[预编译库](../../coffee/ir/tools/winembed/README.md)。未验证真机，无异常展开、静态运行时、增量构建或沙盒 |
+| [Windows x86-64](../reference/windows-backend.md) | [原生预览](../../coffee/platform/windows/README.md)提供内置 PE 链接、Tea、LSP、独立 JIT、worker 和可信嵌入 DLL。Wine 下验证 COFF 自编译、Tea 离线打包、解包、锁定与测试、LSP 实例补全、[cfserver](../../apps/cfserver/README.md) 32 连接并发回环服务、[cfquery](../../apps/cfquery/README.md) 和 C、Coffee 宿主。MinGW-w64 可链接[预编译库](../../coffee/ir/tools/winembed/README.md)。[原生 Windows 自检](https://github.com/nostalgiatan/coffee/actions/runs/49186196182)已通过，无异常展开、静态运行时、增量构建或沙盒 |
 | macOS、iOS、32 位 | 没有。iOS 因系统不允许 JIT 明确不做 |
 | 发布的包 | 只有 Linux:x86-64 原生,riscv64、riscv64-rva23、aarch64 由 x86-64 交叉编译。正式发布暂未包含 Windows 和 macOS。`v0.9.0` 的包在 `.gitattributes`、`editors/` 之前的提交上构建 |
 | riscv64 的种子 | 没有。riscv64 的编译器能交叉编出并在 qemu 下自举到同样的字节,但从干净机器自举 riscv64 要先有别的机器上的编译器 |
-| aarch64 种子 | 有,由 x86-64 交叉编出。在 qemu 下验证了自举不动点;真机验证交给 CI 的 `seed-aarch64` 任务,**这个任务第一次运行前未验证** |
+| aarch64 种子 | 有,由 x86-64 交叉编出。在 qemu 下验证了自举不动点;CI 的 `seed-aarch64` 任务已在原生 AArch64 运行器完成自举和执行检查 |
 | 编译器默认目标 | 读 `/proc/self/exe` 的 ELF 头判断运行所在的机器。没挂载 `/proc` 时判断失败,回落到 x86-64,在 aarch64 上会生成 x86 代码(此时要显式写 `--target=`) |
 
 ## 2. 链接和 C 互操作
@@ -171,4 +171,4 @@
 ## 7. 文档
 
 - `docs/superpowers`、`docs/legacy-rust` 中的部分设计文稿是存档。当前实现见[总体架构](architecture.md)和[流水线参考](../reference/pipeline.md)，组合验证的范围与结论见[验收记录](../architecture/validation.md)。
-- 没有英文文档:`docs/` 是中文,`README.md` 和 `CLAUDE.md` 是英文。
+- [英文文档](../README.md)是默认入口，另有[简体中文版](../README.zh-CN.md)。构建方式、编译器结构和测试依赖见[开发指南](../../DEVELOPMENT.md)。
