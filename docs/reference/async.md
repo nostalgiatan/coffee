@@ -178,8 +178,12 @@ to continue until all tasks finish.
 
 `cancel(id)` releases the task's state and wakes joiners on the next turn.
 `result(id)` raises error 1 for an unknown ID, 2 for cancellation and 3
-for unfinished work. A cycle that leaves only blocked joins raises error 4
-from `tick`. Finished tasks retain their slots until `reset()`, which
+for unfinished work. If all live tasks are blocked on joins, `tick` raises
+error 4. It also detects a [stalled subtree](../../library/std/tests/task_subtrees.md)
+inside one task tree even when another root has a timer or can run. The
+scheduler cancels the affected tree before raising error 4. Cycles spanning
+roots still depend on the scheduler-wide check.
+Finished tasks retain their slots until `reset()`, which
 requires zero active tasks and invalidates all IDs.
 
 Run the [scheduler test](../../library/std/tests/test_tasks.cf) from the

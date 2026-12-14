@@ -48,6 +48,8 @@ class LoadedModule:
     arena: Txt
     imp_name: buf<int>
     imp_slot: buf<int>
+    # Latest validated bindings. During an exclusive snapshot the executable
+    # slots of pinned images still point into the original graph.
     imp_addr: buf<int>
     ne: int
     exp_name: buf<int>
@@ -70,6 +72,7 @@ class Ctx:
     managed: bool
     publishing: bool
     exclusive: bool
+    frozen: buf<int>  # generation handles owned by one exclusive invocation
     readers: int
     safe_hosts: Names
     jobs: buf<JobSlot>
@@ -93,6 +96,68 @@ class Ctx:
             if len(self.mods[i]) > 0 and self.mods[i][0].handle == key:
                 return i
         return -1
+
+    def module_at(self, addr: int) -> int:
+        for i in 0..len(self.mods):
+            if len(self.mods[i]) > 0:
+                let m = &self.mods[i][0]
+                if addr >= m.base and addr < m.base + m.size:
+                    return i
+        return -1
+
+    # Called under the registry lock only when a writer overlaps exclusive
+    # execution. Until that first edit, the import graph cannot have changed.
+    # Its sole pin is the checked entry. Legacy edits and forked dispatch
+    # also set exclusive but have no pin and must still reject publication.
+    def freeze_imports(mut self) -> bool:
+        if len(self.frozen) > 0:
+            return True
+        let root = -1
+        for i in 0..len(self.mods):
+            if len(self.mods[i]) > 0 and self.mods[i][0].pins > 0:
+                root = i
+                break
+        if root < 0:
+            return False
+        # Walk module edges iteratively. Mark on enqueue so cycles and
+        # multiple imports of the same image need exactly one pin.
+        let queue = new_buf(int, self.nm)
+        queue[0] = root
+        let pos = 0
+        let end = 1
+        while pos < end:
+            let id = queue[pos]
+            queue[pos] = self.mods[id][0].handle
+            pos += 1
+            for k in 0..len(self.mods[id][0].imp_addr):
+                let j = self.module_at(self.mods[id][0].imp_addr[k])
+                if j >= 0 and self.mods[j][0].pins == 0:
+                    self.mods[j][0].pins = 1
+                    queue[end] = j
+                    end += 1
+        self.frozen = buf_resize(queue, end)
+        return True
+
+    # No guest can be reading these slots now. Bring surviving callers up
+    # to date before unmapping any provider. remove() can compact the table,
+    # so the snapshot carries handles across publication and reclamation.
+    def release_imports(mut self) -> void:
+        let retired = 0
+        for i in 0..len(self.frozen):
+            let id = self.index_of(self.frozen[i])
+            self.mods[id][0].pins -= 1
+            let m = &self.mods[id][0]
+            if m.state == ModuleState.Draining:
+                self.frozen[retired] = m.handle
+                retired += 1
+            else:
+                for k in 0..len(m.imp_slot):
+                    if peek64(m.imp_slot[k]) != m.imp_addr[k]:
+                        poke64(m.imp_slot[k], m.imp_addr[k])
+        for i in 0..retired:
+            let id = self.index_of(self.frozen[i])
+            self.remove(id)
+        self.frozen = new_buf(int, 0)
 
     def install(mut self, take m: LoadedModule) -> int:
         let i = 0
@@ -275,7 +340,7 @@ def new_context(managed: bool) -> int:
             if key == 0:
                 return 0
             ctxs[s] = new_buf(Ctx, 1)
-            ctxs[s][0] = Ctx(managed=managed, publishing=False, exclusive=False, readers=0, safe_hosts=new_names(), jobs=new_buf(JobSlot, 16), pending=0, handle=key, ex=new_exports(), mods=new_buf(ModuleSlot, 8), nm=0)
+            ctxs[s][0] = Ctx(managed=managed, publishing=False, exclusive=False, frozen=new_buf(int, 0), readers=0, safe_hosts=new_names(), jobs=new_buf(JobSlot, 16), pending=0, handle=key, ex=new_exports(), mods=new_buf(ModuleSlot, 8), nm=0)
             return key
     return 0
 
@@ -302,12 +367,8 @@ def module_address(skip: int, addr: int) -> bool:
     for i in 0..len(ctxs):
         if i == skip or len(ctxs[i]) == 0:
             continue
-        let c = &ctxs[i][0]
-        for j in 0..len(c.mods):
-            if len(c.mods[j]) > 0:
-                let m = &c.mods[j][0]
-                if addr >= m.base and addr < m.base + m.size:
-                    return True
+        if ctxs[i][0].module_at(addr) >= 0:
+            return True
     return False
 
 c def cfjit_register(h: int, name: object, fn_addr: object) -> int:
@@ -394,7 +455,10 @@ def rebind(c: &mut Ctx, old: int, lo: int, hi: int, apply: bool, err: object, er
                     put_err_name(err, errn, "the new module lacks '", &w, "', which another module calls")
                     return False
                 if apply:
-                    poke64(c.mods[j][0].imp_slot[k], a)
+                    # Always advance the logical edge for the next edit,
+                    # even if the active call must keep its original slot.
+                    if len(c.frozen) == 0 or c.mods[j][0].pins == 0:
+                        poke64(c.mods[j][0].imp_slot[k], a)
                     c.mods[j][0].imp_addr[k] = a
     return True
 
@@ -426,11 +490,7 @@ def reserve_edit(h: int, edit: ModuleEdit, n: int, data: object, len_: int, err:
         if old < 0 or c.mods[old][0].state != ModuleState.Live:
             put_err_lit(err, errn, "no such module")
             return -1
-        # Shared entries cannot traverse inter-module import slots. An
-        # exclusive invocation may do so. Only publish over its own pinned
-        # entry if no other module's slots would have to change. A legacy
-        # edit also holds exclusive, but has no entry pin.
-        if deferred and c.exclusive and (c.mods[old][0].pins == 0 or depended_on(c, old)):
+        if deferred and c.exclusive and not ctxs[s][0].freeze_imports():
             put_err_lit(err, errn, "context is busy")
             return -6
     if int(data) == 0 or len_ <= 0:

@@ -90,8 +90,9 @@ After successful `owner_replace`, use the returned handle and leave the old
 one to the library. Its last checked caller releases it. An idle mapping is
 freed immediately. Failure preserves the original bindings.
 
-Shared calls can overlap publication. During an exclusive call, only its
-own entry module can be replaced and only if it has no importers.
+Both shared and exclusive calls can overlap publication. An exclusive call
+keeps its original entry and transitive imports across repeated replacements.
+Other calls remain blocked until it returns, then use the latest bindings.
 `owner_drain()` polls once. Error -6 means publication or reclamation is
 pending. Retry later. `Ok(())` can coexist with active calls and mappings
 retained by ordinary `replace`. Join callers before closing. Both owner

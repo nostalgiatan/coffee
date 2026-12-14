@@ -1,0 +1,242 @@
+from std import eprintln
+from std.tasks import Scheduler, Task, cancel_children, delay, join_children, join_task, yield_now
+
+let drops = 0
+let resumed = 0
+
+class Ticket:
+    tag: int
+
+    def __drop__(self):
+        drops = drops * 10 + self.tag
+
+class Lease:
+    tickets: buf<Ticket>
+
+def lease(tag: int) -> Lease:
+    let items = new_buf(Ticket, 2)
+    items[1] = Ticket(tag=tag)
+    return Lease(tickets=take items)
+
+async def hold(mut task: Task) -> int:
+    let resource = lease(task.value)
+    await delay(60000)
+    resumed += 1
+    return resource.tickets[1].tag
+
+async def follow(mut task: Task) -> int:
+    let resource = lease(task.value)
+    await join_task(task.value)
+    resumed += 1
+    return resource.tickets[1].tag
+
+async def branch(mut task: Task) -> int:
+    let resource = lease(3)
+    await task.start_child(follow, task.value)
+    await join_children()
+    resumed += 1
+    return resource.tickets[1].tag
+
+# IDs 0 and 1 are roots. Child 2 waits on branch 4, whose child 6
+# waits on 2. Both trees also own a timer (slots 5 and 3 respectively).
+async def family(mut task: Task) -> int:
+    let resource = lease(1)
+    await task.start_child(follow, 4)
+    let first: int = task.joined
+    await task.start_child(branch, first)
+    await task.start_child(hold, 5)
+    if task.value == 1:
+        await yield_now()
+        await cancel_children()
+        return 10 * task.joined + task.events
+    if task.value == 2:
+        await yield_now()
+        await join_task(first)
+    else:
+        await join_children()
+    resumed += 1
+    return resource.tickets[1].tag
+
+async def other(mut task: Task) -> int:
+    await task.start_child(hold, 7)
+    await join_children()
+    return 10 * task.joined + task.events
+
+def cancelled(s: Scheduler, id: int) -> bool:
+    try:
+        let result = s.result(id)
+    except Error as err:
+        if err.code != 2 or s.reactor.deadlines[id] != 0 or s.entries[id].waiting_for != -1:
+            return False
+        return not s.entries[id].ready and s.entries[id].children == 0 and len(s.entries[id].frame.saved_owner) == 0
+    return False
+
+def cycle_error(mut s: Scheduler) -> bool:
+    try:
+        s.tick(0)
+    except Error as err:
+        return err.code == 4 and err.note == "cyclic task wait"
+    return False
+
+def check_trees(mode: int) -> int raises Error:
+    drops = 0
+    let s = Scheduler.new(7)?
+    let root = s.spawn(family, mode)?
+    let second = s.spawn(other, 0)?
+    for turn in 0..4:
+        s.tick(0)?
+    if s.active != 7 or s.reactor.deadlines[5] == 0 or s.reactor.deadlines[3] == 0:
+        return 1
+    if mode == 2:
+        # The cycle already exists. Only the parent's new forward join
+        # makes it impossible for the owner to cancel the group.
+        if s.tick(0)? != 1:
+            return 2
+    if mode != 1:
+        if not cycle_error(s) or not cancelled(s, root):
+            return 2
+    else:
+        # A parent that can still run may resolve its children's cycle.
+        s.tick(0)?
+        s.tick(0)?
+        if s.result(root)? != 34:
+            return 3
+    if s.active != 2 or drops != 52341 or resumed != 0 or s.reactor.deadlines[3] == 0:
+        return 4
+    for id in 2..7:
+        if id != 3 and not cancelled(s, id):
+            return 5
+    s.cancel(root)?
+    s.cancel_children(second)?
+    s.tick(0)?
+    if drops != 523417 or s.active != 0 or s.result(second)? != 14:
+        return 6
+    return 0
+
+async def observer(mut task: Task) -> int:
+    await join_task(task.value)
+    if task.events == 4:
+        return -1
+    return task.joined
+
+async def shared_timer(mut task: Task) -> int:
+    await task.start_child(hold, 8)
+    let timer: int = task.joined
+    await task.start_child(observer, timer)
+    await task.start_child(observer, timer)
+    await join_children()
+    return task.events * 10 + task.joined
+
+# Two backward joins share one timer. An external observer also waits
+# for the owner. The host can cancel the timer and let all joins finish.
+def check_shared_target() -> int raises Error:
+    drops = 0
+    let s = Scheduler.new(5)?
+    let external = s.spawn(observer, 1)?
+    let root = s.spawn(shared_timer, 0)?
+    for turn in 0..4:
+        s.tick(0)?
+    if s.tick(0)? != 0 or s.tick(0)? != 0 or s.active != 5 or drops != 0:
+        return 11
+    s.cancel(2)?
+    s.run()?
+    if s.active != 0 or drops != 8 or s.result(3)? != -1 or s.result(4)? != -1:
+        return 12
+    if s.result(root)? != 43 or s.result(external)? != 43 or resumed != 0:
+        return 13
+    return 0
+
+let released = 0
+let out_of_order = 0
+let failure = 0
+
+class Level:
+    depth: int
+
+    def __drop__(self):
+        if self.depth != released:
+            out_of_order += 1
+        released += 1
+
+async def chain(mut task: Task) -> int:
+    let guard: Level = Level(depth=task.value)
+    if task.value > 0:
+        await task.start_child(chain, task.value - 1)
+        await join_children()
+    elif failure == 0:
+        await join_task(2)
+    elif failure == 1:
+        return task.fail(73, f"level {guard.depth}")
+    else:
+        await task.start_child(hold, 9)
+    resumed += 1
+    return guard.depth
+
+def complete(mut task: Task) -> int:
+    return task.value
+
+async def deep_parent(mut task: Task) -> int:
+    let resource = lease(1)
+    await task.start_child(complete, 42)
+    await task.start_child(follow, 3)
+    await task.start_child(chain, task.value - 1)
+    await task.start_child(hold, 6)
+    await join_children()
+    resumed += 1
+    return resource.tickets[1].tag
+
+def check_depth(mode: int, depth: int) -> int raises Error:
+    drops = 0
+    released = 0
+    out_of_order = 0
+    failure = mode
+    let s = Scheduler.new(depth + 4)?
+    let root = s.spawn(deep_parent, depth)?
+    let failed = False
+    # A missed cycle must fail promptly, without waiting for the timer.
+    for turn in 0..depth + 5:
+        try:
+            s.tick(0)
+        except Error as err:
+            if mode == 0:
+                failed = err.code == 4 and err.note == "cyclic task wait"
+            elif mode == 1:
+                failed = err.code == 73 and err.note == "level 0"
+            else:
+                failed = err.code == 1 and err.note == "scheduler is full"
+            break
+    if not failed or s.count != depth + 4 or s.active != 0 or s.result(1)? != 42:
+        return 7
+    for id in 0..s.count:
+        if id != 1 and not cancelled(s, id):
+            return 8
+    s.cancel(root)?
+    s.cancel_all()?
+    if released != depth or out_of_order != 0 or resumed != 0 or drops != 631:
+        return 9
+    # A former child slot can start a fresh tree after reset.
+    s.reset()?
+    s.spawn(complete, 17)?
+    let next = s.spawn(other, 0)?
+    s.tick(0)?
+    s.tick(0)?
+    s.cancel_children(next)?
+    s.tick(0)?
+    if s.active != 0 or s.result(0)? != 17 or s.result(next)? != 14 or drops != 6317:
+        return 10
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    for mode in 0..3:
+        let code = check_trees(mode)?
+        if code == 0:
+            code = check_depth(mode, 1024)?
+        if code != 0:
+            eprintln(f"mode {mode}, case {code}, drops {drops}, resumed {resumed}")
+            return code
+    return check_shared_target()?

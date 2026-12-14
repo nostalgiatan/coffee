@@ -8,10 +8,17 @@ def emit(dir: str, name: str) -> bool:
     return system(f"coffee2 -j 1 --verify {dir}/{name}.cf -I {dir} --emit-lib=runtime -o {name}.cflib") == 0
 
 def main() -> int:
-    let api = txt_of("c def compute(x: int) -> int:\n")
+    let api = txt_of("c def compute(x: int) -> int:\nc def run(x: int) -> int:\nc def offset(x: int) -> int:\n")
     let src = txt_of("from api import compute of c\n\nc def run(x: int) -> int:\n    return compute(x) * 2\n")
     if not write_complete(&txt_of("api.cfc"), &api) or not write_complete(&txt_of("caller.cf"), &src):
         return 1
+    # Two calls across the same slots, with a back edge in the second bridge.
+    let chain = txt_of("from api import run of c\n\nc def outer(x: int) -> int:\n    return run(x) + run(x + 1)\n\nc def offset(x: int) -> int:\n    return x\n")
+    let bridge = txt_of("from api import compute, offset of c\n\nc def run(x: int) -> int:\n    return compute(x) * 3 + offset(x)\n")
+    if not write_complete(&txt_of("chain.cf"), &chain) or not write_complete(&txt_of("bridge.cf"), &bridge):
+        return 1
+    if not emit(".", "chain") or not emit(".", "bridge"):
+        return 2
     # Reuse the existing host callback fixtures, compiled for this host.
     let dir = "../../../tests/win64"
     if not emit(dir, "first") or not emit(dir, "second") or not emit(dir, "plugin") or not emit(".", "caller"):
@@ -24,6 +31,7 @@ def main() -> int:
         return 4
     if system(f"{cc} -Llib -lcfjit -o swap_dyn && LD_LIBRARY_PATH=lib timeout 30 ./swap_dyn {inputs}") != 0:
         return 5
+    inputs += " chain.cflib bridge.cflib"
     let owner = "cc -std=c11 -Wall -Wextra -Werror -pthread -I lib ../../../tests/embed_owner.c"
     if system(f"{owner} -DWRAP_CREATE -Wl,--wrap=pthread_create lib/libcfjit.a -o owner && timeout 30 ./owner {inputs}") != 0:
         return 6

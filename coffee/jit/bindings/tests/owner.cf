@@ -1,6 +1,7 @@
 # A checked call stays inside this generation until the host releases it.
 # Both arguments are ordinary file descriptors for anonymous pipes.
 from libc import read, write of c
+from stateful import bump of c
 
 c def hold(ready: int, release: int) -> int:
     let token = new_buf(u8, 1)
@@ -8,4 +9,5 @@ c def hold(ready: int, release: int) -> int:
         return -1
     if read(release, buf_ptr(token), 1) != 1:
         return -2
-    return int(token[0]) + 1
+    # The caller seeds the old provider before publication.
+    return bump(int(token[0]))

@@ -38,9 +38,11 @@ cfjit_ctx cfjit_owner_new(void);
 /* Managed contexts only. Publish the replacement and reclaim n on the
  * last checked return, immediately if unpinned. Never waits for a caller.
  * Same handle, dependency, rollback and error rules as cfjit_replace,
- * except shared calls can overlap publication. An exclusive invocation
- * permits replacing only its own entry module with no importers. Other
- * edits and unreaped jobs return -6. Ordinary contexts return -1.
+ * except publication may overlap checked calls. An exclusive call keeps its
+ * original transitive import graph until return, even across repeated edits.
+ * Surviving importers then use the latest published bindings. Other calls
+ * remain excluded during exclusive execution. Competing edits and unreaped
+ * jobs return -6. Ordinary contexts return -1.
  * No module address may escape a call, even through an integer or callback. */
 int64_t cfjit_owner_replace(cfjit_ctx, int64_t n, const void *data, int64_t len,
                             char *err, int64_t errn);

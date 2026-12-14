@@ -192,6 +192,7 @@ class Entry:
     result: int
     # Scheduler-local IDs form a tree. Only the scheduler attaches a fresh
     # (higher) ID. Completed entries retain their ordinary result slots.
+    root: int
     parent: int
     previous: int
     last_child: int
@@ -210,10 +211,11 @@ class Scheduler:
     closed: bool
     running: int
     releasing: bool
+    waits_changed: bool
 
     def new(capacity: int) -> Scheduler raises Error:
         let r = Reactor.new(capacity)?
-        return Scheduler(reactor=take r, entries=new_buf(Entry, capacity), count=0, active=0, closed=False, running=-1, releasing=False)
+        return Scheduler(reactor=take r, entries=new_buf(Entry, capacity), count=0, active=0, closed=False, running=-1, releasing=False, waits_changed=False)
 
     # A step or a saved owner's destructor may reach this scheduler through
     # a global. Never let it replace a borrowed frame or restart dispatch.
@@ -232,7 +234,7 @@ class Scheduler:
         if self.count == len(self.entries):
             raise Error(1, "scheduler is full")
         let id = self.count
-        self.entries[id] = Entry(step=step, frame=Task.new(value), ready=True, waiting_for=-1, done=False, cancelled=False, result=0, parent=-1, previous=-1, last_child=-1, children=0, group_size=0, child_cancelled=False)
+        self.entries[id] = Entry(step=step, frame=Task.new(value), ready=True, waiting_for=-1, done=False, cancelled=False, result=0, root=id, parent=-1, previous=-1, last_child=-1, children=0, group_size=0, child_cancelled=False)
         self.count += 1
         self.active += 1
         return id
@@ -325,6 +327,7 @@ class Scheduler:
         if self.active != 0:
             raise Error(1, "tasks are still active")
         self.count = 0
+        self.waits_changed = False
 
     def park(mut self, id: int) -> void raises Error:
         self.check_open()?
@@ -339,6 +342,7 @@ class Scheduler:
             self.entries[id].frame.request = TaskRequest.Idle
             self.entries[id].frame.child_step = unused_step
             let child = self.spawn(step, value)?
+            self.entries[child].root = self.entries[id].root
             self.entries[child].parent = id
             self.entries[child].previous = self.entries[id].last_child
             self.entries[id].last_child = child
@@ -351,6 +355,8 @@ class Scheduler:
             if wait.target == -4:
                 self.cancel_children(id)?
             self.entries[id].waiting_for = -3
+            if self.entries[id].children > 0:
+                self.waits_changed = True
             return
         if wait.target != -1:
             self.check(wait.target)?
@@ -359,10 +365,13 @@ class Scheduler:
             let ancestor = self.entries[id].parent
             if wait.target == id and (ancestor >= 0 or self.entries[id].group_size > 0):
                 raise Error(4, "cyclic task wait")
-            while ancestor >= 0:
-                if ancestor == wait.target:
-                    raise Error(4, "cyclic task wait")
-                ancestor = self.entries[ancestor].parent
+            if self.entries[id].root == self.entries[wait.target].root and not self.entries[wait.target].done:
+                # Parent IDs strictly decrease along this path.
+                while ancestor >= wait.target:
+                    if ancestor == wait.target:
+                        raise Error(4, "cyclic task wait")
+                    ancestor = self.entries[ancestor].parent
+                self.waits_changed = True
             self.entries[id].waiting_for = wait.target
             return
         if wait.timeout_ms < 0 or wait.timeout_ms > 2147483647:
@@ -373,6 +382,62 @@ class Scheduler:
         let now = monotonic_ns()?
         let deadline = now + wait.timeout_ms * 1000000
         self.reactor.arm(id, wait.fd, wait.interest, deadline)?
+
+    # Find a tree whose root cannot progress even if every timer, socket
+    # and external join succeeds. A child cycle alone is insufficient:
+    # its parent may still resume and cancel the entire group.
+    def cyclic_group(self) -> int:
+        let pending = new_buf(int, self.count)
+        let first_waiter = new_buf(int, self.count)
+        let next_waiter = new_buf(int, self.count)
+        let queue = new_buf(int, self.active)
+        let end = 0
+        for id in 0..self.count:
+            if self.entries[id].done:
+                continue
+            let target = self.entries[id].waiting_for
+            if target == -3:
+                pending[id] = self.entries[id].children
+            elif target >= 0 and self.entries[id].root == self.entries[target].root:
+                pending[id] = 1
+                # Reverse individual joins. Lists store ID + 1, zero ends one.
+                next_waiter[id] = first_waiter[target]
+                first_waiter[target] = id + 1
+            if pending[id] == 0:
+                queue[end] = id
+                end += 1
+
+        # Propagate possible progress once per live task, without recursion.
+        # A barrier needs every child. A join needs only its target. Any
+        # parent that can run could also return early and release its children.
+        let start = 0
+        while start < end:
+            let id = queue[start]
+            start += 1
+            let parent = self.entries[id].parent
+            if parent >= 0 and self.entries[parent].waiting_for == -3 and pending[parent] > 0:
+                pending[parent] -= 1
+                if pending[parent] == 0:
+                    queue[end] = parent
+                    end += 1
+            let waiter = first_waiter[id] - 1
+            while waiter >= 0:
+                if pending[waiter] > 0:
+                    pending[waiter] = 0
+                    queue[end] = waiter
+                    end += 1
+                waiter = next_waiter[waiter] - 1
+            let child = self.entries[id].last_child
+            while child >= 0:
+                if pending[child] > 0:
+                    pending[child] = 0
+                    queue[end] = child
+                    end += 1
+                child = self.entries[child].previous
+        for id in 0..self.count:
+            if self.entries[id].parent < 0 and self.entries[id].group_size > 0 and pending[id] > 0:
+                return id
+        return -1
 
     # A poll error or a scheduler-wide deadlock has no single culprit.
     # Unwind outstanding groups, leaving ordinary flat tasks host-managed.
@@ -392,6 +457,7 @@ class Scheduler:
         let budget = max_ms
         let runnable = False
         let polling = False
+        let backward_join = False
         for i in 0..self.count:
             if self.entries[i].done:
                 continue
@@ -413,11 +479,22 @@ class Scheduler:
                 if self.entries[target].cancelled:
                     self.entries[i].frame.events = 4
                 self.entries[i].ready = True
+            elif target >= 0 and target < i and self.entries[i].root == self.entries[target].root:
+                backward_join = True
             if self.entries[i].ready:
                 runnable = True
                 budget = 0
             elif target < 0:
                 polling = True
+        # All barrier edges point to newer IDs. A local cycle needs at
+        # least one backward join, and only a new wait can close it.
+        if self.waits_changed:
+            if backward_join and (polling or runnable):
+                let root = self.cyclic_group()
+                if root >= 0:
+                    self.cancel(root)?
+                    raise Error(4, "cyclic task wait")
+            self.waits_changed = False
         if polling:
             try:
                 self.reactor.wait(budget)
@@ -453,10 +530,7 @@ class Scheduler:
                     self.finish(i, result, False)
             except Error as err:
                 # A step or suspension failure aborts only its ownership tree.
-                let root = i
-                while self.entries[root].parent >= 0:
-                    root = self.entries[root].parent
-                self.cancel(root)?
+                self.cancel(self.entries[i].root)?
                 raise err
         return ran
 

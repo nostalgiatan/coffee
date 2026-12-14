@@ -97,6 +97,8 @@ class Trusted(Case):
             data = image.read_bytes()
 
         with Context.owner_new() as ctx, ThreadPoolExecutor(1) as pool:
+            provider = ctx.load(PLUGIN)
+            self.assertEqual(ctx.call_i64("bump", 1), 1)
             old = ctx.load(data)
             ready, notify = os.pipe()
             wait, release = os.pipe()
@@ -110,18 +112,24 @@ class Trusted(Case):
                 call = pool.submit(hold)
                 self.assertEqual(started.read(1), b"!")
                 self.assertIsNone(ctx.owner_drain())  # Only a live call.
-                new = ctx.owner_replace(old, SAMPLE)
+                self.failure(-5, ctx.owner_replace, provider, SAMPLE)  # missing bump
+                current = ctx.owner_replace(provider, PLUGIN)
                 error = self.failure(-6, ctx.owner_drain)
                 self.assertEqual(error.operation, "cfjit_owner_drain")
-                self.failure(-6, ctx.owner_replace, new, SAMPLE)
+                new = ctx.owner_replace(old, data)
+                current = ctx.owner_replace(current, PLUGIN)
+                self.failure(-6, ctx.owner_drain)
                 self.failure(-6, ctx.close)
                 self.failure(-2, ctx.unload, old)
                 resume.write(bytes([41]))
             self.assertEqual(call.result(timeout=5), 42)
             self.assertIsNone(ctx.owner_drain())
             self.failure(-1, ctx.unload, old)
-            self.assertEqual(ctx.call_i64("two", 40, 2), 42)
+            self.failure(-1, ctx.unload, provider)
+            self.assertEqual(ctx.call_i64("bump", 41), 41)
+            self.failure(-2, ctx.unload, current)  # still imported by new
             ctx.unload(new)
+            ctx.unload(current)
 
     def test_modules(self):
         with Context() as ctx, Context() as other:

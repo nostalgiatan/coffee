@@ -72,9 +72,10 @@ with cfjit.Context.owner_new() as ctx:
 
 Successful `owner_replace` publishes a fresh handle. Leave the old handle
 to the library. The mapping is released immediately if idle or on the last
-checked return. Failure preserves the original bindings. Shared calls can
-overlap publication. An exclusive call permits replacing only its own entry
-module with no importers.
+checked return. Failure preserves the original bindings. Publication can
+overlap shared and exclusive calls. An exclusive call keeps its original
+entry and transitive imports across repeated replacements. Other calls
+remain blocked until it returns, then use the latest published bindings.
 
 `owner_drain()` polls once and raises `JitError` with code -6 during
 publication or while retired calls remain. Retry later. A return of `None`

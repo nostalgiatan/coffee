@@ -119,7 +119,11 @@ fn owner_drain_tracks_a_checked_call_across_publication() -> Result<()> {
         .unwrap();
     assert!(status.success());
     let ctx = Arc::new(Context::owner_new()?);
-    let old = unsafe { ctx.load(&std::fs::read(image).unwrap())? };
+    let data = std::fs::read(image).unwrap();
+    let plugin = fixture("CFJIT_PLUGIN");
+    let provider = unsafe { ctx.load(&plugin)? };
+    assert_eq!(unsafe { ctx.call_i64("bump", &[1])? }, 1);
+    let old = unsafe { ctx.load(&data)? };
     let sample = fixture("CFJIT_SAMPLE");
     thread::scope(|scope| -> Result<()> {
         // Dropping the release writer also wakes the guest on an early exit.
@@ -136,18 +140,23 @@ fn owner_drain_tracks_a_checked_call_across_publication() -> Result<()> {
         ready.read_exact(&mut signal).unwrap();
         assert_eq!(&signal, b"!");
         ctx.owner_drain()?; // A live call alone does not count.
-        let new = unsafe { ctx.owner_replace(old, &sample)? };
+        fails(unsafe { ctx.owner_replace(provider, &sample) }, -5); // missing bump
+        let current = unsafe { ctx.owner_replace(provider, &plugin)? };
         fails(ctx.owner_drain(), -6);
-        // The exclusive caller only permits replacing its own entry module.
-        fails(unsafe { ctx.owner_replace(new, &sample) }, -6);
+        let new = unsafe { ctx.owner_replace(old, &data)? };
+        let current = unsafe { ctx.owner_replace(current, &plugin)? };
+        fails(ctx.owner_drain(), -6);
         fails(ctx.close(), -6);
         fails(ctx.unload(old), -2);
         release.write_all(&[41]).unwrap();
         assert_eq!(call.join().unwrap()?, 42);
         ctx.owner_drain()?;
         fails(ctx.unload(old), -1);
-        assert_eq!(unsafe { ctx.call_i64("two", &[40, 2])? }, 42);
-        ctx.unload(new)
+        fails(ctx.unload(provider), -1);
+        assert_eq!(unsafe { ctx.call_i64("bump", &[41])? }, 41);
+        fails(ctx.unload(current), -2); // still imported by new
+        ctx.unload(new)?;
+        ctx.unload(current)
     })?;
     ctx.close()
 }

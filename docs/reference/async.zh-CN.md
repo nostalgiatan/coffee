@@ -119,7 +119,7 @@ async def sum_even(mut task: Task) -> int:
 
 `cancel(id)` 释放任务状态，调度器在下一轮唤醒等待其结果的任务。
 `result(id)` 对未知 ID 抛出错误码 1，对已取消的任务抛出 2，对未完成的任务抛出 3。
-如果循环等待导致所有剩余任务都阻塞在 `join_task`，`tick` 抛出错误码 4。
+如果所有剩余任务都阻塞在 `join_task`，`tick` 抛出错误码 4。即使其他根任务仍可运行或持有定时器，调度器也能发现[同一任务树内无法继续的循环等待](../../library/std/tests/task_subtrees.md)，先取消受影响的任务树，再抛出错误码 4。跨根的环仍依赖全局检查。
 任务结束后仍占用槽位。所有任务结束后才可调用 `reset()`，此时所有旧 ID 失效。
 
 在仓库根目录运行[调度器测试](../../library/std/tests/test_tasks.cf)。

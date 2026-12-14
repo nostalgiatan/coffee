@@ -296,7 +296,7 @@ Direct calls through `cfjit_unsafe_sym` run on the caller's thread and stack. Th
 
 ### Replacing a module
 
-Calls inside a module are direct. Calls between modules go through import slots. Keep the ABI of every imported name stable. All replacement operations link the candidate and rebind calls from other modules, including retired ones. If another module still needs an export missing from the candidate, replacement returns -5. On any failure the old module and its bindings remain unchanged. A stale or retired handle returns -1. Update the current handle only on success. Keep the old handle for a later unload only when using `cfjit_replace`.
+Calls inside a module are direct. Calls between modules go through import slots. Keep the ABI of every imported name stable. All replacement operations link the candidate and validate imports from other modules, including retired ones. They rebind those imports at publication, except for slots held by an active [managed exclusive call](#managed-contexts-on-linux). If another module still needs an export missing from the candidate, replacement returns -5. On any failure the old module and its bindings remain unchanged. A stale or retired handle returns -1. Update the current handle only on success. Keep the old handle for a later unload only when using `cfjit_replace`.
 
 - `cfjit_replace` keeps the old mapping and its imports alive. Previously obtained addresses can still call the old code. Use `cfjit_unload` on the old handle once those uses have stopped, or let context close reclaim it.
 - `cfjit_swap` (excluded on Windows) atomically rebinds imports and unmaps the old module before returning. Stop using raw addresses in all affected modules first. The old handle is then invalid and needs no unload. Swap returns -6 while any call, edit or **unreaped job** occupies the context. Even a finished job must be collected with `cfjit_wait` or `cfjit_cancel` before retrying.
@@ -332,13 +332,24 @@ if (next > 0) {
   A batch retains one pin until all its workers have joined. The last
   return unmaps a draining generation even when newer calls are active.
   An unpinned version is reclaimed at publication.
-- Shared entries cannot call other modules. An exclusive call may use
-  import slots, so its own entry module can be replaced only if it has
-  no importers. Other targets return -6 during that call. Exclusive
-  calls stay exclusive through their return and cannot start during
-  publication. A competing edit or unreaped job also gives -6. A stale
-  handle or an ordinary context gives -1. Compile, link and dependency
-  errors leave the active version in place.
+- Shared entries cannot call other modules. An exclusive checked call
+  can use import slots. On the first overlapping replacement the owner
+  pins every module reachable through the entry image's imports, including
+  transitive dependencies and cycles. This is a module-level snapshot.
+  Even an import first used after publication still calls its original
+  provider. Unrelated images and unpinned intermediate versions can be
+  reclaimed immediately.
+- A writer may replace the entry, its providers or another live module
+  repeatedly. Each replacement validates against the latest published
+  bindings. The executing call keeps its original slots until it returns.
+  Then the owner updates surviving callers to the latest bindings before
+  unmapping retired images. For example, if A calls B and B calls C, the
+  writer can replace C twice while A runs. A keeps using the original C
+  through B. The next call through B uses the second replacement.
+- Exclusive calls still block other calls until they return and cannot
+  start during publication. A competing edit or unreaped job gives -6.
+  A stale handle or an ordinary context gives -1. Compile, link and
+  dependency errors leave the active version in place.
 - `cfjit_owner_drain(ctx)` takes a snapshot and never waits for a call.
   It returns -6 during deferred publication or while any deferred version
   remains pinned, 0 once those versions are gone and -1 for an invalid
@@ -356,9 +367,10 @@ points. Run `tea test -j 1 tests/test_embed_swap.cf` from `coffee/jit` for the
 [Linux pthread test](tests/embed_owner.c). It checks the archive and shared
 library with parked calls, competing writers, rollback, callback reentry,
 module table compaction and executable mapping sizes from `/proc/self/maps`.
-Four readers also race 32 replacements and check the new result after
-each publication. The archive test delays batch worker creation across
-replacement.
+A three-module call traverses its imports twice across repeated replacements,
+then exercises a cycle between two images. Four readers also race 32
+replacements and check the new result after each publication. The archive
+test delays batch worker creation across replacement.
 
 ### Native parallel batches
 
