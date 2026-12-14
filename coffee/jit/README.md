@@ -15,6 +15,8 @@ limits below apply to the current release.
 
 ## Calling an export from a multithreaded host
 
+For trusted modules with persistent state or host callbacks, use the [threaded library](#instance-lifetime). Its checked entry points run on the calling thread. If a plugin must be able to exit or fault without ending the host, use a separate process.
+
 Launch a fresh Linux executable for each request using the host's process API, for example `posix_spawn` with an argument vector. The host needs no JIT library, raw address or in-process call to `fork`. The new single-threaded `cfjit` process shares the library's fork-based implementation to load and call one export in its child.
 
 ```text
@@ -88,7 +90,7 @@ Each module has its own copy of the runtime (its own heap): memory one module al
 
 ## As a library, for other languages
 
-On Linux, the [packaging script](tools/build-lib.sh) builds `libcfjit.a` and `libcfjit.so` for C hosts and puts `cfjit.o` beside `cfjit.cfc` for Coffee hosts. See [cfjit.h](include/cfjit.h) for the C ABI, status codes and lifetime rules. The ABI uses `long` and pointers.
+On Linux, the [packaging script](tools/build-lib.sh) builds `libcfjit.a` and `libcfjit.so` for C hosts and puts `cfjit.o` beside `cfjit.cfc` for Coffee hosts. See [cfjit.h](include/cfjit.h) for the C ABI, status codes and lifetime rules. The ABI uses `int64_t` and pointers. Build C hosts with `-pthread`. The standalone `cfjit.o` uses the Coffee host's single-threaded allocator and requires single-threaded use.
 
 From the repository root, build the library and link the [Coffee test host](tests/isolated/format_host.cf). Running this host returns 73 on success.
 
@@ -97,11 +99,14 @@ coffee/jit/tools/build-lib.sh "$(command -v coffee2)" target/jit-lib
 coffee2 coffee/jit/tests/isolated/format_host.cf -I target/jit-lib --static --no-cc -o target/jit-host
 ```
 
-Packaging uses `ar`, `cc` and `objcopy` (set `OBJCOPY` to choose a compatible executable). The compiler includes the target's system call stub with `--pic`. Hidden symbols in a raw PIC object still have global binding and can clash with the host's own helpers, including the f-string formatter. The script runs `objcopy --localize-hidden` before linking or archiving, leaving only the public `cfjit_*` definitions global. Compiler bootstrap does not require this packaging step.
+Only the archive and shared library include the [POSIX mutexes](posix/jit_posix.c). Packaging uses `ar`, `cc` and `objcopy` (set `OBJCOPY` to choose a compatible executable). The compiler includes the target's system call stub with `--pic`. Hidden symbols in a raw PIC object still have global binding and can clash with the host's own helpers, including the f-string formatter. The script runs `objcopy --localize-hidden` before linking or archiving, leaving only the public `cfjit_*` definitions global. Compiler bootstrap does not require this packaging step.
 
 | call | meaning |
 |---|---|
-| `cfjit_new()` / `cfjit_free(ctx)` | a context (up to 16); free unmaps its modules |
+| `cfjit_new()` / `cfjit_close(ctx)` | Create a context (up to 16) or close it and unmap its modules. Close returns 0, -1 for stale handles or -6 when busy |
+| `cfjit_free(ctx)` | Attempt to close, discarding the status |
+| `cfjit_call_i64v(ctx, name, args, argc, out, err, errn)` | Call a trusted module in process with 0–8 i64 arguments and an i64 result |
+| `cfjit_call_void(ctx, name, args, argc, err, errn)` | Same checks with a void return |
 | `cfjit_register(ctx, "name", fn)` | offers a C function of the host to modules loaded later |
 | `cfjit_load(ctx, bytes, n, err, errn)` | loads a `.cir` from memory and returns a positive module handle or a negative code and the reason |
 | `cfjit_call_i64v_isolated(ctx, name, args, argc, out, err, errn)` | calls a loaded entry with 0–8 i64 arguments and an i64 result in a fresh Linux child |
@@ -120,7 +125,19 @@ Prefer the [Coffee host](tests/isolated/host.cf) for calls by name. The existing
 
 Both handles are opaque positive integers. Keep the exact values returned by the library. Each context has its own registrations, imports, exports and module table. Two contexts can offer different implementations of the same name. Passing a module handle to another context fails. Registration also rejects addresses inside another context's JIT mappings. Handles are never reused during the lifetime of this library in one process, even when a slot is reused. A stale free is harmless.
 
-Keep library calls serialized. [The backend scope](src/embed_config.cf) saves the host's flags, selects verified native Linux code generation for each load and restores the flags on return, including errors. The loader uses the host architecture for system calls. The backend still has process globals. For parallel requests from a multithreaded host use the [worker](#calling-an-export-from-a-multithreaded-host).
+With `libcfjit.a` or `libcfjit.so`, different contexts can load and execute concurrently. Use a thread-safe host allocator. A registry mutex protects initialization, handle allocation, mapping changes and publication. Compilation and plugin execution happen outside it. The library configures native code generation once. x86-64 compilations have independent working state. Other targets serialize code generation. [Coffee source hosts](src/embed_config.cf) still save and restore their compiler options on each load.
+
+A checked call, load or replacement reserves its context until it finishes. Concurrent and reentrant attempts to call, register, load, replace or close that context return -6 while reserved. Unload returns -2 and free has no effect. Retry after the operation returns. A successful close invalidates the handle. See [the multithreaded host](tests/embed_threads.c).
+
+Trusted calls check the same IR signatures as isolated calls. On failure, the integer output is untouched. On success, the output is written and the optional diagnostic is cleared. For example, a C host with a loaded module can use
+
+```c
+int64_t x = 41, out;
+char err[256];
+int64_t status = cfjit_call_i64v(ctx, "compute", &x, 1, &out, err, sizeof err);
+```
+
+Private writes persist. A trusted plugin can exit or crash the host. It and its callbacks must return normally. Do not cancel the executing thread, jump across the call or let a foreign exception escape. Keep arguments, output, diagnostics and registered callbacks valid for their use. Use separate writable buffers for overlapping calls. The `*_isolated` functions still require a single-threaded process.
 
 The loader checks affected imports by name before publishing a replacement. A failed replacement restores the previous bindings, including registered aliases. Keep imported signatures stable. A retired module remains callable by a previously obtained address and keeps its imports until unloaded. Replacing one of its providers also rebinds its imports. When a callback re-enters its own context during an isolated call, unload returns -2, replace returns -6 and free has no effect.
 

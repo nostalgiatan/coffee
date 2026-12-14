@@ -176,14 +176,18 @@ def object_name(fl: &Flat, u: int) -> Txt:
 
 # One receipt binds the key to BOTH object bytes and the runtime marker.
 # Publish it last. Interrupted writes, previous formats and missing files miss.
-def key_current(dir: &Txt, name: &Txt, want: &Txt) -> bool:
+def receipt_digest(dir: &Txt, name: &Txt, want: &Txt) -> Txt:
     let have = read_file(&cache_path(dir, name, ".key"))
     if have.n != 65 or not slice(&have, 0, 32).same(want):
-        return False
+        return new_txt()
     let rt = read_file(&cache_path(dir, name, ".rt"))
     if rt.n != 1 or rt.b[0] != have.b[64] or (rt.b[0] != '0' and rt.b[0] != '1'):
-        return False
-    return file_digest(&cache_path(dir, name, ".o")).same(&slice(&have, 32, 64))
+        return new_txt()
+    return slice(&have, 32, 64)
+
+def key_current(dir: &Txt, name: &Txt, want: &Txt) -> bool:
+    let expected = receipt_digest(dir, name, want)
+    return expected.n == 32 and file_digest(&cache_path(dir, name, ".o")).same(&expected)
 
 def store_object(dir: &Txt, name: &Txt, kt: &Txt, obj: &Txt, uses: bool) -> bool:
     let receipt = copy_txt(kt)
@@ -574,9 +578,29 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     let todo: buf<int> = new_buf(int, n + 1)
     let ntodo = 0
     let names: buf<Txt> = new_buf(Txt, n + 1)
+    let cached_link = static_link and fl.modules.context.n > 0 and fl.libs.n == 0 and not fl.needs_host
+    # Retain only receipt digests until the last cache write before linking.
+    # Unit names are sanitized, but a newline in the directory would break
+    # the one-to-one mapping to the first n lines of plain.
+    let verified = new_buf(Txt, 0)
+    if cached_link and allow_reuse and not debug and find_in(dir, 0, dir.n, "\n") < 0:
+        let layout = cache_path(dir, &txt_of("build"), ".relink")
+        if not out.same(&layout) and access(txt_str(out), 1) == 0 and access(txt_str(&layout), 4) == 0:
+            verified = new_buf(Txt, n)
     for u in 0..n:
         let name = object_name(fl, u)
-        if not key_current(dir, &name, &slice(&keys, u * 33, u * 33 + 32)):
+        let want = slice(&keys, u * 33, u * 33 + 32)
+        let current = False
+        if u < len(verified):
+            # Missing objects need their complete function bodies now.
+            if access(txt_str(&cache_path(dir, &name, ".o")), 4) == 0:
+                verified[u] = receipt_digest(dir, &name, &want)
+            else:
+                verified[u] = new_txt()
+            current = verified[u].n == 32
+        else:
+            current = key_current(dir, &name, &want)
+        if not current:
             todo[ntodo] = u
             ntodo = ntodo + 1
         names[u] = name
@@ -724,13 +748,20 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     # the objects and archives of the C libraries the program imports
     let extra = fl.static_objs()
     plain.put_all(&extra)
+    # Validate even if the layout later fails. An omitted body may now be
+    # required: -2 restarts with a full tree and eager key_current checks.
+    for u in 0..len(verified):
+        if verified[u].n == 32 and not file_digest(&cache_path(dir, &names[u], ".o")).same(&verified[u]):
+            if t_on:
+                say(f"incremental: object verification failed after compiling {compiled}, retrying\n")
+            return -2
     say(f"incremental: {compiled} compiled, {reused} reused\n")
     fflush(0)
     let flags = new_txt()
     fl.link_flags(&mut flags)
     let rc = -1
-    if static_link and fl.modules.context.n > 0 and fl.libs.n == 0 and not fl.needs_host:
-        rc = link_for_cache(fl, &plain, out, auto_static, compiled + reused)
+    if cached_link:
+        rc = link_for_cache(fl, &plain, out, auto_static, compiled + reused, &verified)
         static_link = False
     if rc < 0:
         rc = link_objects(&plain, &objs, &flags, out, static_link, auto_static)

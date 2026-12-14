@@ -123,15 +123,17 @@ JIT 只需要 IR 核心、opt、gen、asm 和一个加载器,约 180 KB;带上�
 
 ## 给其他语言用(嵌入接口)
 
-目标读者主要是别的语言的宿主(Python、Rust、Go、Lua、Java 等),Coffee 自己用它的机会小。所以接口取最窄的形状:一个 C ABI 的库,只有整数和指针,没有回调类型、没有结构体、没有异常。
+Linux 嵌入库通过 C ABI 提供固定宽度的 `int64_t` 和指针参数。调用状态、返回值和诊断分别传递。
 
-- **实例与资源**。实例和模块使用不复用的正整数句柄，句柄与内部槽位分离。[加载配置](../../coffee/jit/src/embed_config.cf)在正常与错误出口恢复宿主的设置。每个模块单独持有名称、导入槽和导出签名，卸载时释放。旧模块仍持有的导入会阻止过早卸载提供方。关闭实例会同时解除在用和已替换模块的映射。使用直接地址的宿主必须先结束调用。
+- **实例与资源**。实例和模块使用不复用的正整数句柄，句柄与内部槽位分离。同源码 Coffee 宿主在正常与错误出口恢复[加载配置](../../coffee/jit/src/embed_config.cf)。打包库只在初次创建时设置本机选项。每个模块单独持有名称、导入槽和导出签名，卸载时释放。旧模块仍持有的导入会阻止过早卸载提供方。关闭实例会同时解除在用和已替换模块的映射。使用直接地址的宿主必须先结束调用。
 - **宿主函数**通过 `cfjit_register(ctx, name, fn)` 注册，使用 C 调用约定。模块在 `.cfc` 声明函数后按名导入，例如 `from lib import twice of c`。调用 libc 时同样写作 `from libc import write of c`。
 - **载入**时用 `cfjit_load` 传入内存中的 `.cir` 字节。接口声明见 [cfjit.h](../../coffee/jit/include/cfjit.h) 和 [cfjit.cfc](../../coffee/jit/include/cfjit.cfc)。
 - **替换**以模块为单位。`cfjit_replace` 先链接新模块，再改写其他模块中指向旧模块的调用槽。旧模块保持映射，宿主确认其中没有代码在执行后，调用 `cfjit_unload` 卸载。
 - **库的形式**。[打包脚本](../../coffee/jit/tools/build-lib.sh)生成 `libcfjit.so`、`libcfjit.a` 和供 Coffee 静态链接的 `cfjit.o`，并复制两种宿主声明。`--pic` 隐藏内部符号，打包时再用 `objcopy --localize-hidden` 将它们改为局部绑定，避免与宿主的同名函数冲突。没有 `main` 的库靠函数 `cf_init` 给模块级变量赋初值。
 
 ### 从宿主调用插件
+
+Linux C 宿主可以通过 `cfjit_call_i64v` 和 `cfjit_call_void` 调用可信模块。不同实例可同时执行。进入回调前释放注册表锁，并保持上下文忙状态，阻止卸载、重绑定和关闭。`cfjit_close` 成功返回 0，失效句柄返回 -1，忙时返回 -6。可信调用保留全局变量的修改，插件崩溃会影响宿主。详见[生命周期测试](../../coffee/jit/ISOLATION.md)。
 
 Linux 单线程宿主可按名[隔离调用](../../coffee/jit/ISOLATION.md)。两组接口均在子进程中核对入口签名并执行，接收 0–8 个 i64 参数。库接口同步等待，没有超时。函数返回调用状态，只有成功时才写入整数结果。
 

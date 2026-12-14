@@ -48,7 +48,42 @@ static void sample(const char *mode, long count, double us) {
 } } while (0)
 #define LOAD(k) cfjit_load(c, data[k], n[k], err, sizeof err)
 
+/* A separate process, linked against the shared library. The clock starts
+ * after dynamic loading and file I/O. Include lookup and pinning in every call. */
+static int latency(void) {
+    char err[256] = {0};
+    long n, i = 0;
+    const char *mode = "hot";
+    char *data = read_module("v1.cir", &n);
+    int64_t x = 3, result = 0;
+    double start = now();
+    cfjit_ctx c = cfjit_new();
+    double created = now();
+    CHECK(c > 0);
+    int64_t m = cfjit_load(c, data, n, err, sizeof err);
+    double loaded = now();
+    CHECK(m > 0);
+    CHECK(!cfjit_call_i64v(c, "compute", &x, 1, &result, err, sizeof err) && result == 4);
+    double called = now();
+    printf("first_us new=%.3f load=%.3f call=%.3f\n",
+           (created - start) * 1e6, (loaded - created) * 1e6, (called - loaded) * 1e6);
+    sample(mode, 0, 0);
+    for (int batch = 0; batch < 10; ++batch) {
+        start = now();
+        for (int j = 0; j < 100000; ++j) {
+            ++i;
+            x = i;
+            CHECK(!cfjit_call_i64v(c, "compute", &x, 1, &result, err, sizeof err) && result == i + 1);
+        }
+        sample(mode, i, (now() - start) * 10);
+    }
+    CHECK(!cfjit_close(c));
+    free(data);
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "hot")) return latency();
     if (argc != 3) return 2;
     const char *mode = argv[1];
     long size = atol(argv[2]), i = 0;

@@ -1,0 +1,65 @@
+# A loop call suppresses RV64 integer hoisting for this function only.
+# Float hoisting and immediate operands have independent rules.
+from target import *
+
+def check(g: &mut Gen, arch: int, in_loop: bool) -> int:
+    let r = int(Rp.I64)
+    let d = int(Rp.F64)
+    let f = new_fun("sum", d)
+    let entry = f.new_block()
+    let body = f.new_block()
+    let done = f.new_block()
+    let sy = new_names()
+    let tick = sy.add("tick")
+    f.set_block(entry)
+    let n = f.param(entry, r, -1)
+    let x = f.param(entry, d, -1)
+    if not in_loop:
+        f.call(int(Rp.Void), -1, tick)
+    f.arg(n)
+    f.arg(x)
+    f.br(body)
+    f.set_block(body)
+    let i = f.param(body, r, -1)
+    let s = f.param(body, d, -1)
+    let step = f.cint(r, 1)
+    let limit = f.cint(r, 4096)
+    let one = f.cfloat(d, 4607182418800017408)
+    let j = f.bin(int(Op.Add), i, step)
+    let y = f.bin(int(Op.FAdd), s, one)
+    let more = f.cmp(int(Pr.SLt), j, limit)
+    if in_loop:
+        f.call(int(Rp.Void), -1, tick)
+    f.arg(j)
+    f.arg(y)
+    let back = f.mk_edge(body)
+    let exit = f.mk_edge(done)
+    f.condbr(more, back, exit)
+    f.set_block(done)
+    f.ret_v(y)
+
+    let rs = new_reps()
+    let ok = False
+    if arch == arch_riscv64():
+        ok = gr_gen_fun(g, &f, &rs, &sy)
+    elif arch == arch_x86_64():
+        ok = g_gen_fun(g, &f, &rs, &sy)
+    else:
+        ok = ga_gen_fun(g, &f, &rs, &sy)
+    let ints = arch == arch_riscv64() and not in_loop
+    let floats = arch != arch_aarch64()
+    if not ok or (g.did[limit] >= 0) != ints or (g.did[one] >= 0) != floats or g.did[step] >= 0:
+        say(f"FAIL arch={arch} in_loop={in_loop} limit={g.did[limit]} float={g.did[one]} step={g.did[step]}\n")
+        return 1
+    return 0
+
+def main() -> int:
+    let rv = new_gen()
+    let x86 = new_gen()
+    let arm = new_gen()
+    let m = check(&mut rv, arch_riscv64(), False)
+    m += check(&mut x86, arch_x86_64(), False)
+    m += check(&mut rv, arch_riscv64(), True)
+    m += check(&mut arm, arch_aarch64(), False)
+    m += check(&mut rv, arch_riscv64(), False)
+    return m

@@ -190,7 +190,7 @@ def verify_replay(out: &Txt, image: &ReplayImage) -> Txt:
 # Like link_static, but retain the exact bytes produced by the built-in
 # linker. A successful cc fallback or a partial output must never be
 # certified as a successful built-in link. -1 asks for the host fallback.
-def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int) -> int:
+def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, verified: &buf<Txt>) -> int:
     # Sealed record: context + ordered path digest, executable digest,
     # one digest per input (before pool GC), then the function positions.
     let path = cache_path(&fl.modules.dir, &txt_of("build"), ".relink")
@@ -210,7 +210,14 @@ def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int) 
             if plain.b[i] != 10:
                 continue
             let p = slice(plain, start, i)
-            let current = file_digest(&p)
+            # The source units are the prefix of plain, in unit order.
+            # Newly compiled units and appended runtimes still need a read.
+            let u = (at - 64) // 32
+            let current = new_txt()
+            if u < len(verified) and verified[u].n == 32:
+                current = copy_txt(&verified[u])
+            else:
+                current = file_digest(&p)
             if at + 32 > plan.n or current.n != 32:
                 break
             let expected = slice(&plan, at, at + 32)

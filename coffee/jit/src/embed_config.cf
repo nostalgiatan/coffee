@@ -1,8 +1,7 @@
 from lower import *
 
-# The IR backend still uses process globals. Scope the settings to a
-# synchronous load, including link_image and all early returns. This does
-# not allow concurrent compilation. A fresh Lower owns the error counts.
+# Source-level Coffee hosts can also run the compiler, so save and restore
+# their options. The POSIX library's private globals are configured once.
 class EmbedCompileScope:
     arch: int
     os: int
@@ -16,8 +15,6 @@ class EmbedCompileScope:
     vars: bool
     stats: bool
     lint: bool
-    int_consts: bool
-    loop_calls: bool
 
     def __drop__(self) -> void:
         target_arch = self.arch
@@ -32,11 +29,13 @@ class EmbedCompileScope:
         dbg_vars = self.vars
         stats_on = self.stats
         lint_on = self.lint
-        ra_int_consts = self.int_consts
-        ra_loop_calls = self.loop_calls
 
 def enter_embed_compile(machine: int) -> EmbedCompileScope:
-    let saved = EmbedCompileScope(arch=target_arch, os=target_os, win64=tg_win64(), sandbox=target_sandbox, align=fn_align, ext=rv_ext, pcrel=rv_pcrel, verify=verify_on, dump=ir_dump, vars=dbg_vars, stats=stats_on, lint=lint_on, int_consts=ra_int_consts, loop_calls=ra_loop_calls)
+    let saved = EmbedCompileScope(arch=target_arch, os=target_os, win64=tg_win64(), sandbox=target_sandbox, align=fn_align, ext=rv_ext, pcrel=rv_pcrel, verify=verify_on, dump=ir_dump, vars=dbg_vars, stats=stats_on, lint=lint_on)
+    configure_embed(machine)
+    return saved
+
+def configure_embed(machine: int) -> void:
     # CIR is already lowered. Avoid set_target's unrelated optimizer
     # switches and its monotonic increase of function alignment.
     target_arch = embed_arch(machine)
@@ -53,6 +52,3 @@ def enter_embed_compile(machine: int) -> EmbedCompileScope:
     dbg_vars = False
     # Never append JIT functions to the host's fstats or lint buffers.
     no_perf()
-    ra_int_consts = False
-    ra_loop_calls = False
-    return saved

@@ -103,9 +103,9 @@ def g_at_call(g: &Gen, p: int) -> bool:
 
 # The live range, the loop-weighted use count and the definition of every value that may live in a register (`g.ra_*`,
 # `g.dv`, `g.dn`, `g.coal`): the part of register allocation every target shares. `home` and `xhome` are cleared;
-# the number of such values is returned. With `hoist`, float constants used in loops get a value of their own to keep in a register.
+# the number of such values is returned. `hoist` selects which loop constants may get a register.
 # Live ranges are single intervals of the block order, made from the liveness of every block.
-def g_live_ranges(g: &mut Gen, f: &Fun, rs: &Reps, hoist: bool) -> int:
+def g_live_ranges(g: &mut Gen, f: &Fun, rs: &Reps, hoist: LoopHoist) -> int:
     let n = f.ni
     if len(g.home) < n + 1:
         g.home = new_buf(int, n + 1)
@@ -151,31 +151,22 @@ def g_live_ranges(g: &mut Gen, f: &Fun, rs: &Reps, hoist: bool) -> int:
                 nd = nd + 1
             i = f.nx[i]
     g.nhc = 0
-    # a float constant used inside a loop is loaded once, at the entry (when the entry is no loop)
+    # a constant used inside a loop is loaded once, at the entry (when the entry is no loop)
     let entry_ok = g.ord[0] == 0
     for b in 0..f.nb:
         g_term_edges(g, f, b)
         for k in 0..g.ned:
             if f.eto[g.ed[k]] == 0:
                 entry_ok = False
-    ra_loop_calls = False
-    for b in 0..f.nb:
-        if depth[b] == 0:
-            continue
-        let ci = f.bfirst[b]
-        while ci >= 0:
-            let cop = f.op[ci]
-            if cop == int(Op.Call) or cop == int(Op.CCall) or cop == int(Op.CallI) or cop == int(Op.Drop) or cop == int(Op.Clone) or cop == int(Op.Alloc) or cop == int(Op.Free):
-                ra_loop_calls = True
-            ci = f.nx[ci]
-    if entry_ok and hoist:
+    if entry_ok and hoist != LoopHoist.Off:
+        let hoist_ints = hoist == LoopHoist.FloatsAndInts and not g_loop_has_call(f, &depth)
         for b in 0..f.nb:
             if depth[b] == 0:
                 continue
             let i = f.bfirst[b]
             while i >= 0:
                 for k in 0..f.nval(i):
-                    nd = g_hoist_use(g, f, i, k, nd)
+                    nd = g_hoist_use(g, f, i, k, nd, hoist_ints)
                 i = f.nx[i]
             g_term_edges(g, f, b)
             for k in 0..g.ned:
@@ -391,7 +382,7 @@ def g_live_ranges(g: &mut Gen, f: &Fun, rs: &Reps, hoist: bool) -> int:
 
 # Chooses a register for the values that deserve one: `home` of every value (-1 for the frame).
 def g_alloc_regs(g: &mut Gen, f: &Fun, rs: &Reps) -> void:
-    let nd = g_live_ranges(g, f, rs, True)
+    let nd = g_live_ranges(g, f, rs, LoopHoist.Floats)
     if nd == 0:
         return
     # linear scan, by start

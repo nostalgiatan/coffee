@@ -1,0 +1,35 @@
+/* Compile only: cc -std=c11 -Iinclude -fsyntax-only tests/embed_abi.c */
+#include "cfjit.h"
+
+_Static_assert(_Generic((cfjit_ctx)0, int64_t: 1, default: 0), "cfjit_ctx must be int64_t");
+#ifdef __LP64__
+_Static_assert(_Generic((int64_t)0, long: 1, default: 0), "legacy LP64 long ABI");
+#endif
+
+#define CHECK_ABI(fn, type) _Static_assert(_Generic(&(fn), type: 1, default: 0), #fn " signature")
+
+CHECK_ABI(cfjit_new, cfjit_ctx (*)(void));
+CHECK_ABI(cfjit_free, void (*)(cfjit_ctx));
+CHECK_ABI(cfjit_close, int64_t (*)(cfjit_ctx));
+CHECK_ABI(cfjit_register, int64_t (*)(cfjit_ctx, const char *, void *));
+CHECK_ABI(cfjit_load, int64_t (*)(cfjit_ctx, const void *, int64_t, char *, int64_t));
+CHECK_ABI(cfjit_unsafe_sym, void *(*)(cfjit_ctx, const char *));
+CHECK_ABI(cfjit_unload, int64_t (*)(cfjit_ctx, int64_t));
+CHECK_ABI(cfjit_replace, int64_t (*)(cfjit_ctx, int64_t, const void *, int64_t, char *, int64_t));
+
+typedef int64_t (*call_i64v)(cfjit_ctx, const char *, const int64_t *, int64_t,
+                             int64_t *, char *, int64_t);
+typedef int64_t (*call_void)(cfjit_ctx, const char *, const int64_t *, int64_t, char *, int64_t);
+CHECK_ABI(cfjit_call_i64v, call_i64v);
+CHECK_ABI(cfjit_call_i64v_isolated, call_i64v);
+CHECK_ABI(cfjit_call_void, call_void);
+CHECK_ABI(cfjit_call_void_isolated, call_void);
+
+CHECK_ABI(cfjit_call_i64_isolated, int64_t (*)(cfjit_ctx, const char *, int64_t,
+                                               int64_t *, char *, int64_t));
+CHECK_ABI(cfjit_run_i64_isolated, int64_t (*)(cfjit_ctx, const void *, int64_t, const char *,
+                                              int64_t, int64_t *, char *, int64_t));
+CHECK_ABI(cfjit_run_i64v_isolated, int64_t (*)(cfjit_ctx, const void *, int64_t, const char *,
+                                               const int64_t *, int64_t, int64_t *, char *, int64_t));
+CHECK_ABI(cfjit_run_void_isolated, int64_t (*)(cfjit_ctx, const void *, int64_t, const char *,
+                                               const int64_t *, int64_t, char *, int64_t));

@@ -1,4 +1,5 @@
-from cfjit import cfjit_new, cfjit_free, cfjit_load, cfjit_unsafe_sym, cfjit_register, cfjit_replace, cfjit_unload of c
+from cfjit import cfjit_call_i64v, cfjit_call_void, cfjit_close of c
+from cfjit import cfjit_new, cfjit_load, cfjit_unsafe_sym, cfjit_register, cfjit_replace, cfjit_unload of c
 from cfjit import cfjit_call_i64_isolated, cfjit_run_i64_isolated of c
 from cfjit import cfjit_call_i64v_isolated, cfjit_run_i64v_isolated, cfjit_call_void_isolated, cfjit_run_void_isolated of c
 from libc import open, read, close, write, waitpid of c
@@ -146,6 +147,15 @@ def exercise(h: int) -> int:
         return 10
     if cfjit_call_i64_isolated(h, "bump", 1, 0 as object, 0 as object, 0) != -1:
         return 11
+    # Trusted calls preserve plugin state and reject mismatched signatures.
+    if cfjit_call_i64v(h, "eight", av, 8, r, e, 128) != 0 or out[0] != 12345678 or err[0] != 0:
+        return 41
+    if cfjit_call_i64v(h, "host_only", av, 1, r, e, 128) != -2 or out[0] != 12345678:
+        return 42
+    if cfjit_call_void(h, "check_six", av, 6, e, 128) != 0 or cfjit_call_i64v(h, "bump", av, 1, r, e, 128) != 0 or out[0] != 123457:
+        return 43
+    if cfjit_call_void(h, "clear", nilp, 0, e, 128) != 0:
+        return 44
     # Continue in this same host and context, including the original direct ABI.
     let addr = int(cfjit_unsafe_sym(h, "bump"))
     if addr == 0 or call_addr(addr, 5) != 5 or expect_call(h, "bump", 2, 0, 7, "") != 0 or call_addr(addr, 1) != 6:
@@ -188,7 +198,8 @@ def main() -> int:
     if h == 0:
         return 20
     let rc = exercise(h)
-    cfjit_free(h)
+    if cfjit_close(h) != 0 or cfjit_close(h) != -1:
+        return 45
     if rc != 0:
         return rc
     return 73

@@ -139,7 +139,11 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 
 ### 嵌入 cfjit
 
-`cfjit prog.cir` 即时编译并执行模块，命令行可选 `--sandbox`。在单线程 Linux 宿主中，优先使用按名称调用的[库接口](coffee/jit/include/cfjit.h)。下表两组接口都在子进程执行入口。`run` 还将加载放在子进程内，父进程的模块表保持不变。
+`cfjit prog.cir` 即时编译并执行模块，命令行可选 `--sandbox`。用[打包脚本](coffee/jit/tools/build-lib.sh)构建 Linux 嵌入库，C 宿主链接时加 `-pthread`。
+
+**可信插件**可用 [`cfjit_call_i64v` 和 `cfjit_call_void`](coffee/jit/include/cfjit.h) 在当前线程按名调用，传入 0 至 8 个 i64。不同实例可以同时执行，模块状态保留。执行或加载期间，同一实例的再次调用、注册、加载、替换和关闭返回 -6，卸载返回 -2。用 `cfjit_close` 确认关闭成功。插件退出或崩溃仍可能终止宿主。独立的 `cfjit.o` 供单线程 Coffee 宿主使用。
+
+**需要隔离退出和崩溃**时，单线程 Linux 宿主可用下表两组接口，在子进程执行入口。`run` 还将加载放在子进程内，父进程的模块表保持不变。
 
 | 参数和结果 | 调用已加载模块 | 加载并调用传入的 `.cir` |
 | --- | --- | --- |
@@ -147,7 +151,7 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 | 0 至 8 个 i64，返回 i64 | `cfjit_call_i64v_isolated` | `cfjit_run_i64v_isolated` |
 | 0 至 8 个 i64，无返回值 | `cfjit_call_void_isolated` | `cfjit_run_void_isolated` |
 
-状态码 0 表示正常返回，整数结果仅在成功时写入 `out`。上表的进程内接口没有超时。多线程宿主可启动 `cfjit --worker --timeout-ms=500 plugin.cir entry i64 result.txt`。超时会终止并回收直接子进程，退出码为 124。进程隔离不限制插件权限。`cfjit_unsafe_sym` 只返回原始地址，不检查签名。直接调用可能终止宿主。卸载模块或释放上下文后不得继续使用模块地址。详见 [Coffee 声明](coffee/jit/include/cfjit.cfc)和[调用约束](coffee/jit/README.md#returning-plugin-failures-to-the-host)。
+状态码 0 表示正常返回，整数结果仅在成功时写入 `out`。库接口没有超时。多线程宿主可启动 `cfjit --worker --timeout-ms=500 plugin.cir entry i64 result.txt`。超时会终止并回收直接子进程，退出码为 124。进程隔离不限制插件权限。`cfjit_unsafe_sym` 只返回原始地址，不检查签名。直接调用可能终止宿主。卸载模块或释放上下文后不得继续使用模块地址。详见 [Coffee 声明](coffee/jit/include/cfjit.cfc)和[调用约束](coffee/jit/README.md#returning-plugin-failures-to-the-host)。
 
 嵌入库支持最多 16 个共存实例，同名模块分别绑定。请保存库返回的句柄，跨实例模块号和已释放的句柄会被拒绝。替换后，宿主确认旧代码没有直接调用时再卸载。关闭实例会清理所有剩余模块。详见[实例生命周期与压力测试](coffee/jit/ISOLATION.md)。
 
@@ -157,9 +161,9 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 
 [编译器架构演进](docs/architecture/README.md)用配置读取示例追踪源码、类型、所有权和机器码之间的数据流，记录并行任务的依赖、短生命周期 AST 实验和每阶段的验收结果。
 
-2026-12-13 在 Linux x86-64（Ryzen 9 8945HX）上，静态 `coffee2` 为 **1,524,336 字节**。用当前源码单进程自编译三轮，三份产物都与种子一致，墙钟中位数 **1.39 秒**，峰值 RSS 中位数 **128.7 MiB**。
+2026-12-13 在 Linux x86-64（Ryzen 9 8945HX）上，静态 `coffee2` 为 **1,527,104 字节**。用当前源码单进程自编译三轮，三份产物都与种子一致，墙钟中位数 **1.40 秒**，峰值 RSS 中位数 **129.7 MiB**。
 
-固定使用 `93d579d` 源码，同一核上交替跑四对。两版整编中位数均为 **1.425 秒**，单改入口为 185 → 180 毫秒，无修改内部校验均为 21 毫秒。空增量缓存首轮从 1.910 秒变为 1.925 秒，补测六对均为 1.905 秒。别名密集工程的模块展开从 50 降至 20 毫秒。详见[性能实测与 GCC、Clang 运行对照](docs/explanation/performance.md)和[验收结果](docs/architecture/validation.md)。
+固定使用 `11624f0` 源码，同一核上交替跑四对。整编中位数为 1.405 → 1.410 秒，单改入口为 185 → 180 毫秒，无修改内部校验为 21.5 → 21 毫秒。单改打开对象文件读取的次数从 255 降至 131。详见[性能实测与 GCC、Clang 运行对照](docs/explanation/performance.md)和[验收结果](docs/architecture/validation.md)。
 
 ## 当前限制
 

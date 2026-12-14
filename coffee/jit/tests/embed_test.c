@@ -9,9 +9,12 @@ static cfjit_ctx executing;
 static long executing_module;
 static long host_scale(long x) {
     if (executing) {
-        /* This branch runs in a child. Its own return address must stay valid. */
+        /* Both trusted and isolated callbacks must keep their return address valid. */
         if (cfjit_unload(executing, executing_module) != -2) return -1;
         if (cfjit_replace(executing, executing_module, NULL, 0, NULL, 0) != -6) return -2;
+        if (cfjit_close(executing) != -6) return -4;
+        long result = 0;
+        if (cfjit_call_i64v(executing, "compute", &x, 1, &result, NULL, 0) != -6) return -5;
         cfjit_free(executing);
         if (!cfjit_unsafe_sym(executing, "compute")) return -3;
     }
@@ -150,6 +153,8 @@ int main(int argc, char **argv) {
     long result = 0;
     CHECK(cfjit_call_i64_isolated(c, "compute", 3, &result, err, sizeof err) == 0);
     CHECK(result == 31);
+    long input = 4;
+    CHECK(cfjit_call_i64v(c, "compute", &input, 1, &result, err, sizeof err) == 0 && result == 41);
     executing = 0;
     CHECK(cfjit_register(peer, "foreign", (void *)compute) == -1);
     CHECK(cfjit_unsafe_sym(peer, "foreign") == NULL);
