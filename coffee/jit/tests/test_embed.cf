@@ -20,6 +20,8 @@ def put(name: str, src: str) -> void:
 def sh(cmd: str) -> int:
     let c = txt_of(&cmd)
     let st = system(txt_str(&c))
+    if st < 0 or (st & 127) != 0:
+        return 255
     return (st >> 8) & 255
 
 def cir(name: str) -> int:
@@ -47,9 +49,14 @@ def main() -> int:
     m = m + expect(4, cir("embad"), 0)
     m = m + expect(5, sh("sh ../../../tools/build-lib.sh \"$(command -v coffee2)\" lib > em.log 2>&1"), 0)
     m += expect(12, sh("coffee2 ../../../tests/isolated/format_host.cf -I lib -j 1 --verify --static --no-cc -o client > client.log 2>&1 && ./client"), 73)
-    m = m + expect(6, sh("cc -I lib ../../../tests/embed_test.c lib/libcfjit.a -o embed_test > em.log 2>&1"), 0)
+    m = m + expect(6, sh("cc -pthread -I lib ../../../tests/embed_test.c lib/libcfjit.a -o embed_test > em.log 2>&1"), 0)
     m = m + expect(7, sh("./embed_test ema1.cir emb.cir ema2.cir embad.cir emz.cir > em.out 2>&1"), 0)
     m = m + expect(8, sh("grep -q '^ok$' em.out"), 0)
+    m += expect(13, sh("cc -std=c11 -Wall -Wextra -Werror -I lib -fsyntax-only ../../../tests/embed_abi.c"), 0)
+    let build = "cc -std=c11 -pthread -Wall -Wextra -Werror -I lib ../../../tests/embed_threads.c"
+    let inputs = "ema1.cir emb.cir ema2.cir embad.cir emz.cir"
+    m += expect(14, sh(f"{build} lib/libcfjit.a -o threads_static && ./threads_static {inputs}"), 0)
+    m += expect(15, sh(f"{build} -Llib -lcfjit -o threads_shared && LD_LIBRARY_PATH=lib ./threads_shared {inputs}"), 0)
     # the shared library from Python (ctypes), the host function a Python callback; skipped without python3
     if sh("command -v python3 > /dev/null") == 0:
         m = m + expect(10, sh("python3 ../../../tests/embed_test.py lib/libcfjit.so ema1.cir emb.cir > em.out 2>&1"), 0)

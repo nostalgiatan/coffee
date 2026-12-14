@@ -33,6 +33,37 @@ def compare_full(result: int) -> int:
         return 1
     return 0
 
+# A source edit already misses the manifest. The unchanged dependency
+# must still match its receipt before the old layout can be replayed.
+def damaged_dependency() -> int:
+    let head = "from dep import value\ndef main() -> int:\n    return value() + "
+    write_file(&txt_of("dep.cf"), &txt_of("def value() -> int:\n    return 11\n"))
+    fixture(&(head + "2\n"))
+    let m = build("dependency cold", "", "full", 13)
+    let name = txt_of("dep_")
+    name.put_all(&slice(&cache_digest(&txt_of("./dep.cf")), 0, 8))
+    let path = cache_path(&txt_of("obj"), &name, ".o")
+    let original = read_file(&path)
+    if original.n < 64:
+        return 1
+    let bad = copy_txt(&original)
+    bad.b[bad.n - 1] = bad.b[bad.n - 1] ^ 1
+    write_file(&path, &bad)
+    fixture(&(head + "3\n"))
+    m += build("edit with corrupt dependency", "", "one", 14)
+    if not file_matches(&path, &original):
+        return 1
+    m += build("repaired manifest", "", "manifest", 14)
+    m += compare_full(14)
+    remove_file(&path)
+    write_file(&txt_of("obj/build.relink"), &txt_of("torn"))
+    fixture(&(head + "4\n"))
+    m += build("missing dependency and torn layout", "", "full", 15)
+    if not file_matches(&path, &original):
+        return 1
+    m += compare_full(15)
+    return m
+
 # A cache record written after output validation must never replace it.
 def collision(output: &str) -> int:
     let rc = system(f"coffee2 entry.cf --static --incremental colliding -o {output} -j 1")
@@ -164,6 +195,7 @@ def main() -> int:
     m += build("second import", "-O0", "full", 11)
     fixture(&("from other import extra\nfrom lib import value\n" + body))
     m += build("reordered objects", "-O0", "full", 11)
+    m += damaged_dependency()
     m += large_output()
     m += collisions()
     say(f"relink failures: {m}\n")

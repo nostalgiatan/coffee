@@ -133,16 +133,31 @@ def g_hoist_const(g: &mut Gen, f: &Fun, v: int, nd: int) -> int:
     g.did[x] = nd
     return nd + 1
 
-# riscv64: integer constants that an instruction needs in a register (no immediate form) are kept in one too, when they are used in a loop.
-let ra_int_consts = False
+# The target selects a policy for each allocation. RV64 can also keep
+# integer constants for operands that have no immediate form.
+enum LoopHoist:
+    Off
+    Floats
+    FloatsAndInts
 
-# set while the function being allocated has a call inside a loop: kept registers would be saved and restored for every call
-let ra_loop_calls = False
+# A call anywhere in a loop would require saving and restoring the kept
+# integer registers on every call.
+def g_loop_has_call(f: &Fun, depth: &buf<int>) -> bool:
+    for b in 0..f.nb:
+        if depth[b] == 0:
+            continue
+        let i = f.bfirst[b]
+        while i >= 0:
+            let op = f.op[i]
+            if op == int(Op.Call) or op == int(Op.CCall) or op == int(Op.CallI) or op == int(Op.Drop) or op == int(Op.Clone) or op == int(Op.Alloc) or op == int(Op.Free):
+                return True
+            i = f.nx[i]
+    return False
 
-# `v` is operand `k` of instruction `i`: hoist it if it is such a constant (see `ra_int_consts`); returns the new count.
-def g_hoist_use(g: &mut Gen, f: &Fun, i: int, k: int, nd: int) -> int:
+# Hoist operand `k` of instruction `i` if eligible and return the new count.
+def g_hoist_use(g: &mut Gen, f: &Fun, i: int, k: int, nd: int, hoist_ints: bool) -> int:
     let v = f.val_at(i, k)
-    if not ra_int_consts or v < 0 or ra_loop_calls:
+    if not hoist_ints or v < 0:
         return g_hoist_const(g, f, v, nd)
     let x = g_res(g, f, v)
     let r = f.rep[x]

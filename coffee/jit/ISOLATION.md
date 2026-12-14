@@ -16,7 +16,24 @@ coffee/jit/tools/bench-embed.sh target/coffee-seed 100
 - `replace` 保留调用方，交替加载两个提供方并卸载旧版本。`rollback` 每次尝试缺少所需函数的候选，要求返回 -5，并核对调用链和导出未变。
 - 比较预热后的第 100 次和第 1,000 次，查看中间各批是否持续增长。[验收记录](../../docs/architecture/validation.md)另用映射和分配跟踪检查实际回收。操作系统与分配器会保留部分物理页，RSS 单项不能证明泄漏。
 
-库调用仍需串行。隔离回调不能在执行期间卸载、替换或关闭本实例。直接使用裸地址时，宿主必须自行保证调用结束后再卸载。下文的 `target/v*` 是早期临时验证路径，最终工具放在 `target/coffee-seed`。
+另起一个动态链接的宿主测量 `hot`。读取 CIR 后分别计时首次创建、加载和可信按名调用，单位为微秒。随后用同一个实例执行十批，每批 100,000 次 `compute(i)`，每次校验结果等于 `i + 1`。每行耗时为该批次每次调用的平均微秒数，包含签名检查和实例保护。该测量不含进程启动、动态库装载及文件读取。
+
+## 同进程并发和关闭
+
+Linux 多线程宿主用 `-pthread` 链接 `libcfjit.a` 或 `libcfjit.so`。只对可信模块使用 `cfjit_call_i64v` 和 `cfjit_call_void`。插件在当前线程执行，保留私有写入，也可能终止宿主。禁止取消线程或跨调用跳转。独立的 `cfjit.o` 和所有 `*_isolated` 接口仍要求单线程宿主。
+
+[并发测试](tests/embed_threads.c)让两个实例通过同名导出进入不同回调，两个回调都到达后才允许返回。实例执行、加载或替换期间，同实例再次调用、注册、加载、替换或关闭返回 -6，卸载返回 -2，`cfjit_free` 不执行关闭。收到忙状态时，等当前操作结束后再试。使用 `cfjit_close` 确认关闭成功。裸地址不受跟踪，宿主负责先停用再卸载。
+
+从仓库根目录复验，确保 `coffee2` 和 `tea` 已在 PATH。最后两行使用 Valgrind，可按需运行。
+
+```sh
+(cd coffee/jit && tea test -j 1 tests/test_embed.cf)
+cd coffee/jit/target/test/test_embed
+valgrind --tool=helgrind --error-exitcode=97 ./threads_static ema1.cir emb.cir ema2.cir embad.cir emz.cir
+valgrind --leak-check=full --error-exitcode=97 ./threads_static ema1.cir emb.cir ema2.cir embad.cir emz.cir
+```
+
+下文的 `target/v*` 是早期临时验证路径，最终工具放在 `target/coffee-seed`。
 
 ## 多线程宿主使用独立 worker
 

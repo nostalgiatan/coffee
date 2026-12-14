@@ -25,8 +25,10 @@ printf 'c def other(x: int) -> int:\n    return x\n' > other.cf
 for name in v1 v2 caller other; do
     "$bin/coffee2" "$name.cf" -j 1 -I . --emit-cir -o "$name.cir"
 done
-cc -Wall -Wextra -O2 -I lib "$jit/tests/embed_churn.c" lib/libcfjit.a -o churn
+cc -pthread -Wall -Wextra -O2 -I lib "$jit/tests/embed_churn.c" lib/libcfjit.a -o churn
 echo 'mode cycles us_per_cycle maps vm_KiB rss_KiB'
 for mode in unload replace rollback close; do
     ./churn "$mode" "$size"
 done
+cc -pthread -Wall -Wextra -O2 -I lib "$jit/tests/embed_churn.c" -Llib -lcfjit -o hot
+LD_LIBRARY_PATH="$PWD/lib" ./hot hot
