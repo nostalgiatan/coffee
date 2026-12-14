@@ -105,6 +105,9 @@ the stage list, standard library tests, differential checks and seed checks.
   in `cfjit_run` with the matching executable. Its timeouts and
   those of `cfjit_wait` return -7. Use `cfjit_map_i64` only for trusted,
   pure integer exports. See [host tests](coffee/jit/ISOLATION.md).
+  [Rust and Python bindings](coffee/jit/bindings/README.md) are separate
+  from bootstrap. After the JIT embed test, `coffee/jit/tools/test-bindings.sh`
+  checks them against its exact CLI, libraries and modules.
   [cfprof](docs/reference/cfprof.md) samples native and JIT programs.
 
 ## Source conventions

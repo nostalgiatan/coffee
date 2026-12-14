@@ -1,0 +1,84 @@
+# Coffee JIT for Python
+
+Linux, Python 3.8+ and the POSIX [C ABI](../../include/cfjit.h). Copy
+`cfjit.py` onto your Python path and set `CFJIT_LIB_DIR` to the directory
+containing `libcfjit.so` before import. Use a matching `cfjit` executable.
+Python uses only the standard library and stays outside the compiler bootstrap.
+
+## Fresh processes
+
+Choose the mode explicitly. Use `mode="sandbox"` for restricted execution and set
+a timeout. Apply OS permission and resource limits to hostile inputs. The sandbox verifies generated code, rejects imports and disables
+standard streams. A native `"worker"` inherits host permissions and can use
+standard streams. Neither mode falls back to the other or runs CIR in Python.
+
+```python
+from pathlib import Path
+import cfjit
+
+data = Path("sample.cir").read_bytes()
+result = cfjit.run_i64(data, "two", 40, 2, mode="sandbox",
+                       timeout_ms=2000, heap_mb=64)
+cfjit.run_void(data, "clear", mode="worker", timeout_ms=2000)
+```
+
+Each call starts a new process through `cfjit_run`. Supply the executable path
+in `CFJIT_BIN` or with `exe=`. Keep SIGCHLD waitable and let the library reap
+its children. `timeout_ms` accepts 0 (unlimited, the default) through 2147483647.
+`heap_mb` defaults to 0 and must stay 0 for workers. In the sandbox, 1–4096
+lowers the allocator ceiling in MiB up to the image limit. Process RSS can be higher.
+
+## Trusted in-process calls
+
+Only load trusted CIR into a `Context`. Signature checks cannot prevent
+plugin crashes or exits from terminating Python.
+
+```python
+with cfjit.Context() as ctx:
+    old = ctx.load(data)
+    assert ctx.call_i64("zero") == -9000000001
+    ctx.call_void("clear")
+    assert ctx.map_i64("transform", [0, 1], workers=2) == [28, 36]
+    new = ctx.replace(old, data)
+    ctx.unload(old)
+    ctx.unload(new)
+```
+
+Module handles belong to their context. Successful replacement retires the
+old handle until unload or close. Failure leaves the old module usable.
+`map_i64` requires a pure unary export, nonempty input and 1–16 workers.
+
+Threads may share a context. The library admits concurrent stateless calls
+and reports conflicting access as busy. Join callers before leaving `with`.
+`close()` is idempotent after success. Retry a busy close after calls finish.
+Garbage collection provides best-effort cleanup during normal execution only.
+
+## Results and errors
+
+Pass CIR as `bytes`, a nonempty UTF-8 name as `str` without NUL, and 0–8 signed
+64-bit integers. Void calls return `None`. Negative integer results are data.
+Python rejects invalid types and ranges with `TypeError` or `ValueError`.
+
+`JitError` carries `operation`, `code` and `diagnostic`. Codes depend on the
+operation. For example, close reports busy as -6 and unload reports busy or
+still imported as -2. Context creation reports 0 on exhaustion. Process
+errors include -2 for entry mismatch, -3 for load failure, -4 for exit,
+-5 for signal or trap, -6 for launch or system failure, -7 for timeout
+and -8 for sandbox rejection.
+
+## Standalone integration tests
+
+Run the [shared host tests](../README.md#run-the-integration-tests) first to prepare
+the library, worker and CIR fixtures. For Python only, start at the repository root.
+
+```sh
+fixture="$PWD/coffee/jit/target/test/test_embed"
+export CFJIT_LIB_DIR="$fixture/lib" CFJIT_BIN="$fixture/cfjit"
+export CFJIT_PLUGIN="$fixture/plugin.cir" CFJIT_SAMPLE="$fixture/sample.cir"
+export CFJIT_IMPORT="$fixture/ema1.cir"
+python3 -B coffee/jit/bindings/python/test_cfjit.py -v
+```
+
+Run in a dedicated process. The suite checks context capacity, file
+descriptors and child cleanup. Append `Trusted Validation` to run without
+launching the CLI.

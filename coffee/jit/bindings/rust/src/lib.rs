@@ -1,0 +1,282 @@
+//! Linux POSIX bindings for libcfjit. Use [`run_i64`] or [`run_void`] to keep
+//! loading and execution in a fresh process. Only [`Mode::Sandbox`] requests
+//! sandbox policy. [`Context`] executes trusted code inside the host.
+
+mod ffi;
+
+use std::ffi::{CString, c_char};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::{fmt, ptr};
+
+#[derive(Debug)]
+pub struct Error {
+    /// Native failure status, including 0 for context exhaustion.
+    pub code: i64,
+    pub message: String,
+}
+
+impl Error {
+    fn new(code: i64, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "cfjit ({}): {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+fn checked(invoke: impl FnOnce(*mut c_char, i64) -> i64) -> Result<i64> {
+    let mut err = [0u8; 4096];
+    let rc = invoke(err.as_mut_ptr().cast(), err.len() as i64);
+    if rc < 0 {
+        let end = err.iter().position(|&b| b == 0).unwrap_or(err.len());
+        return Err(Error::new(rc, String::from_utf8_lossy(&err[..end])));
+    }
+    Ok(rc)
+}
+
+fn entry(name: &str) -> Result<CString> {
+    CString::new(name).map_err(|_| Error::new(-1, "NUL in entry name"))
+}
+
+/// A module belongs to its loading context. Copies do not extend its lifetime.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Module(i64);
+
+/// Share by reference or via `Arc`. Native reservations protect active calls.
+/// The library never recycles handles, so even a racing close cannot redirect
+/// an operation to a new context. Zero marks a successfully closed context.
+pub struct Context(AtomicI64);
+
+impl Context {
+    pub fn new() -> Result<Self> {
+        match unsafe { ffi::cfjit_new() } {
+            0 => Err(Error::new(0, "context capacity or handles exhausted")),
+            h => Ok(Self(AtomicI64::new(h))),
+        }
+    }
+
+    fn handle(&self) -> i64 {
+        self.0.load(Relaxed)
+    }
+
+    /// Close all modules. A busy context (-6) stays open for retry.
+    pub fn close(&self) -> Result<()> {
+        match unsafe { ffi::cfjit_close(self.handle()) } {
+            0 => {
+                self.0.store(0, Relaxed);
+                Ok(())
+            }
+            -6 => Err(Error::new(-6, "context is busy")),
+            rc => Err(Error::new(rc, "invalid or closed context")),
+        }
+    }
+
+    /// Load a trusted module into this process.
+    ///
+    /// # Safety
+    /// Trust the CIR and any initializers as native code. Imports must match
+    /// their providers' ABIs. Code must respect module and host lifetimes.
+    pub unsafe fn load(&self, data: &[u8]) -> Result<Module> {
+        checked(|err, n| unsafe {
+            ffi::cfjit_load(
+                self.handle(),
+                data.as_ptr().cast(),
+                data.len() as i64,
+                err,
+                n,
+            )
+        })
+        .map(Module)
+    }
+
+    /// Retire `old` on success. Unload it separately to release its mapping.
+    ///
+    /// # Safety
+    /// Meet [`Self::load`]'s requirements and preserve the ABI of rebound imports.
+    pub unsafe fn replace(&self, old: Module, data: &[u8]) -> Result<Module> {
+        checked(|err, n| unsafe {
+            ffi::cfjit_replace(
+                self.handle(),
+                old.0,
+                data.as_ptr().cast(),
+                data.len() as i64,
+                err,
+                n,
+            )
+        })
+        .map(Module)
+    }
+
+    pub fn unload(&self, module: Module) -> Result<()> {
+        match unsafe { ffi::cfjit_unload(self.handle(), module.0) } {
+            0 => Ok(()),
+            -2 => Err(Error::new(-2, "context busy or module still imported")),
+            rc => Err(Error::new(rc, "invalid context or module")),
+        }
+    }
+
+    /// Call an entry after native signature checks.
+    ///
+    /// # Safety
+    /// The resolved code must be trusted, memory-safe for these arguments
+    /// and concurrent uses, and return normally without retaining pointers.
+    /// Account for any concurrent replacement of the named entry.
+    pub unsafe fn call_i64(&self, name: &str, args: &[i64]) -> Result<i64> {
+        let name = entry(name)?;
+        let mut out = 0;
+        checked(|err, n| unsafe {
+            ffi::cfjit_call_i64v(
+                self.handle(),
+                name.as_ptr(),
+                args.as_ptr(),
+                args.len() as i64,
+                &mut out,
+                err,
+                n,
+            )
+        })?;
+        Ok(out)
+    }
+
+    /// Call a checked void entry.
+    ///
+    /// # Safety
+    /// See [`Self::call_i64`]. The same trust and thread-safety requirements apply.
+    pub unsafe fn call_void(&self, name: &str, args: &[i64]) -> Result<()> {
+        let name = entry(name)?;
+        checked(|err, n| unsafe {
+            ffi::cfjit_call_void(
+                self.handle(),
+                name.as_ptr(),
+                args.as_ptr(),
+                args.len() as i64,
+                err,
+                n,
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Map a pure unary entry over nonempty inputs using 1 to 16 workers.
+    ///
+    /// # Safety
+    /// Meet [`Self::call_i64`]'s requirements for every input. The entry must
+    /// be pure and safe to run on multiple native threads.
+    pub unsafe fn map_i64(&self, name: &str, inputs: &[i64], workers: i64) -> Result<Vec<i64>> {
+        let name = entry(name)?;
+        let mut outputs = vec![0; inputs.len()];
+        checked(|err, n| unsafe {
+            ffi::cfjit_map_i64(
+                self.handle(),
+                name.as_ptr(),
+                inputs.as_ptr(),
+                inputs.len() as i64,
+                outputs.as_mut_ptr(),
+                workers,
+                err,
+                n,
+            )
+        })?;
+        Ok(outputs)
+    }
+}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        if *self.0.get_mut() != 0 {
+            let _ = self.close();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Mode {
+    /// Ordinary child with host permissions.
+    Worker,
+    /// Enforce sandbox policy, with a heap setting in 0..=4096 MB.
+    Sandbox { heap_mb: i64 },
+}
+
+fn run(
+    exe: &Path,
+    data: &[u8],
+    name: &str,
+    args: &[i64],
+    mode: Mode,
+    timeout_ms: i64,
+    out: Option<&mut i64>,
+) -> Result<()> {
+    let exe = CString::new(exe.as_os_str().as_bytes())
+        .map_err(|_| Error::new(-1, "NUL in executable path"))?;
+    let name = entry(name)?;
+    let (mode, heap_mb) = match mode {
+        Mode::Worker => (0, 0),
+        Mode::Sandbox { heap_mb } => (1, heap_mb),
+    };
+    // All inputs and the optional result live through this synchronous call.
+    // The native API checks counts and limits before spawning and reaps the child.
+    checked(|err, n| unsafe {
+        ffi::cfjit_run(
+            exe.as_ptr(),
+            data.as_ptr().cast(),
+            data.len() as i64,
+            name.as_ptr(),
+            args.as_ptr(),
+            args.len() as i64,
+            out.map_or(ptr::null_mut(), ptr::from_mut),
+            mode,
+            timeout_ms,
+            heap_mb,
+            err,
+            n,
+        )
+    })?;
+    Ok(())
+}
+
+/// Load CIR and return an integer in a new process. Use a trusted matching
+/// executable. Timeout is 0 (unlimited) or 1..=2147483647 milliseconds.
+pub fn run_i64(
+    exe: impl AsRef<Path>,
+    data: &[u8],
+    name: &str,
+    args: &[i64],
+    mode: Mode,
+    timeout_ms: i64,
+) -> Result<i64> {
+    let mut out = 0;
+    run(
+        exe.as_ref(),
+        data,
+        name,
+        args,
+        mode,
+        timeout_ms,
+        Some(&mut out),
+    )?;
+    Ok(out)
+}
+
+/// Like [`run_i64`] for an entry returning void.
+pub fn run_void(
+    exe: impl AsRef<Path>,
+    data: &[u8],
+    name: &str,
+    args: &[i64],
+    mode: Mode,
+    timeout_ms: i64,
+) -> Result<()> {
+    run(exe.as_ref(), data, name, args, mode, timeout_ms, None)
+}

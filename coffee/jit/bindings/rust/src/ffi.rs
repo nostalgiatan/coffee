@@ -1,0 +1,58 @@
+// Linux POSIX subset of jit/include/cfjit.h. Never export pointers to callers.
+use std::ffi::{c_char, c_void};
+
+unsafe extern "C" {
+    pub fn cfjit_new() -> i64;
+    pub fn cfjit_close(ctx: i64) -> i64;
+    pub fn cfjit_load(ctx: i64, data: *const c_void, n: i64, err: *mut c_char, errn: i64) -> i64;
+    pub fn cfjit_replace(
+        ctx: i64,
+        module: i64,
+        data: *const c_void,
+        n: i64,
+        err: *mut c_char,
+        errn: i64,
+    ) -> i64;
+    pub fn cfjit_unload(ctx: i64, module: i64) -> i64;
+    pub fn cfjit_call_i64v(
+        ctx: i64,
+        name: *const c_char,
+        args: *const i64,
+        argc: i64,
+        out: *mut i64,
+        err: *mut c_char,
+        errn: i64,
+    ) -> i64;
+    pub fn cfjit_call_void(
+        ctx: i64,
+        name: *const c_char,
+        args: *const i64,
+        argc: i64,
+        err: *mut c_char,
+        errn: i64,
+    ) -> i64;
+    pub fn cfjit_map_i64(
+        ctx: i64,
+        name: *const c_char,
+        inputs: *const i64,
+        n: i64,
+        outputs: *mut i64,
+        workers: i64,
+        err: *mut c_char,
+        errn: i64,
+    ) -> i64;
+    pub fn cfjit_run(
+        exe: *const c_char,
+        data: *const c_void,
+        n: i64,
+        name: *const c_char,
+        args: *const i64,
+        argc: i64,
+        out: *mut i64,
+        mode: i64,
+        timeout_ms: i64,
+        heap_mb: i64,
+        err: *mut c_char,
+        errn: i64,
+    ) -> i64;
+}

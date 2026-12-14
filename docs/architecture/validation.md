@@ -4,6 +4,12 @@
 
 **先用同一输入证明结果正确，再比较省下的工作。** 分开记录基线 `dc27ead`、独立副本和使用正式 [main.cf](../../coffee/driver/src/main.cf) 的集成版。副本的结果只适用于当时的入口和依赖。
 
+## Rust 与 Python 宿主绑定（2026-12-13）
+
+使用 `ebd2f9f` 的 [C 宿主测试](../../coffee/jit/tests/test_embed.cf)生成的同一份可执行文件、库和三个 CIR 模块。运行 [test-bindings.sh](../../coffee/jit/tools/test-bindings.sh)，Linux x86-64 上 Python 3.14.4 **12/12** 通过，Rust 1.98.0 **10/10** 集成测试通过，其中实例 4 项、进程 5 项、回收 1 项。Rust 使用离线调试构建，Python 使用标准库。两份 README 示例分别在独立 Rust 应用与 Python 进程得到 42。`cargo fmt --check` 和 `cargo clippy --all-targets -- -D warnings` 通过。未将语言绑定加入编译器自举。
+
+两个宿主均验证了并发调用、签名错误、负数结果、热替换、失败后复用、超时和回收。对相同的导入请求，沙盒返回 -8。堆限额 1 MiB 返回 -5，8 MiB 时结果为 7。未发布到外部包仓库，未验证其他系统或架构的绑定。
+
 ## 统一按名调用与沙盒验收（2026-12-13）
 
 基线 `6f13a40`，Linux x86-64，Ryzen 9 8945HX。JIT 包分组检查 14 个测试文件，全部通过。统一子进程调用后复测 `test_worker.cf`、`test_embed.cf` 和 `test_isolated.cf`，3/3 通过。没有改动编译器或种子。
