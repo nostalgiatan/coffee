@@ -18,7 +18,7 @@
 |---|---|---|
 | [可移植目标](../reference/portable-targets.zh-CN.md) | ARM64 PE、Mach-O 部分链接、Mac 与 Windows ARM64 工具对象、x86-64 QEMU 裸机启动和 Wasm 字符串、缓冲区与整数宿主导入。 | 扩展 Mach-O 可写数据合并，验证 FreeBSD ARM64 和 RV64 启动，打包原生工具。 |
 | HTTP 长连接 | [cfserver](../../apps/cfserver/README.zh-CN.md) 支持 32 个并发连接，每连接按序处理至多 100 条请求。压力测试覆盖分片、流水线和主动关闭。 | 测量快慢混合负载下的尾延迟、吞吐量和内存。 |
-| 协程 | [无栈任务](../reference/async.zh-CN.md)可在嵌套分支、不绑定名字的 `match` 分支、`while` 和整数范围循环中恢复，任务帧保留整数、布尔值、字符串和直接构造的简单资源。 | 先验证通用资源的析构和错误路径，再支持在 `with`、`try` 中挂起。 |
+| 协程 | [无栈任务](../reference/async.zh-CN.md)可在嵌套分支、不绑定名字的 `match` 分支、`while` 和整数范围循环中恢复，任务帧保留整数、布尔值、字符串和直接构造或由工厂函数返回的简单资源。 | 先验证通用资源的析构和错误路径，再支持在 `with`、`try` 中挂起。 |
 | 网络 | [HTTP 客户端与 WebSocket 服务端](../../library/std/README.zh-CN.md)限制消息大小。Linux 上可选 [TLS 和 HTTPS](../../library/tls/README.zh-CN.md)。 | 测试互操作性、慢速对端和 Windows TLS 后端。 |
 | 更新恢复 | Windows [tea recover](../reference/tea.zh-CN.md#tea-recover) 在恢复前校验两份文件。 | 分开验证存储故障和进程中断。 |
 | LSP | [增量同步、取消与重构](../../coffee/lsp/README.zh-CN.md)使用已打开文档的快照。 | 索引未打开文件，测量大型重命名耗时。 |
@@ -26,7 +26,7 @@
 
 [同源交替测量](../explanation/performance.md#profile-builds)的单改中位数为 144.7 毫秒，整编 1.452 秒，空缓存 1.981 秒。先分析源码展开的 46.5 毫秒，目标仍为单改 100 毫秒、整编 1 秒。
 
-[条件裁剪预设](../reference/profiles.zh-CN.md)先覆盖 Linux。[原生库实验](cflib.zh-CN.md)已分别验证链接选择和运行时多态。下一步由生产端绑定声明和 ABI，先接入单目标 Linux 静态解析，再接 Tea、LSP 和原生共享库输出。macOS 可写数据和外部导入分开验证。PE 和 Mach-O 增量回放需对照完整链接。子进程资源限制与宿主访问权限单独验收。
+[条件裁剪预设](../reference/profiles.zh-CN.md)先覆盖 Linux。[可移植库](cflib.zh-CN.md)与 CIR 共用函数记录。整数子集已支持索引、按需解码、机器码缓存、Linux 静态链接、Tea 锁、LSP 和 Linux x86-64 自包含共享库。接下来扩展布局与所有权描述、现有 `interface` 的类型化动态分派及 Tea 共享绑定。单线程 JIT 已支持唯一所有者和确定性清理，多线程替换仍需验证所有调用都已结束。macOS 可写数据和外部导入分开验证。PE 和 Mach-O 增量回放需对照完整链接。子进程资源限制与宿主访问权限单独验收。
 
 **编译器优先级。** 以下测量均来自上一轮或更早的记录。基线 `dc27ead` 的[单进程测量](../explanation/performance.md)为完整自举 1.90 s、整程序峰值约 406 MiB、空增量缓存 4.83 s、无修改 430 ms、修改入口函数 500 ms。**先保证行为一致，分别观察时间、内存和产物体积。** 任何一项变快都不能替代正确性验收。
 

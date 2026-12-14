@@ -1,7 +1,8 @@
-# A dependency exports its src directory, never its private build/test flags.
+# A dependency exports its src directory or one portable library file.
 # Resolve names in declaration order, marking the active DFS path for cycles.
 from dep_host import *
 from versions import *
+from std.path import basename, dirname
 
 class LocalPackage:
     name: Txt
@@ -28,11 +29,36 @@ def dep_join(base: &Txt, path: &Txt) -> Txt:
     out.put_all(path)
     return out
 
+# For a shared binary, resolve directory aliases on the parent only.
+def same_package(a: &Txt, b: &Txt) -> bool:
+    let library = txt_ends_with(a, ".cflib")
+    if library != txt_ends_with(b, ".cflib"):
+        return False
+    if not library:
+        return same_dir(a, b)
+    let left = txt_str(a)
+    let right = txt_str(b)
+    return basename(&left) == basename(&right) and same_dir(&txt_of(&dirname(&left)), &txt_of(&dirname(&right)))
+
+def register_package(g: &mut Dependencies, name: &Txt, dir: &Txt, take version: Txt, src: &Txt, active: bool) -> int:
+    let index = g.count
+    if index == len(g.packages):
+        g.packages = buf_resize(g.packages, index * 2)
+    g.packages[index] = LocalPackage(name=copy_txt(name), dir=copy_txt(dir), version=version, active=active)
+    g.count += 1
+    g.inc.put_all(src)
+    g.inc.put_byte(10)
+    g.listing.put_all(name)
+    g.listing.put(" -> ")
+    g.listing.put_all(src)
+    g.listing.put_byte(10)
+    return index
+
 def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, requirement: &Txt, depth: int) -> bool:
     for i in 0..g.count:
         if g.packages[i].name.same(name):
             let first = txt_str(&g.packages[i].dir)
-            if not same_dir(&g.packages[i].dir, dir):
+            if not same_package(&g.packages[i].dir, dir):
                 say(f"tea: conflicting paths for {txt_str(name)}: {first} and {txt_str(dir)}\n")
                 return False
             if g.packages[i].active:
@@ -42,6 +68,11 @@ def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, requirement: &Txt
     if depth > 64:
         say(f"tea: dependency depth exceeds 64 at {txt_str(dir)}\n")
         return False
+    if txt_ends_with(dir, ".cflib"):
+        if not cflib_input(&mut g.lock, dir):
+            return False
+        register_package(g, name, dir, new_txt(), dir, False)
+        return True
     let file = dep_join(dir, &txt_of("coffee.toml"))
     let doc = read_manifest(&file, g.lock.n > 0)
     if doc.n < 0:
@@ -60,17 +91,7 @@ def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, requirement: &Txt
         return False
     if g.lock.n > 0 and not lock_package(&mut g.lock, &doc, &file, &src):
         return False
-    let index = g.count
-    if index == len(g.packages):
-        g.packages = buf_resize(g.packages, index * 2)
-    g.packages[index] = LocalPackage(name=copy_txt(name), dir=copy_txt(dir), version=version, active=True)
-    g.count += 1
-    g.inc.put_all(&src)
-    g.inc.put_byte(10)
-    g.listing.put_all(name)
-    g.listing.put(" -> ")
-    g.listing.put_all(&src)
-    g.listing.put_byte(10)
+    let index = register_package(g, name, dir, version, &src, True)
     if not resolve_manifest(g, dir, &doc, depth):
         return False
     g.packages[index].active = False
@@ -166,7 +187,7 @@ def resolve_section(g: &mut Dependencies, dir: &Txt, doc: &Txt, section: &str, d
         if name.n == 0 or spec.path.n == 0:
             let value = dep_space(doc, eq + 1, end)
             if not native and value < end and doc.b[value] == '{':
-                say(f"tea: {txt_str(dir)}/coffee.toml:{line}: invalid path or version for {txt_str(&name)} in [{section}]\n")
+                say(f"tea: {txt_str(dir)}/coffee.toml:{line}: invalid path, version or link for {txt_str(&name)} in [{section}]\n")
                 return False
             say(f"tea: {txt_str(dir)}/coffee.toml:{line}: expected name = \"local path\" in [{section}]\n")
             return False

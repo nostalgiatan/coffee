@@ -4,6 +4,7 @@
 # The flattener records each resolved source once, retaining every import binding.
 from drive import *
 when not build.feature("coffee.single"):
+    from shared_elf import link_shared_elf
     from scalar import *
     from scalar_link import link_scalar_files
     from mach_link import link_macho_files
@@ -50,6 +51,8 @@ class Cli:
     dynamic: bool
     auto_static: bool
     emit_cir: bool
+    emit_lib: bool
+    shared: bool
     # where `--lines` puts the line table
     lines_path: Txt
     # `--stats`: a table of what was generated for each function; `--lint-perf`: findings about slow or pointless code
@@ -94,6 +97,15 @@ class Cli:
             if self.flat_only:
                 out.put_all(&self.input)
                 out.put(".flat")
+            elif self.emit_lib:
+                let end = self.input.n
+                if end >= 3 and slice(&self.input, end - 3, end).is(".cf"):
+                    end -= 3
+                out.put_all(&slice(&self.input, 0, end))
+                out.put(".cflib")
+            elif self.shared:
+                out.put_all(&self.input)
+                out.put(".so")
             elif self.emit_cir:
                 out.put_all(&self.input)
                 out.put(".cir")
@@ -122,7 +134,7 @@ when build.feature("coffee.single"):
             return "x86_64-linux"
 
 def parse_cli(fl: &mut Flat) -> Cli:
-    let cli = Cli(scalar=0, wasm=False, link_only=False, objects=new_txt(), input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), jobs=0, static_link=False, dynamic=False, auto_static=False, emit_cir=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
+    let cli = Cli(scalar=0, wasm=False, link_only=False, objects=new_txt(), input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), jobs=0, static_link=False, dynamic=False, auto_static=False, emit_cir=False, emit_lib=False, shared=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
     when target.arch == "aarch64":
         fl.cfg.host(driver_system(), "aarch64")
     elif target.arch == "riscv64":
@@ -253,6 +265,11 @@ def parse_cli(fl: &mut Flat) -> Cli:
                 cli.link_only = True
             elif w.is("--emit-obj"):
                 cli.set_emit_only()
+            elif w.is("--emit-lib"):
+                cli.emit_lib = True
+            elif w.is("--shared"):
+                cli.shared = True
+                set_elf_hide()
             elif w.is("--emit-cir"):
                 cli.emit_cir = True
             elif w.is("--emit-flat"):
@@ -331,16 +348,16 @@ def dir_of(path: &Txt) -> Txt:
 
 def usage() -> int:
     when build.feature("coffee.single"):
-        say(f"usage: coffee2 input.cf [--target={configured_backend()}] [-I dir] [-o output] [--emit-obj|--emit-cir|--emit-flat] [--features=a,b] [--test]\n")
+        say(f"usage: coffee2 input.cf [--target={configured_backend()}] [-I dir] [-o output] [--emit-obj|--emit-cir|--emit-lib|--emit-flat] [--features=a,b] [--test]\n")
         return 2
     if windows_driver():
         let win_cpu = "x86_64"
         when target.arch == "aarch64":
             win_cpu = "aarch64"
-        say(f"usage: coffee2.exe input.cf [--emit-obj|--emit-cir|--emit-flat] [--no-cc] [-o output] [-I dir] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows]\n")
+        say(f"usage: coffee2.exe input.cf [--emit-obj|--emit-cir|--emit-lib|--emit-flat] [--no-cc] [-o output] [-I dir] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows]\n")
         fflush(0)
         return 2
-    say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc] [-O0|-O1|-O2|-O3] [--emit-obj] [--emit-cir] [--emit-flat] [--lines file] [--incremental dir] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h [-o output.cfc]\n")
+    say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc|library.cflib] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-cir|--emit-lib|--shared] [--emit-flat] [--lines file] [--incremental dir] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h|library.cflib [-o output.cfc]\n")
     fflush(0)
     return 2
 
@@ -358,6 +375,17 @@ def main() -> int:
         return compile_request(False, False)
     return result
 
+def library_object(cli: &Cli, obj: &Txt) -> int:
+    if obj.n <= 0:
+        return 1
+    when not build.feature("coffee.single"):
+        if cli.shared:
+            let so = link_shared_elf(obj)
+            if so.n == 0:
+                return 1
+            return write_output(&cli.out_path(), &so)
+    return write_output(&cli.out_path(), obj)
+
 def compile_request(allow_reuse: bool, short: bool) -> int:
     let fl = new_flat()
     let cli = parse_cli(&mut fl)
@@ -366,6 +394,18 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         return usage()
     if fl.errs > 0:
         return 1
+    if cli.emit_lib or cli.shared:
+        if (cli.emit_lib and cli.shared) or cli.link_only or cli.flat_only or cli.emit_only or cli.emit_cir or cli.wasm or cli.scalar != 0 or cli.static_link or cli.dynamic or cli.cache.n > 0 or cli.debug or cli.lines_path.n > 0 or cli.gen_cfc or cli.have_c or target_sandbox or fl.static_inputs.n > 0:
+            say("error: incompatible library output options\n")
+            return 1
+        if cli.shared:
+            when build.feature("coffee.single"):
+                say("error: shared library linker unavailable in this profile\n")
+                return 1
+            if target_arch != arch_x86_64() or target_os != os_linux() or tg_win64():
+                say("error: --shared requires x86_64-linux\n")
+                return 1
+        cli.emit_only = True
     when not build.feature("coffee.single"):
         if cli.link_only:
             let mach_input = target_os == os_macos() and cli.scalar == 0 and not cli.wasm and not cli.static_link
@@ -430,6 +470,9 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             say("error: C header generation is unsupported on Windows\n")
             return 1
     if fl.static_inputs.n > 0:
+        if fl.portable_keys.n > 0 and (target_os != os_linux() or target_sandbox or cli.dynamic or cli.scalar != 0 or cli.emit_cir):
+            say("error: -I library.cflib requires a Linux static target\n")
+            return 1
         if cli.dynamic or cli.scalar != 0 or cli.emit_cir:
             say("error: -I library.cfc requires the native static linker\n")
             return 1
@@ -446,6 +489,26 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     if src.n < 0:
         say(f"error: cannot read '{cli.input_str()}'\n")
         return 1
+    if is_cflib_path(&cli.input) or is_cflib(&src):
+        if cli.gen_cfc and not cli.emit_only and not cli.flat_only and not cli.emit_cir and not cli.have_c and cli.scalar == 0 and cli.cache.n == 0:
+            let api = cfl_index(&src).declarations()
+            if api.n == 0:
+                say("error: invalid .cflib index\n")
+                return 1
+            if cli.output.n > 0:
+                return write_output(&cli.output, &api)
+            return write_output(&with_ext(&cli.input, ".cfc"), &api)
+        if not cli.emit_only or cli.emit_lib or cli.gen_cfc or cli.have_c or cli.scalar != 0 or cli.cache.n > 0 or cli.debug or cli.lines_path.n > 0 or fl.static_inputs.n > 0 or target_sandbox:
+            say("error: use --emit-obj, --shared or --gen-cfc with a .cflib input\n")
+            return 1
+        let lw = new_lower()
+        if load_portable(&src, &mut lw, &new_txt()) != 0:
+            say("error: invalid or unsupported .cflib\n")
+            return 1
+        lw.generate()
+        if lw.ver_err > 0 or lw.mc_err > 0:
+            return 1
+        return library_object(&cli, &lw.object())
     if cli.gen_cfc:
         return gen_cfc_main(&cli.input, &cli.output)
     if cli.have_c:
@@ -499,6 +562,14 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
                     return 1
                 return 0
             return write_executable(&path, &image)
+    if cli.emit_lib:
+        let lib = new_txt()
+        if fl.libs.n == 0 and not fl.conditional and not fl.needs_host:
+            lib = build_portable_ast(tree, cli.level)
+        if lib.n == 0:
+            say("error: --emit-lib requires self-contained integer functions with at least one c def export and no target conditions\n")
+            return 1
+        return write_output(&cli.out_path(), &lib)
     if cli.emit_cir:
         # -O0 makes the module of the first tier: the IR as lowered, not optimized
         let cir_opt = 0
@@ -604,6 +675,8 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
                 if pe.n == 0:
                     return 1
                 return write_output(&out, &pe)
+    if cli.shared:
+        return library_object(&cli, &obj)
     let obj_path = copy_txt(&out)
     if not cli.emit_only:
         obj_path.put(".o")
@@ -632,7 +705,11 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
     list.put_all(&extra)
     let flags = new_txt()
     fl.link_flags(&mut flags)
-    let rc = link_objects(&list, &quoted, &flags, &out, cli.static_link, cli.auto_static)
+    let rc = 1
+    if fl.portable_keys.n > 0:
+        rc = link_portable(&list, &out, &fl.portable_keys, &cli.cache, &new_txt())
+    else:
+        rc = link_objects(&list, &quoted, &flags, &out, cli.static_link, cli.auto_static)
     phase("link")
     if rc == 0 and cli.debug:
         # a program `cc` linked has no DWARF yet: build it from the symbols the link kept

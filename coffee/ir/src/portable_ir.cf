@@ -1,0 +1,223 @@
+# Indexed functions use the CIR reader and writer. Only this envelope and
+# the public ABI are new. Every record is a one-function FUNS section.
+from cir import *
+from cflib_index import *
+
+def portable_arity(lib: &Lib, n: int) -> int:
+    if lib.f_nb[n] < 1 or lib.f_ret[n] != int(Rp.I64):
+        return -1
+    let b = lib.f_b0[n]
+    let argc = lib.npar[b]
+    if argc < 0 or argc > 8:
+        return -1
+    let p = lib.pfirst[b]
+    for i in 0..argc:
+        if p < 0 or p >= lib.f_ni[n]:
+            return -1
+        let at = lib.f_i0[n] + p
+        if lib.op[at] != int(Op.Param) or lib.rep[at] != int(Rp.I64):
+            return -1
+        p = lib.nx[at]
+    if p != -1:
+        return -1
+    return argc
+
+# Keep the first revision independent of pointer width, layout, OS imports,
+# native runtime helpers and CPU vector extensions.
+def portable_op(op: int) -> bool:
+    if op == int(Op.Param) or op == int(Op.Const) or op == int(Op.Undef):
+        return True
+    if op >= int(Op.Add) and op <= int(Op.Not):
+        return True
+    if op == int(Op.Cmp) or op == int(Op.Trunc) or op == int(Op.SExt) or op == int(Op.ZExt):
+        return True
+    if op == int(Op.Call) or op == int(Op.CCall) or op == int(Op.SMulHi) or op == int(Op.UMulHi):
+        return True
+    return op >= int(Op.Br) and op <= int(Op.Unreachable)
+
+# Replace compiler-local name numbers by function ordinals. Source paths,
+# private spellings and line numbers are intentionally absent.
+def write_portable(lw: &mut Lower) -> Txt:
+    let count = lw.lib.nf
+    if count == 0 or lw.gl_n > 0 or lw.sbytes.n > 0:
+        return new_txt()
+    let ids = new_buf(int, lw.names.cnt)
+    for i in 0..count:
+        let id = lw.lib.f_id[i]
+        if id < 0 or id >= len(ids) or ids[id] != 0 or lw.ext_slot[i] != 0:
+            return new_txt()
+        ids[id] = i + 1
+    let out = txt_word("CFL1")
+    put_u32(&mut out, 0)
+    put_u32(&mut out, count)
+    let body = new_txt()
+    let exports = 0
+    for i in 0..count:
+        let name = new_txt()
+        lw.names.put(&mut name, lw.lib.f_id[i])
+        let slot = lw.mc.o.sym(&name)
+        let argc = portable_arity(&lw.lib, i)
+        if argc < 0 or name.n > 255:
+            return new_txt()
+        if lw.mc.o.s_pub[slot - 2] == 0:
+            name.clear()
+        else:
+            exports += 1
+        lw.lib.f_id[i] = i
+        lw.lib.f_nn[i] = 0
+        let from = lw.lib.f_i0[i]
+        for q in from..from + lw.lib.f_ni[i]:
+            let op = lw.lib.op[q]
+            if not portable_op(op) or lw.lib.rep[q] > int(Rp.I64):
+                return new_txt()
+            if op == int(Op.Call) or op == int(Op.CCall):
+                let callee = lw.lib.aux[q]
+                if callee < 0 or callee >= len(ids) or ids[callee] == 0:
+                    return new_txt()
+                lw.lib.aux[q] = ids[callee] - 1
+            lw.lib.ln[q] = 0
+        let at = body.n
+        put_var(&mut body, 1)
+        put_fun_record(&mut body, &lw.lib, i)
+        put_u32(&mut out, body.n - at)
+        out.put_byte(argc)
+        out.put_byte(name.n)
+        out.put_all(&name)
+    if exports == 0:
+        return new_txt()
+    out.put_all(&body)
+    let sum = cfl_sum(&out)
+    for k in 0..4:
+        out.b[4 + k] = (sum >> (8 * k)) & 255
+    return out
+
+# get_funs bounds the column spans and instruction chains. Check the
+# indices followed by the normal SSA verifier before asking it to walk
+# the graph. Dead instructions can have stale operands after optimization.
+def portable_shape(f: &Fun) -> bool:
+    let state = new_buf(int, f.ni)
+    for i in 0..f.ni:
+        let v = i
+        while v >= 0:
+            if v >= f.ni or state[v] == i + 1:
+                return False
+            if state[v] != 0:
+                break
+            state[v] = i + 1
+            v = f.fwd[v]
+    for b in 0..f.nb:
+        let p = f.pfirst[b]
+        if f.npar[b] < 0 or f.npar[b] > f.ni:
+            return False
+        for k in 0..f.npar[b]:
+            if p < 0 or p >= f.ni or f.op[p] != int(Op.Param) or f.blk[p] != b:
+                return False
+            p = f.nx[p]
+        if p != -1:
+            return False
+        let i = f.bfirst[b]
+        let last = -1
+        while i >= 0:
+            if f.blk[i] != b or f.pv[i] != last:
+                return False
+            for k in 0..f.nval(i):
+                let arg = f.val_at(i, k)
+                if arg < 0 or arg >= f.ni:
+                    return False
+            last = i
+            i = f.nx[i]
+        if last < 0 or last != f.blast[b]:
+            return False
+        if f.op[last] == int(Op.Switch):
+            if f.aux[last] < 0 or f.b[last] < 0 or f.b[last] > (f.np - f.aux[last]) // 2 or f.aux[last] > f.np:
+                return False
+        for k in 0..f.nsucc(b):
+            let e = f.succ_edge(b, k)
+            if e < 0 or e >= f.ne or f.efrom[e] != b or f.eto[e] < 0 or f.eto[e] >= f.nb:
+                return False
+            if f.eargn[e] < 0 or f.eargn[e] > f.np:
+                return False
+            if f.eargn[e] > 0 and (f.eargs[e] < 0 or f.eargs[e] > f.np - f.eargn[e]):
+                return False
+            for j in 0..f.eargn[e]:
+                let arg = f.pool[f.eargs[e] + j]
+                if arg < 0 or arg >= f.ni:
+                    return False
+    return verify(f).n == 0
+
+# All names are assigned before decoding the first function, so recursion,
+# forward references and different root sets share the same numbering.
+def portable_read(t: &Txt, lw: &mut Lower, x: &CflIndex, roots: &buf<int>) -> int:
+    if x.count == 0 or len(roots) != x.count:
+        return cir_bad_section()
+    # new_lower preloads runtime names. CFL1 uses a dense, module-local
+    # namespace and never emits a call to the host runtime.
+    lw.names = new_names()
+    let pending = new_buf(int, x.count)
+    let seen = new_buf(bool, x.count)
+    let end = 0
+    let sum = cfl_word(t, 4)
+    for id in 0..x.count:
+        let name = new_txt()
+        if x.names[id].n > 0:
+            name.put_all(&x.names[id])
+            if roots[id] != 0:
+                pending[end] = id
+                end += 1
+                seen[id] = True
+        else:
+            name.put(&f".cfl.{sum}.{id}")
+        lw.names.add_bytes(&name)
+    if end == 0:
+        return cir_bad_range()
+    let pos = 0
+    while pos < end:
+        let id = pending[pos]
+        pos += 1
+        let r = Rd(at=x.start[id], end=x.start[id + 1], bad=0)
+        let n = lw.lib.nf
+        if t.b[r.at] != 2 or get_funs(&mut r, t, lw, x.count, 0) != 0 or r.at != r.end or lw.lib.nf != n + 1:
+            return cir_bad_section()
+        if lw.lib.f_id[n] != id or lw.lib.f_nn[n] != 0 or portable_arity(&lw.lib, n) != x.arity[id]:
+            return cir_bad_range()
+        let name = new_txt()
+        lw.names.put(&mut name, id)
+        if x.names[id].n > 0:
+            let slot = lw.mc.o.sym(&name)
+            lw.mc.o.s_pub[slot - 2] = 1
+        lw.lib.grow_cols(0, 0, 0, 0, name.n)
+        lw.lib.f_nn[n] = name.n
+        for k in 0..name.n:
+            lw.lib.nm[lw.lib.nmn] = name.b[k]
+            lw.lib.nmn += 1
+        let first = lw.lib.f_i0[n]
+        for q in first..first + lw.lib.f_ni[n]:
+            let op = lw.lib.op[q]
+            if not portable_op(op) or lw.lib.rep[q] < 0 or lw.lib.rep[q] > int(Rp.I64):
+                return cir_bad_range()
+            if op == int(Op.Call) or op == int(Op.CCall):
+                let to = lw.lib.aux[q]
+                if to < 0 or to >= x.count or lw.lib.b[q] != x.arity[to] or lw.lib.a[q] < 0 or lw.lib.a[q] > lw.lib.f_np[n] - x.arity[to]:
+                    return cir_bad_range()
+                if not seen[to]:
+                    pending[end] = to
+                    end += 1
+                    seen[to] = True
+        lw.lib.restore(n, &mut lw.f)
+        if not portable_shape(&lw.f):
+            return cir_bad_range()
+    return 0
+
+# Empty entry selects all exports for a normal load or an object file.
+def load_portable(t: &Txt, lw: &mut Lower, entry: &Txt) -> int:
+    let x = cfl_index(t)
+    let roots = new_buf(int, x.count)
+    for id in 0..x.count:
+        if entry.n == 0 or x.names[id].same(entry):
+            roots[id] = 1
+    return portable_read(t, lw, &x, &roots)
+
+def read_cir_entry(t: &Txt, lw: &mut Lower, entry: &Txt) -> int:
+    if is_cflib(t):
+        return load_portable(t, lw, entry)
+    return read_cir(t, lw)

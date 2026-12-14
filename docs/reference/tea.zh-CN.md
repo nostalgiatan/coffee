@@ -2,6 +2,10 @@
 
 [English](tea.md)
 
+## 可移植库
+
+Linux 上运行 `tea build --lib` 可将自包含整数函数写成 `target/build/<包名>.cflib`。使用方在 `[dependencies]` 下添加 `scale = { path = "vendor/scale.cflib", link = "static" }`，源码使用 `from scale import scale of c`。文件名决定模块名，`link` 可省略。`tea lock` 记录 SHA-256，构建、检查与 LSP 都收到文件级 `-I`。二进制依赖暂不支持版本约束、共享绑定和 `pack --deps`。详见[可移植库](../architecture/cflib.zh-CN.md)。
+
 ## 条件依赖与特性
 
 根清单的 `[features]` 支持 `default = ["fast"]`、`fast = ["math"]`、`math = []` 这样的传递关系。每个名称只展开一次。`tea check --no-default-features --features math` 关闭默认组并选择指定特性。源文件使用 `when build.feature("math"):`。`test` 和 `lsp --test` 同时启用 `build.test`。切换条件后重启语言服务器。

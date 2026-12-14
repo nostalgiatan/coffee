@@ -84,6 +84,7 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 |---|---|
 | 开发命令行工具 | [cfquery](apps/cfquery/README.md) 逐行筛选 JSONL。[Tea](docs/reference/tea.zh-CN.md) 负责编译、测试和离线打包。 |
 | 提供本机 HTTP 服务 | [cfserver](apps/cfserver/README.zh-CN.md) 用非阻塞 IPv4 TCP 在一个线程上管理 32 个连接。只监听回环地址，每个连接按顺序处理至多 100 个请求，不提供 TLS。 |
+| 分发二进制库 | 整数函数可发布为[一份 `.cflib`](docs/architecture/cflib.zh-CN.md)。使用方可在 Linux 按需静态链接、生成 ELF、COFF 或 Mach-O 对象、构建 Linux x86-64 共享库，或通过 JIT 调用。 |
 | 调度任务 | [在循环中挂起](docs/reference/async.zh-CN.md#在循环中挂起)，恢复后直接使用原来的局部字符串。在单线程上等待定时器、套接字或其他任务。 |
 | 连接网络服务 | 使用 [HTTP 客户端和 WebSocket 服务端](library/std/README.zh-CN.md)。Linux 的可选 [HTTPS 包](library/tls/README.zh-CN.md) 使用 OpenSSL 3。 |
 | 在线更换规则 | Linux 上的 [cfrules](apps/cfrules/README.zh-CN.md) 先试运行新的 JIT 模块，加载失败继续沿用旧规则。 |
@@ -98,7 +99,7 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 
 ## 可复现的验证结果
 
-Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,695,952 字节**，仅支持宿主目标的版本为 **1,433,624 字节**。两者各自连续两代自举均逐字节一致。[四组交替测试](docs/explanation/performance.md#profile-builds)使用同一份源码，单改中位数从 145.5 变为 **144.7 毫秒**。整编分别为 1.448 和 1.452 秒，空缓存分别为 1.966 和 1.981 秒。可以[在自己的机器上复测](docs/explanation/performance.md#reproduce-the-bootstrap)整编、缓存命中和单文件修改。
+Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,738,960 字节**，仅支持宿主目标的版本为 **1,464,520 字节**。两者各自连续两代自举均逐字节一致。此前的[四组交替测试](docs/explanation/performance.md#profile-builds)使用同一份源码，单改中位数从 145.5 变为 **144.7 毫秒**。整编分别为 1.448 和 1.452 秒，空缓存分别为 1.966 和 1.981 秒。可以[在自己的机器上复测](docs/explanation/performance.md#reproduce-the-bootstrap)整编、缓存命中和单文件修改。
 
 [增强版 CI](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) 在 **Linux x86-64、Linux ARM64 和 Windows x86-64 各验证了 4,096 次 HTTP 响应**。Linux x86-64 的嵌入测试还校验了 100 万次 JIT 调用。这些测试验证负载下的正确性，耗时会随机器和运行环境变化。
 

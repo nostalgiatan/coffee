@@ -3,7 +3,7 @@
 [English](cli.md)
 
 ```
-coffee2 input.cf [-o output] [-I dir] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-flat|--emit-cir] [--emit-ir] [--have-c] [--lines file] [--stats] [--lint-perf] [--incremental dir] [-j n] [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time] [--pic] [--target=TARGET]
+coffee2 input.cf [-o output] [-I dir] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-flat|--emit-cir|--emit-lib|--shared] [--emit-ir] [--have-c] [--lines file] [--stats] [--lint-perf] [--incremental dir] [-j n] [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time] [--pic] [--target=TARGET]
 coffee2 -c header.h [-o output.cfc]
 ```
 
@@ -30,6 +30,10 @@ coffee2 -c header.h [-o output.cfc]
 | `--have-c` | 编译前,为输入文件里带函数体的 `c def` 写 `<输入去掉.cf>.h`(没有就只给出警告)。`int` 写成 `long long`,`int(4)+` 是 `int`,`int(N)-` 是对应的 `unsigned`,`float` 是 `double`,`str` 是 `const char*`,`object` 是 `void*`,`type X: object` 声明的名字是 `X*`(头文件里有 `typedef struct X X;`)。只看输入文件本身,不看它导入的模块;类不导出。 |
 | `--lines file` | 把每个函数里"某段机器码从哪一行源码开始"的表写到 `file`：`F 函数名`，然后每行 `L 函数内偏移 文件:行`。只在单文件编译（不带 `--incremental`）时给出；无法映射到源码的指令（包括生成的运行时代码）会跳过。配合 `-g`（符号表）和 `coffee/driver/tools/cfline.sh exe file 地址` 把地址换成 `函数+偏移 文件:行`。 |
 | `--emit-flat` | 写出模块展开和源码改写后的单文件文本。 |
+| `--emit-lib` | 从自包含的整数函数生成[可移植库](../architecture/cflib.zh-CN.md)。`foo.cf` 默认生成 `foo.cflib`。 |
+| `-I name.cflib` | 读取导出签名，在 Linux 按需静态链接。`--incremental` 缓存原生对象。 |
+| `--shared` | 完整编译器从源码或 `.cflib` 生成自包含的 Linux x86-64 共享库。默认输出 `<输入>.so`。 |
+| `-c name.cflib` | 从索引生成 `name.cfc`。使用 `--emit-obj` 单独生成目标对象。 |
 | `--emit-cir` | 输出可供 `cfjit` 加载的 [CIR](ir-object.md)，加 `-g` 会另写 `.map`。 |
 | `--emit-ir` | 打印文本 IR，便于检查生成的指令。 |
 | `--incremental dir` | 在本地目录保存构建清单、导入索引、借用摘要和逐文件对象。清单命中可直接复用静态可执行文件。见[增量缓存](#增量缓存)。 |

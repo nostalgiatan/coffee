@@ -52,7 +52,7 @@ The [validation record](validation.md) lists the coverage and remaining gaps.
 |---|---|---|
 | [Portable targets](../reference/portable-targets.md) | ARM64 PE, partial and self-contained Mach-O links, Mac and Windows ARM64 tool objects, x86-64 QEMU boot and Wasm strings, buffers and integer imports. | Extend Mac partial linking to writable data, test FreeBSD ARM64 and RV64 startup, and package native tools. |
 | Persistent HTTP | [cfserver](../../apps/cfserver/README.md) handles 32 peers and up to 100 ordered requests per connection. The stress client checks fragmented bodies, pipelining and explicit close. | Measure tail latency, throughput and memory with mixed client speeds. |
-| Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops and integer ranges. Frames retain integers, booleans, strings and directly constructed owners with simple fields. | Check cleanup for arbitrary owners and exception paths before accepting waits inside `with` and `try`. |
+| Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops and integer ranges. Frames retain integers, booleans, strings and simple owners from constructors or factories. Scheduler closure cancels unfinished frames in reverse order. | Check cleanup for arbitrary owners and exception paths before accepting waits inside `with` and `try`. |
 | Networking | [HTTP clients and WebSocket server](../../library/std/README.md#tcp-and-http) have bounded framing. [TLS and HTTPS](../../library/tls/README.md) use an optional Linux dependency. | Exercise interoperability, measure slow-peer behavior and add a Windows TLS backend. |
 | Recovery | Windows [tea recover](../reference/tea.md#tea-recover) checks both files before it repairs an interrupted update. | Test storage failures separately from process interruption. |
 | LSP | [Incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) operate on open snapshots. | Index unopened files and measure the latency of large renames. |
@@ -65,11 +65,14 @@ The targets remain 100 ms and 1 s.
 
 [Profiles](../reference/profiles.md) use compile-time selection to remove
 unused imports. Extend them beyond Linux after testing the host adapters.
-The [native library probe](cflib.md#run-the-binding-experiment) exercises
-direct linking and runtime selection independently. The next implementation
-should bind a declaration and ABI to each member at production time. Land
-one Linux static resolver before integrating Tea, LSP and native shared
-output. Keep deployment identity separate from the build lock. Test
+[Portable libraries](cflib.md) share CIR function records with the
+compiler, static linker and JIT. The integer subset includes indexed
+decoding, native cache reuse, Tea locks, editor signatures and self-contained
+Linux x86-64 shared output. Next, specify layout and ownership for richer
+arguments, extend `interface` to typed dynamic tables and integrate Tea
+shared binding. Extend [single-owner replacement](../../coffee/jit/src/jit_module.cf)
+to a proven quiescent boundary for concurrent work before compiler
+library distribution. Keep deployment identity separate from the build lock. Test
 writable data and imported calls in the Mac linker independently. Extend
 layout replay beyond ELF only after a per-format comparison with clean links.
 Worker resource limits and host permissions need their own acceptance tests.

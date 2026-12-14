@@ -1,5 +1,7 @@
 # 增量编译与模块导入缓存
 
+`-I name.cflib` 的静态绑定在链接前核对库内容。依赖方以导出声明参与类型检查，链接器[按未解析符号选择函数](src/portable_link.cf)。`.cflobj` 记录由构建上下文、完整库摘要和入口集合共同确定，尾部校验失败则重新生成。库文件作为显式输入时仍会重新走链接流程。`--time` 可看到解码数量或 `cflib: native cache hit`。
+
 条件模块按本次目标、特性、调试和测试模式选择分支，不复用未选择的导入前缀。对象回执同时校验键、对象摘要和运行时标记。见[条件切换](tests/test_conditions.cf)、[回执检查](tests/test_incremental_receipts.cf)和[同源测量](../../docs/explanation/performance.md#profile-builds)。
 
 [依赖引用测试](tests/test_incremental_references.cf)覆盖引用收集与复用。名字长度和首尾字节只用于快速排除候选，命中后仍逐字节比较并保留全部重载。令牌哈希保留紧邻标记和合成拼写。[同源对照](../../docs/explanation/performance.md#host-builds)分别记录单改、还原、整编和空缓存开销。

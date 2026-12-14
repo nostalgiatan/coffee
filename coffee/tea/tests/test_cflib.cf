@@ -1,0 +1,103 @@
+# Run with the rebuilt tea on PATH. The same executable acts as the
+# compiler and LSP server, preserving argument boundaries without a shell.
+from txt import *
+from cstr import *
+from files import *
+from args import *
+from std_files import *
+from std.sha256 import sha256
+from std.strings import contains
+from test_pack import check, put, setup, enter, absent
+from libc import access of c
+
+def record_args(a: &Args) -> void raises Error:
+    let args = new_txt()
+    for i in 1..a.n:
+        args.put_all(&a.get(i))
+        args.put_byte(10)
+    put("argv", &command_text(&args))?
+    if a.n > 2 and a.is(a.n - 2, "-o") and not a.is(a.n - 1, "/dev/null"):
+        put(&txt_str(&a.get(a.n - 1)), "output")?
+
+def expect_args(expected: &str) -> void raises Error:
+    let args = read_file(&txt_of("argv"))
+    if not args.is(expected):
+        raise Error(1, f"unexpected tool arguments: {txt_str(&args)}")
+    remove_file(&txt_of("argv"))
+
+def exercise_cflib() -> void raises Error:
+    let fs = std_fs()?
+    let tool = f"/proc/{fs.pid}/exe"
+    let base = f"cflib-{fs.pid}"
+    let attempt = 0
+    while access(base, 0) == 0:
+        attempt += 1
+        base = f"cflib-{fs.pid}-{attempt}"
+    setup(&fs, &base)?
+    enter(&base)?
+    setup(&fs, "src")?
+    setup(&fs, "vendor dir")?
+    let root = "[package]\nname = \"sample\"\n[build]\nmain = \"src/entry.cf\"\n[dependencies]\n"
+    let dep = "scale = { path = \"vendor dir/scale.cflib\", link = \"static\" }\n"
+    let lib = "vendor dir/scale.cflib"
+    let data = "IR\0咖啡\n"
+    put("src/entry.cf", "def answer() -> int:\n    return 42\n")?
+    put("coffee.toml", &(root + dep))?
+    check("deps", 1)?
+    put(&lib, &data)?
+    check("lock", 0)?
+    let lock = command_text(&read_file(&txt_of("coffee.lock")))
+    if not contains(&lock, &f"{sha256(&data)} cflib {lib}\n"):
+        raise Error(1, "missing binary SHA-256")
+    check(&f"build --locked --lib -j 1 --compiler {tool}", 0)?
+    expect_args(&f"src/entry.cf\n-I\n{lib}\n-j\n1\n--emit-lib\n-o\ntarget/build/sample.cflib\n")?
+    if not read_file(&txt_of("target/build/sample.cflib")).is("output"):
+        raise Error(1, "missing library output")
+    absent("target/obj")?
+    check(&f"lsp --locked -I src --server {tool}", 0)?
+    expect_args(&f"-I\nsrc\n-I\n{lib}\n")?
+    check(&f"build --locked -j 1 --compiler {tool}", 0)?
+    let args = command_text(&read_file(&txt_of("argv")))
+    if not contains(&args, &f"-I\n{lib}\n") or not contains(&args, "--incremental"):
+        raise Error(1, "expected incremental build with file include")
+    remove_file(&txt_of("argv"))
+    check("pack --deps --to bundle", 1)?
+    absent("bundle")?
+    put(&lib, "IR\0咖啡!")?
+    check("lock --check", 1)?
+    check(&f"build --locked -j 1 --compiler {tool}", 1)?
+    absent("argv")?
+    put("coffee.toml", &(root + "scale = { path = \"vendor dir/scale.cflib\" } # static\n"))?
+    check(&f"check -j 1 --compiler {tool}", 0)?
+    expect_args(&f"src/entry.cf\n-I\n{lib}\n-O0\n-j\n1\n--verify\n--emit-obj\n-o\n/dev/null\n")?
+    check("run --lib -j 1", 2)?
+    check("check --lib -j 1", 2)?
+    # The same binary via a package-relative path is still one dependency.
+    setup(&fs, "child")?
+    setup(&fs, "child/src")?
+    put("child/coffee.toml", "[package]\nname = \"child\"\n[dependencies]\nscale = { link = \"static\", path = \"../vendor dir/scale.cflib\" }\n")?
+    put("coffee.toml", &(root + "child = \"child\"\n" + dep))?
+    check(&f"lsp --test --server {tool}", 0)?
+    expect_args(&f"-I\nchild/src\n-I\nchild/../{lib}\n--test\n")?
+    put("other.cflib", &data)?
+    put("coffee.toml", &(root + "child = \"child\"\nscale = {path=\"other.cflib\"}\n"))?
+    check("deps", 1)?
+    put("coffee.toml", &(root + "scale = { link = \"dynamic\", path = \"vendor dir/scale.cflib\" }\n"))?
+    check("deps", 1)?
+    put("coffee.toml", &(root + "scale = { path = \"vendor dir/scale.cflib\", version = \"1.0.0\" }\n"))?
+    check("deps", 1)?
+    setup(&fs, "dir.cflib")?
+    put("coffee.toml", &(root + "scale = { path = \"dir.cflib\" }\n"))?
+    check("lock", 1)?
+
+def main() -> int:
+    let a = read_args()
+    try:
+        if a.n > 1:
+            record_args(&a)
+        else:
+            exercise_cflib()
+    except Error as err:
+        say(f"FAIL: {err.note}\n")
+        return 1
+    return 0

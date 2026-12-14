@@ -2,7 +2,7 @@
 # `src/main.cf`) with `coffee2` into `target/build/<package name>`; `run` then starts it.
 #
 #     tea check [--locked] [-I dir]... [--compiler path] [-j N]
-#     tea build [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug]
+#     tea build [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug] [--lib]
 #     tea run   [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug] [-- program arguments...]
 #
 # The build is incremental: one object per source file in `target/obj`, rebuilt only when it or the
@@ -85,11 +85,14 @@ def run_build(a: &Args) -> int:
             dir = "debug"
             cache = "obj-debug"
             cmd.arg("-g")
-        elif not b.selection.target.is("wasm32-none"):
+        elif not b.lib and not b.selection.target.is("wasm32-none"):
             cmd.arg("--align")
         if not target_directory(&dir):
             return 1
         out = f"target/{dir}/{txt_str(&pr.name)}"
+        if b.lib:
+            cmd.arg("--emit-lib")
+            out += ".cflib"
         # Some targets (including PE) have no incremental linker. On the
         # host, never share parsed modules or objects across feature sets.
         if not b.whole and b.selection.target.n == 0:
@@ -101,7 +104,7 @@ def run_build(a: &Args) -> int:
             cmd.arg(f"target/{cache}")
     cmd.arg("-o")
     let rc = 0
-    if not b.check and (b.selection.enabled.n > 0 or b.selection.target.n > 0 or not b.selection.defaults or not b.compiler.is("coffee2")):
+    if not b.check and not b.lib and (b.selection.enabled.n > 0 or b.selection.target.n > 0 or not b.selection.defaults or not b.compiler.is("coffee2")):
         rc = compile_selected(&mut cmd, &out)?
     else:
         cmd.arg(out)

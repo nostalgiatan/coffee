@@ -8,6 +8,40 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+<a id="portable-ir"></a>
+
+## Indexed libraries and task ownership · 2026-12-14
+
+- [Reproduce the integration checks](../../coffee/driver/tools/check-cflib.sh)
+  with the built tool directory and a scratch directory on Linux x86-64.
+  The two-function example occupied 209 bytes at `-O0`. Five targets
+  produced identical library bytes and target-specific native objects.
+  Direct, Tea and shared clients returned 42. The JIT worker returned 40.
+  Changing roots selected 2/3 then 1/3 functions. Rebuilding hit the native
+  cache, truncating the object forced regeneration and changing only the
+  library body changed the result. The [IR test](../../coffee/ir/tests/test_portable_ir.cf)
+  also distinguishes an unread bad body from an invalid index.
+- The same library fed static clients on Linux x86-64 and under QEMU
+  AArch64 and RV64. The [portable matrix](../../coffee/driver/tools/portable-checks.sh)
+  now generates each target's helper from one library. Local cross builds
+  cover both Macs, Windows ARM64, FreeBSD and freestanding objects.
+- [Two JIT owners](../../coffee/jit/tests/isolated/task_module.cf) lived in
+  different cooperative tasks. Cancelling one closed its context. The other
+  replaced its module, returned 22 and closed on return. The full host
+  test returned 73. The [scheduler tests](../../library/std/tests/test_scheduler_close.cf)
+  cover reverse cancellation, reentrancy, scope exits and repeated close.
+  These tests make no claim about concurrent foreign callbacks.
+- All 275 test files in parser, types, IR, driver, linker, JIT, Tea,
+  LSP and std passed after fixing an explicit import and rerunning the
+  affected LSP case. Two corpora covered 133 and 39 entries. The
+  differential smoke test ran 32 cases twice and checked eight diagnostics.
+  Six cross gates ran 191 cases each. Both QEMU self-builds reproduced.
+- The full x86-64 compiler was 1,738,960 bytes, native-only 1,464,520.
+  Both reproduced byte for byte. Full SHA-256 was
+  `5608cca4f077d0e73bd793015fecce708064183f95d1c241e517d03f07d664c6`.
+  These are local correctness and size checks. The earlier edit-time
+  measurements remain historical.
+
 <a id="library-bindings"></a>
 
 ## Library binding experiment · 2026-12-14

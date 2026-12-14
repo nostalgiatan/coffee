@@ -8,13 +8,14 @@ out=$(realpath "$2")
 export TMPDIR="$out" TMP="$out" TEMP="$out"
 cd "$(dirname "$0")/../../.."
 src=coffee/driver/tests/portable
+# Reuse the same portable library for every target in the native matrix.
+"$cc" "$src/host.cf" --emit-lib -O0 -o "$out/host.cflib"
 for target in x86_64-macos aarch64-macos aarch64-windows \
               x86_64-freebsd aarch64-freebsd riscv64-freebsd \
               x86_64-none aarch64-none riscv64-none; do
     args=(--target="$target" -I library --emit-obj -j 1 --verify)
-    for unit in score host; do
-        "$cc" "$src/$unit.cf" "${args[@]}" -O0 -o "$out/$unit.$target.o"
-    done
+    "$cc" "$src/score.cf" "${args[@]}" -O0 -o "$out/score.$target.o"
+    "$cc" "$out/host.cflib" "${args[@]}" -o "$out/host.$target.o"
     pair=("$out/score.$target.o" "$out/host.$target.o")
     case "$target" in
         *-macos|*-freebsd)

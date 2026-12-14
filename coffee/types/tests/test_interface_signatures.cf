@@ -1,0 +1,89 @@
+from types_probe import *
+
+# Require valid fixtures and an E100 on the bound argument itself. A local
+# generic can also report an unbound type parameter after the mismatch.
+def bound_case(src: str, library: str, want: int) -> int:
+    let g = new_globals()
+    let t = new_tys()
+    let errors = 0
+    if len(library) > 0:
+        let lib = parse(clone library)
+        let l = declare_module(&mut g, &lib, "lib")
+        let ls = check(&mut lib, &mut g, l)
+        declare_types(&mut t, &mut g, &lib, l)
+        let lt = check_types(&mut t, &mut g, &mut lib, l)
+        errors = lib.err_count + ls.diags.errors() + lt.diags.n
+    let a = parse(clone src)
+    let m = declare_module(&mut g, &a, "app")
+    let sc = check(&mut a, &mut g, m)
+    declare_types(&mut t, &mut g, &a, m)
+    let ty = check_types(&mut t, &mut g, &mut a, m)
+    errors += a.err_count + sc.diags.errors()
+    if errors == 0 and ty.diags.count(int(Te.Mismatch)) == want:
+        if want == 0 and ty.diags.n == 0:
+            return 0
+        if want == 1 and ty.diags.code[0] == int(Te.Mismatch) and tok_is(&a, ty.diags.tok[0], "arg"):
+            return 0
+    say(f"MISS bound: {errors} earlier errors, expected {want} mismatches, got {ty.diags.n} findings in:\n{library}{src}\n")
+    return 1
+
+# Check the declaration even when the generic body never calls the method.
+def signature_case(required: str, offered: str, want: int) -> int:
+    let spec = "class Fault of Error:\ninterface Op:\n    def run(" + required + "\n"
+    let impl = "class Box:\n    def run(" + offered + ": return 1\n"
+    let use = "def need<T: Op>(x: T) -> int: return 0\ndef test(arg: Box) -> int: return need(arg)\n"
+    return bound_case(spec + impl + use, "", want)
+
+# The token for Aa in lib can name BB in the caller. The hashes also
+# coincide, so only a comparison of the full name distinguishes them.
+def imported_case(impl: str, want: int) -> int:
+    let lib = "interface Op:\n    def Aa(self) -> int\ndef need<T: Op>(x: T) -> int: return x.Aa()\n"
+    let src = impl + "from lib import need\ndef test(arg: Box) -> int: return need(arg)\n"
+    return bound_case(src, lib, want)
+
+def main() -> int:
+    let read = "self) -> int"
+    let write = "mut self) -> int"
+    let m = signature_case(write, read, 1)
+    m += signature_case(read, write, 1)
+    m += signature_case(write, write, 0)
+    m += signature_case(read, "x: Box) -> int", 1)
+    let plain = "self, x: str) -> int"
+    let move = "self, take x: str) -> int"
+    let edit = "self, mut x: str) -> int"
+    let shared = "self, x: &str) -> int"
+    m += signature_case(plain, read, 1)
+    m += signature_case(plain, shared, 1)
+    m += signature_case(plain, move, 1)
+    m += signature_case(move, plain, 1)
+    m += signature_case(move, move, 0)
+    m += signature_case(edit, shared, 1)
+    m += signature_case(shared, edit, 1)
+    m += signature_case(edit, "self, value: &mut str) -> int", 0)
+    m += signature_case(read, "self) -> i32", 1)
+    m += signature_case(read, read + " raises Error", 1)
+    m += signature_case(read + " raises Error", read, 1)
+    m += signature_case(read + " raises Error", read + " raises Fault", 1)
+    m += signature_case(read + " raises Fault", read + " raises Fault", 0)
+
+    # When T itself is a reference, take x: T must not grant write access.
+    let writer = "interface Writer:\n    def put(mut self) -> int\nclass Box:\n    n: int\n    def put(mut self) -> int:\n        self.n = 9\n        return self.n\ndef write<T: Writer>(take x: T) -> int: return x.put()\n"
+    m += bound_case(writer + "def probe(arg: &Box) -> int: return write(arg)\n", "", 1)
+    m += bound_case(writer + "def probe(arg: &mut Box) -> int: return write(arg)\n", "", 0)
+    m += bound_case(writer + "def relay<U: Writer>(arg: &U) -> int: return write(arg)\n", "", 1)
+
+    # Generic substitution preserves both the transfer flag and reference result.
+    let getter = "interface Get:\n    def get(self, take label: str) -> &int\nclass Box<U>:\n    n: U\n"
+    let use = "def need<T: Get>(x: T) -> int: return 0\ndef test(arg: &Box<int>) -> int: return need(arg)\n"
+    m += bound_case(getter + "    def get(self, take label: str) -> &U: return &self.n\n" + use, "", 0)
+    m += bound_case(getter + "    def get(self, label: str) -> &U: return &self.n\n" + use, "", 1)
+    m += bound_case(getter + "    def get(self, take label: str) -> U: return self.n\n" + use, "", 1)
+
+    let other = "    def BB(self) -> int: return 1\n"
+    let exact = "    def Aa(self) -> int: return 2\n"
+    m += imported_case("class Box:\n" + other, 1)
+    m += imported_case("class Box:\n    n: int\n" + exact, 0)
+    let base = "class Base:\n" + other + exact + "class Box of Base:\n"
+    m += imported_case(base, 0)
+    m += imported_case(base + "    def Aa(mut self) -> int: return 3\n", 1)
+    return m

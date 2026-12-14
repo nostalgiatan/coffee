@@ -93,8 +93,10 @@ on entry and exclude the upper bound.
 - A [resource owner](../../library/std/tests/test_async_owner.cf) such as
   `let g: Guard = Guard(id=4, name="xy")` may cross an `await`. Declare an
   ordinary class with `__drop__` before the task. Its fields must be `int`,
-  `bool` or `str`. Use an explicit type and direct construction. Rebinding,
-  inheritance, borrowed fields and factory results are unsupported.
+  `bool` or `str`. Both `let g = Guard(id=4, name="xy")` and `let g = acquire()`
+  work. Declare `def acquire() -> Guard` first. A factory must be a direct,
+  non-generic, non-throwing function. The compiler rejects rebinding,
+  inheritance, borrowed fields and factories returning references.
   Suspension moves the owner into the frame. Resumption clears its slot.
   Cancellation drops saved owners once in reverse order.
 - A statement containing a possible suspension starts a new segment, even
@@ -116,6 +118,20 @@ the types used. Classes also require `save_owner` and `load_owner` with
 per-slot cleanup as in [Task](../../library/std/src/tasks.cf). Integer ranges also need integer slots. The standard
 implementation moves a 64-bit string handle and clears the source slot.
 Application code should leave the cursor and storage to the scheduler.
+
+## Closing a scheduler
+
+`scheduler.cancel_all()?` cancels unfinished tasks in reverse spawn order.
+It unregisters their waits before releasing the frames. IDs and results
+survive until `reset()`. `scheduler.close()?` also prevents new work and
+is safe to repeat. Use `with Scheduler.new(2)? as scheduler:` inside a
+function that propagates `Error` for automatic cleanup on scope exit.
+Call `close` explicitly when cleanup errors must reach the caller.
+
+Close and cancellation of the running task require a segment boundary.
+See the [closure tests](../../library/std/tests/test_scheduler_close.cf)
+and a [two-task JIT host](../../coffee/jit/tests/isolated/task_module.cf).
+The scheduler remains cooperative and single-threaded.
 
 ## Waits and results
 

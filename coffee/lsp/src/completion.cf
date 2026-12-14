@@ -9,8 +9,8 @@ from std.path import dirname
 from std.strings import StringBuilder, starts_with, str_slice
 from wire import json_quote, wire_body_limit
 
-# LSP CompletionItemKind uses 2 for Method, 5 for Field, 6 for Variable
-# and 9 for Module. Untyped declaration-index entries omit the kind.
+# LSP CompletionItemKind uses 2 for Method, 3 for Function, 5 for Field,
+# 6 for Variable and 9 for Module. Untyped declarations omit the kind.
 class CompletionItems:
     prefix: str
     span: str
@@ -70,6 +70,22 @@ class CompletionItems:
         for i in 0..scope.defs.n:
             if direct[scope.defs.owner[i]] != 0:
                 self.add(&scope.spelling(scope.defs.local[i]), 0)
+
+    # Plain "of c" imports remain in the flattened source. Only aliases
+    # normally reach scope.bound. Never offer another unit's imports.
+    def native_names(mut self, fl: &Flat, tk: &Tokens) -> void:
+        if fl.errs > 0:
+            return
+        for i in 0..tk.count:
+            if not import_start(&fl.out, tk, i) or fl.unit_of_line(tk.line[i]) != 0:
+                continue
+            let module = new_txt()
+            let end = -1
+            let first = import_members(&fl.out, tk, i, &mut module, &mut end)
+            if first >= 0 and end >= 0:
+                for q in first..end:
+                    if module_ident(tk.kind[q]) and tk.kind_at(q + 1) != int(Tk.KwAs):
+                        self.add(&txt_str(&slice(&fl.out, tk.start[q], tk.end[q])), 3)
 
     # A module member may be incomplete or absent. Do not ask the driver
     # to resolve the probe itself as an import in that case.
@@ -251,5 +267,6 @@ def lsp_completion(take fl: Flat, path: &str, text: &str, src: &Txt, offset: int
         snap.scope.imports(&mut snap.fl)
         items.local_names(&probe, &tk, q)
         items.visible(&snap.scope)
+        items.native_names(&snap.fl, &tokens)
     items.out.append("]")
     return items.out.build()

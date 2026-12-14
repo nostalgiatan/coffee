@@ -1,0 +1,120 @@
+# Link real PIC objects through the library API. The loader and Coffee's
+# --no-cc path independently consume the result on Linux x86-64.
+from shared_elf import *
+from libc import dlopen, dlsym, dlclose, system of c
+
+def check_dso(so: &Txt) -> bool:
+    if so.n < 344 or rd16(so, 16) != 3 or rd16(so, 18) != 62 or rd64(so, 24) != 0 or rd16(so, 56) != 5:
+        return False
+    let flags = [5, 4, 6]
+    for i in 0..3:
+        let p = 64 + i * 56
+        if rd32(so, p) != 1 or rd32(so, p + 4) != flags[i] or rd64(so, p + 8) != rd64(so, p + 16):
+            return False
+    let ph = 64 + 3 * 56
+    if rd32(so, ph) != 2 or rd32(so, ph + 56) != 0x6474e551 or rd32(so, ph + 60) != 6:
+        return False
+    # No DT_NEEDED, text relocations or runtime fixups.
+    let tags = [4, 5, 6, 10, 11, 0]
+    if rd64(so, ph + 32) != len(tags) * 16:
+        return False
+    for i in 0..len(tags):
+        if rd64(so, rd64(so, ph + 8) + i * 16) != tags[i]:
+            return False
+    let l = new_linker()
+    l.add_shared(so, &txt_of("libcf_math.so"))
+    return l.errs == 0 and l.nm_off.n == 5 and l.find(&txt_of("affine")) >= 0 and l.find(&txt_of("triple")) < 0
+
+def load_dso() -> bool:
+    let h = dlopen("./libcf_math.so", 2)
+    if int(h) == 0:
+        return False
+    let plus = int(dlsym(h, "plus"))
+    let affine = int(dlsym(h, "affine"))
+    let width = int(dlsym(h, "width"))
+    let count = int(dlsym(h, "counter"))
+    let ok = plus != 0 and affine != 0 and width != 0 and count != 0
+    ok = ok and int(dlsym(h, "triple")) == 0 and int(dlsym(h, "coffee_g_n")) == 0
+    ok = ok and call_addr(plus, 10, 12) == 42 and call_addr(affine, -3) == -8 and call_addr(width) == 6
+    ok = ok and call_addr(count, 11) == 11 and call_addr(count, 5) == 16
+    return dlclose(h) == 0 and ok
+
+# Keep the source and the interface under different names so the driver
+# must consume the DSO and cannot compile a sibling Coffee implementation.
+def link_client() -> bool:
+    let api = "c def affine(x: int) -> int:\nc def scale(x: float) -> float:\n"
+    let src = "from cf_math import affine, scale of c\ndef main() -> int:\n    if affine(7) != 22 or scale(3.0) != 7.5:\n        return 1\n    return 0\n"
+    if not write_complete(&txt_of("cf_math.cfc"), &txt_of(&api)) or not write_complete(&txt_of("client.cf"), &txt_of(&src)):
+        return False
+    return system("coffee2 client.cf --no-cc --verify -j 1 -o client && ./client") == 0
+
+def reject_byte(obj: &mut Txt, at: int, value: int) -> int:
+    let old = obj.b[at]
+    obj.b[at] = value
+    let bad = link_shared_elf(obj).n != 0
+    obj.b[at] = old
+    if old == value or bad:
+        say(f"failed to reject byte {at} changed to {value}\n")
+        return 1
+    return 0
+
+def rejects(obj: &mut Txt) -> int:
+    let sh = rd64(obj, 40)
+    let tab = rd64(obj, sh + 5 * 64 + 24)
+    let h = sh + 10 * 64
+    while h < obj.n and rd64(obj, h + 32) == 0:
+        h += 128
+    if h >= obj.n or rd32(obj, h + 4) != 4:
+        return 1
+    let r = rd64(obj, h + 24)
+    let bad = reject_byte(obj, 18, 183)
+    bad += reject_byte(obj, sh + 6 * 64 + 39, 128)
+    bad += reject_byte(obj, rd64(obj, sh + 7 * 64 + 24) - 1, 1)
+    bad += reject_byte(obj, h + 40, 6)
+    bad += reject_byte(obj, h + 44, 2)
+    bad += reject_byte(obj, h + 32, 1)
+    bad += reject_byte(obj, r + 8, 1)
+    bad += reject_byte(obj, r + 8, 9)
+    bad += reject_byte(obj, r + 8, 10)
+    bad += reject_byte(obj, r + 8, 0)
+    bad += reject_byte(obj, r + 12, 0)
+    bad += reject_byte(obj, r + 7, 128)
+    bad += reject_byte(obj, r + 23, 64)
+    bad += reject_byte(obj, tab + 48 + 6, 0)
+    bad += reject_byte(obj, tab + 48 + 5, 3)
+    obj.n -= 1
+    if link_shared_elf(obj).n != 0:
+        bad += 1
+    obj.n += 1
+    let hidden = copy_txt(obj)
+    for i in 2..rd64(obj, sh + 5 * 64 + 32) // 24:
+        hidden.b[tab + i * 24 + 5] = 2
+    if link_shared_elf(&hidden).n != 0:
+        bad += 1
+    return bad
+
+def main() -> int:
+    let src = "let n: int = 0\ndef triple(x: int) -> int: return x * 3\nc def plus(a: int, b: int) -> int: return triple(a) + b\nc def affine(x: int) -> int: return plus(x, 1)\n"
+    src += "c def scale(x: float) -> float: return x * 2.5\nc def counter(x: int) -> int:\n    n += x\n    return n\n"
+    src += "def length(s: &str) -> int: return len(s)\nc def width() -> int: return length(\"coffee\")\n"
+    let cc = "coffee2 --target=x86_64-linux --pic --emit-obj -O0 --verify -j 1"
+    if not write_complete(&txt_of("functions.cf"), &txt_of(&src)) or system(f"{cc} functions.cf -o functions.o") != 0:
+        return 1
+    let obj = read_file(&txt_of("functions.o"))
+    # A caller may already be linking another target.
+    set_ld_arch(2)
+    let so = link_shared_elf(&obj)
+    if ld_arch != 2 or not check_dso(&so) or not write_complete(&txt_of("libcf_math.so"), &so):
+        return 2
+    if host_machine() == 62:
+        if not load_dso():
+            return 3
+        if not link_client():
+            return 4
+    let imp = "from libc import getpid of c\nc def imported() -> int: return int(getpid())\n"
+    if not write_complete(&txt_of("imported.cf"), &txt_of(&imp)) or system(f"{cc} imported.cf -o imported.o") != 0:
+        return 5
+    let b = read_file(&txt_of("imported.o"))
+    if b.n <= 0 or link_shared_elf(&b).n != 0:
+        return 6
+    return rejects(&mut obj)

@@ -36,6 +36,36 @@ def rename_runtime_clashes(a: &mut Ast, first_rt: int) -> void:
                 name_token(a, q, &word)
                 break
 
+def portable_int(a: &Ast, t: int) -> bool:
+    return t >= 0 and a.end[t] == a.tok[t] + 1 and a.toks.kind[a.tok[t]] == int(Tk.KwInt)
+
+# No target runtime is appended. Check source signatures before lowering
+# erases the difference between integers, handles and other machine words.
+def build_portable_ast(take a: Ast, opt: int) -> Txt:
+    if a.err_count > 0:
+        return new_txt()
+    let it = a.child[a.root]
+    while it >= 0:
+        if a.kind[it] != int(Nk.Fn) or a.pa[it] < 0 or not portable_int(&a, a.pb[it]):
+            return new_txt()
+        let name = a.pa[it]
+        if tok_is(&a, name, "main") or tok_is(&a, name, "cf_init") or tok_is(&a, name, "cf_syscall"):
+            return new_txt()
+        let p = a.child[it]
+        while p >= 0:
+            if a.kind[p] != int(Nk.Param) or a.pd[p] > 0 or not portable_int(&a, a.pa[p]):
+                return new_txt()
+            p = a.next[p]
+        it = a.next[it]
+    set_vector_loops(False)
+    set_strength(0)
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_ast(a, opt, "", &mut t, &mut g)
+    if lw.bad > 0:
+        return new_txt()
+    return write_portable(&mut lw)
+
 def build_cir(take bytes: buf<int>, size: int, opt: int, cfc: str) -> Txt:
     let none = new_txt()
     return build_cir_map(bytes, size, opt, cfc, &mut none)

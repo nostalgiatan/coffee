@@ -580,8 +580,56 @@ class Typer:
                 return self.has_param(t, t.c[ty])
         return False
 
+    # A token indexes its declaring module only. For imported requirements
+    # compare symbol names, following member_span's nearest-class and
+    # first-declaration rules even when a field has the same spelling.
+    def bound_method(self, g: &mut Syms, a: &Ast, row: int, req: int) -> int:
+        if g.mod[req] == self.cur:
+            return self.find_member(g, a, row, g.tok[req], int(Sk.Method))
+        for depth in 0..32:
+            let best = -1
+            let parent = -1
+            let p = g.member_head(row) - 1
+            while p >= 0:
+                if g.kind[p] == int(Sk.Parent):
+                    parent = p
+                elif g.kind[p] == int(Sk.Method) and g.hash[p] == g.hash[req] and g.size[p] == g.size[req]:
+                    let same = True
+                    for i in 0..g.size[req]:
+                        if g.pool[g.off[p] + i] != g.pool[g.off[req] + i]:
+                            same = False
+                            break
+                    if same:
+                        best = p
+                p = g.member_next(p) - 1
+            if best >= 0 or parent < 0:
+                return best
+            row = g.find_class_row(parent)
+            if row < 0:
+                return -1
+        return -1
+
+    # Receiver types differ by construction. All modes (including mut self),
+    # explicit parameter types, result and raises must agree after substitution.
+    def same_method_signature(self, t: &Tys, want: int, sig: int) -> bool:
+        if t.count_of(sig) != t.count_of(want) or t.c[sig] != t.c[want] or t.effect[sig] != t.effect[want]:
+            return False
+        if t.marked(sig, 0) != t.marked(want, 0):
+            return False
+        for i in 1..t.count_of(sig):
+            if t.arg(want, i) != t.arg(sig, i) or t.marked(want, i) != t.marked(sig, i):
+                return False
+        return True
+
     def satisfies(self, t: &mut Tys, g: &mut Syms, a: &Ast, bound: int, x: int) -> bool:
-        let target = self.strip_refs(t, x)
+        # T can itself be a reference. Taking that reference cannot turn
+        # a shared borrow into a writable receiver.
+        let target = x
+        let shared = False
+        while t.kind[target] == int(Ty.Ref):
+            if t.b[target] == 0:
+                shared = True
+            target = t.a[target]
         let row = -1
         if t.kind[target] == int(Ty.Param):
             row = t.b[target] - 1
@@ -592,18 +640,15 @@ class Typer:
         let req = g.member_head(bound) - 1
         while req >= 0:
             if g.kind[req] == int(Sk.Method):
-                let actual = self.find_member(g, a, row, g.tok[req], int(Sk.Method))
-                if actual < 0 or g.ty[actual] < 0 or g.ty[req] < 0:
+                let want = g.ty[req]
+                if want < 0 or (shared and t.marked(want, 0)):
+                    return False
+                let actual = self.bound_method(g, a, row, req)
+                if actual < 0 or not g.has_self[actual] or g.ty[actual] < 0:
                     return False
                 let sig = subst_env(t, g.ty[actual], target)
-                let want = g.ty[req]
-                if t.count_of(sig) != t.count_of(want) or t.c[sig] != t.c[want] or t.effect[sig] != t.effect[want]:
+                if not self.same_method_signature(t, want, sig):
                     return False
-                if not g.has_self[actual] or (t.marked(sig, 0) and not t.marked(want, 0)):
-                    return False
-                for i in 1..t.count_of(sig):
-                    if t.arg(want, i) != t.arg(sig, i) or t.marked(want, i) != t.marked(sig, i):
-                        return False
             req = g.member_next(req) - 1
         return True
 

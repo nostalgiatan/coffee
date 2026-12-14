@@ -1,0 +1,81 @@
+# Exercise the real snapshot worker. Only the CFL1 index is consumed here,
+# so this fixture needs neither a host linker nor a compiler on PATH.
+from frontend import *
+from analysis_cache import analyze, analysis_cache
+from args import parse_args, command_text
+from cflib_index import cfl_sum
+from cir import put_u32
+from files import write_complete, remove_file
+from std.maps import StrMap
+from std.strings import contains
+
+def require(ok: bool, note: &str) -> void raises Error:
+    if not ok:
+        raise Error(1, clone *note)
+
+def failed(err: Error) -> int:
+    say(f"FAIL: {err.note}\n")
+    return 1
+
+def scale_index(arity: int) -> Txt:
+    let data = txt_of("CFL1")
+    put_u32(&mut data, 0)
+    put_u32(&mut data, 1)
+    put_u32(&mut data, 8)
+    data.put_byte(arity)
+    data.put_byte(5)
+    data.put("scale")
+    put_u32(&mut data, 0)
+    put_u32(&mut data, 0)
+    let sum = cfl_sum(&data)
+    for i in 0..4:
+        data.b[4 + i] = (sum >> (8 * i)) & 255
+    return data
+
+@catch(failed)
+def main() -> int:
+    let path = command_text(&workspace.cwd) + "/entry.cf"
+    let lib = txt_of("scale.cflib")
+    let args = parse_args(&txt_of("cflsp\0-I\0.\0-I\0scale.cflib\0"))
+    let prefix = "from scale import scale of c\ndef main() -> int:\n    return "
+    let text = prefix + "scale(7)\n"
+    remove_file(&lib)
+    require(valid_lsp_args(&args), "validation should not load a library")
+    require(write_complete(&lib, &scale_index(1)), "write unary library")
+    let first = analyze(&args, &path, &text, LspQuery.Diagnostics, -1)
+    require(first.reply == "[]", &first.reply)
+    let again = analyze(&args, &path, &text, LspQuery.Diagnostics, -1)
+    require(again.reply == "[]" and analysis_cache.hits == 1, "expected warm library diagnostics")
+    let bad = analyze(&args, &path, &(prefix + "scale(\"bad\")\n"), LspQuery.Diagnostics, -1)
+    require(contains(&bad.reply, "E100") and contains(&bad.reply, "\"line\":2"), &("expected E100: " + bad.reply))
+    # Same path, byte count and caller. Even an open buffer containing
+    # yesterday's library bytes must not hide a rebuild on disk.
+    let key = command_text(&workspace.cwd) + "/scale.cflib"
+    workspace.documents[0] = Document(uri="", path=key, text=command_text(&scale_index(1)), version=1, imports=StrMap.new())
+    workspace.count = 1
+    require(write_complete(&lib, &scale_index(2)), "write two-parameter library")
+    let changed = analyze(&args, &path, &text, LspQuery.Diagnostics, -1)
+    require(contains(&changed.reply, "E103") and contains(&changed.reply, "\"line\":2"), &("expected E103 after replacement: " + changed.reply))
+    workspace.count = 0
+    let items = analyze(&args, &path, &text, LspQuery.Completion, len(prefix) + 2)
+    require(contains(&items.reply, "\"label\":\"scale\""), &items.reply)
+    let alias = "from scale import scale as scaled of c\ndef main() -> int: return sc"
+    let names = analyze(&args, &path, &alias, LspQuery.Completion, len(alias))
+    require(contains(&names.reply, "\"label\":\"scaled\"") and not contains(&names.reply, "\"label\":\"scale\""), &names.reply)
+    let slots = analysis_cache.count
+    require(write_complete(&lib, &txt_of("CFL1")), "truncate library")
+    let invalid = analyze(&args, &path, &text, LspQuery.Completion, len(prefix) + 2)
+    require(invalid.reply == "[]", "stale completion after truncation")
+    remove_file(&lib)
+    let missing = analyze(&args, &path, &text, LspQuery.Diagnostics, -1)
+    require(contains(&missing.reply, "scale.cflib") and analysis_cache.count == slots, &missing.reply)
+    require(write_complete(&lib, &scale_index(1)), "restore library")
+    let restored = analyze(&args, &path, &text, LspQuery.Diagnostics, -1)
+    require(restored.reply == "[]", &restored.reply)
+    let duplicate = parse_args(&txt_of("cflsp\0-I\0scale.cflib\0-I\0./scale.cflib\0"))
+    let rejected = analyze(&duplicate, &path, &text, LspQuery.Diagnostics, -1)
+    require(contains(&rejected.reply, "scale.cflib"), &rejected.reply)
+    let plain = analyze(&parse_args(&txt_of("cflsp\0-I\0.\0")), &path, &text, LspQuery.Diagnostics, -1)
+    require(contains(&plain.reply, "scale.cfc"), &plain.reply)
+    say("portable library diagnostics, cache and completion passed\n")
+    return 0

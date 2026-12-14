@@ -1,0 +1,84 @@
+# A portable input is a closed set of functions. Resolve its roots using
+# the same pending symbols as an archive. Its calls cannot pull in C code.
+from static_link import *
+from cir import *
+from cache_bytes import *
+
+def add_portable_object(l: &mut Linker, path: &Txt, data: &Txt, digest: &Txt, dir: &Txt, context: &Txt) -> bool:
+    let x = cfl_index(data)
+    if x.count == 0:
+        return False
+    let roots = new_buf(int, x.count)
+    let needed = False
+    let h = new_hash()
+    h.add_txt(context)
+    h.add_txt(digest)
+    for i in 0..x.count:
+        if x.names[i].n == 0:
+            continue
+        let id = l.find(&x.names[i])
+        if id >= 0 and l.g_need.b[id] == 1 and l.g_how.b[id] == 0:
+            roots[i] = 1
+            needed = True
+        h.add(roots[i])
+    if not needed:
+        return True
+    let key = h.hex()
+    let file = cache_path(dir, &key, ".cflobj")
+    if dir.n > 0:
+        let record = read_record(&file)
+        if record.n > key.n and slice(&record, 0, key.n).same(&key):
+            if t_on:
+                say("cflib: native cache hit\n")
+            l.add_file(&slice(&record, key.n, record.n), path)
+            return True
+    let lw = new_lower()
+    if portable_read(data, &mut lw, &x, &roots) != 0:
+        return False
+    if t_on:
+        say(f"cflib: {lw.lib.nf}/{x.count} functions decoded\n")
+    lw.generate()
+    if lw.ver_err > 0 or lw.mc_err > 0:
+        return False
+    let obj = lw.object()
+    if obj.n <= 0:
+        return False
+    l.add_file(&obj, path)
+    if dir.n > 0 and l.errs == 0:
+        let record = copy_txt(&key)
+        record.put_all(&obj)
+        seal_record(&mut record)
+        write_file(&file, &record)
+    return True
+
+def link_portable(paths: &Txt, out: &Txt, pins: &Txt, dir: &Txt, context: &Txt) -> int:
+    let l = new_linker()
+    l.syms = keep_syms
+    let lo = 0
+    let pin = 0
+    for i in 0..paths.n:
+        if paths.b[i] != 10:
+            continue
+        let p = slice(paths, lo, i)
+        lo = i + 1
+        let data = read_file(&p)
+        if data.n < 0:
+            say(f"error: cannot read '{txt_str(&p)}'\n")
+            return 1
+        if is_cflib_path(&p):
+            let digest = cache_digest(&data)
+            if pin + digest.n > pins.n or not digest.same(&slice(pins, pin, pin + digest.n)):
+                say(f"error: portable library changed during compilation: {txt_str(&p)}\n")
+                return 1
+            pin += digest.n
+            if not add_portable_object(&mut l, &p, &data, &digest, dir, context):
+                say(f"error: cannot materialize '{txt_str(&p)}'\n")
+                return 1
+        else:
+            l.add_file(&data, &p)
+    if pin != pins.n:
+        return 1
+    let exe = link_exe(&mut l)
+    if exe.n == 0:
+        return 1
+    return write_executable(out, &exe)

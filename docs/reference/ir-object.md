@@ -1,4 +1,12 @@
-# IR 对象格式(.cir)
+# IR objects and portable libraries
+
+The `CIR1` module described below includes a target runtime. A
+[`CFL1` library](../architecture/cflib.md#smallest-useful-contract) reuses
+the function record codec and adds an export index. The reader can load
+one entry and its transitive calls. The first version excludes runtime
+services and target-specific storage. The two file headers are distinct.
+
+## IR 对象格式(.cir)
 
 格式实现见 [cir.cf](../../coffee/ir/src/cir.cf)，往返测试见 [test_cir.cf](../../coffee/ir/tests/test_cir.cf)。设计动机见 [JIT 后端的设计](../explanation/jit-design.md)。
 

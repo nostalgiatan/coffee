@@ -4,6 +4,24 @@
 
 [简体中文](tea.zh-CN.md)
 
+## Portable libraries
+
+On Linux, `tea build --lib` emits `target/build/<package>.cflib` for
+[self-contained integer functions](../architecture/cflib.md). To use a
+file without its source, declare it under `[dependencies]`.
+
+```toml
+[dependencies]
+scale = { path = "vendor/scale.cflib", link = "static" }
+```
+
+Import `from scale import scale of c`. The filename stem identifies the
+module. `tea lock` records a SHA-256 digest. Builds, checks and the LSP
+receive a file-valued `-I`. Omit `link` for the same static choice.
+Version constraints, shared binding and `pack --deps` for these binary
+dependencies are unsupported. Publish a closed library without external
+dependencies. A consumer can still use other source packages.
+
 ## Select dependencies and features
 
 The root `coffee.toml` can declare features and OS-specific local dependencies.

@@ -4,6 +4,10 @@
 
 `cflsp` 直接链接 Coffee 编译器前端，分析未保存的缓冲区及其依赖，无需写入临时源文件。
 
+## 使用可移植库
+
+传入 `-I vendor/scale.cflib`，或在 [Tea 静态依赖](../../docs/architecture/cflib.zh-CN.md)项目中运行 `tea lsp`。服务器读取导出索引，支持类型检查、显式导入名称和别名补全。下一次分析会校验库内容摘要，损坏时返回诊断，修复后自动重试。没有后台文件监听。
+
 ## 选择构建配置
 
 `cflsp --target=aarch64-windows --features=fast,trace --test -g` 与编译器选择相同的 `when` 分支。各参数均可选。分析缓存区分配置，选中分支的坐标映射回原文。使用 [Tea](../../docs/reference/tea.zh-CN.md) 展开默认特性和条件依赖，切换配置后重启服务。

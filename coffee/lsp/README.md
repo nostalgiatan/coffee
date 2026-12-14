@@ -7,6 +7,15 @@ buffers and their dependencies without writing temporary source files.
 
 <a id="接入编辑器"></a>
 
+## Read a portable library
+
+Pass `-I vendor/scale.cflib` directly or use `tea lsp` with a
+[static dependency](../../docs/architecture/cflib.md). The server reads the
+export index for type checks and completes explicit imports and aliases.
+It rechecks the file digest on the next request. A broken library yields
+a diagnostic and is retried on the next analysis. No file watcher is needed
+for a new request to see changes.
+
 ## Select a build
 
 `cflsp --target=aarch64-windows --features=fast,trace --test -g` selects

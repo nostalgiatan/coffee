@@ -1,0 +1,56 @@
+# tea test -j 1 tests/test_jit_module.cf, from coffee/jit.
+# Build the actual embedding object and a separate Coffee client.
+from txt import *
+from files import *
+from cstr import *
+from libc import system of c
+
+def rejected(name: str, body: str, code: int) -> bool:
+    let src = "from jit_module import JitModule\n" + body
+    if not write_complete(&txt_of(&f"{name}.cf"), &txt_of(&src)):
+        return False
+    let st = system(f"coffee2 -j 1 {name}.cf -I ../../../src -I . --emit-obj -o {name}.o > {name}.log 2>&1")
+    return st == (1 << 8) and system(f"grep -q 'finding E{code}$' {name}.log") == 0
+
+def main() -> int:
+    let api = read_file(&txt_of("../../../include/cfjit.cfc"))
+    if api.n <= 0 or not write_complete(&txt_of("cfjit.cfc"), &api):
+        return 1
+    let dirs = "-I ../../../src -I ../../../../ld/src -I ../../../../driver/src -I ../../../../ir/src -I ../../../../own/src -I ../../../../types/src -I ../../../../sema/src -I ../../../../parser/src -I ../../../../lexer/src"
+    if system(f"coffee2 -j 1 ../../../src/embed.cf {dirs} --verify --emit-obj --pic -o cfjit.o") != 0:
+        return 2
+    # As in build-lib.sh, keep the JIT's formatters local to the object.
+    if system("objcopy --localize-hidden cfjit.o") != 0:
+        return 3
+    if system("coffee2 -j 1 ../../../tests/isolated/plugin.cf --emit-cir -o plugin.cir") != 0:
+        return 4
+    if system("coffee2 -j 1 ../../../../../docs/architecture/examples/cflib/scale.cf --emit-lib -O0 -o scale.cflib") != 0:
+        return 14
+    if system("coffee2 -j 1 ../../../tests/isolated/next.cf --emit-cir -o next.cir") != 0:
+        return 5
+    # Reuse a plugin requiring host_scale, deliberately absent here.
+    if system("coffee2 -j 1 ../../../tests/win64/first.cf -I ../../../tests/win64 --emit-cir -o unbound.cir") != 0:
+        return 6
+    if system("coffee2 -j 1 ../../../tests/isolated/module.cf -I ../../../src -I . -I ../../../../../library/std/src --verify --static --no-cc -o host") != 0:
+        return 7
+    let st = system("./host")
+    if st != (73 << 8):
+        say(f"JitModule host failed: wait status {st}\n")
+        return 8
+    if system("coffee2 -j 1 ../../../tests/isolated/task_module.cf -I ../../../src -I . -I ../../../../../library --verify --static --no-cc -o task-host") != 0:
+        return 15
+    if system("./task-host") != (73 << 8):
+        return 16
+    if not rejected("copy", "def copy(m: JitModule) -> JitModule:\n    return clone m\n", 104):
+        return 9
+    if not rejected("readonly", "def run(m: JitModule) -> int raises Error:\n    return m.call_i64(\"zero\", new_buf(int, 0))?\n", 303):
+        return 10
+    let start = "def overlap(take m: JitModule) -> int raises Error:\n    let call = &mut m\n"
+    let end = "    return call.call_i64(\"zero\", new_buf(int, 0))?\n"
+    if not rejected("release", start + "    del m\n" + end, 303):
+        return 11
+    if not rejected("replace", start + "    m.replace(\"bad\")?\n" + end, 303):
+        return 12
+    if not rejected("move", "def stale(take m: JitModule) -> int raises Error:\n    let other = m\n    return m.call_i64(\"zero\", new_buf(int, 0))?\n", 302):
+        return 13
+    return 0

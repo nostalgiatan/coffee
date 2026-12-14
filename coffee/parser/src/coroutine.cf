@@ -35,8 +35,8 @@ def coroutine_index(a: &mut Ast, i: int) -> int:
     let q = coroutine_token(a, a.pos, int(Tk.Int), &f"{i}")
     return a.fin(a.add(int(Nk.Int), q))
 
-# The parser can prove the representation of a typed local or literal.
-# Other values must not escape their segment, even via a shadowed global.
+# Scalars have known storage here. Owner candidates still need a class
+# check before they can escape their segment.
 def coroutine_storage(a: &Ast, n: int) -> int:
     if a.pc[n] < 0:
         return 0
@@ -51,10 +51,8 @@ def coroutine_storage(a: &Ast, n: int) -> int:
             return 2
         if k == int(Tk.KwBool):
             return 3
-        let init = a.pc[n]
-        if k == int(Tk.Ident) and a.kind[init] == int(Nk.StructLit) and coroutine_same(a, a.tok[ty], a.tok[a.pa[init]]):
-            # Only a candidate. Check the declaration before assigning a slot.
-            return 4
+        if k != int(Tk.Ident):
+            return 0
     else:
         let k = a.kind[a.pc[n]]
         if k == int(Nk.Int):
@@ -63,11 +61,40 @@ def coroutine_storage(a: &Ast, n: int) -> int:
             return 2
         if k == int(Nk.Bool):
             return 3
+    # Only a candidate. Prove the exact owner type before erasing it.
+    let init = a.pc[n]
+    if a.kind[init] == int(Nk.StructLit) or a.kind[init] == int(Nk.Call):
+        return 4
     return 0
 
-# Only directly constructed, already declared classes with a destructor
-# and no possible borrowed fields can cross a wait. Do not guess through
-# aliases, inherited layouts, generic arguments or opaque handles.
+# Resolve a direct call against earlier declarations only. An annotation on
+# the local cannot prove that an unknown function returns an owned value.
+def coroutine_call_type(a: &Ast, call: int, name: int) -> int:
+    if a.root < 0 or a.pb[call] >= 0 or a.pd[call] >= 0:
+        return -1
+    let f = a.child[a.root]
+    while f >= 0:
+        if (a.kind[f] == int(Nk.Fn) or a.kind[f] == int(Nk.Class)) and a.pa[f] >= 0 and coroutine_same(a, a.pa[f], name):
+            # Empty constructors are still calls until name resolution.
+            if a.kind[f] == int(Nk.Class):
+                if a.child[call] < 0:
+                    return name
+                return -1
+            let rt = a.pb[f]
+            if a.pd[f] != 0 or rt < 0 or a.end[rt] != a.tok[rt] + 1 or a.toks.kind[a.tok[rt]] != int(Tk.Ident):
+                return -1
+            # Exclude generic, decorated and throwing signatures.
+            let p = a.child[f]
+            while p >= 0:
+                if a.kind[p] != int(Nk.Param):
+                    return -1
+                p = a.next[p]
+            return a.tok[rt]
+        f = a.next[f]
+    return -1
+
+# Require a previously declared class with a destructor and no possible
+# borrowed fields. Do not guess through aliases, inheritance or generics.
 def coroutine_owner_class(a: &Ast, name: int) -> bool:
     if a.root < 0 or a.is_word(name, "object") or a.is_word(name, "buf"):
         return False
@@ -229,16 +256,39 @@ class Coroutine:
 
     # A spill refers to a source binding by spelling, before resolution.
     # Never erase a shadowing value or a replacement of a different class.
-    def owner(self, a: &Ast, decl: int) -> bool:
+    def owner(self, a: &mut Ast, decl: int) -> bool:
+        let init = a.pc[decl]
+        let target = a.pa[init]
+        if a.kind[target] != int(Nk.Name):
+            return False
+        let source = a.tok[target]
+        let cls = source
+        if a.kind[init] == int(Nk.Call):
+            cls = coroutine_call_type(a, init, source)
+        let ty = a.pb[decl]
+        if cls < 0 or (ty >= 0 and not coroutine_same(a, a.tok[ty], cls)) or not coroutine_owner_class(a, cls):
+            return False
+        if coroutine_same(a, source, self.frame):
+            return False
         let name = a.pa[decl]
         for i in self.offset..self.offset + len(self.uses):
-            if i != decl and (a.kind[i] == int(Nk.Let) or a.kind[i] == int(Nk.For) or a.kind[i] == int(Nk.Fn)) and a.pa[i] >= 0 and coroutine_same(a, name, a.pa[i]):
+            let binding = -1
+            if i != decl and (a.kind[i] == int(Nk.Let) or a.kind[i] == int(Nk.For) or a.kind[i] == int(Nk.Fn)):
+                binding = a.pa[i]
+            elif a.kind[i] == int(Nk.Assign) and a.kind[a.pa[i]] == int(Nk.Name):
+                binding = a.tok[a.pa[i]]
+            elif a.kind[i] == int(Nk.Class) or a.kind[i] == int(Nk.TypeAlias):
                 return False
-            if a.kind[i] == int(Nk.Assign) and a.kind[a.pa[i]] == int(Nk.Name) and coroutine_same(a, name, a.tok[a.pa[i]]):
+            # Only the initializer uses the source name. Every spill uses
+            # the owner name, even after the last user-written access.
+            if binding >= 0 and (coroutine_same(a, name, binding) or (i < decl and coroutine_same(a, source, binding))):
                 return False
-            if a.kind[i] == int(Nk.Class) or a.kind[i] == int(Nk.TypeAlias):
-                return False
-        return coroutine_owner_class(a, a.tok[a.pb[decl]])
+        # Pin inferred owners to the same checked type used by both casts.
+        if ty < 0:
+            let inferred = a.add(int(Nk.TypeRef), cls)
+            a.end[inferred] = cls + 1
+            a.pb[decl] = inferred
+        return True
 
     # Compute a conservative last reference in the original, contiguous
     # node range. This includes interpolations, whose tokens live past EOF.

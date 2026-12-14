@@ -102,7 +102,10 @@ def dependency_spec(t: &Txt, start: int, end: int) -> DependencySpec:
             return empty_spec()
         let hi = i + 1 + path.n
         return DependencySpec(path=path, version=new_txt(), lo=i + 1, hi=hi)
+    # A .cflib is already built. Its only optional field is link="static".
+    # Source packages keep their required version in the inline form.
     let spec = empty_spec()
+    let linked = False
     for field in 0..2:
         let lo = dep_space(t, i + 1, end)
         i = lo
@@ -124,13 +127,22 @@ def dependency_spec(t: &Txt, start: int, end: int) -> DependencySpec:
             spec.version = cut(t, quote + 1, hi)
             if version_number(&spec.version, version_prefix(&spec.version)).major < 0:
                 return empty_spec()
+        elif key.is("link") and not linked and cut(t, quote + 1, hi).is("static"):
+            linked = True
         else:
             return empty_spec()
         i = dep_space(t, hi + 1, end)
-        if i == end or (field == 0 and t.b[i] != ',') or (field == 1 and t.b[i] != '}'):
+        if i < end and t.b[i] == '}':
+            break
+        if i == end or field == 1 or t.b[i] != ',':
             return empty_spec()
     i = dep_space(t, i + 1, end)
-    if i < end and t.b[i] != '#':
+    if spec.path.n == 0 or (i < end and t.b[i] != '#'):
+        return empty_spec()
+    if txt_ends_with(&spec.path, ".cflib"):
+        if spec.version.n > 0:
+            return empty_spec()
+    elif linked or spec.version.n == 0:
         return empty_spec()
     return spec
 

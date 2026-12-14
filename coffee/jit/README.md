@@ -20,6 +20,25 @@ tracks instance isolation and future work. Use the [C API](include/cfjit.h)
 or the official [Rust](bindings/rust/README.md) and [Python](bindings/python/README.md)
 bindings. See [build and test instructions](bindings/README.md) for Linux hosts.
 
+## One Coffee owner per context
+
+[`JitModule`](src/jit_module.cf) wraps the Linux static host for trusted
+modules. Add `coffee/jit/src` to the include paths and supply `cfjit.cfc`
+and `cfjit.o`. `JitModule.load(bytes)?` creates a context and loads a
+`.cir` or [`.cflib`](../../docs/architecture/cflib.md) binary.
+`call_i64`, `call_void` and `replace` require exclusive access. A failed
+replacement leaves the old module callable. A successful one returns
+`JitRetirement.Unloaded` or `JitRetirement.OnClose`. The latter leaves
+the old mapping with the context until its destructor closes it.
+
+[Two cooperative tasks](tests/isolated/task_module.cf) each own a context
+across suspension. Cancellation releases one while the other can replace
+its module on resumption. The [host tests](tests/test_jit_module.cf)
+also reject copies, use after move and replacement during a borrow.
+Treat the underscored fields as internal. This wrapper excludes raw
+addresses, callbacks, parallel calls and background work. Existing C
+hosts keep their own synchronization rules.
+
 ## Portable child calls
 
 For trusted single-threaded hosts on Linux, macOS and Windows ARM64, link

@@ -1,0 +1,67 @@
+# Only the test records context IDs. The two owners stay in separate frames.
+from jit_module import JitModule, JitRetirement
+from cfjit import cfjit_call_void, cfjit_close of c
+from std.fs import read_file
+from std.tasks import Task, Scheduler, yield_now
+
+let live_ctx = 0
+let stopped_ctx = 0
+
+def load_module() -> JitModule:
+    try:
+        return JitModule.load(read_file("scale.cflib"))
+    except Error as err:
+        panic(f"load scale.cflib: {err.note}\n")
+
+def invoke(m: &mut JitModule, name: str) -> int:
+    let args = new_buf(int, 1)
+    args[0] = 11
+    try:
+        return m.call_i64(name, args)
+    except Error as err:
+        panic(f"call {name}: {err.note}\n")
+
+async def use_module(mut task: Task) -> int:
+    let owner = load_module()
+    if invoke(&mut owner, "scale") != 40:
+        return -1
+    if task.value == 0:
+        live_ctx = owner._ctx
+    else:
+        stopped_ctx = owner._ctx
+    await yield_now()
+    if task.value != 0:
+        panic("cancelled task resumed\n")
+    if owner._ctx != live_ctx:
+        return -2
+    try:
+        if owner.replace(read_file("next.cir")) != JitRetirement.Unloaded:
+            return -3
+    except Error as err:
+        panic(f"replace with next.cir: {err.note}\n")
+    return invoke(&mut owner, "twice")
+
+# Wrong signature checks liveness without running code in a suspended task.
+# A live context rejects the signature (-2), a closed one the handle (-1).
+def alive(ctx: int) -> bool:
+    return cfjit_call_void(ctx, "scale", 0 as object, 0, 0 as object, 0) == -2
+
+def main() -> int:
+    try:
+        let s = Scheduler.new(2)
+        let live = s.spawn(use_module, 0)
+        let stopped = s.spawn(use_module, 1)
+        if s.tick(0) != 2 or s.active != 2 or live_ctx == stopped_ctx:
+            return 1
+        if not alive(live_ctx) or not alive(stopped_ctx):
+            return 2
+        s.cancel(stopped)
+        if cfjit_close(stopped_ctx) != -1 or not alive(live_ctx):
+            return 3
+        if s.tick(0) != 1 or s.active != 0 or s.result(live) != 22:
+            return 4
+        if cfjit_close(live_ctx) != -1:
+            return 5
+    except Error as err:
+        return 100 - err.code
+    return 73

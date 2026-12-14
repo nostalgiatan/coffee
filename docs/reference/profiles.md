@@ -39,11 +39,12 @@ has symbols and relocations for a linker to resolve. On ELF, Coffee's
 visible. A compatible object can go into an executable, an indexed archive
 or a shared library. It cannot be opened as a finished shared library.
 
-On Linux x86-64 the embedded object was 2,021,856 bytes. The linked
+On Linux x86-64 the current embedded object is 2,046,552 bytes.
+In an earlier measurement with a 2,021,856-byte object, the linked
 [test host](../../coffee/jit/portable/host.c) was 336,752 bytes when
 `--gc-sections` dropped unused sections. This includes the host and
 excludes separate shared dependencies. See [the experiment](../architecture/validation.md#library-bindings)
-and the [proposed library interface](../architecture/cflib.md).
+and the [portable library format](../architecture/cflib.md).
 
 These presets configure the tool being built. User program features are
 selected independently on each invocation. The [CI checks](../../coffee/driver/tools/profile-checks.sh)

@@ -1,5 +1,9 @@
 # coffee/ir
 
+The [CFL1 reader](src/portable_ir.cf) and [CIR1 reader](src/cir.cf) use
+the same function records. [The index](src/cflib_index.cf) exposes the
+integer ABI without decoding any function. See [format and limits](../../docs/architecture/cflib.md).
+
 [Mach-O output](src/macho.cf) includes writable globals and function
 addresses on both Mac architectures. [CIR](src/cir.cf) records the runtime
 OS separately from the host CPU. Mac JIT images use 16 KiB boundaries.

@@ -76,11 +76,15 @@ async def sum_even(mut task: Task) -> int:
 
 每个 `await` 都是独立语句，后面的表达式产生一个 `Wait`。任务从该语句之后继续执行，恢复时不会重复判断已经选定的分支。可以使用嵌套的 `if/elif/else`、`while`、`break` 和 `continue`。整数范围 `lo..hi`、`range(hi)`、`range(lo, hi)` 在进入循环时只求值一次，不含上界。
 
+## 关闭调度器
+
+`scheduler.cancel_all()?` 按创建顺序的逆序取消未完成任务，先撤销等待登记，再释放任务帧。ID 和结果保留至 `reset()`。`scheduler.close()?` 还会拒绝新任务，可以重复调用。`with` 在离开作用域时自动清理。需要处理清理错误时显式调用 `close`。关闭调度器或取消当前任务应在执行段之间进行。参见[关闭测试](../../library/std/tests/test_scheduler_close.cf)和[双任务 JIT 宿主](../../coffee/jit/tests/isolated/task_module.cf)。
+
 ## 函数与状态
 
 - 在顶层定义函数，使用一个可变参数并返回 `int`。`Scheduler.spawn` 接受的函数类型为 `def(&mut Task) -> int`。
 - 任务帧可以保存已初始化的 `let` 局部变量，支持 `int`、`bool` 和拥有所有权的 `str`。计算结果要标明类型，例如 `let n: int = task.value`。整数、布尔、字符串和插值字符串字面量可以省略类型。字符串通过所有权转移进出任务帧，无需复制内容。任务完成或取消时释放任务帧。
-- [资源所有者](../../library/std/tests/test_async_owner.cf)可用 `let g: Guard = Guard(id=4, name="xy")` 跨 `await` 存活。普通类须先声明，定义 `__drop__`，字段限 `int`、`bool`、`str`。显式标注类型并直接构造，暂不支持重绑定、继承、借用字段或工厂返回值。挂起时资源移动到任务帧，恢复时清空槽位。取消时按逆序各析构一次。自定义驱动应实现 [Task](../../library/std/src/tasks.cf) 的 `save_owner` 和 `load_owner` 契约。
+- [资源所有者](../../library/std/tests/test_async_owner.cf)可用 `let g: Guard = Guard(id=4, name="xy")` 跨 `await` 存活。普通类须先声明，定义 `__drop__`，字段限 `int`、`bool`、`str`。可以省略类型标注。`let g = acquire()` 也可以跨挂起点，要求普通工厂函数在任务前声明、显式返回资源类且不抛错。暂不支持重绑定、继承、借用字段、泛型或间接调用。挂起时资源移动到任务帧，恢复时清空槽位。取消时按逆序各析构一次。自定义驱动应实现 [Task](../../library/std/src/tasks.cf) 的 `save_owner` 和 `load_owner` 契约。
 - 含有挂起点的控制语句会开启新执行段，即使运行时跳过该分支也一样。借用和其他资源应在同一段内使用，局部析构函数可能在段末执行。编译器会拒绝跨段使用不支持的局部变量。
 - [`match` 分支](../../library/std/tests/test_async_match.cf)可挂起。恢复时直接进入已选分支，不再计算匹配表达式或守卫。只要有分支挂起，所有分支都只能用字面量、通配符或不绑定名字的模式。不挂起的匹配仍可绑定名字。
 - 表达式、集合循环、`with`、`try/except` 和嵌套函数内暂不支持挂起。

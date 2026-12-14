@@ -3,6 +3,8 @@ from module_scope import *
 from module_import import *
 from module_parse import *
 from static_cfc import *
+from cflib_index import *
+from cache_bytes import *
 from timing import *
 from target_system import *
 from conditions import *
@@ -16,6 +18,9 @@ class ModuleSearch:
 
 def new_module_search() -> ModuleSearch:
     return ModuleSearch(path=Txt(b=new_buf(int, 64), n=0), target=-1, raw=no_module_bytes())
+
+def is_cflib_path(path: &Txt) -> bool:
+    return path.n >= 6 and slice(path, path.n - 6, path.n).is(".cflib")
 
 class Flat:
     cfg: BuildConfig
@@ -41,6 +46,8 @@ class Flat:
     lib_dirs: Txt
     # Explicit -I file.cfc bindings are a prefix of libs, in link order.
     static_inputs: Txt
+    portable_keys: Txt
+    portable_exports: Names
     # the source files that went into `out`, one name per line, and the stretches of `out` lines
     # each supplied: from line `seg_line[k]` (0-based) on, until the next stretch, it is file `seg_unit[k]`
     units: Txt
@@ -135,7 +142,35 @@ class Flat:
             return ""
         return f"{txt_str(&name)}:{line}: "
 
+    def add_portable(mut self, w: &Txt, report: bool) -> void:
+        let name = slice(w, static_module_start(w), w.n - 6)
+        let data = read_file(w)
+        let idx = cfl_index(&data)
+        if idx.count == 0 or not static_c_name(&name) or has_line(&self.libs, &name) or find_in(w, 0, w.n, "\n") >= 0:
+            if report:
+                say(f"error: invalid or duplicate portable library '{txt_str(w)}'\n")
+            self.count_error()
+            return
+        for id in 0..idx.count:
+            if idx.names[id].n == 0:
+                continue
+            if self.portable_exports.find(&idx.names[id]) >= 0:
+                if report:
+                    say(f"error: duplicate portable export '{txt_str(&idx.names[id])}'\n")
+                self.count_error()
+                return
+            self.portable_exports.add_bytes(&idx.names[id])
+        self.libs.put_all(&name)
+        self.libs.put_byte(10)
+        self.cfc.put_all(&idx.declarations())
+        self.static_inputs.put_all(w)
+        self.static_inputs.put_byte(10)
+        self.portable_keys.put_all(&cache_digest(&data))
+
     def add_dir(mut self, w: &Txt) -> void:
+        if is_cflib_path(w):
+            self.add_portable(w, True)
+            return
         if is_cfc_input(w):
             let lib = static_cfc(w)
             if lib.obj.n == 0:
@@ -382,6 +417,8 @@ class Flat:
     def import_unit(mut self, dir: &Txt, module: &Txt, scope: &mut ModuleScope, u: int, ln: int) -> int:
         let found = Txt(b=new_buf(int, dir.n + 1), n=0)
         let leaf = Txt(b=new_buf(int, module.n), n=0)
+        if module.n > 13 and find_in(module, 0, 13, "std.platform.") == 0:
+            self.conditional = True
         let all = from_dirs(module, dir, &self.root, &self.dirs, self.platform, &mut leaf)
         let result = new_module_search()
         let disk = self.modules.disk
@@ -513,7 +550,7 @@ def count_lines(t: &Txt) -> int:
 def new_flat() -> Flat:
     let reader = def(path: &Txt) -> Txt:
         return read_file(path)
-    return Flat(cfg=new_build_config(), conditional=False, platform=os_linux(), source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), seg_tail=new_buf(int, 0), src_line=1, nseg=0, lines=0, cur_unit=-1)
+    return Flat(cfg=new_build_config(), conditional=False, platform=os_linux(), source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), portable_keys=new_txt(), portable_exports=new_names(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), seg_tail=new_buf(int, 0), src_line=1, nseg=0, lines=0, cur_unit=-1)
 
 def module_path(path: &Txt, cwd: &Txt) -> Txt:
     # Use the same key for e.g. ./pkg/x.cf and pkg//x.cf. Preserve ".."

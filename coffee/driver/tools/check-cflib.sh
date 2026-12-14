@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Linux smoke test (file, readelf, sha256sum). Each run stays under WORK.
+set -euo pipefail
+if [[ $# != 2 || $1 != /* || -z $2 ]]; then
+    echo "usage: $0 /absolute/path/to/tools WORK" >&2
+    exit 2
+fi
+bin=$1
+for tool in coffee2 tea cfjit; do
+    [[ -x $bin/$tool && -f $bin/$tool ]] || { echo "missing $bin/$tool" >&2; exit 2; }
+done
+unset CDPATH
+src=$(cd -- "$(dirname -- "$0")/../../../docs/architecture/examples/cflib" && pwd -P)
+mkdir -p -- "$2"
+out=$(cd -- "$2" && pwd -P)
+work=$(mktemp -d "$out/cflib.XXXXXXXX")
+cd "$work"
+export TMPDIR="$work" TMP="$work" TEMP="$work" LC_ALL=C
+echo "cflib work: $work"
+flags=(-j 1 -O0 --verify)
+worker=("$bin/cfjit" --worker --timeout-ms=5000)
+
+check_client() {
+    local rc=0
+    readelf -lW "$1" > "$1.headers"
+    if grep -Eq 'INTERP|DYNAMIC' "$1.headers"; then
+        echo "expected a static client: $1" >&2
+        exit 1
+    fi
+    "$1" || rc=$?
+    [[ $rc == 42 ]] || { echo "$1 returned $rc, expected 42" >&2; exit 1; }
+    echo "PASS $1 returned 42"
+}
+
+reject() {
+    local expected=$1 output=$2 rc=0
+    shift 2
+    "$@" > "$output.log" 2>&1 || rc=$?
+    if [[ $rc != "$expected" || -e $output || ! -s $output.log ]]; then
+        cat "$output.log" >&2
+        echo "expected exit $expected, a diagnostic and no $output (exit $rc, see $output.log)" >&2
+        exit 1
+    fi
+    echo "PASS rejected $output (exit $rc)"
+}
+
+# Keep scale.cf and scale.cfc out of the client and library search paths.
+mkdir producer consumer consumer/vendor lib broken
+cp "$src/scale.cf" producer/
+cp "$src/client.cf" consumer/
+"$bin/coffee2" producer/scale.cf "${flags[@]}" --emit-lib -o lib/scale.cflib
+"$bin/coffee2" consumer/client.cf "${flags[@]}" -I lib/scale.cflib --static -o direct
+check_client ./direct
+
+# Exercise both sides of Tea with the supplied compiler, without extra -I flags.
+(
+    cd producer
+    printf '[package]\nname = "scale"\n[build]\nmain = "scale.cf"\n' > coffee.toml
+    "$bin/tea" build --lib -j 1 -O0 --compiler "$bin/coffee2"
+)
+(
+    cd consumer
+    cp ../producer/target/build/scale.cflib vendor/
+    cat > coffee.toml <<'TOML'
+[package]
+name = "client"
+[build]
+main = "client.cf"
+[dependencies]
+scale = { path = "vendor/scale.cflib", link = "static" }
+TOML
+    "$bin/tea" lock
+    hash=$(sha256sum vendor/scale.cflib)
+    grep -Fxq "${hash%% *} cflib vendor/scale.cflib" coffee.lock || {
+        echo "wrong or missing .cflib digest in coffee.lock" >&2
+        exit 1
+    }
+    "$bin/tea" build --locked -j 1 -O0 --compiler "$bin/coffee2"
+    check_client ./target/build/client
+)
+
+"${worker[@]}" lib/scale.cflib scale i64 reply 11
+printf 'i64 40\n' | cmp - reply
+echo 'PASS cfjit scale(11) = 40'
+
+# Emit each library from identical source, then retarget the original bytes.
+check_target() {
+    local target=$1 format=$2 kind
+    mkdir "$target"
+    "$bin/coffee2" producer/scale.cf "${flags[@]}" --target="$target" --emit-lib -o "$target/scale.cflib"
+    cmp lib/scale.cflib "$target/scale.cflib"
+    "$bin/coffee2" lib/scale.cflib "${flags[@]}" --target="$target" --emit-obj -o "$target/scale.o"
+
+    kind=$(file -b "$target/scale.o")
+    [[ $kind == "$format"* ]] || { echo "wrong object for $target: $kind" >&2; exit 1; }
+    if [[ $target == *-linux ]]; then
+        readelf -sW "$target/scale.o" > "$target/symbols"
+        if ! awk '
+            $4 == "FUNC" && $5 == "GLOBAL" && $7 != "UND" && $8 == "scale" {found=1}
+            END {exit !found}
+        ' "$target/symbols"; then
+            echo "missing scale definition in $target/scale.o" >&2
+            exit 1
+        fi
+    fi
+    echo "PASS $target identical library and native object"
+}
+check_target x86_64-linux 'ELF 64-bit LSB relocatable, x86-64'
+check_target aarch64-linux 'ELF 64-bit LSB relocatable, ARM aarch64'
+check_target riscv64-linux 'ELF 64-bit LSB relocatable, UCB RISC-V'
+check_target x86_64-windows 'x86-64 COFF object file'
+check_target aarch64-macos 'Mach-O 64-bit arm64 object'
+
+head -c 12 lib/scale.cflib > broken/scale.cflib
+reject 1 broken/client "$bin/coffee2" consumer/client.cf "${flags[@]}" \
+    -I broken/scale.cflib --static -o broken/client
+reject 1 broken/scale.o "$bin/coffee2" broken/scale.cflib "${flags[@]}" --emit-obj -o broken/scale.o
+reject 1 duplicate "$bin/coffee2" consumer/client.cf "${flags[@]}" \
+    -I lib/scale.cflib -I consumer/vendor/scale.cflib --static -o duplicate
+cp lib/scale.cflib lib/other.cflib
+reject 1 collision "$bin/coffee2" consumer/client.cf "${flags[@]}" \
+    -I lib/scale.cflib -I lib/other.cflib --static -o collision
+reject 13 broken/reply "${worker[@]}" broken/scale.cflib scale i64 broken/reply 11
+# The private helper is not an entry. The public entry still requires one argument.
+reject 13 private.reply "${worker[@]}" lib/scale.cflib triple i64 private.reply 11
+reject 12 wrong-arity.reply "${worker[@]}" lib/scale.cflib scale i64 wrong-arity.reply
+
+# Change which symbols are referenced without changing the CLI. Keep the
+# basename, paths and signatures fixed when the implementation changes.
+cat >> producer/scale.cf <<'CF'
+
+c def spare(x: int) -> int:
+    if x < 0:
+        return 0
+    let total = 0
+    for i in 0..x:
+        total += i
+    return total
+CF
+publish() {
+    "$bin/coffee2" producer/scale.cf "${flags[@]}" --emit-lib -o lib/scale.cflib
+}
+incremental() {
+    "$bin/coffee2" consumer/client.cf "${flags[@]}" --incremental obj --time \
+        -I lib/scale.cflib --static -o incremental > build.log 2>&1 || { cat build.log; exit 1; }
+    grep -Fq "$1" build.log || { cat build.log; exit 1; }
+    local rc=0
+    ./incremental || rc=$?
+    [[ $rc == "$2" ]] || { echo "wrong incremental result $rc"; exit 1; }
+}
+publish
+incremental '2/3 functions decoded' 42
+incremental 'native cache hit' 42
+records=(obj/*.cflobj)
+[[ ${#records[@]} == 1 && -s ${records[0]} ]]
+printf truncated > "${records[0]}"
+incremental '2/3 functions decoded' 42
+sed 's/+ 7/+ 8/' "$src/scale.cf" > changed
+sed -n '/^c def spare/,$p' producer/scale.cf >> changed
+cp changed producer/scale.cf
+publish
+incremental '2/3 functions decoded' 1
+printf 'from scale import spare of c\n\ndef main() -> int:\n    return spare(10)\n' > consumer/client.cf
+incremental '1/3 functions decoded' 45
+echo 'PASS lazy roots, cached object, torn record, changed library and changed roots'
+
+# The dynamic loader uses the existing C descriptor. The compiler and
+# shared linker never invoke an external tool to produce the DSO.
+mkdir shared
+"$bin/coffee2" -c x86_64-linux/scale.cflib -o shared/scale.cfc
+printf 'c def scale(p0: int) -> int:\n' | cmp - shared/scale.cfc
+"$bin/coffee2" x86_64-linux/scale.cflib --shared --verify -o shared/libscale.so
+readelf -d shared/libscale.so > dynamic.txt
+if grep -q NEEDED dynamic.txt; then exit 1; fi
+cp "$src/client.cf" shared-client.cf
+"$bin/coffee2" shared-client.cf -I "$work/shared" --no-cc -o shared-client
+rc=0
+env -u LD_LIBRARY_PATH ./shared-client || rc=$?
+[[ $rc == 42 ]]
+echo 'PASS shared ELF client returned 42 without a C linker'
+
+printf 'c def size(x: str) -> int:\n    return len(x)\n' > unsupported.cf
+reject 1 strings.cflib "$bin/coffee2" unsupported.cf --emit-lib -o strings.cflib
+printf 'c def chosen() -> int:\n    when target.os == "linux":\n        return 1\n    else:\n        return 2\n' > conditional.cf
+reject 1 conditional.cflib "$bin/coffee2" conditional.cf --emit-lib -o conditional.cflib
+reject 1 unsupported.so "$bin/coffee2" lib/scale.cflib --shared --target=aarch64-linux -o unsupported.so

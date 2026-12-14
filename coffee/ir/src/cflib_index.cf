@@ -1,0 +1,93 @@
+# CFL1 has no machine or runtime tag. Its only public ABI is (i64...) -> i64.
+# The frontend can read the index without constructing a Lower or decoding IR.
+from txt import *
+
+def is_cflib(t: &Txt) -> bool:
+    return t.n >= 4 and t.b[0] == 'C' and t.b[1] == 'F' and t.b[2] == 'L' and t.b[3] == '1'
+
+def cfl_word(t: &Txt, at: int) -> int:
+    return t.b[at] | (t.b[at + 1] << 8) | (t.b[at + 2] << 16) | (t.b[at + 3] << 24)
+
+def cfl_sum(t: &Txt) -> int:
+    let h = 2166136261
+    for i in 8..t.n:
+        h = ((h ^ t.b[i]) * 16777619) & 4294967295
+    return h
+
+class CflIndex:
+    count: int
+    names: buf<Txt>
+    arity: buf<int>
+    start: buf<int>
+
+    def declarations(self) -> Txt:
+        let out = new_txt()
+        for i in 0..self.count:
+            if self.names[i].n == 0:
+                continue
+            out.put("c def ")
+            out.put_all(&self.names[i])
+            out.put("(")
+            for k in 0..self.arity[i]:
+                if k > 0:
+                    out.put(", ")
+                out.put("p")
+                out.put_int(k)
+                out.put(": int")
+            out.put(") -> int:\n")
+        return out
+
+def cfl_index(t: &Txt) -> CflIndex:
+    let x = CflIndex(count=0, names=new_buf(Txt, 0), arity=new_buf(int, 0), start=new_buf(int, 0))
+    if t.n < 12 or not is_cflib(t) or cfl_word(t, 4) != cfl_sum(t):
+        return x
+    let n = cfl_word(t, 8)
+    if n == 0 or n > (t.n - 12) // 14:
+        return x
+    x.names = new_buf(Txt, n)
+    x.arity = new_buf(int, n)
+    x.start = new_buf(int, n + 1)
+    let at = 12
+    let total = 0
+    let exports = 0
+    let slots = new_buf(int, 2 * n + 1)
+    for i in 0..n:
+        if t.n - at < 6:
+            return x
+        let size = cfl_word(t, at)
+        let arity = t.b[at + 4]
+        let width = t.b[at + 5]
+        at += 6
+        if size < 8 or size > t.n - total or width > t.n - at or arity > 8:
+            return x
+        x.start[i] = total
+        x.arity[i] = arity
+        total += size
+        if width > 0:
+            let name = new_txt()
+            let h = 0
+            for k in 0..width:
+                let c = t.b[at + k]
+                if not ((c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_' or (k > 0 and c >= '0' and c <= '9')):
+                    return x
+                h = (h * 131 + c) % len(slots)
+                name.put_byte(c)
+            if name.is("main") or name.is("cf_init") or name.is("cf_syscall"):
+                return x
+            while slots[h] > 0:
+                if x.names[slots[h] - 1].same(&name):
+                    return x
+                h = (h + 1) % len(slots)
+            slots[h] = i + 1
+            x.names[i] = name
+            exports += 1
+        else:
+            x.names[i] = new_txt()
+        at += width
+    if exports == 0 or t.n - at != total:
+        return x
+    x.start[n] = total
+    for i in 0..n + 1:
+        x.start[i] += at
+    x.count = n
+    return x

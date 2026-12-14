@@ -129,7 +129,22 @@ def lsp_options(args: &Args, fl: &mut Flat, load: bool) -> bool:
             let dir = lsp_include(&args.get(i))
             if dir.n <= 0:
                 return False
-            if load:
+            if load and is_cflib_path(&dir):
+                # Flat reads the binary directly, outside source_reader. Use
+                # the digest of the exact bytes it indexed, even during a rebuild.
+                let path = command_text(&module_path(&dir, &workspace.cwd))
+                when target.os == "windows":
+                    # The host opens C:/..., while editor keys use /C:/...
+                    dir = slice(&dir, 1, dir.n)
+                let at = fl.portable_keys.n
+                fl.add_portable(&dir, False)
+                if fl.portable_keys.n == at:
+                    # No digest or graph is available. Send the failing input
+                    # as private worker metadata, never as compiler output.
+                    graph_report = "!" + path
+                    break
+                record_probe(&path, &command_text(&slice(&fl.portable_keys, at, fl.portable_keys.n)))
+            elif load:
                 fl.add_dir(&dir)
         elif arg.is("--test"):
             fl.cfg.test = True
@@ -330,4 +345,7 @@ def snapshot_result(path: &str, text: &str, query: LspQuery, ok: bool, report: &
         return "null"
     if ok:
         return "[]"
+    if starts_with(&graph_report, "!"):
+        let file = str_slice(&graph_report, 1, len(graph_report))
+        return "[" + finding(text, 0, 0, &("Cannot load portable library " + file)) + "]"
     return diagnostic_json(path, text, report)

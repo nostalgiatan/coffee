@@ -1,0 +1,81 @@
+# A standalone Coffee host. Only the test inspects internal handles to
+# prove that retired modules and contexts have already been released.
+from jit_module import JitModule, JitRetirement
+from cfjit import cfjit_close, cfjit_unload of c
+from std.fs import read_file
+
+def exercise(m: &mut JitModule, unbound: str, next: str) -> int raises Error:
+    let args = new_buf(int, 1)
+    args[0] = 21
+    if m.call_i64("bump", args)? != 21:
+        return 1
+    let old = m._module
+    try:
+        m.replace(unbound)
+        return 2
+    except Error as err:
+        if err.code != -4 or len(err.note) == 0:
+            return 3
+    # A failed link must preserve the old binding AND its mutable state.
+    if m._module != old or m.call_i64("bump", args)? != 42:
+        return 4
+    try:
+        m.call_i64("bump\0suffix", args)
+        return 5
+    except Error as err:
+        if err.code != -1:
+            return 6
+    let empty = new_buf(int, 0)
+    m.call_void("clear", empty)?
+    if m.call_i64("bump", args)? != 21:
+        return 7
+    if m.replace(next)? != JitRetirement.Unloaded:
+        return 8
+    if m._module == old or cfjit_unload(m._ctx, old) != -1:
+        return 9
+    if m.call_i64("twice", args)? != 42:
+        return 10
+    try:
+        m.call_i64("bump", args)
+        return 11
+    except Error as err:
+        if err.code != -2:
+            return 12
+    return 0
+
+def early_return(data: str) -> int raises Error:
+    let owner = JitModule.load(data)?
+    return owner._ctx
+
+def main() -> int:
+    # More failures than registry slots. A failed constructor must drop
+    # its partially initialized owner before propagating the error.
+    for i in 0..17:
+        try:
+            let bad = JitModule.load("bad")
+            return 13
+        except Error as err:
+            if err.code != -1:
+                return 14
+    try:
+        let data = read_file("plugin.cir")
+        let ctx = 0
+        with JitModule.load(data) as owner:
+            ctx = owner._ctx
+            let rc = exercise(&mut owner, read_file("unbound.cir"), read_file("next.cir"))
+            if owner.replace(read_file("scale.cflib")) != JitRetirement.Unloaded:
+                return 17
+            let input = new_buf(int, 1)
+            input[0] = 11
+            if owner.call_i64("scale", input) != 40:
+                return 18
+            if rc != 0:
+                return rc
+        if ctx <= 0 or cfjit_close(ctx) != -1:
+            return 15
+        let second = early_return(data)
+        if second <= 0 or cfjit_close(second) != -1:
+            return 16
+    except Error as err:
+        return 100 - err.code
+    return 73

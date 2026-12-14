@@ -6,6 +6,12 @@ sets the target architecture. The linker reads [ELF objects](../ir/src/elf.cf)
 and indexed `ar` archives. It can also produce dynamically linked x86-64 Linux
 executables when `coffee2` needs a dynamic link and `--no-cc` is set or `cc` is missing.
 
+The [shared linker](src/shared_elf.cf) produces a self-contained x86-64
+Linux DSO from one Coffee PIC object with `coffee2 --shared`. It accepts
+internal PC-relative calls and references. External imports and runtime
+relocations are unsupported. [Portable libraries](../../docs/architecture/cflib.md)
+use the same writer after code generation.
+
 ## Scalar Linux targets
 
 On Linux, `coffee2 --target=loongarch64-linux --link-objects client.o calc.o -o app`

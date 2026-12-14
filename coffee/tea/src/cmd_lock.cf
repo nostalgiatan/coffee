@@ -15,6 +15,25 @@ def lock_failure(err: Error) -> bool:
 def lock_record(out: &mut Txt, kind: &str, path: &str, data: &str) -> void:
     out.put(&f"{sha256(data)} {kind} {path}\n")
 
+# An unlocked build only needs the file type. Use the host's regular-file
+# reader for locks so binary data never passes through printable text.
+@catch(lock_failure)
+def cflib_input(out: &mut Txt, file: &Txt) -> bool:
+    let path = txt_str(file)
+    when target.os == "windows" or target.os == "macos":
+        if tea_lock_kind(path) != 1:
+            raise Error(1, f"expected a regular .cflib file: {path}")
+        if out.n > 0:
+            lock_record(out, "cflib", &path, &lock_bytes(tea_lock_open(path), &path)?)
+    else:
+        let fs = std_fs()?
+        let info = fs.info(-100, &path)?
+        if info.kind != 32768:
+            raise Error(1, f"expected a regular .cflib file: {path}")
+        if out.n > 0:
+            lock_record(out, "cflib", &path, &fs.load(-100, &path, &info)?)
+    return True
+
 def lock_input(leaf: &str, child: &str) -> bool raises Error:
     let file = txt_of(leaf)
     if txt_ends_with(&file, ".cf") or txt_ends_with(&file, ".cfc") or txt_ends_with(&file, ".o") or txt_ends_with(&file, ".a"):

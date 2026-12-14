@@ -1,5 +1,10 @@
 # coffee/driver
 
+[Portable libraries](../../docs/architecture/cflib.md) let the full driver
+produce an indexed `.cflib`, extract C declarations and generate native
+objects or a self-contained Linux x86-64 shared library. See
+[the end-to-end check](tools/check-cflib.sh).
+
 [coffee2](src/main.cf) runs the self-hosted compiler on one entry file.
 [tea](../tea/README.md) reads project settings from `coffee.toml` and invokes the compiler.
 

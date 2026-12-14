@@ -96,6 +96,7 @@ the new network clients, editor refactoring and Windows update recovery.
 |---|---|
 | Build a command-line tool | [cfquery](apps/cfquery/README.md) filters JSONL one record at a time. [Tea](docs/reference/tea.md) builds, tests and bundles projects for offline use. |
 | Serve local HTTP requests | [cfserver](apps/cfserver/README.md) multiplexes 32 connections on one thread with nonblocking IPv4 TCP. It serves up to 100 ordered requests per connection on loopback, without TLS. |
+| Distribute a library | Ship [one `.cflib`](docs/architecture/cflib.md) for integer functions. The consumer can link selected code statically on Linux, emit an ELF, COFF or Mach-O object, build a Linux x86-64 shared library or call an export through the JIT. |
 | Schedule work | [Suspend inside a loop](docs/reference/async.md#suspend-inside-a-loop) and retain strings or [simple resource owners](library/std/tests/test_async_owner.cf). Wait on timers, sockets and other tasks on a single thread. |
 | Connect to a service | Use the [HTTP client and WebSocket server](library/std/README.md#tcp-and-http). [HTTPS](library/tls/README.md) is an optional Linux package using OpenSSL 3. |
 | Change a rule while serving requests | [cfrules](apps/cfrules/README.md) tests a replacement JIT module on Linux and keeps the previous rule if loading fails. |
@@ -114,9 +115,9 @@ system imports. Windows ARM64 can link EXEs directly. macOS supports direct link
 
 ## Evidence you can reproduce
 
-The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,695,952 bytes**.
-The native-only build is **1,433,624 bytes**. Both reproduced themselves byte
-for byte. In [four paired builds](docs/explanation/performance.md#profile-builds)
+The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,738,960 bytes**.
+The native-only build is **1,464,520 bytes**. Both reproduced themselves byte
+for byte. In [four earlier paired builds](docs/explanation/performance.md#profile-builds)
 of the same input, the median edit took **144.7 ms**, previously 145.5 ms.
 Full builds took 1.448 and 1.452 s. The empty cache took 1.966 and 1.981 s.
 [Reproduce the measurements](docs/explanation/performance.md#reproduce-the-bootstrap)

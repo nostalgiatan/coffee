@@ -9,8 +9,11 @@ def expect_owner_error(src: str, code: int) -> int:
     return 1
 
 def main() -> int:
-    # A minimal frame keeps the real take signature visible to ownership.
-    let frame = "class Task:\n    pc: int\n    def suspend_at(mut self, request: int, state: int):\n        self.pc = state\n    def save_owner(mut self, i: int, take value: object, cleanup: def(object) -> void):\n        cleanup(value)\n    def load_owner(mut self, i: int) -> object:\n        return 0\n"
+    # A one-slot frame. Cancelling drops an occupied slot, resuming empties it.
+    let frame = "class Task:\n    pc: int\n    handle: int\n    release: def(object) -> void\n    def suspend_at(mut self, request: int, state: int):\n        self.pc = state\n"
+    frame += "    def save_owner(mut self, i: int, take value: object, cleanup: def(object) -> void):\n        self.handle = int(value)\n        self.release = cleanup\n"
+    frame += "    def load_owner(mut self, i: int) -> object:\n        let h = self.handle\n        self.handle = 0\n        return h as object\n"
+    frame += "    def __drop__(self):\n        if self.handle != 0:\n            let cleanup = self.release\n            cleanup(self.handle as object)\n"
     let guard = "class Guard:\n    n: int\n    def __drop__(self):\n        return\n"
     let head = "async def f(mut task: Task) -> int:\n"
     let decl = "    let g: Guard = Guard(n=1)\n"
@@ -31,11 +34,43 @@ def main() -> int:
     m += miss_error(start + "    let p: &mut Guard = &mut g\n" + wait + "    return p.n\n", bad, 1)
     m += miss_error(start + "    g = Guard(n=2)\n" + wait + end, bad, 1)
     m += miss_error(start + "    if True:\n        let g = 0\n        await 0\n" + end, bad, 1)
-    m += miss_error(guard + head + "    let g = Guard(n=1)\n" + wait + end, bad, 1)
+    let inferred = "    let g = Guard(n=1)\n"
+    let factory = "def acquire() -> Guard:\n    return Guard(n=1)\n"
+    let call = "    let g = acquire()\n"
+    let typed = "    let g: Guard = acquire()\n"
+    let job = frame + guard + factory + head
+    m += expect_owner_error(frame + guard + head + inferred + wait + wait + end, -1)
+    m += expect_owner_error(job + typed + wait + end, -1)
+    m += expect_owner_error(job + call + wait + "    let acquire = 1\n    return g.n + acquire\n", -1)
+    m += expect_owner_error(job + call + wait + "    g.n += 1\n" + wait + end, -1)
+    m += expect_owner_error(job + call + wait + "    let other = take g\n" + wait + end, 300)
+    m += expect_owner_error(job + typed + "    del g\n" + wait + end, 301)
+    m += expect_owner_error(job + call + "    let other = g\n" + wait + end, 302)
+    m += expect_owner_error(job + call + wait + "    g.__drop__()\n" + end, 104)
+    m += miss_error(job + call + "    let p = &g.n\n" + wait + "    return *p + g.n\n", bad, 1)
+    m += miss_error(job + typed + wait + "    let p = &mut g\n" + wait + "    return p.n\n", bad, 1)
+    m += miss_error(job + "    let acquire = task.pc\n" + call + wait + end, bad, 1)
+    m += miss_error(job + call + wait + "    g = acquire()\n" + end, bad, 1)
+    m += miss_error(guard + "def acquire() -> &Guard:\n    return &x\n" + head + typed + wait + end, bad, 1)
+    m += miss_error(guard + "def acquire() -> &mut Guard:\n    return &mut x\n" + head + call + wait + end, bad, 1)
+    m += miss_error(guard + "def acquire<T>() -> Guard:\n    return Guard(n=1)\n" + head + call + wait + end, bad, 1)
+    m += miss_error(guard + "def acquire() -> int:\n    return 1\n" + head + typed + wait + end, bad, 1)
+    m += miss_error(guard + factory + head + "    let g: Other = acquire()\n" + wait + end, bad, 1)
     m += miss_error(guard + head + "    let g: Guard = acquire()\n" + wait + end, bad, 1)
     m += miss_error("class Guard:\n    n: int\n" + head + decl + wait + end, bad, 1)
+    m += miss_error("class Guard:\n    n: int\n" + factory + head + call + wait + end, bad, 1)
     let hook = "    def __drop__(self):\n        return\n"
+    m += expect_owner_error(frame + "class Guard:\n" + hook + head + "    let g = Guard()\n" + wait + "    del g\n    return 0\n", -1)
     m += miss_error("class Guard:\n    n: &int\n" + hook + head + "    let g: Guard = Guard(n=&task.pc)\n" + wait + end, bad, 1)
     m += miss_error("class Guard:\n    n: object\n" + hook + head + decl + wait + end, bad, 1)
     m += miss_error("class Guard of Base:\n    n: int\n" + hook + head + decl + wait + end, bad, 1)
+
+    # One completion, one cancellation after the second wait. Both must
+    # destroy the mutated instance exactly once, with no reacquisition.
+    let log = "let made = 0\nlet drops = 0\nclass Guard:\n    n: int\n    def __drop__(self):\n        drops = drops * 10 + self.n\n"
+    let make = "def acquire() -> Guard:\n    made += 1\n    return Guard(n=made)\n"
+    let step = head + call + wait + "    g.n += 1\n" + wait + end
+    let run = "def empty(h: object):\n    return\ndef main() -> int:\n    let a = Task(pc=0, handle=0, release=empty)\n    let b = Task(pc=0, handle=0, release=empty)\n"
+    run += "    f(a)\n    f(b)\n    f(a)\n    f(b)\n    if drops != 0 or made != 2:\n        return 1\n    del b\n    if drops != 3 or f(a) != 2:\n        return 2\n    del a\n    if made != 2:\n        return 3\n    return drops\n"
+    m += expect_exit(frame + log + make + step + run, 32)
     return m

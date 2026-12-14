@@ -812,9 +812,10 @@ Write `await` as a statement. It can appear in nested conditionals,
 `while` loops, integer ranges and `match` arms whose patterns bind no names.
 Register the function with `Scheduler.spawn`. A direct call executes one
 segment. The task frame can save initialized `int`, `bool` and owned `str`
-locals. An explicitly typed, directly constructed class with `__drop__`
-and only `int`, `bool` or `str` fields can also survive suspension.
-Declare the class first. Keep other owners and borrows
+locals. An owner with `__drop__` and only `int`, `bool` or `str` fields
+can also survive suspension. Declare its class before the task. The compiler
+infers the type from a constructor or a previously declared, non-throwing
+factory with an explicit class result. Keep other owners and borrows
 within a segment. See [waits and cancellation](docs/reference/async.md).
 
 <a id="安全缓冲区-buft"></a>
@@ -1434,7 +1435,9 @@ def main() -> int:
 ```
 
 This program returns 42. `Box` needs no explicit declaration that it implements `Sized`. Interface
-methods can take `self` or `mut self`. Implementations must match the interface's parameters,
+methods can take `self` or `mut self`. Implementations must match the receiver
+mode exactly. A shared reference cannot satisfy a mutable receiver. Check
+the same contract across imports, including parameter ownership,
 return type and error declaration. Put constraints on the function's type parameters. You can
 constrain several parameters at once. Interfaces cannot serve as runtime value types and use
 neither vtables nor dynamic dispatch.

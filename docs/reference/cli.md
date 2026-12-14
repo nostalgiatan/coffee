@@ -9,8 +9,8 @@ search paths. For a local project, [Tea](tea.md) reads the include
 directories from `coffee.toml`. Coffee doesn't fetch remote packages.
 
 ```text
-coffee2 input.cf [-o output] [-I dir|path/name.cfc]... [-O0|-O1|-O2|-O3]
-                 [--emit-obj|--emit-flat|--emit-cir] [--emit-ir] [--have-c]
+coffee2 input.cf [-o output] [-I dir|path/name.cfc|name.cflib]... [-O0|-O1|-O2|-O3]
+                 [--emit-obj|--emit-flat|--emit-cir|--emit-lib|--shared] [--emit-ir] [--have-c]
                  [--lines file] [--stats] [--lint-perf] [--incremental dir] [-j n]
                  [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time]
                  [--pic] [--target=TARGET] [--sandbox] [--strength=N]
@@ -36,6 +36,10 @@ builds, C header conversion and parallel compilation require a Linux host.
 | `-I path/name.cfc` | Bind the C declarations for `name` to `name.o` or `libname.a` in the same directory. The object takes precedence. Requires the built-in static linker on a standard Linux target. |
 | `--emit-obj` | Write a native object file and stop before linking. |
 | `--emit-flat` | Write one source file after expanding imports and rewriting the source. |
+| `--emit-lib` | Build a [portable library](../architecture/cflib.md) from self-contained integer functions. `foo.cf` produces `foo.cflib`. |
+| `-I name.cflib` | Import `c def` signatures and link the required functions statically on Linux. `--incremental` caches generated objects. |
+| `--shared` | Emit a self-contained Linux x86-64 shared library from Coffee source or `.cflib` with the full compiler. Defaults to `<input>.so`. |
+| `-c name.cflib` | Write `name.cfc` from the export index. Use `--emit-obj` separately to materialize an object for the selected target. |
 | `--emit-cir` | Write a [CIR module](ir-object.md) for `cfjit`. Add `-g` to write a separate `.map` file. |
 | `--emit-ir` | Print the intermediate representation (IR) so you can inspect the generated instructions. |
 | `-c`, `--gen-cfc` | [Convert a C header to Coffee declarations](#import-a-c-header) and stop. |

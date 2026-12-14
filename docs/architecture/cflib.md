@@ -1,14 +1,41 @@
-# How should native Coffee libraries compose?
+# Portable Coffee libraries
 
-[简体中文](cflib.zh-CN.md) · [Architecture](README.md) · **Design proposal**
+[简体中文](cflib.zh-CN.md) · [Architecture](README.md) · [Validation](validation.md#portable-ir)
 
-A host that needs one function should be able to link one implementation
-without a registry, the whole compiler, or a JIT. An editor should be able to
-explain that call without running the producer's code. Start with a directory
-named `scale.cflib`. Decide on an archive encoding after two independent
-producers and a reader agree on the selection rules. The current compiler
-accepts the selected `.cfc` and its sibling object. Direct `.cflib` input
-is still a proposal.
+One `.cflib` carries a public signature index and a closed set of Coffee IR
+functions. The consumer chooses the machine and calling convention. The
+[producer](../../coffee/ir/src/cirgen.cf) runs semantic, type and ownership
+checks once. The [reader](../../coffee/ir/src/portable_ir.cf) restores the
+same function representation used by CIR and passes it to the existing
+backends. A linked executable runs without the compiler or JIT.
+
+## Build once and choose a consumer
+
+Use the full Linux x86-64 tools on `PATH` from the repository root. All
+commands below use the same library. The [client](examples/cflib/client.cf)
+imports `from scale import scale of c` and adds two to the result.
+
+```bash
+src=docs/architecture/examples/cflib
+out=target/scale
+mkdir -p "$out/shared"
+coffee2 "$src/scale.cf" -O0 --emit-lib -o "$out/scale.cflib"
+cp "$src/client.cf" "$out/client.cf"
+coffee2 "$out/client.cf" -I "$out/scale.cflib" --incremental "$out/obj" --time -o "$out/app"
+"$out/app" || test "$?" = 42
+coffee2 "$out/scale.cflib" --target=aarch64-macos --emit-obj -o "$out/scale.o"
+coffee2 "$out/scale.cflib" --shared -o "$out/shared/libscale.so"
+coffee2 -c "$out/scale.cflib" -o "$out/shared/scale.cfc"
+coffee2 "$out/client.cf" --no-cc -I "$PWD/$out/shared" -o "$out/dynamic"
+"$out/dynamic" || test "$?" = 42
+cfjit --worker --timeout-ms=5000 "$out/scale.cflib" scale i64 "$out/result-$$" 11
+cat "$out/result-$$"
+```
+
+The last command prints `i64 40`. The [automated check](../../coffee/driver/tools/check-cflib.sh)
+adds Tea, invalid inputs, changed roots and a corrupted cache record. For
+example, with tools built into `target/bin`, run
+`coffee/driver/tools/check-cflib.sh "$PWD/target/bin" target/check`.
 
 ## Two decisions per consumer
 
@@ -31,54 +58,45 @@ link its database driver. A fully static *executable* profile must reject
 required shared dependencies. A statically linked library can still have
 dependencies of its own. A sandbox policy is a separate decision.
 
-Proposed syntax for a direct dependency, **not accepted by Tea today**.
+On Linux, `tea build --lib` produces `target/build/<package>.cflib`.
+A consumer can use this dependency. The module name comes from the file stem.
 
 ```toml
 [dependencies]
 scale = { path = "vendor/scale.cflib", link = "static" }
 ```
 
-Changing `static` to `shared` should leave source imports and public types
-unchanged. Start with an explicit choice. Never substitute a shared
-library, source build or JIT when a requested static member is absent.
-For runtime choice, expose a typed instance with a factory. A missing
-optional implementation is then a recoverable error the application can
-handle. Keep library selection out of `when` branches in application code.
+Tea accepts static binding, including an omitted `link`. It locks the
+binary's SHA-256. Shared output is an explicit compiler operation for now.
+The ELF linker handles a single self-contained x86-64 Linux PIC object,
+binds internal calls locally and exports `c def` functions. An external
+import or unsupported relocation fails the build. A deployed shared
+dependency still needs the operating system loader.
 
 ## Smallest useful contract
 
-```text
-scale.cflib/
-  manifest.toml
-  api/scale.cfc
-  native/x86_64-linux/libscale.a
-  native/x86_64-linux/libscale.so  optional
-  native/aarch64-linux/scale.o
-  native/riscv64-linux/scale.o
-  jit/linux/scale.cir            optional
-```
+`CFL1` accepts integer-only functions with zero to eight `int` arguments and
+one `int` result. At least one function must be a `c def` export. Local calls,
+branches, loops and recursion are allowed. Target-selected source, external
+imports, globals, string storage, memory operations and runtime services
+are excluded. The producer disables target-specific loop transformations.
+Keep using [CIR1](../reference/ir-object.md) for modules with a bound OS
+runtime. Neither encoding promises compatibility across compiler revisions.
 
-- The manifest identifies the schema, module, version, required modules,
-  declaration digest and member digests. Each native member records the
-  canonical target, CPU extensions, object format, calling convention,
-  feature set, runtime requirements and declaration digest it implements.
-  Record the producer too. Hashing bytes cannot prove a producer's claims.
-- Begin with fixed C signatures such as `c def scale(v: int) -> int:`.
-  Specify buffer lengths, who owns returned storage and how to release it.
-  Keep generics, class layout and compiler-private calling conventions out
-  of the stable boundary. A future typed interface needs its own version.
-- A static member supplies an object or indexed archive. A shared member
-  records the loader identity, runtime files, required system libraries,
-  link input (including a Windows import library if required) and optional
-  query symbol. One shared library may support both startup and explicit
-  loading. Each mode must be advertised. CIR requires explicit selection,
-  compatible encoding, runtime and resolved host imports.
+| Field | Encoding |
+|---|---|
+| Header | ASCII `CFL1`, little-endian u32 FNV-1a of bytes from offset 8, little-endian u32 function count |
+| Index in ordinal order | Per function, u32 little-endian body length, u8 arity, u8 name length, ASCII export name. Length zero denotes a private helper |
+| Bodies | Concatenated one-function CIR `FUNS` records. Calls refer to ordinals. Private spellings, stored function names and source lines are omitted |
 
-Keep package version, public interface digest, ABI major and implementation
-digest separate. A target descriptor includes OS, machine, format, pointer
-width, byte order, calling convention, ISA minimum and runtime ABI. Match
-a complete key, including enabled features that affect ABI. Keep private
-build flags in the artifact identity. Do not infer an ABI from a filename.
+The [index](../../coffee/ir/src/cflib_index.cf) checks lengths, names,
+duplicates and checksum. The reader still reads and checks the whole file.
+Only selected bodies are decoded. A Linux static link starts at unresolved
+symbols. A named JIT call starts at one export. Object output, shared output
+and persistent JIT loads start at all exports. All follow transitive calls.
+Validation includes the selected signatures, operand bounds, control flow
+and the normal SSA verifier. Use trusted inputs. Checksums catch accidental
+damage. Anyone able to use the compiler can inspect the IR.
 
 ## Provider lifetime and failure
 
@@ -107,32 +125,22 @@ A worker needs messages and handles instead of process-local pointers.
 
 ## Resolution precedes linking
 
-1. Tea resolves a local dependency graph for the requested configuration,
-   detects cycles, pins the selected interface and member digests in the
-   lock and requires one exact match. Prefer a small single-target bundle
-   by default. A distribution can include more members for offline builds.
-2. Check the table, lengths, digests, duplicate keys, object headers and
-   ABI before returning any bytes. Reject absolute paths and traversal.
-   Stage an immutable directory per digest and publish it atomically.
-   The LSP needs only the interface. A private implementation change
-   invalidates the link but should leave dependent type checks reusable.
-3. The driver passes the exact selected member and its transitive
-   dependencies to the relevant linker. A shared link records a loader
-   identity. Deployment must also supply the intended file. A build lock
-   alone does not pin the loader's search result. The existing Linux
-   static path accepts this selected representation.
+The [LSP](../../coffee/lsp/README.md) reads declarations without running
+code and rechecks the file digest on the next analysis. The compiler checks
+that the library bytes are unchanged between typing and linking.
+[Incremental linking](../../coffee/driver/src/portable_link.cf) stores a
+sealed native object per build context, content digest and selected export
+set. The context includes the compiler, working directory and complete
+command line. A damaged record is a miss. Changing the selected function
+can select another record even with identical library bytes.
 
-```coffee
-from scale import scale of c
-
-def main() -> int:
-    return scale(11) + 2
-```
-
-```sh
-# out contains the selected scale.cfc alongside scale.o
-coffee2 client.cf --target=aarch64-linux -I out/scale.cfc -o client
-```
+The [Coffee JIT owner](../../coffee/jit/src/jit_module.cf) requires an
+exclusive borrow for synchronous calls and replacement. Its destructor
+closes the context. An [async host](../../coffee/jit/tests/isolated/task_module.cf)
+lets one task release the context on cancellation while another resumes,
+replaces its implementation and closes on return. This proof covers a
+single cooperative thread. The existing host ABI still synchronizes calls
+that can overlap. Keep raw handles and callbacks outside this ownership proof.
 
 For core libraries, start with `core` for data and allocation contracts,
 `platform` for selected host calls, and `std` for APIs composed from both.
@@ -164,23 +172,18 @@ docs/architecture/examples/cflib/check.sh
 The [probe](examples/cflib/check.sh) compiles one Coffee PIC object.
 The same [Coffee client](examples/cflib/client.cf) uses an explicit object,
 an archive and a startup dependency. All three return 42. Coffee's
-`--no-cc` links the dynamic client. The system compiler currently builds
-the shared library and the C table adapter. A [C host](examples/cflib/host.c)
+`--no-cc` links the dynamic client. This independent ABI experiment uses the system compiler for the shared library and C table adapter. A [C host](examples/cflib/host.c)
 uses the linked and loaded providers together, rejects a mismatched ABI
 and an oversized table request, closes the loaded handle and calls the
 built-in implementation again. A separate CIR worker returns 40 for
-`scale(11)`. The native clients add 2. The probe bypasses the proposed
-manifest entirely.
+`scale(11)`. The native clients add 2. This probe predates the portable encoding.
 
 ## Removing build dependencies
 
-1. Finish the static resolver on Linux with an explicit interface,
-   exact object selection, negative ABI tests and no installed compiler
-   needed by the resulting program. Keep the C adapter as an ABI oracle.
-2. Emit the same table directly in Coffee. Add shared-library output and
-   loader adapters per platform. Check writable Mach-O data and imported
-   functions separately. A built-in linker can remove the SDK build step
-   while retaining the operating system's loader and libraries.
+1. Add portable ownership and layout descriptions before allowing resource
+   parameters or generic bodies. Reuse the language's `interface` checks.
+2. Generate versioned dispatch tables and extend Tea's shared selection.
+   Distinguish deployment identity from the build lock.
 3. Share layout decisions with ELF, PE and Mach-O, then validate incremental
    replay against a fresh link per format. Reject stale imports or addresses.
    For portable workers, define resource and host-access policies separately
@@ -188,12 +191,12 @@ manifest entirely.
 
 ## What the prototype changed
 
-A local Coffee experiment packed the declaration and four Linux ELF variants.
+An earlier, separate native-archive experiment packed the declaration and four Linux ELF variants.
 The x86-64 SysV and Microsoft conventions, AArch64 and RV64 clients all
 returned 42. The latter two ran under QEMU. A separate JIT call returned
 40. Fifteen negative cases covered invalid members, declarations, digests,
 target selection and CIR. The sample grew from 5,600 to 80,107 bytes with
-CIR, a reason to keep it optional.
+a full CIR runtime. The same two functions use 209 bytes in CFL1 at `-O0`.
 
 In a control run a SysV caller linked the Microsoft-convention object
 because both had the same ELF machine number. It returned **1** instead of

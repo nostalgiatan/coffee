@@ -10,7 +10,7 @@
 
 | 想解决的问题 | 入口 |
 |---|---|
-| 如何组合原生库与可选 JIT？ | [`.cflib` 草案与调用约定实验](cflib.zh-CN.md) |
+| 如何组合原生库与可选 JIT？ | [`.cflib` 格式、使用方法与调用约定实验](cflib.zh-CN.md) |
 | 可以只构建一个后端吗？ | [Linux 编译器预设](../reference/profiles.zh-CN.md) |
 | 为什么一个配置文件读写示例会触发多次解析？ | [沿着 load_config 追到错误出口](baseline.md) |
 | 一次扫描可以给哪些任务供数？哪些任务能并行？ | [数据流、依赖和并行调度](dataflow.md) |
