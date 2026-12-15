@@ -1,0 +1,74 @@
+from sema import *
+
+# The child precedes its own base. An unrelated Base must never win.
+def local_base(reverse: bool) -> int:
+    let a = parse("class Base:\n    first: int\n")
+    let b = parse("class Child of Base:\n    extra: int\nclass Base:\n    second: str\n")
+    let g = new_globals()
+    if not reverse:
+        declare_module(&mut g, &a, "left")
+    let m = declare_module(&mut g, &b, "right")
+    if reverse:
+        declare_module(&mut g, &a, "left")
+    let want = g.find_in_module(&b, b.pa[b.next[b.child[b.root]]], m)
+    for i in 0..g.n:
+        if g.kind[i] == int(Sk.Parent):
+            if want >= 0 and g.find_class_row(i) == want and a.err_count + b.err_count == 0:
+                return 0
+    return 1
+
+def imported_base(late: bool) -> int:
+    let a = parse("class Base:\n    first: int\n")
+    let b = parse("from lib import Base as B\nclass Child of B:\n    extra: int\n")
+    let g = new_globals()
+    let lib = -1
+    if not late:
+        lib = declare_module(&mut g, &a, "lib")
+    let m = declare_module(&mut g, &b, "user")
+    if late:
+        lib = declare_module(&mut g, &a, "lib")
+        let c = check(&mut b, &mut g, m)
+        if c.diags.errors() != 0:
+            return 1
+    let want = g.find_in_module(&a, a.pa[a.child[a.root]], lib)
+    for i in 0..g.n:
+        if g.kind[i] == int(Sk.Parent):
+            if want >= 0 and g.find_class_row(i) == want and a.err_count + b.err_count == 0:
+                return 0
+    return 1
+
+def hidden_base() -> int:
+    let a = parse("class Base:\n    first: int\n")
+    let b = parse("class Child of Base:\n    extra: int\n")
+    let g = new_globals()
+    declare_module(&mut g, &a, "left")
+    let m = declare_module(&mut g, &b, "right")
+    let c = check(&mut b, &mut g, m)
+    for i in 0..g.n:
+        if g.kind[i] == int(Sk.Parent):
+            if g.find_class_row(i) == -1 and c.diags.count(int(Sc.UnknownParent)) == 1:
+                return 0
+    return 1
+
+# Same hash, length, kind, module and arity. Only the bytes distinguish them.
+def collisions() -> int:
+    let a = parse("def Aa() -> int:\n    return 1\ndef BB() -> int:\n    return 2\n")
+    let b = parse("from lib import Aa, BB\n")
+    let g = new_globals()
+    let lib = declare_module(&mut g, &a, "lib")
+    let m = declare_module(&mut g, &b, "user")
+    let c = scope_of(&b, &g, m)
+    c.import_all(&g, lib)
+    let n = 0
+    for i in 0..c.loc.n:
+        if c.loc.mod[i] == lib:
+            n += 1
+    let f = a.child[a.root]
+    if a.err_count + b.err_count + c.diags.n != 0 or n != 2:
+        return 1
+    if c.loc.find_tok(&a, a.pa[f], 0) < 0 or c.loc.find_tok(&a, a.pa[a.next[f]], 0) < 0:
+        return 1
+    return 0
+
+def main() -> int:
+    return local_base(False) + 2 * local_base(True) + 4 * imported_base(False) + 8 * imported_base(True) + 16 * hidden_base() + 32 * collisions()

@@ -4,29 +4,31 @@
 
 <a id="current-toolchain"></a>
 
-## Module trees · 2026-12-15
+## Toolchain and module repair · 2026-12-15
 
-Six static Linux x86-64 tools total **3,916,376 bytes**. The full compiler
-(`a163f133aae7`) grew by 32,744 bytes. The native-only build is 1,721,016 bytes.
+Six static Linux x86-64 tools total **3,999,424 bytes**. The full compiler
+(`b4fd13a55d88`) grew by 56,584 bytes. The native-only build is 1,770,112 bytes.
 
 | Tool | Bytes |
 | --- | ---: |
-| coffee2 | 2,045,264 |
-| tea | 537,000 |
-| cfld | 84,928 |
-| cfjit | 512,592 |
-| cflsp | 702,576 |
+| coffee2 | 2,101,848 |
+| tea | 543,056 |
+| cfld | 85,176 |
+| cfjit | 512,224 |
+| cflsp | 723,104 |
 | cfprof | 34,016 |
 
-The modular compiler (2,097,040 bytes), 158 libraries (11,991,756 bytes),
-8,439-byte manifest, headers, JIT embedding libraries and seeds are separate.
-Splitting the entry produces 165 libraries.
+The seed build's modular compiler (2,153,704 bytes), 162 libraries
+(12,437,838 bytes), 8,664-byte manifest, headers, JIT embedding libraries
+and seeds are separate. Splitting the entry produces 169 libraries.
 
-[Thirty paired runs](../architecture/performance-paths.md#module-trees)
-on the same sources put the session edit at 75.4 ms, down from 89.2 ms.
-Fresh processes took 114.4 ms, up from 113.2 ms. Retaining the trees
-cost about 5.1 MiB in the warmed worker. The full build used less peak
-memory and took 1.88 s, up from 1.82 s. [Earlier measurements](../architecture/performance-paths.md#warm-sessions)
+[Thirty paired runs](../architecture/performance-paths.md#module-repair)
+on the same updated sources put the session edit at 76.5 ms, down from
+77.4 ms. Fresh processes took 113.4 ms, down from 118.1 ms. The edit
+p95 rose to 87.2 ms and 129.7 ms respectively. Five alternating full builds
+took 1.85 s median, down from 1.90 s. Peak memory barely changed.
+The [allocation probe](../architecture/performance-paths.md#allocation-evidence)
+recorded 50.3 MB fewer requested bytes. [Earlier measurements](../architecture/performance-paths.md#module-trees)
 used a different source tree.
 
 ## Independent provider edits · 2026-12-15

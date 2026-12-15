@@ -3,6 +3,7 @@
 from module_parse import *
 from module_binding import *
 from module_import import *
+from module_repair import *
 from libc import access of c
 
 # One row per source, in discovery order. Rows finish in postorder.
@@ -436,10 +437,22 @@ class ImportPlan:
             pos += 20
 
 def replay_frontier(fl: &mut Flat, entry: &Txt, name: &Txt, scope: &mut ModuleScope) -> bool:
+    if not repair_pending():
+        return replay_checked_frontier(fl, entry, name, scope)
+    let ok = not fl.view.frozen and fl.view.edit.n == 0 and fl.view.replay and replay_checked_frontier(fl, entry, name, scope)
+    if not ok:
+        # Cold discovery must not pick up the rejected projection or skip
+        # its requested bodies using old suite receipts.
+        fl.view.active = False
+        fl.view.stale_declarations = True
+    repair_reset()
+    return ok
+
+def replay_checked_frontier(fl: &mut Flat, entry: &Txt, name: &Txt, scope: &mut ModuleScope) -> bool:
     # Body edits replay the lookup order only. BindingIndex still checks
     # every changed declaration and the regular body and origin keys apply.
     let d = read_record(&frontier_path(fl))
-    if d.n < 74 or not binding_equal(&d, 0, &fl.modules.context, 0):
+    if d.n < 74 or fl.modules.context.n != 32 or not binding_equal(&d, 0, &fl.modules.context, 0):
         return False
     let n = rd32(&d, 32)
     let lo = 74 + 32 * n + rd32(&d, 70)
@@ -460,12 +473,15 @@ def replay_frontier(fl: &mut Flat, entry: &Txt, name: &Txt, scope: &mut ModuleSc
         say(f"error: --edit-module did not match an imported source: {txt_str(&fl.view.edit)}\n")
         fl.count_error()
         return False
+    if repair_pending() and not apply_repairs(fl, &plan):
+        return False
     if fl.view.active and not filter_view(&mut fl.view, &plan.data, hi):
         return False
     # With no projected body left, every live probe has already loaded
     # the complete file. Keep ordinary suite reuse for unchanged callers.
     # Frozen builds may still depend on sealed files with short bodies.
-    if fl.view.active and not fl.view.frozen and fl.view.cuts.n == 0:
+    # A repair must not omit the requested bodies again via ordinary suites.
+    if fl.view.active and not fl.view.frozen and fl.view.cuts.n == 0 and not repair_pending():
         fl.view.active = False
     if not plan.refresh and fl.view.modular and not fl.view.active:
         # Refresh conditional patches before publishing a replacement view.

@@ -1972,6 +1972,10 @@ class Typer:
         self.module_with_known(t, g, a, &none)
 
     def module_with_known(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, known: &buf<int>) -> void:
+        self.begin_module(t, g, a, known)
+        self.check_range(t, g, a, known, a.child[a.root], -1)
+
+    def begin_module(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, known: &buf<int>) -> void:
         # An implicit drop is also a call. Check the application's own
         # definition even if its body was detached by incremental parsing.
         for owner in 0..len(g.release_at):
@@ -1991,8 +1995,9 @@ class Typer:
             if a.kind[it] == int(Nk.Let):
                 self.let_stmt(t, g, a, it)
             it = a.next[it]
-        it = a.child[a.root]
-        while it >= 0:
+
+    def check_range(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, known: &buf<int>, it: int, stop: int) -> void:
+        while it != stop:
             let k = a.kind[it]
             if k == int(Nk.Fn):
                 # Only detached top-level functions can use the signature
@@ -2003,7 +2008,14 @@ class Typer:
                     let r = g.find_in_module(a, a.pa[it], self.cur)
                     if r >= 0 and g.kind[r] == int(Sk.Fn) and g.tok[r] == a.pa[it] and g.ty[r] >= 0 and t.kind[g.ty[r]] == int(Ty.Fn):
                         sig = g.ty[r]
-                self.function_with_sig(t, g, a, it, -1, sig)
+                if sig >= 0 and t.effect[sig] == 0 and checked_header(a, it, known):
+                    # A sealed plain signature needs no local parameter
+                    # scope. The ownership solver reads these two nodes.
+                    self.set(it, sig)
+                    if a.pb[it] >= 0:
+                        self.set(a.pb[it], t.c[sig])
+                else:
+                    self.function_with_sig(t, g, a, it, -1, sig)
             elif k == int(Nk.Class):
                 self.class_decl(t, g, a, it)
             elif k != int(Nk.Let) and k != int(Nk.Import) and k != int(Nk.Enum) and k != int(Nk.TypeAlias):
@@ -2043,21 +2055,33 @@ def char_value(a: &Ast, tok: int) -> int:
     return v
 
 def new_typer(a: &Ast, g: &Syms, m: int) -> Typer:
-    let nodes: buf<int> = new_buf(int, a.count + 1)
-    for i in 0..a.count + 1:
+    # Include the spare slot. A single contiguous fill lets the vectorizer
+    # broadcast -1 without requiring a host memset import.
+    let nodes = new_buf(int, a.count + 1)
+    for i in 0..len(nodes):
         nodes[i] = -1
+    # fn_decl treats out-of-range rows as absent. Skip the global-sized
+    # table entirely when there are no named top-level functions.
+    let it = a.child[a.root]
+    let rows = 0
+    while it >= 0:
+        if a.kind[it] == int(Nk.Fn) and a.pa[it] >= 0:
+            rows = g.n
+            break
+        it = a.next[it]
+    let decls = new_buf(int, rows)
+    let generic = False
     # Use the module's name lookup as a stable key, even if duplicate
     # declarations made its newest row differ from the first function.
-    let decls = new_buf(int, g.n)
-    let generic = False
-    let it = a.child[a.root]
     while it >= 0:
         if a.kind[it] == int(Nk.Fn) and a.pa[it] >= 0:
             let r = g.find_in_module(a, a.pa[it], m)
             if r >= 0 and decls[r] == 0:
                 decls[r] = it + 1
-                if not generic and count_params(a, it) > 0:
-                    generic = True
+                # parse_fn_head puts type parameters before all other children.
+                if not generic:
+                    let first = a.child[it]
+                    generic = first >= 0 and a.kind[first] == int(Nk.TypeParam)
         it = a.next[it]
     return Typer(rd=Reader(sc=scope_of(a, g, m)), diags=new_tdiags(), node=nodes, ret=0, loops=0, self_class=-1, in_fn=0, propagates=0, handlers=0, entry_point=False, binds=new_buf(int, 16), fn_decls=decls, has_generic_fns=generic, cur=m)
 

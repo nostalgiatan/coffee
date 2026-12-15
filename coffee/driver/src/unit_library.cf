@@ -6,6 +6,7 @@ from cache_bytes import *
 from static_link import *
 from incr_hit import *
 when not build.feature("coffee.single"):
+    from host_layout import *
     from pe import pe_libraries
     from pe_objects import pe_link_objects
     from mach_exe import link_mach_units
@@ -131,9 +132,26 @@ def unit_order(context: &Txt) -> UnitOrder:
 
 # COFF and Mach-O share input validation and object reuse with ELF.
 # Their section placement and import resolution stay format-specific.
-def host_unit_image(objects: &buf<Txt>, imports: int) -> Txt:
+def host_unit_image(objects: &buf<Txt>, imports: int, dir: &Txt, out: &Txt, context: &Txt) -> Txt:
     when not build.feature("coffee.single"):
         let arm = target_arch == arch_aarch64()
+        let layout = cache_path(dir, &txt_of("units"), ".layout")
+        if dev_link_slots and dir.n > 0 and context.n == 32 and not out.same(&layout):
+            let h = new_hash()
+            h.add_txt(context)
+            h.add_txt(out)
+            h.add(target_os)
+            h.add(target_arch)
+            h.add(imports)
+            h.add(len(objects))
+            let plan = read_record(&layout)
+            if target_os == os_macos():
+                return dev_mach_image(objects, arm, &h.hex(), &layout, &mut plan)
+            if target_os == os_windows():
+                let pe_cpu = 0x8664
+                if arm:
+                    pe_cpu = 0xaa64
+                return dev_pe_image(objects, imports, pe_cpu, out, &h.hex(), &layout, &mut plan)
         if target_os == os_macos():
             return link_mach_units(objects, arm)
         if target_os == os_windows():
@@ -449,7 +467,7 @@ def link_unit_set(dir: &Txt, out: &Txt, cache: &Txt, context: &Txt) -> int:
             plan.put_all(&units[i].row)
     let exe = new_txt()
     if hosted:
-        exe = host_unit_image(&objects, order.imports)
+        exe = host_unit_image(&objects, order.imports, cache, out, context)
         if write_unit_image(out, &exe) != 0:
             return 1
     else:

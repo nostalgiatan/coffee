@@ -1,0 +1,99 @@
+from pe_objects import *
+from coff import *
+from asm_a64 import *
+
+# Two units with a call, a private literal and a relocated absolute
+# address (AMD64). Edit instructions on both sides of relocation fields.
+def replay_obj(arm: bool, caller: bool, value: int) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let fn = o.sym(&txt_of("provider"))
+    let msg = o.rodata(&txt_of("fixed"))
+    let entry = fn
+    if caller:
+        entry = o.sym(&txt_of("main"))
+    if arm:
+        a64_mov_ri(&mut a, 0, value)
+        if caller:
+            a64_bl_sym(&mut a, fn)
+        a64_adr_sym(&mut a, 1, 1, msg)
+        a64_mov_ri(&mut a, 2, value + 1)
+        a64_ret(&mut a)
+    else:
+        a.mov_ri(0, value)
+        if caller:
+            a.call_sym(fn)
+        a.lea_rip(1, 1, msg)
+        a.mov_ri(2, value + 1)
+        a.ret()
+        a.reloc(fn, 1, 5)
+        a.le32(0)
+    o.define(entry, 0, a.pos())
+    if arm:
+        return write_coff_arm64(&o, &a)
+    return write_coff(&o, &a)
+
+def replay_check(machine: int) -> int:
+    let arm = machine == 0xaa64
+    let objects = new_buf(Txt, 2)
+    for i in 0..2:
+        objects[i] = replay_obj(arm, i == 1, 10)
+    let original = pe_link_objects(&objects, 1, machine)
+    let state = pe_link_replay(objects, 1, machine)
+    if original.n == 0 or not original.same(&state.image):
+        return 1
+    for i in 0..2:
+        let fresh = replay_obj(arm, i == 1, 42)
+        if not pe_replay_unit(&mut state, i, &fresh) or original.same(&state.image):
+            return 2
+        if not state.objects[i].same(&fresh) or not state.image.same(&pe_link_objects(&state.objects, 1, machine)):
+            return 3
+    let before = pe_link_objects(&state.objects, 1, machine)
+    let old = replay_obj(arm, True, 42)
+    for mode in 0..7:
+        let bad = replay_obj(arm, True, 17)
+        let raw = rd32(&bad, 40)
+        let rel = rd32(&bad, 44)
+        let at = raw + rd32(&bad, rel)
+        if mode == 1:
+            at = rel + 4
+        elif mode == 2:
+            at = rd32(&bad, 80)
+        elif mode == 3:
+            at = bad.n - 1
+        elif mode == 4:
+            at = 36
+        elif mode == 5:
+            bad.n -= 1
+        elif mode == 6:
+            let last = rel + (rd16(&bad, 52) - 1) * 10
+            at = raw + rd32(&bad, last) + 3
+            if not arm:
+                at += 4
+        bad.b[at] = bad.b[at] ^ 1
+        if pe_replay_unit(&mut state, 1, &bad) or not before.same(&state.image) or not old.same(&state.objects[1]):
+            return 10 + mode
+    if pe_replay_unit(&mut state, -1, &old) or pe_replay_unit(&mut state, 2, &old):
+        return 4
+    for i in 0..2:
+        if not pe_replay_unit(&mut state, i, &replay_obj(arm, i == 1, 10)):
+            return 5
+    if not original.same(&state.image):
+        return 6
+    # A bounded but overlapping .rdata is readable by the full linker.
+    # Never replay its aliased text bytes into just one output section.
+    let alias = new_buf(Txt, 2)
+    alias[0] = replay_obj(arm, False, 10)
+    alias[1] = replay_obj(arm, True, 10)
+    let offset = rd32(&alias[0], 40)
+    wr32(&mut alias[0], 80, offset)
+    let overlap = pe_link_replay(alias, 1, machine)
+    let edit = replay_obj(arm, False, 42)
+    wr32(&mut edit, 80, offset)
+    if overlap.image.n == 0 or pe_replay_unit(&mut overlap, 0, &edit):
+        return 7
+    say(f"PASS PE replay machine={machine}\n")
+    return 0
+
+def main() -> int:
+    return replay_check(0x8664) + replay_check(0xaa64)

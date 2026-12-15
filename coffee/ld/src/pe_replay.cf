@@ -1,0 +1,83 @@
+# In-memory only. Keep the input order, machine and library mask fixed
+# for the lifetime of the image. Only pe_replay_unit updates its inputs.
+from pe import *
+
+class PeReplay:
+    objects: buf<Txt>
+    spans: buf<Col>
+    image: Txt
+
+# Triples of COFF start, exclusive end and PE file offset. No entry
+# for discarded functions, padding or fields rewritten by pe_patch.
+def pe_keep_span(row: &mut Col, start: int, end: int, file: int) -> void:
+    if start < end:
+        row.push(start)
+        row.push(end)
+        row.push(file)
+
+# pe_read bounds the sections, pe_patch validates live relocation fields.
+# Additionally require the writer's disjoint text prefix. Neither pools
+# nor relocation tables (including overflow records) may alias that text.
+def pe_record_unit(obj: &Txt, sec: &PeSections, file: int, arm: bool) -> Col:
+    let row = new_col()
+    let limit = 20 + 40 * (len(sec.size) - 1)
+    for s in 1..sec.rs:
+        if sec.raw[s] < limit:
+            return row
+        limit = sec.raw[s] + sec.size[s]
+    for s in 1..len(sec.size):
+        if s >= sec.rs and sec.raw[s] < limit:
+            return row
+        let h = 20 + (s - 1) * 40
+        if rd16(obj, h + 32) != 0 and rd32(obj, h + 24) < limit:
+            return row
+    for s in 1..sec.rs:
+        if sec.live[s] == 0:
+            continue
+        let raw = sec.raw[s]
+        let dst = file + sec.rva[s] - 4096
+        let pos = 0
+        for j in 0..sec.count[s]:
+            let p = sec.rel[s] + 10 * j
+            let at = rd32(obj, p)
+            pe_keep_span(&mut row, raw + pos, raw + at, dst + pos)
+            pos = at + 4
+            if not arm and rd16(obj, p + 8) == 1:
+                pos += 4
+        pe_keep_span(&mut row, raw + pos, raw + sec.size[s], dst + pos)
+    return row
+
+# Validate every gap before committing even the first change. A miss
+# leaves both the old object and image intact for a normal full link.
+def pe_replay_unit(state: &mut PeReplay, index: int, fresh: &Txt) -> bool:
+    if state.image.n <= 0 or state.image.n > len(state.image.b) or index < 0 or index >= len(state.objects) or index >= len(state.spans):
+        return False
+    if fresh.n != state.objects[index].n or fresh.n > len(fresh.b):
+        return False
+    let pos = 0
+    let k = 0
+    while k < state.spans[index].n:
+        let start = state.spans[index].b[k]
+        let end = state.spans[index].b[k + 1]
+        let dst = state.spans[index].b[k + 2]
+        if start < pos or end > fresh.n or not ld_span(dst, end - start, state.image.n):
+            return False
+        for j in pos..start:
+            if state.objects[index].b[j] != fresh.b[j]:
+                return False
+        pos = end
+        k += 3
+    for j in pos..fresh.n:
+        if state.objects[index].b[j] != fresh.b[j]:
+            return False
+    k = 0
+    while k < state.spans[index].n:
+        let start = state.spans[index].b[k]
+        let end = state.spans[index].b[k + 1]
+        let dst = state.spans[index].b[k + 2]
+        for j in start..end:
+            if state.objects[index].b[j] != fresh.b[j]:
+                state.image.b[dst + j - start] = fresh.b[j]
+                state.objects[index].b[j] = fresh.b[j]
+        k += 3
+    return True

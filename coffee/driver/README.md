@@ -28,6 +28,14 @@ SESSION_EDITS=1000 bash coffee/driver/tools/check-session.sh target/coffee-seed/
 bash coffee/driver/tools/measure-session.sh target/coffee-seed/coffee2 target/measure 30
 ```
 
+## Diagnostics and development linking
+
+Use [`--diagnostics=json`](../../docs/reference/cli.md#source-diagnostics)
+for source findings. [`--dev-link`](../../docs/architecture/compilation-sessions.md#development-linking)
+selects development layouts. Leave it off when producing a compact distribution.
+The [module repair](tools/check-module-repair.sh) and [loan cycle](tools/check-loan-cycles.sh)
+checks take an absolute compiler path and a scratch directory.
+
 ## Driver overview
 
 [Portable libraries](../../docs/architecture/cflib.md) let the full driver
@@ -177,9 +185,10 @@ reading module fragments. On a miss the driver can reuse import indexes, [tokens
 complete spans](src/module_tokens_cache.cf), declaration positions, alias
 rewrites and validated return-borrow summaries. It may omit unchanged
 [function and method bodies](src/incr_parse.cf) during parsing. Methods
-must belong directly to a plain `class Name:` declaration. If any omitted body
-is needed, the driver can reparse with bodies present. Both attempts
-use the same segmented source path. Changes to a reference source
+must belong directly to a plain `class Name:` declaration. A missing object reopens its physical owner. Return-source edits reopen
+needed reverse imports before inference. Unusable ownership evidence disables
+omissions before parsing. The full declaration environment still governs
+whether a proof can be reused. Changes to a reference source
 recheck transitive callers even if their machine code is current. See the
 [ownership tests](tests/test_incremental_origins.cf). Static builds can
 also [reuse a verified ELF layout](../ld/src/relink.cf) across code and

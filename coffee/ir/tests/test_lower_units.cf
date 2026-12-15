@@ -1,0 +1,71 @@
+from drive import *
+from cflib import *
+
+# Three flattened source units. Unit 0 surrounds the imported bodies, and
+# main must initialize both globals even though it owns neither one.
+def compare_units(opt: int) -> int:
+    let first = "def twice(x: int) -> int:\n    return x + x\nlet base = 4\n"
+    let middle = "class Box:\n    value: int\n    def read(self) -> int:\n        return self.value + base\n    def unused(self) -> int:\n        return 0\nlet delta = 2\n"
+    let last = "def identity<T>(v: T) -> T:\n    return clone v\ndef compute(x: int) -> int:\n    return twice(x) + delta\ndef main() -> int:\n    let b = Box(value=1)\n    return identity(compute(b.read())) - 12\n"
+    let src = first + middle + last
+    let t = new_tys()
+    let g = new_globals()
+    let p = prepare(bytes_of_str(&src), len(src), "", &mut t, &mut g)
+    if not p.ok:
+        return 1
+    let unit = new_buf(int, p.a.count)
+    let twice = p.a.child[p.a.root]
+    let box = p.a.next[p.a.next[twice]]
+    let read = p.a.child[box]
+    while read >= 0 and p.a.kind[read] != int(Nk.Fn):
+        read = p.a.next[read]
+    let delta = p.a.next[box]
+    let compute = p.a.next[p.a.next[delta]]
+    unit[box] = 1
+    unit[delta] = 1
+    unit[p.a.next[compute]] = 2
+    let ix = index_lower_units(&p.a, &unit, 3)
+    if ix.count != 7 or ix.ng != 2:
+        return 2
+    let nodes = new_buf(int, 4)
+    nodes[1] = twice
+    nodes[2] = read
+    nodes[3] = compute
+    for u in 0..3:
+        let start = 1
+        let end = 1
+        if u == 0:
+            start = 2
+            end = 3
+        if u == 2:
+            end = 4
+        let mask = new_buf(int, p.a.count)
+        for i in start..end:
+            mask[nodes[i]] = 1
+        let tag = f"_test_{u}"
+        let ref = lower_prepared(&mut p, &mut t, &mut g, opt, u, &unit, &tag, &mask)
+        let got = lower_indexed_unit(&mut t, &mut g, &mut p.ty, &p.a, &p.addr, opt, u, &tag, &ix, &nodes, start, end)
+        if ref.bad + got.bad != 0 or ref.lib.nf == 0 or got.lib.nf != ref.lib.nf or got.gl_n != ref.gl_n:
+            return 3
+        for i in 0..ref.lib.nf:
+            if got.ext_slot[i] != ref.ext_slot[i] or got.lib.f_id[i] != ref.lib.f_id[i]:
+                return 4
+        let ir = write_runtime_lib(&ref, opt)
+        if ir.n == 0 or not ir.same(&write_runtime_lib(&got, opt)):
+            return 5
+        ref.generate()
+        got.generate()
+        let obj = ref.object()
+        if ref.ver_err + got.ver_err + ref.mc_err + got.mc_err != 0 or obj.n == 0 or not obj.same(&got.object()):
+            return 6
+        say(f"opt={opt} unit={u} identical IR={ir.n} object={obj.n}\n")
+    return 0
+
+def main() -> int:
+    set_verify(True)
+    for opt in 0..2:
+        let rc = compare_units(opt)
+        if rc != 0:
+            say(f"FAIL opt={opt} check={rc}\n")
+            return rc
+    return 0

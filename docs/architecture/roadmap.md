@@ -48,17 +48,18 @@ priority numbers below apply only to compiler work.
 ### Warm builds and independent modules
 
 The compiler parses source fragments separately. [Linux build sessions](compilation-sessions.md)
-reuse checked import ASTs for eligible edits. [Measured entry edits](performance-paths.md#module-trees)
-take 75.4 ms median in a session and 114.4 ms in a fresh process.
+reuse checked import ASTs for eligible edits. [Measured entry edits](performance-paths.md#module-repair)
+take 76.5 ms median in a session and 113.4 ms in a fresh process.
 [IR scheduling](optimizer.md#stop-when-the-inputs-are-stable) skips stable
-range facts and tracks users that can change. Next, reduce retained tree
-capacity and the cost of relocation. Move semantic identities out of the
-shared program so provider changes can invalidate just their dependents.
+range facts and tracks users that can change. The driver checks source ranges and lowers indexed units. Return loans
+invalidate reverse imports before inference, including recursive groups.
+Next, give declared types and generic instances stable identities outside a
+single build. Investigate session tail latency before increasing retained state.
 
 ### Integrated work
 
 [Modular bootstrap](modular-bootstrap.md) now reproduces the compiler from
-158 libraries and a manifest on Linux. The normal seed path now
+162 libraries and a manifest on Linux. The normal seed path now
 uses the modular compiler for the first whole-program build. Both source and source-free builds can replay
 multiple layout-compatible edits in one pass. The public ABI separately
 checks acyclic class layouts, borrowed fields and ownership of returned values.
@@ -67,8 +68,8 @@ native references included. A [checked component](modular-bootstrap.md#checked-i
 with the rest of the project offline. The initial build still checks the program jointly. PE and Mach-O
 now reuse verified native objects and images for closed applications.
 The full linker also emits [Windows DLLs](../../coffee/ld/tests/pe-shared.md)
-from one source or portable library. Layout reuse after an object edit and
-general shared provider deployment remain open on those hosts.
+from one source or portable library. [Development builds](compilation-sessions.md#development-linking) can replay PE text or reuse Mach-O capacities.
+Mach-O still rebuilds fixups and signatures. Provider deployment remains open.
 
 The public profile checks mixed signed and unsigned 32-bit fields and a named shared integer
 passed to a private specialization. Static clients now supply a checked

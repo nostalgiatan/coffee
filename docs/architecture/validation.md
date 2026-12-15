@@ -8,6 +8,34 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Module repair, diagnostics and development linking · 2026-12-15
+
+The Linux x86-64 compiler produced identical first and second generations
+(`b4fd13a55d881940f168f9f04127824d8c0c0f714777bd1424973c7a86a49f0f`).
+The refreshed Linux AArch64 seed starts with `5a484e038f4f`.
+The modular compiler linked without source and reproduced the whole
+compiler. Both module layouts passed the eight-package graph check.
+See [timing and memory](performance-paths.md#module-repair).
+
+| Local check | Result |
+| --- | --- |
+| [Module recovery](../../coffee/driver/tools/check-module-repair.sh) | Twelve cold/live pairs. Five full-parse retries on `552613f`, zero on the new compiler. A missing object and an origin edit each reopened one source. A torn proof disabled omission. |
+| [Borrow narrowing](../../coffee/driver/tools/check-loan-cycles.sh) | Eighteen builds and executions. The old compiler falsely rejected four edits with E303. Hot and clean outputs and ownership records agree for recursive and generic forwarding. |
+| [Diagnostics](../../coffee/driver/tools/check-diagnostic-json.sh) | Parsed NDJSON for syntax, name resolution, E100, E300, path escaping, same-name imported classes and aliases. Confirmed text notes and the first move location. |
+| [Linux sessions](../../coffee/driver/tools/check-session.sh) | 1,000 consecutive edits, 999 local. The live and frozen compiler component checks retained 167 units on provider edits. |
+| [ELF slots](../../coffee/driver/tools/check-dev-link.sh) | Growth, shrink, overflow and mode switches. The linker tests also exercised 112 compatible data changes and 12 rejections. |
+| [Host layouts](../../coffee/driver/tools/host-module-checks.sh) | All four Windows and macOS cross targets produced identical edited and clean fixture images. PE replay and Mach-O capacity hits were required on both source and library paths. |
+| Package checks | 419 distinct files across driver (109), IR (178), ld (41), own (18), types (13), sema (8), Tea (33) and JIT (19). Counts combine initial passes with targeted reruns after fixes. |
+| Other hosts | Win64 SDK linked. ARM64 Windows compiler, Tea and LSP and both macOS compiler and LSP targets cross-compiled. Six sets of 191 Linux cases passed under QEMU along with AArch64 and RV64 compiler sessions. |
+
+The IR tests first exposed a driver-only string conversion, the linker test
+assumed a private working directory and a frozen-origin test exposed an
+overly strict rejection. All affected cases passed after correction.
+The first manual ARM64 Windows compile omitted its host I/O overlay.
+The repository's [staging script](../../coffee/platform/windows/arm64/build.sh)
+produced all three objects. Native Windows and macOS execution and
+signature checks require their runners. No remote CI result is claimed.
+
 ## Local module trees and IR worklists · 2026-12-15
 
 * [Continuous edits](../../coffee/driver/tools/check-module-edits.sh)

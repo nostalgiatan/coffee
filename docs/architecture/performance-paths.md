@@ -2,6 +2,66 @@
 
 [Roadmap](roadmap.md) · [Measurement history](../explanation/performance.md) · [Reproduction tool](../../coffee/driver/tools/measure_modules.md)
 
+<a id="module-repair"></a>
+
+## Module repair and layout reuse · 2026-12-15
+
+Both compilers built the same updated source tree on Linux x86-64.
+The baseline is `552613f`. The other label is the new compiler's SHA-256
+prefix. Each [trial](../../coffee/driver/tools/measure-session.sh) pinned one
+worker to CPU 7, alternated process order and changed the last return in
+`usage()`. Sample counts are 30 per compiler, stage and execution mode.
+
+| Compiler | Request | Fresh p50 / p95 (ms) | Session p50 / p95 (ms) |
+| --- | --- | ---: | ---: |
+| `a163f133aae7` | Unchanged | 26.973 / 27.436 | 19.506 / 19.734 |
+| `b4fd13a55d88` | Unchanged | 26.849 / 36.753 | 19.270 / 19.499 |
+| `a163f133aae7` | Edit | 118.087 / 120.315 | 77.362 / 81.677 |
+| `b4fd13a55d88` | Edit | 113.418 / 129.698 | 76.520 / 87.219 |
+| `a163f133aae7` | Restore | 116.353 / 118.422 | 77.424 / 80.085 |
+| `b4fd13a55d88` | Restore | 111.445 / 122.580 | 76.553 / 78.061 |
+
+Both edit medians fell. The edit p95 rose in both modes. A session's
+last observed RSS after the edit was 25,048 KiB, down from 25,060 KiB.
+Five alternating full builds with `-j 1 --verify` took 1.90 s and 1.85 s
+median, respectively. Median peak RSS was 172,716 and 172,624 KiB.
+The default compact linker was active throughout this timing comparison.
+A provider edit and a development layout have different costs.
+
+### Allocation evidence
+
+The [allocation probe](../../coffee/driver/tools/measure-allocations.sh)
+builds a private static x86-64 runtime for each compiler revision.
+It checks the compiled output against its uninstrumented counterpart.
+The input comes from the checkout containing the script in both runs.
+The optional third argument points to the compiler sources to instrument.
+
+```sh
+taskset -c 7 bash coffee/driver/tools/measure-session.sh "$OLD" target/previous 30
+taskset -c 7 bash coffee/driver/tools/measure-session.sh "$NEW" target/current 30
+bash coffee/driver/tools/measure-allocations.sh "$NEW" target/old-counts "$BASE_TREE"
+bash coffee/driver/tools/measure-allocations.sh "$NEW" target/new-counts
+bash coffee/driver/tools/measure-memory.sh "$NEW" target/rss
+```
+
+| Runtime observation through the final marker | Baseline | Current |
+| --- | ---: | ---: |
+| Allocation requests including `calloc` | 952,849 | 946,771 |
+| Requested bytes | 1,681,951,995 | 1,631,685,908 |
+| Bytes passed to `memcpy` | 572,873,753 | 557,403,381 |
+| Bytes cleared on allocator reuse | 829,879,470 | 795,056,229 |
+
+The largest drop is in the interval ending at the `module AST` report,
+where requests fell from 134,422,397 to 85,129,490 bytes. Ordinary
+fragments use the destination arena and avoid a deep copy of the token
+columns. The retained session tree still owns independent storage.
+Lowering accounts for 496,625,107 requested bytes and optimization calls
+`memcpy` for 177,724,864 bytes. These are useful next targets.
+Counts exclude inline copies and kernel traffic. The machine denied
+hardware counters, so memory bandwidth and cache misses are unknown.
+The measurements do not establish a benefit for a language-wide arena
+lifetime feature.
+
 <a id="module-trees"></a>
 
 ## Module ASTs · 2026-12-15

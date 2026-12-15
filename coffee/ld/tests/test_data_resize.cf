@@ -1,0 +1,209 @@
+from elf import *
+from kit import *
+
+# Two marked inputs. The second symbol has a live PC-relative reference.
+def unit(n: int, first: bool) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    if first:
+        let x = o.sym(&txt_of("x"))
+        o.define_data(x, n)
+        for i in 0..n:
+            o.data.b[i] = i + 1
+        let y = o.sym(&txt_of("y"))
+        let entry = o.sym(&txt_of("main"))
+        a.begin_fun()
+        a.lea_rip(1, x, 0)
+        a.lea_rip(2, y, 0)
+        a.mov_ri(0, 0)
+        a.ret()
+        a.end_fun()
+        o.define(entry, 0, a.pos())
+    else:
+        let y = o.sym(&txt_of("y"))
+        o.define_data(y, 8)
+        o.data.b[0] = 199
+    return write_elf_sections(&o, &a, True)
+
+def pack_image(t: &Txt) -> ReplayImage:
+    let b = new_buf(u8, t.n)
+    for i in 0..t.n:
+        b[i] = u8(t.b[i])
+    return ReplayImage(b=b, n=t.n)
+
+def check(m: int) -> int:
+    let old = unit(m, True)
+    let tail = unit(8, False)
+    let l = new_linker()
+    add_obj(&mut l, &old, "a.o")
+    add_obj(&mut l, &tail, "b.o")
+    let before = link_exe(&mut l)
+    let ends = new_col()
+    ends.push(old.n)
+    ends.push(old.n + tail.n)
+    let plan = new_txt()
+    if before.n == 0 or not record_layout(&l, &ends, &mut plan):
+        return 1
+    if rd32(&plan, 0) != 0x31544144:
+        return 9
+    let cap = ((m + 7) // 8) * 8
+    let src = l.sc_off.b[8]
+    let section = rd64(&old, 40) + 8 * 64 + 32
+    let symbol = l.sc_off.b[5] + 2 * 24 + 16
+    let g = l.sg_off.n - 1
+    let dst = l.sg_off.b[g] + l.sc_goff.b[8]
+    if l.sg_flags.b[g] != 6 or l.sc_goff.b[l.in_sec0.b[1] + 8] != cap or before.b[dst + cap] != 199 or src + cap != l.sc_off.b[3]:
+        return 2
+    for n in (cap - 7)..(cap + 1):
+        if n == m:
+            continue
+        let next = unit(n, True)
+        let full = new_linker()
+        add_obj(&mut full, &next, "a.o")
+        add_obj(&mut full, &tail, "b.o")
+        let expected = link_exe(&mut full)
+        let image = pack_image(&before)
+        let span = ReplaySpan(lo=0, hi=0)
+        if not replay_layout_span(&plan, 0, 2, 0, &mut next, &mut image, &mut span):
+            return 3
+        if not next.same(&old):
+            return 4
+        if expected.n != image.n or expected.same(&before):
+            return 5
+        for i in 0..image.n:
+            if int(image.b[i]) != expected.b[i]:
+                return 6
+        let delta = n - m
+        if delta < 0:
+            delta = 0 - delta
+        if span.lo + span.hi != 2 * dst + m + n or span.hi - span.lo != delta:
+            return 7
+    if m != 4:
+        return 0
+    # Zero-filled data may be collected by GC. The live PC32 reference
+    # must keep this one in place and the second object at the same RVA.
+    let zeros = unit(7, True)
+    for i in 0..7:
+        zeros.b[src + i] = 0
+    let fresh = new_linker()
+    add_obj(&mut fresh, &zeros, "a.o")
+    add_obj(&mut fresh, &tail, "b.o")
+    let full_zero = link_exe(&mut fresh)
+    let zero_image = pack_image(&before)
+    if not replay_layout(&plan, 0, 2, 0, &mut zeros, &mut zero_image) or not zeros.same(&old) or full_zero.n != zero_image.n:
+        return 36
+    for i in 0..full_zero.n:
+        if full_zero.b[i] != int(zero_image.b[i]):
+            return 37
+    let same = copy_txt(&old)
+    same.b[src] = 42
+    let stable = pack_image(&before)
+    let unchanged = ReplaySpan(lo=0, hi=0)
+    if not replay_layout_span(&plan, 0, 2, 0, &mut same, &mut stable, &mut unchanged) or same.same(&old) or unchanged.hi != 0:
+        return 38
+    for k in 0..12:
+        let bad = unit(6, True)
+        let image = pack_image(&before)
+        let span = ReplaySpan(lo=0, hi=0)
+        if k == 0:
+            bad = unit(9, True)
+        elif k == 1:
+            wr64(&mut bad, section, 9)
+            wr64(&mut bad, symbol, 9)
+        elif k == 2:
+            wr64(&mut bad, section, 0)
+            wr64(&mut bad, symbol, 0)
+        elif k == 3:
+            wr64(&mut bad, section, -1)
+            wr64(&mut bad, symbol, -1)
+        elif k == 4:
+            wr64(&mut bad, symbol, 5)
+        elif k == 5:
+            bad.b[src + 6] = 1
+        elif k == 6:
+            image.b[dst + 4] = u8(9)
+        elif k == 7:
+            image.n = dst + cap - 1
+        elif k == 8:
+            bad.b[l.sc_off.b[10] + 16] = 77
+        elif k == 9:
+            wr64(&mut bad, symbol - 8, 1)
+        elif k == 10:
+            bad.b = buf_resize(bad.b, bad.n - 1)
+        else:
+            image.b[dst] = u8(0)
+        if replay_layout_span(&plan, 0, 2, 0, &mut bad, &mut image, &mut span) and bad.same(&old):
+            return 10 + k
+    # Driver protocol: update the same receipt twice, including the
+    # unchanged second row. The old object check gates publication.
+    let record = copy_txt(&plan)
+    let output = pack_image(&before)
+    for k in 0..2:
+        let cursor = ReplayCursor(at=0, prev=0, last=0)
+        let span = ReplaySpan(lo=0, hi=0)
+        let next = unit(8 - 4 * k, True)
+        let prev = unit(4 + 4 * k, True)
+        if not begin_replay(&record, 0, 2, &output, &mut cursor):
+            return 22
+        if not replay_row(&mut record, &mut cursor, True, &mut next, &mut output, &mut span) or not next.same(&prev):
+            return 23
+        if not replay_row(&mut record, &mut cursor, False, &mut next, &mut output, &mut span) or cursor.at != record.n:
+            return 24
+        if rd32(&record, 8) != 8 - 4 * k or int(output.b[dst + 8]) != 199:
+            return 25
+    if not record.same(&plan):
+        return 26
+    for i in 0..before.n:
+        if before.b[i] != int(output.b[i]):
+            return 27
+    # Legacy rows stay readable, but never certify a size change.
+    let legacy = new_txt()
+    for i in 16..plan.n:
+        legacy.put_byte(plan.b[i])
+    let probe = unit(6, True)
+    if not replay_layout(&legacy, 0, 2, 0, &mut probe, &mut output) or probe.same(&old):
+        return 28
+    for k in 0..4:
+        let broken = copy_txt(&plan)
+        let image = pack_image(&before)
+        if k == 0:
+            wr32(&mut broken, 12, 16)
+        elif k == 1:
+            broken.n = 15
+        elif k == 2:
+            image.b[64 + 56 * g + 4] = u8(4)
+        else:
+            wr32(&mut broken, 8, 0)
+        if replay_layout(&broken, 0, 2, -1, &mut probe, &mut image):
+            return 29 + k
+    # A non-matching successor alignment preserves the standard row.
+    let other = copy_txt(&tail)
+    wr64(&mut other, rd64(&tail, 40) + 8 * 64 + 48, 1)
+    let plain = new_linker()
+    add_obj(&mut plain, &old, "a.o")
+    add_obj(&mut plain, &other, "b.o")
+    let normal = new_txt()
+    if link_exe(&mut plain).n == 0 or not record_layout(&plain, &ends, &mut normal) or not normal.same(&legacy):
+        return 33
+    dev_link_slots = True
+    let dev = new_linker()
+    add_obj(&mut dev, &old, "a.o")
+    add_obj(&mut dev, &tail, "b.o")
+    let slots = new_txt()
+    let app = link_exe(&mut dev)
+    if app.n == 0 or not record_layout(&dev, &ends, &mut slots) or rd32(&slots, 0) != 0x31544c53:
+        return 34
+    let slot_image = pack_image(&app)
+    if not replay_layout(&slots, 0, 2, -1, &mut probe, &mut slot_image) or replay_layout(&plan, 0, 2, -1, &mut probe, &mut output):
+        return 35
+    dev_link_slots = False
+    return 0
+
+def main() -> int:
+    for m in 1..17:
+        let rc = check(m)
+        if rc != 0:
+            say(f"m={m} rc={rc}\n")
+            return rc
+    say("112 pairs, full ELF identical, span=abs(delta); 12 rejected\n")
+    return 0

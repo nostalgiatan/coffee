@@ -45,6 +45,13 @@ def common_sec() -> int:
 # The architecture of the objects to link (0 x86-64, 1 aarch64, 2 riscv64); the driver sets it from `--target=`.
 let ld_arch: int = 0
 
+# Opt in only from the static ELF executable path. A bucket must be
+# reproducible by a fresh link after an edit.
+let dev_link_slots: bool = False
+
+def dev_slot_size(size: int) -> int:
+    return align_to(size, 128)
+
 def set_ld_arch(a: int) -> void:
     ld_arch = a
 
@@ -144,6 +151,7 @@ def copy_section(dst: &mut buf<int>, at: int, src: &buf<int>, start: int, n: int
 class Linker:
     # all input files, one after the other
     blob: Txt
+    slot_sections: int  # original input sections only, before synthetic stubs
     errs: int
     # ---- inputs
     nin: int
@@ -995,7 +1003,7 @@ class Linker:
                 off += 4
             elif not ((ld_arch == 1 and (ty == 275 or ty == 277)) or (ld_arch == 2 and (ty == 26 or ty == 27))):
                 return
-            if off < 0 or off >= size:
+            if not ld_target_offset(off, size):
                 return
             let lo = 0
             let hi = starts.n - 1
@@ -1050,12 +1058,15 @@ class Linker:
                 let a = self.sc_align.b[s]
                 if a < 1:
                     a = 1
-                let start = ld_place(self.gsize[g], a, self.sc_size.b[s], capacity)
+                let extent = self.sc_size.b[s]
+                if s < self.slot_sections and g == g_text() and extent > 0 and extent <= capacity:
+                    extent = dev_slot_size(extent)
+                let start = ld_place(self.gsize[g], a, extent, capacity)
                 if start < 0:
                     self.msg("invalid section layout")
                     return
                 self.sc_goff.b[s] = start
-                self.gsize[g] = start + self.sc_size.b[s]
+                self.gsize[g] = start + extent
                 if a > self.galign[g]:
                     self.galign[g] = a
         # imports: a stub in the text for each, the GOT slots first
@@ -1423,4 +1434,4 @@ class Linker:
         return 1
 
 def new_linker() -> Linker:
-    return Linker(blob=new_txt(), errs=0, nin=0, in_sec0=new_col(), in_sym0=new_col(), sc_type=new_col(), sc_flags=new_col(), sc_off=new_col(), sc_size=new_col(), sc_align=new_col(), sc_grp=new_col(), sc_goff=new_col(), sc_rva=new_col(), pools=new_col(), literals=new_col(), track_literals=False, y_sec=new_col(), y_val=new_col(), y_size=new_col(), y_bind=new_col(), y_type=new_col(), y_nm=new_col(), y_rva=new_col(), y_got=new_col(), r_sec=new_col(), r_off=new_col(), r_type=new_col(), r_sym=new_col(), r_add=new_col(), pool=new_txt(), nm_off=new_col(), ht=new_buf(int, 64), g_def=new_col(), g_how=new_col(), g_need=new_col(), pulled=new_col(), gsize=new_buf(int, 4), galign=new_buf(int, 4), gbase=new_buf(int, 4), ngot=0, got_rva=0, sg_off=new_col(), sg_rva=new_col(), sg_fsz=new_col(), sg_msz=new_col(), sg_flags=new_col(), image_size=0, gc_on=False, quiet=False, syms=False, dbg=new_txt(), nshdr=0, live=new_buf(int, 1), dyn_on=False, g_dyn=new_col(), dyn_ix=new_col(), dyn_ids=new_col(), g_dty=new_col(), g_dsz=new_col(), g_dval=new_col(), dyn_alias=new_col(), cp_off=new_col(), so_names=new_txt(), so_used=new_col(), so_count=0, dyn_str=new_txt(), str_so=new_col(), str_sym=new_col(), nneed=0, rpath=new_txt(), str_rpath=0, d_stub=0, d_interp=0, d_hash=0, d_sym=0, d_str=0, d_rela=0, d_dynamic=0, d_got=0)
+    return Linker(blob=new_txt(), slot_sections=0, errs=0, nin=0, in_sec0=new_col(), in_sym0=new_col(), sc_type=new_col(), sc_flags=new_col(), sc_off=new_col(), sc_size=new_col(), sc_align=new_col(), sc_grp=new_col(), sc_goff=new_col(), sc_rva=new_col(), pools=new_col(), literals=new_col(), track_literals=False, y_sec=new_col(), y_val=new_col(), y_size=new_col(), y_bind=new_col(), y_type=new_col(), y_nm=new_col(), y_rva=new_col(), y_got=new_col(), r_sec=new_col(), r_off=new_col(), r_type=new_col(), r_sym=new_col(), r_add=new_col(), pool=new_txt(), nm_off=new_col(), ht=new_buf(int, 64), g_def=new_col(), g_how=new_col(), g_need=new_col(), pulled=new_col(), gsize=new_buf(int, 4), galign=new_buf(int, 4), gbase=new_buf(int, 4), ngot=0, got_rva=0, sg_off=new_col(), sg_rva=new_col(), sg_fsz=new_col(), sg_msz=new_col(), sg_flags=new_col(), image_size=0, gc_on=False, quiet=False, syms=False, dbg=new_txt(), nshdr=0, live=new_buf(int, 1), dyn_on=False, g_dyn=new_col(), dyn_ix=new_col(), dyn_ids=new_col(), g_dty=new_col(), g_dsz=new_col(), g_dval=new_col(), dyn_alias=new_col(), cp_off=new_col(), so_names=new_txt(), so_used=new_col(), so_count=0, dyn_str=new_txt(), str_so=new_col(), str_sym=new_col(), nneed=0, rpath=new_txt(), str_rpath=0, d_stub=0, d_interp=0, d_hash=0, d_sym=0, d_str=0, d_rela=0, d_dynamic=0, d_got=0)

@@ -1,0 +1,168 @@
+# Exercise the driver's mutable row protocol, including old-object equality.
+from elf import *
+from kit import *
+
+def slot_object(pad: int, result: int) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    w64(&mut o.ro, 4)
+    o.rodata(&txt_of("dead"))
+    w64(&mut o.ro, 4)
+    let literal = o.rodata(&txt_of("live"))
+    let entry = o.sym(&txt_of("main"))
+    let helper = o.sym(&txt_of("helper"))
+    let dead = o.sym(&txt_of("dead"))
+    a.begin_fun()
+    a.call_sym(helper)
+    a.lea_rip(1, 1, literal)
+    for i in 0..pad:
+        a.c.put_byte(144)
+    a.mov_ri(0, result)
+    a.ret()
+    a.end_fun()
+    o.define(entry, 0, a.pos())
+    a.begin_fun()
+    let start = a.pos()
+    a.ret()
+    a.end_fun()
+    o.define(dead, start, a.pos() - start)
+    a.begin_fun()
+    start = a.pos()
+    a.ret()
+    a.end_fun()
+    o.define(helper, start, a.pos() - start)
+    return write_elf_sections(&o, &a, True)
+
+def slot_image(data: &Txt) -> ReplayImage:
+    let image = ReplayImage(b=new_buf(u8, data.n), n=data.n)
+    for i in 0..data.n:
+        image.b[i] = u8(data.b[i])
+    return image
+
+def slot_link(obj: &Txt, plan: &mut Txt) -> Txt:
+    let l = new_linker()
+    l.track_literals = True
+    add_obj(&mut l, obj, "slot.o")
+    let exe = link_exe(&mut l)
+    let ends = new_col()
+    ends.push(obj.n)
+    if exe.n == 0 or not record_layout(&l, &ends, plan):
+        return new_txt()
+    return exe
+
+def slot_step(plan: &mut Txt, image: &mut ReplayImage, prev: &Txt, next: &Txt) -> bool:
+    let cursor = ReplayCursor(at=0, prev=0, last=0)
+    let span = ReplaySpan(lo=0, hi=0)
+    let obj = copy_txt(next)
+    if not begin_replay(plan, 0, 1, image, &mut cursor) or not replay_row(plan, &mut cursor, True, &mut obj, image, &mut span):
+        return False
+    if cursor.at != plan.n or not obj.same(prev) or span.hi <= span.lo:
+        return False
+    let fresh = new_txt()
+    let expected = slot_link(next, &mut fresh)
+    if not plan.same(&fresh) or image.n != expected.n:
+        return False
+    for i in 0..image.n:
+        if int(image.b[i]) != expected.b[i]:
+            return False
+    return True
+
+def main() -> int:
+    let small = slot_object(0, 7)
+    let big = slot_object(54, 29)
+    let pool = rd64(&big, rd64(&big, 40) + 2 * 64 + 24)
+    big.b[pool + 256 + 13 + 8] = 88
+    let plain = new_txt()
+    let normal = slot_link(&small, &mut plain)
+    if normal.n == 0 or rd32(&plain, 0) != small.n or dev_link_slots:
+        return 1
+    dev_link_slots = True
+    let plan = new_txt()
+    let before = slot_link(&small, &mut plan)
+    if before.n <= normal.n or big.n <= small.n or rd32(&plan, 0) != 0x31544c53:
+        return 2
+    let image = slot_image(&before)
+    if not slot_step(&mut plan, &mut image, &small, &big):
+        return 3
+    let path = "./slot-program"
+    let actual = new_txt()
+    for i in 0..image.n:
+        actual.put_byte(int(image.b[i]))
+    write_file(&txt_of(path), &actual)
+    chmod(path, 493)
+    if run_code(path) != 29:
+        return 4
+    if not slot_step(&mut plan, &mut image, &big, &small):
+        return 5
+    for i in 0..8:
+        let bad = copy_txt(&big)
+        let record = copy_txt(&plan)
+        let out = slot_image(&before)
+        let sh = rd64(&bad, 40)
+        let rela = rd64(&bad, sh + 10 * 64 + 24)
+        if i == 0:
+            bad = slot_object(150, 19)
+        elif i == 1:
+            wr64(&mut bad, rela + 24, 30)
+        elif i == 2:
+            wr64(&mut bad, rela + 16, -3)
+        elif i == 3:
+            bad.b[65] = 1
+        elif i == 4:
+            let overlap = rd32(&record, 36) + 10
+            wr32(&mut record, 44, overlap)
+        elif i == 5:
+            record.n -= 1
+        elif i == 6:
+            wr64(&mut bad, sh + 9 * 64 + 24, 65)
+        else:
+            wr64(&mut bad, sh + 2 * 64 + 24, 64)
+        if replay_layout(&record, 0, 1, 0, &mut bad, &mut out) and bad.same(&small):
+            return 10 + i
+    if not slot_batch(&small, &big):
+        return 19
+    dev_link_slots = False
+    let again = new_txt()
+    if not slot_link(&small, &mut again).same(&normal) or not plain.same(&again):
+        return 20
+    let probe = copy_txt(&small)
+    if replay_layout(&plan, 0, 1, 0, &mut probe, &mut image):
+        return 21
+    return 0
+
+# A separate unit with a live function follows the edited object. Its
+# relocation to main must remain valid at the same RVA across both edits.
+def slot_batch(small: &Txt, big: &Txt) -> bool:
+    let o = new_obj()
+    let a = new_asm()
+    let start = o.sym(&txt_of("_start"))
+    let entry = o.sym(&txt_of("main"))
+    a.begin_fun()
+    a.call_sym(entry)
+    a.ret()
+    a.end_fun()
+    o.define(start, 0, a.pos())
+    let second = write_elf_sections(&o, &a, True)
+    let l = new_linker()
+    l.track_literals = True
+    add_obj(&mut l, small, "first.o")
+    add_obj(&mut l, &second, "second.o")
+    let ends = new_col()
+    ends.push(small.n)
+    ends.push(small.n + second.n)
+    let before = link_exe(&mut l)
+    let plan = new_txt()
+    if before.n == 0 or not record_layout(&l, &ends, &mut plan):
+        return False
+    let image = slot_image(&before)
+    let full = new_linker()
+    add_obj(&mut full, big, "first.o")
+    add_obj(&mut full, &second, "second.o")
+    let expected = link_exe(&mut full)
+    let obj = copy_txt(big)
+    if not replay_layout(&plan, 0, 2, 0, &mut obj, &mut image) or not obj.same(small) or image.n != expected.n:
+        return False
+    for i in 0..image.n:
+        if int(image.b[i]) != expected.b[i]:
+            return False
+    return True

@@ -1,0 +1,100 @@
+# Development layouts have a separate, local lifetime from portable CFL2
+# units. No path, target or import set is ever chosen by a receipt.
+from cache_bytes import *
+from module_parse import *
+from pe_objects import pe_link_layout
+from mach_exe import link_mach_dev_units
+from mach_link import mach_dev_slots
+
+# Only text fields unmodified by the PE linker can be replayed. Swapping
+# their installed bytes into a private candidate must reproduce the exact
+# old COFF object, including padding, metadata and every relocation.
+def patch_pe_units(objects: &buf<Txt>, plan: &mut Txt, image: &mut Txt) -> bool:
+    if plan.n < 64 or image.n == 0 or not slice(plan, 32, 64).same(&cache_digest(image)):
+        return False
+    let pos = 64
+    for i in 0..len(objects):
+        if pos + 36 > plan.n:
+            return False
+        let at = pos
+        let old = slice(plan, pos, pos + 32)
+        let fresh = cache_digest(&objects[i])
+        let count = get_offset(plan, pos + 32)
+        pos += 36
+        if pos + count * 12 > plan.n:
+            return False
+        if fresh.same(&old):
+            pos += count * 12
+            continue
+        let prev = copy_txt(&objects[i])
+        let last = 0
+        for j in 0..count:
+            let start = get_offset(plan, pos)
+            let end = get_offset(plan, pos + 4)
+            let dst = get_offset(plan, pos + 8)
+            if start < last or end <= start or end > prev.n or dst + end - start > image.n:
+                return False
+            for k in start..end:
+                let p = dst + k - start
+                let byte = image.b[p]
+                image.b[p] = prev.b[k]
+                prev.b[k] = byte
+            last = end
+            pos += 12
+        if not cache_digest(&prev).same(&old):
+            return False
+        for k in 0..32:
+            plan.b[at + k] = fresh.b[k]
+    return pos == plan.n
+
+def dev_pe_image(objects: &buf<Txt>, imports: int, machine: int, out: &Txt, key: &Txt, path: &Txt, plan: &mut Txt) -> Txt:
+    let image = new_txt()
+    if plan.n >= 64 and slice(plan, 0, 32).same(key):
+        image = read_file(out)
+        if patch_pe_units(objects, plan, &mut image):
+            if t_on:
+                say("modules: replayed PE text layout\n")
+        else:
+            image.clear()
+    if image.n == 0:
+        let rows = new_buf(Col, len(objects))
+        image = pe_link_layout(objects, imports, machine, &mut rows)
+        if image.n == 0:
+            return image
+        plan.clear()
+        plan.put_all(key)
+        put_zeros(plan, 32)
+        for i in 0..len(objects):
+            plan.put_all(&cache_digest(&objects[i]))
+            put_offset(plan, rows[i].n // 3)
+            for j in 0..rows[i].n:
+                put_offset(plan, rows[i].b[j])
+    let digest = cache_digest(&image)
+    for i in 0..32:
+        plan.b[32 + i] = digest.b[i]
+    seal_record(plan)
+    write_file(path, plan)
+    return image
+
+# Reuse per-unit capacities, but always rebuild fixups and sign the final
+# pages. The linker validates each capacity against the current object.
+def dev_mach_image(objects: &buf<Txt>, arm: bool, key: &Txt, path: &Txt, plan: &mut Txt) -> Txt:
+    if plan.n == 32 + 4 * len(objects) and slice(plan, 0, 32).same(key):
+        let old = new_buf(int, len(objects))
+        for i in 0..len(objects):
+            old[i] = get_offset(plan, 32 + 4 * i)
+        let result = link_mach_dev_units(objects, arm, &old)
+        if result.n > 0:
+            if t_on:
+                say("modules: reused Mach-O text capacities\n")
+            return result
+    let slots = mach_dev_slots(objects, arm, 128)
+    let image = link_mach_dev_units(objects, arm, &slots)
+    if image.n > 0:
+        plan.clear()
+        plan.put_all(key)
+        for i in 0..len(slots):
+            put_offset(plan, slots[i])
+        seal_record(plan)
+        write_file(path, plan)
+    return image

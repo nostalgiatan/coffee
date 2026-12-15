@@ -12,10 +12,10 @@ directories from `coffee.toml`. Coffee doesn't fetch remote packages.
 coffee2 input.cf [-o output] [-I dir|path/name.cfc|name.cflib]... [-O0|-O1|-O2|-O3]
                  [--emit-obj|--emit-flat|--emit-lib=runtime|--emit-lib|--shared] [--emit-ir] [--have-c]
                  [--lines file] [--stats] [--lint-perf] [--incremental dir|--modules dir] [-j n]
-                 [--function-units] [--frozen-imports [--edit-module PATH]]
+                 [--function-units] [--dev-link] [--diagnostics=json] [--frozen-imports [--edit-module PATH]]
                  [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time]
                  [--pic] [--target=TARGET] [--sandbox] [--strength=N]
-coffee2 --link-modules dir -o output [--incremental cache] [--target=TARGET]
+coffee2 --link-modules dir -o output [--incremental cache [--dev-link]] [--target=TARGET]
 coffee2 -c header.h [-o output.cfc]
 ```
 
@@ -69,11 +69,13 @@ require a Linux host.
 
 | Option | Effect |
 |---|---|
+| `--diagnostics=json` | Print [source diagnostics](#source-diagnostics) as newline-delimited JSON. |
+| `--dev-link` | Enable [development layouts](../architecture/compilation-sessions.md#development-linking). Use `--function-units` with `--modules DIR`, or `--link-modules DIR --incremental CACHE`. Static Linux x86-64 also supports `--incremental DIR --function-units`. |
 | `--function-units` | Split eligible top-level definitions in the entry file into [independent build units](../architecture/modular-bootstrap.md#function-units). Use with `--incremental` or `--modules` on a source build without `-g`. Disables inlining of split definitions into callers. |
 | `--frozen-imports` | Edit only the entry against a [checked local view](../architecture/modular-bootstrap.md#checked-imports) from a matching `--modules dir` build. Ignores changes to imported sources and search candidates. Fails on missing or incompatible records. Omit the switch to refresh from live sources. |
 | `--edit-module PATH` | With `--frozen-imports`, read only a recorded imported file or the recorded imports beneath a directory. The entry and other files stay pinned. A change requiring another unit to rebuild is rejected unless it is also selected. |
 | `--modules dir` | Build a closed Linux static, Windows PE or macOS Mach-O program and export its [checked units](../architecture/modular-bootstrap.md). Reuse native objects on edits. Use `-j 1` on Windows and macOS hosts. |
-| `--link-modules dir -o output` | Read only `modules.manifest` and its runtime libraries. Match the build target and alignment. Add `--incremental cache` to reuse verified native units, restore a missing executable or replay compatible code and equal-length live literal edits on Linux ELF. Windows PE and macOS Mach-O repeat layout after changes. |
+| `--link-modules dir -o output` | Read only `modules.manifest` and its runtime libraries. Match the build target and alignment. Add `--incremental cache` to reuse verified native units, restore a missing executable or replay compatible code and equal-length live literal edits on Linux ELF. See `--dev-link` for optional host layout reuse. |
 | `--incremental dir` | Save the build manifest, import indexes, borrow summaries and per-file objects in a local [incremental cache](#incremental-cache). A manifest hit can reuse the entire static executable. |
 | `-j n` | Compile up to `n` files at a time in an incremental build. Worker processes share the front end's results. The default is the number of online processors, with a limit of 16 workers. Output is byte-for-byte identical to `-j 1`. |
 | `-g` | Keep symbols and generate [debug information](#debug-information). |
@@ -81,6 +83,29 @@ require a Linux host.
 | `--stats` | Print [code size and instruction counts](#compiler-reports) for the 30 largest functions and totals for the whole program. |
 | `--lint-perf` | Report [potential performance problems and redundant operations](#compiler-reports). |
 | `--time` | Report elapsed wall time in milliseconds for each build phase. |
+
+### Source diagnostics
+
+`coffee2 main.cf --diagnostics=json` writes one object per parse, scope,
+type or ownership error to standard output. A Linux session keeps its
+one-byte replies on stdout and sends diagnostics to stderr. The process
+status still signals failure. A missing input, a bad command line or a
+linker failure can still produce plain text. Omit `--time`, `--stats`,
+`--lint-perf` and `--emit-ir` when requesting JSON.
+
+A function declared to return `int` that returns `"wrong"` yields this line.
+
+```json
+{"file":"type.cf","line":2,"column":12,"category":"type","code":100,"message":"type finding E100","help":"type mismatch. Check the value against the expected argument, variable or return type.","expected":"int","actual":"str","origin":null}
+```
+
+The code is numeric. Use the category to distinguish parser codes.
+Locations refer to the original source using one-based lines and byte
+columns. A position can be unavailable. `origin` is a position object
+for a unique move or release and `null` otherwise. For E100, `expected`
+and `actual` use source type names, with defining paths for conflicting
+imports. Unknown strings are empty. Invalid UTF-8 in a filename is lossy.
+JSON includes findings past the text display limit.
 
 ### Import a C header
 

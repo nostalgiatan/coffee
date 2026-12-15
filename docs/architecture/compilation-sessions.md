@@ -35,9 +35,12 @@ delimited by imports. A file can resume after a dependency. Each fragment
 keeps its physical owner. Ordinary declarations parse locally, including
 on a cold build, after an error and when a cache record is unusable.
 The driver links the ASTs in source order and remaps node, token and byte
-indices. The type checker, ownership checker and IR still use one program
-with compact bytes and token columns. They do not yet run independently
-per provider. A continuation such as a call following a lambda, an async
+indices. The scope and type checkers use ordered source ranges. Certified
+plain functions need only their current signature and return node. The
+lowerer indexes a unit's definitions and merges selected inline functions
+in declaration order. Only entry initialization walks the global let list.
+The declaration prelude, interned types, generic instances, loan solver and
+AST coordinates still belong to the same program. A continuation such as a call following a lambda, an async
 factory or an import with frame metadata may need the program cursor.
 These cases consume the same tokens, without restarting the parser.
 
@@ -54,8 +57,43 @@ The [edit gate](../../coffee/driver/tools/check-module-edits.sh) compares
 output and publication record. Requests that reach the parser require
 one `module AST` line and zero joined source bytes. A missing declaration
 in a named import can stop at binding. No test permits a speculative retry.
-A genuinely missing object or invalid borrow proof can still require
-checking more bodies. Frozen builds reject unavailable evidence.
+[Object repair](../../coffee/driver/tools/check-module-repair.sh) distinguishes
+a missing object from an invalid semantic proof. A bad record disables
+omissions before parsing. On a valid record, the driver maps missing units
+back to physical owners and requests one bounded second pass. A live
+import view checks the plan digest, paths and source hashes before
+exposing more bodies. If any proof changes during repair, the driver
+revalidates the program. This also applies after late object verification.
+
+A changed loan carrier can narrow a result inside a cycle even when
+the old masks still form a fixed point. The driver reopens the reverse
+import closure before solving. It then follows actual identifier uses,
+including interpolations, methods and generics. [The cycle gate](../../coffee/driver/tools/check-loan-cycles.sh)
+compares the ownership records and executable bytes with clean builds.
+A frozen consumer can stay sealed only outside a cycle and only while
+the loan contract holds. A missing proof in frozen mode rejects the edit.
+
+### Development linking
+
+```sh
+coffee2 main.cf --incremental target/obj --function-units --static --dev-link --time -o app
+```
+
+This example targets Linux x86-64. A development layout uses a separate
+command context. Omit `--dev-link` to restore compact output. Keep
+`--function-units` or use a cached `--link-modules` invocation as described
+in the [CLI reference](../reference/cli.md).
+
+| Target | Reusable state | What still requires work |
+| --- | --- | --- |
+| Static x86-64 ELF | 128-byte function size classes and old section lengths | Slot overflow or changed relocations can require a fresh layout. Ordinary compact links can also replay a single qualifying writable object within its existing eight-byte alignment. |
+| Windows x64 and ARM64 | Per-object spans in `units.layout` for live text outside relocation fields | The driver checks the old image digest and reconstructs the original COFF digest before publishing a patch. A size or fixup change normally requires a new link. |
+| macOS x86-64 and ARM64 | Per-unit text capacity in `units.layout` with 128 extra bytes before alignment | The linker rebuilds fixups, UUID and page signatures even on a capacity hit. |
+
+For Windows and macOS use `--modules DIR --function-units --no-cc` on
+a closed application. The host linker validates layout records independently
+of object reuse. JIT and AOT share a bounded target-offset check. The JIT
+does not read disk layout records or use these development slots.
 
 The [boundary gate](../../coffee/driver/tools/check-module-boundaries.sh)
 keeps an unchanged provider projected for a body edit and checks a

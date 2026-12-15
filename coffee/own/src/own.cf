@@ -26,6 +26,28 @@ enum Ev:
     End
     HoldText
 
+# Low bits are live (1), moved (2), dropped (4). The high bits hold
+# token + 1, or zero when unavailable paths disagree. A live path alone
+# contributes no origin. Losing precision must also wake successors.
+def join_move_state(left: int, right: int) -> int:
+    let both = left | right
+    if (left & 6) != 0 and (right & 6) != 0:
+        if (left >> 3) != (right >> 3) or (both & 6) == 6:
+            return both & 7
+    return both
+
+# An invalid second move/drop cannot create a new first cause. Retain
+# the original checker state transition, hiding mismatched causes.
+def end_move_state(state: int, kind: int, tok: int) -> int:
+    let next = kind | ((tok + 1) << 3)
+    if (state & 6) == 0:
+        return next
+    if (state & 6) != kind:
+        return kind
+    if (state & 1) != 0:
+        return join_move_state(state, next) & ~1
+    return state
+
 # Hash of the bytes of token `tok`: the name of a field in a place.
 def tok_hash(a: &Ast, tok: int) -> int:
     let h = 0
@@ -1598,10 +1620,17 @@ class Flow:
 
     def check_state(mut self, a: &Ast, node: int, v: int) -> void:
         let s = self.w[v]
+        let origin = (s >> 3) - 1
+        # Generated coroutine spills reuse the declaration token.
+        # A loop back edge can point at this very use. A prior iteration
+        # is not a distinct source location.
+        # A non-consuming parameter cannot legally be moved or dropped.
+        if self.v_param[v] == 3 or origin == self.v_tok[v] or origin >= a.toks.count or origin == a.tok[node]:
+            origin = -1
         if (s & 2) != 0:
-            self.diags.add(a.tok[node], int(Oe.UseAfterMove))
+            self.diags.add_origin(a.tok[node], int(Oe.UseAfterMove), origin)
         elif (s & 4) != 0:
-            self.diags.add(a.tok[node], int(Oe.UseAfterDrop))
+            self.diags.add_origin(a.tok[node], int(Oe.UseAfterDrop), origin)
 
     def readonly(self, a: &Ast, v: int) -> bool:
         return self.v_param[v] == 3 or self.v_param[v] == 5 or (self.v_param[v] == 2 and a.pd[self.v_node[v]] != 1)
@@ -1653,14 +1682,14 @@ class Flow:
                 if report:
                     self.diags.add(a.tok[n], int(Oe.CopyResource))
             else:
-                self.w[v] = 2
+                self.w[v] = end_move_state(self.w[v], 2, a.tok[n])
                 if report:
                     self.moved_at[n] = 1
         elif k == int(Ev.Move):
             if report:
                 self.check_state(a, n, v)
                 self.access(a, i, n, v, 0, 0, 1)
-            self.w[v] = 2
+            self.w[v] = end_move_state(self.w[v], 2, a.tok[n])
         elif k == int(Ev.Borrow) or k == int(Ev.HoldText):
             # HoldText extends an ordinary read, already checked by Use.
             if report and k == int(Ev.Borrow):
@@ -1690,13 +1719,9 @@ class Flow:
                             self.diags.add(a.tok[n], int(Oe.BorrowConflict))
         elif k == int(Ev.Drop):
             if report:
-                let s = self.w[v]
-                if (s & 2) != 0:
-                    self.diags.add(a.tok[n], int(Oe.UseAfterMove))
-                elif (s & 4) != 0:
-                    self.diags.add(a.tok[n], int(Oe.UseAfterDrop))
+                self.check_state(a, n, v)
                 self.access(a, i, n, v, 0, 0, 1)
-            self.w[v] = 4
+            self.w[v] = end_move_state(self.w[v], 4, a.tok[n])
             for j in 0..self.words:
                 self.w[self.slot(v) + j] = 0
         elif k == int(Ev.Write):
@@ -1791,7 +1816,10 @@ class Flow:
                     grew = True
                 else:
                     for j in 0..width:
-                        let x = self.st_in[to * width + j] | self.w[j]
+                        let old = self.st_in[to * width + j]
+                        let x = old | self.w[j]
+                        if j < nv:
+                            x = join_move_state(old, self.w[j])
                         if x != self.st_in[to * width + j]:
                             self.st_in[to * width + j] = x
                             grew = True

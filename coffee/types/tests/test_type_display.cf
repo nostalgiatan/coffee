@@ -1,0 +1,59 @@
+from say import *
+from typer import *
+from type_display import diag_type_name
+
+def check_display(got: str, expected: str) -> int:
+    if got == expected:
+        return 0
+    say(f"expected '{expected}', got '{got}'\n")
+    return 1
+
+def mismatch_names(src: str, expected: str, actual: str) -> int:
+    let a = parse(src)
+    let g = new_globals()
+    let m = declare_module(&mut g, &a, "test")
+    let t = new_tys()
+    declare_types(&mut t, &mut g, &a, m)
+    let r = check_types(&mut t, &mut g, &mut a, m)
+    if a.err_count != 0 or r.diags.n != 1 or r.diags.code[0] != int(Te.Mismatch):
+        say(f"wanted one E100, got {a.err_count} parse errors and {r.diags.n} type findings\n")
+        return 1
+    let bad = check_display(diag_type_name(&t, &g, &a, r.diags.want[0]), expected)
+    return bad + check_display(diag_type_name(&t, &g, &a, r.diags.found[0]), actual)
+
+def main() -> int:
+    let bad = mismatch_names("def f() -> int:\n    return \"x\"\n", "int", "str")
+    bad += mismatch_names("class Box<T>:\n    v: T\ndef f(x: &mut Box<buf<u8>>) -> [bool; 3]:\n    return x\n", "[bool; 3]", "&mut Box<buf<u8>>")
+    bad += mismatch_names("enum Color:\n    Red\ndef f(x: (Color, &[f32], i16)) -> float:\n    return x\n", "float", "(Color, &[f32], i16)")
+    bad += mismatch_names("def f<Item>(x: Item) -> bool:\n    return x\n", "bool", "Item")
+    let a = parse("")
+    let g = new_globals()
+    let t = new_tys()
+    let id = t.simple(int(Ty.Str))
+    let ret = t.simple(int(Ty.Void))
+    let e = g.add_text("__cfm__12_Failure", int(Sk.Class), 0, 0)
+    t.push_arg(-1 - id)
+    let sig = t.intern(int(Ty.Fn), e + 1, 1, ret, 0)
+    bad += check_display(diag_type_name(&t, &g, &a, sig), "def(take str) -> void raises Failure")
+    let raw = t.buf_of(-1)
+    bad += check_display(diag_type_name(&t, &g, &a, raw), "buf")
+    let row = g.add_text("__cfm1_User", int(Sk.Class), 0, 0)
+    let named = t.named(row)
+    bad += check_display(diag_type_name(&t, &g, &a, named), "User")
+    let hidden = t.named(g.add_text("__cf_fmt_int", int(Sk.Class), 0, 0))
+    bad += check_display(diag_type_name(&t, &g, &a, hidden), "")
+    let unknown = t.slice_of(0)
+    bad += check_display(diag_type_name(&t, &g, &a, unknown), "")
+    bad += check_display(diag_type_name(&t, &g, &a, 0), "")
+    bad += check_display(diag_type_name(&t, &g, &a, -1), "")
+    bad += check_display(diag_type_name(&t, &g, &a, t.n), "")
+
+    let invalid = t.named(g.n)
+    bad += check_display(diag_type_name(&t, &g, &a, invalid), "")
+    let frame = t.named(g.add_text("$buffer42", int(Sk.Class), 0, 0))
+    bad += check_display(diag_type_name(&t, &g, &a, frame), "")
+    let ambiguous = parse("class A<T>:\n    a: T\nclass B<U>:\n    b: U\n")
+    let param = t.param_ty(0)
+    bad += check_display(diag_type_name(&t, &g, &ambiguous, param), "")
+    bad += mismatch_names("def f(x: (i8, i32, u16, u32, u64)) -> bool:\n    return x\n", "bool", "(i8, i32, u16, u32, u64)")
+    return bad

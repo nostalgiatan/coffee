@@ -1,0 +1,41 @@
+from cstr import *
+from drive import *
+from files import *
+
+def main() -> int:
+    if diag_json:
+        return 1
+    let a = parse("x() + missing + y()")
+    let zero = new_buf(int, 1)
+    let one = new_buf(int, 1)
+    one[0] = 1
+    let two = new_buf(int, 1)
+    two[0] = 2
+    set_line_map(&zero, &two, &one, 1, &txt_of("main.cf\n库\\a\"b.cf\n"), 1, &new_txt())
+    let reader = def(path: &Txt) -> Txt:
+        if path.is("库\\a\"b.cf"):
+            return txt_of("\r\np.x() + missing + p.y()\r\n")
+        return new_txt()
+    set_diag_files(new_txt(), reader)
+    let moves = new_buf(int, 6)
+    moves[1] = 3
+    moves[2] = 1
+    moves[3] = 18
+    moves[4] = 21
+    moves[5] = 17
+    record_diag_moves(0, &moves, 6)
+    let text = diagnostic_report(&a, 4, "", "scope error E200", "\n")
+    if not text.is("库\\a\"b.cf:2: scope error E200\n  | p.x() + missing + p.y()\n  |         ^ column 9\n  help: undefined name. Check the spelling, declaration and imports.\n"):
+        return 2
+    diag_json = True
+    let got = txt_of(&diag_finding_json(&a, 4, "scope", 200, "a\tb", "字\r\n\"\\", 6))
+    if not got.is("{\"file\":\"库\\\\a\\\"b.cf\",\"line\":2,\"column\":9,\"category\":\"scope\",\"code\":200,\"message\":\"scope error E200\",\"help\":\"undefined name. Check the spelling, declaration and imports.\",\"expected\":\"a\\tb\",\"actual\":\"字\\r\\n\\\"\\\\\",\"origin\":{\"file\":\"库\\\\a\\\"b.cf\",\"line\":2,\"column\":19}}\n"):
+        say(txt_str(&got))
+        return 3
+    got = txt_of(&diag_finding_json(&a, -1, "parse", 99, "", "", -1))
+    if not got.is("{\"file\":\"\",\"line\":0,\"column\":0,\"category\":\"parse\",\"code\":99,\"message\":\"parse error 99\",\"help\":\"\",\"expected\":\"\",\"actual\":\"\",\"origin\":null}\n"):
+        return 4
+    emit_finding(&a, 4, "type", 113, "str", "int", 0)
+    set_diag_files(new_txt(), empty_diag_reader())
+    emit_finding(&a, 4, "ownership", 300, "", "", a.toks.count)
+    return 0

@@ -2,6 +2,7 @@
 # file number, source position or name id as a substitute for discovery.
 from cache_bytes import *
 from col import *
+from alias import *
 
 # Copy a run of unchanged source or a validated range of the old record
 # with one capacity check, just as Txt.put_all does for an entire buffer.
@@ -359,6 +360,21 @@ def binding_padding(src: &Txt, lo: int, hi: int, stem: &str) -> int:
         at = find_in(src, start, hi, stem)
     return extra
 
+# A raw f-string match may be literal text or a longer name such as
+# printer. Use the same expression tokens as the implicit import walk.
+# Keep nested f-strings conservative and reject lexer errors.
+def binding_print_candidate(src: &Txt, tk: &Tokens, q: int) -> bool:
+    if not possible_print(src, tk, q):
+        return False
+    if tk.kind[q] != int(Tk.FStr):
+        return True
+    let parts = new_tokens()
+    module_parts(src, tk, q, &mut parts)
+    for i in 0..parts.count:
+        if parts.kind[i] == int(Tk.Error) or possible_print(src, &parts, i):
+            return True
+    return False
+
 class BindingIndex:
     valid: bool
     path: Txt
@@ -391,7 +407,7 @@ class BindingIndex:
         let depth = 0
         for q in first..stop:
             let k = tk.kind[q]
-            if k == int(Tk.Error) or (prelude and possible_print(src, tk, q)):
+            if k == int(Tk.Error) or (prelude and binding_print_candidate(src, tk, q)):
                 return new_txt()
             if tk.col[q] == 1 and k != int(Tk.Dedent):
                 shape.add(257)

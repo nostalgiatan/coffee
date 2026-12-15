@@ -1,0 +1,93 @@
+# One serial retry. Never retain a borrowed Flat, segment or split function
+# id across compile_request calls. The checked view begins with the digest
+# of the original plan, even when read_sources has since updated its probes.
+from module_view import *
+
+let repair_plan = new_txt()
+let repair_paths = new_buf(Txt, 0)
+let repairing = False
+let repair_count = 0
+let repair_suites = new_buf(u8, 0)
+
+def begin_repairs() -> void:
+    repair_reset()
+    repairing = False
+    repair_count = 0
+    repair_suites = new_buf(u8, 0)
+
+# These flags only request MORE parsing. A changed graph must still pass
+# the normal source probes, shape, body and ownership checks on next entry.
+def request_body(fl: &Flat, u: int) -> void:
+    if repairing or fl.view.frozen or fl.view.edit.n > 0 or u < 0:
+        return
+    if u >= fl.nunit:
+        u = 0
+    if fl.view.active:
+        if repair_unit(fl, u):
+            repair_count += 1
+        return
+    if len(repair_suites) == 0:
+        repair_suites = new_buf(u8, fl.nunit)
+    if repair_suites[u] == 0:
+        repair_suites[u] = 1
+        repair_count += 1
+
+def repair_reset() -> void:
+    repair_plan.clear()
+    repair_paths = new_buf(Txt, 0)
+
+def repair_pending() -> bool:
+    return repair_plan.n == 32
+
+def repair_matches(v: &ImportView) -> bool:
+    if not repair_pending() or not v.active or v.frozen or v.edit.n != 0:
+        return False
+    if len(v.live) != len(repair_paths) or v.live[0] == 0:
+        return False
+    return view_matches(&v.data, 0, &repair_plan)
+
+# Only a newly scheduled physical dependency reports progress.
+def repair_unit(fl: &Flat, u: int) -> bool:
+    let v = &fl.view
+    let n = fl.nunit
+    if u <= 0 or u >= n or not v.active or v.frozen or v.edit.n != 0:
+        return False
+    if len(v.live) != n or v.live[0] == 0 or v.live[u] != 0 or fl.paths.cnt != n or fl.modules.sources.n != 32 * n:
+        return False
+    if v.data.n < 64 or v.data.n + 32 > len(v.data.b):
+        return False
+    let key = new_txt()
+    fl.paths.put(&mut key, u)
+    if key.n == 0 or fl.paths.find(&key) != u:
+        return False
+    if repair_pending():
+        if not repair_matches(v) or repair_paths[u].n != 0:
+            return False
+    else:
+        repair_paths = new_buf(Txt, n)
+        for i in 0..n:
+            repair_paths[i] = new_txt()
+        for j in 0..32:
+            repair_plan.put_byte(v.data.b[j])
+    binding_append(&mut key, &fl.modules.sources, 32 * u, 32 * u + 32)
+    repair_paths[u] = key
+    return True
+
+# Source verification is still mandatory. Check the whole set before
+# promoting any segment, then let filter_view discard its gap records.
+def apply_repairs(fl: &mut Flat, plan: &ImportPlan) -> bool:
+    if not repair_matches(&fl.view) or plan.paths.n != 2 * len(repair_paths):
+        return False
+    for u in 1..len(repair_paths):
+        if repair_paths[u].n == 0:
+            continue
+        let at = plan.paths.b[2 * u]
+        let path = slice(&plan.data, at + 33, plan.paths.b[2 * u + 1])
+        let key = module_path(&path, &fl.cwd)
+        binding_append(&mut key, &plan.data, at + 1, at + 33)
+        if not repair_paths[u].same(&key):
+            return False
+    for u in 1..len(repair_paths):
+        if repair_paths[u].n != 0:
+            fl.view.live[u] = 1
+    return True

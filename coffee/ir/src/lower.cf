@@ -1221,20 +1221,31 @@ class Lower:
 
     # Keep initialization in source order in main or cf_init. A separately
     # lowered unit owns only the storage of its own top-level declarations.
-    def init_globals(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast) -> void:
+    def init_global(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, it: int) -> bool:
+        let vt = self.nd(t, ty, it)
+        let vr = self.rep(t, g, vt)
+        if vr < 0 or vr == int(Rp.Void) or a.pc[it] < 0:
+            self.unsupported(it)
+            return False
+        let id = self.global_sym(a, a.pa[it])
+        if self.tag.n == 0:
+            self.define_global(id, vr)
+        let val = self.sink(t, g, ty, a, a.pc[it], vt)
+        self.f.store(self.f.fnaddr(id), val)
+        return True
+
+    # A negative count selects the unindexed whole-program walk.
+    def init_globals(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, globals: &buf<int>, ng: int) -> void:
+        if ng >= 0:
+            for i in 0..ng:
+                if not self.init_global(t, g, ty, a, globals[i]):
+                    return
+            return
         let it = a.child[a.root]
         while it >= 0:
             if a.kind[it] == int(Nk.Let) and a.pa[it] >= 0:
-                let vt = self.nd(t, ty, it)
-                let vr = self.rep(t, g, vt)
-                if vr < 0 or vr == int(Rp.Void) or a.pc[it] < 0:
-                    self.unsupported(it)
+                if not self.init_global(t, g, ty, a, it):
                     return
-                let id = self.global_sym(a, a.pa[it])
-                if self.tag.n == 0:
-                    self.define_global(id, vr)
-                let val = self.sink(t, g, ty, a, a.pc[it], vt)
-                self.f.store(self.f.fnaddr(id), val)
             it = a.next[it]
 
     # For a text with no `main` (a runtime linked into other programs): its module-level `let`s
@@ -3903,15 +3914,18 @@ class Lower:
     # Queued instances and standalone callers have no prepared-body facts.
     def function(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, fn_node: int, cls: int) -> void:
         self.scan_addr(t, ty, a, fn_node)
-        self.function_body(t, g, ty, a, fn_node, cls)
+        self.function_body(t, g, ty, a, fn_node, cls, &a.next, -1)
 
     def prepared_function(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, fn_node: int, cls: int, facts: &AddrFacts) -> void:
+        self.prepared_body(t, g, ty, a, fn_node, cls, facts, &a.next, -1)
+
+    def prepared_body(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, fn_node: int, cls: int, facts: &AddrFacts, globals: &buf<int>, ng: int) -> void:
         if not self.indexed_addr(t, ty, a, fn_node, facts):
             self.scan_addr(t, ty, a, fn_node)
-        self.function_body(t, g, ty, a, fn_node, cls)
+        self.function_body(t, g, ty, a, fn_node, cls, globals, ng)
 
     # Lowers the function node `fn_node` into `self.f`; `bad` says whether it could not.
-    def function_body(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, fn_node: int, cls: int) -> void:
+    def function_body(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, fn_node: int, cls: int, globals: &buf<int>, ng: int) -> void:
         self.bad = 0
         let body = a.pc[fn_node]
         let class_ty = -1
@@ -4014,10 +4028,10 @@ class Lower:
         self.main_fn = False
         if cls < 0 and self.pnm < 0 and self.penv < 0 and a.pa[fn_node] >= 0 and tok_is(a, a.pa[fn_node], "main"):
             self.main_fn = True
-            self.init_globals(t, g, ty, a)
+            self.init_globals(t, g, ty, a, globals, ng)
         elif cls < 0 and self.pnm < 0 and self.penv < 0 and a.pa[fn_node] >= 0 and tok_is(a, a.pa[fn_node], "cf_init"):
             # a text with no `main` (a library) runs its module-level initializers when its host calls `cf_init`
-            self.init_globals(t, g, ty, a)
+            self.init_globals(t, g, ty, a, globals, ng)
         self.tailb = -1
         if rr != int(Rp.Void):
             self.tailb = body
@@ -4165,3 +4179,127 @@ def reader_lower() -> Lower:
 
 def make_lower(take storage: Lib) -> Lower:
     return Lower(f=new_fun("", 0), rs=new_reps(), names=new_names(), nstr=0, cd_name=new_buf(int, 8), cd_sig=new_buf(int, 8), cd_var=new_buf(int, 8), cd_n=0, sc=new_syms(), v_rep=new_buf(int, 16), v_ty=new_buf(int, 16), v_slot=new_buf(int, 16), dv_fn=new_buf(int, 16), dv_tid=new_buf(int, 16), dv_slot=new_buf(int, 16), dv_par=new_buf(int, 16), dv_nm=new_buf(int, 16), dv_names=new_txt(), dv_n=0, in_params=False, v_flag=new_buf(int, 16), tmp_v=new_buf(int, 8), tmp_ty=new_buf(int, 8), tmp_n=0, no_own=0, own_st=new_buf(int, 16), own_n=0, ld=new_buf(int, 8), glue_ty=new_buf(int, 8), glue_kind=new_buf(int, 8), glue_n=0, glue_done=0, lay_ty=new_buf(int, 8), lay_off=new_buf(int, 8), lay_n=0, addr=new_names(), scanned=0, fty=0, rt_exit=0, rt_calloc=0, rt_strlen=0, rt_malloc=0, main_fn=False, rt_free=0, rt_strdup=0, rt_memcpy=0, rt_strcmp=0, rt_write=0, or_mark=-1, opt=1, mc=new_gen(), sbytes=new_txt(), mc_err=0, ver_err=0, lib=storage, cur_id=-1, fc_gn=-1, fc_gen=-1, ch_len=new_buf(int, 8), ch_at=new_buf(int, 64), fl_len=new_buf(int, 8), fl_from=new_buf(int, 8), fl_pool=new_buf(int, 16), fl_n=0, penv=-1, ue=new_buf(int, 16), iq_node=new_buf(int, 8), iq_env=new_buf(int, 8), iq_cls=new_buf(int, 8), iq_nm=new_buf(int, 8), nf_tok=new_buf(int, 8), nf_node=new_buf(int, 8), nf_id=new_buf(int, 8), nf_n=0, pnm=-1, tag=new_txt(), uses_rt=False, ext_mode=False, ext_slot=new_buf(int, 16), gl_name=new_buf(int, 8), gl_size=new_buf(int, 8), gl_n=0, tailb=-1, tailm=-1, retx=-1, iq_n=0, iq_done=0, lis=-1, error_ty=-1, error_out=-1, rescue=-1, rescue_var=-1, rescue_mark=0, pending_v=new_buf(int, 8), pending_ty=new_buf(int, 8), pending_n=0, nv=0, dk=new_buf(int, 64), dv=new_buf(int, 64), dn=0, sealed=new_buf(int, 16), inc_head=new_buf(int, 16), inc_var=new_buf(int, 16), inc_tail=new_buf(int, 16), inc_next=new_buf(int, 16), inc_n=0, pe_head=new_buf(int, 16), pe_next=new_buf(int, 16), pe_cap=new_buf(int, 16), lc=new_buf(int, 8), lb=new_buf(int, 8), nloops=0, ret_ty=0, bad=0, bad_node=-1, bad_copy=False)
+
+# Build once after preparing the flattened AST. Row zero ends a unit chain.
+# Rows follow declaration order (including methods), independent of arena ids.
+# No symbols or types are interned here: the merged walk owns their numbering.
+class UnitLowerIndex:
+    arena: int
+    head: buf<int>
+    rank: buf<int>
+    node: buf<int>
+    parent: buf<int>
+    link: buf<int>
+    count: int
+    globals: buf<int>
+    ng: int
+
+    def add(mut self, tail: &mut buf<int>, u: int, n: int, cls: int) -> void:
+        self.count += 1
+        let r = self.count
+        if r >= len(self.node):
+            self.node = buf_resize(self.node, r * 2)
+            self.parent = buf_resize(self.parent, r * 2)
+            self.link = buf_resize(self.link, r * 2)
+        self.rank[n] = r
+        self.node[r] = n
+        self.parent[r] = cls
+        self.link[r] = 0
+        if tail[u] == 0:
+            self.head[u] = r
+        else:
+            self.link[tail[u]] = r
+        tail[u] = r
+
+# unit maps top-level nodes only. Unowned declarations may still initialize
+# globals in main, but do not contribute storage to any object.
+def index_lower_units(a: &Ast, unit: &buf<int>, units: int) -> UnitLowerIndex:
+    let ix = UnitLowerIndex(arena=int(buf_ptr(a.kind)), head=new_buf(int, units), rank=new_buf(int, a.count), node=new_buf(int, 16), parent=new_buf(int, 16), link=new_buf(int, 16), count=0, globals=new_buf(int, 8), ng=0)
+    let tail = new_buf(int, units)
+    let top = a.child[a.root]
+    while top >= 0:
+        let u = unit[top]
+        let k = a.kind[top]
+        let owned = u >= 0 and u < units
+        if k == int(Nk.Let) and a.pa[top] >= 0:
+            if ix.ng >= len(ix.globals):
+                ix.globals = buf_resize(ix.globals, ix.ng * 2)
+            ix.globals[ix.ng] = top
+            ix.ng += 1
+            if owned:
+                ix.add(&mut tail, u, top, -1)
+        elif owned and k == int(Nk.Fn) and type_param_count(a, top) == 0:
+            ix.add(&mut tail, u, top, -1)
+        elif owned and k == int(Nk.Class) and a.pd[top] != 1 and type_param_count(a, top) == 0:
+            let c = a.child[top]
+            while c >= 0:
+                if a.kind[c] == int(Nk.Fn):
+                    ix.add(&mut tail, u, c, top)
+                c = a.next[c]
+        top = a.next[top]
+    return ix
+
+# Supply the function nodes selected by mark_inline in declaration order
+# (expand classes in member order). Rows excluded by generic lowering have
+# rank zero. Keep the full module's Syms, Typer and original node ids.
+def lower_indexed_unit(t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, facts: &AddrFacts, opt: int, only: int, tag: &str, ix: &UnitLowerIndex, ext: &buf<int>, start: int, end: int) -> Lower:
+    let lw = new_lower()
+    lw.opt = opt
+    lw.tag.put(tag)
+    if only < 0 or only >= len(ix.head) or ix.arena != int(buf_ptr(a.kind)) or len(ix.rank) != a.count or start < 0 or start > end or end > len(ext):
+        lw.unsupported(a.root)
+        return lw
+    let local = ix.head[only]
+    let j = start
+    let last = 0
+    let prev_class = -1
+    let row = -1
+    while local != 0 or j < end:
+        let r = local
+        let other = False
+        if j < end:
+            let n = ext[j]
+            if n < 0 or n >= a.count or a.kind[n] != int(Nk.Fn):
+                lw.unsupported(a.root)
+                return lw
+            let foreign = ix.rank[n]
+            if foreign == 0:
+                j += 1
+                continue
+            if local == 0 or foreign <= local:
+                j += 1
+                r = foreign
+                other = foreign != local
+        if not other:
+            local = ix.link[r]
+        let it = ix.node[r]
+        if r <= last:
+            lw.unsupported(it)
+            return lw
+        last = r
+        if a.kind[it] == int(Nk.Let):
+            let vr = lw.rep(t, g, lw.nd(t, ty, it))
+            if vr < 0 or vr == int(Rp.Void):
+                lw.unsupported(it)
+                return lw
+            let id = lw.global_sym(a, a.pa[it])
+            lw.define_global(id, vr)
+        else:
+            let cls = ix.parent[r]
+            if cls != prev_class:
+                row = -1
+                if cls >= 0:
+                    row = g.find_in_module(a, a.pa[cls], ty.cur)
+                prev_class = cls
+            lw.ext_mode = other
+            lw.prepared_body(t, g, ty, a, it, row, facts, &ix.globals, ix.ng)
+            if lw.bad > 0:
+                return lw
+            lw.keep_current()
+            lw.ext_mode = False
+    let body = new_txt()
+    lw.run_instances(t, g, ty, a, &body)
+    if lw.bad == 0:
+        lw.emit_glue(t, g)
+        lw.optimize_module()
+    return lw

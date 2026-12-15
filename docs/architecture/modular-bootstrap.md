@@ -124,10 +124,10 @@ split flag. The manifest already identifies the units. Count source
 `unit` rows before comparing symbol edges. File counts exclude the
 synthetic functions and the distribution includes two runtimes.
 
-The current driver has 156 source units and seven separate entry functions
-in the split build. With both runtimes the distribution holds 165
-libraries. All 2,964 source-to-source symbol rows matched the filtered
-distribution. In the default build 158 libraries yielded 2,918 such rows.
+The current driver has 160 source units and seven separate entry functions
+in the split build. With both runtimes the distribution holds 169
+libraries. All 3,061 source-to-source symbol rows matched the filtered
+distribution. In the default build 162 libraries yielded 3,010 such rows.
 Both builds restored their own executable with an empty tool search path
 and the split compiler rebuilt the whole-program fixed point.
 
@@ -135,8 +135,8 @@ and the split compiler rebuilt the whole-program fixed point.
 
 The [graph tool](../../coffee/driver/tools/module_graph.md#component-build-plan)
 can print a deterministic schedule with `--build-plan`. On the current
-compiler the 156 source files form 140 import components in 24 batches.
-The split distribution, including both runtimes, yields 136 object
+compiler the 160 source files form 144 import components in 24 batches.
+The split distribution, including both runtimes, yields 139 object
 components in 17 batches. A batch lists independent components given
 the selected edges. The command only prints a plan.
 
@@ -277,8 +277,8 @@ cmp app restored
 Change both target flags to `x86_64-windows` for an x64 PE. A matching
 receipt and verified inputs allow an image hit or recovery of a missing
 executable. When a library changes, regenerate only stale native objects,
-then run PE or Mach-O layout again. Byte-range replay currently applies
-to Linux ELF. The [host test](../../coffee/driver/tools/host-module-checks.sh)
+then run the host linker. With [`--dev-link`](compilation-sessions.md#development-linking),
+a compatible PE edit can patch text and a Mach-O edit can keep its per-unit capacity. The [host test](../../coffee/driver/tools/host-module-checks.sh)
 covers a writable global accessed across units. Mach-O can resolve that
 address directly within the closed image. An undefined data import still
 fails. Producing the host tools themselves needs their platform bridges.

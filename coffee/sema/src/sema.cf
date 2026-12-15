@@ -92,6 +92,7 @@ def param_count(a: &Ast, f: int) -> int:
 # Adds the top-level names of `a` to `g` as module `name`; returns the module id.
 def declare_module(g: &mut Syms, a: &Ast, name: &str) -> int:
     let m = g.add_text(name, int(Sk.Module), 0, -1)
+    let has_parent = False
     g.mod[m] = m
     let it = a.child[a.root]
     while it >= 0:
@@ -104,6 +105,7 @@ def declare_module(g: &mut Syms, a: &Ast, name: &str) -> int:
                 g.kind[ci] = int(Sk.Interface)
             g.info[ci] = ci
             if a.pb[it] >= 0:
+                has_parent = True
                 g.add_tok(a, a.pb[it], int(Sk.Parent), ci, m)
             let f = a.child[it]
             while f >= 0:
@@ -136,7 +138,22 @@ def declare_module(g: &mut Syms, a: &Ast, name: &str) -> int:
                     g.add_tok(a, a.pa[it], int(Sk.Import), 1, m)
                 s = a.next[s]
         it = a.next[it]
+    if has_parent:
+        let scope = scope_of(a, g, m)
+        bind_parents(g, a, m, &scope.loc)
     return m
+
+# Resolve after all local declarations, then refresh at check time in case
+# an imported module was declared later. Aliases carry the class row in info.
+def bind_parents(g: &mut Syms, a: &Ast, m: int, loc: &Syms) -> void:
+    for i in m + 1..g.n:
+        if g.kind[i] == int(Sk.Module):
+            break
+        if g.mod[i] == m and g.kind[i] == int(Sk.Parent):
+            let p = loc.find_tok(a, g.tok[i], 0)
+            g.ty[i] = -1
+            if p >= 0 and loc.kind[p] == int(Sk.Class):
+                g.ty[i] = loc.info[p]
 
 # A name another module can import.
 def exported(kind: int) -> bool:
@@ -986,9 +1003,11 @@ class Checker:
 
     # Copies global row `i` into scope unless the same name is already imported.
     def import_row(mut self, g: &Syms, i: int) -> void:
-        for k in 0..self.loc.n:
-            if self.loc.hash[k] == g.hash[i] and self.loc.size[k] == g.size[i] and self.loc.mod[k] == g.mod[i] and self.loc.kind[k] == g.kind[i]:
+        let k = self.loc.head[g.hash[i] % buckets] - 1
+        while k >= 0:
+            if self.loc.mod[k] == g.mod[i] and self.loc.kind[k] == g.kind[i] and self.loc.info[k] == g.info[i] and self.loc.same_name(k, g, i):
                 return
+            k = self.loc.link[k] - 1
         self.loc.copy_row(g, i)
 
     # Module-level duplicates: two top-level items with one name.
@@ -1022,11 +1041,19 @@ class Checker:
         self.module_with_known(a, g, m, &none)
 
     def module_with_known(mut self, a: &mut Ast, g: &mut Syms, m: int, known: &buf<int>) -> void:
+        self.begin_module(a, g, m)
+        self.check_range(a, g, known, a.child[a.root], -1)
+
+    def begin_module(mut self, a: &mut Ast, g: &mut Syms, m: int) -> void:
         self.cur = m
         self.prelude(a, g, m)
+        bind_parents(g, a, m, &self.loc)
         self.top_duplicates(a)
-        let it = a.child[a.root]
-        while it >= 0:
+
+    # A source can contribute disjoint ranges on either side of an import.
+    # Endpoints are exclusive. Preserve declaration and diagnostic order.
+    def check_range(mut self, a: &mut Ast, g: &mut Syms, known: &buf<int>, it: int, stop: int) -> void:
+        while it != stop:
             let k = a.kind[it]
             if k == int(Nk.Fn):
                 if not checked_header(a, it, known):
@@ -1066,7 +1093,10 @@ def checked_header(a: &Ast, f: int, known: &buf<int>) -> bool:
         p = a.next[p]
     return True
 
+def empty_checker(m: int) -> Checker:
+    return Checker(loc=new_syms(), diags=new_diags(), fn_base=0, loops=0, in_fn=0, ret_void=True, cur=m, seen=new_buf(int, 8), seen_n=0, capture_lo=-1, capture_named=True, cur_class=-1)
+
 def check_with_known(a: &mut Ast, g: &mut Syms, m: int, known: &buf<int>) -> Checker:
-    let c = Checker(loc=new_syms(), diags=new_diags(), fn_base=0, loops=0, in_fn=0, ret_void=True, cur=m, seen=new_buf(int, 8), seen_n=0, capture_lo=-1, capture_named=True, cur_class=-1)
+    let c = empty_checker(m)
     c.module_with_known(a, g, m, known)
     return c

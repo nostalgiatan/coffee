@@ -1,6 +1,7 @@
 # Native Coffee COFF inputs have strong external definitions and one
 # private .rdata symbol (index zero) per object. No archive extraction.
 from pe import *
+from pe_replay import *
 from names import Names, new_names
 from files import read_file
 
@@ -142,6 +143,17 @@ def pe_trace(objects: &buf<Txt>, units: &mut buf<PeSections>, g: &mut PeGlobals,
     return True
 
 def pe_link_objects(objects: &buf<Txt>, libraries: int, machine: int) -> Txt:
+    let spans = new_buf(Col, 0)
+    return pe_link_layout(objects, libraries, machine, &mut spans)
+
+# Driver entry for repeated edits. Takes ownership without copying inputs.
+# A zero-length image indicates link failure as in pe_link_objects.
+def pe_link_replay(take objects: buf<Txt>, libraries: int, machine: int) -> PeReplay:
+    let spans = new_buf(Col, len(objects))
+    let image = pe_link_layout(&objects, libraries, machine, &mut spans)
+    return PeReplay(objects=objects, spans=spans, image=image)
+
+def pe_link_layout(objects: &buf<Txt>, libraries: int, machine: int, spans: &mut buf<Col>) -> Txt:
     if len(objects) == 0 or libraries < 0 or (machine != 0x8664 and machine != 0xaa64):
         return pe_error("invalid native PE inputs")
     let units = new_buf(PeSections, len(objects))
@@ -190,7 +202,13 @@ def pe_link_objects(objects: &buf<Txt>, libraries: int, machine: int) -> Txt:
         units[i].bound = True
     let entry = units[g.owner.b[root]].rva[g.section.b[root]]
     del g
-    return pe_complete(&objects[0], objects, 1, &mut units, entry, fixup, &mut imp, &mut code, &pools)
+    let image = pe_complete(&objects[0], objects, 1, &mut units, entry, fixup, &mut imp, &mut code, &pools)
+    if image.n > 0 and len(spans) == len(objects):
+        let file = rd32(&image, 392 + 20)
+        for i in 0..len(objects):
+            if units[i].bound:
+                spans[i] = pe_record_unit(&objects[i], &units[i], file, arm64)
+    return image
 
 # Accept the driver's newline-terminated --link-objects path list.
 def link_pe_files(paths: &Txt, libraries: int, machine: int) -> Txt:

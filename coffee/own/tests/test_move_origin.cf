@@ -1,0 +1,61 @@
+from own_probe import *
+
+# Count occurrences of the operand name, including its declaration.
+def occurrence(a: &Ast, nth: int) -> int:
+    if nth < 0:
+        return -1
+    let seen = 0
+    for i in 0..a.toks.count:
+        if tok_is(a, i, "x"):
+            seen += 1
+            if seen == nth:
+                return i
+    return -2
+
+def expect_site(body: str, code: int, use_no: int, first: int, count: int) -> int:
+    let src = "def sink(take s: str) -> void:\n    return\ndef run(flag: bool) -> void:\n    let x = \"a\" + \"b\"\n" + body
+    let a = parse(clone src)
+    let g = new_globals()
+    let mod_id = declare_module(&mut g, &a, "t")
+    check(&mut a, &mut g, mod_id)
+    let t = new_tys()
+    declare_types(&mut t, &mut g, &a, mod_id)
+    let ty = check_types(&mut t, &mut g, &mut a, mod_id)
+    let f = check_own(&t, &mut g, &a, &ty)
+    let target = occurrence(&a, use_no)
+    let origin = occurrence(&a, first)
+    if a.err_count == 0 and ty.diags.n == 0 and f.diags.n == count and target >= 0 and origin >= -1:
+        for i in 0..f.diags.n:
+            if f.diags.tok[i] == target and oe_number(f.diags.code[i]) == code and f.diags.origin[i] == origin:
+                return 0
+    say(f"Expected E{code} at {target} from {origin}, total {count}, parse {a.err_count}, type {ty.diags.n}\n{src}")
+    for i in 0..f.diags.n:
+        say(f"E{oe_number(f.diags.code[i])} at {f.diags.tok[i]} from {f.diags.origin[i]}\n")
+    return 1
+
+def main() -> int:
+    let m = 0
+    m += expect_site("    let y = take x\n    sink(x)\n", 300, 3, 2, 1)
+    m += expect_site("    sink(x)\n    del x\n", 300, 3, 2, 1)
+    m += expect_site("    sink(x)\n    sink(x)\n", 302, 2, -1, 1)
+    m += expect_site("    del x\n    del x\n    del x\n", 301, 4, 2, 2)
+    m += expect_site("    let a = take x\n    let b = take x\n    del x\n", 300, 4, 2, 2)
+    m += expect_site("    del x\n    x = \"new\"\n    let y = take x\n    del x\n", 300, 5, 4, 1)
+    m += expect_site("    del x\n    if flag:\n        let x = \"inner\"\n        del x\n    del x\n", 301, 5, 2, 1)
+    m += expect_site("    if flag:\n        del x\n    sink(x)\n", 301, 3, 2, 1)
+    m += expect_site("    if flag:\n        del x\n    else:\n        del x\n    sink(x)\n", 301, 4, -1, 1)
+    m += expect_site("    if flag:\n        let y = take x\n    else:\n        del x\n    sink(x)\n", 300, 4, -1, 1)
+    m += expect_site("    while flag:\n        let y = take x\n    del x\n", 300, 3, 2, 2)
+    m += expect_site("    while flag:\n        del x\n        x = \"again\"\n    del x\n    del x\n", 301, 5, 4, 1)
+    m += expect_site("    if flag:\n        let a = take x\n    else:\n        let b = take x\n    del x\n", 300, 4, -1, 1)
+    m += expect_site("    if flag:\n        del x\n    del x\n    del x\n", 301, 4, -1, 2)
+    m += expect_site("    let y = take x\n    del x\n    del x\n", 301, 4, -1, 2)
+    m += expect_site("    while flag:\n        if flag:\n            del x\n            continue\n        del x\n    del x\n", 301, 4, -1, 3)
+    m += expect_site("    while flag:\n        del x\n        break\n    del x\n", 301, 3, 2, 1)
+    let d = new_odiags()
+    for i in 0..12:
+        d.add_origin(i + 30, int(Oe.UseAfterMove), i)
+    d.add_origin(30, int(Oe.UseAfterMove), 9)
+    if d.n != 12 or d.origin[0] != -1 or d.origin[11] != 11:
+        m += 1
+    return m

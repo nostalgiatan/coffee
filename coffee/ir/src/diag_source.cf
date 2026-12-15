@@ -1,6 +1,7 @@
 from perfscan import *
 from libc import write of c
 
+let diag_json = False
 let diag_source_on = False
 
 # Only the driver knows how to read an imported unit. Keep the entry text
@@ -289,8 +290,12 @@ def diag_original_at(src: &Txt, start: int, end: int, a: &Ast, lo: int, hi: int,
 
 # Without an edit record, retain the original prefix/suffix recovery.
 def put_original_line(out: &mut Txt, src: &Txt, line: int, a: &Ast, lo: int, hi: int, at: int) -> bool:
+    return diag_original_column(out, src, line, a, lo, hi, at, True) > 0
+
+# Share the source lookup and all mapping checks with structured diagnostics.
+def diag_original_column(out: &mut Txt, src: &Txt, line: int, a: &Ast, lo: int, hi: int, at: int, render: bool) -> int:
     if src.n <= 0 or line < 1:
-        return False
+        return 0
     let start = 0
     let ln = 1
     while ln < line and start < src.n:
@@ -298,45 +303,51 @@ def put_original_line(out: &mut Txt, src: &Txt, line: int, a: &Ast, lo: int, hi:
             ln += 1
         start += 1
     if ln != line:
-        return False
+        return 0
     let end = start
     while end < src.n and src.b[end] != 10:
         end += 1
     if end > start and src.b[end - 1] == 13:
         end -= 1
+    let caret = diag_line_caret(src, start, end, a, lo, hi, at)
+    if caret < 0:
+        return 0
+    if render:
+        put_diag_line(out, &src.b, start, end, caret, False)
+    return caret - start + 1
+
+def diag_line_caret(src: &Txt, start: int, end: int, a: &Ast, lo: int, hi: int, at: int) -> int:
     if diag_moves_n > 0:
         let mapped = diag_original_at(src, start, end, a, lo, hi, at)
-        if mapped >= 0:
-            put_diag_line(out, &src.b, start, end, mapped, False)
-            return True
-        if mapped == -1:
-            return False
+        if mapped != -2:
+            return mapped
     if diag_moves_n < 0:
         # A broken table cannot establish a displacement.
         if hi - lo != end - start:
-            return False
+            return -1
         for i in lo..hi:
             if a.bytes[i] != src.b[start + i - lo]:
-                return False
-        put_diag_line(out, &src.b, start, end, start + at - lo, False)
-        return True
+                return -1
+        return start + at - lo
     let prefix = 0
     while lo + prefix < at and start + prefix < end and a.bytes[lo + prefix] == src.b[start + prefix]:
         prefix += 1
     if lo + prefix == at and (at == hi) == (start + prefix == end):
-        put_diag_line(out, &src.b, start, end, start + prefix, False)
-        return True
+        return start + prefix
     let suffix = 0
     while hi - suffix > at and end - suffix > start and a.bytes[hi - suffix - 1] == src.b[end - suffix - 1]:
         suffix += 1
     if hi - suffix == at:
-        put_diag_line(out, &src.b, start, end, end - suffix, False)
-        return True
-    return False
+        return end - suffix
+    return -1
 
 def put_diag_context(out: &mut Txt, a: &Ast, tok: int) -> void:
+    diag_context_column(out, a, tok, True)
+
+# Positive for original byte columns, negative for flattened, zero if unknown.
+def diag_context_column(out: &mut Txt, a: &Ast, tok: int, render: bool) -> int:
     if tok < 0 or tok >= a.toks.count:
-        return
+        return 0
     let line = a.toks.line[tok]
     let sg = dbg_seg_of(line)
     let at = int(a.toks.start[tok])
@@ -344,7 +355,7 @@ def put_diag_context(out: &mut Txt, a: &Ast, tok: int) -> void:
         at = diag_offsets[tok] - 1
     let lo = at - a.toks.col[tok] + 1
     if sg < 0 or lo < 0 or lo > at or at > a.size:
-        return
+        return 0
     let hi = at
     while hi < a.size and a.bytes[hi] != 10:
         hi += 1
@@ -354,9 +365,9 @@ def put_diag_context(out: &mut Txt, a: &Ast, tok: int) -> void:
         at = hi
     let unit = dbg_seg_unit[sg]
     let ln = dbg_seg_src[sg] + line - 1 - dbg_seg_line[sg]
+    let column = 0
     if unit == 0:
-        if put_original_line(out, &diag_entry, ln, a, lo, hi, at):
-            return
+        column = diag_original_column(out, &diag_entry, ln, a, lo, hi, at, render)
     else:
         if unit != diag_unit:
             let path = new_txt()
@@ -364,8 +375,11 @@ def put_diag_context(out: &mut Txt, a: &Ast, tok: int) -> void:
             let reader = diag_read
             diag_import = reader(&path)
             diag_unit = unit
-        if put_original_line(out, &diag_import, ln, a, lo, hi, at):
-            return
+        column = diag_original_column(out, &diag_import, ln, a, lo, hi, at, render)
+    if column > 0:
+        return column
+    if not render:
+        return -(at - lo + 1)
     # Widen just the excerpt, including one byte beyond each clipping limit.
     let left = lo
     let right = hi
@@ -377,6 +391,7 @@ def put_diag_context(out: &mut Txt, a: &Ast, tok: int) -> void:
     for i in left..right:
         window[i - left] = a.bytes[i]
     put_diag_window(out, &window, 0, right - left, at - left, True, at - lo + 1)
+    return -(at - lo + 1)
 
 def diagnostic_report(a: &Ast, tok: int, indent: &str, message: &str, suffix: &str) -> Txt:
     let out = diagnostic_text(a, tok, indent, message)
@@ -396,6 +411,147 @@ def say_diagnostic(a: &Ast, tok: int, indent: &str, message: str, suffix: &str) 
 
 def report_parse_errors(a: &Ast) -> void:
     for k in 0..a.err_count:
-        if k >= 20:
+        if not diag_json and k >= 20:
             break
+        if diag_json:
+            emit_finding(a, a.err_tok[k], "parse", a.err_code[k], "", "", -1)
+            continue
         say_diagnostic(a, a.err_tok[k], "  ", f"parse error {a.err_code[k]}", "\n")
+
+# A Unix path can contain arbitrary bytes. Keep complete UTF-8 scalars and
+# replace each invalid byte separately, as Tea does for its JSON test logs.
+def diag_utf8_width(text: &Txt, pos: int) -> int:
+    let lead = text.b[pos]
+    if lead < 0xc2 or lead > 0xf4:
+        return 0
+    let width = 2
+    if lead >= 0xf0:
+        width = 4
+    elif lead >= 0xe0:
+        width = 3
+    if pos + width > text.n:
+        return 0
+    for i in 1..width:
+        if text.b[pos + i] < 0x80 or text.b[pos + i] > 0xbf:
+            return 0
+    let second = text.b[pos + 1]
+    # Reject overlong forms, surrogates and values above U+10FFFF.
+    if (lead == 0xe0 and second < 0xa0) or (lead == 0xed and second >= 0xa0):
+        return 0
+    if (lead == 0xf0 and second < 0x90) or (lead == 0xf4 and second >= 0x90):
+        return 0
+    return width
+
+# Escape before converting to str: raw paths may contain control bytes.
+def put_diag_quote(out: &mut Txt, text: &Txt) -> void:
+    out.put_byte('"')
+    let i = 0
+    while i < text.n:
+        let c = text.b[i]
+        if c >= 128:
+            let width = diag_utf8_width(text, i)
+            if width == 0:
+                out.put("\\ufffd")
+            else:
+                for j in 0..width:
+                    out.put_byte(text.b[i + j])
+                i += width - 1
+        elif c == '"' or c == '\\':
+            out.put_byte('\\')
+            out.put_byte(c)
+        elif c == 10:
+            out.put("\\n")
+        elif c == 13:
+            out.put("\\r")
+        elif c == 9:
+            out.put("\\t")
+        elif c < 32 or c == 127:
+            out.put("\\u00")
+            if c < 16:
+                out.put_byte('0')
+            out.put_hex(c)
+        else:
+            out.put_byte(c)
+        i += 1
+    out.put_byte('"')
+
+def put_diag_string(out: &mut Txt, value: &str) -> void:
+    let text = new_txt()
+    text.put(value)
+    put_diag_quote(out, &text)
+
+def put_diag_position(out: &mut Txt, a: &Ast, tok: int) -> void:
+    let path = new_txt()
+    let line = 0
+    let column = 0
+    let flat = False
+    if tok >= 0 and tok < a.toks.count:
+        line = a.toks.line[tok]
+        column = a.toks.col[tok]
+        let sg = dbg_seg_of(line)
+        if sg >= 0:
+            put_unit_name(&mut path, dbg_seg_unit[sg])
+            line = dbg_seg_src[sg] + line - 1 - dbg_seg_line[sg]
+            let mapped = diag_context_column(out, a, tok, False)
+            if mapped > 0:
+                column = mapped
+            else:
+                flat = True
+                if mapped < 0:
+                    column = -mapped
+    out.put("\"file\":")
+    put_diag_quote(out, &path)
+    out.put(",\"line\":")
+    out.put_int(line)
+    out.put(",\"column\":")
+    out.put_int(column)
+    if flat:
+        out.put(",\"flattened\":true")
+
+# Keep diagnostics independent of the host's cstr adapter. Help is sliced
+# before quoting, and the final record already contains only JSON-safe bytes.
+def diag_span_str(text: &Txt, lo: int, hi: int) -> str:
+    if hi <= lo:
+        return ""
+    let s = str_alloc(hi - lo)
+    for i in lo..hi:
+        str_put(s, i - lo, text.b[i])
+    return s
+
+def diag_finding_json(a: &Ast, tok: int, category: &str, code: int, expected: &str, actual: &str, origin: int) -> str:
+    let label = new_txt()
+    label.put(category)
+    let message = f"{category} finding E{code}"
+    if label.is("scope"):
+        message = f"scope error E{code}"
+    elif label.is("parse"):
+        message = f"parse error {code}"
+    let help = new_txt()
+    put_diag_help(&mut help, &message)
+    let out = new_txt()
+    out.put("{")
+    put_diag_position(&mut out, a, tok)
+    out.put(",\"category\":")
+    put_diag_quote(&mut out, &label)
+    out.put(",\"code\":")
+    out.put_int(code)
+    out.put(",\"message\":")
+    put_diag_string(&mut out, &message)
+    out.put(",\"help\":")
+    put_diag_string(&mut out, &diag_span_str(&help, len("  help: "), help.n - 1))
+    out.put(",\"expected\":")
+    put_diag_string(&mut out, expected)
+    out.put(",\"actual\":")
+    put_diag_string(&mut out, actual)
+    out.put(",\"origin\":")
+    if origin < 0 or origin >= a.toks.count:
+        out.put("null")
+    else:
+        out.put("{")
+        put_diag_position(&mut out, a, origin)
+        out.put("}")
+    out.put("}\n")
+    return diag_span_str(&out, 0, out.n)
+
+def emit_finding(a: &Ast, tok: int, category: &str, code: int, expected: &str, actual: &str, origin: int) -> void:
+    say(diag_finding_json(a, tok, category, code, expected, actual, origin))

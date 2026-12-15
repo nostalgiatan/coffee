@@ -63,6 +63,16 @@ CF
         fi
         "$compiler" split.cf "${flags[@]}" "$@" --function-units --modules units --time -o direct.exe > build.log 2>&1 || { cat build.log; exit 1; }
         grep -F 'function units: 2 split' build.log
+        "$compiler" split.cf "${flags[@]}" "$@" --function-units --modules dev --dev-link --time -o dev.exe > dev.log 2>&1 || { cat dev.log; exit 1; }
+        "$compiler" --link-modules dev "${flags[@]}" "$@" --incremental dev-slots --dev-link --time -o saved.exe > dev-slots.log 2>&1 || { cat dev-slots.log; exit 1; }
+        cmp dev.exe saved.exe
+        if [[ $value == 39 ]]; then
+            for log in dev.log dev-slots.log; do
+                grep -E 'replayed PE text layout|reused Mach-O text capacities' "$log"
+            done
+            "$compiler" split.cf "${flags[@]}" "$@" --function-units --modules fresh --dev-link -o fresh.exe
+            cmp fresh.exe dev.exe
+        fi
     done
     grep -F '1 compiled, 2 reused' build.log
     mkdir dist
@@ -71,6 +81,10 @@ CF
     "$compiler" --link-modules dist "${flags[@]}" "$@" -o relinked.exe
     cmp direct.exe relinked.exe
     if [[ $# == 0 ]]; then
+        check_image dev.exe
+        rc=0
+        ./dev.exe || rc=$?
+        test "$rc" = 42
         check_image relinked.exe
         rc=0
         ./relinked.exe || rc=$?

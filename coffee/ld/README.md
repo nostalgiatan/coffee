@@ -6,6 +6,15 @@ sets the target architecture. The linker reads [ELF objects](../ir/src/elf.cf)
 and indexed `ar` archives. It can also produce dynamically linked Linux
 executables when `coffee2` needs a dynamic link and `--no-cc` is set or `cc` is missing.
 
+## Development layouts
+
+The [driver option `--dev-link`](../../docs/architecture/compilation-sessions.md#development-linking)
+enables 128-byte size classes for static x86-64 ELF functions, same-layout
+PE text replay and per-unit Mach-O text reservations. [ELF rows](src/relink.cf)
+and [host receipts](../driver/src/host_layout.cf) belong to a local cache.
+A failed proof discards the private edit and invokes the full linker.
+The standalone `cfld` command keeps its compact layout.
+
 ## Windows shared libraries
 
 Use `coffee2 input.cf --target=x86_64-windows --shared -o api.dll` or

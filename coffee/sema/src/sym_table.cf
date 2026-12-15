@@ -199,18 +199,25 @@ class Syms:
             k = k + 1
         return -1
 
-    # The Class row named like row `i` (a Parent row); -1 when there is none.
+    def same_name(self, i: int, other: &Syms, j: int) -> bool:
+        if self.hash[i] != other.hash[j] or self.size[i] != other.size[j]:
+            return False
+        for b in 0..self.size[i]:
+            if self.pool[self.off[i] + b] != other.pool[other.off[j] + b]:
+                return False
+        return True
+
+    # Parent.info identifies the child. Parent.ty holds the resolved global
+    # class row, or -1 when the parent is not visible in the declaring scope.
     def find_class_row(self, i: int) -> int:
-        let k = 0
-        while k < self.n:
-            if self.kind[k] == int(Sk.Class) and self.hash[k] == self.hash[i] and self.size[k] == self.size[i]:
-                let same = True
-                for b in 0..self.size[k]:
-                    if self.pool[self.off[k] + b] != self.pool[self.off[i] + b]:
-                        same = False
-                if same:
-                    return k
-            k = k + 1
+        if self.tok[i] >= 0:
+            return self.ty[i]
+        # Synthetic layout tables built with add_text have no AST or imports.
+        let k = self.head[self.hash[i] % buckets] - 1
+        while k >= 0:
+            if self.kind[k] == int(Sk.Class) and self.mod[k] == self.mod[i] and self.same_name(k, &self, i):
+                return k
+            k = self.link[k] - 1
         return -1
 
     # Drops every row from `mark` up.

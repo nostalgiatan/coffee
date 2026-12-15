@@ -1,0 +1,212 @@
+# Source spellings for E100. Keep the structural dump in type_ref.show unchanged.
+from type_ref import *
+
+# Only an edit covering the declaration name proves that a source symbol
+# was renamed. A user can legally declare e.g. __cfm123_str.
+def diag_decl_edit(a: &Ast, tok: int, edits: &buf<int>, n: int) -> int:
+    if tok < 0 or tok >= a.toks.count or n < 0 or n > len(edits) or n % 3 != 0:
+        return -1
+    let lo = 0
+    let hi = n // 3
+    while lo < hi:
+        let mid = (lo + hi) // 2
+        if edits[mid * 3] < a.toks.start[tok]:
+            lo = mid + 1
+        else:
+            hi = mid
+    let i = lo * 3
+    if i < n and edits[i] == a.toks.start[tok] and edits[i + 1] == a.toks.end[tok]:
+        return edits[i + 2]
+    return 0
+
+# The flattened AST has lost import aliases. Qualify a rewritten name
+# with its defining file instead of conflating unrelated Box declarations.
+def diag_type_row(o: &mut Out, g: &Syms, a: &Ast, row: int, edits: &buf<int>, n: int, units: &buf<int>, size: int) -> bool:
+    if row < 0 or row >= g.n:
+        return False
+    if g.kind[row] != int(Sk.Class) and g.kind[row] != int(Sk.Enum) and g.kind[row] != int(Sk.Interface):
+        return False
+    let lo = g.off[row]
+    let hi = lo + g.size[row]
+    if lo >= hi or g.pool[lo] == '$':
+        return False
+    if hi - lo >= 4 and g.pool[lo] == '_' and g.pool[lo + 1] == '_' and g.pool[lo + 2] == 'c' and g.pool[lo + 3] == 'f':
+        let tok = g.tok[row]
+        let original = diag_decl_edit(a, tok, edits, n)
+        if tok >= 0 and original < 0:
+            return False
+        if tok < 0 or original > 0:
+            if hi - lo < 8 or g.pool[lo + 4] != 'm':
+                return False
+            lo += 5
+            while lo < hi and g.pool[lo] == '_':
+                lo += 1
+            let start = lo
+            let unit = 0
+            while lo < hi and g.pool[lo] >= '0' and g.pool[lo] <= '9':
+                if unit > 214748364:
+                    return False
+                unit = unit * 10 + g.pool[lo] - '0'
+                lo += 1
+            if lo == start or lo >= hi or g.pool[lo] != '_':
+                return False
+            lo += 1
+            if lo >= hi or g.pool[lo] == '$':
+                return False
+            if original > 0:
+                if hi - lo != original or unit <= 0 or size < 0 or size > len(units):
+                    return False
+                let first = 0
+                let found = False
+                for i in 0..size:
+                    if units[i] == 10:
+                        if unit == 0:
+                            if first == i:
+                                return False
+                            for j in first..i:
+                                o.put_byte(units[j])
+                            o.put("::")
+                            found = True
+                            break
+                        first = i + 1
+                        unit -= 1
+                if not found:
+                    return False
+    for i in lo..hi:
+        o.put_byte(g.pool[i])
+    return True
+
+# Param ids are shared across declarations. Recover the spelling only
+# when declarations agree on the name at this position and bound.
+def diag_type_param(o: &mut Out, g: &Syms, a: &Ast, slot: int, bound: int) -> bool:
+    let name = -1
+    for n in 0..a.count:
+        if a.kind[n] != int(Nk.Fn) and a.kind[n] != int(Nk.Class):
+            continue
+        let p = a.child[n]
+        let i = 0
+        while p >= 0 and a.kind[p] == int(Nk.TypeParam):
+            if i == slot:
+                let b = a.pa[p]
+                if (b < 0 and bound == 0) or (b >= 0 and bound > 0 and g.find_tok(a, b, 0) == bound - 1):
+                    if name >= 0 and not same_tok(a, name, a.tok[p]):
+                        return False
+                    name = a.tok[p]
+                break
+            i += 1
+            p = a.next[p]
+    if name < 0:
+        return False
+    let start = a.toks.start[name]
+    if a.toks.end[name] - start >= 4 and a.byte_at(start) == '_' and a.byte_at(start + 1) == '_' and a.byte_at(start + 2) == 'c' and a.byte_at(start + 3) == 'f':
+        return False
+    for j in start..a.toks.end[name]:
+        o.put_byte(a.byte_at(j))
+    return True
+
+# A bad child invalidates the entire spelling. Bound both nesting and
+# expansion, since a compact interned type can reference a subtree twice.
+def diag_put_type(o: &mut Out, t: &Tys, g: &Syms, a: &Ast, id: int, depth: int, edits: &buf<int>, n: int, units: &buf<int>, size: int) -> bool:
+    if id <= 0 or id >= t.n or depth >= 64 or o.n >= 8192:
+        return False
+    let k = t.kind[id]
+    let x = t.a[id]
+    let y = t.b[id]
+    if k == int(Ty.Int):
+        if x == 8 and y == 1:
+            o.put("int")
+        elif x == 1 or x == 2 or x == 4 or x == 8:
+            if y == 1:
+                o.put("i")
+            else:
+                o.put("u")
+            o.put_int(x * 8)
+        elif x > 0:
+            show(o, t, g, id)
+        else:
+            return False
+    elif k == int(Ty.Float):
+        if x == 8:
+            o.put("float")
+        elif x == 4:
+            o.put("f32")
+        elif x > 0:
+            show(o, t, g, id)
+        else:
+            return False
+    elif k == int(Ty.Void) or k == int(Ty.Bool) or k == int(Ty.Str) or k == int(Ty.Object):
+        show(o, t, g, id)
+    elif k == int(Ty.Param):
+        return diag_type_param(o, g, a, x, y)
+    elif k == int(Ty.Ref):
+        if y == 1:
+            o.put("&mut ")
+        else:
+            o.put("&")
+        return diag_put_type(o, t, g, a, x, depth + 1, edits, n, units, size)
+    elif k == int(Ty.Buf):
+        o.put("buf")
+        if x == -1:
+            return True
+        o.put("<")
+        if not diag_put_type(o, t, g, a, x, depth + 1, edits, n, units, size):
+            return False
+        o.put(">")
+    elif k == int(Ty.Slice) or k == int(Ty.Array):
+        o.put("[")
+        if not diag_put_type(o, t, g, a, x, depth + 1, edits, n, units, size):
+            return False
+        if k == int(Ty.Array):
+            if y < 0:
+                return False
+            o.put("; ")
+            o.put_int(y)
+        o.put("]")
+    elif k == int(Ty.Named) or k == int(Ty.Tuple) or k == int(Ty.Fn):
+        let count = t.count_of(id)
+        let start = t.args_n_of(id)
+        if start < 0 or count < 0 or count > t.args_n - start:
+            return False
+        if k == int(Ty.Named):
+            if not diag_type_row(o, g, a, x, edits, n, units, size):
+                return False
+            if count == 0:
+                return True
+            o.put("<")
+        elif k == int(Ty.Fn):
+            o.put("def(")
+        else:
+            o.put("(")
+        for i in 0..count:
+            if i > 0:
+                o.put(", ")
+            if t.marked(id, i):
+                o.put("take ")
+            if not diag_put_type(o, t, g, a, t.arg(id, i), depth + 1, edits, n, units, size):
+                return False
+        if k == int(Ty.Named):
+            o.put(">")
+        elif k == int(Ty.Tuple):
+            o.put(")")
+        else:
+            o.put(") -> ")
+            if not diag_put_type(o, t, g, a, t.c[id], depth + 1, edits, n, units, size):
+                return False
+            if t.effect[id] > 0:
+                o.put(" raises ")
+                return diag_type_row(o, g, a, t.effect[id] - 1, edits, n, units, size)
+    else:
+        return False
+    return True
+
+def diag_type_name_mapped(t: &Tys, g: &Syms, a: &Ast, id: int, edits: &buf<int>, n: int, units: &buf<int>, size: int) -> str:
+    let o = new_out()
+    if not diag_put_type(&mut o, t, g, a, id, 0, edits, n, units, size) or o.n > 8192:
+        return ""
+    let s = str_alloc(o.n)
+    for i in 0..o.n:
+        str_put(s, i, o.b[i])
+    return s
+
+def diag_type_name(t: &Tys, g: &Syms, a: &Ast, id: int) -> str:
+    return diag_type_name_mapped(t, g, a, id, &g.pool, 0, &g.pool, 0)

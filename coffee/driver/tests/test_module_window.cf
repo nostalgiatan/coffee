@@ -1,0 +1,104 @@
+from cstr import *
+from files import *
+from flat import *
+from drive import *
+from incr_parse import *
+
+def window_fragment(fl: &mut Flat, source: str) -> void:
+    let text = txt_of(&source)
+    fl.enter(fl.begin_unit(&txt_of("source")))
+    fl.copy_lines(&text, 0, text.n)
+    fl.modules.sources.put_all(&cache_digest(&text))
+
+def compare_window(a: &Ast, b: &Ast) -> int:
+    if a.count != b.count or a.root != b.root or a.pos != b.pos or a.err_count != b.err_count or a.size != b.size or a.toks.count != b.toks.count:
+        say(f"nodes {a.count}/{b.count}, pos {a.pos}/{b.pos}, errors {a.err_count}/{b.err_count}, bytes {a.size}/{b.size}, tokens {a.toks.count}/{b.toks.count}\n")
+        return 1
+    if a.half != b.half or a.with_as != b.with_as or a.in_async != b.in_async or a.depth != b.depth or len(a.scan_bytes) != len(b.scan_bytes) or len(a.gaps) != len(b.gaps) or len(a.frame_symbols) != len(b.frame_symbols):
+        say("parser state mismatch\n")
+        return 1
+    for i in 0..a.count:
+        if a.kind[i] != b.kind[i] or a.tok[i] != b.tok[i] or a.end[i] != b.end[i] or a.child[i] != b.child[i] or a.next[i] != b.next[i] or a.pa[i] != b.pa[i] or a.pb[i] != b.pb[i] or a.pc[i] != b.pc[i] or a.pd[i] != b.pd[i]:
+            say(f"row {i} kind {a.kind[i]}: tokens {a.tok[i]}/{b.tok[i]}..{a.end[i]}/{b.end[i]}, links {a.child[i]}/{b.child[i]} {a.next[i]}/{b.next[i]}, payload {a.pa[i]}/{b.pa[i]} {a.pb[i]}/{b.pb[i]} {a.pc[i]}/{b.pc[i]} {a.pd[i]}/{b.pd[i]}\n")
+            return 1
+    for i in 0..a.err_count:
+        if a.err_tok[i] != b.err_tok[i] or a.err_code[i] != b.err_code[i]:
+            say(f"diagnostic {i}: token {a.err_tok[i]}/{b.err_tok[i]}, code {a.err_code[i]}/{b.err_code[i]}\n")
+            return 1
+    for q in 0..a.toks.count:
+        if a.toks.kind[q] != b.toks.kind[q] or a.toks.start[q] != b.toks.start[q] or a.toks.end[q] != b.toks.end[q] or a.toks.line[q] != b.toks.line[q] or a.toks.col[q] != b.toks.col[q]:
+            say(f"token mismatch at {q}\n")
+            return 1
+    for i in 0..a.size:
+        if a.bytes[i] != b.bytes[i]:
+            say(f"byte mismatch at {i}\n")
+            return 1
+    return 0
+
+# Independent fragment parses provide a reference for cursor isolation,
+# diagnostic relocation and links after discarding a partial declaration.
+def isolated_window(fl: &Flat) -> Ast:
+    let offsets = new_buf(int, fl.nseg + 1)
+    let starts = new_buf(int, fl.nseg + 1)
+    let a = module_arena(fl, &mut offsets, &mut starts, 0)
+    a.root = a.add(int(Nk.Program), 0)
+    let last = -1
+    for s in 0..fl.nseg:
+        let input = &fl.parts[s]
+        let part = packed_ast(&input.text.b, input.text.n, clone input.tokens)
+        part.parse_program()
+        last = add_module_tree(&mut a, &part, last, starts[s], starts[s + 1] - starts[s], offsets[s])
+    a.pos = starts[fl.nseg]
+    a.fin(a.root)
+    return a
+
+def check_window(mode: int) -> int:
+    let fl = new_flat()
+    fl.parts = new_buf(ModuleSource, 1)
+    let text = ""
+    for i in 0..64:
+        text += "{c + 1}"
+    window_fragment(&mut fl, "def render(c: int) -> str: return f\"" + text + "\"\n")
+    window_fragment(&mut fl, "# gap\n")
+    let middle = "def prior() -> int: return 7\n"
+    if mode == 3:
+        middle += "def embedded() -> str: return f\"{1 + 3}\"\n"
+    if mode == 0:
+        middle += "def next_value() -> int: return 3\n"
+    elif mode == 1:
+        middle += "def broken() -> int:\n    let = 2\n    return 0\n"
+    else:
+        let nested = "1"
+        for i in 0..max_depth() + 1:
+            nested = "(" + nested + ")"
+        middle += "def deep() -> int: return " + nested + "\n"
+    if mode == 4:
+        middle += "def later() -> str: return f\"{4 + 5}\"\n"
+    window_fragment(&mut fl, middle)
+    window_fragment(&mut fl, "def after() -> str: return f\"{2 + 3}\"\n")
+    window_fragment(&mut fl, "def final() -> int: return 9\n")
+    let scope = new_module_scope()
+    resolve_modules(&mut fl, &mut scope)
+    let ref = isolated_window(&fl)
+    if fl.errs != 0 or (ref.err_count == 0) != (mode == 0) or ref.toks.count <= ref.pos + 64:
+        return 2
+    if mode >= 2 and ref.err_code[0] != int(Ec.TooDeep):
+        return 3
+    for i in 0..2:
+        let cache = new_suite_cache()
+        let got = parse_suites(&fl, new_tokens(), &mut cache, &new_txt(), False)
+        if compare_window(&ref, &got) != 0:
+            return 4
+        got.bytes[0] = u8(0)
+        got.toks.kind[0] = u8(int(Tk.Error))
+        got.toks.start[got.pos + 1] = u32(0)
+        got.child[got.root] = -1
+    return 0
+
+def main() -> int:
+    for mode in 0..5:
+        let rc = check_window(mode)
+        if rc != 0:
+            say(f"window mode={mode} check={rc}\n")
+            return rc
+    return 0

@@ -1,0 +1,65 @@
+from verify import *
+
+def empty_vn(f: &Fun, cap: int) -> bool:
+    if f.vn_n != 0 or len(f.vn) != cap:
+        return False
+    for k in 0..cap:
+        if f.vn[k] != 0:
+            return False
+    return True
+
+def main() -> int:
+    let r = int(Rp.I64)
+    let f = new_fun("collision", r)
+    if not empty_vn(&f, 64):
+        return 1
+    # hmix reduces the payload modulo 1000003. Force a single probe
+    # chain across five growths, including instruction zero.
+    let grows = 0
+    let moved = 0
+    for k in 0..513:
+        let cap = len(f.vn)
+        if f.cint(r, k * 1000003) != k:
+            return 2
+        if len(f.vn) != cap:
+            if len(f.vn) != cap * 2 or k * 2 != cap:
+                return 3
+            grows += 1
+            moved += k
+            for j in 0..k + 1:
+                if f.cint(r, j * 1000003) != j:
+                    return 4
+    if grows != 5 or moved != 992 or f.ni != 513 or f.vn_n != 513:
+        return 5
+    f.reset_vn()
+    if not empty_vn(&f, 2048) or f.cint(r, 0) != 513:
+        return 6
+    # Sparse table shrinks on reset. Reuse the small table repeatedly.
+    let name = new_txt()
+    name.put("blocks")
+    for k in 0..100:
+        f.reset(&name, r)
+        if not empty_vn(&f, 64) or f.cint(r, k) != 0 or f.cint(r, k) != 0:
+            return 7
+    let entry = f.new_block()
+    let exit = f.new_block()
+    f.set_block(entry)
+    let x = f.param(entry, r, -1)
+    let one = f.cint(r, 1)
+    let a = f.bin(int(Op.Add), x, one)
+    f.br(exit)
+    f.set_block(exit)
+    let b = f.bin(int(Op.Add), x, one)
+    # Equal expressions from different blocks must stay distinct after growth.
+    for k in 0..128:
+        f.cint(r, k)
+    if a == b or f.bin(int(Op.Add), x, one) != b:
+        return 8
+    f.ret_v(b)
+    f.set_block(entry)
+    if f.bin(int(Op.Add), x, one) != a:
+        return 9
+    let errors = verify(&f)
+    if errors.n != 0:
+        return 10
+    return 0

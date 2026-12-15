@@ -2,6 +2,7 @@
 from lower import *
 from fmtrt import *
 from diag_source import *
+from type_display import *
 from stage_time import *
 from libc import system, fflush, access of c
 
@@ -190,6 +191,12 @@ def first_error(src: str) -> int:
         return oe_number(fl.diags.code[0])
     return 0 - 1
 
+def report_bad_copy(a: &Ast, node: int) -> void:
+    if diag_json:
+        emit_finding(a, a.tok[node], "type", 104, "", "", -1)
+    else:
+        say_diagnostic(a, a.tok[node], "", "type finding E104", "\n")
+
 # A program through the front end: its tree and types, ready to be lowered; `ok` is false when
 # the front end refused it (it has said why).
 class Prep:
@@ -215,25 +222,55 @@ def prepare_ast(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms) -> Prep:
     let addr = new_addr_facts()
     let none = new_buf(int, 0)
     let fl = check_module_own(t, g, &a, &ty, &none, &none, &mut addr, True)
-    let ok = front_ok(&a, &sc, &ty, &fl)
+    let ok = front_ok(&a, &sc, &ty, &fl, t, g)
     object_stage("own")
     return Prep(a=a, ty=ty, ok=ok, addr=addr)
 
 # Use the same diagnostics for complete and incrementally checked trees.
-def front_ok(a: &Ast, sc: &Checker, ty: &Typer, fl: &Flow) -> bool:
+def front_ok(a: &Ast, sc: &Checker, ty: &Typer, fl: &Flow, t: &Tys, g: &Syms) -> bool:
     let ok = True
     if sc.diags.errors() > 0 or ty.diags.n > 0 or a.err_count > 0 or fl.diags.n > 0:
-        say(f"front end: {sc.diags.errors()} scope errors, {ty.diags.n} type findings, {fl.diags.n} ownership findings, {a.err_count} parse errors\n")
+        if not diag_json:
+            say(f"front end: {sc.diags.errors()} scope errors, {ty.diags.n} type findings, {fl.diags.n} ownership findings, {a.err_count} parse errors\n")
         report_parse_errors(a)
         for k in 0..sc.diags.n:
-            if k < 20 and not sc_is_warning(sc.diags.code[k]):
-                say_diagnostic(a, sc.diags.tok[k], "  ", f"scope error E{sc_number(sc.diags.code[k])}", "\n")
+            if sc_is_warning(sc.diags.code[k]):
+                continue
+            let code = sc_number(sc.diags.code[k])
+            if diag_json:
+                emit_finding(a, sc.diags.tok[k], "scope", code, "", "", -1)
+            elif k < 20:
+                say_diagnostic(a, sc.diags.tok[k], "  ", f"scope error E{code}", "\n")
         for k in 0..ty.diags.n:
-            if k < 20:
-                say_diagnostic(a, ty.diags.tok[k], "  ", f"type finding E{te_number(ty.diags.code[k])}", "\n")
+            if k >= 20 and not diag_json:
+                break
+            let code = te_number(ty.diags.code[k])
+            let expected = ""
+            let actual = ""
+            if code == 100 and (diag_source_on or diag_json):
+                expected = diag_type_name_mapped(t, g, a, ty.diags.want[k], &diag_moves, diag_moves_n, &dbg_units.b, dbg_units.n)
+                actual = diag_type_name_mapped(t, g, a, ty.diags.found[k], &diag_moves, diag_moves_n, &dbg_units.b, dbg_units.n)
+                if expected == actual:
+                    expected = ""
+                    actual = ""
+            if diag_json:
+                emit_finding(a, ty.diags.tok[k], "type", code, &expected, &actual, -1)
+            else:
+                say_diagnostic(a, ty.diags.tok[k], "  ", f"type finding E{code}", "\n")
+                if len(expected) > 0 and len(actual) > 0:
+                    say(f"  note: expected {expected}, found {actual}\n")
         for k in 0..fl.diags.n:
-            if k < 20:
-                say_diagnostic(a, fl.diags.tok[k], "  ", f"ownership finding E{oe_number(fl.diags.code[k])}", "\n")
+            let code = oe_number(fl.diags.code[k])
+            let origin = fl.diags.origin[k]
+            if diag_json:
+                emit_finding(a, fl.diags.tok[k], "ownership", code, "", "", origin)
+            elif k < 20:
+                say_diagnostic(a, fl.diags.tok[k], "  ", f"ownership finding E{code}", "\n")
+                if diag_source_on and origin >= 0:
+                    if code == 301:
+                        say_diagnostic(a, origin, "  ", "note: value released here", "\n")
+                    else:
+                        say_diagnostic(a, origin, "  ", "note: value moved here", "\n")
         fflush(0)
         ok = False
     return ok
@@ -288,7 +325,7 @@ def lower_prepared(p: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, only: int,
     lw.run_instances(t, g, &mut p.ty, &p.a, &body)
     if lw.bad > 0:
         if lw.bad_copy:
-            say_diagnostic(&p.a, p.a.tok[lw.bad_node], "", "type finding E104", "\n")
+            report_bad_copy(&p.a, lw.bad_node)
         else:
             report_unsupported(&p.a, lw.bad_node)
         return lw

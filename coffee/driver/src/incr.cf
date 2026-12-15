@@ -713,17 +713,30 @@ def mark_inline(a: &Ast, kk: &Keys, u: int, ext: &mut buf<int>) -> void:
                 c = a.next[c]
 
 # Builds the object of unit `u` into `dir`. False when the unit has findings.
-def compile_unit(prep: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, u: int, unit: &buf<int>, dir: &Txt, kk: &Keys, modular: bool) -> bool:
+def compile_unit(prep: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, u: int, index: &UnitLowerIndex, dir: &Txt, kk: &Keys, modular: bool) -> bool:
     # the names the compiler makes end in the object's own name, so objects built at different
     # times (and numbers of files) never define the same symbol
     let tag = txt_of("_u_")
     tag.put_all(&kk.names[u])
     let ts = txt_str(&tag)
-    let ext: buf<int> = new_buf(int, prep.a.count + 1)
-    mark_inline(&prep.a, kk, u, &mut ext)
+    let ext = new_col()
+    for j in kk.ext_at[u]..kk.ext_at[u + 1]:
+        let x = kk.ext_nodes[j]
+        if prep.a.kind[x] == int(Nk.Fn):
+            ext.push(x)
+        else:
+            let c = prep.a.child[x]
+            while c >= 0:
+                if small_fn(&prep.a, c):
+                    ext.push(c)
+                c = prep.a.next[c]
     let t0 = unit_clock()
-    let lw = lower_prepared(prep, t, g, opt, u, unit, &ts, &ext)
+    let lw = lower_indexed_unit(t, g, &mut prep.ty, &prep.a, &prep.addr, opt, u, &ts, index, &ext.b, 0, ext.n)
     if lw.bad > 0:
+        if lw.bad_copy:
+            report_bad_copy(&prep.a, lw.bad_node)
+        else:
+            report_unsupported(&prep.a, lw.bad_node)
         return False
     let t1 = unit_clock()
     if modular:
@@ -772,12 +785,13 @@ def online_cpus() -> int:
     return total
 
 # Builds the program in `fl` into `dir`, linking `out`. Returns 0 when it worked.
-def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: int, static_link: bool, auto_static: bool, debug: bool, allow_reuse: bool, suites: &mut SuiteCache, modular: bool, function_units: bool) -> int:
+def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, jobs: int, static_link: bool, auto_static: bool, debug: bool, allow_reuse: bool, suites: &mut SuiteCache, modular: bool, function_units: bool, take prev: Txt, scope: &ModuleScope) -> int:
     if not ensure_cache_directory(dir):
         say(f"incremental: cannot create directory '{txt_str(dir)}'\n")
         return 1
     if a0.err_count > 0:
-        say(f"front end: {a0.err_count} parse errors\n")
+        if not diag_json:
+            say(f"front end: {a0.err_count} parse errors\n")
         report_parse_errors(&a0)
         return 1
     phase("incr setup")
@@ -817,9 +831,6 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
                 for j in u * 33..u * 33 + 33:
                     bodies.b[j] = fl.view.bodies.b[j]
     phase("hashes")
-    let prev = new_txt()
-    if allow_reuse:
-        prev = read_record(&cache_path(dir, &txt_of("ownership"), ""))
     let kk = unit_keys(fl, &a0, spans, &ch, opt, &cfc, &bodies, &mut plan, &mut prev)
     let all = new_hash()
     all.add_txt(&kk.text)
@@ -836,7 +847,7 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     # Unit names are sanitized, but a newline in the directory would break
     # the one-to-one mapping to the first n lines of plain.
     let verified = new_buf(Txt, 0)
-    if cached_link and allow_reuse and not debug and find_in(dir, 0, dir.n, "\n") < 0:
+    if cached_link and allow_reuse and not repairing and not debug and find_in(dir, 0, dir.n, "\n") < 0:
         let layout = cache_path(dir, &txt_of("build"), ".relink")
         if not out.same(&layout) and access(txt_str(out), 1) == 0 and access(txt_str(&layout), 4) == 0:
             verified = new_buf(Txt, n)
@@ -874,7 +885,9 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
             if source >= fl.nunit:
                 source = 0
             if fl.view.live[source] == 0:
-                return -3
+                request_body(fl, source)
+                if repair_count == 0:
+                    return -3
     let compiled = ntodo
     let reused = n - ntodo
     let objs = new_txt()
@@ -891,8 +904,12 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         top = a0.next[top]
     let t = new_tys()
     let g = new_globals()
-    let prep = prepare_incremental(a0, cfc, &mut t, &mut g, &mut plan, dir, &bodies, &kk, &todo, ntodo, &prev, suites)
+    let prep = prepare_incremental(a0, cfc, &mut t, &mut g, &mut plan, dir, &bodies, &kk, &todo, ntodo, &prev, suites, fl, scope, &unit)
     if plan.reparse:
+        for i in 0..plan.need.n:
+            request_body(fl, plan.need.b[i])
+        if repair_count > 0:
+            return -4
         return -3
     if plan.retry:
         return -2
@@ -908,13 +925,14 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         publish_view(fl, &suites.ranges, &bodies, plan.shape)
     phase("front end")
     if ntodo > 0 or not have_state:
+        let index = index_lower_units(&prep.a, &unit, n)
         let workers = jobs
         if workers > ntodo:
             workers = ntodo
         if workers <= 1:
             for i in 0..ntodo:
                 let u = todo[i]
-                if not compile_unit(&mut prep, &mut t, &mut g, opt, u, &unit, dir, &kk, modular):
+                if not compile_unit(&mut prep, &mut t, &mut g, opt, u, &index, dir, &kk, modular):
                     return 1
             if modular:
                 phase("units")
@@ -950,7 +968,7 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
                     while i < ntodo and ok:
                         if owner[i] == w:
                             let u = todo[i]
-                            ok = compile_unit(&mut prep, &mut t, &mut g, opt, u, &unit, dir, &kk, modular)
+                            ok = compile_unit(&mut prep, &mut t, &mut g, opt, u, &index, dir, &kk, modular)
                         i = i + 1
                     fflush(0)
                     if ok:
@@ -1029,18 +1047,25 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     if not modular:
         let extra = fl.static_objs()
         plain.put_all(&extra)
-    # Validate even if the layout later fails. An omitted body may now be
-    # required: -2 restarts with a full tree and eager key_current checks.
+    # Collect all stale objects in one pass. Their code is not proof of
+    # ownership. Reopen just those sources and verify eagerly on retry.
     let chunk = new_buf(u8, 65537)
+    let damaged = False
     for u in 0..len(verified):
         let slot = -1
         if session_active and u < 256:
             slot = 320 + u
         if verified[u].n == 32 and not digest_slot(&txt_str(&cache_path(dir, &kk.names[u], ".o")), &mut chunk, slot).same(&verified[u]):
-            if t_on:
-                say(f"incremental: object verification failed after compiling {compiled}, retrying\n")
-            return -2
-    say(f"incremental: {compiled} compiled, {reused} reused\n")
+            damaged = True
+            request_body(fl, u)
+    if damaged:
+        if t_on:
+            say(f"incremental: object verification failed after compiling {compiled}, retrying\n")
+        if fl.view.frozen:
+            return -3
+        return -4
+    if not diag_json:
+        say(f"incremental: {compiled} compiled, {reused} reused\n")
     fflush(0)
     let flags = new_txt()
     fl.link_flags(&mut flags)
@@ -1065,7 +1090,7 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
                     k += 1
             if k != len(objects) or start != plain.n:
                 return 1
-            let image = host_unit_image(&objects, unit_imports(&fl.libs, fl.needs_host))
+            let image = host_unit_image(&objects, unit_imports(&fl.libs, fl.needs_host), dir, out, &fl.modules.context)
             rc = write_unit_image(out, &image)
             if rc == 0 and fl.modules.context.n > 0:
                 record_artifact(&mut unit_probes, &path, &cache_digest(&index))

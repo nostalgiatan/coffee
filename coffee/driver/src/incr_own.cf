@@ -3,6 +3,7 @@
 from cache_bytes import *
 from exe import *
 from drive import *
+from module_repair import *
 
 # Only the order of declarations is stable across these builds. The node
 # numbers below always refer to the new tree and never go on disk.
@@ -15,8 +16,10 @@ class OwnPlan:
     literals: buf<int>
     # Direct item references share the checked ownership record.
     references: Txt
+    need: Col
     retry: bool
     reparse: bool
+    pinned: bool
 
     def note(mut self, a: &Ast, f: int, u: int) -> void:
         if a.kind[f] != int(Nk.Fn) or a.pc[f] < 0 or a.pa[f] < 0 or type_param_count(a, f) != 0:
@@ -81,34 +84,78 @@ class OwnPlan:
         for i in 0..self.nodes.n:
             if prev.b[first + i * 25] == 0:
                 terminal[self.nodes.b[i]] = 1
+        # The queue can only grow by nonterminal functions. Intern exactly
+        # those possible source names, including generics and nested defs.
+        let sources = new_col()
+        for i in 0..roots.n:
+            touched[roots.b[i]] = 1
+            sources.push(a.pa[roots.b[i]])
+        for f in 0..a.count:
+            if a.kind[f] == int(Nk.Fn) and a.pc[f] >= 0 and a.pa[f] >= 0 and terminal[f] == 0 and touched[f] == 0:
+                sources.push(a.pa[f])
         let cap = 16
-        while cap < a.toks.count:
+        while cap < sources.n * 2:
             cap *= 2
+        let names = new_buf(int, cap)
+        let lengths = new_buf(int, 32 * 32)
+        for i in 0..sources.n:
+            let name = sources.b[i]
+            let lo = a.toks.start[name]
+            let size = a.toks.end[name] - lo
+            if size > 0:
+                let bucket = item_bucket(a, lo, size)
+                lengths[bucket] = lengths[bucket] | (1 << (size & 31))
+            let slot = ident_hash(a, name) & (cap - 1)
+            while names[slot] != 0 and not same_tok(a, name, names[slot] - 1):
+                slot = (slot + 1) & (cap - 1)
+            names[slot] = name + 1
+
         let head = new_buf(int, cap)
-        let ids = new_col()
         let users = new_col()
         let links = new_col()
         for f in 0..a.count:
-            if a.kind[f] != int(Nk.Fn) or a.pc[f] < 0 or a.pa[f] < 0:
+            if a.kind[f] != int(Nk.Fn) or a.pc[f] < 0 or a.pa[f] < 0 or touched[f] != 0:
                 continue
-            let w = new_walk()
-            walk_tokens(&mut w, a, a.tok[f], a.end[f], &self.literals)
-            for j in 0..w.n:
-                let q = w.ids[j]
-                let slot = ident_hash(a, q) & (cap - 1)
-                ids.push(q)
-                users.push(f)
-                links.push(head[slot])
-                head[slot] = users.n
-        for i in 0..roots.n:
-            touched[roots.b[i]] = 1
+            # Match walk_tokens' identifier streams without computing a digest.
+            for q in a.tok[f]..a.end[f]:
+                let start = q
+                let stop = q + 1
+                if a.toks.kind[q] == int(Tk.FStr) and len(self.literals) > 0:
+                    let lit = self.literals[literal_slot(a, &self.literals, q)] - 1
+                    if lit < 0:
+                        continue
+                    start = a.pa[lit]
+                    stop = a.pb[lit]
+                elif a.toks.kind[q] != int(Tk.Ident):
+                    continue
+                for tok in start..stop:
+                    if a.toks.kind[tok] != int(Tk.Ident):
+                        continue
+                    let lo = a.toks.start[tok]
+                    let size = a.toks.end[tok] - lo
+                    if size > 0 and (lengths[item_bucket(a, lo, size)] & (1 << (size & 31))) == 0:
+                        continue
+                    let slot = ident_hash(a, tok) & (cap - 1)
+                    while names[slot] != 0 and not same_tok(a, tok, names[slot] - 1):
+                        slot = (slot + 1) & (cap - 1)
+                    # All uses in f are contiguous. Keep one edge per name.
+                    if names[slot] == 0 or (head[slot] != 0 and users.b[head[slot] - 1] == f):
+                        continue
+                    users.push(f)
+                    links.push(head[slot])
+                    head[slot] = users.n
         let at = 0
         while at < roots.n:
             let name = a.pa[roots.b[at]]
-            let j = head[ident_hash(a, name) & (cap - 1)] - 1
+            let slot = ident_hash(a, name) & (cap - 1)
+            while not same_tok(a, name, names[slot] - 1):
+                slot = (slot + 1) & (cap - 1)
+            let j = head[slot] - 1
+            # Homonyms share an exact spelling. Expand it just once.
+            head[slot] = 0
             while j >= 0:
                 let f = users.b[j]
-                if touched[f] == 0 and same_tok(a, name, ids.b[j]):
+                if touched[f] == 0:
                     touched[f] = 1
                     if terminal[f] == 0:
                         roots.push(f)
@@ -149,24 +196,124 @@ def own_plan(context: &Txt, units: &Txt, cfc: &str) -> OwnPlan:
     h.add_txt(context)
     h.add_txt(units)
     h.add_txt(&txt_of(cfc))
-    return OwnPlan(shape=h, paths=copy_txt(units), pieces=new_buf(int, 0), nodes=new_col(), units=new_col(), literals=new_buf(int, 0), references=new_txt(), retry=False, reparse=False)
+    return OwnPlan(shape=h, paths=copy_txt(units), pieces=new_buf(int, 0), nodes=new_col(), units=new_col(), literals=new_buf(int, 0), references=new_txt(), need=new_col(), retry=False, reparse=False, pinned=False)
 
-def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: &mut OwnPlan, dir: &Txt, bodies: &Txt, kk: &Keys, todo: &buf<int>, ntodo: int, prev: &Txt, suites: &SuiteCache) -> Prep:
+# Open the physical reverse-import closure before loan inference. Keeping
+# a projected peer of a cycle fixed at its old mask can hide a narrowing:
+# the solver needs the least fixed point, not just any stable mask. Import
+# edges include wildcard imports, method receivers and generic wrappers.
+# Split entry functions share source zero. Only the next, spelling-level
+# pass over complete bodies decides which functions to recheck.
+def reopen_callers(plan: &mut OwnPlan, fl: &Flat, uses: &ModuleRows, roots: &Col) -> void:
+    let n = fl.nunit
+    let head = new_buf(int, n)
+    let link = new_buf(int, uses.n)
+    for j in 0..uses.n:
+        let dest = uses.target[j]
+        if dest >= 0 and dest < n:
+            link[j] = head[dest]
+            head[dest] = j + 1
+    let active = new_buf(u8, n)
+    let queue = new_col()
+    let j = 0
+    for i in 0..plan.nodes.n:
+        if j < roots.n and plan.nodes.b[i] == roots.b[j]:
+            j += 1
+            let u = plan.units.b[i]
+            if u >= n:
+                u = 0
+            if active[u] == 0:
+                active[u] = 1
+                queue.push(u)
+    if j != roots.n or uses.n == 0:
+        plan.reparse = True
+        return
+    # Offline builds can keep consumers sealed if the new summaries
+    # match. Never fix an inaccessible peer of a cycle at its old value.
+    let inputs = new_buf(u8, 0)
+    if fl.view.frozen:
+        inputs = new_buf(u8, n)
+        for i in 0..queue.n:
+            inputs[queue.b[i]] = 1
+        let more = True
+        while more:
+            more = False
+            for i in 0..uses.n:
+                let dep = uses.target[i]
+                let src = uses.owner[i]
+                if src >= 0 and src < n and dep >= 0 and dep < n and inputs[src] != 0 and inputs[dep] == 0:
+                    inputs[dep] = 1
+                    more = True
+    j = 0
+    while j < queue.n:
+        let u = queue.b[j]
+        if fl.view.live[u] == 0:
+            if fl.view.frozen and inputs[u] == 0:
+                plan.pinned = True
+            else:
+                plan.need.push(u)
+                plan.reparse = True
+        let edge = head[u]
+        while edge != 0:
+            let caller = uses.owner[edge - 1]
+            if caller >= 0 and caller < n and active[caller] == 0:
+                active[caller] = 1
+                queue.push(caller)
+            edge = link[edge - 1]
+        j += 1
+
+# Groups declarations in source order, including repeated segments of
+# one owner. A shared prelude resolves imports before any local body runs.
+class SemanticRanges:
+    first: Col
+    stop: Col
+    active: Col
+
+def semantic_ranges(a: &Ast, units: &buf<int>, known: &buf<int>, count: int) -> SemanticRanges:
+    let work = SemanticRanges(first=new_col(), stop=new_col(), active=new_col())
+    let owners = new_buf(u8, count)
+    let checked = 0
+    let seen = 0
+    let it = a.child[a.root]
+    while it >= 0:
+        let u = units[it]
+        work.first.push(it)
+        let check_body = 0
+        while it >= 0 and units[it] == u:
+            if a.kind[it] != int(Nk.Import) and (a.kind[it] != int(Nk.Fn) or not checked_header(a, it, known)):
+                check_body = 1
+            it = a.next[it]
+        work.stop.push(it)
+        work.active.push(check_body)
+        if u >= count:
+            u = 0
+        if owners[u] == 0:
+            seen += 1
+            owners[u] = 1
+        if check_body != 0 and owners[u] == 1:
+            checked += 1
+            owners[u] = 2
+    if t_on:
+        say(f"semantics: {checked} source scopes checked, {seen - checked} declarations only\n")
+    return work
+
+def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: &mut OwnPlan, dir: &Txt, bodies: &Txt, kk: &Keys, todo: &buf<int>, ntodo: int, prev: &Txt, suites: &SuiteCache, fl: &Flat, scope: &ModuleScope, unit: &buf<int>) -> Prep:
     let path = cache_path(dir, &txt_of("ownership"), "")
     let known = new_buf(int, 0)
     let masks = new_buf(int, 0)
-    let pinned = False
+    let changed = new_buf(int, len(todo))
     if prev.n > 0 and ntodo < bodies.n // 33:
-        let changed = new_buf(int, len(todo))
         let roots = new_col()
         if plan.matches(&a, prev, bodies, &mut changed, &mut roots):
-            # Projected bodies hide caller edges. Recheck every changed
-            # unit against the last checked summaries and require exactly
-            # the same return origins before trusting the other callers.
-            pinned = suites.restored > 0 and roots.n > 0
-            let touched = new_buf(u8, 0)
-            if not pinned:
-                touched = plan.callers(&a, &mut roots, prev, 32 + bodies.n)
+            if suites.restored > 0 and roots.n > 0:
+                if fl.view.local:
+                    reopen_callers(plan, fl, &session_prefix[0].scope.uses, &roots)
+                else:
+                    reopen_callers(plan, fl, &scope.uses, &roots)
+                if plan.reparse:
+                    let pending = new_typer(&a, g, 0)
+                    return Prep(a=a, ty=pending, ok=False, addr=new_addr_facts())
+            let touched = plan.callers(&a, &mut roots, prev, 32 + bodies.n)
             # Even unchanged bodies need local types when generating code.
             # Only known entries consume a mask. Use the other slots to mark
             # inline bodies until the decision for each function is made.
@@ -177,11 +324,19 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
             known = new_buf(int, a.count + 1)
             for i in 0..plan.nodes.n:
                 let f = plan.nodes.b[i]
-                if changed[plan.units.b[i]] == 0 and (pinned or touched[f] == 0) and masks[f] == 0:
+                if changed[plan.units.b[i]] == 0 and touched[f] == 0 and masks[f] == 0:
                     masks[f] = rd64(prev, 32 + bodies.n + i * 25 + 1)
                     known[f] = 1
                     a.pc[f] = -1
-    if plan.reparse or not suites.approved(&known):
+    if repair_count > 0 or plan.reparse or not suites.approved(&known):
+        if len(known) > 0:
+            let missing = new_buf(u8, a.count)
+            for i in 0..suites.omitted.n:
+                missing[suites.omitted.b[i]] = 1
+            for i in 0..plan.nodes.n:
+                let f = plan.nodes.b[i]
+                if missing[f] != 0 and known[f] == 0:
+                    plan.need.push(plan.units.b[i])
         plan.reparse = True
         let blank = new_typer(&a, g, 0)
         return Prep(a=a, ty=blank, ok=False, addr=new_addr_facts())
@@ -190,11 +345,20 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
     if len(cfc) > 0:
         declare_user_cfc(t, g, cfc, "user.cfc")
     let m = declare_module(g, &a, "t")
-    let sc = check_with_known(&mut a, g, m, &known)
+    # Keep physical ownership independent of optional split object IDs.
+    # Declarations and global initializers remain ordered program inputs.
+    let work = semantic_ranges(&a, unit, &known, fl.nunit)
+    let sc = empty_checker(m)
+    sc.begin_module(&mut a, g, m)
+    for i in 0..work.first.n:
+        if work.active.b[i] != 0:
+            sc.check_range(&mut a, g, &known, work.first.b[i], work.stop.b[i])
     declare_types(t, g, &a, m)
     let ty = new_typer(&a, g, m)
     if len(known) > 0 and sc.diags.errors() == 0:
-        ty.module_with_known(t, g, &mut a, &known)
+        ty.begin_module(t, g, &mut a, &known)
+        for i in 0..work.first.n:
+            ty.check_range(t, g, &mut a, &known, work.first.b[i], work.stop.b[i])
     else:
         ty.module(t, g, &mut a)
     let addr = new_addr_facts()
@@ -203,6 +367,9 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
         let f = plan.nodes.b[i]
         if f < len(known):
             let p = 32 + bodies.n + i * 25
+            if plan.pinned and own_result(&flow, f) != rd64(prev, p + 1):
+                plan.reparse = True
+                return Prep(a=a, ty=ty, ok=False, addr=addr)
             # The carrier bit also authorized stopping at a checked caller
             # or omitting a changed function from the initial roots.
             if (known[f] == 1 and not own_restored(&flow, f)) or own_carrier(&flow, f) != (prev.b[p] == 1) or own_result(&flow, f) < -1:
@@ -210,14 +377,7 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
                 return Prep(a=a, ty=ty, ok=False, addr=addr)
     if t_on:
         say(f"ownership: {flow.own_checked} checked, {flow.own_reused} reused, {flow.own_inferred} inferred\n")
-    let ok = front_ok(&a, &sc, &ty, &flow)
-    if ok and pinned:
-        for i in 0..plan.nodes.n:
-            let f = plan.nodes.b[i]
-            let p = 32 + bodies.n + i * 25
-            if own_carrier(&flow, f) != (prev.b[p] == 1) or own_result(&flow, f) != rd64(prev, p + 1):
-                plan.reparse = True
-                return Prep(a=a, ty=ty, ok=False, addr=addr)
+    let ok = front_ok(&a, &sc, &ty, &flow, t, g)
     if ok:
         plan.publish(&a, &flow, &path, bodies, prev, &known)
     return Prep(a=a, ty=ty, ok=ok, addr=addr)

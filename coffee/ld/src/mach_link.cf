@@ -468,6 +468,27 @@ def mach_finish_mode(o: &Obj, a: &Asm, arm: bool, flags: int, closed_unit: bool)
 # Match link_macho_files in input order, including the intersection of
 # section flags. Every slot must contain a complete Coffee MH_OBJECT.
 def mach_merge_units(objects: &buf<Txt>, arm: bool) -> Txt:
+    let compact = new_buf(int, 0)
+    return mach_merge_slots(objects, arm, &compact)
+
+# Keep the returned capacities in input order for link_mach_dev_units.
+# Limit slack per unit so a damaged plan cannot request arbitrary padding.
+def mach_dev_slots(objects: &buf<Txt>, arm: bool, slack: int) -> buf<int>:
+    if slack < 0 or slack > 4096:
+        return new_buf(int, 0)
+    let slots = new_buf(int, len(objects))
+    for i in 0..len(objects):
+        if not mach_layout(&objects[i], arm):
+            return new_buf(int, 0)
+        slots[i] = align_to(rd64(&objects[i], 144) + slack, 16)
+    return slots
+
+# An empty plan is the compact partial link. A dev plan pads each unit
+# *after* validation, including the last, keeping stub and pool bases
+# stable for fixed section topology and import count.
+def mach_merge_slots(objects: &buf<Txt>, arm: bool, slots: &buf<int>) -> Txt:
+    if len(slots) != 0 and len(slots) != len(objects):
+        return new_txt()
     if len(objects) == 0:
         say("macho: expected at least one object\n")
         return new_txt()
@@ -481,6 +502,14 @@ def mach_merge_units(objects: &buf<Txt>, arm: bool) -> Txt:
         if not mach_add_ordered(&objects[i], arm, &mut o, &mut a, &mut seen, True, &mut order):
             say(f"macho: invalid or unsupported object at index {i}\n")
             return new_txt()
+        if len(slots) != 0:
+            let size = rd64(&objects[i], 144)
+            let cap = slots[i]
+            if cap < size or cap > align_to(size + 4096, 16) or cap % 16 != 0:
+                return new_txt()
+            if a.c.n > 0x7fffffff - (cap - size):
+                return new_txt()
+            put_zeros(&mut a.c, cap - size)
         flags = flags & rd32(&objects[i], 168)
     return mach_finish_units(&mut o, &mut a, arm, flags, &mut order)
 

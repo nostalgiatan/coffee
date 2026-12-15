@@ -53,12 +53,114 @@ def literal_section(l: &Linker, first: int, base: int, n: int) -> int:
                 return 0
     return size
 
+# DAT1 is deliberately limited to the first input and the start of the
+# RW segment. A following aligned input owns the boundary after this slot.
+# Check raw extents too: pool GC may have shortened sections in the Linker.
+def data_symbol(l: &Linker, n: int) -> int:
+    let sh = rd64(&l.blob, 40)
+    let size = l.sc_size.b[8]
+    let src = l.sc_off.b[8]
+    let cap = align_to(size, 8)
+    if size <= 0 or l.sc_type.b[8] != 1 or l.sc_flags.b[8] != 3 or l.sc_align.b[8] != 8 or src % 8 != 0:
+        return -1
+    if not ld_span(src, cap, sh) or src + cap != l.sc_off.b[3] or size != rd64(&l.blob, sh + 8 * 64 + 32):
+        return -1
+    let sym = l.sc_off.b[5]
+    let length = l.sc_size.b[5]
+    if l.sc_type.b[5] != 2 or l.sc_flags.b[5] != 0 or not ld_span(sym, length, sh) or sym < src + cap:
+        return -1
+    for s in 2..n:
+        if s == 8 or s == 5:
+            continue
+        let off = l.sc_off.b[s]
+        let sz = rd64(&l.blob, sh + s * 64 + 32)
+        if not ld_span(off, sz, sh) or (sz > 0 and ((off < src + cap and off + sz > src) or (off < sym + length and off + sz > sym))):
+            return -1
+    for k in size..cap:
+        if l.blob.b[src + k] != 0:
+            return -1
+    let found = -1
+    for y in 0..(length // 24):
+        let e = sym + 24 * y
+        if rd16(&l.blob, e + 6) == 8:
+            if found >= 0 or l.blob.b[e + 4] != 17 or l.y_bind.b[y] != 1 or rd64(&l.blob, e + 8) != 0 or rd64(&l.blob, e + 16) != size:
+                return -1
+            found = y
+    return found
+
+def record_data(l: &Linker, n: int, plan: &mut Txt) -> void:
+    let g = l.sg_off.n - 1
+    let tail = l.in_sec0.b[1] + 8
+    let size = l.sc_size.b[8]
+    let cap = align_to(size, 8)
+    if size <= 0 or tail >= l.sc_type.n or l.sg_flags.b[g] != 6 or l.sc_goff.b[8] != 0 or l.sg_fsz.b[g] <= cap:
+        return
+    if l.sc_grp.b[tail] != g_data() or l.sc_align.b[tail] != 8 or l.sc_goff.b[tail] != cap or l.sc_size.b[tail] <= 0:
+        return
+    for s in 9..tail:
+        if l.sc_grp.b[s] == g_data():
+            return
+    let y = data_symbol(l, n)
+    if y < 0 or not l.gc_on:
+        return
+    # A live direct reference prevents zero-filled replacements from
+    # disappearing in collect_pools. Static x86 relocations use addresses.
+    for r in 0..l.r_sec.n:
+        let s = l.r_sec.b[r]
+        if s >= 9 and s < n - 1 and s % 2 == 1 and l.live[s] != 0 and l.r_sym.b[r] == y and l.r_type.b[r] == 2:
+            put32(plan, 0x31544144)
+            put32(plan, 0)
+            put32(plan, size)
+            put32(plan, cap)
+            return
+
+def data_destination(exe: &ReplayImage, size: int) -> int:
+    let ph = replay_u16(exe, 56)
+    if size <= 0 or (ph != 3 and ph != 4):
+        return -1
+    let h = 64 + 56 * (ph - 2)
+    let lower = replay_u64(exe, 96)
+    if ph == 4:
+        let ro = replay_u64(exe, 128)
+        let length = replay_u64(exe, 152)
+        if replay_u64(exe, 120) != 0x400000001 or ro < lower or not ld_span(ro, length, exe.n):
+            return -1
+        lower = ro + length
+    let dst = replay_u64(exe, h + 8)
+    let bytes = replay_u64(exe, h + 32)
+    if replay_u64(exe, h) != 0x600000001 or dst < lower or dst % 8 != 0 or not ld_span(dst, bytes, exe.n) or bytes <= align_to(size, 8):
+        return -1
+    return dst
+
+# As for text, the caller must verify the entire reconstructed object
+# before publishing the private image and updated receipt.
+def replay_data(l: &Linker, plan: &mut Txt, tag: int, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
+    let prev = rd32(plan, tag + 8)
+    let dst = data_destination(exe, prev)
+    let cap = align_to(prev, 8)
+    let size = l.sc_size.b[8]
+    let y = data_symbol(l, l.sc_type.n)
+    if dst < 0 or y < 0 or align_to(size, 8) != cap:
+        return False
+    if size == prev:
+        return True
+    for i in prev..cap:
+        if int(exe.b[dst + i]) != 0:
+            return False
+    swap_text(obj, exe, l.sc_off.b[8], dst, 0, cap, span)
+    wr64(obj, rd64(obj, 40) + 8 * 64 + 32, prev)
+    wr64(obj, l.sc_off.b[5] + y * 24 + 16, prev)
+    wr32(plan, tag + 8, size)
+    return True
+
 # ends holds the blob end after each add_file, before synthetic inputs.
 # The .cf_gc1 writer puts code between the ELF header and .rodata,
 # followed by all data and metadata. Save the text limit and the actual
 # post-GC file position of each function (zero if dead). In the first
 # PT_LOAD, file offset == RVA even after packing.
 def record_layout(l: &Linker, ends: &Col, plan: &mut Txt) -> bool:
+    if (l.slot_sections > 0) != (dev_link_slots and ld_arch == 0):
+        return False
     if l.errs != 0 or l.sg_fsz.n == 0 or l.syms or l.dyn_on or l.pools.n != ends.n or l.blob.n > 4294967295 or l.sg_fsz.b[0] > 4294967295:
         return False
     let base = 0
@@ -72,6 +174,15 @@ def record_layout(l: &Linker, ends: &Col, plan: &mut Txt) -> bool:
         if not relink_sections(l, first, base, ends.b[i], limit, n):
             return False
         let count = (n - 10) // 2
+        if i == 0 and ends.n > 1 and ld_arch == 0 and l.slot_sections == 0:
+            record_data(l, n, plan)
+        if l.slot_sections > 0:
+            # Versioned prefix with an impossible legacy text limit.
+            put32(plan, 0x31544c53)  # SLT1
+            put32(plan, 0)
+            put32(plan, count)
+            for j in 0..count:
+                put32(plan, l.sc_size.b[first + 9 + 2 * j])
         put32(plan, ends.b[i] - base)
         put32(plan, limit)
         let header = plan.n
@@ -270,7 +381,7 @@ def check_literals(l: &mut Linker, plan: &Txt, at: int, table: int, direct: bool
 # in the old input's certified intervals can be touched. The caller
 # then checks the reconstructed *entire* old object, including all headers,
 # symbols, RELAs, relocation sites, data, padding and even discarded code.
-def replay_object(plan: &mut Txt, saved: int, at: int, count: int, limit: int, cursor: &mut ReplayCursor, text_end: int, table: int, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
+def replay_object(plan: &mut Txt, tag: int, saved: int, at: int, count: int, limit: int, cursor: &mut ReplayCursor, text_end: int, table: int, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
     if limit < 64 or obj.n < limit or obj.n > len(obj.b) or obj.b[0] != 127 or rd16(obj, 60) != 10 + count * 2:
         return False
     # The ELF reader needs the header and metadata, never instruction
@@ -311,6 +422,8 @@ def replay_object(plan: &mut Txt, saved: int, at: int, count: int, limit: int, c
     if l.errs != 0 or l.pools.n != 1 or l.sc_off.b[2] != limit:
         return False
     if not relink_sections(&l, 0, 0, obj.n, limit, l.sc_type.n):
+        return False
+    if tag >= 0 and not replay_data(&l, plan, tag, obj, exe, span):
         return False
     if table != 0:
         if literal_section(&l, 0, 0, l.sc_type.n) != rd32(plan, table) or not check_literals(&mut l, plan, at, table, tail != limit, obj):
@@ -427,10 +540,19 @@ def begin_replay(plan: &Txt, start: int, n: int, exe: &ReplayImage, cursor: &mut
     cursor.last = replay_u64(exe, 96)
     return cursor.prev >= 176 and cursor.last >= cursor.prev and cursor.last <= exe.n
 
-def replay_row(plan: &mut Txt, cursor: &mut ReplayCursor, changed: bool, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
+def replay_standard_row(plan: &mut Txt, cursor: &mut ReplayCursor, changed: bool, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
     let at = cursor.at
     if not ld_span(at, 12, plan.n):
         return False
+    let tag = -1
+    if ld_arch == 0 and not dev_link_slots and rd32(plan, at) == 0x31544144 and rd32(plan, at + 4) == 0:
+        if cursor.prev != 64 + 56 * replay_u16(exe, 56) or not ld_span(at, 28, plan.n):
+            return False
+        let prev = rd32(plan, at + 8)
+        if align_to(prev, 8) != rd32(plan, at + 12) or data_destination(exe, prev) < 0:
+            return False
+        tag = at
+        at += 16
     let size = rd32(plan, at)
     let limit = rd32(plan, at + 4)
     let saved = rd16(plan, at + 10)
@@ -467,7 +589,7 @@ def replay_row(plan: &mut Txt, cursor: &mut ReplayCursor, changed: bool, obj: &m
             return False
     let text_end = replay_u64(exe, 96)
     if changed:
-        if size != obj.n or not replay_object(plan, saved, at, count, limit, cursor, text_end, table, obj, exe, span):
+        if size != obj.n or not replay_object(plan, tag, saved, at, count, limit, cursor, text_end, table, obj, exe, span):
             return False
     else:
         for j in 0..count:
@@ -498,3 +620,151 @@ def replay_layout_span(plan: &Txt, start: int, n: int, changed: int, obj: &mut T
 def replay_layout(plan: &Txt, start: int, n: int, changed: int, obj: &mut Txt, exe: &mut ReplayImage) -> bool:
     let span = ReplaySpan(lo=0, hi=0)
     return replay_layout_span(plan, start, n, changed, obj, exe, &mut span)
+
+# Dev receipts wrap the ordinary row. Validate entire slots even for rows
+# without edits, so a later row cannot write into another function's slack.
+def replay_row(plan: &mut Txt, cursor: &mut ReplayCursor, changed: bool, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
+    if not dev_link_slots or ld_arch != 0:
+        return replay_standard_row(plan, cursor, changed, obj, exe, span)
+    let start = cursor.at
+    if not ld_span(start, 12, plan.n) or rd32(plan, start) != 0x31544c53 or rd32(plan, start + 4) != 0:
+        return False
+    let count = rd32(plan, start + 8)
+    let sizes = start + 12
+    let row = sizes + count * 4
+    if count > 32762 or not ld_span(row, 12 + count * 4, plan.n) or (rd16(plan, row + 8) & 32767) != count:
+        return False
+    let file_end = 64
+    let watermark = cursor.prev
+    let text_end = replay_u64(exe, 96)
+    for j in 0..count:
+        let size = rd32(plan, sizes + j * 4)
+        let dst = rd32(plan, row + 12 + j * 4)
+        file_end += align_to(size, 16)
+        if dst != 0:
+            let cap = dev_slot_size(size)
+            if size == 0 or dst < watermark or not ld_span(dst, cap, text_end):
+                return False
+            watermark = dst + cap
+    if file_end != rd32(plan, row + 4):
+        return False
+    cursor.at = row
+    if changed:
+        if not replay_slot_edit(plan, cursor, sizes, count, obj, exe, span):
+            return False
+    elif not replay_standard_row(plan, cursor, False, obj, exe, span):
+        return False
+    cursor.prev = watermark
+    return True
+
+# Restore the old ELF coordinates before the ordinary swaps. Only the
+# canonical writer's aligned text, section offsets and STT_FUNC sizes
+# vary. Keep RELAs and their inline bytes intact for the driver's exact
+# old-object digest. No publication is allowed before that comparison.
+def replay_slot_edit(plan: &mut Txt, cursor: &mut ReplayCursor, sizes: int, count: int, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
+    let row = cursor.at
+    let size = rd32(plan, row)
+    let limit = rd32(plan, row + 4)
+    let n = 10 + 2 * count
+    if obj.n < 64 or obj.n > len(obj.b) or obj.n > 4294967295 or rd16(obj, 60) != n:
+        return False
+    if rd64(obj, 40) < 64 or rd64(obj, 40) != obj.n - 64 * n:
+        return False
+    let l = new_linker()
+    l.quiet = True
+    l.blob = copy_txt(obj)
+    l.add_object(0, &txt_of("slot"))
+    if l.errs != 0 or l.pools.n != 1:
+        return False
+    let tail = l.sc_off.b[2]
+    let delta = tail - limit
+    if size + delta != obj.n or not relink_sections(&l, 0, 0, obj.n, tail, n):
+        return False
+    let sh = rd64(obj, 40)
+    let sym = l.sc_off.b[5]
+    let sym_end = sym + l.sc_size.b[5]
+    # Only the symbol table may cover the st_size words we normalize.
+    if sym_end > sh or l.sc_type.b[5] != 2 or l.sc_flags.b[5] != 0:
+        return False
+    for s in 2..n:
+        let off = l.sc_off.b[s]
+        let length = l.sc_size.b[s]
+        if not ld_span(off, length, sh) or (s != 5 and off < sym_end and off + length > sym):
+            return False
+    let symbols = new_buf(int, count)
+    for y in 0..l.y_sec.n:
+        let s = l.y_sec.b[y]
+        if s >= 9 and s < n - 1 and s % 2 == 1:
+            let j = (s - 9) // 2
+            if symbols[j] != 0 or l.y_type.b[y] != 2 or l.y_val.b[y] != 0 or l.y_size.b[y] != l.sc_size.b[s]:
+                return False
+            symbols[j] = sym + 24 * y + 16
+    # Bound the allocation using the actual candidate, even for a broken
+    # receipt. Each padded function can change by less than one bucket.
+    if size > obj.n + 128 * count:
+        return False
+    let old = Txt(b=new_buf(int, size), n=size)
+    copy_section(&mut old.b, 0, &obj.b, 0, 64)
+    copy_section(&mut old.b, limit, &obj.b, tail, obj.n - tail)
+    wr64(&mut old, 40, sh - delta)
+    for s in 2..n:
+        wr64(&mut old, sh - delta + 64 * s + 24, l.sc_off.b[s] - delta)
+    let src = 64
+    let pos = 64
+    let r = 0
+    for j in 0..count:
+        let s = 9 + 2 * j
+        let prev = rd32(plan, sizes + 4 * j)
+        let next = l.sc_size.b[s]
+        let dst = rd32(plan, row + 12 + 4 * j)
+        if next == 0 or symbols[j] == 0 or l.sc_off.b[s] != src or dev_slot_size(prev) != dev_slot_size(next):
+            return False
+        if dst == 0 and prev != next:
+            return False
+        let end = src + align_to(next, 16)
+        if end > tail:
+            return False
+        for k in src + next..end:
+            if obj.b[k] != 0:
+                return False
+        let common = prev
+        if next < prev:
+            common = next
+        # Every relocation must fit both versions, including on shrink.
+        let lo = 0
+        while r < l.r_sec.n and l.r_sec.b[r] == s:
+            lo = ld_field_end(lo, l.r_off.b[r], relink_width(l.r_type.b[r]), common)
+            if lo < 0:
+                return False
+            r += 1
+        copy_section(&mut old.b, pos, &obj.b, src, common)
+        # Shrink: the zeroed suffix is swapped by replay_standard_row.
+        # Growth: consume only verified zero padding, outside all RELAs.
+        if next > prev:
+            for k in prev..next:
+                if int(exe.b[dst + k]) != 0:
+                    return False
+            swap_text(obj, exe, src, dst, prev, next, span)
+        let h = sh - delta + 64 * s
+        wr64(&mut old, h + 24, pos)
+        wr64(&mut old, h + 32, prev)
+        wr64(&mut old, symbols[j] - delta, prev)
+        pos += align_to(prev, 16)
+        src = end
+    if r != l.r_sec.n or src != tail or pos != limit:
+        return False
+    if not replay_standard_row(plan, cursor, True, &mut old, exe, span):
+        return False
+    # Advance the private receipt only after the old row has been read.
+    wr32(plan, row, obj.n)
+    wr32(plan, row + 4, tail)
+    for j in 0..count:
+        wr32(plan, sizes + 4 * j, l.sc_size.b[9 + 2 * j])
+    let snapshot = row + 12 + count * 4
+    for i in 0..rd16(plan, row + 10):
+        let j = rd32(plan, snapshot)
+        wr32(plan, snapshot + 4, l.sc_off.b[9 + 2 * j])
+        snapshot += 12 + rd32(plan, snapshot + 8)
+    obj.clear()
+    obj.put_all(&old)
+    return True

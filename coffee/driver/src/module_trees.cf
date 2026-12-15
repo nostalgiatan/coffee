@@ -55,13 +55,15 @@ def add_module_tree(dst: &mut Ast, tree: &Ast, last: int, first: int, eof: int, 
 # The parser expands async bodies using earlier factories and source ids.
 # Only such fragments, C imports with frame metadata and continuations
 # need the destination cursor. Do not restart a previously parsed module.
-def context_fragment(a: &Ast, first: int, stop: int) -> bool:
+def context_fragment(a: &Ast, first: int, stop: int, window: &mut bool) -> bool:
     let pending_handler = False
     for q in first..stop:
         if a.toks.kind[q] == int(Tk.At):
             pending_handler = True
         elif a.toks.kind[q] == int(Tk.KwDef):
             pending_handler = False
+        elif a.toks.kind[q] == int(Tk.FStr):
+            *window = False
         if a.toks.kind[q] == int(Tk.Ident):
             if a.toks.kind_at(q + 1) == int(Tk.KwDef) and a.is_word(q, "async"):
                 return True
@@ -163,7 +165,8 @@ def parse_module_trees(fl: &Flat, cursor: &mut SuiteCursor, cache: &mut SuiteCac
                 compact_module_tree(&mut blank)
                 session_prefix[0].trees[s] = ParsedModule(tree=blank, eof=0, edits=Col(b=new_buf(int, 0), n=0))
             continue
-        let contextual = a.pos != first or fl.parts[s].continues or not begins_declaration(&a, stop) or context_fragment(&a, first, stop)
+        let window = True
+        let contextual = a.pos != first or fl.parts[s].continues or not begins_declaration(&a, stop) or context_fragment(&a, first, stop, &mut window)
         if contextual or fl.nseg == 1:
             if s + 1 < fl.nseg:
                 capture = False
@@ -178,6 +181,58 @@ def parse_module_trees(fl: &Flat, cursor: &mut SuiteCursor, cache: &mut SuiteCac
                 local += 1
             continue
         let input = &fl.parts[s]
+        # Only a retained prefix needs a second owner. Parse ordinary
+        # fragments in the request's arena, with their own EOF for recovery.
+        # The next declaration and trailing dedents have already been
+        # relocated across empty segments. Receipts need the local layout.
+        if (not capture or s + 1 == fl.nseg) and clean_cursor(&a) and not a.in_async:
+            let next_kind = a.toks.kind[stop]
+            a.toks.kind[stop] = u8(int(Tk.Eof))
+            if receipts:
+                let tail = stop - 1
+                let pos = int(a.toks.start[tail])
+                let line = int(a.toks.line[tail])
+                let q = tail - first
+                move_dedents(&mut a.toks, stop, base + input.tokens.start[q], input.tokens.line[q])
+                cursor.eof = stop
+                last = suite_items(&mut a, cursor, fl, cache, prev, last, stop)
+                move_dedents(&mut a.toks, stop, pos, line)
+                a.toks.kind[stop] = next_kind
+                a.pos = stop
+                a.half = 0
+                local += 1
+                continue
+
+            # Bound lookahead and TooDeep to this EOF for plain definitions.
+            # Interpolations must append after the full stream, never over
+            # the next declaration. Async expansion took the context path.
+            let bounded = window and a.toks.kind[first] == int(Tk.KwDef) and input.tokens.kind[stop - first - 1] != int(Tk.KwC)
+            let total = a.toks.count
+            let before = a.count
+            if bounded:
+                a.toks.count = stop + 1
+            let tail = a.parse_items(last, stop)
+            if bounded:
+                a.toks.count = total
+            a.toks.kind[stop] = next_kind
+            if clean_cursor(&a) and a.pos == stop and not a.in_async:
+                last = tail
+                local += 1
+                continue
+
+            # Only Program.child or the previous tail links into this suffix.
+            # Discard appended virtual tokens too. Replay with a local EOF.
+            a.link_item(last, -1)
+            a.toks.count = total
+            a.count = before
+            a.err_count = 0
+            a.pos = first
+            a.depth = 0
+            a.half = 0
+            a.with_as = -1
+            a.in_async = False
+        # A saved tree must outlive this request. After a parse error use
+        # an isolated cursor too, so later diagnostics remain independent.
         let part = packed_ast(&input.text.b, input.text.n, clone input.tokens)
         let eof = stop - first
         let skipped = cache.omitted.n

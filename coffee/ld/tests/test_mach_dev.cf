@@ -1,0 +1,140 @@
+# Cross-link in memory. Move a call across a 16-byte alignment boundary
+# while its callee, stubs, data and the signature stay at fixed offsets.
+from mach_exe import *
+
+def dev_caller(arm: bool, extra: int) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let f = o.sym(&txt_of("main"))
+    let helper = o.sym(&txt_of("helper"))
+    if arm:
+        for i in 0..extra:
+            w32(&mut a.c, 0xd503201f)
+        w32(&mut a.c, 0xa9bf7bfd)  # stp x29,x30,[sp,#-16]!
+        a64_bl_sym(&mut a, helper)
+        w32(&mut a.c, 0xa8c17bfd)
+        a64_ret(&mut a)
+    else:
+        for i in 0..extra * 4:
+            a.c.put_byte(0x90)
+        a.c.put_byte(0x55)
+        a.call_sym(helper)
+        a.c.put_byte(0x5d)
+        a.ret()
+    o.define(f, 0, a.pos())
+    return write_macho(&o, &a, arm)
+
+def dev_helper(arm: bool) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let f = o.sym(&txt_of("helper"))
+    let g = o.sym(&txt_of("counter"))
+    o.define_data(g, 8)
+    o.data.b[0] = 42
+    o.sym(&txt_of("puts"))
+    if arm:
+        a64_adr_sym(&mut a, 0, g, 0)
+        w32(&mut a.c, 0xf9400000)
+        a64_ret(&mut a)
+    else:
+        a.lea_rip(0, g, 0)
+        a.c.put_byte(0x48)
+        a.c.put_byte(0x8b)
+        a.c.put_byte(0)
+        a.ret()
+    o.define(f, 0, a.pos())
+    return write_macho(&o, &a, arm)
+
+def dev_signed(b: &Txt) -> bool:
+    let cmd = 32 + rd32(b, 20) - 16
+    let sig = rd32(b, cmd + 8)
+    let slots = (sig + 4095) // 4096
+    if rd32(b, cmd) != 0x1d or sig + 128 + slots * 32 != b.n:
+        return False
+    if rd32be(b, sig + 52) != slots or rd32be(b, sig + 56) != sig:
+        return False
+    for i in 0..slots:
+        let n = sig - i * 4096
+        if n > 4096:
+            n = 4096
+        let hash = mach_exe_hash(b, i * 4096, n)
+        for j in 0..32:
+            if b.b[sig + 128 + 32 * i + j] != hash.b[j]:
+                return False
+    return True
+
+def dev_check(arm: bool) -> bool:
+    let units = new_buf(Txt, 2)
+    units[0] = dev_caller(arm, 0)
+    units[1] = dev_helper(arm)
+    let slots = mach_dev_slots(&units, arm, 32)
+    if len(slots) != 2 or slots[0] != 48 or slots[1] != 48:
+        return False
+    let before = link_mach_dev_units(&units, arm, &slots)
+    units[0] = dev_caller(arm, 6)
+    let after = link_mach_dev_units(&units, arm, &slots)
+    if before.n < 4096 or after.n != before.n or not dev_signed(&before) or not dev_signed(&after):
+        return False
+    let code = rd32(&after, 224)
+    let dst = code + slots[0]
+    let stub = rd32(&after, 304)
+    if stub != dst + slots[1] or rd32(&before, 304) != stub:
+        return False
+    let width = rd64(&units[0], 144)
+    if not mach_zeros(&after, code + width, dst):
+        return False
+    let rw = 104 + rd32(&after, 108)
+    let data = rd32(&after, rw + 200)
+    if rd64(&after, data) != 42 or rd32(&before, rw + 200) != data:
+        return False
+    if arm:
+        if rd32(&before, code + 4) != 0x9400000b or rd32(&after, code + 28) != 0x94000005:
+            return False
+        if rd32(&after, dst) != 0x90000020 or rd32(&after, dst + 4) != 0x91004000:
+            return False
+    elif rd32(&before, code + 2) != 42 or rd32(&after, code + 26) != 18 or dst + 7 + rd32(&after, dst + 3) != data:
+        return False
+    for i in dst..data + 8:
+        if before.b[i] != after.b[i]:
+            return False
+    let uuid = 32 + rd32(&after, 20) - 136
+    if rd32(&after, uuid - 8) != 27 or rd64(&before, uuid) == rd64(&after, uuid):
+        return False
+    if not link_mach_dev_units(&units, arm, &slots).same(&after):
+        return False
+    let short = new_buf(int, 1)
+    if link_mach_dev_units(&units, arm, &short).n != 0:
+        return False
+    if len(mach_dev_slots(&units, arm, -1)) != 0 or len(mach_dev_slots(&units, arm, 4097)) != 0:
+        return False
+    slots[0] = 49
+    if link_mach_dev_units(&units, arm, &slots).n != 0:
+        return False
+    slots[0] = 8192
+    if link_mach_dev_units(&units, arm, &slots).n != 0:
+        return False
+    slots[0] = 48
+    let exact = 10
+    if arm:
+        exact = 8
+    units[0] = dev_caller(arm, exact)
+    let full = link_mach_dev_units(&units, arm, &slots)
+    if full.n != before.n or not dev_signed(&full):
+        return False
+    units[0] = dev_caller(arm, 0)
+    if not link_mach_dev_units(&units, arm, &slots).same(&before):
+        return False
+    units[0] = dev_caller(arm, 12)
+    if link_mach_dev_units(&units, arm, &slots).n != 0 or link_mach_units(&units, arm).n == 0:
+        return False
+    return True
+
+def main() -> int:
+    if not dev_check(False):
+        say("FAIL Mach-O dev slots x86_64\n")
+        return 1
+    if not dev_check(True):
+        say("FAIL Mach-O dev slots arm64\n")
+        return 1
+    say("PASS Mach-O dev slots x86_64 + arm64\n")
+    return 0

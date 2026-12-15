@@ -3,14 +3,18 @@
 [English](cli.md)
 
 ```
-coffee2 input.cf [-o output] [-I dir] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-flat|--emit-lib=runtime|--emit-lib|--shared] [--emit-ir] [--have-c] [--lines file] [--stats] [--lint-perf] [--incremental dir|--modules dir] [--function-units] [--frozen-imports [--edit-module PATH]] [-j n] [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time] [--pic] [--target=TARGET]
-coffee2 --link-modules dir -o output [--incremental cache] [--target=TARGET]
+coffee2 input.cf [-o output] [-I dir] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-flat|--emit-lib=runtime|--emit-lib|--shared] [--emit-ir] [--have-c] [--lines file] [--stats] [--lint-perf] [--incremental dir|--modules dir] [--function-units] [--dev-link] [--diagnostics=json] [--frozen-imports [--edit-module PATH]] [-j n] [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time] [--pic] [--target=TARGET]
+coffee2 --link-modules dir -o output [--incremental cache [--dev-link]] [--target=TARGET]
 coffee2 -c header.h [-o output.cfc]
 ```
 
 `coffee2` 从一个入口编译程序。[tea](tea.zh-CN.md) 读取 `coffee.toml` 管理本地项目。外部模块通过 `-I` 或项目中的 include 目录查找。目前没有远程包管理。
 
 下表以 Linux 宿主为准。[Windows 预览版](../../coffee/platform/windows/README.zh-CN.md)默认生成 Win64 EXE，可选 `--emit-obj`、`--emit-lib=runtime` 或 `--emit-flat`。支持 `-I 目录`、`--verify` 和 `-j 1`，原生 Windows 和 macOS 可用 `--modules` 和带缓存的 `--link-modules`。普通源码增量模式、头文件转换和多进程并行仍需 Linux 宿主。
+
+## 源码诊断
+
+`coffee2 main.cf --diagnostics=json` 逐行输出[结构化错误](cli.md#source-diagnostics)。普通编译写标准输出，Linux 常驻会话把诊断写到标准错误。行号和字节列从 1 开始。`category` 与数字 `code` 一起标识错误。E100 使用 `expected` 和 `actual`，同名导入用定义文件区分。缺少信息时字符串可为空。E300、E301 能确定移动或释放位置时附带 `origin`，其余情况为 `null`。参数、文件读取和链接错误仍可能输出纯文本。请同时检查退出状态。
 
 ## 选项
 
@@ -37,11 +41,13 @@ coffee2 -c header.h [-o output.cfc]
 | `-c name.cflib` | 从索引生成 `name.cfc`。使用 `--emit-obj` 单独生成目标对象。 |
 | `--emit-lib=runtime` | 输出可供 `cfjit` 加载的 [CFL2](ir-object.md)，加 `-g` 会另写 `.map`。 |
 | `--emit-ir` | 打印文本 IR，便于检查生成的指令。 |
+| `--diagnostics=json` | 每条解析、作用域、类型或所有权错误输出一行 JSON。不能和 `--time`、`--stats`、`--lint-perf`、`--emit-ir` 同用。 |
+| `--dev-link` | [开发时保留布局](../architecture/compilation-sessions.zh-CN.md)。源码模式搭配 `--modules DIR --function-units`，无源码模式搭配 `--link-modules DIR --incremental CACHE`。Linux x86-64 静态链接也支持 `--incremental DIR --function-units`。 |
 | `--function-units` | 将入口文件中的普通顶层函数拆成[独立编译单元](../architecture/modular-bootstrap.md#function-units)。与 `--incremental` 或 `--modules` 一同用于源码构建，不支持 `-g`。拆出的函数不会内联到调用方。 |
 | `--edit-module PATH` | 与 `--frozen-imports` 同用，只读取导入图中的指定文件或目录下的已记录依赖，入口也可离线。需要重建选区外单元时拒绝。 |
 | `--frozen-imports` | 首次用 `--modules dir` 联合构建，在相同命令上加此选项，可用[本地导入记录](../architecture/modular-bootstrap.md#checked-imports)离线修改入口。忽略依赖源码和搜索候选的变化，缺少记录或契约不符时失败。恢复源码并去掉此项即可更新依赖。 |
 | `--modules dir` | 构建自包含的 Linux 静态、Windows PE 或 macOS Mach-O 程序并导出[模块集合](../architecture/modular-bootstrap.md)，后续编辑可复用对象。Windows 和 macOS 宿主使用 `-j 1`。 |
-| `--link-modules dir -o output` | 仅读取 `modules.manifest` 和对应的运行时库生成程序。目标与函数对齐参数需要和导出时一致。加 `--incremental cache` 可复用经过校验的机器码，恢复缺失的可执行文件，或在 Linux ELF 回放布局兼容的代码和等长活跃字面量修改。Windows PE 与 macOS Mach-O 在库变化后重新布局。 |
+| `--link-modules dir -o output` | 仅读取 `modules.manifest` 和对应的运行时库生成程序。目标与函数对齐参数需要和导出时一致。加 `--incremental cache` 可复用经过校验的机器码，恢复缺失的可执行文件，或在 Linux ELF 回放布局兼容的代码和等长活跃字面量修改。开发模式可复用兼容的 PE 代码布局和 Mach-O 代码区容量。 |
 | `--incremental dir` | 在本地目录保存构建清单、导入索引、借用摘要和逐文件对象。清单命中可直接复用静态可执行文件。见[增量缓存](#增量缓存)。 |
 | `-j n` | 增量构建里同时编译 `n` 个文件(进程,共享前端的结果);默认是在线的处理器数,最多 16。产物和 `-j 1` 逐字节相同。 |
 | `--dynamic` | 强制用 `cc` 链接。 |
