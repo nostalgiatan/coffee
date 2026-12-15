@@ -6,6 +6,13 @@
 
 ## Portable libraries
 
+On Linux, [`tea build --lib --shared --locked -j 1`](../../coffee/tea/README.md#build-a-linux-shared-library)
+produces `<package>.cflib`, `<package>.cfc` and `lib<package>.so` in
+`target/build/`. The declarations and the shared object come from the
+same portable library. Use a native target and source dependencies.
+Tea attempts rollback on publication errors. The three renames do not
+provide an atomic update across a power failure.
+
 On Linux, Windows and macOS, `tea build --lib` emits `target/build/<package>.cflib` for
 [functions with scalar, borrow, fixed-array, string and nested class contracts](../architecture/cflib.md). To use a
 file without its source, declare it under `[dependencies]`.

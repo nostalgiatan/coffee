@@ -66,7 +66,7 @@ Configure a stdio language server for `.cf` files. Use the directory containing
 |---|---|
 | `initialize`, `shutdown`, `exit` | Advertise UTF-16 positions, incremental sync (`textDocumentSync.change = 2`), definition, completion, references and rename with preparation. Send `shutdown` before `exit`. |
 | `workspace/didChangeWorkspaceFolders` | Update workspace folders between requests. The server advertises `workspace.workspaceFolders.changeNotifications = true`. |
-| `workspace/symbol` | Find top-level Coffee declarations by name across open buffers and workspace folders. The server advertises `workspaceSymbolProvider: true`. |
+| `workspace/symbol` | Find top-level declarations and type members by name across open buffers and workspace folders. The server advertises `workspaceSymbolProvider: true`. |
 | `textDocument/didOpen`, `textDocument/didChange` | Publish versioned diagnostics on open and after each accepted batch of edits. |
 | `textDocument/didClose` | Clear diagnostics and discard the snapshot. Future imports read from disk. |
 | `textDocument/definition` | Find top-level declarations in the current file or a direct import, including through aliases and interpolation expressions. Unresolved targets return `null`. |
@@ -105,9 +105,16 @@ A missing or non-string query returns `-32602`.
 The [search](src/workspace_symbols.cf) needs no open document. It returns
 an array of `SymbolInformation` with a name, kind, URI and UTF-16 identifier
 range. Functions, classes, interfaces, enums, type aliases and top-level
-variables come from the driver's declaration index for the active build.
-Type aliases use the class kind. Same-named declarations in different
-files keep their own locations. Imports, members and locals are excluded.
+variables follow the driver's declaration rules for the active build.
+Type aliases use the class kind.
+
+Class methods and interface signatures have kind `6` (Method). Class fields
+have kind `8` (Field). Each member has a `containerName` with its declaring
+type's name. The query matches the member name alone. For example, searching
+for `size` finds both `Box.size` and `Sized.size` under the name `size`.
+Classes with the same name in separate files keep distinct member locations.
+Only direct declarations count. Imports, parameters, local variables,
+comments and string contents are excluded.
 
 Each request reads open `.cf` buffers first, then the unopened sources in
 all current folders under the [discovery limits](#references-and-rename)
@@ -307,8 +314,10 @@ declaration and a nested Unicode importer over stdio, including an unsaved
 overlay and restoration on close. The [multi-root session](tests/test_workspace_folders.cf)
 checks overlapping folders, cross-folder imports, same-named declarations,
 live folder changes, invalid batches and shared limits through a pair of
-pipes. It also checks symbol filters, active suites, exact UTF-16 ranges
-and overlay changes through close. The [cache test](tests/test_analysis_cache.cf) checks cold analysis
+pipes. It also checks symbol filters, class and interface members, same-named
+containers, active suites, exact UTF-16 ranges and overlay changes through
+close. The [cancellation test](tests/test_cancel.cf) retries a member search
+with the cancelled request ID. The [cache test](tests/test_analysis_cache.cf) checks cold analysis
 after a root swap and cache retention after rejected or redundant events.
 
 To exercise the single-root session on Win64 under Wine, run its compiled

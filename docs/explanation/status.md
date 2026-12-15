@@ -6,8 +6,8 @@
 
 ## 当前主分支
 
-- [模块化自举](../architecture/modular-bootstrap.md)支持已验证的构建清单命中。Linux x86-64、AArch64 和 RV64 都可仅凭同目标的库集合与清单重链接编译器。后两者在 QEMU 中验证。
-- [CFL2](../architecture/cflib.zh-CN.md) 支持带布尔字段的无环嵌套类。LSP 能补全嵌套字段和函数返回的类，Tea 能用独立的 SHA-256 清单核对 Linux 共享部署。协程可持有包含定长数组字段的资源类，借用和切片仍不能任意跨挂起点。
+- [模块化自举](../architecture/modular-bootstrap.md)支持已验证的构建清单命中。Linux x86-64、AArch64 和 RV64 都可仅凭同目标的库集合与清单重链接编译器。后两者在 QEMU 中验证。Linux ELF 已支持活跃字符串的等长增量回放。Windows 和 macOS 封闭程序支持模块生产、无源码链接和缓存镜像恢复，修改后仍需重新布局。
+- [CFL2](../architecture/cflib.zh-CN.md) 支持带 `bool` 和 `u8` 字段的无环嵌套类。LSP 能检索工作区的字段和方法，Tea 可从同一份库生成 Linux 共享库及声明文件。协程可持有包含多维定长数组和 `buf<[T; N]>` 的资源类，借用和切片仍不能任意跨挂起点。
 
 - [条件编译](../../SYNTAX.zh-CN.md)支持按宿主、目标、特性、调试和测试模式选择分支。Tea 支持按目标系统选择依赖，LSP 跟随构建配置。Linux 有[四种构建预设](../reference/profiles.zh-CN.md)。
 - Mac 可直接链接可写全局变量和 [28 个 libSystem 函数](../../coffee/ld/tests/mach-imports.md)，其他导入仍需 SDK。macOS 和 Windows ARM64 的托管 JIT 对象已接入并发调用和旧代回收。子进程入口仍要求单线程宿主，尚无沙盒。

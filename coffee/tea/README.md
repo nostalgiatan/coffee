@@ -4,7 +4,8 @@ On Linux, Windows and macOS, `tea build --lib` uses `coffee2 --emit-lib` to writ
 `.cflib` library with scalar values, length views, fixed arrays or transferred strings and nested classes.
 [Use a local `.cflib` dependency](../../docs/reference/tea.md#portable-libraries)
 to build and check a client without the library's source. On Linux x86-64, AArch64 or RV64
-you can also [link a portable library at startup](#shared-portable-libraries).
+you can also [publish a shared library](#build-a-linux-shared-library) or
+[link a portable library at startup](#shared-portable-libraries).
 
 [Select features and target dependencies](../../docs/reference/tea.md#select-dependencies-and-features)
 once for builds, tests, locks and the language server. Use `tea check --features fast`
@@ -124,6 +125,60 @@ Run `tea jit --help` for the Linux runner options. With an AArch64 build of
 `cfjit`, use `tea jit --runner qemu-aarch64 --jit ./cfjit.aarch64`. Tea
 reads the executable header before looking up the cached library, including
 under `--no-run`. For a wrapper, supply `--target aarch64-linux` explicitly.
+
+## Build a Linux shared library
+
+Use a full native Linux compiler on x86-64, AArch64 or RV64. For a package
+named `scale`, export a self-contained function from the project entry.
+
+```coffee
+c def twice(x: int) -> int:
+    return x * 2
+```
+
+```sh
+tea lock
+tea build --lib --shared --locked -j 1
+```
+
+Tea keeps `target/build/scale.cflib` and uses it for both the declarations
+in `scale.cfc` and the host code in `libscale.so` in the same directory.
+Copy just the latter two files to the client's `vendor/` directory. A client
+can now compile without the provider's source or portable library.
+
+```coffee
+from scale import twice of c
+
+def main() -> int:
+    return twice(21)
+```
+
+```sh
+coffee2 client.cf -I "$PWD/vendor" --no-cc --verify -j 1 -o client
+./client  # exits with 42
+```
+
+Pass the **directory** to `-I`. The executable looks there for `libscale.so`
+at startup. For a relocatable application built by Tea, use the
+[`link = "shared"` dependency](#shared-portable-libraries) below instead.
+
+Use a valid module identifier for the package name. Avoid `c`, `m`, `libc`
+and `libm`, which are reserved here. Source dependencies are allowed.
+The portable export rules of `coffee2 --emit-lib` apply. File-valued
+`.cflib` and `.cfc` inputs, `--debug` and foreign targets are rejected.
+Omit `--target` or specify the native CPU with an optional `-linux` suffix.
+Plain `tea build --lib` only builds the portable file.
+
+Tea checks the lock before compiling with `--locked`. It stages all three
+outputs, checks the ELF and exported names, and refuses links or special
+files at the destinations. Each file is renamed separately. Tea rolls
+back earlier renames on a publication error. Let the command finish before
+copying the set. An interruption can leave a mix of versions.
+
+Run [the provider regression](tests/test_lib_shared.cf) from this directory
+with `tea test -j 1 tests/test_lib_shared.cf`. It removes the provider sources
+and portable file before compiling the client, then checks startup with and
+without the shared object.
 
 ## Shared portable libraries
 

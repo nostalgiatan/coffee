@@ -99,6 +99,45 @@ class Session:
 def folder(uri: &str) -> str:
     return "{\"uri\":" + json_quote(uri) + ",\"name\":\"project\"}"
 
+def check_member(item: &str, owner: &str, name: &str, kind: int, uri: &str, row: int, col: int) -> void raises Error:
+    require(json_field_str(item, "containerName")? == *owner and json_field_str(item, "name")? == *name, item)?
+    require(json_field_int(item, "kind")? == kind, item)?
+    let loc = json_field_object(item, "location")?
+    let span = json_field_object(&loc, "range")?
+    let start = json_field_object(&span, "start")?
+    let end = json_field_object(&span, "end")?
+    require(json_field_str(&loc, "uri")? == *uri, item)?
+    require(json_field_int(&start, "line")? == row and json_field_int(&start, "character")? == col, item)?
+    require(json_field_int(&end, "line")? == row and json_field_int(&end, "character")? == col + len(name), item)?
+
+def member_cases(server: &Session, doc: &str, other: &str) -> void raises Error:
+    # An unsaved generic class and a packed class in another root share
+    # both the owner and member spellings. Only the buffer shadows disk.
+    write_file("app/main.cf", "class Parcel:\n    GhostDisk: int\n")?
+    write_file("other/twin.cf", "from missing import *\npacked class Parcel:\n    when build.test:\n        GhostPacked: int\n    else:\n        /* 😀 */ markSize: int:3\n    def markRead(self) -> int: return self.markSize\n")?
+    let head = "when build.test:\r\n    class Parcel:\r\n        GhostInactive: int\r\nelse:\r\n    class Parcel<T>:\r\n"
+    let fields = "        /* 😀 */ markSize: int\r\n        def /* 😀 */ markRead(\r\n            self,\r\n            GhostArg: int\r\n        ) -> int:\r\n"
+    let body = "            let GhostLocal: int = 1\r\n            return GhostLocal\r\n        markTail: T\r\n        # def GhostLine(self)\r\n        /*\r\n        GhostField: int\r\n        def GhostMethod(self)\r\n        */\r\n"
+    let tail = "    interface Reader:\r\n        def markRead(self) -> int\r\n    def outside() -> str:\r\n        let GhostOther = \"def GhostString()\"\r\n        return GhostOther\r\n"
+    server.open_doc(doc, &(head + fields + body + tail))?
+    let hits = json_array(&server.symbols(54, "MaRk", 6)?, 6)?
+    check_member(&hits.item_object(0)?, "Parcel", "markSize", 8, doc, 5, 17)?
+    check_member(&hits.item_object(1)?, "Parcel", "markRead", 6, doc, 6, 21)?
+    check_member(&hits.item_object(2)?, "Parcel", "markTail", 8, doc, 12, 8)?
+    check_member(&hits.item_object(3)?, "Reader", "markRead", 6, doc, 19, 12)?
+    let twin = other + "/twin.cf"
+    check_member(&hits.item_object(4)?, "Parcel", "markSize", 8, &twin, 5, 17)?
+    check_member(&hits.item_object(5)?, "Parcel", "markRead", 6, &twin, 6, 8)?
+    server.symbols(55, "Ghost", 0)?
+    let all = server.symbols(59, "", 14)?
+    require(contains(&all, "\"containerName\":\"Reader\""), &all)?
+    let classes = server.symbols(56, "Parcel", 2)?
+    require(not contains(&classes, "containerName"), &classes)?
+    server.send(&("\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":" + json_quote(doc) + "}}"))?
+    server.symbols(57, "mark", 2)?
+    server.symbols(58, "GhostDisk", 1)?
+    require(remove("other/twin.cf") == 0, "remove twin")?
+
 def symbol_cases(server: &Session, doc: &str, peer: &str, owner: &str, other: &str) -> void raises Error:
     # No document or cursor is needed. Nested and duplicate roots contribute
     # each file once, but declarations with the same name remain distinct.
@@ -248,6 +287,7 @@ def main() -> int:
     require(json_field_bool(&caps, "workspaceSymbolProvider"), &init)
     let support = json_field_object(&json_field_object(&caps, "workspace"), "workspaceFolders")
     require(json_field_bool(&support, "supported") and json_field_bool(&support, "changeNotifications"), &init)
+    member_cases(&server, &doc, &other)
     symbol_cases(&server, &doc, &peer, &owner, &other)
     server.open_doc(&doc, &client)
     let refs = server.refs(2, &doc, 6)

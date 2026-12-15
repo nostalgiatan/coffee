@@ -3,7 +3,7 @@
 # Use the same native ELF linker as coffee2 --no-cc, with explicit inputs
 # and a deployment-relative RUNPATH instead of a directory search.
 from exe import *
-from cflib_index import cfl_index
+from cflib_index import cfl_index, CflIndex
 from std.process import Command
 from std.sha256 import sha256
 from std.path import dirname, basename
@@ -103,8 +103,7 @@ def provider_tables(image: &Txt) -> bool:
 
 # The linker resolves global names in order. Require every declared export
 # to come from this DSO even when an object or the host also defines it.
-def bind_provider(l: &mut Linker, source: &str, image: &Txt, name: &str) -> void raises Error:
-    let idx = cfl_index(&read_file(&txt_of(source)))
+def bind_provider(l: &mut Linker, idx: &CflIndex, source: &str, image: &Txt, name: &str) -> void raises Error:
     let slot = l.so_count
     if idx.count == 0 or not provider_tables(image):
         raise Error(1, f"invalid shared output for {source}")
@@ -133,6 +132,17 @@ def select_shared_host() -> void raises Error:
 def shared_publish(fs: &StdFs, source: &str, out: &str) -> void raises Error:
     if syscall(fs.rename_at2, -100, int(source as object), -100, int(out as object), 0) != 0:
         raise Error(1, f"cannot publish {out}")
+
+# Resolve host symbols first so an overlapping portable export fails
+# instead of interposing, whether publishing or consuming the provider.
+def shared_host_symbols(l: &mut Linker) -> void:
+    for i in 0..2:
+        let key = txt_of("c")
+        if i == 1:
+            key = txt_of("m")
+        let system_path = find_shared(&new_txt(), &key)
+        if system_path.n > 0:
+            l.add_shared(&read_file(&system_path), &system_path)
 
 def link_shared_client(fs: &StdFs, cmd: &mut Command, compiler: &Txt, paths: &Txt, inputs: &PortableInputs, stage: &str, out: &str) -> void raises Error:
     shared_includes(fs, cmd, paths, inputs, stage)?
@@ -167,15 +177,8 @@ def link_shared_client(fs: &StdFs, cmd: &mut Command, compiler: &Txt, paths: &Tx
     # Reserve synthetic definitions before checking export collisions.
     l.add_start()
     l.add_syscall()
-    # Only used providers become DT_NEEDED entries. Resolve host symbols
-    # first so an overlapping portable export fails instead of interposing.
-    for i in 0..2:
-        let key = txt_of("c")
-        if i == 1:
-            key = txt_of("m")
-        let system_path = find_shared(&new_txt(), &key)
-        if system_path.n > 0:
-            l.add_shared(&read_file(&system_path), &system_path)
+    # Only used providers become DT_NEEDED entries.
+    shared_host_symbols(&mut l)
     let first = l.so_count
     let names = new_buf(Txt, inputs.count)
     for i in 0..inputs.count:
@@ -186,7 +189,7 @@ def link_shared_client(fs: &StdFs, cmd: &mut Command, compiler: &Txt, paths: &Tx
         let source = f"{stage}/{file}"
         let image = compile_provider(compiler, &source, True, &f"{stage}/{i}.so")?
         let name = f"lib{txt_str(&module)}-{sha256(&command_text(&image))}.so"
-        bind_provider(&mut l, &source, &image, &name)?
+        bind_provider(&mut l, &cfl_index(&read_file(&txt_of(&source))), &source, &image, &name)?
         names[i] = txt_of(&name)
     let exe = link_exe(&mut l)
     let bin = f"{stage}/bin"
@@ -205,20 +208,27 @@ def link_shared_client(fs: &StdFs, cmd: &mut Command, compiler: &Txt, paths: &Tx
             slot += 1
     shared_publish(fs, &bin, out)?
 
-def compile_shared(cmd: &mut Command, compiler: &Txt, paths: &Txt, inputs: &PortableInputs, out: &str) -> int raises Error:
-    let fs = std_fs()?
+def shared_stage(fs: &StdFs) -> str raises Error:
     let stage = f"target/.tea-shared-{fs.pid}"
     if syscall(fs.mkdir_at, -100, int(stage as object), 448) != 0:
         raise Error(1, f"cannot stage {stage}")
+    return stage
+
+def clear_shared_stage(fs: &StdFs, stage: &str) -> void raises Error:
+    let dir = StdFd(fd=syscall(fs.open_at, -100, int(stage as object), fs.directory | fs.nofollow, 0))
+    let files = directory_names(fs, dir.fd, stage)?
+    for i in 0..files.len:
+        let name = files.get(i)
+        syscall(fs.unlink_at, dir.fd, int(name as object), 0)
+    syscall(fs.unlink_at, -100, int(stage as object), 512)
+
+def compile_shared(cmd: &mut Command, compiler: &Txt, paths: &Txt, inputs: &PortableInputs, out: &str) -> int raises Error:
+    let fs = std_fs()?
+    let stage = shared_stage(&fs)?
     let rc = 0
     try:
         link_shared_client(&fs, cmd, compiler, paths, inputs, &stage, out)
     except Error as err:
         rc = dispatch_failed(err)
-    let dir = StdFd(fd=syscall(fs.open_at, -100, int(stage as object), fs.directory | fs.nofollow, 0))
-    let files = directory_names(&fs, dir.fd, &stage)?
-    for i in 0..files.len:
-        let name = files.get(i)
-        syscall(fs.unlink_at, dir.fd, int(name as object), 0)
-    syscall(fs.unlink_at, -100, int(stage as object), 512)
+    clear_shared_stage(&fs, &stage)?
     return rc

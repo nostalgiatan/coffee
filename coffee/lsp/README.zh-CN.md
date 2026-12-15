@@ -33,7 +33,7 @@
 | 请求或通知 | 行为 |
 |---|---|
 | `initialize`、`shutdown`、`exit` | 声明 UTF-16 坐标、增量同步（`textDocumentSync.change = 2`）、定义跳转、补全、引用查找、重命名及其预检查。退出前先发 `shutdown`，再发 `exit`。 |
-| `workspace/symbol` | 按名称查询打开的缓冲区和各工作区文件夹中的顶层声明。服务器声明 `workspaceSymbolProvider: true`。 |
+| `workspace/symbol` | 按名称查询打开的缓冲区和各工作区文件夹中的顶层声明和类型成员。服务器声明 `workspaceSymbolProvider: true`。 |
 | `textDocument/didOpen`、`textDocument/didChange` | 打开文档及每批编辑成功后发布带版本的诊断。 |
 | `textDocument/didClose` | 清空诊断，删除内存副本。下次导入从磁盘读取。 |
 | `textDocument/definition` | 跳转到本文件或直接导入的顶层声明，支持别名和插值表达式中的引用。无法确定目标时返回 `null`。 |
@@ -55,7 +55,9 @@
 
 发送 `{"jsonrpc":"2.0","id":7,"method":"workspace/symbol","params":{"query":"val"}}` 即可找到 `value` 和 `LiveValue` 等名称，无需先打开文档。查询按子串匹配，忽略 ASCII 大小写。空字符串列出全部声明，缺少 `query` 或传入非字符串时返回 `-32602`。
 
-[符号查询](src/workspace_symbols.cf)复用当前构建配置的声明索引，返回 `SymbolInformation` 数组，每项包含名称、种类、URI 和标识符的 UTF-16 范围。支持顶层函数、类、接口、枚举、类型别名和变量，类型别名使用类的种类。不同文件的同名声明各自保留，导入、成员和局部变量不参与匹配。
+[符号查询](src/workspace_symbols.cf)沿用当前构建配置的声明识别规则，返回 `SymbolInformation` 数组，每项包含名称、种类、URI 和标识符的 UTF-16 范围。支持顶层函数、类、接口、枚举、类型别名和变量，类型别名使用类的种类。
+
+类方法和接口方法签名的种类为 `6`（Method），类字段为 `8`（Field）。成员的 `containerName` 是直接声明它的类名或接口名。查询只匹配成员自身的名称。例如，查询 `size` 可以找到 `Box.size` 和 `Sized.size`，两项的名称都是 `size`。不同文件中的同名类分别保留其成员位置。导入、参数、局部变量、注释和字符串内容不参与匹配。
 
 每次请求先检查打开的 `.cf` 缓冲区，再按下文的限制扫描所有当前根。即使磁盘文件不可读，也以打开的缓冲区为准。没有根时只查缓冲区。查询不跟随导入，也不加载 `-I` 指定的库。扫描不完整、条件分支选择失败或结果超限时，整次请求返回 `-32803`。
 
@@ -131,4 +133,4 @@ export PATH="$W:$PATH" TMPDIR="$PWD/target" TMP="$PWD/target" TEMP="$PWD/target"
   tests/test_workspace_folders.cf)
 ```
 
-这七项测试覆盖[批量编辑](tests/test_changes.cf)、[取消与版本处理](tests/test_cancel.cf)、[Linux 子进程回收](tests/test_cancel_worker.cf)、[引用与重命名](tests/test_references.cf)、[工作区索引](tests/test_workspace_index.cf)、[单根会话](tests/test_workspace_session.cf)和[多根会话](tests/test_workspace_folders.cf)。另有[会话测试](tests/test_session.cf)对照直接启动与通过 Tea 启动的响应，以及[诊断](tests/test_diagnostics.cf)、[帧与坐标](tests/test_wire.cf)和[定义与遮蔽](tests/test_definition.cf)测试。
+这七项测试覆盖[批量编辑](tests/test_changes.cf)、[取消与版本处理](tests/test_cancel.cf)、[Linux 子进程回收](tests/test_cancel_worker.cf)、[引用与重命名](tests/test_references.cf)、[工作区索引](tests/test_workspace_index.cf)、[单根会话](tests/test_workspace_session.cf)和[多根会话](tests/test_workspace_folders.cf)。多根会话会核对同名类的字段和方法、接口方法签名、条件分支及 UTF-16 范围。取消测试还会复用已取消的请求 ID 再次查询成员。另有[会话测试](tests/test_session.cf)对照直接启动与通过 Tea 启动的响应，以及[诊断](tests/test_diagnostics.cf)、[帧与坐标](tests/test_wire.cf)和[定义与遮蔽](tests/test_definition.cf)测试。

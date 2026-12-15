@@ -84,7 +84,7 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 |---|---|
 | 开发命令行工具 | [cfquery](apps/cfquery/README.md) 逐行筛选 JSONL。[Tea](docs/reference/tea.zh-CN.md) 负责编译、测试和离线打包。 |
 | 提供本机 HTTP 服务 | [cfserver](apps/cfserver/README.zh-CN.md) 用非阻塞 IPv4 TCP 在一个线程上管理 32 个连接。只监听回环地址，每个连接按顺序处理至多 100 个请求，不提供 TLS。 |
-| 分发二进制库 | 发布[一份 `.cflib`](docs/architecture/cflib.zh-CN.md)，Linux、Windows 和 macOS 上的编译器可按需链接函数，无需库源码即可检查类布局、借用与所有权转移。Linux 还支持生成共享库。 |
+| 分发二进制库 | 发布[一份 `.cflib`](docs/architecture/cflib.zh-CN.md)，Linux、Windows 和 macOS 上的编译器可按需链接函数，无需库源码即可检查类布局、借用与所有权转移。Linux 上可以用 [Tea 同时生成共享库和声明](coffee/tea/README.md#build-a-linux-shared-library)。 |
 | 调度任务 | [在循环中挂起](docs/reference/async.zh-CN.md#在循环中挂起)，恢复后直接使用原来的局部字符串。[`with` 资源](library/std/tests/test_async_with.cf)在取消时也会清理。在单线程上等待定时器、套接字，或[等待和取消子任务组](docs/reference/async.zh-CN.md#父任务管理子任务组)。 |
 | 连接网络服务 | 使用 [HTTP 客户端和 WebSocket 服务端](library/std/README.zh-CN.md)。Linux 的可选 [HTTPS 包](library/tls/README.zh-CN.md) 使用 OpenSSL 3。 |
 | 在线更换规则 | Linux 上的 [cfrules](apps/cfrules/README.zh-CN.md) 先试运行新的 JIT 模块，加载失败继续沿用旧规则。 |
@@ -97,15 +97,15 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 
 Linux 上用 `cfjit --print-target` 查看 JIT 将生成哪种机器码。准备好 AArch64 版 `cfjit.aarch64` 和 QEMU 后，可直接运行 `tea jit --runner qemu-aarch64 --jit ./cfjit.aarch64`。[Tea](docs/reference/tea.zh-CN.md#tea-jit) 在编译前从来宾程序读取目标架构。
 
-**当前限制**包括仅支持本地依赖，增量构建和 JIT 沙盒限 Linux，Windows 预览版只支持部分系统导入。Windows ARM64 已可直接链接 EXE，macOS 可直接链接可写全局变量和 [28 个 libSystem 函数](coffee/ld/tests/mach-imports.md)，其余导入仍需系统 SDK。详见[平台说明](GUIDE.zh-CN.md#当前限制)。
+**当前限制**包括仅支持本地依赖，ELF 布局回放和 JIT 沙盒限 Linux，Windows 与 macOS 可从[模块库集合](docs/architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o)无源码重链接封闭应用，Windows 预览版只支持部分系统导入。Windows ARM64 已可直接链接 EXE，macOS 可直接链接可写全局变量和 [28 个 libSystem 函数](coffee/ld/tests/mach-imports.md)，其余导入仍需系统 SDK。详见[平台说明](GUIDE.zh-CN.md#当前限制)。
 
 ## 可复现的验证结果
 
 [模块化自举](docs/architecture/modular-bootstrap.md)只需一份清单和 CFL2 库即可重新链接编译器。下一代产物必须逐字节一致，并能复现普通整编的编译器。
 
-[CFL2 实测](docs/explanation/performance.md#cfl2)中，含 256 个导出函数的库为 **56,787 字节**，本机解码中位数为 **1.228 毫秒**。静态链接可以只解码所需函数。
+[CFL2 实测](docs/explanation/performance.md#current-toolchain)中，含 256 个导出函数的库为 **56,787 字节**，本机解码中位数为 **1.173 毫秒**。静态链接可以只解码所需函数。
 
-Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,881,080 字节**，仅保留宿主目标为 **1,566,624 字节**。两者连续两代自举均逐字节一致。模块化自举从 **149 份库和一份清单**重建编译器。AArch64 和 RV64 也在 QEMU 中完成了[无源码重链接](docs/architecture/modular-bootstrap.md)。[七组同源增量对照](docs/architecture/performance-paths.md)中，一处原本触发完整重链接的修改从 **278.2 降至 147.6 毫秒**。修改入口一行为 **161.4 毫秒**，模块化无修改构建为 **48.1 毫秒**。[优化器实验](docs/architecture/optimizer.zh-CN.md)记录了二十项方案和回退验证。可[在本机复测](docs/explanation/performance.md#reproduce-the-bootstrap)。
+Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,896,936 字节**，仅保留宿主目标为 **1,580,208 字节**。两者连续两代自举均逐字节一致。模块化自举从 **149 份库和一份清单**重建编译器。AArch64 和 RV64 也在 QEMU 中完成了[无源码重链接](docs/architecture/modular-bootstrap.md)。[七组同源增量对照](docs/architecture/performance-paths.md)中，同时修改两份文件中的等长诊断文本从 **295.8 降至 168.3 毫秒**。修改入口一行为 **160.7 毫秒**，模块化无修改构建为 **48.4 毫秒**。[优化器实验](docs/architecture/optimizer.zh-CN.md)记录了二十项方案和回退验证。可[在本机复测](docs/explanation/performance.md#reproduce-the-bootstrap)。
 
 [增强版 CI](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) 在 **Linux x86-64、Linux ARM64 和 Windows x86-64 各验证了 4,096 次 HTTP 响应**。Linux x86-64 的嵌入测试还校验了 100 万次 JIT 调用。这些测试验证负载下的正确性，耗时会随机器和运行环境变化。
 

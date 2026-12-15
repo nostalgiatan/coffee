@@ -2,6 +2,32 @@
 
 <a id="coffee-编译器性能实测"></a>
 
+<a id="current-toolchain"></a>
+
+## Native module sets and live literals · 2026-12-15
+
+The Linux x86-64 compiler (`a8d390037ad5`) occupies 1,896,936 bytes,
+15,856 more than the preceding compiler. The native profile occupies
+1,580,208 bytes. Together, `coffee2`, `tea`, `cfld`, `cfjit`, `cflsp`
+and `cfprof` occupy 3,680,016 bytes before compression. The separate
+[modular compiler](../architecture/modular-bootstrap.md) occupies
+1,940,824 bytes. Its 149 libraries total 10,588,000 bytes and the
+manifest adds 7,931 bytes.
+
+[Seven pairs](../architecture/performance-paths.md) measured 160.7 ms
+for an entry edit and 168.3 ms for two same-length string edits on fixed
+input. The latter previously took 295.8 ms. The [256-export test](../../coffee/ir/tools/bench_cflib.cf)
+still emits 56,787 bytes. With `bench_cflib 50 10` pinned to CPU 7,
+the median of five batches was 1,172.52 µs per decode and 2,437.13 µs
+per code-generation pass. This standalone test has a different workload
+from the 149-library bootstrap below.
+
+In a separate decoder-only comparison on the 149 libraries from
+`ce4d4c3`, ten full reads from memory took 1,349 ms before and 1,178 ms
+after the two-byte varint and sparse column changes (three samples each).
+The corresponding median link fell from 737 to 726 ms. The larger decode
+gain applies only to the isolated workload.
+
 ## Modular validation and static replay · 2026-12-15
 
 The [seven-pair edit study](../architecture/performance-paths.md) fixes

@@ -8,6 +8,59 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## PE, Mach-O and ELF module sets · 2026-12-15
+
+The integrated Linux x86-64 compiler (`a8d390037ad5`) reached a fixed
+point. [Modular bootstrap](../../coffee/driver/tools/modular-bootstrap.sh)
+produced 149 libraries and a manifest. The direct build, relocated link
+and next generation matched (`7d5e2411b4a4`). The modular compiler
+reproduced the whole-program compiler. Both graph views yielded 2,627
+non-runtime symbol rows. Eight compiler packages remained acyclic under
+each of the four edge selections.
+
+* [Cross bootstrap](../../coffee/driver/tools/cross-modular-bootstrap.sh)
+  reproduced AArch64 and RV64 Linux images under QEMU. Both guest
+  compilers replayed an equal-length string edit and its reversal.
+  Both results matched uncached links and returned the expected values.
+  Six static or sandbox configurations passed 191 cases each. Differential
+  checks with seed `20261219` passed 64 cases, 128 native runs and eight
+  diagnostic checks. The profile and module graph checks passed.
+* [Host modules](../../coffee/driver/tools/host-module-checks.sh) compared
+  PE and Mach-O, each on x86-64 and AArch64, from Linux. All four rebuilt
+  byte-identical images after removing producer paths. Warm manifests,
+  image restoration, a one-object refresh, wrong targets and missing
+  libraries were checked. Wine ran the Windows x64 compiler with a
+  Unicode work path, moved sources, a missing library and a restored
+  application returning 42. The Mac and Windows ARM64 compiler objects
+  were cross-built. The native runner steps still need execution.
+* [Mixed byte records](../../coffee/driver/tests/portable/octets.cf)
+  ran with Linux static and shared clients, QEMU AArch64 and RV64,
+  and Wine x64. Valgrind reported no errors for the x64 shared client
+  or the [libc string client](../../coffee/ld/tests/shared_cstr/README.md).
+  [Directory creation](../../library/std/create-dir.md) ran on Linux,
+  QEMU and Wine. FreeBSD coverage here stops at object generation.
+* [Restoration](../../coffee/driver/tests/test_restore.cf) failed with
+  the baseline driver and passed with both integrated cache modes.
+  The previous detached-body test required a stack slot for another
+  function's borrow. It now requires both address paths to exclude that
+  site. An independent [interpolation test](../../coffee/ir/tests/test_addr_handoff.cf)
+  exercises a real borrow with a token past EOF. See the
+  [paired results](performance-paths.md) for the full compiler input.
+* The 65-module Linux JIT fixture retained 7,704 bytes of per-module
+  name and index capacity, down from 440,152. This excludes code pages,
+  allocator overhead and the context-wide table. Retired modules keep
+  their imports and executable memory until release. The
+  [churn test](../../coffee/jit/tests/test_embed_churn.cf) exercises
+  publication, retained generations and pinned calls.
+
+Local package coverage across integration and targeted reruns reached
+341 distinct test files. The final compiler covered driver (70), IR
+(102, including the corrected detached-body assertion) and linker (26).
+The integration run also covered parser (17), ownership (11), LSP (15),
+standard library (55), JIT (17) and Tea (28). Selected async, filesystem,
+JIT and shared-library tests ran again with the final compiler.
+Real macOS, Windows and FreeBSD execution is outside this local result.
+
 ## Source-free bootstraps and mixed layouts · 2026-12-15
 
 The [bootstrap gate](../../coffee/driver/tools/modular-bootstrap.sh)

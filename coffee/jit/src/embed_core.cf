@@ -64,6 +64,28 @@ class LoadedModule:
         self.arena.put_byte(0)
         return at
 
+    # After publication these buffers never grow. Private and shadowed
+    # symbols did not claim a name, so they need no per-module row.
+    def trim_index(mut self) -> void:
+        if self.arena.n < len(self.arena.b):
+            self.arena.b = buf_resize(self.arena.b, self.arena.n)
+        if self.ne < len(self.exp_name):
+            self.exp_name = buf_resize(self.exp_name, self.ne)
+            self.exp_addr = buf_resize(self.exp_addr, self.ne)
+            self.exp_arity = buf_resize(self.exp_arity, self.ne)
+            self.exp_ret = buf_resize(self.exp_ret, self.ne)
+            self.exp_mode = buf_resize(self.exp_mode, self.ne)
+
+    # Only live generations participate in find_entry. Imports occupy
+    # the prefix of the arena and must survive for validation and rebind
+    # until the host unloads the image or the last pinned call returns.
+    def retire(mut self, state: ModuleState) -> void:
+        self.state = state
+        if self.ne > 0:
+            self.arena.n = self.exp_name[0]
+            self.ne = 0
+            self.trim_index()
+
 type ModuleSlot: buf<LoadedModule>
 
 class Ctx:
@@ -318,6 +340,7 @@ def publish_image(c: &mut Ctx, im: &Image, lw: &mut Lower, flags: &buf<int>, why
                 m.exp_ret[m.ne] = lw.lib.f_ret[fn]
                 m.exp_mode[m.ne] = flags[fn]
         m.ne += 1
+    m.trim_index()
     return c.install(m)
 
 # The bytes at `p`, `n` of them.
@@ -565,9 +588,9 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
     # compact the table, so save the public handle before dropping the owner.
     let handle = c.mods[id][0].handle
     if edit == ModuleEdit.Replace:
-        ctxs[s][0].mods[old][0].state = ModuleState.Retained
+        ctxs[s][0].mods[old][0].retire(ModuleState.Retained)
     elif c.mods[old][0].pins > 0:
-        ctxs[s][0].mods[old][0].state = ModuleState.Draining
+        ctxs[s][0].mods[old][0].retire(ModuleState.Draining)
     else:
         ctxs[s][0].remove(old)
     return handle

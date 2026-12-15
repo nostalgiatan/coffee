@@ -322,6 +322,21 @@ Direct calls through `cfjit_unsafe_sym` run on the caller's thread and stack. Th
 
 [bench-embed.sh](tools/bench-embed.sh) runs a Linux C host through repeated unload, replacement, rollback and close. See the [sampling protocol](ISOLATION.md) and [results](../../docs/architecture/validation.md).
 
+Run `tea test -j 1 tests/test_embed_churn.cf` from `coffee/jit` to measure
+[per-module index buffers](tests/test_embed_churn.cf) separately from RSS.
+The test retains 32 old generations, loads 32 more images whose names are
+already taken, then unloads all 65 images. Only the current provider needs
+export rows. The reported bytes cover the name arenas and the import and
+export columns. They exclude module records, allocator overhead, the context
+export table and executable mappings. Keeping old addresses callable still
+costs one mapping and any imports per retained generation.
+
+The same test interleaves two checked reservations on an old importer with
+one on its successor in a single Coffee process. It checks rollback and
+rebinding after the first return, then checks that the last old return
+reclaims the importer while the successor is still busy. See the
+[threaded owner test](tests/embed_owner.c) for actual concurrent execution.
+
 ### Replacing a module
 
 Calls inside a module are direct. Calls between modules go through import slots. Keep the ABI of every imported name stable. All replacement operations link the candidate and validate imports from other modules, including retired ones. They rebind those imports at publication, except for slots held by an active [managed exclusive call](#managed-contexts-on-linux). If another module still needs an export missing from the candidate, replacement returns -5. On any failure the old module and its bindings remain unchanged. A stale or retired handle returns -1. Update the current handle only on success. Keep the old handle for a later unload only when using `cfjit_replace`.

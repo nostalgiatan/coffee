@@ -43,7 +43,7 @@ def main() -> int:
     let out = FileWriter.create("requests")
     let fd = out.fd
     send(fd, "\"id\":1,\"method\":\"initialize\",\"params\":{\"workspaceFolders\":[]}")
-    let src = "def jump() -> int: return 1\n# 😀\ndef main() -> int: return jump()\n"
+    let src = "def jump() -> int: return 1\n# 😀\ndef main() -> int: return jump()\nclass Spring:\n    def jump(self) -> int: return 2\n"
     send(fd, &("\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":" + doc + ",\"version\":1,\"text\":" + json_quote(&src) + "}}"))
     # The second edit splits a surrogate. The first must roll back and
     # the same version must still be admissible for the corrected batch.
@@ -101,8 +101,10 @@ def main() -> int:
     require(json_field_int(&rename, "id") == 12 and json_field_int(&json_field_object(&rename, "error"), "code") == -32800, &rename)
     let cancelled = wire_read_fd(stream)
     require(json_field_int(&cancelled, "id") == 13 and json_field_int(&json_field_object(&cancelled, "error"), "code") == -32800, &cancelled)
+    require(not contains(&cancelled, "\"result\""), &cancelled)
     let symbols = wire_read_fd(stream)
     require(json_field_int(&symbols, "id") == 13 and contains(&json_field_array(&symbols, "result"), "\"name\":\"jump\""), &symbols)
+    require(contains(&symbols, "\"kind\":12") and contains(&symbols, "\"containerName\":\"Spring\"") and contains(&symbols, "\"kind\":6"), &symbols)
     let invalid = wire_read_fd(stream)
     require(json_field_int(&invalid, "id") == 10 and json_field_int(&json_field_object(&invalid, "error"), "code") == -32601, &invalid)
     let done = wire_read_fd(stream)

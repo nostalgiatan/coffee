@@ -1,0 +1,102 @@
+# Publish the declarations and native code of exactly one portable library.
+from shared_link import shared_stage, clear_shared_stage, select_shared_host, compile_provider, shared_host_symbols, bind_provider
+from cmd_deploy import deploy_needed
+from cflib_index import cfl_index
+from replace import file_stamp
+from std.process import Command
+from std.io import write_all_fd
+from libc import close of c
+
+def check_library_inputs(s: &Selection, name: &Txt, paths: &Txt) -> void raises Error:
+    if not shared_target(s):
+        raise Error(1, "build --lib --shared requires the host Linux ABI (x86-64, AArch64 or RV64)")
+    if not static_c_name(name) or name.is("c") or name.is("m"):
+        raise Error(1, "expected a module name that does not shadow a system library")
+    let start = 0
+    for i in 0..paths.n:
+        if paths.b[i] == 10:
+            let path = cut(paths, start, i)
+            if txt_ends_with(&path, ".cflib") or is_cfc_input(&path):
+                raise Error(1, "build --lib --shared requires a self-contained library without binary inputs")
+            start = i + 1
+
+def stage_library(fs: &StdFs, cmd: &mut Command, compiler: &Txt, stage: &str, name: &str) -> void raises Error:
+    select_shared_host()?
+    let source = f"{stage}/{name}.cflib"
+    cmd.arg("--verify")
+    cmd.arg("-o")
+    cmd.arg(source)
+    if cmd.run()? != 0 or not jit_nonempty(&txt_of(&source))?:
+        raise Error(1, f"cannot build {name}.cflib")
+    let portable = read_file(&txt_of(&source))
+    let idx = cfl_index(&portable)
+    if idx.count == 0:
+        raise Error(1, f"invalid portable output for {name}")
+    let soname = f"lib{name}.so"
+    let image = compile_provider(compiler, &source, True, &f"{stage}/{soname}")?
+    deploy_needed(&image, False)?
+    let l = new_linker()
+    l.dyn_on = True
+    shared_host_symbols(&mut l)
+    bind_provider(&mut l, &idx, &source, &image, &soname)?
+    if not jit_nonempty(&txt_of(&source))? or not file_matches(&txt_of(&source), &portable):
+        raise Error(1, f"{name}.cflib changed during shared compilation")
+    # Same index and rendering as coffee2 -c, including ownership and views.
+    let api = idx.declarations()
+    let header = f"{stage}/{name}.cfc"
+    let fd = syscall(fs.open_at, -100, int(header as object), 193, 420)
+    if fd < 0:
+        raise Error(1, f"cannot stage {header}")
+    let ok = write_all_fd(fd, &command_text(&api))
+    if close(fd) != 0 or not ok or not file_matches(&txt_of(&header), &api):
+        raise Error(1, f"cannot write {header}")
+
+# Serialize publishers and preflight all names before the first rename.
+# RENAME_EXCHANGE keeps each old file in the private stage until success.
+# For an absent name RENAME_NOREPLACE also works in reverse on rollback.
+def publish_library(fs: &StdFs, stage: &str, name: &str) -> bool raises Error:
+    let src = fs.path(&txt_of(stage), -1)?
+    let dst = fs.path(&txt_of("target/build"), -1)?
+    let lock = StdFd(fd=syscall(fs.open_at, dst.fd, int("." as object), fs.directory | 524288, 0))
+    let flock = 32
+    if host_machine() == 62:
+        flock = 73
+    if lock.fd < 0 or syscall(flock, lock.fd, 2) != 0:
+        raise Error(1, "cannot lock target/build")
+    let files = [f"{name}.cflib", f"lib{name}.so", f"{name}.cfc"]
+    let flags = [1, 1, 1]
+    for i in 0..len(files):
+        let leaf = &files[i]
+        let old = StdFd(fd=syscall(fs.open_at, dst.fd, int(leaf as object), 2097152 | fs.nofollow, 0))
+        if old.fd != -2:
+            let stamp = file_stamp(fs, dst.fd, leaf)?
+            if old.fd < 0 or stamp.file.kind != 32768 or stamp.links != 1 or stamp.mode > 511:
+                raise Error(1, f"cannot replace target/build/{leaf}")
+            flags[i] = 2
+    for i in 0..len(files):
+        let leaf = &files[i]
+        let path = int(leaf as object)
+        if syscall(fs.rename_at2, src.fd, path, dst.fd, path, flags[i]) != 0:
+            let j = i
+            while j > 0:
+                j -= 1
+                let prev = int(files[j] as object)
+                if syscall(fs.rename_at2, dst.fd, prev, src.fd, prev, flags[j]) != 0:
+                    say(f"tea: cannot roll back {files[j]}, inspect {stage}\n")
+                    return False
+            raise Error(1, f"cannot publish target/build/{leaf}")
+    return True
+
+def compile_shared_library(cmd: &mut Command, compiler: &Txt, name: &str) -> int raises Error:
+    let fs = std_fs()?
+    let stage = shared_stage(&fs)?
+    let rc = 0
+    try:
+        stage_library(&fs, cmd, compiler, &stage, name)
+        if not publish_library(&fs, &stage, name):
+            # Keep backups available if rollback itself failed.
+            return 1
+    except Error as err:
+        rc = dispatch_failed(err)
+    clear_shared_stage(&fs, &stage)?
+    return rc

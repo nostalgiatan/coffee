@@ -49,10 +49,12 @@ priority numbers below apply only to compiler work.
 149 runtime libraries and a manifest on Linux. Both source and source-free builds can replay
 multiple layout-compatible edits in one pass. The public ABI separately
 checks acyclic class layouts, borrowed fields and ownership of returned values.
-Compiler units still depend on a jointly checked program.
+Compiler units still depend on a jointly checked program. PE and Mach-O
+now reuse verified native objects and images for closed applications.
+The next linker task is layout reuse after a changed object on those hosts.
 
 The [performance investigations](performance-paths.md) pin each input revision.
-The latest pairs use `a4315cd`. The [distribution graph](../../coffee/driver/tools/module_graph_distribution.md)
+The latest pairs use `ce4d4c3`. The [distribution graph](../../coffee/driver/tools/module_graph_distribution.md)
 also works after removing all source files and local cache entries.
 The [validation record](validation.md) lists the coverage and remaining gaps.
 
@@ -66,9 +68,10 @@ The [validation record](validation.md) lists the coverage and remaining gaps.
 | LSP | [Workspace symbols, incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) use open buffers and bounded workspace snapshots on Linux, macOS and Windows. | Folder changes invalidate analysis while preserving open documents. Measure large renames across up to 64 roots. |
 | Rule service | [cfrules](../../apps/cfrules/README.md) stages a trusted replacement on Linux and keeps the working version on failure. | Measure concurrent evaluations and reload latency. |
 
-[Seven paired edits](performance-paths.md) measured 161.4 ms for the entry
-point and 147.6 ms for a change that also affected discarded code.
-The modular no-change path fell from 146.2 to 48.1 ms.
+[Seven paired edits](performance-paths.md) measured 160.7 ms for the entry
+point and 145.3 ms for a helper. Equal-length changes in two files fell
+from 295.8 to 168.3 ms. Unchanged modular builds took 48.4 ms.
+Profile expansion and name rewriting next, retaining all resolver probes.
 The 100 ms target remains open. Track source-free replay separately.
 
 The [optimizer study](optimizer.md) reduced optimization time from 491.0 to

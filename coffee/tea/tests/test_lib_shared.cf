@@ -1,0 +1,154 @@
+# Exercise the provider CLI and an independent --no-cc consumer. Only the
+# rebuilt tea and coffee2 need to be on PATH.
+from txt import *
+from cstr import *
+from files import *
+from args import *
+from std_files import *
+from std.process import Command
+from test_pack import check, put, setup, enter, absent
+from libc import access of c
+
+def consume_library() -> void raises Error:
+    # No portable input or provider source is available during compilation.
+    remove_file(&txt_of("src/exports.cf"))
+    remove_file(&txt_of("helper/src/helper.cf"))
+    remove_file(&txt_of("target/build/brewer.cflib"))
+    absent("src/exports.cf")?
+    absent("helper/src/helper.cf")?
+    absent("target/build/brewer.cflib")?
+    put("client.cf", "from brewer import brew, positive of c\n\ndef main() -> int:\n    if positive(11):\n        return brew(11)\n    return 1\n")?
+    let cc = Command.new("coffee2")
+    cc.arg("client.cf")
+    cc.arg("-I")
+    cc.arg(f"{txt_str(&pwd_of())}/target/build")
+    cc.arg("--no-cc")
+    cc.arg("--verify")
+    cc.arg("-j")
+    cc.arg("1")
+    cc.arg("-o")
+    cc.arg("client")
+    if cc.run()? != 0:
+        raise Error(1, "cannot link using just the interface and DSO")
+    remove_file(&txt_of("target/build/brewer.cfc"))
+    let app = Command.new("./client")
+    if app.run()? != 42:
+        raise Error(1, "wrong result from published DSO")
+    remove_file(&txt_of("target/build/libbrewer.so"))
+    if app.run()? != 127:
+        raise Error(1, "missing provider did not prevent startup")
+
+def exercise_library() -> void raises Error:
+    let fs = std_fs()?
+    let base = f"provider-{fs.pid}"
+    while access(base, 0) == 0:
+        base += "x"
+    setup(&fs, &base)?
+    enter(&base)?
+    setup(&fs, "src")?
+    setup(&fs, "helper")?
+    setup(&fs, "helper/src")?
+    let manifest = "[package]\nname=\"brewer\"\n[build]\nmain=\"src/exports.cf\"\n[dependencies]\nhelper=\"helper\"\n"
+    let helper = "def triple(x: int) -> int:\n    return x * 3\n"
+    let exports = "from helper import triple\n\nc def brew(x: int) -> int:\n    return triple(x) + 9\n\nc def positive(x: int) -> bool:\n    return x > 0\n"
+    put("coffee.toml", &manifest)?
+    put("helper/coffee.toml", "[package]\nname=\"helper\"\n")?
+    put("helper/src/helper.cf", &helper)?
+    put("src/exports.cf", &exports)?
+    let build = "build --lib --shared --locked -j 1"
+    let fake = f"{build} --compiler /proc/{fs.pid}/exe"
+    check("build --shared -j 1", 2)?
+    check("run --shared -j 1", 2)?
+    check("check --shared -j 1", 2)?
+    check(&f"{build} --debug", 2)?
+    check(&f"{build} --shared", 2)?
+    check(&build, 1)?
+    check("lock", 0)?
+    check(&f"{build} --target=x86_64-linux-ms", 1)?
+    check(&f"{build} --target=wasm32-none", 1)?
+    let cpu = "x86_64"
+    let foreign = "aarch64"
+    if host_machine() == 183:
+        cpu = "aarch64"
+        foreign = "x86_64"
+    elif host_machine() == 243:
+        cpu = "riscv64"
+    check(&f"{build} --target={foreign}-linux", 1)?
+    check(&f"{build} -I other.cflib", 1)?
+    check(&f"{build} -I other.cfc", 1)?
+    put("coffee.toml", "[package]\nname=\"bad-name\"\n")?
+    check("build --lib --shared -j 1", 1)?
+    put("coffee.toml", &manifest)?
+    absent("target")?
+    let lib = "target/build/brewer.cflib"
+    let api = "target/build/brewer.cfc"
+    let so = "target/build/libbrewer.so"
+    check("build --locked --lib -j 1", 0)?
+    absent(&api)?
+    absent(&so)?
+    check("build --shared --lib --locked -j 1", 0)?
+    absent("target/obj")?
+    let portable = read_file(&txt_of(&lib))
+    let image = read_file(&txt_of(&so))
+    let header = read_file(&txt_of(&api))
+    if portable.n <= 0 or image.n <= 0 or not header.is("c def brew(p0: int) -> int:\nc def positive(p0: int) -> bool:\n"):
+        raise Error(1, "missing outputs or incorrect API")
+    put("vendor.cflib", &command_text(&portable))?
+    put("coffee.toml", &(manifest + "dep=\"vendor.cflib\"\n"))?
+    check("build --lib --shared -j 1", 1)?
+    put("coffee.toml", &(manifest + "dep={path=\"vendor.cflib\",link=\"shared\"}\n"))?
+    check("build --lib --shared -j 1", 1)?
+    put("coffee.toml", &manifest)?
+    remove_file(&txt_of("vendor.cflib"))
+    absent("vendor.cflib")?
+    # A stale dependency must stop before either compiler invocation.
+    put("helper/src/helper.cf", &(helper + "\n"))?
+    check(&fake, 1)?
+    absent("invoked")?
+    put("helper/src/helper.cf", &helper)?
+    check(&fake, 1)?
+    if not read_file(&txt_of("invoked")).is("shared"):
+        raise Error(1, "compiler override did not reach shared code generation")
+    put("src/exports.cf", "c def getpid() -> int:\n    return 7\n")?
+    check(&build, 1)?
+    put("src/exports.cf", "def hidden() -> int:\n    return 1\n")?
+    check(&build, 1)?
+    if not file_matches(&txt_of(&lib), &portable) or not file_matches(&txt_of(&so), &image) or not file_matches(&txt_of(&api), &header):
+        raise Error(1, "failed build replaced a published artifact")
+    # A conflict at the last destination must leave both earlier files alone.
+    put("src/exports.cf", "c def changed() -> int:\n    return 2\n")?
+    remove_file(&txt_of(&api))
+    let symlink_at = 36
+    if host_machine() == 62:
+        symlink_at = 266
+    if syscall(symlink_at, int("brewer.cflib" as object), -100, int(api as object)) != 0:
+        raise Error(1, "cannot create test link")
+    check(&build, 1)?
+    if fs.info(-100, &api)?.kind != 40960 or not file_matches(&txt_of(&lib), &portable) or not file_matches(&txt_of(&so), &image):
+        raise Error(1, "unsafe partial publication")
+    remove_file(&txt_of(&api))
+    check(&build, 0)?
+    if not read_file(&txt_of(&api)).is("c def changed() -> int:\n"):
+        raise Error(1, "stale API after rebuild")
+    put("src/exports.cf", &exports)?
+    check(&f"{build} --target={cpu}-linux -O0", 0)?
+    consume_library()?
+
+def main() -> int:
+    let args = read_args()
+    try:
+        if args.n > 1:
+            # Simulate a successful compiler producing an invalid second file.
+            let out = txt_str(&args.get(args.n - 1))
+            if args.is(1, "src/exports.cf"):
+                put("invoked", "portable")
+                put(&out, &command_text(&read_file(&txt_of("target/build/brewer.cflib"))))
+            else:
+                put("invoked", "shared")
+                put(&out, "invalid ELF")
+        else:
+            exercise_library()
+    except Error as err:
+        say(f"FAIL: {err.note}\n")
+        return 1
+    return 0

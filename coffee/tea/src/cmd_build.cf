@@ -2,7 +2,7 @@
 # `src/main.cf`) with `coffee2` into `target/build/<package name>`; `run` then starts it.
 #
 #     tea check [--locked] [-I dir]... [--compiler path] [-j N]
-#     tea build [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug] [--lib]
+#     tea build [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug] [--lib [--shared]]
 #     tea run   [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug] [-- program arguments...]
 #
 # The build is incremental: one object per source file in `target/obj`, rebuilt only when it or the
@@ -13,6 +13,7 @@ from std.process import Command
 from libc import fflush of c
 from build_args import *
 from shared_link import compile_shared
+from shared_library import check_library_inputs, compile_shared_library
 from std.sha256 import sha256
 
 def compiler_selection(cmd: &mut Command, s: &Selection) -> void:
@@ -71,6 +72,8 @@ def run_build(a: &Args) -> int:
     let cmd = Command.new(txt_str(&b.compiler))
     cmd.arg(txt_str(&pr.main))
     b.inc.put_all(&pr.inc)
+    if b.shared:
+        check_library_inputs(&b.selection, &pr.name, &b.inc)?
     if not shared:
         compiler_includes(&mut cmd, &b.inc)
     compiler_selection(&mut cmd, &b.selection)
@@ -98,6 +101,8 @@ def run_build(a: &Args) -> int:
         out = f"target/{dir}/{txt_str(&pr.name)}"
         if b.lib:
             cmd.arg("--emit-lib")
+            if b.shared:
+                return compile_shared_library(&mut cmd, &b.compiler, &txt_str(&pr.name))?
             out += ".cflib"
         # Some targets (including PE) have no incremental linker. On the
         # host, never share parsed modules or objects across feature sets.

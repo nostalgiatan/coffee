@@ -258,14 +258,9 @@ def resolve_dependencies(p: &mut Project, doc: &Txt, tests: bool, mode: LockMode
     let shared = g.portable.shared
     if (tests or mode != LockMode.Ignore) and not resolve_section(&mut g, &root, doc, "test-dependencies", 0, -1):
         return False
-    if g.portable.shared:
-        let supported = False
-        when target.os == "linux":
-            let cpu = tea_host_cpu()
-            supported = len(cpu) > 0 and (selection.target.n == 0 or selection.target.is(&cpu) or selection.target.is(&f"{cpu}-linux"))
-        if not supported:
-            say("tea: shared .cflib dependencies require the host Linux ABI (x86-64, AArch64 or RV64)\n")
-            return False
+    if g.portable.shared and not shared_target(selection):
+        say("tea: shared .cflib dependencies require the host Linux ABI (x86-64, AArch64 or RV64)\n")
+        return False
     if not tests:
         g.portable.count = inputs
         g.portable.shared = shared

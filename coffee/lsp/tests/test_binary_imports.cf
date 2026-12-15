@@ -1,0 +1,115 @@
+# Run in Tea's private test directory with tea and cflsp on PATH.
+from frontend import *
+from analysis_cache import analyze, analysis_cache
+from args import parse_args, command_text
+from cflib_emit import build_portable_ast
+from parser import parse_flat
+from files import write_complete
+from wire import wire_write_fd, wire_read_fd, json_quote, path_uri
+from host_io import tool_open
+from std.strings import contains
+from libc import close, system of c
+
+def require(ok: bool, note: &str) -> void raises Error:
+    if not ok:
+        raise Error(1, clone *note)
+
+def failed(err: Error) -> int:
+    say(f"FAIL: {err.note}\n")
+    return 1
+
+def send(fd: int, fields: &str) -> void raises Error:
+    wire_write_fd(fd, &("{\"jsonrpc\":\"2.0\"," + fields + "}"))?
+
+# Dependency keys deliberately differ from the binary module names.
+def tea_session(path: &str, text: &str) -> void raises Error:
+    require(write_complete(&txt_of("coffee.toml"), &txt_of("[package]\nname = \"client\"\n[dependencies]\nfirst = \"boxes.cflib\"\nsecond = \"rates.cflib\"\n")), "write manifest")?
+    let uri = json_quote(&path_uri(path))
+    let doc = "{\"textDocument\":{\"uri\":" + uri
+    let fd = tool_open("requests", 577, 420 as object)
+    require(fd >= 0, "open requests")?
+    send(fd, "\"id\":1,\"method\":\"initialize\",\"params\":{}")?
+    send(fd, &("\"method\":\"textDocument/didOpen\",\"params\":" + doc + ",\"version\":1,\"languageId\":\"coffee\",\"text\":" + json_quote(text) + "}}"))?
+    send(fd, &("\"id\":2,\"method\":\"textDocument/completion\",\"params\":" + doc + "},\"position\":{\"line\":3,\"character\":13}}"))?
+    send(fd, "\"id\":3,\"method\":\"shutdown\",\"params\":null")?
+    send(fd, "\"method\":\"exit\"")?
+    require(close(fd) == 0, "close requests")?
+    require(system("tea lock && tea lsp --locked < requests > responses") == 0, "locked Tea session")?
+    let replies = open_readable(&txt_of("responses"))
+    require(replies >= 0, "open responses")?
+    let init = wire_read_fd(replies)?
+    require(contains(&init, "\"capabilities\""), &init)?
+    let diag = wire_read_fd(replies)?
+    require(contains(&diag, "\"diagnostics\":[]"), &diag)?
+    let items = wire_read_fd(replies)?
+    close(replies)
+    require(contains(&items, "\"label\":\"units\",\"kind\":5") and not contains(&items, "weight"), &items)?
+
+def rate(field: &str) -> Txt:
+    let src = "class Rate:\n    " + *field + ": int\nc def amount(r: Rate) -> int:\n    return r." + *field + "\n"
+    return build_portable_ast(parse_flat(src), 1)
+
+@catch(failed)
+def main() -> int:
+    let boxes = txt_of("boxes.cflib")
+    let rates = txt_of("rates.cflib")
+    let box = "class Box:\n    weight: int\nc def mass(b: Box) -> int:\n    return b.weight\n"
+    require(write_complete(&boxes, &build_portable_ast(parse_flat(box), 1)), "publish boxes")
+    let original = rate("units")
+    require(write_complete(&rates, &original), "publish rates")
+    let path = command_text(&workspace.cwd) + "/client.cf"
+    let imports = "from boxes import Box, mass of c\nfrom rates import Rate, amount of c\n"
+    let head = imports + "def total(b: Box, r: Rate) -> int:\n    return r."
+    let text = head + "units + mass(b) + amount(r)\n"
+    tea_session(&path, &text)
+    let args = parse_args(&txt_of("cflsp\0-I\0boxes.cflib\0-I\0rates.cflib\0"))
+    let first = analyze(&args, &path, &text, LspQuery.Diagnostics, -1)
+    require(first.reply == "[]", &first.reply)
+    let deps = first.import_set()
+    let root = command_text(&workspace.cwd)
+    require(deps.contains(&(root + "/boxes.cflib")) and deps.contains(&(root + "/rates.cflib")), &first.probes)
+    let fields = analyze(&args, &path, &text, LspQuery.Completion, len(head))
+    require(contains(&fields.reply, "\"label\":\"units\""), &fields.reply)
+    let hits = analysis_cache.hits
+    analyze(&args, &path, &text, LspQuery.Diagnostics, -1)
+    analyze(&args, &path, &text, LspQuery.Completion, len(head))
+    require(analysis_cache.hits == hits + 2, "warm diagnostics and members")
+
+    # The second library is loaded, but its unimported function is hidden.
+    let partial = "from boxes import Box, mass of c\nfrom rates import Rate of c\ndef local() -> int: return amo"
+    let hidden = analyze(&args, &path, &partial, LspQuery.Completion, len(partial))
+    require(not contains(&hidden.reply, "\"label\":\"amount\""), &hidden.reply)
+    let mixed = imports + "def wrong(b: Box) -> int: return amount(b)\n"
+    let mismatch = analyze(&args, &path, &mixed, LspQuery.Diagnostics, -1)
+    require(contains(&mismatch.reply, "E100"), &mismatch.reply)
+    let shadow = imports + "def local(amount: int) -> int:\n    return am"
+    let names = analyze(&args, &path, &shadow, LspQuery.Completion, len(shadow))
+    require(contains(&names.reply, "\"label\":\"amount\",\"kind\":6") and not contains(&names.reply, "\"kind\":3"), &names.reply)
+    let missing = imports + "from rates import absent of c\ndef main() -> int: return 0\n"
+    let bad = analyze(&args, &path, &missing, LspQuery.Diagnostics, -1)
+    require(contains(&bad.reply, "E720") and contains(&bad.reply, "\"line\":2"), &bad.reply)
+
+    # Keep the caller, both paths and the byte count fixed.
+    let replacement = rate("cents")
+    require(replacement.n == original.n and write_complete(&rates, &replacement), "replace rates")
+    let stale = analyze(&args, &path, &text, LspQuery.Diagnostics, -1)
+    require(contains(&stale.reply, "E106") and contains(&stale.reply, "\"line\":3"), &stale.reply)
+    let current = analyze(&args, &path, &text, LspQuery.Completion, len(head))
+    require(contains(&current.reply, "\"label\":\"cents\"") and not contains(&current.reply, "units"), &current.reply)
+
+    # Different exports, same class name, different layouts.
+    let collision = "class Box:\n    cents: int\nc def amount(r: Box) -> int:\n    return r.cents\n"
+    require(write_complete(&rates, &build_portable_ast(parse_flat(collision), 1)), "publish conflicting class")
+    let rejected = analyze(&args, &path, &text, LspQuery.Diagnostics, -1)
+    require(contains(&rejected.reply, "Cannot load portable library"), &rejected.reply)
+    require(contains(&rejected.reply, "rates.cflib"), &rejected.reply)
+    require(analyze(&args, &path, &text, LspQuery.Completion, len(head)).reply == "[]", "stale fields on collision")
+    let reverse = parse_args(&txt_of("cflsp\0-I\0rates.cflib\0-I\0boxes.cflib\0"))
+    let other = analyze(&reverse, &path, &text, LspQuery.Diagnostics, -1)
+    require(contains(&other.reply, "boxes.cflib"), &other.reply)
+    require(write_complete(&rates, &original), "restore rates")
+    require(analyze(&args, &path, &text, LspQuery.Diagnostics, -1).reply == "[]", "recover after collision")
+    let restored = analyze(&args, &path, &text, LspQuery.Completion, len(head))
+    require(contains(&restored.reply, "\"label\":\"units\"") and not contains(&restored.reply, "cents"), &restored.reply)
+    say("binary import graph, shadowing and replacement passed\n")
+    return 0

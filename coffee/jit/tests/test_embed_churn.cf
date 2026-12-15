@@ -1,0 +1,163 @@
+# Native counterpart of embed_churn.c. Use real CIR, mappings and checked
+# calls. Inspect only the module index buffers, independently of allocator RSS.
+from embed import *
+from drive import *
+
+def artifact(src: str, cfc: str) -> buf<u8>:
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_of(bytes_of_str(&src), len(src), 0, cfc, &mut t, &mut g)
+    if lw.bad != 0:
+        return new_buf(u8, 0)
+    let lib = write_runtime_lib(&lw, 0)
+    let data = new_buf(u8, lib.n)
+    for k in 0..lib.n:
+        data[k] = u8(lib.b[k])
+    return data
+
+def version(delta: int, extra: int) -> buf<u8>:
+    let src = f"c def compute(x: int) -> int:\n    return x + {delta}\n"
+    for i in 0..extra:
+        src += f"\nc def same_long_export_name_{i}(x: int) -> int:\n    return x + {i}\n"
+    return artifact(src, "")
+
+def checked(h: int, want: int) -> bool:
+    let x = 3
+    let out = 0
+    let name = "compute"
+    let rc = cfjit_call_i64v(h, name as object, &x, 1, &mut out, 0 as object, 0)
+    return rc == 0 and out == want
+
+def index_bytes(c: &Ctx) -> int:
+    let words = 0
+    for i in 0..len(c.mods):
+        if len(c.mods[i]) == 0:
+            continue
+        let m = &c.mods[i][0]
+        words += len(m.arena.b) + len(m.imp_name) + len(m.imp_slot) + len(m.imp_addr)
+        words += len(m.exp_name) + len(m.exp_addr) + len(m.exp_arity) + len(m.exp_ret) + len(m.exp_mode)
+    return words * sizeof(int)
+
+# Retained code remains callable. Later definitions hidden by the live
+# provider must never become visible, even after its handle is unloaded.
+def history(data: &buf<u8>, count: int) -> int:
+    let h = cfjit_new()
+    let s = ctx_slot(h)
+    let live = cfjit_load(h, buf_ptr(data), len(data), 0 as object, 0)
+    if live <= 0 or not checked(h, 4):
+        return 1
+    let name = "compute"
+    let first = int(cfjit_unsafe_sym(h, name as object))
+    let one = index_bytes(&ctxs[s][0])
+    let old = new_buf(int, count)
+    let hidden = new_buf(int, count)
+    for i in 0..count:
+        old[i] = live
+        live = cfjit_replace(h, live, buf_ptr(data), len(data), 0 as object, 0)
+        if live <= old[i] or not checked(h, 4):
+            return 2
+    let kept = index_bytes(&ctxs[s][0])
+    for i in 0..count:
+        hidden[i] = cfjit_load(h, buf_ptr(data), len(data), 0 as object, 0)
+        if hidden[i] <= live:
+            return 3
+    let peak = index_bytes(&ctxs[s][0])
+    say(f"history count={count} slots={len(ctxs[s][0].mods)} one={one} retained={kept} with_hidden={peak} bytes\n")
+    if first == 0 or call_addr(first, 3) != 4 or not checked(h, 4):
+        return 4
+    if cfjit_unload(h, live) != 0 or int(cfjit_unsafe_sym(h, name as object)) != 0:
+        return 5
+    for i in 0..count:
+        if cfjit_unload(h, hidden[i]) != 0 or cfjit_unload(h, old[count - i - 1]) != 0:
+            return 6
+    if ctxs[s][0].nm != 0 or len(ctxs[s][0].mods) != 8 or index_bytes(&ctxs[s][0]) != 0:
+        return 7
+    if cfjit_unload(h, old[0]) != -1 or cfjit_close(h) != 0:
+        return 8
+    if one <= 0 or kept != one or peak != one:
+        return 9
+    return 0
+
+# The standalone gate has one coordinator. Interleave two shared entries
+# deterministically using the same reservation and return paths as a call.
+def park(h: int, pin: &mut EntryPin) -> int:
+    let name = "hold"
+    let x = 3
+    let out = 0
+    return pin_entry(h, name as object, &x, 1, int(Rp.I64), &mut out, 0 as object, 0, pin, True)
+
+# Alternate successful replacement plus unload with a fresh load. Once
+# empty, the context may cache a spelling but never a module or an address.
+def repeat_edits(a: &buf<u8>, b: &buf<u8>, count: int) -> int:
+    let h = cfjit_new()
+    let s = ctx_slot(h)
+    let name = txt_of("compute")
+    for i in 0..count:
+        let old = cfjit_load(h, buf_ptr(a), len(a), 0 as object, 0)
+        if old <= 0 or not checked(h, 4):
+            return 21
+        let live = cfjit_replace(h, old, buf_ptr(b), len(b), 0 as object, 0)
+        if live <= old or cfjit_unload(h, old) != 0 or not checked(h, 5):
+            return 22
+        if cfjit_unload(h, live) != 0 or ctxs[s][0].ex.find(&name) != 0:
+            return 23
+        if ctxs[s][0].nm != 0 or len(ctxs[s][0].mods) != 8 or ctxs[s][0].ex.names.cnt != 1:
+            return 24
+    say(f"cycles={count} slots={len(ctxs[s][0].mods)} modules={ctxs[s][0].nm} cached_names={ctxs[s][0].ex.names.cnt}\n")
+    return cfjit_close(h)
+
+def last_return(a: &buf<u8>, b: &buf<u8>) -> int:
+    let src = "from user import compute of c\n\nc def run(x: int) -> int:\n    return compute(x) * 2\n\nc def hold(x: int) -> int:\n    return x + 9\n"
+    let caller = artifact(src, "c def compute(x: int) -> int:\n")
+    let next = artifact("c def hold(x: int) -> int:\n    return x + 100\n", "")
+    let h = new_context(True)
+    let s = ctx_slot(h)
+    let provider = cfjit_load(h, buf_ptr(a), len(a), 0 as object, 0)
+    let old = cfjit_load(h, buf_ptr(caller), len(caller), 0 as object, 0)
+    if provider <= 0 or old <= 0:
+        return 10
+    let p = entry_pin()
+    let q = entry_pin()
+    let newer = entry_pin()
+    if park(h, &mut p) != s or park(h, &mut q) != s:
+        return 11
+    let live = cfjit_owner_replace(h, old, buf_ptr(next), len(next), 0 as object, 0)
+    if live <= 0 or park(h, &mut newer) != s or newer.generation != live:
+        return 12
+    let id = ctxs[s][0].index_of(old)
+    if id < 0 or ctxs[s][0].mods[id][0].ne != 0 or ctxs[s][0].mods[id][0].arena.n != len("compute") + 1:
+        return 13
+    if call_addr(p.addr, 3) != 12 or call_addr(newer.addr, 3) != 103:
+        return 14
+    unpin_entry(s, &p)
+    if cfjit_owner_drain(h) != -6 or ctxs[s][0].module_at(q.addr) < 0:
+        return 15
+    # Only the draining image imports compute. Its remaining name must
+    # survive both a failed validation and a successful rebind.
+    if cfjit_owner_replace(h, provider, buf_ptr(next), len(next), 0 as object, 0) != -5 or not checked(h, 4):
+        return 16
+    let current = cfjit_owner_replace(h, provider, buf_ptr(b), len(b), 0 as object, 0)
+    if current <= 0 or not checked(h, 5) or call_addr(q.addr, 3) != 12:
+        return 17
+    unpin_entry(s, &q)
+    if cfjit_owner_drain(h) != 0 or ctxs[s][0].module_at(q.addr) >= 0 or ctxs[s][0].index_of(old) >= 0:
+        return 18
+    if cfjit_close(h) != -6 or call_addr(newer.addr, 3) != 103:
+        return 19
+    unpin_entry(s, &newer)
+    if cfjit_unload(h, old) != -1 or cfjit_unload(h, current) != 0 or cfjit_close(h) != 0:
+        return 20
+    return 0
+
+def main() -> int:
+    boot_native()
+    let data = version(1, 32)
+    let rc = history(&data, 32)
+    if rc != 0:
+        return rc
+    let a = version(1, 0)
+    let b = version(2, 0)
+    rc = last_return(&a, &b)
+    if rc != 0:
+        return rc
+    return repeat_edits(&a, &b, 32)

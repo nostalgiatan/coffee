@@ -4,6 +4,8 @@
 
 ## 可移植库
 
+Linux 可用 [`tea build --lib --shared --locked -j 1`](../../coffee/tea/README.md#build-a-linux-shared-library) 在 `target/build/` 生成 `<包名>.cflib`，并从同一份库导出 `<包名>.cfc` 和 `lib<包名>.so`。仅支持本机目标和源码依赖。发布失败时尝试回滚，三个文件无法保证断电时原子更新。
+
 Linux、Windows 和 macOS 上运行 `tea build --lib` 可将满足可移植约定的函数（支持整数借用、只读长度、定长数组、字符串与无环嵌套类转移）写成 `target/build/<包名>.cflib`。使用方在 `[dependencies]` 下添加 `scale = { path = "vendor/scale.cflib", link = "static" }`，源码使用 `from scale import scale of c`。文件名决定模块名，`link` 可省略。`tea lock` 记录 SHA-256，构建、检查与 LSP 都收到文件级 `-I`。二进制依赖按摘要锁定，暂不支持版本约束。`pack --deps` 保留链接模式。详见[可移植库](../architecture/cflib.zh-CN.md)。
 
 Linux x86-64、AArch64 或 RV64 的完整原生工具链下，可设 `link = "shared"`，执行 `tea lock` 和 `tea run --locked`。将可执行文件与 `lib<模块>-<sha256>.so` 放在同一目录，由 glibc 加载器按 `$ORIGIN` 查找。不同库可混合静态与共享方式，同一库的模式冲突会报错。`check`、`lsp` 只读声明。`build --lib`、`jit`、`prof` 拒绝共享依赖。

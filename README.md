@@ -95,7 +95,7 @@ Use the [v0.10.1 source tree](https://github.com/nostalgiatan/coffee/tree/v0.10.
 |---|---|
 | Build a command-line tool | [cfquery](apps/cfquery/README.md) filters JSONL one record at a time. [Tea](docs/reference/tea.md) builds, tests and bundles projects for offline use. |
 | Serve local HTTP requests | [cfserver](apps/cfserver/README.md) multiplexes 32 connections on one thread with nonblocking IPv4 TCP. It serves up to 100 ordered requests per connection on loopback, without TLS. |
-| Distribute a library | Publish [one `.cflib`](docs/architecture/cflib.md). The compiler links selected functions into Linux, Windows and macOS programs and checks [class layouts and ownership transfers](docs/architecture/cflib.md#transfer-a-class-without-shipping-its-source) without the producer source. Linux also supports shared libraries. |
+| Distribute a library | Publish [one `.cflib`](docs/architecture/cflib.md). The compiler links selected functions into Linux, Windows and macOS programs and checks [class layouts and ownership transfers](docs/architecture/cflib.md#transfer-a-class-without-shipping-its-source) without the producer source. On Linux, [Tea can publish a shared library and its declarations](coffee/tea/README.md#build-a-linux-shared-library). |
 | Schedule work | [Suspend inside a loop](docs/reference/async.md#suspend-inside-a-loop) and retain strings or [nested resources](library/std/tests/test_async_owner_fields.cf). [A `with` block](library/std/tests/test_async_with.cf) cleans up on cancellation. [Task groups](docs/reference/async.md#parent-owned-task-groups) wait for or cancel a subtree on one thread. |
 | Connect to a service | Use the [HTTP client and WebSocket server](library/std/README.md#tcp-and-http). [HTTPS](library/tls/README.md) is an optional Linux package using OpenSSL 3. |
 | Change a rule while serving requests | [cfrules](apps/cfrules/README.md) tests a replacement JIT module on Linux and keeps the previous rule if loading fails. |
@@ -113,8 +113,7 @@ for. [Tea](docs/reference/tea.md#tea-jit) can build and run the same project
 under QEMU with `tea jit --runner qemu-aarch64 --jit ./cfjit.aarch64`.
 It reads the guest executable before compiling.
 
-**Current limits.** Package dependencies are local. Incremental builds and
-the JIT sandbox are Linux-only. The Windows preview supports selected
+**Current limits.** Package dependencies are local. Windows and macOS can [relink closed applications from modules](docs/architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o). ELF layout replay and the JIT sandbox require Linux. The Windows preview supports selected
 system imports. Windows ARM64 can link EXEs directly. The macOS linker handles writable globals and [28 libSystem calls](coffee/ld/tests/mach-imports.md) without the SDK. See the [platform details](GUIDE.md#current-limitations).
 
 ## Evidence you can reproduce
@@ -123,17 +122,17 @@ system imports. Windows ARM64 can link EXEs directly. The macOS linker handles w
 compiler from a manifest and CFL2 libraries alone. The next generation must
 match byte for byte and reproduce the ordinary whole-program compiler.
 
-The [CFL2 benchmark](docs/explanation/performance.md#cfl2) packs 256
-exports into **56,787 bytes**. Median decoding took **1.228 ms** on the
+The [CFL2 benchmark](docs/explanation/performance.md#current-toolchain) packs 256
+exports into **56,787 bytes**. Median decoding took **1.173 ms** on the
 test machine. A static link can decode just the functions it needs.
 
-The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,881,080 bytes**.
-The native-only build is **1,566,624 bytes**. Both reproduced themselves byte
+The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,896,936 bytes**.
+The native-only build is **1,580,208 bytes**. Both reproduced themselves byte
 for byte. The modular build reproduced the compiler from **149 libraries**
 and one manifest. The [same source-free link](docs/architecture/modular-bootstrap.md)
 also ran on AArch64 and RV64 under QEMU. In [seven paired builds](docs/architecture/performance-paths.md),
-a helper edit that previously forced a full link fell from **278.2 to 147.6 ms**.
-An entry edit took **161.4 ms**. An unchanged modular build took **48.1 ms**. The [optimizer study](docs/architecture/optimizer.md)
+editing two diagnostic strings took **168.3 ms**, down from **295.8 ms**.
+A one-line entry edit took **160.7 ms**. An unchanged modular build took **48.4 ms**. The [optimizer study](docs/architecture/optimizer.md)
 covers twenty experiments and the runtime regressions caught during integration. [Run the checks](docs/explanation/performance.md#reproduce-the-bootstrap).
 
 An [extended CI run](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) verified 4,096

@@ -7,6 +7,7 @@ class Build:
     rest: int
     whole: bool
     lib: bool
+    shared: bool
     debug: bool
     mode: LockMode
     check: bool
@@ -16,7 +17,7 @@ def parse_build(a: &Args) -> Build:
     return build_options(a, False)
 
 def build_options(a: &Args, selections: bool) -> Build:
-    let b = Build(selection=host_selection(), compiler=txt_of("coffee2"), inc=new_txt(), level=new_txt(), jobs=0, rest=a.n, whole=False, lib=False, debug=False, mode=LockMode.Ignore, check=a.get(1).is("check"), bad=0)
+    let b = Build(selection=host_selection(), compiler=txt_of("coffee2"), inc=new_txt(), level=new_txt(), jobs=0, rest=a.n, whole=False, lib=False, shared=False, debug=False, mode=LockMode.Ignore, check=a.get(1).is("check"), bad=0)
     let i = 2
     while i < a.n:
         let w = a.get(i)
@@ -42,6 +43,8 @@ def build_options(a: &Args, selections: bool) -> Build:
         elif w.is("--lib") and a.get(1).is("build"):
             b.lib = True
             b.whole = True
+        elif w.is("--shared") and a.get(1).is("build") and tea_host_os() == "linux" and not b.shared:
+            b.shared = True
         elif w.is("--compiler") and i + 1 < a.n:
             b.compiler = a.get(i + 1)
             i += 1
@@ -57,6 +60,9 @@ def build_options(a: &Args, selections: bool) -> Build:
                 return b
             i = last
         i += 1
+    if b.shared and (not b.lib or b.debug):
+        say("tea: --shared requires build --lib without --debug\n")
+        b.bad = 1
     if b.check or (b.debug and b.level.n == 0):
         b.level = txt_of("-O0")
     return b
