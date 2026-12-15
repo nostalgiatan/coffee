@@ -1,0 +1,131 @@
+# Run with the rebuilt Tea and coffee2 on PATH. The two providers have
+# disjoint exports, so only the module filename makes them ambiguous.
+from txt import *
+from cstr import *
+from files import *
+from args import *
+from std_files import *
+from std.sha256 import sha256
+from std.strings import contains, find, find_from
+from libc import access of c
+from test_pack import check, put, setup, enter, absent, reject
+from test_pack_deps import make_pkg
+from test_shared_cflib import portable
+
+# Build a v3 archive independently of the writer. Both the relocated lock
+# and the outer digest must match even for a rejected module.
+def archive(scale: &str, bias: &str, leaf: &str) -> str:
+    let doc = "[package]\nname = \"client\"\n[dependencies]\n"
+    doc += "math = { path = \"vendor/math/scale.cflib\", link = \"static\" }\n"
+    doc += f"extra = {{ path = \"vendor/extra/{leaf}\", link = \"static\" }}\n"
+    let source = "def main() -> int:\n    return 0\n"
+    let lock = f"coffee-lock 1 sha256\n{sha256(&doc)} manifest coffee.toml\n"
+    lock += f"{sha256(scale)} cflib vendor/math/scale.cflib\n{sha256(bias)} cflib vendor/extra/{leaf}\n"
+    let body = f"coffee-pack 3 sha256\nF coffee.toml\n{len(doc)}\n{doc}D src\nF main.cf\n{len(source)}\n{source}E\n"
+    body += f"F scale.cflib\n{len(scale)}\n" + *scale
+    body += f"F {leaf}\n{len(bias)}\n" + *bias
+    body += f"F coffee.lock\n{len(lock)}\n{lock}"
+    return body + sha256(&body)
+
+def preserved(doc: &str, lock: &str) -> void raises Error:
+    if not file_matches(&txt_of("coffee.toml"), &txt_of(doc)) or not file_matches(&txt_of("coffee.lock"), &txt_of(lock)):
+        raise Error(1, "rejected module changed the manifest or lock")
+
+def module_graph() -> void raises Error:
+    let fs = std_fs()?
+    let base = f"modules-{fs.pid}"
+    while access(base, 0) == 0:
+        base += "x"
+    setup(&fs, &base)?
+    enter(&base)?
+    setup(&fs, "src")?
+    setup(&fs, "vendor dir")?
+    setup(&fs, "other")?
+    portable("scale", "c def twice(x: int) -> int:\n    return x * 2\n")?
+    portable("bias", "c def plus(x: int) -> int:\n    return x + 1\n")?
+    let scale = command_text(&read_file(&txt_of("vendor dir/scale.cflib")))
+    let bias = command_text(&read_file(&txt_of("vendor dir/bias.cflib")))
+    put("other/scale.cflib", &bias)?
+    put("src/main.cf", "from scale import twice of c\ndef main() -> int:\n    return twice(21)\n")?
+    let root = "[package]\nname=\"client\"\n[dependencies]\n"
+    let direct = "math=\"vendor dir/scale.cflib\"\n"
+    let second = "extra={path=\"other/scale.cflib\",link=\"static\"}\n"
+    let conflict = root + direct + second
+    put("coffee.toml", &conflict)?
+    check("deps", 1)?
+    check("lock", 1)?
+    absent("coffee.lock")?
+    # An old Tea could pin both modules. A byte-perfect old lock must
+    # still fail resolution, before invoking even a successful compiler.
+    let legacy = f"coffee-lock 1 sha256\n{sha256(&conflict)} manifest coffee.toml\n{sha256(&scale)} cflib vendor dir/scale.cflib\n{sha256(&bias)} cflib other/scale.cflib\n"
+    put("coffee.lock", &legacy)?
+    check("lock --check", 1)?
+    check("check --locked -j 1 --compiler true", 1)?
+    check("lsp --server true", 1)?
+    check("pack --deps --to bad.pack", 1)?
+    absent("bad.pack")?
+    preserved(&conflict, &legacy)?
+    put("control.pack", &archive(&scale, &bias, "bias.cflib"))?
+    check("unpack control.pack --to control", 0)?
+    reject(&archive(&scale, &bias, "scale.cflib"))?
+    reject(&archive(&scale, &bias, "bad-name.cflib"))?
+
+    # Repeating the same key, binding and file via '..' and './' keeps
+    # one input and the first DFS spelling, including after relocation.
+    make_pkg(&fs, "helper", "[package]\nname=\"helper\"\n[dependencies]\nmath=\"../vendor dir/scale.cflib\"\n", "helper", "def value() -> int:\n    return 0\n")?
+    let transitive = root + "helper=\"helper\"\n"
+    let alias = transitive + "math={path=\"./vendor dir/scale.cflib\",link=\"static\"}\n"
+    put("coffee.toml", &alias)?
+    check("lock", 0)?
+    check("lock --check", 0)?
+    let lock = command_text(&read_file(&txt_of("coffee.lock")))
+    let tag = " cflib "
+    let at = find(&lock, &tag)
+    if not contains(&lock, &f"{sha256(&scale)} cflib helper/../vendor dir/scale.cflib\n") or find_from(&lock, &tag, at + 1) >= 0:
+        raise Error(1, "alias changed the first path or duplicated its pin")
+    check("check --locked -j 1", 0)?
+    check("pack --deps --to good.pack", 0)?
+    check("unpack good.pack --to restored", 0)?
+    enter("restored")?
+    check("lock --check", 0)?
+    enter("..")?
+
+    # A second key is ambiguous even if it names exactly the same file.
+    let renamed = transitive + "extra=\"./vendor dir/scale.cflib\"\n"
+    put("coffee.toml", &renamed)?
+    check("deps", 1)?
+    check("lock", 1)?
+    preserved(&renamed, &lock)?
+    let test_only = transitive + "[test-dependencies]\n" + second
+    put("coffee.toml", &test_only)?
+    check("deps", 0)?
+    check("deps --test", 1)?
+    check("lock", 1)?
+    preserved(&test_only, &lock)?
+    let selected = transitive + "[target.windows.dependencies]\n" + second
+    put("coffee.toml", &selected)?
+    check("deps --target=aarch64-macos", 0)?
+    check("deps --target=x86_64-windows", 1)?
+    check("lock --target=x86_64-windows", 1)?
+    preserved(&selected, &lock)?
+
+    let valid = transitive + "extra=\"vendor dir/bias.cflib\"\n"
+    put("coffee.toml", &valid)?
+    check("lock", 0)?
+    let good = command_text(&read_file(&txt_of("coffee.lock")))
+    check(&f"update extra --path other/scale.cflib --sha256 {sha256(&bias)}", 1)?
+    preserved(&valid, &good)?
+    put("bad-name.cflib", &bias)?
+    let invalid = root + "extra=\"bad-name.cflib\"\n"
+    put("coffee.toml", &invalid)?
+    check("deps", 1)?
+    check("lock", 1)?
+    preserved(&invalid, &good)?
+
+def main() -> int:
+    try:
+        module_graph()
+    except Error as err:
+        say(f"FAIL: {err.note}\n")
+        return 1
+    return 0

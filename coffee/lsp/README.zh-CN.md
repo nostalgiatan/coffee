@@ -8,6 +8,10 @@
 
 传入 `-I vendor/scale.cflib`，或在 [Tea 二进制依赖](../../docs/architecture/cflib.zh-CN.md)项目中运行 `tea lsp`。服务器读取导出索引，支持类型检查、显式导入名称和别名补全。下一次分析会校验库内容摘要，损坏时返回诊断，修复后自动重试。没有后台文件监听。
 
+例如，写入 `from handles import Handle, pass_on as forward of c` 后，在导入行的 `pass_on`、`forward` 或正文中可见的 `forward` 上[悬浮](src/hover.cf)，即可看到与补全详情相同的 `c def pass_on(take p0: Handle) -> Handle`。索引用 `p0`、`p1` 等表示参数位置。带直接或嵌套释放钩子的类会显示 `(resource)`。
+
+悬浮提示仅覆盖当前文档从 `.cflib` 显式导入的函数和类，支持生效的 `when` 分支和字符串插值表达式。被遮蔽或有歧义的名称、成员和字符串正文返回 `null`。在函数内写 `let forward = forward(h)` 时，右侧调用仍指向导入的函数。二进制索引没有可供定义跳转的源码位置。
+
 ## 选择构建配置
 
 `cflsp --target=aarch64-windows --features=fast,trace --test -g` 与编译器选择相同的 `when` 分支。各参数均可选。分析缓存区分配置，选中分支的坐标映射回原文。使用 [Tea](../../docs/reference/tea.zh-CN.md) 展开默认特性和条件依赖，切换配置后重启服务。
@@ -32,11 +36,12 @@
 
 | 请求或通知 | 行为 |
 |---|---|
-| `initialize`、`shutdown`、`exit` | 声明 UTF-16 坐标、增量同步（`textDocumentSync.change = 2`）、定义跳转、补全、引用查找、重命名及其预检查。退出前先发 `shutdown`，再发 `exit`。 |
+| `initialize`、`shutdown`、`exit` | 声明 UTF-16 坐标、增量同步（`textDocumentSync.change = 2`）、定义跳转、悬浮提示、补全、引用查找、重命名及其预检查。退出前先发 `shutdown`，再发 `exit`。 |
 | `workspace/symbol` | 按名称查询打开的缓冲区和各工作区文件夹中的顶层声明和类型成员。服务器声明 `workspaceSymbolProvider: true`。 |
 | `textDocument/didOpen`、`textDocument/didChange` | 打开文档及每批编辑成功后发布带版本的诊断。 |
 | `textDocument/didClose` | 清空诊断，删除内存副本。下次导入从磁盘读取。 |
 | `textDocument/definition` | 跳转到本文件或直接导入的顶层声明，支持别名和插值表达式中的引用。无法确定目标时返回 `null`。 |
+| `textDocument/hover` | 在可移植库导入或使用处返回纯文本导出声明和标识符的 UTF-16 范围。其他位置返回 `null`。 |
 | `textDocument/completion` | 补全形参、局部变量、顶层名称、导入和成员。输入 `.` 触发补全，每个候选的文本编辑覆盖光标处的整个标识符。 |
 | `textDocument/references` | 返回搜索范围内的引用位置。`context.includeDeclaration` 为 `true` 且声明文件在范围内时，结果包含声明位置。无法确定目标时返回 `[]`。 |
 | `textDocument/prepareRename` | 返回标识符的 UTF-16 范围。目标不支持重命名时返回 `null`。 |
@@ -95,7 +100,7 @@ def run() -> str:
 
 ## 请求取消
 
-[取消通知](src/cancel.cf)适用于工作区符号查询、定义跳转、补全、引用查找、重命名预检查和重命名。ID 的类型和值必须匹配（`1` 和 `"1"` 不同）。服务器预读消息时不会提前应用后续编辑。队列达到 128 条消息或正文累计达到 16 MiB 时暂停预读。先于请求发送的取消通知对该请求无效。文档同步通知和诊断不受取消影响。
+[取消通知](src/cancel.cf)适用于工作区符号查询、定义跳转、悬浮提示、补全、引用查找、重命名预检查和重命名。ID 的类型和值必须匹配（`1` 和 `"1"` 不同）。服务器预读消息时不会提前应用后续编辑。队列达到 128 条消息或正文累计达到 16 MiB 时暂停预读。先于请求发送的取消通知对该请求无效。文档同步通知和诊断不受取消影响。
 
 [Linux](src/lsp_host.cf) 可以终止并回收正在分析的子进程。[Windows](windows/lsp_host.cf) 在进程内分析前后检查取消通知。请求可能在服务器读到取消通知之前完成。
 
@@ -120,13 +125,15 @@ def measure(item: Widget) -> int:
 
 [协议层](src/wire.cf)限制帧头 8 KiB、正文 16 MiB。[前端](src/frontend.cf)串行分析。诊断检查语法、作用域、类型和所有权，不运行用户代码。如果没有任何错误能映射到当前文件，服务器会在文件开头提示检查失败。Linux 在无法复用分析结果时派生短生命周期的子进程。在 Windows 上，前端崩溃后需要重启服务。两个平台都使用编译器的[模块搜索](../driver/src/flat.cf)和[声明索引](../driver/src/module_scope.cf)。
 
-[分析缓存](src/analysis_cache.cf)最多保留 32 份诊断（包括错误）、定义跳转和补全结果。工作区符号查询、引用查找、重命名预检查和重命名均绕过这份缓存。每槽的回复、依赖记录和可选导入索引合计最多 256 KiB。键包含源码内容、路径、搜索顺序、请求类型和光标偏移。命中前重新检查未保存的文档、磁盘内容和先前未找到的候选路径。`-I` 指定 `.cfc` 文件时跳过缓存。
+[分析缓存](src/analysis_cache.cf)最多保留 32 份诊断（包括错误）、定义跳转、悬浮提示和补全结果。工作区符号查询、引用查找、重命名预检查和重命名均绕过这份缓存。每槽的回复、依赖记录和可选导入索引合计最多 256 KiB。键包含源码内容、路径、搜索顺序、请求类型和光标偏移。命中前重新检查未保存的文档、磁盘内容和先前未找到的候选路径。`-I` 指定 `.cfc` 文件时跳过缓存。
 
 引用查找另有[逐文件索引](src/reference_index.cf)，最多保留 32 个目标，共享 256 KiB 的序列化预算，包含报告头、路径、位置和依赖记录。目标由声明文件、行号、名称、工作目录和构建选项确定。空间不足时淘汰最久未使用的目标。每次仍遍历工作区并读取源码。未打开的导入文件在内容、传递依赖、编辑器覆盖及先前缺失的路径均通过校验时，可跳过解析和绑定。声明文件和已打开文档每次重新检查，切换 `includeDeclaration` 仍能复用其他文件。超限记录、解析失败、库输入和规范化后发生变化的依赖路径会跳过存储。查询成功且通过取消检查后只替换当前目标的记录，其他目标在下次查询时逐文件校验。根目录集合变化时清空全部目标。重命名和预检查始终重新解析。
 
 编辑正文时，若导入前缀与依赖未变，可复用[导入索引](src/import_index.cf)。名称绑定与检查会重新执行，导入变化时重新搜索。[回归测试](tests/test_analysis_cache.cf)对比冷、热结果，覆盖缺失路径、循环导入和传递依赖变化。
 
 ## 验证
+
+[悬浮提示专测](tests/test_cflib_hover.cf)覆盖遮蔽、源码导入冲突、等长替换和损坏恢复，还会启动 stdio 服务核对能力声明、UTF-16 范围和空结果。将新构建的 `cflsp` 放入 PATH，或用 `CFLSP` 指定其绝对路径，在 `coffee/lsp` 下运行 `tea test --compiler "$(command -v coffee2)" -j 1 tests/test_cflib_hover.cf`。
 
 在 Linux 上用当前源码构建 `coffee2`、`tea` 和 `cflsp` 后，从仓库根目录执行以下定向测试。
 

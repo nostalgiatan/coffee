@@ -2,6 +2,8 @@
 
 [English](tea.md)
 
+二进制依赖的模块名取自 `.cflib` 文件名并区分大小写。整个已选依赖图中，每个模块名只能对应一个依赖键，即使两个库的导出完全不同。
+
 ## 可移植库
 
 Linux 可用 [`tea build --lib --shared --locked -j 1`](../../coffee/tea/README.md#build-a-linux-shared-library) 在 `target/build/` 生成 `<包名>.cflib`，并从同一份库导出 `<包名>.cfc` 和 `lib<包名>.so`。仅支持本机目标和源码依赖。发布失败时尝试回滚，三个文件无法保证断电时原子更新。

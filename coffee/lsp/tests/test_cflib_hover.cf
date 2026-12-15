@@ -1,0 +1,141 @@
+# Run in a private directory. CFLSP can select the server under test.
+from frontend import *
+from analysis_cache import analyze, analysis_cache
+from args import Args, parse_args, command_text
+from cflib_emit import build_portable_ast
+from parser import parse_flat
+from files import write_complete, remove_file
+from host_io import tool_open
+from std.json import json_field_object, json_field_str, json_field_bool, json_field_int
+from std.strings import find, contains
+from wire import wire_write_fd, wire_read_fd, path_uri, json_quote
+from libc import system, close of c
+
+def require(ok: bool, note: &str) -> void raises Error:
+    if not ok:
+        raise Error(1, clone *note)
+
+def failed(err: Error) -> int:
+    say(f"FAIL: {err.note}\n")
+    return 1
+
+def handles(mode: &str) -> Txt:
+    let src = "c def cf_release_Handle(x: int) -> void:\nclass Handle:\n    fd: int\n    def __drop__(self):\n        cf_release_Handle(self.fd)\n"
+    src += "c def inspect(h: " + *mode + "Handle) -> int: return h.fd\n"
+    src += "c def pass_on(take h: Handle) -> Handle: return h\n"
+    return build_portable_ast(parse_flat(src), 0)
+
+def check_hover(reply: &str, detail: &str, span: &str) -> void raises Error:
+    let contents = json_field_object(reply, "contents")?
+    require(json_field_str(&contents, "kind")? == "plaintext", reply)?
+    require(json_field_str(&contents, "value")? == *detail, reply)?
+    require(json_field_object(reply, "range")? == *span, reply)?
+
+# Query inside an identifier and check the full original spelling.
+def expect_hover(args: &Args, path: &str, text: &str, needle: &str, delta: int, width: int, detail: &str) -> void raises Error:
+    let pos = find(text, needle)
+    require(pos >= 0, needle)?
+    let start = pos + delta
+    let result = analyze(args, path, text, LspQuery.Hover, start + width // 2)?
+    if len(*detail) == 0:
+        require(result.reply == "null", &(*needle + " got " + result.reply))?
+    else:
+        require(result.reply != "null", &("no hover for " + *needle))?
+        check_hover(&result.reply, detail, &location_range(text, start, start + width))?
+
+def send(fd: int, fields: &str) -> void raises Error:
+    wire_write_fd(fd, &("{\"jsonrpc\":\"2.0\"," + fields + "}"))?
+
+def session(path: &str) -> void raises Error:
+    let text = "from nums import twice as times of c\r\ndef run() -> int:\r\n    return len(\"😀\") + times(2)\r\n"
+    let doc = "{\"textDocument\":{\"uri\":" + json_quote(&path_uri(path))
+    let fd = tool_open("requests", 577, 420 as object)
+    require(fd >= 0, "open requests")?
+    send(fd, "\"id\":1,\"method\":\"initialize\",\"params\":{}")?
+    send(fd, &("\"method\":\"textDocument/didOpen\",\"params\":" + doc + ",\"version\":1,\"languageId\":\"coffee\",\"text\":" + json_quote(&text) + "}}"))?
+    let hover = ",\"method\":\"textDocument/hover\",\"params\":" + doc + "},\"position\":{\"line\":2,\"character\":"
+    send(fd, &("\"id\":2" + hover + "25}}"))?
+    send(fd, &("\"id\":3" + hover + "28}}"))?
+    send(fd, "\"id\":4,\"method\":\"shutdown\",\"params\":null")?
+    send(fd, "\"method\":\"exit\"")?
+    require(close(fd) == 0, "close requests")?
+    require(system("\"${CFLSP:-cflsp}\" -I nums.cflib < requests > responses") == 0, "stdio session")?
+    let responses = open_readable(&txt_of("responses"))
+    require(responses >= 0, "open responses")?
+    let init = wire_read_fd(responses)?
+    let caps = json_field_object(&json_field_object(&init, "result")?, "capabilities")?
+    require(json_field_bool(&caps, "hoverProvider")?, &init)?
+    let diagnostics = wire_read_fd(responses)?
+    require(contains(&diagnostics, "\"diagnostics\":[]"), &diagnostics)?
+    let hit = wire_read_fd(responses)?
+    require(json_field_int(&hit, "id")? == 2, &hit)?
+    check_hover(&json_field_object(&hit, "result")?, "c def twice(p0: int) -> int", "{\"start\":{\"line\":2,\"character\":23},\"end\":{\"line\":2,\"character\":28}}")?
+    let miss = wire_read_fd(responses)?
+    close(responses)
+    require(json_field_int(&miss, "id")? == 3 and contains(&miss, "\"result\":null"), &miss)?
+
+@catch(failed)
+def main() -> int:
+    let path = command_text(&workspace.cwd) + "/client.cf"
+    let lib = txt_of("handles.cflib")
+    let first = handles("&mut ")
+    let nums = build_portable_ast(parse_flat("c def twice(n: int) -> int: return n + n\n"), 0)
+    require(first.n > 0 and write_complete(&lib, &first), "publish handles")
+    require(nums.n > 0 and write_complete(&txt_of("nums.cflib"), &nums), "publish nums")
+    let args = parse_args(&txt_of("cflsp\0--test\0-I\0handles.cflib\0-I\0nums.cflib\0"))
+    let imports = "from handles import Handle as Ticket, inspect as peek, pass_on of c\nfrom nums import twice of c\n"
+    let text = imports + "def run(h: Ticket) -> int: return twice(peek(h))\n"
+    let signature = "c def inspect(p0: &mut Handle) -> int"
+    expect_hover(&args, &path, &text, "inspect as", 0, 7, &signature)
+    expect_hover(&args, &path, &text, "peek,", 0, 4, &signature)
+    expect_hover(&args, &path, &text, "h: Ticket", 3, 6, "class Handle (resource)")
+    expect_hover(&args, &path, &text, "pass_on", 0, 7, "c def pass_on(take p0: Handle) -> Handle")
+    expect_hover(&args, &path, &text, "twice(", 0, 5, "c def twice(p0: int) -> int")
+    let branch = "when build.test:\r\n    from handles import inspect as peek of c\r\n    def read() -> str: return f\"😀 peek {peek(h)}\"\r\nelse:\r\n    def inactive() -> int: return peek(x)\r\n"
+    expect_hover(&args, &path, &branch, "{peek", 1, 4, &signature)
+    expect_hover(&args, &path, &branch, "peek {", 0, 0, "")
+    expect_hover(&args, &path, &branch, "peek(x)", 0, 0, "")
+    let shadow = imports + "def f(peek: int) -> int: return peek\ndef g() -> int:\n    if True:\n        let peek = peek(h)\n        return peek + h.peek\n    return peek(x) # peek here\n"
+    expect_hover(&args, &path, &shadow, "f(peek", 2, 0, "")
+    expect_hover(&args, &path, &shadow, "return peek\n", 7, 0, "")
+    expect_hover(&args, &path, &shadow, "let peek", 4, 0, "")
+    expect_hover(&args, &path, &shadow, "= peek", 2, 4, &signature)
+    expect_hover(&args, &path, &shadow, "peek +", 0, 0, "")
+    expect_hover(&args, &path, &shadow, "peek(x)", 0, 4, &signature)
+    expect_hover(&args, &path, &shadow, "peek here", 0, 0, "")
+    let scoped = imports + "def f<Ticket>(x: Ticket) -> int:\n    match x:\n        peek if peek > 0 -> return peek\n        _ -> return peek(x)\n"
+    expect_hover(&args, &path, &scoped, "x: Ticket", 3, 6, "")
+    expect_hover(&args, &path, &scoped, "peek >", 0, 4, "")
+    expect_hover(&args, &path, &scoped, "return peek\n", 7, 4, "")
+    expect_hover(&args, &path, &scoped, "peek(x)", 0, 4, &signature)
+    expect_hover(&args, &path, &(imports + "let x = Box(peek=2)\n"), "peek=", 0, 4, "")
+    expect_hover(&args, &path, &(imports + "let n = x.peek\n"), "x.peek", 2, 0, "")
+    expect_hover(&args, &path, "from nums import twice as nums of c\n", "nums import", 0, 4, "")
+    expect_hover(&args, &path, "from nums import twice of c\nlet twice = 2\n", "let twice", 4, 5, "")
+    expect_hover(&args, &path, &(imports + "let n = inspect(h)\n"), "inspect(", 0, 0, "")
+    expect_hover(&args, &path, "from nums import inspect of c\nlet n = inspect(h)\n", "inspect(", 0, 0, "")
+    expect_hover(&args, &path, &(imports + "from nums import twice as peek of c\nlet n = peek(3)\n"), "peek(", 0, 4, "")
+    let mixed = "from nums import twice of c\nfrom helper import *\nlet n = twice(3)\n"
+    let helper = txt_of("helper.cf")
+    require(write_complete(&helper, &txt_of("from handles import inspect of c\nlet value = 1\n")), "write helper")
+    expect_hover(&args, &path, &mixed, "twice(", 0, 5, "c def twice(p0: int) -> int")
+    expect_hover(&args, &path, &(mixed + "let x = inspect(h)\n"), "inspect(", 0, 0, "")
+    require(write_complete(&helper, &txt_of("def twice(n: int) -> int: return n\n")), "shadow by source")
+    expect_hover(&args, &path, &mixed, "twice(", 0, 5, "")
+
+    expect_hover(&args, &path, &text, "peek(", 0, 4, &signature)
+    let hits = analysis_cache.hits
+    expect_hover(&args, &path, &text, "peek(", 0, 4, &signature)
+    require(analysis_cache.hits == hits + 1, "warm hover")
+    let next = handles("&")
+    require(next.n == first.n and write_complete(&lib, &next), "equal-size replacement")
+    expect_hover(&args, &path, &text, "peek(", 0, 4, "c def inspect(p0: Handle) -> int")
+    require(write_complete(&lib, &txt_of("CFL2")), "truncate library")
+    expect_hover(&args, &path, &text, "peek(", 0, 4, "")
+    remove_file(&lib)
+    expect_hover(&args, &path, &text, "peek(", 0, 4, "")
+    require(write_complete(&lib, &first), "restore library")
+    expect_hover(&args, &path, &text, "peek(", 0, 4, &signature)
+    session(&path)
+    say("portable hover, scope, cache and stdio passed\n")
+    return 0

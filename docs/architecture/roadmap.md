@@ -46,11 +46,12 @@ priority numbers below apply only to compiler work.
 ## Current work
 
 [Modular bootstrap](modular-bootstrap.md) now reproduces the compiler from
-149 runtime libraries and a manifest on Linux. The normal seed path now
+150 runtime libraries and a manifest on Linux. The normal seed path now
 uses the modular compiler for the first whole-program build. Both source and source-free builds can replay
 multiple layout-compatible edits in one pass. The public ABI separately
 checks acyclic class layouts, borrowed fields and ownership of returned values.
-Compiler units still depend on a jointly checked program. PE and Mach-O
+The eight compiler packages are now acyclic even with cache keys and
+native references included. Their units still depend on a jointly checked program. PE and Mach-O
 now reuse verified native objects and images for closed applications.
 The next linker task is layout reuse after a changed object on those hosts.
 
@@ -68,7 +69,7 @@ The [validation record](validation.md) lists the coverage and remaining gaps.
 
 | Area | Verified | Next check |
 |---|---|---|
-| [Portable targets](../reference/portable-targets.md) | ARM64 PE, partial Mach-O links and 29 direct libSystem imports, Mac and Windows ARM64 tool objects, x86-64 QEMU boot and Wasm strings, buffers and integer imports. | Verify Mac imports under dyld, test FreeBSD ARM64 and RV64 startup, and package native tools. |
+| [Portable targets](../reference/portable-targets.md) | ARM64 PE, partial Mach-O links and 33 direct libSystem imports, Mac and Windows ARM64 tool objects, x86-64 QEMU boot and Wasm strings, buffers and integer imports. | Verify Mac imports under dyld, test FreeBSD ARM64 and RV64 startup, and package native tools. |
 | Persistent HTTP | [cfserver](../../apps/cfserver/README.md) handles 32 peers and up to 100 ordered requests per connection. The stress client checks fragmented bodies, pipelining and explicit close. | Measure tail latency, throughput and memory with mixed client speeds. |
 | Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops, integer ranges, `try` bodies and `except` handlers whose first wait is direct. Frames retain integers, booleans, strings and owners with nested resources, fixed array fields or typed buffers from constructors or factories. [Task groups](../reference/async.md#parent-owned-task-groups) cancel descendants on parent exit. | `with` can suspend for supported owner classes. Static clients can suspend with imported owners. Check provider lifetime for dynamic calls and nested first waits in handlers. |
 | Networking | [HTTP clients and WebSocket server](../../library/std/README.md#tcp-and-http) have bounded framing. [TLS and HTTPS](../../library/tls/README.md) use an optional Linux dependency. | Exercise interoperability, measure slow-peer behavior and add a Windows TLS backend. |
@@ -76,8 +77,8 @@ The [validation record](validation.md) lists the coverage and remaining gaps.
 | LSP | [Workspace symbols, incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) use open buffers and bounded workspace snapshots on Linux, macOS and Windows. Workspace symbol queries reuse a bounded index of unopened files. Reference searches reuse unchanged disk importers across up to 32 targets within a shared byte budget. | Folder changes invalidate analysis while preserving open documents. Measure large renames across up to 64 roots. |
 | Rule service | [cfrules](../../apps/cfrules/README.md) stages a trusted replacement on Linux and keeps the working version on failure. | Measure concurrent evaluations and reload latency. |
 
-[Seven rounds on fixed sources](performance-paths.md#frame-edits)
-measured 164.8 ms for an ordinary entry edit and 119.1 ms with optional
+[Seven rounds on fixed sources](performance-paths.md#frontier-edits)
+measured 158.9 ms for an ordinary entry edit and 118.2 ms with optional
 function units. The same option barely changed a helper edit in a different
 file. Test [declaration snapshots](modular-bootstrap.md#planning-an-independent-build) before splitting more files. Preserve negative lookup probes and ownership dependencies.
 The 100 ms target remains open. Track source-free replay separately.

@@ -1,0 +1,134 @@
+# Exercise the embedded indexes with real modules and deterministic returns.
+from embed import *
+from drive import *
+
+def fixture(src: str, api: str) -> buf<u8>:
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_of(bytes_of_str(&src), len(src), 0, api, &mut t, &mut g)
+    if lw.bad != 0:
+        return new_buf(u8, 0)
+    let lib = write_runtime_lib(&lw, 0)
+    let data = new_buf(u8, lib.n)
+    for i in 0..lib.n:
+        data[i] = u8(lib.b[i])
+    return data
+
+def load_copy(h: int, data: &buf<u8>) -> int:
+    return cfjit_load(h, buf_ptr(data), len(data), 0 as object, 0)
+
+# Consume intervening process-wide handles to force a chain in a small
+# context. Unlink its middle and reuse that slot without changing the owner.
+def collision(h: int, bucket: int, data: &buf<u8>) -> int:
+    let s = ctx_slot(h)
+    for i in 0..128:
+        if ctxs[s][0].handle_bucket(last_handle + 1) == bucket:
+            return load_copy(h, data)
+        fresh_handle()
+    return -1
+
+def collisions(data: &buf<u8>) -> int:
+    let h = cfjit_new()
+    let s = ctx_slot(h)
+    # Host registrations can precede the first module index allocation.
+    if cfjit_register(h, "host" as object, 1 as object) != 0:
+        return 21
+    let first = load_copy(h, data)
+    let bucket = ctxs[s][0].handle_bucket(first)
+    let middle = collision(h, bucket, data)
+    let head = collision(h, bucket, data)
+    if first <= 0 or middle <= first or head <= middle:
+        return 1
+    let hole = ctxs[s][0].index_of(middle)
+    if cfjit_unload(h, middle) != 0 or ctxs[s][0].index_of(first) < 0 or ctxs[s][0].index_of(head) < 0:
+        return 2
+    let newer = collision(h, bucket, data)
+    let c = &ctxs[s][0]
+    if newer <= head or c.index_of(newer) != hole or c.index_of(middle) != -1 or c.index_of(h) != -1:
+        return 3
+    let name = txt_of("value")
+    let pin = entry_pin()
+    let ret = int(Rp.I64)
+    ctxs[s][0].ex.compact()
+    if find_entry(c, -1, &txt_of("host"), 1, ret, &mut pin):
+        return 22
+    if find_entry(c, c.index_of(newer), &name, 1, ret, &mut pin) or find_entry(c, -1, &name, 0, ret, &mut pin):
+        return 4
+    if not find_entry(c, -1, &name, 1, ret, &mut pin) or pin.generation != first:
+        return 5
+    # A registered alias has the same address but no checked entry.
+    if cfjit_register(h, "alias" as object, pin.addr as object) != 0:
+        return 6
+    if find_entry(&ctxs[s][0], -1, &txt_of("alias"), 1, ret, &mut pin):
+        return 7
+    if cfjit_unload(h, first) != 0 or find_entry(&ctxs[s][0], -1, &name, 1, ret, &mut pin):
+        return 8
+    if cfjit_unload(h, newer) != 0 or cfjit_unload(h, head) != 0 or cfjit_unload(h, middle) != -1:
+        return 9
+    return cfjit_close(h)
+
+def park_pair(h: int, pin: &mut EntryPin) -> bool:
+    let x = 3
+    let out = 0
+    let rc = pin_entry(h, "through_a_name_longer_than_thirty_two_bytes" as object, &x, 1, int(Rp.I64), &mut out, 0 as object, 0, pin, False)
+    return rc == ctx_slot(h) and len(pin.graph) == 2 and pin.importers == 1
+
+# Three old pairs, a shadow and a live pair grow the table to 16 slots.
+# At five remaining images the next importer removal compacts it BETWEEN
+# the two drop_pin calls, while another reader still owns the newest pair.
+def compact_on_return(data: &buf<u8>) -> int:
+    let api = "c def value(x: int) -> int:\n"
+    let src = "from user import value of c\n\nc def extra(x: int) -> int:\n    return x\n\nc def through_a_name_longer_than_thirty_two_bytes(x: int) -> int:\n    return value(x) * 2\n"
+    let top = fixture(src, api)
+    let wrong = fixture("c def other(x: int) -> int:\n    return x\n", "")
+    let h = new_context(True)
+    let s = ctx_slot(h)
+    let leaf = load_copy(h, data)
+    let shadow = load_copy(h, data)
+    let root = load_copy(h, &top)
+    let old = new_buf(EntryPin, 3)
+    let extra = entry_pin()
+    for i in 0..3:
+        old[i] = entry_pin()
+        if not park_pair(h, &mut old[i]) or old[i].graph[0] != root or old[i].graph[1] != leaf:
+            return 10
+        if i == 2 and not park_pair(h, &mut extra):
+            return 11
+        leaf = cfjit_owner_replace(h, leaf, buf_ptr(data), len(data), 0 as object, 0)
+        root = cfjit_owner_replace(h, root, buf_ptr(&top), len(top), 0 as object, 0)
+        if leaf <= 0 or root <= 0:
+            return 12
+    if len(ctxs[s][0].handles) != 16 or cfjit_owner_replace(h, leaf, buf_ptr(&wrong), len(wrong), 0 as object, 0) != -5:
+        return 13
+    ctxs[s][0].ex.compact()
+    let live = entry_pin()
+    if not park_pair(h, &mut live) or live.generation != root or live.graph[1] != leaf:
+        return 14
+    let before = ctxs[s][0].index_of(root)
+    for i in 0..3:
+        if call_addr(old[i].addr, 3) != 8:
+            return 15
+        unpin_entry(s, &old[i])
+    if ctxs[s][0].nm != 5 or cfjit_owner_drain(h) != -6 or call_addr(extra.addr, 3) != 8:
+        return 16
+    unpin_entry(s, &extra)
+    let c = &ctxs[s][0]
+    if cfjit_owner_drain(h) != 0 or c.nm != 3 or len(c.handles) != 8 or c.index_of(root) == before:
+        return 17
+    for i in 0..3:
+        if c.index_of(old[i].graph[0]) != -1 or c.index_of(old[i].graph[1]) != -1:
+            return 18
+    if c.index_of(leaf) < 0 or c.index_of(root) < 0 or call_addr(live.addr, 3) != 8 or cfjit_close(h) != -6:
+        return 19
+    unpin_entry(s, &live)
+    if cfjit_unload(h, root) != 0 or cfjit_unload(h, leaf) != 0 or cfjit_unload(h, shadow) != 0:
+        return 20
+    return cfjit_close(h)
+
+def main() -> int:
+    boot_native()
+    let data = fixture("c def value(x: int) -> int:\n    return x + 1\n", "")
+    let rc = collisions(&data)
+    if rc != 0:
+        return rc
+    return compact_on_return(&data)

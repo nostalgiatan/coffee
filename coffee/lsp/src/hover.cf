@@ -1,0 +1,94 @@
+from definition import *
+from completion import PortableHeaders, native_local, cursor_tokens
+from conditions import may_have_when, select_suites
+from selection import suite_cursor
+from std.maps import StrMap
+from std.path import dirname
+from wire import json_quote, wire_body_limit
+
+# Both tokens in "remote as local" refer to the exported declaration.
+# Module paths, contextual keywords and source imports have no binary hover.
+def hover_local(src: &Txt, tk: &Tokens, q: int) -> int:
+    let start = q
+    while start > 0 and tk.line[start - 1] == tk.line[q] and tk.kind[start - 1] != int(Tk.Dedent):
+        start -= 1
+    if import_start(src, tk, start):
+        let module = new_txt()
+        let end = -1
+        let first = import_members(src, tk, start, &mut module, &mut end)
+        if first < 0 or q < first or q >= end:
+            return -1
+        return native_local(tk, q)
+    if module_member(tk, q):
+        return -1
+    return q
+
+# Unaliased native imports can be absent from ModuleScope. Inspect only
+# the selected entry's original tokens, never imports in flattened callees.
+def hover_detail(fl: &Flat, headers: &PortableHeaders, src: &Txt, tk: &Tokens, q: int, word: &str) -> str:
+    let id = -1
+    let library = ""
+    let remote = ""
+    for i in 0..tk.count:
+        if not import_start(src, tk, i):
+            continue
+        let module = new_txt()
+        let end = -1
+        let first = import_members(src, tk, i, &mut module, &mut end)
+        if first < 0 or end < 0:
+            continue
+        let p = first
+        while p < end:
+            let local = native_local(tk, p)
+            if slice(src, tk.start[local], tk.end[local]).is(word):
+                let lib = headers.modules.find(&module)
+                let name = txt_str(&slice(src, tk.start[p], tk.end[p]))
+                if lib < 0 or (id >= 0 and (id != lib or remote != name)):
+                    return ""
+                id = lib
+                library = txt_str(&module)
+                remote = take name
+            p = local + 2
+    if id < 0 or lsp_hidden(src, tk, q, word):
+        return ""
+    let details = StrMap.new()
+    headers.index(fl, id, &library, &mut details)
+    return details.get(&(library + "." + remote))
+
+def lsp_hover(take fl: Flat, path: &str, text: &str, take src: Txt, offset: int, headers: &PortableHeaders) -> str:
+    if headers.modules.cnt == 0 or offset < 0 or offset >= src.n or not is_ident(src.b[offset]):
+        return "null"
+    let at = offset
+    if may_have_when(&src):
+        let selected = select_suites(&fl.cfg, &src, &txt_of(path))
+        if selected.n < 0:
+            return "null"
+        at = suite_cursor(&src, &selected, offset)
+        src = take selected
+        fl.conditional = True
+    let tk = cursor_tokens(&src, at)
+    for q in 0..tk.count:
+        if not module_ident(tk.kind[q]) or at < tk.start[q] or at >= tk.end[q]:
+            continue
+        let local = hover_local(&src, &tk, q)
+        if local < 0:
+            return "null"
+        let word = txt_str(&slice(&src, tk.start[local], tk.end[local]))
+        let detail = hover_detail(&fl, headers, &src, &tk, local, &word)
+        if len(detail) == 0:
+            return "null"
+        # Check source declarations and wildcard imports before exposing
+        # a native name. Record the same dependency probes as completion.
+        let snap = include_snapshot(fl, &src, &txt_of(&dirname(path)), &txt_of(path))
+        let tokens = lex_modules(&snap.fl)
+        snap.scope.collect(&mut snap.fl, &tokens, 0)
+        snap.scope.imports(&mut snap.fl)
+        if snap.fl.errs > 0 or snap.scope.target_for(0, &word) >= 0:
+            return "null"
+        let shift = offset - at
+        let span = location_range(text, tk.start[q] + shift, tk.end[q] + shift)
+        let value = json_quote(&detail)
+        if len(value) + len(span) + 256 >= wire_body_limit:
+            return "null"
+        return "{\"contents\":{\"kind\":\"plaintext\",\"value\":" + value + "},\"range\":" + span + "}"
+    return "null"

@@ -55,6 +55,9 @@ def write_jit_map(im: &Image, base: int, path: &Txt) -> bool:
 class Exports:
     names: Names
     addr: buf<int>
+    # Optional for embedded modules. Host bindings have generation zero.
+    generation: buf<int>
+    row: buf<int>  # fixed within the generation until retirement
     live: buf<int>
     n: int
     previous: int  # live count before the preceding nonempty drop
@@ -70,7 +73,7 @@ class Exports:
     def capacity_bytes(self) -> int:
         let slots = len(self.names.b) + len(self.names.off) + len(self.names.nh)
         slots += len(self.names.nn) + len(self.names.hs) + len(self.addr) + len(self.live)
-        return slots * sizeof(int)
+        return (slots + len(self.generation) + len(self.row)) * sizeof(int)
 
     # Only Exports uses these IDs. Modules keep their own names and
     # resolved addresses. A rebind can put live IDs out of order, so
@@ -78,6 +81,11 @@ class Exports:
     def compact(mut self) -> void:
         let names = new_names()
         let addr = new_buf(int, self.n + 16)
+        let generation = new_buf(int, 0)
+        let row = new_buf(int, 0)
+        if len(self.generation) > 0:
+            generation = new_buf(int, len(addr))
+            row = new_buf(int, len(addr))
         let live = new_buf(int, self.n + 16)
         let w = new_txt()
         for k in 0..self.n:
@@ -87,8 +95,13 @@ class Exports:
             let next = names.add_bytes(&w)
             live[k] = next
             addr[next] = self.addr[id]
+            if len(generation) > 0:
+                generation[next] = self.generation[id]
+                row[next] = self.row[id]
         self.names = names
         self.addr = addr
+        self.generation = generation
+        self.row = row
         self.live = live
         self.previous = self.n
 
@@ -99,6 +112,9 @@ class Exports:
             let id = self.live[k]
             if self.addr[id] >= lo and self.addr[id] < hi:
                 self.addr[id] = 0
+                if len(self.generation) > 0:
+                    self.generation[id] = 0
+                    self.row[id] = 0
             else:
                 chars += self.names.off[id + 1] - self.names.off[id]
                 self.live[j] = id
@@ -113,11 +129,16 @@ class Exports:
         self.n = j
         # Each live ID needs off, nn, hs, addr, live and two hash buckets.
         let live_bytes = (chars + 7 * self.n) * sizeof(int)
+        if len(self.generation) > 0:
+            live_bytes += 2 * self.n * sizeof(int)
         if self.names.cnt >= budget or self.capacity_bytes() > 512 * 1024 + 4 * live_bytes:
             self.compact()
 
     # The first live definition wins.
     def add(mut self, w: &Txt, a: int) -> void:
+        self.add_entry(w, a, 0, 0)
+
+    def add_entry(mut self, w: &Txt, a: int, generation: int, row: int) -> void:
         if a == 0:
             return
         let id = self.names.intern(w)
@@ -128,11 +149,17 @@ class Exports:
         if self.n >= len(self.live):
             self.live = buf_resize(self.live, (self.n + 1) * 2)
         self.addr[id] = a
+        if generation > 0 or len(self.generation) > 0:
+            if len(self.generation) < len(self.addr):
+                self.generation = buf_resize(self.generation, len(self.addr))
+                self.row = buf_resize(self.row, len(self.addr))
+            self.generation[id] = generation
+            self.row[id] = row
         self.live[self.n] = id
         self.n = self.n + 1
 
 def new_exports() -> Exports:
-    return Exports(names=new_names(), addr=new_buf(int, 16), live=new_buf(int, 16), n=0, previous=0)
+    return Exports(names=new_names(), addr=new_buf(int, 16), generation=new_buf(int, 0), row=new_buf(int, 0), live=new_buf(int, 16), n=0, previous=0)
 
 # The name that starts at `at` in `names`.
 def name_txt(names: &Txt, at: int) -> Txt:

@@ -12,7 +12,7 @@
 
 ## 当前工作
 
-Linux 已完成[模块化自举](modular-bootstrap.md)。编译器可从 149 份运行时库与清单重新链接，布局匹配时支持多对象回放。公开库已支持无环嵌套类的类型和所有权检查。编译器各模块仍需联合检查。Windows 和 macOS 可对封闭程序复用机器码、恢复镜像，修改后仍需重新布局。
+Linux 已完成[模块化自举](modular-bootstrap.md)。编译器可从 150 份运行时库与清单重新链接，布局匹配时支持多对象回放。公开库已支持无环嵌套类的类型和所有权检查。加入缓存键和原生对象引用后，八个包的依赖图也已无环。各模块仍需联合检查。Windows 和 macOS 可对封闭程序复用机器码、恢复镜像，修改后仍需重新布局。
 
 常规种子构建已用模块化编译器整编第一代。公开库支持 `i32` 与 `u32` 混合字段和私有泛型的具名 `&int` 借用。静态应用可通过[析构绑定](../../coffee/ir/tests/portable-drop-plan.md)清理整数句柄。托管 JIT 可验证无环传递依赖并在读者退出时回收旧版本。[跨库任务](../reference/async.zh-CN.md#挂起时保留库资源)可在取消和调度失败后释放帧内资源。任意析构函数体和动态提供方的生命周期仍需验证。
 
@@ -20,7 +20,7 @@ Linux 已完成[模块化自举](modular-bootstrap.md)。编译器可从 149 份
 
 | 方向 | 已验证 | 后续验证 |
 |---|---|---|
-| [可移植目标](../reference/portable-targets.zh-CN.md) | ARM64 PE、Mach-O 部分链接及 29 个 libSystem 导入、Mac 与 Windows ARM64 工具对象、x86-64 QEMU 裸机启动和 Wasm 字符串、缓冲区与整数宿主导入。 | 扩展 Mach-O 外部导入，验证 FreeBSD ARM64 和 RV64 启动，打包原生工具。 |
+| [可移植目标](../reference/portable-targets.zh-CN.md) | ARM64 PE、Mach-O 部分链接及 33 个 libSystem 导入、Mac 与 Windows ARM64 工具对象、x86-64 QEMU 裸机启动和 Wasm 字符串、缓冲区与整数宿主导入。 | 扩展 Mach-O 外部导入，验证 FreeBSD ARM64 和 RV64 启动，打包原生工具。 |
 | HTTP 长连接 | [cfserver](../../apps/cfserver/README.zh-CN.md) 支持 32 个并发连接，每连接按序处理至多 100 条请求。压力测试覆盖分片、流水线和主动关闭。 | 测量快慢混合负载下的尾延迟、吞吐量和内存。 |
 | 协程 | [无栈任务](../reference/async.zh-CN.md)可在嵌套分支、不绑定名字的 `match` 分支、`while`、整数范围循环和 `try` 主体中恢复，任务帧保留整数、布尔值、字符串和直接构造或由工厂函数返回的嵌套资源及包含定长数组字段或带类型缓冲区的资源。[父任务](../reference/async.zh-CN.md#父任务管理子任务组)退出时会取消未完成的后代。 | `with` 内已支持限定的资源类跨挂起点。继续验证通用资源和 `try` 错误路径。 |
 | 网络 | [HTTP 客户端与 WebSocket 服务端](../../library/std/README.zh-CN.md)限制消息大小。Linux 上可选 [TLS 和 HTTPS](../../library/tls/README.zh-CN.md)。 | 测试互操作性、慢速对端和 Windows TLS 后端。 |
@@ -28,7 +28,7 @@ Linux 已完成[模块化自举](modular-bootstrap.md)。编译器可从 149 份
 | LSP | [工作区符号、增量同步、取消与重构](../../coffee/lsp/README.zh-CN.md)使用编辑器快照，Linux、macOS 和 Windows 可索引工作区未打开的源码。切换检索词时可复用内容校验通过的声明索引。 | 可动态增删工作区根并保留打开的文档。继续验证 64 个根的大型重命名。 |
 | 规则服务 | Linux 上的 [cfrules](../../apps/cfrules/README.zh-CN.md) 先验证本地可信规则，失败时继续使用旧版。 | 测量并发调用和热更新延迟。 |
 
-[七轮增量对照](performance-paths.md#frame-edits)中，入口单改按文件重编为 164.8 毫秒，开启 `--function-units` 后为 119.1 毫秒，导入文件单改收益有限。下一步验证[声明快照](modular-bootstrap.md#planning-an-independent-build)，避免重复还原未改动的源码，保留失败探测和所有权依赖校验。100 毫秒目标仍未达到。
+[七轮增量对照](performance-paths.md#frontier-edits)中，入口单改按文件重编为 158.9 毫秒，开启 `--function-units` 后为 118.2 毫秒，导入文件单改收益有限。下一步验证[声明快照](modular-bootstrap.md#planning-an-independent-build)，避免重复还原未改动的源码，保留失败探测和所有权依赖校验。100 毫秒目标仍未达到。
 
 [优化器调度实验](optimizer.zh-CN.md)中，同源整编的优化阶段从 437 降至 421 毫秒。下一步记录每次重新优化的原因，跨库折叠须先验证绑定关系与调用者缓存失效。
 

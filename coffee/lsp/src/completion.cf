@@ -51,6 +51,12 @@ class PortableHeaders:
                     detail += " (resource)"
                 details.put(&(*module + "." + sym.name), &detail)
 
+# import_members has already checked the list and any alias.
+def native_local(tk: &Tokens, remote: int) -> int:
+    if tk.kind_at(remote + 1) == int(Tk.KwAs):
+        return remote + 2
+    return remote
+
 # LSP CompletionItemKind uses 2 for Method, 3 for Function, 5 for Field,
 # 6 for Variable, 7 for Class and 9 for Module. Untyped declarations omit the kind.
 class CompletionItems:
@@ -151,8 +157,7 @@ class CompletionItems:
                 let q = first
                 while q < end:
                     let remote = txt_str(&slice(&fl.out, tk.start[q], tk.end[q]))
-                    if tk.kind_at(q + 1) == int(Tk.KwAs):
-                        q += 2
+                    q = native_local(tk, q)
                     let name = txt_str(&slice(&fl.out, tk.start[q], tk.end[q]))
                     if id >= 0:
                         let detail = signatures.get(&(lib + "." + remote))
@@ -300,6 +305,15 @@ def lsp_bound_receiver(a: &Ast, sc: &Checker, receiver: int) -> bool:
                 return False
     return True
 
+# Hover and completion both need entry tokens before any alias rewrites.
+# Expand interpolation expressions only when the cursor is inside one.
+def cursor_tokens(src: &Txt, at: int) -> Tokens:
+    let tk = lex_bytes(&src.b, src.n)
+    for i in 0..tk.count:
+        if tk.kind[i] == int(Tk.FStr) and tk.start[i] < at and at < tk.end[i]:
+            return module_tokens(src, &tk)
+    return tk
+
 def lsp_completion(take fl: Flat, path: &str, text: &str, src: &Txt, offset: int, headers: &PortableHeaders) -> str:
     let lo = offset
     let hi = offset
@@ -328,11 +342,7 @@ def lsp_completion(take fl: Flat, path: &str, text: &str, src: &Txt, offset: int
             return "[]"
         probe = take selected
         fl.conditional = True
-    let tk = lex_bytes(&probe.b, probe.n)
-    for i in 0..tk.count:
-        if tk.kind[i] == int(Tk.FStr) and tk.start[i] < at and at < tk.end[i]:
-            tk = module_tokens(&probe, &tk)
-            break
+    let tk = cursor_tokens(&probe, at)
     let q = 0
     while q < tk.count and (tk.start[q] != at or not module_ident(tk.kind[q])):
         q += 1

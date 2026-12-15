@@ -2,6 +2,70 @@
 
 [Roadmap](roadmap.md) · [Measurement history](../explanation/performance.md) · [Reproduction tool](../../coffee/driver/tools/measure_modules.md)
 
+<a id="frontier-edits"></a>
+
+## Import discovery and optimizer changes · 2026-12-15
+
+Use frozen `a0160e8` sources for both compilers. A is `4cd8968748a8`.
+B is `f677b96143cf`. C uses B with `--function-units`. Pin the Linux
+x86-64 driver to CPU 7 and pass `--static --verify --time -j 1`. Rotate
+the order over seven rounds, with separate caches and a restore between
+edits. Each edited image ran and matched its earlier bytes. Restores
+matched the primed image. The table gives median wall time in milliseconds.
+
+| Change | Incremental A | B | C | Modules A | B | C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| No edit | 26.9 | 26.7 | 26.8 | 49.3 | 49.2 | 49.5 |
+| Entry return value | 163.3 | 158.9 | **118.2** | 205.9 | 204.6 | **145.9** |
+| Restore entry | 165.9 | 160.1 | 116.7 | 206.0 | 204.5 | 144.1 |
+| Imported digit test | 148.1 | 146.6 | 145.8 | 179.4 | 177.9 | 178.1 |
+| Imported whitespace test | 146.6 | 147.3 | 146.7 | 179.6 | 177.3 | 178.0 |
+| Two file edits | 167.4 | 164.7 | — | 209.0 | 207.1 | — |
+
+The entry edit changes the usage exit from 2 to 3. In a separate
+alternating comparison with function units enabled on **both** tools,
+this edit took 120.0 ms in A and 117.4 ms in B. Most of the difference
+between A and C comes from splitting the entry file. The whitespace edit
+in `cheader.cf` got slightly slower with regular incremental units.
+Whole builds fell from 1,686.3 ms to 1,663.2 ms and the optimizer phase
+from 423 to 421 ms. The whole-build ranges overlap.
+
+### What still costs time
+
+C rebuilt one unit and reused 152. The [import plan](modular-bootstrap.md#reusing-import-discovery-after-an-edit)
+replayed 147 frozen sources and detected the changed input. Median times
+were 41 ms for flattening, 15 for renaming, 8 for hashes, 7 for keys,
+19 for the front end and 23 for the link. Phase medians do not sum to
+the wall median. Whole source reconstruction still dominates this edit.
+
+1. Cache token columns relative to each immutable segment. Measure a
+   version that rebases only consumed spans. Compare cold and warm
+   diagnostics, including UTF-8 locations and changed line counts.
+2. Try validating the used declarations of each consumer before rebuilding
+   its environment. Invalidate on changed layouts, inline bodies, lookup
+   order and inferred return origins. Measure an imported edit separately.
+3. Compare a changed-range ELF patch with replaying a full output. Require
+   exact image equality and a fallback after changed section sizes.
+
+### Checked JIT calls
+
+The [C host](../../coffee/jit/tests/embed_churn.c) ran on CPU 6 with
+four alternating pairs per mode. Each process checked one million calls
+in ten batches after setup and the first call. Median nanoseconds per call
+include the host's result check.
+
+| Entry placement | A | B |
+| --- | ---: | ---: |
+| Single module | 230 | 211 |
+| Three reachable modules | 433 | 395 |
+| Root before 253 shadowed providers | 430 | 401 |
+| Root after 253 shadowed providers | 2,668 | 391 |
+
+A handle index reduces the cost of resolving generations after a call.
+Compaction rebuilds the index. A release can move a later record, so a
+call keeps stable handles through callbacks. The test covers trusted
+in-process calls. It does not measure sandbox startup or peak memory.
+
 <a id="frame-edits"></a>
 
 ## Portable owners and compiler edits · 2026-12-15

@@ -6,14 +6,14 @@
 
 ## 当前主分支
 
-- [入口函数独立编译](../architecture/modular-bootstrap.md#function-units)需要显式启用 `--function-units`。当前[单改对照](../architecture/performance-paths.md#frame-edits)为 164.8 → 119.1 毫秒。协程可在 `try` 和 `except` 中挂起，处理器首次等待必须为直接语句。原错误绑定只保留到首次等待。Linux 的 Tea 部署归档可用 `--pack` 和 `--unpack` 离线迁移，JIT 托管调用可在经过检查的无环依赖链上并发执行。
+- [入口函数独立编译](../architecture/modular-bootstrap.md#function-units)需要显式启用 `--function-units`。当前[单改对照](../architecture/performance-paths.md#frontier-edits)为 158.9 → 118.2 毫秒。协程可在 `try` 和 `except` 中挂起，处理器首次等待必须为直接语句。原错误绑定只保留到首次等待。Linux 的 Tea 部署归档可用 `--pack` 和 `--unpack` 离线迁移，JIT 托管调用可在经过检查的无环依赖链上并发执行。
 - [CFL2 资源绑定](../architecture/cflib.zh-CN.md)允许静态应用清理库中声明的整数句柄。[任务帧](../reference/async.zh-CN.md#挂起时保留库资源)可以保留直接或嵌套的库资源。尚不支持任意析构函数体和带资源绑定的 JIT 或共享库。工作区符号检索可以复用未打开文件的声明索引。
 
 - [模块化自举](../architecture/modular-bootstrap.md)已进入常规种子构建，`--modules-only` 可单独更新开发编译器。Linux x86-64、AArch64 和 RV64 都可仅凭同目标的库集合与清单重链接编译器。后两者在 QEMU 中验证。Linux ELF 已支持活跃字符串的等长增量回放。Windows 和 macOS 封闭程序支持模块生产、无源码链接和缓存镜像恢复，修改后仍需重新布局。
 - [CFL2](../architecture/cflib.zh-CN.md) 支持带 `bool`、`u8`、`i32`、`u32` 字段的无环嵌套类和私有泛型函数的具名 `&int` 借用。Tea 可以[离线更新二进制依赖](../../coffee/tea/README.md#update-a-portable-library-offline)并核对可选摘要。LSP 可显示包含所有权的库签名，并复用未变化的磁盘引用结果，重命名仍会重新检查。Tea 可随 Linux 共享应用发布清单并用 `tea deploy --verify DIR` 离线核对。协程可持有包含多维定长数组和 `buf<[T; N]>` 的资源类，借用和切片仍不能任意跨挂起点。
 
 - [条件编译](../../SYNTAX.zh-CN.md)支持按宿主、目标、特性、调试和测试模式选择分支。Tea 支持按目标系统选择依赖，LSP 跟随构建配置。Linux 有[四种构建预设](../reference/profiles.zh-CN.md)。
-- Mac 可直接链接可写全局变量和 [29 个 libSystem 函数](../../coffee/ld/tests/mach-imports.md)，其他导入仍需 SDK。macOS 和 Windows ARM64 的托管 JIT 对象已接入并发调用和旧代回收。子进程入口仍要求单线程宿主，尚无沙盒。
+- Mac 可直接链接可写全局变量和 [33 个 libSystem 函数](../../coffee/ld/tests/mach-imports.md)，其他导入仍需 SDK。macOS 和 Windows ARM64 的托管 JIT 对象已接入并发调用和旧代回收。子进程入口仍要求单线程宿主，尚无沙盒。
 
 - [模块化自举](../architecture/modular-bootstrap.md)允许从已联合检查的编译器库和清单直接重建程序。独立发布的[可移植库](../architecture/cflib.zh-CN.md)支持整数、布尔值、整数借用、只读长度、定长数组、字符串和无环嵌套类所有权转移，私有泛型在生产端特化。Linux x86-64、AArch64 和 RV64 的 Tea 支持混合静态和共享依赖，可用 [tea deploy](../reference/tea.zh-CN.md#部署-linux-共享应用) 将程序及其直接需要的共享库放入新目录。原生共享库输出支持自包含 Linux x86-64、AArch64、RV64 程序。Linux 线程库的 `cfjit_owner_replace` 可以让旧调用完成后再回收。跨库资源析构 ABI 尚未实现。
 - [协程](../reference/async.zh-CN.md)支持嵌套控制流、等待 I/O、取消和自动关闭。构造器或工厂函数可直接返回多维定长数组，产生的资源可包含嵌套资源和带类型的缓冲区，并跨挂起点保存。`with` 支持这类资源，取消时也会清理。调度器单线程协作运行。父任务支持创建、等待和取消子任务组。

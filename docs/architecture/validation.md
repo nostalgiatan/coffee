@@ -8,6 +8,52 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Import plans, package graphs and optimizer handoffs · 2026-12-15
+
+Twenty desktop sessions and six subagents worked from `a0160e8`.
+The following results use the integrated sources. The [performance
+comparison](performance-paths.md#frontier-edits) holds the compiler input
+fixed at the previous revision.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Full Linux x86-64 compiler, including rebuild by modular compiler | `f677b96143cf4b221f91d4e91a8819e6cc629c7fd29af4c42423c9febc803283` |
+| Modular generations and source-free relink, 150 libraries | `7c3b7b0f87c8d4e1b6f1ad2e870b98cc660f340c583d117ea7bace4ed02afb4a` |
+| Function units and source-free relink, 155 libraries | `8cf50ccb9c5a156557502b3ff5ecc9b45d26f92fff48c50beedfe050d2b7cee0` |
+| AArch64 seed | `62627a9396fd6089491699cf7534d3ac0a942ac390cac054b1403e1e9fa42ff5` |
+
+* [Bootstrap](../../coffee/driver/tools/modular-bootstrap.sh) verified
+  source-free links and 2,702 ordinary symbol edges. The split build
+  matched 2,731. Both package plans reported eight components, zero cycles
+  and eight batches. Unit cycles and the joint front end remain.
+* 451 test files passed across parser, sema, types, own, IR, driver,
+  linker, JIT, Tea, LSP and the standard library. Two driver fixtures
+  initially expected per-file lookup despite a valid import plan. Both
+  passed after adding independent corruption of each layer. The extended
+  [plan test](../../coffee/driver/tests/test_import_plan.cf) passed separately.
+* Pre-integration driver probes compared 37 warm and clean cases in each
+  cache mode and 33 three-way source cases. The harness removed the new
+  import timing line when comparing diagnostics. The integrated driver
+  passed 64 differential cases in two modes, eight diagnostics and 10,000
+  lexer fuzz inputs. Timing parser and cycle witness fixtures also passed.
+* [Optimizer checks](../../coffee/driver/tools/check-optimizer.sh) ran
+  at O0 and O1. Interaction tests also passed at strengths 5 and 7 on
+  x86-64 and under AArch64 and RV64 QEMU. The cross gates ran six
+  191-case lanes, plus guest compiler and source-free link checks.
+* The C host completed 32 million checked calls across two JIT builds.
+  The Python and Rust binding suites passed. [CFL2](cflib.md) coverage
+  includes owner selectors, class and factory aliases across suspension,
+  a conflicting Tea module name and LSP hover over binary signatures.
+* The [timestamp query](../../library/std/file-modified.md) ran on Linux
+  x86-64 and under Wine on x86-64. Cross checks built PE and Mach-O
+  programs and a FreeBSD object. Native macOS, Windows, FreeBSD and ARM64
+  runners were not used locally. Their CI jobs include the new fixture.
+
+The ELF fast path requires a large single literal with proven framing.
+PE writes live pools from their source units. The Mach-O importer gained
+four libSystem functions. These changes leave general cross-platform
+incremental layout replay open.
+
 ## Cross-library task frames and optimizer passes · 2026-12-15
 
 Twenty desktop sessions and six agents worked from isolated copies of

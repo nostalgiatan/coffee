@@ -334,14 +334,21 @@ Direct calls through `cfjit_unsafe_sym` run on the caller's thread and stack. Th
 
 [bench-embed.sh](tools/bench-embed.sh) runs a Linux C host through repeated unload, replacement, rollback and close. It also times
 one million checked calls separately for a direct entry and a three-module
-managed chain. Entry lookup and each cross-module check compare full names
-inside the locked registry without copying the spellings. Only handles
-survive a call. See the [sampling protocol](ISOLATION.md) and [results](../../docs/architecture/validation.md).
+managed chain. For checked entries the export table records the generation
+handle and export row alongside the address. Lookup verifies the live
+generation, full name, address and signature under the registry lock.
+Host registrations have no checked entry, even for an alias of module code.
+See the [sampling protocol](ISOLATION.md) and [results](../../docs/architecture/validation.md).
 
 Set `CFJIT_BENCH_WIDE=1` when running the script to repeat the chain with
 253 shadowed providers. The `sparse` run loads them after the root. The
-`late` run loads them just before the root, so entry and return lookups
-must reach the last slot. Both runs still pin the same three images.
+`late` run loads them just before the root, putting it in the last slot.
+Both runs still pin the same three images.
+
+Run `tea test -j 1 tests/test_embed_handles.cf` from `coffee/jit` for
+[handle collisions and slot reuse](tests/test_embed_handles.cf). The test
+also forces module table compaction between the last two releases of an
+old graph while a reader still holds its successor.
 
 Run `tea test -j 1 tests/test_embed_churn.cf` from `coffee/jit` to measure
 [per-module index buffers](tests/test_embed_churn.cf) separately from RSS.
@@ -433,8 +440,11 @@ if (next > 0) {
   linked call after growth sizes them to the module table. On success or
   failure the owner clears only the visited slots. Each successful call
   keeps its own generation handles across callbacks. Table compaction
-  releases oversized traversal buffers. Provider address lookup and
-  handle lookup on return still search the module table.
+  releases oversized traversal buffers and rebuilds the context's handle
+  hash table. Retained and draining generations remain indexed until
+  removal. A return resolves each handle again, since an earlier release
+  can move the remaining records. Provider address lookup during the
+  graph walk still searches the module table.
 - An exclusive checked call can use arbitrary import chains.
   On the first overlapping replacement the owner
   pins every module reachable through the entry image's imports, including

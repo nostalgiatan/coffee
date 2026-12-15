@@ -37,6 +37,24 @@ rolls back a verified partial one. It leaves untracked files alone.
 Check an existing lock with `tea lock --check` afterwards. Recovery after
 physical power loss is not guaranteed.
 
+### Portable module names
+
+On Linux, Windows and macOS, each declared `.cflib` needs a valid module
+identifier as its filename stem. One dependency key owns each case-sensitive
+module name in the selected graph. For example, if `math` selects
+`vendor/scale.cflib`, a second key cannot select `other/scale.cflib` or
+another path to the same file. Tea reports both keys and paths.
+
+Transitive dependencies can repeat `math` with the same file and binding.
+Tea passes one input and records its first depth-first path and SHA-256
+digest once. `tea deps` checks ordinary dependencies. `tea deps --test`
+and `tea lock` also check test dependencies. A matching lock from an older
+Tea cannot override a module conflict. Locking still hashes the file bytes
+without parsing the CFL2 index.
+
+Run the [module regression](tests/test_cflib_modules.cf) on Linux with
+`tea test -j 1 tests/test_cflib_modules.cf` from this directory.
+
 ### Static portable libraries on Windows and macOS
 
 Use a module identifier such as `scale` for the provider package name.

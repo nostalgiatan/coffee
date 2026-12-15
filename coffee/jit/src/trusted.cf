@@ -30,23 +30,24 @@ def find_entry(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int, pin: &m
 # The slot is valid only until the registry unlocks. Keep the generation
 # handle in the pin so a return can still find it after table compaction.
 def find_entry_slot(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int, pin: &mut EntryPin) -> int:
-    let addr = c.ex.find(name)
-    if addr == 0:
+    let symbol = c.ex.names.find(name)
+    if symbol < 0 or symbol >= len(c.ex.generation) or c.ex.addr[symbol] == 0:
         return -1
-    for id in 0..len(c.mods):
-        if len(c.mods[id]) == 0 or (module_id >= 0 and id != module_id):
-            continue
-        let m = &c.mods[id][0]
-        if m.state != ModuleState.Live:
-            continue
-        for k in 0..m.ne:
-            if m.exp_addr[k] == addr and m.exp_arity[k] == argc and m.exp_ret[k] == ret:
-                if m.export_named(k, name, 0, name.n):
-                    pin.generation = m.handle
-                    pin.addr = addr
-                    pin.mode = m.exp_mode[k]
-                    return id
-    return -1
+    let id = c.index_of(c.ex.generation[symbol])
+    if id < 0 or (module_id >= 0 and id != module_id):
+        return -1
+    let m = &c.mods[id][0]
+    let k = c.ex.row[symbol]
+    if m.state != ModuleState.Live or k < 0 or k >= m.ne:
+        return -1
+    if m.exp_addr[k] != c.ex.addr[symbol] or m.exp_arity[k] != argc or m.exp_ret[k] != ret:
+        return -1
+    if not m.export_named(k, name, 0, name.n):
+        return -1
+    pin.generation = m.handle
+    pin.addr = m.exp_addr[k]
+    pin.mode = m.exp_mode[k]
+    return id
 
 def isolated_failure(kind: JitCall, err: object, errn: int, reason: &str) -> int:
     put_err_lit(err, errn, reason)

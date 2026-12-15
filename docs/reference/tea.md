@@ -4,6 +4,10 @@
 
 [简体中文](tea.zh-CN.md)
 
+A binary dependency gets its module name from the `.cflib` filename.
+Each case-sensitive name must resolve to a single dependency key across
+the selected graph, even when the exports differ. See [Tea's example](../../coffee/tea/README.md).
+
 ## Portable libraries
 
 On Linux, [`tea build --lib --shared --locked -j 1`](../../coffee/tea/README.md#build-a-linux-shared-library)

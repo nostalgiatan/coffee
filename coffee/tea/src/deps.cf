@@ -19,6 +19,7 @@ class Dependencies:
     nlib: int
     portable: PortableInputs
     preview: bool
+    modules: StrMap
     exports: StrMap
     inc: Txt
     listing: Txt
@@ -33,9 +34,20 @@ def dep_join(base: &Txt, path: &Txt) -> Txt:
     out.put_all(path)
     return out
 
-# The filename of a .cflib input determines its import name.
-def portable_module_name(leaf: &str) -> bool:
-    return static_c_name(&cut(&txt_of(leaf), 0, len(leaf) - 6))
+# The driver imports by filename, independent of the dependency key or
+# binding. Claim a module only on a first visit. Repeated keys have already
+# checked file identity and binding and retain the first DFS spelling.
+def claim_portable_module(modules: &mut StrMap, name: &Txt, path: &Txt) -> str raises Error:
+    let file = txt_str(path)
+    let leaf = basename(&file)
+    if not static_c_name(&cut(&txt_of(&leaf), 0, len(leaf) - 6)):
+        raise Error(1, f"invalid portable library name: {leaf}")
+    let first = modules.get(&leaf)
+    let owner = f"{txt_str(name)} -> {file}"
+    if len(first) > 0:
+        raise Error(1, f"duplicate portable module {leaf}: {first} and {owner}")
+    modules.put(&leaf, &owner)
+    return leaf
 
 # For a shared binary, resolve directory aliases on the parent only.
 def same_package(a: &Txt, b: &Txt) -> bool:
@@ -62,6 +74,7 @@ def register_package(g: &mut Dependencies, name: &Txt, dir: &Txt, take version: 
     g.listing.put_byte(10)
     return index
 
+@catch(lock_failure)
 def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, requirement: &Txt, depth: int, shared: bool) -> bool:
     for i in 0..g.count:
         if g.packages[i].name.same(name):
@@ -82,16 +95,8 @@ def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, requirement: &Txt
         say(f"tea: dependency depth exceeds 64 at {txt_str(dir)}\n")
         return False
     if txt_ends_with(dir, ".cflib"):
-        let path = txt_str(dir)
-        let leaf = basename(&path)
-        if g.preview and not portable_module_name(&leaf):
-            say(f"tea: invalid portable library name: {leaf}\n")
-            return False
+        claim_portable_module(&mut g.modules, name, dir)?
         let i = g.portable.count
-        for j in 0..i:
-            if (g.preview or shared or g.portable.files[j].shared) and basename(&txt_str(&g.portable.files[j].path)) == leaf:
-                say(f"tea: duplicate portable module {leaf}\n")
-                return False
         let input = PortableInput(path=copy_txt(dir), shared=shared, digest="")
         if not cflib_input(g, &mut input):
             return False
@@ -252,7 +257,7 @@ def resolve_manifest(g: &mut Dependencies, dir: &Txt, doc: &Txt, depth: int) -> 
     return resolve_section(g, dir, doc, "dependencies", depth, -1)
 
 def resolve_dependencies(p: &mut Project, doc: &Txt, tests: bool, mode: LockMode, selection: &Selection) -> bool:
-    let g = Dependencies(os=clone selection.os, portable=portable_inputs(), preview=mode == LockMode.Preview, exports=StrMap.new(), packages=new_buf(LocalPackage, 8), count=1, libs=new_buf(NativeLibrary, 8), nlib=0, inc=new_txt(), listing=new_txt(), lock=new_txt())
+    let g = Dependencies(os=clone selection.os, portable=portable_inputs(), preview=mode == LockMode.Preview, modules=StrMap.new(), exports=StrMap.new(), packages=new_buf(LocalPackage, 8), count=1, libs=new_buf(NativeLibrary, 8), nlib=0, inc=new_txt(), listing=new_txt(), lock=new_txt())
     if mode != LockMode.Ignore:
         g.lock.put("coffee-lock 1 sha256\n")
         lock_record(&mut g.lock, "manifest", "coffee.toml", &command_text(doc))

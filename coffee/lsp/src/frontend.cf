@@ -22,6 +22,7 @@ from workspace_symbols import workspace_symbols
 from symbol_index import publish_symbols
 from workspace_index import index_change, same_roots, WorkspaceIndex
 from completion import *
+from hover import lsp_hover
 from analysis_cache import *
 from import_index import *
 
@@ -29,6 +30,7 @@ enum LspQuery:
     Diagnostics
     Definition
     Completion
+    Hover
     References
     ReferencesWithDeclaration
     PrepareRename
@@ -230,9 +232,13 @@ def check_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset:
     if fl.errs > 0:
         return 1
     let src = txt_of(text)
-    if query == LspQuery.Completion:
-        let items = lsp_completion(fl, path, text, &src, offset, &headers)
-        if not write_all_fd(1, &("\n" + items)):
+    if query == LspQuery.Completion or query == LspQuery.Hover:
+        let reply = ""
+        if query == LspQuery.Hover:
+            reply = lsp_hover(fl, path, text, src, offset, &headers)
+        else:
+            reply = lsp_completion(fl, path, text, &src, offset, &headers)
+        if not write_all_fd(1, &("\n" + reply)):
             return 2
         return 0
     let shifts = new_col()
@@ -382,6 +388,9 @@ def snapshot_result(path: &str, text: &str, query: LspQuery, ok: bool, report: &
                     return reply
             elif query == LspQuery.Completion:
                 if starts_with(&reply, "["):
+                    return reply
+            elif query == LspQuery.Hover:
+                if reply == "null" or starts_with(&reply, "{\"contents\":"):
                     return reply
             elif reply == "null" or starts_with(&reply, "{\"uri\":"):
                 return reply

@@ -117,7 +117,7 @@ def bundle_manifest(doc: &Txt, root: bool) -> BundleManifest raises Error:
         if txt_ends_with(&spec.path, ".cflib"):
             # The key names the dependency, the filename names its imports.
             let leaf = basename(&txt_str(&spec.path))
-            if not pack_member(&txt_str(&key)) or not pack_name(&leaf) or not portable_module_name(&leaf):
+            if not pack_member(&txt_str(&key)) or not pack_name(&leaf):
                 raise Error(1, f"invalid portable library name: {leaf}")
             let mode = "static"
             if spec.shared:
@@ -167,11 +167,8 @@ class Bundle:
                 raise Error(1, "excessive bundle lock")
 
     def library(mut self, fs: &StdFs, name: &Txt, path: &Txt, identity: &Txt, shared: bool, parent: int) -> void raises Error:
-        let leaf = basename(&txt_str(path))
+        let leaf = claim_portable_module(&mut self.graph.modules, name, path)?
         let slot = self.graph.portable.count
-        for i in 0..slot:
-            if basename(&txt_str(&self.graph.portable.files[i].path)) == leaf:
-                raise Error(1, f"duplicate portable module {leaf}")
         if self.destination >= 0:
             # vendor/<key> and its file, plus vendor and the v3 lock once.
             self.writer.count += 2
@@ -301,7 +298,7 @@ class Bundle:
                 raise Error(1, "excessive bundle lock")
 
 def new_bundle(take body: str, destination: int) -> Bundle:
-    let graph = Dependencies(os="", portable=portable_inputs(), preview=False, exports=StrMap.new(), packages=new_buf(LocalPackage, 8), count=0, libs=new_buf(NativeLibrary, 0), nlib=0, inc=new_txt(), listing=new_txt(), lock=new_txt())
+    let graph = Dependencies(os="", portable=portable_inputs(), preview=False, modules=StrMap.new(), exports=StrMap.new(), packages=new_buf(LocalPackage, 8), count=0, libs=new_buf(NativeLibrary, 0), nlib=0, inc=new_txt(), listing=new_txt(), lock=new_txt())
     let writer = PackWriter(out=StringBuilder.new(), count=0, files=0, pins=new_txt())
     let reader = PackReader(body=body, pos=len(bundle_magic()), files=0)
     let pkg = StdSnapshot(entries=new_buf(StdEntry, 16), count=0)

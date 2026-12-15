@@ -24,8 +24,17 @@ with a direct or nested portable release hook show `(resource)` in their detail.
 binding that shadows an import gets its own completion without the signature.
 The server follows nested fields and class-valued call results using the
 same declarations as diagnostics. The binary index provides no source
-location for Go to Definition. The server does not advertise hover.
-It rechecks the file digest on the next request. A broken library yields
+location for Go to Definition.
+
+[Hover](src/hover.cf) over either spelling in the import or over a visible
+use of `forward` to see the same declaration as plain text. The returned
+UTF-16 range covers the identifier under the cursor, including inside an
+interpolation in an active `when` suite. Hover is limited to functions and
+classes explicitly imported from a `.cflib` in the current document.
+Shadowed or ambiguous names, members and literal text return `null`.
+In `let forward = forward(h)`, the call still refers to the import.
+
+The server rechecks the file digest on the next request. A broken library yields
 a diagnostic and is retried on the next analysis. No file watcher is needed
 for a new request to see changes.
 
@@ -73,12 +82,13 @@ Configure a stdio language server for `.cf` files. Use the directory containing
 
 | Request or notification | Behavior |
 |---|---|
-| `initialize`, `shutdown`, `exit` | Advertise UTF-16 positions, incremental sync (`textDocumentSync.change = 2`), definition, completion, references and rename with preparation. Send `shutdown` before `exit`. |
+| `initialize`, `shutdown`, `exit` | Advertise UTF-16 positions, incremental sync (`textDocumentSync.change = 2`), definition, hover, completion, references and rename with preparation. Send `shutdown` before `exit`. |
 | `workspace/didChangeWorkspaceFolders` | Update workspace folders between requests. The server advertises `workspace.workspaceFolders.changeNotifications = true`. |
 | `workspace/symbol` | Find top-level declarations and type members by name across open buffers and workspace folders. The server advertises `workspaceSymbolProvider: true`. |
 | `textDocument/didOpen`, `textDocument/didChange` | Publish versioned diagnostics on open and after each accepted batch of edits. |
 | `textDocument/didClose` | Clear diagnostics and discard the snapshot. Future imports read from disk. |
 | `textDocument/definition` | Find top-level declarations in the current file or a direct import, including through aliases and interpolation expressions. Unresolved targets return `null`. |
+| `textDocument/hover` | Show the exported declaration and identifier range for a portable library import or use. Other targets return `null`. |
 | `textDocument/completion` | Complete parameters, locals, top-level names, imports and members. A dot triggers completion. Each text edit replaces the whole identifier at the cursor. |
 | `textDocument/references` | Return locations in open documents and indexed workspace sources. Set `context.includeDeclaration` to `true` to include the defining declaration when available. An unresolved target returns `[]`. |
 | `textDocument/prepareRename` | Return the identifier's UTF-16 range or `null` if the target is ineligible. |
@@ -249,7 +259,7 @@ an oversized reference or edit list gives `-32803`.
 
 ## Request cancellation
 
-[Cancellation](src/cancel.cf) is best effort for definition, completion,
+[Cancellation](src/cancel.cf) is best effort for definition, hover, completion,
 workspace symbols, references, `prepareRename` and `rename`. IDs must match in type and value
 (`1` and `"1"` differ). The server reads ahead without applying later edits
 early. It pauses read-ahead once it queues 128 messages or at least 16 MiB
@@ -297,7 +307,7 @@ front-end crash requires restarting the server. Both use the compiler's
 [module search](../driver/src/flat.cf) and [declaration index](../driver/src/module_scope.cf).
 
 The [analysis cache](src/analysis_cache.cf) holds up to 32 replies for
-diagnostics (including errors), definition and completion. Workspace symbols,
+diagnostics (including errors), definition, hover and completion. Workspace symbols,
 references and both rename requests bypass it. Each slot allows 256 KiB for
 the reply, dependency probes and optional import index. It keys results by
 source content, path, search order, request kind and cursor offset. A hit
@@ -342,6 +352,12 @@ libraries, aliases, shadowing, an import from the wrong library and a
 same-size rebuild that changes the borrow mode. It constructs the libraries
 in memory and writes only their binary files. Run it from `coffee/lsp` with
 `tea test --compiler "$(command -v coffee2)" -j 1 tests/test_cflib_signatures.cf`.
+
+The [hover test](tests/test_cflib_hover.cf) checks shadowing, source import
+conflicts, library replacement and recovery. It also starts a stdio server
+to check `hoverProvider`, UTF-16 ranges and `null` results. From `coffee/lsp`,
+run `tea test --compiler "$(command -v coffee2)" -j 1 tests/test_cflib_hover.cf`
+with the rebuilt `cflsp` on PATH or its absolute path in `CFLSP`.
 
 Run these focused tests on Linux from the repository root after building
 `coffee2`, `tea` and `cflsp` from the current sources.
