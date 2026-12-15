@@ -18,6 +18,6 @@ esac
 stage=$(mktemp -d "$out/test.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 export TMPDIR="$stage" TMP="$stage" TEMP="$stage"
-cc -arch "$arch" -std=c11 -Wall -Wextra -Werror -I "$here/../include" \
-   "$here/host.c" "$here/io.c" "$1" -Wl,-stack_size,0x2000000 -o "$stage/host"
+cc -arch "$arch" -std=c11 -pthread -DCFJIT_THREADED -Wall -Wextra -Werror -I "$here/../include" \
+   "$here/host.c" "$here/io.c" "$here/../posix/jit_posix.c" "$1" -Wl,-stack_size,0x2000000 -o "$stage/host"
 "$stage/host" "$2" "$3"

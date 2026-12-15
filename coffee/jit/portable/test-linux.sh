@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Exercise Darwin's mapping protocol with Coffee doubles, then run the same
-# C host and Coffee fixtures against the native Linux single-threaded core.
+# C host and Coffee fixtures against the native Linux core. An optional third
+# argument tests build-profile.sh's single-coordinator object instead.
 set -euo pipefail
 # The worker deliberately faults in a disposable process.
 ulimit -c 0
@@ -20,24 +21,30 @@ cc "$out/test_macos.o" -Wl,--wrap=mmap,--wrap=munmap,--wrap=mprotect,--wrap=sys_
 "$out/test_macos"
 echo "PASS Darwin image host (Linux doubles)"
 
+link=()
 if [[ -n ${3-} ]]; then
-    cp -- "$3" "$out/core.o"
+    core=$3
+    for name in first second; do
+        source="$jit/tests/win64/$name.cf"
+        if [[ $name == first ]]; then source="$here/probe.cf"; fi
+        "$compiler" "$source" -I "$jit/tests/win64" --emit-lib=runtime -j 1 --verify -o "$out/$name.cflib"
+    done
+    first=$out/first.cflib
+    second=$out/second.cflib
 else
-    "$compiler" "$here/library.cf" -I "$here/posix" -I "$jit/src" -I "$root/ld/src" -I "$root/driver/src" \
-    -I "$root/ir/src" -I "$root/own/src" -I "$root/types/src" -I "$root/sema/src" \
-    -I "$root/parser/src" -I "$root/lexer/src" --emit-obj --pic -j 1 --verify -o "$out/core.o"
+    target=$(uname -m)-linux
+    "$here/build.sh" "$compiler" "$out" "$target"
+    core=$out/cfjit.$target.o
+    first=$out/first.$target.cflib
+    second=$out/second.$target.cflib
+    link=(-pthread -DCFJIT_THREADED "$jit/posix/jit_posix.c")
 fi
 # A Coffee definition of unlink would intercept a host's POSIX file cleanup.
-nm -g --defined-only "$out/core.o" > "$out/exports"
+nm -g --defined-only "$core" > "$out/exports"
 if grep -Eq '[[:space:]]unlink$' "$out/exports"; then
     echo 'unexpected POSIX unlink definition in the embedded compiler' >&2
     exit 1
 fi
-for name in first second; do
-    source="$jit/tests/win64/$name.cf"
-    if [[ $name == first ]]; then source="$here/probe.cf"; fi
-    "$compiler" "$source" -I "$jit/tests/win64" --emit-lib=runtime -j 1 --verify -o "$out/$name.cflib"
-done
 cc -std=c11 -Wall -Wextra -Werror -I "$jit/include" "$here/host.c" "$here/io.c" \
-    "$out/core.o" -o "$out/host"
-"$out/host" "$out/first.cflib" "$out/second.cflib"
+    "${link[@]}" "$core" -o "$out/host"
+"$out/host" "$first" "$second"

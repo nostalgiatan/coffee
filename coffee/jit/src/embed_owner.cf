@@ -1,0 +1,23 @@
+# A checked-only owner is opt-in at creation. An ordinary context might
+# already have handed out untracked pointers, so it can never be converted.
+c def cfjit_owner_new() -> int:
+    if not threaded_embed():
+        return 0
+    return new_context(True)
+
+c def cfjit_owner_replace(h: int, n: int, data: object, size: int, err: object, errn: int) -> int:
+    return edit_module(h, ModuleEdit.Deferred, n, data, size, err, errn)
+
+# Poll only. In particular a callback must never wait for its own pin.
+c def cfjit_owner_drain(h: int) -> int:
+    let guard = lock_registry()
+    let s = ctx_slot(h)
+    if s < 0 or not ctxs[s][0].managed:
+        return -1
+    let c = &ctxs[s][0]
+    if c.publishing:
+        return -6
+    for id in 0..len(c.mods):
+        if len(c.mods[id]) > 0 and c.mods[id][0].state == ModuleState.Draining:
+            return -6
+    return 0

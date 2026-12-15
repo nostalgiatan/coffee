@@ -2,9 +2,9 @@
 
 For Intel and ARM64 Macs and Windows ARM64, see the [trusted C embedding
 preview](../../docs/reference/portable-targets.md#build-the-host-previews).
-The [native probe](portable/host.c) exercises callbacks, replacement, unload
-and close from one thread. Build runtime modules for the host OS.
-[Child calls](#portable-child-calls) support crash and timeout recovery.
+The [native probe](portable/host.c) exercises concurrent checked calls,
+replacement, unload and close. Build runtime modules for the host OS.
+[Child calls](#portable-child-calls) still require a single-threaded host.
 
 On Linux, `cfjit prog.cflib` generates machine code in memory, loads the
 image and calls `main`. From `coffee/`, with `prog.cf` in that directory, run
@@ -72,9 +72,11 @@ a module while checked calls are running.
 
 ## Portable child calls
 
-For trusted single-threaded hosts on Linux, macOS and Windows ARM64, link
-the [portable object](portable/build.sh) with [host I/O](portable/io.c)
-and implement `cfjit_worker_setup`. The [example](portable/host.c) calls
+Link the [portable object](portable/build.sh) with [host I/O](portable/io.c)
+and the platform gate shown in [test-macos.sh](portable/test-macos.sh),
+[test-windows.cmd](portable/test-windows.cmd) or [test-linux.sh](portable/test-linux.sh).
+Implement `cfjit_worker_setup`. Run child calls in a single-threaded host,
+before starting any threads. The [example](portable/host.c) calls
 `cfjit_portable_run` with `.cflib` bytes, an entry name, integer arguments,
 a result pointer (NULL for void) and a timeout in milliseconds (0 waits).
 A failure leaves the result unchanged. See [status codes](portable/worker.h).
@@ -362,8 +364,13 @@ if (next > 0) {
   Retry a busy close after all calls have returned and jobs are reaped.
 
 The standalone Coffee object has one coordinator and returns 0 from
-`cfjit_owner_new()`. The Windows DLL and portable hosts omit these entry
-points. Run `tea test -j 1 tests/test_embed_swap.cf` from `coffee/jit` for the
+`cfjit_owner_new()`. The Windows x64 DLL omits these entry points.
+The threaded [portable objects](portable/build.sh) share this owner protocol
+through [owner.h](portable/owner.h). Their C probe parks a callback across
+publication, checks both shared and stateful calls and races a reader against
+repeated replacements and close.
+
+Run `tea test -j 1 tests/test_embed_swap.cf` from `coffee/jit` for the
 [Linux pthread test](tests/embed_owner.c). It checks the archive and shared
 library with parked calls, competing writers, rollback, callback reentry,
 module table compaction and executable mapping sizes from `/proc/self/maps`.

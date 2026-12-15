@@ -1,5 +1,8 @@
-/* Single-threaded embedding probe. Use the target .cflib pair from build.sh. */
+/* Trusted embedding probe. Use the target .cflib pair from build.sh. */
 #include "worker.h"
+#ifdef CFJIT_THREADED
+#include "owner.h"
+#endif
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -83,6 +86,113 @@ static int64_t call(cfjit_ctx ctx, const char *name, const int64_t *args,
     return result;
 }
 
+#ifdef CFJIT_THREADED
+#include "test_threads.h"
+
+static int64_t blocking_scale(int64_t x) {
+    if (x == -7) park_callback();
+    return host_scale(x);
+}
+
+struct invocation {
+    cfjit_ctx ctx;
+    const char *entry;
+};
+
+static THREAD_ENTRY invoke(void *arg) {
+    const struct invocation *op = arg;
+    const int64_t x = -7;
+    CHECK(call(op->ctx, op->entry, &x, 1, 0) == 3 * x + 1);
+    return 0;
+}
+
+/* A read racing publication can pick either generation. Only a successful
+ * close can invalidate this context. No call may observe a missing export. */
+static THREAD_ENTRY read_versions(void *arg) {
+    cfjit_ctx ctx = *(cfjit_ctx *)arg;
+    const int64_t x = 5;
+    park_callback();
+    for (int i = 0; i < 4096; i++) {
+        int64_t out = INT64_MIN;
+        int64_t rc = cfjit_call_i64v(ctx, "compute", &x, 1, &out, NULL, 0);
+        if (rc == -1) {
+            CHECK(out == INT64_MIN && cfjit_owner_drain(ctx) == -1);
+            return 0;
+        }
+        CHECK(rc == 0 && (out == 3 * x + 1 || out == 3 * x + 100));
+    }
+    return 0;
+}
+
+static void race_close(cfjit_ctx ctx, int64_t current,
+                       struct artifact first, struct artifact second) {
+    test_thread t = start_call(read_versions, &ctx);
+    release_call();
+    for (int i = 0; i < 8; i++) {
+        struct artifact image = i % 2 ? second : first;
+        current = cfjit_owner_replace(ctx, current, image.data, image.size, NULL, 0);
+        CHECK(current > 0);
+    }
+    int64_t rc = cfjit_close(ctx);
+    CHECK(rc == 0 || rc == -6);
+    join_call(t);
+    if (rc == -6) CHECK(!cfjit_close(ctx));
+    CHECK(cfjit_close(ctx) == -1);
+}
+
+static void check_overlap(struct artifact first, struct artifact second,
+                          int managed, int stateful) {
+    cfjit_ctx ctx = managed ? cfjit_owner_new() : cfjit_new();
+    CHECK(ctx > 0);
+    unary scale = blocking_scale;
+    void *callback;
+    memcpy(&callback, &scale, sizeof callback);
+    if (managed) CHECK(!cfjit_register_parallel(ctx, "host_scale", callback));
+    else CHECK(!cfjit_register(ctx, "host_scale", callback));
+    char err[200];
+    int64_t old = cfjit_load(ctx, first.data, first.size, err, sizeof err);
+    CHECK(old > 0);
+    if (managed) CHECK(!cfjit_unsafe_sym(ctx, "compute"));
+    struct invocation op = {ctx, stateful ? "compute_stateful" : "compute"};
+    test_thread t = start_call(invoke, &op);
+
+    CHECK(cfjit_close(ctx) == -6);
+    cfjit_free(ctx);
+    CHECK(cfjit_unload(ctx, old) == -2);
+    CHECK(cfjit_replace(ctx, old, second.data, second.size, err, sizeof err) == -6);
+    CHECK(err[0]);
+    const int64_t x = 5;
+    int64_t fresh;
+    if (managed) {
+        CHECK(cfjit_owner_replace(ctx, old, second.data, 3, err, sizeof err) == -1);
+        CHECK(cfjit_owner_drain(ctx) == 0);
+        if (stateful) call(ctx, "compute", &x, 1, -6);
+        else CHECK(call(ctx, "compute", &x, 1, 0) == 3 * x + 1);
+        fresh = cfjit_owner_replace(ctx, old, second.data, second.size, err, sizeof err);
+        CHECK(fresh > 0 && fresh != old);
+        CHECK(cfjit_owner_drain(ctx) == -6 && cfjit_close(ctx) == -6);
+        if (stateful) call(ctx, "compute", &x, 1, -6);
+        else CHECK(call(ctx, "compute", &x, 1, 0) == 3 * x + 100);
+        release_call();
+        join_call(t);
+        CHECK(cfjit_owner_drain(ctx) == 0);
+    } else {
+        call(ctx, "compute", &x, 1, -6);
+        CHECK(cfjit_owner_replace(ctx, old, second.data, second.size, err, sizeof err) == -1);
+        release_call();
+        join_call(t);
+        fresh = cfjit_replace(ctx, old, second.data, second.size, err, sizeof err);
+        CHECK(fresh > 0 && fresh != old);
+        CHECK(cfjit_unload(ctx, old) == 0);
+    }
+    CHECK(cfjit_unload(ctx, old) == -1);
+    CHECK(call(ctx, "compute", &x, 1, 0) == 3 * x + 100);
+    if (managed && !stateful) race_close(ctx, fresh, first, second);
+    else CHECK(cfjit_close(ctx) == 0);
+    call(ctx, "compute", &x, 1, -1);
+}
+#endif
+
 static void check_code_page(void *entry, int live) {
 #ifdef __APPLE__
     mach_vm_address_t addr = (mach_vm_address_t)(uintptr_t)entry;
@@ -155,6 +265,11 @@ int main(int argc, char **argv) {
     check_workers(first, args, weighted);
     CHECK(call(ctx, "state", NULL, 0, 0) == weighted);
 
+#ifdef CFJIT_THREADED
+    int64_t mapped[8];
+    CHECK(!cfjit_map_i64(ctx, "transform", args, 8, mapped, 3, err, sizeof err));
+    for (int i = 0; i < 8; i++) CHECK(mapped[i] == args[i] * 7 - 11);
+#endif
     CHECK(cfjit_replace(ctx, old, second.data, 3, err, sizeof err) == -1);
     CHECK(err[0] && call(ctx, "compute", &x, 1, 0) == 3 * x + 1);
     int64_t fresh = cfjit_replace(ctx, old, second.data, second.size, err, sizeof err);
@@ -170,6 +285,13 @@ int main(int argc, char **argv) {
     CHECK(cfjit_unload(ctx, fresh) == 0);
     call(ctx, "compute", &x, 1, -2);
     CHECK(cfjit_close(ctx) == 0 && cfjit_close(ctx) == -1);
+#ifdef CFJIT_THREADED
+    /* Run fork-based probes before creating any threads. */
+    check_overlap(first, second, 0, 0);
+    check_overlap(first, second, 1, 0);
+    check_overlap(first, second, 1, 1);
+    puts("PASS concurrent calls, busy close, replacement and deferred reclamation");
+#endif
     free(first.data);
     free(second.data);
     puts("ok");

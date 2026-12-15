@@ -18,17 +18,31 @@ export TMPDIR="$stage" TMP="$stage" TEMP="$stage"
 # Imports beside their importer win over -I. Stage the IR importers as well
 # as txt.cf and the three consumers of image_host. Leave the checkout intact.
 cp "$root/ir/src/"*.cf "$stage/"
-cp "$jit/src/"{embed_core,embed_config,embed_gate,loader}.cf "$stage/"
-cp "$here/"{library.cf,portable_io.cfc,portable_worker.cf,portable_worker.cfc} "$stage/"
+cp "$jit/src/"{embed_core,embed_config,loader,batch}.cf "$stage/"
+cp "$here/"{threaded.cf,portable_io.cfc,portable_worker.cf,portable_worker.cfc} "$stage/"
 cp "$here/host_io.cf" "$stage/"
 inc=(-I "$stage" -I "$jit/src" -I "$root/ld/src" -I "$root/driver/src"
      -I "$root/own/src" -I "$root/types/src" -I "$root/sema/src"
      -I "$root/parser/src" -I "$root/lexer/src")
 
 for target in "$@"; do
+    extra=()
     case "$target" in
-        x86_64-macos|aarch64-macos)
-            cp "$here/posix/"{worker_host.cf,worker_posix.cfc} "$stage/"
+        x86_64-macos|aarch64-macos|x86_64-linux|aarch64-linux|riscv64-linux)
+            cp "$here/posix/"{worker_host.cf,worker_posix.cfc,embed_gate.cf} "$stage/"
+            cp "$jit/posix/"{batch_gate.cf,jit_posix.cfc} "$stage/"
+            ;;
+        aarch64-windows)
+            cp "$jit/windows/"{embed_gate.cf,batch_gate.cf,jit_win.cfc} "$stage/"
+            ;;
+        *) echo "unsupported portable JIT target: $target" >&2; exit 2 ;;
+    esac
+    case "$target" in
+        *-linux)
+            cp "$jit/src/image_host.cf" "$stage/"
+            extra=(--pic)
+            ;;
+        *-macos)
             cp "$here/macos/"{darwin.cfc,image_host.cf} "$stage/"
             ;;
         aarch64-windows)
@@ -36,9 +50,8 @@ for target in "$@"; do
             cp "$here/windows/worker_host.cf" "$jit/windows/process.cfc" "$stage/"
             cp "$win/"{kernel32.cfc,image_host.cf} "$stage/"
             ;;
-        *) echo "unsupported portable JIT target: $target" >&2; exit 2 ;;
     esac
-    "$cc" "$stage/library.cf" "${inc[@]}" --target="$target" -j 1 --verify --emit-obj \
+    "$cc" "$stage/threaded.cf" "${extra[@]}" "${inc[@]}" --target="$target" -j 1 --verify --emit-obj \
         -o "$stage/cfjit.$target.o"
     mv "$stage/cfjit.$target.o" "$out/"
     for fixture in first second; do
