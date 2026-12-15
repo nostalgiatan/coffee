@@ -34,9 +34,12 @@ the built-in PE linker. The JIT exposes fewer host functions.
 
 ## TCP and HTTP
 
-[std.net](src/net.cf) supports blocking and nonblocking IPv4 TCP. Supply a
-dotted-decimal address such as `127.0.0.1`. The parser rejects hostnames, octets
-with leading zeros and IPv6 addresses. Linux uses `/proc/self/exe` to select the
+[std.net](src/net.cf) supports blocking and nonblocking TCP over IPv4 and
+[IPv6](tests/test_tcp_ipv6.cf). Supply bare addresses such as `127.0.0.1`
+or `::1` and a separate port number. The [literal parser](tests/test_net_ipv6.cf)
+accepts compressed IPv6 and dotted tails. It rejects hostnames, zone IDs,
+brackets and leading zeros in decimal IPv4 octets. Use separate listeners
+for each family. Linux uses `/proc/self/exe` to select the
 x86-64, AArch64 or RV64 system calls. Windows uses Winsock 2. Sockets close
 automatically on scope exit. Use `raises Error` and `?` to propagate failures.
 
@@ -213,7 +216,7 @@ See [the server loop](../../apps/cfserver/src/connections.cf) and
 ### Async tasks
 
 On Intel and Apple Silicon Macs, the [Darwin adapter](src/platform/macos/net_host.cf)
-uses libSystem for IPv4 TCP and `poll`. The same `TcpListener`, `TcpStream`
+uses libSystem for IPv4 and IPv6 TCP and `poll`. The same `TcpListener`, `TcpStream`
 and `Reactor` code handles blocking calls, nonblocking connect and accept,
 timeouts and EOF on all three hosts. [Run the duplex test](tests/test_tcp_loopback.cf)
 with `coffee2 library/std/tests/test_tcp_loopback.cf -I library --no-cc -o loop`,
@@ -284,8 +287,9 @@ for the commands.
 ### HTTP client
 
 [std.http_client](src/http_client.cf) makes one synchronous HTTP/1.1 request
-per connection. Supply a dotted IPv4 address and a target starting with `/`.
-The client derives `Host` from the address and port. It does no DNS lookup or
+per connection. Supply a bare IPv4 or IPv6 literal and a target starting
+with `/`. The client derives `Host` from the address and port, adding brackets
+for IPv6 (for example `[::1]:8080`). It does no DNS lookup or
 redirect handling. One positive `timeout_ms` covers connect, writes and reads.
 
 | Call | Request |
@@ -326,7 +330,7 @@ Import `https_get(ip, port, name, ca_file, target, timeout_ms)` or
 `https_request(method, ip, port, name, ca_file, target, headers, &body, timeout_ms)`
 from [https](../tls/src/https.cf). Both return the same `HttpResponse` as the
 HTTP client. HTTPS sets the socket timeout to the remaining budget before
-the blocking handshake, the write and each read. The IPv4 address selects
+the blocking handshake, the write and each read. The routing address selects
 the destination. `name` supplies `Host` and the certificate identity.
 Both the TLS and HTTPS clients verify the chain and
 match an ASCII DNS name against the DNS SAN with SNI, or an IPv4 address

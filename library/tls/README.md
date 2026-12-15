@@ -49,7 +49,8 @@ def fetch(ip: str) -> str raises Error:
     return clone reply.body
 ```
 
-Pass a numeric IPv4 address for routing. The name supplies the certificate
+Use a bare IPv4 or IPv6 address for routing. The certificate name still
+accepts DNS names or IPv4 literals. The name supplies the certificate
 identity and HTTP Host, plus SNI for a DNS name. For custom headers or a
 POST body use `https_request(method, ip, port, name, ca_file, target, headers, body, timeout_ms)?`
 with `HttpHeaders` from [std.http_client](../std/src/http_client.cf).

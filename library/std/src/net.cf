@@ -1,7 +1,8 @@
 from std.platform.net_host import net_socket, net_bind, net_listen, net_accept, net_connect, net_port
+from std.platform.net_host import net_socket6, net_bind6, net_connect6
 from std.platform.net_host import net_recv, net_send, net_timeout, net_close
 from std.platform.net_host import net_nonblock, net_error, net_poll, net_poll_words
-from std.strings import str_slice
+from std.strings import ascii_lower_byte, str_slice
 
 # Wait up to timeout_ms for rows [0, count). A -1 fd is ignored. Interests
 # are read (1), write (2) or both (3). The result counts rows, not bits.
@@ -43,21 +44,104 @@ def tcp_ipv4(host: &str) -> int raises Error:
         raise Error(1, "invalid IPv4 address")
     return ip
 
-def tcp_socket() -> int raises Error:
-    let fd = net_socket()
+# The first IPv6 group has at most four digits. Stop at the first IPv4
+# dot and keep family selection bounded even for arbitrarily long input.
+def tcp_ipv6_candidate(host: &str) -> bool:
+    for i in 0..5:
+        if i == len(host) or host[i] == '.':
+            return False
+        if host[i] == ':':
+            return True
+    return False
+
+# Parse a bare literal into network order. A dotted tail takes two groups.
+def tcp_ipv6(host: &str) -> buf<u8> raises Error:
+    if len(host) < 2 or len(host) > 45:
+        raise Error(1, "invalid IPv6 address length")
+    let ip = new_buf(u8, 16)
+    let used = 0
+    let gap = -1
+    let pos = 0
+    while pos < len(host):
+        # Single separators are consumed after a group. Only :: can start here.
+        if host[pos] == ':':
+            if gap >= 0 or pos + 1 == len(host) or host[pos + 1] != ':':
+                raise Error(1, "invalid IPv6 compression")
+            gap = used
+            pos += 2
+            continue
+        if used == 16:
+            raise Error(1, "too many IPv6 groups")
+        let start = pos
+        let word = 0
+        while pos < len(host) and host[pos] != ':' and host[pos] != '.':
+            if pos - start == 4:
+                raise Error(1, "IPv6 group too long")
+            let c = ascii_lower_byte(int(host[pos]))
+            if c >= '0' and c <= '9':
+                word = word * 16 + c - '0'
+            elif c >= 'a' and c <= 'f':
+                word = word * 16 + c - 'a' + 10
+            else:
+                raise Error(1, "invalid IPv6 digit")
+            pos += 1
+        if pos < len(host) and host[pos] == '.':
+            if used > 12:
+                raise Error(1, "too many IPv6 groups")
+            let tail = str_slice(host, start, len(host))
+            let v4 = tcp_ipv4(&tail)?
+            for i in 0..4:
+                ip[used + i] = u8((v4 >> (24 - 8 * i)) & 255)
+            used += 4
+            break
+        ip[used] = u8(word >> 8)
+        ip[used + 1] = u8(word & 255)
+        used += 2
+        if pos < len(host):
+            if pos + 1 == len(host):
+                raise Error(1, "trailing IPv6 separator")
+            if host[pos + 1] != ':':
+                pos += 1
+    if gap < 0:
+        if used != 16:
+            raise Error(1, "missing IPv6 groups")
+    else:
+        # :: must replace at least one group. Move the suffix backwards
+        # so overlapping source and destination ranges are safe.
+        let missing = 16 - used
+        if missing == 0:
+            raise Error(1, "empty IPv6 compression")
+        while used > gap:
+            used -= 1
+            ip[used + missing] = ip[used]
+        for i in gap..gap + missing:
+            ip[i] = 0
+    return ip
+
+def tcp_prepare_socket(fd: int, nonblocking: bool) -> int raises Error:
     if fd == -1:
         raise Error(2, "cannot create TCP socket")
+    if nonblocking and net_nonblock(fd, True) != 0:
+        net_close(fd)
+        raise Error(12, "cannot set nonblocking TCP mode")
     return fd
+
+def tcp_socket() -> int raises Error:
+    return tcp_prepare_socket(net_socket(), False)?
 
 def tcp_connect(host: &str, port: int, nonblocking: bool) -> int raises Error:
     if port < 1 or port > 65535:
         raise Error(1, "invalid TCP destination port")
-    let ip = tcp_ipv4(host)?
-    let fd = tcp_socket()?
-    if nonblocking and net_nonblock(fd, True) != 0:
-        net_close(fd)
-        raise Error(12, "cannot set nonblocking TCP mode")
-    let status = net_connect(fd, ip, port)
+    let fd = -1
+    let status = -1
+    if tcp_ipv6_candidate(host):
+        let ip6 = tcp_ipv6(host)?
+        fd = tcp_prepare_socket(net_socket6(), nonblocking)?
+        status = net_connect6(fd, &ip6, port)
+    else:
+        let ip = tcp_ipv4(host)?
+        fd = tcp_prepare_socket(net_socket(), nonblocking)?
+        status = net_connect(fd, ip, port)
     if status != 0 and not (nonblocking and status == -2):
         net_close(fd)
         raise Error(3, "TCP connect failed")
@@ -166,9 +250,17 @@ class TcpListener:
     def bind(host: str, port: int) -> TcpListener raises Error:
         if port < 0 or port > 65535:
             raise Error(1, "invalid TCP listening port")
-        let ip = tcp_ipv4(&host)?
-        let fd = tcp_socket()?
-        if net_bind(fd, ip, port) != 0:
+        let fd = -1
+        let status = -1
+        if tcp_ipv6_candidate(&host):
+            let ip6 = tcp_ipv6(&host)?
+            fd = tcp_prepare_socket(net_socket6(), False)?
+            status = net_bind6(fd, &ip6, port)
+        else:
+            let ip = tcp_ipv4(&host)?
+            fd = tcp_socket()?
+            status = net_bind(fd, ip, port)
+        if status != 0:
             net_close(fd)
             raise Error(7, "TCP bind failed")
         if net_listen(fd, 128) != 0:

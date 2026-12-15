@@ -1,5 +1,5 @@
 from std.http_client import HttpHeaders, HttpResponseParser, build_request, parse_response
-from std.http_client import http_get, http_post
+from std.http_client import http_get, http_post, http_request_host
 from std.http import parse_request
 from std.strings import bytes_equal, str_slice
 from std import eprintln
@@ -30,7 +30,7 @@ def check_build() -> int raises Error:
             return 2
     if not reject_build("GET", "x", "/", h, "\0", 400):
         return 3
-    let bad_hosts = ["", "a b", "x\0", "x:65536", "user@x", "x\r\nX: bad"]
+    let bad_hosts = ["", "::1", "a b", "x\0", "x:65536", "user@x", "x\r\nX: bad"]
     for i in 0..len(bad_hosts):
         if not reject_build("GET", bad_hosts[i], "/", h, "", 400):
             return 4
@@ -66,6 +66,41 @@ def check_build() -> int raises Error:
     h.values.items[1] = "ok\r\nHost: injected"
     if not reject_build("GET", "x", "/", h, "", 400):
         return 11
+    return 0
+
+def check_request_hosts() -> int raises Error:
+    let ips = ["127.0.0.1", "127.0.0.1", "::1", "2001:DB8::a", "::ffff:192.0.2.1"]
+    let ports = [80, 8080, 80, 65535, 1]
+    let expected = ["127.0.0.1", "127.0.0.1:8080", "[::1]", "[2001:DB8::a]:65535", "[::ffff:192.0.2.1]:1"]
+    for i in 0..len(ips):
+        let host = http_request_host(&ips[i], ports[i])?
+        let wire = build_request("GET", host, "/", HttpHeaders.new(), "")?
+        let request = "GET / HTTP/1.1\r\nHost: " + expected[i] + "\r\nConnection: close\r\n\r\n"
+        if not bytes_equal(&wire, &request):
+            return 121 + i
+    # An invalid target keeps these checks offline and tests error precedence.
+    let invalid = ["[::1]", "[::1]:80", "1::2::3", "fe80::1%eth0", "::1\0", "::1\r\nX: y", "::ffff:192.0.2.01"]
+    for i in 0..len(invalid):
+        try:
+            let unexpected = http_get(invalid[i], 80, "bad", 100)
+            return 126
+        except Error as err:
+            if err.code != 1:
+                return 127 + i
+    let bad_ports = [0, 65536]
+    for i in 0..len(bad_ports):
+        try:
+            let unexpected = http_get("::1", bad_ports[i], "bad", 100)
+            return 134
+        except Error as err:
+            if err.code != 1 or err.note != "invalid HTTP port":
+                return 135
+    try:
+        let unexpected = http_get("::1", 80, "bad", 100)
+        return 136
+    except Error as err:
+        if err.code != 400:
+            return 137
     return 0
 
 def check_arguments() -> int:
@@ -265,6 +300,9 @@ def unexpected(err: Error) -> int:
 @catch(unexpected)
 def main() -> int:
     let status = check_build()
+    if status != 0:
+        return status
+    status = check_request_hosts()
     if status != 0:
         return status
     status = check_arguments()

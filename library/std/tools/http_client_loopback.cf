@@ -16,14 +16,17 @@ def check_wire(peer: TcpStream, expected: &str) -> void raises Error:
             raise Error(20, "wrong HTTP request bytes")
         pos += len(data)
 
-def serve(listener: TcpListener, port: int, scenario: str, body: &str) -> void raises Error:
+def serve(listener: TcpListener, ip: str, port: int, scenario: str, body: &str) -> void raises Error:
     let reactor = Reactor.new(1)?
     reactor.arm(0, listener.fd, 1, 0)?
     if reactor.wait(5000)? != 1:
         raise Error(21, "no loopback connection")
     let peer = listener.accept()?
     peer.set_timeout(5000)?
-    let fields = f" HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n"
+    let host = clone ip
+    if ip == "::1":
+        host = "[::1]"
+    let fields = f" HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n"
     if scenario == "binary POST":
         let post = "POST /echo" + fields + "Content-Length: 1048576\r\nContent-Type: application/octet-stream\r\n\r\n" + body
         check_wire(peer, &post)?
@@ -59,22 +62,22 @@ def serve(listener: TcpListener, port: int, scenario: str, body: &str) -> void r
     if len(peer.read(1)?) != 0:
         raise Error(22, "trailing HTTP request bytes")
 
-def child(listener: TcpListener, port: int, scenario: str, body: &str) -> int:
+def child(listener: TcpListener, ip: str, port: int, scenario: str, body: &str) -> int:
     try:
-        serve(listener, port, scenario, body)
+        serve(listener, ip, port, scenario, body)
         return 0
     except Error as err:
         eprintln(err.note)
         return 1
 
-def client(port: int, scenario: str, body: &str) -> bool raises Error:
+def client(ip: str, port: int, scenario: str, body: &str) -> bool raises Error:
     if scenario == "binary POST":
-        let post = http_post("127.0.0.1", port, "/echo", "application/octet-stream", body, 5000)?
+        let post = http_post(ip, port, "/echo", "application/octet-stream", body, 5000)?
         return post.status == 201 and bytes_equal(&post.body, body)
     if scenario == "chunked":
         let h = HttpHeaders.new()
         h.add("X-Test", "hello")?
-        let custom = http_request("GET", "127.0.0.1", port, "/custom", h, "", 5000)?
+        let custom = http_request("GET", ip, port, "/custom", h, "", 5000)?
         return custom.status == 200 and bytes_equal(&custom.body, "\xff\0z")
     if scenario == "truncation" or scenario == "slow body" or scenario == "oversize":
         let code = 400
@@ -85,28 +88,28 @@ def client(port: int, scenario: str, body: &str) -> bool raises Error:
         elif scenario == "oversize":
             code = 413
         try:
-            let bad = http_get("127.0.0.1", port, "/test?q=1", timeout_ms)
+            let bad = http_get(ip, port, "/test?q=1", timeout_ms)
             return False
         except Error as err:
             return err.code == code
-    let response = http_get("127.0.0.1", port, "/test?q=1", 5000)?
+    let response = http_get(ip, port, "/test?q=1", 5000)?
     if scenario == "EOF":
         return response.status == 200 and bytes_equal(&response.body, "abc\0")
     return response.status == 404 and bytes_equal(&response.body, "no")
 
-def exchange(scenario: str, body: &str) -> bool raises Error:
-    let listener = TcpListener.bind("127.0.0.1", 0)?
+def exchange(ip: str, scenario: str, body: &str) -> bool raises Error:
+    let listener = TcpListener.bind(ip, 0)?
     listener.set_nonblocking(True)?
     let port = listener.port()?
     let pid = fork()
     if pid < 0:
         raise Error(23, "cannot fork loopback peer")
     if pid == 0:
-        _exit(child(listener, port, scenario, body))
+        _exit(child(listener, ip, port, scenario, body))
     listener.close()
     let ok = False
     try:
-        ok = client(port, scenario, body)
+        ok = client(ip, port, scenario, body)
     except Error as err:
         eprintln(err.note)
     let status = new_buf(int, 1)
@@ -115,13 +118,13 @@ def exchange(scenario: str, body: &str) -> bool raises Error:
         result = waitpid(pid, buf_ptr(status), 0)
     return result == pid and status[0] == 0 and ok
 
-def check_timeout() -> bool raises Error:
+def check_timeout(ip: str) -> bool raises Error:
     # The kernel can queue the connection but nobody will send a response.
-    let listener = TcpListener.bind("127.0.0.1", 0)?
+    let listener = TcpListener.bind(ip, 0)?
     let port = listener.port()?
     let start = monotonic_ns()?
     try:
-        let bad = http_get("127.0.0.1", port, "/", 40)
+        let bad = http_get(ip, port, "/", 40)
         return False
     except Error as err:
         let elapsed = monotonic_ns()? - start
@@ -137,11 +140,14 @@ def main() -> int:
     for i in 0..len(body):
         str_put(body, i, i & 255)
     let cases = ["GET", "binary POST", "chunked", "EOF", "truncation", "oversize", "slow body"]
-    for i in 0..len(cases):
-        if not exchange(cases[i], &body):
-            eprintln(f"HTTP loopback failed for {cases[i]}")
-            return i + 1
-    if not check_timeout():
-        return 8
-    println("HTTP loopback passed: GET, binary POST, chunked, EOF, truncation, oversize, slow body, idle timeout")
+    let addresses = ["127.0.0.1", "::1"]
+    for j in 0..len(addresses):
+        let ip = &addresses[j]
+        for i in 0..len(cases):
+            if not exchange(*ip, cases[i], &body):
+                eprintln(f"HTTP loopback failed for {addresses[j]} {cases[i]}")
+                return i + 1
+        if not check_timeout(*ip):
+            return 8
+    println("HTTP loopback passed over IPv4 and IPv6 for all eight scenarios")
     return 0

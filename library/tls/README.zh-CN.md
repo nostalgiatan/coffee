@@ -38,7 +38,7 @@ def fetch(ip: str) -> str raises Error:
     return clone reply.body
 ```
 
-传入 IPv4 数字地址连接。名称同时用于证书身份和 HTTP Host，DNS 名也用于 SNI。自定义请求头或 POST 可用 `https_request(method, ip, port, name, ca_file, target, headers, body, timeout_ms)?`，传入 [std.http_client](../std/src/http_client.cf) 的 `HttpHeaders`。连接有期限，握手、发送和每次读取前按剩余时间设置套接字超时。单次 TLS 调用内部的多次阻塞操作可能超出总预算。测试使用本地私有 CA 和带零字节的分块响应。
+使用不带方括号的 IPv4 或 IPv6 地址连接。证书名称仍限 DNS 名或 IPv4 地址。名称同时用于证书身份和 HTTP Host，DNS 名也用于 SNI。自定义请求头或 POST 可用 `https_request(method, ip, port, name, ca_file, target, headers, body, timeout_ms)?`，传入 [std.http_client](../std/src/http_client.cf) 的 `HttpHeaders`。连接有期限，握手、发送和每次读取前按剩余时间设置套接字超时。单次 TLS 调用内部的多次阻塞操作可能超出总预算。测试使用本地私有 CA 和带零字节的分块响应。
 
 ## 本机测试
 

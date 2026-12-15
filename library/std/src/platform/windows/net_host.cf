@@ -14,33 +14,58 @@ def winsock_start() -> bool:
     return True
 
 # SOCKET is pointer-sized. Only INVALID_SOCKET (all bits set) is invalid.
-def net_socket() -> int:
+def winsock_socket(family: int) -> int:
     if not winsock_start():
         return -1
-    let fd = socket(2, 1, 6)  # AF_INET, SOCK_STREAM, IPPROTO_TCP
+    let fd = socket(family, 1, 6)  # SOCK_STREAM, IPPROTO_TCP
     if fd == -1:
         WSACleanup()
     return fd
 
-# sockaddr_in has a native AF_INET family, then big-endian port and IPv4.
-def winsock_address(ip: int, port: int) -> buf<u8>:
-    if ip < 0 or ip > 0xffffffff or port < 0 or port > 65535:
-        return new_buf(u8, 0)
-    let address = new_buf(u8, 16)
-    address[0] = u8(2)
+def net_socket() -> int:
+    return winsock_socket(2)  # AF_INET
+
+def net_socket6() -> int:
+    return winsock_socket(23)  # AF_INET6
+
+# Both layouts start with a native family and a network-order port.
+def winsock_bind_or_connect(fd: int, address: &mut buf<u8>, port: int, connecting: bool) -> int:
+    if port < 0 or port > 65535 or (connecting and port == 0):
+        return -1
     address[2] = u8(port >> 8)
     address[3] = u8(port & 255)
+    if not connecting:
+        return bind(fd, buf_ptr(*address), len(address))
+    if connect(fd, buf_ptr(*address), len(address)) != 0:
+        return winsock_failure(True)
+    return 0
+
+def winsock_ipv4(fd: int, ip: int, port: int, connecting: bool) -> int:
+    if ip < 0 or ip > 0xffffffff:
+        return -1
+    let address = new_buf(u8, 16)
+    address[0] = u8(2)
     address[4] = u8(ip >> 24)
     address[5] = u8((ip >> 16) & 255)
     address[6] = u8((ip >> 8) & 255)
     address[7] = u8(ip & 255)
-    return address
+    return winsock_bind_or_connect(fd, &mut address, port, connecting)
+
+def winsock_ipv6(fd: int, ip: &buf<u8>, port: int, connecting: bool) -> int:
+    if len(ip) != 16:
+        return -1
+    # sockaddr_in6 leaves flowinfo (4..8) and scope ID (24..28) zero.
+    let address = new_buf(u8, 28)
+    address[0] = u8(23)
+    for i in 0..16:
+        address[8 + i] = ip[i]
+    return winsock_bind_or_connect(fd, &mut address, port, connecting)
 
 def net_bind(fd: int, ip: int, port: int) -> int:
-    let address = winsock_address(ip, port)
-    if len(address) == 0:
-        return -1
-    return bind(fd, buf_ptr(address), len(address))
+    return winsock_ipv4(fd, ip, port, False)
+
+def net_bind6(fd: int, ip: &buf<u8>, port: int) -> int:
+    return winsock_ipv6(fd, ip, port, False)
 
 def net_listen(fd: int, backlog: int) -> int:
     if backlog < 0 or backlog > 2147483647:
@@ -66,21 +91,20 @@ def net_accept(fd: int) -> int:
     return peer
 
 def net_connect(fd: int, ip: int, port: int) -> int:
-    if port == 0:
-        return -1
-    let address = winsock_address(ip, port)
-    if len(address) == 0:
-        return -1
-    if connect(fd, buf_ptr(address), len(address)) != 0:
-        return winsock_failure(True)
-    return 0
+    return winsock_ipv4(fd, ip, port, True)
+
+def net_connect6(fd: int, ip: &buf<u8>, port: int) -> int:
+    return winsock_ipv6(fd, ip, port, True)
 
 def net_port(fd: int) -> int:
-    let address = new_buf(u8, 16)
-    let size: i32 = 16
-    if getsockname(fd, buf_ptr(address), &mut size) != 0 or size < 16:
+    let address = new_buf(u8, 28)
+    let size: i32 = i32(len(address))
+    if getsockname(fd, buf_ptr(address), &mut size) != 0:
         return -1
-    return (int(address[2]) << 8) | int(address[3])
+    let family = int(address[0]) | (int(address[1]) << 8)
+    if (family == 2 and size == 16) or (family == 23 and size == 28):
+        return (int(address[2]) << 8) | int(address[3])
+    return -1
 
 # Limit the request before narrowing it to Winsock's signed 32-bit length.
 def winsock_count(fd: int, data: object, n: int) -> int:

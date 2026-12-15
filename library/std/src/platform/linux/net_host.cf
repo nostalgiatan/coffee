@@ -49,23 +49,59 @@ def net_socket() -> int:
     # AF_INET, SOCK_STREAM | SOCK_CLOEXEC
     return net_call(41, 198, 2, 0x80001, 0, 0, 0)
 
-def net_address(fd: int, ip: int, port: int, connect: bool) -> int:
-    if not net_valid_fd(fd) or ip < 0 or ip > 0xffffffff or port < 0 or port > 65535:
+def net_socket6() -> int:
+    # AF_INET6, SOCK_STREAM | SOCK_CLOEXEC
+    let fd = net_call(41, 198, 10, 0x80001, 0, 0, 0)
+    if fd < 0:
+        return -1
+    # IPPROTO_IPV6, IPV6_V6ONLY. Keep IPv4-mapped traffic off this socket.
+    let one = new_buf(i32, 1)
+    one[0] = 1
+    if net_call(54, 208, fd, 41, 26, int(buf_ptr(one)), 4) != 0:
+        net_close(fd)
+        return -1
+    return fd
+
+def net_bind_or_connect(fd: int, addr: &mut buf<u8>, port: int, connecting: bool) -> int:
+    if not net_valid_fd(fd) or port < 0 or port > 65535 or (connecting and port == 0):
+        return -1
+    let size = len(addr)
+    if size != 16 and size != 28:
+        return -1
+    # Both address families store the network-order port at offset two.
+    addr[2] = u8(port >> 8)
+    addr[3] = u8(port & 255)
+    let address = int(buf_ptr(*addr))
+    if connecting:
+        return net_call(42, 203, fd, address, size, 0, 0)
+    return net_call(49, 200, fd, address, size, 0, 0)
+
+def net_address(fd: int, ip: int, port: int, connecting: bool) -> int:
+    if ip < 0 or ip > 0xffffffff:
         return -1
     # sockaddr_in has a native family, then network-order port and address.
     let addr = new_buf(u8, 16)
     addr[0] = 2
     addr[1] = 0
-    addr[2] = u8(port >> 8)
-    addr[3] = u8(port & 255)
     for i in 0..4:
         addr[4 + i] = u8((ip >> (24 - 8 * i)) & 255)
-    if connect:
-        return net_call(42, 203, fd, int(buf_ptr(addr)), 16, 0, 0)
-    return net_call(49, 200, fd, int(buf_ptr(addr)), 16, 0, 0)
+    return net_bind_or_connect(fd, &mut addr, port, connecting)
+
+def net_address6(fd: int, ip: &buf<u8>, port: int, connecting: bool) -> int:
+    if len(ip) != 16:
+        return -1
+    # sockaddr_in6 leaves flowinfo and scope_id zero. The IP is already in network order.
+    let addr = new_buf(u8, 28)
+    addr[0] = 10
+    for i in 0..16:
+        addr[8 + i] = ip[i]
+    return net_bind_or_connect(fd, &mut addr, port, connecting)
 
 def net_bind(fd: int, ip: int, port: int) -> int:
     return net_address(fd, ip, port, False)
+
+def net_bind6(fd: int, ip: &buf<u8>, port: int) -> int:
+    return net_address6(fd, ip, port, False)
 
 def net_listen(fd: int, backlog: int) -> int:
     if not net_valid_fd(fd) or backlog < 0 or backlog > 2147483647:
@@ -79,9 +115,10 @@ def net_accept(fd: int) -> int:
     return net_call(288, 242, fd, 0, 0, 0x80000, 0)
 
 def net_connect(fd: int, ip: int, port: int) -> int:
-    if port == 0:
-        return -1
     return net_address(fd, ip, port, True)
+
+def net_connect6(fd: int, ip: &buf<u8>, port: int) -> int:
+    return net_address6(fd, ip, port, True)
 
 def net_nonblock(fd: int, enabled: bool) -> int:
     if not net_valid_fd(fd):
@@ -149,12 +186,14 @@ def net_poll(rows: &mut buf<int>, fds: &buf<int>, interests: &buf<int>, events: 
 def net_port(fd: int) -> int:
     if not net_valid_fd(fd):
         return -1
-    let addr = new_buf(u8, 16)
+    let addr = new_buf(u8, 28)
     let size = new_buf(i32, 1)
-    size[0] = 16
+    size[0] = 28
     if net_call(51, 204, fd, int(buf_ptr(addr)), int(buf_ptr(size)), 0, 0) != 0:
         return -1
-    if size[0] != 16 or addr[0] != 2 or addr[1] != 0:
+    let v4 = size[0] == 16 and addr[0] == 2
+    let v6 = size[0] == 28 and addr[0] == 10
+    if addr[1] != 0 or not (v4 or v6):
         return -1
     return int(addr[2]) * 256 + int(addr[3])
 

@@ -1,0 +1,74 @@
+from std import eprintln
+from std.net import TcpListener, TcpStream, poll
+from std.strings import bytes_equal
+
+def ready(fd: int, interest: int, ms: int) -> bool raises Error:
+    let fds = new_buf(int, 1)
+    let interests = new_buf(int, 1)
+    let events = new_buf(int, 1)
+    fds[0] = fd
+    interests[0] = interest
+    let n = poll(&fds, &interests, &mut events, 1, ms)?
+    # A hangup alone can signal EOF or a failed connect.
+    return n == 1 and (events[0] & (interest | 4)) != 0
+
+# One byte per direction avoids assuming that TCP preserves write boundaries.
+def transfer(sender: TcpStream, receiver: TcpStream, byte: &str) -> bool raises Error:
+    if not ready(sender.fd, 2, 2000)? or sender.try_write(byte, 0)? != 1:
+        return False
+    if not ready(receiver.fd, 1, 2000)?:
+        return False
+    let data = receiver.try_read(1)?
+    return bytes_equal(&data, byte)
+
+def exchange(listener: TcpListener, client: TcpStream) -> int raises Error:
+    if not ready(listener.fd, 1, 2000)?:
+        return 1
+    let peer = listener.try_accept()?
+    if peer.fd == -1:
+        return 2
+    if not transfer(client, peer, "Q")?:
+        return 3
+    if not transfer(peer, client, "R")?:
+        return 4
+    peer.close()
+    if peer.fd != -1 or not ready(client.fd, 1, 2000)?:
+        return 5
+    let eof = client.try_read(1)?
+    if len(eof) != 0:
+        return 6
+    return 0
+
+def unexpected_ipv6(err: Error) -> int:
+    eprintln(err.note)
+    return 40 + err.code
+
+@catch(unexpected_ipv6)
+def main() -> int:
+    let host = "::1"
+    let listener = TcpListener.bind(host, 0)?
+    listener.set_nonblocking(True)?
+    let port = listener.port()?
+    if port < 1 or port > 65535:
+        return 1
+    # An idle listener must time out before either client connects.
+    if ready(listener.fd, 1, 10)?:
+        return 2
+    let blocking = TcpStream.connect(host, port)?
+    blocking.set_timeout(2000)?
+    let first = exchange(listener, blocking)?
+    blocking.close()
+    if first != 0:
+        return 10 + first
+    let client = TcpStream.connect_nonblocking(host, port)?
+    if not ready(client.fd, 2, 2000)?:
+        return 3
+    client.finish_connect()?
+    let second = exchange(listener, client)?
+    client.close()
+    listener.close()
+    if second != 0:
+        return 20 + second
+    if blocking.fd != -1 or client.fd != -1 or listener.fd != -1:
+        return 4
+    return 0

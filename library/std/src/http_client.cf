@@ -2,7 +2,7 @@ from std.http import HttpFrame, http_header_limit, http_body_limit, http_host, h
 from std.http import http_digit, http_hex, http_token_end, http_name, http_ows, http_skip_ows, http_length
 from std.mem import StrBuf
 from std.strings import StringBuilder, bytes_equal, str_slice, starts_with
-from std.net import TcpStream, tcp_ipv4
+from std.net import TcpStream, tcp_ipv4, tcp_ipv6_candidate, tcp_ipv6
 from std.reactor import Reactor
 from std.time import monotonic_ns
 
@@ -353,15 +353,28 @@ def http_wait(mut reactor: Reactor, fd: int, interest: int, deadline: int) -> in
         raise Error(408, "HTTP request timed out")
     return events
 
+# TCP takes a bare literal. Only the HTTP Host field brackets IPv6.
+def http_request_host(ip: &str, port: int) -> str raises Error:
+    if port < 1 or port > 65535:
+        raise Error(1, "invalid HTTP port")
+    let host = StringBuilder.new()
+    if tcp_ipv6_candidate(ip):
+        tcp_ipv6(ip)?
+        host.append("[")
+        host.append(ip)
+        host.append("]")
+    else:
+        tcp_ipv4(ip)?
+        host.append(ip)
+    if port != 80:
+        host.append(":")
+        host.append_int(port)
+    return host.build()
+
 def http_request(method: str, ip: str, port: int, target: str, headers: HttpHeaders, body: &str, timeout_ms: int) -> HttpResponse raises Error:
     if timeout_ms <= 0 or timeout_ms > 2147483647:
         raise Error(1, "invalid HTTP timeout")
-    if port < 1 or port > 65535:
-        raise Error(1, "invalid HTTP port")
-    tcp_ipv4(&ip)?
-    let host = clone ip
-    if port != 80:
-        host = f"{ip}:{port}"
+    let host = http_request_host(&ip, port)?
     let request = build_request(method, host, target, headers, body)?
     let reactor = Reactor.new(1)?
     let deadline = monotonic_ns()? + timeout_ms * 1000000

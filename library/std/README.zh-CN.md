@@ -6,7 +6,7 @@ Linux 和 Windows x86-64 共用 `std.args`、`std.env`、`std.fs`、`std.io`、`
 
 ## TCP 和 HTTP
 
-[std.net](src/net.cf) 提供阻塞和非阻塞两种 IPv4 TCP 接口。传入点分十进制地址，域名、前导零和 IPv6 地址会被拒绝。Linux 通过 `/proc/self/exe` 识别 x86-64、AArch64 或 RV64 后发起系统调用。Windows 使用 Winsock 2。套接字在离开作用域时自动关闭，调用失败可用 `raises Error` 和 `?` 传播。
+[std.net](src/net.cf) 支持阻塞与非阻塞 IPv4 和 [IPv6 TCP](tests/test_tcp_ipv6.cf)。地址与端口分开传入，例如 `127.0.0.1` 或 `::1`。[解析器](tests/test_net_ipv6.cf)接受压缩 IPv6 和点分十进制尾段，拒绝域名、区域标识、方括号和带前导零的 IPv4 字段。两种地址族请分别监听。Linux 通过 `/proc/self/exe` 识别 x86-64、AArch64 或 RV64 后发起系统调用。Windows 使用 Winsock 2。套接字在离开作用域时自动关闭，调用失败可用 `raises Error` 和 `?` 传播。
 
 ### 阻塞 TCP
 
@@ -123,7 +123,7 @@ target/loopback
 
 ### 异步任务
 
-Intel 和 Apple Silicon 上的 [Darwin 适配层](src/platform/macos/net_host.cf)使用 libSystem 提供 IPv4 TCP 和 `poll`。与 Linux、Windows 共用 `TcpListener`、`TcpStream` 和 `Reactor`，支持阻塞与非阻塞操作、超时和 EOF。[双向回环测试](tests/test_tcp_loopback.cf)在 `127.0.0.1` 上使用临时端口。
+Intel 和 Apple Silicon 上的 [Darwin 适配层](src/platform/macos/net_host.cf)使用 libSystem 提供 IPv4 和 IPv6 TCP 和 `poll`。与 Linux、Windows 共用 `TcpListener`、`TcpStream` 和 `Reactor`，支持阻塞与非阻塞操作、超时和 EOF。[双向回环测试](tests/test_tcp_loopback.cf)在 `127.0.0.1` 上使用临时端口。
 
 [std.tasks](src/tasks.cf) 基于 `Reactor` 在单线程上协作调度任务。阻塞调用会让所有任务停顿。`async def` 和 `await` 的用法见[异步任务参考](../../docs/reference/async.zh-CN.md)。
 
@@ -153,7 +153,7 @@ Intel 和 Apple Silicon 上的 [Darwin 适配层](src/platform/macos/net_host.cf
 
 ### HTTP 客户端
 
-[std.http_client](src/http_client.cf) 每条连接同步发送一个 HTTP/1.1 请求。传入点分十进制 IPv4 地址和以 `/` 开头的请求目标。客户端根据地址和端口生成 `Host`，不解析域名，也不跟随重定向。连接、写入和读取共用一个正数 `timeout_ms`。
+[std.http_client](src/http_client.cf) 每条连接同步发送一个 HTTP/1.1 请求。传入不带括号的 IPv4 或 IPv6 地址和以 `/` 开头的请求目标。客户端自动为 `Host` 中的 IPv6 地址加括号，例如 `[::1]:8080`，不解析域名，也不跟随重定向。连接、写入和读取共用一个正数 `timeout_ms`。
 
 | 调用 | 请求 |
 |---|---|
@@ -169,7 +169,7 @@ Intel 和 Apple Silicon 上的 [Darwin 适配层](src/platform/macos/net_host.cf
 
 独立的 [TLS 包](../tls/README.zh-CN.md) 需要 Linux LP64 和系统 OpenSSL 3。从 [tls](../tls/src/tls.cf) 导入 `TlsStream`。先为已连接的阻塞式 `TcpStream` 设置单次收发超时，再交给 `TlsStream.client(take tcp, server_name, ca_file)?` 或 `TlsStream.server(take tcp, chain_file, key_file)?`。两端都要求 TLS 1.2 或更高版本。服务端使用 PEM 证书链和匹配的未加密 PEM 私钥，不认证客户端。用 `read(limit)?`、`write_all(&data)?` 和 `close()` 操作流。单次最多读取 16 KiB，空串表示收到 TLS `close_notify`。未收到该通知就遇到 TCP EOF 时报告错误码 24。
 
-从 [https](../tls/src/https.cf) 导入 `https_get(ip, port, name, ca_file, target, timeout_ms)` 或 `https_request(method, ip, port, name, ca_file, target, headers, &body, timeout_ms)`。两者都返回 HTTP 客户端的 `HttpResponse`。HTTPS 在阻塞握手、写入和每次读取前，用剩余时间设置套接字超时。IPv4 地址用于连接，`name` 用于生成 `Host` 和校验证书身份。TLS 和 HTTPS 客户端都验证证书链。传入 ASCII 域名时发送 SNI 并校验 DNS SAN，传入 IPv4 地址时校验 IP SAN，不发送 SNI。`ca_file` 为空串时使用 OpenSSL 默认信任路径，指定 PEM 文件时只信任该文件中的证书。
+从 [https](../tls/src/https.cf) 导入 `https_get(ip, port, name, ca_file, target, timeout_ms)` 或 `https_request(method, ip, port, name, ca_file, target, headers, &body, timeout_ms)`。两者都返回 HTTP 客户端的 `HttpResponse`。HTTPS 在阻塞握手、写入和每次读取前，用剩余时间设置套接字超时。路由地址用于连接，`name` 用于生成 `Host` 和校验证书身份。TLS 和 HTTPS 客户端都验证证书链。传入 ASCII 域名时发送 SNI 并校验 DNS SAN，传入 IPv4 地址时校验 IP SAN，不发送 SNI。`ca_file` 为空串时使用 OpenSSL 默认信任路径，指定 PEM 文件时只信任该文件中的证书。
 
 ### WebSocket 服务端
 

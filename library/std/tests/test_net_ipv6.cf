@@ -1,0 +1,80 @@
+from std.net import tcp_ipv4, tcp_ipv6, tcp_ipv6_candidate
+from std.encoding import hex_decode
+from std import eprintln
+
+# Compare all 16 network-order bytes without opening a socket.
+def matches_ipv6(host: &str, hex: &str) -> bool raises Error:
+    if not tcp_ipv6_candidate(host):
+        return False
+    let ip = tcp_ipv6(host)?
+    let expected = hex_decode(hex)?
+    if len(ip) != 16 or len(expected) != 16:
+        return False
+    for i in 0..16:
+        if ip[i] != expected[i]:
+            return False
+    return True
+
+def rejects_ipv6(host: &str) -> bool:
+    try:
+        let ip = tcp_ipv6(host)
+    except Error as err:
+        return err.code == 1
+    return False
+
+def rejects_ipv4(host: &str) -> bool:
+    try:
+        let ip = tcp_ipv4(host)
+    except Error as err:
+        return err.code == 1
+    return False
+
+def unexpected_address_error(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(unexpected_address_error)
+def main() -> int:
+    if not matches_ipv6("::", "00000000000000000000000000000000"):
+        return 1
+    if not matches_ipv6("::1", "00000000000000000000000000000001"):
+        return 2
+    if not matches_ipv6("2001:0dB8:00aB:0:FFFF:1234:5678:9abc", "20010db800ab0000ffff123456789abc"):
+        return 3
+    if not matches_ipv6("fd00:1::", "fd000001000000000000000000000000"):
+        return 4
+    if not matches_ipv6("2001:db8::abcd:123", "20010db80000000000000000abcd0123"):
+        return 5
+    # A single missing group forces an overlapping suffix move.
+    if not matches_ipv6("::1:2:3:4:5:6:7", "00000001000200030004000500060007"):
+        return 6
+    if not matches_ipv6("::ffff:192.0.2.128", "00000000000000000000ffffc0000280"):
+        return 7
+    if not matches_ipv6("::0.0.0.0", "00000000000000000000000000000000"):
+        return 8
+    if not matches_ipv6("1::2:3:4:5:10.20.30.40", "0001000000020003000400050a141e28"):
+        return 9
+    if not matches_ipv6("ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255", "ffffffffffffffffffffffffffffffff"):
+        return 10
+    if not matches_ipv6("1:2:3:4:5:6:7::", "00010002000300040005000600070000"):
+        return 11
+    let bad = [
+        "", ":", ":::", "::::", ":1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7:8:", "1:::2", "1::2::3", "::1::",
+        "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7:8::", "1:2:3::4:5:6:7:8",
+        "::10000", "00000::", "0x1::", "g::", "::+1", "::-1", " ::1", "::1 ", "::1\n", "::\x80",
+        "::1\0", "1\0::2", "fe80::1%eth0", "::1%2", "[::1]", "[::1]:80", "localhost", "127.0.0.1",
+        "1:2:3:4:5:192.0.2.1", "1:2:3:4:5:6:7:192.0.2.1", "1:2:3:4:5:6::192.0.2.1",
+        "192.0.2.1::", "::192.0.2.1:3", "::ffff:192.0.2.1\0", "::ffff:256.0.0.1", "::ffff:192.0.2.01",
+        "::1.2.3", "::1.2.3.4.5", "::1.2..4", "::.1.2.3", "::1.2.3.", "::a.2.3.4",
+        "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.2550"
+    ]
+    for i in 0..len(bad):
+        if not rejects_ipv6(&bad[i]):
+            return 20 + i
+    if tcp_ipv4("127.0.0.1") != 0x7f000001 or tcp_ipv4("255.255.255.255") != 0xffffffff:
+        return 80
+    if not rejects_ipv4("::1") or not rejects_ipv4("127.0.0.01") or not rejects_ipv4("127.0.0.1\0"):
+        return 81
+    if tcp_ipv6_candidate("127.0.0.1") or tcp_ipv6_candidate("0.0.0.0") or tcp_ipv6_candidate(""):
+        return 82
+    return 0
