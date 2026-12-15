@@ -1,0 +1,100 @@
+from tree_shape import *
+from say import *
+
+# The original subscript executes in place, before the first suspension.
+# Every resumed copy must use the very same integer binding as the spill.
+def captured(src: str, mutable: bool, resumes: int) -> int:
+    let a = parse(src)
+    if a.err_count != 0:
+        say(f"unexpected frame diagnostic for\n{src}")
+        return 1
+    let calls = 0
+    let originals = 0
+    let copies = 0
+    let saved = 0
+    let loaded = 0
+    let key = -1
+    for i in 0..a.count:
+        if a.kind[i] == int(Nk.Index):
+            let sub = a.pb[i]
+            if sub < 0:
+                return 1
+            if a.kind[sub] == int(Nk.Call):
+                originals += 1
+                let arg = a.child[sub]
+                if arg < 0 or a.kind[arg] != int(Nk.Unary) or a.pd[arg] != 1:
+                    return 1
+                key = a.tok[a.pa[arg]]
+            elif a.kind[sub] == int(Nk.Name) and a.tok[sub] == key:
+                copies += 1
+            else:
+                return 1
+        elif a.kind[i] == int(Nk.Unary) and a.pc[i] == int(Tk.Amp) and a.kind[a.pa[i]] == int(Nk.Index):
+            if (a.pd[i] == 1) != mutable:
+                return 1
+        elif a.kind[i] == int(Nk.Call):
+            let name = a.tok[a.pa[i]]
+            if a.is_word(name, "index"):
+                calls += 1
+            elif a.is_word(name, "save_int"):
+                let value = a.next[a.child[i]]
+                if value < 0 or a.kind[value] != int(Nk.Name) or a.tok[value] != key:
+                    return 1
+                saved += 1
+        elif a.kind[i] == int(Nk.Let) and a.pa[i] == key and a.kind[a.pc[i]] == int(Nk.Call):
+            if a.is_word(a.tok[a.pa[a.pc[i]]], "load_int"):
+                loaded += 1
+    if originals == 1 and calls == 1 and copies == resumes and saved > 0 and loaded == 1:
+        return 0
+    say(f"unexpected captures {originals}, calls {calls}, copies {copies}, saves {saved}, loads {loaded}\n{src}")
+    return 1
+
+# A literal needs neither a capture helper nor a scalar frame API.
+def literal(src: str) -> int:
+    let a = parse(src)
+    if a.err_count != 0:
+        return 1
+    let indices = 0
+    for i in 0..a.count:
+        if a.kind[i] == int(Nk.Index):
+            if a.pb[i] < 0 or a.kind[a.pb[i]] != int(Nk.Int):
+                return 1
+            indices += 1
+        elif a.kind[i] == int(Nk.Call):
+            let name = a.tok[a.pa[i]]
+            if a.is_word(name, "save_int") or a.is_word(name, "load_int") or a.is_word(name, "$capture"):
+                return 1
+    if indices == 2:
+        return 0
+    return 1
+
+def main() -> int:
+    let head = "async def job(mut task: Task) -> int:\n"
+    let owner = "class Owner:\n    items: buf<int>\n" + head + "    let owner = Owner(items=new_buf(int, 2))\n"
+    let wait = "    await wait()\n"
+    let read = "    return *view\n"
+    let shared = owner + "    let view = &owner.items[index()]\n"
+    let edit = owner + "    let view: &mut int = &mut owner.items[index()]\n"
+    let m = captured(shared + wait + wait + read, False, 2)
+    m += captured(edit + wait + "    *view = 8\n    return 0\n", True, 1)
+    m += captured(edit + "    let alias = &mut *view\n" + wait + "    *alias = 7\n" + read, True, 1)
+    m += captured(shared + "    let alias = view\n" + wait + "    return *alias\n", False, 1)
+    m += captured(shared + "    if task.ready:\n        await wait()\n" + wait + read, False, 3)
+    m += captured(edit + "    if task.ready:\n        await wait()\n    *view = 8\n" + wait + "    return 0\n", True, 2)
+    # After the last use the buffer can shrink. No dead index on re-entry.
+    m += captured(shared + wait + "    use(*view)\n    owner.items = new_buf(int, 0)\n" + wait + "    return 0\n", False, 1)
+    m += captured(head + "    let b = new_buf(int, 2)\n    let view = &b[index()]\n" + wait + read, False, 1)
+    m += literal(owner + "    let view = &mut owner.items[1]\n" + wait + read)
+    let grid = head + "    let b: [[int; 2]; 1] = [[4, 5]]\n"
+    m += miss_error(grid + "    let view = &mut b[row()][col()]\n" + wait + read, 0, 0)
+    let bad = int(Ec.AsyncLocal)
+    m += miss_error(owner + "    let view = &owner.items[0..1][index()]\n" + wait + read, bad, 1)
+    m += miss_error(owner + "    let view = &owner.lookup()[index()]\n" + wait + read, bad, 1)
+    m += miss_error(head + "    let view = &make().items[index()]\n" + wait + read, bad, 1)
+    m += miss_error(head + "    let view = &task.items[index()]\n" + wait + read, bad, 1)
+    m += miss_error(head + "    let b = new_buf(int, 2)\n    let view = &b\n" + wait + read, bad, 1)
+    m += miss_error(shared + "    del owner\n" + wait + read, bad, 1)
+    m += miss_error(edit + wait + "    let moved = take owner\n" + read, bad, 1)
+    m += miss_error(edit + wait + "    let owner = 0\n" + read, bad, 1)
+    m += miss_error(edit + wait + "    view = &mut owner.items[0]\n" + read, bad, 1)
+    return m

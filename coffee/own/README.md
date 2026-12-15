@@ -33,14 +33,21 @@ of that check, including the summaries of callees and recursive groups.
     let f = check_own_reuse(&t, &mut g, &a, &ty, &known, &masks)
     let hit = own_restored(&f, n) and own_carrier(&f, n) == saved_carrier
 
-In a [partitioned check](tests/test_result_queue.cf), each source range
-has local slots for unresolved return values, reverse edges and a queue.
-A caller reads its own unit's current mask or the last published mask of
-a different unit. Even a zero result registers a dependency. After the
-local queue drains, changes wake subscribed callers until no unit has work.
-Only then does the driver export the final masks by function node.
+The serial [`check_own_partitions`](src/own.cf) drains a range's local
+queue before publishing changed return masks to other ranges. Callers
+within the range see the current local masks. See the
+[queue cases](tests/test_result_queue.cf).
 
-Both input buffers are read-only. Only a flag of 1 with a well-formed mask
+The incremental driver's [`module_ownership`](../driver/src/module_loans.cf)
+can run active ranges concurrently on Linux. `LoanWave` freezes the
+return masks for each round. Each batch has a private tree, symbols, types and
+`Flow`. Workers return masks and the callees they consulted. The driver
+registers those dependencies even for zero masks, then publishes changes
+and reschedules readers until the masks stabilize. It checks initializers
+in order before dispatching function checks and merging diagnostics in
+source order. Parse errors or type diagnostics select the serial checker.
+
+The `known` and `masks` buffers are read-only. Only a flag of 1 with a well-formed mask
 skips both fixed-point inference and reporting. Missing or malformed records
 trigger a recheck when the body is present. The caller can detach a validated
 body before scope and type checking by setting `a.pc[n] = -1` and keeping its

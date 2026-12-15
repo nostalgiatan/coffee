@@ -60,8 +60,9 @@ Verify `tea doctor` with the layout of each platform's SDK.
 
 [Declaration and body records](compilation-sessions.md#type-records) now
 cover methods and implicit borrows. Each complete range can check a private
-AST. The [IR projection](../../coffee/ir/src/unit_types.cf) keeps unit type
-IDs private while sharing symbol identities. Check ownership separately
+AST. The [IR input](../../coffee/ir/src/unit_input.cf) keeps unit symbols,
+bindings and type IDs private. It borrows read-only syntax and address facts.
+Check ownership separately
 on every path that lacks a valid proof.
 
 The compiler parses source fragments separately. [Linux build sessions](compilation-sessions.md)
@@ -71,15 +72,16 @@ take 75.0 ms median in a session and 112.0 ms in a fresh process.
 range facts and tracks users that can change. The driver checks source ranges and lowers indexed units. Return loans
 invalidate reverse imports before inference, including recursive groups.
 [Complete ranges](../../coffee/driver/src/module_environment.cf)
-import private declarations and types. The return-origin solver publishes
-changes between local queues. Each code unit has a generic instance index.
-Next, isolate the initial export index and the typed inputs used when
-checking individual functions for ownership. Track no-change latency separately from edits.
+import private declarations and types. Each range collects exports locally. The driver publishes declarations
+in source order. On Linux, [ownership workers](../../coffee/driver/src/module_loans.cf)
+check private projections in parallel and publish return origins between rounds.
+Global initializers retain program order. Each code unit has a generic instance index.
+Track no-change latency separately from edits.
 
 ### Integrated work
 
 [Modular bootstrap](modular-bootstrap.md) now reproduces the compiler from
-173 libraries and a manifest on Linux. The normal seed path now
+175 libraries and a manifest on Linux. The normal seed path now
 uses the modular compiler for the first whole-program build. Both source and source-free builds can replay
 multiple layout-compatible edits in one pass. The public ABI separately
 checks acyclic class layouts, borrowed fields and ownership of returned values.
@@ -105,10 +107,10 @@ The [validation record](validation.md) lists the coverage and remaining gaps.
 
 | Area | Verified | Next check |
 |---|---|---|
-| [Portable targets](../reference/portable-targets.md) | ARM64 PE, partial Mach-O links and 46 direct libSystem imports, Mac and Windows ARM64 tool objects, x86-64 QEMU boot and Wasm strings, buffers and integer imports. | Verify Mac imports under dyld, test FreeBSD ARM64 and RV64 startup, and package native tools. |
+| [Portable targets](../reference/portable-targets.md) | ARM64 PE, partial Mach-O links and 49 direct libSystem imports, Mac and Windows ARM64 tool objects, x86-64 QEMU boot and Wasm strings, buffers and integer imports. | Verify Mac imports under dyld, test FreeBSD ARM64 and RV64 startup, and package native tools. |
 | Persistent HTTP | [cfserver](../../apps/cfserver/README.md) handles 32 peers and up to 100 ordered requests per connection. The stress client checks fragmented bodies, pipelining and explicit close. | Measure tail latency, throughput and memory with mixed client speeds. |
-| Coroutines | [Generic owners](../../library/std/tests/test_async_borrow_generic.cf) and [fixed field loans](../../library/std/tests/test_async_places.cf) can cross waits. [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops, integer ranges, `try` bodies and `except` handlers whose first wait is direct. Frames retain integers, booleans, strings and owners with nested resources, fixed array fields or typed buffers from constructors or factories. [Task groups](../reference/async.md#parent-owned-task-groups) cancel descendants on parent exit. | `with` can suspend for supported owner classes. Static clients can suspend with imported owners. Branches and loops with waits can replace a class owner. Check mixed container shapes and cancellation when changing frame storage. Check provider lifetime for dynamic calls and nested first waits in handlers. |
-| Networking | IPv4 and [IPv6 TCP](../../library/std/tests/test_tcp_ipv6.cf) run through the Linux, Windows and Darwin adapters. [HTTP clients and WebSocket server](../../library/std/README.md#tcp-and-http) have bounded framing. [TLS and HTTPS](../../library/tls/README.md) use an optional Linux dependency. | Exercise interoperability, measure slow-peer behavior and add a Windows TLS backend. |
+| Coroutines | [Generic owners](../../library/std/tests/test_async_borrow_generic.cf), [indexed loans](../../library/std/tests/test_async_index.cf) and [calls with a single proven return path](../../library/std/tests/test_async_projection.cf) can cross waits. [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops, integer ranges, `try` bodies and `except` handlers whose first wait is direct. Frames retain integers, booleans, strings and owners with nested resources, fixed array fields or typed buffers from constructors or factories. [Task groups](../reference/async.md#parent-owned-task-groups) cancel descendants on parent exit. | `with` can suspend for supported owner classes. Static clients can suspend with imported owners. Branches and loops with waits can replace a class owner. Check mixed container shapes and cancellation when changing frame storage. Check provider lifetime for dynamic calls and nested first waits in handlers. |
+| Networking | Linux, Windows and Darwin adapters provide [scoped IPv6](../../library/std/tests/test_tcp_ipv6_scope.cf), [UDP](../../library/std/tests/test_udp_ipv6.cf) and [A and AAAA resolution](../../library/std/src/dns.cf). [HTTP clients and WebSocket server](../../library/std/README.md#tcp-and-http) have bounded framing. [TLS and HTTPS](../../library/tls/README.md) use an optional Linux dependency. | Exercise interoperability, measure slow-peer behavior and add a Windows TLS backend. |
 | Recovery | Windows [tea recover](../reference/tea.md#tea-recover) checks both files before it repairs an interrupted update. | Test storage failures separately from process interruption. |
 | LSP | [Workspace symbols, incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) use open buffers and bounded workspace snapshots on Linux, macOS and Windows. Unopened indexed files can initiate reference searches and renames. Reference searches reuse unchanged disk importers across up to 32 targets within a shared byte budget. | Folder changes invalidate analysis while preserving open documents. Measure large renames across up to 64 roots. |
 | Rule service | [cfrules](../../apps/cfrules/README.md) stages a trusted replacement on Linux and keeps the working version on failure. | Measure concurrent evaluations and reload latency. |

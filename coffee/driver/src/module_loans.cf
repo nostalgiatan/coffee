@@ -1,0 +1,372 @@
+# Ownership workers receive only the reachable typed nodes of the current
+# functions. The source and token snapshot stays immutable across ranges.
+from module_bodies import *
+from own import *
+from driver_host import *
+from libc import fflush, _exit, read, write, close of c
+
+class LoanBatch:
+    functions: Col
+    slots: Col
+
+class LoanProjection:
+    arena: Ast
+    original: Col
+    index: buf<int>
+
+    def admit(mut self, n: int) -> int:
+        if n < 0:
+            return n
+        if self.index[n] == 0:
+            self.original.push(n)
+            self.index[n] = self.original.n
+        return self.index[n]
+
+    # Follow the typed edges instead of assuming function bodies occupy
+    # consecutive rows. Implicit borrows can point to appended children.
+    def project(mut self, a: &Ast, roots: &Col) -> void:
+        for i in 0..self.original.n:
+            self.index[self.original.b[i]] = 0
+        self.original.n = 0
+        self.arena.count = 0
+        self.arena.root = self.arena.add(int(Nk.Program), 0)
+        self.arena.end[0] = a.end[a.root]
+        for i in 0..roots.n:
+            self.admit(roots.b[i])
+        let p = 0
+        while p < self.original.n:
+            let n = self.original.b[p]
+            let k = a.kind[n]
+            let edges = payload_edges(k)
+            let x = a.pa[n]
+            let y = a.pb[n]
+            let z = a.pc[n]
+            if (edges & 1) != 0:
+                x = self.admit(x)
+            if (edges & 2) != 0:
+                y = self.admit(y)
+            if (edges & 4) != 0:
+                z = self.admit(z)
+            let child = self.admit(a.child[n])
+            let sibling = -1
+            if p >= roots.n:
+                sibling = self.admit(a.next[n])
+            let row = self.arena.add(k, a.tok[n])
+            self.arena.end[row] = a.end[n]
+            self.arena.pa[row] = x
+            self.arena.pb[row] = y
+            self.arena.pc[row] = z
+            self.arena.pd[row] = a.pd[n]
+            self.arena.child[row] = child
+            self.arena.next[row] = sibling
+            p += 1
+
+# Function identities in this input are local symbol rows. Only the
+# publisher knows how to translate a read back to a producer slot.
+class LoanInput:
+    env: BodyImports
+    types: Tys
+    ty: Typer
+    flow: Flow
+    targets: buf<int>
+
+    def solve(mut self, a: &Ast, batch: &LoanBatch, summaries: bool) -> Col:
+        let out = new_col()
+        let f = &mut self.flow
+        f.infer_carriers(&self.types, &self.env.symbols)
+        for i in 0..batch.functions.n:
+            let local = i + 1
+            f.diags.n = 0
+            if summaries:
+                f.summarizing = 0
+                f.summary_mask = 0
+                f.consulted.head[0] = 0
+                f.consulted.n = 0
+            if summaries or (a.pb[local] >= 0 and f.carrier(&self.types, self.ty.node[a.pb[local]])):
+                f.mark_tail(a, a.pc[local])
+            f.function(&self.types, &mut self.env.symbols, &self.ty, a, local)
+            if summaries:
+                out.push(f.summary_mask)
+                out.push(f.consulted.n)
+                for j in 0..f.consulted.n:
+                    out.push(self.targets[f.consulted.caller[j]])
+            else:
+                out.push(f.diags.n)
+                for j in 0..f.diags.n:
+                    out.push(f.diags.tok[j])
+                    out.push(f.diags.code[j])
+                    out.push(f.diags.origin[j])
+        return out
+
+def loan_input(view: &LoanProjection, g: &Syms, t: &Tys, source: &Typer, members: &BodyMembers, targets: &buf<int>, masks: &buf<int>) -> LoanInput:
+    let a = &view.arena
+    let env = body_imports(g, source.cur, t.n)
+    let sc = empty_checker(0)
+    let nodes = new_buf(int, a.count)
+    nodes[0] = -1
+    for n in 1..a.count:
+        let id = source.node[view.original.b[n - 1]]
+        env.need(id)
+        nodes[n] = id
+        env.token(g, &source.rd.sc.loc, a, a.tok[n], &mut sc.loc)
+    sc.fn_base = sc.loc.n
+    env.resolve(g, t, members)
+    let slots = env.rows.n
+    let ty = make_checker(Reader(sc=sc), nodes, new_buf(int, slots), new_buf(int, slots), False, 0)
+    let local = type_pool(True)
+    env.import_types(t, &mut local, &mut ty, &source.arities)
+    for n in 1..a.count:
+        let x = ty.node[n]
+        if x > 0:
+            ty.node[n] = env.types[x]
+    let f = new_flow(a)
+    f.bound_masks = new_buf(int, slots)
+    let refs = new_buf(int, slots)
+    for i in 1..slots:
+        let r = env.rows.b[i]
+        if g.kind[r] == int(Sk.Fn) or g.kind[r] == int(Sk.Method):
+            let defn = targets[r] - 1
+            refs[i] = defn
+            f.bound_masks[i] = -1
+            if defn >= 0:
+                ty.fn_decls[i] = i + 1
+                f.bound_masks[i] = masks[defn]
+    return LoanInput(env=env, types=local, ty=ty, flow=f, targets=refs)
+
+def loan_targets(a: &Ast, g: &Syms, ty: &Typer) -> buf<int>:
+    let targets = new_buf(int, g.n)
+    let by_name = new_buf(int, a.toks.count)
+    for i in 0..a.count:
+        if a.kind[i] == int(Nk.Fn) and a.pa[i] >= 0:
+            by_name[a.pa[i]] = i + 1
+    for r in 0..g.n:
+        if g.kind[r] == int(Sk.Method) and g.tok[r] >= 0:
+            targets[r] = by_name[g.tok[r]]
+        elif g.kind[r] == int(Sk.Fn) and r < len(ty.fn_decls):
+            targets[r] = ty.fn_decls[r]
+    return targets
+
+# A wave reads one frozen summary snapshot. Workers own their type
+# pools, solver scratch and diagnostics. Only word vectors cross a pipe.
+def loan_transfer(fd: int, words: &buf<int>, count: int, sending: bool) -> bool:
+    let offset = 0
+    while offset < count * 8:
+        let ptr = (int(buf_ptr(*words)) + offset) as object
+        let n = 0
+        if sending:
+            n = write(fd, ptr, count * 8 - offset)
+        else:
+            n = read(fd, ptr, count * 8 - offset)
+        if n == -4:
+            continue
+        if n <= 0:
+            return False
+        offset += n
+    return True
+
+def loan_pipe(pair: &mut buf<i32>) -> bool:
+    when target.os == "linux":
+        when target.arch == "x86_64":
+            let nr = 293
+        else:
+            let nr = 59
+        return syscall(nr, int(buf_ptr(*pair)), 524288) == 0
+    else:
+        return False
+
+class LoanWave:
+    jobs: int
+    summaries: bool
+    batches: buf<LoanBatch>
+    active: Col
+    targets: buf<int>
+    members: BodyMembers
+    peak: int
+    rounds: int
+
+    def run(self, a: &Ast, g: &Syms, t: &Tys, ty: &Typer, masks: &buf<int>, lane: int, workers: int, outs: &mut buf<Col>) -> void:
+        let arena = ast_from_packed(clone a.bytes, a.size, clone a.toks)
+        let view = LoanProjection(arena=arena, original=new_col(), index=new_buf(int, a.count))
+        let i = lane
+        while i < self.active.n:
+            let u = self.active.b[i]
+            let batch = &self.batches[u]
+            view.project(a, &batch.functions)
+            let input = loan_input(&view, g, t, ty, &self.members, &self.targets, masks)
+            outs[u] = input.solve(&view.arena, batch, self.summaries)
+            i += workers
+
+    def dispatch(mut self, a: &Ast, g: &Syms, t: &Tys, ty: &Typer, masks: &buf<int>, outs: &mut buf<Col>) -> bool:
+        let workers = self.jobs
+        if workers > self.active.n:
+            workers = self.active.n
+        if workers > self.peak:
+            self.peak = workers
+        self.rounds += 1
+        if workers <= 1:
+            self.run(a, g, t, ty, masks, 0, 1, outs)
+            return True
+        let pids = new_buf(int, workers)
+        let pipes = new_buf(int, workers)
+        let pair = new_buf(i32, 2)
+        let size = new_buf(int, 1)
+        let launched = 0
+        fflush(0)
+        for w in 1..workers:
+            if not loan_pipe(&mut pair):
+                break
+            let pid = start_worker()
+            if pid == 0:
+                close(int(pair[0]))
+                self.run(a, g, t, ty, masks, w, workers, outs)
+                let i = w
+                while i < self.active.n:
+                    let u = self.active.b[i]
+                    size[0] = outs[u].n
+                    if not loan_transfer(int(pair[1]), &size, 1, True) or not loan_transfer(int(pair[1]), &outs[u].b, size[0], True):
+                        _exit(1)
+                    i += workers
+                _exit(0)
+            close(int(pair[1]))
+            if pid < 0:
+                close(int(pair[0]))
+                break
+            pids[w] = pid
+            pipes[w] = int(pair[0])
+            launched += 1
+        let ok = launched + 1 == workers
+        if ok:
+            self.run(a, g, t, ty, masks, 0, workers, outs)
+        # Drain before waiting, including large result sets. Never publish
+        # a partially received round even if a different worker succeeded.
+        for w in 1..launched + 1:
+            let i = w
+            while i < self.active.n:
+                let u = self.active.b[i]
+                if not loan_transfer(pipes[w], &size, 1, False) or size[0] < self.batches[u].functions.n:
+                    ok = False
+                    break
+                outs[u] = Col(b=new_buf(int, size[0]), n=size[0])
+                if not loan_transfer(pipes[w], &outs[u].b, size[0], False):
+                    ok = False
+                    break
+                i += workers
+            close(pipes[w])
+            if not wait_worker(pids[w]):
+                ok = False
+        return ok
+
+    def queue(mut self, u: int, node: int, slot: int) -> void:
+        if self.batches[u].functions.n == 0:
+            self.active.push(u)
+        self.batches[u].functions.push(node)
+        self.batches[u].slots.push(slot)
+
+    def infer(mut self, a: &Ast, g: &Syms, t: &Tys, ty: &Typer, f: &mut Flow) -> bool:
+        let plan = &mut f.loans
+        for i in 0..plan.count:
+            f.result[plan.keys[i].node] = 0
+        while plan.ready.first != 0:
+            self.active.n = 0
+            while plan.ready.first != 0:
+                let u = plan.ready.pop()
+                let unit = &mut plan.units[u]
+                while unit.pending.first != 0:
+                    let slot = unit.pending.pop()
+                    self.queue(u, unit.node[slot], slot)
+            let outs = new_buf(Col, len(self.batches))
+            if not self.dispatch(a, g, t, ty, &f.result, &mut outs):
+                return False
+            # Install all subscriptions before waking any readers, even
+            # for a zero returned in a mutually recursive first wave.
+            for i in 0..self.active.n:
+                let u = self.active.b[i]
+                let batch = &mut self.batches[u]
+                let p = 0
+                for k in 0..batch.slots.n:
+                    let slot = batch.slots.b[k]
+                    let mask = outs[u].b[p]
+                    let deps = outs[u].b[p + 1]
+                    p += 2
+                    for j in 0..deps:
+                        let target = outs[u].b[p]
+                        if target >= 0:
+                            plan.read(u, slot, target, f.result[target])
+                        p += 1
+                    outs[u].b[k] = mask
+                    f.own_evaluations += 1
+            for i in 0..self.active.n:
+                let u = self.active.b[i]
+                let batch = &mut self.batches[u]
+                for k in 0..batch.slots.n:
+                    plan.units[u].grow(batch.slots.b[k], outs[u].b[k])
+                batch.functions.n = 0
+                batch.slots.n = 0
+            for i in 0..self.active.n:
+                let u = self.active.b[i]
+                plan.publish(u)
+                let unit = &plan.units[u]
+                for slot in 0..len(unit.node):
+                    f.result[unit.node[slot]] = unit.mask[slot]
+                if unit.pending.first != 0:
+                    plan.ready.wake(u)
+        return True
+
+    def report(mut self, a: &Ast, g: &Syms, t: &Tys, ty: &Typer, f: &mut Flow, stops: &buf<int>, addr: &mut AddrFacts) -> bool:
+        self.summaries = False
+        self.active.n = 0
+        let calls = loan_plan(len(self.batches))
+        for n in 0..a.count:
+            if f.fn_flags[n] != 0 and a.pc[n] >= 0 and not own_restored(f, n):
+                calls.add(n)
+            elif direct_addr(a, n):
+                addr.add(n)
+        calls.assign_units(a, stops)
+        for i in 0..calls.count:
+            self.queue(calls.keys[i].unit, calls.keys[i].node, i)
+        f.own_checked = calls.count
+        if calls.count > 0:
+            let outs = new_buf(Col, len(self.batches))
+            if not self.dispatch(a, g, t, ty, &f.result, &mut outs):
+                return False
+            # Preserve source order across disjoint units and workers.
+            let cursor = new_buf(int, len(self.batches))
+            for i in 0..calls.count:
+                let u = calls.keys[i].unit
+                let p = cursor[u]
+                let count = outs[u].b[p]
+                p += 1
+                for j in 0..count:
+                    f.diags.add_origin(outs[u].b[p], outs[u].b[p + 1], outs[u].b[p + 2])
+                    p += 3
+                cursor[u] = p
+        if f.diags.n == 0:
+            addr.site[addr.n] = a.count
+            addr.arena = int(buf_ptr(a.kind))
+        return True
+
+def module_ownership(t: &Tys, g: &mut Syms, a: &Ast, ty: &Typer, known: &buf<int>, masks: &buf<int>, addr: &mut AddrFacts, stops: &Col, jobs: int) -> Flow:
+    if a.err_count != 0 or ty.diags.n != 0:
+        # Invalid signatures have no portable body contract. Keep the
+        # normal diagnostics on the damaged tree, without publishing facts.
+        return check_own_partitions(t, g, a, ty, known, masks, addr, True, new_buf(int, 0), &stops.b, stops.n)
+    let f = new_flow(a)
+    f.prepare_results(t, g, ty, a, known, masks, &stops.b, stops.n)
+    let ranges = stops.n
+    if ranges < 1:
+        ranges = 1
+    if jobs < 1:
+        jobs = 1
+    let wave = LoanWave(jobs=jobs, summaries=True, batches=new_buf(LoanBatch, ranges), active=new_col(), targets=loan_targets(a, g, ty), members=body_members(g), peak=0, rounds=0)
+    for u in 0..ranges:
+        wave.batches[u] = LoanBatch(functions=new_col(), slots=new_col())
+    if not wave.infer(a, g, t, ty, &mut f):
+        f.own_checked = -1
+        return f
+    f.finish_results()
+    f.check_initializers(t, g, a, ty)
+    if not wave.report(a, g, t, ty, &mut f, &stops.b, addr):
+        f.own_checked = -1
+    if t_on:
+        say(f"loan units: {wave.active.n} reporting, {wave.rounds} waves, {wave.peak} workers\n")
+    return f

@@ -14,7 +14,7 @@ from perfscan import *
 from gen import *
 from print import *
 from own import *
-from unit_types import *
+from unit_input import *
 from decimal import *
 from legalize import *
 from target import *
@@ -4486,7 +4486,14 @@ def index_lower_units(a: &Ast, unit: &buf<int>, units: int) -> UnitLowerIndex:
 
 # All bodies selected for an object (including foreign inline candidates)
 # use the same graph. The entry point also evaluates every initializer.
-def lower_unit_item(lw: &mut Lower, view: &mut UnitTypes, src: &Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, facts: &AddrFacts, it: int, row: int, other: bool, globals: &buf<int>, ng: int) -> void:
+def lower_unit_item(lw: &mut Lower, view: &mut UnitTypes, input: &mut UnitInput, a: &Ast, facts: &AddrFacts, i: int) -> void:
+    let src = &input.types
+    let g = &mut input.symbols
+    let ty = &mut input.ty
+    let it = input.plan.items.b[i]
+    let row = input.plan.classes.b[i]
+    let globals = &input.plan.globals.b
+    let ng = input.plan.globals.n
     if a.kind[it] == int(Nk.Let):
         view.include(src, ty.node[it])
         view.layouts(src, g)
@@ -4498,11 +4505,11 @@ def lower_unit_item(lw: &mut Lower, view: &mut UnitTypes, src: &Tys, g: &mut Sym
         lw.define_global(lw.global_sym(a, a.pa[it]), vr)
         return
     view.tree(src, ty, a, it)
-    if row < 0 and a.pa[it] >= 0 and (tok_is(a, a.pa[it], "main") or tok_is(a, a.pa[it], "cf_init")):
-        for i in 0..ng:
-            view.tree(src, ty, a, globals[i])
+    if row < 0 and unit_entry(a, it):
+        for j in 0..ng:
+            view.tree(src, ty, a, globals[j])
     view.layouts(src, g)
-    lw.ext_mode = other
+    lw.ext_mode = input.plan.foreign.b[i] != 0
     lw.prepared_body(&mut view.local, g, ty, a, it, row, facts, globals, ng)
     if lw.bad == 0:
         lw.keep_current()
@@ -4510,7 +4517,10 @@ def lower_unit_item(lw: &mut Lower, view: &mut UnitTypes, src: &Tys, g: &mut Sym
 
 # One exit for rejected rows, specialization failures and success. No mapping
 # is retained across objects. Generation only sees the finished Lib and Reps.
-def finish_unit(lw: &mut Lower, view: &mut UnitTypes, src: &Tys, g: &mut Syms, ty: &mut Typer, a: &Ast) -> void:
+def finish_unit(lw: &mut Lower, view: &mut UnitTypes, input: &mut UnitInput, a: &Ast) -> void:
+    let src = &input.types
+    let g = &mut input.symbols
+    let ty = &mut input.ty
     while lw.bad == 0 and (lw.iq_done < lw.iq_n or lw.glue_done < lw.glue_n):
         while lw.iq_done < lw.iq_n and lw.bad == 0:
             view.tree(src, ty, a, lw.iq_node[lw.iq_done])
@@ -4521,28 +4531,46 @@ def finish_unit(lw: &mut Lower, view: &mut UnitTypes, src: &Tys, g: &mut Syms, t
     if lw.bad == 0:
         lw.optimize_module()
 
-# Supply the function nodes selected by mark_inline in declaration order
-# (expand classes in member order). Excluded generic rows have rank zero.
-def lower_indexed_unit(t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, facts: &AddrFacts, opt: int, only: int, tag: &str, ix: &UnitLowerIndex, ext: &buf<int>, start: int, end: int) -> Lower:
+# This boundary accepts no producer tables. The view replays first use
+# over the compact checked graph so instance names remain byte-stable.
+def lower_imported_unit(input: &mut UnitInput, a: &Ast, facts: &AddrFacts, opt: int, tag: &str) -> Lower:
+    input.origins = new_buf(int, 0)
     let lw = new_lower()
     lw.opt = opt
     lw.tag.put(tag)
-    if only < 0 or only >= len(ix.head) or ix.arena != int(buf_ptr(a.kind)) or len(ix.rank) != a.count or start < 0 or start > end or end > len(ext):
+    if input.arena != int(buf_ptr(a.kind)) or len(input.ty.node) != a.count + 1:
         lw.unsupported(a.root)
         return lw
-    let view = new_unit_types(g, t.n)
+    if input.plan.bad_node >= 0:
+        lw.unsupported(input.plan.bad_node)
+        return lw
+    let view = new_unit_types(&input.symbols, input.types.n)
+    for i in 0..input.plan.items.n:
+        lower_unit_item(&mut lw, &mut view, input, a, facts, i)
+        if lw.bad > 0:
+            break
+    finish_unit(&mut lw, &mut view, input, a)
+    if lw.bad == 0:
+        input.collect(&view.local)
+    return lw
+
+# Supply the function nodes selected by mark_inline in declaration order
+# (expand classes in member order). Excluded generic rows have rank zero.
+def indexed_unit_plan(a: &Ast, only: int, ix: &UnitLowerIndex, ext: &buf<int>, start: int, end: int) -> UnitPlan:
+    let plan = unit_plan()
+    if only < 0 or only >= len(ix.head) or ix.arena != int(buf_ptr(a.kind)) or len(ix.rank) != a.count or start < 0 or start > end or end > len(ext):
+        plan.bad_node = a.root
+        return plan
     let local = ix.head[only]
     let j = start
     let last = 0
-    let prev_class = -1
-    let row = -1
     while local != 0 or j < end:
         let r = local
         let other = False
         if j < end:
             let n = ext[j]
             if n < 0 or n >= a.count or a.kind[n] != int(Nk.Fn):
-                lw.unsupported(a.root)
+                plan.bad_node = a.root
                 break
             let foreign = ix.rank[n]
             if foreign == 0:
@@ -4556,17 +4584,21 @@ def lower_indexed_unit(t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, facts
             local = ix.link[r]
         let it = ix.node[r]
         if r <= last:
-            lw.unsupported(it)
+            plan.bad_node = it
             break
         last = r
         let cls = ix.parent[r]
-        if cls != prev_class:
-            row = -1
-            if cls >= 0:
-                row = g.find_in_module(a, a.pa[cls], ty.cur)
-            prev_class = cls
-        lower_unit_item(&mut lw, &mut view, t, g, ty, a, facts, it, row, other, &ix.globals, ix.ng)
-        if lw.bad > 0:
-            break
-    finish_unit(&mut lw, &mut view, t, g, ty, a)
-    return lw
+        plan.add(it, cls, other)
+        if cls < 0 and unit_entry(a, it) and plan.globals.n == 0:
+            for k in 0..ix.ng:
+                plan.globals.push(ix.globals[k])
+    return plan
+
+def lower_indexed_unit(t: &Tys, g: &Syms, ty: &Typer, a: &Ast, facts: &AddrFacts, opt: int, only: int, tag: &str, ix: &UnitLowerIndex, ext: &buf<int>, start: int, end: int) -> Lower:
+    let plan = indexed_unit_plan(a, only, ix, ext, start, end)
+    if plan.bad_node >= 0:
+        let lw = new_lower()
+        lw.unsupported(plan.bad_node)
+        return lw
+    let input = import_unit(t, g, ty, a, plan)
+    return lower_imported_unit(&mut input, a, facts, opt, tag)

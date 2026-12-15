@@ -1,0 +1,80 @@
+from std import eprintln
+from std.tasks import Task, Scheduler, yield_now
+
+let calls = 0
+let drops = 0
+let released = 0
+
+class Inner:
+    n: int
+
+class Packet:
+    item: Inner
+    tag: int
+
+    def lookup(self) -> &Inner:
+        calls += 1
+        return &self.item
+
+    def __drop__(self):
+        drops += 1
+        released = self.item.n
+
+def borrow_item(p: &mut Packet) -> &mut int:
+    calls += 1
+    return &mut p.item.n
+
+def identity(p: &Packet) -> &Packet:
+    calls += 1
+    return p
+
+async def nested_read(mut task: Task) -> int:
+    let p = Packet(item=Inner(n=5), tag=4)
+    let item = p.lookup()
+    let n = &p.lookup().n
+    let root = identity(&p)
+    await yield_now()
+    let sum: int = item.n + *n
+    await yield_now()
+    return root.tag + sum + *n
+
+async def mutable_write(mut task: Task) -> int:
+    let p = Packet(item=Inner(n=5), tag=4)
+    let n = borrow_item(&mut p)
+    *n += 1
+    await yield_now()
+    *n += 2
+    await yield_now()
+    *n += 3
+    return *n
+
+def check(step: def(&mut Task) -> int, stop: int, expected: int, count: int, final: int) -> int raises Error:
+    calls = 0
+    drops = 0
+    released = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(step, 0)?
+    for i in 1..3:
+        if s.tick(0)? != 1 or calls != count or drops != 0: return 1
+        if stop == i:
+            s.cancel(id)?
+            break
+    if stop == 0:
+        if s.tick(0)? != 1 or s.result(id)? != expected: return 2
+    s.close()?
+    if calls != count or drops != 1 or released != final: return 3
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    let values = [11, 6, 8]
+    for stop in 0..3:
+        let result = check(nested_read, stop, 19, 3, 5)?
+        if result != 0: return 10 * stop + result
+        result = check(mutable_write, stop, 11, 1, values[stop])?
+        if result != 0: return 30 + 10 * stop + result
+    return 0

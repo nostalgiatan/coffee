@@ -145,8 +145,8 @@ on entry and exclude the upper bound.
   local whose type the frame planner cannot infer. A class can define
   `__drop__(self)`. Its specialized hook runs before its owned fields drop.
 - [Shared and mutable references](../../library/std/tests/test_async_places.cf)
-  can cross a wait when they reach a saved owner through a fixed field
-  path. The frame stores the owner once. Resume reconstructs the references
+  can cross a wait when the compiler can reconstruct them from a saved
+  owner. The frame stores the owner once. Resume rebuilds live references
   in dependency order. A copied reference or a reborrow such as `&*view`
   needs no extra frame slot. A mutable scalar can be reborrowed with
   `&mut *view` when the original reference already grants write access.
@@ -160,11 +160,26 @@ on entry and exclude the upper bound.
   ```
 
   Disjoint fields can remain live together. An overlapping write, moving
-  the owner, or rebinding a saved reference is rejected. Keep calls,
-  indexed projections and references to local reference slots (`&view`)
-  within one segment. The same overlap rules apply across a wait. A
-  reborrow of `owner.n` still allows writes to `owner.a.b`. Direct
-  writes to `owner.n` can resume after the final use of the reborrow.
+  the owner, or rebinding a saved reference is rejected. Keep `&view`
+  (a borrow of the local reference slot) within one segment. You can
+  write to `owner.n` directly after the last use of its reborrow.
+- [Element borrows](../../library/std/tests/test_async_index.cf) such as
+  `&owner.items[i]` and `&mut grid[row()][col()]` can cross a wait.
+  Each dynamic integer index is evaluated once, in order, when the borrow
+  begins. Changing `i` later cannot redirect the reference. Resume uses
+  the saved indices only while the borrow is live. For a standalone
+  buffer or fixed array, borrow an element. A borrow of the whole local
+  container, a slice or an element of a temporary cannot cross the wait.
+- A [reference returned by a direct call](../../library/std/tests/test_async_projection.cf)
+  can cross a wait when the first argument or receiver names a saved
+  local owner. The compiler must see a single final return of the first
+  parameter, `self` or a borrow of a fixed field on either. For example,
+  if `lookup` returns `&self.item`, a borrow written as `&p.lookup().n`
+  resumes as `&p.item.n`. A function returning `&mut p.item.n` can likewise
+  supply `let n = borrow_item(&mut p)`. The call runs once at the binding.
+  Keep the borrow within one segment if the body is unavailable, a
+  branch selects the result, or the borrow indexes a call result directly
+  (`&p.lookup()[i]`).
 - A [standalone buffer](../../library/std/tests/test_async_buffer_lifetime.cf) may
   cross `await` when created by `new_buf(T, n)` or an earlier direct,
   non-throwing factory returning `buf<T>`. The same rule applies to
@@ -206,8 +221,10 @@ reads `pc: int` (initially 0), calls `suspend_at(request, state)` and returns 0
 on suspension. Keep the supplied state until the next call. Provide
 `save_int`/`load_int`, `save_bool`/`load_bool` and `save_str`/`load_str` for
 the types used. Classes also require `save_owner` and `load_owner` with
-per-slot cleanup as in [Task](../../library/std/src/tasks.cf). Integer ranges also need integer slots. The standard
-implementation moves a 64-bit string handle and clears the source slot.
+per-slot cleanup as in [Task](../../library/std/src/tasks.cf). Integer ranges
+and captured indices use integer slots. Each dynamic subscript needs one
+slot. Integer literals need none. The standard implementation moves a
+64-bit string handle and clears the source slot.
 Application code should leave the cursor and storage to the scheduler.
 
 ## Parent-owned task groups

@@ -46,7 +46,12 @@ def main() -> int:
     m += rejected_view(job + "    let view = &task\n" + wait + "    return view.pc\n")
     m += rejected_view(job + "    let box = 3\n" + view + wait + "    return *view\n")
     m += rejected_view(job + "    let box = new_buf(int, 2)\n" + view + wait + "    return len(*view)\n")
-    m += rejected_view(job + "    let box = new_buf(Box, 2)\n    let view = &box[0]\n" + end)
+    # A literal index can be restored directly from the buffer owner.
+    let element = job + "    let box = new_buf(Box, 2)\n    let view = &mut box[0]\n"
+    m += borrow_case(job + "    let box = new_buf(Box, 2)\n    let view = &box[0]\n" + end, -1)
+    let child = element + "    let child = &mut view.n\n" + wait
+    m += borrow_case(child + "    *child = 5\n" + done, -1)
+    m += borrow_case(child + "    view.n = 5\n    return *child\n", 303)
     m += rejected_view(root + "    let view = box as object\n" + wait + "    return int(view)\n")
     m += rejected_view(root + "    let view = project(&box)\n" + end)
     m += rejected_view(job + "    let box = unknown()\n" + view + end)

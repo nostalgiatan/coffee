@@ -1,9 +1,10 @@
-# Project checked types in first-use order. Only the lookup vector is indexed
-# by program type number. All new types (including substitutions) are local.
+# Intern checked types in first-use order. The lookup vector indexes the
+# private graph imported for this object. Substitutions stay local.
 from typer import *
 
 class UnitTypes:
     local: Tys
+    links: UnitMembers
     seen: buf<bool>
     owners: buf<int>
     head: int
@@ -57,9 +58,9 @@ class UnitTypes:
 
     # Import layout signatures once. Class arities and parent rows are
     # symbol metadata, never type numbers. Leave the symbol table intact.
-    def layouts(mut self, src: &Tys, g: &mut Syms) -> void:
+    def layouts(mut self, src: &Tys, g: &Syms) -> void:
         while self.head < self.tail:
-            let row = g.member_head(self.owners[self.head]) - 1
+            let row = self.links.first(g, self.owners[self.head]) - 1
             self.head += 1
             while row >= 0:
                 let k = g.kind[row]
@@ -68,40 +69,89 @@ class UnitTypes:
                 elif (k == int(Sk.Field) or k == int(Sk.Variant)) and g.ty[row] > 0:
                     let x = g.ty[row]
                     self.include(src, x)
-                row = g.member_next(row) - 1
+                row = self.links.next(g, row) - 1
 
-    # Follow actual child links, including implicit borrows appended by
-    # the typer. Arena intervals can include detached or unrelated bodies.
-    def tree(mut self, src: &Tys, ty: &Typer, a: &Ast, n: int) -> void:
-        if n < 0:
-            return
-        self.include(src, ty.node[n])
-        let k = a.kind[n]
-        if k == int(Nk.Call) and a.pa[n] >= 0 and a.kind[a.pa[n]] == int(Nk.Name) and ty.node[a.pa[n]] < 0:
-            # Only untyped callees need a scope lookup. A typed local
-            # callback can shadow an unrelated global. For C, the scope entry
-            # carries the signature, including take and variadic arguments.
-            let r = ty.lookup(a, a.tok[a.pa[n]])
-            if r >= 0 and (ty.rd.sc.loc.kind[r] == int(Sk.Extern) or ty.rd.sc.loc.kind[r] == int(Sk.Fn)):
-                self.include(src, ty.rd.sc.loc.ty[r])
-        if k == int(Nk.Fn) or k == int(Nk.Let) or k == int(Nk.For):
-            self.tree(src, ty, a, a.pb[n])
-            self.tree(src, ty, a, a.pc[n])
-        elif k == int(Nk.If) or k == int(Nk.Arm):
-            self.tree(src, ty, a, a.pa[n])
-            self.tree(src, ty, a, a.pb[n])
-            self.tree(src, ty, a, a.pc[n])
-        elif k == int(Nk.Binary) or k == int(Nk.Index) or k == int(Nk.Range) or k == int(Nk.Assign) or k == int(Nk.While) or k == int(Nk.Try) or k == int(Nk.Cast) or k == int(Nk.Call):
-            self.tree(src, ty, a, a.pa[n])
-            self.tree(src, ty, a, a.pb[n])
-        elif k == int(Nk.Unary) or k == int(Nk.Return) or k == int(Nk.Raise) or k == int(Nk.Rm) or k == int(Nk.ExprStmt) or k == int(Nk.Member) or k == int(Nk.Param) or k == int(Nk.FieldInit) or k == int(Nk.Match) or k == int(Nk.StructLit) or k == int(Nk.FPart):
-            self.tree(src, ty, a, a.pa[n])
-        let child = a.child[n]
-        while child >= 0:
-            self.tree(src, ty, a, child)
-            child = a.next[child]
+    # Replay only the bodies actually requested, in lowering order. Importing
+    # all possible specializations up front would change mangled type IDs.
+    def tree(mut self, src: &Tys, ty: &Typer, a: &Ast, root: int) -> void:
+        let nodes = unit_list()
+        nodes.walk(a, root)
+        for i in 0..nodes.n:
+            let n = nodes.b[i]
+            self.include(src, ty.node[n])
+            if a.kind[n] == int(Nk.Call) and a.pa[n] >= 0 and a.kind[a.pa[n]] == int(Nk.Name) and ty.node[a.pa[n]] < 0:
+                # A typed local callback may shadow an unrelated global.
+                let r = ty.lookup(a, a.tok[a.pa[n]])
+                if r >= 0 and (ty.rd.sc.loc.kind[r] == int(Sk.Extern) or ty.rd.sc.loc.kind[r] == int(Sk.Fn)):
+                    self.include(src, ty.rd.sc.loc.ty[r])
 
 def new_unit_types(g: &Syms, count: int) -> UnitTypes:
     let local = type_pool(True)
     local.unit_ids = new_buf(int, count)
-    return UnitTypes(local=local, seen=new_buf(bool, g.n), owners=new_buf(int, 16), head=0, tail=0)
+    return UnitTypes(local=local, links=new_unit_members(), seen=new_buf(bool, g.n), owners=new_buf(int, 16), head=0, tail=0)
+
+# Both dependency collection and first-use numbering must see exactly
+# the same checked nodes, including implicit borrows past the original AST.
+class UnitList:
+    b: buf<int>
+    n: int
+
+    def push(mut self, x: int) -> void:
+        if self.n == len(self.b):
+            self.b = buf_resize(self.b, self.n * 2)
+        self.b[self.n] = x
+        self.n += 1
+
+    def walk(mut self, a: &Ast, n: int) -> void:
+        if n < 0:
+            return
+        self.push(n)
+        let k = a.kind[n]
+        if k == int(Nk.Fn) or k == int(Nk.Let) or k == int(Nk.For):
+            self.walk(a, a.pb[n])
+            self.walk(a, a.pc[n])
+        elif k == int(Nk.If) or k == int(Nk.Arm):
+            self.walk(a, a.pa[n])
+            self.walk(a, a.pb[n])
+            self.walk(a, a.pc[n])
+        elif k == int(Nk.Binary) or k == int(Nk.Index) or k == int(Nk.Range) or k == int(Nk.Assign) or k == int(Nk.While) or k == int(Nk.Try) or k == int(Nk.Cast) or k == int(Nk.Call):
+            self.walk(a, a.pa[n])
+            self.walk(a, a.pb[n])
+        elif k == int(Nk.Unary) or k == int(Nk.Return) or k == int(Nk.Raise) or k == int(Nk.Rm) or k == int(Nk.ExprStmt) or k == int(Nk.Member) or k == int(Nk.Param) or k == int(Nk.FieldInit) or k == int(Nk.Match) or k == int(Nk.StructLit) or k == int(Nk.FPart):
+            self.walk(a, a.pa[n])
+        let child = a.child[n]
+        while child >= 0:
+            self.walk(a, child)
+            child = a.next[child]
+
+def unit_list() -> UnitList:
+    return UnitList(b=new_buf(int, 16), n=0)
+
+# Reuse a complete read-only index. A missing or stale index must never
+# cause member_head() to mutate a producer, including on an error path.
+class UnitMembers:
+    head: buf<int>
+    link: buf<int>
+
+    def first(mut self, g: &Syms, r: int) -> int:
+        if g.mn == g.n and g.mg == g.gen:
+            return g.mh[r]
+        if len(self.head) == 0:
+            self.head = new_buf(int, g.n)
+            self.link = new_buf(int, g.n)
+            for j in 0..g.n:
+                if unit_member(g.kind[j]):
+                    self.link[j] = self.head[g.info[j]]
+                    self.head[g.info[j]] = j + 1
+        return self.head[r]
+
+    def next(self, g: &Syms, r: int) -> int:
+        if g.mn == g.n and g.mg == g.gen:
+            return g.mx[r]
+        return self.link[r]
+
+def new_unit_members() -> UnitMembers:
+    return UnitMembers(head=new_buf(int, 0), link=new_buf(int, 0))
+
+def unit_member(k: int) -> bool:
+    return k == int(Sk.Field) or k == int(Sk.Variant) or k == int(Sk.Method) or k == int(Sk.Parent)

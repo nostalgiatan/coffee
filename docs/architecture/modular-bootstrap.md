@@ -82,7 +82,7 @@ bodies are live, ordinary builds can use the full suite cache. The local view **
 the manifest and libraries. The cache is trusted, private and disposable.
 
 [Run the real driver check](../../coffee/driver/tools/check-import-view.sh)
-to remove all 155 imported files from the input tree, change the usage
+to remove all 172 imported files from the input tree, change the usage
 return code and compare the edited and restored executables against clean
 outputs. The [negative cases](../../coffee/driver/tests/test_import_view.cf)
 cover broken records, changed flags, a damaged CFL2 provider and stale
@@ -134,8 +134,8 @@ and the split compiler rebuilt the whole-program fixed point.
 ## Planning an independent build
 
 The [graph tool](../../coffee/driver/tools/module_graph.md#component-build-plan)
-can print a deterministic schedule with `--build-plan`. The current compiler has 171 source units, 155 import components and 28
-batches. A regular module build emits 173 libraries including the two
+can print a deterministic schedule with `--build-plan`. The current compiler has 173 source units, 157 import components and 29
+batches. A regular module build emits 175 libraries including the two
 runtimes. Splitting the entry adds seven units. The earlier split build
 above had 139 object components in 17 batches. A batch lists independent components given
 the selected edges. The command only prints a plan.

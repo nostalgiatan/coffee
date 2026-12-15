@@ -111,8 +111,8 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 | 开发命令行工具 | [cfquery](apps/cfquery/README.md) 逐行筛选 JSONL。[Tea](docs/reference/tea.zh-CN.md) 负责编译、测试和离线打包。 |
 | 提供本机 HTTP 服务 | [cfserver](apps/cfserver/README.zh-CN.md) 用非阻塞 IPv4 TCP 在一个线程上管理 32 个连接。只监听回环地址，每个连接按顺序处理至多 100 个请求，不提供 TLS。 |
 | 分发二进制库 | 发布[一份 `.cflib`](docs/architecture/cflib.zh-CN.md)，Linux、Windows 和 macOS 上的编译器可按需链接函数，无需库源码即可检查类布局、借用与所有权转移。Linux 上可以用 [Tea 同时生成共享库和声明](coffee/tea/README.md#build-a-linux-shared-library)。 |
-| 调度任务 | [在循环中挂起](docs/reference/async.zh-CN.md#在循环中挂起)，恢复后继续使用局部字符串、[泛型资源](library/std/tests/test_async_generic_owner.cf)和[指向帧内所有者的只读借用](library/std/tests/test_async_reborrow.cf)。[`with` 资源](library/std/tests/test_async_with.cf)在取消时也会清理。静态应用可让[库资源](docs/reference/async.zh-CN.md#挂起时保留库资源)跨 `await`。在单线程上等待定时器、套接字，或[等待和取消子任务组](docs/reference/async.zh-CN.md#父任务管理子任务组)。 |
-| 连接网络服务 | Linux、Windows、macOS 共用 [IPv4](library/std/tests/test_tcp_loopback.cf) 和 [IPv6 TCP](library/std/tests/test_tcp_ipv6.cf)、[HTTP 客户端和 WebSocket 服务端](library/std/README.zh-CN.md)。Linux 的可选 [HTTPS 包](library/tls/README.zh-CN.md) 使用 OpenSSL 3。 |
+| 调度任务 | [在循环中挂起](docs/reference/async.zh-CN.md#在循环中挂起)，恢复后继续使用局部字符串、[泛型资源](library/std/tests/test_async_generic_owner.cf)和[动态下标指向的元素借用](library/std/tests/test_async_index.cf)。[`with` 资源](library/std/tests/test_async_with.cf)在取消时也会清理。静态应用可让[库资源](docs/reference/async.zh-CN.md#挂起时保留库资源)跨 `await`。在单线程上等待定时器、套接字，或[等待和取消子任务组](docs/reference/async.zh-CN.md#父任务管理子任务组)。 |
+| 连接网络服务 | Linux、Windows 和 macOS 支持 IPv4 与 IPv6 的 [TCP](library/std/tests/test_tcp_ipv6_scope.cf) 和 [UDP](library/std/tests/test_udp_ipv6.cf)，可[查询 A 和 AAAA 记录](library/std/src/dns.cf)，也可使用 [HTTP 客户端和 WebSocket 服务端](library/std/README.zh-CN.md)。Linux 的可选 [HTTPS 包](library/tls/README.zh-CN.md) 使用 OpenSSL 3。 |
 | 在线更换规则 | Linux 上的 [cfrules](apps/cfrules/README.zh-CN.md) 先试运行新的 JIT 模块，加载失败继续沿用旧规则。 |
 | 编辑多文件项目 | [cflsp](coffee/lsp/README.zh-CN.md) 支持增量编辑、按类型补全、在 Linux、macOS 和 Windows 上跨工作区文件夹查找引用及重命名。[Tea](docs/reference/tea.zh-CN.md#版本与离线更新) 可更新本地依赖。Windows 还支持[中断恢复](docs/reference/tea.zh-CN.md#tea-recover)。 |
 | 给宿主增加脚本能力 | [cfjit](GUIDE.zh-CN.md#嵌入-cfjit) 支持进程内调用和独立工作进程。可以从 [C API](coffee/jit/include/cfjit.h) 或 [Windows 工具包](coffee/platform/windows/README.zh-CN.md)开始。 |
@@ -123,7 +123,7 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 
 Linux 上用 `cfjit --print-target` 查看 JIT 将生成哪种机器码。准备好 AArch64 版 `cfjit.aarch64` 和 QEMU 后，可直接运行 `tea jit --runner qemu-aarch64 --jit ./cfjit.aarch64`。[Tea](docs/reference/tea.zh-CN.md#tea-jit) 在编译前从来宾程序读取目标架构。
 
-**当前限制**包括仅支持本地依赖，ELF 布局回放和 JIT 沙盒限 Linux，Windows 与 macOS 可从[模块库集合](docs/architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o)无源码重链接封闭应用，Windows 预览版只支持部分系统导入。Windows x64 和 ARM64 已可直接生成 EXE 和[单对象 DLL](coffee/ld/tests/pe-shared.md)，macOS 可直接链接可写全局变量和 [46 个 libSystem 函数](coffee/ld/tests/mach-imports.md)，其余导入仍需系统 SDK。详见[平台说明](GUIDE.zh-CN.md#当前限制)。
+**当前限制**包括仅支持本地依赖，ELF 布局回放和 JIT 沙盒限 Linux，Windows 与 macOS 可从[模块库集合](docs/architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o)无源码重链接封闭应用，Windows 预览版只支持部分系统导入。Windows x64 和 ARM64 已可直接生成 EXE 和[单对象 DLL](coffee/ld/tests/pe-shared.md)，macOS 可直接链接可写全局变量和 [49 个 libSystem 函数](coffee/ld/tests/mach-imports.md)，其余导入仍需系统 SDK。详见[平台说明](GUIDE.zh-CN.md#当前限制)。
 
 ## 可复现的验证结果
 
@@ -131,7 +131,7 @@ Linux 上用 `cfjit --print-target` 查看 JIT 将生成哪种机器码。准备
 
 [CFL2 实测](docs/explanation/performance.md#current-toolchain)中，含 256 个导出函数的库为 **56,787 字节**，本机解码中位数为 **1.118 毫秒**。静态链接可以只解码所需函数。
 
-Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **2,243,280 字节**，仅保留宿主目标为 **1,897,160 字节**。两者连续两代自举均逐字节一致。常规自举先从 **173 份库和一份清单**生成模块化编译器。日常修改可执行 `coffee/driver/tools/build-from-seed.sh DIR --modules-only`。此前 AArch64 和 RV64 也在 QEMU 中完成了[无源码重链接](docs/architecture/modular-bootstrap.md)。
+Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **2,278,896 字节**，仅保留宿主目标为 **1,931,176 字节**。两者连续两代自举均逐字节一致。常规自举先从 **175 份库和一份清单**生成模块化编译器。日常修改可执行 `coffee/driver/tools/build-from-seed.sh DIR --modules-only`。此前 AArch64 和 RV64 也在 QEMU 中完成了[无源码重链接](docs/architecture/modular-bootstrap.md)。
 
 Linux 的[常驻编译会话](docs/architecture/compilation-sessions.zh-CN.md)可以复用经过校验的导入语法树。[30 组配对测量](docs/architecture/performance-paths.md#local-work)中，修改编译器入口的一行代码，常驻中位数为 **75.0 毫秒**，p95 为 **82.9 毫秒**，新进程中位数为 **112.0 毫秒**。两条路径均完成校验和发布，产物逐字节一致。
 

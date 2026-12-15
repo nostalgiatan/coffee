@@ -19,12 +19,19 @@ The [optimizer study](../../docs/architecture/optimizer.md) covers shared scans,
 
 ## From typed tree to code
 
-For a selected unit, [unit_types.cf](src/unit_types.cf) walks its functions,
-inline candidates, requested instances and reachable field layouts. Each
-unit interns types in first-use order. Its private map translates checked
-types, including field and variant signatures. Two units can retain
-[different IDs for the same field](tests/test_unit_types.cf) at once.
-The symbol table retains its original type IDs throughout lowering.
+For a selected object, [`import_unit`](src/unit_input.cf) follows a
+`UnitPlan` from local definitions and inline candidates to layouts,
+generic bodies and cleanup methods. An entry point also needs the global
+initializers. The resulting `UnitInput` owns its symbols, checked types
+and node bindings. Its `rows` and `checked` maps lead back to the
+producer's symbol and type IDs.
+
+[`lower_imported_unit`](src/lower.cf) takes the [independent input](tests/test_unit_input.cf)
+with the same read-only AST and address facts. The producer's semantic
+tables can be released before lowering. [UnitTypes](src/unit_types.cf)
+interns types in first-use order, so units can retain
+[different IDs for the same field](tests/test_unit_types.cf). Types
+created only for specialization have no checked origin.
 
 Cleanup of a generic class can discover a specialized `__drop__`. That
 method can request more methods or cleanup code. Lowering drains both

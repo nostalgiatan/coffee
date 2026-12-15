@@ -1,0 +1,142 @@
+from drive import *
+from cflib import *
+
+# A destructor is the only caller of a method, itself the only caller of
+# a generic function. Both bodies must be available after import, before
+# any concrete receiver or cleanup request has been discovered.
+def detached_unit(opt: int) -> int:
+    let src = "class Noise:\n    unrelated: float\ndef unused(x: Noise) -> float: return x.unrelated\n"
+    src += "let drops = 0\nclass Base:\n    code: int\nclass Child of Base:\n    name: str\n"
+    src += "class Lease<T>:\n    value: T\n    tag: int\n    def label(self) -> int: return identity(self.tag)\n    def __drop__(self):\n        drops = drops * 10 + self.label()\n"
+    src += "def identity<T>(v: T) -> T: return clone v\nenum Msg:\n    Start\n    Text(str)\n"
+    src += "def main() -> int:\n    let m = Msg.Text(\"ok\")\n    let duplicate = clone m\n    let x = Child(code=40, name=\"ab\")\n    let y = Lease(value=x, tag=4)\n    return y.value.code + len(y.value.name) - 42\n"
+    let t = new_tys()
+    let g = new_globals()
+    for i in 0..80:
+        t.array_of(t.float_ty(4), i + 1)
+    let p = prepare(bytes_of_str(&src), len(src), "", &mut t, &mut g)
+    if not p.ok:
+        return 1
+    let noise = p.a.child[p.a.root]
+    let unused = p.a.next[noise]
+    let noise_row = g.find_in_module(&p.a, p.a.pa[noise], p.ty.cur)
+    let unit = new_buf(int, p.a.count)
+    let it = p.a.next[unused]
+    let main_fn = -1
+    while it >= 0:
+        unit[it] = 1
+        main_fn = it
+        it = p.a.next[it]
+    let ix = index_lower_units(&p.a, &unit, 2)
+    let ext = new_buf(int, 0)
+    let ref = lower_indexed_unit(&t, &g, &p.ty, &p.a, &p.addr, opt, 1, "_test", &ix, &ext, 0, 0)
+    if ref.bad != 0 or ref.iq_n != 3 or ref.glue_n == 0:
+        return 2
+    let expected = write_runtime_lib(&ref, opt)
+    ref.generate()
+    let obj = ref.object()
+    if ref.ver_err + ref.mc_err != 0 or obj.n == 0 or expected.n == 0:
+        return 3
+    # Invalidate the producer's lazy member index. Even refreshing that
+    # index is a write, and must be confined to the consumer.
+    g.gen += 1
+    let old = g.mg
+    let ntypes = t.n
+    let plan = indexed_unit_plan(&p.a, 1, &ix, &ext, 0, 0)
+    let input = import_unit(&t, &g, &p.ty, &p.a, plan)
+    if g.mg != old or t.n != ntypes or input.symbols.n >= g.n or input.types.n >= t.n:
+        return 4
+    if input.rows.n != input.symbols.n or input.checked.n != input.types.n or input.rows.b[0] != p.ty.cur:
+        return 5
+    let signature = p.ty.node[main_fn]
+    if input.checked.b[input.ty.node[main_fn]] != signature:
+        return 6
+    let parent = False
+    let field = False
+    for i in 1..input.rows.n:
+        let r = input.rows.b[i]
+        let k = input.symbols.kind[i]
+        if r == noise_row or not input.symbols.same_name(i, &g, r):
+            return 7
+        if unit_member(k) and input.rows.b[input.symbols.info[i]] != g.info[r]:
+            return 8
+        if k == int(Sk.Parent):
+            if input.rows.b[input.symbols.ty[i]] != g.ty[r]:
+                return 9
+            parent = True
+        if k == int(Sk.Field) or k == int(Sk.Variant) or k == int(Sk.Method):
+            if input.checked.b[input.symbols.ty[i]] != g.ty[r]:
+                return 10
+            field = True
+    if not parent or not field:
+        return 11
+    # Release producer storage. Only syntax and address facts survive.
+    t = new_tys()
+    g = new_syms()
+    p.ty = make_checker(Reader(sc=empty_checker(0)), new_buf(int, 0), new_buf(int, 0), new_buf(int, 0), False, 0)
+    let got = lower_imported_unit(&mut input, &p.a, &p.addr, opt, "_test")
+    if got.bad != 0 or got.iq_n != 3 or got.iq_done != got.iq_n or got.glue_done != got.glue_n:
+        return 12
+    let found = False
+    for i in 1..len(input.origins):
+        if input.origins[i] == signature:
+            found = True
+    if not found or input.origins[got.iq_env[2]] != -1:
+        return 13
+    if not expected.same(&write_runtime_lib(&got, opt)):
+        return 14
+    got.generate()
+    if got.ver_err + got.mc_err != 0 or not obj.same(&got.object()):
+        return 15
+    say(f"opt={opt} detached unit IR={expected.n} object={obj.n} instances={got.iq_n}\n")
+    return 0
+
+# Reconstruct checked types in a separate consumer. This catches misplaced
+# row references even when two classes share a machine representation.
+def round_trip() -> int:
+    let src = "interface Job:\n    def run(self, n: int) -> int\nclass Answer:\n    offset: int\n    def run(self, n: int) -> int: return n + self.offset\n"
+    src += "def invoke<T: Job>(v: &T) -> int raises Error:\n    raise Error(v.run(40))\ndef rescue(err: Error) -> int: return err.code - 42\n"
+    src += "@catch(rescue)\ndef main() -> int:\n    let a = Answer(offset=2)\n    return invoke(&a)\n"
+    let t = new_tys()
+    let g = new_globals()
+    let p = prepare(bytes_of_str(&src), len(src), "", &mut t, &mut g)
+    if not p.ok:
+        return 20
+    let main_fn = p.a.child[p.a.root]
+    while p.a.next[main_fn] >= 0:
+        main_fn = p.a.next[main_fn]
+    let plan = unit_plan()
+    plan.add(main_fn, -1, False)
+    let input = import_unit(&t, &g, &p.ty, &p.a, plan)
+    let sink = fork_types(&t)
+    let bound = False
+    let effect = False
+    for i in 1..input.types.n:
+        if transfer_type(&mut sink, &input.types, i, &input.checked.b, &input.rows.b) != input.checked.b[i]:
+            return 21
+        if input.types.kind[i] == int(Ty.Param) and input.types.b[i] > 0:
+            bound = True
+        if input.types.effect[i] > 0:
+            effect = True
+    if not bound or not effect or sink.n != t.n or sink.args_n != t.args_n:
+        return 22
+    let lw = lower_imported_unit(&mut input, &p.a, &p.addr, 1, "_effect")
+    if lw.bad > 0 or lw.iq_n != 1:
+        return 23
+    lw.generate()
+    if lw.ver_err + lw.mc_err != 0 or lw.object().n == 0:
+        return 24
+    let another = parse(src)
+    let bad = lower_imported_unit(&mut input, &another, &p.addr, 1, "_effect")
+    if bad.bad == 0 or len(input.origins) != 0:
+        return 25
+    return 0
+
+def main() -> int:
+    set_verify(True)
+    for opt in 0..2:
+        let rc = detached_unit(opt)
+        if rc != 0:
+            say(f"FAIL detached unit opt={opt} check={rc}\n")
+            return rc
+    return round_trip()

@@ -35,14 +35,18 @@ def reject_projection(before: str, after: str) -> int:
     return m
 
 def main() -> int:
-    # There is no scalar or pointer spill API. Only the owner has a slot.
+    # The frame saves the owner and captured indices, never a pointer.
     let frame = "class Task:\n    pc: int\n    def suspend_at(mut self, request: int, state: int): self.pc = state\n"
     frame += "    def save_owner(mut self, i: int, take value: object, cleanup: def(object) -> void): return\n"
     frame += "    def load_owner(mut self, i: int) -> object: return 0 as object\n"
+    frame += "    def save_int(mut self, i: int, value: int): return\n    def load_int(mut self, i: int) -> int: return 0\n"
     let types = "let calls = 0\ndef index() -> int:\n    calls += 1\n    return 0\n"
     types += "class Inner:\n    b: int\nclass Owner:\n    n: int\n    a: Inner\n    items: buf<int>\n"
     types += "    def __drop__(self): return\n    def lookup(self) -> &Inner:\n        calls += 1\n        return &self.a\n"
     types += "def consume(take x: Owner) -> int: return x.n\n"
+    types += "def change(mut x: Owner) -> int: return x.n\n"
+    types += "def select(x: &Owner) -> &int:\n    calls += 1\n    if calls > 3: return &x.n\n    return &x.a.b\n"
+    types += "def shared_item(x: &Owner) -> &int:\n    calls += 1\n    return &x.a.b\n"
     let job = frame + types + "async def job(mut task: Task) -> int:\n"
     let root = job + "    let owner = Owner(n=2, a=Inner(b=5), items=new_buf(int, 1))\n"
     let wait = "    await 0\n"
@@ -104,11 +108,35 @@ def main() -> int:
     m += reject_move(field + move + wait + read)
     m += reject_move(shared + wait + move + read)
 
-    # Index and method calls both mutate the counter. Neither can be
-    # replayed, even when the final projection is just a field lookup.
+    # A side-effecting subscript is evaluated when the loan begins.
     # A separate read of owner.n forces a slot even without the view.
     let both = "    return *view + owner.n\n"
-    m += reject_projection(root + "    let view = &owner.items[index()]\n", both)
-    m += reject_projection(root + "    let view = &mut owner.items[index()]\n", write + both)
-    m += reject_projection(root + "    let view = &owner.lookup().b\n", both)
+    let indexed = root + "    let view = &owner.items[index()]\n"
+    let exclusive = root + "    let view = &mut owner.items[index()]\n"
+    m += across(indexed, both, -1)
+    m += across(exclusive, write + both, -1)
+    m += across(exclusive, "    owner.n += 1\n" + read, -1)
+    m += across(exclusive, "    owner.items[0] = 4\n" + read, 303)
+    m += across(exclusive, "    let other = &owner.items[0]\n    return *other + *view\n", 401)
+    m += across(indexed, "    await consume(owner)\n" + read, 303)
+    m += expect_place(exclusive + "    await owner.items[0]\n" + read, 303)
+    # Capturing the subscript must not move its evaluation before the loan.
+    m += across(root + "    let view = &owner.items[change(owner)]\n", read, 401)
+    m += across(root + "    let view = &owner.items[consume(owner)]\n", read, 303)
+    let invalid = root + "    let view = &owner.items[True]\n"
+    m += expect_place(invalid + read, 100)
+    m += expect_place(invalid + wait + read, 104)
+    let child = exclusive + "    let child = &mut *view\n"
+    m += across(child, "    *view = 5\n    return *child\n", 303)
+    m += across(child, "    *child = 5\n" + read, -1)
+    m += across(root + "    let view = &mut owner.items[u64(0)]\n", write + read, -1)
+    let projected = root + "    let view = &owner.lookup().b\n"
+    m += across(projected, both, -1)
+    m += expect_place(projected + "    owner.a.b = 9\n" + wait + read, 303)
+    m += expect_place(projected + wait + "    owner.a.b = 9\n" + read, 303)
+    let direct = root + "    let view = shared_item(&owner)\n"
+    m += across(direct, both, -1)
+    m += expect_place(direct + wait + "    owner.a.b = 9\n" + read, 303)
+    m += expect_place(direct + wait + "    *view = 9\n" + read, 104)
+    m += reject_projection(root + "    let view = select(&owner)\n", both)
     return m

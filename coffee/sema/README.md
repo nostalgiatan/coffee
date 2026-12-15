@@ -24,6 +24,15 @@ Type errors are out of scope; that is the next stage.
 
 ### Top-level duplicates
 
+[`declare_module_ranges`](src/sema.cf) splits the top-level item chain at
+exclusive stops. A repeated stop gives an empty range. For each range,
+`collect_range_exports` reads only the AST and returns `RangeExports`
+with token references and local owner slots. Only wildcard imports
+contribute re-exports. `publish_module_exports`
+appends every row in source order, including duplicates, remaps owners
+and then binds parents. `declare_module` uses the same path for a single
+range. See the [range examples](tests/test_module_ranges.cf).
+
 After building the module scope, `Checker.top_duplicates` looks up each
 function, class, enum and global name once in tree order. The scope stays
 fixed, so identical spellings resolve to the same row. A temporary flag per

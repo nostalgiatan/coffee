@@ -1,0 +1,187 @@
+from sema import *
+
+# Include the hash chains: equal row counts alone do not preserve lookup
+# order for duplicates and distinct names with the same hash.
+def same_index(g: &Syms, ref: &Syms) -> bool:
+    if g.n != ref.n or g.pool_n != ref.pool_n:
+        return False
+    for i in 0..g.n:
+        if g.off[i] != ref.off[i] or not g.same_name(i, ref, i) or g.link[i] != ref.link[i]:
+            return False
+        if g.kind[i] != ref.kind[i] or g.info[i] != ref.info[i] or g.mod[i] != ref.mod[i]:
+            return False
+        if g.tok[i] != ref.tok[i] or g.ty[i] != ref.ty[i] or g.has_self[i] != ref.has_self[i] or g.used[i] != ref.used[i]:
+            return False
+    for i in 0..buckets:
+        if g.head[i] != ref.head[i]:
+            return False
+    return True
+
+# Discover in reverse, then publish twice at different offsets. The
+# parent is forward, and two different ranges have a local owner at 1.
+def independent_exports() -> int:
+    let src = "def call<T: View>(x: T, c: Child) -> int: return later(c.read(), c.v)\n"
+    src += "class Child of Base:\n    extra: Alias\n    def echo<T>(self, x: T) -> T: return x\n    def make() -> int: return seed\n"
+    src += "interface View:\n    def read(self) -> int\n"
+    src += "type Alias: int\nclass Base:\n    v: int\n    def read(self) -> int: return self.v\n"
+    src += "enum Mode:\n    Aa\n    BB(Alias)\nlet seed = 42\ndef later(x: int, y: int) -> int: return x + y\n"
+    let a = parse(src)
+    if a.err_count != 0:
+        return 1
+    let first = a.child[a.root]
+    let view = a.next[a.next[first]]
+    let alias = a.next[view]
+    let mode = a.next[a.next[alias]]
+    let parts = new_buf(RangeExports, 4)
+    parts[3] = collect_range_exports(&a, mode, -1)
+    parts[2] = collect_range_exports(&a, alias, mode)
+    parts[1] = collect_range_exports(&a, view, alias)
+    parts[0] = collect_range_exports(&a, first, view)
+    if parts[0].n != 6 or parts[1].n != 2 or parts[2].n != 4 or parts[3].n != 5:
+        return 2
+    if parts[0].rows[2].owner != 1 or parts[2].rows[3].owner != 1 or parts[3].rows[2].owner != 0:
+        return 3
+    let g = new_globals()
+    let ref = new_globals()
+    let stops = new_buf(int, 8)
+    stops[0] = view
+    stops[1] = view
+    stops[2] = alias
+    stops[3] = mode
+    stops[4] = -1
+    let m = publish_module_exports(&mut g, &a, "left", &parts)
+    let w = declare_module(&mut ref, &a, "left")
+    if m != w or g.n != m + 18 or not same_index(&g, &ref):
+        return 4
+    let n = publish_module_exports(&mut g, &a, "right", &parts)
+    let q = declare_module_ranges(&mut ref, &a, "right", &stops, 5)
+    let child = n + 2
+    let iface = n + 7
+    let base = n + 10
+    let mode_row = n + 13
+    if n != q or not same_index(&g, &ref) or g.find_class_row(m + 3) != m + 10 or g.find_class_row(child + 1) != base:
+        return 5
+    if g.info[n + 1] != 2 or g.info[child] != child or g.info[child + 3] != child or not g.has_self[child + 3] or g.has_self[child + 4]:
+        return 6
+    if g.kind[iface] != int(Sk.Interface) or g.info[iface] != iface or g.info[iface + 1] != iface or not g.has_self[iface + 1]:
+        return 7
+    if g.kind[iface + 2] != int(Sk.Alias) or g.kind[mode_row] != int(Sk.Enum) or g.info[mode_row] != mode_row or g.kind[mode_row + 3] != int(Sk.Global):
+        return 8
+    let c = check(&mut a, &mut ref, q)
+    if c.diags.n != 0 or ref.member_head(mode_row) - 1 != mode_row + 2 or ref.member_next(mode_row + 2) - 1 != mode_row + 1:
+        return 9
+    return 0
+
+# Import diagnostics precede top-level duplicates, then body diagnostics.
+# Split after every item, including the colliding Aa and BB spellings.
+def ordered_diagnostics() -> int:
+    let src = "let Aa = 1\nlet BB = 2\nlet main = 3\ndef first() -> int: return later()\n"
+    src += "class Child of Base:\n    v: int\nfrom absent import *\ndef Aa(): return\ndef main(): return\n"
+    src += "class Base:\n    v: int\ndef later(x: int) -> int: return x\nclass Lost of Missing:\n    v: int\n"
+    let a = parse(clone src)
+    let b = parse(src)
+    if a.err_count + b.err_count != 0:
+        return 11
+    let stops = new_buf(int, a.count)
+    let it = a.child[a.root]
+    let count = 0
+    while it >= 0:
+        it = a.next[it]
+        stops[count] = it
+        count += 1
+    let g = new_globals()
+    let ref = new_globals()
+    let m = declare_module_ranges(&mut g, &a, "app", &stops, count)
+    let w = declare_module(&mut ref, &b, "app")
+    if not same_index(&g, &ref) or g.find_in_module(&a, a.pa[a.child[a.root]], m) != m + 9:
+        return 12
+    let expected = check(&mut b, &mut ref, w)
+    let c = empty_checker(m)
+    c.begin_module(&mut a, &mut g, m)
+    let known = new_buf(int, 0)
+    it = a.child[a.root]
+    for i in 0..count:
+        c.check_range(&mut a, &mut g, &known, it, stops[i])
+        it = stops[i]
+    if c.diags.n != 6 or c.diags.n != expected.diags.n or not same_index(&c.loc, &expected.loc):
+        return 13
+    let lines = [7, 8, 9, 4, 6, 13]
+    let codes = [int(Sc.UnknownModule), int(Sc.DuplicateName), int(Sc.DuplicateMain), int(Sc.ArityMismatch), int(Sc.DuplicateName), int(Sc.UnknownParent)]
+    for i in 0..6:
+        if c.diags.code[i] != codes[i] or a.toks.line[c.diags.tok[i]] != lines[i]:
+            return 14
+        if c.diags.tok[i] != expected.diags.tok[i] or c.diags.code[i] != expected.diags.code[i]:
+            return 15
+    return 0
+
+# A selective alias binds the parent across ranges but never becomes a
+# re-export. Wildcard importers do see the original library's helper.
+def imported_exports(late: bool) -> int:
+    let lib = parse("class Base:\n    id: int\n    def get(self) -> int: return self.id\ndef helper(x: int) -> int: return x\n")
+    let a = parse("class Child of Parent:\n    extra: int\nfrom lib import Base as Parent\nfrom lib import *\nfrom libc import printf of c\n")
+    let user = parse("from api import *\ndef use(c: Child) -> int: return helper(c.get())\n")
+    if lib.err_count + a.err_count + user.err_count != 0:
+        return 21
+    let g = new_globals()
+    let base = -1
+    if not late:
+        let end = new_buf(int, 1)
+        end[0] = -1
+        base = declare_module_ranges(&mut g, &lib, "lib", &end, 1) + 1
+    let child = a.child[a.root]
+    let stops = new_buf(int, 3)
+    stops[0] = a.next[child]
+    stops[1] = a.next[stops[0]]
+    stops[2] = -1
+    let m = declare_module_ranges(&mut g, &a, "api", &stops, 3)
+    if g.n != m + 5 or g.kind[m + 4] != int(Sk.Import) or g.info[m + 4] != 1 or g.find_class_row(m + 2) != base:
+        return 22
+    if late:
+        base = declare_module(&mut g, &lib, "lib") + 1
+    let api = check(&mut a, &mut g, m)
+    if api.diags.n != 0 or g.find_class_row(m + 2) != base:
+        return 23
+    let none = new_buf(int, 0)
+    let u = declare_module_ranges(&mut g, &user, "user", &none, 0)
+    let client = check(&mut user, &mut g, u)
+    if client.diags.n != 0 or client.loc.find_tok(&a, a.pb[child], 0) >= 0:
+        return 24
+    return 0
+
+# The original source reappears after a different range. Its hoisted
+# class precedes the stop numerically, but comes last in the item chain.
+def hoisted_exports() -> int:
+    let a = parse("def outer(v: int) -> int:\n    class Inner of Base:\n        extra: int\n    return use(Inner(v=v, extra=1))\ndef use(x: Inner) -> int: return x.v + x.extra\nclass Base:\n    v: int\n")
+    if a.err_count != 0:
+        return 31
+    let use = a.next[a.child[a.root]]
+    let inner = a.next[a.next[use]]
+    if inner < 0 or inner >= use or a.kind[inner] != int(Nk.Class):
+        return 32
+    let known = new_buf(int, a.count)
+    known[use] = 1
+    a.pc[use] = -1
+    let stops = new_buf(int, 3)
+    stops[0] = use
+    stops[1] = inner
+    stops[2] = -1
+    let g = new_globals()
+    let m = declare_module_ranges(&mut g, &a, "app", &stops, 3)
+    if g.n != m + 8 or g.info[m + 2] != 1 or g.tok[m + 5] != a.pa[inner] or g.find_class_row(m + 6) != m + 3:
+        return 33
+    return check_with_known(&mut a, &mut g, m, &known).diags.n
+
+def main() -> int:
+    let r = independent_exports()
+    if r != 0:
+        return r
+    r = ordered_diagnostics()
+    if r != 0:
+        return r
+    r = imported_exports(False)
+    if r != 0:
+        return r
+    r = imported_exports(True)
+    if r != 0:
+        return r
+    return hoisted_exports()

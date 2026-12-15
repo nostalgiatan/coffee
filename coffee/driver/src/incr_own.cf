@@ -4,7 +4,7 @@ from cache_bytes import *
 from exe import *
 from drive import *
 from module_repair import *
-from module_bodies import *
+from module_loans import *
 
 # Only the order of declarations is stable across these builds. The node
 # numbers below always refer to the new tree and never go on disk.
@@ -373,7 +373,7 @@ def semantic_ranges(a: &Ast, units: &buf<int>, known: &buf<int>, count: int) -> 
         say(f"semantics: {checked} source scopes checked, {seen - checked} declarations only\n")
     return work
 
-def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: &mut OwnPlan, dir: &Txt, bodies: &Txt, kk: &Keys, todo: &buf<int>, ntodo: int, prev: &Txt, suites: &SuiteCache, fl: &Flat, scope: &ModuleScope, unit: &buf<int>) -> Prep:
+def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: &mut OwnPlan, dir: &Txt, bodies: &Txt, kk: &Keys, todo: &buf<int>, ntodo: int, prev: &Txt, suites: &SuiteCache, fl: &Flat, scope: &ModuleScope, unit: &buf<int>, jobs: int) -> Prep:
     let path = cache_path(dir, &txt_of("ownership"), "")
     let known = new_buf(int, 0)
     let masks = new_buf(int, 0)
@@ -420,10 +420,10 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
         say(f"parser: {suites.omitted.n} bodies skipped\n")
     if len(cfc) > 0:
         declare_user_cfc(t, g, cfc, "user.cfc")
-    let m = declare_module(g, &a, "t")
     # Keep physical ownership independent of optional split object IDs.
     # Declarations and global initializers remain ordered program inputs.
     let work = semantic_ranges(&a, unit, &known, fl.nunit)
+    let m = declare_module_ranges(g, &a, "t", &work.stop.b, work.stop.n)
     let sc = empty_checker(m)
     sc.begin_module(&mut a, g, m)
     let members = body_members(g)
@@ -439,7 +439,10 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
     else:
         ty.module(t, g, &mut a)
     let addr = new_addr_facts()
-    let flow = check_own_partitions(t, g, &a, &ty, &known, &masks, &mut addr, True, new_buf(int, 0), &work.stop.b, work.stop.n)
+    let flow = module_ownership(t, g, &a, &ty, &known, &masks, &mut addr, &work.stop, jobs)
+    if flow.own_checked < 0:
+        say("error: ownership worker did not return a complete result\n")
+        return Prep(a=a, ty=ty, ok=False, addr=addr)
     for i in 0..plan.nodes.n:
         let f = plan.nodes.b[i]
         if f < len(known):

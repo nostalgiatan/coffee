@@ -47,8 +47,14 @@ These cases consume the same tokens, without restarting the parser.
 
 ### Source-local checks
 
-Scope checking visits declaration ranges in source order. Global
-initializers run through the type checker once. Each ordinary range
+The incremental driver calls [`declare_module_ranges`](../../coffee/sema/src/sema.cf).
+Each range collects exports independently from the read-only AST, using
+token references and local owner slots. Publication merges all rows in
+source order, retains duplicates for diagnostics and binds parents once
+all declarations are visible.
+
+Scope checking visits ranges in source order. Global initializers run
+through the type checker once. Each ordinary range
 starts from the same declaration prefix in a private type table. The
 checker logs updates to node, global and scope rows. Publishing a range
 interns its suffix in operand order, remaps the logged rows and unwinds
@@ -58,13 +64,14 @@ order before the next fork. The [isolation test](../../coffee/driver/tools/check
 changes two same-named classes in opposite orders, exercises nested
 generics and checks a rejected caller and its repair.
 
-The [borrow checker](../../coffee/own/src/own.cf) records a reverse edge
-at each call that consumes a local result. A FIFO per range drains to a
-local fixed point before another range observes the exported masks.
-An updated result schedules its actual users, including recursive callers.
-The queues contain candidate ordinals. Their temporary index shares the
-empty reverse-edge table during setup. Each function starts with fresh
-loan state. The final reporting pass preserves diagnostic order.
+On Linux, [incremental ownership checks](../../coffee/driver/src/module_loans.cf)
+can process active ranges concurrently up to the `-j` limit. Sessions
+remain serial. Each wave reads a fixed snapshot of return-origin masks.
+Workers project reachable typed nodes into private trees with local symbols,
+types and loan state. The driver registers reads, including reads of empty
+masks, before publishing changes and rescheduling callers. Once the masks
+stabilize, it checks initializers in order and merges function diagnostics
+in source order. An incomplete worker result fails the build.
 
 Ordinary top-level function signatures have per-unit contracts in the
 sealed ownership record. When the ordered names, owners, fixed declarations
@@ -107,16 +114,14 @@ even if earlier ranges changed size. Methods and free functions share this path.
 Global initializers still run in order. Neither record proves a loan.
 Both are published only after successful checks.
 
-The [IR unit](../../coffee/ir/src/unit_types.cf) numbers the types it
-uses, including types reached through field layouts and specializations.
-No unit temporarily replaces a field type in the shared symbol table.
-The [loan solver](../../coffee/own/tests/test_result_queue.cf) assigns local
-function slots and publishes changed return origins after each unit
-stabilizes. A zero mask also subscribes its readers so recursive calls
-can converge. Export discovery, ordered statements, incomplete bodies,
-the typed input to ownership checks and final assembly still use program
-data. The local queues run serially. These
-files belong to a trusted local cache. Use separate cache directories
+For each selected code unit, [`import_unit`](../../coffee/ir/src/unit_input.cf)
+copies the required symbols, checked types and node bindings into a private
+`UnitInput`. [`lower_imported_unit`](../../coffee/ir/src/lower.cf) uses that
+input and the shared read-only AST and address facts. It no longer needs
+the producer's semantic tables. Unit selection, ordered statements,
+incomplete bodies and final assembly still rely on program data.
+
+These files belong to a trusted local cache. Use separate cache directories
 for concurrent writers. `--link-modules` needs only the distribution
 libraries and manifest.
 

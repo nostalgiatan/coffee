@@ -1,0 +1,235 @@
+# Isolate the checked input before emitting the first instruction. Node and
+# token coordinates refer to immutable syntax. Symbol and type IDs do not.
+from unit_types import *
+
+class UnitPlan:
+    items: UnitList
+    classes: UnitList
+    foreign: UnitList
+    globals: UnitList
+    bad_node: int
+
+    def add(mut self, it: int, cls: int, other: bool) -> void:
+        self.items.push(it)
+        self.classes.push(cls)
+        if other:
+            self.foreign.push(1)
+        else:
+            self.foreign.push(0)
+
+def unit_plan() -> UnitPlan:
+    return UnitPlan(items=unit_list(), classes=unit_list(), foreign=unit_list(), globals=unit_list(), bad_node=-1)
+
+def unit_entry(a: &Ast, it: int) -> bool:
+    return a.kind[it] == int(Nk.Fn) and a.pa[it] >= 0 and (tok_is(a, a.pa[it], "main") or tok_is(a, a.pa[it], "cf_init"))
+
+def unit_nominal(k: int) -> bool:
+    return k == int(Sk.Class) or k == int(Sk.Enum) or k == int(Sk.Interface)
+
+# Rows and checked types each have a separate reverse map. A specialization
+# can intern types absent from the checked program. Such IDs have no origin
+# and must stay private to the object's instance and glue queues.
+class UnitInput:
+    arena: int
+    plan: UnitPlan
+    symbols: Syms
+    types: Tys
+    ty: Typer
+    rows: UnitList
+    checked: UnitList
+    origins: buf<int>
+
+    def collect(mut self, local: &Tys) -> void:
+        self.origins = new_buf(int, local.n)
+        for i in 1..local.n:
+            self.origins[i] = -1
+        for i in 1..self.checked.n:
+            let id = local.unit_ids[i]
+            if id > 0:
+                self.origins[id] = self.checked.b[i]
+
+# Import worklists die before lowering. Never ask the producer to refresh
+# its lazy member cache, even if no previous pass happened to populate it.
+class UnitImporter:
+    inward: buf<int>
+    ids: buf<int>
+    pending: UnitList
+    members: UnitList
+    links: UnitMembers
+
+    def select(mut self, dst: &mut UnitInput, g: &Syms, r: int) -> int:
+        if r < 0:
+            return -1
+        if r == dst.rows.b[0]:
+            return 0
+        if self.inward[r] == 0:
+            let slot = dst.symbols.copy_row(g, r)
+            self.inward[r] = slot
+            dst.rows.push(r)
+        return self.inward[r]
+
+    # Transfer children before their user. transfer_type handles signed
+    # parameter modes, return types, effect rows and interface bounds.
+    def include(mut self, dst: &mut UnitInput, src: &Tys, g: &Syms, x: int) -> int:
+        if x <= 0:
+            return x
+        if self.ids[x] > 0:
+            return self.ids[x]
+        let k = src.kind[x]
+        if k == int(Ty.Named) or k == int(Ty.Fn) or k == int(Ty.Tuple):
+            for j in 0..src.count_of(x):
+                self.include(dst, src, g, src.arg(x, j))
+            if k == int(Ty.Named):
+                self.select(dst, g, src.a[x])
+            elif k == int(Ty.Fn):
+                self.include(dst, src, g, src.c[x])
+                self.select(dst, g, src.effect[x] - 1)
+        elif k == int(Ty.Ref) or k == int(Ty.Array) or k == int(Ty.Slice) or k == int(Ty.Buf):
+            self.include(dst, src, g, src.a[x])
+        elif k == int(Ty.Param):
+            self.select(dst, g, src.b[x] - 1)
+        let id = transfer_type(&mut dst.types, src, x, &self.ids, &self.inward)
+        self.ids[x] = id
+        dst.checked.push(x)
+        return id
+
+    def name(mut self, dst: &mut UnitInput, src: &Tys, g: &Syms, ty: &Typer, a: &Ast, q: int) -> void:
+        if q < 0 or q >= a.toks.count or dst.ty.lookup(a, q) >= 0:
+            return
+        let visible = &ty.rd.sc.loc
+        let r = ty.lookup(a, q)
+        if r < 0:
+            return
+        let i = dst.ty.rd.sc.loc.copy_row(visible, r)
+        let k = visible.kind[r]
+        let m = self.select(dst, g, visible.mod[r])
+        dst.ty.rd.sc.loc.mod[i] = m
+        if unit_nominal(k):
+            let owner = self.select(dst, g, visible.info[r])
+            dst.ty.rd.sc.loc.info[i] = owner
+        else:
+            let id = self.include(dst, src, g, visible.ty[r])
+            dst.ty.rd.sc.loc.ty[i] = id
+        if k == int(Sk.Fn) or k == int(Sk.Global):
+            # A renamed import can carry a different declaration token.
+            let decl = q
+            if k == int(Sk.Fn):
+                decl = visible.tok[r]
+            if decl >= 0 and decl < a.toks.count:
+                self.select(dst, g, g.find_in_module(a, decl, ty.cur))
+
+    def body(mut self, dst: &mut UnitInput, src: &Tys, g: &Syms, ty: &Typer, a: &Ast, root: int) -> void:
+        let nodes = unit_list()
+        nodes.walk(a, root)
+        for i in 0..nodes.n:
+            let n = nodes.b[i]
+            let id = self.include(dst, src, g, ty.node[n])
+            dst.ty.node[n] = id
+            let k = a.kind[n]
+            if k == int(Nk.Name):
+                self.name(dst, src, g, ty, a, a.tok[n])
+            elif (k == int(Nk.Listener) or k == int(Nk.Class)) and a.pa[n] >= 0 and a.pa[n] < a.toks.count:
+                self.select(dst, g, g.find_in_module(a, a.pa[n], ty.cur))
+
+    # Preserve source order within an owner. Enum tags and field offsets
+    # depend on this order even when the owners themselves move.
+    def layout(mut self, dst: &mut UnitInput, g: &Syms, r: int) -> void:
+        self.members.n = 0
+        let j = self.links.first(g, r) - 1
+        while j >= 0:
+            self.members.push(j)
+            j = self.links.next(g, j) - 1
+        j = self.members.n
+        while j > 0:
+            j -= 1
+            self.select(dst, g, self.members.b[j])
+
+    # Body selection reaches a fixed point through generic function calls,
+    # receiver methods and implicit __drop__. Only lowering decides which
+    # concrete instances are actually emitted.
+    def resolve(mut self, dst: &mut UnitInput, src: &Tys, g: &Syms, ty: &Typer, a: &Ast) -> void:
+        let row = 1
+        let next = 0
+        while row < dst.rows.n or next < self.pending.n:
+            while next < self.pending.n:
+                let root = self.pending.b[next]
+                next += 1
+                self.body(dst, src, g, ty, a, root)
+            while row < dst.rows.n:
+                let r = dst.rows.b[row]
+                let k = g.kind[r]
+                let m = self.select(dst, g, g.mod[r])
+                dst.symbols.mod[row] = m
+                if unit_nominal(k):
+                    dst.symbols.info[row] = row
+                    self.layout(dst, g, r)
+                    if r < len(g.release_at) and g.release_at[r] > 0:
+                        if row >= len(dst.symbols.release_at):
+                            dst.symbols.release_at = buf_resize(dst.symbols.release_at, (row + 1) * 2)
+                        dst.symbols.release_at[row] = g.release_at[r]
+                    if k == int(Sk.Class) and g.ty[r] > 0:
+                        let it = a.child[a.root]
+                        while it >= 0:
+                            if a.kind[it] == int(Nk.Class) and a.pa[it] == g.tok[r]:
+                                let c = a.child[it]
+                                while c >= 0:
+                                    if a.kind[c] == int(Nk.Fn) and a.pc[c] >= 0:
+                                        self.pending.push(c)
+                                    c = a.next[c]
+                                break
+                            it = a.next[it]
+                else:
+                    if unit_member(k):
+                        dst.symbols.info[row] = self.inward[g.info[r]]
+                    if k == int(Sk.Parent):
+                        let parent = self.select(dst, g, g.find_class_row(r))
+                        dst.symbols.ty[row] = parent
+                    elif k != int(Sk.Module):
+                        let id = self.include(dst, src, g, g.ty[r])
+                        dst.symbols.ty[row] = id
+                    if k == int(Sk.Fn) and r < len(ty.fn_decls):
+                        let fn = ty.fn_decls[r] - 1
+                        if fn >= 0 and count_params(a, fn) > 0:
+                            self.pending.push(fn)
+                row += 1
+        dst.ty.fn_decls = new_buf(int, dst.rows.n)
+        for i in 1..dst.rows.n:
+            let r = dst.rows.b[i]
+            if g.kind[r] == int(Sk.Fn) and r < len(ty.fn_decls):
+                dst.ty.fn_decls[i] = ty.fn_decls[r]
+
+def import_unit(src: &Tys, g: &Syms, ty: &Typer, a: &Ast, take plan: UnitPlan) -> UnitInput:
+    let rd = Reader(sc=empty_checker(0))
+    let checker = make_checker(rd, new_buf(int, a.count + 1), new_buf(int, 0), new_buf(int, 0), False, 0)
+    let dst = UnitInput(arena=int(buf_ptr(a.kind)), plan=plan, symbols=new_syms(), types=type_pool(True), ty=checker, rows=unit_list(), checked=unit_list(), origins=new_buf(int, 0))
+    dst.symbols.copy_row(g, ty.cur)
+    dst.symbols.mod[0] = 0
+    dst.rows.push(ty.cur)
+    dst.checked.push(0)
+    let imp = UnitImporter(inward=new_buf(int, g.n), ids=new_buf(int, src.n), pending=unit_list(), members=unit_list(), links=new_unit_members())
+    # Raised values may need the builtin Error layout without naming it.
+    for r in 0..g.n:
+        if g.kind[r] == int(Sk.Class) and g.mod[r] == -1:
+            imp.select(&mut dst, g, r)
+            break
+    let init = False
+    for i in 0..dst.plan.items.n:
+        let it = dst.plan.items.b[i]
+        let cls = dst.plan.classes.b[i]
+        if cls >= 0:
+            let row = imp.select(&mut dst, g, g.find_in_module(a, a.pa[cls], ty.cur))
+            dst.plan.classes.b[i] = row
+        if a.kind[it] == int(Nk.Let):
+            let id = imp.include(&mut dst, src, g, ty.node[it])
+            dst.ty.node[it] = id
+        else:
+            imp.pending.push(it)
+            if cls < 0 and unit_entry(a, it):
+                init = True
+    if init:
+        for i in 0..dst.plan.globals.n:
+            imp.pending.push(dst.plan.globals.b[i])
+    imp.resolve(&mut dst, src, g, ty, a)
+    # Freeze local member order once for both layout projection and storage.
+    dst.symbols.member_head(0)
+    return dst

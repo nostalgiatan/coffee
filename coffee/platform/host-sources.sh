@@ -28,7 +28,7 @@ stage_host_ir() {
 # Include the local importers of driver_host and cstr on every host.
 stage_host_driver() {
     local dest=$1 driver=$2 adapter=$3
-    stage_host_sources "$dest" "$driver/"{main,incr,scalar,wasm,wasm_module}.cf "$adapter/driver_host.cf"
+    stage_host_sources "$dest" "$driver/"{main,incr,incr_own,module_loans,scalar,wasm,wasm_module}.cf "$adapter/driver_host.cf"
 }
 
 # Both macOS tool sets supply std.platform.files under a different name.

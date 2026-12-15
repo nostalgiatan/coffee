@@ -214,6 +214,16 @@ cursor. The driver renames colliding local classes and specializes
 [JSON calls](JSON_DECODE.md) on that program. Only `--emit-flat` requests
 the joined text from the compiler CLI.
 
+The [incremental front end](src/incr_own.cf) collects exports by source
+range and publishes them in declaration order. On Linux, `-j` also limits
+the number of active ranges checked concurrently by
+[`module_ownership`](src/module_loans.cf). Sessions remain serial.
+With `--time`, `loan units` shows reporting ranges, total waves including
+reporting, and peak workers including the parent. An incomplete wave
+fails the build. [Selected IR units](../ir/src/unit_input.cf) own their
+semantic tables but share the read-only program AST and address facts.
+The driver still coordinates final assembly.
+
 Native and CFL2 builds append generated declarations before hoisting local
 classes. Incremental builds keep their separate runtime objects. With
 `--time`, source builds separate `cache probe`, `suite cache`, `imports`,

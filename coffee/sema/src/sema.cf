@@ -89,59 +89,121 @@ def param_count(a: &Ast, f: int) -> int:
         p = a.next[p]
     return c
 
-# Adds the top-level names of `a` to `g` as module `name`; returns the module id.
-def declare_module(g: &mut Syms, a: &Ast, name: &str) -> int:
-    let m = g.add_text(name, int(Sk.Module), 0, -1)
-    let has_parent = False
-    g.mod[m] = m
-    let it = a.child[a.root]
-    while it >= 0:
+# Discovery needs only the immutable AST. Names are token references into it.
+# A nominal declaration owns itself, and its members name that same local
+# slot. No row here depends on other ranges or the destination symbol table.
+class ExportRow:
+    tok: int
+    kind: int
+    owner: int
+    arity: int
+    has_self: bool
+
+class RangeExports:
+    rows: buf<ExportRow>
+    n: int
+
+    def add(mut self, tok: int, kind: int, owner: int) -> int:
+        let slot = self.n
+        if slot == len(self.rows):
+            self.rows = buf_resize(self.rows, slot * 2 + 4)
+        self.rows[slot] = ExportRow(tok=tok, kind=kind, owner=owner, arity=0, has_self=False)
+        self.n += 1
+        return slot
+
+# Follow the item chain, including hoisted classes whose node numbers can
+# go backwards. A repeated stop denotes an empty range.
+def collect_range_exports(a: &Ast, it: int, stop: int) -> RangeExports:
+    let out = RangeExports(rows=new_buf(ExportRow, 0), n=0)
+    while it != stop:
         let k = a.kind[it]
-        if k == int(Nk.Fn) and a.pa[it] >= 0:
-            g.add_tok(a, a.pa[it], int(Sk.Fn), param_count(a, it), m)
-        elif k == int(Nk.Class) and a.pa[it] >= 0:
-            let ci = g.add_tok(a, a.pa[it], int(Sk.Class), 0, m)
+        let name = a.pa[it]
+        if k == int(Nk.Fn) and name >= 0:
+            let row = out.add(name, int(Sk.Fn), -1)
+            out.rows[row].arity = param_count(a, it)
+        elif k == int(Nk.Class) and name >= 0:
+            let kind = int(Sk.Class)
             if a.pd[it] == 1:
-                g.kind[ci] = int(Sk.Interface)
-            g.info[ci] = ci
+                kind = int(Sk.Interface)
+            let ci = out.n
+            out.add(name, kind, ci)
             if a.pb[it] >= 0:
-                has_parent = True
-                g.add_tok(a, a.pb[it], int(Sk.Parent), ci, m)
+                out.add(a.pb[it], int(Sk.Parent), ci)
             let f = a.child[it]
             while f >= 0:
                 if a.kind[f] == int(Nk.Field):
-                    g.add_tok(a, a.tok[f], int(Sk.Field), ci, m)
+                    out.add(a.tok[f], int(Sk.Field), ci)
                 elif a.kind[f] == int(Nk.Fn) and a.pa[f] >= 0:
-                    let method = g.add_tok(a, a.pa[f], int(Sk.Method), ci, m)
+                    let method = out.add(a.pa[f], int(Sk.Method), ci)
                     let p = a.child[f]
                     while p >= 0 and a.kind[p] == int(Nk.TypeParam):
                         p = a.next[p]
-                    g.has_self[method] = p >= 0 and a.kind[p] == int(Nk.SelfParam)
+                    out.rows[method].has_self = p >= 0 and a.kind[p] == int(Nk.SelfParam)
                 f = a.next[f]
-        elif k == int(Nk.Enum) and a.pa[it] >= 0:
-            let ei = g.add_tok(a, a.pa[it], int(Sk.Enum), 0, m)
-            g.info[ei] = ei
+        elif k == int(Nk.Enum) and name >= 0:
+            let ei = out.n
+            out.add(name, int(Sk.Enum), ei)
             let v = a.child[it]
             while v >= 0:
                 if a.kind[v] == int(Nk.Variant):
-                    g.add_tok(a, a.tok[v], int(Sk.Variant), ei, m)
+                    out.add(a.tok[v], int(Sk.Variant), ei)
                 v = a.next[v]
-        elif k == int(Nk.Let) and a.pa[it] >= 0:
-            g.add_tok(a, a.pa[it], int(Sk.Global), 0, m)
-        elif k == int(Nk.TypeAlias) and a.pa[it] >= 0:
-            g.add_tok(a, a.pa[it], int(Sk.Alias), 0, m)
-        elif k == int(Nk.Import) and a.pa[it] >= 0 and a.pc[it] != 1:
-            # `from x import *` also exposes x's names to wildcard importers.
+        elif k == int(Nk.Let) and name >= 0:
+            out.add(name, int(Sk.Global), -1)
+        elif k == int(Nk.TypeAlias) and name >= 0:
+            out.add(name, int(Sk.Alias), -1)
+        elif k == int(Nk.Import) and name >= 0 and a.pc[it] != 1:
+            # Only wildcard imports re-export the target module's names.
             let s = a.child[it]
             while s >= 0:
                 if a.kind[s] == int(Nk.Star):
-                    g.add_tok(a, a.pa[it], int(Sk.Import), 1, m)
+                    out.add(name, int(Sk.Import), -1)
                 s = a.next[s]
         it = a.next[it]
+    return out
+
+# Publish every row, including duplicates, in source order. Only owner
+# slots are relative. Bind parents once all possible targets are visible.
+def publish_module_exports(g: &mut Syms, a: &Ast, name: &str, parts: &buf<RangeExports>) -> int:
+    let m = g.add_text(name, int(Sk.Module), 0, -1)
+    g.mod[m] = m
+    let has_parent = False
+    for r in 0..len(parts):
+        let base = g.n
+        for i in 0..parts[r].n:
+            let row = &parts[r].rows[i]
+            let info = row.arity
+            if row.owner >= 0:
+                info = base + row.owner
+            elif row.kind == int(Sk.Import):
+                info = 1
+            let id = g.add_tok(a, row.tok, row.kind, info, m)
+            g.has_self[id] = row.has_self
+            if row.kind == int(Sk.Parent):
+                has_parent = True
     if has_parent:
         let scope = scope_of(a, g, m)
         bind_parents(g, a, m, &scope.loc)
     return m
+
+# The unpartitioned entry point publishes one complete range.
+def declare_module(g: &mut Syms, a: &Ast, name: &str) -> int:
+    let parts = new_buf(RangeExports, 1)
+    parts[0] = collect_range_exports(a, a.child[a.root], -1)
+    return publish_module_exports(g, a, name, &parts)
+
+# Exclusive stops in top-level item order, ending at -1. With no
+# partition supplied, discover the entire module as a single range.
+def declare_module_ranges(g: &mut Syms, a: &Ast, name: str, stops: &buf<int>, ranges: int) -> int:
+    if ranges == 0:
+        return declare_module(g, a, &name)
+    let parts = new_buf(RangeExports, ranges)
+    let first = a.child[a.root]
+    for r in 0..ranges:
+        let stop = stops[r]
+        parts[r] = collect_range_exports(a, first, stop)
+        first = stop
+    return publish_module_exports(g, a, &name, &parts)
 
 # Resolve after all local declarations, then refresh at check time in case
 # an imported module was declared later. Aliases carry the class row in info.

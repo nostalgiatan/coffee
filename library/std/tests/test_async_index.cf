@@ -1,0 +1,128 @@
+from std import eprintln
+from std.tasks import Task, Scheduler, yield_now
+
+let calls = 0
+let drops = 0
+let released = 0
+
+class Owner:
+    items: buf<int>
+
+    def __drop__(self):
+        drops += 1
+        if len(self.items) > 0:
+            released = self.items[1]
+
+# Re-evaluation would select a different element.
+def index() -> int:
+    calls += 1
+    return calls % 2
+
+async def shared(mut task: Task) -> int:
+    let owner = Owner(items=new_buf(int, 2))
+    owner.items[1] = 53
+    let view = &owner.items[index()]
+    let alias = view
+    await yield_now()
+    await yield_now()
+    return *alias
+
+async def exclusive(mut task: Task) -> int:
+    let owner = Owner(items=new_buf(int, 2))
+    owner.items[1] = 2
+    let view = &mut owner.items[index()]
+    let alias = &mut *view
+    await yield_now()
+    *alias += 12
+    await yield_now()
+    *alias += 3
+    return owner.items[1]
+
+# Neither entering nor resuming the other arm may evaluate the subscript.
+async def branch(mut task: Task) -> int:
+    let owner = Owner(items=new_buf(int, 2))
+    owner.items[1] = 7
+    if task.value == 0:
+        let view = &mut owner.items[index()]
+        await yield_now()
+        *view += 4
+    else:
+        await yield_now()
+    await yield_now()
+    return owner.items[1]
+
+# Changing i must not retarget the view. On the final resume even a
+# lookup with the original index would be out of bounds.
+async def shrink(mut task: Task) -> int:
+    let owner = Owner(items=new_buf(int, 2))
+    owner.items[1] = 19
+    let i: int = index()
+    let view = &owner.items[i]
+    i = 0
+    await yield_now()
+    task.value = *view + i
+    owner.items = new_buf(int, 0)
+    await yield_now()
+    return task.value
+
+def check(step: def(&mut Task) -> int, value: int, stop: int, count: int, result: int, last: int) -> int raises Error:
+    calls = 0
+    drops = 0
+    released = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(step, value)?
+    for tick in 1..3:
+        if s.tick(0)? != 1 or s.active != 1 or calls != count or drops != 0:
+            return 1
+        if tick == stop:
+            s.cancel(id)?
+            break
+    if stop == 0:
+        if s.tick(0)? != 1 or s.result(id)? != result:
+            return 2
+    if s.active != 0 or drops != 1 or released != last or calls != count:
+        return 3
+    s.close()?
+    if calls != count or drops != 1 or released != last:
+        return 4
+    return 0
+
+async def nested(mut task: Task) -> int:
+    let row: [[int; 2]; 2] = [[20, 21], [32, 33]]
+    let view = &mut row[index()][index()]
+    await yield_now()
+    *view += 10
+    return *view
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    # Zero completes. Other values cancel at the corresponding yield.
+    let written = [17, 2, 14]
+    let taken = [11, 7, 11]
+    let shrunk = [0, 19, 0]
+    for stop in 0..3:
+        if check(shared, 0, stop, 1, 53, 53)? != 0:
+            return 10 + stop
+        if check(exclusive, 0, stop, 1, 17, written[stop])? != 0:
+            return 20 + stop
+        if check(branch, 0, stop, 1, 11, taken[stop])? != 0:
+            return 30 + stop
+        if check(branch, 1, stop, 0, 7, 7)? != 0:
+            return 40 + stop
+        if check(shrink, 0, stop, 1, 19, shrunk[stop])? != 0:
+            return 50 + stop
+
+    calls = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(nested, 0)?
+    if s.tick(0)? != 1 or calls != 2:
+        return 60
+    s.run()?
+    if s.result(id)? != 42 or calls != 2:
+        return 61
+    s.close()?
+    return 0

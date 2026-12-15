@@ -133,8 +133,8 @@ Use the [v0.10.1 source tree](https://github.com/nostalgiatan/coffee/tree/v0.10.
 | Build a command-line tool | [cfquery](apps/cfquery/README.md) filters JSONL one record at a time. [Tea](docs/reference/tea.md) builds, tests and bundles projects for offline use. |
 | Serve local HTTP requests | [cfserver](apps/cfserver/README.md) multiplexes 32 connections on one thread with nonblocking IPv4 TCP. It serves up to 100 ordered requests per connection on loopback, without TLS. |
 | Distribute a library | Publish [one `.cflib`](docs/architecture/cflib.md). The compiler links selected functions into Linux, Windows and macOS programs and checks [class layouts and ownership transfers](docs/architecture/cflib.md#transfer-a-class-without-shipping-its-source) without the producer source. On Linux, [Tea can publish a shared library and its declarations](coffee/tea/README.md#build-a-linux-shared-library). |
-| Schedule work | [Suspend inside a loop](docs/reference/async.md#suspend-inside-a-loop) and retain strings, [generic resources](library/std/tests/test_async_generic_owner.cf) or a [shared borrow of a saved owner](library/std/tests/test_async_reborrow.cf). [A `with` block](library/std/tests/test_async_with.cf) cleans up on cancellation. A [static client](docs/reference/async.md#keeping-an-imported-owner-alive) can retain an imported owner across `await`. [Task groups](docs/reference/async.md#parent-owned-task-groups) wait for or cancel a subtree on one thread. |
-| Connect to a service | Use [IPv4](library/std/tests/test_tcp_loopback.cf) and [IPv6 TCP](library/std/tests/test_tcp_ipv6.cf) on Linux, Windows and macOS, plus the [HTTP client and WebSocket server](library/std/README.md#tcp-and-http). [HTTPS](library/tls/README.md) is an optional Linux package using OpenSSL 3. |
+| Schedule work | [Suspend inside a loop](docs/reference/async.md#suspend-inside-a-loop) and retain strings, [generic resources](library/std/tests/test_async_generic_owner.cf) or [a borrow of a dynamically indexed element](library/std/tests/test_async_index.cf). [A `with` block](library/std/tests/test_async_with.cf) cleans up on cancellation. A [static client](docs/reference/async.md#keeping-an-imported-owner-alive) can retain an imported owner across `await`. [Task groups](docs/reference/async.md#parent-owned-task-groups) wait for or cancel a subtree on one thread. |
+| Connect to a service | Use [TCP](library/std/tests/test_tcp_ipv6_scope.cf) and [UDP](library/std/tests/test_udp_ipv6.cf) over IPv4 and IPv6 on Linux, Windows and macOS. Resolve [A and AAAA records](library/std/src/dns.cf) or use the [HTTP client and WebSocket server](library/std/README.md#tcp-and-http). [HTTPS](library/tls/README.md) is an optional Linux package using OpenSSL 3. |
 | Change a rule while serving requests | [cfrules](apps/cfrules/README.md) tests a replacement JIT module on Linux and keeps the previous rule if loading fails. |
 | Edit a multi-file project | [cflsp](coffee/lsp/README.md) checks incremental edits, completes typed members and finds or renames module symbols across workspace folders on Linux, macOS and Windows. [Tea](docs/reference/tea.md#switch-local-dependencies-with-tea-update) updates local dependencies. Windows also supports [interrupted update recovery](docs/reference/tea.md#tea-recover). |
 | Add scripting to a host | [cfjit](GUIDE.md#embedding-cfjit) runs compiled modules in process or in a worker. On Linux, managed contexts can replace a module while earlier calls finish. Start with the [C API](coffee/jit/include/cfjit.h) or the [Windows SDK](coffee/platform/windows/README.md). |
@@ -151,7 +151,7 @@ under QEMU with `tea jit --runner qemu-aarch64 --jit ./cfjit.aarch64`.
 It reads the guest executable before compiling.
 
 **Current limits.** Package dependencies are local. Windows and macOS can [relink closed applications from modules](docs/architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o). ELF layout replay and the JIT sandbox require Linux. The Windows preview supports selected
-system imports. Windows x64 and ARM64 can link EXEs and [single-object DLLs](coffee/ld/tests/pe-shared.md) directly. The macOS linker handles writable globals and [46 libSystem calls](coffee/ld/tests/mach-imports.md) without the SDK. See the [platform details](GUIDE.md#current-limitations).
+system imports. Windows x64 and ARM64 can link EXEs and [single-object DLLs](coffee/ld/tests/pe-shared.md) directly. The macOS linker handles writable globals and [49 libSystem calls](coffee/ld/tests/mach-imports.md) without the SDK. See the [platform details](GUIDE.md#current-limitations).
 
 ## Evidence you can reproduce
 
@@ -163,9 +163,9 @@ The [CFL2 benchmark](docs/explanation/performance.md#current-toolchain) packs 25
 exports into **56,787 bytes**. Median decoding took **1.118 ms** on the
 test machine. A static link can decode just the functions it needs.
 
-The [full Linux x86-64 compiler](docs/reference/profiles.md) is **2,243,280 bytes**.
-The native-only build is **1,897,160 bytes**. Both reproduced themselves byte
-for byte. The seed now builds the first compiler from **173 libraries**
+The [full Linux x86-64 compiler](docs/reference/profiles.md) is **2,278,896 bytes**.
+The native-only build is **1,931,176 bytes**. Both reproduced themselves byte
+for byte. The seed now builds the first compiler from **175 libraries**
 and one manifest. Use `coffee/driver/tools/build-from-seed.sh DIR --modules-only` for local compiler edits. An earlier [source-free link](docs/architecture/modular-bootstrap.md)
 also ran on AArch64 and RV64 under QEMU.
 

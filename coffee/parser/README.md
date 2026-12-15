@@ -84,14 +84,31 @@ full shape. See [nested containers](../../library/std/tests/test_async_container
 and [classes without hooks](../../library/std/tests/test_async_plain_frame.cf).
 For [generic instances](../../library/std/tests/test_async_generic_owner.cf),
 the parser checks every actual argument and the template's other fields.
-A [resumable reference](../../library/std/tests/test_async_places.cf)
-can refer to a saved owner, a fixed field path, or an earlier reference.
-The planner propagates demand back to the owner before choosing slots.
-It keeps live references through request evaluation and rebuilds them
-after restoring owners. Only side-effect-free paths can be replayed.
-[Negative cases](../ir/tests/test_async_places.cf) cover overlapping
-loans, moves, calls and indices. Classes with borrowed fields, raw
-`buf`, `object`, inheritance and cycles are rejected.
+Classes with borrowed fields, raw `buf`, `object`, inheritance and cycles
+are rejected.
+
+For a [resumable reference](../../library/std/tests/test_async_places.cf),
+the planner follows aliases and reborrows back to a saved owner before
+choosing slots. It keeps loans live through request evaluation and
+rebuilds references in declaration order after restoring owners.
+[Overlap and move checks](../ir/tests/test_async_places.cf) still apply.
+
+For [indexed borrows](tests/test_async_index.cf), `capture_indices` wraps
+each nonliteral index in place, preserving evaluation order and the
+container loan. Each captured integer uses one `save_int`/`load_int`
+slot. Literal indices are copied directly. Resume rebuilds only live
+[element references](../../library/std/tests/test_async_index.cf) using
+the original indices, even if an index variable has changed.
+
+For a [call returning a reference](../../library/std/tests/test_async_projection.cf),
+`coroutine_projection` keeps the call at the binding and builds a separate
+path for resume. It needs an earlier, unambiguous direct function or
+method with an explicit reference result and a named local owner as the
+first argument or receiver. Only assignments and expression statements
+may precede the final return. The root parameter must stay bound.
+The return must identify that parameter or a fixed field path from it.
+For example, `&p.lookup().n` can resume as `&p.item.n` if `lookup` returns
+`&self.item`. Branching returns and `&p.lookup()[i]` are unsupported.
 
 A direct constructor, an earlier non-generic, non-throwing factory with
 an explicit result, or a [value match](../../library/std/tests/test_async_match_value.cf)
@@ -141,8 +158,9 @@ fresh array literal. Its private backing field is `[T; N]`,
 where `N` is the number of elements. An explicit `[T; N]` with a literal
 extent keeps the declared field type so a length or element mismatch still
 fails during type checking. Fixed-array rules apply to that field,
-including the restriction on replacing resource elements. A borrowed
-slice, subrange or reference cannot cross the suspension.
+including the restriction on replacing resource elements. A reference
+to an element can cross a wait. A slice, subrange or reference to the
+whole standalone container cannot.
 
 The parser puts the backing storage in a private class and rewrites uses
 to access its field. This costs one class allocation per live declaration.

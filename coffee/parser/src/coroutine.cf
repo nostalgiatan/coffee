@@ -783,13 +783,196 @@ def coroutine_temporary(a: &Ast, expr: int) -> bool:
         return a.pc[expr] == int(Tk.KwTake) or a.pc[expr] == int(Tk.KwClone)
     return k == int(Nk.Call) or k == int(Nk.StructLit) or k == int(Nk.Array) or k == int(Nk.Binary) or k == int(Nk.FStr) or k == int(Nk.Match)
 
-# Clone a validated unary/member path without sharing mutable AST nodes.
+# A call can have effects. Keep it at its original evaluation point. A
+# projection is a separate, purely structural expression used on resume.
+# Require a visible, unambiguous implementation and a single return path
+# from the first parameter or receiver. Never infer a field from its type.
+def coroutine_projection_fn(a: &Ast, call: int, owner: int, start: int, limit: int) -> int:
+    let target = a.pa[call]
+    if a.kind[target] == int(Nk.Name):
+        let name = a.tok[target]
+        for i in start..limit:
+            if (a.kind[i] == int(Nk.Fn) or a.kind[i] == int(Nk.Let) or a.kind[i] == int(Nk.For)) and a.pa[i] >= 0 and coroutine_same(a, a.pa[i], name):
+                return -1
+        return coroutine_call_decl(a, call, name)
+    if a.kind[target] != int(Nk.Member) or a.pb[call] >= 0 or a.pd[call] >= 0:
+        return -1
+    let init = a.pc[owner]
+    let name = -1
+    if a.pb[owner] >= 0:
+        name = a.tok[a.pb[owner]]
+    elif init >= 0 and (a.kind[init] == int(Nk.StructLit) or a.kind[init] == int(Nk.Call)):
+        let base = a.pa[init]
+        if base < 0 or a.kind[base] != int(Nk.Name):
+            return -1
+        name = a.tok[base]
+        if a.kind[init] == int(Nk.Call):
+            let maker = coroutine_call_decl(a, init, name)
+            if maker >= 0 and a.kind[maker] == int(Nk.Fn):
+                if a.pb[maker] < 0:
+                    return -1
+                name = a.tok[a.pb[maker]]
+    if name < 0:
+        return -1
+    let cls = a.child[a.root]
+    while cls >= 0:
+        if a.kind[cls] == int(Nk.Class) and a.pa[cls] >= 0 and coroutine_same(a, a.pa[cls], name):
+            let method = a.child[cls]
+            while method >= 0:
+                if a.kind[method] == int(Nk.Fn) and a.pa[method] >= 0 and coroutine_same(a, a.pa[method], a.tok[target]):
+                    return method
+                method = a.next[method]
+            return -1
+        cls = a.next[cls]
+    return -1
+
+# Return a fixed member suffix rooted in the original parameter. Earlier
+# statements may update the owner or perform I/O, but cannot change the
+# binding or introduce a second exit returning a different reference.
+def coroutine_return_place(a: &Ast, f: int, method: bool) -> int:
+    if f < 0 or a.kind[f] != int(Nk.Fn) or a.pd[f] != 0 or a.pb[f] < 0 or a.pc[f] < 0:
+        return -1
+    let ty = a.tok[a.pb[f]]
+    if a.toks.kind[ty] != int(Tk.Amp):
+        return -1
+    let p = a.child[f]
+    if p < 0 or (method and a.kind[p] != int(Nk.SelfParam)) or (not method and a.kind[p] != int(Nk.Param)):
+        return -1
+    let name = a.tok[p]
+    let param = a.next[p]
+    while param >= 0:
+        if a.kind[param] != int(Nk.Param) or coroutine_same(a, a.tok[param], name):
+            return -1
+        param = a.next[param]
+    let n = a.child[a.pc[f]]
+    while n >= 0 and a.next[n] >= 0:
+        let k = a.kind[n]
+        if k != int(Nk.Assign) and k != int(Nk.ExprStmt):
+            return -1
+        if k == int(Nk.Assign) and a.pa[n] >= 0 and a.kind[a.pa[n]] == int(Nk.Name) and coroutine_same(a, a.tok[a.pa[n]], name):
+            return -1
+        n = a.next[n]
+    if n < 0 or a.kind[n] != int(Nk.Return) or a.pa[n] < 0:
+        return -1
+    let path = a.pa[n]
+    if a.kind[path] == int(Nk.Unary) and a.pc[path] == int(Tk.Amp):
+        path = a.pa[path]
+    elif a.kind[path] != int(Nk.Name):
+        return -1
+    let base = path
+    while base >= 0 and a.kind[base] == int(Nk.Member):
+        base = a.pa[base]
+    if base < 0 or a.kind[base] != int(Nk.Name) or not coroutine_same(a, a.tok[base], name):
+        return -1
+    return path
+
+def coroutine_suffix(a: &mut Ast, path: int, base: int) -> int:
+    let head = -1
+    let last = -1
+    while a.kind[path] == int(Nk.Member):
+        let step = a.fin(a.add(int(Nk.Member), a.tok[path]))
+        if last < 0:
+            head = step
+        else:
+            a.pa[last] = step
+        last = step
+        path = a.pa[path]
+    if last < 0:
+        return base
+    a.pa[last] = base
+    return head
+
+def coroutine_projection(a: &mut Ast, names: &SegmentNames, decl: int, start: int, limit: int) -> int:
+    let expr = a.pc[decl]
+    if expr < 0:
+        return 0
+    let call = expr
+    if a.kind[expr] == int(Nk.Unary) and a.pc[expr] == int(Tk.Amp):
+        call = a.pa[expr]
+        if call < 0 or a.kind[call] != int(Nk.Member):
+            return 0
+        while call >= 0 and a.kind[call] == int(Nk.Member):
+            call = a.pa[call]
+    if call < 0 or a.kind[call] != int(Nk.Call) or a.pa[call] < 0:
+        return 0
+    let target = a.pa[call]
+    let method = a.kind[target] == int(Nk.Member)
+    let root = -1
+    if method:
+        root = a.pa[target]
+    elif a.kind[target] == int(Nk.Name):
+        root = a.child[call]
+        if root >= 0 and a.kind[root] == int(Nk.Unary) and a.pc[root] == int(Tk.Amp):
+            root = a.pa[root]
+    if root < 0 or a.kind[root] != int(Nk.Name):
+        return 0
+    let parent = names.states[names.slot(a, a.tok[root])]
+    if parent < start or parent >= decl or a.kind[parent] != int(Nk.Let) or coroutine_storage(a, parent) != 4:
+        return 0
+    let f = coroutine_projection_fn(a, call, parent, start, limit)
+    let path = coroutine_return_place(a, f, method)
+    if path < 0:
+        return 0
+    let place = coroutine_suffix(a, path, root)
+    let mode = 0
+    if a.toks.kind[a.tok[a.pb[f]] + 1] == int(Tk.KwMut):
+        mode = 1
+    if call != expr:
+        if a.pd[expr] == 1 and mode == 0:
+            return 0
+        mode = a.pd[expr]
+        place = coroutine_suffix(a, a.pa[expr], place)
+    let result = a.add(int(Nk.Unary), a.tok[expr])
+    a.pc[result] = int(Tk.Amp)
+    a.pd[result] = mode
+    a.pa[result] = place
+    return a.fin(result)
+
+# One private nested function per coroutine that needs a dynamic index.
+# $capture writes its integer argument into a private local and returns it.
+# Keep the call *inside* the subscript. Hoisting the expression to a let
+# would bypass the read loan on the container and reorder nested checks.
+def coroutine_capture(a: &mut Ast, origin: int) -> int:
+    let fn = a.add(int(Nk.Fn), origin)
+    a.pa[fn] = coroutine_token(a, origin, int(Tk.Ident), "$capture")
+    a.pd[fn] = 0
+    let q = coroutine_token(a, origin, int(Tk.KwInt), "int")
+    let ty = a.add(int(Nk.TypeRef), q)
+    a.end[ty] = q + 1
+    a.pb[fn] = ty
+    let slot = coroutine_token(a, origin, int(Tk.Ident), "$slot")
+    let value = coroutine_token(a, origin, int(Tk.Ident), "$value")
+    let out = a.add(int(Nk.Param), slot)
+    a.pd[out] = 1
+    a.pa[out] = coroutine_copy_type(a, ty)
+    a.child[fn] = a.fin(out)
+    let arg = a.add(int(Nk.Param), value)
+    a.pa[arg] = coroutine_copy_type(a, ty)
+    a.next[out] = a.fin(arg)
+    let body = a.add(int(Nk.Block), origin)
+    let set = a.add(int(Nk.Assign), origin)
+    a.pa[set] = a.fin(a.add(int(Nk.Name), slot))
+    a.pb[set] = a.fin(a.add(int(Nk.Name), value))
+    a.child[body] = a.fin(set)
+    let ret = a.add(int(Nk.Return), origin)
+    a.pa[ret] = a.fin(a.add(int(Nk.Name), value))
+    a.next[set] = a.fin(ret)
+    a.pc[fn] = a.fin(body)
+    return a.fin(fn)
+
+# Clone a validated path. A dynamic subscript is now $capture(&mut key, expr).
+# Only its private key is part of the resume path.
 def coroutine_copy_path(a: &mut Ast, path: int) -> int:
     let head = a.add(a.kind[path], a.tok[path])
     let part = head
     while a.kind[path] != int(Nk.Name):
         a.pc[part] = a.pc[path]
         a.pd[part] = a.pd[path]
+        if a.kind[path] == int(Nk.Index):
+            let key = a.pb[path]
+            if a.kind[key] == int(Nk.Call):
+                key = a.pa[a.child[key]]
+            a.pb[part] = a.fin(a.add(a.kind[key], a.tok[key]))
         a.fin(part)
         path = a.pa[path]
         let next = a.add(a.kind[path], a.tok[path])
@@ -797,6 +980,22 @@ def coroutine_copy_path(a: &mut Ast, path: int) -> int:
         part = next
     a.fin(part)
     return head
+
+# The first node after a resumable control is the end of its last
+# original suite. The next statement id may come *after* its operands
+# (assignments and expression statements) or the binding of a with.
+def coroutine_control_end(a: &Ast, n: int) -> int:
+    while a.kind[n] == int(Nk.If) and a.pc[n] >= 0:
+        n = a.pc[n]
+    if a.kind[n] == int(Nk.Block):
+        return a.pd[n]
+    if a.kind[n] == int(Nk.For):
+        return a.pd[a.pc[n]]
+    if a.kind[n] == int(Nk.Match):
+        n = a.child[n]
+        while a.next[n] >= 0:
+            n = a.next[n]
+    return a.pd[a.pb[n]]
 
 # Suspension ids are one-based in source order. Each branch and loop
 # contains a contiguous interval of them. On re-entry, skip completed
@@ -810,11 +1009,13 @@ class Coroutine:
     waits: buf<int>
     uses: buf<int>
     needed: buf<int>
+    recipes: buf<int>
     # A shared place, the original mutable borrow, or -1 on failure.
     invalid: buf<bool>
     saved: buf<int>
     owners: SegmentNames
     boxes: int
+    capture: int
     count: int
     work: int
 
@@ -1048,13 +1249,23 @@ class Coroutine:
         a.pb[decl] = ty
         return True
 
-    # A recipe is a reference copy or a borrow of a fixed member path.
-    # Return the name or *name below the path. No calls, casts or indices
-    # can be evaluated again, including the private box_buffer projection.
+    def recipe(self, a: &Ast, decl: int) -> int:
+        let path = self.recipes[decl - self.offset]
+        if path != 0:
+            return path
+        return a.pc[decl]
+
+    def storage(self, a: &Ast, decl: int) -> int:
+        if self.recipes[decl - self.offset] != 0:
+            return 0
+        return coroutine_storage(a, decl)
+
+    # Only member and element projections may separate the borrow from
+    # its root. Calls inside indices are captured, never calls on the path.
     def view_base(self, a: &Ast, decl: int) -> int:
         if a.kind[decl] != int(Nk.Let) or a.pd[decl] == 2:
             return -1
-        let expr = a.pc[decl]
+        let expr = self.recipe(a, decl)
         if expr < 0:
             return -1
         let ty = a.pb[decl]
@@ -1069,7 +1280,18 @@ class Coroutine:
         if a.kind[expr] != int(Nk.Unary) or a.pc[expr] != int(Tk.Amp):
             return -1
         let base = a.pa[expr]
-        while base >= 0 and a.kind[base] == int(Nk.Member):
+        let indexed = False
+        while base >= 0 and (a.kind[base] == int(Nk.Member) or a.kind[base] == int(Nk.Index)):
+            if a.kind[base] == int(Nk.Index):
+                if a.pb[base] < 0 or a.kind[a.pb[base]] == int(Nk.Range):
+                    return -1
+                indexed = True
+            elif a.pa[base] >= self.offset + len(self.uses) and self.recipes[decl - self.offset] == 0:
+                # box_buffer replaced the original name with box.$data.
+                # Only an element, never the whole backing slot, can escape.
+                if not indexed or not a.is_word(a.tok[base], "$data"):
+                    return -1
+                return a.pa[base]
             base = a.pa[base]
         if base < 0:
             return -1
@@ -1079,6 +1301,45 @@ class Coroutine:
         if name < 0 or name >= self.offset + len(self.uses) or a.kind[name] != int(Nk.Name):
             return -1
         return base
+
+    # Reserve one integer slot per dynamic subscript. Initializing the
+    # private locals is inert. Their writes keep the source evaluation
+    # order, even for a[i()][j()] and calls that can raise.
+    def capture_indices(mut self, a: &mut Ast, decl: int) -> bool:
+        let path = self.recipe(a, decl)
+        let indexed = False
+        while a.kind[path] != int(Nk.Name):
+            if a.kind[path] == int(Nk.Index):
+                indexed = True
+                let expr = a.pb[path]
+                if a.kind[expr] != int(Nk.Int):
+                    let origin = a.tok[expr]
+                    if self.capture < 0:
+                        self.capture = coroutine_capture(a, origin)
+                    let id = a.source_id(path)
+                    let key = coroutine_token(a, origin, int(Tk.Ident), &f"$index{id}")
+                    self.saved[self.count] = -key
+                    self.count += 1
+                    let call = a.add(int(Nk.Call), origin)
+                    a.pa[call] = a.fin(a.add(int(Nk.Name), a.pa[self.capture]))
+                    # The address scan uses the operator's source offset.
+                    # Keep the original ampersand, not the virtual key.
+                    let arg = a.add(int(Nk.Unary), a.tok[a.pc[decl]])
+                    a.pc[arg] = int(Tk.Amp)
+                    a.pd[arg] = 1
+                    a.pa[arg] = a.fin(a.add(int(Nk.Name), key))
+                    a.child[call] = a.fin(arg)
+                    # expect_index admits all integer widths, including
+                    # u64. Require an integer before converting its bits.
+                    let bits = coroutine_binary(a, expr, int(Tk.Pipe), coroutine_index(a, 0))
+                    a.pd[bits] = origin
+                    let cast = a.add(int(Nk.Cast), origin)
+                    a.pa[cast] = bits
+                    a.pb[cast] = coroutine_copy_type(a, a.pb[self.capture])
+                    a.next[arg] = a.fin(cast)
+                    a.pb[path] = a.fin(call)
+            path = a.pa[path]
+        return indexed
 
     def view_source(self, a: &Ast, base: int) -> int:
         if a.kind[base] == int(Nk.Unary):
@@ -1092,12 +1353,12 @@ class Coroutine:
         if base < 0:
             return False
         let source = self.view_source(a, base)
-        let expr = a.pc[decl]
+        let expr = self.recipe(a, decl)
         let parent = -1
         if base != expr and a.kind[base] == int(Nk.Name):
             for i in 0..self.count:
                 let saved = self.saved[i]
-                if saved >= 0 and coroutine_same(a, a.pa[saved], source) and coroutine_storage(a, saved) == 4:
+                if saved >= 0 and coroutine_same(a, a.pa[saved], source) and self.storage(a, saved) == 4:
                     parent = saved
         if a.pa[expr] != base or a.kind[base] == int(Nk.Unary):
             for i in views..len(self.saved):
@@ -1195,6 +1456,9 @@ class Coroutine:
             i -= 1
             if a.kind[i] != int(Nk.Let) or names.states[names.slot(a, a.pa[i])] != i:
                 continue
+            if self.uses[i - self.offset] > 0 or self.needed[i - self.offset] > 0:
+                let recipe = coroutine_projection(a, &names, i, self.offset, self.offset + len(self.uses))
+                self.recipes[i - self.offset] = recipe
             let base = self.view_base(a, i)
             if base < 0:
                 continue
@@ -1202,7 +1466,7 @@ class Coroutine:
             let parent = names.states[names.slot(a, source)]
             if parent < self.offset or parent >= i or a.kind[parent] != int(Nk.Let):
                 continue
-            if coroutine_storage(a, parent) == 4:
+            if self.storage(a, parent) == 4:
                 if base == a.pc[i] or a.kind[base] != int(Nk.Name):
                     continue
             elif self.view_base(a, parent) < 0 or (base == a.pa[a.pc[i]] and a.kind[base] == int(Nk.Name)):
@@ -1245,14 +1509,14 @@ class Coroutine:
 
     def spill(self, a: &mut Ast, slot: int, restore: bool) -> int:
         let original = self.saved[slot]
-        # Negative entries denote synthetic integer bindings of a range.
+        # Negative entries denote range counters and captured indices.
         let name = -original
         let origin = a.pos
         let storage = 1
         if original >= 0:
             name = a.pa[original]
             origin = a.tok[original]
-            storage = coroutine_storage(a, original)
+            storage = self.storage(a, original)
         # A view is a lowering recipe only. On the outgoing path
         # its final read keeps the loan live through request evaluation.
         # On re-entry the owner has already been restored and type checked.
@@ -1268,7 +1532,7 @@ class Coroutine:
             # Owners and then views are restored in declaration order.
             # Copy only the validated path, preserving loan identity for
             # aliases and the original mutability for each reborrow.
-            a.pc[decl] = coroutine_copy_path(a, a.pc[original])
+            a.pc[decl] = coroutine_copy_path(a, self.recipe(a, original))
             return a.fin(decl)
         let arg = coroutine_index(a, slot)
         if restore:
@@ -1497,17 +1761,43 @@ class Coroutine:
     def suite(mut self, a: &mut Ast, block: int) -> void:
         self.segments(a, block, -1)
 
+    # Later resumes can skip an entire segment. Replaying a dead index
+    # there could trap if the buffer was shortened after the loan ended.
+    # Bind indexed views and subsequent aliases inside the selected guard.
+    def replay(mut self, a: &mut Ast, block: int, tail: int, views: int, stop: int, start: int) -> int:
+        for i in 0..stop - views:
+            let slot = stop - i - 1
+            let at = self.saved[slot] - self.offset
+            if self.uses[at] >= start or self.needed[at] >= start:
+                # Charge for the full path on repeated restores. A long
+                # member chain and many waits must not multiply unchecked.
+                let before = a.count
+                tail = coroutine_append(a, block, tail, self.spill(a, slot, True))
+                self.work += a.count - before
+                if self.work > 65536:
+                    a.record(a.tok[self.saved[slot]], int(Ec.TooDeep))
+                    return tail
+            else:
+                # Later nested controls must not synthesize a final read
+                # of a binding that has gone out of scope.
+                self.uses[at] = -1
+        return tail
+
     def segments(mut self, a: &mut Ast, block: int, region: int) -> void:
         self.index(a, block)
         let base = self.count
         # Frame slots grow from the front. Replay-only declarations grow
         # from the back, so even a later range or owner gets a dense slot.
-        # The unused gap contains zeros or negative range temporaries.
+        # The unused gap contains zeros. Synthetic integer slots are negative.
         # Each entry accounts for a distinct original node in this buffer.
         let outer = len(self.saved)
         while outer > base and self.saved[outer - 1] > 0:
             outer -= 1
         let views = outer
+        # [views, deferred) needs guarded replay, including any aliases
+        # declared after the first index. Earlier views keep their scope.
+        let deferred = -1
+        let start = block
         let n = a.child[block]
         a.child[block] = -1
         let tail = -1
@@ -1518,6 +1808,8 @@ class Coroutine:
                 last = n
                 n = a.next[n]
             if n < 0:
+                if deferred >= 0:
+                    tail = self.replay(a, block, tail, views, deferred, start)
                 coroutine_append(a, block, tail, head)
                 break
             let direct = a.kind[n] == int(Nk.Await)
@@ -1542,13 +1834,15 @@ class Coroutine:
                 if a.kind[st] == int(Nk.Fn) and self.uses[st - self.offset] >= boundary:
                     a.record(a.tok[st], int(Ec.AsyncLocal))
                 if a.kind[st] == int(Nk.Let) and (self.uses[st - self.offset] >= boundary or self.needed[st - self.offset] >= boundary):
-                    let storage = coroutine_storage(a, st)
+                    let storage = self.storage(a, st)
                     if storage == 4 and not self.owner(a, st, block):
                         storage = 0
                     if a.pd[st] == 2 and storage != 4:
                         a.record(a.tok[st], int(Ec.AwaitPosition))
                     elif storage == 0:
                         if self.reborrow(a, st, views):
+                            if self.capture_indices(a, st) and deferred < 0:
+                                deferred = views
                             views -= 1
                             self.saved[views] = st
                         else:
@@ -1569,11 +1863,26 @@ class Coroutine:
             a.pos = a.tok[n]
             if last >= 0 or direct:
                 let seg = a.add(int(Nk.Block), a.tok[head])
+                let prefix = -1
+                if deferred > prior:
+                    prefix = self.replay(a, seg, prefix, prior, deferred, start)
+                    if self.work > 65536:
+                        return
+                for i in first..self.count:
+                    if self.saved[i] < 0:
+                        let key = a.add(int(Nk.Let), a.pos)
+                        a.pa[key] = -self.saved[i]
+                        a.pc[key] = coroutine_index(a, 0)
+                        prefix = coroutine_append(a, seg, prefix, a.fin(key))
                 if last >= 0:
-                    a.child[seg] = head
+                    coroutine_append(a, seg, prefix, head)
                     a.next[last] = -1
+                else:
+                    last = prefix
                 let save_from = first
                 let read_until = prior
+                if deferred > prior:
+                    read_until = deferred
                 if direct:
                     # Evaluate the wait before spilling: it may mutate a local.
                     let request = a.pa[n]
@@ -1593,7 +1902,7 @@ class Coroutine:
                 # New declarations live inside the guard. Move them through
                 # frame slots to re-establish bindings outside that scope.
                 for i in save_from..self.count:
-                    if i < base or self.uses[self.saved[i] - self.offset] >= boundary:
+                    if i < base or self.saved[i] < 0 or self.uses[self.saved[i] - self.offset] >= boundary:
                         last = coroutine_append(a, seg, last, self.spill(a, i, False))
                 if direct:
                     let ret = a.add(int(Nk.Return), a.pos)
@@ -1608,9 +1917,13 @@ class Coroutine:
                     tail = coroutine_append(a, block, tail, self.guard(a, int(Tk.EqEq), 0, a.fin(seg)))
                 for i in first..self.count:
                     tail = coroutine_append(a, block, tail, self.spill(a, i, True))
-                for i in 0..prior - views:
+                let fixed = views
+                if deferred > fixed:
+                    fixed = deferred
+                for i in 0..prior - fixed:
                     tail = coroutine_append(a, block, tail, self.spill(a, prior - i - 1, True))
             if direct:
+                start = boundary
                 let reset = a.add(int(Nk.Assign), a.pos)
                 a.pa[reset] = a.fin(a.add(int(Nk.Name), self.cursor))
                 a.pb[reset] = coroutine_index(a, 0)
@@ -1623,6 +1936,13 @@ class Coroutine:
                 if state != self.bound(a, block):
                     dest = a.add(int(Nk.Block), a.pos)
                     prev = -1
+                if deferred >= 0:
+                    prev = self.replay(a, dest, prev, views, deferred, boundary)
+                    if self.work > 65536:
+                        return
+                    start = coroutine_control_end(a, n)
+                    if dest == block:
+                        deferred = -1
                 a.next[n] = -1
                 if a.kind[n] == int(Nk.Match):
                     prev = self.match_arms(a, n, dest, prev)
@@ -1644,6 +1964,11 @@ class Coroutine:
                 if dest == block:
                     tail = prev
                 else:
+                    # A loan used after this control also covers the
+                    # fallthrough path that did not suspend.
+                    for i in views..deferred:
+                        if self.uses[self.saved[i] - self.offset] >= start:
+                            prev = coroutine_append(a, dest, prev, self.spill(a, i, False))
                     tail = coroutine_append(a, block, tail, self.guard(a, int(Tk.Le), state, a.fin(dest)))
             n = after
         for i in views..outer:
@@ -1695,7 +2020,7 @@ def parse_async(a: &mut Ast) -> int:
     for i in 1..len(waits):
         waits[i] += waits[i - 1]
     let cursor = coroutine_token(a, start, int(Tk.Ident), "$resume")
-    let plan = Coroutine(frame=frame, cursor=cursor, first=start, offset=body, waits=take waits, uses=new_buf(int, count), needed=new_buf(int, count), invalid=new_buf(bool, count), saved=new_buf(int, count), owners=segment_names(0), boxes=-1, count=0, work=0)
+    let plan = Coroutine(frame=frame, cursor=cursor, first=start, offset=body, waits=take waits, uses=new_buf(int, count), needed=new_buf(int, count), recipes=new_buf(int, count), invalid=new_buf(bool, count), saved=new_buf(int, count), owners=segment_names(0), boxes=-1, capture=-1, count=0, work=0)
     if plan.bound(a, body) == 0:
         plan.index(a, body)
     else:
@@ -1727,4 +2052,7 @@ def parse_async(a: &mut Ast) -> int:
         a.child[body] = box
     a.next[init] = a.child[body]
     a.child[body] = a.fin(init)
+    if plan.capture >= 0:
+        a.next[plan.capture] = a.child[body]
+        a.child[body] = plan.capture
     return a.fin(fn)

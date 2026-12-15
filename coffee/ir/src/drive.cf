@@ -293,36 +293,27 @@ def front_ok(a: &Ast, sc: &Checker, ty: &Typer, fl: &Flow, t: &Tys, g: &Syms) ->
 
 # Mask-based selection for standalone callers. Keep this walk independent
 # of the driver's merged unit index while sharing the projection boundary.
-def lower_masked_unit(p: &mut Prep, t: &Tys, g: &mut Syms, opt: int, only: int, unit: &buf<int>, tag: &str, ext: &buf<int>) -> Lower:
-    let lw = new_lower()
-    lw.opt = opt
-    lw.tag.put(tag)
-    let view = new_unit_types(g, t.n)
-    let globals = new_buf(int, 8)
-    let ng = 0
+def lower_masked_unit(p: &Prep, t: &Tys, g: &Syms, opt: int, only: int, unit: &buf<int>, tag: &str, ext: &buf<int>) -> Lower:
+    let plan = unit_plan()
     let it = p.a.child[p.a.root]
     while it >= 0:
-        if p.a.kind[it] == int(Nk.Let) and p.a.pa[it] >= 0:
-            if ng == len(globals):
-                globals = buf_resize(globals, ng * 2)
-            globals[ng] = it
-            ng += 1
-        it = p.a.next[it]
-    it = p.a.child[p.a.root]
-    while it >= 0 and lw.bad == 0:
         let other = unit[it] != only
         let k = p.a.kind[it]
-        if (not other and k == int(Nk.Let) and p.a.pa[it] >= 0) or (k == int(Nk.Fn) and type_param_count(&p.a, it) == 0 and (not other or ext[it] == 1)):
-            lower_unit_item(&mut lw, &mut view, t, g, &mut p.ty, &p.a, &p.addr, it, -1, other, &globals, ng)
+        if k == int(Nk.Let) and p.a.pa[it] >= 0:
+            plan.globals.push(it)
+            if not other:
+                plan.add(it, -1, False)
+        elif k == int(Nk.Fn) and type_param_count(&p.a, it) == 0 and (not other or ext[it] == 1):
+            plan.add(it, -1, other)
         elif k == int(Nk.Class) and p.a.pd[it] != 1 and type_param_count(&p.a, it) == 0:
-            let row = g.find_in_module(&p.a, p.a.pa[it], p.ty.cur)
             let c = p.a.child[it]
-            while c >= 0 and lw.bad == 0:
+            while c >= 0:
                 if p.a.kind[c] == int(Nk.Fn) and (not other or ext[c] == 1):
-                    lower_unit_item(&mut lw, &mut view, t, g, &mut p.ty, &p.a, &p.addr, c, row, other, &globals, ng)
+                    plan.add(c, it, other)
                 c = p.a.next[c]
         it = p.a.next[it]
-    finish_unit(&mut lw, &mut view, t, g, &mut p.ty, &p.a)
+    let input = import_unit(t, g, &p.ty, &p.a, plan)
+    let lw = lower_imported_unit(&mut input, &p.a, &p.addr, opt, tag)
     if lw.bad > 0:
         if lw.bad_copy:
             report_bad_copy(&p.a, lw.bad_node)

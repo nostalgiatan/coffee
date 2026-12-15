@@ -114,7 +114,7 @@ for cpu in x86_64 aarch64; do
     done
     "$cc" library/std/tests/host/macos_net.cf -I library -j 1 --verify --target="$cpu-macos" --no-cc -o "$out/macos_net-$cpu-macos"
 done
-for test in reactor_timer async_match_value async_container_shapes async_owner_resume async_plain_frame async_generic_owner async_reborrow async_borrow_generic async_places tcp_loopback net_ipv6 tcp_ipv6; do
+for test in reactor_timer async_match_value async_container_shapes async_owner_resume async_plain_frame async_generic_owner async_reborrow async_borrow_generic async_places tcp_loopback net_ipv6 tcp_ipv6 net_ipv6_scope tcp_ipv6_scope udp udp_ipv6 dns dns_host dns_loopback http_dns async_index async_projection; do
     for cpu in x86_64 aarch64; do
         "$cc" "library/std/tests/test_$test.cf" -I library -j 1 --verify --target="$cpu-macos" --no-cc -o "$out/$test-$cpu-macos"
     done

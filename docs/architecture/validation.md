@@ -8,6 +8,48 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Parallel loan checks, suspended references and datagrams · 2026-12-15
+
+The Linux x86-64 compiler is 2,278,896 bytes. Both generations and the
+unpacked seed share SHA-256
+`458e3a55e4e7a2bc1dce5e8d94859975dd396ca21700e4d17d09897c69e70bc6`.
+The native profile reproduced itself at 1,931,176 bytes. The embedded
+object is 2,388,424 bytes. Both committed seeds matched a fresh build.
+
+- The [modular bootstrap](modular-bootstrap.md) reproduced its own bytes
+  and rebuilt the full compiler. The source-free link used 175 libraries
+  and a manifest. The graph contains 173 source units, 157 components and
+  29 batches. Entry edits with 172 imports offline rebuilt one unit and
+  reused 181. Lexer and parser edits and reversions matched clean builds.
+- With `--modules -j 3` a cold compiler build checked 173 declaration
+  ranges and 171 body ranges. Ownership checked 3,146 functions with
+  three workers. Retaining just `.cfti` and `.cftb` at the same paths
+  restored all those ranges, repeated ownership and produced identical
+  bytes. The [loan regression](../../coffee/driver/tools/check-loan-workers.sh)
+  compared whole builds, module builds and split incremental builds at
+  `-j 1` and `-j 3` across a seven-module cycle, edits and reversions.
+  It checked E300, E303, E400 and E401, including origin locations.
+  The session test kept 29 of 30 edits local.
+- [Unit input tests](../../coffee/ir/tests/test_unit_input.cf) released
+  the producer's semantic tables before lowering. The AST and address
+  facts remain live. [Indexed loans](../../library/std/tests/test_async_index.cf)
+  and [call results](../../library/std/tests/test_async_projection.cf)
+  survived repeated suspension and cancellation. The tests check side
+  effects, final values and exactly one cleanup. Both programs also ran
+  with split module inputs.
+- 695 test files passed across 15 packages. The native differential
+  check ran 32 programs twice and checked eight diagnostics. AArch64
+  and RV64 self-compilation passed under QEMU, along with six groups of
+  191 execution cases. The Linux SDK installation and the cross-built
+  Windows x64 toolchain passed their local checks.
+- Linux loopback covered eight HTTP scenarios and [five HTTP-over-DNS
+  scenarios](../../library/std/tools/http_dns_loopback.cf). DNS tests
+  covered default scope `%0`, IPv4-mapped peers, distinct nonzero scopes
+  and timeouts. Ten new standard library programs ran on both AArch64
+  and RV64 Linux under QEMU. They also linked for Intel and ARM64 macOS
+  and x64 and ARM64 Windows. The latter checks are cross-links only.
+  Positive DNS exchanges with a forked responder run on Linux.
+
 ## Local declarations, reborrowing and IPv6 · 2026-12-15
 
 The full Linux x86-64 compiler is 2,243,280 bytes. Two generations and

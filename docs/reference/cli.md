@@ -368,7 +368,11 @@ On a miss, the driver can still reuse earlier work.
    body may carry references, the driver follows the call graph to
    recheck affected functions. Missing or corrupt summaries trigger a
    full check. With `--time`, the driver counts functions checked, reused
-   and analyzed to infer borrow sources.
+   and analyzed to infer borrow sources. On Linux, `-j N` also limits
+   parallel [ownership workers](../../coffee/driver/tools/check-loan-workers.sh).
+   The `loan units` line reports the number of ranges with functions
+   to check, how many rounds ran (including reporting), and the
+   peak number of workers including the parent. A session runs serially.
 4. Object keys determine which files need new machine code. The built-in
    static linker can reuse the executable if the object bytes match.
    If one or more objects change and all layout checks pass, the linker
