@@ -5,14 +5,16 @@
 # program runs inside that directory, so tests that write scratch files do not meet each other
 # and the parent forks at most -j workers, reporting in selection order.
 #
-#     tea test [--cache] [--locked] [-I dir]... [--compiler path] [-j N] [file.cf]...
+#     tea test [--json] [--cache] [--locked] [-I dir]... [--compiler path] [-j N] [file.cf]...
 #
 # Include directories also come from `coffee.toml`: `[build] include` and `[test] include`.
 from std_files import *
 from std.process import Command
+from std.strings import StringBuilder
+from std.io import write_all_fd
 from test_runner import test_execute
 from shared_link import compile_shared
-from libc import fflush, fork, waitpid, _exit, access, read, write of c
+from libc import fflush, fork, waitpid, _exit, access, read of c
 
 class Plan:
     selection: Selection
@@ -38,7 +40,10 @@ def parse_plan(a: &Args) -> Plan:
     let i = 2
     while i < a.n:
         let w = a.get(i)
-        if w.is("--cache"):
+        if w.is("--json"):
+            i += 1
+            continue
+        elif w.is("--cache"):
             p.cache = True
         elif w.is("-I") and i + 1 < a.n:
             p.inc.put_all(&a.get(i + 1))
@@ -282,11 +287,91 @@ def run_all(p: &mut Plan, me: &Txt, fs: &StdFs) -> bool:
             active -= 1
     return ok
 
+# Validate one non-ASCII scalar, including overlong and surrogate checks.
+def test_utf8_width(s: &str, pos: int) -> int:
+    let b = int(s[pos])
+    if b < 0xc2 or b > 0xf4:
+        return 0
+    let width = 2
+    if b >= 0xf0:
+        width = 4
+    elif b >= 0xe0:
+        width = 3
+    if pos + width > len(s):
+        return 0
+    for i in 1..width:
+        if s[pos + i] < 0x80 or s[pos + i] > 0xbf:
+            return 0
+    let next = int(s[pos + 1])
+    if (b == 0xe0 and next < 0xa0) or (b == 0xed and next >= 0xa0):
+        return 0
+    if (b == 0xf0 and next < 0x90) or (b == 0xf4 and next >= 0x90):
+        return 0
+    return width
+
+# Encode raw bytes without replacing control characters before escaping.
+# A bounded log can start in the middle of a UTF-8 sequence.
+def test_quote(value: &str) -> str:
+    let out = StringBuilder.new()
+    let pos = 0
+    out.append_byte('"')
+    while pos < len(value):
+        let b = int(value[pos])
+        pos += 1
+        if b == '"' or b == '\\':
+            out.append_byte('\\')
+            out.append_byte(b)
+        elif b == '\n':
+            out.append("\\n")
+        elif b == '\r':
+            out.append("\\r")
+        elif b == '\t':
+            out.append("\\t")
+        elif b < 32:
+            let digits = "0123456789abcdef"
+            out.append("\\u00")
+            out.append_byte(int(digits[b >> 4]))
+            out.append_byte(int(digits[b & 15]))
+        elif b < 128:
+            out.append_byte(b)
+        else:
+            let width = test_utf8_width(value, pos - 1)
+            if width == 0:
+                out.append("\\ufffd")
+            else:
+                for j in 0..width:
+                    out.append_byte(int(value[pos - 1 + j]))
+                pos += width - 1
+    out.append_byte('"')
+    return out.build()
+
+# One record per selected file. Compile failures have no process exit code.
+def write_test_json(fd: int, file: &Txt, dir: &Txt, st: &Txt, cached: bool) -> bool:
+    let kind = "exit"
+    let code = parse_int(st)
+    let number = f"{code}"
+    let log = "run.log"
+    if st.is("0"):
+        kind = "success"
+    elif st.is("compile"):
+        kind = "compile"
+        number = "null"
+        log = "compile.log"
+    elif st.n <= 0 or code < 1 or code > 255:
+        kind = "missing"
+        number = "null"
+    let hit = "false"
+    if cached:
+        hit = "true"
+    let tail = log_tail(&dep_join(dir, &txt_of(&log)))
+    let line = "{\"file\":" + test_quote(&argument_bytes(file)) + ",\"status\":\"" + kind + "\",\"exit_code\":" + number + ",\"cached\":" + hit + ",\"output\":" + test_quote(&tail) + "}\n"
+    return write_all_fd(fd, &line)
+
 # Show at most 30 lines from the final 16 KiB, even for a runaway test.
-def log_tail(log: &Txt) -> void:
+def log_tail(log: &Txt) -> str:
     let file = StdFd(fd=open_readable(log))
     if file.fd < 0:
-        return
+        return ""
     let seek = 62
     if host_machine() == 62:
         seek = 8
@@ -295,7 +380,7 @@ def log_tail(log: &Txt) -> void:
     if size > 16384:
         offset = size - 16384
     if size <= 0 or syscall(seek, file.fd, offset, 0) < 0:
-        return
+        return ""
     let data = new_buf(u8, 16384)
     let n = read(file.fd, buf_ptr(data), len(data))
     let start = n
@@ -306,11 +391,15 @@ def log_tail(log: &Txt) -> void:
             if lines == 30:
                 break
         start -= 1
-    if n > start:
-        write(1, (int(buf_ptr(data)) + start) as object, n - start)
+    if n <= start:
+        return ""
+    let tail = str_alloc(n - start)
+    for i in start..n:
+        str_put(tail, i - start, int(data[i]))
+    return tail
 
 # Prints the line of each test and, for a failure, the end of its log. Returns the failures.
-def report(p: &Plan) -> int:
+def report(p: &Plan, json_fd: int) -> int:
     let passed = 0
     let failed = 0
     let s = 0
@@ -324,8 +413,15 @@ def report(p: &Plan) -> int:
         let sp = copy_txt(&d)
         sp.put("/status")
         let st = read_file(&sp)
+        let cached = st.is("0") and p.cache and matches_record(&dep_join(&d, &txt_of("result.cache.hit")), &txt_of("1"))
+        if json_fd >= 0:
+            if not write_test_json(json_fd, &f, &d, &st, cached):
+                return 1
+            if not st.is("0"):
+                failed += 1
+            continue
         if st.is("0"):
-            if p.cache and matches_record(&dep_join(&d, &txt_of("result.cache.hit")), &txt_of("1")):
+            if cached:
                 say(f"    {txt_str(&f)} ... ok (cached)\n")
             else:
                 say(f"    {txt_str(&f)} ... ok\n")
@@ -343,7 +439,9 @@ def report(p: &Plan) -> int:
             say(f"    {txt_str(&f)} ... FAILED (exit {txt_str(&st)})\n")
             log.put("/run.log")
         fflush(0)
-        log_tail(&log)
+        say(log_tail(&log))
+    if json_fd >= 0:
+        return failed
     if failed == 0:
         say(f"\ntest result: ok. {passed} passed; 0 failed\n")
     else:
@@ -351,7 +449,7 @@ def report(p: &Plan) -> int:
     fflush(0)
     return failed
 
-def test_project(p: &mut Plan, me: &Txt, fs: &StdFs) -> int raises Error:
+def test_project(p: &mut Plan, me: &Txt, fs: &StdFs, json_fd: int) -> int raises Error:
     let pr = selected_project(True, p.mode, &mut p.selection)
     if pr.bad:
         return 1
@@ -369,11 +467,35 @@ def test_project(p: &mut Plan, me: &Txt, fs: &StdFs) -> int raises Error:
     if not run_all(p, me, fs):
         say("tea: failed to dispatch tests\n")
         return 1
-    if report(p) > 0:
+    if report(p, json_fd) > 0:
         return 1
     return 0
 
+# Reserve stdout before parsing so option, project and worker diagnostics
+# stay on stderr. Skip option values which may literally be "--json".
+def test_json_requested(a: &Args) -> bool:
+    let i = 2
+    while i < a.n:
+        let w = a.get(i)
+        if w.is("--json"):
+            return True
+        if w.is("-I") or w.is("-j") or w.is("--compiler") or w.is("--features") or w.is("--target"):
+            i += 1
+        i += 1
+    return False
+
 def run_test(a: &Args) -> int:
+    let output = StdFd(fd=-1)
+    if test_json_requested(a):
+        let fcntl_nr = 25
+        let dup3 = 24
+        if host_machine() == 62:
+            fcntl_nr = 72
+            dup3 = 292
+        output = StdFd(fd=syscall(fcntl_nr, 1, 1030, 3))
+        if output.fd < 0 or syscall(dup3, 2, 1, 0) != 1:
+            write_all_fd(2, "tea: cannot reserve stdout for test results\n")
+            return 1
     let p = parse_plan(a)
     if p.bad > 0:
         return 2
@@ -381,7 +503,7 @@ def run_test(a: &Args) -> int:
     try:
         let fs = std_fs()
         let lock = lock_tests(&fs, &new_txt())
-        return test_project(&mut p, &me, &fs)
+        return test_project(&mut p, &me, &fs, output.fd)
     except Error as err:
         say(f"tea: {err.note}\n")
         return 1

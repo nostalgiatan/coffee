@@ -1,0 +1,67 @@
+# Run with the rebuilt Tea first on PATH. Exercise the real compiler, workers,
+# and parent report inside this test's own working directory.
+from say import *
+from txt import *
+from files import *
+from cstr import *
+from std.json import json_field_str, json_field_int, json_field_bool
+from std.strings import contains, bytes_equal
+from libc import system, _exit of c
+
+def require(ok: bool, message: &str) -> void:
+    if not ok:
+        say(f"test --json: {message}\n")
+        _exit(1)
+
+def put(name: &str, source: &str) -> void:
+    require(write_complete(&txt_of(name), &txt_of(source)), name)
+
+def check_line(index: int, line: &str) -> void raises Error:
+    let file = json_field_str(line, "file")?
+    let status = json_field_str(line, "status")?
+    let output = json_field_str(line, "output")?
+    let cached = json_field_bool(line, "cached")?
+    require(not cached, "unexpected cache hit")
+    if index == 0:
+        require(file == "pass.cf" and status == "success" and json_field_int(line, "exit_code")? == 0, "pass")
+        require(output == "hello\n", "success output")
+    elif index == 1:
+        require(file == "a\"\\b.cf" and status == "exit" and json_field_int(line, "exit_code")? == 7, "exit")
+        require(bytes_equal(&output, "中\"\\\n\t\r\x01\0�"), "escaped run output")
+    else:
+        require(file == "bad.cf" and status == "compile" and contains(line, "\"exit_code\":null"), "compile")
+        let log = read_file(&txt_of("target/test/bad/compile.log"))
+        require(contains(&output, "bad.cf") and log.is(&output), "compile diagnostics")
+
+def main() -> int:
+    put("pass.cf", "from libc import write of c\ndef main() -> int:\n    write(1, \"hello\\n\" as object, 6)\n    return 0\n")
+    put("a\"\\b.cf", "from libc import write of c\ndef main() -> int:\n    let s = \"中\\\"\\\\\\n\\t\\r\\x01\\0\\xff\"\n    write(2, s as object, len(s))\n    return 7\n")
+    put("bad.cf", "def main() -> int:\n    return no_such_value\n")
+    require(system("tea test -j 1 --json pass.cf 'a\"\\b.cf' bad.cf > results 2> errors") == 256, "mixed exit")
+    require(read_file(&txt_of("errors")).n == 0, "unexpected diagnostics")
+    let data = read_file(&txt_of("results"))
+    let start = 0
+    let count = 0
+    let first = 0
+    for i in 0..data.n:
+        if data.b[i] == 10:
+            try:
+                check_line(count, &span_str(&data, start, i))
+            except Error as err:
+                say(f"invalid JSON: {err.note}\n")
+                return 1
+            count += 1
+            if count == 1:
+                first = i + 1
+            start = i + 1
+    require(start == data.n and count == 3, "exactly three LF-terminated records")
+    require(system("tea test --json -j 1 pass.cf > single") == 0, "success exit")
+    require(read_file(&txt_of("single")).is(&span_str(&data, 0, first)), "single result")
+    require(system("tea test --json -j 1 pass.cf pass.cf > empty 2> errors") == 256, "duplicate")
+    require(read_file(&txt_of("empty")).n == 0 and read_file(&txt_of("errors")).n > 0, "diagnostic stream")
+    require(system("tea test --json -j 1 'bad\tfile.cf' > empty 2> errors") == 512, "invalid path")
+    require(read_file(&txt_of("empty")).n == 0 and read_file(&txt_of("errors")).n > 0, "argument diagnostic stream")
+    require(system("tea test -j 1 pass.cf 'a\"\\b.cf' > plain") == 256, "plain exit")
+    let want = "    pass.cf ... ok\n    a\"\\b.cf ... FAILED (exit 7)\n中\"\\\n\t\r\x01\0\xff\ntest result: FAILED. 1 passed; 1 failed\n"
+    require(read_file(&txt_of("plain")).is(&want), "plain bytes")
+    return 0

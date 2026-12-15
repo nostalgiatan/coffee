@@ -8,6 +8,22 @@ A binary dependency gets its module name from the `.cflib` filename.
 Each case-sensitive name must resolve to a single dependency key across
 the selected graph, even when the exports differ. See [Tea's example](../../coffee/tea/README.md).
 
+## Machine-readable tests
+
+On Linux, run `tea test --json -j 2` or select files explicitly.
+Each selected file produces a single JSON line in report order. Example
+from `coffee/sema` with `tea test --json tests/test_module_identity.cf`.
+
+```json
+{"file":"tests/test_module_identity.cf","status":"success","exit_code":0,"cached":false,"output":""}
+```
+
+`status` is `success`, `exit`, `compile` or `missing`. `exit_code` is
+null for a failed compilation or a missing result. `output` holds the
+escaped tail of the run or compiler log, at most 30 lines from the last
+16 KiB. `cached` reports test reuse. The process still exits nonzero if
+a test fails. Project setup errors can occur before any result is available.
+
 ## Portable libraries
 
 On Linux, [`tea build --lib --shared --locked -j 1`](../../coffee/tea/README.md#build-a-linux-shared-library)
