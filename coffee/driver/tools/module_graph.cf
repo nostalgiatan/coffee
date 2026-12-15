@@ -2,7 +2,7 @@
 from graph_inputs import *
 
 def graph_usage() -> int:
-    say("usage: module-graph ENTRY.cf [-I DIR]... [--features=a,b] [--target=NAME] [-g] [--test] [--incremental DIR|--modules DIR] [--owner NAME=PATH]... [--changed FILE | --changed-owner NAME]... [--owners]\n")
+    say("usage: module-graph ENTRY.cf [-I DIR]... [--features=a,b] [--target=NAME] [-g] [--test] [--incremental DIR|--modules DIR] [--function-units] [--owner NAME=PATH]... [--changed FILE | --changed-owner NAME]... [--owners]\n")
     say("       module-graph --link-modules DIR [--target=NAME] [--align] [--owner NAME=PATH]... [--changed LIBRARY | --changed-owner NAME]... [--owners]\n")
     return 2
 
@@ -19,6 +19,7 @@ class GraphOptions:
     entry: Txt
     cache: Txt
     modular: bool
+    function_units: bool
     distribution: bool
     roots: buf<Txt>
     names: buf<Txt>
@@ -72,6 +73,8 @@ class GraphOptions:
                     self.names[self.rules] = slice(&val, 0, eq)
                     self.rules += 1
                 i += 1
+            elif w.is("--function-units"):
+                self.function_units = True
             elif w.is("--align"):
                 align = True
             elif w.is("--owners"):
@@ -91,6 +94,8 @@ class GraphOptions:
                 return False
             else:
                 self.entry = w
+        if self.function_units and (self.cache.n == 0 or self.distribution or fl.cfg.debug):
+            return False
         fl.platform = fl.cfg.system
         if self.cache.n > 0:
             if fl.cfg.system != os_linux():
@@ -142,10 +147,15 @@ class Inventory:
     totals: buf<int>
     counts: buf<int>
 
-    def collect(mut self, fl: &Flat, opts: &GraphOptions, args: &Args, sizes: &buf<int>) -> bool:
-        for u in 0..fl.nunit:
-            let path = fl.unit_name(u)
-            let name = opts.label(&path, &fl.cwd)
+    def collect(mut self, fl: &Flat, opts: &GraphOptions, args: &Args, units: &buf<GraphUnit>) -> bool:
+        for u in 0..len(*units):
+            let path = copy_txt(&units[u].label)
+            let name = new_txt()
+            if u < fl.nunit:
+                name = opts.label(&path, &fl.cwd)
+            else:
+                # Entry functions inherit even a file-specific owner rule.
+                name = copy_txt(&self.owners[self.owner[0]])
             if not graph_field(&path) or not graph_field(&name):
                 say("error: unsupported path in TSV output\n")
                 return False
@@ -154,7 +164,7 @@ class Inventory:
             self.owners[id] = name
             self.owner[u] = id
             self.counts[id] += 1
-            self.totals[id] += sizes[u]
+            self.totals[id] += units[u].size
         for i in 0..opts.packages.n:
             let name = args.get(opts.packages.b[i])
             let id = self.index.find(&name)
@@ -162,7 +172,7 @@ class Inventory:
                 say(f"error: unknown owner {txt_str(&name)}\n")
                 return False
             self.dirty[id] = 1
-        for u in 0..fl.nunit:
+        for u in 0..len(*units):
             self.changed[u] = self.dirty[self.owner[u]]
         for i in 0..opts.files.n:
             let path = args.get(opts.files.b[i])
@@ -174,18 +184,18 @@ class Inventory:
                 say(f"error: source not in graph: {txt_str(&path)}\n")
                 return False
             self.changed[u] = 1
+            if u == 0:
+                for piece in fl.nunit..len(*units):
+                    self.changed[piece] = 1
             self.dirty[self.owner[u]] = 1
         return True
 
-    def show(self, opts: &GraphOptions, sizes: &buf<int>) -> void:
+    def show(self, opts: &GraphOptions, units: &buf<GraphUnit>) -> void:
         for i in 0..self.index.cnt:
             say(f"owner\t{txt_str(&self.owners[i])}\t{self.counts[i]}\t{self.totals[i]}\n")
         if opts.detail:
             for u in 0..len(self.paths):
-                let obj = txt_of("-")
-                if opts.cache.n > 0 and not opts.distribution:
-                    obj = cache_path(&opts.cache, &object_name(&self.paths[u]), ".o")
-                say(f"unit\t{u}\t{txt_str(&self.paths[u])}\t{txt_str(&self.owners[self.owner[u]])}\t{txt_str(&obj)}\t{sizes[u]}\n")
+                say(f"unit\t{u}\t{txt_str(&self.paths[u])}\t{txt_str(&self.owners[self.owner[u]])}\t{txt_str(&units[u].obj)}\t{units[u].size}\n")
 
     def report(self, g: &DependencyGraph, layer: &str, detail: bool) -> void:
         report_graph(g, &self.paths, &self.changed, "unit", layer, detail)
@@ -196,9 +206,10 @@ def new_inventory(n: int) -> Inventory:
     return Inventory(paths=new_buf(Txt, n), owners=new_buf(Txt, n), index=new_names(), owner=new_buf(int, n), changed=new_buf(int, n), dirty=new_buf(int, n), totals=new_buf(int, n), counts=new_buf(int, n))
 
 def report_native(ld: &Linker, fl: &Flat, tree: &Ast, inv: &Inventory, detail: bool) -> void:
-    let objects = dependency_graph(fl.nunit)
-    let live = dependency_graph(fl.nunit)
-    let code = dependency_graph(fl.nunit)
+    let n = len(inv.paths)
+    let objects = dependency_graph(n)
+    let live = dependency_graph(n)
+    let code = dependency_graph(n)
     symbol_graph(ld, fl, tree, &mut objects, &mut live, &mut code, detail)
     inv.report(&objects, "object", detail)
     inv.report(&live, "live", detail)
@@ -211,7 +222,7 @@ def distribution_graph(fl: &mut Flat, opts: &GraphOptions, args: &Args) -> int:
     if len(units) == 0:
         return 1
     let ld = new_linker()
-    let sizes = new_col()
+    let report = new_buf(GraphUnit, len(units))
     for i in 0..len(units):
         let key = module_path(&units[i].path, &fl.cwd)
         fl.paths.add_bytes(&key)
@@ -219,7 +230,7 @@ def distribution_graph(fl: &mut Flat, opts: &GraphOptions, args: &Args) -> int:
         let obj = units[i].native(&new_txt())
         if obj.n == 0:
             return 1
-        sizes.push(obj.n)
+        report[i] = GraphUnit(label=copy_txt(&units[i].path), obj=txt_of("-"), size=obj.n)
         ld.add_file(&obj, &units[i].path)
         if ld.errs != 0 or ld.nin != fl.nunit:
             return 1
@@ -229,9 +240,9 @@ def distribution_graph(fl: &mut Flat, opts: &GraphOptions, args: &Args) -> int:
         say("error: cannot link module set\n")
         return 1
     let inv = new_inventory(fl.nunit)
-    if not inv.collect(fl, opts, args, &sizes.b):
+    if not inv.collect(fl, opts, args, &report):
         return 1
-    inv.show(opts, &sizes.b)
+    inv.show(opts, &report)
     # An empty program has no source declarations for storage evidence.
     report_native(&ld, fl, &parse_flat(""), &inv, opts.detail)
     return 0
@@ -239,7 +250,7 @@ def distribution_graph(fl: &mut Flat, opts: &GraphOptions, args: &Args) -> int:
 def main() -> int:
     let args = read_args()
     let fl = new_flat()
-    let opts = GraphOptions(entry=new_txt(), cache=new_txt(), modular=False, distribution=False, roots=new_buf(Txt, args.n), names=new_buf(Txt, args.n), rules=0, files=new_col(), packages=new_col(), detail=True)
+    let opts = GraphOptions(entry=new_txt(), cache=new_txt(), modular=False, function_units=False, distribution=False, roots=new_buf(Txt, args.n), names=new_buf(Txt, args.n), rules=0, files=new_col(), packages=new_col(), detail=True)
     if not opts.read(&mut fl, &args):
         return graph_usage()
     if opts.distribution:
@@ -259,17 +270,16 @@ def main() -> int:
     specialize_calls(&mut tree, &mut fl, &mut scope, False)
     if fl.errs != 0:
         return 1
-    let n = fl.nunit
-    let cache = GraphCache(ld=new_linker(), sizes=new_buf(int, n), refs=dependency_graph(n), keys=dependency_graph(n), evidence=new_txt())
+    let cache = GraphCache(ld=new_linker(), units=graph_units(&fl), refs=dependency_graph(0), keys=dependency_graph(0), evidence=new_txt())
     if opts.cache.n > 0:
         hoist_classes(&mut tree)
-        if not cache_graph(&fl, &tree, &opts.cache, opts.modular, &mut cache):
+        if not cache_graph(&fl, &tree, &opts.cache, opts.modular, opts.function_units, &mut cache):
             return 1
-    let inv = new_inventory(n)
-    if not inv.collect(&fl, &opts, &args, &cache.sizes):
+    let inv = new_inventory(len(cache.units))
+    if not inv.collect(&fl, &opts, &args, &cache.units):
         return 1
-    inv.show(&opts, &cache.sizes)
-    let imports = import_graph(&scope, n, opts.detail)
+    inv.show(&opts, &cache.units)
+    let imports = import_graph(&scope, fl.nunit, opts.detail)
     inv.report(&imports, "import", opts.detail)
     if opts.cache.n > 0:
         if opts.detail:

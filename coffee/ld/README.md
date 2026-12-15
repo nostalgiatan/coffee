@@ -56,7 +56,9 @@ layout replay.
 
 [The Mach-O reader](src/mach_link.cf) merges matching Coffee text, literal
 and direct call objects into one relocatable object for the Mac SDK.
-It preserves unresolved symbols. The [final writer](src/mach_exe.cf)
+It preserves unresolved calls and supported zero-offset function addresses
+for a later link. A sibling object can supply the definition before the
+system import check. The [final writer](src/mach_exe.cf)
 accepts one main, read-only literals, writable globals and calls to
 [29 libSystem functions](src/mach_imports.cf). dyld binds the pointer
 slots at startup.
@@ -83,6 +85,10 @@ The [PE linker](src/pe.cf) accepts one or more AMD64 or ARM64 objects generated 
 resolves definitions across files before reachability analysis. It follows references
 from `main`, lays out reachable functions, binds the selected MSVCRT, Kernel32, Shell32, Winsock 2 and
 `cfjit.dll` imports, and emits a PE32+ image with base relocations.
+For a [portable resource](../ir/tests/portable-drop-plan.md), the linker marks
+checked client release functions before selecting the library exports. It
+resolves those calls back to the client after placing the code. Unrelated
+unresolved references in a portable object are rejected.
 The entry stub puts standard streams in binary mode to preserve LF and Ctrl-Z.
 Run `coffee2 program.cf --target=x86_64-windows --no-cc -o program.exe`.
 Use `--target=aarch64-windows` for the ARM64 entry stub, import thunks

@@ -1,0 +1,31 @@
+from own_probe import *
+
+def main() -> int:
+    let types = "class Pair:\n    p: &mut str\n    q: &mut str\nclass Box:\n    inner: Pair\n    other: &mut str\n"
+    let edit = "def edit(x: &mut str) -> void:\n    *x = \"new\"\n"
+    let run = types + edit + "def run(r: &mut str, s: &mut str, t: &mut str) -> int:\n"
+    let start = run + "    let b = Box(inner=Pair(p=r, q=s), other=t)\n"
+    let call = "    edit(&mut *b.inner.p)\n"
+    let m = origins(start + call + "    return len(r)\n", 401)
+    m += origins(start + call + "    return len(s) + len(t)\n", 0)
+    m += origins(start + "    let view: &str = r\n" + call + "    return len(view)\n", 401)
+    m += origins(start + "    let view: &str = r\n    let old = len(view)\n" + call + "    return old + len(b.inner.p)\n", 0)
+    m += origins(start + "    b.inner.p = t\n" + call + "    return len(r)\n", 0)
+    m += origins(start + "    b.inner.p = t\n" + call + "    return len(t)\n", 401)
+    m += origins(start + "    b.inner = Pair(p=s, q=r)\n" + call + "    return len(s)\n", 401)
+    m += origins(start + "    b.inner = Pair(p=s, q=r)\n" + call + "    return len(r)\n", 0)
+    m += origins(start + "    let view = &*s\n" + call + "    return len(view)\n", 0)
+    m += origins(start + "    let view = &*r\n" + call + "    return len(view)\n", 401)
+    m += origins(start + "    b.inner.q = t\n" + call + "    return len(r)\n", 401)
+    let named = run + "    let pair = Pair(p=r, q=s)\n    let b = Box(inner=pair, other=t)\n"
+    m += origins(named + call + "    return len(r)\n", 401)
+    m += origins(named + call + "    return len(s)\n", 0)
+    let deep = "class Outer:\n    box: Box\n" + run + "    let o = Outer(box=Box(inner=Pair(p=r, q=s), other=t))\n    edit(&mut *o.box.inner.q)\n"
+    m += origins(deep + "    return len(s)\n", 401)
+    m += origins(deep + "    return len(r) + len(t)\n", 0)
+    let branch = start + "    if len(t) > 0:\n        b.inner.p = t\n" + call
+    m += origins(branch + "    return len(r)\n", 401)
+    m += origins(branch + "    return len(t)\n", 401)
+    m += origins(branch + "    return len(s)\n", 0)
+    m += origins(start + call + "    b.inner.p = t\n" + call + "    return len(s)\n", 0)
+    return m

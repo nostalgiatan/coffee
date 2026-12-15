@@ -70,6 +70,25 @@ def main() -> int:
     if replay_layout(&plan, 0, 1, -1, &mut next, &mut output):
         return 10
     let off = &l.sc_off.b
+    # The private ELF copy needs a complete source buffer and a valid
+    # metadata boundary. Reject malformed lengths before touching text.
+    for i in 0..4:
+        let bad_obj = sample(3)
+        let bad_plan = copy_txt(&plan)
+        let trial = packed_copy(&exe)
+        if i == 0:
+            bad_obj.b = buf_resize(bad_obj.b, bad_obj.n - 1)
+        elif i == 1:
+            wr32(&mut bad_plan, 4, 63)
+        elif i == 2:
+            wr32(&mut bad_plan, 4, 0xffffffff)
+        else:
+            wr32(&mut bad_obj, 40, 64)
+        if replay_layout(&bad_plan, 0, 1, 0, &mut bad_obj, &mut trial):
+            return 52 + i
+        for j in 0..exe.n:
+            if int(trial.b[j]) != exe.b[j]:
+                return 56 + i
     # Padding after dead text, a live relocation site, RELA addend, symbol size, data
     # discarded by GC, and a section size (without changing file length).
     let offsets = [off[9] + l.sc_size.b[9], off[11] + l.r_off.b[0], off[12] + 16, off[5] + 3 * 24 + 16, off[2] + 264, rd64(&orig, 40) + 11 * 64 + 32]

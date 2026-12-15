@@ -1,6 +1,7 @@
 # Partial link for the little-endian macOS objects emitted by write_macho.
 # Decode into Obj/Asm so the writer owns grouping, relocation indices and
 # final file offsets. Keep unresolved symbols for the native linker.
+from mach_imports import mach_system_function
 from macho import *
 from asm import *
 from asm_a64 import *
@@ -358,21 +359,30 @@ def link_macho_files(paths: &Txt, arm: bool) -> Txt:
         if b.n < 0:
             say(f"macho: cannot read {txt_str(&path)}\n")
             return new_txt()
-        # Like mach_merge_units, defer zero-offset sibling addresses until
-        # mach_finish re-encodes the complete set with strict write_macho.
         if not mach_add_mode(&b, arm, &mut o, &mut a, &mut seen, True):
             say(f"macho: invalid or unsupported object for target: {txt_str(&path)}\n")
             return new_txt()
         flags = flags & rd32(&b, 168)
         path.clear()
-    return mach_finish(&o, &a, arm, flags)
+    # A later unit may have supplied a local definition. Preserve unresolved
+    # calls for a future link, but only retain zero-offset address loads of
+    # known functions that the executable writer can lower through its GOT.
+    for k in 0..a.nrl:
+        let id = a.rl_sym[k]
+        if id == 1 or o.s_def[id - 2] >= 0 or macho_branch(&a, k, arm):
+            continue
+        let name = cstr_at(&o.names, o.s_name[id - 2])
+        if not mach_system_function(&name):
+            say(f"macho: unsupported imported address _{txt_str(&name)}\n")
+            return new_txt()
+    return mach_finish_mode(&o, &a, arm, flags, True)
 
 # A source client can supply in-memory library objects without writing
 # temporary files. Use exactly the same final section and visibility rules.
 def mach_finish(o: &Obj, a: &Asm, arm: bool, flags: int) -> Txt:
     return mach_finish_mode(o, a, arm, flags, False)
 
-# Only the in-memory executable path can retain imported addresses.
+# Closed Coffee objects can retain address loads for a later executable link.
 def mach_finish_mode(o: &Obj, a: &Asm, arm: bool, flags: int, closed_unit: bool) -> Txt:
     let out = write_macho_mode(o, a, arm, closed_unit)
     if out.n == 0:

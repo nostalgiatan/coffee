@@ -17,8 +17,17 @@ def pe_error(msg: &str) -> Txt:
     return new_txt()
 
 def pe_copy(out: &mut Txt, obj: &Txt, pos: int, size: int) -> void:
-    for i in pos..pos + size:
-        out.put_byte(obj.b[i])
+    # The COFF reader has already checked the source range. Grow once
+    # per span at most, without doubling a large incoming section.
+    let end = out.n + size
+    if end > len(out.b):
+        let capacity = len(out.b) * 2
+        if capacity < end:
+            capacity = end
+        out.b = buf_resize(out.b, capacity)
+    for i in 0..size:
+        out.b[out.n + i] = obj.b[pos + i]
+    out.n = end
 
 def pe_symbol(obj: &Txt, pos: int, strings: int) -> Txt:
     let name = new_txt()
@@ -81,7 +90,7 @@ def pe_import(name: &Txt, libraries: int, spelling: &mut Txt) -> int:
     if pe_member("_wopen", name):
         spelling.put_all(name)
         return 0
-    if (libraries & 4) != 0 and pe_member("GetCommandLineW GetFileAttributesW DeleteFileW MoveFileExW CreateDirectoryW RemoveDirectoryW LocalFree WideCharToMultiByte MultiByteToWideChar GetSystemTimeAsFileTime QueryPerformanceCounter QueryPerformanceFrequency GetEnvironmentVariableW SetLastError GetLastError CreateProcessW CloseHandle WaitForSingleObject GetExitCodeProcess", name):
+    if (libraries & 4) != 0 and pe_member("GetCommandLineW GetFileAttributesW GetFileAttributesExW DeleteFileW MoveFileExW CreateDirectoryW RemoveDirectoryW LocalFree WideCharToMultiByte MultiByteToWideChar GetSystemTimeAsFileTime QueryPerformanceCounter QueryPerformanceFrequency GetEnvironmentVariableW SetLastError GetLastError CreateProcessW CloseHandle WaitForSingleObject GetExitCodeProcess", name):
         spelling.put_all(name)
         return 2
     if (libraries & 8) != 0 and name.is("CommandLineToArgvW"):
@@ -309,7 +318,8 @@ def pe_image(code: &Txt, ro: &Txt, data: &Txt, imports: &Txt, fix: &Txt, imp: &P
     let data_at = align_to(ro_at + ro.n, 4096)
     let imp_at = align_to(data_at + data.n, 4096)
     let fix_at = align_to(imp_at + imports.n, 4096)
-    let out = new_txt()
+    let headers = 1024  # header + five sections, rounded to FileAlignment
+    let out = Txt(b=new_buf(int, headers), n=0)
     out.put("MZ")
     put_zeros(&mut out, 58)
     put32(&mut out, 128)
@@ -334,7 +344,7 @@ def pe_image(code: &Txt, ro: &Txt, data: &Txt, imports: &Txt, fix: &Txt, imp: &P
     put32(&mut out, 6)
     put32(&mut out, 0)
     put32(&mut out, align_to(fix_at + fix.n, 4096))
-    put32(&mut out, 1024)
+    put32(&mut out, headers)
     put32(&mut out, 0)
     put16(&mut out, 3)  # console
     put16(&mut out, 0x160)  # high entropy, dynamic base, NX
@@ -356,14 +366,17 @@ def pe_image(code: &Txt, ro: &Txt, data: &Txt, imports: &Txt, fix: &Txt, imp: &P
             put32(&mut out, imp.iat_size)
         else:
             put64(&mut out, 0)
-    let file = 1024  # header + five sections, rounded to FileAlignment
+    let file = headers
     file = pe_section(&mut out, ".text", code, 4096, 0x60000020, file)
     file = pe_section(&mut out, ".rdata", ro, ro_at, 0x40000040, file)
     file = pe_section(&mut out, ".data", data, data_at, 0xc0000040, file)
     file = pe_section(&mut out, ".idata", imports, imp_at, 0xc0000040, file)
     file = pe_section(&mut out, ".reloc", fix, fix_at, 0x42000040, file)
+    # The section table now gives the exact padded file length. Avoid
+    # growing the retained image geometrically while appending sections.
+    out.b = buf_resize(out.b, file)
     # Optional header offset 8 is SizeOfInitializedData.
-    wr32(&mut out, 160, file - 1024 - align_to(code.n, 512))
+    wr32(&mut out, 160, file - headers - align_to(code.n, 512))
     pe_align(&mut out, 512)
     out.put_all(code)
     pe_align(&mut out, 512)
@@ -466,16 +479,18 @@ class PeProgram:
     # Indexed by portable export. Zero means no live reference, otherwise
     # the value is a client COFF symbol number (always >= 2).
     binding: buf<int>
+    # Client section numbers during marking, then final RVAs at binding.
+    hooks: buf<int>
     # The client is borrowed separately. Object i owns section table i + 1.
     objects: buf<Txt>
     sections: buf<PeSections>
 
 def pe_program(machine: int, libraries: int, count: int, exports: int) -> PeProgram:
-    return PeProgram(machine=machine, libraries=libraries, root=0, binding=new_buf(int, exports), objects=new_buf(Txt, count), sections=new_buf(PeSections, count + 1))
+    return PeProgram(machine=machine, libraries=libraries, root=0, binding=new_buf(int, exports), hooks=new_buf(int, 0), objects=new_buf(Txt, count), sections=new_buf(PeSections, count + 1))
 
 # Mark the client first, so the driver can decode just the referenced roots.
 # Leave only DLL imports in used[] until the static targets have RVAs.
-def pe_start(obj: &Txt, prog: &mut PeProgram, exports: &Names) -> bool:
+def pe_start(obj: &Txt, prog: &mut PeProgram, exports: &Names, hooks: &Names) -> bool:
     # A negative DLL mask would otherwise enable every optional group.
     if prog.libraries < 0:
         return pe_fail("unsupported import library")
@@ -496,6 +511,21 @@ def pe_start(obj: &Txt, prog: &mut PeProgram, exports: &Names) -> bool:
     prog.root = root
     if not pe_mark(obj, &mut prog.sections[0], root):
         return pe_fail("invalid COFF reference")
+    # A consuming callee can be the only caller. Mark every checked
+    # release root before selecting exports used by the client.
+    if hooks.cnt > 0:
+        prog.hooks = new_buf(int, hooks.cnt)
+        for id in 2..ns:
+            let p = tab + id * 18
+            let slot = hooks.find(&pe_symbol(obj, p, strings))
+            if slot < 0:
+                continue
+            let s = rd16(obj, p + 12)
+            if prog.hooks[slot] != 0 or s == 0 or s >= prog.sections[0].rs or rd32(obj, p + 8) != 0:
+                return pe_fail("invalid portable release definition")
+            if prog.sections[0].live[s] == 0 and not pe_mark(obj, &mut prog.sections[0], s):
+                return pe_fail("invalid portable release reference")
+            prog.hooks[slot] = s
     if exports.cnt == 0:
         return True
     for id in 2..ns:
@@ -540,7 +570,7 @@ def pe_place(obj: &Txt, sec: &mut PeSections, arm64: bool, code: &mut Txt, ro: &
 
 # Only the selected exports bind across objects. Helpers (including recursive
 # ones) resolve in their own symbol table even if their spellings coincide.
-def pe_bind(obj: &Txt, sec: &mut PeSections, exports: &Names, binding: &buf<int>, refs: &mut Col, defs: &mut Col) -> bool:
+def pe_bind(obj: &Txt, sec: &mut PeSections, exports: &Names, binding: &buf<int>, refs: &mut Col, defs: &mut Col, hooks: &Names, addresses: &buf<int>) -> bool:
     let tab = rd32(obj, 8)
     let ns = rd32(obj, 12)
     let strings = tab + 18 * ns
@@ -559,7 +589,12 @@ def pe_bind(obj: &Txt, sec: &mut PeSections, exports: &Names, binding: &buf<int>
         defs.push(s)
     for id in 2..ns:
         if sec.used[id] != 0:
-            if sec.release != 0 or not pe_symbol(obj, tab + 18 * id, strings).is("free"):
+            let name = pe_symbol(obj, tab + 18 * id, strings)
+            let slot = hooks.find(&name)
+            if slot >= 0 and addresses[slot] != 0:
+                sec.used[id] = addresses[slot]
+                continue
+            if sec.release != 0 or not name.is("free"):
                 return pe_fail("unresolved reference in closed portable object")
             sec.release = id
     return True
@@ -616,7 +651,7 @@ def pe_patch(obj: &Txt, sec: &mut PeSections, arm64: bool, code: &mut Txt, sites
                 return pe_fail("unsupported or invalid COFF relocation")
     return True
 
-def pe_finish(obj: &Txt, prog: &mut PeProgram, exports: &Names) -> Txt:
+def pe_finish(obj: &Txt, prog: &mut PeProgram, exports: &Names, hooks: &Names) -> Txt:
     let arm64 = prog.machine == 0xaa64
     let imp = PeImports(machine=prog.machine, names=new_txt(), off=new_col(), dll=new_col(), stub=new_col(), dirs=0, iat_size=0)
     let code = new_txt()
@@ -648,6 +683,9 @@ def pe_finish(obj: &Txt, prog: &mut PeProgram, exports: &Names) -> Txt:
     let data = new_txt()
     if not pe_place(obj, &mut prog.sections[0], arm64, &mut code, &mut ro, &mut data):
         return new_txt()
+    for i in 0..len(prog.hooks):
+        if prog.hooks[i] != 0:
+            prog.hooks[i] = prog.sections[0].rva[prog.hooks[i]]
     for i in 0..len(prog.objects):
         if prog.objects[i].n == 0:
             continue
@@ -655,7 +693,7 @@ def pe_finish(obj: &Txt, prog: &mut PeProgram, exports: &Names) -> Txt:
             return new_txt()
         let refs = new_col()
         let defs = new_col()
-        if not pe_bind(&prog.objects[i], &mut prog.sections[i + 1], exports, &prog.binding, &mut refs, &mut defs):
+        if not pe_bind(&prog.objects[i], &mut prog.sections[i + 1], exports, &prog.binding, &mut refs, &mut defs, hooks, &prog.hooks):
             return new_txt()
         let cleanup = prog.sections[i + 1].release
         if cleanup != 0:
@@ -710,6 +748,6 @@ def pe_complete(obj: &Txt, others: &buf<Txt>, skip: int, units: &mut buf<PeSecti
 def pe_link_machine(obj: &Txt, libraries: int, machine: int) -> Txt:
     let prog = pe_program(machine, libraries, 0, 0)
     let exports = new_names()
-    if not pe_start(obj, &mut prog, &exports):
+    if not pe_start(obj, &mut prog, &exports, &exports):
         return new_txt()
-    return pe_finish(obj, &mut prog, &exports)
+    return pe_finish(obj, &mut prog, &exports, &exports)

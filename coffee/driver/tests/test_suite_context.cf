@@ -1,0 +1,35 @@
+# Compare contextual c normalization against the ordinary parser at
+# every lane, including an adjacent keyword in another group or tail.
+from cstr import *
+from files import *
+from flat import *
+from drive import *
+from incr_parse import *
+
+def main() -> int:
+    let bytes = new_buf(int, 1)
+    for n in 0..26:
+        for pos in 0..n + 1:
+            for mode in 0..5:
+                let t = new_tokens()
+                for i in 0..n:
+                    let k = int(Tk.Ident)
+                    if i == pos or (mode == 3 and i == pos + 1):
+                        k = int(Tk.KwC)
+                    elif mode == 1 and i == pos - 1:
+                        k = int(Tk.KwOf)
+                    elif mode == 2 and i == pos + 1:
+                        k = int(Tk.KwDef)
+                    elif mode == 4:
+                        k = int(Tk.KwC) ^ 1
+                    t.push(k, 0, 0, 1, 1)
+                let other = clone t
+                let expected = packed_ast(&bytes, 0, t)
+                let actual = packed_ast(&bytes, 0, other)
+                expected.demote_c()
+                suite_demote_c(&mut actual)
+                for q in 0..n:
+                    if actual.toks.kind[q] != expected.toks.kind[q]:
+                        say(f"context mismatch n={n} pos={pos} mode={mode} q={q}\n")
+                        return 1
+    return 0

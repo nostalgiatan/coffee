@@ -132,6 +132,13 @@ named types. A named match binding needs a copy, while `_` needs none.
 a value with a destructor. Generic bodies repeat these checks after
 substitution. See the [resource contract tests](../ir/tests/test_resource_contract.cf).
 
+[Portable resource classes](../ir/tests/portable-drop-plan.md) use the
+same ownership and clone checks. Their sole destructor statement may
+pass one direct `int` field to `cf_release_<Class>`. A client must define
+that function with the C calling convention, one ordinary `int` parameter
+and explicit `void` result. Missing bodies and incompatible bindings
+give E115, including during incremental checking.
+
 ## Fallible functions
 
 `raises E` declares one error class, either the built-in `Error` or a

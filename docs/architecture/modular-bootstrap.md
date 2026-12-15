@@ -21,6 +21,23 @@ recreates object, live and code edges with only the ordered library set.
 The bootstrap compares every non-runtime symbol edge with a source build.
 Source imports and type references still require compiler inputs.
 
+## Compare function boundaries after distribution
+
+Use [the graph tool](../../coffee/driver/tools/module_graph.md) in the
+original build directory with the original source paths, include order
+and `--modules compiler-units --function-units`. For the copy containing
+only libraries and the manifest, use `--link-modules dist` without the
+split flag. The manifest already identifies the units. Count source
+`unit` rows before comparing symbol edges. File counts exclude the
+synthetic functions and the distribution includes two runtimes.
+
+The current driver has 147 source units and five separate entry functions
+in the split build. With both runtimes the distribution holds 154
+libraries. All 2,686 source-to-source symbol rows matched the filtered
+distribution. In the default build 149 libraries yielded 2,657 such rows.
+Both builds restored their own executable with an empty tool search path
+and the split compiler rebuilt the whole-program fixed point.
+
 ## Stage zero and local edits
 
 The [Linux seed build](../../coffee/driver/tools/build-from-seed.sh) now

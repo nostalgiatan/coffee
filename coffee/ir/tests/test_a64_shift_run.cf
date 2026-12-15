@@ -1,0 +1,26 @@
+# Keep both operands live across immediate and variable shifts.
+c def wide(x: int, n: int) -> int:
+    return (x >> n) ^ (x << n) ^ (x >> 63) ^ (x << 3) ^ x ^ n
+
+c def logical(x: u64, n: u64) -> u64:
+    return (x >> n) ^ (x >> 63) ^ x
+
+c def narrow(a: i8, b: u16, c: i32) -> int:
+    return int(a >> i8(3)) + int(b >> u16(12)) + int(c >> i32(31))
+
+def main() -> int:
+    if wide(-8, 3) != (-8 ^ 3):
+        return 1
+    if wide(7, 0) != (56 ^ 7):
+        return 2
+    if wide(2, 63) != (16 ^ 2 ^ 63):
+        return 3
+    if logical(u64(-1), u64(63)) != u64(-1):
+        return 4
+    if logical(u64(-1), u64(0)) != u64(1):
+        return 5
+    if narrow(i8(-128), u16(65535), i32(-1)) != -2:
+        return 6
+    if narrow(i8(127), u16(4095), i32(2147483647)) != 15:
+        return 7
+    return 0

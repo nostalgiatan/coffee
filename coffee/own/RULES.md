@@ -114,7 +114,10 @@ keeps the words together so that a reborrow can have a parent in another
 word. A reference parameter or receiver starts with a distinct input
 origin. A field, index or dereference borrowed through a reference records
 the possible parents at that point. Rebinding the parent later leaves the
-existing reborrow attached to its original storage.
+existing reborrow attached to its original storage. For a nested mutable
+string reference, track the complete [member path](tests/test_nested_reborrow.cf).
+Replacing the inner record changes the origin of subsequent reborrows.
+An unrelated sibling field keeps its own origin.
 
 1. `&place` and `&mut place` start loans. Evaluating a reference argument
    also keeps its loans active through the statement. Assignment reads

@@ -27,3 +27,10 @@ def platform_remove_dir(path: &str) -> bool:
 
 def platform_rename(source: &str, destination: &str) -> bool:
     return rename(source, destination) == 0
+
+# FreeBSD LE64 struct stat has st_mode at byte 24 and st_size at 112.
+def platform_file_size(path: &str) -> int:
+    let info = new_buf(int, 32)
+    if stat(path, buf_ptr(info)) != 0 or (info[3] & 0xf000) != 0x8000:
+        return -1
+    return info[14]

@@ -792,7 +792,53 @@ class Coroutine:
         a.pos = a.tok[n]
         return coroutine_append(a, block, select, a.fin(dispatch))
 
+    # A direct first wait splits the handler into two disjoint paths.
+    # Only a real error enters the prefix, which always returns or exits.
+    # Later ids enter the continuation without retrying the protected body
+    # or manufacturing another exception. Both paths keep any outer rescue.
+    def try_region(mut self, a: &mut Ast, n: int) -> int:
+        let body = a.pa[n]
+        let handler = a.pb[n]
+        if self.pauses(a, body):
+            self.suite(a, body)
+        if not self.pauses(a, handler) or self.work > 65536:
+            return n
+        let wait = a.child[handler]
+        while wait >= 0 and not self.pauses(a, wait):
+            wait = a.next[wait]
+        if wait < 0 or a.kind[wait] != int(Nk.Await):
+            # A conditional first wait could fall through with a live error.
+            for i in handler + 1..a.pd[handler]:
+                if a.kind[i] == int(Nk.Await):
+                    a.record(a.tok[i], int(Ec.AwaitPosition))
+                    return n
+            a.record(a.tok[handler], int(Ec.AwaitPosition))
+            return n
+        let alias = a.pc[n]
+        if coroutine_same(a, alias, self.frame):
+            a.record(alias, int(Ec.AsyncLocal))
+            return n
+        # The error binding ends at the first suspension. Check original
+        # nodes (including interpolations) before an outer/global namesake
+        # could silently take its place in the continuation.
+        for i in a.pd[wait]..a.pd[handler]:
+            if (a.kind[i] == int(Nk.Name) or a.kind[i] == int(Nk.Listener)) and coroutine_same(a, a.tok[i], alias):
+                a.record(a.tok[i], int(Ec.AsyncLocal))
+                return n
+        self.segments(a, handler, n)
+        if self.work > 65536:
+            return n
+        a.pos = a.tok[n]
+        let protected = a.add(int(Nk.Block), a.pos)
+        a.child[protected] = n
+        let route = self.guard(a, int(Tk.Le), self.bound(a, body), a.fin(protected))
+        a.pc[route] = handler
+        return route
+
     def suite(mut self, a: &mut Ast, block: int) -> void:
+        self.segments(a, block, -1)
+
+    def segments(mut self, a: &mut Ast, block: int, region: int) -> void:
         self.index(a, block)
         let base = self.count
         let n = a.child[block]
@@ -810,19 +856,7 @@ class Coroutine:
             let direct = a.kind[n] == int(Nk.Await)
             let scoped = coroutine_with(a, n)
             let protected = a.kind[n] == int(Nk.Try)
-            if protected:
-                # A caught error exists only on an exceptional edge. Reject
-                # the first handler wait, including one inside a nested suite.
-                let handler = a.pb[n]
-                if self.pauses(a, handler):
-                    let at = a.tok[handler]
-                    for i in handler + 1..a.pd[handler]:
-                        if a.kind[i] == int(Nk.Await):
-                            at = a.tok[i]
-                            break
-                    a.record(at, int(Ec.AwaitPosition))
-                    break
-            elif not direct and not scoped and a.kind[n] != int(Nk.If) and a.kind[n] != int(Nk.While) and a.kind[n] != int(Nk.For) and a.kind[n] != int(Nk.Match):
+            if not protected and not direct and not scoped and a.kind[n] != int(Nk.If) and a.kind[n] != int(Nk.While) and a.kind[n] != int(Nk.For) and a.kind[n] != int(Nk.Match):
                 a.record(a.tok[n], int(Ec.AwaitPosition))
                 break
             let after = a.next[n]
@@ -884,7 +918,13 @@ class Coroutine:
                     let ret = a.add(int(Nk.Return), a.pos)
                     a.pa[ret] = coroutine_index(a, 0)
                     coroutine_append(a, seg, last, a.fin(ret))
-                tail = coroutine_append(a, block, tail, self.guard(a, int(Tk.EqEq), 0, a.fin(seg)))
+                if region >= 0:
+                    # Keep request evaluation, spills and return under the
+                    # original except binding. The else starts with restores.
+                    a.pb[region] = a.fin(seg)
+                    region = -1
+                else:
+                    tail = coroutine_append(a, block, tail, self.guard(a, int(Tk.EqEq), 0, a.fin(seg)))
                 for i in first..self.count:
                     tail = coroutine_append(a, block, tail, self.spill(a, i, True))
             if direct:
@@ -909,9 +949,7 @@ class Coroutine:
                         # Keep the with scope around both entry and resume.
                         self.suite(a, n)
                     elif protected:
-                        # Keep both normal returns and error cleanup inside
-                        # the original try. Only its body has resume ids.
-                        self.suite(a, a.pa[n])
+                        node = self.try_region(a, n)
                     elif a.kind[n] == int(Nk.For):
                         node = self.range_loop(a, n)
                     else:

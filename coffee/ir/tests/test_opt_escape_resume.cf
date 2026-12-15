@@ -1,0 +1,57 @@
+from modopt import *
+
+# The first eligible allocation follows an oversized allocation and a call
+# in a non-entry block. Check its successor and the next block separately.
+def resume_case(escape_first: bool) -> int:
+    let lib = new_lib()
+    let f = new_fun("resume", int(Rp.Void))
+    let entry = f.new_block()
+    let body = f.new_block()
+    let exit = f.new_block()
+    f.set_block(entry)
+    let big = f.alloc(513)
+    f.br(body)
+    f.set_block(body)
+    let side = f.call(int(Rp.Void), -1, 70)
+    let first = f.alloc(512)
+    let second = f.alloc(8)
+    let exposed = second
+    let local = first
+    if escape_first:
+        exposed = first
+        local = second
+    f.arg(exposed)
+    let call = f.call(int(Rp.Void), -1, 71)
+    f.br(exit)
+    f.set_block(exit)
+    let last = f.alloc(8)
+    let owner = f.alloc(8)
+    let drop = f.drop_of(owner, 72)
+    f.free_n(last, 8)
+    f.free_n(first, 512)
+    f.free_n(second, 8)
+    f.free_n(big, 513)
+    f.ret_void()
+    if verify(&f).n != 0:
+        return 1
+    if escape_alloc(&mut f, &mut lib) != ExtractWork.NoExtract:
+        return 2
+    if f.op[big] != int(Op.Alloc) or f.op[exposed] != int(Op.Alloc) or f.op[owner] != int(Op.Alloc):
+        return 3
+    if f.op[local] != int(Op.Slot) or f.op[last] != int(Op.Slot):
+        return 4
+    if f.uses[local] != 0 or f.uses[last] != 0 or f.uses[exposed] != 2 or f.uses[big] != 1:
+        return 5
+    if f.bfirst[body] != side or f.nx[second] != call or f.nx[last] != owner or f.nx[owner] != drop:
+        return 6
+    if f.op[side] != int(Op.Call) or f.op[call] != int(Op.Call) or f.op[drop] != int(Op.Drop):
+        return 7
+    if verify(&f).n != 0:
+        return 8
+    return 0
+
+def main() -> int:
+    let failed = resume_case(False)
+    if failed != 0:
+        return failed
+    return resume_case(True)

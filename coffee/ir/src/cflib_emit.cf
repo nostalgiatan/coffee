@@ -214,12 +214,18 @@ def portable_records(a: &Ast) -> buf<CflRecord>:
                 return new_buf(CflRecord, 0)
         let n = 0
         let field = a.child[nodes[i]]
+        let release = 0
         while field >= 0:
+            if a.kind[field] == int(Nk.Fn) and a.next[field] < 0:
+                release = release_field(a, nodes[i], field)
+                if release == 0:
+                    return new_buf(CflRecord, 0)
+                break
             if a.kind[field] != int(Nk.Field) or a.pb[field] >= 0 or n >= 32:
                 return new_buf(CflRecord, 0)
             n += 1
             field = a.next[field]
-        records[i] = CflRecord(name=name, fields=new_buf(Txt, n), kinds=new_buf(int, n), offsets=new_buf(int, n), layout=0, weight=0)
+        records[i] = CflRecord(name=name, fields=new_buf(Txt, n), kinds=new_buf(int, n), offsets=new_buf(int, n), layout=0, weight=0, release=release)
     for i in 0..count:
         let field = a.child[nodes[i]]
         for j in 0..len(records[i].fields):
@@ -282,6 +288,29 @@ def defer_portable_drops(a: &mut Ast, ty: &Typer, t: &Tys) -> bool:
             a.pd[n] = 0
     return True
 
+# Lower ordinary bodies only. Both the declaration and the proven hook
+# are represented by the directory, not by user-supplied executable IR.
+def strip_release_contracts(a: &mut Ast, bindings: &buf<int>) -> void:
+    let prev = -1
+    let it = a.child[a.root]
+    while it >= 0:
+        let after = a.next[it]
+        if bindings[it] != 0:
+            if prev < 0:
+                a.child[a.root] = after
+            else:
+                a.next[prev] = after
+        else:
+            if a.kind[it] == int(Nk.Class):
+                let field = a.child[it]
+                while field >= 0 and a.next[field] >= 0:
+                    if a.kind[a.next[field]] == int(Nk.Fn):
+                        a.next[field] = -1
+                        break
+                    field = a.next[field]
+            prev = it
+        it = after
+
 def build_portable_ast(take a: Ast, opt: int) -> Txt:
     if a.err_count > 0:
         return new_txt()
@@ -290,6 +319,15 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
     let refs = new_buf(int, 8)
     let extents = new_buf(int, 0)
     let owners = False
+    let missing = 0
+    for i in 0..len(records):
+        if records[i].release > 0:
+            missing += 1
+    let bindings = new_buf(int, 0)
+    let bound = new_buf(int, 0)
+    if missing > 0:
+        bindings = new_buf(int, a.count)
+        bound = new_buf(int, len(records))
     let it = a.child[a.root]
     while it >= 0:
         if a.kind[it] == int(Nk.Class) and len(records) > 0:
@@ -298,6 +336,19 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
         if a.kind[it] != int(Nk.Fn) or a.pa[it] < 0:
             return new_txt()
         let name = a.pa[it]
+        if missing > 0 and release_signature(&a, it) and a.pc[it] >= 0 and a.child[a.pc[it]] < 0:
+            let word = portable_name(&a, name)
+            for i in 0..len(records):
+                if records[i].release > 0 and records[i].release_name().same(&word):
+                    if bound[i] != 0:
+                        return new_txt()
+                    bound[i] = 1
+                    bindings[it] = 1
+                    missing -= 1
+                    break
+            if bindings[it] != 0:
+                it = a.next[it]
+                continue
         if tok_is(&a, name, "main") or tok_is(&a, name, "cf_init") or tok_is(&a, name, "cf_syscall") or tok_is(&a, name, "free"):
             return new_txt()
         # Preserve parameter modes for ownership checks before specialization.
@@ -372,6 +423,8 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
                 refs = buf_resize(refs, (id + 1) * 2)
             refs[id] = mask
         it = a.next[it]
+    if missing != 0:
+        return new_txt()
     set_vector_loops(False)
     set_strength(0)
     let t = new_tys()
@@ -381,6 +434,8 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
         return new_txt()
     if owners and not defer_portable_drops(&mut prep.a, &prep.ty, &t):
         return new_txt()
+    if len(bindings) > 0:
+        strip_release_contracts(&mut prep.a, &bindings)
     # Only functions and layouts passed the checks. There are no globals to
     # declare. Use the same instance queue and optimizer as module_ast.
     let none = new_buf(int, 1)

@@ -6,6 +6,36 @@ def main() -> int:
     for i in 0..image.n:
         image.b[i] = u8((i * 193) & 255)
     let chunk = new_buf(u8, 32)
+    # Every short-read alignment, complete words and the final
+    # byte tail. Identical flips in different words must never cancel.
+    let block = new_buf(u8, 65536)
+    for pos in 0..8:
+        for i in 0..65536:
+            block[i] = image.b[pos + i]
+        for size in 31..98:
+            if not replay_matches(&image, pos, &block, size):
+                return 8
+            for i in 0..size:
+                block[i] = u8(int(block[i]) ^ 1)
+                if replay_matches(&image, pos, &block, size):
+                    return 9
+                block[i] = image.b[pos + i]
+        if not replay_matches(&image, pos, &block, 65536):
+            return 10
+        for i in 0..4:
+            let at = 65504 + 8 * i
+            block[at] = u8(int(block[at]) ^ 128)
+        if replay_matches(&image, pos, &block, 65536):
+            return 11
+        # The byte immediately outside the requested range is irrelevant.
+        if not replay_matches(&image, pos, &block, 65504):
+            return 12
+        block[65535] = u8(int(block[65535]) ^ 1)
+        for i in 0..4:
+            let at = 65504 + 8 * i
+            block[at] = image.b[pos + at]
+        if replay_matches(&image, pos, &block, 65536) or not replay_matches(&image, pos, &block, 65535):
+            return 13
     for pos in 65528..65560:
         let n = image.n - pos
         for i in 0..n:

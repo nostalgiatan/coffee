@@ -69,6 +69,40 @@ def check_callback(arm: bool) -> int:
     if not callback_image(&b, arm) or not callback_image(&merged, arm):
         return 1
     let bad = callback(arm, &"strleX")
+    # Exercise the shared --link-objects path and a second partial link.
+    let prefix = f"callback-{arm}"
+    if not write_complete(&txt_of(&f"{prefix}.o"), &pair[0]) or not write_complete(&txt_of(&f"{prefix}-helper.o"), &pair[1]):
+        return 1
+    let partial = link_macho_files(&txt_of(&f"{prefix}.o\n{prefix}-helper.o\n"), arm)
+    if partial.n == 0 or not write_complete(&txt_of(&f"{prefix}-partial.o"), &partial):
+        say(f"FAIL file callback arm={arm}\n")
+        return 1
+    let again = link_macho_files(&txt_of(&f"{prefix}-partial.o\n"), arm)
+    if not again.same(&partial) or not link_mach_executable(&again, arm).same(&merged):
+        return 1
+    if not write_complete(&txt_of(&f"{prefix}-unknown.o"), &bad):
+        return 1
+    if link_macho_files(&txt_of(&f"{prefix}-unknown.o\n{prefix}-helper.o\n"), arm).n != 0:
+        return 1
+    # A later local definition must still win over the retained import.
+    let local = new_obj()
+    local.define(local.sym(&txt_of("strlen")), 0, a.pos())
+    let impl = write_macho(&local, &a, arm)
+    if impl.n == 0 or not write_complete(&txt_of(&f"{prefix}-local.o"), &impl):
+        return 1
+    let staged = link_macho_files(&txt_of(&f"{prefix}-partial.o\n{prefix}-local.o\n"), arm)
+    if staged.n == 0:
+        return 1
+    let app = link_mach_executable(&staged, arm)
+    if app.n < 4096 or rd64(&app, 104 + rd32(&app, 108) + 112) != 8:
+        return 1
+    # The helper starts at +32 and the local implementation at +48.
+    let code = rd32(&app, 224)
+    if arm:
+        if rd32(&app, code + 8) != 0x90000009 or rd32(&app, code + 12) != (0x91000129 | ((code + 48) << 10)):
+            return 1
+    elif (rd32(&app, code + 7) & 0xffffff) != 0x0d8d4c or rd32(&app, code + 10) != 48 - 14:
+        return 1
     if bad.n == 0 or link_mach_executable(&bad, arm).n != 0:
         return 1
     if not write_complete(&txt_of(&f"callback-{arm}.exe"), &b):

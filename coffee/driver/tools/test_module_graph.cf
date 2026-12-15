@@ -151,11 +151,68 @@ def check_distribution() -> bool:
         return False
     return system("mv dist/minrt.cflib missing.cflib") == 0 and fails(&flags, "changed or missing library") and access("dist/minrt.cflib", 0) != 0
 
+# Compare the actual ordered member names and native sizes as well as
+# every cross-unit symbol. Only the distribution has runtime vertices.
+def check_split() -> bool:
+    write_file(&txt_of("dep.cf"), &txt_of("def plus(x: int) -> int: return x + 4\n"))
+    let src = txt_of("from dep import plus\nlet offset = 3\ndef value() -> str: return f\"{plus(offset)}\"\n")
+    src.put("def digit() -> int:\n    let s = value()\n    return int(s[0])\ndef main() -> int: return digit()\n")
+    write_file(&txt_of("split.cf"), &src)
+    let build = "coffee2 split.cf -O0 --static --verify -j 1 --function-units -o split"
+    if system(f"{build} --modules parts > parts.log 2>&1") != 0 or system("./split") != 55 * 256:
+        return False
+    let common = "split.cf --function-units --owner app=split.cf --owner lib=dep.cf"
+    let flags = f"{common} --modules parts --changed ./split.cf"
+    if system(f"../module-graph {flags} > split.tsv") != 0:
+        return False
+    let out = read_file(&txt_of("split.tsv"))
+    if not check_row(&out, "summary\tunit\timport\t2\t1\t2\t0\t1") or not check_row(&out, "summary\tunit\tcode\t4\t3\t4\t0\t3"):
+        return False
+    if find_in(&out, 0, out.n, "unit\t2\tsplit.cf#value\tapp\tparts/fn_") < 0 or find_in(&out, 0, out.n, "unit\t3\tsplit.cf#digit\tapp\tparts/fn_") < 0:
+        return False
+    # The imported call exists only inside an interpolation. The global
+    # stays in the entry, and the caller sees the split function's header.
+    if not check_row(&out, "item\t2\t1\t1\t__cfm1_plus") or not check_row(&out, "storage\t0\t0\t2\tcoffee_g_offset"):
+        return False
+    if not check_row(&out, "edge\tunit\tkey\tsplit.cf#digit\tsplit.cf#value\t1") or not check_row(&out, "impact\tunit\tkey\tsplit.cf#value\t0\tsplit.cf#value"):
+        return False
+    if not check_row(&out, "symbol\t3\t2\t1\t1\tcode\tvalue") or not check_row(&out, "symbol\t2\t0\t1\t1\tdata\tcoffee_g_offset"):
+        return False
+    if system("mkdir bundle && cp parts/*.cflib parts/modules.manifest bundle/ && ../module-graph --link-modules bundle > bundle.tsv") != 0:
+        return False
+    let dist = read_file(&txt_of("bundle.tsv"))
+    if find_in(&dist, 0, dist.n, "unit\t4\tbundle/runtime.cflib\t") < 0 or find_in(&dist, 0, dist.n, "unit\t5\tbundle/minrt.cflib\t") < 0:
+        return False
+    if system("awk -F '\\t' '$1==\"unit\" {sub(/^parts[/]/,\"bundle/\",$5); sub(/[.]o$/,\".cflib\",$5); print $2,$5,$6} $1==\"symbol\"' split.tsv > source.rows") != 0:
+        return False
+    if system("awk -F '\\t' '$1==\"unit\" && $2<4 {print $2,$3,$6} $1==\"symbol\" && $2<4 && $3<4' bundle.tsv > bundle.rows && cmp source.rows bundle.rows") != 0:
+        return False
+    let start = find_in(&out, 0, out.n, "parts/fn_")
+    let end = find_in(&out, start, out.n, ".o\t")
+    if end < 0 or not corrupt_and_check(&f"{txt_str(&slice(&out, start, end))}.cflib", &flags, "incompatible"):
+        return False
+    if not fails("split.cf --modules parts", "incompatible") or not fails("entry.cf --features=on -I first -I second --modules units --function-units", "incompatible"):
+        return False
+    if system("../module-graph split.cf --function-units > invalid.txt") != 512 or system(f"../module-graph {flags} -g > invalid.txt") != 512 or system("../module-graph --link-modules bundle --function-units > invalid.txt") != 512:
+        return False
+    if system(f"{build} --incremental objects > objects.log 2>&1") != 0 or system(f"../module-graph {common} --incremental objects --changed-owner app --owners > brief.tsv") != 0:
+        return False
+    let brief = read_file(&txt_of("brief.tsv"))
+    if not check_row(&brief, "summary\tunit\tcode\t4\t3\t4\t0\t3") or find_in(&brief, 0, brief.n, "symbol\t") >= 0:
+        return False
+    # Old function objects must disappear from the graph on a zero split.
+    write_file(&txt_of("split.cf"), &txt_of("def main() -> int: return 0\n"))
+    if system(f"{build} --incremental objects > zero.log 2>&1") != 0 or system(f"../module-graph {common} --incremental objects > zero.tsv") != 0:
+        return False
+    return check_row(&read_file(&txt_of("zero.tsv")), "summary\tunit\tobject\t1\t0\t1\t0\t0")
+
 def main() -> int:
     if not fixture():
         return 1
     if not check_distribution():
         return 19
+    if system("../module-graph entry.cf --features=on -I first -I second --modules units > regular.tsv") != 0 or not check_split():
+        return 20
     let common = "entry.cf --features=on -I first -I second --incremental cache"
     let owners = "--owner app=. --owner pair=cycle --owner L=left --owner R=right --owner chosen=first"
     let command = f"../module-graph {common} {owners} --changed cycle//./b.cf > out.tsv"
@@ -219,5 +276,5 @@ def main() -> int:
     let src = read_file(&txt_of("source.tsv"))
     if not check_row(&src, "binding\t0\t1\t3\tprint\tprint") or not check_row(&src, "summary\tunit\timport\t2\t2\t2\t1\t0"):
         return 18
-    say("PASS module graph: resolved imports, references, keys, ELF, SCCs, impact, cache rejection, source-free modules\n")
+    say("PASS module graph: resolved imports, references, keys, ELF, SCCs, impact, cache rejection, function units, source-free modules\n")
     return 0

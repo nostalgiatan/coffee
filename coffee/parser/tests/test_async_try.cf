@@ -30,11 +30,27 @@ def main() -> int:
     let m = protected_wait()
     m += miss_error(head + "        await make_wait()?\n" + pause + tail, 0, 0)
     m += miss_error(head + "        try: await wait()\n        except Error as inner: raise inner\n" + tail, 0, 0)
-    m += miss_error(head + "        check()?\n" + handler + pause + "    return 0\n", bad, 1)
+    let recovery = head + "        check()?\n" + handler
+    m += miss_error(recovery + pause + "    return 0\n", 0, 0)
+    m += miss_error(recovery + "        let code: int = err.code\n        await wait(err.code)\n        if code > 0:\n            await wait()\n        return code\n    return 0\n", 0, 0)
     let nested = parse(head + pause + handler + "        if err.code == 1:\n            await wait()\n    return 0\n")
     if nested.err_count != 1 or nested.err_code[0] != bad or nested.toks.line[nested.err_tok[0]] != 6 or not nested.is_word(nested.err_tok[0], "await"):
         m += 1
-    m += miss_error(head + "        try: check()?\n        except Error as e: await wait()\n" + tail, bad, 1)
+    m += miss_error(head + "        try: check()?\n        except Error as e: await wait()\n" + tail, 0, 0)
+    # The catch binding must never resolve to another local or global.
+    m += miss_error("let err = 7\n" + recovery + pause + "        return err\n    return 0\n", local, 1)
+    m += miss_error(recovery + pause + "        raise err\n    return 0\n", local, 1)
+    m += miss_error(recovery + pause + "        task.text = f\"{err.note}\"\n    return 0\n", local, 1)
+    m += miss_error(recovery + pause + "        @catch(err)\n        def later(): return\n    return 0\n", local, 1)
+    m += miss_error(recovery + pause + "        if task.ready:\n            await wait(err.code)\n    return 0\n", local, 1)
+    m += miss_error(head + "        check()?\n    except Error as task:\n" + pause + "    return 0\n", local, 1)
+    m += miss_error(recovery + "        let saved = err\n" + pause + "        return saved.code\n    return 0\n", local, 1)
+    m += miss_error(recovery + "        let p = &err.code\n" + pause + "        return *p\n    return 0\n", local, 1)
+    m += miss_error(recovery + "        let xs = new_buf(int, 1)\n        let p = &xs[0]\n" + pause + "        return *p + xs[0]\n    return 0\n", local, 1)
+    let resource = "class Guard:\n    id: int\n    def __drop__(self): return\n" + recovery + "        let g = Guard(id=err.code)\n"
+    m += miss_error(resource + pause + "        return g.id\n    return 0\n", 0, 0)
+    m += miss_error(resource + "        let other = g\n" + pause + "        return other.id\n    return 0\n", local, 1)
+    m += miss_error(resource + pause + "        g = Guard(id=1)\n        return g.id\n    return 0\n", local, 1)
     m += miss_error(head + "        let r = &task.value\n" + pause + "        return *r\n" + tail, local, 1)
     m += miss_error(head + "        let owner = unknown()\n" + pause + "        return owner.id\n" + tail, local, 1)
     m += miss_error(head + "        for x in items:\n            await wait()\n" + tail, bad, 1)

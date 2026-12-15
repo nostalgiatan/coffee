@@ -161,20 +161,28 @@ def ga_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) 
         elif op == int(Op.AShr):
             kind = 2
         let d = ga_dst(g, i, 9)
-        ga_ld_ext(g, 9, f, f.a[i], op == int(Op.AShr))
-        if g_small_imm(g, f, f.b[i]):
-            let k = f.aux[g_res(g, f, f.b[i])]
+        # A full-width source needs no extension or scratch copy. Narrow
+        # right shifts must still discard or sign-fill the upper bits.
+        let ra = 9
+        if f.rep[g_res(g, f, f.a[i])] == int(Rp.I64):
+            ra = ga_src(g, f, f.a[i], 9)
+        else:
+            ga_ld_ext(g, 9, f, f.a[i], op == int(Op.AShr))
+        # Shift immediates also accept a narrow integer count.
+        let count = g_res(g, f, f.b[i])
+        if f.op[count] == int(Op.Const):
+            let k = f.aux[count]
             if k >= 0 and k < 64:
-                a64_shift_i(&mut g.a, kind, d, 9, k)
+                a64_shift_i(&mut g.a, kind, d, ra, k)
                 ga_st(g, i, d)
                 return
         let rb = ga_src(g, f, f.b[i], 10)
         if kind == 0:
-            a64_lslv(&mut g.a, d, 9, rb)
+            a64_lslv(&mut g.a, d, ra, rb)
         elif kind == 1:
-            a64_lsrv(&mut g.a, d, 9, rb)
+            a64_lsrv(&mut g.a, d, ra, rb)
         else:
-            a64_asrv(&mut g.a, d, 9, rb)
+            a64_asrv(&mut g.a, d, ra, rb)
         ga_st(g, i, d)
         return
     if op == int(Op.FnAddr):

@@ -53,7 +53,11 @@ def module_cases() -> int:
     let other = new_flat()
     let aliases = new_module_scope()
     let renamed = other.flatten_with_scope(&txt_of("import leaf as lib\ndef main() -> int: return lib.value() - 3\n"), &txt_of("."), &txt_of("entry.cf"), &mut aliases)
-    m += check_reuse(other.errs == 0 and renamed.count == 0, "discard stale tokens after alias expansion")
+    let fresh = lex_bytes(&other.out.b, other.out.n)
+    m += check_reuse(other.errs == 0 and renamed.count > 0 and renamed.count == fresh.count, "compact qualified alias tokens")
+    if renamed.count == fresh.count:
+        for q in 0..fresh.count:
+            m += check_reuse(renamed.kind[q] == fresh.kind[q] and renamed.start[q] == fresh.start[q] and renamed.end[q] == fresh.end[q] and renamed.line[q] == fresh.line[q] and renamed.col[q] == fresh.col[q], "alias token matches fresh lex")
     m += check_reuse(build_ast(parse_flattened(&other.out, renamed), 1, "").n > 0, "compile resolved alias")
     return m
 

@@ -39,3 +39,19 @@ def platform_remove_dir(path: &str) -> bool:
 
 def platform_rename(source: &str, destination: &str) -> bool:
     return rename(source, destination) == 0
+
+# Request ATTR_CMN_OBJTYPE and ATTR_FILE_DATALENGTH together.
+# The packed result holds the byte count, vnode type and 64-bit data length.
+def platform_file_size(path: &str) -> int:
+    let attrs = new_buf(u32, 6)
+    for i in 0..6:
+        attrs[i] = u32(0)
+    attrs[0] = u32(5)
+    attrs[1] = u32(8)
+    attrs[4] = u32(0x200)
+    let result = new_buf(u32, 4)
+    if getattrlist(path, buf_ptr(attrs), buf_ptr(result), 16, 0) != 0:
+        return -1
+    if result[0] != 16 or result[1] != 1:
+        return -1
+    return (int(result[3]) << 32) | int(result[2])

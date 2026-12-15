@@ -48,6 +48,7 @@ class Flat:
     static_inputs: Txt
     portable_keys: Txt
     portable_exports: Names
+    portable_hooks: Names
     # the source files that went into `out`, one name per line, and the stretches of `out` lines
     # each supplied: from line `seg_line[k]` (0-based) on, until the next stretch, it is file `seg_unit[k]`
     units: Txt
@@ -152,16 +153,24 @@ class Flat:
             self.count_error()
             return
         for i in 0..len(idx.records):
-            if self.portable_exports.find(&idx.records[i].name) >= 0:
+            if self.portable_exports.find(&idx.records[i].name) >= 0 or self.portable_hooks.find(&idx.records[i].name) >= 0:
                 if report:
                     say(f"error: duplicate portable class '{txt_str(&idx.records[i].name)}'\n")
                 self.count_error()
                 return
             self.portable_exports.add_bytes(&idx.records[i].name)
+            if idx.records[i].release > 0:
+                let hook = idx.records[i].release_name()
+                if self.portable_exports.find(&hook) >= 0:
+                    if report:
+                        say(f"error: portable definition conflicts with '{txt_str(&hook)}'\n")
+                    self.count_error()
+                    return
+                self.portable_hooks.add_bytes(&hook)
         for id in 0..idx.count:
             if idx.names[id].n == 0:
                 continue
-            if self.portable_exports.find(&idx.names[id]) >= 0:
+            if self.portable_exports.find(&idx.names[id]) >= 0 or self.portable_hooks.find(&idx.names[id]) >= 0:
                 if report:
                     say(f"error: duplicate portable export '{txt_str(&idx.names[id])}'\n")
                 self.count_error()
@@ -561,7 +570,7 @@ def count_lines(t: &Txt) -> int:
 def new_flat() -> Flat:
     let reader = def(path: &Txt) -> Txt:
         return read_file(path)
-    return Flat(cfg=new_build_config(), conditional=False, platform=os_linux(), source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), portable_keys=new_txt(), portable_exports=new_names(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), seg_tail=new_buf(int, 0), src_line=1, nseg=0, lines=0, cur_unit=-1)
+    return Flat(cfg=new_build_config(), conditional=False, platform=os_linux(), source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), portable_keys=new_txt(), portable_exports=new_names(), portable_hooks=new_names(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), seg_tail=new_buf(int, 0), src_line=1, nseg=0, lines=0, cur_unit=-1)
 
 def module_path(path: &Txt, cwd: &Txt) -> Txt:
     # Use the same key for e.g. ./pkg/x.cf and pkg//x.cf. Preserve ".."

@@ -1,0 +1,47 @@
+# Exercise the record reader with no spare byte for the EOF probe.
+from flat import *
+from files import *
+from cstr import *
+from libc import getpid of c
+
+def rejected(path: &Txt, rows: &mut SpanRows, tk: &mut Tokens) -> bool:
+    if load_span(path, new_hash(), rows, tk, 20, 22, 4, 5):
+        return False
+    return rows.replace and tk.count == 1 and tk.kind[0] == int(Tk.Ident) and tk.start[0] == 7 and tk.end[0] == 9 and tk.line[0] == 2 and tk.col[0] == 3
+
+def main() -> int:
+    let path = txt_of(&f"span-{getpid()}")
+    let rows = SpanRows(replace=False, b=new_buf(int, 5))
+    let data = new_tokens()
+    data.push(int(Tk.Ident), 0, 1, 1, 1)
+    data.push(int(Tk.Newline), 1, 2, 1, 2)
+    save_span(&path, new_hash(), &mut rows, &data, 0, 0, 1)
+    let record = read_file(&path)
+    if record.n != 40:
+        return 1
+    let tk = new_tokens_with_capacity(1)
+    tk.push(int(Tk.Ident), 7, 9, 2, 3)
+    # All packed fields remain legal. Only one checksum lane is wrong.
+    for pass in 0..2:
+        if pass == 1:
+            tk.grow()
+            tk.grow()
+        let capacity = len(tk.kind)
+        for i in 0..2:
+            let pos = 24 + i * 8
+            record.b[pos] = record.b[pos] ^ 1
+            write_file(&path, &record)
+            if not rejected(&path, &mut rows, &mut tk) or len(tk.kind) != capacity:
+                return 2
+            record.b[pos] = record.b[pos] ^ 1
+    record.put_byte(42)
+    write_file(&path, &record)
+    if not rejected(&path, &mut rows, &mut tk):
+        return 3
+    save_span(&path, new_hash(), &mut rows, &data, 0, 0, 1)
+    if not load_span(&path, new_hash(), &mut rows, &mut tk, 20, 22, 4, 5):
+        return 4
+    remove_file(&path)
+    if tk.count != 3 or tk.kind[2] != int(Tk.Newline) or tk.start[2] != 21 or tk.end[2] != 22 or tk.line[2] != 4 or tk.col[2] != 2:
+        return 5
+    return 0

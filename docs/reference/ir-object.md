@@ -39,7 +39,12 @@ A nonzero count introduces an [index](../../coffee/ir/src/cflib_index.cf)
 at byte 12. If bit 31 is set, read a class count (u8, 1–254) first. Each
 class has a name, a count byte and ordered fields. Bits 0–5 give the field
 count (1–32). Bits 7 and 6 select a `bool` bitmap and a `u8` bitmap,
-respectively. An escape before the count selects required 32-bit maps.
+respectively. An optional hex prefix `80 01 ss` precedes the count or
+the 32-bit map escape. Here `ss` is a one-based `int` field number.
+The reserved zero-count tag, version and selector must be complete and valid.
+The [release contract](../../coffee/ir/tests/portable-drop-plan.md) binds
+`cf_release_<Class>` in the application. An ordinary record pays no prefix.
+An escape before the count selects required 32-bit maps.
 In hex, `00` selects [i32](../../coffee/ir/tests/portable-record-i32.md),
 `00 00` selects [u32](../../coffee/ir/tests/portable-record-u32.md)
 and `00 40` selects both. Neither 00 nor 40 is a legal count byte.
@@ -93,10 +98,11 @@ portable body cannot request arbitrary frees or forward the owner.
 
 A [class parameter](../../coffee/ir/tests/test_portable_records.cf) has
 `ty = -3 - (mode | (id << 2) | (layout << 10))`.
-Flat records of integers and strings use `layout = fieldCount | (stringBits << 6)`.
-Records with `bool`, `u8`, `i32`, `u32` or nested classes
-set bit 51 and store a 51-bit fingerprint. Starting with the field count,
-fold each kind in order (use 256 for `bool`, 257 for `u8`, 258 for `i32` and 259 for `u32`), then the child's layout for a class field.
+Flat records of integers and strings without a release binding use `layout = fieldCount | (stringBits << 6)`.
+Records with `bool`, `u8`, `i32`, `u32`, nested classes or a release binding
+set bit 51 and store a 51-bit fingerprint. Start with the field count.
+For a bound release, fold 512 plus the selector, then each class name byte.
+Fold each kind in order (use 256 for `bool`, 257 for `u8`, 258 for `i32` and 259 for `u32`), then the child's layout for a class field.
 Each fold computes `((stamp ^ value) * 1099511628211) & ((1 << 51) - 1)`.
 This compact check can collide. The reader also validates field paths and
 permissions against the directory.
@@ -109,8 +115,9 @@ directory even when it never accesses a field. Only `int`, `bool`, `u8`, `i32` a
 writable through an exclusive or transferred root. A pointer load may
 traverse a child or read a string length. No interior pointer may escape. A returned
 class must be a consumed entry parameter of that class. At every return
-the consumer releases unreturned owners, recursively visiting fields in
-reverse order before freeing each class allocation. The ordinary scalar encoding
+the consumer releases unreturned owners in reverse parameter order. For each
+record it calls the optional binding, recursively visits owned fields in
+declaration order and frees the allocation last. The ordinary scalar encoding
 does not grow.
 
 Bodies follow in ordinal order. Prefix sums of their lengths give direct

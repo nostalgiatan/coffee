@@ -1,0 +1,47 @@
+from cstr import *
+from files import *
+from flat import *
+from libc import chdir, getpid, mkdir, system of c
+
+def provider(field: str) -> bool:
+    let src = "c def cf_release_Handle(value: int) -> void:\nclass Handle:\n    a: int\n    b: int\n    def __drop__(self):\n        cf_release_Handle(self."
+    src += field + ")\nc def consume(take h: Handle) -> int: return 0\n"
+    write_file(&txt_of("lib.cf"), &txt_of(&src))
+    return system("coffee2 lib.cf --emit-lib --verify -j 1 -o lib.cflib") == 0
+
+def check_release_client(code: str, expected: int, message: &str) -> bool:
+    let src = "from lib import Handle, consume of c\nlet count = 0\n" + code
+    write_file(&txt_of("app.cf"), &txt_of(&src))
+    let rc = system("coffee2 app.cf --static --verify --incremental cache -I lib.cflib -j 1 -o app >log 2>&1")
+    if expected >= 0:
+        return rc == 0 and system("./app") == 256 * expected
+    let log = read_file(&txt_of("log"))
+    return rc == 256 and find_in(&log, 0, log.n, message) >= 0
+
+def main() -> int:
+    let path = f"release-binding-{getpid()}"
+    if mkdir(path, 493) != 0 or chdir(path) != 0 or not provider("a"):
+        return 1
+    let head = "c def cf_release_Handle(x: int) -> void:\n"
+    let callback = head + "    count = 10 * count + x\n"
+    let start = "def main() -> int:\n    h = Handle(a=4, b=2)\n"
+    let only = start + "    n = consume(h)\n    return count + n\n"
+    let both = start + "    n = consume(h)\n    other = Handle(a=4, b=2)\n    del other\n    return count + n\n"
+    # Only the library references the callback in this first client.
+    if not check_release_client(callback + only, 4, "") or not check_release_client(callback + both, 44, ""):
+        return 2
+    if not provider("b") or not check_release_client(callback + both, 22, "") or not check_release_client(callback + both, 22, ""):
+        return 3
+    if not check_release_client(only, -1, "E115") or not check_release_client(head + only, -1, "E115"):
+        return 4
+    if not check_release_client("c def cf_release_Handle(x: bool) -> void: return\n" + only, -1, "E115"):
+        return 5
+    if not check_release_client("def cf_release_Handle(x: int) -> void: return\n" + only, -1, "E115"):
+        return 6
+    if not check_release_client(callback + start + "    h2 = clone h\n    return 0\n", -1, "E104"):
+        return 7
+    if system("coffee2 lib.cflib --emit-obj -o detached.o >log 2>&1") != 256:
+        return 8
+    if not provider("a") or not check_release_client(callback + both, 44, ""):
+        return 9
+    return 0

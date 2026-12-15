@@ -35,6 +35,26 @@ from a quiescent directory. The seal detects accidental changes.
   exit 1. Invalid combinations, including an entry file, source flags or a
   second build directory, exit 2. Consume stdout as TSV only on success.
 
+## Comparing split builds
+
+Follow the [function-unit example](module_graph.md#function-units) first.
+Only the source command takes `--function-units`. The manifest already
+orders the physical files, split functions, optional formatting runtime
+and final `minrt`. Use the number of source `unit` rows as the cutoff for
+**both** symbol endpoints. The import summary counts only physical files.
+
+```bash
+set -eu
+mkdir work/dist
+cp work/units/*.cflib work/units/modules.manifest work/dist/
+work/module-graph --link-modules work/dist > work/distribution.tsv
+n=$(awk -F '\t' '$1=="unit" {++n} END {print n+0}' work/compiler.tsv)
+awk -F '\t' '$1=="symbol"' work/compiler.tsv > work/source.symbols
+awk -F '\t' -v n="$n" '$1=="symbol" && $2<n && $3<n' work/distribution.tsv > work/dist.symbols
+test -s work/source.symbols
+cmp work/source.symbols work/dist.symbols
+```
+
 ## Reproduce a compiler distribution
 
 Run from the repository root in Bash with a matching Linux `coffee2` on

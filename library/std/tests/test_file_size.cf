@@ -1,0 +1,34 @@
+from std.fs import file_size, write_file, append_file, remove_file, create_dir, remove_dir
+
+def size_error(err: Error) -> int:
+    return 20 + err.code
+
+@catch(size_error)
+def main() -> int:
+    let root = "size test-咖啡"
+    if not create_dir(&root):
+        return 1
+    let path = root + "/bytes.bin"
+    if file_size("") != -1 or file_size(&root) != -1 or file_size(&path) != -1:
+        return 2
+    write_file(&path, "")
+    if file_size(&path) != 0:
+        return 3
+    let invalid = path + "\0suffix"
+    if file_size(&invalid) != -1:
+        return 4
+    write_file(&path, "A\0咖啡")
+    if file_size(&path) != 8:
+        return 5
+    append_file(&path, "\r\n")
+    if file_size(&path) != 10:
+        return 6
+    write_file(&path, "x")
+    if file_size(&path) != 1:
+        return 7
+    if not remove_file(&path) or file_size(&path) != -1 or not remove_dir(&root):
+        return 8
+    when target.os == "linux":
+        if file_size("/dev/null") != -1:
+            return 9
+    return 0

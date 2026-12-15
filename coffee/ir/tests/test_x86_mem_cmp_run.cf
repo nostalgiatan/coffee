@@ -1,0 +1,52 @@
+class Row:
+    wide: int
+    small: u8
+    word: u16
+    count: i32
+
+def score(p: &Row) -> int:
+    let s = 0
+    if p.small >= u8(128):
+        s += 1
+    if p.word < u16(65408):
+        s += 2
+    if p.count < i32(-128):
+        s += 4
+    if p.wide >= -2147483648:
+        s += 8
+    if p.wide == 2147483648:
+        s += 16
+    return s
+
+def main() -> int:
+    let data = new_buf(u16, 65536)
+    for i in 0..65536:
+        data[i] = u16(i)
+    let hits = 0
+    for i in 0..65536:
+        if data[i] > u16(65407):
+            hits += 1
+        let wide = i - 2147483649
+        if i == 1:
+            wide = 2147483648
+        if i == 2:
+            wide = -9223372036854775807 - 1
+        if i == 3:
+            wide = 9223372036854775807
+        let row = Row(wide=wide, small=u8(i), word=u16(i), count=i32(i - 256))
+        let expected = 0
+        if (i & 255) >= 128:
+            expected += 1
+        if i < 65408:
+            expected += 2
+        if i < 128:
+            expected += 4
+        if i != 0 and i != 2:
+            expected += 8
+        if i == 1:
+            expected += 16
+        if score(&row) != expected:
+            return 1
+    if hits != 128:
+        return 2
+    return 0

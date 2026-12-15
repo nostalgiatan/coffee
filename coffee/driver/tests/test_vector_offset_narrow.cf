@@ -1,0 +1,58 @@
+# Expect one vloop in each update and none in carry or prefix.
+def bytes_at(mut a: buf<u8>, off: int, n: int) -> void:
+    for i in 0..n:
+        a[i + off] = u8((int(a[i + off]) + 271) ^ 93)
+
+def shorts_at(mut a: buf<i16>, off: int, n: int) -> void:
+    for i in 0..n:
+        a[i + off] = i16(int(a[i + off]) * 13 - 7)
+
+def words_at(mut a: buf<i32>, off: int, n: int) -> void:
+    for i in 0..n:
+        a[i + off] = i32(int(a[i + off]) + 2147483647)
+
+def carry(mut a: buf<u8>, off: int, n: int) -> void:
+    for i in 0..n:
+        a[i + off + 1] = u8(int(a[i + off]) + 1)
+
+def prefix(mut a: buf<i16>, off: int, n: int) -> int:
+    let s = 0
+    for i in 0..n:
+        s += int(a[i + off])
+        a[i + off] = i16(s)
+    return s
+
+def check(n: int) -> int:
+    let b: buf<u8> = new_buf(u8, 40)
+    let h: buf<i16> = new_buf(i16, 40)
+    let w: buf<i32> = new_buf(i32, 40)
+    for j in 0..40:
+        b[j] = u8(241 + j)
+        h[j] = i16(j * 1777 - 32768)
+        w[j] = i32(j - 10)
+    bytes_at(b, 3, n)
+    shorts_at(h, 3, n)
+    words_at(w, 3, n)
+    for j in 0..40:
+        let x = 241 + j
+        let y = j * 1777 - 32768
+        let z = j - 10
+        if j >= 3 and j < 3 + n:
+            x = (x + 271) ^ 93
+            y = y * 13 - 7
+            z += 2147483647
+        if b[j] != u8(x) or h[j] != i16(y) or w[j] != i32(z):
+            return 2
+    let start = int(b[3])
+    carry(b, 3, 36)
+    let total = 0
+    for j in 3..40:
+        if b[j] != u8(start + j - 3):
+            return 3
+        total += int(h[j])
+    if prefix(h, 3, 37) != total:
+        return 4
+    return 0
+
+def main() -> int:
+    return check(0) + check(1) + check(3) + check(4) + check(7) + check(8) + check(15) + check(16) + check(17) + check(32) + check(37)

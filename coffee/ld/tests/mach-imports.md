@@ -23,10 +23,24 @@ with ADRP/LDR on ARM64, preserving instruction size and destination register.
 Local definitions still use their original address instructions.
 Unknown imports, nonzero import offsets and malformed pairs fail the link.
 
-This is an object-level feature. File-based partial links, including the
-merge before `--link-objects --no-cc`, still require address definitions.
+File-based partial links preserve zero-offset address loads of allowlisted
+functions after resolving local definitions. Ordinary unresolved calls can
+still wait for another object. Unknown unresolved addresses fail even with
+`--emit-obj`. A later definition takes precedence over the import. The
+retained address relocation is for the Coffee linker, which converts it
+to a GOT load at executable link time. Use the same target throughout.
+
+```bash
+coffee2 --target=x86_64-macos --link-objects callback-False.o callback-False-helper.o --emit-obj -j 1 -o part.o
+coffee2 --target=x86_64-macos --link-objects part.o --no-cc -j 1 -o callback
+```
+
+Run [test_mach_callback.cf](test_mach_callback.cf) as in the cross-host
+instructions below to generate the input objects. For ARM64 use
+`aarch64-macos` and replace `False` with `True` in both input names. Use a driver built
+from the same sources as the test.
 The source front end does not generally lower a C name as a Coffee callback.
-[test_mach_callback.cf](test_mach_callback.cf) uses the Coffee object writer
+The test uses the Coffee object writer
 to generate a tail call through a pointer to `strlen` on a 42-byte string.
 It checks both single and merged images, including the second GOT slot,
 bind names and indirect jump. Native execution should return 42.

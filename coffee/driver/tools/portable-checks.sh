@@ -28,6 +28,7 @@ src=coffee/driver/tests/portable
 signed=coffee/ir/tests/portable
 "$cc" "$signed/signed_fields.cf" --emit-lib --verify -o "$out/signed_fields.cflib"
 "$cc" "$signed/unsigned_fields.cf" --emit-lib --verify -o "$out/unsigned_fields.cflib"
+"$cc" "$signed/release_fields.cf" --emit-lib --verify -o "$out/release_fields.cflib"
 for target in x86_64-macos aarch64-macos aarch64-windows \
               x86_64-freebsd aarch64-freebsd riscv64-freebsd \
               x86_64-none aarch64-none riscv64-none; do
@@ -44,6 +45,7 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
         *-macos)
             "$cc" library/std/tests/test_rename_path.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/rename-$target"
             "$cc" library/std/tests/test_path_kind.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/kind-$target"
+            "$cc" library/std/tests/test_file_size.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/size-$target"
             "$cc" library/std/tests/test_file_modes.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/modes-$target"
             "$cc" library/std/tests/test_remove_file.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/remove-$target"
             "$cc" library/std/tests/test_create_dir.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/create-$target"
@@ -54,6 +56,7 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
             "$cc" "$src/octet_client.cf" -I "$out/octets.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/octets.$target"
             "$cc" "$signed/client/signed_client.cf" -I "$out/signed_fields.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/signed.$target"
             "$cc" "$signed/client/unsigned_client.cf" -I "$out/unsigned_fields.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/unsigned.$target"
+            "$cc" "$signed/client/release_client.cf" -I "$out/release_fields.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/release.$target"
             "$cc" "$src/binary.cf" -I "$out/host.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/binary.$target"
             "$cc" --target="$target" --link-objects "${pair[@]}" --emit-obj -o "$out/combined.$target.o"
             "$cc" "$src/entry.cf" "${args[@]}" -o "$out/entry.$target.o"
@@ -81,6 +84,7 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
             "$cc" "$src/octet_client.cf" -I "$out/octets.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/octets.exe"
             "$cc" "$signed/client/signed_client.cf" -I "$out/signed_fields.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/signed.exe"
             "$cc" "$signed/client/unsigned_client.cf" -I "$out/unsigned_fields.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/unsigned.exe"
+            "$cc" "$signed/client/release_client.cf" -I "$out/release_fields.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/release.exe"
             "$cc" "$src/formatter.cf" --emit-lib --verify -o "$out/formatter.cflib"
             "$cc" "$src/owned.cf" -I "$out/formatter.cflib" --target="$target" --no-cc --verify -j 1 -o "$out/owned.exe"
             ld.lld -flavor link /machine:arm64 /dll /noentry /export:score "/implib:$out/score.lib" "/out:$out/score.dll" "${pair[@]}"
@@ -102,6 +106,8 @@ cp "$src/check.c" "$out/"
 "$cc" library/std/tests/test_rename_path.cf -I library -j 1 --verify --target=aarch64-windows --no-cc -o "$out/rename-path.exe"
 "$cc" library/std/tests/test_path_kind.cf -I library -j 1 --verify --target=x86_64-freebsd --emit-obj -o "$out/path-kind.o"
 "$cc" library/std/tests/test_path_kind.cf -I library -j 1 --verify --target=aarch64-windows --no-cc -o "$out/path-kind.exe"
+"$cc" library/std/tests/test_file_size.cf -I library -j 1 --verify --target=x86_64-freebsd --emit-obj -o "$out/file-size.o"
+"$cc" library/std/tests/test_file_size.cf -I library -j 1 --verify --target=aarch64-windows --no-cc -o "$out/file-size.exe"
 # A standalone main, kept separate from the object interop harness.
 "$cc" library/std/tests/test_file_modes.cf -I library -j 1 --verify \
     --target=x86_64-freebsd --emit-obj -o "$out/file-modes.o"

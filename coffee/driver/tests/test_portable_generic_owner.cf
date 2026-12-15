@@ -1,0 +1,109 @@
+# Both libraries specialize the same private name. Only packets declares
+# the nominal types. Strings can move between the two independent APIs.
+from cstr import *
+from files import *
+from flat import *
+from cflib_emit import *
+from libc import system, chdir, mkdir, getpid of c
+
+def emit_owner(name: str, src: str, opt: str) -> Txt:
+    write_file(&txt_of("provider.cf"), &txt_of(&src))
+    if system(f"coffee2 provider.cf {opt} --emit-lib --verify -j 1 -o {name}.cflib") != 0:
+        return new_txt()
+    return read_file(&txt_of(&f"{name}.cflib"))
+
+def owner_root(data: &Txt, root: str, mask: int, frees: int) -> bool:
+    let lw = reader_lower()
+    if load_portable(data, &mut lw, &txt_of(&root)) != 0 or lw.lib.nf != 2:
+        return False
+    let x = cfl_index(data)
+    let helper = lw.lib.f_id[1]
+    if x.names[helper].n != 0 or x.refs[helper] != 2 or x.bools[helper] != mask:
+        return False
+    for k in 0..2:
+        let count = 0
+        for i in lw.lib.f_i0[k]..lw.lib.f_i0[k] + lw.lib.f_ni[k]:
+            if lw.lib.op[i] == int(Op.Free):
+                count += 1
+        if count != frees:
+            return False
+        frees = 0
+    return True
+
+def owner_apis(opt: str) -> bool:
+    let pick = "def pick<T>(take a: T, n: &int, take b: T) -> T:\n    if *n > 0:\n        return a\n    return b\n"
+    let branch = "    if pick(True, n, False):\n        return a\n    return b\n"
+    let words = emit_owner("words", pick + "c def word(take a: str, n: &int, take b: str) -> str:\n" + branch, opt)
+    let w = cfl_index(&words)
+    if w.count != 2 or not w.declarations().is("c def word(take p0: str, p1: &int, take p2: str) -> str:\n"):
+        return False
+    let types = "class Packet:\n    leaf: Leaf\n    tag: str\nclass Leaf:\n    flag: bool\n    code: u32\n    text: str\n"
+    let src = types + pick + "c def route(take a: Packet, n: &int, take b: Packet) -> Packet:\n" + branch
+    src += "c def finish(take p: Packet, n: &int, take note: str) -> int:\n    return pick(int(p.leaf.code), n, 0) + len(p.leaf.text) + len(p.tag) + len(note)\n"
+    let packets = emit_owner("packets", src, opt)
+    let x = cfl_index(&packets)
+    let api = types + "c def route(take p0: Packet, p1: &int, take p2: Packet) -> Packet:\nc def finish(take p0: Packet, p1: &int, take p2: str) -> int:\n"
+    if x.count != 4 or not x.declarations().is(&api):
+        return False
+    # Each route exit drops one Packet, Leaf and two strings. The final
+    # consumer drops the same graph plus the independently transferred note.
+    return owner_root(&words, "word", 261, 2) and owner_root(&packets, "route", 261, 8) and owner_root(&packets, "finish", 0, 5)
+
+def owner_client(opt: str) -> int:
+    let src = "from words import word of c\nfrom packets import Packet, Leaf, route, finish of c\ndef main() -> int:\n"
+    src += "    let n = 1\n    let s = word(\"ab\" + \"c\", &n, \"wrong\" + \"text\")\n"
+    src += "    let a = Packet(leaf=Leaf(flag=True, code=u32(4294967295), text=s), tag=\"xy\")\n"
+    src += "    let b = Packet(leaf=Leaf(flag=False, code=u32(2), text=\"bad\"), tag=\"bad\")\n"
+    src += "    let p = route(a, &n, b)\n    n = -1\n    let t = word(\"wrong\" + \"tag\", &n, \"y\" + \"z\")\n"
+    src += "    let c = Packet(leaf=Leaf(flag=False, code=u32(2147483648), text=\"hello\"), tag=\"bad\")\n"
+    src += "    let q = route(c, &n, p)\n    n = 1\n"
+    # Compare in Coffee before reducing the process status to one byte.
+    src += "    if finish(q, &n, t) != 4294967302:\n        return 1\n"
+    let cmd = f"coffee2 client.cf {opt} --static --verify -j 1 -I words.cflib -I packets.cflib -o client"
+    write_file(&txt_of("client.cf"), &txt_of(&(src + "    return 42\n")))
+    if system(cmd) != 0 or system("./client") != 42 * 256:
+        return 3
+    # Reuse the nested string, direct note, discarded input, intermediate
+    # result and final owner in separate programs with one error each.
+    for i in 0..5:
+        let expr = "len(s)"
+        if i == 1:
+            expr = "len(t)"
+        elif i == 2:
+            expr = "finish(b, &n, \"again\")"
+        elif i == 3:
+            expr = "finish(p, &n, \"again\")"
+        elif i == 4:
+            expr = "finish(q, &n, \"again\")"
+        write_file(&txt_of("client.cf"), &txt_of(&(src + f"    return {expr}\n")))
+        let log = f"reuse-{i}.log"
+        if system(cmd + f" > {log} 2>&1") != 256:
+            return 4 + i
+        let msg = read_file(&txt_of(&log))
+        if find_in(&msg, 0, msg.n, "ownership finding E302") < 0:
+            say(txt_str(&msg))
+            return 9 + i
+    return 0
+
+def main() -> int:
+    for i in 0..2:
+        let ready = False
+        for attempt in 0..1024:
+            let dir = f"generic-owner-{getpid()}-{i}-{attempt}"
+            if mkdir(dir, 493) == 0:
+                ready = chdir(dir) == 0
+                break
+        if not ready:
+            return 1
+        let opt = ""
+        if i == 0:
+            opt = "-O0"
+        if not owner_apis(opt):
+            return 2
+        let rc = owner_client(opt)
+        if rc != 0:
+            say(f"generic owner case {i} failed at {rc}\n")
+            return rc
+        if chdir("..") != 0:
+            return 1
+    return 0

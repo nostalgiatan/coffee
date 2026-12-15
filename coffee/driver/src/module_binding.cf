@@ -231,6 +231,17 @@ def binding_fstring(out: &Txt, start: int, end: int) -> bool:
     lexed_len = saved
     return actual == end
 
+# After a qualified name collapses to one identifier, move the following
+# validated rows left. Keep unread tokens at their original indices so
+# binding_token can still search by the original byte offsets.
+def compact_binding_run(tk: &mut Tokens, start: int, stop: int, removed: int) -> void:
+    for q in start..stop:
+        tk.kind[q - removed] = tk.kind[q]
+        tk.start[q - removed] = tk.start[q]
+        tk.end[q - removed] = tk.end[q]
+        tk.line[q - removed] = tk.line[q]
+        tk.col[q - removed] = tk.col[q]
+
 # Preserve whole identifiers and single-token f-strings. On any mismatch
 # the caller discards the table and lexes the rewritten source normally.
 def move_identifiers(tk: &mut Tokens, out: &Txt, moves: &Col) -> bool:
@@ -239,6 +250,8 @@ def move_identifiers(tk: &mut Tokens, out: &Txt, moves: &Col) -> bool:
     if out.n >= 4294967295:
         return False
     let first = 0
+    let removed = 0
+    let pending = 0
     let shift = 0
     let columns = 0
     let i = 0
@@ -249,6 +262,7 @@ def move_identifiers(tk: &mut Tokens, out: &Txt, moves: &Col) -> bool:
         let begin = int(tk.start[q])
         let end = int(tk.end[q])
         let next = shift
+        let last_token = q
         if tk.kind[q] == int(Tk.FStr):
             # Group all edits inside this literal before shifting its end
             # and the columns of the following tokens on the same line.
@@ -264,8 +278,15 @@ def move_identifiers(tk: &mut Tokens, out: &Txt, moves: &Col) -> bool:
             if not binding_fstring(out, begin + shift, end + next):
                 return False
         else:
-            if tk.kind[q] != int(Tk.Ident) or begin != moves.b[i] or end != moves.b[i + 1]:
+            if tk.kind[q] != int(Tk.Ident) or begin != moves.b[i]:
                 return False
+            if end != moves.b[i + 1]:
+                # A split line retains a newline in the replacement and
+                # must go through the full layout lexer.
+                if q + 2 >= tk.count or tk.kind[q + 1] != int(Tk.Dot) or tk.kind[q + 2] != int(Tk.Ident) or tk.line[q] != tk.line[q + 2] or tk.end[q + 2] != moves.b[i + 1]:
+                    return False
+                last_token = q + 2
+                end = int(tk.end[last_token])
             if not binding_identifier(out, begin + shift, moves.b[i + 2]):
                 return False
             next = moves.b[i + 2] - end
@@ -274,8 +295,16 @@ def move_identifiers(tk: &mut Tokens, out: &Txt, moves: &Col) -> bool:
         columns += next - shift
         shift = next
         tk.end[q] = u32(end + next)
-        first = q + 1
+        first = last_token + 1
+        if last_token != q:
+            if removed > 0:
+                compact_binding_run(tk, pending, q + 1, removed)
+            removed += 2
+            pending = first
     shift_token_run(tk, first, tk.count, shift, columns)
+    if removed > 0:
+        compact_binding_run(tk, pending, tk.count, removed)
+        tk.count -= removed
     return True
 
 # Number of underscores needed after the reserved stem. Include comments,

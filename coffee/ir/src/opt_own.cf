@@ -104,65 +104,55 @@ def stack_alloc(f: &mut Fun) -> bool:
             i = f.nx[i]
     return False
 
-# Record the first release while numbering the block. A second release
-# fails the ordinary use check below. f.blk already records membership.
+# Root ids and release ids are stored plus one (zero means absent).
+# Collect local address chains before checking uses: block numbering is
+# not dominance order. A derivation in another block rejects its input
+# during the use walk, so only local chains need propagation.
 def promote_local_pairs(f: &mut Fun) -> bool:
-    let ipos: buf<int> = new_buf(int, f.ni + 1)
-    let free_of: buf<int> = new_buf(int, f.ni + 1)
-    let base: buf<int> = new_buf(int, f.ni + 1)
-    let bad: buf<int> = new_buf(int, f.ni + 1)
-    for i in 0..f.ni:
-        free_of[i] = -1
-        base[i] = -1
-    for b in 0..f.nb:
-        let i = f.bfirst[b]
-        let n = 1
-        while i >= 0:
-            ipos[i] = n
-            n += 1
-            if f.op[i] == int(Op.Free):
-                let x = f.follow(f.a[i])
-                if f.op[x] == int(Op.Alloc) and f.blk[x] == b and ipos[x] > 0 and free_of[x] < 0 and f.ty[x] > 0 and f.ty[x] <= 4096:
-                    free_of[x] = i
-                    base[x] = x
-            i = f.nx[i]
-    # addresses derived from a candidate
-    for b in 0..f.nb:
-        let i = f.bfirst[b]
-        while i >= 0:
-            if (f.op[i] == int(Op.Field) or f.op[i] == int(Op.Index)) and base[f.follow(f.a[i])] >= 0:
-                base[i] = base[f.follow(f.a[i])]
-            i = f.nx[i]
+    let root = new_buf(int, f.ni + 1)
+    let release = new_buf(int, f.ni + 1)
     for b in 0..f.nb:
         let i = f.bfirst[b]
         while i >= 0:
             let o = f.op[i]
-            if not (o == int(Op.Alloc) and free_of[i] >= 0):
-                for q in 0..f.nval(i):
-                    let v = f.val_at(i, q)
-                    if v >= 0:
-                        let x = f.follow(v)
-                        let c = base[x]
-                        if c >= 0:
-                            let ok = False
-                            if f.blk[i] == f.blk[c] and ipos[i] > ipos[c] and ipos[i] <= ipos[free_of[c]] and q == 0:
-                                if o == int(Op.Load) or o == int(Op.Store) or o == int(Op.Field) or o == int(Op.Index):
-                                    ok = True
-                                if o == int(Op.Free) and i == free_of[c] and x == c:
-                                    ok = True
-                            if not ok:
-                                bad[c] = 1
+            if o == int(Op.Alloc) and f.fwd[i] < 0 and f.ty[i] > 0 and f.ty[i] <= 4096:
+                root[i] = i + 1
+            elif o == int(Op.Field) or o == int(Op.Index):
+                let x = f.follow(f.a[i])
+                if f.blk[x] == b:
+                    root[i] = root[x]
+            i = f.nx[i]
+
+    # Within a block SSA definitions precede their uses. A root starts
+    # open (0). A plain free closes it. Any further use or escape sets
+    # -1 permanently, even when a later instruction frees it again.
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            let o = f.op[i]
+            for q in 0..f.nval(i):
+                let v = f.val_at(i, q)
+                if v >= 0:
+                    let x = f.follow(v)
+                    let c = root[x] - 1
+                    if c >= 0:
+                        if release[c] != 0 or f.blk[c] != b or q != 0:
+                            release[c] = -1
+                        elif o == int(Op.Free) and x == c:
+                            release[c] = i + 1
+                        elif o != int(Op.Load) and o != int(Op.Store) and o != int(Op.Field) and o != int(Op.Index):
+                            release[c] = -1
             i = f.nx[i]
     for e in 0..f.ne:
         if f.eto[e] >= 0:
             for k in 0..f.eargn[e]:
-                let c = base[f.follow(f.pool[f.eargs[e] + k])]
+                let c = root[f.follow(f.pool[f.eargs[e] + k])] - 1
                 if c >= 0:
-                    bad[c] = 1
+                    release[c] = -1
     let changed = False
     for c in 0..f.ni:
-        if free_of[c] >= 0 and bad[c] == 0 and f.op[c] == int(Op.Alloc):
-            delete_inst(f, free_of[c])
+        if release[c] > 0:
+            delete_inst(f, release[c] - 1)
             f.op[c] = int(Op.Slot)
             changed = True
     return changed

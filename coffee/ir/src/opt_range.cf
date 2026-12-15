@@ -16,6 +16,7 @@ class RgCtx:
     rhs: buf<int>
     need: buf<int>
     fact: buf<int>
+    narrow: bool
     rl: int
     rh: int
 
@@ -248,6 +249,7 @@ def rg_eval(c: &mut RgCtx, f: &Fun, dom: &DomInfo, i: int) -> void:
 # (a bound that moved goes to no bound), 2 takes the new range (narrowing, from a state that is already sound).
 # Returns whether a range changed.
 def rg_round(c: &mut RgCtx, f: &Fun, dom: &DomInfo, inh: &buf<int>, innext: &buf<int>, mode: int) -> bool:
+    c.narrow = False
     let changed = False
     for r in 0..dom.np:
         let b = dom.rpo[r]
@@ -284,6 +286,10 @@ def rg_round(c: &mut RgCtx, f: &Fun, dom: &DomInfo, inh: &buf<int>, innext: &buf
 def rg_set(c: &mut RgCtx, v: int, nl: int, nh: int, mode: int) -> bool:
     let ol = c.lo[v]
     let oh = c.hi[v]
+    # Empty proposals are ignored in every mode. Exact matches also
+    # need no join, widening or subsequent narrowing.
+    if nl > nh or (nl == ol and nh == oh):
+        return False
     let l = nl
     let h = nh
     if mode == 0:
@@ -300,10 +306,9 @@ def rg_set(c: &mut RgCtx, v: int, nl: int, nh: int, mode: int) -> bool:
                 h = rg_inf
             else:
                 h = oh
-    if nl > nh:
-        l = ol
-        h = oh
     if l == ol and h == oh:
+        # A stable join or widening may hide a strictly tighter proposal.
+        c.narrow = True
         return False
     c.lo[v] = l
     c.hi[v] = h
@@ -408,7 +413,7 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
                         fpol[b] = 0
     # Reuse the incoming-edge scratch space. Forwarding links stay fixed
     # throughout range analysis, so all rounds can share the resolved pair.
-    let c = RgCtx(lo=new_buf(int, f.ni + 1), hi=new_buf(int, f.ni + 1), fcmp=fcmp, fpol=fpol, lhs=nin, rhs=sedge, need=new_buf(int, f.ni + 1), fact=upper, rl=0, rh=0)
+    let c = RgCtx(lo=new_buf(int, f.ni + 1), hi=new_buf(int, f.ni + 1), fcmp=fcmp, fpol=fpol, lhs=nin, rhs=sedge, need=new_buf(int, f.ni + 1), fact=upper, narrow=False, rl=0, rh=0)
     for v in 0..f.ni:
         c.lo[v] = rg_inf
         c.hi[v] = 0 - rg_inf
@@ -486,17 +491,25 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
                                 c.need[o2] = 1
                                 grew = True
                     i = f.nx[i]
-    let rounds = 0
-    while rg_round(&mut c, f, dom, &inh, &innext, 0) and rounds < 4:
-        rounds = rounds + 1
-    let wide = 0
-    while rg_round(&mut c, f, dom, &inh, &innext, 1) and wide < 12:
-        wide = wide + 1
-    if wide >= 12:
-        return False
-    for q in 0..3:
-        if not rg_round(&mut c, f, dom, &inh, &innext, 2):
+    # A stable join contains every proposal, so widening would be a no-op.
+    # Keep the original five join attempts and twelve-update bailout.
+    let changed_round = True
+    for q in 0..5:
+        changed_round = rg_round(&mut c, f, dom, &inh, &innext, 0)
+        if not changed_round:
             break
+    let wide = 0
+    while changed_round:
+        changed_round = rg_round(&mut c, f, dom, &inh, &innext, 1)
+        if changed_round:
+            wide = wide + 1
+            if wide >= 12:
+                return False
+    # Only the last, unchanged round certifies the current state.
+    if c.narrow:
+        for q in 0..3:
+            if not rg_round(&mut c, f, dom, &inh, &innext, 2):
+                break
     let changed = False
     for r in 0..dom.np:
         let b = dom.rpo[r]

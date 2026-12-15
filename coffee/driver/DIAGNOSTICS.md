@@ -38,6 +38,8 @@ def main() -> int:
 已有 `@catch` 的函数添加 `raises Error`。检查器将调用错误定位在调用开头，
 将不合法的声明类型定位在类型名上。
 
+**E115** 表示缺少可移植资源的宿主清理函数或签名不符。以 `Guard` 为例，在应用内定义带函数体的 `c def cf_release_Guard(value: int) -> void`。只声明函数、改用普通 `def` 或换成其他字段类型都会被拒绝。参见[完整示例](../ir/tests/portable/client/release_client.cf)。
+
 **E302** 表示此处无法转移所有权。检查值是否借自调用者、后面是否仍要使用它。接管资源用 `take` 形参，需要独立副本时用 `clone`。
 
 **E303** 提示检查借用冲突和只读参数。修改对象的函数应声明 `mut` 形参或 `mut self`。

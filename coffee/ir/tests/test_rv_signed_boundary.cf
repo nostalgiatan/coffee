@@ -1,0 +1,52 @@
+# Check both boolean results and fused branches in the RV64 -O0 object.
+def low(x: int) -> bool:
+    return x <= -2049
+
+def high(x: int) -> bool:
+    return x <= 2046
+
+def before(x: int) -> bool:
+    return x <= -2050
+
+def after(x: int) -> bool:
+    return x <= 2047
+
+def maximum(x: int) -> bool:
+    return x <= 9223372036854775807
+
+def signs(x: int) -> int:
+    let n = 0
+    if x < 1:
+        n = n + 1
+    if x >= 1:
+        n = n + 2
+    if x > -1:
+        n = n + 4
+    if x <= -1:
+        n = n + 8
+    return n
+
+def narrow(x: int) -> int:
+    if i32(x) < i32(1):
+        return 1
+    return 2
+
+def unsigned_byte(x: int) -> bool:
+    return u8(x) <= u8(1)
+
+def main() -> int:
+    if not low(-2049) or low(-2048) or not high(2046) or high(2047):
+        return 1
+    if not before(-2050) or before(-2049) or not after(2047) or after(2048):
+        return 2
+    if not maximum(9223372036854775807) or not maximum(-1):
+        return 3
+    if signs(-1) != 9 or signs(0) != 5 or signs(1) != 6:
+        return 4
+    if signs(4294967296) != 6 or signs(-4294967296) != 9:
+        return 5
+    if narrow(4294967296) != 1 or narrow(4294967297) != 2 or narrow(2147483648) != 1:
+        return 6
+    if unsigned_byte(-1) or not unsigned_byte(257):
+        return 7
+    return 0

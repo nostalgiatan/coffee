@@ -1,0 +1,64 @@
+from gen import *
+
+# Compare a field at [r13+128]. Check that a disp32 precedes the immediate.
+def field_case(r: int, k: int, mode: int) -> int:
+    let f = new_fun("mem", int(Rp.I8))
+    f.set_block(f.new_block())
+    let base = f.param(0, int(Rp.Ptr), -1)
+    let p = f.field(base, 128)
+    let x = f.load(r, -1, p)
+    let y = f.cint(r, k)
+    if mode == 3:
+        f.store(p, y)
+    let c = f.cmp(int(Pr.Eq), x, y)
+    if mode == 2:
+        f.store(p, x)
+    let g = new_gen()
+    g.home[base] = 13
+    g.a.acc.sbx = mode == 1
+    g_count_uses(&mut g, &f)
+    let ok = g_mem_cmp_ok(&g, &f, x, c)
+    if mode != 0:
+        if ok:
+            return 1
+        return 0
+    if not ok:
+        return 1
+    g_cmp_flags(&mut g, &f, c)
+    let want = new_asm()
+    if r == int(Rp.I16):
+        want.byte(102)
+    if r == int(Rp.I64):
+        want.byte(73)
+    else:
+        want.byte(65)
+    if r == int(Rp.I8):
+        want.byte(128)
+    else:
+        want.byte(129)
+    want.byte(189)
+    want.le32(128)
+    if r == int(Rp.I8):
+        want.byte(255)
+    elif r == int(Rp.I16):
+        want.byte(127)
+        want.byte(255)
+    else:
+        want.le32(k)
+    if g.err != 0 or not g.a.c.same(&want.c):
+        return 1
+    return 0
+
+def main() -> int:
+    let q = int(Rp.I64)
+    let n = field_case(int(Rp.I8), -1, 0)
+    n += field_case(int(Rp.I16), 65407, 0)
+    n += field_case(int(Rp.I32), 2147483648, 0)
+    n += field_case(q, -2147483648, 0)
+    n += field_case(q, 2147483647, 0)
+    n += field_case(q, 0, 1)
+    n += field_case(q, 0, 2)
+    n += field_case(q, 0, 3)
+    n += field_case(q, 2147483648, 4)
+    n += field_case(q, -2147483649, 4)
+    return n

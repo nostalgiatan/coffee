@@ -247,7 +247,49 @@ def cse_key_collision() -> bool:
         seen[h] = k + 1
     return False
 
+# Compare the full hash, including values beyond the small-key path.
+# Only the header row is read. Model the ID limit without allocating
+# billions of instructions and restore the real size after each hash.
+def cse_hash_bounds() -> bool:
+    let f = new_fun("keys", int(Rp.I64))
+    let entry = f.new_block()
+    let i = f.param(entry, int(Rp.I64), -1)
+    let k: buf<int> = new_buf(int, 3)
+    let values: buf<int> = new_buf(int, 8)
+    values[0] = -1
+    values[1] = 0
+    values[2] = 1000002
+    values[3] = 1000003
+    values[4] = 2147483646
+    values[5] = 2147483647
+    values[6] = 2147483648
+    values[7] = 9223372036854775807
+    let size = f.ni
+    for o in int(Op.Add)..(int(Op.Index) + 1):
+        if not pure_op(o):
+            continue
+        f.op[i] = o
+        for a in 0..8:
+            f.rep[i] = values[a]
+            for b in 0..8:
+                f.aux[i] = values[b]
+                for n in 0..6:
+                    k[0] = values[n]
+                    k[1] = values[n]
+                    k[2] = values[n]
+                    f.ni = k[0] + 1
+                    if f.ni < 1:
+                        f.ni = 1
+                    let got = cse_key_hash(&f, i, &k)
+                    f.ni = size
+                    if got != f.key_hash(o, values[a], k[0], k[1], k[2], values[b]):
+                        return False
+    return True
+
 def main() -> int:
+    if not cse_hash_bounds():
+        say("CSE key reduction failed\n")
+        return 1
     if not cse_forwarded_inputs() or not cse_key_collision():
         say("CSE forwarded inputs or key collision failed\n")
         return 1

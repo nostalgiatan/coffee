@@ -1,0 +1,54 @@
+# Each decimal digit records one destructor, including those in the callee.
+let trace = 0
+
+class Guard:
+    digit: int
+
+    def __drop__(self):
+        trace = trace * 10 + self.digit
+
+class Refused of Error:
+
+def acquire(digit: int, fail: bool) -> Guard raises Refused:
+    let probe = Guard(digit=7)
+    if fail:
+        raise Refused("busy")
+    return Guard(digit=digit)
+
+def walk(n: int, reject: int, stop: int) -> int raises Refused:
+    let outer = Guard(digit=9)
+    let current = Guard(digit=8)
+    let ids: [int; 7] = [4, 0, 0, 5, 0, 0, 6]
+    for i in 0..n:
+        let frame = Guard(digit=i + 1)
+        # Success drops the old owner after acquire. Failure unwinds frame first.
+        current = acquire(ids[i * 3], i == reject)?
+        if i == 0:
+            continue
+        if i == stop:
+            break
+    # Both outer owners are still live at this read.
+    return trace
+
+def check(n: int, reject: int, stop: int, snapshot: int, expected: int) -> bool:
+    trace = 0
+    try:
+        let seen = walk(n, reject, stop)?
+        return snapshot == seen and trace == expected
+    except Refused as e:
+        return snapshot == -1 and e.message == "busy" and trace == expected
+
+def main() -> int:
+    if not check(0, -1, -1, 0, 89):
+        return 1
+    if not check(3, -1, 1, 781742, 78174259):
+        return 2
+    if not check(3, -1, -1, 781742753, 78174275369):
+        return 3
+    if not check(3, 0, -1, -1, 7189):
+        return 4
+    if not check(3, 1, 1, -1, 7817249):
+        return 5
+    if not check(3, 2, -1, -1, 7817427359):
+        return 6
+    return 0

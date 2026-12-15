@@ -1,4 +1,4 @@
-from kernel32 import GetFileAttributesW, DeleteFileW, CreateDirectoryW, RemoveDirectoryW, MoveFileExW of c
+from kernel32 import GetFileAttributesW, GetFileAttributesExW, DeleteFileW, CreateDirectoryW, RemoveDirectoryW, MoveFileExW of c
 from std.core.files import translate_open_flags
 from wide import wide_text
 from msvcrt import _wopen of c
@@ -60,3 +60,16 @@ def platform_rename(source: &str, destination: &str) -> bool:
     if (attrs & 0x10) == 0:
         flags = 1
     return MoveFileExW(buf_ptr(old_path), buf_ptr(new_path), flags) != 0
+
+def platform_file_size(path: &str) -> int:
+    let wide = wide_text(path)
+    if len(wide) == 0:
+        return -1
+    # WIN32_FILE_ATTRIBUTE_DATA ends in the high and low file size words.
+    let data = new_buf(u32, 9)
+    if GetFileAttributesExW(buf_ptr(wide), 0, buf_ptr(data)) == 0:
+        return -1
+    # Reject directories, devices and reparse points (including symlinks).
+    if (data[0] & 0x450) != 0:
+        return -1
+    return (int(data[7]) << 32) | int(data[8])

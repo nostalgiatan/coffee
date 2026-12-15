@@ -96,7 +96,8 @@ async def sum_even(mut task: Task) -> int:
 - [`match` 分支](../../library/std/tests/test_async_match.cf)可挂起。恢复时直接进入已选分支，不再计算匹配表达式或守卫。只要有分支挂起，所有分支都只能用字面量、通配符或不绑定名字的模式。不挂起的匹配仍可绑定名字。
 - [`with acquire() as g:`](../../library/std/tests/test_async_with.cf) 可让上述资源跨挂起点存活到块退出，即使之后不再读取它。每次进入块只获取一次。正常离开、提前返回、跳出循环或取消时各释放一次，嵌套资源从内向外释放。块内可在同一执行段借用资源，不能移走、重新绑定或提前删除。
 - [`try` 主体](../../coffee/parser/tests/test_async_try.cf)可挂起。恢复后抛出的错误仍交给原处理器。取消会[释放已保存的资源](../../library/std/tests/test_async_group_resources.cf)，不会执行错误处理器。
-- 表达式、集合循环、`except` 处理器和嵌套函数内暂不支持挂起。
+- `except` 处理器的首次 `await` 必须是直接语句。挂起前把所需错误字段保存到可跨挂起点的局部变量，恢复后不能再使用原错误绑定。处理器内的新错误交给外层处理。
+- 表达式、集合循环和嵌套函数内暂不支持挂起。
 
 自定义任务驱动需要提供初值为 0 的 `pc: int`。[编译器](../../coffee/parser/src/coroutine.cf)在挂起时调用 `suspend_at(request, state)` 并返回 0。任务需保留该状态至下一次调用，并按用到的类型提供 `save_int`/`load_int`、`save_bool`/`load_bool` 和 `save_str`/`load_str`。整数范围也需要整数槽位。标准库按 64 位句柄移动字符串并清空原槽位。应用代码应将状态和槽位交给调度器管理。
 

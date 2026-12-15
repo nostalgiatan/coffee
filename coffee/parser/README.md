@@ -18,47 +18,57 @@ A suspending `match` records its chosen arm. Re-entry skips evaluation of
 the subject and guards. Pattern bindings are rejected in that match.
 See the [async reference](../../docs/reference/async.md) for frame types and scheduling.
 
-### Suspending inside a `try` block
+### Suspending inside `try` and `except`
 
-An async function can wait in the protected body of a `try`. Keep the
-`except` handler synchronous. To wait after handling an error, save the
-needed data in an outer local and put the wait after the handler.
+An async function can wait in the protected body and in its handler.
+Make the handler's first wait a direct statement. Save any needed
+error data in eligible locals before that wait.
 
 ```coffee
 from std.tasks import Task, yield_now
 
 async def read_code(mut task: Task) -> int:
-    let code = 0
     try:
         await yield_now()
         if task.value < 0:
             raise Error(7, "negative input")
-        code = task.value
+        return task.value
     except Error as err:
-        code = err.code
-    await yield_now()
-    return code
+        let code: int = err.code
+        await yield_now()
+        return code
 ```
 
 The parser keeps the original `try` and lowers its body in place. Each
-resume reinstalls the handler and skips work that already ran. A call
+resume in the protected body reinstalls the handler. A call
 that throws while constructing a wait reaches the handler before any
 suspension. An error raised after resumption also reaches that handler.
 Both paths unwind the protected scope before the handler starts. An
-enclosing `with` owner stays live. Nested handlers can rethrow.
+enclosing `with` owner stays live.
+
+The cursor selects the original `try` on entry and for its protected
+waits. Only a caught error runs the handler through its first wait,
+including request evaluation and frame saves. Later handler states
+select a separate branch that restores the locals and continues after
+the wait. Errors from either part of the handler reach the outer
+handler. The caught binding goes out of scope at suspension. Reusing
+its name in the continuation is rejected before name resolution,
+including in interpolations. A nested first wait is rejected because
+that path could skip the wait and still need the caught binding.
 
 Cancellation releases saved owners without entering a handler. Wait
 registration and `task.fail` are processed by the scheduler after the
-step returns, so their errors reach `tick` or `run`. A handler cannot
-suspend, even inside another block. The parser reports the first such
-`await` because the frame does not store a caught exception.
+step returns, so their errors reach `tick` or `run`.
 
-See the [parser checks](tests/test_async_try.cf) and the
+See the [parser checks](tests/test_async_try.cf), the
+[handler resource test](../../library/std/tests/test_async_handler.cf) and the
 [task group test](../../library/std/tests/test_async_group_resources.cf).
 The latter checks child cleanup before parent cleanup, nested rethrow,
 and reuse of a released frame slot by a different owner type.
 
 ```bash
+work/coffee2 library/std/tests/test_async_handler.cf -I library -j 1 --verify --no-cc -o work/test_async_handler
+work/test_async_handler
 work/coffee2 library/std/tests/test_async_group_resources.cf -I library -j 1 --verify -o work/test_async_group_resources
 work/test_async_group_resources
 ```

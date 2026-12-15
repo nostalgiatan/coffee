@@ -170,11 +170,25 @@ class CflRecord:
     offsets: buf<int>
     layout: int
     weight: int
+    # One-based int field passed to the application, zero for no hook.
+    release: int
+
+    def release_name(self) -> Txt:
+        let name = new_txt()
+        name.put("cf_release_")
+        name.put_all(&self.name)
+        return name
 
     def valid(self) -> bool:
         if not cfl_ident(&self.name) or cfl_reserved_type(&self.name) or len(self.fields) < 1 or len(self.fields) > 32:
             return False
+        if self.release < 0 or self.release > len(self.fields):
+            return False
+        if self.release > 0 and (self.kinds[self.release - 1] != 0 or self.name.n > 244):
+            return False
         for j in 0..len(self.fields):
+            if self.release > 0 and self.fields[j].is("__drop__"):
+                return False
             if not cfl_ident(&self.fields[j]):
                 return False
             for k in 0..j:
@@ -186,6 +200,11 @@ class CflRecord:
         out.put_byte(self.name.n)
         out.put_all(&self.name)
         let n = len(self.fields)
+        if self.release > 0:
+            # No previous reader accepts a zero field count with bit 7 set.
+            out.put_byte(128)
+            out.put_byte(1)
+            out.put_byte(self.release)
         # After the i32 escape, counts 0 and 64 both have zero fields.
         # Older readers reject either before reading any bitmap.
         let tag = n
@@ -258,6 +277,11 @@ def cfl_layout(records: &mut buf<CflRecord>, id: int) -> bool:
     let mask = 0
     let extended = False
     let stamp = n
+    if records[id].release > 0:
+        extended = True
+        stamp = ((stamp ^ (512 + records[id].release)) * 1099511628211) & 2251799813685247
+        for i in 0..records[id].name.n:
+            stamp = ((stamp ^ records[id].name.b[i]) * 1099511628211) & 2251799813685247
     let off = 0
     for j in 0..n:
         let kind = records[id].kinds[j]
@@ -324,6 +348,13 @@ class CflIndex:
                 if self.records[j].name.same(&name):
                     return -1
             let tag = t.b[at]
+            let release = 0
+            if tag == 128:
+                if t.n - at < 4 or t.b[at + 1] != 1 or t.b[at + 2] == 0:
+                    return -1
+                release = t.b[at + 2]
+                at += 3
+                tag = t.b[at]
             let has_i32 = tag == 0
             let has_u32 = False
             if has_i32:
@@ -385,7 +416,7 @@ class CflIndex:
                         kinds[j] = cfl_u32_kind()
                 fields[j] = cfl_read_name(t, at + 1)
                 at += 2 + fields[j].n
-            self.records[i] = CflRecord(name=name, fields=fields, kinds=kinds, offsets=new_buf(int, n), layout=0, weight=0)
+            self.records[i] = CflRecord(name=name, fields=fields, kinds=kinds, offsets=new_buf(int, n), layout=0, weight=0, release=release)
             if not self.records[i].valid():
                 return -1
         if not cfl_layouts(&mut self.records):
@@ -420,6 +451,12 @@ class CflIndex:
                     out.put(": str\n")
                 else:
                     out.put(": int\n")
+            if self.records[i].release > 0:
+                out.put("    def __drop__(self):\n        ")
+                out.put_all(&self.records[i].release_name())
+                out.put("(self.")
+                out.put_all(&self.records[i].fields[self.records[i].release - 1])
+                out.put(")\n")
         for i in 0..self.count:
             if self.names[i].n == 0:
                 continue
@@ -588,7 +625,7 @@ def cfl_index(t: &Txt) -> CflIndex:
             if name.is("main") or name.is("cf_init") or name.is("cf_syscall") or name.is("free"):
                 return x
             for j in 0..len(x.records):
-                if x.records[j].name.same(&name):
+                if x.records[j].name.same(&name) or (x.records[j].release > 0 and x.records[j].release_name().same(&name)):
                     return x
             while slots[h] > 0:
                 if x.names[slots[h] - 1].same(&name):

@@ -449,26 +449,28 @@ def portable_drop_string(f: &mut Fun, p: int) -> void:
     f.set_block(next)
 
 # The directory has already bounded the expanded, acyclic layout.
-# Release children in reverse declaration order, then their parent.
-def portable_drop_class(f: &mut Fun, p: int, records: &buf<CflRecord>, id: int) -> void:
+# Match ordinary class glue. Run the finalizer with all fields live,
+# release owned fields in declaration order and free the record last.
+def portable_drop_class(f: &mut Fun, p: int, records: &buf<CflRecord>, id: int, names: &mut Names) -> void:
     let next = portable_nonnull(f, p)
-    let j = len(records[id].fields)
-    while j > 0:
-        j -= 1
+    let release = records[id].release
+    if release > 0:
+        emit_release_binding(f, names, &records[id].name, p, records[id].offsets[release - 1])
+    for j in 0..len(records[id].fields):
         let kind = records[id].kinds[j]
         if cfl_handle_kind(kind):
             let value = f.load(int(Rp.Ptr), -1, f.field(p, records[id].offsets[j]))
             if kind == 1:
                 portable_drop_string(f, value)
             else:
-                portable_drop_class(f, value, records, kind - 2)
+                portable_drop_class(f, value, records, kind - 2, names)
     f.free(p)
     f.br(next)
     f.set_block(next)
 
 # Materialize the callee's ownership obligations only after checking
 # every return value. The stream cannot supply a free instruction.
-def portable_release(f: &mut Fun, x: &CflIndex, id: int) -> void:
+def portable_release(f: &mut Fun, x: &CflIndex, id: int, names: &mut Names) -> void:
     let mask = cfl_takes(x.refs[id])
     let blocks = f.nb
     for b in 0..blocks:
@@ -489,7 +491,7 @@ def portable_release(f: &mut Fun, x: &CflIndex, id: int) -> void:
             if (cfl_records(x.refs[id]) & (1 << k)) == 0:
                 portable_drop_string(f, p)
                 continue
-            portable_drop_class(f, p, &x.records, x.extents[8 * id + k] - 1)
+            portable_drop_class(f, p, &x.records, x.extents[8 * id + k] - 1, names)
         f.link(term)
     recount_uses(f)
 
@@ -578,7 +580,7 @@ def portable_read(t: &Txt, lw: &mut Lower, x: &CflIndex, roots: &buf<int>) -> in
                     lw.f.ty[p] = -1
                 p = lw.f.nx[p]
         if cfl_takes(x.refs[id]) != 0:
-            portable_release(&mut lw.f, x, id)
+            portable_release(&mut lw.f, x, id, &mut lw.names)
             if verify(&lw.f).n != 0:
                 return cfl_bad_range()
             lw.lib.save(&lw.f, n, id)
@@ -587,6 +589,11 @@ def portable_read(t: &Txt, lw: &mut Lower, x: &CflIndex, roots: &buf<int>) -> in
 # Empty entry selects all exports for a normal load or an object file.
 def load_portable(t: &Txt, lw: &mut Lower, entry: &Txt) -> int:
     let x = cfl_index(t)
+    # Only static application links validate a concrete finalizer binding.
+    # A standalone object, shared image or JIT load has no such proof.
+    for i in 0..len(x.records):
+        if x.records[i].release > 0:
+            return cfl_bad_range()
     let roots = new_buf(int, x.count)
     for id in 0..x.count:
         if entry.n == 0 or x.names[id].same(entry):

@@ -39,7 +39,7 @@ def advise_flat_pages(data: &buf<int>) -> void:
             syscall(28, first, end - first, 14)  # madvise, MADV_HUGEPAGE
     return
 
-# An old length can only guide allocation. Cap the hint at 16 MiB of
+# An old length can only guide allocation. Cap the hint at 20 MiB of
 # wide text and leave space for a small edit. Discovery still starts empty.
 def previous_suites(fl: &mut Flat, enabled: bool) -> Txt:
     if not enabled or fl.modules.context.n != 32:
@@ -50,8 +50,8 @@ def previous_suites(fl: &mut Flat, enabled: bool) -> Txt:
     let size = get_offset(&data, 64)
     if size > 4096:
         size += 4096
-        if size > 2097152:
-            size = 2097152
+        if size > 2621440:
+            size = 2621440
         fl.out.b = new_buf(int, size)
         advise_flat_pages(&fl.out.b)
     return data
@@ -188,7 +188,8 @@ class SuiteCursor:
                     h = Hash(a=0, b=0)
                     if after - start > 60:
                         h = suite_hash(a, start, after)
-        if nodes > 0 and (h.a != 0 or h.b != 0):
+        let matched = nodes > 0 and (h.a != 0 or h.b != 0)
+        if matched:
             let b = a.add(int(Nk.Block), block)
             a.pos = after
             a.pc[f] = a.fin(b)
@@ -199,12 +200,44 @@ class SuiteCursor:
             a.pc[f] = a.parse_block()
             nodes = a.count - a.pc[f] - 1
         if (h.a != 0 or h.b != 0) and clean_cursor(a) and a.pos == after:
+            # A checked hit has the same ordinal, length, node count and
+            # both digest words. Copy it only if the output still fits.
+            if matched and cache.data.n + 28 <= len(cache.data.b):
+                for j in 0..28:
+                    cache.data.b[cache.data.n + j] = prev.b[p + j]
+                cache.data.n += 28
+                return a.fin(f)
             put_offset(&mut cache.data, index)
             put_offset(&mut cache.data, after - block)
             put_offset(&mut cache.data, nodes)
             put64(&mut cache.data, h.a)
             put64(&mut cache.data, h.b)
         return a.fin(f)
+
+# The suite parser must normalize contextual c tokens before hashing.
+# Most groups contain no c. Test eight kinds together, then run the
+# exact neighbor checks only for possible matches and the final tail.
+def suite_demote_c(a: &mut Ast) -> void:
+    when target.arch == "x86_64":
+        let n = a.toks.count
+        if n <= len(a.toks.kind):
+            let base = int(buf_ptr(a.toks.kind))
+            let ones = 72340172838076673
+            let needle = int(Tk.KwC) * ones
+            let i = 0
+            while i <= n - 8:
+                let v = peek64((base + i) as object) ^ needle
+                if (wrapping_sub(v, ones) & (-1 ^ v) & -9187201950435737472) != 0:
+                    for q in i..i + 8:
+                        if a.toks.kind[q] == int(Tk.KwC):
+                            let after_of = q > 0 and a.toks.kind[q - 1] == int(Tk.KwOf)
+                            let before_fn = q + 1 < n and a.toks.kind[q + 1] == int(Tk.KwDef)
+                            if not after_of and not before_fn:
+                                a.toks.kind[q] = u8(int(Tk.Ident))
+                i += 8
+            a.demote_c_from(i)
+            return
+    a.demote_c()
 
 # One row per eligible definition: ordinal, block length, number of
 # descendants, two digest words. Skips still leave a real Block boundary
@@ -237,7 +270,7 @@ def parse_suites(fl: &Flat, take tk: Tokens, cache: &mut SuiteCache, prev: &Txt,
         saved += get_offset(prev, row + 8)
         row += 28
     a.reserve_nodes(saved)
-    a.demote_c()
+    suite_demote_c(&mut a)
     a.root = a.add(int(Nk.Program), 0)
     let last = -1
     let cursor = SuiteCursor(index=0, row=p, eof=eof, same=same)

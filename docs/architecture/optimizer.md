@@ -8,6 +8,36 @@ facts hold. The twenty experiments below tested where work can move
 across a pass boundary, where a second walk can be avoided and where a
 shorter instruction sequence hurts throughput.
 
+## Scheduling work between passes
+
+[Run the joint gate](../../coffee/driver/tools/check-optimizer.sh) on a
+Linux x86-64 host with AArch64 and RV64 QEMU. It compiles the same
+resource client at both optimization levels, then exercises ownership,
+control flow and the target-specific instructions in the resulting code.
+
+| Stage | Work shared or removed | Invariant checked |
+| --- | --- | --- |
+| [Escape analysis](../../coffee/ir/src/modopt.cf) | Resume from the first allocation instead of counting every candidate first. | Later uses and escapes still participate. |
+| [Local promotion](../../coffee/ir/src/opt_own.cf) | Record local address chains, then close each candidate at its unique direct free. | A second use, call, edge, escaping value or late store disqualifies it. |
+| [Value numbering](../../coffee/ir/src/opt_cse.cf) | Reduce the base-31 expression key once for bounded inputs. | Wide or negative metadata uses the reference hash. A hash match still needs equality and dominance. |
+| [Ranges](../../coffee/ir/src/opt_range.cf) | A stable join skips widening. Narrow only when the last unchanged pass hid a tighter range. | A moving loop still observes the widening budget. |
+| [Vector stores](../../coffee/ir/src/opt_vector.cf) | Admit narrow offset loops when truncation preserves the low bits. | Retain the single-pointer and dependence guards. |
+| Instruction selection | Fold adjacent x86 loads into immediate comparisons, remove redundant AArch64 shift moves and fold signed RV64 boundaries. | Preserve operand widths, immediate limits, fallthrough and the x86 sandbox path. |
+
+In isolated probes on `1e07f45`, range scans across 13 cases fell from
+65 to 43. All 7,392 loop combinations agreed, including 3,715 rewrites.
+Local promotion used 166 scratch integers instead of 332 on nine functions
+with identical resulting IR. A key-by-key comparison matched 284,748
+CSE hashes. The synthetic CSE walk fell from 121–122 to 74–75 ms of user
+CPU in two samples per build. These measurements describe the probes.
+The [integrated measurements](performance-paths.md#release-edits) show
+overlapping whole-build times.
+
+Keep optimization work close to the pass that invalidates its inputs.
+A release binding is an observable call before child cleanup. The
+[drop pipeline](../../coffee/ir/tests/test_drop_pipeline.cf) tests order
+across inlining, early exits and targets. Forwarded owners must stay live.
+
 ## Interactions in the modular compiler
 
 Only the code inside an emitted unit is available for optimization.

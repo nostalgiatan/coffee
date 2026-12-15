@@ -3,9 +3,22 @@
 from main import *
 from graph_core import *
 
+# Labels are for the report only. Object paths come from the driver's
+# ordered plan, including the hashed paths of separate entry functions.
+class GraphUnit:
+    label: Txt
+    obj: Txt
+    size: int
+
+def graph_units(fl: &Flat) -> buf<GraphUnit>:
+    units = new_buf(GraphUnit, fl.nunit)
+    for u in 0..fl.nunit:
+        units[u] = GraphUnit(label=fl.unit_name(u), obj=txt_of("-"), size=0)
+    return units
+
 class GraphCache:
     ld: Linker
-    sizes: buf<int>
+    units: buf<GraphUnit>
     refs: DependencyGraph
     keys: DependencyGraph
     evidence: Txt
@@ -40,9 +53,10 @@ def probe_end(fl: &Flat, data: &Txt) -> int:
 
 # Check all linked objects, including the optional formatting runtime and
 # the final minrt. Only the source prefix has a corresponding Coffee unit.
-def read_objects(fl: &Flat, dir: &Txt, data: &Txt, start: int, modular: bool, ld: &mut Linker, sizes: &mut buf<int>) -> bool:
+def read_objects(paths: &Txt, dir: &Txt, data: &Txt, start: int, modular: bool, ld: &mut Linker, report: &mut buf<GraphUnit>) -> bool:
+    let n = len(*report)
     let count = get_offset(data, 64)
-    if count < fl.nunit or count > fl.nunit + 1:
+    if count < n or count > n + 1:
         return False
     let tail = new_txt()
     let state = cache_path(dir, &txt_of("state"), "")
@@ -56,11 +70,16 @@ def read_objects(fl: &Flat, dir: &Txt, data: &Txt, start: int, modular: bool, ld
             say("error: missing or incompatible modules.manifest\n")
             return False
     let at = 29
+    let pos = 0
     let keys = new_txt()
     for u in 0..count + 1:
         let name = txt_of("minrt")
-        if u < fl.nunit:
-            name = object_name(&fl.unit_name(u))
+        if u < n:
+            let end = find_in(paths, pos, paths.n, "\n")
+            if end <= pos:
+                return False
+            name = object_name(&slice(paths, pos, end))
+            pos = end + 1
         elif u < count:
             name = txt_of("runtime")
         let path = cache_path(dir, &name, ".o")
@@ -92,8 +111,9 @@ def read_objects(fl: &Flat, dir: &Txt, data: &Txt, start: int, modular: bool, ld
             src = slice(&rec, 0, 32)
             if not unit_artifacts(&mut unit_probes, dir, &name, &digest, &mut rec):
                 return False
-        if u < fl.nunit:
-            sizes[u] = obj.n
+        if u < n:
+            report[u].obj = copy_txt(&path)
+            report[u].size = obj.n
             keys.put_all(&src)
             keys.put_byte(10)
         record_artifact(&mut tail, &path, &slice(&receipt, 32, 64))
@@ -104,6 +124,8 @@ def read_objects(fl: &Flat, dir: &Txt, data: &Txt, start: int, modular: bool, ld
         ld.add_object(off, &path)
         if ld.errs != 0 or ld.nin != u + 1:
             return False
+    if pos != paths.n:
+        return False
     if modular:
         if at != units.n:
             return False
@@ -125,25 +147,20 @@ def read_objects(fl: &Flat, dir: &Txt, data: &Txt, start: int, modular: bool, ld
 
 # Decode the sealed ownership suffix against the current hoisted AST.
 # Item ordinals by themselves have no stable meaning across edits.
-def load_references(fl: &Flat, tree: &Ast, dir: &Txt, manifest: &Txt, end: int, cache: &mut GraphCache) -> bool:
-    let ch = slice(manifest, 0, 32)
-    if fl.cfg.debug:
-        ch.put_all(&cache_digest(&fl.units))
-        ch.put_all(&cache_digest(&fl.out))
-        ch.put_all(&cache_digest(&slice(manifest, 68, end)))
-    let plan = own_plan(&ch, &fl.units, &fl.cfc_str())
-    let it = build_items(fl, tree, fl.nunit, &mut plan)
-    let spans = unit_spans(fl, tree, fl.nunit)
-    let bodies = unit_bodies(tree, &spans)
+def load_references(fl: &Flat, tree: &Ast, dir: &Txt, ch: &Txt, plan: &mut OwnPlan, bodies: &Txt, cache: &mut GraphCache) -> bool:
+    let n = len(cache.units)
+    let it = build_items(fl, tree, n, plan)
     let saved = read_record(&cache_path(dir, &txt_of("ownership"), ""))
-    let base = plan.prefix_size(&bodies)
-    let table = reference_table(&it, tree, &ch, &fl.units)
-    let rows = reference_rows(&saved, base, &table, &it, fl.nunit)
-    if len(rows) == 0 or not binding_equal(&saved, 0, &plan.shape.hex(), 0) or not slice(&saved, 32, 32 + bodies.n).same(&bodies):
+    let base = plan.prefix_size(bodies)
+    let table = reference_table(&it, tree, ch, &plan.paths)
+    let rows = reference_rows(&saved, base, &table, &it, n)
+    if len(rows) == 0 or not binding_equal(&saved, 0, &plan.shape.hex(), 0) or not slice(&saved, 32, 32 + bodies.n).same(bodies):
         return False
     # Mirror unit_keys: follow item interfaces, never all declarations
     # of a referenced file. main additionally initializes every global.
-    let entry = new_buf(int, fl.nunit)
+    cache.refs = dependency_graph(n)
+    cache.keys = dependency_graph(n)
+    let entry = new_buf(int, n)
     let globals = new_col()
     for x in 0..it.count:
         let node = it.node[x]
@@ -153,7 +170,7 @@ def load_references(fl: &Flat, tree: &Ast, dir: &Txt, manifest: &Txt, end: int, 
             globals.push(x)
     let seen = new_buf(int, it.count)
     let pending = new_col()
-    for u in 0..fl.nunit:
+    for u in 0..n:
         pending.n = 0
         let p = rows[u] + 4
         while p < rows[u + 1]:
@@ -182,18 +199,40 @@ def load_references(fl: &Flat, tree: &Ast, dir: &Txt, manifest: &Txt, end: int, 
                     seen[y] = u + 1
     return True
 
-def cache_graph(fl: &Flat, tree: &Ast, dir: &Txt, modular: bool, cache: &mut GraphCache) -> bool:
+def cache_graph(fl: &Flat, tree: &Ast, dir: &Txt, modular: bool, function_units: bool, cache: &mut GraphCache) -> bool:
     let manifest = read_record(&manifest_path(dir))
     if manifest.n <= 68:
-        say("error: missing or corrupt build.manifest, use a self-contained static --incremental build\n")
+        say("error: missing or corrupt build.manifest, use a self-contained static --incremental or --modules build\n")
         return False
     let end = probe_end(fl, &manifest)
     if end < 0:
         return False
-    if not read_objects(fl, dir, &manifest, end, modular, &mut cache.ld, &mut cache.sizes):
+    # Keep resolver probes and source locations on the physical file map.
+    # Reproduce build_incremental's layout before reading any unit rows.
+    let ch = slice(&manifest, 0, 32)
+    if fl.cfg.debug:
+        ch.put_all(&cache_digest(&fl.units))
+        ch.put_all(&cache_digest(&fl.out))
+        ch.put_all(&cache_digest(&slice(&manifest, 68, end)))
+    let plan = own_plan(&ch, &fl.units, &fl.cfc_str())
+    let spans = unit_spans(fl, tree, fl.nunit)
+    if function_units:
+        spans = split_entry(tree, spans, &mut plan, &mut ch)
+        let n = len(spans)
+        if n > fl.nunit:
+            cache.units = buf_resize(cache.units, n)
+            let entry = fl.unit_name(0)
+            let top = tree.child[tree.root]
+            while top >= 0:
+                let u = placed_unit(fl, tree, top, n, &plan)
+                if u >= fl.nunit and u < n:
+                    let label = txt_of(&f"{txt_str(&entry)}#{json_word(tree, item_name(tree, top))}")
+                    cache.units[u] = GraphUnit(label=label, obj=new_txt(), size=0)
+                top = tree.next[top]
+    if not read_objects(&plan.paths, dir, &manifest, end, modular, &mut cache.ld, &mut cache.units):
         say("error: incompatible incremental objects, manifest or state\n")
         return False
-    if not load_references(fl, tree, dir, &manifest, end, cache):
+    if not load_references(fl, tree, dir, &ch, &mut plan, &unit_bodies(tree, &spans), cache):
         say("error: ownership table does not match this source graph and configuration\n")
         return False
     return True
@@ -201,7 +240,7 @@ def cache_graph(fl: &Flat, tree: &Ast, dir: &Txt, modular: bool, cache: &mut Gra
 # The linker's input tables are contiguous. Retain both the edges in
 # emitted objects and those reached by section GC from the actual entry.
 def symbol_graph(ld: &Linker, fl: &Flat, tree: &Ast, objects: &mut DependencyGraph, live: &mut DependencyGraph, code: &mut DependencyGraph, detail: bool) -> void:
-    let n = fl.nunit
+    let n = len(objects.out)
     let owner = new_buf(int, ld.y_sec.n)
     let counts = new_buf(int, ld.y_sec.n)
     let kept = new_buf(int, ld.y_sec.n)

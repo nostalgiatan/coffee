@@ -135,7 +135,11 @@ on entry and exclude the upper bound.
   may suspend. An error after resumption still reaches its handler. Cancellation
   releases saved owners without entering the handler. See the
   [resource tests](../../library/std/tests/test_async_group_resources.cf).
-- Keep waits out of expressions, collection loops, `except` handlers and nested functions.
+- The first wait in an `except` handler must be a direct statement. Save
+  any needed error data in eligible locals first. The error binding ends
+  at suspension. A later error reaches the outer handler. See the
+  [worked example](../../coffee/parser/README.md#suspending-inside-try-and-except).
+- Keep waits out of expressions, collection loops and nested functions.
 
 For a custom step driver, the [compiler](../../coffee/parser/src/coroutine.cf)
 reads `pc: int` (initially 0), calls `suspend_at(request, state)` and returns 0

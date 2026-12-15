@@ -236,6 +236,16 @@ def set_verify(on: bool) -> void:
 def definition_hash(key: int) -> int:
     return (key * 40503) ^ ((key >> 32) * 2654435761)
 
+# Both generated class glue and checked portable returns invoke this
+# binding with a value. The host never sees a pointer into the record.
+def emit_release_binding(f: &mut Fun, names: &mut Names, cls: &Txt, ptr: int, offset: int) -> void:
+    let name = new_txt()
+    name.put("cf_release_")
+    name.put_all(cls)
+    let value = f.load(int(Rp.I64), -1, f.field(ptr, offset))
+    f.arg(value)
+    f.ccall(int(Rp.Void), 1, names.intern(&name), 0)
+
 class Lower:
     f: Fun
     rs: Reps
@@ -3686,7 +3696,6 @@ class Lower:
                 off = off + st_size(t, g, ft)
             c = c - 1
 
-    # Generates the drop and clone functions asked for so far, as machine code.
     # Derived classes release their handles before the base and owned fields.
     def finalize(mut self, g: &mut Syms, row: int, stop: int, ptr: int) -> void:
         for depth in 0..g.n:
@@ -3696,9 +3705,16 @@ class Lower:
                 let name = new_txt()
                 for j in g.off[row]..g.off[row] + g.size[row]:
                     name.put_byte(g.pool[j])
-                name.put("___drop__")
-                self.f.arg(ptr)
-                self.f.call(int(Rp.Void), -1, self.names.intern(&name))
+                if row < len(g.release_at) and g.release_at[row] > 0:
+                    let index = g.release_at[row] - 1
+                    if index >= self.lay_n:
+                        self.unsupported(0)
+                        return
+                    emit_release_binding(&mut self.f, &mut self.names, &name, ptr, self.lay_off[index])
+                else:
+                    name.put("___drop__")
+                    self.f.arg(ptr)
+                    self.f.call(int(Rp.Void), -1, self.names.intern(&name))
             let p = g.member_head(row) - 1
             while p >= 0 and g.kind[p] != int(Sk.Parent):
                 p = g.member_next(p) - 1

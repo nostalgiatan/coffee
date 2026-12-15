@@ -70,12 +70,15 @@ def check_siblings(arm: bool) -> int:
     if not check_order(arm, False) or not check_order(arm, True):
         say("FAIL sibling addresses\n")
         return 1
-    # A partial object cannot retain imported addresses. The standalone
-    # consumer also lacks a definition of answer.
+    # The sibling resolves answer, leaving only the known strlen address.
     let other = provider(arm, &"other")
     if other.n == 0 or not write_complete(&txt_of("other.o"), &other):
         return 1
-    if link_macho_files(&txt_of("consumer.o\nother.o\n"), arm).n != 0 or link_mach_executable(&obj, arm).n != 0:
+    let partial = link_macho_files(&txt_of("consumer.o\nother.o\n"), arm)
+    if partial.n == 0 or link_mach_executable(&partial, arm).n == 0:
+        return 1
+    # Without a sibling, the unknown data address must still fail.
+    if link_macho_files(&txt_of("consumer.o\n"), arm).n != 0 or link_mach_executable(&obj, arm).n != 0:
         return 1
     say(f"PASS sibling addresses arm={arm}\n")
     return 0

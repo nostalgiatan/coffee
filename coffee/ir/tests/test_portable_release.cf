@@ -1,0 +1,55 @@
+from cflib_emit import *
+
+def bad_release(data: &Txt, at: int, value: int) -> bool:
+    let changed = clone *data
+    changed.b[at] = value
+    cfl_finish(&mut changed)
+    return cfl_index(&changed).count == 0
+
+def release_test(opt: int) -> int:
+    let decl = "c def cf_release_Guard(x: int) -> void:\n"
+    let fields = "class Guard:\n    tag: u32\n    value: int\n    other: int\n    def __drop__(self):\n"
+    let body = "        cf_release_Guard(self.value)\n"
+    let code = "c def dispose(take g: Guard) -> int: return 42\n"
+    let data = build_portable_ast(parse_flat(decl + fields + body + code), opt)
+    let x = cfl_index(&data)
+    if x.count != 1 or x.records[0].release != 2 or data.b[19] != 128 or data.b[20] != 1 or data.b[21] != 2:
+        return 1
+    if not x.declarations().is(&f"{fields}{body}c def dispose(take p0: Guard) -> int:\n"):
+        return 2
+    let roots = new_buf(int, 1)
+    roots[0] = 1
+    let lw = reader_lower()
+    if portable_read(&data, &mut lw, &x, &roots) != 0:
+        return 3
+    let detached = reader_lower()
+    if load_portable(&data, &mut detached, &new_txt()) != cfl_bad_range():
+        return 4
+    if not bad_release(&data, 20, 2) or not bad_release(&data, 21, 0) or not bad_release(&data, 21, 1) or not bad_release(&data, 21, 4):
+        return 5
+    # A different, equally wide int is valid in the directory but invalid
+    # for the existing body. Resealing the checksum cannot change its ABI.
+    data.b[21] = 3
+    cfl_finish(&mut data)
+    let y = cfl_index(&data)
+    let stale = reader_lower()
+    if y.count != 1 or y.records[0].layout == x.records[0].layout or portable_read(&data, &mut stale, &y, &roots) != cfl_bad_range():
+        return 6
+    for n in 19..23:
+        data.n = n
+        if x.read_records(&data, 12) >= 0:
+            return 7
+    if build_portable_ast(parse_flat(fields + body + code), opt).n != 0 or build_portable_ast(parse_flat(decl + decl + fields + body + code), opt).n != 0:
+        return 8
+    if build_portable_ast(parse_flat(decl + fields + body + body + code), opt).n != 0 or build_portable_ast(parse_flat(decl + fields + "        cf_release_Guard(self.tag)\n" + code), opt).n != 0:
+        return 9
+    if build_portable_ast(parse_flat(decl + fields + "        cf_release_Guard(self.value + 1)\n" + code), opt).n != 0:
+        return 10
+    return 0
+
+def main() -> int:
+    for opt in 0..2:
+        let rc = release_test(opt)
+        if rc != 0:
+            return opt * 16 + rc
+    return 0

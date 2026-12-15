@@ -131,6 +131,7 @@ class Flow:
     carries: buf<int>
     field_var: buf<int>
     field_tok: buf<int>
+    field_path: buf<int>  # -1 for direct fields, otherwise the member node
     nf: int
     # results
     diags: ODiags
@@ -456,6 +457,43 @@ class Flow:
                     return True
         return k == int(Ty.Ref) or k == int(Ty.Object)
 
+    def add_field(mut self, v: int, tok: int, path: int) -> int:
+        if self.nf >= len(self.field_var):
+            self.field_var = buf_resize(self.field_var, self.nf * 2)
+            self.field_tok = buf_resize(self.field_tok, self.nf * 2)
+            self.field_path = buf_resize(self.field_path, self.nf * 2)
+        self.field_var[self.nf] = v
+        self.field_tok[self.nf] = tok
+        self.field_path[self.nf] = path
+        self.nf += 1
+        return self.nf - 1
+
+    # Compare member chains relative to an already resolved local.
+    def same_path(self, a: &Ast, left: int, right: int) -> bool:
+        let x = left
+        let y = right
+        while x >= 0 and y >= 0 and a.kind[x] == int(Nk.Member) and a.kind[y] == int(Nk.Member):
+            if not same_tok(a, a.tok[x], a.tok[y]):
+                return False
+            x = a.pa[x]
+            y = a.pa[y]
+        return x >= 0 and y >= 0 and a.kind[x] == int(Nk.Name) and a.kind[y] == int(Nk.Name)
+
+    # Allocate extra slots only for local member chains actually reborrowed.
+    def reborrow_field(mut self, a: &Ast, member: int) -> int:
+        let root = a.pa[member]
+        while root >= 0 and a.kind[root] == int(Nk.Member):
+            root = a.pa[root]
+        if root < 0 or a.kind[root] != int(Nk.Name) or self.source[root] <= 0:
+            return -1
+        let v = self.source[root] - 1
+        if root == a.pa[member]:
+            return self.tracked_field(a, v, a.tok[member])
+        for f in 0..self.nf:
+            if self.field_var[f] == v and self.field_path[f] >= 0 and self.same_path(a, self.field_path[f], member):
+                return f
+        return self.add_field(v, a.tok[member], member)
+
     def track_fields(mut self, t: &Tys, g: &mut Syms, v: int) -> void:
         let x = self.v_ty[v]
         if x < 0 or t.kind[x] != int(Ty.Named) or not self.carrier(t, x):
@@ -463,12 +501,7 @@ class Flow:
         let f = g.member_head(t.a[x]) - 1
         while f >= 0:
             if g.kind[f] == int(Sk.Field) and g.tok[f] >= 0 and self.carrier(t, g.ty[f]):
-                if self.nf >= len(self.field_var):
-                    self.field_var = buf_resize(self.field_var, self.nf * 2)
-                    self.field_tok = buf_resize(self.field_tok, self.nf * 2)
-                self.field_var[self.nf] = v
-                self.field_tok[self.nf] = g.tok[f]
-                self.nf += 1
+                self.add_field(v, g.tok[f], -1)
             f = g.member_next(f) - 1
 
     # Method calls and stores through a mutable reference need the same alias check.
@@ -545,13 +578,11 @@ class Flow:
                 let member = a.pa[o]
                 self.ex(t, g, ty, a, member, False)
                 self.source[n] = -1 - member
-                let base = a.pa[member]
-                if a.pd[n] == 1 and is_mut_str(t, ty.node[n]) and base >= 0 and a.kind[base] == int(Nk.Name):
-                    let v = self.source[base] - 1
-                    let field = self.tracked_field(a, v, a.tok[member])
+                if a.pd[n] == 1 and is_mut_str(t, ty.node[n]):
+                    let field = self.reborrow_field(a, member)
                     if field >= 0:
                         # Read the field's current loans during the forward pass.
-                        self.ev_add(int(Ev.Exclusive), v, member, 0, field + 1, 0, 0)
+                        self.ev_add(int(Ev.Exclusive), self.field_var[field], member, 0, field + 1, 0, 0)
                 return
             self.place_subs(t, g, ty, a, o)
             if self.place(a, o):
@@ -1126,7 +1157,7 @@ class Flow:
 
     def tracked_field(self, a: &Ast, v: int, tok: int) -> int:
         for i in 0..self.nf:
-            if self.field_var[i] == v and same_tok(a, self.field_tok[i], tok):
+            if self.field_var[i] == v and self.field_path[i] < 0 and same_tok(a, self.field_tok[i], tok):
                 return i
         return -1
 
@@ -1148,6 +1179,36 @@ class Flow:
             return self.field_origin(a, a.pa[base], tok, word)
         return self.origins(a, base, word)
 
+    # Resolve the initializer for the parent of a leaf. A store to an
+    # ancestor starts projection at its RHS. Unrelated stores leave it alone.
+    def projected_base(self, a: &Ast, path: int, target: int, rhs: int) -> int:
+        if target >= 0 and self.same_path(a, path, target):
+            return rhs
+        if a.kind[path] == int(Nk.Name):
+            if target < 0:
+                return rhs
+            return -1
+        let base = self.projected_base(a, a.pa[path], target, rhs)
+        if base < 0:
+            return base
+        if a.kind[base] == int(Nk.StructLit):
+            let f = a.child[base]
+            while f >= 0:
+                if same_tok(a, a.tok[f], a.tok[path]):
+                    return a.pa[f]
+                f = a.next[f]
+        # No exact field information for this constructor.
+        return -2
+
+    def leaf_origin(self, a: &Ast, base: int, tok: int, word: int) -> int:
+        if base >= 0 and a.kind[base] == int(Nk.StructLit):
+            return self.field_origin(a, base, tok, word)
+        if base >= 0 and a.kind[base] == int(Nk.Name):
+            let f = self.tracked_field(a, self.source[base] - 1, tok)
+            if f >= 0:
+                return self.w[self.slot(self.nv + 1 + f) + word]
+        return 0
+
     # A direct field store replaces just that field. For deeper projections
     # retain prior possibilities. The root union participates in liveness.
     def field_store(mut self, a: &Ast, i: int, v: int, j: int, m: int) -> void:
@@ -1157,6 +1218,15 @@ class Flow:
         for f in 0..self.nf:
             if self.field_var[f] == v:
                 let slot = self.slot(self.nv + 1 + f) + j
+                let path = self.field_path[f]
+                if path >= 0:
+                    if self.same_path(a, path, target):
+                        self.w[slot] = m
+                    else:
+                        let base = self.projected_base(a, a.pa[path], target, self.ed[i] - 1)
+                        if base != -1:
+                            self.w[slot] = self.leaf_origin(a, base, self.field_tok[f], j)
+                    continue
                 if self.eb[i] == 1 and a.kind[target] == int(Nk.Member) and same_tok(a, self.field_tok[f], a.tok[target]):
                     self.w[slot] = m
                     found = True
@@ -1288,11 +1358,16 @@ class Flow:
 
     # A projected loan and its parent are distinct ids but cannot be
     # passed together when one parameter grants exclusive access.
-    def contains_parent(self, a: &Ast, child: int, arg: int) -> bool:
+    def contains_parent(self, a: &Ast, child: int, arg: int, field: int) -> bool:
         if self.lthru[child] == 0:
             return False
         for j in 0..self.words:
-            if (self.parents[child * self.words + j] & self.origins(a, arg, j)) != 0:
+            let inputs = 0
+            if field > 0:
+                inputs = self.w[self.slot(self.nv + field) + j]
+            else:
+                inputs = self.origins(a, arg, j)
+            if (self.parents[child * self.words + j] & inputs) != 0:
                 return True
         return False
 
@@ -1306,9 +1381,9 @@ class Flow:
                 for l in j * 60..self.nl:
                     if l >= (j + 1) * 60:
                         break
-                    if (left & self.bit(l)) != 0 and self.contains_parent(a, l, y):
+                    if (left & self.bit(l)) != 0 and self.contains_parent(a, l, y, 0):
                         return True
-                    if (right & self.bit(l)) != 0 and self.contains_parent(a, l, x):
+                    if (right & self.bit(l)) != 0 and self.contains_parent(a, l, x, 0):
                         return True
         return False
 
@@ -1358,7 +1433,14 @@ class Flow:
                 if self.ea[i] > 0:
                     for f in 0..self.nf:
                         if self.field_var[f] == v:
-                            self.w[self.slot(nv + 1 + f) + j] = self.field_origin(a, self.ea[i] - 1, self.field_tok[f], j)
+                            let base = self.ea[i] - 1
+                            let path = self.field_path[f]
+                            let slot = self.slot(nv + 1 + f) + j
+                            if path >= 0:
+                                base = self.projected_base(a, a.pa[path], -1, base)
+                                self.w[slot] = self.leaf_origin(a, base, self.field_tok[f], j)
+                            else:
+                                self.w[slot] = self.field_origin(a, base, self.field_tok[f], j)
                 self.w[self.slot(v) + j] = m
                 if report and m != 0:
                     for l in 0..self.nl:
@@ -1409,7 +1491,7 @@ class Flow:
                     self.diags.add(a.tok[n], int(Oe.BorrowConflict))
                 if self.derived:
                     for l in 0..self.nl:
-                        if self.contains_parent(a, l, n) and (self.active(i, False, l // 60) & self.bit(l)) != 0:
+                        if self.contains_parent(a, l, n, self.eb[i]) and (self.active(i, False, l // 60) & self.bit(l)) != 0:
                             self.diags.add(a.tok[n], int(Oe.BorrowConflict))
         elif k == int(Ev.Drop):
             if report:
@@ -1657,7 +1739,7 @@ class Flow:
             self.exit_of[self.v_node[v]] = self.v_exit[v]
 
 def new_flow(a: &Ast) -> Flow:
-    return Flow(ek=new_buf(int, 64), ev=new_buf(int, 64), en=new_buf(int, 64), ea=new_buf(int, 64), eb=new_buf(int, 64), ec=new_buf(int, 64), ed=new_buf(int, 64), ne=0, bs=new_buf(int, 16), be=new_buf(int, 16), bnext=new_buf(int, 16), nb=0, ef=new_buf(int, 16), et=new_buf(int, 16), nedge=0, cur=-1, v_tok=new_buf(int, 16), v_ty=new_buf(int, 16), v_param=new_buf(int, 16), v_node=new_buf(int, 16), v_exit=new_buf(int, 16), nv=0, sc=new_syms(), ss=new_buf(int, 16), sn=0, lh=new_buf(int, 8), lx=new_buf(int, 8), ld=new_buf(int, 8), nl_loops=0, handler=-1, handler_depth=0, pp=new_buf(int, 64), pn=0, pt=new_buf(int, 16), plen=0, pvar=-1, lroot=new_buf(int, 64), lps=new_buf(int, 64), lpl=new_buf(int, 64), lmut=new_buf(int, 64), lthru=new_buf(int, 64), lparam=new_buf(int, 64), parents=new_buf(int, 1), derived=False, nl=0, words=1, source=new_buf(int, a.count + 1), result=new_buf(int, a.count + 1), fn_flags=new_buf(u8, a.count + 1), own_checked=0, own_reused=0, own_inferred=0, summarizing=-1, carries=new_buf(int, 1), field_var=new_buf(int, 8), field_tok=new_buf(int, 8), nf=0, diags=new_odiags(), moved_at=new_buf(int, a.count + 1), exit_of=new_buf(int, a.count + 1), lv_start=new_buf(int, 1), lv_pos=new_buf(int, 1), lv_blk=new_buf(int, 1), lv_w=1, reach=new_buf(int, 1), st_in=new_buf(int, 1), live_in=new_buf(int, 1), live_out=new_buf(int, 1), w=new_buf(int, 1))
+    return Flow(ek=new_buf(int, 64), ev=new_buf(int, 64), en=new_buf(int, 64), ea=new_buf(int, 64), eb=new_buf(int, 64), ec=new_buf(int, 64), ed=new_buf(int, 64), ne=0, bs=new_buf(int, 16), be=new_buf(int, 16), bnext=new_buf(int, 16), nb=0, ef=new_buf(int, 16), et=new_buf(int, 16), nedge=0, cur=-1, v_tok=new_buf(int, 16), v_ty=new_buf(int, 16), v_param=new_buf(int, 16), v_node=new_buf(int, 16), v_exit=new_buf(int, 16), nv=0, sc=new_syms(), ss=new_buf(int, 16), sn=0, lh=new_buf(int, 8), lx=new_buf(int, 8), ld=new_buf(int, 8), nl_loops=0, handler=-1, handler_depth=0, pp=new_buf(int, 64), pn=0, pt=new_buf(int, 16), plen=0, pvar=-1, lroot=new_buf(int, 64), lps=new_buf(int, 64), lpl=new_buf(int, 64), lmut=new_buf(int, 64), lthru=new_buf(int, 64), lparam=new_buf(int, 64), parents=new_buf(int, 1), derived=False, nl=0, words=1, source=new_buf(int, a.count + 1), result=new_buf(int, a.count + 1), fn_flags=new_buf(u8, a.count + 1), own_checked=0, own_reused=0, own_inferred=0, summarizing=-1, carries=new_buf(int, 1), field_var=new_buf(int, 8), field_tok=new_buf(int, 8), field_path=new_buf(int, 8), nf=0, diags=new_odiags(), moved_at=new_buf(int, a.count + 1), exit_of=new_buf(int, a.count + 1), lv_start=new_buf(int, 1), lv_pos=new_buf(int, 1), lv_blk=new_buf(int, 1), lv_w=1, reach=new_buf(int, 1), st_in=new_buf(int, 1), live_in=new_buf(int, 1), live_out=new_buf(int, 1), w=new_buf(int, 1))
 
 # Export only Fn results. -1 (unknown or inapplicable) and 0 (no input
 # origins) are both valid. -2 means there was no typed function here.

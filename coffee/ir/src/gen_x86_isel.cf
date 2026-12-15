@@ -235,8 +235,59 @@ def g_small_imm(g: &Gen, f: &Fun, v: int) -> bool:
         return False
     return f.aux[x] >= 0 - 2147483648 and f.aux[x] <= 2147483647
 
+# Only the next compare may consume the load. g_fused can defer this
+# compare to an adjacent CondBr, with no code emitted between them.
+def g_mem_cmp_ok(g: &Gen, f: &Fun, x: int, c: int) -> bool:
+    if c < 0 or f.op[c] != int(Op.Cmp) or f.op[x] != int(Op.Load) or g.a.acc.sbx:
+        return False
+    if f.nx[x] != c or f.a[c] != x or f.fwd[x] >= 0 or f.fwd[c] >= 0 or g.nuse[x] != 1:
+        return False
+    let y = g_res(g, f, f.b[c])
+    let r = f.rep[x]
+    if f.op[y] != int(Op.Const) or f.rep[y] != r:
+        return False
+    if r == int(Rp.I64):
+        return g_small_imm(g, f, y)
+    return r == int(Rp.I8) or r == int(Rp.I16) or r == int(Rp.I32)
+
+# CMP [base + index * scale + displacement], immediate. Read exactly
+# the original width, even for zero. Only imm8 and qword imm32 sign extend.
+def g_mem_cmp(g: &mut Gen, f: &Fun, x: int, c: int) -> void:
+    let p = g_res(g, f, f.a[x])
+    if g_folds(g, f, p):
+        g_addr_of(g, f, p, 6, 1)
+    else:
+        g.am_base = g_src(g, f, p, 6)
+        g.am_idx = -1
+        g.am_scale = 1
+        g.am_disp = 0
+    let r = f.rep[x]
+    let k = wrap(r, f.aux[g_res(g, f, f.b[c])])
+    let w = 0
+    let opcode = 129
+    if r == int(Rp.I64):
+        w = 1
+    if r == int(Rp.I16):
+        g.a.byte(102)
+    if r == int(Rp.I8):
+        opcode = 128
+    elif k >= -128 and k <= 127:
+        opcode = 131
+    g.a.mem(w, opcode, -1, 7, g.am_base, g.am_idx, g.am_scale, g.am_disp, False)
+    if opcode != 129:
+        g.a.byte(k)
+    elif r == int(Rp.I16):
+        g.a.byte(k)
+        g.a.byte(k >> 8)
+    else:
+        g.a.le32(k)
+
 # Sets the flags for the integer compare `i`.
 def g_cmp_flags(g: &mut Gen, f: &Fun, i: int) -> void:
+    let lhs = f.a[i]
+    if g_mem_cmp_ok(g, f, lhs, i):
+        g_mem_cmp(g, f, lhs, i)
+        return
     let signed = g_is_signed_pred(g, f.aux[i])
     let wr = f.rep[g_res(g, f, f.a[i])]
     if wr == int(Rp.I64) or wr == int(Rp.Ptr):
@@ -764,6 +815,8 @@ def g_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) -
             g.a.store(g_vb(g, i), 0 - g.voff[i] + eo, 0, rsize(rs, er))
         return
     if op == int(Op.Load):
+        if g_mem_cmp_ok(g, f, i, f.nx[i]):
+            return
         if r >= rp_first_agg():
             g_ld(g, 6, f, f.a[i])
             g_copy_mem(g, g_vb(g, i), 0 - g.voff[i], 6, 0, rsize(rs, r))

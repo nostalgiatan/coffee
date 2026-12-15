@@ -1,62 +1,78 @@
 # Portable finalizers at an ownership boundary
 
-Design proposal. Line references below use the `e62a873` snapshot. Keep rejecting portable classes with methods until
-both sides of a transfer can invoke the same checked finalizer.
+[Library](portable/release_fields.cf) · [Client](portable/client/release_client.cf) · [Wire format](../../../docs/reference/ir-object.md#portable-directory)
 
-## Where cleanup runs today
+## What ships
 
-* Native and runtime lowering uses a live flag. A move clears it in
-  `lower.cf:3644–3655`. Scope exit visits owners backwards and drops
-  only live values (3614–3642). Ordinary class glue calls derived then
-  base hooks, visits owned fields in layout order and frees storage
-  (3691–3706, 3744–3746, 3870–3875). The error path drains temporaries
-  and pending values before unwinding to the handler mark or function
-  boundary (2167–2197). Cancellation restores a typed owner in a release
-  callback (`parser/src/coroutine.cf:159–176,646`). Resume empties the
-  test frame slot (`test_async_owner.cf:12–16`).
-* Portable production requires field-only records (`cflib_emit.cf:215–221`).
-  After ownership checks it removes non-scalar take flags for lowering
-  and rejects internal transfers before inlining (267–281, 318–343,
-  378–393). A private body cannot consume an owner. The reader restricts
-  nonzero internal modes to private shared integer calls
-  (`portable_ir.cf:532–544`).
-* The reader proves each forwarded result is an original matching taken
-  parameter (374–383), checks layout markers, inserts release and verifies
-  again (547–568). Each return skips that parameter and releases other
-  takes backwards. Nested fields currently release **backwards** before
-  parent free (429–480). This would change observable hook order.
-  No error edge or suspended owner is represented by this return pass.
+A portable record can designate one signed, word-sized integer as a
+resource handle. The application owns the operation that releases it.
+The producer declares the operation without a body and uses the existing
+destructor syntax after all fields.
 
-## Proposed first interface
+```coffee
+c def cf_release_Guard(value: int) -> void:
 
-Version the directory. Bind a record's optional private hook ordinal and
-signature to its layout marker and imported type identity
-(`cflib_index.cf:226,364`). Reject unsupported versions and mismatches.
-Start with a synchronous, non-raising, non-escaping borrowed receiver and
-void result. Require a dedicated verifier for this body. Forbid ownership
-transfer, raw free, recursive cleanup, arbitrary host calls and suspension.
-Keep external resource releases unsupported until a typed release binding
-exists. Never serialize allocator addresses.
+class Guard:
+    tag: u32
+    value: int
+    def __drop__(self):
+        cf_release_Guard(self.value)
 
-Generate one target-local drop routine per library digest and record.
-Invoke the hook once while fields are live, recurse in native layout order,
-then free once. Reject any hook-bearing record with an unknown version. Route both reader
-cleanup and imported caller glue through this routine. Give the caller a
-compiler-only binding that also roots the private hook when only a returned
-value needs cleanup. Extend dependency traversal and cache identity for
-these roots, including nested records. Preserve digest pins, body checks
-and native receipt checks (`driver/src/portable_link.cf:7–51,54–80,103–123`).
+c def dispose(take g: Guard) -> int:
+    return 42
+```
 
-At call entry transfer each accepted take exactly once. Before entry the
-caller still owns pending arguments. On success reactivate only the
-forwarded result in the caller. Claim and deactivate a live slot before
-cleanup. On future error exits unwind only remaining live owners. A saved
-frame owns its slot until resume or cancellation claims it exclusively.
-Keep code resident until all owners and callbacks retire. Reject cross-library
-raising, suspension and private take forwarding until explicit exit and
-move metadata survives inlining and verification.
+Use `coffee2 guard.cf --emit-lib -o guard.cflib`. A client imports
+`from guard import Guard, dispose of c` and must define a concrete
+`c def cf_release_Guard(value: int) -> void` with a body. Link the client
+with `-I guard.cflib` and the static linker for its target. Each supplied
+resource class requires a binding, even if the client only constructs it.
+The compiler checks names and signatures. The application must ensure that
+the integer denotes a valid handle and that its release cannot fail.
 
-Gate with O0 and optimized tests for parent/first/second order (312),
-forwarded versus consumed owners, rejected forged hook bindings, private
-root retention, error before and after transfer, and resume versus cancel.
-Count hooks separately from frees.
+## Why a selector
+
+The writer accepts only that single call, with one direct `int` field.
+It checks the complete source before stripping the signature and method
+from the serialized bodies. The directory stores a version and a field
+ordinal. The symbol is derived from the class name. No function pointer,
+unrestricted callback name or destructor program travels in the file.
+The layout fingerprint includes the selector and class name and propagates
+through parents. The checksum and layout fingerprint detect accidental
+mismatches. Use libraries from a trusted producer.
+
+The index reconstructs a declaration for the normal ownership checker.
+It rejects cloning a resource (E104). The type checker diagnoses a missing
+or mismatched application binding (E115). The importer rejects collisions
+between libraries. A standalone object, shared library or JIT entry built
+directly from a resource-bearing file has no checked client and is rejected.
+
+## Cleanup order
+
+* A forwarded owner stays live in the caller. At each library return the
+  materializer skips that owner and visits other takes in reverse parameter
+  order. The portable body itself cannot issue a free.
+* A non-null record invokes its binding while fields are live, visits owned
+  fields in declaration order, then frees storage. Both caller glue and
+  callee cleanup use the same lowering helper and target layout.
+* The [client](portable/client/release_client.cf) observes 312 for a parent
+  with handle 3 and children 1 and 2. It checks a consuming return, forwarding
+  followed by explicit deletion, and a local error caught by the caller.
+  The two children have a leading u32 and an owned string.
+* PE marks the checked client definitions before selecting portable roots.
+  A release binding may itself call a library function. Unrelated unresolved
+  names still fail. ELF and Mach-O resolve live references at the final link.
+
+## Regression checks and open boundaries
+
+[Wire tests](test_portable_release.cf) change the ordinal to a second valid
+integer, reseal the file and require body validation to fail. They also
+cover malformed tags, invalid types, duplicate declarations and extra
+statements. [Driver tests](../../driver/tests/test_portable_release.cf)
+change the selected field between cached builds and cover an application
+whose only reference to the binding comes from the library.
+
+Future work includes arbitrary destructor bodies, checked fallible library
+calls, imported classes held directly across suspension, shared-library
+release providers and JIT unload while a returned owner is still live.
+The current static binding needs no module reference count.

@@ -118,9 +118,17 @@ def gr_cmp_imm(g: &mut Gen, f: &Fun, i: int, d: int) -> bool:
     if f.op[b] != int(Op.Const) or g.home[b] >= 0 or f.rep[b] != int(Rp.I64):
         return False
     let k = f.aux[b]
-    if k == 0 or k < -2048 or k > 2047 or f.rep[g_res(g, f, f.a[i])] != int(Rp.I64):
-        return False
     let p = f.aux[i]
+    # x <= k iff x < k+1. Check before adding to avoid signed overflow.
+    if p == int(Pr.SLe):
+        if k < -2049 or k > 2046:
+            return False
+        k = k + 1
+        p = int(Pr.SLt)
+    elif k == 0 or k < -2048 or k > 2047:
+        return False
+    if f.rep[g_res(g, f, f.a[i])] != int(Rp.I64):
+        return False
     if p == int(Pr.Eq) or p == int(Pr.Ne):
         let ra = gr_src(g, f, f.a[i], tr_s0())
         rv_opi(&mut g.a, 4, d, ra, k)
@@ -142,6 +150,21 @@ def gr_cmp_cond(g: &mut Gen, f: &Fun, i: int) -> void:
     if wr == int(Rp.I64) or wr == int(Rp.Ptr):
         rv_ca = gr_src(g, f, f.a[i], tr_s0())
         let bx = g_res(g, f, f.b[i])
+        # A signed boundary adjacent to zero can branch directly on x0.
+        # Keep rv_cp canonical so fallthrough inversion still works.
+        if wr == int(Rp.I64) and f.rep[bx] == int(Rp.I64) and f.op[bx] == int(Op.Const) and g.home[bx] < 0:
+            let k = f.aux[bx]
+            if k == 1 and rv_cp == int(Pr.SLt):
+                rv_cp = int(Pr.SLe)
+            elif k == 1 and rv_cp == int(Pr.SGe):
+                rv_cp = int(Pr.SGt)
+            elif k == -1 and rv_cp == int(Pr.SGt):
+                rv_cp = int(Pr.SGe)
+            elif k == -1 and rv_cp == int(Pr.SLe):
+                rv_cp = int(Pr.SLt)
+            if rv_cp != f.aux[i]:
+                rv_cb = 0
+                return
         if f.op[bx] == int(Op.Const) and f.aux[bx] == 0 and g.home[bx] < 0:
             rv_cb = 0
         else:

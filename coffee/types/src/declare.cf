@@ -45,6 +45,103 @@ def declare_user_cfc(t: &mut Tys, g: &mut Syms, src: str, name: &str) -> void:
     declare_c(t, g)
     declare_c_lib(t, g, src, name, False)
 
+# A portable finalizer may pass a single integer field to the owning
+# application's C-ABI binding. No callback addresses cross the wire.
+def release_prefix(a: &Ast, tok: int, size: int) -> bool:
+    if tok < 0:
+        return False
+    let start = int(a.toks.start[tok])
+    if a.toks.end[tok] - start != 11 + size:
+        return False
+    let prefix = "cf_release_"
+    for i in 0..11:
+        if a.byte_at(start + i) != byte(prefix, i):
+            return False
+    return True
+
+def release_symbol(a: &Ast, tok: int, cls: int) -> bool:
+    if cls < 0:
+        return False
+    let name = int(a.toks.start[cls])
+    let size = a.toks.end[cls] - name
+    if not release_prefix(a, tok, size):
+        return False
+    let start = int(a.toks.start[tok])
+    for i in 0..size:
+        if a.byte_at(start + 11 + i) != a.byte_at(name + i):
+            return False
+    return True
+
+def matches_release(g: &Syms, owner: int, a: &Ast, tok: int) -> bool:
+    if not release_prefix(a, tok, g.size[owner]):
+        return False
+    let start = int(a.toks.start[tok])
+    for i in 0..g.size[owner]:
+        if a.byte_at(start + 11 + i) != g.pool[g.off[owner] + i]:
+            return False
+    return True
+
+def release_signature(a: &Ast, f: int) -> bool:
+    if a.pd[f] != 1 or a.pb[f] < 0 or a.end[a.pb[f]] != a.tok[a.pb[f]] + 1 or not tok_is(a, a.tok[a.pb[f]], "void"):
+        return False
+    let p = a.child[f]
+    if p < 0 or a.next[p] >= 0 or a.kind[p] != int(Nk.Param) or a.pd[p] > 0:
+        return False
+    let ty = a.pa[p]
+    return ty >= 0 and a.end[ty] == a.tok[ty] + 1 and tok_is(a, a.tok[ty], "int")
+
+# A one-based field number, or zero if this is not the checked form.
+def release_field(a: &Ast, cls: int, f: int) -> int:
+    let recv = a.child[f]
+    if a.pa[f] < 0 or not tok_is(a, a.pa[f], "__drop__") or a.pd[f] != 0 or a.pc[f] < 0:
+        return 0
+    if recv < 0 or a.kind[recv] != int(Nk.SelfParam) or a.pd[recv] > 0 or a.next[recv] >= 0:
+        return 0
+    let stmt = a.child[a.pc[f]]
+    if stmt < 0 or a.next[stmt] >= 0 or a.kind[stmt] != int(Nk.ExprStmt):
+        return 0
+    let call = a.pa[stmt]
+    if call < 0 or a.kind[call] != int(Nk.Call) or a.pb[call] >= 0 or a.pd[call] == 1:
+        return 0
+    let callee = a.pa[call]
+    if callee < 0 or a.kind[callee] != int(Nk.Name) or not release_symbol(a, a.tok[callee], a.pa[cls]):
+        return 0
+    let arg = a.child[call]
+    if arg < 0 or a.next[arg] >= 0 or a.kind[arg] != int(Nk.Member):
+        return 0
+    let obj = a.pa[arg]
+    if obj < 0 or a.kind[obj] != int(Nk.Name) or not tok_is(a, a.tok[obj], "self"):
+        return 0
+    let i = 0
+    let field = a.child[cls]
+    while field >= 0:
+        if a.kind[field] == int(Nk.Field):
+            i += 1
+            let ty = a.pa[field]
+            if same_tok(a, a.tok[field], a.tok[arg]) and ty >= 0 and a.end[ty] == a.tok[ty] + 1 and tok_is(a, a.tok[ty], "int"):
+                return i
+        field = a.next[field]
+    return 0
+
+# Imported class declarations have no method bodies in the consumer IR.
+# Remember the checked field number before the declaration AST goes away.
+def bind_release_fields(g: &mut Syms, a: &Ast, m: int) -> void:
+    let cls = a.child[a.root]
+    while cls >= 0:
+        if a.kind[cls] == int(Nk.Class) and a.pa[cls] >= 0:
+            let f = a.child[cls]
+            while f >= 0:
+                if a.kind[f] == int(Nk.Fn):
+                    let index = release_field(a, cls, f)
+                    if index > 0:
+                        let row = g.find_in_module(a, a.pa[cls], m)
+                        if row >= 0:
+                            if len(g.release_at) < g.n:
+                                g.release_at = buf_resize(g.release_at, g.n)
+                            g.release_at[row] = index
+                f = a.next[f]
+        cls = a.next[cls]
+
 def declare_c_lib(t: &mut Tys, g: &mut Syms, src: str, name: &str, bundled: bool) -> void:
     let a = parse(src)
     let m = declare_module(g, &a, name)
@@ -58,6 +155,7 @@ def declare_c_lib(t: &mut Tys, g: &mut Syms, src: str, name: &str, bundled: bool
                     return
     declare_module_types(t, g, &a, m)
     if not bundled:
+        bind_release_fields(g, &a, m)
         for ci in m + 1..g.n:
             if g.kind[ci] == int(Sk.Class):
                 g.mod[ci] = cfc_class_module()

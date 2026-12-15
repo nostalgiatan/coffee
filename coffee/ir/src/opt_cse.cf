@@ -128,6 +128,21 @@ def fold_on_edge(f: &mut Fun, i: int, facts: &buf<int>) -> bool:
         replace_inst(f, i, f.cint(r, f.fold2(o, r, f.cval(x), f.cval(y))))
     return True
 
+# The five hmix steps in Fun.key_hash form a base-31 polynomial modulo
+# 1000003. Delay reduction until the end for ordinary pure instructions.
+# Their opcode is positive and below 256, and operands are -1 or IDs
+# below ni. With 31-bit nonnegative rep and aux the polynomial stays
+# positive even for missing operands and below 2^52 at the upper bound.
+def cse_key_hash(f: &Fun, i: int, k: &buf<int>) -> int:
+    let o = f.op[i]
+    let r = f.rep[i]
+    let v = f.aux[i]
+    let flags = r | v
+    if flags < 0 or flags > 2147483647 or f.ni > 2147483647:
+        return f.key_hash(o, r, k[0], k[1], k[2], v)
+    let h = (o * 31 + r) * 31 + k[0]
+    return (((h * 31 + k[1]) * 31 + k[2]) * 31 + v) % 1000003
+
 # A pure instruction that an instruction with the same operation and operands in a dominating
 # block already computed is that one. Then a branch on a condition that a dominating branch has
 # decided (the block is entered by one edge of it) goes one way only: the second bounds check
@@ -240,7 +255,7 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
                     changed = True
                 else:
                     operands(f, i, &mut ka)
-                    let h = f.key_hash(f.op[i], f.rep[i], ka[0], ka[1], ka[2], f.aux[i]) & mask
+                    let h = cse_key_hash(f, i, &ka) & mask
                     let found = -1
                     while tab[h] != 0 and found < 0:
                         let e = tab[h] - 1

@@ -2,6 +2,53 @@
 
 [Roadmap](roadmap.md) · [Measurement history](../explanation/performance.md) · [Reproduction tool](../../coffee/driver/tools/measure_modules.md)
 
+<a id="release-edits"></a>
+
+## Reusing the flattened source buffer · 2026-12-15
+
+The compiler at `1e07f45` was just over the previous allocation hint of
+2,097,152 elements. A probe on the unchanged source requested 2,121,126
+elements including edit space. Growing the wide text during a manifest
+miss copied the old prefix and lost the page hint. The new cap is
+2,621,440 elements (20 MiB), with a 4,096-element margin. The actual
+allocation still follows the previous verified size. An old receipt cannot
+authorize skipping input checks. A larger project can grow past the cap.
+
+All programs below compiled the same `1e07f45` sources in the same paths.
+A used the previous compiler `75e11b0782e8`, B used `46065fcc4250`
+and C turned on `--function-units` in B. Pin to logical CPU 7 on Linux
+x86-64 and use `--static --verify --time -j 1`. Prime separate caches,
+rotate the order over seven rounds and report median wall milliseconds
+including process startup. The two-message test used file units only.
+
+| Edit | Incremental A | B | C | Modules A | B | C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Unchanged | 26.8 | 26.9 | 27.0 | 49.6 | 49.3 | 49.5 |
+| Entry body | 175.9 | 163.4 | **118.2** | 216.5 | 203.3 | **144.5** |
+| Restore entry | 174.8 | 163.0 | 118.0 | 216.0 | 203.2 | 144.5 |
+| Digit test in `cheader.cf` | 158.3 | 145.7 | 146.4 | 189.5 | 177.2 | 178.6 |
+| Whitespace test in `cheader.cf` | 157.8 | 145.3 | 146.2 | 190.5 | 177.5 | 179.0 |
+| Two messages | 180.0 | 168.1 | — | 217.8 | 204.4 | — |
+
+The [earlier procedure](#entry-functions) applies here with the entry
+edit on line 369. Each changed executable ran, its restored image matched
+its own cold build and single edits compiled one unit. A and B reused
+147 others, C reused 152. The two-message edit compiled two units and
+reused 146. Each edit used link replay. A full build took 1,650.9 ms
+in A and 1,647.5 ms in B. The ranges overlap (1,630.5–1,675.5 and
+1,623.2–1,669.1 ms). Optimization medians were 423 and 418 ms.
+
+### Closing the remaining gap
+
+The best median here is 18.2 ms over budget. For example, one split
+entry edit spent 42 ms flattening, 16 ms renaming, 18 ms in the front
+end and 22 ms linking. It skipped 1,611 bodies. Profile positive and
+negative import checks together, then test sharing immutable source
+spans between flattening and binding. Compare byte positions, diagnostics
+and the output image against a clean build after every change. A cache hit
+bypasses this work, so measure unchanged invocations separately. Splitting
+the entry does little for a helper inside an imported file.
+
 <a id="entry-functions"></a>
 
 ## Splitting the entry file · 2026-12-15

@@ -179,7 +179,7 @@ can read string lengths. In [the parcel library](../../coffee/driver/tests/porta
 returns one whole owner and destroys the other from the inside out. The
 [client](../../coffee/driver/tests/portable/parcel_client.cf) builds both trees.
 Returning a child, replacing a pointer, packed classes, methods,
-inheritance, custom destructors and owner construction in the library are outside
+inheritance, arbitrary destructor bodies and owner construction in the library are outside
 this profile. Class and export names must be distinct across linked libraries.
 
 The [index](../../coffee/ir/src/cflib_index.cf) checks lengths, names,
@@ -220,16 +220,23 @@ Surviving import slots then switch to the latest published providers
 before retired images are unmapped. Raw addresses have no such guarantee.
 
 A [managed checked call](../../coffee/jit/tests/leases/host.cf) can also
-overlap other readers when every imported module function is a pure integer
-leaf and all host callbacks allow concurrent access. The importer and each
-distinct provider stay pinned. Publication can advance the logical binding
+overlap other readers through an acyclic chain of stateless integer or void
+exports and explicitly parallel host callbacks. The owner verifies every
+import of each linked image and pins each distinct provider once. Publication can advance the logical binding
 while existing readers use the old slots. A call that needs stale slots
 returns `-6` until the last such reader installs the newest addresses.
 A stateful provider requires exclusive execution.
 
-Portable user-defined destructors are still outside the checked ABI.
-[The design note](../../coffee/ir/tests/portable-drop-plan.md) tracks hook
-identity, declaration order, cleanup roots and pending owners at suspension.
+### Portable resource cleanup
+
+[An example library](../../coffee/ir/tests/portable/release_fields.cf) selects
+one integer field with `def __drop__(self): cf_release_Guard(self.value)`.
+The [application](../../coffee/ir/tests/portable/client/release_client.cf)
+defines the C ABI function. A consuming return and the caller's own
+cleanup use the same binding. A forwarded result remains live. A missing
+or incompatible definition produces E115. The [contract](../../coffee/ir/tests/portable-drop-plan.md)
+covers static links. Standalone objects from that library, shared images
+and JIT loads lack a checked application binding and are rejected.
 
 ### Designing an external provider
 
@@ -313,8 +320,8 @@ built-in implementation again. A separate runtime library worker returns 40 for
 
 ## Removing build dependencies
 
-1. Extend flat layouts to nested owners and custom drop routines before
-   accepting those classes or exporting generic bodies. Reuse the language's `interface` checks.
+1. Extend the checked integer release contract to additional resource types
+   before exporting generic bodies. Reuse the language's `interface` checks.
 2. Generate versioned dispatch tables and extend Tea's shared selection.
    Distinguish deployment identity from the build lock.
 3. Share layout decisions with ELF, PE and Mach-O, then validate incremental

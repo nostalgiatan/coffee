@@ -1,0 +1,178 @@
+from std import eprintln
+from std.tasks import Task, Wait, Scheduler, yield_now, delay
+
+let made = 0
+let order = 0
+let requests = 0
+let resumed = 0
+let caught = 0
+
+class Ticket:
+    id: int
+
+    def __drop__(self):
+        order = order * 10 + self.id
+
+def acquire(id: int) -> Ticket:
+    made += 1
+    return Ticket(id=id)
+
+def retry(code: int, mode: int) -> Wait raises Error:
+    requests += 1
+    if code != 42:
+        raise Error(99, "wrong code")
+    if mode == 6:
+        return delay(-1)
+    if mode == 7:
+        raise Error(87, "request")
+    return yield_now()
+
+async def recover(mut task: Task) -> int:
+    with acquire(1) as root:
+        let answer = 0
+        try:
+            try:
+                with acquire(2) as work:
+                    await yield_now()
+                    if task.value != 0:
+                        raise Error(40 + work.id, f"ticket {work.id}")
+                    answer = work.id
+            except Error as err:
+                if order != 2 or made != 2:
+                    return -1
+                let code: int = err.code
+                let note: str = clone(err.note)
+                let replacement = acquire(3)
+                await retry(err.code, task.value)?
+                resumed += 1
+                if order != 2 or made != 3 or code != 42 or note != "ticket 2":
+                    return -2
+                replacement.id += 2
+                with acquire(4) as last:
+                    await yield_now()
+                    if task.value == 2:
+                        raise Error(code + last.id, clone(note))
+                    if task.value == 3:
+                        return task.fail(code, clone(note))
+                    answer = code + replacement.id + last.id
+        except Error as outer:
+            caught += 1
+            if task.value == 7:
+                if order != 23 or outer.note != "request":
+                    return -3
+            elif order != 245 or outer.note != "ticket 2":
+                return -4
+            answer = outer.code
+        # A later resume must skip both the try and its continuation.
+        await yield_now()
+        return answer + root.id
+
+# 0 bypasses the handler, 1 recovers, 2 raises after resuming, 3 fails
+# the task, 4 and 5 cancel at successive waits, 6 fails to register the
+# wait, and 7 throws while evaluating it, before the frame takes ownership.
+def check(mode: int) -> int raises Error:
+    made = 0
+    order = 0
+    requests = 0
+    resumed = 0
+    caught = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(recover, mode)?
+    if s.tick(0)? != 1 or made != 2 or order != 0 or requests != 0:
+        return 1
+    let result = 52
+    let total = 4
+    let expected = 2451
+    let calls = 1
+    let resumes = 1
+    let rescues = 0
+    if mode == 0:
+        result = 3
+        total = 2
+        expected = 21
+        calls = 0
+        resumes = 0
+    elif mode == 2:
+        result = 47
+        rescues = 1
+    elif mode == 4 or mode >= 6:
+        total = 3
+        expected = 231
+        resumes = 0
+        if mode == 7:
+            result = 88
+            rescues = 1
+    if mode == 3 or mode == 6:
+        try:
+            s.run()
+            return 2
+        except Error as err:
+            if mode == 3:
+                if err.code != 42 or err.note != "ticket 2":
+                    return 3
+            elif err.code != 1 or err.note != "invalid task timeout":
+                return 4
+    elif mode == 4 or mode == 5:
+        if s.tick(0)? != 1 or order != 2 or made != 3 or requests != 1:
+            return 5
+        if mode == 5:
+            if s.tick(0)? != 1 or order != 2 or made != 4 or resumed != 1:
+                return 6
+        s.cancel(id)?
+    else:
+        s.run()?
+        if s.result(id)? != result:
+            return 7
+    if s.active != 0 or made != total or order != expected:
+        return 8
+    s.cancel(id)?
+    s.cancel(id)?
+    s.close()?
+    if order != expected or requests != calls or resumed != resumes or caught != rescues:
+        return 9
+    return 0
+
+class RetryError of Error:
+    detail: Ticket
+
+# Only the handler suspends. Each error drops its detail (9) on that
+# turn. The independent ticket remains live until the next turn.
+async def repeat(mut task: Task) -> int:
+    let total = 0
+    for i in 1..4:
+        try:
+            raise RetryError(code=i, note="again", e=0, detail=acquire(9))
+        except RetryError as err:
+            let ticket = acquire(err.code)
+            await yield_now()
+            if i == 2:
+                continue
+            total += ticket.id
+    return total
+
+def check_repeat() -> int raises Error:
+    made = 0
+    order = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(repeat, 0)?
+    if s.tick(0)? != 1 or order != 9 or s.tick(0)? != 1 or order != 919:
+        return 10
+    if s.tick(0)? != 1 or order != 91929 or made != 6:
+        return 11
+    if s.tick(0)? != 1 or s.result(id)? != 4 or order != 919293:
+        return 12
+    s.close()?
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    for mode in 0..8:
+        let rc = check(mode)?
+        if rc != 0:
+            eprintln(f"mode {mode}, case {rc}, made {made}, order {order}, requests {requests}, resumed {resumed}, caught {caught}")
+            return rc
+    return check_repeat()?

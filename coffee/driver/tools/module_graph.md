@@ -48,12 +48,17 @@ graph and recompiles three objects. A subsequent comment edit reuses all six.
 It also checks multi-source impact, deterministic output, invalid options, missing
 seeds, changed sources, corrupt artifacts and a truncated but resealed
 ownership table. Failed reads must leave the damaged files untouched.
+The split fixture uses `awk` and `cmp` to compare ordered IDs, member names,
+object sizes and symbol rows with a distribution containing both runtimes.
+It also checks a reference inside an interpolation, a damaged function
+library, owner and file seeds, and a rebuild with no eligible functions.
 
 ## Choosing inputs
 
 ```text
 module-graph ENTRY.cf [-I DIR]... [--target=NAME] [--features=a,b] [--test] [-g]
-             [--incremental DIR | --modules DIR] [--owner NAME=PATH]...
+             [--incremental DIR | --modules DIR] [--function-units]
+             [--owner NAME=PATH]...
              [--changed FILE | --changed-owner NAME]... [--owners]
 ```
 
@@ -62,6 +67,9 @@ module-graph ENTRY.cf [-I DIR]... [--target=NAME] [--features=a,b] [--test] [-g]
   stripped of its source cache is sufficient for linking but cannot supply
   the reference graph. Use [`--link-modules DIR`](module_graph_distribution.md)
   for its object, live and code edges without source or local receipts.
+* Pass [`--function-units`](#function-units) with `--incremental DIR` or
+  `--modules DIR` when the source build used it. As in the driver, combining
+  it with `-g`, a source-only query or `--link-modules` exits 2.
 * Source mode uses `Flat.flatten_with_scope`, the parser and driver
   specialization. It follows selected imports, including implicit ones,
   without type checking or compiling the program. Native bindings have no
@@ -90,11 +98,37 @@ module-graph ENTRY.cf [-I DIR]... [--target=NAME] [--features=a,b] [--test] [-g]
   indicates an input or analysis error. Exit 2 indicates invalid arguments.
   Diagnostics also go to stdout. Consume TSV only on success.
 
+## Function units
+
+Using the paths and include array from the compiler check above, build and
+inspect the same layout from the same working directory.
+
+```bash
+coffee2 "$entry" "${inc[@]}" --static --modules work/units --function-units \
+    -j 1 --verify --time -o work/coffee2
+"${graph[@]}" --modules work/units --function-units --changed "$entry" > work/compiler.tsv
+```
+
+The `import` layer keeps one vertex per physical file. All other layers use
+the driver's ordered units. File IDs come first, followed by eligible entry
+functions in [partition order](../src/incr.cf). For example,
+`coffee/driver/src/main.cf#usage` labels the separate `usage` definition.
+The object column carries its actual `fn_*.o` path. The corresponding
+[`--link-modules` report](module_graph_distribution.md#comparing-split-builds)
+uses the same ID and stem for its `.cflib` member. A build with no eligible
+functions retains the file layout.
+
+Each split unit inherits the entry file's owner and contributes its own
+object size and unit count. Use physical paths for `--owner` and `--changed`.
+Changing the entry seeds the file and all its split units at distance zero.
+A function label is only a display name. Source probes and declaration
+line numbers still refer to the original files.
+
 ## Reading the graph
 
-Each edge goes from **consumer to provider**. The two levels are source
-files (`unit`) and assigned packages (`owner`). At owner level the weight
-counts distinct crossing file pairs. Edges within one owner disappear.
+Each edge goes from **consumer to provider**. The two levels are
+compilation units (`unit`) and assigned packages (`owner`). At owner level
+the weight counts distinct crossing unit pairs. Edges within one owner disappear.
 This projection can create cycles even when no single file lies on a cycle
 across owners. Compute impact at the level at which a change would ship.
 
@@ -117,12 +151,12 @@ bodies and build options change. The code layer does not model runtime call
 frequency or indirect dispatch.
 
 The first field identifies the record. Subsequent fields are tab-separated.
-Unit IDs start at zero in resolver discovery order and are local to one run.
+Unit IDs start at zero and are local to one build layout.
 
 | Record | Remaining fields |
 | --- | --- |
-| `owner` | label, file count, total object bytes |
-| `unit` | ID, source path, owner, object path, object bytes |
+| `owner` | label, unit count, total object bytes |
+| `unit` | ID, source path or function label, owner, object path, object bytes |
 | `binding` | consumer ID, provider ID, import or implicit-use line, original name or `@module` or `*`, local name |
 | `item` | consumer ID, provider ID, declaration line, bound item name |
 | `symbol` | consumer ID, provider ID, emitted sites, retained sites, code/data, linker symbol |

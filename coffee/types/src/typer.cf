@@ -1972,6 +1972,20 @@ class Typer:
         self.module_with_known(t, g, a, &none)
 
     def module_with_known(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, known: &buf<int>) -> void:
+        # An implicit drop is also a call. Check the application's own
+        # definition even if its body was detached by incremental parsing.
+        for owner in 0..len(g.release_at):
+            if g.release_at[owner] == 0:
+                continue
+            let f = a.child[a.root]
+            while f >= 0:
+                if a.kind[f] == int(Nk.Fn) and a.pa[f] >= 0 and matches_release(g, owner, a, a.pa[f]):
+                    break
+                f = a.next[f]
+            if f < 0:
+                self.err(0, int(Te.ReleaseBinding), 0, 0)
+            elif not release_signature(a, f) or ((f >= len(known) or known[f] == 0) and (a.pc[f] < 0 or a.child[a.pc[f]] < 0)):
+                self.err(a.pa[f], int(Te.ReleaseBinding), 0, 0)
         let it = a.child[a.root]
         while it >= 0:
             if a.kind[it] == int(Nk.Let):

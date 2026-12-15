@@ -1,0 +1,46 @@
+# Run in a private directory. Check the handoff itself, before the parser
+# can silently recover by lexing the rewritten source a second time.
+from files import *
+from cstr import *
+from flat import *
+
+def qualified_case(src: &Txt, cached: bool, replay: bool) -> int:
+    let fl = new_flat()
+    if cached:
+        fl.modules.dir = txt_of(".")
+        fl.modules.compiler = cache_digest(&txt_of("qualified"))
+        fl.modules.context = cache_digest(&txt_of("case"))
+    let scope = new_module_scope()
+    let tk = fl.flatten_with_scope(src, &txt_of("."), &txt_of("entry.cf"), &mut scope)
+    if fl.errs != 0 or tk.count == 0 or (replay and fl.modules.rewrites_reused != 2):
+        say(f"missing handoff {tk.count}, replay {fl.modules.rewrites_reused}\n")
+        return 1
+    if find_in(&fl.out, 0, fl.out.n, "m.value") >= 0 or find_in(&fl.out, 0, fl.out.n, "return m + len(f\"{m}\")") < 0:
+        say("wrong alias or local shadow\n")
+        return 1
+    let full = lex_bytes(&fl.out.b, fl.out.n)
+    if full.count != tk.count:
+        return 1
+    for q in 0..tk.count:
+        if tk.kind[q] != full.kind[q] or tk.start[q] != full.start[q] or tk.end[q] != full.end[q] or tk.line[q] != full.line[q] or tk.col[q] != full.col[q]:
+            say(f"qualified token mismatch at {q}\n")
+            return 1
+    return 0
+
+def main() -> int:
+    write_file(&txt_of("leaf.cf"), &txt_of("def value() -> int: return 7\n"))
+    let src = txt_of("import leaf as m\nfrom leaf import value as v\ndef text() -> str: return f\"{m.value()} {v()}\"\r\n")
+    src.put("def run() -> int:\n    let m = m.value() + v() + m . value()\n    return m + len(f\"{m}\")\n")
+    src.put("def main() -> int: return m.value() + len(f\"{m.value()}\") + m.value()")
+    let errors = qualified_case(&src, False, False)
+    errors += qualified_case(&src, True, False)
+    errors += qualified_case(&src, True, True)
+    # A multiline qualification needs a fresh layout scan.
+    let before = txt_of("(m.\nvalue)")
+    let after = txt_of("(\nresult)")
+    let tokens = lex_bytes(&before.b, before.n)
+    let edits = new_col()
+    binding_move(&mut edits, 1, before.n - 1, after.n - 1)
+    if move_identifiers(&mut tokens, &after, &edits):
+        return 1
+    return errors
