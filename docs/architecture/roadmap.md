@@ -46,15 +46,17 @@ priority numbers below apply only to compiler work.
 ## Current work
 
 [Modular bootstrap](modular-bootstrap.md) now reproduces the compiler from
-151 runtime libraries and a manifest on Linux. The normal seed path now
+152 runtime libraries and a manifest on Linux. The normal seed path now
 uses the modular compiler for the first whole-program build. Both source and source-free builds can replay
 multiple layout-compatible edits in one pass. The public ABI separately
 checks acyclic class layouts, borrowed fields and ownership of returned values.
 The eight compiler packages are now acyclic even with cache keys and
-native references included. A [checked entry](modular-bootstrap.md#checked-imports) can now rebuild with
-its imports offline. The initial build still checks the program jointly. PE and Mach-O
+native references included. A [checked component](modular-bootstrap.md#checked-imports) can now rebuild
+with the rest of the project offline. The initial build still checks the program jointly. PE and Mach-O
 now reuse verified native objects and images for closed applications.
-The next linker task is layout reuse after a changed object on those hosts.
+The full linker also emits [Windows DLLs](../../coffee/ld/tests/pe-shared.md)
+from one source or portable library. Layout reuse after an object edit and
+general shared provider deployment remain open on those hosts.
 
 The public profile checks mixed signed and unsigned 32-bit fields and a named shared integer
 passed to a private specialization. Static clients now supply a checked
@@ -72,20 +74,19 @@ The [validation record](validation.md) lists the coverage and remaining gaps.
 |---|---|---|
 | [Portable targets](../reference/portable-targets.md) | ARM64 PE, partial Mach-O links and 33 direct libSystem imports, Mac and Windows ARM64 tool objects, x86-64 QEMU boot and Wasm strings, buffers and integer imports. | Verify Mac imports under dyld, test FreeBSD ARM64 and RV64 startup, and package native tools. |
 | Persistent HTTP | [cfserver](../../apps/cfserver/README.md) handles 32 peers and up to 100 ordered requests per connection. The stress client checks fragmented bodies, pipelining and explicit close. | Measure tail latency, throughput and memory with mixed client speeds. |
-| Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops, integer ranges, `try` bodies and `except` handlers whose first wait is direct. Frames retain integers, booleans, strings and owners with nested resources, fixed array fields or typed buffers from constructors or factories. [Task groups](../reference/async.md#parent-owned-task-groups) cancel descendants on parent exit. | `with` can suspend for supported owner classes. Static clients can suspend with imported owners. Check provider lifetime for dynamic calls and nested first waits in handlers. |
+| Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops, integer ranges, `try` bodies and `except` handlers whose first wait is direct. Frames retain integers, booleans, strings and owners with nested resources, fixed array fields or typed buffers from constructors or factories. [Task groups](../reference/async.md#parent-owned-task-groups) cancel descendants on parent exit. | `with` can suspend for supported owner classes. Static clients can suspend with imported owners. A complete choice between waits can replace an owner using a different same-class factory. Check provider lifetime for dynamic calls and nested first waits in handlers. |
 | Networking | [HTTP clients and WebSocket server](../../library/std/README.md#tcp-and-http) have bounded framing. [TLS and HTTPS](../../library/tls/README.md) use an optional Linux dependency. | Exercise interoperability, measure slow-peer behavior and add a Windows TLS backend. |
 | Recovery | Windows [tea recover](../reference/tea.md#tea-recover) checks both files before it repairs an interrupted update. | Test storage failures separately from process interruption. |
-| LSP | [Workspace symbols, incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) use open buffers and bounded workspace snapshots on Linux, macOS and Windows. Workspace symbol queries reuse a bounded index of unopened files. Reference searches reuse unchanged disk importers across up to 32 targets within a shared byte budget. | Folder changes invalidate analysis while preserving open documents. Measure large renames across up to 64 roots. |
+| LSP | [Workspace symbols, incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) use open buffers and bounded workspace snapshots on Linux, macOS and Windows. Unopened indexed files can initiate reference searches and renames. Reference searches reuse unchanged disk importers across up to 32 targets within a shared byte budget. | Folder changes invalidate analysis while preserving open documents. Measure large renames across up to 64 roots. |
 | Rule service | [cfrules](../../apps/cfrules/README.md) stages a trusted replacement on Linux and keeps the working version on failure. | Measure concurrent evaluations and reload latency. |
 
-[Seven rounds on fixed sources](performance-paths.md#interface-edits) put
-split entry edits at 101.9 ms, down from 119.4 ms with both compilers
-splitting the same file. The 100 ms goal remains open. A changed imported
-helper costs 197.0 ms with file-based modules, up from 179.7 ms.
-[Offline entry edits](modular-bootstrap.md#checked-imports) now work after a
-joint build. Next, regenerate only the affected view segments. Then use the
-component contract report to repeat the exercise with a non-entry package.
-Keep ownership invalidation, negative probes and clean comparisons in the gate.
+[Seven rounds on fixed sources](performance-paths.md#component-edits)
+put a split entry edit at 103.9 ms with both tools. A helper edit fell
+from 198.7 to 172.1 ms in module mode. The entry edit in the same rotation
+rose from 193.1 to 199.0 ms. Next, separate the cost of sealing the view
+from writing the manifest. The 100 ms target remains open. Keep the
+[offline lexer and parser checks](../../coffee/driver/tools/check-component-edits.md)
+and require clean equivalence before reducing any validation work.
 
 The [optimizer study](optimizer.md) now covers forwarding, jump threading,
 range facts, release walks and target lowering. [Escape analysis](../../coffee/ir/OPT_REENTRY.md)

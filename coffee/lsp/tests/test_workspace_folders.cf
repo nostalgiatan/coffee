@@ -64,7 +64,10 @@ class Session:
         self.send(&("\"method\":\"workspace/didChangeWorkspaceFolders\",\"params\":{\"event\":" + event + "}"))?
 
     def query(self, id: int, method: &str, uri: &str) -> str raises Error:
-        let params = "{\"textDocument\":{\"uri\":" + json_quote(uri) + "},\"position\":{\"line\":0,\"character\":17}"
+        return self.at(id, method, uri, 0, 17)?
+
+    def at(self, id: int, method: &str, uri: &str, line: int, col: int) -> str raises Error:
+        let params = "{\"textDocument\":{\"uri\":" + json_quote(uri) + "},\"position\":{\"line\":" + f"{line}" + ",\"character\":" + f"{col}" + "}"
         if *method == "references":
             params = params + ",\"context\":{\"includeDeclaration\":true}"
         elif *method == "rename":
@@ -180,6 +183,39 @@ def symbol_cases(server: &Session, doc: &str, peer: &str, owner: &str, other: &s
     let bad = server.call(52, "workspace/symbol", "{\"query\":\"value\"}")?
     require(json_field_int(&json_field_object(&bad, "error")?, "code")? == -32803 and not contains(&bad, "\"result\""), &bad)?
 
+def closed_cases(server: &Session, doc: &str, peer: &str, owner: &str, client: &str, alias: &str) -> void raises Error:
+    # No didOpen. Follow the declaration found by workspace/symbol into
+    # two importers, then start the same search on a closed alias use.
+    write_file("app/main.cf", client)?
+    let header = "when build.test:\r\n    from leaf import value as skip\r\nelse:\r\n    from leaf import value as pick\r\n"
+    let body = "    def run() -> str:\r\n        return f\"😀{pick()}\"\r\n    def hide(pick: int) -> int: return pick\r\n"
+    write_file("app/sub/读.cf", &(header + body))?
+    let symbols = server.symbols(60, "value", 2)?
+    require(contains(&symbols, owner), &symbols)?
+    let all = json_field_array(&server.at(61, "references", owner, 0, 4)?, "result")?
+    require(json_array(&all, -1)?.count == 6 and contains(&all, doc) and contains(&all, peer) and contains(&all, owner), &all)?
+    require(json_field_array(&server.at(62, "references", peer, 5, 20)?, "result")? == all, "closed alias references")?
+    let span = server.at(63, "prepareRename", peer, 5, 20)?
+    require(json_field_object(&span, "result")? == "{\"start\":{\"line\":5,\"character\":20},\"end\":{\"line\":5,\"character\":24}}", &span)?
+    let local = server.at(64, "rename", peer, 5, 20)?
+    let edits = json_field_object(&json_field_object(&local, "result")?, "changes")?
+    require(json_array(&json_field_array(&edits, peer)?, -1)?.count == 2 and not contains(&edits, doc) and not contains(&edits, owner), &edits)?
+    require(contains(&edits, "\"line\":3,\"character\":30") and contains(&edits, "\"line\":5,\"character\":20"), &edits)?
+    let remote = server.at(65, "rename", owner, 0, 4)?
+    let changes = json_field_object(&json_field_object(&remote, "result")?, "changes")?
+    let selected = json_field_array(&changes, peer)?
+    require(json_array(&selected, -1)?.count == 1 and contains(&selected, "\"line\":3,\"character\":21"), &remote)?
+    require(json_array(&json_field_array(&changes, owner)?, -1)?.count == 1 and json_array(&json_field_array(&changes, doc)?, -1)?.count == 2, &remote)?
+    require(contains(&server.at(66, "prepareRename", peer, 5, 18)?, "\"result\":null"), "split surrogate")?
+    require(contains(&server.at(67, "references", peer, 1, 30)?, "\"result\":[]"), "inactive alias")?
+    require(contains(&server.at(68, "rename", peer, 6, 39)?, "\"result\":null"), "shadowed alias")?
+    # Same-size changes must be visible even after a warm search.
+    write_file("app/sub/读.cf", &(header + "    def run() -> str:\r\n        return f\"😀{123456}\"\r\n    def hide(pick: int) -> int: return pick\r\n"))?
+    require(contains(&server.at(69, "references", peer, 5, 20)?, "\"result\":[]"), "stale closed cursor")?
+    require(json_array(&json_field_array(&server.at(70, "references", owner, 0, 4)?, "result")?, -1)?.count == 5, "stale closed importer")?
+    write_file("app/sub/读.cf", alias)?
+    write_file("app/main.cf", "\0")?
+
 def live_folders(server: &Session, cwd: &str, doc: &str, peer: &str, owner: &str, client: &str) -> void raises Error:
     let app = folder(&(cwd + "/app"))
     let nested = folder(&(cwd + "/app/sub"))
@@ -289,6 +325,7 @@ def main() -> int:
     require(json_field_bool(&support, "supported") and json_field_bool(&support, "changeNotifications"), &init)
     member_cases(&server, &doc, &other)
     symbol_cases(&server, &doc, &peer, &owner, &other)
+    closed_cases(&server, &doc, &peer, &owner, &client, &alias)
     server.open_doc(&doc, &client)
     let refs = server.refs(2, &doc, 6)
     require(contains(&refs, &owner) and contains(&refs, &peer) and not contains(&refs, &other), &refs)

@@ -10,7 +10,7 @@ from std.maps import StrMap
 from workspace_index import WorkspaceIndex
 from reference_index import *
 from std.strings import StringBuilder, bytes_equal, contains, ends_with, str_slice
-from wire import WireCursor, json_quote, wire_body_limit
+from wire import WireCursor, json_quote, wire_body_limit, lsp_offset
 
 def lsp_valid_name(name: &str) -> bool:
     if len(name) == 0 or not is_alpha(name[0]) or bytes_equal(name, "_") or bytes_equal(name, "async") or bytes_equal(name, "await"):
@@ -375,23 +375,36 @@ class ReferenceSearch:
             return "conflict"
         return ""
 
-def workspace_references(args: &Args, path: &str, query: LspQuery, offset: int, replacement: &str) -> str:
-    let rename = query == LspQuery.Rename or query == LspQuery.PrepareRename
+def workspace_references(args: &Args, path: &str, query: LspQuery, offset: int, line: int, replacement: &str) -> str:
     let empty = "[]"
-    if rename:
+    if query == LspQuery.Rename or query == LspQuery.PrepareRename:
         empty = "null"
     let index = reference_document(path)
-    if index < 0:
-        return empty
     disk_index = WorkspaceIndex.new()
     let opened = StrMap.new()
     for i in 0..workspace.count:
         opened.put(&workspace.documents[i].path, "")
+    if index < 0 and (opened.contains(path) or not ends_with(path, ".cf")):
+        return empty
     try:
         disk_index.populate(&workspace.roots, path, &opened)
     except Error as err:
         return "incomplete"
-    let doc = &workspace.documents[index]
+    if index >= 0:
+        return search_references(args, &workspace.documents[index], query, offset, line, replacement, &opened, take empty)
+    # Never open the requested URI directly. Only files admitted by the
+    # bounded walk can act as disk entries, including after didClose.
+    if not disk_index.sources.contains(path):
+        return empty
+    let doc = Document(uri=lsp_uri(path), path=clone *path, text=disk_index.sources.get(path), version=0, imports=StrMap.new())
+    return search_references(args, &doc, query, offset, line, replacement, &opened, take empty)
+
+def search_references(args: &Args, doc: &Document, query: LspQuery, offset: int, line: int, replacement: &str, opened: &StrMap, take empty: str) -> str:
+    let rename = query == LspQuery.Rename or query == LspQuery.PrepareRename
+    if line >= 0:
+        offset = lsp_offset(&doc.text, line, offset)
+    if offset < 0 or offset >= len(doc.text):
+        return empty
     let entry = ReferenceFile.load(args, doc, replacement)
     let q = entry.token(offset)
     if q < 0 or entry.fl.errs > 0:
@@ -432,16 +445,26 @@ def workspace_references(args: &Args, path: &str, query: LspQuery, offset: int, 
     for i in 0..workspace.count:
         let other = &workspace.documents[i]
         let error = ""
-        if i == index:
+        if other.path == doc.path:
             error = search.visit(&entry, other)
         elif len(search.alias) == 0 and search.candidate(&other.path, &other.text, &stem):
             let file = ReferenceFile.load(args, other, replacement)
             error = search.visit(&file, other)
         if len(error) > 0:
             return error
-    if len(search.alias) == 0:
+    if len(search.alias) == 0 or disk_index.sources.contains(&doc.path):
         for i in 0..disk_index.paths.len:
             let key = &disk_index.paths.items[i]
+            # Keep the same order regardless of which occurrence initiated
+            # the search. Resolve the entry live exactly once, even when
+            # an earlier query cached it as an importer.
+            if *key == doc.path:
+                let error = search.visit(&entry, doc)
+                if len(error) > 0:
+                    return error
+                continue
+            if len(search.alias) > 0:
+                continue
             let source = disk_index.sources.get(key)
             let stamp = ""
             # An unchanged importer can skip even import-prefix lexing.
@@ -475,7 +498,7 @@ def workspace_references(args: &Args, path: &str, query: LspQuery, offset: int, 
     if rename:
         if not search.declaration:
             return "conflict"
-        if not disk_index.unchanged(&workspace.roots, path, &opened):
+        if not disk_index.unchanged(&workspace.roots, &doc.path, opened):
             return "incomplete"
         return "{\"changes\":{" + search.out.build() + "}}"
     batch.finish()

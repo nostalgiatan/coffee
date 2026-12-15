@@ -22,6 +22,8 @@ Linux x86-64、AArch64 或 RV64 的完整原生工具链下，可设 `link = "sh
 
 ```sh
 tea deploy target/build/client --write-manifest client.manifest
+# 对照独立清单校验单独存放的共享库
+tea deploy target/build/client --check --providers ../providers --manifest client.manifest
 tea deploy target/build/client --to ../release --with-manifest --manifest client.manifest
 tea deploy --verify ../release --manifest client.manifest
 tea deploy --pack ../release --to client.cfd --manifest client.manifest

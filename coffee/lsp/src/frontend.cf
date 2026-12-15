@@ -105,9 +105,14 @@ def is_reference_query(query: LspQuery) -> bool:
 # The worker inherits every open buffer. Workspace results bypass the
 # document cache. The payload is a symbol filter or a replacement name.
 def workspace_query(args: &Args, path: &str, query: LspQuery, offset: int, name: &str) -> str raises Error:
+    return workspace_query_at(args, path, query, offset, -1, name)?
+
+# A nonnegative line carries a UTF-16 column instead of a byte offset.
+# Only the worker has the bounded snapshot needed to convert that pair.
+def workspace_query_at(args: &Args, path: &str, query: LspQuery, offset: int, line: int, name: &str) -> str raises Error:
     let reply = ""
     try:
-        let result = run_snapshot(args, path, name, query, offset)
+        let result = run_snapshot_at(args, path, name, query, offset, line)
         reply = clone result.reply
         if (query == LspQuery.References or query == LspQuery.ReferencesWithDeclaration) and starts_with(&reply, "["):
             publish_references(&result.probes)
@@ -121,13 +126,12 @@ def workspace_query(args: &Args, path: &str, query: LspQuery, offset: int, name:
         raise Error(-32803, "Workspace scan incomplete or exceeds indexing limits")
     if reply == "overflow":
         raise Error(-32803, "Workspace result exceeds LSP size limit")
-    return reply
-
-def reference_query(args: &Args, path: &str, query: LspQuery, offset: int, name: &str) -> str raises Error:
-    let reply = workspace_query(args, path, query, offset, name)?
     if reply == "conflict":
         raise Error(-32803, "Rename would conflict with another binding or cannot be verified")
     return reply
+
+def reference_query(args: &Args, path: &str, query: LspQuery, offset: int, name: &str) -> str raises Error:
+    return workspace_query(args, path, query, offset, name)?
 
 # This is the architecture of the server executable, before any editor
 # target override. All three host adapters use the same build-time value.
@@ -216,14 +220,14 @@ def load_snapshot(args: &Args, reader: def(&Txt) -> Txt, headers: &mut PortableH
 
 # Follow compile_request through ownership checking. No object generation,
 # compiler invocation, temporary source file or execution of user code.
-def check_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset: int) -> int:
+def check_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset: int, row: int) -> int:
     import_probes = StringBuilder.new()
     if is_reference_query(query) or query == LspQuery.WorkspaceSymbol:
         let reply = ""
         if query == LspQuery.WorkspaceSymbol:
             reply = workspace_symbols(args, text)
         else:
-            reply = workspace_references(args, path, query, offset, text)
+            reply = workspace_references(args, path, query, offset, row, text)
         if not write_all_fd(1, &("\n" + reply)):
             return 2
         return 0

@@ -114,7 +114,7 @@ under QEMU with `tea jit --runner qemu-aarch64 --jit ./cfjit.aarch64`.
 It reads the guest executable before compiling.
 
 **Current limits.** Package dependencies are local. Windows and macOS can [relink closed applications from modules](docs/architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o). ELF layout replay and the JIT sandbox require Linux. The Windows preview supports selected
-system imports. Windows ARM64 can link EXEs directly. The macOS linker handles writable globals and [33 libSystem calls](coffee/ld/tests/mach-imports.md) without the SDK. See the [platform details](GUIDE.md#current-limitations).
+system imports. Windows x64 and ARM64 can link EXEs and [single-object DLLs](coffee/ld/tests/pe-shared.md) directly. The macOS linker handles writable globals and [33 libSystem calls](coffee/ld/tests/mach-imports.md) without the SDK. See the [platform details](GUIDE.md#current-limitations).
 
 ## Evidence you can reproduce
 
@@ -123,19 +123,19 @@ compiler from a manifest and CFL2 libraries alone. The next generation must
 match byte for byte and reproduce the ordinary whole-program compiler.
 
 The [CFL2 benchmark](docs/explanation/performance.md#current-toolchain) packs 256
-exports into **56,787 bytes**. Median decoding took **1.097 ms** on the
+exports into **56,787 bytes**. Median decoding took **1.118 ms** on the
 test machine. A static link can decode just the functions it needs.
 
-The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,961,464 bytes**.
-The native-only build is **1,645,936 bytes**. Both reproduced themselves byte
-for byte. The seed now builds the first compiler from **151 libraries**
+The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,979,832 bytes**.
+The native-only build is **1,655,296 bytes**. Both reproduced themselves byte
+for byte. The seed now builds the first compiler from **152 libraries**
 and one manifest. Use `coffee/driver/tools/build-from-seed.sh DIR --modules-only` for local compiler edits. The [same source-free link](docs/architecture/modular-bootstrap.md)
-also ran on AArch64 and RV64 under QEMU. In [seven rounds on the same input](docs/architecture/performance-paths.md#interface-edits),
-a one-line driver edit took **161.5 ms** with file units and **103.5 ms**
-with [`--function-units`](docs/architecture/modular-bootstrap.md#function-units).
-With [checked imports](docs/architecture/modular-bootstrap.md#checked-imports)
-we also removed all 148 dependency sources, edited the entry and matched
-a fresh build byte for byte. Splitting limits inlining across units.
+also ran on AArch64 and RV64 under QEMU.
+[Seven paired runs](docs/architecture/performance-paths.md#component-edits)
+put a one-line driver edit at **103.9 ms** with `--incremental DIR --function-units`.
+After the initial joint check we also rebuilt the [lexer and parser independently](coffee/driver/tools/check-component-edits.md).
+With seven other packages offline each edit compiled **one unit and reused 155**.
+Both compilers matched clean builds byte for byte. Splitting limits inlining across units.
 Editing an imported file can take longer.
 The [optimizer study](docs/architecture/optimizer.md) explains when a
 control-flow analysis can survive a rewrite. [Run the checks](docs/explanation/performance.md#reproduce-the-bootstrap).

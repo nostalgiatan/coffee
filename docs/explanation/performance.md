@@ -4,6 +4,36 @@
 
 <a id="current-toolchain"></a>
 
+## Independent provider edits · 2026-12-15
+
+The current Linux x86-64 compiler is `eada5edc13ff`. The full build
+grew by 18,368 bytes. The native profile takes 1,655,296 bytes. The
+six static tools total **3,829,416 bytes**.
+
+| Tool | Bytes |
+| --- | ---: |
+| coffee2 | 1,979,832 |
+| tea | 529,384 |
+| cfld | 84,928 |
+| cfjit | 512,352 |
+| cflsp | 688,904 |
+| cfprof | 34,016 |
+
+The 2,027,208-byte modular compiler, its 152 libraries (11,605,197
+bytes), the 8,101-byte manifest, headers, JIT embedding libraries and
+seeds are separate. The split build uses 157 libraries.
+
+[Fixed-input trials](../architecture/performance-paths.md#component-edits)
+put split entry edits at 103.9 ms. Unchanged module builds dropped
+from 53.8 to 44.9 ms. Alternating module edits improved the two imported
+helpers but added 5.9 ms for the entry. Full build times overlapped.
+
+[The CFL2 benchmark](../../coffee/ir/tools/bench_cflib.cf) emitted 56,787
+bytes for 256 exports. Median decoding took 1.118 ms and code generation
+2.473 ms on CPU 7, with 25 batches of 50 and ten passes respectively.
+These samples preceded the final driver-only change to declaration
+cache slots. The earlier 1.097 and 2.408 ms samples were slightly faster.
+
 ## Checked import views · 2026-12-15
 
 The Linux x86-64 compiler (`da61ea555b34`) grew by 22,160 bytes from

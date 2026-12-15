@@ -226,6 +226,73 @@ def archive_case(fs: &StdFs, bin: &str, provider: &str, symlink_at: int) -> void
     enter("..")?
     move_path(fs, "stored", "offline")?
 
+# Two releases share one offline directory. A detached client selects only
+# its own DT_NEEDED leaves, even if the same module has a newer build.
+def provider_dir_case(fs: &StdFs, leaf: &str, bin: &str, image: &str, symlink_at: int) -> void raises Error:
+    setup(fs, "detached")?
+    put("detached/app", bin)?
+    let dir = StdFd(fd=syscall(fs.open_at, -100, int("output/next" as object), fs.directory, 0))
+    let files = directory_names(fs, dir.fd, "output/next")?
+    if files.len != 3 or not starts_with(&files.get(2), "libscale-") or files.get(2) == *leaf:
+        raise Error(1, "expected a second scale provider")
+    let newer = files.get(2)
+    let replacement = command_text(&read_file(&txt_of(&f"output/next/{newer}")))
+    put(&f"original/{newer}", &replacement)?
+    check("deploy detached/app --check --manifest release.lock", 1)?
+    check("deploy detached/app --check --providers original", 2)?
+    check("deploy detached/app --to output/bad --providers original", 2)?
+    check("deploy detached/app --check --providers missing --manifest release.lock", 1)?
+    check("deploy detached/app --check --providers original --manifest missing", 1)?
+    check("deploy detached/app --check --providers original --providers original --manifest release.lock", 2)?
+    check("deploy detached/app --check --providers original --manifest release.lock", 0)?
+    check("deploy detached/app --to output/bad --providers original --manifest next.lock", 1)?
+    check("deploy detached/app --to output/bad --providers alias-dir --manifest release.lock", 1)?
+    check("deploy --verify offline --providers original --manifest release.lock", 2)?
+    check("deploy --pack offline --to invalid --providers original --manifest release.lock", 2)?
+    check("deploy --unpack receiver/incoming --to output/bad --providers original --manifest release.lock", 2)?
+    absent("invalid")?
+    check("deploy detached/app --to assembled --with-manifest --providers original/ --manifest release.lock", 0)?
+    check("deploy --verify assembled --manifest release.lock", 0)?
+    check("deploy --pack assembled --to assembled.cfd --manifest release.lock", 0)?
+    if not file_matches(&txt_of("assembled.cfd"), &read_file(&txt_of("receiver/incoming"))):
+        raise Error(1, "provider directory changed the release archive")
+    check("deploy output/next/app --to assembled-next --providers original --manifest next.lock", 0)?
+    let path = f"original/{leaf}"
+    move_path(fs, &path, "saved-scale")?
+    # moved/app still has a complete set beside it. Never fall back to it.
+    check("deploy moved/app --check --providers original --manifest release.lock", 1)?
+    check("deploy moved/app --to output/bad --providers original --manifest release.lock", 1)?
+    put(&path, &replacement)?
+    check("deploy moved/app --check --providers original --manifest release.lock", 1)?
+    check("deploy moved/app --to output/bad --providers original --manifest release.lock", 1)?
+    remove_file(&txt_of(&path))
+    if syscall(symlink_at, int("../saved-scale" as object), -100, int(path as object)) != 0:
+        raise Error(1, "cannot create provider alias")
+    check("deploy moved/app --to output/bad --providers original --manifest release.lock", 1)?
+    remove_file(&txt_of(&path))
+    move_path(fs, "saved-scale", &path)?
+    # Bind both identities to an unsupported ELF machine. Hash and pin
+    # checks alone would accept this pair. Never run the altered program.
+    let foreign = txt_of(image)
+    foreign.b[18] = 0
+    let invalid = command_text(&foreign)
+    let digest = sha256(&invalid)
+    let fake = f"libscale-{digest}.so"
+    let rebound = replace(bin, leaf, &fake)
+    put(&f"original/{fake}", &invalid)?
+    put("detached/app", &rebound)?
+    let pin = command_text(&read_file(&txt_of("release.lock")))
+    let updated = replace(&pin, &sha256(image), &digest)
+    put("foreign.lock", &replace(&updated, &sha256(bin), &sha256(&rebound)))?
+    check("deploy detached/app --check --providers original --manifest foreign.lock", 1)?
+    check("deploy detached/app --to output/bad --providers original --manifest foreign.lock", 1)?
+    absent("output/bad")?
+    move_path(fs, "original", "unavailable")?
+    let first = Command.new("./assembled/app")
+    let second = Command.new("./assembled-next/app")
+    if first.run()? != 42 or second.run()? != 52:
+        raise Error(1, "wrong provider after offline assembly")
+
 def deploy_output_count(fs: &StdFs) -> int raises Error:
     let dir = StdFd(fd=syscall(fs.open_at, -100, int("output" as object), fs.directory, 0))
     return directory_names(fs, dir.fd, "output")?.len
@@ -356,7 +423,8 @@ def exercise_deploy() -> void raises Error:
     reject_provider(&bin, &leaf, &bin)?
     # Keep the low 32 bits intact. Both the program and section header
     # readers must use the full ELF64 offset even for small files.
-    for at in [32, 40]:
+    for index in 0..2:
+        let at = 32 + 8 * index
         let shifted = txt_of(&image)
         let original = rd64(&shifted, at)
         wr64(&mut shifted, at, original + 0x100000000)
@@ -387,6 +455,7 @@ def exercise_deploy() -> void raises Error:
     let next = Command.new("./output/next/app")
     if next.run()? != 52:
         raise Error(1, "wrong updated client")
+    provider_dir_case(&fs, &leaf, &bin, &image, symlink_at)?
 
 def main() -> int:
     try:

@@ -260,9 +260,9 @@ portable inputs. The host supplies the matching glibc loader, libc and any
 required system math library.
 
 Tea reads `DT_NEEDED` and `RUNPATH` from the executable's ELF program
-headers. It requires `$ORIGIN` and at least one Coffee shared library. It
-checks each named provider beside the executable against the SHA-256 in
-its name and checks the native ELF tables. Deployment never executes the
+headers. It requires `$ORIGIN` and at least one Coffee shared library.
+By default, Tea looks beside the executable for each provider. It checks
+the SHA-256 in each name and the native ELF tables. Deployment never runs the
 client, invokes a compiler or reads a project manifest.
 
 The [ELF reader](src/cmd_deploy.cf) checks the program headers, dynamic
@@ -319,6 +319,27 @@ The external file is never copied. With `--with-manifest`, Tea generates
 `coffee.deploy` from the verified bytes. With `--verify DIR --manifest FILE`,
 both manifests must match. The bundled copy alone detects accidental changes.
 Keep a trusted copy separately to detect replacement of the whole directory.
+
+#### Assemble a release from a local provider directory
+
+Several releases can share one offline directory of content-named libraries.
+Keep the original `lib<module>-<sha256>.so` filenames. Bring the executable
+with its original basename and the trusted manifest created at build time.
+
+```sh
+tea deploy incoming/client --check --providers store --manifest client-v1.manifest
+tea deploy incoming/client --to installed --with-manifest --providers store --manifest client-v1.manifest
+tea deploy --verify installed --manifest client-v1.manifest
+./installed/client
+```
+
+`--providers DIR` requires a trailing `--manifest FILE`. Tea reads each exact
+Coffee `DT_NEEDED` name directly from that directory. Other versions in the
+directory are ignored. A missing file, symlink, digest mismatch or wrong ELF machine
+fails the operation even when a good copy exists beside the executable.
+The check verifies the inputs for assembly. The executable still uses
+`$ORIGIN` at runtime, so run the published copy. The installed directory
+is self-contained for Coffee providers and can be packed as usual.
 
 #### Transfer a deployment as one file
 
@@ -385,6 +406,10 @@ checksums, substitution of a consistent release and failed publication.
 Two cases change the high 32 bits of a provider's program or section
 header table offset and update the digest in the client. Both `--check`
 and `--to` must reject these files even with a matching SHA-256.
+The test also assembles two releases from one provider directory, runs both
+after moving that directory away and compares the first archive byte for
+byte with the original. It rejects a foreign ELF machine even when the
+provider digest, client and release manifest agree.
 
 ## Rebuild with portable dependencies offline
 

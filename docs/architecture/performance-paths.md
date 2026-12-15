@@ -2,6 +2,88 @@
 
 [Roadmap](roadmap.md) · [Measurement history](../explanation/performance.md) · [Reproduction tool](../../coffee/driver/tools/measure_modules.md)
 
+<a id="component-edits"></a>
+
+## Entry and provider edits · 2026-12-15
+
+On Linux x86-64 we pinned each compiler to CPU 7. Use source revision
+`4bec440` for both tools, with `--verify --static --time -j 1`. A is
+`da61ea555b34` and B is `eada5edc13ff`. Only the compiler invocation
+is timed. Verify the exit status, saved output on restoration and
+determinism of repeated edits outside the timed region.
+
+| Median wall time in ms, seven rounds | A | B |
+| --- | ---: | ---: |
+| Whole program | 1,740.4 | 1,733.5 |
+| Optimizer inside whole program | 459 | 435 |
+| Incremental, split entry, unchanged | 29.2 | 25.2 |
+| Incremental, split entry, edit usage status | 104.0 | 103.9 |
+| Incremental, split entry, restore | 103.9 | 104.3 |
+| Modules, file units, unchanged | 53.8 | 44.9 |
+| Modules, file units, edit usage status | 193.1 | 199.0 |
+| Modules, file units, edit digit boundary | 198.7 | 172.1 |
+| Modules, file units, edit whitespace check | 197.9 | 172.3 |
+
+The split test alternated tool order, changing `usage` from 2 to 3
+and back. The difference between the split medians is smaller than
+the run-to-run variation. The module test rotates A, B and B with
+function units, changing the same entry and then two helpers in
+`cheader.cf`. Restore after each edit. The third configuration took
+139.3 ms for the entry change, 173.8 and 173.4 ms for the helpers.
+Every edit rebuilt one unit. An unchanged build still checks input
+and output contents. Pairing independent hash streams preserves both
+digests and allows the CPU to overlap their multiplications.
+
+**Regression and correction.** Switching between full and projected
+class bodies could invalidate the declaration index of every file.
+In a separate seven-pair test one shared slot took 209.2 ms for the
+module entry edit and 182.2 ms for the first helper edit. Two bounded
+slots took 199.0 and 172.7 ms. Six of the seven entry edits now rescanned
+one file instead of all 149. The entry is still slower than A in the
+mixed workload. Measure validation and writing separately before
+changing the format or the rules for publishing a view.
+
+### Changing one package offline
+
+The [entry](../../coffee/driver/tools/check-import-view.sh) and
+[component](../../coffee/driver/tools/check-component-edits.md) scripts
+use the new compiler sources, `--modules` and `--function-units`.
+After one warm pair we repeated seven change and restore pairs with
+only the selected sources available. Each rebuilt one unit, reused 155
+and replayed the static link.
+
+| Live source | Edit, ms | Restore, ms |
+| --- | ---: | ---: |
+| Driver entry | 137.3 | 136.7 |
+| Lexer package | 165.1 | 164.4 |
+| Parser package | 170.7 | 171.6 |
+
+The offline path checks the caller contracts and republishes the
+selected source segments. It serves a different workload from a split
+incremental entry edit.
+
+### Calling a JIT module
+
+[The Coffee benchmark](../../coffee/jit/tools/bench_leases.cf) keeps
+three modules reachable, changes their positions and checks each result.
+Four alternating process pairs on CPU 5 yielded 20 batches per point.
+
+| Nanoseconds per call, median of batch means | A | B |
+| --- | ---: | ---: |
+| Three modules | 464.5 | 418.5 |
+| First three of 256 | 466.0 | 424.0 |
+| Last three of 256 | 471.0 | 427.5 |
+| Last three of 1,024 | 488.0 | 449.0 |
+
+Both source revisions used the same compiler for this test. Releasing
+a call now updates both reader counts in one lookup per module. Reclaim
+draining generations in a second walk only when necessary. A handle is
+resolved again after any table compaction. The [C host](../../coffee/jit/tests/embed_churn.c)
+on CPU 6 also improved from 224 to 180 ns per direct call and from
+412 to 365 ns per chain call. These are medians of four process means
+per version. They measure trusted calls, excluding initial compilation,
+worker startup and sandbox execution.
+
 <a id="interface-edits"></a>
 
 ## Checked import views and indexed JIT calls · 2026-12-15

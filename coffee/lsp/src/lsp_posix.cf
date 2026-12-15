@@ -64,6 +64,9 @@ def read_snapshot(input: int) -> str raises Error:
     return report.build()
 
 def run_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset: int) -> Analysis raises Error:
+    return run_snapshot_at(args, path, text, query, offset, -1)?
+
+def run_snapshot_at(args: &Args, path: &str, text: &str, query: LspQuery, offset: int, line: int) -> Analysis raises Error:
     let fds = new_buf(int, 1)
     if lsp_pipe(buf_ptr(fds)) != 0:
         raise Error(1, "cannot open diagnostic pipe")
@@ -75,7 +78,7 @@ def run_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset: i
         if lsp_redirect(output) != 1:
             _exit(2)
         close(output)
-        let rc = check_snapshot(args, path, text, query, offset)
+        let rc = check_snapshot(args, path, text, query, offset, line)
         # Frame both metadata sections from the end. Source excerpts can
         # contain NUL, but neither paths nor the import index can.
         if not write_all_fd(1, &("\0" + import_probes.build() + "\0" + graph_report)):

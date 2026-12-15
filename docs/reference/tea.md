@@ -85,6 +85,8 @@ tables until the bundle records their selection.
 
 ```sh
 tea deploy target/build/client --write-manifest client.manifest
+# Check providers stored separately against the independent manifest.
+tea deploy target/build/client --check --providers ../providers --manifest client.manifest
 tea deploy target/build/client --to ../release --with-manifest --manifest client.manifest
 tea deploy --verify ../release --manifest client.manifest
 tea deploy --pack ../release --to client.cfd --manifest client.manifest

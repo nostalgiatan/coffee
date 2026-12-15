@@ -320,13 +320,25 @@ class Ctx:
     # All surviving slots must be current before any provider is unmapped.
     # A retired importer may still be pinned by a different, pure entry.
     def release_graph(mut self, pin: &EntryPin) -> void:
-        for i in 0..pin.importers:
-            let id = self.index_of(pin.graph[i])
-            self.mods[id][0].linked_readers -= 1
-            if self.mods[id][0].linked_readers == 0:
-                self.mods[id][0].refresh_slots()
+        # Release each generation with one lookup. Keep all mappings in
+        # place until every last reader has refreshed its import slots.
+        let reclaim = False
         for i in 0..len(pin.graph):
-            self.drop_pin(pin.graph[i])
+            let id = self.index_of(pin.graph[i])
+            let m = &mut self.mods[id][0]
+            if i < pin.importers:
+                m.linked_readers -= 1
+                if m.linked_readers == 0:
+                    m.refresh_slots()
+            m.pins -= 1
+            if m.pins == 0 and m.state == ModuleState.Draining:
+                reclaim = True
+        if reclaim:
+            # Removing a generation may move the remaining slots.
+            for i in 0..len(pin.graph):
+                let id = self.index_of(pin.graph[i])
+                if self.mods[id][0].pins == 0 and self.mods[id][0].state == ModuleState.Draining:
+                    self.remove(id)
 
     def drop_pin(mut self, handle: int) -> void:
         let id = self.index_of(handle)
@@ -486,7 +498,11 @@ def c_txt(p: object) -> Txt:
         return t
     let b = peek8(p)
     while b != 0:
-        t.put_byte(b)
+        if t.n < len(t.b):
+            t.b[t.n] = b
+            t.n += 1
+        else:
+            t.put_byte(b)
         b = peek8((a + t.n) as object)
     return t
 

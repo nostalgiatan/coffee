@@ -97,15 +97,15 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 
 Linux 上用 `cfjit --print-target` 查看 JIT 将生成哪种机器码。准备好 AArch64 版 `cfjit.aarch64` 和 QEMU 后，可直接运行 `tea jit --runner qemu-aarch64 --jit ./cfjit.aarch64`。[Tea](docs/reference/tea.zh-CN.md#tea-jit) 在编译前从来宾程序读取目标架构。
 
-**当前限制**包括仅支持本地依赖，ELF 布局回放和 JIT 沙盒限 Linux，Windows 与 macOS 可从[模块库集合](docs/architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o)无源码重链接封闭应用，Windows 预览版只支持部分系统导入。Windows ARM64 已可直接链接 EXE，macOS 可直接链接可写全局变量和 [33 个 libSystem 函数](coffee/ld/tests/mach-imports.md)，其余导入仍需系统 SDK。详见[平台说明](GUIDE.zh-CN.md#当前限制)。
+**当前限制**包括仅支持本地依赖，ELF 布局回放和 JIT 沙盒限 Linux，Windows 与 macOS 可从[模块库集合](docs/architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o)无源码重链接封闭应用，Windows 预览版只支持部分系统导入。Windows x64 和 ARM64 已可直接生成 EXE 和[单对象 DLL](coffee/ld/tests/pe-shared.md)，macOS 可直接链接可写全局变量和 [33 个 libSystem 函数](coffee/ld/tests/mach-imports.md)，其余导入仍需系统 SDK。详见[平台说明](GUIDE.zh-CN.md#当前限制)。
 
 ## 可复现的验证结果
 
 [模块化自举](docs/architecture/modular-bootstrap.md)只需一份清单和 CFL2 库即可重新链接编译器。下一代产物必须逐字节一致，并能复现普通整编的编译器。
 
-[CFL2 实测](docs/explanation/performance.md#current-toolchain)中，含 256 个导出函数的库为 **56,787 字节**，本机解码中位数为 **1.097 毫秒**。静态链接可以只解码所需函数。
+[CFL2 实测](docs/explanation/performance.md#current-toolchain)中，含 256 个导出函数的库为 **56,787 字节**，本机解码中位数为 **1.118 毫秒**。静态链接可以只解码所需函数。
 
-Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,961,464 字节**，仅保留宿主目标为 **1,645,936 字节**。两者连续两代自举均逐字节一致。常规自举先从 **151 份库和一份清单**生成模块化编译器。日常修改可执行 `coffee/driver/tools/build-from-seed.sh DIR --modules-only`。AArch64 和 RV64 也在 QEMU 中完成了[无源码重链接](docs/architecture/modular-bootstrap.md)。[七轮同源对照](docs/architecture/performance-paths.md#interface-edits)中，修改驱动入口一行代码，按文件重编需要 **161.5 毫秒**，开启 [`--function-units`](docs/architecture/modular-bootstrap.md#function-units) 后为 **103.5 毫秒**。已有本地构建记录时，[移走全部 148 份依赖源码](docs/architecture/modular-bootstrap.md#checked-imports)后仍可修改入口，产物与干净构建逐字节一致。拆分会限制跨单元内联，修改依赖可能更慢。[优化器实验](docs/architecture/optimizer.zh-CN.md)说明了哪些控制流信息可以跨轮复用。可[在本机复测](docs/explanation/performance.md#reproduce-the-bootstrap)。
+Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,979,832 字节**，仅保留宿主目标为 **1,655,296 字节**。两者连续两代自举均逐字节一致。常规自举先从 **152 份库和一份清单**生成模块化编译器。日常修改可执行 `coffee/driver/tools/build-from-seed.sh DIR --modules-only`。AArch64 和 RV64 也在 QEMU 中完成了[无源码重链接](docs/architecture/modular-bootstrap.md)。[七轮同源对照](docs/architecture/performance-paths.md#component-edits)中，使用 `--incremental DIR --function-units` 修改一行入口代码耗时 **103.9 毫秒**。首次联合检查后，可移走其余七个包，分别[修改词法和语法模块](coffee/driver/tools/check-component-edits.md)。每次只编译 **1 个单元，复用 155 个**，产物与干净构建逐字节一致。拆分会限制跨单元内联，修改依赖可能更慢。[优化器实验](docs/architecture/optimizer.zh-CN.md)说明了哪些控制流信息可以跨轮复用。可[在本机复测](docs/explanation/performance.md#reproduce-the-bootstrap)。
 
 [增强版 CI](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) 在 **Linux x86-64、Linux ARM64 和 Windows x86-64 各验证了 4,096 次 HTTP 响应**。Linux x86-64 的嵌入测试还校验了 100 万次 JIT 调用。这些测试验证负载下的正确性，耗时会随机器和运行环境变化。
 

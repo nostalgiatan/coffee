@@ -184,10 +184,12 @@ current disk version on the next request.
 
 ## References and rename
 
-Start a request in an open document. On Linux, macOS and Windows,
-[reference search](src/references.cf) and both rename requests also consider
-unopened `.cf` files across all workspace folders. Open buffers override disk
-contents, including unsaved imports.
+Start [reference search](src/references.cf), prepareRename or rename in an
+open buffer or at an indexed `.cf` location returned by `workspace/symbol`.
+For an unopened entry the server converts the UTF-16 position using the
+same workspace snapshot it searches. Missing, excluded or out-of-scope
+disk entries return `[]` for references and `null` for either rename request.
+Open buffers override disk contents, including unsaved imports.
 Closing a buffer restores its disk version on the next request. The client
 applies edits. The server never writes a source file.
 

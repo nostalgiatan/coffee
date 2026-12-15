@@ -109,11 +109,20 @@ class Server:
                 raise Error(-32602, "Expected a Coffee identifier")
         elif query == LspQuery.Completion:
             empty = "[]"
-        if index < 0:
+        if index < 0 and not is_reference_query(query):
             return empty
         let point = json_field_object(params, "position")?
         let row = json_field_int(&point, "line")?
         let col = json_field_int(&point, "character")?
+        if index < 0:
+            let path = ""
+            try:
+                path = lsp_path(&uri_path(&uri))
+            except Error as err:
+                return empty
+            if len(path) == 0 or row < 0 or col < 0:
+                return empty
+            return workspace_query_at(args, &path, query, col, row, &name)?
         let doc = &workspace.documents[index]
         let pos = lsp_offset(&doc.text, row, col)
         if pos < 0:

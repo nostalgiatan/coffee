@@ -150,7 +150,7 @@ def deploy_read(fs: &StdFs, dir: int, reader: &mut PackReader, name: &str, limit
         return reader.payload(limit)?
     return pack_read(fs, dir, name, limit)?
 
-def deploy_collect(fs: &StdFs, dir: int, reader: &mut PackReader, name: &str) -> StdSnapshot raises Error:
+def deploy_collect(fs: &StdFs, dir: int, providers: int, reader: &mut PackReader, name: &str) -> StdSnapshot raises Error:
     select_shared_host()?
     if *name == "libc.so.6" or *name == "libm.so.6":
         raise Error(1, "executable would shadow a system library")
@@ -164,7 +164,7 @@ def deploy_collect(fs: &StdFs, dir: int, reader: &mut PackReader, name: &str) ->
         let digest = deploy_digest(&leaf)?
         if leaf == *name:
             raise Error(1, "executable conflicts with shared library")
-        let data = deploy_read(fs, dir, reader, &leaf, left)?
+        let data = deploy_read(fs, providers, reader, &leaf, left)?
         if sha256(&data) != digest:
             raise Error(1, f"shared library SHA-256 mismatch: {leaf}")
         if not provider_tables(&data):
@@ -176,7 +176,16 @@ def deploy_collect(fs: &StdFs, dir: int, reader: &mut PackReader, name: &str) ->
 
 def deploy_snapshot(fs: &StdFs, dir: int, name: &str) -> StdSnapshot raises Error:
     let reader = PackReader(body="", pos=0, files=0)
-    return deploy_collect(fs, dir, &mut reader, name)?
+    return deploy_collect(fs, dir, dir, &mut reader, name)?
+
+# The selected directory is the only source of providers. Anchor it once
+# and keep the descriptor alive through the entire bounded snapshot.
+def deploy_source(fs: &StdFs, dir: int, name: &str, providers: &str) -> StdSnapshot raises Error:
+    if len(providers) == 0:
+        return deploy_snapshot(fs, dir, name)?
+    let root = fs.path(&txt_of(providers), -1)?
+    let reader = PackReader(body="", pos=0, files=0)
+    return deploy_collect(fs, dir, root.fd, &mut reader, name)?
 
 # Bind only leaf names and content, in the executable's DT_NEEDED order.
 # deploy_collect already checked each provider against its embedded digest.
@@ -285,7 +294,7 @@ def deploy_unpack(fs: &StdFs, src: &str, dst: &str, pin: &str) -> void raises Er
     let reader = PackReader(body=deploy_archive(fs, src)?, pos=len(deploy_magic()), files=0)
     let name = reader.line()?
     deploy_client_leaf(&name)?
-    let pkg = deploy_collect(fs, -1, &mut reader, &name)?
+    let pkg = deploy_collect(fs, -1, -1, &mut reader, &name)?
     let expected = deploy_manifest(&pkg)?
     let bundled = reader.payload(len(expected))?
     if reader.pos != len(reader.body) or not bytes_equal(&bundled, &expected):
@@ -323,12 +332,18 @@ def run_deploy(a: &Args) -> int:
             deploy_unpack(&fs, &src, &dst, &pin)?
             say(f"unpacked deployment {src} to {dst}\n")
         return 0
+    # Only EXE --check and EXE --to can read a separate directory, with
+    # an independent release pin. Keep verify and archives self-contained.
+    let providers_dir = ""
+    if len(pin) > 0 and n >= 6 and a.get(n - 2).is("--providers") and pack_arg(&a.get(n - 1), True):
+        providers_dir = txt_str(&a.get(n - 1))
+        n -= 2
     let check = n == 4 and a.get(3).is("--check")
     let bundled = n == 6 and a.get(5).is("--with-manifest")
     let publish = (n == 5 or bundled) and a.get(3).is("--to") and pack_arg(&a.get(4), True)
     let write = len(pin) == 0 and n == 5 and a.get(3).is("--write-manifest") and pack_arg(&a.get(4), False)
     if (not check and not publish and not write) or not pack_arg(&a.get(2), False):
-        say("usage: tea deploy EXE --to DIR [--with-manifest] [--manifest FILE]\n       tea deploy --verify DIR [--manifest FILE]\n       tea deploy --pack DIR --to FILE [--manifest FILE]\n       tea deploy --unpack FILE --to DIR [--manifest FILE]\n       tea deploy EXE --check [--manifest FILE]\n       tea deploy EXE --write-manifest FILE\n")
+        say("usage: tea deploy EXE --to DIR [--with-manifest] [[--providers DIR] --manifest FILE]\n       tea deploy --verify DIR [--manifest FILE]\n       tea deploy --pack DIR --to FILE [--manifest FILE]\n       tea deploy --unpack FILE --to DIR [--manifest FILE]\n       tea deploy EXE --check [[--providers DIR] --manifest FILE]\n       tea deploy EXE --write-manifest FILE\n")
         return 2
     let fs = std_fs()?
     let src = txt_str(&a.get(2))
@@ -336,7 +351,7 @@ def run_deploy(a: &Args) -> int:
     let name = basename(&src)
     if bundled and name == "coffee.deploy":
         raise Error(1, "executable conflicts with bundled manifest")
-    let pkg = deploy_snapshot(&fs, dir.fd, &name)?
+    let pkg = deploy_source(&fs, dir.fd, &name, &providers_dir)?
     let providers = pkg.count - 1
     if write or bundled or len(pin) > 0:
         let expected = deploy_manifest(&pkg)?
@@ -353,7 +368,10 @@ def run_deploy(a: &Args) -> int:
     if check:
         for i in 1..pkg.count:
             say(f"  {pkg.entries[i].path}\n")
-        say(f"verified {src} ({providers} shared libraries)\n")
+        if len(providers_dir) > 0:
+            say(f"verified {src} ({providers} shared libraries from {providers_dir})\n")
+        else:
+            say(f"verified {src} ({providers} shared libraries)\n")
     else:
         let dst = txt_str(&a.get(4))
         let parent = pack_parent(&fs, &dst)?

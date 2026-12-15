@@ -1,0 +1,71 @@
+# A pure call can outlive the last linked call on a draining importer.
+from embed import *
+from drive import *
+
+def install_image(h: int, old: int, src: str, api: str) -> int:
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_of(bytes_of_str(&src), len(src), 0, api, &mut t, &mut g)
+    if lw.bad != 0:
+        return -1
+    let lib = write_runtime_lib(&lw, 0)
+    let data = new_buf(u8, lib.n)
+    for i in 0..lib.n:
+        data[i] = u8(lib.b[i])
+    if old == 0:
+        return cfjit_load(h, buf_ptr(data), len(data), 0 as object, 0)
+    return cfjit_owner_replace(h, old, buf_ptr(data), len(data), 0 as object, 0)
+
+def park(h: int, name: str, p: &mut EntryPin) -> int:
+    let x = 3
+    let out = 0
+    return pin_entry(h, name as object, &x, 1, int(Rp.I64), &mut out, 0 as object, 0, p, False)
+
+def main() -> int:
+    boot_native()
+    let h = new_context(True)
+    let s = ctx_slot(h)
+    # Names coincide through the last byte of c_txt's initial buffer.
+    let run = "entry_01234567890123456789012345"
+    let hold = "entry_012345678901234567890123456"
+    let api = "c def compute(x: int) -> int:\n"
+    let src = f"from user import compute of c\n\nc def {run}(x: int) -> int:\n    return compute(x) * 2\n\nc def {hold}(x: int) -> int:\n    return x + 9\n"
+    let leaf = install_image(h, 0, "c def compute(x: int) -> int:\n    return x + 1\n", "")
+    let root = install_image(h, 0, src, api)
+    if leaf <= 0 or root <= 0:
+        return 1
+    let a = entry_pin()
+    let b = entry_pin()
+    let pure = entry_pin()
+    if park(h, run, &mut a) != s or park(h, run, &mut b) != s or park(h, hold, &mut pure) != s:
+        return 2
+    if a.mode != int(AccessMode.Linked) or b.importers != 1 or pure.mode != int(AccessMode.Pure):
+        return 3
+    let next = install_image(h, leaf, "c def compute(x: int) -> int:\n    return x + 2\n", "")
+    let live = install_image(h, root, src, api)
+    if next <= 0 or live <= 0:
+        return 4
+    ctxs[s][0].ex.compact()
+    let fresh = entry_pin()
+    if park(h, run, &mut fresh) != s or fresh.generation != live or call_addr(fresh.addr, 3) != 10:
+        return 5
+    unpin_entry(s, &b)
+    if call_addr(a.addr, 3) != 8 or cfjit_owner_drain(h) != -6:
+        return 6
+    unpin_entry(s, &a)
+    let c = &ctxs[s][0]
+    let id = c.index_of(root)
+    if id < 0 or c.index_of(leaf) >= 0 or cfjit_owner_drain(h) != -6:
+        return 7
+    let m = &c.mods[id][0]
+    if m.pins != 1 or m.linked_readers != 0 or peek64(m.imp_slot[0]) != c.ex.find(&txt_of("compute")):
+        return 8
+    if call_addr(pure.addr, 3) != 12:
+        return 9
+    unpin_entry(s, &pure)
+    if cfjit_owner_drain(h) != 0 or c.index_of(root) >= 0 or call_addr(fresh.addr, 3) != 10:
+        return 10
+    unpin_entry(s, &fresh)
+    if cfjit_unload(h, next) != -2 or cfjit_unload(h, live) != 0 or cfjit_unload(h, next) != 0:
+        return 11
+    return cfjit_close(h)

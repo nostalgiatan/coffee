@@ -8,6 +8,53 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Component edits and native DLLs · 2026-12-15
+
+Starting from `4bec440`, 20 isolated studies and six additional agents
+returned evidence. Two groups found the same CSE opportunity. We merged
+one constant-limit check. The [measurements](performance-paths.md#component-edits)
+distinguish a fixed input from the larger compiler in the offline exercise.
+
+| Final artifact | SHA-256 |
+| --- | --- |
+| Full compiler, both generations | `eada5edc13ff9c9cdbc9e9b517e13ce1b6a9b3eaa35ceb1672733f9a1e778212` |
+| Modular compiler and relink, 152 libraries | `b073b725ebe209795222dd954112e4424710c84d36a81ae6c43ff92fa62402bf` |
+| Split compiler and relink, 157 libraries | `77aeb649b5e1846851be3846f707a44d93ba41b35d591d996e41ae399a20bbb5` |
+| AArch64 seed and QEMU rebuild | `3c366eb5099eabeba567c7eeb3b6d00a8e65e2e3e33765c2b844c8cb163a40fc` |
+| RV64 cross build and QEMU rebuild | `11ad35ad83f341d2a4b539b45f479a51f675475ee87a1c65ac56c6387d7dcc5f` |
+
+* Both [modular builds](modular-bootstrap.md) relinked with an empty
+  executable search path. The ordinary and split graphs matched 2,769
+  and 2,801 symbol rows respectively. The owner plan had eight components
+  and no cycles. [Fingerprint tests](../../coffee/driver/tools/test_module_graph_fingerprint.cf)
+  cover ordering, aliases, repeated imports, sites, signatures and stale keys.
+* Removing all 149 imported files left the entry editable. The driver
+  projected 1,636 bodies. In separate runs, keeping only the lexer or
+  parser package gave the same compiler and changed library as a fresh
+  build. [Chained edits](../../coffee/driver/tests/test_component_origins.cf)
+  and 22 additional checks cover same-origin edits, rejecting changed
+  return origins, diagnostics, conditional selection and repair.
+* Across the integration stages 504 distinct Tea test files passed in
+  12 packages. The first driver run missed the skipped `main` optimization
+  when no projected body remained. The fix restored reuse and the complete
+  driver run passed 98 files. After the final two-slot change, 15 relevant
+  driver files and all 19 LSP files passed again. Python ran 15 tests and
+  Rust ran 13. Lexer fuzzing checked 10,000 inputs. Differential compilation
+  used 64 cases, 128 native executions and eight diagnostics.
+* The [optimizer checks](../../coffee/driver/tools/check-optimizer.sh)
+  ran at `-O0` and `-O1` on x86-64, AArch64 and RV64. The backend gate ran
+  six sets of 191 cases, four static and two sandboxed, before the final
+  declaration cache split. Strength settings 5 and 7 reached fixed points.
+  The final QEMU runs also relinked AArch64 and RV64 distributions with
+  no sources and checked guest edits and restoration.
+* [Windows DLLs](../../coffee/ld/tests/pe-shared.md) were built from
+  source and CFL2 on x64 and ARM64. Wine loaded the x64 pair, called
+  exports, checked visibility and reloaded state. The final compiler
+  reproduced both DLLs and the test client byte for byte. Wine also ran
+  the recursive directory test. Windows ARM64 and macOS tools were
+  cross-built. Native Windows, macOS and FreeBSD execution still requires
+  host runners. This checkout did not trigger a remote workflow.
+
 ## Checked entry builds and module ownership · 2026-12-15
 
 Twenty desktop sessions and six subagents used independent copies of
