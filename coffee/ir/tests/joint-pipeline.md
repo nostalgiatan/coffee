@@ -1,5 +1,12 @@
 # Joint optimizer regression
 
+The [joint check](../../driver/tools/check-optimizer.sh) includes a
+[synchronous transfer across nested calls](test_call_cleanup_pipeline.cf)
+and an [async client](portable/client/frame_client.cf) that owns a portable
+record. The first checks drop order through inlining and failures. The
+second checks cancellation, failed scheduling and invalidation after a
+library update. Run the script with the compiler and a fresh output directory.
+
 Compile [test_joint_pipeline.cf](test_joint_pipeline.cf) as a standalone executable.
 It needs no imports. Run this Bash loop from the source root with coffee2 and
 both QEMU user emulators on PATH and TMPDIR set to a writable build directory.

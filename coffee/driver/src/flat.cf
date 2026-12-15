@@ -49,6 +49,7 @@ class Flat:
     portable_keys: Txt
     portable_exports: Names
     portable_hooks: Names
+    frame_symbols: buf<FrameSymbol>
     # the source files that went into `out`, one name per line, and the stretches of `out` lines
     # each supplied: from line `seg_line[k]` (0-based) on, until the next stretch, it is file `seg_unit[k]`
     units: Txt
@@ -143,6 +144,45 @@ class Flat:
             return ""
         return f"{txt_str(&name)}:{line}: "
 
+    # The directory has already ruled out cycles, borrowed fields and
+    # invalid result ordinals. Raw C declarations provide no such proof.
+    def frame_contracts(mut self, library: &Txt, idx: &CflIndex) -> void:
+        let count = len(idx.records)
+        if count == 0:
+            return
+        let needed = count
+        for i in 0..idx.count:
+            if idx.names[i].n > 0 and cfl_result(idx.refs[i]) > 1:
+                needed += 1
+        let start = len(self.frame_symbols)
+        self.frame_symbols = buf_resize(self.frame_symbols, start + needed)
+        for i in 0..count:
+            let state = int(CoroutineClass.Plain)
+            if idx.records[i].resource:
+                state = int(CoroutineClass.Owner)
+            self.frame_symbols[start + i] = FrameSymbol(library=txt_str(library), name=txt_str(&idx.records[i].name), storage=state, result=-1, token=-1)
+        let pos = start + count
+        for i in 0..idx.count:
+            let result = cfl_result(idx.refs[i]) - 2
+            if result >= 0 and idx.names[i].n > 0:
+                self.frame_symbols[pos] = FrameSymbol(library=txt_str(library), name=txt_str(&idx.names[i]), storage=0, result=start + result, token=-1)
+                pos += 1
+
+    def resolved_ast(self, take tk: Tokens) -> Ast:
+        if tk.count == 0:
+            tk = lex_bytes(&self.out.b, self.out.n)
+        let a = packed_ast(&self.out.b, self.out.n, tk)
+        if len(self.frame_symbols) > 0:
+            a.frame_symbols = new_buf(FrameSymbol, len(self.frame_symbols))
+            for i in 0..len(self.frame_symbols):
+                a.frame_symbols[i] = clone self.frame_symbols[i]
+        return a
+
+    def parse_resolved(self, take tk: Tokens) -> Ast:
+        let a = self.resolved_ast(tk)
+        a.parse_program()
+        return a
+
     def add_portable(mut self, w: &Txt, report: bool) -> void:
         let name = slice(w, static_module_start(w), w.n - 6)
         let data = read_file(w)
@@ -178,6 +218,7 @@ class Flat:
             self.portable_exports.add_bytes(&idx.names[id])
         self.libs.put_all(&name)
         self.libs.put_byte(10)
+        self.frame_contracts(&name, &idx)
         self.cfc.put_all(&idx.declarations())
         self.static_inputs.put_all(w)
         self.static_inputs.put_byte(10)
@@ -570,7 +611,7 @@ def count_lines(t: &Txt) -> int:
 def new_flat() -> Flat:
     let reader = def(path: &Txt) -> Txt:
         return read_file(path)
-    return Flat(cfg=new_build_config(), conditional=False, platform=os_linux(), source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), portable_keys=new_txt(), portable_exports=new_names(), portable_hooks=new_names(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), seg_tail=new_buf(int, 0), src_line=1, nseg=0, lines=0, cur_unit=-1)
+    return Flat(frame_symbols=new_buf(FrameSymbol, 0), cfg=new_build_config(), conditional=False, platform=os_linux(), source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), portable_keys=new_txt(), portable_exports=new_names(), portable_hooks=new_names(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), seg_tail=new_buf(int, 0), src_line=1, nseg=0, lines=0, cur_unit=-1)
 
 def module_path(path: &Txt, cwd: &Txt) -> Txt:
     # Use the same key for e.g. ./pkg/x.cf and pkg//x.cf. Preserve ".."

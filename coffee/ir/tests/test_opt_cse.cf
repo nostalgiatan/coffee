@@ -286,7 +286,53 @@ def cse_hash_bounds() -> bool:
                         return False
     return True
 
+# The last address bit and its collision travel through an empty block.
+# A fingerprint match alone proves neither address nor type equality.
+# Clone, Drop and Free must each end an availability interval even
+# when their operand is unrelated to the available loads.
+def cse_owner_rows() -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("owner_rows", r)
+    let entry = f.new_block()
+    let via = f.new_block()
+    let body = f.new_block()
+    f.set_block(entry)
+    let p: buf<int> = new_buf(int, 64)
+    for k in 0..64:
+        p[k] = f.param(entry, int(Rp.Ptr), -1)
+    let first = f.load(r, -1, p[31])
+    let second = f.load(r, -1, p[63])
+    f.br(via)
+    f.set_block(via)
+    f.br(body)
+    f.set_block(body)
+    let a = f.load(r, -1, p[31])
+    let b = f.load(r, -1, p[63])
+    let narrow = f.load(int(Rp.I8), -1, p[31])
+    let typed = f.load(r, 2, p[31])
+    let copy = f.clone_of(p[0], 0)
+    let x = f.load(r, -1, p[31])
+    let xx = f.load(r, -1, p[31])
+    f.drop_of(copy, 0)
+    let y = f.load(r, -1, p[31])
+    f.free(p[1])
+    let z = f.load(r, -1, p[31])
+    let zz = f.load(r, -1, p[31])
+    f.ret_v(zz)
+    if not run_cse(&mut f, True):
+        return False
+    if f.follow(a) != first or f.follow(b) != second or f.follow(second) != second:
+        return False
+    if f.follow(narrow) != narrow or f.follow(typed) != typed:
+        return False
+    if f.follow(x) != x or f.follow(xx) != x or f.follow(y) != y:
+        return False
+    return f.follow(z) == z and f.follow(zz) == z and run_cse(&mut f, False)
+
 def main() -> int:
+    if not cse_owner_rows():
+        say("CSE owner barriers or address collision failed\n")
+        return 1
     if not cse_hash_bounds():
         say("CSE key reduction failed\n")
         return 1

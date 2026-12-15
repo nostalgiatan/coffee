@@ -180,6 +180,8 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
     # the scalar loads whose value is still the memory's at the end of a block (no store or call since): up to 8 each, handed
     # on to a block that has no other way in
     let avl: buf<int> = new_buf(int, (nb + 1) * 8)
+    # Low four bits hold the length (0..8), upper bits summarize
+    # canonical addresses in the same immutable row.
     let avn: buf<int> = new_buf(int, nb + 1)
     let sp = 1
     stack[0] = 0
@@ -206,9 +208,11 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
             let own_row = b * 8 + 1
             let base = own_row
             let count = 0
+            let bits = 0
             if pred >= 0 and pred != b and row[pred] != 0:
                 base = row[pred]
-                count = avn[pred]
+                count = avn[pred] & 15
+                bits = avn[pred] & (0 - 16)
             let di = -1
             let i = f.bfirst[b]
             while i >= 0:
@@ -219,25 +223,26 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
                 if not pure_op(f.op[i]):
                     if f.op[i] == int(Op.Load) and f.rep[i] < rp_first_agg():
                         let same = -1
-                        let addr = -1
-                        for q in 0..count:
-                            let e = avl[base + q]
-                            if f.rep[e] != f.rep[i] or f.ty[e] != f.ty[i]:
-                                continue
-                            if addr < 0:
-                                addr = f.a[i]
-                                let next_addr = f.fwd[addr]
-                                if next_addr >= 0:
-                                    addr = f.follow(next_addr)
-                            # Load addresses are value IDs. Only forwarded IDs
-                            # need the general chain walk, starting at hop one.
-                            let old = f.a[e]
-                            let next_old = f.fwd[old]
-                            if next_old >= 0:
-                                old = f.follow(next_old)
-                            if old == addr:
-                                same = e
-                                break
+                        # Address definitions dominate their loads and have
+                        # already been visited. Their roots are stable for
+                        # this walk. A bit hit still needs full comparison.
+                        let addr = f.a[i]
+                        let next_addr = f.fwd[addr]
+                        if next_addr >= 0:
+                            addr = f.follow(next_addr)
+                        let bit = 1 << ((addr & 31) + 4)
+                        if (bits & bit) != 0:
+                            for q in 0..count:
+                                let e = avl[base + q]
+                                if f.rep[e] != f.rep[i] or f.ty[e] != f.ty[i]:
+                                    continue
+                                let old = f.a[e]
+                                let next_old = f.fwd[old]
+                                if next_old >= 0:
+                                    old = f.follow(next_old)
+                                if old == addr:
+                                    same = e
+                                    break
                         if same >= 0:
                             replace_inst(f, i, same)
                             changed = True
@@ -248,8 +253,10 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
                                 base = own_row
                             avl[base + count] = i
                             count = count + 1
+                            bits = bits | bit
                     elif f.op[i] != int(Op.Load) and f.op[i] != int(Op.Br) and f.op[i] != int(Op.CondBr) and f.op[i] != int(Op.Switch) and f.op[i] != int(Op.Slot):
                         count = 0
+                        bits = 0
                         base = own_row
                 elif active > 0 and fold_on_edge(f, i, &facts):
                     changed = True
@@ -283,7 +290,7 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
                             di = i
                 i = nxt
             row[b] = base
-            avn[b] = count
+            avn[b] = bits | count
             # `x // 2^k` where a branch says the low k bits of x are zero: an arithmetic shift, no rounding to fix
             while di >= 0:
                 if f.op[di] == int(Op.SDiv) and f.rep[di] == int(Rp.I64) and f.fwd[di] < 0:

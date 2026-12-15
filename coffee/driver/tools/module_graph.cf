@@ -1,9 +1,10 @@
 # Read-only compiler dependency report. See module_graph.md.
 from graph_inputs import *
+from module_graph_plan import *
 
 def graph_usage() -> int:
-    say("usage: module-graph ENTRY.cf [-I DIR]... [--features=a,b] [--target=NAME] [-g] [--test] [--incremental DIR|--modules DIR] [--function-units] [--owner NAME=PATH]... [--changed FILE | --changed-owner NAME]... [--owners]\n")
-    say("       module-graph --link-modules DIR [--target=NAME] [--align] [--owner NAME=PATH]... [--changed LIBRARY | --changed-owner NAME]... [--owners]\n")
+    say("usage: module-graph ENTRY.cf [-I DIR]... [--features=a,b] [--target=NAME] [-g] [--test] [--incremental DIR|--modules DIR] [--function-units] [--owner NAME=PATH]... [--changed FILE | --changed-owner NAME]... [--owners] [--build-plan]\n")
+    say("       module-graph --link-modules DIR [--target=NAME] [--align] [--owner NAME=PATH]... [--changed LIBRARY | --changed-owner NAME]... [--owners] [--build-plan]\n")
     return 2
 
 # Machine-readable output uses the driver's printable path vocabulary.
@@ -27,6 +28,7 @@ class GraphOptions:
     files: Col
     packages: Col
     detail: bool
+    build_plan: bool
 
     def read(mut self, fl: &mut Flat, args: &Args) -> bool:
         let machine = host_machine()
@@ -79,6 +81,8 @@ class GraphOptions:
                 align = True
             elif w.is("--owners"):
                 self.detail = False
+            elif w.is("--build-plan"):
+                self.build_plan = True
             elif w.is("--test"):
                 fl.cfg.test = True
             elif w.is("-g"):
@@ -202,6 +206,27 @@ class Inventory:
         let grouped = g.project(&self.owner, self.index.cnt)
         report_graph(&grouped, &self.owners, &self.dirty, "owner", layer, True)
 
+    def components_for(self, g: &DependencyGraph, detail: bool) -> ComponentPlan:
+        if detail:
+            return component_plan(g, &self.changed)
+        # Project before finding cycles. Two unrelated unit edges can
+        # force owners to ship together even when the unit graph is a DAG.
+        let grouped = g.project(&self.owner, self.index.cnt)
+        return component_plan(&grouped, &self.dirty)
+
+    def plan(self, g: &DependencyGraph, layers: &str, units: &buf<GraphUnit>, detail: bool) -> void:
+        let jobs = self.components_for(g, detail)
+        let level = "unit"
+        if not detail:
+            level = "owner"
+        jobs.describe(&level, layers, len(*units))
+        for u in 0..len(*units):
+            let v = u
+            if not detail:
+                v = self.owner[u]
+            say(f"member\t{jobs.groups.group[v]}\t{u}\t{txt_str(&self.paths[u])}\t{txt_str(&self.owners[self.owner[u]])}\t{txt_str(&units[u].obj)}\n")
+        jobs.schedule()
+
 def new_inventory(n: int) -> Inventory:
     return Inventory(paths=new_buf(Txt, n), owners=new_buf(Txt, n), index=new_names(), owner=new_buf(int, n), changed=new_buf(int, n), dirty=new_buf(int, n), totals=new_buf(int, n), counts=new_buf(int, n))
 
@@ -242,6 +267,11 @@ def distribution_graph(fl: &mut Flat, opts: &GraphOptions, args: &Args) -> int:
     let inv = new_inventory(fl.nunit)
     if not inv.collect(fl, opts, args, &report):
         return 1
+    if opts.build_plan:
+        let objects = dependency_graph(fl.nunit)
+        add_object_dependencies(&ld, fl, &parse_flat(""), &mut objects)
+        inv.plan(&objects, "object", &report, opts.detail)
+        return 0
     inv.show(opts, &report)
     # An empty program has no source declarations for storage evidence.
     report_native(&ld, fl, &parse_flat(""), &inv, opts.detail)
@@ -250,7 +280,7 @@ def distribution_graph(fl: &mut Flat, opts: &GraphOptions, args: &Args) -> int:
 def main() -> int:
     let args = read_args()
     let fl = new_flat()
-    let opts = GraphOptions(entry=new_txt(), cache=new_txt(), modular=False, function_units=False, distribution=False, roots=new_buf(Txt, args.n), names=new_buf(Txt, args.n), rules=0, files=new_col(), packages=new_col(), detail=True)
+    let opts = GraphOptions(entry=new_txt(), cache=new_txt(), modular=False, function_units=False, distribution=False, roots=new_buf(Txt, args.n), names=new_buf(Txt, args.n), rules=0, files=new_col(), packages=new_col(), detail=True, build_plan=False)
     if not opts.read(&mut fl, &args):
         return graph_usage()
     if opts.distribution:
@@ -270,7 +300,7 @@ def main() -> int:
     specialize_calls(&mut tree, &mut fl, &mut scope, False)
     if fl.errs != 0:
         return 1
-    let cache = GraphCache(ld=new_linker(), units=graph_units(&fl), refs=dependency_graph(0), keys=dependency_graph(0), evidence=new_txt())
+    let cache = GraphCache(ld=new_linker(), units=graph_units(&fl), refs=dependency_graph(0), keys=dependency_graph(0), evidence=new_txt(), detail=opts.detail and not opts.build_plan)
     if opts.cache.n > 0:
         hoist_classes(&mut tree)
         if not cache_graph(&fl, &tree, &opts.cache, opts.modular, opts.function_units, &mut cache):
@@ -278,6 +308,17 @@ def main() -> int:
     let inv = new_inventory(len(cache.units))
     if not inv.collect(&fl, &opts, &args, &cache.units):
         return 1
+    if opts.build_plan:
+        # Import endpoints are physical files. Keep slots for every split
+        # function so key and native edges can join the same graph.
+        let graph = import_graph(&scope, len(cache.units), False)
+        if opts.cache.n > 0:
+            add_dependencies(&mut graph, &cache.keys)
+            add_object_dependencies(&cache.ld, &fl, &tree, &mut graph)
+            inv.plan(&graph, "import+key+object", &cache.units, opts.detail)
+        else:
+            inv.plan(&graph, "import", &cache.units, opts.detail)
+        return 0
     inv.show(&opts, &cache.units)
     let imports = import_graph(&scope, fl.nunit, opts.detail)
     inv.report(&imports, "import", opts.detail)

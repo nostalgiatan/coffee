@@ -8,7 +8,11 @@
 
 [可移植资源类](../../coffee/ir/tests/portable-drop-plan.md)使用现有的 `__drop__`，可将一个直接声明的 `int` 字段交给应用释放。未返回的所有者按形参逆序清理。每个对象先执行绑定，再按声明顺序清理子字段，最后释放自身。返回已有所有者时不在库内清理它。调用方使用同一份字段布局和绑定，缺失实现或签名不符时报 E115。
 
-[嵌套借用](../../coffee/own/tests/test_nested_reborrow.cf)按完整成员路径跟踪可修改字符串来源。改写字段或其父对象后应使用新来源，兄弟字段保持独立。[异步处理器](../../library/std/tests/test_async_handler.cf)可在第一次直接等待之前保存需要的数据，取消时释放帧内资源。可移植资源直接跨等待点仍在支持范围之外。
+[嵌套借用](../../coffee/own/tests/test_nested_reborrow.cf)按完整成员路径跟踪可修改字符串来源。改写字段或其父对象后应使用新来源，兄弟字段保持独立。[异步处理器](../../library/std/tests/test_async_handler.cf)可在第一次直接等待之前保存需要的数据，取消时释放帧内资源。[嵌套字段跟踪](../../coffee/own/tests/test_transfer_nested.cf)也覆盖整对象的隐式转移和 `take`。索引与函数返回的聚合值仍需额外分析。
+
+静态客户端可以让导入的资源类跨过 `await`。在任务定义之前，按原名显式导入类和返回该类的库函数。编译器会从已校验的 CFL2 目录识别直接或嵌套的释放绑定。仅有 C 声明、借用参数或未导入的类都不足以证明所有权。
+
+[示例](../../coffee/ir/tests/portable/client/frame_client.cf)同时运行两个持有 [Bundle](../../coffee/ir/tests/portable/frame_fields.cf) 的任务。正常完成时把资源移交给库，取消、调度失败和任务销毁时只清理帧里仍持有的资源。
 
 ## 一个能看出清理时机的例子
 

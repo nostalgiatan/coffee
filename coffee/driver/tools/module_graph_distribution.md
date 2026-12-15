@@ -7,7 +7,7 @@ revision, CPU, RISC-V profile and function alignment.
 ```text
 module-graph --link-modules DIR [--target=NAME] [--align]
              [--owner NAME=PATH]... [--changed LIBRARY | --changed-owner NAME]...
-             [--owners]
+             [--owners] [--build-plan]
 ```
 
 The tool checks the sealed `modules.manifest`, its target header and each
@@ -31,6 +31,14 @@ from a quiescent directory. The seal detects accidental changes.
   `--changed` and `--owner`. A flat distribution normally has one directory
   owner. Assign libraries to owners explicitly to check package cycles.
   The manifest does not record source package names.
+* Use `--build-plan` for the [component schedule](module_graph.md#component-build-plan).
+  The object graph includes every manifest member, including split functions
+  and runtimes. Only emitted relocation edges constrain this schedule.
+  For example, after copying the distribution below, run
+  `work/module-graph --link-modules work/dist --build-plan --changed work/dist/minrt.cflib`.
+  A changed library seeds its own component. Other libraries can be reused
+  unless they depend on it directly or transitively. The graph tool still
+  validates and links the complete input before printing any plan rows.
 * A successful report exits 0 even when cycles exist. Input or link errors
   exit 1. Invalid combinations, including an entry file, source flags or a
   second build directory, exit 2. Consume stdout as TSV only on success.

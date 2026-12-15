@@ -40,6 +40,65 @@ def check_row(out: &Txt, row: &str) -> bool:
     say(f"missing row {row}\n")
     return False
 
+# Every job appears once in the suffix, in dispatch order.
+def check_batches(out: &Txt, expected: &str) -> bool:
+    let at = find_in(out, 0, out.n, "batch\t")
+    if at >= 0 and slice(out, at, out.n).is(expected):
+        return True
+    say(f"unexpected batches in\n{txt_str(out)}")
+    return False
+
+def check_plan() -> bool:
+    # The bridge imports both ends of a cycle. A shortcut from root to a
+    # must not bypass the bridge. The side branch can run beside the pair.
+    write_file(&txt_of("root.cf"), &txt_of("from bridge import *\nfrom side import *\nfrom a import *\ndef main() -> int: return 0\n"))
+    write_file(&txt_of("bridge.cf"), &txt_of("from a import *\nfrom b import *\n"))
+    write_file(&txt_of("a.cf"), &txt_of("from b import *\nfrom leaf import *\n"))
+    write_file(&txt_of("b.cf"), &txt_of("from a import *\n"))
+    write_file(&txt_of("side.cf"), &txt_of("from leaf import *\n"))
+    write_file(&txt_of("leaf.cf"), &txt_of("let deposit = 4\n"))
+    let cmd = "../module-graph root.cf --build-plan --owner pkg=."
+    let path = txt_of("plan.tsv")
+    if system(f"{cmd} > plan.tsv") != 0:
+        return False
+    let full = read_file(&path)
+    if not check_row(&full, "plan\tunit\timport\t6\t5\t1\t6\t5\t4") or not check_row(&full, "requires\t3\t2") or not check_row(&full, "requires\t5\t2"):
+        return False
+    if not check_row(&full, "member\t2\t2\t./a.cf\tpkg\t-") or not check_row(&full, "member\t2\t3\t./b.cf\tpkg\t-"):
+        return False
+    let order = "batch\t1\t1\nbatch\t2\t2\nbatch\t2\t4\nbatch\t3\t3\nbatch\t4\t5\n"
+    if not check_batches(&full, &order):
+        return False
+    # The entry initializes the global in leaf, without importing it.
+    # Merge that key and relocation into one additional prerequisite.
+    if system("coffee2 root.cf -O0 --static --verify -j 1 --incremental plan-cache -o plan-app > plan.log 2>&1") != 0 or system(f"{cmd} --incremental plan-cache > plan.tsv") != 0:
+        return False
+    let cached = read_file(&path)
+    if not check_row(&cached, "plan\tunit\timport+key+object\t6\t5\t1\t7\t5\t4") or not check_row(&cached, "requires\t5\t1") or not check_batches(&cached, &order):
+        return False
+    if system(f"{cmd} --changed b.cf > plan.tsv") != 0:
+        return False
+    let edit = read_file(&path)
+    if not check_row(&edit, "plan\tunit\timport\t6\t5\t1\t6\t3\t3") or not check_row(&edit, "component\t2\t2\t1\tseed") or not check_row(&edit, "component\t4\t1\t0\treuse"):
+        return False
+    if not check_row(&edit, "component\t5\t1\t0\taffected") or not check_row(&edit, "requires\t2\t1") or not check_batches(&edit, "batch\t1\t2\nbatch\t2\t3\nbatch\t3\t5\n"):
+        return False
+    if system(f"{cmd} --changed a.cf --changed b.cf > plan.tsv") != 0 or not file_matches(&path, &edit):
+        return False
+    # Even a directly changed consumer must wait for a changed provider.
+    if system(f"{cmd} --changed root.cf --changed leaf.cf > plan.tsv") != 0:
+        return False
+    let both = read_file(&path)
+    if not check_batches(&both, &order):
+        return False
+    if system(f"{cmd} --changed leaf.cf --changed root.cf > plan.tsv") != 0 or not file_matches(&path, &both):
+        return False
+    # Moving root into the cycle's owner creates a cycle with the bridge.
+    if system(f"{cmd} --owners --owner bridge=bridge.cf --owner side=side.cf --owner leaf=leaf.cf --changed-owner bridge > plan.tsv") != 0:
+        return False
+    let owners = read_file(&path)
+    return check_row(&owners, "plan\towner\timport\t6\t3\t1\t3\t1\t1") and check_row(&owners, "component\t3\t2\t1\tseed") and check_batches(&owners, "batch\t1\t3\n")
+
 def check_graph(out: &Txt) -> bool:
     # Alias rows share a resolved edge, but the two value.cf paths differ.
     if not check_row(out, "binding\t0\t5\t9\tanswer\tpick") or not check_row(out, "edge\tunit\timport\tentry.cf\tfirst/chosen.cf\t3"):
@@ -67,7 +126,7 @@ def check_graph(out: &Txt) -> bool:
 def fails(command: &str, needle: &str) -> bool:
     let rc = system(f"../module-graph {command} > failure.txt")
     let log = read_file(&txt_of("failure.txt"))
-    if rc == 256 and find_in(&log, 0, log.n, needle) >= 0 and find_in(&log, 0, log.n, "summary\t") < 0 and find_in(&log, 0, log.n, "owner\t") < 0:
+    if rc == 256 and find_in(&log, 0, log.n, needle) >= 0 and find_in(&log, 0, log.n, "summary\t") < 0 and find_in(&log, 0, log.n, "owner\t") < 0 and find_in(&log, 0, log.n, "plan\t") < 0:
         return True
     say(f"unexpected status {rc} for {command}\n{txt_str(&log)}")
     return False
@@ -116,6 +175,16 @@ def check_distribution() -> bool:
     if system("cd dist && set -- * && test $# = 8 && cp minrt.cflib orphan.cflib") != 0 or system(command) != 0 or not file_matches(&txt_of("dist.tsv"), &out):
         return False
     let flags = "--link-modules dist --align"
+    if system(f"../module-graph {flags} --build-plan --changed dist/b_*.cflib > dist.plan") != 0:
+        return False
+    let plan = read_file(&txt_of("dist.plan"))
+    if not check_row(&plan, "plan\tunit\tobject\t7\t6\t1\t4\t2\t2") or find_in(&plan, 0, plan.n, "\t6\tdist/minrt.cflib\t") < 0:
+        return False
+    # Relocation order can vary by target. Match jobs by manifest index.
+    if system("awk -F '\\t' '$1==\"member\" {id[$3]=$2} $1==\"batch\" {b[$3]=$2; ++n} END {exit !(n==2 && id[1]==id[2] && b[id[2]]==1 && b[id[0]]==2)}' dist.plan") != 0:
+        return False
+    if not fails(&f"{flags} --build-plan --changed dist/orphan.cflib", "library not in graph"):
+        return False
     if not fails(&f"{flags} --changed dist/orphan.cflib", "library not in graph") or not fails("--link-modules dist", "incompatible"):
         return False
     if system(f"../module-graph {flags} entry.cf > invalid.txt") != 512 or system(f"../module-graph {flags} --modules units > invalid.txt") != 512:
@@ -177,6 +246,13 @@ def check_split() -> bool:
     if not check_row(&out, "edge\tunit\tkey\tsplit.cf#digit\tsplit.cf#value\t1") or not check_row(&out, "impact\tunit\tkey\tsplit.cf#value\t0\tsplit.cf#value"):
         return False
     if not check_row(&out, "symbol\t3\t2\t1\t1\tcode\tvalue") or not check_row(&out, "symbol\t2\t0\t1\t1\tdata\tcoffee_g_offset"):
+        return False
+    if system(f"../module-graph {flags} --build-plan > split.plan") != 0:
+        return False
+    let plan = read_file(&txt_of("split.plan"))
+    if not check_row(&plan, "plan\tunit\timport+key+object\t4\t2\t1\t1\t1\t1") or not check_row(&plan, "component\t2\t3\t1\tseed"):
+        return False
+    if find_in(&plan, 0, plan.n, "member\t2\t2\tsplit.cf#value\tapp\tparts/fn_") < 0 or not check_batches(&plan, "batch\t1\t2\n"):
         return False
     if system("mkdir bundle && cp parts/*.cflib parts/modules.manifest bundle/ && ../module-graph --link-modules bundle > bundle.tsv") != 0:
         return False
@@ -267,7 +343,7 @@ def main() -> int:
     saved.n -= 1
     seal_record(&mut saved)
     write_file(&path, &saved)
-    if not fails(&common, "ownership") or not file_matches(&path, &saved):
+    if not fails(&common, "ownership") or not fails(&f"{common} --build-plan", "ownership") or not file_matches(&path, &saved):
         return 16
     write_file(&txt_of("lib/std/src/std.cf"), &txt_of("def print(i: int) -> void: return\n"))
     write_file(&txt_of("uses.cf"), &txt_of("from uses import *\ndef main() -> int:\n    print(3)\n    return 0\n"))
@@ -276,5 +352,7 @@ def main() -> int:
     let src = read_file(&txt_of("source.tsv"))
     if not check_row(&src, "binding\t0\t1\t3\tprint\tprint") or not check_row(&src, "summary\tunit\timport\t2\t2\t2\t1\t0"):
         return 18
-    say("PASS module graph: resolved imports, references, keys, ELF, SCCs, impact, cache rejection, function units, source-free modules\n")
+    if not check_plan():
+        return 21
+    say("PASS module graph: resolved imports, references, keys, ELF, SCCs, impact, cache rejection, function units, source-free modules, build batches\n")
     return 0

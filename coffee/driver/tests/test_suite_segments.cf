@@ -1,0 +1,35 @@
+# The reuse decision must agree with Flat.unit_of_line even at duplicate
+# segment starts, before the first segment and after an out-of-order query.
+from cstr import *
+from files import *
+from flat import *
+from drive import *
+from incr_parse import *
+
+def main() -> int:
+    let fl = new_flat()
+    fl.seg_line = new_buf(int, 513)
+    fl.seg_unit = new_buf(int, 513)
+    for i in 0..513:
+        fl.seg_line[i] = 2 + (i // 3) * 5
+        fl.seg_unit[i] = (i * 7) % 11
+    for changed in 0..11:
+        let same = new_buf(u8, 11)
+        for u in 0..11:
+            if u != changed:
+                same[u] = 1
+        let cursor = SuiteCursor(index=0, row=0, eof=0, same=same, segment=0)
+        fl.nseg = 0
+        if cursor.unchanged(&fl, 1) != (changed != 0):
+            return 1
+        fl.nseg = 513
+        for line in 1..870:
+            if cursor.unchanged(&fl, line) != (fl.unit_of_line(line) != changed):
+                return 2
+            if cursor.unchanged(&fl, line) != (fl.unit_of_line(line) != changed):
+                return 3
+        for i in 0..870:
+            let line = 1 + (i * 131) % 870
+            if cursor.unchanged(&fl, line) != (fl.unit_of_line(line) != changed):
+                return 4
+    return 0

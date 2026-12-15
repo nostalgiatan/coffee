@@ -2,7 +2,8 @@
 # path, an alias target or a symbol spelling depends on the rest of the graph.
 from cache_bytes import *
 from conditions import may_have_when
-from libc import read, close of c
+from libc import read, write, close of c
+from host_io import tool_open
 
 # Only the command-line driver opts into packed reads. An editor's source
 # callback (and the entry text already read by the caller) stays authoritative.
@@ -11,11 +12,14 @@ class ModuleBytes:
     n: int
 
     def load(mut self, path: &Txt) -> bool:
+        return self.load_bytes(path, 16384)
+
+    def load_bytes(mut self, path: &Txt, initial: int) -> bool:
         self.n = -1
         let fd = open_readable(path)
         if fd < 0:
             return False
-        self.b = new_buf(u8, 16384)
+        self.b = new_buf(u8, initial)
         let pos = 0
         while True:
             if pos == len(self.b):
@@ -163,27 +167,74 @@ def get_offset(data: &Txt, pos: int) -> int:
         v = v | (data.b[pos + i] << (8 * i))
     return v
 
-# Fixed-size rows, followed in memory by an EOF even for import-free files.
+# The import record stays byte-packed on both paths. Its wire format
+# remains key, 13-byte little-endian rows, and the usual 32-byte seal.
+def import_offset(data: &buf<u8>, p: int) -> int:
+    return int(data[p]) | (int(data[p + 1]) << 8) | (int(data[p + 2]) << 16) | (int(data[p + 3]) << 24)
+
 def cached_imports(path: &Txt, key: &Txt, size: int) -> Tokens:
-    let data = read_record(path)
-    if data.n < key.n or (data.n - key.n) % 13 != 0:
+    let data = no_module_bytes()
+    if not data.load_bytes(path, 512):
+        return new_tokens()
+    let end = data.n - 32
+    if end <= 0 or end < key.n or (end - key.n) % 13 != 0:
         return new_tokens()
     for i in 0..key.n:
         if data.b[i] != key.b[i]:
             return new_tokens()
-    let tk = new_tokens_with_capacity((data.n - key.n) // 13 + 1)
+    let h = new_hash()
+    h.add_packed(&data.b, 0, end)
+    let check = h.prefix_digest()
+    for i in 0..32:
+        if data.b[end + i] != check.b[i]:
+            return new_tokens()
+    let tk = new_tokens_with_capacity((end - key.n) // 13 + 1)
     let p = key.n
-    while p < data.n:
+    while p < end:
         let k = data.b[p]
-        let lo = get_offset(&data, p + 1)
-        let hi = get_offset(&data, p + 5)
-        let line = get_offset(&data, p + 9)
-        if hi < lo or hi > size or line < 1 or line > size + 1 or k > int(Tk.Question):
+        let lo = import_offset(&data.b, p + 1)
+        let hi = import_offset(&data.b, p + 5)
+        let line = import_offset(&data.b, p + 9)
+        if hi < lo or hi > size or line < 1 or line > size + 1 or k <= int(Tk.Error) or k > int(Tk.Question):
             return new_tokens()
         tk.push(k, lo, hi, line, 1)
         p += 13
     tk.push(int(Tk.Eof), size, size, size + 1, 1)
     return tk
+
+# The synthetic EOF is never persisted. Cache writes are best effort:
+# any incomplete file will fail the seal check on the next read.
+def save_imports(file: &Txt, key: &Txt, tk: &Tokens) -> void:
+    let end = key.n + 13 * tk.count
+    let data = new_buf(u8, end + 32)
+    for i in 0..key.n:
+        data[i] = u8(key.b[i])
+    let p = key.n
+    for q in 0..tk.count:
+        data[p] = tk.kind[q]
+        for j in 0..4:
+            data[p + 1 + j] = u8(int(tk.start[q]) >> (8 * j))
+            data[p + 5 + j] = u8(int(tk.end[q]) >> (8 * j))
+            data[p + 9 + j] = u8(int(tk.line[q]) >> (8 * j))
+        p += 13
+    let h = new_hash()
+    h.add_packed(&data, 0, end)
+    let check = h.prefix_digest()
+    for i in 0..32:
+        data[end + i] = u8(check.b[i])
+    let fd = tool_open(txt_str(file), 577, 420 as object)
+    if fd < 0:
+        return
+    let pos = 0
+    while pos < len(data):
+        let room = len(data) - pos
+        if room > 65536:
+            room = 65536
+        let done = write(fd, (int(buf_ptr(data)) + pos) as object, room)
+        if done <= 0:
+            break
+        pos += done
+    close(fd)
 
 # Keep the lexical context of block comments. A line beginning with an
 # import keyword is only a candidate until the lexer agrees.
@@ -192,6 +243,12 @@ def import_prefix(src: &Txt) -> Tokens:
     let end = src.n
     let i = src.n
     while i > 0:
+        # Skip complete groups only when none contains a physical LF.
+        # The scalar step still visits every candidate boundary.
+        while i >= 4 and src.b[i - 1] != 10 and src.b[i - 2] != 10 and src.b[i - 3] != 10 and src.b[i - 4] != 10:
+            i -= 4
+        if i == 0:
+            break
         i -= 1
         if src.b[i] == 10:
             if is_import_line(src, i + 1, end):
@@ -224,7 +281,6 @@ def collect_imports(src: &Txt, file: &Txt, key: &Txt, size: int) -> Tokens:
     if src.n >= 4294967295:
         return new_tokens()
     let prefix = import_prefix(src)
-    let data = copy_txt(key)
     let tk = new_tokens()
     for i in 0..prefix.count:
         if prefix.kind[i] == int(Tk.Error):
@@ -243,12 +299,7 @@ def collect_imports(src: &Txt, file: &Txt, key: &Txt, size: int) -> Tokens:
             let hi = prefix.end[q]
             let line = prefix.line[q]
             tk.push(k, lo, hi, line, 1)
-            data.put_byte(k)
-            put_offset(&mut data, lo)
-            put_offset(&mut data, hi)
-            put_offset(&mut data, line)
             q += 1
+    save_imports(file, key, &tk)
     tk.push(int(Tk.Eof), size, size, size + 1, 1)
-    seal_record(&mut data)
-    write_file(file, &data)
     return tk

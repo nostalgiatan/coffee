@@ -436,8 +436,7 @@ def portable_values(f: &Fun, bools: &buf<int>, id: int, modes: &buf<int>, layout
 def portable_nonnull(f: &mut Fun, p: int) -> int:
     let release = f.new_block()
     let next = f.new_block()
-    let raw = f.conv(int(Op.PtrToInt), int(Rp.I64), p)
-    let nonnull = f.cmp(int(Pr.Ne), raw, f.cint(int(Rp.I64), 0))
+    let nonnull = f.cmp(int(Pr.Ne), p, f.cint(int(Rp.Ptr), 0))
     f.condbr(nonnull, f.mk_edge(release), f.mk_edge(next))
     f.set_block(release)
     return next
@@ -468,25 +467,85 @@ def portable_drop_class(f: &mut Fun, p: int, records: &buf<CflRecord>, id: int, 
     f.br(next)
     f.set_block(next)
 
+# Join only verified returns. Edge arguments carry the result, then
+# owners dropped on some paths. Null in the returned owner's slot
+# reuses the normal drop guard without comparing pointer addresses.
+def portable_join_returns(f: &mut Fun, varying: int) -> int:
+    let join = f.new_block()
+    let result = f.param(join, f.ret, -1)
+    for k in 0..f.npar[0]:
+        if (varying & (1 << k)) != 0:
+            f.param(join, int(Rp.Ptr), -1)
+    for b in 0..join:
+        let term = f.blast[b]
+        if f.op[term] != int(Op.Ret):
+            continue
+        f.set_block(b)
+        let keep = f.follow(f.a[term])
+        f.arg(keep)
+        for k in 0..f.npar[0]:
+            if (varying & (1 << k)) != 0:
+                let p = f.param_at(0, k)
+                if p == keep:
+                    p = f.cint(int(Rp.Ptr), 0)
+                f.arg(p)
+        f.op[term] = int(Op.Br)
+        f.rep[term] = int(Rp.Void)
+        f.a[term] = -1
+        f.b[term] = -1
+        f.c[term] = -1
+        f.aux[term] = f.mk_edge(join)
+    f.set_block(join)
+    f.ret_v(result)
+    return join
+
 # Materialize the callee's ownership obligations only after checking
 # every return value. The stream cannot supply a free instruction.
 def portable_release(f: &mut Fun, x: &CflIndex, id: int, names: &mut Names) -> void:
     let mask = cfl_takes(x.refs[id])
+    # Share only if at least one parameter would be dropped at two
+    # return sites. A two-way choice of two owners needs no extra join.
+    let any_drop = 0
+    let all_drop = mask
+    let repeated = False
+    for b in 0..f.nb:
+        let term = f.blast[b]
+        if f.op[term] != int(Op.Ret):
+            continue
+        let drops = mask
+        if f.ret == int(Rp.Ptr):
+            drops = mask ^ (1 << f.aux[f.follow(f.a[term])])
+        if (any_drop & drops) != 0:
+            repeated = True
+        any_drop = any_drop | drops
+        all_drop = all_drop & drops
+    let first = 0
+    let varying = 0
+    if repeated:
+        mask = any_drop
+        varying = any_drop ^ all_drop
+        first = portable_join_returns(f, varying)
     let blocks = f.nb
-    for b in 0..blocks:
+    for b in first..blocks:
         let term = f.blast[b]
         if f.op[term] != int(Op.Ret):
             continue
         let keep = f.follow(f.a[term])
         unlink_inst(f, term)
         f.set_block(b)
+        # Walk the varying slots backwards in lockstep with their takes.
+        # Unconditional drops still refer directly to the entry parameters.
+        let slot = f.plast[b]
         let k = f.npar[0]
         while k > 0:
             k -= 1
             if (mask & (1 << k)) == 0:
                 continue
             let p = f.param_at(0, k)
-            if p == keep:
+            if (varying & (1 << k)) != 0:
+                p = slot
+                slot = f.pv[slot]
+            elif p == keep:
                 continue
             if (cfl_records(x.refs[id]) & (1 << k)) == 0:
                 portable_drop_string(f, p)

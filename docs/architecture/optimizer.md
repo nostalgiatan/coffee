@@ -2,6 +2,26 @@
 
 [Architecture](README.md) · [简体中文](optimizer.zh-CN.md) · [Validation](validation.md) · [Edit latency](performance-paths.md)
 
+## Optimizing across passes and library boundaries
+
+The combined [execution gate](../../coffee/driver/tools/check-optimizer.sh)
+exercises ordinary and suspended owners alongside target-specific tests.
+
+| Where | Reused information | Limit |
+| --- | --- | --- |
+| [Inlining](../../coffee/ir/src/modopt.cf) | Cache size and direct recursion per function in one selection. | Invalidate the saved row after rewriting it. Check caller identity and signature at each site. |
+| [Load elimination](../../coffee/ir/src/opt_cse.cf) | A mask can skip a scan for an absent address. | A positive bit can be a collision. Always compare the address and representation. |
+| [Bounds checks](../../coffee/ir/tests/test_opt_range_counter.cf) | Prove a nonnegative signed counter with one guarded unit increment. | A non-strict bound, another incoming edge or a larger stride can invalidate the proof. |
+| [Clone elimination](../../coffee/ir/tests/test_opt_inline_move.cf) | Follow independent scalar field edits exposed by inlining. | Escaping fields and observable aliases still require the original semantics. |
+| [Vectorization](../../coffee/driver/tests/test_vector_offset_float.cf) | Reuse the exact endpoint guard for an offset floating-point stream. | A single destination, no recurrence and the original operation order are required. |
+| [Portable exits](../../coffee/ir/tests/test_portable_cleanup.cf) | Join repeated cleanup after verifying which parameter each path returns. | Keep reverse drop order and preserve the result even when an argument receives no drop. |
+
+The x86-64 selector can turn an adjacent one-use integer AND and comparison
+against zero into TEST. AArch64 can store integer zero from the zero
+register. RV64 can use an already zero-extended narrow load. The
+[measurements](performance-paths.md#frame-edits) separate code size,
+compilation cost and invocation time.
+
 A change to an operand, a control-flow edge and a memory effect each
 invalidate different facts. Coffee shares an analysis only while those
 facts hold. The twenty experiments below tested where work can move

@@ -73,10 +73,9 @@ def output_file_digest(path: &Txt) -> Txt:
                 return new_txt()
             return cache_digest(&blocks)
 
-def valid_probes(data: &Txt, start: int) -> bool:
+def valid_probes(data: &Txt, start: int, chunk: &mut buf<u8>) -> bool:
     let lo = start
     let sources = 0
-    let chunk = new_buf(u8, 16384)
     for i in start..data.n:
         if data.b[i] != 10:
             continue
@@ -85,7 +84,8 @@ def valid_probes(data: &Txt, start: int) -> bool:
                 return False
         elif i > lo + 33 and data.b[lo] == '+':
             let path = span_str(data, lo + 33, i)
-            if not digest_stream(&path, &mut chunk).same(&slice(data, lo + 1, lo + 33)):
+            let digest = digest_stream(&path, chunk)
+            if digest.n != 32 or not binding_equal(data, lo + 1, &digest, 0):
                 return False
             sources += 1
         else:
@@ -116,7 +116,10 @@ def ensure_cache_directory(dir: &Txt) -> bool:
 def incremental_hit(fl: &mut Flat, cli: &Cli) -> bool:
     if cli.cache.n == 0 or cli.emit_only or cli.flat_only or cli.runtime_lib or cli.gen_cfc:
         return False
-    let compiler = digest_filename(&driver_image())
+    # Share one larger read buffer across the compiler and all probes.
+    # Each digest still starts fresh and reads through EOF.
+    let chunk = new_buf(u8, 65536)
+    let compiler = digest_stream(&driver_image(), &mut chunk)
     let args = cmdline()
     if compiler.n != 32 or args.n <= 0 or fl.cwd.n == 0:
         return False
@@ -135,7 +138,7 @@ def incremental_hit(fl: &mut Flat, cli: &Cli) -> bool:
         return False
     let out = cli.out_path()
     let reused = get_offset(&data, 64)
-    if reused < 1 or access(txt_str(&out), 1) != 0 or not valid_probes(&data, 68):
+    if reused < 1 or access(txt_str(&out), 1) != 0 or not valid_probes(&data, 68, &mut chunk):
         return False
     if not output_file_digest(&out).same(&slice(&data, 32, 64)):
         return False

@@ -1,0 +1,57 @@
+# Exercise both SETcc and branch consumers. Preserve x across every test.
+def overlap(x: int, y: int) -> bool:
+    return (x & y) != 0
+
+def classify(x: int) -> int:
+    let n = 0
+    if (x & 128) != 0:
+        n += 1
+    if (x & 2147483648) == 0:
+        n += 2
+    if (x & -2147483648) != 0:
+        n += 4
+    if (x & 4294967295) == 0:
+        n += 8
+    if (x & 4294967296) != 0:
+        n += 16
+    if (x & 65535) != 0:
+        n += 32
+    if (x & -2147483649) == 0:
+        n += 64
+    return n
+
+def main() -> int:
+    let x = 0
+    for i in 0..4096:
+        if i == 1:
+            x = -9223372036854775807 - 1
+        elif i == 2:
+            x = 9223372036854775807
+        elif i == 3:
+            x = -1
+        elif i == 4:
+            x = 2147483648
+        elif i == 5:
+            x = 4294967296
+        let expected = 0
+        if u8(x) >= u8(128):
+            expected += 1
+        if i32(x) >= i32(0):
+            expected += 2
+        if x < 0 or x >= 2147483648:
+            expected += 4
+        if u32(x) == u32(0):
+            expected += 8
+        if (x >> 32) % 2 != 0:
+            expected += 16
+        if u16(x) != u16(0):
+            expected += 32
+        if x == 0 or x == 2147483648:
+            expected += 64
+        if classify(x) != expected:
+            return 1
+        let y = 1 << (i & 63)
+        if overlap(x, y) != ((x >> (i & 63)) % 2 != 0):
+            return 2
+        x = x * 6364136223846793005 + 1442695040888963407
+    return 0

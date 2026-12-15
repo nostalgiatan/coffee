@@ -51,15 +51,51 @@ def main() -> int:
     if not next.same(&old) or after.n != before.n or span.lo < 65536 or span.hi > exe.n:
         return 3
     let changed = 0
+    let first = -1
+    let last = -1
     for i in 0..exe.n:
         if int(exe.b[i]) != after.b[i]:
             return 4
         if before.b[i] != after.b[i]:
+            if first < 0:
+                first = i
+            last = i
             if i < span.lo or i >= span.hi:
                 return 5
             changed = changed | (1 << (i // 65536))
     if changed != 6:
         return 6
+    if span.lo != first or span.hi != last + 1:
+        return 8
+    # Undo only the first edit. The untouched second block must stay
+    # outside the digest interval even though it belongs to this function.
+    let mixed = large_object(False, 3)
+    let prior = copy_txt(&mixed)
+    for j in 0..old.n:
+        if old.b[j] != mixed.b[j]:
+            mixed.b[j] = old.b[j]
+            break
+    if not replay_layout_span(&plan, 0, 2, 1, &mut mixed, &mut exe, &mut span):
+        return 9
+    if not mixed.same(&prior) or span.lo != first or span.hi != first + 1:
+        return 10
+    for i in 0..exe.n:
+        let expected = after.b[i]
+        if i == first:
+            expected = before.b[i]
+        if int(exe.b[i]) != expected:
+            return 11
     if not replay_layout_span(&plan, 0, 2, -1, &mut next, &mut exe, &mut span) or span.lo != 0 or span.hi != 0:
         return 7
+    # An unchanged first object still consumes its entire layout range.
+    # A later destination inside that range must fail even with no writes.
+    let overlap = copy_txt(&plan)
+    if overlap.n != 32:
+        return 12
+    wr32(&mut overlap, 28, rd32(&plan, 12) + 1)
+    let same_entry = copy_txt(&entry)
+    if replay_layout_span(&overlap, 0, 2, 0, &mut same_entry, &mut exe, &mut span):
+        return 13
+    if span.lo != 0 or span.hi != 0:
+        return 14
     return 0

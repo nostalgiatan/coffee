@@ -798,6 +798,8 @@ return a final expression. A direct call to `panic("消息")` or a `while True:`
 
 ### Async functions
 
+A static application can keep an [imported resource](docs/reference/async.md#keeping-an-imported-owner-alive) across `await` when the portable library identifies its release binding. Import the class and any forwarding function by their original names. Cancellation cleans up owners still in the task.
+
 ```coffee
 from std.tasks import Task, delay
 

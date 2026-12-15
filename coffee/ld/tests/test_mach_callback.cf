@@ -91,9 +91,20 @@ def check_callback(arm: bool) -> int:
     if impl.n == 0 or not write_complete(&txt_of(&f"{prefix}-local.o"), &impl):
         return 1
     let staged = link_macho_files(&txt_of(&f"{prefix}-partial.o\n{prefix}-local.o\n"), arm)
+    let direct = link_macho_files(&txt_of(&f"{prefix}.o\n{prefix}-helper.o\n{prefix}-local.o\n"), arm)
+    if not staged.same(&direct):
+        say(f"FAIL staged callback differs arm={arm}\n")
+        return 1
     if staged.n == 0:
         return 1
     let app = link_mach_executable(&staged, arm)
+    let units = new_buf(Txt, 3)
+    units[0] = clone pair[0]
+    units[1] = clone pair[1]
+    units[2] = impl
+    if not link_mach_units(&units, arm).same(&app):
+        say(f"FAIL incremental callback image differs arm={arm}\n")
+        return 1
     if app.n < 4096 or rd64(&app, 104 + rd32(&app, 108) + 112) != 8:
         return 1
     # The helper starts at +32 and the local implementation at +48.

@@ -6,6 +6,12 @@
 [调度器](../../library/std/src/tasks.cf)依次运行就绪任务。
 每一步都应尽快结束。阻塞调用会让同一调度器上的其他任务一起等待。
 
+## 挂起时保留库资源
+
+静态客户端可以让导入的资源类跨过 `await`。在任务定义之前，按原名显式导入类和返回该类的库函数。编译器会从已校验的 CFL2 目录识别直接或嵌套的释放绑定。仅有 C 声明、借用参数或未导入的类都不足以证明所有权。
+
+[示例](../../coffee/ir/tests/portable/client/frame_client.cf)同时运行两个持有 [Bundle](../../coffee/ir/tests/portable/frame_fields.cf) 的任务。正常完成时把资源移交给库，取消、调度失败和任务销毁时只清理帧里仍持有的资源。
+
 ## 父任务管理子任务组
 
 用 `await task.start_child(step, value)` 启动子任务，恢复后从 `task.joined` 取出子任务 ID，在下次等待前保存。`await join_children()` 等待当前组，`await cancel_children()` 取消当前组。单个任务的结果仍可用 `join_task(id)` 读取。见[可运行示例](../../library/std/tests/task_groups.md)。

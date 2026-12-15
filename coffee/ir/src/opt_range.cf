@@ -314,6 +314,70 @@ def rg_set(c: &mut RgCtx, v: int, nl: int, nh: int, mode: int) -> bool:
     c.hi[v] = h
     return True
 
+# A signed unit counter can stay nonnegative even when widening loses
+# its upper bound. Prove this only for a single guarded body and latch.
+def rg_counter_guard(f: &Fun, dom: &DomInfo, b: int, x: int, limit: int) -> bool:
+    if b == 0 or f.op[x] != int(Op.Param) or dom.pc[b + 1] - dom.pc[b] != 1:
+        return False
+    let h = dom.pl[dom.pc[b]]
+    if h == 0 or f.blk[x] != h or dom.pc[h + 1] - dom.pc[h] != 2:
+        return False
+    let t = f.blast[h]
+    if t < 0 or f.op[t] != int(Op.CondBr):
+        return False
+    let g = f.follow(f.a[t])
+    if f.op[g] != int(Op.Cmp):
+        return False
+    let pr = f.aux[g]
+    if f.eto[f.c[t]] == b:
+        pr = rg_negate(pr)
+    let a = f.follow(f.a[g])
+    let z = f.follow(f.b[g])
+    if a == limit and z == x:
+        pr = rg_mirror(pr)
+    elif a != x or z != limit:
+        return False
+    if pr != int(Pr.SLt):
+        return False
+    let k = 0
+    let p = f.pfirst[h]
+    while p >= 0 and p != x:
+        k = k + 1
+        p = f.nx[p]
+    if p != x:
+        return False
+    let initial = False
+    let step = False
+    for q in dom.pc[h]..dom.pc[h + 1]:
+        let src = dom.pl[q]
+        let end = f.blast[src]
+        if end < 0 or f.op[end] != int(Op.Br):
+            return False
+        let e = f.aux[end]
+        if k >= f.eargn[e]:
+            return False
+        let v = f.follow(f.pool[f.eargs[e] + k])
+        if f.is_const(v) and f.cval(v) >= 0:
+            initial = True
+        elif f.op[v] == int(Op.Add) and f.follow(f.a[v]) == x:
+            # Every update must pass through the guarded edge this
+            # iteration. x < limit <= INT64_MAX makes x + 1 exact.
+            if dom.pc[src + 1] - dom.pc[src] != 1 or dom.pl[dom.pc[src]] != b:
+                return False
+            let delta = f.follow(f.b[v])
+            if not f.is_const(delta) or f.cval(delta) != 1:
+                return False
+            step = True
+        else:
+            return False
+    return initial and step
+
+def rg_accept(f: &mut Fun, t: int, cm: int) -> void:
+    let kc = f.cint(int(Rp.I8), 1)
+    f.uses[cm] = f.uses[cm] - 1
+    f.uses[kc] = f.uses[kc] + 1
+    f.a[t] = kc
+
 # A bounds check `ult x, len` that the ranges (or the loop condition `x < len` on the way in) show to hold is
 # not made: its branch goes the one way. Ranges are of the loop counters and what is computed from them with
 # sums, products by constants and the like, narrowed by the branches that decide the way into a block.
@@ -362,7 +426,23 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
                     candidate = True
                     break
     if not candidate:
-        return False
+        # Reversed guards can miss the upper table. Keep the general
+        # solver's eligibility unchanged and use only the local proof.
+        if not dom.cyclic:
+            return False
+        let found = False
+        for r in 0..dom.np:
+            let b = dom.rpo[r]
+            let t = f.blast[b]
+            if t >= 0 and f.op[t] == int(Op.CondBr):
+                let cm = f.follow(f.a[t])
+                if f.op[cm] == int(Op.Cmp) and f.aux[cm] == int(Pr.ULt):
+                    let x = f.follow(f.a[cm])
+                    let lv = f.follow(f.b[cm])
+                    if f.rep[x] == int(Rp.I64) and f.rep[lv] == int(Rp.I64) and rg_counter_guard(f, dom, b, x, lv):
+                        rg_accept(f, t, cm)
+                        found = True
+        return found
     let nb = f.nb
     let inh: buf<int> = new_buf(int, nb + 1)
     let innext: buf<int> = new_buf(int, f.ne + 1)
@@ -535,10 +615,7 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
                         if y == 0:
                             break
                         y = c.fact[dom.idom[y]]
-                    if ok:
-                        let kc = f.cint(int(Rp.I8), 1)
-                        f.uses[cm] = f.uses[cm] - 1
-                        f.uses[kc] = f.uses[kc] + 1
-                        f.a[t] = kc
+                    if ok or rg_counter_guard(f, dom, b, x, lv):
+                        rg_accept(f, t, cm)
                         changed = True
     return changed

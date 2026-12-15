@@ -1,3 +1,4 @@
+from libc import write as copy_write of c
 from std.platform.files import platform_path_mode, platform_file_size, platform_unlink, platform_create_dir, platform_remove_dir, platform_rename
 from std.core.files import append_open_flags, truncate_open_flags
 from std.core.lines import LineState, scan_line, finish_line, line_pending
@@ -217,3 +218,35 @@ def file_size(path: &str) -> int:
     if size < 0:
         return -1
     return size
+
+# Create a new file exclusively. Never truncate an existing destination,
+# even if it is another name for the source. Late errors can leave a prefix.
+def copy_file(source: &str, destination: &str) -> bool:
+    if len(destination) == 0 or sys_path_has_nul(destination) or not is_file(source):
+        return False
+    let reader = sys_open(source, 0)
+    if reader < 0:
+        return False
+    let writer = sys_open(destination, 1 | 64 | 128)  # WRONLY | CREAT | EXCL
+    if writer < 0:
+        sys_close(reader)
+        return False
+    let chunk = new_buf(u8, 65536)
+    let ok = True
+    while ok:
+        let count = sys_read_into(reader, &mut chunk, 0)
+        if count <= 0:
+            ok = count == 0
+            break
+        let done = 0
+        while done < count:
+            let n = copy_write(writer, &chunk[done], count - done)
+            if n <= 0:
+                ok = False
+                break
+            done += n
+    # Close both descriptors even on failure. A pathname may have been
+    # replaced since creation, so do not unlink it during error handling.
+    let written = sys_close(writer)
+    let closed = sys_close(reader)
+    return ok and written and closed

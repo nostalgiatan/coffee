@@ -72,7 +72,12 @@ statements. [Driver tests](../../driver/tests/test_portable_release.cf)
 change the selected field between cached builds and cover an application
 whose only reference to the binding comes from the library.
 
+The [frame regression](portable/client/frame_client.cf) checks two live
+owners, double cancellation, a failed wait and destruction while suspended.
+[Shared cleanup tests](test_portable_cleanup.cf) verify that a join retains
+the original owner and skips its release while dropping the others.
+
 Future work includes arbitrary destructor bodies, checked fallible library
-calls, imported classes held directly across suspension, shared-library
+calls, shared-library
 release providers and JIT unload while a returned owner is still live.
 The current static binding needs no module reference count.

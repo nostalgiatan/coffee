@@ -172,6 +172,8 @@ class CflRecord:
     weight: int
     # One-based int field passed to the application, zero for no hook.
     release: int
+    # Derived during layout. An enclosing record can own a hook indirectly.
+    resource: bool
 
     def release_name(self) -> Txt:
         let name = new_txt()
@@ -303,6 +305,8 @@ def cfl_layout(records: &mut buf<CflRecord>, id: int) -> bool:
             let child = kind - 2
             if child >= len(records) or not cfl_layout(records, child):
                 return False
+            if records[child].resource:
+                records[id].resource = True
             extended = True
             weight += records[child].weight
             if weight > 512:
@@ -416,7 +420,7 @@ class CflIndex:
                         kinds[j] = cfl_u32_kind()
                 fields[j] = cfl_read_name(t, at + 1)
                 at += 2 + fields[j].n
-            self.records[i] = CflRecord(name=name, fields=fields, kinds=kinds, offsets=new_buf(int, n), layout=0, weight=0, release=release)
+            self.records[i] = CflRecord(name=name, fields=fields, kinds=kinds, offsets=new_buf(int, n), layout=0, weight=0, release=release, resource=release > 0)
             if not self.records[i].valid():
                 return -1
         if not cfl_layouts(&mut self.records):

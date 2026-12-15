@@ -1,0 +1,93 @@
+from cflib_emit import *
+
+def pack_ref(src: str, opt: int) -> Txt:
+    return build_portable_ast(parse_flat(src), opt)
+
+# B is the second type parameter but occupies two shared argument slots.
+# The unrelated A varies between bool and int. Both relays call the same
+# select<int> instance with its two arguments reversed.
+def ref_chain(opt: int) -> int:
+    let src = "def select<T>(a: &T, b: &T, left: bool) -> T:\n    if left:\n        return *a\n    return *b\n"
+    src += "def relay<A, B>(flag: A, n: &B, m: &B, left: bool) -> B:\n    return select(m, n, left)\n"
+    src += "c def chosen(a: &int, b: &int, left: bool) -> int:\n    return relay(False, b, a, left)\n"
+    src += "c def other(a: &int, b: &int) -> int:\n    return relay(42, a, b, True)\n"
+    let data = pack_ref(src, opt)
+    let x = cfl_index(&data)
+    if x.count != 5 or not x.declarations().is("c def chosen(p0: &int, p1: &int, p2: bool) -> int:\nc def other(p0: &int, p1: &int) -> int:\n"):
+        return 1
+    let lw = reader_lower()
+    if read_cflib(&data, &mut lw) != 0 or lw.lib.nf != 5:
+        return 2
+    let seen = 0
+    for i in 2..5:
+        if x.names[i].n != 0:
+            return 3
+        if x.arity[i] == 4 and x.refs[i] == 6 and x.bools[i] == 9:
+            seen = seen | 1
+        elif x.arity[i] == 4 and x.refs[i] == 6 and x.bools[i] == 8:
+            seen = seen | 2
+        elif x.arity[i] == 3 and x.refs[i] == 3 and x.bools[i] == 4:
+            seen = seen | 4
+    if seen != 7:
+        return 4
+    let single = reader_lower()
+    if load_portable(&data, &mut single, &txt_word("chosen")) != 0 or (opt == 0 and single.lib.nf != 3):
+        return 5
+    return 0
+
+def ref_owner(opt: int) -> int:
+    let src = "def read<T>(n: &T) -> T:\n    return *n\nc def add(take text: str, n: &int) -> int:\n    return read(n) + len(text)\n"
+    let data = pack_ref(src, opt)
+    let x = cfl_index(&data)
+    if x.count != 2 or x.refs[0] != cfl_take_str() + 2 or x.refs[1] != 1:
+        return 6
+    let lw = reader_lower()
+    if read_cflib(&data, &mut lw) != 0 or lw.lib.nf != 2:
+        return 7
+    let drops = 0
+    let reads = 0
+    for k in 0..2:
+        for i in lw.lib.f_i0[k]..lw.lib.f_i0[k] + lw.lib.f_ni[k]:
+            if lw.lib.op[i] == int(Op.Free):
+                if k != 0:
+                    return 8
+                drops += 1
+            if k == 1 and lw.lib.op[i] == int(Op.Load) and lw.lib.rep[i] == int(Rp.I64):
+                reads += 1
+    if drops != 1 or reads != 1:
+        return 9
+    return 0
+
+def ref_rejections(opt: int) -> int:
+    let head = "def ignore<T>(n: &T) -> int:\n    return 7\n"
+    let valid = "c def entry(n: &int) -> int:\n    return ignore(n)\n"
+    if pack_ref(head + valid, opt).n == 0:
+        return 10
+    # One valid instantiation must not authorize a second pointee type.
+    if pack_ref(head + valid + "c def other(s: &str) -> int:\n    return ignore(s)\n", opt).n != 0:
+        return 11
+    if pack_ref(head + valid + "c def other(n: &mut int) -> int:\n    return ignore(n)\n", opt).n != 0:
+        return 12
+    if pack_ref(head + "c def other(n: int) -> int:\n    return ignore(&n)\n", opt).n != 0:
+        return 13
+    if pack_ref("def ignore<T>(take n: &T) -> int:\n    return 7\n" + valid, opt).n != 0:
+        return 14
+    if pack_ref("c " + head + valid, opt).n != 0:
+        return 15
+    if pack_ref(head + valid + "def unused<U>(n: &U) -> int:\n    return 0\n", opt).n != 0:
+        return 16
+    if pack_ref("def leak<T>(n: &T) -> &T:\n    return n\nc def entry(n: &int) -> int:\n    return *leak(n)\n", opt).n != 0:
+        return 17
+    return 0
+
+def main() -> int:
+    for opt in 0..2:
+        let rc = ref_chain(opt)
+        if rc == 0:
+            rc = ref_owner(opt)
+        if rc == 0:
+            rc = ref_rejections(opt)
+        if rc != 0:
+            say(f"portable reference parameter check {rc} failed at -O{opt}\n")
+            return rc
+    return 0

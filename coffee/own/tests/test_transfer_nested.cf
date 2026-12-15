@@ -1,0 +1,39 @@
+from own_probe import *
+
+def main() -> int:
+    let types = "class Pair:\n    p: &mut str\n    q: &mut str\nclass Box:\n    inner: Pair\n    tag: str\n"
+    let edit = "def edit(x: &mut str) -> void:\n    *x = \"new\"\n"
+    let run = types + edit + "def run(r: &mut str, s: &mut str, flag: bool) -> int:\n"
+    let start = run + "    let a = Box(inner=Pair(p=r, q=s), tag=\"old\")\n"
+    let move = "    let b = take a\n"
+    let call = "    edit(&mut *b.inner.p)\n"
+    let m = origins(start + move + call + "    return len(r)\n", 401)
+    m += origins(start + move + call + "    return len(s)\n", 0)
+    m += origins(start + "    let view: &str = r\n" + move + call + "    return len(view)\n", 401)
+    m += origins(start + "    if flag:\n        let view: &str = r\n        let old = len(view)\n" + move + call + "    return len(b.inner.p)\n", 0)
+    m += origins(start + "    let mid = take a\n    let b = take mid\n" + call + "    return len(r)\n", 401)
+    m += origins(start + "    let b = a\n" + call + "    return len(r)\n", 401)
+    m += origins(start + "    a.inner.p = s\n" + move + call + "    return len(r)\n", 0)
+    m += origins(start + "    a.inner.p = s\n" + move + call + "    return len(s)\n", 401)
+    # The source leaves scope before the destination is reborrowed.
+    let scoped = start + "    let b = take a\n    if flag:\n        let local = Box(inner=Pair(p=s, q=r), tag=\"local\")\n        b = take local\n    else:\n        return 0\n"
+    m += origins(scoped + call + "    return len(s)\n", 401)
+    m += origins(scoped + call + "    return len(r)\n", 0)
+    let branch = start + move + "    if flag:\n        let local = Box(inner=Pair(p=s, q=r), tag=\"local\")\n        b = take local\n"
+    m += origins(branch + call + "    return len(r)\n", 401)
+    m += origins(branch + call + "    return len(s)\n", 401)
+    # A cycle in the binding graph need not be a loop in control flow.
+    let cycle = start + move + "    a = take b\n    b = take a\n"
+    m += origins(cycle + call + "    return len(r)\n", 401)
+    m += origins(cycle + call + "    return len(s)\n", 0)
+    let replaced = start + move + "    b.inner.p = s\n"
+    m += origins(replaced + call + "    return len(r)\n", 0)
+    m += origins(replaced + call + "    return len(s)\n", 401)
+    # A moved holder cannot extend the lifetime of its borrowed local.
+    let escape = start + move + "    if flag:\n        let text = \"short\"\n        let local = Box(inner=Pair(p=&mut text, q=s), tag=\"tmp\")\n        b = take local\n"
+    m += origins(escape + "    return len(b.inner.p)\n", 400)
+    m += origins(escape + "        let old = len(b.inner.p)\n    return 0\n", 0)
+    let deep = "class Outer:\n    box: Box\n" + run + "    let first = Outer(box=Box(inner=Pair(p=r, q=s), tag=\"deep\"))\n    let last = take first\n    edit(&mut *last.box.inner.q)\n"
+    m += origins(deep + "    return len(s)\n", 401)
+    m += origins(deep + "    return len(r)\n", 0)
+    return m

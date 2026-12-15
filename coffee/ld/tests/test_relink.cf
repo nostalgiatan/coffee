@@ -7,8 +7,8 @@ def sample(value: int) -> Txt:
     let o = new_obj()
     w64(&mut o.ro, 4)
     o.rodata(&txt_of("dead"))
-    w64(&mut o.ro, 1)
-    let live = o.rodata(&txt_of("a"))
+    w64(&mut o.ro, 4)
+    let live = o.rodata(&txt_of("abcd"))
     let a = new_asm()
     let dead = o.sym(&txt_of("dead"))
     let entry = o.sym(&txt_of("main"))
@@ -49,7 +49,7 @@ def main() -> int:
     ends.push(orig.n)
     let exe = link_exe(&mut l)
     let plan = new_txt()
-    if exe.n == 0 or l.sc_size.b[2] != 10 or not record_layout(&l, &ends, &mut plan):
+    if exe.n == 0 or l.sc_size.b[2] != 13 or not record_layout(&l, &ends, &mut plan):
         return 1
     let next = sample(3)
     # Edit both the discarded leaf and a live function in the same row.
@@ -120,7 +120,7 @@ def main() -> int:
             if i < 8:
                 damaged.b[dest - 8 + i] = u8(int(damaged.b[dest - 8 + i]) ^ 128)
             elif i == 8:
-                damaged.b[dest + 1] = u8(1)
+                damaged.b[dest + 4] = u8(1)
             else:
                 # Move the read-only segment start into the text header.
                 for k in 0..8:
@@ -128,12 +128,23 @@ def main() -> int:
             let code = sample(3)
             if replay_layout(&plan, 0, 1, changed - 1, &mut code, &mut damaged):
                 return 42 + i
-    if dest < extent.lo or dest >= extent.hi or want.n != got.n or want.b[dest] != 'b' or exe.b[dest] != 'a':
+    if dest != extent.lo or dest + 1 != extent.hi or want.n != got.n or want.b[dest] != 'b' or exe.b[dest] != 'a':
         return 31
     for i in 0..got.n:
         if want.b[i] != int(got.b[i]):
             return 32
-    let blocked = [off[2], live, live + 9, rd64(&orig, 40) + 12 * 64 + 44]
+    # Dead-only changes update the private receipt but touch no image byte.
+    let dead = copy_txt(&orig)
+    dead.b[off[9]] = dead.b[off[9]] ^ 1
+    let unchanged = packed_copy(&exe)
+    if not replay_layout_span(&plan, 0, 1, 0, &mut dead, &mut unchanged, &mut extent):
+        return 60
+    if not dead.same(&orig) or extent.lo != 0 or extent.hi != 0:
+        return 61
+    for i in 0..exe.n:
+        if int(unchanged.b[i]) != exe.b[i]:
+            return 62
+    let blocked = [off[2], live, live + 12, rd64(&orig, 40) + 12 * 64 + 44]
     for i in 0..4:
         if accepted(&plan, &exe, &orig, blocked[i]):
             return 33 + i

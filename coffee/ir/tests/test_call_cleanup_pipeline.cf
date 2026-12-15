@@ -1,0 +1,68 @@
+# Synchronous owner handoff. Each digit records one cleanup across a call edge.
+let trace = 0
+
+class Token:
+    id: int
+
+    def __drop__(self):
+        trace = trace * 10 + self.id
+
+class Rejected of Error:
+
+def finish(take item: Token, fail: bool) -> int raises Rejected:
+    let inner = Token(id=7)
+    if fail:
+        raise Rejected("forwarded")
+    return item.id
+
+def dispatch(take item: Token, fail: bool) -> int raises Rejected:
+    let local = Token(id=6)
+    if item.id % 2 == 1:
+        # Both edges of the call leave dispatch without the item.
+        return finish(item, fail)?
+    if fail:
+        # This edge still owns the item. The newer local drops first.
+        raise Rejected("retained")
+    let value = item.id
+    del item
+    return value
+
+def pump(n: int, reject: int) -> int raises Rejected:
+    let outer = Token(id=9)
+    let ids: [int; 7] = [1, 0, 0, 2, 0, 0, 3]
+    let score = 0
+    for i in 0..n:
+        let frame = Token(id=8)
+        let item = Token(id=ids[i * 3])
+        let value = dispatch(item, i == reject)?
+        if value < 3:
+            if value == 1:
+                score += value
+                continue
+            score += value * 10
+        else:
+            return score + value * 100
+    return score
+
+def check(n: int, reject: int, score: int, message: str, expected: int) -> bool:
+    trace = 0
+    try:
+        let result = pump(n, reject)?
+        return message == "" and result == score and trace == expected
+    except Rejected as e:
+        return message != "" and e.message == message and trace == expected
+
+def main() -> int:
+    if not check(0, -1, 0, "", 9):
+        return 1
+    if not check(2, -1, 21, "", 71682689):
+        return 2
+    if not check(3, -1, 321, "", 716826873689):
+        return 3
+    if not check(3, 0, 0, "forwarded", 71689):
+        return 4
+    if not check(3, 1, 0, "retained", 71686289):
+        return 5
+    if not check(3, 2, 0, "forwarded", 716826873689):
+        return 6
+    return 0

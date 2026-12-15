@@ -1,0 +1,88 @@
+# Compare byte-packed import records with the original wide encoding.
+from cstr import *
+from files import *
+from flat import *
+from libc import getpid, mkdir, chdir of c
+
+def match_imports(a: &Tokens, b: &Tokens) -> bool:
+    if a.count != b.count:
+        return False
+    for i in 0..a.count:
+        if a.kind[i] != b.kind[i] or a.start[i] != b.start[i] or a.end[i] != b.end[i] or a.line[i] != b.line[i] or a.col[i] != b.col[i]:
+            return False
+    return True
+
+def check_record(lines: int) -> int:
+    let src = new_txt()
+    for i in 0..lines:
+        src.put("from leaf import alpha as a, beta as b, gamma\r\n")
+    src.put("def value() -> int: return 42\n")
+    let cache = new_module_cache()
+    cache.dir = txt_of(".")
+    cache.compiler = cache_digest(&txt_of("driver"))
+    let name = txt_of(&f"entry-{lines}.cf")
+    let path = cache_path(&cache.dir, &cache_digest(&name), ".imports")
+    let key = copy_txt(&cache.compiler)
+    key.put_all(&cache_digest(&src))
+    let first = cache.imports(&name, &src)
+    if first.count != 13 * lines + 1 or first.kind[first.count - 1] != int(Tk.Eof):
+        return 1
+    let expected = copy_txt(&key)
+    for q in 0..first.count - 1:
+        expected.put_byte(first.kind[q])
+        put_offset(&mut expected, first.start[q])
+        put_offset(&mut expected, first.end[q])
+        put_offset(&mut expected, first.line[q])
+    seal_record(&mut expected)
+    if not read_file(&path).same(&expected) or not match_imports(&first, &cache.imports(&name, &src)) or cache.reused != 1:
+        return 2
+    if lines == 0:
+        return 0
+    # Reject a truncated seal, a stale key, and sealed malformed final
+    # rows. No earlier token may escape as a partial hit.
+    for mode in 0..5:
+        let broken = copy_txt(&expected)
+        if mode == 0:
+            broken.n -= 1
+        elif mode == 1:
+            broken.b[broken.n - 1] = broken.b[broken.n - 1] ^ 1
+        else:
+            broken.n -= 32
+            if mode == 2:
+                broken.b[0] = broken.b[0] ^ 1
+            elif mode == 3:
+                broken.b[broken.n - 13] = int(Tk.Eof)
+            else:
+                broken.b[broken.n - 5] = 255
+            seal_record(&mut broken)
+        write_file(&path, &broken)
+        if not match_imports(&first, &cache.imports(&name, &src)) or cache.parsed != mode + 2 or cache.reused != 1 or not read_file(&path).same(&expected):
+            return mode + 3
+    return 0
+
+# Vary both sides of the last import across group boundaries. The
+# physical newline after the wildcard belongs to the lexer prefix.
+def check_boundaries() -> int:
+    let padding = txt_of("#")
+    for i in 0..8:
+        let src = copy_txt(&padding)
+        src.put("\nfrom leaf import *\r\n")
+        let end = src.n
+        src.put("def value() -> int: return 1\n")
+        src.put_all(&padding)
+        let full = new_tokens()
+        lex_into(&src.b, src.n, 0, end, &mut full, True, 1, 0)
+        if not match_imports(&full, &import_prefix(&src)):
+            return 10
+        padding.put_byte('x')
+    return 0
+
+def main() -> int:
+    # Isolated test runners can recycle the same PID between invocations.
+    for attempt in 0..32:
+        let dir = f"import-record-{getpid()}-{attempt}"
+        if mkdir(dir, 493) == 0:
+            if chdir(dir) != 0:
+                return 1
+            return check_boundaries() + check_record(0) + check_record(1) + check_record(1450)
+    return 1

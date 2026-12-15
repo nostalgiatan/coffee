@@ -6,9 +6,14 @@ from opt_analysis import *
 # unknown stores and user destructors always block this search.
 def clone_release(f: &Fun, i: int, x: int) -> int:
     let j = f.nx[i]
+    let updated = False
     while j >= 0:
         let o = f.op[j]
         if o == int(Op.Drop) or o == int(Op.Free):
+            # Field updates can only move through plain storage cleanup.
+            # movable_glue still checks the sized free and clone body.
+            if updated and o != int(Op.Free):
+                return -1
             if f.follow(f.a[j]) == x:
                 return j
             # Scope exit releases locals in reverse order. Keep the copy's
@@ -18,17 +23,20 @@ def clone_release(f: &Fun, i: int, x: int) -> int:
             if f.follow(f.a[j]) == i and k >= 0 and f.op[k] == o and f.aux[k] == f.aux[j] and f.follow(f.a[k]) == x:
                 return k
             return -1
-        # A final scalar field update of the fresh copy can target the
-        # unescaped original. Only a matching plain free may follow.
-        if o == int(Op.Store) and f.op[x] == int(Op.Alloc):
+        # Inlining a mutating helper can expose several scalar writes.
+        # The original must be a private allocation. After the first
+        # write, accept memory accesses only to direct scalar copy fields.
+        if o == int(Op.Store) or (updated and o == int(Op.Load)):
             let addr = f.follow(f.a[j])
-            let val = f.follow(f.b[j])
-            let next = f.nx[j]
-            if next >= 0 and f.op[next] == int(Op.Free) and f.follow(f.a[next]) == x:
-                if f.op[addr] == int(Op.Field) and f.follow(f.a[addr]) == i and (rp_is_int(f.rep[val]) or rp_is_float(f.rep[val])):
-                    return next
-            return -1
-        if not pure_op(o) and o != int(Op.Load):
+            if f.op[x] != int(Op.Alloc) or f.op[addr] != int(Op.Field) or f.follow(f.a[addr]) != i:
+                return -1
+            let rep = f.rep[j]
+            if o == int(Op.Store):
+                rep = f.rep[f.follow(f.b[j])]
+                updated = True
+            if not rp_is_int(rep) and not rp_is_float(rep):
+                return -1
+        elif not pure_op(o) and o != int(Op.Load):
             return -1
         j = f.nx[j]
     return -1

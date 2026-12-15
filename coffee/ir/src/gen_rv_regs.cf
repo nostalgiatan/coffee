@@ -55,6 +55,10 @@ def gr_srcx(g: &mut Gen, f: &Fun, v: int, scratch: int, signed: bool) -> int:
     if f.op[x] == int(Op.Cmp) or not (r == int(Rp.I8) or r == int(Rp.I16) or r == int(Rp.I32)):
         return gr_src(g, f, v, scratch)
     let s = gr_src(g, f, v, scratch)
+    # rv_ldst emits LBU/LHU/LWU for narrow integer loads. Integer homes
+    # and full-width scalar spills preserve the zero-filled upper bits.
+    if not signed and f.op[x] == int(Op.Load) and g.xhome[x] < 0:
+        return s
     # Both sign and zero extension preserve x0.
     if s == 0:
         return 0

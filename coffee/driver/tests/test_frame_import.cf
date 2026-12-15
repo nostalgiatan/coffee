@@ -1,0 +1,46 @@
+# Keep a single Flat across parses. A previous client's import must never
+# make an identically spelled class or factory visible to another client.
+from files import *
+from cstr import *
+from flat import *
+from cflib_emit import *
+
+def add_frame_lib(fl: &mut Flat, file: str, source: str) -> void:
+    let data = build_portable_ast(parse_flat(source), 1)
+    let path = txt_of(file)
+    write_file(&path, &data)
+    fl.add_portable(&path, True)
+
+def frame_case(fl: &mut Flat, header: str, binding: str, allowed: bool) -> int:
+    let src = header + "async def job(mut task: Task) -> int:\n    let value" + binding + "\n    await wait()\n    return read(value)\n"
+    fl.out = txt_of(&src)
+    let a = fl.parse_resolved(new_tokens())
+    if allowed and a.err_count == 0:
+        return 0
+    if not allowed and a.err_count == 1 and a.err_code[0] == int(Ec.AsyncLocal):
+        return 0
+    return 1
+
+def main() -> int:
+    let fl = new_flat()
+    let guards = "c def cf_release_Guard(id: int) -> void:\nclass Guard:\n    id: int\n    def __drop__(self):\n        cf_release_Guard(self.id)\nc def pass_guard(take g: Guard) -> Guard:\n    return g\n"
+    let items = "class Item:\n    id: int\nc def item_id(x: Item) -> int:\n    return x.id\n"
+    add_frame_lib(&mut fl, "guards.cflib", guards)
+    add_frame_lib(&mut fl, "items.cflib", items)
+    if fl.errs != 0:
+        return 10
+    let both = "from guards import Guard, pass_guard of c\n"
+    let call = " = pass_guard(make())"
+    let ctor = " = Guard(id=7)"
+    let misses = frame_case(&mut fl, both, call, True)
+    misses += frame_case(&mut fl, both, ctor, True)
+    misses += frame_case(&mut fl, both, ": Guard = pass_guard(make())", True)
+    misses += frame_case(&mut fl, both, ": Item = pass_guard(make())", False)
+    misses += frame_case(&mut fl, both, " = &other", False)
+    misses += frame_case(&mut fl, "from guards import pass_guard of c\n", call, False)
+    misses += frame_case(&mut fl, "from guards import Guard of c\n", call, False)
+    misses += frame_case(&mut fl, "from items import Guard of c\n", ctor, False)
+    misses += frame_case(&mut fl, "from native import Guard of c\n", ctor, False)
+    misses += frame_case(&mut fl, "from items import Item of c\n", " = Item(id=7)", False)
+    misses += frame_case(&mut fl, "", ctor, False)
+    return misses

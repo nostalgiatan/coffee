@@ -158,16 +158,18 @@ def call_order(lib: &mut Lib, external: &buf<int>) -> buf<int>:
 
 # ---- inlining ------------------------------------------------------------
 
-# How many instructions function `n` of the module has in its blocks.
-def live_count(lib: &Lib, n: int) -> int:
+# Stop once the caller can reject the body. Both limits count linked instructions.
+def body_fits(lib: &Lib, n: int, limit: int) -> bool:
     let k = 0
     let i0 = lib.f_i0[n]
     for b in 0..lib.f_nb[n]:
         let i = lib.bfirst[lib.f_b0[n] + b]
         while i >= 0:
             k = k + 1
+            if k > limit:
+                return False
             i = lib.nx[i0 + i]
-    return k
+    return True
 
 # Does a path of edges lead from block `b` back to `b`?
 def in_loop(f: &Fun, b: int) -> bool:
@@ -194,9 +196,19 @@ def in_loop(f: &Fun, b: int) -> bool:
 let plain_inline = 4
 let loop_inline = 40
 
+# Only size and direct recursion depend solely on the saved body.
+def inline_body_ok(lib: &Lib, n: int) -> bool:
+    if not body_fits(lib, n, 12):
+        return False
+    let i0 = lib.f_i0[n]
+    for k in 0..lib.f_ni[n]:
+        if lib.op[i0 + k] == int(Op.Call) and lib.aux[i0 + k] == lib.f_id[n] and lib.blk[i0 + k] >= 0:
+            return False
+    return True
+
 # Is the call `c` of `f` to one that may be inlined: a finished function of the module, small,
 # other than `f`, taking as many arguments as the call passes?
-def inlinable(f: &Fun, lib: &mut Lib, c: int, cur: int) -> int:
+def inlinable(f: &Fun, lib: &mut Lib, c: int, cur: int, bodies: &mut buf<int>) -> int:
     if f.op[c] != int(Op.Call) or f.fwd[c] >= 0:
         return -1
     let n = lib.find(f.aux[c])
@@ -204,13 +216,12 @@ def inlinable(f: &Fun, lib: &mut Lib, c: int, cur: int) -> int:
         return -1
     if lib.f_nb[n] == 0 or lib.npar[lib.f_b0[n]] != f.b[c] or lib.f_ret[n] != f.rep[c]:
         return -1
-    if live_count(lib, n) > 12:
+    if bodies[n] == 0:
+        bodies[n] = -1
+        if inline_body_ok(lib, n):
+            bodies[n] = 1
+    if bodies[n] < 0:
         return -1
-    # a function that calls itself would only unroll
-    let i0 = lib.f_i0[n]
-    for k in 0..lib.f_ni[n]:
-        if lib.op[i0 + k] == int(Op.Call) and lib.aux[i0 + k] == lib.f_id[n] and lib.blk[i0 + k] >= 0:
-            return -1
     return n
 
 # Replaces the call `c` (in block `B`) by the body of function `n`: the block is split at the
@@ -349,9 +360,13 @@ def shift(v: int, by: int) -> int:
         return v
     return v + by
 
+def inline_calls(f: &mut Fun, lib: &mut Lib, cur: int) -> ExtractWork:
+    let bodies = new_buf(int, lib.nf)
+    return inline_cached(f, lib, cur, &mut bodies)
+
 # Only a complete walk after the last inline can rule out extract work.
 # An early exit at either limit must keep both entry passes.
-def inline_calls(f: &mut Fun, lib: &mut Lib, cur: int) -> ExtractWork:
+def inline_cached(f: &mut Fun, lib: &mut Lib, cur: int, bodies: &mut buf<int>) -> ExtractWork:
     for attempt in 0..16:
         if f.ni >= 3000:
             break
@@ -363,7 +378,7 @@ def inline_calls(f: &mut Fun, lib: &mut Lib, cur: int) -> ExtractWork:
             while i >= 0:
                 let op = f.op[i]
                 if op == int(Op.Call):
-                    let n = inlinable(f, lib, i, cur)
+                    let n = inlinable(f, lib, i, cur, bodies)
                     if n >= 0:
                         inline_call(f, lib, i, n)
                         again = True
@@ -856,7 +871,7 @@ def escape_alloc(f: &mut Fun, lib: &mut Lib) -> ExtractWork:
                     if f.op[i] == int(Op.Drop) and f.fwd[i] < 0:
                         let x = f.follow(f.a[i])
                         let n = lib.find(f.aux[i])
-                        if base[x] == x and bad[x] == 0 and n >= 0 and live_count(lib, n) <= 80:
+                        if base[x] == x and bad[x] == 0 and n >= 0 and body_fits(lib, n, 80):
                             inline_glue(f, lib, i, n)
                             budget = budget - 1
                             again = True
@@ -1071,11 +1086,14 @@ def module_opt(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool) -> void
 
 def optimize_selected(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool, external: &buf<int>) -> void:
     let order = call_order(lib, external)
+    # Share decisions across callers of local and imported definitions.
+    # Zero means unseen, one accepts the body and minus one rejects it.
+    let bodies = new_buf(int, lib.nf)
     for k in 0..len(order):
         let n = order[k]
         lib.restore(n, f)
         strength_start()
-        let initial = inline_calls(f, lib, lib.f_id[n])
+        let initial = inline_cached(f, lib, lib.f_id[n], &mut bodies)
         optimize_entry(f, rs, True, initial)
         if dead_calls(f, lib):
             optimize_rs(f, rs, True)
@@ -1109,6 +1127,8 @@ def optimize_selected(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool, 
             optimize_rs(f, rs, True)
         let id = lib.f_id[n]
         lib.save(f, n, id)
+        # A previous selection may have left a finished body in this row.
+        bodies[n] = 0
         lib.f_fx[n] = summarize(f, lib)
         lib.f_nc[n] = param_summary(f, lib)
         lib.f_done[n] = 1

@@ -1,0 +1,58 @@
+# Link a chain of live functions alongside unreachable optional clients.
+from pe_objects import *
+from coff import *
+from asm_a64 import *
+from files import write_complete
+
+def sparse_object(arm: bool, unit: int, count: int, extra: int) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let fn = o.sym(&txt_of(&f"chain_{unit}"))
+    if unit == 0:
+        fn = o.sym(&txt_of("main"))
+    let next = o.sym(&txt_of(&f"chain_{unit + 1}"))
+    if unit + 1 == count:
+        next = o.sym(&txt_of("puts"))
+    if arm:
+        a64_bl_sym(&mut a, next)
+        a64_ret(&mut a)
+    else:
+        a.call_sym(next)
+        a.ret()
+    o.define(fn, 0, a.pos())
+    if extra > 0:
+        let at = a.pos()
+        let dead = o.sym(&txt_of(&f"optional_client_{unit}"))
+        for j in 0..extra:
+            let dep = o.sym(&txt_of(&f"optional_dependency_{unit}_{j}"))
+            if arm:
+                a64_bl_sym(&mut a, dep)
+            else:
+                a.call_sym(dep)
+        o.define(dead, at, a.pos() - at)
+    if arm:
+        return write_coff_arm64(&o, &a)
+    return write_coff(&o, &a)
+
+def sparse(machine: int) -> int:
+    let count = 64
+    let objects = new_buf(Txt, count)
+    for i in 0..count:
+        objects[i] = sparse_object(machine == 0xaa64, i, count, 0)
+    let expected = pe_link_objects(&objects, 1, machine)
+    if expected.n < 1024 or rd16(&expected, 132) != machine:
+        return 1
+    let bytes = 0
+    for i in 0..count:
+        objects[i] = sparse_object(machine == 0xaa64, i, count, 512)
+        bytes += objects[i].n
+    for j in 0..10:
+        if not expected.same(&pe_link_objects(&objects, 1, machine)):
+            return 2
+    say(f"machine={machine} input={bytes} output={expected.n}\n")
+    if not write_complete(&txt_of(&f"sparse-{machine}.exe"), &expected):
+        return 3
+    return 0
+
+def main() -> int:
+    return sparse(0x8664) + sparse(0xaa64)

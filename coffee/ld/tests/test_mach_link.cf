@@ -147,17 +147,14 @@ def joined(t: &Txt, first: &Txt, second: &Txt, arm: bool, reverse: bool) -> bool
         return False
     return part(t, second, arm, base, ro, r, twice, 3) and part(t, first, arm, 0, 0, r + rd32(second, 164) * 8, twice, 3)
 
-# Staged and direct links can encounter names in different orders. Resolve
-# by name and check each branch against its own output symbol index.
+# Definition order is stable across partial links. Check both branch indices.
 def resolved(t: &Txt, a: &Txt, b: &Txt, arm: bool) -> bool:
     if not accepts(t, arm) or rd32(t, 300) != 4 or rd32(t, 340) != 0:
         return False
     let base = align_to(rd64(a, 144), 16)
     let ro = align_to(rd64(a, 224), 16)
     let twice = 2
-    if symbol_is(t, 3, "_twice", 0x010f, base):
-        twice = 3
-    let host = 5 - twice
+    let host = 3
     if not symbol_is(t, twice, "_twice", 0x010f, base) or not symbol_is(t, host, "_puts", 0x010f, base + align_to(rd64(b, 144), 16)):
         return False
     let r = rd32(t, 160)
@@ -262,7 +259,7 @@ def pair(target: str, arm: bool) -> int:
     # Re-link the partial object and resolve the remaining external symbol.
     let staged = link_macho_files(&txt_of(&f"{target}.o\nhost.o\n"), arm)
     let direct = link_macho_files(&txt_of("a.o\nb.o\nhost.o\n"), arm)
-    if not resolved(&staged, &a, &b, arm) or not resolved(&direct, &a, &b, arm):
+    if not resolved(&staged, &a, &b, arm) or not staged.same(&direct):
         return 1
     if not link_macho_files(&txt_of("host.o\n"), arm).same(&host):
         return 1

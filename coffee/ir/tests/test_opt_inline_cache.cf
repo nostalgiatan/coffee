@@ -1,0 +1,104 @@
+from modopt import *
+
+# A previous selection left B finished. A sees the old 13-instruction
+# body. After B shrinks, both local callers must see its new body.
+def imported_cycle() -> int:
+    let lib = new_lib()
+    let v = int(Rp.Void)
+    let r = int(Rp.I64)
+    let a = new_fun("a", v)
+    a.set_block(a.new_block())
+    for k in 0..12:
+        a.call(v, -1, 90)
+    a.call(v, -1, 11)
+    a.ret_void()
+    lib.save(&a, 0, 10)
+    let b = new_fun("b", v)
+    b.set_block(b.new_block())
+    let x = b.cint(r, 1)
+    for k in 0..11:
+        b.raw(int(Op.Add), r, -1, x, x, -1, 0)
+    b.call(v, -1, 10)
+    b.ret_void()
+    lib.save(&b, 1, 11)
+    lib.f_done[1] = 1
+    lib.f_fx[1] = fx_unknown()
+    for k in 2..4:
+        let caller = new_fun("caller", v)
+        caller.set_block(caller.new_block())
+        caller.call(v, -1, 11)
+        caller.ret_void()
+        lib.save(&caller, k, k + 10)
+    let ext = new_buf(int, 4)
+    ext[0] = 1
+    ext[1] = 1
+    let rs = new_reps()
+    let f = new_fun("", v)
+    optimize_selected(&mut lib, &mut f, &rs, False, &ext)
+    for k in 0..4:
+        lib.restore(k, &mut f)
+        if verify(&f).n != 0 or (lib.f_fx[k] & fx_unknown()) == 0:
+            return 1
+        if k == 0:
+            let i = f.bfirst[0]
+            for j in 0..12:
+                if i < 0 or f.op[i] != int(Op.Call) or f.aux[i] != 90:
+                    return 2
+                i = f.nx[i]
+            if i < 0 or f.op[i] != int(Op.Call) or f.aux[i] != 11:
+                return 3
+        else:
+            let i = f.bfirst[0]
+            if i < 0 or f.op[i] != int(Op.Call) or f.aux[i] != 10:
+                return 4
+    return 0
+
+def main() -> int:
+    let lib = new_lib()
+    let v = int(Rp.Void)
+    for n in 0..3:
+        let f = new_fun("body", v)
+        f.set_block(f.new_block())
+        if n == 2:
+            f.call(v, -1, 12)
+        else:
+            for k in 0..(11 + n):
+                f.call(v, -1, 90)
+        f.ret_void()
+        lib.save(&f, n, 10 + n)
+        lib.f_done[n] = 1
+    let g = new_fun("caller", v)
+    g.set_block(g.new_block())
+    let good = g.call(v, -1, 10)
+    let large = g.call(v, -1, 11)
+    let recursive = g.call(v, -1, 12)
+    let unknown = g.call(v, -1, 90)
+    g.arg(g.cint(int(Rp.I64), 1))
+    let mismatch = g.call(v, -1, 10)
+    g.ret_void()
+    let bodies = new_buf(int, lib.nf)
+    for k in 0..2:
+        if inlinable(&g, &mut lib, good, 20, &mut bodies) != 0:
+            return 5
+        if inlinable(&g, &mut lib, large, 20, &mut bodies) >= 0 or inlinable(&g, &mut lib, recursive, 20, &mut bodies) >= 0:
+            return 6
+        if inlinable(&g, &mut lib, unknown, 20, &mut bodies) >= 0 or inlinable(&g, &mut lib, mismatch, 20, &mut bodies) >= 0:
+            return 7
+        if inlinable(&g, &mut lib, good, 10, &mut bodies) >= 0:
+            return 8
+    if bodies[0] != 1 or bodies[1] != -1 or bodies[2] != -1:
+        return 9
+    lib.f_done[0] = 0
+    if inlinable(&g, &mut lib, good, 20, &mut bodies) >= 0:
+        return 10
+    # The separate drop-glue threshold is inclusive.
+    for n in 0..2:
+        let glue = new_fun("glue", v)
+        glue.set_block(glue.new_block())
+        for k in 0..(79 + n):
+            glue.call(v, -1, 90)
+        glue.ret_void()
+        lib.save(&glue, 3 + n, 30 + n)
+        if body_fits(&lib, 3 + n, 80) != (n == 0):
+            return 11
+    return imported_cycle()

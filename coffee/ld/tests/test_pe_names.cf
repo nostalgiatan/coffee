@@ -1,3 +1,4 @@
+from names import new_names
 from pe_objects import *
 from coff import *
 
@@ -21,6 +22,35 @@ def name_object() -> Txt:
     o.define(long, at, 1)
     return write_coff(&o, &a)
 
+# Keep declarations out of the global index even in a live object.
+# Their COFF records must still be validated before reachability analysis.
+def check_declarations() -> int:
+    let o = new_obj()
+    let a = new_asm()
+    let start = o.sym(&txt_of("main"))
+    let unused = o.sym(&txt_of("unused_dependency"))
+    a.ret()
+    o.define(start, 0, a.pos())
+    let objects = new_buf(Txt, 1)
+    objects[0] = write_coff(&o, &a)
+    let units = new_buf(PeSections, 1)
+    let g = PeGlobals(names=new_names(), owner=new_col(), section=new_col(), value=new_col(), live=new_buf(int, 1))
+    if not pe_read(&objects[0], 0x8664, &mut units, 0):
+        return 5
+    if not pe_index(&objects[0], 0, &mut units[0], &mut g) or g.names.cnt != 1:
+        return 6
+    if pe_link_objects(&objects, 1, 0x8664).n == 0:
+        return 7
+    let p = rd32(&objects[0], 8) + unused * 18
+    wr32(&mut objects[0], p + 8, 1)
+    if pe_link_objects(&objects, 1, 0x8664).n != 0:
+        return 8
+    wr32(&mut objects[0], p + 8, 0)
+    wr32(&mut objects[0], p + 4, 3)
+    if pe_link_objects(&objects, 1, 0x8664).n != 0:
+        return 9
+    return 0
+
 def main() -> int:
     let objects = new_buf(Txt, 1)
     objects[0] = name_object()
@@ -39,4 +69,4 @@ def main() -> int:
     objects[0].b[last] = 65
     if pe_link_objects(&objects, 1, 0x8664).n != 0:
         return 4
-    return 0
+    return check_declarations()

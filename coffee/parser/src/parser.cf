@@ -155,6 +155,7 @@ def bin_prec(kind: int) -> int:
     return 0
 
 class Ast:
+    frame_symbols: buf<FrameSymbol>
     # Pairs of retained Block id and omitted descendant count. Only
     # incremental parses with approved suites have gaps in source order.
     gaps: buf<int>
@@ -1168,6 +1169,8 @@ class Ast:
         if self.eat(int(Tk.KwOf)):
             if self.eat(int(Tk.KwC)) and last >= 0 and not dotted and self.toks.line[self.pos - 1] == self.toks.line[self.tok[n]]:
                 self.pc[n] = 1
+                if len(self.frame_symbols) > 0:
+                    frame_import(&mut self, n)
             else:
                 self.record(self.pos, int(Ec.UnexpectedToken))
         self.end_stmt()
@@ -1557,7 +1560,7 @@ def packed_ast(bytes: &buf<int>, size: int, take toks: Tokens) -> Ast:
     let packed_src = new_buf(u8, size + 1)
     for i in 0..size:
         packed_src[i] = u8(bytes[i])
-    return Ast(gaps=new_buf(int, 0), bytes=packed_src, scan_bytes=new_buf(int, 0), size=size, toks=toks, kind=new_buf(int, 64), tok=new_buf(int, 64), end=new_buf(int, 64), pa=new_buf(int, 64), pb=new_buf(int, 64), pc=new_buf(int, 64), pd=new_buf(int, 64), child=new_buf(int, 64), next=new_buf(int, 64), count=0, root=-1, pos=0, half=0, with_as=-1, in_async=False, depth=0, err_tok=new_buf(int, 8), err_code=new_buf(int, 8), err_count=0)
+    return Ast(frame_symbols=new_buf(FrameSymbol, 0), gaps=new_buf(int, 0), bytes=packed_src, scan_bytes=new_buf(int, 0), size=size, toks=toks, kind=new_buf(int, 64), tok=new_buf(int, 64), end=new_buf(int, 64), pa=new_buf(int, 64), pb=new_buf(int, 64), pc=new_buf(int, 64), pd=new_buf(int, 64), child=new_buf(int, 64), next=new_buf(int, 64), count=0, root=-1, pos=0, half=0, with_as=-1, in_async=False, depth=0, err_tok=new_buf(int, 8), err_code=new_buf(int, 8), err_count=0)
 
 # Lexes and parses `src`; the result owns the source and the tokens.
 # Moves the classes declared inside function bodies to the end of the program's items: a class

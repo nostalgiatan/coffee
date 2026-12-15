@@ -89,21 +89,24 @@ def portable_array_count(a: &Ast, t: int) -> int:
             return 0
     return count
 
-# Type parameters still denote scalars. Only an explicit, concrete &int
-# can introduce a shared borrow in a private template.
+# Match a single type parameter from this declaration, never a wrapper.
+def portable_param_index(a: &Ast, fn: int, tok: int) -> int:
+    let p = a.child[fn]
+    let index = 0
+    while p >= 0 and a.kind[p] == int(Nk.TypeParam):
+        if same_tok(a, a.tok[p], tok):
+            return index
+        p = a.next[p]
+        index += 1
+    return -1
+
 def portable_template_scalar(a: &Ast, fn: int, ty: int) -> bool:
     if portable_scalar(a, ty):
         return True
-    if ty < 0 or a.end[ty] != a.tok[ty] + 1:
-        return False
-    let p = a.child[fn]
-    while p >= 0 and a.kind[p] == int(Nk.TypeParam):
-        if same_tok(a, a.tok[p], a.tok[ty]):
-            return True
-        p = a.next[p]
-    return False
+    return ty >= 0 and a.end[ty] == a.tok[ty] + 1 and portable_param_index(a, fn, a.tok[ty]) >= 0
 
-# Negative means this declaration needs the ordinary non-template checks.
+# The low byte is the shared argument mask. Higher bits are producer-only
+# obligations indexed by type parameter. Negative means no helper match.
 def portable_helper_mask(a: &Ast, fn: int) -> int:
     if a.pd[fn] == 1 or not portable_template_scalar(a, fn, a.pb[fn]):
         return -1
@@ -118,8 +121,16 @@ def portable_helper_mask(a: &Ast, fn: int) -> int:
             if a.kind[p] != int(Nk.Param) or a.pd[p] == 1 or argc >= 8:
                 return -1
             if not portable_template_scalar(a, fn, a.pa[p]):
-                if a.pd[p] > 0 or portable_borrow(a, a.pa[p]) != 1 or type_param_count(a, fn) == 0:
+                if a.pd[p] > 0 or type_param_count(a, fn) == 0:
                     return -1
+                if portable_borrow(a, a.pa[p]) != 1:
+                    let ty = a.pa[p]
+                    if ty < 0 or a.end[ty] != a.tok[ty] + 2 or a.toks.kind[a.tok[ty]] != int(Tk.Amp):
+                        return -1
+                    let index = portable_param_index(a, fn, a.tok[ty] + 1)
+                    if index < 0 or index >= 16:
+                        return -1
+                    mask = mask | (1 << (8 + index))
                 mask = mask | (1 << argc)
             argc += 1
         p = a.next[p]
@@ -127,19 +138,33 @@ def portable_helper_mask(a: &Ast, fn: int) -> int:
 
 # Match the actual instance queue by interned ID, independent of optimizer
 # order. Never infer a borrow from a pointer representation or name suffix.
-def portable_instance_refs(a: &Ast, lw: &mut Lower) -> buf<int>:
+def portable_instance_refs(a: &Ast, t: &mut Tys, lw: &mut Lower, pending: &mut buf<bool>) -> buf<int>:
     let masks = new_buf(int, lw.names.cnt)
+    let integer = t.int_ty(8, True)
     for i in 0..lw.iq_n:
         let fn = lw.iq_node[i]
         if lw.iq_env[i] < 0 or lw.iq_cls[i] >= 0 or lw.iq_nm[i] >= 0:
             continue
         let mask = portable_helper_mask(a, fn)
+        # Every environment must prove the borrowed type is the signed
+        # default integer, even if optimization erased all its callers.
+        if mask > 255:
+            let env = lw.iq_env[i]
+            for k in 0..16:
+                if (mask & (1 << (8 + k))) != 0 and (k >= t.count_of(env) or t.arg(env, k) != integer):
+                    return new_buf(int, 0)
+            pending[fn] = False
+            mask = mask & 255
         if mask > 0:
             let base = portable_name(a, a.pa[fn])
             let id = lw.inst_name(&base, lw.iq_env[i])
             if id < 0 or id >= len(masks) or masks[id] != 0:
                 return new_buf(int, 0)
             masks[id] = mask
+    # An unused &T template has no evidence for its pointee type.
+    for i in 0..len(pending):
+        if pending[i]:
+            return new_buf(int, 0)
     return masks
 
 # Inspect typed arguments before queuing instances. A parameter can only
@@ -167,8 +192,11 @@ def portable_generic_calls(a: &Ast, ty: &Typer, g: &Syms, t: &mut Tys) -> bool:
                 let actual = ty.node[arg]
                 if actual < 0 or (actual != integer and actual != boolean and t.kind[actual] != int(Ty.Param)):
                     return False
-            elif generic and t.arg(sig, i) == shared:
-                if a.kind[arg] != int(Nk.Name) or ty.node[arg] != shared:
+            elif generic and t.kind[t.arg(sig, i)] == int(Ty.Ref):
+                let actual = ty.node[arg]
+                if a.kind[arg] != int(Nk.Name) or actual < 0 or t.kind[actual] != int(Ty.Ref) or t.b[actual] != 0:
+                    return False
+                if actual != shared and t.kind[t.a[actual]] != int(Ty.Param):
                     return False
             arg = a.next[arg]
     return True
@@ -225,7 +253,7 @@ def portable_records(a: &Ast) -> buf<CflRecord>:
                 return new_buf(CflRecord, 0)
             n += 1
             field = a.next[field]
-        records[i] = CflRecord(name=name, fields=new_buf(Txt, n), kinds=new_buf(int, n), offsets=new_buf(int, n), layout=0, weight=0, release=release)
+        records[i] = CflRecord(name=name, fields=new_buf(Txt, n), kinds=new_buf(int, n), offsets=new_buf(int, n), layout=0, weight=0, release=release, resource=release > 0)
     for i in 0..count:
         let field = a.child[nodes[i]]
         for j in 0..len(records[i].fields):
@@ -319,6 +347,7 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
     let refs = new_buf(int, 8)
     let extents = new_buf(int, 0)
     let owners = False
+    let pending = new_buf(bool, 0)
     let missing = 0
     for i in 0..len(records):
         if records[i].release > 0:
@@ -352,7 +381,12 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
         if tok_is(&a, name, "main") or tok_is(&a, name, "cf_init") or tok_is(&a, name, "cf_syscall") or tok_is(&a, name, "free"):
             return new_txt()
         # Preserve parameter modes for ownership checks before specialization.
-        if portable_helper_mask(&a, it) >= 0:
+        let helper = portable_helper_mask(&a, it)
+        if helper >= 0:
+            if helper > 255:
+                if len(pending) == 0:
+                    pending = new_buf(bool, a.count)
+                pending[it] = True
             it = a.next[it]
             continue
         if type_param_count(&a, it) > 0:
@@ -444,7 +478,7 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
         return new_txt()
     if opt == 0 and prep.ty.has_generic_fns and lw.iq_n > 0:
         clean_generic_bools(&mut lw)
-    let instances = portable_instance_refs(&prep.a, &mut lw)
+    let instances = portable_instance_refs(&prep.a, &mut t, &mut lw, &mut pending)
     if len(instances) != lw.names.cnt:
         return new_txt()
     return write_portable(&mut lw, &borrowed, &refs, &extents, &records, &instances)

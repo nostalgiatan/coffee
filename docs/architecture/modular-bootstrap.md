@@ -33,10 +33,32 @@ synthetic functions and the distribution includes two runtimes.
 
 The current driver has 147 source units and five separate entry functions
 in the split build. With both runtimes the distribution holds 154
-libraries. All 2,686 source-to-source symbol rows matched the filtered
-distribution. In the default build 149 libraries yielded 2,657 such rows.
+libraries. All 2,693 source-to-source symbol rows matched the filtered
+distribution. In the default build 149 libraries yielded 2,664 such rows.
 Both builds restored their own executable with an empty tool search path
 and the split compiler rebuilt the whole-program fixed point.
+
+## Planning an independent build
+
+The [graph tool](../../coffee/driver/tools/module_graph.md#component-build-plan)
+can print a deterministic schedule with `--build-plan`. On the current
+compiler the 147 source files form 131 import components in 24 batches.
+The split distribution, including both runtimes, yields 132 object
+components in 17 batches. A batch lists independent components given
+the selected edges. The command only prints a plan.
+
+Adding cache keys and native edges merges all eight packages into one
+strongly connected component. Splitting by directory alone would let
+inlined code or an inferred return borrow go stale. An isolated experiment
+on `a3a633c` removed ten frozen files for a lexer edit and twelve for a
+driver edit after an initial joint check. Both binaries matched clean
+builds. Extra staging and linking outweighed the savings on this sample.
+
+The next boundary is a checked declaration snapshot for those two
+directions. Include the exact signatures, field layouts, return origins
+and fingerprints of inlined bodies. Reject a hit if the proof changes.
+Test a body-only edit and a change of borrowed origin independently.
+Measure the complete compile and link before extending the scheme.
 
 ## Stage zero and local edits
 

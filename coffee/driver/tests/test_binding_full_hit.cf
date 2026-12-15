@@ -1,0 +1,55 @@
+# Run in a private directory. A full hit must replay the original patches
+# without rebuilding the declaration and patch payload for publication.
+from files import *
+from cstr import *
+from flat import *
+
+def hit_flat() -> Flat:
+    let fl = new_flat()
+    fl.modules.dir = txt_of(".")
+    fl.modules.compiler = cache_digest(&txt_of("compiler"))
+    fl.modules.context = cache_digest(&txt_of("context"))
+    return fl
+
+def check_hit(entry: &Txt, saved: int) -> int:
+    let cold = hit_flat()
+    let path = txt_of("entry.cf")
+    let dir = txt_of(".")
+    cold.flatten(entry, &dir, &path)
+    if cold.errs != 0 or cold.modules.rewrites_reused != saved:
+        return 1
+    let fl = hit_flat()
+    fl.root.put_all(&dir)
+    let scope = new_module_scope()
+    fl.include_unit(entry, &dir, &path, &mut scope)
+    let tk = lex_modules(&mut fl)
+    let idx = binding_index(&fl, &scope, &tk, False)
+    if not idx.valid or idx.reused != 2 or idx.data.n != 0:
+        say(f"full hit reused {idx.reused}, copied {idx.data.n} bytes\n")
+        return 1
+    idx.collect_into(&mut fl, &mut scope, &tk)
+    scope.imports(&mut fl)
+    idx.choose_prefix(&fl, &mut scope.prefix)
+    let values = new_txt()
+    scope.rewrite(&mut fl, &tk, &mut values, &mut idx)
+    if fl.errs != 0 or fl.modules.rewrites_reused != 2 or idx.data.n > 4 * (fl.nseg + 1):
+        return 1
+    apply_bindings(&mut fl, &values, &mut idx.moves)
+    if not fl.out.same(&cold.out) or not move_identifiers(&mut tk, &fl.out, &idx.moves):
+        return 1
+    let full = lex_bytes(&fl.out.b, fl.out.n)
+    if tk.count != full.count:
+        return 1
+    for q in 0..tk.count:
+        if tk.kind[q] != full.kind[q] or tk.start[q] != full.start[q] or tk.end[q] != full.end[q] or tk.line[q] != full.line[q] or tk.col[q] != full.col[q]:
+            return 1
+    return 0
+
+def main() -> int:
+    remove_file(&txt_of("bindings"))
+    let entry = txt_of("import leaf as m\ndef main() -> int:\n    let m = m.value()\n    return m + len(f\"{m}\")\ndef text() -> str: return f\"{m.value()}\"\n")
+    write_file(&txt_of("leaf.cf"), &txt_of("def value() -> int: return 41\n"))
+    let errors = check_hit(&entry, 0)
+    write_file(&txt_of("leaf.cf"), &txt_of("def value() -> int: return 407\n"))
+    errors += check_hit(&entry, 1)
+    return errors

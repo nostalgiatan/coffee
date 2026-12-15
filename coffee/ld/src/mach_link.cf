@@ -115,7 +115,7 @@ def mach_extent(starts: &buf<u8>, at: int) -> int:
 # base is distinct for every input, so it also identifies repeated names
 # within one symbol table, even when both occurrences are imports.
 def mach_symbols(b: &Txt, arm: bool, base: int, o: &mut Obj, seen: &mut Col,
-                 index: &mut buf<int>, starts: &mut buf<u8>, writable: int) -> bool:
+                 index: &mut buf<int>, starts: &mut buf<u8>, writable: int, order: &mut Col) -> bool:
     let tab = 32 + rd32(b, 36) + 24
     let sym = rd32(b, tab + 8)
     let strings = rd32(b, tab + 16)
@@ -159,6 +159,8 @@ def mach_symbols(b: &Txt, arm: bool, base: int, o: &mut Obj, seen: &mut Col,
         if o.s_def[id - 2] >= 0:
             say(f"macho: duplicate definition _{txt_str(&name)}\n")
             return False
+        if len(order.b) > 0:
+            order.push(id - 2)
         if (kind & ~0x10) == 0x010f:
             let value = ld_symbol_rva(base, addr, len(starts))
             if value < 0 or addr == len(starts) or (arm and addr % 4 != 0) or starts[addr] != 0:
@@ -293,6 +295,11 @@ def mach_add(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Col) -> bo
     return mach_add_mode(b, arm, o, a, seen, False)
 
 def mach_add_mode(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Col, closed_unit: bool) -> bool:
+    # Single-object readers do not need a definition order.
+    let unused = Col(b=new_buf(int, 0), n=0)
+    return mach_add_ordered(b, arm, o, a, seen, closed_unit, &mut unused)
+
+def mach_add_ordered(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Col, closed_unit: bool, order: &mut Col) -> bool:
     if not mach_layout(b, arm):
         return False
     let size = rd64(b, 144)
@@ -322,7 +329,7 @@ def mach_add_mode(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Col, 
     let starts = new_buf(u8, size)
     if writable > 0:
         pad_to(&mut o.data, 16)
-    if not mach_symbols(b, arm, base, o, seen, &mut index, &mut starts, writable):
+    if not mach_symbols(b, arm, base, o, seen, &mut index, &mut starts, writable, order):
         return False
     if writable > 0:
         let start = rd32(b, 232 + local * 80)
@@ -342,6 +349,7 @@ def link_macho_files(paths: &Txt, arm: bool) -> Txt:
     o.ro.clear()
     let a = new_asm()
     let seen = new_col()
+    let order = new_col()
     let path = new_txt()
     let flags = 0x80000400
     for i in 0..paths.n:
@@ -359,7 +367,7 @@ def link_macho_files(paths: &Txt, arm: bool) -> Txt:
         if b.n < 0:
             say(f"macho: cannot read {txt_str(&path)}\n")
             return new_txt()
-        if not mach_add_mode(&b, arm, &mut o, &mut a, &mut seen, True):
+        if not mach_add_ordered(&b, arm, &mut o, &mut a, &mut seen, True, &mut order):
             say(f"macho: invalid or unsupported object for target: {txt_str(&path)}\n")
             return new_txt()
         flags = flags & rd32(&b, 168)
@@ -375,7 +383,7 @@ def link_macho_files(paths: &Txt, arm: bool) -> Txt:
         if not mach_system_function(&name):
             say(f"macho: unsupported imported address _{txt_str(&name)}\n")
             return new_txt()
-    return mach_finish_mode(&o, &a, arm, flags, True)
+    return mach_finish_units(&mut o, &mut a, arm, flags, &mut order)
 
 # A source client can supply in-memory library objects without writing
 # temporary files. Use exactly the same final section and visibility rules.
@@ -422,10 +430,58 @@ def mach_merge_units(objects: &buf<Txt>, arm: bool) -> Txt:
     o.ro.clear()
     let a = new_asm()
     let seen = new_col()
+    let order = new_col()
     let flags = 0x80000400
     for i in 0..len(objects):
-        if not mach_add_mode(&objects[i], arm, &mut o, &mut a, &mut seen, True):
+        if not mach_add_ordered(&objects[i], arm, &mut o, &mut a, &mut seen, True, &mut order):
             say(f"macho: invalid or unsupported object at index {i}\n")
             return new_txt()
         flags = flags & rd32(&objects[i], 168)
-    return mach_finish_mode(&o, &a, arm, flags, True)
+    return mach_finish_units(&mut o, &mut a, arm, flags, &mut order)
+
+def mach_reorder_column(column: &buf<int>, order: &Col) -> buf<int>:
+    let out = new_buf(int, order.n)
+    for i in 0..order.n:
+        out[i] = column[order.b[i]]
+    return out
+
+# An undefined symbol acquires an Obj ID at its first reference. If it is
+# defined later, that ID depends on where a partial link grouped undefined
+# symbols after definitions. Emit definitions in input definition order
+# instead, keeping the first-reference order of remaining imports.
+def mach_finish_units(o: &mut Obj, a: &mut Asm, arm: bool, flags: int, order: &mut Col) -> Txt:
+    let ordered = True
+    for k in 1..order.n:
+        if order.b[k] < order.b[k - 1]:
+            ordered = False
+            break
+    if ordered:
+        return mach_finish_mode(o, a, arm, flags, True)
+    for k in 0..o.ns:
+        if o.s_def[k] < 0:
+            order.push(k)
+    let remap = new_buf(int, o.ns)
+    let names = new_txt()
+    names.put_byte(0)
+    let offsets = new_buf(int, o.ns)
+    for k in 0..o.ns:
+        let old = order.b[k]
+        remap[old] = k
+        offsets[k] = names.n
+        let end = o.names.n
+        if old + 1 < o.ns:
+            end = o.s_name[old + 1]
+        mach_copy(&mut names, &o.names, o.s_name[old], end)
+    o.names = names
+    o.s_name = offsets
+    o.s_def = mach_reorder_column(&o.s_def, order)
+    o.s_size = mach_reorder_column(&o.s_size, order)
+    o.s_sec = mach_reorder_column(&o.s_sec, order)
+    o.s_pub = mach_reorder_column(&o.s_pub, order)
+    for i in 0..len(o.hx):
+        if o.hx[i] != 0:
+            o.hx[i] = remap[o.hx[i] - 1] + 1
+    for k in 0..a.nrl:
+        if a.rl_sym[k] >= 2:
+            a.rl_sym[k] = remap[a.rl_sym[k] - 2] + 2
+    return mach_finish_mode(o, a, arm, flags, True)

@@ -2,6 +2,68 @@
 
 [Roadmap](roadmap.md) · [Measurement history](../explanation/performance.md) · [Reproduction tool](../../coffee/driver/tools/measure_modules.md)
 
+<a id="frame-edits"></a>
+
+## Portable owners and compiler edits · 2026-12-15
+
+Use the compiler source at `a3a633c` for all three columns. A uses
+`46065fcc4250`, B uses `4cd8968748a8`, C adds `--function-units` to B.
+The Linux x86-64 measurements pin one job to CPU 7 with
+`--static --verify --time -j 1`. Use separate primed caches, rotate
+execution order and compare the median wall time in milliseconds over
+seven rounds. Each edited image must run with the expected status and match
+its own earlier output. Restores must reproduce the original image.
+
+| Change | Incremental A | B | C | Modules A | B | C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| No edit | 27.0 | 27.2 | 26.9 | 49.8 | 49.0 | 49.2 |
+| Entry return value | 164.2 | 164.8 | **119.1** | 205.3 | 203.7 | **146.2** |
+| Imported digit test | 146.9 | 152.6 | 150.7 | 179.4 | 182.6 | 181.1 |
+| Imported whitespace test | 146.6 | 148.1 | 151.9 | 179.4 | 179.3 | 179.9 |
+| Two file edits | 169.0 | 166.4 | — | 205.3 | 204.4 | — |
+
+The entry change replaces `return 2` with `return 3` in the driver.
+The two imported edits change the digit upper bound and the space
+constant in `cheader.cf`. Whole builds took 1,647.2 ms in A and
+1,644.8 ms in B. The optimizer median moved from 420 to 412 ms.
+The whole-build ranges overlap. The digit edit slowed down. The new
+compiler has no demonstrated general speedup for single-file edits.
+
+In C the entry edit rebuilt one unit and reused 152. Flattening took
+43 ms, renaming 15, hashes 8, keys 7, front end 18, lowering 1 and
+linking 22. These phase medians are rounded and need not sum to the
+wall median. A segment cursor improved a synthetic 2,048-unit parse by
+5.9% but cost 2.6% on a single large library. Approach the 100 ms goal
+by skipping validated source reconstruction before doing more work on
+lowering. A hit must still check missing import candidates, declarations,
+return origins, input digests and the identity of inlined bodies.
+
+### Runtime results and size
+
+The combined Linux JIT was compared with A using the same
+[C host](../../coffee/jit/tests/embed_churn.c), CPU 6, four alternating
+pairs per mode and one million checked calls per sample. The median
+nanoseconds per call exclude setup and the first call.
+
+| Mode | A | B |
+| --- | ---: | ---: |
+| Direct | 223.7 | 227.6 |
+| Three modules | 465.7 | 424.6 |
+| 256 modules, early entry | 784.4 | 423.7 |
+| 256 modules, late entry | 3,404.5 | 2,663.9 |
+
+The registry reuses traversal storage under the lock and clears the
+visited slots on success or failure. Entry search and release still
+scan the module table. The direct control regressed about 1.7%.
+This measures serial invocation only.
+
+An isolated [cleanup](../../coffee/ir/tests/test_portable_cleanup.cf)
+experiment measured ELF symbol sizes before and after joining repeated
+drops. Selecting one of three nested owners shrank from 940 to 467
+bytes on x86-64, 1,164 to 652 on AArch64 and 1,248 to 636 on RV64.
+These figures describe generated function size. They do not measure
+application throughput.
+
 <a id="release-edits"></a>
 
 ## Reusing the flattened source buffer · 2026-12-15

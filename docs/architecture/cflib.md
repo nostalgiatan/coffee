@@ -105,7 +105,9 @@ The portable profile accepts zero to eight `int`, `bool`, `&int`,
 function must be a `c def` export. Branches, loops, recursion and direct
 scalar calls are allowed. A private generic helper can also read an
 [explicit shared `&int`](../../coffee/ir/tests/portable-generic-borrow.md)
-passed by name. The specialized instance keeps its borrow mask. Target conditions, external imports, globals,
+passed by name. A private `&T` parameter also works when specialization
+resolves `T` to `int`. Mutable and boolean borrows remain outside this rule.
+The specialized instance keeps its borrow mask. Target conditions, external imports, globals,
 arbitrary memory operations and general runtime services are excluded.
 String and integer slice borrows support only `len`. The producer and
 consumer check the [length field layout](../../coffee/ir/tests/portable_views.md).
@@ -237,6 +239,19 @@ cleanup use the same binding. A forwarded result remains live. A missing
 or incompatible definition produces E115. The [contract](../../coffee/ir/tests/portable-drop-plan.md)
 covers static links. Standalone objects from that library, shared images
 and JIT loads lack a checked application binding and are rejected.
+
+A checked [async client](../reference/async.md#keeping-an-imported-owner-alive)
+can move a resource into a task. The directory computes ownership through
+nested fields without adding a wire flag. The driver passes the module,
+class and function result identities to each fresh parse. The ordinary
+type and ownership checks still run. This also lets completion describe a
+parent as a resource even if only its child has a release hook.
+
+When multiple returns drop the same parameter, the reader can emit one
+cleanup tail. Each edge passes the result and the potentially live owners.
+A null slot suppresses the drop of the transferred parameter. Unconditional
+owners keep their original slots. The join preserves reverse parameter
+order and the release order within each object.
 
 ### Designing an external provider
 

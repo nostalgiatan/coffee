@@ -1,0 +1,133 @@
+from drive import *
+
+def count_live(f: &Fun, op: int) -> int:
+    let count = 0
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            if f.op[i] == op:
+                count += 1
+            i = f.nx[i]
+    return count
+
+def lowered(debug: bool) -> int:
+    let src = "class Pair:\n    a: int\n    b: int\n    c: int\n"
+    src += "def edit(q: &mut Pair, k: int):\n    q.a = k + 1\n    q.b = k + 2\n"
+    src += "def update(k: int) -> Pair:\n    p = Pair(a=k, b=k, c=k)\n    q = clone p\n    edit(&mut q, k)\n    return q\n"
+    src += "def local(k: int) -> int:\n    p = Pair(a=k, b=k, c=k)\n    q = clone p\n    edit(&mut q, k)\n    return q.a + q.b + q.c\n"
+    src += "let trace = 0\nclass Guard:\n    n: int\n    def __drop__(self):\n        trace = trace * 10 + self.n\n"
+    src += "def guarded(k: int) -> int:\n    first = Guard(n=1)\n    q = update(k)\n    second = Guard(n=2)\n    return q.a + q.b + q.c + local(k)\n"
+    src += "def main() -> int:\n    total = guarded(5)\n    if trace != 21:\n        return 99\n    return total\n"
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_of(bytes_of_str(&src), len(src), 0, "", &mut t, &mut g)
+    if lw.bad != 0:
+        return 1
+    let failures = 0
+    for phase in 0..2:
+        if phase == 1:
+            module_opt(&mut lw.lib, &mut lw.f, &lw.rs, debug)
+        for local in 0..2:
+            let name = new_txt()
+            if local == 0:
+                name.put("update")
+            else:
+                name.put("local")
+            let n = lw.lib.find(lw.names.find(&name))
+            if n < 0:
+                return 1
+            lw.lib.restore(n, &mut lw.f)
+            if verify(&lw.f).n != 0:
+                return 1
+            let calls = count_live(&lw.f, int(Op.Call))
+            let clones = count_live(&lw.f, int(Op.Clone))
+            let frees = count_live(&lw.f, int(Op.Free))
+            let allocs = count_live(&lw.f, int(Op.Alloc))
+            let slots = count_live(&lw.f, int(Op.Slot))
+            say(f"phase={phase} local={local} calls={calls} clones={clones} frees={frees} allocs={allocs} slots={slots}\n")
+            if calls != 1 - phase or clones != 1 - phase or frees != (1 - phase) * (1 + local) or allocs != 1 - local * phase:
+                failures += 1
+            if debug and local == 1 and phase == 1 and slots != 1:
+                failures += 1
+    if not debug:
+        for level in 0..2:
+            let obj = build_src(clone src, level)
+            if obj.n == 0:
+                return 1
+            let result = run_object(&obj, True)
+            say(f"guarded O{level} = {result}\n")
+            if result != 36:
+                failures += 1
+    return failures
+
+# Candidate discovery must stop even when the barrier is after a legal
+# first store. These IR shapes are never executed.
+enum Barrier:
+    LocalRead
+    SavedSource
+    ExternalWrite
+    ExternalRead
+    PublishCopy
+    PointerField
+    Call
+    Hook
+    MismatchedPair
+    LateSourceRead
+    DerivedAlias
+    ExplicitCleanup
+
+def blocked(kind: int) -> int:
+    let f = new_fun("edits", int(Rp.Ptr))
+    f.set_block(f.new_block())
+    let out = f.param(0, int(Rp.Ptr), -1)
+    let x = f.alloc(16)
+    let a = f.field(x, 0)
+    let r = int(Rp.I64)
+    let v = f.cint(r, 1)
+    f.store(a, v)
+    if kind == int(Barrier.SavedSource):
+        f.store(out, a)
+    let y = f.clone_of(x, 10)
+    let b = f.field(y, 0)
+    f.store(b, v)
+    if kind == int(Barrier.ExternalWrite):
+        f.store(out, v)
+    elif kind == int(Barrier.ExternalRead):
+        v = f.load(r, -1, out)
+    elif kind == int(Barrier.PublishCopy):
+        f.store(out, b)
+    elif kind == int(Barrier.PointerField):
+        f.store(b, out)
+    elif kind == int(Barrier.Call):
+        f.call(int(Rp.Void), -1, 77)
+    elif kind == int(Barrier.LateSourceRead):
+        v = f.load(r, -1, a)
+    elif kind == int(Barrier.DerivedAlias):
+        f.store(f.index(b, v, 8), v)
+    elif kind == int(Barrier.ExplicitCleanup):
+        f.drop_of(out, 12)
+    else:
+        v = f.load(r, -1, b)
+    f.store(f.field(y, 8), v)
+    if kind == int(Barrier.Hook):
+        f.drop_of(x, 11)
+    else:
+        if kind == int(Barrier.MismatchedPair):
+            f.free_n(y, 8)
+        f.free_n(x, 16)
+    if kind == int(Barrier.MismatchedPair):
+        f.ret_v(out)
+    else:
+        f.ret_v(y)
+    let releases = last_clones(&mut f)
+    if verify(&f).n != 0 or (releases[y] != 0) != (kind == int(Barrier.LocalRead)):
+        say(f"unexpected release decision {kind}\n")
+        return 1
+    return 0
+
+def main() -> int:
+    let failures = lowered(False) + lowered(True)
+    for kind in 0..12:
+        failures += blocked(kind)
+    say(f"inline move failures {failures}\n")
+    return failures

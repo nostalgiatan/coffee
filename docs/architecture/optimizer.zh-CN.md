@@ -2,6 +2,10 @@
 
 [English](optimizer.md) · [架构目录](README.zh-CN.md) · [验收记录](validation.md)
 
+[本轮联合优化](optimizer.md#optimizing-across-passes-and-library-boundaries)在单次选择期间缓存内联预算，用地址位图跳过不可能命中的加载查询，并识别严格上界保护的有符号单位步进计数器。内联后可继续消除部分标量字段修改前的复制。单流浮点循环可复用相同的偏移边界检查。CFL2 只在验证返回来源后合并重复清理路径。
+
+x86-64 可把单次使用的按位与和零比较合并为 TEST，AArch64 可直接用零寄存器存储整数零，RV64 可省略窄加载已有的零扩展。详见[实测范围](performance-paths.md#frame-edits)。
+
 [最新调度](optimizer.md#sharing-analysis-across-rounds)以一次函数优化为界。首轮建立支配关系，后续轮次在控制流清理没有改边时复用。跳转重定向和插入循环前置块都会立即重建。内联器只在完整扫描后提供字段提取信息。公共子表达式消除只在本轮共享只读的加载记录，遇到写入或调用就清空。
 
 在固定 `bbc4411` 源码上，插桩计得 9,632 次支配分析和 1,843 次复用。默认设置、`--strength=0` 和 `--strength=7` 的产物分别与逐轮重建版本一致。见[组合回归](../../coffee/ir/tests/joint-pipeline.md)和[测量记录](performance-paths.md)。

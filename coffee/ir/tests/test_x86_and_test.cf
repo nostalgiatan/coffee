@@ -1,0 +1,63 @@
+from gen import *
+
+# Use raw instructions so IR folding cannot hide selector boundaries.
+def check_and_test(mode: int, mask: int, expected: bool) -> int:
+    let r = int(Rp.I64)
+    if mode == 1:
+        r = int(Rp.I8)
+    let f = new_fun("bits", int(Rp.I8))
+    f.set_block(f.new_block())
+    let a = f.param(0, r, -1)
+    let b = f.cint(r, mask)
+    let x = f.raw(int(Op.And), r, -1, a, b, -1, 0)
+    let p = int(Pr.Eq)
+    if mode == 2:
+        p = int(Pr.SLt)
+    let z = f.cint(r, 0)
+    if mode == 3:
+        z = f.cint(r, 1)
+    if mode == 4:
+        f.raw(int(Op.Add), r, -1, a, b, -1, 0)
+    let c = f.raw(int(Op.Cmp), int(Rp.I8), -1, x, z, -1, p)
+    if mode == 5:
+        f.raw(int(Op.Add), r, -1, a, x, -1, 0)
+    let g = new_gen()
+    g.a.acc.sbx = mode == 6
+    g.home[a] = 7
+    if mode == 7:
+        g.home[a] = -1
+    g_count_uses(&mut g, &f)
+    if g_and_test_ok(&g, &f, x, c) != expected:
+        return 1
+    if expected:
+        g_cmp_flags(&mut g, &f, c)
+        let want = new_asm()
+        if mask == 128:
+            # DIL needs REX, otherwise the instruction tests BH.
+            want.byte(64)
+            want.byte(246)
+            want.byte(199)
+            want.byte(128)
+        elif mask == 4294967295:
+            want.byte(133)
+            want.byte(255)
+        else:
+            if mask < 0:
+                want.byte(72)
+            want.byte(247)
+            want.byte(199)
+            want.le32(mask)
+        if not g.a.c.same(&want.c):
+            return 1
+    return 0
+
+def main() -> int:
+    let fails = check_and_test(0, 128, True)
+    fails += check_and_test(0, 2147483648, True)
+    fails += check_and_test(0, -2147483648, True)
+    fails += check_and_test(0, 4294967295, True)
+    fails += check_and_test(0, 4294967296, False)
+    fails += check_and_test(0, -2147483649, False)
+    for mode in 1..8:
+        fails += check_and_test(mode, 128, False)
+    return fails

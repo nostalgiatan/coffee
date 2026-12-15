@@ -97,6 +97,13 @@ def ga_arith(g: &mut Gen, f: &Fun, i: int, op: int) -> void:
     a64_farith(&mut g.a, code, single, d, va, vb)
     ga_ffin(g, f, i, d)
 
+# Register 31 denotes ZR only in the data field of these integer stores.
+# Keep this selection separate from address and general operand selection.
+def ga_store_data(g: &mut Gen, f: &Fun, x: int) -> int:
+    if f.op[x] == int(Op.Const) and f.aux[x] == 0 and g_is_int_class(g, f.rep[x]):
+        return 31
+    return ga_src(g, f, x, 9)
+
 def ga_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) -> void:
     let op = f.op[i]
     let r = f.rep[i]
@@ -307,12 +314,13 @@ def ga_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) 
         let eo = elem_off(rs, r, f.aux[i])
         let sb = ga_ab_reg(g, f, f.a[i])
         ga_copy_mem(g, ga_sb(g, i), g.voff[i], sb, ga_ab_disp(g, f, f.a[i]), rsize(rs, r))
-        let er = f.rep[g_res(g, f, f.b[i])]
+        let value = g_res(g, f, f.b[i])
+        let er = f.rep[value]
         if er >= rp_first_agg():
             let eb = ga_ab_reg(g, f, f.b[i])
             ga_copy_mem(g, ga_sb(g, i), g.voff[i] + eo, eb, ga_ab_disp(g, f, f.b[i]), rsize(rs, er))
         else:
-            let rv = ga_src(g, f, f.b[i], 9)
+            let rv = ga_store_data(g, f, value)
             a64_st(&mut g.a, ga_sb(g, i), g.voff[i] + eo, rv, rsize(rs, er))
         return
     if op == int(Op.Load):
@@ -341,7 +349,8 @@ def ga_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) 
         ga_st(g, i, d)
         return
     if op == int(Op.Store):
-        let vr = f.rep[g_res(g, f, f.b[i])]
+        let value = g_res(g, f, f.b[i])
+        let vr = f.rep[value]
         if vr >= rp_first_agg():
             ga_ld(g, ta_a1(), f, f.a[i])
             let sb = ga_ab_reg(g, f, f.b[i])
@@ -357,7 +366,7 @@ def ga_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) 
                 let rb = ga_src(g, f, f.a[i], ta_a0())
                 a64_fldst(&mut g.a, False, fv, rb, 0, rsize(rs, vr))
             return
-        let rv = ga_src(g, f, f.b[i], 9)
+        let rv = ga_store_data(g, f, value)
         if g_folds(g, f, x):
             ga_addr_of(g, f, x, ta_a0(), ta_a1())
             ga_mem(g, False, rv, rsize(rs, vr))

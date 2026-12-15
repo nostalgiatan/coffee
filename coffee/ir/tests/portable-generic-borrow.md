@@ -29,8 +29,11 @@ The producer permits these calls only to private instances. CFL2 stores
 anonymous bodies without template provenance. The reader checks the
 anonymous target's signature and body, and checks each borrowed argument
 against the caller's entry parameters. A record, string, field address,
-mutable reference or scalar cannot fill a shared integer slot. A template
-cannot use `&T`, infer a reference for `T`, or export the template itself.
+mutable reference or scalar cannot fill a shared integer slot. A [shared `&T`](test_portable_generic_ref_param.cf)
+can specialize to `&int`. Repeated positions must agree, including calls
+that reorder the arguments through another specialization. A boolean
+referent, a mutable reference, inference of a reference for bare `T` and
+exporting the template itself are rejected.
 
 The encoding uses existing CFL2 signature bits. Readers that reject all
 internal calls with borrow masks require an update to load these bodies.

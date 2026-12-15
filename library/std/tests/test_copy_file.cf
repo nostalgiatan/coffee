@@ -1,0 +1,52 @@
+from std.fs import copy_file, create_dir, remove_dir, remove_file, is_file, read_file, write_file
+from std.strings import bytes_equal
+
+def copy_error(err: Error) -> int:
+    return 30 + err.code
+
+@catch(copy_error)
+def main() -> int:
+    let root = "copy test-咖啡"
+    if not create_dir(&root):
+        return 1
+    let src = root + "/原.bin"
+    let dst = root + "/新.bin"
+    if copy_file(&root, &dst) or copy_file(&src, &dst) or copy_file("", &dst) or is_file(&dst):
+        return 2
+    write_file(&src, "")
+    if not copy_file(&src, &dst) or read_file(&dst) != "":
+        return 3
+    let data = str_alloc(2 * 65536 + 17)
+    for i in 0..len(data):
+        str_put(data, i, (i + i // 65536) % 256)
+    write_file(&src, &data)
+    let alias = root + "/./原.bin"
+    if copy_file(&src, &src) or copy_file(&src, &alias) or copy_file(&src, &dst):
+        return 4
+    # Repeated exclusive-open failures must release the source descriptor.
+    for attempt in 0..32:
+        if copy_file(&src, &dst):
+            return 12
+    if read_file(&dst) != "" or not remove_file(&dst):
+        return 5
+    let bad_src = src + "\0suffix"
+    let bad_dst = dst + "\0suffix"
+    if copy_file(&bad_src, &dst) or copy_file(&src, &bad_dst) or copy_file(&src, "") or is_file(&dst):
+        return 6
+    when target.os == "linux":
+        # linkat creates a different directory entry for the same inode.
+        when target.arch == "x86_64":
+            let link_at = 265
+        else:
+            let link_at = 37
+        if syscall(link_at, -100, int(src as object), -100, int(dst as object), 0) != 0:
+            return 7
+        if copy_file(&src, &dst) or not remove_file(&dst):
+            return 8
+    if not bytes_equal(&read_file(&src), &data) or not copy_file(&src, &dst):
+        return 9
+    if not remove_file(&src) or not bytes_equal(&read_file(&dst), &data):
+        return 10
+    if not remove_file(&dst) or not remove_dir(&root):
+        return 11
+    return 0

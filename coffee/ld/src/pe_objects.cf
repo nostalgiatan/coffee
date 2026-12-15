@@ -40,35 +40,48 @@ def pe_index(obj: &Txt, unit: int, sec: &mut PeSections, g: &mut PeGlobals) -> b
             return pe_fail("invalid Coffee external symbol")
         if hi == obj.n:
             return pe_fail("unterminated COFF name")
-        let slot = g.names.find_span(obj, lo, hi)
-        if slot < 0:
-            name.clear()
-            pe_copy(&mut name, obj, lo, hi - lo)
-            slot = g.names.add_bytes(&name)
-            g.owner.push(-1)
-            g.section.push(0)
-            g.value.push(0)
-        # Save global indices until all live symbols have final RVAs.
-        sec.used[id] = slot
         let s = rd16(obj, p + 12)
         let value = rd32(obj, p + 8)
         if s == 0:
             if value != 0:
                 return pe_fail("unsupported common symbol")
+            # A negative length identifies a validated, unresolved name.
+            # Do not intern dependencies of unreachable functions.
+            sec.used[id] = lo - hi
             continue
-        if g.owner.b[slot] >= 0:
-            name.clear()
-            g.names.put(&mut name, slot)
+        name.clear()
+        pe_copy(&mut name, obj, lo, hi - lo)
+        let slot = g.names.intern(&name)
+        if slot < g.owner.n:
             return pe_fail(&f"duplicate definition '{txt_str(&name)}'")
+        sec.used[id] = slot
         if s < sec.rs:
             if value != 0 or sec.size[s] == 0 or rd16(obj, p + 14) != 32:
                 return pe_fail("invalid function definition")
         elif s != sec.ds or value > sec.size[s]:
             return pe_fail("invalid data definition")
-        g.owner.b[slot] = unit
-        g.section.b[slot] = s
-        g.value.b[slot] = value
+        g.owner.push(unit)
+        g.section.push(s)
+        g.value.push(value)
     return True
+
+# All definitions are indexed before tracing. Only imports can introduce
+# new slots here. Cache the slot for subsequent relocations in this unit.
+def pe_reference(obj: &Txt, id: int, length: int, g: &mut PeGlobals) -> int:
+    let tab = rd32(obj, 8)
+    let p = tab + 18 * id
+    let lo = p
+    if rd32(obj, p) == 0:
+        lo = tab + 18 * rd32(obj, 12) + rd32(obj, p + 4)
+    let slot = g.names.find_span(obj, lo, lo + length)
+    if slot >= 0:
+        return slot
+    let name = new_txt()
+    pe_copy(&mut name, obj, lo, length)
+    g.owner.push(-1)
+    g.section.push(0)
+    g.value.push(0)
+    return g.names.add_bytes(&name)
 
 # Queue global functions only once, even for cycles between inputs.
 def pe_trace(objects: &buf<Txt>, units: &mut buf<PeSections>, g: &mut PeGlobals, root: int, libraries: int, imp: &mut PeImports, code: &mut Txt) -> bool:
@@ -91,6 +104,9 @@ def pe_trace(objects: &buf<Txt>, units: &mut buf<PeSections>, g: &mut PeGlobals,
             if id < 2 or id >= len(units[i].used):
                 return pe_fail("invalid COFF reference")
             let slot = units[i].used[id]
+            if slot < 0:
+                slot = pe_reference(&objects[i], id, -slot, g)
+                units[i].used[id] = slot
             let owner = g.owner.b[slot]
             let dst = g.section.b[slot]
             if owner >= 0:
@@ -153,6 +169,8 @@ def pe_link_objects(objects: &buf<Txt>, libraries: int, machine: int) -> Txt:
             continue
         for id in 2..len(units[i].used):
             let slot = units[i].used[id]
+            if slot < 0:
+                continue
             let owner = g.owner.b[slot]
             let dst = g.section.b[slot]
             let target = g.value.b[slot]

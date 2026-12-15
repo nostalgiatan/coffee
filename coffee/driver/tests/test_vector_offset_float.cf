@@ -1,0 +1,38 @@
+# In-place gain and bias on a subrange. Only gain32 and gain64 should vectorize.
+def gain32(mut a: buf<f32>, off: int, n: int, gain: f32, bias: f32) -> void:
+    for i in 0..n:
+        a[i + off] = a[i + off] * gain + bias
+
+def gain64(mut a: buf<float>, off: int, n: int, gain: float, bias: float) -> void:
+    for i in 0..n:
+        a[i + off] = a[i + off] * gain + bias
+
+def feedback(mut a: buf<float>, off: int, n: int) -> void:
+    for i in 0..n:
+        a[i + off + 1] = a[i + off] + 0.5
+
+def check(off: int, n: int) -> int:
+    let a: buf<f32> = new_buf(f32, 40)
+    let b: buf<float> = new_buf(float, 40)
+    for j in 0..40:
+        a[j] = f32(j - 13) / f32(7.0)
+        b[j] = float(j - 13) / 7.0
+    gain32(a, off, n, f32(1.1), f32(-0.3))
+    gain64(b, off, n, 1.1, -0.3)
+    for j in 0..40:
+        let x = f32(j - 13) / f32(7.0)
+        let y = float(j - 13) / 7.0
+        if j >= off and j < off + n:
+            x = x * f32(1.1) + f32(-0.3)
+            y = y * 1.1 - 0.3
+        if a[j] != x or b[j] != y:
+            return 2
+    b[3] = 0.0
+    feedback(b, 3, 36)
+    for j in 3..40:
+        if b[j] != float(j - 3) * 0.5:
+            return 3
+    return 0
+
+def main() -> int:
+    return check(3, 0) + check(3, 1) + check(3, 2) + check(3, 3) + check(3, 4) + check(3, 5) + check(0, 40) + check(3, 37)

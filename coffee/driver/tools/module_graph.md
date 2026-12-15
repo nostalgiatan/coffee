@@ -59,7 +59,7 @@ library, owner and file seeds, and a rebuild with no eligible functions.
 module-graph ENTRY.cf [-I DIR]... [--target=NAME] [--features=a,b] [--test] [-g]
              [--incremental DIR | --modules DIR] [--function-units]
              [--owner NAME=PATH]...
-             [--changed FILE | --changed-owner NAME]... [--owners]
+             [--changed FILE | --changed-owner NAME]... [--owners] [--build-plan]
 ```
 
 * `--modules DIR` checks a full modular build directory, including the native
@@ -94,9 +94,91 @@ module-graph ENTRY.cf [-I DIR]... [--target=NAME] [--features=a,b] [--test] [-g]
   preserving `..`. Query a consistent snapshot before editing or after
   rebuilding. Unknown seeds fail. With no seeds the impact count is zero.
   `--owners` suppresses unit detail and evidence while retaining both summaries.
+* `--build-plan` selects the [component schedule](#component-build-plan)
+  in place of the diagnostic report. With this flag, `--owners` makes
+  each package an indivisible input to scheduling.
 * Exit 0 means a report was produced, including when cycles exist. Exit 1
   indicates an input or analysis error. Exit 2 indicates invalid arguments.
   Diagnostics also go to stdout. Consume TSV only on success.
+
+## Component build plan
+
+Use the entry and include array from the compiler check. The first two
+commands only read sources. The third requires the matching build cache.
+
+```bash
+"${graph[@]}" --build-plan > work/full.plan
+"${graph[@]}" --build-plan --owners --changed-owner lexer > work/packages.plan
+"${graph[@]}" --build-plan --incremental work/compiler-cache "${change[@]}" > work/edit.plan
+```
+
+The [planner](module_graph_plan.cf) combines the available constraints
+**before** collapsing strongly connected components. Source queries use
+resolved imports. A full cache adds the key and emitted object edges.
+Keys include direct item references. Objects include discarded sites as
+well as live code and data. The [distribution plan](module_graph_distribution.md)
+uses object edges alone. A cycle spanning several layers needs a single
+job even if each layer on its own permits separate jobs.
+
+By default each vertex is a unit. With `--owners`, project the combined
+graph onto owners first. Internal owner edges disappear. Every unit still
+has a member row so a dispatcher can recover the inputs of each job.
+The TSV contains the following records in order, with prerequisites
+listed alongside their consumer.
+
+| Record | Remaining fields |
+| --- | --- |
+| `plan` | level, layers joined by `+`, units, components, cyclic components, distinct prerequisites, scheduled components, batches |
+| `component` | component ID, vertex count at the chosen level, cyclic flag, action |
+| `requires` | consumer component ID, provider component ID |
+| `member` | component ID, unit ID, source or library label, owner, object path or `-` |
+| `batch` | batch number, component ID, one row per scheduled job |
+
+Without change seeds all components use `build`. With seeds the planner
+schedules each changed component (`seed`) and every transitive consumer
+(`affected`). The remaining components use `reuse` and have no batch.
+Their prerequisites stay visible. Reuse assumes valid prior results for
+the same graph. Replan after changes to resolution or membership.
+
+Group consecutive `batch` rows by number, starting at one. Dispatch one
+job per row with all its members together. Wait for each batch to succeed
+before starting the next. The earliest batch is one plus the latest
+scheduled prerequisite batch, counting reused providers as zero. This
+also applies when a consumer is itself a seed. IDs start at one for
+components and zero for units. Ties follow ascending Tarjan IDs for the
+same input layout, regardless of change argument order. Keep manifest
+order for linking.
+
+This is a read-only schedule. The driver still checks the program jointly.
+An import-only schedule cannot establish interface independence. A cached
+schedule can overestimate coupling because name lookup includes homonyms.
+The actions model possible rebuilds, without predicting receipt hits.
+
+### Compiler example
+
+On Linux x86-64 at `a3a633c`, the compiler entry above yielded these plans.
+The split rows use the [function-unit build](#function-units) and its
+manifest with both runtimes.
+
+| Inputs and level | Units | Components | Cyclic | Jobs | Batches | Widest batch |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Imports, unit | 147 | 131 | 4 | 131 | 24 | 26 |
+| Imports, unit, changed `coffee/lexer/src/lexer.cf` | 147 | 131 | 4 | 43 | 19 | 6 |
+| Imports, owner | 147 | 8 | 0 | 8 | 8 | 1 |
+| Split cache, unit | 152 | 21 | 1 | 21 | 4 | 18 |
+| Split cache, owner | 152 | 1 | 1 | 1 | 1 | 1 |
+| Split distribution, unit | 154 | 132 | 7 | 132 | 17 | 21 |
+
+The import order by owner was lexer, parser, sema, types, own, ir, ld,
+driver. In the split cache, object edges alone still had eight acyclic
+owners. The key graph already joined all eight. The combined unit plan
+placed 132 units in one cycle. Inspect the ordinary `item` and `edge` rows
+when investigating which interfaces keep these components together.
+
+The [test](test_module_graph.cf) exercises a mutual import beside an
+independent branch, two edges into the same cycle, a shortcut to a
+transitive dependency, an implicit global initializer, an owner cycle,
+seed permutations, split functions and manifest-only input.
 
 ## Function units
 

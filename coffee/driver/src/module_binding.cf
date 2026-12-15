@@ -384,11 +384,6 @@ class BindingIndex:
     def prepare(mut self, fl: &Flat, tk: &Tokens, prelude: bool, old: &Txt, graph: &Txt) -> bool:
         let p = 32 + fl.modules.sources.n
         let hit = old.n >= p and binding_equal(old, 0, graph, 0)
-        self.data = copy_txt(graph)
-        # The previous record usually fits the new patches and checksum.
-        if hit and old.n + 32 > len(self.data.b):
-            self.data.b = buf_resize(self.data.b, old.n + 32)
-        self.data.put_all(&fl.modules.sources)
         self.rows = new_col()
         self.names = new_col()
         self.counts = new_col()
@@ -398,6 +393,15 @@ class BindingIndex:
             if hit and binding_equal(old, 32 + u * 32, &fl.modules.sources, u * 32):
                 self.changed[u] = 0
                 self.reused += 1
+        # A complete hit is never published. Validate its declarations and
+        # patches as usual, but do not assemble a second copy of the record.
+        let publish = self.reused < fl.nunit
+        self.data = new_txt()
+        if publish:
+            if hit:
+                self.data.b = new_buf(int, old.n + 32)
+            self.data.put_all(graph)
+            self.data.put_all(&fl.modules.sources)
         for s in 0..fl.nseg:
             let first = self.cuts[s]
             let size = self.cuts[s + 1] - first
@@ -406,15 +410,15 @@ class BindingIndex:
             if hit:
                 if p + 40 > old.n:
                     return False
-                n = get_offset(old, p + 36)
+                n = rd32(old, p + 36)
                 if p + 40 + 4 * n > old.n:
                     return False
             if self.changed[fl.seg_unit[s]] == 0:
-                if get_offset(old, p + 32) != size:
+                if rd32(old, p + 32) != size:
                     return False
                 let prev = -1
                 for i in 0..n:
-                    let pos = get_offset(old, p + 40 + 4 * i)
+                    let pos = rd32(old, p + 40 + 4 * i)
                     let q = first + pos
                     if pos <= prev or pos >= size or tk.col[q] != 1:
                         return False
@@ -424,7 +428,8 @@ class BindingIndex:
                     self.rows.push(q)
                     self.names.push(name)
                     prev = pos
-                binding_append(&mut self.data, old, p, p + 40 + 4 * n)
+                if publish:
+                    binding_append(&mut self.data, old, p, p + 40 + 4 * n)
             else:
                 let shape = self.scan(fl, tk, s, prelude)
                 if shape.n == 0 or (hit and (self.rows.n - begin != n or not binding_equal(old, p, &shape, 0))):
@@ -445,18 +450,18 @@ class BindingIndex:
         # Keep absolute record offsets so replay can borrow the original bytes.
         if p + 4 > old.n:
             return False
-        let expected = get_offset(old, p)
+        let expected = rd32(old, p)
         p += 4
         let largest = 0
         for s in 0..fl.nseg:
             if p + 8 > old.n:
                 return False
-            let padding = get_offset(old, p)
+            let padding = rd32(old, p)
             self.padding[s] = padding
             if padding > largest:
                 largest = padding
             p += 4
-            let limit = p + 4 + get_offset(old, p)
+            let limit = p + 4 + rd32(old, p)
             if limit > old.n:
                 return False
             self.offsets.push(p)
@@ -470,9 +475,9 @@ class BindingIndex:
             while p < limit:
                 if p + 12 > limit:
                     return False
-                let lo = get_offset(old, p)
-                let hi = get_offset(old, p + 4)
-                let nbytes = get_offset(old, p + 8)
+                let lo = rd32(old, p)
+                let hi = rd32(old, p + 4)
+                let nbytes = rd32(old, p + 8)
                 if lo < last or hi <= lo or nbytes == 0 or (self.changed[fl.seg_unit[s]] == 0 and fl.seg_byte[s] + hi > stop):
                     return False
                 last = hi
@@ -511,16 +516,17 @@ class BindingIndex:
         let base = fl.seg_byte[s]
         let start = self.offsets.b[s]
         let p = start + 4
-        let end = p + get_offset(&self.patches, start)
+        let end = p + rd32(&self.patches, start)
         while p < end:
-            let lo = base + get_offset(&self.patches, p)
-            let pos = base + get_offset(&self.patches, p + 4)
-            let n = get_offset(&self.patches, p + 8)
+            let lo = base + rd32(&self.patches, p)
+            let pos = base + rd32(&self.patches, p + 4)
+            let n = rd32(&self.patches, p + 8)
             p += 12
             binding_append(out, &self.patches, p, p + n)
             binding_move(&mut self.moves, lo, pos, out.n)
             p += n
-        binding_append(&mut self.data, &self.patches, start, end)
+        if self.reused < fl.nunit:
+            binding_append(&mut self.data, &self.patches, start, end)
 
     def collect_into(self, fl: &mut Flat, scope: &mut ModuleScope, tk: &Tokens) -> void:
         fl.modules.declarations_reused = self.reused

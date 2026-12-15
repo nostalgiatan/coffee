@@ -6,6 +6,30 @@ An `async def` runs until it reaches an `await` or returns an integer.
 The [scheduler](../../library/std/src/tasks.cf) runs ready tasks in turn.
 Keep each step short. A blocking call delays every other task on that scheduler.
 
+## Keeping an imported owner alive
+
+A static client can hold an imported owner across `await`. Import the
+class and any forwarding function explicitly, with their original names,
+before the task. The checked CFL2 directory identifies a resource even
+when only a nested field has a release hook. A plain C declaration,
+a borrowed argument or a missing class import cannot establish ownership.
+
+```coffee
+from frame_fields import Ticket, Bundle, forward, complete of c
+from std.tasks import Task, yield_now
+
+async def worker(mut task: Task) -> int:
+    let pair = forward(acquire(task.value))
+    await yield_now()
+    return complete(pair)
+```
+
+The [full client](../../coffee/ir/tests/portable/client/frame_client.cf)
+supplies `acquire` and the release binding for
+[Ticket](../../coffee/ir/tests/portable/frame_fields.cf). Completion moves
+the bundle into the library. Cancellation, failure to schedule and task
+destruction each release any owner still in the frame exactly once.
+
 ## Run two tasks
 
 Create `work/` at the repository root and save this as `work/answer.cf`.

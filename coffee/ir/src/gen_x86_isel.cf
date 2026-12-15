@@ -282,9 +282,54 @@ def g_mem_cmp(g: &mut Gen, f: &Fun, x: int, c: int) -> void:
     else:
         g.a.le32(k)
 
+# Only ZF is live for equality with zero. Use TEST in place of a
+# single-use AND and its adjacent compare. The mask-select diamond
+# has priority in g_gen_fun. Never narrow a signed ordering predicate.
+def g_and_test_ok(g: &Gen, f: &Fun, x: int, c: int) -> bool:
+    if c < 0 or f.op[x] != int(Op.And) or f.op[c] != int(Op.Cmp) or g.a.acc.sbx:
+        return False
+    if f.nx[x] != c or f.a[c] != x or f.fwd[x] >= 0 or f.fwd[c] >= 0 or g.nuse[x] != 1:
+        return False
+    if f.aux[c] != int(Pr.Eq) and f.aux[c] != int(Pr.Ne):
+        return False
+    let z = g_res(g, f, f.b[c])
+    let r = int(Rp.I64)
+    if f.rep[x] != r or f.rep[z] != r or f.op[z] != int(Op.Const) or f.aux[z] != 0:
+        return False
+    let a = g_res(g, f, f.a[x])
+    let b = g_res(g, f, f.b[x])
+    if f.rep[a] != r or f.rep[b] != r or g.home[a] < 0:
+        return False
+    if f.op[b] != int(Op.Const):
+        return g.home[b] >= 0
+    return f.aux[b] >= -2147483648 and f.aux[b] <= 4294967295
+
+def g_and_test(g: &mut Gen, f: &Fun, x: int) -> void:
+    let reg = g.home[g_res(g, f, f.a[x])]
+    let b = g_res(g, f, f.b[x])
+    if f.op[b] != int(Op.Const):
+        g.a.test_rr(reg, g.home[b])
+        return
+    let mask = f.aux[b]
+    if mask >= 0 and mask <= 255:
+        g.a.test_byte(reg, mask)
+    elif mask == 4294967295:
+        g.a.rr(0, 133, -1, reg, reg, False)
+    else:
+        # F7 /0 with REX.W sign extends imm32. Positive bit 31
+        # must use a dword TEST so high input bits do not affect ZF.
+        let w = 0
+        if mask < 0:
+            w = 1
+        g.a.rr(w, 247, -1, 0, reg, False)
+        g.a.le32(mask)
+
 # Sets the flags for the integer compare `i`.
 def g_cmp_flags(g: &mut Gen, f: &Fun, i: int) -> void:
     let lhs = f.a[i]
+    if g_and_test_ok(g, f, lhs, i):
+        g_and_test(g, f, lhs)
+        return
     if g_mem_cmp_ok(g, f, lhs, i):
         g_mem_cmp(g, f, lhs, i)
         return
@@ -523,6 +568,8 @@ def g_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) -
     if op == int(Op.Param) or op == int(Op.Slot) or op == int(Op.OwnMove) or op == int(Op.Const) or op == int(Op.StrLit) or op == int(Op.Undef):
         return
     if op == int(Op.Add) or op == int(Op.Sub) or op == int(Op.Mul) or op == int(Op.And) or op == int(Op.Or) or op == int(Op.Xor):
+        if op == int(Op.And) and g_and_test_ok(g, f, i, f.nx[i]):
+            return
         let d = g_int_dst(g, i)
         g_int_bin(g, f, i, d)
         g_st(g, i, d)

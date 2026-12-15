@@ -1,0 +1,129 @@
+from cflib_emit import *
+
+# Follow the null exits of the outer guards to inspect each take in
+# cleanup order. Resolve join parameters on this particular return edge.
+def check_cleanup_edge(f: &Fun, edge: int, result: int) -> bool:
+    let join = f.eto[edge]
+    let args = f.eargs[edge]
+    let keep = f.pool[args + f.aux[result]]
+    let b = join
+    let k = 4
+    while k > 0:
+        k -= 1
+        let term = f.blast[b]
+        if f.op[term] != int(Op.CondBr):
+            return False
+        let cmp = f.a[term]
+        if f.op[cmp] != int(Op.Cmp) or f.aux[cmp] != int(Pr.Ne):
+            return False
+        let p = f.a[cmp]
+        if f.op[p] == int(Op.Param) and f.blk[p] == join:
+            p = f.pool[args + f.aux[p]]
+        let owner = f.param_at(0, k)
+        if owner == keep:
+            if f.op[p] != int(Op.Const) or f.aux[p] != 0:
+                return False
+        elif p != owner:
+            return False
+        b = f.eto[f.c[term]]
+    let ret = f.blast[b]
+    return f.op[ret] == int(Op.Ret) and f.a[ret] == result
+
+def check_cleanup(f: &Fun) -> bool:
+    let result = -1
+    let frees = 0
+    let calls = 0
+    for i in 0..f.ni:
+        if f.op[i] == int(Op.Ret):
+            if result >= 0:
+                return False
+            result = f.a[i]
+        elif f.op[i] == int(Op.Free):
+            frees += 1
+        elif f.op[i] == int(Op.CCall):
+            calls += 1
+    # One hook, field free and record free per Guard, plus the string.
+    if frees != 7 or calls != 3 or result < 0 or f.op[result] != int(Op.Param) or f.blk[result] <= 0:
+        return False
+    let edges = 0
+    let returned = 0
+    for e in 0..f.ne:
+        if f.eto[e] == f.blk[result]:
+            if not check_cleanup_edge(f, e, result):
+                return False
+            edges += 1
+            if f.ret == int(Rp.Ptr):
+                let p = f.pool[f.eargs[e] + f.aux[result]]
+                if f.op[p] != int(Op.Param) or f.blk[p] != 0:
+                    return False
+                returned = returned | (1 << f.aux[p])
+    # The selectable owners are parameters 0, 2 and 3.
+    return edges == 3 and (f.ret != int(Rp.Ptr) or returned == 13)
+
+# A late return of a borrowed Guard is well typed in SSA. The reader
+# must reject it before generating any shared cleanup.
+def rejects_borrow(data: &Txt, x: &CflIndex, roots: &buf<int>) -> bool:
+    let raw = reader_lower()
+    let r = Rd(at=x.start[0], end=x.start[1], bad=0)
+    if get_funs(&mut r, data, &mut raw, x.count, 0, 1, False) != 0 or r.at != r.end:
+        return False
+    raw.lib.restore(0, &mut raw.f)
+    let last = -1
+    for b in 0..raw.f.nb:
+        let term = raw.f.blast[b]
+        if raw.f.op[term] == int(Op.Ret):
+            last = term
+    if last < 0:
+        return False
+    raw.f.a[last] = raw.f.param_at(0, 5)
+    recount_uses(&mut raw.f)
+    if not portable_shape(&raw.f):
+        return False
+    raw.lib.save(&raw.f, 0, 0)
+    let changed = clone *data
+    changed.n = x.start[0]
+    put_fun_record(&mut changed, &raw.lib, 0)
+    let header = cfl_index(data)
+    let at = header.read_records(data, 12)
+    if at < 0:
+        return False
+    let size = changed.n - x.start[0]
+    cfl_patch(&mut changed, at, size)
+    for i in x.start[1]..data.n:
+        changed.put_byte(data.b[i])
+    cfl_finish(&mut changed)
+    let y = cfl_index(&changed)
+    let read = reader_lower()
+    return y.count == 2 and portable_read(&changed, &mut read, &y, roots) == cfl_bad_range()
+
+def cleanup_test(opt: int) -> int:
+    let src = "c def cf_release_Guard(n: int) -> void:\nclass Guard:\n    n: int\n    text: str\n    def __drop__(self):\n        cf_release_Guard(self.n)\n"
+    let args = "(take a: Guard, take s: str, take b: Guard, take c: Guard, n: int, other: Guard)"
+    src += f"c def pick{args} -> Guard:\n    if n == 0:\n        return a\n    if n == 1:\n        return b\n    return c\n"
+    src += f"c def scalar{args} -> int:\n    if n == 0:\n        return a.n\n    if n == 1:\n        return b.n\n    return c.n\n"
+    let data = build_portable_ast(parse_flat(src), opt)
+    let x = cfl_index(&data)
+    let roots = new_buf(int, 2)
+    roots[0] = 1
+    roots[1] = 1
+    let lw = reader_lower()
+    if x.count != 2 or portable_read(&data, &mut lw, &x, &roots) != 0 or lw.lib.nf != 2:
+        return 1
+    for n in 0..2:
+        lw.lib.restore(n, &mut lw.f)
+        if verify(&lw.f).n != 0 or not check_cleanup(&lw.f):
+            return 2 + n
+    lw.generate()
+    if lw.ver_err != 0 or lw.mc_err != 0 or lw.mc.a.pos() == 0:
+        return 4
+    if not rejects_borrow(&data, &x, &roots):
+        return 5
+    return 0
+
+def main() -> int:
+    for opt in 0..2:
+        let rc = cleanup_test(opt)
+        if rc != 0:
+            say(f"portable cleanup check {rc} failed at -O{opt}\n")
+            return rc
+    return 0

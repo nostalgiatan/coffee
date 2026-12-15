@@ -87,13 +87,17 @@ the descriptor address. Neither parameter grants element access.
 [Fixed arrays](../../coffee/ir/tests/portable-arrays.md) allow aligned, in-range
 constant element reads. A direct call can pass an original shared `&int` parameter to a
 [private specialization](../../coffee/ir/tests/portable-generic-borrow.md).
-Other forwarding and returning a borrow remain unsupported.
+That instance can use `&T` when `T` resolves to `int`. The existing
+shared integer bit describes the slot. Other forwarding and returning a
+borrow remain unsupported.
 
 An [owned string](../../coffee/ir/tests/test_portable_owners.cf) carries
 the entry parameter marker `ty = -2`. It permits a length read and a
-direct return of that same owner. At each return the target inserts
-null-checked releases in reverse parameter order, omitting the returned
-owner. Cleanup uses the target's `free`, a reserved export name. The
+direct return of that same owner. After body validation the target inserts null-checked
+releases in reverse parameter order, omitting the returned owner. If
+multiple paths drop the same argument they can share a cleanup block.
+An edge supplies a null slot for the transferred owner. This does not
+change the serialized function or the public ABI. Cleanup uses the target's `free`, a reserved export name. The
 portable body cannot request arbitrary frees or forward the owner.
 
 A [class parameter](../../coffee/ir/tests/test_portable_records.cf) has

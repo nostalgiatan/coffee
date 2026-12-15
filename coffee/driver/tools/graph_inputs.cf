@@ -22,6 +22,7 @@ class GraphCache:
     refs: DependencyGraph
     keys: DependencyGraph
     evidence: Txt
+    detail: bool
 
 # The first 68 bytes hold context, output digest and unit/runtime count.
 # Match source rows in discovery order and compare every negative probe
@@ -179,8 +180,9 @@ def load_references(fl: &Flat, tree: &Ast, dir: &Txt, ch: &Txt, plan: &mut OwnPl
             cache.refs.add(u, v)
             pending.push(x)
             seen[x] = u + 1
-            let tok = item_name(tree, it.node[x])
-            cache.evidence.put(&f"item\t{u}\t{v}\t{fl.src_of_line(tree.toks.line[tok])}\t{json_word(tree, tok)}\n")
+            if cache.detail:
+                let tok = item_name(tree, it.node[x])
+                cache.evidence.put(&f"item\t{u}\t{v}\t{fl.src_of_line(tree.toks.line[tok])}\t{json_word(tree, tok)}\n")
             p += 4
         if entry[u] != 0:
             for k in 0..globals.n:
@@ -287,6 +289,13 @@ def symbol_graph(ld: &Linker, fl: &Flat, tree: &Ast, objects: &mut DependencyGra
                 if u < n and s >= 0 and owner[s] < n:
                     say(f"storage\t{u}\t{owner[s]}\t{fl.src_of_line(tree.toks.line[tok])}\t{name}\n")
             node = tree.next[node]
+
+# An independent build must resolve even references from discarded code.
+# Add the unfiltered object pairs to the same graph as source dependencies.
+def add_object_dependencies(ld: &Linker, fl: &Flat, tree: &Ast, edges: &mut DependencyGraph) -> void:
+    let live = dependency_graph(len(edges.out))
+    let code = dependency_graph(len(edges.out))
+    symbol_graph(ld, fl, tree, edges, &mut live, &mut code, False)
 
 def import_graph(scope: &ModuleScope, n: int, detail: bool) -> DependencyGraph:
     let edges = dependency_graph(n)

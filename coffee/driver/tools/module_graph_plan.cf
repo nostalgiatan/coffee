@@ -1,0 +1,74 @@
+# A batch is a barrier between independent jobs. Keep the entire component
+# DAG in the plan, including prerequisites supplied by a previous build.
+from graph_core import *
+
+def add_dependencies(dst: &mut DependencyGraph, src: &DependencyGraph) -> void:
+    for u in 0..len(src.out):
+        for k in 0..src.out[u].n:
+            dst.add(u, src.out[u].b[k])
+
+class ComponentPlan:
+    groups: Components
+    needs: DependencyGraph
+    seeds: buf<int>
+    batch: buf<int>
+    jobs: int
+    depth: int
+    full: bool
+
+    def describe(self, level: &str, layers: &str, units: int) -> void:
+        say(f"plan\t{level}\t{layers}\t{units}\t{self.groups.count}\t{self.groups.cycles}\t{self.needs.edges}\t{self.jobs}\t{self.depth}\n")
+        for id in 1..self.groups.count + 1:
+            let action = "reuse"
+            if self.full:
+                action = "build"
+            elif self.seeds[id] != 0:
+                action = "seed"
+            elif self.batch[id] != 0:
+                action = "affected"
+            say(f"component\t{id}\t{self.groups.size[id]}\t{self.groups.cyclic[id]}\t{action}\n")
+            for k in 0..self.needs.out[id].n:
+                say(f"requires\t{id}\t{self.needs.out[id].b[k]}\n")
+
+    def schedule(self) -> void:
+        # Bucket by batch in component ID order, independent of seed order.
+        let ready = new_buf(Col, self.depth + 1)
+        for b in 1..self.depth + 1:
+            ready[b] = new_col()
+        for id in 1..self.groups.count + 1:
+            if self.batch[id] > 0:
+                ready[self.batch[id]].push(id)
+        for b in 1..self.depth + 1:
+            for k in 0..ready[b].n:
+                say(f"batch\t{b}\t{ready[b].b[k]}\n")
+
+def component_plan(g: &DependencyGraph, changed: &buf<int>) -> ComponentPlan:
+    let groups = components(g)
+    # Tarjan numbers start at one. Projection removes internal edges and
+    # folds repeated prerequisites, even across different member pairs.
+    let n = groups.count + 1
+    let needs = g.project(&groups.group, n)
+    let seeds = new_buf(int, n)
+    let full = True
+    for u in 0..len(g.out):
+        if changed[u] != 0:
+            seeds[groups.group[u]] = 1
+            full = False
+    # Provider IDs are smaller than consumer IDs. A positive batch both
+    # propagates an edit and constrains the earliest start of its users.
+    # A clean provider is available before the first batch.
+    let batch = new_buf(int, n)
+    let jobs = 0
+    let depth = 0
+    for id in 1..n:
+        let latest = 0
+        for k in 0..needs.out[id].n:
+            let v = needs.out[id].b[k]
+            if batch[v] > latest:
+                latest = batch[v]
+        if full or seeds[id] != 0 or latest > 0:
+            batch[id] = latest + 1
+            jobs += 1
+            if batch[id] > depth:
+                depth = batch[id]
+    return ComponentPlan(groups=groups, needs=needs, seeds=seeds, batch=batch, jobs=jobs, depth=depth, full=full)

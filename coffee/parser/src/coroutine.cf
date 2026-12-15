@@ -242,6 +242,38 @@ enum CoroutineClass:
     Plain
     Owner
 
+# The driver supplies only nominal classes from a validated portable
+# directory and functions returning one of them. A factory points at its
+# class row. The parser fills token positions from explicit imports only.
+class FrameSymbol:
+    library: str
+    name: str
+    storage: int
+    result: int
+    token: int
+
+def frame_import(a: &mut Ast, n: int) -> void:
+    if a.pa[n] < 0:
+        return
+    for i in 0..len(a.frame_symbols):
+        if not a.is_word(a.pa[n], &a.frame_symbols[i].library):
+            continue
+        let item = a.child[n]
+        while item >= 0:
+            if a.pb[item] < 0 and a.is_word(a.tok[item], &a.frame_symbols[i].name):
+                a.frame_symbols[i].token = a.tok[item]
+                break
+            item = a.next[item]
+
+def frame_result(a: &Ast, call: int, name: int) -> int:
+    if a.pb[call] >= 0 or a.pd[call] >= 0:
+        return -1
+    for i in 0..len(a.frame_symbols):
+        let f = &a.frame_symbols[i]
+        if f.result >= 0 and f.token >= 0 and coroutine_same(a, name, f.token):
+            return a.frame_symbols[f.result].token
+    return -1
+
 # Typed buffers and fixed arrays inherit the cleanup
 # requirements of their elements. A slice field has no owned backing.
 def coroutine_field_storage(a: &Ast, known: &SegmentNames, ty: int) -> int:
@@ -288,6 +320,12 @@ def coroutine_owner_classes(a: &Ast) -> SegmentNames:
     let known = segment_names(16)
     if a.root < 0:
         return known
+    for i in 0..len(a.frame_symbols):
+        let sym = &a.frame_symbols[i]
+        if sym.result < 0 and sym.token >= 0:
+            if known.count * 2 >= len(known.names):
+                known = known.grown(a)
+            known.bind(a, sym.token, sym.storage)
     let c = a.child[a.root]
     while c >= 0:
         if a.kind[c] == int(Nk.Class) and a.pa[c] >= 0:
@@ -469,8 +507,10 @@ class Coroutine:
                 else:
                     let f = coroutine_call_decl(a, init, source)
                     if f < 0:
-                        return False
-                    if a.kind[f] == int(Nk.Fn):
+                        cls = frame_result(a, init, source)
+                        if cls < 0:
+                            return False
+                    elif a.kind[f] == int(Nk.Fn):
                         result = a.pb[f]
                         cls = a.tok[result]
                         # A bare name must identify an owner class. Only a

@@ -147,6 +147,20 @@ class SuiteCursor:
     row: int
     eof: int
     same: buf<u8>
+    segment: int
+
+    # Definitions arrive in source order. Keep the upper bound of the
+    # last lookup, including all segments starting on the same line.
+    def unchanged(mut self, fl: &Flat, line: int) -> bool:
+        let p = self.segment
+        if p > 0 and fl.seg_line[p - 1] >= line:
+            return self.same[fl.unit_of_line(line)] == 1
+        while p < fl.nseg and fl.seg_line[p] < line:
+            p += 1
+        self.segment = p
+        if p == 0:
+            return self.same[0] == 1
+        return self.same[fl.seg_unit[p - 1]] == 1
 
     def parse_fn(mut self, a: &mut Ast, fl: &Flat, cache: &mut SuiteCache, prev: &Txt) -> int:
         self.index += 1
@@ -171,7 +185,7 @@ class SuiteCursor:
             # A sealed row was written only after suite_end and parse_block
             # agreed. Its length is a hint until the current token layout
             # (including every Indent and Dedent) and bytes match again.
-            if ordinal == index and self.same[fl.unit_of_line(a.toks.line[start])] == 1:
+            if ordinal == index and self.unchanged(fl, a.toks.line[start]):
                 self.row = p + 28
                 let stop = block + get_offset(prev, p + 4)
                 if suite_candidate(&a.toks, start, block, stop, self.eof):
@@ -244,7 +258,7 @@ def suite_demote_c(a: &mut Ast) -> void:
 # for interface hashing and a full main token stream for dependency edges.
 def parse_suites(fl: &Flat, take tk: Tokens, cache: &mut SuiteCache, prev: &Txt, enabled: bool) -> Ast:
     if not enabled or fl.modules.context.n != 32 or fl.nunit < 2 or fl.modules.sources.n != 32 * fl.nunit:
-        return parse_flattened(&fl.out, tk)
+        return fl.parse_resolved(tk)
     cache.data = suite_header(fl)
     let p = cache.data.n
     let same = new_buf(u8, fl.nunit)
@@ -258,10 +272,8 @@ def parse_suites(fl: &Flat, take tk: Tokens, cache: &mut SuiteCache, prev: &Txt,
                 same[u] = 1
     else:
         p = prev.n
-    if tk.count == 0:
-        tk = lex_bytes(&fl.out.b, fl.out.n)
-    let eof = tk.count - 1
-    let a = packed_ast(&fl.out.b, fl.out.n, tk)
+    let a = fl.resolved_ast(tk)
+    let eof = a.toks.count - 1
     # The prior gap count is only a capacity hint. A mismatch or an
     # edited file can grow the table using the regular parser policy.
     let saved = 0
@@ -273,7 +285,7 @@ def parse_suites(fl: &Flat, take tk: Tokens, cache: &mut SuiteCache, prev: &Txt,
     suite_demote_c(&mut a)
     a.root = a.add(int(Nk.Program), 0)
     let last = -1
-    let cursor = SuiteCursor(index=0, row=p, eof=eof, same=same)
+    let cursor = SuiteCursor(index=0, row=p, eof=eof, same=same, segment=0)
     while a.pos < eof and not a.at(int(Tk.Eof)):
         let item = -1
         if plain_suite(&a):

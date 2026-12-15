@@ -1,0 +1,33 @@
+# Verify zero stores of every scalar width and adjacent nonzero data.
+class Fields:
+    tag: int
+    a: u8
+    b: u16
+    c: u32
+    d: int
+    guard: int
+
+def clear_fields(p: &mut Fields, tag: int) -> void:
+    p.tag = tag
+    p.a = u8(0)
+    p.b = u16(0)
+    p.c = u32(0)
+    p.d = 0
+
+def clear_index(v: &mut buf<int>, i: int) -> void:
+    v[i] = 0
+
+def main() -> int:
+    let p = Fields(tag=1, a=255, b=65535, c=1234567, d=-1, guard=99)
+    clear_fields(&mut p, 77)
+    if p.tag != 77 or p.guard != 99:
+        return 1
+    if int(p.a) != 0 or int(p.b) != 0 or int(p.c) != 0 or p.d != 0:
+        return 2
+    let v = new_buf(int, 5)
+    for i in 0..5:
+        v[i] = i + 3
+    clear_index(&mut v, 2)
+    if v[1] != 4 or v[2] != 0 or v[3] != 6:
+        return 3
+    return 0

@@ -46,6 +46,7 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
             "$cc" library/std/tests/test_rename_path.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/rename-$target"
             "$cc" library/std/tests/test_path_kind.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/kind-$target"
             "$cc" library/std/tests/test_file_size.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/size-$target"
+            "$cc" library/std/tests/test_copy_file.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/copy-$target"
             "$cc" library/std/tests/test_file_modes.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/modes-$target"
             "$cc" library/std/tests/test_remove_file.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/remove-$target"
             "$cc" library/std/tests/test_create_dir.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/create-$target"
@@ -107,7 +108,9 @@ cp "$src/check.c" "$out/"
 "$cc" library/std/tests/test_path_kind.cf -I library -j 1 --verify --target=x86_64-freebsd --emit-obj -o "$out/path-kind.o"
 "$cc" library/std/tests/test_path_kind.cf -I library -j 1 --verify --target=aarch64-windows --no-cc -o "$out/path-kind.exe"
 "$cc" library/std/tests/test_file_size.cf -I library -j 1 --verify --target=x86_64-freebsd --emit-obj -o "$out/file-size.o"
+"$cc" library/std/tests/test_copy_file.cf -I library -j 1 --verify --target=x86_64-freebsd --emit-obj -o "$out/copy-file.o"
 "$cc" library/std/tests/test_file_size.cf -I library -j 1 --verify --target=aarch64-windows --no-cc -o "$out/file-size.exe"
+"$cc" library/std/tests/test_copy_file.cf -I library -j 1 --verify --target=aarch64-windows --no-cc -o "$out/copy-file.exe"
 # A standalone main, kept separate from the object interop harness.
 "$cc" library/std/tests/test_file_modes.cf -I library -j 1 --verify \
     --target=x86_64-freebsd --emit-obj -o "$out/file-modes.o"

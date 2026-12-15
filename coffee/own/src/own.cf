@@ -489,10 +489,54 @@ class Flow:
         let v = self.source[root] - 1
         if root == a.pa[member]:
             return self.tracked_field(a, v, a.tok[member])
+        return self.ensure_path(a, v, member)
+
+    def find_path(self, a: &Ast, v: int, member: int) -> int:
         for f in 0..self.nf:
             if self.field_var[f] == v and self.field_path[f] >= 0 and self.same_path(a, self.field_path[f], member):
                 return f
+        return -1
+
+    def ensure_path(mut self, a: &Ast, v: int, member: int) -> int:
+        let f = self.find_path(a, v, member)
+        if f >= 0:
+            return f
         return self.add_field(v, a.tok[member], member)
+
+    def transfer_source(self, a: &Ast, rhs: int) -> int:
+        let n = rhs
+        if n >= 0 and a.kind[n] == int(Nk.Unary) and a.pc[n] == int(Tk.KwTake):
+            n = a.pa[n]
+        if n >= 0 and a.kind[n] == int(Nk.Name):
+            return self.source[n] - 1
+        return -1
+
+    # Propagate demand backwards before sizing the flow state. Appended
+    # slots form the work queue, with one entry per binding and path even
+    # when assignments form a cycle.
+    def transfer_paths(mut self, a: &Ast) -> void:
+        let f = 0
+        while f < self.nf:
+            let path = self.field_path[f]
+            if path >= 0:
+                for i in 0..self.ne:
+                    if self.ev[i] == self.field_var[f] and (self.ek[i] == int(Ev.Let) or self.ek[i] == int(Ev.Assign)):
+                        let v = self.transfer_source(a, self.ea[i] - 1)
+                        if v >= 0:
+                            self.ensure_path(a, v, path)
+            f += 1
+
+    # Copy the current leaf loans, so a later store or scope exit in the
+    # source binding cannot change the destination.
+    def nested_origin(self, a: &Ast, rhs: int, path: int, word: int) -> int:
+        let src = self.transfer_source(a, rhs)
+        if src >= 0:
+            let field = self.find_path(a, src, path)
+            if field >= 0:
+                return self.w[self.slot(self.nv + 1 + field) + word]
+            return 0
+        let base = self.projected_base(a, a.pa[path], -1, rhs)
+        return self.leaf_origin(a, base, a.tok[path], word)
 
     def track_fields(mut self, t: &Tys, g: &mut Syms, v: int) -> void:
         let x = self.v_ty[v]
@@ -1437,8 +1481,7 @@ class Flow:
                             let path = self.field_path[f]
                             let slot = self.slot(nv + 1 + f) + j
                             if path >= 0:
-                                base = self.projected_base(a, a.pa[path], -1, base)
-                                self.w[slot] = self.leaf_origin(a, base, self.field_tok[f], j)
+                                self.w[slot] = self.nested_origin(a, base, path, j)
                             else:
                                 self.w[slot] = self.field_origin(a, base, self.field_tok[f], j)
                 self.w[self.slot(v) + j] = m
@@ -1554,6 +1597,7 @@ class Flow:
 
     # Forwards to a fixed point, then once more to report.
     def solve(mut self, a: &Ast) -> void:
+        self.transfer_paths(a)
         let nv = self.nv
         let width = self.slot(nv + 1 + self.nf)
         if self.derived:

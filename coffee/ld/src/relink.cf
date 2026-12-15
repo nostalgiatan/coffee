@@ -153,7 +153,17 @@ class ReplaySpan:
     lo: int
     hi: int
 
-def swap_text(obj: &mut Txt, exe: &mut ReplayImage, src: int, dst: int, lo: int, hi: int) -> void:
+# The driver verified the entire old image before starting replay.
+# Equal bytes already reconstruct the old object. Keep the layout
+# cursor independent of the smaller write and block-digest interval.
+def swap_text(obj: &mut Txt, exe: &mut ReplayImage, src: int, dst: int, lo: int, hi: int, span: &mut ReplaySpan) -> void:
+    while lo < hi and obj.b[src + lo] == int(exe.b[dst + lo]):
+        lo += 1
+    if lo >= hi:
+        return
+    while hi > lo + 1 and obj.b[src + hi - 1] == int(exe.b[dst + hi - 1]):
+        hi -= 1
+    cover_replay(span, dst + lo, dst + hi)
     for k in lo..hi:
         let old = exe.b[dst + k]
         exe.b[dst + k] = u8(obj.b[src + k])
@@ -232,7 +242,6 @@ def replay_object(plan: &mut Txt, saved: int, at: int, count: int, limit: int, c
         if dst < cursor.prev or not ld_span(dst, size, text_end):
             return False
         cursor.prev = dst + size
-        cover_replay(span, dst, cursor.prev)
         let lo = 0
         while r < l.r_sec.n and l.r_sec.b[r] < s:
             r += 1
@@ -242,10 +251,10 @@ def replay_object(plan: &mut Txt, saved: int, at: int, count: int, limit: int, c
             let end = ld_field_end(lo, off, width, size)
             if end < 0:
                 return False
-            swap_text(obj, exe, src, dst, lo, off)
+            swap_text(obj, exe, src, dst, lo, off, span)
             lo = end
             r += 1
-        swap_text(obj, exe, src, dst, lo, size)
+        swap_text(obj, exe, src, dst, lo, size, span)
     # Restore discarded bytes only at the original section coordinates.
     # Neither image nor span is touched. Update the private receipt for
     # the next edit. The caller still verifies the complete old object.
@@ -301,14 +310,7 @@ def replay_literals(plan: &Txt, at: int, limit: int, pool: int, text_end: int, c
         if changed:
             if rd64(obj, limit + src) != length - 9 or obj.b[limit + src + length - 1] != 0:
                 return False
-            # A code-only edit should not extend the write and rehash
-            # range across the rest of the text segment into rodata.
-            let lo = 8
-            while lo < length - 1 and obj.b[limit + src + lo] == int(exe.b[dst + lo]):
-                lo += 1
-            if lo < length - 1:
-                swap_text(obj, exe, limit + src, dst, lo, length - 1)
-                cover_replay(span, dst + lo, dst + length - 1)
+            swap_text(obj, exe, limit + src, dst, 8, length - 1, span)
         prev = src + length
         dst += length
     cursor.last = dst
