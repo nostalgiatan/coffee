@@ -92,8 +92,6 @@ def commands() -> void raises Error:
     if chmod(name, 488) != 0:
         raise Error(1, "cannot set mode")
     let before = file_stamp(&fs, -100, &name)?
-    invoke("", 2)?
-    invoke("--check\n", 2)?
     invoke("--bad\n", 2)?
     invoke("one file.cf\nlater.txt\n", 2)?
     invoke("missing.cf\n", 1)?
@@ -143,10 +141,83 @@ def commands() -> void raises Error:
     remove_file(&txt_of("sym.cf"))
     remove_file(&txt_of("hard.cf"))
 
+def fixture_dir(fs: &StdFs, path: &str) -> void raises Error:
+    if syscall(fs.mkdir_at, -100, int(path as object), 493) != 0:
+        raise Error(1, f"cannot create {path}")
+
+def discovery() -> void raises Error:
+    let fs = std_fs()?
+    let base = f"fmt-{fs.pid}"
+    fixture_dir(&fs, &base)?
+    let enter = 49
+    let symlink_at = 36
+    if host_machine() == 62:
+        enter = 80
+        symlink_at = 266
+    if syscall(enter, int(base as object)) != 0:
+        raise Error(1, "cannot enter formatter fixture")
+    let dirty = "x=1"
+    let clean = "x = 1\n"
+    put("other.cf", &dirty)?
+    invoke("", 1)?
+    fixture_dir(&fs, "src")?
+    invoke("--check\n", 1)?
+    invoke("src/\n", 1)?
+    fixture_dir(&fs, "src/子")?
+    let path = "src/子/咖啡 ☕.cf"
+    put(&path, &dirty)?
+    invoke("--check\n", 1)?
+    expect_file(&path, &dirty)?
+    invoke("", 0)?
+    expect_file(&path, &clean)?
+    expect_file("other.cf", &dirty)?
+
+    fixture_dir(&fs, "tests")?
+    fixture_dir(&fs, "tests/pkg")?
+    fixture_dir(&fs, "tests/target")?
+    fixture_dir(&fs, "tests/.hidden")?
+    put("tests/pkg/coffee.toml", "")?
+    put("tests/pkg/nested.cf", &dirty)?
+    put("tests/target/generated.cf", &dirty)?
+    put("tests/.hidden/a.cf", &dirty)?
+    put("tests/.file.cf", &dirty)?
+    put("tests/api.cfc", &dirty)?
+    if syscall(symlink_at, int("../other.cf" as object), -100, int("tests/sym.cf" as object)) != 0 or syscall(symlink_at, int(".." as object), -100, int("tests/up" as object)) != 0:
+        raise Error(1, "cannot create discovery links")
+    invoke("--check\n", 0)?
+    invoke("tests\n", 1)?
+    put("tests/case.cf", &dirty)?
+    invoke("", 0)?
+    expect_file("tests/case.cf", &clean)?
+    expect_file("tests/pkg/nested.cf", &dirty)?
+    expect_file("tests/target/generated.cf", &dirty)?
+    expect_file("tests/.hidden/a.cf", &dirty)?
+    expect_file("tests/.file.cf", &dirty)?
+    expect_file("tests/api.cfc", &dirty)?
+    invoke("tests/up\n", 1)?
+    invoke("tests/up/other.cf\n", 1)?
+    expect_file("other.cf", &dirty)?
+
+    put(&path, &dirty)?
+    invoke("src\nlater.txt\n", 2)?
+    invoke("src\n--check\n", 2)?
+    invoke("src\n\xff.cf\n", 2)?
+    expect_file(&path, &dirty)?
+    invoke("src/\ntests/pkg\n", 0)?
+    expect_file(&path, &clean)?
+    expect_file("tests/pkg/nested.cf", &clean)?
+    put(&path, &dirty)?
+    invoke(&f"{path}\n", 0)?
+    expect_file(&path, &clean)?
+    put("src/bad\nname.cf", &dirty)?
+    invoke("src\n", 1)?
+    expect_file("src/bad\nname.cf", &dirty)?
+
 def main() -> int:
     try:
         examples()
         commands()
+        discovery()
     except Error as err:
         say(f"FAIL: {err.note}\n")
         return 1

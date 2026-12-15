@@ -1,0 +1,55 @@
+# Run in a test directory with both rebuilt tools on PATH.
+from std import eprintln
+from std.fs import read_file, write_file
+from std.strings import starts_with, contains
+from tool_version import tool_version
+from libc import system of c
+
+def invoke(cmd: str, expected: int) -> str raises Error:
+    let status = system(f"{cmd} > cli.out 2> cli.err")
+    let out = read_file("cli.out")?
+    let err = read_file("cli.err")?
+    if status != expected * 256 or (expected == 0 and len(err) > 0):
+        raise Error(1, f"{cmd}: expected exit {expected}, got status {status}\n{out}{err}")
+    return out
+
+def failed(err: Error) -> int:
+    eprintln(err.note)
+    return 1
+
+@catch(failed)
+def main() -> int:
+    let tools = ["coffee2", "tea"]
+    for i in 0..len(tools):
+        let tool = clone tools[i]
+        if invoke(f"{tool} --version", 0)? != f"{tool} {tool_version()}\n":
+            raise Error(1, f"unexpected {tool} version")
+        let help = invoke(f"{tool} --help", 0)?
+        if not starts_with(&help, &f"usage: {tool} ") or not contains(&help, "--version") or invoke(f"{tool} -h", 0)? != help:
+            raise Error(1, f"unexpected {tool} help")
+        invoke(tool, 2)?
+        invoke(f"{tool} --help extra", 2)?
+        invoke(f"{tool} --version extra", 2)?
+    let overview = invoke("tea help", 0)?
+    if overview != invoke("tea --help", 0)? or contains(&overview, "  recover "):
+        raise Error(1, "unexpected Linux command list")
+    let commands = ["help", "init", "doctor", "fmt", "deps", "lock", "pack", "unpack", "update", "deploy", "std", "lsp", "check", "build", "run", "test", "jit", "prof"]
+    for i in 0..len(commands):
+        let name = clone commands[i]
+        let help = invoke(f"tea help {name}", 0)?
+        if not contains(&overview, &f"  {name} ") or not starts_with(&help, &f"usage: tea {name}") or invoke(f"tea {name} --help", 0)? != help or invoke(f"tea {name} -h", 0)? != help:
+            raise Error(1, f"unexpected help for {name}")
+    invoke("tea help unknown", 2)?
+    invoke("tea doctor unexpected", 2)?
+    invoke("tea build --json", 2)?
+    invoke("tea unknown --help", 2)?
+    invoke("tea help build extra", 2)?
+    invoke("tea build --bad --help", 2)?
+    invoke("tea help ''", 2)?
+    invoke("tea '' --help", 2)?
+    write_file("coffee.toml", "[package]\nname = \"probe\"\n[build]\nmain = \"probe.cf\"\n")?
+    write_file("probe.cf", "def main() -> int:\n    return 37\n")?
+    invoke("coffee2 probe.cf -j 1 -o --help", 0)?
+    invoke("./--help", 37)?
+    invoke("tea run -j 1 -- --help -h --version", 37)?
+    return 0

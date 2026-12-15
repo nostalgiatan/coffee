@@ -6,7 +6,7 @@ from files import *
 from args import *
 from std_files import *
 from std.sha256 import sha256
-from std.strings import contains
+from std.strings import contains, starts_with, ends_with
 from test_pack import check, put, setup, enter, absent
 from libc import access of c
 
@@ -49,10 +49,18 @@ def exercise_cflib() -> void raises Error:
     let lock = command_text(&read_file(&txt_of("coffee.lock")))
     if not contains(&lock, &f"{sha256(&data)} cflib {lib}\n"):
         raise Error(1, "missing binary SHA-256")
-    check(&f"build --locked --lib -j 1 --compiler {tool}", 0)?
-    expect_args(&f"src/entry.cf\n-I\n{lib}\n-j\n1\n--emit-lib\n-o\ntarget/build/sample.cflib\n")?
-    if not read_file(&txt_of("target/build/sample.cflib")).is("output"):
-        raise Error(1, "missing library output")
+    # The stub returns success but writes ordinary text. The invalid
+    # index must never replace the previous build.
+    setup(&fs, "target")?
+    setup(&fs, "target/build")?
+    put("target/build/sample.cflib", "previous")?
+    check(&f"build --locked --lib -j 1 --compiler {tool}", 1)?
+    let staged = command_text(&read_file(&txt_of("argv")))
+    if not starts_with(&staged, &f"src/entry.cf\n-I\n{lib}\n-j\n1\n--emit-lib\n-o\ntarget/.tea-build-") or not ends_with(&staged, "/sample.cflib\n"):
+        raise Error(1, f"unexpected library arguments: {staged}")
+    remove_file(&txt_of("argv"))
+    if not read_file(&txt_of("target/build/sample.cflib")).is("previous"):
+        raise Error(1, "bad compiler output replaced the prior library")
     absent("target/obj")?
     # The runtime output uses the entry stem. File includes still key reuse by content.
     let jit = f"jit --no-run --target aarch64 --compiler {tool}"

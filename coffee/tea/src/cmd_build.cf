@@ -1,7 +1,7 @@
 # `tea build` and `tea run`: compile the entry of `coffee.toml` (`[build] main`, default
 # `src/main.cf`) with `coffee2` into `target/build/<package name>`; `run` then starts it.
 #
-#     tea check [--locked] [-I dir]... [--compiler path] [-j N]
+#     tea check [--json] [--locked] [-I dir]... [--compiler path] [-j N]
 #     tea build [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug] [--lib [--shared]]
 #     tea run   [--locked] [-O0..-O3] [-I dir]... [--compiler path] [-j N] [--whole] [--debug] [-- program arguments...]
 #
@@ -14,6 +14,8 @@ from libc import fflush of c
 from build_args import *
 from shared_link import compile_shared
 from shared_library import check_library_inputs, compile_shared_library
+from cflib_index import cfl_index
+from std.path import basename
 from std.sha256 import sha256
 
 def compiler_selection(cmd: &mut Command, s: &Selection) -> void:
@@ -37,19 +39,25 @@ def dispatch_failed(err: Error) -> int:
 # A compiler that exits successfully without writing its output must
 # never cause a previous selection to be executed. Publish only a fresh
 # file and keep the last successful executable intact on failure.
-def compile_selected(cmd: &mut Command, out: &str) -> int raises Error:
+def compile_selected(cmd: &mut Command, out: &str, library: bool) -> int raises Error:
     let fs = std_fs()?
     let stage = f"target/.tea-build-{fs.pid}"
     if syscall(fs.mkdir_at, -100, int(stage as object), 448) != 0:
         raise Error(1, f"cannot stage {stage}")
     let file = f"{stage}/bin"
+    if library:
+        file = f"{stage}/{basename(out)}"
     cmd.arg(file)
     let rc = 1
     try:
         rc = cmd.run()
-        if rc == 0 and (not jit_nonempty(&txt_of(&file)) or syscall(fs.rename_at2, -100, int(file as object), -100, int(out as object), 0) != 0):
-            say(f"tea: cannot publish compiler output {out}\n")
-            rc = 1
+        if rc == 0:
+            let ready = jit_nonempty(&txt_of(&file))
+            if ready and library:
+                ready = cfl_index(&read_file(&txt_of(&file))).count > 0
+            if not ready or syscall(fs.rename_at2, -100, int(file as object), -100, int(out as object), 0) != 0:
+                say(f"tea: cannot publish compiler output {out}\n")
+                rc = 1
     except Error as err:
         rc = dispatch_failed(err)
     remove_file(&txt_of(&file))
@@ -84,6 +92,8 @@ def run_build(a: &Args) -> int:
         cmd.arg(f"{b.jobs}")
     let out = "/dev/null"
     if b.check:
+        if b.json:
+            cmd.arg("--diagnostics=json")
         cmd.arg("--verify")
         if not b.selection.target.is("wasm32-none"):
             cmd.arg("--emit-obj")
@@ -118,13 +128,13 @@ def run_build(a: &Args) -> int:
     let rc = 0
     if shared:
         rc = compile_shared(&mut cmd, &b.compiler, &b.inc, &pr.portable, &out)?
-    elif not b.check and not b.lib and (b.selection.enabled.n > 0 or b.selection.target.n > 0 or not b.selection.defaults or not b.compiler.is("coffee2")):
-        rc = compile_selected(&mut cmd, &out)?
+    elif not b.check and (b.lib or b.selection.enabled.n > 0 or b.selection.target.n > 0 or not b.selection.defaults or not b.compiler.is("coffee2")):
+        rc = compile_selected(&mut cmd, &out, b.lib)?
     else:
         cmd.arg(out)
         rc = cmd.run()?
     if rc != 0:
-        if not shared:
+        if not shared and not b.json:
             say(f"tea: {txt_str(&b.compiler)} exited {rc}\n")
         return 1
     if not a.get(1).is("run"):

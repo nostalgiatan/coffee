@@ -1,4 +1,5 @@
 from txt import *
+from cli_help import *
 from cstr import *
 from files import *
 from cli import *
@@ -16,11 +17,6 @@ from win_test import run_test
 from std.mem import StrBuf
 from tea_host import tea_pid of c
 from libc import mkdir, remove, rename of c
-
-def usage() -> int:
-    say("usage: tea init [NAME]\n       tea deps [--test]\n       tea lock [--check]\n       tea fmt [--check] FILE.cf...\n       tea check [--locked] [-I DIR]... [-j 1] [--compiler PATH]\n       tea build|run [build only: --lib] [--locked] [-O0..-O3] [-I DIR]... [-j 1] [--compiler PATH] [--whole] [run only: -- ARGS...]\n       tea test [--json] [--locked] [-I DIR]... [-j 1] [--compiler PATH] [FILE.cf]...\n       tea lsp [--test] [--locked] [-I DIR]... [--server PATH]\nmacOS supports whole builds and serial tests without caching.\n")
-    say("Use [--features a,b] [--no-default-features] [--target=TARGET] with build, check, run, test, lsp, deps or lock. Build, run and test require a native target.\n")
-    return 2
 
 def run_build(a: &Args) -> int:
     let b = build_options(a, True)
@@ -49,6 +45,8 @@ def run_build(a: &Args) -> int:
     let stage = f"target/build/.tea-build-{tea_pid()}"
     let pending = "/dev/null"
     if b.check:
+        if b.json:
+            words.push("--diagnostics=json")
         words.push("--verify")
         if not b.selection.target.is("wasm32-none"):
             words.push("--emit-obj")
@@ -87,7 +85,8 @@ def run_build(a: &Args) -> int:
             say(f"tea: cannot publish compiler output {out}\n")
             return 1
     if rc != 0:
-        say(f"tea: compiler exited {rc}\n")
+        if not b.json:
+            say(f"tea: compiler exited {rc}\n")
         return 1
     if not a.is(1, "run"):
         return 0
@@ -99,8 +98,9 @@ def run_build(a: &Args) -> int:
 
 def main() -> int:
     let a = read_args()
-    if a.n < 2:
-        return usage()
+    let info = tea_cli_info(&a)
+    if info >= 0:
+        return info
     for i in 2..a.n:
         if a.is(1, "run") and a.is(i, "--"):
             break

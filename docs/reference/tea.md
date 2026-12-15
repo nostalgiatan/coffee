@@ -8,6 +8,24 @@ A binary dependency gets its module name from the `.cflib` filename.
 Each case-sensitive name must resolve to a single dependency key across
 the selected graph, even when the exports differ. See [Tea's example](../../coffee/tea/README.md).
 
+## Check an installation
+
+Use `tea --version` and `coffee2 --version` to compare tools. The current
+development version is `0.11.0-dev`. For a list of commands on this host,
+run `tea --help`. Both `tea help build` and `tea build --help` describe one
+command. Options after `tea run --` belong to the program.
+
+On Linux, `tea doctor` lists the tools on `PATH` and checks for a readable
+`std.cf` in the working directory's library or the SDK of the selected
+`coffee2`. It follows compiler symlinks. A missing compiler or library
+returns 1. Other tools are optional. This checks paths and permissions
+without starting a compiler or reading `coffee.toml`. Explicit project
+dependencies and `-I` paths can still select another copy of `std`.
+
+For `tea build --lib`, Tea stages the new `.cflib` and checks its index
+before replacing a previous build. An empty, missing or malformed index
+makes the build fail even when a custom compiler exits successfully.
+
 ## Machine-readable tests
 
 Run `tea test --json -j 1` on Linux, macOS or Windows. Select files
@@ -172,6 +190,7 @@ This reference describes Linux unless it says otherwise. The
 
 | Command | Purpose |
 |---|---|
+| [`doctor`](#check-an-installation) | Locate installed tools and the standard library on Linux. |
 | [`init [NAME]`](#start-a-project) | Create a manifest, a program and a test in the current directory. |
 | [`lock [--check]`](#tea-lock) | Write the local dependency lock or verify it without changing it. |
 | [`pack [--deps] --to FILE`](#transfer-a-source-package) | Archive one source package or include its local source dependencies. |
@@ -179,8 +198,8 @@ This reference describes Linux unless it says otherwise. The
 | [`update NAME --path PATH [--test] [--sha256 HEX]`](#switch-local-dependencies-with-tea-update) | Switch to a local package or portable binary and refresh the lock. |
 | [`recover`](#tea-recover) | Recover an interrupted `tea update` in the current directory on Windows. |
 | [`lsp [--test] [--locked]`](#tea-lsp) | Start the language server with the project's search paths. |
-| [`check [--locked]`](#tea-check-and-tea-fmt) | Compile and verify the project entry without linking or keeping build artifacts. |
-| [`fmt [--check] FILE.cf...`](#tea-check-and-tea-fmt) | Format the named sources or list files that need changes. |
+| [`check [--json] [--locked]`](#tea-check-and-tea-fmt) | Compile and verify the project entry without linking or keeping build artifacts. |
+| [`fmt [--check] [PATH...]`](#tea-check-and-tea-fmt) | Format the named sources or list files that need changes. |
 | [`std install --from DIR --to DIR/std`](tea-std-install.md) | Install the standard library offline without overwriting an existing destination. Print the local path for `[dependencies]`. |
 | [`deps [--test]`](#local-dependencies-and-tea-deps) | Validate local dependencies. List packages and source directories in search order, then native libraries in static link order. |
 | [`test`](#tea-test) | Run the tests in `tests/` or select individual files. |
@@ -199,7 +218,7 @@ only `tea` and `coffee2` on `PATH`.
 ```sh
 tea init hello
 tea lock
-tea fmt --check src/main.cf tests/test_main.cf
+tea fmt --check
 tea check --locked
 tea test --locked -j 2
 tea run --locked -j 1
@@ -263,14 +282,24 @@ writing and replaces it in the same directory. See the
 
 ## tea check and tea fmt
 
-`tea check [--locked] [-I dir]... [--compiler path] [-j N]` uses the build
+`tea check [--json] [--locked] [-I dir]... [--compiler path] [-j N]` uses the build
 entry and the project's search paths. It passes
 `-O0 --verify --emit-obj -o /dev/null` to the compiler. This checks syntax,
 types, ownership and IR, then generates and discards object code. Run
 `tea build` to catch link errors such as unresolved symbols.
 
-[`tea fmt`](../../coffee/tea/src/cmd_fmt.cf) takes one or more explicit
-`.cf` paths. It adjusts trailing whitespace, the final newline and spacing
+Use `tea check --json` for [one JSON object per source error](cli.md#source-diagnostics).
+A successful check prints no records. Invalid arguments, project errors
+and some compiler failures still use text. Always inspect the exit status.
+
+[`tea fmt`](../../coffee/tea/src/cmd_fmt.cf) accepts explicit `.cf` paths
+on every host. Linux also accepts directories and UTF-8 paths. With no
+path it walks `src/` and `tests/` under the working directory. It skips
+links, hidden entries, nested packages and folders named `target`,
+`node_modules`, `dist` or `build`. Pass a nested package explicitly to
+format it. An empty scan or a recursion depth above 64 returns 1.
+
+The formatter adjusts trailing whitespace, the final newline and spacing
 around separators, brackets, assignments and return arrows. It preserves
 indentation, line continuations, comments, strings and interpolations.
 It leaves arithmetic operator spacing, named constructor arguments and
@@ -323,7 +352,7 @@ Each worker independently checks the invocation, inputs and recorded result.
    the compiler, the ordered `-I` arguments and the value of `-j`.
 2. **Sources and dependencies.** Tea checks the root and resolved local
    dependency manifests and the test entry. It scans the entry directory,
-   search directories and the default `library/std/src` for `.cf`, `.cfc`,
+   search directories, `library/std/src` and the compiler's SDK library for `.cf`, `.cfc`,
    `coffee.toml` and local link inputs (`.o`, `.a`, `.so` and `.so.*`).
    For `-I name.cfc`, it also checks the selected `name.o` or `libname.a`
    beside the declaration. Tea compares paths and contents. A new file
@@ -748,7 +777,7 @@ module. Pass program arguments after `--`.
 command (including the entry, ordered search paths and target), the
 compiler contents, the entry file and the CFL2 contents. It also checks
 the paths and contents of `.cf` and `.cfc` files under the entry directory,
-search directories and default `library/std/src`.
+search directories, `library/std/src` and the selected compiler's SDK library.
 
 Edits that preserve timestamps, new files that shadow existing ones
 and deletions all trigger a rebuild. Even an unused file can cause a

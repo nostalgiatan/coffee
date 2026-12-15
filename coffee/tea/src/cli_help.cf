@@ -1,0 +1,102 @@
+from tool_version import tool_version
+
+# One entry supplies both the command list and the detailed usage on this host.
+class TeaHelp:
+    topic: Txt
+    found: bool
+
+    def command(mut self, name: str, summary: str, syntax: str) -> void:
+        if self.topic.n == 0:
+            let label = f"  {name}"
+            for i in len(name)..10:
+                label += " "
+            say(f"{label}{summary}\n")
+        elif self.topic.is(&name):
+            self.found = True
+            say(f"usage: tea {name}")
+            if len(syntax) > 0:
+                say(f" {syntax}")
+            say(f"\n\n{summary}\n")
+
+def show_help(take topic: Txt) -> int:
+    let h = TeaHelp(topic=topic, found=False)
+    if h.topic.n == 0:
+        say("usage: tea <command> [options]\n       tea -h | --help | --version\n       tea help [command] | tea <command> --help\n\ncommands:\n")
+    h.command("help", "Show help for Tea or one command", "[command]")
+    h.command("init", "Create a project in this directory", "[NAME]")
+    when target.os == "linux":
+        h.command("doctor", "Locate tools and the compiler's standard library", "")
+        h.command("fmt", "Format files or directories (default src/ and tests/)", "[--check] [FILE.cf | DIR]...")
+    else:
+        h.command("fmt", "Format Coffee sources or check their formatting", "[--check] FILE.cf...")
+    let selection = "[--features a,b] [--no-default-features] [--target=TARGET]"
+    h.command("deps", "List local package sources", f"[--test] {selection}")
+    h.command("lock", "Write or check coffee.lock", f"[--check] {selection}")
+    when target.os != "macos":
+        h.command("pack", "Archive local sources and optional dependencies", "[--deps] --to FILE")
+        h.command("unpack", "Extract a local source archive", "FILE --to DIR")
+        h.command("update", "Change a local dependency and refresh coffee.lock", "NAME --path PATH [--test] [--sha256 HEX]")
+    when target.os == "windows":
+        h.command("recover", "Recover an interrupted dependency update", "")
+    when target.os == "linux":
+        h.command("deploy", "Publish, verify or archive a Linux shared client", "EXE --to DIR [--with-manifest] [[--providers DIR] --manifest FILE]\n       tea deploy --verify DIR [--manifest FILE]\n       tea deploy --pack DIR --to FILE [--manifest FILE]\n       tea deploy --unpack FILE --to DIR [--manifest FILE]\n       tea deploy EXE --check [[--providers DIR] --manifest FILE]\n       tea deploy EXE --write-manifest FILE")
+        h.command("std", "Install a local standard library", "install --from PATH --to PATH/std")
+    h.command("lsp", "Start the project language server", f"[--test] [--locked] [-I DIR]... [--server PATH] {selection}")
+    let jobs = "[-j 1]"
+    let build = "[-O0..-O3] [--whole]"
+    let lib = "[--lib]"
+    let tests = "[--json]"
+    when target.os == "linux":
+        jobs = "[-j N]"
+        build += " [--debug]"
+        lib = "[--lib [--shared]]"
+        tests += " [--cache]"
+    let common = f"[--locked] [-I DIR]... {jobs} [--compiler PATH] {selection}"
+    h.command("check", "Verify without linking, optionally with JSON source diagnostics", f"[--json] {common}")
+    h.command("build", "Build the project executable or library", f"{lib} {build} {common}")
+    when target.os == "linux":
+        if h.topic.is("build"):
+            say("Use tea build --session for a host compiler session on stdin/stdout (-j 1).\n")
+    h.command("run", "Build and run the program", f"{build} {common} [-- ARGS...]")
+    h.command("test", "Compile and run project tests", f"{tests} {common} [FILE.cf]...")
+    when target.os == "linux":
+        h.command("jit", "Run through cfjit", "[file.cf] [-I DIR]... [--compiler PATH] [--jit PATH] [--runner CMD] [--target NAME] [--no-run] [-- ARGS...]")
+        if h.topic.is("jit"):
+            say("With --runner, Tea reads the guest architecture from --jit PATH before compiling.\nUse --target NAME for a wrapper. --no-run builds without launching the JIT or runner.\n")
+        h.command("prof", "Profile hot functions and lines", "[file.cf] [-I DIR]... [-O0|-O1] [--jit] [--hz N] [--top N] [--seconds N] [--folded FILE] [--compiler PATH] [--prof PATH] [--cfjit PATH] [-- ARGS...]")
+    else:
+        if h.topic.n == 0 or h.topic.is("build") or h.topic.is("run") or h.topic.is("test"):
+            say("\nBuild, run and test require a native target and use -j 1.\n")
+    if h.topic.n > 0 and not h.found:
+        say("tea: unknown command. Use 'tea help' to list commands.\n")
+        return 2
+    return 0
+
+def usage() -> int:
+    show_help(new_txt())
+    return 2
+
+def help_flag(w: &Txt) -> bool:
+    return w.is("-h") or w.is("--help")
+
+# Match whole invocations only. Never scan option values or program arguments.
+# A negative result leaves dispatch (including LSP and session I/O) untouched.
+def tea_cli_info(a: &Args) -> int:
+    if a.n < 2:
+        return usage()
+    let cmd = a.get(1)
+    let subhelp = a.n == 3 and help_flag(&a.get(2))
+    if not subhelp and not cmd.is("help") and not help_flag(&cmd) and not cmd.is("--version"):
+        return -1
+    when target.os != "linux":
+        tea_output = 1
+    if a.n == 2:
+        if cmd.is("--version"):
+            say(f"tea {tool_version()}\n")
+            return 0
+        return show_help(new_txt())
+    if subhelp and cmd.n > 0:
+        return show_help(cmd)
+    if cmd.is("help") and a.n == 3 and a.get(2).n > 0:
+        return show_help(a.get(2))
+    return usage()

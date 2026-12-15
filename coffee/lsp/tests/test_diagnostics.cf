@@ -2,7 +2,7 @@
 # output onto the protocol stream.
 from wire import wire_write_fd, wire_read_fd, json_quote
 from std.fs import File, FileWriter
-from std.json import json_field_object, json_field_int, json_field_array, json_array, json_field_str
+from std.json import JsonArray, json_field_object, json_field_int, json_field_array, json_array, json_field_str
 from std.strings import contains
 from std import eprintln
 from libc import system of c
@@ -38,13 +38,97 @@ def expect_issue(fd: int, version: int, code: &str, row: int, col: int) -> void 
     if json_field_int(&params, "version")? != version:
         raise Error(1, f"stale document: {msg}")
     let issues = json_array(&json_field_array(&params, "diagnostics")?, -1)?
-    if len(code) == 0 and issues.count == 0:
+    if len(code) == 0:
+        if issues.count != 0:
+            raise Error(1, f"expected diagnostics to clear: {msg}")
         return
     let issue = issues.item_object(0)?
     let span = json_field_object(&issue, "range")?
     let start = json_field_object(&span, "start")?
     if not contains(&json_field_str(&issue, "message")?, code) or json_field_int(&start, "line")? != row or json_field_int(&start, "character")? != col:
         raise Error(1, f"unexpected finding: {msg}")
+
+def open_module(fd: int, uri: &str, source: &str) -> void raises Error:
+    let doc = "{\"uri\":" + json_quote(uri) + ",\"version\":1,\"text\":" + json_quote(source) + "}"
+    wire_write_fd(fd, &("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":" + doc + "}}"))?
+
+def detail_inputs(fd: int) -> void raises Error:
+    let module = "class Box:\n    value: int\ndef value() -> int: return 1\n"
+    open_module(fd, "file:///red.cf", &module)?
+    open_module(fd, "file:///blue.cf", &module)?
+    let names = "from red import Box as Red\nfrom blue import Box as Blue\n"
+    let body = "def f(take x: Red) -> Blue:\n    return x\ndef main() -> int:\n    return True\n"
+    change(fd, 8, &(names + body))?
+    # Same imports, changed body. The replayed graph must retain edit maps.
+    change(fd, 9, &(names + "\n" + body))?
+    change(fd, 10, "import red as p\r\nimport blue as q\r\ndef main() -> int:\r\n    return p.value() + len(\"😀\") + missing + q.value() + absent\r\n")?
+    let head = "def consume(marker: &str, take item: str) -> int: return len(item)\r\nwhen build.test:\r\n"
+    let moved = "    def moved() -> int:\r\n        let a = \"a\"\r\n        when build.debug:\r\n            let n = consume(\"😀\", take a)\r\n        return len(\"😀\") + len(a)\r\n"
+    let dropped = "    def dropped() -> int:\r\n        let b = \"b\"\r\n        del b\r\n        return len(b)\r\n"
+    change(fd, 11, &(head + moved + dropped))?
+    change(fd, 12, "def main() -> int: return 0\n")?
+    change(fd, 13, "def risk() -> int raises Error:\n    return 1\ndef main() -> int:\n    return risk()\n")?
+    open_module(fd, "file:///broken.cf", "# dependency\ndef broken() -> int:\n    return \"bad\"\n")?
+    change(fd, 14, "from broken import broken\ndef main() -> int: return broken()\n")?
+    change(fd, 15, "from broken import broken\ndef main() -> int:\n    return True\n")?
+
+def detail_pair(fd: int, version: int) -> JsonArray raises Error:
+    let msg = wire_read_fd(fd)?
+    let params = json_field_object(&msg, "params")?
+    let items = json_array(&json_field_array(&params, "diagnostics")?, -1)?
+    if json_field_int(&params, "version")? != version or items.count != 2 or json_field_str(&params, "uri")? != "file:///diagnostics.cf":
+        raise Error(1, f"expected two diagnostics at version {version}: {msg}")
+    return items
+
+def check_span(item: &str, row: int, col: int) -> void raises Error:
+    let span = json_field_object(item, "range")?
+    let start = json_field_object(&span, "start")?
+    let end = json_field_object(&span, "end")?
+    if json_field_int(&start, "line")? != row or json_field_int(&start, "character")? != col or json_field_int(&end, "line")? != row or json_field_int(&end, "character")? != col + 1:
+        raise Error(1, f"incorrect UTF-16 range: {item}")
+
+def check_origin(item: &str, note: &str, row: int, col: int) -> void raises Error:
+    let related = json_array(&json_field_array(item, "relatedInformation")?, -1)?
+    let link = related.item_object(0)?
+    let location = json_field_object(&link, "location")?
+    let line = row + 1
+    if related.count != 1 or json_field_str(&location, "uri")? != "file:///diagnostics.cf" or json_field_str(&link, "message")? != *note or not contains(&json_field_str(item, "message")?, &f"/diagnostics.cf:{line}: {note}"):
+        raise Error(1, f"incorrect origin: {item}")
+    check_span(&location, row, col)?
+
+def detail_outputs(fd: int) -> void raises Error:
+    expect_issue(fd, 1, "", 0, 0)?
+    expect_issue(fd, 1, "", 0, 0)?
+    for version in 8..10:
+        let types = detail_pair(fd, version)?
+        let named = types.item_object(0)?
+        let basic = types.item_object(1)?
+        check_span(&named, version - 5, 11)?
+        check_span(&basic, version - 3, 11)?
+        let data = json_field_object(&named, "data")?
+        if json_field_int(&named, "code")? != 100:
+            raise Error(1, f"missing diagnostic code: {named}")
+        let want = json_field_str(&data, "expected")?
+        let got = json_field_str(&data, "actual")?
+        if not contains(&want, "/blue.cf::Box") or not contains(&got, "/red.cf::Box") or not contains(&json_field_str(&named, "message")?, &f"note: expected {want}, found {got}") or not contains(&json_field_str(&basic, "message")?, "note: expected int, found bool"):
+            raise Error(1, f"incorrect type notes: {named} {basic}")
+    let scopes = detail_pair(fd, 10)?
+    check_span(&scopes.item_object(0)?, 3, 35)?
+    check_span(&scopes.item_object(1)?, 3, 57)?
+    let ownership = detail_pair(fd, 11)?
+    let moved = ownership.item_object(0)?
+    let dropped = ownership.item_object(1)?
+    check_span(&moved, 6, 31)?
+    check_origin(&moved, "note: value moved here", 5, 39)?
+    check_span(&dropped, 10, 19)?
+    check_origin(&dropped, "note: value released here", 9, 12)?
+    expect_issue(fd, 12, "", 0, 0)?
+    expect_issue(fd, 13, "on the caller and append", 3, 11)?
+    expect_issue(fd, 1, "note: expected int, found str", 2, 11)?
+    # A dependency-only finding is anchored here, never at its foreign offset.
+    expect_issue(fd, 14, "broken.cf:3: type finding E100", 0, 0)?
+    expect_issue(fd, 15, "note: expected int, found bool", 2, 11)?
+    expect_issue(fd, 16, "Check the module name", 1, 0)?
 
 @catch(failed)
 def main() -> int:
@@ -56,13 +140,15 @@ def main() -> int:
     request(fd, 2, "initialize")
     request(fd, 3, "unknown")
     request(fd, 4, "textDocument/definition")
-    wire_write_fd(fd, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///diagnostics.cf\",\"version\":1,\"text\":\"def main() -> int:\\n    return True\\n\"}}}")
+    open_module(fd, "file:///diagnostics.cf", "def main() -> int:\n    return True\n")
     change(fd, 2, "def main() -> int:\r\n    return len(\"😀\") + missing\r\n")
     change(fd, 3, "def main() -> int:\n    let a = \"item\"\n    del a\n    return len(a)\n")
     change(fd, 4, "def main() -> int:\n    return 0\n")
     change(fd, 5, "when host.arch != \"wasm32\" and target.arch == \"wasm32\" and build.debug and build.test and build.feature(\"b\"):\n    def main() -> int:\n        return missing\nelse:\n    from absent import x\n")
     change(fd, 6, "# header\nwhen build.unknown:\n    let x = 1\n")
     change(fd, 7, "when build.test:\n    def main() -> int: return 0\n")
+    detail_inputs(fd)
+    change(fd, 16, "# header\nfrom absent import test\n")
     request(fd, 5, "shutdown")
     request(fd, 6, "textDocument/definition")
     wire_write_fd(fd, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}")
@@ -86,6 +172,7 @@ def main() -> int:
     expect_issue(stream, 5, "E200", 2, 15)
     expect_issue(stream, 6, "invalid when condition", 1, 0)
     expect_issue(stream, 7, "", 0, 0)
+    detail_outputs(stream)
     expect_id(stream, 5)
     expect_error(stream, -32600)
     if wire_read_fd(stream) != "":

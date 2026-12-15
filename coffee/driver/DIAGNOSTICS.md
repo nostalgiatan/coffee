@@ -1,5 +1,15 @@
 # 第 8 阶段 · 命令行诊断
 
+## Structured output
+
+Run `tea check --json` or `coffee2 main.cf --diagnostics=json` for the
+[diagnostic stream](../../docs/reference/cli.md#source-diagnostics).
+A missing Coffee module has code 600 and category `import`. E100 carries
+the expected and actual types. E300 and E301 can include the origin of a
+move or release. The [language server](../lsp/README.md#read-editor-diagnostics)
+converts these positions to editor ranges. For test status and captured
+output use `tea test --json`.
+
 ## 如何读报错
 
 下面的 `main` 在第 4 行调用了声明为 `raises Error` 的函数。调用从第 12 个字节开始。

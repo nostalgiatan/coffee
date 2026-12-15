@@ -1,7 +1,8 @@
-# tea fmt [--check] FILE.cf...
+# tea fmt [--check] [FILE.cf | DIR]... (directories and defaults on Linux)
 # Only edit gaps between lexer spans. No expression parsing or reflow.
 from lexer import *
 from fmt_host import *
+from std.mem import StrBuf
 
 def fmt_open(k: int) -> bool:
     return k == int(Tk.LParen) or k == int(Tk.LBracket) or k == int(Tk.LBrace)
@@ -138,7 +139,10 @@ def fmt_source(src: &Txt) -> Txt raises Error:
     return out
 
 def fmt_usage() -> int:
-    say("usage: tea fmt [--check] FILE.cf...\n")
+    when target.os == "linux":
+        say("usage: tea fmt [--check] [FILE.cf | DIR]... (default: src/ and tests/)\n")
+    else:
+        say("usage: tea fmt [--check] FILE.cf...\n")
     return 2
 
 def run_fmt(a: &Args) -> int:
@@ -146,16 +150,28 @@ def run_fmt(a: &Args) -> int:
     let check = a.n > first and a.get(first).is("--check")
     if check:
         first += 1
-    if first >= a.n:
-        return fmt_usage()
-    # Validate the full argument list before editing the first path.
+    # Finish validation and discovery before editing the first path.
+    let files = StrBuf.new()
     for i in first..a.n:
         let path = a.get(i)
-        if path.n < 3 or path.b[0] == '-' or not fmt_path(&path) or not cut(&path, path.n - 3, path.n).is(".cf"):
+        if path.n == 0 or path.b[0] == '-' or not fmt_path(&path):
+            return fmt_usage()
+        when target.os != "linux":
+            if not txt_ends_with(&path, ".cf"):
+                return fmt_usage()
+            files.push(command_text(&path))
+    when target.os == "linux":
+        try:
+            fmt_collect(&mut files, a, first)
+        except Error as err:
+            say(f"tea fmt: {err.note}\n")
+            return err.code
+    else:
+        if files.len == 0:
             return fmt_usage()
     let rc = 0
-    for i in first..a.n:
-        let path = a.get(i)
+    for i in 0..files.len:
+        let path = txt_of(&files.get(i))
         try:
             if not fmt_file(&path, check):
                 rc = 1

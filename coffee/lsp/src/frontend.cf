@@ -5,14 +5,16 @@ from files import *
 from flat import *
 from conditions import may_have_when, select_suites
 from selection import suite_shifts
-from col import new_col
+from col import Col, new_col
 from nested import *
 from json_decode import *
 from args import *
 from lsp_host import *
+from sdk_path import sdk_library
 from std.path import dirname
 from std.io import write_all_fd
 from std.maps import StrMap
+from std.json import JsonCode, json_field_bool, json_field_int, json_field_reader, json_field_str
 from std.strings import str_matches_at, starts_with, str_slice, split_lines, StringBuilder
 from wire import *
 from definition import *
@@ -213,6 +215,12 @@ def snapshot_flat(args: &Args, reader: def(&Txt) -> Txt) -> Flat:
 
 def load_snapshot(args: &Args, reader: def(&Txt) -> Txt, headers: &mut PortableHeaders) -> Flat:
     let fl = new_flat()
+    when target.os == "windows":
+        let native = sdk_library()
+        if native.n > 0:
+            fl.sdk = lsp_include(&native)
+    else:
+        fl.sdk = sdk_library()
     fl.source_reader = reader
     if not read_lsp_options(args, &mut fl, True, headers):
         fl.count_error()
@@ -251,7 +259,7 @@ def check_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset:
         return 0
     let shifts = new_col()
     if query == LspQuery.Diagnostics and may_have_when(&src):
-        # Give diagnostic_report the same spelling that went into binding.
+        # Give the diagnostic mapper the same spelling that went into binding.
         # It can then undo alias rewrites before we restore indentation.
         let selected = select_suites(&fl.cfg, &src, &txt_of(path))
         if selected.n < 0:
@@ -259,12 +267,20 @@ def check_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset:
         shifts = suite_shifts(&src, &selected)
         src = take selected
         fl.conditional = True
+    # CLI module fragments carry alias edits through binding and parsing.
+    let previous = diag_json
+    if query == LspQuery.Diagnostics:
+        fl.parts = new_buf(ModuleSource, 16)
+        diag_json = True
     let snap = include_snapshot(fl, &src, &txt_of(&dirname(path)), &txt_of(path))
-    let tokens = new_tokens()
+    diag_json = previous
     if snap.fl.errs == 0:
-        let prelude = may_call_print(&snap.fl.out)
-        if snap.scope.uses.n > 0 or prelude:
-            tokens = snap.scope.resolve(&mut snap.fl, prelude)
+        if query == LspQuery.Diagnostics:
+            resolve_modules(&mut snap.fl, &mut snap.scope)
+        else:
+            let prelude = may_call_print(&snap.fl.out)
+            if snap.scope.uses.n > 0 or prelude:
+                snap.scope.resolve(&mut snap.fl, prelude)
     if query == LspQuery.Definition:
         let reply = definition_json(&snap.fl, &snap.scope, &src, offset)
         if not write_all_fd(1, &("\n" + reply)):
@@ -273,14 +289,24 @@ def check_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset:
     if snap.fl.errs > 0:
         return 1
     set_diag_files(src, reader)
-    let tree = snap.fl.parse_resolved(tokens)
+    # The LSP parser consumes a single buffer. Rebase the driver's edits
+    # at each rewritten fragment boundary, just as module_arena does.
+    for s in 0..snap.fl.nseg:
+        let part = &snap.fl.parts[s]
+        record_diag_moves(snap.fl.out.n, &part.edits.b, part.edits.n)
+        snap.fl.out.put_all(&part.text)
+    snap.fl.parts = new_buf(ModuleSource, 0)
+    let tree = snap.fl.parse_resolved(new_tokens())
     specialize_calls(&mut tree, &mut snap.fl, &mut snap.scope, False)
     if snap.fl.errs > 0:
         return 1
     set_line_map(&snap.fl.seg_line, &snap.fl.seg_src, &snap.fl.seg_unit, snap.fl.nseg, &snap.fl.units, snap.fl.lines, &new_txt())
     let types = new_tys()
     let globals = new_globals()
+    # Use the CLI diagnostic stream again for parse, scope, types and moves.
+    diag_json = True
     let prep = prepare_ast(tree, snap.fl.cfc_str(), &mut types, &mut globals)
+    diag_json = previous
     if not prep.ok:
         # Private worker output only. Emit changes in indentation after
         # the findings, leaving the first dependency message intact.
@@ -304,78 +330,131 @@ def decimal_at(line: &str, start: int) -> int:
         n = n * 10 + int(line[i]) - '0'
     return n
 
-def finding(text: &str, row: int, column: int, message: &str) -> str:
-    let first = lsp_offset(text, row, 0)
-    if first < 0:
-        first = 0
-    let at = first
-    while at < len(text) and at < first + column and text[at] != 10:
-        at += 1
-    let end = at
-    if end < len(text) and text[end] != 10 and text[end] != 13:
-        end += 1
-        while end < len(text) and (text[end] & 192) == 128:
-            end += 1
-    let span = location_range(text, at, end)
-    return "{\"severity\":1,\"source\":\"coffee\",\"range\":" + span + ",\"message\":" + json_quote(message) + "}"
+# Columns in driver records count bytes. Advance only by complete scalars,
+# and never extend a one-character range across a line ending.
+def finding_range(text: &str, row: int, column: int) -> str:
+    let cursor = WireCursor(offset=0, line=0, character=0)
+    if cursor.seek(text, row, 0) < 0:
+        cursor = WireCursor(offset=0, line=0, character=0)
+        column = 0
+    let limit = cursor.offset + column
+    while cursor.offset < len(text) and text[cursor.offset] != 10 and text[cursor.offset] != 13 and cursor.advance(text, limit):
+        continue
+    let start = cursor.character
+    if cursor.offset < len(text) and text[cursor.offset] != 10 and text[cursor.offset] != 13:
+        cursor.advance(text, len(text))
+    let line = "{\"line\":" + f"{cursor.line}" + ",\"character\":"
+    return "{\"start\":" + line + f"{start}" + "},\"end\":" + line + f"{cursor.character}" + "}}"
 
-# diagnostic_report maps expanded source locations back to the original
-# file. A flattened-only column is deliberately anchored at line start.
+def finding_fields(span: &str, message: &str, extra: &str) -> str:
+    return "{\"severity\":1,\"source\":\"coffee\",\"range\":" + span + ",\"message\":" + json_quote(message) + extra + "}"
+
+def finding(text: &str, row: int, column: int, message: &str) -> str:
+    return finding_fields(&finding_range(text, row, column), message, "")
+
+class DiagnosticShifts:
+    starts: Col
+    widths: Col
+
+    # The same conversion applies independently to a use and its origin.
+    # A flattened-only column has no safe displacement in the editor.
+    def span(self, text: &str, record: &str, row: int) -> str raises Error:
+        let column = json_field_int(record, "column")?
+        try:
+            if json_field_bool(record, "flattened"):
+                column = 0
+        except Error as err:
+            if err.code != int(JsonCode.Missing):
+                raise err
+        if column > 0:
+            column -= 1
+            let run = 0
+            while run < self.starts.n and self.starts.b[run] <= row:
+                run += 1
+            if run > 0:
+                column += self.widths.b[run - 1]
+        return finding_range(text, row - 1, column)
+
+    def issue(self, path: &str, text: &str, record: &str, fallback: &mut str) -> str raises Error:
+        let file = json_field_str(record, "file")?
+        let row = json_field_int(record, "line")?
+        let local = file == *path and row > 0
+        if not local and len(*fallback) > 0:
+            return ""
+        let message = json_field_str(record, "message")?
+        let help = json_field_str(record, "help")?
+        if len(help) > 0:
+            message = message + " " + help
+        let code = json_field_int(record, "code")?
+        let extra = ",\"code\":" + f"{code}"
+        let expected = json_field_str(record, "expected")?
+        let actual = json_field_str(record, "actual")?
+        if len(expected) > 0 and len(actual) > 0:
+            message = message + f"\nnote: expected {expected}, found {actual}"
+            extra = extra + ",\"data\":{\"expected\":" + json_quote(&expected) + ",\"actual\":" + json_quote(&actual) + "}"
+        let field = json_field_reader(record, "origin")?
+        if record[field.lo] == '{':
+            let origin = str_slice(record, field.lo, field.hi)
+            let source = json_field_str(&origin, "file")?
+            let line = json_field_int(&origin, "line")?
+            let note = "note: value moved here"
+            if code == 301:
+                note = "note: value released here"
+            if len(source) > 0 and line > 0:
+                message = message + f"\n{source}:{line}: {note}"
+                if local and source == *path:
+                    let span = self.span(text, &origin, line)?
+                    let location = "{\"uri\":" + json_quote(&lsp_uri(path)) + ",\"range\":" + span + "}"
+                    extra = extra + ",\"relatedInformation\":[{\"location\":" + location + ",\"message\":" + json_quote(&note) + "}]"
+        if not local:
+            if len(file) > 0 and row > 0:
+                message = f"{file}:{row}: " + message
+            *fallback = take message
+            return ""
+        return finding_fields(&self.span(text, record, row)?, &message, &extra)
+
 def diagnostic_json(path: &str, text: &str, report: &str) -> str:
     let lines = split_lines(report)
-    let starts = new_col()
-    let shifts = new_col()
+    let shifts = DiagnosticShifts(starts=new_col(), widths=new_col())
     for i in 0..lines.len:
         let change = &lines.items[i]
         if starts_with(change, "@shift "):
             for j in 7..len(*change):
                 if change[j] == 32:
-                    starts.push(decimal_at(change, 7))
-                    shifts.push(decimal_at(change, j + 1))
+                    shifts.starts.push(decimal_at(change, 7))
+                    shifts.widths.push(decimal_at(change, j + 1))
                     break
     let prefix = path + ":"
     let out = StringBuilder.new()
     out.append("[")
-    let count = 0
+    let fallback = ""
     for i in 0..lines.len:
-        let line = lines.get(i)
-        if not starts_with(&line, &prefix):
-            continue
-        let row = decimal_at(&line, len(prefix))
-        let j = len(prefix)
-        while j < len(line) and line[j] != ':':
-            j += 1
-        if row <= 0 or j + 2 >= len(line):
-            continue
-        let message = str_slice(&line, j + 2, len(line))
-        let column = 0
-        if i + 2 < lines.len and starts_with(&lines.items[i + 1], "  | ") and starts_with(&lines.items[i + 2], "  | "):
-            let mark = lines.get(i + 2)
-            for k in 4..len(mark):
-                if str_matches_at(&mark, "^ column ", k):
-                    column = decimal_at(&mark, k + 9)
-                    if column > 0:
-                        column -= 1
-                        let run = 0
-                        while run < starts.n and starts.b[run] <= row:
-                            run += 1
-                        if run > 0:
-                            column += shifts.b[run - 1]
-                    break
-            if i + 3 < lines.len and starts_with(&lines.items[i + 3], "  help: "):
-                message = message + " " + str_slice(&lines.items[i + 3], 8, len(lines.items[i + 3]))
-        if count > 0:
-            out.append(",")
-        out.append(&finding(text, row - 1, column, &message))
-        count += 1
-    if count == 0:
+        let line = &lines.items[i]
+        let issue = ""
+        if starts_with(line, "{"):
+            try:
+                issue = shifts.issue(path, text, line, &mut fallback)
+            except Error as err:
+                continue
+        elif starts_with(line, &prefix):
+            # Errors before prepare_ast have a source line but no column.
+            let row = decimal_at(line, len(prefix))
+            let j = len(prefix)
+            while j < len(*line) and line[j] != ':':
+                j += 1
+            if row > 0 and j + 2 < len(*line):
+                issue = finding(text, row - 1, 0, &str_slice(line, j + 2, len(*line)))
+        elif len(fallback) == 0 and not starts_with(line, "@shift "):
+            fallback = clone *line
+        if len(issue) > 0:
+            if out.size > 1:
+                out.append(",")
+            out.append(&issue)
+    if out.size == 1:
         # Dependency diagnostics must never be reported at a foreign offset.
-        let note = "Could not check this document"
-        if lines.len > 0:
-            note = lines.get(0)
-            if starts_with(&note, "front end:") and lines.len > 1:
-                note = lines.get(1)
-        out.append(&finding(text, 0, 0, &note))
+        if len(fallback) == 0:
+            fallback = "Could not check this document"
+        out.append(&finding(text, 0, 0, &fallback))
     out.append("]")
     return out.build()
 

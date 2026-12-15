@@ -63,7 +63,7 @@ def import_members(src: &Txt, tk: &Tokens, start: int, module: &mut Txt, mut nat
 
 # Only std and std.* use the standard library layout. An unrelated fs.cf
 # beside the entry must never satisfy "from std.fs import ...".
-def from_dirs(module: &Txt, dir: &Txt, root: &Txt, dirs: &Txt, platform: int, leaf: &mut Txt) -> Txt:
+def from_dirs(module: &Txt, dir: &Txt, root: &Txt, dirs: &Txt, sdk: &Txt, platform: int, leaf: &mut Txt) -> Txt:
     let stdlib = module.is("std") or find_in(module, 0, module.n, "std.") == 0
     let begin = 0
     if stdlib and module.n > 3:
@@ -83,13 +83,21 @@ def from_dirs(module: &Txt, dir: &Txt, root: &Txt, dirs: &Txt, platform: int, le
         else:
             leaf.put_byte(module.b[i])
 
-    let roots = Txt(b=new_buf(int, dir.n + dirs.n + root.n + 18), n=0)
+    let capacity = dir.n + dirs.n + root.n + 18
+    if stdlib:
+        capacity += sdk.n
+    let roots = Txt(b=new_buf(int, capacity), n=0)
     if not stdlib:
         roots.put_all(dir)
         roots.put_byte(10)
     roots.put_all(dirs)
     if stdlib:
         roots.put("library/std/src\n")
+        # Keep explicit includes and project overrides ahead of the SDK.
+        # Never expose its other directories to ordinary or C imports.
+        if sdk.n > 0:
+            roots.put_all(sdk)
+            roots.put_byte(10)
     elif not root.same(dir):
         roots.put_all(root)
         roots.put_byte(10)

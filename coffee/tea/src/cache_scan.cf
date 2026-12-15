@@ -5,6 +5,7 @@ from std.platform.child import command_paths
 from std.strings import ends_with
 from std_files import *
 from static_cfc import static_object_path
+from sdk_path import sdk_library_at
 
 def cache_miss(err: Error) -> Txt:
     return new_txt()
@@ -77,7 +78,7 @@ class CacheDigest:
         let file = cache_anchor(fs, -100, &command_text(path), fs.nofollow)
         return self.file(fs, path, file.fd)?
 
-    def tool(mut self, fs: &StdFs, name: &Txt, env: &str) -> void raises Error:
+    def tool(mut self, fs: &StdFs, name: &Txt, env: &str) -> Txt raises Error:
         let paths = command_paths(&command_text(name), env)
         for i in 0..paths.len:
             let path = paths.get(i)
@@ -86,8 +87,9 @@ class CacheDigest:
             let tool = cache_anchor(fs, -100, &path, 0)
             let info = fs.info(tool.fd, "")?
             if info.kind == 32768:
-                self.file(fs, &cache_resolved(tool.fd)?, tool.fd)?
-                return
+                let image = cache_resolved(tool.fd)?
+                self.file(fs, &image, tool.fd)?
+                return image
         raise Error(1, "cannot resolve tool")
 
     def result(self) -> Txt:
@@ -153,7 +155,7 @@ def cache_optional(fs: &StdFs, path: &Txt) -> bool raises Error:
         raise Error(1, "cannot check optional cache input")
     return True
 
-def cache_sources(fs: &StdFs, h: &mut CacheDigest, file: &Txt, dirs: &Txt, native: bool) -> void raises Error:
+def cache_sources(fs: &StdFs, h: &mut CacheDigest, file: &Txt, dirs: &Txt, native: bool, compiler_image: &Txt) -> void raises Error:
     let scan = CacheScan(native=native, parents=new_buf(StdStat, 65), entry=copy_txt(file), seen=False)
     let root = dir_part(file)
     let dir = package_dir(fs, &root)
@@ -178,3 +180,10 @@ def cache_sources(fs: &StdFs, h: &mut CacheDigest, file: &Txt, dirs: &Txt, nativ
     if cache_optional(fs, &std)?:
         let lib = package_dir(fs, &std)
         scan.walk(fs, h, lib.fd, &std, 0)?
+    # An explicit --compiler or PATH may select a different kit from Tea.
+    # Revalidate that compiler's implicit std.* root even on a test/JIT hit.
+    let sdk = sdk_library_at(compiler_image)
+    if sdk.n > 0:
+        sdk.put("/std/src")
+        if cache_optional(fs, &sdk)?:
+            scan.include(fs, h, &sdk)?

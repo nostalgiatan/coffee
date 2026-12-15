@@ -19,6 +19,14 @@ def build_context(compiler: &Txt, cwd: &Txt, args: &Txt) -> Txt:
     h.add_txt(args)
     return h.hex()
 
+# Two identical tools on PATH can resolve different installations even
+# when cwd and argv are identical. Bind the root before probing the graph.
+def source_context(compiler: &Txt, fl: &Flat, args: &Txt) -> Txt:
+    let context = build_context(compiler, &fl.cwd, args)
+    if fl.sdk.n == 0:
+        return context
+    return build_context(&context, &fl.sdk, &txt_of("sdk"))
+
 def manifest_path(dir: &Txt) -> Txt:
     return cache_path(dir, &txt_of("build"), ".manifest")
 
@@ -293,7 +301,7 @@ def check_manifest(fl: &mut Flat, cli: &Cli, chunk: &mut buf<u8>) -> bool:
     if cli.frozen_at > 0:
         if not producer_args(&mut args, cli):
             return False
-    let ctx = build_context(&compiler, &fl.cwd, &args)
+    let ctx = source_context(&compiler, fl, &args)
     fl.modules.context = copy_txt(&ctx)
     if cli.frozen_at > 0:
         return False

@@ -4,6 +4,14 @@
 
 二进制依赖的模块名取自 `.cflib` 文件名并区分大小写。整个已选依赖图中，每个模块名只能对应一个依赖键，即使两个库的导出完全不同。
 
+## 检查安装
+
+用 `tea --version` 和 `coffee2 --version` 核对版本，当前开发版为 `0.11.0-dev`。`tea --help` 列出本机可用命令，`tea help build` 和 `tea build --help` 查看单个命令的用法。`tea run --` 之后的参数原样传给程序。
+
+Linux 的 `tea doctor` 列出 `PATH` 中的工具，检查当前目录或实际 `coffee2` 所在 SDK 的标准库入口 `std.cf` 是否可读。它会解析编译器符号链接。缺少编译器或标准库时返回 1，其他工具可选。检查过程不会启动编译器或读取 `coffee.toml`。项目依赖和 `-I` 可以另选标准库。
+
+`tea build --lib` 先暂存并验证新 `.cflib` 的索引，再替换上次成功的产物。即使自定义编译器返回 0，输出缺失、为空或索引无效时构建也会失败。
+
 ## 结构化测试结果
 
 Linux、macOS 和 Windows 都可执行 `tea test --json -j 1`，每个测试文件输出一行 [JSON](tea.md#machine-readable-tests)。Linux 还支持并行测试和缓存。macOS 和 Windows 串行执行，`cached` 始终为 `false`。
@@ -64,8 +72,9 @@ tea <command> [options]
 | `update NAME --path PATH [--test] [--sha256 HEX]` | 切换到指定的本地包或可移植二进制库，并刷新锁。 |
 | [`recover`](#tea-recover) | 在当前目录恢复中断的 `tea update`，仅限 Windows。 |
 | `lsp [--test] [--locked]` | 使用项目搜索目录[启动语言服务器](#tea-lsp)。 |
-| `check [--locked]` | 编译并验证项目入口，不链接，不生成项目产物。 |
-| `fmt [--check] FILE.cf...` | 格式化指定源码或列出需要修改的文件。 |
+| `doctor` | Linux 上检查工具路径和标准库入口。 |
+| `check [--json] [--locked]` | 编译并验证项目入口，不链接，不生成项目产物。 |
+| `fmt [--check] [PATH...]` | 格式化指定源码或列出需要修改的文件。 |
 | `std install --from DIR --to DIR/std` | [离线安装标准库](tea-std-install.md)，拒绝覆盖，输出可加入 `[dependencies]` 的本地路径。 |
 | `deps [--test]` | 校验本地项目依赖，按搜索顺序列出包名与源目录，再按静态链接顺序列出原生库。 |
 | `test` | 运行当前目录 `tests/` 里的测试。 |
@@ -102,9 +111,13 @@ Windows 与 Linux 共用本地 Coffee 源码包的锁格式及校验规则。可
 
 ## tea check 与 tea fmt
 
-`tea check [--locked] [-I dir]... [--compiler path] [-j N]` 使用构建入口和包搜索路径，把 `-O0 --verify --emit-obj -o /dev/null` 交给编译器。它会检查语法、类型、所有权和 IR，也会生成目标代码。未解析的链接符号等问题仍要用 `tea build` 检查。
+`tea check [--json] [--locked] [-I dir]... [--compiler path] [-j N]` 使用构建入口和包搜索路径，把 `-O0 --verify --emit-obj -o /dev/null` 交给编译器。它会检查语法、类型、所有权和 IR，也会生成目标代码。未解析的链接符号等问题仍要用 `tea build` 检查。
 
-[`tea fmt`](../../coffee/tea/src/cmd_fmt.cf) 接受一个或多个明确的 `.cf` 路径。它处理行尾空白、末尾换行、分隔符、括号、赋值和返回箭头间距，保留缩进、续行、注释及字符串与插值内容。算术运算符、构造器命名参数和换行布局不作统一重排。重写前重新分词，核对记号、首列和泛型及 `?` 的紧邻关系。词法错误或无法确认等价时拒绝写入，不替代完整语法检查。
+`tea check --json` 为每条源码错误输出一行 [JSON](cli.zh-CN.md#源码诊断)，检查成功时没有记录。参数、项目配置和部分编译器错误仍会输出文本，请同时检查退出状态。
+
+[`tea fmt`](../../coffee/tea/src/cmd_fmt.cf) 在各平台都接受显式 `.cf` 路径。Linux 还支持目录和 UTF-8 路径。省略路径时递归扫描当前目录下的 `src/` 和 `tests/`，跳过链接、隐藏项、嵌套项目、`target`、`node_modules`、`dist` 和 `build`。可以显式传入嵌套项目目录。扫描不到文件或递归深度超过 64 层时返回 1。
+
+格式化器处理行尾空白、末尾换行、分隔符、括号、赋值和返回箭头间距，保留缩进、续行、注释及字符串与插值内容。算术运算符、构造器命名参数和换行布局不作统一重排。重写前重新分词，核对记号、首列和泛型及 `?` 的紧邻关系。词法错误或无法确认等价时拒绝写入，不替代完整语法检查。
 
 `tea fmt --check` 逐行打印有差异的路径，不写文件。全部符合返回 0，有差异或处理失败返回 1，参数错误返回 2。写回时每个文件单独原子替换并保留普通权限，拒绝链接和特殊模式。多文件操作中已完成的文件不会因后续错误而回滚。
 
@@ -130,7 +143,7 @@ tea test [--locked] [--cache] [-I dir]... [--compiler path] [-j N] [file.cf]...
 每个工作进程独立校验下列内容。
 
 - 项目与运行目录、测试路径、Tea 和编译器的路径与文件内容、有序 `-I`、`-j`。
-- 根项目及解析出的本地依赖清单、入口和入口目录、搜索目录及默认 `library/std/src` 下的 `.cf`、`.cfc`、`coffee.toml` 与本地链接文件（`.o`、`.a`、`.so` 和 `.so.*`）。对文件形式的 `-I name.cfc`，额外检查同目录实际选中的 `name.o` 或 `libname.a`。按路径和内容扫描，新增覆盖、删除和保留时间戳的修改都会失效。未引用的文件或同目录其他测试变化也可能触发重跑。
+- 根项目及解析出的本地依赖清单、入口和入口目录、搜索目录、默认 `library/std/src` 及编译器 SDK 标准库下的 `.cf`、`.cfc`、`coffee.toml` 与本地链接文件（`.o`、`.a`、`.so` 和 `.so.*`）。对文件形式的 `-I name.cfc`，额外检查同目录实际选中的 `name.o` 或 `libname.a`。按路径和内容扫描，新增覆盖、删除和保留时间戳的修改都会失效。未引用的文件或同目录其他测试变化也可能触发重跑。
 - 成功记录、值恰为 `0` 的 `status`、非空可执行的 `bin` 及两份日志的内容。记录损坏、缺件或扫描不完整时重新执行。仅在编译和运行均成功、输入和编译产物复核一致后才原子替换记录。编译失败、运行失败和超时都不会缓存，下次重新尝试。
 
 Linux 上使用[共享库的测试](../../coffee/tea/README.md#cache-a-shared-test-on-linux)须同时加 `--locked --cache` 才能复用。Tea 校验锁文件、静态和共享依赖以及可执行文件中 `DT_NEEDED` 指向的库，写入成功记录前再检查一次。有 `LD_*` 环境变量、库丢失或损坏、部署无法核验时不复用。同目录中无关的旧版本不影响命中。
@@ -322,7 +335,7 @@ tea jit [file.cf] [-I dir]... [--compiler path] [--jit path] [--target name] [--
 
 省略文件时用 `[build] main`。模块放在 `target/jit/<主文件名>.cflib`。`--no-run` 只准备模块。
 
-`--emit-lib=runtime` 不走原生链接清单。Tea 用旁边的 `.cflib.inputs` 校验工作目录、完整编译命令（含入口、有序搜索路径和目标）、编译器内容、入口、入口目录与搜索目录及默认 `library/std/src` 下的 `.cf`、`.cfc` 路径与内容，以及 CFL2 内容。保留时间戳的修改、新增覆盖和删除都会触发重建。扫描失败时禁用复用，未引用文件变化也可能重建。同一输出目录按单写者使用。
+`--emit-lib=runtime` 不走原生链接清单。Tea 用旁边的 `.cflib.inputs` 校验工作目录、完整编译命令（含入口、有序搜索路径和目标）、编译器内容、入口、入口目录与搜索目录、默认 `library/std/src` 及编译器 SDK 标准库 下的 `.cf`、`.cfc` 路径与内容，以及 CFL2 内容。保留时间戳的修改、新增覆盖和删除都会触发重建。扫描失败时禁用复用，未引用文件变化也可能重建。同一输出目录按单写者使用。
 
 默认从 `PATH` 查找 `cfjit`，可用 `--jit path` 指定另一个可执行文件。在 Linux 上准备好对应架构的 JIT 后，可通过 QEMU 运行。
 

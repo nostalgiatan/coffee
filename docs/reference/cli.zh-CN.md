@@ -2,6 +2,10 @@
 
 [English](cli.md)
 
+单独运行 `coffee2 --help` 查看选项，`coffee2 --version` 查看版本，两者成功时都返回 0。
+
+`std` 和 `std.*` 先查显式搜索路径，再查工作目录的 `library/std/src`，最后查[工具所在 SDK](../../coffee/driver/src/sdk_path.cf)。Linux 的 `PREFIX/bin/coffee2` 对应 `PREFIX/library/std/src`。Windows 和 macOS 也支持工具旁直接放置 `library` 的布局。请整体移动 SDK。普通模块和 C 导入不使用这条额外路径。`std.platform` 仍按编译目标选择。单独构建的工具可用 `-I /path/to/library`，切换 SDK 根目录会使增量缓存失效。
+
 ```
 coffee2 input.cf [-o output] [-I dir] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-flat|--emit-lib=runtime|--emit-lib|--shared] [--emit-ir] [--have-c] [--lines file] [--stats] [--lint-perf] [--incremental dir|--modules dir] [--function-units] [--dev-link] [--diagnostics=json] [--frozen-imports [--edit-module PATH]] [-j n] [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time] [--pic] [--target=TARGET]
 coffee2 --link-modules dir -o output [--incremental cache [--dev-link]] [--target=TARGET]
@@ -14,7 +18,7 @@ coffee2 -c header.h [-o output.cfc]
 
 ## 源码诊断
 
-`coffee2 main.cf --diagnostics=json` 逐行输出[结构化错误](cli.md#source-diagnostics)。普通编译写标准输出，Linux 常驻会话把诊断写到标准错误。行号和字节列从 1 开始。`category` 与数字 `code` 一起标识错误。E100 使用 `expected` 和 `actual`，同名导入用定义文件区分。缺少信息时字符串可为空。E300、E301 能确定移动或释放位置时附带 `origin`，其余情况为 `null`。参数、文件读取和链接错误仍可能输出纯文本。请同时检查退出状态。
+`coffee2 main.cf --diagnostics=json` 逐行输出[结构化错误](cli.md#source-diagnostics)。缺失的 Coffee 模块使用 `category=import`、`code=600`，指向导入行第 1 列。`tea check --json` 直接转发这些记录。普通编译写标准输出，Linux 常驻会话把诊断写到标准错误。行号和字节列从 1 开始。`category` 与数字 `code` 一起标识错误。E100 使用 `expected` 和 `actual`，同名导入用定义文件区分。缺少信息时字符串可为空。E300、E301 能确定移动或释放位置时附带 `origin`，其余情况为 `null`。参数、文件读取和链接错误仍可能输出纯文本。请同时检查退出状态。
 
 ## 选项
 

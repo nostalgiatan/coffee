@@ -4,6 +4,10 @@
 
 `cflsp` 直接链接 Coffee 编译器前端，分析未保存的缓冲区及其依赖，无需写入临时源文件。
 
+## 查看编辑器诊断
+
+服务器读取[编译器的结构化诊断](../../docs/reference/cli.zh-CN.md#源码诊断)，把字节位置换算为当前文档的 UTF-16 区间。可用时返回数字错误码和帮助。E100 在消息、`data.expected` 和 `data.actual` 中保留预期类型和实际类型。同一文档内能确定移动或释放来源时，用 `relatedInformation` 指向该位置。其他文件的错误会在消息中保留原路径和行号。
+
 ## 使用可移植库
 
 传入 `-I vendor/scale.cflib`，或在 [Tea 二进制依赖](../../docs/architecture/cflib.zh-CN.md)项目中运行 `tea lsp`。服务器读取导出索引，支持类型检查、显式导入名称和别名补全。下一次分析会校验库内容摘要，损坏时返回诊断，修复后自动重试。没有后台文件监听。
@@ -35,8 +39,8 @@
 ```
 
 - `tea lsp` 在启动时依次传入额外的 `-I`、项目搜索目录和依赖。用 `--test` 加入测试目录及依赖，`--locked` 在启动前校验依赖锁，`--server PATH` 指定服务器。更改项目清单后重启服务。
-- 对于单个文件，可直接启动 `cflsp -I /path/to/library/std/src`。可重复使用 `-I`。Linux 工作目录和搜索参数沿用编译器的可打印 ASCII 限制。文档 URI 支持百分号编码的空格和 Unicode 字符。Windows 支持盘符路径，如 `file:///C:/demo/main.cf`，暂不支持 UNC 路径或以 `.cfc` 文件作为搜索根。
-- 标准输出专供带 `Content-Length` 帧头的 JSON-RPC 消息，启动错误写到标准错误。[VS Code 语法包](../../editors/vscode/README.md)提供高亮，需要另外配置 LSP 客户端。
+- 单个文件可直接启动 `cflsp`，它和 `coffee2` 一样会查找所属 SDK 的 `library/std/src`。使用其他标准库时可执行 `cflsp -I /path/to/library/std/src`。可重复使用 `-I`。Linux 工作目录和搜索参数沿用编译器的可打印 ASCII 限制。文档 URI 支持百分号编码的空格和 Unicode 字符。Windows 支持盘符路径，如 `file:///C:/demo/main.cf`，暂不支持 UNC 路径或以 `.cfc` 文件作为搜索根。
+- 标准输出专供带 `Content-Length` 帧头的 JSON-RPC 消息，启动错误写到标准错误。[VS Code 扩展](../../editors/vscode/README.md)提供高亮和 Tea 命令，需要另外配置 LSP 客户端。
 
 ## 已支持
 

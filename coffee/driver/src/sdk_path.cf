@@ -1,0 +1,64 @@
+# Resolve the library that travels with the actual tool. Never infer an
+# installation from argv[0], the user's project, or the compilation target.
+from txt import *
+
+when target.os == "windows":
+    from host import cf_host_image of c
+when target.os == "macos":
+    from mac_host import mac_image of c
+
+# Accept PREFIX/bin/TOOL and the flat layout of the Windows and Mac kits.
+# Input paths are canonical host paths with forward slashes.
+def sdk_library_at(image: &Txt) -> Txt:
+    let last = -1
+    for i in 0..image.n:
+        if image.b[i] < 32 or image.b[i] == 127:
+            return new_txt()
+        if image.b[i] == '/':
+            last = i
+    if last < 0 or last + 1 >= image.n:
+        return new_txt()
+    let bin = last >= 4 and image.b[last - 4] == '/' and image.b[last - 3] == 'b' and image.b[last - 2] == 'i' and image.b[last - 1] == 'n'
+    when target.os == "linux":
+        if not bin:
+            return new_txt()
+    if bin:
+        last -= 4
+    let root = new_txt()
+    for i in 0..last:
+        root.put_byte(image.b[i])
+    root.put("/library")
+    return root
+
+def sdk_library() -> Txt:
+    let image = new_txt()
+    when target.os == "linux":
+        let data = new_buf(u8, 4096)
+        let nr = 78
+        when target.arch == "x86_64":
+            nr = 267
+        let n = syscall(nr, -100, int("/proc/self/exe" as object), int(buf_ptr(data)), len(data))
+        if n <= 0 or n >= len(data) or data[0] != '/':
+            return image
+        for i in 0..n:
+            image.put_byte(int(data[i]))
+    elif target.os == "windows":
+        let data = new_buf(u8, 98304)
+        if cf_host_image(buf_ptr(data), len(data)) != 0:
+            return image
+        for i in 0..len(data):
+            if data[i] == 0:
+                break
+            if data[i] == '\\':
+                image.put_byte('/')
+            else:
+                image.put_byte(int(data[i]))
+    elif target.os == "macos":
+        let data = new_buf(u8, 4096)
+        if mac_image(buf_ptr(data), len(data)) != 0:
+            return image
+        for i in 0..len(data):
+            if data[i] == 0:
+                break
+            image.put_byte(int(data[i]))
+    return sdk_library_at(&image)

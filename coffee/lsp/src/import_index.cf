@@ -178,12 +178,15 @@ def include_snapshot(take fl: Flat, src: &Txt, dir: &Txt, name: &Txt) -> Snapsho
     # An edit after the last import can introduce the first conditional.
     if graph_slot >= 0 and not fl.conditional and not may_have_when(src):
         let trial = new_flat()
+        # Replay must preserve the diagnostic parser's per-fragment edits.
+        trial.parts = new_buf(ModuleSource, len(fl.parts))
         let bindings = new_module_scope()
         if replay_imports(&analysis_cache.slots[graph_slot], src, &mut trial, &mut bindings):
             trial.cfg = clone fl.cfg
             trial.platform = fl.platform
             trial.source_reader = fl.source_reader
             trial.dirs = copy_txt(&fl.dirs)
+            trial.sdk = copy_txt(&fl.sdk)
             trial.root = copy_txt(dir)
             return Snapshot(fl=trial, scope=bindings)
     fl.root.put_all(dir)

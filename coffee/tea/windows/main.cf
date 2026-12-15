@@ -1,4 +1,5 @@
 from txt import *
+from cli_help import *
 from cstr import *
 from files import *
 from args import *
@@ -21,11 +22,6 @@ from libc import getpid of c
 from tea_win import tea_publish_build of c
 from host_args import windows_args
 from host import cf_host_args, cf_host_setup of c
-
-def usage() -> int:
-    say("usage: tea init [NAME]\n       tea fmt [--check] FILE.cf...\n       tea lock [--check]\n       tea pack [--deps] --to FILE\n       tea unpack FILE --to DIR\n       tea update NAME --path PATH [--test] [--sha256 HEX]\n       tea recover\n       tea check [--locked] [-I DIR]... [-j 1] [--compiler PATH]\n       tea build|run [build only: --lib] [--locked] [-O0..-O3] [-I DIR]... [-j 1] [--compiler PATH] [--whole] [run only: -- ARGS...]\n       tea test [--json] [--locked] [-I DIR]... [-j 1] [--compiler PATH] [FILE.cf]...\n       tea lsp [--test] [--locked] [-I DIR]... [--server PATH]\n       tea deps [--test]\n")
-    say("Use [--features a,b] [--no-default-features] [--target=TARGET] with build, check, run, test, lsp, deps or lock. Build, run and test require a native target.\n")
-    return 2
 
 # The manifest already excludes both separators. Exclude Windows devices,
 # alternate streams and invalid filename characters as well.
@@ -77,6 +73,8 @@ def run_build(a: &Args) -> int:
     let out = "NUL"
     let pending = "NUL"
     if b.check:
+        if b.json:
+            words.push("--diagnostics=json")
         words.push("--verify")
         if not b.selection.target.is("wasm32-none"):
             words.push("--emit-obj")
@@ -109,7 +107,8 @@ def run_build(a: &Args) -> int:
                 say(f"tea: cannot publish compiler output {out}\n")
                 return 1
     if rc != 0:
-        say(f"tea: compiler exited {rc}\n")
+        if not b.json:
+            say(f"tea: compiler exited {rc}\n")
         return 1
     if not a.is(1, "run"):
         return 0
@@ -127,8 +126,9 @@ def main() -> int:
     if cf_host_setup() != 0:
         return 1
     let a = parse_args(&windows_args())
-    if a.n < 2:
-        return usage()
+    let info = tea_cli_info(&a)
+    if info >= 0:
+        return info
     if a.is(1, "lsp"):
         return run_lsp(&a)
     tea_output = 1

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run on macOS, on Windows in Git Bash or on Linux under Wine. Keep the
+# Run on Linux, macOS, Windows in Git Bash or Linux under Wine. Keep the
 # matching compiler beside Tea and pass a writable scratch directory.
 set -euo pipefail
 if [[ $# != 2 ]]; then echo "usage: $0 TEA WORK" >&2; exit 2; fi
@@ -33,7 +33,15 @@ expect() {
 
 mkdir -p provider/src client/src client/tests 'client/lib dir'
 cd provider
+expect 0 "$exe" --version
+grep -Eq '^tea [0-9]+\.[0-9]+\.[0-9]+' result.log
+expect 0 "$exe" help check
+grep -Fq -- '--json' result.log
 printf '[package]\nname = "scale"\n[build]\nmain = "src/exports.cf"\n' >coffee.toml
+printf 'def main() -> int:\n    return True\n' >src/exports.cf
+expect 1 "$exe" check --json -j 1
+grep -Fq '"expected":"int","actual":"bool"' result.log
+test "$(wc -l < result.log)" -eq 1
 printf 'c def twice(x: int) -> int:\n    return x * 2\n' >src/exports.cf
 expect 0 "$exe" lock
 expect 0 "$exe" build --lib --locked -j 1
@@ -98,10 +106,19 @@ expect 42 "target/build/client$suffix"
 mv original 'lib dir/scale.cflib'
 sed 's/"static"/"shared"/' coffee.toml >shared.toml
 mv shared.toml coffee.toml
-for cmd in deps lock check build run test; do
-    expect 1 "$exe" "$cmd"
-    grep -Fq 'shared .cflib' result.log
-done
+if [[ $OSTYPE == linux* && -z $suffix ]]; then
+    expect 0 "$exe" deps
+    grep -Fx 'shared math -> lib dir/scale.cflib' result.log
+    expect 0 "$exe" lock
+    expect 0 "$exe" check --locked -j 1
+    expect 42 "$exe" run --locked -j 1
+    expect 0 "$exe" test --locked -j 1
+else
+    for cmd in deps lock check build run test; do
+        expect 1 "$exe" "$cmd"
+        grep -Fq 'shared .cflib' result.log
+    done
+fi
 # A test-only input is also available to ordinary builds via explicit -I.
 printf '[package]\nname = "client"\n[test-dependencies]\nmath = "lib dir/scale.cflib"\n' >coffee.toml
 expect 0 "$exe" lock

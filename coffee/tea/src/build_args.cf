@@ -11,6 +11,7 @@ class Build:
     debug: bool
     mode: LockMode
     check: bool
+    json: bool
     bad: int
 
 def parse_build(a: &Args) -> Build:
@@ -21,7 +22,7 @@ def build_options(a: &Args, selections: bool) -> Build:
 
 # Linux has already consumed the session switch before project diagnostics.
 def parse_build_options(a: &Args, selections: bool, session_at: int) -> Build:
-    let b = Build(selection=host_selection(), compiler=txt_of("coffee2"), inc=new_txt(), level=new_txt(), jobs=0, rest=a.n, whole=False, lib=False, shared=False, debug=False, mode=LockMode.Ignore, check=a.get(1).is("check"), bad=0)
+    let b = Build(selection=host_selection(), compiler=txt_of("coffee2"), inc=new_txt(), level=new_txt(), jobs=0, rest=a.n, whole=False, lib=False, shared=False, debug=False, mode=LockMode.Ignore, check=a.get(1).is("check"), json=False, bad=0)
     let i = 2
     while i < a.n:
         if i == session_at:
@@ -41,6 +42,8 @@ def parse_build_options(a: &Args, selections: bool, session_at: int) -> Build:
                 say("tea: -j wants a positive number\n")
                 b.bad = 1
             i += 1
+        elif b.check and w.is("--json"):
+            b.json = True
         elif w.is("--locked"):
             b.mode = LockMode.Check
         elif w.is("--debug") and not b.check:

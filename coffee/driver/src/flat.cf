@@ -12,6 +12,7 @@ from cache_bytes import *
 from timing import *
 from target_system import *
 from conditions import *
+from diag_source import diag_json, put_diag_quote, put_diag_string
 
 # A repeated .cf edge has an existing target and empty text. Otherwise
 # the winning file is in raw (command line) or text (source callback).
@@ -47,6 +48,7 @@ class Flat:
     cwd: Txt
     # the directories to search, one per line
     dirs: Txt
+    sdk: Txt
     # Entry directory for package-qualified imports inside dependencies.
     root: Txt
     errs: int
@@ -545,13 +547,26 @@ class Flat:
         let leaf = Txt(b=new_buf(int, module.n), n=0)
         if module.n > 13 and find_in(module, 0, 13, "std.platform.") == 0:
             self.conditional = True
-        let all = from_dirs(module, dir, &self.root, &self.dirs, self.platform, &mut leaf)
+        let all = from_dirs(module, dir, &self.root, &self.dirs, &self.sdk, self.platform, &mut leaf)
         let result = new_module_search()
         let disk = self.modules.disk
         let text = self.search_dirs(&all, &leaf, &txt_of(".cf"), &mut found, disk, &mut result)
         if text.n < 0:
             self.count_error()
-            say(f"{self.source_prefix(u, ln)}error: module '{txt_str(module)}' not found\n")
+            let message = f"module '{txt_str(module)}' not found"
+            if diag_json:
+                # Imports are resolved before the parser has source tokens.
+                let out = new_txt()
+                out.put("{\"file\":")
+                put_diag_quote(&mut out, &self.unit_name(u))
+                out.put(",\"line\":")
+                out.put_int(ln)
+                out.put(",\"column\":1,\"category\":\"import\",\"code\":600,\"message\":")
+                put_diag_string(&mut out, &message)
+                out.put(",\"help\":\"Check the module name, dependencies and include paths.\",\"expected\":\"\",\"actual\":\"\",\"origin\":null}\n")
+                say(txt_str(&out))
+            else:
+                say(f"{self.source_prefix(u, ln)}error: {message}\n")
             return -1
         if result.target >= 0:
             return result.target
@@ -677,7 +692,7 @@ def count_lines(t: &Txt) -> int:
 def new_flat() -> Flat:
     let reader = def(path: &Txt) -> Txt:
         return read_file(path)
-    return Flat(view=new_import_view(), frontier=new_txt(), selections=new_txt(), frame_symbols=new_buf(FrameSymbol, 0), cfg=new_build_config(), conditional=False, platform=os_linux(), source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), parts=new_buf(ModuleSource, 0), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), portable_keys=new_txt(), portable_exports=new_names(), portable_hooks=new_names(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), seg_tail=new_buf(int, 0), src_line=1, nseg=0, lines=0, cur_unit=-1)
+    return Flat(sdk=new_txt(), view=new_import_view(), frontier=new_txt(), selections=new_txt(), frame_symbols=new_buf(FrameSymbol, 0), cfg=new_build_config(), conditional=False, platform=os_linux(), source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), parts=new_buf(ModuleSource, 0), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), portable_keys=new_txt(), portable_exports=new_names(), portable_hooks=new_names(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), seg_tail=new_buf(int, 0), src_line=1, nseg=0, lines=0, cur_unit=-1)
 
 def module_path(path: &Txt, cwd: &Txt) -> Txt:
     # Use the same key for e.g. ./pkg/x.cf and pkg//x.cf. Preserve ".."

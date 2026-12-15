@@ -66,6 +66,21 @@ queued draft
 running index
 ```
 
+### 试用开发版 SDK
+
+上面的命令适用于 v0.10.1。使用 Linux **0.11.0-dev** 开发版压缩包时，保留并列的 `bin` 和 `library` 目录，把 `bin` 加入 `PATH`。此后从任意目录执行 `coffee2 job.cf -o job` 即可。也可以在空目录里新建项目。
+
+```bash
+tea doctor
+tea init hello
+tea fmt --check
+tea check --json
+tea test --json -j 1
+tea run
+```
+
+用 `tea help check` 查看参数。[VS Code 扩展](editors/vscode/README.md)可以在受信任的工作区运行项目任务。需要实时诊断时，让 [LSP 客户端](coffee/lsp/README.zh-CN.md)启动 `tea lsp`。
+
 ## 和其他语言有什么不同
 
 | 你熟悉的语言 | 在 Coffee 中会遇到的变化 |
@@ -105,7 +120,7 @@ Linux 上用 `cfjit --print-target` 查看 JIT 将生成哪种机器码。准备
 
 [CFL2 实测](docs/explanation/performance.md#current-toolchain)中，含 256 个导出函数的库为 **56,787 字节**，本机解码中位数为 **1.118 毫秒**。静态链接可以只解码所需函数。
 
-Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **2,138,672 字节**，仅保留宿主目标为 **1,793,464 字节**。两者连续两代自举均逐字节一致。常规自举先从 **164 份库和一份清单**生成模块化编译器。日常修改可执行 `coffee/driver/tools/build-from-seed.sh DIR --modules-only`。AArch64 和 RV64 也在 QEMU 中完成了[无源码重链接](docs/architecture/modular-bootstrap.md)。
+Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **2,143,024 字节**，仅保留宿主目标为 **1,797,464 字节**。两者连续两代自举均逐字节一致。常规自举先从 **166 份库和一份清单**生成模块化编译器。日常修改可执行 `coffee/driver/tools/build-from-seed.sh DIR --modules-only`。此前 AArch64 和 RV64 也在 QEMU 中完成了[无源码重链接](docs/architecture/modular-bootstrap.md)。
 
 Linux 的[常驻编译会话](docs/architecture/compilation-sessions.zh-CN.md)可以复用经过校验的导入语法树。[30 组配对测量](docs/architecture/performance-paths.md#local-work)中，修改编译器入口的一行代码，常驻中位数为 **75.0 毫秒**，p95 为 **82.9 毫秒**，新进程中位数为 **112.0 毫秒**。两条路径均完成校验和发布，产物逐字节一致。
 

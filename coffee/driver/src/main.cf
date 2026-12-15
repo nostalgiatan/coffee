@@ -3,6 +3,7 @@
 # The host supplies the default target and NUL-separated arguments.
 # The flattener records each resolved source once, retaining every import binding.
 from drive import *
+from tool_version import tool_version
 from module_repair import *
 when not build.feature("coffee.single"):
     from shared_elf import link_shared_elf
@@ -16,6 +17,7 @@ from minrt import *
 from cstr import *
 from files import *
 from driver_host import *
+from sdk_path import sdk_library
 when target.os == "linux":
     from session_io import *
 from flat import *
@@ -144,7 +146,7 @@ when build.feature("coffee.single"):
         else:
             return "x86_64-linux"
 
-def parse_cli(fl: &mut Flat) -> Cli:
+def parse_cli(fl: &mut Flat, raw: Txt) -> Cli:
     let cli = Cli(scalar=0, wasm=False, link_only=False, objects=new_txt(), input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), modular=False, frozen_at=0, edit_at=0, edit=new_txt(), function_units=False, link_modules=False, jobs=0, static_link=False, dynamic=False, auto_static=False, runtime_lib=False, emit_lib=False, shared=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
     when target.arch == "aarch64":
         fl.cfg.host(driver_system(), "aarch64")
@@ -157,7 +159,6 @@ def parse_cli(fl: &mut Flat) -> Cli:
         fl.cfg.select(&backend)
         set_target(&backend)
         set_ld_arch(target_arch)
-    let raw = cmdline()
     # Time argument decoding from the first word, even with --time last.
     # Only option dispatch can enable reporting (e.g. -o --time is a path).
     t_on = False
@@ -390,20 +391,27 @@ def dir_of(path: &Txt) -> Txt:
         return txt_of("/")
     return slice(path, 0, cut)
 
-def usage() -> int:
+def print_usage() -> void:
     when build.feature("coffee.single"):
         say(f"usage: coffee2 input.cf [--target={configured_backend()}] [-I dir] [-o output] [--emit-obj|--emit-lib=runtime|--emit-lib|--emit-flat] [--features=a,b] [--test]\n")
-        return 2
+        return
     if windows_driver():
         let win_cpu = "x86_64"
         when target.arch == "aarch64":
             win_cpu = "aarch64"
         say(f"usage: coffee2.exe input.cf [--dev-link] [--emit-obj|--emit-lib=runtime|--emit-lib|--emit-flat] [--no-cc] [-o output] [-I dir|library.cflib] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows] [--modules dir] [--diagnostics=json] [--function-units] [--frozen-imports [--edit-module PATH]]\n       coffee2.exe --link-modules dir -o output.exe [--incremental cache [--dev-link]]\n       coffee2.exe --link-objects file.obj ... --no-cc [-o output.exe]\n")
-        fflush(0)
-        return 2
-    say("usage: coffee2 [--session] input.cf [-o output] [--have-c] [-I dir|library.cfc|library.cflib] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared] [--emit-flat] [--lines file] [--incremental dir|--modules dir] [--diagnostics=json] [--function-units] [--frozen-imports [--edit-module PATH]] [--static|--dynamic|--no-cc] [--dev-link] [-g] [--align] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --link-modules dir -o output [--incremental cache [--dev-link]] [--target=NAME] [--no-cc]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-windows --link-objects file.obj ... --no-cc [-o output.exe]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h|library.cflib [-o output.cfc]\n")
+        return
+    when target.os == "linux":
+        say("usage: coffee2 [--session] ")
+    else:
+        say("usage: coffee2 ")
+    say("input.cf [-o output] [--have-c] [-I dir|library.cfc|library.cflib] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared] [--emit-flat] [--lines file] [--incremental dir|--modules dir] [--diagnostics=json] [--function-units] [--frozen-imports [--edit-module PATH]] [--static|--dynamic|--no-cc] [--dev-link] [-g] [--align] [--verify] [--stats] [--lint-perf] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --link-modules dir -o output [--incremental cache [--dev-link]] [--target=NAME] [--no-cc]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-windows --link-objects file.obj ... --no-cc [-o output.exe]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h|library.cflib [-o output.cfc]\n")
+
+def usage(status: int) -> int:
+    print_usage()
+    say("       coffee2 -h | --help | --version\n")
     fflush(0)
-    return 2
+    return status
 
 def main() -> int:
     if not driver_setup():
@@ -497,8 +505,22 @@ def library_object(cli: &Cli, obj: &Txt, libs: &Txt) -> int:
     return write_output(&cli.out_path(), obj)
 
 def compile_request(allow_reuse: bool, short: bool) -> int:
+    # Only a standalone flag is informational. Keep NULs between words so
+    # option values and extra arguments cannot turn a build into a success.
+    let raw = cmdline()
+    if not session_active:
+        let i = 0
+        while i < raw.n and raw.b[i] != 0:
+            i += 1
+        if i + 1 < raw.n and raw.b[i + 1] == '-':
+            let flag = slice(&raw, i + 1, raw.n - 1)
+            if flag.is("--version"):
+                say(f"coffee2 {tool_version()}\n")
+                return 0
+            if flag.is("-h") or flag.is("--help"):
+                return usage(0)
     let fl = new_flat()
-    let cli = parse_cli(&mut fl)
+    let cli = parse_cli(&mut fl, raw)
     if diag_json and (t_on or cli.lint or cli.stats or ir_dump):
         say("error: --diagnostics=json conflicts with --time, --lint-perf, --stats and --emit-ir\n")
         return 2
@@ -517,7 +539,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
                 say("timing: retry without ownership reuse\n")
     fl.platform = fl.cfg.system
     if cli.bad > 0 or (cli.input.n == 0 and not cli.link_only):
-        return usage()
+        return usage(2)
     if fl.errs > 0:
         return 1
     if session_active:
@@ -727,6 +749,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         return gen_cfc_main(&cli.input, &cli.output)
     if cli.have_c:
         have_c_main(&cli.input, &src)
+    fl.sdk = sdk_library()
     # The same -I argument could previously have named a directory.
     # Static inputs always relink, even when all Coffee units are reused.
     if fl.static_inputs.n == 0 and incremental_hit(&mut fl, &cli):

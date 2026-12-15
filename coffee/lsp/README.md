@@ -7,6 +7,16 @@ buffers and their dependencies without writing temporary source files.
 
 <a id="接入编辑器"></a>
 
+## Read editor diagnostics
+
+The server uses the [compiler's structured findings](../../docs/reference/cli.md#source-diagnostics)
+and maps byte positions to UTF-16 ranges in the open document. Diagnostics
+include the numeric code and help where available. For a type mismatch
+(E100), the message and `data.expected` and `data.actual` preserve both type
+names. For a known move or release in the same document, `relatedInformation`
+points to the original use. A finding from an imported file retains its
+path and line in the message. Its offsets belong to the imported file.
+
 ## Read a portable library
 
 Pass `-I vendor/scale.cflib` directly or use `tea lsp` with a
@@ -91,14 +101,16 @@ Configure a stdio language server for `.cf` files. Use the directory containing
   in that order. Add `--test` for test paths and dependencies and `--locked` to verify
   the dependency lock before startup. Use `--server PATH` to select a binary.
   Restart the server after changing the project manifest.
-- For individual files, start `cflsp -I /path/to/library/std/src` directly.
+- For individual files in an installed SDK, start `cflsp` directly. Like
+  `coffee2` it looks for `library/std/src` in its own kit. Use
+  `cflsp -I /path/to/library/std/src` for a custom copy.
   Repeat `-I` for more directories. On Linux, the working directory and search
   paths follow the compiler's printable ASCII restriction. Document URIs can
   contain percent-encoded spaces and Unicode. Windows supports drive URIs
   such as `file:///C:/demo/main.cf`. UNC paths and `.cfc` search roots are unsupported.
 - Stdout is reserved for JSON-RPC with Content-Length framing. Startup errors
-  go to stderr. The [VS Code syntax extension](../../editors/vscode/README.md)
-  provides highlighting. Configure an LSP client separately.
+  go to stderr. The [VS Code extension](../../editors/vscode/README.md)
+  provides highlighting and Tea commands. Configure an LSP client separately.
 
 <a id="已支持"></a>
 

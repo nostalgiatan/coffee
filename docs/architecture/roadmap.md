@@ -45,6 +45,16 @@ priority numbers below apply only to compiler work.
 
 ## Current work
 
+### Stabilize the development SDK
+
+For 0.11, test the [unpacked SDK](../../coffee/driver/tools/check-installed.sh)
+outside the checkout. Keep version reporting, project setup, diagnostics,
+formatting, build publication and editor commands consistent. Match the
+[portable library checks](../../coffee/tea/tests/check-host-cflib.sh)
+on each supported host. Track native Windows and Mac runs separately
+from cross compilation. Extend directory formatting and `tea doctor` to
+those hosts after their filesystem behavior has equivalent tests.
+
 ### Warm builds and independent modules
 
 The compiler parses source fragments separately. [Linux build sessions](compilation-sessions.md)
@@ -61,7 +71,7 @@ the final canonical type table. Track no-change latency separately from edits.
 ### Integrated work
 
 [Modular bootstrap](modular-bootstrap.md) now reproduces the compiler from
-164 libraries and a manifest on Linux. The normal seed path now
+166 libraries and a manifest on Linux. The normal seed path now
 uses the modular compiler for the first whole-program build. Both source and source-free builds can replay
 multiple layout-compatible edits in one pass. The public ABI separately
 checks acyclic class layouts, borrowed fields and ownership of returned values.

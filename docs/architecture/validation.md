@@ -8,6 +8,37 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Installed SDK and editor diagnostics · 2026-12-15
+
+The `0.11.0-dev` Linux x86-64 compiler is 2,143,024 bytes. Its first and
+second whole-program generations match SHA-256
+`1ede97bd6e4459d62d75b543e63bf362da4d8b4863c98edd14654714c23d7fc7`.
+The native-only profile reproduced itself at 1,797,464 bytes. The
+[modular gate](../../coffee/driver/tools/modular-bootstrap.sh) reproduced
+its own output with only the manifest and 166 libraries, then rebuilt the
+whole-program compiler. Both compressed seeds match the generated files.
+The six installed Linux executables total 4,093,432 bytes before compression.
+
+* [Unpacked SDK](../../coffee/driver/tools/check-installed.sh) passed with
+  spaces in both installation and project paths. It covered help and
+  versions, `tea doctor`, init, UTF-8 formatting, check, lock, test, run,
+  standalone imports, implicit print, the config example and LSP diagnostics.
+  Two byte-identical compilers selected different libraries with the same
+  build arguments. Explicit and local overrides won. A same-length SDK
+  edit invalidated the Tea test result and runtime library.
+* The [host library checks](../../coffee/tea/tests/check-host-cflib.sh)
+  passed for static and shared Linux clients. A compiler returning success
+  without an output failed publication and preserved the previous library.
+  The [invalid-index case](../../coffee/tea/tests/test_cflib.cf) passed too.
+* Tea passed 35 test files, LSP 19 and the driver 11 selected diagnostic,
+  import and incremental tests. The JSON gate, README example and session
+  checks with `SESSION_EDITS=5` passed. Seven [editor tests](../../editors/vscode/extension.test.js)
+  used a VS Code API stub. No interactive editor run was performed.
+* QEMU ran the Linux AArch64 and RV64 compilers and their programs using
+  the installed `std` path. Linux produced the Windows x86-64 kit plus
+  compiler, Tea and LSP objects for Windows ARM64 and both Mac architectures.
+  Native Windows and Mac execution remains unverified for this revision.
+
 ## Local type tables, loan queues and movable code · 2026-12-15
 
 The Linux x86-64 full and native profiles reproduced themselves byte for

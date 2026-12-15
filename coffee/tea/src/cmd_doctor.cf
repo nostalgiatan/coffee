@@ -1,0 +1,59 @@
+# Use the same PATH candidates as std.process, without starting any tool.
+from std.platform.child import command_paths
+from std.platform.environment import process_environment
+from libc import access of c
+from std_files import std_fs, StdFs
+from cache_scan import cache_anchor, cache_resolved
+from sdk_path import sdk_library_at
+
+def doctor_file(fs: &StdFs, path: &str, mode: int) -> bool:
+    if access(path, mode) != 0:
+        return False
+    try:
+        let file = cache_anchor(fs, -100, path, 0)
+        return fs.info(file.fd, "").kind == 32768
+    except Error as err:
+        return False
+
+def doctor_tool(fs: &StdFs, name: &str, env: &str, role: &str) -> str:
+    let paths = command_paths(name, env)
+    for i in 0..paths.len:
+        let path = paths.get(i)
+        if doctor_file(fs, &path, 1):
+            say(f"{name}: {path}\n")
+            return path
+    say(f"{name}: missing ({role})\n")
+    return ""
+
+def doctor_error(err: Error) -> int:
+    say(f"tea doctor: {err.note}\n")
+    return 1
+
+@catch(doctor_error)
+def run_doctor(a: &Args) -> int:
+    if a.n != 2:
+        say("usage: tea doctor\n")
+        return 2
+    let env = process_environment()?
+    let fs = std_fs()?
+    let compiler = doctor_tool(&fs, "coffee2", &env, "required")
+    let optional = ["tea", "cflsp", "cfjit", "cfprof", "cfld"]
+    for i in 0..len(optional):
+        doctor_tool(&fs, &optional[i], &env, "optional")
+
+    # Follow the same compiler as a bare Tea invocation, even when it
+    # is a symlink or comes from a different kit than Tea itself.
+    let entry = "library/std/src/std.cf"
+    if compiler != "" and not doctor_file(&fs, &entry, 4):
+        let tool = cache_anchor(&fs, -100, &compiler, 0)
+        let image = cache_resolved(tool.fd)?
+        let root = sdk_library_at(&image)
+        if root.n > 0:
+            entry = command_text(&root) + "/std/src/std.cf"
+    if not doctor_file(&fs, &entry, 4):
+        say(f"std: missing (required) {entry}\n")
+        return 1
+    say(f"std: {entry}\n")
+    if compiler == "":
+        return 1
+    return 0

@@ -8,6 +8,21 @@
 search paths. For a local project, [Tea](tea.md) reads the include
 directories from `coffee.toml`. Coffee doesn't fetch remote packages.
 
+`coffee2 --help` lists the available switches. `coffee2 --version` reports
+the toolchain version. Both commands return 0 when used alone.
+
+### Locate the standard library
+
+An installed compiler resolves `std` and `std.*` in order through explicit
+include paths, `library/std/src` under the working directory and the
+[SDK next to the tool](../../coffee/driver/src/sdk_path.cf). For a Linux
+`PREFIX/bin/coffee2` the last location is `PREFIX/library/std/src`.
+Windows and macOS also accept a flat kit with `library` beside the tool.
+Keep the directory tree together when moving the kit. Only standard
+imports use this extra location. The selected target still determines
+which `std.platform` adapter to load. A loose development binary can use
+`-I /path/to/library`. Changing SDK roots invalidates incremental reuse.
+
 ```text
 coffee2 input.cf [-o output] [-I dir|path/name.cfc|name.cflib]... [-O0|-O1|-O2|-O3]
                  [--emit-obj|--emit-flat|--emit-lib=runtime|--emit-lib|--shared] [--emit-ir] [--have-c]
@@ -87,7 +102,9 @@ require a Linux host.
 ### Source diagnostics
 
 `coffee2 main.cf --diagnostics=json` writes one object per parse, scope,
-type or ownership error to standard output. A Linux session keeps its
+type or ownership error to standard output. A missing Coffee module uses
+category `import`, code 600 and column 1 on the import line. `tea check --json`
+forwards these records without an extra compiler exit message. A Linux session keeps its
 one-byte replies on stdout and sends diagnostics to stderr. The process
 status still signals failure. A missing input, a bad command line or a
 linker failure can still produce plain text. Omit `--time`, `--stats`,
