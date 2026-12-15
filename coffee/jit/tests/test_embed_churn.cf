@@ -166,6 +166,77 @@ def last_return(a: &buf<u8>, b: &buf<u8>) -> int:
         return 20
     return 0
 
+# A failed walk can leave both active and completed paths. Inspect the
+# workspace immediately, before the next root could overwrite a mark.
+def walk_clear(c: &Ctx) -> bool:
+    if c.walk.count != 0:
+        return False
+    for i in 0..len(c.walk.visits):
+        if c.walk.visits[i] != VisitState.Unseen:
+            return False
+    return True
+
+def reserve_outer(h: int, pin: &mut EntryPin) -> int:
+    let x = 3
+    let out = 0
+    return pin_entry(h, "outer" as object, &x, 1, int(Rp.I64), &mut out, 0 as object, 0, pin, False)
+
+# Keep the same root through a failed proof, slot refresh and compaction.
+def graph_reuse(a: &buf<u8>, b: &buf<u8>) -> int:
+    let mid = artifact("from user import compute of c\n\nc def run(x: int) -> int:\n    return compute(x) * 2\n", "c def compute(x: int) -> int:\n")
+    let top = artifact("from user import run of c\n\nc def outer(x: int) -> int:\n    return run(x) + 3\n", "c def run(x: int) -> int:\n")
+    let h = new_context(True)
+    let s = ctx_slot(h)
+    let leaf = cfjit_load(h, buf_ptr(a), len(a), 0 as object, 0)
+    let extra = new_buf(int, 14)
+    for i in 0..len(extra):
+        extra[i] = cfjit_load(h, buf_ptr(a), len(a), 0 as object, 0)
+        if extra[i] <= 0:
+            return 40
+    let middle = cfjit_load(h, buf_ptr(&mid), len(mid), 0 as object, 0)
+    let root = cfjit_load(h, buf_ptr(&top), len(top), 0 as object, 0)
+    if leaf <= 0 or middle <= 0 or root <= 0:
+        return 41
+    let old = entry_pin()
+    if reserve_outer(h, &mut old) != s or len(old.graph) != 3 or old.importers != 2 or not walk_clear(&ctxs[s][0]):
+        return 42
+    let capacity = len(ctxs[s][0].walk.visits)
+    let current = cfjit_owner_replace(h, leaf, buf_ptr(b), len(b), 0 as object, 0)
+    if current <= 0 or capacity < 17:
+        return 43
+    for i in 0..3:
+        let failed = entry_pin()
+        if reserve_outer(h, &mut failed) != -6 or len(failed.graph) != 0 or failed.importers != 0:
+            return 44
+        if not walk_clear(&ctxs[s][0]) or ctxs[s][0].readers != 1 or call_addr(old.addr, 3) != 11:
+            return 45
+    unpin_entry(s, &old)
+    if cfjit_owner_drain(h) != 0 or cfjit_unload(h, leaf) != -1:
+        return 46
+    # Retry before compaction could hide a stale cursor or leaked reader.
+    let retry = entry_pin()
+    if reserve_outer(h, &mut retry) != s or len(retry.graph) != 3 or call_addr(retry.addr, 3) != 13:
+        return 51
+    unpin_entry(s, &retry)
+    for i in 0..len(ctxs[s][0].mods):
+        if len(ctxs[s][0].mods[i]) > 0:
+            let m = &ctxs[s][0].mods[i][0]
+            if m.pins != 0 or m.linked_readers != 0:
+                return 52
+    for i in 0..len(extra):
+        if cfjit_unload(h, extra[i]) != 0:
+            return 47
+    if len(ctxs[s][0].walk.visits) > 8 or len(ctxs[s][0].mods) != 8:
+        return 48
+    let fresh = entry_pin()
+    if reserve_outer(h, &mut fresh) != s or len(fresh.graph) != 3 or fresh.importers != 2:
+        return 49
+    if not walk_clear(&ctxs[s][0]) or call_addr(fresh.addr, 3) != 13:
+        return 50
+    unpin_entry(s, &fresh)
+    say(f"graph scratch slots={capacity} compacted={len(ctxs[s][0].walk.visits)} stale_retries=3\n")
+    return cfjit_close(h)
+
 # The only importer is a retained raw entry. Change a second export on
 # every swap after a one-off large provider. Count the context table
 # separately from the retired module's private import record.
@@ -226,6 +297,9 @@ def main() -> int:
     let a = version(1, 0)
     let b = version(2, 0)
     rc = last_return(&a, &b)
+    if rc != 0:
+        return rc
+    rc = graph_reuse(&a, &b)
     if rc != 0:
         return rc
     rc = repeat_edits(&a, &b, 32)

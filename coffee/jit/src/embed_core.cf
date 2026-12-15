@@ -122,6 +122,18 @@ enum VisitState:
     Visiting
     Checked
 
+# The registry lock protects this workspace. Only touched[0..count]
+# belongs to the current proof. Parent and cursor are set on descent.
+class GraphWalk:
+    visits: buf<VisitState>
+    parent: buf<int>
+    cursor: buf<int>
+    touched: buf<int>
+    count: int
+
+def graph_walk(n: int) -> GraphWalk:
+    return GraphWalk(visits=new_buf(VisitState, n), parent=new_buf(int, n), cursor=new_buf(int, n), touched=new_buf(int, n), count=0)
+
 class Ctx:
     # Managed contexts never expose raw addresses. A deferred writer keeps
     # registrations fixed while checked readers can still enter and leave.
@@ -137,6 +149,7 @@ class Ctx:
     ex: Exports
     mods: buf<ModuleSlot>
     nm: int
+    walk: GraphWalk
 
     def busy(self) -> bool:
         return self.publishing or self.exclusive or self.readers != 0
@@ -164,22 +177,23 @@ class Ctx:
     # Depth-first walk under the registry lock. Parent indices keep deep
     # chains off the native stack. Check every edge, even to a known image:
     # two names in one provider may have different access modes.
-    def pin_graph(mut self, root: int, pin: &mut EntryPin) -> bool:
-        let visits = new_buf(VisitState, len(self.mods))
-        let parent = new_buf(int, len(self.mods))
-        let cursor = new_buf(int, len(self.mods))
-        visits[root] = VisitState.Visiting
-        parent[root] = -1
-        let count = 1
+    def check_graph(mut self, root: int) -> bool:
+        if len(self.walk.visits) < len(self.mods):
+            self.walk = graph_walk(len(self.mods))
+        self.walk.visits[root] = VisitState.Visiting
+        self.walk.parent[root] = -1
+        self.walk.cursor[root] = 0
+        self.walk.touched[0] = root
+        self.walk.count = 1
         let id = root
         while id >= 0:
             let m = &self.mods[id][0]
-            let k = cursor[id]
+            let k = self.walk.cursor[id]
             if k == len(m.imp_addr):
-                visits[id] = VisitState.Checked
-                id = parent[id]
+                self.walk.visits[id] = VisitState.Checked
+                id = self.walk.parent[id]
                 continue
-            cursor[id] += 1
+            self.walk.cursor[id] += 1
             let addr = m.imp_addr[k]
             # A reader may still own an earlier binding at any depth.
             if peek64(m.imp_slot[k]) != addr:
@@ -193,35 +207,46 @@ class Ctx:
             if self.safe_hosts.cnt > 0 and self.safe_hosts.find_span(&m.arena, lo, hi) >= 0:
                 continue
             let child = self.module_at(addr)
-            if child < 0 or visits[child] == VisitState.Visiting:
+            if child < 0 or self.walk.visits[child] == VisitState.Visiting:
                 return False
             let mode = self.mods[child][0].export_mode(addr, &m.arena, lo, hi)
             if mode == int(AccessMode.Exclusive):
                 return False
-            if visits[child] == VisitState.Unseen:
-                visits[child] = VisitState.Terminal
-                count += 1
-            if mode == int(AccessMode.Linked) and visits[child] == VisitState.Terminal:
-                visits[child] = VisitState.Visiting
-                parent[child] = id
+            if self.walk.visits[child] == VisitState.Unseen:
+                self.walk.visits[child] = VisitState.Terminal
+                self.walk.touched[self.walk.count] = child
+                self.walk.count += 1
+            if mode == int(AccessMode.Linked) and self.walk.visits[child] == VisitState.Terminal:
+                self.walk.visits[child] = VisitState.Visiting
+                self.walk.parent[child] = id
+                self.walk.cursor[child] = 0
                 id = child
+        return True
 
-        # Commit only a complete proof. The root is included exactly once.
-        pin.graph = new_buf(int, count)
-        # Importers occupy the prefix, terminal providers the suffix.
-        let end = count
-        for i in 0..len(visits):
-            if visits[i] == VisitState.Unseen:
+    # Every exit from check_graph rejoins here. Clear only touched marks,
+    # committing handles and reader counts only after a complete proof.
+    def pin_graph(mut self, root: int, pin: &mut EntryPin) -> bool:
+        let ok = self.check_graph(root)
+        let end = self.walk.count
+        if ok:
+            pin.graph = new_buf(int, end)
+        for j in 0..self.walk.count:
+            let i = self.walk.touched[j]
+            let state = self.walk.visits[i]
+            self.walk.visits[i] = VisitState.Unseen
+            if not ok:
                 continue
-            self.mods[i][0].pins += 1
-            if visits[i] == VisitState.Checked:
-                self.mods[i][0].linked_readers += 1
-                pin.graph[pin.importers] = self.mods[i][0].handle
+            let m = &mut self.mods[i][0]
+            m.pins += 1
+            if state == VisitState.Checked:
+                m.linked_readers += 1
+                pin.graph[pin.importers] = m.handle
                 pin.importers += 1
             else:
                 end -= 1
-                pin.graph[end] = self.mods[i][0].handle
-        return True
+                pin.graph[end] = m.handle
+        self.walk.count = 0
+        return ok
 
     # All surviving slots must be current before any provider is unmapped.
     # A retired importer may still be pinned by a different, pure entry.
@@ -320,6 +345,8 @@ class Ctx:
                     kept[j] = buf_resize(self.mods[k], 1)
                     j += 1
             self.mods = kept
+            if len(self.walk.visits) > len(self.mods):
+                self.walk = graph_walk(0)
 
 type ContextSlot: buf<Ctx>
 let ctxs: buf<ContextSlot> = new_buf(ContextSlot, 16)
@@ -474,7 +501,7 @@ def new_context(managed: bool) -> int:
             if key == 0:
                 return 0
             ctxs[s] = new_buf(Ctx, 1)
-            ctxs[s][0] = Ctx(managed=managed, publishing=False, exclusive=False, frozen=new_buf(int, 0), readers=0, safe_hosts=new_names(), jobs=new_buf(JobSlot, 16), pending=0, handle=key, ex=new_exports(), mods=new_buf(ModuleSlot, 8), nm=0)
+            ctxs[s][0] = Ctx(managed=managed, publishing=False, exclusive=False, frozen=new_buf(int, 0), readers=0, safe_hosts=new_names(), jobs=new_buf(JobSlot, 16), pending=0, handle=key, ex=new_exports(), mods=new_buf(ModuleSlot, 8), nm=0, walk=graph_walk(0))
             return key
     return 0
 

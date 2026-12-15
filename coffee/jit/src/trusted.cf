@@ -25,9 +25,14 @@ def entry_pin() -> EntryPin:
 
 # For a one-shot load, only accept a new export of that exact module.
 def find_entry(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int, pin: &mut EntryPin) -> bool:
+    return find_entry_slot(c, module_id, name, argc, ret, pin) >= 0
+
+# The slot is valid only until the registry unlocks. Keep the generation
+# handle in the pin so a return can still find it after table compaction.
+def find_entry_slot(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int, pin: &mut EntryPin) -> int:
     let addr = c.ex.find(name)
     if addr == 0:
-        return False
+        return -1
     for id in 0..len(c.mods):
         if len(c.mods[id]) == 0 or (module_id >= 0 and id != module_id):
             continue
@@ -40,8 +45,8 @@ def find_entry(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int, pin: &m
                     pin.generation = m.handle
                     pin.addr = addr
                     pin.mode = m.exp_mode[k]
-                    return True
-    return False
+                    return id
+    return -1
 
 def isolated_failure(kind: JitCall, err: object, errn: int, reason: &str) -> int:
     put_err_lit(err, errn, reason)
@@ -77,12 +82,12 @@ def pin_entry(h: int, name: object, args: object, argc: int, ret: int, out: obje
     if invalid != 0:
         return invalid
     let w = c_txt(name)
-    if not find_entry(&ctxs[slot][0], -1, &w, argc, ret, pin):
+    let root = find_entry_slot(&ctxs[slot][0], -1, &w, argc, ret, pin)
+    if root < 0:
         return entry_mismatch(argc, int(out) == 0, err, errn)
     if pure and pin.mode != int(AccessMode.Pure):
         return isolated_failure(JitCall.Entry, err, errn, "map requires a pure integer entry without callbacks")
     if pin.mode == int(AccessMode.Linked):
-        let root = ctxs[slot][0].index_of(pin.generation)
         if not ctxs[slot][0].pin_graph(root, pin):
             pin.mode = int(AccessMode.Exclusive)
     if pin.mode != int(AccessMode.Exclusive):
@@ -92,8 +97,7 @@ def pin_entry(h: int, name: object, args: object, argc: int, ret: int, out: obje
     else:
         ctxs[slot][0].exclusive = True
     if ctxs[slot][0].managed and pin.mode != int(AccessMode.Linked):
-        let id = ctxs[slot][0].index_of(pin.generation)
-        ctxs[slot][0].mods[id][0].pins += 1
+        ctxs[slot][0].mods[root][0].pins += 1
     return slot
 
 def invoke_trusted(h: int, name: object, args: object, argc: int, ret: int, out: object, err: object, errn: int) -> int:

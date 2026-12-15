@@ -338,6 +338,11 @@ managed chain. Entry lookup and each cross-module check compare full names
 inside the locked registry without copying the spellings. Only handles
 survive a call. See the [sampling protocol](ISOLATION.md) and [results](../../docs/architecture/validation.md).
 
+Set `CFJIT_BENCH_WIDE=1` when running the script to repeat the chain with
+253 shadowed providers. The `sparse` run loads them after the root. The
+`late` run loads them just before the root, so entry and return lookups
+must reach the last slot. Both runs still pin the same three images.
+
 Run `tea test -j 1 tests/test_embed_churn.cf` from `coffee/jit` to measure
 [per-module index buffers](tests/test_embed_churn.cf) separately from RSS.
 The test retains 32 old generations, loads 32 more images whose names are
@@ -362,6 +367,11 @@ one on its successor in a single Coffee process. It checks rollback and
 rebinding after the first return, then checks that the last old return
 reclaims the importer while the successor is still busy. See the
 [threaded owner test](tests/embed_owner.c) for actual concurrent execution.
+
+The [churn test](tests/test_embed_churn.cf) also holds a three-image chain
+across a provider edit. It checks that three rejected calls through a
+stale middle slot leave the walk clear and that the new provider is
+visible both before and after module table compaction.
 
 ### Replacing a module
 
@@ -419,6 +429,12 @@ if (next > 0) {
   can run immediately if it qualifies. Replacing both A and B also gives
   new readers independent slots. On return the owner refreshes all slots
   whose last reader has left before releasing any generation pins.
+- A context reuses traversal buffers under the registry lock. The first
+  linked call after growth sizes them to the module table. On success or
+  failure the owner clears only the visited slots. Each successful call
+  keeps its own generation handles across callbacks. Table compaction
+  releases oversized traversal buffers. Provider address lookup and
+  handle lookup on return still search the module table.
 - An exclusive checked call can use arbitrary import chains.
   On the first overlapping replacement the owner
   pins every module reachable through the entry image's imports, including

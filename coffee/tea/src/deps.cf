@@ -3,6 +3,7 @@
 from dep_host import *
 from versions import *
 from std.path import basename, dirname
+from std.maps import StrMap
 
 class LocalPackage:
     name: Txt
@@ -17,6 +18,8 @@ class Dependencies:
     libs: buf<NativeLibrary>
     nlib: int
     portable: PortableInputs
+    preview: bool
+    exports: StrMap
     inc: Txt
     listing: Txt
     lock: Txt
@@ -29,6 +32,10 @@ def dep_join(base: &Txt, path: &Txt) -> Txt:
         out.put("/")
     out.put_all(path)
     return out
+
+# The filename of a .cflib input determines its import name.
+def portable_module_name(leaf: &str) -> bool:
+    return static_c_name(&cut(&txt_of(leaf), 0, len(leaf) - 6))
 
 # For a shared binary, resolve directory aliases on the parent only.
 def same_package(a: &Txt, b: &Txt) -> bool:
@@ -76,13 +83,17 @@ def visit_package(g: &mut Dependencies, name: &Txt, dir: &Txt, requirement: &Txt
         return False
     if txt_ends_with(dir, ".cflib"):
         let path = txt_str(dir)
+        let leaf = basename(&path)
+        if g.preview and not portable_module_name(&leaf):
+            say(f"tea: invalid portable library name: {leaf}\n")
+            return False
         let i = g.portable.count
         for j in 0..i:
-            if (shared or g.portable.files[j].shared) and basename(&txt_str(&g.portable.files[j].path)) == basename(&path):
-                say(f"tea: duplicate portable module {basename(&path)}\n")
+            if (g.preview or shared or g.portable.files[j].shared) and basename(&txt_str(&g.portable.files[j].path)) == leaf:
+                say(f"tea: duplicate portable module {leaf}\n")
                 return False
         let input = PortableInput(path=copy_txt(dir), shared=shared, digest="")
-        if not cflib_input(&mut g.lock, &mut input):
+        if not cflib_input(g, &mut input):
             return False
         if i == len(g.portable.files):
             g.portable.files = buf_resize(g.portable.files, i * 2)
@@ -241,7 +252,7 @@ def resolve_manifest(g: &mut Dependencies, dir: &Txt, doc: &Txt, depth: int) -> 
     return resolve_section(g, dir, doc, "dependencies", depth, -1)
 
 def resolve_dependencies(p: &mut Project, doc: &Txt, tests: bool, mode: LockMode, selection: &Selection) -> bool:
-    let g = Dependencies(os=clone selection.os, portable=portable_inputs(), packages=new_buf(LocalPackage, 8), count=1, libs=new_buf(NativeLibrary, 8), nlib=0, inc=new_txt(), listing=new_txt(), lock=new_txt())
+    let g = Dependencies(os=clone selection.os, portable=portable_inputs(), preview=mode == LockMode.Preview, exports=StrMap.new(), packages=new_buf(LocalPackage, 8), count=1, libs=new_buf(NativeLibrary, 8), nlib=0, inc=new_txt(), listing=new_txt(), lock=new_txt())
     if mode != LockMode.Ignore:
         g.lock.put("coffee-lock 1 sha256\n")
         lock_record(&mut g.lock, "manifest", "coffee.toml", &command_text(doc))

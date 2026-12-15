@@ -35,6 +35,10 @@ done
 cc -pthread -Wall -Wextra -O2 -I lib "$jit/tests/embed_churn.c" -Llib -lcfjit -o hot
 LD_LIBRARY_PATH="$PWD/lib" ./hot hot
 LD_LIBRARY_PATH="$PWD/lib" ./hot chain
+if [[ ${CFJIT_BENCH_WIDE:-0} == 1 ]]; then
+    LD_LIBRARY_PATH="$PWD/lib" ./hot sparse
+    LD_LIBRARY_PATH="$PWD/lib" ./hot late
+fi
 "$bin/coffee2" "$jit/tools/map_work.cf" -j 1 -O1 --verify --emit-lib=runtime -o map.cflib
 "$bin/coffee2" "$jit/tools/bench_map.cf" -I "$jit/tools" -I "$root/coffee/lexer/src" -I lib -j 1 -O1 --verify --static --no-cc -o bench_map
 ./bench_map

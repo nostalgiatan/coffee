@@ -24,8 +24,10 @@ using the [same codec](src/cmd_pack.cf). The [archive tests](windows/tests/check
 compare the resulting bytes and exercise invalid paths and existing destinations.
 Choose a new destination and keep package paths portable across both filesystems.
 
-Use `tea update NAME --path DIR [--test]` on either platform. Both validate
-the complete dependency graph before switching paths. Allow one writer.
+On Linux and Windows, `tea update NAME --path PATH [--test]` accepts a local
+package directory or a [portable library file](#update-a-portable-library-offline).
+Both hosts validate the complete dependency graph before switching paths.
+Allow one writer.
 [Windows publication](windows/update_publish.cf) flushes staged changes and
 a DPAPI-protected journal before replacing the manifest and lock separately.
 If the process stops, run [`tea recover`](../../docs/reference/tea.md#tea-recover)
@@ -102,7 +104,7 @@ Use `[build] include` for module directories shared by builds and tests, and
 | [`tea lock [--check]`](src/cmd_lock.cf) | Write a deterministic SHA-256 inventory or verify it read-only. Pass `--locked` to build, run, test, check or lsp. |
 | [`tea pack --to FILE` and `tea unpack FILE --to DIR`](src/cmd_pack.cf) | Transfer a single source package offline. Add [`--deps`](src/pack_deps.cf) to include transitive local sources and portable libraries. SHA-256 covers the entire archive body. Both commands require a new destination. |
 | [`tea deploy`](#publish-or-check-a-shared-linux-application) | Publish and verify a Linux application with its shared libraries. Use [`--pack` and `--unpack`](#transfer-a-deployment-as-one-file) for offline transfer. |
-| [`tea update NAME --path DIR [--test]`](src/cmd_update.cf) | Check the proposed graph, edit one path and refresh the entire lock. |
+| [`tea update NAME --path PATH [--test] [--sha256 HEX]`](src/cmd_update.cf) | Check the proposed graph, edit one path and refresh the entire lock. A file update can require a specific SHA-256 digest. |
 | [`tea lsp [--test] [--locked]`](../lsp/README.md) | Start cflsp with this project's import search order. |
 | [`tea fmt [--check] FILE.cf...`](src/cmd_fmt.cf) | Format explicit files or list differences. Re-lex before replacing each file. |
 | [`tea check`](src/cmd_build.cf) | Compile the project entry with IR verification and discard the object. No link or project outputs. |
@@ -395,8 +397,46 @@ native objects and generated shared libraries. Target and feature tables
 remain unsupported. Source-only bundles retain v2 and need `tea lock` after
 unpacking. Single-package archives retain v1.
 
-Run the [offline regression](tests/test_pack_cflib.cf) from this directory
-with the rebuilt Tea first on `PATH` using `tea test -j 1 tests/test_pack_cflib.cf`.
+### Update a portable library offline
+
+Suppose the client imports `from scale import scale of c` and declares
+`math = { path = "vendor/math/scale.cflib", link = "static" }` under
+`[dependencies]`. Copy the new file to `incoming/scale.cflib` alongside
+the old release. Keep the filename so the import still works. Use the
+dependency key `math` to select the manifest entry.
+
+On Linux or Windows, set `SCALE_SHA256` to the provider's independently
+verified digest of the new file, written as 64 lowercase hexadecimal digits.
+The following commands use a Bash shell and a new archive destination.
+
+```sh
+tea update math --path incoming/scale.cflib --sha256 "$SCALE_SHA256"
+tea lock --check
+tea run --locked -j 1
+tea pack --deps --to ../updated.cfp
+```
+
+The [update command](src/cmd_update.cf) checks the proposed build and test
+dependencies, including transitive libraries. It checks each CFL2 index
+and checksum and rejects duplicate modules or conflicting function, class
+and cleanup hook names. The optional `--sha256` compares the selected file's
+digest with the same bytes Tea pins in the lock. It applies only to a
+`.cflib` path. Omit it to accept any release that passes the graph checks.
+Add `--test` to select a root entry in `[test-dependencies]`.
+
+A validation failure leaves both project files untouched. On success Tea
+edits only the selected path, preserves the link mode and refreshes the
+**entire** lock. Review other changed pins too. Tea leaves the library
+files in place. Build the client to check API compatibility and function
+bodies. A digest alone cannot identify the publisher.
+
+Run the [transfer](tests/test_pack_cflib.cf) and
+[update](tests/test_update_cflib.cf) regressions on Linux from this
+directory with the rebuilt Tea first on `PATH`.
+
+```sh
+tea test -j 1 tests/test_pack_cflib.cf tests/test_update_cflib.cf
+```
 
 ## Tests
 

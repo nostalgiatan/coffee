@@ -1,0 +1,140 @@
+# Run with the rebuilt tea and coffee2 on PATH. The client receives
+# only .cflib files. No sidecar or provider source is available.
+from txt import *
+from cstr import *
+from files import *
+from args import *
+from std_files import *
+from std.sha256 import sha256
+from std.strings import contains, replace
+from test_pack import put, check, setup, enter, absent
+from test_pack_deps import make_pkg
+from test_shared_cflib import portable
+from libc import access of c
+
+def unchanged(doc: &Txt, lock: &Txt) -> void raises Error:
+    if not file_matches(&txt_of("coffee.toml"), doc) or not file_matches(&txt_of("coffee.lock"), lock):
+        raise Error(1, "rejected update changed the manifest or lock")
+
+def resource_clashes(fs: &StdFs) -> void raises Error:
+    let decl = "c def cf_release_Guard(x: int) -> void:\n"
+    let guard = "class Guard:\n    value: int\n    def __drop__(self):\n        cf_release_Guard(self.value)\n"
+    portable("guards", &(decl + guard + "c def dispose(take g: Guard) -> int:\n    return g.value\n"))?
+    portable("other", "class Guard:\n    value: int\nc def read_guard(g: &Guard) -> int:\n    return g.value\n")?
+    portable("hook", "c def cf_release_Guard(x: int) -> int:\n    return x\n")?
+    let root = "[package]\nname=\"sample\"\n[dependencies]\nowned=\"../vendor dir/guards.cflib\"\n"
+    make_pkg(fs, "conflicts", &(root + "math=\"../vendor dir/scale.cflib\"\n"), "main", "def main() -> int:\n    return 0\n")?
+    enter("conflicts")?
+    put("scale.cflib", &command_text(&read_file(&txt_of("../vendor dir/scale.cflib"))))?
+    check("update math --path scale.cflib", 0)?
+    let doc = read_file(&txt_of("coffee.toml"))
+    let lock = read_file(&txt_of("coffee.lock"))
+    check("pack --deps --to guards.pack", 0)?
+    for i in 0..2:
+        let leaf = "other.cflib"
+        if i == 1:
+            leaf = "hook.cflib"
+        put(&leaf, &command_text(&read_file(&txt_of(&f"../vendor dir/{leaf}"))))?
+        check(&f"update math --path {leaf}", 1)?
+        unchanged(&doc, &lock)?
+        remove_file(&txt_of("coffee.lock"))
+        put("coffee.toml", &(root + f"math=\"{leaf}\"\n"))?
+        check("pack --deps --to bad.pack", 1)?
+        absent("bad.pack")?
+        put("coffee.toml", &command_text(&doc))?
+        put("coffee.lock", &command_text(&lock))?
+    enter("..")?
+
+def update_binary() -> void raises Error:
+    let fs = std_fs()?
+    let base = f"update-cflib-{fs.pid}"
+    while access(base, 0) == 0:
+        base += "x"
+    setup(&fs, &base)?
+    enter(&base)?
+    setup(&fs, "vendor dir")?
+    portable("scale", "c def scale(x: int) -> int:\n    return x * 2\n")?
+    let first = command_text(&read_file(&txt_of("vendor dir/scale.cflib")))
+    portable("scale", "c def scale(x: int) -> int:\n    return x * 4\n")?
+    let next = command_text(&read_file(&txt_of("vendor dir/scale.cflib")))
+    portable("bias", "c def bias(x: int) -> int:\n    return x + 2\n")?
+    let bias = command_text(&read_file(&txt_of("vendor dir/bias.cflib")))
+    resource_clashes(&fs)?
+    absent("provider.cf")?
+    let root = "[package]\r\nname=\"app\"\r\n[dependencies]\r\n"
+    let edge = "math = { link=\"static\", path=\"old/scale.cflib\" } # keep\r\n"
+    let doc = txt_of(&(root + edge + "offset=\"old/bias.cflib\"\r\n"))
+    let main = "from scale import scale of c\nfrom bias import bias of c\ndef main() -> int:\n    return bias(scale(10))\n"
+    make_pkg(&fs, "client", &command_text(&doc), "main", &main)?
+    enter("client")?
+    setup(&fs, "old")?
+    setup(&fs, "next")?
+    put("old/scale.cflib", &first)?
+    put("old/bias.cflib", &bias)?
+    check("lock", 0)?
+    check("run --debug --locked -j 1", 22)?
+    let lock = read_file(&txt_of("coffee.lock"))
+    let path = "next/scale.cflib"
+    let update = "update math --path " + path
+    let pin = sha256(&next)
+    let pinned = f"{update} --sha256 {pin}"
+    put(&path, "CFL2\0bad")?
+    check(&update, 1)?
+    unchanged(&doc, &lock)?
+    let damaged = clone next
+    str_put(damaged, 4, (int(next[4]) + 1) % 256)
+    put(&path, &damaged)?
+    check(&f"{update} --sha256 {sha256(&damaged)}", 1)?
+    # Different module, same exported function as offset.
+    put(&path, &bias)?
+    check(&update, 1)?
+    put("next/bias.cflib", &next)?
+    check("update math --path next/bias.cflib", 1)?
+    put("next/not-valid.cflib", &next)?
+    check("update math --path next/not-valid.cflib", 1)?
+    put(&path, &next)?
+    check(&f"{update} --sha256 {sha256(&first)}", 1)?
+    check(&f"{update} --sha256 {sha256(&bias)}", 1)?
+    check(&f"{update} --sha256 bad", 2)?
+    check(&f"{update} --sha256", 2)?
+    let malformed = clone pin
+    str_put(malformed, 0, 122)
+    check(&f"{update} --sha256 {malformed}", 2)?
+    check(&f"{pinned} --sha256 {pin}", 2)?
+    check(&f"update math --path old --sha256 {pin}", 2)?
+    unchanged(&doc, &lock)?
+    check(&pinned, 0)?
+    let expected = replace(&command_text(&doc), "old/scale.cflib", &path)
+    let fresh = command_text(&read_file(&txt_of("coffee.lock")))
+    if not file_matches(&txt_of("coffee.toml"), &txt_of(&expected)) or not contains(&fresh, &f"{pin} cflib {path}\n"):
+        raise Error(1, "updated path, binding or binary pin did not survive")
+    check("lock --check", 0)?
+    # An in-place refresh must enforce the pin even without a path edit.
+    put(&path, &first)?
+    check(&pinned, 1)?
+    unchanged(&txt_of(&expected), &txt_of(&fresh))?
+    put(&path, &next)?
+    check("pack --deps --to ../app.pack", 0)?
+    remove_file(&txt_of(&path))
+    enter("..")?
+    check("unpack app.pack --to restored", 0)?
+    enter("restored")?
+    check("lock --check", 0)?
+    check("run --debug --locked -j 1", 42)?
+    if not file_matches(&txt_of("vendor/math/scale.cflib"), &txt_of(&next)):
+        raise Error(1, "wrong release in relocated bundle")
+    # The test edge reuses the first DFS spelling from a source package.
+    make_pkg(&fs, "helper", "[package]\nname=\"helper\"\n[dependencies]\nmath=\"../vendor/math/scale.cflib\"\n", "helper", "def n() -> int:\n    return 1\n")?
+    put("coffee.toml", &(root + "helper=\"helper\"\n[test-dependencies]\nmath=\"missing.cflib\"\n"))?
+    let test = "update math --path vendor/math/scale.cflib"
+    check(&f"{test} --test --sha256 {sha256(&first)}", 1)?
+    check(&f"{test} --sha256 {pin} --test", 0)?
+    check("lock --check", 0)?
+
+def main() -> int:
+    try:
+        update_binary()
+    except Error as err:
+        say(f"FAIL: {err.note}\n")
+        return 1
+    return 0

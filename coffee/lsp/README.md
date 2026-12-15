@@ -11,11 +11,20 @@ buffers and their dependencies without writing temporary source files.
 
 Pass `-I vendor/scale.cflib` directly or use `tea lsp` with a
 [static dependency](../../docs/architecture/cflib.md). The server reads the
-export index for type checks and completes explicit imports and aliases.
-For unaliased imports, completion identifies classes (7) and functions (3).
-It follows nested fields and class-valued call results using the same
-declarations as diagnostics. The binary index provides no source location
-for Go to Definition. The server does not advertise hover.
+export index for type checks and completes explicit imports and aliases
+as classes (7) or functions (3). The completion edit uses the local name.
+Its `detail` shows the exported declaration. For example, given
+`from handles import Handle, pass_on as forward of c`, selecting `forward`
+inserts `forward` and shows `c def pass_on(take p0: Handle) -> Handle`.
+
+The index stores parameter positions, so the server uses `p0`, `p1` and so on.
+For class arguments, `p0: Handle` denotes a shared borrow, `p0: &mut Handle`
+an exclusive borrow and `take p0: Handle` an ownership transfer. Classes
+with a direct or nested portable release hook show `(resource)` in their detail. A local
+binding that shadows an import gets its own completion without the signature.
+The server follows nested fields and class-valued call results using the
+same declarations as diagnostics. The binary index provides no source
+location for Go to Definition. The server does not advertise hover.
 It rechecks the file digest on the next request. A broken library yields
 a diagnostic and is retried on the next analysis. No file watcher is needed
 for a new request to see changes.
@@ -327,6 +336,12 @@ results, including missing paths, cycles and edits to transitive imports.
 <a id="验证"></a>
 
 ## Verify
+
+The [binary signature test](tests/test_cflib_signatures.cf) exercises two
+libraries, aliases, shadowing, an import from the wrong library and a
+same-size rebuild that changes the borrow mode. It constructs the libraries
+in memory and writes only their binary files. Run it from `coffee/lsp` with
+`tea test --compiler "$(command -v coffee2)" -j 1 tests/test_cflib_signatures.cf`.
 
 Run these focused tests on Linux from the repository root after building
 `coffee2`, `tea` and `cflsp` from the current sources.

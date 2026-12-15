@@ -1,13 +1,55 @@
 from definition import *
 from selection import suite_cursor
 from conditions import may_have_when, select_suites
-from drive import parse_flattened
 from typer import *
 from module_binding import binding_append
+from col import Col, new_col
 from std.maps import StrMap
 from std.path import dirname
-from std.strings import StringBuilder, starts_with, str_slice
+from std.strings import StringBuilder, starts_with, str_slice, split_lines, find
 from wire import json_quote, wire_body_limit
+
+# Flat merges the declarations of all native libraries. Keep the range
+# appended by each successful binary load, even with interleaved sidecars.
+class PortableHeaders:
+    modules: Names
+    start: Col
+    end: Col
+    symbol_end: Col
+
+    def new() -> PortableHeaders:
+        return PortableHeaders(modules=new_names(), start=new_col(), end=new_col(), symbol_end=new_col())
+
+    def record(mut self, fl: &Flat, module_start: int, decl_start: int) -> void:
+        self.modules.add_bytes(&slice(&fl.libs, module_start, fl.libs.n - 1))
+        self.start.push(decl_start)
+        self.end.push(fl.cfc.n)
+        self.symbol_end.push(len(fl.frame_symbols))
+
+    # CflIndex.declarations() emits one canonical header per export.
+    # Fields and release calls are indented. Index only imported modules.
+    def index(self, fl: &Flat, id: int, module: &str, details: &mut StrMap) -> void:
+        let lines = split_lines(&txt_str(&slice(&fl.cfc, self.start.b[id], self.end.b[id])))
+        for i in 0..lines.len:
+            let line = &lines.items[i]
+            let end = len(*line) - 1
+            if starts_with(line, "c def "):
+                let open = find(line, "(")
+                if open > 6:
+                    let name = str_slice(line, 6, open)
+                    details.put(&(*module + "." + name), &str_slice(line, 0, end))
+        # Use the same resolved layout as async frames. A parent can
+        # own a release hook through a child without a hook of its own.
+        let first = 0
+        if id > 0:
+            first = self.symbol_end.b[id - 1]
+        for i in first..self.symbol_end.b[id]:
+            let sym = &fl.frame_symbols[i]
+            if sym.result < 0:
+                let detail = "class " + sym.name
+                if sym.storage == int(CoroutineClass.Owner):
+                    detail += " (resource)"
+                details.put(&(*module + "." + sym.name), &detail)
 
 # LSP CompletionItemKind uses 2 for Method, 3 for Function, 5 for Field,
 # 6 for Variable, 7 for Class and 9 for Module. Untyped declarations omit the kind.
@@ -18,20 +60,27 @@ class CompletionItems:
     out: StringBuilder
 
     def add(mut self, name: &str, kind: int) -> void:
+        self.add_detail(name, kind, "")
+
+    def add_detail(mut self, name: &str, kind: int, detail: &str) -> void:
         if not starts_with(name, &self.prefix) or not self.seen.put(name, ""):
             return
-        self.emit(name, kind)
+        self.emit(name, kind, detail)
 
-    def emit(mut self, name: &str, kind: int) -> void:
+    def emit(mut self, name: &str, kind: int, detail: &str) -> void:
         let label = json_quote(name)
+        let extra = ""
+        if len(*detail) > 0:
+            extra = ",\"detail\":" + json_quote(detail)
         # Reserve room for the JSON-RPC envelope and the closing bracket.
-        if self.out.size + 2 * len(label) + len(self.span) + 256 >= wire_body_limit:
+        if self.out.size + 2 * len(label) + len(self.span) + len(extra) + 256 >= wire_body_limit:
             return
         if self.out.size > 1:
             self.out.append(",")
         self.out.append(&("{\"label\":" + label))
         if kind > 0:
             self.out.append(&(",\"kind\":" + f"{kind}"))
+        self.out.append(&extra)
         self.out.append(&(",\"textEdit\":{\"range\":" + self.span + ",\"newText\":" + label + "}}"))
 
     # Replay the enclosing item once. Offer active locals before imports so
@@ -57,7 +106,7 @@ class CompletionItems:
 
     def visible(mut self, scope: &ModuleScope) -> void:
         for i in 0..scope.bound.n:
-            if scope.bound.owner[i] == 0:
+            if scope.bound.owner[i] == 0 and scope.bound.target[i] >= 0:
                 let kind = 0
                 if scope.bound.remote[i] < 0:
                     kind = 9
@@ -71,13 +120,16 @@ class CompletionItems:
             if direct[scope.defs.owner[i]] != 0:
                 self.add(&scope.spelling(scope.defs.local[i]), 0)
 
-    # Plain "of c" imports remain in the flattened source. Only aliases
-    # normally reach scope.bound. Never offer another unit's imports.
-    def native_names(mut self, fl: &Flat, tk: &Tokens) -> void:
+    # The original "of c" lines retain the module and both spellings.
+    # Use the export for lookup and the local spelling for the edit.
+    def native_names(mut self, fl: &Flat, tk: &Tokens, headers: &PortableHeaders) -> void:
         if fl.errs > 0:
             return
         let classes = StrMap.new()
-        if fl.cfc.n > 0:
+        let signatures = StrMap.new()
+        let indexed = new_buf(int, headers.modules.cnt)
+        # Only sidecars still need declaration analysis for class names.
+        if fl.cfc.n > 0 and count_lines(&fl.libs) > headers.modules.cnt:
             let g = new_globals()
             let t = new_tys()
             declare_user_cfc(&mut t, &mut g, fl.cfc_str(), "user.cfc")
@@ -91,13 +143,29 @@ class CompletionItems:
             let end = -1
             let first = import_members(&fl.out, tk, i, &mut module, &mut end)
             if first >= 0 and end >= 0:
-                for q in first..end:
-                    if module_ident(tk.kind[q]) and tk.kind_at(q + 1) != int(Tk.KwAs):
-                        let name = txt_str(&slice(&fl.out, tk.start[q], tk.end[q]))
+                let lib = txt_str(&module)
+                let id = headers.modules.find(&module)
+                if id >= 0 and indexed[id] == 0:
+                    headers.index(fl, id, &lib, &mut signatures)
+                    indexed[id] = 1
+                let q = first
+                while q < end:
+                    let remote = txt_str(&slice(&fl.out, tk.start[q], tk.end[q]))
+                    if tk.kind_at(q + 1) == int(Tk.KwAs):
+                        q += 2
+                    let name = txt_str(&slice(&fl.out, tk.start[q], tk.end[q]))
+                    if id >= 0:
+                        let detail = signatures.get(&(lib + "." + remote))
+                        if starts_with(&detail, "class "):
+                            self.add_detail(&name, 7, &detail)
+                        elif len(detail) > 0:
+                            self.add_detail(&name, 3, &detail)
+                    else:
                         let kind = 3
-                        if classes.contains(&name):
+                        if classes.contains(&remote):
                             kind = 7
                         self.add(&name, kind)
+                    q += 2
 
     # A module member may be incomplete or absent. Do not ask the driver
     # to resolve the probe itself as an import in that case.
@@ -138,7 +206,7 @@ class CompletionItems:
                         self.add(&name, 5)
                     elif g.kind[i] == int(Sk.Method) and starts_with(&name, &self.prefix) and methods.put(&name, ""):
                         if g.has_self[i] and name != "__drop__":
-                            self.emit(&name, 2)
+                            self.emit(&name, 2, "")
                 i = g.member_next(i) - 1
             cur = parent
 
@@ -146,7 +214,7 @@ class CompletionItems:
         let tokens = scope.resolve(fl, False)
         if fl.errs > 0:
             return
-        let a = parse_flattened(&fl.out, tokens)
+        let a = fl.parse_resolved(tokens)
         # Other unfinished member accesses are harmless. More general
         # recovery can turn a partial type into a different, valid name.
         for i in 0..a.err_count:
@@ -232,7 +300,7 @@ def lsp_bound_receiver(a: &Ast, sc: &Checker, receiver: int) -> bool:
                 return False
     return True
 
-def lsp_completion(take fl: Flat, path: &str, text: &str, src: &Txt, offset: int) -> str:
+def lsp_completion(take fl: Flat, path: &str, text: &str, src: &Txt, offset: int, headers: &PortableHeaders) -> str:
     let lo = offset
     let hi = offset
     while lo > 0 and is_ident(src.b[lo - 1]):
@@ -285,6 +353,6 @@ def lsp_completion(take fl: Flat, path: &str, text: &str, src: &Txt, offset: int
         snap.scope.imports(&mut snap.fl)
         items.local_names(&probe, &tk, q)
         items.visible(&snap.scope)
-        items.native_names(&snap.fl, &tokens)
+        items.native_names(&snap.fl, &tokens, headers)
     items.out.append("]")
     return items.out.build()

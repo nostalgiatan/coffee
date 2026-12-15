@@ -1,0 +1,84 @@
+# Exercise the snapshot worker with two binary inputs and an unsaved caller.
+from frontend import *
+from analysis_cache import analyze, analysis_cache
+from args import parse_args, command_text
+from cflib_emit import build_portable_ast
+from parser import parse_flat
+from files import write_complete, remove_file
+from std.json import json_array, json_field_str, json_field_int, json_field_object
+from std.strings import contains
+
+def require(ok: bool, note: &str) -> void raises Error:
+    if not ok:
+        raise Error(1, clone *note)
+
+def failed(err: Error) -> int:
+    say(f"FAIL: {err.note}\n")
+    return 1
+
+def handles(mode: &str) -> Txt:
+    let src = "c def cf_release_Handle(x: int) -> void:\nclass Handle:\n    fd: int\n    def __drop__(self):\n        cf_release_Handle(self.fd)\n"
+    src += "class Pair:\n    first: Handle\n    second: Handle\nc def consume(take p: Pair) -> int: return 0\n"
+    src += "c def pass_on(take h: Handle) -> Handle: return h\n"
+    src += "c def inspect(h: " + *mode + "Handle) -> int: return h.fd\n"
+    src += "c def discard(take h: Handle) -> int: return 0\n"
+    return build_portable_ast(parse_flat(src), 0)
+
+def check_item(reply: &str, label: &str, kind: int, detail: &str) -> void raises Error:
+    let items = json_array(reply, -1)?
+    let found = 0
+    for i in 0..items.count:
+        let item = items.item_object(i)?
+        if json_field_str(&item, "label")? != *label:
+            continue
+        found += 1
+        require(json_field_int(&item, "kind")? == kind, &item)?
+        let edit = json_field_object(&item, "textEdit")?
+        require(json_field_str(&edit, "newText")? == *label, &edit)?
+        if len(*detail) > 0:
+            require(contains(&item, "\"detail\"") and json_field_str(&item, "detail")? == *detail, &item)?
+        else:
+            require(not contains(&item, "\"detail\""), &item)?
+    require(found == 1, reply)?
+
+@catch(failed)
+def main() -> int:
+    let path = command_text(&workspace.cwd) + "/client.cf"
+    let lib = txt_of("handles.cflib")
+    let strings = txt_of("titles.cflib")
+    let first = handles("&mut ")
+    let title = build_portable_ast(parse_flat("c def title(take s: str) -> str: return s\n"), 0)
+    require(first.n > 0 and write_complete(&lib, &first), "publish handles")
+    require(title.n > 0 and write_complete(&strings, &title), "publish titles")
+    let args = parse_args(&txt_of("cflsp\0-I\0handles.cflib\0-I\0titles.cflib\0"))
+    let imports = "from handles import Handle as Ticket, Pair, pass_on as forward, inspect of c\nfrom titles import title of c\n"
+    let text = imports + "def client() -> int:\n    return "
+    let result = analyze(&args, &path, &text, LspQuery.Completion, len(text))
+    check_item(&result.reply, "title", 3, "c def title(take p0: str) -> str")
+    check_item(&result.reply, "forward", 3, "c def pass_on(take p0: Handle) -> Handle")
+    check_item(&result.reply, "Pair", 7, "class Pair (resource)")
+    check_item(&result.reply, "Ticket", 7, "class Handle (resource)")
+    check_item(&result.reply, "inspect", 3, "c def inspect(p0: &mut Handle) -> int")
+    require(not contains(&result.reply, "\"label\":\"pass_on\"") and not contains(&result.reply, "discard"), &result.reply)
+    require(not contains(&result.reply, "__drop__") and not contains(&result.reply, "cf_release_"), &result.reply)
+    let local = imports + "def client(forward: int) -> int: return forw"
+    let shadow = analyze(&args, &path, &local, LspQuery.Completion, len(local))
+    check_item(&shadow.reply, "forward", 6, "")
+    let wrong = "from titles import discard of c\ndef client() -> int: return disc"
+    let mismatch = analyze(&args, &path, &wrong, LspQuery.Completion, len(wrong))
+    require(mismatch.reply == "[]", &mismatch.reply)
+
+    # Same caller, paths and byte count. Only the borrow mode changes.
+    let hits = analysis_cache.hits
+    let warm = analyze(&args, &path, &text, LspQuery.Completion, len(text))
+    require(warm.reply == result.reply and analysis_cache.hits == hits + 1, "warm signatures")
+    let next = handles("&")
+    require(next.n == first.n and write_complete(&lib, &next), "replace handles")
+    let changed = analyze(&args, &path, &text, LspQuery.Completion, len(text))
+    check_item(&changed.reply, "inspect", 3, "c def inspect(p0: Handle) -> int")
+    require(write_complete(&lib, &txt_of("CFL2")), "truncate handles")
+    require(analyze(&args, &path, &text, LspQuery.Completion, len(text)).reply == "[]", "stale signature")
+    remove_file(&lib)
+    remove_file(&strings)
+    say("portable ownership signatures, aliases and replacement passed\n")
+    return 0

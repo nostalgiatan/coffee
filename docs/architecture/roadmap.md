@@ -57,12 +57,12 @@ The next linker task is layout reuse after a changed object on those hosts.
 The public profile checks mixed signed and unsigned 32-bit fields and a named shared integer
 passed to a private specialization. Static clients now supply a checked
 [release binding](../../coffee/ir/tests/portable-drop-plan.md) for an integer
-field. General executable destructor bodies remain outside that profile.
-Keep the provider alive through cancellation as well as normal completion.
+field. An [imported owner](../reference/async.md#keeping-an-imported-owner-alive) can survive a suspension. General destructor bodies remain outside that profile.
+For dynamic bindings, prove the provider stays alive through cancellation as well as normal completion.
 Test a retired caller during replacement before enabling such exports.
 
 The [performance investigations](performance-paths.md) pin each input revision.
-The latest rounds use `1e07f45`. The [distribution graph](../../coffee/driver/tools/module_graph_distribution.md)
+The latest rounds use `a3a633c`. The [distribution graph](../../coffee/driver/tools/module_graph_distribution.md)
 also works after removing all source files and local cache entries.
 The [validation record](validation.md) lists the coverage and remaining gaps.
 
@@ -70,17 +70,16 @@ The [validation record](validation.md) lists the coverage and remaining gaps.
 |---|---|---|
 | [Portable targets](../reference/portable-targets.md) | ARM64 PE, partial Mach-O links and 29 direct libSystem imports, Mac and Windows ARM64 tool objects, x86-64 QEMU boot and Wasm strings, buffers and integer imports. | Verify Mac imports under dyld, test FreeBSD ARM64 and RV64 startup, and package native tools. |
 | Persistent HTTP | [cfserver](../../apps/cfserver/README.md) handles 32 peers and up to 100 ordered requests per connection. The stress client checks fragmented bodies, pipelining and explicit close. | Measure tail latency, throughput and memory with mixed client speeds. |
-| Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops, integer ranges, `try` bodies and `except` handlers whose first wait is direct. Frames retain integers, booleans, strings and owners with nested resources, fixed array fields or typed buffers from constructors or factories. [Task groups](../reference/async.md#parent-owned-task-groups) cancel descendants on parent exit. | `with` can suspend for supported owner classes. Track imported owners and support nested first waits in handlers. |
+| Coroutines | [Stackless tasks](../reference/async.md) resume in nested branches, nonbinding `match` arms, while loops, integer ranges, `try` bodies and `except` handlers whose first wait is direct. Frames retain integers, booleans, strings and owners with nested resources, fixed array fields or typed buffers from constructors or factories. [Task groups](../reference/async.md#parent-owned-task-groups) cancel descendants on parent exit. | `with` can suspend for supported owner classes. Static clients can suspend with imported owners. Check provider lifetime for dynamic calls and nested first waits in handlers. |
 | Networking | [HTTP clients and WebSocket server](../../library/std/README.md#tcp-and-http) have bounded framing. [TLS and HTTPS](../../library/tls/README.md) use an optional Linux dependency. | Exercise interoperability, measure slow-peer behavior and add a Windows TLS backend. |
 | Recovery | Windows [tea recover](../reference/tea.md#tea-recover) checks both files before it repairs an interrupted update. | Test storage failures separately from process interruption. |
 | LSP | [Workspace symbols, incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) use open buffers and bounded workspace snapshots on Linux, macOS and Windows. Workspace symbol queries reuse a bounded index of unopened files. Reference searches reuse unchanged disk importers across up to 32 targets within a shared byte budget. | Folder changes invalidate analysis while preserving open documents. Measure large renames across up to 64 roots. |
 | Rule service | [cfrules](../../apps/cfrules/README.md) stages a trusted replacement on Linux and keeps the working version on failure. | Measure concurrent evaluations and reload latency. |
 
-[Seven rounds on fixed sources](performance-paths.md#release-edits)
-measured 163.4 ms for an ordinary entry edit and 118.2 ms with optional
+[Seven rounds on fixed sources](performance-paths.md#frame-edits)
+measured 164.8 ms for an ordinary entry edit and 119.1 ms with optional
 function units. The same option barely changed a helper edit in a different
-file. Measure packed import reuse and verified image copying before splitting
-more files. Preserve negative lookup probes and ownership dependencies.
+file. Test [declaration snapshots](modular-bootstrap.md#planning-an-independent-build) before splitting more files. Preserve negative lookup probes and ownership dependencies.
 The 100 ms target remains open. Track source-free replay separately.
 
 The [optimizer study](optimizer.md) now covers forwarding, jump threading,

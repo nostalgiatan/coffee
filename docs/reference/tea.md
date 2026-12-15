@@ -148,7 +148,7 @@ This reference describes Linux unless it says otherwise. The
 | [`lock [--check]`](#tea-lock) | Write the local dependency lock or verify it without changing it. |
 | [`pack [--deps] --to FILE`](#transfer-a-source-package) | Archive one source package or include its local source dependencies. |
 | [`unpack FILE --to DIR`](#transfer-a-source-package) | Verify an archive and extract it into a new directory. |
-| [`update NAME --path DIR [--test]`](#switch-local-dependencies-with-tea-update) | Switch to a local package, check version requirements and refresh the lock. |
+| [`update NAME --path PATH [--test] [--sha256 HEX]`](#switch-local-dependencies-with-tea-update) | Switch to a local package or portable binary and refresh the lock. |
 | [`recover`](#tea-recover) | Recover an interrupted `tea update` in the current directory on Windows. |
 | [`lsp [--test] [--locked]`](#tea-lsp) | Start the language server with the project's search paths. |
 | [`check [--locked]`](#tea-check-and-tea-fmt) | Compile and verify the project entry without linking or keeping build artifacts. |
@@ -541,6 +541,8 @@ other assets. Run `tea lock` in the extracted project before using
 <a id="switch-local-dependencies-with-tea-update-on-linux"></a>
 
 ### Switch local dependencies with tea update
+
+For a [portable library](../../coffee/tea/README.md#update-a-portable-library-offline), use `tea update math --path next/scale.cflib --sha256 "$SCALE_SHA256"` on Linux or Windows. The optional pin must be 64 lowercase hexadecimal digits. Obtain it independently. Tea checks the same bytes it records in the lock and rejects duplicate exports and release hooks before publication. Retain the module filename for existing imports. The compiler validates function bodies when loading them.
 
 [`tea update NAME --path DIR`](../../coffee/tea/src/cmd_update.cf) changes
 only the path of the named entry in the root manifest. It preserves version

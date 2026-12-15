@@ -8,6 +8,56 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Cross-library task frames and optimizer passes · 2026-12-15
+
+Twenty desktop sessions and six agents worked from isolated copies of
+`a3a633c`. See the [fixed-input measurements](performance-paths.md#frame-edits)
+for the combined compiler and the separate code size experiment.
+
+| Local comparison | SHA-256 |
+| --- | --- |
+| Two x86-64 generations, seed and whole rebuild by the split compiler | `4cd8968748a8c418c37ce00f22910e9d1a50a57b2d86e104d2b74295c0bb05db` |
+| Modular generations and source-free relink, 149 libraries | `849b027b0bf18b53e6bd19ff810da2675cbd813adf515b32e4d6fb3ad9bc6d3c` |
+| Split compiler and source-free relink, 154 libraries | `c8976b9b71672c41258a723d2accd10bce5fd514fe7ec73664fe2af238907a10` |
+| AArch64 seed | `40e0bde3c6692e42f2015e0b840e1035d3e4be5c9377cf5753002fd214e06674` |
+
+* Both builds restored identical binaries from relocated distributions
+  with an empty tool search path. Source and binary graphs agreed on
+  2,664 and 2,693 symbol rows respectively. Including cache keys in the
+  [schedule](modular-bootstrap.md#planning-an-independent-build) still
+  puts all eight packages in one component.
+* Across 11 Coffee packages 431 distinct test files passed including
+  targeted reruns. An old driver assertion counted duplicate drop sites.
+  The [revised test](../../coffee/driver/tests/test_portable_owner_paths.cf)
+  checks a single exit, nine and four static free sites, both branches,
+  rejection after transfer and layout mismatches. The 17 LSP cases passed
+  again after completion started using frame metadata. The bindings
+  passed 15 Python and 13 Rust tests.
+* [Frame tests](../../coffee/ir/tests/portable/client/frame_client.cf)
+  covered two tasks, direct and nested owners, repeated cancellation,
+  transfer back to the provider, invalid waits and destruction while
+  paused. Warm and fresh images matched after changing and restoring
+  the provider. Removing its hook produced parse error 17 at all three
+  affected sites. Valgrind reported zero errors at both optimization
+  levels on x86-64. It cannot account for Coffee's private allocator.
+* [Joint tests](../../coffee/driver/tools/check-optimizer.sh) ran at
+  `-O0` and `-O1` on Linux x86-64 and on AArch64 and RV64 under QEMU.
+  Strengths 5 and 7 each reached a compiler fixed point and ran four
+  joint fixtures on all three architectures. Differential seed
+  `20261224` passed 64 cases, 128 executions and eight diagnostics.
+  Six target and sandbox configurations each passed 191 cases. Both
+  guests selected their JIT target, linked a source-free distribution
+  and replayed a same-length string edit and its reversal.
+* Win64 [Tea](../../coffee/tea/README.md#update-a-portable-library-offline)
+  under Wine preserved the manifest and lock on a pin mismatch and
+  accepted the correct digest. [File copying](../../library/std/tests/test_copy_file.cf)
+  passed under Wine and on Linux. Cross-builds covered compiler and LSP
+  objects for both Mac CPUs and Windows ARM64, Tea on Windows ARM64,
+  and file-copy artifacts for both
+  Mac CPUs, FreeBSD x86-64 and Windows ARM64. No native Mac, Windows or
+  FreeBSD runner was used in this round. Dynamic providers with live
+  portable owners are still unsupported.
+
 ## Portable release bindings and optimizer integration · 2026-12-15
 
 Twenty isolated desktop work sessions and six agents used `1e07f45`.

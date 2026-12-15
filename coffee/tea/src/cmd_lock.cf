@@ -1,6 +1,8 @@
 # A single lock covers the declared build and test graphs. Resolve again
 # on every check. Nothing from the lock is interpreted as a path or command.
 from std.sha256 import sha256
+from std.maps import StrMap
+from cflib_index import cfl_index
 
 enum LockMode:
     Ignore
@@ -15,25 +17,50 @@ def lock_failure(err: Error) -> bool:
 def lock_record(out: &mut Txt, kind: &str, path: &str, data: &str) -> void:
     out.put(&f"{sha256(data)} {kind} {path}\n")
 
+# Updates and offline bundles validate the same bytes they pin. The
+# compiler still checks function bodies and the client's imports.
+def check_portable_exports(exports: &mut StrMap, path: &str, data: &str) -> void raises Error:
+    let index = cfl_index(&txt_of(data))
+    if index.count == 0:
+        raise Error(1, f"invalid portable library {path}")
+    # Public class names and application-provided cleanup hooks share
+    # the import namespace with functions, even across different modules.
+    for i in 0..len(index.records):
+        let record = &index.records[i]
+        if not exports.put(&txt_str(&record.name), ""):
+            raise Error(1, f"duplicate portable class {txt_str(&record.name)} in {path}")
+        if record.release > 0:
+            let hook = txt_str(&record.release_name())
+            if not exports.put(&hook, ""):
+                raise Error(1, f"conflicting portable release hook {hook} in {path}")
+    for i in 0..index.count:
+        let symbol = &index.names[i]
+        if symbol.n > 0 and not exports.put(&txt_str(symbol), ""):
+            raise Error(1, f"duplicate portable export {txt_str(symbol)} in {path}")
+
 # An unlocked build only needs the file type. Use the host's regular-file
 # reader for locks so binary data never passes through printable text.
 @catch(lock_failure)
-def cflib_input(out: &mut Txt, file: &mut PortableInput) -> bool:
+def cflib_input(g: &mut Dependencies, file: &mut PortableInput) -> bool:
     let path = txt_str(&file.path)
+    let data = ""
     when target.os == "windows" or target.os == "macos":
         if tea_lock_kind(path) != 1:
             raise Error(1, f"expected a regular .cflib file: {path}")
-        if out.n > 0:
-            file.digest = sha256(&lock_bytes(tea_lock_open(path), &path)?)
+        if g.lock.n > 0:
+            data = lock_bytes(tea_lock_open(path), &path)?
     else:
         let fs = std_fs()?
         let info = fs.info(-100, &path)?
         if info.kind != 32768:
             raise Error(1, f"expected a regular .cflib file: {path}")
-        if out.n > 0:
-            file.digest = sha256(&fs.load(-100, &path, &info)?)
-    if out.n > 0:
-        out.put(&f"{file.digest} cflib {path}\n")
+        if g.lock.n > 0:
+            data = fs.load(-100, &path, &info)?
+    if g.lock.n > 0:
+        if g.preview:
+            check_portable_exports(&mut g.exports, &path, &data)?
+        file.digest = sha256(&data)
+        g.lock.put(&f"{file.digest} cflib {path}\n")
     return True
 
 def lock_input(leaf: &str, child: &str) -> bool raises Error:

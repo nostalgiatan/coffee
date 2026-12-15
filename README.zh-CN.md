@@ -85,7 +85,7 @@ Coffee 采用确定性清理，不依赖追踪式垃圾回收。[自举编译器
 | 开发命令行工具 | [cfquery](apps/cfquery/README.md) 逐行筛选 JSONL。[Tea](docs/reference/tea.zh-CN.md) 负责编译、测试和离线打包。 |
 | 提供本机 HTTP 服务 | [cfserver](apps/cfserver/README.zh-CN.md) 用非阻塞 IPv4 TCP 在一个线程上管理 32 个连接。只监听回环地址，每个连接按顺序处理至多 100 个请求，不提供 TLS。 |
 | 分发二进制库 | 发布[一份 `.cflib`](docs/architecture/cflib.zh-CN.md)，Linux、Windows 和 macOS 上的编译器可按需链接函数，无需库源码即可检查类布局、借用与所有权转移。Linux 上可以用 [Tea 同时生成共享库和声明](coffee/tea/README.md#build-a-linux-shared-library)。 |
-| 调度任务 | [在循环中挂起](docs/reference/async.zh-CN.md#在循环中挂起)，恢复后直接使用原来的局部字符串。[`with` 资源](library/std/tests/test_async_with.cf)在取消时也会清理。在单线程上等待定时器、套接字，或[等待和取消子任务组](docs/reference/async.zh-CN.md#父任务管理子任务组)。 |
+| 调度任务 | [在循环中挂起](docs/reference/async.zh-CN.md#在循环中挂起)，恢复后直接使用原来的局部字符串。[`with` 资源](library/std/tests/test_async_with.cf)在取消时也会清理。静态应用可让[库资源](docs/reference/async.zh-CN.md#挂起时保留库资源)跨 `await`。在单线程上等待定时器、套接字，或[等待和取消子任务组](docs/reference/async.zh-CN.md#父任务管理子任务组)。 |
 | 连接网络服务 | 使用 [HTTP 客户端和 WebSocket 服务端](library/std/README.zh-CN.md)。Linux 的可选 [HTTPS 包](library/tls/README.zh-CN.md) 使用 OpenSSL 3。 |
 | 在线更换规则 | Linux 上的 [cfrules](apps/cfrules/README.zh-CN.md) 先试运行新的 JIT 模块，加载失败继续沿用旧规则。 |
 | 编辑多文件项目 | [cflsp](coffee/lsp/README.zh-CN.md) 支持增量编辑、按类型补全、在 Linux、macOS 和 Windows 上跨工作区文件夹查找引用及重命名。[Tea](docs/reference/tea.zh-CN.md#版本与离线更新) 可更新本地依赖。Windows 还支持[中断恢复](docs/reference/tea.zh-CN.md#tea-recover)。 |
@@ -105,7 +105,7 @@ Linux 上用 `cfjit --print-target` 查看 JIT 将生成哪种机器码。准备
 
 [CFL2 实测](docs/explanation/performance.md#current-toolchain)中，含 256 个导出函数的库为 **56,787 字节**，本机解码中位数为 **1.163 毫秒**。静态链接可以只解码所需函数。
 
-Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,930,312 字节**，仅保留宿主目标为 **1,610,464 字节**。两者连续两代自举均逐字节一致。常规自举先从 **149 份库和一份清单**生成模块化编译器。日常修改可执行 `coffee/driver/tools/build-from-seed.sh DIR --modules-only`。AArch64 和 RV64 也在 QEMU 中完成了[无源码重链接](docs/architecture/modular-bootstrap.md)。[七轮同源对照](docs/architecture/performance-paths.md#release-edits)中，修改驱动入口一行代码，按文件重编需要 **163.4 毫秒**，开启 [`--function-units`](docs/architecture/modular-bootstrap.md#function-units) 后为 **118.2 毫秒**。拆分可缩小重编范围，同时失去跨边界内联机会。[优化器实验](docs/architecture/optimizer.zh-CN.md)说明了哪些控制流信息可以跨轮复用。可[在本机复测](docs/explanation/performance.md#reproduce-the-bootstrap)。
+Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,948,136 字节**，仅保留宿主目标为 **1,625,376 字节**。两者连续两代自举均逐字节一致。常规自举先从 **149 份库和一份清单**生成模块化编译器。日常修改可执行 `coffee/driver/tools/build-from-seed.sh DIR --modules-only`。AArch64 和 RV64 也在 QEMU 中完成了[无源码重链接](docs/architecture/modular-bootstrap.md)。[七轮同源对照](docs/architecture/performance-paths.md#frame-edits)中，修改驱动入口一行代码，按文件重编需要 **164.8 毫秒**，开启 [`--function-units`](docs/architecture/modular-bootstrap.md#function-units) 后为 **119.1 毫秒**。拆分可缩小重编范围，同时失去跨边界内联机会。[优化器实验](docs/architecture/optimizer.zh-CN.md)说明了哪些控制流信息可以跨轮复用。可[在本机复测](docs/explanation/performance.md#reproduce-the-bootstrap)。
 
 [增强版 CI](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) 在 **Linux x86-64、Linux ARM64 和 Windows x86-64 各验证了 4,096 次 HTTP 响应**。Linux x86-64 的嵌入测试还校验了 100 万次 JIT 调用。这些测试验证负载下的正确性，耗时会随机器和运行环境变化。
 

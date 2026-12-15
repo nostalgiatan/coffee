@@ -144,6 +144,10 @@ def lsp_cpu() -> str:
 # Validate before starting the protocol. Only a captured snapshot may
 # open a file-valued -I, since the driver can print archive diagnostics.
 def lsp_options(args: &Args, fl: &mut Flat, load: bool) -> bool:
+    let headers = PortableHeaders.new()
+    return read_lsp_options(args, fl, load, &mut headers)
+
+def read_lsp_options(args: &Args, fl: &mut Flat, load: bool, headers: &mut PortableHeaders) -> bool:
     fl.cfg.host(lsp_system(), lsp_cpu())
     let i = 1
     while i < args.n:
@@ -163,12 +167,15 @@ def lsp_options(args: &Args, fl: &mut Flat, load: bool) -> bool:
                     # The host opens C:/..., while editor keys use /C:/...
                     dir = slice(&dir, 1, dir.n)
                 let at = fl.portable_keys.n
+                let module_start = fl.libs.n
+                let decl_start = fl.cfc.n
                 fl.add_portable(&dir, False)
                 if fl.portable_keys.n == at:
                     # No digest or graph is available. Send the failing input
                     # as private worker metadata, never as compiler output.
                     graph_report = "!" + path
                     break
+                headers.record(fl, module_start, decl_start)
                 record_probe(&path, &command_text(&slice(&fl.portable_keys, at, fl.portable_keys.n)))
             elif load:
                 fl.add_dir(&dir)
@@ -193,9 +200,13 @@ def valid_lsp_args(args: &Args) -> bool:
     return lsp_options(args, &mut fl, False)
 
 def snapshot_flat(args: &Args, reader: def(&Txt) -> Txt) -> Flat:
+    let headers = PortableHeaders.new()
+    return load_snapshot(args, reader, &mut headers)
+
+def load_snapshot(args: &Args, reader: def(&Txt) -> Txt, headers: &mut PortableHeaders) -> Flat:
     let fl = new_flat()
     fl.source_reader = reader
-    if not lsp_options(args, &mut fl, True):
+    if not read_lsp_options(args, &mut fl, True, headers):
         fl.count_error()
     return fl
 
@@ -214,12 +225,13 @@ def check_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset:
         return 0
     let reader = def(file: &Txt) -> Txt:
         return editor_read(file)
-    let fl = snapshot_flat(args, reader)
+    let headers = PortableHeaders.new()
+    let fl = load_snapshot(args, reader, &mut headers)
     if fl.errs > 0:
         return 1
     let src = txt_of(text)
     if query == LspQuery.Completion:
-        let items = lsp_completion(fl, path, text, &src, offset)
+        let items = lsp_completion(fl, path, text, &src, offset, &headers)
         if not write_all_fd(1, &("\n" + items)):
             return 2
         return 0
@@ -247,7 +259,7 @@ def check_snapshot(args: &Args, path: &str, text: &str, query: LspQuery, offset:
     if snap.fl.errs > 0:
         return 1
     set_diag_files(src, reader)
-    let tree = parse_flattened(&snap.fl.out, tokens)
+    let tree = snap.fl.parse_resolved(tokens)
     specialize_calls(&mut tree, &mut snap.fl, &mut snap.scope, False)
     if snap.fl.errs > 0:
         return 1

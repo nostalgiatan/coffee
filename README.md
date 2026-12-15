@@ -96,7 +96,7 @@ Use the [v0.10.1 source tree](https://github.com/nostalgiatan/coffee/tree/v0.10.
 | Build a command-line tool | [cfquery](apps/cfquery/README.md) filters JSONL one record at a time. [Tea](docs/reference/tea.md) builds, tests and bundles projects for offline use. |
 | Serve local HTTP requests | [cfserver](apps/cfserver/README.md) multiplexes 32 connections on one thread with nonblocking IPv4 TCP. It serves up to 100 ordered requests per connection on loopback, without TLS. |
 | Distribute a library | Publish [one `.cflib`](docs/architecture/cflib.md). The compiler links selected functions into Linux, Windows and macOS programs and checks [class layouts and ownership transfers](docs/architecture/cflib.md#transfer-a-class-without-shipping-its-source) without the producer source. On Linux, [Tea can publish a shared library and its declarations](coffee/tea/README.md#build-a-linux-shared-library). |
-| Schedule work | [Suspend inside a loop](docs/reference/async.md#suspend-inside-a-loop) and retain strings or [nested resources](library/std/tests/test_async_owner_fields.cf). [A `with` block](library/std/tests/test_async_with.cf) cleans up on cancellation. [Task groups](docs/reference/async.md#parent-owned-task-groups) wait for or cancel a subtree on one thread. |
+| Schedule work | [Suspend inside a loop](docs/reference/async.md#suspend-inside-a-loop) and retain strings or [nested resources](library/std/tests/test_async_owner_fields.cf). [A `with` block](library/std/tests/test_async_with.cf) cleans up on cancellation. A [static client](docs/reference/async.md#keeping-an-imported-owner-alive) can retain an imported owner across `await`. [Task groups](docs/reference/async.md#parent-owned-task-groups) wait for or cancel a subtree on one thread. |
 | Connect to a service | Use the [HTTP client and WebSocket server](library/std/README.md#tcp-and-http). [HTTPS](library/tls/README.md) is an optional Linux package using OpenSSL 3. |
 | Change a rule while serving requests | [cfrules](apps/cfrules/README.md) tests a replacement JIT module on Linux and keeps the previous rule if loading fails. |
 | Edit a multi-file project | [cflsp](coffee/lsp/README.md) checks incremental edits, completes typed members and finds or renames module symbols across workspace folders on Linux, macOS and Windows. [Tea](docs/reference/tea.md#switch-local-dependencies-with-tea-update) updates local dependencies. Windows also supports [interrupted update recovery](docs/reference/tea.md#tea-recover). |
@@ -126,12 +126,12 @@ The [CFL2 benchmark](docs/explanation/performance.md#current-toolchain) packs 25
 exports into **56,787 bytes**. Median decoding took **1.163 ms** on the
 test machine. A static link can decode just the functions it needs.
 
-The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,930,312 bytes**.
-The native-only build is **1,610,464 bytes**. Both reproduced themselves byte
+The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,948,136 bytes**.
+The native-only build is **1,625,376 bytes**. Both reproduced themselves byte
 for byte. The seed now builds the first compiler from **149 libraries**
 and one manifest. Use `coffee/driver/tools/build-from-seed.sh DIR --modules-only` for local compiler edits. The [same source-free link](docs/architecture/modular-bootstrap.md)
-also ran on AArch64 and RV64 under QEMU. In [seven rounds on the same input](docs/architecture/performance-paths.md#release-edits),
-a one-line driver edit took **163.4 ms** with file units and **118.2 ms**
+also ran on AArch64 and RV64 under QEMU. In [seven rounds on the same input](docs/architecture/performance-paths.md#frame-edits),
+a one-line driver edit took **164.8 ms** with file units and **119.1 ms**
 with [`--function-units`](docs/architecture/modular-bootstrap.md#function-units).
 The flag limits rebuilding at the cost of inlining across that boundary.
 The [optimizer study](docs/architecture/optimizer.md) explains when a

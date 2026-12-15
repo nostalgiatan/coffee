@@ -50,10 +50,10 @@ static void sample(const char *mode, long count, double us) {
 
 /* A separate process, linked against the shared library. The clock starts
  * after dynamic loading and file I/O. Include lookup and pinning in every call. */
-static int latency(int chain) {
+static int latency(const char *mode) {
     char err[256] = {0};
     long n[3], i = 0;
-    const char *mode = chain ? "chain" : "hot";
+    int chain = strcmp(mode, "hot") != 0;
     const char *entry = chain ? "outer" : "compute";
     const char *files[] = {"v1.cflib", "caller.cflib", "outer.cflib"};
     int count = chain ? 3 : 1;
@@ -64,7 +64,14 @@ static int latency(int chain) {
     cfjit_ctx c = chain ? cfjit_owner_new() : cfjit_new();
     double created = now();
     CHECK(c > 0);
-    for (int j = 0; j < count; ++j) CHECK(LOAD(j) > 0);
+    for (int j = 0; j < count; ++j) {
+        CHECK(LOAD(j) > 0);
+        /* Shadowed copies leave compute bound to the first provider.
+         * Put the root in slot 2 or 255 with the same three reachable images. */
+        if ((j == 2 && !strcmp(mode, "sparse")) || (j == 1 && !strcmp(mode, "late"))) {
+            for (int k = 0; k < 253; ++k) CHECK(LOAD(0) > 0);
+        }
+    }
     double loaded = now();
     CHECK(!cfjit_call_i64v(c, entry, &x, 1, &result, err, sizeof err));
     CHECK(result == (chain ? 11 : 4));
@@ -88,8 +95,9 @@ static int latency(int chain) {
 }
 
 int main(int argc, char **argv) {
-    if (argc == 2 && !strcmp(argv[1], "hot")) return latency(0);
-    if (argc == 2 && !strcmp(argv[1], "chain")) return latency(1);
+    if (argc == 2 && (!strcmp(argv[1], "hot") || !strcmp(argv[1], "chain") ||
+                      !strcmp(argv[1], "sparse") || !strcmp(argv[1], "late")))
+        return latency(argv[1]);
     if (argc != 3) return 2;
     const char *mode = argv[1];
     long size = atol(argv[2]), i = 0;

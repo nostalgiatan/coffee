@@ -51,7 +51,7 @@ tea <command> [options]
 | `init [NAME]` | 在当前目录创建清单、程序和测试。 |
 | `lock [--check]` | 生成本地依赖锁或只读核验。 |
 | `pack [--deps] --to FILE`、`unpack FILE --to DIR` | [离线分发源码包](#版本与离线更新)。 |
-| `update NAME --path DIR [--test]` | 改用指定的本地包，验证版本并刷新锁。 |
+| `update NAME --path PATH [--test] [--sha256 HEX]` | 切换到指定的本地包或可移植二进制库，并刷新锁。 |
 | [`recover`](#tea-recover) | 在当前目录恢复中断的 `tea update`，仅限 Windows。 |
 | `lsp [--test] [--locked]` | 使用项目搜索目录[启动语言服务器](#tea-lsp)。 |
 | `check [--locked]` | 编译并验证项目入口，不链接，不生成项目产物。 |
@@ -215,6 +215,8 @@ tea unpack "$archive" --to next/std
 tea update std --path next/std
 tea check --locked
 ```
+
+Linux 和 Windows 可用 `tea update math --path next/scale.cflib --sha256 "$SCALE_SHA256"` 更新[本地库](../../coffee/tea/README.md#update-a-portable-library-offline)。可选摘要由提供方另行确认，使用 64 位小写十六进制数。更新前校验库目录、导出冲突和本次锁定的原始字节。函数体由编译器加载时验证。
 
 - [pack 与 unpack](../../coffee/tea/src/cmd_pack.cf) 使用确定性的 `coffee-pack 1 sha256` 格式。包含一份 `coffee.toml` 和 `src/` 下的 `.cf`、`.cfc`，排除 `.git`、`target`、原生对象和测试。清单限制 1 MiB，正文 32 MiB，源码目录下至多 16,384 项，递归深度上限 64。拒绝链接、特殊文件、越界路径和重复项。Linux 上，`unpack` 校验整个正文后，在目标父目录暂存并一次发布。
 - SHA-256 用来发现损坏。归档没有签名，使用前仍需确认来源。默认只携带单个包，移动时保持清单中相对路径有效。

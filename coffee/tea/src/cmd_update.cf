@@ -33,21 +33,51 @@ def update_failure(err: Error) -> int:
     say(f"tea: {err.note}\n")
     return 1
 
+def update_usage() -> int:
+    say("usage: tea update NAME --path PATH [--test] [--sha256 HEX]\n")
+    say("PATH is a local package directory or a .cflib file. Only files accept a SHA-256 pin.\n")
+    return 2
+
+# The first DFS edge can use a package-relative spelling of the same file.
+# Compare the exact digest going into the lock without reopening the input.
+def check_update_pin(inputs: &PortableInputs, path: &Txt, pin: &Txt) -> void raises Error:
+    for i in 0..inputs.count:
+        let file = &inputs.files[i]
+        if same_package(&file.path, path):
+            if not pin.is(&file.digest):
+                raise Error(1, f"SHA-256 mismatch for {txt_str(path)}, got {file.digest}")
+            return
+    raise Error(1, f"missing portable input for {txt_str(path)}")
+
 @catch(update_failure)
 def run_update(a: &Args) -> int:
-    if (a.n != 5 and (a.n != 6 or not a.get(5).is("--test"))) or not a.get(3).is("--path"):
-        say("usage: tea update NAME --path DIR [--test]\n")
-        return 2
+    if a.n < 5 or not a.get(3).is("--path"):
+        return update_usage()
     let name = a.get(2)
     let path = a.get(4)
     let section = "dependencies"
-    if a.n == 6:
-        section = "test-dependencies"
+    let pin = new_txt()
+    let i = 5
+    while i < a.n:
+        if a.get(i).is("--test") and section == "dependencies":
+            section = "test-dependencies"
+        elif a.get(i).is("--sha256") and i + 1 < a.n and pin.n == 0 and txt_ends_with(&path, ".cflib"):
+            i += 1
+            pin = a.get(i)
+            if pin.n != 64:
+                return update_usage()
+            for j in 0..pin.n:
+                let c = pin.b[j]
+                if not ((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f')):
+                    return update_usage()
+        else:
+            return update_usage()
+        i += 1
     if path.n == 0 or path.b[0] == '-' or not printable(&path) or contains(&txt_str(&path), "://"):
-        raise Error(1, "expected a local package directory")
-    for i in 0..path.n:
-        if path.b[i] == '"' or path.b[i] == 92:
-            raise Error(1, "unsupported character in package directory")
+        raise Error(1, "expected a local package directory or .cflib file")
+    for j in 0..path.n:
+        if path.b[j] == '"' or path.b[j] == 92:
+            raise Error(1, "unsupported character in dependency path")
     let fs = std_fs()?
     let input = update_input(&fs)?
     let doc = &input.doc
@@ -60,4 +90,6 @@ def run_update(a: &Args) -> int:
     let pr = project_from_text(&out, True, LockMode.Preview)
     if pr.bad:
         return 1
+    if pin.n > 0:
+        check_update_pin(&pr.portable, &path, &pin)?
     return publish_update(&fs, &input, &out, &pr.lock_text)?
