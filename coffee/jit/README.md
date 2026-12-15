@@ -316,7 +316,7 @@ Both handles are opaque positive integers. Keep the exact values returned by the
 
 With `libcfjit.a` or `libcfjit.so`, different contexts can load and execute concurrently. Use a thread-safe host allocator. A registry mutex protects initialization, handle allocation, mapping changes and publication. Compilation and plugin execution happen outside it. The library configures native code generation once. x86-64 compilations have independent working state. Other targets serialize code generation. [Coffee source hosts](src/embed_config.cf) still save and restore their compiler options on each load.
 
-Two checked calls can overlap in one context when [the loader](src/parallel.cf) can establish that neither touches module state. It checks reachable integer operations and direct calls through the local call graph. Register a callback with `cfjit_register_parallel` only if the host guarantees thread safety and reentrancy for its entire lifetime. The guarantee is transitive through local functions. Module addresses cannot serve as parallel callbacks. Ordinary callbacks, memory accesses, unresolved dependencies, cross-module calls and recursive call chains keep exclusive access.
+Two checked calls can overlap in one context when [the loader](src/parallel.cf) can establish that neither touches module state. It checks reachable integer operations and direct calls through the local call graph. Register a callback with `cfjit_register_parallel` only if the host guarantees thread safety and reentrancy for its entire lifetime. The guarantee is transitive through local functions. Module addresses cannot serve as parallel callbacks. Ordinary callbacks, memory accesses, unresolved dependencies and recursive call chains keep exclusive access. Cross-module calls also require exclusive access unless a [managed context](#managed-contexts-on-linux) can verify the imported functions as pure.
 
 Loading, `cfjit_replace`, `cfjit_swap` and exclusive execution require an idle context. While any call is active, a conflicting call, registration, load, either of these replacements or close returns -6. Unload returns -2 and free has no effect. Once the **last** caller returns, the host can retry. See the [shared-context test](tests/embed_shared.c) and [multiple-context test](tests/embed_threads.c).
 
@@ -361,7 +361,7 @@ reclaims the importer while the successor is still busy. See the
 
 ### Replacing a module
 
-Calls inside a module are direct. Calls between modules go through import slots. Keep the ABI of every imported name stable. All replacement operations link the candidate and validate imports from other modules, including retired ones. They rebind those imports at publication, except for slots held by an active [managed exclusive call](#managed-contexts-on-linux). If another module still needs an export missing from the candidate, replacement returns -5. On any failure the old module and its bindings remain unchanged. A stale or retired handle returns -1. Update the current handle only on success. Keep the old handle for a later unload only when using `cfjit_replace`.
+Calls inside a module are direct. Calls between modules go through import slots. Keep the ABI of every imported name stable. All replacement operations link the candidate and validate imports from other modules, including retired ones. They rebind those imports at publication, except for slots held by an active [managed call](#managed-contexts-on-linux). If another module still needs an export missing from the candidate, replacement returns -5. On any failure the old module and its bindings remain unchanged. A stale or retired handle returns -1. Update the current handle only on success. Keep the old handle for a later unload only when using `cfjit_replace`.
 
 - `cfjit_replace` keeps the old mapping and its imports alive. Previously obtained addresses can still call the old code. Use `cfjit_unload` on the old handle once those uses have stopped, or let context close reclaim it.
 - `cfjit_swap` (excluded on Windows) atomically rebinds imports and unmaps the old module before returning. Stop using raw addresses in all affected modules first. The old handle is then invalid and needs no unload. Swap returns -6 while any call, edit or **unreaped job** occupies the context. Reap even finished jobs with `cfjit_wait`, `cfjit_cancel` or `cfjit_cancel_all` before retrying.
@@ -397,8 +397,21 @@ if (next > 0) {
   A batch retains one pin until all its workers have joined. The last
   return unmaps a draining generation even when newer calls are active.
   An unpinned version is reclaimed at publication.
-- Shared entries cannot call other modules. An exclusive checked call
-  can use import slots. On the first overlapping replacement the owner
+- A stateless entry can share execution across module boundaries when
+  every import of its image is either a parallel host callback or a direct
+  reference to a pure integer export. The owner checks the live bindings
+  on each call. Even unused imports count. An imported function that calls
+  a host or another module falls outside this rule. These entries still
+  require the checked call API and cannot run as map workers.
+- Each such call pins its importer and each distinct provider together.
+  If a provider changes, existing readers keep the old slots. A new call
+  that needs those slots returns -6 until the last reader releases them.
+  The owner then installs the latest bindings before releasing the old
+  providers. A newly published importer has its own slots and can run
+  immediately if it qualifies. A provider that acquires mutable state
+  makes calls through it exclusive again.
+- An exclusive checked call can use arbitrary import chains.
+  On the first overlapping replacement the owner
   pins every module reachable through the entry image's imports, including
   transitive dependencies and cycles. This is a module-level snapshot.
   Even an import first used after publication still calls its original
@@ -446,6 +459,13 @@ after the first return and can be unloaded after the last return.
 Four readers also race 32 replacements and check the new result after
 each publication. The archive test delays batch worker creation across
 replacement.
+
+The same command runs a [Coffee pthread host](tests/leases/host.cf) against
+both libraries. Two calls pause at separate barriers before using their
+second provider. The test replaces providers repeatedly, retires the whole
+group and checks that the last old return reclaims all three handles while
+a newer call is still parked. It also checks the fallback to exclusive
+execution after a stateful replacement.
 
 ### Native parallel batches
 

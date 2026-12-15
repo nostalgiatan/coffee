@@ -281,20 +281,27 @@ rechecks unsaved and on-disk dependencies, including previously missing
 paths. Passing a `.cfc` file with `-I` disables caching.
 
 References have a separate [per-file index](src/reference_index.cf).
-The server retains up to 256 KiB of serialized locations and dependency
-records for one declaration and build. On another search for that declaration,
-it can skip parsing and binding an unopened importer when its content and
-all dependency probes still match. This includes transitive imports, editor
-overlays and previously missing paths. A file that binds a different
-declaration can reuse its empty result. Changing `includeDeclaration` still
-allows reuse because the defining file and all open documents are checked
-again. Every search still walks the folders and reads the source snapshot.
+Up to 32 targets share **256 KiB in total** for serialized worker reports,
+including headers, paths, locations and dependency probes. A target combines
+the defining file, declaration line and spelling with the working directory
+and build options. Switching targets leaves earlier searches available until
+the server needs space and evicts the least recently used target.
+
+On each search the server can skip parsing and binding an unopened importer
+when its content and all dependency probes still match the recorded snapshot.
+This includes transitive imports, editor overlays and previously missing
+paths. A file that binds a different declaration can reuse its empty
+result. Changing `includeDeclaration` still allows reuse because the defining
+file and all open documents are checked again. Every search still walks the
+folders and reads the source snapshot.
 
 The worker skips storage for oversized rows, failed expansions, library
 inputs tracked outside the source reader and paths that change under
-normalization. A successful search replaces the index after a cancellation
-check. A folder change clears it. Prepare Rename and Rename always resolve
-bindings afresh.
+normalization. After checking for cancellation, a successful search replaces
+only its own target's rows. This drops deleted and newly opened importers.
+Other targets validate their rows on their next search. Changing the folder
+set clears all targets. Prepare Rename and Rename always resolve bindings
+afresh.
 
 A body edit can reuse the [import index](src/import_index.cf) when the
 import prefix and dependencies still match. The server rebuilds bindings
@@ -326,13 +333,15 @@ These eight tests cover [edit batches](tests/test_changes.cf),
 checks unopened declarations, near and distant namesakes, overlays,
 conditional imports, disk changes, conflicts and size limits.
 It compares incremental and cold reference results byte for byte. With
-three unopened candidate importers, the worker reports three scans on
-the first query, three hits on repetition and two hits plus one scan
-after a same-length edit to one importer. These counts exclude the entry
-and defining file.
-The [workspace session](tests/test_workspace_session.cf) checks a closed
-declaration and a nested Unicode importer over stdio, including an unsaved
-overlay and restoration on close. The [multi-root session](tests/test_workspace_folders.cf)
+three unopened candidate importers, searches for A, B, then A report
+0/3, 0/3 and 3/0 hits/scans. After a same-length edit to one importer,
+each target reports 2/1. Opening, closing and reopening that importer
+with different text at the same version gives 2/0, 2/1 and 2/0 for A.
+These counts exclude open documents and the defining file.
+
+The [workspace session](tests/test_workspace_session.cf) alternates between
+two declarations in one module over stdio, reopens a nested Unicode importer
+and checks that closing it restores the on-disk results. The [multi-root session](tests/test_workspace_folders.cf)
 checks overlapping folders, cross-folder imports, same-named declarations,
 live folder changes, invalid batches and shared limits through a pair of
 pipes. It also checks symbol filters, class and interface members, same-named

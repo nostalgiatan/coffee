@@ -1,5 +1,5 @@
 # A sufficient condition for sharing an image between concurrent callers.
-# The caller supplies only host registrations, never other modules' exports.
+# Managed owners can also request a conditional proof for real import slots.
 from cflib import *
 
 # Keep reverse call edges. A caller is proved only when every local callee
@@ -7,6 +7,7 @@ from cflib import *
 class ParallelCalls:
     waiting: buf<int>
     host: buf<bool>
+    linked: buf<bool>
     head: buf<int>
     caller: buf<int>
     prev: buf<int>
@@ -67,7 +68,7 @@ def parallel_value(f: &Fun, v: int) -> bool:
             return False
     return rp_is_int(f.rep[x]) and (f.blk[x] >= 0 or f.op[x] == int(Op.Const))
 
-def parallel_body(f: &Fun, fn: int, names: &Names, defs: &buf<int>, safe: &Names, calls: &mut ParallelCalls) -> bool:
+def parallel_body(f: &Fun, fn: int, names: &Names, defs: &buf<int>, safe: &Names, imports: &Names, calls: &mut ParallelCalls) -> bool:
     if f.nb == 0 or (f.ret != int(Rp.Void) and not rp_is_int(f.ret)):
         return False
     # At -O0 even a plain return may leave an unreachable continuation.
@@ -118,10 +119,14 @@ def parallel_body(f: &Fun, fn: int, names: &Names, defs: &buf<int>, safe: &Names
                 let target = defs[key]
                 if target > 0:
                     calls.depend(fn, target - 1)
-                elif target < 0 or op != int(Op.CCall) or safe.find(&w) < 0:
+                elif target < 0 or op != int(Op.CCall):
                     return False
-                else:
+                elif safe.find(&w) >= 0:
                     calls.host[fn] = True
+                elif imports.find(&w) >= 0:
+                    calls.linked[fn] = True
+                else:
+                    return False
             elif parallel_integer(op):
                 if not rp_is_int(f.rep[i]):
                     return False
@@ -153,12 +158,16 @@ enum AccessMode:
     Exclusive
     Pure
     Reentrant
+    Linked  # requires checking and pinning providers under the registry lock
 
 def parallel_entries(lw: &mut Lower, safe: &Names) -> buf<int>:
+    return analyze_entries(lw, safe, &new_names())
+
+def analyze_entries(lw: &mut Lower, safe: &Names, imports: &Names) -> buf<int>:
     let nf = lw.lib.nf
     let flags = new_buf(int, nf)
     let defs = parallel_symbols(lw)
-    let calls = ParallelCalls(host=new_buf(bool, nf), waiting=new_buf(int, nf), head=new_buf(int, nf), caller=new_buf(int, 16), prev=new_buf(int, 16), count=0)
+    let calls = ParallelCalls(host=new_buf(bool, nf), linked=new_buf(bool, nf), waiting=new_buf(int, nf), head=new_buf(int, nf), caller=new_buf(int, 16), prev=new_buf(int, 16), count=0)
     let work = new_buf(int, nf)
     let end = 0
     let f = new_fun("", 0)
@@ -167,7 +176,7 @@ def parallel_entries(lw: &mut Lower, safe: &Names) -> buf<int>:
         if id < 0 or id >= len(defs) or defs[id] != fn + 1:
             continue
         lw.lib.restore(fn, &mut f)
-        if not parallel_body(&f, fn, &lw.names, &defs, safe, &mut calls):
+        if not parallel_body(&f, fn, &lw.names, &defs, safe, imports, &mut calls):
             # An unsatisfied prerequisite, even if all earlier calls pass.
             calls.waiting[fn] += 1
         elif calls.waiting[fn] == 0:
@@ -179,11 +188,15 @@ def parallel_entries(lw: &mut Lower, safe: &Names) -> buf<int>:
         flags[fn] = int(AccessMode.Pure)
         if calls.host[fn]:
             flags[fn] = int(AccessMode.Reentrant)
+        if calls.linked[fn]:
+            flags[fn] = int(AccessMode.Linked)
         let edge = calls.head[fn]
         while edge > 0:
             let caller = calls.caller[edge - 1]
             if calls.host[fn]:
                 calls.host[caller] = True
+            if calls.linked[fn]:
+                calls.linked[caller] = True
             calls.waiting[caller] -= 1
             if calls.waiting[caller] == 0:
                 work[end] = caller

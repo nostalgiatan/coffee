@@ -1,0 +1,133 @@
+# Linux pthread host. Each worker owns one barrier until joined.
+from cfjit import cfjit_owner_new, cfjit_owner_replace, cfjit_owner_drain, cfjit_close of c
+from threads import cfjit_register_parallel of c
+from cfjit import cfjit_load, cfjit_unload, cfjit_call_i64v, cfjit_map_i64 of c
+from threads import pthread_create, pthread_join, pthread_barrier_init, pthread_barrier_wait, pthread_barrier_destroy of c
+from libc import open, read, close, _exit, puts, write of c
+
+def check(ok: bool, code: int) -> void:
+    if not ok:
+        _exit(code)
+
+def install(h: int, old: int, path: &str) -> int:
+    let data = new_buf(u8, 65536)
+    let fd = int(open(path, 0, 0 as object))
+    check(fd >= 0, 2)
+    let n = int(read(fd, buf_ptr(data), len(data)))
+    close(fd)
+    check(n > 0 and n < len(data), 3)
+    if old == 0:
+        return cfjit_load(h, buf_ptr(data), n, 0 as object, 0)
+    return cfjit_owner_replace(h, old, buf_ptr(data), n, 0 as object, 0)
+
+c def pause_host(gate: int) -> int:
+    if gate != 0:
+        pthread_barrier_wait(gate as object)
+        pthread_barrier_wait(gate as object)
+    return 3
+
+def invoke(h: int, gate: int, status: int, want: int) -> void:
+    let out = -1
+    let rc = cfjit_call_i64v(h, "through", &gate, 1, &mut out, 0 as object, 0)
+    if rc == -6 and status == 0:
+        let msg = "unexpected busy (-6) for overlapping import reader\n"
+        write(2, msg as object, len(msg))
+    check(rc == status, 11)
+    check(out == want, 12)
+
+c def worker(p: object) -> object:
+    let a = int(p)
+    invoke(peek64(a + 8), a + 24, 0, peek64(a + 16))
+    return 0 as object
+
+def park(h: int, want: int) -> buf<int>:
+    let task = new_buf(int, 11)
+    task[1] = h
+    task[2] = want
+    let p = buf_ptr(task)
+    let gate = (int(p) + 24) as object
+    check(pthread_barrier_init(gate, 0 as object, 2) == 0, 4)
+    let start = worker
+    check(pthread_create(p, 0 as object, start, p) == 0, 5)
+    pthread_barrier_wait(gate)
+    return task
+
+def finish(task: &buf<int>) -> void:
+    let gate = (int(buf_ptr(task)) + 24) as object
+    pthread_barrier_wait(gate)
+    check(pthread_join(task[0], 0 as object) == 0, 6)
+    check(pthread_barrier_destroy(gate) == 0, 7)
+
+def main() -> int:
+    let h = cfjit_owner_new()
+    let callback = pause_host
+    check(h > 0 and cfjit_register_parallel(h, "host_scale", callback) == 0, 8)
+    let left = install(h, 0, "first.cflib")
+    let right = install(h, 0, "plugin.cflib")
+    let root = install(h, 0, "leased.cflib")
+    check(left > 0 and right > 0 and root > 0, 9)
+    let x = 0
+    let out = -1
+    check(cfjit_map_i64(h, "through", &x, 1, &mut out, 1, 0 as object, 0) == -2 and out == -1, 10)
+    let a = park(h, 26)
+    let b = park(h, 26)
+    let next = install(h, left, "pure.cflib")
+    check(next > 0 and cfjit_owner_drain(h) == -6, 13)
+    check(install(h, next, "plugin.cflib") == -5, 14)
+    let interim = install(h, next, "first.cflib")
+    check(interim > 0 and cfjit_unload(h, next) == -1, 25)
+    next = install(h, interim, "pure.cflib")
+    check(next > 0 and cfjit_unload(h, interim) == -1, 26)
+    invoke(h, 0, -6, -1)
+    finish(&b)
+    check(cfjit_owner_drain(h) == -6 and cfjit_unload(h, left) == -2, 15)
+    finish(&a)
+    check(cfjit_owner_drain(h) == 0 and cfjit_unload(h, left) == -1, 16)
+    invoke(h, 0, 0, 212)
+
+    # Retire the importer and both providers. A fresh importer can run
+    # while the last old call still owns the entire earlier group.
+    let c = park(h, 212)
+    let d = park(h, 212)
+    let latest = install(h, next, "first.cflib")
+    let other = install(h, right, "plugin.cflib")
+    let live = install(h, root, "leased.cflib")
+    check(latest > 0 and other > 0 and live > 0, 17)
+    let e = park(h, 26)
+    finish(&c)
+    check(cfjit_unload(h, next) == -2 and cfjit_unload(h, right) == -2, 18)
+    check(cfjit_unload(h, root) == -2 and cfjit_owner_drain(h) == -6, 19)
+    finish(&d)
+    check(cfjit_unload(h, next) == -1 and cfjit_unload(h, right) == -1, 20)
+    check(cfjit_unload(h, root) == -1 and cfjit_owner_drain(h) == 0, 21)
+    check(cfjit_close(h) == -6, 22)
+    finish(&e)
+    # Two distinct importer generations can also share a provider.
+    # Releasing the earlier group must drop only its own provider pin.
+    let early = park(h, 26)
+    let previous = live
+    live = install(h, previous, "leased.cflib")
+    check(live > 0, 28)
+    let late = park(h, 26)
+    let shared = latest
+    latest = install(h, shared, "pure.cflib")
+    check(latest > 0, 29)
+    finish(&early)
+    check(cfjit_unload(h, previous) == -1 and cfjit_unload(h, shared) == -2, 30)
+    check(cfjit_owner_drain(h) == -6, 31)
+    finish(&late)
+    check(cfjit_unload(h, shared) == -1 and cfjit_owner_drain(h) == 0, 32)
+    invoke(h, 0, 0, 212)
+
+    # Recheck the provider after every rebind. A stateful replacement
+    # must fall back to exclusive execution even for this same importer.
+    latest = install(h, latest, "stateful.cflib")
+    check(latest > 0, 27)
+    let f = park(h, 15)
+    invoke(h, 0, -6, -1)
+    finish(&f)
+    invoke(h, 0, 0, 19)
+    check(cfjit_unload(h, live) == 0 and cfjit_unload(h, latest) == 0, 23)
+    check(cfjit_unload(h, other) == 0 and cfjit_close(h) == 0, 24)
+    puts("ok: two readers, deferred rebinding and last group release")
+    return 0

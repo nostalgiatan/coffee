@@ -5,14 +5,13 @@ from shared_link import select_shared_host, provider_tables
 from exe import *
 from pack_host import *
 from pack_snapshot import StdEntry, StdSnapshot
-from cmd_pack import pack_arg, pack_limit, pack_failure
+from cmd_pack import PackReader, pack_arg, pack_limit, pack_failure
 from cmd_init import init_target
-from replace import file_stamp
 from cmd_lock import lock_record
 from std.mem import StrBuf
 from std.maps import StrMap
 from std.path import basename
-from std.strings import starts_with, ends_with, str_slice, bytes_equal
+from std.strings import StringBuilder, starts_with, ends_with, str_slice, bytes_equal, contains
 from std.sha256 import sha256
 
 # Reserve the exact byte count once for the linker's wide representation.
@@ -150,11 +149,18 @@ def deploy_digest(leaf: &str) -> str raises Error:
             raise Error(1, f"invalid provider digest in {leaf}")
     return str_slice(leaf, dash + 1, len(leaf) - 3)
 
-def deploy_snapshot(fs: &StdFs, dir: int, name: &str) -> StdSnapshot raises Error:
+# A negative directory selects a bounded archive payload. The client alone
+# determines which providers are required, in the same order on both paths.
+def deploy_read(fs: &StdFs, dir: int, reader: &mut PackReader, name: &str, limit: int) -> str raises Error:
+    if dir < 0:
+        return reader.payload(limit)?
+    return pack_read(fs, dir, name, limit)?
+
+def deploy_collect(fs: &StdFs, dir: int, reader: &mut PackReader, name: &str) -> StdSnapshot raises Error:
     select_shared_host()?
     if *name == "libc.so.6" or *name == "libm.so.6":
         raise Error(1, "executable would shadow a system library")
-    let exe = pack_read(fs, dir, name, pack_limit())?
+    let exe = deploy_read(fs, dir, reader, name, pack_limit())?
     let names = deploy_needed(&deploy_image(&exe), True)?
     let pkg = StdSnapshot(entries=new_buf(StdEntry, names.len + 2), count=0)
     let left = pack_limit() - len(exe)
@@ -162,7 +168,9 @@ def deploy_snapshot(fs: &StdFs, dir: int, name: &str) -> StdSnapshot raises Erro
     for i in 0..names.len:
         let leaf = names.get(i)
         let digest = deploy_digest(&leaf)?
-        let data = pack_read(fs, dir, &leaf, left)?
+        if leaf == *name:
+            raise Error(1, "executable conflicts with shared library")
+        let data = deploy_read(fs, dir, reader, &leaf, left)?
         if sha256(&data) != digest:
             raise Error(1, f"shared library SHA-256 mismatch: {leaf}")
         let image = deploy_image(&data)
@@ -173,8 +181,12 @@ def deploy_snapshot(fs: &StdFs, dir: int, name: &str) -> StdSnapshot raises Erro
         pkg.add(&leaf, data, False)
     return pkg
 
+def deploy_snapshot(fs: &StdFs, dir: int, name: &str) -> StdSnapshot raises Error:
+    let reader = PackReader(body="", pos=0, files=0)
+    return deploy_collect(fs, dir, &mut reader, name)?
+
 # Bind only leaf names and content, in the executable's DT_NEEDED order.
-# deploy_snapshot already checked each provider against its embedded digest.
+# deploy_collect already checked each provider against its embedded digest.
 def deploy_manifest(pkg: &StdSnapshot) -> str raises Error:
     let out = txt_of("coffee-deploy 1 sha256\n")
     lock_record(&mut out, "executable", &pkg.entries[0].path, &pkg.entries[0].data)
@@ -184,12 +196,15 @@ def deploy_manifest(pkg: &StdSnapshot) -> str raises Error:
         out.put(&f"{digest} shared {name}\n")
     return command_text(&out)
 
-def deploy_write_manifest(fs: &StdFs, parent: int, name: &str, data: &str) -> void raises Error:
+def deploy_write_file(fs: &StdFs, parent: int, name: &str, data: &str) -> void raises Error:
     if *name == f".tea-init-{fs.pid}":
-        raise Error(1, "manifest conflicts with staging file")
+        raise Error(1, "destination conflicts with staging file")
     let file = init_target(fs, parent, ".", name)?
     try:
         file.stage(fs, parent, data)
+        let staged = pack_read(fs, file.dir.fd, &file.owned, len(data))?
+        if not bytes_equal(&staged, data):
+            raise Error(1, f"staged deployment file changed: {name}")
         file.publish(fs, parent)
     except Error as err:
         file.rollback(fs, parent)
@@ -208,19 +223,14 @@ def deploy_pin(fs: &StdFs, path: &str, expected: &str) -> void raises Error:
 
 # install_snapshot marks only the client executable. Discover it from the
 # directory, then use DT_NEEDED to recover the exact ordered set of providers.
-def deploy_verify(fs: &StdFs, path: &str, pin: &str) -> void raises Error:
-    let root = fs.path(&txt_of(path), -1)?
-    let dir = pack_directory(fs, root.fd, ".")
+def deploy_directory(fs: &StdFs, root: int, path: &str, pin: &str) -> StdSnapshot raises Error:
+    let dir = pack_directory(fs, root, ".")
     let files = directory_names(fs, dir.fd, path)?
     let name = ""
     for i in 0..files.len:
         let leaf = files.get(i)
-        let stamp = file_stamp(fs, dir.fd, &leaf)?
-        if stamp.file.kind != 32768 or stamp.mode > 511:
-            raise Error(1, f"expected regular deployment file: {leaf}")
-        # Any execute bit (0111) identifies a candidate. Require owner X (0100).
-        if (stamp.mode & 73) != 0:
-            if len(name) > 0 or (stamp.mode & 64) == 0 or leaf == "coffee.deploy":
+        if deploy_executable(fs, dir.fd, &leaf)?:
+            if len(name) > 0 or leaf == "coffee.deploy":
                 raise Error(1, "expected one executable client with owner execute permission")
             name = leaf
     if len(name) == 0:
@@ -233,7 +243,65 @@ def deploy_verify(fs: &StdFs, path: &str, pin: &str) -> void raises Error:
         raise Error(1, f"unexpected files in deployment: {path}")
     if len(pin) > 0:
         deploy_pin(fs, pin, &expected)?
-    say(f"verified {path} ({name}, {pkg.count - 1} shared libraries)\n")
+    pkg.add("coffee.deploy", expected, False)
+    return pkg
+
+def deploy_magic() -> str:
+    return "coffee-deploy-pack 1 sha256\n"
+
+# At most 1038 dynamic entries, 255-byte leaves and one decimal size
+# per file. Reserve framing space without reducing the 32 MiB ELF budget.
+def deploy_archive_limit() -> int:
+    return pack_limit() + 512 * 1024
+
+def deploy_client_leaf(name: &str) -> void raises Error:
+    if len(name) == 0 or len(name) > 255 or *name == "." or *name == ".." or *name == "coffee.deploy" or contains(name, "/") or contains(name, "\\") or not printable(&txt_of(name)):
+        raise Error(1, "invalid deployment client name")
+
+def deploy_pack(fs: &StdFs, src: &str, dst: &str, pin: &str) -> void raises Error:
+    let root = fs.path(&txt_of(src), -1)?
+    let parent = pack_parent(fs, dst)?
+    fs.outside(parent.fd, root.fd)?
+    let pkg = deploy_directory(fs, root.fd, src, pin)?
+    let name = &pkg.entries[0].path
+    deploy_client_leaf(name)?
+    let out = StringBuilder.new()
+    out.append(&deploy_magic())
+    out.append(&f"{name}\n")
+    for i in 0..pkg.count:
+        let data = &pkg.entries[i].data
+        out.append(&f"{len(data)}\n")
+        out.append(data)
+    if out.size > deploy_archive_limit():
+        raise Error(1, "deployment archive too large")
+    let body = out.build()
+    deploy_write_file(fs, parent.fd, &basename(dst), &(body + sha256(&body)))?
+
+def deploy_archive(fs: &StdFs, src: &str) -> str raises Error:
+    let parent = pack_parent(fs, src)?
+    let data = pack_read(fs, parent.fd, &basename(src), deploy_archive_limit() + 64)?
+    let end = len(data) - 64
+    if end < len(deploy_magic()) or not starts_with(&data, &deploy_magic()):
+        raise Error(1, "invalid or unsupported deployment archive")
+    let body = str_slice(&data, 0, end)
+    if not bytes_equal(&sha256(&body), &str_slice(&data, end, len(data))):
+        raise Error(1, "deployment archive SHA-256 mismatch")
+    return body
+
+def deploy_unpack(fs: &StdFs, src: &str, dst: &str, pin: &str) -> void raises Error:
+    let reader = PackReader(body=deploy_archive(fs, src)?, pos=len(deploy_magic()), files=0)
+    let name = reader.line()?
+    deploy_client_leaf(&name)?
+    let pkg = deploy_collect(fs, -1, &mut reader, &name)?
+    let expected = deploy_manifest(&pkg)?
+    let bundled = reader.payload(len(expected))?
+    if reader.pos != len(reader.body) or not bytes_equal(&bundled, &expected):
+        raise Error(1, "deployment manifest mismatch or trailing data")
+    if len(pin) > 0:
+        deploy_pin(fs, pin, &expected)?
+    pkg.add("coffee.deploy", expected, False)
+    let parent = pack_parent(fs, dst)?
+    install_snapshot(fs, parent.fd, &basename(dst), &pkg, True)?
 
 @catch(pack_failure)
 def run_deploy(a: &Args) -> int:
@@ -244,14 +312,30 @@ def run_deploy(a: &Args) -> int:
         n -= 2
     if n == 4 and a.get(2).is("--verify") and pack_arg(&a.get(3), True):
         let fs = std_fs()?
-        deploy_verify(&fs, &txt_str(&a.get(3)), &pin)?
+        let path = txt_str(&a.get(3))
+        let root = fs.path(&txt_of(&path), -1)?
+        let pkg = deploy_directory(&fs, root.fd, &path, &pin)?
+        say(f"verified {path} ({pkg.entries[0].path}, {pkg.count - 2} shared libraries)\n")
+        return 0
+    let packing = n == 6 and a.get(2).is("--pack")
+    let unpacking = n == 6 and a.get(2).is("--unpack")
+    if (packing or unpacking) and a.get(4).is("--to") and pack_arg(&a.get(3), packing) and pack_arg(&a.get(5), unpacking):
+        let fs = std_fs()?
+        let src = txt_str(&a.get(3))
+        let dst = txt_str(&a.get(5))
+        if packing:
+            deploy_pack(&fs, &src, &dst, &pin)?
+            say(f"packed deployment {src} to {dst}\n")
+        else:
+            deploy_unpack(&fs, &src, &dst, &pin)?
+            say(f"unpacked deployment {src} to {dst}\n")
         return 0
     let check = n == 4 and a.get(3).is("--check")
     let bundled = n == 6 and a.get(5).is("--with-manifest")
     let publish = (n == 5 or bundled) and a.get(3).is("--to") and pack_arg(&a.get(4), True)
     let write = len(pin) == 0 and n == 5 and a.get(3).is("--write-manifest") and pack_arg(&a.get(4), False)
     if (not check and not publish and not write) or not pack_arg(&a.get(2), False):
-        say("usage: tea deploy EXE --to DIR [--with-manifest] [--manifest FILE]\n       tea deploy --verify DIR [--manifest FILE]\n       tea deploy EXE --check [--manifest FILE]\n       tea deploy EXE --write-manifest FILE\n")
+        say("usage: tea deploy EXE --to DIR [--with-manifest] [--manifest FILE]\n       tea deploy --verify DIR [--manifest FILE]\n       tea deploy --pack DIR --to FILE [--manifest FILE]\n       tea deploy --unpack FILE --to DIR [--manifest FILE]\n       tea deploy EXE --check [--manifest FILE]\n       tea deploy EXE --write-manifest FILE\n")
         return 2
     let fs = std_fs()?
     let src = txt_str(&a.get(2))
@@ -266,7 +350,7 @@ def run_deploy(a: &Args) -> int:
         if write:
             let path = txt_str(&a.get(4))
             let parent = pack_parent(&fs, &path)?
-            deploy_write_manifest(&fs, parent.fd, &basename(&path), &expected)?
+            deploy_write_file(&fs, parent.fd, &basename(&path), &expected)?
             say(f"wrote deployment manifest {path} for {src}\n")
             return 0
         if len(pin) > 0:

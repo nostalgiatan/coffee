@@ -4,27 +4,27 @@
 
 <a id="current-toolchain"></a>
 
-## A modular first compiler · 2026-12-15
+## File and function units · 2026-12-15
 
-The Linux x86-64 compiler (`7b55cd7b9b5b`) occupies 1,907,080 bytes,
-10,144 more than the preceding build. The native-only compiler is
-1,589,840 bytes. The six static programs `coffee2`, `tea`, `cfld`, `cfjit`,
-`cflsp` and `cfprof` total 3,707,872 bytes before compression. This
+The Linux x86-64 compiler (`75e11b0782e8`) occupies 1,919,048 bytes,
+11,968 more than the preceding build. The native-only compiler is
+1,600,832 bytes. The six static programs `coffee2`, `tea`, `cfld`, `cfjit`,
+`cflsp` and `cfprof` total 3,736,976 bytes before compression. This
 excludes sources, libraries, bootstrap intermediates and test tools.
-The [modular compiler](../architecture/modular-bootstrap.md) is 1,951,000
-bytes. Its 149 libraries occupy 10,665,081 bytes plus a 7,931-byte manifest.
+The [modular compiler](../architecture/modular-bootstrap.md) is 1,962,952
+bytes. Its 149 libraries occupy 10,754,107 bytes plus a 7,931-byte manifest.
 
-[Seven alternating pairs](../architecture/performance-paths.md) on fixed
-`bbc4411` sources measured 1,645.4 → 1,621.3 ms for a whole build and
-437 → 421 ms inside optimization. A one-line entry edit took 162.6 ms.
-The 100 ms goal remains open. A cold full seed build also pays for the
-new modular stage. Use `--modules-only` for subsequent development builds.
+[Seven rounds](../architecture/performance-paths.md#entry-functions) on
+fixed `e62a873` sources gave a whole build median of 1,656.6 ms, including
+422 ms in optimization. The same compiler rebuilt one changed entry body
+in 174.9 ms with ordinary file units and 130.5 ms with `--function-units`.
+For `--modules` those times were 219.9 and 161.2 ms. The 100 ms goal
+remains open. File units remain the default.
 
 The [256-export benchmark](../../coffee/ir/tools/bench_cflib.cf) produced
-56,787 bytes. Before the final jump-threading fix,
-five invocations of `bench_cflib 50 10` on logical CPU 7
-gave 25 batches per phase. The medians per pass were 1,178.61 µs for
-decode and 2,238.01 µs for code generation.
+56,787 bytes. Five invocations of `bench_cflib 50 10` on logical CPU 7
+gave 25 batches per phase. The median per pass was 1,176.19 µs for decode
+and 2,240.59 µs for code generation.
 
 ## Native module sets and live literals · 2026-12-15
 

@@ -39,7 +39,7 @@ has symbols and relocations for a linker to resolve. On ELF, Coffee's
 visible. A compatible object can go into an executable, an indexed archive
 or a shared library. It cannot be opened as a finished shared library.
 
-On Linux x86-64 the current embedded object is 2,142,552 bytes.
+On Linux x86-64 the current embedded object is 2,154,720 bytes.
 In an earlier measurement with a 2,021,856-byte object, the linked
 [test host](../../coffee/jit/portable/host.c) was 336,752 bytes when
 `--gc-sections` dropped unused sections. This includes the host and

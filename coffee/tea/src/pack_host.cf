@@ -2,8 +2,10 @@
 from std_files import *
 from cmd_init import init_target
 from pack_snapshot import StdSnapshot
+from replace import file_stamp
 from std.io import write_all_fd
 from std.path import dirname
+from std.strings import bytes_equal
 from libc import close of c
 
 def pack_directory(fs: &StdFs, parent: int, name: &str) -> StdFd:
@@ -32,8 +34,32 @@ def pack_read(fs: &StdFs, parent: int, name: &str, limit: int) -> str raises Err
 def pack_install(fs: &StdFs, parent: int, dst: &str, pkg: &StdSnapshot) -> void raises Error:
     install_snapshot(fs, parent, dst, pkg, False)?
 
-# Only deploy passes a trusted executable as the first entry. Unpacked
-# archives cannot select the file mode.
+# Inspect modes on disk both when discovering a deployment and just before
+# publishing it. Any execute bit (0111) requires owner execute (0100).
+def deploy_executable(fs: &StdFs, dir: int, leaf: &str) -> bool raises Error:
+    let stamp = file_stamp(fs, dir, leaf)?
+    if stamp.file.kind != 32768 or stamp.mode > 511:
+        raise Error(1, f"expected regular deployment file: {leaf}")
+    if (stamp.mode & 73) == 0:
+        return False
+    if (stamp.mode & 64) == 0:
+        raise Error(1, f"expected owner execute permission: {leaf}")
+    return True
+
+def deploy_check_stage(fs: &StdFs, stage: int, pkg: &StdSnapshot) -> void raises Error:
+    let dir = pack_directory(fs, stage, ".")
+    if directory_names(fs, dir.fd, "staged deployment")?.len != pkg.count:
+        raise Error(1, "unexpected staged deployment files")
+    for i in 0..pkg.count:
+        let entry = &pkg.entries[i]
+        if deploy_executable(fs, dir.fd, &entry.path)? != (i == 0):
+            raise Error(1, f"incorrect staged permissions: {entry.path}")
+        let actual = pack_read(fs, dir.fd, &entry.path, len(entry.data))?
+        if not bytes_equal(&actual, &entry.data):
+            raise Error(1, f"staged deployment changed: {entry.path}")
+
+# Only deploy passes a verified client as the first entry. Archive data
+# never selects a file mode.
 def install_snapshot(fs: &StdFs, parent: int, dst: &str, pkg: &StdSnapshot, deploy: bool) -> void raises Error:
     let tmp = f".tea-unpack-{fs.pid}"
     if deploy:
@@ -63,6 +89,8 @@ def install_snapshot(fs: &StdFs, parent: int, dst: &str, pkg: &StdSnapshot, depl
                 let ok = write_all_fd(fd, &entry.data)
                 if close(fd) != 0 or not ok:
                     raise Error(1, f"cannot write {entry.path}")
+        if deploy:
+            deploy_check_stage(fs, stage.fd, pkg)?
         let opened = fs.info(stage.fd, "")?
         if not opened.same(&fs.info(parent, &tmp)?) or syscall(fs.rename_at2, parent, int(tmp as object), parent, int(dst as object), 1) != 0:
             raise Error(1, f"cannot publish {dst} without overwriting")

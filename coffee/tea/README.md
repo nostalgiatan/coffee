@@ -101,7 +101,7 @@ Use `[build] include` for module directories shared by builds and tests, and
 | [`tea init [NAME]`](src/cmd_init.cf) | Create a manifest, program and test in this directory without overwriting existing files. |
 | [`tea lock [--check]`](src/cmd_lock.cf) | Write a deterministic SHA-256 inventory or verify it read-only. Pass `--locked` to build, run, test, check or lsp. |
 | [`tea pack --to FILE` and `tea unpack FILE --to DIR`](src/cmd_pack.cf) | Transfer a single source package offline. Add [`--deps`](src/pack_deps.cf) to include transitive local sources and portable libraries. SHA-256 covers the entire archive body. Both commands require a new destination. |
-| [`tea deploy`](#publish-or-check-a-shared-linux-application) | Publish a Linux application with its shared libraries and an optional manifest. Verify the whole directory with `tea deploy --verify DIR`. |
+| [`tea deploy`](#publish-or-check-a-shared-linux-application) | Publish and verify a Linux application with its shared libraries. Use [`--pack` and `--unpack`](#transfer-a-deployment-as-one-file) for offline transfer. |
 | [`tea update NAME --path DIR [--test]`](src/cmd_update.cf) | Check the proposed graph, edit one path and refresh the entire lock. |
 | [`tea lsp [--test] [--locked]`](../lsp/README.md) | Start cflsp with this project's import search order. |
 | [`tea fmt [--check] FILE.cf...`](src/cmd_fmt.cf) | Format explicit files or list differences. Re-lex before replacing each file. |
@@ -230,7 +230,8 @@ tea deploy --verify ../release
 ../release/client
 ```
 
-Move the entire directory and preserve file permissions. On the other host,
+Move the entire directory and preserve file permissions, or
+[transfer one archive](#transfer-a-deployment-as-one-file). On the other host,
 run `tea deploy --verify DIR` again before starting the program. Verification
 needs only Tea. The program itself runs without Coffee tools, sources or
 portable inputs. The host supplies the matching glibc loader, libc and any
@@ -290,6 +291,52 @@ The external file is never copied. With `--with-manifest`, Tea generates
 both manifests must match. The bundled copy alone detects accidental changes.
 Keep a trusted copy separately to detect replacement of the whole directory.
 
+#### Transfer a deployment as one file
+
+Start with a directory published using `--with-manifest`. The original
+project and build tree can be gone. On the sending Linux host, run
+
+```sh
+tea deploy --pack ../release-v1 --to client-v1.cfd --manifest client-v1.manifest
+```
+
+Copy the archive to a compatible Linux host. Obtain the trusted manifest
+independently. In a directory containing just those two files, run
+
+```sh
+tea deploy --unpack client-v1.cfd --to installed --manifest client-v1.manifest
+tea deploy --verify installed --manifest client-v1.manifest
+./installed/client
+```
+
+Both `--pack` and `--unpack` accept a trailing `--manifest FILE`. Use it on both
+hosts to bind the transfer to a particular release. Without it, Tea checks
+internal consistency only. Anyone replacing the entire archive could also
+replace the bundled manifest and recompute the checksum.
+
+Packing verifies the whole directory exactly as `--verify` does and writes
+the checked bytes in dependency order. Choose a new archive outside that
+directory. Restoring checks the archive SHA-256, parses the native client
+again, derives every provider name from `DT_NEEDED`, verifies each library
+and reconstructs `coffee.deploy` for bytewise comparison. Tea requires no
+compiler or external archiver. It never runs the client during either step.
+
+Use existing parent directories and fresh destinations. Tea reads back
+staged bytes before a single no-replace rename. It restores execute permission
+only on the client (requested modes `0755` for the client and `0644` for the
+other files, subject to umask) and checks the resulting roles before
+publication. Ownership, exact modes and timestamps do not travel.
+
+The `.cfd` suffix is conventional. Version 1 starts with
+`coffee-deploy-pack 1 sha256` and the client basename, each followed by LF.
+The name is a printable ASCII leaf of up to 255 bytes without slashes or
+backslashes. Payloads follow for the client, its Coffee providers in order
+and the bundled manifest. Each has a canonical decimal byte count, LF and
+exactly that many raw bytes. The final 64 lowercase hex digits cover all
+preceding bytes. Tea allows up to 512 KiB of framing and manifest space
+above the 32 MiB binary budget. Source archives use separate commands and
+formats (`tea pack` and `tea unpack`).
+
 #### Limits and tests
 
 Use native Tea Linux builds with up to 32 MiB of executable and providers
@@ -303,8 +350,9 @@ outside its scope.
 Run the [offline deployment test](tests/test_deploy.cf) with
 `tea test -j 1 tests/test_deploy.cf`. It rebuilds a mixed static and shared
 project, runs two releases side by side and checks the relocated directory
-against both manifests. It also exercises changed files, unexpected entries,
-lost execute permissions and stale releases.
+against both manifests. It also exercises deterministic archive round trips,
+lost execute permissions, unexpected entries, damaged archives with fresh
+checksums, substitution of a consistent release and failed publication.
 
 ## Rebuild with portable dependencies offline
 

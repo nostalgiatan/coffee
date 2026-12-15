@@ -22,7 +22,11 @@ Linux x86-64、AArch64 或 RV64 的完整原生工具链下，可设 `link = "sh
 tea deploy target/build/client --write-manifest client.manifest
 tea deploy target/build/client --to ../release --with-manifest --manifest client.manifest
 tea deploy --verify ../release --manifest client.manifest
+tea deploy --pack ../release --to client.cfd --manifest client.manifest
+tea deploy --unpack client.cfd --to ../installed --manifest client.manifest
 ```
+
+[Linux 部署归档](../../coffee/tea/README.md#transfer-a-deployment-as-one-file)包含程序、直接依赖的共享库和内置清单。解包时先检查归档，再校验暂存目录，全部通过才发布。请独立保存外部清单。目标机器需支持对应架构与动态加载器。
 
 `--with-manifest` 将 `coffee.deploy` 与程序和依赖一同发布。`tea deploy --verify DIR` 离线检查唯一可执行文件、依赖、清单和多余文件。若要发现整个目录被替换，还需保留目录外独立的 `--manifest FILE`。
 

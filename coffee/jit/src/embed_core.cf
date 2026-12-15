@@ -43,13 +43,14 @@ class LoadedModule:
     handle: int
     state: ModuleState
     pins: int
+    linked_readers: int  # calls using this image's module import slots
     base: int
     size: int
     arena: Txt
     imp_name: buf<int>
     imp_slot: buf<int>
-    # Latest validated bindings. During an exclusive snapshot the executable
-    # slots of pinned images still point into the original graph.
+    # Latest validated bindings. Active import readers can still be using
+    # earlier providers through the executable slots.
     imp_addr: buf<int>
     ne: int
     exp_name: buf<int>
@@ -57,6 +58,18 @@ class LoadedModule:
     exp_arity: buf<int>
     exp_ret: buf<int>
     exp_mode: buf<int>
+
+    def refresh_slots(self) -> void:
+        for k in 0..len(self.imp_slot):
+            if peek64(self.imp_slot[k]) != self.imp_addr[k]:
+                poke64(self.imp_slot[k], self.imp_addr[k])
+
+    def pure_export(self, addr: int, name: &Txt) -> bool:
+        for k in 0..self.ne:
+            if self.exp_addr[k] == addr and self.exp_arity[k] >= 0 and self.exp_mode[k] == int(AccessMode.Pure):
+                if name_txt(&self.arena, self.exp_name[k]).same(name):
+                    return True
+        return False
 
     def keep(mut self, w: &Txt) -> int:
         let at = self.arena.n
@@ -127,6 +140,45 @@ class Ctx:
                     return i
         return -1
 
+    # Check all slots before taking any pins. A new caller cannot join a
+    # group whose physical slots lag publication. Only pure leaves qualify,
+    # so no second-level module slot can be reached by these calls.
+    def pin_providers(mut self, root: int, pin: &mut EntryPin) -> bool:
+        let m = &self.mods[root][0]
+        let ids = new_buf(int, len(m.imp_addr))
+        let count = 0
+        for k in 0..len(m.imp_addr):
+            let addr = m.imp_addr[k]
+            if peek64(m.imp_slot[k]) != addr:
+                return False
+            let name = name_txt(&m.arena, m.imp_name[k])
+            if self.safe_hosts.find(&name) >= 0:
+                continue
+            let id = self.module_at(addr)
+            if id < 0 or not self.mods[id][0].pure_export(addr, &name):
+                return False
+            let seen = False
+            for j in 0..count:
+                if ids[j] == id:
+                    seen = True
+                    break
+            if not seen:
+                ids[count] = id
+                count += 1
+        for i in 0..count:
+            let id = ids[i]
+            self.mods[id][0].pins += 1
+            ids[i] = self.mods[id][0].handle
+        pin.providers = buf_resize(ids, count)
+        self.mods[root][0].linked_readers += 1
+        return True
+
+    def drop_pin(mut self, handle: int) -> void:
+        let id = self.index_of(handle)
+        self.mods[id][0].pins -= 1
+        if self.mods[id][0].pins == 0 and self.mods[id][0].state == ModuleState.Draining:
+            self.remove(id)
+
     # Called under the registry lock only when a writer overlaps exclusive
     # execution. Until that first edit, the import graph cannot have changed.
     # Its sole pin is the checked entry. Legacy edits and forked dispatch
@@ -173,9 +225,7 @@ class Ctx:
                 self.frozen[retired] = m.handle
                 retired += 1
             else:
-                for k in 0..len(m.imp_slot):
-                    if peek64(m.imp_slot[k]) != m.imp_addr[k]:
-                        poke64(m.imp_slot[k], m.imp_addr[k])
+                m.refresh_slots()
         for i in 0..retired:
             let id = self.index_of(self.frozen[i])
             self.remove(id)
@@ -315,7 +365,7 @@ def publish_image(c: &mut Ctx, im: &Image, lw: &mut Lower, flags: &buf<int>, why
         image_release(base, page_round(im.total + 1))
         why.put("module handle space exhausted")
         return -3
-    let m = LoadedModule(handle=handle, state=ModuleState.Live, pins=0, base=base, size=page_round(im.total + 1), arena=new_txt(),
+    let m = LoadedModule(handle=handle, state=ModuleState.Live, pins=0, linked_readers=0, base=base, size=page_round(im.total + 1), arena=new_txt(),
         imp_name=new_buf(int, im.nimp), imp_slot=new_buf(int, im.nimp), imp_addr=new_buf(int, im.nimp), ne=0,
         exp_name=new_buf(int, im.nsym), exp_addr=new_buf(int, im.nsym), exp_arity=new_buf(int, im.nsym), exp_ret=new_buf(int, im.nsym), exp_mode=new_buf(int, im.nsym))
     for k in 0..im.nimp:
@@ -480,7 +530,7 @@ def rebind(c: &mut Ctx, old: int, lo: int, hi: int, apply: bool, err: object, er
                 if apply:
                     # Always advance the logical edge for the next edit,
                     # even if the active call must keep its original slot.
-                    if len(c.frozen) == 0 or c.mods[j][0].pins == 0:
+                    if c.mods[j][0].linked_readers == 0 and (len(c.frozen) == 0 or c.mods[j][0].pins == 0):
                         poke64(c.mods[j][0].imp_slot[k], a)
                     c.mods[j][0].imp_addr[k] = a
     return True
@@ -549,7 +599,11 @@ def finish_edit(s: int, edit: ModuleEdit, n: int, data: object, len_: int, err: 
     # This reservation keeps host registrations immutable during analysis.
     let flags = new_buf(int, 0)
     if status == 0:
-        flags = parallel_entries(&mut lw, &ctxs[s][0].safe_hosts)
+        let imports = new_names()
+        if ctxs[s][0].managed:
+            for k in 0..images[0].nimp:
+                imports.add_bytes(&name_txt(&images[0].names, images[0].imp_name[k]))
+        flags = analyze_entries(&mut lw, &ctxs[s][0].safe_hosts, &imports)
     let guard = lock_registry()
     # The target stayed live, but older generations could have drained and
     # compacted the table. Resolve the handle again under this guard.

@@ -89,6 +89,8 @@ def directory_case(fs: &StdFs, bin: &str, leaf: &str, symlink_at: int) -> void r
     absent("output/bad")?
     put("offline/libc.so.6", "unlisted")?
     check("deploy --verify offline", 1)?
+    check("deploy --pack offline --to invalid", 1)?
+    absent("invalid")?
     remove_file(&txt_of("offline/libc.so.6"))
     put("offline/app", &(*bin + "x"))?
     check("deploy --verify offline", 1)?
@@ -96,12 +98,14 @@ def directory_case(fs: &StdFs, bin: &str, leaf: &str, symlink_at: int) -> void r
     if chmod("offline/app", 420) != 0:
         raise Error(1, "cannot clear execute bits")
     check("deploy --verify offline", 1)?
+    check("deploy --pack offline --to invalid", 1)?
     if chmod("offline/app", 493) != 0:
         raise Error(1, "cannot restore execute bits")
     let path = "offline/" + *leaf
     if chmod(path, 493) != 0:
         raise Error(1, "cannot mark second executable")
     check("deploy --verify offline", 1)?
+    check("deploy --pack offline --to invalid", 1)?
     if chmod(path, 420) != 0:
         raise Error(1, "cannot restore provider mode")
     check("deploy --verify offline", 0)?
@@ -113,6 +117,8 @@ def directory_case(fs: &StdFs, bin: &str, leaf: &str, symlink_at: int) -> void r
     move_path(fs, "saved.so", &path)?
     put("offline/coffee.deploy", "wrong")?
     check("deploy --verify offline --manifest release.lock", 1)?
+    check("deploy --pack offline --to invalid --manifest release.lock", 1)?
+    absent("invalid")?
     remove_file(&txt_of("offline/coffee.deploy"))
     check("deploy --verify offline", 1)?
     if syscall(symlink_at, int("../release.lock" as object), -100, int("offline/coffee.deploy" as object)) != 0:
@@ -130,6 +136,86 @@ def directory_case(fs: &StdFs, bin: &str, leaf: &str, symlink_at: int) -> void r
     if syscall(symlink_at, int("offline" as object), -100, int("alias-dir" as object)) != 0:
         raise Error(1, "cannot create deployment link")
     check("deploy --verify alias-dir", 1)?
+
+def reject_archive(data: &str) -> void raises Error:
+    put("damaged", data)?
+    check("deploy --unpack damaged --to output/bad", 1)?
+    absent("output/bad")?
+
+# Recompute the outer checksum so these cases exercise the decoder and
+# the ELF and inventory checks independently of transport integrity.
+def reject_body(body: &str) -> void raises Error:
+    reject_archive(&(*body + sha256(body)))?
+
+def archive_case(fs: &StdFs, bin: &str, provider: &str, symlink_at: int) -> void raises Error:
+    check("deploy --pack moved --to invalid", 1)?
+    check("deploy --pack alias-dir --to invalid", 1)?
+    check("deploy --pack offline --to invalid --manifest bad.lock", 1)?
+    absent("invalid")?
+    check("deploy --pack offline --to offline/self", 1)?
+    absent("offline/self")?
+    check("deploy --pack offline/ --to release.cfd --manifest release.lock", 0)?
+    check("deploy --pack offline --to release.cfd", 1)?
+    check("unpack release.cfd --to output/bad", 1)?
+    check("deploy --unpack app.cfp --to output/bad", 1)?
+    absent("output/bad")?
+    move_path(fs, "offline", "stored")?
+    setup(fs, "receiver")?
+    move_path(fs, "release.cfd", "receiver/incoming")?
+    enter("receiver")?
+    setup(fs, "output")?
+    absent("coffee.toml")?
+    if syscall(symlink_at, int("incoming" as object), -100, int("link" as object)) != 0:
+        raise Error(1, "cannot create archive link")
+    check("deploy --unpack link --to output/bad", 1)?
+    check("deploy --unpack incoming --to output/bad --manifest ../bad.lock", 1)?
+    check("deploy --unpack incoming --to output/bad --manifest missing", 1)?
+    absent("output/bad")?
+    check("deploy --unpack incoming --to output/app-v1 --manifest ../release.lock", 0)?
+    check("deploy --unpack incoming --to output/app-v1", 1)?
+    check("deploy --verify output/app-v1 --manifest ../release.lock", 0)?
+    let client = Command.new("./output/app-v1/app")
+    if client.run()? != 42:
+        raise Error(1, "restored client failed")
+    check("deploy --pack output/app-v1 --to again", 0)?
+    let input = read_file(&txt_of("incoming"))
+    if not file_matches(&txt_of("again"), &input):
+        raise Error(1, "deployment archive changed after relocation")
+    let data = command_text(&input)
+    let body = str_slice(&data, 0, len(data) - 64)
+    let header = "coffee-deploy-pack 1 sha256\napp\n"
+    let prefix = header + f"{len(bin)}\n" + *bin + f"{len(provider)}\n"
+    if not starts_with(&body, &(prefix + *provider)) or sha256(&body) != str_slice(&data, len(body), len(data)):
+        raise Error(1, "unexpected archive order or checksum")
+    # A different but self-consistent release passes local verification.
+    # Only the independent pin distinguishes it from the intended release.
+    let changed = *bin + "x"
+    let rest = str_slice(&body, len(header) + len(f"{len(bin)}\n") + len(bin), len(body))
+    let other = header + f"{len(changed)}\n" + changed + replace(&rest, &sha256(bin), &sha256(&changed))
+    put("substitute", &(other + sha256(&other)))?
+    check("deploy --unpack substitute --to output/bad --manifest ../release.lock", 1)?
+    absent("output/bad")?
+    check("deploy --unpack substitute --to alternate", 0)?
+    check("deploy --verify alternate", 0)?
+    check("deploy --verify alternate --manifest ../release.lock", 1)?
+    reject_archive(&str_slice(&data, 0, len(data) - 1))?
+    reject_archive(&(body + sha256("other")))?
+    reject_body(&(body + "x"))?
+    reject_body(&str_slice(&body, 0, len(body) - 1))?
+    reject_body(&(header + "99999999999999999999\n"))?
+    reject_body(&(header + "0" + str_slice(&body, len(header), len(body))))?
+    reject_body(&replace(&body, "app\n", "coffee.deploy\n"))?
+    reject_body(&replace(&body, "app\n", "../escape\n"))?
+    absent("output/escape")?
+    reject_body(&replace(&body, "app\n", "app\0x\n"))?
+    reject_body(&replace(&body, "$ORIGIN", "/broken"))?
+    reject_body(&replace(&body, " shared ", " SHARED "))?
+    str_put(body, len(prefix) + len(provider) - 1, int(body[len(prefix) + len(provider) - 1]) ^ 1)
+    reject_body(&body)?
+    if deploy_output_count(fs)? != 1:
+        raise Error(1, "failed archive publication left staged files")
+    enter("..")?
+    move_path(fs, "stored", "offline")?
 
 def deploy_output_count(fs: &StdFs) -> int raises Error:
     let dir = StdFd(fd=syscall(fs.open_at, -100, int("output" as object), fs.directory, 0))
@@ -152,6 +238,9 @@ def exercise_deploy() -> void raises Error:
     check("deploy missing --to output --manifest --check", 2)?
     check("deploy --verify", 2)?
     check("deploy --verify output --to bad", 2)?
+    check("deploy --pack output --to", 2)?
+    check("deploy --unpack file --to output --manifest", 2)?
+    check("deploy --unpack file --to output --with-manifest", 2)?
     check("deploy missing --check --with-manifest", 2)?
     check("deploy missing --to output --with-manifest --with-manifest", 2)?
     let app = "[package]\nname=\"app\"\n[dependencies]\nchild=\"child\"\noffset={path=\"vendor dir/bias.cflib\",link=\"shared\"}\n"
@@ -209,6 +298,7 @@ def exercise_deploy() -> void raises Error:
     if host_machine() == 62:
         symlink_at = 266
     directory_case(&fs, &bin, &leaf, symlink_at)?
+    archive_case(&fs, &bin, &image, symlink_at)?
     if syscall(symlink_at, int("release.lock" as object), -100, int("alias.lock" as object)) != 0:
         raise Error(1, "cannot create manifest link")
     check("deploy moved/app --check --manifest alias.lock", 1)?
@@ -273,6 +363,10 @@ def exercise_deploy() -> void raises Error:
     absent("../output/bad")?
     check("deploy target/build/app --write-manifest ../next.lock", 0)?
     check("deploy --verify ../offline --manifest ../next.lock", 1)?
+    check("deploy --pack ../offline --to ../wrong --manifest ../next.lock", 1)?
+    check("deploy --unpack ../receiver/incoming --to ../output/bad --manifest ../next.lock", 1)?
+    absent("../wrong")?
+    absent("../output/bad")?
     check("deploy target/build/app --to ../moved --manifest ../next.lock", 1)?
     check("deploy target/build/app --to ../output/next --manifest ../next.lock", 0)?
     enter("..")?

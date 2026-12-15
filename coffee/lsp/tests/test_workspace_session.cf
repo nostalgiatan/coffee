@@ -20,8 +20,8 @@ def require(ok: bool, msg: &str) -> void raises Error:
 def send(fd: int, body: &str) -> void raises Error:
     wire_write_fd(fd, &("{\"jsonrpc\":\"2.0\"," + body + "}"))?
 
-def request(fd: int, id: int, method: &str, doc: &str, extra: &str) -> void raises Error:
-    let args = doc + "},\"position\":{\"line\":0,\"character\":17}" + extra + "}"
+def request(fd: int, id: int, method: &str, doc: &str, column: int, extra: &str) -> void raises Error:
+    let args = doc + "},\"position\":{\"line\":0,\"character\":" + f"{column}" + "}" + extra + "}"
     send(fd, &("\"id\":" + f"{id}" + ",\"method\":\"textDocument/" + method + "\",\"params\":" + args))?
 
 def response(fd: int, id: int) -> str raises Error:
@@ -48,8 +48,8 @@ def main() -> int:
     mkdir("project one", 493)
     mkdir("project one/sub", 493)
     mkdir("project one/build", 493)
-    let module = "def value() -> int: return 1\n"
-    let client = "from leaf import value\ndef use() -> int: return value()\n"
+    let module = "def value() -> int: return 1\ndef extra() -> int: return 2\n"
+    let client = "from leaf import value, extra\ndef use() -> int: return value() + extra()\n"
     write_file("project one/leaf.cf", &module)
     write_file("project one/app.cf", "# overridden\n")
     write_file("project one/sub/使用.cf", &client)
@@ -64,12 +64,12 @@ def main() -> int:
     let context = ",\"context\":{\"includeDeclaration\":true}"
     send(fd, &("\"id\":1,\"method\":\"initialize\",\"params\":{\"workspaceFolders\":[{\"uri\":" + json_quote(&root) + "}]}"))
     send(fd, &("\"method\":\"textDocument/didOpen\",\"params\":" + doc + ",\"version\":1,\"text\":" + json_quote(&client) + "}}"))
-    request(fd, 2, "references", &doc, &context)
-    request(fd, 3, "prepareRename", &doc, "")
+    request(fd, 2, "references", &doc, 17, &context)
+    request(fd, 3, "prepareRename", &doc, 17, "")
     send(fd, &("\"method\":\"textDocument/didOpen\",\"params\":" + other + ",\"version\":1,\"text\":\"# overlay\"}}"))
-    request(fd, 4, "references", &doc, &context)
+    request(fd, 4, "references", &doc, 17, &context)
     send(fd, &("\"method\":\"textDocument/didClose\",\"params\":" + other + "}}"))
-    request(fd, 5, "rename", &doc, ",\"newName\":\"fresh\"")
+    request(fd, 5, "rename", &doc, 17, ",\"newName\":\"fresh\"")
     # Queue changes behind a running request. They must take effect in
     # wire order, even when cancellation polling reads the frames early.
     let change = "\"method\":\"workspace/didChangeWorkspaceFolders\",\"params\":{\"event\":"
@@ -78,11 +78,20 @@ def main() -> int:
         key = path_uri(&("/z:" + path + "/."))
     let folder = "[{\"uri\":" + json_quote(&key) + ",\"name\":\"project\"}]"
     send(fd, &(change + "{\"removed\":" + folder + ",\"added\":[]}}"))
-    request(fd, 6, "references", &doc, &context)
-    request(fd, 7, "rename", &doc, ",\"newName\":\"fresh\"")
+    request(fd, 6, "references", &doc, 17, &context)
+    request(fd, 7, "rename", &doc, 17, ",\"newName\":\"fresh\"")
     send(fd, &(change + "{\"removed\":[],\"added\":" + folder + "}}"))
-    request(fd, 8, "rename", &doc, ",\"newName\":\"fresh\"")
-    send(fd, "\"id\":9,\"method\":\"shutdown\",\"params\":{}")
+    request(fd, 8, "rename", &doc, 17, ",\"newName\":\"fresh\"")
+    # Alternate two declarations in the same file, then reopen the nested
+    # importer at version 1 with a single reference instead of none.
+    request(fd, 9, "references", &doc, 17, &context)
+    request(fd, 10, "references", &doc, 24, &context)
+    request(fd, 11, "references", &doc, 17, &context)
+    send(fd, &("\"method\":\"textDocument/didOpen\",\"params\":" + other + ",\"version\":1,\"text\":\"from leaf import value\\n\"}}"))
+    request(fd, 12, "references", &doc, 17, &context)
+    send(fd, &("\"method\":\"textDocument/didClose\",\"params\":" + other + "}}"))
+    request(fd, 13, "references", &doc, 17, &context)
+    send(fd, "\"id\":14,\"method\":\"shutdown\",\"params\":{}")
     send(fd, "\"method\":\"exit\"")
     requests.close()
     require(system(command + " -I 'project one' < requests > replies") == 0, "server failed")
@@ -105,6 +114,14 @@ def main() -> int:
     require(contains(&response(r, 7), "\"result\":null"), "removed declaration still editable")
     let restored = response(r, 8)
     require(json_field_object(&json_field_object(&restored, "result"), "changes") == changes, &restored)
-    response(r, 9)
+    let first = json_field_array(&all, "result")
+    require(json_field_array(&response(r, 9), "result") == first, "cold value")
+    let second = json_field_array(&response(r, 10), "result")
+    require(json_array(&second, -1).count == 5 and contains(&second, "\"character\":24") and not contains(&second, "\"character\":17"), &second)
+    require(json_field_array(&response(r, 11), "result") == first, "value after extra")
+    let reopened = json_field_array(&response(r, 12), "result")
+    require(json_array(&reopened, -1).count == 4 and contains(&reopened, &peer), &reopened)
+    require(json_field_array(&response(r, 13), "result") == first, "disk after second close")
+    response(r, 14)
     require(read_file("project one/leaf.cf") == module, "server wrote disk source")
     return 0

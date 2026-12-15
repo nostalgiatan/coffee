@@ -16,9 +16,10 @@ class EntryPin:
     addr: int
     mode: int
     generation: int
+    providers: buf<int>
 
 def entry_pin() -> EntryPin:
-    return EntryPin(addr=0, mode=0, generation=0)
+    return EntryPin(addr=0, mode=0, generation=0, providers=new_buf(int, 0))
 
 # For a one-shot load, only accept a new export of that exact module.
 def find_entry(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int, pin: &mut EntryPin) -> bool:
@@ -79,6 +80,10 @@ def pin_entry(h: int, name: object, args: object, argc: int, ret: int, out: obje
         return entry_mismatch(argc, int(out) == 0, err, errn)
     if pure and pin.mode != int(AccessMode.Pure):
         return isolated_failure(JitCall.Entry, err, errn, "map requires a pure integer entry without callbacks")
+    if pin.mode == int(AccessMode.Linked):
+        let root = ctxs[slot][0].index_of(pin.generation)
+        if not ctxs[slot][0].pin_providers(root, pin):
+            pin.mode = int(AccessMode.Exclusive)
     if pin.mode != int(AccessMode.Exclusive):
         ctxs[slot][0].readers += 1
     elif ctxs[slot][0].readers > 0 or ctxs[slot][0].publishing:
@@ -116,10 +121,17 @@ def unpin_entry(slot: int, pin: &EntryPin) -> void:
             return
         # The table can grow or compact across a callback. A slot index or
         # a reference into the table would not identify this generation.
-        let id = ctxs[slot][0].index_of(pin.generation)
-        ctxs[slot][0].mods[id][0].pins -= 1
-        if ctxs[slot][0].mods[id][0].pins == 0 and ctxs[slot][0].mods[id][0].state == ModuleState.Draining:
-            ctxs[slot][0].remove(id)
+        if pin.mode == int(AccessMode.Linked):
+            let id = ctxs[slot][0].index_of(pin.generation)
+            ctxs[slot][0].mods[id][0].linked_readers -= 1
+            let m = &ctxs[slot][0].mods[id][0]
+            # A pure entry can still pin a retired importer. Restore its
+            # slots too before releasing the original providers.
+            if m.linked_readers == 0:
+                m.refresh_slots()
+        ctxs[slot][0].drop_pin(pin.generation)
+        for i in 0..len(pin.providers):
+            ctxs[slot][0].drop_pin(pin.providers[i])
 
 c def cfjit_call_i64v(h: int, name: object, args: object, argc: int, out: object, err: object, errn: int) -> int:
     return invoke_trusted(h, name, args, argc, int(Rp.I64), out, err, errn)

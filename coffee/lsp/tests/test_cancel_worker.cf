@@ -76,10 +76,12 @@ def main() -> int:
             return 20
 
     # Neither a cancelled worker nor cancellation just before publication
-    # can displace the previous completed reference search.
+    # can displace or promote a previously completed search.
     workspace.documents[0] = Document(uri="file:///worker.cf", path=clone path, text=clone text, version=3, imports=StrMap.new())
     workspace.count = 1
-    reference_index.target = "previous"
+    publish_references("refs first 0 1\n/reader.cf\toriginal\n")
+    publish_references("refs second 1 0\n/reader.cf\tother\n")
+    let retained = reference_index.bytes
     for phase in 0..2:
         inbox.begin("2")
         wire_write_fd(out, &body)
@@ -87,12 +89,14 @@ def main() -> int:
             if phase == 0:
                 let unexpected = reference_query(&args, &path, LspQuery.References, 4, "")
             else:
-                publish_references("refs replacement 1 0\n/reader.cf\trow\n")
+                publish_references("refs first 0 1\n/reader.cf\treplacement\n")
             return 21
         except Error as err:
             if err.code != -32800 or waitpid(-1, buf_ptr(status), 1) >= 0 or inbox.next() != body:
                 return 22
-        if reference_index.target != "previous" or reference_index.files.size != 0 or workspace.documents[0].version != 3:
+        if reference_index.position("first") != 0 or reference_index.position("second") != 1 or reference_index.bytes != retained:
+            return 24
+        if reference_index.slots[reference_index.order[0]].files.get("/reader.cf") != "original" or reference_index.hits != 1 or workspace.documents[0].version != 3:
             return 23
     workspace.count = 0
 

@@ -1,4 +1,4 @@
-# One completed search, keyed by declaration and build. Only unopened
+# Completed searches share one serialized byte budget. Only unopened
 # importers participate. The entry and declaration are always resolved live.
 from args import Args
 from std.maps import StrMap
@@ -6,14 +6,56 @@ from std.strings import StringBuilder, find, split, split_lines, starts_with, st
 from workspace_index import index_path_ok
 from cancel import check_cancelled
 
-class ReferenceIndex:
+class ReferenceTarget:
     target: str
     files: StrMap
+    bytes: int
+
+class ReferenceIndex:
+    slots: buf<ReferenceTarget>
+    order: buf<int>
+    count: int
+    bytes: int
     hits: int
     scans: int
 
     def new() -> ReferenceIndex:
-        return ReferenceIndex(target="", files=StrMap.new(), hits=0, scans=0)
+        let order = new_buf(int, 32)
+        for i in 0..len(order):
+            order[i] = i
+        return ReferenceIndex(slots=new_buf(ReferenceTarget, len(order)), order=order, count=0, bytes=0, hits=0, scans=0)
+
+    # Oldest first, then free slots. Move only indices, never importer maps.
+    def position(self, target: &str) -> int:
+        for i in 0..self.count:
+            if self.slots[self.order[i]].target == *target:
+                return i
+        return -1
+
+    def discard(mut self, pos: int) -> void:
+        let slot = self.order[pos]
+        self.bytes -= self.slots[slot].bytes
+        self.slots[slot] = ReferenceTarget(target="", files=StrMap.new(), bytes=0)
+        self.count -= 1
+        for i in pos..self.count:
+            self.order[i] = self.order[i + 1]
+        self.order[self.count] = slot
+
+    # Replacing a target also drops deleted, newly opened or uncacheable
+    # importers. A report without reusable rows needs no slot.
+    def publish(mut self, take next: ReferenceTarget, hits: int, scans: int) -> void:
+        self.hits = hits
+        self.scans = scans
+        let pos = self.position(&next.target)
+        if pos >= 0:
+            self.discard(pos)
+        if next.files.size == 0:
+            return
+        while self.count == len(self.slots) or self.bytes + next.bytes > slot_limit:
+            self.discard(0)
+        self.bytes += next.bytes
+        self.slots[self.order[self.count]] = take next
+        self.count += 1
 
 let reference_index = ReferenceIndex.new()
 
@@ -25,12 +67,11 @@ def publish_references(report: &str) -> void raises Error:
         return
     let lines = split_lines(report)
     let header = split(&lines.items[0], " ")
-    if header.len != 4:
+    if header.len != 4 or len(header.items[1]) == 0:
         return
-    let next = ReferenceIndex.new()
-    next.target = header.get(1)
-    next.hits = decimal_at(&header.items[2], 0)
-    next.scans = decimal_at(&header.items[3], 0)
+    let next = ReferenceTarget(target=header.get(1), files=StrMap.new(), bytes=len(report))
+    let hits = decimal_at(&header.items[2], 0)
+    let scans = decimal_at(&header.items[3], 0)
     for i in 1..lines.len:
         let row = &lines.items[i]
         let at = find(row, "\t")
@@ -38,7 +79,7 @@ def publish_references(report: &str) -> void raises Error:
             return
         next.files.put(&str_slice(row, 0, at), &str_slice(row, at + 1, len(*row)))
     check_cancelled()?
-    reference_index = take next
+    reference_index.publish(take next, hits, scans)
 
 # The driver calls a plain function for each dependency, including failed
 # probes. Capture precisely the bytes it consumed, never a later disk read.
@@ -56,6 +97,7 @@ def observe_reference(path: &str, data: &Txt) -> void:
 
 class ReferenceBatch:
     target: str
+    slot: int
     budget: int
     rows: StringBuilder
     stamps: StrMap
@@ -64,14 +106,18 @@ class ReferenceBatch:
 
     def new(args: &Args, owner: &str, name: &str, line: int, enabled: bool) -> ReferenceBatch:
         let key = ""
+        let slot = -1
         if enabled:
             key = analysis_context(args, owner)
             if len(key) > 0:
                 key = key + f"/{line}/" + source_digest(name)
+                let pos = reference_index.position(&key)
+                if pos >= 0:
+                    slot = reference_index.order[pos]
         # Reserve space for the header even if the last row just fits.
         # Each counter is bounded by the 1,024-file workspace limit.
         let budget = slot_limit - len(key) - 16
-        return ReferenceBatch(target=key, budget=budget, rows=StringBuilder.new(), stamps=StrMap.new(), hits=0, scans=0)
+        return ReferenceBatch(target=key, slot=slot, budget=budget, rows=StringBuilder.new(), stamps=StrMap.new(), hits=0, scans=0)
 
     # Hash shared dependencies once per fresh disk snapshot. Overlay and
     # external paths use the same reader as the document analysis cache.
@@ -85,8 +131,11 @@ class ReferenceBatch:
             self.stamps.put(&path, &source_digest(&disk_index.sources.get(&path)))
         return self.stamps.get(&path) == str_slice(row, 0, 32)
 
+    def cached(self, path: &str) -> bool:
+        return self.slot >= 0 and reference_index.slots[self.slot].files.contains(path)
+
     def reuse(mut self, path: &str, stamp: &str, out: &mut StringBuilder) -> bool:
-        let row = reference_index.files.get(path)
+        let row = reference_index.slots[self.slot].files.get(path)
         let parts = split(&row, "\t")
         if parts.len < 2 or parts.items[0] != *stamp:
             return False

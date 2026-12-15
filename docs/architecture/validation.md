@@ -8,6 +8,55 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Entry functions, mixed fields and lifetimes · 2026-12-15
+
+Linux x86-64 fixed points and source-free comparisons passed. The
+[toolchain measurements](performance-paths.md#entry-functions) use a
+frozen input. The following digests identify builds of the new sources.
+
+| Check | SHA-256 |
+| --- | --- |
+| Two whole generations, refreshed x86-64 seed and whole build from split compiler | `75e11b0782e83e7f443e69dcb60f1e0a25ef9aea214a576f372f1ca864393e07` |
+| Two modular generations and relocated link | `e06eed0277418584dc2d150481dcdd330d303e7214e782a6395b278c66d036a5` |
+| Five split functions, original and source-free link | `d6705aca717e5ee887a2ae9260180f874dbb8712767f29ac21fec889cc13390b` |
+
+All 149 default libraries, manifests and 2,642 non-runtime symbol rows
+agreed. All eight package layers stayed acyclic across the four graphs.
+Repeated stage-zero builds reused 148 ordinary units or 153 split units.
+The [split test](../../coffee/driver/tests/test_function_units.cf)
+also passed after adding damaged-library and interpolation checks.
+
+- Tea ran 377 test files with zero failures. Counts by package were
+  driver 78, IR 120, parser 19, ownership 12, linker 30, JIT 17,
+  Tea 28, LSP 15 and standard library 58.
+- Differential testing ran 64 cases, 128 native executions and eight
+  diagnostics. The [optimizer matrix](../../coffee/driver/tools/check-optimizer.sh)
+  tested both signed and unsigned clients at two optimization levels on
+  x86-64 and under AArch64 and RV64 QEMU. Six cross configurations passed
+  191 cases each. Two compiler generations also matched at each of
+  `--strength=5` and `--strength=7`. Both resulting compilers built and
+  ran the joint pipeline and ownership fixtures on all three targets.
+  The two guest compilers relinked source-free distributions,
+  edited strings and restored their original output.
+- The [host module fixture](../../coffee/driver/tools/host-module-checks.sh)
+  rebuilt one split definition and reused two for PE and Mach-O on both
+  x86-64 and ARM64. Fresh links from those distributions matched the
+  producer images. The callback fixture generated both Mach-O images.
+- Wine x86-64 ran the unsigned client (exit 42). A directory could replace
+  a file when the Windows adapter always requested replacement. Restricting
+  that flag to files fixed exit 7. Two successive runs of the Unicode
+  [rename test](../../library/std/tests/test_rename_path.cf) passed.
+  Linux x86-64 and the two Linux QEMU targets passed as well.
+- [Managed JIT leases](../../coffee/jit/tests/leases/host.cf) ran against
+  both static and shared Linux libraries. Tests covered retired importers,
+  overlapping calls, replacement and fallback to exclusive execution.
+  [Async resources](../../library/std/tests/test_async_group_resources.cf)
+  covered success, error and cancellation. LSP alternating targets reused
+  three unchanged importers on the third search. Tea packed, unpacked and
+  verified a Linux deployment and executed the restored application.
+- Coverage here stops at cross-building Windows ARM64, macOS and FreeBSD.
+  The CI workflow includes native checks. No remote result is implied.
+
 ## Modular stage zero and optimizer handoffs · 2026-12-15
 
 The [normal build](../../coffee/driver/tools/build-from-seed.sh) now runs

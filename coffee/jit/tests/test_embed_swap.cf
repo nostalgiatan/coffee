@@ -44,6 +44,16 @@ def main() -> int:
         return 6
     if system(f"{owner} -Llib -lcfjit -o owner_dyn && LD_LIBRARY_PATH=lib timeout 30 ./owner_dyn {inputs}") != 0:
         return 7
+    # A Coffee host parks overlapping cross-module calls at real barriers.
+    let leases = "../../../tests/leases"
+    if not emit(leases, "leased") or not emit(leases, "pure") or not emit(leases, "stateful"):
+        return 10
+    if system(f"coffee2 -j 1 --verify {leases}/host.cf -I {leases} -I lib --emit-obj -o leases.o") != 0:
+        return 11
+    if system("cc -pthread leases.o lib/libcfjit.a -o leases && timeout 30 ./leases") != 0:
+        return 12
+    if system("cc -pthread leases.o -Llib -lcfjit -o leases_dyn && LD_LIBRARY_PATH=lib timeout 30 ./leases_dyn") != 0:
+        return 13
     # The standalone object has no registry mutex and must refuse an owner.
     let probe = txt_of("from cfjit import cfjit_owner_new of c\n\ndef main() -> int:\n    if cfjit_owner_new() != 0:\n        return 1\n    return 0\n")
     if not write_complete(&txt_of("standalone.cf"), &probe):

@@ -83,7 +83,15 @@ tables until the bundle records their selection.
 tea deploy target/build/client --write-manifest client.manifest
 tea deploy target/build/client --to ../release --with-manifest --manifest client.manifest
 tea deploy --verify ../release --manifest client.manifest
+tea deploy --pack ../release --to client.cfd --manifest client.manifest
+tea deploy --unpack client.cfd --to ../installed --manifest client.manifest
 ```
+
+The [Linux deployment archive](../../coffee/tea/README.md#transfer-a-deployment-as-one-file)
+carries the executable, its direct shared providers and the inventory.
+Unpacking checks the archive and stages the complete directory before
+publication. Keep the external manifest separate from the archive. The
+destination machine must support the executable's target and loader.
 
 `--with-manifest` adds `coffee.deploy` to the same directory publication.
 `tea deploy --verify DIR` checks that directory offline, including the single
