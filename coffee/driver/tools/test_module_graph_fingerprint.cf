@@ -1,0 +1,110 @@
+# Run beside module-graph. Reconstruct a small contract independently
+# from its published fields, without calling the tool's sorter or collector.
+from files import *
+from flat import *
+from cstr import *
+from libc import system, chdir, getpid, mkdir of c
+
+def inspect(flags: &str, tag: &str, selector: &str, cid: int) -> Txt:
+    if system(f"../module-graph {flags} {selector} > {tag}.plan") != 0:
+        return new_txt()
+    let out = read_file(&txt_of(&f"{tag}.plan"))
+    let prefix = f"\nfingerprint\t1\t{cid}\t"
+    let pos = find_in(&out, 0, out.n, &prefix)
+    let start = pos + len(prefix)
+    if pos < 0 or find_in(&out, start, out.n, "\nfingerprint\t") >= 0 or find_in(&out, start, out.n, &f"\ncontract\t1\t{cid}\t") != start + 32:
+        return new_txt()
+    let digest = slice(&out, start, start + 32)
+    for i in 0..32:
+        let c = digest.b[i]
+        if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102)):
+            return new_txt()
+    say(f"{tag} {txt_str(&digest)}\n")
+    return digest
+
+def rebuild(flags: &str, tag: &str, src: &str, api: &str) -> Txt:
+    write_file(&txt_of("entry.cf"), &txt_of(src))
+    write_file(&txt_of("api.cf"), &txt_of(api))
+    if system(f"coffee2 entry.cf -O0 --static --verify -j 1 --incremental cache -o app > {tag}.log 2>&1") != 0:
+        return new_txt()
+    return inspect(flags, tag, "--contract-owner app", 3)
+
+def replay(base: &Txt) -> bool:
+    let plan = read_file(&txt_of("base.plan"))
+    let pos = find_in(&plan, 0, plan.n, "\tkey\tanswer\tfn\t")
+    if pos < 0 or not has_line(&plan, &txt_of("contract\t1\t3\t2\t1\t1")):
+        return False
+    let at = find_in(&plan, pos, plan.n, "\tdirect\t")
+    if at < pos + 32:
+        return False
+    let digest = slice(&plan, at - 32, at)
+    let h = new_hash()
+    h.add_txt(&txt_of("coffee-component-inputs-v1"))
+    h.add_txt(&txt_of("import\tapp\tentry.cf\tapi\t./api.cf\t*\t*"))
+    h.add_txt(&txt_of("import\tapp\tentry.cf\taux\t./aux.cf\t*\t*"))
+    h.add_txt(&txt_of(&f"key\tapp\tentry.cf\tapi\t./api.cf\tanswer\tfn\t1\t{txt_str(&digest)}"))
+    h.add_txt(&txt_of("member\tapp\tentry.cf"))
+    h.add_txt(&txt_of("object\tapp\tentry.cf\tapi\t./api.cf\tanswer\tcode"))
+    return base.same(&h.hex())
+
+def main() -> int:
+    let dir = f"graph-fingerprint-{getpid()}"
+    let suffix = 0
+    while access(dir, 0) == 0:
+        suffix += 1
+        dir = f"graph-fingerprint-{getpid()}-{suffix}"
+    if mkdir(dir, 493) != 0 or chdir(dir) != 0:
+        return 1
+    let flags = "entry.cf --incremental cache --owners --build-plan --owner app=. --owner api=api.cf --owner aux=aux.cf"
+    let imports = "from api import *\nfrom aux import *\n"
+    let body = "def local() -> int: return 4\ndef main() -> int: return answer() + local()\n"
+    let src = f"{imports}{body}"
+    let api = "def answer() -> int: return 7\n"
+    write_file(&txt_of("aux.cf"), &txt_of("def other() -> int: return 9\n"))
+    let base = rebuild(&flags, "base", &src, &api)
+    if base.n != 32 or not replay(&base):
+        return 2
+    if not base.same(&inspect(&flags, "repeat", "--contract-component 3 --changed-owner aux --explain-cycles", 3)):
+        return 3
+    let empty = inspect(&flags, "empty", "--contract-owner api", 1)
+    let h = new_hash()
+    h.add_txt(&txt_of("coffee-component-inputs-v1"))
+    h.add_txt(&txt_of("member\tapi\t./api.cf"))
+    if not empty.same(&h.hex()):
+        return 4
+    if not base.same(&rebuild(&flags, "internal", &f"{imports}def local() -> int:\n    return 45 + 1\ndef main() -> int: return answer() + local()\n", &api)):
+        return 5
+    if not base.same(&rebuild(&flags, "reorder", &f"from aux import *\nfrom api import *\n{body}", &api)):
+        return 6
+    if not base.same(&rebuild(&flags, "sites", &f"{imports}def main() -> int: return answer() + answer()\n", &api)):
+        return 7
+    let external = rebuild(&flags, "interface", &src, "def answer() -> int: return 8\n")
+    if external.n != 32 or base.same(&external):
+        return 8
+    # Only the unused import changes. Same file, same counts and same symbol.
+    let alias = rebuild(&flags, "alias", &f"from api import *\nimport aux as remote\n{body}", &api)
+    if alias.n != 32 or base.same(&alias):
+        return 9
+    let edges = rebuild(&flags, "edges", &f"{imports}def main() -> int: return other()\n", &api)
+    if edges.n != 32 or base.same(&edges):
+        return 10
+    if not base.same(&rebuild(&flags, "restore", &src, &api)):
+        return 11
+    if not base.same(&rebuild(&flags, "unseen", &src, &f"def hidden() -> int: return 17\n{api}")):
+        return 12
+    let signature = rebuild(&flags, "signature", &f"{imports}def main() -> int: return answer(1)\n", "def answer(value: int) -> int: return 7\n")
+    if signature.n != 32 or base.same(&signature):
+        return 13
+    if system(f"../module-graph {flags} > plain") != 0:
+        return 14
+    let plain = read_file(&txt_of("plain"))
+    if find_in(&plain, 0, plain.n, "fingerprint\t") >= 0:
+        return 15
+    write_file(&txt_of("api.cf"), &txt_of(&api))
+    if system(f"../module-graph {flags} --contract-owner app > stale") != 256:
+        return 16
+    let stale = read_file(&txt_of("stale"))
+    if find_in(&stale, 0, stale.n, "fingerprint\t") >= 0:
+        return 17
+    say("PASS component fingerprint: replay, selection, empty, body, order, sites, interface, binding, edges, restore, unseen, signature, plain, stale\n")
+    return 0

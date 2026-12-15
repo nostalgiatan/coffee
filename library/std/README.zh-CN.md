@@ -296,6 +296,7 @@ def write_parts(path: str, first: &str, second: &str) -> void raises Error:
         writer.close()?
 ```
 
+- [`std.fs.create_dir_all(&path)`](create-dir.md) 逐级创建缺失的目录，目标已是目录时也返回 `True`。不调用外部程序。
 - [`std.fs.create_dir(&path)`](create-dir.md) 在 Linux、Windows、macOS 和 FreeBSD 直接创建一级目录。仅本次成功创建才返回 `True`，父目录须存在。
 - [`std.fs.remove_dir(&path)`](create-dir.md) 在上述四个平台仅删除空目录，不递归处理子项。
 - [`std.fs.rename_path(&source, &destination)`](rename-path.md) 重命名文件或目录，可以替换已有文件。

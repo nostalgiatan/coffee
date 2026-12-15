@@ -6,7 +6,7 @@
 
 ## 资源替换与借用来源
 
-[连续克隆嵌套字段](../../coffee/own/tests/test_clone_chain.cf)时保留各字段指向的原借用来源。后续修改源对象不会改变已有副本中的借用。无法证明父来源时保留冲突诊断。[协程恢复后重新赋值](../../library/std/tests/test_async_reassign.cf)要求同一语句块、相同且未被遮蔽的构造器或工厂以及前后两次直接等待。旧值在赋值后释放，新值在下一次等待时转入帧，取消路径只析构仍然拥有的值。
+[连续克隆嵌套字段](../../coffee/own/tests/test_clone_chain.cf)时保留各字段指向的原借用来源。后续修改源对象不会改变已有副本中的借用。[嵌套字面量和成员赋值](../../coffee/own/tests/test_clone_store.cf)只沿克隆路径剩余的字段后缀传播，无法证明父来源时保留冲突诊断。[协程恢复后重新赋值](../../library/std/tests/test_async_reassign.cf)要求同一语句块、返回同一类且未被遮蔽的直接构造器或工厂以及前后两次直接等待。也支持无挂起点、带最终 `else` 的[完整分支](../../library/std/tests/test_async_owner_choice.cf)。旧值在赋值后释放，新值在下一次等待时转入帧，取消路径只析构仍然拥有的值。
 
 ## 跨库和跨挂起点的清理
 

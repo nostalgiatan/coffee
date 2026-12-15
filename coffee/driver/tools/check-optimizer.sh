@@ -17,9 +17,9 @@ for opt in 0 1; do
    for a in x86_64 aarch64 riscv64; do
       runner=()
       case $a in
-         x86_64) extra=(x86_cmp_dword_run x86_cmp_narrow_run x86_mem_cmp_run x86_and_test_run x86_branch_flags_run x86_narrow_regs_run);;
-         aarch64) runner=(qemu-aarch64); extra=(a64_narrow_run a64_bool_branch_run a64_shift_run a64_zero_store_run a64_divrem_run a64_aggregate_base_run);;
-         riscv64) runner=(qemu-riscv64); extra=(rv_zero rv_cmp_imm rv_signed_boundary rv_load_width rv_const_width rv_frame_addr);;
+         x86_64) extra=(x86_cmp_dword_run x86_cmp_narrow_run x86_mem_cmp_run x86_and_test_run x86_branch_flags_run x86_narrow_regs_run x86_scalar_store_run);;
+         aarch64) runner=(qemu-aarch64); extra=(a64_narrow_run a64_bool_branch_run a64_shift_run a64_zero_store_run a64_divrem_run a64_aggregate_base_run a64_mask_run);;
+         riscv64) runner=(qemu-riscv64); extra=(rv_zero rv_cmp_imm rv_signed_boundary rv_load_width rv_const_width rv_frame_addr rv_const_bin);;
       esac
       for kind in signed unsigned release frame; do
          "${c[@]}" "$src/client/${kind}_client.cf" -I "$d/${kind}_fields.cflib" -I library --static --target="$a-linux" -o "$d/$kind-$a"
@@ -27,7 +27,7 @@ for opt in 0 1; do
       done
       "${c[@]}" "$src/client/frame_alias_client.cf" -I "$d/frame_fields.cflib" -I library --static --target="$a-linux" -o "$d/alias-$a"
       rc=0; "${runner[@]}" "$d/alias-$a" || rc=$?; test "$rc" = 42
-      for test in joint_pipeline combined_ownership drop_pipeline call_cleanup_pipeline borrow_pipeline snapshot_pipeline opt_cse_width_run "${extra[@]}"; do
+      for test in joint_pipeline combined_ownership drop_pipeline call_cleanup_pipeline borrow_pipeline component_pipeline snapshot_pipeline opt_cse_width_run "${extra[@]}"; do
          "${c[@]}" coffee/ir/tests/test_$test.cf --target="$a-linux" -o "$d/$test-$a"
          "${runner[@]}" "$d/$test-$a"
       done

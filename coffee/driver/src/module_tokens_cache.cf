@@ -134,8 +134,6 @@ def lex_spans(fl: &Flat, tk: &mut Tokens) -> int:
     let path = cache_path(&fl.modules.dir, &txt_of("tokens-"), "")
     # Projected imports have different spans. Keep the full lexer rows
     # warm when edits alternate between the entry and a dependency.
-    if fl.view.active:
-        path.put("view-")
     let prefix = path.n
     for s in 0..fl.nseg:
         let lo = fl.seg_byte[s]
@@ -158,6 +156,8 @@ def lex_spans(fl: &Flat, tk: &mut Tokens) -> int:
         let hit = False
         if cache:
             path.n = prefix
+            if fl.view.active and fl.view.live[fl.seg_unit[s]] == 0:
+                path.put("view-")
             path.put_int(s)
             key = span_key(fl, s, lo, hi)
             # Match the initial token table estimate, plus record framing.

@@ -1,0 +1,55 @@
+# New bodies may reuse a sealed caller only if their loan summaries agree.
+from test_api_frontier import require, put
+from files import *
+from cstr import *
+from libc import system, mkdir, chdir, rename, getpid of c
+
+def check(options: &str, expected: int) -> void:
+    let cmd = f"coffee2 {options} entry.cf --modules parts --function-units --static -j 1 --verify -o app"
+    let rc = system(cmd + " >log 2>&1")
+    let log = read_file(&txt_of("log"))
+    if expected < 0:
+        require(rc == 256 or rc == 512, f"expected rejection {cmd} got {rc}")
+    else:
+        require(rc == 0 and system("./app") == expected * 256, f"{cmd}\n{txt_str(&log)}")
+
+def main() -> int:
+    let dir = f"loans-{getpid()}"
+    require(mkdir(dir, 448) == 0 and chdir(dir) == 0, "fixture")
+    let pad = "    let z = 0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0\n"
+    let main_src = "from outer import relay\ndef expose(a: &int) -> &int:\n" + pad + "    return relay(a, &z)\ndef main() -> int:\n    let n = "
+    let end = "\n    return *expose(&n)\n"
+    let inner = "from source import select\ndef forward(a: &int, b: &int) -> &int:\n" + pad + "    return select("
+    let outer = "from inner import forward\ndef relay(a: &int, b: &int) -> &int:\n" + pad + "    return forward("
+    put("entry.cf", main_src + "42" + end)
+    put("outer.cf", outer + "a, b)\n")
+    put("inner.cf", inner + "a, b)\n")
+    put("source.cf", "def select(a: &int, b: &int) -> &int:\n" + pad + "    return a\n")
+    check("", 42)
+    put("entry.cf", main_src + "41" + end)
+    check("--frozen-imports", 41)
+    put("entry.cf", main_src + "42" + end)
+    check("--frozen-imports", 42)
+    let index = read_file(&txt_of("parts/bindings.view"))
+    require(index.n > 32, "missing entry bindings")
+    check("--edit-module inner.cf", -1)
+    check("--frozen-imports --edit-module ''", -1)
+    require(rename("entry.cf", "saved") == 0 and rename("outer.cf", "off") == 0 and rename("source.cf", "hidden") == 0, "offline")
+    let edit = "--edit-module ./inner.cf --frozen-imports"
+    put("inner.cf", inner + "a, a)\n")
+    check(edit, 42)
+    put("inner.cf", inner + "b, a)\n")
+    check(edit, -1)
+    check(edit, -1)
+    require(system("./app") == 42 * 256, "failed edit replaced the previous image")
+    put("inner.cf", inner + "a, a)\n")
+    check(edit, 42)
+    require(rename("inner.cf", "inner.off") == 0, "seal first component")
+    put("outer.cf", outer + "a, a)\n")
+    check("--frozen-imports --edit-module outer.cf", 42)
+    require(index.same(&read_file(&txt_of("parts/bindings.view"))), "provider evicted entry bindings")
+    require(read_file(&txt_of("parts/bindings.view.provider")).n > 32, "missing provider bindings")
+    require(rename("outer.cf", "outer.off") == 0, "seal second component")
+    put("entry.cf", main_src + "43" + end)
+    check("--frozen-imports", 43)
+    return 0

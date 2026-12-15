@@ -196,7 +196,7 @@ def mach_copy(out: &mut Txt, b: &Txt, lo: int, hi: int) -> void:
 
 # Walk records backwards, in code order. A relocation may not overlap a
 # preceding instruction or straddle a symbol boundary (subsections).
-def mach_code(b: &Txt, arm: bool, o: &Obj, a: &mut Asm, index: &buf<int>, starts: &buf<u8>, pool: int, ro: int, closed_unit: bool) -> bool:
+def mach_code(b: &Txt, arm: bool, o: &Obj, a: &mut Asm, index: &buf<int>, starts: &buf<u8>, pool: int, ro: int, closed_unit: bool, borrow_text: bool) -> bool:
     let code = rd32(b, 152)
     let undef = rd32(b, 32 + rd32(b, 36) + 24 + 48)
     let rel = rd32(b, 160)
@@ -245,7 +245,14 @@ def mach_code(b: &Txt, arm: bool, o: &Obj, a: &mut Asm, index: &buf<int>, starts
         for i in begin + 1..end:
             if starts[i] != 0:
                 return False
-        mach_copy(&mut a.c, b, code + next, code + at)
+        let first = a.nrl
+        if borrow_text:
+            # Reconstruct only the instruction under validation. Keep the
+            # x86 prefix, or both words of an ARM64 address pair.
+            a.c.clear()
+            mach_copy(&mut a.c, b, code + begin, code + at)
+        else:
+            mach_copy(&mut a.c, b, code + next, code + at)
         # Asm.reloc emits a zero field. Restore the original instructions
         # before checking them with the same predicates as the writer.
         if kind == 0x2d:
@@ -287,8 +294,16 @@ def mach_code(b: &Txt, arm: bool, o: &Obj, a: &mut Asm, index: &buf<int>, starts
             a64_set(a, a.c.n - 4, rd32(b, code + at + 4))
         if kind != 0x2d and not macho_literal(a, a.nrl - 1, arm, bias + size):
             return False
+        if borrow_text:
+            # Convert scratch offsets only after the shared opcode and
+            # relocation-pair predicates have checked the whole instruction.
+            for k in first..a.nrl:
+                a.rl_at[k] += begin
         next = end
-    mach_copy(&mut a.c, b, code + next, code + len(starts))
+    if borrow_text:
+        a.c.clear()
+    else:
+        mach_copy(&mut a.c, b, code + next, code + len(starts))
     return True
 
 def mach_add(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Col) -> bool:
@@ -323,6 +338,14 @@ def mach_add_ordered(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Co
 
 def mach_decode(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Col, closed_unit: bool,
                 order: &mut Col, payload: &mut MachPayload) -> bool:
+    return mach_decode_mode(b, arm, o, a, seen, closed_unit, order, payload, False)
+
+# A final link only needs validated relocation records. Its Asm.c is
+# scratch storage and the source object retains ownership of __text.
+def mach_decode_mode(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Col, closed_unit: bool,
+                     order: &mut Col, payload: &mut MachPayload, borrow_text: bool) -> bool:
+    if borrow_text and (a.c.n != 0 or a.nrl != 0 or o.ns != 0):
+        return False
     if not mach_layout(b, arm):
         return False
     let size = rd64(b, 144)
@@ -361,7 +384,7 @@ def mach_decode(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Col, cl
         payload.pool_at = rd32(b, 232)
         payload.pool_size = pool
     pad_to(&mut a.c, 16)
-    return mach_code(b, arm, o, a, &index, &starts, pool, ro, closed_unit)
+    return mach_code(b, arm, o, a, &index, &starts, pool, ro, closed_unit, borrow_text)
 
 def link_macho_files(paths: &Txt, arm: bool) -> Txt:
     if paths.n <= 0 or paths.n > len(paths.b) or paths.b[paths.n - 1] != 10:

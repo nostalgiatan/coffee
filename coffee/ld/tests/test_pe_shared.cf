@@ -1,0 +1,132 @@
+# Compile actual --pic COFF inputs and walk the DLL directories by RVA.
+from pe_shared import *
+from files import read_file, write_complete
+from libc import system of c
+
+def dll_file(e: &Txt, rva: int, size: int) -> int:
+    for i in 0..5:
+        let h = 392 + i * 40
+        let off = rva - rd32(e, h + 12)
+        let file = rd32(e, h + 20) + off
+        if ld_span(off, size, rd32(e, h + 8)) and ld_span(file, size, e.n):
+            return file
+    return -1
+
+def dll_string(e: &Txt, rva: int, name: &str) -> bool:
+    let pos = dll_file(e, rva, len(name) + 1)
+    return pos >= 0 and cstr_at(e, pos).is(name)
+
+def check_dll(e: &Txt, machine: int, imported: bool) -> int:
+    if e.n < 1024 or rd32(e, 128) != 0x4550 or rd16(e, 132) != machine or rd16(e, 134) != 5:
+        return 1
+    if rd16(e, 150) != 0x2022 or rd16(e, 152) != 0x20b or rd32(e, 168) != 0:
+        return 2
+    let n = 2
+    if imported:
+        n = 1
+    let exp_size = rd32(e, 268)
+    let exp = dll_file(e, rd32(e, 264), exp_size)
+    if exp < 0 or exp_size < 40 or not dll_string(e, rd32(e, exp + 12), &"probe.dll"):
+        return 3
+    if rd32(e, exp + 16) != 1 or rd32(e, exp + 20) != n or rd32(e, exp + 24) != n:
+        return 4
+    let addr = dll_file(e, rd32(e, exp + 28), 4 * n)
+    let names = dll_file(e, rd32(e, exp + 32), 4 * n)
+    let ord = dll_file(e, rd32(e, exp + 36), 2 * n)
+    if addr < 0 or names < 0 or ord < 0:
+        return 5
+    for i in 0..n:
+        let idx = rd16(e, ord + 2 * i)
+        if idx >= n:
+            return 6
+        let target = rd32(e, addr + 4 * idx)
+        if not ld_span(target - rd32(e, 404), 1, rd32(e, 400)):
+            return 7
+        let want = "alpha"
+        if imported:
+            want = "get_id"
+        elif i == 1:
+            want = "zebra"
+        if not dll_string(e, rd32(e, names + 4 * i), &want):
+            return 8
+    let fix = dll_file(e, rd32(e, 304), 12)
+    if fix < 0 or rd32(e, 308) < 12 or rd32(e, fix + 4) < 12:
+        return 9
+    if not imported:
+        if rd64(e, 272) != 0 or rd64(e, 360) != 0 or rd32(e, 480) < 8:
+            return 10
+        # Source order is zebra then alpha. Sorted names must still
+        # point at their original functions, with no private exports.
+        if rd32(e, addr) <= rd32(e, addr + 4) or rd16(e, ord) != 0 or rd16(e, ord + 2) != 1:
+            return 11
+        return 0
+    let desc = dll_file(e, rd32(e, 272), 40)
+    if desc < 0 or not dll_string(e, rd32(e, desc + 12), &"msvcrt.dll"):
+        return 12
+    let iat = dll_file(e, rd32(e, desc + 16), 16)
+    if iat < 0 or rd64(e, iat + 8) != 0 or not dll_string(e, rd64(e, iat) + 2, &"_getpid"):
+        return 13
+    return 0
+
+def dll_target(cpu: str, machine: int) -> int:
+    let cc = f"coffee2 --target={cpu}-windows --emit-obj --pic -O0 --verify -j 1"
+    if system(f"{cc} probe.cf -o {cpu}.obj") != 0 or system(f"{cc} imported.cf -o {cpu}-import.obj") != 0:
+        return 14
+    let obj = read_file(&txt_of(&f"{cpu}.obj"))
+    let name = txt_of("probe.dll")
+    let image = link_shared_pe(&obj, &name, 1)
+    let result = check_dll(&image, machine, False)
+    if result != 0:
+        return result
+    if not image.same(&link_shared_pe(&obj, &name, 1)) or not write_complete(&txt_of(&f"{cpu}-probe.dll"), &image):
+        return 15
+    let imp = read_file(&txt_of(&f"{cpu}-import.obj"))
+    let linked = link_shared_pe(&imp, &name, 1)
+    result = check_dll(&linked, machine, True)
+    if result != 0:
+        return result
+    let last = 20 + (rd16(&obj, 2) - 1) * 40
+    let d = rd32(&obj, last + 20)
+    if rd32(&obj, last + 16) != 28 or d + 28 > obj.n:
+        return 16
+    obj.b[last] = 0
+    if link_shared_pe(&obj, &name, 1).n != 0:
+        return 22
+    obj.b[last] = 46
+    # Replace the second directive's name with the first.
+    for i in 0..5:
+        obj.b[d + 22 + i] = obj.b[d + 8 + i]
+    if link_shared_pe(&obj, &name, 1).n != 0:
+        return 17
+    obj.b[d + 22] = 'Q'
+    if link_shared_pe(&obj, &name, 1).n != 0:
+        return 18
+    obj.b[d] = '!'
+    if link_shared_pe(&obj, &name, 1).n != 0:
+        return 19
+    if link_shared_pe(&imp, &txt_of("dir/probe.dll"), 1).n != 0 or link_shared_pe(&imp, &name, -1).n != 0:
+        return 20
+    # Preserve a structurally valid COFF object while removing the only
+    # supported import spelling from the reachable function.
+    let tab = rd32(&imp, 8)
+    let count = rd32(&imp, 12)
+    for i in 2..count:
+        let pos = tab + 18 * i
+        if pe_symbol(&imp, pos, tab + 18 * count).is("getpid"):
+            imp.b[pos] = 88
+            if link_shared_pe(&imp, &name, 1).n != 0:
+                return 23
+            return 0
+    return 24
+
+def main() -> int:
+    let src = txt_of("let counter: int = 0\ndef hidden(x: int) -> int: return x + 7\n")
+    src.put("c def zebra(x: int) -> int:\n    counter += x\n    return hidden(counter)\n")
+    src.put("c def alpha() -> int: return 42\n")
+    let imp = txt_of("from libc import getpid of c\nc def get_id() -> int: return int(getpid())\n")
+    if not write_complete(&txt_of("probe.cf"), &src) or not write_complete(&txt_of("imported.cf"), &imp):
+        return 21
+    let x = dll_target("x86_64", 0x8664)
+    let a = dll_target("aarch64", 0xaa64)
+    say(f"PE shared AMD64={x} ARM64={a}\n")
+    return x + a

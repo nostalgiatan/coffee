@@ -323,10 +323,10 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
             let t = f.blast[b]
             if t >= 0 and f.op[t] == int(Op.CondBr):
                 let c = f.follow(f.a[t])
-                # An SSA predicate defined here cannot also be tested
-                # by a strict dominator. A fresh unsigned bound can still
-                # follow from a signed bound on the same operand.
-                let upper = f.op[c] == int(Op.Cmp) and f.aux[c] == int(Pr.ULt)
+                # Only a nonlocal predicate can have an exact match above.
+                # For a fresh ULt, implies_ult needs a constant limit. Check
+                # the resolved limit once before walking the dominators.
+                let upper = f.op[c] == int(Op.Cmp) and f.aux[c] == int(Pr.ULt) and f.is_const(f.follow(f.b[c]))
                 if not f.is_const(c) and (f.blk[c] != b or upper):
                     let x = b
                     let known = -1

@@ -262,46 +262,68 @@ def gr_arith(g: &mut Gen, f: &Fun, i: int, op: int) -> void:
     rv_farith(&mut g.a, code, single, d, va, vb)
     gr_ffin(g, f, i, d)
 
+# MUL and address scaling both keep the low XLEN bits. The shift can
+# overwrite its input. rv_log2 only covers the address scales 1, 2, 4, 8.
+def gr_try_scale(g: &mut Gen, d: int, ra: int, k: int) -> bool:
+    if k > 1 and (k & (k - 1)) == 0:
+        let shift = 0
+        while k > 1:
+            k = k >> 1
+            shift = shift + 1
+        rv_shift_i(&mut g.a, 0, d, ra, shift)
+        return True
+    if (rv_ext & 1) != 0 and (k == 3 or k == 5 or k == 9):
+        rv_shadd(&mut g.a, rv_log2(k - 1), d, ra, ra)
+        return True
+    return False
+
+# The signed 12-bit immediate replaces exactly what gr_src would load,
+# including narrow constants such as the byte 1 in a boolean inversion.
+def gr_const_bin(g: &mut Gen, op: int, r: int, d: int, ra: int, k: int) -> bool:
+    if op == int(Op.Mul):
+        return gr_try_scale(g, d, ra, k)
+    if op == int(Op.Sub):
+        if k < -2047 or k > 2048:
+            return False
+        rv_addi(&mut g.a, d, ra, 0 - k)
+        return True
+    if op == int(Op.And) and r == int(Rp.I64) and (k == 65535 or k == 4294967295):
+        let width = 2
+        if k == 4294967295:
+            width = 4
+        rv_extend(&mut g.a, d, ra, width, False)
+        return True
+    if k < -2048 or k > 2047:
+        return False
+    if op == int(Op.Add):
+        rv_addi(&mut g.a, d, ra, k)
+    elif op == int(Op.And):
+        rv_opi(&mut g.a, 7, d, ra, k)
+    elif op == int(Op.Or):
+        rv_opi(&mut g.a, 6, d, ra, k)
+    else:
+        rv_opi(&mut g.a, 4, d, ra, k)
+    return True
+
 def gr_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) -> void:
     let op = f.op[i]
     let r = f.rep[i]
     if op == int(Op.Param) or op == int(Op.Slot) or op == int(Op.OwnMove) or op == int(Op.Const) or op == int(Op.StrLit) or op == int(Op.Undef):
         return
     if op == int(Op.Add) or op == int(Op.Sub) or op == int(Op.Mul) or op == int(Op.And) or op == int(Op.Or) or op == int(Op.Xor):
-        let ra = gr_src(g, f, f.a[i], tr_s0())
+        # Forwarding can expose a constant on the left after IR canonicalization.
+        let a = g_res(g, f, f.a[i])
+        let b = g_res(g, f, f.b[i])
+        if op != int(Op.Sub) and f.op[a] == int(Op.Const) and f.op[b] != int(Op.Const):
+            let tmp = a
+            a = b
+            b = tmp
+        let ra = gr_src(g, f, a, tr_s0())
         let d = gr_dst(g, i, tr_s0())
-        if (op == int(Op.Add) or op == int(Op.Sub)) and g_small_imm(g, f, f.b[i]):
-            let k = f.aux[g_res(g, f, f.b[i])]
-            if op == int(Op.Sub):
-                k = 0 - k
-            rv_addi(&mut g.a, d, ra, k)
+        if f.op[b] == int(Op.Const) and g.home[b] < 0 and g.xhome[b] < 0 and gr_const_bin(g, op, r, d, ra, f.aux[b]):
             gr_st(g, i, d)
             return
-        # A low-halfword or low-word mask is a zero extension. Keep a
-        # resident mask as a single AND, even on targets without Zba/Zbb.
-        if op == int(Op.And) and r == int(Rp.I64):
-            let mask = g_res(g, f, f.b[i])
-            if f.op[mask] == int(Op.Const) and g.home[mask] < 0:
-                let bits = f.aux[mask]
-                if bits == 65535 or bits == 4294967295:
-                    let width = 2
-                    if bits == 4294967295:
-                        width = 4
-                    rv_extend(&mut g.a, d, ra, width, False)
-                    gr_st(g, i, d)
-                    return
-        if (op == int(Op.And) or op == int(Op.Or) or op == int(Op.Xor)) and g_small_imm(g, f, f.b[i]):
-            let k = f.aux[g_res(g, f, f.b[i])]
-            if k >= 0 - 2048 and k < 2048:
-                let f3 = 7
-                if op == int(Op.Or):
-                    f3 = 6
-                elif op == int(Op.Xor):
-                    f3 = 4
-                rv_opi(&mut g.a, f3, d, ra, k)
-                gr_st(g, i, d)
-                return
-        let rb = gr_src(g, f, f.b[i], tr_s1())
+        let rb = gr_src(g, f, b, tr_s1())
         if op == int(Op.Add):
             rv_add(&mut g.a, d, ra, rb)
         elif op == int(Op.Sub):
@@ -464,8 +486,9 @@ def gr_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) 
                     rv_shift_i(&mut g.a, 0, tr_s2(), rb, rv_log2(sz))
                     rv_add(&mut g.a, d, ra, tr_s2())
             else:
-                rv_li(&mut g.a, tr_s2(), sz)
-                rv_mul(&mut g.a, tr_s2(), rb, tr_s2())
+                if not gr_try_scale(g, tr_s2(), rb, sz):
+                    rv_li(&mut g.a, tr_s2(), sz)
+                    rv_mul(&mut g.a, tr_s2(), rb, tr_s2())
                 rv_add(&mut g.a, d, ra, tr_s2())
         gr_st(g, i, d)
         return

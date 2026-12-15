@@ -201,18 +201,19 @@ class ImportPlan:
                     fl.count_error()
                     return False
             if changed:
-                # Keep every full segment until all probes match. A live
-                # provider edit only invalidates the shortened expansion.
-                if u > 0:
-                    fl.view.active = False
-                    if not fl.view.modular:
-                        fl.view.enabled = False
+                if fl.view.active:
+                    fl.view.live[u] = 1
                 if not same_import_header(&self.data, p, &src):
                     return False
                 self.changed += 1
                 # Never publish stale selection patches under a new digest.
                 if runs >= 2:
-                    self.refresh = False
+                    if fl.view.active:
+                        # Leave the old runs unreachable. Select this file
+                        # again on a live read until full discovery.
+                        wr32(&mut self.data, p + 12, 1)
+                    else:
+                        self.refresh = False
                 for k in 0..32:
                     self.data.b[at + 1 + k] = digest.b[k]
             if selected or u == 0:
@@ -239,7 +240,12 @@ class ImportPlan:
             elif i > pos + 33 and self.data.b[pos] == '+':
                 if u >= len(self.files):
                     return False
-                if u > 0 and fl.view.frozen:
+                if fl.view.edit.n > 0 and u > 0:
+                    let path = slice(&self.data, pos + 33, i)
+                    if selects_module(&fl.view.edit, &module_path(&path, &fl.cwd)):
+                        fl.view.live[u] = 1
+                        fl.view.selected += 1
+                if fl.view.frozen and fl.view.live[u] == 0:
                     self.paths.push(pos)
                     self.paths.push(i)
                 elif not self.source(fl, entry, name, u, pos, i):
@@ -305,7 +311,7 @@ class ImportPlan:
             fl.src_line = rd32(d, pos + 4)
             fl.enter(u)
             let stop = pos + 12 + rd32(d, pos + 8)
-            if u > 0 and fl.view.active:
+            if fl.view.active and fl.view.live[u] == 0:
                 let off = fl.view.offsets.b[s]
                 let end = off + 4 + import_offset(&fl.view.data.b, off)
                 let nl = append_view_lines(&mut fl.out, &fl.view.data, off + 4, end)
@@ -345,16 +351,34 @@ def replay_frontier(fl: &mut Flat, entry: &Txt, name: &Txt, scope: &mut ModuleSc
         return False
     if fl.view.replay:
         let path = view_path(fl)
-        load_view(&mut fl.view, &path, &plan.data, hi)
+        load_view(&mut fl.view, &path, &plan.data)
     if fl.view.frozen and not fl.view.active:
         return False
     if not plan.read_sources(fl, entry, name, lo, hi):
         return False
+    if fl.view.edit.n > 0 and fl.view.selected == 0:
+        say(f"error: --edit-module did not match an imported source: {txt_str(&fl.view.edit)}\n")
+        fl.count_error()
+        return False
+    if fl.view.active and not filter_view(&mut fl.view, &plan.data, hi):
+        return False
+    # With no projected body left, every live probe has already loaded
+    # the complete file. Keep ordinary suite reuse for unchanged callers.
+    # Frozen builds may still depend on sealed files with short bodies.
+    if fl.view.active and not fl.view.frozen and fl.view.cuts.n == 0:
+        fl.view.active = False
     if not plan.refresh and fl.view.modular and not fl.view.active:
         # Refresh conditional patches before publishing a replacement view.
         return False
     plan.apply(fl, scope, lo, hi)
-    if not fl.view.active and plan.changed > 0 and plan.refresh:
+    if fl.view.active and plan.changed > 0:
+        let publish = fl.view.modular
+        for u in 1..n:
+            if fl.view.live[u] != 0:
+                publish = True
+        if publish:
+            fl.view.pending = copy_txt(&plan.data)
+    elif not fl.view.active and plan.changed > 0 and plan.refresh:
         seal_record(&mut plan.data)
         write_file(&frontier_path(fl), &plan.data)
     if t_on:

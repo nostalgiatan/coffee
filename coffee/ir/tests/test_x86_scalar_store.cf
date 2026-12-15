@@ -1,0 +1,149 @@
+from gen import *
+# A register store can seed the assembler's adjacent-store cache. An
+# intervening immediate through a distinct pointer must break adjacency,
+# even when that pointer aliases the slot at run time.
+def alias_case() -> int:
+    let q = int(Rp.I64)
+    let f = new_fun("alias", q)
+    f.set_block(f.new_block())
+    let p = f.param(0, int(Rp.Ptr), -1)
+    let x = f.param(0, q, -1)
+    let slot = f.slot(128)
+    let k = f.cint(q, -1)
+    let first = f.store(slot, x)
+    let second = f.store(p, k)
+    let val = f.load(q, -1, slot)
+    let g = new_gen()
+    let rs = new_reps()
+    let sy = new_names()
+    g.home[p] = 10
+    g.home[x] = 11
+    g.home[slot] = -1
+    g.home[k] = -1
+    g.home[val] = 9
+    g.xhome[x] = -1
+    g.xhome[k] = -1
+    g.xhome[val] = -1
+    g.voff[slot] = 16
+    g_count_uses(&mut g, &f)
+    g_gen_inst(&mut g, &f, &rs, &sy, first, -1)
+    g_gen_inst(&mut g, &f, &rs, &sy, second, -1)
+    g_gen_inst(&mut g, &f, &rs, &sy, val, -1)
+    let want = new_asm()
+    want.store(5, -16, 11, 8)
+    want.byte(73)
+    want.byte(199)
+    want.byte(2)
+    want.le32(-1)
+    want.rmem(1, 139, -1, 9, 5, -16, False)
+    if g.err != 0 or not g.a.c.same(&want.c):
+        return 1
+    return 0
+
+
+# Fixed frame offsets and register assignments make this test independent
+# of allocation. No immediate path may leave a partial prefix on rejection.
+def imm_case(r: int, k: int, mode: int) -> int:
+    let f = new_fun("imm", int(Rp.Void))
+    f.set_block(f.new_block())
+    let slot = f.slot(128)
+    let v = f.cint(r, k)
+    let g = new_gen()
+    g.home[v] = -1
+    g.home[slot] = -1
+    g.voff[slot] = 32
+    g.a.acc.sbx = mode == 2
+    if mode == 3:
+        g.home[v] = 10
+    let ok = g_store_imm(&mut g, &f, slot, v)
+    if mode != 0:
+        if ok or g.a.c.n != 0:
+            return 1
+        return 0
+    let want = new_asm()
+    if r == int(Rp.I16):
+        want.byte(102)
+    if r == int(Rp.I64):
+        want.byte(72)
+    if r == int(Rp.I8):
+        want.byte(198)
+    else:
+        want.byte(199)
+    want.byte(69)
+    want.byte(224)
+    if r == int(Rp.I8):
+        want.byte(k)
+    elif r == int(Rp.I16):
+        want.byte(k)
+        want.byte(k >> 8)
+    else:
+        want.le32(k)
+    if not ok or not g.a.c.same(&want.c):
+        say(f"wrong immediate store r={r} k={k}\n")
+        return 1
+    return 0
+
+def field_case(mode: int) -> int:
+    let f = new_fun("field", int(Rp.Void))
+    f.set_block(f.new_block())
+    let base = f.slot(128)
+    let addr = f.field(base, 8)
+    let k = f.cint(int(Rp.I64), 1)
+    let s = f.store(addr, k)
+    if mode == 1:
+        f.store(addr, k)
+    let g = new_gen()
+    let rs = new_reps()
+    let sy = new_names()
+    g_count_uses(&mut g, &f)
+    g.home[base] = -1
+    g.voff[base] = 152
+    g.home[addr] = 10
+    g.home[k] = -1
+    g.xhome[k] = -1
+    g.a.acc.sbx = mode == 2
+    let want = new_asm()
+    g_gen_inst(&mut g, &f, &rs, &sy, addr, -1)
+    g_gen_inst(&mut g, &f, &rs, &sy, s, -1)
+    if mode == 2:
+        # The old path still materializes the address and store value.
+        want.acc.sbx = True
+        want.mov_ri(0, 1)
+        want.lea(1, 5, -152)
+        want.store(1, 8, 0, 8)
+    else:
+        if mode == 1:
+            # Two users require the actual pointer, not a folded operand.
+            want.lea(10, 5, -144)
+            want.byte(73)
+            want.byte(199)
+            want.byte(2)
+        else:
+            want.byte(72)
+            want.byte(199)
+            want.byte(133)
+            want.le32(-144)
+        want.le32(1)
+    if g.err != 0 or not g.a.c.same(&want.c):
+        say(f"wrong field store mode={mode} bytes={g.a.c.n} expected={want.c.n}\n")
+        return 1
+    return 0
+
+def main() -> int:
+    let q = int(Rp.I64)
+    let failures = imm_case(int(Rp.I8), 1, 0)
+    failures += alias_case()
+    failures += imm_case(int(Rp.I8), 0, 0)
+    failures += imm_case(int(Rp.I16), 65408, 0)
+    failures += imm_case(int(Rp.I32), 4294967295, 0)
+    failures += imm_case(q, -2147483648, 0)
+    failures += imm_case(q, 2147483647, 0)
+    failures += imm_case(q, 2147483648, 1)
+    failures += imm_case(q, -2147483649, 1)
+    failures += imm_case(q, 0, 1)
+    failures += imm_case(int(Rp.I32), 0, 1)
+    failures += imm_case(q, 1, 2)
+    failures += imm_case(q, 1, 3)
+    for mode in 0..3:
+        failures += field_case(mode)
+    return failures

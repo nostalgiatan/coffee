@@ -19,12 +19,12 @@ The optional replay layout is unnecessary for an unchanged executable.
 The [distribution graph](../../coffee/driver/tools/module_graph_distribution.md)
 recreates object, live and code edges with only the ordered library set.
 The bootstrap compares every non-runtime symbol edge with a source build.
-For edits limited to the entry, a [checked import view](#checked-imports)
-can also replace the original dependency files after a joint build.
+After a joint build a [checked import view](#checked-imports) lets one
+component change while other source trees are unavailable.
 
 <a id="checked-imports"></a>
 
-## Editing the entry with dependencies offline
+## Editing one component with other sources offline
 
 Keep the compiler, working directory, paths, flags and local build directory
 unchanged. Start from a successful joint check of a multi-file program with
@@ -38,14 +38,28 @@ build=(coffee2 main.cf -I src --modules target/units --function-units
 "${build[@]}"
 # Edit main.cf. Imported source files may now be offline.
 "${build[@]}" --frozen-imports
+# Edit an imported file. Even main.cf may now be offline.
+"${build[@]}" --frozen-imports --edit-module src/math.cf
+# Alternatively select recorded imports under one directory.
+"${build[@]}" --frozen-imports --edit-module src/math
 ```
 
-**Frozen means pinned.** The driver deliberately ignores changes to
-imported files and newly shadowing paths. To pick up changes, restore the
-sources and run the original command. If the entry's import boundary,
-declarations or ownership proof changes, or a required library is damaged,
-the frozen command fails. Only the entry may need new units. The option
-does not turn a distribution into a general source-level dependency.
+**Frozen means pinned.** Without a selector only the entry is live.
+With `--edit-module PATH` the driver reads matching positive probes in
+the recorded import graph. Keep the original entry argument as part of
+the build identity. A directory selects recorded descendants at a path
+boundary. The driver never enumerates it. A missing selection, changed
+interface, unavailable selected file or stale consumer fails the build.
+Unselected edits and new shadowing files are intentionally invisible.
+Restore sources and run the original command to discover them.
+
+Successful edits refresh the selected segments and retain the sealed
+segments, so another package can change next. The checker infers return
+origins again for changed functions. It accepts projected callers only
+when the new summaries agree with the checked ones. An alias change
+that would return a caller's local therefore fails even when every
+parameter and return type still matches. See the [chained edit and
+recovery case](../../coffee/driver/tests/test_component_origins.cf).
 
 The [view](../../coffee/driver/src/module_view.cf) captures selected
 segments before alias rewriting. It keeps actual declarations, inline
@@ -53,19 +67,20 @@ candidates, generic bodies and contextual syntax. It replaces eligible
 large suites with line-preserving gaps and records their original node
 counts. Its seal covers the import plan digest, declaration shape, body
 keys and gap table. Binding and lexer rows use separate cache slots for
-the shortened text. The driver rechecks the entry and requires current
+the shortened text. Entry and provider edits get separate declaration
+records. Live and projected files have disjoint per-file identities even
+when the source digest is the same. The driver checks live code and requires current
 keys, libraries and borrow summaries before accepting any skipped body.
 A stale proof in live mode triggers a full retry.
 
 Ordinary `--modules` builds and `--incremental --function-units` can
 reuse projections automatically while checking live files and failed
-lookups. A changed provider retains the full expansion. The modules build
-also refreshes the offline view. Plain incremental builds can defer that
-work. The local view **contains source fragments**. Never package it with
+lookups. Changed providers keep their full bodies. When all projected
+bodies are live, ordinary builds can use the full suite cache. The local view **contains source fragments**. Never package it with
 the manifest and libraries. The cache is trusted, private and disposable.
 
 [Run the real driver check](../../coffee/driver/tools/check-import-view.sh)
-to remove all 148 imported files from the input tree, change the usage
+to remove all 149 imported files from the input tree, change the usage
 return code and compare the edited and restored executables against clean
 outputs. The [negative cases](../../coffee/driver/tests/test_import_view.cf)
 cover broken records, changed flags, a damaged CFL2 provider and stale
@@ -107,10 +122,10 @@ split flag. The manifest already identifies the units. Count source
 `unit` rows before comparing symbol edges. File counts exclude the
 synthetic functions and the distribution includes two runtimes.
 
-The current driver has 149 source units and five separate entry functions
-in the split build. With both runtimes the distribution holds 156
-libraries. All 2,762 source-to-source symbol rows matched the filtered
-distribution. In the default build 151 libraries yielded 2,733 such rows.
+The current driver has 150 source units and five separate entry functions
+in the split build. With both runtimes the distribution holds 157
+libraries. All 2,801 source-to-source symbol rows matched the filtered
+distribution. In the default build 152 libraries yielded 2,769 such rows.
 Both builds restored their own executable with an empty tool search path
 and the split compiler rebuilt the whole-program fixed point.
 
@@ -118,8 +133,8 @@ and the split compiler rebuilt the whole-program fixed point.
 
 The [graph tool](../../coffee/driver/tools/module_graph.md#component-build-plan)
 can print a deterministic schedule with `--build-plan`. On the current
-compiler the 149 source files form 133 import components in 24 batches.
-The split distribution, including both runtimes, yields 132 object
+compiler the 150 source files form 134 import components in 24 batches.
+The split distribution, including both runtimes, yields 133 object
 components in 17 batches. A batch lists independent components given
 the selected edges. The command only prints a plan.
 
@@ -141,12 +156,19 @@ builds. Extra staging and linking outweighed the savings on this sample.
 Use `--contract-owner driver` with a repository-relative graph, or
 `--contract-component ID` from that exact plan. With absolute inputs,
 use the exact owner label, such as the absolute path to the driver source
-directory. In this build the driver imports 65 bindings. It has 1,635
-key witnesses and 649 object witnesses, or 1,718 and 659 with the
+directory. In this build the driver imports 66 bindings. It has 1,636
+key witnesses and 652 object witnesses, or 1,722 and 664 with the
 entry split. A [contract report](../../coffee/driver/tools/module_graph.md)
-provides the incoming requirements for one component. The next step is
-to compile an edited non-entry component using the checked requirements
-without widening the entry-only proof to arbitrary package cycles.
+includes a sorted fingerprint of incoming requirements. Use it to
+compare plans. Code reuse still needs the compiler's own checks.
+
+[Run the component exercise](../../coffee/driver/tools/check-component-edits.md)
+to edit the lexer and parser independently. With all seven other packages
+offline each edit rebuilt one unit and reused 155. The expression
+`10 | 7 & 6` returned 14 originally, 12 under the lexer change and 6
+under the parser change. Each edited library and compiler matched a
+clean build. A cold build still needs joint checking. The portable
+distribution alone cannot reconstruct the private view.
 
 ## Stage zero and local edits
 

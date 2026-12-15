@@ -25,6 +25,7 @@ src=coffee/driver/tests/portable
 "$cc" "$src/parcels.cf" --emit-lib --verify -o "$out/parcels.cflib"
 "$cc" "$src/switches.cf" --emit-lib --verify -o "$out/switches.cflib"
 "$cc" "$src/octets.cf" --emit-lib --verify -o "$out/octets.cflib"
+bash coffee/ld/tests/pe/build.sh "$cc" "$out" aarch64-windows
 signed=coffee/ir/tests/portable
 "$cc" "$signed/signed_fields.cf" --emit-lib --verify -o "$out/signed_fields.cflib"
 "$cc" "$signed/unsigned_fields.cf" --emit-lib --verify -o "$out/unsigned_fields.cflib"
@@ -49,6 +50,7 @@ for target in x86_64-macos aarch64-macos aarch64-windows \
             "$cc" library/std/tests/test_copy_file.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/copy-$target"
             "$cc" library/std/tests/test_file_modified.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/modified-$target"
             "$cc" library/std/tests/test_file_metadata.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/metadata-$target"
+            "$cc" library/std/tests/test_create_dir_all.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/mkdirs-$target"
             "$cc" library/std/tests/test_file_modes.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/modes-$target"
             "$cc" library/std/tests/test_remove_file.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/remove-$target"
             "$cc" library/std/tests/test_create_dir.cf --target="$target" -I library -j 1 --verify --no-cc -o "$out/create-$target"
@@ -113,10 +115,12 @@ cp "$src/check.c" "$out/"
 "$cc" library/std/tests/test_copy_file.cf -I library -j 1 --verify --target=x86_64-freebsd --emit-obj -o "$out/copy-file.o"
 "$cc" library/std/tests/test_file_modified.cf -I library -j 1 --verify --target=x86_64-freebsd --emit-obj -o "$out/file-modified.o"
 "$cc" library/std/tests/test_file_metadata.cf -I library -j 1 --verify --target=x86_64-freebsd --emit-obj -o "$out/file-metadata.o"
+"$cc" library/std/tests/test_create_dir_all.cf -I library -j 1 --verify --target=x86_64-freebsd --emit-obj -o "$out/create-dir-all.o"
 "$cc" library/std/tests/test_file_size.cf -I library -j 1 --verify --target=aarch64-windows --no-cc -o "$out/file-size.exe"
 "$cc" library/std/tests/test_copy_file.cf -I library -j 1 --verify --target=aarch64-windows --no-cc -o "$out/copy-file.exe"
 "$cc" library/std/tests/test_file_modified.cf -I library -j 1 --verify --target=aarch64-windows --no-cc -o "$out/file-modified.exe"
 "$cc" library/std/tests/test_file_metadata.cf -I library -j 1 --verify --target=aarch64-windows --no-cc -o "$out/file-metadata.exe"
+"$cc" library/std/tests/test_create_dir_all.cf -I library -j 1 --verify --target=aarch64-windows --no-cc -o "$out/create-dir-all.exe"
 # A standalone main, kept separate from the object interop harness.
 "$cc" library/std/tests/test_file_modes.cf -I library -j 1 --verify \
     --target=x86_64-freebsd --emit-obj -o "$out/file-modes.o"

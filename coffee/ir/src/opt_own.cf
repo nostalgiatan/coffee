@@ -2,7 +2,21 @@ from opt_analysis import *
 
 # ---- ownership -----------------------------------------------------------
 
-# An inlined setter can split a private clone from its sized free.
+# A string-owning record uses Drop instead of a sized Free. Only consider
+# this shape when the copy is returned immediately. The module pass must
+# still prove matching, hook-free glue before removing either instruction.
+def clone_join_release(f: &Fun, b: int, copy: int, x: int) -> bool:
+    let j = f.bfirst[b]
+    if j < 0:
+        return False
+    if f.op[j] == int(Op.Free):
+        return f.follow(f.a[j]) == x and f.aux[j] == f.ty[x] + 1
+    if f.op[j] != int(Op.Drop) or f.follow(f.a[j]) != x:
+        return False
+    let k = f.nx[j]
+    return k >= 0 and f.op[k] == int(Op.Ret) and f.a[k] >= 0 and f.follow(f.a[k]) == copy
+
+# An inlined setter can split a private clone from its release.
 # Accept a closed diamond with one or two straight-line arms and no edge
 # arguments. No conditional release, hook, loop or partial path proof.
 def clone_diamond(f: &Fun, copy: int, x: int, branch: int) -> int:
@@ -23,9 +37,9 @@ def clone_diamond(f: &Fun, copy: int, x: int, branch: int) -> int:
     # CFG cleanup may have folded the empty arm into a direct edge
     # to the release. The other arm must still branch to that block.
     let direct = -1
-    if f.bfirst[left] >= 0 and f.op[f.bfirst[left]] == int(Op.Free):
+    if clone_join_release(f, left, copy, x):
         direct = left
-    elif f.bfirst[right] >= 0 and f.op[f.bfirst[right]] == int(Op.Free):
+    elif clone_join_release(f, right, copy, x):
         direct = right
     let join = direct
     for side in 0..2:
@@ -60,7 +74,7 @@ def clone_diamond(f: &Fun, copy: int, x: int, branch: int) -> int:
                 return -1
             j = f.nx[j]
     let release = f.bfirst[join]
-    if release < 0 or f.op[release] != int(Op.Free) or f.follow(f.a[release]) != x or f.aux[release] != f.ty[x] + 1:
+    if direct < 0 and not clone_join_release(f, join, copy, x):
         return -1
     # Two edges leave the split, plus one from each nonempty arm.
     let expected = 4

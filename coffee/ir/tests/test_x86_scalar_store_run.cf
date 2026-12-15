@@ -1,0 +1,68 @@
+# Keep sentinel bytes live around the narrow fields and read the result
+# through the caller after the address escapes to a mutable borrow.
+class Entry:
+    left: u8
+    active: bool
+    right: u8
+    word: u16
+    count: u32
+    wide: int
+    fraction: float
+
+def fill(e: &mut Entry, flag: bool) -> void:
+    if flag:
+        e.active = True
+        e.word = u16(65535)
+        e.count = u32(2147483648)
+        e.wide = -2147483648
+        e.fraction = 1.25
+    else:
+        e.active = False
+        e.word = u16(32768)
+        e.count = u32(4294967295)
+        e.wide = 2147483648
+        e.fraction = -2.5
+
+# The second store may alias the first. A cached value at i is invalid
+# when i == j. The neighboring elements must survive either case.
+def overwrite(v: &mut buf<u16>, i: int, j: int) -> int:
+    v[i] = u16(65408)
+    v[j] = u16(129)
+    return int(v[i])
+
+def reset(p: &mut int) -> void:
+    *p = -2147483649
+
+def main() -> int:
+    let e = Entry(left=u8(165), active=False, right=u8(90), word=u16(7), count=u32(9), wide=0, fraction=0.0)
+    for n in 0..32:
+        let bit = (n & 1) == 0
+        fill(&mut e, bit)
+        if e.left != u8(165) or e.right != u8(90) or e.active != bit:
+            return 1
+        if bit:
+            if int(e.word) != 65535 or int(e.count) != 2147483648 or e.wide != -2147483648 or e.fraction != 1.25:
+                return 2
+        else:
+            if int(e.word) != 32768 or int(e.count) != 4294967295 or e.wide != 2147483648 or e.fraction != -2.5:
+                return 3
+        reset(&mut e.wide)
+        if e.wide != -2147483649:
+            return 4
+    let v = new_buf(u16, 10)
+    for i in 1..9:
+        for j in 1..9:
+            for k in 0..10:
+                v[k] = u16(43690)
+            let expect = 65408
+            if i == j:
+                expect = 129
+            if overwrite(&mut v, i, j) != expect:
+                return 5
+            for k in 0..10:
+                if k == j:
+                    if v[k] != u16(129):
+                        return 6
+                elif k != i and v[k] != u16(43690):
+                    return 7
+    return 0

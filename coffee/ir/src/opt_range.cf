@@ -330,6 +330,24 @@ def rg_decrement(f: &Fun, index: int) -> int:
         return 0 - n
     return 0
 
+# First block after parent on a path with no other reachable entrances.
+# This lets adjacent checks occur in either order. A reachable cycle must
+# pass through entry or a join, and parallel edges count separately.
+def rg_chain_child(dom: &DomInfo, parent: int, last: int) -> int:
+    let y = last
+    while y > 0 and dom.pc[y + 1] - dom.pc[y] == 1:
+        let pred = dom.pl[dom.pc[y]]
+        if pred == parent:
+            return y
+        y = pred
+    return -1
+
+# With 0 <= i < stop (signed), i is below length (unsigned) even if
+# length - k wrapped. For nonnegative length the subtraction is exact.
+# A negative length exceeds every nonnegative i in unsigned order.
+def rg_forward_bound(f: &Fun, stop: int, length: int) -> bool:
+    return stop == length or (rg_decrement(f, stop) > 0 and f.follow(f.a[stop]) == length)
+
 # A forward counter checks x or x - offset. A reverse counter checks x - stride,
 # starts at limit and feeds the checked index back on every iteration.
 def rg_counter_guard(f: &Fun, dom: &DomInfo, b: int, index: int, limit: int) -> bool:
@@ -344,8 +362,8 @@ def rg_counter_guard(f: &Fun, dom: &DomInfo, b: int, index: int, limit: int) -> 
         x = f.follow(f.a[index])
         if f.op[x] != int(Op.Param):
             return False
-    let h = dom.pl[dom.pc[b]]
-    if h == 0 or f.blk[x] != h or dom.pc[h + 1] - dom.pc[h] != 2:
+    let h = f.blk[x]
+    if h <= 0 or dom.pc[h + 1] - dom.pc[h] != 2:
         return False
     let t = f.blast[h]
     if t < 0 or f.op[t] != int(Op.CondBr):
@@ -353,12 +371,15 @@ def rg_counter_guard(f: &Fun, dom: &DomInfo, b: int, index: int, limit: int) -> 
     let g = f.follow(f.a[t])
     if f.op[g] != int(Op.Cmp):
         return False
+    let child = rg_chain_child(dom, h, b)
+    if child < 0:
+        return False
     let pr = f.aux[g]
-    if f.eto[f.c[t]] == b:
+    if f.eto[f.c[t]] == child:
         pr = rg_negate(pr)
     let a = f.follow(f.a[g])
     let z = f.follow(f.b[g])
-    let forward = (a == x and z == limit and pr == int(Pr.SLt)) or (a == limit and z == x and pr == int(Pr.SGt))
+    let forward = (a == x and pr == int(Pr.SLt) and rg_forward_bound(f, z, limit)) or (z == x and pr == int(Pr.SGt) and rg_forward_bound(f, a, limit))
     if forward:
         # Keep Add(x, -k) checks for vectorize, which needs the exact
         # endpoint guard for shifted load/store pairs.
@@ -401,18 +422,18 @@ def rg_counter_guard(f: &Fun, dom: &DomInfo, b: int, index: int, limit: int) -> 
                 return False
         else:
             # x starts at or above the offset and only grows, so
-            # 0 <= x - stride <= x < limit without subtraction wrap.
+            # 0 <= x - stride <= x without subtraction wrap.
             if f.is_const(v) and f.cval(v) >= stride:
                 initial = True
                 continue
             if f.op[v] != int(Op.Add) or f.follow(f.a[v]) != x:
                 return False
-            # x < limit <= INT64_MAX makes x + 1 exact.
+            # x < stop <= INT64_MAX makes x + 1 exact.
             let delta = f.follow(f.b[v])
             if not f.is_const(delta) or f.cval(delta) != 1:
                 return False
         # Every update must pass through the guarded edge this iteration.
-        if dom.pc[src + 1] - dom.pc[src] != 1 or dom.pl[dom.pc[src]] != b:
+        if rg_chain_child(dom, b, src) < 0:
             return False
         step = True
     return initial and step

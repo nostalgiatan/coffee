@@ -1,0 +1,65 @@
+from tree_shape import *
+from say import *
+
+def choice_case(src: str, allow: bool) -> int:
+    let a = parse(src)
+    if allow and a.err_count == 0:
+        return 0
+    if not allow and a.err_count == 1 and a.err_code[0] == int(Ec.AsyncLocal):
+        return 0
+    say(f"unexpected owner diagnostics ({a.err_count}) for\n{src}")
+    return 1
+
+def main() -> int:
+    let types = "class Guard:\n    id: int\n    def __drop__(self): return\nclass Other:\n    id: int\n    def __drop__(self): return\n"
+    let first = "def acquire(n: int) -> Guard: return Guard(id=n)\n"
+    let next = "def renew(n: int) -> Guard: return Guard(id=n)\n"
+    let job = "async def job(mut task: Task) -> int:\n"
+    let wait = "    await wait()\n"
+    let decl = "    let g = acquire(1)\n"
+    let change = "    g = renew(g.id + 1)\n"
+    let end = wait + "    return g.id\n"
+    let head = types + first + next + job
+    let start = head + decl + wait
+    let yes = "    if task.value > 0:\n    " + change
+    let no = "    else:\n        g = acquire(3)\n"
+    let m = choice_case(start + change + end, True)
+    m += choice_case(head + "    let g: Guard = Guard(id=1)\n" + wait + change + "    g = Guard(id=g.id)\n" + end, True)
+    m += choice_case(start + yes + no + end, True)
+    m += choice_case(start + yes + "    elif task.value == 0:\n        g = Guard(id=4)\n    else:\n        g.id += 1\n" + end, True)
+    m += choice_case(start + change + "    let renew = 0\n" + end, True)
+    m += choice_case(start + "    let acquire = 0\n" + change + end, True)
+    m += choice_case(start + "    if True:\n        check()\n    " + change + "    " + change + no + end, True)
+    m += choice_case(start + yes + end, False)
+    m += choice_case(head + decl + yes + no + end, False)
+    m += choice_case(start + yes + no + "    return g.id\n", False)
+    m += choice_case(start + yes + "    else:\n        await wait()\n" + end, False)
+    m += choice_case(start + yes + "    else:\n        g = Other(id=2)\n" + end, False)
+    m += choice_case(start + yes + "    else:\n        while True:\n            g = renew(2)\n" + end, False)
+    m += choice_case(start + "    while True:\n    " + change + end, False)
+    m += choice_case(start + change + "    let p = &g.id\n" + wait + "    return *p + g.id\n", False)
+    let shadows: [str; 8] = ["let renew = task.fn", "renew = task.fn", "for renew in 0..1: check()", "def renew(n: int) -> Guard: return acquire(n)", "try: check()?\n    except Error as renew: return 0", "match task.value:\n        (_, renew) -> return 0", "with acquire(2) as renew: check()", "if True: let g = 1"]
+    for i in 0..len(shadows):
+        m += choice_case(start + "    " + shadows[i] + "\n" + yes + no + end, False)
+    m += choice_case(head + "    let renew = 0\n" + decl + wait + change + end, False)
+    m += choice_case(start + "    if True:\n        let renew = task.fn\n    " + change + no + end, False)
+    m += choice_case(start + "    if True:\n        let g = acquire(3)\n    " + change + no + end, False)
+    m += choice_case(start + "    match task.value:\n        (_, g) -> return 0\n" + change + end, False)
+    m += choice_case(start + "    try: check()?\n    except Error as g: return 0\n" + change + end, False)
+    m += choice_case(start + "    def f(renew: int) -> int: return renew\n" + change + end, False)
+    m += choice_case(start + "    let Guard = 0\n    g = Guard(id=2)\n" + end, False)
+    m += choice_case(start + "    let renew = 0\n    g = renew(2)\n" + end, False)
+    let many = start + "    let renew = 0\n"
+    for i in 0..20:
+        many += f"    let local{i} = 1\n"
+    m += choice_case(many + change + end, False)
+    m += choice_case(many + "    g = acquire(3)\n" + end, True)
+    let results: [str; 5] = ["Other", "&Guard", "Guard raises Error", "[Guard; 1]", "buf<Guard>"]
+    for i in 0..len(results):
+        m += choice_case(types + first + "def renew(n: int) -> " + results[i] + ": return make()\n" + job + decl + wait + change + end, False)
+    m += choice_case(types + first + "def renew<T>(n: int) -> Guard: return make()\n" + job + decl + wait + change + end, False)
+    m += choice_case(types + first + job + decl + wait + change + end + next, False)
+    let calls: [str; 6] = ["task.renew(2)", "renew<int>(2)", "renew(2)?", "renew(n=2)", "task(2)", "other"]
+    for i in 0..len(calls):
+        m += choice_case(start + "    g = " + calls[i] + "\n" + end, False)
+    return m

@@ -111,3 +111,15 @@ the call is valid. The check uses the current loans of the selected field,
 so replacing the field changes which aliases conflict. A distinct string
 in a sibling field does not interfere. See the [field cases](tests/test_reborrow_mut.cf)
 and the [detached relay](tests/test_reuse.cf).
+
+## Cloning into an aggregate field
+
+For `b.inner = clone a.frame.inner` and `Frame(inner=clone a.frame.inner)`,
+a later reborrow of `b.inner.p` uses the loans of `a.frame.inner.p` at
+the time of the clone. An independent borrow in `a.frame.inner.q` stays
+usable. A conditional store keeps the possible origins from both branches.
+
+When a field contains a resource returned by a call, its origin mask
+applies to that call's inputs. Without a summary, all inputs to that call
+remain possible. See the [clone store tests](tests/test_clone_store.cf)
+and the [detached resource factory](tests/test_reuse.cf).

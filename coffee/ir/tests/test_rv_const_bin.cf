@@ -1,0 +1,77 @@
+# Cross-compile at -O0 to retain each probe and at -O2 for optimized callers.
+def pair_at(xs: &[(int, int); 2], i: int) -> int:
+    let n = 0
+    for x in xs[i]:
+        n += x
+    return n
+
+def triple_at(xs: &[(int, int, int); 2], i: int) -> int:
+    let n = 0
+    for x in xs[i]:
+        n += x
+    return n
+
+def scale(x: int) -> int:
+    return x * 8
+
+def large(x: int) -> int:
+    return x * 4611686018427387904
+
+def odd(x: int) -> int:
+    return (x * 3) ^ (x * 5) ^ (x * 9)
+
+def reverse(x: int) -> int:
+    return 8 * (x // 8)
+
+def left_sub(x: int) -> int:
+    return 8 - x
+
+def other(x: int) -> int:
+    return (x * 10) - (x * -4)
+
+def narrow(x: int) -> int:
+    return int((u8(x) * u8(8) + u8(7)) ^ u8(128))
+
+def bits(x: int) -> int:
+    return int((u16(x) & u16(2047)) | u16(256))
+
+def invert(b: bool) -> bool:
+    return not b
+
+def sub_edge(x: int) -> int:
+    return int(i32(x) - i32(2048))
+
+def sub_out(x: int) -> int:
+    return int(i32(x) - i32(-2048))
+
+def masks(x: int) -> int:
+    return (x & 65535) + (x & 4294967295)
+
+def main() -> int:
+    if scale(-5) != -40 or scale(2305843009213693953) != 8:
+        return 1
+    if large(3) != -4611686018427387904 or large(4) != 0:
+        return 2
+    if odd(1) != 15 or odd(-1) != -15 or other(-3) != -42:
+        return 3
+    if narrow(-1) != 127 or narrow(32) != 135 or bits(-1) != 2047 or bits(0) != 256:
+        return 4
+    if invert(True) or not invert(False):
+        return 5
+    if sub_edge(0) != -2048 or sub_out(0) != 2048:
+        return 6
+    let p = [(11, 12), (21, 22)]
+    let t = [(31, 32, 33), (41, 42, 43)]
+    if pair_at(&p, 1) != 43 or triple_at(&t, 1) != 126:
+        return 7
+    if reverse(17) != 16 or left_sub(13) != -5:
+        return 8
+    if masks(-1) != 4295032830 or masks(4294967296) != 0:
+        return 9
+    # Use repeated addition as an independent oracle for every byte.
+    let byte = 7
+    for i in 0..256:
+        if narrow(i) != (byte ^ 128):
+            return 10
+        byte = (byte + 8) & 255
+    return 0

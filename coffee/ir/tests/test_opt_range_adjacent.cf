@@ -1,0 +1,123 @@
+from opt import *
+from verify import *
+
+# Adjacent accesses, with either check first. The shifted guard must remain
+# available to the vectorizer, including when the direct check folds.
+def adjacent(mode: int) -> bool:
+    let shifted_first = mode == 1 or mode == 14 or mode == 15
+    let r = int(Rp.I64)
+    let f = new_fun("adjacent", r)
+    let entry = f.new_block()
+    let head = f.new_block()
+    let first = f.new_block()
+    let second = f.new_block()
+    let step = f.new_block()
+    let done = f.new_block()
+    let fail = f.new_block()
+    f.set_block(entry)
+    let base = f.param(entry, int(Rp.Ptr), -1)
+    let length = f.param(entry, r, -1)
+    let other = f.param(entry, r, -1)
+    let one = f.cint(r, 1)
+    let gap = one
+    # MAX is a valid positive decrement. MIN cannot be negated.
+    if mode == 3:
+        gap = f.cint(r, 9223372036854775807)
+    if mode == 5:
+        gap = f.cint(r, -1)
+    if mode == 6:
+        gap = other
+    if mode == 7:
+        gap = f.cint(r, 0 - 9223372036854775807 - 1)
+    let stop = f.bin(int(Op.Sub), length, gap)
+    if mode == 2 or mode == 14:
+        stop = f.bin(int(Op.Add), length, f.cint(r, -1))
+    if mode == 8:
+        stop = f.bin(int(Op.Sub), other, one)
+    let start = f.cint(r, 0)
+    if mode == 9:
+        start = f.cint(r, -1)
+    f.arg(start)
+    f.br(head)
+    f.set_block(head)
+    let i = f.param(head, r, -1)
+    # Bypass a check, bypass both checks, or reach the first on both arms.
+    let outside = done
+    if mode == 10:
+        outside = second
+    if mode == 16:
+        outside = first
+    if mode == 11:
+        outside = step
+    if mode == 2 or mode == 14:
+        f.condbr(f.cmp(int(Pr.SGe), i, stop), f.mk_edge(outside), f.mk_edge(first))
+    elif mode == 4:
+        f.condbr(f.cmp(int(Pr.SGt), stop, i), f.mk_edge(first), f.mk_edge(outside))
+    else:
+        let pr = int(Pr.SLt)
+        if mode == 12:
+            pr = int(Pr.SLe)
+        if mode == 15:
+            pr = int(Pr.SGe)
+        f.condbr(f.cmp(pr, i, stop), f.mk_edge(first), f.mk_edge(outside))
+    f.set_block(first)
+    let a = i
+    if shifted_first:
+        a = f.bin(int(Op.Add), i, one)
+    let ca = f.cmp(int(Pr.ULt), a, length)
+    let ta = f.condbr(ca, f.mk_edge(second), f.mk_edge(fail))
+    f.set_block(second)
+    let b = i
+    if not shifted_first:
+        b = f.bin(int(Op.Add), i, one)
+    let cb = f.cmp(int(Pr.ULt), b, length)
+    let tb = f.condbr(cb, f.mk_edge(step), f.mk_edge(fail))
+    f.set_block(step)
+    let left = f.index(base, i, 8)
+    let right = f.index(base, f.bin(int(Op.Add), i, one), 8)
+    f.store(left, f.load(r, -1, right))
+    let delta = one
+    # A unit step is exact even if signed length - gap wrapped to MAX.
+    # A step of two no longer has that guarantee.
+    if mode == 13:
+        delta = f.cint(r, 2)
+    f.arg(f.bin(int(Op.Add), i, delta))
+    f.br(head)
+    f.set_block(done)
+    f.ret_v(i)
+    f.set_block(fail)
+    f.unreachable()
+    let before = verify(&f)
+    if before.n != 0:
+        return False
+    graph_passes(&mut f)
+    let after = verify(&f)
+    if after.n != 0:
+        return False
+    if mode >= 5 and mode != 14:
+        return f.a[ta] == ca and f.a[tb] == cb
+    let t = ta
+    let check = ca
+    let target = second
+    if shifted_first:
+        if f.a[ta] != ca:
+            return False
+        t = tb
+        check = cb
+        target = step
+    elif f.a[tb] != cb:
+        return False
+    if not f.is_const(f.a[t]) or f.cval(f.a[t]) != 1 or f.uses[check] != 0:
+        return False
+    if not fold_branches(&mut f) or f.op[t] != int(Op.Br) or f.eto[f.aux[t]] != target:
+        return False
+    let folded = verify(&f)
+    return folded.n == 0
+
+def main() -> int:
+    let errors = 0
+    for mode in 0..17:
+        if not adjacent(mode):
+            say(f"adjacent case {mode} failed\n")
+            errors = errors + 1
+    return errors

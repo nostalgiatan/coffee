@@ -5,9 +5,9 @@ from mach_link import *
 from mach_imports import *
 from ldcore import ld_adrp, ld_branch26
 
-# mach_add already checked each opcode, addend, symbol and relocation pair.
+# mach_code already checked each opcode, addend, symbol and relocation pair.
 # Use file offsets as RVAs: __TEXT starts at file offset zero.
-def mach_exe_relocate(o: &Obj, a: &mut Asm, code: int, pool: int, data: int, arm: bool,
+def mach_exe_relocate(o: &Obj, a: &Asm, out: &mut Txt, code: int, pool: int, data: int, arm: bool,
                       stubs: int, got: int, imports: int) -> bool:
     for k in 0..a.nrl:
         let at = a.rl_at[k]
@@ -19,7 +19,7 @@ def mach_exe_relocate(o: &Obj, a: &mut Asm, code: int, pool: int, data: int, arm
             let slot = id - 2 - (o.ns - imports)
             if slot < 0 or slot >= imports:
                 return False
-            if macho_branch(a, k, arm):
+            if ty == r_plt32() or ty == r_a64_call26() or ty == r_a64_jump26():
                 target = stubs + slot * mach_stub_size(arm)
             else:
                 # mach_code validated a zero-offset address load. Preserve
@@ -29,10 +29,10 @@ def mach_exe_relocate(o: &Obj, a: &mut Asm, code: int, pool: int, data: int, arm
                 if not arm:
                     if ty != r_pc32() or a.rl_add[k] != -4:
                         return False
-                    a.c.b[at - 2] = 0x8b  # RIP-relative LEA -> MOV
+                    out.b[pc - 2] = 0x8b  # RIP-relative LEA -> MOV
                 elif ty == r_a64_add_lo12():
-                    let regs = a64_get(a, at) & 0x3ff
-                    a64_set(a, at, 0xf9400000 | ((target & 4095) << 7) | regs)
+                    let regs = rd32(out, pc) & 0x3ff
+                    wr32(out, pc, 0xf9400000 | ((target & 4095) << 7) | regs)
                     continue
                 elif ty != r_a64_adr_page():
                     return False
@@ -46,7 +46,7 @@ def mach_exe_relocate(o: &Obj, a: &mut Asm, code: int, pool: int, data: int, arm
             let delta = target - pc
             if delta < -2147483648 or delta > 2147483647:
                 return False
-            wr32(&mut a.c, at, delta)
+            wr32(out, pc, delta)
         else:
             let bits = 0
             if ty == r_a64_adr_page():
@@ -62,8 +62,8 @@ def mach_exe_relocate(o: &Obj, a: &mut Asm, code: int, pool: int, data: int, arm
                     return False
             else:
                 return False
-            let word = a64_get(a, at)
-            a64_set(a, at, word | bits)
+            let word = rd32(out, pc)
+            wr32(out, pc, word | bits)
     return True
 
 def mach_exe_segment(out: &mut Txt, name: &str, addr: int, span: int, off: int, size: int, prot: int, count: int) -> void:
@@ -222,7 +222,7 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     let seen = new_col()
     let payload = mach_payload()
     let unused = Col(b=new_buf(int, 0), n=0)
-    if not mach_decode(obj, arm, &mut o, &mut a, &mut seen, True, &mut unused, &mut payload):
+    if not mach_decode_mode(obj, arm, &mut o, &mut a, &mut seen, True, &mut unused, &mut payload, True):
         say("macho: invalid or unsupported object for executable\n")
         return new_txt()
     let main_id = o.sym(&txt_of("main"))
@@ -260,16 +260,14 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
         commands += 72
         ncmds += 1
     let code = align_to(32 + commands, 16)
-    let stubs = align_to(code + a.c.n, 16)
+    let code_size = rd64(obj, 144)
+    let stubs = align_to(code + code_size, 16)
     let stride = mach_stub_size(arm)
     let pool = align_to(stubs + imports * stride, 16)
     let text = align_to(pool + payload.pool_size, page)
     let got = text
     let data = align_to(got + 8 * imports, 16)
     let linkedit = align_to(data + payload.data_size, page)
-    if not mach_exe_relocate(&o, &mut a, code, pool, data, arm, stubs, got, imports):
-        say("macho: relocation out of range\n")
-        return new_txt()
 
     # __LINKEDIT holds the eager bind stream, original nlist order, two
     # indirect symbol runs (stubs, pointers), strings and the signature.
@@ -293,7 +291,7 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     w32(&mut out, 0)
     mach_exe_segment(&mut out, "__PAGEZERO", 0, base, 0, 0, 0, 0)
     mach_exe_segment(&mut out, "__TEXT", base, text, 0, text, 5, ntext)
-    macho_section(&mut out, "__text", base + code, a.c.n, code, 0, 0, rd32(obj, 168))
+    macho_section(&mut out, "__text", base + code, code_size, code, 0, 0, rd32(obj, 168))
     if imports > 0:
         mach_indirect_section(&mut out, "__TEXT", "__stubs", base, stubs, imports * stride, 0x80000408, 0, stride)
     if payload.pool_size > 0:
@@ -369,7 +367,11 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     if out.n != 32 + commands:
         return new_txt()
     pad_to(&mut out, 16)
-    out.put_all(&a.c)
+    let source = rd32(obj, 152)
+    mach_copy(&mut out, obj, source, source + code_size)
+    if not mach_exe_relocate(&o, &a, &mut out, code, pool, data, arm, stubs, got, imports):
+        say("macho: relocation out of range\n")
+        return new_txt()
     pad_to(&mut out, 16)
     if not mach_stubs(&mut out, arm, got, imports):
         say("macho: import pointer out of range\n")

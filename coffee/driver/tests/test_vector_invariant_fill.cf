@@ -1,0 +1,67 @@
+# After inlining put, the stored byte is a parameter, not a Trunc.
+def put(mut a: buf<u8>, i: int, value: u8) -> void:
+    a[i] = value
+
+def paint(mut a: buf<u8>, n: int, value: u8) -> void:
+    for i in 0..n:
+        put(a, i, value)
+
+def tint(mut a: buf<i16>, off: int, n: int, value: i16) -> void:
+    for i in 0..n:
+        a[off + i] = value
+
+# The captured word must be used even after its source is cleared.
+def stamp(mut a: buf<i32>, n: int) -> void:
+    let saved = a[1]
+    a[1] = i32(0)
+    for i in 0..n:
+        a[i + 3] = saved
+
+# Fixed-width targets should skip vector setup for this entire loop.
+def tiny(mut a: buf<u8>, value: u8) -> void:
+    for i in 0..3:
+        a[i] = value
+
+# A load inside this loop depends on the preceding store.
+def propagate(mut a: buf<u8>, n: int) -> void:
+    for i in 0..n:
+        a[i + 1] = a[i]
+
+def check(n: int, color: u8, shade: i16, word: i32) -> int:
+    let b: buf<u8> = new_buf(u8, 70)
+    let h: buf<i16> = new_buf(i16, 70)
+    let w: buf<i32> = new_buf(i32, 70)
+    w[1] = word
+    paint(b, n, color)
+    tint(h, 3, n, shade)
+    stamp(w, n)
+    for j in 0..70:
+        if j < n:
+            if b[j] != color:
+                return 1
+        elif b[j] != u8(0):
+            return 2
+        if j >= 3 and j < 3 + n:
+            if h[j] != shade or w[j] != word:
+                return 3
+        elif h[j] != i16(0) or w[j] != i32(0):
+            return 4
+    tiny(b, u8(191))
+    if b[0] != u8(191) or b[1] != u8(191) or b[2] != u8(191):
+        return 7
+    b[0] = u8(177)
+    propagate(b, 69)
+    for j in 0..70:
+        if b[j] != u8(177):
+            return 5
+    return 0
+
+def main() -> int:
+    let empty: buf<u8> = new_buf(u8, 0)
+    paint(empty, -9223372036854775807, u8(17))
+    let failures = 0
+    for n in -1..68:
+        failures += check(n, u8(231 + n), i16(-32760 - n), i32(2147483640 + n))
+    if failures != 0:
+        return 6
+    return 0

@@ -4,6 +4,15 @@
 
 [简体中文](windows-backend.zh-CN.md)
 
+## Building a DLL
+
+With the full compiler, `coffee2 api.cf --shared --target=x86_64-windows -o api.dll`
+exports `c def` functions. Substitute `aarch64-windows` for ARM64. The
+[built-in linker](../../coffee/ld/tests/pe-shared.md) also takes a portable
+`.cflib` through the same command. It supports one object with named
+function exports, no user entry point and no import library. The
+[Coffee client](../../coffee/ld/tests/pe/client.cf) resolves names at runtime.
+
 `--target=x86_64-windows` (alias `x86_64-windows-gnu`) reuses x86-64
 instruction selection with the Win64 calling convention and COFF objects.
 By default the [Coffee PE linker](../../coffee/ld/src/pe.cf) turns a single

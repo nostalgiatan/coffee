@@ -122,12 +122,37 @@ def ga_ext_src(g: &mut Gen, f: &Fun, v: int, scratch: int, signed: bool) -> int:
     ga_ld_ext(g, scratch, f, x, signed)
     return scratch
 
+# Exact low-byte masks can use the existing zero-extension instructions.
+# Match the full constant: truncating a negative mask would drop high bits.
+def ga_mask_bytes(g: &Gen, f: &Fun, v: int) -> int:
+    let x = g_res(g, f, v)
+    if f.op[x] == int(Op.Const):
+        if f.aux[x] == 255:
+            return 1
+        if f.aux[x] == 65535:
+            return 2
+        if f.aux[x] == 4294967295:
+            return 4
+    return 0
+
 def ga_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) -> void:
     let op = f.op[i]
     let r = f.rep[i]
     if op == int(Op.Param) or op == int(Op.Slot) or op == int(Op.OwnMove) or op == int(Op.Const) or op == int(Op.StrLit) or op == int(Op.Undef):
         return
     if op == int(Op.Add) or op == int(Op.Sub) or op == int(Op.Mul) or op == int(Op.And) or op == int(Op.Or) or op == int(Op.Xor):
+        if op == int(Op.And):
+            let src = f.a[i]
+            let n = ga_mask_bytes(g, f, f.b[i])
+            if n == 0:
+                n = ga_mask_bytes(g, f, f.a[i])
+                src = f.b[i]
+            if n != 0:
+                let rn = ga_src(g, f, src, 9)
+                let rd = ga_dst(g, i, 9)
+                a64_extend(&mut g.a, rd, rn, n, False)
+                ga_st(g, i, rd)
+                return
         let ra = ga_src(g, f, f.a[i], 9)
         let d = ga_dst(g, i, 9)
         # x * (1 + 2^k) wraps exactly like ADD Xd, Xn, Xn, LSL #k.

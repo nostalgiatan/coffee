@@ -3,7 +3,7 @@
 [English](cli.md)
 
 ```
-coffee2 input.cf [-o output] [-I dir] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-flat|--emit-lib=runtime|--emit-lib|--shared] [--emit-ir] [--have-c] [--lines file] [--stats] [--lint-perf] [--incremental dir|--modules dir] [--function-units] [--frozen-imports] [-j n] [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time] [--pic] [--target=TARGET]
+coffee2 input.cf [-o output] [-I dir] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-flat|--emit-lib=runtime|--emit-lib|--shared] [--emit-ir] [--have-c] [--lines file] [--stats] [--lint-perf] [--incremental dir|--modules dir] [--function-units] [--frozen-imports [--edit-module PATH]] [-j n] [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time] [--pic] [--target=TARGET]
 coffee2 --link-modules dir -o output [--incremental cache] [--target=TARGET]
 coffee2 -c header.h [-o output.cfc]
 ```
@@ -33,11 +33,12 @@ coffee2 -c header.h [-o output.cfc]
 | `--emit-flat` | 写出模块展开和源码改写后的单文件文本。 |
 | `--emit-lib` | 从支持标量、整数借用、只读长度、定长数组、`take str` 和无环嵌套类所有权转移的函数生成[可移植库](../architecture/cflib.zh-CN.md)。`foo.cf` 默认生成 `foo.cflib`。 |
 | `-I name.cflib` | 读取导出签名，按需链接。Linux 使用 `--static`，Windows 和 macOS 使用 `--no-cc`。macOS 内置链接器支持[部分 libSystem 调用](../../coffee/ld/tests/mach-imports.md)。`--emit-obj` 直接读取库声明，保留未解析符号。Linux 的 `--incremental` 缓存原生对象。 |
-| `--shared` | 完整编译器从源码或 `.cflib` 生成允许部分 libc 内存操作的 Linux 共享库（x86-64、AArch64 或 RV64）。默认输出 `<输入>.so`。 |
+| `--shared` | 完整编译器从源码或 `.cflib` 生成允许部分 libc 内存操作的 Linux 共享库（x86-64、AArch64 或 RV64）。默认输出 `<输入>.so`。Windows x64 和 ARM64 可从单个对象生成[导出具名函数的 DLL](../../coffee/ld/tests/pe-shared.md)，默认输出 `<输入>.dll`。 |
 | `-c name.cflib` | 从索引生成 `name.cfc`。使用 `--emit-obj` 单独生成目标对象。 |
 | `--emit-lib=runtime` | 输出可供 `cfjit` 加载的 [CFL2](ir-object.md)，加 `-g` 会另写 `.map`。 |
 | `--emit-ir` | 打印文本 IR，便于检查生成的指令。 |
 | `--function-units` | 将入口文件中的普通顶层函数拆成[独立编译单元](../architecture/modular-bootstrap.md#function-units)。与 `--incremental` 或 `--modules` 一同用于源码构建，不支持 `-g`。拆出的函数不会内联到调用方。 |
+| `--edit-module PATH` | 与 `--frozen-imports` 同用，只读取导入图中的指定文件或目录下的已记录依赖，入口也可离线。需要重建选区外单元时拒绝。 |
 | `--frozen-imports` | 首次用 `--modules dir` 联合构建，在相同命令上加此选项，可用[本地导入记录](../architecture/modular-bootstrap.md#checked-imports)离线修改入口。忽略依赖源码和搜索候选的变化，缺少记录或契约不符时失败。恢复源码并去掉此项即可更新依赖。 |
 | `--modules dir` | 构建自包含的 Linux 静态、Windows PE 或 macOS Mach-O 程序并导出[模块集合](../architecture/modular-bootstrap.md)，后续编辑可复用对象。Windows 和 macOS 宿主使用 `-j 1`。 |
 | `--link-modules dir -o output` | 仅读取 `modules.manifest` 和对应的运行时库生成程序。目标与函数对齐参数需要和导出时一致。加 `--incremental cache` 可复用经过校验的机器码，恢复缺失的可执行文件，或在 Linux ELF 回放布局兼容的代码和等长活跃字面量修改。Windows PE 与 macOS Mach-O 在库变化后重新布局。 |

@@ -1,0 +1,36 @@
+from own_probe import *
+
+def main() -> int:
+    let types = "class Pair:\n    p: &mut str\n    q: &mut str\nclass Frame:\n    inner: Pair\nclass Wrap:\n    frame: Frame\n"
+    let edit = "def edit(x: &mut str) -> void:\n    *x = \"new\"\n"
+    let start = types + edit + "def run(r: &mut str, s: &mut str, flag: bool) -> int:\n    let a = Wrap(frame=Frame(inner=Pair(p=r, q=s)))\n"
+    let literal = start + "    let b = Frame(inner=clone a.frame.inner)\n"
+    let change = "    edit(&mut *b.inner.p)\n"
+    let m = origins(literal + change + "    return len(s)\n", 0)
+    m += origins(literal + change + "    return len(r)\n", 401)
+    let update = start + "    let b = Frame(inner=Pair(p=s, q=r))\n    b.inner = clone a.frame.inner\n"
+    m += origins(update + change + "    return len(s)\n", 0)
+    m += origins(update + change + "    return len(r)\n", 401)
+    let deep = start + "    let b = Wrap(frame=clone a.frame)\n    edit(&mut *b.frame.inner.p)\n"
+    m += origins(deep + "    return len(s)\n", 0)
+    m += origins(deep + "    return len(r)\n", 401)
+    let copy = start + "    let mid = clone a.frame\n    let b = Frame(inner=clone mid.inner)\n"
+    m += origins(copy + change + "    return len(s)\n", 0)
+    m += origins(copy + change + "    return len(r)\n", 401)
+    m += origins(copy + "    let view = &*s\n" + change + "    return len(view)\n", 0)
+    m += origins(copy + "    let view = &*r\n" + change + "    return len(view)\n", 401)
+    m += origins(copy + "    let old = len(r)\n" + change + "    return old\n", 0)
+    let branch = start + "    let b = Frame(inner=Pair(p=s, q=r))\n    if flag:\n        b.inner = clone a.frame.inner\n" + change
+    m += origins(branch + "    return len(s)\n", 401)
+    m += origins(branch + "    return len(r)\n", 401)
+    let snapshot = update + "    a.frame.inner.p = s\n" + change
+    m += origins(snapshot + "    return len(r)\n", 401)
+    m += origins(snapshot + "    return len(s)\n", 0)
+    # A cloned field can be the source of another field store.
+    let roundtrip = update + "    a.frame.inner = clone b.inner\n    edit(&mut *a.frame.inner.q)\n"
+    m += origins(roundtrip + "    return len(r)\n", 0)
+    m += origins(roundtrip + "    return len(s)\n", 401)
+    let whole = start + "    let b = Wrap(frame=Frame(inner=Pair(p=s, q=r)))\n    b.frame = clone a.frame\n    edit(&mut *b.frame.inner.p)\n"
+    m += origins(whole + "    return len(s)\n", 0)
+    m += origins(whole + "    return len(r)\n", 401)
+    return m

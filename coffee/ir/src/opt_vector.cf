@@ -691,9 +691,9 @@ def vectorize(f: &mut Fun) -> bool:
             if lane >= 2 and lane <= 4:
                 if f.op[sv] == int(Op.Trunc):
                     v_emit(&mut c, f, &inl, iv, &xt, f.a[sv])
-                elif f.is_const(sv) and nstore == 1 and rk == 0 and nx == 0 and stp < 0 and sx.s == 1 and sx.sv < 0:
-                    # Constant folding removes Trunc from narrow fills. Broadcast
-                    # the stored bits directly, without introducing a load.
+                elif v_outside(f, &inl, sv) and nstore == 1 and rk == 0 and nx == 0 and stp < 0 and sx.s == 1 and sx.sv < 0:
+                    # Folding or inlining can leave a narrow SSA value without
+                    # a Trunc. Broadcast its existing bits, never a loop-local load.
                     if nchk != 1 or cks[0] != 1 or cksv[0] >= 0 or cka[0] != sx.t0 or ckb[0] != sx.t1:
                         c.ok = False
                         break
@@ -797,6 +797,13 @@ def vectorize(f: &mut Fun) -> bool:
                     nstr0 = nstr0 + 1
         if nstr0 > 2:
             continue
+        # Fixed-width fills need at least one full 128-bit vector. RVV can
+        # adjust its length, so leave its entry policy alone.
+        let min_fill = 0
+        if narrow_fill and not vec_wide and f.is_const(i0c) and f.cval(i0c) == 0:
+            min_fill = 16 // v_elem_size(lane)
+            if f.is_const(n) and f.cval(n) < min_fill:
+                continue
         # the entry: the checks, then the vector loop or the scalar one
         let pre = f.efrom[e0]
         let t = f.blast[pre]
@@ -857,7 +864,13 @@ def vectorize(f: &mut Fun) -> bool:
         if guard:
             # the counter and the end are small, so no index computed above wraps
             let lim = f.cint(int(Rp.I64), 2147483648)
-            let g3 = v_op(f, pre, t, int(Op.Cmp), int(Rp.I8), n, lim, int(Pr.ULt))
+            # One unsigned comparison proves min_fill <= n < 2^31.
+            let count = n
+            let bound = lim
+            if min_fill > 0:
+                count = v_op(f, pre, t, int(Op.Sub), int(Rp.I64), n, f.cint(int(Rp.I64), min_fill), 0)
+                bound = f.cint(int(Rp.I64), 2147483648 - min_fill)
+            let g3 = v_op(f, pre, t, int(Op.Cmp), int(Rp.I8), count, bound, int(Pr.ULt))
             if not zero_start:
                 let g1 = v_op(f, pre, t, int(Op.Cmp), int(Rp.I8), i0, lim, int(Pr.ULt))
                 g3 = v_op(f, pre, t, int(Op.And), int(Rp.I8), g1, g3, 0)

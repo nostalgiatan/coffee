@@ -1,0 +1,175 @@
+# Single-object PE32+ DLLs from Coffee --pic COFF. Only /EXPORT: entries
+# select roots. No process entry point, startup imports or user DllMain.
+from pe_objects import *
+from names import Names, new_names
+
+def pe_export_less(names: &Names, a: int, b: int) -> bool:
+    let i = names.off[a]
+    let j = names.off[b]
+    while i < names.off[a + 1] and j < names.off[b + 1]:
+        if names.b[i] != names.b[j]:
+            return names.b[i] < names.b[j]
+        i += 1
+        j += 1
+    return j < names.off[b + 1]
+
+# The final section, if present after .rdata and optional .data, is
+# exactly the directive stream written by coff_object.
+def pe_exports(obj: &Txt, sec: &mut PeSections, g: &PeGlobals, order: &mut Col) -> bool:
+    let d = sec.rs + 1
+    if sec.ds != 0:
+        d += 1
+    let section = txt_of(".drectve")
+    if d != len(sec.size) - 1:
+        return pe_fail("expected Coffee --pic exports")
+    for i in 0..section.n:
+        if obj.b[20 + 40 * (d - 1) + i] != section.b[i]:
+            return pe_fail("expected Coffee --pic exports")
+    let p = sec.raw[d]
+    let end = p + sec.size[d]
+    let prefix = txt_of("/EXPORT:")
+    while p < end:
+        if end - p <= prefix.n:
+            return pe_fail("truncated export directive")
+        for i in 0..prefix.n:
+            if obj.b[p + i] != prefix.b[i]:
+                return pe_fail("unsupported export directive")
+        p += prefix.n
+        let start = p
+        while p < end and obj.b[p] != 32:
+            if obj.b[p] < 33 or obj.b[p] > 126 or obj.b[p] == 44 or obj.b[p] == 61:
+                return pe_fail("unsupported export name")
+            p += 1
+        if p == start or p == end:
+            return pe_fail("invalid export name")
+        let slot = g.names.find_span(obj, start, p)
+        if slot < 0 or g.section.b[slot] >= sec.rs:
+            return pe_fail("export must name a defined function")
+        order.push(slot)
+        p += 1
+    if order.n == 0 or order.n > 65535:
+        return pe_fail("invalid export count")
+    # The loader searches the name pointer table in byte order.
+    let gap = order.n // 2
+    while gap > 0:
+        for i in gap..order.n:
+            let slot = order.b[i]
+            let j = i
+            while j >= gap and pe_export_less(&g.names, slot, order.b[j - gap]):
+                order.b[j] = order.b[j - gap]
+                j -= gap
+            order.b[j] = slot
+        gap = gap // 2
+    # pe_index stored native slots. pe_mark uses this array for imports.
+    for i in 2..len(sec.used):
+        sec.used[i] = 0
+    for i in 0..order.n:
+        let slot = order.b[i]
+        if i > 0 and order.b[i - 1] == slot:
+            return pe_fail("duplicate export")
+        let s = g.section.b[slot]
+        if sec.live[s] == 0 and not pe_mark(obj, sec, s):
+            return pe_fail("invalid DLL reference")
+    return True
+
+# IMAGE_EXPORT_DIRECTORY followed by the address, name and ordinal
+# tables. Ordinal base is one. Name ordinals index the address table.
+def pe_export_table(dll: &Txt, at: int, order: &Col, g: &PeGlobals, sec: &PeSections) -> Txt:
+    let out = new_txt()
+    let n = order.n
+    put_zeros(&mut out, 12)
+    put32(&mut out, at + 40 + 10 * n)
+    put32(&mut out, 1)
+    put32(&mut out, n)
+    put32(&mut out, n)
+    put32(&mut out, at + 40)
+    put32(&mut out, at + 40 + 4 * n)
+    put32(&mut out, at + 40 + 8 * n)
+    for i in 0..n:
+        put32(&mut out, sec.rva[g.section.b[order.b[i]]])
+    put_zeros(&mut out, 4 * n)
+    for i in 0..n:
+        put16(&mut out, i)
+    out.put_all(dll)
+    out.put_byte(0)
+    for i in 0..n:
+        let name_at = at + out.n
+        wr32(&mut out, 40 + 4 * (n + i), name_at)
+        g.names.put(&mut out, order.b[i])
+        out.put_byte(0)
+    return out
+
+def link_shared_pe(obj: &Txt, dll: &Txt, libraries: int) -> Txt:
+    if obj.n < 20 or obj.n > len(obj.b) or libraries < 0 or dll.n <= 0 or dll.n > len(dll.b):
+        return pe_error("invalid DLL inputs")
+    for i in 0..dll.n:
+        if dll.b[i] < 32 or dll.b[i] > 126 or dll.b[i] == 47 or dll.b[i] == 92 or dll.b[i] == 58:
+            return pe_error("expected an ASCII DLL basename")
+    let machine = rd16(obj, 0)
+    if machine != 0x8664 and machine != 0xaa64:
+        return pe_error("unsupported DLL machine")
+    let arm = machine == 0xaa64
+    let units = new_buf(PeSections, 1)
+    let g = PeGlobals(names=new_names(), owner=new_col(), section=new_col(), value=new_col(), live=new_buf(int, 1))
+    let order = new_col()
+    if not pe_read(obj, machine, &mut units, 0) or not pe_index(obj, 0, &mut units[0], &mut g):
+        return new_txt()
+    if not pe_exports(obj, &mut units[0], &g, &mut order):
+        return new_txt()
+    let code = new_txt()
+    let imp = PeImports(machine=machine, names=new_txt(), off=new_col(), dll=new_col(), stub=new_col(), dirs=0, iat_size=0)
+    let tab = rd32(obj, 8)
+    let ns = rd32(obj, 12)
+    for id in 2..ns:
+        if units[0].used[id] != 0:
+            let name = pe_symbol(obj, tab + 18 * id, tab + 18 * ns)
+            let spelling = new_txt()
+            let lib = pe_import(&name, libraries, &mut spelling)
+            if lib < 0:
+                return pe_error(&f"unsupported DLL import '{txt_str(&name)}'")
+            units[0].used[id] = 4096 + code.n
+            imp.add(lib, &spelling, &mut code)
+    let pools = PePools(ro=0, data=0)
+    if not pe_place(obj, &mut units[0], arm, &mut code, &mut pools):
+        return new_txt()
+    let ro_at = align_to(4096 + code.n, 4096)
+    let table_at = align_to(pools.ro, 4)
+    let exports = pe_export_table(dll, ro_at + table_at, &order, &g, &units[0])
+    let ro_size = table_at + exports.n
+    let data_at = align_to(ro_at + ro_size, 4096)
+    let data_size = pools.data
+    if data_size == 0:
+        data_size = 1
+    let import_at = align_to(data_at + data_size, 4096)
+    if import_at > 0x7fffffff:
+        return pe_error("DLL exceeds supported RVA range")
+    let imports = new_txt()
+    if imp.dll.n > 0:
+        imports = imp.build(import_at, &mut code)
+    else:
+        imports.put_byte(0)
+    let sites = new_col()
+    if not pe_patch(obj, &mut units[0], arm, &mut code, &mut sites, ro_at, data_at):
+        return new_txt()
+    let fix = pe_relocs(&sites)
+    if fix.n == 0:
+        # Fully PC-relative code has no DIR64 sites. Emit a page block
+        # containing only ABSOLUTE padding for relocation at any base.
+        put32(&mut fix, 4096)
+        put32(&mut fix, 12)
+        put32(&mut fix, 0)
+    let out = pe_image_start(&code, ro_size, data_size, &imports, &fix, &imp, exports.n)
+    pe_copy(&mut out, obj, units[0].raw[units[0].rs], pools.ro)
+    pe_align(&mut out, 4)
+    out.put_all(&exports)
+    pe_align(&mut out, 512)
+    if pools.data > 0:
+        pe_copy(&mut out, obj, units[0].raw[units[0].ds], pools.data)
+    else:
+        out.put_byte(0)
+    pe_align(&mut out, 512)
+    out.put_all(&imports)
+    pe_align(&mut out, 512)
+    out.put_all(&fix)
+    pe_align(&mut out, 512)
+    return out

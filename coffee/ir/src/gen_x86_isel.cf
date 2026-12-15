@@ -257,17 +257,73 @@ def g_mem_cmp_ok(g: &Gen, f: &Fun, x: int, c: int) -> bool:
         return g_small_imm(g, f, y)
     return r == int(Rp.I8) or r == int(Rp.I16) or r == int(Rp.I32)
 
+# Both a materialized field pointer and a folded access can use one
+# RBP displacement. Reject out-of-range offsets before combining them.
+def g_slot_field(g: &Gen, f: &Fun, field: int) -> bool:
+    if g.a.acc.sbx or f.aux[field] < 0 or f.aux[field] > 2147483647:
+        return False
+    let slot = g_res(g, f, f.a[field])
+    return f.op[slot] == int(Op.Slot) and g.voff[slot] >= 0 and g.voff[slot] <= 2147483647
+
+# Select a scalar memory operand without materializing a native stack
+# slot in a scratch register. Sandbox slots may use a shadow frame.
+def g_scalar_addr(g: &mut Gen, f: &Fun, addr: int, base: int, idx: int) -> void:
+    let p = g_res(g, f, addr)
+    if g_folds(g, f, p):
+        if f.op[p] == int(Op.Field) and g_slot_field(g, f, p):
+            g.am_base = 5
+            g.am_idx = -1
+            g.am_scale = 1
+            g.am_disp = f.aux[p] - g.voff[g_res(g, f, f.a[p])]
+            return
+        g_addr_of(g, f, p, base, idx)
+        return
+    g.am_idx = -1
+    g.am_scale = 1
+    if f.op[p] == int(Op.Slot) and not g.a.acc.sbx:
+        g.am_base = 5
+        g.am_disp = 0 - g.voff[p]
+    else:
+        g.am_base = g_src(g, f, p, base)
+        g.am_disp = 0
+
+# C6/C7 /0 store exactly the IR width. A qword store sign extends
+# imm32. For wide zero stores XOR plus MOV is shorter.
+def g_store_imm(g: &mut Gen, f: &Fun, addr: int, v: int) -> bool:
+    if f.op[v] != int(Op.Const) or g.a.acc.sbx or g.home[v] >= 0:
+        return False
+    let r = f.rep[v]
+    let k = f.aux[v]
+    let w = 0
+    let opcode = 199
+    if r == int(Rp.I8):
+        opcode = 198
+    elif r == int(Rp.I64):
+        if k == 0 or k < -2147483648 or k > 2147483647:
+            return False
+        w = 1
+    elif r == int(Rp.I32):
+        if k == 0:
+            return False
+    elif r != int(Rp.I16):
+        return False
+    g_scalar_addr(g, f, addr, 1, 6)
+    if r == int(Rp.I16):
+        g.a.byte(102)
+    g.a.mem(w, opcode, -1, 0, g.am_base, g.am_idx, g.am_scale, g.am_disp, False)
+    if r == int(Rp.I8):
+        g.a.byte(k)
+    elif r == int(Rp.I16):
+        g.a.byte(k)
+        g.a.byte(k >> 8)
+    else:
+        g.a.le32(k)
+    return True
+
 # CMP [base + index * scale + displacement], immediate. Read exactly
 # the original width, even for zero. Only imm8 and qword imm32 sign extend.
 def g_mem_cmp(g: &mut Gen, f: &Fun, x: int, c: int) -> void:
-    let p = g_res(g, f, f.a[x])
-    if g_folds(g, f, p):
-        g_addr_of(g, f, p, 6, 1)
-    else:
-        g.am_base = g_src(g, f, p, 6)
-        g.am_idx = -1
-        g.am_scale = 1
-        g.am_disp = 0
+    g_scalar_addr(g, f, f.a[x], 6, 1)
     let r = f.rep[x]
     let k = wrap(r, f.aux[g_res(g, f, f.b[c])])
     let w = 0
@@ -841,6 +897,11 @@ def g_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) -
     if (op == int(Op.Field) or op == int(Op.Index)) and g_folds(g, f, i):
         return
     if op == int(Op.Field):
+        if g_slot_field(g, f, i):
+            let dst = g_int_dst(g, i)
+            g.a.lea(dst, 5, f.aux[i] - g.voff[g_res(g, f, f.a[i])])
+            g_st(g, i, dst)
+            return
         let d = g.home[i]
         if d < 0:
             d = 0
@@ -911,62 +972,45 @@ def g_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) -
         if r >= rp_first_agg():
             g_ld(g, 6, f, f.a[i])
             g_copy_mem(g, g_vb(g, i), 0 - g.voff[i], 6, 0, rsize(rs, r))
-        elif g.xhome[i] >= 0:
+            return
+        g_scalar_addr(g, f, f.a[i], 6, 1)
+        if g.xhome[i] >= 0:
             let xd = g.xhome[i]
             let sg = r == int(Rp.F32)
-            let x = g_res(g, f, f.a[i])
-            if g_folds(g, f, x):
-                g_addr_of(g, f, x, 6, 1)
-                if g.am_idx >= 0:
-                    g.a.load_x_idx(xd, g.am_base, g.am_idx, g.am_scale, 0, sg)
-                else:
-                    g.a.load_x(xd, g.am_base, g.am_disp, sg)
+            if g.am_idx >= 0:
+                g.a.load_x_idx(xd, g.am_base, g.am_idx, g.am_scale, g.am_disp, sg)
             else:
-                g.a.load_x(xd, g_src(g, f, f.a[i], 6), 0, sg)
+                g.a.load_x(xd, g.am_base, g.am_disp, sg)
         else:
-            let d = g.home[i]
-            if d < 0:
-                d = 0
-            let x = g_res(g, f, f.a[i])
-            if g_folds(g, f, x):
-                g_addr_of(g, f, x, 6, 1)
-                if g.am_idx >= 0:
-                    g.a.load_idx(d, g.am_base, g.am_idx, g.am_scale, 0, rsize(rs, r))
-                else:
-                    g.a.load(d, g.am_base, g.am_disp, rsize(rs, r))
+            let d = g_int_dst(g, i)
+            if g.am_idx >= 0:
+                g.a.load_idx(d, g.am_base, g.am_idx, g.am_scale, g.am_disp, rsize(rs, r))
             else:
-                g.a.load(d, g_src(g, f, f.a[i], 6), 0, rsize(rs, r))
+                g.a.load(d, g.am_base, g.am_disp, rsize(rs, r))
             g_st(g, i, d)
         return
     if op == int(Op.Store):
-        let vr = f.rep[g_res(g, f, f.b[i])]
+        let v = g_res(g, f, f.b[i])
+        let vr = f.rep[v]
         if vr >= rp_first_agg():
             g_ld(g, 7, f, f.a[i])
-            let sb = g_ab_reg(g, f, f.b[i])
-            g_copy_mem(g, 7, 0, sb, g_ab_disp(g, f, f.b[i]), rsize(rs, vr))
-        elif g.xhome[g_res(g, f, f.b[i])] >= 0:
-            let xv = g.xhome[g_res(g, f, f.b[i])]
+            let sb = g_ab_reg(g, f, v)
+            g_copy_mem(g, 7, 0, sb, g_ab_disp(g, f, v), rsize(rs, vr))
+        elif g.xhome[v] >= 0:
+            let xv = g.xhome[v]
             let sg = vr == int(Rp.F32)
-            let x = g_res(g, f, f.a[i])
-            if g_folds(g, f, x):
-                g_addr_of(g, f, x, 1, 6)
-                if g.am_idx >= 0:
-                    g.a.store_x_idx(g.am_base, g.am_idx, g.am_scale, 0, xv, sg)
-                else:
-                    g.a.store_x(g.am_base, g.am_disp, xv, sg)
+            g_scalar_addr(g, f, f.a[i], 1, 6)
+            if g.am_idx >= 0:
+                g.a.store_x_idx(g.am_base, g.am_idx, g.am_scale, g.am_disp, xv, sg)
             else:
-                g.a.store_x(g_src(g, f, f.a[i], 1), 0, xv, sg)
-        else:
-            let rv = g_src(g, f, f.b[i], 0)
-            let x = g_res(g, f, f.a[i])
-            if g_folds(g, f, x):
-                g_addr_of(g, f, x, 1, 6)
-                if g.am_idx >= 0:
-                    g.a.store_idx(g.am_base, g.am_idx, g.am_scale, 0, rv, rsize(rs, vr))
-                else:
-                    g.a.store(g.am_base, g.am_disp, rv, rsize(rs, vr))
+                g.a.store_x(g.am_base, g.am_disp, xv, sg)
+        elif not g_store_imm(g, f, f.a[i], v):
+            let rv = g_src(g, f, v, 0)
+            g_scalar_addr(g, f, f.a[i], 1, 6)
+            if g.am_idx >= 0:
+                g.a.store_idx(g.am_base, g.am_idx, g.am_scale, g.am_disp, rv, rsize(rs, vr))
             else:
-                g.a.store(g_src(g, f, f.a[i], 1), 0, rv, rsize(rs, vr))
+                g.a.store(g.am_base, g.am_disp, rv, rsize(rs, vr))
         return
     if op == int(Op.Drop) or op == int(Op.Clone):
         g.nav = 0

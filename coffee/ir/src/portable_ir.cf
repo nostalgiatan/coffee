@@ -183,16 +183,22 @@ def write_portable(lw: &mut Lower, borrowed: &Names, modes: &buf<int>, extents: 
 # indices followed by the normal SSA verifier before asking it to walk
 # the graph. Dead instructions can have stale operands after optimization.
 def portable_shape(f: &Fun) -> bool:
-    let state = new_buf(int, f.ni)
-    for i in 0..f.ni:
-        let v = i
-        while v >= 0:
-            if v >= f.ni or state[v] == i + 1:
-                return False
-            if state[v] != 0:
-                break
-            state[v] = i + 1
-            v = f.fwd[v]
+    # A function without forwarding links cannot contain a forwarding
+    # cycle. Start the walk at the first link, if any.
+    let first = 0
+    while first < f.ni and f.fwd[first] < 0:
+        first += 1
+    if first < f.ni:
+        let state = new_buf(int, f.ni)
+        for i in first..f.ni:
+            let v = i
+            while v >= 0:
+                if v >= f.ni or state[v] == i + 1:
+                    return False
+                if state[v] != 0:
+                    break
+                state[v] = i + 1
+                v = f.fwd[v]
     for b in 0..f.nb:
         let p = f.pfirst[b]
         if f.npar[b] < 0 or f.npar[b] > f.ni:
@@ -571,6 +577,7 @@ def portable_read(t: &Txt, lw: &mut Lower, x: &CflIndex, roots: &buf<int>) -> in
     let digits = 1
     let next = 10
     let capacity = 0
+    let selected_names = 0
     for id in 0..x.count:
         if id == next:
             digits += 1
@@ -581,6 +588,7 @@ def portable_read(t: &Txt, lw: &mut Lower, x: &CflIndex, roots: &buf<int>) -> in
             capacity += x.names[id].n
             if roots[id] != 0:
                 pending[end] = id
+                selected_names += x.names[id].n
                 end += 1
                 seen[id] = True
         else:
@@ -589,29 +597,54 @@ def portable_read(t: &Txt, lw: &mut Lower, x: &CflIndex, roots: &buf<int>) -> in
     if end == 0:
         return cfl_bad_range()
     # All ordinals must remain searchable, including unselected ones.
-    # Reserve the final chains up front so Names.reg never rehashes them
-    # during import. Later release bindings still use ordinary intern().
+    # Reserve power-of-two chains once. Later intern() calls may rehash.
     let buckets = 64
     while buckets < 2 * x.count:
         buckets *= 2
-    let names = Names(b=new_buf(int, capacity), n=capacity, off=offsets, cnt=0, nh=new_buf(int, buckets), nn=new_buf(int, x.count), hs=new_buf(int, x.count))
+    let names = Names(b=new_buf(int, capacity), n=capacity, off=offsets, cnt=x.count, nh=new_buf(int, buckets), nn=new_buf(int, x.count), hs=new_buf(int, x.count))
     let dst = int(buf_ptr(names.b))
+    # Match Names.reg (including the hash mask). The prefix
+    # of private names is identical even when the roots change.
+    let prefix = 1469598103934665603
+    for i in 0..private.n:
+        prefix = (prefix ^ private.b[i]) * 1099511628211
     for id in 0..x.count:
         let start = names.off[id]
+        let hash = 1469598103934665603
+        let stop = names.off[id + 1]
         if x.names[id].n > 0:
             cp_ints(dst, start, int(buf_ptr(x.names[id].b)), 0, x.names[id].n)
         else:
-            # Fill just the reserved suffix backwards after the common prefix.
             cp_ints(dst, start, int(buf_ptr(private.b)), 0, private.n)
-            let at = names.off[id + 1]
+            start += private.n
+            hash = prefix
+            let at = stop
             let v = id
-            while at > start + private.n:
+            while at > start:
                 at -= 1
                 names.b[at] = '0' + v % 10
                 v = v // 10
-        names.cnt += 1
-        names.reg()
+        for k in start..stop:
+            hash = (hash ^ names.b[k]) * 1099511628211
+        hash = hash & 4611686018427387903
+        let slot = hash & (buckets - 1)
+        names.hs[id] = hash
+        names.nn[id] = names.nh[slot]
+        names.nh[slot] = id + 1
     lw.names = names
+    # Initial roots are known. Reserve only for those records, not for
+    # private or otherwise unreachable functions. All counts are still
+    # checked by get_funs, which can grow any underestimated column.
+    if lw.lib.nf == 0 and end > len(lw.lib.f_id) and end * 2 > len(lw.lib.op):
+        # A leaf typically has a value and a return in one block.
+        lw.lib = layout_lib(end * 2, end, len(lw.lib.eto), len(lw.lib.pool), selected_names, end)
+        lw.ext_slot = new_buf(int, end)
+    if lw.mc.o.ns == 0 and end * 2 > len(lw.mc.o.hx):
+        let slots = 64
+        while slots < end * 2:
+            slots *= 2
+        lw.mc.o.hx = new_buf(int, slots)
+        lw.mc.o.names.b = buf_resize(lw.mc.o.names.b, lw.mc.o.names.n + selected_names + end)
     let pos = 0
     while pos < end:
         let id = pending[pos]

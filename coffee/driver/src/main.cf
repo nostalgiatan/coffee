@@ -26,6 +26,7 @@ from timing import *
 from static_link import *
 when not build.feature("coffee.single"):
     from pe_objects import link_pe_files
+    from pe_shared import link_shared_pe
     from pe import pe_link, pe_libraries, link_pe_arm64
 from cheader import *
 from libc import fflush, system, exit of c
@@ -48,6 +49,8 @@ class Cli:
     cache: Txt
     modular: bool
     frozen_at: int
+    edit_at: int
+    edit: Txt
     function_units: bool
     link_modules: bool
     # the processes that build units at once; 0 means one per processor
@@ -110,7 +113,10 @@ class Cli:
                 out.put(".cflib")
             elif self.shared:
                 out.put_all(&self.input)
-                out.put(".so")
+                if target_os == os_windows():
+                    out.put(".dll")
+                else:
+                    out.put(".so")
             elif self.link_only and self.emit_only:
                 out.put("a.o")
             elif self.emit_only:
@@ -136,7 +142,7 @@ when build.feature("coffee.single"):
             return "x86_64-linux"
 
 def parse_cli(fl: &mut Flat) -> Cli:
-    let cli = Cli(scalar=0, wasm=False, link_only=False, objects=new_txt(), input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), modular=False, frozen_at=0, function_units=False, link_modules=False, jobs=0, static_link=False, dynamic=False, auto_static=False, runtime_lib=False, emit_lib=False, shared=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
+    let cli = Cli(scalar=0, wasm=False, link_only=False, objects=new_txt(), input=new_txt(), output=new_txt(), emit_only=False, flat_only=False, level=1, bad=0, cache=new_txt(), modular=False, frozen_at=0, edit_at=0, edit=new_txt(), function_units=False, link_modules=False, jobs=0, static_link=False, dynamic=False, auto_static=False, runtime_lib=False, emit_lib=False, shared=False, lines_path=new_txt(), stats=False, lint=False, debug=False, gen_cfc=False, have_c=False)
     when target.arch == "aarch64":
         fl.cfg.host(driver_system(), "aarch64")
     elif target.arch == "riscv64":
@@ -164,6 +170,7 @@ def parse_cli(fl: &mut Flat) -> Cli:
     let want_cache = False
     let want_lines = False
     let want_jobs = False
+    let want_edit = False
     let have_target = False
     for i in 0..words.n:
         if words.b[i] == 10:
@@ -202,6 +209,11 @@ def parse_cli(fl: &mut Flat) -> Cli:
                     if windows_driver() and v != 1:
                         say("error: Windows supports only -j 1\n")
                         cli.set_bad()
+            elif want_edit:
+                if w.n == 0 or w.b[0] == '-':
+                    cli.set_bad()
+                cli.edit.put_all(&w)
+                want_edit = False
             elif want_cache:
                 cli.cache.put_all(&w)
                 want_cache = False
@@ -223,6 +235,11 @@ def parse_cli(fl: &mut Flat) -> Cli:
                 if cli.frozen_at > 0:
                     cli.set_bad()
                 cli.frozen_at = i - w.n
+            elif w.is("--edit-module"):
+                if cli.edit_at > 0:
+                    cli.set_bad()
+                cli.edit_at = i - w.n
+                want_edit = True
             elif w.is("--function-units"):
                 cli.function_units = True
             elif w.is("--link-modules"):
@@ -341,7 +358,7 @@ def parse_cli(fl: &mut Flat) -> Cli:
             else:
                 say("error: more than one input file\n")
                 cli.set_bad()
-    if want_out or want_inc or want_jobs or want_cache or want_lines:
+    if want_out or want_inc or want_jobs or want_cache or want_lines or want_edit:
         say("error: missing option argument\n")
         cli.set_bad()
     return cli
@@ -366,10 +383,10 @@ def usage() -> int:
         let win_cpu = "x86_64"
         when target.arch == "aarch64":
             win_cpu = "aarch64"
-        say(f"usage: coffee2.exe input.cf [--emit-obj|--emit-lib=runtime|--emit-lib|--emit-flat] [--no-cc] [-o output] [-I dir|library.cflib] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows] [--modules dir] [--function-units] [--frozen-imports]\n       coffee2.exe --link-modules dir -o output.exe [--incremental cache]\n       coffee2.exe --link-objects file.obj ... --no-cc [-o output.exe]\n")
+        say(f"usage: coffee2.exe input.cf [--emit-obj|--emit-lib=runtime|--emit-lib|--emit-flat] [--no-cc] [-o output] [-I dir|library.cflib] [--features=a,b] [--test] [--verify] [-O0|-O1|-O2|-O3] [-j 1] [--target={win_cpu}-windows] [--modules dir] [--function-units] [--frozen-imports [--edit-module PATH]]\n       coffee2.exe --link-modules dir -o output.exe [--incremental cache]\n       coffee2.exe --link-objects file.obj ... --no-cc [-o output.exe]\n")
         fflush(0)
         return 2
-    say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc|library.cflib] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared] [--emit-flat] [--lines file] [--incremental dir|--modules dir] [--function-units] [--frozen-imports] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --link-modules dir -o output [--incremental cache] [--target=NAME] [--no-cc]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-windows --link-objects file.obj ... --no-cc [-o output.exe]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h|library.cflib [-o output.cfc]\n")
+    say("usage: coffee2 input.cf [-o output] [--have-c] [-I dir|library.cfc|library.cflib] [-O0|-O1|-O2|-O3] [--emit-obj|--emit-lib=runtime|--emit-lib|--shared] [--emit-flat] [--lines file] [--incremental dir|--modules dir] [--function-units] [--frozen-imports [--edit-module PATH]] [--static|--dynamic|--no-cc] [-g] [--align] [--emit-ir] [--time] [--features=a,b] [--test] [-j n] [--pic] [--target=x86_64-linux]\n       coffee2 --link-modules dir -o output [--incremental cache] [--target=NAME] [--no-cc]\n       coffee2 --target=<cpu>-linux --link-objects file.o ... [-o output]\n       coffee2 --target=<cpu>-windows --link-objects file.obj ... --no-cc [-o output.exe]\n       coffee2 --target=<cpu>-macos --link-objects file.o ... (--emit-obj|--no-cc) [-o output]\n       coffee2 -c header.h|library.cflib [-o output.cfc]\n")
     fflush(0)
     return 2
 
@@ -387,11 +404,20 @@ def main() -> int:
         return compile_request(False, False)
     return result
 
-def library_object(cli: &Cli, obj: &Txt) -> int:
+def library_object(cli: &Cli, obj: &Txt, libs: &Txt) -> int:
     if obj.n <= 0:
         return 1
     when not build.feature("coffee.single"):
         if cli.shared:
+            if target_os == os_windows():
+                let out = cli.out_path()
+                let start = out.n
+                while start > 0 and out.b[start - 1] != 47 and out.b[start - 1] != 92:
+                    start -= 1
+                let dll = link_shared_pe(obj, &slice(&out, start, out.n), pe_libraries(libs))
+                if dll.n == 0:
+                    return 1
+                return write_output(&out, &dll)
             let so = link_shared_elf(obj)
             if so.n == 0:
                 return 1
@@ -406,6 +432,9 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         return usage()
     if fl.errs > 0:
         return 1
+    if cli.edit_at > 0 and cli.frozen_at == 0:
+        say("error: --edit-module requires --frozen-imports and --modules\n")
+        return 2
     if cli.frozen_at > 0:
         if not cli.modular or cli.link_modules or cli.debug or cli.flat_only or cli.emit_only or cli.stats or cli.lint or cli.lines_path.n > 0 or cli.gen_cfc or cli.have_c or cli.runtime_lib or fl.static_inputs.n > 0:
             say("error: --frozen-imports requires --modules and a matching non-debug source build\n")
@@ -414,6 +443,8 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             say("error: checked import contract changed. Rebuild without --frozen-imports\n")
             return 1
         fl.view.frozen = True
+        if cli.edit.n > 0:
+            fl.view.edit = module_path(&cli.edit, &fl.cwd)
     if cli.function_units and (cli.cache.n == 0 or cli.debug or cli.link_only or cli.link_modules or cli.emit_only or cli.flat_only or cli.gen_cfc or cli.emit_lib or cli.runtime_lib or cli.shared):
         say("error: --function-units requires a source build with --incremental or --modules and no -g\n")
         return 2
@@ -460,8 +491,8 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             when build.feature("coffee.single"):
                 say("error: shared library linker unavailable in this profile\n")
                 return 1
-            if target_os != os_linux() or tg_win64():
-                say("error: --shared requires a Linux ELF target with the native ABI\n")
+            if target_os != os_windows() and (target_os != os_linux() or tg_win64()):
+                say("error: --shared requires Windows or a Linux ELF target with the native ABI\n")
                 return 1
         cli.emit_only = True
     when not build.feature("coffee.single"):
@@ -563,7 +594,10 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
             if cli.emit_only and (not scalar_object_machine(cli.scalar) or cli.static_link or cli.flat_only or fn_align > 4 or strength_mode != 0):
                 say("error: unsupported scalar --emit-obj target or option combination\n")
                 return 1
-    let src = cli.read_input()
+    # A component edit pins the entry alongside the other consumers.
+    let src = new_txt()
+    if cli.edit.n == 0:
+        src = cli.read_input()
     if src.n < 0:
         say(f"error: cannot read '{cli.input_str()}'\n")
         return 1
@@ -586,7 +620,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
         lw.generate()
         if lw.ver_err > 0 or lw.mc_err > 0:
             return 1
-        return library_object(&cli, &lw.object())
+        return library_object(&cli, &lw.object(), &fl.libs)
     if cli.gen_cfc:
         return gen_cfc_main(&cli.input, &cli.output)
     if cli.have_c:
@@ -782,7 +816,7 @@ def compile_request(allow_reuse: bool, short: bool) -> int:
                     return 1
                 return write_output(&out, &pe)
     if cli.shared:
-        return library_object(&cli, &obj)
+        return library_object(&cli, &obj, &fl.libs)
     let obj_path = copy_txt(&out)
     if not cli.emit_only:
         obj_path.put(".o")

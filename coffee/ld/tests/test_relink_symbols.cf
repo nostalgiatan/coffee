@@ -1,0 +1,84 @@
+# Exercise name-table growth boundaries and a small marked literal pool
+# in the same replay. Section 5 can hint capacity but must still be parsed.
+from elf import *
+from kit import *
+
+def symbol_object(value: int) -> Txt:
+    let o = new_obj()
+    for i in 0..130:
+        let name = txt_of("shared_prefix_")
+        name.put_int(i)
+        let id = o.sym(&name)
+        o.define_data(id, 8)
+    w64(&mut o.ro, 3)
+    o.rodata(&txt_of("gap"))
+    w64(&mut o.ro, 3)
+    let live = o.rodata(&txt_of("abc"))
+    let entry = o.sym(&txt_of("main"))
+    let a = new_asm()
+    a.begin_fun()
+    a.lea_rip(1, 1, live + 1)
+    a.mov_ri(0, value)
+    a.ret()
+    a.end_fun()
+    o.define(entry, 0, a.pos())
+    return write_elf_sections(&o, &a, True)
+
+def symbol_image(data: &Txt) -> ReplayImage:
+    let image = ReplayImage(b=new_buf(u8, data.n), n=data.n)
+    for i in 0..data.n:
+        image.b[i] = u8(data.b[i])
+    return image
+
+def main() -> int:
+    let old = symbol_object(2)
+    let l = new_linker()
+    l.track_literals = True
+    add_obj(&mut l, &old, "old.o")
+    let before = link_exe(&mut l)
+    let ends = new_col()
+    ends.push(old.n)
+    let plan = new_txt()
+    if before.n == 0 or l.nm_off.n < 130 or not record_layout(&l, &ends, &mut plan):
+        return 1
+    if plan.n != 36 or rd32(&plan, 16) != 280 or rd32(&plan, 28) != 268:
+        return 2
+    let pool = l.sc_off.b[2]
+    let next = symbol_object(3)
+    next.b[pool + 276] = 'x'
+    let full = new_linker()
+    add_obj(&mut full, &next, "new.o")
+    let expected = link_exe(&mut full)
+    let image = symbol_image(&before)
+    if not replay_layout(&plan, 0, 1, 0, &mut next, &mut image) or not next.same(&old):
+        return 3
+    if image.n != expected.n or expected.same(&before):
+        return 4
+    for i in 0..image.n:
+        if int(image.b[i]) != expected.b[i]:
+            return 5
+    let sym = rd64(&old, 40) + 5 * 64
+    let entries = l.sc_off.b[5]
+    for i in 0..8:
+        let bad = copy_txt(&old)
+        if i == 0:
+            wr64(&mut bad, sym + 32, 0x7fffffffffffffff)
+        elif i == 1:
+            wr64(&mut bad, sym + 32, l.sc_size.b[5] - 1)
+        elif i == 2:
+            wr64(&mut bad, sym + 24, old.n - 1)
+        elif i == 3:
+            wr32(&mut bad, entries + 2 * 24, l.sc_size.b[6])
+        elif i == 4:
+            # Duplicate strong definition across distant hash insertions.
+            wr32(&mut bad, entries + 131 * 24, rd32(&old, entries + 2 * 24))
+        elif i == 5:
+            wr64(&mut bad, sym + 24, pool)
+        elif i == 6:
+            bad.b[pool + 267] = 1
+        else:
+            wr64(&mut bad, l.sc_off.b[10] + 16, 264 - 4)
+        image = symbol_image(&before)
+        if replay_layout(&plan, 0, 1, 0, &mut bad, &mut image):
+            return 10 + i
+    return 0

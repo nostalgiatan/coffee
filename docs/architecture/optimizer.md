@@ -2,6 +2,30 @@
 
 [Architecture](README.md) · [简体中文](optimizer.zh-CN.md) · [Validation](validation.md) · [Edit latency](performance-paths.md)
 
+## Combining optimizations without another whole-function pass
+
+Use [the combined program](../../coffee/ir/tests/test_component_pipeline.cf)
+to check rejected packets, signed arithmetic, unsigned fields and exactly
+one release per owner. The [cross-target script](../../coffee/driver/tools/check-optimizer.sh)
+runs the program at two optimization levels on three architectures.
+Each transformation has a narrower regression beside it.
+
+| Stage | Work avoided | Condition that matters |
+| --- | --- | --- |
+| [CSE](../../coffee/ir/tests/test_opt_cse_bounds.cf) | Skip a dominator walk for a fresh unsigned comparison with a dynamic limit. | Resolve forwarding first. Nonlocal predicates still need the exact-match check. |
+| [Range analysis](../../coffee/ir/tests/test_opt_range_adjacent.cf) | Prove adjacent forward checks in either order. | Require the guarded edge, unique intervening predecessors, a lower bound and an exact unit step. Keep the check on a bypass. |
+| [Ownership](../../coffee/ir/tests/test_opt_string_move.cf) | Return an existing string through a shared cleanup block. | Both arms must reach the matching plain release and return without other effects or aliases. |
+| [Vectorization](../../coffee/driver/tests/test_vector_invariant_fill.cf) | Broadcast the same narrow value for repeated stores. | The value must already be available outside the loop. Keep scalar fallback and tail handling. |
+| [x86-64](../../coffee/ir/tests/test_x86_scalar_store.cf) | Fold a slot offset and store an immediate at the actual field width. | Check displacement and representability. Preserve the bytes on either side. |
+| [AArch64](../../coffee/ir/tests/test_a64_mask_run.cf) | Replace an exact low mask with zero extension. | Check the complete 8, 16 or 32-bit mask and keep other high bits intact. |
+| [RV64](../../coffee/ir/tests/test_rv_const_bin.cf) | Use small immediates and shifts for arithmetic and indexed addresses. | Preserve operand order for subtraction and require Zba for scaled adds. |
+
+Two independent CSE studies found the same impossible proof. The
+implementation tests the resolved limit once. If `implies_ult` learns
+how to prove dynamic limits, update the caller's filter in the same change.
+The time saved here cannot be added to the other local measurements.
+See the [integrated comparison](performance-paths.md#component-edits).
+
 ## What the optimizer can prove after lowering
 
 * [Store forwarding](../../coffee/ir/tests/test_opt_cse_width_run.cf)

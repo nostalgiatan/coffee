@@ -505,10 +505,10 @@ class Flow:
             n = self.path_parent(a, n)
         return False
 
-    def join_path(mut self, a: &Ast, base: int, suffix: int) -> int:
-        if suffix < a.count and a.kind[suffix] == int(Nk.Name):
+    def join_path(mut self, a: &Ast, base: int, suffix: int, prefix: int) -> int:
+        if suffix == prefix:
             return base
-        let parent = self.join_path(a, base, self.path_parent(a, suffix))
+        let parent = self.join_path(a, base, self.path_parent(a, suffix), prefix)
         return self.link_path(a, parent, self.path_token(a, suffix))
 
     def projection_root(self, a: &Ast, member: int) -> int:
@@ -528,7 +528,7 @@ class Flow:
 
     # Match prefix + suffix without allocating paths during the solver.
     # A direct destination field has a single token instead of a suffix.
-    def joined_field(self, a: &Ast, base: int, suffix: int, tok: int) -> int:
+    def joined_field(self, a: &Ast, base: int, suffix: int, tok: int, prefix: int) -> int:
         let v = self.projection_root(a, base)
         if v < 0:
             return -1
@@ -542,10 +542,14 @@ class Flow:
                     continue
                 path = self.path_parent(a, path)
             else:
-                while (tail >= a.count or a.kind[tail] == int(Nk.Member)) and (path >= a.count or a.kind[path] == int(Nk.Member)) and same_tok(a, self.path_token(a, path), self.path_token(a, tail)):
+                while tail != prefix:
+                    if path < a.count and a.kind[path] != int(Nk.Member):
+                        break
+                    if not same_tok(a, self.path_token(a, path), self.path_token(a, tail)):
+                        break
                     path = self.path_parent(a, path)
                     tail = self.path_parent(a, tail)
-                if tail >= a.count or a.kind[tail] != int(Nk.Name):
+                if tail != prefix:
                     continue
             if self.same_path(a, path, base):
                 return f
@@ -614,16 +618,28 @@ class Flow:
             let path = self.field_path[f]
             if path >= 0:
                 for i in 0..self.ne:
-                    if self.ev[i] == self.field_var[f] and (self.ek[i] == int(Ev.Let) or self.ek[i] == int(Ev.Assign)):
-                        let v = self.transfer_source(a, self.ea[i] - 1)
+                    if self.ev[i] != self.field_var[f]:
+                        continue
+                    let target = -1
+                    let rhs = -1
+                    if self.ek[i] == int(Ev.Let) or self.ek[i] == int(Ev.Assign):
+                        rhs = self.ea[i] - 1
+                        let v = self.transfer_source(a, rhs)
                         if v >= 0:
                             self.ensure_path(a, v, path)
-                        else:
-                            let base = self.clone_member(a, self.ea[i] - 1)
-                            let src = self.projection_root(a, base)
-                            if src >= 0 and not self.includes_site(a, path, base):
-                                let joined = self.join_path(a, base, path)
-                                self.ensure_path(a, src, joined)
+                            continue
+                    elif self.ek[i] == int(Ev.Write) and self.ed[i] > 0:
+                        target = a.pa[self.en[i]]
+                        rhs = self.ed[i] - 1
+                    if rhs < 0 or (a.kind[rhs] != int(Nk.StructLit) and a.kind[rhs] != int(Nk.Unary)):
+                        continue
+                    let prefix = -1
+                    let base = self.projected_base(a, self.path_parent(a, path), target, rhs, &mut prefix)
+                    let member = self.projected_clone(a, base)
+                    let src = self.projection_root(a, member)
+                    if src >= 0 and not self.includes_site(a, path, member):
+                        let joined = self.join_path(a, member, path, prefix)
+                        self.ensure_path(a, src, joined)
             f += 1
 
     # Copy the current leaf loans, so a later store or scope exit in the
@@ -635,13 +651,9 @@ class Flow:
             if field >= 0:
                 return self.w[self.slot(self.nv + 1 + field) + word]
             return 0
-        let member = self.clone_member(a, rhs)
-        if member >= 0:
-            let f = self.joined_field(a, member, path, -1)
-            if f >= 0:
-                return self.w[self.slot(self.nv + 1 + f) + word]
-        let base = self.projected_base(a, self.path_parent(a, path), -1, rhs)
-        return self.leaf_origin(a, base, self.path_token(a, path), word)
+        let prefix = -1
+        let base = self.projected_base(a, self.path_parent(a, path), -1, rhs, &mut prefix)
+        return self.leaf_origin(a, base, path, prefix, word)
 
     def track_fields(mut self, t: &Tys, g: &mut Syms, v: int) -> void:
         let x = self.v_ty[v]
@@ -1314,7 +1326,7 @@ class Flow:
         if base < 0:
             return 0
         if a.kind[base] == int(Nk.Member):
-            let leaf = self.joined_field(a, base, -1, tok)
+            let leaf = self.joined_field(a, base, -1, tok, -1)
             if leaf >= 0:
                 let slot = self.slot(self.nv + 1 + leaf)
                 for j in 0..self.words:
@@ -1337,27 +1349,51 @@ class Flow:
 
     # Resolve the initializer for the parent of a leaf. A store to an
     # ancestor starts projection at its RHS. Unrelated stores leave it alone.
-    def projected_base(self, a: &Ast, path: int, target: int, rhs: int) -> int:
+    # Keep the resolved prefix so a clone contributes only the remaining
+    # suffix. For b.inner = clone a.pair, b.inner.x needs a.pair.x.
+    def projected_base(self, a: &Ast, path: int, target: int, rhs: int, prefix: &mut int) -> int:
         if target >= 0 and self.same_path(a, path, target):
+            *prefix = path
             return rhs
         if path < a.count and a.kind[path] == int(Nk.Name):
             if target < 0:
+                *prefix = path
                 return rhs
             return -1
-        let base = self.projected_base(a, self.path_parent(a, path), target, rhs)
+        let base = self.projected_base(a, self.path_parent(a, path), target, rhs, prefix)
         if base < 0:
             return base
         if a.kind[base] == int(Nk.StructLit):
             let f = a.child[base]
             while f >= 0:
                 if same_tok(a, a.tok[f], self.path_token(a, path)):
+                    *prefix = path
                     return a.pa[f]
                 f = a.next[f]
         # Encode the nearest unresolved aggregate separately from -1
         # (unrelated store). Its loans must survive joins with exact paths.
         return -2 - base
 
-    def leaf_origin(self, a: &Ast, base: int, tok: int, word: int) -> int:
+    def projected_clone(self, a: &Ast, base: int) -> int:
+        if base <= -2:
+            return self.clone_member(a, -2 - base)
+        return self.clone_member(a, base)
+
+    def leaf_origin(self, a: &Ast, base: int, path: int, prefix: int, word: int) -> int:
+        let member = self.projected_clone(a, base)
+        if member >= 0:
+            let field = self.joined_field(a, member, path, -1, prefix)
+            if field >= 0:
+                let slot = self.slot(self.nv + 1 + field)
+                # A whole-binding clone already has an exact destination
+                # path. For embedded clones keep the aggregate fallback
+                # when the source has no tracked loans for this field.
+                if prefix < a.count and a.kind[prefix] == int(Nk.Name):
+                    return self.w[slot + word]
+                for j in 0..self.words:
+                    if self.w[slot + j] != 0:
+                        return self.w[slot + word]
+        let tok = self.path_token(a, path)
         if base <= -2:
             return self.origins(a, -2 - base, word)
         if base >= 0 and a.kind[base] == int(Nk.StructLit):
@@ -1382,9 +1418,10 @@ class Flow:
                     if self.same_path(a, path, target):
                         self.w[slot] = m
                     else:
-                        let base = self.projected_base(a, self.path_parent(a, path), target, self.ed[i] - 1)
+                        let prefix = -1
+                        let base = self.projected_base(a, self.path_parent(a, path), target, self.ed[i] - 1, &mut prefix)
                         if base != -1:
-                            self.w[slot] = self.leaf_origin(a, base, self.field_tok[f], j)
+                            self.w[slot] = self.leaf_origin(a, base, path, prefix, j)
                     continue
                 if self.eb[i] == 1 and a.kind[target] == int(Nk.Member) and same_tok(a, self.field_tok[f], a.tok[target]):
                     self.w[slot] = m

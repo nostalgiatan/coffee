@@ -147,14 +147,18 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
     let path = cache_path(dir, &txt_of("ownership"), "")
     let known = new_buf(int, 0)
     let masks = new_buf(int, 0)
+    let pinned = False
     if prev.n > 0 and ntodo < bodies.n // 33:
         let changed = new_buf(int, len(todo))
         let roots = new_col()
         if plan.matches(&a, prev, bodies, &mut changed, &mut roots):
-            if suites.restored > 0 and roots.n > 0:
-                # Restoring a changed return origin needs all callers.
-                plan.reparse = True
-            let touched = plan.callers(&a, &mut roots)
+            # Projected bodies hide caller edges. Recheck every changed
+            # unit against the last checked summaries and require exactly
+            # the same return origins before trusting the other callers.
+            pinned = suites.restored > 0 and roots.n > 0
+            let touched = new_buf(u8, 0)
+            if not pinned:
+                touched = plan.callers(&a, &mut roots)
             # Even unchanged bodies need local types when generating code.
             # Only known entries consume a mask. Use the other slots to mark
             # inline bodies until the decision for each function is made.
@@ -165,7 +169,7 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
             known = new_buf(int, a.count + 1)
             for i in 0..plan.nodes.n:
                 let f = plan.nodes.b[i]
-                if changed[plan.units.b[i]] == 0 and touched[f] == 0 and masks[f] == 0:
+                if changed[plan.units.b[i]] == 0 and (pinned or touched[f] == 0) and masks[f] == 0:
                     masks[f] = rd64(prev, 32 + bodies.n + i * 25 + 1)
                     known[f] = 1
                     a.pc[f] = -1
@@ -197,6 +201,13 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
     if t_on:
         say(f"ownership: {flow.own_checked} checked, {flow.own_reused} reused, {flow.own_inferred} inferred\n")
     let ok = front_ok(&a, &sc, &ty, &flow)
+    if ok and pinned:
+        for i in 0..plan.nodes.n:
+            let f = plan.nodes.b[i]
+            let p = 32 + bodies.n + i * 25
+            if own_carrier(&flow, f) != (prev.b[p] == 1) or own_result(&flow, f) != rd64(prev, p + 1):
+                plan.reparse = True
+                return Prep(a=a, ty=ty, ok=False, addr=addr)
     if ok:
         plan.publish(&a, &flow, &path, bodies, prev, &known)
     return Prep(a=a, ty=ty, ok=ok, addr=addr)

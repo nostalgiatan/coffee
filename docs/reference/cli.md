@@ -12,7 +12,7 @@ directories from `coffee.toml`. Coffee doesn't fetch remote packages.
 coffee2 input.cf [-o output] [-I dir|path/name.cfc|name.cflib]... [-O0|-O1|-O2|-O3]
                  [--emit-obj|--emit-flat|--emit-lib=runtime|--emit-lib|--shared] [--emit-ir] [--have-c]
                  [--lines file] [--stats] [--lint-perf] [--incremental dir|--modules dir] [-j n]
-                 [--function-units] [--frozen-imports]
+                 [--function-units] [--frozen-imports [--edit-module PATH]]
                  [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time]
                  [--pic] [--target=TARGET] [--sandbox] [--strength=N]
 coffee2 --link-modules dir -o output [--incremental cache] [--target=TARGET]
@@ -42,7 +42,7 @@ require a Linux host.
 | `--emit-flat` | Write one source file after expanding imports and rewriting the source. |
 | `--emit-lib` | Build a [portable library](../architecture/cflib.md) from self-contained functions with scalar values, integer borrows, length views, read-only fixed arrays, `take str` or acyclic classes with `int`, `bool`, `u8`, `str` and nested class fields. `foo.cf` produces `foo.cflib`. |
 | `-I name.cflib` | Import `c def` signatures and link selected functions. Use `--static` on Linux or `--no-cc` on Windows and macOS. Mac direct links allow [selected libSystem calls](../../coffee/ld/tests/mach-imports.md). With `--emit-obj`, the library supplies declarations and calls remain unresolved. Linux `--incremental` caches generated objects. |
-| `--shared` | Emit a Linux shared library with optional libc memory imports for x86-64, AArch64 or RV64 from Coffee source or `.cflib` with the full compiler. Defaults to `<input>.so`. |
+| `--shared` | Emit a Linux shared library with optional libc memory imports for x86-64, AArch64 or RV64 from Coffee source or `.cflib` with the full compiler. Defaults to `<input>.so`. On x64 and ARM64 Windows, emit a [single-object DLL](../../coffee/ld/tests/pe-shared.md) with named function exports, defaulting to `<input>.dll`. |
 | `-c name.cflib` | Write `name.cfc` from the export index. Use `--emit-obj` separately on a portable library to materialize an object for the selected target. |
 | `--emit-lib=runtime` | Write a [CFL2 module](ir-object.md) for `cfjit`. Add `-g` to write a separate `.map` file. |
 | `--emit-ir` | Print the intermediate representation (IR) so you can inspect the generated instructions. |
@@ -71,6 +71,7 @@ require a Linux host.
 |---|---|
 | `--function-units` | Split eligible top-level definitions in the entry file into [independent build units](../architecture/modular-bootstrap.md#function-units). Use with `--incremental` or `--modules` on a source build without `-g`. Disables inlining of split definitions into callers. |
 | `--frozen-imports` | Edit only the entry against a [checked local view](../architecture/modular-bootstrap.md#checked-imports) from a matching `--modules dir` build. Ignores changes to imported sources and search candidates. Fails on missing or incompatible records. Omit the switch to refresh from live sources. |
+| `--edit-module PATH` | With `--frozen-imports`, read only a recorded imported file or the recorded imports beneath a directory. The entry and other files stay pinned. A change requiring another unit to rebuild is rejected unless it is also selected. |
 | `--modules dir` | Build a closed Linux static, Windows PE or macOS Mach-O program and export its [checked units](../architecture/modular-bootstrap.md). Reuse native objects on edits. Use `-j 1` on Windows and macOS hosts. |
 | `--link-modules dir -o output` | Read only `modules.manifest` and its runtime libraries. Match the build target and alignment. Add `--incremental cache` to reuse verified native units, restore a missing executable or replay compatible code and equal-length live literal edits on Linux ELF. Windows PE and macOS Mach-O repeat layout after changes. |
 | `--incremental dir` | Save the build manifest, import indexes, borrow summaries and per-file objects in a local [incremental cache](#incremental-cache). A manifest hit can reuse the entire static executable. |

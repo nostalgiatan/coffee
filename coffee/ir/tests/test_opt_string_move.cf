@@ -1,0 +1,160 @@
+from drive import *
+
+def live_count_op(f: &Fun, op: int) -> int:
+    let n = 0
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            if f.op[i] == op:
+                n += 1
+            i = f.nx[i]
+    return n
+
+# A string owner needs drop glue instead of a plain free. Test the folded
+# empty arm, both nonempty arms, and an observable store inside one arm.
+def source_case(kind: int) -> int:
+    let src = "let events = 0\nclass Guard:\n    n: int\n    def __drop__(self):\n        events = events * 10 + self.n\n"
+    src += "class Record:\n    label: str\n    n: int\n"
+    src += "def edit(q: &mut Record, k: int):\n    if k > 0:\n        q.n = k + 3\n"
+    if kind == 1:
+        src += "    else:\n        q.n = k + 7\n"
+    src += "def update(k: int) -> Record:\n    p = Record(label=\"coffee\", n=k)\n    q = clone p\n"
+    if kind == 2:
+        src += "    if k > 0:\n        q.n = k + 3\n        events = events * 10 + 4\n"
+    else:
+        src += "    edit(&mut q, k)\n"
+    src += "    return q\n"
+    src += "def run() -> int:\n    first = Guard(n=1)\n    a = update(5)\n    second = Guard(n=2)\n    b = update(-2)\n    if a.label != \"coffee\" or b.label != \"coffee\":\n        return 90\n    return a.n + b.n + len(a.label) + len(b.label)\n"
+    src += "def main() -> int:\n    result = run()\n"
+    if kind == 2:
+        src += "    if events != 421:\n        return 91\n"
+    else:
+        src += "    if events != 21:\n        return 91\n"
+    src += "    return result\n"
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_of(bytes_of_str(&src), len(src), 0, "", &mut t, &mut g)
+    if lw.bad != 0:
+        say(f"lowering failed {kind}\n")
+        return 1
+    let name = new_txt()
+    name.put("update")
+    let n = lw.lib.find(lw.names.find(&name))
+    if n < 0:
+        return 1
+    let failures = 0
+    for phase in 0..2:
+        if phase == 1:
+            module_opt(&mut lw.lib, &mut lw.f, &lw.rs, False)
+        lw.lib.restore(n, &mut lw.f)
+        let branches = live_count_op(&lw.f, int(Op.CondBr))
+        let copies = live_count_op(&lw.f, int(Op.Clone))
+        let drops = live_count_op(&lw.f, int(Op.Drop))
+        let want = 1
+        if phase == 1 and kind != 2:
+            want = 0
+        say(f"case {kind} phase {phase} clones {copies} drops {drops} branches {branches}\n")
+        if verify(&lw.f).n != 0 or copies != want or drops != want or (phase == 1 and branches != 1):
+            failures += 1
+    for level in 0..2:
+        let obj = build_src(clone src, level)
+        if obj.n == 0:
+            return 1
+        let result = run_object(&obj, True)
+        say(f"case {kind} O{level} result {result}\n")
+        if (kind == 1 and result != 25) or (kind != 1 and result != 18):
+            failures += 1
+    return failures
+
+enum Shape:
+    Safe
+    DropHook
+    ReleaseBinding
+    CloneHook
+    OtherType
+    SavedField
+    LateRead
+    PublishCopy
+    CleanupBeforeReturn
+    WrongReturn
+
+# Deliberately construct hook-bearing glue even though the front end
+# rejects cloning a unique handle. Only the module pass can prove a move.
+def synthetic(kind: int) -> int:
+    let lib = new_lib()
+    let ptr = int(Rp.Ptr)
+    let r = int(Rp.I64)
+    let void_rep = int(Rp.Void)
+    let c = new_fun("clone.7", ptr)
+    c.set_block(c.new_block())
+    let p = c.param(0, ptr, -1)
+    let q = c.alloc(8)
+    if kind == int(Shape.CloneHook):
+        c.arg(p)
+        c.call(void_rep, -1, 77)
+    c.store(q, c.load(r, -1, p))
+    c.ret_v(q)
+    lib.save(&c, 0, 10)
+    let name = "drop.7"
+    if kind == int(Shape.OtherType):
+        name = "drop.8"
+    let d = new_fun(&name, void_rep)
+    d.set_block(d.new_block())
+    let item = d.param(0, ptr, -1)
+    if kind == int(Shape.DropHook):
+        d.arg(item)
+        d.call(void_rep, -1, 78)
+    if kind == int(Shape.ReleaseBinding):
+        d.arg(d.load(r, -1, item))
+        d.ccall(void_rep, -1, 79, 0)
+    d.free_n(item, 8)
+    d.ret_void()
+    lib.save(&d, 1, 11)
+    let f = new_fun("transfer", ptr)
+    f.set_block(f.new_block())
+    let flag = f.param(0, int(Rp.I8), -1)
+    let out = f.param(0, ptr, -1)
+    let x = f.alloc(8)
+    let field = f.field(x, 0)
+    let v = f.cint(r, 5)
+    f.store(field, v)
+    if kind == int(Shape.SavedField):
+        f.store(out, field)
+    let y = f.clone_of(x, 10)
+    let arm = f.new_block()
+    let end = f.new_block()
+    f.condbr(flag, f.mk_edge(end), f.mk_edge(arm))
+    f.set_block(arm)
+    if kind == int(Shape.LateRead):
+        v = f.load(r, -1, field)
+    if kind == int(Shape.PublishCopy):
+        f.store(out, y)
+    f.store(f.field(y, 0), v)
+    f.br(end)
+    f.set_block(end)
+    f.drop_of(x, 11)
+    if kind == int(Shape.CleanupBeforeReturn):
+        f.drop_of(out, 11)
+    if kind == int(Shape.WrongReturn):
+        f.ret_v(out)
+    else:
+        f.ret_v(y)
+    let want = kind == int(Shape.Safe)
+    if verify(&c).n != 0 or verify(&d).n != 0 or verify(&f).n != 0:
+        say(f"bad fixture {kind}\n")
+        return 1
+    if optimize_clones(&mut f, &mut lib, True) != want or verify(&f).n != 0:
+        say(f"wrong move decision {kind}\n")
+        return 1
+    if (live_count_op(&f, int(Op.Clone)) == 0) != want or (live_count_op(&f, int(Op.Drop)) == 0) != want:
+        return 1
+    return 0
+
+def main() -> int:
+    let failures = 0
+    for k in 0..3:
+        failures += source_case(k)
+    for k in 0..10:
+        failures += synthetic(k)
+    say(f"string move failures {failures}\n")
+    return failures

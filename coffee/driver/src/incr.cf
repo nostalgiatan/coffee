@@ -812,8 +812,10 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
             say(f"function units: {n - fl.nunit} split from entry\n")
     let bodies = unit_bodies(&a0, &spans)
     if fl.view.active:
-        for j in 33..fl.view.bodies.n:
-            bodies.b[j] = fl.view.bodies.b[j]
+        for u in 1..fl.nunit:
+            if fl.view.live[u] == 0:
+                for j in u * 33..u * 33 + 33:
+                    bodies.b[j] = fl.view.bodies.b[j]
     phase("hashes")
     let prev = new_txt()
     if allow_reuse:
@@ -861,11 +863,17 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     if fl.view.active:
         if prev.n == 0 or not binding_equal(&prev, 0, &fl.view.shape, 0) or not fl.view.shape.same(&plan.shape.hex()):
             return -3
-        for u in 1..fl.nunit:
-            if not binding_equal(&prev, 32 + u * 33, &bodies, u * 33):
+        for u in 0..n:
+            let source = u
+            if source >= fl.nunit:
+                source = 0
+            if fl.view.live[source] == 0 and not binding_equal(&prev, 32 + u * 33, &bodies, u * 33):
                 return -3
         for i in 0..ntodo:
-            if todo[i] > 0 and todo[i] < fl.nunit:
+            let source = todo[i]
+            if source >= fl.nunit:
+                source = 0
+            if fl.view.live[source] == 0:
                 return -3
     let compiled = ntodo
     let reused = n - ntodo
@@ -893,6 +901,8 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     if fl.view.active:
         if t_on:
             say(f"interfaces: {fl.nunit - 1} imports, {suites.restored // 4} projected bodies\n")
+            if fl.view.selected > 0:
+                say(f"component: {fl.view.selected} selected, {fl.nunit - fl.view.selected} frozen\n")
     else:
         suites.publish(dir)
         publish_view(fl, &suites.ranges, &bodies, plan.shape)
@@ -1084,5 +1094,7 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         let more = add_dwarf(&exe, &dbg)
         if more.n > 0:
             write_file(out, &more)
+    if rc == 0 and fl.view.pending.n > 0:
+        publish_view(fl, &suites.ranges, &bodies, plan.shape)
     phase("link")
     return rc

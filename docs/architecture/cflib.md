@@ -26,7 +26,7 @@ architecture differs, rebuild the runtime module for that target.
 
 A portable export can forward a moved string or an approved owner class
 through a private generic identity helper of the form `(take T) -> T`.
-It can wrap one checked selector that returns one of two owned arguments.
+It can wrap a checked selector that returns one of two owned arguments.
 The compiler verifies the template and the actual arguments before
 [erasing the helper](../../coffee/ir/tests/test_portable_owner_forward.cf).
 The public signature and release binding still describe the concrete type.
@@ -102,6 +102,11 @@ Tea defaults to static binding. Linux hosts on x86-64, AArch64 and RV64 also sup
 [`link = "shared"`](../reference/tea.md#portable-libraries). The lock pins
 the manifest and the binary's SHA-256. Deploy the generated shared files
 next to the client. The compiler can also emit a shared library directly.
+The full driver can also turn one source or portable library into a
+[Windows DLL](../../coffee/ld/tests/pe-shared.md) with `--target=x86_64-windows --shared`
+or `--target=aarch64-windows --shared`. This path exports named functions.
+Tea's shared dependency deployment still targets Linux.
+
 The ELF linker handles one Linux PIC object for x86-64, AArch64 or RV64,
 binds internal calls locally and exports `c def` functions. It can resolve
 [memory operations, `strcmp`, `strlen`, `write` and `exit`](../../coffee/ld/src/shared_elf.cf)
@@ -142,6 +147,14 @@ branch of a boolean test. After checking the program, the producer rewrites
 a direct tail call in the export to those two returns. The resulting bytes
 match an explicitly branched export. No generic body or type parameter
 crosses the boundary.
+
+[Selections can nest](../../coffee/ir/tests/test_portable_owner_tree.cf) when
+every leaf is a distinct named `take` argument of the same type and
+every test is a supported boolean input. The producer validates the whole
+tree before rewriting it. The eight argument slots bound the tree. If the
+class or any descendant has a release binding, only the one-level form
+is allowed. Deferring an intermediate drop could change the order of
+observable releases. The wire format is unchanged.
 
 ```coffee
 c def update(x: &mut int, y: &int) -> int:

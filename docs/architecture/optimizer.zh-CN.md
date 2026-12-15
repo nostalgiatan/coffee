@@ -1,5 +1,7 @@
 # Coffee 如何安排优化顺序
 
+[本轮联合验证](optimizer.md#combining-optimizations-without-another-whole-function-pass)覆盖动态上界的支配树查询、相邻下标、分支汇合后的字符串返回，以及循环不变量的窄值填充。x86-64 可合并栈槽偏移和立即数写入，AArch64 简化低位掩码，RV64 根据目标扩展选择移位和变址指令。跨架构测试同时检查结果和析构次数。
+
 [跨阶段优化](optimizer.md#sharing-work-without-widening-the-proof)让同地址的整型加载复用前一次写入，倒序遍历复用同一个减法结果，定长窗口简化向量循环入口。内联后，两个分支在同一处释放私有对象时可消除部分复制。每项优化都保留独立的退出条件。
 
 [English](optimizer.md) · [架构目录](README.zh-CN.md) · [验收记录](validation.md)

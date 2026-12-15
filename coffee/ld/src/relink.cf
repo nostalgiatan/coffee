@@ -278,7 +278,7 @@ def replay_object(plan: &mut Txt, saved: int, at: int, count: int, limit: int, c
     # rejects any table in the skipped interval before we use the result.
     # The swaps and final digest still use the entire original input.
     let sh = rd64(obj, 40)
-    if sh < limit or sh != obj.n - 64 * (10 + count * 2):
+    if sh < limit or sh > obj.n - 10 * 64 or sh != obj.n - 64 * (10 + count * 2):
         return False
     let l = new_linker()
     l.blob = Txt(b=new_buf(int, obj.n), n=obj.n)
@@ -287,15 +287,26 @@ def replay_object(plan: &mut Txt, saved: int, at: int, count: int, limit: int, c
     let src_bytes = int(buf_ptr(obj.b))
     let dst_bytes = int(buf_ptr(l.blob.b))
     memcpy(dst_bytes as object, src_bytes as object, 64 * 8)
-    # Large x86-64 pools are checked directly against the original object.
+    # Marked x86-64 pools are checked directly against the original object.
     # literal_section still verifies size and excludes aliases.
     let tail = limit
     if table != 0 and ld_arch == 0:
         let pool = rd32(plan, table)
-        if pool >= 65536 and ld_span(limit, pool, sh):
-            tail += pool
+        if not ld_span(limit, pool, sh):
+            return False
+        tail += pool
     memcpy((dst_bytes + 8 * tail) as object, (src_bytes + 8 * tail) as object, (obj.n - tail) * 8)
     l.quiet = True
+    # The checked section table includes section 5. Size the name index
+    # before add_object interns symbols so growth need not re-read each
+    # name. This is only a capacity hint, never a trusted symbol count.
+    let sym = sh + 5 * 64
+    let sym_size = rd64(obj, sym + 32)
+    let cap = len(l.ht)
+    if sym_size // 24 > cap // 2 and ld_span(rd64(obj, sym + 24), sym_size, sh):
+        while cap < (sym_size // 24) * 2:
+            cap *= 2
+        l.ht = new_buf(int, cap)
     l.add_object(0, &txt_of("relink"))
     if l.errs != 0 or l.pools.n != 1 or l.sc_off.b[2] != limit:
         return False

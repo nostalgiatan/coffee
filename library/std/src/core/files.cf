@@ -27,3 +27,33 @@ def translate_open_flags(flags: int, create: int, exclusive: int, truncate: int,
     if (flags & 1024) != 0:
         mode = mode | append
     return mode
+
+def directory_separator(byte: int, windows: bool) -> bool:
+    return byte == '/' or (windows and byte == 92)
+
+# Skip the drive or UNC server/share before creating Windows path prefixes.
+# Device namespaces have different parsing rules and are not supported.
+def windows_dir_start(path: &str) -> int:
+    if len(path) < 2:
+        return 0
+    if path[1] == ':':
+        let drive = path[0]
+        if not ((drive >= 'A' and drive <= 'Z') or (drive >= 'a' and drive <= 'z')):
+            return -1
+        return 2
+    if not directory_separator(path[0], True) or not directory_separator(path[1], True):
+        return 0
+    let i = 2
+    for part in 0..2:
+        let start = i
+        while i < len(path) and not directory_separator(path[i], True):
+            i += 1
+        if i == start:
+            return -1
+        if part == 0:
+            if i - start == 1 and (path[start] == '?' or path[start] == '.'):
+                return -1
+            if i == len(path):
+                return -1
+            i += 1
+    return i

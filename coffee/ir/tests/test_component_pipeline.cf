@@ -1,0 +1,58 @@
+# Each packet owns its header until the consumer leaves the iteration.
+# Record the final unsigned words, even for packets the consumer rejects.
+let released = 0
+let headers = 0
+
+class Packet:
+    words: buf<u16>
+
+    def __drop__(self):
+        headers = headers * 65536 + int(self.words[0])
+        released += 1
+
+def expand(size: &mut u16):
+    *size = u16(int(*size) + 1)
+
+def trim(size: &mut u16):
+    *size = u16(int(*size) - 1)
+
+def consume(raw: [int; 4], adjust: def(&mut u16) -> void) -> int:
+    let total = 0
+    for i in 0..4:
+        if released != i:
+            return -2
+        let packet = Packet(words=new_buf(u16, 1))
+        packet.words[0] = u16(raw[i])
+        adjust(&mut packet.words[0])
+        # Decode the same word through the owner after the callback writes it.
+        let size = i16(packet.words[0])
+        if size < i16(0):
+            if size == i16(-32768):
+                return total + int(size)
+            continue
+        if size == i16(0):
+            break
+        total += int(size)
+    return total
+
+def check(raw: [int; 4], adjust: def(&mut u16) -> void, total: int, count: int, audit: int) -> bool:
+    released = 0
+    headers = 0
+    let got = consume(raw, adjust)
+    return got == total and released == count and headers == audit
+
+def main() -> int:
+    # Negative padding, a valid length, then the signed abort marker.
+    if not check([65534, 3, 32767, 9], expand, -32764, 3, 0xffff00048000):
+        return 1
+    # Unsigned underflow, largest valid length, then the end marker.
+    if not check([0, 32768, 1, 9], trim, 32767, 3, 0xffff7fff0000):
+        return 2
+    # An empty audit alone cannot distinguish an immediate break from no drop.
+    if not check([65535, 1, 2, 3], expand, 0, 1, 0):
+        return 3
+    if not check([32769, 1, 2, 3], trim, -32768, 1, 32768):
+        return 4
+    if not check([0, 1, 2, 3], expand, 10, 4, 0x0001000200030004):
+        return 5
+    return 0

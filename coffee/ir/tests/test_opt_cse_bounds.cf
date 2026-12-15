@@ -1,0 +1,112 @@
+from opt_cse import *
+
+# The second comparison is local before value numbering. Its resolved
+# predicate is nonlocal and the runtime limit does not prevent an exact
+# match. Parallel edges, however, carry no truth value.
+def repeat_dynamic(edge: int) -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("repeat_dynamic", r)
+    let entry = f.new_block()
+    let path = f.new_block()
+    let check = f.new_block()
+    let yes = f.new_block()
+    let no = f.new_block()
+    f.set_block(entry)
+    let index = f.param(entry, r, -1)
+    let limit = f.param(entry, r, -1)
+    let c = f.cmp(int(Pr.ULt), index, limit)
+    if edge == 1:
+        f.condbr(c, f.mk_edge(path), f.mk_edge(no))
+    elif edge == 0:
+        f.condbr(c, f.mk_edge(yes), f.mk_edge(path))
+    else:
+        f.condbr(c, f.mk_edge(path), f.mk_edge(path))
+    f.set_block(path)
+    f.br(check)
+    f.set_block(check)
+    let duplicate = f.raw(int(Op.Cmp), int(Rp.I8), -1, index, limit, -1, int(Pr.ULt))
+    let t = f.condbr(duplicate, f.mk_edge(yes), f.mk_edge(no))
+    f.set_block(yes)
+    f.ret_v(index)
+    f.set_block(no)
+    f.ret_v(limit)
+    let before = verify(&f)
+    let dom = dominators(&f)
+    if before.n != 0 or not cse_branches(&mut f, &dom):
+        return False
+    let after = verify(&f)
+    if after.n != 0 or f.follow(duplicate) != c:
+        return False
+    if edge < 0:
+        return f.follow(f.a[t]) == c
+    return f.a[t] == f.cint(int(Rp.I8), edge)
+
+# A successful signed test implies the later unsigned one only when
+# the limit is known, large enough, and the index is nonnegative.
+# Mode 1 gets its constant from forwarding during the very same walk.
+def signed_guard(mode: int) -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("signed_guard", r)
+    let entry = f.new_block()
+    let guard = f.new_block()
+    let check = f.new_block()
+    let yes = f.new_block()
+    let no = f.new_block()
+    f.set_block(entry)
+    let n = f.param(entry, r, -1)
+    let p = f.param(entry, int(Rp.Ptr), -1)
+    let q = f.param(entry, int(Rp.Ptr), -1)
+    let start = 0
+    if mode == 4:
+        start = -1
+    f.arg(f.cint(r, start))
+    f.br(guard)
+    f.set_block(guard)
+    let index = f.param(guard, r, -1)
+    let limit = f.cint(r, 12)
+    let test = f.cmp(int(Pr.SLt), index, f.cint(r, 10))
+    if mode == 5:
+        f.condbr(test, f.mk_edge(no), f.mk_edge(check))
+    else:
+        f.condbr(test, f.mk_edge(check), f.mk_edge(no))
+    f.set_block(check)
+    if mode == 1 or mode == 6 or mode == 7:
+        f.store(p, limit)
+        if mode == 6:
+            f.store(q, n)
+        elif mode == 7:
+            f.arg(p)
+            f.call(int(Rp.Void), -1, 0)
+        limit = f.load(r, -1, p)
+    elif mode == 2:
+        limit = n
+    elif mode == 3:
+        limit = f.cint(r, 9)
+    let c = f.cmp(int(Pr.ULt), index, limit)
+    let t = f.condbr(c, f.mk_edge(yes), f.mk_edge(no))
+    f.set_block(yes)
+    f.ret_v(index)
+    f.set_block(no)
+    f.ret_v(n)
+    let before = verify(&f)
+    let dom = dominators(&f)
+    let hit = mode == 0 or mode == 1
+    if before.n != 0 or cse_branches(&mut f, &dom) != hit:
+        return False
+    let after = verify(&f)
+    if after.n != 0:
+        return False
+    if hit:
+        return f.a[t] == f.cint(int(Rp.I8), 1)
+    return f.follow(limit) == limit and f.a[t] == c
+
+def main() -> int:
+    for k in 0..3:
+        if not repeat_dynamic(k - 1):
+            say("dynamic predicate scope failed\n")
+            return 1
+    for mode in 0..8:
+        if not signed_guard(mode):
+            say("signed bounds implication failed\n")
+            return 10 + mode
+    return 0

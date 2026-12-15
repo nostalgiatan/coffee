@@ -219,7 +219,9 @@ def record_key(facts: &mut PlanFacts, fl: &Flat, tree: &Ast, spans: &Col, it: &I
         if it.inline_node[x] != 0:
             shared = 1
         let digest = Hash(a=it.ia[x], b=it.ib[x]).hex()
-        facts.keys.add(u, v, &f"{json_word(tree, tok)}\t{contract_kind(tree.kind[node])}\t{x}\t{fl.src_of_line(tree.toks.line[tok])}\t{shared}\t{txt_str(&digest)}\t{reason}")
+        let item = f"{json_word(tree, tok)}\t{contract_kind(tree.kind[node])}"
+        let shape = f"{shared}\t{txt_str(&digest)}"
+        facts.keys.add(u, v, &f"{item}\t{x}\t{fl.src_of_line(tree.toks.line[tok])}\t{shape}\t{reason}", &f"{item}\t{shape}")
 
 # Decode the sealed ownership suffix against the current hoisted AST.
 # Item ordinals by themselves have no stable meaning across edits.
@@ -368,7 +370,8 @@ def symbol_graph(ld: &Linker, fl: &Flat, tree: &Ast, objects: &mut DependencyGra
                 if sec >= 0 and ld.group_of(sec) == g_text():
                     kind = "code"
                 if facts.contract:
-                    facts.objects.add(owner[s], owner[ld.final_sym(s)], &f"{txt_str(&name)}\t{kind}\t{counts[s]}\t{kept[s]}")
+                    let symbol = f"{txt_str(&name)}\t{kind}"
+                    facts.objects.add(owner[s], owner[ld.final_sym(s)], &f"{symbol}\t{counts[s]}\t{kept[s]}", &symbol)
                 if detail:
                     say(f"symbol\t{owner[s]}\t{owner[ld.final_sym(s)]}\t{counts[s]}\t{kept[s]}\t{kind}\t{txt_str(&name)}\n")
     if detail:
@@ -410,7 +413,8 @@ def import_graph(scope: &ModuleScope, n: int, detail: bool, facts: &mut PlanFact
             if rows.remote[i] >= 0:
                 original = scope.spelling(rows.remote[i])
             if facts.contract:
-                facts.imports.add(u, v, &f"{original}\t{local}\t{rows.line[i]}")
+                let binding = f"{original}\t{local}"
+                facts.imports.add(u, v, &f"{binding}\t{rows.line[i]}", &binding)
             if facts.cycles.enabled:
                 facts.cycles.add(u, v, 0, &f"{rows.line[i]}\t{original}\t{local}")
             if detail:

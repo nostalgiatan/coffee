@@ -1,0 +1,92 @@
+from cflib_emit import *
+from cstr import *
+
+# The first forwarding link may be late, point into the prefix, or
+# start a cycle. Bounds and cycles must be checked before verification.
+def check_forwards() -> int:
+    let f = new_fun("", int(Rp.I64))
+    f.set_block(f.new_block())
+    let a = f.cint(int(Rp.I64), 1)
+    let b = f.cint(int(Rp.I64), 2)
+    let c = f.cint(int(Rp.I64), 3)
+    f.ret_v(c)
+    if not portable_shape(&f):
+        return 1
+    f.fwd[c] = a
+    if not portable_shape(&f):
+        return 2
+    f.fwd[c] = f.ni
+    if portable_shape(&f):
+        return 3
+    f.fwd[c] = c
+    if portable_shape(&f):
+        return 4
+    f.fwd[c] = b
+    f.fwd[b] = c
+    if portable_shape(&f):
+        return 5
+    return 0
+
+# Use the ordinary insertion path as an independent oracle for all
+# ordinals, including hidden names never reached by a sparse read.
+def check_directory() -> int:
+    let src = new_txt()
+    for i in 0..160:
+        src.put(&f"def hidden{i}() -> int: return {i}\n")
+        src.put(&f"c def visible{i}() -> int: return hidden{i}()\n")
+    let t = build_portable_ast(parse_flat(txt_str(&src)), 0)
+    let x = cfl_index(&t)
+    if x.count != 320:
+        return 6
+    let reference = new_names()
+    let sum = cfl_word(&t, 4)
+    let roots = new_buf(int, x.count)
+    let last = -1
+    for id in 0..x.count:
+        if x.names[id].n == 0:
+            reference.add(&f".cfl.{sum}.{id}")
+        else:
+            reference.add_bytes(&x.names[id])
+            last = id
+    if last < 0:
+        return 7
+    for pass in 0..4:
+        let full = pass == 1 or pass == 2
+        for id in 0..x.count:
+            roots[id] = 0
+            if full or id == last:
+                roots[id] = 1
+        let lw = reader_lower()
+        if pass == 2:
+            lw.mc.o.sym(&txt_word("preexisting"))
+        if portable_read(&t, &mut lw, &x, &roots) != 0 or lw.names.cnt != x.count:
+            return 8
+        if full:
+            if lw.lib.nf != x.count:
+                return 9
+        elif lw.lib.nf != 2 or lw.lib.f_id[0] != last:
+            return 10
+        for id in 0..x.count:
+            let word = new_txt()
+            reference.put(&mut word, id)
+            if lw.names.hs[id] != reference.hs[id] or lw.names.find(&word) != id:
+                return 11
+        let ns = lw.mc.o.ns
+        if pass == 2 and lw.mc.o.sym(&txt_word("preexisting")) != 2:
+            return 12
+        for id in 0..x.count:
+            if x.names[id].n > 0 and roots[id] != 0:
+                let slot = lw.mc.o.sym(&x.names[id])
+                if lw.mc.o.ns != ns or lw.mc.o.s_pub[slot - 2] != 1:
+                    return 13
+    let bad = reader_lower()
+    let short = new_buf(int, 1)
+    if portable_read(&t, &mut bad, &x, &short) != cfl_bad_section():
+        return 14
+    return 0
+
+def main() -> int:
+    let rc = check_forwards()
+    if rc != 0:
+        return rc
+    return check_directory()

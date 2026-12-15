@@ -1,0 +1,124 @@
+from cflib_emit import *
+
+def tree_lib(src: str, opt: int) -> Txt:
+    return build_portable_ast(parse_flat(src), opt)
+
+def selectors() -> str:
+    let src = "def pass_on<T>(take value: T) -> T:\n    return take value\n"
+    src += "def pick<T>(left: bool, take x: T, take y: T) -> T:\n    if left:\n        return take x\n    else:\n        return take y\n"
+    return src
+
+# A shared cleanup edge must preserve the selected owner and pass null
+# only in that owner's drop slot. All other slots keep their own input.
+def tree_cleanup(f: &Fun, flags: int, owners: int, frees: int) -> bool:
+    let join = -1
+    let count = 0
+    for i in 0..f.ni:
+        if f.op[i] == int(Op.Free):
+            count += 1
+        elif f.op[i] == int(Op.Ret):
+            if join >= 0 or f.op[f.a[i]] != int(Op.Param):
+                return False
+            join = f.blk[f.a[i]]
+    if join <= 0 or count != frees or f.npar[join] != owners + 1:
+        return False
+    let seen = 0
+    for e in 0..f.ne:
+        if f.eto[e] != join:
+            continue
+        let start = f.eargs[e]
+        let keep = f.pool[start]
+        if f.op[keep] != int(Op.Param) or f.blk[keep] != 0:
+            return False
+        for k in 0..owners:
+            let drop = f.pool[start + k + 1]
+            let input = f.param_at(0, flags + k)
+            if input == keep:
+                if f.op[drop] != int(Op.Const) or f.aux[drop] != 0 or (seen & (1 << k)) != 0:
+                    return False
+                seen = seen | (1 << k)
+            elif input != drop:
+                return False
+    return seen == (1 << owners) - 1
+
+def tree_cases(opt: int) -> int:
+    let head = "class Box:\n    text: str\n" + selectors()
+    let word = "c def word(top: bool, side: bool, take a: str, take b: str, take c: str) -> str:\n"
+    let box = "c def box(top: bool, side: bool, last: bool, take a: Box, take b: Box, take c: Box, take d: Box) -> Box:\n"
+    let src = head + word + "    return pass_on(pick(top, pass_on(pick(side, take b, a)), pass_on(c)))\n"
+    src += box + "    return pick(top, pick(side, d, b), pick(last, pass_on(c), a))\n"
+    let data = tree_lib(src, opt)
+    let x = cfl_index(&data)
+    if x.count != 2 or cfl_takes(x.refs[0]) != 28 or cfl_takes(x.refs[1]) != 120:
+        return 1
+    let direct = head + word + "    if top:\n        if side:\n            return b\n        return a\n    return c\n"
+    direct += box + "    if top:\n        if side:\n            return d\n        return b\n    if last:\n        return c\n    return a\n"
+    if not data.same(&tree_lib(direct, opt)):
+        return 2
+    let lw = reader_lower()
+    if read_cflib(&data, &mut lw) != 0 or lw.lib.nf != 2:
+        return 3
+    lw.lib.restore(0, &mut lw.f)
+    if not tree_cleanup(&lw.f, 2, 3, 3):
+        return 4
+    lw.lib.restore(1, &mut lw.f)
+    if not tree_cleanup(&lw.f, 3, 4, 8):
+        return 5
+    return 0
+
+# Exercise the final ABI slot and a flag reused in disjoint subtrees.
+def tree_wide(opt: int) -> int:
+    let head = selectors() + "c def wide(t: bool, s: bool, u: bool, take a: str, take b: str, take c: str, take d: str, take e: str) -> str:\n"
+    let src = head + "    return pick(t, pick(s, a, b), pick(u, c, pick(s, d, e)))\n"
+    let data = tree_lib(src, opt)
+    let x = cfl_index(&data)
+    let lw = reader_lower()
+    if x.count != 1 or cfl_takes(x.refs[0]) != 248 or read_cflib(&data, &mut lw) != 0:
+        return 13
+    lw.lib.restore(0, &mut lw.f)
+    if not tree_cleanup(&lw.f, 3, 5, 5):
+        return 14
+    if tree_lib(head + "    return pick(t, pick(s, a, e), pick(u, c, pick(s, d, e)))\n", opt).n != 0:
+        return 15
+    return 0
+
+def tree_limits(opt: int) -> int:
+    let api = selectors() + "c def choose(f: bool, g: bool, take a: str, take b: str, take c: str) -> str:\n"
+    if tree_lib(api + "    return pick(f, a, pick(g, b, c))\n", opt).n == 0:
+        return 6
+    if tree_lib(api + "    return pick(f, a, pick(g, b, pass_on(a)))\n", opt).n != 0:
+        return 7
+    if tree_lib(api + "    return pick(f, a, pick(g, b, clone c))\n", opt).n != 0:
+        return 8
+    if tree_lib(api + "    return pick(f, pick(not g, a, b), c)\n", opt).n != 0:
+        return 9
+    let altered = "def other<T>(f: bool, take a: T, take b: T) -> T:\n    if f:\n        return b\n    return a\n"
+    if tree_lib(altered + api + "    return pick(f, a, other(g, b, c))\n", opt).n != 0:
+        return 10
+    # An inner call could invoke the release hook before the outer call.
+    # Check both a direct hook and one reached through an owned field.
+    let guard = "c def cf_release_Guard(n: int) -> void:\nclass Guard:\n    n: int\n    def __drop__(self):\n        cf_release_Guard(self.n)\n"
+    for k in 0..2:
+        let name = "Guard"
+        let head = clone guard
+        if k == 1:
+            head += "class Wrap:\n    child: Guard\n"
+            name = "Wrap"
+        head += selectors() + f"c def select(f: bool, g: bool, take a: {name}, take b: {name}, take c: {name}) -> {name}:\n"
+        if tree_lib(head + "    return pick(f, a, b)\n", opt).n == 0:
+            return 11
+        if tree_lib(head + "    return pick(f, a, pick(g, b, c))\n", opt).n != 0:
+            return 12
+    return 0
+
+def main() -> int:
+    for opt in 0..2:
+        let rc = tree_cases(opt)
+        if rc == 0:
+            rc = tree_limits(opt)
+        if rc == 0:
+            rc = tree_wide(opt)
+        if rc != 0:
+            say(f"owner tree check {rc} failed at -O{opt}\n")
+            return rc
+    return 0

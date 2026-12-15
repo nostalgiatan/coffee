@@ -821,8 +821,10 @@ can appear inside one outer buffer, such as `buf<[Ticket; 2]>`. Declare the fiel
 the enclosing class and the class before the task. The compiler
 infers the type from a constructor or a previously declared, non-throwing
 factory with an explicit class result. Between two direct waits in that suite,
-`g = acquire(g.id + 1)` can replace a class owner created by the same
-unshadowed factory. The old value drops on assignment. Keep other owners and borrows
+`g = acquire(g.id + 1)` can replace a class owner using a different unshadowed
+direct factory returning the same class. Direct assignments in complete
+`if/elif/else` arms without waits are also supported. The old value drops
+on assignment. Keep other owners and borrows
 within a segment. See [waits and cancellation](docs/reference/async.md).
 
 <a id="安全缓冲区-buft"></a>

@@ -554,6 +554,31 @@ def lex_bytes(src: &buf<int>, size: int) -> Tokens:
     lex_into(src, size, 0, size, &mut t, True, 1, 0)
     return t
 
+# Copy only live positions. A caller may already have allocated hundreds
+# of thousands of slots by the time a denser input needs a larger table.
+def expand_positions(old: &buf<u32>, count: int, cap: int) -> buf<u32>:
+    let result = new_buf(u32, cap)
+    for q in 0..count:
+        result[q] = old[q]
+    return result
+
+def reserve_scan(t: &mut Tokens, estimate: int) -> void:
+    # Allow some slack for layout and EOF. Match the driver's speculative
+    # limit of 3 MiB per position column. Normal growth remains available.
+    let cap = estimate + estimate // 16 + 1
+    if cap > 786432:
+        cap = 786432
+    if cap <= len(t.kind):
+        return
+    let kind = new_buf(u8, cap)
+    for q in 0..t.count:
+        kind[q] = t.kind[q]
+    t.kind = kind
+    t.start = expand_positions(&t.start, t.count, cap)
+    t.end = expand_positions(&t.end, t.count, cap)
+    t.line = expand_positions(&t.line, t.count, cap)
+    t.col = expand_positions(&t.col, t.count, cap)
+
 # Appends the tokens of `src[from, n)` to `t`, ending with an Eof. `at_bol` says the range
 # starts a line (indentation counts); `line` and `line_start` place it in the file. An
 # f-string's `{expression}` is lexed this way, after the main stream.
@@ -572,8 +597,16 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
     let line_start = line_start0
     let at_bol = at_bol0
     let i = from
+    # Sample only large fresh scans with a small or default capacity hint.
+    # An import prefix can end well before the end of its backing file.
+    let sample = 16384
+    let estimate = n >= 65536 and n <= size and from == 0 and t.count == 0 and len(t.kind) <= n // 3
     while i < n:
         if at_bol:
+            if estimate and t.count >= sample:
+                estimate = False
+                if i > 0:
+                    reserve_scan(t, n * sample // i)
             # Measure indentation; blank and comment-only lines are ignored.
             let j = i
             # Consume complete indentation groups. The scalar loop handles

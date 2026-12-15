@@ -182,12 +182,13 @@ cmp work/driver.plan work/by-id.plan
 
 Without a selector the output is unchanged. With one, the
 [collector](module_graph_contract.cf) inserts an `external` row per
-crossing witness, then a single `contract` row after any cycle records
+crossing witness, then one `fingerprint` and one `contract` after any cycle records
 and before the first batch. All ordinary plan rows remain in place.
 
 | Record | Remaining TSV fields, in order |
 | --- | --- |
 | `external` | consumer component, provider component, consumer owner, provider owner, consumer unit, provider unit, layer, name, layer-specific fields |
+| `fingerprint` | version (`1`), selected component, [input digest](#component-input-fingerprint) |
 | `contract` | version (`1`), selected component, import row count, key row count, object row count |
 
 Join unit IDs to `member` for source labels and object paths. Each
@@ -234,7 +235,50 @@ IDs and unsupported modes fail with usage (exit 2). Run the
 coffee2 coffee/driver/tools/test_module_graph_contract.cf "${inc[@]}" -j 1 -O0 \
     --verify -o work/test-contract
 (cd work && ./test-contract)
+coffee2 coffee/driver/tools/test_module_graph_fingerprint.cf "${inc[@]}" -j 1 -O0 \
+    --verify -o work/test-fingerprint
+(cd work && ./test-fingerprint)
 ```
+
+### Component input fingerprint
+
+After a successful query, require exactly one `fingerprint` row, version
+`1`, the selected component ID from `contract` and 32 lowercase hex digits.
+Compare the version and digest across builds. The ID only joins rows in
+the same report. A component without external dependencies still hashes
+its members. Plans without a selector omit the row.
+
+To reproduce [version 1](module_graph_fingerprint.cf), build these records
+from the TSV. Separate fields by a single TAB, preserving the printed bytes
+without a trailing TAB or newline.
+
+* For each selected `member`, use `member`, owner and unit label (fields
+  1, 5 and 4). Use the full printed label, including any function suffix.
+* For each `external`, start with layer, consumer owner, consumer unit
+  label, provider owner and provider unit label. Join fields 6 and 7 to
+  `member` by unit ID to get the labels. Append fields 9 and 10 (binding
+  and alias, item and kind, or symbol and code/data). For `key` also
+  append fields 13 and 14 (shared flag and interface digest).
+
+Sort all records together in ascending byte order, retaining duplicates.
+Start with [new_hash()](../src/cache_bytes.cf), call `add_txt` on
+`coffee-component-inputs-v1`, then on each sorted record. Each call
+includes one end marker (integer 256). Emit `hex()`. The
+[Coffee regression](test_module_graph_fingerprint.cf) independently
+replays a three-file example and a component with no prerequisites.
+
+This measures the selected job's external **inputs**. Local bodies,
+source lines, evidence paths, numeric IDs, cache paths, batch actions and
+relocation counts are excluded. A local edit preserves the digest when
+membership and these external requirements stay fixed. Changing a reached
+shared body can change the interface digest. A new dependency, including
+a conservative spelling match, can also change the result. Compare builds
+with consistent path spellings, partitioning and compiler settings.
+Generated names can embed discovery numbers and are hashed as printed.
+
+The two cache hash lanes are non-cryptographic. Equality does not verify
+exports to consumers, a complete ABI, target options, return origins or
+artifact integrity. Keep the compiler's cache and type checks in place.
 
 ### Replaying cycles
 

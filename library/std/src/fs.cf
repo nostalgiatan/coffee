@@ -1,11 +1,11 @@
 from libc import write as copy_write of c
 from std.platform.files import platform_path_mode, platform_file_parts, platform_unlink, platform_create_dir, platform_remove_dir, platform_rename
 from std.time import clock_value
-from std.core.files import append_open_flags, truncate_open_flags
+from std.core.files import append_open_flags, truncate_open_flags, directory_separator, windows_dir_start
 from std.core.lines import LineState, scan_line, finish_line, line_pending
 from io import IoCode, read_all_fd, read_all_fd_limited, write_all_fd
 from sys import sys_open, sys_close, sys_path_has_nul, sys_read_into
-from strings import StringBuilder, split_lines
+from strings import StringBuilder, split_lines, str_slice
 from mem import StrBuf
 
 def file_open_mode(path: &str, flags: int, operation: &str) -> int raises Error:
@@ -196,6 +196,38 @@ def create_dir(path: &str) -> bool:
     if len(path) == 0 or sys_path_has_nul(path):
         return False
     return platform_create_dir(path)
+
+# Keep native path resolution, including links and dot components.
+# Only the current prefix is copied. Never roll back a shared parent.
+def create_dir_all(path: &str) -> bool:
+    if len(path) == 0 or sys_path_has_nul(path):
+        return False
+    when target.os == "windows":
+        let windows = True
+        let i = windows_dir_start(path)
+        if i < 0:
+            return False
+    else:
+        let windows = False
+        let i = 0
+    if is_dir(path):
+        return True
+    while i < len(path):
+        if directory_separator(path[i], windows):
+            i += 1
+            continue
+        let start = i
+        while i < len(path) and not directory_separator(path[i], windows):
+            i += 1
+        # Resolve . and .. through later prefixes or the final lookup.
+        if path[start] == '.' and (i - start == 1 or (i - start == 2 and path[start + 1] == '.')):
+            continue
+        let prefix = str_slice(path, 0, i)
+        # Another writer may already have created this directory.
+        if not platform_create_dir(&prefix) and not is_dir(&prefix):
+            return False
+    # Check the original spelling, including root-only paths and trailing slashes.
+    return is_dir(path)
 
 # Let the OS check emptiness and remove the directory in one operation.
 def remove_dir(path: &str) -> bool:

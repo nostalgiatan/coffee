@@ -1,0 +1,57 @@
+from lexer import *
+
+def same_rows(a: &Tokens, b: &Tokens) -> bool:
+    if a.count != b.count:
+        return False
+    for i in 0..a.count:
+        if a.kind[i] != b.kind[i] or a.start[i] != b.start[i] or a.end[i] != b.end[i] or a.line[i] != b.line[i] or a.col[i] != b.col[i]:
+            return False
+    return True
+
+# One token per byte. The backing buffer is much larger than the range
+# being scanned. A caller with enough slots supplies the reference rows.
+def dense() -> int:
+    let n = 90000
+    let src = new_buf(int, n * 3)
+    let text = "x=1+2\n"
+    for i in 0..len(src):
+        src[i] = int(text[i % 6])
+    let ref = new_tokens_with_capacity(n + 1)
+    lex_into(&src, len(src), 0, n, &mut ref, True, 1, 0)
+    if ref.count != n + 1 or len(ref.kind) != n + 1:
+        return 1
+    for cap in [64, n // 3]:
+        let t = new_tokens_with_capacity(cap)
+        lex_into(&src, len(src), 0, n, &mut t, True, 1, 0)
+        if not same_rows(&ref, &t) or len(t.kind) > n + n // 8:
+            return 2
+        let slots = len(t.kind)
+        if len(t.start) != slots or len(t.end) != slots or len(t.line) != slots or len(t.col) != slots:
+            return 3
+        lex_into(&src, len(src), n, n + 6, &mut t, True, 15001, n)
+        if t.count != n + 8 or t.kind[n] != int(Tk.Eof) or t.start[n + 1] != n or t.line[n + 1] != 15001:
+            return 4
+    return 0
+
+# Long initial names underestimate the dense tail. Ordinary growth must
+# still preserve every earlier row. An all-comment file needs no estimate.
+def changing_density() -> int:
+    let src = new_buf(int, 200000)
+    src[0] = '#'
+    let blank = lex_bytes(&src, len(src))
+    if blank.count != 1 or len(blank.kind) != 64:
+        return 5
+    let text = "abcdefghij\n"
+    for i in 0..110000:
+        src[i] = int(text[i % 11])
+    for i in 110000..len(src):
+        src[i] = int("x\n"[i % 2])
+    let ref = new_tokens_with_capacity(110001)
+    lex_into(&src, len(src), 0, len(src), &mut ref, True, 1, 0)
+    let t = lex_bytes(&src, len(src))
+    if t.count != 110001 or not same_rows(&ref, &t):
+        return 6
+    return 0
+
+def main() -> int:
+    return dense() + changing_density()

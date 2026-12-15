@@ -1,0 +1,66 @@
+from std.fs import create_dir, create_dir_all, remove_dir, is_dir, write_file, read_file, remove_file
+from std.core.files import directory_separator, windows_dir_start
+
+# Exercise both styles on every host without touching a drive or a share.
+def directory_roots() -> bool:
+    if directory_separator(92, False) or not directory_separator(92, True):
+        return False
+    if windows_dir_start("C:\\one") != 2 or windows_dir_start("D:relative") != 2:
+        return False
+    if windows_dir_start("relative/path") != 0 or windows_dir_start("/one") != 0:
+        return False
+    if windows_dir_start("\\\\host\\share\\one") != 12 or windows_dir_start("//host/share") != 12:
+        return False
+    if windows_dir_start("9:invalid") != -1 or windows_dir_start("c:/one") != 2:
+        return False
+    if windows_dir_start("//host") != -1 or windows_dir_start("//host/") != -1:
+        return False
+    return windows_dir_start("//?/C:/one") == -1 and windows_dir_start("//./pipe") == -1
+
+def directory_error(err: Error) -> int:
+    return 20 + err.code
+
+@catch(directory_error)
+def main() -> int:
+    if not directory_roots():
+        return 1
+    if create_dir_all("") or not create_dir_all("."):
+        return 2
+    let base = "make tree-咖啡"
+    if not create_dir(&base):
+        return 3
+    let parent = base + "/first"
+    let invalid = parent + "/bad\0tail"
+    if create_dir_all(&invalid) or is_dir(&parent):
+        return 4
+    let child = parent + "/子"
+    let leaf = child + "/leaf"
+    let raw = base + "//first/./子///leaf/"
+    if not create_dir_all(&raw) or not is_dir(&leaf):
+        return 5
+    if not create_dir_all(&leaf) or create_dir(&leaf):
+        return 6
+    let file = child + "/file"
+    write_file(&file, "keep")
+    let blocked = file + "/sub"
+    if create_dir_all(&file) or create_dir_all(&blocked) or read_file(&file) != "keep":
+        return 7
+    if not remove_file(&file) or not remove_dir(&leaf) or not remove_dir(&child):
+        return 8
+    let mixed = parent + "/a\\b"
+    if not create_dir_all(&mixed) or not is_dir(&mixed):
+        return 9
+    let a = parent + "/a"
+    when target.os == "windows":
+        if not is_dir(&a) or not remove_dir(&mixed) or not remove_dir(&a):
+            return 10
+    else:
+        if is_dir(&a) or not remove_dir(&mixed) or not create_dir_all("/"):
+            return 11
+    let sibling = parent + "/../.sibling"
+    let direct = base + "/.sibling"
+    if not create_dir_all(&sibling) or not is_dir(&direct) or not remove_dir(&direct):
+        return 13
+    if not remove_dir(&parent) or not remove_dir(&base):
+        return 12
+    return 0

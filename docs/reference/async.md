@@ -128,11 +128,12 @@ on entry and exclude the upper bound.
   work. Declare `def acquire() -> Guard` first. A factory must be a direct,
   non-generic, non-throwing function. Between two direct waits in the
   declaration suite, [replace the restored owner](../../library/std/tests/test_async_reassign.cf)
-  using the same constructor or factory, as in `g = acquire(g.id + 1)`.
-  The right side can read the old owner before assignment drops it. Only
-  the replacement survives into the next frame. A shadowed factory, a
-  different initializer, a nested assignment, a buffer or a `with` binding
-  cannot use this rule. Inheritance, borrowed fields and factories returning
+  with a constructor or an unshadowed direct factory returning the same
+  class. The right side can read the old owner before assignment drops it.
+  Only the replacement survives into the next frame. The assignment may
+  also appear directly in an arm of a [complete choice](../../library/std/tests/test_async_owner_choice.cf)
+  with a final `else` and no suspension. A single-arm `if`, deeper nesting,
+  buffers and `with` bindings cannot use this rule. Inheritance, borrowed fields and factories returning
   references stay outside the supported set.
   Suspension moves the owner into the frame. Resumption clears its slot.
   Cancellation drops saved owners once in reverse order.

@@ -6,6 +6,14 @@ sets the target architecture. The linker reads [ELF objects](../ir/src/elf.cf)
 and indexed `ar` archives. It can also produce dynamically linked Linux
 executables when `coffee2` needs a dynamic link and `--no-cc` is set or `cc` is missing.
 
+## Windows shared libraries
+
+Use `coffee2 input.cf --target=x86_64-windows --shared -o api.dll` or
+pass an `.cflib` as input. The [PE linker](tests/pe-shared.md) also accepts
+ARM64. It emits named function exports from one Coffee object. The
+[loader test](tests/pe/client.cf) calls both forms, checks a private helper
+and verifies fresh global state on reload.
+
 ## Linux shared libraries
 
 The [shared linker](src/shared_elf.cf) behind `coffee2 --shared` takes one

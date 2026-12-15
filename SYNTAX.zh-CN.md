@@ -618,7 +618,7 @@ async def later(mut task: Task) -> int:
 
 顶层 `async def` 接收一个可修改的任务参数，返回整数。`await` 是独立语句，可用于嵌套条件、`while`、整数范围循环和不绑定名字的 `match` 分支。`try` 主体可在挂起后恢复，仍使用原处理器。`except` 处理器的首次 `await` 必须是直接语句。挂起前保存所需字段，挂起后不能再使用原错误绑定。编译器生成可恢复函数，交给 `Scheduler.spawn` 调度，直接调用只运行一段。任务帧可保存已初始化的 `int`、`bool` 和拥有所有权的 `str` 局部变量。计算得到的初始值须标注类型。先声明字段类型、再声明资源类和任务，普通类可通过自身、嵌套字段或类型化缓冲区元素的 `__drop__` 跨挂起点持有资源，编译器可从直接构造或先前声明的普通工厂函数推断资源类型，工厂须显式返回该类且不抛错。其他资源与借用只在同一段内使用。参见[等待与取消](docs/reference/async.zh-CN.md)。
 
-同一语句块内两次直接等待之间，可以用原来的构造器或未被遮蔽的工厂函数[替换资源类实例](library/std/tests/test_async_reassign.cf)，如 `g = acquire(g.id + 1)`。赋值时释放旧值，下次挂起时只保存新值。
+同一语句块内两次直接等待之间，可以用同类构造器或返回同一类的不同直接工厂函数[替换资源类实例](library/std/tests/test_async_reassign.cf)，如 `g = acquire(g.id + 1)`。完整的 `if/elif/else` 不含挂起点时也可在分支内直接赋值。赋值时释放旧值，下次挂起时只保存新值。
 
 [多维定长数组](library/std/tests/test_async_nested_frames.cf)可以跨挂起点保存，外层可包一层缓冲区，例如 `buf<[Ticket; 2]>`。
 

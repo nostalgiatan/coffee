@@ -243,19 +243,77 @@ def portable_selector(a: &Ast, fn: int, sig: int, t: &Tys) -> bool:
     let no = portable_move_value(a, a.pa[last])
     return yes >= 0 and no >= 0 and a.kind[yes] == int(Nk.Name) and a.kind[no] == int(Nk.Name) and same_tok(a, a.tok[yes], a.tok[x]) and same_tok(a, a.tok[no], a.tok[y])
 
-def portable_taken_name(a: &Ast, fn: int, arg: int) -> bool:
-    if arg < 0 or a.kind[arg] != int(Nk.Name):
-        return False
-    let p = a.child[fn]
-    while p >= 0:
-        if a.kind[p] == int(Nk.Param) and a.pd[p] == 2 and same_tok(a, a.tok[p], a.tok[arg]):
-            return True
-        p = a.next[p]
-    return False
+# Prove the whole tree before detaching any calls. Each leaf must consume
+# a different input, including across branches: both arguments of a normal
+# call are evaluated even when the selector only returns one of them.
+def portable_owner_inputs(a: &Ast, ty: &Typer, g: &Syms, t: &Tys, fn: int, outer: int, result: int, depth: int) -> int:
+    let n = portable_forwarded(a, ty, g, t, outer, result)
+    if n < 0 or ty.node[n] != result:
+        return 0
+    if a.kind[n] == int(Nk.Name):
+        let p = a.child[fn]
+        let bit = 1
+        while p >= 0:
+            if a.kind[p] == int(Nk.Param) and a.pd[p] == 2 and same_tok(a, a.tok[p], a.tok[n]):
+                return bit
+            bit = bit << 1
+            p = a.next[p]
+        return 0
+    if depth == 0 or a.kind[n] != int(Nk.Call):
+        return 0
+    let callee = a.pa[n]
+    if callee < 0 or a.kind[callee] != int(Nk.Name) or not portable_selector(a, ty.fn_decl(g, a, a.tok[callee]), ty.node[callee], t):
+        return 0
+    let flag = a.child[n]
+    if flag < 0 or a.kind[flag] != int(Nk.Name) or a.next[flag] < 0:
+        return 0
+    let left = a.next[flag]
+    let right = a.next[left]
+    if right < 0 or a.next[right] >= 0:
+        return 0
+    let x = portable_owner_inputs(a, ty, g, t, fn, left, result, depth - 1)
+    if x == 0:
+        return 0
+    let y = portable_owner_inputs(a, ty, g, t, fn, right, result, depth - 1)
+    if y == 0 or (x & y) != 0:
+        return 0
+    return x | y
 
-# Only a single return with named owner inputs can be expanded. No argument
-# evaluation or intermediate cleanup can move across the branch.
-def specialize_owner_selectors(a: &mut Ast, ty: &mut Typer, g: &Syms, t: &Tys) -> void:
+# Expand a proven expression into the statement sequence for
+# "if flag: return left" followed by "return right". Reuse the incoming
+# return for the right subtree. Each selector adds one block and one return.
+def expand_owner_tree(a: &mut Ast, ty: &mut Typer, g: &Syms, t: &Tys, fn: int, outer: int, ret: int, result: int) -> int:
+    let call = portable_forwarded(a, ty, g, t, outer, result)
+    detach_forwarders(a, outer, call)
+    if a.kind[call] == int(Nk.Name):
+        a.pa[ret] = call
+        a.next[call] = -1
+        return ret
+    let flag = a.child[call]
+    let left = a.next[flag]
+    let right = a.next[left]
+    let block = a.add(int(Nk.Block), a.tok[ret])
+    let first = a.add(int(Nk.Return), a.tok[ret])
+    if a.count > len(ty.node):
+        ty.node = buf_resize(ty.node, a.count * 2)
+    ty.node[first] = ty.node[ret]
+    ty.node[block] = ty.node[a.pc[fn]]
+    ty.node[call] = ty.node[ret]
+    a.kind[call] = int(Nk.If)
+    a.child[call] = -1
+    a.pa[call] = flag
+    a.pb[call] = block
+    a.pc[call] = -1
+    a.end[block] = a.end[ret]
+    a.end[first] = a.end[ret]
+    a.next[flag] = -1
+    let yes = expand_owner_tree(a, ty, g, t, fn, left, first, result)
+    let no = expand_owner_tree(a, ty, g, t, fn, right, ret, result)
+    a.child[block] = yes
+    a.next[call] = no
+    return call
+
+def specialize_owner_selectors(a: &mut Ast, ty: &mut Typer, g: &Syms, t: &Tys, records: &buf<CflRecord>) -> void:
     let it = a.child[a.root]
     while it >= 0:
         let fn = it
@@ -269,55 +327,17 @@ def specialize_owner_selectors(a: &mut Ast, ty: &mut Typer, g: &Syms, t: &Tys) -
         let result = ty.node[outer]
         if a.kind[outer] != int(Nk.Call) or result < 0 or (t.kind[result] != int(Ty.Str) and t.kind[result] != int(Ty.Named)):
             continue
-        let call = portable_forwarded(a, ty, g, t, outer, result)
-        if call < 0 or ty.node[call] != result:
-            continue
-        if portable_taken_name(a, fn, call):
-            detach_forwarders(a, outer, call)
-            a.pa[ret] = call
-            continue
-        if a.kind[call] != int(Nk.Call):
-            continue
-        let callee = a.pa[call]
-        if callee < 0 or a.kind[callee] != int(Nk.Name) or not portable_selector(a, ty.fn_decl(g, a, a.tok[callee]), ty.node[callee], t):
-            continue
-        let flag = a.child[call]
-        if flag < 0 or a.kind[flag] != int(Nk.Name) or a.next[flag] < 0:
-            continue
-        let left = a.next[flag]
-        let right = a.next[left]
-        if right < 0 or a.next[right] >= 0:
-            continue
-        let x = portable_forwarded(a, ty, g, t, left, result)
-        let y = portable_forwarded(a, ty, g, t, right, result)
-        if not portable_taken_name(a, fn, x) or not portable_taken_name(a, fn, y):
-            continue
-        if same_tok(a, a.tok[x], a.tok[y]) or ty.node[x] != result or ty.node[y] != result:
-            continue
-        detach_forwarders(a, outer, call)
-        detach_forwarders(a, left, x)
-        detach_forwarders(a, right, y)
-        let block = a.add(int(Nk.Block), a.tok[ret])
-        let first = a.add(int(Nk.Return), a.tok[ret])
-        if a.count > len(ty.node):
-            ty.node = buf_resize(ty.node, a.count * 2)
-        ty.node[first] = ty.node[ret]
-        ty.node[block] = ty.node[a.pc[fn]]
-        ty.node[call] = ty.node[ret]
-        a.child[a.pc[fn]] = call
-        a.kind[call] = int(Nk.If)
-        a.child[call] = -1
-        a.pa[call] = flag
-        a.pb[call] = block
-        a.pc[call] = -1
-        a.next[call] = ret
-        a.child[block] = first
-        a.end[block] = a.end[ret]
-        a.end[first] = a.end[ret]
-        a.pa[first] = x
-        a.pa[ret] = y
-        a.next[flag] = -1
-        a.next[x] = -1
+        # Eight ABI slots bound a tree of distinct leaves to seven branches.
+        # An inner selector can release its loser before the outer call.
+        # Never defer an observable hook, even one in a nested field.
+        let depth = 7
+        if t.kind[result] == int(Ty.Named):
+            let id = portable_record_id(a, records, a.pb[fn], False)
+            if id == 0 or records[id - 1].resource:
+                depth = 1
+        if portable_owner_inputs(a, ty, g, t, fn, outer, result, depth) != 0:
+            let start = expand_owner_tree(a, ty, g, t, fn, outer, ret, result)
+            a.child[a.pc[fn]] = start
 
 # Inspect typed arguments before queuing instances. A parameter can only
 # forward another scalar parameter or bind to int or bool. This also rules
@@ -619,7 +639,7 @@ def build_portable_ast(take a: Ast, opt: int) -> Txt:
     if not prep.ok:
         return new_txt()
     if owners and prep.ty.has_generic_fns:
-        specialize_owner_selectors(&mut prep.a, &mut prep.ty, &g, &t)
+        specialize_owner_selectors(&mut prep.a, &mut prep.ty, &g, &t, &records)
     if not portable_generic_calls(&prep.a, &prep.ty, &g, &mut t):
         return new_txt()
     if owners and not defer_portable_drops(&mut prep.a, &prep.ty, &t):

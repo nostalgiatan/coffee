@@ -90,7 +90,7 @@ def pe_import(name: &Txt, libraries: int, spelling: &mut Txt) -> int:
     if pe_member("_wopen", name):
         spelling.put_all(name)
         return 0
-    if (libraries & 4) != 0 and pe_member("GetCommandLineW GetFileAttributesW GetFileAttributesExW DeleteFileW MoveFileExW CreateDirectoryW RemoveDirectoryW LocalFree WideCharToMultiByte MultiByteToWideChar GetSystemTimeAsFileTime QueryPerformanceCounter QueryPerformanceFrequency GetEnvironmentVariableW SetLastError GetLastError CreateProcessW CloseHandle WaitForSingleObject GetExitCodeProcess", name):
+    if (libraries & 4) != 0 and pe_member("LoadLibraryExA GetProcAddress FreeLibrary GetCommandLineW GetFileAttributesW GetFileAttributesExW DeleteFileW MoveFileExW CreateDirectoryW RemoveDirectoryW LocalFree WideCharToMultiByte MultiByteToWideChar GetSystemTimeAsFileTime QueryPerformanceCounter QueryPerformanceFrequency GetEnvironmentVariableW SetLastError GetLastError CreateProcessW CloseHandle WaitForSingleObject GetExitCodeProcess", name):
         spelling.put_all(name)
         return 2
     if (libraries & 8) != 0 and name.is("CommandLineToArgvW"):
@@ -313,7 +313,7 @@ def pe_section(out: &mut Txt, name: &str, size: int, rva: int, flags: int, file:
     put32(out, flags)
     return file + align_to(size, 512)
 
-def pe_image_start(code: &Txt, ro_size: int, data_size: int, imports: &Txt, fix: &Txt, imp: &PeImports) -> Txt:
+def pe_image_start(code: &Txt, ro_size: int, data_size: int, imports: &Txt, fix: &Txt, imp: &PeImports, export_size: int) -> Txt:
     let ro_at = align_to(4096 + code.n, 4096)
     let data_at = align_to(ro_at + ro_size, 4096)
     let imp_at = align_to(data_at + data_size, 4096)
@@ -329,12 +329,17 @@ def pe_image_start(code: &Txt, ro_size: int, data_size: int, imports: &Txt, fix:
     put16(&mut out, 5)
     put_zeros(&mut out, 12)
     put16(&mut out, 240)
-    put16(&mut out, 34)  # executable, large address aware
+    let flags = 34  # executable, large address aware
+    let entry = 4096
+    if export_size > 0:
+        flags = flags | 0x2000  # IMAGE_FILE_DLL
+        entry = 0  # no CRT startup or DllMain
+    put16(&mut out, flags)
     put16(&mut out, 0x20b)  # PE32+
     put16(&mut out, 1)
     put32(&mut out, align_to(code.n, 512))
     put_zeros(&mut out, 8)
-    put32(&mut out, 4096)  # entry point
+    put32(&mut out, entry)
     put32(&mut out, 4096)  # base of code
     put64(&mut out, pe_base())
     put32(&mut out, 4096)
@@ -355,13 +360,16 @@ def pe_image_start(code: &Txt, ro_size: int, data_size: int, imports: &Txt, fix:
     put32(&mut out, 0)
     put32(&mut out, 16)
     for k in 0..16:
-        if k == 1:
+        if k == 0 and export_size > 0:
+            put32(&mut out, ro_at + ro_size - export_size)
+            put32(&mut out, export_size)
+        elif k == 1 and imp.dirs > 0:
             put32(&mut out, imp_at)
             put32(&mut out, imp.dirs)
         elif k == 5:
             put32(&mut out, fix_at)
             put32(&mut out, fix.n)
-        elif k == 12:
+        elif k == 12 and imp.iat_size > 0:
             put32(&mut out, imp_at + align_to(imp.dirs, 8))
             put32(&mut out, imp.iat_size)
         else:
@@ -754,7 +762,7 @@ def pe_complete(obj: &Txt, others: &buf<Txt>, skip: int, units: &mut buf<PeSecti
             return new_txt()
     sites.push(main_ptr)
     let fix = pe_relocs(&sites)
-    let out = pe_image_start(code, ro_size, data_size, &imports, &fix, imp)
+    let out = pe_image_start(code, ro_size, data_size, &imports, &fix, imp, 0)
     for pool in 0..2:
         let file = out.n
         for i in 0..len(units):

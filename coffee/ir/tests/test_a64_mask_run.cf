@@ -1,0 +1,50 @@
+# Test both operand orders, with x still live after the first two masks.
+c def check_masks(x: int, b: int, h: int, w: int) -> int:
+    if (x & 255) != b:
+        return 1
+    if (65535 & x) != h:
+        return 2
+    if (x & 4294967295) != w:
+        return 3
+    return 0
+
+# The W-register write must clear the top half even when source and result alias.
+c def low_word(x: int) -> int:
+    return x & 4294967295
+
+# The offset is signed. Only the byte index wraps at the ring boundary.
+c def ring_index(cursor: int, offset: int) -> int:
+    return (cursor + offset) & 255
+
+c def narrow_masks(x: i16, y: u32) -> int:
+    return int(x & i16(255)) + int(u32(65535) & y)
+
+# These constants share low bits with a mask but retain other bits as well.
+c def other_masks(x: int, dynamic: int) -> int:
+    if (x & -257) != -257:
+        return 1
+    if (x & 4294967551) != 4294967551:
+        return 2
+    if (x & dynamic) != dynamic:
+        return 3
+    return 0
+
+def main() -> int:
+    if check_masks(-1, 255, 65535, 4294967295) != 0:
+        return 1
+    if check_masks(-257, 255, 65279, 4294967039) != 0:
+        return 2
+    let min = -9223372036854775807 - 1
+    if check_masks(min, 0, 0, 0) != 0:
+        return 3
+    if low_word(-4294967295) != 1:
+        return 4
+    if ring_index(3, -4) != 255 or ring_index(1, -257) != 0:
+        return 5
+    if ring_index(9223372036854775807, 2) != 1 or ring_index(min, -1) != 255:
+        return 6
+    if narrow_masks(i16(-2), u32(4294967295)) != 65789:
+        return 7
+    if other_masks(-1, 131073) != 0:
+        return 8
+    return 0

@@ -2,6 +2,8 @@
 
 [English](windows-backend.md)
 
+用完整编译器执行 `coffee2 api.cf --shared --target=x86_64-windows -o api.dll` 即可从源码或单个可移植库生成 [DLL](../../coffee/ld/tests/pe-shared.md)。ARM64 换成 `aarch64-windows`。只导出具名 `c def` 函数，无用户入口和导入库，调用方式见[运行时加载示例](../../coffee/ld/tests/pe/client.cf)。
+
 `--target=x86_64-windows`（别名 `x86_64-windows-gnu`）复用 x86-64 指令选择，采用 Win64 调用约定和 COFF 目标文件。默认由 [Coffee PE 链接器](../../coffee/ld/src/pe.cf)把整编生成的单个 COFF 对象写为 PE32+ 控制台程序。默认对象名为 `prog.cf.o`，可执行文件名为 `a.exe`。加 `--no-cc` 强制内置链接。Linux 交叉构建可加 `--dynamic` 使用 MinGW-w64，其他外部库也需要外部链接器。Windows 目标拒绝 `--static`。
 
 内置链接从 `main` 追踪引用，只解析可达代码使用的导入。支持指定的 MSVCRT、Kernel32、Shell32 及 [Winsock 2](../../library/std/src/platform/windows/ws2_32.cfc) 函数和 `cfjit.dll` 接口，写入导入表、IAT 和基址重定位。EXE 入口将标准输入输出和错误流设为二进制，保留 LF 与 Ctrl-Z 字节。暂不接收任意 COFF 文件、静态库或第三方 DLL，也不生成 SEH 展开信息。

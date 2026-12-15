@@ -1,0 +1,98 @@
+# The executable reader only needs instruction-sized scratch space.
+# Compare its relocation records with the full partial-link decoder.
+from mach_exe import *
+
+def text_fixture(arm: bool) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let entry = o.sym(&txt_of("main"))
+    let length = o.sym(&txt_of("strlen"))
+    let s = o.rodata(&txt_of("012345678901234567890123456789012345678901"))
+    # Grow the relocation columns, then cross several pages with no fixups.
+    for i in 0..80:
+        if arm:
+            a64_adr_sym(&mut a, 9, entry, 0)
+        else:
+            a.lea_rip(9, entry, 0)
+    let nop = 0x90909090
+    if arm:
+        nop = 0xd503201f
+    for i in 0..16384:
+        w32(&mut a.c, nop)
+    # Tail-call strlen on a 42-byte string through the imported pointer.
+    if arm:
+        a64_adr_sym(&mut a, 0, 1, s)
+        a64_adr_sym(&mut a, 9, length, 0)
+        w32(&mut a.c, 0xd61f0120)
+    else:
+        a.lea_rip(7, 1, s)
+        a.lea_rip(9, length, 0)
+        a.c.put_byte(0x41)
+        a.c.put_byte(0xff)
+        a.c.put_byte(0xe1)
+    o.define(entry, 0, a.pos())
+    return write_macho_mode(&o, &a, arm, True)
+
+def same_records(obj: &Txt, arm: bool) -> bool:
+    let full = new_asm()
+    let merged = new_obj()
+    merged.ro.clear()
+    let names = new_col()
+    if not mach_add_mode(obj, arm, &mut merged, &mut full, &mut names, True):
+        return False
+    let a = new_asm()
+    let capacity = len(a.c.b)
+    let o = new_obj()
+    o.ro.clear()
+    let seen = new_col()
+    let order = new_col()
+    let payload = mach_payload()
+    if not mach_decode_mode(obj, arm, &mut o, &mut a, &mut seen, True, &mut order, &mut payload, True):
+        return False
+    if a.c.n != 0 or len(a.c.b) != capacity or full.c.n != rd64(obj, 144):
+        return False
+    if a.nrl != full.nrl or a.nrl < 82:
+        return False
+    for k in 0..a.nrl:
+        if a.rl_at[k] != full.rl_at[k] or a.rl_ty[k] != full.rl_ty[k] or a.rl_sym[k] != full.rl_sym[k] or a.rl_add[k] != full.rl_add[k]:
+            return False
+    return True
+
+def check_text(arm: bool) -> int:
+    let obj = text_fixture(arm)
+    if obj.n == 0 or not same_records(&obj, arm):
+        return 1
+    let original = clone obj
+    let b = link_mach_executable(&obj, arm)
+    if not obj.same(&original) or b.n < 65536 or rd64(&b, 216) != rd64(&obj, 144):
+        return 1
+    let src = rd32(&obj, 152)
+    let code = rd32(&b, 224)
+    let stride = 7
+    if arm:
+        stride = 8
+    let gap = 80 * stride
+    for i in gap..gap + 65536:
+        if obj.b[src + i] != b.b[code + i]:
+            return 1
+    let load = gap + 65536 + stride
+    let got = rd32(&b, 104 + rd32(&b, 108) + 120)
+    if arm:
+        let page = rd32(&b, code + load)
+        let pages = ((page >> 29) & 3) | (((page >> 5) & 0x7ffff) << 2)
+        if ((code + load) & -4096) + pages * 4096 != got or rd32(&b, code + load + 4) != 0xf9400129:
+            return 1
+        # Mismatched ADD register in the final address pair.
+        obj.b[src + load + 4] = obj.b[src + load + 4] ^ 1
+    else:
+        if b.b[code + load + 1] != 0x8b or code + load + 7 + rd32(&b, code + load + 3) != got:
+            return 1
+        # The input must still be LEA, even though the output uses MOV.
+        obj.b[src + load + 1] = 0x8b
+    if link_mach_executable(&obj, arm).n != 0:
+        return 1
+    say(f"PASS Mach-O text scratch, relocation records and malformed load arm={arm}\n")
+    return 0
+
+def main() -> int:
+    return check_text(False) + check_text(True)

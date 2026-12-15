@@ -1,18 +1,21 @@
 # Keeping one witness per pair is enough for cycles. A contract needs every
 # contributing binding, item and object symbol, even for reused providers.
 from module_graph_cycles import *
+from module_graph_fingerprint import *
 
 class ContractRows:
     consumer: Col
     provider: Col
     fields: Names
+    stable: Names
 
-    def add(mut self, u: int, v: int, row: &str) -> void:
+    def add(mut self, u: int, v: int, row: &str, identity: &str) -> void:
         self.consumer.push(u)
         self.provider.push(v)
         self.fields.add(row)
+        self.stable.add(identity)
 
-    def show(self, layer: &str, cid: int, groups: &Components, owner: &buf<int>, labels: &buf<Txt>) -> int:
+    def show(self, layer: &str, cid: int, groups: &Components, owner: &buf<int>, labels: &buf<Txt>, paths: &buf<Txt>, inputs: &mut Names) -> int:
         let count = 0
         for i in 0..self.consumer.n:
             let u = self.consumer.b[i]
@@ -25,11 +28,14 @@ class ContractRows:
             let row = new_txt()
             self.fields.put(&mut row, i)
             say(f"external\t{cid}\t{dep}\t{txt_str(&labels[a])}\t{txt_str(&labels[b])}\t{u}\t{v}\t{layer}\t{txt_str(&row)}\n")
+            let key = txt_of(&f"{layer}\t{txt_str(&labels[a])}\t{txt_str(&paths[u])}\t{txt_str(&labels[b])}\t{txt_str(&paths[v])}\t")
+            self.stable.put(&mut key, i)
+            inputs.add_bytes(&key)
             count += 1
         return count
 
 def contract_rows() -> ContractRows:
-    return ContractRows(consumer=new_col(), provider=new_col(), fields=new_names())
+    return ContractRows(consumer=new_col(), provider=new_col(), fields=new_names(), stable=new_names())
 
 class PlanFacts:
     cycles: CycleFacts
@@ -54,10 +60,15 @@ class PlanFacts:
             return -1
         return self.component
 
-    def show(self, cid: int, groups: &Components, owner: &buf<int>, labels: &buf<Txt>) -> void:
-        let bindings = self.imports.show("import", cid, groups, owner, labels)
-        let items = self.keys.show("key", cid, groups, owner, labels)
-        let symbols = self.objects.show("object", cid, groups, owner, labels)
+    def show(self, cid: int, groups: &Components, owner: &buf<int>, labels: &buf<Txt>, paths: &buf<Txt>) -> void:
+        let inputs = new_names()
+        for u in 0..len(*paths):
+            if groups.group[owner[u]] == cid:
+                inputs.add(&f"member\t{txt_str(&labels[owner[u]])}\t{txt_str(&paths[u])}")
+        let bindings = self.imports.show("import", cid, groups, owner, labels, paths, &mut inputs)
+        let items = self.keys.show("key", cid, groups, owner, labels, paths, &mut inputs)
+        let symbols = self.objects.show("object", cid, groups, owner, labels, paths, &mut inputs)
+        say(f"fingerprint\t1\t{cid}\t{txt_str(&contract_fingerprint(&inputs))}\n")
         say(f"contract\t1\t{cid}\t{bindings}\t{items}\t{symbols}\n")
 
 def plan_facts(explain: bool, package: &Txt, component: int) -> PlanFacts:

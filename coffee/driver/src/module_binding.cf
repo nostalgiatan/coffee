@@ -382,7 +382,14 @@ class BindingIndex:
     # count, declaration count and increasing relative token positions.
     # Validate every span before making any observable scope changes.
     def prepare(mut self, fl: &Flat, tk: &Tokens, prelude: bool, old: &Txt, graph: &Txt) -> bool:
-        let p = 32 + fl.modules.sources.n
+        # Separate projected spans from full source without invalidating
+        # unrelated declarations when a different component becomes live.
+        let sources = copy_txt(&fl.modules.sources)
+        if fl.view.active:
+            for u in 0..fl.nunit:
+                if fl.view.live[u] == 0:
+                    sources.b[u * 32] = sources.b[u * 32] ^ 128
+        let p = 32 + sources.n
         let hit = old.n >= p and binding_equal(old, 0, graph, 0)
         self.rows = new_col()
         self.names = new_col()
@@ -390,7 +397,7 @@ class BindingIndex:
         self.reused = 0
         for u in 0..fl.nunit:
             self.changed[u] = 1
-            if hit and binding_equal(old, 32 + u * 32, &fl.modules.sources, u * 32):
+            if hit and binding_equal(old, 32 + u * 32, &sources, u * 32):
                 self.changed[u] = 0
                 self.reused += 1
         # A complete hit is never published. Validate its declarations and
@@ -401,7 +408,7 @@ class BindingIndex:
             if hit:
                 self.data.b = new_buf(int, old.n + 32)
             self.data.put_all(graph)
-            self.data.put_all(&fl.modules.sources)
+            self.data.put_all(&sources)
         for s in 0..fl.nseg:
             let first = self.cuts[s]
             let size = self.cuts[s + 1] - first
@@ -558,6 +565,13 @@ def binding_index(fl: &Flat, scope: &ModuleScope, tk: &Tokens, prelude: bool) ->
     idx.path = cache_path(&fl.modules.dir, &txt_of("bindings"), "")
     if fl.view.active:
         idx.path.put(".view")
+        # A projection may omit class methods from just one provider.
+        # Its declaration shape can differ from the entry-only view.
+        # Keep two bounded slots so alternating edits retain both shapes.
+        for u in 1..fl.nunit:
+            if fl.view.live[u] != 0:
+                idx.path.put(".provider")
+                break
     let old = read_record(&idx.path)
     let graph = binding_graph(fl, scope, prelude)
     idx.valid = idx.prepare(fl, tk, prelude, &old, &graph)

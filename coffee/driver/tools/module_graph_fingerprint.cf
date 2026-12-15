@@ -1,0 +1,48 @@
+# The contract is a collection of requirements. Sort their full byte
+# strings, not hashes or discovery IDs. Keep equal witnesses (overloads,
+# repeated imports) and frame each record with Hash.add_txt's terminator.
+from cache_bytes import *
+from names import *
+
+def contract_before(rows: &Names, a: int, b: int) -> bool:
+    let i = rows.off[a]
+    let j = rows.off[b]
+    while i < rows.off[a + 1] and j < rows.off[b + 1]:
+        if rows.b[i] != rows.b[j]:
+            return rows.b[i] < rows.b[j]
+        i += 1
+        j += 1
+    return j < rows.off[b + 1]
+
+# Merge indices so long common path prefixes are never copied by the sort.
+def contract_sort(rows: &Names, ids: &mut buf<int>, scratch: &mut buf<int>, lo: int, hi: int) -> void:
+    if hi - lo < 2:
+        return
+    let mid = (lo + hi) // 2
+    contract_sort(rows, ids, scratch, lo, mid)
+    contract_sort(rows, ids, scratch, mid, hi)
+    let a = lo
+    let b = mid
+    for k in lo..hi:
+        if b == hi or (a < mid and contract_before(rows, ids[a], ids[b])):
+            scratch[k] = ids[a]
+            a += 1
+        else:
+            scratch[k] = ids[b]
+            b += 1
+    for k in lo..hi:
+        ids[k] = scratch[k]
+
+def contract_fingerprint(rows: &Names) -> Txt:
+    let ids = new_buf(int, rows.cnt)
+    let scratch = new_buf(int, rows.cnt)
+    for i in 0..rows.cnt:
+        ids[i] = i
+    contract_sort(rows, &mut ids, &mut scratch, 0, rows.cnt)
+    let h = new_hash()
+    h.add_txt(&txt_of("coffee-component-inputs-v1"))
+    for k in 0..rows.cnt:
+        let i = ids[k]
+        h.add_words(&rows.b, rows.off[i], rows.off[i + 1])
+        h.add(256)
+    return h.hex()

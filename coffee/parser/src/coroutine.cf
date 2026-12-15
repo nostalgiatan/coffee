@@ -202,20 +202,35 @@ def coroutine_same_type(a: &Ast, x: int, y: int) -> bool:
             return False
     return True
 
-# Reuse the initializer's ownership proof only for the same direct
-# constructor or factory. The ordinary assignment checks the arguments,
-# evaluates them with the old owner live, then drops it before the next spill.
-def coroutine_replacement(a: &Ast, init: int, stmt: int) -> bool:
+# Resolve each replacement independently. The ordinary assignment checks
+# arguments with the old owner live, then drops it before the next spill.
+def coroutine_replacement(a: &Ast, cls: int, stmt: int, hidden: &SegmentNames) -> bool:
     let rhs = a.pb[stmt]
-    if a.pd[stmt] != 1 or a.kind[rhs] != a.kind[init]:
+    if a.pd[stmt] != 1 or (a.kind[rhs] != int(Nk.Call) and a.kind[rhs] != int(Nk.StructLit)):
         return False
     let target = a.pa[rhs]
-    if a.kind[target] != int(Nk.Name) or not coroutine_same(a, a.tok[target], a.tok[a.pa[init]]):
+    if a.kind[target] != int(Nk.Name):
+        return False
+    let name = a.tok[target]
+    if hidden.names[hidden.slot(a, name)] != 0 or a.is_word(name, "new_buf"):
         return False
     if a.kind[rhs] == int(Nk.StructLit):
-        return True
-    # Empty constructors are represented as ordinary calls.
-    return a.pb[rhs] < 0 and a.pd[rhs] < 0 and (a.child[init] >= 0 or a.child[rhs] < 0)
+        return coroutine_same(a, name, cls)
+    let f = coroutine_call_decl(a, rhs, name)
+    if f < 0:
+        let imported = frame_result(a, rhs, name)
+        return imported >= 0 and coroutine_same(a, imported, cls)
+    if a.kind[f] == int(Nk.Class):
+        return coroutine_same(a, name, cls)
+    let result = a.pb[f]
+    return a.end[result] == a.tok[result] + 1 and coroutine_same(a, a.tok[result], cls)
+
+# An explicit join keeps the choice inside one ordinary segment. Only
+# immediate statements of its arms qualify, never nested loops or closures.
+def coroutine_complete_choice(a: &Ast, n: int) -> bool:
+    while n >= 0 and a.kind[n] == int(Nk.If):
+        n = a.pc[n]
+    return n >= 0 and a.kind[n] == int(Nk.Block)
 
 # Map original token spellings to declaration nodes or class storage kinds.
 class SegmentNames:
@@ -559,50 +574,72 @@ class Coroutine:
         elif self.owners.states[self.owners.slot(a, cls)] != int(CoroutineClass.Owner):
             return False
         let name = a.pa[decl]
-        # Follow the original statement list alongside the node scan. Only
-        # direct assignments between two direct waits in this suite qualify.
+        # Follow the original lists alongside the node scan. A complete
+        # non-suspending choice can share the two enclosing direct waits.
         let stmt = a.next[decl]
+        let arm_stmt = -1
+        let alternative = -1
         let last_wait = -1
         let last_write = -1
         let can_replace = elem < 0 and a.pd[decl] != 2 and not coroutine_same(a, source, name)
+        let hidden = segment_names(0)
+        if can_replace:
+            hidden = segment_names(16)
+            hidden.bind(a, self.frame, 1)
+            hidden.bind(a, name, 1)
         for i in self.offset..self.offset + len(self.uses):
             let direct = i == stmt
+            let in_arm = i == arm_stmt
             if direct:
                 stmt = a.next[i]
                 if a.kind[i] == int(Nk.Await):
                     last_wait = i
+                elif can_replace and last_wait >= 0 and a.kind[i] == int(Nk.If) and not self.pauses(a, i) and coroutine_complete_choice(a, i):
+                    arm_stmt = a.child[a.pb[i]]
+                    alternative = a.pc[i]
+            elif i == alternative:
+                if a.kind[i] == int(Nk.If):
+                    arm_stmt = a.child[a.pb[i]]
+                    alternative = a.pc[i]
+                else:
+                    arm_stmt = a.child[i]
+                    alternative = -1
+            elif in_arm:
+                arm_stmt = a.next[i]
             let binding = -1
-            if i != decl and (a.kind[i] == int(Nk.Let) or a.kind[i] == int(Nk.For) or a.kind[i] == int(Nk.Fn)):
+            if i != decl and (a.kind[i] == int(Nk.Let) or a.kind[i] == int(Nk.For) or a.kind[i] == int(Nk.Fn) or a.kind[i] == int(Nk.Enum)):
                 binding = a.pa[i]
             elif (elem >= 0 or can_replace) and a.kind[i] == int(Nk.Arm):
-                # A pattern may bind more than one name. Do not turn
-                # any such binding into a field access before resolution.
+                # A pattern may bind multiple names, including a factory
+                # or the owner. Check all of them before erasing the type.
                 for q in a.tok[i]..a.end[a.pa[i]]:
                     if a.toks.kind[q] == int(Tk.Ident):
-                        if elem >= 0 and coroutine_same(a, q, name):
+                        if coroutine_same(a, q, name):
                             return False
-                        if can_replace and coroutine_same(a, q, source):
-                            can_replace = False
+                        if source >= 0 and i < decl and coroutine_same(a, q, source):
+                            return False
+                        if can_replace:
+                            if hidden.count * 2 >= len(hidden.names):
+                                hidden = hidden.grown(a)
+                            hidden.bind(a, q, 1)
             elif a.kind[i] == int(Nk.Param) or a.kind[i] == int(Nk.Try):
                 binding = a.tok[i]
                 if a.kind[i] == int(Nk.Try):
                     binding = a.pc[i]
-                if elem < 0:
-                    if coroutine_same(a, binding, source):
-                        can_replace = False
-                    continue
             elif a.kind[i] == int(Nk.Assign) and a.kind[a.pa[i]] == int(Nk.Name):
                 binding = a.tok[a.pa[i]]
             elif a.kind[i] == int(Nk.Class) or a.kind[i] == int(Nk.TypeAlias):
                 return False
-            # A later binding can hide the factory without invalidating
-            # the original call. Never reuse its proof after that point.
-            if binding >= 0 and source >= 0 and coroutine_same(a, source, binding):
-                if i < decl:
-                    return False
-                can_replace = False
+            # A later binding cannot invalidate a completed call, but
+            # no subsequent call may rely on that spelling as a factory.
+            if binding >= 0 and can_replace:
+                if hidden.count * 2 >= len(hidden.names):
+                    hidden = hidden.grown(a)
+                hidden.bind(a, binding, 1)
+            if binding >= 0 and source >= 0 and i < decl and coroutine_same(a, source, binding):
+                return False
             if binding >= 0 and coroutine_same(a, name, binding):
-                if can_replace and direct and last_wait >= 0 and a.kind[i] == int(Nk.Assign) and coroutine_replacement(a, init, i):
+                if can_replace and (direct or in_arm) and last_wait >= 0 and a.kind[i] == int(Nk.Assign) and coroutine_replacement(a, cls, i, &hidden):
                     last_write = i
                     continue
                 # Sibling with scopes can reuse an alias. An enclosing

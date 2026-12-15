@@ -1,0 +1,67 @@
+# Run with the candidate coffee2 first on PATH. Add sealed probes ahead of
+# the real rows so the first two streams have known, unequal lengths.
+from cstr import *
+from files import *
+from flat import *
+from libc import system, mkdir, chdir, getpid of c
+
+def check_hit(want: bool) -> bool:
+    if system("coffee2 entry.cf --static --verify -j 1 --incremental obj -o app >log 2>&1") != 0:
+        return False
+    let log = read_file(&txt_of("log"))
+    return log.n > 0 and (find_in(&log, 0, log.n, "manifest hit") >= 0) == want and system("./app") == 42 * 256
+
+def probe(rows: &mut Txt, path: &str, contents: &Txt) -> void:
+    rows.put_byte('+')
+    rows.put_all(&cache_digest(contents))
+    rows.put(path)
+    rows.put_byte(10)
+
+def main() -> int:
+    let dir = f"manifest-streams-{getpid()}"
+    if mkdir(dir, 448) != 0 or chdir(dir) != 0:
+        return 1
+    if not write_complete(&txt_of("entry.cf"), &txt_of("def main() -> int: return 42\n")) or not check_hit(False):
+        return 2
+    let path = txt_of("obj/build.manifest")
+    let orig = read_record(&path)
+    if orig.n <= 68:
+        return 3
+    let long = new_txt()
+    for i in 0..131075:
+        long.put_byte((i * 193 + i // 256) & 255)
+    let short = slice(&long, 1, 65537)
+    let empty = new_txt()
+    if not write_complete(&txt_of("long"), &long) or not write_complete(&txt_of("short"), &short) or not write_complete(&txt_of("empty"), &empty):
+        return 4
+    for k in 0..9:
+        let rows = slice(&orig, 0, 68)
+        probe(&mut rows, "long", &long)
+        let second = rows.n + 1
+        probe(&mut rows, "short", &short)
+        probe(&mut rows, "empty", &empty)
+        rows.put("-absent\n")
+        if k == 1:
+            rows.b[69] = '?'
+        elif k == 2:
+            rows.b[second + 31] = '?'
+        elif k == 3:
+            probe(&mut rows, ".", &empty)
+        elif k == 4:
+            probe(&mut rows, "absent", &empty)
+        elif k == 5:
+            rows.put("-empty\n")
+        elif k == 6:
+            # A repeated path still needs its own expected digest.
+            probe(&mut rows, "long", &short)
+        rows.put_all(&slice(&orig, 68, orig.n))
+        if k == 7:
+            rows.put("-unterminated")
+        elif k == 8:
+            rows = slice(&orig, 0, 68)
+            rows.put("-absent\n")
+        seal_record(&mut rows)
+        if not write_complete(&path, &rows) or not check_hit(k == 0):
+            say(f"manifest stream case {k} failed\n")
+            return 5
+    return 0

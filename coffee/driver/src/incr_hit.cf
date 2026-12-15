@@ -62,36 +62,111 @@ def output_file_digest(path: &Txt) -> Txt:
     let fd = tool_open(txt_str(path), 0, 0 as object)
     if fd < 0:
         return new_txt()
-    let bytes = new_buf(u8, output_block_size())
+    let bytes = new_buf(u8, 2 * output_block_size())
     let blocks = new_txt()
     while True:
-        let got = read_output_block(fd, &mut bytes, 0)
-        if got > 0:
-            blocks.put_all(&output_block(&bytes, 0, got))
-        if got < output_block_size():
-            if close(fd) != 0 or got < 0:
+        let first = read_output_block(fd, &mut bytes, 0)
+        let second = 0
+        if first == output_block_size():
+            second = read_output_block(fd, &mut bytes, first)
+        if second > 0:
+            let x = new_hash()
+            let y = new_hash()
+            hash_pair(&mut x, &mut y, &bytes, &bytes, 0, first, second)
+            x.add_packed(&bytes, second, first)
+            blocks.put_all(&x.prefix_digest())
+            blocks.put_all(&y.prefix_digest())
+        elif first > 0:
+            blocks.put_all(&output_block(&bytes, 0, first))
+        if second < output_block_size():
+            if close(fd) != 0 or first < 0 or second < 0:
                 return new_txt()
             return cache_digest(&blocks)
 
+# At most two files are open. Refill the first stream that runs out,
+# retaining the other stream's unconsumed bytes across file boundaries.
+class ProbeStream:
+    fd: int
+    expected: int
+    hash: Hash
+    pos: int
+    end: int
+
+    def finish(mut self) -> bool:
+        if self.fd < 0:
+            return True
+        let fd = self.fd
+        self.fd = -1
+        return close(fd) == 0
+
+    # Return the next record offset, or -1 on any failure. At the end
+    # of the list no buffered bytes remain unless a file is still open.
+    def refill(mut self, data: &Txt, start: int, chunk: &mut buf<u8>) -> int:
+        let lo = start
+        while self.pos == self.end:
+            if self.fd >= 0:
+                let got = read(self.fd, buf_ptr(*chunk), len(*chunk))
+                if got > 0:
+                    self.pos = 0
+                    self.end = got
+                    break
+                if not self.finish() or got < 0 or not binding_equal(data, self.expected, &self.hash.prefix_digest(), 0):
+                    return -1
+            if lo == data.n:
+                break
+            let i = lo
+            while i < data.n and data.b[i] != 10:
+                i += 1
+            if i == data.n:
+                return -1
+            if i > lo + 1 and data.b[lo] == '-':
+                if access(span_str(data, lo + 1, i), 4) == 0:
+                    return -1
+            elif i > lo + 33 and data.b[lo] == '+':
+                self.fd = tool_open(span_str(data, lo + 33, i), 0, 0 as object)
+                if self.fd < 0:
+                    return -1
+                self.expected = lo + 1
+                self.hash = new_hash()
+            else:
+                return -1
+            lo = i + 1
+        return lo
+
+def new_probe_stream() -> ProbeStream:
+    return ProbeStream(fd=-1, expected=-1, hash=new_hash(), pos=0, end=0)
+
 def valid_probes(data: &Txt, start: int, chunk: &mut buf<u8>) -> bool:
-    let lo = start
-    let sources = 0
-    for i in start..data.n:
-        if data.b[i] != 10:
-            continue
-        if i > lo + 1 and data.b[lo] == '-':
-            if access(span_str(data, lo + 1, i), 4) == 0:
-                return False
-        elif i > lo + 33 and data.b[lo] == '+':
-            let path = span_str(data, lo + 33, i)
-            let digest = digest_stream(&path, chunk)
-            if digest.n != 32 or not binding_equal(data, lo + 1, &digest, 0):
-                return False
-            sources += 1
-        else:
+    if len(*chunk) == 0 or start < 0 or start >= data.n:
+        return False
+    let other = new_buf(u8, len(*chunk))
+    let x = new_probe_stream()
+    let y = new_probe_stream()
+    let at = start
+    while True:
+        at = x.refill(data, at, chunk)
+        if at < 0:
+            y.finish()
             return False
-        lo = i + 1
-    return lo == data.n and sources > 0
+        at = y.refill(data, at, &mut other)
+        if at < 0:
+            x.finish()
+            return False
+        if x.fd < 0 and y.fd < 0:
+            return x.expected >= 0
+        if x.fd < 0:
+            y.hash.add_packed(&other, y.pos, y.end)
+            y.pos = y.end
+        elif y.fd < 0:
+            x.hash.add_packed(chunk, x.pos, x.end)
+            x.pos = x.end
+        else:
+            let n = x.end - x.pos
+            if n > y.end - y.pos:
+                n = y.end - y.pos
+            hash_pair(&mut x.hash, &mut y.hash, chunk, &other, x.pos, y.pos, n)
+            x.pos += n
+            y.pos += n
 
 # Do not require a shell or mkdir executable in an otherwise native build.
 # The directory belongs to the compiler host, including during a cross build.
@@ -116,7 +191,7 @@ def ensure_cache_directory(dir: &Txt) -> bool:
 def incremental_hit(fl: &mut Flat, cli: &Cli) -> bool:
     if cli.cache.n == 0 or cli.emit_only or cli.flat_only or cli.runtime_lib or cli.gen_cfc:
         return False
-    # Share one larger read buffer across the compiler and all probes.
+    # Reuse the compiler read buffer for the first probe stream.
     # Each digest still starts fresh and reads through EOF.
     let chunk = new_buf(u8, 65536)
     let compiler = digest_stream(&driver_image(), &mut chunk)
@@ -131,14 +206,8 @@ def incremental_hit(fl: &mut Flat, cli: &Cli) -> bool:
     if (cli.dynamic and not cli.modular) or cli.have_c or cli.stats or cli.lint or cli.lines_path.n > 0 or find_in(&args, 0, args.n, "--emit-ir") >= 0:
         return False
     if cli.frozen_at > 0:
-        # The import source is the only permitted difference from the
-        # producer command. Preserve the exact bytes of all other arguments.
-        let end = cli.frozen_at + len("--frozen-imports") + 1
-        if end > args.n or args.b[end - 1] != 0 or not slice(&args, cli.frozen_at, end - 1).is("--frozen-imports"):
+        if not producer_args(&mut args, cli):
             return False
-        for pos in end..args.n:
-            args.b[cli.frozen_at + pos - end] = args.b[pos]
-        args.n -= end - cli.frozen_at
     let ctx = build_context(&compiler, &fl.cwd, &args)
     fl.modules.context = copy_txt(&ctx)
     if cli.frozen_at > 0:
@@ -499,3 +568,24 @@ def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, 
         publish_link_record(&path, &mut plan, &digest)
     publish_manifest(fl, &digest, plain, reused, &plan, unit_probes)
     return 0
+
+# Only remove CLI words that actually selected the frozen request. Preserve
+# any matching text used as an unrelated option value and the original NULs.
+def producer_args(args: &mut Txt, cli: &Cli) -> bool:
+    let frozen = cli.frozen_at
+    let after = frozen + len("--frozen-imports")
+    if after >= args.n or args.b[after] != 0 or not slice(args, frozen, after).is("--frozen-imports"):
+        return False
+    let edit = cli.edit_at
+    let path = edit + len("--edit-module") + 1
+    let end = path + cli.edit.n
+    if edit > 0:
+        if end >= args.n or args.b[end] != 0 or args.b[path - 1] != 0 or not slice(args, edit, path - 1).is("--edit-module") or not slice(args, path, end).same(&cli.edit):
+            return False
+    let keep = 0
+    for i in 0..args.n:
+        if (i < frozen or i > after) and (edit == 0 or i < edit or i > end):
+            args.b[keep] = args.b[i]
+            keep += 1
+    args.n = keep
+    return True

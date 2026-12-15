@@ -1,0 +1,82 @@
+# Run in a private directory with the candidate coffee2 first on PATH.
+from test_api_frontier import require, put
+from files import *
+from cstr import *
+from libc import system, mkdir, chdir, rename, getpid of c
+
+def module_image(selector: &str, want: int) -> Txt:
+    let cmd = "coffee2 entry.cf --modules cache --function-units -j 1 --static --verify --time -o app"
+    if len(selector) > 0:
+        cmd += f" --frozen-imports --edit-module {selector}"
+    let rc = system(cmd + " >log 2>&1")
+    let log = read_file(&txt_of("log"))
+    if want < 0:
+        require(rc == 256 or rc == 512, f"expected rejection for {selector}, status {rc}\n{txt_str(&log)}")
+        return new_txt()
+    require(rc == 0, f"{cmd}\n{txt_str(&log)}")
+    let image = read_file(&txt_of("app"))
+    require(image.n > 0 and system("./app") == want * 256, f"expected exit {want}\n{txt_str(&log)}")
+    return image
+
+# Keep argv, cwd and all input paths identical across the clean oracles.
+def clean_module(want: int, saved: &str) -> Txt:
+    let image = module_image("", want)
+    require(rename("cache", saved) == 0, f"saving {saved}")
+    remove_file(&txt_of("app"))
+    return image
+
+def main() -> int:
+    let dir = f"edit-{getpid()}"
+    require(mkdir(dir, 448) == 0 and chdir(dir) == 0, "fixture")
+    require(mkdir("pkg", 448) == 0 and mkdir("pkg/sub", 448) == 0 and mkdir("pkg2", 448) == 0, "packages")
+    # Both edited bodies exceed the small-function threshold. The split
+    # entry caller, sibling package and transitive dependency are distinct.
+    let pad = "    let z = 0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0\n"
+    let leaf = "def bump(x: int) -> int:\n" + pad + "    return z + x + "
+    let imports = "from sub.leaf import bump\n"
+    let body = "def score(x: int) -> int:\n" + pad + "    return z + bump(x) + "
+    let foo = imports + body + "1\n"
+    let file_edit = imports + body + "4\n"
+    let new_import = "from pkg2.more import base\ndef score(x: int) -> int:\n" + pad + "    return z + x + base()\n"
+    let new_api = foo + "def extra() -> int: return 7\n"
+    put("entry.cf", "from pkg.foo import score\nfrom pkg2.more import base\ndef run(x: int) -> int: return score(x) + base()\ndef main() -> int: return run(30)\n")
+    put("pkg2/more.cf", "def base() -> int: return 9\n")
+    put("pkg/foo.cf", foo)
+    put("pkg/sub/leaf.cf", leaf + "7\n")
+    let nested = clean_module(47, "c1")
+    put("pkg/sub/leaf.cf", leaf + "2\n")
+    put("pkg/foo.cf", file_edit)
+    let exact = clean_module(45, "c2")
+    # Both forbidden edits must be legal with all sources present.
+    put("pkg/foo.cf", new_import)
+    clean_module(48, "c3")
+    put("pkg/foo.cf", new_api)
+    clean_module(42, "c4")
+    put("pkg/foo.cf", foo)
+    let original = module_image("", 42)
+    require(rename("entry.cf", "off") == 0 and rename("pkg2/more.cf", "other") == 0, "hide entry and sibling")
+
+    # Directory membership includes nested units but not pkg2.
+    put("pkg/sub/leaf.cf", leaf + "7\n")
+    require(nested.same(&module_image("pkg", 47)), "recursive edit differs from clean")
+    put("pkg/sub/leaf.cf", leaf + "2\n")
+    require(original.same(&module_image("pkg", 42)), "recursive restore")
+
+    # An exact file selector must not reopen the rest of its directory.
+    require(rename("pkg/sub/leaf.cf", "hidden") == 0, "hide transitive dependency")
+    put("pkg/foo.cf", file_edit)
+    require(exact.same(&module_image("pkg/foo.cf", 45)), "file edit differs from clean")
+    put("pkg/foo.cf", foo)
+    require(original.same(&module_image("pkg/foo.cf", 42)), "file restore")
+    put("pkg/foo.cf", new_import)
+    module_image("pkg/foo.cf", -1)
+    put("pkg/foo.cf", new_api)
+    module_image("pkg/foo.cf", -1)
+    put("pkg/foo.cf", file_edit)
+    require(exact.same(&module_image("pkg/foo.cf", 45)), "recovery after contract errors")
+    require(rename("pkg/foo.cf", "pkg/outside.cf") == 0, "hide selected file")
+    module_image("pkg/foo.cf", -1)
+    put("pkg/foo.cf", foo)
+    module_image("pkg/outside.cf", -1)
+    require(original.same(&module_image("pkg/foo.cf", 42)), "recovery after selection errors")
+    return 0

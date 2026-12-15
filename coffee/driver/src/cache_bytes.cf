@@ -62,7 +62,7 @@ class Hash:
 
     # The 32 hex digits.
     def hex(self) -> Txt:
-        let r = new_txt()
+        let r = Txt(b=new_buf(int, 32), n=0)
         for lane in 0..2:
             let v = self.a
             if lane == 1:
@@ -148,3 +148,22 @@ def seal_native_slot(obj: &mut Txt, key: &Txt, library: &Txt) -> Txt:
     row.put_all(&h.hex())
     row.put_all(&raw)
     return row
+
+# Two independent inputs let the CPU overlap the multiply chains. Each
+# stream retains its own byte order, state, tail and end marker.
+def hash_pair(left: &mut Hash, right: &mut Hash, x: &buf<u8>, y: &buf<u8>, i: int, j: int, n: int) -> void:
+    let a = left.a
+    let b = left.b
+    let c = right.a
+    let d = right.b
+    for k in 0..n:
+        let u = int(x[i + k])
+        let v = int(y[j + k])
+        a = wrapping_mul(a ^ u, 1099511628211)
+        b = wrapping_mul(b ^ (u + 977), 6364136223846793005)
+        c = wrapping_mul(c ^ v, 1099511628211)
+        d = wrapping_mul(d ^ (v + 977), 6364136223846793005)
+    left.a = a
+    left.b = b
+    right.a = c
+    right.b = d
