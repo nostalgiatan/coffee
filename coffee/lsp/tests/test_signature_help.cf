@@ -1,0 +1,168 @@
+# Run in a private directory. CFLSP can select the server under test.
+from frontend import *
+from analysis_cache import analyze, analysis_cache
+from args import Args, parse_args, command_text
+from cflib_emit import build_portable_ast
+from parser import parse_flat
+from files import write_complete, remove_file
+from host_io import tool_open
+from std.json import json_field_object, json_field_str, json_field_array, json_array, json_field_int
+from std.strings import find, contains
+from wire import wire_write_fd, wire_read_fd, path_uri, json_quote
+from libc import system, close of c
+
+def require(ok: bool, note: &str) -> void raises Error:
+    if not ok:
+        raise Error(1, clone *note)
+
+def failed(err: Error) -> int:
+    say(f"FAIL: {err.note}\n")
+    return 1
+
+def send(fd: int, fields: &str) -> void raises Error:
+    wire_write_fd(fd, &("{\"jsonrpc\":\"2.0\"," + fields + "}"))?
+
+def check_signature(reply: &str, label: &str, active: int) -> void raises Error:
+    let sigs = json_array(&json_field_array(reply, "signatures")?, 1)?
+    let sig = sigs.item_object(0)?
+    require(json_field_str(&sig, "label")? == *label and json_field_int(reply, "activeSignature")? == 0, reply)?
+    let params = json_array(&json_field_array(&sig, "parameters")?, -1)?
+    if active < 0:
+        require(params.count == 0 and not contains(reply, "activeParameter"), reply)?
+        return
+    require(json_field_int(reply, "activeParameter")? == active and active < params.count, reply)?
+    let joined = ""
+    for i in 0..params.count:
+        if i > 0:
+            joined += ", "
+        joined += json_field_str(&params.item_object(i)?, "label")?
+    require(contains(label, &("(" + joined + ")")), reply)?
+
+# The insertion point follows the first occurrence of the needle.
+def expect(args: &Args, path: &str, text: &str, needle: &str, label: &str, active: int) -> void raises Error:
+    let at = find(text, needle)
+    require(at >= 0, needle)?
+    let result = analyze(args, path, text, LspQuery.SignatureHelp, at + len(needle))?
+    if (*label == "") != (result.reply == "null"):
+        raise Error(1, *needle + " got " + result.reply + " expected " + *label)
+    if len(*label) > 0:
+        check_signature(&result.reply, label, active)?
+
+def session(path: &str, label: &str) -> void raises Error:
+    let text = "from nums import combine as mix of c\r\nlet n = len(\"😀\") + mix(1, 2)\r\n"
+    let doc = "{\"textDocument\":{\"uri\":" + json_quote(&path_uri(path))
+    let fd = tool_open("requests", 577, 420 as object)
+    require(fd >= 0, "open requests")?
+    send(fd, "\"id\":1,\"method\":\"initialize\",\"params\":{}")?
+    send(fd, &("\"method\":\"textDocument/didOpen\",\"params\":" + doc + ",\"version\":1,\"languageId\":\"coffee\",\"text\":" + json_quote(&text) + "}}"))?
+    let query = ",\"method\":\"textDocument/signatureHelp\",\"params\":" + doc + "},\"position\":{\"line\":1,\"character\":"
+    send(fd, &("\"id\":2" + query + "24}}"))?
+    send(fd, &("\"id\":3" + query + "26},\"context\":{\"triggerKind\":2,\"triggerCharacter\":\",\",\"isRetrigger\":true}}"))?
+    send(fd, &("\"id\":4" + query + "29}}"))?
+    let changed = "def mix(x: int) -> int: return x\nlet n = len(\"😀\") + mix(1)\n"
+    send(fd, &("\"method\":\"textDocument/didChange\",\"params\":" + doc + ",\"version\":2},\"contentChanges\":[{\"text\":" + json_quote(&changed) + "}]}"))?
+    send(fd, &("\"id\":5" + query + "24}}"))?
+    send(fd, "\"id\":6,\"method\":\"shutdown\",\"params\":null")?
+    send(fd, "\"method\":\"exit\"")?
+    require(close(fd) == 0, "close requests")?
+    require(system("\"${CFLSP:-cflsp}\" -I nums.cflib < requests > responses") == 0, "stdio session")?
+    let responses = open_readable(&txt_of("responses"))
+    require(responses >= 0, "open responses")?
+    let init = wire_read_fd(responses)?
+    let caps = json_field_object(&json_field_object(&init, "result")?, "capabilities")?
+    let provider = json_field_object(&caps, "signatureHelpProvider")?
+    let triggers = json_array(&json_field_array(&provider, "triggerCharacters")?, 2)?
+    require(triggers.item_str(0)? == "(" and triggers.item_str(1)? == ",", &init)?
+    let diag = wire_read_fd(responses)?
+    require(contains(&diag, "\"diagnostics\":[]"), &diag)?
+    for i in 0..2:
+        let msg = wire_read_fd(responses)?
+        require(json_field_int(&msg, "id")? == i + 2, &msg)?
+        check_signature(&json_field_object(&msg, "result")?, label, i)?
+    let miss = wire_read_fd(responses)?
+    require(json_field_int(&miss, "id")? == 4 and contains(&miss, "\"result\":null"), &miss)?
+    let next = wire_read_fd(responses)?
+    require(contains(&next, "\"diagnostics\":[]"), &next)?
+    let hit = wire_read_fd(responses)?
+    require(json_field_int(&hit, "id")? == 5, &hit)?
+    check_signature(&json_field_object(&hit, "result")?, "def mix(x: int) -> int", 0)?
+    close(responses)
+
+def library(mode: &str) -> Txt:
+    let src = "c def combine(a: int, b: int) -> int: return a + b\nc def zero() -> int: return 0\n"
+    src += "class Handle:\n    fd: int\n"
+    src += "c def inspect(h: " + *mode + "Handle, take s: str) -> int: return h.fd\n"
+    return build_portable_ast(parse_flat(src), 0)
+
+@catch(failed)
+def main() -> int:
+    let path = command_text(&workspace.cwd) + "/client.cf"
+    let lib = txt_of("nums.cflib")
+    let first = library("&mut ")
+    require(first.n > 0 and write_complete(&lib, &first), "publish nums")
+    let args = parse_args(&txt_of("cflsp\0--test\0-I\0nums.cflib\0"))
+    let imports = "from nums import combine as mix, zero, inspect, Handle of c\n"
+    let sig = "c def combine(p0: int, p1: int) -> int"
+    session(&path, &sig)
+    let nested = imports + "let n = mix(mix(1, 2) + a[1, 2] + (1, 2), /* , */\n    mix(3, 4))\n"
+    expect(&args, &path, &nested, "mix(1,", &sig, 1)
+    expect(&args, &path, &nested, "a[1, 2] + (1, 2)", &sig, 0)
+    expect(&args, &path, &nested, "/* , */", &sig, 1)
+    expect(&args, &path, &nested, "mix(3", &sig, 0)
+    expect(&args, &path, &nested, "mix(3, 4)", &sig, 1)
+    expect(&args, &path, &nested, "/* ,", "", 0)
+    expect(&args, &path, &(imports + "let n = mix("), "mix(", &sig, 0)
+    expect(&args, &path, &(imports + "let n = zero()"), "zero(", "c def zero() -> int", -1)
+    expect(&args, &path, &(imports + "let n = mix(\",)\", # ,\n  2,"), "# ,", "", 0)
+    expect(&args, &path, &(imports + "let n = mix(\",)\", # ,\n  2,"), "2,", &sig, 1)
+    let literal = imports + "let n = mix(\",)\", 2)\n"
+    expect(&args, &path, &literal, "mix(\",", "", 0)
+    expect(&args, &path, &literal, "mix(\",)\"", &sig, 0)
+    let branch = "when build.test:\n    from nums import combine as mix of c\n    let x = f\"😀 mix( {mix(1, 2)}\"\nelse:\n    let y = mix(3, 4)\n"
+    expect(&args, &path, &branch, "😀 mix(", "", 0)
+    expect(&args, &path, &branch, "{mix(1,", &sig, 1)
+    expect(&args, &path, &branch, "mix(3,", "", 0)
+    let shadow = imports + "def f(mix: int) -> int: return mix(1)\ndef g() -> int:\n    if True:\n        let mix = mix(2, 3)\n        return mix(4)\n    return mix(5, 6)\n"
+    expect(&args, &path, &shadow, "mix(1", "", 0)
+    expect(&args, &path, &shadow, "= mix(2,", &sig, 1)
+    expect(&args, &path, &shadow, "mix(4", "", 0)
+    expect(&args, &path, &shadow, "mix(5", &sig, 0)
+    let bad = imports + "let n = mix(obj.mix(1), combine(1)) + Handle(2)\n"
+    expect(&args, &path, &bad, "obj.mix(", "", 0)
+    expect(&args, &path, &bad, "combine(", "", 0)
+    expect(&args, &path, &bad, "Handle(", "", 0)
+    expect(&args, &path, &(imports + "from nums import zero as mix of c\nlet n = mix("), "mix(", "", 0)
+    let plain = parse_args(&txt_of("cflsp\0"))
+    let source = "def add(a: int, b: int) -> int: return a + b\nlet n = add(1, 2)\n"
+    expect(&plain, &path, &source, "def add(", "", 0)
+    expect(&plain, &path, &source, "= add(1,", "def add(a: int, b: int) -> int", 1)
+    expect(&plain, &path, &(source + source), "= add(1,", "", 0)
+    let file = txt_of("helper.cf")
+    let head = "def run(f: def(int, int) -> int, take s: str) -> int raises Error"
+    require(write_complete(&file, &txt_of(&(head + ": return 0\n"))), "write helper")
+    let caller = "from helper import run as use\nlet n = use(f, "
+    expect(&plain, &path, &caller, "use(f,", &head, 1)
+    expect(&plain, &path, "import helper as h\nlet n = h.run(", "h.run(", &head, 0)
+    require(write_complete(&file, &txt_of("def run(x: int) -> int: return x\n")), "replace helper")
+    expect(&plain, &path, &caller, "use(f,", "def run(x: int) -> int", 0)
+    let mixed = imports + "from helper import *\nlet n = mix(1, 2)\n"
+    expect(&args, &path, &mixed, "mix(", &sig, 0)
+    require(write_complete(&file, &txt_of("def mix(x: int) -> int: return x\n")), "shadow with wildcard")
+    expect(&args, &path, &mixed, "mix(", "", 0)
+    let same = imports + "let n = inspect(h, s)\n"
+    let detail = "c def inspect(p0: &mut Handle, take p1: str) -> int"
+    expect(&args, &path, &same, "inspect(h,", &detail, 1)
+    let hits = analysis_cache.hits
+    expect(&args, &path, &same, "inspect(h,", &detail, 1)
+    require(analysis_cache.hits == hits + 1, "warm signature")
+    let next = library("&")
+    require(next.n == first.n and write_complete(&lib, &next), "equal-size replacement")
+    expect(&args, &path, &same, "inspect(h,", "c def inspect(p0: Handle, take p1: str) -> int", 1)
+    require(write_complete(&lib, &txt_of("CFL2")), "truncate library")
+    expect(&args, &path, &same, "inspect(h,", "", 0)
+    remove_file(&lib)
+    expect(&args, &path, &same, "inspect(h,", "", 0)
+    require(write_complete(&lib, &first), "restore library")
+    expect(&args, &path, &same, "inspect(h,", &detail, 1)
+    say("signature help: stdio, calls, visibility and dependency changes passed\n")
+    return 0

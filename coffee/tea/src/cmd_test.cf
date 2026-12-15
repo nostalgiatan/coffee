@@ -17,6 +17,7 @@ from libc import fflush, fork, waitpid, _exit, access, read, write of c
 class Plan:
     selection: Selection
     portable: PortableInputs
+    shared_lock: Txt
     compiler: Txt
     # Raw directories in search order, one per line, also used by the cache.
     inc: Txt
@@ -33,7 +34,7 @@ class Plan:
         self.files.put_byte(10)
 
 def parse_plan(a: &Args) -> Plan:
-    let p = Plan(selection=host_selection(), portable=portable_inputs(), compiler=txt_of("coffee2"), inc=new_txt(), files=new_txt(), jobs=4, mode=LockMode.Ignore, cache=False, one=new_txt(), bad=0)
+    let p = Plan(selection=host_selection(), portable=portable_inputs(), shared_lock=new_txt(), compiler=txt_of("coffee2"), inc=new_txt(), files=new_txt(), jobs=4, mode=LockMode.Ignore, cache=False, one=new_txt(), bad=0)
     let i = 2
     while i < a.n:
         let w = a.get(i)
@@ -221,7 +222,7 @@ def run_one(p: &Plan, me: &Txt, fs: &StdFs) -> int raises Error:
     remove_file(&hit)
     if p.cache:
         inputs = test_inputs(p, me, &d)
-        if test_hit(&inputs, &d, &stamp) and write_complete(&hit, &txt_of("1")):
+        if test_hit(&inputs, &d, &stamp, p.portable.shared) and write_complete(&hit, &txt_of("1")):
             return 0
     # Never run a previous binary if the compiler didn't emit one.
     remove_file(&stamp)
@@ -233,12 +234,12 @@ def run_one(p: &Plan, me: &Txt, fs: &StdFs) -> int raises Error:
         return 1
     let compiled = new_txt()
     if inputs.n > 0:
-        compiled = compiled_digest(&d)
+        compiled = compiled_digest(&d, p.portable.shared)
     let code = test_execute(&dir, 600)
     if not write_complete(&status, &txt_of(&f"{code}")):
         return 1
     if code == 0 and compiled.n > 0 and inputs.same(&test_inputs(p, me, &d)):
-        publish_test(&inputs, &compiled, &d, &stamp)
+        publish_test(&inputs, &compiled, &d, &stamp, p.portable.shared)
     return 0
 
 def run_all(p: &mut Plan, me: &Txt, fs: &StdFs) -> bool:
@@ -357,8 +358,9 @@ def test_project(p: &mut Plan, me: &Txt, fs: &StdFs) -> int raises Error:
     p.inc.put_all(&pr.inc)
     if pr.portable.shared:
         p.portable = clone pr.portable
-        # The static test cache does not certify deployed shared objects.
-        p.cache = False
+        p.cache = p.cache and p.mode == LockMode.Check
+        if p.cache:
+            p.shared_lock = clone pr.lock_text
     remove_file(&txt_of("target/test/list"))
     if p.files.n == 0:
         discover_tests(fs, p)?

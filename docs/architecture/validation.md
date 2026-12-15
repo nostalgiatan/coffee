@@ -8,6 +8,52 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Checked entry builds and module ownership · 2026-12-15
+
+Twenty desktop sessions and six subagents used independent copies of
+`ed1addd`. Integration and the [paired measurements](performance-paths.md#interface-edits)
+ran in the main checkout on Linux x86-64.
+
+| Final artifact | SHA-256 |
+| --- | --- |
+| Full compiler, two matching generations | `da61ea555b34e316cf8f0ed0bdd00e6b5b6c44765755cc8ad4367c4ccd41e05c` |
+| Modular compiler and source-free relink, 151 libraries | `c70df7ca31beefc975ad3328bd5d82bdd984a0362f5cf064464c87be258bd61a` |
+| Split compiler and source-free relink, 156 libraries | `6757bd3715475890f17005db6114d355a2bcf276b9f7bc91b188bfbf8517a112` |
+| AArch64 seed | `ce5903790c69caa83952871c5f9df21a437ab6724cefcfa34773dca3add10466` |
+
+* [Bootstrap](../../coffee/driver/tools/modular-bootstrap.sh) compared
+  2,733 ordinary symbol edges. The split comparison matched 2,762.
+  Both owner plans had eight components, no cycles and 26 edges. The
+  [contract tests](../../coffee/driver/tools/test_module_graph_contract.cf)
+  cover selection by owner or component and invalid and stale inputs.
+* [Offline entry edits](../../coffee/driver/tools/check-import-view.sh)
+  removed 148 dependency files from the input tree. With an empty tool
+  search path, the edited build projected 1,619 bodies, compiled one unit
+  and reused 154. Both the change and restoration matched clean executables.
+  [Negative tests](../../coffee/driver/tests/test_import_view.cf) reject
+  torn records, damaged libraries, incompatible flags and new imports.
+  Two additional harnesses checked 35 artifact and input cases and 15
+  warm/clean contract pairs. A joint producer build is still required.
+* The union of affected package runs covered 481 test files across 12
+  packages. Reused unchanged parser, lexer, type, ownership, IR, standard
+  library, Tea and linker results after the final cache and JIT changes.
+  Retested the driver and LSP. The JIT churn test detected one retained
+  index word per import-free image. After removing that allocation, all
+  five embedding tests passed, alongside the other 13 JIT results.
+  The host bindings passed 15 Python and 13 Rust tests.
+* The [optimizer gate](../../coffee/driver/tools/check-optimizer.sh)
+  exercised x86-64, AArch64 and RV64 at levels 0 and 1. Strengths 5 and 7
+  reproduced their compiler bytes and ran seven programs per target.
+  Differential testing covered 64 cases, 128 executions and eight diagnostics.
+  The lexer ran 10,000 generated inputs with seed 20261226.
+* QEMU covered six groups of 191 cases, scalar targets, guest self-builds
+  and source-free compiler relinks for AArch64 and RV64. Linux-hosted PE
+  and Mach-O round trips covered both x86-64 and ARM64. The
+  [combined metadata query](../../library/std/file-metadata.md) ran on
+  Linux and Win64 under Wine. Cross-built FreeBSD objects, Mach-O programs
+  and Windows ARM64 programs still require native execution. The workflow
+  includes those checks. No native runner result is claimed here.
+
 ## Import plans, package graphs and optimizer handoffs · 2026-12-15
 
 Twenty desktop sessions and six subagents worked from `a0160e8`.

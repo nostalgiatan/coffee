@@ -1,13 +1,25 @@
 # Per-worker cache for deterministic tests. Reconstruct the entire record
 # from known paths. The previous record supplies no paths or commands.
 from cache_scan import *
+from cmd_deploy import deploy_snapshot, deploy_manifest
 from std.platform.environment import process_environment
 from libc import access, read of c
+
+# The dynamic loader can resolve a different provider before $ORIGIN.
+# Decline reuse when the caller supplies loader settings.
+def shared_loader_override(env: &str) -> bool:
+    for i in 0..len(env) - 2:
+        if (i == 0 or env[i - 1] == 0) and env[i] == 'L' and env[i + 1] == 'D' and env[i + 2] == '_':
+            return True
+    return False
 
 @catch(cache_miss)
 def test_inputs(p: &Plan, me: &Txt, d: &Txt) -> Txt:
     let cwd = pwd_of()
     if cwd.n == 0:
+        return new_txt()
+    let env = process_environment()?
+    if p.portable.shared and shared_loader_override(&env):
         return new_txt()
     let h = cache_digest()
     h.text(&cwd)
@@ -22,10 +34,13 @@ def test_inputs(p: &Plan, me: &Txt, d: &Txt) -> Txt:
     h.input(&fs, &txt_of("/proc/self/exe"))?
     let dir = package_dir(&fs, d)
     h.text(&cache_resolved(dir.fd)?)
-    let env = process_environment()?
     h.tool(&fs, me, &env)?
     h.tool(&fs, &p.compiler, &env)?
     cache_sources(&fs, &mut h, &p.one, &p.inc, True)?
+    if p.portable.shared:
+        if p.shared_lock.n == 0 or not matches_record(&txt_of("coffee.lock"), &p.shared_lock):
+            return new_txt()
+        h.text(&p.shared_lock)
     return h.result()
 
 # Do not trust the length or file type of a damaged record.
@@ -46,11 +61,19 @@ def matches_record(path: &Txt, expected: &Txt) -> bool:
         return False
 
 @catch(cache_miss)
-def compiled_digest(d: &Txt) -> Txt:
+def compiled_digest(d: &Txt, shared: bool) -> Txt:
     let fs = std_fs()?
     let bin = dep_join(d, &txt_of("bin"))
     let h = cache_digest()
-    if access(txt_str(&bin), 1) != 0 or h.output(&fs, &bin)? == 0:
+    if access(txt_str(&bin), 1) != 0:
+        return new_txt()
+    if shared:
+        # Reconstruct the deployment from this executable's DT_NEEDED.
+        # Only its current providers matter, even after in-place updates.
+        let dir = fs.path(d, -1)?
+        let pkg = deploy_snapshot(&fs, dir.fd, "bin")?
+        h.text(&txt_of(&deploy_manifest(&pkg)?))
+    elif h.output(&fs, &bin)? == 0:
         return new_txt()
     h.output(&fs, &dep_join(d, &txt_of("compile.log")))?
     return h.result()
@@ -68,16 +91,16 @@ def test_record(inputs: &Txt, compiled: &Txt, d: &Txt) -> Txt:
     record.put_all(&h.result())
     return record
 
-def test_hit(inputs: &Txt, d: &Txt, stamp: &Txt) -> bool:
+def test_hit(inputs: &Txt, d: &Txt, stamp: &Txt, shared: bool) -> bool:
     if inputs.n == 0 or access(txt_str(stamp), 4) != 0:
         return False
-    let record = test_record(inputs, &compiled_digest(d), d)
+    let record = test_record(inputs, &compiled_digest(d, shared), d)
     return record.n > 0 and matches_record(stamp, &record)
 
-def publish_test(inputs: &Txt, compiled: &Txt, d: &Txt, stamp: &Txt) -> void:
+def publish_test(inputs: &Txt, compiled: &Txt, d: &Txt, stamp: &Txt, shared: bool) -> void:
     # A test may write to its own directory. Never certify a substituted
     # program or an input modified while the compiler/test was running.
-    if not compiled.same(&compiled_digest(d)):
+    if not compiled.same(&compiled_digest(d, shared)):
         return
     let record = test_record(inputs, compiled, d)
     let tmp = dep_join(d, &txt_of("result.cache.new"))

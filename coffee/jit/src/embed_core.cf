@@ -49,6 +49,8 @@ class LoadedModule:
     size: int
     arena: Txt
     imp_name: buf<int>
+    imp_hint: buf<int>
+    imp_epoch: int
     imp_slot: buf<int>
     # Latest validated bindings. Active import readers can still be using
     # earlier providers through the executable slots.
@@ -77,13 +79,15 @@ class LoadedModule:
                 return False
         return True
 
-    def export_mode(self, addr: int, name: &Txt, lo: int, hi: int) -> int:
-        if self.state == ModuleState.Live:
-            for k in 0..self.ne:
-                if self.exp_addr[k] == addr and self.exp_arity[k] >= 0:
-                    if self.export_named(k, name, lo, hi):
-                        return self.exp_mode[k]
+    def export_mode(self, k: int, addr: int, name: &Txt, lo: int, hi: int) -> int:
+        if self.state == ModuleState.Live and k >= 0 and k < self.ne:
+            if self.exp_addr[k] == addr and self.exp_arity[k] >= 0 and self.export_named(k, name, lo, hi):
+                return self.exp_mode[k]
         return int(AccessMode.Exclusive)
+
+    def import_end(self, k: int) -> int:
+        # Imports occupy consecutive terminated spans before the exports.
+        return self.imp_name[k + 1] - 1
 
     def keep(mut self, w: &Txt) -> int:
         let at = self.arena.n
@@ -209,6 +213,35 @@ class Ctx:
                     return i
         return -1
 
+    # Resolve the current spelling under the lock. Neither a symbol ID nor
+    # a module slot survives compaction. Host registrations have handle 0.
+    def import_symbol(self, m: &LoadedModule, k: int, hi: int) -> int:
+        let lo = m.imp_name[k]
+        if hi <= lo or hi >= m.arena.n or m.arena.b[hi] != 0:
+            return -1
+        # The exact name was resolved at load. Re-resolve after any
+        # compaction, even if the old ordinal is still within bounds.
+        let symbol = m.imp_hint[k]
+        if m.imp_epoch != self.ex.epoch or self.ex.epoch == 0:
+            symbol = self.ex.names.find_span(&m.arena, lo, hi)
+        if symbol < 0 or symbol >= len(self.ex.generation):
+            return -1
+        if self.ex.addr[symbol] == 0 or self.ex.addr[symbol] != m.imp_addr[k]:
+            return -1
+        return symbol
+
+    def provider_slot(self, symbol: int) -> int:
+        if symbol < 0:
+            return -1
+        let id = self.index_of(self.ex.generation[symbol])
+        if id < 0:
+            return -1
+        let m = &self.mods[id][0]
+        let addr = self.ex.addr[symbol]
+        if m.state != ModuleState.Live or addr < m.base or addr >= m.base + m.size:
+            return -1
+        return id
+
     # Depth-first walk under the registry lock. Parent indices keep deep
     # chains off the native stack. Check every edge, even to a known image:
     # two names in one provider may have different access modes.
@@ -234,17 +267,18 @@ class Ctx:
             if peek64(m.imp_slot[k]) != addr:
                 return False
             let lo = m.imp_name[k]
-            let hi = lo
-            while hi < m.arena.n and m.arena.b[hi] != 0:
-                hi += 1
-            if hi == lo or hi >= m.arena.n:
+            let hi = m.import_end(k)
+            let symbol = self.import_symbol(m, k, hi)
+            if symbol < 0:
                 return False
-            if self.safe_hosts.cnt > 0 and self.safe_hosts.find_span(&m.arena, lo, hi) >= 0:
+            if self.ex.generation[symbol] == 0:
+                if self.safe_hosts.find_span(&m.arena, lo, hi) < 0:
+                    return False
                 continue
-            let child = self.module_at(addr)
+            let child = self.provider_slot(symbol)
             if child < 0 or self.walk.visits[child] == VisitState.Visiting:
                 return False
-            let mode = self.mods[child][0].export_mode(addr, &m.arena, lo, hi)
+            let mode = self.mods[child][0].export_mode(self.ex.row[symbol], addr, &m.arena, lo, hi)
             if mode == int(AccessMode.Exclusive):
                 return False
             if self.walk.visits[child] == VisitState.Unseen:
@@ -322,14 +356,35 @@ class Ctx:
         let end = 1
         while pos < end:
             let id = queue[pos]
-            queue[pos] = self.mods[id][0].handle
             pos += 1
+            # An exclusive snapshot needs only one pin per mapping. A run
+            # of imports into that same range needs no further lookups.
+            let pinned_lo = 0
+            let pinned_hi = 0
             for k in 0..len(self.mods[id][0].imp_addr):
-                let j = self.module_at(self.mods[id][0].imp_addr[k])
-                if j >= 0 and self.mods[j][0].pins == 0:
+                let m = &self.mods[id][0]
+                let addr = m.imp_addr[k]
+                if addr >= pinned_lo and addr < pinned_hi:
+                    continue
+                let symbol = self.import_symbol(m, k, m.import_end(k))
+                # Managed registrations cannot alias a module mapping.
+                if symbol >= 0 and self.ex.generation[symbol] == 0:
+                    continue
+                let j = self.provider_slot(symbol)
+                if j < 0:
+                    # Do not publish over an incomplete snapshot. Only
+                    # the root was pinned before this walk.
+                    for q in 1..end:
+                        self.mods[queue[q]][0].pins = 0
+                    return False
+                if self.mods[j][0].pins == 0:
                     self.mods[j][0].pins = 1
                     queue[end] = j
                     end += 1
+                pinned_lo = self.mods[j][0].base
+                pinned_hi = pinned_lo + self.mods[j][0].size
+        for q in 0..end:
+            queue[q] = self.mods[queue[q]][0].handle
         self.frozen = buf_resize(queue, end)
         return True
 
@@ -493,14 +548,22 @@ def publish_image(c: &mut Ctx, im: &Image, lw: &mut Lower, flags: &buf<int>, why
         image_release(base, page_round(im.total + 1))
         why.put("module handle space exhausted")
         return -3
+    let offsets = im.nimp
+    if offsets > 0:
+        offsets += 1
     let m = LoadedModule(handle=handle, next_handle=0, state=ModuleState.Live, pins=0, linked_readers=0, base=base, size=page_round(im.total + 1), arena=new_txt(),
-        imp_name=new_buf(int, im.nimp), imp_slot=new_buf(int, im.nimp), imp_addr=new_buf(int, im.nimp), ne=0,
+        imp_name=new_buf(int, offsets), imp_epoch=c.ex.epoch, imp_hint=new_buf(int, im.nimp), imp_slot=new_buf(int, im.nimp), imp_addr=new_buf(int, im.nimp), ne=0,
         exp_name=new_buf(int, im.nsym), exp_addr=new_buf(int, im.nsym), exp_arity=new_buf(int, im.nsym), exp_ret=new_buf(int, im.nsym), exp_mode=new_buf(int, im.nsym))
     for k in 0..im.nimp:
         let w = name_txt(&im.names, im.imp_name[k])
         m.imp_name[k] = m.keep(&w)
         m.imp_slot[k] = base + im.imp_slot[k]
-        m.imp_addr[k] = c.ex.find(&w)
+        let symbol = c.ex.names.find(&w)
+        m.imp_hint[k] = symbol
+        if symbol >= 0:
+            m.imp_addr[k] = c.ex.addr[symbol]
+    if im.nimp > 0:
+        m.imp_name[im.nimp] = m.arena.n
     for k in 0..im.nsym:
         let w = name_txt(&im.names, im.sym_name[k])
         # Synthetic names for private CFL2 helpers stay local to this image.

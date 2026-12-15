@@ -166,7 +166,7 @@ class Server:
         if method == "initialize" and not self.ready:
             workspace.roots = index_roots(body, &command_text(&workspace.cwd))
             self.ready = True
-            rpc_result(&id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"workspace\":{\"workspaceFolders\":{\"supported\":true,\"changeNotifications\":true}},\"workspaceSymbolProvider\":true,\"definitionProvider\":true,\"hoverProvider\":true,\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"cflsp\"}}")?
+            rpc_result(&id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"workspace\":{\"workspaceFolders\":{\"supported\":true,\"changeNotifications\":true}},\"workspaceSymbolProvider\":true,\"definitionProvider\":true,\"hoverProvider\":true,\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},\"referencesProvider\":true,\"renameProvider\":{\"prepareProvider\":true},\"completionProvider\":{\"triggerCharacters\":[\".\"]}},\"serverInfo\":{\"name\":\"cflsp\"}}")?
         elif not self.ready:
             rpc_error(&id, -32002, "Server not initialized")?
         elif self.stopped or method == "initialize":
@@ -174,7 +174,7 @@ class Server:
         elif method == "shutdown":
             self.stopped = True
             rpc_result(&id, "null")?
-        elif method == "workspace/symbol" or method == "textDocument/definition" or method == "textDocument/hover" or method == "textDocument/completion" or method == "textDocument/references" or method == "textDocument/prepareRename" or method == "textDocument/rename":
+        elif method == "workspace/symbol" or method == "textDocument/definition" or method == "textDocument/hover" or method == "textDocument/signatureHelp" or method == "textDocument/completion" or method == "textDocument/references" or method == "textDocument/prepareRename" or method == "textDocument/rename":
             inbox.begin(&id)
             try:
                 check_cancelled()
@@ -184,6 +184,8 @@ class Server:
                     query = LspQuery.WorkspaceSymbol
                 elif method == "textDocument/hover":
                     query = LspQuery.Hover
+                elif method == "textDocument/signatureHelp":
+                    query = LspQuery.SignatureHelp
                 elif method == "textDocument/completion":
                     query = LspQuery.Completion
                 elif method == "textDocument/references":

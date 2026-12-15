@@ -314,6 +314,13 @@ Each worker independently checks the invocation, inputs and recorded result.
    compiler outputs stayed unchanged. Compile errors, test failures and
    timeouts are retried on the next run.
 
+On Linux, [shared tests](../../coffee/tea/README.md#cache-a-shared-test-on-linux)
+require both `--locked` and `--cache` for reuse. Tea checks the accepted
+lock, static and shared inputs and the providers listed in the executable's
+`DT_NEEDED` entries. It repeats the checks before saving a success. Loader
+overrides (`LD_*`), missing or damaged libraries and unverifiable deployments
+disable reuse. Other versions left beside the program do not invalidate it.
+
 Use the cache only in trusted local directories and keep inputs stable
 during the test. Tea does not track arbitrary environment variables,
 programs launched by compiler wrappers, system libraries, external data,

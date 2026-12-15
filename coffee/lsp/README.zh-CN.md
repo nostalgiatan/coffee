@@ -12,6 +12,12 @@
 
 悬浮提示仅覆盖当前文档从 `.cflib` 显式导入的函数和类，支持生效的 `when` 分支和字符串插值表达式。被遮蔽或有歧义的名称、成员和字符串正文返回 `null`。在函数内写 `let forward = forward(h)` 时，右侧调用仍指向导入的函数。二进制索引没有可供定义跳转的源码位置。
 
+## 参数提示
+
+输入 `(` 或 `,` 可触发 [`textDocument/signatureHelp`](src/signature_help.cf)。源码顶层函数和可移植库函数均可显示当前参数。别名、未保存的缓冲区与 `when` 条件沿用当前分析。嵌套调用、字符串、注释和下标里的逗号不会改变外层参数位置。
+
+不支持构造器、实例方法、函数值和显式类型实参。名字有歧义、被遮蔽或光标位于注释和字符串正文时返回 `null`。插值表达式里的调用可以触发提示。
+
 ## 选择构建配置
 
 `cflsp --target=aarch64-windows --features=fast,trace --test -g` 与编译器选择相同的 `when` 分支。各参数均可选。分析缓存区分配置，选中分支的坐标映射回原文。使用 [Tea](../../docs/reference/tea.zh-CN.md) 展开默认特性和条件依赖，切换配置后重启服务。
@@ -41,6 +47,7 @@
 | `textDocument/didOpen`、`textDocument/didChange` | 打开文档及每批编辑成功后发布带版本的诊断。 |
 | `textDocument/didClose` | 清空诊断，删除内存副本。下次导入从磁盘读取。 |
 | `textDocument/definition` | 跳转到本文件或直接导入的顶层声明，支持别名和插值表达式中的引用。无法确定目标时返回 `null`。 |
+| `textDocument/signatureHelp` | 显示函数签名并标出当前参数。 |
 | `textDocument/hover` | 在可移植库导入或使用处返回纯文本导出声明和标识符的 UTF-16 范围。其他位置返回 `null`。 |
 | `textDocument/completion` | 补全形参、局部变量、顶层名称、导入和成员。输入 `.` 触发补全，每个候选的文本编辑覆盖光标处的整个标识符。 |
 | `textDocument/references` | 返回搜索范围内的引用位置。`context.includeDeclaration` 为 `true` 且声明文件在范围内时，结果包含声明位置。无法确定目标时返回 `[]`。 |

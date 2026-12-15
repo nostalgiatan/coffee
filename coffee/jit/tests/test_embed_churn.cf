@@ -34,7 +34,7 @@ def index_bytes(c: &Ctx) -> int:
         if len(c.mods[i]) == 0:
             continue
         let m = &c.mods[i][0]
-        words += len(m.arena.b) + len(m.imp_name) + len(m.imp_slot) + len(m.imp_addr)
+        words += len(m.arena.b) + len(m.imp_name) + len(m.imp_hint) + len(m.imp_slot) + len(m.imp_addr)
         words += len(m.exp_name) + len(m.exp_addr) + len(m.exp_arity) + len(m.exp_ret) + len(m.exp_mode)
     return words * sizeof(int)
 
@@ -47,9 +47,13 @@ def exact_export(m: &LoadedModule) -> bool:
             if m.export_named(i, &word, 2, 8) or m.export_named(i, &word, 2, 10):
                 return False
             let address = m.exp_addr[i]
-            if m.export_mode(address, &word, 2, 8) != int(AccessMode.Exclusive):
+            if m.export_mode(m.ne, address, &word, 2, 9) != int(AccessMode.Exclusive):
                 return False
-            if m.export_mode(address, &word, 2, 9) != int(AccessMode.Pure):
+            if m.export_mode(i, address + 1, &word, 2, 9) != int(AccessMode.Exclusive):
+                return False
+            if m.export_mode(i, address, &word, 2, 8) != int(AccessMode.Exclusive):
+                return False
+            if m.export_mode(i, address, &word, 2, 9) != int(AccessMode.Pure):
                 return False
     return matches == 1
 
@@ -181,6 +185,37 @@ def reserve_outer(h: int, pin: &mut EntryPin) -> int:
     let out = 0
     return pin_entry(h, "outer" as object, &x, 1, int(Rp.I64), &mut out, 0 as object, 0, pin, False)
 
+# Simulate a stale generation at the second edge. The shared proof must
+# fail, and a failed exclusive snapshot must undo the middle pin only.
+def retry_snapshot(h: int, middle: int, stale: int, current: int) -> int:
+    let s = ctx_slot(h)
+    let name = txt_of("compute")
+    let symbol = ctxs[s][0].ex.names.find(&name)
+    let id = ctxs[s][0].index_of(middle)
+    if symbol < 0 or id < 0 or ctxs[s][0].ex.generation[symbol] != current:
+        return 54
+    ctxs[s][0].ex.generation[symbol] = stale
+    let p = entry_pin()
+    if reserve_outer(h, &mut p) != s or p.mode != int(AccessMode.Exclusive) or not walk_clear(&ctxs[s][0]):
+        return 55
+    if ctxs[s][0].freeze_imports() or len(ctxs[s][0].frozen) != 0 or ctxs[s][0].mods[id][0].pins != 0:
+        return 56
+    ctxs[s][0].ex.generation[symbol] = current
+    let next = artifact("c def spare(x: int) -> int:\n    return x\n\nc def compute(x: int) -> int:\n    return x + 3\n", "")
+    let live = cfjit_owner_replace(h, current, buf_ptr(&next), len(next), 0 as object, 0)
+    if live <= 0 or len(ctxs[s][0].frozen) != 3 or call_addr(p.addr, 3) != 13:
+        return 57
+    unpin_entry(s, &p)
+    ctxs[s][0].ex.compact()
+    let rebound = ctxs[s][0].ex.names.find(&name)
+    if rebound < 0 or ctxs[s][0].ex.row[rebound] == 0 or cfjit_owner_drain(h) != 0:
+        return 58
+    let q = entry_pin()
+    if reserve_outer(h, &mut q) != s or len(q.graph) != 3 or q.graph[2] != live or call_addr(q.addr, 3) != 15:
+        return 59
+    unpin_entry(s, &q)
+    return 0
+
 # Keep the same root through a failed proof, slot refresh and compaction.
 def graph_reuse(a: &buf<u8>, b: &buf<u8>) -> int:
     let mid = artifact("from user import compute of c\n\nc def run(x: int) -> int:\n    return compute(x) * 2\n", "c def compute(x: int) -> int:\n")
@@ -204,6 +239,14 @@ def graph_reuse(a: &buf<u8>, b: &buf<u8>) -> int:
     let current = cfjit_owner_replace(h, leaf, buf_ptr(b), len(b), 0 as object, 0)
     if current <= 0 or capacity < 17:
         return 43
+    let name = txt_of("compute")
+    let previous = ctxs[s][0].ex.names.find(&name)
+    let epoch = ctxs[s][0].ex.epoch
+    ctxs[s][0].ex.compact()
+    if ctxs[s][0].ex.epoch == epoch:
+        return 60
+    if previous < 0 or ctxs[s][0].ex.names.find(&name) == previous:
+        return 53
     for i in 0..3:
         let failed = entry_pin()
         if reserve_outer(h, &mut failed) != -6 or len(failed.graph) != 0 or failed.importers != 0:
@@ -234,6 +277,9 @@ def graph_reuse(a: &buf<u8>, b: &buf<u8>) -> int:
     if not walk_clear(&ctxs[s][0]) or call_addr(fresh.addr, 3) != 13:
         return 50
     unpin_entry(s, &fresh)
+    let rc = retry_snapshot(h, middle, leaf, current)
+    if rc != 0:
+        return rc
     say(f"graph scratch slots={capacity} compacted={len(ctxs[s][0].walk.visits)} stale_retries=3\n")
     return cfjit_close(h)
 

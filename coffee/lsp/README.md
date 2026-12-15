@@ -38,6 +38,30 @@ The server rechecks the file digest on the next request. A broken library yields
 a diagnostic and is retried on the next analysis. No file watcher is needed
 for a new request to see changes.
 
+## Signature help
+
+Type `(` or `,` or request [signature help](src/signature_help.cf) manually.
+For `from nums import combine as mix of c`, typing `mix(1, ` shows
+`c def combine(p0: int, p1: int) -> int` with `p1: int` active.
+Portable functions use the same declaration, local visibility and library
+digest checks as hover. Top-level Coffee functions keep their source names
+and types, including through direct imports, wildcards and module aliases.
+The server reads unsaved buffers and selects the active `when` suites.
+
+The result contains one signature with string parameter labels and
+`activeSignature` set to zero. The zero-based `activeParameter` counts
+commas in the current argument list, stays on the last parameter for
+extra arguments and is omitted for a function with no parameters.
+An unfinished call can end at the cursor. Nested calls, grouping, indexes,
+strings and comments keep their own commas. Moving past a closing
+parenthesis restores the enclosing call, if any.
+
+Use a direct name or a source module alias followed by a function name.
+Constructors, instance methods, function values and explicit type arguments
+are outside this scope. Unresolved, ambiguous or shadowed names and cursors
+in comments or literal text return `null`. Calls inside interpolation
+expressions are supported.
+
 ## Select a build
 
 `cflsp --target=aarch64-windows --features=fast,trace --test -g` selects
@@ -82,13 +106,14 @@ Configure a stdio language server for `.cf` files. Use the directory containing
 
 | Request or notification | Behavior |
 |---|---|
-| `initialize`, `shutdown`, `exit` | Advertise UTF-16 positions, incremental sync (`textDocumentSync.change = 2`), definition, hover, completion, references and rename with preparation. Send `shutdown` before `exit`. |
+| `initialize`, `shutdown`, `exit` | Advertise UTF-16 positions, incremental sync (`textDocumentSync.change = 2`), definition, hover, signature help, completion, references and rename with preparation. Send `shutdown` before `exit`. |
 | `workspace/didChangeWorkspaceFolders` | Update workspace folders between requests. The server advertises `workspace.workspaceFolders.changeNotifications = true`. |
 | `workspace/symbol` | Find top-level declarations and type members by name across open buffers and workspace folders. The server advertises `workspaceSymbolProvider: true`. |
 | `textDocument/didOpen`, `textDocument/didChange` | Publish versioned diagnostics on open and after each accepted batch of edits. |
 | `textDocument/didClose` | Clear diagnostics and discard the snapshot. Future imports read from disk. |
 | `textDocument/definition` | Find top-level declarations in the current file or a direct import, including through aliases and interpolation expressions. Unresolved targets return `null`. |
 | `textDocument/hover` | Show the exported declaration and identifier range for a portable library import or use. Other targets return `null`. |
+| `textDocument/signatureHelp` | Show the active argument of a portable or source function call. The trigger characters are `(` and `,`. |
 | `textDocument/completion` | Complete parameters, locals, top-level names, imports and members. A dot triggers completion. Each text edit replaces the whole identifier at the cursor. |
 | `textDocument/references` | Return locations in open documents and indexed workspace sources. Set `context.includeDeclaration` to `true` to include the defining declaration when available. An unresolved target returns `[]`. |
 | `textDocument/prepareRename` | Return the identifier's UTF-16 range or `null` if the target is ineligible. |
@@ -259,7 +284,7 @@ an oversized reference or edit list gives `-32803`.
 
 ## Request cancellation
 
-[Cancellation](src/cancel.cf) is best effort for definition, hover, completion,
+[Cancellation](src/cancel.cf) is best effort for definition, hover, signature help, completion,
 workspace symbols, references, `prepareRename` and `rename`. IDs must match in type and value
 (`1` and `"1"` differ). The server reads ahead without applying later edits
 early. It pauses read-ahead once it queues 128 messages or at least 16 MiB
@@ -307,7 +332,7 @@ front-end crash requires restarting the server. Both use the compiler's
 [module search](../driver/src/flat.cf) and [declaration index](../driver/src/module_scope.cf).
 
 The [analysis cache](src/analysis_cache.cf) holds up to 32 replies for
-diagnostics (including errors), definition, hover and completion. Workspace symbols,
+diagnostics (including errors), definition, hover, signature help and completion. Workspace symbols,
 references and both rename requests bypass it. Each slot allows 256 KiB for
 the reply, dependency probes and optional import index. It keys results by
 source content, path, search order, request kind and cursor offset. A hit
@@ -358,6 +383,16 @@ conflicts, library replacement and recovery. It also starts a stdio server
 to check `hoverProvider`, UTF-16 ranges and `null` results. From `coffee/lsp`,
 run `tea test --compiler "$(command -v coffee2)" -j 1 tests/test_cflib_hover.cf`
 with the rebuilt `cflsp` on PATH or its absolute path in `CFLSP`.
+
+The [signature help test](tests/test_signature_help.cf) checks nested
+arguments, aliases, shadowing, active suites and cache invalidation.
+Its stdio session verifies the advertised triggers, UTF-16 positions and
+a change from a portable import to a local function. With the rebuilt
+server on PATH or in `CFLSP`, run this from `coffee/lsp`.
+
+```sh
+tea test --compiler "$(command -v coffee2)" -j 1 tests/test_signature_help.cf
+```
 
 Run these focused tests on Linux from the repository root after building
 `coffee2`, `tea` and `cflsp` from the current sources.

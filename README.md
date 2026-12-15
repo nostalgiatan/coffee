@@ -123,17 +123,20 @@ compiler from a manifest and CFL2 libraries alone. The next generation must
 match byte for byte and reproduce the ordinary whole-program compiler.
 
 The [CFL2 benchmark](docs/explanation/performance.md#current-toolchain) packs 256
-exports into **56,787 bytes**. Median decoding took **1.121 ms** on the
+exports into **56,787 bytes**. Median decoding took **1.097 ms** on the
 test machine. A static link can decode just the functions it needs.
 
-The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,939,304 bytes**.
-The native-only build is **1,624,848 bytes**. Both reproduced themselves byte
-for byte. The seed now builds the first compiler from **150 libraries**
+The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,961,464 bytes**.
+The native-only build is **1,645,936 bytes**. Both reproduced themselves byte
+for byte. The seed now builds the first compiler from **151 libraries**
 and one manifest. Use `coffee/driver/tools/build-from-seed.sh DIR --modules-only` for local compiler edits. The [same source-free link](docs/architecture/modular-bootstrap.md)
-also ran on AArch64 and RV64 under QEMU. In [seven rounds on the same input](docs/architecture/performance-paths.md#frontier-edits),
-a one-line driver edit took **158.9 ms** with file units and **118.2 ms**
+also ran on AArch64 and RV64 under QEMU. In [seven rounds on the same input](docs/architecture/performance-paths.md#interface-edits),
+a one-line driver edit took **161.5 ms** with file units and **103.5 ms**
 with [`--function-units`](docs/architecture/modular-bootstrap.md#function-units).
-The flag limits rebuilding at the cost of inlining across that boundary.
+With [checked imports](docs/architecture/modular-bootstrap.md#checked-imports)
+we also removed all 148 dependency sources, edited the entry and matched
+a fresh build byte for byte. Splitting limits inlining across units.
+Editing an imported file can take longer.
 The [optimizer study](docs/architecture/optimizer.md) explains when a
 control-flow analysis can survive a rewrite. [Run the checks](docs/explanation/performance.md#reproduce-the-bootstrap).
 

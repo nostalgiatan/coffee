@@ -53,6 +53,9 @@ def write_jit_map(im: &Image, base: int, path: &Txt) -> bool:
 # What the code may call that is not in the image: the functions of the host, and what the modules
 # loaded before define. Names interns each spelling once. Only live IDs have a nonzero address.
 class Exports:
+    # Names only append between compactions. A rollback restores this
+    # value with the table. Zero disables hints if the counter saturates.
+    epoch: int
     names: Names
     addr: buf<int>
     # Optional for embedded modules. Host bindings have generation zero.
@@ -98,6 +101,11 @@ class Exports:
             if len(generation) > 0:
                 generation[next] = self.generation[id]
                 row[next] = self.row[id]
+        if self.epoch > 0:
+            if self.epoch == 9223372036854775807:
+                self.epoch = 0
+            else:
+                self.epoch += 1
         self.names = names
         self.addr = addr
         self.generation = generation
@@ -159,7 +167,7 @@ class Exports:
         self.n = self.n + 1
 
 def new_exports() -> Exports:
-    return Exports(names=new_names(), addr=new_buf(int, 16), generation=new_buf(int, 0), row=new_buf(int, 0), live=new_buf(int, 16), n=0, previous=0)
+    return Exports(epoch=1, names=new_names(), addr=new_buf(int, 16), generation=new_buf(int, 0), row=new_buf(int, 0), live=new_buf(int, 16), n=0, previous=0)
 
 # The name that starts at `at` in `names`.
 def name_txt(names: &Txt, at: int) -> Txt:

@@ -285,10 +285,12 @@ def resolve_dependencies(p: &mut Project, doc: &Txt, tests: bool, mode: LockMode
         g.nlib = libraries
     if not order_native(&mut g):
         return False
-    if mode == LockMode.Preview:
-        p.lock_text.put_all(&g.lock)
-    elif mode != LockMode.Ignore and not finish_lock(&g.lock, mode):
+    if mode != LockMode.Ignore and mode != LockMode.Preview and not finish_lock(&g.lock, mode):
         return False
+    # A shared test worker must use the same lock the parent checked,
+    # even if an update replaces coffee.lock while it waits for its turn.
+    if mode == LockMode.Preview or (mode == LockMode.Check and tests and g.portable.shared):
+        p.lock_text.put_all(&g.lock)
     p.portable = clone g.portable
     p.inc.put_all(&g.inc)
     p.deps.put_all(&g.listing)

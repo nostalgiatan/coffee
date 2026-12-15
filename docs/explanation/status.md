@@ -6,8 +6,8 @@
 
 ## 当前主分支
 
-- [入口函数独立编译](../architecture/modular-bootstrap.md#function-units)需要显式启用 `--function-units`。当前[单改对照](../architecture/performance-paths.md#frontier-edits)为 158.9 → 118.2 毫秒。协程可在 `try` 和 `except` 中挂起，处理器首次等待必须为直接语句。原错误绑定只保留到首次等待。Linux 的 Tea 部署归档可用 `--pack` 和 `--unpack` 离线迁移，JIT 托管调用可在经过检查的无环依赖链上并发执行。
-- [CFL2 资源绑定](../architecture/cflib.zh-CN.md)允许静态应用清理库中声明的整数句柄。[任务帧](../reference/async.zh-CN.md#挂起时保留库资源)可以保留直接或嵌套的库资源。尚不支持任意析构函数体和带资源绑定的 JIT 或共享库。工作区符号检索可以复用未打开文件的声明索引。
+- [入口函数独立编译](../architecture/modular-bootstrap.md#function-units)需要显式启用 `--function-units`。两版同时拆分时，[入口单改](../architecture/performance-paths.md#interface-edits)由 119.4 降到 101.9 毫秒。初次联合检查后可通过 [`--frozen-imports`](../architecture/modular-bootstrap.md#checked-imports) 固定依赖，离线修改入口。改动依赖仍需恢复源码并刷新记录。协程可在 `try` 和 `except` 中挂起，处理器首次等待必须为直接语句。原错误绑定只保留到首次等待。Linux 的 Tea 部署归档可用 `--pack` 和 `--unpack` 离线迁移，JIT 托管调用可在经过检查的无环依赖链上并发执行。
+- [CFL2 资源绑定](../architecture/cflib.zh-CN.md)允许静态应用清理库中声明的整数句柄。[任务帧](../reference/async.zh-CN.md#挂起时保留库资源)可以保留直接或嵌套的库资源。尚不支持任意析构函数体和带资源绑定的 JIT 或共享库。工作区符号检索可以复用未打开文件的声明索引。[LSP 参数提示](../../coffee/lsp/README.zh-CN.md#参数提示)支持源码顶层函数与库函数。
 
 - [模块化自举](../architecture/modular-bootstrap.md)已进入常规种子构建，`--modules-only` 可单独更新开发编译器。Linux x86-64、AArch64 和 RV64 都可仅凭同目标的库集合与清单重链接编译器。后两者在 QEMU 中验证。Linux ELF 已支持活跃字符串的等长增量回放。Windows 和 macOS 封闭程序支持模块生产、无源码链接和缓存镜像恢复，修改后仍需重新布局。
 - [CFL2](../architecture/cflib.zh-CN.md) 支持带 `bool`、`u8`、`i32`、`u32` 字段的无环嵌套类和私有泛型函数的具名 `&int` 借用。Tea 可以[离线更新二进制依赖](../../coffee/tea/README.md#update-a-portable-library-offline)并核对可选摘要。LSP 可显示包含所有权的库签名，并复用未变化的磁盘引用结果，重命名仍会重新检查。Tea 可随 Linux 共享应用发布清单并用 `tea deploy --verify DIR` 离线核对。协程可持有包含多维定长数组和 `buf<[T; N]>` 的资源类，借用和切片仍不能任意跨挂起点。

@@ -1,0 +1,144 @@
+# Rebuild Tea and put it first on PATH. The only provider inputs available
+# to the client are the two portable files in a sibling directory.
+from txt import *
+from cstr import *
+from files import *
+from args import *
+from std_files import *
+from std.strings import contains
+from std.sha256 import sha256
+from std.process import Command
+from test_pack import put, check, setup, enter, absent
+from test_pack_deps import make_pkg
+from test_shared_cflib import portable, only_dso
+from libc import access of c
+
+def cached_value(value: &str, hit: bool) -> void raises Error:
+    check("test --locked --cache -j 1 tests/value.cf", 0)?
+    let dir = "target/test/value"
+    if not read_file(&txt_of(&f"{dir}/run.log")).is(value):
+        raise Error(1, "wrong provider result")
+    if read_file(&txt_of(&f"{dir}/result.cache")).n <= 0:
+        raise Error(1, "missing locked shared test record")
+    let marker = f"{dir}/result.cache.hit"
+    if hit:
+        if not read_file(&txt_of(&marker)).is("1"):
+            raise Error(1, "expected a cache hit")
+    else:
+        absent(&marker)?
+
+def refresh_scale(pin: &str, want: int) -> void raises Error:
+    let cmd = Command.new("tea")
+    cmd.arg("update")
+    cmd.arg("math")
+    cmd.arg("--path")
+    cmd.arg("../vendor dir/scale.cflib")
+    cmd.arg("--test")
+    cmd.arg("--sha256")
+    cmd.arg(clone *pin)
+    if cmd.run()? != want:
+        raise Error(1, "unexpected shared update status")
+
+# The loader already mapped the library. Even a passing test must not
+# publish a reusable result after removing a provider or the checked lock.
+def erase_during_run(fs: &StdFs, path: &str) -> void raises Error:
+    let body = "from bridge import answer\ndef main() -> int:\n    if answer() != 22:\n        return 1\n"
+    put("tests/erase.cf", &(body + f"    return syscall({fs.unlink_at}, -100, int(\"{path}\" as object), 0)\n"))?
+    check("test --locked --cache -j 1 tests/erase.cf", 0)?
+    absent(&f"target/test/erase/{path}")?
+    absent("target/test/erase/result.cache")?
+    remove_file(&txt_of("tests/erase.cf"))
+
+def shared_cache() -> void raises Error:
+    let fs = std_fs()?
+    let root = f"shared-cache-{fs.pid}"
+    while access(root, 0) == 0:
+        root += "x"
+    setup(&fs, &root)?
+    enter(&root)?
+    setup(&fs, "vendor dir")?
+    portable("scale", "c def scale(x: int) -> int:\n    return x * 2\n")?
+    let old = command_text(&read_file(&txt_of("vendor dir/scale.cflib")))
+    portable("bias", "c def bias(x: int) -> int:\n    return x + 2\n")?
+    let provider = "math={link=\"shared\",path=\"../vendor dir/scale.cflib\"}\n"
+    let deps = "[dependencies]\n"
+    let core = "[package]\nname=\"core\"\n" + deps + provider + "offset=\"../vendor dir/bias.cflib\"\n"
+    make_pkg(&fs, "core", &core, "core", "from scale import scale of c\nfrom bias import bias of c\ndef value() -> int:\n    return bias(scale(10))\n")?
+    let bridge = "[package]\nname=\"bridge\"\n" + deps + "core=\"../core\"\n"
+    let facade = "from core import value\ndef answer() -> int:\n    return value()\n"
+    make_pkg(&fs, "bridge", &bridge, "bridge", &facade)?
+    make_pkg(&fs, "bridge-next", &bridge, "bridge", &facade)?
+    let app = "[package]\nname=\"app\"\n" + deps + "bridge=\"../bridge\"\n[test-dependencies]\n" + provider
+    make_pkg(&fs, "app", &app, "main", "from bridge import answer\ndef main() -> int:\n    return answer()\n")?
+    enter("app")?
+    setup(&fs, "tests")?
+    put("tests/value.cf", "from bridge import answer\nfrom libc import write of c\ndef main() -> int:\n    let text = f\"{answer()}\\n\"\n    write(1, text as object, len(text))\n    return 0\n")?
+    check("lock", 0)?
+    let lock = read_file(&txt_of("coffee.lock"))
+    cached_value("22\n", False)?
+    cached_value("22\n", True)?
+    let dir = "target/test/value"
+    let leaf = only_dso(&fs, &dir)?
+    let lib = f"{dir}/{leaf}"
+    let image = read_file(&txt_of(&lib))
+    remove_file(&txt_of(&lib))
+    cached_value("22\n", False)?
+    put(&lib, "damaged")?
+    cached_value("22\n", False)?
+    if not file_matches(&txt_of(&lib), &image):
+        raise Error(1, "damaged library was not restored")
+    erase_during_run(&fs, &leaf)?
+    erase_during_run(&fs, "../../../coffee.lock")?
+    check("lock", 0)?
+    cached_value("22\n", True)?
+
+    # Replace only the shared bytes. The ordinary DFS reached the same
+    # provider before the root test edge, using a different spelling.
+    enter("..")?
+    portable("scale", "c def scale(x: int) -> int:\n    return x * 4\n")?
+    let pin = sha256(&command_text(&read_file(&txt_of("vendor dir/scale.cflib"))))
+    enter("app")?
+    check("test --locked --cache -j 1 tests/value.cf", 1)?
+    refresh_scale(&sha256(&old), 1)?
+    if not file_matches(&txt_of("coffee.lock"), &lock) or not read_file(&txt_of("coffee.toml")).is(&app):
+        raise Error(1, "rejected pin changed project files")
+    refresh_scale(&pin, 0)?
+    check("lock --check", 0)?
+    let fresh = command_text(&read_file(&txt_of("coffee.lock")))
+    if not contains(&fresh, &f"{pin} cflib ../bridge/../core/../vendor dir/scale.cflib\n") or not read_file(&txt_of("coffee.toml")).is(&app):
+        raise Error(1, "expected in-place update of the first DFS lock entry")
+    cached_value("42\n", False)?
+    # Old content-named libraries can coexist with the current deployment.
+    put(&lib, "obsolete")?
+    cached_value("42\n", True)?
+    check("run --locked --debug -j 1", 42)?
+
+    # Moving a parent changes the first path to the same provider even
+    # when both the parent package and the vendor files are byte-identical.
+    check("update bridge --path ../bridge-next", 0)?
+    check("lock --check", 0)?
+    let moved = command_text(&read_file(&txt_of("coffee.lock")))
+    if not contains(&moved, &f"{pin} cflib ../bridge-next/../core/../vendor dir/scale.cflib\n") or contains(&moved, "../bridge/"):
+        raise Error(1, "stale provider path after switching parent package")
+    cached_value("42\n", False)?
+    cached_value("42\n", True)?
+
+    # A mixed graph also pins the static object compiled into the client.
+    enter("..")?
+    portable("bias", "c def bias(x: int) -> int:\n    return x + 3\n")?
+    enter("app")?
+    check("test --locked --cache -j 1 tests/value.cf", 1)?
+    refresh_scale(&pin, 0)?
+    cached_value("43\n", False)?
+    cached_value("43\n", True)?
+    check("test --cache -j 1 tests/value.cf", 0)?
+    absent("target/test/value/result.cache")?
+    absent("target/test/value/result.cache.hit")?
+
+def main() -> int:
+    try:
+        shared_cache()
+    except Error as err:
+        say(f"FAIL: {err.note}\n")
+        return 1
+    return 0

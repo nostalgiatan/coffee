@@ -46,12 +46,13 @@ priority numbers below apply only to compiler work.
 ## Current work
 
 [Modular bootstrap](modular-bootstrap.md) now reproduces the compiler from
-150 runtime libraries and a manifest on Linux. The normal seed path now
+151 runtime libraries and a manifest on Linux. The normal seed path now
 uses the modular compiler for the first whole-program build. Both source and source-free builds can replay
 multiple layout-compatible edits in one pass. The public ABI separately
 checks acyclic class layouts, borrowed fields and ownership of returned values.
 The eight compiler packages are now acyclic even with cache keys and
-native references included. Their units still depend on a jointly checked program. PE and Mach-O
+native references included. A [checked entry](modular-bootstrap.md#checked-imports) can now rebuild with
+its imports offline. The initial build still checks the program jointly. PE and Mach-O
 now reuse verified native objects and images for closed applications.
 The next linker task is layout reuse after a changed object on those hosts.
 
@@ -63,7 +64,7 @@ For dynamic bindings, prove the provider stays alive through cancellation as wel
 Test a retired caller during replacement before enabling such exports.
 
 The [performance investigations](performance-paths.md) pin each input revision.
-The latest rounds use `a3a633c`. The [distribution graph](../../coffee/driver/tools/module_graph_distribution.md)
+The latest rounds use `ed1addd`. The [distribution graph](../../coffee/driver/tools/module_graph_distribution.md)
 also works after removing all source files and local cache entries.
 The [validation record](validation.md) lists the coverage and remaining gaps.
 
@@ -77,11 +78,14 @@ The [validation record](validation.md) lists the coverage and remaining gaps.
 | LSP | [Workspace symbols, incremental changes, cancellation and refactoring](../../coffee/lsp/README.md) use open buffers and bounded workspace snapshots on Linux, macOS and Windows. Workspace symbol queries reuse a bounded index of unopened files. Reference searches reuse unchanged disk importers across up to 32 targets within a shared byte budget. | Folder changes invalidate analysis while preserving open documents. Measure large renames across up to 64 roots. |
 | Rule service | [cfrules](../../apps/cfrules/README.md) stages a trusted replacement on Linux and keeps the working version on failure. | Measure concurrent evaluations and reload latency. |
 
-[Seven rounds on fixed sources](performance-paths.md#frontier-edits)
-measured 158.9 ms for an ordinary entry edit and 118.2 ms with optional
-function units. The same option barely changed a helper edit in a different
-file. Test [declaration snapshots](modular-bootstrap.md#planning-an-independent-build) before splitting more files. Preserve negative lookup probes and ownership dependencies.
-The 100 ms target remains open. Track source-free replay separately.
+[Seven rounds on fixed sources](performance-paths.md#interface-edits) put
+split entry edits at 101.9 ms, down from 119.4 ms with both compilers
+splitting the same file. The 100 ms goal remains open. A changed imported
+helper costs 197.0 ms with file-based modules, up from 179.7 ms.
+[Offline entry edits](modular-bootstrap.md#checked-imports) now work after a
+joint build. Next, regenerate only the affected view segments. Then use the
+component contract report to repeat the exercise with a non-entry package.
+Keep ownership invalidation, negative probes and clean comparisons in the gate.
 
 The [optimizer study](optimizer.md) now covers forwarding, jump threading,
 range facts, release walks and target lowering. [Escape analysis](../../coffee/ir/OPT_REENTRY.md)

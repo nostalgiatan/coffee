@@ -228,8 +228,10 @@ Shared builds use a whole client object. The dynamic linker emits no DWARF
 even when `--debug` selects `target/debug` and `-O0`. Declare native objects
 and archives explicitly with `[dependencies.c_libraries]` or file-valued
 `-I` inputs. The shared link does not search include directories for native
-implementations. Tests with shared inputs rebuild even with `--cache`. `check` and `lsp` use declarations only. `build --lib`,
-`jit`, `prof` and other targets reject shared inputs.
+implementations. For deterministic tests with shared inputs, use
+[`tea test --locked --cache`](#cache-a-shared-test-on-linux). `check` and
+`lsp` use declarations only. `build --lib`, `jit`, `prof` and other targets
+reject shared inputs.
 Run the [deployment regression](tests/test_shared_cflib.cf)
 with the rebuilt Tea first on `PATH` in this directory.
 
@@ -448,6 +450,13 @@ edits only the selected path, preserves the link mode and refreshes the
 files in place. Build the client to check API compatibility and function
 bodies. A digest alone cannot identify the publisher.
 
+For an in-place Linux shared provider update, pass the existing path after
+replacing the file. If several packages declare the same key, each edge must
+still resolve to the same file and link mode. The lock records the path from
+the first visit, which can include parent directories from a nested package.
+Tea checks the pin against that entry even if the root spells the path
+differently. A stale lock blocks a locked test before cache lookup.
+
 Run the [transfer](tests/test_pack_cflib.cf) and
 [update](tests/test_update_cflib.cf) regressions on Linux from this
 directory with the rebuilt Tea first on `PATH`.
@@ -482,6 +491,36 @@ no such deadline. Tests run in `target/test/<stem>/` with
 `status`. Check those logs for the full failure output. `target/test/list` records
 the selection. Exit status is 0 for success, 1 for failed or missing tests and
 2 for invalid arguments.
+
+### Cache a shared test on Linux
+
+Use both flags to reuse a successful test that links shared `.cflib` files.
+For example, if the root test dependency `math` points to the same provider
+as a nested package, run these commands from the client after replacing it.
+
+```sh
+tea update math --path "../vendor dir/scale.cflib" --test --sha256 "$SCALE_SHA256"
+tea lock --check
+tea test --locked --cache -j 1 tests/value.cf
+tea test --locked --cache -j 1 tests/value.cf
+```
+
+The first run after a provider change rebuilds the client. The second can
+report `ok (cached)`. The [worker](src/test_cache.cf) checks the exact lock
+accepted by the parent and scans both shared and static inputs. It reads
+`DT_NEEDED` from the test executable and verifies each required Coffee
+library against its content-based filename using the
+[deployment checks](src/cmd_deploy.cf). A missing or damaged provider forces
+a rebuild. Unused older releases beside the executable do not affect reuse.
+Tea rechecks the inputs and deployment after execution before saving a result.
+
+Shared tests run without reuse if the lock is unchecked, an `LD_*` variable
+is present, or Tea cannot verify the deployment. This includes tests that
+use no shared Coffee export and deployments over the 32 MiB verification
+limit. The cache assumes a stable system loader and system libraries.
+Run the [mixed dependency regression](tests/test_shared_cache.cf) with
+`tea test -j 1 tests/test_shared_cache.cf` and the rebuilt Tea first on
+`PATH`, with loader overrides unset.
 
 ## Local projects
 

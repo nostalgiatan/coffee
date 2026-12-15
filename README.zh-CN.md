@@ -103,9 +103,9 @@ Linux 上用 `cfjit --print-target` 查看 JIT 将生成哪种机器码。准备
 
 [模块化自举](docs/architecture/modular-bootstrap.md)只需一份清单和 CFL2 库即可重新链接编译器。下一代产物必须逐字节一致，并能复现普通整编的编译器。
 
-[CFL2 实测](docs/explanation/performance.md#current-toolchain)中，含 256 个导出函数的库为 **56,787 字节**，本机解码中位数为 **1.121 毫秒**。静态链接可以只解码所需函数。
+[CFL2 实测](docs/explanation/performance.md#current-toolchain)中，含 256 个导出函数的库为 **56,787 字节**，本机解码中位数为 **1.097 毫秒**。静态链接可以只解码所需函数。
 
-Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,939,304 字节**，仅保留宿主目标为 **1,624,848 字节**。两者连续两代自举均逐字节一致。常规自举先从 **150 份库和一份清单**生成模块化编译器。日常修改可执行 `coffee/driver/tools/build-from-seed.sh DIR --modules-only`。AArch64 和 RV64 也在 QEMU 中完成了[无源码重链接](docs/architecture/modular-bootstrap.md)。[七轮同源对照](docs/architecture/performance-paths.md#frontier-edits)中，修改驱动入口一行代码，按文件重编需要 **158.9 毫秒**，开启 [`--function-units`](docs/architecture/modular-bootstrap.md#function-units) 后为 **118.2 毫秒**。拆分可缩小重编范围，同时失去跨边界内联机会。[优化器实验](docs/architecture/optimizer.zh-CN.md)说明了哪些控制流信息可以跨轮复用。可[在本机复测](docs/explanation/performance.md#reproduce-the-bootstrap)。
+Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,961,464 字节**，仅保留宿主目标为 **1,645,936 字节**。两者连续两代自举均逐字节一致。常规自举先从 **151 份库和一份清单**生成模块化编译器。日常修改可执行 `coffee/driver/tools/build-from-seed.sh DIR --modules-only`。AArch64 和 RV64 也在 QEMU 中完成了[无源码重链接](docs/architecture/modular-bootstrap.md)。[七轮同源对照](docs/architecture/performance-paths.md#interface-edits)中，修改驱动入口一行代码，按文件重编需要 **161.5 毫秒**，开启 [`--function-units`](docs/architecture/modular-bootstrap.md#function-units) 后为 **103.5 毫秒**。已有本地构建记录时，[移走全部 148 份依赖源码](docs/architecture/modular-bootstrap.md#checked-imports)后仍可修改入口，产物与干净构建逐字节一致。拆分会限制跨单元内联，修改依赖可能更慢。[优化器实验](docs/architecture/optimizer.zh-CN.md)说明了哪些控制流信息可以跨轮复用。可[在本机复测](docs/explanation/performance.md#reproduce-the-bootstrap)。
 
 [增强版 CI](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) 在 **Linux x86-64、Linux ARM64 和 Windows x86-64 各验证了 4,096 次 HTTP 响应**。Linux x86-64 的嵌入测试还校验了 100 万次 JIT 调用。这些测试验证负载下的正确性，耗时会随机器和运行环境变化。
 

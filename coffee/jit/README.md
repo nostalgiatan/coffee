@@ -345,6 +345,25 @@ Set `CFJIT_BENCH_WIDE=1` when running the script to repeat the chain with
 `late` run loads them just before the root, putting it in the last slot.
 Both runs still pin the same three images.
 
+The [Coffee lease benchmark](tools/bench_leases.cf) also moves both
+providers to the end of the table. Run it on Linux from the repository
+root with an existing output directory in `$TMPDIR`.
+
+```sh
+coffee2 -j 1 --verify coffee/jit/tools/bench_leases.cf -I coffee/jit/src \
+  -I coffee/ld/src -I coffee/driver/src -I coffee/ir/src -I coffee/own/src \
+  -I coffee/types/src -I coffee/sema/src -I coffee/parser/src -I coffee/lexer/src \
+  -I library/cfc -I library/std/src -o "$TMPDIR/bench_leases"
+"$TMPDIR/bench_leases"
+```
+
+Each case checks the exact three generation handles before timing checked
+calls through the standalone gate. The first batch warms up the chain.
+Each subsequent line reports the module count, leaf slot, batch number
+and mean nanoseconds per call over 30,000 calls. Compare the two 256-image
+cases to isolate placement. A very early provider can cost less to find
+by scanning than by hashing its name.
+
 Run `tea test -j 1 tests/test_embed_handles.cf` from `coffee/jit` for
 [handle collisions and slot reuse](tests/test_embed_handles.cf). The test
 also forces module table compaction between the last two releases of an
@@ -378,7 +397,9 @@ reclaims the importer while the successor is still busy. See the
 The [churn test](tests/test_embed_churn.cf) also holds a three-image chain
 across a provider edit. It checks that three rejected calls through a
 stale middle slot leave the walk clear and that the new provider is
-visible both before and after module table compaction.
+visible both before and after module table compaction. It also renumbers
+symbols during a pending rebind, forces an exclusive snapshot to fail
+after pinning the middle image and retries with a different export row.
 
 ### Replacing a module
 
@@ -443,12 +464,25 @@ if (next > 0) {
   releases oversized traversal buffers and rebuilds the context's handle
   hash table. Retained and draining generations remain indexed until
   removal. A return resolves each handle again, since an earlier release
-  can move the remaining records. Provider address lookup during the
-  graph walk still searches the module table.
+  can move the remaining records.
+- Both walks resolve import names in the current export table and use
+  generation handles to locate providers. They check the logical address
+  against the binding and the mapped range. Each shared edge also checks
+  the executable slot and the named export row, even for a provider it
+  already visited. Symbol IDs and module slots can change on compaction.
+  The importer keeps one name ordinal per import and the epoch of the
+  export table at load. Only compaction renumbers names. It advances
+  the epoch, forcing an exact spelling lookup on the next walk. A failed
+  publication restores the table and its epoch together. A saturated
+  counter disables ordinal reuse. Modules without imports allocate no
+  import index. No hint can keep a retired provider alive.
 - An exclusive checked call can use arbitrary import chains.
   On the first overlapping replacement the owner
   pins every module reachable through the entry image's imports, including
   transitive dependencies and cycles. This is a module-level snapshot.
+  Consecutive imports into a pinned mapping can reuse its address range
+  within this walk. If lookup fails, the owner drops the new pins and
+  rejects the edit while preserving the original entry pin.
   Even an import first used after publication still calls its original
   provider. Unrelated images and unpinned intermediate versions can be
   reclaimed immediately.

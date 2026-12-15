@@ -2,6 +2,91 @@
 
 [Roadmap](roadmap.md) · [Measurement history](../explanation/performance.md) · [Reproduction tool](../../coffee/driver/tools/measure_modules.md)
 
+<a id="interface-edits"></a>
+
+## Checked import views and indexed JIT calls · 2026-12-15
+
+Use the same `ed1addd` inputs throughout the compiler comparison. A is
+`f677b96143cf`, B is `da61ea555b34`, and C is B with `--function-units`.
+On Linux x86-64 pin the process to CPU 7 and pass
+`--static --verify --time -j 1`. Rotate tool order for seven rounds after
+cache creation. Time only the compile command. Check the executable status,
+the bytes for repeated edits and every restoration outside the timed region.
+
+| Median wall time, ms | Incremental A | B | C | Modules A | B | C |
+|---|---:|---:|---:|---:|---:|---:|
+| Manifest hit | 26.8 | 28.5 | 28.5 | 49.5 | 52.8 | 52.7 |
+| Entry return code | 160.3 | 161.5 | 103.5 | 203.5 | 189.2 | 131.4 |
+| Restore entry | 160.7 | 160.6 | 102.4 | 202.7 | 188.7 | 131.0 |
+| Imported digit predicate | 145.5 | 145.8 | 149.5 | 179.7 | 197.0 | 197.9 |
+| Imported whitespace predicate | 145.5 | 146.9 | 149.5 | 179.6 | 196.6 | 196.0 |
+| Two imported diagnostic strings | 165.3 | 167.5 | — | 205.3 | 222.9 | — |
+
+Change the driver usage exit from 2 to 3, the digit limit in `cheader.cf`
+from 9 to 8, or the whitespace predicate from 32 to 31, restoring the
+original between changes. The two-string trial changes case in two files
+together and checks two compiled objects. Whole builds took 1,694.5 and
+1,684.3 ms with 428 and 427 ms in optimization. That difference is small.
+
+### Same flags on both compilers
+
+With entry splitting on both A and B, alternate the usage edit and restore
+without provider edits. The edit median fell from **119.4 to 101.9 ms**
+(117.1–124.8 and 100.8–123.3 ms). Restores took 118.8 and 102.2 ms.
+The 100 ms goal remains open. A representative mixed edit used 33 ms to
+expand sources, 12 ms for bindings, 3 ms to hash units, 6 ms for keys,
+19 ms in the front end and 24 ms linking. Only two ownership checks ran.
+
+The first prototype overwrote token slots on transitions between full and
+shortened sources. In the same mixed workload the file-based module digit
+edit took 248.4 ms. Separate slots and retaining the full import plan
+brought this to 197.0 ms. Writing the next offline view still costs time
+when providers change. Reuse unchanged projected segments before adding
+more units. Check hit overhead as a separate workload.
+
+### Entry edits with dependency files offline
+
+[The driver exercise](../../coffee/driver/tools/check-import-view.sh)
+uses the **new** source tree and `--modules --function-units`. After priming,
+seven frozen edits took 127.1 ms and restores took 127.9 ms. Each replaced
+one unit, reused 154 and matched the appropriate clean binary. The
+799,136-byte view includes source fragments. Keep it in the build tree.
+These numbers include checking the CFL2 files and use different inputs
+from the incremental pair above.
+
+### Portable reader and JIT
+
+The [reader microbenchmark](../../coffee/ir/tests/test_portable_selective.cf)
+with `--features=readbench` isolates a reader change against `ed1addd`
+using the previous compiler. With the directory already indexed, the
+median of 35 batches of 32 one-body reads among 4,096 entries fell from
+378 to 169 µs for exported leaves and 709 to 295 µs with private names.
+Reading every body took 7.63 to 7.15 ms and 6.51 to 6.00 ms respectively
+(two reads per batch). The full-read distributions overlapped. Index
+construction, host startup and native code generation are outside the clock.
+
+[Provider-position benchmark](../../coffee/jit/tools/bench_leases.cf).
+Build both host sources with B. Pin to CPU 5 and alternate four process
+pairs. Hold the reachable chain at three modules and move all three
+through the module table. Take the median of 20 timed batches per case.
+
+| Live modules | First provider slot | Previous ns/call | Indexed ns/call |
+|---:|---:|---:|---:|
+| 3 | 0 | 472.5 | 485 |
+| 256 | 0 | 485.5 | 497 |
+| 256 | 253 | 1,169.5 | 487.5 |
+| 1,024 | 1,021 | 4,504 | 509.5 |
+
+The index caps the cost of searching late providers in this fixture.
+Early providers pay about 2–3% more. The [C host](../../coffee/jit/tests/embed_churn.c)
+keeps providers early, even when the root is late. On CPU 6, using each
+release's shared object, the median of four one-million-call process means
+increased from 213 to 223 ns for a direct call, 401 to 426 ns for a chain,
+438 to 482 ns for the sparse table and 411 to 570 ns for a late root.
+Those four comparisons include the compiler and library changes. They
+do not show a general speedup. Prioritize the short chain and isolate
+host overhead before extending the index.
+
 <a id="frontier-edits"></a>
 
 ## Import discovery and optimizer changes · 2026-12-15

@@ -1,0 +1,77 @@
+# Linux standalone host. Move both providers as well as the root.
+# Each call line reports module count, leaf slot, batch and ns per call.
+from libc import clock_gettime of c
+from embed import *
+from drive import *
+
+def fixture(src: str, api: str) -> buf<u8>:
+    let t = new_tys()
+    let g = new_globals()
+    let lw = module_of(bytes_of_str(&src), len(src), 0, api, &mut t, &mut g)
+    if lw.bad != 0:
+        return new_buf(u8, 0)
+    let lib = write_runtime_lib(&lw, 0)
+    let data = new_buf(u8, lib.n)
+    for i in 0..lib.n:
+        data[i] = u8(lib.b[i])
+    return data
+
+def load_copy(h: int, data: &buf<u8>) -> int:
+    return cfjit_load(h, buf_ptr(data), len(data), 0 as object, 0)
+
+def stamp() -> int:
+    let t = new_buf(int, 2)
+    if clock_gettime(1, buf_ptr(t)) != 0:
+        return -1
+    return t[0] * 1000000000 + t[1]
+
+def sample(count: int, late: bool, filler: &buf<u8>, leaf: &buf<u8>, mid: &buf<u8>, top: &buf<u8>) -> int:
+    let h = new_context(True)
+    let s = ctx_slot(h)
+    for i in 0..count:
+        if late and load_copy(h, filler) <= 0:
+            return 1
+    let a = load_copy(h, leaf)
+    let b = load_copy(h, mid)
+    let r = load_copy(h, top)
+    if a <= 0 or b <= 0 or r <= 0:
+        return 2
+    for i in 0..count:
+        if not late and load_copy(h, filler) <= 0:
+            return 3
+    let x = 3
+    let out = 0
+    let p = entry_pin()
+    if pin_entry(h, "outer" as object, &x, 1, int(Rp.I64), &mut out, 0 as object, 0, &mut p, False) != s:
+        return 4
+    if len(p.graph) != 3 or p.importers != 2 or p.graph[0] != r or p.graph[1] != b or p.graph[2] != a:
+        return 5
+    unpin_entry(s, &p)
+    let c = &ctxs[s][0]
+    say(f"modules={c.nm} leaf={c.index_of(a)} mid={c.index_of(b)} root={c.index_of(r)} slots={len(c.mods)} scratch={len(c.walk.visits)} ex_bytes={c.ex.capacity_bytes()}\n")
+    let n = 30000
+    for j in 0..6:
+        let start = stamp()
+        for i in 0..n:
+            if cfjit_call_i64v(h, "outer" as object, &x, 1, &mut out, 0 as object, 0) != 0 or out != 11:
+                return 6
+        let elapsed = stamp() - start
+        if start < 0 or elapsed <= 0 or c.readers != 0 or c.walk.count != 0:
+            return 7
+        if j > 0:
+            say(f"call {count + 3} {c.index_of(a)} {j} {elapsed // n}\n")
+    return cfjit_close(h)
+
+def main() -> int:
+    boot_native()
+    let filler = fixture("c def filler(x: int) -> int:\n    return x\n", "")
+    let leaf = fixture("c def compute(x: int) -> int:\n    return x + 1\n", "")
+    let mid = fixture("from user import compute of c\n\nc def run(x: int) -> int:\n    return compute(x) * 2\n", "c def compute(x: int) -> int:\n")
+    let top = fixture("from user import run of c\n\nc def outer(x: int) -> int:\n    return run(x) + 3\n", "c def run(x: int) -> int:\n")
+    if sample(0, False, &filler, &leaf, &mid, &top) != 0:
+        return 11
+    if sample(253, False, &filler, &leaf, &mid, &top) != 0:
+        return 12
+    if sample(253, True, &filler, &leaf, &mid, &top) != 0:
+        return 13
+    return sample(1021, True, &filler, &leaf, &mid, &top)

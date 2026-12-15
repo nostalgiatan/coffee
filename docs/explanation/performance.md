@@ -4,6 +4,37 @@
 
 <a id="current-toolchain"></a>
 
+## Checked import views · 2026-12-15
+
+The Linux x86-64 compiler (`da61ea555b34`) grew by 22,160 bytes from
+`f677b96143cf`. The native-only build takes 1,645,936 bytes.
+The six static tools total **3,806,888 bytes**.
+
+| Tool | Bytes |
+| --- | ---: |
+| coffee2 | 1,961,464 |
+| tea | 528,008 |
+| cfld | 85,424 |
+| cfjit | 512,496 |
+| cflsp | 685,304 |
+| cfprof | 34,192 |
+
+The separate modular compiler is 2,006,936 bytes. Its 151 libraries total
+11,391,204 bytes plus an 8,047-byte manifest. These, the optional JIT
+embedding libraries, compressed seeds, headers and caches are excluded
+from the tool total.
+
+The [fixed-source measurements](../architecture/performance-paths.md#interface-edits)
+gave 1,684.3 ms per full build. Entry edits took 161.5 ms with file units
+and 103.5 ms with function units in the mixed workload. Module builds
+pay to refresh their private import view after provider edits.
+
+[The CFL2 benchmark](../../coffee/ir/tools/bench_cflib.cf) produced
+56,787 bytes for 256 exports. Median decode took 1.097 ms and generation
+took 2.408 ms in 25 batches on CPU 7 with 50 decode or ten generation
+passes per batch. Generation took longer than the previous historical
+sample. The runs were separate and do not isolate the cause.
+
 ## Import replay and code selection · 2026-12-15
 
 On Linux x86-64 the full compiler (`f677b96143cf`) is 1,939,304 bytes,

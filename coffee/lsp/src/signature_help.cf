@@ -1,0 +1,164 @@
+from definition import *
+from completion import PortableHeaders, cursor_tokens
+from hover import native_detail
+from conditions import may_have_when, select_suites
+from selection import suite_cursor
+from lexer import skip_line_comment, skip_block_comment
+from col import new_col
+from std.path import dirname
+from std.strings import StringBuilder, starts_with
+from wire import json_quote, wire_body_limit
+
+# The lexer omits comments. Only the gap after the last token can contain
+# the cursor. At a line comment's end the next insertion is still a comment.
+def signature_comment(src: &Txt, start: int, at: int) -> bool:
+    let i = start
+    while i < at:
+        if src.b[i] == '#':
+            i = skip_line_comment(&src.b, i)
+            if i >= at:
+                return True
+        elif src.b[i] == '/' and i + 1 < src.n and src.b[i + 1] == '*':
+            i = skip_block_comment(&src.b, i)
+            if i < 0 or i > at:
+                return True
+        else:
+            i += 1
+    return False
+
+# Walk just the current expression backwards. A comma belongs to the
+# nearest unmatched opener. Discard its count when crossing a grouping
+# or an index, and never fall through an unknown call to an outer one.
+def signature_call(src: &Txt, tk: &Tokens, at: int, active: &mut int) -> int:
+    let i = tk.count - 1
+    while i >= 0 and tk.start[i] >= at:
+        i -= 1
+    if i < 0 or signature_comment(src, tk.end[i], at):
+        return -1
+    if at < tk.end[i] and (tk.kind[i] == int(Tk.Str) or tk.kind[i] == int(Tk.Char)):
+        return -1
+    let stack = new_col()
+    while i >= 0:
+        let k = tk.kind[i]
+        if k == int(Tk.Newline) or k == int(Tk.Eof) or k == int(Tk.Error) or k == int(Tk.Semi):
+            return -1
+        # Expanded interpolation tokens follow their enclosing FStr.
+        if k == int(Tk.FStr) and at < tk.end[i]:
+            return -1
+        if k == int(Tk.RParen):
+            stack.push(int(Tk.LParen))
+        elif k == int(Tk.RBracket):
+            stack.push(int(Tk.LBracket))
+        elif k == int(Tk.RBrace):
+            stack.push(int(Tk.LBrace))
+        elif k == int(Tk.LParen) or k == int(Tk.LBracket) or k == int(Tk.LBrace):
+            if stack.n > 0:
+                stack.n -= 1
+                if stack.b[stack.n] != k:
+                    return -1
+            elif k == int(Tk.LParen) and module_ident(tk.kind_at(i - 1)):
+                if tk.kind_at(i - 2) == int(Tk.KwDef) or (module_ident(tk.kind_at(i + 1)) and tk.kind_at(i + 2) == int(Tk.Assign)):
+                    return -1
+                return i - 1
+            else:
+                *active = 0
+        elif k == int(Tk.Comma) and stack.n == 0:
+            *active += 1
+        i -= 1
+    return -1
+
+# Parse only the head. This works with an unfinished caller and preserves
+# modifiers and nested types that a split on commas would lose.
+def signature_json(src: &Txt, take tk: Tokens, first: int, keyword: int, active: int) -> str:
+    let a = packed_ast(&src.b, src.n, tk)
+    a.pos = keyword
+    let fn = a.parse_fn_head(0, -1, False)
+    if a.err_count > 0 or (a.peek() != int(Tk.Colon) and a.peek() != int(Tk.Newline)):
+        return "null"
+    let label = txt_str(&slice(src, a.toks.start[first], a.toks.end[a.pos - 1]))
+    let out = StringBuilder.new()
+    out.append(&("{\"signatures\":[{\"label\":" + json_quote(&label) + ",\"parameters\":["))
+    let count = 0
+    let p = a.child[fn]
+    while p >= 0:
+        if a.kind[p] == int(Nk.Param) or a.kind[p] == int(Nk.SelfParam):
+            let start = a.tok[p]
+            if a.toks.kind_at(start - 1) == int(Tk.KwTake) or a.toks.kind_at(start - 1) == int(Tk.KwMut):
+                start -= 1
+            let param = txt_str(&slice(src, a.toks.start[start], a.toks.end[a.end[p] - 1]))
+            if count > 0:
+                out.append(",")
+            out.append(&("{\"label\":" + json_quote(&param) + "}"))
+            count += 1
+        p = a.next[p]
+    if out.size + 256 >= wire_body_limit:
+        return "null"
+    out.append("]}],\"activeSignature\":0")
+    if count > 0:
+        if active >= count:
+            active = count - 1
+        out.append(&(",\"activeParameter\":" + f"{active}"))
+    out.append("}")
+    return out.build()
+
+# Use the definition binding before the driver rewrites aliases. The
+# selected flat snapshot already contains the imported editor buffers.
+def source_signature(fl: &Flat, scope: &ModuleScope, take tokens: Tokens, target: &LspTarget, active: int) -> str:
+    if target.unit < 0:
+        return "null"
+    let id = scope.names.find(&target.name)
+    let row = scope.defs.lookup(target.unit, id)
+    if row < 0:
+        return "null"
+    let other = scope.defs.link[row] - 1
+    while other >= 0:
+        if scope.defs.owner[other] == target.unit:
+            return "null"
+        other = scope.defs.link[other] - 1
+    for i in 0..tokens.count:
+        if tokens.col[i] != 1 or tokens.kind[i] == int(Tk.Dedent):
+            continue
+        let name = declaration_name(&fl.out, &tokens, i)
+        if name < 0 or tokens.kind[name - 1] != int(Tk.KwDef):
+            continue
+        let line = tokens.line[i]
+        if fl.unit_of_line(line) == target.unit and fl.src_of_line(line) == target.line + 1:
+            return signature_json(&fl.out, tokens, i, name - 1, active)
+    return "null"
+
+def lsp_signature_help(take fl: Flat, path: &str, take src: Txt, offset: int, headers: &PortableHeaders) -> str:
+    if offset <= 0 or offset > src.n:
+        return "null"
+    let at = offset
+    if may_have_when(&src):
+        let selected = select_suites(&fl.cfg, &src, &txt_of(path))
+        if selected.n < 0:
+            return "null"
+        at = suite_cursor(&src, &selected, offset)
+        src = take selected
+        fl.conditional = True
+    let tk = cursor_tokens(&src, at)
+    let active = 0
+    let q = signature_call(&src, &tk, at, &mut active)
+    if q < 0:
+        return "null"
+    let word = txt_str(&slice(&src, tk.start[q], tk.end[q]))
+    let native = False
+    let detail = ""
+    if not module_member(&tk, q):
+        detail = native_detail(&fl, headers, &src, &tk, q, &word, &mut native)
+        if native and not starts_with(&detail, "c def "):
+            return "null"
+    let snap = include_snapshot(fl, &src, &txt_of(&dirname(path)), &txt_of(path))
+    let tokens = lex_modules(&snap.fl)
+    snap.scope.collect(&mut snap.fl, &tokens, 0)
+    snap.scope.imports(&mut snap.fl)
+    if snap.fl.errs > 0:
+        return "null"
+    if native:
+        if snap.scope.target_for(0, &word) >= 0:
+            return "null"
+        let header = txt_of(&detail)
+        return signature_json(&header, lex_bytes(&header.b, header.n), 0, 1, active)
+    let target = lsp_reference(&snap.fl, &snap.scope, &src, &tk, q)
+    return source_signature(&snap.fl, &snap.scope, tokens, &target, active)

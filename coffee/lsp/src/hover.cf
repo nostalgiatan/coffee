@@ -25,7 +25,8 @@ def hover_local(src: &Txt, tk: &Tokens, q: int) -> int:
 
 # Unaliased native imports can be absent from ModuleScope. Inspect only
 # the selected entry's original tokens, never imports in flattened callees.
-def hover_detail(fl: &Flat, headers: &PortableHeaders, src: &Txt, tk: &Tokens, q: int, word: &str) -> str:
+# A missing or ambiguous native export still occupies its local spelling.
+def native_detail(fl: &Flat, headers: &PortableHeaders, src: &Txt, tk: &Tokens, q: int, word: &str, imported: &mut bool) -> str:
     let id = -1
     let library = ""
     let remote = ""
@@ -41,6 +42,7 @@ def hover_detail(fl: &Flat, headers: &PortableHeaders, src: &Txt, tk: &Tokens, q
         while p < end:
             let local = native_local(tk, p)
             if slice(src, tk.start[local], tk.end[local]).is(word):
+                *imported = True
                 let lib = headers.modules.find(&module)
                 let name = txt_str(&slice(src, tk.start[p], tk.end[p]))
                 if lib < 0 or (id >= 0 and (id != lib or remote != name)):
@@ -74,7 +76,8 @@ def lsp_hover(take fl: Flat, path: &str, text: &str, take src: Txt, offset: int,
         if local < 0:
             return "null"
         let word = txt_str(&slice(&src, tk.start[local], tk.end[local]))
-        let detail = hover_detail(&fl, headers, &src, &tk, local, &word)
+        let imported = False
+        let detail = native_detail(&fl, headers, &src, &tk, local, &word, &mut imported)
         if len(detail) == 0:
             return "null"
         # Check source declarations and wildcard imports before exposing
