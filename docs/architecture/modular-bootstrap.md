@@ -45,6 +45,11 @@ With `--incremental`, each logical unit has one replaceable `.native` slot.
 It contains the native object, a key and a checksum. The key includes the
 compiler, target header, command line and library digest. Repeating the same
 command checks the manifest, every library, each slot and the executable.
+The [digest reader](../../coffee/driver/src/cache_bytes.cf) shares one 16 KiB
+buffer across the scan and resets both hash lanes per file. For a newly
+generated slot it snapshots the raw digest, extends the same stream with
+the key, then extends it with the seal. The [reference test](../../coffee/driver/tests/test_cache_bytes.cf)
+compares the bytes and all three receipt fields to independent full hashes.
 A sealed `units.link` receipt records the input digests, native object
 digests, output digest and optional ELF layout. One replaceable `units.image`
 allows a missing executable to be restored after checking its bytes. A

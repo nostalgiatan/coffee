@@ -842,6 +842,10 @@ A `buf<T>` owns its storage. At the last use of `b`, `let c = b` transfers owner
 `take b: buf<T>` to take ownership. An object releases its buffer fields when the object itself is
 released. At the C boundary, bare `buf` denotes an owning pointer, as in `let p: buf = malloc(n)`.
 
+`buf_ptr` accepts a buffer or a borrow of its descriptor. It returns the address of
+the first element without moving the owner. Keep the storage alive and respect the
+borrow during the C call. A read-only borrow must stay read-only in C.
+
 With `&buf<T>` you can read elements by index, read the length or pass the buffer to a `[T]`
 parameter. Use `&mut buf<T>` to write elements through a reference. Slices such as `b[lo..hi]`,
 `b[lo..]` and `b[..hi]` are read-only views. An out-of-bounds slice terminates the program.

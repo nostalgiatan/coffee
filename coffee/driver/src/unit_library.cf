@@ -152,8 +152,7 @@ class LinkUnit:
             self.generated = True
             if self.slot.n == 0:
                 return obj
-            obj.put_all(&key)
-            seal_record(&mut obj)
+            self.row = seal_native_slot(&mut obj, &key, &self.digest)
         return obj
 
     # Validate every changed library before updating the first native
@@ -161,9 +160,12 @@ class LinkUnit:
     def finish_native(mut self, context: &Txt, obj: &mut Txt) -> bool:
         if self.slot.n == 0:
             return True
-        if self.generated and not write_complete(&self.slot, obj):
-            say(f"modules: cannot write native cache '{txt_str(&self.slot)}'\n")
-            return False
+        if self.generated:
+            if not write_complete(&self.slot, obj):
+                say(f"modules: cannot write native cache '{txt_str(&self.slot)}'\n")
+                return False
+            obj.n -= context.n + self.digest.n + 32
+            return True
         self.row.put_all(&self.digest)
         self.row.put_all(&cache_digest(obj))
         obj.n -= context.n + self.digest.n + 32
@@ -176,13 +178,14 @@ class LinkUnit:
 def unit_changes(plan: &Txt, key: &Txt, units: &buf<LinkUnit>, count: int, changes: &mut Col) -> bool:
     if plan.n < 68 + 96 * count or not slice(plan, 0, 32).same(key) or get_offset(plan, 64) != count:
         return False
+    let chunk = new_buf(u8, 16384)
     for i in 0..count:
         let at = 68 + 96 * i
         if not slice(plan, at, at + 32).same(&units[i].digest):
             if plan.n == 68 + 96 * count:
                 return False
             changes.push(i)
-        elif not file_digest(&units[i].path).same(&units[i].digest) or not file_digest(&units[i].slot).same(&slice(plan, at + 32, at + 64)):
+        elif not digest_stream(&txt_str(&units[i].path), &mut chunk).same(&units[i].digest) or not digest_stream(&txt_str(&units[i].slot), &mut chunk).same(&slice(plan, at + 32, at + 64)):
             return False
     return True
 

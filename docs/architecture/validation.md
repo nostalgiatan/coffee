@@ -8,6 +8,26 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Bounded reads, fixed arrays and slot digests · 2026-12-15
+
+The next Linux build (`16c29b13195e`) reproduced both seeds, the native
+profile and the whole-program compiler from 149 libraries. Both modular
+generations and the source-free link matched (`2125e01cef69`).
+The [hash tests](../../coffee/driver/tests/test_cache_bytes.cf) compare
+odd chunk sizes, empty input, truncation boundaries and generated slot
+bytes with independent hashes. All eleven selected driver cases passed.
+
+The [borrowed descriptor reproducer](../../coffee/ir/tests/test_bufptr.cf)
+previously produced two IR verifier errors. Both optimization levels
+now compile and run. Six selected IR tests, 17 parser tests and 51 std
+tests passed. Two leak checks and five loopback tests needed a host run.
+Valgrind found no errors in the extended async buffer, limited read and
+radix cases (408, 148 and 4 allocations, all released). Wine ran those
+three Win64 cases successfully after the directory test distinguished
+CRT open errors from POSIX read errors. QEMU cross gates, the x86 boot
+test, portable object checks, CFL2 integration and 32 differential cases
+passed. Native hosts remain separate CI jobs.
+
 ## Nested ownership and source replay · 2026-12-15
 
 The [paired build report](performance-paths.md) identifies both compilers

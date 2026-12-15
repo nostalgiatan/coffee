@@ -127,13 +127,13 @@ The [CFL2 benchmark](docs/explanation/performance.md#cfl2) packs 256
 exports into **56,787 bytes**. Median decoding took **1.228 ms** on the
 test machine. A static link can decode just the functions it needs.
 
-The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,870,680 bytes**.
-The native-only build is **1,555,632 bytes**. Both reproduced themselves byte
+The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,871,544 bytes**.
+The native-only build is **1,556,480 bytes**. Both reproduced themselves byte
 for byte. The modular build reproduced the compiler from **149 libraries**
 and one manifest. In [seven paired builds](docs/architecture/performance-paths.md)
 on the same source, the median time to change one line in the compiler
-entry point fell from **199.7 to 160.1 ms**. An edit that required a full
-relink took **276.6 ms**. [Run the checks](docs/explanation/performance.md#reproduce-the-bootstrap).
+entry point fell from **196.8 to 158.3 ms**. An edit that required a full
+relink took **271.4 ms**. [Run the checks](docs/explanation/performance.md#reproduce-the-bootstrap).
 
 An [extended CI run](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) verified 4,096
 HTTP responses on **each** of Linux x86-64, Linux ARM64 and Windows x86-64.

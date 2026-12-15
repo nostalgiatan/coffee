@@ -65,7 +65,7 @@ The [validation record](validation.md) lists the coverage and remaining gaps.
 | Rule service | [cfrules](../../apps/cfrules/README.md) stages a trusted replacement on Linux and keeps the working version on failure. | Measure concurrent evaluations and reload latency. |
 
 [Seven paired edits](performance-paths.md) reduced median entry latency from
-199.7 to 160.1 ms. A change that also affected discarded code took 276.6 ms.
+196.8 to 158.3 ms. A change that also affected discarded code took 271.4 ms.
 The 100 ms target remains open. Track source-free replay separately.
 
 [Four paired builds at `55015cf`](../explanation/performance.md#cfl2)

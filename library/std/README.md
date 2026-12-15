@@ -429,6 +429,7 @@ interface based on who owns the descriptor.
 |---|---|
 | `File.open(path: str) -> File raises Error` and `file.read() -> str raises Error` | The file owns its descriptor. `read(self)` advances the current offset to EOF. Reading again returns an empty string if the file has stayed unchanged. The destructor attempts to close the descriptor once and ignores close errors, preserving any read error. Leave `file.fd` open for the destructor. |
 | `read_file(&path) -> str raises Error` in `std.fs` | Opens, reads and closes the file in one call. On a read failure, it adds the path to the original error's `note` and rethrows the error. If the read succeeds but closing fails, it reports `IoCode.Close`. |
+| `read_file_limited(&path, limit)` in `std.fs` and `read_all_fd_limited(fd, limit)` in `std.io` | Read at most `limit` bytes through EOF. Return `str` or raise `IoCode.TooLarge` after consuming one extra byte. A negative limit raises `IoCode.Read` before reading. The file helper closes its file. The descriptor helper leaves it open. An exact-limit stream can block waiting for EOF or that extra byte. See [boundary tests](tests/test_read_limit.cf). |
 | `read_all_fd(fd)` and `read_stdin()` in `std.io` | Both return `str` and declare `raises Error`. They read to EOF from a descriptor or standard input. The caller keeps the descriptor on both success and failure. |
 
 Each operation returns an independent string, empty for an empty file. A failed
@@ -591,7 +592,7 @@ def write_parts(path: str, first: &str, second: &str) -> void raises Error:
 
 Import `IoCode` with `from std.io import IoCode`. Compare `err.code` with
 `int(IoCode.Open)` (1), `int(IoCode.Read)` (2), `int(IoCode.Write)` (3),
-`int(IoCode.Close)` (4) or `int(IoCode.LineTooLong)` (5). The error's
+`int(IoCode.Close)` (4), `int(IoCode.LineTooLong)` (5) or `int(IoCode.TooLarge)` (6). The error's
 `note` identifies the operation and path or descriptor where applicable.
 For a path containing NUL or a write to a closed writer, it gives just the reason.
 
@@ -751,6 +752,10 @@ Use the methods to keep internal buffers and lengths in sync.
   signed 64-bit overflow cause it to return `False` and leave `value` unchanged.
   Read `value` in a separate statement. `format_int(n)` produces decimal and
   `format_hex(n)` lowercase hexadecimal. Both preserve a minus sign.
+  [Radix parsing](tests/test_radix.cf) uses `parse_int_radix(&s, base, value)`
+  for bases 2 through 36 with case-insensitive ASCII digits, an optional
+  sign and the same range and failure rules. No prefix is stripped.
+  In base 16, `0B1` means 177 and `0xB1` fails.
 - **Paths.** In `std.path`, `path_join(base, child)` uses the child alone if it
   is absolute. `basename` and `dirname` ignore trailing slashes. With no parent,
   `dirname` returns `.`. `extension` returns the last extension without its dot.

@@ -1425,11 +1425,11 @@ class Lower:
                 # the buffer is only borrowed: reading it as a value would move it into a temporary
                 # that is freed at the end of the statement
                 let arg = a.child[n]
-                let v = self.exb(t, g, ty, a, arg)
                 let at = self.strip_refs(t, self.nd(t, ty, arg))
                 if t.kind[at] == int(Ty.Buf) or t.kind[at] == int(Ty.Slice):
-                    return self.f.extract(int(Rp.Ptr), v, 0)
-                return v
+                    # Like len(), read a borrowed descriptor before extracting a field.
+                    return self.f.extract(int(Rp.Ptr), self.agg_of(t, g, ty, a, arg), 0)
+                return self.exb(t, g, ty, a, arg)
             return self.cast_call(t, g, ty, a, n)
         if k != int(Sk.Fn) and k != int(Sk.Extern):
             self.unsupported(n)

@@ -2,8 +2,8 @@
 
 [Roadmap](roadmap.md) · [Measurement history](../explanation/performance.md) · [Reproduction tool](../../coffee/driver/tools/measure_modules.md)
 
-On this Linux x86-64 host, changing the compiler entry point took **160.1 ms**
-with ordinary incremental compilation. An edit to a small helper took **276.6 ms**.
+On this Linux x86-64 host, changing the compiler entry point took **158.3 ms**
+with ordinary incremental compilation. An edit to a small helper took **271.4 ms**.
 Both rebuilt one object. Only the first could reuse the executable layout.
 The 100 ms goal applies to source changes, including all validation and linking.
 
@@ -11,17 +11,18 @@ The 100 ms goal applies to source changes, including all validation and linking.
 
 The input is the compiler source at `3c78dca` for both tools. A is the
 v0.10.1 compiler (`d475fd661d5c`). B is the integrated development compiler
-(`06ca2408854f`). Each invocation used CPU 7, `--static --verify --time -j 1`.
+(`16c29b13195e`) for ordinary incremental edits. The five modular pairs used
+the preceding build (`06ca2408854f`). Each invocation used CPU 7, `--static --verify --time -j 1`.
 Wall times include startup. These are local measurements with a warm OS page
 cache. Compiler caches are independent. Order alternates by pair.
 
 | Operation | Pairs | A median, ms | B median, ms | B range, ms |
 |---|---:|---:|---:|---:|
-| Unchanged source, manifest hit | 7 | 26.5 | 26.6 | 26.2–27.3 |
-| Entry edit, ordinary incremental | 7 | 199.7 | 160.1 | 157.5–164.2 |
-| Entry restore | 7 | 199.5 | 159.9 | 158.2–220.7 |
-| Leaf edit, `hg_trim` | 7 | 186.7 | 146.4 | 145.5–149.9 |
-| Leaf edit, `hg_digit` | 7 | 319.1 | 276.6 | 273.5–285.0 |
+| Unchanged source, manifest hit | 7 | 26.4 | 26.3 | 26.1–26.9 |
+| Entry edit, ordinary incremental | 7 | 196.8 | 158.3 | 156.3–167.4 |
+| Entry restore | 7 | 197.3 | 156.7 | 156.6–166.2 |
+| Leaf edit, `hg_trim` | 7 | 185.3 | 143.7 | 142.1–145.0 |
+| Leaf edit, `hg_digit` | 7 | 313.0 | 271.4 | 270.2–279.0 |
 | Cold source build, `--modules` | 5 | 2824.9 | 2794.0 | 2789.2–3106.0 |
 | Entry edit, `--modules` | 5 | 250.7 | 207.6 | 206.4–213.1 |
 | First source-free link, empty native cache | 5 | 786.7 | 778.1 | 772.7–785.8 |
@@ -44,8 +45,8 @@ from the source-free measurements. Report these separately.
 
 * [Binding rewrites](../../coffee/driver/src/module_binding.cf) validate each
   affected interpolated string and keep the surrounding token table.
-  Entry rename fell from 54 to 16 ms. Flattening was 43 and 42 ms,
-  the front end 24 and 24 ms, lowering 27 and 27 ms and linking 23 and
+  Entry rename fell from 54 to 15 ms. Flattening was 43 ms for both,
+  the front end 23 ms for both, lowering 27 and 26 ms and linking 23 and
   23 ms. Independent phase medians need not add up to the median wall time.
 * [Static replay](../../coffee/driver/src/incr_hit.cf) checks several
   changed objects against the same previous image. The [ELF reader](../../coffee/ld/src/relink.cf)
@@ -70,6 +71,39 @@ from the source-free measurements. Report these separately.
   scheduler latency. The [slot tests](../../library/std/tests/test_task_owner_slots.cf)
   cover reuse and reverse destruction.
 
+## Follow-up measurements on the integrated compiler
+
+* A 149-unit [source-free rebuild](modular-bootstrap.md) scans a library
+  and a slot for each unchanged unit. One reusable 16 KiB buffer replaces
+  298 buffer requests. Newly generated slots also reuse hash prefixes when
+  recording object, key and seal digests. In 14 alternating pairs on the
+  same distribution, median hot-link time was 39.07 ms before and 38.98 ms
+  after. The ranges overlap. The reduction in allocation requests is
+  established, while a timing benefit remains unproven.
+* A flattening probe found 147 source units, 140 packed import hits and
+  255 failed lookups with 101 distinct spellings. Keep those probes in
+  order so a file created between searches can still change resolution.
+  Fusing the token hash into decoding removed a traversal of 544,314
+  words but both variants took 43 ms at the median. Keep them separate.
+* The development entry edit checked 291 functions and reused 2,206.
+  A reduced entry with fewer external references checked 124 functions
+  and brought front-end time from 25 to 19 ms. This changes the workload.
+  Measure how many methods are marked for inlining only because their
+  class is named. Keep the complete dependency set for invalidation.
+* A two-function ELF experiment restored discarded text from a private
+  snapshot. A simultaneous live and discarded edit then matched a clean
+  link. Six changes to metadata, relocation sites or data still failed
+  the comparison. The production linker continues to require a full
+  reconstructed digest. Measure the storage cost of a bounded snapshot
+  before changing the receipt format.
+* The [JIT export table](../../coffee/jit/src/loader.cf) retained a peak
+  of 353 IDs in a synthetic sequence of 8,192 generations with 32 fresh
+  names each. Deferring compaction in a larger alternating workload
+  avoided 127 rebuilds but increased cumulative allocated capacity by 32%.
+  Keep the current threshold. Measure duplicate scans during immediate
+  retirement and the final unpin separately from host alias registration.
+  The container probe cannot establish process RSS or concurrent safety.
+
 ## Next experiments and acceptance criteria
 
 1. **Reduce common edit cost.** Flatten and rename take 58 ms even after
@@ -78,7 +112,7 @@ from the source-free measurements. Report these separately.
    file identity, conditional imports, source diagnostics and changes of
    equal length. Compare cold and warm outputs and rejection diagnostics.
 2. **Separate discarded code from layout.** The `hg_digit` case spent
-   153 ms in link against 23 ms for `hg_trim`. A byte in discarded text
+   150 ms in link against 23 ms for `hg_trim`. A byte in discarded text
    could not be reconstructed from the old executable. Keep the current
    full-link fallback until a separate proof covers all layout, relocation,
    data and live code changes. Include dead-to-live transitions, last-row

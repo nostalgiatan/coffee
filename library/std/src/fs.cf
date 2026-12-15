@@ -1,7 +1,7 @@
 from std.platform.files import platform_path_mode
 from std.core.files import append_open_flags, truncate_open_flags
 from std.core.lines import LineState, scan_line, finish_line, line_pending
-from io import IoCode, read_all_fd, write_all_fd
+from io import IoCode, read_all_fd, read_all_fd_limited, write_all_fd
 from sys import sys_open, sys_close, sys_path_has_nul, sys_read_into
 from strings import StringBuilder, split_lines
 from mem import StrBuf
@@ -29,11 +29,16 @@ class File:
         # Never retry close or replace a pending read error during cleanup.
         sys_close(self.fd)
 
-def read_file(path: &str) -> str raises Error:
+def file_read_mode(path: &str, limited: bool, limit: int) -> str raises Error:
+    if limited and limit < 0:
+        raise Error(int(IoCode.Read), "negative read limit")
     let fd = file_open_mode(path, 0, "read")?
     let data = ""
     try:
-        data = read_all_fd(fd)
+        if limited:
+            data = read_all_fd_limited(fd, limit)
+        else:
+            data = read_all_fd(fd)
     except Error as err:
         sys_close(fd)
         err.note = f"{err.note}: {path}"
@@ -42,6 +47,13 @@ def read_file(path: &str) -> str raises Error:
     if not sys_close(fd):
         raise Error(int(IoCode.Close), f"close after read failed: {path}")
     return data
+
+def read_file(path: &str) -> str raises Error:
+    return file_read_mode(path, False, 0)?
+
+# The byte limit is inclusive. Close the file even on TooLarge or a read error.
+def read_file_limited(path: &str, limit: int) -> str raises Error:
+    return file_read_mode(path, True, limit)?
 
 def file_write_flags(append: bool) -> int:
     if append:

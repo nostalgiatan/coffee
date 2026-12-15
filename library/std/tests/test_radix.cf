@@ -1,0 +1,55 @@
+from std.numbers import parse_int_radix
+
+def accepts(s: &str, base: int, expected: int) -> bool:
+    let value = 73
+    let ok = parse_int_radix(s, base, &mut value)
+    return ok and value == expected
+
+def rejects(s: &str, base: int) -> bool:
+    let value = 73
+    let ok = parse_int_radix(s, base, &mut value)
+    return not ok and value == 73
+
+def main() -> int:
+    if not rejects("0", 0) or not rejects("1", 1) or not rejects("z", 37) or not rejects("1", -2):
+        return 1
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    let digit = str_alloc(1)
+    for base in 2..37:
+        str_put(digit, 0, int(digits[base - 1]))
+        if not accepts(&digit, base, base - 1) or not accepts("10", base, base):
+            return 2
+        if base < 36:
+            str_put(digit, 0, int(digits[base]))
+            if not rejects(&digit, base):
+                return 3
+    if not accepts("+00aF", 16, 175) or not accepts("-Zz", 36, -1295) or not accepts("-0", 8, 0):
+        return 4
+    if not rejects("", 2) or not rejects("+", 16) or not rejects("-", 36) or not rejects("+-1", 8):
+        return 5
+    if not rejects(" 1", 2) or not rejects("1\t", 36) or not rejects("1_0", 8) or not rejects("1,2", 16):
+        return 6
+    if not rejects("1\02", 8) or not rejects("1\xff", 36) or not rejects("1:", 36) or not rejects("@", 36):
+        return 7
+    # No prefix handling. B is an ordinary hexadecimal digit.
+    if not rejects("0xFF", 16) or not rejects("-0X1", 16) or not accepts("+0b1", 16, 177) or not rejects("0O7", 8):
+        return 8
+
+    let max = 9223372036854775807
+    let min = -9223372036854775808
+    if not accepts("+7Fffffffffffffff", 16, max) or not accepts("-8000000000000000", 16, min):
+        return 9
+    if not rejects("8000000000000000", 16) or not rejects("-8000000000000001", 16):
+        return 10
+    if not accepts("1y2p0ij32e8e7", 36, max) or not accepts("-1Y2P0IJ32E8E8", 36, min):
+        return 11
+    if not rejects("+1y2p0ij32e8e8", 36) or not rejects("-1y2p0ij32e8e9", 36):
+        return 12
+    if not rejects("10000000000000000", 16) or not rejects("-zzzzzzzzzzzzzzzz", 36):
+        return 13
+    if not accepts("-9223372036854775808", 10, min) or not rejects("9223372036854775808", 10):
+        return 14
+    let magnitude = "1000000000000000000000000000000000000000000000000000000000000000"
+    if not accepts(&("-" + magnitude), 2, min) or not rejects(&magnitude, 2):
+        return 15
+    return 0

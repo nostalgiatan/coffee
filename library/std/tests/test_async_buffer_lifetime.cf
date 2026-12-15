@@ -109,6 +109,39 @@ def reuse() -> int raises Error:
         return 13
     return 0
 
+async def fixed(mut task: Task) -> int:
+    let xs: [int; 2] = [5, 7]
+    let empty: [str; 0] = []
+    let tickets: [Ticket; 2] = [Ticket(id=1), Ticket(id=2)]
+    await yield_now()
+    if len(xs) != 2 or len(empty) != 0 or len(tickets) != 2:
+        return -1
+    xs[0] += xs[1]
+    tickets[1].id += 1
+    await yield_now()
+    return xs[0] + tickets[1].id
+
+def check_fixed(cancel: bool) -> int raises Error:
+    drops = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(fixed, 0)?
+    if s.tick(0)? != 1 or drops != 0:
+        return 14
+    if s.tick(0)? != 1 or drops != 0:
+        return 15
+    if cancel:
+        s.cancel(id)?
+    else:
+        s.run()?
+        if s.result(id)? != 15:
+            return 16
+    if drops != 13 or s.active != 0:
+        return 17
+    s.close()?
+    if drops != 13:
+        return 18
+    return 0
+
 def fail(err: Error) -> int:
     eprintln(err.note)
     return 99
@@ -120,4 +153,10 @@ def main() -> int:
         if code != 0:
             eprintln(f"mode {mode}, case {code}, made {made}, drops {drops}")
             return code
-    return reuse()?
+    let code = reuse()?
+    if code != 0:
+        return code
+    code = check_fixed(False)?
+    if code != 0:
+        return code
+    return check_fixed(True)?

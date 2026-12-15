@@ -7,6 +7,12 @@ modify or transfer [nested class instances](tests/portable/parcels.cf) without
 sharing the producer source. The consuming target inserts cleanup. See
 [the end-to-end check](tools/check-cflib.sh).
 
+[Native declaration files](src/static_cfc.cf) use a regular-file check on
+the host. Linux uses `statx`. The Mac adapter opens a readable file in
+nonblocking mode, checks its type and closes it. Neither needs a shell.
+Windows accepts directories for C declarations and rejects file-valued
+`-I name.cfc`. A `.cflib` input follows a separate path.
+
 [coffee2](src/main.cf) runs the self-hosted compiler on one entry file.
 [tea](../tea/README.md) reads project settings from `coffee.toml` and invokes the compiler.
 

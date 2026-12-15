@@ -1,0 +1,93 @@
+from std import eprintln
+from std.fs import File, read_file_limited, write_file
+from std.io import IoCode, read_all_fd_limited
+from std.strings import bytes_equal, ends_with
+from std.sys import sys_open, sys_close
+
+def file_error(path: &str, limit: int, code: IoCode) -> bool:
+    try:
+        let ignored = read_file_limited(path, limit)
+        return False
+    except Error as err:
+        if err.code != int(code):
+            return False
+        if code == IoCode.TooLarge:
+            return ends_with(&err.note, &f"exceeds {limit} bytes: {path}")
+        return True
+
+def fd_error(fd: int, limit: int, code: IoCode) -> bool:
+    try:
+        let ignored = read_all_fd_limited(fd, limit)
+        return False
+    except Error as err:
+        return err.code == int(code)
+
+def unexpected_limit(err: Error) -> int:
+    eprintln(clone err.note)
+    return 30 + err.code
+
+@catch(unexpected_limit)
+def main() -> int:
+    if int(IoCode.LineTooLong) != 5 or int(IoCode.TooLarge) != 6:
+        return 1
+    let path = "read-limit.bin"
+    write_file(&path, "")
+    if len(read_file_limited(&path, 0)) != 0 or len(read_file_limited(&path, 8192)) != 0:
+        return 2
+    if not file_error(&path, -1, IoCode.Read) or not fd_error(-1, 0, IoCode.Read):
+        return 3
+    write_file(&path, "A\0茶")
+    with File.open(path) as file:
+        if not fd_error(file.fd, -9223372036854775808, IoCode.Read):
+            return 4
+        # Negative consumed nothing, zero consumed only A. EOF leaves the fd open.
+        if not fd_error(file.fd, 0, IoCode.TooLarge):
+            return 5
+        let rest = read_all_fd_limited(file.fd, 4)
+        if not bytes_equal(&rest, "\0茶") or len(read_all_fd_limited(file.fd, 0)) != 0:
+            return 6
+
+    # Check descriptor reuse after both successful and failing reads.
+    let slot = sys_open(&path, 0)
+    if slot < 0 or not sys_close(slot):
+        return 7
+    if not file_error("read-limit.bin/child", 5, IoCode.Open) or not file_error("read-limit.bin\0x", 5, IoCode.Open):
+        return 8
+    # The Windows CRT rejects a directory at open. POSIX can open it but
+    # cannot read its contents as an ordinary byte stream.
+    when target.os == "windows":
+        if not file_error(".", 1, IoCode.Open):
+            return 9
+    else:
+        if not file_error(".", 1, IoCode.Read):
+            return 9
+    if not file_error(&path, 4, IoCode.TooLarge):
+        return 9
+    let small = read_file_limited(&path, 9223372036854775807)
+    let next = sys_open(&path, 0)
+    if next < 0 or not sys_close(next) or next != slot or not bytes_equal(&small, "A\0茶"):
+        return 10
+
+    let prefix = str_alloc(8190)
+    for i in 0..len(prefix):
+        str_put(prefix, i, i % 251)
+    let block = prefix + "AB"
+    write_file(&path, &block)
+    let exact = read_file_limited(&path, 8192)
+    if not bytes_equal(&exact, &block) or not file_error(&path, 8191, IoCode.TooLarge):
+        return 11
+    # Split the UTF-8 character across blocks and grow past a second block.
+    let tail = "\0" + prefix + "end"
+    let input = prefix + "茶" + tail
+    write_file(&path, &input)
+    let full = read_file_limited(&path, len(input))
+    if not bytes_equal(&full, &input) or not file_error(&path, len(input) - 1, IoCode.TooLarge):
+        return 12
+    with File.open(path) as file:
+        if not fd_error(file.fd, 8192, IoCode.TooLarge):
+            return 13
+        # Byte 8193 (zero-based) is the first byte after the excess byte.
+        let suffix = read_all_fd_limited(file.fd, 9223372036854775807)
+        if not bytes_equal(&suffix, &tail):
+            return 14
+    return 0

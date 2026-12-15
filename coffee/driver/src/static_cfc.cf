@@ -3,8 +3,8 @@
 from parser import *
 from host_io import tool_open
 from libc import access, read, close of c
-when target.os != "linux":
-    from libc import system of c
+when target.os == "macos":
+    from host_io import tool_native_file
 
 def static_c_name(name: &Txt) -> bool:
     if name.n == 0 or name.is("libc") or name.is("libm") or not is_alpha(name.b[0]):
@@ -39,15 +39,12 @@ def native_file(path: &Txt) -> bool:
             return False
         # As in Tea's StdFs.info, stx_mode is at byte 28 on all three hosts.
         return ((data[3] >> 32) & 61440) == 32768
+    elif target.os == "macos":
+        return tool_native_file(txt_str(path))
     else:
-        let cmd = txt_of("test -f '")
-        for i in 0..path.n:
-            if path.b[i] == 39:
-                cmd.put("'\\''")
-            else:
-                cmd.put_byte(path.b[i])
-        cmd.put("'")
-        return system(txt_str(&cmd)) == 0
+        # Windows rejects file-valued -I .cfc before Flat.add_dir.
+        # Hosts without a regular-file probe cannot validate these inputs.
+        return False
 
 # The linker checks the target, relocations and symbols. Check only the
 # container header here, without reading an entire archive into Tea.

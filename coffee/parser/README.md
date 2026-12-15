@@ -58,7 +58,9 @@ A standalone `buf<T>` can come from `new_buf(T, n)` or an earlier direct
 factory returning exactly `buf<T>`. The annotation is optional. The same
 element checks apply as for buffer fields. A local declared as `[T]` must
 start with a fresh array literal. Its private backing field is `[T; N]`,
-where `N` is the number of elements. Fixed-array rules apply to that field,
+where `N` is the number of elements. An explicit `[T; N]` with a literal
+extent keeps the declared field type so a length or element mismatch still
+fails during type checking. Fixed-array rules apply to that field,
 including the restriction on replacing resource elements. A borrowed
 slice, subrange or reference cannot cross the suspension.
 

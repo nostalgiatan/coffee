@@ -15,6 +15,12 @@ class Hash:
         self.add_words(&t.b, 0, t.n)
         self.add(256)
 
+    # Digest a prefix without terminating the stream used for the next prefix.
+    def prefix_digest(self) -> Txt:
+        let h = Hash(a=self.a, b=self.b)
+        h.add(256)
+        return h.hex()
+
     def add_words(mut self, data: &buf<int>, lo: int, hi: int) -> void:
         let x = self.a
         let y = self.b
@@ -92,15 +98,21 @@ def file_digest(path: &Txt) -> Txt:
 # Stream into packed bytes. Avoid unpacking every executable and object into
 # a full Txt (eight bytes per input byte) on a no-change build.
 def digest_filename(path: &str) -> Txt:
+    let chunk = new_buf(u8, 16384)
+    return digest_stream(path, &mut chunk)
+
+# A batch can share storage, never hash state or the previous read length.
+def digest_stream(path: &str, chunk: &mut buf<u8>) -> Txt:
+    if len(*chunk) == 0:
+        return new_txt()
     let fd = tool_open(*path, 0, 0 as object)
     if fd < 0:
         return new_txt()
     let h = new_hash()
-    let chunk = new_buf(u8, 16384)
-    let got = read(fd, buf_ptr(chunk), len(chunk))
+    let got = read(fd, buf_ptr(*chunk), len(*chunk))
     while got > 0:
-        h.add_packed(&chunk, 0, got)
-        got = read(fd, buf_ptr(chunk), len(chunk))
+        h.add_packed(chunk, 0, got)
+        got = read(fd, buf_ptr(*chunk), len(*chunk))
     if close(fd) != 0 or got < 0:
         return new_txt()
     h.add(256)
@@ -120,3 +132,19 @@ def read_record(path: &Txt) -> Txt:
     if not check.same(&cache_digest(&data)):
         return new_txt()
     return data
+
+# Hash a generated object once. The native slot contains object, key and
+# seal. The receipt stores the library, sealed slot and raw object digests.
+def seal_native_slot(obj: &mut Txt, key: &Txt, library: &Txt) -> Txt:
+    let h = new_hash()
+    h.add_words(&obj.b, 0, obj.n)
+    let raw = h.prefix_digest()
+    h.add_words(&key.b, 0, key.n)
+    let seal = h.prefix_digest()
+    obj.put_all(key)
+    obj.put_all(&seal)
+    h.add_txt(&seal)
+    let row = copy_txt(library)
+    row.put_all(&h.hex())
+    row.put_all(&raw)
+    return row

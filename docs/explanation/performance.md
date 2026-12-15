@@ -2,6 +2,15 @@
 
 <a id="coffee-编译器性能实测"></a>
 
+## Bounded input and native slot validation · 2026-12-15
+
+The next build (`16c29b13195e`) measured 1,871,544 bytes for the full
+compiler and 1,556,480 bytes for native-only. The modular distribution
+used 10,329,054 bytes plus the 7,927-byte manifest. See the
+[updated paired results](../architecture/performance-paths.md) for the
+158.3 ms entry edit, the 271.4 ms full-link fallback and the separate
+14-pair slot validation experiment.
+
 ## Nested owners and incremental builds · 2026-12-15
 
 The [paired measurements and follow-up experiments](../architecture/performance-paths.md)

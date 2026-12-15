@@ -105,7 +105,9 @@ on entry and exclude the upper bound.
 - A [standalone buffer](../../library/std/tests/test_async_buffer_lifetime.cf) may
   cross `await` when created by `new_buf(T, n)` or an earlier direct,
   non-throwing factory returning `buf<T>`. A fresh literal such as
-  `let xs: [int] = [4, 7]` gets fixed `[int; 2]` backing storage. Each live
+  `let xs: [int] = [4, 7]` gets fixed `[int; 2]` backing storage. An explicit
+  `let xs: [int; 2] = [4, 7]` preserves the type and length checks. The
+  length must be an integer literal. Each live
   declaration has a private owner. Slot zero lives in the frame. Extra
   slots unwind before it. Borrowed slices, aliases and rebinding are rejected.
 - Use [`with acquire() as g:`](../../library/std/tests/test_async_with.cf)

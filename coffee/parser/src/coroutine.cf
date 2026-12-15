@@ -43,6 +43,15 @@ def coroutine_buffer_element(a: &Ast, ty: int) -> int:
             return q + 2
     return -1
 
+# Only a single-token element and a literal extent give a concrete [T; N].
+def coroutine_fixed_array(a: &Ast, ty: int) -> bool:
+    if ty < 0:
+        return False
+    let q = a.tok[ty]
+    if a.end[ty] != q + 5 or a.toks.kind[q] != int(Tk.LBracket):
+        return False
+    return a.toks.kind[q + 2] == int(Tk.Semi) and a.toks.kind[q + 3] == int(Tk.Int) and a.toks.kind[q + 4] == int(Tk.RBracket)
+
 # new_buf(T, length) is the only allocator recognized by spelling.
 def coroutine_allocation_element(a: &Ast, call: int) -> int:
     let first = a.child[call]
@@ -63,8 +72,9 @@ def coroutine_storage(a: &Ast, n: int) -> int:
         if a.end[ty] != a.tok[ty] + 1:
             if a.kind[a.pc[n]] == int(Nk.Call) and coroutine_buffer_element(a, ty) >= 0:
                 return 4
-            if a.kind[a.pc[n]] == int(Nk.Array) and a.end[ty] == a.tok[ty] + 3 and a.toks.kind[a.tok[ty]] == int(Tk.LBracket):
-                return 4
+            if a.kind[a.pc[n]] == int(Nk.Array):
+                if coroutine_fixed_array(a, ty) or (a.end[ty] == a.tok[ty] + 3 and a.toks.kind[a.tok[ty]] == int(Tk.LBracket)):
+                    return 4
             return 0
         let k = a.toks.kind[a.tok[ty]]
         if k == int(Tk.KwInt):
@@ -363,7 +373,12 @@ class Coroutine:
         let box = a.add(int(Nk.Class), a.tok[decl])
         a.pa[box] = cls
         let field = a.add(int(Nk.Field), data)
-        a.pa[field] = coroutine_backing(a, elem, init)
+        # Move the original [T; N] onto the field so the type checker
+        # compares the literal against N instead of inferring a new length.
+        if coroutine_fixed_array(a, a.pb[decl]):
+            a.pa[field] = a.pb[decl]
+        else:
+            a.pa[field] = coroutine_backing(a, elem, init)
         a.child[box] = a.fin(field)
         a.next[box] = self.boxes
         self.boxes = a.fin(box)

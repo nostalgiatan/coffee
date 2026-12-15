@@ -237,6 +237,7 @@ def main() -> int:
 | --- | --- |
 | `File.open(path: str) -> File raises Error`、`file.read() -> str raises Error` | 文件对象独占描述符。`read(self)` 从当前位置读到 EOF，偏移随读取推进，文件未变化时再次读取返回空串。析构只尝试关闭一次，忽略关闭错误，保留原读取错误。不要手动关闭 `file.fd`。 |
 | `std.fs` 的 `read_file(&path) -> str raises Error` | 一次打开、读取并关闭。读取失败时将路径补入原错误的 `note` 并重新抛出。读取成功但关闭失败时报告 `IoCode.Close`。 |
+| `std.fs` 的 `read_file_limited(&path, limit)` 和 `std.io` 的 `read_all_fd_limited(fd, limit)` | 最多接受 `limit` 字节。超限只多读一个字节并抛出 `IoCode.TooLarge`。负上限在读取前报告 `IoCode.Read`。文件接口关闭文件，描述符接口保留调用方的描述符。流恰好达到上限时仍需等待 EOF 或下一个字节。参见[边界测试](tests/test_read_limit.cf)。 |
 | `std.io` 的 `read_all_fd(fd)`、`read_stdin()` | 均为 `-> str raises Error`。从给定描述符或标准输入读到 EOF，无论成功失败都由调用方保留描述符。 |
 
 以上读取都返回独立字符串，空文件返回空串，失败时丢弃部分结果。输入需要能完整放入内存。
@@ -303,7 +304,7 @@ def write_parts(path: str, first: &str, second: &str) -> void raises Error:
 - `std.io` 的 `write_line_fd(fd: int, text: str) -> void raises Error` 借用字符串，先写原文，再写一个 LF，无需为换行复制全文。保留 NUL 和原有换行，空串也输出一个 LF。任一步写失败都会抛出 `IoCode.Write`，描述符仍由调用方持有。出错时可能已写入前缀，多方同时写同一描述符时不保证行完整。
 - `std` 的 `print`、`println` 写标准输出，`eprint`、`eprintln` 写标准错误。`std.io` 的 `write_fd(fd, text)` 写指定描述符。这些函数按完整字节长度输出，忽略写错误。可用 `from std import exit` 导入 `exit(code)` 退出程序。
 
-用 `from std.io import IoCode` 引入错误分类。`err.code` 对应 `int(IoCode.Open)`（1）、`int(IoCode.Read)`（2）、`int(IoCode.Write)`（3）、`int(IoCode.Close)`（4）或 `int(IoCode.LineTooLong)`（5）。`err.note` 给出操作和路径或描述符。路径含 NUL 或写入资源已关闭时只报告原因。
+用 `from std.io import IoCode` 引入错误分类。`err.code` 对应 `int(IoCode.Open)`（1）、`int(IoCode.Read)`（2）、`int(IoCode.Write)`（3）、`int(IoCode.Close)`（4）、`int(IoCode.LineTooLong)`（5）或 `int(IoCode.TooLarge)`（6）。`err.note` 给出操作和路径或描述符。路径含 NUL 或写入资源已关闭时只报告原因。
 
 ## JSON 对象与数组
 
@@ -378,6 +379,7 @@ def main() -> int:
 
 ## 工具开发
 
+- `std.numbers` 的 [`parse_int_radix(&s, base, value)`](tests/test_radix.cf) 支持 2 到 36 进制，正负号可选，ASCII 字母不分大小写，越界或非法时保留原值。不自动剥离前缀，十六进制 `0B1` 表示 177，`0xB1` 解析失败。
 - `std.numbers` 的 `parse_int(&s, &mut value)` 接受可选正负号和至少一位十进制数字。空白、非法字节和超出有符号 64 位范围均返回 False，保持 value 原值。读取 value 要另起一条语句。`format_int(n)` 和 `format_hex(n)` 分别输出十进制和小写十六进制，负数保留负号。
 - `std.path` 的 `path_join(base, child)` 遇到绝对子路径时采用子路径。`basename` 和 `dirname` 忽略尾部斜杠，无父目录时 dirname 返回点号。`extension` 返回最后一段扩展名，不带点，单个前导点不算扩展名。用 `is_absolute` 判断是否以斜杠开头。`path_normalize` 合并斜杠并折叠 `.` 和 `..`，绝对路径止于根，相对路径保留无法消解的前导 `..`。空结果返回 `.` 或 `/`。这些操作都只分析字节，不解析符号链接。
 - `relative_path(base, target)` 把 base 当目录，如 `relative_path("/a/b", "/a/c")` 得到 `../c`。两者根类型不同或 base 有更多无法消解的前导 `..` 时，返回规范化的 target，此时不能保证拼回 base 得到原目标。见[路径测试](tests/test_path.cf)。

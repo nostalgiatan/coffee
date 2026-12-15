@@ -17,6 +17,7 @@ def reference_digest(data: &Txt) -> Txt:
 
 def digest_sizes() -> int:
     let path = txt_of("cached bytes")
+    let chunk = new_buf(u8, 4093)
     let data = new_txt()
     for i in 0..65537:
         data.put_byte((i * 37 + i // 256) & 255)
@@ -29,8 +30,17 @@ def digest_sizes() -> int:
             if not write_complete(&path, &data):
                 return 1
             let expected = reference_digest(&data)
-            if not cache_digest(&data).same(&expected) or not file_digest(&path).same(&expected):
+            if not cache_digest(&data).same(&expected) or not file_digest(&path).same(&expected) or not digest_stream(&txt_str(&path), &mut chunk).same(&expected):
                 say(f"wrong digest at {data.n} bytes\n")
+                return 1
+            let key = copy_txt(&expected)
+            key.put_all(&expected)
+            let slot = copy_txt(&data)
+            let row = seal_native_slot(&mut slot, &key, &expected)
+            let ref = copy_txt(&data)
+            ref.put_all(&key)
+            seal_record(&mut ref)
+            if not slot.same(&ref) or row.n != 96 or not slice(&row, 0, 32).same(&expected) or not slice(&row, 32, 64).same(&reference_digest(&ref)) or not slice(&row, 64, 96).same(&expected):
                 return 1
     remove_file(&path)
     # Neither an open failure nor a read failure may hash as an empty file.

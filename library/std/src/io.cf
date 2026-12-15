@@ -14,6 +14,7 @@ enum IoCode:
     Write
     Close
     LineTooLong
+    TooLarge
 
 # Write the borrowed bytes verbatim, then one LF. The caller keeps the fd.
 # On error a prefix may already have been written.
@@ -33,6 +34,47 @@ def read_all_fd(fd: int) -> str raises Error:
             raise Error(int(IoCode.Read), f"read failed on fd {fd}")
         if n == 0:
             break
+        size += n
+    let data = str_alloc(size)
+    for i in 0..size:
+        str_put(data, i, int(bytes[i]))
+    return data
+
+# Read through EOF, accepting at most limit bytes. The caller keeps the fd.
+# TooLarge consumes exactly one excess byte. A negative limit consumes none.
+def read_all_fd_limited(fd: int, limit: int) -> str raises Error:
+    if limit < 0:
+        raise Error(int(IoCode.Read), "negative read limit")
+    let block = 8192
+    let capacity = block
+    if limit < block:
+        capacity = limit
+        block = limit + 1
+    let chunk = new_buf(u8, block)
+    let bytes = new_buf(u8, capacity)
+    let size = 0
+    while True:
+        # sys_read_into fills the suffix. Only add a probe byte when the
+        # remaining budget is smaller than a block, even for INT_MAX.
+        let remaining = limit - size
+        let start = 0
+        if remaining < block:
+            start = block - remaining - 1
+        let n = sys_read_into(fd, &mut chunk, start)
+        if n < 0:
+            raise Error(int(IoCode.Read), f"read failed on fd {fd}")
+        if n == 0:
+            break
+        if n > remaining:
+            raise Error(int(IoCode.TooLarge), f"read on fd {fd} exceeds {limit} bytes")
+        if size + n > len(bytes):
+            # One block fits after doubling. Clamp before multiplying.
+            let next = limit
+            if len(bytes) <= limit - len(bytes):
+                next = len(bytes) * 2
+            bytes = buf_resize(bytes, next)
+        for i in 0..n:
+            bytes[size + i] = chunk[start + i]
         size += n
     let data = str_alloc(size)
     for i in 0..size:
