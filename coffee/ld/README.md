@@ -9,8 +9,13 @@ executables when `coffee2` needs a dynamic link and `--no-cc` is set or `cc` is 
 ## Development layouts
 
 The [driver option `--dev-link`](../../docs/architecture/compilation-sessions.md#development-linking)
-enables 128-byte size classes for static x86-64 ELF functions, same-layout
-PE text replay and per-unit Mach-O text reservations. [ELF rows](src/relink.cf)
+reserves 128-byte slots and a 64 KiB shared overflow area for static x86-64
+ELF. [Function edits](src/dev_edit.cf) can redirect the stable entry and
+rebind direct relative calls. [PE and Mach-O](src/placement.cf) keep
+logical input order independent of physical text order. An overflowing
+interior slot moves to the end. PE reuses a unit's code only after matching
+its object, placement, old image and resolved targets. Mach-O still emits
+fixups and page signatures. [ELF rows](src/relink.cf)
 and [host receipts](../driver/src/host_layout.cf) belong to a local cache.
 A failed proof discards the private edit and invokes the full linker.
 The standalone `cfld` command keeps its compact layout.

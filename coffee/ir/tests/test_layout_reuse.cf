@@ -1,0 +1,72 @@
+from drive import *
+
+# Repeated nesting grows only on the first pass. Empty frames also nest.
+def frames() -> int:
+    let lw = new_lower()
+    let cap = 0
+    for round in 0..50:
+        lw.lay_n = 0
+        for i in 0..6:
+            lw.layout_field(i, i * 8)
+        let outer = lw.pin_layout()
+        let empty = lw.pin_layout()
+        for i in 0..20:
+            lw.layout_field(i + 100, 8 + i * 8)
+        let inner = lw.pin_layout()
+        for i in 0..80:
+            lw.layout_field(i + 200, i)
+        lw.restore_layout(inner)
+        if lw.lay_n != 20 or lw.lay_base != 6 or lw.lay_ty[inner + 19] != 119 or lw.lay_off[inner + 19] != 160:
+            return 1
+        lw.restore_layout(empty)
+        if lw.lay_n != 0 or lw.lay_base != 6:
+            return 2
+        lw.restore_layout(outer)
+        if lw.lay_n != 6 or lw.lay_base != 0 or lw.lay_ty[5] != 5 or lw.lay_off[5] != 40:
+            return 3
+        if round == 0:
+            cap = len(lw.lay_ty)
+        if cap < 106 or len(lw.lay_ty) != cap or len(lw.lay_off) != cap:
+            return 4
+    return 0
+
+# Many unrelated symbols must not reserve eight ancestors each.
+def chains() -> int:
+    let g = new_syms()
+    let lw = new_lower()
+    for i in 0..1000:
+        g.add_text("irrelevant", int(Sk.Field), 0, 0)
+    let first = g.n
+    for i in 0..24:
+        g.add_text("Item", int(Sk.Class), 0, 0)
+    for i in first..g.n:
+        if lw.class_chain(&mut g, i) != 1:
+            return 1
+    let cap = len(lw.ch_at)
+    if lw.ch_n != 48 or cap >= g.n:
+        return 2
+    for i in first..g.n:
+        if lw.class_chain(&mut g, i) != 1 or lw.ch_at[lw.ch_from[i]] != i or lw.ch_n != 48:
+            return 3
+    let last = g.n - 1
+    g.truncate(last)
+    g.add_text("Other", int(Sk.Class), 0, 0)
+    if lw.class_chain(&mut g, last) != 1 or lw.ch_n != 2 or len(lw.ch_at) != cap:
+        return 4
+    return 0
+
+def main() -> int:
+    let a = frames()
+    let b = chains()
+    if a + b != 0:
+        say(f"FAIL: frames={a} chains={b}\n")
+    let m = a + b
+    # Nested test, fallthrough and binding across a resize, with siblings.
+    m = m + expect_exit("enum Tree:\n    Leaf(int)\n    Pair(Tree, int, Tree)\n\ndef main() -> int:\n    let t = Tree.Pair(Tree.Pair(Tree.Pair(Tree.Leaf(1), 2, Tree.Leaf(3)), 4, Tree.Leaf(5)), 6, Tree.Leaf(7))\n    match t:\n        Tree.Pair(Tree.Pair(Tree.Pair(Tree.Leaf(0), _, _), _, _), _, _) ->\n            return 42\n        Tree.Pair(Tree.Pair(Tree.Pair(Tree.Leaf(a), b, Tree.Leaf(c)), d, Tree.Leaf(e)), f, Tree.Leaf(g)) ->\n            return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7\n        _ ->\n            return 43\n", 140)
+    # An unsuccessful loop probe must leave the class layout intact.
+    m = m + expect_exit("enum Msg:\n    Text(str)\n    Count(int)\n\nclass Box:\n    name: str\n    msg: Msg\n    label: str\n\ndef main() -> int:\n    let b = Box(name=\"abc\", msg=Msg.Text(\"test\"), label=\"ok\")\n    let c = clone b\n    return len(&c.label) + len(&b.name)\n", 5)
+    # Successful loop probe and a nonzero payload index.
+    m = m + expect_exit("enum Link:\n    End\n    Next(str, Node)\n\nclass Node:\n    name: str\n    link: Link\n\ndef main() -> int:\n    let n = Node(name=\"a\", link=Link.End)\n    for i in 0..64:\n        n = Node(name=\"b\", link=Link.Next(\"x\", n))\n    return len(&n.name)\n", 1)
+    # Widen a derived error while the constructor has a live layout.
+    m = m + expect_exit("class Detailed of Error:\n    detail: str\nenum Pair:\n    Both(str, int)\ndef load() -> int raises Detailed:\n    raise Detailed(code=38, note=\"disk\", e=0, detail=\"more\")\ndef handle(err: Error) -> int:\n    return err.code + len(err.note)\n@catch(handle)\ndef run() -> int:\n    let p = Pair.Both(\"pending\", load())\n    return 0\ndef main() -> int:\n    return run()\n", 42)
+    return m

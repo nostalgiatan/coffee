@@ -2,6 +2,7 @@
 # private .rdata symbol (index zero) per object. No archive extraction.
 from pe import *
 from pe_replay import *
+from placement import *
 from names import Names, new_names
 from files import read_file
 
@@ -85,12 +86,15 @@ def pe_reference(obj: &Txt, id: int, length: int, g: &mut PeGlobals) -> int:
     return g.names.add_bytes(&name)
 
 # Queue global functions only once, even for cycles between inputs.
-def pe_trace(objects: &buf<Txt>, units: &mut buf<PeSections>, g: &mut PeGlobals, root: int, libraries: int, imp: &mut PeImports, code: &mut Txt) -> bool:
+def pe_trace(objects: &buf<Txt>, units: &mut buf<PeSections>, g: &mut PeGlobals, root: int, libraries: int, imp: &mut PeImports, code: &mut Txt, slots: bool) -> bool:
     let queue = new_col()
     queue.push(root)
     units[g.owner.b[root]].live[g.section.b[root]] = 1
     let head = 0
     let text = 0
+    let quantum = 16
+    if slots:
+        quantum = 64
     while head < queue.n:
         let fn = queue.b[head]
         head += 1
@@ -99,7 +103,7 @@ def pe_trace(objects: &buf<Txt>, units: &mut buf<PeSections>, g: &mut PeGlobals,
         let s = g.section.b[fn]
         # Each reachable function is dequeued once. Its padded size is
         # independent of traversal order, even for cycles between units.
-        text += align_to(units[i].size[s], 16)
+        text += align_to(units[i].size[s], quantum)
         for j in 0..units[i].count[s]:
             let p = units[i].rel[s] + j * 10
             let id = rd32(&objects[i], p + 4)
@@ -154,6 +158,11 @@ def pe_link_replay(take objects: buf<Txt>, libraries: int, machine: int) -> PeRe
     return PeReplay(objects=objects, spans=spans, image=image)
 
 def pe_link_layout(objects: &buf<Txt>, libraries: int, machine: int, spans: &mut buf<Col>) -> Txt:
+    let dev = pe_dev(0)
+    return pe_link_dev(objects, libraries, machine, spans, &mut dev)
+
+def pe_link_dev(objects: &buf<Txt>, libraries: int, machine: int, spans: &mut buf<Col>, dev: &mut PeDev) -> Txt:
+    let slots = len(dev.bindings) == len(objects)
     if len(objects) == 0 or libraries < 0 or (machine != 0x8664 and machine != 0xaa64):
         return pe_error("invalid native PE inputs")
     let units = new_buf(PeSections, len(objects))
@@ -174,10 +183,13 @@ def pe_link_layout(objects: &buf<Txt>, libraries: int, machine: int, spans: &mut
         fixup = pe_arm64_entry(&mut code, &mut imp)
     else:
         fixup = pe_amd64_entry(&mut code, &mut imp)
-    if not pe_trace(objects, &mut units, &mut g, root, libraries, &mut imp, &mut code):
+    if not pe_trace(objects, &mut units, &mut g, root, libraries, &mut imp, &mut code, slots):
         return new_txt()
+    if slots and not pe_dev_place(&mut units, &mut code, dev):
+        return pe_error("invalid development text layout")
     let pools = PePools(ro=0, data=0)
     for i in 0..len(objects):
+        units[i].dev_slots = slots
         if g.live[i] == 0:
             continue
         if not pe_place(&objects[i], &mut units[i], arm64, &mut code, &mut pools):
@@ -200,6 +212,12 @@ def pe_link_layout(objects: &buf<Txt>, libraries: int, machine: int, spans: &mut
                     target += data_at
             units[i].used[id] = target
         units[i].bound = True
+        if slots:
+            pe_restore(&objects[i], &mut units[i], &mut code, dev, i)
+    if slots:
+        for i in 0..len(objects):
+            if not units[i].bound:
+                dev.bindings[i] = new_txt()
     let entry = units[g.owner.b[root]].rva[g.section.b[root]]
     del g
     let image = pe_complete(&objects[0], objects, 1, &mut units, entry, fixup, &mut imp, &mut code, &pools)
@@ -208,6 +226,8 @@ def pe_link_layout(objects: &buf<Txt>, libraries: int, machine: int, spans: &mut
         for i in 0..len(objects):
             if units[i].bound:
                 spans[i] = pe_record_unit(&objects[i], &units[i], file, arm64)
+            else:
+                spans[i] = new_col()
     return image
 
 # Accept the driver's newline-terminated --link-objects path list.
@@ -236,3 +256,34 @@ def link_pe_files(paths: &Txt, libraries: int, machine: int) -> Txt:
         index += 1
         path.clear()
     return pe_link_objects(&objects, libraries, machine)
+
+# Allocate functions in physical order after the import prefix. Preserve
+# logical order for all symbol, data and relocation table construction.
+def pe_dev_place(units: &mut buf<PeSections>, code: &mut Txt, dev: &mut PeDev) -> bool:
+    let sizes = new_col()
+    for i in 0..len(units):
+        for s in 1..units[i].rs:
+            if units[i].live[s] != 0:
+                sizes.push(align_to(units[i].size[s], 64))
+    if sizes.n == 0:
+        return False
+    let widths = buf_resize(sizes.b, sizes.n)
+    if len(dev.placement) != 2 * sizes.n + 1:
+        dev.placement = new_buf(int, 0)
+    let map = plan_text_slots(&widths, &dev.placement, 0)
+    if len(map) == 0:
+        let empty = new_buf(int, 0)
+        map = plan_text_slots(&widths, &empty, 0)
+    let offsets = text_positions(&map, &widths, True)
+    let base = align_to(code.n, 16)
+    if len(offsets) == 0 or not ld_span(base, map[2 * sizes.n], 0xffffffff - 4096):
+        return False
+    put_zeros(code, base - code.n + map[2 * sizes.n])
+    let k = 0
+    for i in 0..len(units):
+        for s in 1..units[i].rs:
+            if units[i].live[s] != 0:
+                units[i].rva[s] = 4096 + base + offsets[k]
+                k += 1
+    dev.placement = map
+    return True

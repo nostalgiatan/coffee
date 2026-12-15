@@ -1,0 +1,226 @@
+# Dev-only code movement for isolated x86-64 function objects. A sealed
+# directory follows the normal rows. The rows always describe the original
+# entrances. A directory entry records the current out-of-line allocation.
+from exe import *
+
+# Accept exactly one strong definition, no variable storage and no literal
+# pool beyond the compiler prefix. Other units use ordinary row replay.
+def dev_definition(l: &Linker, i: int, base: int) -> int:
+    if rd16(&l.blob, base + 60) != 12:
+        return -1
+    let sc = l.in_sec0.b[i]
+    let sh = base + rd64(&l.blob, base + 40)
+    if rd64(&l.blob, sh + 2 * 64 + 32) > 256 or rd64(&l.blob, sh + 8 * 64 + 32) != 0:
+        return -1
+    if l.sc_off.b[sc + 9] != base + 64 or l.sc_align.b[sc + 9] != 1:
+        return -1
+    let y = l.in_sym0.b[i]
+    let end = y + l.sc_size.b[sc + 5] // 24
+    if end > l.y_sec.n or end < y + 3 or l.y_sec.b[y + 1] != sc + 2 or l.y_type.b[y + 1] != 3:
+        return -1
+    let id = -1
+    for k in y + 2..end:
+        if l.y_bind.b[k] != 1 or l.y_nm.b[k] < 0:
+            return -1
+        if l.y_sec.b[k] == no_sec():
+            continue
+        if id >= 0 or l.y_sec.b[k] != sc + 9 or l.y_val.b[k] != 0 or l.y_type.b[k] != 2 or l.y_size.b[k] != l.sc_size.b[sc + 9]:
+            return -1
+        id = l.y_nm.b[k]
+    return id
+
+def record_edit_layout(l: &Linker, ends: &Col, plan: &mut Txt) -> bool:
+    let start = plan.n
+    if not record_layout(l, ends, plan):
+        return False
+    if l.slot_sections == 0:
+        return True
+    # A footer lets the original, ordered ELF rows stay at fixed offsets.
+    let base = 0
+    let footer = plan.n
+    for i in 0..ends.n:
+        let id = dev_definition(l, i, base)
+        base = ends.b[i]
+        let pos = l.in_sec0.b[i] + 9
+        if id < 0 or l.sc_rva.b[pos] == 0:
+            put32(plan, 0)
+        else:
+            let name = l.name_of(id)
+            put32(plan, name.n)
+            plan.put_all(&name)
+            put32(plan, 0)
+            put32(plan, 0)
+    put32(plan, footer - start)
+    put32(plan, 0x32564544) # DEV2
+    return True
+
+class EditLayout:
+    end: int
+    pool: int
+    rows: buf<int>
+    names: Linker
+    occupied: buf<u8>
+
+def new_edit_layout() -> EditLayout:
+    return EditLayout(end=0, pool=0, rows=new_buf(int, 0), names=new_linker(), occupied=new_buf(u8, 0))
+
+def dev_i32(image: &ReplayImage, at: int) -> int:
+    let word = 0
+    for j in 0..4:
+        word = word | (int(image.b[at + j]) << (8 * j))
+    if word >= 2147483648:
+        return word - 4294967296
+    return word
+
+# Verify the entire allocation map before allowing any changed object to
+# reuse a hole. Replaying into the private image cannot affect other rows.
+def begin_edits(layout: &mut EditLayout, plan: &mut Txt, start: int, count: int, image: &mut ReplayImage, cursor: &mut ReplayCursor) -> bool:
+    if not begin_replay(plan, start, count, image, cursor):
+        return False
+    layout.end = plan.n
+    if not dev_link_slots or ld_arch != 0:
+        return True
+    if rd32(plan, plan.n - 4) != 0x32564544:
+        return False
+    layout.end = start + rd32(plan, plan.n - 8)
+    layout.pool = cursor.last - dev_spill_size()
+    if layout.pool < cursor.prev or not ld_span(layout.end, count * 4, plan.n - 8):
+        return False
+    layout.rows = new_buf(int, count)
+    layout.occupied = new_buf(u8, dev_spill_size() // 128)
+    let at = layout.end
+    let walk = ReplayCursor(at=start, prev=cursor.prev, last=cursor.last)
+    let empty = new_txt()
+    let span = ReplaySpan(lo=0, hi=0)
+    for i in 0..count:
+        let row = walk.at
+        if not replay_row(plan, &mut walk, False, &mut empty, image, &mut span) or walk.at > layout.end or walk.prev > layout.pool:
+            return False
+        if not ld_span(at, 4, plan.n - 8):
+            return False
+        let n = rd32(plan, at)
+        at += 4
+        if n == 0:
+            continue
+        if not ld_span(at, n + 8, plan.n - 8) or rd32(plan, row + 8) != 1:
+            return False
+        let name = new_txt()
+        for j in at..at + n:
+            if plan.b[j] == 0:
+                return False
+            name.put_byte(plan.b[j])
+        at += n
+        let entry = rd32(plan, row + 28)
+        let id = layout.names.intern(&name)
+        if entry == 0 or layout.names.g_def.b[id] >= 0:
+            return False
+        layout.names.g_def.b[id] = entry
+        layout.rows[i] = at
+        let off = rd32(plan, at)
+        let size = rd32(plan, at + 4)
+        at += 8
+        if size == 0:
+            if off != 0:
+                return False
+            continue
+        if not ld_span(off, size, len(layout.occupied)) or image.b[entry] != 233 or entry + 5 + dev_i32(image, entry + 1) != layout.pool + 128 * off:
+            return False
+        for j in off..off + size:
+            if layout.occupied[j] != 0:
+                return False
+            layout.occupied[j] = 1
+    return walk.at == layout.end and at == plan.n - 8
+
+def dev_place(layout: &mut EditLayout, plan: &mut Txt, at: int, size: int, image: &mut ReplayImage, span: &mut ReplaySpan) -> int:
+    let old = rd32(plan, at)
+    let blocks = rd32(plan, at + 4)
+    if blocks > 0:
+        for i in old..old + blocks:
+            layout.occupied[i] = 0
+        let lo = layout.pool + 128 * old
+        let hi = lo + 128 * blocks
+        for i in lo..hi:
+            image.b[i] = 0
+        cover_replay(span, lo, hi)
+    wr32(plan, at, 0)
+    wr32(plan, at + 4, 0)
+    if size == 0:
+        return 0
+    let run = 0
+    for i in 0..len(layout.occupied):
+        if layout.occupied[i] != 0:
+            run = 0
+            continue
+        run += 1
+        if run == size:
+            let off = i + 1 - size
+            for j in off..i + 1:
+                layout.occupied[j] = 1
+            wr32(plan, at, off)
+            wr32(plan, at + 4, size)
+            return layout.pool + off * 128
+    return -1
+
+# The enclosing record and prior ELF digest certify each original entry.
+# Rebind only direct rel32 references to verified, still-live entrances.
+# Unknown targets, literals, a different export or exhausted space ask for
+# a new layout. No permissive interpretation of a rejected object.
+def edit_function(layout: &mut EditLayout, plan: &mut Txt, index: int, row: int, obj: &Txt, image: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
+    if obj.n < 64 or obj.n > len(obj.b) or rd16(obj, 60) != 12:
+        return False
+    let l = new_linker()
+    l.quiet = True
+    l.blob = copy_txt(obj)
+    l.add_object(0, &txt_of("edit"))
+    if l.errs != 0 or l.pools.n != 1 or not relink_sections(&l, 0, 0, obj.n, l.sc_off.b[2], 12):
+        return False
+    let sym = dev_definition(&l, 0, 0)
+    if sym < 0:
+        return False
+    let entry = rd32(plan, row + 28)
+    let id = layout.names.find(&l.name_of(sym))
+    if id < 0 or layout.names.g_def.b[id] != entry:
+        return False
+    let cap = dev_slot_size(rd32(plan, row + 12))
+    let size = l.sc_size.b[9]
+    if size <= 0:
+        return False
+    let need = 0
+    if size > cap:
+        need = dev_slot_size(size) // 128
+    let dest = dev_place(layout, plan, layout.rows[index], need, image, span)
+    if dest < 0:
+        return False
+    for j in entry..entry + cap:
+        image.b[j] = 0
+    cover_replay(span, entry, entry + cap)
+    if dest == 0:
+        dest = entry
+    else:
+        let delta = dest - entry - 5
+        if delta > 2147483647:
+            return False
+        image.b[entry] = 233
+        for j in 0..4:
+            image.b[entry + 1 + j] = u8(delta >> (8 * j))
+    let end = 0
+    for r in 0..l.r_sec.n:
+        let kind = l.r_type.b[r]
+        if l.r_sec.b[r] != 9 or (kind != 2 and kind != 4) or l.r_add.b[r] != -4:
+            return False
+        let y = l.r_sym.b[r]
+        if l.y_nm.b[y] < 0:
+            return False
+        let target = layout.names.find(&l.name_of(l.y_nm.b[y]))
+        let offset = l.r_off.b[r]
+        end = ld_field_end(end, offset, 4, size)
+        if target < 0 or end < 0:
+            return False
+        let v = layout.names.g_def.b[target] - dest - end
+        if v < -2147483648 or v > 2147483647:
+            return False
+        wr32(&mut l.blob, 64 + offset, v)
+    for j in 0..size:
+        image.b[dest + j] = u8(l.blob.b[64 + j])
+    cover_replay(span, dest, dest + size)
+    return True

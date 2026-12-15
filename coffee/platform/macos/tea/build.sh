@@ -24,4 +24,4 @@ inc=(-I "$stage" -I "$src" -I "$root/driver/src" -I "$root/ir/src" -I "$root/lex
 for cpu in x86_64 aarch64; do
     "${COFFEE2:-coffee2}" "$stage/main.cf" "${inc[@]}" --target="$cpu-macos" -j 1 --verify --emit-obj -o "$stage/tea-$cpu.o"
 done
-cp "$stage"/tea-*.o "$root/tea/tests/check-host-cflib.sh" "$p"/{tea_host.c,link.sh,smoke.sh,test_workdir.cf} "$out/"
+cp "$stage"/tea-*.o "$root/tea/tests/"{check-host-cflib,check-json}.sh "$p"/{tea_host.c,link.sh,smoke.sh,test_workdir.cf} "$out/"

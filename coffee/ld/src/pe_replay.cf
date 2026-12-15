@@ -81,3 +81,45 @@ def pe_replay_unit(state: &mut PeReplay, index: int, fresh: &Txt) -> bool:
                 state.objects[index].b[j] = fresh.b[j]
         k += 3
     return True
+
+# The driver only supplies prior bindings for digest-identical objects
+# from a sealed layout and matching installed image. No cached addresses
+# are used as offsets. Placement and reachability are always derived anew.
+class PeDev:
+    image: Txt
+    bindings: buf<Txt>
+    placement: buf<int>
+    hits: int
+
+def pe_dev(count: int) -> PeDev:
+    let bindings = new_buf(Txt, count)
+    for i in 0..count:
+        bindings[i] = new_txt()
+    return PeDev(image=new_txt(), bindings=bindings, placement=new_buf(int, 0), hits=0)
+
+def pe_restore(obj: &Txt, sec: &mut PeSections, code: &mut Txt, dev: &mut PeDev, index: int) -> void:
+    let key = new_txt()
+    for s in 1..sec.rs:
+        put64(&mut key, sec.rva[s])
+        if sec.live[s] == 0:
+            continue
+        for j in 0..sec.count[s]:
+            let id = rd32(obj, sec.rel[s] + 10 * j + 4)
+            if id == 0:
+                put64(&mut key, align_to(4096 + code.n, 4096) + sec.rva[sec.rs])
+            else:
+                put64(&mut key, sec.used[id])
+    let match_old = key.n > 0 and key.same(&dev.bindings[index])
+    dev.bindings[index] = key
+    if not match_old or dev.image.n < 1024 or dev.image.n > len(dev.image.b) or rd32(&dev.image, 412) != 1024:
+        return
+    for s in 1..sec.rs:
+        if sec.live[s] != 0 and not ld_span(sec.rva[s] - 4096, sec.size[s], dev.image.n - 1024):
+            return
+    for s in 1..sec.rs:
+        if sec.live[s] != 0:
+            let start = sec.rva[s] - 4096
+            for j in start..start + sec.size[s]:
+                code.b[j] = dev.image.b[1024 + j]
+    sec.installed = True
+    dev.hits += 1

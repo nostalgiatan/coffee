@@ -2,6 +2,7 @@
 # flatten, semantic analysis or the linker. Never replay a command or use
 # paths from this record for writes.
 from static_link import *
+from dev_edit import *
 from host_io import tool_open
 when target.os == "linux":
     from host_io import tool_mkdir_component, tool_process_id, tool_replace_path
@@ -62,30 +63,60 @@ def read_output_block(fd: int, bytes: &mut buf<u8>, pos: int) -> int:
         n += got
     return n
 
+# Serial session validation borrows scratch only until EOF or failure.
+# These buffers never hold trusted lengths, hashes or snapshots.
+class SessionScratch:
+    bytes: buf<u8>
+
+    def reserve(mut self, size: int) -> void:
+        if len(self.bytes) == 0:
+            self.bytes = new_buf(u8, size)
+
+    def output_digest(mut self, path: &Txt) -> Txt:
+        self.reserve(2 * output_block_size())
+        return digest_output_stream(path, &mut self.bytes)
+
+    def probes(mut self, data: &Txt, start: int, chunk: &mut buf<u8>) -> bool:
+        self.reserve(len(*chunk))
+        return probe_pair(data, start, chunk, &mut self.bytes)
+
+    def manifest(mut self, fl: &mut Flat, cli: &Cli) -> bool:
+        self.reserve(65536)
+        return check_manifest(fl, cli, &mut self.bytes)
+
+let session_output = SessionScratch(bytes=new_buf(u8, 0))
+let session_other = SessionScratch(bytes=new_buf(u8, 0))
+let session_probe = SessionScratch(bytes=new_buf(u8, 0))
+
 def output_file_digest(path: &Txt) -> Txt:
+    if session_active:
+        return session_output.output_digest(path)
+    let bytes = new_buf(u8, 2 * output_block_size())
+    return digest_output_stream(path, &mut bytes)
+
+def digest_output_stream(path: &Txt, bytes: &mut buf<u8>) -> Txt:
     let fd = tool_open(txt_str(path), 0, 0 as object)
     if fd < 0:
         return new_txt()
-    let bytes = new_buf(u8, 2 * output_block_size())
     let blocks = new_txt()
     while True:
-        let first = read_output_block(fd, &mut bytes, 0)
+        let first = read_output_block(fd, bytes, 0)
         let second = 0
         if first == output_block_size():
-            second = read_output_block(fd, &mut bytes, first)
+            second = read_output_block(fd, bytes, first)
         if session_active and first > 0:
-            blocks.put_all(&packed_digest(&bytes, 0, first, 256 + blocks.n // 32))
+            blocks.put_all(&packed_digest(bytes, 0, first, 256 + blocks.n // 32))
             if second > 0:
-                blocks.put_all(&packed_digest(&bytes, first, first + second, 256 + blocks.n // 32))
+                blocks.put_all(&packed_digest(bytes, first, first + second, 256 + blocks.n // 32))
         elif second > 0:
             let x = new_hash()
             let y = new_hash()
-            hash_pair(&mut x, &mut y, &bytes, &bytes, 0, first, second)
-            x.add_packed(&bytes, second, first)
+            hash_pair(&mut x, &mut y, bytes, bytes, 0, first, second)
+            x.add_packed(bytes, second, first)
             blocks.put_all(&x.prefix_digest())
             blocks.put_all(&y.prefix_digest())
         elif first > 0:
-            blocks.put_all(&output_block(&bytes, 0, first))
+            blocks.put_all(&output_block(bytes, 0, first))
         if second < output_block_size():
             if close(fd) != 0 or first < 0 or second < 0:
                 return new_txt()
@@ -181,7 +212,12 @@ def new_probe_stream() -> ProbeStream:
 def valid_probes(data: &Txt, start: int, chunk: &mut buf<u8>) -> bool:
     if len(*chunk) == 0 or start < 0 or start >= data.n:
         return False
+    if session_active and len(*chunk) == 65536:
+        return session_other.probes(data, start, chunk)
     let other = new_buf(u8, len(*chunk))
+    return probe_pair(data, start, chunk, &mut other)
+
+def probe_pair(data: &Txt, start: int, chunk: &mut buf<u8>, other: &mut buf<u8>) -> bool:
     let x = new_probe_stream()
     let y = new_probe_stream()
     let at = start
@@ -190,14 +226,14 @@ def valid_probes(data: &Txt, start: int, chunk: &mut buf<u8>) -> bool:
         if at < 0:
             y.finish()
             return False
-        at = y.refill(data, at, &mut other)
+        at = y.refill(data, at, other)
         if at < 0:
             x.finish()
             return False
         if x.fd < 0 and y.fd < 0:
             return x.expected >= 0
         if x.fd < 0:
-            y.hash.add_packed(&other, y.pos, y.end)
+            y.hash.add_packed(other, y.pos, y.end)
             y.pos = y.end
         elif y.fd < 0:
             x.hash.add_packed(chunk, x.pos, x.end)
@@ -206,7 +242,7 @@ def valid_probes(data: &Txt, start: int, chunk: &mut buf<u8>) -> bool:
             let n = x.end - x.pos
             if n > y.end - y.pos:
                 n = y.end - y.pos
-            x.consume_pair(&mut y, chunk, &other, n)
+            x.consume_pair(&mut y, chunk, other, n)
 
 # Do not require a shell or mkdir executable in an otherwise native build.
 # The directory belongs to the compiler host, including during a cross build.
@@ -233,10 +269,15 @@ def incremental_hit(fl: &mut Flat, cli: &Cli) -> bool:
         return False
     # Reuse the compiler read buffer for the first probe stream.
     # Each digest still starts fresh and reads through EOF.
+    if session_active:
+        return session_probe.manifest(fl, cli)
     let chunk = new_buf(u8, 65536)
+    return check_manifest(fl, cli, &mut chunk)
+
+def check_manifest(fl: &mut Flat, cli: &Cli, chunk: &mut buf<u8>) -> bool:
     let compiler = copy_txt(&session_compiler)
     if compiler.n == 0:
-        compiler = digest_stream(&driver_image(), &mut chunk)
+        compiler = digest_stream(&driver_image(), chunk)
         if session_active and compiler.n == 32:
             session_compiler = copy_txt(&compiler)
     let args = cmdline()
@@ -262,7 +303,7 @@ def incremental_hit(fl: &mut Flat, cli: &Cli) -> bool:
         return False
     let out = cli.out_path()
     let reused = get_offset(&data, 64)
-    if reused < 1 or access(txt_str(&out), 1) != 0 or not valid_probes(&data, 68, &mut chunk):
+    if reused < 1 or access(txt_str(&out), 1) != 0 or not valid_probes(&data, 68, chunk):
         return False
     if not output_file_digest(&out).same(&slice(&data, 32, 64)):
         return False
@@ -317,7 +358,7 @@ def publish_link_record(path: &Txt, data: &mut Txt, output_digest: &Txt) -> void
 # A nonempty layout has just been constructed or checked against every
 # input. Publish the digests of the bytes that actually went into the
 # result. A subsequent manifest hit always re-reads every file.
-def publish_manifest(fl: &Flat, output_digest: &Txt, plain: &Txt, reused: int, layout: &Txt, unit_probes: &Txt) -> void:
+def publish_manifest(fl: &Flat, output_digest: &Txt, plain: &Txt, reused: int, layout: &Txt, unit_probes: &Txt, receipts: &buf<Txt>) -> void:
     # Reserve the three path records per object plus probes and fixed fields.
     let capacity = fl.modules.probes.n + unit_probes.n + 3 * plain.n + 104 * (reused + 1) + fl.modules.dir.n + 140
     let data = Txt(b=new_buf(int, capacity), n=0)
@@ -330,6 +371,7 @@ def publish_manifest(fl: &Flat, output_digest: &Txt, plain: &Txt, reused: int, l
     if not record_artifact(&mut data, &state, &file_digest(&state)):
         return
     let start = 0
+    let unit = -1
     let at = 64
     for i in 0..plain.n:
         if plain.b[i] == 10:
@@ -342,6 +384,18 @@ def publish_manifest(fl: &Flat, output_digest: &Txt, plain: &Txt, reused: int, l
                 return
             path.n -= 2
             path.put(".key")
+            unit += 1
+            if unit < len(receipts) and receipts[unit].n == 65:
+                # Certify only the sidecar bytes actually used, even if
+                # the files have since changed. Every hit rereads both.
+                if not record_artifact(&mut data, &path, &cache_digest(&receipts[unit])):
+                    return
+                path.n -= 4
+                path.put(".rt")
+                if not record_artifact(&mut data, &path, &cache_digest(&slice(&receipts[unit], 64, 65))):
+                    return
+                start = i + 1
+                continue
             if not record_sidecar(&mut data, &path, 65):
                 return
             path.n -= 4
@@ -492,7 +546,8 @@ class SourceEdit:
 # patched. The full linker can still read all current inputs on a miss.
 def replay_source_rows(plan: &mut Txt, count: int, edits: &buf<SourceEdit>, changed: int, image: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
     let cursor = ReplayCursor(at=0, prev=0, last=0)
-    if not begin_replay(plan, 64 + count * 32, count, image, &mut cursor):
+    let layout = new_edit_layout()
+    if not begin_edits(&mut layout, plan, 64 + count * 32, count, image, &mut cursor):
         return False
     let obj = new_txt()
     let k = 0
@@ -502,21 +557,24 @@ def replay_source_rows(plan: &mut Txt, count: int, edits: &buf<SourceEdit>, chan
             obj = read_file(&edits[k].path)
             if obj.n <= 0 or not cache_digest(&obj).same(&edits[k].digest):
                 return False
-        if not replay_row(plan, &mut cursor, swap, &mut obj, image, span):
+        let local = swap and len(layout.rows) != 0 and layout.rows[i] != 0
+        if local and not edit_function(&mut layout, plan, i, cursor.at, &obj, image, span):
+            return False
+        if not replay_row(plan, &mut cursor, swap and not local, &mut obj, image, span):
             return False
         if swap:
             let at = 64 + 32 * i
-            if not cache_digest(&obj).same(&slice(plan, at, at + 32)):
+            if not local and not cache_digest(&obj).same(&slice(plan, at, at + 32)):
                 return False
             for j in 0..32:
                 plan.b[at + j] = edits[k].digest.b[j]
             k += 1
-    return k == changed and cursor.at == plan.n
+    return k == changed and cursor.at == layout.end
 
 # Like link_static, but retain the exact bytes produced by the built-in
 # linker. A successful cc fallback or a partial output must never be
 # certified as a successful built-in link. -1 asks for the host fallback.
-def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, verified: &buf<Txt>, unit_probes: &Txt) -> int:
+def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, verified: &buf<Txt>, unit_probes: &Txt, receipts: &buf<Txt>) -> int:
     # Sealed record: context + ordered path digest, executable digest,
     # one digest per input (before pool GC), then the function positions.
     let path = cache_path(&fl.modules.dir, &txt_of("build"), ".relink")
@@ -565,7 +623,7 @@ def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, 
                 if changed == 0:
                     if t_on:
                         say("incremental: reused static output (identical objects)\n")
-                    publish_manifest(fl, &previous_digest, plain, reused, &plan, unit_probes)
+                    publish_manifest(fl, &previous_digest, plain, reused, &plan, unit_probes, receipts)
                     return 0
                 digest = write_replay(out, &prev, &span, &mut blocks, False, batch)
                 if digest.n != 32:
@@ -602,7 +660,7 @@ def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, 
             if quiet:
                 return -1
             return 1
-        if not eligible or not record_layout(&l, &ends, &mut plan):
+        if not eligible or not record_edit_layout(&l, &ends, &mut plan):
             plan.clear()
         if write_link_result(out, &exe, batch) != 0:
             return 1
@@ -611,7 +669,7 @@ def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, 
         for k in 0..32:
             plan.b[32 + k] = digest.b[k]
         publish_link_record(&path, &mut plan, &digest)
-    publish_manifest(fl, &digest, plain, reused, &plan, unit_probes)
+    publish_manifest(fl, &digest, plain, reused, &plan, unit_probes, receipts)
     return 0
 
 # Only remove CLI words that actually selected the frozen request. Preserve

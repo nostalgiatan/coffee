@@ -68,6 +68,10 @@ try {
         Invoke-TeaCheck 0 @('init', 'demo')
         Invoke-TeaCheck 0 @('lock')
         Invoke-TeaCheck 0 @('test', '--locked', '-j', '1')
+        $json = & $tea test --locked --json -j 1 tests/test_main.cf
+        if ($LASTEXITCODE -or "$json" -cne '{"file":"tests/test_main.cf","status":"success","exit_code":0,"cached":false,"output":""}') {
+            throw "Unexpected Tea JSON report: $json"
+        }
         Invoke-TeaCheck 0 @('pack', '--deps', '--to', 'app.pack')
         Invoke-TeaCheck 0 @('unpack', 'app.pack', '--to', 'restored')
         $outside = New-Item -ItemType Directory -Path 'outside'

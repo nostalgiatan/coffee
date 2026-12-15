@@ -359,21 +359,20 @@ def lscan_order(g: &Gen, nd: int) -> buf<int>:
         return order
     let top = g.ptop + 4
     let first: buf<int> = new_buf(int, top + 1)
-    let link: buf<int> = new_buf(int, nd + 1)
-    # Zero-initialized buckets hold dense IDs plus one; zero ends a chain.
-    let sd = nd - 1
-    while sd >= 0:
-        link[sd] = first[g.ra_lo[sd]]
-        first[g.ra_lo[sd]] = sd + 1
-        sd = sd - 1
+    # Reuse each count as the next output slot for that start position.
+    # Visiting dense IDs in ascending order preserves ties without a link array.
+    for d in 0..nd:
+        let pos = g.ra_lo[d]
+        first[pos] = first[pos] + 1
     let n = 0
     for q in 0..top + 1:
-        let cd = first[q]
-        while cd > 0:
-            cd = cd - 1
-            order[n] = cd
-            n = n + 1
-            cd = link[cd]
+        let count = first[q]
+        first[q] = n
+        n += count
+    for d in 0..nd:
+        let pos = g.ra_lo[d]
+        order[first[pos]] = d
+        first[pos] = first[pos] + 1
     return order
 
 # Linear scan of the general registers, the part both targets share. `order` is `lscan_order`; `regs[0..npool]`

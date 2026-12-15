@@ -78,7 +78,7 @@ def image_bad_syscall() -> int:
 
 # The image of the code in `a` and the objects of `o`.
 def make_image(o: &Obj, a: &Asm) -> Image:
-    let im = Image(b=new_txt(), text_n=a.c.n, ro_at=0, data_at=0, stub_at=0, rx_end=0, ro_end=0, slot_at=0, total=0, names=new_txt(), sym_name=new_buf(int, o.ns + 1), sym_at=new_buf(int, o.ns + 1), nsym=0, imp_name=new_buf(int, o.ns + 1), imp_slot=new_buf(int, o.ns + 1), nimp=0, err=0, lin=new_txt(), lin_at=0, data_lin=0, ss_base=0, ss_top=0, limit=0, exit_at=0, hc_at=0, sys_at=-1)
+    let im = Image(b=Txt(b=new_buf(int, 0), n=0), text_n=a.c.n, ro_at=0, data_at=0, stub_at=0, rx_end=0, ro_end=0, slot_at=0, total=0, names=new_txt(), sym_name=new_buf(int, o.ns + 1), sym_at=new_buf(int, o.ns + 1), nsym=0, imp_name=new_buf(int, o.ns + 1), imp_slot=new_buf(int, o.ns + 1), nimp=0, err=0, lin=new_txt(), lin_at=0, data_lin=0, ss_base=0, ss_top=0, limit=0, exit_at=0, hc_at=0, sys_at=-1)
     im.names.put_all(&o.names)
     # the layout, every part on pages of its own so that the loader can give each its rights: the code,
     # the stubs of the external functions and `cf_syscall` (read, execute); the rodata (read); the
@@ -116,6 +116,7 @@ def make_image(o: &Obj, a: &Asm) -> Image:
     im.data_at = im.ro_end
     im.slot_at = image_round(im.data_at + o.data.n, 8)
     im.total = im.slot_at + 8 * nimp
+    im.b = Txt(b=new_buf(int, im.total), n=0)
     let stub_of: buf<int> = new_buf(int, o.ns + 1)
     for k in 0..o.ns:
         stub_of[k] = -1

@@ -32,6 +32,15 @@ def compact_module_tree(a: &mut Ast) -> void:
 def module_snapshot_col(src: &Col) -> Col:
     return Col(b=buf_resize(src.b, src.n), n=src.n)
 
+# A local parser can demote c and append interpolation tokens. Keep all
+# five columns private, but avoid cloning spare slots only to trim them
+# again when freezing an ordinary fragment. Include the local EOF.
+def module_parser_tokens(src: &Tokens, window: bool) -> Tokens:
+    if not window:
+        return clone *src
+    let n = src.count
+    return Tokens(kind=buf_resize(src.kind, n), start=buf_resize(src.start, n), end=buf_resize(src.end, n), line=buf_resize(src.line, n), col=buf_resize(src.col, n), count=n)
+
 def append_module_tokens(dst: &mut Tokens, src: &Tokens, lo: int, hi: int, base: int) -> void:
     if hi <= lo:
         return
@@ -82,19 +91,32 @@ def begins_declaration(a: &Ast, q: int) -> bool:
 def module_arena(fl: &Flat, offsets: &mut buf<int>, starts: &mut buf<int>, warm: int) -> Ast:
     let size = 0
     let count = 0
+    let extra = 0
+    let linked_nodes = 0
     for s in 0..fl.nseg:
         offsets[s] = size
         starts[s] = count
         if s < warm:
-            size += session_prefix[0].trees[s].tree.size
-            count += session_prefix[0].trees[s].eof
+            let part = &session_prefix[0].trees[s]
+            size += part.tree.size
+            count += part.eof
+            if part.eof > 0:
+                extra += part.tree.toks.count - part.eof - 1
+                linked_nodes += part.tree.count - 1
         else:
             size += fl.parts[s].text.n
             count += fl.parts[s].tokens.count - 1
     offsets[fl.nseg] = size
     starts[fl.nseg] = count
     let data = new_buf(u8, size + 1)
-    let tk = new_tokens_with_capacity(count + count // 16 + 16)
+    # Known virtual tokens follow the program EOF. Keep the normal
+    # growth allowance for the live entry, including its interpolations.
+    let slack = count // 16 + 16
+    if warm > 0:
+        let needed = extra + (count - starts[warm]) // 16 + 16
+        if needed > slack:
+            slack = needed
+    let tk = new_tokens_with_capacity(count + slack)
     for s in 0..fl.nseg:
         let base = offsets[s]
         if s < warm:
@@ -117,6 +139,14 @@ def module_arena(fl: &Flat, offsets: &mut buf<int>, starts: &mut buf<int>, warm:
     move_dedents(&mut tk, count, size, fl.lines + 1)
     tk.push(int(Tk.Eof), size, size, fl.lines + 1, 1)
     let a = ast_from_packed(data, size, tk)
+    # All warm nodes except each local Program are linked verbatim.
+    # Estimate only the entry and keep the ordinary reservation cap.
+    if warm > 0:
+        let slots = 1 + linked_nodes + (count - starts[warm]) * 2 // 3 + 16
+        if slots > 327680:
+            slots = 327680
+        if slots > len(a.kind):
+            a.grow_nodes(slots)
     if len(fl.frame_symbols) > 0:
         a.frame_symbols = new_buf(FrameSymbol, len(fl.frame_symbols))
         for i in 0..len(fl.frame_symbols):
@@ -134,8 +164,10 @@ def parse_module_trees(fl: &Flat, cursor: &mut SuiteCursor, cache: &mut SuiteCac
         cache.gaps = clone session_prefix[0].gaps
         cache.restored = session_prefix[0].restored
     let capture = session_active and warm == 0 and len(session_prefix) > 0 and not session_prefix[0].ready and prefix_eligible(fl)
+    let started = capture
     let a = module_arena(fl, &mut offsets, &mut starts, warm)
-    a.reserve_nodes(saved)
+    if warm == 0:
+        a.reserve_nodes(saved)
     a.root = a.add(int(Nk.Program), 0)
     let end = starts[fl.nseg]
     let last = -1
@@ -233,7 +265,7 @@ def parse_module_trees(fl: &Flat, cursor: &mut SuiteCursor, cache: &mut SuiteCac
             a.in_async = False
         # A saved tree must outlive this request. After a parse error use
         # an isolated cursor too, so later diagnostics remain independent.
-        let part = packed_ast(&input.text.b, input.text.n, clone input.tokens)
+        let part = packed_ast(&input.text.b, input.text.n, module_parser_tokens(&input.tokens, window))
         let eof = stop - first
         let skipped = cache.omitted.n
         let gaps = cache.gaps.n
@@ -260,6 +292,10 @@ def parse_module_trees(fl: &Flat, cursor: &mut SuiteCursor, cache: &mut SuiteCac
             compact_module_tree(&mut part)
             session_prefix[0].trees[s] = ParsedModule(tree=part, eof=eof, edits=module_snapshot_col(&input.edits))
     a.fin(a.root)
+    # Context-dependent fragments or prefix errors can abort capture
+    # after earlier trees were frozen. Never retain an unusable prefix.
+    if started and not session_prefix[0].ready:
+        session_prefix = new_buf(BoundPrefix, 0)
     install_gaps(&mut a, cache)
     lexed_len = a.size
     if t_on:

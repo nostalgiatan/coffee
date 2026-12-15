@@ -1,0 +1,40 @@
+from sema_probe import *
+
+def reuse(reverse: bool) -> int:
+    let a = parse("from lib import *\ndef secret() -> int:\n    return shared()\n")
+    let b = parse("def use() -> int:\n    return secret() + later()\ndef later() -> int:\n    return 1\n")
+    let l = parse("def shared() -> int:\n    return 2\n")
+    let g = new_globals()
+    if not reverse:
+        declare_module(&mut g, &l, "lib")
+    let x = declare_module(&mut g, &a, "a")
+    let y = declare_module(&mut g, &b, "b")
+    if reverse:
+        declare_module(&mut g, &l, "lib")
+    let c = empty_checker(x)
+    c.module(&mut a, &mut g, x)
+    if c.diags.errors() != 0 or a.err_count + b.err_count + l.err_count != 0:
+        return 1
+    c.module(&mut b, &mut g, y)
+    if c.diags.count(int(Sc.UndefinedName)) != 1 or c.diags.errors() != 1:
+        return 1
+    c.module(&mut a, &mut g, x)
+    if c.diags.errors() != 1 or c.loc.n != scope_of(&a, &g, x).loc.n:
+        return 1
+    return 0
+
+def main() -> int:
+    let m = reuse(False) + 2 * reuse(True)
+    let dup = int(Sc.DuplicateName)
+    m = m + 4 * miss_diag("def outer(x: int) -> int:\n    def mid() -> int:\n        def inner() -> int:\n            return x\n        return inner()\n    return mid()\n", int(Sc.UndefinedName), 1)
+    m = m + 8 * miss_diag("def outer() -> int:\n    def f() -> int:\n        return 1\n    def f() -> int:\n        return 2\n    return f()\n", dup, 1)
+    m = m + 16 * miss_diag("def outer() -> int:\n    let f = 1\n    def f() -> int:\n        return 2\n    return f()\n", dup, 1)
+    m = m + 32 * miss_clean("def outer(x: int) -> int:\n    def mid(x: int) -> int:\n        def inner(x: int) -> int:\n            return x\n        return inner(x)\n    return mid(x)\n")
+    m = m + 64 * miss_diag("def outer(x: int) -> int:\n    def inner() -> int:\n        x = 3\n        return 1\n    return inner()\n", int(Sc.UndefinedName), 1)
+    m = m + 128 * miss_diag("def outer() -> int:\n    def f() -> int:\n        return 2\n    let f = 1\n    return f\n", dup, 1)
+    if m != 0:
+        return m
+    m = m + miss_diag("def id<T, T>(x: T) -> T:\n    return x\n", dup, 1)
+    m = m + miss_diag("def f(x: int) -> int:\n    def mid() -> int:\n        let cb = def() -> int:\n            return x\n        return 1\n    return mid()\n", int(Sc.CaptureViolation), 1)
+    m = m + miss_clean("def f(x: int) -> int:\n    if x > 0:\n        let y = x\n        return y\n    let y = 0\n    return y\n")
+    return m

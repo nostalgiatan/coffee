@@ -1,0 +1,52 @@
+from own_probe import *
+
+# Only a certified mask crosses from the library into the app. The import
+# row belongs to the caller, even for a renamed function.
+def imported_origin(body: str, call: str, malformed: bool, want: int) -> int:
+    let lib = parse("let root = 0\ndef pick(x: &int, y: &int) -> &int:\n    return " + body + "\n")
+    let app = parse("from lib import pick as other\ndef run(x: &int) -> &int:\n    let y = 1\n" + call)
+    let g = new_globals()
+    let t = new_tys()
+    let l = declare_module(&mut g, &lib, "lib")
+    let ls = check(&mut lib, &mut g, l)
+    declare_types(&mut t, &mut g, &lib, l)
+    let lt = check_types(&mut t, &mut g, &mut lib, l)
+    let provider = check_own(&t, &mut g, &lib, &lt)
+    let pick = lib.next[lib.child[lib.root]]
+    let m = declare_module(&mut g, &app, "app")
+    let sc = check(&mut app, &mut g, m)
+    declare_types(&mut t, &mut g, &app, m)
+    let ty = check_types(&mut t, &mut g, &mut app, m)
+    let bad = lib.err_count + ls.diags.errors() + lt.diags.n + provider.diags.n + app.err_count + sc.diags.errors() + ty.diags.n
+    if bad != 0 or not own_carrier(&provider, pick):
+        say(f"bad fixture {bad}\n")
+        return 1
+    let cold = check_own(&t, &mut g, &app, &ty)
+    if cold.diags.n != 1 or oe_number(cold.diags.code[0]) != 400:
+        say("missing import must be conservative\n")
+        return 1
+    let imports = new_buf(int, ty.rd.sc.loc.n)
+    let row = ty.lookup(&app, app.pb[app.child[app.child[app.root]]])
+    if row < 0 or ty.rd.sc.loc.mod[row] != l:
+        return 1
+    imports[row] = own_result(&provider, pick) + 1
+    if malformed:
+        imports[row] = 5
+    let empty = new_buf(int, 0)
+    let addr = new_addr_facts()
+    let flow = check_module_own_imports(&t, &mut g, &app, &ty, &empty, &empty, &mut addr, True, imports)
+    if want == 0 and flow.diags.n == 0 and addr.covers(&app):
+        return 0
+    if want == 400 and flow.diags.n == 1 and oe_number(flow.diags.code[0]) == want and flow.diags.tok[0] == cold.diags.tok[0] and not addr.covers(&app):
+        return 0
+    say(f"bad import {body} {call} want={want} findings={flow.diags.n}\n")
+    return 1
+
+def main() -> int:
+    let call = "    return other(x, &y)\n"
+    let bad = imported_origin("x", call, False, 0)
+    bad += imported_origin("y", call, False, 400)
+    bad += imported_origin("&root", call, False, 0)
+    bad += imported_origin("x", call, True, 400)
+    bad += imported_origin("x", "    let cb = other\n    return cb(x, &y)\n", False, 400)
+    return bad

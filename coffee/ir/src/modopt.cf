@@ -778,9 +778,33 @@ def private_storage(f: &mut Fun, rs: &Reps) -> bool:
             i = nxt
     return changed
 
+# Reuse storage only within one optimize_selected invocation. A restore,
+# an inline or a release-only rescan can change every root and escape bit.
+class EscapeScratch:
+    base: buf<int>
+    bad: buf<int>
+
+    def reset(mut self, n: int) -> void:
+        if len(self.base) < n:
+            let cap = n
+            if len(self.base) * 2 > cap:
+                cap = len(self.base) * 2
+            self.base = new_buf(int, cap)
+            self.bad = new_buf(int, cap)
+        for i in 0..n:
+            self.base[i] = -1
+            self.bad[i] = 0
+
+def new_escape_scratch() -> EscapeScratch:
+    return EscapeScratch(base=new_buf(int, 0), bad=new_buf(int, 0))
+
 # The pointer parameters of `f` it lets escape not at all (bit q set), and bit 40: parameter 0 is
 # only released (the shape of a drop glue).
 def param_summary(f: &Fun, lib: &mut Lib) -> int:
+    let scratch = new_escape_scratch()
+    return param_summary_with(f, lib, &mut scratch)
+
+def param_summary_with(f: &Fun, lib: &mut Lib, scratch: &mut EscapeScratch) -> int:
     if f.nb == 0:
         return 0
     let nptr = 0
@@ -791,37 +815,31 @@ def param_summary(f: &Fun, lib: &mut Lib) -> int:
         pp = f.nx[pp]
     if nptr == 0:
         return 0
-    let base: buf<int> = new_buf(int, f.ni + 1)
-    let bad: buf<int> = new_buf(int, f.ni + 1)
-    for k in 0..f.ni:
-        base[k] = -1
+    scratch.reset(f.ni)
     let p = f.pfirst[0]
     let q = 0
     let first = -1
     while p >= 0:
         if f.rep[p] == int(Rp.Ptr) and q < 40 and f.fwd[p] < 0:
-            base[p] = p
+            scratch.base[p] = p
             if q == 0:
                 first = p
         p = f.nx[p]
         q = q + 1
-    escape_scan(f, lib, &mut base, &mut bad, False)
+    escape_scan(f, lib, &mut scratch.base, &mut scratch.bad, False)
     let m = 0
     let p2 = f.pfirst[0]
     let q2 = 0
     while p2 >= 0:
-        if q2 < 40 and base[p2] == p2 and bad[p2] == 0:
+        if q2 < 40 and scratch.base[p2] == p2 and scratch.bad[p2] == 0:
             m = m | (1 << q2)
         p2 = f.nx[p2]
         q2 = q2 + 1
-    if first >= 0 and bad[first] == 1:
-        let base2: buf<int> = new_buf(int, f.ni + 1)
-        let bad2: buf<int> = new_buf(int, f.ni + 1)
-        for k in 0..f.ni:
-            base2[k] = -1
-        base2[first] = first
-        escape_scan(f, lib, &mut base2, &mut bad2, True)
-        if bad2[first] == 0:
+    if first >= 0 and scratch.bad[first] == 1:
+        scratch.reset(f.ni)
+        scratch.base[first] = first
+        escape_scan(f, lib, &mut scratch.base, &mut scratch.bad, True)
+        if scratch.bad[first] == 0:
             m = m | (1 << 40)
     return m
 
@@ -840,6 +858,10 @@ def first_escape_alloc(f: &Fun) -> int:
 # its `free`s go. A `drop` of it by a glue that only releases it is made a call and inlined first, so
 # the glue's `free` goes too. Any block of the function may hold the alloc and the release.
 def escape_alloc(f: &mut Fun, lib: &mut Lib) -> ExtractWork:
+    let scratch = new_escape_scratch()
+    return escape_alloc_with(f, lib, &mut scratch)
+
+def escape_alloc_with(f: &mut Fun, lib: &mut Lib, scratch: &mut EscapeScratch) -> ExtractWork:
     let result = ExtractWork.Unchanged
     let budget = 8
     let again = True
@@ -848,11 +870,8 @@ def escape_alloc(f: &mut Fun, lib: &mut Lib) -> ExtractWork:
         let first = first_escape_alloc(f)
         if first < 0:
             return result
-        let base: buf<int> = new_buf(int, f.ni + 1)
-        let bad: buf<int> = new_buf(int, f.ni + 1)
-        for k in 0..f.ni:
-            base[k] = -1
-        base[first] = first
+        scratch.reset(f.ni)
+        scratch.base[first] = first
         let total = f.ty[first]
         for b in f.blk[first]..f.nb:
             let i = f.bfirst[b]
@@ -860,10 +879,10 @@ def escape_alloc(f: &mut Fun, lib: &mut Lib) -> ExtractWork:
                 i = f.nx[first]
             while i >= 0:
                 if f.op[i] == int(Op.Alloc) and f.fwd[i] < 0 and f.ty[i] > 0 and f.ty[i] <= 512 and total + f.ty[i] <= 4096:
-                    base[i] = i
+                    scratch.base[i] = i
                     total = total + f.ty[i]
                 i = f.nx[i]
-        escape_scan(f, lib, &mut base, &mut bad, True)
+        escape_scan(f, lib, &mut scratch.base, &mut scratch.bad, True)
         if budget > 0:
             for b in 0..f.nb:
                 let i = f.bfirst[b]
@@ -871,7 +890,7 @@ def escape_alloc(f: &mut Fun, lib: &mut Lib) -> ExtractWork:
                     if f.op[i] == int(Op.Drop) and f.fwd[i] < 0:
                         let x = f.follow(f.a[i])
                         let n = lib.find(f.aux[i])
-                        if base[x] == x and bad[x] == 0 and n >= 0 and body_fits(lib, n, 80):
+                        if scratch.base[x] == x and scratch.bad[x] == 0 and n >= 0 and body_fits(lib, n, 80):
                             inline_glue(f, lib, i, n)
                             budget = budget - 1
                             again = True
@@ -889,11 +908,11 @@ def escape_alloc(f: &mut Fun, lib: &mut Lib) -> ExtractWork:
                         extract = True
                     elif f.op[i] == int(Op.Insert):
                         insert = True
-                    if f.op[i] == int(Op.Drop) and base[f.follow(f.a[i])] >= 0:
-                        bad[base[f.follow(f.a[i])]] = 1
+                    if f.op[i] == int(Op.Drop) and scratch.base[f.follow(f.a[i])] >= 0:
+                        scratch.bad[scratch.base[f.follow(f.a[i])]] = 1
                     i = f.nx[i]
             for c in 0..f.ni:
-                if base[c] == c and bad[c] == 0 and f.op[c] == int(Op.Alloc):
+                if scratch.base[c] == c and scratch.bad[c] == 0 and f.op[c] == int(Op.Alloc):
                     f.op[c] = int(Op.Slot)
                     result = ExtractWork.NoExtract
             # Only candidate allocations are their own base. Remove frees
@@ -905,7 +924,7 @@ def escape_alloc(f: &mut Fun, lib: &mut Lib) -> ExtractWork:
                         let nxt = f.nx[i]
                         if f.op[i] == int(Op.Free):
                             let root = f.follow(f.a[i])
-                            if base[root] == root and f.op[root] == int(Op.Slot):
+                            if scratch.base[root] == root and f.op[root] == int(Op.Slot):
                                 delete_inst(f, i)
                         i = nxt
             if result != ExtractWork.Unchanged and extract:
@@ -1113,6 +1132,7 @@ def optimize_selected(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool, 
     # Share decisions across callers of local and imported definitions.
     # Zero means unseen, one accepts the body and minus one rejects it.
     let bodies = new_buf(int, lib.nf)
+    let scratch = new_escape_scratch()
     for k in 0..len(order):
         let n = order[k]
         lib.restore(n, f)
@@ -1125,7 +1145,7 @@ def optimize_selected(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool, 
             optimize_rs(f, rs, True)
         if optimize_clones(f, lib, debug_slots):
             optimize_rs(f, rs, True)
-        let work = escape_alloc(f, lib)
+        let work = escape_alloc_with(f, lib, &mut scratch)
         if work != ExtractWork.Unchanged:
             optimize_entry(f, rs, True, work)
         if self_inline(f, lib, n):
@@ -1156,5 +1176,5 @@ def optimize_selected(lib: &mut Lib, f: &mut Fun, rs: &Reps, debug_slots: bool, 
         # A previous selection may have left a finished body in this row.
         bodies[n] = 0
         lib.f_fx[n] = summarize(f, lib)
-        lib.f_nc[n] = param_summary(f, lib)
+        lib.f_nc[n] = param_summary_with(f, lib, &mut scratch)
         lib.f_done[n] = 1

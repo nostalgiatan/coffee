@@ -6,7 +6,7 @@
 
 首次检查所有权记录时若发现损坏，编译器直接读完整正文。记录有效但对象缺失时，按物理来源收集需要重读的单元，核对计划摘要、路径和源码摘要后集中恢复一次。返回借用变化时，先按反向导入关系恢复调用方，再按实际名字传播。互递归必须重新求解，不能只看旧结果是否仍然成立。冻结消费者只在循环外、借用契约保持不变时可继续使用。
 
-Linux x86-64 可运行 `coffee2 main.cf --incremental target/obj --function-units --static --dev-link --time -o app`。函数空间按 128 字节分档，越界或重定位改变可能重新布局。Windows 和 macOS 使用 `--modules DIR --function-units --no-cc --dev-link`。PE 校验旧镜像和 COFF 对象后替换未被重定位的代码，Mach-O 复用单元容量并重做修正和签名。去掉开关可恢复紧凑布局。详见[平台限制](compilation-sessions.md#development-linking)。
+Linux x86-64 可运行 `coffee2 main.cf --incremental target/obj --function-units --static --dev-link --time -o app`。函数空间按 128 字节分档，另有 64 KiB 共享区。可单独验证的函数超出原位置时，在旧入口保留跳转，重新绑定已知的相对调用。缩小后可移回原位。空间不足、目标未知或记录损坏时重新布局。Windows 和 macOS 使用 `--modules DIR --function-units --no-cc --dev-link`。两者都可把超长单元移到尾部。PE 核对旧镜像、对象和重定位目标后可复用未变代码。Mach-O 重做修正和签名。去掉开关可恢复紧凑布局。详见[平台限制](compilation-sessions.md#development-linking)。
 
 ## 已实现的范围
 
@@ -20,13 +20,13 @@ printf BBQ | coffee2 --session main.cf --incremental target/obj --function-units
 
 * 会话保留编译器身份和 576 个摘要槽，缓存字节上限为 36 MiB。文件仍会重读，逐字节相同才复用摘要。
 * [导入计划](../../coffee/driver/src/module_frontier.cf)复核已选文件和先前未命中的路径。依赖投影与声明匹配时，只对入口尾段分词和绑定。[会话](../../coffee/driver/src/session_front.cf)保留已检查的只读语法树、记号、别名改写记录和省略的函数体位置。
-* 冷启动、依赖变化、缓存损坏或出错后修复，普通编译都按[源文件片段](../../coffee/driver/src/module_source.cf)解析。同一文件可被导入语句分成多段。[连接语法树](../../coffee/driver/src/module_trees.cf)时统一调整节点、记号和字节位置。跨段调用、异步工厂和携带任务帧信息的导入可使用共享游标。作用域和类型按源码段处理，IR 降低只遍历本单元和需内联的函数。声明、类型编号、泛型实例、借用求解与 AST 坐标仍由当前程序共享。
+* 冷启动、依赖变化、缓存损坏或出错后修复，普通编译都按[源文件片段](../../coffee/driver/src/module_source.cf)解析。同一文件可被导入语句分成多段。[连接语法树](../../coffee/driver/src/module_trees.cf)时统一调整节点、记号和字节位置。跨段调用、异步工厂和携带任务帧信息的导入可使用共享游标。作用域和类型按源码段处理，IR 降低只遍历本单元和需内联的函数。各段从同一声明前缀派生私有类型区，合并时重映射编号。借用来源按段分别求解，跨段摘要变化才重新调度调用方。泛型实例由各生成单元索引。声明、合并后的类型表、跨段依赖和 AST 坐标仍属于本次程序。
 * 入口或依赖的声明、私有名前缀或隐式 `print` 调用改变时，使用导入计划中已核验的文件重新绑定。`printer` 和稳定的 `__cfm` 前缀允许局部复用。声明环境有效而某条函数体记录损坏时，只重查对应记录。
 * [36 步对照](../../coffee/driver/tools/check-module-edits.sh)核对冷编译、运行结果、诊断和出错前的产物。进入解析的请求都要求一次解析和零全局展开字节。缺失对象或所有权依据失效时仍可补查函数体，离线缺少依据时拒绝构建。`--emit-flat` 和图工具等文本客户端保留显式展开能力。
 * [跨片段测试](../../coffee/driver/tools/check-module-boundaries.sh)覆盖拆开的函数签名、装饰器、空导入分隔的普通与异步函数体，以及两个依赖中只有一个变化的情况。词法器在必要时传递括号深度、缩进、块注释和续行信息，不把依赖上文的记号当作独立缓存。
 * [函数内优化](optimizer.zh-CN.md)按变化传播常量、清理死代码并跳过稳定的范围分析前缀。参见[30 组配对测量](performance-paths.md#module-trees)和[连续修改 1,000 次](validation.md)。
 
-下文保留基于 `4dbdf4e` 的设计目标和历史对照。分模块语义分析、带版本的请求、取消及并发写入仍待实现。
+下文保留基于 `4dbdf4e` 的设计目标和历史对照。脱离程序级编号的独立类型产物、带版本的请求、取消及并发写入仍待实现。
 
 ## 用两次修改检验整个架构
 

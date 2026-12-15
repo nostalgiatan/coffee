@@ -110,10 +110,20 @@ def lit_digits(a: &Ast, tok: int) -> int:
     let overflow = False
     return read_digits(a, tok, &mut overflow)
 
+def range_type_id(ids: &buf<int>, base: int, ty: int) -> int:
+    if ty < base:
+        return ty
+    return ids[ty - base]
+
 class Typer:
     rd: Reader
     diags: TDiags
     node: buf<int>
+    # Disabled outside local checks. Nonnegative destinations are nodes,
+    # negative odd/even destinations are global/scope rows respectively.
+    writes: buf<int>
+    write_n: int
+    diag_mark: int
     ret: int
     loops: int
     self_class: int
@@ -133,6 +143,8 @@ class Typer:
         self.diags.add(tok, code, want, found)
 
     def set(mut self, n: int, ty: int) -> int:
+        if self.write_n >= 0:
+            self.record_type(n, ty)
         self.node[n] = ty
         return ty
 
@@ -1477,7 +1489,7 @@ class Typer:
                 if i < t.count_of(fty):
                     let param = t.arg(fty, i)
                     self.declare_local(a, a.tok[p], int(Sk.Param), param)
-                    self.node[p] = param
+                    self.set(p, param)
                     if a.kind[p] == int(Nk.Param) and a.pd[p] == 1:
                         let target = t.a[param]
                         if t.is_numeric(target) or t.kind[target] == int(Ty.Bool) or is_mut_str(t, param):
@@ -1689,7 +1701,7 @@ class Typer:
             # a view of a buffer lives only as long as the statement that makes it
             self.err(a.tok[n], int(Te.InvalidType), 0, ty)
         # the type of the variable a `let` declares is recorded on the statement
-        self.node[n] = ty
+        self.set(n, ty)
         if a.pa[n] < 0:
             return
         if self.in_fn == 1:
@@ -1698,9 +1710,13 @@ class Typer:
             let r = g.find_in_module(a, a.pa[n], self.cur)
             if r >= 0:
                 g.ty[r] = ty
+                if self.write_n >= 0:
+                    self.record_type(-2 * r - 1, ty)
             let s = self.lookup(a, a.pa[n])
             if s >= 0:
                 self.rd.sc.loc.ty[s] = ty
+                if self.write_n >= 0:
+                    self.record_type(-2 * s - 2, ty)
 
     def return_stmt(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, n: int) -> void:
         if self.in_fn == 0:
@@ -1776,7 +1792,7 @@ class Typer:
                 self.err(a.tok[it], int(Te.InvalidType), 0, ct)
         self.loops = self.loops + 1
         let mark = self.rd.sc.loc.n
-        self.node[n] = elem
+        self.set(n, elem)
         if a.pa[n] >= 0:
             self.declare_local(a, a.pa[n], int(Sk.Local), elem)
         if a.pc[n] >= 0:
@@ -1996,6 +2012,66 @@ class Typer:
                 self.let_stmt(t, g, a, it)
             it = a.next[it]
 
+    # Run begin_module ONCE against the shared table before forking. It
+    # evaluates all global initializers in source order. Each subsequent
+    # range uses a private Tys with the same prefix, and exclusive access
+    # to this typer, g (member cache) and a (implicit borrow rewrites).
+    # Finish remapping before checking another range or reading results.
+    def check_local_range(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, known: &buf<int>, first: int, stop: int) -> void:
+        self.local_declarations(t, g, a, known, first, stop, False)
+
+    # For a standalone module AST only. Includes the initializer pass,
+    # so do not also call begin_module. Publish before typing importers.
+    def check_local_module(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, known: &buf<int>) -> void:
+        let first = a.child[a.root]
+        self.local_declarations(t, g, a, known, first, -1, True)
+
+    def local_declarations(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, known: &buf<int>, first: int, stop: int, initialize: bool) -> void:
+        let mark = self.rd.sc.loc.n
+        let saved = self.save_binds()
+        self.reset_binds()
+        self.write_n = 0
+        self.diag_mark = self.diags.n
+        if initialize:
+            self.begin_module(t, g, a, known)
+        self.check_range(t, g, a, known, first, stop)
+        self.pop(mark)
+        self.binds = saved
+
+    # Log values as well as destinations. A node can be refined twice,
+    # and its first mapped ID may itself be a different local ID.
+    def record_type(mut self, dest: int, ty: int) -> void:
+        let i = self.write_n
+        if i + 2 > len(self.writes):
+            self.writes = buf_resize(self.writes, (i + 16) * 2)
+        self.writes[i] = dest
+        self.writes[i + 1] = ty
+        self.write_n = i + 2
+
+    # ids[x - base] is the merged ID for local x >= base. Pass base=0
+    # for a full map. Negative sentinels and prefix IDs are unchanged.
+    def remap_local_range(mut self, g: &mut Syms, ids: &buf<int>, base: int) -> void:
+        if self.write_n < 0:
+            return
+        let i = 0
+        while i < self.write_n:
+            let dest = self.writes[i]
+            let ty = range_type_id(ids, base, self.writes[i + 1])
+            if dest >= 0:
+                self.node[dest] = ty
+            elif dest % 2 == 0:
+                let row = (-dest - 2) // 2
+                if row < self.rd.sc.loc.n:
+                    self.rd.sc.loc.ty[row] = ty
+            else:
+                g.ty[(-dest - 1) // 2] = ty
+            i = i + 2
+        for j in self.diag_mark..self.diags.n:
+            if self.diags.code[j] != int(Te.ArityMismatch):
+                self.diags.want[j] = range_type_id(ids, base, self.diags.want[j])
+                self.diags.found[j] = range_type_id(ids, base, self.diags.found[j])
+        self.write_n = -1
+
     def check_range(mut self, t: &mut Tys, g: &mut Syms, a: &mut Ast, known: &buf<int>, it: int, stop: int) -> void:
         while it != stop:
             let k = a.kind[it]
@@ -2083,7 +2159,7 @@ def new_typer(a: &Ast, g: &Syms, m: int) -> Typer:
                     let first = a.child[it]
                     generic = first >= 0 and a.kind[first] == int(Nk.TypeParam)
         it = a.next[it]
-    return Typer(rd=Reader(sc=scope_of(a, g, m)), diags=new_tdiags(), node=nodes, ret=0, loops=0, self_class=-1, in_fn=0, propagates=0, handlers=0, entry_point=False, binds=new_buf(int, 16), fn_decls=decls, has_generic_fns=generic, cur=m)
+    return Typer(rd=Reader(sc=scope_of(a, g, m)), diags=new_tdiags(), node=nodes, writes=new_buf(int, 0), write_n=-1, diag_mark=0, ret=0, loops=0, self_class=-1, in_fn=0, propagates=0, handlers=0, entry_point=False, binds=new_buf(int, 16), fn_decls=decls, has_generic_fns=generic, cur=m)
 
 # Types module `m` (tree `a`) of `g`. `declare_types` must have run on it and on the modules
 # it imports from. The findings are in the result's `diags`.
@@ -2091,3 +2167,46 @@ def check_types(t: &mut Tys, g: &mut Syms, a: &mut Ast, m: int) -> Typer:
     let r = new_typer(a, g, m)
     r.module(t, g, a)
     return r
+
+# A file may resume after an import. The signature and initializer prefix
+# is immutable across ordinary declaration ranges. Only the consumer table
+# receives canonical IDs. Independent ranges reuse the same scratch arena.
+def type_source_ranges(ty: &mut Typer, t: &mut Tys, g: &mut Syms, a: &mut Ast, known: &buf<int>, stops: &buf<int>, count: int) -> void:
+    if count < 2:
+        ty.module_with_known(t, g, a, known)
+        return
+    ty.begin_module(t, g, a, known)
+    let local = fork_types(t)
+    let base = t.n
+    let args = t.args_n
+    let ids = new_buf(int, base)
+    for i in 0..base:
+        ids[i] = i
+    let first = a.child[a.root]
+    for j in 0..count:
+        let stop = stops[j]
+        # An executable top-level statement can extend the lexical scope
+        # for later statements. Commit that ordered part before forking.
+        let it = first
+        while it != stop:
+            let k = a.kind[it]
+            if k != int(Nk.Fn) and k != int(Nk.Class) and k != int(Nk.Let) and k != int(Nk.Enum) and k != int(Nk.Import) and k != int(Nk.TypeAlias):
+                break
+            it = a.next[it]
+        if it != stop:
+            ty.check_range(t, g, a, known, first, stop)
+            local = fork_types(t)
+            args = t.args_n
+            if len(ids) < t.n:
+                ids = buf_resize(ids, t.n)
+            for r in base..t.n:
+                ids[r] = r
+            base = t.n
+        else:
+            ty.check_local_range(&mut local, g, a, known, first, stop)
+            if local.n > len(ids):
+                ids = buf_resize(ids, local.n * 2)
+            merge_type_suffix(t, &local, base, &mut ids)
+            ty.remap_local_range(g, &ids, 0)
+            reset_type_suffix(&mut local, base, args, t.pos, t.params, t.half)
+        first = stop

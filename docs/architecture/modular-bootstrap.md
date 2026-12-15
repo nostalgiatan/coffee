@@ -124,7 +124,7 @@ split flag. The manifest already identifies the units. Count source
 `unit` rows before comparing symbol edges. File counts exclude the
 synthetic functions and the distribution includes two runtimes.
 
-The current driver has 160 source units and seven separate entry functions
+An earlier measurement used 160 source units and seven separate entry functions
 in the split build. With both runtimes the distribution holds 169
 libraries. All 3,061 source-to-source symbol rows matched the filtered
 distribution. In the default build 162 libraries yielded 3,010 such rows.
@@ -134,10 +134,10 @@ and the split compiler rebuilt the whole-program fixed point.
 ## Planning an independent build
 
 The [graph tool](../../coffee/driver/tools/module_graph.md#component-build-plan)
-can print a deterministic schedule with `--build-plan`. On the current
-compiler the 160 source files form 144 import components in 24 batches.
-The split distribution, including both runtimes, yields 139 object
-components in 17 batches. A batch lists independent components given
+can print a deterministic schedule with `--build-plan`. The current compiler has 162 source units, 146 import components and 24
+batches. A regular module build emits 164 libraries including the two
+runtimes. Splitting the entry adds seven units. The earlier split build
+above had 139 object components in 17 batches. A batch lists independent components given
 the selected edges. The command only prints a plan.
 
 The combined import, cache-key and object graph now has eight package
@@ -278,7 +278,10 @@ Change both target flags to `x86_64-windows` for an x64 PE. A matching
 receipt and verified inputs allow an image hit or recovery of a missing
 executable. When a library changes, regenerate only stale native objects,
 then run the host linker. With [`--dev-link`](compilation-sessions.md#development-linking),
-a compatible PE edit can patch text and a Mach-O edit can keep its per-unit capacity. The [host test](../../coffee/driver/tools/host-module-checks.sh)
+both formats record physical text order and offsets. An oversized
+interior function can move to the tail without shifting its neighbours.
+PE also reuses verified code with unchanged bindings. Mach-O regenerates
+fixups and signatures. The [host test](../../coffee/driver/tools/host-module-checks.sh)
 covers a writable global accessed across units. Mach-O can resolve that
 address directly within the closed image. An undefined data import still
 fails. Producing the host tools themselves needs their platform bridges.

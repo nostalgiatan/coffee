@@ -5,6 +5,9 @@ from asm_a64 import *
 # Two units with a call, a private literal and a relocated absolute
 # address (AMD64). Edit instructions on both sides of relocation fields.
 def replay_obj(arm: bool, caller: bool, value: int) -> Txt:
+    return replay_variant(arm, caller, value, 0)
+
+def replay_variant(arm: bool, caller: bool, value: int, extra: int) -> Txt:
     let o = new_obj()
     let a = new_asm()
     let fn = o.sym(&txt_of("provider"))
@@ -14,6 +17,8 @@ def replay_obj(arm: bool, caller: bool, value: int) -> Txt:
         entry = o.sym(&txt_of("main"))
     if arm:
         a64_mov_ri(&mut a, 0, value)
+        for i in 0..extra:
+            a64_adr_sym(&mut a, 1, 1, msg)
         if caller:
             a64_bl_sym(&mut a, fn)
         a64_adr_sym(&mut a, 1, 1, msg)
@@ -21,11 +26,16 @@ def replay_obj(arm: bool, caller: bool, value: int) -> Txt:
         a64_ret(&mut a)
     else:
         a.mov_ri(0, value)
+        for i in 0..extra:
+            a.lea_rip(1, 1, msg)
         if caller:
             a.call_sym(fn)
         a.lea_rip(1, 1, msg)
         a.mov_ri(2, value + 1)
         a.ret()
+        for i in 0..extra:
+            a.reloc(fn, 1, i)
+            a.le32(0)
         a.reloc(fn, 1, 5)
         a.le32(0)
     o.define(entry, 0, a.pos())
@@ -95,5 +105,53 @@ def replay_check(machine: int) -> int:
     say(f"PASS PE replay machine={machine}\n")
     return 0
 
+# The provider precedes its caller. Small edits leave the caller in
+# place. Crossing a slot boundary forces its relocations to run again.
+def replay_slots(machine: int) -> int:
+    let arm = machine == 0xaa64
+    let objects = new_buf(Txt, 2)
+    objects[1] = replay_obj(arm, True, 10)
+    let rows = new_buf(Col, 2)
+    let dev = pe_dev(2)
+    let caller = -1
+    for step in 0..5:
+        let extra = 0
+        if step == 1 or step == 3:
+            extra = 1
+        elif step == 2:
+            extra = 12
+        objects[0] = replay_variant(arm, False, 10, extra)
+        dev.bindings[0] = new_txt()
+        dev.hits = 0
+        let image = pe_link_dev(&objects, 1, machine, &mut rows, &mut dev)
+        let clean = pe_dev(2)
+        clean.placement = new_buf(int, len(dev.placement))
+        for q in 0..len(dev.placement):
+            clean.placement[q] = dev.placement[q]
+        if image.n == 0 or not image.same(&pe_link_dev(&objects, 1, machine, &mut rows, &mut clean)):
+            return 20 + step
+        let expected = 0
+        if step == 1 or step >= 3:
+            expected = 1
+        if dev.hits != expected:
+            return 30 + step
+        # The caller is the second logical slot. Movement changes the
+        # branch target, never the caller location.
+        let current = -1
+        for q in 0..2:
+            if dev.placement[2 * q] == 1:
+                current = dev.placement[2 * q + 1]
+        if current < 0 or (caller >= 0 and current != caller):
+            return 50 + step
+        caller = current
+        dev.image = image
+    let rel = rd32(&objects[0], 44)
+    wr32(&mut objects[0], rel, 0xffffffff)
+    dev.bindings[0] = new_txt()
+    if pe_link_dev(&objects, 1, machine, &mut rows, &mut dev).n != 0:
+        return 40
+    say(f"PASS PE slot growth, relocation edits and shrink machine={machine}\n")
+    return 0
+
 def main() -> int:
-    return replay_check(0x8664) + replay_check(0xaa64)
+    return replay_check(0x8664) + replay_check(0xaa64) + replay_slots(0x8664) + replay_slots(0xaa64)

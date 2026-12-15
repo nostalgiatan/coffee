@@ -1,0 +1,76 @@
+# Linux x86-64. Run in scratch with the candidate coffee2 first on PATH.
+from cstr import *
+from files import *
+from flat import *
+from libc import getpid, mkdir, chdir, system of c
+
+def invoke(cache: &str, out: &str, mode: &str) -> bool:
+    let cmd = f"coffee2 entry.cf --incremental {cache} --function-units -j 1 --static --verify --time --dev-link -o {out} >{cache}.log 2>&1"
+    if system(cmd) != 0:
+        return False
+    let log = read_file(&txt_of(&f"{cache}.log"))
+    if txt_of(mode).is("full"):
+        return find_in(&log, 0, log.n, "replayed static link") < 0 and find_in(&log, 0, log.n, "manifest hit") < 0 and find_in(&log, 0, log.n, "reused static output") < 0
+    return find_in(&log, 0, log.n, mode) >= 0
+
+def step(id: int, before: int, after: int, target_name: &str, plus: int, mode: &str) -> bool:
+    let src = txt_of("def left(x: int) -> int:\n    return x + 2\ndef twin(x: int) -> int:\n    return x + 8\ndef edit(x: int) -> int:\n")
+    let op = "    x = (x + 3) ^ 1\n"
+    for i in 0..before:
+        src.put(op)
+    src.put(&f"    x = {target_name}(x)\n")
+    for i in 0..after:
+        src.put(op)
+    src.put(&f"    return x\ndef main() -> int:\n    return edit(10) + left(1) + twin(1) + {plus}\n")
+    if not write_complete(&txt_of("entry.cf"), &src) or not invoke("obj", "app", mode):
+        return False
+    if not write_complete(&txt_of(&f"step{id}.log"), &read_file(&txt_of("obj.log"))):
+        return False
+    let want = 24 + 2 * (before + after) + plus
+    if txt_of(target_name).is("twin"):
+        want += 6
+    if system("./app") != 256 * want:
+        return False
+    let fresh = f"cold{id}"
+    if not invoke(fresh, "ref", "full"):
+        return False
+    let image = read_file(&txt_of("app"))
+    if image.n == 0 or id != 10 and not image.same(&read_file(&txt_of("ref"))):
+        return False
+    # Cold builds pack spills into new slots. Smaller edits still produce
+    # identical images and object digests. The original slot sizes persist.
+    let a = read_record(&txt_of("obj/build.relink"))
+    let b = read_record(&txt_of(&f"{fresh}/build.relink"))
+    if a.n <= 256 or b.n <= 256 or (id != 10 and not slice(&a, 32, 256).same(&slice(&b, 32, 256))):
+        return False
+    return invoke("obj", "app", "manifest hit") and image.same(&read_file(&txt_of("app")))
+
+def main() -> int:
+    let dir = f"dev-relink-{getpid()}"
+    if mkdir(dir, 493) != 0 or chdir(dir) != 0:
+        return 1
+    let one = "replayed static link (one object)"
+    if not step(2, 0, 1, "left", 1, "full"):
+        return 2
+    if not step(3, 0, 3, "left", 1, one):
+        return 3
+    if not step(4, 0, 1, "left", 1, one):
+        return 4
+    # Same-length symbol rename leaves a call with identical inline bytes.
+    if not step(5, 0, 1, "twin", 1, one):
+        return 5
+    if not step(11, 0, 3, "twin", 1, one):
+        return 11
+    # Move the call, preserving its target and number of operations.
+    if not step(6, 1, 2, "twin", 1, one):
+        return 6
+    if not step(7, 1, 0, "twin", 2, "replayed static link (2 objects)"):
+        return 7
+    # Main changes first. The edit row also rebinds its call.
+    if not step(8, 1, 1, "left", 3, "replayed static link (2 objects)"):
+        return 8
+    if not step(9, 1, 3, "left", 3, one):
+        return 9
+    if not step(10, 1, 39, "left", 3, one):
+        return 10
+    return 0

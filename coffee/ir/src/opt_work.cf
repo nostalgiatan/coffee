@@ -88,10 +88,8 @@ class FoldQueue:
 # after draining the queue. Keep all parallel edges and skip killed edges.
 def index_integer_uses(f: &Fun, q: &mut FoldQueue, inf: &mut buf<int>, inl: &mut buf<int>) -> bool:
     let cap = len(q.user) - 1
-    let params = False
+    let params = len(inf) > 0
     for b in 0..f.nb:
-        if b > 0 and f.pfirst[b] >= 0:
-            params = True
         let i = f.bfirst[b]
         while i >= 0:
             q.stats.visits = q.stats.visits + 1
@@ -128,14 +126,18 @@ def index_integer_uses(f: &Fun, q: &mut FoldQueue, inf: &mut buf<int>, inl: &mut
                 inf[b + 1] = inf[b + 1] + 1
     if not params:
         return True
+    # Start each row at its offset. Appending in edge order advances
+    # inf[b + 1] to its final end without a separate cursor array.
+    let offset = 0
     for b in 0..f.nb:
-        inf[b + 1] = inf[b + 1] + inf[b]
-    let fill = new_buf(int, f.nb)
+        let count = inf[b + 1]
+        inf[b + 1] = offset
+        offset = offset + count
     for e in 0..f.ne:
         let b = f.eto[e]
         if b >= 0:
-            inl[inf[b] + fill[b]] = e
-            fill[b] = fill[b] + 1
+            inl[inf[b + 1]] = e
+            inf[b + 1] = inf[b + 1] + 1
     for b in 1..f.nb:
         for pos in inf[b]..inf[b + 1]:
             let e = inl[pos]
@@ -184,11 +186,21 @@ def integer_work(f: &mut Fun, limit: int) -> FoldStats:
     # repeated ranges need not be disjoint. Index failure leaves f untouched.
     let cap = 2 * n + f.np + 1
     let q = FoldQueue(head=new_buf(int, n), tail=new_buf(int, n), user=new_buf(int, cap), link=new_buf(int, cap), left=new_buf(int, n), fifo=new_buf(int, n), stats=stats)
-    let inf = new_buf(int, f.nb + 1)
-    let inl = new_buf(int, f.ne)
+    # Entry arguments never fold. Without other parameters there is
+    # no incoming index, but edge validation and budgeting still run.
+    let rows = 0
+    let edges = 0
+    for b in 1..f.nb:
+        if f.pfirst[b] >= 0:
+            rows = f.nb + 1
+            edges = f.ne
+            break
+    let inf = new_buf(int, rows)
+    let inl = new_buf(int, edges)
     if not index_integer_uses(f, &mut q, &mut inf, &mut inl):
         return clone q.stats
-    let dirty = new_buf(int, f.nb)
+    # No appends after indexing. Tail links are nonnegative, so -1
+    # marks dirty blocks without clearing the table (nb <= ni).
     while q.stats.pops < q.stats.queued and q.stats.pops < limit:
         let i = q.fifo[q.stats.pops]
         q.stats.pops = q.stats.pops + 1
@@ -197,7 +209,7 @@ def integer_work(f: &mut Fun, limit: int) -> FoldStats:
             if v < 0:
                 continue
             f.fwd[i] = v
-            dirty[f.blk[i]] = 1
+            q.tail[f.blk[i]] = -1
             q.stats.params = q.stats.params + 1
         else:
             if not fold_integer(f, i, f.follow(f.a[i]), f.follow(f.b[i])):
@@ -208,7 +220,7 @@ def integer_work(f: &mut Fun, limit: int) -> FoldStats:
     # uses because drop_params decrements the original pool ids.
     if q.stats.params > 0:
         for b in 1..f.nb:
-            if dirty[b] != 0:
+            if q.tail[b] == -1:
                 drop_params(f, &inf, &inl, b)
         recount_uses(f)
     q.stats.limited = q.stats.pops < q.stats.queued

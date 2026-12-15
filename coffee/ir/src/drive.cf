@@ -69,9 +69,13 @@ def build_ast(take a: Ast, opt: int, cfc: str) -> Txt:
     return object_ast(a, opt, cfc)
 
 def object_ast(take a: Ast, opt: int, cfc: str) -> Txt:
+    let empty = new_buf(int, 0)
+    return object_partitions(a, opt, cfc, &empty, 0)
+
+def object_partitions(take a: Ast, opt: int, cfc: str, stops: &buf<int>, count: int) -> Txt:
     let t = new_tys()
     let g = new_globals()
-    let lw = module_ast(a, opt, cfc, &mut t, &mut g)
+    let lw = lower_partitions(a, opt, cfc, &mut t, &mut g, stops, count)
     if lw.bad > 0:
         return new_txt()
     lw.generate()
@@ -211,17 +215,30 @@ def prepare(take bytes: buf<int>, size: int, cfc: str, t: &mut Tys, g: &mut Syms
 
 # Check the complete parsed tree before selecting units for lowering.
 def prepare_ast(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms) -> Prep:
+    let empty = new_buf(int, 0)
+    return prepare_partitions(a, cfc, t, g, &empty, 0)
+
+def prepare_partitions(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, stops: &buf<int>, count: int) -> Prep:
     if len(cfc) > 0:
         declare_user_cfc(t, g, cfc, "user.cfc")
     let m = declare_module(g, &a, "t")
-    let sc = check(&mut a, g, m)
+    let empty = new_buf(int, 0)
+    let sc = empty_checker(m)
+    sc.begin_module(&mut a, g, m)
+    let first = a.child[a.root]
+    if count == 0:
+        sc.check_range(&mut a, g, &empty, first, -1)
+    for i in 0..count:
+        sc.check_range(&mut a, g, &empty, first, stops[i])
+        first = stops[i]
     object_stage("sema")
     declare_types(t, g, &a, m)
-    let ty = check_types(t, g, &mut a, m)
+    let ty = new_typer(&a, g, m)
+    type_source_ranges(&mut ty, t, g, &mut a, &empty, stops, count)
     object_stage("types")
     let addr = new_addr_facts()
     let none = new_buf(int, 0)
-    let fl = check_module_own(t, g, &a, &ty, &none, &none, &mut addr, True)
+    let fl = check_own_partitions(t, g, &a, &ty, &none, &none, &mut addr, True, new_buf(int, 0), stops, count)
     let ok = front_ok(&a, &sc, &ty, &fl, t, g)
     object_stage("own")
     return Prep(a=a, ty=ty, ok=ok, addr=addr)
@@ -279,12 +296,11 @@ def front_ok(a: &Ast, sc: &Checker, ty: &Typer, fl: &Flow, t: &Tys, g: &Syms) ->
 # just the top-level items whose `unit[node]` is `only` are lowered (the rest are called by name from
 # other objects), and the names the compiler makes end in `tag`.
 def lower_prepared(p: &mut Prep, t: &mut Tys, g: &mut Syms, opt: int, only: int, unit: &buf<int>, tag: &str, ext: &buf<int>) -> Lower:
-    let lw = new_lower()
-    lw.opt = opt
-    # A unit has its own IR store. Let it grow from the default capacity
-    # instead of reserving a whole-program store in every worker.
+    let count = 0
     if only < 0:
-        lw.lib.reserve(p.a.toks.count * 4)
+        count = p.a.toks.count
+    let lw = sized_lower(count)
+    lw.opt = opt
     lw.tag.put(tag)
     let body = new_txt()
     let it = p.a.child[p.a.root]
@@ -341,7 +357,11 @@ def module_of(take bytes: buf<int>, size: int, opt: int, cfc: str, t: &mut Tys, 
     return module_ast(parse_bytes(bytes, size), opt, cfc, t, g)
 
 def module_ast(take a: Ast, opt: int, cfc: str, t: &mut Tys, g: &mut Syms) -> Lower:
-    let p = prepare_ast(a, cfc, t, g)
+    let empty = new_buf(int, 0)
+    return lower_partitions(a, opt, cfc, t, g, &empty, 0)
+
+def lower_partitions(take a: Ast, opt: int, cfc: str, t: &mut Tys, g: &mut Syms, stops: &buf<int>, count: int) -> Lower:
+    let p = prepare_partitions(a, cfc, t, g, stops, count)
     if not p.ok:
         let lw = new_lower()
         lw.bad = 1

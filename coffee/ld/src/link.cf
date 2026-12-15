@@ -52,6 +52,11 @@ let dev_link_slots: bool = False
 def dev_slot_size(size: int) -> int:
     return align_to(size, 128)
 
+# Keep overflow code in the existing RX segment. Its end is part of the
+# verified ELF header, so moving code never requires adding a mapping.
+def dev_spill_size() -> int:
+    return 65536
+
 def set_ld_arch(a: int) -> void:
     ld_arch = a
 
@@ -1069,6 +1074,8 @@ class Linker:
                 self.gsize[g] = start + extent
                 if a > self.galign[g]:
                     self.galign[g] = a
+        if self.slot_sections > 0:
+            self.gsize[0] = align_to(self.gsize[0], 128) + dev_spill_size()
         # imports: a stub in the text for each, the GOT slots first
         let ndyn = self.dyn_ids.n
         if self.dyn_on:

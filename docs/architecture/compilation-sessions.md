@@ -39,10 +39,41 @@ indices. The scope and type checkers use ordered source ranges. Certified
 plain functions need only their current signature and return node. The
 lowerer indexes a unit's definitions and merges selected inline functions
 in declaration order. Only entry initialization walks the global let list.
-The declaration prelude, interned types, generic instances, loan solver and
-AST coordinates still belong to the same program. A continuation such as a call following a lambda, an async
+Each code unit owns its generic instance queue and indexes declarations
+and concrete arguments, including imported methods. A continuation such
+as a call following a lambda, an async
 factory or an import with frame metadata may need the program cursor.
 These cases consume the same tokens, without restarting the parser.
+
+### Source-local checks
+
+Scope checking visits declaration ranges in source order. Global
+initializers run through the type checker once. Each ordinary range
+starts from the same declaration prefix in a private type table. The
+checker logs updates to node, global and scope rows. Publishing a range
+interns its suffix in operand order, remaps the logged rows and unwinds
+the temporary hash chains while retaining capacity. Executable top-level
+statements can extend lexical scope, so their changes are committed in
+order before the next fork. The [isolation test](../../coffee/driver/tools/check-type-islands.sh)
+changes two same-named classes in opposite orders, exercises nested
+generics and checks a rejected caller and its repair.
+
+The [borrow checker](../../coffee/own/src/own.cf) records a reverse edge
+at each call that consumes a local result. A FIFO per range drains to a
+local fixed point before another range observes the exported masks.
+An updated result schedules its actual users, including recursive callers.
+The queues contain candidate ordinals. Their temporary index shares the
+empty reverse-edge table during setup. Each function starts with fresh
+loan state. The final reporting pass preserves diagnostic order.
+
+Ordinary top-level function signatures have per-unit contracts in the
+sealed ownership record. When the ordered names, owners, fixed declarations
+and reference lists still match, signature edits reopen the changed
+owners and their consumers. Unsafe or missing evidence requires checking
+the affected bodies. The driver still shares the declaration prelude,
+cross-range dependency graph, linked AST coordinates and canonical type
+IDs within the build. A range cannot yet be shipped as an independently
+typed source module or checked concurrently against this mutable AST.
 
 A changed entry or provider declaration or a possible implicit `print` call can
 invalidate the old set of imports. Before applying an old projection,
@@ -86,9 +117,24 @@ in the [CLI reference](../reference/cli.md).
 
 | Target | Reusable state | What still requires work |
 | --- | --- | --- |
-| Static x86-64 ELF | 128-byte function size classes and old section lengths | Slot overflow or changed relocations can require a fresh layout. Ordinary compact links can also replay a single qualifying writable object within its existing eight-byte alignment. |
-| Windows x64 and ARM64 | Per-object spans in `units.layout` for live text outside relocation fields | The driver checks the old image digest and reconstructs the original COFF digest before publishing a patch. A size or fixup change normally requires a new link. |
-| macOS x86-64 and ARM64 | Per-unit text capacity in `units.layout` with 128 extra bytes before alignment | The linker rebuilds fixups, UUID and page signatures even on a capacity hit. |
+| Static x86-64 ELF | 128-byte slots, stable entrances, 64 KiB shared overflow area | The linker can rebind direct PC32 and PLT32 references to known live entries. Unverified targets, unsupported data edits or an exhausted pool require a fresh link. |
+| Windows x64 and ARM64 | 64-byte text size classes, physical order and per-object bindings | A same-layout patch checks the old image and reconstructed COFF digests. After movement, reuse requires the same input, section addresses and resolved targets. The linker regenerates image metadata. |
+| macOS x86-64 and ARM64 | Physical order and per-unit reservations with 128 extra bytes before alignment | The linker rebuilds fixups, UUID and page signatures even on a capacity hit. |
+
+For [isolated ELF functions](../../coffee/ld/src/dev_edit.cf) the linker
+can move the body and write a five-byte jump at the original address.
+Shrinking can return the body to its entry and release the old blocks.
+The [overflow test](../../coffee/driver/tools/check-elf-overflow.sh)
+checks execution and the installed addresses. Compact links can still
+replay one qualifying writable object within its eight-byte alignment.
+
+PE and Mach-O share a [placement plan](../../coffee/ld/src/placement.cf)
+in `units.layout`. The last slot can grow in place. Earlier overflows move
+after the survivors. The [growth test](../../coffee/driver/tools/check-host-growth.sh)
+checks the two unaffected offsets, source-free relinking and recovery from
+a broken record. Physical offsets remain stable within the text area while
+the object order, import prefix and padding budget permit it. A compact
+build or a new layout can assign different addresses.
 
 For Windows and macOS use `--modules DIR --function-units --no-cc` on
 a closed application. The host linker validates layout records independently

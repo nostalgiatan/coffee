@@ -1,0 +1,29 @@
+from flat import *
+from drive import *
+from cstr import *
+from files import *
+from cache_bytes import *
+def main() -> int:
+    session_active = True
+    let data = new_buf(u8, 65537)
+    for i in 0..65537:
+        data[i] = u8(i % 251)
+    let first = packed_digest(&data, 1, 65537, 3)
+    let ptr = int(buf_ptr(session_slots[3].bytes))
+    for k in 0..100:
+        let hi = 258 + k
+        if k % 2 == 0:
+            hi = 65537
+        data[hi - 1] = u8(k)
+        let refhash = packed_digest(&data, 1, hi, -1)
+        let got = packed_digest(&data, 1, hi, 3)
+        if not got.same(&refhash) or int(buf_ptr(session_slots[3].bytes)) != ptr:
+            return 1
+        if not packed_digest(&data, 1, hi, 3).same(&refhash):
+            return 2
+        data[hi - 1] = u8(k + 1)
+        if packed_digest(&data, 1, hi, 3).same(&refhash):
+            return 3
+    if session_hits != 100:
+        return 4
+    return 0

@@ -1,0 +1,38 @@
+from modopt import *
+
+# Reuse row zero for a captured pointer, release, unused pointer and owner.
+def main() -> int:
+    let s = new_escape_scratch()
+    let lib = new_lib()
+    for k in 0..6:
+        let f = new_fun("reuse", int(Rp.Void))
+        let entry = f.new_block()
+        f.set_block(entry)
+        let p = f.param(entry, int(Rp.Ptr), -1)
+        let expected = 1
+        if k == 0 or k == 3:
+            f.arg(p)
+            f.call(int(Rp.Void), -1, 99)
+            expected = 0
+        if k == 1 or k == 4:
+            f.free_n(p, 8)
+            expected = 1 << 40
+        if k == 3:
+            for i in 0..100:
+                f.call(int(Rp.Void), -1, 100)
+        f.ret_void()
+        if verify(&f).n != 0:
+            return 10 + k
+        if param_summary_with(&f, &mut lib, &mut s) != expected:
+            return 20 + k
+        let g = new_fun("owner", int(Rp.Void))
+        let block = g.new_block()
+        g.set_block(block)
+        let owner = g.alloc(8)
+        g.free_n(owner, 8)
+        g.ret_void()
+        if escape_alloc_with(&mut g, &mut lib, &mut s) != ExtractWork.NoExtract:
+            return 30 + k
+        if g.op[owner] != int(Op.Slot) or verify(&g).n != 0:
+            return 40 + k
+    return 0

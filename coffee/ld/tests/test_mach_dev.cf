@@ -129,11 +129,76 @@ def dev_check(arm: bool) -> bool:
         return False
     return True
 
+# Move _main behind its callee, then grow it in place across a segment
+# boundary. Check both the relocated call and the callee's data address.
+def dev_overflow(arm: bool) -> bool:
+    let units = new_buf(Txt, 2)
+    units[0] = dev_caller(arm, 0)
+    units[1] = dev_helper(arm)
+    let old = mach_dev_slots(&units, arm, 128)
+    let empty = new_buf(int, 0)
+    let initial = mach_dev_plan(&units, arm, &empty)
+    let before = link_mach_dev_plan(&units, arm, &initial)
+    if before.n < 4096 or not link_mach_dev_units(&units, arm, &old).same(&before):
+        return False
+    let code = rd32(&before, 224)
+    let helper = code + old[0]
+    let rw = 104 + rd32(&before, 108)
+    let first_data = rd32(&before, rw + 200)
+    let plan = initial
+    for step in 0..2:
+        let extra = 40
+        if step == 1:
+            extra = 5000
+        units[0] = dev_caller(arm, extra)
+        let next = mach_dev_plan(&units, arm, &plan)
+        if len(next) != 5 or next[0] != 1 or next[1] != old[0] or next[2] != 0 or next[3] != old[0] + old[1]:
+            return False
+        let b = link_mach_dev_plan(&units, arm, &next)
+        if b.n < 4096 or not dev_signed(&b) or not mach_zeros(&b, code, helper):
+            return False
+        let start = code + next[3]
+        let commands = 32 + rd32(&b, 20)
+        if rd64(&b, commands - 88) != start or rd32(&b, 304) != code + next[4]:
+            return False
+        let sym = rd32(&b, rw + rd32(&b, rw + 4) + 72 + 48 + 8)
+        if rd64(&b, sym + 8) != 0x100000000 + start or rd64(&b, sym + 24) != 0x100000000 + helper:
+            return False
+        let data = rd32(&b, rw + 200)
+        if rd64(&b, data) != 42 or (step == 0 and data != first_data) or (step == 1 and data <= first_data):
+            return False
+        let pc = start + extra * 4
+        if arm:
+            let branch = 0x94000000 | (((helper - pc - 4) >> 2) & 0x3ffffff)
+            let page = ld_adrp(0, (data >> 12) - (helper >> 12))
+            if rd32(&b, pc + 4) != branch or rd32(&b, helper) != (0x90000000 | page) or rd32(&b, helper + 4) != 0x91004000:
+                return False
+        elif rd32(&b, pc + 2) != ((helper - pc - 6) & 0xffffffff) or helper + 7 + rd32(&b, helper + 3) != data:
+            return False
+        let replay = mach_dev_plan(&units, arm, &next)
+        if not link_mach_dev_plan(&units, arm, &replay).same(&b):
+            return False
+        if step == 0:
+            let legacy = mach_dev_plan(&units, arm, &old)
+            if not link_mach_dev_plan(&units, arm, &legacy).same(&b):
+                return False
+        plan = next
+    plan[2] = 1
+    if link_mach_dev_plan(&units, arm, &plan).n != 0:
+        return False
+    plan[2] = 0
+    plan[3] = plan[1]
+    if link_mach_dev_plan(&units, arm, &plan).n != 0:
+        return False
+    plan[3] = 288
+    plan[4] = 0x7ffffff0
+    return len(mach_dev_plan(&units, arm, &plan)) == 0
+
 def main() -> int:
-    if not dev_check(False):
+    if not dev_check(False) or not dev_overflow(False):
         say("FAIL Mach-O dev slots x86_64\n")
         return 1
-    if not dev_check(True):
+    if not dev_check(True) or not dev_overflow(True):
         say("FAIL Mach-O dev slots arm64\n")
         return 1
     say("PASS Mach-O dev slots x86_64 + arm64\n")

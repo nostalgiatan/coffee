@@ -1,0 +1,82 @@
+from ty import *
+
+def signature(t: &mut Tys, arg: int, ret: int, effect: int) -> int:
+    let start = t.args_n
+    t.push_arg(-1 - arg)
+    t.push_arg(0)
+    return t.intern(int(Ty.Fn), effect, 2, ret, start)
+
+def main() -> int:
+    let t = new_tys()
+    let empty = fork_types(&t)
+    let first = signature(&mut empty, 0, 0, 0)
+    if first != 1 or empty.args_n != 2 or t.n != 1 or t.args_n != 0:
+        return 14
+    if signature(&mut t, 0, 0, 0) != 1 or t.n != 2:
+        return 15
+    let num = t.int_ty(8, True)
+    let prefix = signature(&mut t, num, num, 1)
+    let base = t.n
+    let local = fork_types(&t)
+    if signature(&mut local, num, num, 1) != prefix or local.args_n != 4:
+        return 1
+    local.args[3] = num
+    if t.args[3] != 0:
+        return 2
+    local.args[3] = 0
+    let p = local.intern(int(Ty.Param), 3, 6, 0, 0)
+    let raw = local.buf_of(-1)
+    let plain = local.named(4)
+    let start = local.args_n
+    local.push_arg(p)
+    local.push_arg(plain)
+    let box = local.intern(int(Ty.Named), 5, 0, 2, start)
+    let ptr = local.ref_to(box, True)
+    let arr = local.array_of(ptr, 4)
+    let sl = local.slice_of(arr)
+    let data = local.buf_of(sl)
+    start = local.args_n
+    local.push_arg(data)
+    local.push_arg(prefix)
+    let pair = local.intern(int(Ty.Tuple), 0, 2, 0, start)
+    let f = signature(&mut local, pair, ptr, 0)
+    let raises = signature(&mut local, pair, ptr, 1)
+    if t.n != base or t.args_n != 4:
+        return 3
+
+    # Another module already contributed some rows in a different order.
+    t.float_ty(4)
+    let shared = t.named(4)
+    signature(&mut t, shared, num, 0)
+    let ids = merge_types(&mut t, &local, base)
+    if len(ids) != local.n or ids[0] != 0 or ids[num] != num or ids[prefix] != prefix:
+        return 4
+    if ids[p] == p or ids[p] != t.intern(int(Ty.Param), 3, 6, 0, 0) or ids[raw] != t.buf_of(-1) or ids[plain] != shared:
+        return 5
+    start = t.args_n
+    t.push_arg(ids[p])
+    t.push_arg(shared)
+    if ids[box] != t.intern(int(Ty.Named), 5, 0, 2, start):
+        return 6
+    if ids[ptr] != t.ref_to(ids[box], True) or ids[arr] != t.array_of(ids[ptr], 4):
+        return 7
+    if ids[sl] != t.slice_of(ids[arr]) or ids[data] != t.buf_of(ids[sl]):
+        return 8
+    start = t.args_n
+    t.push_arg(ids[data])
+    t.push_arg(prefix)
+    if ids[pair] != t.intern(int(Ty.Tuple), 0, 2, 0, start):
+        return 9
+    if ids[f] == ids[raises] or ids[f] != signature(&mut t, ids[pair], ids[ptr], 0):
+        return 10
+    if ids[raises] != signature(&mut t, ids[pair], ids[ptr], 1):
+        return 11
+    let n = t.n
+    let pool = t.args_n
+    let again = merge_types(&mut t, &local, base)
+    if t.n != n or t.args_n != pool:
+        return 12
+    for i in 0..local.n:
+        if ids[i] != again[i]:
+            return 13
+    return 0

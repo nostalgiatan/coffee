@@ -86,11 +86,12 @@ def new_hash() -> Hash:
 # import order it proves exactly one fact, the hash of these bytes. Always
 # compare the entire freshly read range, including the final partial word.
 class DigestSlot:
+    size: int
     bytes: buf<u8>
     digest: Txt
 
     def matches(self, src: &buf<u8>, lo: int, size: int) -> bool:
-        if len(self.bytes) != size:
+        if self.size != size:
             return False
         let a = int(buf_ptr(self.bytes))
         let b = int(buf_ptr(*src)) + lo
@@ -117,7 +118,7 @@ def packed_digest(data: &buf<u8>, lo: int, hi: int, slot: int) -> Txt:
         if len(session_slots) == 0:
             session_slots = new_buf(DigestSlot, 576)
             for i in 0..576:
-                session_slots[i] = DigestSlot(bytes=new_buf(u8, 0), digest=new_txt())
+                session_slots[i] = DigestSlot(size=0, bytes=new_buf(u8, 0), digest=new_txt())
         if session_slots[slot].matches(data, lo, size):
             session_hits += 1
             session_bytes += size
@@ -126,9 +127,12 @@ def packed_digest(data: &buf<u8>, lo: int, hi: int, slot: int) -> Txt:
     h.add_packed(data, lo, hi)
     let digest = h.prefix_digest()
     if keep:
-        let snapshot = new_buf(u8, size)
-        memcpy(buf_ptr(snapshot), (int(buf_ptr(*data)) + lo) as object, size)
-        session_slots[slot] = DigestSlot(bytes=snapshot, digest=copy_txt(&digest))
+        # Keep capacity across edits. Only the freshly copied prefix is valid.
+        if len(session_slots[slot].bytes) < size:
+            session_slots[slot].bytes = new_buf(u8, size)
+        memcpy(buf_ptr(session_slots[slot].bytes), (int(buf_ptr(*data)) + lo) as object, size)
+        session_slots[slot].size = size
+        session_slots[slot].digest = copy_txt(&digest)
     return digest
 
 def cache_path(dir: &Txt, name: &Txt, ext: &str) -> Txt:

@@ -239,7 +239,7 @@ def definition_hash(key: int) -> int:
 # Both generated class glue and checked portable returns invoke this
 # binding with a value. The host never sees a pointer into the record.
 def emit_release_binding(f: &mut Fun, names: &mut Names, cls: &Txt, ptr: int, offset: int) -> void:
-    let name = new_txt()
+    let name = Txt(b=new_buf(int, 32), n=0)
     name.put("cf_release_")
     name.put_all(cls)
     let value = f.load(int(Rp.I64), -1, f.field(ptr, offset))
@@ -312,6 +312,7 @@ class Lower:
     # the fields of a class in layout order: type and offset
     lay_ty: buf<int>
     lay_off: buf<int>
+    lay_base: int
     lay_n: int
     # Names taken by address in this function, and arena rows visited by
     # the fallback scanner over this module.
@@ -344,11 +345,13 @@ class Lower:
     # the name number of the function in `f`
     cur_id: int
     # Per class row, cache ancestor and field rows, never substituted types.
-    # Lengths store count + 1, with zero for an uncached row.
+    # Zero means uncached. ch_from points past a chain length in ch_at.
+    # fl_len stores field count + 1.
     fc_gn: int
     fc_gen: int
-    ch_len: buf<int>
+    ch_from: buf<int>
     ch_at: buf<int>
+    ch_n: int
     fl_len: buf<int>
     fl_from: buf<int>
     fl_pool: buf<int>
@@ -363,6 +366,11 @@ class Lower:
     iq_cls: buf<int>
     # the name an instance is lowered under, -1 for the one its node spells
     iq_nm: buf<int>
+    iq_index: buf<int>
+    iq_id: buf<int>
+    iq_method: buf<int>
+    iq_listener: buf<int>
+    iq_seen: int
     iq_n: int
     iq_done: int
     # the name of the listener of the function being lowered, -1 for none
@@ -375,6 +383,9 @@ class Lower:
     pending_v: buf<int>
     pending_ty: buf<int>
     pending_n: int
+    # IR value IDs only. A recursive argument may resize this stack, so keep offsets.
+    call_vals: buf<int>
+    call_top: int
     # the functions declared in the body being lowered: name token, node, and the name they get
     nf_tok: buf<int>
     nf_node: buf<int>
@@ -411,35 +422,56 @@ class Lower:
 
     # `base` with `__N` for the instance arguments `env`.
     def inst_name(mut self, base: &Txt, env: int) -> int:
-        let w = new_txt()
+        let w = Txt(b=new_buf(int, 32), n=0)
         w.put_all(base)
         w.put("__")
         w.put_int(env)
         w.put_all(&self.tag)
         return self.names.intern(&w)
 
-    # Asks for the function node `node` (of class row `cls`, -1 for a free function) to be
-    # lowered with the arguments `env`.
-    def want_instance(mut self, node: int, env: int, cls: int) -> void:
-        for i in 0..self.iq_n:
-            if self.iq_node[i] == node and self.iq_env[i] == env and self.iq_cls[i] == cls:
-                return
-        if self.iq_n >= len(self.iq_node):
-            let cap = (self.iq_n + 1) * 2
+    # Buckets hold FIFO indices plus one. Entries survive draining so recursive
+    # requests find the in-progress body. Each Lower owns its names and tag.
+    def instance_slot(self, node: int, env: int, cls: int, nm: int) -> int:
+        let mask = len(self.iq_index) - 1
+        let h = (node * 40503 + env * 65599 + cls * 97 + nm) & mask
+        while self.iq_index[h] != 0:
+            let i = self.iq_index[h] - 1
+            if self.iq_node[i] == node and self.iq_env[i] == env and self.iq_cls[i] == cls and self.iq_nm[i] == nm:
+                return h
+            h = (h + 1) & mask
+        return h
+
+    def queue_instance(mut self, node: int, env: int, cls: int, nm: int) -> int:
+        let h = self.instance_slot(node, env, cls, nm)
+        if self.iq_index[h] != 0:
+            return self.iq_index[h] - 1
+        let i = self.iq_n
+        if i >= len(self.iq_node):
+            let cap = i * 2
             self.iq_node = buf_resize(self.iq_node, cap)
             self.iq_env = buf_resize(self.iq_env, cap)
             self.iq_cls = buf_resize(self.iq_cls, cap)
             self.iq_nm = buf_resize(self.iq_nm, cap)
-        self.iq_node[self.iq_n] = node
-        self.iq_env[self.iq_n] = env
-        self.iq_cls[self.iq_n] = cls
-        self.iq_nm[self.iq_n] = -1
-        self.iq_n = self.iq_n + 1
+            self.iq_id = buf_resize(self.iq_id, cap)
+            self.iq_index = new_buf(int, cap * 2)
+            for j in 0..i:
+                let slot = self.instance_slot(self.iq_node[j], self.iq_env[j], self.iq_cls[j], self.iq_nm[j])
+                self.iq_index[slot] = j + 1
+            h = self.instance_slot(node, env, cls, nm)
+        self.iq_node[i] = node
+        self.iq_env[i] = env
+        self.iq_cls[i] = cls
+        self.iq_nm[i] = nm
+        self.iq_id[i] = -1
+        self.iq_index[h] = i + 1
+        self.iq_n = i + 1
+        return i
 
-    # Asks for the function node `node`, declared inside a body, to be lowered as name `nm`.
+    def want_instance(mut self, node: int, env: int, cls: int) -> void:
+        self.queue_instance(node, env, cls, -1)
+
     def want_named(mut self, node: int, nm: int) -> void:
-        self.want_instance(node, -1, -1)
-        self.iq_nm[self.iq_n - 1] = nm
+        self.queue_instance(node, -1, -1, nm)
 
     # Lowers the instances asked for, and those they ask for in turn; their text goes to `o`.
     def run_instances(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, o: &Txt) -> void:
@@ -556,6 +588,18 @@ class Lower:
         self.f.set_block(b)
 
     # ---- variables -----------------------------------------------------------
+
+    def d_reset(mut self) -> void:
+        # An unusually large function should not force a full scan for every
+        # subsequent small one. Keep a busy table, trim after sparse use.
+        if len(self.dk) > 256 and self.dn * 8 < len(self.dk):
+            self.dk = new_buf(int, 64)
+            self.dv = new_buf(int, 64)
+        elif self.dn > 0:
+            # Only occupied keys make values visible.
+            for i in 0..len(self.dk):
+                self.dk[i] = 0
+        self.dn = 0
 
     def d_slot(self, key: int) -> int:
         let m = len(self.dk) - 1
@@ -1169,7 +1213,7 @@ class Lower:
 
     # Declares the function node `n` in this body; it is lowered as `outer__name`.
     def nested_declare(mut self, a: &Ast, n: int) -> void:
-        let w = new_txt()
+        let w = Txt(b=new_buf(int, 32), n=0)
         self.names.put(&mut w, self.cur_id)
         w.put("__")
         for q in a.toks.start[a.pa[n]]..a.toks.end[a.pa[n]]:
@@ -1204,7 +1248,7 @@ class Lower:
 
     # The symbol of the module-level `let` named by token `tok`.
     def global_sym(mut self, a: &Ast, tok: int) -> int:
-        let w = new_txt()
+        let w = Txt(b=new_buf(int, 32), n=0)
         w.put("coffee_g_")
         for q in a.toks.start[tok]..a.toks.end[tok]:
             w.put_byte(a.byte_at(q))
@@ -1262,13 +1306,24 @@ class Lower:
 
     # The address of the anonymous function `n`; it is lowered as `outer__fnN`.
     def anon_fn(mut self, a: &Ast, n: int) -> int:
-        let w = new_txt()
+        let w = Txt(b=new_buf(int, 32), n=0)
         self.names.put(&mut w, self.cur_id)
         w.put("__fn")
         w.put_int(a.source_id(n))
         let id = self.names.intern(&w)
         self.want_named(n, id)
         return self.f.fnaddr(id)
+
+    def push_arg(mut self, v: int):
+        if self.call_top >= len(self.call_vals):
+            self.call_vals = buf_resize(self.call_vals, self.call_top * 2)
+        self.call_vals[self.call_top] = v
+        self.call_top += 1
+
+    def emit_args(mut self, base: int):
+        for j in base..self.call_top:
+            self.f.arg(self.call_vals[j])
+        self.call_top = base
 
     def argument(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, c: int, sig: int, i: int) -> int:
         if t.marked(sig, i):
@@ -1285,12 +1340,10 @@ class Lower:
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
         let pending = self.pending_n
-        let vals: buf<int> = new_buf(int, 8)
+        let base = self.call_top
         let i = 0
         let c = a.child[n]
         while c >= 0:
-            if i >= len(vals):
-                vals = buf_resize(vals, i * 2)
             let at = self.nd(t, ty, c)
             let v = self.argument(t, g, ty, a, c, sig, i)
             if i < t.count_of(sig):
@@ -1298,12 +1351,11 @@ class Lower:
                 if t.marked(sig, i) and t.kind[t.arg(sig, i)] != int(Ty.Ref) and not (t.kind[t.arg(sig, i)] == int(Ty.Slice) and t.kind[at] == int(Ty.Array)):
                     v = self.consume(t, g, a, c, v, at)
                     self.protect(t, g, v, at)
-            vals[i] = v
+            self.push_arg(v)
             i = i + 1
             c = a.next[c]
         self.pending_n = pending
-        for j in 0..i:
-            self.f.arg(vals[j])
+        self.emit_args(base)
         return self.checked_call(t, g, a, sig, rr, fv, True)
 
     # A call of the function declared in this body at slot `slot`.
@@ -1314,12 +1366,10 @@ class Lower:
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
         let pending = self.pending_n
-        let vals: buf<int> = new_buf(int, 8)
+        let base = self.call_top
         let i = 0
         let c = a.child[n]
         while c >= 0:
-            if i >= len(vals):
-                vals = buf_resize(vals, i * 2)
             let at = self.nd(t, ty, c)
             let v = self.argument(t, g, ty, a, c, sig, i)
             if i < t.count_of(sig):
@@ -1327,12 +1377,11 @@ class Lower:
                 if t.marked(sig, i) and t.kind[t.arg(sig, i)] != int(Ty.Ref) and not (t.kind[t.arg(sig, i)] == int(Ty.Slice) and t.kind[at] == int(Ty.Array)):
                     v = self.consume(t, g, a, c, v, at)
                     self.protect(t, g, v, at)
-            vals[i] = v
+            self.push_arg(v)
             i = i + 1
             c = a.next[c]
         self.pending_n = pending
-        for j in 0..i:
-            self.f.arg(vals[j])
+        self.emit_args(base)
         return self.checked_call(t, g, a, sig, rr, self.nf_id[slot], False)
 
     def call(mut self, t: &mut Tys, g: &mut Syms, ty: &mut Typer, a: &Ast, n: int) -> int:
@@ -1427,32 +1476,31 @@ class Lower:
                 # `call_addr(addr, args..)` calls the code at `addr` the way one of our functions is called
                 let ca = a.child[n]
                 let target = self.coerce(t, g, self.ex(t, g, ty, a, ca), self.nd(t, ty, ca), t.int_ty(8, True))
-                let cvals: buf<int> = new_buf(int, 8)
+                let base = self.call_top
                 let cn = 0
                 ca = a.next[ca]
                 while ca >= 0:
-                    if cn == len(cvals):
+                    if cn == 8:
+                        self.call_top = base
                         self.unsupported(n)
                         return self.f.undef(int(Rp.I64))
-                    cvals[cn] = self.coerce(t, g, self.ex(t, g, ty, a, ca), self.nd(t, ty, ca), t.int_ty(8, True))
+                    self.push_arg(self.coerce(t, g, self.ex(t, g, ty, a, ca), self.nd(t, ty, ca), t.int_ty(8, True)))
                     cn = cn + 1
                     ca = a.next[ca]
-                for j in 0..cn:
-                    self.f.arg(cvals[j])
+                self.emit_args(base)
                 return self.f.calli(int(Rp.I64), -1, target)
             if tok_is(a, a.tok[callee], "syscall"):
                 # `cf_syscall(n, a, b, c, d, e, f)` is supplied by the linker
                 let sc = a.child[n]
-                let vals: buf<int> = new_buf(int, 8)
+                let base = self.call_top
                 for j in 0..7:
                     if sc < 0:
-                        vals[j] = self.f.cint(int(Rp.I64), 0)
+                        self.push_arg(self.f.cint(int(Rp.I64), 0))
                     else:
-                        vals[j] = self.coerce(t, g, self.ex(t, g, ty, a, sc), self.nd(t, ty, sc), t.int_ty(8, True))
+                        self.push_arg(self.coerce(t, g, self.ex(t, g, ty, a, sc), self.nd(t, ty, sc), t.int_ty(8, True)))
                         sc = a.next[sc]
-                for j in 0..7:
-                    self.f.arg(vals[j])
-                let w = new_txt()
+                self.emit_args(base)
+                let w = Txt(b=new_buf(int, 32), n=0)
                 w.put("cf_syscall")
                 return self.f.ccall(int(Rp.I64), 7, self.names.intern(&w), 0)
             if tok_is(a, a.tok[callee], "buf_ptr"):
@@ -1496,12 +1544,10 @@ class Lower:
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
         let pending = self.pending_n
-        let vals: buf<int> = new_buf(int, 8)
+        let base = self.call_top
         let i = 0
         let c = a.child[n]
         while c >= 0:
-            if i >= len(vals):
-                vals = buf_resize(vals, i * 2)
             let at = self.nd(t, ty, c)
             let v = -1
             if not t.marked(sig, i):
@@ -1513,21 +1559,27 @@ class Lower:
                 if t.marked(sig, i) and t.kind[t.arg(sig, i)] != int(Ty.Ref) and not (t.kind[t.arg(sig, i)] == int(Ty.Slice) and t.kind[at] == int(Ty.Array)):
                     v = self.consume(t, g, a, c, v, at)
                     self.protect(t, g, v, at)
-            vals[i] = v
+            self.push_arg(v)
             i = i + 1
             c = a.next[c]
         self.pending_n = pending
-        for j in 0..i:
-            self.f.arg(vals[j])
-        let name = new_txt()
+        self.emit_args(base)
+        let entry = -1
+        if inst_env >= 0:
+            entry = self.queue_instance(fnode, inst_env, -1, -1)
+            if self.iq_id[entry] >= 0:
+                return self.checked_call(t, g, a, sig, rr, self.iq_id[entry], False)
+        let name = Txt(b=new_buf(int, 32), n=0)
         for q in a.toks.start[a.tok[callee]]..a.toks.end[a.tok[callee]]:
             name.put_byte(a.byte_at(q))
         if k != int(Sk.Extern) and inst_env < 0 and not (fnode >= 0 and a.pd[fnode] == 1):
             keep_off_runtime(&mut name)
-        let id = self.names.intern(&name)
-        if inst_env >= 0:
+        let id = -1
+        if entry >= 0:
             id = self.inst_name(&name, inst_env)
-            self.want_instance(fnode, inst_env, -1)
+            self.iq_id[entry] = id
+        else:
+            id = self.names.intern(&name)
         if k == int(Sk.Extern):
             self.note_c(id, sig, variadic)
             return self.f.ccall(rr, fixed, id, variadic)
@@ -1627,7 +1679,7 @@ class Lower:
                     if row >= 0 and ty.rd.sc.loc.kind[row] == int(Sk.Fn):
                         let fnode = self.fn_node_of(g, ty, a, ty.rd.sc.loc.tok[row])
                         if fnode >= 0 and type_param_count(a, fnode) == 0:
-                            let nm = new_txt()
+                            let nm = Txt(b=new_buf(int, 32), n=0)
                             for q in a.toks.start[a.tok[n]]..a.toks.end[a.tok[n]]:
                                 nm.put_byte(a.byte_at(q))
                             if a.pd[fnode] != 1:
@@ -2189,14 +2241,15 @@ class Lower:
         self.flush_temps(t, g)
         if self.error_ty >= 0 and actual != self.error_ty:
             # Only the prefix declared at the boundary is visible beyond it.
-            self.finalize(g, t.a[actual], t.a[self.error_ty], ep)
             self.layout(t, g, self.error_ty)
             let shared = self.lay_n
             self.layout(t, g, actual)
+            # Release bindings use the actual class offsets, even inside a payload.
+            self.finalize(g, t.a[actual], t.a[self.error_ty], ep)
             for j in shared..self.lay_n:
-                let field = self.lay_ty[j]
+                let field = self.lay_ty[self.lay_base + j]
                 if needs_drop(t, g, field):
-                    self.drop_value(t, g, self.f.load(self.rep(t, g, field), -1, self.f.field(ep, self.lay_off[j])), field)
+                    self.drop_value(t, g, self.f.load(self.rep(t, g, field), -1, self.f.field(ep, self.lay_off[self.lay_base + j])), field)
         let i = self.pending_n
         while i > 0:
             i -= 1
@@ -2281,12 +2334,34 @@ class Lower:
             return -1
         return ty.rd.sc.loc.info[r]
 
+    # Listener references use declaration tokens, not call-site spellings.
+    # Index the queue lazily, preserving the first match in FIFO order.
+    def listener_slot(self, a: &Ast, decl: int) -> int:
+        let mask = len(self.iq_listener) - 1
+        let h = (decl * 40503) & mask
+        while self.iq_listener[h] != 0:
+            let i = self.iq_listener[h] - 1
+            if a.pa[self.iq_node[i]] == decl:
+                return h
+            h = (h + 1) & mask
+        return h
+
     def handler_id(mut self, g: &Syms, ty: &Typer, a: &Ast, l: int) -> int:
         let decl = a.pa[l]
-        for i in 0..self.iq_n:
-            if self.iq_nm[i] >= 0 and a.pa[self.iq_node[i]] == decl:
-                return self.iq_nm[i]
-        let name = new_txt()
+        if self.iq_n > 0:
+            if len(self.iq_listener) < self.iq_n * 2:
+                self.iq_listener = new_buf(int, len(self.iq_index))
+                self.iq_seen = 0
+            for i in self.iq_seen..self.iq_n:
+                if self.iq_nm[i] >= 0:
+                    let slot = self.listener_slot(a, a.pa[self.iq_node[i]])
+                    if self.iq_listener[slot] == 0:
+                        self.iq_listener[slot] = i + 1
+            self.iq_seen = self.iq_n
+            let hit = self.iq_listener[self.listener_slot(a, decl)]
+            if hit > 0:
+                return self.iq_nm[hit - 1]
+        let name = Txt(b=new_buf(int, 32), n=0)
         for q in a.toks.start[a.tok[l]]..a.toks.end[a.tok[l]]:
             name.put_byte(a.byte_at(q))
         let target = self.fn_node_of(g, ty, a, decl)
@@ -2400,6 +2475,27 @@ class Lower:
                 k = k + 1
         return k
 
+    # Pin the current fields below the scratch area during recursive lowering.
+    # Only indices survive a nested call, since either buffer may grow.
+    def pin_layout(mut self) -> int:
+        let base = self.lay_base
+        self.lay_base = base + self.lay_n
+        self.lay_n = 0
+        return base
+
+    def restore_layout(mut self, base: int) -> void:
+        self.lay_n = self.lay_base - base
+        self.lay_base = base
+
+    def layout_field(mut self, ft: int, off: int) -> void:
+        let at = self.lay_base + self.lay_n
+        if at >= len(self.lay_ty):
+            self.lay_ty = buf_resize(self.lay_ty, (at + 1) * 2)
+            self.lay_off = buf_resize(self.lay_off, (at + 1) * 2)
+        self.lay_ty[at] = ft
+        self.lay_off[at] = off
+        self.lay_n = self.lay_n + 1
+
     # The payload of variant row `v` of enum type `x`: types in `lay_ty`, offsets in `lay_off`
     # (after the 8-byte tag).
     def payload_layout(mut self, t: &mut Tys, g: &mut Syms, x: int, v: int) -> void:
@@ -2411,12 +2507,7 @@ class Lower:
         for i in 0..t.count_of(sig):
             let ft = subst_env(t, t.arg(sig, i), x)
             off = align_up(off, st_align(t, g, ft))
-            if self.lay_n >= len(self.lay_ty):
-                self.lay_ty = buf_resize(self.lay_ty, (self.lay_n + 1) * 2)
-                self.lay_off = buf_resize(self.lay_off, (self.lay_n + 1) * 2)
-            self.lay_ty[self.lay_n] = ft
-            self.lay_off[self.lay_n] = off
-            self.lay_n = self.lay_n + 1
+            self.layout_field(ft, off)
             off = off + st_size(t, g, ft)
 
     # `Enum.Variant` and `Enum.Variant(args)`; `callee` is the Member node, `n` the whole.
@@ -2438,20 +2529,18 @@ class Lower:
         self.f.store(self.f.field(p, 0), self.f.cint(int(Rp.I64), tag))
         if n != callee:
             self.payload_layout(t, g, x, v)
-            let offs: buf<int> = new_buf(int, self.lay_n + 1)
-            let tys: buf<int> = new_buf(int, self.lay_n + 1)
             let cnt = self.lay_n
-            for i in 0..cnt:
-                offs[i] = self.lay_off[i]
-                tys[i] = self.lay_ty[i]
+            let base = self.pin_layout()
             let c = a.child[n]
             let i = 0
             while c >= 0 and i < cnt:
-                let val = self.sink(t, g, ty, a, c, tys[i])
-                self.protect(t, g, val, tys[i])
-                self.f.store(self.f.field(p, offs[i]), val)
+                let ft = self.lay_ty[base + i]
+                let val = self.sink(t, g, ty, a, c, ft)
+                self.protect(t, g, val, ft)
+                self.f.store(self.f.field(p, self.lay_off[base + i]), val)
                 i = i + 1
                 c = a.next[c]
+            self.restore_layout(base)
         self.pending_n = pending
         return p
 
@@ -2479,22 +2568,20 @@ class Lower:
     # The payload patterns of variant `vr` in call pattern `p`, tested against the fields of `v`.
     def pat_payload(mut self, t: &mut Tys, g: &mut Syms, ty: &Typer, a: &Ast, p: int, v: int, x: int, vr: int, fail: int) -> void:
         self.payload_layout(t, g, x, vr)
-        let offs: buf<int> = new_buf(int, self.lay_n + 1)
-        let tys: buf<int> = new_buf(int, self.lay_n + 1)
         let cnt = self.lay_n
-        for i in 0..cnt:
-            offs[i] = self.lay_off[i]
-            tys[i] = self.lay_ty[i]
+        let base = self.pin_layout()
         let c = a.child[p]
         let i = 0
         while c >= 0 and i < cnt:
-            let r = self.rep(t, g, tys[i])
+            let ft = self.lay_ty[base + i]
+            let r = self.rep(t, g, ft)
             if r < 0:
                 self.unsupported(c)
             else:
-                self.pat_test(t, g, ty, a, c, self.f.load(r, -1, self.f.field(v, offs[i])), tys[i], fail)
+                self.pat_test(t, g, ty, a, c, self.f.load(r, -1, self.f.field(v, self.lay_off[base + i])), ft, fail)
             i = i + 1
             c = a.next[c]
+        self.restore_layout(base)
 
     # Goes on in a new block when value `v` of type `x` matches pattern `p`, else branches to
     # `fail`. A name matches anything; a variant, a literal or a tuple of patterns is tested
@@ -2635,22 +2722,20 @@ class Lower:
         if vr < 0:
             return
         self.payload_layout(t, g, x, vr)
-        let offs: buf<int> = new_buf(int, self.lay_n + 1)
-        let tys: buf<int> = new_buf(int, self.lay_n + 1)
         let cnt = self.lay_n
-        for i in 0..cnt:
-            offs[i] = self.lay_off[i]
-            tys[i] = self.lay_ty[i]
+        let base = self.pin_layout()
         let c = a.child[p]
         let i = 0
         while c >= 0 and i < cnt:
-            let r = self.rep(t, g, tys[i])
+            let ft = self.lay_ty[base + i]
+            let r = self.rep(t, g, ft)
             if r < 0:
                 self.unsupported(c)
             else:
-                self.pattern_bind(t, g, ty, a, c, self.f.load(r, -1, self.f.field(v, offs[i])), tys[i])
+                self.pattern_bind(t, g, ty, a, c, self.f.load(r, -1, self.f.field(v, self.lay_off[base + i])), ft)
             i = i + 1
             c = a.next[c]
+        self.restore_layout(base)
 
     # `match`: the arms are tried in order; a name or `_` matches anything. A payload that is
     # bound is a copy owned by the arm.
@@ -2720,7 +2805,7 @@ class Lower:
                 self.payload_layout(t, g, x, i)
                 let owned = False
                 for k in 0..self.lay_n:
-                    if needs_drop(t, g, self.lay_ty[k]):
+                    if needs_drop(t, g, self.lay_ty[self.lay_base + k]):
                         owned = True
                 if owned:
                     if nv >= len(rows):
@@ -2737,15 +2822,15 @@ class Lower:
             self.payload_layout(t, g, x, rows[k])
             let tail = -1
             for q in 0..self.lay_n:
-                if self.lay_ty[q] == x:
+                if self.lay_ty[self.lay_base + q] == x:
                     tail = q
             let nxt = -1
             if tail >= 0:
-                nxt = self.f.load(int(Rp.Ptr), -1, self.f.field(cur, self.lay_off[tail]))
+                nxt = self.f.load(int(Rp.Ptr), -1, self.f.field(cur, self.lay_off[self.lay_base + tail]))
             for q in 0..self.lay_n:
-                let ft = self.lay_ty[q]
+                let ft = self.lay_ty[self.lay_base + q]
                 if q != tail and needs_drop(t, g, ft):
-                    self.drop_value(t, g, self.f.load(self.rep(t, g, ft), -1, self.f.field(cur, self.lay_off[q])), ft)
+                    self.drop_value(t, g, self.f.load(self.rep(t, g, ft), -1, self.f.field(cur, self.lay_off[self.lay_base + q])), ft)
             self.f.free(cur)
             if tail >= 0:
                 self.f.arg(nxt)
@@ -2783,11 +2868,11 @@ class Lower:
             self.f.set_block(blocks[k])
             self.payload_layout(t, g, x, rows[k])
             for j in 0..self.lay_n:
-                let ft = self.lay_ty[j]
-                let v = self.f.load(self.rep(t, g, ft), -1, self.f.field(p, self.lay_off[j]))
+                let ft = self.lay_ty[self.lay_base + j]
+                let v = self.f.load(self.rep(t, g, ft), -1, self.f.field(p, self.lay_off[self.lay_base + j]))
                 if needs_drop(t, g, ft):
                     v = self.clone_value(t, g, v, ft)
-                self.f.store(self.f.field(q, self.lay_off[j]), v)
+                self.f.store(self.f.field(q, self.lay_off[self.lay_base + j]), v)
             self.f.br(end)
         self.f.set_block(end)
         self.f.ret_v(q)
@@ -2847,7 +2932,7 @@ class Lower:
         let end = self.addr_end(a, fn_node)
         let limit = self.addr_limit(a, fn_node)
         self.scanned += end - fn_node
-        let w = new_txt()
+        let w = Txt(b=new_buf(int, 32), n=0)
         for i in fn_node..end:
             if direct_addr(a, i) and a.toks.start[a.tok[i]] < limit:
                 self.note_addr(t, ty, a, i, &mut w)
@@ -2867,7 +2952,7 @@ class Lower:
         if facts.site[k] >= end:
             return True
         let limit = self.addr_limit(a, fn_node)
-        let w = new_txt()
+        let w = Txt(b=new_buf(int, 32), n=0)
         while facts.site[k] < end:
             let i = facts.site[k]
             if i < fn_node or not direct_addr(a, i):
@@ -2882,7 +2967,7 @@ class Lower:
     def is_addr(self, a: &Ast, tok: int) -> bool:
         if self.addr.cnt == 0:
             return False
-        let w = new_txt()
+        let w = Txt(b=new_buf(int, 32), n=0)
         for q in a.toks.start[tok]..a.toks.end[tok]:
             w.put_byte(a.byte_at(q))
         return self.addr.find(&w) >= 0
@@ -2995,11 +3080,15 @@ class Lower:
     # the forward scan in class_block would select.
     def class_chain(mut self, g: &mut Syms, sym: int) -> int:
         self.fc_check(g)
-        if self.ch_len[sym] == 0:
+        if self.ch_from[sym] == 0:
+            # Reserve a length and at most eight rows, commit only rows used.
+            if self.ch_n + 9 > len(self.ch_at):
+                self.ch_at = buf_resize(self.ch_at, (self.ch_n + 9) * 2)
+            let start = self.ch_n + 1
             let n = 0
             let cur = sym
             while cur >= 0 and n < 8:
-                self.ch_at[sym * 8 + n] = cur
+                self.ch_at[start + n] = cur
                 n = n + 1
                 let p = g.member_head(cur) - 1
                 while p >= 0 and g.kind[p] != int(Sk.Parent):
@@ -3007,8 +3096,10 @@ class Lower:
                 if p < 0:
                     break
                 cur = g.find_class_row(p)
-            self.ch_len[sym] = n + 1
-        return self.ch_len[sym] - 1
+            self.ch_at[self.ch_n] = n
+            self.ch_from[sym] = start
+            self.ch_n = start + n
+        return self.ch_at[self.ch_from[sym] - 1]
 
     # Truncation can replace rows without changing the final count.
     def fc_check(mut self, g: &Syms) -> void:
@@ -3016,15 +3107,15 @@ class Lower:
             return
         self.fc_gn = g.n
         self.fc_gen = g.gen
-        if len(self.ch_len) < g.n + 1:
-            self.ch_len = new_buf(int, g.n * 2 + 1)
-            self.ch_at = new_buf(int, (g.n * 2 + 1) * 8)
+        if len(self.ch_from) < g.n + 1:
+            self.ch_from = new_buf(int, g.n * 2 + 1)
             self.fl_len = new_buf(int, g.n * 2 + 1)
             self.fl_from = new_buf(int, g.n * 2 + 1)
         else:
-            for i in 0..len(self.ch_len):
-                self.ch_len[i] = 0
+            for i in 0..len(self.ch_from):
+                self.ch_from[i] = 0
                 self.fl_len[i] = 0
+        self.ch_n = 0
         self.fl_n = 0
 
     # The field rows of class row `owner`, in order, in `fl_pool[fl_from[owner] ..]`.
@@ -3057,7 +3148,7 @@ class Lower:
         let alias = -1
         let c = n - 1
         while c >= 0:
-            let owner = self.ch_at[sym * 8 + c]
+            let owner = self.ch_at[self.ch_from[sym] + c]
             let cnt = self.field_rows(g, owner)
             let from = self.fl_from[owner]
             for q in 0..cnt:
@@ -3358,7 +3449,7 @@ class Lower:
 
     # The mangled name of a method or static function `name` of the class `row`.
     def method_name(mut self, g: &Syms, a: &Ast, row: int, tok: int) -> int:
-        let w = new_txt()
+        let w = Txt(b=new_buf(int, 32), n=0)
         for q in g.off[row]..g.off[row] + g.size[row]:
             w.put_byte(g.pool[q])
         w.put_byte('_')
@@ -3442,41 +3533,50 @@ class Lower:
             self.unsupported(n)
             return self.f.undef(int(Rp.I64))
         let pending = self.pending_n
-        let vals: buf<int> = new_buf(int, 8)
+        let arg_base = self.call_top
         let i = 0
         if first == 1:
-            vals[0] = recv
+            self.push_arg(recv)
             i = 1
         let c = a.child[n]
         while c >= 0:
-            if i >= len(vals):
-                vals = buf_resize(vals, i * 2)
             let v = self.argument(t, g, ty, a, c, sig, i)
             if i < t.count_of(sig):
                 v = self.coerce(t, g, v, self.nd(t, ty, c), t.arg(sig, i))
                 if t.marked(sig, i) and t.kind[t.arg(sig, i)] != int(Ty.Ref):
                     v = self.consume(t, g, a, c, v, self.nd(t, ty, c))
                     self.protect(t, g, v, self.nd(t, ty, c))
-            vals[i] = v
+            self.push_arg(v)
             i = i + 1
             c = a.next[c]
         self.pending_n = pending
-        for j in 0..i:
-            self.f.arg(vals[j])
-        let mid = self.method_name(g, a, row, a.tok[callee])
+        self.emit_args(arg_base)
+        let mid = -1
         if g.ty[row] > 0:
             if first == 0:
                 self.unsupported(n)
                 return self.f.undef(int(Rp.I64))
             let ot = self.strip_refs(t, self.nd(t, ty, o))
-            let mn = self.method_node_of(g, a, row, a.tok[callee])
+            # A resolved method row uniquely identifies its declaring class.
+            if method >= len(self.iq_method):
+                self.iq_method = buf_resize(self.iq_method, (method + 1) * 2)
+            let mn = self.iq_method[method] - 1
+            if mn < 0:
+                mn = self.method_node_of(g, a, row, a.tok[callee])
+                self.iq_method[method] = mn + 1
             if mn < 0:
                 self.unsupported(n)
                 return self.f.undef(int(Rp.I64))
-            let base = new_txt()
-            self.names.put(&mut base, mid)
-            mid = self.inst_name(&base, ot)
-            self.want_instance(mn, ot, row)
+            let entry = self.queue_instance(mn, ot, row, -1)
+            if self.iq_id[entry] < 0:
+                mid = self.method_name(g, a, row, a.tok[callee])
+                let base = Txt(b=new_buf(int, 32), n=0)
+                self.names.put(&mut base, mid)
+                mid = self.inst_name(&base, ot)
+                self.iq_id[entry] = mid
+            mid = self.iq_id[entry]
+        else:
+            mid = self.method_name(g, a, row, a.tok[callee])
         return self.checked_call(t, g, a, sig, rr, mid, False)
 
     # ---- ownership -----------------------------------------------------------
@@ -3510,7 +3610,7 @@ class Lower:
     # The name number of the glue function of type `x`: `drop.N` (kind 0) or `clone.N`
     # (kind 1); it is generated when the module is finished.
     def glue(mut self, x: int, kind: int) -> int:
-        let w = new_txt()
+        let w = Txt(b=new_buf(int, 32), n=0)
         if kind == 0:
             w.put("drop.")
         else:
@@ -3536,7 +3636,7 @@ class Lower:
             return False
         let n = self.class_chain(g, sym)
         for c in 0..n:
-            let owner = self.ch_at[sym * 8 + c]
+            let owner = self.ch_at[self.ch_from[sym] + c]
             if destructor(g, owner) >= 0:
                 return False
             let count = self.field_rows(g, owner)
@@ -3692,18 +3792,13 @@ class Lower:
         let off = 0
         let c = n - 1
         while c >= 0:
-            let owner = self.ch_at[sym * 8 + c]
+            let owner = self.ch_at[self.ch_from[sym] + c]
             let count = self.field_rows(g, owner)
             let start = self.fl_from[owner]
             for j in start..start + count:
                 let ft = subst_env(t, g.ty[self.fl_pool[j]], x)
                 off = align_up(off, st_align(t, g, ft))
-                if self.lay_n >= len(self.lay_ty):
-                    self.lay_ty = buf_resize(self.lay_ty, (self.lay_n + 1) * 2)
-                    self.lay_off = buf_resize(self.lay_off, (self.lay_n + 1) * 2)
-                self.lay_ty[self.lay_n] = ft
-                self.lay_off[self.lay_n] = off
-                self.lay_n = self.lay_n + 1
+                self.layout_field(ft, off)
                 off = off + st_size(t, g, ft)
             c = c - 1
 
@@ -3713,7 +3808,7 @@ class Lower:
             if row < 0 or row == stop:
                 return
             if destructor(g, row) >= 0:
-                let name = new_txt()
+                let name = Txt(b=new_buf(int, 32), n=0)
                 for j in g.off[row]..g.off[row] + g.size[row]:
                     name.put_byte(g.pool[j])
                 if row < len(g.release_at) and g.release_at[row] > 0:
@@ -3721,7 +3816,7 @@ class Lower:
                     if index >= self.lay_n:
                         self.unsupported(0)
                         return
-                    emit_release_binding(&mut self.f, &mut self.names, &name, ptr, self.lay_off[index])
+                    emit_release_binding(&mut self.f, &mut self.names, &name, ptr, self.lay_off[self.lay_base + index])
                 else:
                     name.put("___drop__")
                     self.f.arg(ptr)
@@ -3738,7 +3833,7 @@ class Lower:
             let x = self.glue_ty[self.glue_done]
             let kind = self.glue_kind[self.glue_done]
             self.glue_done = self.glue_done + 1
-            let name = new_txt()
+            let name = Txt(b=new_buf(int, 32), n=0)
             if kind == 0:
                 name.put("drop.")
             else:
@@ -3788,28 +3883,25 @@ class Lower:
     # emitted, when the class has no such field.
     def glue_class_loop(mut self, t: &mut Tys, g: &mut Syms, x: int, p0: int) -> bool:
         let n = self.lay_n
-        let ftys: buf<int> = new_buf(int, n + 1)
-        let foffs: buf<int> = new_buf(int, n + 1)
-        for i in 0..n:
-            ftys[i] = self.lay_ty[i]
-            foffs[i] = self.lay_off[i]
+        let base = self.pin_layout()
         let tail = -1
         let var = -1
         let vfield = -1
         for i in 0..n:
-            let et = ftys[i]
+            let et = self.lay_ty[base + i]
             if t.kind[et] == int(Ty.Named) and g.kind[t.a[et]] == int(Sk.Enum) and has_payload(t, g, t.a[et]):
                 for v in 0..g.n:
                     if g.info[v] == t.a[et] and g.kind[v] == int(Sk.Variant) and var < 0:
                         self.payload_layout(t, g, et, v)
                         for q in 0..self.lay_n:
-                            if self.lay_ty[q] == x:
+                            if self.lay_ty[self.lay_base + q] == x:
                                 tail = i
                                 var = v
                                 vfield = q
+        self.restore_layout(base)
         if tail < 0:
             return False
-        let et = ftys[tail]
+        let et = self.lay_ty[base + tail]
         let top = self.f.new_block()
         self.f.arg(p0)
         self.f.br(top)
@@ -3817,9 +3909,10 @@ class Lower:
         let cur = self.f.param(top, int(Rp.Ptr), -1)
         self.finalize(g, t.a[x], -1, cur)
         for i in 0..n:
-            if i != tail and needs_drop(t, g, ftys[i]):
-                self.drop_value(t, g, self.f.load(self.rep(t, g, ftys[i]), -1, self.f.field(cur, foffs[i])), ftys[i])
-        let e = self.f.load(int(Rp.Ptr), -1, self.f.field(cur, foffs[tail]))
+            if i != tail and needs_drop(t, g, self.lay_ty[base + i]):
+                let ft = self.lay_ty[base + i]
+                self.drop_value(t, g, self.f.load(self.rep(t, g, ft), -1, self.f.field(cur, self.lay_off[base + i])), ft)
+        let e = self.f.load(int(Rp.Ptr), -1, self.f.field(cur, self.lay_off[base + tail]))
         self.f.free(cur)
         let tag = self.f.load(int(Rp.I64), -1, self.f.field(e, 0))
         let hit = self.f.new_block()
@@ -3831,10 +3924,10 @@ class Lower:
         self.f.ret_void()
         self.f.set_block(hit)
         self.payload_layout(t, g, et, var)
-        let nxt = self.f.load(int(Rp.Ptr), -1, self.f.field(e, self.lay_off[vfield]))
+        let nxt = self.f.load(int(Rp.Ptr), -1, self.f.field(e, self.lay_off[self.lay_base + vfield]))
         for q in 0..self.lay_n:
-            if q != vfield and needs_drop(t, g, self.lay_ty[q]):
-                self.drop_value(t, g, self.f.load(self.rep(t, g, self.lay_ty[q]), -1, self.f.field(e, self.lay_off[q])), self.lay_ty[q])
+            if q != vfield and needs_drop(t, g, self.lay_ty[self.lay_base + q]):
+                self.drop_value(t, g, self.f.load(self.rep(t, g, self.lay_ty[self.lay_base + q]), -1, self.f.field(e, self.lay_off[self.lay_base + q])), self.lay_ty[self.lay_base + q])
         self.f.free(e)
         self.f.arg(nxt)
         self.f.br(top)
@@ -3896,18 +3989,18 @@ class Lower:
 
     def glue_drop_fields(mut self, t: &mut Tys, g: &mut Syms, p: int) -> void:
         for i in 0..self.lay_n:
-            let ft = self.lay_ty[i]
+            let ft = self.lay_ty[self.lay_base + i]
             if needs_drop(t, g, ft):
-                let v = self.f.load(self.rep(t, g, ft), -1, self.f.field(p, self.lay_off[i]))
+                let v = self.f.load(self.rep(t, g, ft), -1, self.f.field(p, self.lay_off[self.lay_base + i]))
                 self.drop_value(t, g, v, ft)
 
     def glue_clone_fields(mut self, t: &Tys, g: &mut Syms, p: int, q: int) -> void:
         for i in 0..self.lay_n:
-            let ft = self.lay_ty[i]
-            let v = self.f.load(self.rep(t, g, ft), -1, self.f.field(p, self.lay_off[i]))
+            let ft = self.lay_ty[self.lay_base + i]
+            let v = self.f.load(self.rep(t, g, ft), -1, self.f.field(p, self.lay_off[self.lay_base + i]))
             if needs_drop(t, g, ft):
                 v = self.clone_value(t, g, v, ft)
-            self.f.store(self.f.field(q, self.lay_off[i]), v)
+            self.f.store(self.f.field(q, self.lay_off[self.lay_base + i]), v)
 
     # ---- functions -----------------------------------------------------------
 
@@ -3941,7 +4034,7 @@ class Lower:
                 sig0 = g.ty[mr]
         let sig = subst_env(t, sig0, self.penv)
         let rr = self.rep(t, g, t.c[sig])
-        let name = new_txt()
+        let name = Txt(b=new_buf(int, 32), n=0)
         if cls >= 0:
             for q in g.off[cls]..g.off[cls] + g.size[cls]:
                 name.put_byte(g.pool[q])
@@ -3971,9 +4064,7 @@ class Lower:
         if self.pnm >= 0:
             self.nested_declare_self(a, fn_node)
         self.sc.truncate(0)
-        self.dk = new_buf(int, 64)
-        self.dv = new_buf(int, 64)
-        self.dn = 0
+        self.d_reset()
         self.nv = 0
         self.inc_n = 0
         self.nloops = 0
@@ -4134,7 +4225,7 @@ class Lower:
         g_add_syscall_stub(&mut self.mc)
         g_add_rodata(&mut self.mc, &self.sbytes)
         for k in 0..self.gl_n:
-            let w = new_txt()
+            let w = Txt(b=new_buf(int, 32), n=0)
             self.names.put(&mut w, self.gl_name[k])
             g_add_global(&mut self.mc, &w, self.gl_size[k])
         return target_object(&self.mc, closed_unit)
@@ -4159,7 +4250,13 @@ def same_text(a: &Ast, x: int, y: int) -> bool:
     return True
 
 def new_lower() -> Lower:
-    let lw = make_lower(new_lib())
+    return sized_lower(0)
+
+# Independent high-water estimates for the instruction columns and operand
+# pool. Dense code and generic expansion still use Lib.grow_cols.
+def sized_lower(tokens: int) -> Lower:
+    let rows = 512 + tokens * 3 // 2
+    let lw = make_lower(layout_lib(rows, 16, 16, rows + tokens, 1024, 8))
     lw.mc.a.acc.sbx = target_sandbox
     lw.rt_exit = lw.names.add("exit")
     lw.rt_calloc = lw.names.add("calloc")
@@ -4178,7 +4275,7 @@ def reader_lower() -> Lower:
     return lw
 
 def make_lower(take storage: Lib) -> Lower:
-    return Lower(f=new_fun("", 0), rs=new_reps(), names=new_names(), nstr=0, cd_name=new_buf(int, 8), cd_sig=new_buf(int, 8), cd_var=new_buf(int, 8), cd_n=0, sc=new_syms(), v_rep=new_buf(int, 16), v_ty=new_buf(int, 16), v_slot=new_buf(int, 16), dv_fn=new_buf(int, 16), dv_tid=new_buf(int, 16), dv_slot=new_buf(int, 16), dv_par=new_buf(int, 16), dv_nm=new_buf(int, 16), dv_names=new_txt(), dv_n=0, in_params=False, v_flag=new_buf(int, 16), tmp_v=new_buf(int, 8), tmp_ty=new_buf(int, 8), tmp_n=0, no_own=0, own_st=new_buf(int, 16), own_n=0, ld=new_buf(int, 8), glue_ty=new_buf(int, 8), glue_kind=new_buf(int, 8), glue_n=0, glue_done=0, lay_ty=new_buf(int, 8), lay_off=new_buf(int, 8), lay_n=0, addr=new_names(), scanned=0, fty=0, rt_exit=0, rt_calloc=0, rt_strlen=0, rt_malloc=0, main_fn=False, rt_free=0, rt_strdup=0, rt_memcpy=0, rt_strcmp=0, rt_write=0, or_mark=-1, opt=1, mc=new_gen(), sbytes=new_txt(), mc_err=0, ver_err=0, lib=storage, cur_id=-1, fc_gn=-1, fc_gen=-1, ch_len=new_buf(int, 8), ch_at=new_buf(int, 64), fl_len=new_buf(int, 8), fl_from=new_buf(int, 8), fl_pool=new_buf(int, 16), fl_n=0, penv=-1, ue=new_buf(int, 16), iq_node=new_buf(int, 8), iq_env=new_buf(int, 8), iq_cls=new_buf(int, 8), iq_nm=new_buf(int, 8), nf_tok=new_buf(int, 8), nf_node=new_buf(int, 8), nf_id=new_buf(int, 8), nf_n=0, pnm=-1, tag=new_txt(), uses_rt=False, ext_mode=False, ext_slot=new_buf(int, 16), gl_name=new_buf(int, 8), gl_size=new_buf(int, 8), gl_n=0, tailb=-1, tailm=-1, retx=-1, iq_n=0, iq_done=0, lis=-1, error_ty=-1, error_out=-1, rescue=-1, rescue_var=-1, rescue_mark=0, pending_v=new_buf(int, 8), pending_ty=new_buf(int, 8), pending_n=0, nv=0, dk=new_buf(int, 64), dv=new_buf(int, 64), dn=0, sealed=new_buf(int, 16), inc_head=new_buf(int, 16), inc_var=new_buf(int, 16), inc_tail=new_buf(int, 16), inc_next=new_buf(int, 16), inc_n=0, pe_head=new_buf(int, 16), pe_next=new_buf(int, 16), pe_cap=new_buf(int, 16), lc=new_buf(int, 8), lb=new_buf(int, 8), nloops=0, ret_ty=0, bad=0, bad_node=-1, bad_copy=False)
+    return Lower(f=new_fun("", 0), rs=new_reps(), names=new_names(), nstr=0, cd_name=new_buf(int, 8), cd_sig=new_buf(int, 8), cd_var=new_buf(int, 8), cd_n=0, sc=new_syms(), v_rep=new_buf(int, 16), v_ty=new_buf(int, 16), v_slot=new_buf(int, 16), dv_fn=new_buf(int, 16), dv_tid=new_buf(int, 16), dv_slot=new_buf(int, 16), dv_par=new_buf(int, 16), dv_nm=new_buf(int, 16), dv_names=new_txt(), dv_n=0, in_params=False, v_flag=new_buf(int, 16), tmp_v=new_buf(int, 8), tmp_ty=new_buf(int, 8), tmp_n=0, no_own=0, own_st=new_buf(int, 16), own_n=0, ld=new_buf(int, 8), glue_ty=new_buf(int, 8), glue_kind=new_buf(int, 8), glue_n=0, glue_done=0, lay_ty=new_buf(int, 8), lay_off=new_buf(int, 8), lay_base=0, lay_n=0, addr=new_names(), scanned=0, fty=0, rt_exit=0, rt_calloc=0, rt_strlen=0, rt_malloc=0, main_fn=False, rt_free=0, rt_strdup=0, rt_memcpy=0, rt_strcmp=0, rt_write=0, or_mark=-1, opt=1, mc=new_gen(), sbytes=new_txt(), mc_err=0, ver_err=0, lib=storage, cur_id=-1, fc_gn=-1, fc_gen=-1, ch_from=new_buf(int, 8), ch_at=new_buf(int, 16), ch_n=0, fl_len=new_buf(int, 8), fl_from=new_buf(int, 8), fl_pool=new_buf(int, 16), fl_n=0, penv=-1, ue=new_buf(int, 16), iq_node=new_buf(int, 8), iq_env=new_buf(int, 8), iq_cls=new_buf(int, 8), iq_nm=new_buf(int, 8), iq_index=new_buf(int, 16), iq_id=new_buf(int, 8), iq_method=new_buf(int, 8), iq_listener=new_buf(int, 0), iq_seen=0, nf_tok=new_buf(int, 8), nf_node=new_buf(int, 8), nf_id=new_buf(int, 8), nf_n=0, pnm=-1, tag=new_txt(), uses_rt=False, ext_mode=False, ext_slot=new_buf(int, 16), gl_name=new_buf(int, 8), gl_size=new_buf(int, 8), gl_n=0, tailb=-1, tailm=-1, retx=-1, iq_n=0, iq_done=0, lis=-1, error_ty=-1, error_out=-1, rescue=-1, rescue_var=-1, rescue_mark=0, pending_v=new_buf(int, 8), pending_ty=new_buf(int, 8), pending_n=0, call_vals=new_buf(int, 8), call_top=0, nv=0, dk=new_buf(int, 64), dv=new_buf(int, 64), dn=0, sealed=new_buf(int, 16), inc_head=new_buf(int, 16), inc_var=new_buf(int, 16), inc_tail=new_buf(int, 16), inc_next=new_buf(int, 16), inc_n=0, pe_head=new_buf(int, 16), pe_next=new_buf(int, 16), pe_cap=new_buf(int, 16), lc=new_buf(int, 8), lb=new_buf(int, 8), nloops=0, ret_ty=0, bad=0, bad_node=-1, bad_copy=False)
 
 # Build once after preparing the flattened AST. Row zero ends a unit chain.
 # Rows follow declaration order (including methods), independent of arena ids.

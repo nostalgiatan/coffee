@@ -216,6 +216,37 @@ def mach_exe_sign(out: &mut Txt, text: int, slots: int) -> void:
         out.put_all(&hash)
 
 def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
+    let empty = new_buf(int, 0)
+    return mach_executable_at(obj, arm, &empty, &empty)
+
+# The merged object is still canonical, with all symbols and relocation
+# records checked in input order. Only scatter complete aligned units at
+# final emission, keeping pool, data and import order independent of moves.
+def link_mach_dev_plan(objects: &buf<Txt>, arm: bool, plan: &buf<int>) -> Txt:
+    let widths = mach_dev_slots(objects, arm, 0)
+    if len(widths) == 0 or len(plan) != 2 * len(widths) + 1:
+        return new_txt()
+    let obj = mach_merge_slots(objects, arm, &widths)
+    if obj.n == 0:
+        return obj
+    return mach_executable_at(&obj, arm, plan, &widths)
+
+def mach_text_unit(src: &buf<int>, at: int) -> int:
+    let lo = 0
+    let hi = len(src)
+    while lo + 1 < hi:
+        let mid = (lo + hi) // 2
+        if src[mid] <= at:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+def mach_text_offset(src: &buf<int>, dst: &buf<int>, at: int) -> int:
+    let i = mach_text_unit(src, at)
+    return dst[i] + at - src[i]
+
+def mach_executable_at(obj: &Txt, arm: bool, plan: &buf<int>, widths: &buf<int>) -> Txt:
     let o = new_obj()
     o.ro.clear()
     let a = new_asm()
@@ -261,6 +292,28 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
         ncmds += 1
     let code = align_to(32 + commands, 16)
     let code_size = rd64(obj, 144)
+    let src = new_buf(int, len(widths))
+    let dst = text_positions(plan, widths, True)
+    if len(plan) > 0:
+        if len(dst) == 0:
+            return new_txt()
+        let total = 0
+        for i in 0..len(widths):
+            src[i] = total
+            total += widths[i]
+        if total != code_size:
+            return new_txt()
+        code_size = plan[len(plan) - 1]
+        for i in 0..o.ns:
+            if o.s_sec[i] == 1 and o.s_def[i] >= 0:
+                let unit = mach_text_unit(&src, o.s_def[i])
+                let offset = o.s_def[i] - src[unit]
+                if offset + o.s_size[i] > widths[unit]:
+                    return new_txt()
+                o.s_def[i] = dst[unit] + offset
+        for k in 0..a.nrl:
+            a.rl_at[k] = mach_text_offset(&src, &dst, a.rl_at[k])
+        entry = o.s_def[main_id - 2]
     let stubs = align_to(code + code_size, 16)
     let stride = mach_stub_size(arm)
     let pool = align_to(stubs + imports * stride, 16)
@@ -368,7 +421,16 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
         return new_txt()
     pad_to(&mut out, 16)
     let source = rd32(obj, 152)
-    mach_copy(&mut out, obj, source, source + code_size)
+    if len(plan) == 0:
+        mach_copy(&mut out, obj, source, source + code_size)
+    else:
+        for k in 0..len(widths):
+            let id = plan[2 * k]
+            let gap = code + dst[id] - out.n
+            put_zeros(&mut out, gap)
+            mach_copy(&mut out, obj, source + src[id], source + src[id] + widths[id])
+        let padding = code + code_size - out.n
+        put_zeros(&mut out, padding)
     if not mach_exe_relocate(&o, &a, &mut out, code, pool, data, arm, stubs, got, imports):
         say("macho: relocation out of range\n")
         return new_txt()
@@ -399,6 +461,8 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
             addr = pool  # l_cf_ro
             out.b[pos + 5] = ntext
         else:
+            if len(plan) > 0:
+                addr = mach_text_offset(&src, &dst, addr)
             addr += code
         wr64(&mut out, pos + 8, base + addr)
     for k in locals..count:

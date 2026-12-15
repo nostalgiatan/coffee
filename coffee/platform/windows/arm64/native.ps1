@@ -107,6 +107,10 @@ try {
         if ($LASTEXITCODE -or "$greeting" -cne 'Hello, Coffee!') { throw 'Sample failed' }
         Test-Lsp
         if ($BuiltinPE) {
+            $json = & "$out/tea.exe" test --locked --json -j 1 tests/test_main.cf
+            if ($LASTEXITCODE -or "$json" -cne '{"file":"tests/test_main.cf","status":"success","exit_code":0,"cached":false,"output":""}') {
+                throw "Unexpected Tea JSON report: $json"
+            }
             & "$out/tea.exe" build --target=aarch64-windows --locked -j 1
             if ($LASTEXITCODE) { throw 'tea build failed' }
             Assert-Arm64 target/build/demo.exe

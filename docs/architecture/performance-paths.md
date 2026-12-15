@@ -2,6 +2,58 @@
 
 [Roadmap](roadmap.md) · [Measurement history](../explanation/performance.md) · [Reproduction tool](../../coffee/driver/tools/measure_modules.md)
 
+<a id="local-work"></a>
+
+## Local checking and shorter allocation lifetimes · 2026-12-15
+
+Both compilers built the same revised driver sources on Linux x86-64.
+The baseline is `c68e3cb` and the candidate binary starts with SHA-256
+`eb5b3d815f87`. The [session runner](../../coffee/driver/tools/measure-session.sh)
+pinned both modes to CPU 7 with one worker, `--verify` and compact links.
+It alternated mode order within 30 pairs per compiler. The edit changes
+one return in the entry file. Each pair checks the published bytes.
+
+| Request | Fresh baseline p50 / p95, ms | Fresh candidate | Session baseline | Session candidate |
+| --- | ---: | ---: | ---: | ---: |
+| Unchanged | 27.379 / 29.022 | 27.523 / 28.406 | 19.595 / 20.215 | 19.834 / 24.622 |
+| Edit | 114.654 / 134.433 | 111.950 / 124.394 | 78.519 / 83.578 | 74.986 / 82.870 |
+| Restore | 112.636 / 127.338 | 109.981 / 118.217 | 78.575 / 85.313 | 74.730 / 85.207 |
+
+The fresh edit still exceeds 100 ms. The session's no-change p95 rose
+by 4.4 ms. Thirty samples give limited information about the tail.
+The last observed session RSS after an edit rose from 25,432 to 25,796 KiB.
+Five alternating whole builds per compiler with `-j 1 --verify` took
+2.04 and 2.05 s median. Median peak RSS was 177,168 and 176,940 KiB.
+Neither measurement establishes a throughput or peak memory improvement.
+
+The [allocation probe](../../coffee/driver/tools/measure-allocations.sh)
+used the candidate to instrument both compiler source trees and verified
+the output separately. Counts are cumulative calls and bytes at the
+static runtime boundary. They include storage later released or reused.
+
+| Requested bytes | Baseline | Candidate |
+| --- | ---: | ---: |
+| Type checks | 14,377,502 | 16,050,446 |
+| Ownership | 36,770,465 | 40,033,881 |
+| IR lowering | 503,673,703 | 238,473,183 |
+| Optimization | 333,423,484 | 304,043,404 |
+| Code generation | 292,153,316 | 246,123,516 |
+| All phases | 1,662,270,428 | 1,319,245,395 |
+
+Lowering requests fell 52.7%. Instruction columns start at 512 plus
+1.5 rows per token and the operand pool starts at 512 plus 2.5 per token.
+Both can grow for dense inputs. Lowering also reuses definition and
+argument storage. Optimizer work arrays, escape analysis and emission
+reuse temporary buffers within their respective lifetimes. The private
+type suffix and reverse loan edges add work in the front end.
+
+Overall requests fell from 968,921 to 865,665. Bytes cleared on reuse
+fell from 813,811,151 to 658,740,405. Runtime `memcpy` bytes fell from
+567,168,209 to 549,490,107, although the lowering interval alone copied
+about 0.77 MB more. These counters do not measure cache misses. The
+[reproduction commands](#allocation-evidence) below also apply here with
+`BASE_TREE` checked out at `c68e3cb`.
+
 <a id="module-repair"></a>
 
 ## Module repair and layout reuse · 2026-12-15

@@ -1,0 +1,115 @@
+from cstr import *
+from files import *
+from flat import *
+from drive import *
+from incr_parse import *
+
+def arena_fragment(fl: &mut Flat, source: str) -> void:
+    let text = txt_of(&source)
+    fl.enter(fl.begin_unit(&txt_of("source")))
+    fl.copy_lines(&text, 0, text.n)
+    fl.modules.sources.put_all(&cache_digest(&text))
+
+def same_arena(a: &Ast, b: &Ast) -> bool:
+    if a.err_count + b.err_count != 0 or a.count != b.count or a.toks.count != b.toks.count:
+        return False
+    for q in 0..a.toks.count:
+        if a.toks.kind[q] != b.toks.kind[q] or a.toks.start[q] != b.toks.start[q] or a.toks.end[q] != b.toks.end[q] or a.toks.line[q] != b.toks.line[q] or a.toks.col[q] != b.toks.col[q]:
+            return False
+    for i in 0..a.count:
+        if a.kind[i] != b.kind[i] or a.tok[i] != b.tok[i] or a.end[i] != b.end[i] or a.child[i] != b.child[i] or a.next[i] != b.next[i]:
+            return False
+        if a.pa[i] != b.pa[i] or a.pb[i] != b.pb[i] or a.pc[i] != b.pc[i] or a.pd[i] != b.pd[i]:
+            return False
+    return True
+
+# Recovery at a local EOF must leave the following definition intact.
+def arena_recovery() -> bool:
+    let fl = new_flat()
+    fl.parts = new_buf(ModuleSource, 2)
+    arena_fragment(&mut fl, "def broken() -> int:\n")
+    arena_fragment(&mut fl, "def valid() -> int:\n    return 1\n")
+    let scope = new_module_scope()
+    resolve_modules(&mut fl, &mut scope)
+    let cache = new_suite_cache()
+    let tree = parse_suites(&fl, new_tokens(), &mut cache, &new_txt(), False)
+    let first = tree.child[tree.root]
+    if tree.err_count == 0 or first < 0 or tree.next[first] < 0:
+        return False
+    let second = tree.next[first]
+    return tree.kind[second] == int(Nk.Fn) and tree.toks.kind[tree.tok[second]] == int(Tk.KwDef) and tree.toks.kind[tree.pa[second]] == int(Tk.Ident) and tree.pc[second] >= 0
+
+def private_columns(cap: int) -> bool:
+    let src = new_tokens_with_capacity(cap)
+    src.push(int(Tk.KwC), 1, 2, 3, 4)
+    src.push(int(Tk.Eof), 2, 2, 3, 5)
+    let out = module_parser_tokens(&src, True)
+    if len(out.kind) != 2 or len(out.start) != 2 or len(out.end) != 2 or len(out.line) != 2 or len(out.col) != 2 or out.count != 2 or out.kind[1] != int(Tk.Eof):
+        return False
+    out.kind[0] = u8(int(Tk.Ident))
+    out.start[0] = 9
+    out.end[0] = 10
+    out.line[0] = 11
+    out.col[0] = 12
+    out.push(int(Tk.Int), 1, 2, 3, 4)
+    return src.count == 2 and src.kind[0] == int(Tk.KwC) and src.start[0] == 1 and src.end[0] == 2 and src.line[0] == 3 and src.col[0] == 4
+
+def main() -> int:
+    if not private_columns(2) or not private_columns(4096):
+        return 5
+    if not arena_recovery():
+        return 4
+    let fl = new_flat()
+    fl.parts = new_buf(ModuleSource, 4)
+    fl.modules.context = cache_digest(&txt_of("compiler"))
+    arena_fragment(&mut fl, "def label(c: int) -> int:\n    return c + 1\n")
+    arena_fragment(&mut fl, "# gap\n")
+    let body = ""
+    for j in 0..64:
+        body += "{c + 2}"
+    arena_fragment(&mut fl, "def more(c: int) -> str:\n    return f\"" + body + "\"\n")
+    arena_fragment(&mut fl, "def main() -> int:\n    return 0\n")
+    let scope = new_module_scope()
+    resolve_modules(&mut fl, &mut scope)
+    let original = fl.parts[0].tokens.count
+    let cold = new_suite_cache()
+    let direct = parse_suites(&fl, new_tokens(), &mut cold, &new_txt(), True)
+    if fl.errs != 0 or direct.err_count != 0 or fl.parts[0].tokens.count != original or fl.parts[0].tokens.kind[3] != int(Tk.KwC):
+        return 1
+
+    # Force prefix capture on the same input. The retained local trees
+    # provide an independent reference for relocated interpolation spans.
+    session_active = True
+    fl.view.active = True
+    fl.view.live = new_buf(u8, fl.nunit)
+    session_prefix = new_buf(BoundPrefix, 1)
+    session_prefix[0] = BoundPrefix(seal=new_txt(), shape=new_txt(), scope=scope, trees=new_buf(ParsedModule, fl.nseg - 1), omitted=new_col(), gaps=new_col(), restored=0, size=0, ready=False, padding=0, lines=new_buf(int, 0), sources=new_buf(int, 0), owners=new_buf(int, 0), offsets=new_buf(int, 0), rename=False)
+    let capture = new_suite_cache()
+    let saved = parse_suites(&fl, new_tokens(), &mut capture, &new_txt(), True)
+    if not session_prefix[0].ready or not same_arena(&direct, &saved):
+        return 2
+    fl.view.local = True
+    for i in 0..2:
+        let hot = new_suite_cache()
+        let replay = parse_suites(&fl, new_tokens(), &mut hot, &new_txt(), True)
+        if not same_arena(&direct, &replay):
+            return 3
+        let rows = len(replay.kind)
+        let nodes = replay.count
+        say(f"warm node slots {rows}, used {nodes}\n")
+        let slots = len(replay.toks.kind)
+        let used = replay.toks.count
+        say(f"warm slots {slots}, used {used}\n")
+        if rows > nodes + 32 or slots > used + 20 or fl.parts[0].tokens.kind[3] != int(Tk.KwC):
+            return 6
+        replay.toks.kind[0] = u8(int(Tk.Error))
+        replay.toks.line[replay.toks.count - 1] = 0
+        replay.child[replay.root] = -1
+    fl.view.local = False
+    session_prefix[0].ready = False
+    fl.parts[2].continues = True
+    let failed = new_suite_cache()
+    let retry = parse_suites(&fl, new_tokens(), &mut failed, &new_txt(), True)
+    if len(session_prefix) != 0 or not same_arena(&direct, &retry):
+        return 7
+    return 0

@@ -70,7 +70,7 @@ require a Linux host.
 | Option | Effect |
 |---|---|
 | `--diagnostics=json` | Print [source diagnostics](#source-diagnostics) as newline-delimited JSON. |
-| `--dev-link` | Enable [development layouts](../architecture/compilation-sessions.md#development-linking). Use `--function-units` with `--modules DIR`, or `--link-modules DIR --incremental CACHE`. Static Linux x86-64 also supports `--incremental DIR --function-units`. |
+| `--dev-link` | Enable [development layouts](../architecture/compilation-sessions.md#development-linking). Use `--function-units` with `--modules DIR`, or `--link-modules DIR --incremental CACHE`. Static Linux x86-64 also supports `--incremental DIR --function-units`. Eligible ELF functions can move behind a jump. PE and Mach-O can move overflowing text to the tail. Omit this flag for compact output. |
 | `--function-units` | Split eligible top-level definitions in the entry file into [independent build units](../architecture/modular-bootstrap.md#function-units). Use with `--incremental` or `--modules` on a source build without `-g`. Disables inlining of split definitions into callers. |
 | `--frozen-imports` | Edit only the entry against a [checked local view](../architecture/modular-bootstrap.md#checked-imports) from a matching `--modules dir` build. Ignores changes to imported sources and search candidates. Fails on missing or incompatible records. Omit the switch to refresh from live sources. |
 | `--edit-module PATH` | With `--frozen-imports`, read only a recorded imported file or the recorded imports beneath a directory. The entry and other files stay pinned. A change requiring another unit to rebuild is rejected unless it is also selected. |

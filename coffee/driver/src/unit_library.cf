@@ -312,7 +312,8 @@ def replay_units(out: &Txt, backup: &Txt, receipt: &Txt, plan: &mut Txt, count: 
         return -1
     let image = read_replay(&source, &slice(plan, 32, 64), &mut blocks)
     let cursor = ReplayCursor(at=0, prev=0, last=0)
-    if not begin_replay(plan, 68 + count * 96, count, &image, &mut cursor):
+    let layout = new_edit_layout()
+    if not begin_edits(&mut layout, plan, 68 + count * 96, count, &mut image, &mut cursor):
         return -1
     let span = ReplaySpan(lo=0, hi=0)
     let prev = new_txt()
@@ -322,14 +323,17 @@ def replay_units(out: &Txt, backup: &Txt, receipt: &Txt, plan: &mut Txt, count: 
         if changed:
             prev.clear()
             prev.put_all(&candidates[k])
-        if not replay_row(plan, &mut cursor, changed, &mut prev, &mut image, &mut span):
+        let local = changed and len(layout.rows) != 0 and layout.rows[i] != 0
+        if local and not edit_function(&mut layout, plan, i, cursor.at, &prev, &mut image, &mut span):
+            return -1
+        if not replay_row(plan, &mut cursor, changed and not local, &mut prev, &mut image, &mut span):
             return -1
         if changed:
             let at = 68 + i * 96
-            if not cache_digest(&prev).same(&slice(plan, at + 64, at + 96)):
+            if not local and not cache_digest(&prev).same(&slice(plan, at + 64, at + 96)):
                 return -1
             k += 1
-    if k != changes.n or cursor.at != plan.n:
+    if k != changes.n or cursor.at != layout.end:
         return -1
     let digest = write_replay(out, &image, &span, &mut blocks, restore, changes.n > 1)
     if digest.n != 32:
@@ -476,7 +480,7 @@ def link_unit_set(dir: &Txt, out: &Txt, cache: &Txt, context: &Txt) -> int:
         return 1
     if eligible:
         let start = plan.n
-        if not hosted and not record_layout(&l, &ends, &mut plan):
+        if not hosted and not record_edit_layout(&l, &ends, &mut plan):
             plan.n = start
         let digest = linked_digest(&exe)
         for i in 0..32:

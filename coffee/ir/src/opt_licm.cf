@@ -108,6 +108,10 @@ def hoist_invariants(f: &mut Fun, dom: &DomInfo) -> bool:
                 pre0 = fb
         if outs != 1:
             pre0 = -1
+        # A split creates the preheader and ends this walk before moving
+        # anything. Only forward between sibling blocks if this walk will
+        # actually place their common load above both uses.
+        let ready = pre0 >= 0 and f.op[f.blast[pre0]] == int(Op.Br)
         # what can move, in order
         let n = 0
         for r in 0..dom.np:
@@ -145,7 +149,7 @@ def hoist_invariants(f: &mut Fun, dom: &DomInfo) -> bool:
                             let j = list[rr]
                             if same < 0 and f.op[j] == int(Op.Load) and f.rep[j] == f.rep[i] and f.ty[j] == f.ty[i] and f.follow(f.a[j]) == f.follow(f.a[i]):
                                 same = j
-                        if same >= 0:
+                        if ready and same >= 0:
                             replace_inst(f, i, same)
                             changed = True
                             i = nxt
@@ -176,7 +180,7 @@ def hoist_invariants(f: &mut Fun, dom: &DomInfo) -> bool:
         if outs == 0:
             continue
         let pre = -1
-        if outs == 1 and f.op[f.blast[pre0]] == int(Op.Br):
+        if ready:
             pre = pre0
         else:
             let keep = f.cur

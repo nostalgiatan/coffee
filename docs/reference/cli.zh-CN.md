@@ -42,7 +42,7 @@ coffee2 -c header.h [-o output.cfc]
 | `--emit-lib=runtime` | 输出可供 `cfjit` 加载的 [CFL2](ir-object.md)，加 `-g` 会另写 `.map`。 |
 | `--emit-ir` | 打印文本 IR，便于检查生成的指令。 |
 | `--diagnostics=json` | 每条解析、作用域、类型或所有权错误输出一行 JSON。不能和 `--time`、`--stats`、`--lint-perf`、`--emit-ir` 同用。 |
-| `--dev-link` | [开发时保留布局](../architecture/compilation-sessions.zh-CN.md)。源码模式搭配 `--modules DIR --function-units`，无源码模式搭配 `--link-modules DIR --incremental CACHE`。Linux x86-64 静态链接也支持 `--incremental DIR --function-units`。 |
+| `--dev-link` | [开发时保留布局](../architecture/compilation-sessions.zh-CN.md)。源码模式搭配 `--modules DIR --function-units`，无源码模式搭配 `--link-modules DIR --incremental CACHE`。Linux x86-64 静态链接也支持 `--incremental DIR --function-units`，可为符合条件的函数保留入口跳转。PE 和 Mach-O 可将超出容量的代码移到末尾。省略该开关使用紧凑布局。 |
 | `--function-units` | 将入口文件中的普通顶层函数拆成[独立编译单元](../architecture/modular-bootstrap.md#function-units)。与 `--incremental` 或 `--modules` 一同用于源码构建，不支持 `-g`。拆出的函数不会内联到调用方。 |
 | `--edit-module PATH` | 与 `--frozen-imports` 同用，只读取导入图中的指定文件或目录下的已记录依赖，入口也可离线。需要重建选区外单元时拒绝。 |
 | `--frozen-imports` | 首次用 `--modules dir` 联合构建，在相同命令上加此选项，可用[本地导入记录](../architecture/modular-bootstrap.md#checked-imports)离线修改入口。忽略依赖源码和搜索候选的变化，缺少记录或契约不符时失败。恢复源码并去掉此项即可更新依赖。 |

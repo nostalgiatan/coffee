@@ -16,28 +16,35 @@ class OwnPlan:
     literals: buf<int>
     # Direct item references share the checked ownership record.
     references: Txt
+    contract: Txt
+    consumers: Col
     need: Col
     retry: bool
     reparse: bool
     pinned: bool
 
-    def note(mut self, a: &Ast, f: int, u: int) -> void:
+    def note(mut self, a: &Ast, f: int, u: int, fixed: &mut Hash) -> void:
         if a.kind[f] != int(Nk.Fn) or a.pc[f] < 0 or a.pa[f] < 0 or type_param_count(a, f) != 0:
             return
         self.nodes.push(f)
         self.units.push(u)
         self.shape.add(u)
         self.shape.add(a.pd[f])
-        self.shape.add(ident_hash(a, a.pa[f]))
+        let name = ident_hash(a, a.pa[f])
+        self.shape.add(name)
+        # The slot identity is invariant even when its header may change.
+        fixed.add(u)
+        fixed.add(a.pd[f])
+        fixed.add(name)
 
-    def item(mut self, a: &Ast, n: int, u: int) -> void:
+    def item(mut self, a: &Ast, n: int, u: int, fixed: &mut Hash) -> void:
         if a.kind[n] == int(Nk.Class) and type_param_count(a, n) == 0:
             let m = a.child[n]
             while m >= 0:
-                self.note(a, m, u)
+                self.note(a, m, u, fixed)
                 m = a.next[m]
         elif a.kind[n] == int(Nk.Fn):
-            self.note(a, n, u)
+            self.note(a, n, u, fixed)
 
     def digest(self, a: &Ast, f: int) -> Hash:
         let w = new_walk()
@@ -45,19 +52,86 @@ class OwnPlan:
         return Hash(a=w.a, b=w.b)
 
     # Graph digest, per-unit token digests, then one carrier byte and
-    # three words per function. The direct reference lists follow this.
+    # three words per function. Direct rows precede the contract trailer.
     def prefix_size(self, bodies: &Txt) -> int:
         return 32 + bodies.n + self.nodes.n * 25
 
+    # Only on a full graph with a changed shape. Each unchanged source
+    # has the same direct item rows (same tokens and ordered name table).
+    # Add physical imports as well, so aliases, wildcards and cycles cannot
+    # hide consumers. Split entry units share the physical scope of main.
+    def invalidate(self, data: &Txt, bodies: &Txt, changed: &mut buf<int>, uses: &ModuleRows, physical: int) -> bool:
+        let n = bodies.n // 33
+        let base = self.prefix_size(bodies)
+        if physical <= 0 or physical > n or uses.n == 0 or self.contract.n != 32 + n * 16 or not binding_equal(data, base, &self.contract, 0):
+            return False
+        let head = new_buf(int, physical)
+        let links = new_col()
+        let users = new_col()
+        for i in 0..uses.n + self.consumers.n // 2:
+            let src = 0
+            let dep = 0
+            if i < uses.n:
+                src = uses.owner[i]
+                dep = uses.target[i]
+                if src < 0 or src >= physical or dep < 0 or dep >= physical:
+                    return False
+            else:
+                let j = (i - uses.n) * 2
+                src = self.consumers.b[j]
+                dep = self.consumers.b[j + 1]
+                if src >= physical:
+                    src = 0
+                if dep >= physical:
+                    dep = 0
+            links.push(head[dep])
+            users.push(src)
+            head[dep] = users.n
+        let queue = new_col()
+        let dirty = new_buf(u8, physical)
+        for u in 0..n:
+            let p = 32 + u * 16
+            if changed[u] != 0 or rd64(data, base + p) != rd64(&self.contract, p) or rd64(data, base + p + 8) != rd64(&self.contract, p + 8):
+                let owner = u
+                if owner >= physical:
+                    owner = 0
+                if dirty[owner] == 0:
+                    dirty[owner] = 1
+                    queue.push(owner)
+        if queue.n == 0:
+            return False
+        let at = 0
+        while at < queue.n:
+            let edge = head[queue.b[at]]
+            while edge != 0:
+                let src = users.b[edge - 1]
+                if dirty[src] == 0:
+                    dirty[src] = 1
+                    queue.push(src)
+                edge = links.b[edge - 1]
+            at += 1
+        for u in 0..n:
+            let owner = u
+            if owner >= physical:
+                owner = 0
+            if dirty[owner] != 0:
+                changed[u] = 1
+        if t_on:
+            say(f"contracts: {queue.n} of {physical} source scopes invalidated\n")
+        return True
+
     # Check all possible carriers before detaching even a single body.
-    def matches(self, a: &Ast, data: &Txt, bodies: &Txt, changed: &mut buf<int>, roots: &mut Col) -> bool:
-        if data.n != self.prefix_size(bodies) or not binding_equal(data, 0, &self.shape.hex(), 0):
+    def matches(self, a: &Ast, data: &Txt, bodies: &Txt, changed: &mut buf<int>, roots: &mut Col, fl: &Flat, uses: &ModuleRows) -> bool:
+        if data.n != self.prefix_size(bodies) + self.contract.n:
             return False
         for u in 0..bodies.n // 33:
             for j in u * 33..u * 33 + 33:
                 if data.b[j + 32] != bodies.b[j]:
                     changed[u] = 1
                     break
+        if not binding_equal(data, 0, &self.shape.hex(), 0):
+            if fl.view.active or fl.view.local or fl.view.frozen or not self.invalidate(data, bodies, changed, uses, fl.nunit):
+                return False
         for i in 0..self.nodes.n:
             let p = 32 + bodies.n + i * 25
             let mask = rd64(data, p + 1)
@@ -164,7 +238,7 @@ class OwnPlan:
         return touched
 
     def publish(self, a: &Ast, flow: &Flow, path: &Txt, bodies: &Txt, prev: &Txt, known: &buf<int>) -> void:
-        let data = Txt(b=new_buf(int, self.prefix_size(bodies) + self.references.n + 32), n=0)
+        let data = Txt(b=new_buf(int, self.prefix_size(bodies) + self.references.n + self.contract.n + 32), n=0)
         data.put_all(&self.shape.hex())
         data.put_all(bodies)
         for i in 0..self.nodes.n:
@@ -188,6 +262,7 @@ class OwnPlan:
                 put64(&mut data, mask)
                 put_zeros(&mut data, 16)
         data.put_all(&self.references)
+        data.put_all(&self.contract)
         seal_record(&mut data)
         write_file(path, &data)
 
@@ -196,7 +271,7 @@ def own_plan(context: &Txt, units: &Txt, cfc: &str) -> OwnPlan:
     h.add_txt(context)
     h.add_txt(units)
     h.add_txt(&txt_of(cfc))
-    return OwnPlan(shape=h, paths=copy_txt(units), pieces=new_buf(int, 0), nodes=new_col(), units=new_col(), literals=new_buf(int, 0), references=new_txt(), need=new_col(), retry=False, reparse=False, pinned=False)
+    return OwnPlan(shape=h, paths=copy_txt(units), pieces=new_buf(int, 0), nodes=new_col(), units=new_col(), literals=new_buf(int, 0), references=new_txt(), contract=new_txt(), consumers=new_col(), need=new_col(), retry=False, reparse=False, pinned=False)
 
 # Open the physical reverse-import closure before loan inference. Keeping
 # a projected peer of a cycle fixed at its old mask can hide a narrowing:
@@ -304,7 +379,7 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
     let changed = new_buf(int, len(todo))
     if prev.n > 0 and ntodo < bodies.n // 33:
         let roots = new_col()
-        if plan.matches(&a, prev, bodies, &mut changed, &mut roots):
+        if plan.matches(&a, prev, bodies, &mut changed, &mut roots, fl, &scope.uses):
             if suites.restored > 0 and roots.n > 0:
                 if fl.view.local:
                     reopen_callers(plan, fl, &session_prefix[0].scope.uses, &roots)
@@ -355,14 +430,12 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
             sc.check_range(&mut a, g, &known, work.first.b[i], work.stop.b[i])
     declare_types(t, g, &a, m)
     let ty = new_typer(&a, g, m)
-    if len(known) > 0 and sc.diags.errors() == 0:
-        ty.begin_module(t, g, &mut a, &known)
-        for i in 0..work.first.n:
-            ty.check_range(t, g, &mut a, &known, work.first.b[i], work.stop.b[i])
+    if sc.diags.errors() == 0:
+        type_source_ranges(&mut ty, t, g, &mut a, &known, &work.stop.b, work.stop.n)
     else:
         ty.module(t, g, &mut a)
     let addr = new_addr_facts()
-    let flow = check_module_own(t, g, &a, &ty, &known, &masks, &mut addr, True)
+    let flow = check_own_partitions(t, g, &a, &ty, &known, &masks, &mut addr, True, new_buf(int, 0), &work.stop.b, work.stop.n)
     for i in 0..plan.nodes.n:
         let f = plan.nodes.b[i]
         if f < len(known):
@@ -381,3 +454,23 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
     if ok:
         plan.publish(&a, &flow, &path, bodies, prev, &known)
     return Prep(a=a, ty=ty, ok=ok, addr=addr)
+
+# Use the same file boundaries for cold, independent object builds as for
+# incremental builds. No array proportional to the entire AST is required.
+def build_files(fl: &Flat, take a: Ast, opt: int, cfc: str) -> Txt:
+    add_format_runtime(&mut a)
+    hoist_classes(&mut a)
+    let stops = new_col()
+    let it = a.child[a.root]
+    let prev = -1
+    while it >= 0:
+        let line = a.toks.line[a.tok[it]]
+        let owner = fl.nunit
+        if line > 0 and line <= fl.lines:
+            owner = fl.unit_of_line(line)
+        if prev >= 0 and owner != prev:
+            stops.push(it)
+        prev = owner
+        it = a.next[it]
+    stops.push(-1)
+    return object_partitions(a, opt, cfc, &stops.b, stops.n)

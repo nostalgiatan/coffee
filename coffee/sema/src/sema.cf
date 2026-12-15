@@ -295,7 +295,7 @@ class Checker:
     # Declares a local or parameter; redeclaring a live one of this function is an error.
     def declare(mut self, a: &Ast, tok: int, kind: int) -> void:
         let prior = self.loc.find_tok(a, tok, self.fn_base)
-        if prior >= 0 and (self.loc.kind[prior] == int(Sk.Local) or self.loc.kind[prior] == int(Sk.Param)):
+        if prior >= 0:
             self.diag(tok, int(Sc.DuplicateName))
         self.loc.add_tok(a, tok, kind, -1, self.cur)
 
@@ -556,6 +556,8 @@ class Checker:
                 let i = self.loc.find_tok(a, a.tok[t], 0)
                 if i < 0:
                     self.diag(a.tok[t], int(Sc.UndefinedName))
+                else:
+                    self.check_capture(i, a.tok[t])
             else:
                 self.expr(a, g, t)
             self.expr(a, g, a.pb[n])
@@ -623,15 +625,16 @@ class Checker:
                 self.diag(a.tok[n], int(Sc.ContinueOutsideLoop))
         elif k == int(Nk.Fn):
             if a.pa[n] >= 0:
-                self.loc.add_tok(a, a.pa[n], int(Sk.Fn), param_count(a, n), self.cur)
+                self.declare(a, a.pa[n], int(Sk.Fn))
+                self.loc.info[self.loc.n - 1] = param_count(a, n)
             self.function(a, g, n, False)
         elif k == int(Nk.Class):
             if a.pa[n] >= 0:
-                self.loc.add_tok(a, a.pa[n], int(Sk.Class), -1, self.cur)
+                self.declare(a, a.pa[n], int(Sk.Class))
             self.class_decl(a, g, n)
         elif k == int(Nk.Enum):
             if a.pa[n] >= 0:
-                self.loc.add_tok(a, a.pa[n], int(Sk.Enum), -1, self.cur)
+                self.declare(a, a.pa[n], int(Sk.Enum))
             self.enum_decl(a, g, n)
 
     def ret(mut self, a: &mut Ast, g: &mut Syms, n: int) -> void:
@@ -783,7 +786,9 @@ class Checker:
         let saved_named = self.capture_named
         let mark = self.loc.n
         if self.in_fn == 1:
-            self.capture_lo = saved_base
+            # Keep all enclosing frames in the forbidden capture range.
+            if saved_capture < 0:
+                self.capture_lo = saved_base
             self.capture_named = a.pa[f] >= 0
         self.fn_base = mark
         self.loops = 0
@@ -843,6 +848,9 @@ class Checker:
             let own = self.loc.find_tok(a, a.pa[c], 0)
             if own >= 0 and self.loc.kind[own] == int(Sk.Class):
                 self.cur_class = self.loc.info[own]
+        let saved_capture = self.capture_lo
+        if self.in_fn == 1 and saved_capture < 0:
+            self.capture_lo = saved_base
         self.fn_base = mark
         let m = a.child[c]
         while m >= 0:
@@ -874,6 +882,7 @@ class Checker:
                 if not checked_header(a, m, known):
                     self.function(a, g, m, True)
             m = a.next[m]
+        self.capture_lo = saved_capture
         self.fn_base = saved_base
         self.cur_class = saved_class
         self.loc.truncate(mark)
@@ -913,6 +922,10 @@ class Checker:
 
     # Brings the builtins, the module's own names and its imports into scope.
     def prelude(mut self, a: &Ast, g: &Syms, m: int) -> void:
+        # Rebuild visibility once per module. Ranges share this scope and diagnostics accumulate.
+        self.loc.truncate(0)
+        self.seen_n = 0
+        self.cur = m
         for i in 0..g.n:
             if g.mod[i] == -1 and (g.kind[i] == int(Sk.Builtin) or g.kind[i] == int(Sk.Extern) or g.kind[i] == int(Sk.Class) or g.kind[i] == int(Sk.Alias)):
                 self.loc.copy_row(g, i)
@@ -924,6 +937,7 @@ class Checker:
             if a.kind[it] == int(Nk.Import):
                 self.import(a, g, it)
             it = a.next[it]
+        self.fn_base = self.loc.n
 
     # A function imported from a C library takes the signature a `.cfc` (bundled, or the program's own) gave it.
     def bundled_sig(mut self, a: &Ast, g: &Syms, r: int, tok: int) -> void:
@@ -1045,7 +1059,6 @@ class Checker:
         self.check_range(a, g, known, a.child[a.root], -1)
 
     def begin_module(mut self, a: &mut Ast, g: &mut Syms, m: int) -> void:
-        self.cur = m
         self.prelude(a, g, m)
         bind_parents(g, a, m, &self.loc)
         self.top_duplicates(a)
@@ -1070,7 +1083,6 @@ class Checker:
 # the builtins): the scope the type checker reads signatures in.
 def scope_of(a: &Ast, g: &Syms, m: int) -> Checker:
     let c = Checker(loc=new_syms(), diags=new_diags(), fn_base=0, loops=0, in_fn=0, ret_void=True, cur=m, seen=new_buf(int, 8), seen_n=0, capture_lo=-1, capture_named=True, cur_class=-1)
-    c.cur = m
     c.prelude(a, g, m)
     return c
 

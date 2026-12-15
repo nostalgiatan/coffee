@@ -8,6 +8,29 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Local type tables, loan queues and movable code · 2026-12-15
+
+The Linux x86-64 full and native profiles reproduced themselves byte for
+byte. Full generations one and two have SHA-256
+`eb5b3d815f871856beba3559598eac73964e05e62eb6be0001a7984227da0c6c`.
+The refreshed AArch64 seed starts with `679a2a1c869d`. The modular build
+linked 164 libraries without sources, reproduced itself and rebuilt the
+whole compiler. Five graph tests passed. Frozen lexer and parser edits
+each rebuilt one unit and reused 169. [Measurements](performance-paths.md#local-work)
+include regressions, cumulative allocation requests and peak RSS.
+
+| Check | Evidence |
+| --- | --- |
+| [Type isolation](../../coffee/driver/tools/check-type-islands.sh) | Two generic importers, same-name classes, nested argument edits, stale caller rejection and recovery against clean controls. |
+| [Origin propagation](../../coffee/driver/tools/check-loan-callgraph.sh) | Cross-module call graph and recursive narrowing gates passed. A [33-range fixture](../../coffee/own/tests/test_result_queue.cf) checks 81 summaries in 113 evaluations, matching the single-range results. |
+| Sessions | 1,000 consecutive edits with 999 local. Module repair, boundaries, diagnostics and the 36-step edit sequence passed. |
+| [IR verification](../../coffee/ir/tests/test_opt_header_edges.cf) | Two sibling loads failed verification after preheader creation in the prior optimizer. Both walks now verify. The original isolated placement module also compiled with verification enabled. |
+| [ELF](../../coffee/driver/tools/check-elf-overflow.sh) | Growth, shrink, repeated spill and stable neighbouring functions. [Rebinding](../../coffee/driver/tests/test_dev_relink.cf) checks moved calls, target changes and two-object replay. |
+| [PE and Mach-O](../../coffee/driver/tools/check-host-growth.sh) | x86-64 and ARM64 cross links retained two offsets when the middle unit moved. Source and cached library builds agreed. A damaged record recovered to the clean layout. |
+| [Tea JSON](../../coffee/tea/tests/check-json.sh) | Linux and Windows x64 under Wine exercised passing, nonzero exit and compile failure records. Windows ARM64 and macOS tools cross-built. No native Windows or macOS run locally. |
+| Tests | Across the integration and targeted reruns, 435 files passed in driver (114), IR (183), ld (41), own (20), types (15), sema (9), Tea (34) and JIT (19). Two IR leak checks required ptrace outside the sandbox. Differential seed `20261212` ran 32 programs, 64 executions and eight diagnostics. |
+| Cross execution | Six sets of 191 Linux cases passed under QEMU during integration. After the queue changes the final AArch64 and RV64 compilers each reproduced their own executable under QEMU. |
+
 ## Module repair, diagnostics and development linking · 2026-12-15
 
 The Linux x86-64 compiler produced identical first and second generations

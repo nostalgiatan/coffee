@@ -1,0 +1,56 @@
+from drive import *
+
+def table_cases() -> int:
+    let lw = new_lower()
+    # These blocks hash to the last slot and probe across zero.
+    for i in 0..32:
+        lw.d_set(0, 56 + i * 512, i)
+    if lw.dk[63] != 57 or lw.dk[0] != 569:
+        return 1
+    lw.d_set(0, 56, 999)
+    if lw.dn != 32 or len(lw.dk) != 64 or lw.d_find(0, 56) != 999:
+        return 2
+    for i in 32..129:
+        lw.d_set(0, 56 + i * 512, i)
+    if len(lw.dk) != 512 or lw.d_find(0, 56) != 999:
+        return 3
+    for i in 1..129:
+        if lw.d_find(0, 56 + i * 512) != i:
+            return 4
+    lw.d_reset()
+    if lw.dn != 0 or len(lw.dk) != 512 or len(lw.dv) != 512:
+        return 5
+    for i in 0..129:
+        if lw.d_find(0, 56 + i * 512) != -1:
+            return 6
+    lw.d_set(0, 56, 0)
+    if lw.d_find(0, 56) != 0 or lw.d_find(0, 568) != -1:
+        return 7
+    lw.d_reset()
+    if len(lw.dk) != 64 or len(lw.dv) != 64 or lw.d_find(0, 56) != -1:
+        return 8
+    for i in 0..100:
+        lw.d_reset()
+        if lw.dn != 0 or lw.d_find(0, 0) != -1:
+            return 9
+        lw.d_set(0, 0, i)
+        if lw.d_find(0, 0) != i:
+            return 10
+    return 0
+
+def main() -> int:
+    let rc = table_cases()
+    if rc != 0:
+        return rc
+    set_verify(True)
+    let src = "def count(x: int) -> int:\n    let n = 0\n    while n < x:\n        n = n + 1\n    return n\ndef choose(x: int) -> int:\n    let n = 4\n    if x > 2:\n        n = x + 7\n    return n\ndef main() -> int:\n    return choose(count(5)) + choose(0)\n"
+    for opt in 0..2:
+        let obj = build_src(clone src, opt)
+        if obj.n == 0:
+            return 11
+        for i in 0..3:
+            if not obj.same(&build_src(clone src, opt)):
+                return 12
+        if run_object(&obj, True) != 16:
+            return 13
+    return 0

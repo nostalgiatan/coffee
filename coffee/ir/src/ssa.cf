@@ -10,14 +10,17 @@ def edge_push(f: &mut Fun, e: int, v0: int, cap: &mut buf<int>) -> void:
     let n = f.eargn[e]
     if n >= cap[e]:
         let old = f.eargs[e]
-        let start = f.np
+        # A full range at the pool tail can grow without moving its prefix.
         cap[e] = n * 2 + 1
-        for k in 0..n:
-            f.pool_put(f.pool[old + k])
-        for k in n..cap[e]:
+        if old + n != f.np:
+            f.eargs[e] = f.np
+            for k in 0..n:
+                f.pool_put(f.pool[old + k])
+        f.pool_put(v)
+        for k in n + 1..cap[e]:
             f.pool_put(0)
-        f.eargs[e] = start
-    f.pool[f.eargs[e] + n] = v
+    else:
+        f.pool[f.eargs[e] + n] = v
     f.eargn[e] = n + 1
     f.uses[v] = f.uses[v] + 1
 
@@ -92,10 +95,22 @@ def simplify_params(f: &mut Fun) -> void:
 
 # Takes the forwarded parameters out of block `b` and their arguments off its edges.
 def drop_params(f: &mut Fun, inf: &buf<int>, inl: &buf<int>, b: int) -> void:
-    let n = f.npar[b]
-    let keep: buf<int> = new_buf(int, n + 1)
-    # Record original argument positions while relinking survivors.
-    let k = 0
+    # Walk the original parameter list alongside each argument range before
+    # relinking it. No per-block keep bitmap is needed.
+    for pos in inf[b]..inf[b + 1]:
+        let e = inl[pos]
+        let p = f.pfirst[b]
+        let start = f.np
+        for j in 0..f.eargn[e]:
+            let x = f.pool[f.eargs[e] + j]
+            if p >= 0 and f.fwd[p] >= 0:
+                f.uses[x] = f.uses[x] - 1
+            else:
+                f.pool_put(x)
+            if p >= 0:
+                p = f.nx[p]
+        f.eargs[e] = start
+        f.eargn[e] = f.np - start
     let first = -1
     let last = -1
     let q = f.pfirst[b]
@@ -103,7 +118,6 @@ def drop_params(f: &mut Fun, inf: &buf<int>, inl: &buf<int>, b: int) -> void:
     while q >= 0:
         let nxt = f.nx[q]
         if f.fwd[q] < 0:
-            keep[k] = 1
             f.pv[q] = last
             f.nx[q] = -1
             if last >= 0:
@@ -113,23 +127,7 @@ def drop_params(f: &mut Fun, inf: &buf<int>, inl: &buf<int>, b: int) -> void:
             last = q
             f.aux[q] = cnt
             cnt = cnt + 1
-        k = k + 1
         q = nxt
     f.pfirst[b] = first
     f.plast[b] = last
     f.npar[b] = cnt
-    # The incoming index still has the original edge order.
-    for pos in inf[b]..inf[b + 1]:
-        let e = inl[pos]
-        let m = f.eargn[e]
-        let start = f.np
-        let out = 0
-        for j in 0..m:
-            if j < n and keep[j] == 0:
-                let x = f.pool[f.eargs[e] + j]
-                f.uses[x] = f.uses[x] - 1
-            else:
-                f.pool_put(f.pool[f.eargs[e] + j])
-                out = out + 1
-        f.eargs[e] = start
-        f.eargn[e] = out

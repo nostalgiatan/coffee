@@ -62,6 +62,43 @@ def check_header_edges(parallel: bool, mixed: bool) -> bool:
     let final_check = verify(&f)
     return final_check.n == 0 and f.npar[h] == expected and (f.follow(product) == product) == mixed
 
+# The first LICM walk splits the entry. The two equal reads must remain
+# independent until both arms are dominated by the promoted read.
+def sibling_loads() -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("sibling_loads", r)
+    let entry = f.new_block()
+    let head = f.new_block()
+    let left = f.new_block()
+    let right = f.new_block()
+    let latch = f.new_block()
+    let done = f.new_block()
+    f.set_block(entry)
+    let p = f.param(entry, int(Rp.Ptr), 0)
+    let gate = f.param(entry, int(Rp.I8), -1)
+    f.condbr(gate, f.mk_edge(head), f.mk_edge(head))
+    f.set_block(head)
+    f.condbr(gate, f.mk_edge(left), f.mk_edge(right))
+    f.set_block(left)
+    let x = f.load(r, -1, p)
+    f.arg(x)
+    f.br(latch)
+    f.set_block(right)
+    let y = f.load(r, -1, p)
+    f.arg(y)
+    f.br(latch)
+    f.set_block(latch)
+    let result = f.param(latch, r, -1)
+    f.condbr(gate, f.mk_edge(head), f.mk_edge(done))
+    f.set_block(done)
+    f.ret_v(result)
+    let pre = f.nb
+    for pass_no in 0..2:
+        let dom = dominators(&f)
+        if not hoist_invariants(&mut f, &dom) or verify(&f).n != 0:
+            return False
+    return f.follow(x) == f.follow(y) and f.blk[f.follow(x)] == pre
+
 def main() -> int:
     set_strength(7)
     strength_start()
@@ -71,4 +108,6 @@ def main() -> int:
         return 2
     if not check_header_edges(True, True):
         return 3
+    if not sibling_loads():
+        return 4
     return 0

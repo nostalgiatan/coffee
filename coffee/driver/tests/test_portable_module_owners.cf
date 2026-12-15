@@ -1,0 +1,102 @@
+# Portable record names are global. Keep aliases, methods and owners local
+# to separate Coffee modules even when both spell them Item and Reader.score.
+from cstr import *
+from files import *
+from flat import *
+from libc import system, mkdir, chdir, getpid of c
+
+def save_case(path: str, src: str) -> void:
+    write_file(&txt_of(&path), &txt_of(&src))
+
+def emit_case(name: str, src: str) -> bool:
+    save_case("provider.cf", src)
+    return system(f"coffee2 provider.cf --emit-lib --verify -j 1 -o {name}.cflib") == 0
+
+def rejects(cmd: str, reason: str) -> bool:
+    let rc = system(cmd + " > diagnostic.log 2>&1")
+    let log = read_file(&txt_of("diagnostic.log"))
+    if rc == 256 and find_in(&log, 0, log.n, &reason) >= 0:
+        return True
+    say(f"expected {reason}, got status {rc}\n")
+    say(txt_str(&log))
+    return False
+
+def module_case(reverse_import: bool, reverse_lib: bool) -> int:
+    let first = "import left as l\n"
+    let second = "import right as r\n"
+    let imports = first + second
+    if reverse_import:
+        imports = second + first
+    let main = imports + "def main() -> int:\n"
+    let good = main + "    if l.run() != 7:\n        return 1\n    if r.run() != 31:\n        return 2\n    return 42\n"
+    let cmd = "coffee2 client.cf --static --verify -j 1 -o client "
+    let libs = "-I alpha.cflib -I beta.cflib"
+    let clash = "-I alpha.cflib -I twin.cflib"
+    if reverse_lib:
+        libs = "-I beta.cflib -I alpha.cflib"
+        clash = "-I twin.cflib -I alpha.cflib"
+    let method = "class Reader:\n    base: int\n    def score(self, take x: Item) -> int:\n"
+    let start = "def run() -> int:\n    let r = Reader(base=4)\n"
+    let finish = "    return r.score(x)\n"
+    let left = "from alpha import Box as Item, eat of c\n" + method + "        return self.base + eat(x)\n"
+    left += "def make() -> Item:\n    return Item(text=\"ab\" + \"c\")\n" + start + "    let x = make()\n"
+    let right = method + "        return weigh(x) - self.base\n"
+    right += "def check(take x: Item) -> int:\n    return weigh(x)\n" + start
+    right += "    let x = Item(tag=30, text=\"abc\" + \"de\")\n"
+    save_case("client.cf", good)
+    save_case("left.cf", left + finish)
+    save_case("right.cf", "from twin import Box as Item, weigh of c\n" + right + finish)
+    if not reverse_import and not reverse_lib:
+        save_case("client.cf", first + "def main() -> int:\n    return l.run()\n")
+        if system(cmd + "-I alpha.cflib") != 0 or system("./client") != 7 * 256:
+            return 8
+        save_case("client.cf", second + "def main() -> int:\n    return r.run()\n")
+        if system(cmd + "-I twin.cflib") != 0 or system("./client") != 31 * 256:
+            return 9
+        save_case("client.cf", good)
+    if not rejects(cmd + clash, "duplicate portable class 'Box'"):
+        return 3
+    right = "from beta import Parcel as Item, weigh of c\n" + right
+    save_case("right.cf", right + finish)
+    if system(cmd + libs) != 0 or system("./client") != 42 * 256:
+        return 4
+    save_case("client.cf", main + "    return r.check(l.make())\n")
+    if not rejects(cmd + libs, "expected Parcel, found Box"):
+        return 5
+    save_case("client.cf", good)
+    # Method first on the left, portable call first on the right.
+    save_case("left.cf", left + "    let n = r.score(x)\n    return n + eat(x)\n")
+    if not rejects(cmd + libs, "ownership finding E302"):
+        return 6
+    save_case("left.cf", left + finish)
+    save_case("right.cf", right + "    let n = weigh(x)\n    return n + r.score(x)\n")
+    if not rejects(cmd + libs, "ownership finding E302"):
+        return 7
+    return 0
+
+def main() -> int:
+    let ready = False
+    for attempt in 0..1024:
+        let dir = f"portable-module-owners-{getpid()}-{attempt}"
+        if mkdir(dir, 493) == 0:
+            ready = chdir(dir) == 0
+            break
+    if not ready:
+        return 1
+    if not emit_case("alpha", "class Box:\n    text: str\nc def eat(take x: Box) -> int:\n    return len(x.text)\n"):
+        return 2
+    for i in 0..2:
+        let name = "beta"
+        let record = "Parcel"
+        if i == 1:
+            name = "twin"
+            record = "Box"
+        let src = f"class {record}:\n    tag: int\n    text: str\nc def weigh(take x: {record}) -> int:\n    return x.tag + len(x.text)\n"
+        if not emit_case(name, src):
+            return 2
+    for i in 0..4:
+        let rc = module_case(i % 2 == 1, i >= 2)
+        if rc != 0:
+            say(f"portable module case {i} failed at {rc}\n")
+            return rc
+    return 0

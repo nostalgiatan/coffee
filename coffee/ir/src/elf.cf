@@ -253,8 +253,7 @@ def write_elf_sections(o: &Obj, a: &Asm, pools: bool) -> Txt:
         size += 15 + o.s_size[fn_sym[j]]
     let out = Txt(b=new_buf(int, size), n=0)
     # layout
-    for k in 0..64:
-        out.put_byte(0)
+    out.n = 64
     let off_text = out.n
     let fn_off: buf<int> = new_buf(int, nf + 1)
     for j in 0..nf:
@@ -350,27 +349,27 @@ def write_elf_sections(o: &Obj, a: &Asm, pools: bool) -> Txt:
     if pools:
         shdr(&mut out, n_gc, 1, 0, off_shs, 0, 0, 0, 1, 0)
     # the file header, over the zeros at the start
-    let h = new_txt()
-    h.put_byte(127)
-    h.put("ELF")
-    h.put_byte(2)
-    h.put_byte(1)
-    h.put_byte(1)
+    let file_size = out.n
+    out.n = 0
+    out.put_byte(127)
+    out.put("ELF")
+    out.put_byte(2)
+    out.put_byte(1)
+    out.put_byte(1)
     for k in 0..9:
-        h.put_byte(0)
-    w16(&mut h, 1)
-    w16(&mut h, 62)
-    w32(&mut h, 1)
-    w64(&mut h, 0)
-    w64(&mut h, 0)
-    w64(&mut h, off_sh)
-    w32(&mut h, 0)
-    w16(&mut h, 64)
-    w16(&mut h, 0)
-    w16(&mut h, 0)
-    w16(&mut h, 64)
-    w16(&mut h, nsec)
-    w16(&mut h, 7)
-    for k in 0..64:
-        out.b[k] = h.b[k]
+        out.put_byte(0)
+    w16(&mut out, 1)
+    w16(&mut out, 62)
+    w32(&mut out, 1)
+    w64(&mut out, 0)
+    w64(&mut out, 0)
+    w64(&mut out, off_sh)
+    w32(&mut out, 0)
+    w16(&mut out, 64)
+    w16(&mut out, 0)
+    w16(&mut out, 0)
+    w16(&mut out, 64)
+    w16(&mut out, nsec)
+    w16(&mut out, 7)
+    out.n = file_size
     return out

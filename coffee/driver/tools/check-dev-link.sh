@@ -75,6 +75,9 @@ source_for 1 >entry.cf
 check shrink 22 --dev-link
 source_for 515 >entry.cf
 check overflow 80 --dev-link
+for step in grow shrink overflow; do
+    grep -F 'replayed static link (one object)' "$step.log"
+done
 check overflow-hot 80 --dev-link
 switch_mode to-default 80
 check default-hot 80
@@ -87,9 +90,7 @@ for n in 1 2 3 1 39; do
         printf '    return x\ndef main() -> int:\n    return edit(10)\n'
     } > entry.cf
     check "slot-$n" "$((10 + n * 2))" --dev-link
-    if [[ $n == 39 ]]; then
-        ! grep -q 'replayed static link' slot-39.log || exit 1
-    elif [[ $n != 1 || -f slot-3.log ]]; then
+    if [[ $n != 1 || -f slot-3.log ]]; then
         grep -F 'replayed static link (one object)' "slot-$n.log"
     fi
 done

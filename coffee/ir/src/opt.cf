@@ -41,9 +41,22 @@ def same_trap(f: &Fun, b: int, c: int) -> bool:
 # The failed checks of a function that make the same call are one block.
 def merge_traps(f: &mut Fun) -> bool:
     let changed = False
-    let canon: buf<int> = new_buf(int, f.nb + 1)
-    let nc = 0
-    for b in 1..f.nb:
+    # Most rounds have fewer than two traps. Defer the table until a
+    # second candidate exists, keeping the earliest block as canonical.
+    let first = -1
+    let start = 1
+    while start < f.nb:
+        if is_trap(f, start):
+            if first >= 0:
+                break
+            first = start
+        start = start + 1
+    if start >= f.nb:
+        return False
+    let canon = new_buf(int, f.nb - start + 1)
+    canon[0] = first
+    let nc = 1
+    for b in start..f.nb:
         if is_trap(f, b):
             let into = -1
             for q in 0..nc:
@@ -100,17 +113,17 @@ def cleanup_round(f: &mut Fun, pending: &mut bool) -> bool:
     return any
 
 # The passes that look at what the instructions compute.
-# The variable part of the integer add `i` whose other operand is a constant (that one in `k[0]`), else -1.
-def add_const_part(f: &Fun, i: int, k: &mut buf<int>) -> int:
+# The variable part of the integer add `i` whose other operand is a constant (that one in `k`), else -1.
+def add_const_part(f: &Fun, i: int, k: &mut int) -> int:
     if f.op[i] != int(Op.Add) or f.a[i] < 0 or f.b[i] < 0:
         return -1
     let x = f.follow(f.a[i])
     let y = f.follow(f.b[i])
     if f.is_const(y) and not f.is_const(x):
-        k[0] = f.cval(y)
+        *k = f.cval(y)
         return x
     if f.is_const(x) and not f.is_const(y):
-        k[0] = f.cval(x)
+        *k = f.cval(x)
         return y
     return -1
 
@@ -118,8 +131,8 @@ def add_const_part(f: &Fun, i: int, k: &mut buf<int>) -> int:
 # is one offset. The inner add stays for its other users, or goes dead.
 def reassoc_adds(f: &mut Fun) -> bool:
     let changed = False
-    let k1: buf<int> = new_buf(int, 2)
-    let k2: buf<int> = new_buf(int, 2)
+    let k1 = 0
+    let k2 = 0
     for b in 0..f.nb:
         let i = f.bfirst[b]
         while i >= 0:
@@ -128,7 +141,7 @@ def reassoc_adds(f: &mut Fun) -> bool:
                 if x >= 0 and f.op[x] == int(Op.Add) and f.rep[x] == f.rep[i]:
                     let v = add_const_part(f, x, &mut k2)
                     if v >= 0:
-                        let c = f.cint(f.rep[i], wrap(f.rep[i], k1[0] + k2[0]))
+                        let c = f.cint(f.rep[i], wrap(f.rep[i], k1 + k2))
                         f.a[i] = v
                         f.b[i] = c
                         changed = True

@@ -48,18 +48,20 @@ priority numbers below apply only to compiler work.
 ### Warm builds and independent modules
 
 The compiler parses source fragments separately. [Linux build sessions](compilation-sessions.md)
-reuse checked import ASTs for eligible edits. [Measured entry edits](performance-paths.md#module-repair)
-take 76.5 ms median in a session and 113.4 ms in a fresh process.
+reuse checked import ASTs for eligible edits. [Measured entry edits](performance-paths.md#local-work)
+take 75.0 ms median in a session and 112.0 ms in a fresh process.
 [IR scheduling](optimizer.md#stop-when-the-inputs-are-stable) skips stable
 range facts and tracks users that can change. The driver checks source ranges and lowers indexed units. Return loans
 invalidate reverse imports before inference, including recursive groups.
-Next, give declared types and generic instances stable identities outside a
-single build. Investigate session tail latency before increasing retained state.
+Each source range now gets local type interning and a separate loan queue.
+Each code unit has a generic instance index. The next boundary is a durable
+typed interface with portable IDs, independent of the combined AST and
+the final canonical type table. Track no-change latency separately from edits.
 
 ### Integrated work
 
 [Modular bootstrap](modular-bootstrap.md) now reproduces the compiler from
-162 libraries and a manifest on Linux. The normal seed path now
+164 libraries and a manifest on Linux. The normal seed path now
 uses the modular compiler for the first whole-program build. Both source and source-free builds can replay
 multiple layout-compatible edits in one pass. The public ABI separately
 checks acyclic class layouts, borrowed fields and ownership of returned values.

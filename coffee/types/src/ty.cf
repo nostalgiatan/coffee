@@ -238,3 +238,64 @@ def new_tys() -> Tys:
     # id 0 is the Error type, so that a zeroed slot reads as "already reported"
     t.simple(int(Ty.Error))
     return t
+
+def copy_type_column(src: &buf<int>, n: int) -> buf<int>:
+    let dst = new_buf(int, n)
+    for i in 0..n:
+        dst[i] = src[i]
+    return dst
+
+# Fork at a stable prefix. Preserve pool offsets and the interning chains.
+def fork_types(t: &Tys) -> Tys:
+    let n = t.n
+    return Tys(kind=copy_type_column(&t.kind, n), a=copy_type_column(&t.a, n),
+               b=copy_type_column(&t.b, n), c=copy_type_column(&t.c, n),
+               hash=copy_type_column(&t.hash, n), effect=copy_type_column(&t.effect, n),
+               bh=copy_type_column(&t.bh, len(t.bh)), bn=copy_type_column(&t.bn, n),
+               n=n, args=copy_type_column(&t.args, t.args_n), args_n=t.args_n,
+               pos=t.pos, params=t.params, half=t.half)
+
+# base is t.n at fork time. Both tables share symbol ids and the first base
+# type ids. Interned operands precede their users, so one forward pass suffices.
+def merge_types(t: &mut Tys, local: &Tys, base: int) -> buf<int>:
+    let ids = new_buf(int, local.n)
+    for i in 0..base:
+        ids[i] = i
+    merge_type_suffix(t, local, base, &mut ids)
+    return ids
+
+def merge_type_suffix(t: &mut Tys, local: &Tys, base: int, ids: &mut buf<int>) -> void:
+    for i in base..local.n:
+        let k = local.kind[i]
+        let a = local.a[i]
+        let b = local.b[i]
+        let c = local.c[i]
+        let start = t.args_n
+        if k == int(Ty.Named) or k == int(Ty.Tuple) or k == int(Ty.Fn):
+            for j in 0..local.count_of(i):
+                let id = ids[local.arg(i, j)]
+                if local.marked(i, j):
+                    id = -1 - id
+                t.push_arg(id)
+            if k == int(Ty.Named):
+                b = 0
+            else:
+                a = local.effect[i]
+                if k == int(Ty.Fn):
+                    c = ids[c]
+        elif k == int(Ty.Buf) or k == int(Ty.Slice) or k == int(Ty.Array) or k == int(Ty.Ref):
+            if a >= 0:
+                a = ids[a]
+        ids[i] = t.intern(k, a, b, c, start)
+
+# Restore the immutable declaration environment by unwinding only the
+# chains touched by this body. Reuse all allocated columns for its successor.
+def reset_type_suffix(local: &mut Tys, base: int, args: int, pos: int, params: int, half: int) -> void:
+    while local.n > base:
+        local.n -= 1
+        let i = local.n
+        local.bh[(local.hash[i] & 1073741823) % len(local.bh)] = local.bn[i]
+    local.args_n = args
+    local.pos = pos
+    local.params = params
+    local.half = half

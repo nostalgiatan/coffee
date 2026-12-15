@@ -126,20 +126,20 @@ The [CFL2 benchmark](docs/explanation/performance.md#current-toolchain) packs 25
 exports into **56,787 bytes**. Median decoding took **1.118 ms** on the
 test machine. A static link can decode just the functions it needs.
 
-The [full Linux x86-64 compiler](docs/reference/profiles.md) is **2,101,848 bytes**.
-The native-only build is **1,770,112 bytes**. Both reproduced themselves byte
-for byte. The seed now builds the first compiler from **162 libraries**
+The [full Linux x86-64 compiler](docs/reference/profiles.md) is **2,138,672 bytes**.
+The native-only build is **1,793,464 bytes**. Both reproduced themselves byte
+for byte. The seed now builds the first compiler from **164 libraries**
 and one manifest. Use `coffee/driver/tools/build-from-seed.sh DIR --modules-only` for local compiler edits. The [same source-free link](docs/architecture/modular-bootstrap.md)
 also ran on AArch64 and RV64 under QEMU.
 
 A [Linux build session](docs/architecture/compilation-sessions.md) keeps
-verified import trees across edits. In [30 paired runs](docs/architecture/performance-paths.md#module-repair)
-a one-line change to the compiler entry took **76.5 ms** median
-(**87.2 ms** p95) in a session and **113.4 ms** in a fresh process.
+verified import trees across edits. In [30 paired runs](docs/architecture/performance-paths.md#local-work)
+a one-line change to the compiler entry took **75.0 ms** median
+(**82.9 ms** p95) in a session and **112.0 ms** in a fresh process.
 Both paths verified and published byte-identical executables.
 
 After the initial joint check we also rebuilt the [lexer and parser independently](coffee/driver/tools/check-component-edits.md).
-With seven other packages offline each edit compiled **one unit and reused 167**.
+With seven other packages offline each edit compiled **one unit and reused 169**.
 Both compilers matched clean builds byte for byte. Splitting limits inlining across units.
 Editing an imported file can take longer.
 

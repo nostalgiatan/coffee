@@ -1,0 +1,86 @@
+from col import *
+
+# Local dev receipt in physical order: (input index, text offset) pairs
+# followed by the end offset. A hole belongs to the preceding slot. Bound
+# total padding by the same budget as a full set of maximum-slack slots.
+def text_positions(plan: &buf<int>, widths: &buf<int>, require_fit: bool) -> buf<int>:
+    let n = len(widths)
+    if n == 0 or len(plan) != 2 * n + 1:
+        return new_buf(int, 0)
+    let pos = new_buf(int, n)
+    let seen = new_buf(int, n)
+    let used = 0
+    for k in 0..n:
+        let id = plan[2 * k]
+        let start = plan[2 * k + 1]
+        let end = plan[2 * n]
+        if k + 1 < n:
+            end = plan[2 * k + 3]
+        if id < 0 or id >= n or seen[id] != 0 or start < 0 or start % 16 != 0:
+            return new_buf(int, 0)
+        if end <= start or end > 0x7fffffff or end % 16 != 0:
+            return new_buf(int, 0)
+        if widths[id] <= 0 or widths[id] > 0x7fffffff or widths[id] % 16 != 0:
+            return new_buf(int, 0)
+        if require_fit and widths[id] > end - start:
+            return new_buf(int, 0)
+        pos[id] = start
+        seen[id] = 1
+        used += widths[id]
+    if plan[2 * n] > used + n * 4096:
+        return new_buf(int, 0)
+    return pos
+
+# Accept the original capacity-only receipts as well. Grow the last
+# unit in place. Move other overflowing units after all surviving slots,
+# retaining the original bases even when the first unit moves.
+def plan_text_slots(widths: &buf<int>, old: &buf<int>, slack: int) -> buf<int>:
+    let n = len(widths)
+    if n == 0:
+        return new_buf(int, 0)
+    let plan = new_buf(int, 2 * n + 1)
+    if len(old) == 0 or len(old) == n:
+        let end = 0
+        for i in 0..n:
+            plan[2 * i] = i
+            plan[2 * i + 1] = end
+            let width = widths[i]
+            if len(old) == 0:
+                end += width + slack
+            else:
+                if old[i] <= 0 or old[i] % 16 != 0 or old[i] > width + 4096:
+                    return new_buf(int, 0)
+                end += old[i]
+        plan[2 * n] = end
+    else:
+        if len(old) != len(plan):
+            return new_buf(int, 0)
+        for i in 0..len(old):
+            plan[i] = old[i]
+    if len(text_positions(&plan, widths, False)) == 0:
+        return new_buf(int, 0)
+    let moved = new_col()
+    let kept = 0
+    let tail = plan[2 * n]
+    for k in 0..n:
+        let id = plan[2 * k]
+        let start = plan[2 * k + 1]
+        let need = start + widths[id]
+        if k + 1 < n and need > plan[2 * k + 3]:
+            moved.push(id)
+            continue
+        if need > tail:
+            tail = need
+        plan[kept] = id
+        plan[kept + 1] = start
+        kept += 2
+    for k in 0..moved.n:
+        let id = moved.b[k]
+        plan[kept] = id
+        plan[kept + 1] = tail
+        kept += 2
+        tail += widths[id]
+    plan[kept] = tail
+    if len(text_positions(&plan, widths, True)) == 0:
+        return new_buf(int, 0)
+    return plan

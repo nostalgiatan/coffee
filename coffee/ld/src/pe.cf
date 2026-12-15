@@ -109,6 +109,8 @@ def pe_import(name: &Txt, libraries: int, spelling: &mut Txt) -> int:
 class PeSections:
     # Native layout fills used[2..] with final RVAs before patching.
     bound: bool
+    dev_slots: bool
+    installed: bool
     release: int
     rs: int
     ds: int
@@ -466,7 +468,7 @@ def pe_read(obj: &Txt, machine: int, units: &mut buf<PeSections>, index: int) ->
     let ds = 0
     if rs < n and (rd32(obj, 20 + rs * 40 + 36) & 0x80000000) != 0:
         ds = rs + 1
-    let sec = PeSections(bound=False, release=0, rs=rs, ds=ds, used=new_buf(int, ns), size=new_buf(int, n + 1), raw=new_buf(int, n + 1), rel=new_buf(int, n + 1), count=new_buf(int, n + 1), rva=new_buf(int, n + 1), live=new_buf(int, n + 1))
+    let sec = PeSections(bound=False, dev_slots=False, installed=False, release=0, rs=rs, ds=ds, used=new_buf(int, ns), size=new_buf(int, n + 1), raw=new_buf(int, n + 1), rel=new_buf(int, n + 1), count=new_buf(int, n + 1), rva=new_buf(int, n + 1), live=new_buf(int, n + 1))
     if not pe_sections(obj, n, tab, &mut sec):
         return pe_fail("invalid section bounds")
     units[index] = sec
@@ -556,6 +558,12 @@ def pe_place(obj: &Txt, sec: &mut PeSections, arm64: bool, code: &mut Txt, pools
         if sec.live[s] != 0:
             if arm64 and (sec.size[s] == 0 or sec.size[s] % 4 != 0):
                 return pe_fail("invalid ARM64 function size")
+            if sec.dev_slots:
+                let offset = sec.rva[s] - 4096
+                if not ld_span(offset, sec.size[s], code.n):
+                    return pe_fail("invalid development slot")
+                copy_section(&mut code.b, offset, &obj.b, sec.raw[s], sec.size[s])
+                continue
             let start = ld_place(code.n, 16, sec.size[s], 0xffffffff - 4096)
             if start < 0:
                 return pe_fail("code exceeds RVA range")
@@ -644,6 +652,12 @@ def pe_patch(obj: &Txt, sec: &mut PeSections, arm64: bool, code: &mut Txt, sites
             if next < 0:
                 return pe_fail("invalid COFF relocation extent")
             let at = sec.rva[s] + offset - 4096
+            # Previously validated instruction and binding. Rebuild the
+            # global base relocation stream in fresh section order.
+            if sec.installed:
+                if not arm64 and ty == 1:
+                    sites.push(4096 + at)
+                continue
             if arm64:
                 if ty == 3 and dst >= rs:
                     return pe_fail("invalid ARM64 COFF relocation target")
@@ -761,6 +775,16 @@ def pe_complete(obj: &Txt, others: &buf<Txt>, skip: int, units: &mut buf<PeSecti
         if others[i].n != 0 and not pe_patch(&others[i], &mut units[i + 1 - skip], arm64, code, &mut sites, ro_at, data_at):
             return new_txt()
     sites.push(main_ptr)
+    # Moving a dev slot can put DIR64 sites out of input order. Keep one
+    # relocation block per page even after a move to the end of text.
+    if skip == 1 and len(units) > 0 and units[0].dev_slots:
+        for j in 1..sites.n:
+            let v = sites.b[j]
+            let k = j
+            while k > 0 and sites.b[k - 1] > v:
+                sites.b[k] = sites.b[k - 1]
+                k -= 1
+            sites.b[k] = v
     let fix = pe_relocs(&sites)
     let out = pe_image_start(code, ro_size, data_size, &imports, &fix, imp, 0)
     for pool in 0..2:

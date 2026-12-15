@@ -3,6 +3,8 @@
 from libc import write of c
 when target.os == "linux":
     from libc import read, close of c
+    # The protocol processes a single byte at a time, synchronously.
+    let protocol_byte = new_buf(u8, 1)
 
 def session_open() -> int:
     when target.os == "linux":
@@ -27,23 +29,21 @@ def session_open() -> int:
 
 def session_next() -> int:
     when target.os == "linux":
-        let b = new_buf(u8, 1)
-        let n = read(0, buf_ptr(b), 1)
+        let n = read(0, buf_ptr(protocol_byte), 1)
         while n == -4:  # EINTR in the bundled Linux runtime
-            n = read(0, buf_ptr(b), 1)
+            n = read(0, buf_ptr(protocol_byte), 1)
         if n == 1:
-            return int(b[0])
+            return int(protocol_byte[0])
     return -1
 
 def session_reply(fd: int, value: int) -> bool:
     when target.os == "linux":
         if fd < 0 or value < 0 or value > 255:
             return False
-        let b = new_buf(u8, 1)
-        b[0] = u8(value)
-        let n = write(fd, buf_ptr(b), 1)
+        protocol_byte[0] = u8(value)
+        let n = write(fd, buf_ptr(protocol_byte), 1)
         while n == -4:
-            n = write(fd, buf_ptr(b), 1)
+            n = write(fd, buf_ptr(protocol_byte), 1)
         return n == 1
     else:
         return False

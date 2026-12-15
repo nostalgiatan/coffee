@@ -176,6 +176,8 @@ class Asm:
             self.acc.bad = 0
             return False
         let n = self.nfx
+        if n == 0:
+            return True
         for k in 0..n:
             if self.lab[self.fx_lab[k]] < 0:
                 return False
@@ -209,36 +211,36 @@ class Asm:
             pref[k] = sum
             sum = sum + (5 + self.fx_kind[k]) - sz[k]
         pref[n] = sum
-        let out = new_txt()
+        # Jumps only shrink. The write cursor never passes unread bytes.
+        let old_end = self.c.n
+        self.c.n = self.fs
         let at = self.fs
         for k in 0..n:
             for q in at..st[k]:
-                out.put_byte(self.c.b[q])
+                self.c.put_byte(self.c.b[q])
             at = self.fx_at[k] + 4
             let to = new_pos(&st, &pref, n, self.lab[self.fx_lab[k]])
             let here = st[k] - pref[k]
             if sz[k] == 2:
                 if self.fx_kind[k] == 0:
-                    out.put_byte(235)
+                    self.c.put_byte(235)
                 else:
-                    out.put_byte(self.c.b[self.fx_at[k] - 1] - 16)
-                out.put_byte((to - (here + 2)) & 255)
+                    self.c.put_byte(self.c.b[self.fx_at[k] - 1] - 16)
+                self.c.put_byte((to - (here + 2)) & 255)
             elif sz[k] > 2:
                 for q in st[k]..self.fx_at[k]:
-                    out.put_byte(self.c.b[q])
+                    self.c.put_byte(self.c.b[q])
                 let d = to - (here + sz[k])
                 for q in 0..4:
-                    out.put_byte((d >> (8 * q)) & 255)
-        for q in at..self.c.n:
-            out.put_byte(self.c.b[q])
+                    self.c.put_byte((d >> (8 * q)) & 255)
+        for q in at..old_end:
+            self.c.put_byte(self.c.b[q])
         for r in self.rl0..self.nrl:
             self.rl_at[r] = new_pos(&st, &pref, n, self.rl_at[r])
         # the labels of the function stay valid for whoever asks where one is (`lab[l]`)
         for l in 0..self.nlab:
             if self.lab[l] >= 0:
                 self.lab[l] = new_pos(&st, &pref, n, self.lab[l])
-        self.c.n = self.fs
-        self.c.put_all(&out)
         return True
 
     def reloc(mut self, sym: int, ty: int, addend: int) -> void:

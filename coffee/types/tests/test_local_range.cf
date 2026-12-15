@@ -1,0 +1,133 @@
+from typer import *
+
+# Reserve a slot in the reference table after declaration. Every new
+# body-only type then has a different ID, including composite elements.
+def shifted() -> int:
+    let src = "let global = [2, 3]\ndef id<T>(p: T) -> T:\n    return p\ndef read(p: &int) -> int:\n    return *p\ndef f(x: int) -> int:\n    let items = [(x, True), (x, False)]\n    for item in items:\n        let y = id(item)\n    let value = global[0]\n    let other = read(value)\n    let bad: int = items\n    return id(other)\n"
+    let a = parse(clone src)
+    let b = parse(src)
+    let g = new_globals()
+    let h = new_globals()
+    let t = new_tys()
+    let ref_t = new_tys()
+    let m = declare_module(&mut g, &a, "t")
+    let q = declare_module(&mut h, &b, "t")
+    declare_types(&mut t, &mut g, &a, m)
+    declare_types(&mut ref_t, &mut h, &b, q)
+    let known = new_buf(int, 0)
+    let ty = new_typer(&a, &g, m)
+    let expected = new_typer(&b, &h, q)
+    ty.begin_module(&mut t, &mut g, &mut a, &known)
+    expected.begin_module(&mut ref_t, &mut h, &mut b, &known)
+    let base = t.n
+    let before = a.count
+    let global_node = a.child[a.root]
+    let row = g.find_in_module(&a, a.pa[global_node], m)
+    if a.err_count != 0 or row < 0 or g.ty[row] <= 0 or ty.node[global_node] != g.ty[row]:
+        return 1
+    let extra = ref_t.array_of(g.ty[row], 999)
+    let start = b.child[b.root]
+    expected.check_range(&mut ref_t, &mut h, &mut b, &known, start, -1)
+    let mark = ty.rd.sc.loc.n
+    ty.binds[0] = g.ty[row]
+    let first = a.child[a.root]
+    let last = a.next[a.next[a.next[first]]]
+    ty.check_local_range(&mut t, &mut g, &mut a, &known, first, last)
+    if t.n != base or ty.node[last] != -1:
+        return 2
+    ty.remap_local_range(&mut g, &known, base)
+    ty.check_local_range(&mut t, &mut g, &mut a, &known, last, -1)
+    if ty.rd.sc.loc.n != mark or ty.binds[0] != g.ty[row]:
+        return 3
+    if t.n <= base or extra != base or t.n + 1 != ref_t.n or a.count <= before or a.count != b.count:
+        return 4
+    let ids = new_buf(int, t.n - base)
+    for i in base..t.n:
+        ids[i - base] = i + 1
+    ty.remap_local_range(&mut g, &ids, base)
+    if ty.diags.n != 1 or expected.diags.n != 1 or ty.diags.found[0] <= base or ty.diags.found[0] != expected.diags.found[0]:
+        return 5
+    for i in 0..a.count:
+        if ty.node[i] != expected.node[i]:
+            return 6
+    return 0
+
+# Exercise publication with a deliberately non-idempotent full map.
+# This fixture checks destinations only. No further typing uses the map.
+def publication() -> int:
+    let a = parse("let x = [4, 5]\ndef f(p: int) -> int:\n    return p\ndef use() -> int:\n    return f(1, 2)\n")
+    let g = new_globals()
+    let m = declare_module(&mut g, &a, "t")
+    let t = new_tys()
+    declare_types(&mut t, &mut g, &a, m)
+    let ty = new_typer(&a, &g, m)
+    let known = new_buf(int, 0)
+    let x = a.child[a.root]
+    let f = a.next[x]
+    let r = g.find_in_module(&a, a.pa[x], m)
+    let s = ty.lookup(&a, a.pa[x])
+    ty.err(0, int(Te.Mismatch), 1, 2)
+    ty.set(a.root, 1)
+    ty.check_local_module(&mut t, &mut g, &mut a, &known)
+    if a.err_count != 0 or r < 0 or s < 0 or ty.diags.n != 2 or ty.diags.code[1] != int(Te.ArityMismatch):
+        return 7
+    let old = ty.node[x]
+    let param = ty.node[a.child[f]]
+    let sig = ty.node[f]
+    if old <= 0 or param <= 0 or sig <= 0 or ty.node[a.pb[f]] != param:
+        return 8
+    ty.set(x, old)
+    ty.err(0, int(Te.InvalidOperation), -1, old)
+    ty.err(0, int(Te.Mismatch), old, param)
+    let ids = new_buf(int, t.n)
+    for i in 1..t.n:
+        ids[i] = 1 + i % (t.n - 1)
+    ty.remap_local_range(&mut g, &ids, 0)
+    if ty.node[x] != ids[old] or g.ty[r] != ids[old] or ty.rd.sc.loc.ty[s] != ids[old]:
+        return 9
+    if ty.node[f] != ids[sig] or ty.node[a.child[f]] != ids[param] or ty.node[a.pb[f]] != ids[param]:
+        return 10
+    if ty.node[a.root] != 1 or ty.diags.want[0] != 1 or ty.diags.found[0] != 2:
+        return 11
+    if ty.diags.want[1] != 1 or ty.diags.found[1] != 2 or ty.diags.want[2] != -1 or ty.diags.found[2] != ids[old]:
+        return 12
+    if ty.diags.want[3] != ids[old] or ty.diags.found[3] != ids[param]:
+        return 13
+    return 0
+
+# A known detached header still types its signature and return node.
+# An empty range after it must not map the previous segment again.
+def detached_header() -> int:
+    let a = parse("def f(p: int) -> int:\n    return p\n")
+    let f = a.child[a.root]
+    let known = new_buf(int, a.count)
+    known[f] = 1
+    a.pc[f] = -1
+    let g = new_globals()
+    let m = declare_module(&mut g, &a, "t")
+    let t = new_tys()
+    declare_types(&mut t, &mut g, &a, m)
+    let ty = new_typer(&a, &g, m)
+    ty.begin_module(&mut t, &mut g, &mut a, &known)
+    ty.check_local_range(&mut t, &mut g, &mut a, &known, f, -1)
+    let sig = g.ty[g.find_in_module(&a, a.pa[f], m)]
+    if a.err_count != 0 or ty.diags.n != 0 or sig <= 0 or ty.node[f] != sig or ty.node[a.child[f]] != -1:
+        return 14
+    let ids = new_buf(int, t.n)
+    for i in 1..t.n:
+        ids[i] = 1 + i % (t.n - 1)
+    ty.remap_local_range(&mut g, &ids, 0)
+    ty.check_local_range(&mut t, &mut g, &mut a, &known, f, f)
+    ty.remap_local_range(&mut g, &ids, 0)
+    if ty.node[f] != ids[sig] or ty.node[a.pb[f]] != ids[t.c[sig]]:
+        return 15
+    return 0
+
+def main() -> int:
+    let result = shifted()
+    if result != 0:
+        return result
+    result = publication()
+    if result != 0:
+        return result
+    return detached_header()

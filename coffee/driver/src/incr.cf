@@ -220,14 +220,20 @@ def read_sidecar(path: &Txt, size: int) -> Txt:
 
 # One receipt binds the key to BOTH object bytes and the runtime marker.
 # Publish it last. Interrupted writes, previous formats and missing files miss.
-def receipt_digest(dir: &Txt, name: &Txt, want: &Txt) -> Txt:
+def unit_evidence(dir: &Txt, name: &Txt, want: &Txt) -> Txt:
     let have = read_sidecar(&cache_path(dir, name, ".key"), 65)
     if have.n != 65 or want.n != 32 or not binding_equal(&have, 0, want, 0):
         return new_txt()
     let rt = read_sidecar(&cache_path(dir, name, ".rt"), 1)
     if rt.n != 1 or rt.b[0] != have.b[64] or (rt.b[0] != '0' and rt.b[0] != '1'):
         return new_txt()
-    return slice(&have, 32, 64)
+    return have
+
+def receipt_digest(dir: &Txt, name: &Txt, want: &Txt) -> Txt:
+    let rec = unit_evidence(dir, name, want)
+    if rec.n != 65:
+        return new_txt()
+    return slice(&rec, 32, 64)
 
 def key_current(dir: &Txt, name: &Txt, want: &Txt) -> bool:
     let expected = receipt_digest(dir, name, want)
@@ -503,6 +509,14 @@ def build_items(fl: &Flat, a: &Ast, n: int, plan: &mut OwnPlan) -> Items:
     let w = new_walk()
     let sig = new_walk()
     let found: buf<int> = new_buf(int, it.count + 1)
+    # Keep the exact view shape. The second digest fixes all declarations
+    # except ordinary top-level function headers. Their names and owners
+    # are bound separately by reference_table, their signatures per unit.
+    let fixed = Hash(a=plan.shape.a, b=plan.shape.b)
+    fixed.add_txt(&txt_of("own-contract-v1"))
+    let headers = new_buf(Hash, n)
+    for u in 0..n:
+        headers[u] = new_hash()
     let nm = 0
     for x in 0..it.count:
         w.reset()
@@ -514,16 +528,26 @@ def build_items(fl: &Flat, a: &Ast, n: int, plan: &mut OwnPlan) -> Items:
         it.ib[x] = w.b
         # Inlining needs small bodies. Semantic identity only needs their
         # signatures plus the separately checked return-origin dependency.
+        let sa = w.a
+        let sb = w.b
         if not separate and (small_fn(a, it.node[x]) or a.kind[it.node[x]] == int(Nk.Class)):
             it.inline_node[x] = it.node[x] + 1
             sig.reset()
             walk_interface(&mut sig, a, it.node[x], &plan.literals, False)
-            plan.shape.add(sig.a)
-            plan.shape.add(sig.b)
+            sa = sig.a
+            sb = sig.b
+        plan.shape.add(sa)
+        plan.shape.add(sb)
+        let node = it.node[x]
+        if entry_piece(a, node):
+            fixed.add(1)
+            headers[it.unit[x]].add(sa)
+            headers[it.unit[x]].add(sb)
         else:
-            plan.shape.add(w.a)
-            plan.shape.add(w.b)
-        plan.item(a, it.node[x], it.unit[x])
+            fixed.add(0)
+            fixed.add(sa)
+            fixed.add(sb)
+        plan.item(a, it.node[x], it.unit[x], &mut fixed)
         it.m_at[x] = nm
         for j in 0..w.n:
             let c = items_named(&it, a, w.ids[j], &mut found)
@@ -532,6 +556,11 @@ def build_items(fl: &Flat, a: &Ast, n: int, plan: &mut OwnPlan) -> Items:
                     it.m_list = buf_resize(it.m_list, nm * 2)
                 it.m_list[nm] = found[f]
                 nm = nm + 1
+    plan.contract = fixed.hex()
+    plan.contract.b = buf_resize(plan.contract.b, 32 + 16 * n)
+    for u in 0..n:
+        put64(&mut plan.contract, headers[u].a)
+        put64(&mut plan.contract, headers[u].b)
     it.m_at[it.count] = nm
     return it
 
@@ -580,7 +609,8 @@ def reference_rows(prev: &Txt, base: int, table: &Txt, it: &Items, n: int) -> bu
                 return new_buf(int, 0)
             seen[x] = u + 1
             p += 4
-    if p != prev.n:
+    # The fixed-size contract trailer is part of the sealed record.
+    if p + 32 + n * 16 != prev.n:
         return new_buf(int, 0)
     rows[n] = p
     return rows
@@ -594,8 +624,10 @@ def unit_keys(fl: &Flat, a: &Ast, take spans: buf<Col>, ch: &Txt, opt: int, cfc:
     let base = plan.prefix_size(bodies)
     plan.references = reference_table(&it, a, ch, &plan.paths)
     let rows = reference_rows(prev, base, &plan.references, &it, n)
+    let collect = False
     if len(rows) > 0:
-        plan.references.b = buf_resize(plan.references.b, prev.n - base)
+        plan.references.b = buf_resize(plan.references.b, rows[n] - base)
+        collect = not fl.view.active and not binding_equal(prev, 0, &plan.shape.hex(), 0) and binding_equal(prev, rows[n], &plan.contract, 0)
     let has_main: buf<int> = new_buf(int, n + 1)
     for x in 0..it.count:
         if a.kind[it.node[x]] == int(Nk.Fn) and tok_is(a, item_name(a, it.node[x]), "main"):
@@ -617,6 +649,11 @@ def unit_keys(fl: &Flat, a: &Ast, take spans: buf<Col>, ch: &Txt, opt: int, cfc:
             let p = rows[u] + 4
             while p < rows[u + 1]:
                 let x = get_offset(prev, p)
+                # Changed consumers are already roots. For unchanged ones,
+                # retain the verified direct references as reverse edges.
+                if collect:
+                    plan.consumers.push(u)
+                    plan.consumers.push(it.unit[x])
                 mark[x] = u + 1
                 stack[sp] = x
                 sp += 1
@@ -682,9 +719,11 @@ def unit_keys(fl: &Flat, a: &Ast, take spans: buf<Col>, ch: &Txt, opt: int, cfc:
                     ne = ne + 1
         keys.put_all(&k.hex())
         keys.put_byte(10)
-    # Leave only the fixed ownership fields for the independent mask check.
+    # Compact the trailer only after reading every validated reference row.
     if len(rows) > 0:
-        prev.n = base
+        for i in 0..plan.contract.n:
+            prev.b[base + i] = prev.b[rows[n] + i]
+        prev.n = base + plan.contract.n
     else:
         prev.n = 0
     ext_at[n] = ne
@@ -851,6 +890,11 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         let layout = cache_path(dir, &txt_of("build"), ".relink")
         if not out.same(&layout) and access(txt_str(out), 1) == 0 and access(txt_str(&layout), 4) == 0:
             verified = new_buf(Txt, n)
+    # The successful read already verified both files through EOF. Use
+    # their exact contents for this link and the next manifest.
+    let receipts = new_buf(Txt, 0)
+    if not modular:
+        receipts = new_buf(Txt, len(verified))
     for u in 0..n:
         let want = slice(&kk.text, u * 33, u * 33 + 32)
         let current = False
@@ -862,8 +906,13 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         elif u < len(verified):
             # Missing objects need their complete function bodies now.
             if access(txt_str(&cache_path(dir, &kk.names[u], ".o")), 4) == 0:
-                verified[u] = receipt_digest(dir, &kk.names[u], &want)
+                receipts[u] = unit_evidence(dir, &kk.names[u], &want)
+                if receipts[u].n == 65:
+                    verified[u] = slice(&receipts[u], 32, 64)
+                else:
+                    verified[u] = new_txt()
             else:
+                receipts[u] = new_txt()
                 verified[u] = new_txt()
             current = verified[u].n == 32
         else:
@@ -1006,6 +1055,10 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         objs.put("'")
         plain.put_all(&path)
         plain.put_byte(10)
+        if u < len(receipts) and receipts[u].n == 65:
+            if receipts[u].b[64] == '1':
+                uses = True
+            continue
         let fg = read_sidecar(&cache_path(dir, &kk.names[u], ".rt"), 1)
         if fg.n != 1 or (fg.b[0] != '0' and fg.b[0] != '1'):
             say(f"incremental: invalid runtime marker for '{txt_str(&kk.names[u])}'\n")
@@ -1094,12 +1147,12 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
             rc = write_unit_image(out, &image)
             if rc == 0 and fl.modules.context.n > 0:
                 record_artifact(&mut unit_probes, &path, &cache_digest(&index))
-                publish_manifest(fl, &linked_digest(&image), &plain, compiled + reused, &new_txt(), &unit_probes)
+                publish_manifest(fl, &linked_digest(&image), &plain, compiled + reused, &new_txt(), &unit_probes, &receipts)
         elif cached_link:
             # Publish the file only after linking. If the write fails,
             # the next probe will miss on its expected sealed bytes.
             record_artifact(&mut unit_probes, &path, &cache_digest(&index))
-            rc = link_for_cache(fl, &plain, out, False, compiled + reused, &verified, &unit_probes)
+            rc = link_for_cache(fl, &plain, out, False, compiled + reused, &verified, &unit_probes, &receipts)
         else:
             rc = link_static(&plain, out, False)
         if rc == 0 and not file_matches(&path, &index):
@@ -1108,7 +1161,7 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
     elif fl.portable_keys.n > 0:
         rc = link_portable(&plain, out, &fl.portable_keys, dir, &ch)
     elif cached_link:
-        rc = link_for_cache(fl, &plain, out, auto_static, compiled + reused, &verified, &unit_probes)
+        rc = link_for_cache(fl, &plain, out, auto_static, compiled + reused, &verified, &unit_probes, &receipts)
         static_link = False
     if rc < 0:
         rc = link_objects(&plain, &objs, &flags, &fl.dirs, out, static_link, auto_static)
