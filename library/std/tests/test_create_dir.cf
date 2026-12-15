@@ -1,0 +1,29 @@
+from std.fs import create_dir, is_dir, is_file, write_file, read_file, remove_file
+
+def create_error(err: Error) -> int:
+    return 10 + err.code
+
+@catch(create_error)
+def main() -> int:
+    if create_dir("") or create_dir("."):
+        return 1
+    # Pick a fresh directory even when the test runner reuses its working directory.
+    let n = 0
+    let path = "create dir-咖啡"
+    while is_dir(&path) or is_file(&path):
+        n += 1
+        path = f"create dir-咖啡-{n}"
+    let invalid = path + "\0ignored"
+    if create_dir(&invalid) or is_dir(&path):
+        return 2
+    let child = path + "/child"
+    if create_dir(&child) or is_dir(&path):
+        return 3
+    if not create_dir(&path) or not is_dir(&path) or create_dir(&path):
+        return 4
+    write_file(&child, "unchanged")
+    if create_dir(&child) or not is_file(&child) or read_file(&child) != "unchanged":
+        return 5
+    if not remove_file(&child) or not create_dir(&child) or not is_dir(&child):
+        return 6
+    return 0

@@ -144,7 +144,11 @@ must belong directly to a plain `class Name:` declaration. If any omitted body
 is needed, it retries with a full tree. Changes to a reference source
 recheck transitive callers even if their machine code is current. See the
 [ownership tests](tests/test_incremental_origins.cf). Static builds can
-also [reuse a verified ELF layout](../ld/src/relink.cf).
+also [reuse a verified ELF layout](../ld/src/relink.cf) across code and
+same-length live string edits. The [restoration regression](tests/test_restore.cf)
+checks that omitting a later function never changes storage in an earlier method.
+[Closed application modules](../../docs/architecture/modular-bootstrap.md)
+also support PE and Mach-O, with validated native slots and fresh layout on edits.
 
 The driver usually parses the resolved program once. The module resolver returns its
 tokens when their offsets still match the text. The driver renames colliding

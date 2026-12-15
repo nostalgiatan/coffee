@@ -25,7 +25,7 @@ patching an address pair. AArch64 load segments use 64 KiB alignment,
 while ADRP uses 4 KiB pages. Only public `c def` functions are exported in
 `.dynsym`. Calls bind locally even for exports. The host loader resolves
 calls to `malloc`, `calloc`, `realloc`, `free`, `memcpy`, `memset`, `memmove`,
-`strcmp` and `exit` eagerly through writable slots. String equality uses
+`strcmp`, [`strlen`](tests/shared_cstr/README.md) and `exit` eagerly through writable slots. String equality uses
 `strcmp`. A failed bounds check can call `exit` and terminate the host.
 The writer adds no DT_NEEDED entry and rejects other undefined names.
 Run `bash coffee/ld/tests/shared_strings/run.sh "$TMPDIR/strings"` from the
@@ -160,6 +160,16 @@ the combined count exceeds the ELF section limit. The existing cache checksum
 protects the record against accidental damage. This assumes the same
 trusted local cache and single writer as the [build manifest](../driver/INCREMENTAL.md).
 
+Bit 15 of the low half of the count marks a live string table. It follows
+the small discarded-function snapshots. The table records the original
+pool size, first packed file offset and number of entries, then the
+original offset and length of each live record. Each field is a u32.
+The linker records these positions only when preparing an incremental
+layout. It recomputes the live set on the changed object before replay.
+The 256-byte reserved prefix, length words and terminating NULs stay
+fixed. Only equal-length payloads in the checked read-only segment can
+change. A code-only change leaves the read-only write range untouched.
+
 With `--link-modules`, [several changed libraries](../driver/tests/test_unit_relink_many.md)
 can replay against one image. A single pass validates the rows in order.
 The driver verifies the entire staged executable before publishing it by
@@ -173,7 +183,7 @@ checks the previous executable's contents and execute permission. With
 - `reused static output (identical objects)` means every input matched.
   The driver refreshes the manifest without rewriting the executable.
 - `replayed static link (one object)` or `replayed static link (N objects)`
-  means only the changed objects were parsed. The linker swaps live code bytes between private copies of the
+  means only the changed objects were parsed. The linker swaps live code and eligible string payloads between private copies of the
   new object and the previous executable. It skips entire relocation
   fields, including both instructions of an RV64 call. For a saved function,
   replay checks the zero destination, section offset, size and empty RELA
@@ -184,7 +194,7 @@ checks the previous executable's contents and execute permission. With
   object must match the old object's digest. This also checks headers,
   symbols, relocation records and sites, section sizes, dead code and all
   data. The old object file can already have been overwritten. Identical
-  metadata and data preserve reachability and the original `.cf_gc1`
+  relocations and record boundaries preserve reachability and the original `.cf_gc1`
   compaction. The driver keeps the executable in a private byte buffer,
   expanding only the first 120 bytes for ELF header checks. It verifies the entire
   previous file using a digest over ordered 64 KiB block hashes. Replay
@@ -193,7 +203,7 @@ checks the previous executable's contents and execute permission. With
   span need a new hash. Only then does the driver publish the manifest.
 
 This shortcut covers the compiler's marked ELF objects on the three
-Linux targets. Debug links, changed data, invalid
+Linux targets. Debug links, changes to other data, invalid
 records, missing or modified output, and any failed proof take the normal
 link path. The standalone linker and dynamic links use their usual paths.
 See [the layout tests](tests/test_relink.cf) and [driver regression

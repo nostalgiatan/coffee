@@ -6,6 +6,17 @@ This SDK is a developer preview. Extract the entire kit to a writable folder
 and open PowerShell there. The examples run with the bundled tools and Windows
 system libraries.
 
+To rebuild a closed application without its sources, keep just
+`units/modules.manifest` and the matching `units/*.cflib` files.
+The second command creates a separate cache for validated native objects
+and the executable. Changing a library triggers a new PE layout.
+
+```powershell
+.\coffee2.exe hello.cf --modules units --no-cc -j 1 -o direct.exe
+.\coffee2.exe --link-modules units --incremental slots -o rebuilt.exe
+.\rebuilt.exe
+```
+
 <a id="编译和运行"></a>
 
 ## Compile and run

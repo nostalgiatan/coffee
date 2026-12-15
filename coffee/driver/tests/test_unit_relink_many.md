@@ -14,14 +14,14 @@ coffee2 coffee/driver/tests/test_unit_relink_many.cf -j 1 --verify --no-cc \
 
 For `--link-modules DIR --incremental CACHE`, an ordered scan checks every
 layout row. Each changed object must reconstruct its previous digest after
-swapping only live code outside relocation fields. Any failed check discards
+swapping live code outside relocation fields and compatible live string payloads. Any failed check discards
 the private image and sends the intact current objects to the full linker.
 The receipt format and single-object message are unchanged.
 
 The test checks two separated edits, then three edits with the output
 missing. It compares the executable and backup with a fresh link, runs the
 program and compares the sealed receipt with a forced full link. It also
-covers a bad final object digest, trailing layout bytes, changed data,
+covers a bad final object digest, trailing layout bytes, a changed discarded literal,
 a damaged executable, a stale library and short writes during both replay
 and fallback.
 

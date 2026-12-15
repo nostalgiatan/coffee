@@ -112,10 +112,38 @@ def cfl_read_name(t: &Txt, at: int) -> Txt:
         name.put_byte(t.b[at + 1 + k])
     return name
 
-# All 256 wire tags are occupied. A bit in the optional scalar bitmap
-# refines tag zero to bool. This internal kind never appears as a byte.
+# All 256 wire tags are occupied. Disjoint bitmaps refine tag zero.
+# These internal kinds are also distinct inputs to the layout fingerprint.
 def cfl_bool_kind() -> int:
     return 256
+
+def cfl_u8_kind() -> int:
+    return 257
+
+def cfl_byte_kind(kind: int) -> bool:
+    return kind == cfl_bool_kind() or kind == cfl_u8_kind()
+
+# Reader.named_ty resolves builtins before classes. A field declared with
+# one of these names cannot also denote an owned child in the directory.
+def cfl_reserved_type(name: &Txt) -> bool:
+    if name.is("i8") or name.is("i16") or name.is("i32") or name.is("i64"):
+        return True
+    if name.is("u8") or name.is("u16") or name.is("u32") or name.is("u64"):
+        return True
+    if name.is("f32") or name.is("f64") or name.is("float") or name.is("int"):
+        return True
+    return name.is("Error") or name.is("bool") or name.is("str") or name.is("void") or name.is("object") or name.is("buf")
+
+def cfl_bitmap(t: &Txt, at: int, n: int) -> int:
+    let bytes = (n + 7) // 8
+    if at + bytes > t.n:
+        return 0
+    let bits = 0
+    for q in 0..bytes:
+        bits = bits | (t.b[at + q] << (8 * q))
+    if (bits >> n) != 0:
+        return 0
+    return bits
 
 class CflRecord:
     name: Txt
@@ -127,7 +155,7 @@ class CflRecord:
     weight: int
 
     def valid(self) -> bool:
-        if not cfl_ident(&self.name) or self.name.is("Error") or len(self.fields) < 1 or len(self.fields) > 32:
+        if not cfl_ident(&self.name) or cfl_reserved_type(&self.name) or len(self.fields) < 1 or len(self.fields) > 32:
             return False
         for j in 0..len(self.fields):
             if not cfl_ident(&self.fields[j]):
@@ -140,19 +168,31 @@ class CflRecord:
     def write(self, out: &mut Txt) -> void:
         out.put_byte(self.name.n)
         out.put_all(&self.name)
-        let flags = 0
-        for j in 0..len(self.fields):
-            if self.kinds[j] == cfl_bool_kind():
-                flags = flags | (1 << j)
         let n = len(self.fields)
-        if flags == 0:
-            out.put_byte(n)
-        else:
-            out.put_byte(n | 128)
+        # The old count used seven bits but never exceeded 32. Old readers
+        # reject bit 6, and all records without u8 keep their encoding.
+        let tag = n
+        let bools = 0
+        let octets = 0
+        for j in 0..n:
+            if self.kinds[j] == cfl_bool_kind():
+                tag = tag | 128
+                bools = bools | (1 << j)
+            elif self.kinds[j] == cfl_u8_kind():
+                tag = tag | 64
+                octets = octets | (1 << j)
+        out.put_byte(tag)
+        if bools != 0:
             for j in 0..((n + 7) // 8):
-                out.put_byte((flags >> (8 * j)) & 255)
-        for j in 0..len(self.fields):
-            out.put_byte(self.kinds[j] & 255)
+                out.put_byte((bools >> (8 * j)) & 255)
+        if octets != 0:
+            for j in 0..((n + 7) // 8):
+                out.put_byte((octets >> (8 * j)) & 255)
+        for j in 0..n:
+            if cfl_byte_kind(self.kinds[j]):
+                out.put_byte(0)
+            else:
+                out.put_byte(self.kinds[j])
             out.put_byte(self.fields[j].n)
             out.put_all(&self.fields[j])
 
@@ -195,7 +235,7 @@ def cfl_layout(records: &mut buf<CflRecord>, id: int) -> bool:
         let kind = records[id].kinds[j]
         stamp = ((stamp ^ kind) * 1099511628211) & 2251799813685247
         # Match the ordinary class layout. Child handles stay word-sized.
-        if kind == cfl_bool_kind():
+        if cfl_byte_kind(kind):
             extended = True
             records[id].offsets[j] = off
             off += 1
@@ -253,19 +293,22 @@ class CflIndex:
             for j in 0..i:
                 if self.records[j].name.same(&name):
                     return -1
-            let n = t.b[at] & 127
+            let tag = t.b[at]
+            let n = tag & 63
             if n < 1 or n > 32:
                 return -1
-            let extended = t.b[at] >= 128
             at += 1
-            let flags = 0
-            if extended:
-                let bytes = (n + 7) // 8
-                if at + bytes > t.n:
+            let bytes = (n + 7) // 8
+            let bools = 0
+            let octets = 0
+            if (tag & 128) != 0:
+                bools = cfl_bitmap(t, at, n)
+                if bools == 0:
                     return -1
-                for q in 0..bytes:
-                    flags = flags | (t.b[at + q] << (8 * q))
-                if flags == 0 or (flags >> n) != 0:
+                at += bytes
+            if (tag & 64) != 0:
+                octets = cfl_bitmap(t, at, n)
+                if octets == 0 or (octets & bools) != 0:
                     return -1
                 at += bytes
             let fields = new_buf(Txt, n)
@@ -274,10 +317,12 @@ class CflIndex:
                 if at >= t.n or t.b[at] > len(self.records) + 1:
                     return -1
                 kinds[j] = t.b[at]
-                if (flags & (1 << j)) != 0:
+                if ((bools | octets) & (1 << j)) != 0:
                     if kinds[j] != 0:
                         return -1
                     kinds[j] = cfl_bool_kind()
+                    if (octets & (1 << j)) != 0:
+                        kinds[j] = cfl_u8_kind()
                 fields[j] = cfl_read_name(t, at + 1)
                 at += 2 + fields[j].n
             self.records[i] = CflRecord(name=name, fields=fields, kinds=kinds, offsets=new_buf(int, n), layout=0, weight=0)
@@ -301,6 +346,8 @@ class CflIndex:
                 let kind = self.records[i].kinds[j]
                 if kind == cfl_bool_kind():
                     out.put(": bool\n")
+                elif kind == cfl_u8_kind():
+                    out.put(": u8\n")
                 elif kind >= 2:
                     out.put(": ")
                     out.put_all(&self.records[kind - 2].name)

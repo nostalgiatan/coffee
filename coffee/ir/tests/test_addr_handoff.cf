@@ -97,12 +97,38 @@ def check_units() -> int:
         return 3
     return 0
 
+# The last method has no next sibling. Its interpolation is tokenized
+# after EOF, while a later borrow of a namesake belongs to another scope.
+def check_last_method() -> int:
+    let src = "class Box:\n    n: int\n    def label(self, local: int, shown: int) -> str:\n        return f\"{local} {read(&shown)}\"\ndef read(p: &int) -> int:\n    return *p\ndef other(local: int) -> int:\n    return read(&local)\n"
+    let t = new_tys()
+    let g = new_globals()
+    let p = prepare(bytes_of_str(&src), len(src), "", &mut t, &mut g)
+    if not p.ok or p.addr.n != 2:
+        return 1
+    let cls = p.a.child[p.a.root]
+    let f = p.a.next[p.a.child[cls]]
+    if f < 0 or p.a.kind[f] != int(Nk.Fn):
+        return 2
+    let local = p.a.next[p.a.child[f]]
+    let shown = p.a.next[local]
+    let lw = new_lower()
+    if not lw.indexed_addr(&t, &p.ty, &p.a, f, &p.addr):
+        return 3
+    for i in 0..2:
+        if i == 1:
+            lw.scan_addr(&t, &p.ty, &p.a, f)
+        if lw.is_addr(&p.a, p.a.tok[local]) or not lw.is_addr(&p.a, p.a.tok[shown]):
+            return 4 + i
+    return 0
+
 def main() -> int:
     let coverage = check_coverage()
     let units = check_units()
-    let m = coverage + units
+    let last = check_last_method()
+    let m = coverage + units + last
     if m > 0:
-        say(f"FAIL: coverage={coverage}, units={units}\n")
+        say(f"FAIL: coverage={coverage}, units={units}, last={last}\n")
     let read = "def read(p: &int) -> int:\n    return *p\ndef inc(mut n: int):\n    n += 1\n"
     let generic = "def deref<T>(p: &T) -> T:\n    return clone *p\ndef via<T>(x: T) -> T:\n    return deref(&x)\n"
     let entry = "def main() -> int:\n    let n = via(38)\n    inc(n)\n    return read(n) + len(via(\"abc\")) - 42\n"

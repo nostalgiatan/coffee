@@ -84,3 +84,16 @@ that path reports E303, just like a direct field write. The call is legal
 after the last use of `r`, including on a branch that returns before the
 next use. See [nested paths](tests/test_nested_paths.cf) and the detached
 method case in [summary reuse](tests/test_reuse.cf).
+
+## Forwarded mutable arguments
+
+When a free function returns a reference from one known argument, the
+exclusive access check follows that argument through nested calls. For
+example, if `q` copies `r` and `relay(q)` returns its input, passing
+`relay(q)` to a mutating procedure checks for live aliases of `q` after
+argument evaluation. Using `r` afterwards gives E401. Reading `r` for the
+last time in a later value argument and then continuing with `q` is valid.
+This applies to source procedures and imported mutable class parameters.
+The [regression tests](tests/test_forwarded_mut.cf) also cover projected
+loans and moves during argument evaluation. Unknown and multiple result
+origins do not identify a unique binding for this check.

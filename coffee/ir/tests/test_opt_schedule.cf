@@ -1,0 +1,72 @@
+from opt import *
+
+# Both paths must end up passing different arguments directly to the join.
+# With a parameter, thread_forward redirects the edge in the value round,
+# stranding a block without changing nb or ne. Without it, DCE exposes a
+# plain jump that the next cleanup must still try to thread.
+def bypass(param: bool) -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("bypass", r)
+    let entry = f.new_block()
+    let via = f.new_block()
+    let join = f.new_block()
+    f.set_block(entry)
+    let gate = f.param(entry, int(Rp.I8), -1)
+    let x = f.param(entry, r, -1)
+    let y = f.param(entry, r, -1)
+    if param:
+        f.arg(x)
+    let left = f.mk_edge(via)
+    f.arg(y)
+    let right = f.mk_edge(join)
+    f.condbr(gate, left, right)
+    f.set_block(via)
+    let v = x
+    if param:
+        v = f.param(via, r, -1)
+    else:
+        f.bin(int(Op.Add), x, y)
+    f.arg(v)
+    let out = f.ne
+    f.br(join)
+    f.set_block(join)
+    let p = f.param(join, r, -1)
+    let t = f.ret_v(p)
+    if verify(&f).n != 0 or cfg_cleanup(&mut f):
+        return False
+    optimize(&mut f)
+    if verify(&f).n != 0 or f.nb != 2 or f.eto[out] != -1 or f.blk[t] != 1:
+        return False
+    if f.eto[left] != 1 or f.eto[right] != 1 or f.eargn[left] != 1 or f.eargn[right] != 1:
+        return False
+    return f.pool[f.eargs[left]] == x and f.pool[f.eargs[right]] == y and f.uses[x] == 1 and f.uses[y] == 1 and f.uses[p] == 1
+
+# A merge leaves a hole even if no other edge is rewritten. Cleanup alone
+# must compact the graph before returning to the caller.
+def merge_hole() -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("hole", r)
+    let entry = f.new_block()
+    let next = f.new_block()
+    f.set_block(entry)
+    let x = f.param(entry, r, -1)
+    f.br(next)
+    f.set_block(next)
+    let t = f.ret_v(x)
+    if verify(&f).n != 0 or not cfg_cleanup(&mut f):
+        return False
+    return f.nb == 1 and f.blk[t] == 0 and f.bfirst[0] == t and verify(&f).n == 0 and not cfg_cleanup(&mut f)
+
+def main() -> int:
+    if not merge_hole():
+        say("uncompacted merge\n")
+        return 1
+    set_strength(0)
+    if not bypass(False):
+        say("missed jump after DCE\n")
+        return 2
+    set_strength(4)
+    if not bypass(True):
+        say("unreachable block after redirection\n")
+        return 3
+    return 0

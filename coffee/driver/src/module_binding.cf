@@ -281,6 +281,8 @@ class BindingIndex:
     changed: buf<int>
     reused: int
     rows: Col
+    # Name tokens validated against this stream, never read from disk.
+    names: Col
     counts: Col
     data: Txt
     patches: Txt
@@ -305,8 +307,10 @@ class BindingIndex:
                 body = False
                 header = k == int(Tk.KwDef)
                 depth = 0
-                if declaration_name(&fl.out, tk, q) >= 0:
+                let name = declaration_name(&fl.out, tk, q)
+                if name >= 0:
                     self.rows.push(q)
+                    self.names.push(name)
             if body:
                 continue
             shape.add(k)
@@ -336,6 +340,7 @@ class BindingIndex:
             self.data.b = buf_resize(self.data.b, old.n + 32)
         self.data.put_all(&fl.modules.sources)
         self.rows = new_col()
+        self.names = new_col()
         self.counts = new_col()
         self.reused = 0
         for u in 0..fl.nunit:
@@ -361,9 +366,13 @@ class BindingIndex:
                 for i in 0..n:
                     let pos = get_offset(old, p + 40 + 4 * i)
                     let q = first + pos
-                    if pos <= prev or pos >= size or tk.col[q] != 1 or declaration_name(&fl.out, tk, q) < 0:
+                    if pos <= prev or pos >= size or tk.col[q] != 1:
+                        return False
+                    let name = declaration_name(&fl.out, tk, q)
+                    if name < 0:
                         return False
                     self.rows.push(q)
+                    self.names.push(name)
                     prev = pos
                 binding_append(&mut self.data, old, p, p + 40 + 4 * n)
             else:
@@ -433,13 +442,16 @@ class BindingIndex:
 
     def collect_into(self, fl: &mut Flat, scope: &mut ModuleScope, tk: &Tokens) -> void:
         fl.modules.declarations_reused = self.reused
+        scope.defs.reserve(self.rows.n)
+        scope.bound.reserve(self.rows.n + scope.uses.n)
+        let word = new_txt()
         let i = 0
         for s in 0..fl.nseg:
             while i < self.counts.b[s]:
                 let q = self.rows.b[i]
-                let name = declaration_name(&fl.out, tk, q)
+                let name = self.names.b[i]
                 let line = fl.seg_src[s] + tk.line[q] - 1 - fl.seg_line[s]
-                scope.declare(fl, tk, q, name, fl.seg_unit[s], line)
+                scope.declare(fl, tk, q, name, &mut word, fl.seg_unit[s], line)
                 i += 1
 
     def publish(mut self, fl: &Flat) -> void:
@@ -448,7 +460,7 @@ class BindingIndex:
             write_file(&self.path, &self.data)
 
 def binding_index(fl: &Flat, scope: &ModuleScope, tk: &Tokens, prelude: bool) -> BindingIndex:
-    let idx = BindingIndex(valid=False, path=new_txt(), cuts=new_buf(int, 0), changed=new_buf(int, 0), reused=0, rows=new_col(), counts=new_col(), data=new_txt(), patches=new_txt(), prefix_len=-1, offsets=new_col(), moves=new_col())
+    let idx = BindingIndex(valid=False, path=new_txt(), cuts=new_buf(int, 0), changed=new_buf(int, 0), reused=0, rows=new_col(), names=new_col(), counts=new_col(), data=new_txt(), patches=new_txt(), prefix_len=-1, offsets=new_col(), moves=new_col())
     if fl.modules.context.n != 32 or fl.modules.compiler.n != 32 or fl.modules.dir.n == 0 or fl.modules.sources.n != 32 * fl.nunit or fl.nunit < 2 or fl.out.n >= 4294967295 or scope.defs.n != 0 or scope.bound.n != 0:
         return idx
     idx.cuts = binding_cuts(fl, tk)

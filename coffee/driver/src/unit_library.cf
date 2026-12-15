@@ -5,6 +5,10 @@ from cflib import *
 from cache_bytes import *
 from static_link import *
 from incr_hit import *
+when not build.feature("coffee.single"):
+    from pe import pe_libraries
+    from pe_objects import pe_link_objects
+    from mach_exe import link_mach_units
 
 def unit_object(data: &Txt) -> Txt:
     let lw = reader_lower()
@@ -13,7 +17,7 @@ def unit_object(data: &Txt) -> Txt:
     lw.generate()
     if lw.ver_err != 0 or lw.mc_err != 0:
         return new_txt()
-    return lw.object()
+    return lw.encode_object(True)
 
 # This receipt is local to the build directory. The source-independent
 # manifest never contains build keys, paths to the sources or native code.
@@ -96,11 +100,58 @@ def ensure_runtime_unit(dir: &Txt, name: &Txt, key: &Txt, src: &str, opt: int, m
 # optimization result. An application may contain target-specific branches
 # even if none of its units has a syscall.
 def unit_header() -> Txt:
-    let h = txt_of("CFL2-units-1\n")
+    let h = txt_of("CFL2-units-2\n")
     put_u32(&mut h, target_arch)
     put_u32(&mut h, rv_ext)
     put_u32(&mut h, fn_align)
+    put_u32(&mut h, target_os)
     return h
+
+# A distribution can depend on system imports, never a sibling archive
+# or a host-provided JIT DLL. PE records the allowed system DLL groups.
+def unit_imports(libs: &Txt, needs_host: bool) -> int:
+    when not build.feature("coffee.single"):
+        if target_os == os_windows():
+            let mask = pe_libraries(libs)
+            if mask >= 0 and (mask & 2) == 0:
+                return mask
+            return -1
+    if libs.n > 0 or (target_os == os_linux() and needs_host):
+        return -1
+    return 0
+
+class UnitOrder:
+    key: Hash
+    imports: int
+
+def unit_order(context: &Txt) -> UnitOrder:
+    let key = new_hash()
+    key.add_txt(context)
+    return UnitOrder(key=key, imports=0)
+
+# COFF and Mach-O share input validation and object reuse with ELF.
+# Their section placement and import resolution stay format-specific.
+def host_unit_image(objects: &buf<Txt>, imports: int) -> Txt:
+    when not build.feature("coffee.single"):
+        let arm = target_arch == arch_aarch64()
+        if target_os == os_macos():
+            return link_mach_units(objects, arm)
+        if target_os == os_windows():
+            let machine = 0x8664
+            if arm:
+                machine = 0xaa64
+            return pe_link_objects(objects, imports, machine)
+    return new_txt()
+
+def write_unit_image(out: &Txt, exe: &Txt) -> int:
+    if exe.n == 0:
+        return 1
+    when target.os == "windows":
+        if write_output(out, exe) != 0 or not file_matches(out, exe):
+            return 1
+        return 0
+    else:
+        return write_executable(out, exe)
 
 def unit_manifest_path(dir: &Txt) -> Txt:
     return cache_path(dir, &txt_of("modules"), ".manifest")
@@ -219,7 +270,12 @@ def reuse_unit_image(out: &Txt, backup: &Txt, expected: &Txt, count: int) -> int
     let image = read_replay(backup, expected, &mut blocks)
     if image.n == 0:
         return -1
-    if not write_verified_image(out, &image, image.n, True):
+    let wrote = False
+    when target.os == "windows":
+        wrote = write_packed_image(out, &image, image.n, True) and verify_replay(out, &image)
+    else:
+        wrote = write_verified_image(out, &image, image.n, True)
+    if not wrote:
         say(f"error: cannot write '{txt_str(out)}'\n")
         return 1
     if t_on:
@@ -283,15 +339,24 @@ def replay_units(out: &Txt, backup: &Txt, receipt: &Txt, plan: &mut Txt, count: 
 
 # The source-free graph and linker must agree on the header, order and
 # uniqueness of the same closed set. No path is read from a receipt.
-def unit_members(dir: &Txt, cache: &Txt, order: &mut Hash) -> buf<LinkUnit>:
+def unit_members(dir: &Txt, cache: &Txt, order: &mut UnitOrder) -> buf<LinkUnit>:
     let index = read_record(&unit_manifest_path(dir))
     let h = unit_header()
     if index.n <= h.n or not slice(&index, 0, h.n).same(&h):
         say("modules: missing, invalid or incompatible modules.manifest\n")
         return new_buf(LinkUnit, 0)
-    let seen = new_names()
-    let units = new_buf(LinkUnit, (index.n - h.n) // 37)
     let at = h.n
+    if target_os == os_windows():
+        if index.n - at < 4:
+            return new_buf(LinkUnit, 0)
+        order.imports = cfl_word(&index, at)
+        if (order.imports & 29) != order.imports or (order.imports & 1) == 0:
+            say("modules: invalid PE import groups\n")
+            return new_buf(LinkUnit, 0)
+        order.key.add(order.imports)
+        at += 4
+    let seen = new_names()
+    let units = new_buf(LinkUnit, (index.n - at) // 37)
     while at < index.n:
         if index.n - at < 37:
             say("modules: truncated modules.manifest row\n")
@@ -306,7 +371,7 @@ def unit_members(dir: &Txt, cache: &Txt, order: &mut Hash) -> buf<LinkUnit>:
             say("modules: invalid or duplicate modules.manifest member\n")
             return new_buf(LinkUnit, 0)
         let i = seen.add_bytes(&name)
-        order.add_txt(&name)
+        order.key.add_txt(&name)
         at += n
         let slot = new_txt()
         if cache.n > 0:
@@ -319,22 +384,21 @@ def unit_members(dir: &Txt, cache: &Txt, order: &mut Hash) -> buf<LinkUnit>:
     return units
 
 def link_unit_set(dir: &Txt, out: &Txt, cache: &Txt, context: &Txt) -> int:
-    let order = new_hash()
-    order.add_txt(context)
+    let order = unit_order(context)
     let units = unit_members(dir, cache, &mut order)
     let count = len(units)
     if count == 0:
         return 1
     let receipt = cache_path(cache, &txt_of("units"), ".link")
     let backup = cache_path(cache, &txt_of("units"), ".image")
-    let key = order.hex()
+    let key = order.key.hex()
     let changes = new_col()
     let candidates = new_buf(Txt, 0)
     let saved = new_txt()
     let eligible = cache.n > 0 and not out.same(&receipt) and not out.same(&backup)
     if eligible:
         saved = read_record(&receipt)
-        if unit_changes(&saved, &key, &units, count, &mut changes):
+        if (target_os == os_linux() or saved.n == 68 + 96 * count) and unit_changes(&saved, &key, &units, count, &mut changes):
             if changes.n == 0:
                 let rc = reuse_unit_image(out, &backup, &slice(&saved, 32, 64), count)
                 if rc >= 0:
@@ -352,7 +416,12 @@ def link_unit_set(dir: &Txt, out: &Txt, cache: &Txt, context: &Txt) -> int:
                 if rc >= 0:
                     return rc
 
+    let hosted = target_os != os_linux()
+    let objects = new_buf(Txt, 0)
+    if hosted:
+        objects = new_buf(Txt, count)
     let l = new_linker()
+    l.track_literals = eligible and not hosted
     let ends = new_col()
     let plan = copy_txt(&key)
     put_zeros(&mut plan, 32)
@@ -367,7 +436,10 @@ def link_unit_set(dir: &Txt, out: &Txt, cache: &Txt, context: &Txt) -> int:
             let obj = units[i].native(context)
             if obj.n == 0 or not units[i].finish_native(context, &mut obj):
                 return 1
-            l.add_file(&obj, &units[i].path)
+            if hosted:
+                objects[i] = obj
+            else:
+                l.add_file(&obj, &units[i].path)
         if units[i].generated:
             generated += 1
         if l.errs > 0:
@@ -375,14 +447,18 @@ def link_unit_set(dir: &Txt, out: &Txt, cache: &Txt, context: &Txt) -> int:
         if eligible:
             ends.push(l.blob.n)
             plan.put_all(&units[i].row)
-    let exe = link_exe(&mut l)
-    if exe.n == 0:
-        return 1
-    if write_link_result(out, &exe, len(candidates) > 1) != 0:
+    let exe = new_txt()
+    if hosted:
+        exe = host_unit_image(&objects, order.imports)
+        if write_unit_image(out, &exe) != 0:
+            return 1
+    else:
+        exe = link_exe(&mut l)
+    if not hosted and (exe.n == 0 or write_link_result(out, &exe, len(candidates) > 1) != 0):
         return 1
     if eligible:
         let start = plan.n
-        if not record_layout(&l, &ends, &mut plan):
+        if not hosted and not record_layout(&l, &ends, &mut plan):
             plan.n = start
         let digest = linked_digest(&exe)
         for i in 0..32:
@@ -394,5 +470,8 @@ def link_unit_set(dir: &Txt, out: &Txt, cache: &Txt, context: &Txt) -> int:
         if not saved.same(&plan):
             publish_link_record(&receipt, &mut plan, &digest)
     if t_on:
-        say(f"modules: {generated} generated, {count - generated} reused (full static link)\n")
+        if hosted:
+            say(f"modules: {generated} generated, {count - generated} reused (native link)\n")
+        else:
+            say(f"modules: {generated} generated, {count - generated} reused (full static link)\n")
     return 0

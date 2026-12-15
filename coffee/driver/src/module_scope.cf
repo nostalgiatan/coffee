@@ -16,16 +16,20 @@ class ModuleRows:
     head: buf<int>
     link: buf<int>
 
-    def add(mut self, u: int, ln: int, name: int, dest: int, orig: int) -> void:
-        let i = self.n
-        if i >= len(self.owner):
-            let cap = (i + 1) * 2
+    # Indexed collection already knows the number of declarations.
+    def reserve(mut self, cap: int) -> void:
+        if cap > len(self.owner):
             self.owner = buf_resize(self.owner, cap)
             self.line = buf_resize(self.line, cap)
             self.local = buf_resize(self.local, cap)
             self.target = buf_resize(self.target, cap)
             self.remote = buf_resize(self.remote, cap)
             self.link = buf_resize(self.link, cap)
+
+    def add(mut self, u: int, ln: int, name: int, dest: int, orig: int) -> void:
+        let i = self.n
+        if i >= len(self.owner):
+            self.reserve((i + 1) * 2)
         self.owner[i] = u
         self.line[i] = ln
         self.local[i] = name
@@ -153,15 +157,19 @@ class ModuleScope:
             say(f"{fl.source_prefix(u, ln)}error: conflicting binding '{self.spelling(name)}' (also at {txt_str(&file)}:{first}), use distinct aliases\n")
 
     def collect(mut self, fl: &mut Flat, tk: &Tokens, offset: int) -> void:
+        let word = new_txt()
         for q in 0..tk.count:
             if tk.start[q] < offset or tk.col[q] != 1:
                 continue
             let name = declaration_name(&fl.out, tk, q)
             if name >= 0:
-                self.declare(fl, tk, q, name, fl.unit_of_line(tk.line[q]), fl.src_of_line(tk.line[q]))
+                self.declare(fl, tk, q, name, &mut word, fl.unit_of_line(tk.line[q]), fl.src_of_line(tk.line[q]))
 
-    def declare(mut self, fl: &mut Flat, tk: &Tokens, q: int, name: int, u: int, ln: int) -> void:
-        let id = self.names.intern(&slice(&fl.out, tk.start[name], tk.end[name]))
+    def declare(mut self, fl: &mut Flat, tk: &Tokens, q: int, name: int, word: &mut Txt, u: int, ln: int) -> void:
+        # Names.intern copies new spellings, so one scratch buffer serves the walk.
+        word.clear()
+        binding_append(word, &fl.out, tk.start[name], tk.end[name])
+        let id = self.names.intern(word)
         if tk.kind[q] == int(Tk.KwC):
             if id >= len(self.abi):
                 self.abi = buf_resize(self.abi, (id + 1) * 2)

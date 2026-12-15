@@ -35,22 +35,35 @@ def coroutine_index(a: &mut Ast, i: int) -> int:
     let q = coroutine_token(a, a.pos, int(Tk.Int), &f"{i}")
     return a.fin(a.add(int(Nk.Int), q))
 
-# A bare buf, a view or a nested type cannot supply an element proof.
+# Peel only complete [T; N] layers with literal extents. The remaining
+# token still has to pass the scalar or previously checked class lookup.
+def coroutine_fixed_leaf(a: &Ast, q: int, end: int) -> int:
+    while end >= q + 5 and a.toks.kind[q] == int(Tk.LBracket):
+        if a.toks.kind[end - 3] != int(Tk.Semi) or a.toks.kind[end - 2] != int(Tk.Int) or a.toks.kind[end - 1] != int(Tk.RBracket):
+            return -1
+        q += 1
+        end -= 3
+    if end == q + 1:
+        return q
+    return -1
+
+# At most one buffer, outside all fixed dimensions.
 def coroutine_buffer_element(a: &Ast, ty: int) -> int:
     if ty >= 0:
         let q = a.tok[ty]
-        if a.end[ty] == q + 4 and a.is_word(q, "buf") and a.toks.kind[q + 1] == int(Tk.Lt) and a.toks.kind[q + 3] == int(Tk.Gt):
-            return q + 2
+        let end = a.end[ty]
+        if end >= q + 4 and a.is_word(q, "buf") and a.toks.kind[q + 1] == int(Tk.Lt) and a.toks.kind[end - 1] == int(Tk.Gt):
+            return coroutine_fixed_leaf(a, q + 2, end - 1)
     return -1
 
-# Only a single-token element and a literal extent give a concrete [T; N].
-def coroutine_fixed_array(a: &Ast, ty: int) -> bool:
-    if ty < 0:
-        return False
+# Only a fresh literal may supply backing for a simple [T] view.
+def coroutine_literal_element(a: &Ast, ty: int) -> int:
     let q = a.tok[ty]
-    if a.end[ty] != q + 5 or a.toks.kind[q] != int(Tk.LBracket):
-        return False
-    return a.toks.kind[q + 2] == int(Tk.Semi) and a.toks.kind[q + 3] == int(Tk.Int) and a.toks.kind[q + 4] == int(Tk.RBracket)
+    if a.toks.kind[q] != int(Tk.LBracket):
+        return -1
+    if a.end[ty] == q + 3 and a.toks.kind[q + 2] == int(Tk.RBracket):
+        return q + 1
+    return coroutine_fixed_leaf(a, q, a.end[ty])
 
 # new_buf(T, length) is the only allocator recognized by spelling.
 def coroutine_allocation_element(a: &Ast, call: int) -> int:
@@ -72,9 +85,8 @@ def coroutine_storage(a: &Ast, n: int) -> int:
         if a.end[ty] != a.tok[ty] + 1:
             if a.kind[a.pc[n]] == int(Nk.Call) and coroutine_buffer_element(a, ty) >= 0:
                 return 4
-            if a.kind[a.pc[n]] == int(Nk.Array):
-                if coroutine_fixed_array(a, ty) or (a.end[ty] == a.tok[ty] + 3 and a.toks.kind[a.tok[ty]] == int(Tk.LBracket)):
-                    return 4
+            if a.kind[a.pc[n]] == int(Nk.Array) and coroutine_literal_element(a, ty) >= 0:
+                return 4
             return 0
         let k = a.toks.kind[a.tok[ty]]
         if k == int(Tk.KwInt):
@@ -101,7 +113,7 @@ def coroutine_storage(a: &Ast, n: int) -> int:
 
 # Resolve a direct call against earlier declarations only. An annotation on
 # the local cannot prove that an unknown function returns an owned value.
-def coroutine_call_type(a: &Ast, call: int, name: int) -> int:
+def coroutine_call_decl(a: &Ast, call: int, name: int) -> int:
     if a.root < 0 or a.pb[call] >= 0 or a.pd[call] >= 0:
         return -1
     let f = a.child[a.root]
@@ -110,7 +122,7 @@ def coroutine_call_type(a: &Ast, call: int, name: int) -> int:
             # Empty constructors are still calls until name resolution.
             if a.kind[f] == int(Nk.Class):
                 if a.child[call] < 0 and not a.is_word(name, "buf"):
-                    return name
+                    return f
                 return -1
             let rt = a.pb[f]
             if a.pd[f] != 0 or rt < 0 or a.toks.kind[a.tok[rt]] != int(Tk.Ident):
@@ -126,15 +138,20 @@ def coroutine_call_type(a: &Ast, call: int, name: int) -> int:
                 if a.kind[p] != int(Nk.Param):
                     return -1
                 p = a.next[p]
-            return a.tok[rt]
+            return f
         f = a.next[f]
     return -1
+
+# Keep the entire type range, including all dimensions of a factory result.
+def coroutine_copy_type(a: &mut Ast, ty: int) -> int:
+    let t = a.add(int(Nk.TypeRef), a.tok[ty])
+    a.end[t] = a.end[ty]
+    return t
 
 # Each load and cancellation callback gets its own copy of the original
 # type reference. Nothing outside the frame needs an erased handle.
 def coroutine_owner_cast(a: &mut Ast, ty: int, value: int) -> int:
-    let t = a.add(int(Nk.TypeRef), a.tok[ty])
-    a.end[t] = a.end[ty]
+    let t = coroutine_copy_type(a, ty)
     let cast = a.add(int(Nk.Cast), a.pos)
     a.pa[cast] = value
     a.pb[cast] = t
@@ -176,6 +193,15 @@ def coroutine_same(a: &Ast, x: int, y: int) -> bool:
         return False
     for k in 0..size:
         if a.bytes[i + k] != a.bytes[j + k]:
+            return False
+    return True
+
+def coroutine_same_type(a: &Ast, x: int, y: int) -> bool:
+    let size = a.end[x] - a.tok[x]
+    if size != a.end[y] - a.tok[y]:
+        return False
+    for i in 0..size:
+        if not coroutine_same(a, a.tok[x] + i, a.tok[y] + i):
             return False
     return True
 
@@ -224,12 +250,10 @@ enum CoroutineClass:
 def coroutine_field_storage(a: &Ast, known: &SegmentNames, ty: int) -> int:
     if ty < 0:
         return int(CoroutineClass.Unsupported)
-    let q = a.tok[ty]
-    if coroutine_buffer_element(a, ty) >= 0:
-        q += 2
-    elif coroutine_fixed_array(a, ty):
-        q += 1
-    elif a.end[ty] != q + 1:
+    let q = coroutine_buffer_element(a, ty)
+    if q < 0:
+        q = coroutine_fixed_leaf(a, a.tok[ty], a.end[ty])
+    if q < 0:
         return int(CoroutineClass.Unsupported)
     return coroutine_element_storage(a, known, q)
 
@@ -366,7 +390,7 @@ class Coroutine:
     # Pin the allocation in one private class for its entire lifetime.
     # Rewrite only original uses in the declaration's scope. The generated
     # take, restore and drop operations still refer to the whole owner.
-    def box_buffer(mut self, a: &mut Ast, decl: int, block: int, elem: int) -> void:
+    def box_buffer(mut self, a: &mut Ast, decl: int, block: int, elem: int, result: int) -> void:
         let name = a.pa[decl]
         let init = a.pc[decl]
         let id = a.source_id(decl)
@@ -375,10 +399,13 @@ class Coroutine:
         let box = a.add(int(Nk.Class), a.tok[decl])
         a.pa[box] = cls
         let field = a.add(int(Nk.Field), data)
-        # Move the original [T; N] onto the field so the type checker
-        # compares the literal against N instead of inferring a new length.
-        if coroutine_fixed_array(a, a.pb[decl]):
-            a.pa[field] = a.pb[decl]
+        # Move a concrete annotation onto the field. Inferred buffers
+        # use the factory's complete result, never just the leaf token.
+        let annotation = a.pb[decl]
+        if annotation >= 0 and a.end[annotation] != a.tok[annotation] + 3:
+            a.pa[field] = annotation
+        elif result >= 0:
+            a.pa[field] = coroutine_copy_type(a, result)
         else:
             a.pa[field] = coroutine_backing(a, elem, init)
         a.child[box] = a.fin(field)
@@ -424,10 +451,11 @@ class Coroutine:
         let source = -1
         let cls = -1
         let elem = -1
+        let result = -1
         if a.kind[init] == int(Nk.Array):
             # Only a literal owns its backing. Never promote a slice
             # variable, a range expression or a function returning [T].
-            elem = a.tok[ty] + 1
+            elem = coroutine_literal_element(a, ty)
         else:
             let target = a.pa[init]
             if a.kind[target] != int(Nk.Name):
@@ -442,17 +470,24 @@ class Coroutine:
                     if elem < 0:
                         return False
                 else:
-                    cls = coroutine_call_type(a, init, source)
-                    if cls < 0:
+                    let f = coroutine_call_decl(a, init, source)
+                    if f < 0:
                         return False
-                    if a.is_word(cls, "buf"):
-                        elem = cls + 2
-            if elem >= 0:
-                let expected = coroutine_buffer_element(a, ty)
-                if ty >= 0 and (expected < 0 or not coroutine_same(a, expected, elem)):
+                    if a.kind[f] == int(Nk.Fn):
+                        result = a.pb[f]
+                        cls = a.tok[result]
+                        elem = coroutine_buffer_element(a, result)
+            if ty >= 0:
+                if result >= 0:
+                    if not coroutine_same_type(a, ty, result):
+                        return False
+                elif elem >= 0:
+                    # new_buf accepts a single name here. A matching leaf
+                    # cannot justify adding array dimensions to the buffer.
+                    if a.end[ty] != a.tok[ty] + 4 or not coroutine_same(a, a.tok[ty] + 2, elem):
+                        return False
+                elif not coroutine_same(a, a.tok[ty], cls):
                     return False
-            elif ty >= 0 and not coroutine_same(a, a.tok[ty], cls):
-                return False
         if len(self.owners.names) == 0:
             self.owners = coroutine_owner_classes(a)
         if elem >= 0:
@@ -490,7 +525,7 @@ class Coroutine:
                     continue
                 return False
         if elem >= 0:
-            self.box_buffer(a, decl, block, elem)
+            self.box_buffer(a, decl, block, elem, result)
             return True
         # Pin inferred owners to the same checked type used by both casts.
         if ty < 0:

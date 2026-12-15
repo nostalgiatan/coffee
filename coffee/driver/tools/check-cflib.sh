@@ -366,19 +366,23 @@ grep -q E303 readonly.cflib.log
 echo 'PASS nested class layouts, read-only paths, mutation, move and recursive cleanup'
 
 # Mixed-width fields cross nested object boundaries in both link modes.
-cp "$portable/switch_client.cf" consumer/
-for opt in -O0 -O1; do
-    "$bin/coffee2" "$portable/switches.cf" "$opt" --verify --emit-lib -o lib/switches.cflib
-    "$bin/coffee2" consumer/switch_client.cf "$opt" -I lib/switches.cflib --verify --static -o switches
-    check_client ./switches
+for pair in switches:switch_client octets:octet_client; do
+    name=${pair%:*}
+    client=${pair#*:}
+    cp "$portable/$client.cf" consumer/
+    for opt in -O0 -O1; do
+        "$bin/coffee2" "$portable/$name.cf" "$opt" --verify --emit-lib -o "lib/$name.cflib"
+        "$bin/coffee2" "consumer/$client.cf" "$opt" -I "lib/$name.cflib" --verify --static -o "$name"
+        check_client "./$name"
+    done
+    "$bin/coffee2" -c "lib/$name.cflib" -o "shared/$name.cfc"
+    "$bin/coffee2" "lib/$name.cflib" --shared --verify -o "shared/lib$name.so"
+    "$bin/coffee2" "consumer/$client.cf" -I "$work/shared" --verify --no-cc -o "$name-shared"
+    rc=0
+    env -u LD_LIBRARY_PATH "./$name-shared" || rc=$?
+    [[ $rc == 42 ]]
 done
-"$bin/coffee2" -c lib/switches.cflib -o shared/switches.cfc
-"$bin/coffee2" lib/switches.cflib --shared --verify -o shared/libswitches.so
-"$bin/coffee2" consumer/switch_client.cf -I "$work/shared" --verify --no-cc -o switches-shared
-rc=0
-env -u LD_LIBRARY_PATH ./switches-shared || rc=$?
-[[ $rc == 42 ]]
 sed 's/mut d: Device/d: Device/' "$portable/switches.cf" > producer/readonly-bool.cf
 reject 1 readonly-bool.cflib "$bin/coffee2" producer/readonly-bool.cf --emit-lib -o readonly-bool.cflib
 grep -q E303 readonly-bool.cflib.log
-echo 'PASS mixed-width boolean fields, nested offsets and read-only paths'
+echo 'PASS mixed-width bool and u8 fields, nested offsets and read-only paths'

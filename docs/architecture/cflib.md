@@ -85,7 +85,7 @@ the manifest and the binary's SHA-256. Deploy the generated shared files
 next to the client. The compiler can also emit a shared library directly.
 The ELF linker handles one Linux PIC object for x86-64, AArch64 or RV64,
 binds internal calls locally and exports `c def` functions. It can resolve
-[memory operations, `strcmp` and `exit`](../../coffee/ld/src/shared_elf.cf)
+[memory operations, `strcmp`, `strlen` and `exit`](../../coffee/ld/src/shared_elf.cf)
 through libc. A failed bounds check in a trusted library can terminate the host. Other external imports and unsupported relocations fail. A deployed shared
 dependency still needs the operating system loader.
 
@@ -159,14 +159,14 @@ Both sides must use the same Coffee allocator and layout.
 
 The [binary directory](../reference/ir-object.md#portable-directory) carries
 up to 254 named classes with 1–32 ordered fields each. Fields may be
-`int`, `bool`, `str` or another owned class. Forward references are allowed.
-[Boolean fields](../../coffee/driver/tests/portable/switches.cf) use one byte.
+`int`, `bool`, `u8`, `str` or another owned class. Forward references are allowed.
+[Boolean fields](../../coffee/driver/tests/portable/switches.cf) and [unsigned bytes](../../coffee/driver/tests/portable/octets.cf) have distinct types and one-byte alignment. Use `u8(n)` to narrow and `int(v.code)` to widen a byte. Scalar signatures still use `int` or `bool`.
 The reader computes aligned offsets once and reuses them for field access
 and recursive cleanup. Padding is inaccessible.
 Every root must expand to at most 512 fields, counting repeated children.
 Cycles are rejected before code generation. A
 read-only parameter may use `T` or `&T`. Use `mut p: T` or `p: &mut T` to
-update integers or booleans and `take p: T` to transfer ownership. The portable body
+update integers, booleans or bytes and `take p: T` to transfer ownership. The portable body
 can read string lengths. In [the parcel library](../../coffee/driver/tests/portable/parcels.cf),
 `raise_cost` writes `p.item.cost` through the exclusive root. `select_parcel`
 returns one whole owner and destroys the other from the inside out. The

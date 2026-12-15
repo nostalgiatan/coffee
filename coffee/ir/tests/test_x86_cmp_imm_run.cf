@@ -1,0 +1,38 @@
+# Exercise both direct branches and materialized comparison results.
+def cmp_bit(v: bool) -> int:
+    if v:
+        return 1
+    return 0
+
+c def cmp_byte(x: i8) -> int:
+    if x < i8(-1):
+        return 4
+    return cmp_bit(x == i8(-1))
+
+c def cmp_word(x: u16) -> int:
+    if x >= u16(32768):
+        return 2 + cmp_bit(x == u16(65535))
+    return cmp_bit(x > u16(0))
+
+c def cmp_signed(x: i32) -> int:
+    return cmp_bit(x < i32(0)) + 2 * cmp_bit(x <= i32(-2147483648))
+
+c def cmp_unsigned(x: u32) -> int:
+    if x < u32(2147483648):
+        return cmp_bit(x == u32(2147483647))
+    return 2 + cmp_bit(x != u32(4294967295))
+
+def main() -> int:
+    if cmp_byte(i8(-128)) != 4 or cmp_byte(i8(-1)) != 1 or cmp_byte(i8(127)) != 0:
+        return 1
+    if cmp_word(u16(0)) != 0 or cmp_word(u16(32767)) != 1:
+        return 2
+    if cmp_word(u16(32768)) != 2 or cmp_word(u16(65535)) != 3:
+        return 3
+    if cmp_signed(i32(-2147483648)) != 3 or cmp_signed(i32(-1)) != 1 or cmp_signed(i32(0)) != 0:
+        return 4
+    if cmp_unsigned(u32(0)) != 0 or cmp_unsigned(u32(2147483647)) != 1:
+        return 5
+    if cmp_unsigned(u32(2147483648)) != 3 or cmp_unsigned(u32(4294967295)) != 2:
+        return 6
+    return 0

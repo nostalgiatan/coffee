@@ -596,6 +596,29 @@ class Flow:
             it = a.next[it]
         return -1
 
+    # Follow a unique forwarded reference to its binding. The binding itself
+    # may remain live after the call, but a second live alias may not.
+    def forwarded_var(self, a: &Ast, arg: int) -> int:
+        let n = arg
+        while n >= 0 and a.kind[n] == int(Nk.Call):
+            let mask = self.result[n]
+            if mask <= 0 or self.source[n] != 0:
+                return -1
+            let selected = -1
+            let c = a.child[n]
+            let i = 0
+            while c >= 0:
+                if own_input(mask, i):
+                    if selected >= 0 or i >= 60:
+                        return -1
+                    selected = c
+                c = a.next[c]
+                i += 1
+            n = selected
+        if n >= 0 and a.kind[n] == int(Nk.Name):
+            return self.source[n] - 1
+        return -1
+
     # Only take parameters and enum payloads consume their arguments.
     def call(mut self, t: &Tys, g: &mut Syms, ty: &Typer, a: &Ast, n: int) -> void:
         let begin = self.nl
@@ -689,11 +712,13 @@ class Flow:
             i = offset
             while c >= 0 and i < t.count_of(sig):
                 let p = t.arg(sig, i)
-                if self.is_ref(t, p) and t.b[p] == 1 and (not ref_result or is_mut_str(t, p)) and a.kind[c] == int(Nk.Name) and self.source[c] > 0:
+                if self.is_ref(t, p) and t.b[p] == 1 and (not ref_result or is_mut_str(t, p)):
                     let text = 0
                     if is_mut_str(t, p):
                         text = 1
-                    self.ev_add(int(Ev.Exclusive), self.source[c] - 1, c, text, 0, 0, 0)
+                    let binding = self.forwarded_var(a, c)
+                    if binding >= 0:
+                        self.ev_add(int(Ev.Exclusive), binding, c, text, 0, 0, 0)
                 c = a.next[c]
                 i += 1
         if not ref_result and begin < self.nl:

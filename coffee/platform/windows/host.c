@@ -92,6 +92,28 @@ static wchar_t *wide(const char *s, int path) {
     return w;
 }
 
+int32_t cf_host_image(void *buffer, int64_t capacity) {
+    wchar_t path[COMMAND_CAP + 1];
+    DWORD n = GetModuleFileNameW(NULL, path, COMMAND_CAP + 1);
+    if (!n || n > COMMAND_CAP || capacity < 1 || capacity > INT_MAX)
+        return -1;
+    return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, -1,
+        (char *)buffer, (int)capacity, NULL, NULL) ? 0 : -1;
+}
+
+int32_t cf_host_mkdir(const char *path) {
+    wchar_t *w = wide(path, 1);
+    if (!w)
+        return -1;
+    int done = CreateDirectoryW(w, NULL);
+    if (!done && GetLastError() == ERROR_ALREADY_EXISTS) {
+        DWORD attrs = GetFileAttributesW(w);
+        done = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY);
+    }
+    free(w);
+    return done ? 0 : -1;
+}
+
 /* Only the Linux bits used for ordinary files. In particular Linux
    O_EXCL and O_TRUNC have different meanings in the Windows CRT. */
 int __wrap_open(const char *path, int flags, ...) {

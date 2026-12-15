@@ -193,7 +193,7 @@ def mach_copy(out: &mut Txt, b: &Txt, lo: int, hi: int) -> void:
 
 # Walk records backwards, in code order. A relocation may not overlap a
 # preceding instruction or straddle a symbol boundary (subsections).
-def mach_code(b: &Txt, arm: bool, o: &Obj, a: &mut Asm, index: &buf<int>, starts: &buf<u8>, pool: int, ro: int) -> bool:
+def mach_code(b: &Txt, arm: bool, o: &Obj, a: &mut Asm, index: &buf<int>, starts: &buf<u8>, pool: int, ro: int, closed_unit: bool) -> bool:
     let code = rd32(b, 152)
     let undef = rd32(b, 32 + rd32(b, 36) + 24 + 48)
     let rel = rd32(b, 160)
@@ -218,11 +218,12 @@ def mach_code(b: &Txt, arm: bool, o: &Obj, a: &mut Asm, index: &buf<int>, starts
             if not arm:
                 begin -= 1
         else:
-            # Only the local pool needs a shifted addend. Other address
-            # loads name a definition in this input, never an import.
+            # The strict final writer rejects unresolved sibling addresses.
             if id >= undef:
-                return False
-            if target == 1:
+                if not closed_unit or target < 2:
+                    return False
+                size = 1
+            elif target == 1:
                 bias = ro
                 size = pool
             else:
@@ -288,6 +289,9 @@ def mach_code(b: &Txt, arm: bool, o: &Obj, a: &mut Asm, index: &buf<int>, starts
     return True
 
 def mach_add(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Col) -> bool:
+    return mach_add_mode(b, arm, o, a, seen, False)
+
+def mach_add_mode(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Col, closed_unit: bool) -> bool:
     if not mach_layout(b, arm):
         return False
     let size = rd64(b, 144)
@@ -327,7 +331,7 @@ def mach_add(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Col) -> bo
         let start = rd32(b, 232)
         mach_copy(&mut o.ro, b, start, start + pool)
     pad_to(&mut a.c, 16)
-    return mach_code(b, arm, o, a, &index, &starts, pool, ro)
+    return mach_code(b, arm, o, a, &index, &starts, pool, ro, closed_unit)
 
 def link_macho_files(paths: &Txt, arm: bool) -> Txt:
     if paths.n <= 0 or paths.n > len(paths.b) or paths.b[paths.n - 1] != 10:
@@ -391,3 +395,21 @@ def mach_finish(o: &Obj, a: &Asm, arm: bool, flags: int) -> Txt:
                 out.b[s + 4] = 0x1f
             s += 16
     return out
+
+# Match link_macho_files in input order, including the intersection of
+# section flags. Every slot must contain a complete Coffee MH_OBJECT.
+def mach_merge_units(objects: &buf<Txt>, arm: bool) -> Txt:
+    if len(objects) == 0:
+        say("macho: expected at least one object\n")
+        return new_txt()
+    let o = new_obj()
+    o.ro.clear()
+    let a = new_asm()
+    let seen = new_col()
+    let flags = 0x80000400
+    for i in 0..len(objects):
+        if not mach_add_mode(&objects[i], arm, &mut o, &mut a, &mut seen, True):
+            say(f"macho: invalid or unsupported object at index {i}\n")
+            return new_txt()
+        flags = flags & rd32(&objects[i], 168)
+    return mach_finish(&o, &a, arm, flags)

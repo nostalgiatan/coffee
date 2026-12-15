@@ -55,7 +55,7 @@ coffee2 --target=aarch64-macos --link-objects host.o score.o --emit-obj -o combi
 coffee2 coffee/platform/windows/tests/hello.cf --target=aarch64-windows --no-cc -o hello.exe
 ```
 
-ARM64 的 macOS 和 Windows 最多支持八个固定 C 参数。macOS 还支持通过栈传递[标量变参](../../coffee/ir/tests/darwin_varargs.md)。Windows ARM64 拒绝大于等于 4096 字节的栈帧，暂缺 SEH 展开记录。编译器根据[输出系统](../../coffee/ir/src/target_system.cf)选择标准库适配器。这些平台暂不支持 Linux 系统调用、增量链接、调试映像和沙盒。
+ARM64 的 macOS 和 Windows 最多支持八个固定 C 参数。macOS 还支持通过栈传递[标量变参](../../coffee/ir/tests/darwin_varargs.md)。Windows ARM64 拒绝大于等于 4096 字节的栈帧，暂缺 SEH 展开记录。编译器根据[输出系统](../../coffee/ir/src/target_system.cf)选择标准库适配器。这些平台暂不支持 Linux 系统调用、ELF 布局回放、调试映像和沙盒。Windows 和 macOS 双架构可用[模块清单](../architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o)无源码重链接封闭程序，支持校验与复用对象和镜像，库变化后重新布局。
 
 ## 工具链预览与启动验证
 

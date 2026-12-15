@@ -1,5 +1,6 @@
 #define _DARWIN_C_SOURCE 1
 #include <crt_externs.h>
+#include <mach-o/dyld.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -15,6 +16,12 @@
 
 const char *mac_arg(int64_t index) {
     return index >= 0 && index < *_NSGetArgc() ? (*_NSGetArgv())[index] : NULL;
+}
+
+int64_t mac_image(void *buffer, int64_t capacity) {
+    if (capacity < 1 || capacity > UINT32_MAX) return -1;
+    uint32_t n = (uint32_t)capacity;
+    return _NSGetExecutablePath(buffer, &n);
 }
 
 // Translate the compiler's three supported open modes at the boundary.

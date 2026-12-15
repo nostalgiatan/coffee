@@ -98,24 +98,25 @@ def valid_probes(data: &Txt, start: int) -> bool:
 def ensure_cache_directory(dir: &Txt) -> bool:
     if dir.n == 0 or find_in(dir, 0, dir.n, "\n") >= 0:
         return False
-    when target.os == "linux":
-        if access(txt_str(dir), 0) == 0:
-            return True
-        for i in 1..dir.n + 1:
-            if (i == dir.n or dir.b[i] == 47) and dir.b[i - 1] != 47:
-                let component = txt_str(&slice(dir, 0, i))
+    if access(txt_str(dir), 0) == 0:
+        return True
+    for i in 1..dir.n + 1:
+        if (i == dir.n or dir.b[i] == 47) and dir.b[i - 1] != 47:
+            let component = txt_str(&slice(dir, 0, i))
+            when target.os == "linux":
                 if not tool_mkdir_component(component):
                     return False
-        return True
-    else:
-        return False
+            else:
+                if access(component, 0) != 0 and not driver_mkdir(component):
+                    return False
+    return True
 
 # Called before expansion. On a miss, enable per-file import caching and
 # collect the actual resolver observations for this invocation.
 def incremental_hit(fl: &mut Flat, cli: &Cli) -> bool:
     if cli.cache.n == 0 or cli.emit_only or cli.flat_only or cli.runtime_lib or cli.gen_cfc:
         return False
-    let compiler = file_digest(&txt_of("/proc/self/exe"))
+    let compiler = digest_filename(&driver_image())
     let args = cmdline()
     if compiler.n != 32 or args.n <= 0 or fl.cwd.n == 0:
         return False
@@ -124,7 +125,7 @@ def incremental_hit(fl: &mut Flat, cli: &Cli) -> bool:
     fl.modules.compiler = copy_txt(&compiler)
     fl.modules.dir = copy_txt(&cli.cache)
     fl.modules.disk = True
-    if cli.dynamic or cli.have_c or cli.stats or cli.lint or cli.lines_path.n > 0 or find_in(&args, 0, args.n, "--emit-ir") >= 0:
+    if (cli.dynamic and not cli.modular) or cli.have_c or cli.stats or cli.lint or cli.lines_path.n > 0 or find_in(&args, 0, args.n, "--emit-ir") >= 0:
         return False
     let ctx = build_context(&compiler, &fl.cwd, &args)
     fl.modules.context = copy_txt(&ctx)
@@ -449,6 +450,7 @@ def link_for_cache(fl: &Flat, plain: &Txt, out: &Txt, quiet: bool, reused: int, 
                         say("incremental: replayed static link (one object)\n")
     if digest.n == 0:
         let l = new_linker()
+        l.track_literals = eligible
         l.quiet = quiet
         l.syms = keep_syms
         let ends = new_col()

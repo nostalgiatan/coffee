@@ -109,7 +109,11 @@ C calls to eight fixed arguments. On macOS the backend also supports
 [scalar variadic arguments](../../coffee/ir/tests/darwin_varargs.md) on the stack. Windows ARM64 rejects frames of 4096 bytes
 or more and supplies no SEH unwind records. The [target system](../../coffee/ir/src/target_system.cf)
 selects `std.platform.*` imports. Missing adapters are errors. These ports
-exclude Linux syscalls, incremental linking, debug images and sandbox builds.
+exclude Linux syscalls, ELF layout replay, debug images and sandbox builds.
+
+Both CPU variants of Windows and macOS can [relink a closed application](../architecture/modular-bootstrap.md#windows-pe-and-macos-mach-o)
+from runtime libraries and a manifest. The native cache validates the machine
+objects and image before reuse. A changed library causes a fresh layout.
 
 ## Build the host previews
 

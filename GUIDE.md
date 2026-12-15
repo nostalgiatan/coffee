@@ -270,7 +270,9 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 | --- | --- |
 | `coffee2 input.cf -o prog` | Compile and link a program. |
 | `coffee2 input.cf --emit-obj` | Emit an object file without linking. |
-| `coffee2 input.cf --incremental target/obj -j 1` | Build incrementally, reusing valid objects per source file. |
+| `coffee2 input.cf --incremental target/obj -j 1` | Build incrementally on Linux, reusing valid objects per source file. |
+| `coffee2 input.cf --modules target/units -j 1 -o app` | Save a closed program as [checked units](docs/architecture/modular-bootstrap.md) for Linux, Windows or macOS. |
+| `coffee2 --link-modules target/units --incremental target/slots -o restored` | Rebuild for the same target without the source files. |
 | `coffee2 -c header.h` | Generate `.cfc` declarations from a C header. |
 | `tea init hello` | Create a runnable project and test in the current directory without overwriting files. |
 | `tea lock`, `tea lock --check` | Write or check the [local dependency lock](docs/reference/tea.md#tea-lock) for regular packages, test packages and selected native static libraries. |

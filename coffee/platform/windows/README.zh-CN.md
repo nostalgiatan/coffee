@@ -4,6 +4,14 @@
 
 开发预览版。将整个工具包解压到可写目录，在该目录打开 PowerShell。编译和运行下面的示例只需要包内程序和 Windows 系统库。
 
+封闭应用可以只保留 `units/modules.manifest` 和对应的 `units/*.cflib`。第二条命令无需源码，单独缓存经校验的机器码和程序镜像，库变化后重新做 PE 布局。
+
+```powershell
+.\coffee2.exe hello.cf --modules units --no-cc -j 1 -o direct.exe
+.\coffee2.exe --link-modules units --incremental slots -o rebuilt.exe
+.\rebuilt.exe
+```
+
 ## 编译和运行
 
 ```powershell

@@ -1,5 +1,5 @@
 # Selected only when building the compiler that runs on Windows.
-from host import cf_host_setup of c
+from host import cf_host_setup, cf_host_image, cf_host_mkdir of c
 from host_args import windows_args
 # ARM64 gets clock_gettime from its shared MSVC bridge.
 when target.arch == "x86_64":
@@ -30,7 +30,16 @@ def driver_setup() -> bool:
 def cmdline() -> Txt:
     return windows_args()
 
-# The CLI rejects --incremental before opening a cache. Never run a worker
+def driver_image() -> str:
+    let path = new_buf(u8, 98304)
+    if cf_host_image(buf_ptr(path), len(path)) != 0:
+        return ""
+    return buf_ptr(path) as str
+
+def driver_mkdir(path: str) -> bool:
+    return cf_host_mkdir(path) == 0
+
+# The native modular driver uses a single worker. Never run a worker
 # in the parent or report a completed child if that guard is bypassed.
 def start_worker() -> int:
     say("error: incremental workers are unsupported on Windows\n")

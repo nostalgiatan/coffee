@@ -1,0 +1,70 @@
+# Linux. Run through tea test with the compiler under test on PATH.
+from cstr import *
+from files import *
+from flat import *
+from libc import access, chdir, exit, mkdir, system of c
+
+def require(ok: bool, why: str) -> void:
+    if not ok:
+        say(f"FAIL: {why}\n")
+        exit(2)
+
+def save(path: str, src: str) -> void:
+    require(write_complete(&txt_of(&path), &txt_of(&src)), f"write {path}")
+
+# Push both bodies over 60 tokens. The method must stay out of the
+# caller's inline dependencies and the parser must be able to skip main.
+def pad() -> str:
+    return "+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0+0"
+
+def leaf(letter: str) -> str:
+    let src = "class Box:\n    n: int\n    def value(self) -> int:\n"
+    src += f"        let locals = self.n{pad()}\n"
+    src += f"        if self.n > 0: locals += int(\"{letter}\"[0])\n"
+    return src + "        return locals\n"
+
+def build(mode: &str, stage: str, expected: &str, code: int) -> void:
+    let cmd = f"coffee2 -j 1 entry.cf --static --verify --time --{mode} cache -o app"
+    let log = f"{stage}.log"
+    require(system(f"{cmd} >{log} 2>&1") == 0, f"{mode} see {log}")
+    let text = read_file(&txt_of(&log))
+    require(find_in(&text, 0, text.n, expected) >= 0, f"{mode} {log} expected {expected}")
+    if txt_of(&stage).is("edit") or txt_of(&stage).is("restore"):
+        require(find_in(&text, 0, text.n, "parser: 1 bodies skipped") >= 0, f"{mode} expected skipped main")
+    require(system("./app") == 256 * code, f"{mode} {stage} expected exit {code}")
+
+def check(mode: str) -> void:
+    require(mkdir(mode, 493) == 0 and chdir(mode) == 0, f"setup {mode}")
+    # Only main takes the address of an unrelated local with the same name.
+    let src = "from leaf import Box\ndef main() -> int:\n"
+    src += f"    let locals = 5{pad()}\n    let p = &mut locals\n"
+    save("entry.cf", src + "    return Box(n=*p).value()\n")
+    let original = leaf("a")
+    let hit = "0 compiled, 2 reused (manifest hit)"
+    let partial = "1 compiled, 1 reused"
+    save("leaf.cf", original)
+    build(&mode, "cold", "2 compiled, 0 reused", 102)
+    let app = txt_of("app")
+    let cold = read_file(&app)
+    require(cold.n > 0, "empty output")
+    build(&mode, "hit", &hit, 102)
+    require(file_matches(&app, &cold), "cold hit changed bytes")
+    save("leaf.cf", leaf("b"))
+    build(&mode, "edit", &partial, 103)
+    save("leaf.cf", original)
+    build(&mode, "restore", &partial, 102)
+    require(file_matches(&app, &cold), f"{mode} restored bytes differ from cold")
+    build(&mode, "restored-hit", &hit, 102)
+    require(file_matches(&app, &cold), "restored hit changed bytes")
+    require(chdir("..") == 0, "leave mode directory")
+
+def main() -> int:
+    # Keep the logs on failure and start each run with a fresh cache.
+    let run = 1
+    while access(f"restore-{run}", 0) == 0:
+        run += 1
+    let dir = f"restore-{run}"
+    require(mkdir(dir, 493) == 0 and chdir(dir) == 0, f"setup {dir}")
+    check("incremental")
+    check("modules")
+    return 0

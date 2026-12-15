@@ -1,0 +1,200 @@
+from cflib_emit import *
+
+def byte_lib(src: str, opt: int) -> Txt:
+    return build_portable_ast(parse_flat(src), opt)
+
+def bad_header(data: &Txt, at: int, value: int) -> bool:
+    let t = clone *data
+    t.b[at] = value
+    cfl_finish(&mut t)
+    return cfl_index(&t).count == 0
+
+def byte_layout(opt: int) -> int:
+    let src = "class A:\n    b: bool\n    v: u8\n    s: str\n    c: B\n    n: int\n    z: bool\nclass B:\n    x: u8\n    y: bool\n"
+    let code = "c def edit(mut a: A, n: int) -> int:\n    a.c.x = u8(n)\n    a.v = a.c.x\n    a.b = a.v > u8(127)\n    a.c.y = not a.b\n    return int(a.v) + int(a.c.x)\n"
+    code += "c def discard(take a: A) -> int: return 42\n"
+    let t = byte_lib(src + code, opt)
+    let x = cfl_index(&t)
+    if x.count != 2 or not x.declarations().is(&f"{src}c def edit(p0: &mut A, p1: int) -> int:\nc def discard(take p0: A) -> int:\n"):
+        return 1
+    let a = &x.records[0]
+    if a.kind_at(0) != cfl_bool_kind() or a.kind_at(1) != cfl_u8_kind() or a.kind_at(2) != -1 or a.kind_at(8) != 1 or a.kind_at(16) != 3 or a.kind_at(24) != 0 or a.kind_at(32) != cfl_bool_kind():
+        return 2
+    if t.b[15] != 198 or t.b[16] != 33 or t.b[17] != 2 or t.b[18] != 0 or t.b[21] != 0:
+        return 3
+    let lw = reader_lower()
+    if read_cflib(&t, &mut lw) != 0:
+        return 4
+    let frees = 0
+    for i in lw.lib.f_i0[1]..lw.lib.f_i0[1] + lw.lib.f_ni[1]:
+        if lw.lib.op[i] == int(Op.Free):
+            frees += 1
+    if frees != 3:
+        return 5
+    # Empty, overlapping, out of range, or applied to a handle.
+    if not bad_header(&t, 17, 0) or not bad_header(&t, 17, 3) or not bad_header(&t, 17, 64) or not bad_header(&t, 17, 4) or not bad_header(&t, 17, 8):
+        return 6
+    if not bad_header(&t, 21, 1) or not bad_header(&t, 21, 3) or not bad_header(&t, 15, 192) or not bad_header(&t, 15, 225):
+        return 7
+    # Swap B.x and B.y with identical storage widths. The parent marker
+    # must change even for a selected owner with no field accesses.
+    if t.b[39] != 2 or t.b[40] != 1:
+        return 8
+    t.b[39] = 1
+    t.b[40] = 2
+    cfl_finish(&mut t)
+    let bad = reader_lower()
+    if cfl_index(&t).count != 2 or load_portable(&t, &mut bad, &txt_word("discard")) != cfl_bad_range():
+        return 9
+    return 0
+
+def byte_limits() -> int:
+    let src = "class A:\n"
+    for i in 0..32:
+        src += f"    v{i}: u8\n"
+    let t = byte_lib(src + "c def high(mut a: A) -> int:\n    a.v31 = u8(255)\n    return int(a.v31)\n", 0)
+    let x = cfl_index(&t)
+    let lw = reader_lower()
+    if x.count != 1 or t.b[15] != 96 or cfl_word(&t, 16) != 4294967295 or x.records[0].kind_at(31) != cfl_u8_kind() or read_cflib(&t, &mut lw) != 0:
+        return 10
+    t.n = 19
+    if x.read_records(&t, 12) >= 0:
+        return 11
+    src = "class Root:\n    b: bool\n    v: u8\n    child: R253\n"
+    for i in 1..254:
+        src += f"class R{i}:\n    x: u8\n"
+    let all = byte_lib(src + "c def last(r: Root, take a: R253) -> R253: return a\nc def deep(r: Root) -> int: return int(r.child.x)\n", 0)
+    let y = cfl_index(&all)
+    let end = reader_lower()
+    if y.count != 2 or len(y.records) != 254 or y.records[0].kind_at(8) != 255 or y.extents[1] != 254 or cfl_result(y.refs[0]) != 255 or read_cflib(&all, &mut end) != 0:
+        return 12
+    return 0
+
+def byte_arithmetic(opt: int) -> int:
+    let src = "class A8:\n    x: u8\n    y: u8\n    active: bool\n"
+    src += "c def sum(take a: A8) -> int:\n    let v = a.x\n    if a.active:\n        v = a.y\n    a.x = (v + u8(1)) ^ u8(255)\n    a.active = True\n    return int(a.x)\n"
+    let t = byte_lib(src, opt)
+    let lw = reader_lower()
+    if cfl_index(&t).count != 1 or read_cflib(&t, &mut lw) != 0:
+        return 26
+    if not bad_header(&t, 14, 'u') or not bad_header(&t, 14, 'i'):
+        return 27
+    if byte_lib("class i8:\n    x: int\nclass A:\n    v: i8\n    b: u8\nc def drop(take a: A) -> int: return 1\n", opt).n != 0:
+        return 28
+    return 0
+
+# Keep the original markers and callee. Each edit must pass ordinary SSA
+# verification and the directory reader before testing the portable reader.
+def read_edit(t: &Txt, x: &CflIndex, f: &mut Fun) -> int:
+    recount_uses(f)
+    if not portable_shape(f):
+        return -1
+    let lib = new_lib()
+    lib.save(f, 0, 0)
+    let out = new_txt()
+    for k in 0..x.start[0]:
+        out.put_byte(t.b[k])
+    put_fun_record(&mut out, &lib, 0)
+    let size = out.n - x.start[0]
+    cfl_patch(&mut out, 30, size)
+    for k in x.start[1]..t.n:
+        out.put_byte(t.b[k])
+    cfl_finish(&mut out)
+    if cfl_index(&out).count != x.count:
+        return -2
+    let lw = reader_lower()
+    return read_cflib(&out, &mut lw)
+
+def byte_payload() -> int:
+    let src = "class A:\n    b: bool\n    v: u8\n    y: u8\n    n: int\n"
+    src += "c def gate(mut a: A, x: int) -> bool:\n    let flag = a.b\n    let val = a.v\n    a.y = u8(x)\n    a.b = flag\n    let result = flip(flag)\n    if flag:\n        result = not flag\n    return result\n"
+    src += "def flip(ok: bool) -> bool: return not ok\n"
+    let t = byte_lib(src, 0)
+    let x = cfl_index(&t)
+    if x.count != 2:
+        return 13
+    let lw = reader_lower()
+    let rd = Rd(at=x.start[0], end=x.start[1], bad=0)
+    if get_funs(&mut rd, &t, &mut lw, 2, 0, 1, False) != 0 or rd.at != rd.end:
+        return 14
+    lw.lib.restore(0, &mut lw.f)
+    let f = &mut lw.f
+    if read_edit(&t, &x, f) != 0:
+        return 15
+    let flag = -1
+    let value = -1
+    for i in 0..f.ni:
+        if f.op[i] == int(Op.Load):
+            if f.aux[f.a[i]] == 0:
+                flag = i
+            elif f.aux[f.a[i]] == 1:
+                value = i
+    if flag < 0 or value < 0:
+        return 16
+    let cases = 0
+    for i in 0..f.ni:
+        let op = f.op[i]
+        if op == int(Op.Store):
+            let old = f.b[i]
+            if old == flag:
+                f.b[i] = value
+                cases = cases | 1
+            else:
+                f.b[i] = flag
+                cases = cases | 2
+            if read_edit(&t, &x, f) != cfl_bad_range():
+                return 17
+            f.b[i] = old
+        elif op == int(Op.Call):
+            let slot = f.a[i]
+            let old = f.pool[slot]
+            f.pool[slot] = value
+            if read_edit(&t, &x, f) != cfl_bad_range():
+                return 18
+            f.pool[slot] = old
+            cases = cases | 4
+        elif op == int(Op.CondBr) or op == int(Op.Ret) or op == int(Op.Xor):
+            let old = f.a[i]
+            f.a[i] = value
+            if read_edit(&t, &x, f) != cfl_bad_range():
+                return 19
+            f.a[i] = old
+            if op == int(Op.CondBr):
+                cases = cases | 8
+            elif op == int(Op.Ret):
+                cases = cases | 16
+            else:
+                cases = cases | 32
+    for e in 0..f.ne:
+        if f.eargn[e] == 1:
+            let slot = f.eargs[e]
+            let old = f.pool[slot]
+            f.pool[slot] = value
+            if read_edit(&t, &x, f) != cfl_bad_range():
+                return 20
+            f.pool[slot] = old
+            cases = cases | 64
+    if cases != 127:
+        return 21
+    f.aux[f.a[value]] = 3
+    if read_edit(&t, &x, f) != cfl_bad_range():
+        return 22
+    return 0
+
+def main() -> int:
+    for opt in 0..2:
+        let rc = byte_layout(opt)
+        if rc == 0:
+            rc = byte_arithmetic(opt)
+        if rc != 0:
+            return rc
+        if byte_lib("c def bad(v: u8) -> int: return int(v)\n", opt).n != 0 or byte_lib("c def bad(x: int) -> u8: return u8(x)\n", opt).n != 0:
+            return 23
+        if byte_lib("class u8:\n    x: int\nc def bad(a: u8) -> int: return 1\n", opt).n != 0:
+            return 24
+        if byte_lib("class A:\n    x: i8\nc def bad(a: A) -> int: return int(a.x)\n", opt).n != 0:
+            return 25
+    let rc = byte_limits()
+    if rc != 0:
+        return rc
+    return byte_payload()

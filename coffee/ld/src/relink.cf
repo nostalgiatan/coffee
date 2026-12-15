@@ -1,4 +1,4 @@
-# Replay only bytes copied verbatim from a live function. Leave entire
+# Replay only bytes copied verbatim from a live function or literal. Leave entire
 # relocation fields alone, including instruction bits ORed in by apply_a64
 # and apply_rv. Accept only the forms emitted by the Coffee backends.
 from link import *
@@ -37,6 +37,21 @@ def relink_sections(l: &Linker, first: int, base: int, end: int, limit: int, n: 
         prev = off + l.sc_size.b[s]
     return True
 
+# Only section 2 of a marked object. Check its original size in the ELF
+# header, even after in-place collection. No other table or data may
+# alias the pool. relink_sections already excludes RELAs targeting it.
+def literal_section(l: &Linker, first: int, base: int, n: int) -> int:
+    let s = first + 2
+    let sh = base + rd64(&l.blob, base + 40)
+    let size = rd64(&l.blob, sh + 2 * 64 + 32)
+    if l.sc_type.b[s] != 1 or l.sc_flags.b[s] != 2 or l.sc_align.b[s] != 16 or not ld_span(l.sc_off.b[s], size, sh):
+        return 0
+    for k in 3..n:
+        if k < 9 or k % 2 == 0 or k == n - 1:
+            if l.sc_off.b[first + k] < l.sc_off.b[s] + size:
+                return 0
+    return size
+
 # ends holds the blob end after each add_file, before synthetic inputs.
 # The .cf_gc1 writer puts code between the ELF header and .rodata,
 # followed by all data and metadata. Save the text limit and the actual
@@ -46,6 +61,7 @@ def record_layout(l: &Linker, ends: &Col, plan: &mut Txt) -> bool:
     if l.errs != 0 or l.sg_fsz.n == 0 or l.syms or l.dyn_on or l.pools.n != ends.n or l.blob.n > 4294967295 or l.sg_fsz.b[0] > 4294967295:
         return False
     let base = 0
+    let lit = 0
     for i in 0..ends.n:
         if l.pools.b[i] != i or ends.b[i] > l.blob.n or not ld_span(base, 64, ends.b[i]) or l.blob.b[base] != 127:
             return False
@@ -77,9 +93,30 @@ def record_layout(l: &Linker, ends: &Col, plan: &mut Txt) -> bool:
             for k in 0..size:
                 plan.put_byte(l.blob.b[l.sc_off.b[s] + k])
             saved += 1
+        # Bit 15 is impossible for an ELF function count. Legacy readers
+        # reject it. The extension follows the existing dead snapshots.
+        let ro = first + 2
+        let start = lit
+        while lit < l.literals.n and l.literals.b[lit] == ro:
+            lit += 4
+        if lit > start:
+            let original = literal_section(l, first, base, n)
+            if original < 265 or not l.gc_on or l.live[ro] == 0 or l.sc_grp.b[ro] != g_ro():
+                return False
+            if l.sg_off.n < 2 or l.sg_flags.b[1] != 4 or l.sg_off.b[1] + l.sg_fsz.b[1] > 4294967295:
+                return False
+            let dst = l.sg_off.b[1] + l.sc_goff.b[ro]
+            put32(plan, original)
+            put32(plan, dst + l.literals.b[start + 2])
+            put32(plan, (lit - start) // 4)
+            while start < lit:
+                put32(plan, l.literals.b[start + 1])
+                put32(plan, l.literals.b[start + 3])
+                start += 4
+            count += 32768
         wr32(plan, header, count + saved * 65536)
         base = ends.b[i]
-    return True
+    return lit == l.literals.n
 
 # Only the ELF header needs the wide little-endian readers. Keep the
 # rest of the previous file in its original byte representation.
@@ -105,8 +142,8 @@ def replay_matches(image: &ReplayImage, pos: int, chunk: &buf<u8>, n: int) -> bo
             return False
     return True
 
-# Empty until the first live section. Destinations are checked in
-# ascending order, so no write can fall outside this half-open span.
+# Text and read-only destinations advance independently. Cover both
+# ranges, including intervening blocks, for the driver digest update.
 class ReplaySpan:
     lo: int
     hi: int
@@ -117,12 +154,42 @@ def swap_text(obj: &mut Txt, exe: &mut ReplayImage, src: int, dst: int, lo: int,
         exe.b[dst + k] = u8(obj.b[src + k])
         obj.b[src + k] = int(old)
 
+def cover_replay(span: &mut ReplaySpan, dst: int, end: int) -> void:
+    if span.hi == 0 or dst < span.lo:
+        span.lo = dst
+    if end > span.hi:
+        span.hi = end
+
+# Recompute liveness on a private parsed copy using the same collector.
+# Local section symbol 1 cannot be resolved from another object.
+def check_literals(l: &mut Linker, plan: &Txt, at: int, table: int) -> bool:
+    if l.y_sec.n < 2 or l.y_sec.b[1] != 2 or l.y_type.b[1] != 3 or l.y_bind.b[1] != 0 or l.y_val.b[1] != 0:
+        return False
+    let refs = 0
+    let links = new_buf(int, l.r_sec.n)
+    for r in 0..l.r_sec.n:
+        let s = l.r_sec.b[r]
+        if s < 9 or s % 2 == 0 or s >= l.sc_type.n - 1:
+            return False
+        if l.r_sym.b[r] == 1 and rd32(plan, at + 4 * ((s - 9) // 2)) != 0:
+            links[r] = refs
+            refs = r + 1
+    l.track_literals = True
+    l.collect_strings(2, refs, &mut links)
+    let n = rd32(plan, table + 8)
+    if n == 0 or l.literals.n != n * 4 or not ld_span(table + 12, n * 8, plan.n):
+        return False
+    for i in 0..n:
+        if l.literals.b[i * 4 + 1] != rd32(plan, table + 12 + 8 * i) or l.literals.b[i * 4 + 3] != rd32(plan, table + 16 + 8 * i):
+            return False
+    return True
+
 # Parse just the changed input, using the same ELF reader as a full link.
 # Swap into private buffers, skipping every relocation field. Only offsets
-# in the old input's certified code interval can be touched. The caller
+# in the old input's certified intervals can be touched. The caller
 # then checks the reconstructed *entire* old object, including all headers,
 # symbols, RELAs, relocation sites, data, padding and even discarded code.
-def replay_object(plan: &mut Txt, saved: int, at: int, count: int, limit: int, dst_end: int, text_end: int, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
+def replay_object(plan: &mut Txt, saved: int, at: int, count: int, limit: int, cursor: &mut ReplayCursor, text_end: int, table: int, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
     if limit < 64 or obj.n < limit or obj.n > len(obj.b) or obj.b[0] != 127 or rd16(obj, 60) != 10 + count * 2:
         return False
     let l = new_linker()
@@ -134,6 +201,9 @@ def replay_object(plan: &mut Txt, saved: int, at: int, count: int, limit: int, d
         return False
     if not relink_sections(&l, 0, 0, obj.n, limit, l.sc_type.n):
         return False
+    if table != 0:
+        if literal_section(&l, 0, 0, l.sc_type.n) != rd32(plan, table) or not check_literals(&mut l, plan, at, table):
+            return False
     let r = 0
     for j in 0..count:
         let s = 9 + 2 * j
@@ -142,12 +212,10 @@ def replay_object(plan: &mut Txt, saved: int, at: int, count: int, limit: int, d
         let dst = rd32(plan, at + j * 4)
         if dst == 0:
             continue
-        if dst < dst_end or not ld_span(dst, size, text_end):
+        if dst < cursor.prev or not ld_span(dst, size, text_end):
             return False
-        dst_end = dst + size
-        if span.hi == 0:
-            span.lo = dst
-        span.hi = dst_end
+        cursor.prev = dst + size
+        cover_replay(span, dst, cursor.prev)
         let lo = 0
         while r < l.r_sec.n and l.r_sec.b[r] < s:
             r += 1
@@ -179,13 +247,60 @@ def replay_object(plan: &mut Txt, saved: int, at: int, count: int, limit: int, d
         pos += size
     return True
 
+# Program header fields in the verified image. begin_replay guarantees
+# at least 176 valid bytes for the first two program headers.
+def replay_u64(exe: &ReplayImage, at: int) -> int:
+    let x = 0
+    for i in 0..8:
+        x = x | (int(exe.b[at + i]) << (8 * i))
+    return x
+
+# The second PT_LOAD must be read-only. Original record offsets may
+# skip discarded literals. Packed live records are contiguous. Never
+# swap a length, a terminator, the undef block or any alignment bytes.
+def replay_literals(plan: &Txt, at: int, limit: int, pool: int, cursor: &mut ReplayCursor, changed: bool, obj: &mut Txt, exe: &mut ReplayImage, span: &mut ReplaySpan) -> bool:
+    let ro = replay_u64(exe, 128)
+    let size = replay_u64(exe, 152)
+    if replay_u64(exe, 120) != 0x400000001 or ro < replay_u64(exe, 96) or not ld_span(ro, size, exe.n):
+        return False
+    let dst = rd32(plan, at + 4)
+    let n = rd32(plan, at + 8)
+    at += 12
+    if dst % 16 != 0 or dst < ro or dst < cursor.last or n == 0 or not ld_span(at, n * 8, plan.n):
+        return False
+    let prev = 256
+    for i in 0..n:
+        let src = rd32(plan, at)
+        let length = rd32(plan, at + 4)
+        at += 8
+        if src < prev or length < 9 or not ld_span(src, length, pool) or not ld_span(dst, length, ro + size):
+            return False
+        if replay_u64(exe, dst) != length - 9 or int(exe.b[dst + length - 1]) != 0:
+            return False
+        if changed:
+            if rd64(obj, limit + src) != length - 9 or obj.b[limit + src + length - 1] != 0:
+                return False
+            # A code-only edit should not extend the write and rehash
+            # range across the rest of the text segment into rodata.
+            let lo = 8
+            while lo < length - 1 and obj.b[limit + src + lo] == int(exe.b[dst + lo]):
+                lo += 1
+            if lo < length - 1:
+                swap_text(obj, exe, limit + src, dst, lo, length - 1)
+                cover_replay(span, dst + lo, dst + length - 1)
+        prev = src + length
+        dst += length
+    cursor.last = dst
+    cursor.at = at
+    return True
+
 # One forward pass over the whole plan, including unchanged rows. Carry
 # the end of each replayed section across objects so two swaps cannot
 # consume the same bytes of the original image.
 class ReplayCursor:
     at: int
-    prev: int
-    last: int
+    prev: int  # text watermark
+    last: int  # read-only watermark, initially end of text
 
 def begin_replay(plan: &Txt, start: int, n: int, exe: &ReplayImage, cursor: &mut ReplayCursor) -> bool:
     if plan.n > len(plan.b) or n <= 0 or n > plan.n // 12 or not ld_span(start, 12 * n, plan.n):
@@ -213,7 +328,8 @@ def replay_row(plan: &mut Txt, cursor: &mut ReplayCursor, changed: bool, obj: &m
     let size = rd32(plan, at)
     let limit = rd32(plan, at + 4)
     let saved = rd16(plan, at + 10)
-    let count = rd16(plan, at + 8)
+    let raw = rd16(plan, at + 8)
+    let count = raw & 32767
     at += 12
     if limit < 64 or 10 + 2 * count > 65535 or limit + 64 * (10 + 2 * count) > size or not ld_span(at, count * 4, plan.n):
         return False
@@ -234,18 +350,28 @@ def replay_row(plan: &mut Txt, cursor: &mut ReplayCursor, changed: bool, obj: &m
         lower = src + length
         previous = j
         end += length
-    if changed:
-        if size != obj.n or not replay_object(plan, saved, at, count, limit, cursor.prev, cursor.last, obj, exe, span):
+    let pool = 0
+    let table = 0
+    if raw != count:
+        if not ld_span(end, 12, plan.n):
             return False
-        if span.hi > cursor.prev:
-            cursor.prev = span.hi
+        table = end
+        pool = rd32(plan, end)
+        if pool < 265 or not ld_span(limit, pool, size - 64 * (10 + 2 * count)):
+            return False
+    let text_end = replay_u64(exe, 96)
+    if changed:
+        if size != obj.n or not replay_object(plan, saved, at, count, limit, cursor, text_end, table, obj, exe, span):
+            return False
     else:
         for j in 0..count:
             let dst = rd32(plan, at + j * 4)
             if dst != 0:
-                if dst < cursor.prev or dst > cursor.last:
+                if dst < cursor.prev or dst > text_end:
                     return False
                 cursor.prev = dst
+    if pool != 0:
+        return replay_literals(plan, end, limit, pool, cursor, changed, obj, exe, span)
     cursor.at = end
     return True
 

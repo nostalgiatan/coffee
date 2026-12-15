@@ -29,6 +29,22 @@ def main() -> int:
     m += buffer_case(head + fixed + "    b = [3, 4]\n" + end, bad, 1)
     m += buffer_case(item + make + head + "    let b = acquire()\n" + end, 0, 0)
     m += buffer_case(item + make + head + "    let b: buf<Item> = acquire()\n" + end, 0, 0)
+    let grid = "    let b: [[int; 2]; 1] = [[4, 5]]\n"
+    m += buffer_case(head + grid + end, 0, 0)
+    m += buffer_case(head + grid + "    let p = &mut b[0][1]\n    await wait()\n    return *p + len(b)\n", bad, 1)
+    m += buffer_case(head + "    let b: [[int; N]; 1] = [[4, 5]]\n" + end, bad, 1)
+    m += buffer_case(head + "    let b: [[int]; 1] = [task.values]\n" + end, bad, 1)
+    m += buffer_case(head + "    let b: [[int; 2]; 1] = task.rows\n" + end, bad, 1)
+
+    # Match the entire factory result, including its inner lengths.
+    let factory = item + "def rows() -> buf<[[Item; 2]; 1]>:\n    return make()\n" + head
+    m += buffer_case(factory + "    let b = rows()\n" + end, 0, 0)
+    m += buffer_case(factory + "    let b: buf<[[Item; 2]; 1]> = rows()\n" + end, 0, 0)
+    m += buffer_case(factory + "    let b: buf<[[Item; 3]; 1]> = rows()\n" + end, bad, 1)
+    m += buffer_case(factory + "    let b: buf<[Item; 2]> = rows()\n" + end, bad, 1)
+    m += buffer_case(factory + "    let b: buf<[[int; 2]; 1]> = rows()\n" + end, bad, 1)
+    m += buffer_case(head + "    let b: buf<[int; 2]> = new_buf(int, 1)\n" + end, bad, 1)
+    m += buffer_case("def rows() -> buf<[&int; 2]>:\n    return make()\n" + head + "    let b = rows()\n" + end, bad, 1)
     m += buffer_case(head + "    let b: [int] = &task.values\n" + end, bad, 1)
     m += buffer_case(head + "    let b = task.values[1..]\n" + end, bad, 1)
     m += buffer_case(head + "    let b = &mut task.values\n" + end, bad, 1)

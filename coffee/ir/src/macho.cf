@@ -79,7 +79,7 @@ def macho_page(t: &mut Txt, at: int, off: int, flags: int) -> void:
     w32(t, flags)
 
 # Asm records relocations in code order. Mach-O lists them backwards.
-def macho_relocs(t: &mut Txt, o: &Obj, a: &Asm, arm: bool, index: &buf<int>) -> bool:
+def macho_relocs(t: &mut Txt, o: &Obj, a: &Asm, arm: bool, index: &buf<int>, closed_unit: bool) -> bool:
     let limit = a.c.n
     let k = a.nrl
     while k > 0:
@@ -100,6 +100,11 @@ def macho_relocs(t: &mut Txt, o: &Obj, a: &Asm, arm: bool, index: &buf<int>) -> 
         elif id >= 2 and id - 2 < o.ns and o.s_def[id - 2] >= 0:
             addr = index[id - 2]
             size = o.s_size[id - 2]
+        elif closed_unit and id >= 2 and id - 2 < o.ns:
+            # A sibling can supply a direct address. Only allow offset zero
+            # and require resolution when the final object is re-encoded.
+            addr = index[id - 2]
+            size = 1
         if addr >= 0 and macho_literal(a, k, arm, size):
             if arm:
                 macho_page(t, at, a.rl_add[k], 0x4c000000 | addr)  # PAGEOFF12
@@ -144,6 +149,9 @@ def macho_section(t: &mut Txt, name: &str, addr: int, size: int, off: int, rel: 
         w32(t, 0)
 
 def write_macho(o: &Obj, a: &Asm, arm: bool) -> Txt:
+    return write_macho_mode(o, a, arm, False)
+
+def write_macho_mode(o: &Obj, a: &Asm, arm: bool, closed_unit: bool) -> Txt:
     if o.dbg.n != 0:
         say("macho: debug sections are unsupported\n")
         return new_txt()
@@ -232,7 +240,7 @@ def write_macho(o: &Obj, a: &Asm, arm: bool) -> Txt:
             w64(&mut syms, addr)
     pad_to(&mut names, 8)
     let records = new_txt()
-    if not macho_relocs(&mut records, o, a, arm, &index):
+    if not macho_relocs(&mut records, o, a, arm, &index, closed_unit):
         return new_txt()
     let segment = 72 + 80 * sections
     let commands = segment + 24 + 24 + 80

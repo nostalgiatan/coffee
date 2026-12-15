@@ -1,0 +1,61 @@
+# Exercise both declaration walks with a spelling larger than the initial
+# scratch buffer, short names after it and a prefixed ABI declaration.
+from files import *
+from cstr import *
+from flat import *
+from libc import system, chdir of c
+
+def check_names(long_name: &Txt, cached: bool, reused: int, conflict: bool) -> int:
+    let fl = new_flat()
+    if cached:
+        fl.modules.dir = txt_of("slots")
+        fl.modules.compiler = cache_digest(&txt_of("names"))
+        fl.modules.context = cache_digest(&txt_of("scope"))
+    let scope = new_module_scope()
+    let src = txt_of("from leaf import x as lib\ndef main() -> int: return lib()\n")
+    if conflict:
+        src.put("c def shared() -> int: return 2\n")
+    let tk = fl.flatten_with_scope(&src, &txt_of("."), &txt_of("entry.cf"), &mut scope)
+    if conflict:
+        if fl.errs == 0:
+            return 1
+        return 0
+    if fl.errs != 0 or tk.count == 0 or fl.modules.declarations_reused != reused:
+        say(f"errors {fl.errs} count {tk.count} reused {fl.modules.declarations_reused} want {reused}\n")
+        return 2
+    if scope.defs.n != 36 or scope.target_for(0, "lib") != 1 or not scope.symbol_for(1, "shared").is("shared"):
+        return 3
+    let long_id = scope.names.find(long_name)
+    let short_id = scope.names.find(&txt_of("x"))
+    if long_id < 0 or short_id < 0 or long_id == short_id:
+        return 4
+    if scope.defs.lookup(1, long_id) < 0 or scope.defs.lookup(1, short_id) < 0:
+        return 5
+    for i in 0..32:
+        let id = scope.names.find(&txt_of(&f"item{i}"))
+        let row = scope.defs.lookup(1, id)
+        if row < 0 or scope.defs.line[row] != i + 4:
+            say(f"cached {cached} i {i} row {row} id {id}\n")
+            if row >= 0:
+                say(f"line {scope.defs.line[row]}\n")
+            return 6
+    return 0
+
+def main() -> int:
+    if system("mkdir -p binding-names/slots") != 0 or chdir("binding-names") != 0:
+        return 7
+    remove_file(&txt_of("slots/bindings"))
+    let word = new_txt()
+    for i in 0..300:
+        word.put_byte('a')
+    let leaf = txt_of("def ")
+    leaf.put_all(&word)
+    leaf.put("() -> int: return 0\ndef x() -> int: return 1\nc def shared() -> int: return 2\n")
+    for i in 0..32:
+        leaf.put(&f"def item{i}() -> int: return {i}\n")
+    write_file(&txt_of("leaf.cf"), &leaf)
+    let m = check_names(&word, False, 0, False)
+    m += check_names(&word, True, 0, False)
+    m += check_names(&word, True, 2, False)
+    m += check_names(&word, True, 0, True)
+    return m

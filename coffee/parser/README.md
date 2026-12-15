@@ -27,18 +27,22 @@ non-generic, non-throwing factory with an explicit class result. Declare
 each field's class before the containing class and all of them before the
 task.
 
-Fields may hold `int`, `bool`, `str`, `u8` or an earlier eligible class. A
-field may also hold `buf<T>` or `[T; N]` with any of those element types.
-The extent `N` must be an integer literal. The parser checks each class
+Fields may hold `int`, `bool`, `str`, `u8` or an earlier eligible class.
+These types can appear inside any number of fixed array dimensions and
+one optional outer buffer, as in `[[Ticket; 2]; 3]` or `buf<[Ticket; 2]>`.
+Each extent must be an integer literal. The parser checks each class
 once per task in declaration order. It rejects references, slices, bare
-`buf`, `object`, aliases, nested array or buffer types, generic classes,
-inheritance and cycles anywhere in the fields.
+`buf`, `object`, aliases, generic classes, inheritance and cycles anywhere
+in the fields. Direct nesting such as `[buf<T>; 2]` or `buf<buf<T>>`
+remains unsupported.
 
 The entire object occupies one frame slot. Resuming clears the slot.
 Completion, early return and cancellation use ordinary class cleanup.
 The class hook runs before its fields, which drop in declaration order.
-Buffer and fixed array elements drop in index order. The scheduler releases
-occupied slots in reverse order.
+Buffer and fixed array elements drop in increasing index order at each
+level. A row drops completely before the next row starts. Empty buffer
+slots are skipped. The scheduler releases occupied frame slots in reverse
+order.
 
 See the [field checks](tests/test_async_owner_fields.cf),
 [one-slot cleanup test](../ir/tests/test_async_owner.cf),
@@ -58,8 +62,12 @@ async def count(mut task: Task) -> int:
 ```
 
 A standalone `buf<T>` can come from `new_buf(T, n)` or an earlier direct
-factory returning exactly `buf<T>`. The annotation is optional. The same
-element checks apply as for buffer fields. A local declared as `[T]` must
+factory returning exactly `buf<T>`. The annotation is optional. For rows
+of fixed arrays, spell out the factory result, e.g. `buf<[Ticket; 2]>`.
+The factory can use a local allocation such as `new_buf(Row, n)` with
+`type Row: [Ticket; 2]` declared at module scope. The frame checks the
+full result against any annotation, including each extent. A local
+declared as `[T]` with a simple element type must
 start with a fresh array literal. Its private backing field is `[T; N]`,
 where `N` is the number of elements. An explicit `[T; N]` with a literal
 extent keeps the declared field type so a length or element mismatch still
@@ -80,6 +88,14 @@ The [ownership cases](../ir/tests/test_async_buffer_errors.cf) also need the IR 
 include paths. Compile the [scheduler fixture](../../library/std/tests/test_async_buffer_lifetime.cf)
 with the rebuilt driver and `-I library`. It checks completion, early exit,
 cancellation at both waits, failed wait registration and slot reuse.
+The [nested frame test](../../library/std/tests/test_async_nested_frames.cf)
+checks a grid, a buffer field, a factory result and a fixed array literal
+in the same task. Run it from the repository root with the rebuilt driver.
+
+```bash
+work/coffee2 library/std/tests/test_async_nested_frames.cf -I library -j 1 --verify -o work/test_async_nested_frames
+work/test_async_nested_frames
+```
 
 ## API
 

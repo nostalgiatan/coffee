@@ -51,6 +51,29 @@ coffee2 --link-modules target/units --incremental target/native -o target/replay
 cmp target/app target/replay
 ```
 
+### Windows PE and macOS Mach-O
+
+The full compiler can also package a closed application for x86-64 or
+ARM64 Windows and macOS. Run on Linux with an explicit target or on
+the matching host with its native compiler. Use one job on native hosts.
+
+```bash
+coffee2 main.cf -I src --modules out/units --target=aarch64-macos --no-cc -j 1 -o app
+coffee2 --link-modules out/units --target=aarch64-macos --incremental out/slots -o restored
+cmp app restored
+```
+
+Change both target flags to `x86_64-windows` for an x64 PE. A matching
+receipt and verified inputs allow an image hit or recovery of a missing
+executable. When a library changes, regenerate only stale native objects,
+then run PE or Mach-O layout again. Byte-range replay currently applies
+to Linux ELF. The [host test](../../coffee/driver/tools/host-module-checks.sh)
+covers a writable global accessed across units. Mach-O can resolve that
+address directly within the closed image. An undefined data import still
+fails. Producing the host tools themselves needs their platform bridges.
+
+### Cross bootstrap
+
 On Linux x86-64 with QEMU user mode installed, run
 [`coffee/driver/tools/cross-modular-bootstrap.sh`](../../coffee/driver/tools/cross-modular-bootstrap.sh)
 with the same compiler path and a work directory. It creates independent
@@ -78,7 +101,11 @@ allows a missing executable to be restored after checking its bytes. A
 against either image. For [multiple changed objects](../../coffee/driver/tests/test_unit_relink_many.md)
 one ordered pass checks every layout row and reconstructs each prior object
 digest. The driver stages the entire result in the output directory, checks
-it through EOF and renames it into place. A layout or image mismatch falls
+it through EOF and renames it into place. On ELF, the linker records the original and packed positions of live string
+literals before compaction. Only same-length payloads can change. Verify the
+live record list, lengths, terminators and the reconstructed object digest.
+A change to a discarded literal, relocation or record boundary requires a
+full link. A layout or image mismatch falls
 back to a full link. Multi-object publication requires a writable directory.
 A damaged slot needs code generation only for that unit. A changed library without an updated manifest fails even
 on a warm cache. Use `--time` on both invocations to see which path ran.
@@ -103,8 +130,9 @@ on a warm cache. Use `--time` on both invocations to see which path ran.
    objects. Every input must pass the layout and digest checks before any
    output changes. A failed check falls back to a full link.
 4. After a successful link the driver publishes a sealed `modules.manifest`.
-   It records the target CPU, RISC-V extensions and function alignment,
-   followed by each unit's name and digest in link order. A second link
+   The `CFL2-units-2` header binds the CPU, RISC-V extensions, function
+   alignment and OS. PE also records the allowed DLL set. Ordered unit
+   names and digests follow. Regenerate older manifests from source. A second link
    validates the header, names, digests and CFL2 records before writing
    output. It never looks up source paths or executes commands from a file.
 
@@ -126,7 +154,8 @@ The build still resolves sources on edits. The source-free operation is
 the publisher.
 
 Use the same compiler revision and target settings for both commands.
-The first implementation covers self-contained Linux static executables.
+Supported outputs are self-contained Linux static executables, Windows PE
+and macOS Mach-O using the built-in linkers and their supported imports.
 Debug maps, external libraries, the sandbox and other output formats are
 excluded. One writer owns a build directory. Tests cover missing objects,
 stale libraries, malformed manifests and changes to inlined bodies in

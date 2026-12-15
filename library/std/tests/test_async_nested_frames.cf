@@ -1,0 +1,95 @@
+from std import eprintln
+from std.tasks import Task, Scheduler, delay, yield_now
+
+let made = 0
+let drops = 0
+
+class Ticket:
+    id: int
+
+    def __drop__(self):
+        drops = drops * 10 + self.id
+
+# The element hook alone makes the grid an owner.
+class Grid:
+    rows: [[Ticket; 2]; 2]
+
+class Batch:
+    rows: buf<[Ticket; 2]>
+
+    def __drop__(self):
+        drops = drops * 10 + 9
+
+# new_buf takes a name. Expose the complete element type to the frame.
+type Row: [Ticket; 2]
+
+def acquire(first: int) -> buf<[Ticket; 2]>:
+    made += 1
+    let rows = new_buf(Row, 2)
+    rows[1] = [Ticket(id=first), Ticket(id=first + 1)]
+    return rows
+
+async def job(mut task: Task) -> int:
+    let grid = Grid(rows=[[Ticket(id=1), Ticket(id=2)], [Ticket(id=3), Ticket(id=4)]])
+    let batch = Batch(rows=acquire(5))
+    let extra = acquire(7)
+    let last: [[Ticket; 1]; 2] = [[Ticket(id=1)], [Ticket(id=2)]]
+    await yield_now()
+    grid.rows[1][0].id = 8
+    batch.rows[1][0].id = 2
+    extra[1][1].id = 1
+    last[1][0].id = 3
+    if task.value == 3:
+        await delay(-1)
+    await yield_now()
+    return grid.rows[1][0].id + batch.rows[1][0].id + extra[1][1].id + last[1][0].id
+
+def check(mode: int) -> int raises Error:
+    made = 0
+    drops = 0
+    let s = Scheduler.new(1)?
+    let id = s.spawn(job, mode)?
+    if s.tick(0)? != 1 or drops != 0 or made != 2:
+        return 1
+    # Reverse slots: last, extra, batch (hook then rows), grid.
+    # Walk each dimension in index order, skipping empty buffer slots.
+    let expected = 13719261284
+    if mode == 1:
+        expected = 12789561234
+        s.cancel(id)?
+    elif mode == 3:
+        try:
+            s.tick(0)
+            return 2
+        except Error as err:
+            if err.code != 1:
+                return 3
+    else:
+        if s.tick(0)? != 1 or drops != 0 or made != 2:
+            return 4
+        if mode == 2:
+            s.cancel(id)?
+        else:
+            s.run()?
+            if s.result(id)? != 14:
+                return 5
+    if s.active != 0 or drops != expected or made != 2:
+        return 6
+    s.cancel(id)?
+    s.close()?
+    if drops != expected or made != 2:
+        return 7
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    for mode in 0..4:
+        let code = check(mode)?
+        if code != 0:
+            eprintln(f"mode {mode}, case {code}, made {made}, drops {drops}")
+            return code
+    return 0

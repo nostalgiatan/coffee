@@ -26,14 +26,38 @@ def main() -> int:
     m += check_field("", "[object; 0]", False)
     m += check_field("class Item:\n    view: [int]\n", "[Item; 2]", False)
 
+    # Every dimension must be owned, even with a hook on the outer class.
+    m += check_field(item + wrapper, "[[[Payload; 0]; 1]; 2]", True)
+    m += check_field("", "buf<[[u8; 4]; 2]>", True)
+    m += check_field(item, "[[Item; N]; 2]", False)
+    m += check_field(item, "[[Item; 2]; N]", False)
+    m += check_field(item, "[[Item; 2]]", False)
+    m += check_field(item, "[[&Item; 2]; 1]", False)
+    m += check_field(item, "buf<[&mut Item; 2]>", False)
+    m += check_field(item, "buf<[[Item]; 2]>", False)
+    m += check_field(item, "buf<[Item; N]>", False)
+    m += check_field(item, "[buf<Item>; 2]", False)
+    m += check_field("", "buf<[object; 0]>", False)
+    m += check_field("class View:\n    p: &int\n", "buf<[[View; 1]; 2]>", False)
+
     # The element hook alone makes the enclosing class an owner. Its
     # elements still cannot be borrowed across another suspension.
     let batch = "class Batch:\n    items: [Item; 2]\n"
-    let start = item + batch + "async def job(mut task: Task) -> int:\n    let b = Batch(items=make())\n    await wait()\n"
+    let job_body = "async def job(mut task: Task) -> int:\n    let b = Batch(items=make())\n    await wait()\n"
+    let start = item + batch + job_body
     m += miss_error(start + "    return len(b.items)\n", 0, 0)
     m += miss_error(start + "    let p = &mut b.items[0]\n    await wait()\n    return len(p.label)\n", int(Ec.AsyncLocal), 1)
     m += miss_error(start + "    let p = &b.items[0]\n    await wait()\n    return len(p.label)\n", int(Ec.AsyncLocal), 1)
     m += miss_error(start + "    let view = b.items[0..1]\n    await wait()\n    return len(view)\n", int(Ec.AsyncLocal), 1)
+
+    let grid = item + "class Batch:\n    items: [[Item; 2]; 1]\n" + job_body
+    let rows = item + "class Batch:\n    items: buf<[Item; 2]>\n" + job_body
+    m += miss_error("class Batch:\n    items: [[int; 2]; 1]\n" + job_body + "    return len(b.items)\n", int(Ec.AsyncLocal), 1)
+    m += miss_error(grid + "    return len(b.items[0])\n", 0, 0)
+    m += miss_error(rows + "    return len(b.items[0])\n", 0, 0)
+    m += miss_error(grid + "    let p = &b.items[0][1]\n    await wait()\n    return len(p.label)\n", int(Ec.AsyncLocal), 1)
+    m += miss_error(rows + "    let p = &mut b.items[0][1]\n    await wait()\n    return len(p.label)\n", int(Ec.AsyncLocal), 1)
+    m += miss_error(rows + "    let v = b.items[0][0..1]\n    await wait()\n    return len(v)\n", int(Ec.AsyncLocal), 1)
 
     # A class with no hook of its own needs a reachable hook. An unsafe
     # sibling must still disqualify it after a valid owner was found.

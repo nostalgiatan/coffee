@@ -65,6 +65,13 @@ def optimize(f: &mut Fun) -> void:
 # The passes that only reshape the control flow, run until none of them has more to do: jumps
 # threaded, branches decided, traps shared, blocks that nothing reaches dropped, blocks joined.
 def cfg_cleanup(f: &mut Fun) -> bool:
+    let pending = True
+    return cleanup_round(f, &mut pending)
+
+# A full scan leaves every block reachable and no plain jump mergeable
+# unless a merge left empty blocks. Always retry the three local rewrites:
+# new values and dead instructions can expose branches, jumps and traps.
+def cleanup_round(f: &mut Fun, pending: &mut bool) -> bool:
     if f.nb == 1 and f.ne == 0:
         return False
     let any = False
@@ -78,10 +85,13 @@ def cfg_cleanup(f: &mut Fun) -> bool:
             again = True
         if merge_traps(f):
             again = True
+        if not again and not *pending:
+            break
         if drop_unreachable(f):
             again = True
             simplify_params(f)
-        if merge_blocks(f):
+        *pending = merge_blocks(f)
+        if *pending:
             again = True
         if again:
             any = True
@@ -128,6 +138,10 @@ def reassoc_adds(f: &mut Fun) -> bool:
 
 # Return whether another round is needed, including the final CFG cleanup.
 def value_round(f: &mut Fun, rs: &Reps, split: bool) -> bool:
+    let pending = True
+    return run_value_round(f, rs, split, &mut pending)
+
+def run_value_round(f: &mut Fun, rs: &Reps, split: bool, pending: &mut bool) -> bool:
     # Only linked instructions can reach the aggregate and ownership passes.
     # Folding unlinks integer operations and creates only constants.
     let has_add = False
@@ -168,7 +182,7 @@ def value_round(f: &mut Fun, rs: &Reps, split: bool) -> bool:
         changed = True
     if split and insert and split_stores(f, rs):
         changed = True
-    if f.nb >= 2 and graph_passes(f):
+    if f.nb >= 2 and graph_round(f, pending):
         changed = True
     if alloc:
         if own_opt(f):
@@ -188,12 +202,19 @@ def value_round(f: &mut Fun, rs: &Reps, split: bool) -> bool:
 # Keep the graph local to one round. CSE and range analysis only replace
 # values (including branch conditions). CFG cleanup runs between rounds.
 def graph_passes(f: &mut Fun) -> bool:
+    let pending = True
+    return graph_round(f, &mut pending)
+
+# Invalidate the cleanup result at both graph rebuilds. A redirect need
+# not change either count, and it may strand a formerly reachable block.
+def graph_round(f: &mut Fun, pending: &mut bool) -> bool:
     let dom = dominators(f)
     let changed = cse_branches(f, &dom)
     let redirected = thread_forward(f)
     if thread_const_params(f):
         redirected = True
     if redirected:
+        *pending = True
         changed = True
         dom = dominators(f)
     if range_checks(f, &dom):
@@ -204,6 +225,7 @@ def graph_passes(f: &mut Fun) -> bool:
             changed = True
             # LICM only redirects edges when inserting a preheader.
             if f.nb != nb:
+                *pending = True
                 dom = dominators(f)
         if strength_reduce(f, &dom):
             changed = True
@@ -225,15 +247,17 @@ def optimize_entry(f: &mut Fun, rs: &Reps, split: bool, work: ExtractWork) -> vo
         hoist_extracts(f)
     # the control flow is put in order before each look at the values, so the passes that look at
     # them are run again only when one of them changed something
+    # No cleanup fact crosses a module rewrite or a fresh entry.
+    let pending = True
     let round = 0
     let changed = True
     while changed and round < 3:
-        cfg_cleanup(f)
-        changed = value_round(f, rs, split)
+        cleanup_round(f, &mut pending)
+        changed = run_value_round(f, rs, split, &mut pending)
         round = round + 1
     # Both exits end with dead_code and dead_params. The former recounts
     # uses first and both decrement them as they remove operands.
     if changed:
-        cfg_cleanup(f)
+        cleanup_round(f, &mut pending)
         dead_code(f)
         dead_params(f)

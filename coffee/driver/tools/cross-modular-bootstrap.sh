@@ -57,4 +57,24 @@ for arch in aarch64 riscv64; do
     PATH=/nonexistent "$runner" ../rebuilt "${link[@]}" -o ../guest
     cmp ../direct ../guest
     echo "PASS $arch-linux host and guest source-free links, wrong target and missing unit"
+
+    # Reuse the guest compiler and exercise the target's own relocations.
+    mkdir "$dir/literals"
+    cd "$dir/literals"
+    for letter in a b a; do
+        printf 'def main() -> int:\n    let s = "%s"\n    return int(s[0])\n' "$letter" > main.cf
+        PATH=/nonexistent "$runner" ../guest main.cf "${flags[@]}" -O0 --modules units --time -o app > build.log 2>&1
+        if [[ -f cold ]]; then
+            grep -F 'replayed static link (one object)' build.log
+        else
+            cp app cold
+        fi
+        PATH=/nonexistent "$work/host" --link-modules units "${flags[@]}" -o fresh
+        cmp app fresh
+        rc=0
+        "$runner" ./app || rc=$?
+        test "$rc" = "$(printf '%d' "'$letter")"
+    done
+    cmp app cold
+    echo "PASS $arch-linux guest string edit, full relink and restoration"
 done

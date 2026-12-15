@@ -2,4 +2,6 @@
 c def cf_host_args() -> object:
 c def cf_host_args_size() -> int:
 c def cf_host_setup() -> int(4)+:
+c def cf_host_image(buffer: object, capacity: int) -> int(4)+:
+c def cf_host_mkdir(path: str) -> int(4)+:
 c def cf_host_run(argv: object) -> int(4)+:

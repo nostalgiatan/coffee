@@ -813,7 +813,8 @@ Write `await` as a statement. It can appear in nested conditionals,
 Register the function with `Scheduler.spawn`. A direct call executes one
 segment. The task frame can save initialized `int`, `bool` and owned `str`
 locals. A class with `__drop__` on itself, a nested field or a typed
-buffer element can also survive suspension. Declare the field types before
+buffer element can also survive suspension. [Nested fixed arrays](library/std/tests/test_async_nested_frames.cf)
+can appear inside one outer buffer, such as `buf<[Ticket; 2]>`. Declare the field types before
 the enclosing class and the class before the task. The compiler
 infers the type from a constructor or a previously declared, non-throwing
 factory with an explicit class result. Keep other owners and borrows

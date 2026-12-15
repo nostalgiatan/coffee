@@ -1,0 +1,108 @@
+from cstr import *
+from files import *
+from flat import *
+from cflib_emit import *
+from libc import system, chdir, mkdir, getpid of c
+
+# The returned root moves again. The other root and a separate string
+# must die on either edge, even though pick never examines their fields.
+def owner_case(reverse: bool, opt: str) -> int:
+    let leaf = "class Leaf:\n    a: bool\n    b: bool\n    text: str\n"
+    let root = "class Root:\n    node: Leaf\n    tag: str\n"
+    let types = root + leaf
+    if reverse:
+        types = leaf + root
+    let src = types + "c def pick(take x: Root, take s: str, left: bool, take y: Root) -> Root:\n    if left:\n        return x\n    return y\n"
+    src += "c def finish(take z: Root) -> int:\n    if z.node.b:\n        return len(z.node.text) + len(z.tag)\n    return 0\n"
+    write_file(&txt_of("provider.cf"), &txt_of(&src))
+    if system(f"coffee2 provider.cf {opt} --emit-lib --verify -j 1 -o paths.cflib") != 0:
+        return 1
+    let data = read_file(&txt_of("paths.cflib"))
+    let index = cfl_index(&data)
+    let api = types + "c def pick(take p0: Root, take p1: str, p2: bool, take p3: Root) -> Root:\nc def finish(take p0: Root) -> int:\n"
+    if index.count != 2 or not index.declarations().is(&api):
+        say(txt_str(&index.declarations()))
+        return 2
+    # Compare the class table byte for byte across optimization levels.
+    # The checksum and function body lengths may legitimately differ.
+    let saved = txt_of("root-first.bin")
+    if reverse:
+        saved = txt_of("leaf-first.bin")
+    if len(opt) > 0:
+        write_file(&saved, &data)
+    else:
+        let raw = read_file(&saved)
+        # Each directory entry starts with a four-byte body length.
+        let second = find_in(&data, 13, data.n, "pick") + 4
+        let end = index.start[0]
+        if second <= 49 or end != cfl_index(&raw).start[0]:
+            return 11
+        # Header (12), record count (1), Root (17), Leaf (19).
+        for j in 8..end:
+            if (j >= 49 and j < 53) or (j >= second and j < second + 4):
+                continue
+            if data.b[j] != raw.b[j]:
+                return 12
+    let lw = reader_lower()
+    if read_cflib(&data, &mut lw) != 0 or lw.lib.nf != 2:
+        return 3
+    for k in 0..2:
+        let frees = 0
+        for i in lw.lib.f_i0[k]..lw.lib.f_i0[k] + lw.lib.f_ni[k]:
+            if lw.lib.op[i] == int(Op.Free):
+                frees += 1
+        # Two exits each. Root, Leaf, two strings, plus s in pick.
+        if (k == 0 and frees != 10) or (k == 1 and frees != 8):
+            say(f"function {k} frees {frees}\n")
+            return 4
+    let client = "from paths import Root, Leaf, pick, finish of c\ndef main() -> int:\n"
+    client += "    let x = Root(node=Leaf(a=False, b=True, text=\"abc\" + \"de\"), tag=\"ab\")\n"
+    client += "    let y = Root(node=Leaf(a=True, b=False, text=\"bad\"), tag=\"discard\")\n"
+    client += "    let first = pick(x, \"a\" + \"b\", True, y)\n"
+    client += "    let z = Root(node=Leaf(a=True, b=False, text=\"other\"), tag=\"unused\")\n"
+    client += "    let last = pick(z, \"c\" + \"d\", False, first)\n"
+    let cmd = f"coffee2 client.cf {opt} --static -I paths.cflib --verify -j 1 -o client"
+    write_file(&txt_of("client.cf"), &txt_of(&(client + "    return finish(last)\n")))
+    if system(cmd) != 0 or system("./client") != 7 * 256:
+        return 5
+    for k in 0..2:
+        let name = "x"
+        if k == 1:
+            name = "y"
+        write_file(&txt_of("client.cf"), &txt_of(&(client + f"    return finish({name})\n")))
+        if system(cmd + " > bad.log 2>&1") != 256:
+            return 6
+        let log = read_file(&txt_of("bad.log"))
+        if find_in(&log, 0, log.n, "E302") < 0:
+            say(txt_str(&log))
+            return 7
+    # Keep a valid directory but turn Leaf.b into int. Even pick's
+    # unused nested path must be covered by its Root parameter stamp.
+    let pos = find_in(&data, 13, data.n, "Leaf")
+    if pos < 0 or pos + 5 >= data.n or data.b[pos + 5] != 3:
+        return 8
+    data.b[pos + 5] = 1
+    cfl_finish(&mut data)
+    let bad = reader_lower()
+    if cfl_index(&data).count != 2 or load_portable(&data, &mut bad, &txt_word("pick")) == 0:
+        return 9
+    return 0
+
+def main() -> int:
+    let ready = False
+    for attempt in 0..1024:
+        let dir = f"owner-paths-{getpid()}-{attempt}"
+        if mkdir(dir, 493) == 0:
+            ready = chdir(dir) == 0
+            break
+    if not ready:
+        return 10
+    for i in 0..4:
+        let opt = ""
+        if i < 2:
+            opt = "-O0"
+        let rc = owner_case(i % 2 == 1, opt)
+        if rc != 0:
+            say(f"owner path case {i} failed at {rc}\n")
+            return rc
+    return 0

@@ -197,13 +197,16 @@ def portable_records(a: &Ast) -> buf<CflRecord>:
         let field = a.child[nodes[i]]
         for j in 0..len(records[i].fields):
             let kind = 0
-            if portable_str(a, a.pa[field]):
+            let t = a.pa[field]
+            if t >= 0 and a.end[t] == a.tok[t] + 1 and tok_is(a, a.tok[t], "u8"):
+                kind = cfl_u8_kind()
+            elif portable_str(a, t):
                 kind = 1
-            elif portable_scalar(a, a.pa[field]):
-                if not portable_int(a, a.pa[field]):
+            elif portable_scalar(a, t):
+                if not portable_int(a, t):
                     kind = cfl_bool_kind()
             else:
-                let id = portable_record_id(a, &records, a.pa[field], False)
+                let id = portable_record_id(a, &records, t, False)
                 if id == 0:
                     return new_buf(CflRecord, 0)
                 kind = id + 1

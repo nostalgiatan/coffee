@@ -1,5 +1,6 @@
 # A native Apple host uses the system SDK for the final executable.
-from mac_host import mac_arg, mac_arm, mac_link of c
+from mac_host import mac_arg, mac_arm, mac_link, mac_image of c
+from libc import mkdir, access of c
 
 def driver_system() -> int:
     return os_macos()
@@ -35,7 +36,16 @@ def cmdline() -> Txt:
         i += 1
     return args
 
-# Incremental workers currently require the Linux linker and cache.
+def driver_image() -> str:
+    let path = new_buf(u8, 4096)
+    if mac_image(buf_ptr(path), len(path)) != 0:
+        return ""
+    return buf_ptr(path) as str
+
+def driver_mkdir(path: str) -> bool:
+    return mkdir(path, 511) == 0 or access(path, 0) == 0
+
+# The native modular driver uses a single worker.
 def start_worker() -> int:
     return -1
 

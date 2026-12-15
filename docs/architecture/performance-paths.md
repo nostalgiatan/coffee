@@ -2,6 +2,59 @@
 
 [Roadmap](roadmap.md) · [Measurement history](../explanation/performance.md) · [Reproduction tool](../../coffee/driver/tools/measure_modules.md)
 
+## Same-length edits and object identity · 2026-12-15
+
+Compare the `ce4d4c3` compiler A (`2af93e1e0f1a`) with B
+(`a8d390037ad5`) on **the same ce4d4c3 compiler sources**. Linux x86-64,
+CPU 7, one job, warm OS caches, seven pairs alternating order. The
+[command and edit sequence](#paired-measurements) uses
+`--static --verify --time -j 1` and either `--incremental cache` or
+`--modules cache`. Time process launch through exit. Execute the result
+and compare bytes outside the timing interval. Medians in milliseconds.
+
+| Operation | Incremental A | Incremental B | Modules A | Modules B |
+|---|---:|---:|---:|---:|
+| Unchanged | 26.4 | 26.5 | 48.2 | 48.4 |
+| Edit entry | 161.5 | 160.7 | 205.1 | 201.0 |
+| Restore entry | 160.4 | 161.3 | 204.6 | 201.3 |
+| Edit `hg_digit` | 146.7 | 145.3 | 179.2 | 177.6 |
+| Edit trim comparison | 147.1 | 145.7 | 179.3 | 178.4 |
+| Edit two messages | 295.8 | 168.3 | 337.3 | 206.5 |
+| Restore both | 296.8 | 167.4 | 336.8 | 205.7 |
+
+The last two rows use fresh caches. After a cold build for each tool,
+repeat unchanged, edit, restore seven times. In `coffee/driver/src`,
+replace `cannot read` with `cannot READ` in `cheader.cf` and
+`wasm requires functions` with `wasm REQUIRES functions` in `wasm.cf`
+together. Both versions rebuilt two objects and reused 146. A performed
+a full link. B replayed both changes, reducing median link time from
+153 to 27 ms in ordinary mode and from 157 to 30 ms in module mode.
+
+An independent [two-file test](../../coffee/driver/tests/test_restore.cf)
+isolates a second issue. A class's last method used to inherit the
+address-taken status of a later function's namesake. Skipping that body
+changed the generated code for `WasmBody.emit`. A's original and restored
+images were 1,924,680 and 1,924,632 bytes. B restored the same 1,923,960
+bytes in both modes (SHA-256 prefix `2f4b0dae148c`). A changed length,
+a different reference or a modified discarded literal still needs a full
+link. The [regression suite](../../coffee/driver/tests/test_unit_relink_many.md)
+also checks restoration after a damaged last input.
+
+For a fresh whole-program build the median fell from 1,639.0 to
+1,628.3 ms. Optimizer time fell from 438 to 432 ms. These are combined
+measurements. The [isolated control-flow change](../../coffee/ir/OPT_CFG_REENTRY.md)
+skipped 44.7% of reachability and merge scans but showed no reliable
+whole-stage improvement on its own. The small unchanged-build and
+entry-restore increases above are within the sample spread.
+
+**Next measurement.** An ordinary entry edit still spends 43 ms expanding
+sources and 15 ms rewriting names, followed by front-end checks (24 ms),
+lowering (26 ms) and linking (26 ms). Measure how much of expansion is
+spent rebuilding unchanged text versus validating dependency candidates.
+Try retaining verified byte spans and applying only the changed name edits.
+Keep exact lookup order, misses, shadowing and diagnostics as acceptance
+criteria. Eliminating the entire link would still miss 100 ms.
+
 ## Modular validation and small discarded functions · 2026-12-15
 
 One previously slow compiler edit now takes **147.6 ms** on Linux x86-64.

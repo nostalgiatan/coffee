@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# Linux cross-builds and native Windows/macOS module round trips.
+set -euo pipefail
+unset CDPATH
+if [[ $# != 2 && ( $# != 3 || ${3:-} != --native ) ]] || [[ -z ${2:-} ]]; then
+    echo "usage: $0 COMPILER OUT [--native]" >&2
+    exit 2
+fi
+compiler=$(command -v -- "$1")
+compiler="$(cd "$(dirname "$compiler")" && pwd)/$(basename "$compiler")"
+test -x "$compiler"
+mkdir -p -- "$2"
+work=$(mktemp -d "$(cd "$2" && pwd)/host-modules.XXXXXXXX")
+export TMPDIR="$work" TMP="$work" TEMP="$work"
+echo "Artifacts in $work"
+cd "$work"
+mkdir src
+cat > src/score.cf <<'CF'
+let total: int = 39
+
+def add(n: int) -> int:
+    total += n
+    return total
+
+def score() -> int:
+    when target.os == "windows":
+        return add(1)
+    elif target.os == "macos":
+        return add(2)
+    else:
+        return add(3)
+CF
+cat > src/entry.cf <<'CF'
+from score import score
+
+def main() -> int:
+    when target.os == "windows":
+        return score() + 2
+    elif target.os == "macos":
+        return score() + 1
+    else:
+        return score()
+CF
+
+flags=(-j 1 --no-cc --verify)
+if [[ ${3:-} == --native ]]; then
+    check_image() {
+        if [[ $(uname -s) == Darwin ]]; then
+            test -x "$1"
+            lipo "$1" -verify_arch "$(uname -m)"
+            codesign --verify --strict "$1"
+        else
+            # Read the PE machine independently of the compiler. ARM64
+            # Windows may otherwise run the x64 sample under emulation.
+            local pe machine
+            pe=$(od -An -tu4 -j60 -N4 "$1")
+            machine=$(od -An -tx2 -j"$((pe + 4))" -N2 "$1")
+            test "${machine// /}" = "${PE_MACHINE:?set the expected PE machine}"
+        fi
+    }
+    mkdir dist
+    for run in 1 2; do
+        "$compiler" src/entry.cf "${flags[@]}" --modules "unit cache" --time -o direct.exe > build.log 2>&1 || { cat build.log; exit 1; }
+    done
+    grep -F '(manifest hit)' build.log
+    check_image direct.exe
+    cp "unit cache/"{*.cflib,modules.manifest} dist/
+    mv src offline
+    mv "unit cache" offline/units
+    relink=(--link-modules dist "${flags[@]}" --incremental "native slots" --time -o rebuilt.exe)
+    for state in 'native link' 'image hit' 'image restored'; do
+        if [[ $state == 'image restored' ]]; then mv rebuilt.exe saved.exe; fi
+        "$compiler" "${relink[@]}" > run.log 2>&1 || { cat run.log; exit 1; }
+        grep -F "($state)" run.log
+        cmp direct.exe rebuilt.exe
+        check_image rebuilt.exe
+    done
+    mv dist/score_*.cflib offline/
+    rc=0
+    "$compiler" "${relink[@]}" > missing.log 2>&1 || rc=$?
+    test "$rc" = 1
+    grep -F 'changed or missing library' missing.log
+    cmp direct.exe rebuilt.exe
+    rc=0
+    ./rebuilt.exe || rc=$?
+    test "$rc" = 42
+    exit 0
+fi
+# Exercise the fixture natively before testing foreign binary reproducibility.
+"$compiler" src/entry.cf "${flags[@]}" -o native
+rc=0
+./native || rc=$?
+[[ $rc == 42 ]] || { echo "native returned $rc, expected 42" >&2; exit 1; }
+
+reject() {
+    local target=$1 name=$2 reason=$3 status=0
+    "$compiler" --link-modules . --target="$target" "${flags[@]}" \
+        -o "../$name" > "../$name.log" 2>&1 || status=$?
+    if [[ $status != 1 || -e ../$name ]] || ! grep -Fq "$reason" "../$name.log"; then
+        cat "../$name.log" >&2
+        echo "Expected $name rejection for $target, got status $status" >&2
+        exit 1
+    fi
+}
+
+for target in {x86_64,aarch64}-{windows,macos}; do
+    mkdir -p "$target/dist"
+    cp -R src "$target/producer"
+    (
+        cd "$target/producer"
+        "$compiler" entry.cf --modules units --target="$target" "${flags[@]}" --time -o ../direct
+        test -s ../direct
+        "$compiler" entry.cf --modules units --target="$target" "${flags[@]}" --time -o ../direct > warm.log 2>&1
+        grep -F '(manifest hit)' warm.log
+        cp units/*.cflib units/modules.manifest ../dist/
+        cp ../direct ../original
+        sed 's/= 39/= 40/' score.cf > changed
+        mv changed score.cf
+        "$compiler" entry.cf --modules units --target="$target" "${flags[@]}" --time -o ../direct
+        mv ../direct ../edited
+        mv ../original ../direct
+        status=0
+        cmp -s ../direct ../edited || status=$?
+        test "$status" = 1
+        cd ../dist
+        mv ../producer ../offline
+        relink=(--target="$target" "${flags[@]}" --incremental ../slots --time -o ../rebuilt)
+        for state in 'native link' 'image hit' 'image restored'; do
+            if [[ $state == 'image restored' ]]; then mv ../rebuilt ../saved; fi
+            "$compiler" --link-modules . "${relink[@]}" > ../run.log 2>&1
+            grep -F "($state)" ../run.log
+            cmp ../direct ../rebuilt
+        done
+        cp ../offline/units/{*.cflib,modules.manifest} .
+        "$compiler" --link-modules . "${relink[@]}" > ../edit.log 2>&1
+        grep -F '1 generated, 1 reused (native link)' ../edit.log
+        cmp ../edited ../rebuilt
+        other=windows
+        if [[ $target == *-windows ]]; then other=macos; fi
+        reject "${target%-*}-$other" wrong-os 'incompatible modules.manifest'
+        other=x86_64
+        if [[ $target == x86_64-* ]]; then other=aarch64; fi
+        reject "$other-${target#*-}" wrong-cpu 'incompatible modules.manifest'
+        member=(score_*.cflib)
+        test -s "${member[0]}"
+        mv "${member[0]}" ../removed.cflib
+        reject "$target" missing 'changed or missing library'
+        mv ../removed.cflib "${member[0]}"
+        echo "PASS $target identical image, rejected wrong OS and missing score"
+    )
+done

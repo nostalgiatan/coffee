@@ -112,6 +112,8 @@ def lex_spans(fl: &Flat, tk: &mut Tokens) -> int:
         return -1
     let rows = SpanRows(replace=False, b=new_buf(int, 0))
     let reused = 0
+    let path = cache_path(&fl.modules.dir, &txt_of("tokens-"), "")
+    let prefix = path.n
     for s in 0..fl.nseg:
         let lo = fl.seg_byte[s]
         let hi = fl.out.n
@@ -129,11 +131,10 @@ def lex_spans(fl: &Flat, tk: &mut Tokens) -> int:
         # A small module body can still contain hundreds of tokens.
         # Leave tiny import fragments and oversized spans to the lexer.
         let cache = size >= 1024 and size < 524288 and after - line < 8192
-        let path = new_txt()
         let key = new_hash()
         let hit = False
         if cache:
-            path = cache_path(&fl.modules.dir, &txt_of("tokens-"), "")
+            path.n = prefix
             path.put_int(s)
             key = span_key(fl, s, lo, hi)
             if len(rows.b) < size:

@@ -182,7 +182,9 @@ export PATH="$PWD/target/coffee-seed:$PATH"
 | --- | --- |
 | `coffee2 input.cf -o prog` | 编译并链接 |
 | `coffee2 input.cf --emit-obj` | 只生成目标文件 |
-| `coffee2 input.cf --incremental target/obj -j 1` | 按源文件增量编译，复用未变化的目标文件 |
+| `coffee2 input.cf --incremental target/obj -j 1` | 在 Linux 按源文件增量编译，复用未变化的目标文件 |
+| `coffee2 input.cf --modules target/units -j 1 -o app` | 为 Linux、Windows 或 macOS 保存[模块集合](docs/architecture/modular-bootstrap.md) |
+| `coffee2 --link-modules target/units --incremental target/slots -o restored` | 从模块集合无源码重建同目标程序 |
 | `coffee2 -c header.h` | 从 C 头文件生成 `.cfc` 声明 |
 | `tea init hello` | 在当前目录创建可运行的项目和测试，拒绝覆盖 |
 | `tea lock`、`tea lock --check` | 生成或核验[本地依赖锁](docs/reference/tea.zh-CN.md#tea-lock)，覆盖普通包、测试包和选中的原生静态库 |

@@ -38,6 +38,22 @@ LICM may split an edge to insert a preheader. Rebuild the graph again in
 that case before strength reduction. Keep all these facts local to the
 function and round. Recompute operand uses after bulk rewrites.
 
+### When to revisit the graph
+
+A [follow-up profile](../../coffee/ir/OPT_CFG_REENTRY.md) found that 205
+of 263 re-entries shrank their function. Keep the re-entries. Carry one
+cleanup flag across the value rounds of a single optimizer invocation.
+Always retry jump threading, conditional folding and trap merging. If no
+edge changed and the previous structural cleanup finished, skip the
+reachability and block-merge walks. Invalidate on redirects and new loop
+preheaders. An unchanged block count cannot prove the edges are unchanged.
+
+[Address selection](../../coffee/ir/tests/test_addr_handoff.cf) also
+affects optimizer input. A class's last method has no next sibling.
+Both the indexed path and the scan now limit borrow sites by source byte
+offset. A later function's local can have the same name, and an
+interpolation's tokens may have been appended after the primary EOF.
+
 ## Decisions from the twenty experiments
 
 | # | Area | Decision and proof obligation |

@@ -1,7 +1,7 @@
 from drive import *
 
-# The last method's address interval overlaps a detached function. Its
-# untyped &value must still give the method parameter a slot.
+# A detached function's untyped &value must have the same effect as an
+# omitted body. It cannot take the address of another method's parameter.
 def detached_address() -> int:
     let src = "class A:\n    def last(self, value: int) -> int:\n        return value\ndef later(value: int) -> int:\n    let r = &value\n    return *r\n"
     let a = parse(src)
@@ -17,11 +17,11 @@ def detached_address() -> int:
     let ext = new_buf(int, p.a.count)
     unit[later] = 1
     let fast = lower_prepared(&mut p, &mut t, &mut g, 0, 0, &unit, "_test", &ext)
-    if fast.bad != 0 or fast.lib.nf != 1 or fast.scanned != 0 or fast.addr.cnt != 1:
+    if fast.bad != 0 or fast.lib.nf != 1 or fast.scanned != 0 or fast.addr.cnt != 0:
         return 2
     p.addr = new_addr_facts()
     let slow = lower_prepared(&mut p, &mut t, &mut g, 0, 0, &unit, "_test", &ext)
-    if slow.bad != 0 or slow.scanned == 0:
+    if slow.bad != 0 or slow.scanned == 0 or slow.addr.cnt != 0:
         return 3
     fast.generate()
     slow.generate()

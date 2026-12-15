@@ -218,6 +218,64 @@ def bad_entry(arm: bool) -> bool:
     let obj = write_macho(&o, &a, arm)
     return reads_object(&obj, arm) and link_mach_executable(&obj, arm).n == 0
 
+# The caller precedes the definition, so _bump must become a direct call
+# while _strlen remains the sole import. Compare the complete signed image
+# with the path-based pipeline and independently decode both branch targets.
+def check_units(cc: &str, arm: bool) -> bool:
+    if system(f"{cc} caller.cf -o caller.o") != 0:
+        return False
+    let objects = new_buf(Txt, 2)
+    objects[0] = read_file(&txt_of("caller.o"))
+    objects[1] = read_file(&txt_of("ticks.o"))
+    let b = link_mach_units(&objects, arm)
+    let joined = link_macho_files(&txt_of("caller.o\nticks.o\n"), arm)
+    if b.n < 4096 or joined.n == 0 or not b.same(&link_mach_executable(&joined, arm)):
+        return False
+    let code = rd32(&b, 224)
+    let stub = rd32(&b, 304)
+    let rw = 104 + rd32(&b, 108)
+    let got = rd32(&b, rw + 120)
+    let data = rd32(&b, rw + 200)
+    if not cstr_at(&b, 256).is("__stubs") or not cstr_at(&b, rw + 72).is("__got") or rd64(&b, rw + 112) != 8:
+        return False
+    if not cstr_at(&b, rw + 152).is("__data") or data <= got or rd64(&b, data) != 3:
+        return False
+    let tab = 32 + rd32(&joined, 36) + 24
+    let calls = 0
+    for i in 0..rd32(&joined, 164):
+        let r = rd32(&joined, 160) + i * 8
+        let info = rd32(&joined, r + 4)
+        if info >> 24 != 0x2d:
+            continue
+        let s = rd32(&joined, tab + 8) + 16 * (info & 0xffffff)
+        let name = cstr_at(&joined, rd32(&joined, tab + 16) + rd32(&joined, s))
+        let addr = destination(&b, code + rd32(&joined, r), arm, True)
+        if name.is("_strlen") and addr == stub:
+            calls = calls | 1
+        elif name.is("_bump") and addr == code + align_to(rd64(&objects[0], 144), 16):
+            calls = calls | 2
+        else:
+            return False
+    if calls != 3:
+        return False
+    let single = new_buf(Txt, 1)
+    single[0] = read_file(&txt_of("caller.o"))
+    if link_mach_units(&single, arm).n != 0:
+        return False
+    single[0] = joined
+    if not link_mach_units(&single, arm).same(&b):
+        return False
+    let empty = new_buf(Txt, 0)
+    if link_mach_units(&empty, arm).n != 0 or link_mach_units(&objects, not arm).n != 0:
+        return False
+    objects[1] = read_file(&txt_of("caller.o"))
+    if link_mach_units(&objects, arm).n != 0:
+        return False
+    # A complete executable prefix must not mask an invalid final slot.
+    objects[0] = clone single[0]
+    objects[1] = new_txt()
+    return link_mach_units(&objects, arm).n == 0
+
 def check_target(target: str, arm: bool) -> int:
     let cc = f"coffee2 --target={target} --emit-obj -O0 --verify -j 1"
     if system(f"{cc} --pic ticks.cf -o ticks.o") != 0 or system(f"{cc} total.cf -o total.o") != 0:
@@ -233,6 +291,9 @@ def check_target(target: str, arm: bool) -> int:
     if not rejects_word(&mut one, arm, 232, start + 1) or not rejects_word(&mut one, arm, 244, 1):
         return 1
     if not rejects_word(&mut one, arm, 200, 0) or not rejects_word(&mut one, arm, 224, 0):
+        return 1
+    if not check_units(&cc, arm):
+        say(f"bad in-memory Mach-O link for {target}\n")
         return 1
     let both = link_macho_files(&txt_of("ticks.o\ntotal.o\n"), arm)
     let rev = link_macho_files(&txt_of("total.o\nticks.o\n"), arm)
@@ -254,14 +315,20 @@ def check_target(target: str, arm: bool) -> int:
     let rate = read_file(&txt_of("rate.o"))
     let mixed = link_macho_files(&txt_of("ticks.o\nrate.o\n"), arm)
     let app = link_mach_executable(&mixed, arm)
-    if not check_layout(&app, &mixed, arm) or rd32(&app, 240) != rd32(&rate, 168):
+    let pair = new_buf(Txt, 2)
+    pair[0] = one
+    pair[1] = rate
+    if not link_mach_units(&pair, arm).same(&app):
+        return 1
+    if not check_layout(&app, &mixed, arm) or rd32(&app, 240) != rd32(&pair[1], 168):
         return 1
     if not write_complete(&txt_of(&f"{target}-rate.exe"), &app):
         return 1
-    say(f"PASS {target} writable globals, mixed sections and symbol addresses\n")
+    say(f"PASS {target} in-memory units, writable globals, mixed sections and symbol addresses\n")
     return 0
 
 def main() -> int:
+    write_file(&txt_of("caller.cf"), &txt_of("from api import bump of c\nfrom libc import strlen of c\ndef main() -> int: return 35 + bump() + strlen(\"mac\")\n"))
     write_file(&txt_of("rate.cf"), &txt_of("let rate = 1.5\ndef main() -> int:\n    rate += 40.5\n    return int(rate)\n"))
     write_file(&txt_of("ticks.cf"), &txt_of("let ticks = 0\nc def bump() -> int:\n    ticks += 1\n    return ticks\n"))
     write_file(&txt_of("api.cfc"), &txt_of("c def bump() -> int:\n"))

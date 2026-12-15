@@ -2783,12 +2783,20 @@ class Lower:
             return self.rs.agg(&items, n)
         return -1
 
-    # Preserve the old interval even for a last method, a nested function
-    # or a reordered item. It can overlap other functions' intervals.
+    # The next sibling bounds the arena scan, but a last method has none.
     def addr_end(self, a: &Ast, fn_node: int) -> int:
         if a.next[fn_node] > fn_node:
             return a.next[fn_node]
         return a.count
+
+    # A later function borrowing a namesake must not force a local into
+    # memory. Its body may even disappear on a warm incremental parse.
+    # Interpolations have token ids past EOF but keep their source offsets.
+    def addr_limit(self, a: &Ast, fn_node: int) -> int:
+        let q = a.end[fn_node]
+        if q <= a.tok[fn_node] or q >= a.toks.count:
+            return a.size + 1
+        return int(a.toks.start[q])
 
     def note_addr(mut self, t: &Tys, ty: &Typer, a: &Ast, i: int, w: &mut Txt) -> void:
         let name = a.pa[i]
@@ -2803,10 +2811,11 @@ class Lower:
     def scan_addr(mut self, t: &Tys, ty: &Typer, a: &Ast, fn_node: int) -> void:
         self.addr = new_names()
         let end = self.addr_end(a, fn_node)
+        let limit = self.addr_limit(a, fn_node)
         self.scanned += end - fn_node
         let w = new_txt()
         for i in fn_node..end:
-            if direct_addr(a, i):
+            if direct_addr(a, i) and a.toks.start[a.tok[i]] < limit:
                 self.note_addr(t, ty, a, i, &mut w)
 
     # Facts are borrowed only while preparing the name set, never retained
@@ -2823,16 +2832,16 @@ class Lower:
         let k = facts.first(fn_node)
         if facts.site[k] >= end:
             return True
+        let limit = self.addr_limit(a, fn_node)
         let w = new_txt()
         while facts.site[k] < end:
             let i = facts.site[k]
             if i < fn_node or not direct_addr(a, i):
                 return False
-            # A last method's interval can include later, detached bodies.
-            # Keep their names exactly as scan_addr does, even without types.
-            if ty.node[a.pa[i]] < 0 and a.tok[i] < a.end[fn_node]:
-                return False
-            self.note_addr(t, ty, a, i, &mut w)
+            if a.toks.start[a.tok[i]] < limit:
+                if ty.node[a.pa[i]] < 0:
+                    return False
+                self.note_addr(t, ty, a, i, &mut w)
             k += 1
         return True
 
@@ -4070,6 +4079,9 @@ class Lower:
 
     # The object file.
     def object(mut self) -> Txt:
+        return self.encode_object(False)
+
+    def encode_object(mut self, closed_unit: bool) -> Txt:
         if lines_on:
             let lt = new_txt()
             lines_dump(&self.mc, &mut lt)
@@ -4082,7 +4094,7 @@ class Lower:
             let w = new_txt()
             self.names.put(&mut w, self.gl_name[k])
             g_add_global(&mut self.mc, &w, self.gl_size[k])
-        return target_object(&self.mc)
+        return target_object(&self.mc, closed_unit)
 
 def type_param_count(a: &Ast, f: int) -> int:
     let k = 0

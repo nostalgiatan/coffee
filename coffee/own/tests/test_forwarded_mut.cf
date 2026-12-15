@@ -1,0 +1,20 @@
+from own_probe import *
+
+def main() -> int:
+    let m = 0
+    let types = "class Item:\n    n: int\n    text: str\nclass Box:\n    item: Item\n"
+    let api = "def edit(mut b: Box, value: int) -> void:\n    b.item.n = value\ndef consume(take b: Box) -> int:\n    return b.item.n\n"
+    let relay = "def relay(b: &mut Box) -> &mut Box:\n    return b\n"
+    let start = types + api + relay + "def run(r: &mut Box) -> int:\n    let q = r\n"
+    m += origins(start + "    edit(q, 1)\n    return r.item.n\n", 401)
+    m += origins(start + "    edit(relay(q), 1)\n    return r.item.n\n", 401)
+    m += origins(start + "    let p = &r.item.n\n    edit(relay(relay(q)), 1)\n    return *p\n", 401)
+    m += origins(start + "    let p = &r.item.n\n    let old = *p\n    edit(relay(q), old)\n    return q.item.n\n", 0)
+    m += origins(start + "    edit(relay(q), r.item.n)\n    return q.item.n\n", 0)
+    let second = types + api + "def second(n: int, b: &mut Box) -> &mut Box:\n    return b\ndef run(r: &mut Box) -> int:\n    let q = r\n    edit(second(1, q), 2)\n"
+    m += origins(second + "    return r.item.n\n", 401)
+    m += origins(second + "    return q.item.n\n", 0)
+    let owner = types + api + "def run(take b: Box) -> int:\n"
+    m += origins(owner + "    edit(b, consume(take b))\n    return 0\n", 303)
+    m += origins(owner + "    let old = consume(take b)\n    return b.item.n\n", 300)
+    return m

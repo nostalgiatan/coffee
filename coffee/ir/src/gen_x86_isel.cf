@@ -248,6 +248,16 @@ def g_cmp_flags(g: &mut Gen, f: &Fun, i: int) -> void:
             g.a.cmp_rr(la, g_src(g, f, f.b[i], 1))
         return
     g_ld_ext(g, 0, f, f.a[i], signed)
+    # Mirror g_ld_ext on the constant. CMP r64, imm32 sign extends, so
+    # unsigned i32 values with bit 31 set still need a register.
+    let rhs = g_res(g, f, f.b[i])
+    if f.op[rhs] == int(Op.Const) and f.rep[rhs] == wr and (wr == int(Rp.I8) or wr == int(Rp.I16) or wr == int(Rp.I32)):
+        let imm = wrap(wr, f.aux[rhs])
+        if not signed:
+            imm = unsigned_of(wr, imm)
+        if imm <= 2147483647:
+            g.a.cmp_ri(0, imm)
+            return
     if g_small_imm(g, f, f.b[i]):
         g.a.cmp_ri(0, f.aux[g_res(g, f, f.b[i])])
         return

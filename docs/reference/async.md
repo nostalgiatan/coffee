@@ -96,8 +96,9 @@ on entry and exclude the upper bound.
   with a destructor, including a typed buffer of such elements. Supported
   fields include `int`, `bool`, `str`, `u8`, an earlier eligible class and
   `buf<T>` or [fixed array fields](../../library/std/tests/test_async_array_fields.cf)
-  of those types. An array extent must be an integer literal. Fields cannot
-  nest arrays or buffers directly. The [nested owner test](../../library/std/tests/test_async_owner_fields.cf)
+  of those types. An array extent must be an integer literal. [Nested fixed arrays](../../library/std/tests/test_async_nested_frames.cf)
+  can have one outer buffer, as in `buf<[Ticket; 2]>`. Arrays of
+  buffers and nested buffers cannot cross suspension. The [nested owner test](../../library/std/tests/test_async_owner_fields.cf)
   covers reverse cleanup, cancellation and failed wait registration. Both `let g = Guard(id=4, name="xy")` and `let g = acquire()`
   work. Declare `def acquire() -> Guard` first. A factory must be a direct,
   non-generic, non-throwing function. The compiler rejects rebinding,

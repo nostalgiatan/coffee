@@ -1,3 +1,4 @@
+from files import write_complete
 from pe_objects import *
 from coff import *
 from asm_a64 import *
@@ -87,6 +88,52 @@ def check_native(e: &Txt, machine: int) -> int:
             return 8
     return 0
 
+# File links and in-memory links must agree for each input order.
+def check_units(machine: int) -> int:
+    let arm = machine == 0xaa64
+    let libs = pe_libraries(&new_txt())
+    let objects = new_buf(Txt, 3)
+    for i in 0..3:
+        objects[i] = native_obj(arm, i)
+        if not write_complete(&txt_of(&f"pe-unit-{i}.obj"), &objects[i]):
+            return 15
+    let forward = pe_link_objects(&objects, libs, machine)
+    let paths = txt_of("pe-unit-0.obj\npe-unit-1.obj\npe-unit-2.obj\n")
+    if forward.n == 0 or not forward.same(&link_pe_files(&paths, libs, machine)):
+        return 16
+    objects[0] = native_obj(arm, 2)
+    objects[2] = native_obj(arm, 0)
+    let reverse = pe_link_objects(&objects, libs, machine)
+    let reversed = txt_of("pe-unit-2.obj\npe-unit-1.obj\npe-unit-0.obj\n")
+    if reverse.n == 0 or reverse.same(&forward) or not reverse.same(&link_pe_files(&reversed, libs, machine)):
+        return 17
+    let empty = new_buf(Txt, 0)
+    if pe_link_objects(&empty, libs, machine).n != 0:
+        return 18
+    # An explicit library selection must survive the in-memory interface.
+    let o = new_obj()
+    let a = new_asm()
+    let start = o.sym(&txt_of("main"))
+    let last = o.sym(&txt_of("GetLastError"))
+    if arm:
+        a64_bl_sym(&mut a, last)
+        a64_ret(&mut a)
+    else:
+        a.call_sym(last)
+        a.ret()
+    o.define(start, 0, a.pos())
+    let single = new_buf(Txt, 1)
+    if arm:
+        single[0] = write_coff_arm64(&o, &a)
+    else:
+        single[0] = write_coff(&o, &a)
+    if pe_link_objects(&single, libs, machine).n != 0:
+        return 19
+    let kernel = pe_libraries(&txt_of("kernel32\n"))
+    if pe_link_objects(&single, kernel, machine).n == 0:
+        return 20
+    return 0
+
 def exercise(machine: int) -> int:
     let arm = machine == 0xaa64
     let objects = new_buf(Txt, 3)
@@ -125,7 +172,7 @@ def exercise(machine: int) -> int:
     pair[0] = native_obj(arm, 0)
     if pe_link_objects(&pair, 1, machine).n != 0:
         return 13
-    return 0
+    return check_units(machine)
 
 def main() -> int:
     let x = exercise(0x8664)

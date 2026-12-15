@@ -1,0 +1,50 @@
+from cflib import *
+
+def main() -> int:
+    # Include the transitions to both adjacent varint sizes.
+    let t = new_txt()
+    for v in -8193..8193:
+        put_var(&mut t, v)
+    let r = Rd(at=0, end=t.n, bad=0)
+    for v in -8193..8193:
+        if r.var(&t) != v or r.bad != 0:
+            return 1
+    if r.at != t.n:
+        return 2
+
+    # A valid terminator just beyond the section must not be consumed.
+    let pair = new_txt()
+    pair.put_byte(128)
+    pair.put_byte(1)
+    let dst = new_buf(int, 20)
+    for mode in 0..2:
+        pair.b[1] = 1
+        r = Rd(at=0, end=1, bad=0)
+        get_col(&mut r, &pair, &mut dst, 0, 1, mode)
+        if r.bad == 0 or r.at != 1:
+            return 3
+        pair.b[1] = 0
+        r = Rd(at=0, end=2, bad=0)
+        get_col(&mut r, &pair, &mut dst, 0, 1, mode)
+        if r.bad == 0 or r.at != 2:
+            return 4
+
+    # A zero mask repeats the current delta base, including a short tail.
+    let src = new_buf(int, 17)
+    for k in 0..17:
+        src[k] = 8191
+    let col = new_txt()
+    put_col(&mut col, &src, 0, 17, 2)
+    r = Rd(at=0, end=col.n, bad=0)
+    get_col(&mut r, &col, &mut dst, 1, 17, 2)
+    if r.bad != 0 or r.at != col.n or dst[18] != 0:
+        return 5
+    for k in 1..18:
+        if dst[k] != 8191:
+            return 6
+    col.b[col.n - 1] = 2
+    r = Rd(at=0, end=col.n, bad=0)
+    get_col(&mut r, &col, &mut dst, 1, 17, 2)
+    if r.bad == 0:
+        return 7
+    return 0

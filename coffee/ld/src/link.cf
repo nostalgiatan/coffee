@@ -161,6 +161,10 @@ class Linker:
     sc_rva: Col
     # Inputs written by Coffee with independently collectible records.
     pools: Col
+    # Live literal records, before collect_strings overwrites the input.
+    # Section, original offset, packed offset and record length.
+    literals: Col
+    track_literals: bool
     # ---- symbols; `y_bind` 0 local, 1 global, 2 weak; `y_nm` is the name id (-1: none)
     y_sec: Col
     y_val: Col
@@ -1009,6 +1013,11 @@ class Linker:
             if heads[i] != 0:
                 let src = starts.b[i]
                 let n = starts.b[i + 1] - src
+                if i > 0 and self.track_literals:
+                    self.literals.push(s)
+                    self.literals.push(src)
+                    self.literals.push(dst)
+                    self.literals.push(n)
                 if src != dst:
                     for j in 0..n:
                         self.blob.b[base + dst + j] = self.blob.b[base + src + j]
@@ -1414,4 +1423,4 @@ class Linker:
         return 1
 
 def new_linker() -> Linker:
-    return Linker(blob=new_txt(), errs=0, nin=0, in_sec0=new_col(), in_sym0=new_col(), sc_type=new_col(), sc_flags=new_col(), sc_off=new_col(), sc_size=new_col(), sc_align=new_col(), sc_grp=new_col(), sc_goff=new_col(), sc_rva=new_col(), pools=new_col(), y_sec=new_col(), y_val=new_col(), y_size=new_col(), y_bind=new_col(), y_type=new_col(), y_nm=new_col(), y_rva=new_col(), y_got=new_col(), r_sec=new_col(), r_off=new_col(), r_type=new_col(), r_sym=new_col(), r_add=new_col(), pool=new_txt(), nm_off=new_col(), ht=new_buf(int, 64), g_def=new_col(), g_how=new_col(), g_need=new_col(), pulled=new_col(), gsize=new_buf(int, 4), galign=new_buf(int, 4), gbase=new_buf(int, 4), ngot=0, got_rva=0, sg_off=new_col(), sg_rva=new_col(), sg_fsz=new_col(), sg_msz=new_col(), sg_flags=new_col(), image_size=0, gc_on=False, quiet=False, syms=False, dbg=new_txt(), nshdr=0, live=new_buf(int, 1), dyn_on=False, g_dyn=new_col(), dyn_ix=new_col(), dyn_ids=new_col(), g_dty=new_col(), g_dsz=new_col(), g_dval=new_col(), dyn_alias=new_col(), cp_off=new_col(), so_names=new_txt(), so_used=new_col(), so_count=0, dyn_str=new_txt(), str_so=new_col(), str_sym=new_col(), nneed=0, rpath=new_txt(), str_rpath=0, d_stub=0, d_interp=0, d_hash=0, d_sym=0, d_str=0, d_rela=0, d_dynamic=0, d_got=0)
+    return Linker(blob=new_txt(), errs=0, nin=0, in_sec0=new_col(), in_sym0=new_col(), sc_type=new_col(), sc_flags=new_col(), sc_off=new_col(), sc_size=new_col(), sc_align=new_col(), sc_grp=new_col(), sc_goff=new_col(), sc_rva=new_col(), pools=new_col(), literals=new_col(), track_literals=False, y_sec=new_col(), y_val=new_col(), y_size=new_col(), y_bind=new_col(), y_type=new_col(), y_nm=new_col(), y_rva=new_col(), y_got=new_col(), r_sec=new_col(), r_off=new_col(), r_type=new_col(), r_sym=new_col(), r_add=new_col(), pool=new_txt(), nm_off=new_col(), ht=new_buf(int, 64), g_def=new_col(), g_how=new_col(), g_need=new_col(), pulled=new_col(), gsize=new_buf(int, 4), galign=new_buf(int, 4), gbase=new_buf(int, 4), ngot=0, got_rva=0, sg_off=new_col(), sg_rva=new_col(), sg_fsz=new_col(), sg_msz=new_col(), sg_flags=new_col(), image_size=0, gc_on=False, quiet=False, syms=False, dbg=new_txt(), nshdr=0, live=new_buf(int, 1), dyn_on=False, g_dyn=new_col(), dyn_ix=new_col(), dyn_ids=new_col(), g_dty=new_col(), g_dsz=new_col(), g_dval=new_col(), dyn_alias=new_col(), cp_off=new_col(), so_names=new_txt(), so_used=new_col(), so_count=0, dyn_str=new_txt(), str_so=new_col(), str_sym=new_col(), nneed=0, rpath=new_txt(), str_rpath=0, d_stub=0, d_interp=0, d_hash=0, d_sym=0, d_str=0, d_rela=0, d_dynamic=0, d_got=0)

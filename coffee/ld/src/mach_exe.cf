@@ -400,3 +400,13 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     if out.n != end:
         return new_txt()
     return out
+
+# Link borrowed objects without file I/O. The merged nlist puts remaining
+# imports last, as required by mach_bind_stream and mach_exe_relocate.
+def link_mach_units(objects: &buf<Txt>, arm: bool) -> Txt:
+    if len(objects) == 1:
+        return link_mach_executable(&objects[0], arm)
+    let merged = mach_merge_units(objects, arm)
+    if merged.n == 0:
+        return merged
+    return link_mach_executable(&merged, arm)

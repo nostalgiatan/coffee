@@ -85,7 +85,7 @@ def prepare_portable_views(f: &mut Fun, rs: &Reps, refs: int, rt_exit: int) -> v
             f.fwd[i] = -1
 
 # Resolve a Field back to its entry parameter, even if the producer
-# reordered SSA rows. Low byte = root parameter bit, high byte = field
+# reordered SSA rows. Low byte = root parameter bit, upper bits = field
 # kind. A string length has no writable owner. Reject unrooted paths.
 def portable_member(f: &Fun, field: int, roots: &buf<int>, records: int, layouts: &buf<CflRecord>, depth: int) -> int:
     if depth > len(layouts) or field < 0 or field >= f.ni or f.op[field] != int(Op.Field):
@@ -104,6 +104,8 @@ def portable_member(f: &Fun, field: int, roots: &buf<int>, records: int, layouts
         let kind = parent >> 8
         if kind == 1 and f.aux[field] == -8:
             return 0
+        if kind < 2 or cfl_byte_kind(kind):
+            return -1
         id = kind - 2
         owner = parent & 255
     if id < 0 or id >= len(layouts):
@@ -115,7 +117,7 @@ def portable_member(f: &Fun, field: int, roots: &buf<int>, records: int, layouts
 
 # Shared by producer and reader. Only a real entry parameter can provide
 # a base. The type selects the offset, never the other way round.
-def portable_accesses(f: &Fun, refs: int, layouts: &buf<CflRecord>) -> bool:
+def portable_accesses(f: &Fun, refs: int, layouts: &buf<CflRecord>, kinds: &mut buf<int>) -> bool:
     let records = cfl_records(refs)
     let bits = new_buf(int, f.ni)
     let p = f.pfirst[0]
@@ -175,7 +177,9 @@ def portable_accesses(f: &Fun, refs: int, layouts: &buf<CflRecord>) -> bool:
                 let member = portable_member(f, base, &bits, records, layouts, 0)
                 if member < 0:
                     return False
-                if (member >> 8) == cfl_bool_kind():
+                if cfl_byte_kind(member >> 8):
+                    # Keep the exact kind for both the load and the store.
+                    kinds[i] = 0 - (member >> 8)
                     expected = int(Rp.I8)
                 elif (member >> 8) != 0:
                     expected = int(Rp.Ptr)

@@ -39,6 +39,10 @@ jobs:
         run: coffee/driver/tools/readme-example.sh "$RUNNER_TEMP/w/coffee2"
       - name: Compile and consume a source-free Coffee library
         run: coffee/driver/tools/check-cflib.sh "$RUNNER_TEMP/w" "$RUNNER_TEMP/cflib"
+      - name: Relink PE and Mach-O modules without sources
+        run: coffee/driver/tools/host-module-checks.sh "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/module-hosts"
+      - name: Exercise shared C string imports
+        run: bash coffee/ld/tests/shared_cstr/run.sh "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/cstr"
       - name: Exercise shared string operations
         run: PATH="$RUNNER_TEMP/w:$PATH" bash coffee/ld/tests/shared_strings/run.sh "$RUNNER_TEMP/strings"
       - name: Sample CFL2 decode and machine code generation
@@ -210,6 +214,8 @@ jobs:
           ./file-modes
           cc objects/remove-file.o -o remove-file
           ./remove-file
+          cc objects/create-dir.o -o create-dir
+          ./create-dir
           cc objects/path-kind.o -o path-kind
           ./path-kind
 
@@ -240,7 +246,7 @@ jobs:
           "$RUNNER_TEMP/check"
       - name: Link and run the native compiler and language server
         run: |
-          for app in objects/{direct,binary,boxes,parcels,switches,calls}.${{ matrix.cpu }}-macos; do
+          for app in objects/{direct,binary,boxes,parcels,switches,octets,calls}.${{ matrix.cpu }}-macos; do
             chmod +x "$app"
             codesign --verify --strict --verbose "$app"
             rc=0
@@ -250,7 +256,7 @@ jobs:
               printf 'Coffee\n' | cmp - "$RUNNER_TEMP/mac.out"
             fi
           done
-          for test in kind modes remove; do
+          for test in kind modes remove create; do
             app="objects/$test-${{ matrix.cpu }}-macos"
             chmod +x "$app"
             codesign --verify --strict --verbose "$app"
@@ -258,6 +264,7 @@ jobs:
           done
           sh objects/mac/link.sh
           sh objects/mac/smoke.sh
+          bash coffee/driver/tools/host-module-checks.sh objects/mac/coffee2 "$RUNNER_TEMP/modules" --native
       - name: Link Tea and exercise a local package
         run: |
           sh objects/tea/link.sh
@@ -290,7 +297,7 @@ jobs:
         shell: pwsh
         working-directory: objects
         run: |
-          foreach ($app in './binary.exe', './owned.exe', './boxes.exe', './parcels.exe', './switches.exe', './three.exe') {
+          foreach ($app in './binary.exe', './owned.exe', './boxes.exe', './parcels.exe', './switches.exe', './octets.exe', './three.exe') {
             & $app
             if ($LASTEXITCODE -ne 42) { throw "$app returned $LASTEXITCODE" }
           }
@@ -300,6 +307,8 @@ jobs:
           if ($LASTEXITCODE) { throw "ARM64 file modes failed ($LASTEXITCODE)" }
           & ./remove-file.exe
           if ($LASTEXITCODE) { throw "ARM64 file removal failed ($LASTEXITCODE)" }
+          & ./create-dir.exe
+          if ($LASTEXITCODE) { throw "ARM64 directory creation failed ($LASTEXITCODE)" }
           $hello = & ./hello.exe
           if ($LASTEXITCODE -or "$hello" -cne 'Hello from Coffee on Windows! 42') { throw 'ARM64 PE failed' }
       - name: Build and run the compiler, Tea, LSP and embedded JIT
@@ -309,6 +318,10 @@ jobs:
           ./coffee/platform/windows/arm64/native.ps1 -Objects objects/windows -BuiltinPE
           ./coffee/jit/portable/test-windows.cmd objects/cfjit.aarch64-windows.o objects/first.aarch64-windows.cflib objects/second.aarch64-windows.cflib
           if ($LASTEXITCODE) { throw 'ARM64 JIT failed' }
+
+      - name: Relink ARM64 PE modules without sources
+        shell: bash
+        run: PE_MACHINE=aa64 bash coffee/driver/tools/host-module-checks.sh objects/windows/coffee2.exe target/arm-modules --native
 
   # The release workflow exercises its own final ZIP for tags.
   windows-sdk:
@@ -351,6 +364,9 @@ jobs:
           ./coffee/tea/windows/tests/recover.ps1 -Kit recovery
           Expand-Archive coffee-ci-windows-x86_64.zip -DestinationPath .
           ./coffee/platform/windows/tests/native.ps1 -Kit coffee-ci-windows-x86_64 -Waves $env:HTTP_WAVES
+      - name: Relink x64 PE modules without sources
+        shell: bash
+        run: PE_MACHINE=8664 bash coffee/driver/tools/host-module-checks.sh coffee-ci-windows-x86_64/coffee2.exe target/x64-modules --native
       - name: Check source-free Tea libraries on the installed SDK
         shell: bash
         run: bash coffee/tea/tests/check-host-cflib.sh coffee-ci-windows-x86_64/tea.exe target/tea-portable

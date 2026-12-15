@@ -37,11 +37,13 @@ contains inspectable IR and offers no confidentiality or authentication.
 
 A nonzero count introduces an [index](../../coffee/ir/src/cflib_index.cf)
 at byte 12. If bit 31 is set, read a class count (u8, 1–254) first. Each
-class has a name, a count byte and ordered fields. Bits 0–6 give the field
-count (1–32). Bit 7 inserts a little-endian bitmap of `ceil(count / 8)`
-bytes immediately after the count byte. Bit `j` refines field `j` from
-kind 0 to `bool`. Reject empty bitmaps, high bits beyond the last field
-and bits on nonzero kinds. Classes without booleans omit the bitmap.
+class has a name, a count byte and ordered fields. Bits 0–5 give the field
+count (1–32). Bits 7 and 6 select a `bool` bitmap and a `u8` bitmap,
+respectively. Store the selected bitmaps in that order immediately after
+the count. Each occupies `ceil(count / 8)` little-endian bytes. Bit `j`
+refines field `j` of wire kind 0. Reject empty, overlapping or out-of-range
+masks and bits set on other kinds. [Verifier cases](../../coffee/ir/tests/portable-record-bytes.md)
+cover byte loads, branch conditions and block arguments.
 Each field
 has a kind (u8) and a name. Kind 0 denotes `int`, 1 denotes `str`, and
 2–255 denote the owned class with one-based ID `kind - 1` in table order.
@@ -87,17 +89,17 @@ portable body cannot request arbitrary frees or forward the owner.
 A [class parameter](../../coffee/ir/tests/test_portable_records.cf) has
 `ty = -3 - (mode | (id << 2) | (layout << 10))`.
 Flat records of integers and strings use `layout = fieldCount | (stringBits << 6)`.
-Records with boolean fields or nested classes
+Records with `bool`, `u8` or nested classes
 set bit 51 and store a 51-bit fingerprint. Starting with the field count,
-fold each kind in order (use 256 for a boolean), then the child's layout for a class field.
+fold each kind in order (use 256 for `bool` and 257 for `u8`), then the child's layout for a class field.
 Each fold computes `((stamp ^ value) * 1099511628211) & ((1 << 51) - 1)`.
 This compact check can collide. The reader also validates field paths and
 permissions against the directory.
 Modes 0, 1 and 2 mean read, write and take. The index reader computes offsets in
-declaration order. Booleans use one byte with alignment one. Integers and
+declaration order. Booleans and unsigned bytes use one byte with alignment one. Integers and
 pointers use eight bytes with alignment eight. Padding and partial field
 accesses are invalid. The selected body must match its
-directory even when it never accesses a field. Only integer and boolean fields are
+directory even when it never accesses a field. Only `int`, `bool` and `u8` fields are
 writable through an exclusive or transferred root. A pointer load may
 traverse a child or read a string length. No interior pointer may escape. A returned
 class must be a consumed entry parameter of that class. At every return
