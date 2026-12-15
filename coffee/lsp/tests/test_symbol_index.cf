@@ -1,0 +1,105 @@
+# Exercise the worker and parent together. Only unopened .cf files count
+# towards hits/scans, including files with no declarations.
+from frontend import *
+from symbol_index import SymbolIndex, symbol_index
+from args import Args, command_text, parse_args
+from std.sys import sys_open, sys_close
+from std.io import write_all_fd
+from std.maps import StrMap
+from std.strings import StringBuilder, contains
+from wire import path_uri, json_quote
+from libc import mkdir, remove of c
+
+def failed(err: Error) -> int:
+    say(f"FAIL: {err.note}\n")
+    return 1
+
+def require(ok: bool, note: &str) -> void raises Error:
+    if not ok:
+        raise Error(1, clone *note)
+
+def save(path: &str, text: &str) -> void raises Error:
+    let fd = sys_open(path, 577)
+    let ok = write_all_fd(fd, text)
+    require(sys_close(fd) and ok, path)?
+
+def symbols(args: &Args, filter: &str, hits: int, scans: int) -> str raises Error:
+    let result = workspace_query(args, "", LspQuery.WorkspaceSymbol, -1, filter)?
+    require(symbol_index.hits == hits and symbol_index.scans == scans, &f"expected {hits}/{scans}, got {symbol_index.hits}/{symbol_index.scans}")?
+    return result
+
+def oversized(args: &Args) -> void raises Error:
+    # A single row does not fit. The tail must be searchable every time
+    # and smaller files after it must still be eligible for reuse.
+    let src = StringBuilder.new()
+    for i in 0..19000:
+        src.append(&f"let item{i} = 0\n")
+    src.append("let LastEntry = 1\n")
+    save("a/big.cf", &src.build())?
+    let first = symbols(args, "LastEntry", 2, 1)?
+    require(contains(&first, "LastEntry") and symbol_index.files.size == 2, &first)?
+    require(first == symbols(args, "LastEntry", 2, 1)?, "partial row reused")?
+    require(remove("a/big.cf") == 0, "remove large source")?
+
+@catch(failed)
+def main() -> int:
+    let cwd = command_text(&workspace.cwd)
+    let args = parse_args(&txt_of("cflsp\0"))
+    let tests = parse_args(&txt_of("cflsp\0--test\0"))
+    mkdir("a", 493)
+    mkdir("a/sub", 493)
+    mkdir("b", 493)
+    let left = cwd + "/a"
+    let right = cwd + "/b"
+    let path = right + "/twin.cf"
+    workspace.roots.put(&left, "")
+    workspace.roots.put(&(left + "/sub"), "")
+    workspace.roots.put(&right, "")
+    let source = "when build.test:\r\n    let alternate = 1\r\nelse:\r\n    class Box:\r\n        /* 😀 */ size: int\r\n        def get(self) -> int: return self.size\r\n"
+    save("a/sub/one.cf", &source)
+    save("a/empty.cf", "# nothing here\n")
+    save("b/twin.cf", "class Box:\n    size: int\n")
+    require(symbols(&args, "absent", 0, 3) == "[]", "empty filter result")
+    let warm = symbols(&args, "SiZe", 3, 0)
+    require(contains(&warm, "one.cf") and contains(&warm, "twin.cf") and contains(&warm, "\"line\":4,\"character\":17"), &warm)
+    let all = symbols(&args, "", 3, 0)
+    symbol_index = SymbolIndex.new()
+    require(all == symbols(&args, "", 0, 3), "cold and reused symbols differ")
+    save("b/twin.cf", "class Box:\n    cost: int\n")
+    require(not contains(&symbols(&args, "size", 2, 1), "twin.cf"), "stale same-size edit")
+    require(remove("b/twin.cf") == 0, "delete twin")
+    require(symbols(&args, "cost", 2, 0) == "[]" and not symbol_index.files.contains(&path), "stale deleted row")
+    save("b/twin.cf", "let cost = 2\n")
+    require(contains(&symbols(&args, "cost", 2, 1), "twin.cf"), "missed recreation")
+
+    workspace.documents[0] = Document(uri=path_uri(&path), path=clone path, text="let buffer = 1\n", version=1, imports=StrMap.new())
+    workspace.count = 1
+    save("b/twin.cf", "\0")
+    require(symbols(&args, "cost", 2, 0) == "[]" and not symbol_index.files.contains(&path), "buffer did not shadow disk")
+    require(contains(&symbols(&args, "buffer", 2, 0), "twin.cf"), "missing overlay")
+    workspace.count = 0
+    save("b/twin.cf", "let restored = 1\n")
+    require(contains(&symbols(&args, "restored", 2, 1), "twin.cf"), "close did not restore disk")
+
+    let folder = "{\"uri\":" + json_quote(&path_uri(&right)) + "}"
+    change_workspace_folders(&("{\"event\":{\"removed\":[" + folder + "],\"added\":[]}}"))
+    require(symbols(&args, "restored", 2, 0) == "[]" and symbol_index.files.size == 2, "removed root retained")
+    change_workspace_folders(&("{\"event\":{\"removed\":[],\"added\":[" + folder + "]}}"))
+    require(contains(&symbols(&args, "restored", 2, 1), "twin.cf"), "root not rediscovered")
+    require(contains(&symbols(&tests, "alternate", 0, 3), "one.cf"), "wrong build context")
+    require(symbols(&args, "alternate", 0, 3) == "[]", "inactive suite reused")
+
+    # Fail after earlier rows have been visited. No provisional row survives.
+    save("a/empty.cf", "let temporary = 1\n")
+    save("b/twin.cf", "when build.typo:\n    let broken = 1\n")
+    let rejected = False
+    try:
+        workspace_query(&args, "", LspQuery.WorkspaceSymbol, -1, "temporary")
+    except Error as err:
+        rejected = err.code == -32803
+    require(rejected, "incomplete scan returned partial symbols")
+    save("a/empty.cf", "# nothing here\n")
+    require(remove("b/twin.cf") == 0, "remove broken module")
+    require(symbols(&args, "temporary", 2, 0) == "[]", "failed scan published rows")
+    oversized(&args)
+    return 0

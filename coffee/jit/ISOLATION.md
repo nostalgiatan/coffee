@@ -26,6 +26,8 @@ coffee/jit/tools/bench-embed.sh target/coffee-seed 100
 
 最后用[静态 Coffee 客户端](tools/bench_map.cf)测量批处理。每组 4,096 项，每项执行 [20,000 次整数递推](tools/map_work.cf)。1、2、4、8 线程轮换顺序，各五次。单调时钟覆盖分配结果缓冲区、启动、计算、等待、复制和回收，不含加载及逐项 AOT 校验。实测见[验收记录](../../docs/architecture/validation.md)。
 
+`chain` 使用独立的托管实例，依次装载三个模块。每次按名调用 `outer(i)`，经 `run` 到达 `compute`，核对结果为 `2 * (i + 1) + 3`。启动的装载时间包含三个模块。该测试衡量单线程调用和依赖保护成本，并发语义由[替换测试](tests/test_embed_swap.cf)单独验证。
+
 ## 同进程并发和关闭
 
 Linux 多线程宿主用 `-pthread` 链接 `libcfjit.a` 或 `libcfjit.so`。只对可信模块使用 `cfjit_call_i64v` 和 `cfjit_call_void`。插件在当前线程执行，保留私有写入，也可能终止宿主。禁止取消线程或跨调用跳转。每次重叠调用都要使用独立的可写结果与诊断缓冲区。

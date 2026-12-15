@@ -6,7 +6,8 @@
 
 ## 当前主分支
 
-- [入口函数独立编译](../architecture/modular-bootstrap.md#function-units)需要显式启用 `--function-units`。当前[单改对照](../architecture/performance-paths.md#entry-functions)为 174.9 → 130.5 毫秒。协程可在 `try` 主体挂起，`except` 内仍有限制。Linux 的 Tea 部署归档可用 `--pack` 和 `--unpack` 离线迁移，JIT 托管调用可并发读取纯函数提供方。
+- [入口函数独立编译](../architecture/modular-bootstrap.md#function-units)需要显式启用 `--function-units`。当前[单改对照](../architecture/performance-paths.md#release-edits)为 163.4 → 118.2 毫秒。协程可在 `try` 和 `except` 中挂起，处理器首次等待必须为直接语句。原错误绑定只保留到首次等待。Linux 的 Tea 部署归档可用 `--pack` 和 `--unpack` 离线迁移，JIT 托管调用可在经过检查的无环依赖链上并发执行。
+- [CFL2 资源绑定](../architecture/cflib.zh-CN.md)允许静态应用清理库中声明的整数句柄。尚不支持任意析构函数体和带资源绑定的 JIT 或共享库。工作区符号检索可以复用未打开文件的声明索引。
 
 - [模块化自举](../architecture/modular-bootstrap.md)已进入常规种子构建，`--modules-only` 可单独更新开发编译器。Linux x86-64、AArch64 和 RV64 都可仅凭同目标的库集合与清单重链接编译器。后两者在 QEMU 中验证。Linux ELF 已支持活跃字符串的等长增量回放。Windows 和 macOS 封闭程序支持模块生产、无源码链接和缓存镜像恢复，修改后仍需重新布局。
 - [CFL2](../architecture/cflib.zh-CN.md) 支持带 `bool`、`u8`、`i32`、`u32` 字段的无环嵌套类和私有泛型函数的具名 `&int` 借用。LSP 可复用未变化的磁盘引用结果，重命名仍会重新检查。Tea 可随 Linux 共享应用发布清单并用 `tea deploy --verify DIR` 离线核对。协程可持有包含多维定长数组和 `buf<[T; N]>` 的资源类，借用和切片仍不能任意跨挂起点。

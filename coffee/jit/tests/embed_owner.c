@@ -52,7 +52,11 @@ static int64_t replace(int64_t id, struct image image) {
 
 static void call(const char *name, int64_t status, int64_t want) {
     int64_t arg = 3, out = -1;
-    CHECK(cfjit_call_i64v(ctx, name, &arg, 1, &out, NULL, 0) == status);
+    int64_t rc = cfjit_call_i64v(ctx, name, &arg, 1, &out, NULL, 0);
+    if (rc != status) {
+        fprintf(stderr, "FAIL %s returned %" PRId64 ", expected %" PRId64 "\n", name, rc, status);
+        _Exit(1);
+    }
     CHECK(out == want);
 }
 
@@ -187,13 +191,15 @@ static void concurrent(struct image caller, struct image missing) {
 
     struct worker a, b, live;
     park(&a, "run", 62);
+    call("run", 0, 62);  /* provider calls a parallel host */
     int64_t newer = replace(old, second);
     CHECK(newer > 0 && cfjit_owner_drain(ctx) == -6);
     int64_t middle = replace(newer, first);
     CHECK(middle > 0);
     newer = replace(middle, second);
     CHECK(newer > 0 && cfjit_unload(ctx, middle) == -1);
-    call("compute", -6, -1);
+    call("run", -6, -1);  /* this import slot still belongs to a */
+    call("compute", 0, 130);
     release(&a);
     CHECK(!cfjit_owner_drain(ctx) && cfjit_unload(ctx, old) == -1);
     call("run", 0, 260);
@@ -215,7 +221,7 @@ static void concurrent(struct image caller, struct image missing) {
     CHECK(cfjit_owner_drain(ctx) == -6 && cfjit_unload(ctx, old) == -2);
     CHECK(!cfjit_unsafe_sym(ctx, "compute"));
     call("compute", 0, 130);
-    call("run", -6, -1);
+    call("run", 0, 260);  /* direct compute readers do not own caller slots */
     park(&live, "compute", 130);
     uintptr_t both = executable_bytes();
     release(&b);
@@ -292,7 +298,7 @@ static void pinned_batch(void) {
 }
 #endif
 
-static void exclusive(void) {
+static void exclusive(struct image caller, struct image chain) {
     ctx = cfjit_owner_new();
     CHECK(ctx > 0 && !cfjit_register(ctx, "host_scale", (void *)host_scale));
     int64_t id = cfjit_load(ctx, first.data, first.size, NULL, 0);
@@ -304,6 +310,11 @@ static void exclusive(void) {
     release(&w);
     CHECK(!cfjit_owner_drain(ctx));
     call("compute", 0, 130);
+    CHECK(cfjit_load(ctx, caller.data, caller.size, NULL, 0) > 0);
+    CHECK(cfjit_load(ctx, chain.data, chain.size, NULL, 0) > 0);
+    park(&w, "outer", 540);
+    call("passthrough", -6, -1);  /* ordinary host two modules away */
+    release(&w);
     CHECK(!cfjit_close(ctx));
 }
 
@@ -331,8 +342,73 @@ static void last_importer(struct image caller, struct image missing) {
     puts("ok: draining importer protects its provider until the last shared return");
 }
 
+/* Two readers stop inside the leaf, then traverse the same slots again.
+ * A fresh root must check its middle image even if its own slots are new. */
+static void shared_chain(struct image caller, struct image chain, struct image missing) {
+    ctx = cfjit_owner_new();
+    CHECK(ctx > 0 && !cfjit_register_parallel(ctx, "host_scale", (void *)host_scale));
+    uintptr_t start = executable_bytes();
+    int64_t leaf = cfjit_load(ctx, first.data, first.size, NULL, 0);
+    int64_t middle = cfjit_load(ctx, caller.data, caller.size, NULL, 0);
+    int64_t root = cfjit_load(ctx, chain.data, chain.size, NULL, 0);
+    CHECK(leaf > 0 && middle > 0 && root > 0);
+    uintptr_t live = executable_bytes();
+    int64_t x = 3, out = -1;
+    CHECK(cfjit_map_i64(ctx, "outer", &x, 1, &out, 1, NULL, 0) == -2 && out == -1);
+    struct worker a, b, fresh;
+    park(&a, "outer", 144);
+    park(&b, "outer", 144);
+    call("run", 0, 62);
+    int64_t next = replace(leaf, second);
+    CHECK(next > 0 && replace(next, missing) == -5);
+    call("compute", 0, 130);
+    call("run", -6, -1);
+    call("outer", -6, -1);
+    int64_t current = replace(root, chain);
+    CHECK(current > 0);
+    call("outer", -6, -1);
+    release(&a);
+    CHECK(cfjit_owner_drain(ctx) == -6 && cfjit_unload(ctx, leaf) == -2);
+    call("outer", -6, -1);
+    release(&b);
+    CHECK(!cfjit_owner_drain(ctx) && cfjit_unload(ctx, leaf) == -1);
+    CHECK(cfjit_unload(ctx, root) == -1 && executable_bytes() == live);
+    call("outer", 0, 540);
+
+    /* Retire both importers. Only the new graph may see the updated leaf.
+     * Release in reverse order with a new reader still inside its callback. */
+    park(&a, "outer", 540);
+    park(&b, "run", 260);
+    int64_t newer = replace(next, first);
+    int64_t bridge = replace(middle, caller);
+    CHECK(newer > 0 && bridge > 0);
+    call("outer", -6, -1);
+    int64_t latest = replace(current, chain);
+    CHECK(latest > 0);
+    park(&fresh, "outer", 144);
+    release(&b);
+    CHECK(cfjit_unload(ctx, next) == -2 && cfjit_unload(ctx, middle) == -2);
+    CHECK(cfjit_owner_drain(ctx) == -6);
+    release(&a);
+    CHECK(!cfjit_owner_drain(ctx) && executable_bytes() == live);
+    CHECK(cfjit_unload(ctx, next) == -1 && cfjit_unload(ctx, middle) == -1);
+    CHECK(cfjit_unload(ctx, current) == -1 && cfjit_close(ctx) == -6);
+    release(&fresh);
+    /* The first callback publishes and reenters compute. The second run
+     * from the same outer call must still see the old leaf. */
+    reenter = newer;
+    call("outer", 0, 144);
+    newer = published;
+    CHECK(newer > 0 && !cfjit_owner_drain(ctx));
+    call("outer", 0, 540);
+    CHECK(cfjit_unload(ctx, newer) == -2 && cfjit_unload(ctx, bridge) == -2);
+    CHECK(!cfjit_unload(ctx, latest) && !cfjit_unload(ctx, bridge));
+    CHECK(!cfjit_unload(ctx, newer) && !cfjit_close(ctx) && executable_bytes() == start);
+    puts("ok: shared transitive readers, stale middle, independent generations and unload");
+}
+
 /* outer -> run -> compute -> host. Return through both old frames, then
- * traverse the same slots again before the exclusive pin is released. */
+ * traverse the same slots again before the last reader returns. */
 static void dependencies(struct image caller, struct image missing,
                          struct image chain, struct image bridge) {
     ctx = cfjit_owner_new();
@@ -375,6 +451,7 @@ static void dependencies(struct image caller, struct image missing,
     /* The new graph contains outer -> run -> offset in the root image.
      * Replacing every member must neither recurse nor leak a cycle. */
     park(&w, "outer", 817);
+    call("compute", -6, -1);  /* back edge to the root keeps this exclusive */
     /* Only the draining bridge still needs offset. Its physical slot stays
      * frozen, but validation must follow the new provider on the next edit. */
     CHECK(replace(cycle, caller) > 0);
@@ -402,10 +479,11 @@ int main(int argc, char **argv) {
     CHECK(!cfjit_register(ctx, "host_scale", (void *)host_scale));
     int64_t id = cfjit_load(ctx, first.data, first.size, NULL, 0);
     CHECK(id > 0 && replace(id, second) == -1 && !cfjit_close(ctx));
-    concurrent(caller, missing);
-    exclusive();
-    last_importer(caller, missing);
     struct image chain = read_image(argv[5]), bridge = read_image(argv[6]);
+    shared_chain(caller, chain, missing);
+    concurrent(caller, missing);
+    exclusive(caller, chain);
+    last_importer(caller, missing);
     dependencies(caller, missing, chain, bridge);
     free(chain.data); free(bridge.data);
 #ifdef WRAP_CREATE

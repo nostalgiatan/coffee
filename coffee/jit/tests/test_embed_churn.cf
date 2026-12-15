@@ -38,6 +38,21 @@ def index_bytes(c: &Ctx) -> int:
         words += len(m.exp_name) + len(m.exp_addr) + len(m.exp_arity) + len(m.exp_ret) + len(m.exp_mode)
     return words * sizeof(int)
 
+def exact_export(m: &LoadedModule) -> bool:
+    let word = txt_of("abcomputeXYZ")
+    let matches = 0
+    for i in 0..m.ne:
+        if m.export_named(i, &word, 2, 9):
+            matches += 1
+            if m.export_named(i, &word, 2, 8) or m.export_named(i, &word, 2, 10):
+                return False
+            let address = m.exp_addr[i]
+            if m.export_mode(address, &word, 2, 8) != int(AccessMode.Exclusive):
+                return False
+            if m.export_mode(address, &word, 2, 9) != int(AccessMode.Pure):
+                return False
+    return matches == 1
+
 # Retained code remains callable. Later definitions hidden by the live
 # provider must never become visible, even after its handle is unloaded.
 def history(data: &buf<u8>, count: int) -> int:
@@ -46,6 +61,8 @@ def history(data: &buf<u8>, count: int) -> int:
     let live = cfjit_load(h, buf_ptr(data), len(data), 0 as object, 0)
     if live <= 0 or not checked(h, 4):
         return 1
+    if not exact_export(&ctxs[s][0].mods[ctxs[s][0].index_of(live)][0]):
+        return 10
     let name = "compute"
     let first = int(cfjit_unsafe_sym(h, name as object))
     let one = index_bytes(&ctxs[s][0])

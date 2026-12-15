@@ -97,9 +97,10 @@ void *cfjit_unsafe_sym(cfjit_ctx, const char *name);
  * one context when conservative analysis proves the exports stateless. Direct
  * calls to hosts registered with cfjit_register_parallel are eligible. Calls
  * through ordinary registrations and plugins that write shared state remain
- * exclusive. Managed contexts can also share a stateless importer when
- * all its imports are parallel host callbacks or pure module exports.
- * Those calls keep their original providers until return. If publication
+ * exclusive. Managed contexts also check stateless module imports
+ * transitively, allowing pure exports and reentrant host calls. A back
+ * edge to an image under inspection falls back to exclusive execution.
+ * Shared calls keep their original providers until return. If publication
  * changes a slot in use, new calls needing it get -6 until its last reader
  * returns. Conflicting calls or context updates return -6 (unload returns -2). */
 int64_t cfjit_call_i64v(cfjit_ctx ctx, const char *name, const int64_t *args, int64_t argc,

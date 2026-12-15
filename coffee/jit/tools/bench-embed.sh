@@ -22,7 +22,9 @@ for k in 1 2; do
 done
 printf 'from api import compute of c\n\nc def run(x: int) -> int:\n    return compute(x) * 2\n' > caller.cf
 printf 'c def other(x: int) -> int:\n    return x\n' > other.cf
-for name in v1 v2 caller other; do
+printf 'c def run(x: int) -> int:\n' > middle.cfc
+printf 'from middle import run of c\n\nc def outer(x: int) -> int:\n    return run(x) + 3\n' > outer.cf
+for name in v1 v2 caller other outer; do
     "$bin/coffee2" "$name.cf" -j 1 -I . --emit-lib=runtime -o "$name.cflib"
 done
 cc -pthread -Wall -Wextra -O2 -I lib "$jit/tests/embed_churn.c" lib/libcfjit.a -o churn
@@ -32,6 +34,7 @@ for mode in unload replace rollback close; do
 done
 cc -pthread -Wall -Wextra -O2 -I lib "$jit/tests/embed_churn.c" -Llib -lcfjit -o hot
 LD_LIBRARY_PATH="$PWD/lib" ./hot hot
+LD_LIBRARY_PATH="$PWD/lib" ./hot chain
 "$bin/coffee2" "$jit/tools/map_work.cf" -j 1 -O1 --verify --emit-lib=runtime -o map.cflib
 "$bin/coffee2" "$jit/tools/bench_map.cf" -I "$jit/tools" -I "$root/coffee/lexer/src" -I lib -j 1 -O1 --verify --static --no-cc -o bench_map
 ./bench_map

@@ -12,14 +12,16 @@ enum JitCall:
     Timeout
     Rejected
 
+# Only handles survive across callbacks. Reclamation may compact the table.
 class EntryPin:
     addr: int
     mode: int
     generation: int
-    providers: buf<int>
+    graph: buf<int>  # generation handles, including the linked root
+    importers: int  # prefix holding module slots
 
 def entry_pin() -> EntryPin:
-    return EntryPin(addr=0, mode=0, generation=0, providers=new_buf(int, 0))
+    return EntryPin(addr=0, mode=0, generation=0, graph=new_buf(int, 0), importers=0)
 
 # For a one-shot load, only accept a new export of that exact module.
 def find_entry(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int, pin: &mut EntryPin) -> bool:
@@ -34,8 +36,7 @@ def find_entry(c: &Ctx, module_id: int, name: &Txt, argc: int, ret: int, pin: &m
             continue
         for k in 0..m.ne:
             if m.exp_addr[k] == addr and m.exp_arity[k] == argc and m.exp_ret[k] == ret:
-                let w = name_txt(&m.arena, m.exp_name[k])
-                if w.same(name):
+                if m.export_named(k, name, 0, name.n):
                     pin.generation = m.handle
                     pin.addr = addr
                     pin.mode = m.exp_mode[k]
@@ -82,7 +83,7 @@ def pin_entry(h: int, name: object, args: object, argc: int, ret: int, out: obje
         return isolated_failure(JitCall.Entry, err, errn, "map requires a pure integer entry without callbacks")
     if pin.mode == int(AccessMode.Linked):
         let root = ctxs[slot][0].index_of(pin.generation)
-        if not ctxs[slot][0].pin_providers(root, pin):
+        if not ctxs[slot][0].pin_graph(root, pin):
             pin.mode = int(AccessMode.Exclusive)
     if pin.mode != int(AccessMode.Exclusive):
         ctxs[slot][0].readers += 1
@@ -90,7 +91,7 @@ def pin_entry(h: int, name: object, args: object, argc: int, ret: int, out: obje
         return isolated_failure(JitCall.System, err, errn, "context is busy")
     else:
         ctxs[slot][0].exclusive = True
-    if ctxs[slot][0].managed:
+    if ctxs[slot][0].managed and pin.mode != int(AccessMode.Linked):
         let id = ctxs[slot][0].index_of(pin.generation)
         ctxs[slot][0].mods[id][0].pins += 1
     return slot
@@ -118,20 +119,10 @@ def unpin_entry(slot: int, pin: &EntryPin) -> void:
         if len(ctxs[slot][0].frozen) > 0:
             # The exclusive snapshot includes this entry pin.
             ctxs[slot][0].release_imports()
-            return
-        # The table can grow or compact across a callback. A slot index or
-        # a reference into the table would not identify this generation.
-        if pin.mode == int(AccessMode.Linked):
-            let id = ctxs[slot][0].index_of(pin.generation)
-            ctxs[slot][0].mods[id][0].linked_readers -= 1
-            let m = &ctxs[slot][0].mods[id][0]
-            # A pure entry can still pin a retired importer. Restore its
-            # slots too before releasing the original providers.
-            if m.linked_readers == 0:
-                m.refresh_slots()
-        ctxs[slot][0].drop_pin(pin.generation)
-        for i in 0..len(pin.providers):
-            ctxs[slot][0].drop_pin(pin.providers[i])
+        elif pin.mode == int(AccessMode.Linked):
+            ctxs[slot][0].release_graph(pin)
+        else:
+            ctxs[slot][0].drop_pin(pin.generation)
 
 c def cfjit_call_i64v(h: int, name: object, args: object, argc: int, out: object, err: object, errn: int) -> int:
     return invoke_trusted(h, name, args, argc, int(Rp.I64), out, err, errn)

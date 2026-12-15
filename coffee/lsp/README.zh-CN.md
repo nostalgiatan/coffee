@@ -61,6 +61,10 @@
 
 每次请求先检查打开的 `.cf` 缓冲区，再按下文的限制扫描所有当前根。即使磁盘文件不可读，也以打开的缓冲区为准。没有根时只查缓冲区。查询不跟随导入，也不加载 `-I` 指定的库。扫描不完整、条件分支选择失败或结果超限时，整次请求返回 `-32803`。
 
+[符号索引](src/symbol_index.cf)按未打开文件保存全部声明的种类和字节位置，包含上次查询未匹配的声明。每次仍遍历当前根并读取源码。路径、内容摘要和构建配置一致时，服务器跳过词法分析和条件选择，按新查询词过滤并从当前文本计算 UTF-16 范围。增删根目录后，仍在范围内的文件可以继续复用。
+
+所有文件共用独立的 256 KiB 序列化预算。放不下的文件仍会完整搜索，跳过缓存。查询成功并通过取消检查后，新索引取代旧索引，移除已删除、新打开或不再位于工作区的文件。打开的缓冲区始终直接扫描，关闭后下次查询读取当前磁盘版本。
+
 ## 引用与重命名
 
 从已打开文档发起请求。Linux、macOS 和 Windows 的[引用查找](src/references.cf)、重命名预检查和重命名还会搜索同一工作区内未打开的 `.cf`。编辑器的未保存内容优先，关闭后下次请求读取磁盘。客户端负责应用编辑，服务器不写源码。
@@ -132,7 +136,7 @@ export PATH="$W:$PATH" TMPDIR="$PWD/target" TMP="$PWD/target" TEMP="$PWD/target"
 (cd coffee/lsp && tea test --compiler "$W/coffee2" -j 1 \
   tests/test_changes.cf tests/test_cancel.cf tests/test_cancel_worker.cf \
   tests/test_references.cf tests/test_workspace_index.cf tests/test_workspace_session.cf \
-  tests/test_workspace_folders.cf)
+  tests/test_workspace_folders.cf tests/test_symbol_index.cf)
 ```
 
-这七项测试覆盖[批量编辑](tests/test_changes.cf)、[取消与版本处理](tests/test_cancel.cf)、[Linux 子进程回收](tests/test_cancel_worker.cf)、[引用与重命名](tests/test_references.cf)、[工作区索引](tests/test_workspace_index.cf)、[单根会话](tests/test_workspace_session.cf)和[多根会话](tests/test_workspace_folders.cf)。多根会话会核对同名类的字段和方法、接口方法签名、条件分支及 UTF-16 范围。取消测试还会复用已取消的请求 ID 再次查询成员。另有[会话测试](tests/test_session.cf)对照直接启动与通过 Tea 启动的响应，以及[诊断](tests/test_diagnostics.cf)、[帧与坐标](tests/test_wire.cf)和[定义与遮蔽](tests/test_definition.cf)测试。
+这八项测试覆盖[批量编辑](tests/test_changes.cf)、[取消与版本处理](tests/test_cancel.cf)、[Linux 子进程回收](tests/test_cancel_worker.cf)、[引用与重命名](tests/test_references.cf)、[工作区索引](tests/test_workspace_index.cf)、[单根会话](tests/test_workspace_session.cf)、[多根会话](tests/test_workspace_folders.cf)和[符号索引](tests/test_symbol_index.cf)。符号索引测试对照冷、热查询结果，检查跨目录复用、等长改写、删除重建、缓冲区遮蔽、构建配置变化、扫描失败与超限回退。多根会话会核对同名类的字段和方法、接口方法签名、条件分支及 UTF-16 范围。取消测试还会复用已取消的请求 ID 再次查询成员。另有[会话测试](tests/test_session.cf)对照直接启动与通过 Tea 启动的响应，以及[诊断](tests/test_diagnostics.cf)、[帧与坐标](tests/test_wire.cf)和[定义与遮蔽](tests/test_definition.cf)测试。

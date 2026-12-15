@@ -8,6 +8,71 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Portable release bindings and optimizer integration · 2026-12-15
+
+Twenty isolated desktop work sessions and six agents used `1e07f45`.
+Integration checked the combined tree separately. The [edit measurements](performance-paths.md#release-edits)
+compare compilers on a fixed input. The table identifies the integrated builds.
+
+| Comparison | SHA-256 |
+| --- | --- |
+| Two whole generations, x86-64 seed and whole compiler from the split development build | `46065fcc4250202f7cf0e693a8dfec732f3952257b6f3580ee7938325759f73e` |
+| Two modular generations and source-free link, 149 libraries | `68f9dc1e328dfb7b26e664a80bb55e35277200394c790758f7b8d3190ea48e73` |
+| Five split entry functions and relocated link, 154 libraries | `194d7f917a98db554d05ea7d371a83d82280c97af3c81f4518499bc1efb48367` |
+| AArch64 seed | `d6f511d71ab42bd833a131c5f7ad6bf52da31411740d6626581ce19ea29fd923` |
+
+* The [graph check](../../coffee/driver/tools/module_graph_distribution.md#comparing-split-builds)
+  compared 2,657 regular and 2,686 split symbol rows with the source-free
+  distributions. Both development caches hit on the second run. Clean
+  rebuilds of the compiler at strengths 5 and 7 reproduced themselves.
+* Across 11 packages, 412 distinct test files passed. IR 127, driver 84,
+  standard library 60, linker 30, Tea 28, parser 19, JIT 17, LSP 16,
+  ownership 13, types 11 and sema 7. The driver initially passed 83.
+  Its old alias test required a discarded token stream. The revised check
+  compares all five token columns to a fresh scan and passed separately.
+  After JIT name lookup changed, six embedding tests passed again. The
+  new prefix test initially expected a callback mode for an arithmetic
+  leaf. It passed separately with the correct pure mode. Binding checks
+  ran 15 Python and 13 Rust tests. Empty test targets are excluded.
+* Differential seed `20261223` covered 64 cases, 128 executions and eight
+  diagnostics. Six target/mode combinations passed 191 cases each.
+  QEMU ran source-free links, revisions, restores and automatic JIT target
+  selection on AArch64 and RV64. It also ran the new async handler and
+  file size tests. [Joint gates](../../coffee/driver/tools/check-optimizer.sh)
+  passed on both guests and x86-64 at `-O0` and `-O1`. Valgrind reported
+  zero errors on both release clients and the handler case. Its heap counts
+  do not track Coffee's private allocator.
+* [Static release tests](../../coffee/ir/tests/portable-drop-plan.md)
+  check parent-before-child order, take, forward, caught errors, signature
+  mismatches, invalid wire data and a changed selector with a warm cache.
+  A PE link initially failed on the host symbol. Marking validated client
+  hooks before export selection fixed it. Wine x86-64 returned 42 for
+  nested cleanup, 8 for a callee-only binding and 0 for file size. Final
+  PE outputs matched those three images byte for byte. Both Mac targets,
+  Windows ARM64 and FreeBSD were cross-built. Their native CI jobs have
+  not run for these changes.
+
+### Scoped measurements
+
+* The [embedded benchmark](../../coffee/jit/tools/bench-embed.sh) compared
+  two versions of the same new managed graph traversal on Linux x86-64.
+  Pin one client to CPU 7 and alternate old, new, new, old. Each process
+  checks one million results. Over 20 batches of 100,000 calls per version,
+  comparing names in place reduced the median batch average from 0.994
+  to 0.465 µs per three-module call and from 0.312 to 0.221 µs for a
+  direct entry. These single-thread measurements exclude load and startup.
+  [Owner tests](../../coffee/jit/tests/embed_owner.c) separately checked
+  concurrent readers, transitive replacement and deferred reclamation.
+* In a separate LSP comparison on 117 unopened files, all 99 paired
+  responses matched byte for byte. Median workspace-symbol latency was
+  30.69 → 11.26 ms after changing filters and 30.45 → 11.01 ms after
+  one same-size edit. First queries rose from 31.07 to 33.12 ms across
+  three pairs. File discovery and content validation still run.
+* An isolated Tea test padded a two-provider deployment's client ELF to
+  4 MiB. Across five ordered pairs, offline verification took 176.22 →
+  116.85 ms and median peak RSS fell from 38,528 to 6,016 KiB. The verifier
+  now reads the original bytes. The 32 MiB total and digest checks remain.
+
 ## Entry functions, mixed fields and lifetimes · 2026-12-15
 
 Linux x86-64 fixed points and source-free comparisons passed. The

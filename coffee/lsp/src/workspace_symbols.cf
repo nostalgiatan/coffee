@@ -10,6 +10,7 @@ from col import Col, new_col
 from selection import suite_shifts
 from references import reference_range
 from workspace_index import WorkspaceIndex
+from symbol_index import SymbolBatch, SymbolRow
 from std.maps import StrMap
 from std.strings import StringBuilder, contains, ends_with, str_slice
 from wire import WireCursor, json_quote, wire_matches, wire_body_limit
@@ -69,9 +70,12 @@ class SymbolSearch:
                 return True
         return False
 
-    def emit(mut self, name: &str, kind: int, owner: &str, uri: &str, span: &str) -> bool:
+    def emit(mut self, name: &str, kind: int, owner: &str, uri: &str, cursor: &mut WireCursor, text: &str, start: int, end: int) -> bool:
+        if not self.matches(name):
+            return True
+        let span = reference_range(cursor, text, start, end)
         let container = ""
-        if len(owner) > 0:
+        if kind == 6 or kind == 8:
             container = ",\"containerName\":" + json_quote(owner)
         let item = "{\"name\":" + json_quote(name) + ",\"kind\":" + f"{kind}" + container + ",\"location\":{\"uri\":" + uri + ",\"range\":" + span + "}}"
         if self.out.size + len(item) + 256 >= wire_body_limit:
@@ -81,7 +85,25 @@ class SymbolSearch:
         self.out.append(&item)
         return True
 
-    def visit(mut self, fl: &mut Flat, path: &str, uri: &str, text: &str) -> str:
+    # Replay in source order against the freshly verified bytes. Each
+    # member follows its owner even if the owner does not match the filter.
+    def replay(mut self, row: &str, uri: &str, text: &str) -> str:
+        let data = SymbolRow(pos=32)
+        let cursor = WireCursor(offset=0, line=0, character=0)
+        let quoted = json_quote(uri)
+        let owner = ""
+        while data.pos < len(row):
+            let kind = data.number(row)
+            let start = data.number(row)
+            let end = data.number(row)
+            let name = str_slice(text, start, end)
+            if not self.emit(&name, kind, &owner, &quoted, &mut cursor, text, start, end):
+                return "overflow"
+            if kind == 5 or kind == 11:
+                owner = take name
+        return ""
+
+    def visit(mut self, fl: &mut Flat, path: &str, uri: &str, text: &str, budget: int) -> str:
         let shifts = new_col()
         fl.out = txt_of(text)
         if may_have_when(&fl.out):
@@ -147,11 +169,11 @@ class SymbolSearch:
                 shift = shifts.b[line]
             let start = tk.start[q] + shift
             let end = tk.end[q] + shift
+            if import_probes.size < budget:
+                import_probes.append(&f" {kind} {start} {end}")
             let name = str_slice(text, start, end)
-            if self.matches(&name):
-                let span = reference_range(&mut cursor, text, start, end)
-                if not self.emit(&name, kind, &owner, &quoted, &span):
-                    return "overflow"
+            if not self.emit(&name, kind, &owner, &quoted, &mut cursor, text, start, end):
+                return "overflow"
 
             # Remember even a filtered-out class or interface. Type aliases
             # share the class symbol kind but cannot introduce members.
@@ -173,7 +195,7 @@ def workspace_symbols(args: &Args, query: &str) -> str:
         let doc = &workspace.documents[i]
         if not ends_with(&doc.path, ".cf") or not opened.put(&doc.path, ""):
             continue
-        let error = search.visit(&mut fl, &doc.path, &doc.uri, &doc.text)
+        let error = search.visit(&mut fl, &doc.path, &doc.uri, &doc.text, 0)
         if len(error) > 0:
             return error
     let disk = WorkspaceIndex.new()
@@ -181,9 +203,21 @@ def workspace_symbols(args: &Args, query: &str) -> str:
         disk.populate(&workspace.roots, "", &opened)
     except Error as err:
         return "incomplete"
+    let batch = SymbolBatch.new(args, disk.paths.len)
     for i in 0..disk.paths.len:
         let path = &disk.paths.items[i]
-        let error = search.visit(&mut fl, path, &lsp_uri(path), &disk.sources.get(path))
+        let text = disk.sources.get(path)
+        let uri = lsp_uri(path)
+        let row = batch.begin(path, &text)
+        let error = ""
+        if len(row) > 0:
+            error = search.replay(&row, &uri, &text)
+        else:
+            let limit = 0
+            if batch.recording:
+                limit = batch.budget
+            error = search.visit(&mut fl, path, &uri, &text, limit)
+            batch.finish()
         if len(error) > 0:
             return error
     return "[" + search.out.build() + "]"

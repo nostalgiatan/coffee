@@ -4,6 +4,22 @@
 
 <a id="current-toolchain"></a>
 
+## Portable cleanup and edit latency · 2026-12-15
+
+The current Linux x86-64 compiler (`46065fcc4250`) is 1,930,312 bytes,
+11,264 more than the previous compiler. The native-only build is 1,610,464
+bytes. The six static tools `coffee2`, `tea`, `cfld`, `cfjit`, `cflsp` and
+`cfprof` total 3,764,680 bytes. The separate modular compiler is 1,974,344
+bytes. Its 149 libraries take 10,875,854 bytes plus a 7,931-byte manifest.
+
+[Seven paired runs](../architecture/performance-paths.md#release-edits)
+on frozen `1e07f45` input put a one-line driver edit at 163.4 ms, or
+118.2 ms with entry splitting. The same edits with `--modules` took
+203.3 and 144.5 ms. The whole-build median of 1,647.5 ms is within the
+previous range. The 256-export fixture stayed at 56,787 bytes. Five
+`bench_cflib 50 10` invocations on CPU 7 gave 25 batches per phase,
+with median decode and code generation of 1,162.59 and 2,217.74 µs per pass.
+
 ## File and function units · 2026-12-15
 
 The Linux x86-64 compiler (`75e11b0782e8`) occupies 1,919,048 bytes,

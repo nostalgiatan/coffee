@@ -1,0 +1,108 @@
+# One complete declaration list per unopened file, independent of the
+# current filter. The path and build context select the same when suites.
+from args import Args
+from std.maps import StrMap
+from std.strings import find, split, split_lines, starts_with, str_slice
+from cancel import check_cancelled
+
+class SymbolIndex:
+    context: str
+    files: StrMap
+    hits: int
+    scans: int
+
+    def new() -> SymbolIndex:
+        return SymbolIndex(context="", files=StrMap.new(), hits=0, scans=0)
+
+let symbol_index = SymbolIndex.new()
+
+# The worker sends a path alone for a verified hit. A new row is
+# path TAB digest [kind start end]... . Paths cannot contain tabs or LF.
+# Replacing the map drops deleted, opened and out-of-scope files even
+# when every remaining file was a hit.
+def publish_symbols(report: &str) -> void raises Error:
+    if not starts_with(report, "symbols ") or len(report) > slot_limit:
+        return
+    let lines = split_lines(report)
+    let header = split(&lines.items[0], " ")
+    if header.len != 3 or len(header.items[1]) != 32:
+        return
+    let next = SymbolIndex.new()
+    next.context = header.get(1)
+    next.scans = decimal_at(&header.items[2], 0)
+    let bytes = len(report)
+    for i in 1..lines.len:
+        let row = &lines.items[i]
+        let tab = find(row, "\t")
+        if tab < 0:
+            if symbol_index.context != next.context or not symbol_index.files.contains(row):
+                return
+            let previous = symbol_index.files.get(row)
+            bytes += len(previous) + 1
+            if bytes > slot_limit:
+                return
+            next.files.put(row, &previous)
+            next.hits += 1
+            next.scans -= 1
+        else:
+            if len(*row) < tab + 33:
+                return
+            next.files.put(&str_slice(row, 0, tab), &str_slice(row, tab + 1, len(*row)))
+    check_cancelled()?
+    symbol_index = take next
+
+# Reserve space for the full row of each hit even though only its path
+# travels back to the parent. A miss writes directly into the report.
+class SymbolBatch:
+    context: str
+    budget: int
+    mark: int
+    recording: bool
+
+    def new(args: &Args, count: int) -> SymbolBatch:
+        let context = analysis_context(args, "")
+        let budget = 0
+        if len(context) > 0:
+            budget = slot_limit
+            import_probes.append(&f"symbols {context} {count}\n")
+        return SymbolBatch(context=context, budget=budget, mark=0, recording=False)
+
+    def begin(mut self, path: &str, text: &str) -> str:
+        self.mark = import_probes.size
+        # Path, tab, 32 hex digits and newline, even for an empty file.
+        self.recording = self.mark + len(path) + 34 <= self.budget
+        if not self.recording:
+            return ""
+        let stamp = source_digest(text)
+        import_probes.append(path)
+        if self.context == symbol_index.context:
+            let row = symbol_index.files.get(path)
+            if starts_with(&row, &stamp) and import_probes.size + len(row) + 2 <= self.budget:
+                self.budget -= len(row) + 1
+                import_probes.append_byte(10)
+                self.recording = False
+                return row
+        import_probes.append_byte(9)
+        import_probes.append(&stamp)
+        return ""
+
+    def finish(self) -> void:
+        if self.recording:
+            # Never publish a prefix of an oversized file's declarations.
+            if import_probes.size >= self.budget:
+                import_probes.size = self.mark
+            else:
+                import_probes.append_byte(10)
+
+# Decode the space-prefixed decimal triples without allocating a string
+# per integer. All offsets refer to the original bytes, before selection.
+class SymbolRow:
+    pos: int
+
+    def number(mut self, row: &str) -> int:
+        self.pos += 1
+        let value = 0
+        while self.pos < len(row) and row[self.pos] != 32:
+            value = value * 10 + int(row[self.pos]) - '0'
+            self.pos += 1
+        return value

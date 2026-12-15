@@ -123,6 +123,21 @@ roots, only open buffers participate. Search never follows imports or
 loads libraries from `-I`. An incomplete scan, failed conditional selection
 or oversized result returns `-32803` without partial results.
 
+The [symbol index](src/symbol_index.cf) stores declaration kinds and byte
+offsets for unopened files, including declarations that did not match the
+last query. Each request still walks the current folders and reads the
+sources. A matching path, content fingerprint and build configuration let
+the server skip lexing and conditional selection. It applies the new filter
+and computes UTF-16 ranges from the current text. Folder changes allow
+reuse in folders that remain in scope.
+
+All files share a 256 KiB serialized budget, separate from the reference
+index. A file that does not fit is searched in full and left uncached.
+After a successful search and cancellation check, the new index replaces
+the previous one, dropping deleted, newly opened and out-of-scope files.
+Open buffers are always scanned directly. Closing a buffer restores the
+current disk version on the next request.
+
 ## References and rename
 
 Start a request in an open document. On Linux, macOS and Windows,
@@ -322,10 +337,10 @@ export PATH="$W:$PATH" TMPDIR="$PWD/target" TMP="$PWD/target" TEMP="$PWD/target"
 (cd coffee/lsp && tea test --compiler "$W/coffee2" -j 1 \
   tests/test_changes.cf tests/test_cancel.cf tests/test_cancel_worker.cf \
   tests/test_references.cf tests/test_workspace_index.cf tests/test_workspace_session.cf \
-  tests/test_workspace_folders.cf tests/test_analysis_cache.cf)
+  tests/test_workspace_folders.cf tests/test_analysis_cache.cf tests/test_symbol_index.cf)
 ```
 
-These eight tests cover [edit batches](tests/test_changes.cf),
+These nine tests cover [edit batches](tests/test_changes.cf),
 [cancellation and version handling](tests/test_cancel.cf),
 [Linux worker cleanup](tests/test_cancel_worker.cf),
 [references and rename](tests/test_references.cf) and
@@ -338,6 +353,12 @@ three unopened candidate importers, searches for A, B, then A report
 each target reports 2/1. Opening, closing and reopening that importer
 with different text at the same version gives 2/0, 2/1 and 2/0 for A.
 These counts exclude open documents and the defining file.
+
+The [symbol index test](tests/test_symbol_index.cf) compares cold and reused
+results across overlapping roots. A different filter reuses all three
+unopened files. A same-length edit rescans one. It also checks deletion,
+recreation, buffer shadowing, build selection, failed scans and an oversized
+declaration list.
 
 The [workspace session](tests/test_workspace_session.cf) alternates between
 two declarations in one module over stdio, reopens a nested Unicode importer

@@ -123,15 +123,15 @@ compiler from a manifest and CFL2 libraries alone. The next generation must
 match byte for byte and reproduce the ordinary whole-program compiler.
 
 The [CFL2 benchmark](docs/explanation/performance.md#current-toolchain) packs 256
-exports into **56,787 bytes**. Median decoding took **1.179 ms** on the
+exports into **56,787 bytes**. Median decoding took **1.163 ms** on the
 test machine. A static link can decode just the functions it needs.
 
-The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,919,048 bytes**.
-The native-only build is **1,600,832 bytes**. Both reproduced themselves byte
+The [full Linux x86-64 compiler](docs/reference/profiles.md) is **1,930,312 bytes**.
+The native-only build is **1,610,464 bytes**. Both reproduced themselves byte
 for byte. The seed now builds the first compiler from **149 libraries**
 and one manifest. Use `coffee/driver/tools/build-from-seed.sh DIR --modules-only` for local compiler edits. The [same source-free link](docs/architecture/modular-bootstrap.md)
-also ran on AArch64 and RV64 under QEMU. In [seven rounds on the same input](docs/architecture/performance-paths.md#entry-functions),
-a one-line driver edit took **174.9 ms** with file units and **130.5 ms**
+also ran on AArch64 and RV64 under QEMU. In [seven rounds on the same input](docs/architecture/performance-paths.md#release-edits),
+a one-line driver edit took **163.4 ms** with file units and **118.2 ms**
 with [`--function-units`](docs/architecture/modular-bootstrap.md#function-units).
 The flag limits rebuilding at the cost of inlining across that boundary.
 The [optimizer study](docs/architecture/optimizer.md) explains when a

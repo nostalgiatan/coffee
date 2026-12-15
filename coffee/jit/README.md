@@ -316,7 +316,7 @@ Both handles are opaque positive integers. Keep the exact values returned by the
 
 With `libcfjit.a` or `libcfjit.so`, different contexts can load and execute concurrently. Use a thread-safe host allocator. A registry mutex protects initialization, handle allocation, mapping changes and publication. Compilation and plugin execution happen outside it. The library configures native code generation once. x86-64 compilations have independent working state. Other targets serialize code generation. [Coffee source hosts](src/embed_config.cf) still save and restore their compiler options on each load.
 
-Two checked calls can overlap in one context when [the loader](src/parallel.cf) can establish that neither touches module state. It checks reachable integer operations and direct calls through the local call graph. Register a callback with `cfjit_register_parallel` only if the host guarantees thread safety and reentrancy for its entire lifetime. The guarantee is transitive through local functions. Module addresses cannot serve as parallel callbacks. Ordinary callbacks, memory accesses, unresolved dependencies and recursive call chains keep exclusive access. Cross-module calls also require exclusive access unless a [managed context](#managed-contexts-on-linux) can verify the imported functions as pure.
+Two checked calls can overlap in one context when [the loader](src/parallel.cf) can establish that neither touches module state. It checks reachable integer operations and direct calls through the local call graph. Register a callback with `cfjit_register_parallel` only if the host guarantees thread safety and reentrancy for its entire lifetime. The guarantee is transitive through local functions. Module addresses cannot serve as parallel callbacks. Ordinary callbacks, memory accesses, unresolved dependencies and recursive call chains keep exclusive access. Cross-module calls also require exclusive access unless a [managed context](#managed-contexts-on-linux) can verify the imported functions and their dependencies for concurrent calls.
 
 Loading, `cfjit_replace`, `cfjit_swap` and exclusive execution require an idle context. While any call is active, a conflicting call, registration, load, either of these replacements or close returns -6. Unload returns -2 and free has no effect. Once the **last** caller returns, the host can retry. See the [shared-context test](tests/embed_shared.c) and [multiple-context test](tests/embed_threads.c).
 
@@ -332,7 +332,11 @@ Private writes persist. A trusted plugin can exit or crash the host. It and its 
 
 Direct calls through `cfjit_unsafe_sym` run on the caller's thread and stack. The library cannot track them. A plugin that exits or faults there can terminate the host. Check the ABI and stop all direct use of affected addresses before swap, unload or context close.
 
-[bench-embed.sh](tools/bench-embed.sh) runs a Linux C host through repeated unload, replacement, rollback and close. See the [sampling protocol](ISOLATION.md) and [results](../../docs/architecture/validation.md).
+[bench-embed.sh](tools/bench-embed.sh) runs a Linux C host through repeated unload, replacement, rollback and close. It also times
+one million checked calls separately for a direct entry and a three-module
+managed chain. Entry lookup and each cross-module check compare full names
+inside the locked registry without copying the spellings. Only handles
+survive a call. See the [sampling protocol](ISOLATION.md) and [results](../../docs/architecture/validation.md).
 
 Run `tea test -j 1 tests/test_embed_churn.cf` from `coffee/jit` to measure
 [per-module index buffers](tests/test_embed_churn.cf) separately from RSS.
@@ -397,19 +401,24 @@ if (next > 0) {
   A batch retains one pin until all its workers have joined. The last
   return unmaps a draining generation even when newer calls are active.
   An unpinned version is reclaimed at publication.
-- A stateless entry can share execution across module boundaries when
-  every import of its image is either a parallel host callback or a direct
-  reference to a pure integer export. The owner checks the live bindings
-  on each call. Even unused imports count. An imported function that calls
-  a host or another module falls outside this rule. These entries still
-  require the checked call API and cannot run as map workers.
-- Each such call pins its importer and each distinct provider together.
-  If a provider changes, existing readers keep the old slots. A new call
-  that needs those slots returns -6 until the last reader releases them.
-  The owner then installs the latest bindings before releasing the old
-  providers. A newly published importer has its own slots and can run
-  immediately if it qualifies. A provider that acquires mutable state
-  makes calls through it exclusive again.
+- Checked calls can share a chain such as A → B → C → host. For each
+  entry that calls another module, the owner checks every import of that
+  image, including unused imports. Each must resolve to a parallel host
+  callback or a stateless integer or void export. Pure exports and exports
+  that only call parallel hosts end that path. An export that calls another
+  module requires the same check on its own image. Multiple exports of the
+  same provider are checked separately. A back edge to an image being
+  checked, a stateful dependency or an ordinary callback keeps execution
+  exclusive. Map workers still require a pure entry without imports on its
+  call path.
+- Under the registry lock each shared call checks the current bindings
+  and pins each distinct generation once. It holds the module import slots
+  of each linked image. If C changes, existing calls keep B's original
+  slots. Calls through B return -6 until its last slot reader returns,
+  even through a newly published A. A direct checked call to the new C
+  can run immediately if it qualifies. Replacing both A and B also gives
+  new readers independent slots. On return the owner refreshes all slots
+  whose last reader has left before releasing any generation pins.
 - An exclusive checked call can use arbitrary import chains.
   On the first overlapping replacement the owner
   pins every module reachable through the entry image's imports, including
@@ -450,10 +459,12 @@ Run `tea test -j 1 tests/test_embed_swap.cf` from `coffee/jit` for the
 [Linux pthread test](tests/embed_owner.c). It checks the archive and shared
 library with parked calls, competing writers, rollback, callback reentry,
 module table compaction and executable mapping sizes from `/proc/self/maps`.
-A three-module call traverses its imports twice across repeated replacements,
-then exercises a cycle between two images. While the old bridge is the
-only importer of `offset`, a replacement that omits it fails with -5 both
-before and after a compatible update. A separate test retires an importer
+Two readers pause inside a three-module chain at separate pthread barriers.
+They traverse the same slots again after publication. The test checks a
+stale middle image, independent old and new graphs, replacement from a
+callback, ordinary callback exclusion and a cycle between two images.
+While the old bridge is the only importer of `offset`, a replacement that
+omits it fails with -5 both before and after a compatible update. A separate test retires an importer
 with two shared calls in progress. Its provider must still export `compute`
 after the first return and can be unloaded after the last return.
 Four readers also race 32 replacements and check the new result after

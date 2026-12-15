@@ -3,6 +3,7 @@
 # Use the same native ELF linker as coffee2 --no-cc, with explicit inputs
 # and a deployment-relative RUNPATH instead of a directory search.
 from exe import *
+from pack_host import pack_read
 from cflib_index import cfl_index, CflIndex
 from std.process import Command
 from std.sha256 import sha256
@@ -41,7 +42,7 @@ def shared_includes(fs: &StdFs, cmd: &mut Command, paths: &Txt, inputs: &Portabl
             raise Error(1, f"cannot stage {file}")
         cmd.arg(copy)
 
-def compile_provider(compiler: &Txt, source: &str, shared: bool, output: &str) -> Txt raises Error:
+def compile_provider(fs: &StdFs, compiler: &Txt, source: &str, shared: bool, output: &str) -> str raises Error:
     let cmd = Command.new(txt_str(compiler))
     cmd.arg(clone *source)
     cmd.arg(f"--target={tea_host_cpu()}-linux")
@@ -56,40 +57,60 @@ def compile_provider(compiler: &Txt, source: &str, shared: bool, output: &str) -
     cmd.arg(clone *output)
     if cmd.run()? != 0 or not jit_nonempty(&txt_of(output))?:
         raise Error(1, f"cannot compile portable library {source}")
-    return read_file(&txt_of(output))
+    # Read the exact staged bytes once. The deployment size budget does
+    # not apply to local builds.
+    return pack_read(fs, -100, output, 0x7fffffffffffffff)?
+
+# Only the linker needs one int per byte. Keep ELF validation and hashing
+# on the original bytes, including during offline deployment.
+def link_image(data: &str) -> Txt:
+    let image = Txt(b=new_buf(int, len(data)), n=0)
+    image.put(data)
+    return image
+
+# Little-endian ELF64 fields. Callers bound the enclosing record with
+# ld_span before reading. Widen each unsigned byte before shifting.
+def elf16(image: &str, at: int) -> int:
+    return int(image[at]) | (int(image[at + 1]) << 8)
+
+def elf32(image: &str, at: int) -> int:
+    return elf16(image, at) | (elf16(image, at + 2) << 16)
+
+def elf64(image: &str, at: int) -> int:
+    return elf32(image, at) | (elf32(image, at + 4) << 32)
 
 # add_shared expects valid ELF section extents. Reject truncated outputs,
 # provider dependencies and SONAME overrides before reading its tables.
-def provider_tables(image: &Txt) -> bool:
-    if image.n < 64 or rd32(image, 0) != 0x464c457f or rd32(image, 4) != 0x010102 or rd16(image, 16) != 3 or rd16(image, 18) != machine_of(ld_arch) or rd16(image, 58) != 64:
+def provider_tables(image: &str) -> bool:
+    if len(image) < 64 or elf32(image, 0) != 0x464c457f or elf32(image, 4) != 0x010102 or elf16(image, 16) != 3 or elf16(image, 18) != machine_of(ld_arch) or elf16(image, 58) != 64:
         return False
-    let table = rd64(image, 40)
-    let count = rd16(image, 60)
-    if not ld_span(table, 64 * count, image.n):
+    let table = elf64(image, 40)
+    let count = elf16(image, 60)
+    if not ld_span(table, 64 * count, len(image)):
         return False
     let dyn = False
     let sym = False
     for i in 0..count:
         let h = table + i * 64
-        let kind = rd32(image, h + 4)
+        let kind = elf32(image, h + 4)
         if kind != 6 and kind != 11:
             continue
-        let at = rd64(image, h + 24)
-        let size = rd64(image, h + 32)
-        let link = rd32(image, h + 40)
-        if not ld_span(at, size, image.n) or link >= count:
+        let at = elf64(image, h + 24)
+        let size = elf64(image, h + 32)
+        let link = elf32(image, h + 40)
+        if not ld_span(at, size, len(image)) or link >= count:
             return False
         let strtab = table + link * 64
-        let off = rd64(image, strtab + 24)
-        let n = rd64(image, strtab + 32)
-        if rd32(image, strtab + 4) != 3 or not ld_span(off, n, image.n) or n < 1 or image.b[off + n - 1] != 0:
+        let off = elf64(image, strtab + 24)
+        let n = elf64(image, strtab + 32)
+        if elf32(image, strtab + 4) != 3 or not ld_span(off, n, len(image)) or n < 1 or image[off + n - 1] != 0:
             return False
         if kind == 6:
             if dyn or size < 16 or size % 16 != 0:
                 return False
             dyn = True
             for k in 0..size // 16:
-                let tag = rd64(image, at + k * 16)
+                let tag = elf64(image, at + k * 16)
                 if tag == 1 or tag == 14:
                     return False
         else:
@@ -97,17 +118,17 @@ def provider_tables(image: &Txt) -> bool:
                 return False
             sym = True
             for k in 1..size // 24:
-                if rd32(image, at + k * 24) >= n:
+                if elf32(image, at + k * 24) >= n:
                     return False
     return dyn and sym
 
 # The linker resolves global names in order. Require every declared export
 # to come from this DSO even when an object or the host also defines it.
-def bind_provider(l: &mut Linker, idx: &CflIndex, source: &str, image: &Txt, name: &str) -> void raises Error:
+def bind_provider(l: &mut Linker, idx: &CflIndex, source: &str, image: &str, name: &str) -> void raises Error:
     let slot = l.so_count
     if idx.count == 0 or not provider_tables(image):
         raise Error(1, f"invalid shared output for {source}")
-    l.add_shared(image, &txt_of(name))
+    l.add_shared(&link_image(image), &txt_of(name))
     if l.errs != 0 or l.so_count != slot + 1:
         raise Error(1, f"cannot bind {source}")
     for k in 0..idx.count:
@@ -168,7 +189,8 @@ def link_shared_client(fs: &StdFs, cmd: &mut Command, compiler: &Txt, paths: &Tx
             let index = inputs.find(&path)
             if index < 0 or not inputs.files[index].shared:
                 let source = f"{stage}/{basename(&txt_str(&path))}"
-                l.add_file(&compile_provider(compiler, &source, False, &f"{stage}/{i}.o")?, &path)
+                let data = compile_provider(fs, compiler, &source, False, &f"{stage}/{i}.o")?
+                l.add_file(&link_image(&data), &path)
         elif is_cfc_input(&path):
             let native = static_object_path(&path)
             l.add_file(&read_file(&native), &native)
@@ -187,8 +209,8 @@ def link_shared_client(fs: &StdFs, cmd: &mut Command, compiler: &Txt, paths: &Tx
         let file = basename(&txt_str(&inputs.files[i].path))
         let module = cut(&txt_of(&file), 0, len(file) - 6)
         let source = f"{stage}/{file}"
-        let image = compile_provider(compiler, &source, True, &f"{stage}/{i}.so")?
-        let name = f"lib{txt_str(&module)}-{sha256(&command_text(&image))}.so"
+        let image = compile_provider(fs, compiler, &source, True, &f"{stage}/{i}.so")?
+        let name = f"lib{txt_str(&module)}-{sha256(&image)}.so"
         bind_provider(&mut l, &cfl_index(&read_file(&txt_of(&source))), &source, &image, &name)?
         names[i] = txt_of(&name)
     let exe = link_exe(&mut l)

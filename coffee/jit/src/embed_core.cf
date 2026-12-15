@@ -64,12 +64,25 @@ class LoadedModule:
             if peek64(self.imp_slot[k]) != self.imp_addr[k]:
                 poke64(self.imp_slot[k], self.imp_addr[k])
 
-    def pure_export(self, addr: int, name: &Txt) -> bool:
-        for k in 0..self.ne:
-            if self.exp_addr[k] == addr and self.exp_arity[k] >= 0 and self.exp_mode[k] == int(AccessMode.Pure):
-                if name_txt(&self.arena, self.exp_name[k]).same(name):
-                    return True
-        return False
+    # The registry lock keeps both name arenas stable. Compare whole names
+    # in place, including the terminator check for prefix collisions.
+    def export_named(self, k: int, name: &Txt, lo: int, hi: int) -> bool:
+        let at = self.exp_name[k]
+        let size = hi - lo
+        if size <= 0 or at + size >= self.arena.n or self.arena.b[at + size] != 0:
+            return False
+        for i in 0..size:
+            if self.arena.b[at + i] != name.b[lo + i] or self.arena.b[at + i] == 0:
+                return False
+        return True
+
+    def export_mode(self, addr: int, name: &Txt, lo: int, hi: int) -> int:
+        if self.state == ModuleState.Live:
+            for k in 0..self.ne:
+                if self.exp_addr[k] == addr and self.exp_arity[k] >= 0:
+                    if self.export_named(k, name, lo, hi):
+                        return self.exp_mode[k]
+        return int(AccessMode.Exclusive)
 
     def keep(mut self, w: &Txt) -> int:
         let at = self.arena.n
@@ -100,6 +113,14 @@ class LoadedModule:
             self.trim_index()
 
 type ModuleSlot: buf<LoadedModule>
+
+# A terminal export does not use module slots. Another edge to the same
+# image can still require a full walk through a different, linked export.
+enum VisitState:
+    Unseen
+    Terminal
+    Visiting
+    Checked
 
 class Ctx:
     # Managed contexts never expose raw addresses. A deferred writer keeps
@@ -140,38 +161,78 @@ class Ctx:
                     return i
         return -1
 
-    # Check all slots before taking any pins. A new caller cannot join a
-    # group whose physical slots lag publication. Only pure leaves qualify,
-    # so no second-level module slot can be reached by these calls.
-    def pin_providers(mut self, root: int, pin: &mut EntryPin) -> bool:
-        let m = &self.mods[root][0]
-        let ids = new_buf(int, len(m.imp_addr))
-        let count = 0
-        for k in 0..len(m.imp_addr):
+    # Depth-first walk under the registry lock. Parent indices keep deep
+    # chains off the native stack. Check every edge, even to a known image:
+    # two names in one provider may have different access modes.
+    def pin_graph(mut self, root: int, pin: &mut EntryPin) -> bool:
+        let visits = new_buf(VisitState, len(self.mods))
+        let parent = new_buf(int, len(self.mods))
+        let cursor = new_buf(int, len(self.mods))
+        visits[root] = VisitState.Visiting
+        parent[root] = -1
+        let count = 1
+        let id = root
+        while id >= 0:
+            let m = &self.mods[id][0]
+            let k = cursor[id]
+            if k == len(m.imp_addr):
+                visits[id] = VisitState.Checked
+                id = parent[id]
+                continue
+            cursor[id] += 1
             let addr = m.imp_addr[k]
+            # A reader may still own an earlier binding at any depth.
             if peek64(m.imp_slot[k]) != addr:
                 return False
-            let name = name_txt(&m.arena, m.imp_name[k])
-            if self.safe_hosts.find(&name) >= 0:
-                continue
-            let id = self.module_at(addr)
-            if id < 0 or not self.mods[id][0].pure_export(addr, &name):
+            let lo = m.imp_name[k]
+            let hi = lo
+            while hi < m.arena.n and m.arena.b[hi] != 0:
+                hi += 1
+            if hi == lo or hi >= m.arena.n:
                 return False
-            let seen = False
-            for j in 0..count:
-                if ids[j] == id:
-                    seen = True
-                    break
-            if not seen:
-                ids[count] = id
+            if self.safe_hosts.cnt > 0 and self.safe_hosts.find_span(&m.arena, lo, hi) >= 0:
+                continue
+            let child = self.module_at(addr)
+            if child < 0 or visits[child] == VisitState.Visiting:
+                return False
+            let mode = self.mods[child][0].export_mode(addr, &m.arena, lo, hi)
+            if mode == int(AccessMode.Exclusive):
+                return False
+            if visits[child] == VisitState.Unseen:
+                visits[child] = VisitState.Terminal
                 count += 1
-        for i in 0..count:
-            let id = ids[i]
-            self.mods[id][0].pins += 1
-            ids[i] = self.mods[id][0].handle
-        pin.providers = buf_resize(ids, count)
-        self.mods[root][0].linked_readers += 1
+            if mode == int(AccessMode.Linked) and visits[child] == VisitState.Terminal:
+                visits[child] = VisitState.Visiting
+                parent[child] = id
+                id = child
+
+        # Commit only a complete proof. The root is included exactly once.
+        pin.graph = new_buf(int, count)
+        # Importers occupy the prefix, terminal providers the suffix.
+        let end = count
+        for i in 0..len(visits):
+            if visits[i] == VisitState.Unseen:
+                continue
+            self.mods[i][0].pins += 1
+            if visits[i] == VisitState.Checked:
+                self.mods[i][0].linked_readers += 1
+                pin.graph[pin.importers] = self.mods[i][0].handle
+                pin.importers += 1
+            else:
+                end -= 1
+                pin.graph[end] = self.mods[i][0].handle
         return True
+
+    # All surviving slots must be current before any provider is unmapped.
+    # A retired importer may still be pinned by a different, pure entry.
+    def release_graph(mut self, pin: &EntryPin) -> void:
+        for i in 0..pin.importers:
+            let id = self.index_of(pin.graph[i])
+            self.mods[id][0].linked_readers -= 1
+            if self.mods[id][0].linked_readers == 0:
+                self.mods[id][0].refresh_slots()
+        for i in 0..len(pin.graph):
+            self.drop_pin(pin.graph[i])
 
     def drop_pin(mut self, handle: int) -> void:
         let id = self.index_of(handle)

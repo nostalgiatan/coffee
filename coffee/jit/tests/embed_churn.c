@@ -50,20 +50,24 @@ static void sample(const char *mode, long count, double us) {
 
 /* A separate process, linked against the shared library. The clock starts
  * after dynamic loading and file I/O. Include lookup and pinning in every call. */
-static int latency(void) {
+static int latency(int chain) {
     char err[256] = {0};
-    long n, i = 0;
-    const char *mode = "hot";
-    char *data = read_module("v1.cflib", &n);
+    long n[3], i = 0;
+    const char *mode = chain ? "chain" : "hot";
+    const char *entry = chain ? "outer" : "compute";
+    const char *files[] = {"v1.cflib", "caller.cflib", "outer.cflib"};
+    int count = chain ? 3 : 1;
+    char *data[3];
+    for (int j = 0; j < count; ++j) data[j] = read_module(files[j], &n[j]);
     int64_t x = 3, result = 0;
     double start = now();
-    cfjit_ctx c = cfjit_new();
+    cfjit_ctx c = chain ? cfjit_owner_new() : cfjit_new();
     double created = now();
     CHECK(c > 0);
-    int64_t m = cfjit_load(c, data, n, err, sizeof err);
+    for (int j = 0; j < count; ++j) CHECK(LOAD(j) > 0);
     double loaded = now();
-    CHECK(m > 0);
-    CHECK(!cfjit_call_i64v(c, "compute", &x, 1, &result, err, sizeof err) && result == 4);
+    CHECK(!cfjit_call_i64v(c, entry, &x, 1, &result, err, sizeof err));
+    CHECK(result == (chain ? 11 : 4));
     double called = now();
     printf("first_us new=%.3f load=%.3f call=%.3f\n",
            (created - start) * 1e6, (loaded - created) * 1e6, (called - loaded) * 1e6);
@@ -73,17 +77,19 @@ static int latency(void) {
         for (int j = 0; j < 100000; ++j) {
             ++i;
             x = i;
-            CHECK(!cfjit_call_i64v(c, "compute", &x, 1, &result, err, sizeof err) && result == i + 1);
+            CHECK(!cfjit_call_i64v(c, entry, &x, 1, &result, err, sizeof err));
+            CHECK(result == (chain ? 2 * (i + 1) + 3 : i + 1));
         }
         sample(mode, i, (now() - start) * 10);
     }
     CHECK(!cfjit_close(c));
-    free(data);
+    for (int j = 0; j < count; ++j) free(data[j]);
     return 0;
 }
 
 int main(int argc, char **argv) {
-    if (argc == 2 && !strcmp(argv[1], "hot")) return latency();
+    if (argc == 2 && !strcmp(argv[1], "hot")) return latency(0);
+    if (argc == 2 && !strcmp(argv[1], "chain")) return latency(1);
     if (argc != 3) return 2;
     const char *mode = argv[1];
     long size = atol(argv[2]), i = 0;

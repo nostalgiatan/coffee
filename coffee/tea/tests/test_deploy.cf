@@ -23,6 +23,15 @@ def reject_runtime() -> void raises Error:
     check("deploy moved/app --to output/bad", 1)?
     absent("output/bad")?
 
+# Rebind the client to the exact digest of the test bytes so a hash
+# mismatch cannot mask a missing ELF check. Never execute this pair.
+def reject_provider(bin: &str, leaf: &str, data: &str) -> void raises Error:
+    let fake = f"libscale-{sha256(data)}.so"
+    put(&("moved/" + fake), data)?
+    put("moved/app", &replace(bin, leaf, &fake))?
+    reject_runtime()?
+    remove_file(&txt_of(&("moved/" + fake)))
+
 def run_client(code: int) -> void raises Error:
     let cmd = Command.new("./moved/app")
     if cmd.run()? != code:
@@ -344,11 +353,14 @@ def exercise_deploy() -> void raises Error:
     put("moved/app", &command_text(&elf))?
     reject_runtime()?
     # A matching digest alone must not turn another executable into a DSO.
-    let fake = f"libscale-{sha256(&bin)}.so"
-    put(&("moved/" + fake), &bin)?
-    put("moved/app", &replace(&bin, &leaf, &fake))?
-    reject_runtime()?
-    remove_file(&txt_of(&("moved/" + fake)))
+    reject_provider(&bin, &leaf, &bin)?
+    # Keep the low 32 bits intact. Both the program and section header
+    # readers must use the full ELF64 offset even for small files.
+    for at in [32, 40]:
+        let shifted = txt_of(&image)
+        let original = rd64(&shifted, at)
+        wr64(&mut shifted, at, original + 0x100000000)
+        reject_provider(&bin, &leaf, &command_text(&shifted))?
     put("moved/app", &bin)?
     check("deploy moved/app --check", 0)?
     run_client(42)?

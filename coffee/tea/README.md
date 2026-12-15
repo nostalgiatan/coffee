@@ -243,6 +243,13 @@ checks each named provider beside the executable against the SHA-256 in
 its name and checks the native ELF tables. Deployment never executes the
 client, invokes a compiler or reads a project manifest.
 
+The [ELF reader](src/cmd_deploy.cf) checks the program headers, dynamic
+strings and [provider tables](src/shared_link.cf) directly in the same
+bytes used for hashing and publication. It avoids a second buffer of
+one 64-bit integer per input byte. For a 4 MiB binary this saves a
+32 MiB allocation. Tea still keeps the checked files in memory, and
+packing and unpacking also need space for the archive.
+
 - `--to DIR` publishes the executable and just the providers it needs.
   Statically linked code stays in the program. Older libraries, portable
   inputs, system libraries and unrelated files stay behind.
@@ -353,6 +360,9 @@ project, runs two releases side by side and checks the relocated directory
 against both manifests. It also exercises deterministic archive round trips,
 lost execute permissions, unexpected entries, damaged archives with fresh
 checksums, substitution of a consistent release and failed publication.
+Two cases change the high 32 bits of a provider's program or section
+header table offset and update the digest in the client. Both `--check`
+and `--to` must reject these files even with a matching SHA-256.
 
 ## Rebuild with portable dependencies offline
 

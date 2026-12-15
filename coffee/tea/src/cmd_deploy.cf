@@ -1,7 +1,7 @@
 # Ship the bytes already linked, without a project, a compiler or readelf.
 # Coffee executables have no section table. Resolve virtual addresses only
 # through the file-backed parts of PT_LOAD, as laid out by ld/src/exe.cf.
-from shared_link import select_shared_host, provider_tables
+from shared_link import select_shared_host, provider_tables, elf16, elf32, elf64
 from exe import *
 from pack_host import *
 from pack_snapshot import StdEntry, StdSnapshot
@@ -14,64 +14,58 @@ from std.path import basename
 from std.strings import StringBuilder, starts_with, ends_with, str_slice, bytes_equal, contains
 from std.sha256 import sha256
 
-# Reserve the exact byte count once for the linker's wide representation.
-def deploy_image(data: &str) -> Txt:
-    let image = Txt(b=new_buf(int, len(data)), n=0)
-    image.put(data)
-    return image
-
-def deploy_offset(image: &Txt, addr: int, size: int) -> int raises Error:
+def deploy_offset(image: &str, addr: int, size: int) -> int raises Error:
     let result = -1
-    for i in 0..rd16(image, 56):
+    for i in 0..elf16(image, 56):
         let h = 64 + 56 * i
-        let base = rd64(image, h + 16)
-        if rd32(image, h) != 1 or base < 0 or addr < base:
+        let base = elf64(image, h + 16)
+        if elf32(image, h) != 1 or base < 0 or addr < base:
             continue
-        if ld_span(addr - base, size, rd64(image, h + 32)):
+        if ld_span(addr - base, size, elf64(image, h + 32)):
             if result >= 0:
                 raise Error(1, "ambiguous ELF mapping")
-            result = rd64(image, h + 8) + (addr - base)
+            result = elf64(image, h + 8) + (addr - base)
     if result < 0:
         raise Error(1, "unmapped ELF table")
     return result
 
-def deploy_string(image: &Txt, start: int, size: int, index: int) -> str raises Error:
+def deploy_string(image: &str, start: int, size: int, index: int) -> str raises Error:
     if index < 0 or index >= size:
         raise Error(1, "invalid dynamic string offset")
     let pos = start + index
     for i in pos..start + size:
-        if image.b[i] == 0:
-            return txt_str(&cut(image, pos, i))
-        if i - pos >= 255 or image.b[i] < 32 or image.b[i] > 126:
+        if image[i] == 0:
+            return str_slice(image, pos, i)
+        if i - pos >= 255 or image[i] < 32 or image[i] > 126:
             break
     raise Error(1, "invalid dynamic string")
 
 # Accept the native Coffee ELF profile only. A provider has no interpreter,
 # RUNPATH, SONAME or further DT_NEEDED entries. Never execute the input.
-def deploy_needed(image: &Txt, client: bool) -> StrBuf raises Error:
+def deploy_needed(image: &str, client: bool) -> StrBuf raises Error:
     let kind = 3
     if client:
         kind = 2
-    if image.n < 64 or rd32(image, 0) != 0x464c457f or rd32(image, 4) != 0x010102 or rd16(image, 16) != kind or rd16(image, 18) != machine_of(ld_arch) or rd32(image, 48) != eflags_of(ld_arch):
+    if len(image) < 64 or elf32(image, 0) != 0x464c457f or elf32(image, 4) != 0x010102 or elf16(image, 16) != kind or elf16(image, 18) != machine_of(ld_arch) or elf32(image, 48) != eflags_of(ld_arch):
         raise Error(1, "expected native Coffee ELF")
-    let count = rd16(image, 56)
-    if rd32(image, 20) != 1 or rd64(image, 32) != 64 or rd16(image, 52) != 64 or rd16(image, 54) != 56 or not ld_span(64, 56 * count, image.n):
+    let count = elf16(image, 56)
+    if elf32(image, 20) != 1 or elf64(image, 32) != 64 or elf16(image, 52) != 64 or elf16(image, 54) != 56 or not ld_span(64, 56 * count, len(image)):
         raise Error(1, "invalid program headers")
     let interp = False
-    let entry = rd64(image, 24)
+    let entry = elf64(image, 24)
     let executable = False
     let dyn = -1
     let addr = 0
     let size = 0
     for i in 0..count:
         let h = 64 + i * 56
-        let ty = rd32(image, h)
-        let at = rd64(image, h + 8)
-        let n = rd64(image, h + 32)
-        if not ld_span(at, n, image.n) or n > rd64(image, h + 40):
+        let ty = elf32(image, h)
+        let at = elf64(image, h + 8)
+        let n = elf64(image, h + 32)
+        if not ld_span(at, n, len(image)) or n > elf64(image, h + 40):
             raise Error(1, "invalid ELF segment")
-        if ty == 1 and (rd32(image, h + 4) & 1) != 0:
-            let base = rd64(image, h + 16)
+        if ty == 1 and (elf32(image, h + 4) & 1) != 0:
+            let base = elf64(image, h + 16)
             if base >= 0 and entry >= base and entry - base < n:
                 executable = True
         elif ty == 3:
@@ -82,7 +76,7 @@ def deploy_needed(image: &Txt, client: bool) -> StrBuf raises Error:
             if dyn >= 0 or n < 16 or n % 16 != 0 or n > 16 * (1024 + 14):
                 raise Error(1, "invalid dynamic segment")
             dyn = at
-            addr = rd64(image, h + 16)
+            addr = elf64(image, h + 16)
             size = n
     if (client and not executable) or interp != client or dyn < 0 or deploy_offset(image, addr, size)? != dyn:
         raise Error(1, "missing or inconsistent dynamic headers")
@@ -92,8 +86,8 @@ def deploy_needed(image: &Txt, client: bool) -> StrBuf raises Error:
     let runpath = -1
     let seen = 0
     for i in 0..size // 16:
-        let tag = rd64(image, dyn + i * 16)
-        let value = rd64(image, dyn + i * 16 + 8)
+        let tag = elf64(image, dyn + i * 16)
+        let value = elf64(image, dyn + i * 16 + 8)
         if tag == 0:
             if (i + 1) * 16 != size:
                 raise Error(1, "early end of dynamic table")
@@ -161,7 +155,7 @@ def deploy_collect(fs: &StdFs, dir: int, reader: &mut PackReader, name: &str) ->
     if *name == "libc.so.6" or *name == "libm.so.6":
         raise Error(1, "executable would shadow a system library")
     let exe = deploy_read(fs, dir, reader, name, pack_limit())?
-    let names = deploy_needed(&deploy_image(&exe), True)?
+    let names = deploy_needed(&exe, True)?
     let pkg = StdSnapshot(entries=new_buf(StdEntry, names.len + 2), count=0)
     let left = pack_limit() - len(exe)
     pkg.add(name, exe, False)
@@ -173,10 +167,9 @@ def deploy_collect(fs: &StdFs, dir: int, reader: &mut PackReader, name: &str) ->
         let data = deploy_read(fs, dir, reader, &leaf, left)?
         if sha256(&data) != digest:
             raise Error(1, f"shared library SHA-256 mismatch: {leaf}")
-        let image = deploy_image(&data)
-        if not provider_tables(&image):
+        if not provider_tables(&data):
             raise Error(1, f"invalid shared library: {leaf}")
-        deploy_needed(&image, False)?
+        deploy_needed(&data, False)?
         left -= len(data)
         pkg.add(&leaf, data, False)
     return pkg

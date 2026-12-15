@@ -11,6 +11,11 @@ def main() -> int:
     let api = txt_of("c def compute(x: int) -> int:\nc def run(x: int) -> int:\nc def offset(x: int) -> int:\n")
     api.put("c def host_scale(x: int) -> int:\n")
     let src = txt_of("from api import compute, host_scale of c\n\nc def run(x: int) -> int:\n    return compute(x) * 2\n")
+    # The chain reaches the same image through a pure export first and
+    # a linked export second. The latter still needs its slots checked.
+    api.put("c def passthrough(x: int) -> int:\n")
+    let pure = "\nc def passthrough(x: int) -> int:\n    return x\n"
+    src.put(pure)
     # A shared entry can keep this importer mapped without calling compute.
     src.put("\nc def hold(x: int) -> int:\n    return host_scale(x)\n")
     # After the importer unloads, the pthread owner test replaces the
@@ -20,8 +25,9 @@ def main() -> int:
     if not write_complete(&txt_of("api.cfc"), &api) or not write_complete(&txt_of("caller.cf"), &src):
         return 1
     # Two calls across the same slots, with a back edge in the second bridge.
-    let chain = txt_of("from api import run of c\n\nc def outer(x: int) -> int:\n    return run(x) + run(x + 1)\n\nc def offset(x: int) -> int:\n    return x\n")
+    let chain = txt_of("from api import passthrough, run of c\n\nc def outer(x: int) -> int:\n    return run(passthrough(x)) + run(x + 1)\n\nc def offset(x: int) -> int:\n    return x\n")
     let bridge = txt_of("from api import compute, offset of c\n\nc def run(x: int) -> int:\n    return compute(x) * 3 + offset(x)\n")
+    bridge.put(pure)
     if not write_complete(&txt_of("chain.cf"), &chain) or not write_complete(&txt_of("bridge.cf"), &bridge):
         return 1
     if not emit(".", "chain") or not emit(".", "bridge"):
