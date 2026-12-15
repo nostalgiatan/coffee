@@ -8,6 +8,40 @@ Verify the outputs on identical inputs before comparing costs. Keep the
 `dc27ead` baseline, isolated experiments and integrated [driver](../../coffee/driver/src/main.cf)
 results separate. Each experiment applies only to its entry point and dependencies.
 
+## Optimizer scheduling and backend checks · 2026-12-15
+
+The [optimizer study](optimizer.md) lists the twenty experiments, the
+rejected variants and the fixed-input timing protocol. The two builds
+below differ in the x86-64 selection rule for 8-bit and 16-bit masks.
+
+- The integrated candidate passed 95 IR, 66 driver, 16 JIT and 51 standard
+  library test files on Linux x86-64. This includes the
+  [272 block orders and parallel edges](../../coffee/ir/tests/test_opt_graph_orders.cf),
+  [cleanup counterexample](../../coffee/ir/tests/test_opt_cleanup.cf)
+  and [clone barriers](../../coffee/ir/tests/test_opt_ownership.cf).
+  The six cross suites each passed 191 cases. The x86-64 freestanding
+  smoke test printed `CF42` and exited 85 under QEMU.
+- The [destructor trace](../../coffee/ir/tests/test_opt_interleave.cf)
+  and [integer boundaries](../../coffee/ir/tests/test_native_integer_patterns.cf)
+  ran at `-O0` and default on Linux x86-64, under QEMU on AArch64,
+  RV64, RVA22 and RVA23, and under Wine on x86-64 Windows. After the
+  mask rule changed, both x86-64 Linux modes ran again. Three Win64
+  images matched their tested bytes and the remaining image passed
+  again under Wine. Native Windows and Mac results belong to CI.
+- On the final build, nine targeted IR tests passed, including
+  [fixed register homes](../../coffee/ir/tests/test_x86_binops.cf).
+  The eleven benchmark outputs passed their oracles and the final
+  executables matched the pre-optimizer baseline. The differential runner
+  used seeds 20261212 and 20261215 on the candidate and final build
+  respectively, with 64 cases, 128 runs and eight diagnostics per seed.
+- The final x86-64 generations two and three matched (`bcaa0de032d1`).
+  Both compressed seeds matched their build outputs. The AArch64 and
+  RV64 self-compiles and guest-to-x86-64 object and shared library
+  comparisons passed again. The [modular build](modular-bootstrap.md)
+  reproduced its 149 libraries and manifest, both generations and the
+  source-free image (`4a8092986652`). That compiler regenerated the
+  full compiler byte for byte.
+
 ## Bounded reads, fixed arrays and slot digests · 2026-12-15
 
 The next Linux build (`16c29b13195e`) reproduced both seeds, the native

@@ -102,21 +102,24 @@ def dominators(f: &Fun) -> DomInfo:
         changed = False
         for k in 1..np:
             let b = rpo[k]
-            let nd = -1
-            for q in pc[b]..pc[b + 1]:
+            # Every reachable non-entry block has a DFS parent earlier in RPO.
+            # pl is in RPO order, so its first predecessor already has an idom.
+            let q = pc[b]
+            let nd = pl[q]
+            q = q + 1
+            # Intersecting with any further predecessor cannot move above entry.
+            while nd != 0 and q < pc[b + 1]:
                 let pb = pl[q]
+                q = q + 1
                 if idom[pb] >= 0:
-                    if nd < 0:
-                        nd = pb
-                    else:
-                        let x = pb
-                        let y = nd
-                        while x != y:
-                            while num[x] > num[y]:
-                                x = idom[x]
-                            while num[y] > num[x]:
-                                y = idom[y]
-                        nd = x
+                    let x = pb
+                    let y = nd
+                    while x != y:
+                        while num[x] > num[y]:
+                            x = idom[x]
+                        while num[y] > num[x]:
+                            y = idom[y]
+                    nd = x
             if nd != idom[b]:
                 idom[b] = nd
                 # In a DAG reverse post-order is already topological.

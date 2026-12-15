@@ -32,6 +32,7 @@ def source_cases() -> int:
     src += "\ndef unused(k: int) -> int:\n    p = P(n=k)\n    return k\n"
     src += "\ndef local(k: int) -> int:\n    p = P(n=k)\n    return p.n\n"
     src += "\ndef scoped(k: int) -> int:\n    p = P(n=k)\n    q = clone p\n    return q.n\n"
+    src += "\ndef updated(k: int) -> P:\n    p = P(n=k)\n    q = clone p\n    q.n = k + 2\n    return q\n"
     src += "\ndef main() -> int:\n    return 0\n"
     let t = new_tys()
     let g = new_globals()
@@ -44,7 +45,7 @@ def source_cases() -> int:
         if phase == 1:
             module_opt(&mut lw.lib, &mut lw.f, &lw.rs, False)
         say(f"phase {phase}\n")
-        for k in 0..6:
+        for k in 0..7:
             let name = new_txt()
             if k == 0:
                 name.put("last")
@@ -56,18 +57,20 @@ def source_cases() -> int:
                 name.put("unused")
             elif k == 4:
                 name.put("local")
-            else:
+            elif k == 5:
                 name.put("scoped")
+            else:
+                name.put("updated")
             let n = lw.lib.find(lw.names.find(&name))
             if n < 0:
                 say(f"missing function {k}\n")
                 return 1
             lw.lib.restore(n, &mut lw.f)
             m = m + inspect_ir(&lw.f, &lw.rs)
-            if k < 2:
+            if k < 2 or k == 6:
                 m = m + check_count(&lw.f, int(Op.Clone), 1 - phase)
                 m = m + check_count(&lw.f, int(Op.Alloc), 1)
-                if k == 0:
+                if k != 1:
                     m = m + check_count(&lw.f, int(Op.Free), 1 - phase)
                 else:
                     m = m + check_count(&lw.f, int(Op.Drop), 1 - phase)
@@ -260,6 +263,38 @@ def storage_case(kind: int) -> int:
             m = m + check_count(&f, int(Op.Call), 2)
     return m
 
+# Only case zero may transfer. The others save an address, call out,
+# read through an alias, write elsewhere or run drop glue.
+def scalar_update_case(kind: int) -> int:
+    let f = new_fun("barrier", int(Rp.Ptr))
+    f.set_block(f.new_block())
+    let out = f.param(0, int(Rp.Ptr), -1)
+    let x = f.alloc(8)
+    let a = f.field(x, 0)
+    let v = f.cint(int(Rp.I64), 7)
+    f.store(a, v)
+    if kind == 1:
+        f.store(out, a)
+    let y = f.clone_of(x, 10)
+    if kind == 2:
+        f.call(int(Rp.Void), -1, 99)
+    if kind == 3:
+        v = f.load(int(Rp.I64), -1, a)
+    if kind == 4:
+        f.store(out, v)
+    else:
+        f.store(f.field(y, 0), v)
+    if kind == 5:
+        f.drop_of(x, 11)
+    else:
+        f.free_n(x, 8)
+    f.ret_v(y)
+    let d = verify(&f)
+    let releases = last_clones(&mut f)
+    if d.n != 0 or (releases[y] > 0) != (kind == 0):
+        return 1
+    return 0
+
 # Without definitions we cannot rule out an effectful drop.
 def standalone_case() -> int:
     let rs = new_reps()
@@ -283,5 +318,6 @@ def main() -> int:
         m = m + copy_case(k)
     for k in 0..6:
         m = m + storage_case(k)
+        m += scalar_update_case(k)
     say(f"ownership failures {m}\n")
     return m

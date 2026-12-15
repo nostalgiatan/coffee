@@ -41,6 +41,12 @@ def trivial_param(f: &mut Fun, inf: &buf<int>, inl: &buf<int>, b: int, p: int, k
 
 # Removes every parameter that is one value, and the arguments passed to it.
 def simplify_params(f: &mut Fun) -> void:
+    # Entry parameters are never candidates.
+    let first_block = 1
+    while first_block < f.nb and f.pfirst[first_block] < 0:
+        first_block = first_block + 1
+    if first_block >= f.nb:
+        return
     # the edges into each block: `inl[inf[b] .. inf[b + 1]]`
     let inf: buf<int> = new_buf(int, f.nb + 2)
     for e in 0..f.ne:
@@ -58,15 +64,21 @@ def simplify_params(f: &mut Fun) -> void:
     let changed = True
     while changed:
         changed = False
-        for b in 1..f.nb:
+        let unresolved = False
+        for b in first_block..f.nb:
             let p = f.pfirst[b]
             let k = 0
             while p >= 0:
-                if f.fwd[p] < 0 and trivial_param(f, &inf, &inl, b, p, k):
-                    changed = True
+                if f.fwd[p] < 0:
+                    if trivial_param(f, &inf, &inl, b, p, k):
+                        # Only earlier failures saw an older forwarding map.
+                        if unresolved:
+                            changed = True
+                    else:
+                        unresolved = True
                 p = f.nx[p]
                 k = k + 1
-    for b in 1..f.nb:
+    for b in first_block..f.nb:
         let dead = 0
         let p = f.pfirst[b]
         while p >= 0:

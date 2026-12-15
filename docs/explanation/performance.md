@@ -2,6 +2,23 @@
 
 <a id="coffee-编译器性能实测"></a>
 
+## Optimizer scheduling and instruction selection · 2026-12-15
+
+The [eight-pair study](../architecture/optimizer.md) used a fixed
+`a5a3dae` source tree. The median optimizer time fell from 491.0 to
+450.5 ms and end-to-end time from 1,692.6 to 1,650.4 ms. All eleven
+runtime benchmarks produced the same Linux x86-64 executables as the
+baseline after narrowing one rule. The [edit series](../architecture/performance-paths.md)
+uses a separate baseline and includes the earlier binding work.
+
+The full compiler from the updated source (`bcaa0de032d1`) occupies
+1,872,888 bytes and native-only occupies 1,559,488. The six statically
+linked Linux x86-64 programs (`coffee2`, `tea`, `cfld`, `cfjit`, `cfprof`
+and `cflsp`) total 3,618,944 bytes before compression. The modular
+distribution contains 10,344,423 bytes of libraries plus a 7,927-byte
+manifest. These figures exclude examples, optional bindings and libraries
+installed separately.
+
 ## Bounded input and native slot validation · 2026-12-15
 
 The next build (`16c29b13195e`) measured 1,871,544 bytes for the full

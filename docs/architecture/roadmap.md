@@ -65,8 +65,13 @@ The [validation record](validation.md) lists the coverage and remaining gaps.
 | Rule service | [cfrules](../../apps/cfrules/README.md) stages a trusted replacement on Linux and keeps the working version on failure. | Measure concurrent evaluations and reload latency. |
 
 [Seven paired edits](performance-paths.md) reduced median entry latency from
-196.8 to 158.3 ms. A change that also affected discarded code took 271.4 ms.
+198.7 to 158.3 ms. A change that also affected discarded code took 275.6 ms.
 The 100 ms target remains open. Track source-free replay separately.
+
+The [optimizer study](optimizer.md) reduced optimization time from 491.0 to
+450.5 ms on a fixed compiler input. Count why module rewrites request another
+round before changing the budget. Guard cross-library folding with binding
+identity and caller invalidation tests.
 
 [Four paired builds at `55015cf`](../explanation/performance.md#cfl2)
 measured 162.5 ms per edit, 1.556 s per full build and 2.099 s with an

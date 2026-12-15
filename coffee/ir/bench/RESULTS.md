@@ -2,7 +2,7 @@
 
 For the four-column integer matrix optimization, see [the paired x86-64 measurements and limits](../OPT_JAM.md).
 
-See the [2026-12-13 measurements](../../../docs/explanation/performance.md) for current compiler size, build times and paired runtime medians. The historical results below use other revisions and methodologies. Set `TMPDIR` to a disk directory or leave it unset to use the repository's `target/` for these scripts.
+See the [measurement history](../../../docs/explanation/performance.md) for compiler size and build times. The [optimizer study](../../../docs/architecture/optimizer.md) includes the paired `bits` and `hash` regression tests and final byte comparisons. The historical results below use other revisions and methodologies. Set `TMPDIR` to a disk directory or leave it unset to use the repository's `target/` for these scripts.
 
 Run time and code size of the code the self-hosted compiler generates. `run.sh <coffee2>` builds each
 program with `--static`, runs it five times and prints the best user time; it also compares the output

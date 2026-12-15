@@ -1,0 +1,139 @@
+# How Coffee schedules optimizer passes
+
+[Architecture](README.md) · [简体中文](optimizer.zh-CN.md) · [Validation](validation.md) · [Edit latency](performance-paths.md)
+
+A change to an operand, a control-flow edge and a memory effect each
+invalidate different facts. Coffee shares an analysis only while those
+facts hold. The twenty experiments below tested where work can move
+across a pass boundary, where a second walk can be avoided and where a
+shorter instruction sequence hurts throughput.
+
+## One function through the pipeline
+
+```text
+SSA construction and block parameter simplification
+  ↓
+module call order → inline → optimize_rs
+  ↓                            └─ CFG cleanup → linked value walk
+dead calls, recursion,                          → aggregates → graph
+clones, escape, private storage                 → ownership → DCE → dead parameters
+  └─ re-enter optimize_rs after each successful rewrite
+  ↓
+column jam → vectorization → late strength reduction → loop inversion
+  ↓
+block order → live ranges → register homes → target instruction selection
+```
+
+[Module scheduling](../../coffee/ir/src/modopt.cf) considers callees
+before callers where possible. Debug slot visibility constrains private
+storage elimination. [Function scheduling](../../coffee/ir/src/opt.cf)
+allows three value rounds. If the final round requests more work, a
+last CFG cleanup and removal of dead instructions and parameters repair
+the result. A pass may make progress without requesting a new round.
+
+Within a round, branch CSE can change a condition without changing its
+successors. Both threading passes run before range analysis. Redirecting
+an edge forces a new dominator computation even with the same block count.
+LICM may split an edge to insert a preheader. Rebuild the graph again in
+that case before strength reduction. Keep all these facts local to the
+function and round. Recompute operand uses after bulk rewrites.
+
+## Decisions from the twenty experiments
+
+| # | Area | Decision and proof obligation |
+|---|---|---|
+| 01 | Round scheduling | Stop after reverse DCE alone in an edge-free single block without allocation or aggregate candidates. A dead load from an 8 KiB allocation needs another round to remove its owner. |
+| 02 | Aggregate loads | Confirm a live extract after forwarding. One scratch column records eligibility, a veto or the split base. A whole-value consumer or an edge argument vetoes splitting. Preserve the original read point. |
+| 03 | Bounds checks | Require a reachable unsigned i64 comparison before allocating upper bounds. Preserve the general candidate test and backward edges in acyclic graphs. |
+| 04 | Dominators | Predecessors are recorded in reverse postorder. The first reachable predecessor already has a dominator. Intersections can stop at entry. |
+| 05 | CFG | Count discoveries during DFS. Preserve an unchanged prefix during compaction and update appended instructions once after merging chains. Resolve later parents in descending order. |
+| 06 | Load CSE | Compare representation and type first. Resolve the searched address once on demand, within the existing alias and effect boundary. |
+| 07 | Value folding | Collect pass eligibility during the linked constant-folding walk. Finish forwarding across all blocks before reassociating additions. |
+| 08 | Loops | LICM remembers the outside edge. Strength reduction reuses traversal storage for individual back edges, including parallel ones. |
+| 09 | Loop order | Keep jam before vectorization and inversion late. Early inversion changes the shapes recognized by the other passes. Preserve alias and zero-trip checks. |
+| 10 | Branch threading | Evaluate only the parameters reached by an equality test on this incoming edge. Two edges from one predecessor can supply different arguments. |
+| 11 | Inlining | Defer broad budget changes. A constant data argument can consume the entire budget before a loop call. Test the actual simplification and call frequency first. |
+| 12 | Last clone | Allow a scalar field update on a fresh copy immediately before freeing a proven local original. Require compatible glue. Saved addresses, calls, other stores and user drops remain barriers. |
+| 13 | Recursive effects | Keep unresolved effects conservative. Solve recursive escape facts privately and validate the complete group before publishing a summary. |
+| 14 | SSA | Skip incoming edge indexing without non-entry parameters. Rescan only when a later forwarding could change an earlier unresolved parameter. |
+| 15 | Registers | Stop edge-hazard detection at the first conflict. Zero means an empty interval bucket, dense IDs start at one. Keep overlapping endpoints live. |
+| 16 | x86-64 | Use a 32-bit move for the exact low 32-bit mask. For 8 and 16 bits use zero extension only in place. Preserve sandbox emission and low-bit conditional selection. |
+| 17 | AArch64 | Select a shifted add for multiplication by 3, 5 or 9 on i64. The shift is 1, 2 or 3 and overflow wraps. Retain multiplication by 17. |
+| 18 | RV64 | Zero-extend exact low 16 or 32 bits when the mask lacks a register home. Use the selected ISA profile and keep a resident mask as a single AND. |
+| 19 | Library calls | Defer cross-library folding until caller cache keys cover the bound implementation. The same signature and effects can implement either `x + 1` or `x + 2`. |
+| 20 | Interactions | Exercise mutable aliases, continue, early return, zero iterations and observable destructor order together at both optimization levels. |
+
+## What the timings show
+
+On Linux x86-64 the baseline was the `a5a3dae` seed (`16c29b13195e`).
+The candidate was the final self-hosted build (`bcaa0de032d1`). Each
+compiled the **same** `a5a3dae` input on CPU 7. Discard the warm-up pair
+and retain the next eight alternating pairs. Every output matched its
+own compiler's first output. The final compiler was faster in all eight
+pairs. The median of the paired wall-time differences was 32.3 ms.
+
+| Median | Baseline | Final |
+|---|---:|---:|
+| Optimizer | 491.0 ms | 450.5 ms |
+| Object build, including optimizer | 1,403.5 ms | 1,358.5 ms |
+| End to end | 1,692.6 ms | 1,650.4 ms |
+| Output bytes, fixed input | 1,871,544 | 1,869,912 |
+
+The end-to-end ranges were 1,667.4–1,719.1 and 1,621.3–1,689.9 ms.
+The final compiler built from its **own updated source** occupies
+1,872,888 bytes. For the incremental workload with a different input,
+see the [paired edit report](performance-paths.md).
+
+The first x86-64 candidate also used byte and halfword zero extension
+between different registers. On a Ryzen 9 8945HX, six alternating pairs
+after warm-up changed the median of [bits](../../coffee/ir/bench/bits.cf)
+from 856.4 to 886.0 ms and [hash](../../coffee/ir/bench/hash.cf) from
+403.9 to 414.3 ms. These runs establish a regression on this workload.
+They do not isolate instruction latency from code alignment. Restricting
+the transform restored byte identity with the baseline for all eleven
+Linux x86-64 benchmark executables. Their expected outputs and exit codes
+passed. The backend changes make no general claim about program speed.
+
+## Reproduce on Linux x86-64
+
+Use a clean checkout for the new build and an empty directory under
+`target`. The example pins to CPU 7. Choose an available logical CPU.
+The previous compiler is the committed seed at `a5a3dae`.
+
+```bash
+set -euo pipefail
+root=$PWD
+d="$root/target/optimizer-check"
+mkdir -p "$d/input"
+export TMPDIR="$d" TMP="$d" TEMP="$d"
+git archive a5a3dae coffee library | tar xf - -C "$d/input"
+git show a5a3dae:coffee/driver/seed/coffee2-x86_64.gz | gzip -dc > "$d/base"
+chmod +x "$d/base"
+coffee/driver/tools/build-from-seed.sh "$d/current"
+cd "$d/input"
+inc=()
+for p in driver ir ld own types sema parser lexer; do inc+=(-I "coffee/$p/src"); done
+for r in {0..8}; do
+    order=(base current/coffee2)
+    if ((r % 2)); then order=(current/coffee2 base); fi
+    for v in "${order[@]}"; do
+        name=${v%%/*}
+        s=${EPOCHREALTIME/./}
+        taskset -c 7 "$d/$v" coffee/driver/src/main.cf "${inc[@]}" \
+            -j 1 --static --verify --time -o "$d/out" > "$d/$r-$name.time" 2>&1
+        e=${EPOCHREALTIME/./}
+        echo "$r $name $((e-s)) us"
+        if ((r == 0)); then cp "$d/out" "$d/ref-$name"; fi
+        cmp "$d/out" "$d/ref-$name"
+    done
+done
+```
+
+For future changes measure baseline, A alone, B alone and A followed by B.
+Add the reverse order only where both preconditions hold. Verify that
+each transformation fired, compare observable results at both levels and
+retain a negative case. The current integration measured cumulative
+groups and a final paired build. It does not attribute a speedup to every
+individual pass. Next, count why functions re-enter optimization after
+module rewrites, and track changes to edges, arguments, addresses and
+uses separately before replacing any of the remaining rounds.

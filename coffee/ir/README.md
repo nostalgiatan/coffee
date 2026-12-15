@@ -12,6 +12,8 @@ Coffee lowers the typed syntax tree to SSA. Values and instructions live in
 columns. Branches pass arguments to block parameters at control-flow joins.
 See the [IR reference](../../docs/reference/ir.md) and [design notes](DESIGN.md).
 
+The [optimizer study](../../docs/architecture/optimizer.md) covers shared scans, graph invalidation, ownership barriers and instruction selection.
+
 ## From typed tree to code
 
 | Source under `src/` | Responsibility |

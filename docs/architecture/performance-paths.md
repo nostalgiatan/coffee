@@ -3,26 +3,29 @@
 [Roadmap](roadmap.md) · [Measurement history](../explanation/performance.md) · [Reproduction tool](../../coffee/driver/tools/measure_modules.md)
 
 On this Linux x86-64 host, changing the compiler entry point took **158.3 ms**
-with ordinary incremental compilation. An edit to a small helper took **271.4 ms**.
+with ordinary incremental compilation. An edit to a small helper took **275.6 ms**.
 Both rebuilt one object. Only the first could reuse the executable layout.
 The 100 ms goal applies to source changes, including all validation and linking.
+
+The [full-build optimizer study](optimizer.md) uses a separate baseline
+and isolates the optimizer changes from the earlier binding work.
 
 ## Paired measurements
 
 The input is the compiler source at `3c78dca` for both tools. A is the
 v0.10.1 compiler (`d475fd661d5c`). B is the integrated development compiler
-(`16c29b13195e`) for ordinary incremental edits. The five modular pairs used
+(`bcaa0de032d1`) for ordinary incremental edits. The five modular pairs used
 the preceding build (`06ca2408854f`). Each invocation used CPU 7, `--static --verify --time -j 1`.
 Wall times include startup. These are local measurements with a warm OS page
 cache. Compiler caches are independent. Order alternates by pair.
 
 | Operation | Pairs | A median, ms | B median, ms | B range, ms |
 |---|---:|---:|---:|---:|
-| Unchanged source, manifest hit | 7 | 26.4 | 26.3 | 26.1–26.9 |
-| Entry edit, ordinary incremental | 7 | 196.8 | 158.3 | 156.3–167.4 |
-| Entry restore | 7 | 197.3 | 156.7 | 156.6–166.2 |
-| Leaf edit, `hg_trim` | 7 | 185.3 | 143.7 | 142.1–145.0 |
-| Leaf edit, `hg_digit` | 7 | 313.0 | 271.4 | 270.2–279.0 |
+| Unchanged source, manifest hit | 7 | 26.5 | 26.4 | 26.1–26.5 |
+| Entry edit, ordinary incremental | 7 | 198.7 | 158.3 | 157.5–161.2 |
+| Entry restore | 7 | 199.4 | 159.6 | 157.7–165.4 |
+| Leaf edit, `hg_trim` | 7 | 186.0 | 144.7 | 143.9–159.3 |
+| Leaf edit, `hg_digit` | 7 | 315.9 | 275.6 | 272.8–284.8 |
 | Cold source build, `--modules` | 5 | 2824.9 | 2794.0 | 2789.2–3106.0 |
 | Entry edit, `--modules` | 5 | 250.7 | 207.6 | 206.4–213.1 |
 | First source-free link, empty native cache | 5 | 786.7 | 778.1 | 772.7–785.8 |
@@ -45,8 +48,8 @@ from the source-free measurements. Report these separately.
 
 * [Binding rewrites](../../coffee/driver/src/module_binding.cf) validate each
   affected interpolated string and keep the surrounding token table.
-  Entry rename fell from 54 to 15 ms. Flattening was 43 ms for both,
-  the front end 23 ms for both, lowering 27 and 26 ms and linking 23 and
+  Entry rename fell from 55 to 16 ms. Flattening took 43 and 42 ms,
+  the front end 24 ms for both, lowering 27 and 26 ms and linking 23 and
   23 ms. Independent phase medians need not add up to the median wall time.
 * [Static replay](../../coffee/driver/src/incr_hit.cf) checks several
   changed objects against the same previous image. The [ELF reader](../../coffee/ld/src/relink.cf)

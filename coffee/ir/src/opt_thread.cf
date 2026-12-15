@@ -1,35 +1,35 @@
 from opt_analysis import *
 from opt_flags import *
 
-# The value of `v` in block `b` when parameter k of `b` is `known[k]` (`isk[k]` = 1): a constant, a known parameter, or a conversion or
-# compare of such; `miss[0]` is set when it cannot be told.
-def tc_eval(f: &Fun, b: int, v0: int, known: &buf<int>, isk: &buf<int>, miss: &mut buf<int>) -> int:
+# Evaluate under incoming edge e, reading only parameters reached by the test.
+# The caller checked the edge arity. A miss invalidates the entire result.
+def tc_eval(f: &Fun, b: int, v0: int, e: int, miss: &mut buf<int>) -> int:
     let v = f.follow(v0)
     if f.is_const(v):
         return f.cval(v)
     let o = f.op[v]
     if o == int(Op.Param) and f.blk[v] == b:
         let k = f.aux[v]
-        if k < len(known) and isk[k] == 1:
-            return known[k]
+        if k >= 0 and k < f.eargn[e]:
+            let a = f.follow(f.pool[f.eargs[e] + k])
+            if f.is_const(a):
+                return f.cval(a)
         miss[0] = 1
         return 0
     if f.blk[v] == b and (o == int(Op.ZExt) or o == int(Op.Trunc) or o == int(Op.SExt)) and f.a[v] >= 0:
-        let x = tc_eval(f, b, f.a[v], known, isk, miss)
+        let x = tc_eval(f, b, f.a[v], e, miss)
         let r = f.rep[v]
         if o == int(Op.ZExt):
             return unsigned_of(f.rep[f.follow(f.a[v])], x)
         return wrap(r, x)
     if f.blk[v] == b and o == int(Op.Cmp):
         let p = f.aux[v]
-        let x = tc_eval(f, b, f.a[v], known, isk, miss)
-        let y = tc_eval(f, b, f.b[v], known, isk, miss)
-        if p == int(Pr.Eq):
-            if x == y:
-                return 1
-            return 0
-        if p == int(Pr.Ne):
-            if x != y:
+        if p == int(Pr.Eq) or p == int(Pr.Ne):
+            let x = tc_eval(f, b, f.a[v], e, miss)
+            if miss[0] == 1:
+                return 0
+            let y = tc_eval(f, b, f.b[v], e, miss)
+            if f.cmp_fold(p, f.rep[f.follow(f.a[v])], x, y):
                 return 1
             return 0
     miss[0] = 1
@@ -60,19 +60,17 @@ def thread_const_params(f: &mut Fun) -> bool:
         if not pure:
             continue
         let n = f.npar[b]
-        let known: buf<int> = new_buf(int, n + 1)
-        let isk: buf<int> = new_buf(int, n + 1)
+        # Keep the constant-argument gate even for a folded condition.
         let any = False
         for k in 0..n:
             let a = f.follow(f.pool[f.eargs[e] + k])
             if f.is_const(a):
-                known[k] = f.cval(a)
-                isk[k] = 1
                 any = True
+                break
         if not any:
             continue
         let miss: buf<int> = new_buf(int, 1)
-        let c = tc_eval(f, b, f.a[t], &known, &isk, &mut miss)
+        let c = tc_eval(f, b, f.a[t], e, &mut miss)
         if miss[0] == 1:
             continue
         let e2 = f.b[t]

@@ -2,8 +2,8 @@ from opt_analysis import *
 
 # ---- ownership -----------------------------------------------------------
 
-# A release can witness transfer only in the clone's own block. Never look through
-# an effect (including a call to a user destructor), even if it has no arguments.
+# A release can witness transfer only in the clone's own block. Calls,
+# unknown stores and user destructors always block this search.
 def clone_release(f: &Fun, i: int, x: int) -> int:
     let j = f.nx[i]
     while j >= 0:
@@ -17,6 +17,16 @@ def clone_release(f: &Fun, i: int, x: int) -> int:
             let k = f.nx[j]
             if f.follow(f.a[j]) == i and k >= 0 and f.op[k] == o and f.aux[k] == f.aux[j] and f.follow(f.a[k]) == x:
                 return k
+            return -1
+        # A final scalar field update of the fresh copy can target the
+        # unescaped original. Only a matching plain free may follow.
+        if o == int(Op.Store) and f.op[x] == int(Op.Alloc):
+            let addr = f.follow(f.a[j])
+            let val = f.follow(f.b[j])
+            let next = f.nx[j]
+            if next >= 0 and f.op[next] == int(Op.Free) and f.follow(f.a[next]) == x:
+                if f.op[addr] == int(Op.Field) and f.follow(f.a[addr]) == i and (rp_is_int(f.rep[val]) or rp_is_float(f.rep[val])):
+                    return next
             return -1
         if not pure_op(o) and o != int(Op.Load):
             return -1

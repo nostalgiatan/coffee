@@ -24,6 +24,9 @@ separates source edits, source-free replay and full-link fallbacks.
 
 <a id="从一个问题开始"></a>
 
+The [optimizer study](optimizer.md) follows one function through the
+passes, documents twenty experiments and explains when cached facts expire.
+
 ## Where to start
 
 | Question | Suggested reading |

@@ -1,0 +1,115 @@
+from opt import *
+from verify import *
+
+def chain(n: int, stride: int, start: int) -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("chain", r)
+    for j in 0..n + 1:
+        f.new_block()
+    f.set_block(0)
+    let x = f.param(0, r, -1)
+    let one = f.cint(r, 1)
+    let b = start
+    f.arg(x)
+    f.br(b)
+    for j in 0..n:
+        f.set_block(b)
+        let p = f.param(b, r, -1)
+        let y = f.raw(int(Op.Add), r, -1, p, one, -1, 0)
+        b = 1 + (b - 1 + stride) % n
+        if j + 1 == n:
+            f.ret_v(y)
+        else:
+            f.arg(y)
+            f.br(b)
+    let pre = verify(&f)
+    if pre.n != 0 or not merge_blocks(&mut f):
+        return False
+    let i = f.bfirst[0]
+    let prev = -1
+    let count = 0
+    while i >= 0:
+        if f.blk[i] != 0 or f.pv[i] != prev:
+            return False
+        if f.op[i] == int(Op.Add):
+            if f.follow(f.a[i]) != x or f.b[i] != one:
+                return False
+            x = i
+            count = count + 1
+        prev = i
+        i = f.nx[i]
+    if count != n or f.a[prev] != x or f.op[prev] != int(Op.Ret):
+        return False
+    for e in 0..f.ne:
+        if f.eto[e] != -1 or f.efrom[e] != 0:
+            return False
+    if not drop_unreachable(&mut f) or f.nb != 1 or drop_unreachable(&mut f):
+        return False
+    let post = verify(&f)
+    return post.n == 0
+
+def island() -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("island", r)
+    for j in 0..4:
+        f.new_block()
+    f.set_block(0)
+    let x = f.param(0, r, -1)
+    f.arg(x)
+    f.br(3)
+    f.set_block(1)
+    f.br(2)
+    f.set_block(2)
+    f.br(1)
+    f.set_block(3)
+    let y = f.param(3, r, -1)
+    let t = f.ret_v(y)
+    if not drop_unreachable(&mut f):
+        return False
+    let d = verify(&f)
+    return d.n == 0 and f.nb == 2 and f.eto[0] == 1 and f.blk[t] == 1 and f.blk[y] == 1 and f.eto[1] == -1 and f.eto[2] == -1
+
+
+def parallel_edges() -> int:
+    strength_mode = 4
+    let r = int(Rp.I8)
+    let f = new_fun("parallel", r)
+    let entry = f.new_block()
+    let test = f.new_block()
+    let yes = f.new_block()
+    let no = f.new_block()
+    f.set_block(entry)
+    let x = f.param(entry, r, -1)
+    let zero = f.cint(r, 0)
+    let neg = f.cint(r, -1)
+    f.arg(neg)
+    let left = f.mk_edge(test)
+    f.arg(zero)
+    let right = f.mk_edge(test)
+    f.condbr(f.cmp(int(Pr.Ne), x, zero), left, right)
+    f.set_block(test)
+    let p = f.param(test, r, -1)
+    let wide = f.conv(int(Op.ZExt), int(Rp.I32), p)
+    let cond = f.cmp(int(Pr.Eq), wide, f.cint(int(Rp.I32), 255))
+    f.condbr(cond, f.mk_edge(yes), f.mk_edge(no))
+    f.set_block(yes)
+    f.ret_v(neg)
+    f.set_block(no)
+    f.ret_v(zero)
+    if verify(&f).n != 0:
+        return 1
+    if not thread_const_params(&mut f):
+        return 2
+    if verify(&f).n != 0 or f.eto[left] != yes or f.eto[right] != no:
+        return 3
+    return 0
+
+def main() -> int:
+    # Every nonzero stride visits all 17 blocks, including reverse chains.
+    for stride in 1..17:
+        for start in 1..18:
+            if not chain(17, stride, start):
+                return 1
+    if not island():
+        return 2
+    return parallel_edges()

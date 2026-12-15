@@ -106,6 +106,7 @@ def drop_unreachable(f: &mut Fun) -> bool:
     let sp = 0
     seen[0] = 1
     stack[0] = 0
+    let reached = 1
     sp = 1
     while sp > 0:
         sp = sp - 1
@@ -114,14 +115,11 @@ def drop_unreachable(f: &mut Fun) -> bool:
             let e = f.succ_edge(b, q)
             let to = f.eto[e]
             if to >= 0 and seen[to] == 0:
+                reached = reached + 1
                 seen[to] = 1
                 stack[sp] = to
                 sp = sp + 1
-    let dead = 0
-    for b in 0..f.nb:
-        if seen[b] == 0:
-            dead = dead + 1
-    if dead == 0:
+    if reached == f.nb:
         return False
     for b in 0..f.nb:
         if seen[b] == 0:
@@ -143,6 +141,8 @@ def drop_unreachable(f: &mut Fun) -> bool:
     for b in 0..f.nb:
         if seen[b] == 1:
             let nb = map[b]
+            if nb == b:
+                continue
             f.bfirst[nb] = f.bfirst[b]
             f.blast[nb] = f.blast[b]
             f.pfirst[nb] = f.pfirst[b]
@@ -222,11 +222,10 @@ def merge_blocks(f: &mut Fun) -> bool:
                 # the jump goes, the block's instructions follow the rest of `a`
                 f.eargn[e] = 0
                 f.eto[e] = -1
+                # Only unlink_inst needs the owner during this pass.
+                if f.blk[t] != a:
+                    f.blk[t] = a
                 unlink_inst(f, t)
-                let i = f.bfirst[b]
-                while i >= 0:
-                    f.blk[i] = a
-                    i = f.nx[i]
                 if f.bfirst[b] >= 0:
                     let l = f.blast[a]
                     if l >= 0:
@@ -240,9 +239,25 @@ def merge_blocks(f: &mut Fun) -> bool:
                 into[b] = a
                 changed = True
     if changed:
+        # A parent is a root when assigned. If it moves later its index
+        # must be larger, so descending order resolves it first.
+        let pos = f.nb
+        while pos > 0:
+            pos = pos - 1
+            let parent = into[pos]
+            if parent != pos:
+                into[pos] = into[parent]
+            else:
+                # Original instructions form a prefix. Only the appended
+                # suffix needs its final owner, even in reverse chains.
+                let a = pos
+                let i = f.blast[a]
+                while i >= 0 and f.blk[i] != a:
+                    f.blk[i] = a
+                    i = f.pv[i]
         for q in 0..f.ne:
             let x = f.efrom[q]
-            while x >= 0 and into[x] != x:
+            if x >= 0 and into[x] != x:
                 x = into[x]
             f.efrom[q] = x
     return changed

@@ -213,6 +213,19 @@ def gr_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) 
             rv_addi(&mut g.a, d, ra, k)
             gr_st(g, i, d)
             return
+        # A low-halfword or low-word mask is a zero extension. Keep a
+        # resident mask as a single AND, even on targets without Zba/Zbb.
+        if op == int(Op.And) and r == int(Rp.I64):
+            let mask = g_res(g, f, f.b[i])
+            if f.op[mask] == int(Op.Const) and g.home[mask] < 0:
+                let bits = f.aux[mask]
+                if bits == 65535 or bits == 4294967295:
+                    let width = 2
+                    if bits == 4294967295:
+                        width = 4
+                    rv_extend(&mut g.a, d, ra, width, False)
+                    gr_st(g, i, d)
+                    return
         if (op == int(Op.And) or op == int(Op.Or) or op == int(Op.Xor)) and g_small_imm(g, f, f.b[i]):
             let k = f.aux[g_res(g, f, f.b[i])]
             if k >= 0 - 2048 and k < 2048:

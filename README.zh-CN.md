@@ -105,7 +105,7 @@ Linux 上用 `cfjit --print-target` 查看 JIT 将生成哪种机器码。准备
 
 [CFL2 实测](docs/explanation/performance.md#cfl2)中，含 256 个导出函数的库为 **56,787 字节**，本机解码中位数为 **1.228 毫秒**。静态链接可以只解码所需函数。
 
-Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,871,544 字节**，仅保留宿主目标为 **1,556,480 字节**。两者连续两代自举均逐字节一致。模块化自举从 **149 份库和一份清单**重建编译器。[七组同源增量对照](docs/architecture/performance-paths.md)中，修改入口一行的中位数从 **196.8 降至 158.3 毫秒**。触发完整重链接的另一处修改为 **271.4 毫秒**。可[在本机复测](docs/explanation/performance.md#reproduce-the-bootstrap)。
+Linux x86-64 的[完整编译器](docs/reference/profiles.zh-CN.md)为 **1,872,888 字节**，仅保留宿主目标为 **1,559,488 字节**。两者连续两代自举均逐字节一致。模块化自举从 **149 份库和一份清单**重建编译器。[七组同源增量对照](docs/architecture/performance-paths.md)中，修改入口一行的中位数从 **198.7 降至 158.3 毫秒**。触发完整重链接的另一处修改为 **275.6 毫秒**。[优化器实验](docs/architecture/optimizer.zh-CN.md)记录了二十项方案和回退验证。可[在本机复测](docs/explanation/performance.md#reproduce-the-bootstrap)。
 
 [增强版 CI](https://github.com/nostalgiatan/coffee/actions/runs/49187641414) 在 **Linux x86-64、Linux ARM64 和 Windows x86-64 各验证了 4,096 次 HTTP 响应**。Linux x86-64 的嵌入测试还校验了 100 万次 JIT 调用。这些测试验证负载下的正确性，耗时会随机器和运行环境变化。
 

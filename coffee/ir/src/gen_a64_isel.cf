@@ -94,6 +94,14 @@ def ga_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) 
     if op == int(Op.Add) or op == int(Op.Sub) or op == int(Op.Mul) or op == int(Op.And) or op == int(Op.Or) or op == int(Op.Xor):
         let ra = ga_src(g, f, f.a[i], 9)
         let d = ga_dst(g, i, 9)
+        # x * (1 + 2^k) wraps exactly like ADD Xd, Xn, Xn, LSL #k.
+        # a64_log2 only handles the address scales 1, 2, 4 and 8.
+        if op == int(Op.Mul) and r == int(Rp.I64) and g_small_imm(g, f, f.b[i]):
+            let factor = f.aux[g_res(g, f, f.b[i])]
+            if factor == 3 or factor == 5 or factor == 9:
+                a64_add_rr_lsl(&mut g.a, d, ra, ra, a64_log2(factor - 1))
+                ga_st(g, i, d)
+                return
         if (op == int(Op.Add) or op == int(Op.Sub)) and g_small_imm(g, f, f.b[i]):
             a64_addsub_ri(&mut g.a, op == int(Op.Sub), d, ra, f.aux[g_res(g, f, f.b[i])])
             ga_st(g, i, d)

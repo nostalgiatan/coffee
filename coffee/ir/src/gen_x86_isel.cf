@@ -335,6 +335,27 @@ def g_int_bin(g: &mut Gen, f: &Fun, i: int, d: int) -> void:
     let op = f.op[i]
     let a = g_res(g, f, f.a[i])
     let b = g_res(g, f, f.b[i])
+    # Exact low masks, including 0xffffffff which cannot use AND imm32.
+    # Match before swapping operands for a two-address destination.
+    if op == int(Op.And) and f.rep[i] == int(Rp.I64) and not g.a.acc.sbx:
+        let x = a
+        let m = b
+        if f.op[a] == int(Op.Const):
+            m = a
+            x = b
+        if f.op[m] == int(Op.Const) and f.rep[m] == int(Rp.I64):
+            let mask = f.aux[m]
+            # Keep MOV + AND for distinct registers on byte and word masks.
+            # The shorter MOVZX sequence slowed both bits and hash on Zen 4.
+            if mask == 4294967295 or ((mask == 255 or mask == 65535) and g.home[x] == d):
+                let width = 1
+                if mask == 65535:
+                    width = 2
+                elif mask == 4294967295:
+                    width = 4
+                let src = g_src(g, f, x, d)
+                g.a.extend(d, src, width, False)
+                return
     if op == int(Op.Sub):
         if g.home[b] == d and g.home[a] != d:
             # d holds b. Negate it in place and add a, which may still be live.

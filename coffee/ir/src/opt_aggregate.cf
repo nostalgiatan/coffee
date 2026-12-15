@@ -24,10 +24,25 @@ def fold_extracts(f: &mut Fun) -> bool:
 
 # ---- aggregate loads -------------------------------------------------------
 
+# Folding may have removed the final extract or exposed a different load.
+# Recheck the consumer before allocating scratch and scanning all operands.
+def has_load_extract(f: &Fun) -> bool:
+    for b in 0..f.nb:
+        let i = f.bfirst[b]
+        while i >= 0:
+            if f.op[i] == int(Op.Extract) and f.fwd[i] < 0 and f.uses[i] > 0:
+                let g = f.follow(f.a[i])
+                if f.op[g] == int(Op.Load) and f.rep[g] >= rp_first_agg() and f.uses[g] > 0:
+                    return True
+            i = f.nx[i]
+    return False
+
 # A `load` of an aggregate that is only ever taken apart by `extract`s becomes a `load` of each
 # element (at the same place, so memory is read when it was); the copy to the frame goes.
 def split_loads(f: &mut Fun, rs: &Reps) -> bool:
-    let bad: buf<int> = new_buf(int, f.ni + 1)
+    if not has_load_extract(f):
+        return False
+    # 0 unseen, -1 vetoed, -2 live extract, positive = split element base + 1.
     let base: buf<int> = new_buf(int, f.ni + 1)
     for b in 0..f.nb:
         let i = f.bfirst[b]
@@ -36,13 +51,16 @@ def split_loads(f: &mut Fun, rs: &Reps) -> bool:
                 let v = f.val_at(i, k)
                 if v >= 0:
                     let x = f.follow(v)
-                    if f.op[x] == int(Op.Load) and f.rep[x] >= rp_first_agg() and not (f.op[i] == int(Op.Extract) and k == 0):
-                        bad[x] = 1
+                    if f.op[x] == int(Op.Load) and f.rep[x] >= rp_first_agg():
+                        if f.op[i] != int(Op.Extract) or k != 0:
+                            base[x] = -1
+                        elif base[x] == 0 and f.fwd[i] < 0 and f.uses[i] > 0:
+                            base[x] = -2
             i = f.nx[i]
     for e in 0..f.ne:
         if f.eto[e] >= 0:
             for k in 0..f.eargn[e]:
-                bad[f.follow(f.pool[f.eargs[e] + k])] = 1
+                base[f.follow(f.pool[f.eargs[e] + k])] = -1
     let any = False
     let el: buf<int> = new_buf(int, 16)
     let nel = 0
@@ -50,7 +68,7 @@ def split_loads(f: &mut Fun, rs: &Reps) -> bool:
         let i = f.bfirst[b]
         while i >= 0:
             let r = f.rep[i]
-            if f.op[i] == int(Op.Load) and f.fwd[i] < 0 and r >= rp_first_agg() and bad[i] == 0:
+            if f.op[i] == int(Op.Load) and f.fwd[i] < 0 and r >= rp_first_agg() and f.uses[i] > 0 and base[i] == -2:
                 let n = rs.elems(r)
                 let ok = n > 0
                 for k in 0..n:

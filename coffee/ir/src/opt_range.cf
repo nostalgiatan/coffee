@@ -319,6 +319,19 @@ def range_checks(f: &mut Fun, dom: &DomInfo) -> bool:
             break
     if not looped:
         return False
+    # Match the rewrite below. Keep the broader candidate test intact:
+    # even an unreachable check can enable analysis of a different check.
+    let reachable = False
+    for r in 0..dom.np:
+        let t = f.blast[dom.rpo[r]]
+        if t >= 0 and f.op[t] == int(Op.CondBr):
+            let cm = f.follow(f.a[t])
+            if f.op[cm] == int(Op.Cmp) and f.aux[cm] == int(Pr.ULt) and not f.is_const(cm):
+                if f.rep[f.follow(f.a[cm])] == int(Rp.I64) and f.rep[f.follow(f.b[cm])] == int(Rp.I64):
+                    reachable = True
+                    break
+    if not reachable:
+        return False
     # a check against a length that is not a constant can only be settled by a loop condition against the
     # same value
     let upper: buf<int> = new_buf(int, f.ni + 1)

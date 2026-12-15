@@ -200,10 +200,16 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
                 if not pure_op(f.op[i]):
                     if f.op[i] == int(Op.Load) and f.rep[i] < rp_first_agg():
                         let same = -1
+                        let addr = -1
                         for q in 0..avn[b]:
                             let e = avl[b * 8 + q]
-                            if f.rep[e] == f.rep[i] and f.ty[e] == f.ty[i] and f.follow(f.a[e]) == f.follow(f.a[i]):
+                            if f.rep[e] != f.rep[i] or f.ty[e] != f.ty[i]:
+                                continue
+                            if addr < 0:
+                                addr = f.follow(f.a[i])
+                            if f.follow(f.a[e]) == addr:
                                 same = e
+                                break
                         if same >= 0:
                             replace_inst(f, i, same)
                             changed = True

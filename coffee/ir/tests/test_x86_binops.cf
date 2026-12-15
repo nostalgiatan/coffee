@@ -26,8 +26,44 @@ def check(op: int, rep: int, ra: int, rb: int, rd: int, want: &Asm) -> int:
         return 1
     return 0
 
+# Compare exact encodings independently of the allocator. Both orders of
+# the constant operand must still zero the high half for a 32-bit mask.
+def mask_case(mask: int, dst: int, width: int, reverse: bool) -> int:
+    let r = int(Rp.I64)
+    let f = new_fun("mask", r)
+    f.set_block(f.new_block())
+    let x = f.param(0, r, -1)
+    let k = f.cint(r, mask)
+    let a = x
+    let b = k
+    if reverse:
+        a = k
+        b = x
+    let i = f.raw(int(Op.And), r, -1, a, b, -1, 0)
+    let g = new_gen()
+    g.home[x] = 10
+    g.home[k] = -1
+    g.home[i] = dst
+    g_int_bin(&mut g, &f, i, dst)
+    let want = new_asm()
+    if width == 0:
+        want.mov_rr(dst, 10)
+        want.and_ri(dst, mask)
+    else:
+        want.extend(dst, 10, width, False)
+    if g.err != 0 or not g.a.c.same(&want.c):
+        say(f"MISS mask={mask} dst={dst} width={width}\n")
+        return 1
+    return 0
+
 def main() -> int:
     let m = 0
+    m += mask_case(255, 10, 1, False)
+    m += mask_case(65535, 10, 2, True)
+    m += mask_case(255, 9, 0, False)
+    m += mask_case(65535, 9, 0, False)
+    m += mask_case(4294967295, 9, 4, True)
+    m += mask_case(4294967295, 10, 4, False)
     let r = int(Rp.I64)
     # Two live inputs, spilled result. Only the result can be overwritten.
     let w = new_asm()

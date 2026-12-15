@@ -146,7 +146,28 @@ def cleanup_range() -> bool:
     let dom = dominators(&f)
     return not dom.cyclic and range_checks(&mut f, &dom) and f.is_const(f.a[t]) and f.cval(f.a[t]) == 1
 
+def cleanup_straight(owner: bool) -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("chain", r)
+    f.set_block(f.new_block())
+    let x = f.param(0, r, -1)
+    let v = x
+    for k in 0..64:
+        v = f.bin(int(Op.Xor), v, f.cint(r, k + 1))
+    if owner:
+        # Too large for stack promotion. Removing the unused load makes
+        # the allocation eligible for elimination in the following round.
+        let p = f.alloc(8192)
+        f.load(r, -1, p)
+        f.free_n(p, 8192)
+    let t = f.ret_v(x)
+    optimize(&mut f)
+    return f.bfirst[0] == t and f.follow(f.a[t]) == x and f.uses[x] == 1 and counts_match(&mut f)
+
 def main() -> int:
+    if not cleanup_straight(False) or not cleanup_straight(True):
+        say("incomplete straight-line cleanup\n")
+        return 1
     if not cleanup_edges():
         say("incorrect parameter or argument compaction\n")
         return 1

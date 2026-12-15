@@ -331,19 +331,18 @@ def layout_place(g: &mut Gen, v: int, cur: int, sz: int, down: bool) -> int:
 def edge_hazard(g: &Gen, f: &Fun, e: int) -> bool:
     let to = f.eto[e]
     let n = f.eargn[e]
-    let hazard = False
     for k in 0..n:
         let x = g_res(g, f, f.pool[f.eargs[e] + k])
         if f.op[x] == int(Op.Param) and f.blk[x] == to:
-            hazard = True
+            return True
         let hx = g_hid(g, x)
         if hx >= 0:
             let q = f.pfirst[to]
             for j in 0..k:
                 if g_hid(g, q) == hx:
-                    hazard = True
+                    return True
                 q = f.nx[q]
-    return hazard
+    return False
 
 # The values with a live range (`0..nd`) in the order the scan visits them: by the start of the range, the
 # lower number first. `g.ptop` is the last position.
@@ -351,18 +350,18 @@ def lscan_order(g: &Gen, nd: int) -> buf<int>:
     let top = g.ptop + 4
     let first: buf<int> = new_buf(int, top + 1)
     let link: buf<int> = new_buf(int, nd + 1)
-    for q in 0..top + 1:
-        first[q] = 0 - 1
+    # Zero-initialized buckets hold dense IDs plus one; zero ends a chain.
     let sd = nd - 1
     while sd >= 0:
         link[sd] = first[g.ra_lo[sd]]
-        first[g.ra_lo[sd]] = sd
+        first[g.ra_lo[sd]] = sd + 1
         sd = sd - 1
     let order: buf<int> = new_buf(int, nd + 1)
     let n = 0
     for q in 0..top + 1:
         let cd = first[q]
-        while cd >= 0:
+        while cd > 0:
+            cd = cd - 1
             order[n] = cd
             n = n + 1
             cd = link[cd]

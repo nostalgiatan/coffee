@@ -78,7 +78,11 @@ def strength_reduce(f: &mut Fun, dom: &DomInfo) -> bool:
         return False
     let nb = f.nb
     let inl: buf<int> = new_buf(int, nb + 1)
-    let work: buf<int> = new_buf(int, nb + 1)
+    # Reuse the traversal stack for back edge IDs, including parallel edges.
+    let capacity = nb
+    if f.ne > capacity:
+        capacity = f.ne
+    let work: buf<int> = new_buf(int, capacity + 1)
     let changed = False
     let k = dom.np - 1
     while k >= 1:
@@ -96,6 +100,7 @@ def strength_reduce(f: &mut Fun, dom: &DomInfo) -> bool:
                 if fb < 0 or fb >= nb or dom.idom[fb] < 0:
                     continue
                 if inl[fb] == 1:
+                    work[nback] = e
                     nback = nback + 1
                 elif ep >= 0:
                     ok = False
@@ -117,8 +122,9 @@ def strength_reduce(f: &mut Fun, dom: &DomInfo) -> bool:
             # its step: the same loop invariant added on every edge back
             let step = -1
             let good = True
-            for e in 0..f.ne:
-                if f.eto[e] == h and e != ep and f.efrom[e] >= 0 and f.efrom[e] < nb and dom.idom[f.efrom[e]] >= 0 and inl[f.efrom[e]] == 1 and good:
+            for be in 0..nback:
+                let e = work[be]
+                if good:
                     let a = f.follow(f.pool[f.eargs[e] + pi])
                     let sv = -1
                     if f.op[a] == int(Op.Add) and f.rep[a] == int(Rp.I64):
@@ -207,19 +213,17 @@ def strength_reduce(f: &mut Fun, dom: &DomInfo) -> bool:
                     if inv >= 0:
                         idx0 = sr_arith(f, pre, int(Op.Add), i0, inv)
                     start = sr_make(f, pre, int(Op.Index), int(Rp.Ptr), -1, f.follow(f.a[i]), idx0, f.aux[i])
-                for e in 0..f.ne:
-                    if f.eto[e] == h and f.efrom[e] >= 0 and f.efrom[e] < nb and dom.idom[f.efrom[e]] >= 0:
-                        if e == ep:
-                            sr_add_arg(f, e, start)
-                        elif inl[f.efrom[e]] == 1:
-                            let lb = f.efrom[e]
-                            let nv = 0
-                            if kind == 1:
-                                let sc = sr_arith(f, pre, int(Op.Mul), step, inv)
-                                nv = sr_make(f, lb, int(Op.Add), f.rep[i], f.ty[i], q, sc, 0)
-                            else:
-                                nv = sr_make(f, lb, int(Op.Index), int(Rp.Ptr), -1, q, step, f.aux[i])
-                            sr_add_arg(f, e, nv)
+                sr_add_arg(f, ep, start)
+                for be in 0..nback:
+                    let e = work[be]
+                    let lb = f.efrom[e]
+                    let nv = 0
+                    if kind == 1:
+                        let sc = sr_arith(f, pre, int(Op.Mul), step, inv)
+                        nv = sr_make(f, lb, int(Op.Add), f.rep[i], f.ty[i], q, sc, 0)
+                    else:
+                        nv = sr_make(f, lb, int(Op.Index), int(Rp.Ptr), -1, q, step, f.aux[i])
+                    sr_add_arg(f, e, nv)
                 cand[c * 4 + 3] = q
                 replace_inst(f, i, q)
                 made = made + 1
