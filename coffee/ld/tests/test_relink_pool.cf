@@ -1,0 +1,99 @@
+# Large marked pool: three live records separated by a discarded one.
+# Compare to a fresh link, then check rejection before the digest gate.
+from elf import *
+from kit import *
+
+def pool_object() -> Txt:
+    let o = new_obj()
+    let payload = new_txt()
+    for i in 0..32768:
+        payload.put_byte(i & 255)
+    w64(&mut o.ro, payload.n)
+    let left = o.rodata(&payload)
+    w64(&mut o.ro, 3)
+    o.rodata(&txt_of("gap"))
+    w64(&mut o.ro, payload.n)
+    let right = o.rodata(&payload)
+    w64(&mut o.ro, 0)
+    let empty = o.rodata(&new_txt())
+    let a = new_asm()
+    let entry = o.sym(&txt_of("main"))
+    a.begin_fun()
+    # Reference the terminator, a length prefix and two interior bytes.
+    a.lea_rip(1, 1, empty)
+    a.lea_rip(2, 1, left - 8)
+    a.lea_rip(1, 1, right + 100)
+    a.lea_rip(2, 1, left + 20)
+    a.ret()
+    a.end_fun()
+    o.define(entry, 0, a.pos())
+    return write_elf_sections(&o, &a, True)
+
+def image_copy(data: &Txt) -> ReplayImage:
+    let image = ReplayImage(b=new_buf(u8, data.n), n=data.n)
+    for i in 0..data.n:
+        image.b[i] = u8(data.b[i])
+    return image
+
+def main() -> int:
+    let old = pool_object()
+    let l = new_linker()
+    l.track_literals = True
+    add_obj(&mut l, &old, "old.o")
+    let before = link_exe(&mut l)
+    let ends = new_col()
+    ends.push(old.n)
+    let plan = new_txt()
+    if before.n == 0 or not record_layout(&l, &ends, &mut plan) or plan.n != 52 or rd32(&plan, 24) != 3:
+        return 1
+    let base = l.sc_off.b[2]
+    let gap = 256 + 32768 + 9
+    let right = gap + 12
+    let rela = l.sc_off.b[10]
+    let edit = copy_txt(&old)
+    edit.b[base + 264] = 77
+    edit.b[base + right + 8 + 32767] = 88
+    let full = new_linker()
+    add_obj(&mut full, &edit, "edited.o")
+    let expected = link_exe(&mut full)
+    let image = image_copy(&before)
+    if not replay_layout(&plan, 0, 1, 0, &mut edit, &mut image) or not edit.same(&old):
+        return 2
+    if expected.same(&before) or image.n != expected.n:
+        return 3
+    for i in 0..image.n:
+        if int(image.b[i]) != expected.b[i]:
+            return 4
+    for i in 0..9:
+        let bad = copy_txt(&old)
+        let receipt = copy_txt(&plan)
+        if i == 0:
+            # An additional live reference to an unlisted record.
+            wr64(&mut bad, rela + 3 * 24 + 16, gap + 8 - 4)
+        elif i == 1:
+            # Remove the only reference to the second listed record.
+            wr64(&mut bad, rela + 2 * 24 + 16, 256 - 4)
+        elif i == 2:
+            bad.b[base + gap + 11] = 1
+        elif i == 3:
+            wr64(&mut bad, base + gap, -1)
+        elif i == 4:
+            wr32(&mut receipt, 36, 256)
+        elif i == 5:
+            wr32(&mut receipt, 36, right + 1)
+        elif i == 6:
+            wr32(&mut receipt, 40, 32768 + 8)
+        elif i == 7:
+            wr32(&mut receipt, 24, 0xffffffff)
+        else:
+            receipt.n -= 1
+        image = image_copy(&before)
+        if replay_layout(&receipt, 0, 1, 0, &mut bad, &mut image):
+            return 10 + i
+    # An edit to dead payload remains visible to the whole-object check.
+    let dead = copy_txt(&old)
+    dead.b[base + gap + 8] = 'x'
+    image = image_copy(&before)
+    if not replay_layout(&plan, 0, 1, 0, &mut dead, &mut image) or dead.same(&old):
+        return 20
+    return 0

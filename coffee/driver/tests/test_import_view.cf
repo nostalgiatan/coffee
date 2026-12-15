@@ -1,0 +1,67 @@
+# Only the entry and checked build directory remain at consumer time.
+from test_api_frontier import require, put
+from files import *
+from cstr import *
+from libc import system, mkdir, chdir, rename, getpid of c
+
+def compile_entry(flag: &str, want: int, text: &str) -> Txt:
+    let cmd = f"coffee2 entry.cf --modules cache --function-units --static -j 1 --verify --time -o app {flag} >log 2>&1"
+    let status = system(cmd)
+    let log = read_file(&txt_of("log"))
+    if len(text) > 0:
+        require(find_in(&log, 0, log.n, text) >= 0, txt_str(&log))
+    if want < 0:
+        require(status == 256, txt_str(&log))
+        return log
+    require(status == 0 and system("./app") == want * 256, txt_str(&log))
+    return read_file(&txt_of("app"))
+
+def main() -> int:
+    let dir = f"import-view-{getpid()}"
+    require(mkdir(dir, 448) == 0 and chdir(dir) == 0, "fixture")
+    let pad = "    let z = 1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1\n"
+    let code = "def add(x: int) -> int:\n" + pad + "    return x + 2\n"
+    let view = "def view(a: &int, b: &int) -> &int:\n" + pad + "    return a\n"
+    let api = "from lib import add as score, view\n"
+    let forward = "def borrow(a: &int) -> &int:\n    let b = 4\n    return view(a, &b)\n"
+    let user = "def main() -> int:\n    let x = 40\n    return score(*borrow(&x))"
+    let src = api + forward + user
+    let frozen = "--frozen-imports"
+    put("entry.cf", src + "\n")
+    compile_entry(&frozen, -1, "import view")
+    put("lib.cf", code + view)
+    let orig = compile_entry("", 42, "compiled")
+    let image = read_file(&txt_of("cache/imports.view"))
+    require(image.n > 32 and find_in(&image, 0, image.n, "return x + 2") < 0, "private implementation retained")
+    require(rename("lib.cf", "hidden") == 0, "removing dependency")
+    put("entry.cf", src + " + 1\n")
+    let changed = compile_entry(&frozen, 43, "interfaces: 1 imports, 2 projected bodies")
+    put("entry.cf", src + "\n")
+    require(orig.same(&compile_entry(&frozen, 42, "interfaces:")), "restore")
+    put("entry.cf", src + " + 1\n")
+    require(system("set -- cache/lib_*.cflib && test -s \"$1\" && cp \"$1\" saved && printf broken >\"$1\"") == 0, "damage provider")
+    compile_entry(&frozen, -1, "contract changed")
+    require(system("cp saved cache/lib_*.cflib") == 0, "restore provider")
+    put("cache/imports.view", "torn")
+    compile_entry(&frozen, -1, "import view")
+    require(write_complete(&txt_of("cache/imports.view"), &image), "repair view")
+    compile_entry("--frozen-imports --features=other", -1, "import view")
+    put("entry.cf", api + forward + user + " + bad()\n")
+    compile_entry(&frozen, -1, "E200")
+    put("entry.cf", src + " + 1\nfrom missing import *\n")
+    compile_entry(&frozen, -1, "import view")
+    put("entry.cf", src + " + 1\n")
+    compile_entry("", -1, "not found")
+    require(rename("hidden", "lib.cf") == 0, "restore source")
+    require(changed.same(&compile_entry("", 43, "")), "frozen and live")
+    # A live provider edit must keep the import order, refresh the
+    # snapshot and use the changed body after the provider goes offline.
+    put("lib.cf", "def add(x: int) -> int:\n" + pad + "    return x + 4\n" + view)
+    compile_entry("", 45, "imports: replayed")
+    require(rename("lib.cf", "hidden") == 0, "hide changed provider")
+    put("entry.cf", src + "\n")
+    compile_entry(&frozen, 44, "interfaces:")
+    require(rename("hidden", "lib.cf") == 0, "restore changed provider")
+    put("lib.cf", code + "def view(a: &int, b: &int) -> &int:\n" + pad + "    return b\n")
+    compile_entry("", -1, "E400")
+    return 0

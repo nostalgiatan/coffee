@@ -1,0 +1,66 @@
+from pe_objects import *
+from coff import *
+from asm_a64 import *
+
+# Keep a nonzero private symbol value separate from instruction addends.
+def repeated_literals(arm: bool) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let start = o.sym(&txt_of("main"))
+    put_zeros(&mut o.ro, 4096)
+    if arm:
+        a64_adr_sym(&mut a, 0, 1, 4080)
+        a64_adr_sym(&mut a, 1, 1, 4092)
+        a64_ret(&mut a)
+        o.define(start, 0, a.pos())
+        return write_coff_arm64(&o, &a)
+    a.lea_rip(0, 1, 4080)
+    a.lea_rip(1, 1, 4092)
+    a.ret()
+    o.define(start, 0, a.pos())
+    return write_coff(&o, &a)
+
+def literal_target(e: &Txt, at: int, arm: bool) -> int:
+    let pc = 4096 + at - 1024
+    if arm:
+        let hi = rd32(e, at)
+        let pages = ((hi >> 29) & 3) | (((hi >> 5) & 0x7ffff) << 2)
+        return (pc & ~4095) + pages * 4096 + ((rd32(e, at + 4) >> 10) & 4095)
+    return pc + 7 + rd32(e, at + 3)
+
+def check_literals(machine: int) -> int:
+    let arm = machine == 0xaa64
+    let objects = new_buf(Txt, 1)
+    objects[0] = repeated_literals(arm)
+    let tab = rd32(&objects[0], 8)
+    wr32(&mut objects[0], tab + 8, 8)
+    let e = pe_link_objects(&objects, 1, machine)
+    if e.n < 1024 or not e.same(&pe_link_machine(&objects[0], 1, machine)):
+        return 1
+    let base = rd32(&e, 392 + 52)
+    let ptr = rd32(&e, 392 + 60) + rd32(&e, 392 + 48) - 8
+    if ptr < 1024 or ptr + 8 > e.n:
+        return 2
+    let at = rd64(&e, ptr) - pe_base() - 4096 + 1024
+    if at < 1024 or at + 16 > e.n or literal_target(&e, at, arm) != base + 4088:
+        return 3
+    let step = 7
+    if arm:
+        step = 8
+    if literal_target(&e, at + step, arm) != base + 4100:
+        return 4
+    if arm:
+        # A later branch to the cached constant pool is still invalid.
+        let raw = rd32(&objects[0], 40)
+        let rel = rd32(&objects[0], 44)
+        wr32(&mut objects[0], raw + 8, 0x94000000)
+        objects[0].b[rel + 28] = 3
+        if pe_link_machine(&objects[0], 1, machine).n != 0:
+            return 5
+    return 0
+
+def main() -> int:
+    let x = check_literals(0x8664)
+    let a = check_literals(0xaa64)
+    say(f"PE literals AMD64={x} ARM64={a}\n")
+    return x + a

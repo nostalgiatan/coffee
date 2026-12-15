@@ -50,6 +50,8 @@ jobs:
           cmp "$w/coffee2-modular" "$w/relinked"
       - name: Bootstrap the compiler from source-free CFL2 units
         run: coffee/driver/tools/modular-bootstrap.sh "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/units"
+      - name: Edit the driver with its imported sources offline
+        run: coffee/driver/tools/check-import-view.sh "$RUNNER_TEMP/w/coffee2" "$RUNNER_TEMP/views"
       - name: Check the example in both READMEs
         run: coffee/driver/tools/readme-example.sh "$RUNNER_TEMP/w/coffee2"
       - name: Compile and consume a source-free Coffee library
@@ -79,10 +81,10 @@ jobs:
           done
           export PATH="$TMPDIR:$PATH"
           mkdir "$TMPDIR/plans"
-          for tool in module_graph test_module_graph test_module_graph_cycles; do
+          for tool in module_graph test_module_graph test_module_graph_cycles test_module_graph_contract; do
             "$TMPDIR/coffee2" "coffee/driver/tools/$tool.cf" "${inc[@]}" -j 1 --verify -o "$TMPDIR/plans/${tool//_/-}"
           done
-          (cd "$TMPDIR/plans" && ./test-module-graph && ./test-module-graph-cycles)
+          (cd "$TMPDIR/plans" && ./test-module-graph && ./test-module-graph-cycles && ./test-module-graph-contract)
       - name: Verify modular timing and replay assertions
         run: |
           export TMPDIR="$RUNNER_TEMP/w"
@@ -187,7 +189,7 @@ jobs:
           "$TMPDIR/net-test"
           "$TMPDIR/coffee2" library/std/tests/test_reactor.cf -I library -j 1 --verify --static -o "$TMPDIR/reactor-test"
           "$TMPDIR/reactor-test"
-          for test in tasks task_groups task_subtrees task_frame async_flow async_range async_match async_owner async_owner_fields async_handler file_size file_modified copy_file time_bounds http_client websocket; do
+          for test in tasks task_groups task_subtrees task_frame async_flow async_range async_match async_owner async_owner_fields async_handler async_reassign file_size file_modified file_metadata copy_file time_bounds http_client websocket; do
             "$TMPDIR/coffee2" "library/std/tests/test_$test.cf" -I library -j 1 --verify --static -o "$TMPDIR/$test-test"
             timeout 30 "$TMPDIR/$test-test"
           done
@@ -250,6 +252,8 @@ jobs:
           ./copy-file
           cc objects/file-modified.o -o file-modified
           ./file-modified
+          cc objects/file-metadata.o -o file-metadata
+          ./file-metadata
           cc objects/remove-file.o -o remove-file
           ./remove-file
           cc objects/create-dir.o -o create-dir
@@ -296,7 +300,7 @@ jobs:
               printf 'Coffee\n' | cmp - "$RUNNER_TEMP/mac.out"
             fi
           done
-          for test in kind modes size modified copy remove create rename; do
+          for test in kind modes size modified metadata copy remove create rename; do
             app="objects/$test-${{ matrix.cpu }}-macos"
             chmod +x "$app"
             codesign --verify --strict --verbose "$app"
@@ -347,6 +351,8 @@ jobs:
           if ($LASTEXITCODE) { throw "ARM64 file size failed ($LASTEXITCODE)" }
           & ./file-modified.exe
           if ($LASTEXITCODE) { throw "ARM64 file timestamp failed ($LASTEXITCODE)" }
+          & ./file-metadata.exe
+          if ($LASTEXITCODE) { throw "ARM64 file metadata failed ($LASTEXITCODE)" }
           & ./copy-file.exe
           if ($LASTEXITCODE) { throw "ARM64 file copy failed ($LASTEXITCODE)" }
           & ./file-modes.exe

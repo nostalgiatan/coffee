@@ -2,7 +2,7 @@
 # remain separate. Reuse its parser, object naming, item table and linker.
 from main import *
 from graph_core import *
-from module_graph_cycles import *
+from module_graph_contract import *
 
 # Labels are for the report only. Object paths come from the driver's
 # ordered plan, including the hashed paths of separate entry functions.
@@ -24,7 +24,7 @@ class GraphCache:
     keys: DependencyGraph
     evidence: Txt
     detail: bool
-    facts: CycleFacts
+    facts: PlanFacts
 
 # The first 68 bytes hold context, output digest and unit/runtime count.
 # Match source rows in discovery order and compare every negative probe
@@ -183,6 +183,44 @@ def key_reason(fl: &Flat, tree: &Ast, spans: &Col, it: &Items, parent: &buf<int>
         reason.put(&f"\t{it.unit[y]}:{fl.src_of_line(tree.toks.line[tok])}:{json_word(tree, tok)}")
     return txt_str(&reason)
 
+# Item IDs distinguish overloads. The digest is precisely the two lanes
+# added by unit_keys, including inline bodies when the driver shares them.
+def contract_kind(kind: int) -> str:
+    if kind == int(Nk.Fn):
+        return "fn"
+    if kind == int(Nk.Class):
+        return "class"
+    if kind == int(Nk.Enum):
+        return "enum"
+    if kind == int(Nk.Let):
+        return "let"
+    return "alias"
+
+# Select cycle samples independently of the full contract. When both are
+# requested, trace the chain back to its root and find its line only once.
+def record_key(facts: &mut PlanFacts, fl: &Flat, tree: &Ast, spans: &Col, it: &Items, parent: &buf<int>, best: &mut buf<int>, u: int, x: int) -> void:
+    let v = it.unit[x]
+    let rank = 4
+    if parent[x] == -1:
+        rank = 2
+    elif parent[x] == -2:
+        rank = 3
+    let sample = facts.cycles.enabled and (best[v] == 0 or rank < best[v])
+    if not sample and not facts.contract:
+        return
+    let reason = key_reason(fl, tree, spans, it, parent, x)
+    if sample:
+        facts.cycles.add(u, v, rank, &reason)
+        best[v] = rank
+    if facts.contract:
+        let node = it.node[x]
+        let tok = item_name(tree, node)
+        let shared = 0
+        if it.inline_node[x] != 0:
+            shared = 1
+        let digest = Hash(a=it.ia[x], b=it.ib[x]).hex()
+        facts.keys.add(u, v, &f"{json_word(tree, tok)}\t{contract_kind(tree.kind[node])}\t{x}\t{fl.src_of_line(tree.toks.line[tok])}\t{shared}\t{txt_str(&digest)}\t{reason}")
+
 # Decode the sealed ownership suffix against the current hoisted AST.
 # Item ordinals by themselves have no stable meaning across edits.
 def load_references(fl: &Flat, tree: &Ast, dir: &Txt, ch: &Txt, plan: &mut OwnPlan, spans: &buf<Col>, cache: &mut GraphCache) -> bool:
@@ -236,23 +274,15 @@ def load_references(fl: &Flat, tree: &Ast, dir: &Txt, ch: &Txt, plan: &mut OwnPl
             pending.n -= 1
             let x = pending.b[pending.n]
             cache.keys.add(u, it.unit[x])
-            if cache.facts.enabled:
-                let v = it.unit[x]
-                let rank = 4
-                if parent[x] == -1:
-                    rank = 2
-                elif parent[x] == -2:
-                    rank = 3
-                if best[v] == 0 or rank < best[v]:
-                    cache.facts.add(u, v, rank, &key_reason(fl, tree, &spans[u], &it, &parent, x))
-                    best[v] = rank
+            if cache.facts.contract or cache.facts.cycles.enabled:
+                record_key(&mut cache.facts, fl, tree, &spans[u], &it, &parent, &mut best, u, x)
             for k in it.m_at[x]..it.m_at[x + 1]:
                 let y = it.m_list[k]
                 if it.unit[y] != u and seen[y] != u + 1:
                     pending.push(y)
                     seen[y] = u + 1
                     parent[y] = x
-        if cache.facts.enabled:
+        if cache.facts.cycles.enabled:
             for k in 0..cache.keys.out[u].n:
                 best[cache.keys.out[u].b[k]] = 0
     return True
@@ -297,7 +327,7 @@ def cache_graph(fl: &Flat, tree: &Ast, dir: &Txt, modular: bool, function_units:
 
 # The linker's input tables are contiguous. Retain both the edges in
 # emitted objects and those reached by section GC from the actual entry.
-def symbol_graph(ld: &Linker, fl: &Flat, tree: &Ast, objects: &mut DependencyGraph, live: &mut DependencyGraph, code: &mut DependencyGraph, detail: bool, facts: &mut CycleFacts) -> void:
+def symbol_graph(ld: &Linker, fl: &Flat, tree: &Ast, objects: &mut DependencyGraph, live: &mut DependencyGraph, code: &mut DependencyGraph, detail: bool, facts: &mut PlanFacts) -> void:
     let n = len(objects.out)
     let owner = new_buf(int, ld.y_sec.n)
     let counts = new_buf(int, ld.y_sec.n)
@@ -317,11 +347,11 @@ def symbol_graph(ld: &Linker, fl: &Flat, tree: &Ast, objects: &mut DependencyGra
         if u == v or u >= n or v >= n:
             continue
         objects.add(u, v)
-        if facts.enabled and counts[s] == 0:
+        if facts.cycles.enabled and counts[s] == 0:
             let state = "discarded"
             if ld.live[ld.r_sec.b[r]] != 0:
                 state = "live"
-            facts.add(u, v, 1, &f"{state}\t{txt_str(&ld.name_of(ld.y_nm.b[s]))}")
+            facts.cycles.add(u, v, 1, &f"{state}\t{txt_str(&ld.name_of(ld.y_nm.b[s]))}")
         counts[s] += 1
         if ld.live[ld.r_sec.b[r]] != 0:
             live.add(u, v)
@@ -329,7 +359,7 @@ def symbol_graph(ld: &Linker, fl: &Flat, tree: &Ast, objects: &mut DependencyGra
             let sec = ld.y_sec.b[ld.final_sym(s)]
             if sec >= 0 and ld.group_of(sec) == g_text():
                 code.add(u, v)
-    if detail:
+    if detail or facts.contract:
         for s in 0..ld.y_sec.n:
             if counts[s] > 0:
                 let name = ld.name_of(ld.y_nm.b[s])
@@ -337,7 +367,11 @@ def symbol_graph(ld: &Linker, fl: &Flat, tree: &Ast, objects: &mut DependencyGra
                 let kind = "data"
                 if sec >= 0 and ld.group_of(sec) == g_text():
                     kind = "code"
-                say(f"symbol\t{owner[s]}\t{owner[ld.final_sym(s)]}\t{counts[s]}\t{kept[s]}\t{kind}\t{txt_str(&name)}\n")
+                if facts.contract:
+                    facts.objects.add(owner[s], owner[ld.final_sym(s)], &f"{txt_str(&name)}\t{kind}\t{counts[s]}\t{kept[s]}")
+                if detail:
+                    say(f"symbol\t{owner[s]}\t{owner[ld.final_sym(s)]}\t{counts[s]}\t{kept[s]}\t{kind}\t{txt_str(&name)}\n")
+    if detail:
         # Lower.global_sym names the storage, which can live outside the
         # declaring file. Require a matching resolved definition.
         let node = tree.child[tree.root]
@@ -353,12 +387,12 @@ def symbol_graph(ld: &Linker, fl: &Flat, tree: &Ast, objects: &mut DependencyGra
 
 # An independent build must resolve even references from discarded code.
 # Add the unfiltered object pairs to the same graph as source dependencies.
-def add_object_dependencies(ld: &Linker, fl: &Flat, tree: &Ast, edges: &mut DependencyGraph, facts: &mut CycleFacts) -> void:
+def add_object_dependencies(ld: &Linker, fl: &Flat, tree: &Ast, edges: &mut DependencyGraph, facts: &mut PlanFacts) -> void:
     let live = dependency_graph(len(edges.out))
     let code = dependency_graph(len(edges.out))
     symbol_graph(ld, fl, tree, edges, &mut live, &mut code, False, facts)
 
-def import_graph(scope: &ModuleScope, n: int, detail: bool, facts: &mut CycleFacts) -> DependencyGraph:
+def import_graph(scope: &ModuleScope, n: int, detail: bool, facts: &mut PlanFacts) -> DependencyGraph:
     let edges = dependency_graph(n)
     let rows = &scope.uses
     for i in 0..rows.n:
@@ -367,7 +401,7 @@ def import_graph(scope: &ModuleScope, n: int, detail: bool, facts: &mut CycleFac
         if v < 0:
             continue
         edges.add(u, v)
-        if detail or facts.enabled:
+        if detail or facts.cycles.enabled or facts.contract:
             let original = "*"
             let local = "*"
             if rows.local[i] >= 0:
@@ -375,8 +409,10 @@ def import_graph(scope: &ModuleScope, n: int, detail: bool, facts: &mut CycleFac
                 original = "@module"
             if rows.remote[i] >= 0:
                 original = scope.spelling(rows.remote[i])
-            if facts.enabled:
-                facts.add(u, v, 0, &f"{rows.line[i]}\t{original}\t{local}")
+            if facts.contract:
+                facts.imports.add(u, v, &f"{original}\t{local}\t{rows.line[i]}")
+            if facts.cycles.enabled:
+                facts.cycles.add(u, v, 0, &f"{rows.line[i]}\t{original}\t{local}")
             if detail:
                 say(f"binding\t{u}\t{v}\t{rows.line[i]}\t{original}\t{local}\n")
     return edges

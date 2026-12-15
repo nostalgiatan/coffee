@@ -1,0 +1,45 @@
+from check import *
+
+# The direct dispatch must agree with the operator vocabulary even at
+# a logical EOF followed by another dot in the backing buffer.
+def delimiters() -> int:
+    let text = "([{,:.}])"
+    let t = lex(&text)
+    let bad = miss_count(&t, len(text) + 2)
+    for i in 0..len(text):
+        bad += miss(&t, i, op1_kind(byte(&text, i)))
+        bad += miss_pos(&t, i, 1, i + 1)
+        if t.start[i] != i or t.end[i] != i + 1:
+            bad += 1
+    let dots = bytes_of_str("....")
+    let cut = lex_bytes(&dots, 3)
+    bad += miss(&cut, 0, int(Tk.DotDot))
+    bad += miss(&cut, 1, int(Tk.Dot))
+    if cut.start[1] != 2 or cut.end[1] != 3:
+        bad += 1
+    let close = lex(")]}")
+    for i in 0..3:
+        bad += miss(&close, i, int(Tk.Error))
+    return bad
+
+# A partial group must stop at the logical input bound. A tab after
+# complete groups still reports an error at the original byte position.
+def spaces() -> int:
+    let b = bytes_of_str("                tail")
+    let bad = 0
+    for n in 0..17:
+        let t = lex_bytes(&b, n)
+        bad += miss_count(&t, 1)
+        bad += miss(&t, 0, int(Tk.Eof))
+        bad += miss_pos(&t, 0, 1, n + 1)
+        if t.start[0] != n or t.end[0] != n:
+            bad += 1
+    let tab = lex("        \tx\n")
+    bad += miss(&tab, 0, int(Tk.Error))
+    bad += miss_pos(&tab, 0, 1, 9)
+    bad += miss(&tab, 1, int(Tk.Indent))
+    bad += miss_pos(&tab, 2, 1, 10)
+    return bad
+
+def main() -> int:
+    return delimiters() + spaces()

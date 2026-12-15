@@ -299,7 +299,30 @@ def mach_add_mode(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Col, 
     let unused = Col(b=new_buf(int, 0), n=0)
     return mach_add_ordered(b, arm, o, a, seen, closed_unit, &mut unused)
 
+# The final writer can copy both payloads straight from the validated
+# object. Only partial links need to accumulate them in Obj.
+class MachPayload:
+    pool_at: int
+    pool_size: int
+    data_at: int
+    data_size: int
+
+def mach_payload() -> MachPayload:
+    return MachPayload(pool_at=0, pool_size=0, data_at=0, data_size=0)
+
 def mach_add_ordered(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Col, closed_unit: bool, order: &mut Col) -> bool:
+    let payload = mach_payload()
+    if not mach_decode(b, arm, o, a, seen, closed_unit, order, &mut payload):
+        return False
+    if payload.data_size > 0:
+        mach_copy(&mut o.data, b, payload.data_at, payload.data_at + payload.data_size)
+    if payload.pool_size > 0:
+        pad_to(&mut o.ro, 16)
+        mach_copy(&mut o.ro, b, payload.pool_at, payload.pool_at + payload.pool_size)
+    return True
+
+def mach_decode(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Col, closed_unit: bool,
+                order: &mut Col, payload: &mut MachPayload) -> bool:
     if not mach_layout(b, arm):
         return False
     let size = rd64(b, 144)
@@ -332,12 +355,11 @@ def mach_add_ordered(b: &Txt, arm: bool, o: &mut Obj, a: &mut Asm, seen: &mut Co
     if not mach_symbols(b, arm, base, o, seen, &mut index, &mut starts, writable, order):
         return False
     if writable > 0:
-        let start = rd32(b, 232 + local * 80)
-        mach_copy(&mut o.data, b, start, start + writable)
+        payload.data_at = rd32(b, 232 + local * 80)
+        payload.data_size = writable
     if pool > 0:
-        pad_to(&mut o.ro, 16)
-        let start = rd32(b, 232)
-        mach_copy(&mut o.ro, b, start, start + pool)
+        payload.pool_at = rd32(b, 232)
+        payload.pool_size = pool
     pad_to(&mut a.c, 16)
     return mach_code(b, arm, o, a, &index, &starts, pool, ro, closed_unit)
 

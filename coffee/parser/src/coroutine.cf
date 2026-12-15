@@ -202,6 +202,21 @@ def coroutine_same_type(a: &Ast, x: int, y: int) -> bool:
             return False
     return True
 
+# Reuse the initializer's ownership proof only for the same direct
+# constructor or factory. The ordinary assignment checks the arguments,
+# evaluates them with the old owner live, then drops it before the next spill.
+def coroutine_replacement(a: &Ast, init: int, stmt: int) -> bool:
+    let rhs = a.pb[stmt]
+    if a.pd[stmt] != 1 or a.kind[rhs] != a.kind[init]:
+        return False
+    let target = a.pa[rhs]
+    if a.kind[target] != int(Nk.Name) or not coroutine_same(a, a.tok[target], a.tok[a.pa[init]]):
+        return False
+    if a.kind[rhs] == int(Nk.StructLit):
+        return True
+    # Empty constructors are represented as ordinary calls.
+    return a.pb[rhs] < 0 and a.pd[rhs] < 0 and (a.child[init] >= 0 or a.child[rhs] < 0)
+
 # Map original token spellings to declaration nodes or class storage kinds.
 class SegmentNames:
     names: buf<int>
@@ -544,34 +559,59 @@ class Coroutine:
         elif self.owners.states[self.owners.slot(a, cls)] != int(CoroutineClass.Owner):
             return False
         let name = a.pa[decl]
+        # Follow the original statement list alongside the node scan. Only
+        # direct assignments between two direct waits in this suite qualify.
+        let stmt = a.next[decl]
+        let last_wait = -1
+        let last_write = -1
+        let can_replace = elem < 0 and a.pd[decl] != 2 and not coroutine_same(a, source, name)
         for i in self.offset..self.offset + len(self.uses):
+            let direct = i == stmt
+            if direct:
+                stmt = a.next[i]
+                if a.kind[i] == int(Nk.Await):
+                    last_wait = i
             let binding = -1
             if i != decl and (a.kind[i] == int(Nk.Let) or a.kind[i] == int(Nk.For) or a.kind[i] == int(Nk.Fn)):
                 binding = a.pa[i]
-            elif elem >= 0 and a.kind[i] == int(Nk.Arm):
+            elif (elem >= 0 or can_replace) and a.kind[i] == int(Nk.Arm):
                 # A pattern may bind more than one name. Do not turn
                 # any such binding into a field access before resolution.
                 for q in a.tok[i]..a.end[a.pa[i]]:
-                    if a.toks.kind[q] == int(Tk.Ident) and coroutine_same(a, q, name):
-                        return False
-            elif elem >= 0 and a.kind[i] == int(Nk.Param):
+                    if a.toks.kind[q] == int(Tk.Ident):
+                        if elem >= 0 and coroutine_same(a, q, name):
+                            return False
+                        if can_replace and coroutine_same(a, q, source):
+                            can_replace = False
+            elif a.kind[i] == int(Nk.Param) or a.kind[i] == int(Nk.Try):
                 binding = a.tok[i]
-            elif elem >= 0 and a.kind[i] == int(Nk.Try):
-                binding = a.pc[i]
+                if a.kind[i] == int(Nk.Try):
+                    binding = a.pc[i]
+                if elem < 0:
+                    if coroutine_same(a, binding, source):
+                        can_replace = False
+                    continue
             elif a.kind[i] == int(Nk.Assign) and a.kind[a.pa[i]] == int(Nk.Name):
                 binding = a.tok[a.pa[i]]
             elif a.kind[i] == int(Nk.Class) or a.kind[i] == int(Nk.TypeAlias):
                 return False
-            # Only the initializer uses the source name. Every spill uses
-            # the owner name, even after the last user-written access.
-            if binding >= 0 and source >= 0 and i < decl and coroutine_same(a, source, binding):
-                return False
+            # A later binding can hide the factory without invalidating
+            # the original call. Never reuse its proof after that point.
+            if binding >= 0 and source >= 0 and coroutine_same(a, source, binding):
+                if i < decl:
+                    return False
+                can_replace = False
             if binding >= 0 and coroutine_same(a, name, binding):
+                if can_replace and direct and last_wait >= 0 and a.kind[i] == int(Nk.Assign) and coroutine_replacement(a, init, i):
+                    last_write = i
+                    continue
                 # Sibling with scopes can reuse an alias. An enclosing
                 # owner still rejects shadowing anywhere inside its body.
                 if a.pd[decl] == 2 and a.kind[i] == int(Nk.Let) and a.pd[i] == 2 and (i < decl or i >= a.pd[block]):
                     continue
                 return False
+        if last_write > last_wait:
+            return False
         if elem >= 0:
             self.box_buffer(a, decl, block, elem, result)
             return True

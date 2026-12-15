@@ -217,8 +217,14 @@ def save_imports(file: &Txt, key: &Txt, tk: &Tokens) -> void:
             data[p + 5 + j] = u8(int(tk.end[q]) >> (8 * j))
             data[p + 9 + j] = u8(int(tk.line[q]) >> (8 * j))
         p += 13
+    write_packed_record(file, &mut data, end)
+
+# Both import records and checked views reserve 32 bytes after the payload.
+def write_packed_record(file: &Txt, data: &mut buf<u8>, end: int) -> void:
+    if end < 0 or end + 32 > len(*data):
+        return
     let h = new_hash()
-    h.add_packed(&data, 0, end)
+    h.add_packed(data, 0, end)
     let check = h.prefix_digest()
     for i in 0..32:
         data[end + i] = u8(check.b[i])
@@ -226,11 +232,11 @@ def save_imports(file: &Txt, key: &Txt, tk: &Tokens) -> void:
     if fd < 0:
         return
     let pos = 0
-    while pos < len(data):
-        let room = len(data) - pos
+    while pos < end + 32:
+        let room = end + 32 - pos
         if room > 65536:
             room = 65536
-        let done = write(fd, (int(buf_ptr(data)) + pos) as object, room)
+        let done = write(fd, (int(buf_ptr(*data)) + pos) as object, room)
         if done <= 0:
             break
         pos += done

@@ -1,0 +1,42 @@
+from std.fs import FileMetadata, file_metadata, file_size, file_modified_ms, create_dir, write_file, remove_file, remove_dir
+from std.io import IoCode
+
+def unavailable(path: &str) -> bool:
+    try:
+        let data = file_metadata(path)
+    except Error as err:
+        return err.code == int(IoCode.Open)
+    return False
+
+def matches(data: FileMetadata, path: &str, expected: int) -> bool raises Error:
+    let stamp = file_modified_ms(path)?
+    return data.size == expected and data.size == file_size(path) and data.modified_ms == stamp
+
+def metadata_error(err: Error) -> int:
+    return 20 + err.code
+
+@catch(metadata_error)
+def main() -> int:
+    let root = "metadata test-咖啡"
+    let path = root + "/bytes"
+    if not create_dir(&root):
+        return 1
+    if not unavailable("") or not unavailable(&root) or not unavailable(&path):
+        return 2
+    write_file(&path, "")
+    let invalid = path + "\0suffix"
+    if not unavailable(&invalid):
+        return 3
+    let empty = file_metadata(&path)
+    if not matches(empty, &path, 0):
+        return 4
+    write_file(&path, "A\0咖啡")
+    let full = file_metadata(&path)
+    if not matches(full, &path, 8) or empty.size != 0:
+        return 5
+    when target.os == "linux":
+        if not unavailable("/dev/null"):
+            return 6
+    if not remove_file(&path) or not unavailable(&path) or not remove_dir(&root):
+        return 7
+    return 0

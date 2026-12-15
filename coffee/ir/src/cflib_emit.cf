@@ -167,6 +167,50 @@ def portable_instance_refs(a: &Ast, t: &mut Tys, lw: &mut Lower, pending: &mut b
             return new_buf(int, 0)
     return masks
 
+# Both "return x" and "return take x" can transfer the checked input.
+def portable_move_value(a: &Ast, n: int) -> int:
+    if n >= 0 and a.kind[n] == int(Nk.Unary) and a.pc[n] == int(Tk.KwTake):
+        return a.pa[n]
+    return n
+
+# Only a private (take T) -> T whose entire body returns its parameter
+# is transparent. A scalar use still goes through normal specialization.
+def portable_identity(a: &Ast, fn: int, sig: int, t: &Tys) -> bool:
+    if fn < 0 or a.pc[fn] < 0 or a.pd[fn] == 1 or type_param_count(a, fn) != 1:
+        return False
+    if sig < 0 or t.kind[sig] != int(Ty.Fn) or t.count_of(sig) != 1 or not t.marked(sig, 0):
+        return False
+    if t.kind[t.c[sig]] != int(Ty.Param) or t.arg(sig, 0) != t.c[sig]:
+        return False
+    let p = a.next[a.child[fn]]
+    let ret = a.child[a.pc[fn]]
+    if ret < 0 or a.kind[ret] != int(Nk.Return) or a.next[ret] >= 0:
+        return False
+    let value = portable_move_value(a, a.pa[ret])
+    return value >= 0 and a.kind[value] == int(Nk.Name) and same_tok(a, a.tok[value], a.tok[p])
+
+# Inspect without editing. A chain must end at a proven selector or at
+# a named take parameter of the export, with the same type throughout.
+def portable_forwarded(a: &Ast, ty: &Typer, g: &Syms, t: &Tys, n: int, result: int) -> int:
+    while n >= 0 and ty.node[n] == result and a.kind[n] == int(Nk.Call):
+        let callee = a.pa[n]
+        let arg = a.child[n]
+        if callee < 0 or a.kind[callee] != int(Nk.Name) or arg < 0 or a.next[arg] >= 0:
+            break
+        if not portable_identity(a, ty.fn_decl(g, a, a.tok[callee]), ty.node[callee], t):
+            break
+        n = arg
+    return portable_move_value(a, n)
+
+# Whole-tree checks scan detached calls too. Clear only the links of
+# verified identity wrappers after the complete expression has matched.
+def detach_forwarders(a: &mut Ast, n: int, leaf: int) -> void:
+    while n != leaf and a.kind[n] == int(Nk.Call):
+        let arg = a.child[n]
+        a.pa[n] = -1
+        a.child[n] = -1
+        n = arg
+
 # CFL2 can return an original owner from an export, but an internal call
 # cannot carry it. Recognize the exact pure selector after ownership checking.
 # The same template can still have ordinary scalar instances.
@@ -182,17 +226,21 @@ def portable_selector(a: &Ast, fn: int, sig: int, t: &Tys) -> bool:
     let x = a.next[flag]
     let y = a.next[x]
     let branch = a.child[a.pc[fn]]
-    if branch < 0 or a.kind[branch] != int(Nk.If) or a.pc[branch] >= 0:
+    if branch < 0 or a.kind[branch] != int(Nk.If):
         return False
     let cond = a.pa[branch]
     if a.kind[cond] != int(Nk.Name) or not same_tok(a, a.tok[cond], a.tok[flag]):
         return False
     let first = a.child[a.pb[branch]]
     let last = a.next[branch]
+    if a.pc[branch] >= 0:
+        if last >= 0 or a.kind[a.pc[branch]] != int(Nk.Block):
+            return False
+        last = a.child[a.pc[branch]]
     if first < 0 or last < 0 or a.next[first] >= 0 or a.next[last] >= 0 or a.kind[first] != int(Nk.Return) or a.kind[last] != int(Nk.Return):
         return False
-    let yes = a.pa[first]
-    let no = a.pa[last]
+    let yes = portable_move_value(a, a.pa[first])
+    let no = portable_move_value(a, a.pa[last])
     return yes >= 0 and no >= 0 and a.kind[yes] == int(Nk.Name) and a.kind[no] == int(Nk.Name) and same_tok(a, a.tok[yes], a.tok[x]) and same_tok(a, a.tok[no], a.tok[y])
 
 def portable_taken_name(a: &Ast, fn: int, arg: int) -> bool:
@@ -205,7 +253,7 @@ def portable_taken_name(a: &Ast, fn: int, arg: int) -> bool:
         p = a.next[p]
     return False
 
-# Only a single tail call with named inputs can be expanded. No argument
+# Only a single return with named owner inputs can be expanded. No argument
 # evaluation or intermediate cleanup can move across the branch.
 def specialize_owner_selectors(a: &mut Ast, ty: &mut Typer, g: &Syms, t: &Tys) -> void:
     let it = a.child[a.root]
@@ -217,9 +265,18 @@ def specialize_owner_selectors(a: &mut Ast, ty: &mut Typer, g: &Syms, t: &Tys) -
         let ret = a.child[a.pc[fn]]
         if ret < 0 or a.kind[ret] != int(Nk.Return) or a.next[ret] >= 0 or a.pa[ret] < 0:
             continue
-        let call = a.pa[ret]
-        let result = ty.node[call]
-        if a.kind[call] != int(Nk.Call) or result < 0 or (t.kind[result] != int(Ty.Str) and t.kind[result] != int(Ty.Named)):
+        let outer = a.pa[ret]
+        let result = ty.node[outer]
+        if a.kind[outer] != int(Nk.Call) or result < 0 or (t.kind[result] != int(Ty.Str) and t.kind[result] != int(Ty.Named)):
+            continue
+        let call = portable_forwarded(a, ty, g, t, outer, result)
+        if call < 0 or ty.node[call] != result:
+            continue
+        if portable_taken_name(a, fn, call):
+            detach_forwarders(a, outer, call)
+            a.pa[ret] = call
+            continue
+        if a.kind[call] != int(Nk.Call):
             continue
         let callee = a.pa[call]
         if callee < 0 or a.kind[callee] != int(Nk.Name) or not portable_selector(a, ty.fn_decl(g, a, a.tok[callee]), ty.node[callee], t):
@@ -227,12 +284,19 @@ def specialize_owner_selectors(a: &mut Ast, ty: &mut Typer, g: &Syms, t: &Tys) -
         let flag = a.child[call]
         if flag < 0 or a.kind[flag] != int(Nk.Name) or a.next[flag] < 0:
             continue
-        let x = a.next[flag]
-        let y = a.next[x]
-        if not portable_taken_name(a, fn, x) or not portable_taken_name(a, fn, y) or a.next[y] >= 0:
+        let left = a.next[flag]
+        let right = a.next[left]
+        if right < 0 or a.next[right] >= 0:
+            continue
+        let x = portable_forwarded(a, ty, g, t, left, result)
+        let y = portable_forwarded(a, ty, g, t, right, result)
+        if not portable_taken_name(a, fn, x) or not portable_taken_name(a, fn, y):
             continue
         if same_tok(a, a.tok[x], a.tok[y]) or ty.node[x] != result or ty.node[y] != result:
             continue
+        detach_forwarders(a, outer, call)
+        detach_forwarders(a, left, x)
+        detach_forwarders(a, right, y)
         let block = a.add(int(Nk.Block), a.tok[ret])
         let first = a.add(int(Nk.Return), a.tok[ret])
         if a.count > len(ty.node):

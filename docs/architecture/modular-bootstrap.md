@@ -19,7 +19,57 @@ The optional replay layout is unnecessary for an unchanged executable.
 The [distribution graph](../../coffee/driver/tools/module_graph_distribution.md)
 recreates object, live and code edges with only the ordered library set.
 The bootstrap compares every non-runtime symbol edge with a source build.
-Source imports and type references still require compiler inputs.
+For edits limited to the entry, a [checked import view](#checked-imports)
+can also replace the original dependency files after a joint build.
+
+<a id="checked-imports"></a>
+
+## Editing the entry with dependencies offline
+
+Keep the compiler, working directory, paths, flags and local build directory
+unchanged. Start from a successful joint check of a multi-file program with
+source imports. Edit a function body in the entry. The following example
+uses Linux and keeps the output name fixed.
+
+```bash
+mkdir -p target
+build=(coffee2 main.cf -I src --modules target/units --function-units
+       --static --verify --time -j 1 -o target/app)
+"${build[@]}"
+# Edit main.cf. Imported source files may now be offline.
+"${build[@]}" --frozen-imports
+```
+
+**Frozen means pinned.** The driver deliberately ignores changes to
+imported files and newly shadowing paths. To pick up changes, restore the
+sources and run the original command. If the entry's import boundary,
+declarations or ownership proof changes, or a required library is damaged,
+the frozen command fails. Only the entry may need new units. The option
+does not turn a distribution into a general source-level dependency.
+
+The [view](../../coffee/driver/src/module_view.cf) captures selected
+segments before alias rewriting. It keeps actual declarations, inline
+candidates, generic bodies and contextual syntax. It replaces eligible
+large suites with line-preserving gaps and records their original node
+counts. Its seal covers the import plan digest, declaration shape, body
+keys and gap table. Binding and lexer rows use separate cache slots for
+the shortened text. The driver rechecks the entry and requires current
+keys, libraries and borrow summaries before accepting any skipped body.
+A stale proof in live mode triggers a full retry.
+
+Ordinary `--modules` builds and `--incremental --function-units` can
+reuse projections automatically while checking live files and failed
+lookups. A changed provider retains the full expansion. The modules build
+also refreshes the offline view. Plain incremental builds can defer that
+work. The local view **contains source fragments**. Never package it with
+the manifest and libraries. The cache is trusted, private and disposable.
+
+[Run the real driver check](../../coffee/driver/tools/check-import-view.sh)
+to remove all 148 imported files from the input tree, change the usage
+return code and compare the edited and restored executables against clean
+outputs. The [negative cases](../../coffee/driver/tests/test_import_view.cf)
+cover broken records, changed flags, a damaged CFL2 provider and stale
+borrow origins.
 
 ## Reusing import discovery after an edit
 
@@ -57,10 +107,10 @@ split flag. The manifest already identifies the units. Count source
 `unit` rows before comparing symbol edges. File counts exclude the
 synthetic functions and the distribution includes two runtimes.
 
-The current driver has 148 source units and five separate entry functions
-in the split build. With both runtimes the distribution holds 155
-libraries. All 2,731 source-to-source symbol rows matched the filtered
-distribution. In the default build 150 libraries yielded 2,702 such rows.
+The current driver has 149 source units and five separate entry functions
+in the split build. With both runtimes the distribution holds 156
+libraries. All 2,762 source-to-source symbol rows matched the filtered
+distribution. In the default build 151 libraries yielded 2,733 such rows.
 Both builds restored their own executable with an empty tool search path
 and the split compiler rebuilt the whole-program fixed point.
 
@@ -68,7 +118,7 @@ and the split compiler rebuilt the whole-program fixed point.
 
 The [graph tool](../../coffee/driver/tools/module_graph.md#component-build-plan)
 can print a deterministic schedule with `--build-plan`. On the current
-compiler the 148 source files form 132 import components in 24 batches.
+compiler the 149 source files form 133 import components in 24 batches.
 The split distribution, including both runtimes, yields 132 object
 components in 17 batches. A batch lists independent components given
 the selected edges. The command only prints a plan.
@@ -88,11 +138,15 @@ on `a3a633c` removed ten frozen files for a lexer edit and twelve for a
 driver edit after an initial joint check. Both binaries matched clean
 builds. Extra staging and linking outweighed the savings on this sample.
 
-The next boundary is a checked declaration snapshot for those two
-directions. Include the exact signatures, field layouts, return origins
-and fingerprints of inlined bodies. Reject a hit if the proof changes.
-Test a body-only edit and a change of borrowed origin independently.
-Measure the complete compile and link before extending the scheme.
+Use `--contract-owner driver` with a repository-relative graph, or
+`--contract-component ID` from that exact plan. With absolute inputs,
+use the exact owner label, such as the absolute path to the driver source
+directory. In this build the driver imports 65 bindings. It has 1,635
+key witnesses and 649 object witnesses, or 1,718 and 659 with the
+entry split. A [contract report](../../coffee/driver/tools/module_graph.md)
+provides the incoming requirements for one component. The next step is
+to compile an edited non-entry component using the checked requirements
+without widening the entry-only proof to arbitrary package cycles.
 
 ## Stage zero and local edits
 
@@ -282,8 +336,8 @@ This is a closed, trusted set for a single program. The public
 libraries imported by other source programs. A unit can use rich internal
 types because every caller and callee was checked together. A single
 unit does not give an unrelated program a source-level interface.
-The build still resolves sources on edits. The source-free operation is
-`--link-modules`. Digests detect accidental changes and do not authenticate
+Ordinary edits resolve live sources. Only `--link-modules` works with
+the distribution alone. Frozen entry edits also require the local cache. Digests detect accidental changes and do not authenticate
 the publisher.
 
 Use the same compiler revision and target settings for both commands.

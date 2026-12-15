@@ -596,6 +596,7 @@ def pe_bind(obj: &Txt, sec: &mut PeSections, exports: &Names, binding: &buf<int>
 def pe_patch(obj: &Txt, sec: &mut PeSections, arm64: bool, code: &mut Txt, sites: &mut Col, ro_at: int, data_at: int) -> bool:
     let tab = rd32(obj, 8)
     let rs = sec.rs
+    let private_rva = 0
     sec.rva[rs] += ro_at
     if sec.ds != 0:
         sec.rva[sec.ds] += data_at
@@ -612,13 +613,22 @@ def pe_patch(obj: &Txt, sec: &mut PeSections, arm64: bool, code: &mut Txt, sites
             # branch targets. Only the private .rdata symbol still needs
             # COFF lookup. Portable inputs also resolve local definitions.
             let dst = 0
-            if not sec.bound or id == 0:
-                dst = rd16(obj, tab + 18 * id + 12)
             let target = sec.used[id]
-            if dst != 0:
-                target = ld_symbol_rva(sec.rva[dst], rd32(obj, tab + 18 * id + 8), sec.size[dst])
-                if sec.rva[dst] == 0 or target < 0 or (dst < rs and target == sec.rva[dst] + sec.size[dst]):
-                    return pe_fail("invalid COFF relocation target")
+            if id == 0:
+                # All private literals share one section symbol. Keep its
+                # validated base, never the per-instruction addend.
+                dst = rs
+                if private_rva == 0:
+                    private_rva = ld_symbol_rva(sec.rva[rs], rd32(obj, tab + 8), sec.size[rs])
+                    if private_rva <= 0:
+                        return pe_fail("invalid COFF relocation target")
+                target = private_rva
+            elif not sec.bound:
+                dst = rd16(obj, tab + 18 * id + 12)
+                if dst != 0:
+                    target = ld_symbol_rva(sec.rva[dst], rd32(obj, tab + 18 * id + 8), sec.size[dst])
+                    if sec.rva[dst] == 0 or target < 0 or (dst < rs and target == sec.rva[dst] + sec.size[dst]):
+                        return pe_fail("invalid COFF relocation target")
             let width = 4
             if not arm64 and ty == 1:
                 width = 8

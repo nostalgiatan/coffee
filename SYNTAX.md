@@ -820,7 +820,9 @@ buffer element can also survive suspension. [Nested fixed arrays](library/std/te
 can appear inside one outer buffer, such as `buf<[Ticket; 2]>`. Declare the field types before
 the enclosing class and the class before the task. The compiler
 infers the type from a constructor or a previously declared, non-throwing
-factory with an explicit class result. Keep other owners and borrows
+factory with an explicit class result. Between two direct waits in that suite,
+`g = acquire(g.id + 1)` can replace a class owner created by the same
+unshadowed factory. The old value drops on assignment. Keep other owners and borrows
 within a segment. See [waits and cancellation](docs/reference/async.md).
 
 <a id="安全缓冲区-buft"></a>

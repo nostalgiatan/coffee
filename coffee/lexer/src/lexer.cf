@@ -575,8 +575,12 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
     while i < n:
         if at_bol:
             # Measure indentation; blank and comment-only lines are ignored.
-            let ind = 0
             let j = i
+            # Consume complete indentation groups. The scalar loop handles
+            # residual spaces and reports each tab at its original column.
+            while j >= 0 and j + 4 <= size and src[j] == 32 and src[j + 1] == 32 and src[j + 2] == 32 and src[j + 3] == 32:
+                j += 4
+            let ind = j - i
             let c = sbyte(src, j)
             while c == ' ' or c == '\t':
                 if c == '\t':
@@ -643,6 +647,37 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
                 line = line + 1
                 line_start = i
                 at_bol = depth == 0 and not cont
+            # Handle frequent punctuation before literal and operator
+            # classification. Keep '..' on the longest-match path.
+            elif c == ',' or c == ':' or (c == '.' and sbyte(src, i + 1) != '.'):
+                let k = int(Tk.Dot)
+                if c == ',':
+                    k = int(Tk.Comma)
+                elif c == ':':
+                    k = int(Tk.Colon)
+                t.push(k, i, i + 1, line, col)
+                i += 1
+            elif c == '(' or c == '[' or c == '{':
+                let k = int(Tk.LParen)
+                if c == '[':
+                    k = int(Tk.LBracket)
+                elif c == '{':
+                    k = int(Tk.LBrace)
+                depth += 1
+                t.push(k, i, i + 1, line, col)
+                i += 1
+            elif c == ')' or c == ']' or c == '}':
+                let k = int(Tk.RParen)
+                if c == ']':
+                    k = int(Tk.RBracket)
+                elif c == '}':
+                    k = int(Tk.RBrace)
+                if depth == 0:
+                    k = int(Tk.Error)
+                else:
+                    depth -= 1
+                t.push(k, i, i + 1, line, col)
+                i += 1
             elif c == '#':
                 i = skip_line_comment(src, i)
             elif c == '/' and sbyte(src, i + 1) == '*':
@@ -706,13 +741,6 @@ def lex_into(src: &buf<int>, size: int, from: int, n: int, t: &mut Tokens, at_bo
                         t.push(int(Tk.Error), i, e, line, col)
                         i = e - 1
                     else:
-                        if k1 == int(Tk.LParen) or k1 == int(Tk.LBracket) or k1 == int(Tk.LBrace):
-                            depth = depth + 1
-                        elif k1 == int(Tk.RParen) or k1 == int(Tk.RBracket) or k1 == int(Tk.RBrace):
-                            if depth == 0:
-                                k1 = int(Tk.Error)
-                            else:
-                                depth = depth - 1
                         t.push(k1, i, i + 1, line, col)
                     i = i + 1
     let col = i - line_start + 1

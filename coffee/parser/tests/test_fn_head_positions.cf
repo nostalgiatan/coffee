@@ -1,0 +1,53 @@
+from parser import *
+
+# Exercise the same entry used when an approved body is skipped.
+def head(src: str) -> Ast:
+    let bytes = bytes_of_str(&src)
+    let tokens = lex_bytes(&bytes, len(src))
+    let a = new_ast(bytes, len(src), tokens)
+    a.root = a.parse_fn_head(0, -1, False)
+    return a
+
+def main() -> int:
+    let src = "def f(mut self, "
+    for i in 0..513:
+        if i % 3 == 0:
+            src += "mut "
+        elif i % 3 == 1:
+            src += "take "
+        src += f"arg{i}: int, "
+    src += ") -> void:\n    return\n"
+    let a = head(src)
+    if a.err_count != 0 or not a.at(int(Tk.Colon)):
+        return 1
+    let p = a.child[a.root]
+    if p < 0 or a.kind[p] != int(Nk.SelfParam) or a.pd[p] != 1 or a.tok[p] != 4 or a.end[p] != 5:
+        return 2
+    let at = 6
+    for i in 0..513:
+        p = a.next[p]
+        let flag = -1
+        if i % 3 != 2:
+            flag = i % 3 + 1
+            at += 1
+        if p < 0 or a.kind[p] != int(Nk.Param) or a.pd[p] != flag or a.tok[p] != at or a.end[p] != at + 3:
+            return 3
+        let ty = a.pa[p]
+        if ty < 0 or a.kind[ty] != int(Nk.TypeRef) or a.tok[ty] != at + 2 or a.end[ty] != at + 3:
+            return 4
+        at += 4
+    if a.next[p] != -1 or a.pos != at + 3 or a.tok[a.pb[a.root]] != at + 2:
+        return 5
+    # A second modifier must remain under the cursor for both diagnostics.
+    let bad = head("def f(mut take x: int):\n")
+    if bad.pos != 4 or bad.err_count != 2 or bad.err_tok[0] != 4 or bad.err_tok[1] != 4:
+        return 6
+    if bad.err_code[0] != int(Ec.ExpectedName) or bad.err_code[1] != int(Ec.ExpectedClose) or bad.toks.col[4] != 11:
+        return 7
+    let receiver = head("def f(take self):\n")
+    if receiver.err_count != 1 or receiver.err_tok[0] != 4 or receiver.err_code[0] != int(Ec.UnexpectedToken) or receiver.pos != 6:
+        return 8
+    let borrow = head("def f(take x: &T):\n")
+    if borrow.err_count != 1 or borrow.err_tok[0] != 6 or borrow.err_code[0] != int(Ec.UnexpectedToken) or borrow.pos != 9:
+        return 9
+    return 0

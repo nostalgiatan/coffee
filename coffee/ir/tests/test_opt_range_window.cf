@@ -1,0 +1,101 @@
+from opt import *
+from verify import *
+
+# Update a[i - gap] in a forward loop. Mode 3 uses the Add form that
+# the vectorizer recognizes as a shifted read/modify/write stream.
+def window_case(mode: int) -> bool:
+    let r = int(Rp.I64)
+    let f = new_fun("window", r)
+    let entry = f.new_block()
+    let head = f.new_block()
+    let body = f.new_block()
+    let step = f.new_block()
+    let done = f.new_block()
+    let fail = f.new_block()
+    f.set_block(entry)
+    let base = f.param(entry, int(Rp.Ptr), -1)
+    let length = f.param(entry, r, -1)
+    let other = f.param(entry, r, -1)
+    let gap = 4
+    if mode == 2:
+        gap = 9223372036854775806
+    let start = f.cint(r, gap)
+    if mode == 4:
+        start = f.cint(r, gap - 1)
+    if mode == 5:
+        start = other
+    if mode == 6:
+        gap = 0 - 9223372036854775807 - 1
+    f.arg(start)
+    f.br(head)
+    f.set_block(head)
+    let i = f.param(head, r, -1)
+    if mode == 11:
+        f.condbr(f.cmp(int(Pr.SGt), length, i), f.mk_edge(body), f.mk_edge(done))
+    elif mode == 1:
+        f.condbr(f.cmp(int(Pr.SGe), i, length), f.mk_edge(done), f.mk_edge(body))
+    else:
+        let pr = int(Pr.SLt)
+        if mode == 7:
+            pr = int(Pr.SLe)
+        let out = done
+        if mode == 8:
+            out = body
+        f.condbr(f.cmp(pr, i, length), f.mk_edge(body), f.mk_edge(out))
+    f.set_block(body)
+    let index = f.bin(int(Op.Sub), i, f.cint(r, gap))
+    if mode == 3:
+        index = f.bin(int(Op.Add), i, f.cint(r, -4))
+    let bound = length
+    if mode == 9:
+        bound = other
+    let checked = index
+    if mode == 0:
+        # CSE must forward the duplicate before range analysis.
+        checked = f.raw(int(Op.Sub), r, -1, i, f.cint(r, gap), -1, 0)
+    let check = f.cmp(int(Pr.ULt), checked, bound)
+    let t = f.condbr(check, f.mk_edge(step), f.mk_edge(fail))
+    f.set_block(step)
+    let addr = f.index(base, index, 8)
+    let one = f.cint(r, 1)
+    f.store(addr, f.bin(int(Op.Add), f.load(r, -1, addr), one))
+    let delta = one
+    if mode == 10:
+        delta = f.cint(r, 2)
+    f.arg(f.bin(int(Op.Add), i, delta))
+    f.br(head)
+    f.set_block(done)
+    f.ret_v(i)
+    f.set_block(fail)
+    f.unreachable()
+    let before = verify(&f)
+    if before.n != 0:
+        return False
+    graph_passes(&mut f)
+    if mode == 0 and f.follow(checked) != index:
+        return False
+    let after = verify(&f)
+    if after.n != 0:
+        return False
+    if mode == 3:
+        if f.a[t] != check or not vectorize(&mut f):
+            return False
+        let vec = verify(&f)
+        return vec.n == 0
+    if mode >= 4 and mode != 11:
+        return f.a[t] == check
+    if not f.is_const(f.a[t]) or f.cval(f.a[t]) != 1 or f.uses[check] != 0:
+        return False
+    if not fold_branches(&mut f) or f.op[t] != int(Op.Br) or f.eto[f.aux[t]] != step:
+        return False
+    let folded = verify(&f)
+    return folded.n == 0
+
+def main() -> int:
+    let errors = 0
+    set_vector_loops(True)
+    for mode in 0..12:
+        if not window_case(mode):
+            say(f"window case {mode} failed\n")
+            errors = errors + 1
+    return errors

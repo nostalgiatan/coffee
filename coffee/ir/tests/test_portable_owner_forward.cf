@@ -1,0 +1,85 @@
+from cflib_emit import *
+
+def forward_lib(src: str, opt: int) -> Txt:
+    return build_portable_ast(parse_flat(src), opt)
+
+def forward_cases(opt: int, explicit: bool) -> int:
+    let move = ""
+    let tail = "    return y\n"
+    if explicit:
+        move = "take "
+        tail = "    else:\n        return take y\n"
+    let head = "class Box:\n    text: str\n"
+    head += f"def relay<T>(take x: T) -> T:\n    return {move}x\n"
+    head += f"def pick<T>(left: bool, take x: T, take y: T) -> T:\n    if left:\n        return {move}x\n" + tail
+    let word = "c def word(flag: bool, take a: str, take b: str) -> str:\n"
+    let box = "c def box(flag: bool, take a: Box, take b: Box) -> Box:\n"
+    let pass = "c def forward(take a: str) -> str:\n"
+    let scalar = "c def number(n: int) -> int:\n    return relay(n)\n"
+    let src = head + word + f"    return relay(pick(flag, relay({move}a), relay(relay({move}b))))\n"
+    src += box + f"    return relay(relay(pick(flag, relay({move}b), a)))\n"
+    src += pass + f"    return relay(relay({move}a))\n" + scalar
+    let data = forward_lib(src, opt)
+    let x = cfl_index(&data)
+    if x.count != 5 or x.names[4].n != 0 or x.arity[4] != 1 or x.refs[4] != 0:
+        return 1
+    # Only the scalar relay is serialized. Both owner kinds must retain
+    # exactly the hand-written result operands, including reversed order.
+    let direct = head + word + "    if flag:\n        return a\n    return b\n"
+    direct += box + "    if flag:\n        return b\n    return a\n"
+    direct += pass + "    return a\n" + scalar
+    if not data.same(&forward_lib(direct, opt)):
+        return 2
+    for i in 0..3:
+        let lw = reader_lower()
+        if load_portable(&data, &mut lw, &x.names[i]) != 0 or lw.lib.nf != 1:
+            return 3
+        let drops = 0
+        for j in lw.lib.f_i0[0]..lw.lib.f_i0[0] + lw.lib.f_ni[0]:
+            if lw.lib.op[j] == int(Op.Free):
+                drops += 1
+        if (i == 0 and drops != 2) or (i == 1 and drops != 4) or (i == 2 and drops != 0):
+            return 4
+    return 0
+
+def forward_limits(opt: int) -> int:
+    let decl = "def relay<T>(take x: T) -> T:\n"
+    let relay = decl + "    return x\n"
+    let api = "c def keep(take a: str) -> str:\n"
+    let call = "    return relay(a)\n"
+    if forward_lib(relay + api + call, opt).n == 0:
+        return 5
+    if forward_lib(decl + "    let n = 1\n    return x\n" + api + call, opt).n != 0:
+        return 6
+    if forward_lib("c " + relay + api + call, opt).n != 0:
+        return 7
+    if forward_lib(relay + api + "    return relay(clone a)\n", opt).n != 0:
+        return 8
+    let choose = "def pick<T>(flag: bool, take x: T, take y: T) -> T:\n    if flag:\n        return x\n    else:\n        return y\n"
+    let word = "c def word(flag: bool, take a: str, take b: str) -> str:\n"
+    if forward_lib(relay + choose + word + "    return relay(pick(flag, relay(a), a))\n", opt).n != 0:
+        return 9
+    if forward_lib(relay + choose + word + "    return relay(pick(flag, relay(a), clone b))\n", opt).n != 0:
+        return 10
+    if forward_lib(relay + choose + word + "    return relay(pick(not flag, a, b))\n", opt).n != 0:
+        return 11
+    let altered = "def pick<T>(flag: bool, take x: T, take y: T) -> T:\n    if flag:\n        return x\n    else:\n        return x\n"
+    if forward_lib(relay + altered + word + "    return relay(pick(flag, a, b))\n", opt).n != 0:
+        return 12
+    if forward_lib("def relay(take x: str) -> str:\n    return x\n" + api + call, opt).n != 0:
+        return 13
+    if forward_lib(relay + "c def keep(take a: str, b: &str) -> str:\n    return relay(*b)\n", opt).n != 0:
+        return 14
+    return 0
+
+def main() -> int:
+    for opt in 0..2:
+        let rc = forward_cases(opt, False)
+        if rc == 0:
+            rc = forward_cases(opt, True)
+        if rc == 0:
+            rc = forward_limits(opt)
+        if rc != 0:
+            say(f"portable forwarding check {rc} failed at -O{opt}\n")
+            return rc
+    return 0

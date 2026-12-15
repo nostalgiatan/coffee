@@ -1,0 +1,141 @@
+# Run beside module-graph with coffee2 on PATH. Two owners share a job.
+from files import *
+from flat import *
+from cstr import *
+from libc import system, chdir, getpid, mkdir of c
+
+def fixture() -> bool:
+    let dir = f"graph-contract-{getpid()}"
+    let suffix = 0
+    while access(dir, 0) == 0:
+        suffix += 1
+        dir = f"graph-contract-{getpid()}-{suffix}"
+    if mkdir(dir, 493) != 0 or chdir(dir) != 0:
+        return False
+    write_file(&txt_of("entry.cf"), &txt_of("from peer import *\nfrom api import wrap as pick, more\nimport extra as d\nfrom blank import *\ndef unused() -> int: return d.lost() + pick()\ndef main() -> int: return pick() + another() + more()\n"))
+    write_file(&txt_of("peer.cf"), &txt_of("from entry import *\nfrom api import more\ndef another() -> int: return more()\n"))
+    write_file(&txt_of("api.cf"), &txt_of("from leaf import *\ndef wrap() -> int: return get()\ndef more() -> int: return 4\ndef spare() -> int: return 90\n"))
+    write_file(&txt_of("extra.cf"), &txt_of("def lost() -> int: return 31\n"))
+    write_file(&txt_of("blank.cf"), &txt_of("def unrelated() -> int: return 14\n"))
+    write_file(&txt_of("leaf.cf"), &txt_of("let deposit = 2\ndef get() -> int: return deposit\n"))
+    return True
+
+def includes(out: &Txt, text: &str) -> bool:
+    if find_in(out, 0, out.n, text) >= 0:
+        return True
+    say(f"missing {text}\n{txt_str(out)}")
+    return False
+
+def rejected(command: &str, status: int, reason: &str) -> bool:
+    let rc = system(f"../module-graph {command} > bad")
+    let log = read_file(&txt_of("bad"))
+    if rc == 256 * status and includes(&log, reason) and find_in(&log, 0, log.n, "plan\t") < 0 and find_in(&log, 0, log.n, "external\t") < 0:
+        return True
+    say(f"unexpected status {rc} for {command}\n{txt_str(&log)}")
+    return False
+
+def invalid(plan: &str) -> bool:
+    if not rejected("entry.cf --build-plan --owners --contract-owner app", 2, "usage") or not rejected("--link-modules parts --build-plan --owners --contract-component 1", 2, "usage"):
+        return False
+    if not rejected("entry.cf --incremental cache --owners --contract-owner app", 2, "usage") or not rejected("entry.cf --incremental cache --build-plan --contract-owner app", 2, "usage"):
+        return False
+    if not rejected(&f"{plan} --contract-component 0", 2, "usage") or not rejected(&f"{plan} --contract-component 18446744073709551617", 2, "usage"):
+        return False
+    if not rejected(&f"{plan} --contract-component 1 --contract-owner api", 2, "usage") or not rejected(&f"{plan} --contract-owner", 2, "usage"):
+        return False
+    return rejected(&f"{plan} --contract-owner absent", 1, "unknown contract owner") and rejected(&f"{plan} --contract-component 6", 1, "unknown contract component")
+
+def check_owner(plan: &str) -> bool:
+    let cmd = f"../module-graph {plan} --explain-cycles"
+    if system(f"{cmd} > plain && {cmd} --contract-owner app > app.plan && {cmd} --contract-owner peer > peer.plan && {cmd} --contract-component 5 > by-id") != 0:
+        return False
+    let out = read_file(&txt_of("app.plan"))
+    if not file_matches(&txt_of("peer.plan"), &out) or not file_matches(&txt_of("by-id"), &out):
+        return False
+    # Removing exactly the extension must restore the original cycle plan.
+    let start = find_in(&out, 0, out.n, "external\t")
+    let end = find_in(&out, 0, out.n, "batch\t")
+    if start < 0 or end < start:
+        return False
+    let plain = slice(&out, 0, start)
+    plain.put_all(&slice(&out, end, out.n))
+    if not file_matches(&txt_of("plain"), &plain) or not includes(&out, "\ncontract\t1\t5\t5\t6\t5\nbatch\t1\t5\n"):
+        return False
+    let rows = slice(&out, start, end)
+    if find_in(&rows, 0, rows.n, "external\t5\t5\t") >= 0 or find_in(&rows, 0, rows.n, "spare") >= 0 or find_in(&rows, 0, rows.n, "unrelated") >= 0:
+        return False
+    if not includes(&rows, "external\t5\t2\tapp\tapi\t0\t2\timport\twrap\tpick\t2\n") or not includes(&rows, "external\t5\t4\tapp\tblank\t0\t5\timport\t*\t*\t4\n"):
+        return False
+    if not includes(&rows, "external\t5\t2\tpeer\tapi\t1\t2\tkey\t__cfm2_more\tfn\t3\t3\t1\t") or not includes(&rows, "\tinterface\tdirect\t5\t2:2:__cfm2_wrap\t3:2:get\n"):
+        return False
+    if not includes(&rows, "\tglobal\t0\t3:1:deposit\n") or not includes(&rows, "external\t5\t1\tapp\tleaf\t0\t3\tobject\tcoffee_g_deposit\tdata\t1\t1\n"):
+        return False
+    # A single symbol has both a discarded and a retained call.
+    return includes(&rows, "\tobject\t__cfm2_wrap\tcode\t2\t1\n") and includes(&rows, "\tobject\t__cfm4_lost\tcode\t1\t0\n")
+
+def check_reuse(plan: &str) -> bool:
+    if system(f"../module-graph {plan} --contract-owner api > reuse && ../module-graph {plan} --contract-owner leaf > empty") != 0:
+        return False
+    let reuse = read_file(&txt_of("reuse"))
+    let empty = read_file(&txt_of("empty"))
+    if not includes(&reuse, "component\t2\t1\t0\treuse\n") or not includes(&reuse, "contract\t1\t2\t1\t2\t1\n") or not includes(&reuse, "external\t2\t1\tapi\tleaf\t2\t3\tobject\tget\tcode\t1\t1\n"):
+        return False
+    return includes(&empty, "contract\t1\t1\t0\t0\t0\n") and find_in(&empty, 0, empty.n, "external\t") < 0
+
+def check_split(flags: &str) -> bool:
+    let cmd = f"entry.cf --modules parts --function-units {flags} --contract-component 5"
+    if system(f"../module-graph {cmd} > split.plan") != 0:
+        return False
+    let out = read_file(&txt_of("split.plan"))
+    if not includes(&out, "member\t5\t6\tentry.cf#unused\tapp\tparts/fn_") or not includes(&out, "external\t5\t3\tapp\textra\t6\t4\tobject\t__cfm4_lost\tcode\t1\t0\n"):
+        return False
+    if not includes(&out, "contract\t1\t5\t5\t9\t6\n") or not includes(&out, "\tinterface\tdirect\t5\t2:2:__cfm2_wrap\t3:2:get\t3:1:deposit\n"):
+        return False
+    write_file(&txt_of("leaf.cf"), &txt_of("let deposit = 8\ndef get() -> int: return deposit\n"))
+    return rejected(&cmd, 1, "mismatch")
+
+# Editing a shared body changes its interface digest without changing the
+# digest of the other declaration in the same file.
+def fingerprint(out: &Txt, name: &str) -> Txt:
+    let start = find_in(out, 0, out.n, &f"\tkey\t{name}\tfn\t")
+    if start >= 0:
+        for i in 0..6:
+            start = find_in(out, start + 1, out.n, "\t")
+            if start < 0:
+                return new_txt()
+        if start + 33 < out.n and out.b[start + 33] == 9:
+            return slice(out, start + 1, start + 33)
+    return new_txt()
+
+def check_edit(build: &str, plan: &str) -> bool:
+    write_file(&txt_of("leaf.cf"), &txt_of("let deposit = 2\ndef get() -> int: return deposit\n"))
+    write_file(&txt_of("api.cf"), &txt_of("from leaf import *\ndef wrap() -> int: return get()\ndef more() -> int: return 5\ndef spare() -> int: return 90\n"))
+    if system(f"{build} --incremental cache -o app > edit.log 2>&1 && ../module-graph {plan} --contract-owner app > edit.plan") != 0:
+        return False
+    let before = read_file(&txt_of("app.plan"))
+    let after = read_file(&txt_of("edit.plan"))
+    let more = fingerprint(&before, "__cfm2_more")
+    let updated = fingerprint(&after, "__cfm2_more")
+    let wrap = fingerprint(&before, "__cfm2_wrap")
+    return more.n == 32 and updated.n == 32 and not more.same(&updated) and wrap.n == 32 and wrap.same(&fingerprint(&after, "__cfm2_wrap"))
+
+def main() -> int:
+    if not fixture():
+        return 1
+    let build = "coffee2 entry.cf -j 1 -O0 --static --verify"
+    if system(f"{build} --incremental cache -o app > build.log 2>&1 && {build} --modules parts --function-units -o split > split.log 2>&1") != 0:
+        return 2
+    let flags = "--owners --build-plan --owner app=. --owner peer=peer.cf --owner api=api.cf --owner leaf=leaf.cf --owner extra=extra.cf --owner blank=blank.cf"
+    let plan = f"entry.cf --incremental cache {flags} --changed-owner app"
+    if not invalid(&plan):
+        return 3
+    if not check_owner(&plan):
+        return 4
+    if not check_reuse(&plan):
+        return 5
+    if not check_split(&flags):
+        return 6
+    if not check_edit(&build, &plan):
+        return 7
+    say("PASS owner contracts: selection, SCCs, evidence, reuse, split units, invalid and stale inputs, interface digests\n")
+    return 0

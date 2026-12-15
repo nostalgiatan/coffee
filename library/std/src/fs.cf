@@ -1,5 +1,5 @@
 from libc import write as copy_write of c
-from std.platform.files import platform_path_mode, platform_file_size, platform_modified_parts, platform_unlink, platform_create_dir, platform_remove_dir, platform_rename
+from std.platform.files import platform_path_mode, platform_file_parts, platform_unlink, platform_create_dir, platform_remove_dir, platform_rename
 from std.time import clock_value
 from std.core.files import append_open_flags, truncate_open_flags
 from std.core.lines import LineState, scan_line, finish_line, line_pending
@@ -215,7 +215,8 @@ def rename_path(source: &str, destination: &str) -> bool:
 def file_size(path: &str) -> int:
     if len(path) == 0 or sys_path_has_nul(path):
         return -1
-    let size = platform_file_size(path)
+    let parts = platform_file_parts(path, True, False)
+    let size = parts[0]
     if size < 0:
         return -1
     return size
@@ -256,7 +257,21 @@ def copy_file(source: &str, destination: &str) -> bool:
 def file_modified_ms(path: &str) -> int raises Error:
     if len(path) == 0 or sys_path_has_nul(path):
         raise Error(int(IoCode.Open), "invalid file path")
-    let parts = platform_modified_parts(path)
-    if parts[1] < 0:
+    let parts = platform_file_parts(path, False, True)
+    if parts[2] < 0:
         raise Error(int(IoCode.Open), f"cannot get file modification time: {path}")
-    return clock_value(parts[0], parts[1], False)?
+    return clock_value(parts[1], parts[2], False)?
+
+class FileMetadata:
+    size: int
+    modified_ms: int
+
+# One native query returns byte length, Unix seconds and nanoseconds.
+def file_metadata(path: &str) -> FileMetadata raises Error:
+    if len(path) == 0 or sys_path_has_nul(path):
+        raise Error(int(IoCode.Open), "invalid file path")
+    let parts = platform_file_parts(path, True, True)
+    if parts[0] < 0 or parts[2] < 0:
+        raise Error(int(IoCode.Open), f"cannot get file metadata: {path}")
+    let stamp = clock_value(parts[1], parts[2], False)?
+    return FileMetadata(size=parts[0], modified_ms=stamp)

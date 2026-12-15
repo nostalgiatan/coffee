@@ -1,0 +1,49 @@
+from own_probe import *
+
+def main() -> int:
+    let types = "class Pair:\n    p: &mut str\n    q: &mut str\nclass Box:\n    inner: Pair\nclass Outer:\n    box: Box\nclass Root:\n    outer: Outer\n"
+    let edit = "def edit(x: &mut str) -> void:\n    *x = \"new\"\n"
+    let run = types + edit + "def run(r: &mut str, s: &mut str, flag: bool) -> int:\n    let root = Root(outer=Outer(box=Box(inner=Pair(p=r, q=s))))\n"
+    let start = run + "    let a = clone root.outer\n"
+    let project = "    let b = clone a.box\n"
+    let call = "    edit(&mut *b.inner.p)\n"
+    let m = origins(start + project + call + "    return len(r)\n", 401)
+    m += origins(start + project + call + "    return len(s)\n", 0)
+    let last = start + project + "    let pair = clone b.inner\n    edit(&mut *pair.p)\n"
+    m += origins(last + "    return len(r)\n", 401)
+    m += origins(last + "    return len(s)\n", 0)
+    let whole = start + "    let mid = clone a.box\n    let b = clone mid\n" + call
+    m += origins(whole + "    return len(r)\n", 401)
+    m += origins(whole + "    return len(s)\n", 0)
+    let held = start + "    let view: &str = r\n" + project
+    m += origins(held + call + "    return len(view)\n", 401)
+    m += origins(held + "    let old = len(view)\n" + call + "    return old\n", 0)
+    let changed = start + "    a.box.inner.p = s\n" + project + call
+    m += origins(changed + "    return len(r)\n", 0)
+    m += origins(changed + "    return len(s)\n", 401)
+    let branch = start + project + "    if flag:\n        a.box.inner.p = s\n        b = clone a.box\n" + call
+    m += origins(branch + "    return len(r)\n", 401)
+    m += origins(branch + "    return len(s)\n", 401)
+    # Two independent clone sites can have the same member spelling.
+    let repeated = types + "class Level:\n    box: Outer\n" + edit + "def run(r: &mut str, s: &mut str) -> int:\n    let top = Level(box=Outer(box=Box(inner=Pair(p=r, q=s))))\n    let a = clone top.box\n" + project + call
+    m += origins(repeated + "    return len(r)\n", 401)
+    m += origins(repeated + "    return len(s)\n", 0)
+    # A source write after the clone cannot redirect the clone's loans.
+    let snapshot = start + project + "    a.box.inner.p = s\n" + call
+    m += origins(snapshot + "    return len(r)\n", 401)
+    m += origins(snapshot + "    return len(s)\n", 0)
+    let cycle = start + project + "    let next = clone b\n    b = clone next\n" + call
+    m += origins(cycle + "    return len(r)\n", 401)
+    m += origins(cycle + "    return len(s)\n", 0)
+    m += origins(start + "    let b = a.box\n    return 0\n", 302)
+    let factory = "def make(x: &mut str, y: &mut str) -> Box:\n    return Box(inner=Pair(p=x, q=y))\n"
+    let mixed = factory + start + project + "    if flag:\n        b = make(s, r)\n    let pair = clone b.inner\n    edit(&mut *pair.p)\n"
+    m += origins(mixed + "    return len(s)\n", 401)
+    m += origins(mixed + "    return len(r)\n", 401)
+    # An unresolved field uses only the inputs reaching the factory result.
+    let pick = "def make_pair(x: &mut str, unused: &str) -> Pair:\n    return Pair(p=x, q=x)\n"
+    let extra = types + edit + "def run(r: &mut str, s: &mut str, fresh: &mut str, flag: bool) -> int:\n    let a = Outer(box=Box(inner=Pair(p=r, q=s)))\n"
+    let store = pick + extra + project + "    if flag:\n        b.inner = make_pair(fresh, s)\n" + call
+    m += origins(store + "    return len(fresh)\n", 401)
+    m += origins(store + "    return len(s)\n", 0)
+    return m

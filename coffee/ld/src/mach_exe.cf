@@ -220,7 +220,9 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     o.ro.clear()
     let a = new_asm()
     let seen = new_col()
-    if not mach_add_mode(obj, arm, &mut o, &mut a, &mut seen, True):
+    let payload = mach_payload()
+    let unused = Col(b=new_buf(int, 0), n=0)
+    if not mach_decode(obj, arm, &mut o, &mut a, &mut seen, True, &mut unused, &mut payload):
         say("macho: invalid or unsupported object for executable\n")
         return new_txt()
     let main_id = o.sym(&txt_of("main"))
@@ -247,7 +249,7 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     let ncmds = 12
     let ntext = ns
     let ndata = 0
-    if o.data.n > 0:
+    if payload.data_size > 0:
         ntext -= 1
         ndata += 1
     if imports > 0:
@@ -261,10 +263,10 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     let stubs = align_to(code + a.c.n, 16)
     let stride = mach_stub_size(arm)
     let pool = align_to(stubs + imports * stride, 16)
-    let text = align_to(pool + o.ro.n, page)
+    let text = align_to(pool + payload.pool_size, page)
     let got = text
     let data = align_to(got + 8 * imports, 16)
-    let linkedit = align_to(data + o.data.n, page)
+    let linkedit = align_to(data + payload.data_size, page)
     if not mach_exe_relocate(&o, &mut a, code, pool, data, arm, stubs, got, imports):
         say("macho: relocation out of range\n")
         return new_txt()
@@ -281,7 +283,8 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     if end > 0xffffffff:
         say("macho: executable too large\n")
         return new_txt()
-    let out = new_txt()
+    # The complete signed size is known. Avoid growing the wide buffer.
+    let out = Txt(b=new_buf(int, end), n=0)
     mach_copy(&mut out, obj, 0, 12)  # magic, CPU and subtype
     w32(&mut out, 2)  # MH_EXECUTE
     w32(&mut out, ncmds)
@@ -293,14 +296,14 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
     macho_section(&mut out, "__text", base + code, a.c.n, code, 0, 0, rd32(obj, 168))
     if imports > 0:
         mach_indirect_section(&mut out, "__TEXT", "__stubs", base, stubs, imports * stride, 0x80000408, 0, stride)
-    if o.ro.n > 0:
-        macho_section(&mut out, "__const", base + pool, o.ro.n, pool, 0, 0, 0)
+    if payload.pool_size > 0:
+        macho_section(&mut out, "__const", base + pool, payload.pool_size, pool, 0, 0, 0)
     if ndata > 0:
         mach_exe_segment(&mut out, "__DATA", base + got, linkedit - got, got, linkedit - got, 3, ndata)
     if imports > 0:
         mach_indirect_section(&mut out, "__DATA", "__got", base, got, 8 * imports, 6, imports, 0)
-    if o.data.n > 0:
-        macho_section(&mut out, "__data", base + data, o.data.n, data, 0, 0, 0)
+    if payload.data_size > 0:
+        macho_section(&mut out, "__data", base + data, payload.data_size, data, 0, 0, 0)
     mach_exe_segment(&mut out, "__LINKEDIT", base + linkedit, end - linkedit, linkedit, end - linkedit, 1, 0)
     w32(&mut out, 0x80000022)  # LC_DYLD_INFO_ONLY
     w32(&mut out, 48)
@@ -372,11 +375,11 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
         say("macho: import pointer out of range\n")
         return new_txt()
     pad_to(&mut out, 16)
-    out.put_all(&o.ro)
+    mach_copy(&mut out, obj, payload.pool_at, payload.pool_at + payload.pool_size)
     pad_to(&mut out, page)
     put_zeros(&mut out, 8 * imports)
     pad_to(&mut out, 16)
-    out.put_all(&o.data)
+    mach_copy(&mut out, obj, payload.data_at, payload.data_at + payload.data_size)
     pad_to(&mut out, page)
     if out.n != linkedit:
         return new_txt()
@@ -387,7 +390,7 @@ def link_mach_executable(obj: &Txt, arm: bool) -> Txt:
         out.b[pos + 4] = 0x0e  # N_SECT, local
         let addr = rd64(&out, pos + 8)
         let section = out.b[pos + 5]
-        if o.data.n > 0 and section == ns:
+        if payload.data_size > 0 and section == ns:
             addr = data + addr - rd64(obj, 136 + (ns - 1) * 80)
             out.b[pos + 5] = ntext + ndata
         elif section == 2:

@@ -1,0 +1,137 @@
+# Exercise portable_read repeatedly against the same validated directory.
+# With readbench enabled, report ns/read separately for one and all bodies.
+from cflib import *
+
+# Either 4096 exports or two exports with a chain of private callees
+# between them. The last export is always an independent leaf.
+def selective_module(count: int, chain: bool) -> Txt:
+    let out = cfl_start(count)
+    let sizes = new_buf(int, count)
+    for id in 0..count:
+        let name = new_txt()
+        if not chain or id == 0 or id == count - 1:
+            name.put("entry_")
+            name.put_int(id)
+        sizes[id] = out.n
+        put_u32(&mut out, 0)
+        cfl_signature(&mut out, 0, name.n, 0, 0)
+        out.put_all(&name)
+    let lib = new_lib()
+    let leaf = new_fun("", int(Rp.I64))
+    leaf.set_block(leaf.new_block())
+    leaf.ret_v(leaf.cint(int(Rp.I64), 7))
+    lib.save(&leaf, 0, 0)
+    let caller = new_fun("", int(Rp.I64))
+    caller.set_block(caller.new_block())
+    let call = caller.call(int(Rp.I64), -1, 1)
+    caller.ret_v(call)
+    lib.save(&caller, 1, 0)
+    for id in 0..count:
+        let row = 0
+        if chain and id < count - 2:
+            row = 1
+            lib.aux[lib.f_i0[row] + call] = id + 1
+        lib.f_id[row] = id
+        let start = out.n
+        put_fun_record(&mut out, &lib, row)
+        let width = out.n - start
+        cfl_patch(&mut out, sizes[id], width)
+    cfl_finish(&mut out)
+    return out
+
+# An extra intern grows the chains at this power-of-two boundary.
+# Both original and rebuilt chains must resolve even unselected names.
+def selective_names(t: &Txt, x: &CflIndex, names: &mut Names) -> bool:
+    let sum = cfl_word(t, 4)
+    let extra = txt_word("release_binding")
+    let want = new_txt()
+    for pass in 0..2:
+        if names.cnt != x.count + pass:
+            return False
+        for id in 0..x.count:
+            want.clear()
+            if x.names[id].n == 0:
+                want.put(&f".cfl.{sum}.{id}")
+            else:
+                want.put_all(&x.names[id])
+            if names.find(&want) != id:
+                return False
+        if names.intern(&extra) != x.count:
+            return False
+    return True
+
+when build.feature("readbench"):
+    from libc import clock_gettime of c
+    from host_io import tool_clock_id
+
+    def selective_ns(ts: &mut buf<int>) -> int:
+        if clock_gettime(tool_clock_id(), buf_ptr(ts)) != 0:
+            return -1
+        return ts[0] * 1000000000 + ts[1]
+
+    def measure_reads(t: &Txt, x: &CflIndex, roots: &buf<int>, expected: int, reps: int) -> int:
+        let ts = new_buf(int, 2)
+        let elapsed = 0
+        for k in 0..reps:
+            let lw = reader_lower()
+            let start = selective_ns(&mut ts)
+            let rc = portable_read(t, &mut lw, x, roots)
+            let end = selective_ns(&mut ts)
+            if start < 0 or end <= start or rc != 0 or lw.lib.nf != expected or lw.names.cnt != x.count:
+                return -1
+            elapsed += end - start
+        return elapsed // reps
+
+def selective_check(chain: bool) -> int:
+    let count = 4096
+    let t = selective_module(count, chain)
+    let x = cfl_index(&t)
+    if x.count != count:
+        return 1
+    let one = new_buf(int, count)
+    let all = new_buf(int, count)
+    one[count - 1] = 1
+    for id in 0..count:
+        all[id] = 1
+    let sparse = reader_lower()
+    if portable_read(&t, &mut sparse, &x, &one) != 0 or sparse.lib.nf != 1 or sparse.lib.f_id[0] != count - 1:
+        return 2
+    if not selective_names(&t, &x, &mut sparse.names):
+        return 3
+    let full = reader_lower()
+    if portable_read(&t, &mut full, &x, &all) != 0 or full.lib.nf != count or full.names.cnt != count:
+        return 4
+    for row in 0..count:
+        let id = full.lib.f_id[row]
+        let start = full.names.off[id]
+        let width = full.names.off[id + 1] - start
+        if full.lib.f_nn[row] != width:
+            return 5
+        for i in 0..width:
+            if full.lib.nm[full.lib.f_n0[row] + i] != full.names.b[start + i]:
+                return 6
+    when build.feature("readbench"):
+        say(f"exports={full.mc.o.ns} count={count} name_bytes={full.names.n}\n")
+        for round in 0..7:
+            let a = measure_reads(&t, &x, &one, 1, 32)
+            let b = measure_reads(&t, &x, &all, count, 2)
+            if a <= 0 or b <= 0:
+                return 7
+            say(f"{full.mc.o.ns} {a} {b}\n")
+    # The incorrect ordinal is behind a private call in the chain case.
+    t.b[x.start[1]] = 2
+    cfl_finish(&mut t)
+    let y = cfl_index(&t)
+    let other = reader_lower()
+    if y.count != count or portable_read(&t, &mut other, &y, &one) != 0 or other.lib.nf != 1:
+        return 8
+    let bad = reader_lower()
+    if portable_read(&t, &mut bad, &y, &all) != cfl_bad_range():
+        return 9
+    return 0
+
+def main() -> int:
+    let rc = selective_check(False)
+    if rc != 0:
+        return rc
+    return selective_check(True)

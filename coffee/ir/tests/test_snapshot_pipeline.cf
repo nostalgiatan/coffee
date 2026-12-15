@@ -1,0 +1,66 @@
+# This file runs alone. The client boundary also permits a two-module build.
+let history = 0
+
+class Snapshot:
+    value: int
+
+    def __drop__(self):
+        history = history * 10 + self.value
+
+class Conflict of Error:
+
+def reset_history():
+    history = 0
+
+def released() -> int:
+    return history
+
+def add(base: &int, delta: int) -> int:
+    return *base + delta
+
+def propose(saved: &Snapshot, delta: int, reject: bool) -> int raises Conflict:
+    let next = add(&saved.value, delta)
+    if reject:
+        let rollback = Snapshot(value=8)
+        raise Conflict("stale")
+    return next
+
+# Client boundary
+def replay(count: int, reject: int, stop: int) -> int:
+    let changes: [int; 7] = [1, 0, 0, 2, 0, 0, 3]
+    let live = 1
+    for i in 0..count:
+        let saved = Snapshot(value=live)
+        # Publish a speculative value before the fallible call.
+        live = 0
+        try:
+            live = propose(&saved, changes[i * 3], i == reject)?
+        except Conflict as e:
+            if e.message != "stale" or released() % 10 != 8:
+                return -1
+            live = saved.value
+            continue
+        if i == stop:
+            return live
+    return live
+
+def check(count: int, reject: int, stop: int, result: int, drops: int) -> bool:
+    reset_history()
+    let got = replay(count, reject, stop)
+    return got == result and released() == drops
+
+def main() -> int:
+    # Successful rounds append the pre-update value. Rollback appends 8 first.
+    if not check(0, -1, -1, 1, 0):
+        return 1
+    if not check(3, -1, -1, 7, 124):
+        return 2
+    if not check(3, -1, 1, 4, 12):
+        return 3
+    if not check(3, 0, 1, 3, 811):
+        return 4
+    if not check(3, 1, 1, 5, 1822):
+        return 5
+    if not check(3, 2, -1, 4, 1284):
+        return 6
+    return 0

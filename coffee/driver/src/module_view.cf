@@ -1,0 +1,215 @@
+# Private interface for a previously checked import graph. The distribution
+# remains an ordered set of CFL2 units. This record belongs to the local
+# build only. Never install a shortened program without ownership approval.
+from module_parse import *
+from module_binding import *
+
+class ImportView:
+    enabled: bool
+    replay: bool
+    modular: bool
+    frozen: bool
+    active: bool
+    # Producer keeps the pre-binding offsets. Name rewrites can grow a line.
+    raw: buf<u8>
+    starts: Col
+    # Consumer retains checked byte ranges, indexed by physical segment.
+    data: ModuleBytes
+    offsets: Col
+    cuts: Col
+    bodies: Txt
+    shape: Txt
+
+def new_import_view() -> ImportView:
+    return ImportView(enabled=False, replay=False, modular=False, frozen=False, active=False, raw=new_buf(u8, 0), starts=new_col(), data=no_module_bytes(), offsets=new_col(), cuts=new_col(), bodies=new_txt(), shape=new_txt())
+
+def view_path(fl: &Flat) -> Txt:
+    return cache_path(&fl.modules.dir, &txt_of("imports"), ".view")
+
+def capture_inputs(fl: &mut Flat) -> void:
+    if not fl.view.enabled or fl.view.active or fl.libs.n > 0 or fl.nunit < 2 or fl.out.n > 16777216:
+        return
+    fl.view.raw = new_buf(u8, fl.out.n)
+    for i in 0..fl.out.n:
+        fl.view.raw[i] = u8(fl.out.b[i])
+    for s in 0..fl.nseg:
+        fl.view.starts.push(fl.seg_byte[s])
+    fl.view.starts.push(fl.out.n)
+
+# The colon and matching dedent must delimit complete physical lines in
+# one dependency segment. Keep the header and the original number of LFs.
+def note_view_suite(rows: &mut Col, fl: &Flat, a: &Ast, block: int, after: int, nodes: int) -> void:
+    if len(fl.view.raw) == 0 or nodes <= 0 or a.toks.line[block] != a.toks.line[block + 1]:
+        return
+    let line = int(a.toks.line[block])
+    let end = int(a.toks.line[after - 1])
+    let lo = 0
+    let hi = fl.nseg
+    while lo < hi:
+        let mid = (lo + hi) // 2
+        if fl.seg_line[mid] < line:
+            lo = mid + 1
+        else:
+            hi = mid
+    let s = lo - 1
+    if s < 0 or fl.seg_unit[s] == 0 or end <= line + 1 or end > fl.lines + 1 or (lo < fl.nseg and end > fl.seg_line[lo] + 1):
+        return
+    rows.push(s)
+    rows.push(line - fl.seg_line[s])
+    rows.push(end - fl.seg_line[s])
+    rows.push(nodes)
+
+def view_line(raw: &buf<u8>, pos: int, limit: int, count: int) -> int:
+    for i in 0..count:
+        while pos < limit and raw[pos] != 10:
+            pos += 1
+        if pos >= limit:
+            return -1
+        pos += 1
+    return pos
+
+def append_input(out: &mut ModuleBytes, raw: &buf<u8>, lo: int, hi: int) -> void:
+    let delta = out.n - lo
+    for i in lo..hi:
+        out.b[delta + i] = raw[i]
+    out.n += hi - lo
+
+def append_view_text(out: &mut ModuleBytes, src: &Txt, size: int) -> void:
+    let base = out.n
+    for i in 0..size:
+        out.b[base + i] = u8(src.b[i])
+    out.n += size
+
+# Store the selected fragments before alias rewriting. Inline candidates,
+# generic bodies and contextual syntax remain available to the consumer.
+def publish_view(fl: &Flat, rows: &Col, bodies: &Txt, shape: Hash) -> void:
+    let v = &fl.view
+    if v.starts.n != fl.nseg + 1 or fl.nunit < 2 or fl.modules.sources.n != fl.nunit * 32:
+        return
+    let plan = read_record(&frontier_path(fl))
+    if plan.n < 74 or rd32(&plan, 32) != fl.nunit or rd32(&plan, 40) != fl.nseg or not binding_equal(&plan, 0, &fl.modules.context, 0):
+        return
+    let probes = 74 + 32 * fl.nunit + rd32(&plan, 70)
+    if rd32(&plan, 36) != fl.modules.probes.n or probes + fl.modules.probes.n > plan.n or not slice(&plan, probes, probes + fl.modules.probes.n).same(&fl.modules.probes):
+        return
+    # The full expansion bounds the retained text. Reserve the directory
+    # and maximum number of cuts once instead of growing a wide text buffer.
+    let bound = len(v.raw) + 96 + fl.nunit * 33 + fl.nseg * 4 + rows.n * 4
+    let data = ModuleBytes(b=new_buf(u8, bound), n=0)
+    append_view_text(&mut data, &cache_digest(&plan), 32)
+    append_view_text(&mut data, &shape.hex(), 32)
+    append_view_text(&mut data, bodies, fl.nunit * 33)
+    let cuts = new_txt()
+    let i = 0
+    for s in 0..fl.nseg:
+        let base = data.n
+        data.n += 4
+        if fl.seg_unit[s] == 0:
+            continue
+        let pos = v.starts.b[s]
+        let limit = v.starts.b[s + 1]
+        let line = 0
+        while i < rows.n and rows.b[i] == s:
+            let first = rows.b[i + 1]
+            let stop = rows.b[i + 2] - 1
+            if first < line:
+                return
+            let lo = view_line(&v.raw, pos, limit, first - line)
+            if lo < 0:
+                return
+            let end = view_line(&v.raw, lo, limit, stop - first)
+            if end < 0:
+                return
+            append_input(&mut data, &v.raw, pos, lo)
+            # Preserve the indentation of the first statement. Skip a
+            # candidate with comments or blank lines before that statement.
+            let at = lo
+            while at < end and v.raw[at] == 32:
+                at += 1
+            let keep = at == lo or at >= end or v.raw[at] == 10 or v.raw[at] == 13 or v.raw[at] == '#' or v.raw[at] == '/'
+            for j in lo..end:
+                if v.raw[j] == '_' and j + 5 <= end and v.raw[j + 1] == '_' and v.raw[j + 2] == 'c' and v.raw[j + 3] == 'f' and v.raw[j + 4] == 'm':
+                    keep = True
+            if keep:
+                append_input(&mut data, &v.raw, lo, end)
+            else:
+                for j in i..i + 4:
+                    put_offset(&mut cuts, rows.b[j])
+                append_input(&mut data, &v.raw, lo, at)
+                data.b[data.n] = u8('0')
+                data.n += 1
+                for j in first..stop:
+                    data.b[data.n] = u8(10)
+                    data.n += 1
+            pos = end
+            line = stop
+            i += 4
+        append_input(&mut data, &v.raw, pos, limit)
+        let size = data.n - base - 4
+        for j in 0..4:
+            data.b[base + j] = u8(size >> (8 * j))
+    if i != rows.n:
+        return
+    append_view_text(&mut data, &cuts, cuts.n)
+    write_packed_record(&view_path(fl), &mut data.b, data.n)
+
+def view_matches(data: &ModuleBytes, start: int, digest: &Txt) -> bool:
+    for i in 0..32:
+        if data.b[start + i] != digest.b[i]:
+            return False
+    return True
+
+# Verify the compact record without widening it. Widen each retained
+# fragment exactly once, directly into the current expansion.
+def load_view(v: &mut ImportView, path: &Txt, plan: &Txt, hi: int) -> bool:
+    let data = no_module_bytes()
+    if not data.load(path) or data.n < 32:
+        return False
+    data.n -= 32
+    let h = new_hash()
+    h.add_packed(&data.b, 0, data.n)
+    if not view_matches(&data, data.n, &h.prefix_digest()):
+        return False
+    let n = rd32(plan, 32)
+    let count = rd32(plan, 40)
+    let p = 64 + 33 * n
+    if p > data.n or not view_matches(&data, 0, &cache_digest(plan)):
+        return False
+    let r = hi
+    for s in 0..count:
+        if p + 4 > data.n:
+            return False
+        let size = import_offset(&data.b, p)
+        if p + 4 + size > data.n or (rd32(plan, r) % n == 0 and size != 0):
+            return False
+        v.offsets.push(p)
+        p += 4 + size
+        r += 12 + rd32(plan, r + 8)
+    if (data.n - p) % 16 != 0:
+        return False
+    while p < data.n:
+        let s = import_offset(&data.b, p)
+        let first = import_offset(&data.b, p + 4)
+        let end = import_offset(&data.b, p + 8)
+        let nodes = import_offset(&data.b, p + 12)
+        if s >= count or first == 0 or end <= first + 1 or nodes == 0 or nodes > 16777216:
+            return False
+        v.cuts.push(s)
+        v.cuts.push(first)
+        v.cuts.push(end)
+        v.cuts.push(nodes)
+        p += 16
+    for j in 32..64:
+        v.shape.put_byte(data.b[j])
+    for j in 64..64 + n * 33:
+        v.bodies.put_byte(data.b[j])
+    v.data = data
+    v.active = True
+    return True
+
+def append_view_lines(out: &mut Txt, data: &ModuleBytes, start: int, stop: int) -> int:
+    let base = out.n - start
+    if base + stop > len(out.b):
+        out.b = buf_resize(out.b, (base + stop) * 2)
+    out.n = base + stop
+    return widen_tail(&mut out.b, base, &data.b, start, stop)

@@ -1,0 +1,42 @@
+# Check constant broadcasts, unaligned windows and untouched margins.
+def wipe(mut a: buf<u8>, off: int, n: int) -> void:
+    for i in 0..n:
+        a[off + i] = u8(0)
+
+def paint(mut a: buf<u8>, n: int) -> void:
+    for i in 0..n:
+        a[i] = u8(231)
+
+def shorts(mut a: buf<i16>, off: int, n: int) -> void:
+    for i in 0..n:
+        a[off + i] = i16(-12345)
+
+def words(mut a: buf<i32>, off: int, n: int) -> void:
+    for i in 0..n:
+        a[off + i] = i32(305419896)
+
+def check(n: int) -> int:
+    let b: buf<u8> = new_buf(u8, 70)
+    let h: buf<i16> = new_buf(i16, 70)
+    let w: buf<i32> = new_buf(i32, 70)
+    paint(b, n)
+    for j in 0..70:
+        if (b[j] == u8(231)) != (j < n):
+            return 2
+    paint(b, 70)
+    wipe(b, 3, n)
+    shorts(h, 3, n)
+    words(w, 3, n)
+    for j in 0..70:
+        if j >= 3 and j < 3 + n:
+            if b[j] != u8(0) or h[j] != i16(-12345) or w[j] != i32(305419896):
+                return 3
+        elif b[j] != u8(231) or h[j] != i16(0) or w[j] != i32(0):
+            return 4
+    return 0
+
+def main() -> int:
+    let empty: buf<u8> = new_buf(u8, 0)
+    wipe(empty, -1, 0)
+    paint(empty, -9223372036854775807)
+    return check(-1) + check(0) + check(1) + check(4) + check(8) + check(15) + check(16) + check(17) + check(32) + check(67)

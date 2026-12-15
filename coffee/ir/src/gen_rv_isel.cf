@@ -195,22 +195,34 @@ def gr_fcmp_set(g: &mut Gen, f: &Fun, i: int, d: int) -> void:
         rv_fcmp(&mut g.a, 1, single, tr_s1(), vb, va)
         rv_or(&mut g.a, d, tr_s0(), tr_s1())
 
-# The address of the folded `x` (see `g_folds`) as base, index, scale and displacement in `am_*`;
-# what is not a constant is loaded into `s1` (the base) and `s2` (the index).
-def gr_addr_of(g: &mut Gen, f: &Fun, x: int, s1: int, s2: int) -> void:
-    g.am_base = gr_src(g, f, f.a[x], s1)
-    if f.op[x] == int(Op.Index) and g_near_const(g, f, f.b[x]):
-        g.am_idx = 0 - 1
-        g.am_scale = 1
-        g.am_disp = f.aux[g_res(g, f, f.b[x])] * f.aux[x]
-    elif f.op[x] == int(Op.Index):
-        g.am_idx = gr_src(g, f, f.b[x], s2)
-        g.am_scale = f.aux[x]
-        g.am_disp = 0
+# Fold a native frame slot and a constant field/index into one displacement.
+# Leave sandbox address classification and out-of-range materialization intact.
+def gr_try_addr(g: &mut Gen, f: &Fun, x: int) -> bool:
+    let base = x
+    let disp = 0
+    if g_folds(g, f, x):
+        base = g_res(g, f, f.a[x])
+        if f.op[x] == int(Op.Field):
+            disp = f.aux[x]
+        elif g_near_const(g, f, f.b[x]):
+            disp = f.aux[g_res(g, f, f.b[x])] * f.aux[x]
+        else:
+            g.am_base = gr_src(g, f, base, tr_a0())
+            g.am_idx = gr_src(g, f, f.b[x], tr_a1())
+            g.am_scale = f.aux[x]
+            g.am_disp = 0
+            return True
+    if not g.a.acc.sbx and f.op[base] == int(Op.Slot) and g.home[base] < 0 and g.xhome[base] < 0 and disp >= -2048 - g.voff[base] and disp <= 2047 - g.voff[base]:
+        g.am_base = tr_fp()
+        disp = disp + g.voff[base]
+    elif base == x:
+        return False
     else:
-        g.am_idx = 0 - 1
-        g.am_scale = 1
-        g.am_disp = f.aux[x]
+        g.am_base = gr_src(g, f, base, tr_a0())
+    g.am_idx = -1
+    g.am_scale = 1
+    g.am_disp = disp
+    return True
 
 # The base register of the access `am_*` describes, with the index added in (t6 when there is one): the displacement is `am_disp`.
 def gr_am_base(g: &mut Gen) -> int:
@@ -493,8 +505,7 @@ def gr_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) 
         let x = g_res(g, f, f.a[i])
         if not g_is_int_class(g, r):
             let fd = gr_fdst(g, i, 0)
-            if g_folds(g, f, x):
-                gr_addr_of(g, f, x, tr_a0(), tr_a1())
+            if gr_try_addr(g, f, x):
                 gr_fmem(g, True, fd, rsize(rs, r))
             else:
                 let rb = gr_src(g, f, f.a[i], tr_a0())
@@ -502,8 +513,7 @@ def gr_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) 
             gr_ffin(g, f, i, fd)
             return
         let d = gr_dst(g, i, tr_s0())
-        if g_folds(g, f, x):
-            gr_addr_of(g, f, x, tr_a0(), tr_a1())
+        if gr_try_addr(g, f, x):
             gr_mem(g, True, d, rsize(rs, r))
         else:
             let rb = gr_src(g, f, f.a[i], tr_a0())
@@ -520,16 +530,14 @@ def gr_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) 
         let x = g_res(g, f, f.a[i])
         if not g_is_int_class(g, vr):
             let fv = gr_fsrc(g, f, f.b[i], 0)
-            if g_folds(g, f, x):
-                gr_addr_of(g, f, x, tr_a0(), tr_a1())
+            if gr_try_addr(g, f, x):
                 gr_fmem(g, False, fv, rsize(rs, vr))
             else:
                 let rb = gr_src(g, f, f.a[i], tr_a0())
                 rv_fldst(&mut g.a, False, fv, rb, 0, rsize(rs, vr))
             return
         let rv = gr_src(g, f, f.b[i], tr_s0())
-        if g_folds(g, f, x):
-            gr_addr_of(g, f, x, tr_a0(), tr_a1())
+        if gr_try_addr(g, f, x):
             gr_mem(g, False, rv, rsize(rs, vr))
         else:
             let rb = gr_src(g, f, f.a[i], tr_a0())

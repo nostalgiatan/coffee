@@ -1,6 +1,7 @@
 # Include a resolved file once, retaining its import edges for module-local name resolution.
 from module_scope import *
 from module_frontier import *
+from module_view import *
 from module_import import *
 from module_parse import *
 from static_cfc import *
@@ -28,6 +29,7 @@ class Flat:
     conditional: bool
     modules: ModuleCache
     # Cold discovery captures one import boundary per source unit.
+    view: ImportView
     frontier: Txt
     selections: Txt
     # Target OS of std.platform.*, independent of the build host.
@@ -429,11 +431,17 @@ class Flat:
         let eligible = len(self.seg_tail) > 0 and self.libs.n == 0 and scope.uses.n == 0 and scope.names.cnt == 0
         if eligible:
             saved = replay_frontier(&mut self, src, name, scope)
+        if not saved and self.view.frozen and self.errs == 0:
+            self.count_error()
+            say("error: no matching checked import view. Rebuild with sources and without --frozen-imports\n")
         if not saved and self.errs == 0:
+            self.view.active = False
             self.include_unit(src, dir, name, scope)
             if self.errs == 0 and eligible:
                 save_frontier(&self, scope)
         if self.errs == 0:
+            if eligible:
+                capture_inputs(&mut self)
             let prelude = may_call_print(&self.out)
             if scope.uses.n > 0 or prelude:
                 let tk = scope.resolve(&mut self, prelude)
@@ -632,7 +640,7 @@ def count_lines(t: &Txt) -> int:
 def new_flat() -> Flat:
     let reader = def(path: &Txt) -> Txt:
         return read_file(path)
-    return Flat(frontier=new_txt(), selections=new_txt(), frame_symbols=new_buf(FrameSymbol, 0), cfg=new_build_config(), conditional=False, platform=os_linux(), source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), portable_keys=new_txt(), portable_exports=new_names(), portable_hooks=new_names(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), seg_tail=new_buf(int, 0), src_line=1, nseg=0, lines=0, cur_unit=-1)
+    return Flat(view=new_import_view(), frontier=new_txt(), selections=new_txt(), frame_symbols=new_buf(FrameSymbol, 0), cfg=new_build_config(), conditional=False, platform=os_linux(), source_reader=reader, modules=new_module_cache(), out=new_txt(), paths=new_names(), cwd=pwd_of(), dirs=new_txt(), root=new_txt(), errs=0, needs_host=False, libs=new_txt(), cfc=new_txt(), lib_dirs=new_txt(), static_inputs=new_txt(), portable_keys=new_txt(), portable_exports=new_names(), portable_hooks=new_names(), units=new_txt(), nunit=0, seg_line=new_buf(int, 16), seg_byte=new_buf(int, 16), seg_unit=new_buf(int, 16), seg_src=new_buf(int, 16), seg_tail=new_buf(int, 0), src_line=1, nseg=0, lines=0, cur_unit=-1)
 
 def module_path(path: &Txt, cwd: &Txt) -> Txt:
     # Use the same key for e.g. ./pkg/x.cf and pkg//x.cf. Preserve ".."

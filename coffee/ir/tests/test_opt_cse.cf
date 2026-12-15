@@ -331,8 +331,7 @@ def cse_owner_rows() -> bool:
 
 # A store on a unique path reaches an equivalent address in the child.
 # All other paths below either clobber it or fail an exact match.
-def cse_store_case(mode: int) -> bool:
-    let r = int(Rp.I64)
+def cse_store_case(mode: int, r: int, stored: int) -> bool:
     let ptr = int(Rp.Ptr)
     let f = new_fun("store_case", r)
     let entry = f.new_block()
@@ -346,7 +345,7 @@ def cse_store_case(mode: int) -> bool:
     let addr = f.field(p, 8)
     let v = x
     if mode == 1:
-        v = f.cint(int(Rp.I8), 1)
+        v = f.cint(stored, 1)
     elif mode == 2:
         v = f.undef(r)
     elif mode == 3:
@@ -380,7 +379,7 @@ def cse_store_case(mode: int) -> bool:
         ty = 3
     let read = f.load(r, ty, target)
     let ret = f.ret_v(read)
-    let hit = mode == 0 or mode == 10
+    let hit = mode == 0 or mode == 10 or (mode == 1 and r == stored)
     if not run_cse(&mut f, hit):
         return False
     if f.fwd[st] >= 0 or f.op[st] != int(Op.Store):
@@ -392,13 +391,26 @@ def cse_store_case(mode: int) -> bool:
             return False
     elif mode == 10:
         expected = f.cint(r, 17)
+    elif mode == 1 and r == stored:
+        expected = v
     return f.follow(f.a[ret]) == expected and run_cse(&mut f, False)
 
 def main() -> int:
-    for mode in 0..12:
-        if not cse_store_case(mode):
-            say("CSE store forwarding failed\n")
+    # Equal byte size alone does not admit pointer or float forwarding.
+    for r in int(Rp.F32)..(int(Rp.Ptr) + 1):
+        if not cse_store_case(12, r, r):
+            say("CSE non-integer forwarding failed\n")
             return 1
+    for r in int(Rp.I8)..(int(Rp.I64) + 1):
+        for mode in 0..12:
+            if mode == 1:
+                for stored in int(Rp.I8)..(int(Rp.I64) + 1):
+                    if not cse_store_case(mode, r, stored):
+                        say("CSE store width mismatch\n")
+                        return 1
+            elif not cse_store_case(mode, r, r):
+                say("CSE store forwarding failed\n")
+                return 1
     if not cse_owner_rows():
         say("CSE owner barriers or address collision failed\n")
         return 1

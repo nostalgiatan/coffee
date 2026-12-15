@@ -562,37 +562,56 @@ def portable_read(t: &Txt, lw: &mut Lower, x: &CflIndex, roots: &buf<int>) -> in
     let pending = new_buf(int, x.count)
     let seen = new_buf(bool, x.count)
     let end = 0
-    # Size the dense name table while collecting roots. The last ordinal
-    # bounds the decimal suffix of every anonymous function.
+    # Lay out the dense name table while collecting roots. Count decimal
+    # digits by ordinal, including exports at a power of ten.
     let private = txt_word(".cfl.")
     private.put_int(cfl_word(t, 4))
     private.put_byte('.')
-    let prefix = private.n
-    private.put_int(x.count - 1)
+    let offsets = new_buf(int, x.count + 1)
+    let digits = 1
+    let next = 10
     let capacity = 0
     for id in 0..x.count:
+        if id == next:
+            digits += 1
+            next *= 10
         if x.names[id].n > 0:
+            if x.names[id].n > len(x.names[id].b):
+                return cfl_bad_section()
             capacity += x.names[id].n
             if roots[id] != 0:
                 pending[end] = id
                 end += 1
                 seen[id] = True
         else:
-            capacity += private.n
+            capacity += private.n + digits
+        offsets[id + 1] = capacity
     if end == 0:
         return cfl_bad_range()
-    # Replace any preloaded runtime names. Keep even unselected ordinals
-    # available to find(), and leave later release bindings to intern().
-    lw.names = new_names()
-    if capacity > len(lw.names.b):
-        lw.names.b = new_buf(int, capacity)
+    # All ordinals must remain searchable, including unselected ones.
+    # Reserve the final chains up front so Names.reg never rehashes them
+    # during import. Later release bindings still use ordinary intern().
+    let buckets = 64
+    while buckets < 2 * x.count:
+        buckets *= 2
+    let names = Names(b=new_buf(int, capacity), n=capacity, off=offsets, cnt=0, nh=new_buf(int, buckets), nn=new_buf(int, x.count), hs=new_buf(int, x.count))
+    let dst = int(buf_ptr(names.b))
     for id in 0..x.count:
+        let start = names.off[id]
         if x.names[id].n > 0:
-            lw.names.add_bytes(&x.names[id])
+            cp_ints(dst, start, int(buf_ptr(x.names[id].b)), 0, x.names[id].n)
         else:
-            private.n = prefix
-            private.put_int(id)
-            lw.names.add_bytes(&private)
+            # Fill just the reserved suffix backwards after the common prefix.
+            cp_ints(dst, start, int(buf_ptr(private.b)), 0, private.n)
+            let at = names.off[id + 1]
+            let v = id
+            while at > start + private.n:
+                at -= 1
+                names.b[at] = '0' + v % 10
+                v = v // 10
+        names.cnt += 1
+        names.reg()
+    lw.names = names
     let pos = 0
     while pos < end:
         let id = pending[pos]
@@ -608,7 +627,7 @@ def portable_read(t: &Txt, lw: &mut Lower, x: &CflIndex, roots: &buf<int>) -> in
         if x.names[id].n > 0:
             let slot = lw.mc.o.sym(&x.names[id])
             lw.mc.o.s_pub[slot - 2] = 1
-        # Both offsets came from add_bytes, never from a record. Copy the
+        # Both offsets came from the name table, never from a record. Copy the
         # selected span only after reserving the destination in Lib.
         let start = lw.names.off[id]
         let width = lw.names.off[id + 1] - start

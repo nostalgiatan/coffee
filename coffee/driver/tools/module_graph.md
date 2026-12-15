@@ -60,7 +60,8 @@ module-graph ENTRY.cf [-I DIR]... [--target=NAME] [--features=a,b] [--test] [-g]
              [--incremental DIR | --modules DIR] [--function-units]
              [--owner NAME=PATH]...
              [--changed FILE | --changed-owner NAME]... [--owners]
-             [--build-plan [--explain-cycles]]
+             [--build-plan [--explain-cycles]
+              [--contract-owner NAME | --contract-component ID]]
 ```
 
 * `--modules DIR` checks a full modular build directory, including the native
@@ -99,6 +100,8 @@ module-graph ENTRY.cf [-I DIR]... [--target=NAME] [--features=a,b] [--test] [-g]
   in place of the diagnostic report. With this flag, `--owners` makes
   each package an indivisible input to scheduling. Add
   [`--explain-cycles`](#replaying-cycles) to trace the dependencies inside jobs.
+  For cached owner plans, [select a contract](#external-contract-inputs)
+  to list the dependencies crossing one job's boundary.
 * Exit 0 means a report was produced, including when cycles exist. Exit 1
   indicates an input or analysis error. Exit 2 indicates invalid arguments.
   Diagnostics also go to stdout. Consume TSV only on success.
@@ -155,6 +158,83 @@ This is a read-only schedule. The driver still checks the program jointly.
 An import-only schedule cannot establish interface independence. A cached
 schedule can overestimate coupling because name lookup includes homonyms.
 The actions model possible rebuilds, without predicting receipt hits.
+
+### External contract inputs
+
+With `--owners --build-plan` and a matching `--incremental` or `--modules`
+cache, add **one** of `--contract-owner NAME` and `--contract-component ID`.
+Both select a single component of the combined `import+key+object` plan.
+Use the exact label from an `owner` row. With absolute include paths
+this can be a full directory path rather than the package name.
+Selecting one owner includes all owners in its strongly connected component.
+Internal dependencies stay inside that job. Use `--explain-cycles` to inspect
+them. The selection is independent of change seeds and includes inputs even
+when the selected job or its providers have action `reuse`.
+
+```bash
+plan=("${graph[@]}" --incremental work/compiler-cache --owners --build-plan)
+"${plan[@]}" --contract-owner driver > work/driver.plan
+# Select the same job by its ID in this exact plan.
+id=$(grep $'^contract\t' work/driver.plan | cut -f3)
+"${plan[@]}" --contract-component "$id" > work/by-id.plan
+cmp work/driver.plan work/by-id.plan
+```
+
+Without a selector the output is unchanged. With one, the
+[collector](module_graph_contract.cf) inserts an `external` row per
+crossing witness, then a single `contract` row after any cycle records
+and before the first batch. All ordinary plan rows remain in place.
+
+| Record | Remaining TSV fields, in order |
+| --- | --- |
+| `external` | consumer component, provider component, consumer owner, provider owner, consumer unit, provider unit, layer, name, layer-specific fields |
+| `contract` | version (`1`), selected component, import row count, key row count, object row count |
+
+Join unit IDs to `member` for source labels and object paths. Each
+component pair occurs in `requires`. The counts measure evidence rows.
+A component with no prerequisites still emits the version and three zeros.
+Rows are grouped by layer in the order below.
+
+| Layer | Name (field 9) | Following fields |
+| --- | --- | --- |
+| `import` | original binding, `@module` or `*` | local spelling, import line |
+| `key` | bound declaration name | kind (`fn`, `class`, `enum`, `let`, `alias`), item ID, declaration line, shared-node flag, interface digest, key evidence |
+| `object` | linker symbol | `code` or `data`, emitted relocation count, retained relocation count |
+
+* Bindings preserve aliases and repeated imports. A wildcard records
+  resolution only. It never expands into every declaration in the file.
+* For a declaration inventory, group key rows by item ID within this
+  snapshot. Keep the consumer unit IDs for provenance. Each consumer has
+  one row per reached item, including distinct overloads. The shared-node
+  flag is 1 for nodes in the driver's external inline set (small functions
+  and classes whose methods can be considered). The 32 hex digits encode
+  the two interface hash lanes used by `unit_keys`. The remaining fields
+  follow the [cycle key evidence](#replaying-cycles) format. Field 15 is
+  `direct`, `global` or `interface`. The last case includes the root kind
+  next. The root line and one root-to-item path follow. Spelling matches can
+  include homonyms. The flag does not imply that inlining occurred.
+* Object rows follow the referring symbol table and use the linker's
+  resolved provider. Retain rows with zero live sites for separate builds.
+  Native names can differ from source names, especially for global storage.
+  Runtime and synthetic inputs have no source owner and remain outside
+  this inventory.
+
+Component, unit and item IDs are local to the current layout. Recompute
+after graph changes. This inventory describes the checked cache and
+identifies candidate declarations for a future compiler input. Independent
+type checking still needs signatures, layouts and return origins. The
+interface digest alone cannot establish ABI compatibility.
+
+Unknown owners and out-of-plan IDs fail before any plan rows (exit 1).
+Missing arguments, repeated or mixed selectors, nonpositive or malformed
+IDs and unsupported modes fail with usage (exit 2). Run the
+[focused regression](test_module_graph_contract.cf) beside the tool.
+
+```bash
+coffee2 coffee/driver/tools/test_module_graph_contract.cf "${inc[@]}" -j 1 -O0 \
+    --verify -o work/test-contract
+(cd work && ./test-contract)
+```
 
 ### Replaying cycles
 

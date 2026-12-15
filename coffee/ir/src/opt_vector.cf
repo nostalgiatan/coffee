@@ -668,6 +668,7 @@ def vectorize(f: &mut Fun) -> bool:
         if lane < 0:
             continue
         let c = new_vctx(lane, f.ni)
+        let narrow_fill = False
         for q in 0..f.ni:
             c.seq[q] = seq[q]
         for x in 0..nstore:
@@ -688,10 +689,19 @@ def vectorize(f: &mut Fun) -> bool:
             if x > 0:
                 c.minseq = seq[sts[x - 1]]
             if lane >= 2 and lane <= 4:
-                if f.op[sv] != int(Op.Trunc):
+                if f.op[sv] == int(Op.Trunc):
+                    v_emit(&mut c, f, &inl, iv, &xt, f.a[sv])
+                elif f.is_const(sv) and nstore == 1 and rk == 0 and nx == 0 and stp < 0 and sx.s == 1 and sx.sv < 0:
+                    # Constant folding removes Trunc from narrow fills. Broadcast
+                    # the stored bits directly, without introducing a load.
+                    if nchk != 1 or cks[0] != 1 or cksv[0] >= 0 or cka[0] != sx.t0 or ckb[0] != sx.t1:
+                        c.ok = False
+                        break
+                    narrow_fill = True
+                    v_emit(&mut c, f, &inl, iv, &xt, sv)
+                else:
                     c.ok = False
                     break
-                v_emit(&mut c, f, &inl, iv, &xt, f.a[sv])
             else:
                 v_emit(&mut c, f, &inl, iv, &xt, sv)
             if not c.ok or c.depth != 1:
@@ -808,7 +818,9 @@ def vectorize(f: &mut Fun) -> bool:
             pre = pb
             t = f.blast[pb]
         let okv = -1
-        let guard = False
+        # Bound both counters even for plain fills. A negative end must not
+        # wrap when the vector loop subtracts its chunk size.
+        let guard = narrow_fill
         let zero_start = f.is_const(i0) and f.cval(i0) == 0
         # Reuse the single-stream offset proof above, including its exact check.
         let window = zero_start and not plain and nstore == 1 and c.nload > 0 and c.ptb[0] < 0

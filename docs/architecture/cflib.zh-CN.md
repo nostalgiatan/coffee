@@ -14,6 +14,10 @@
 
 私有泛型函数可额外声明具体的[共享借用 `&int`](../../coffee/ir/tests/portable-generic-borrow.md)。调用时只能传入有名称的共享整数引用，匿名特化实例保留借用掩码。类型参数仍只接受 `int` 和 `bool`。
 
+## 所有权与按需读取
+
+导出函数可以用私有泛型恒等函数 `(take T) -> T` 转发字符串或受支持资源类，也可包裹一层已经证明的二选一所有权转移。[生产端检查](../../coffee/ir/tests/test_portable_owner_forward.cf)保留具体签名和释放绑定，不增加格式标记。按需解码仍登记全部名字，只展开可达函数体。编译器的[本地导入记录](modular-bootstrap.md#checked-imports)含部分源码，不属于发布包。
+
 ## 一个接口，多种调用方式
 
 在 Linux x86-64 用完整工具链执行[英文页的命令](cflib.md#build-once-and-choose-a-consumer)，或运行 `coffee/driver/tools/check-cflib.sh "$PWD/target/bin" target/check`，其中 `target/bin` 是已构建工具的目录。

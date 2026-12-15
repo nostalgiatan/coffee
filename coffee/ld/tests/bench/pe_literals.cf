@@ -1,0 +1,51 @@
+# Repeated private constant references across live native COFF modules.
+from files import write_complete
+from pe_objects import *
+from coff import *
+from asm_a64 import *
+
+def literal_object(arm: bool, unit: int, count: int) -> Txt:
+    let o = new_obj()
+    let a = new_asm()
+    let fn = o.sym(&txt_of(&f"literal_{unit}"))
+    if unit == 0:
+        fn = o.sym(&txt_of("main"))
+    let msg = o.rodata(&txt_of("abcdefghijklmnopqrstuvwxyz"))
+    for i in 0..1024:
+        if arm:
+            a64_adr_sym(&mut a, 0, 1, msg + i % 26)
+        else:
+            a.lea_rip(0, 1, msg + i % 26)
+    if unit + 1 < count:
+        let next = o.sym(&txt_of(&f"literal_{unit + 1}"))
+        if arm:
+            a64_bl_sym(&mut a, next)
+        else:
+            a.call_sym(next)
+    if arm:
+        a64_ret(&mut a)
+    else:
+        a.ret()
+    o.define(fn, 0, a.pos())
+    if arm:
+        return write_coff_arm64(&o, &a)
+    return write_coff(&o, &a)
+
+def literals(machine: int) -> int:
+    let count = 64
+    let objects = new_buf(Txt, count)
+    for i in 0..count:
+        objects[i] = literal_object(machine == 0xaa64, i, count)
+    let e = pe_link_objects(&objects, 1, machine)
+    if e.n < 1024 or rd16(&e, 132) != machine or rd32(&e, 392 + 8) < 7 * count * 1024:
+        return 1
+    for j in 1..10:
+        if not e.same(&pe_link_objects(&objects, 1, machine)):
+            return 2
+    say(f"machine={machine} bytes={e.n}\n")
+    if not write_complete(&txt_of(&f"literals-{machine}.exe"), &e):
+        return 3
+    return 0
+
+def main() -> int:
+    return literals(0x8664) + literals(0xaa64)

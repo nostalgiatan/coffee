@@ -33,6 +33,9 @@ coffee/driver/tools/build-from-seed.sh "$W"
 For local compiler edits, run `coffee/driver/tools/build-from-seed.sh "$W" --modules-only`
 again with the same directory. Add [`--function-units`](../../docs/architecture/modular-bootstrap.md#function-units)
 when iterating on the entry file. Keep a separate cache for that mode.
+A matching `--modules` build can also [pin checked imports](../../docs/architecture/modular-bootstrap.md#checked-imports)
+for offline entry edits. Run [the driver exercise](tools/check-import-view.sh)
+to compare a rebuild without the imported source trees against a clean build.
 A full build uses the file-based modular compiler to produce
 `gen1`. It compares `gen1` with `gen2` byte for byte. If they differ,
 `gen2` must reproduce itself as `gen3`. This needs no C compiler, Rust or LLVM.

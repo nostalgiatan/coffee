@@ -201,6 +201,12 @@ class ImportPlan:
                     fl.count_error()
                     return False
             if changed:
+                # Keep every full segment until all probes match. A live
+                # provider edit only invalidates the shortened expansion.
+                if u > 0:
+                    fl.view.active = False
+                    if not fl.view.modular:
+                        fl.view.enabled = False
                 if not same_import_header(&self.data, p, &src):
                     return False
                 self.changed += 1
@@ -228,10 +234,15 @@ class ImportPlan:
             if self.data.b[i] != 10:
                 continue
             if i > pos + 1 and self.data.b[pos] == '-':
-                if access(span_str(&self.data, pos + 1, i), 4) == 0:
+                if not fl.view.frozen and access(span_str(&self.data, pos + 1, i), 4) == 0:
                     return False
             elif i > pos + 33 and self.data.b[pos] == '+':
-                if u >= len(self.files) or not self.source(fl, entry, name, u, pos, i):
+                if u >= len(self.files):
+                    return False
+                if u > 0 and fl.view.frozen:
+                    self.paths.push(pos)
+                    self.paths.push(i)
+                elif not self.source(fl, entry, name, u, pos, i):
                     return False
                 u += 1
             else:
@@ -294,6 +305,14 @@ class ImportPlan:
             fl.src_line = rd32(d, pos + 4)
             fl.enter(u)
             let stop = pos + 12 + rd32(d, pos + 8)
+            if u > 0 and fl.view.active:
+                let off = fl.view.offsets.b[s]
+                let end = off + 4 + import_offset(&fl.view.data.b, off)
+                let nl = append_view_lines(&mut fl.out, &fl.view.data, off + 4, end)
+                fl.lines += nl
+                fl.src_line += nl
+                pos = stop
+                continue
             fl.copy_lines(d, pos + 12, stop)
             if tag >= n:
                 let p = 74 + u * 32
@@ -322,10 +341,20 @@ def replay_frontier(fl: &mut Flat, entry: &Txt, name: &Txt, scope: &mut ModuleSc
     if n < 2 or hi > d.n or d.b[52] > 1 or d.b[53] > 1:
         return False
     let plan = ImportPlan(data=d, files=new_buf(ModuleBytes, n), paths=new_col(), changed=0, refresh=True)
-    if not plan.valid(hi) or not plan.read_sources(fl, entry, name, lo, hi):
+    if not plan.valid(hi):
+        return False
+    if fl.view.replay:
+        let path = view_path(fl)
+        load_view(&mut fl.view, &path, &plan.data, hi)
+    if fl.view.frozen and not fl.view.active:
+        return False
+    if not plan.read_sources(fl, entry, name, lo, hi):
+        return False
+    if not plan.refresh and fl.view.modular and not fl.view.active:
+        # Refresh conditional patches before publishing a replacement view.
         return False
     plan.apply(fl, scope, lo, hi)
-    if plan.changed > 0 and plan.refresh:
+    if not fl.view.active and plan.changed > 0 and plan.refresh:
         seal_record(&mut plan.data)
         write_file(&frontier_path(fl), &plan.data)
     if t_on:

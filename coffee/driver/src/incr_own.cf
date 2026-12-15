@@ -151,6 +151,9 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
         let changed = new_buf(int, len(todo))
         let roots = new_col()
         if plan.matches(&a, prev, bodies, &mut changed, &mut roots):
+            if suites.restored > 0 and roots.n > 0:
+                # Restoring a changed return origin needs all callers.
+                plan.reparse = True
             let touched = plan.callers(&a, &mut roots)
             # Even unchanged bodies need local types when generating code.
             # Only known entries consume a mask. Use the other slots to mark
@@ -166,7 +169,7 @@ def prepare_incremental(take a: Ast, cfc: str, t: &mut Tys, g: &mut Syms, plan: 
                     masks[f] = rd64(prev, 32 + bodies.n + i * 25 + 1)
                     known[f] = 1
                     a.pc[f] = -1
-    if not suites.approved(&known):
+    if plan.reparse or not suites.approved(&known):
         plan.reparse = True
         let blank = new_typer(&a, g, 0)
         return Prep(a=a, ty=blank, ok=False, addr=new_addr_facts())

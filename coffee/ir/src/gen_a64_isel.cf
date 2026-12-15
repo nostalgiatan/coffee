@@ -45,22 +45,32 @@ def ga_fcmp_flags(g: &mut Gen, f: &Fun, i: int) -> void:
     let vb = ga_fsrc(g, f, f.b[i], 1)
     a64_fcmp(&mut g.a, single, va, vb)
 
-# The address of the folded `x` (see `g_folds`) as base, index, scale and displacement in `am_*`;
-# what is not a constant is loaded into `s1` (the base) and `s2` (the index).
-def ga_addr_of(g: &mut Gen, f: &Fun, x: int, s1: int, s2: int) -> void:
-    g.am_base = ga_src(g, f, f.a[x], s1)
-    if f.op[x] == int(Op.Index) and g_near_const(g, f, f.b[x]):
-        g.am_idx = 0 - 1
-        g.am_scale = 1
-        g.am_disp = f.aux[g_res(g, f, f.b[x])] * f.aux[x]
-    elif f.op[x] == int(Op.Index):
-        g.am_idx = ga_src(g, f, f.b[x], s2)
-        g.am_scale = f.aux[x]
-        g.am_disp = 0
-    else:
-        g.am_idx = 0 - 1
-        g.am_scale = 1
-        g.am_disp = f.aux[x]
+# Select a frame-relative address only when the whole scaled displacement
+# fits the memory instruction. Keep shadow frames and dynamic indices intact.
+def ga_select_mem(g: &mut Gen, f: &Fun, x: int, n: int) -> void:
+    let base = x
+    let disp = 0
+    if g_folds(g, f, x):
+        base = g_res(g, f, f.a[x])
+        if f.op[x] == int(Op.Index) and not g_near_const(g, f, f.b[x]):
+            g.am_base = ga_src(g, f, base, ta_a0())
+            g.am_idx = ga_src(g, f, f.b[x], ta_a1())
+            g.am_scale = f.aux[x]
+            g.am_disp = 0
+            return
+        disp = f.aux[x]
+        if f.op[x] == int(Op.Index):
+            disp = disp * f.aux[g_res(g, f, f.b[x])]
+    g.am_idx = -1
+    g.am_scale = 1
+    if not g.a.acc.sbx and f.op[base] == int(Op.Slot) and g.home[base] < 0:
+        let off = g.voff[base] + disp
+        if off >= 0 and off < 4096 * n and off % n == 0:
+            g.am_base = ta_fp()
+            g.am_disp = off
+            return
+    g.am_base = ga_src(g, f, base, ta_a0())
+    g.am_disp = disp
 
 # The same for the float register `vt`.
 def ga_fmem(g: &mut Gen, load: bool, vt: int, n: int) -> void:
@@ -333,54 +343,43 @@ def ga_gen_inst(g: &mut Gen, f: &Fun, rs: &Reps, sy: &Names, i: int, next: int) 
         return
     if op == int(Op.Load):
         if r >= rp_first_agg():
-            ga_ld(g, ta_a0(), f, f.a[i])
-            ga_copy_mem(g, ga_sb(g, i), g.voff[i], ta_a0(), 0, rsize(rs, r))
+            # Aggregate copies use x9 for data, leaving a resident base intact.
+            let src = ga_src(g, f, f.a[i], ta_a0())
+            ga_copy_mem(g, ga_sb(g, i), g.voff[i], src, 0, rsize(rs, r))
             return
         let x = g_res(g, f, f.a[i])
         if not g_is_int_class(g, r):
             let fd = ga_fdst(g, i, 0)
-            if g_folds(g, f, x):
-                ga_addr_of(g, f, x, ta_a0(), ta_a1())
-                ga_fmem(g, True, fd, rsize(rs, r))
-            else:
-                let rb = ga_src(g, f, f.a[i], ta_a0())
-                a64_fldst(&mut g.a, True, fd, rb, 0, rsize(rs, r))
+            let n = rsize(rs, r)
+            ga_select_mem(g, f, x, n)
+            ga_fmem(g, True, fd, n)
             ga_ffin(g, f, i, fd)
             return
         let d = ga_dst(g, i, 9)
-        if g_folds(g, f, x):
-            ga_addr_of(g, f, x, ta_a0(), ta_a1())
-            ga_mem(g, True, d, rsize(rs, r))
-        else:
-            let rb = ga_src(g, f, f.a[i], ta_a0())
-            a64_ld(&mut g.a, d, rb, 0, rsize(rs, r))
+        let n = rsize(rs, r)
+        ga_select_mem(g, f, x, n)
+        ga_mem(g, True, d, n)
         ga_st(g, i, d)
         return
     if op == int(Op.Store):
         let value = g_res(g, f, f.b[i])
         let vr = f.rep[value]
         if vr >= rp_first_agg():
-            ga_ld(g, ta_a1(), f, f.a[i])
+            let dst = ga_src(g, f, f.a[i], ta_a1())
             let sb = ga_ab_reg(g, f, f.b[i])
-            ga_copy_mem(g, ta_a1(), 0, sb, ga_ab_disp(g, f, f.b[i]), rsize(rs, vr))
+            ga_copy_mem(g, dst, 0, sb, ga_ab_disp(g, f, f.b[i]), rsize(rs, vr))
             return
         let x = g_res(g, f, f.a[i])
         if not g_is_int_class(g, vr):
             let fv = ga_fsrc(g, f, f.b[i], 0)
-            if g_folds(g, f, x):
-                ga_addr_of(g, f, x, ta_a0(), ta_a1())
-                ga_fmem(g, False, fv, rsize(rs, vr))
-            else:
-                let rb = ga_src(g, f, f.a[i], ta_a0())
-                a64_fldst(&mut g.a, False, fv, rb, 0, rsize(rs, vr))
+            let n = rsize(rs, vr)
+            ga_select_mem(g, f, x, n)
+            ga_fmem(g, False, fv, n)
             return
         let rv = ga_store_data(g, f, value)
-        if g_folds(g, f, x):
-            ga_addr_of(g, f, x, ta_a0(), ta_a1())
-            ga_mem(g, False, rv, rsize(rs, vr))
-        else:
-            let rb = ga_src(g, f, f.a[i], ta_a0())
-            a64_st(&mut g.a, rb, 0, rv, rsize(rs, vr))
+        let n = rsize(rs, vr)
+        ga_select_mem(g, f, x, n)
+        ga_mem(g, False, rv, n)
         return
     if op == int(Op.Drop) or op == int(Op.Clone):
         g.nav = 0

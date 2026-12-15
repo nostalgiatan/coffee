@@ -1,9 +1,10 @@
 # Read-only compiler dependency report. See module_graph.md.
 from graph_inputs import *
 from module_graph_plan import *
+from prof_flags import prof_decimal
 
 def graph_usage() -> int:
-    say("usage: module-graph ENTRY.cf [-I DIR]... [--features=a,b] [--target=NAME] [-g] [--test] [--incremental DIR|--modules DIR] [--function-units] [--owner NAME=PATH]... [--changed FILE | --changed-owner NAME]... [--owners] [--build-plan [--explain-cycles]]\n")
+    say("usage: module-graph ENTRY.cf [-I DIR]... [--features=a,b] [--target=NAME] [-g] [--test] [--incremental DIR|--modules DIR] [--function-units] [--owner NAME=PATH]... [--changed FILE | --changed-owner NAME]... [--owners] [--build-plan [--explain-cycles] [--contract-owner NAME | --contract-component ID]]\n")
     say("       module-graph --link-modules DIR [--target=NAME] [--align] [--owner NAME=PATH]... [--changed LIBRARY | --changed-owner NAME]... [--owners] [--build-plan [--explain-cycles]]\n")
     return 2
 
@@ -30,6 +31,8 @@ class GraphOptions:
     detail: bool
     build_plan: bool
     explain: bool
+    contract_owner: Txt
+    contract_component: int
 
     def read(mut self, fl: &mut Flat, args: &Args) -> bool:
         let machine = host_machine()
@@ -44,7 +47,8 @@ class GraphOptions:
             let w = args.get(i)
             i += 1
             let build_dir = w.is("--incremental") or w.is("--modules") or w.is("--link-modules")
-            if w.is("-I") or build_dir or w.is("--changed") or w.is("--changed-owner") or w.is("--owner"):
+            let contract = w.is("--contract-owner") or w.is("--contract-component")
+            if w.is("-I") or build_dir or contract or w.is("--changed") or w.is("--changed-owner") or w.is("--owner"):
                 if i >= args.n:
                     return False
                 let val = args.get(i)
@@ -60,6 +64,15 @@ class GraphOptions:
                     if self.cache.n > 0:
                         return False
                     self.cache = val
+                elif contract:
+                    if self.contract_owner.n > 0 or self.contract_component != 0:
+                        return False
+                    if w.is("--contract-owner"):
+                        self.contract_owner = val
+                    else:
+                        self.contract_component = prof_decimal(&val, 9223372036854775807)
+                        if self.contract_component == 0:
+                            return False
                 elif w.is("--changed"):
                     self.files.push(i)
                 elif w.is("--changed-owner"):
@@ -101,6 +114,9 @@ class GraphOptions:
                 return False
             else:
                 self.entry = w
+        if self.contract_owner.n > 0 or self.contract_component > 0:
+            if self.detail or not self.build_plan or self.cache.n == 0 or self.distribution:
+                return False
         if self.explain and not self.build_plan:
             return False
         if self.function_units and (self.cache.n == 0 or self.distribution or fl.cfg.debug):
@@ -211,17 +227,19 @@ class Inventory:
         let grouped = g.project(&self.owner, self.index.cnt)
         report_graph(&grouped, &self.owners, &self.dirty, "owner", layer, True)
 
-    def plan(self, g: &DependencyGraph, layers: &str, units: &buf<GraphUnit>, detail: bool, facts: &CycleFacts) -> void:
+    def plan(self, g: &DependencyGraph, layers: &str, units: &buf<GraphUnit>, detail: bool, facts: &PlanFacts) -> int:
         if detail:
-            self.emit_plan(g, layers, units, detail, facts, &self.paths, &self.changed)
-            return
+            return self.emit_plan(g, layers, units, detail, facts, &self.paths, &self.changed)
         # Project before finding cycles. Two unrelated unit edges can
         # force owners to ship together even when the unit graph is a DAG.
         let grouped = g.project(&self.owner, self.index.cnt)
-        self.emit_plan(&grouped, layers, units, detail, facts, &self.owners, &self.dirty)
+        return self.emit_plan(&grouped, layers, units, detail, facts, &self.owners, &self.dirty)
 
-    def emit_plan(self, g: &DependencyGraph, layers: &str, units: &buf<GraphUnit>, detail: bool, facts: &CycleFacts, labels: &buf<Txt>, changed: &buf<int>) -> void:
+    def emit_plan(self, g: &DependencyGraph, layers: &str, units: &buf<GraphUnit>, detail: bool, facts: &PlanFacts, labels: &buf<Txt>, changed: &buf<int>) -> int:
         let jobs = component_plan(g, changed)
+        let cid = facts.select(&jobs.groups, &self.index)
+        if cid < 0:
+            return 1
         let level = "unit"
         if not detail:
             level = "owner"
@@ -231,8 +249,11 @@ class Inventory:
             if not detail:
                 v = self.owner[u]
             say(f"member\t{jobs.groups.group[v]}\t{u}\t{txt_str(&self.paths[u])}\t{txt_str(&self.owners[self.owner[u]])}\t{txt_str(&units[u].obj)}\n")
-        explain_cycles(g, &jobs.groups, labels, facts, &self.owner, detail)
+        explain_cycles(g, &jobs.groups, labels, &facts.cycles, &self.owner, detail)
+        if cid > 0:
+            facts.show(cid, &jobs.groups, &self.owner, labels)
         jobs.schedule()
+        return 0
 
 def new_inventory(n: int) -> Inventory:
     return Inventory(paths=new_buf(Txt, n), owners=new_buf(Txt, n), index=new_names(), owner=new_buf(int, n), changed=new_buf(int, n), dirty=new_buf(int, n), totals=new_buf(int, n), counts=new_buf(int, n))
@@ -242,7 +263,7 @@ def report_native(ld: &Linker, fl: &Flat, tree: &Ast, inv: &Inventory, detail: b
     let objects = dependency_graph(n)
     let live = dependency_graph(n)
     let code = dependency_graph(n)
-    let facts = cycle_facts(False)
+    let facts = plan_facts(False, &new_txt(), 0)
     symbol_graph(ld, fl, tree, &mut objects, &mut live, &mut code, detail, &mut facts)
     inv.report(&objects, "object", detail)
     inv.report(&live, "live", detail)
@@ -277,10 +298,9 @@ def distribution_graph(fl: &mut Flat, opts: &GraphOptions, args: &Args) -> int:
         return 1
     if opts.build_plan:
         let objects = dependency_graph(fl.nunit)
-        let facts = cycle_facts(opts.explain)
+        let facts = plan_facts(opts.explain, &new_txt(), 0)
         add_object_dependencies(&ld, fl, &parse_flat(""), &mut objects, &mut facts)
-        inv.plan(&objects, "object", &report, opts.detail, &facts)
-        return 0
+        return inv.plan(&objects, "object", &report, opts.detail, &facts)
     inv.show(opts, &report)
     # An empty program has no source declarations for storage evidence.
     report_native(&ld, fl, &parse_flat(""), &inv, opts.detail)
@@ -289,7 +309,7 @@ def distribution_graph(fl: &mut Flat, opts: &GraphOptions, args: &Args) -> int:
 def main() -> int:
     let args = read_args()
     let fl = new_flat()
-    let opts = GraphOptions(entry=new_txt(), cache=new_txt(), modular=False, function_units=False, distribution=False, roots=new_buf(Txt, args.n), names=new_buf(Txt, args.n), rules=0, files=new_col(), packages=new_col(), detail=True, build_plan=False, explain=False)
+    let opts = GraphOptions(entry=new_txt(), cache=new_txt(), modular=False, function_units=False, distribution=False, roots=new_buf(Txt, args.n), names=new_buf(Txt, args.n), rules=0, files=new_col(), packages=new_col(), detail=True, build_plan=False, explain=False, contract_owner=new_txt(), contract_component=0)
     if not opts.read(&mut fl, &args):
         return graph_usage()
     if opts.distribution:
@@ -309,7 +329,7 @@ def main() -> int:
     specialize_calls(&mut tree, &mut fl, &mut scope, False)
     if fl.errs != 0:
         return 1
-    let cache = GraphCache(ld=new_linker(), units=graph_units(&fl), refs=dependency_graph(0), keys=dependency_graph(0), evidence=new_txt(), detail=opts.detail and not opts.build_plan, facts=cycle_facts(opts.explain))
+    let cache = GraphCache(ld=new_linker(), units=graph_units(&fl), refs=dependency_graph(0), keys=dependency_graph(0), evidence=new_txt(), detail=opts.detail and not opts.build_plan, facts=plan_facts(opts.explain, &opts.contract_owner, opts.contract_component))
     if opts.cache.n > 0:
         hoist_classes(&mut tree)
         if not cache_graph(&fl, &tree, &opts.cache, opts.modular, opts.function_units, &mut cache):
@@ -324,10 +344,8 @@ def main() -> int:
         if opts.cache.n > 0:
             add_dependencies(&mut graph, &cache.keys)
             add_object_dependencies(&cache.ld, &fl, &tree, &mut graph, &mut cache.facts)
-            inv.plan(&graph, "import+key+object", &cache.units, opts.detail, &cache.facts)
-        else:
-            inv.plan(&graph, "import", &cache.units, opts.detail, &cache.facts)
-        return 0
+            return inv.plan(&graph, "import+key+object", &cache.units, opts.detail, &cache.facts)
+        return inv.plan(&graph, "import", &cache.units, opts.detail, &cache.facts)
     inv.show(&opts, &cache.units)
     let imports = import_graph(&scope, fl.nunit, opts.detail, &mut cache.facts)
     inv.report(&imports, "import", opts.detail)

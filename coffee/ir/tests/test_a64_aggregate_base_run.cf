@@ -1,0 +1,35 @@
+# Keep the buffer and both indices live across multiword loads and stores.
+class Entry:
+    key: int
+    value: int
+    check: int
+
+def exchange(items: &mut buf<Entry>, a: int, b: int) -> void:
+    let left = clone items[a]
+    let right = clone items[b]
+    items[a] = right
+    items[b] = left
+
+# Address-taken scalar slots must still agree with indirect updates.
+def bump(x: &mut int, y: &mut f64) -> void:
+    *x = *x + 11
+    *y = *y + 0.5
+
+def main() -> int:
+    let x = 37
+    let y = 1.25
+    bump(&mut x, &mut y)
+    if x != 48 or y != 1.75:
+        return 2
+    let items = new_buf(Entry, 5)
+    for i in 0..5:
+        items[i] = Entry(key=i, value=101 + i, check=-7 - i)
+    exchange(&mut items, 1, 3)
+    exchange(&mut items, 2, 2)
+    for i in 0..5:
+        let k = i
+        if i == 1 or i == 3:
+            k = 4 - i
+        if items[i].key != k or items[i].value != 101 + k or items[i].check != -7 - k:
+            return 1
+    return 0

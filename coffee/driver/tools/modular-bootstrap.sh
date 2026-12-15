@@ -55,14 +55,15 @@ cmp "$1" "$work/whole"
 # Conservative name dependencies can close a cycle even when all imports
 # point downwards. Keep the concrete evidence for any new back edge.
 "$work/module-graph" "$entry" "${inc[@]}" --modules "$work/units1" --owners \
-    --build-plan --explain-cycles > "$work/owners.plan"
+    --build-plan --explain-cycles --contract-owner driver > "$work/owners.plan"
 awk -F '\t' '
     $1 == "plan" && $2 == "owner" && $3 == "import+key+object" {
         print
         if ($5 == 8 && $6 == 0) ok=1
     }
     $1 == "cycle-edge" { print > "/dev/stderr" }
-    END { if (!ok) exit 1 }
+    $1 == "contract" && $4 > 0 && $5 > 0 && $6 > 0 { contract=1 }
+    END { if (!ok || !contract) exit 1 }
 ' "$work/owners.plan"
 # The distribution includes runtime units. Compare the source-to-source
 # symbol edges in the same order, excluding both ends of a runtime edge.

@@ -175,16 +175,60 @@ def cover_replay(span: &mut ReplaySpan, dst: int, end: int) -> void:
     if end > span.hi:
         span.hi = end
 
-# Prove the single-record case directly, otherwise use the full collector.
+# Match the ordered receipt against actual record boundaries, including
+# framing checks for discarded records. The caller verified the original
+# pool extent and excluded aliases. No packed payload is needed here.
+def replay_pool_records(obj: &Txt, base: int, size: int, plan: &Txt, table: int) -> int:
+    let n = rd32(plan, table + 8)
+    let row = table + 12
+    if n == 0 or n > (size - 256) // 9 or not ld_span(row, n * 8, plan.n):
+        return 0
+    let end = row + n * 8
+    let p = 256
+    while p < size:
+        if size - p < 9:
+            return 0
+        let length = rd64(obj, base + p)
+        if length < 0 or length > size - p - 9 or obj.b[base + p + 8 + length] != 0:
+            return 0
+        if row < end and rd32(plan, row) == p:
+            if rd32(plan, row + 4) != length + 9:
+                return 0
+            row += 8
+        p += length + 9
+    if row != end:
+        return 0
+    return n
+
+# A live reference can point inside a record, but never in a gap left
+# by a discarded record. The checked receipt is sorted by source offset.
+def replay_pool_index(plan: &Txt, rows: int, n: int, off: int) -> int:
+    let lo = 0
+    let hi = n
+    while hi - lo > 1:
+        let mid = (hi + lo) // 2
+        if rd32(plan, rows + 8 * mid) <= off:
+            lo = mid
+        else:
+            hi = mid
+    let row = rows + 8 * lo
+    let start = rd32(plan, row)
+    if off < start or off >= start + rd32(plan, row + 4):
+        return -1
+    return lo
+
 # Local section symbol 1 cannot be resolved from another object.
-def check_literals(l: &mut Linker, plan: &Txt, at: int, table: int, single: bool) -> bool:
+def check_literals(l: &mut Linker, plan: &Txt, at: int, table: int, direct: bool, obj: &Txt) -> bool:
     if l.y_sec.n < 2 or l.y_sec.b[1] != 2 or l.y_type.b[1] != 3 or l.y_bind.b[1] != 0 or l.y_val.b[1] != 0:
         return False
     let refs = 0
-    let live = False
     let slots = l.r_sec.n
-    if single:
-        slots = 0
+    if direct:
+        slots = replay_pool_records(obj, l.sc_off.b[2], l.sc_size.b[2], plan, table)
+        if slots == 0:
+            return False
+    # Direct verification needs one mark per listed record. The generic
+    # collector instead needs one link per relocation.
     let links = new_buf(int, slots)
     for r in 0..l.r_sec.n:
         let s = l.r_sec.b[r]
@@ -192,23 +236,25 @@ def check_literals(l: &mut Linker, plan: &Txt, at: int, table: int, single: bool
             return False
         if l.r_sym.b[r] != 1 or rd32(plan, at + 4 * ((s - 9) // 2)) == 0:
             continue
-        if single:
+        if direct:
             # As in collect_strings, R_X86_64_PC32 counts from the
             # end of the field. Check bounds before adding four.
             let add = l.r_add.b[r]
             if l.r_type.b[r] != 2 or add < -4 or add >= l.sc_size.b[2] - 4:
                 return False
             if add + 4 >= 256:
-                live = True
+                let i = replay_pool_index(plan, table + 12, slots, add + 4)
+                if i < 0:
+                    return False
+                links[i] = 1
         else:
             links[r] = refs
             refs = r + 1
-    if single:
-        # The only record occupies [256, size). References into the
-        # leading undef block alone cannot make that record live.
-        if not live or not ld_span(table, 20, plan.n) or rd32(plan, table + 8) != 1:
-            return False
-        return rd32(plan, table + 12) == 256 and rd32(plan, table + 16) == l.sc_size.b[2] - 256
+    if direct:
+        for i in 0..slots:
+            if links[i] == 0:
+                return False
+        return True
     l.track_literals = True
     l.collect_strings(2, refs, &mut links)
     let n = rd32(plan, table + 8)
@@ -241,12 +287,12 @@ def replay_object(plan: &mut Txt, saved: int, at: int, count: int, limit: int, c
     let src_bytes = int(buf_ptr(obj.b))
     let dst_bytes = int(buf_ptr(l.blob.b))
     memcpy(dst_bytes as object, src_bytes as object, 64 * 8)
-    # Skip a large single literal only when the real input proves its
-    # framing. literal_section still verifies size and excludes aliases.
+    # Large x86-64 pools are checked directly against the original object.
+    # literal_section still verifies size and excludes aliases.
     let tail = limit
     if table != 0 and ld_arch == 0:
         let pool = rd32(plan, table)
-        if pool >= 65536 and ld_span(limit, pool, sh) and rd64(obj, limit + 256) == pool - 265 and obj.b[limit + pool - 1] == 0:
+        if pool >= 65536 and ld_span(limit, pool, sh):
             tail += pool
     memcpy((dst_bytes + 8 * tail) as object, (src_bytes + 8 * tail) as object, (obj.n - tail) * 8)
     l.quiet = True
@@ -256,7 +302,7 @@ def replay_object(plan: &mut Txt, saved: int, at: int, count: int, limit: int, c
     if not relink_sections(&l, 0, 0, obj.n, limit, l.sc_type.n):
         return False
     if table != 0:
-        if literal_section(&l, 0, 0, l.sc_type.n) != rd32(plan, table) or not check_literals(&mut l, plan, at, table, tail != limit):
+        if literal_section(&l, 0, 0, l.sc_type.n) != rd32(plan, table) or not check_literals(&mut l, plan, at, table, tail != limit, obj):
             return False
     let r = 0
     for j in 0..count:

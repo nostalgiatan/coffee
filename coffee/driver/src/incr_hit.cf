@@ -130,8 +130,19 @@ def incremental_hit(fl: &mut Flat, cli: &Cli) -> bool:
     fl.modules.disk = True
     if (cli.dynamic and not cli.modular) or cli.have_c or cli.stats or cli.lint or cli.lines_path.n > 0 or find_in(&args, 0, args.n, "--emit-ir") >= 0:
         return False
+    if cli.frozen_at > 0:
+        # The import source is the only permitted difference from the
+        # producer command. Preserve the exact bytes of all other arguments.
+        let end = cli.frozen_at + len("--frozen-imports") + 1
+        if end > args.n or args.b[end - 1] != 0 or not slice(&args, cli.frozen_at, end - 1).is("--frozen-imports"):
+            return False
+        for pos in end..args.n:
+            args.b[cli.frozen_at + pos - end] = args.b[pos]
+        args.n -= end - cli.frozen_at
     let ctx = build_context(&compiler, &fl.cwd, &args)
     fl.modules.context = copy_txt(&ctx)
+    if cli.frozen_at > 0:
+        return False
     let data = read_record(&manifest_path(&cli.cache))
     # context, output digest, reuse count, then the file and miss records
     if data.n <= 68 or not slice(&data, 0, 32).same(&ctx):

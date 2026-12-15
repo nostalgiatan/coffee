@@ -126,8 +126,14 @@ on entry and exclude the upper bound.
   buffers and nested buffers cannot cross suspension. The [nested owner test](../../library/std/tests/test_async_owner_fields.cf)
   covers reverse cleanup, cancellation and failed wait registration. Both `let g = Guard(id=4, name="xy")` and `let g = acquire()`
   work. Declare `def acquire() -> Guard` first. A factory must be a direct,
-  non-generic, non-throwing function. The compiler rejects rebinding,
-  inheritance, borrowed fields and factories returning references.
+  non-generic, non-throwing function. Between two direct waits in the
+  declaration suite, [replace the restored owner](../../library/std/tests/test_async_reassign.cf)
+  using the same constructor or factory, as in `g = acquire(g.id + 1)`.
+  The right side can read the old owner before assignment drops it. Only
+  the replacement survives into the next frame. A shadowed factory, a
+  different initializer, a nested assignment, a buffer or a `with` binding
+  cannot use this rule. Inheritance, borrowed fields and factories returning
+  references stay outside the supported set.
   Suspension moves the owner into the frame. Resumption clears its slot.
   Cancellation drops saved owners once in reverse order.
 - A [standalone buffer](../../library/std/tests/test_async_buffer_lifetime.cf) may

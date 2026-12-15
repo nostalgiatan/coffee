@@ -29,15 +29,9 @@ def platform_rename(source: &str, destination: &str) -> bool:
     return rename(source, destination) == 0
 
 # FreeBSD LE64 struct stat has st_mode at byte 24 and st_size at 112.
-def platform_file_size(path: &str) -> int:
+def platform_file_parts(path: &str, size: bool, modified: bool) -> [int; 3]:
     let info = new_buf(int, 32)
     if stat(path, buf_ptr(info)) != 0 or (info[3] & 0xf000) != 0x8000:
-        return -1
-    return info[14]
-
-def platform_modified_parts(path: &str) -> [int; 2]:
-    let info = new_buf(int, 32)
-    if stat(path, buf_ptr(info)) != 0 or (info[3] & 0xf000) != 0x8000:
-        return [0, -1]
-    # FreeBSD LE64 st_mtim starts at byte 64.
-    return [info[8], info[9]]
+        return [-1, 0, -1]
+    # stat always includes st_mtim at byte 64.
+    return [info[14], info[8], info[9]]

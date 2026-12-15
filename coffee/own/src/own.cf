@@ -494,11 +494,22 @@ class Flow:
         self.njoin += 1
         return a.count + self.njoin - 1
 
+    # A joined path retains the original token of each projection. Do not
+    # prepend the same clone site twice on a cyclic assignment graph.
+    # Equal field names at distinct sites are independent.
+    def includes_site(self, a: &Ast, path: int, base: int) -> bool:
+        let n = path
+        while n >= a.count or a.kind[n] == int(Nk.Member):
+            if self.path_token(a, n) == a.tok[base]:
+                return True
+            n = self.path_parent(a, n)
+        return False
+
     def join_path(mut self, a: &Ast, base: int, suffix: int) -> int:
-        if a.kind[suffix] == int(Nk.Name):
+        if suffix < a.count and a.kind[suffix] == int(Nk.Name):
             return base
-        let parent = self.join_path(a, base, a.pa[suffix])
-        return self.link_path(a, parent, a.tok[suffix])
+        let parent = self.join_path(a, base, self.path_parent(a, suffix))
+        return self.link_path(a, parent, self.path_token(a, suffix))
 
     def projection_root(self, a: &Ast, member: int) -> int:
         let n = member
@@ -531,10 +542,10 @@ class Flow:
                     continue
                 path = self.path_parent(a, path)
             else:
-                while a.kind[tail] == int(Nk.Member) and (path >= a.count or a.kind[path] == int(Nk.Member)) and same_tok(a, self.path_token(a, path), a.tok[tail]):
+                while (tail >= a.count or a.kind[tail] == int(Nk.Member)) and (path >= a.count or a.kind[path] == int(Nk.Member)) and same_tok(a, self.path_token(a, path), self.path_token(a, tail)):
                     path = self.path_parent(a, path)
-                    tail = a.pa[tail]
-                if a.kind[tail] != int(Nk.Name):
+                    tail = self.path_parent(a, tail)
+                if tail >= a.count or a.kind[tail] != int(Nk.Name):
                     continue
             if self.same_path(a, path, base):
                 return f
@@ -577,7 +588,7 @@ class Flow:
 
     def transfer_source(self, a: &Ast, rhs: int) -> int:
         let n = rhs
-        if n >= 0 and a.kind[n] == int(Nk.Unary) and a.pc[n] == int(Tk.KwTake):
+        if n >= 0 and a.kind[n] == int(Nk.Unary) and (a.pc[n] == int(Tk.KwTake) or a.pc[n] == int(Tk.KwClone)):
             n = a.pa[n]
         if n >= 0 and a.kind[n] == int(Nk.Name):
             return self.source[n] - 1
@@ -607,12 +618,10 @@ class Flow:
                         let v = self.transfer_source(a, self.ea[i] - 1)
                         if v >= 0:
                             self.ensure_path(a, v, path)
-                        # Extend only original demands. Repeatedly joining
-                        # synthetic paths could grow without bound on cycles.
-                        elif path < a.count:
+                        else:
                             let base = self.clone_member(a, self.ea[i] - 1)
                             let src = self.projection_root(a, base)
-                            if src >= 0:
+                            if src >= 0 and not self.includes_site(a, path, base):
                                 let joined = self.join_path(a, base, path)
                                 self.ensure_path(a, src, joined)
             f += 1
@@ -627,7 +636,7 @@ class Flow:
                 return self.w[self.slot(self.nv + 1 + field) + word]
             return 0
         let member = self.clone_member(a, rhs)
-        if member >= 0 and path < a.count:
+        if member >= 0:
             let f = self.joined_field(a, member, path, -1)
             if f >= 0:
                 return self.w[self.slot(self.nv + 1 + f) + word]
@@ -1344,17 +1353,20 @@ class Flow:
                 if same_tok(a, a.tok[f], self.path_token(a, path)):
                     return a.pa[f]
                 f = a.next[f]
-        # No exact field information for this constructor.
-        return -2
+        # Encode the nearest unresolved aggregate separately from -1
+        # (unrelated store). Its loans must survive joins with exact paths.
+        return -2 - base
 
     def leaf_origin(self, a: &Ast, base: int, tok: int, word: int) -> int:
+        if base <= -2:
+            return self.origins(a, -2 - base, word)
         if base >= 0 and a.kind[base] == int(Nk.StructLit):
             return self.field_origin(a, base, tok, word)
         if base >= 0 and a.kind[base] == int(Nk.Name):
             let f = self.tracked_field(a, self.source[base] - 1, tok)
             if f >= 0:
                 return self.w[self.slot(self.nv + 1 + f) + word]
-        return 0
+        return self.origins(a, base, word)
 
     # A direct field store replaces just that field. For deeper projections
     # retain prior possibilities. The root union participates in liveness.

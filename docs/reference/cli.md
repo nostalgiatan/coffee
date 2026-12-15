@@ -12,6 +12,7 @@ directories from `coffee.toml`. Coffee doesn't fetch remote packages.
 coffee2 input.cf [-o output] [-I dir|path/name.cfc|name.cflib]... [-O0|-O1|-O2|-O3]
                  [--emit-obj|--emit-flat|--emit-lib=runtime|--emit-lib|--shared] [--emit-ir] [--have-c]
                  [--lines file] [--stats] [--lint-perf] [--incremental dir|--modules dir] [-j n]
+                 [--function-units] [--frozen-imports]
                  [--static|--dynamic|--no-cc] [-g] [--align] [--verify] [--time]
                  [--pic] [--target=TARGET] [--sandbox] [--strength=N]
 coffee2 --link-modules dir -o output [--incremental cache] [--target=TARGET]
@@ -69,6 +70,7 @@ require a Linux host.
 | Option | Effect |
 |---|---|
 | `--function-units` | Split eligible top-level definitions in the entry file into [independent build units](../architecture/modular-bootstrap.md#function-units). Use with `--incremental` or `--modules` on a source build without `-g`. Disables inlining of split definitions into callers. |
+| `--frozen-imports` | Edit only the entry against a [checked local view](../architecture/modular-bootstrap.md#checked-imports) from a matching `--modules dir` build. Ignores changes to imported sources and search candidates. Fails on missing or incompatible records. Omit the switch to refresh from live sources. |
 | `--modules dir` | Build a closed Linux static, Windows PE or macOS Mach-O program and export its [checked units](../architecture/modular-bootstrap.md). Reuse native objects on edits. Use `-j 1` on Windows and macOS hosts. |
 | `--link-modules dir -o output` | Read only `modules.manifest` and its runtime libraries. Match the build target and alignment. Add `--incremental cache` to reuse verified native units, restore a missing executable or replay compatible code and equal-length live literal edits on Linux ELF. Windows PE and macOS Mach-O repeat layout after changes. |
 | `--incremental dir` | Save the build manifest, import indexes, borrow summaries and per-file objects in a local [incremental cache](#incremental-cache). A manifest hit can reuse the entire static executable. |

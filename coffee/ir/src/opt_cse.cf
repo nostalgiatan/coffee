@@ -232,11 +232,12 @@ def cse_branches(f: &mut Fun, dom: &DomInfo) -> bool:
                         let next_addr = f.fwd[addr]
                         if next_addr >= 0:
                             addr = f.follow(next_addr)
-                        # Only forward a full-width integer at the same SSA
-                        # address. Preserve the store and all its effects.
-                        if store >= 0 and f.rep[i] == int(Rp.I64) and f.follow(f.a[store]) == addr and f.op[addr] != int(Op.Undef):
+                        # Forward only equal-width integers at the same SSA
+                        # address. Only low bits carry the narrow value. Leave
+                        # signed or unsigned extension to the consuming op.
+                        if store >= 0 and rp_is_int(f.rep[i]) and f.follow(f.a[store]) == addr and f.op[addr] != int(Op.Undef):
                             let value = f.follow(f.b[store])
-                            if f.rep[value] == int(Rp.I64) and f.ty[value] == f.ty[i] and f.op[value] != int(Op.Undef):
+                            if f.rep[value] == f.rep[i] and f.ty[value] == f.ty[i] and f.op[value] != int(Op.Undef):
                                 same = value
                         let bit = 1 << ((addr & 31) + 4)
                         if same < 0 and (bits & bit) != 0:

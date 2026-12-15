@@ -276,7 +276,64 @@ def check_units(cc: &str, arm: bool) -> bool:
     objects[1] = new_txt()
     return link_mach_units(&objects, arm).n == 0
 
+# Cross both Darwin page sizes and keep the pool deliberately unaligned.
+# Decoding must validate the ranges without duplicating either payload.
+def check_payload(arm: bool) -> bool:
+    let src = new_obj()
+    let code = new_asm()
+    let entry = src.sym(&txt_of("main"))
+    let value = src.sym(&txt_of("payload"))
+    src.define_data(value, 65536)
+    src.ro.clear()
+    for i in 0..65536:
+        src.ro.put_byte((17 * i) & 255)
+        src.data.b[i] = (23 * i) & 255
+    src.ro.put_byte(91)
+    if arm:
+        a64_adr_sym(&mut code, 9, 1, 65536)
+        a64_adr_sym(&mut code, 0, value, 65528)
+        a64_ret(&mut code)
+    else:
+        code.lea_rip(9, 1, 65536)
+        code.lea_rip(0, value, 65528)
+        code.ret()
+    src.define(entry, 0, code.pos())
+    let obj = write_macho(&src, &code, arm)
+    let o = new_obj()
+    o.ro.clear()
+    let a = new_asm()
+    let seen = new_col()
+    let order = new_col()
+    let payload = mach_payload()
+    if not mach_decode(&obj, arm, &mut o, &mut a, &mut seen, True, &mut order, &mut payload):
+        return False
+    if o.ro.n != 0 or o.data.n != 0 or payload.pool_size != src.ro.n or payload.data_size != src.data.n:
+        return False
+    if payload.pool_at != rd32(&obj, 232) or payload.data_at != rd32(&obj, 312):
+        return False
+    let b = link_mach_executable(&obj, arm)
+    if len(b.b) != b.n or not check_layout(&b, &obj, arm):
+        return False
+    let pool = rd32(&b, 304)
+    let pc = rd32(&b, 224)
+    let second = 1
+    if arm:
+        second = 2
+    if destination(&b, pc + code.rl_at[0], arm, False) != pool + 65536:
+        return False
+    if destination(&b, pc + code.rl_at[second], arm, False) != rd32(&b, 456) + 65528:
+        return False
+    if rd64(&b, 296) != src.ro.n or pool + src.ro.n > rd32(&b, 456):
+        return False
+    for i in 0..src.ro.n:
+        if b.b[pool + i] != src.ro.b[i]:
+            return False
+    return True
+
 def check_target(target: str, arm: bool) -> int:
+    if not check_payload(arm):
+        say(f"bad Mach-O payload ranges or image capacity for {target}\n")
+        return 1
     let cc = f"coffee2 --target={target} --emit-obj -O0 --verify -j 1"
     if system(f"{cc} --pic ticks.cf -o ticks.o") != 0 or system(f"{cc} total.cf -o total.o") != 0:
         return 1

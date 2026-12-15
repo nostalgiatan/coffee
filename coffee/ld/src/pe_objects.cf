@@ -89,12 +89,16 @@ def pe_trace(objects: &buf<Txt>, units: &mut buf<PeSections>, g: &mut PeGlobals,
     queue.push(root)
     units[g.owner.b[root]].live[g.section.b[root]] = 1
     let head = 0
+    let text = 0
     while head < queue.n:
         let fn = queue.b[head]
         head += 1
         let i = g.owner.b[fn]
         g.live[i] = 1
         let s = g.section.b[fn]
+        # Each reachable function is dequeued once. Its padded size is
+        # independent of traversal order, even for cycles between units.
+        text += align_to(units[i].size[s], 16)
         for j in 0..units[i].count[s]:
             let p = units[i].rel[s] + j * 10
             let id = rd32(&objects[i], p + 4)
@@ -130,6 +134,11 @@ def pe_trace(objects: &buf<Txt>, units: &mut buf<PeSections>, g: &mut PeGlobals,
                     return pe_fail(&f"undefined symbol '{txt_str(&name)}'")
                 g.value.b[slot] = 4096 + code.n
                 imp.add(dll, &spelling, code)
+    # Imports have now fixed the prefix. Only the last function may
+    # leave up to fifteen unused bytes. pe_place checks exact RVAs.
+    let capacity = align_to(code.n, 16) + text
+    if capacity > len(code.b) and capacity <= 0xffffffff - 4096:
+        code.b = buf_resize(code.b, capacity)
     return True
 
 def pe_link_objects(objects: &buf<Txt>, libraries: int, machine: int) -> Txt:

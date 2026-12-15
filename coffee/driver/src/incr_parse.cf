@@ -8,6 +8,8 @@ class SuiteCache:
     data: Txt
     omitted: Col
     gaps: Col
+    ranges: Col
+    restored: int
 
     def publish(mut self, dir: &Txt) -> void:
         if self.data.n > 0:
@@ -24,7 +26,7 @@ class SuiteCache:
         return True
 
 def new_suite_cache() -> SuiteCache:
-    return SuiteCache(data=new_txt(), omitted=new_col(), gaps=new_col())
+    return SuiteCache(data=new_txt(), omitted=new_col(), gaps=new_col(), ranges=new_col(), restored=0)
 
 # The first write to a compiler-sized expansion can fault thousands of
 # small pages. Advise only complete 2 MiB regions inside this allocation.
@@ -177,6 +179,27 @@ class SuiteCursor:
         let start = a.pos
         let f = a.parse_fn_head(0, -1, False)
         let block = a.pos
+        if fl.view.active and cache.restored < fl.view.cuts.n and block < a.toks.count:
+            let cuts = &fl.view.cuts.b
+            let r = cache.restored
+            let s = (*cuts)[r]
+            let line = fl.seg_line[s] + (*cuts)[r + 1]
+            if fl.seg_unit[s] > 0 and a.toks.line[block] == line:
+                let stop = suite_end(&a.toks, block, self.eof)
+                if stop == block + 6 and a.toks.kind[block + 3] == int(Tk.Int) and tok_is(a, block + 3, "0") and a.toks.line[stop - 1] == fl.seg_line[s] + (*cuts)[r + 2]:
+                    let b = a.add(int(Nk.Block), block)
+                    a.pos = stop
+                    a.pc[f] = a.fin(b)
+                    cache.omitted.push(f)
+                    cache.gaps.push(b)
+                    cache.gaps.push((*cuts)[r + 3])
+                    cache.restored += 4
+                    return a.fin(f)
+        if fl.view.active:
+            # Remaining functions must be parsed. There will be no suite
+            # receipt publication from a projected dependency graph.
+            a.pc[f] = a.parse_block()
+            return a.fin(f)
         let after = -1
         let nodes = 0
         let h = Hash(a=0, b=0)
@@ -214,6 +237,7 @@ class SuiteCursor:
             a.pc[f] = a.parse_block()
             nodes = a.count - a.pc[f] - 1
         if (h.a != 0 or h.b != 0) and clean_cursor(a) and a.pos == after:
+            note_view_suite(&mut cache.ranges, fl, a, block, after, nodes)
             # A checked hit has the same ordinal, length, node count and
             # both digest words. Copy it only if the output still fits.
             if matched and cache.data.n + 28 <= len(cache.data.b):
@@ -226,6 +250,19 @@ class SuiteCursor:
             put_offset(&mut cache.data, nodes)
             put64(&mut cache.data, h.a)
             put64(&mut cache.data, h.b)
+        elif len(fl.view.raw) > 0 and clean_cursor(a) and a.pos == after and after - start > 60:
+            # Interpolations have extra token streams. Whole-source receipts
+            # certify them only when every part is bounded, no nested item is
+            # lost and no call can request a generated JSON declaration.
+            a.fin(f)
+            if can_defer(a, f):
+                let eligible = True
+                for child in a.pc[f]..a.count:
+                    if a.kind[child] == int(Nk.Member) and a.is_word(a.tok[child], "parse"):
+                        eligible = False
+                        break
+                if eligible:
+                    note_view_suite(&mut cache.ranges, fl, a, block, after, nodes)
         return a.fin(f)
 
 # The suite parser must normalize contextual c tokens before hashing.
@@ -262,7 +299,7 @@ def parse_suites(fl: &Flat, take tk: Tokens, cache: &mut SuiteCache, prev: &Txt,
     cache.data = suite_header(fl)
     let p = cache.data.n
     let same = new_buf(u8, fl.nunit)
-    if prev.n >= p and (prev.n - p) % 28 == 0 and binding_equal(prev, 0, &cache.data, 0) and binding_equal(prev, 32, &cache.data, 32):
+    if not fl.view.active and prev.n >= p and (prev.n - p) % 28 == 0 and binding_equal(prev, 0, &cache.data, 0) and binding_equal(prev, 32, &cache.data, 32):
         # Leave room for the seal without resizing for each group of rows.
         if len(cache.data.b) < prev.n + 32:
             cache.data.b = buf_resize(cache.data.b, prev.n + 32)

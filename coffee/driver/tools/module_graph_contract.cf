@@ -1,0 +1,64 @@
+# Keeping one witness per pair is enough for cycles. A contract needs every
+# contributing binding, item and object symbol, even for reused providers.
+from module_graph_cycles import *
+
+class ContractRows:
+    consumer: Col
+    provider: Col
+    fields: Names
+
+    def add(mut self, u: int, v: int, row: &str) -> void:
+        self.consumer.push(u)
+        self.provider.push(v)
+        self.fields.add(row)
+
+    def show(self, layer: &str, cid: int, groups: &Components, owner: &buf<int>, labels: &buf<Txt>) -> int:
+        let count = 0
+        for i in 0..self.consumer.n:
+            let u = self.consumer.b[i]
+            let v = self.provider.b[i]
+            let a = owner[u]
+            let b = owner[v]
+            let dep = groups.group[b]
+            if groups.group[a] != cid or dep == cid:
+                continue
+            let row = new_txt()
+            self.fields.put(&mut row, i)
+            say(f"external\t{cid}\t{dep}\t{txt_str(&labels[a])}\t{txt_str(&labels[b])}\t{u}\t{v}\t{layer}\t{txt_str(&row)}\n")
+            count += 1
+        return count
+
+def contract_rows() -> ContractRows:
+    return ContractRows(consumer=new_col(), provider=new_col(), fields=new_names())
+
+class PlanFacts:
+    cycles: CycleFacts
+    contract: bool
+    package: Txt
+    component: int
+    imports: ContractRows
+    keys: ContractRows
+    objects: ContractRows
+
+    # Owner selection addresses the entire scheduling component. Resolve
+    # before the first plan row, including for a component with no inputs.
+    def select(self, groups: &Components, index: &Names) -> int:
+        if self.package.n > 0:
+            let id = index.find(&self.package)
+            if id < 0:
+                say(f"error: unknown contract owner {txt_str(&self.package)}\n")
+                return -1
+            return groups.group[id]
+        if self.component > groups.count:
+            say(f"error: unknown contract component {self.component}\n")
+            return -1
+        return self.component
+
+    def show(self, cid: int, groups: &Components, owner: &buf<int>, labels: &buf<Txt>) -> void:
+        let bindings = self.imports.show("import", cid, groups, owner, labels)
+        let items = self.keys.show("key", cid, groups, owner, labels)
+        let symbols = self.objects.show("object", cid, groups, owner, labels)
+        say(f"contract\t1\t{cid}\t{bindings}\t{items}\t{symbols}\n")
+
+def plan_facts(explain: bool, package: &Txt, component: int) -> PlanFacts:
+    return PlanFacts(cycles=cycle_facts(explain), contract=package.n > 0 or component > 0, package=copy_txt(package), component=component, imports=contract_rows(), keys=contract_rows(), objects=contract_rows())

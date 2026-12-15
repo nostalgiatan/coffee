@@ -130,7 +130,9 @@ def small_fn(a: &Ast, f: int) -> bool:
         return False
     if a.pa[f] >= 0 and tok_is(a, a.pa[f], "main"):
         return False
-    if a.end[f] - a.tok[f] > 60:
+    # A projected suite has an empty synthetic block. Its real body was
+    # over the inline budget and must never be treated as a tiny function.
+    if a.end[f] - a.tok[f] > 60 or a.child[a.pc[f]] < 0:
         return False
     for q in a.tok[f] + 1..a.end[f]:
         if a.toks.kind[q] == int(Tk.KwDef):
@@ -790,6 +792,8 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         say("incremental: cannot identify compiler or command line\n")
         return 1
     let ch = build_context(&compiler, &fl.cwd, &args)
+    if fl.view.frozen:
+        ch = copy_txt(&fl.modules.context)
     if debug:
         # A comment-only edit can move source and inlined line locations.
         ch.put_all(&cache_digest(&fl.units))
@@ -807,6 +811,9 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         if t_on:
             say(f"function units: {n - fl.nunit} split from entry\n")
     let bodies = unit_bodies(&a0, &spans)
+    if fl.view.active:
+        for j in 33..fl.view.bodies.n:
+            bodies.b[j] = fl.view.bodies.b[j]
     phase("hashes")
     let prev = new_txt()
     if allow_reuse:
@@ -851,6 +858,15 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         if not current:
             todo[ntodo] = u
             ntodo = ntodo + 1
+    if fl.view.active:
+        if prev.n == 0 or not binding_equal(&prev, 0, &fl.view.shape, 0) or not fl.view.shape.same(&plan.shape.hex()):
+            return -3
+        for u in 1..fl.nunit:
+            if not binding_equal(&prev, 32 + u * 33, &bodies, u * 33):
+                return -3
+        for i in 0..ntodo:
+            if todo[i] > 0 and todo[i] < fl.nunit:
+                return -3
     let compiled = ntodo
     let reused = n - ntodo
     let objs = new_txt()
@@ -874,7 +890,12 @@ def build_incremental(fl: &Flat, take a0: Ast, dir: &Txt, out: &Txt, opt: int, j
         return -2
     if not prep.ok:
         return 1
-    suites.publish(dir)
+    if fl.view.active:
+        if t_on:
+            say(f"interfaces: {fl.nunit - 1} imports, {suites.restored // 4} projected bodies\n")
+    else:
+        suites.publish(dir)
+        publish_view(fl, &suites.ranges, &bodies, plan.shape)
     phase("front end")
     if ntodo > 0 or not have_state:
         let workers = jobs

@@ -72,6 +72,13 @@ def g_ld_ext(g: &mut Gen, reg: int, f: &Fun, v: int, signed: bool) -> void:
     let r = f.rep[x]
     # A compare already produced 0 or 1 in the whole register.
     if f.op[x] != int(Op.Cmp) and (r == int(Rp.I8) or r == int(Rp.I16) or r == int(Rp.I32)):
+        # Scalar load and load_idx already clear all bits above the
+        # memory width. Keep the value in place or copy its low dword.
+        # Parameters, calls and truncations have no such guarantee.
+        if not signed and f.op[x] == int(Op.Load) and g.home[x] >= 0 and not g.a.acc.sbx:
+            if reg != g.home[x]:
+                g.a.extend(reg, g.home[x], 4, False)
+            return
         g.a.extend(reg, g_src(g, f, x, reg), rsize_scalar(r), signed)
     else:
         g_ld(g, reg, f, x)
@@ -334,7 +341,8 @@ def g_cmp_flags(g: &mut Gen, f: &Fun, i: int) -> void:
         g_mem_cmp(g, f, lhs, i)
         return
     let signed = g_is_signed_pred(g, f.aux[i])
-    let wr = f.rep[g_res(g, f, f.a[i])]
+    let x = g_res(g, f, lhs)
+    let wr = f.rep[x]
     if wr == int(Rp.I64) or wr == int(Rp.Ptr):
         # a whole register: compare it where it lives
         let la = g_src(g, f, f.a[i], 0)
@@ -374,6 +382,18 @@ def g_cmp_flags(g: &mut Gen, f: &Fun, i: int) -> void:
             else:
                 g.a.le32(k)
         return
+    # CMP reg, reg at the source width needs neither extension.
+    if narrow and f.rep[y] == wr and not g.a.acc.sbx:
+        let a = g.home[x]
+        let b = g.home[y]
+        if a >= 0 and b >= 0:
+            if wr == int(Rp.I8):
+                g.a.rr(0, 58, -1, a, b, a >= 4 or b >= 4)
+            else:
+                if wr == int(Rp.I16):
+                    g.a.byte(102)
+                g.a.rr(0, 59, -1, a, b, False)
+            return
     g_ld_ext(g, 0, f, f.a[i], signed)
     # Mirror g_ld_ext on the constant. CMP r64, imm32 sign extends, so
     # unsigned i32 values with bit 31 set still need a register.

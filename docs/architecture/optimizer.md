@@ -2,6 +2,29 @@
 
 [Architecture](README.md) · [简体中文](optimizer.zh-CN.md) · [Validation](validation.md) · [Edit latency](performance-paths.md)
 
+## What the optimizer can prove after lowering
+
+* [Store forwarding](../../coffee/ir/tests/test_opt_cse_width_run.cf)
+  requires the same address and the same I8, I16, I32 or I64 representation.
+  Keep truncation at the store and extension at the use. An intervening
+  write, mismatched width or effect invalidates the candidate.
+* [Forward windows](../../coffee/ir/tests/test_opt_range_window.cf) can
+  use `i - k` when entry and induction establish the lower bound and the
+  loop checks the upper bound against the same length. [Constant fills](../../coffee/driver/tests/test_vector_fill.cf)
+  also recognize narrow constants after folding removes the truncation.
+  Memory order, the tail and the guard still matter.
+* [Clone elimination](../../coffee/ir/tests/test_opt_diamond_move.cf)
+  can follow one arm straight to the common free. The private allocation,
+  identical cleanup and absence of escaping uses still need proof.
+  [Snapshot tests](../../coffee/ir/tests/test_snapshot_pipeline.cf)
+  compare the observed drop count through rejection and early return.
+* The selectors consume these values differently. Check [narrow loads and
+  register compares](../../coffee/ir/tests/test_x86_narrow_regs_run.cf)
+  on x86-64, [aggregate addresses](../../coffee/ir/tests/test_a64_aggregate_base_run.cf)
+  on AArch64 and [frame offsets](../../coffee/ir/tests/test_rv_frame_addr.cf)
+  on RV64. Run [the combined gate](../../coffee/driver/tools/check-optimizer.sh)
+  at both optimization levels before attributing a change to one pass.
+
 ## Sharing work without widening the proof
 
 Follow a value through the pipeline before scheduling another full pass.

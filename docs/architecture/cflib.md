@@ -22,6 +22,25 @@ executable before emitting a runtime library. Check the guest with
 `qemu-aarch64 ./cfjit.aarch64 --print-target`. If the OS or syscall
 architecture differs, rebuild the runtime module for that target.
 
+## Ownership at the portable boundary
+
+A portable export can forward a moved string or an approved owner class
+through a private generic identity helper of the form `(take T) -> T`.
+It can wrap one checked selector that returns one of two owned arguments.
+The compiler verifies the template and the actual arguments before
+[erasing the helper](../../coffee/ir/tests/test_portable_owner_forward.cf).
+The public signature and release binding still describe the concrete type.
+Changing the body, borrowing the argument or nesting arbitrary selectors
+falls outside that rule. Consumers need no new ABI tag.
+
+[Selective reads](../../coffee/ir/tests/test_portable_selective.cf) reserve
+the name index once from the directory. They still register every ordinal,
+including private names. Only the requested closure's bodies are decoded.
+The directory work remains linear in the number and total length of names.
+See the [timings](performance-paths.md#interface-edits) for sparse and full
+reads. The compiler's [local import view](modular-bootstrap.md#checked-imports)
+has a different purpose and stays outside the published library.
+
 ## Build once and choose a consumer
 
 Use the full Linux x86-64 tools on `PATH` from the repository root. All

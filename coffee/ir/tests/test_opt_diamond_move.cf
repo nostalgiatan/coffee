@@ -10,9 +10,11 @@ def count_live(f: &Fun, op: int) -> int:
             i = f.nx[i]
     return count
 
-def source_case() -> int:
+def source_case(one_arm: bool) -> int:
     let src = "class Pair:\n    a: int\n    b: int\n"
-    src += "def edit(q: &mut Pair, k: int):\n    if k > 0:\n        q.a = k + 3\n    else:\n        q.b = k + 7\n"
+    src += "def edit(q: &mut Pair, k: int):\n    if k > 0:\n        q.a = k + 3\n"
+    if not one_arm:
+        src += "    else:\n        q.b = k + 7\n"
     src += "def update(k: int) -> Pair:\n    p = Pair(a=k, b=k)\n    q = clone p\n    edit(&mut q, k)\n    return q\n"
     src += "def main() -> int:\n    a = update(5)\n    b = update(0)\n    return a.a + a.b + b.a + b.b\n"
     let t = new_tys()
@@ -42,7 +44,7 @@ def source_case() -> int:
             return 1
         let result = run_object(&obj, True)
         say(f"branches O{level} = {result}\n")
-        if result != 20:
+        if (one_arm and result != 13) or (not one_arm and result != 20):
             failures += 1
     return failures
 
@@ -62,7 +64,7 @@ enum Shape:
 
 # A single bad arm invalidates the whole transfer. Exercise the module
 # gate too: a clone body containing a hook must survive candidate lookup.
-def check_shape(kind: int, hook: bool) -> int:
+def check_shape(kind: int, hook: bool, direct: int) -> int:
     let ptr = int(Rp.Ptr)
     let r = int(Rp.I64)
     let lib = new_lib()
@@ -86,20 +88,34 @@ def check_shape(kind: int, hook: bool) -> int:
     if kind == int(Shape.Alias):
         f.store(out, f.field(x, 0))
     let y = f.clone_of(x, 10)
-    let a = f.new_block()
-    let b = f.new_block()
     let end = f.new_block()
+    let a = end
+    if direct == 0:
+        a = f.new_block()
+    let b = f.new_block()
     if kind == int(Shape.ExtraEntry):
         let split = f.new_block()
         f.condbr(cond, f.mk_edge(split), f.mk_edge(end))
         f.set_block(split)
-    f.condbr(cond, f.mk_edge(a), f.mk_edge(b))
-    f.set_block(a)
-    f.store(f.field(y, 0), v)
-    if kind == int(Shape.Edge):
+    # Direct paths can be either successor. Edge arguments must still
+    # reject a folded arm even when the other path has no effects.
+    if direct != 0 and kind == int(Shape.Edge):
         f.arg(y)
-    f.br(end)
+    let ea = f.mk_edge(a)
+    let eb = f.mk_edge(b)
+    if direct == 2:
+        f.condbr(cond, eb, ea)
+    else:
+        f.condbr(cond, ea, eb)
+    if direct == 0:
+        f.set_block(a)
+        f.store(f.field(y, 0), v)
+        if kind == int(Shape.Edge):
+            f.arg(y)
+        f.br(end)
     f.set_block(b)
+    if direct != 0:
+        f.store(f.field(y, 0), v)
     if kind == int(Shape.Hook):
         f.drop_of(out, 11)
     elif kind == int(Shape.Call):
@@ -136,8 +152,10 @@ def check_shape(kind: int, hook: bool) -> int:
     return 0
 
 def main() -> int:
-    let failures = source_case() + check_shape(0, True)
-    for k in 0..12:
-        failures += check_shape(k, False)
+    let failures = source_case(False) + source_case(True)
+    for direct in 0..3:
+        failures += check_shape(0, True, direct)
+        for k in 0..12:
+            failures += check_shape(k, False, direct)
     say(f"diamond failures {failures}\n")
     return failures

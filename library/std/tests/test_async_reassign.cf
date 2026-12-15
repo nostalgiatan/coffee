@@ -1,0 +1,92 @@
+from std import println, eprintln
+from std.tasks import Task, Scheduler, yield_now, delay
+
+let order = 0
+let made = 0
+let seen = 0
+
+class Ticket:
+    id: int
+
+    def __drop__(self):
+        order = order * 10 + self.id
+
+# Only the field has a hook. Replacing the bundle must release it too.
+class Bundle:
+    ticket: Ticket
+
+def acquire(id: int) -> Bundle:
+    made += 1
+    seen = order
+    return Bundle(ticket=Ticket(id=id))
+
+async def renew(mut task: Task) -> int:
+    let batch = acquire(1)
+    let tail: Ticket = Ticket(id=6)
+    await yield_now()
+    batch = acquire(batch.ticket.id + 1)
+    await delay(task.value)
+    tail = Ticket(id=tail.id + 1)
+    await yield_now()
+    return batch.ticket.id + tail.id
+
+# Cancel on turns 1, 2 or 3. Turn 4 completes normally. A negative
+# timeout fails registration after the replacement was saved in slot zero.
+def check(stop: int) -> int raises Error:
+    order = 0
+    made = 0
+    seen = -1
+    let s = Scheduler.new(1)?
+    let timeout = 0
+    if stop < 0:
+        timeout = -1
+    let id = s.spawn(renew, timeout)?
+    if s.tick(0)? != 1 or order != 0 or made != 1:
+        return 1
+    if stop < 0:
+        try:
+            s.tick(0)
+            return 2
+        except Error as err:
+            if err.code != 1 or err.note != "invalid task timeout" or s.active != 0:
+                return 3
+    elif stop >= 2:
+        if s.tick(0)? != 1 or order != 1 or made != 2:
+            return 4
+        if stop >= 3:
+            if s.tick(0)? != 1 or order != 16:
+                return 5
+        if stop == 4:
+            if s.tick(0)? != 1 or s.result(id)? != 9 or s.active != 0:
+                return 6
+    if stop >= 1 and stop <= 3:
+        s.cancel(id)?
+    let expected = 162
+    let count = 2
+    if stop == 1:
+        expected = 61
+        count = 1
+    elif stop >= 3:
+        expected = 1672
+    if s.active != 0 or order != expected or made != count or seen != 0:
+        return 7
+    s.cancel(id)?
+    s.cancel(id)?
+    s.close()?
+    if order != expected:
+        return 8
+    return 0
+
+def fail(err: Error) -> int:
+    eprintln(err.note)
+    return 99
+
+@catch(fail)
+def main() -> int:
+    for stop in [-1, 1, 2, 3, 4]:
+        let rc = check(stop)?
+        println(f"stop {stop}, acquired {made}, drops {order}")
+        if rc != 0:
+            eprintln(f"case {rc}, seen at acquisition {seen}")
+            return rc
+    return 0

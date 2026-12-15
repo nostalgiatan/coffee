@@ -1,0 +1,33 @@
+# Preserve different high bits in truncated inputs. Compare with wide oracles.
+def check(a: int, b: int) -> int:
+    if (i8(a + 256) < i8(b + 512)) != (a - 128 < b - 128):
+        # Here a and b are already signed byte values.
+        return 1
+    if (u8(a + 384) >= u8(b + 640)) != (a >= b):
+        return 2
+    if (i16(a * 256) <= i16(b * 256)) != (a <= b):
+        return 3
+    if (u16((a + 128) * 257) > u16((b + 128) * 257)) != (a > b):
+        return 4
+    if (i32(a * 16777216) > i32(b * 16777216)) != (a > b):
+        return 5
+    if (u32((a + 128) * 16843009) < u32((b + 128) * 16843009)) != (a < b):
+        return 6
+    return 0
+
+def main() -> int:
+    let bytes = new_buf(u8, 256)
+    let words = new_buf(u16, 256)
+    let dwords = new_buf(u32, 256)
+    for i in 0..256:
+        bytes[i] = u8(i)
+        words[i] = u16(i * 257)
+        dwords[i] = u32(i * 16843009)
+    for i in 0..256:
+        if int(bytes[i]) != i or int(words[i]) != i * 257 or int(dwords[i]) != i * 16843009:
+            return 7
+        for j in 0..256:
+            let rc = check(i - 128, j - 128)
+            if rc != 0:
+                return rc
+    return 0

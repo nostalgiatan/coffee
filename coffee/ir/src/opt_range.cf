@@ -330,7 +330,7 @@ def rg_decrement(f: &Fun, index: int) -> int:
         return 0 - n
     return 0
 
-# A forward counter checks x. A reverse counter checks x - stride,
+# A forward counter checks x or x - offset. A reverse counter checks x - stride,
 # starts at limit and feeds the checked index back on every iteration.
 def rg_counter_guard(f: &Fun, dom: &DomInfo, b: int, index: int, limit: int) -> bool:
     if b == 0 or dom.pc[b + 1] - dom.pc[b] != 1:
@@ -358,7 +358,13 @@ def rg_counter_guard(f: &Fun, dom: &DomInfo, b: int, index: int, limit: int) -> 
         pr = rg_negate(pr)
     let a = f.follow(f.a[g])
     let z = f.follow(f.b[g])
-    if stride > 0:
+    let forward = (a == x and z == limit and pr == int(Pr.SLt)) or (a == limit and z == x and pr == int(Pr.SGt))
+    if forward:
+        # Keep Add(x, -k) checks for vectorize, which needs the exact
+        # endpoint guard for shifted load/store pairs.
+        if stride > 0 and f.op[index] != int(Op.Sub):
+            return False
+    elif stride > 0:
         # With x <= limit by induction, x >= stride proves the
         # subtraction exact and 0 <= index < limit. Compare against
         # stride - 1 instead of incrementing a possibly maximal bound.
@@ -368,12 +374,7 @@ def rg_counter_guard(f: &Fun, dom: &DomInfo, b: int, index: int, limit: int) -> 
         if not ((pr == int(Pr.SGe) and lower >= stride) or (pr == int(Pr.SGt) and lower >= stride - 1)):
             return False
     else:
-        if a == limit and z == x:
-            pr = rg_mirror(pr)
-        elif a != x or z != limit:
-            return False
-        if pr != int(Pr.SLt):
-            return False
+        return False
     let k = 0
     let p = f.pfirst[h]
     while p >= 0 and p != x:
@@ -392,14 +393,16 @@ def rg_counter_guard(f: &Fun, dom: &DomInfo, b: int, index: int, limit: int) -> 
         if k >= f.eargn[e]:
             return False
         let v = f.follow(f.pool[f.eargs[e] + k])
-        if stride > 0:
+        if not forward:
             if v == limit:
                 initial = True
                 continue
             if v != index:
                 return False
         else:
-            if f.is_const(v) and f.cval(v) >= 0:
+            # x starts at or above the offset and only grows, so
+            # 0 <= x - stride <= x < limit without subtraction wrap.
+            if f.is_const(v) and f.cval(v) >= stride:
                 initial = True
                 continue
             if f.op[v] != int(Op.Add) or f.follow(f.a[v]) != x:

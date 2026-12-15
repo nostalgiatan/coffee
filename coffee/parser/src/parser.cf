@@ -1270,11 +1270,16 @@ class Ast:
             self.record(self.pos, int(Ec.ExpectedClose))
         if signature and not self.is_word(self.pos, "self") and not (self.at(int(Tk.KwMut)) and self.is_word(self.pos + 1, "self")):
             self.record(self.pos, int(Ec.ExpectedName))
-        while self.peek() != int(Tk.RParen) and self.peek() != int(Tk.Eof) and self.peek() != int(Tk.Newline):
+        while True:
+            let k = self.peek()
+            if k == int(Tk.RParen) or k == int(Tk.Eof) or k == int(Tk.Newline):
+                break
             let p = -1
-            let is_mut = self.eat(int(Tk.KwMut))
-            let is_take = not is_mut and self.eat(int(Tk.KwTake))
-            if self.at(int(Tk.Ident)) and self.is_word(self.pos, "self"):
+            let is_mut = k == int(Tk.KwMut)
+            let is_take = k == int(Tk.KwTake)
+            if is_mut or is_take:
+                self.bump()
+            if self.is_word(self.pos, "self"):
                 if is_take or (signature and last >= 0):
                     self.record(self.pos, int(Ec.UnexpectedToken))
                 p = self.leaf(int(Nk.SelfParam))
